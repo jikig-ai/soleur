@@ -705,6 +705,16 @@ D14-D21) and by the review lead (fix-round 2, D22-D24), in the #12600 decision r
   and the KB route, c4 and client rows for `workspace_sync: "pending"` (D16).
 - **Open.** The sync-push disclosure copy (#12713) and the held-files signal (#12714) are separate.
 
+## Addendum — 2026-11-19 (Closes #11635, Ref #11637): the credential vend name; fires on the merge of PR #12967
+
+Appended; no earlier text is edited. Ruled by CTO agent (2026-11-19 comment on #11637, rulings Q1-Q12 and F1-F3), recorded in `knowledge-base/project/specs/feat-one-shot-credential-broker-core-pr1/decision-challenges.md`.
+
+- **A ninth approval name that is not a tool.** `mcp__soleur_platform__credential_vend` (`CREDENTIAL_VEND_TOOL` in `server/approval/tools.ts`) joins `APPROVAL_REQUIRED_TOOLS`. The eight tool-call names are now `APPROVAL_TOOL_CALL_TOOLS`; `SPECS`, `PHRASES` and `CanonicalAction.tool` stay typed over the eight (`isToolCallApprovalTool`), and `isApprovalRequiredTool` covers all nine.
+- **It is the one `blocked`-tier member.** It is never registered as a platform tool, so a model call naming it hits the default deny; `TOOL_TIER_MAP` marks it `blocked` as the backstop, which denies before any approval or card code on both runners. The `CC_MCP_ALLOWLIST` throw in `server/cc-dispatcher.ts` and the runner census refuse it like the other eight. The census reads "gated except the vend, which is blocked".
+- **Its only consumer is a non-tool caller.** `server/credential-broker/vend-decision.ts` finds the approved row through `list_live_approvals` and spends it with the atomic `consume_approval`, binding tool, hash, workspace and requester. No production module calls it while the `credential-broker` flag is dark, and PR-1 has no proposal path: with no matching row the vend is refused and nothing is written. Option E (server-side execution of an approved tool payload) stays deferred for tool payloads.
+- **Its canonical action is built separately.** `canonicalizeVendAction` holds the per-class git-push and REST fields with `body_sha256` and no body; `canonicalizeAction` and `handlerArgsKey` refuse the vend name. A vend row is `unverifiable` to `readStoredApproval` and is skipped by `reemitLiveApprovals`, so it never blocks another card's re-send.
+- **Checklist exception (§ Adding a gated tool).** The vend name follows step 4 (listed in `APPROVAL_REQUIRED_TOOLS`) and step 5 (migration `189_approval_request_credential_vend` widens the CHECK), but not steps 1-3: its fields live in `canonicalizeVendAction`, not `SPECS`, and it has no card or copy-deck phrase yet. A later tool-call name still follows all six steps.
+
 ## Diagram
 
 C4: `platform.infra.approvalStore` ("Approval Requests") with `webapp -> approvalStore` and `engine -> approvalStore`, included in the `containers` view.
