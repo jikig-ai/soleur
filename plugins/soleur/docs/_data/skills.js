@@ -36,10 +36,11 @@ const SKILL_CATEGORIES = {
   "social-distribute": "Content & Release",
   triage: "Content & Release",
 
-  // Development (13)
+  // Development (14)
   "agent-native-architecture": "Development",
   "agent-native-audit": "Development",
   "andrew-kane-gem-writer": "Development",
+  "ai-elements": "Development",
   "atdd-developer": "Development",
   "code-to-prd": "Development",
   "dhh-rails-style": "Development",

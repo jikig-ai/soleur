@@ -386,6 +386,10 @@ Use `gdpr-gate` for deterministic Art. 9 / RoPA / lawful-basis pattern checks; u
 
 **Read `${CLAUDE_PLUGIN_ROOT}/skills/review/references/anti-slop-scanner-hook.md` now** and follow it when the diff touches `apps/web-platform/(app|components)/.*\.(tsx|jsx|css)$`, `apps/web-platform/server/.*\.(ts|tsx)$`, or `plugins/soleur/docs/.*\.(njk|css)$` — it carries the NUL-safe collector, the Tier 1 gate inventory, and the brand-high required-fix contract. If that path is not absolute, or begins with `/skills/`, the root was not substituted: stop, and never Read a repository copy instead.
 
+### AI Chat Screen Progress Check
+
+Run `node "${CLAUDE_PLUGIN_ROOT}/skills/ai-elements/scripts/detect-ai-chat.mjs" --dir . --files-from "$REVIEW_TMP/review-changed.txt"`. On `AI_CHAT_SCREEN=yes`, or when it prints no token line, read [ai-chat-progress-check.md](${CLAUDE_PLUGIN_ROOT}/skills/review/references/ai-chat-progress-check.md) now and apply it: a chat screen that shows no progress mid-reply or during a tool call is a P1.
+
 </conditional_agents>
 
 ### 2. Rate Limit Fallback

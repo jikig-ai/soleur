@@ -288,6 +288,7 @@ All commands use the `soleur:` prefix to avoid collisions with built-in commands
 |-------|-------------|
 | `agent-native-architecture` | Build AI agents using prompt-native architecture |
 | `agent-native-audit` | Run comprehensive agent-native architecture review |
+| `ai-elements` | Build AI chat and agent screens in React/Next.js with AI Elements, the project's brand, and visible progress |
 | `andrew-kane-gem-writer` | Write Ruby gems following Andrew Kane's patterns |
 | `atdd-developer` | Acceptance Test Driven Development with RED/GREEN/REFACTOR permission gates |
 | `code-to-prd` | Reverse-engineer a Next.js codebase into a redacted PRD for buyer/investor handoff |
