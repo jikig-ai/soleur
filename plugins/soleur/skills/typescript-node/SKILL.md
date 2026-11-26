@@ -238,7 +238,7 @@ package manager the lockfile shows (`npx` for npm, `pnpm exec`, `yarn`, `bunx`).
 
 | Role | Biome (default) | ESLint + Prettier |
 |---|---|---|
-| install | `npm i -D -E @biomejs/biome` then `npx @biomejs/biome init` | `npm i -D eslint @eslint/js typescript-eslint prettier eslint-config-prettier` |
+| install | `npm i -D -E @biomejs/biome` then `npx @biomejs/biome init` | `npm i -D eslint @eslint/js typescript-eslint prettier eslint-config-prettier "typescript@<6.1"` |
 | config files | `biome.json` (below) | `eslint.config.mjs`, `.prettierrc.json`, `.prettierignore` |
 | format-check | `npx @biomejs/biome format .` | `npx prettier . --check` |
 | format-write | `npx @biomejs/biome format --write .` | `npx prettier . --write` |
@@ -288,13 +288,18 @@ export default defineConfig(
   js.configs.recommended,
   tseslint.configs.strictTypeChecked,
   tseslint.configs.stylisticTypeChecked,
-  { languageOptions: { parserOptions: { projectService: true } } },
+  // allowDefaultProject lets typed rules parse this config file, which no tsconfig includes.
+  { languageOptions: { parserOptions: { projectService: { allowDefaultProject: ["*.mjs"] } } } },
   prettier,
 );
 ```
 
-On the ESLint path keep exactly one TypeScript version that typescript-eslint supports (below 6.1
-as of 2026-11) for both `tsc` and ESLint, so the two never disagree about types. Re-check this
+Measured 2026-11-26 (ESLint 10.15, typescript-eslint 8.74, TypeScript 6.0.3, Prettier 3.10): this
+config reports `@typescript-eslint/no-floating-promises` as an error and `eslint .` exits 1;
+`prettier . --check` exits 1 until `prettier . --write` has run. On the ESLint path keep exactly
+one TypeScript version that typescript-eslint supports (its peer range is `typescript >=4.8.4 <6.1.0`
+as of 2026-11, hence `typescript@<6.1` above) for both `tsc` and ESLint, so the two never disagree
+about types. Re-check this
 default when typescript-eslint ships TypeScript 7 support. Next.js projects add
 `eslint-config-next` (see `soleur:nextjs-react` where installed).
 

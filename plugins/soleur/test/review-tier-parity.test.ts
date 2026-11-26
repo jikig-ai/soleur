@@ -164,6 +164,21 @@ describe("review-tier parity (ADR-267)", () => {
     expect(wf("hasMigration")).toBe(shellVar("MIGRATION_RE"));
     expect(wf("hasTests")).toBe(shellVar("TEST_RE"));
     expect(wf("antiSlop")).toBe(shellVar("ANTISLOP_RE"));
+    // The TypeScript reviewer's trigger (issue item 5): one arm, two copies.
+    expect(wf("hasTypeScript")).toBe(shellVar("TS_RE"));
+  });
+
+  test("hasTypeScript selects TypeScript paths and not Ruby/JS ones, and gates the typescript dimension", () => {
+    const literal = WORKFLOW.match(/hasTypeScript:\s*\/(.*?)\/,\s*\n/)![1];
+    const re = new RegExp(literal);
+    for (const p of ["src/index.ts", "c/button.tsx", "src/esm.mts", "src/cjs.cts", "types/env.d.ts", "tsconfig.json", "apps/web/tsconfig.build.json"])
+      expect(re.test(p), `should trigger: ${p}`).toBe(true);
+    for (const p of ["app/models/user.rb", "Gemfile", "src/index.js", "src/index.mjs", "docs/typescript.md", "tsconfig.json.example"])
+      expect(re.test(p), `should not trigger: ${p}`).toBe(false);
+    // The trigger is wired to the dimension, and the dimension to the real agent.
+    const norm = WORKFLOW.replace(/\s+/g, " ");
+    expect(norm).toMatch(/if \(t\.hasTypeScript\) dims\.push\('typescript'\)/);
+    expect(norm).toMatch(/typescript: \{ agentType: 'soleur:engineering:review:typescript-reviewer'/);
   });
 
   test("hasTests narrows e2e matching to terminal test extensions (#9855)", () => {
