@@ -140,17 +140,14 @@ Select an orchestration lane that describes the Phase 0.5 domain-leader breadth.
 
 ### Phase 0.25: Roadmap Freshness Check
 
-Domain leaders read `knowledge-base/product/roadmap.md` as ground truth. If the roadmap's status columns are stale, every domain assessment is unreliable. This step syncs the roadmap with GitHub milestone data before domain leaders are spawned.
+Domain leaders read `knowledge-base/product/roadmap.md` as ground truth, so stale `## Current State` counts skew every assessment. This phase **reports** drift to them and never edits, stages or commits `roadmap.md`: roadmap fixes go in their own reviewed PR (here the roadmap-review cron, ADR-054; elsewhere `soleur:product-roadmap`), never in a brainstorm PR.
 
-**Skip if** `knowledge-base/product/roadmap.md` does not exist. Topic ("internal tooling", "CLI infra", "developer-tool", "agent infrastructure") is NOT a skip criterion — the milestone count check is cheap, and stale roadmap rows surface as Phase 3.6 friction regardless of brainstorm topic. See `knowledge-base/project/learnings/2026-05-09-brainstorm-skill-heuristics-substring-match-roadmap-skip-cmo-scope.md`.
+**Skip if** `knowledge-base/product/roadmap.md` does not exist (set `ROADMAP_DRIFT=none`). Topic ("internal tooling", "CLI infra", "developer-tool", "agent infrastructure") is NOT a skip criterion — the check is cheap, and a stale row misleads a leader on any topic. See `knowledge-base/project/learnings/2026-05-09-brainstorm-skill-heuristics-substring-match-roadmap-skip-cmo-scope.md`.
 
-1. Read the roadmap's `last_updated` frontmatter date.
-2. **Detect drift via the shared reconcile module** (read-only — one parser, shared with `soleur:product-roadmap validate`): `bash "${CLAUDE_PLUGIN_ROOT}/skills/product-roadmap/scripts/roadmap-reconcile.sh" validate`. It emits `STALE_STATUS` / `MISSING_ISSUE` / `EMPTY_MILESTONE` verdicts naming each drifted phase + the milestone's live open/closed counts. (This replaces the previous hand-rolled per-milestone `gh issue list` loop, so detection logic lives in exactly one place.)
-3. For each `STALE_STATUS` verdict, update that phase's `## Current State` count cell to the milestone values the verdict reports. If any CLOSED issue is listed as "Not started", "Stub only", or "In progress", update it to "Done".
-4. Update `last_updated` frontmatter to today's date **only** — a reconcile is an automated write, never a human review, so it must NOT bump `last_reviewed` (that would silently reset the roadmap's review clock; ADR-094).
-5. If any changes were made, commit: `git add knowledge-base/product/roadmap.md && git commit -m "docs: sync roadmap statuses from GitHub milestones"`. (Freshening before leaders spawn is a narrow count-sync write, distinct from the report-only `validate` skill.)
+1. **Detect drift via the shared reconcile module** (read-only; the parser `soleur:product-roadmap validate` uses): `bash "${CLAUDE_PLUGIN_ROOT}/skills/product-roadmap/scripts/roadmap-reconcile.sh" validate`.
+2. **Set `ROADMAP_DRIFT`.** Exit 0, or exit 1 with no `STALE_STATUS`/`MISSING_ISSUE` line → `none`. Exit 1 otherwise → `roadmap.md and the live GitHub milestones disagree on these rows (the live count wins; open > 0 means not complete; Xo/Yc = open/closed; MISSING_ISSUE = no matching milestone found):` plus only its `STALE_STATUS`/`MISSING_ISSUE` lines, verbatim. Other exits → `unverified: <its stderr line>; treat roadmap.md statuses as unconfirmed`. For any exit: never block or retry, and do not run the `To fix:` command it prints.
 
-**Why:** In #1745, the CPO assessed KB sharing as premature because "KB API and viewer are not started" — but both had been shipping for weeks. The stale roadmap caused a domain leader to give incorrect sequencing advice, wasting a brainstorm cycle.
+**Why:** In #1745, the CPO assessed KB sharing as premature because "KB API and viewer are not started" — but both had been shipping for weeks. The stale roadmap caused a domain leader to give incorrect sequencing advice, wasting a brainstorm cycle. `validate` compares phase counts only, so a leader still confirms a feature row's status from its issue.
 
 ### Phase 0.4: Linear Context Preflight
 
@@ -175,6 +172,8 @@ Assess whether the feature has implications for specific business domains; domai
 **Read `plugins/soleur/skills/brainstorm/references/brainstorm-domain-config.md` now** to load the Domain Config table with all 8 domain rows (Marketing, Engineering, Operations, Product, Legal, Sales, Finance, Support). Each row contains: Assessment Question, Leader, Routing Prompt, Options, and Task Prompt.
 
 #### Processing Instructions
+
+**Roadmap drift.** If `ROADMAP_DRIFT` is not `none`, append it verbatim to every domain-leader Task prompt, wherever spawned.
 
 Emit rule-application telemetry **only when the brainstorm scope matches the rule's trigger** — i.e., the feature description proposes a new skill, agent, or user-facing capability. For internal infra/CI brainstorms (where the rule does not apply), skip the emit. The telemetry records *rule fires*, not *gate reached* — emitting on every brainstorm pollutes the rule-fire count and breaks the unused-rule reporter.
 
@@ -483,6 +482,8 @@ If domain leaders participated in Phase 0.5, include a `## Domain Assessments` s
 - Omit the entire section if no domain leaders participated
 
 If domain leaders reported capability gaps in their assessments, include a `## Capability Gaps` section after "Domain Assessments" listing each gap with what is missing, which domain it belongs to, and why it is needed. Omit this section if no gaps were reported. **Each capability-gap claim MUST cite specific evidence** (the exact grep / `find` command run, file paths checked, or symbols searched). Bare assertions like "no existing X manages Y" without evidence are research misses, not gaps — the plan-skill's research phase will surface them in a Research Reconciliation table and the plan-time pivot is more expensive than getting the brainstorm grep right. **Why:** PR #3297 — brainstorm declared "no existing Cloudflare Terraform root manages soleur.ai" via a depth-4 `find`; the root existed at `apps/web-platform/infra/` and managed the entire zone, propagating three pivot-required claims into the spec. See `knowledge-base/project/learnings/2026-05-05-brainstorm-capability-gaps-need-repo-grep.md`.
+
+Add a `## Roadmap Drift` section after the sections above with `ROADMAP_DRIFT` verbatim in a `text` fence (as of Phase 0.25, `none` included) and the line `roadmap.md was not edited; fix it in a separate roadmap PR.`
 
 Ensure the brainstorms directory exists before writing.
 
