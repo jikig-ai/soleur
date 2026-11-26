@@ -1,6 +1,6 @@
 # Tasks: fix2-brainstorm-roadmap-report-only
 
-Plan: `knowledge-base/project/plans/2026-11-26-fix-brainstorm-roadmap-freshness-report-only-plan.md`
+Plan: `knowledge-base/project/plans/archive/20261126-224503-2026-11-26-fix-brainstorm-roadmap-freshness-report-only-plan.md`
 
 ## Phase 1: Setup
 
