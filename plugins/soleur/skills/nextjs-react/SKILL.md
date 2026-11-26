@@ -53,9 +53,10 @@ index with `npx @next/codemod@canary agents-md`.
    the version in `package.json`. Next.js changes these between minor releases; do not answer from
    memory.
 2. **The managed `AGENTS.md` block** is the project's own instruction. Never delete or rewrite the
-   text between its markers; `next dev` restores it. If `next dev` added or changed it, commit it
-   with the work. When the detector reports `next_agent_rules=absent` on Next.js 16.3 or later,
-   expect the first `next dev` run to add the block, and commit it then.
+   text between its markers; `next dev` re-adds it on every start. The Next.js docs suggest
+   committing it with the work to keep the tree clean; whether to commit it is the project's choice,
+   so leave an uncommitted block in place rather than reverting it. `next_agent_rules=absent` on
+   Next.js 16.3 or later only means `next dev` has not run yet (or `agentRules` is off).
 3. **This skill** adds what the framework docs do not: what to decide in a plan, a review
    checklist, lint defaults and how to verify. When this skill and the installed version's docs
    disagree, the docs win; note the disagreement in the plan or PR.
@@ -87,8 +88,8 @@ index with `npx @next/codemod@canary agents-md`.
 - Import `server-only` in modules that read secrets or the database, so a client import fails the
   build.
 - Check authentication and authorisation inside every Server Function and Route Handler. A check
-  in the proxy (formerly middleware), a layout or a page does not protect a function that can be
-  called directly.
+  in `proxy.ts` (called `middleware.ts` before Next.js 16), a layout or a page does not protect a
+  function that can be called directly.
 - Keep per-request data out of module-level variables in server code; it leaks between requests.
 
 **Data fetching**
@@ -137,16 +138,25 @@ For AI chat or agent screens, use `soleur:ai-elements`.
 
 ## Formatter and linter defaults
 
-Start from `soleur:typescript-node`, section `## Formatter and linter defaults`: the same default
-tools and reasons, the same rule that a project's existing formatter and linter configuration wins,
-and the same format-check, format-write and lint commands. Next.js and React add only the following.
+**Base: `soleur:typescript-node`, section `## Formatter and linter defaults`.** It sets the tools
+(Biome by default; ESLint + Prettier when the project already uses them), the reason for that
+choice, the rule that a project's existing configuration wins, the install steps and config files.
+Next.js and React add only what follows. The commands do not change:
 
-**Why there is an addition.** Next.js 16 removed `next lint`, and `next build` no longer lints, so
-the project's lint command must carry the framework rules itself. Both supported routes have them.
+| Role | Biome (default) | ESLint + Prettier |
+|---|---|---|
+| format-check | `npx @biomejs/biome format .` | `npx prettier . --check` |
+| format-write | `npx @biomejs/biome format --write .` | `npx prettier . --write` |
+| lint | `npx @biomejs/biome lint .` | `npx eslint .` |
 
-**Biome route (default).** Biome's `next` and `react` rule domains switch on automatically when
-`package.json` declares `next` (14 or later) or `react` (16 or later). Turn them on explicitly so the
-rules do not depend on that detection. In `biome.json`, add:
+Run the project's own `package.json` script for a role when it has one.
+
+**Why Next.js needs an addition.** Next.js 16 removed `next lint`, and `next build` no longer lints,
+so the project's lint command must carry the framework rules itself.
+
+**Biome path.** Biome's `next` and `react` rule domains switch on when `package.json` declares
+`next` (14 or later) or `react` (16 or later). Set them explicitly in `biome.json` so the rules do
+not depend on that detection (merge into the existing `linter` object):
 
 ```json
 {
@@ -159,18 +169,9 @@ rules do not depend on that detection. In `biome.json`, add:
 }
 ```
 
-Commands are unchanged: `npx biome format .` (format check), `npx biome format --write .` (format
-write), `npx biome lint .` (lint).
-
-**ESLint route** (a project that already uses ESLint, or that chose ESLint for the typed rules).
-Install the Next.js config, which bundles the Next.js, React, React Hooks (including the React
-Compiler rules), JSX accessibility and import plugins:
-
-```bash
-npm i -D eslint eslint-config-next
-```
-
-Create `eslint.config.mjs`:
+**ESLint path.** Install the Next.js config, which bundles the Next.js, React, React Hooks
+(including the React Compiler rules), JSX accessibility and import plugins:
+`npm i -D eslint eslint-config-next`. The Next.js docs' `eslint.config.mjs`:
 
 ```js
 import { defineConfig, globalIgnores } from "eslint/config";
@@ -184,14 +185,15 @@ export default defineConfig([
 ]);
 ```
 
-In a React project without Next.js, use `eslint-plugin-react-hooks` (its `recommended` config)
-instead of `eslint-config-next`. With Prettier, add `eslint-config-prettier/flat` last in the array
-(`npm i -D eslint-config-prettier`). Commands: `npx prettier --check .` (format check),
-`npx prettier --write .` (format write), `npx eslint .` (lint). An existing project still running
-`next lint` migrates with `npx @next/codemod@canary next-lint-to-eslint-cli .`.
+With Prettier, add `eslint-config-prettier/flat` last in the array (`npm i -D eslint-config-prettier`).
+A React project without Next.js uses `eslint-plugin-react-hooks` (its `recommended` config) instead
+of `eslint-config-next`. A project still running `next lint` migrates with
+`npx @next/codemod@canary next-lint-to-eslint-cli .`. When adding `soleur:typescript-node`'s typed
+rules to this config, confirm it loads with `npx eslint --print-config <a .tsx file>` before relying
+on it.
 
-**Type check addition (Next.js).** Run `npx next typegen` before `npx tsc --noEmit` so the route
-types Next.js generates are checked.
+**Type check (Next.js).** Run `npx next typegen` before `npx tsc --noEmit` so the route types
+Next.js generates (and its route-export checks) are part of the type check.
 
 ## Upstream skills and sources
 

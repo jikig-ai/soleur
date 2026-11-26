@@ -13,7 +13,7 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DETECTOR="${DETECTOR:-${SCRIPT_DIR}/../scripts/detect-nextjs-react.sh}"
-EXPECTED_CASES=37
+EXPECTED_CASES=41
 
 : "${TMPDIR:=/tmp}"
 WORK="$(mktemp -d "${TMPDIR%/}/detect-nextjs-react-test.XXXXXX")"
@@ -213,13 +213,31 @@ d="$(fixture trig-mixed)"; put "${d}/apps/site/package.json" "${NEXT_PKG}"
 put "${d}/apps/spa/package.json" "${REACT_PKG}"
 expect_trigger "mixed monorepo: a change in the React app triggers" "${d}" true "apps/spa/src/page.mdx"
 
+d="$(fixture trig-hoisted-react)"
+put "${d}/package.json" '{ "private": true, "devDependencies": { "react": "19.3.1", "@storybook/react": "9.0.0" } }'
+put "${d}/apps/web/package.json" "${NEXT_PKG}"
+expect_trigger "hoisted root react: a tools/ change does not trigger" "${d}" false "tools/cli/index.ts"
+expect "hoisted root react is not an app dir" "${d}" nextjs "apps/web" absent absent
+
+d="$(fixture trig-stdin)"; put "${d}/apps/web/package.json" "${NEXT_PKG}"
+RAN=$((RAN + 1))
+got="$(printf 'apps/web/next.config.ts\n' | bash "${DETECTOR}" "${d}" --changed-files - 2>&1 | tail -n 1)"
+if [[ "${got}" == "review_trigger=true" ]]; then
+  echo "PASS: stdin list (-) is read"
+  PASS=$((PASS + 1))
+else
+  echo "FAIL: stdin list (-) is read (got ${got})"
+  FAIL=$((FAIL + 1))
+fi
+expect_trigger "an app tsconfig change triggers" "${d}" true "apps/web/tsconfig.json"
+
 d="$(fixture trig-none)"; put "${d}/package.json" "${NODE_PKG}"
 expect_trigger "non-Next project never triggers" "${d}" false "src/index.ts" "package.json"
 
 # --- Errors ---
-expect_error "missing changed-files list exits 2" 2 "not found" "${WORK}" --changed-files "${WORK}/no-such-list"
-expect_error "missing directory exits 2" 2 "not a directory" "${WORK}/does-not-exist"
-expect_error "two arguments exit 2 with usage" 2 "usage:" "${WORK}" "${WORK}"
+expect_error "missing changed-files list exits 1" 1 "not found" "${WORK}" --changed-files "${WORK}/no-such-list"
+expect_error "missing directory exits 1" 1 "not a directory" "${WORK}/does-not-exist"
+expect_error "two arguments exit 1 with usage" 1 "usage:" "${WORK}" "${WORK}"
 
 # --- Verdict ---
 echo "=== detect-nextjs-react: ${PASS} passed, ${FAIL} failed (${RAN}/${EXPECTED_CASES} cases ran) ==="

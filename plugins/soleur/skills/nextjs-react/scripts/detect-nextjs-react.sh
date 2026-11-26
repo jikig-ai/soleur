@@ -10,12 +10,13 @@
 #   next_agent_rules=present|absent    a Next.js-managed block in an AGENTS.md
 #   next_bundled_docs=present|absent   node_modules/next/dist/docs (Next.js 16.2+)
 #   review_trigger=true|false          only with --changed-files (see below)
-# Exits 2 with one stderr line on bad usage, a missing directory or a missing list.
+# Exits 1 with one stderr line on bad usage, a missing directory or a missing list.
 #
 # --changed-files reads changed paths (one per line, relative to project-dir; "-"
 # reads stdin). review_trigger=true when stack is nextjs or react AND some changed
 # path is a source file (.js .jsx .ts .tsx .mjs .cjs .mts .cts .mdx .css .scss), a
-# package.json or a next.config.* that sits inside one of app_dirs ("." = anywhere).
+# package.json, next.config.*, tsconfig*.json or lint config (eslint.config.*,
+# .eslintrc*, biome.json[c]) that sits inside one of app_dirs ("." = anywhere).
 #
 # Detection reads files only: no network, no package manager, no jq.
 #   Next.js: a package.json declaring "next" with a string value, OR one of the
@@ -26,9 +27,9 @@
 # node_modules, dot directories and example/fixture/template trees are never
 # searched. Next.js wins over React for `stack=`; app_dirs then lists every Next.js
 # AND React app dir, so a React app beside a Next.js app is still reviewed. A root
-# package.json that names "next" (workspace overrides, resolutions) is ignored when
-# a nested Next.js app exists and the root has neither a next.config.* nor an
-# app/, pages/, src/app/ or src/pages/ directory.
+# package.json that names "next" or "react" (workspace overrides, hoisted dev
+# tooling) is ignored when a nested app exists and the root does not look like an
+# app itself (no next.config.*, index.html, or app/, pages/ or src/ directory).
 # Known limits: a "next"/"react" key outside the dependency objects (a script
 # named "next", peerDependencies, overrides) also matches; the key must be the
 # exact quoted name, so "next-auth", "@next/font" and "react-dom" never match.
@@ -39,7 +40,7 @@ set -euo pipefail
 # --- Arguments ---
 usage() {
   echo "usage: detect-nextjs-react.sh [project-dir] [--changed-files <file>|-]" >&2
-  exit 2
+  exit 1
 }
 ROOT=""
 CHANGED_FILES=""
@@ -61,11 +62,11 @@ done
 ROOT="${ROOT:-.}"
 if [[ -n "${CHANGED_FILES}" && "${CHANGED_FILES}" != "-" && ! -f "${CHANGED_FILES}" ]]; then
   echo "detect-nextjs-react: changed-files list not found: ${CHANGED_FILES}" >&2
-  exit 2
+  exit 1
 fi
 if [[ ! -d "${ROOT}" ]]; then
   echo "detect-nextjs-react: not a directory: ${ROOT}" >&2
-  exit 2
+  exit 1
 fi
 ROOT="${ROOT%/}"
 [[ -n "${ROOT}" ]] || ROOT="/"
@@ -135,20 +136,23 @@ while IFS= read -r rel; do
   fi
 done < <(list_candidate_dirs)
 
-# A root package.json naming "next" beside a nested Next.js app is usually
-# workspace tooling (overrides, resolutions), not an app: drop "." unless the root
-# looks like an app itself (a next.config.* or a router directory).
-root_is_next_app() {
+# A root package.json naming "next" or "react" beside a nested app is usually
+# workspace tooling (overrides, hoisted dev dependencies), not an app: drop "."
+# unless the root looks like an app itself.
+root_is_app() {
   local d
   has_next_config "${ROOT}" && return 0
-  for d in app pages src/app src/pages; do
+  [[ -f "${ROOT}/index.html" ]] && return 0
+  for d in app pages src; do
     [[ -d "${ROOT}/${d}" ]] && return 0
   done
   return 1
 }
-if [[ ${#NEXT_DIRS[@]} -gt 1 && "${NEXT_DIRS[0]}" == "." ]] && ! root_is_next_app; then
-  NEXT_DIRS=("${NEXT_DIRS[@]:1}")
+if [[ ${#ALL_DIRS[@]} -gt 1 && "${ALL_DIRS[0]}" == "." ]] && ! root_is_app; then
   ALL_DIRS=("${ALL_DIRS[@]:1}")
+  if [[ ${#NEXT_DIRS[@]} -gt 0 && "${NEXT_DIRS[0]}" == "." ]]; then
+    NEXT_DIRS=("${NEXT_DIRS[@]:1}")
+  fi
 fi
 
 STACK="none"
@@ -184,7 +188,7 @@ is_review_relevant() {
   local path="$1" base
   base="${path##*/}"
   case "${base}" in
-    package.json | next.config.*) return 0 ;;
+    package.json | next.config.* | tsconfig*.json | eslint.config.* | .eslintrc* | biome.json | biome.jsonc) return 0 ;;
   esac
   case "${path}" in
     *.js | *.jsx | *.ts | *.tsx | *.mjs | *.cjs | *.mts | *.cts | *.mdx | *.css | *.scss) return 0 ;;

@@ -4,11 +4,19 @@ date: 2026-11-26
 slug: feat-nextjs-react-stack-skill
 branch: fix2-nextjs-react-skill
 issue: ISSUE_PENDING
+closes: ISSUE_PENDING
+type: feat
+priority: p2
+domain: engineering
+brand_survival_threshold: none
+lane: cross-domain
 ---
 
 # feat: Next.js and React stack skill wired into plan, work and review
 
 ## Overview
+
+Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed). Issue text: item-6 issue file (GitHub issue pending; PR body uses `Closes #ISSUE_PENDING (item 6)`).
 
 Soleur ships no framework guidance for projects built on Next.js or React, so planning,
 implementation and review of such a project proceed without any framework-specific checks.
@@ -149,6 +157,7 @@ require one).
 - 1.6 External research: framework-docs-researcher ran (lint/format and Next.js 16 conventions);
   upstream skill and licence facts were fetched directly with `gh api`. best-practices-researcher
   not spawned: the upstream skills ARE the best-practice sources and were read at pinned SHAs.
+
 ## Decision: vendor, wrap or reference each upstream source
 
 | Upstream | Licence as published (verified 2026-11-26) | Decision | Why |
@@ -167,8 +176,8 @@ project, and a wrapper that fails when the dependency is absent adds a failure m
 ### Detector
 
 `plugins/soleur/skills/nextjs-react/scripts/detect-nextjs-react.sh [project-dir]` (bash, no
-network, no package manager, no jq). Prints exactly four `key=value` lines on stdout and exits 0;
-exits 2 on bad usage or a missing directory (one stderr line).
+network, no package manager, no jq). Prints four `key=value` lines (five with `--changed-files`) on stdout and exits 0;
+exits 1 on bad usage or a missing directory (one stderr line).
 
 - `stack=nextjs` when any candidate directory (the root, depth 1, depth 2; `node_modules` and dot
   directories pruned) has a `package.json` declaring a `"next"` key with a string value, or a
@@ -203,23 +212,26 @@ The TypeScript/Node branch (`fix2-typescript-node-skill-reviewer`, plan read 202
 adding the same kind of wiring to the same lines. The CTO domain assessment ruled (risk 1-2):
 adopt ONE hand-off contract so the two branches merge by taking one copy of each pointer line,
 and put stack-specific detection only where bytes are not capped. Adopted contract (the
-sibling's):
+sibling's, re-read at its commit `d607812a9` after its v2 plan review cut its shared
+`stack-detect.sh` selector in favour of a signature table):
 
 - `plan-community-discovery.md` (read at plan §1.5, not byte-capped) gets a **Built-in stack
   skills** step, placed FIRST, written as a detector-agnostic table (skill | detect command | match)
   so each stack branch merges as a one-row add. It runs each row's detector, loads every matching
   skill, applies its planning section, and writes a `## Stack Skills` section into the plan: the
-  heading plus one `- soleur:<name>` bullet per skill, followed by the detector's stdout lines.
+  heading plus one `- soleur:<name>` bullet per skill (this row appends its key facts on the same
+  line in parentheses: `- soleur:nextjs-react (stack=nextjs; app_dirs=apps/web)`).
   The file's closing "skip this phase entirely" condition is scoped to Steps 1-4 (agent-finder),
   because a pure Next.js repo has no uncovered stack and would otherwise skip the new step.
 - `plan/SKILL.md` §1.5: rewrite the pointer sentence (net zero or fewer bytes) so the built-in
   stack-skills step always runs; only agent-finder is skipped when no uncovered stack exists.
-- `work/SKILL.md` Phase 1 step 1: a clause of at most 26 bytes that loads the skills named in the
-  plan's `## Stack Skills`.
-- Detection lives in this skill's own detector. On merge with the sibling's shared
-  `plugins/soleur/scripts/stack-detect.sh skills`, the coordinator adds one `nextjs-react` row
-  there that calls this detector (recorded in the PR body as a merge note); until then the
-  Built-in stack skills step names the detector directly.
+- `work/SKILL.md` Phase 1 step 1: the bullet "Review any references or links provided in the plan"
+  gains `; load any listed skills` (25 bytes) — byte-identical to the sibling's planned clause, so
+  the two branches make the same change to that line.
+- Detection lives in this skill's own detector: the signature row for `soleur:nextjs-react` is the
+  detector command (a Glob row cannot compute `app_dirs`, the workspace-tooling drop or the
+  React Native/examples exclusions). On merge, the coordinator keeps one copy of the step and both
+  rows (PR-body merge note).
 
 | Surface | Change | Byte delta target |
 |---|---|---|
@@ -271,7 +283,7 @@ workflow skills. References: `review-checklist.md` (severity-tagged checks), `up
 - `plugins/soleur/test/components.test.ts` (`SKILL_DESCRIPTION_WORD_BUDGET` + the new description's measured word count, headroom stays 21)
 - `knowledge-base/project/components/skills.md` (Development Style row)
 - `knowledge-base/engineering/architecture/diagrams/model.c4` and `model.likec4.json` (skills 108 -> 109, three occurrences)
-- `plugins/soleur/NOTICE` (one ideas-only entry for `vercel-labs/agent-skills`, per the CLO assessment)
+- `plugins/soleur/agents/engineering/research/best-practices-researcher.md` (skill mapping: replace the dead `TypeScript/React → react-best-practices` row with `Next.js/React → nextjs-react`; the sibling replaces the same row with its TypeScript row — merge keeps both)
 
 ## Implementation Phases
 
@@ -297,8 +309,8 @@ workflow skills. References: `review-checklist.md` (severity-tagged checks), `up
 - A dedicated Next.js reviewer agent file (lens-only dimension instead).
 - Detection deeper than two directory levels.
 - Raising `plan`/`work`/`review` byte ceilings (separate reviewed PR per the ratchet; not needed).
-- The shared `plugins/soleur/scripts/stack-detect.sh` selector: the TypeScript/Node branch owns it;
-  the `nextjs-react` row is added at merge time (PR-body merge note).
+- A shared stack selector script (the sibling cut its own); a `plugins/soleur/NOTICE` entry (CLO:
+  not required; DHH/simplicity: ceremony — the record lives in `upstream-sources.md`).
 
 ## Advisor consult and SpecFlow (applied)
 
@@ -364,13 +376,13 @@ liveness_signal:
   configured_in: plugins/soleur/skills/plan/references/plan-community-discovery.md (Built-in stack skills step)
 error_reporting:
   destination: stderr of the detector, surfaced by the calling skill per plan-community-discovery.md ("report its stderr line and continue")
-  fail_loud: "detect-nextjs-react: not a directory: <path>" with exit 2
+  fail_loud: "detect-nextjs-react: not a directory: <path>" with exit 1
 failure_modes:
   - mode: detector false negative on a Next.js app deeper than two levels
     detection: the plan's Research Insights shows stack=none for a repo the author knows is Next.js; the skill documents passing the app dir explicitly
     alert_route: the operator reading the plan; no runtime component
   - mode: detector exits non-zero (missing dir, bad usage)
-    detection: stderr line and exit 2, asserted by the detector test suite
+    detection: stderr line and exit 1, asserted by the detector test suite
     alert_route: calling skill prints the line and continues without the stack skill
 logs:
   where: the agent session transcript
@@ -387,7 +399,9 @@ repo root prints `stack=nextjs` and `app_dirs=apps/web-platform`.
 
 ### Guard 1 — Next.js/React stack detector
 
-**Property.** The detector prints `stack=nextjs` if and only if some directory at depth 0-2 under
+**Property.** (Trigger) with `--changed-files`, `review_trigger=true` iff `stack` is not `none`
+and a changed source/style/`package.json`/`next.config.*` path sits inside an `app_dirs` entry.
+(Stack) The detector prints `stack=nextjs` if and only if some directory at depth 0-2 under
 the project dir (outside `node_modules` and dot directories) declares `next` in a `package.json`
 or holds a `next.config.{js,mjs,ts,mts}`; otherwise `stack=react` iff such a directory declares
 `react`; otherwise `stack=none`.
@@ -409,12 +423,17 @@ line from the same script; none re-implements detection.
 | 6 | Key regex loosened to `next` (unquoted / unanchored) | RED (`next-auth`/`@next/font`-only fixture reports nextjs) |
 | 7 | Next.js precedence inverted (react checked first) | RED (fixture with both keys reports react) |
 | 8 | The final `printf 'stack=%s'` hardcoded to `nextjs` | RED (non-Next fixtures) |
+| 9 | `in_app_dir` drops the trailing `/` (prefix match) | RED (`apps/web-old/page.tsx` triggers against `apps/web`) |
+| 10 | `.tsx` removed from the review extension list | RED (root-app page change no longer triggers) |
+| 11 | `is_web_react` ignores `react-native`/`expo` | RED (React Native / Expo fixtures report react) |
+| 12 | Prune of `examples` removed | RED (`examples/with-next` fixture reports nextjs) |
+| 13 | Workspace-tooling drop removes `.` even when the root has `app/` | RED (root app with `app/` beside `apps/docs` loses `.`) |
+| 14 | `tr -d` newline flattening removed from `declares_dep` | RED (value-on-next-line fixture reports none) |
 
-**Harness rows.** (a) Deleting the suite's final `exit "$FAIL"`-style verdict must make a
-deliberately broken detector exit 0 → the suite's own non-vacuity check (`PASS` count equals the
-declared assertion count) reds instead. (b) Must-PASS non-canonical inputs: a Next.js app with
-no `next.config.*` (package.json only), and a `package.json` with `"next"` under
-`devDependencies` with extra whitespace before the colon.
+**Harness rows.** (a) The verdict is `FAIL == 0 AND PASS == EXPECTED_CASES`; deleting the
+`FAIL` check alone, or a case, must still red (measured in work). (b) Must-PASS non-canonical inputs:
+a Next.js app with no `next.config.*`, `"next"` under `devDependencies` with spacing before the
+colon, and a value on the line after its key.
 
 **Anchor.** Assertions compare the detector's full stdout line by line (`stack=…`, `app_dirs=…`),
 not a substring; nothing in the diff stores a hash or count the guard compares against.
@@ -447,7 +466,7 @@ not a substring; nothing in the diff stores a hash or count the guard compares a
 | `scripts/detect-nextjs-react.sh` | ask 5; brief "add a minimal detection, e.g. `next` in package.json dependencies or next.config.*" | asked |
 | `test/detect-nextjs-react.test.sh` | ask 8 | asked |
 | `plan-community-discovery.md` Built-in stack skills step | — | inferred — justification: plan/work byte ceilings (11/36 B, merge-base anchored) leave no room for inline wiring; this reference is read at §1.5 and is not capped |
-| `plugins/soleur/NOTICE` entry | — | inferred — justification: CLO assessment; the NOTICE header lists projects whose ideas informed Soleur even when no text is copied |
+| `best-practices-researcher.md` mapping row | — | inferred — justification: the existing row points at a skill that does not exist (`react-best-practices`); the researcher would otherwise never route Next.js/React topics to this skill |
 | plan/work/review SKILL.md pointer edits | ask 5 | asked |
 | `review.workflow.js` trigger + dimension | ask 5; brief "a review step/agent prompt that applies the skill" | asked |
 | `review/workflows/README.md` | — | inferred — justification: the README lists conditional dims; leaving it stale contradicts the code |
@@ -458,34 +477,96 @@ not a substring; nothing in the diff stores a hash or count the guard compares a
 ### Split Assessment
 
 - Subsystems touched: 3 — `plugins/soleur`, `README.md`, `knowledge-base`
-- Planned files: 18 | Estimated changed lines: ~650
+- Planned files: 20 | Estimated changed lines: ~750 (counts derived at the last rebase from `sync-readme-counts.sh`, `c4-count-parity.test.sh` and `components.test.ts`, never hand-written)
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR
 
+## Plan Review (consolidated, headless)
+
+Panel: soleur:engineering:review:dhh-rails-reviewer, soleur:engineering:review:kieran-rails-reviewer,
+soleur:engineering:review:code-simplicity-reviewer, and the named devex seat soleur:engineering:cto
+(the only named-panel lens the content activates: tooling files, no UI surface, no product/market
+language). Threshold `none`, so no architecture-strategist/spec-flow escalation (SpecFlow already
+ran at Phase 3). Phase 6.5 sharp-edges pass also folded in here.
+
+**Mechanical (auto-applied):**
+
+- Suite verdict is `FAIL == 0 AND PASS == EXPECTED_CASES` (Kieran 1, sharp-edges 4).
+- Workspace-tooling root drop generalised: a root naming `next` OR `react` beside a nested app is
+  dropped unless it looks like an app (`next.config.*`, `index.html`, `app/`, `pages/`, `src/`);
+  a real root app without a config is kept (Kieran 2, simplicity hidden-assumption 1). Tests added.
+- Trigger also covers `tsconfig*.json` and lint configs inside an app; stdin (`-`) case tested
+  (Kieran 3, 10). Mutation rows 9-14 added to the Guard Contract.
+- Unreachable or failing detector in review = unknown → run the seat (fail open toward the
+  advisory seat), never read as "no Next.js" (Kieran 4). The trigger has no `MECHANICAL_SURFACE_RE`
+  path arm: `app_dirs` needs filesystem access the workflow lacks, and a repo-specific arm would be
+  wrong for user projects — recorded as an exemption beside `bashOnly`.
+- AC5 uses the wrapped syntax check (`new Function`) and a committed bun test that extracts and
+  runs `conditionalDimensions` from the workflow source (Kieran 5, sharp-edges 1).
+- One `## Stack Skills` format: `- soleur:nextjs-react (stack=…; app_dirs=…)`; an out-of-scope
+  detection is written as a plain line `Detected, not in scope: soleur:nextjs-react (…)`, not a
+  `- soleur:` bullet, so work does not load it (Kieran 6). "(detected, not in scope)" is the
+  planner's judgement and is labelled as such (simplicity).
+- Work clause byte-identical to the sibling's: `; load any listed skills` (Kieran 7). Review block
+  kept to one short paragraph; joint headroom re-measured after the coordinator's merges.
+- ACs carry grep targets; the verbatim-overlap check is an AC; mutation and overlap evidence goes to
+  `knowledge-base/project/specs/fix2-nextjs-react-skill/verification.md`, which ship folds into the
+  PR body (Kieran 8, sharp-edges 6-7).
+- Usage errors exit 1 per the constitution (Kieran 10); `${CLAUDE_PLUGIN_ROOT}` in SKILL.md bash
+  blocks follows the existing exception (33 skills, substituted by the loader).
+- Checklist prose matches the detector predicate (simplicity); text drift fixed (four vs five lines,
+  `.mdx`, Engineering note) (Kieran 9, CTO 5).
+- Formatter section: pointer to `soleur:typescript-node` plus only the Next.js additions, with the
+  three role commands listed so item 9's gate can read them without the sibling (CTO 4,
+  sharp-edges 12, DHH 7 — resolved toward the pointer form with a minimal command table).
+- Managed `AGENTS.md` block: do not tell users to commit it; leave it in place (CTO 3).
+- No NOTICE entry (DHH 8; CLO: not required).
+
+**Taste / User-Challenge (persisted to `specs/fix2-nextjs-react-skill/decision-challenges.md`,
+headless):**
+
+- DHH 2 (User-Challenge): drop this branch's plan/work wiring and rely on the sibling. Not applied:
+  the issue's done-when requires plan and work to load the guidance on this branch; the wiring is
+  made byte-identical to the sibling's instead.
+- DHH 3 / simplicity (Taste): drop `--changed-files`. Not applied: the advisor and SpecFlow want the
+  predicate deterministic and tested.
+- DHH 4 / simplicity (Taste): drop `next_agent_rules`/`next_bundled_docs`. Not applied: they answer
+  the brief's "defer to generated rules when present" deterministically.
+- DHH 5 / simplicity (Taste): drop the React Native/Expo exclusion. Not applied: prevents web-only
+  review advice on native apps; 5 lines, tested.
+- DHH 6 (Taste): drop the Guard Contract matrix. Not applied: plan Phase 2.12 requires it.
+- CTO 3 (Taste): add `next_version=` and tag checklist items `[16+]`. Partly applied: version-bound
+  items carry their version in the text (Next.js 15+, 16); no new detector key.
+- CTO 6 (Taste): pin Next.js facts to the `v16.4.6` tag instead of a canary SHA. Not applied: the
+  skills and agent-rules docs live on canary; the record carries `checked 2026-11-26`.
+
 ## Acceptance Criteria
 
-- [ ] AC1 `plugins/soleur/skills/nextjs-react/SKILL.md` exists, passes `components.test.ts` and
-      `grok-harness-invoke.test.ts`, and contains a line equal to `## Formatter and linter defaults`
-      (`grep -c '^## Formatter and linter defaults$'` = 1) and a line naming `soleur:ai-elements`.
-- [ ] AC2 `bash plugins/soleur/skills/nextjs-react/test/detect-nextjs-react.test.sh` passes; it
-      asserts `stack=nextjs` for the Next.js fixtures and `stack=none`/`stack=react` for the
-      non-Next fixtures, and every Guard Contract mutation row reddens it (measured on a sandbox
-      copy, recorded in the PR body).
-- [ ] AC3 Run from this repo root, the detector prints `stack=nextjs` and `app_dirs=apps/web-platform`.
-- [ ] AC4 `plan-community-discovery.md` carries the Built-in stack skills step (detector command,
-      `## Stack Skills` format); `plan/SKILL.md` §1.5 says it always runs; `work/SKILL.md` Phase 1
-      loads the plan's `## Stack Skills`; `review/SKILL.md` carries the Next.js/React block;
-      `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"` passes.
-- [ ] AC5 `review.workflow.js`: `nextjsReact` is in `CLASSIFY_SCHEMA` `required` and
-      `properties`, in the classify prompt, and `conditionalDimensions({ nextjsReact: true })`
-      includes `nextjs-react` while `conditionalDimensions({})` does not (checked by extracting the
-      function in a bun one-liner or test). `node --check` passes on the file.
-- [ ] AC6 `review-tier-parity.test.ts`, `workflow-model-pins.test.ts`,
-      `fix-round-seats.test.sh`, `cursor-name-map.test.ts` pass; `bash scripts/sync-readme-counts.sh
-      --check` passes.
-- [ ] AC7 No third-party text is copied: `upstream-sources.md` records licence, copyright line (or
-      its absence), URL and pinned commit for each upstream source.
-- [ ] AC8 `bash scripts/test-all.sh` (affected gate) passes or every failure is shown pre-existing
+- [ ] AC1 `plugins/soleur/skills/nextjs-react/SKILL.md` passes `components.test.ts` and
+      `grok-harness-invoke.test.ts`; `grep -c '^## Formatter and linter defaults$'` = 1 and
+      `grep -c 'soleur:ai-elements'` >= 1 on it.
+- [ ] AC2 `bash plugins/soleur/skills/nextjs-react/test/detect-nextjs-react.test.sh` prints
+      `41 passed, 0 failed (41/41 cases ran)`; every Guard Contract mutation row, applied to a
+      sandbox copy, makes it exit non-zero (results in `specs/fix2-nextjs-react-skill/verification.md`).
+- [ ] AC3 From this repo root the detector prints `stack=nextjs` and `app_dirs=apps/web-platform`.
+- [ ] AC4 Wiring greps: `plan-community-discovery.md` contains `detect-nextjs-react.sh` and
+      `## Stack Skills`; `plan/SKILL.md` §1.5 line contains `stack skills`; `work/SKILL.md` contains
+      `; load any listed skills`; `review/SKILL.md` contains `review-checklist.md` and
+      `--changed-files`; `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"`
+      exits 0.
+- [ ] AC5 `review.workflow.js`: wrapped syntax check passes; the committed bun test shows
+      `conditionalDimensions({ nextjsReact: true })` includes `nextjs-react`, `conditionalDimensions({})`
+      does not, `nextjsReact` is in the classify schema `required` list, and the `nextjs-react` lens
+      names `review-checklist.md`.
+- [ ] AC6 These pass: `review-tier-parity.test.ts`, `workflow-model-pins.test.ts`,
+      `fix-round-seats.test.sh`, `review-scan-gate.test.sh`, `cto-interface-selector.test.sh`,
+      `harness-model-map.test.ts`, `saturation-fallback.test.ts`, `plan-scope-check.test.ts`,
+      `plan-review-named-panel.test.ts`, `cursor-name-map.test.ts`, `c4-count-parity.test.sh`;
+      `bash scripts/sync-readme-counts.sh --check` and `bash scripts/lint-orphan-test-suites.sh` pass.
+- [ ] AC7 A verbatim-overlap check of `plugins/soleur/skills/nextjs-react/**` against the upstream
+      files at the pinned commits finds no shared sentence of 8+ words and no shared code block
+      (result in `verification.md`).
+- [ ] AC8 `bash scripts/test-all.sh` (affected gate) passes, or every failure is shown pre-existing
       on `main`.
 
 ## Domain Review
@@ -497,11 +578,12 @@ not a substring; nothing in the diff stores a hash or count the guard compares a
 **Status:** reviewed
 **Assessment:** (soleur:engineering:cto) HIGH: three sibling branches were defining the stack-skill
 registry three ways, and the plan/work byte headroom (11/36 B) cannot absorb two branches' pointer
-edits. Ruled: adopt one hand-off contract (the TypeScript/Node branch's `## Stack Skills` section
-+ Built-in stack skills step), keep stack-specific detection in uncapped files, write identical
+edits. Ruled: adopt one hand-off contract (the TypeScript/Node branch's `## Stack Skills` section and
+Built-in stack skills step), keep stack-specific detection in uncapped files, write identical
 pointer intent so the merge keeps one copy. MEDIUM: scope the review trigger to changed files under
 `app_dirs` (this repo's `apps/web-platform` would otherwise trigger on every plugin TS diff);
-the trigger is model-judged by the classify agent (accepted, noted like `bashOnly`); use
+the trigger is model-judged by the classify agent (superseded: the detector now computes
+`review_trigger=` and the classify agent transcribes it — advisor consult); use
 `${CLAUDE_PLUGIN_ROOT}` paths in prose; the lens must name the checklist path. LOW: two styles of
 stack review seat (agent file vs lens-only) — state it in the workflow README. All applied in the
 Wiring section. Optional ADR suggested for the shared registry contract — see Architecture note
@@ -571,6 +653,6 @@ All `unit` layer (shell, synthesized fixtures in a temp dir; no network).
 - Given `node_modules/next/dist/docs/` in the app dir, then `next_bundled_docs=present`.
 - Given React Native or Expo, then stack=none; given root overrides naming next beside apps/web, then app_dirs=apps/web; given examples/with-next only, then none.
 - Given --changed-files: a page in a root app triggers; README-only does not; apps/web-old is not inside apps/web; a React app beside a Next.js app triggers; a non-Next project never triggers.
-- Given a non-existent directory, then exit 2 and a `not a directory` stderr line; given two
-  arguments, exit 2 and a usage line.
+- Given a non-existent directory, then exit 1 and a `not a directory` stderr line; given two
+  arguments, exit 1 and a usage line.
 - Run from this repo root: `stack=nextjs` (QA smoke, integration layer).
