@@ -541,7 +541,7 @@ Do NOT record a "skipped" outcome and proceed — the only terminal states are `
    gh issue create --title "feat: <Feature Title>" --milestone "Post-MVP / Later" --body "..."
    ```
 
-   After creation, read `knowledge-base/product/roadmap.md` (read-only) and, if a more specific phase applies, run `gh issue edit <number> --milestone '<phase>'` (`<phase>`: exact title from `gh api repos/{owner}/{repo}/milestones -q '.[].title'`). If a blocking issue is known, add the edge the roadmap frontier reads: `gh issue edit <number> --add-blocked-by <blocker>`.
+   After creation, read `knowledge-base/product/roadmap.md` (read-only) and, if a more specific phase applies, run `gh issue edit <number> --milestone '<phase>'` (`<phase>`: exact title from `gh api --paginate repos/{owner}/{repo}/milestones -q '.[].title'`). If a blocking issue is known, add the edge the roadmap frontier reads: `gh issue edit <number> --add-blocked-by <blocker>`.
 
    Include in the issue body:
    - Summary of what's being built (from brainstorm)
