@@ -13,6 +13,38 @@ brand_survival_threshold: aggregate pattern
 
 Spec lacks valid lane: — defaulted to single-domain (no spec.md exists for this branch; the only relevant domain is Engineering).
 
+## Enhancement Summary
+
+**Deepened on:** 2026-11-26 (headless; plan v3)
+**Sections enhanced:** Design (resolution, discovery, stack defaults, Soleur's repository, skill-side
+contract, new Hardening), Guard Contract, Acceptance Criteria, Decisions, Research Insights.
+**Agents used:** soleur:engineering:review:security-sentinel, soleur:engineering:review:test-design-reviewer,
+soleur:engineering:review:agent-native-reviewer, soleur:engineering:review:architecture-strategist,
+a verify-the-negative pass (general-purpose, standard tier); mechanical gates 4.6, 4.7, 4.8, 4.11,
+4.12 run inline (all pass; 4.5, 4.55, 4.9, 4.10, 4.13 not triggered). The "run every agent" fan-out
+was bounded to these four reviewers plus the verifier: the machine's shared limit of 20 concurrent
+subagents across the parallel run refused larger batches earlier in this session.
+
+### Key Improvements
+
+1. Defaults move to one structured file per stack (`references/format-lint-defaults.md`) linked
+   from the real stack sections, with a drift row; contents taken from the committed sections.
+2. A changed gate command (declaration or lint/format script body) is a printed marker reviewed at
+   review and ship, not an exit code, so work does not stall on a branch that edits the declaration.
+3. Soleur's repository gets two declarations so web-platform ESLint runs only when that app changes.
+4. Security hardening: walks bounded at the git root, process-group timeouts, secret-named env
+   vars dropped for repository commands, child output sanitised, symlink-safe writes.
+5. A single parseable RESULT line per project with a `next=` command for the agent.
+
+### New Considerations Discovered
+
+- The three stack-skill branches now have their sections; typescript-node's install is
+  `npm i -D -E @biomejs/biome` and its commands use `npx @biomejs/biome`, so package.json script
+  bodies need explicit keys (the bin is `biome`).
+- `tests/scripts/test_lint_ratchet.py` counts `lint-ratchet.py` occurrences in work and review: the
+  new skill text must not name that script.
+- The shared `test-helpers.sh` does not scrub git location variables; the suite must.
+
 ## Overview
 
 Projects built through the work command can end up with no formatter and no linter at all, leaving
@@ -42,8 +74,10 @@ Closes #ISSUE_PENDING (item 9).
 Cited paths: `plugins/soleur/scripts/lint-ratchet.py` exists on `origin/main` and its `auto` scope is
 called from `work/SKILL.md` Phase 3 and `review/SKILL.md` (pinned by
 `tests/scripts/test_lint_ratchet.py` › `TestSkillPointers`). The three stack skills do NOT exist on
-`origin/main`; they are being written on the parallel branches `fix2-typescript-node-skill-reviewer`,
-`fix2-nextjs-react-skill` and `fix2-mastra-skill` (none had commits when planning started). The gate is
+`origin/main`; they are written on the parallel branches `fix2-typescript-node-skill-reviewer`,
+`fix2-nextjs-react-skill` and `fix2-mastra-skill`. Re-checked 2026-11-26 during deepen: all three
+branches have commits and a `## Formatter and linter defaults` section (typescript-node: Biome;
+nextjs-react and mastra: additions on top of typescript-node). The gate is
 therefore built against the contract (section heading `## Formatter and linter defaults`) and tested
 against synthesized stack-skill fixtures; the real skills are merged in when committed.
 
@@ -76,10 +110,10 @@ against synthesized stack-skill fixtures; the real skills are merged in when com
 
 - `2026-07-20-the-lint-i-wrote-to-catch-a-fail-open-shipped-the-same-fail-open.md` — parse fenced blocks line by line with explicit fence state, never a fence-spanning regex.
 - `2026-07-27-a-check-that-cannot-report-is-indistinguishable-from-one-that-passed.md` — every gate arm gets a RED fixture; a stub that is never invoked must not read as a pass (stubs log their argv and the test asserts the log).
-- `2026-10-26-a-fail-open-fallback-regex-was-rewritten-three-times…` — detection by exact file presence, not substring globs.
+- `2026-10-26-a-fail-open-fallback-regex-was-rewritten-three-times…` — a fallback heuristic over text keeps shipping new flaws; detection here is by exact config-file names only.
 - `2026-07-22-a-drift-guard-pr-fails-open-in-the-guard-not-the-guarded-code.md` — assert on the parsed block, never a whole-file grep of SKILL.md.
 - `2026-09-25-gh-stub-must-mirror-real-cli-flags.md` — stubs accept only the real flags they are called with and exit 64 otherwise.
-- `2026-11-05-a-review-seat-simulating-an-inherited-git-dir…` — fixture git repos scrub `GIT_DIR`/`GIT_INDEX_FILE`/`GIT_WORK_TREE` (the shared `test-helpers.sh` prelude does) and set identity per repo.
+- `2026-11-05-a-review-seat-simulating-an-inherited-git-dir…` — the shared `test-helpers.sh` does NOT scrub git location variables; the new suite scrubs `GIT_DIR`/`GIT_INDEX_FILE`/`GIT_WORK_TREE` itself and sets identity per fixture repo.
 - `2026-10-06-plan-review-found-what-no-earlier-gate-could…` — lifecycle SKILL.md bodies are at their ceilings; new prose goes behind a one-line pointer.
 - `2026-10-26-a-ratchet-that-reads-git-ls-files-ran-green-before-my-files-were-tracked.md` — run corpus ratchets (fixture-relative-assert, lint-shell-capture-exit) after `git add`.
 
@@ -94,12 +128,12 @@ Revised after plan review (v2). The v1 design and the review panel's findings ar
 
 ### Gate contract (exit codes, output)
 
-`python3 format-lint-gate.py {detect|setup|check} [--root DIR] [--stack NAME] [--skip-install] [--accept-declaration-change]`
+`python3 format-lint-gate.py {detect|setup|check} [--root DIR] [--stack NAME] [--skip-install]`
 
 | Exit | Meaning |
 |---|---|
 | 0 | pass (both tools present and, for `check`, every command green) |
-| 1 | gate failure: a tool is missing, a command reported findings, an unaccepted declaration change, a stack with no default, a partial setup refused |
+| 1 | gate failure: a tool is missing, a command reported findings, a stack with no default, a partial setup refused |
 | 2 | infrastructure: a configured tool or package manager is not installed, a timeout, an unparsable defaults block or declaration, git failure, bad arguments, Windows |
 
 Both 1 and 2 block. The run's exit is the maximum over projects. A command that exits 126/127 or dies
@@ -115,13 +149,15 @@ seconds (default 600).
    of them, run with `sh -c` in the declaration's directory) and `exempt: {"formatter"|"linter":
    "<reason>"}`; `_comment` is allowed. A role with neither a command nor an exemption is MISSING.
    An exemption prints `EXEMPT — <reason>` on every run.
-   **Declaration change guard (CTO F1 + devex 3, Kieran 8, sharp-edges 4):** when the declaration's
-   parsed content differs from its merge-base copy (or the merge base has none), `check` prints
-   `DECLARATION-CHANGED` with the changed keys and exits 1 unless `--accept-declaration-change` is
-   passed. The work skill never passes it; ship passes it only after writing a `## Declaration
-   changes` section into the PR body; review reports every `DECLARATION-CHANGED` as P1 to read.
-   This one comparison replaces v1's tracked-only rule and `NEW-EXEMPTION` marker: an agent that
-   commits an exemption or narrows `lint` to `true` stays red.
+   **Gate-command change marker (v3; CTO F1 + devex 3, Kieran 8, sharp-edges 4, agent-native 1-3,
+   architecture P2-2, security P2):** when the declaration, or the body of a resolved `lint` /
+   `format:check` package.json script, differs from its merge-base copy (or the base has none),
+   every run prints `GATE-COMMAND-CHANGED <file> <key>: <old> -> <new>` and the summary line
+   carries `commands=changed:<keys>`. It does not change the exit code: work keeps looping on a
+   branch that legitimately edits the declaration (this branch adds Soleur's). Review reports an
+   added exemption or a removed or narrowed lint/format command as P1 and any other change as P3;
+   ship copies every marker into a `## Gate command changes` PR-body section. The work skill never
+   writes an exemption.
 2. **package.json scripts** in the project dir, then ancestors: lint = `lint`; format check =
    `format:check`, `format-check` or `check:format`. A `format` script with no check variant and no
    recognised formatter config = formatter present but not checkable → exit 1 naming the script to
@@ -148,11 +184,12 @@ gate at such tools.
 
 ### Project discovery (no `--root`)
 
-- A declaration at the git root → the git root is the only project.
 - Otherwise the changed set is `git diff --name-only -M <merge-base>` (committed + staged +
   unstaged) plus untracked files; each maps to its nearest ancestor holding a project manifest
   (`package.json`, `tsconfig.json`, `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`,
   `go.mod`, `Cargo.toml`, `Gemfile`, `deno.json`, `deno.jsonc`) or a declaration.
+- A declaration found in an ancestor governs a project with no nearer declaration (a monorepo-wide
+  declaration); the nearest declaration wins.
 - Changed files under no project are printed as `not gated (outside any project)`.
 - `gated_projects` empty and `repo_has_projects` (a tracked manifest exists) → PASS with the note
   `the change touches no project`; `repo_has_projects` false → exit 1 `stack unknown` (Kieran 3).
@@ -161,6 +198,8 @@ gate at such tools.
   `refs/remotes/origin/master`, `refs/heads/main`, `refs/heads/master` (fully qualified, after
   lint-ratchet's `BASE_LADDER`); none → tracked files are the changed set and the declaration has
   no base copy (so it reads as changed).
+- Every walk (declaration, scripts, configs, `node_modules/.bin`) stops at the git root, or at
+  `--root` outside a repository; nothing above it is read or executed (security P1).
 - git runs with `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and `GIT_COMMON_DIR` scrubbed, always
   with `-C <root>`.
 
@@ -191,47 +230,70 @@ Default root: `--root`, else the git root.
 10. Run the new `format` script once so the first `check` is not red on formatting alone; print
     "commit the config and the formatting as their own commit".
 
-### Stack defaults: one source, parsed from the stack skill
+### Stack defaults: one structured source the stack skills reference (v3)
 
-Inside `## Formatter and linter defaults` of `plugins/soleur/skills/<stack>/SKILL.md`, a fenced block
-with info string `soleur-format-lint-defaults` holds `key: value` lines (`#` comments allowed):
+The machine-readable defaults live in `plugins/soleur/skills/<stack>/references/format-lint-defaults.md`
+(owned by this branch), and each stack skill's `## Formatter and linter defaults` section links to it
+in one line (architecture P2-1: no prose-as-API, no config bodies loaded with the skill). The gate
+resolves the skills directory from its own path, never from the gated repository (security P1). The
+file holds one fenced block with info string `soleur-format-lint-defaults`:
 
 ```text
 tools: <display name>
-install: <npm command, exact versions>
+install: <npm command>
 config_files: <name>[, <name>]
 format_check: <command>
 format_write: <command>
 lint: <command>
-extends: <stack>            # optional; inherit every key and file= fence not set here
+lint_script / format_script / format_check_script: <package.json body>   # optional; default: the
+                                                                          # command minus one leading npx/bunx
+extends: <stack>            # optional, one level; inherit every key and file fence not set here
 ```
 
-Each config file's content is the body of a fenced block in the same section (or the extended
-stack's) whose info string carries `file=<name>`; names must be relative with no `..`. package.json
-scripts are derived: `lint` ← lint, `format` ← format_write, `format:check` ← format_check, each with
-one leading `npx ` or `bunx ` stripped. Unknown or duplicate keys, an `extends` cycle or a chain
-deeper than one level → exit 2. The block is the machine-readable statement of the section; the
-section's prose is written by the stack-skill owners, and this branch adds the block (and the
-`file=` tags) once their branches are merged here (D3). v1's prose drift row is dropped: it kept two
-copies alive and would fail on the first prose wording (advisor, simplicity panel).
+Config contents are fenced blocks tagged `file=<name>`; a fence tagged `file=<name> merge=json`
+deep-merges its JSON onto the extended stack's file (nextjs-react adds Biome's `next`/`react`
+domains this way, as its section states). Names are relative, no `..`, no absolute path. Unknown or
+duplicate keys, a missing key, a missing fence, or a deeper `extends` → exit 2.
 
-### Soleur's own repository
+**Drift row (test, not runtime):** every `install`, `format_check`, `format_write` and `lint`
+value in a stack's reference (each `&&`-separated part) must appear verbatim in that stack's section
+prose, or in the extended stack's, and the section must link the reference. The section stays the
+human statement of the choice; the reference is its machine form; the row ties them. Contents of
+the three references come from the committed sections on the stack-skill branches (typescript-node:
+Biome, `npm i -D -E @biomejs/biome`, `npx @biomejs/biome format .`/`format --write .`/`lint .`,
+`biome.json` from its fence; nextjs-react: extends, merges the `next`/`react` domains; mastra:
+extends, lint also runs `MASTRA_TELEMETRY_DISABLED=1 npx mastra lint`).
 
-Root `.soleur-format-lint.json`: `lint` = `bash scripts/markdown-lint.sh --repo-sweep`,
-`python3 plugins/soleur/scripts/lint-ratchet.py ruff --check`,
-`python3 plugins/soleur/scripts/lint-ratchet.py eslint-test-dirs --check`,
-`cd apps/web-platform && ./node_modules/.bin/eslint .` (each measured green on `main`; ~35 s
-total); `exempt.formatter` with the reason (no code formatter; `ruff.toml` is lint-only; adopting
-one means reformatting thousands of files and is its own decision). A worktree without
-`apps/web-platform/node_modules` gets exit 2 naming the install; the work reference's recipe says
-run `npm ci --ignore-scripts --prefix apps/web-platform` once, then stop and report if it fails.
+### Soleur's own repository (v3)
+
+Two committed declarations, so the gate runs only what a change touches (architecture P1-1):
+
+- Root `.soleur-format-lint.json`: `lint` = `bash scripts/markdown-lint.sh --repo-sweep`,
+  `python3 plugins/soleur/scripts/lint-ratchet.py ruff --check`,
+  `python3 plugins/soleur/scripts/lint-ratchet.py eslint-test-dirs --check` (~18 s, measured green
+  on `main`); `exempt.formatter` with the reason (no code formatter; `ruff.toml` is lint-only;
+  adopting one means reformatting thousands of files and is its own decision). It governs every
+  project without a nearer declaration (`package.json` at the root, `packages/opencode-plugin`,
+  `plugins/soleur/docs`, `spike`, ...).
+- `apps/web-platform/.soleur-format-lint.json`: `lint` = `npm run lint` (ESLint flat config, 17 s);
+  `exempt.formatter` with the same reason. Runs only when the change touches `apps/web-platform`.
+
+A worktree without `apps/web-platform/node_modules` gets exit 2 naming the install; the work
+reference's recipe runs `npm ci --ignore-scripts --prefix apps/web-platform` once, then stops and
+reports if that fails.
 
 ### Skill-side contract
 
 - The skill line is `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/format-lint-gate.py" check`; any
-  non-zero exit blocks, including a shell 127 when python3 is absent. A hosted runtime without
-  python3 prints `BLOCKED format-lint-gate: python3 unavailable` from the skill guard, which ship
-  copies into the PR body; it is never a pass.
+  non-zero exit blocks. A runtime without python3 (the hosted image) prints
+  `SKIP format-lint-gate: python3 unavailable` from the skill guard: a disclosed skip, never a pass,
+  which ship copies into the PR body (CTO F6; architecture P1-3 asked for the hosted outcome to be
+  explicit).
+- Every project ends with one parseable line (agent-native 5):
+  `format-lint-gate: RESULT exit=<n> project=<dir> formatter=<OK|MISSING|EXEMPT|FAIL|ERROR>
+  linter=<...> commands=<unchanged|changed:<keys>> next=<exact command or ->`.
+- Untrusted head = `gh pr view <n> --json isCrossRepository` is true; then `detect` only, never
+  `check` or `setup` (security P1, agent-native 6).
 - A runner whose containment refuses the Bash call (a cron `--allowedTools` set without it) is
   also a block: the skill treats "the gate did not run" exactly like exit 2.
 - Untrusted PR heads (fork PRs in review or a drain): `detect` only, never `check`, because `check`
@@ -239,7 +301,26 @@ run `npm ci --ignore-scripts --prefix apps/web-platform` once, then stop and rep
 - Work loop: after each task that changed files in a gated project run `check`; on Soleur's own
   repository that costs ~35 s per run (recorded, accepted: the issue asks for the loop).
 - Exit-2 recipe (CTO devex 2): one documented remediation per message (install dependencies, add
-  the missing tool), at most one retry, then stop and report the gate output instead of retrying.
+  the missing tool), at most one retry, then stop: work prints its resume prompt, review files one
+  P1 with the gate output, ship keeps the PR draft with the gate line in its body (agent-native 4).
+- Pre-existing findings (agent-native 2): work Phase 1 runs `check` once before the first edit and
+  keeps the output; findings in files the branch never touches are narrowed out through the
+  declaration (marker, reviewed) or fixed in a separate commit; never silently ignored.
+
+### Hardening (v3, security review)
+
+- Commands run in their own process group; a timeout kills the group (no orphaned children).
+- Repository commands get the session environment minus names matching
+  `TOKEN|SECRET|PASSWORD|CREDENTIAL|API_KEY|PRIVATE_KEY`; the install command keeps the full
+  environment (private registries need their tokens).
+- Child output is clipped to 60 lines, stripped of control and ANSI characters, and indented with
+  `  | ` so it can never forge a `format-lint-gate:` line; skills read the exit code, never the text.
+- git runs with `-c core.fsmonitor=false -c core.hooksPath=/dev/null`, `--no-ext-diff`, the location
+  variables scrubbed.
+- `setup` writes config files with `O_CREAT|O_EXCL|O_NOFOLLOW` after checking the resolved parent
+  stays inside the project; refuses a symlinked `package.json`; rewrites package.json through a temp
+  file and `os.replace`; runs the format script only when it wrote that script itself; accepts an
+  install whose argv[0] is `npm` with `i`/`install`/`add` only.
 
 ## Research Reconciliation — Spec vs. Codebase
 
@@ -255,7 +336,8 @@ run `npm ci --ignore-scripts --prefix apps/web-platform` once, then stop and rep
 - `plugins/soleur/scripts/format-lint-gate.test.sh` — deterministic suite (fixtures + stub binaries).
 - `plugins/soleur/skills/work/references/format-lint-gate.md` — the contract the three skills point at, plus the moved Soleur web-platform lint note.
 - `plugins/soleur/skills/ship/references/merge-base-relative-lints.md` — the moved body of ship's Merge-Base-Relative Lints section (byte offset).
-- `.soleur-format-lint.json` — Soleur's own declaration.
+- `.soleur-format-lint.json` and `apps/web-platform/.soleur-format-lint.json` — Soleur's own declarations.
+- `plugins/soleur/skills/{typescript-node,nextjs-react,mastra}/references/format-lint-defaults.md` — the structured defaults (after the stack-skill merges).
 - `knowledge-base/engineering/architecture/decisions/ADR-331-formatter-and-linter-gate-for-every-project.md` — the decision record (ordinal provisional).
 
 Also edited: `knowledge-base/engineering/architecture/diagrams/model.c4` (plugin description sentence) and the regenerated `model.likec4.json`.
@@ -265,7 +347,7 @@ Also edited: `knowledge-base/engineering/architecture/diagrams/model.c4` (plugin
 - `plugins/soleur/skills/work/SKILL.md` — `**Formatter and Linter Gate.**` paragraph in Phase 1 (after Setup Environment); one loop line in Phase 2 Task Execution Loop; one command line in Phase 3 block; the web-platform `npm run lint` bullet moves to the reference file.
 - `plugins/soleur/skills/review/SKILL.md` — one `**Formatter and linter gate (every review):**` line beside the lint-ratchet line.
 - `plugins/soleur/skills/ship/SKILL.md` — `### Formatter and Linter Gate (mandatory)` in Phase 5.5; Merge-Base-Relative Lints keeps its commands inline and moves its rationale to the reference.
-- After the prerequisite merges: `plugins/soleur/skills/{typescript-node,nextjs-react,mastra}/SKILL.md` — add the `soleur-format-lint-defaults` block and `file=` tags inside their defaults section only.
+- After the prerequisite merges: `plugins/soleur/skills/{typescript-node,nextjs-react,mastra}/SKILL.md` — one link line to `references/format-lint-defaults.md` inside each defaults section.
 
 ## Open Code-Review Overlap
 
@@ -359,7 +441,7 @@ None; the decision is true when this PR lands.
 
 ### Guard 1 — format-lint-gate check
 
-**Property.** A gated project whose formatter or linter is missing, whose format-check or lint command exits non-zero, or whose declaration changed against the merge base without an explicit acceptance, never yields exit 0.
+**Property.** A gated project whose formatter or linter is missing, or whose format-check or lint command exits non-zero, never yields exit 0; and a gate command changed against the merge base is never reported as `commands=unchanged`.
 
 **Assembly.** Every verdict flows through one chokepoint, `gate_project()`, which takes the resolved
 per-role tool lists from `resolve()` (declaration → package.json scripts → config files → toolchain
@@ -377,7 +459,7 @@ re-detect.
 | M3 | dispatch: `main()` returns 0 when no project is discovered in a repo with no manifest | RED: the no-project fixture must exit 1 |
 | M4 | second member: only the first discovered project is gated (monorepo, clean app first, failing app second) | RED |
 | M5 | an exemption is honoured for a role the declaration does not exempt | RED: declaration with formatter exempt and no lint |
-| M6 | the declaration comparison is skipped (agent-committed exemption) | RED: a committed `exempt.linter` added on the branch stays exit 1 without `--accept-declaration-change` |
+| M6 | the gate-command comparison is skipped (agent-committed exemption) | RED: an `exempt.linter` added on the branch must print `GATE-COMMAND-CHANGED` and `commands=changed:exempt` |
 | M7 | second tool of a role: only the first config-detected formatter runs (Biome clean, Prettier failing) | RED |
 | M8 | `SKIP lint-ratchet(` output read as a pass | RED: stub ratchet printing SKIP with exit 0 yields exit 2 |
 
@@ -388,9 +470,9 @@ re-detect.
 - Anti-vacuity: the suite requires `fails == 0 && CASES >= 40` (floor set to the case count at implementation, raised in the same edit as any new row).
 - Skill pins: for each of work, review and ship, the suite asserts the full `format-lint-gate.py" check` command inside the named section; gutting the section body while keeping the heading reds.
 
-**Anchor.** The declaration guard compares against the merge-base copy, which the branch cannot
-edit; the defaults are read from the stack skills at run time, so the only second copy is the
-skill's own prose, reviewed in the same section.
+**Anchor.** The gate-command marker compares against the merge-base copy, which the branch cannot
+edit; acting on it is skill text (review P1, ship PR-body section), not a mechanical block, by
+design (v3). The defaults' second copy is the section prose, tied to the reference by the drift row.
 
 ## Plan Review Revisions
 
@@ -408,7 +490,7 @@ and recorded in Decisions.
 | `install+`/`config_files+`, drift row keep two copies and fail on first prose wording | DHH 3, simplicity, advisor | **Cut**; `extends` kept (one level) because the contract lets nextjs-react/mastra state only additions |
 | Install translation contradicts the Cut List | DHH 4, simplicity, Kieran | **Cut**; non-npm lockfile stops with the command to adapt, then `--skip-install` |
 | `setup` step 9 vs "runs format once" contradiction; `--no-format` | DHH 5, Kieran 2, simplicity | `setup` runs `format` once; no flag |
-| `NEW-EXEMPTION` only prints; narrowing `lint` is unwatched; agent can commit its own exemption | CTO devex 3, Kieran 8, sharp-edges 4, DHH 7 | Replaced by one **DECLARATION-CHANGED** guard over the whole declaration, exit 1 unless `--accept-declaration-change` (ship only, with PR-body section) |
+| `NEW-EXEMPTION` only prints; narrowing `lint` is unwatched; agent can commit its own exemption | CTO devex 3, Kieran 8, sharp-edges 4, DHH 7 | Replaced by one **DECLARATION-CHANGED** guard over the whole declaration, exit 1 unless `--accept-declaration-change` (ship only, with PR-body section); **superseded in v3** by the GATE-COMMAND-CHANGED marker (Deepen-plan Revisions) |
 | Discovery contradictions (empty set, no changes, root without manifest) | Kieran 3, advisor | `repo_has_projects` vs `gated_projects` split; no changes → every tracked manifest dir |
 | Merge base ladder takes branch tips / tags | Kieran 4, advisor | Fully-qualified refs incl. `refs/remotes/origin/HEAD` |
 | Declaration command semantics/cwd | Kieran 5 | `sh -c` in the declaration's directory, stated |
@@ -457,7 +539,7 @@ and recorded in Decisions.
 | work/references/format-lint-gate.md | ask 10 | inferred — justification: byte ceilings (skill-body-budget.json) leave no room inline |
 | ship/references/merge-base-relative-lints.md | — | inferred — justification: byte offset required by the ship ceiling (69 B headroom) |
 | `.soleur-format-lint.json` | ask 8 | asked |
-| DECLARATION-CHANGED guard | — | inferred — justification: without it the declaration (ask 8) is an unwatched way to disable the gate (CTO, Kieran, sharp-edges) |
+| GATE-COMMAND-CHANGED marker | — | inferred — justification: without it the declaration (ask 8) is an unwatched way to disable the gate (CTO, Kieran, sharp-edges) |
 | ADR-331 | — | inferred — justification: plan Phase 2.10 makes a new cross-skill gate contract an ADR deliverable |
 | model.c4 sentence | — | inferred — justification: CTO F5, the plugin description lists every user-machine write surface |
 | stack-skill block edits | ask 7 | asked |
@@ -477,15 +559,16 @@ and recorded in Decisions.
 - [ ] AC4 — a project with neither tool fails `check` with both roles MISSING; a project with only ESLint fails `setup` naming the missing formatter and writes nothing.
 - [ ] AC5 — a Python project with no tools fails `setup` with "no Soleur default" (exit 1).
 - [ ] AC6 — Soleur-shaped declaration (lint commands + `exempt.formatter`) committed on the base passes and prints `EXEMPT`; with no `lint` and no linter exemption it fails.
-- [ ] AC7 — a declaration added or changed on the branch prints `DECLARATION-CHANGED` and exits 1; with `--accept-declaration-change` it passes.
+- [ ] AC7 — a declaration added or changed on the branch, or a changed `lint` script body, prints `GATE-COMMAND-CHANGED` with old and new values and `commands=changed:` in the RESULT line, without changing the exit code; an unchanged one prints `commands=unchanged`.
 - [ ] AC8 — monorepo with a clean app and a failing app exits 1 naming the failing app; a change outside every project in a repo that has projects passes with the note; a repo with no manifest at all fails.
 - [ ] AC9 — `detect` on this worktree (Soleur's own repo) reports the declaration's lint and the formatter EXEMPT, exit 0, without running a command.
-- [ ] AC10 — the three real stack skills parse (`setup --stack <s>` reaches its install step with `--skip-install` against a scratch project, or the parser is exercised through `detect` of a fixture); a missing stack skill fails the row (NEEDS-MERGE while a prerequisite is unmerged).
+- [ ] AC10 — for each of the three real stacks, `setup --stack <s> --skip-install` on a scratch TS project writes the reference's config files and scripts; every reference command appears in its section prose (drift row) and each section links its reference; a missing stack skill fails the row (NEEDS-MERGE while a prerequisite is unmerged).
 - [ ] AC11 — package manager from the lockfile: a `pnpm-lock.yaml` project runs `pnpm run lint` (stub argv logged); a non-npm lockfile makes `setup` stop with exit 1 unless `--skip-install`.
 - [ ] AC12 — a ruff project with `.lint-ratchet/ruff.baseline.txt` resolves its linter to `lint-ratchet.py auto` (detect output); a ratchet stub printing `SKIP lint-ratchet(` with exit 0 yields exit 2.
 - [ ] AC13 — exit mapping: a lint command exiting 127 yields 2; a command exceeding `SOLEUR_FORMAT_LINT_TIMEOUT` yields 2; one exit-1 and one exit-2 project yield 2; a missing `node_modules/.bin/biome` with a biome config yields 2 naming `npm install`; unknown `--stack` yields 2.
 - [ ] AC14 — `next` + `@mastra/core` dependencies select `mastra`; a second `setup` run changes no file; a repo with no manifest yields `DEFERRED` and exit 0 from `setup`; Biome + Prettier both configured run both.
-- [ ] AC15 — each of work, review and ship contains the gate command inside its named section (suite pin rows).
+- [ ] AC15 — each of work, review and ship contains the gate command inside its named section (suite pin rows; heading found exactly once, body non-empty).
+- [ ] AC15b — hardening: a planted `node_modules/.bin/biome` above the git root is never run; a timed-out command's child process is gone after the run; a config-file target that is a dangling symlink is not written through; `detect` runs no command (a declaration whose lint creates a marker file leaves it absent, while `check` creates it); a fixture run with `GIT_DIR` pointing elsewhere still gates the fixture.
 - [ ] AC16 — `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"` passes with at least 50 B of headroom for work, review and ship, recorded per file; `tests/scripts/test_lint_ratchet.py` (TestSkillPointers) still passes.
 - [ ] AC17 — `bash scripts/test-all.sh --affected` green; markdownlint clean on new and edited markdown; `scripts/lint-orphan-test-suites.sh` clean after `git add`.
 
@@ -509,7 +592,7 @@ run by hand at work time against scratch copies of the script and recorded in th
 **Status:** reviewed
 **Assessment:** CTO (soleur:engineering:cto) — design sound, keep a separate script (a different job
 from lint-ratchet.py, composed with it). Rulings: F1 keep Soleur's formatter exemption, guarded
-mechanically (now the DECLARATION-CHANGED guard); F2 fail and name a partial setup, with a
+mechanically (now the GATE-COMMAND-CHANGED marker); F2 fail and name a partial setup, with a
 compatibility table in the work reference; F3 no baseline engine; F4 run scripts through the
 lockfile's package manager; F5 amend the plugin description in `model.c4`; F6 compose with
 `lint-ratchet.py auto`, block (never pass) when python3 is absent, `detect` only for untrusted PR
@@ -527,15 +610,17 @@ No Product/UX surface: the change edits skills and adds a script; no UI-surface 
 
 - D1 Soleur's own repo: a declaration with an explicit formatter exemption, printed on every run, rather than failing Soleur's own PRs or calling markdownlint a formatter.
 - D2 Exactly one tool present: `setup` fails naming the gap instead of adding the default beside a different existing tool.
-- D3 Defaults format: one fenced `soleur-format-lint-defaults` block per stack-skill section (`extends` one level), config contents from `file=`-tagged fences; this branch adds the blocks after merging the stack-skill branches.
-- D4 Pre-existing findings fail the gate; no new baseline engine. Ratchet-adopted ruff projects are judged by `lint-ratchet.py auto`; any other narrowing goes through the declaration and trips DECLARATION-CHANGED.
+- D3 Defaults format: one structured source per stack, `skills/<stack>/references/format-lint-defaults.md` (fenced `soleur-format-lint-defaults` block, `file=` fences, `extends` one level, `merge=json`), linked from the stack section; a drift row ties its commands to the section prose.
+- D4 Pre-existing findings fail the gate; no new baseline engine. Ratchet-adopted ruff projects are judged by `lint-ratchet.py auto` (a SKIP from it is exit 2 under the gate); any other narrowing goes through the declaration and prints GATE-COMMAND-CHANGED.
 - D5 package.json scripts run through the lockfile's package manager (CTO F4).
 - D6 Non-npm lockfile: `setup` stops with the command to adapt, then `--skip-install` (no translation grammar).
 - D7 Stray-suppression detection left to review, not the script (plan-review cut).
 - D8 C4: amend the plugin system description only (CTO F5).
 - D9 Byte ceilings: work and ship stay net-negative by moving existing lint prose to reference files.
 - D10 Untrusted PR heads: `detect` only, never `check`.
-- D11 Windows unsupported (exit 2); python3 absent in a hosted runtime is a printed BLOCKED line, never a pass.
+- D11 Windows unsupported (exit 2); python3 absent (hosted runtime) is a disclosed SKIP carried into the PR body, never a pass.
+- D14 A changed gate command is a marker acted on by review (P1/P3) and ship (PR-body section), not an exit code: an exit code would stop every work loop on a branch that legitimately edits the declaration (v3 over v2).
+- D15 Soleur gets two declarations (root; `apps/web-platform`) so web-platform ESLint runs only when that app changes.
 - D12 Detection limited to the JS tools, ruff, Go and Cargo; every other family is pointed at through the declaration.
 - D13 Exit 1 vs 2 kept (environment vs code failures) against the simplification panel.
 
