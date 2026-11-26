@@ -1,7 +1,8 @@
 # Next.js and React review checklist
 
-`soleur:review` applies this checklist to a diff when the detector reports `stack=nextjs` or
-`stack=react` and a changed file sits under one of its `app_dirs` (or is a `next.config.*`). Skip
+`soleur:review` applies this checklist to a diff when the detector's `--changed-files` mode prints
+`review_trigger=true`: the project is Next.js or React and a changed source, style, `package.json`
+or `next.config.*` file sits inside one of its `app_dirs`. Skip
 items marked **(Next.js)** when `stack=react`. Before reporting a finding about a framework API,
 check the installed version's docs (`node_modules/next/dist/docs/` when present): a finding that
 contradicts them is a false positive.

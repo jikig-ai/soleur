@@ -13,7 +13,7 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DETECTOR="${DETECTOR:-${SCRIPT_DIR}/../scripts/detect-nextjs-react.sh}"
-EXPECTED_CASES=30
+EXPECTED_CASES=37
 
 : "${TMPDIR:=/tmp}"
 WORK="$(mktemp -d "${TMPDIR%/}/detect-nextjs-react-test.XXXXXX")"
@@ -73,15 +73,16 @@ expect_error() {
 
 # expect_trigger LABEL DIR WANT CHANGED_PATH...  (last stdout line must be review_trigger=WANT)
 expect_trigger() {
-  local label="$1" dir="$2" want="$3" list got rc
+  local label="$1" dir="$2" want="$3" list got rc base
   shift 3
   list="${WORK}/changed-$((RAN + 1)).txt"
   printf '%s\n' "$@" >"${list}"
   got="$(bash "${DETECTOR}" "${dir}" --changed-files "${list}" 2>&1)"
   rc=$?
+  # The full stdout must be the plain four-line report plus exactly one trigger line.
+  base="$(bash "${DETECTOR}" "${dir}" 2>&1)"
   RAN=$((RAN + 1))
-  if [[ ${rc} -eq 0 && "$(printf '%s\n' "${got}" | wc -l | tr -d ' ')" == "5" \
-    && "${got##*$'\n'}" == "review_trigger=${want}" ]]; then
+  if [[ ${rc} -eq 0 && "${got}" == "${base}"$'\n'"review_trigger=${want}" ]]; then
     echo "PASS: ${label}"
     PASS=$((PASS + 1))
   else
@@ -103,6 +104,10 @@ d="$(fixture next-devdep-spacing)"
 put "${d}/package.json" '{ "devDependencies": { "next"   :   "^16.0.0" } }'
 expect "next under devDependencies with spacing before the colon" "${d}" nextjs "." absent absent
 
+d="$(fixture next-value-next-line)"
+put "${d}/package.json" "$(printf '{\n  "dependencies": {\n    "next":\n      "16.4.6"\n  }\n}')"
+expect "a value on the line after the key still matches" "${d}" nextjs "." absent absent
+
 d="$(fixture next-config-mts-only)"; put "${d}/next.config.mts" "export default {};"
 expect "next.config.mts alone selects nextjs" "${d}" nextjs "." absent absent
 
@@ -120,7 +125,17 @@ expect "two Next.js apps are both listed" "${d}" nextjs "apps/a apps/b" absent a
 
 d="$(fixture next-beats-react)"; put "${d}/apps/spa/package.json" "${REACT_PKG}"
 put "${d}/apps/site/package.json" "${NEXT_PKG}"
-expect "Next.js wins when a React-only app sits beside it" "${d}" nextjs "apps/site" absent absent
+expect "Next.js wins; the React app beside it is still listed" "${d}" nextjs "apps/site apps/spa" absent absent
+
+d="$(fixture root-overrides)"
+put "${d}/package.json" '{ "private": true, "pnpm": { "overrides": { "next": "16.4.6" } } }'
+put "${d}/apps/web/package.json" "${NEXT_PKG}"
+expect "root overrides naming next are ignored beside a nested app" "${d}" nextjs "apps/web" absent absent
+
+d="$(fixture root-app-no-config)"; put "${d}/package.json" "${NEXT_PKG}"
+put "${d}/app/page.tsx" "export default function Page() { return null; }"
+put "${d}/apps/docs/package.json" "${NEXT_PKG}"
+expect "a root app with an app/ dir but no config is kept beside a nested app" "${d}" nextjs ". apps/docs" absent absent
 
 # --- Managed agent rules and bundled docs ---
 d="$(fixture rules-present)"; put "${d}/package.json" "${NEXT_PKG}"
@@ -145,6 +160,18 @@ expect "React-only app reports react" "${d}" react "." absent absent
 
 d="$(fixture node-service)"; put "${d}/package.json" "${NODE_PKG}"
 expect "Node service reports none" "${d}" none "" absent absent
+
+d="$(fixture react-native)"
+put "${d}/package.json" '{ "dependencies": { "react": "19.1.0", "react-native": "0.81.0" } }'
+expect "React Native app reports none" "${d}" none "" absent absent
+
+d="$(fixture expo)"
+put "${d}/package.json" '{ "dependencies": { "react": "19.1.0", "expo": "54.0.0" } }'
+expect "Expo app reports none" "${d}" none "" absent absent
+
+d="$(fixture examples-only)"; put "${d}/package.json" "${NODE_PKG}"
+put "${d}/examples/with-next/package.json" "${NEXT_PKG}"
+expect "examples/ trees are never searched" "${d}" none "" absent absent
 
 d="$(fixture lookalike-keys)"
 put "${d}/package.json" '{ "dependencies": { "next-auth": "5.0.0", "@next/font": "14.0.0", "react-dom": "19.3.1" } }'
@@ -182,6 +209,10 @@ expect_trigger "monorepo: a sibling dir sharing the app prefix does not trigger"
 d="$(fixture trig-react)"; put "${d}/package.json" "${REACT_PKG}"
 expect_trigger "React-only app: a changed component triggers" "${d}" true "src/App.jsx"
 
+d="$(fixture trig-mixed)"; put "${d}/apps/site/package.json" "${NEXT_PKG}"
+put "${d}/apps/spa/package.json" "${REACT_PKG}"
+expect_trigger "mixed monorepo: a change in the React app triggers" "${d}" true "apps/spa/src/page.mdx"
+
 d="$(fixture trig-none)"; put "${d}/package.json" "${NODE_PKG}"
 expect_trigger "non-Next project never triggers" "${d}" false "src/index.ts" "package.json"
 
@@ -196,4 +227,5 @@ if [[ ${RAN} -ne ${EXPECTED_CASES} ]]; then
   echo "FAIL: ran ${RAN} cases, expected ${EXPECTED_CASES}"
   exit 1
 fi
-[[ ${FAIL} -eq 0 ]]
+# The verdict is PASS == EXPECTED_CASES, so deleting a FAIL branch or a case cannot go green.
+[[ ${FAIL} -eq 0 && ${PASS} -eq ${EXPECTED_CASES} ]]

@@ -300,6 +300,37 @@ workflow skills. References: `review-checklist.md` (severity-tagged checks), `up
 - The shared `plugins/soleur/scripts/stack-detect.sh` selector: the TypeScript/Node branch owns it;
   the `nextjs-react` row is added at merge time (PR-body merge note).
 
+## Advisor consult and SpecFlow (applied)
+
+**Advisor consult (Phase 4.5, `fable` tier, curated payload):** (1) write the Built-in stack skills
+step once as a detector-agnostic table placed first, and scope the file's closing skip condition to
+the agent-finder steps — applied (Wiring). Stacking on the sibling's contract commit is not possible
+(nothing committed there yet; this item may not wait on it per the brief) — recorded as a merge
+note instead. (2) Move the review-trigger predicate into the detector so the classify agent only
+transcribes — applied (`--changed-files`, `review_trigger=`).
+
+**SpecFlow (soleur:product:spec-flow-analyzer) dispositions:**
+
+| # | Gap | Disposition |
+|---|---|---|
+| P1-1 | Workflow cannot find the detector outside the Soleur repo | Classify prompt names the repo path and the installed-plugin fallback; an unreachable detector sets the trigger false and says "nextjs-react detection unavailable" in the rationale. The prose review path uses `${CLAUDE_PLUGIN_ROOT}`. |
+| P1-2 | Trigger was model-judged | The detector computes it; the classify agent transcribes `review_trigger=`. A JS mirror is not possible (the workflow has no file access to compute `app_dirs`). |
+| P1-3 | "Under app_dirs" undefined; `apps/web` vs `apps/web-admin` | Defined in the detector (source/config extensions incl. `.mdx`; `dir/` prefix); tests for README-only and prefix-collision diffs. |
+| P2-4 | No `## Stack Skills` (work without a plan) | Step always writes the section (`- none` when nothing matches). Work without a plan relies on the skill description (model-invocable) — Non-Goal. |
+| P2-5 | Detector lines clash across skills | One bullet line per skill: `- soleur:nextjs-react (stack=nextjs; app_dirs=apps/web)`. |
+| P2-6 | Soleur repo: every plan would load Next.js guidance | Step: when the feature clearly touches no `app_dirs` path, write the bullet with `(detected, not in scope)` and do not apply the planning section. |
+| P2-7 | React app beside a Next.js app gets no seat | `app_dirs` lists Next.js and React app dirs; test added. |
+| P2-8 | App 3+ levels deep is a silent miss | Documented limit + pass the app dir; `git ls-files` scan is a Non-Goal (keeps the detector simple and git-independent). |
+| P2-9 | Root `overrides`/`resolutions` naming `next` | `.` dropped when a nested Next.js app exists and the root has no `next.config.*`; test added. |
+| P2-10 | React Native / Expo get web advice | `react-native` or `expo` → not a web React app; tests added. The review block passes `stack` to the reviewer. |
+| P2-11 | Non-zero exit / missing `stack=` line | Treated as "unknown": print it, load nothing, never read it as `none`. |
+| P3-12 | `examples/`, `fixtures/`, `templates/` false positives | Pruned; test added. |
+| P3-13 | Observability vs Design disagreed on where `stack=` is recorded | Both say `## Stack Skills`. |
+| P3-14 | Nothing acts on `next_agent_rules` | Skill precedence section: when absent on 16.3+, `next dev` will add it; commit it. |
+| P3-15 | Dangling `soleur:typescript-node` / `soleur:ai-elements` if merged first | Formatter section already carries the full Biome and ESLint commands inline; merge note asks for dependency order. |
+| P3-16 | Reviewer agent type unnamed | Prose block names a general-purpose agent and the checklist's full path. |
+| P3-17 | deepen-plan dropping `## Stack Skills` | Non-Goal (deepen-plan preserves sections; no gate added). |
+
 ## Open Code-Review Overlap
 
 1 open scope-out touches these files: #4133 (schema parity test for the `## Observability` block,
@@ -327,7 +358,7 @@ via `gh api -X GET repos/jikig-ai/soleur/issues -f labels=code-review` (96 open)
 
 ```yaml
 liveness_signal:
-  what: the detector's stdout line "stack=<value>" recorded in the plan's Research Insights and in the review classify output
+  what: the detector's stack=<value> recorded on the plan's ## Stack Skills bullet and the review_trigger= line in the review classify rationale
   cadence: per plan/work/review run in a project
   alert_target: the running agent session (no paging; developer tooling, not a service)
   configured_in: plugins/soleur/skills/plan/references/plan-community-discovery.md (Built-in stack skills step)
@@ -538,6 +569,8 @@ All `unit` layer (shell, synthesized fixtures in a temp dir; no network).
 - Given a Next.js root with `AGENTS.md` containing `<!-- BEGIN:nextjs-agent-rules -->`, then
   `next_agent_rules=present`; with the legacy marker also `present`; without, `absent`.
 - Given `node_modules/next/dist/docs/` in the app dir, then `next_bundled_docs=present`.
+- Given React Native or Expo, then stack=none; given root overrides naming next beside apps/web, then app_dirs=apps/web; given examples/with-next only, then none.
+- Given --changed-files: a page in a root app triggers; README-only does not; apps/web-old is not inside apps/web; a React app beside a Next.js app triggers; a non-Next project never triggers.
 - Given a non-existent directory, then exit 2 and a `not a directory` stderr line; given two
   arguments, exit 2 and a usage line.
 - Run from this repo root: `stack=nextjs` (QA smoke, integration layer).

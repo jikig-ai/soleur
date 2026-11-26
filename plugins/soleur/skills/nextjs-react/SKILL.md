@@ -27,13 +27,17 @@ It reads files only (no network, no package manager) and prints four lines:
 
 | Line | Values | Meaning |
 |---|---|---|
-| `stack=` | `nextjs`, `react`, `none` | `nextjs` when a `package.json` declares `next` or a `next.config.{js,mjs,ts,mts}` exists; `react` when only `react` is declared |
-| `app_dirs=` | space-separated paths | where each matching app lives (`.` is the root; apps such as `apps/web` are found up to two levels deep) |
+| `stack=` | `nextjs`, `react`, `none` | `nextjs` when a `package.json` declares `next` or a `next.config.{js,mjs,ts,mts}` exists; `react` when only `react` is declared (React Native and Expo apps count as `none`) |
+| `app_dirs=` | space-separated paths | every Next.js and React app directory (`.` is the root; apps such as `apps/web` are found up to two levels deep; `examples/`, `fixtures/` and `templates/` trees are skipped) |
 | `next_agent_rules=` | `present`, `absent` | an `AGENTS.md` already carries the block Next.js writes itself |
 | `next_bundled_docs=` | `present`, `absent` | `node_modules/next/dist/docs/` exists (Next.js 16.2 and later) |
 
+With `--changed-files <file>` (one path per line, `-` for stdin) it adds `review_trigger=true` when a
+changed source, style, `package.json` or `next.config.*` file sits inside one of `app_dirs`.
+
 `stack=none`: this skill does not apply. `stack=react`: apply the React sections and skip the ones
-marked **(Next.js)**.
+marked **(Next.js)**. A non-zero exit or a missing `stack=` line means "unknown": say so and continue
+without this skill; never read it as `none`.
 
 ## Precedence: the project's own Next.js docs come first
 
@@ -50,7 +54,8 @@ index with `npx @next/codemod@canary agents-md`.
    memory.
 2. **The managed `AGENTS.md` block** is the project's own instruction. Never delete or rewrite the
    text between its markers; `next dev` restores it. If `next dev` added or changed it, commit it
-   with the work.
+   with the work. When the detector reports `next_agent_rules=absent` on Next.js 16.3 or later,
+   expect the first `next dev` run to add the block, and commit it then.
 3. **This skill** adds what the framework docs do not: what to decide in a plan, a review
    checklist, lint defaults and how to verify. When this skill and the installed version's docs
    disagree, the docs win; note the disagreement in the plan or PR.
