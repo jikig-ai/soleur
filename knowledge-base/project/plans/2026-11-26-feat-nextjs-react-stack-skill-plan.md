@@ -1,0 +1,449 @@
+---
+title: "feat: Next.js and React stack skill wired into plan, work and review"
+date: 2026-11-26
+slug: feat-nextjs-react-stack-skill
+branch: fix2-nextjs-react-skill
+issue: ISSUE_PENDING
+---
+
+# feat: Next.js and React stack skill wired into plan, work and review
+
+## Overview
+
+Soleur ships no framework guidance for projects built on Next.js or React, so planning,
+implementation and review of such a project proceed without any framework-specific checks.
+This plan adds a `soleur:nextjs-react` skill and wires a deterministic project detector so the
+skill is loaded during plan and work and applied during review.
+
+## Research Insights
+
+### Premise Validation
+
+No GitHub issue or PR is cited (the issue is pending; its text is the item-6 issue file). Checked
+on `origin/main` (1ae2e00ca): no `plugins/soleur/skills/nextjs-react/` exists; no skill or script
+detects Next.js for plan/work/review (`plan-community-discovery.md` Step 1 table covers flutter,
+rust, elixir, go, swift, kotlin, php and excludes TypeScript as covered; `review.workflow.js`
+`conditionalDimensions()` has Rails, migration, tests, semgrep/shellcheck, gdpr, anti-slop,
+user-impact only). The premise "no guidance for Next.js or React projects" holds. Two partial
+Next.js detectors exist and are embedded in larger scripts: `code-to-prd.sh` (next.config only)
+and `constraint-scaffold.sh` `detect_nextjs()` (next.config AND a `"next"` key). Neither is
+callable as a stack detector and both miss a Next.js app with no `next.config.*` (Next.js does not
+require one).
+
+### Property List (Phase 0.6b)
+
+- P1. In a Next.js or React project, `soleur:plan` loads Next.js/React guidance.
+- P2. In a Next.js or React project, `soleur:work` loads the guidance before implementing.
+- P3. `soleur:review` applies Next.js/React checks to a Next.js/React diff, and not to other diffs.
+- P4. The guidance coexists with the rules Next.js itself writes (`next dev` managed `AGENTS.md`
+  block, bundled version-matched docs) and never contradicts or edits them.
+- P5. Third-party text appears only where its licence clearly allows it, with its notice.
+- P6. The skill carries `## Formatter and linter defaults` per the cross-item contract.
+- P7. Selection is decided by a deterministic check that a shell test proves (Next.js fixture
+  selects; non-Next fixture does not).
+
+### Cut List (Phase 0.6b)
+
+- Vendoring the 70 `react-best-practices` rules → P5/content → cut: no copyright line exists to
+  keep, and a short own-words section plus the pinned link covers the property.
+- Vendoring the six `vercel/next.js` workflow skills → content → cut: version-coupled, installed
+  per project with `npx skills add`; referencing them covers it.
+- A new reviewer agent file for Next.js → P3 → cut: a lens-only review dimension (no `agentType`)
+  plus the checklist reference covers it, and avoids `SEAT_REGISTRY`/`dim_to_leaf()` edits.
+- Reusing `constraint-scaffold.sh` `detect_nextjs()` → P7 → not reusable as-is (AND logic,
+  embedded in a generator); a dedicated detector is the minimum.
+
+### Upstream facts (fetched 2026-11-26 via `gh api`, not memory)
+
+- `vercel-labs/agent-skills` @ `5a37a6329fbad3666c3207392a6a7c0110e92efb`: no LICENSE file;
+  README `## License` says "MIT"; `react-best-practices` and `composition-patterns` frontmatter
+  `license: MIT`; `web-design-guidelines` has no licence field and bundles `command.md` from
+  `vercel-labs/web-interface-guidelines` @ `434b7f91364665f2f733b310ec54809bf8f37937` (MIT,
+  "Copyright (c) 2025 Vercel Labs"). No copyright line anywhere in `agent-skills`.
+- `vercel/next.js` canary @ `cf73f8ca1b6b27a29acf064d401b177f7aa875bb`: MIT, `license.md`
+  "Copyright (c) 2025 Vercel, Inc."; `skills/`: `next-dev-loop`, `next-bundle-optimizer`,
+  `next-cache-components-adoption`, `next-cache-components-optimizer`,
+  `next-partial-prefetching-adoption`, `next-partial-prefetching-optimizer` (all workflow skills;
+  install `npx skills add vercel/next.js --skill <name>`).
+- Next.js agent rules (docs `01-app/02-guides/ai-agents.mdx`, `.../next-config-js/agentRules.mdx`,
+  source `packages/next/src/server/lib/generate-agent-files.ts`): 16.2+ bundles version-matched
+  docs at `node_modules/next/dist/docs/`; 16.3 added `agentRules` (default on) and `next dev`
+  writes a managed block into project-root `AGENTS.md` between `<!-- BEGIN:nextjs-agent-rules -->`
+  and `<!-- END:nextjs-agent-rules -->` telling agents to read the bundled docs first; 16.4 removes
+  the block when `agentRules: false`; 16.5 re-syncs it on every start. Separate optional blocks:
+  `nextjs-agent-feedback`, `nextjs-agent-upgrade`. Legacy codemod markers
+  `<!-- NEXT-AGENTS-MD-START -->`/`<!-- NEXT-AGENTS-MD-END -->` (`npx @next/codemod@canary
+  agents-md`, 16.1 and earlier). The guide states framework knowledge should come from the bundled
+  docs and Skills are for multi-step workflows.
+- Config files Next.js loads: `next.config.{js,mjs,ts}` plus `.mts` (`CONFIG_FILES`,
+  `packages/next/src/shared/lib/constants.ts`).
+- Lint (framework-docs-researcher, sources `docs/01-app/02-guides/upgrading/version-16.mdx`,
+  `docs/01-app/03-api-reference/05-config/03-eslint.mdx`): `next lint` removed in 16 and
+  `next build` no longer lints; codemod `next-lint-to-eslint-cli`; install
+  `npm i -D eslint eslint-config-next`; flat config `eslint.config.mjs` spreading
+  `eslint-config-next/core-web-vitals` and `eslint-config-next/typescript` with `globalIgnores`
+  for `.next/**`, `out/**`, `build/**`, `next-env.d.ts`; lint `npx eslint .`; with Prettier add
+  `eslint-config-prettier/flat`. `eslint-config-next` bundles `@next/eslint-plugin-next`,
+  `eslint-plugin-react`, `eslint-plugin-react-hooks` (^7.1, includes React Compiler rules),
+  `eslint-plugin-jsx-a11y`, `eslint-plugin-import`, `typescript-eslint`. `create-next-app` offers
+  `--biome`. Latest stable: next 16.4.6, react 19.3.1.
+- Route-export validation: generated types in `.next/types/validator.ts`, written by `next dev`,
+  `next build` and `next typegen`; `tsc --noEmit` alone (no generated types) does not see it.
+- Next.js 16 conventions: async-only `cookies()`, `headers()`, `draftMode()`, `params`,
+  `searchParams`; `middleware` renamed `proxy`; `fetch` uncached by default since 15; Cache
+  Components (`cacheComponents`, `"use cache"`); Turbopack default; `server-only` package.
+
+### Repo facts (repo-research-analyst)
+
+- New-skill touch points: SKILL.md with the canonical grok block (md5-pinned,
+  `plugins/soleur/test/grok-harness-invoke.test.ts`; scaffold
+  `plugins/soleur/skills/skill-creator/scripts/init_skill.py`); `plugins/soleur/docs/_data/skills.js`
+  `SKILL_CATEGORIES` "Development"; Cursor mirror via `bun plugins/soleur/scripts/sync-cursor-name-map.ts`
+  (`cursor-name-map.test.ts`); counts via `bash scripts/sync-readme-counts.sh` (root `README.md`,
+  `plugins/soleur/README.md`, CI `--check`); `plugins/soleur/README.md` Development table row;
+  optional `knowledge-base/project/components/skills.md`.
+- Description budget (`components.test.ts` `SKILL_DESCRIPTION_WORD_BUDGET` = 2490; total 2469;
+  headroom 21). Convention: raise the cap by the new description's word count so headroom stays 21
+  (`compound-promote-create-dry-render.test.ts` needs `cap - total >= 20`).
+- **Byte ceilings** (`plugins/soleur/test/skill-body-budget.json`, merge-base anchored by
+  `scripts/lint-skill-body-budget.py`, lefthook pre-commit + CI): plan 120000 (now 119989,
+  headroom 11 B), work 359189 (now 359153, 36 B), review 475921 (now 475033, 888 B). Raising a
+  ceiling cannot happen in the same diff. So the wiring text must live in a reference file, and
+  the plan/work/review SKILL.md edits must be byte-neutral or near it.
+- `review.workflow.js`: a dimension without `agentType` spawns the default agent with
+  `reviewPrompt(dim)` built from its `lens`; its findings go through skeptic verification. The
+  workflow has no filesystem access, so the classify agent computes the trigger by running the
+  detector. Tests reading the workflow: `review-tier-parity.test.ts` (agent seats vs
+  `SEAT_REGISTRY` — untouched by a lens-only dim), `fix-round-seats.test.sh`,
+  `workflow-model-pins.test.ts` (no new `model:` key), `test-pyramid-fixtures.test.sh`.
+  `review/workflows/README.md` lists conditional dims in prose.
+- Tests: `plugins/soleur/skills/*/test/*.test.sh` is auto-registered by `scripts/test-all.sh`.
+- Existing Next.js guidance to link, not restate: `cq-nextjs-route-files-http-only-exports`
+  (AGENTS.rules.md), `soleur:frontend-anti-slop`, `soleur:constraint-scaffold`,
+  `soleur:frontend-design`.
+
+### Institutional learnings applied
+
+- `implementation-patterns/2026-02-22-new-skill-creation-lifecycle.md` — the multi-file
+  registration list above.
+- `2026-04-21-skill-description-budget-at-cap-requires-plan-time-surgery.md` — measured headroom
+  (21) recorded; a ~16-word description and a matching cap raise.
+- `2026-10-08-a-review-guard-that-cannot-be-spawned-on-its-own-target-class-fails-open.md` — the
+  new trigger must reach every surface: schema `required`, schema description, classify prompt,
+  `conditionalDimensions`, and the SKILL.md block.
+- `2026-07-22-a-drift-guard-pr-fails-open-in-the-guard-not-the-guarded-code.md`,
+  `2026-07-01-existence-grep-must-not-be-head-truncated.md` — the detector test asserts exact
+  `key=value` lines, never a bare token, and includes negative fixtures.
+- `best-practices/2026-10-24-gate-detection-substrate-map-before-glob-and-notice-unmerged-pin.md`
+  — pins cite verified SHAs fetched with `gh api ...?ref=<sha>`.
+- `build-errors/2026-06-18-usesearchparams-on-static-route-needs-suspense-and-next-build-gate.md`
+  — feeds a review-checklist item.
+
+### Research decisions
+
+- 1.5 Community Discovery: Next.js/React is not in the Step 1 signature table and TypeScript is
+  excluded as covered → no uncovered stack → skipped per the reference's skip condition.
+- 1.5b Functional Overlap: ran. Overlaps found: the Vercel upstream skills themselves and several
+  third-party repackagings (licences mixed or unclear). Nothing installed (unattended run). The
+  Soleur value is the routing into plan/work/review plus an own-words review checklist.
+- 1.6 External research: framework-docs-researcher ran (lint/format and Next.js 16 conventions);
+  upstream skill and licence facts were fetched directly with `gh api`. best-practices-researcher
+  not spawned: the upstream skills ARE the best-practice sources and were read at pinned SHAs.
+## Decision: vendor, wrap or reference each upstream source
+
+| Upstream | Licence as published (verified 2026-11-26) | Decision | Why |
+|---|---|---|---|
+| `vercel-labs/agent-skills` `skills/react-best-practices` @ `5a37a63` | README says "MIT"; SKILL.md frontmatter `license: MIT`; **no LICENSE file and no copyright line in the repo** | **Reference + write own text** | The common brief allows copying only with licence + copyright line + source URL kept. With no copyright line there is no notice to keep, so the licence is not *clearly* satisfiable; Soleur writes its own short guidance and links the pinned source. 70 rules is also more than an agent needs inline; the review checklist keeps the high-impact ones. |
+| `vercel-labs/agent-skills` `skills/composition-patterns` @ `5a37a63` | Same as above | **Reference + write own text** | Same reason. Five rules; Soleur states them in its own words in one short section. |
+| `vercel-labs/agent-skills` `skills/web-design-guidelines` @ `5a37a63` (bundles `vercel-labs/web-interface-guidelines` `command.md` @ `434b7f9`) | Skill dir: no licence field; bundled guidelines repo: MIT, `Copyright (c) 2025 Vercel Labs` | **Reference + write own text** | Copying would be allowed for the guidelines file, but Soleur already has `soleur:frontend-design`, `soleur:frontend-anti-slop` and `soleur:ux-audit` for UI quality. Only the handful of accessibility basics that belong in a code review are restated in own words; the full list is linked at the pinned commit. Avoids a second vendored copy that must be re-synced. |
+| `vercel/next.js` `skills/*` (canary @ `cf73f8c`): `next-dev-loop`, `next-bundle-optimizer`, `next-cache-components-adoption`, `next-cache-components-optimizer`, `next-partial-prefetching-adoption`, `next-partial-prefetching-optimizer` | MIT, `Copyright (c) 2025 Vercel, Inc.` | **Reference (point to install command)** | Copying is allowed, but these are version-coupled workflow skills (Next.js 16.3+, `/_next/mcp`, `instant()` tests) that change with each release. Next.js's own guide says framework knowledge should come from the version-matched bundled docs, and the skills are installed per project with `npx skills add vercel/next.js --skill <name>`. Vendoring would pin a stale copy. Soleur names when each one applies. |
+| Next.js managed `AGENTS.md` block (`next dev`, 16.3+; `agentRules` option) | Generated in the user's project | **Defer to it** | It points agents at `node_modules/next/dist/docs/` for the installed version. Soleur's skill defers to those docs for API facts, never edits the managed block, and only adds process guidance (plan items, review checklist, lint defaults, verification). The detector reports whether the block and the bundled docs are present. |
+
+Wrap is rejected for all upstream skills: Soleur cannot assume they are installed in a user's
+project, and a wrapper that fails when the dependency is absent adds a failure mode for no gain.
+
+## Design
+
+### Detector
+
+`plugins/soleur/skills/nextjs-react/scripts/detect-nextjs-react.sh [project-dir]` (bash, no
+network, no package manager, no jq). Prints exactly four `key=value` lines on stdout and exits 0;
+exits 2 on bad usage or a missing directory (one stderr line).
+
+- `stack=nextjs` when any candidate directory (the root, depth 1, depth 2; `node_modules` and dot
+  directories pruned) has a `package.json` declaring a `"next"` key with a string value, or a
+  `next.config.{js,mjs,ts,mts}` file (the set Next.js loads).
+- `stack=react` when no Next.js app is found but a `package.json` declares a `"react"` key.
+- `stack=none` otherwise.
+- `app_dirs=` the matching directories relative to the project dir (`.` for the root),
+  space-separated, sorted.
+- `next_agent_rules=present` when an `AGENTS.md` in the root or a Next.js app directory carries
+  `<!-- BEGIN:nextjs-agent-rules -->` or the legacy `<!-- NEXT-AGENTS-MD-START -->`.
+- `next_bundled_docs=present` when `node_modules/next/dist/docs` exists in the root or an app dir.
+
+Depth 2 covers the usual monorepo layouts (`apps/web`, `packages/site`). Known limits, documented
+in the skill: deeper layouts (pass the app directory as the argument), and a `"next"`/`"react"`
+key outside dependency blocks (e.g. a script named `next`) is read as a dependency. The grep is
+anchored on the quoted key followed by `:` and a quoted value, so `"react-dom"`, `"next-auth"` and
+`"@next/font"` do not match.
+
+### Shared stack-skill registry, and why the wiring lives in a reference file
+
+`plan`, `work` and `review` are byte-capped (`skill-body-budget.json`, merge-base anchored): plan
+has 11 bytes of headroom, work 36, review 888, and a ceiling cannot be raised in the same diff.
+Items building other stack skills in parallel face the same caps. So the procedure lives in a new
+reference, `plugins/soleur/skills/plan/references/stack-skills.md`: one table row per stack skill
+(detector command, match condition, skill, what to apply in plan / work / review), plus how each
+phase uses a match. Each pipeline skill gets a one-line pointer:
+
+| Surface | Change | Byte delta target |
+|---|---|---|
+| `plan/SKILL.md` §1.5 | Rewrite the existing pointer sentence so it also names `stack-skills.md` and says the stack-skill step always runs (agent-finder still skips when no uncovered stack). | <= 0 |
+| `plan/references/plan-community-discovery.md` | New "Step 0: Load Soleur stack skills" pointing to `stack-skills.md`; the existing skip condition is scoped to Steps 1-4. | not capped |
+| `work/SKILL.md` Phase 1 step 1 | One bullet: load stack skills per `stack-skills.md`; trim an equal number of bytes of redundant example text in the same phase so the file does not grow by more than a few bytes. | <= +10 |
+| `review/SKILL.md` Conditional Agents | One unnumbered block naming the trigger (detector matches AND the diff changes JS/TS/CSS or `next.config.*`) and the spawn (one reviewer with the checklist). | ~ +400 |
+| `review/workflows/review.workflow.js` | Trigger `nextjsReact` in `CLASSIFY_SCHEMA` (`required` + property description) and in the classify prompt (the classify agent runs the detector); dimension `nextjs-react` (lens only, default agent); one line in `conditionalDimensions()`. | not capped |
+| `review/workflows/README.md` | Add the new conditional dim to the prose list. | not capped |
+
+The review dimension has no `agentType`, so `review-tier-parity.test.ts` and `fix-round-seats.sh`
+`SEAT_REGISTRY` are unaffected, and it adds no `model:` key (`workflow-model-pins.test.ts`).
+
+### Skill content
+
+`SKILL.md` (Soleur's own words): detect; precedence (installed Next.js docs and the managed
+`AGENTS.md` block first); "When planning"; "When implementing" (boundaries, data fetching, bundle,
+rendering, composition, accessibility basics); one line pointing to `soleur:ai-elements` for AI
+chat or agent screens; `## Formatter and linter defaults` (points to `soleur:typescript-node`'s
+section and states only the Next.js/React additions: `eslint-config-next` flat config, the
+`next lint` removal, Prettier interop, the commands); when to install the upstream Next.js
+workflow skills. References: `review-checklist.md` (severity-tagged checks), `upstream-sources.md`
+(each upstream source, licence as published, decision and reason, pinned commit, URL).
+
+## Files to Create
+
+- `plugins/soleur/skills/nextjs-react/SKILL.md`
+- `plugins/soleur/skills/nextjs-react/references/review-checklist.md`
+- `plugins/soleur/skills/nextjs-react/references/upstream-sources.md`
+- `plugins/soleur/skills/nextjs-react/scripts/detect-nextjs-react.sh`
+- `plugins/soleur/skills/nextjs-react/test/detect-nextjs-react.test.sh`
+- `plugins/soleur/skills/plan/references/stack-skills.md`
+- `plugins/soleur/cursor/skills/soleur-nextjs-react/SKILL.md` (generated by `sync-cursor-name-map.ts`)
+
+## Files to Edit
+
+- `plugins/soleur/skills/plan/SKILL.md` (§1.5 pointer sentence, byte-neutral)
+- `plugins/soleur/skills/plan/references/plan-community-discovery.md` (Step 0)
+- `plugins/soleur/skills/work/SKILL.md` (Phase 1 step 1 bullet, near byte-neutral)
+- `plugins/soleur/skills/review/SKILL.md` (Conditional Agents block)
+- `plugins/soleur/skills/review/workflows/review.workflow.js` (trigger + dimension)
+- `plugins/soleur/skills/review/workflows/README.md` (conditional dims prose)
+- `plugins/soleur/docs/_data/skills.js` (`SKILL_CATEGORIES`: Development)
+- `plugins/soleur/README.md` (Development table row; Skills count via `sync-readme-counts.sh`)
+- `README.md` (skills count via `sync-readme-counts.sh`)
+- `plugins/soleur/test/components.test.ts` (`SKILL_DESCRIPTION_WORD_BUDGET` + the new description's measured word count, headroom stays 21)
+- `knowledge-base/project/components/skills.md` (Development Style row)
+
+## Implementation Phases
+
+1. **RED: detector test.** Write `test/detect-nextjs-react.test.sh` against synthesized fixtures
+   built in a temp dir (see Test Scenarios). Run it: it fails (script absent).
+2. **GREEN: detector.** Write `scripts/detect-nextjs-react.sh`; the suite passes. Run the
+   mutation rows in the Guard Contract on a sandbox copy and confirm each reddens.
+3. **Skill.** Scaffold with `init_skill.py` (grok block), write `SKILL.md`, `review-checklist.md`,
+   `upstream-sources.md`. Commit early: items 9 and 10 consume the names.
+4. **Registration.** `skills.js`, plugin README row, `sync-readme-counts.sh`,
+   `sync-cursor-name-map.ts`, budget raise in `components.test.ts`, `components/skills.md`.
+5. **Wiring.** `stack-skills.md`; plan §1.5 + `plan-community-discovery.md` Step 0; work Phase 1
+   bullet; review block; `review.workflow.js` trigger + dimension + README. Measure byte deltas
+   with `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"`.
+6. **Verify.** Detector suite, `bun test plugins/soleur/test/components.test.ts`,
+   `grok-harness-invoke.test.ts`, `cursor-name-map.test.ts`, `review-tier-parity.test.ts`,
+   `workflow-model-pins.test.ts`, `fix-round-seats.test.sh`, markdownlint on new/changed md, then
+   the affected gate `bash scripts/test-all.sh` (never `--full`).
+
+## Non-Goals
+
+- Vendoring any upstream rule text (see the decision table).
+- A dedicated Next.js reviewer agent file (lens-only dimension instead).
+- Detection deeper than two directory levels.
+- Raising `plan`/`work`/`review` byte ceilings (separate reviewed PR per the ratchet; not needed).
+- Rows for the TypeScript/Node and Mastra stack skills in `stack-skills.md`: their own branches
+  add them; the table is shaped so each adds one row.
+
+## Open Code-Review Overlap
+
+1 open scope-out touches these files: #4133 (schema parity test for the `## Observability` block,
+names `plugins/soleur/skills/plan/SKILL.md`). **Acknowledge:** different concern (an Observability
+schema parity test); this plan only rewrites one pointer sentence in §1.5 of that file. Checked
+via `gh api -X GET repos/jikig-ai/soleur/issues -f labels=code-review` (96 open) because
+`gh issue list` returned 401 through the proxy.
+
+## User-Brand Impact
+
+- **If this lands broken, the user experiences:** a Next.js founder's `soleur:plan`/`soleur:work`
+  run either skips the framework guidance (detector false negative: same as today) or loads it in
+  a non-Next project (false positive: an irrelevant checklist and one extra review seat). Worst
+  case is wrong advice that contradicts the installed Next.js version; the precedence rule (the
+  project's bundled docs win) bounds that.
+- **If this leaks, the user's data is exposed via:** nothing new. The detector reads
+  `package.json`, `next.config.*` names and `AGENTS.md` markers locally and prints four lines; no
+  network, no credentials, no file contents leave the machine.
+- **Brand-survival threshold:** `none`
+- **Threshold decision (challengeable):** guidance-only tooling with a read-only local detector;
+  no credentials, data, payments or user-owned resources are touched, so no single-user incident
+  is reachable.
+
+## Observability
+
+```yaml
+liveness_signal:
+  what: the detector's stdout line "stack=<value>" recorded in the plan's Research Insights and in the review classify output
+  cadence: per plan/work/review run in a project
+  alert_target: the running agent session (no paging; developer tooling, not a service)
+  configured_in: plugins/soleur/skills/plan/references/stack-skills.md
+error_reporting:
+  destination: stderr of the detector, surfaced by the calling skill per stack-skills.md ("report its stderr line and continue")
+  fail_loud: "detect-nextjs-react: not a directory: <path>" with exit 2
+failure_modes:
+  - mode: detector false negative on a Next.js app deeper than two levels
+    detection: the plan's Research Insights shows stack=none for a repo the author knows is Next.js; the skill documents passing the app dir explicitly
+    alert_route: the operator reading the plan; no runtime component
+  - mode: detector exits non-zero (missing dir, bad usage)
+    detection: stderr line and exit 2, asserted by the detector test suite
+    alert_route: calling skill prints the line and continues without the stack skill
+logs:
+  where: the agent session transcript
+  retention: session lifetime
+discoverability_test:
+  command: bash plugins/soleur/skills/nextjs-react/scripts/detect-nextjs-react.sh .
+  expected_output: "stack=nextjs"
+```
+
+This repository itself carries a Next.js app at `apps/web-platform`, so the detector run from the
+repo root prints `stack=nextjs` and `app_dirs=apps/web-platform`.
+
+## Guard Contract
+
+### Guard 1 — Next.js/React stack detector
+
+**Property.** The detector prints `stack=nextjs` if and only if some directory at depth 0-2 under
+the project dir (outside `node_modules` and dot directories) declares `next` in a `package.json`
+or holds a `next.config.{js,mjs,ts,mts}`; otherwise `stack=react` iff such a directory declares
+`react`; otherwise `stack=none`.
+
+**Assembly.** One chokepoint: the candidate-directory enumeration feeding two predicates
+(`declares_dep`, `has_next_config`) inside `detect-nextjs-react.sh`. Every consumer (plan Step 0,
+work Phase 1, review SKILL.md block, review.workflow.js classify prompt) reads the same `stack=`
+line from the same script via `stack-skills.md`; none re-implements detection.
+
+**Mutation matrix:**
+
+| # | Mutation (applied to a sandbox copy) | Expected |
+|---|---|---|
+| 1 | `declares_dep` always returns 1 | RED (Next fixture by package.json reports none) |
+| 2 | `has_next_config` checks only `.js` | RED (`next.config.mts`-only fixture reports none) |
+| 3 | Enumeration stops at the root (`-maxdepth 0` / root only) | RED (`apps/web` monorepo fixture reports none) |
+| 4 | Enumeration stops after the first matching directory | RED (two-app fixture: `app_dirs` lists one dir) |
+| 5 | Prune of `node_modules` removed | RED (fixture with `node_modules/next/package.json` only reports nextjs) |
+| 6 | Key regex loosened to `next` (unquoted / unanchored) | RED (`next-auth`/`@next/font`-only fixture reports nextjs) |
+| 7 | Next.js precedence inverted (react checked first) | RED (fixture with both keys reports react) |
+| 8 | The final `printf 'stack=%s'` hardcoded to `nextjs` | RED (non-Next fixtures) |
+
+**Harness rows.** (a) Deleting the suite's final `exit "$FAIL"`-style verdict must make a
+deliberately broken detector exit 0 → the suite's own non-vacuity check (`PASS` count equals the
+declared assertion count) reds instead. (b) Must-PASS non-canonical inputs: a Next.js app with
+no `next.config.*` (package.json only), and a `package.json` with `"next"` under
+`devDependencies` with extra whitespace before the colon.
+
+**Anchor.** Assertions compare the detector's full stdout line by line (`stack=…`, `app_dirs=…`),
+not a substring; nothing in the diff stores a hash or count the guard compares against.
+
+## Scope Check
+
+### Ask Mapping
+
+| # | User ask (verbatim) | Plan item | Status |
+|---|---------------------|-----------|--------|
+| 1 | "Research Vercel's published skills" [issue] | Research Insights › Upstream facts; `references/upstream-sources.md` | mapped |
+| 2 | "Note that Next.js 16.3+ generates its own agent rules through `next dev`." [issue] | SKILL.md precedence section; detector keys `next_agent_rules`, `next_bundled_docs` | mapped |
+| 3 | "Decide whether to vendor, wrap or reference them, record why, and add the result." [issue] | Decision table; `upstream-sources.md`; the skill | mapped |
+| 4 | "Copy text only where the licence clearly allows it, and keep the notice." [issue] | Decision table (no text copied); `upstream-sources.md` | mapped |
+| 5 | "A Next.js project gets the guidance during plan and work, and review uses it." [issue] | Wiring table; `stack-skills.md`; review block + workflow dimension | mapped |
+| 6 | "It must include a section headed exactly `## Formatter and linter defaults`" [brief] | SKILL.md section | mapped |
+| 7 | "Add one line pointing to `soleur:ai-elements` (built in parallel by item 10) for AI chat or agent screens." [brief] | SKILL.md line | mapped |
+| 8 | "with a deterministic test (e.g. detection on a fixture Next.js package.json selects the skill; a non-Next project does not)." [brief] | `test/detect-nextjs-react.test.sh` | mapped |
+| 9 | "Update component counts/docs the repo requires when adding a skill." [brief] | Registration phase | mapped |
+| 10 | "decide how Soleur's guidance coexists with them (e.g. defer to generated rules when present)" [brief] | SKILL.md precedence section | mapped |
+| 11 | "keep edits to review SKILL.md small and in a clearly headed block" [brief] | Review block (~400 B, one heading) | mapped |
+
+### Plan-Item Provenance
+
+| Plan item | User words cited (verbatim quote) | Verdict |
+|-----------|-----------------------------------|---------|
+| `nextjs-react/SKILL.md` | asks 2, 3, 6, 7, 10 | asked |
+| `references/review-checklist.md` | ask 5 ("review uses it") | asked |
+| `references/upstream-sources.md` | asks 1, 3, 4 | asked |
+| `scripts/detect-nextjs-react.sh` | ask 5; brief "add a minimal detection, e.g. `next` in package.json dependencies or next.config.*" | asked |
+| `test/detect-nextjs-react.test.sh` | ask 8 | asked |
+| `plan/references/stack-skills.md` | — | inferred — justification: plan/work/review byte ceilings (11/36/888 B, merge-base anchored) leave no room for inline wiring; a reference is the only compliant home |
+| `plan-community-discovery.md` Step 0 | — | inferred — justification: same byte-ceiling constraint; §1.5 already reads this file |
+| plan/work/review SKILL.md pointer edits | ask 5 | asked |
+| `review.workflow.js` trigger + dimension | ask 5; brief "a review step/agent prompt that applies the skill" | asked |
+| `review/workflows/README.md` | — | inferred — justification: the README lists conditional dims; leaving it stale contradicts the code |
+| `cursor/skills/soleur-nextjs-react/SKILL.md` | — | inferred — justification: `cursor-name-map.test.ts` fails without the generated mirror |
+| `components.test.ts` budget raise | ask 9 | asked |
+| `skills.js`, READMEs, `components/skills.md` | ask 9 | asked |
+
+### Split Assessment
+
+- Subsystems touched: 3 — `plugins/soleur`, `README.md`, `knowledge-base`
+- Planned files: 18 | Estimated changed lines: ~650
+- Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
+- Recommendation: single PR
+
+## Acceptance Criteria
+
+- [ ] AC1 `plugins/soleur/skills/nextjs-react/SKILL.md` exists, passes `components.test.ts` and
+      `grok-harness-invoke.test.ts`, and contains a line equal to `## Formatter and linter defaults`
+      (`grep -c '^## Formatter and linter defaults$'` = 1) and a line naming `soleur:ai-elements`.
+- [ ] AC2 `bash plugins/soleur/skills/nextjs-react/test/detect-nextjs-react.test.sh` passes; it
+      asserts `stack=nextjs` for the Next.js fixtures and `stack=none`/`stack=react` for the
+      non-Next fixtures, and every Guard Contract mutation row reddens it (measured on a sandbox
+      copy, recorded in the PR body).
+- [ ] AC3 Run from this repo root, the detector prints `stack=nextjs` and `app_dirs=apps/web-platform`.
+- [ ] AC4 `stack-skills.md` is linked from `plan/SKILL.md` §1.5, `plan-community-discovery.md`,
+      `work/SKILL.md` Phase 1 and `review/SKILL.md`; `python3 scripts/lint-skill-body-budget.py
+      --base "$(git merge-base origin/main HEAD)"` passes.
+- [ ] AC5 `review.workflow.js`: `nextjsReact` is in `CLASSIFY_SCHEMA` `required` and
+      `properties`, in the classify prompt, and `conditionalDimensions({ nextjsReact: true })`
+      includes `nextjs-react` while `conditionalDimensions({})` does not (checked by extracting the
+      function in a bun one-liner or test). `node --check` passes on the file.
+- [ ] AC6 `review-tier-parity.test.ts`, `workflow-model-pins.test.ts`,
+      `fix-round-seats.test.sh`, `cursor-name-map.test.ts` pass; `bash scripts/sync-readme-counts.sh
+      --check` passes.
+- [ ] AC7 No third-party text is copied: `upstream-sources.md` records licence, copyright line (or
+      its absence), URL and pinned commit for each upstream source.
+- [ ] AC8 `bash scripts/test-all.sh` (affected gate) passes or every failure is shown pre-existing
+      on `main`.
+
+## Test Scenarios
+
+All `unit` layer (shell, synthesized fixtures in a temp dir; no network).
+
+- Given a root `package.json` with `"dependencies": { "next": "16.4.6", "react": "19.3.1" }`,
+  when the detector runs, then stdout is `stack=nextjs` / `app_dirs=.`.
+- Given only `next.config.mts` (no package.json), then `stack=nextjs`.
+- Given `apps/web/package.json` declaring `next` (root has none), then `stack=nextjs`,
+  `app_dirs=apps/web`.
+- Given `apps/a` and `apps/b` both Next.js, then `app_dirs=apps/a apps/b`.
+- Given a Vite app declaring only `react`, then `stack=react`.
+- Given a Node service declaring `express` only, then `stack=none`, `app_dirs=` (empty).
+- Given `"next-auth"` and `"@next/font"` keys only, then `stack=none`.
+- Given `node_modules/next/package.json` only, then `stack=none`.
+- Given `a/b/c/package.json` declaring `next` (depth 3), then `stack=none` (documented limit).
+- Given a Next.js root with `AGENTS.md` containing `<!-- BEGIN:nextjs-agent-rules -->`, then
+  `next_agent_rules=present`; with the legacy marker also `present`; without, `absent`.
+- Given `node_modules/next/dist/docs/` in the app dir, then `next_bundled_docs=present`.
+- Given a non-existent directory, then exit 2 and a `not a directory` stderr line; given two
+  arguments, exit 2 and a usage line.
+- Run from this repo root: `stack=nextjs` (QA smoke, integration layer).
