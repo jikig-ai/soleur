@@ -46,6 +46,7 @@ const SKILL_CATEGORIES = {
   "docs-site": "Development",
   "dspy-ruby": "Development",
   "frontend-design": "Development",
+  mastra: "Development",
   "nextjs-react": "Development",
   "pencil-setup": "Development",
   "skill-creator": "Development",
