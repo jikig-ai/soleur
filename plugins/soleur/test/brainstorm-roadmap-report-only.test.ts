@@ -3,30 +3,47 @@ import { existsSync, readdirSync, readFileSync } from "fs";
 import { join, resolve } from "path";
 
 // brainstorm Phase 0.25 (Roadmap Freshness Check) is REPORT-ONLY. It runs the read-only
-// `roadmap-reconcile.sh validate`, turns the result into ROADMAP_DRIFT, embeds that in every
-// domain-leader Task prompt and records it in the brainstorm document. It never edits,
-// stages or commits knowledge-base/product/roadmap.md: roadmap fixes go in a separate,
+// `roadmap-reconcile.sh validate`, turns the result into ROADMAP_DRIFT, adds that to every
+// domain-leader Task prompt and records it in the brainstorm document. It never edits, stages
+// or commits knowledge-base/product/roadmap.md: roadmap fixes go in a separate,
 // human-reviewed roadmap PR. Before this fix, Phase 0.25 steps 3-5 rewrote count cells,
 // bumped `last_updated` and committed the file on the brainstorm branch; `violations()`
 // reports several tags against that text (run with BRAINSTORM_SKILL_DIR pointing at a copy
 // of plugins/soleur/skills/brainstorm taken from commit 1ae2e00ca).
 //
-// `violations()` is a pure function over the skill's files. The live tree must yield none.
+// Phase 0.25, the Phase 0.5 drift line and the Phase 3.5 record line are pinned as EXACT
+// text below. Review found that any looser check let an edit step, a second "none" arm, a
+// skip condition or a leader exemption through as one added clause. Editing those lines
+// means editing this file, on purpose.
+//
+// `violations()` is a pure function over the skill's files; the live tree must yield none.
 // Each mutation row must ADD the tag it targets (absent on the live tree, present on the
-// mutated copy); a row whose anchor no longer matches the SKILL.md text throws instead of
-// passing vacuously.
+// mutated copy); a row whose anchor no longer matches throws instead of passing vacuously.
 //
-// Phase 0.25, the Phase 0.5 drift line and the Phase 3.5 record line are pinned tightly on
-// purpose: the section is small, and a loose check let a restored edit step, a second
-// "none" arm or an exemption clause through. Editing those lines means editing this file.
-//
-// Known limits of the stage/commit scan: it reads one line at a time, so `git -C <dir> add`,
-// a path held in a variable, a multi-line `git add \`, and pathless sweeps (`git add -A`,
-// `git add .`, `git commit -a`) are not seen. Old step 5 named the literal path, which is
-// the shape this pins. Skills brainstorm invokes (compound, archive-kb) are not scanned.
+// Known limits: the stage/commit and edit-verb scans read one line at a time, so
+// `git -C <dir> add`, a path held in a variable, a multi-line `git add \`, and pathless
+// sweeps (`git add -A`, `git add .`, `git commit -a`) are not seen. Skills brainstorm
+// invokes (compound, archive-kb) are not scanned.
 
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
 const SKILL_DIR = resolve(process.env.BRAINSTORM_SKILL_DIR || resolve(REPO_ROOT, "plugins/soleur/skills/brainstorm"));
+
+const PHASE_025 = [
+  "### Phase 0.25: Roadmap Freshness Check",
+  "",
+  "Domain leaders read `knowledge-base/product/roadmap.md` as ground truth, so stale `## Current State` counts skew every assessment. This phase **reports** drift to them and never edits, stages or commits `roadmap.md`: roadmap fixes go in a separate, human-reviewed roadmap PR, never in a brainstorm PR.",
+  "",
+  "**Skip if** `knowledge-base/product/roadmap.md` does not exist (set `ROADMAP_DRIFT=none`). Topic (\"internal tooling\", \"CLI infra\", \"developer-tool\", \"agent infrastructure\") is NOT a skip criterion — the check is cheap, and a stale row misleads a leader on any topic. See `knowledge-base/project/learnings/2026-05-09-brainstorm-skill-heuristics-substring-match-roadmap-skip-cmo-scope.md`.",
+  "",
+  "1. **Detect drift via the shared reconcile module** (read-only; the parser `soleur:product-roadmap validate` uses): `bash \"${CLAUDE_PLUGIN_ROOT}/skills/product-roadmap/scripts/roadmap-reconcile.sh\" validate`.",
+  "2. **Set `ROADMAP_DRIFT`.** Exit 0, or exit 1 with no `STALE_STATUS`/`MISSING_ISSUE` line → `none`. Exit 1 otherwise → `roadmap.md and the live GitHub milestones disagree on these rows (the live count wins; any open item, issue or PR, means not complete; Xo/Yc = open/closed; MISSING_ISSUE = no matching milestone found):` plus only its `STALE_STATUS`/`MISSING_ISSUE` lines, verbatim. Other exits → `unverified: <its roadmap-reconcile: ERROR line>; treat roadmap.md statuses as unconfirmed`. For any exit: never block or retry, and do not act on its `To fix:` line.",
+  "",
+  "**Why:** In #1745, the CPO assessed KB sharing as premature because \"KB API and viewer are not started\" — but both had been shipping for weeks. The stale roadmap caused a domain leader to give incorrect sequencing advice, wasting a brainstorm cycle. `validate` compares phase counts only.",
+].join("\n");
+const DRIFT_LINE =
+  "**Roadmap drift.** If `ROADMAP_DRIFT` is not `none`, add it verbatim next to `{desc}` in every domain-leader Task prompt, wherever spawned.";
+const DOC_LINE =
+  "Always add a `## Roadmap Drift` section after the sections above, as the record that the check ran: `ROADMAP_DRIFT` verbatim in a `text` fence (`none` included; if you cannot copy it from the Phase 0.25 output earlier in this session, re-run Phase 0.25 now and add `(re-checked at Phase 3.5)` below the fence) and the line `roadmap.md was not edited by this brainstorm.`";
 
 type Files = Map<string, string>; // "SKILL.md" | "references/<name>.md" -> text
 
@@ -58,107 +75,81 @@ function section(text: string, start: string, end: string): string | null {
 // The `:` after the number keeps `3.5` from matching `3.55`.
 const phase = (text: string, n: string) => section(text, `### Phase ${n}:`, "### Phase ");
 
-const VALIDATE_CALL =
-  'bash "${CLAUDE_PLUGIN_ROOT}/skills/product-roadmap/scripts/roadmap-reconcile.sh" validate';
-const SKIP_PREFIX =
-  "**Skip if** `knowledge-base/product/roadmap.md` does not exist (set `ROADMAP_DRIFT=none`). Topic";
-const DRIFT_LINE =
-  "**Roadmap drift.** If `ROADMAP_DRIFT` is not `none`, embed it verbatim in the context section of every domain-leader Task prompt, wherever spawned.";
-// heading, intro, skip rule, step 1, step 2, Why
-const P025_NONBLANK_LINES = 6;
+const STAGE = /\bgit\s+(add|commit|stage)\b/;
+const NEGATED_STAGE = /do NOT (use|run) `git (add|commit|stage)[^`]*`/g;
+const ROADMAP_TARGET = /roadmap|knowledge-base\/(product\/?)?(?=[\s`'"*;)]|$)|knowledge-base\/product\/\S*\*/;
+const EDIT_VERB =
+  /\b(rewrite|update|edit|patch|bump|sync|modify)\w*\b[^.]*roadmap\.md|roadmap\.md[^.]*\b(rewrite|update|edit|patch|bump|sync|modify)\w*\b/i;
 
 function violations(files: Files): string[] {
   const out: string[] = [];
   const skill = files.get("SKILL.md") ?? "";
   if (!files.has("SKILL.md") || !files.has("references/brainstorm-domain-config.md")) out.push("scan-floor");
 
-  // Staging or committing the roadmap file, sweeping knowledge-base/ (or its product
-  // directory) whole, or globbing inside the product directory, anywhere in the skill.
-  // Negated prose ("do NOT use ...") is exempt.
-  for (const [name, text] of files) {
-    text.split("\n").forEach((line, i) => {
-      if (!/\bgit\s+(add|commit|stage)\b/.test(line) || /\bdo NOT\b/i.test(line)) return;
-      if (/roadmap/.test(line) || /knowledge-base\/(product\/?)?(?=[\s`'"*;)]|$)/.test(line) || /knowledge-base\/product\/\S*\*/.test(line)) {
-        out.push(`stage-commit ${name}:${i + 1}`);
-      }
-    });
-  }
-
   const headings = skill.split("\n").filter((l) => l.startsWith("### Phase 0.25:")).length;
   if (headings > 1) out.push(`p025-duplicate: ${headings} headings`);
   const p025 = phase(skill, "0.25");
-  if (p025 === null) {
-    out.push("p025-missing");
-  } else {
-    // Exactly the six lines (two numbered steps) and no step or bullet naming the file's
-    // contents: a restored edit step or prose paragraph fails however it is worded.
-    const lines = p025.split("\n").filter((l) => l.trim() !== "");
-    const steps = lines.filter((l) => /^\d+\. /.test(l)).length;
-    if (lines.length !== P025_NONBLANK_LINES) out.push(`p025-edit: ${lines.length} non-blank lines`);
-    if (steps !== 2) out.push(`p025-edit: ${steps} numbered steps`);
-    const target = /## Current State|last_updated|last_reviewed|frontmatter|count cell|"Done"|sed -i/i;
-    for (const l of lines.filter((x) => /^\s*(\d+[.)]|[a-z][.)]|[-*+])\s/.test(x))) {
-      if (target.test(l)) out.push(`p025-edit: step names an edit target: ${l.slice(0, 60)}`);
-    }
-    if (!p025.includes("never edits, stages or commits `roadmap.md`:")) out.push("p025-report-only");
-    if (!p025.includes(VALIDATE_CALL)) out.push("p025-validate");
-    const skip = lines.find((l) => l.startsWith("**Skip if**"));
-    if (!skip?.startsWith(SKIP_PREFIX)) out.push("p025-skip-none");
-    const record = lines.find((l) => l.includes("**Set `ROADMAP_DRIFT`.**"));
-    // Each rule as a whole. Only a drift-free exit 1 maps to none (exit 2 and 64 must never
-    // read as clean), only the verdict lines are pasted, and the printed `To fix:` command
-    // (it would fire a production cron) is never run.
-    const rules = [
-      "Exit 0, or exit 1 with no `STALE_STATUS`/`MISSING_ISSUE` line → `none`",
-      "Exit 1 otherwise →",
-      "plus only its `STALE_STATUS`/`MISSING_ISSUE` lines, verbatim",
-      "Other exits → `unverified",
-      "never block or retry",
-      "do not run the `To fix:` command",
-    ];
-    if (!record) {
-      out.push("p025-mapping: no ROADMAP_DRIFT step");
-    } else {
-      for (const r of rules) if (!record.includes(r)) out.push(`p025-mapping: missing "${r}"`);
-      const nones = (record.match(/\bnone\b/gi) ?? []).length;
-      if (nones !== 1) out.push(`p025-mapping: ${nones} "none" arms`);
-    }
+  if (p025 === null) out.push("p025-missing");
+  else if (p025.trimEnd() !== PHASE_025) {
+    const got = p025.trimEnd().split("\n");
+    const want = PHASE_025.split("\n");
+    const i = want.findIndex((l, n) => got[n] !== l);
+    out.push(`p025-changed: line ${i === -1 ? want.length + 1 : i + 1}: ${JSON.stringify((got[i === -1 ? want.length : i] ?? "").slice(0, 80))}`);
+  }
+  const p025Lines = new Set((p025 ?? "").split("\n"));
+
+  for (const [name, text] of files) {
+    text.split("\n").forEach((line, i) => {
+      // Staging or committing the roadmap file, sweeping knowledge-base/ (or its product
+      // directory) whole, or globbing inside the product directory. Only a negated
+      // `do NOT use \`git ...\`` span is exempt, not the rest of its line.
+      const live = line.replace(NEGATED_STAGE, "");
+      if (STAGE.test(live) && ROADMAP_TARGET.test(live)) out.push(`stage-commit ${name}:${i + 1}`);
+      // An instruction to edit roadmap.md anywhere outside the pinned Phase 0.25 text and
+      // the pinned record line, unless it says the file is read-only.
+      if (name === "SKILL.md" && p025Lines.has(line)) return;
+      if (line === DOC_LINE || line.includes("(read-only)")) return;
+      if (EDIT_VERB.test(line)) out.push(`roadmap-edit ${name}:${i + 1}`);
+    });
   }
 
-  // Leader spawns are directed from Phase 0.5's Processing Instructions: exactly one drift
-  // line, there, worded exactly (an appended exemption or inverted condition is a violation).
+  // Exactly one drift instruction for leaders, in Phase 0.5's Processing Instructions,
+  // worded exactly; any other mention outside Phases 0.25 and 3.5 (an exemption, a second
+  // rule) is a violation.
   const p05 = phase(skill, "0.5");
-  const proc = p05 === null ? null : section(p05, "#### Processing Instructions", "#### ");
-  const drifts = (proc ?? "").split("\n").filter((l) => l.includes("ROADMAP_DRIFT"));
-  if (drifts.length !== 1 || drifts[0] !== DRIFT_LINE) out.push(`p05-drift: ${JSON.stringify(drifts)}`);
+  const proc = p05 === null ? "" : section(p05, "#### Processing Instructions", "#### ") ?? "";
+  const p35Lines = new Set((phase(skill, "3.5") ?? "").split("\n"));
+  const mentions: string[] = [];
+  for (const [name, text] of files) {
+    for (const line of text.split("\n")) {
+      if (!/ROADMAP_DRIFT|roadmap drift/i.test(line)) continue;
+      if (name === "SKILL.md" && (p025Lines.has(line) || p35Lines.has(line))) continue;
+      mentions.push(line);
+    }
+  }
+  if (mentions.length !== 1 || mentions[0] !== DRIFT_LINE || !proc.split("\n").includes(DRIFT_LINE)) {
+    out.push(`p05-drift: ${mentions.length} mentions outside 0.25/3.5`);
+  }
 
-  const docs = (phase(skill, "3.5") ?? "").split("\n").filter((l) => l.includes("`## Roadmap Drift`"));
-  const doc = docs.length === 1 ? docs[0] : "";
-  const docParts = [
-    "Always add",
-    "`ROADMAP_DRIFT` verbatim in a `text` fence",
-    "`none` included",
-    "re-run Phase 0.25 now",
-    "`roadmap.md was not edited by this brainstorm.`",
-  ];
-  for (const part of docParts) if (!doc.includes(part)) out.push(`p35-section: missing "${part}"`);
+  const docs = [...p35Lines].filter((l) => l.includes("`## Roadmap Drift`"));
+  if (docs.length !== 1 || docs[0] !== DOC_LINE) out.push(`p35-section: ${docs.length} matching lines`);
   return out;
 }
 
 const LIVE = loadFiles(SKILL_DIR);
 const LIVE_VIOLATIONS = violations(LIVE);
 
-function mutate(file: string, fn: (t: string) => string, base: Files = LIVE): Files {
-  const before = base.get(file);
+function mutate(file: string, fn: (t: string) => string): Files {
+  const before = LIVE.get(file);
   if (before === undefined) throw new Error(`mutation target missing: ${file}`);
   const after = fn(before);
   if (after === before) throw new Error(`mutation did not apply to ${file}`);
-  return new Map(base).set(file, after);
+  return new Map(LIVE).set(file, after);
 }
 const WHY = "**Why:** In #1745";
-const insertBefore = (anchor: string, add: string) => (t: string) =>
-  t.includes(anchor) ? t.replace(anchor, `${add}${anchor}`) : t;
 const swap = (from: string, to: string) => (t: string) => t.replace(from, to);
+const insertBefore = (anchor: string, add: string) => swap(anchor, `${add}${anchor}`);
+const append = (add: string) => (t: string) => `${t}\n${add}\n`;
 
 describe("live brainstorm skill", () => {
   test("is report-only and threads the drift to leaders and the document", () => {
@@ -176,60 +167,47 @@ describe("live brainstorm skill", () => {
 describe("each mutation adds the violation it targets", () => {
   const rows: [string, () => Files, string][] = [
     ["old step 5 restored (stage + commit roadmap.md)", () =>
-      mutate("SKILL.md", insertBefore(WHY,
-        '5. Commit: `git add knowledge-base/product/roadmap.md && git commit -m "docs: sync roadmap statuses"`.\n\n')),
+      mutate("SKILL.md", insertBefore(WHY, '5. Commit: `git add knowledge-base/product/roadmap.md && git commit -m "x"`.\n\n')),
       "stage-commit SKILL.md"],
     ["a reference file stages the product directory", () =>
-      mutate("references/brainstorm-brand-workshop.md", (t) => `${t}\nRun \`git add knowledge-base/product/\`.\n`),
+      mutate("references/brainstorm-brand-workshop.md", append("Run `git add knowledge-base/product/`.")),
       "stage-commit references/brainstorm-brand-workshop.md"],
     ["a reference file sweeps all of knowledge-base/", () =>
-      mutate("references/brainstorm-validation-workshop.md", (t) => `${t}\nRun \`git add knowledge-base/\`.\n`),
+      mutate("references/brainstorm-validation-workshop.md", append("Run `git add knowledge-base/`.")),
       "stage-commit references/brainstorm-validation-workshop.md"],
-    ["a roadmap glob is staged", () =>
-      mutate("SKILL.md", (t) => `${t}\nRun \`git add knowledge-base/product/road*\`.\n`), "stage-commit SKILL.md"],
-    ["an edit step restored in other words", () =>
-      mutate("SKILL.md", insertBefore(WHY, "3. Set each drifted phase's Current State row to the milestone values.\n\n")),
-      "p025-edit"],
-    ["an edit restored as a prose paragraph", () =>
-      mutate("SKILL.md", insertBefore(WHY, "Then rewrite each drifted phase row in roadmap.md to match.\n\n")), "p025-edit"],
-    ["an existing step edits the count cells", () =>
-      mutate("SKILL.md", swap('roadmap-reconcile.sh" validate`.\n', 'roadmap-reconcile.sh" validate`, then patch the `## Current State` counts.\n')),
-      "p025-edit"],
-    ["report-only sentence removed", () =>
-      mutate("SKILL.md", swap(" and never edits, stages or commits `roadmap.md`", "")), "p025-report-only"],
-    ["report-only sentence qualified", () =>
-      mutate("SKILL.md", swap("never edits, stages or commits `roadmap.md`:", "never edits, stages or commits `roadmap.md` except to refresh counts:")),
-      "p025-report-only"],
-    ["validate call removed", () => mutate("SKILL.md", swap(`: \`${VALIDATE_CALL}\``, "")), "p025-validate"],
-    ["skip arm no longer sets none", () => mutate("SKILL.md", swap(" (set `ROADMAP_DRIFT=none`)", "")), "p025-skip-none"],
-    ["a second skip condition appended", () =>
-      mutate("SKILL.md", swap("does not exist (set `ROADMAP_DRIFT=none`). Topic", "does not exist or is older than 30 days (set `ROADMAP_DRIFT=none`). Topic")),
-      "p025-skip-none"],
-    ["unverified arm removed", () =>
-      mutate("SKILL.md", (t) => t.replace(/ Other exits → `unverified[^`]*`\./, "")), "p025-mapping"],
-    ["drift-free qualifier dropped (exit 2 would read as none)", () =>
-      mutate("SKILL.md", swap("Exit 0, or exit 1 with no", "Exit 0, or no")), "p025-mapping"],
-    ["the do-not-run-To-fix clause removed", () =>
-      mutate("SKILL.md", swap(", and do not run the `To fix:` command it prints", "")), "p025-mapping"],
-    ["a second none arm in other words", () =>
-      mutate("SKILL.md", swap(" Other exits → `unverified", " Exit 2 also means none. Other exits → `unverified")), "p025-mapping"],
-    ["drift paragraph moved out of Processing Instructions", () =>
-      mutate("SKILL.md", (t) => {
-        if (!t.includes(`${DRIFT_LINE}\n`) || !t.includes("### Phase 3.6:")) return t;
-        return t.replace(`${DRIFT_LINE}\n`, "").replace("### Phase 3.6:", `${DRIFT_LINE}\n\n### Phase 3.6:`);
-      }), "p05-drift"],
-    ["drift paragraph gains an exemption", () =>
-      mutate("SKILL.md", swap(DRIFT_LINE, `${DRIFT_LINE.slice(0, -1)}, except the CPO.`)), "p05-drift"],
-    ["drift condition inverted", () =>
-      mutate("SKILL.md", swap("If `ROADMAP_DRIFT` is not `none`, embed", "If `ROADMAP_DRIFT` is `none`, embed")), "p05-drift"],
-    ["document section removed", () =>
-      mutate("SKILL.md", (t) => t.replace(/\nAlways add a `## Roadmap Drift` section[^\n]*\n/, "\n")), "p35-section"],
-    ["document section omitted when none", () =>
-      mutate("SKILL.md", swap("`none` included;", "omit the section when it is `none`;")), "p35-section"],
+    ["a roadmap glob is staged", () => mutate("SKILL.md", append("Run `git add knowledge-base/product/road*`.")), "stage-commit SKILL.md"],
+    ["a 'do NOT' elsewhere on the line does not exempt the staging", () =>
+      mutate("SKILL.md", append("(do NOT push) Run `git add knowledge-base/product/roadmap.md && git commit`.")), "stage-commit SKILL.md"],
+    ["an edit step added to Phase 0.25", () =>
+      mutate("SKILL.md", insertBefore(WHY, "3. Set each drifted phase's Current State row to the milestone values.\n\n")), "p025-changed"],
+    ["a clause appended to the report-only sentence", () =>
+      mutate("SKILL.md", swap("never in a brainstorm PR.", "never in a brainstorm PR, unless the user asks to sync it here.")), "p025-changed"],
+    ["the topic rule inverted", () => mutate("SKILL.md", swap("is NOT a skip criterion", "is also a skip criterion")), "p025-changed"],
+    ["a second clean arm added", () =>
+      mutate("SKILL.md", swap("For any exit: never block", "Exit 2 → treat as no drift. For any exit: never block")), "p025-changed"],
+    ["an edit clause added to the Why line", () =>
+      mutate("SKILL.md", swap("`validate` compares phase counts only.", "`validate` compares phase counts only; rewrite each drifted row in roadmap.md.")),
+      "p025-changed"],
     ["Phase 0.25 heading renamed (the extractor finds nothing)", () =>
       mutate("SKILL.md", swap("### Phase 0.25:", "### Phase 0.26:")), "p025-missing"],
     ["Phase 0.25 heading duplicated by a decoy", () =>
-      mutate("SKILL.md", (t) => `${t}\n### Phase 0.25: Roadmap Freshness Check (decoy)\n`), "p025-duplicate"],
+      mutate("SKILL.md", append("### Phase 0.25: Roadmap Freshness Check (decoy)")), "p025-duplicate"],
+    ["a new phase edits the roadmap", () =>
+      mutate("SKILL.md", insertBefore("### Phase 0.4: Linear Context Preflight",
+        "### Phase 0.3: Roadmap Sync\n\nRewrite the count cells in `roadmap.md` to the live milestone values.\n\n")),
+      "roadmap-edit SKILL.md"],
+    ["drift instruction moved out of Processing Instructions", () =>
+      mutate("SKILL.md", (t) => (t.includes(`${DRIFT_LINE}\n`) && t.includes("### Phase 3.6:")
+        ? t.replace(`${DRIFT_LINE}\n`, "").replace("### Phase 3.6:", `${DRIFT_LINE}\n\n### Phase 3.6:`)
+        : t)), "p05-drift"],
+    ["drift instruction gains an exemption", () => mutate("SKILL.md", swap(DRIFT_LINE, `${DRIFT_LINE.slice(0, -1)}, except the CPO.`)), "p05-drift"],
+    ["a leader exemption elsewhere in Phase 0.5", () =>
+      mutate("SKILL.md", swap("#### Brand Workshop", "Do not pass ROADMAP_DRIFT to the CPO.\n\n#### Brand Workshop")), "p05-drift"],
+    ["a leader exemption in the shared domain config", () =>
+      mutate("references/brainstorm-domain-config.md", append("Never include roadmap drift in the CTO prompt.")), "p05-drift"],
+    ["the record line changed", () =>
+      mutate("SKILL.md", swap(DOC_LINE, `${DOC_LINE} Delete the section when it reads \`none\`.`)), "p35-section"],
+    ["the record line removed", () => mutate("SKILL.md", swap(`\n${DOC_LINE}\n`, "\n")), "p35-section"],
     ["the domain-config reference is not scanned", () => {
       const copy: Files = new Map(LIVE);
       if (!copy.delete("references/brainstorm-domain-config.md")) throw new Error("mutation did not apply");
@@ -248,9 +226,9 @@ describe("each mutation adds the violation it targets", () => {
 });
 
 describe("must-pass inputs that differ from the canonical text", () => {
-  test("staging other product files and negated sweeps stay green (the workshops do the former)", () => {
-    const files = mutate("SKILL.md", (t) =>
-      `${t}\nRun \`git add knowledge-base/product/business-validation.md\` and \`git add knowledge-base/product/design/brand/x/\`.\nDo NOT use \`git add -A knowledge-base/\`.\n`);
+  test("staging other product files and a negated sweep stay green (the workshops do the former)", () => {
+    const files = mutate("SKILL.md", append(
+      "Run `git add knowledge-base/product/business-validation.md` and `git add knowledge-base/product/design/brand/x/`; do NOT use `git add -A knowledge-base/`."));
     expect(violations(files)).toEqual([]);
   });
 });

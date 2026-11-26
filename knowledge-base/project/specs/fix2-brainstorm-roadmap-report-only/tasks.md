@@ -12,7 +12,7 @@ Plan: `knowledge-base/project/plans/2026-11-26-fix-brainstorm-roadmap-freshness-
 - [x] 2.2 GREEN: replace `### Phase 0.25` with the plan's block 1.
 - [x] 2.3 GREEN: add the `**Roadmap drift.**` paragraph to `### Phase 0.5` › `#### Processing Instructions` (block 2).
 - [x] 2.4 GREEN: add the `## Roadmap Drift` sentence to `### Phase 3.5` (block 3).
-- [x] 2.5 Amend ADR-094 (`## Amendment — 2026-11-26: brainstorm is no longer a roadmap writer`; covers Context item 1 and Decision §2; names `cron-roadmap-review.ts` / `cron-growth-audit.ts` as outside §2's audit).
+- [x] 2.5 Amend ADR-094 (`## Amendment — 2026-11-26 (brainstorm is no longer a roadmap writer)`; covers Context item 1 and Decision §2; corrects §2's re-grep, which missed `cron-roadmap-review.ts` / `cron-growth-audit.ts`).
 - [x] 2.6 Learnings: superseded notes in `workflow-issues/stale-roadmap-incorrect-domain-assessment-BrainstormSkill-20260410.md`, `2026-05-09-…roadmap-skip-cmo-scope.md`, `2026-05-15-…umbrella-child-prs-before-leader-spawn.md`, `2026-05-10-content-vendoring-pin-policy-brainstorm.md`; resolved note in `2026-07-16-advisory-first-precedent-…md` item 5.
 
 ## Phase 3: Testing

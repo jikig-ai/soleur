@@ -7,7 +7,9 @@
 # design: this module NEVER writes to roadmap.md or any file. When drift is
 # found, remediation goes in a reviewed roadmap PR, never in a consumer's PR
 # (cron-roadmap-review.ts is one automated writer; cron-growth-audit.ts and
-# the product-roadmap workshop also write roadmap.md) — see ADR-033 / ADR-054.
+# the product-roadmap workshop also write roadmap.md; none of them updates the
+# Current State count cells) — see ADR-054 and
+# ADR-033-inngest-cron-functions-invoke-claude-code-via-child-process-spawn.
 #
 # Verdict vocabulary mirrors cron-roadmap-review.ts's prompt:
 #   STALE_STATUS    — roadmap count cell disagrees with the live milestone
@@ -83,7 +85,7 @@ reconcile_counts() {
     found="$(jq -r --arg n "$num" '
       [ .[] | select(.title | test("^Phase " + $n + "[:( ]")) ] | first
       | if . == null then empty else "\(.open_issues)|\(.closed_issues)" end' \
-      <<< "$ms_json")" || return 2
+      <<< "$ms_json" 2>/dev/null)" || return 2
     if [[ -z "$found" ]]; then
       printf 'MISSING_ISSUE|phase %s|roadmap=%so/%sc|milestone=none\n' "$num" "$ropen" "$rclosed"
       continue
@@ -203,14 +205,14 @@ main() {
         return 64
       fi
       local ms verdicts
-      # Fail closed before any comparison: an unreadable roadmap or a missing jq
-      # would otherwise report "clean" or a false MISSING_ISSUE for every phase.
-      if [[ ! -r "$ROADMAP_FILE" ]]; then
+      # Fail closed before any comparison: an unreadable roadmap, or one with no
+      # countable Phase row, would otherwise report "clean".
+      if [[ ! -f "$ROADMAP_FILE" || ! -r "$ROADMAP_FILE" ]]; then
         echo "roadmap-reconcile: ERROR — roadmap file not readable (run from the repository root)." >&2
         return 2
       fi
-      if ! command -v jq >/dev/null 2>&1; then
-        echo "roadmap-reconcile: ERROR — jq is required." >&2
+      if [[ -z "$(extract_phase_counts < "$ROADMAP_FILE")" ]]; then
+        echo "roadmap-reconcile: ERROR — no Phase row with open/closed counts under ## Current State; nothing to compare." >&2
         return 2
       fi
       if ! ms="$(_milestones_json 2>/dev/null)"; then
@@ -228,8 +230,8 @@ main() {
       echo "roadmap-validate: drift detected (read-only — no file was modified)"
       echo "$verdicts"
       echo ""
-      echo "To fix: trigger the roadmap-review cron, which opens a reviewed PR:"
-      echo "  /soleur:trigger-cron cron/roadmap-review.manual-trigger"
+      echo "To fix: correct the Current State counts in a separate, human-reviewed roadmap PR"
+      echo "  (no automated job updates them)."
       return 1
       ;;
     next)

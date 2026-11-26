@@ -26,7 +26,7 @@ git-history-analyzer, ddd-architect), run through one fan-out subagent; halt gat
 
 1. Corrected the central claim: no cron reconciles `## Current State` counts (the roadmap-review cron
    checks feature rows, for this repo only), so the new text says fixes go in a separate reviewed
-   roadmap PR and names who owns what; the count-cell owner is a follow-up (DC-5).
+   roadmap PR and names no cron as the fixer; the count-cell owner is a follow-up (DC-5).
 2. Closed the test's gaps: the exit-1 arm, the never-run-`To fix:` rule, skip → `none`, never-retry
    and a second `none` arm each have a row; Step-1 mutation scoped; wider product-directory lookahead.
 3. Removed internal contradictions: AC2 fail-open wording, stale SpecFlow rows (marked point-in-time),
@@ -56,10 +56,10 @@ The issue text (not yet filed; GitHub token is read-only) lives in the coordinat
 
 | Claim (issue / brief) | Reality on `origin/main` (1ae2e00ca) | Plan response |
 |---|---|---|
-| `roadmap-reconcile.sh` header: `cron-roadmap-review.ts` is "the sole writer" of `roadmap.md` | Also written by `cron-growth-audit.ts` (step 5.6 "Assign milestones and update roadmap"; `GROWTH_AUDIT_ALLOWED_PATHS` includes `knowledge-base/product/roadmap.md`) and by the human-driven `soleur:product-roadmap` workshop (commits `docs(product): generate product roadmap`). | The new SKILL.md text does not repeat the "sole writer" claim. It says the roadmap-review cron reconciles drift through a reviewed PR, which is true. Correcting the script header comment is out of scope (Non-Goals) and is recorded as a pre-existing finding. |
+| `roadmap-reconcile.sh` header: `cron-roadmap-review.ts` is "the sole writer" of `roadmap.md` | Also written by `cron-growth-audit.ts` (step 5.6 "Assign milestones and update roadmap"; `GROWTH_AUDIT_ALLOWED_PATHS` includes `knowledge-base/product/roadmap.md`) and by the human-driven `soleur:product-roadmap` workshop (commits `docs(product): generate product roadmap`). | Code review moved this in scope: the header now lists all three writers and says none of them updates the count cells. |
 | "`cron-roadmap-review.ts` is the sole writer of the roadmap, through reviewed PRs" | The cron prompt (`ROADMAP_REVIEW_PROMPT`) checks feature-row statuses (its own STALE_STATUS), milestones and missing issues against `repos/jikig-ai/soleur` and opens a PR for "roadmap status updates"; it does not run `validate` or name the `## Current State` count cells, and it exists only for this repository. | Final text says roadmap fixes go "in a separate, human-reviewed roadmap PR" and names no cron (code review: ADR-054 lists the cron only as a `safeCommitAndPr` exemption); the doc line says "roadmap.md was not edited by this brainstorm". Count-cell ownership is a follow-up (DC-5). |
-| Phase 0.25 step 2 is `roadmap-reconcile.sh validate` | True (`SKILL.md` › `### Phase 0.25`, step 2). Exit codes: 0 clean, 1 drift, 2 milestone fetch failed, 64 usage. | Kept as the only detection step. The exit code drives `ROADMAP_DRIFT`. |
-| "Pass the verdicts into the domain leaders' prompts, wherever brainstorm spawns them" | Every brainstorm leader spawn is in Phase 0.5 (table Task Prompts in step 3, the `USER_BRAND_CRITICAL` triad from `brainstorm-domain-config.md`, the lane expansion in step 0, and the custom step 4 "focused refresh" prompts). Phase 1.1 batches the same Phase 0.5 spawns with research agents and only adds context to those same prompts (umbrella child PRs, prospect facts); Phase 2's domain re-assessment re-runs Phase 0.5; technical-ruling spawns (CTO/CLO) can happen at any phase. | One instruction in Phase 0.5 `#### Processing Instructions`: append to every domain-leader Task prompt, wherever spawned. The shared `brainstorm-domain-config.md` table is not edited: it is also read by `plan` Phase 2.5 and `product-roadmap`, and `cto-interface-selector.test.sh` substitutes only `{desc}` into the Engineering row. |
+| Phase 0.25 step 2 is `roadmap-reconcile.sh validate` | True (`SKILL.md` › `### Phase 0.25`, step 2). Exit codes: 0 clean, 1 drift, 2 could not measure (after code review: milestone fetch failed, roadmap unreadable or without countable rows, reconcile failed), 64 usage. | Kept as the only detection step. The exit code drives `ROADMAP_DRIFT`. |
+| "Pass the verdicts into the domain leaders' prompts, wherever brainstorm spawns them" | Every brainstorm leader spawn is in Phase 0.5 (table Task Prompts in step 3, the `USER_BRAND_CRITICAL` triad from `brainstorm-domain-config.md`, the lane expansion in step 0, and the custom step 4 "focused refresh" prompts). Phase 1.1 batches the same Phase 0.5 spawns with research agents and only adds context to those same prompts (umbrella child PRs, prospect facts); Phase 2's domain re-assessment re-runs Phase 0.5; technical-ruling spawns (CTO/CLO) can happen at any phase. | One instruction in Phase 0.5 `#### Processing Instructions`: add it next to `{desc}` in every domain-leader Task prompt, wherever spawned. The shared `brainstorm-domain-config.md` table is not edited: it is also read by `plan` Phase 2.5 and `product-roadmap`, and `cto-interface-selector.test.sh` substitutes only `{desc}` into the Engineering row. |
 | "Note the drift in the brainstorm document (its template/section)" | The generic template is `brainstorm-techniques/SKILL.md` › `### Phase 3: Capture the Design`; brainstorm-specific sections (`## Domain Assessments`, `## Capability Gaps`) are defined in `brainstorm/SKILL.md` › `### Phase 3.5`. | Add `## Roadmap Drift` in brainstorm Phase 3.5, next to the other brainstorm-only sections. The shared techniques template is untouched. |
 
 ## Research Insights
@@ -90,7 +90,7 @@ pre-check could not run: `gh pr list` / `gh issue list` return HTTP 401 with thi
 - Old step 1 (read `last_updated`) → bought nothing once the write is gone; the reconcile reads counts,
   not the date → cut.
 - Re-running `validate` at Phase 3.5 to refresh the drift (the abandoned attempt did this) → P3 is
-  covered by the Phase 0.25 result stamped "as of Phase 0.25"; a second network call adds a second
+  covered by the Phase 0.25 result; a second network call adds a second
   failure mode for no new property → cut.
 - Special-casing "every row is `MISSING_ISSUE`" as unverified (also from the abandoned attempt) → the
   leader block already defines `MISSING_ISSUE` as "no milestone", which is accurate in both the
@@ -113,7 +113,7 @@ pre-check could not run: `gh pr list` / `gh issue list` return HTTP 401 with thi
 - `plugins/soleur/test/skill-body-budget.json` — brainstorm ceiling 141000 B; file is 140739 B (261 B
   headroom). The ceiling is read from the merge base by `scripts/lint-skill-body-budget.py`, so the
   edit must not grow the file past it. Measured draft: new Phase 0.25 + Phase 0.5 + Phase 3.5 text =
-  final SKILL.md is 140823 B.
+  final SKILL.md is 140932 B.
 - `apps/web-platform/test/fixtures/plugin-root-skills-ratchet.tsv` — CWD-relative runner paths in
   SKILL.md are ratcheted; the kept invocation already uses `${CLAUDE_PLUGIN_ROOT}`.
 - Tests that read brainstorm SKILL.md (none asserts Phase 0.25): `wireframe-feedback-pause.test.ts`,
@@ -168,7 +168,7 @@ remediation belongs to the cron, not to the read-only check.
 
 ## Proposed Solution
 
-Final text as shipped (SKILL.md is 140823 B against the 141000 B ceiling). Revised after the Step 4.5
+Final text as shipped (SKILL.md is 140932 B against the 141000 B ceiling). Revised after the Step 4.5
 advisor consult, the Phase 3 SpecFlow pass, the plan-review panel (`## Plan Review Revisions`), the
 deepen-plan fan-out (`## Enhancement Summary`) and the code-review panel (`## Code Review Revisions`).
 
@@ -182,7 +182,7 @@ Domain leaders read `knowledge-base/product/roadmap.md` as ground truth, so stal
 **Skip if** `knowledge-base/product/roadmap.md` does not exist (set `ROADMAP_DRIFT=none`). Topic ("internal tooling", "CLI infra", "developer-tool", "agent infrastructure") is NOT a skip criterion — the check is cheap, and a stale row misleads a leader on any topic. See `knowledge-base/project/learnings/2026-05-09-brainstorm-skill-heuristics-substring-match-roadmap-skip-cmo-scope.md`.
 
 1. **Detect drift via the shared reconcile module** (read-only; the parser `soleur:product-roadmap validate` uses): `bash "${CLAUDE_PLUGIN_ROOT}/skills/product-roadmap/scripts/roadmap-reconcile.sh" validate`.
-2. **Set `ROADMAP_DRIFT`.** Exit 0, or exit 1 with no `STALE_STATUS`/`MISSING_ISSUE` line → `none`. Exit 1 otherwise → `roadmap.md and the live GitHub milestones disagree on these rows (the live count wins; any open item, issue or PR, means not complete; Xo/Yc = open/closed; MISSING_ISSUE = no matching milestone found):` plus only its `STALE_STATUS`/`MISSING_ISSUE` lines, verbatim. Other exits → `unverified: <its stderr line>; treat roadmap.md statuses as unconfirmed`. For any exit: never block or retry, and do not run the `To fix:` command it prints.
+2. **Set `ROADMAP_DRIFT`.** Exit 0, or exit 1 with no `STALE_STATUS`/`MISSING_ISSUE` line → `none`. Exit 1 otherwise → `roadmap.md and the live GitHub milestones disagree on these rows (the live count wins; any open item, issue or PR, means not complete; Xo/Yc = open/closed; MISSING_ISSUE = no matching milestone found):` plus only its `STALE_STATUS`/`MISSING_ISSUE` lines, verbatim. Other exits → `unverified: <its roadmap-reconcile: ERROR line>; treat roadmap.md statuses as unconfirmed`. For any exit: never block or retry, and do not act on its `To fix:` line.
 
 **Why:** In #1745, the CPO assessed KB sharing as premature because "KB API and viewer are not started" — but both had been shipping for weeks. The stale roadmap caused a domain leader to give incorrect sequencing advice, wasting a brainstorm cycle. `validate` compares phase counts only.
 ````
@@ -190,13 +190,13 @@ Domain leaders read `knowledge-base/product/roadmap.md` as ground truth, so stal
 **2. In `### Phase 0.5` › `#### Processing Instructions`, before the telemetry paragraph:**
 
 ```markdown
-**Roadmap drift.** If `ROADMAP_DRIFT` is not `none`, embed it verbatim in the context section of every domain-leader Task prompt, wherever spawned.
+**Roadmap drift.** If `ROADMAP_DRIFT` is not `none`, add it verbatim next to `{desc}` in every domain-leader Task prompt, wherever spawned.
 ```
 
 **3. In `### Phase 3.5: Capture the Design`, after the `## Capability Gaps` paragraph:**
 
 ```markdown
-Always add a `## Roadmap Drift` section after the sections above, as the record that the check ran: `ROADMAP_DRIFT` verbatim in a `text` fence (`none` included; if the Phase 0.25 value is no longer in context, re-run Phase 0.25 now and say so) and the line `roadmap.md was not edited by this brainstorm.`
+Always add a `## Roadmap Drift` section after the sections above, as the record that the check ran: `ROADMAP_DRIFT` verbatim in a `text` fence (`none` included; if you cannot copy it from the Phase 0.25 output earlier in this session, re-run Phase 0.25 now and add `(re-checked at Phase 3.5)` below the fence) and the line `roadmap.md was not edited by this brainstorm.`
 ```
 
 ## Plan Review Revisions
@@ -243,7 +243,7 @@ lines exactly and keeping only property checks elsewhere.
 |---|---|
 | A: cron/ADR-054 fix-route claim in SKILL.md, ADR amendment, test header | Fixed: "a separate, human-reviewed roadmap PR"; ADR amendment corrected; header rewritten |
 | B: false clean / false drift in `validate` | Fixed in `roadmap-reconcile.sh` (readable-file and `jq` preflight, reconcile failure -> exit 2); 4 new rows in `roadmap-reconcile.test.sh`, mutation-checked RED |
-| C: test escapes (prose paragraph, 2nd `none` arm, exemption, decoy heading, `knowledge-base/` sweep, glob) | Fixed: line-count pin, exact drift line, heading uniqueness, wider stage scan; 25 rows; failures print the violation list |
+| C: test escapes (prose paragraph, 2nd `none` arm, exemption, decoy heading, `knowledge-base/` sweep, glob) | Fixed: exact text pins (Phase 0.25, drift line, record line), heading uniqueness, edit-verb scan, wider stage scan; failures print the violation list |
 | ADR-094 "outside §2's audit" mischaracterised §2; reversal of `c06ca5ee8` (#5753) unrecorded | Fixed in the amendment |
 | Compaction can lose `ROADMAP_DRIFT` before Phase 3.5 | Fixed: Phase 3.5 re-runs Phase 0.25 if the value is gone |
 | "update the milestone" after reading roadmap.md (Phase 3.6 deferral step, both workshops) | Fixed: names `gh issue edit --milestone`, roadmap.md read-only |
@@ -254,6 +254,14 @@ lines exactly and keeping only property checks elsewhere.
 | `compound-capture` Step F `git add -A knowledge-base/` could sweep a dirty roadmap.md | Pre-existing, other subsystem; not filed (token read-only); noted in the PR body |
 | `validate` reports clean when no Phase row carries counts | Pre-existing; noted (DC-2) |
 | Workshops compute `ROADMAP_DRIFT` and drop it | Accepted: workshops spawn no leaders and write no brainstorm doc |
+
+Fix round 1 (8 seats on the fix commit): the script still printed the cron as the fix, and
+`product-roadmap/SKILL.md` still described exit 2 as fetch-only and named the cron — fixed; `validate`
+now also exits 2 on a directory path or a roadmap with no countable Phase row, and the reconcile jq's own
+stderr is silenced (TS17b grew to 12 assertions, mutation-checked RED); the redundant `jq` preflight was
+dropped; the drift line now says "next to `{desc}`"; Phase 3.5 says when and how to re-run; the test
+moved to exact text pins plus an edit-verb scan and a cross-file drift-mention check (seats found nine
+one-clause escapes in the partial pins); ADR quote and the "no automated job" sentence made exact.
 
 ## Files to Edit
 
@@ -287,7 +295,7 @@ lines exactly and keeping only property checks elsewhere.
    record each failing case.
 2. **GREEN.** Apply the three SKILL.md blocks; re-run the test, the existing brainstorm-reading suites,
    and `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"`.
-3. **Mutation pass.** The in-suite rows (25 after code review) run with the suite; H4 and H5 are run by hand once and recorded.
+3. **Mutation pass.** The in-suite rows (20 after the fix round) run with the suite; H4 and H5 are run by hand once and recorded.
 4. **Docs sweep.** ADR-094 amendment; five learning annotations; re-run the repo-wide grep and confirm
    no non-archive file still describes the brainstorm write as current behaviour.
 5. **Lint.** `bash scripts/markdown-lint.sh <edited .md files>` (the repo's pinned runner).
@@ -300,7 +308,7 @@ Proposed Solution and Guard 1 are canonical.
 
 | # | Finding | Disposition |
 |---|---|---|
-| S1 | Missing roadmap file → `validate` prints `clean`, exit 0 (false clean) | Covered: the skip check and the script default resolve the same CWD-relative path, so an absent file skips with `ROADMAP_DRIFT=none`. An absolute `ROADMAP_FILE` was not added (bytes; no divergent-path case exists in Phase 0.25). |
+| S1 | Missing roadmap file → `validate` prints `clean`, exit 0 (false clean) | Superseded at code review: `validate` now exits 2 on an unreadable file. Originally: covered: the skip check and the script default resolve the same CWD-relative path, so an absent file skips with `ROADMAP_DRIFT=none`. An absolute `ROADMAP_FILE` was not added (bytes; no divergent-path case exists in Phase 0.25). |
 | S2 | Exit 1 with only `EMPTY_MILESTONE` lines leaves `ROADMAP_DRIFT` empty | Fixed: mapping says "`1` with no `STALE_STATUS`/`MISSING_ISSUE` line → `none`" (also raised by the advisor). |
 | S3 | Skipped phase leaves `ROADMAP_DRIFT` unset | Fixed: skip arm sets `ROADMAP_DRIFT=none`; Phase 3.5 writes `unverified: value lost` if the value was lost (compaction). |
 | S4 | Exit 2/64 collide with `hr-when-a-command-exits-non-zero-or-prints` (agent may retry or stop) | Fixed: "any other code → `unverified: <its stderr line>` …. Never block or retry on it". |
@@ -317,10 +325,8 @@ Proposed Solution and Guard 1 are canonical.
 
 ## Non-Goals
 
-- (Moved in scope at code review: the `roadmap-reconcile.sh` header's "sole writer" comment is
-  corrected in this PR.)
-- Triggering the roadmap-review cron from brainstorm. Report-only is the ask; the cron runs weekly and
-  the operator can trigger it with `soleur:trigger-cron`.
+- Triggering the roadmap-review cron from brainstorm. Report-only is the ask, and that cron does not
+  update the count cells anyway (DC-5).
 - Changing `plan` Phase 2.5 or `product-roadmap` leader prompts (they do not run Phase 0.25).
 - Detecting feature-row status drift (a CLOSED issue still listed "Not started"). `validate` never
   checked it; old step 3 did it by hand-editing the roadmap, which the issue removes (S10).
@@ -389,45 +395,38 @@ discoverability_test:
 
 ### Guard 1 — brainstorm roadmap report-only content test
 
-**Property.** No brainstorm skill file stages or commits `roadmap.md` (or the whole
-`knowledge-base/product/` directory); Phase 0.25 has exactly its two steps (detect, record), carries no
-`last_updated`/count-cell edit, states it is report-only, runs `validate`, and maps exits onto
-`ROADMAP_DRIFT` including `none` and `unverified`; Phase 0.5 › `#### Processing Instructions` tells the
-agent to append it to every domain-leader Task prompt wherever spawned; Phase 3.5 records it.
-Out of scope (stated in the test header): multi-line or variable-held staging, and edit prose outside
-Phase 0.25 (no brainstorm phase other than 0.25 has ever written the roadmap).
+**Property.** No brainstorm skill file stages, commits or instructs an edit of `roadmap.md` (or
+sweeps `knowledge-base/`); Phase 0.25, the Phase 0.5 drift line and the Phase 3.5 record line equal the
+shipped text exactly; the drift line is the only leader-facing mention of the drift outside Phases 0.25
+and 3.5. (Final shape after code review and one fix round: earlier partial pins let one-clause escapes
+through.)
 
 **Assembly.** The brainstorm skill directory: `SKILL.md` plus every `references/*.md`, globbed at run
 time, with a floor requiring `SKILL.md` and `references/brainstorm-domain-config.md`. The suite's core
-is a pure `violations(files)`; the live tree must yield none.
+is a pure `violations(files)`; the live tree must yield none. Exact text lives in the test as
+`PHASE_025`, `DRIFT_LINE` and `DOC_LINE`.
 
-**Mutation matrix** (in-suite rows; each asserts its tag is ABSENT on the live tree and PRESENT on the
-mutated copy; a row whose anchor no longer matches throws instead of passing).
+**Mutation matrix** (in-suite; each row asserts its tag is ABSENT on the live tree and PRESENT on the
+mutated copy; a row whose anchor no longer matches throws). The canonical list is the `rows` array in
+`plugins/soleur/test/brainstorm-roadmap-report-only.test.ts` (20 rows).
 
 | # | Mutation | Expected tag |
 |---|---|---|
 | M1 | Restore old step 5 (`git add knowledge-base/product/roadmap.md && git commit …`) | `stage-commit SKILL.md` |
-| M2 | A second file (`references/brainstorm-brand-workshop.md`) stages `knowledge-base/product/` | `stage-commit references/…` |
-| M3 | A third numbered step restoring the edit in other words | `p025-edit` |
-| M3b | Step 1 (scoped to its own line) gains "patch the `## Current State` counts" | `p025-edit` |
-| M4 | Delete the report-only sentence | `p025-report-only` |
-| M5 | Delete the `validate` invocation | `p025-validate` |
-| M6 | Drop the `unverified` arm | `p025-mapping` |
-| M6b | Drop the "exit 1 with" qualifier (exit 2 would read as `none`) | `p025-mapping` |
-| M7 | Move the `**Roadmap drift.**` paragraph to Phase 3.6 (reorder, text unchanged) | `p05-drift` |
-| M8 | Delete the `## Roadmap Drift` sentence | `p35-section` |
-| M9 | Rename `### Phase 0.25:` (own dispatch: extractor finds nothing) | `p025-missing` |
-| M10 | Skip arm no longer sets `ROADMAP_DRIFT=none` | `p025-skip-none` |
-| M11 | Remove the exit-1 drift arm | `p025-mapping` |
-| M12 | Remove "do not run the `To fix:` command" | `p025-mapping` |
-| M13 | Insert a second `→ \`none\`` arm (exit 2 → none) | `p025-mapping` |
-| M14 | Drop `references/brainstorm-domain-config.md` from the scanned set | `scan-floor` |
+| M2 | A reference file stages `knowledge-base/product/`, or sweeps `knowledge-base/` | `stage-commit references/…` |
+| M3 | A `do NOT` elsewhere on a staging line | `stage-commit SKILL.md` |
+| M4 | An edit step, a qualified report-only clause, an inverted topic rule, a second clean arm, an edit clause in the Why line | `p025-changed` |
+| M5 | Rename or duplicate `### Phase 0.25:` | `p025-missing` / `p025-duplicate` |
+| M6 | A new phase that edits the roadmap | `roadmap-edit SKILL.md` |
+| M7 | Drift line moved to Phase 3.6, given an exemption, or contradicted elsewhere in Phase 0.5 or in the shared domain config | `p05-drift` |
+| M8 | Record line changed or removed | `p35-section` |
+| M9 | Drop `references/brainstorm-domain-config.md` from the scanned set | `scan-floor` |
 
 **Harness rows.**
 
-- H1 (must-PASS, in suite): reword the drift paragraph outside its anchor → no violations.
-- H2 (must-PASS, in suite): staging `knowledge-base/product/business-validation.md` (the validation
-  workshop's real line) and the negated `do NOT use git add -A knowledge-base/` → no violations.
+- H2 (must-PASS, in suite): staging `knowledge-base/product/business-validation.md` and
+  `knowledge-base/product/design/brand/x/` (the workshops' real lines) plus a negated
+  `do NOT use git add -A knowledge-base/` on the same line → no violations.
 - H3 (in suite): section bounds — Phase 0.25 stops before the second `### Phase 0.4` (Linear); the
   fenced `### [Domain Name]` line does not end Phase 3.5; Phase 3.5 stops before 3.55.
 - H4 (by hand, once): make `section()` return the whole file → M7 must turn green (proves the bound is
@@ -444,9 +443,9 @@ mutated copy; a row whose anchor no longer matches throws instead of passing).
 
 Amend ADR-094 (no new ordinal): Context item 1 and Decision §2 name `brainstorm/SKILL.md` as an
 automated `last_updated` writer. Append an amendment stating brainstorm Phase 0.25 is report-only as of
-this change; §2's other named writer (`cron-campaign-calendar.ts` STEP 3) is unaffected; other automated
-`roadmap.md` writers (`cron-roadmap-review.ts`, `cron-growth-audit.ts`) were outside §2's audit and are
-not changed here (their date-field rule is a follow-up, DC-6).
+this change; §2's other named writer (`cron-campaign-calendar.ts` STEP 3) is unaffected; §2's re-grep
+missed two automated `roadmap.md` writers (`cron-roadmap-review.ts`, `cron-growth-audit.ts`), which the
+amendment records; their date-field rule is a follow-up (DC-6).
 
 ### C4 views
 
@@ -501,17 +500,17 @@ No cross-domain implications detected — internal skill-prose/tooling change (n
 
 ## Acceptance Criteria
 
-- AC1 — No brainstorm skill file has a `git add`/`git commit` line naming `roadmap.md`; Phase 0.25 has
-  exactly two numbered steps, no `last_updated`/count-cell text, and states it never edits, stages or
-  commits `roadmap.md`.
+- AC1 — No brainstorm skill file has a `git add`/`git commit` line naming `roadmap.md` or sweeping
+  `knowledge-base/`, nor an instruction to edit `roadmap.md`; Phase 0.25 equals the pinned text, which
+  has two numbered steps and states it never edits, stages or commits `roadmap.md`.
 - AC2 — Phase 0.25 runs `bash "${CLAUDE_PLUGIN_ROOT}/skills/product-roadmap/scripts/roadmap-reconcile.sh" validate`
   and maps exits onto `ROADMAP_DRIFT` (exit 0, or exit 1 with no STALE/MISSING line → `none`; exit 1
   otherwise → header + only the STALE/MISSING lines; other exits → `unverified`; never block or retry; never
-  run the printed `To fix:` command); the skip arm sets `none`.
-- AC3 — Phase 0.5 `#### Processing Instructions` say to append `ROADMAP_DRIFT` verbatim to every
-  domain-leader Task prompt, wherever spawned.
+  act on the printed `To fix:` line); the skip arm sets `none`.
+- AC3 — Phase 0.5 `#### Processing Instructions` say to add `ROADMAP_DRIFT` verbatim next to `{desc}`
+  in every domain-leader Task prompt, wherever spawned.
 - AC4 — Phase 3.5 always adds a `## Roadmap Drift` section with `ROADMAP_DRIFT` verbatim (`none`
-  included) and the not-edited line.
+  included; re-run Phase 0.25 if the value is no longer available) and the not-edited line.
 - AC5 — `bun test plugins/soleur/test/brainstorm-roadmap-report-only.test.ts` passes on the branch (all
   in-suite rows), and fails with `BRAINSTORM_SKILL_DIR` set to an `origin/main` copy (H5).
 - AC6 — `wc -c plugins/soleur/skills/brainstorm/SKILL.md` ≤ 141000 and the body-budget lint passes.
@@ -528,7 +527,7 @@ the PR body.
 
 ## Dependencies & Risks
 
-- Body budget: 141000 B ceiling; the shipped SKILL.md is 140823 B.
+- Body budget: 141000 B ceiling; the shipped SKILL.md is 140932 B.
 - The drift block is prose the orchestrating model follows; no runtime enforces it. The test pins the
   instruction's presence and placement, not the model's behaviour.
 - Read-only token: push, PR, issue filing and overlap checks are expected to fail (recorded in the
