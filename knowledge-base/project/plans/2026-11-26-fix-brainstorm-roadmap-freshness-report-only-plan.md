@@ -252,8 +252,11 @@ lines exactly and keeping only property checks elsewhere.
 | Learning annotations in four styles, long duplicated paragraph | Fixed: one-line pointer to the ADR-094 amendment |
 | Semgrep `path-join-resolve-traversal` x4 in the test | False positive (developer-set env var, readdir names, read-only) |
 | `compound-capture` Step F `git add -A knowledge-base/` could sweep a dirty roadmap.md | Pre-existing, other subsystem; not filed (token read-only); noted in the PR body |
-| `validate` reports clean when no Phase row carries counts | Pre-existing; noted (DC-2) |
+| `validate` reports clean when no Phase row carries counts | Pre-existing; fixed in fix round 1 (exit 2) |
 | Workshops compute `ROADMAP_DRIFT` and drop it | Accepted: workshops spawn no leaders and write no brainstorm doc |
+
+Verification pass (one seat + affected gate) found the script's executable bit dropped by fix round 1
+(restored) and a too-broad `(read-only)` exemption in the test (narrowed, new row).
 
 Fix round 1 (8 seats on the fix commit): the script still printed the cron as the fix, and
 `product-roadmap/SKILL.md` still described exit 2 as fetch-only and named the cron — fixed; `validate`
