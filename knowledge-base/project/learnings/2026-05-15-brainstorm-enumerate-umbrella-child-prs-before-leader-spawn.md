@@ -52,6 +52,8 @@ PRs" case**:
   options, not on slice-by-slice umbrella progress.
 - Phase 0.25 roadmap freshness check updates milestone statuses but does
   not look up which decomposition PRs of a specific umbrella have merged.
+  (Superseded 2026-11-26: Phase 0.25 now only reports milestone-count drift
+  to the leaders; it no longer updates the roadmap.)
 
 The root cause is structural: in a multi-stage decomposition (`PR-A`, `PR-B`,
 `PR-C`, … or `Stage 1`, `Stage 2`, …), the **umbrella issue body is written
