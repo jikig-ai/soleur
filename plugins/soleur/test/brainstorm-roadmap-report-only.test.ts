@@ -35,15 +35,15 @@ const PHASE_025 = [
   "",
   "**Skip if** `knowledge-base/product/roadmap.md` does not exist (set `ROADMAP_DRIFT=none`). Topic (\"internal tooling\", \"CLI infra\", \"developer-tool\", \"agent infrastructure\") is NOT a skip criterion — the check is cheap, and a stale row misleads a leader on any topic. See `knowledge-base/project/learnings/2026-05-09-brainstorm-skill-heuristics-substring-match-roadmap-skip-cmo-scope.md`.",
   "",
-  "1. **Detect drift via the shared reconcile module** (read-only; the parser `soleur:product-roadmap validate` uses): `bash \"${CLAUDE_PLUGIN_ROOT}/skills/product-roadmap/scripts/roadmap-reconcile.sh\" validate`.",
-  "2. **Set `ROADMAP_DRIFT`.** Exit 0, or exit 1 with no `STALE_STATUS`/`MISSING_ISSUE` line → `none`. Exit 1 otherwise → `roadmap.md and the live GitHub milestones disagree on these rows (the live count wins; any open item, issue or PR, means not complete; Xo/Yc = open/closed; MISSING_ISSUE = no matching milestone found):` plus only its `STALE_STATUS`/`MISSING_ISSUE` lines, verbatim. Other exits → `unverified: <its roadmap-reconcile: ERROR line>; treat roadmap.md statuses as unconfirmed`. For any exit: never block or retry, and do not act on its `To fix:` line.",
+  "1. **Detect drift** (read-only; the parser `soleur:product-roadmap validate` uses): `bash \"${CLAUDE_PLUGIN_ROOT}/skills/product-roadmap/scripts/roadmap-reconcile.sh\" validate`.",
+  "2. **Set `ROADMAP_DRIFT`.** Exit 0, or exit 1 with no `STALE_STATUS`/`MISSING_ISSUE` line → `none`. Exit 1 otherwise → `roadmap.md and the live GitHub milestones disagree on these rows (the live count wins; any open item, issue or PR, means not complete; Xo/Yc = open/closed; MISSING_ISSUE = no matching milestone found):` plus only its `STALE_STATUS`/`MISSING_ISSUE` lines, verbatim, one per line. Other exits → `unverified: <its last stderr line, or exit N>; treat roadmap.md statuses as unconfirmed`. For any exit: never block or retry, and do not act on its `To fix:` line.",
   "",
   "**Why:** In #1745, the CPO assessed KB sharing as premature because \"KB API and viewer are not started\" — but both had been shipping for weeks. The stale roadmap caused a domain leader to give incorrect sequencing advice, wasting a brainstorm cycle. `validate` compares phase counts only.",
 ].join("\n");
 const DRIFT_LINE =
-  "**Roadmap drift.** If `ROADMAP_DRIFT` is not `none`, add it verbatim next to `{desc}` in every domain-leader Task prompt, wherever spawned.";
+  "**Roadmap drift.** If `ROADMAP_DRIFT` is not `none`, append it verbatim, as its own paragraph, to every domain-leader Task prompt, wherever spawned.";
 const DOC_LINE =
-  "Always add a `## Roadmap Drift` section after the sections above, as the record that the check ran: `ROADMAP_DRIFT` verbatim in a `text` fence (`none` included; if you cannot copy it from the Phase 0.25 output earlier in this session, re-run Phase 0.25 now and add `(re-checked at Phase 3.5)` below the fence) and the line `roadmap.md was not edited by this brainstorm.`";
+  "Always add a `## Roadmap Drift` section after Domain Assessments (and Capability Gaps), as the record that the check ran: `ROADMAP_DRIFT` verbatim in a `text` fence (`none` included; if the Phase 0.25 output is no longer in this session, re-run Phase 0.25 and add `(re-checked at Phase 3.5)` below the fence) and the line `roadmap.md was not edited by this brainstorm.`";
 
 type Files = Map<string, string>; // "SKILL.md" | "references/<name>.md" -> text
 
@@ -78,6 +78,7 @@ const phase = (text: string, n: string) => section(text, `### Phase ${n}:`, "###
 const STAGE = /\bgit\s+(add|commit|stage)\b/;
 const NEGATED_STAGE = /do NOT (use|run) `git (add|commit|stage)[^`]*`/g;
 const ROADMAP_TARGET = /roadmap|knowledge-base\/(product\/?)?(?=[\s`'"*;)]|$)|knowledge-base\/product\/\S*\*/;
+const READ_ONLY_SPAN = "`knowledge-base/product/roadmap.md` (read-only)";
 const EDIT_VERB =
   /\b(rewrite|update|edit|patch|bump|sync|modify)\w*\b[^.]*roadmap\.md|roadmap\.md[^.]*\b(rewrite|update|edit|patch|bump|sync|modify)\w*\b/i;
 
@@ -106,10 +107,11 @@ function violations(files: Files): string[] {
       const live = line.replace(NEGATED_STAGE, "");
       if (STAGE.test(live) && ROADMAP_TARGET.test(live)) out.push(`stage-commit ${name}:${i + 1}`);
       // An instruction to edit roadmap.md anywhere outside the pinned Phase 0.25 text and
-      // the pinned record line, unless it says the file is read-only.
+      // the pinned record line. Only the exact span "`...roadmap.md` (read-only)" is
+      // removed before the scan, so a later edit of roadmap.md on the same line still counts.
       if (name === "SKILL.md" && p025Lines.has(line)) return;
-      if (line === DOC_LINE || line.includes("(read-only)")) return;
-      if (EDIT_VERB.test(line)) out.push(`roadmap-edit ${name}:${i + 1}`);
+      if (line === DOC_LINE) return;
+      if (EDIT_VERB.test(line.split(READ_ONLY_SPAN).join(""))) out.push(`roadmap-edit ${name}:${i + 1}`);
     });
   }
 
@@ -195,6 +197,9 @@ describe("each mutation adds the violation it targets", () => {
     ["a new phase edits the roadmap", () =>
       mutate("SKILL.md", insertBefore("### Phase 0.4: Linear Context Preflight",
         "### Phase 0.3: Roadmap Sync\n\nRewrite the count cells in `roadmap.md` to the live milestone values.\n\n")),
+      "roadmap-edit SKILL.md"],
+    ["a read-only line that also edits roadmap.md", () =>
+      mutate("SKILL.md", swap(`${READ_ONLY_SPAN} and, if`, `${READ_ONLY_SPAN}, then update the counts in roadmap.md and, if`)),
       "roadmap-edit SKILL.md"],
     ["drift instruction moved out of Processing Instructions", () =>
       mutate("SKILL.md", (t) => (t.includes(`${DRIFT_LINE}\n`) && t.includes("### Phase 3.6:")

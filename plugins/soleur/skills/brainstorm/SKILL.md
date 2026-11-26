@@ -144,8 +144,8 @@ Domain leaders read `knowledge-base/product/roadmap.md` as ground truth, so stal
 
 **Skip if** `knowledge-base/product/roadmap.md` does not exist (set `ROADMAP_DRIFT=none`). Topic ("internal tooling", "CLI infra", "developer-tool", "agent infrastructure") is NOT a skip criterion — the check is cheap, and a stale row misleads a leader on any topic. See `knowledge-base/project/learnings/2026-05-09-brainstorm-skill-heuristics-substring-match-roadmap-skip-cmo-scope.md`.
 
-1. **Detect drift via the shared reconcile module** (read-only; the parser `soleur:product-roadmap validate` uses): `bash "${CLAUDE_PLUGIN_ROOT}/skills/product-roadmap/scripts/roadmap-reconcile.sh" validate`.
-2. **Set `ROADMAP_DRIFT`.** Exit 0, or exit 1 with no `STALE_STATUS`/`MISSING_ISSUE` line → `none`. Exit 1 otherwise → `roadmap.md and the live GitHub milestones disagree on these rows (the live count wins; any open item, issue or PR, means not complete; Xo/Yc = open/closed; MISSING_ISSUE = no matching milestone found):` plus only its `STALE_STATUS`/`MISSING_ISSUE` lines, verbatim. Other exits → `unverified: <its roadmap-reconcile: ERROR line>; treat roadmap.md statuses as unconfirmed`. For any exit: never block or retry, and do not act on its `To fix:` line.
+1. **Detect drift** (read-only; the parser `soleur:product-roadmap validate` uses): `bash "${CLAUDE_PLUGIN_ROOT}/skills/product-roadmap/scripts/roadmap-reconcile.sh" validate`.
+2. **Set `ROADMAP_DRIFT`.** Exit 0, or exit 1 with no `STALE_STATUS`/`MISSING_ISSUE` line → `none`. Exit 1 otherwise → `roadmap.md and the live GitHub milestones disagree on these rows (the live count wins; any open item, issue or PR, means not complete; Xo/Yc = open/closed; MISSING_ISSUE = no matching milestone found):` plus only its `STALE_STATUS`/`MISSING_ISSUE` lines, verbatim, one per line. Other exits → `unverified: <its last stderr line, or exit N>; treat roadmap.md statuses as unconfirmed`. For any exit: never block or retry, and do not act on its `To fix:` line.
 
 **Why:** In #1745, the CPO assessed KB sharing as premature because "KB API and viewer are not started" — but both had been shipping for weeks. The stale roadmap caused a domain leader to give incorrect sequencing advice, wasting a brainstorm cycle. `validate` compares phase counts only.
 
@@ -173,7 +173,7 @@ Assess whether the feature has implications for specific business domains; domai
 
 #### Processing Instructions
 
-**Roadmap drift.** If `ROADMAP_DRIFT` is not `none`, add it verbatim next to `{desc}` in every domain-leader Task prompt, wherever spawned.
+**Roadmap drift.** If `ROADMAP_DRIFT` is not `none`, append it verbatim, as its own paragraph, to every domain-leader Task prompt, wherever spawned.
 
 Emit rule-application telemetry **only when the brainstorm scope matches the rule's trigger** — i.e., the feature description proposes a new skill, agent, or user-facing capability. For internal infra/CI brainstorms (where the rule does not apply), skip the emit. The telemetry records *rule fires*, not *gate reached* — emitting on every brainstorm pollutes the rule-fire count and breaks the unused-rule reporter.
 
@@ -483,7 +483,7 @@ If domain leaders participated in Phase 0.5, include a `## Domain Assessments` s
 
 If domain leaders reported capability gaps in their assessments, include a `## Capability Gaps` section after "Domain Assessments" listing each gap with what is missing, which domain it belongs to, and why it is needed. Omit this section if no gaps were reported. **Each capability-gap claim MUST cite specific evidence** (the exact grep / `find` command run, file paths checked, or symbols searched). Bare assertions like "no existing X manages Y" without evidence are research misses, not gaps — the plan-skill's research phase will surface them in a Research Reconciliation table and the plan-time pivot is more expensive than getting the brainstorm grep right. **Why:** PR #3297 — brainstorm declared "no existing Cloudflare Terraform root manages soleur.ai" via a depth-4 `find`; the root existed at `apps/web-platform/infra/` and managed the entire zone, propagating three pivot-required claims into the spec. See `knowledge-base/project/learnings/2026-05-05-brainstorm-capability-gaps-need-repo-grep.md`.
 
-Always add a `## Roadmap Drift` section after the sections above, as the record that the check ran: `ROADMAP_DRIFT` verbatim in a `text` fence (`none` included; if you cannot copy it from the Phase 0.25 output earlier in this session, re-run Phase 0.25 now and add `(re-checked at Phase 3.5)` below the fence) and the line `roadmap.md was not edited by this brainstorm.`
+Always add a `## Roadmap Drift` section after Domain Assessments (and Capability Gaps), as the record that the check ran: `ROADMAP_DRIFT` verbatim in a `text` fence (`none` included; if the Phase 0.25 output is no longer in this session, re-run Phase 0.25 and add `(re-checked at Phase 3.5)` below the fence) and the line `roadmap.md was not edited by this brainstorm.`
 
 Ensure the brainstorms directory exists before writing.
 
@@ -541,7 +541,7 @@ Do NOT record a "skipped" outcome and proceed — the only terminal states are `
    gh issue create --title "feat: <Feature Title>" --milestone "Post-MVP / Later" --body "..."
    ```
 
-   After creation, read `knowledge-base/product/roadmap.md` (read-only) and, if a more specific phase applies, run `gh issue edit <number> --milestone '<phase>'` (`<phase>` = the exact GitHub milestone title). If a blocking issue is known, add the edge the roadmap frontier reads: `gh issue edit <number> --add-blocked-by <blocker>`.
+   After creation, read `knowledge-base/product/roadmap.md` (read-only) and, if a more specific phase applies, run `gh issue edit <number> --milestone '<phase>'` (`<phase>`: exact title from `gh api repos/{owner}/{repo}/milestones -q '.[].title'`). If a blocking issue is known, add the edge the roadmap frontier reads: `gh issue edit <number> --add-blocked-by <blocker>`.
 
    Include in the issue body:
    - Summary of what's being built (from brainstorm)
@@ -590,7 +590,7 @@ Do NOT record a "skipped" outcome and proceed — the only terminal states are `
 
    The body must satisfy the issue-filing gate: add `Mandated-By: wg-when-deferring-a-capability-create-a` on its own line (or `User-Impact:`/`Fix-Size:` lines, or `--label meta/machinery` for machinery findings). Prefer `--body-file <tracked-relative-or-absolute-repo-path>` over inline `--body` — the gate cannot read `/tmp` and inline quoting can fail tokenization. **Write the body file in its own tool call (Write, or a separate Bash), never `cat > body.md <<EOF … && gh issue create --body-file body.md` in one command** — the gate reads the file at PreToolUse time, before the heredoc has run, and its block aborts the whole command so the file is never written either (2026-09-18, #8323). Pass a literal absolute path (the gate does not expand `$VARIABLES` or `~`) and run each `gh issue create` in its own Bash call — a `$D/issue.md` path or a second filing chained on the same line is refused (2026-10-03). `User-Impact:` must name a surface (route/page/CLI command); `Fix-Size:` must be a measured `N lines / M files`.
 
-   After creation, read `knowledge-base/product/roadmap.md` (read-only) and, if a more specific phase applies, run `gh issue edit <number> --milestone '<phase>'`. If no items were deferred, skip silently.
+   After creation, read `knowledge-base/product/roadmap.md` (read-only) and, if a more specific phase applies, run `gh issue edit <number> --milestone '<phase>'` (`<phase>` as above). If no items were deferred, skip silently.
 
 8. **Switch to worktree:**
 
