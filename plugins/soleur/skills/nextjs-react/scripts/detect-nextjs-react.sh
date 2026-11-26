@@ -1,14 +1,21 @@
 #!/usr/bin/env bash
 # detect-nextjs-react.sh -- report whether a project uses Next.js or React.
 #
-# Usage: detect-nextjs-react.sh [project-dir]     (default: the current directory)
+# Usage: detect-nextjs-react.sh [project-dir] [--changed-files <file>|-]
+#        (project-dir defaults to the current directory)
 #
-# Prints exactly four key=value lines on stdout and exits 0:
+# Prints these key=value lines on stdout and exits 0:
 #   stack=nextjs|react|none
 #   app_dirs=<matching dirs relative to project-dir, space-separated; "." is the root>
 #   next_agent_rules=present|absent    a Next.js-managed block in an AGENTS.md
 #   next_bundled_docs=present|absent   node_modules/next/dist/docs (Next.js 16.2+)
-# Exits 2 with one stderr line on bad usage or a missing directory.
+#   review_trigger=true|false          only with --changed-files (see below)
+# Exits 2 with one stderr line on bad usage, a missing directory or a missing list.
+#
+# --changed-files reads changed paths (one per line, relative to project-dir; "-"
+# reads stdin). review_trigger=true when stack is nextjs or react AND some changed
+# path is a source file (.js .jsx .ts .tsx .mjs .cjs .mts .cts .css .scss), a
+# package.json or a next.config.* that sits inside one of app_dirs ("." = anywhere).
 #
 # Detection reads files only: no network, no package manager, no jq.
 #   Next.js: a package.json declaring "next" with a string value, OR one of the
@@ -23,11 +30,32 @@
 set -euo pipefail
 
 # --- Arguments ---
-if [[ $# -gt 1 ]]; then
-  echo "usage: detect-nextjs-react.sh [project-dir]" >&2
+usage() {
+  echo "usage: detect-nextjs-react.sh [project-dir] [--changed-files <file>|-]" >&2
+  exit 2
+}
+ROOT=""
+CHANGED_FILES=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --changed-files)
+      [[ $# -ge 2 && -n "$2" ]] || usage
+      CHANGED_FILES="$2"
+      shift 2
+      ;;
+    -*) usage ;;
+    *)
+      [[ -z "${ROOT}" ]] || usage
+      ROOT="$1"
+      shift
+      ;;
+  esac
+done
+ROOT="${ROOT:-.}"
+if [[ -n "${CHANGED_FILES}" && "${CHANGED_FILES}" != "-" && ! -f "${CHANGED_FILES}" ]]; then
+  echo "detect-nextjs-react: changed-files list not found: ${CHANGED_FILES}" >&2
   exit 2
 fi
-ROOT="${1:-.}"
 if [[ ! -d "${ROOT}" ]]; then
   echo "detect-nextjs-react: not a directory: ${ROOT}" >&2
   exit 2
@@ -115,7 +143,48 @@ if [[ "${STACK}" == "nextjs" ]]; then
   done
 fi
 
+# --- Review trigger (only with --changed-files) ---
+# True when a changed source/config file sits inside a matching app dir.
+is_review_relevant() {
+  local path="$1" base
+  base="${path##*/}"
+  case "${base}" in
+    package.json | next.config.*) return 0 ;;
+  esac
+  case "${path}" in
+    *.js | *.jsx | *.ts | *.tsx | *.mjs | *.cjs | *.mts | *.cts | *.css | *.scss) return 0 ;;
+  esac
+  return 1
+}
+
+in_app_dir() {
+  local path="$1" app
+  for app in "${MATCH_DIRS[@]}"; do
+    [[ "${app}" == "." || "${path}" == "${app}/"* ]] && return 0
+  done
+  return 1
+}
+
+REVIEW_TRIGGER="false"
+if [[ -n "${CHANGED_FILES}" && "${STACK}" != "none" ]]; then
+  if [[ "${STACK}" == "nextjs" ]]; then
+    MATCH_DIRS=("${NEXT_DIRS[@]}")
+  else
+    MATCH_DIRS=("${REACT_DIRS[@]}")
+  fi
+  while IFS= read -r changed || [[ -n "${changed}" ]]; do
+    changed="${changed#./}"
+    [[ -n "${changed}" ]] || continue
+    if is_review_relevant "${changed}" && in_app_dir "${changed}"; then
+      REVIEW_TRIGGER="true"
+    fi
+  done < <(if [[ "${CHANGED_FILES}" == "-" ]]; then cat; else cat -- "${CHANGED_FILES}"; fi)
+fi
+
 printf 'stack=%s\n' "${STACK}"
 printf 'app_dirs=%s\n' "${APP_DIRS}"
 printf 'next_agent_rules=%s\n' "${AGENT_RULES}"
 printf 'next_bundled_docs=%s\n' "${BUNDLED_DOCS}"
+if [[ -n "${CHANGED_FILES}" ]]; then
+  printf 'review_trigger=%s\n' "${REVIEW_TRIGGER}"
+fi

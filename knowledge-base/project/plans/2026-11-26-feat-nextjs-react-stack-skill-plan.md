@@ -181,32 +181,61 @@ exits 2 on bad usage or a missing directory (one stderr line).
   `<!-- BEGIN:nextjs-agent-rules -->` or the legacy `<!-- NEXT-AGENTS-MD-START -->`.
 - `next_bundled_docs=present` when `node_modules/next/dist/docs` exists in the root or an app dir.
 
+**Review-trigger mode (advisor consult, applied).** `--changed-files <file>|-` adds a fifth line,
+`review_trigger=true|false`: true when `stack` is `nextjs` or `react` AND some changed path is a
+source file (`.js .jsx .ts .tsx .mjs .cjs .mts .cts .css .scss`), a `package.json` or a
+`next.config.*` inside one of `app_dirs` (`.` = anywhere; `apps/web-old/x` is not inside
+`apps/web`). The review classify agent and the review SKILL.md block both run this mode and
+transcribe the line, so the predicate lives in one tested place instead of in model judgement or
+two prose copies. `stack=react` fires it too (the checklist skips the Next.js items).
+
 Depth 2 covers the usual monorepo layouts (`apps/web`, `packages/site`). Known limits, documented
 in the skill: deeper layouts (pass the app directory as the argument), and a `"next"`/`"react"`
 key outside dependency blocks (e.g. a script named `next`) is read as a dependency. The grep is
 anchored on the quoted key followed by `:` and a quoted value, so `"react-dom"`, `"next-auth"` and
 `"@next/font"` do not match.
 
-### Shared stack-skill registry, and why the wiring lives in a reference file
+### Wiring: one hand-off contract shared with the sibling stack skills (CTO ruling)
 
 `plan`, `work` and `review` are byte-capped (`skill-body-budget.json`, merge-base anchored): plan
 has 11 bytes of headroom, work 36, review 888, and a ceiling cannot be raised in the same diff.
-Items building other stack skills in parallel face the same caps. So the procedure lives in a new
-reference, `plugins/soleur/skills/plan/references/stack-skills.md`: one table row per stack skill
-(detector command, match condition, skill, what to apply in plan / work / review), plus how each
-phase uses a match. Each pipeline skill gets a one-line pointer:
+The TypeScript/Node branch (`fix2-typescript-node-skill-reviewer`, plan read 2026-11-26) is
+adding the same kind of wiring to the same lines. The CTO domain assessment ruled (risk 1-2):
+adopt ONE hand-off contract so the two branches merge by taking one copy of each pointer line,
+and put stack-specific detection only where bytes are not capped. Adopted contract (the
+sibling's):
+
+- `plan-community-discovery.md` (read at plan §1.5, not byte-capped) gets a **Built-in stack
+  skills** step, placed FIRST, written as a detector-agnostic table (skill | detect command | match)
+  so each stack branch merges as a one-row add. It runs each row's detector, loads every matching
+  skill, applies its planning section, and writes a `## Stack Skills` section into the plan: the
+  heading plus one `- soleur:<name>` bullet per skill, followed by the detector's stdout lines.
+  The file's closing "skip this phase entirely" condition is scoped to Steps 1-4 (agent-finder),
+  because a pure Next.js repo has no uncovered stack and would otherwise skip the new step.
+- `plan/SKILL.md` §1.5: rewrite the pointer sentence (net zero or fewer bytes) so the built-in
+  stack-skills step always runs; only agent-finder is skipped when no uncovered stack exists.
+- `work/SKILL.md` Phase 1 step 1: a clause of at most 26 bytes that loads the skills named in the
+  plan's `## Stack Skills`.
+- Detection lives in this skill's own detector. On merge with the sibling's shared
+  `plugins/soleur/scripts/stack-detect.sh skills`, the coordinator adds one `nextjs-react` row
+  there that calls this detector (recorded in the PR body as a merge note); until then the
+  Built-in stack skills step names the detector directly.
 
 | Surface | Change | Byte delta target |
 |---|---|---|
-| `plan/SKILL.md` §1.5 | Rewrite the existing pointer sentence so it also names `stack-skills.md` and says the stack-skill step always runs (agent-finder still skips when no uncovered stack). | <= 0 |
-| `plan/references/plan-community-discovery.md` | New "Step 0: Load Soleur stack skills" pointing to `stack-skills.md`; the existing skip condition is scoped to Steps 1-4. | not capped |
-| `work/SKILL.md` Phase 1 step 1 | One bullet: load stack skills per `stack-skills.md`; trim an equal number of bytes of redundant example text in the same phase so the file does not grow by more than a few bytes. | <= +10 |
-| `review/SKILL.md` Conditional Agents | One unnumbered block naming the trigger (detector matches AND the diff changes JS/TS/CSS or `next.config.*`) and the spawn (one reviewer with the checklist). | ~ +400 |
-| `review/workflows/review.workflow.js` | Trigger `nextjsReact` in `CLASSIFY_SCHEMA` (`required` + property description) and in the classify prompt (the classify agent runs the detector); dimension `nextjs-react` (lens only, default agent); one line in `conditionalDimensions()`. | not capped |
-| `review/workflows/README.md` | Add the new conditional dim to the prose list. | not capped |
+| `plan/SKILL.md` §1.5 | Pointer sentence rewrite (stack-skills step always runs). | <= 0 |
+| `plan/references/plan-community-discovery.md` | New "Built-in stack skills" step (Step 0) + `## Stack Skills` format; skip condition scoped to Steps 1-4. | not capped |
+| `work/SKILL.md` Phase 1 step 1 | Clause loading the plan's `## Stack Skills`. | <= +26 |
+| `review/SKILL.md` Conditional Agents | One unnumbered block: run the detector; when it matches AND a changed file sits under an `app_dirs` entry (or is a `next.config.*`), spawn one reviewer with the checklist. | <= +450 |
+| `review/workflows/review.workflow.js` | Trigger `nextjsReact` in `CLASSIFY_SCHEMA` (`required` + description) and the classify prompt (the classify agent runs the detector's `--changed-files` mode on the diff's file list and transcribes `review_trigger=`); dimension `nextjs-react` (lens only, default agent, lens names the checklist path); one line in `conditionalDimensions()`. | not capped |
+| `review/workflows/README.md` | Add the conditional dim to the prose list. | not capped |
 
-The review dimension has no `agentType`, so `review-tier-parity.test.ts` and `fix-round-seats.sh`
-`SEAT_REGISTRY` are unaffected, and it adds no `model:` key (`workflow-model-pins.test.ts`).
+The trigger is scoped to changed files under `app_dirs` (CTO risk 3): this repository has a
+Next.js app at `apps/web-platform`, and a repo-wide match would put the Next.js seat on every
+plugin-only TypeScript diff. The review dimension has no `agentType`, so `review-tier-parity.test.ts`
+and `fix-round-seats.sh` `SEAT_REGISTRY` are unaffected, it gets no fix-round re-check (accepted:
+advisory seat), and it adds no `model:` key (`workflow-model-pins.test.ts`). Prose paths use
+`${CLAUDE_PLUGIN_ROOT}/skills/nextjs-react/...` so they resolve in user projects (CTO risk 5).
 
 ### Skill content
 
@@ -226,14 +255,13 @@ workflow skills. References: `review-checklist.md` (severity-tagged checks), `up
 - `plugins/soleur/skills/nextjs-react/references/upstream-sources.md`
 - `plugins/soleur/skills/nextjs-react/scripts/detect-nextjs-react.sh`
 - `plugins/soleur/skills/nextjs-react/test/detect-nextjs-react.test.sh`
-- `plugins/soleur/skills/plan/references/stack-skills.md`
 - `plugins/soleur/cursor/skills/soleur-nextjs-react/SKILL.md` (generated by `sync-cursor-name-map.ts`)
 
 ## Files to Edit
 
 - `plugins/soleur/skills/plan/SKILL.md` (§1.5 pointer sentence, byte-neutral)
-- `plugins/soleur/skills/plan/references/plan-community-discovery.md` (Step 0)
-- `plugins/soleur/skills/work/SKILL.md` (Phase 1 step 1 bullet, near byte-neutral)
+- `plugins/soleur/skills/plan/references/plan-community-discovery.md` (Built-in stack skills step)
+- `plugins/soleur/skills/work/SKILL.md` (Phase 1 step 1 clause, <= 26 bytes)
 - `plugins/soleur/skills/review/SKILL.md` (Conditional Agents block)
 - `plugins/soleur/skills/review/workflows/review.workflow.js` (trigger + dimension)
 - `plugins/soleur/skills/review/workflows/README.md` (conditional dims prose)
@@ -242,6 +270,8 @@ workflow skills. References: `review-checklist.md` (severity-tagged checks), `up
 - `README.md` (skills count via `sync-readme-counts.sh`)
 - `plugins/soleur/test/components.test.ts` (`SKILL_DESCRIPTION_WORD_BUDGET` + the new description's measured word count, headroom stays 21)
 - `knowledge-base/project/components/skills.md` (Development Style row)
+- `knowledge-base/engineering/architecture/diagrams/model.c4` and `model.likec4.json` (skills 108 -> 109, three occurrences)
+- `plugins/soleur/NOTICE` (one ideas-only entry for `vercel-labs/agent-skills`, per the CLO assessment)
 
 ## Implementation Phases
 
@@ -253,8 +283,8 @@ workflow skills. References: `review-checklist.md` (severity-tagged checks), `up
    `upstream-sources.md`. Commit early: items 9 and 10 consume the names.
 4. **Registration.** `skills.js`, plugin README row, `sync-readme-counts.sh`,
    `sync-cursor-name-map.ts`, budget raise in `components.test.ts`, `components/skills.md`.
-5. **Wiring.** `stack-skills.md`; plan §1.5 + `plan-community-discovery.md` Step 0; work Phase 1
-   bullet; review block; `review.workflow.js` trigger + dimension + README. Measure byte deltas
+5. **Wiring.** plan §1.5 + `plan-community-discovery.md` Built-in stack skills step; work Phase 1
+   clause; review block; `review.workflow.js` trigger + dimension + README. Measure byte deltas
    with `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"`.
 6. **Verify.** Detector suite, `bun test plugins/soleur/test/components.test.ts`,
    `grok-harness-invoke.test.ts`, `cursor-name-map.test.ts`, `review-tier-parity.test.ts`,
@@ -267,8 +297,8 @@ workflow skills. References: `review-checklist.md` (severity-tagged checks), `up
 - A dedicated Next.js reviewer agent file (lens-only dimension instead).
 - Detection deeper than two directory levels.
 - Raising `plan`/`work`/`review` byte ceilings (separate reviewed PR per the ratchet; not needed).
-- Rows for the TypeScript/Node and Mastra stack skills in `stack-skills.md`: their own branches
-  add them; the table is shaped so each adds one row.
+- The shared `plugins/soleur/scripts/stack-detect.sh` selector: the TypeScript/Node branch owns it;
+  the `nextjs-react` row is added at merge time (PR-body merge note).
 
 ## Open Code-Review Overlap
 
@@ -300,9 +330,9 @@ liveness_signal:
   what: the detector's stdout line "stack=<value>" recorded in the plan's Research Insights and in the review classify output
   cadence: per plan/work/review run in a project
   alert_target: the running agent session (no paging; developer tooling, not a service)
-  configured_in: plugins/soleur/skills/plan/references/stack-skills.md
+  configured_in: plugins/soleur/skills/plan/references/plan-community-discovery.md (Built-in stack skills step)
 error_reporting:
-  destination: stderr of the detector, surfaced by the calling skill per stack-skills.md ("report its stderr line and continue")
+  destination: stderr of the detector, surfaced by the calling skill per plan-community-discovery.md ("report its stderr line and continue")
   fail_loud: "detect-nextjs-react: not a directory: <path>" with exit 2
 failure_modes:
   - mode: detector false negative on a Next.js app deeper than two levels
@@ -334,7 +364,7 @@ or holds a `next.config.{js,mjs,ts,mts}`; otherwise `stack=react` iff such a dir
 **Assembly.** One chokepoint: the candidate-directory enumeration feeding two predicates
 (`declares_dep`, `has_next_config`) inside `detect-nextjs-react.sh`. Every consumer (plan Step 0,
 work Phase 1, review SKILL.md block, review.workflow.js classify prompt) reads the same `stack=`
-line from the same script via `stack-skills.md`; none re-implements detection.
+line from the same script; none re-implements detection.
 
 **Mutation matrix:**
 
@@ -368,7 +398,7 @@ not a substring; nothing in the diff stores a hash or count the guard compares a
 | 2 | "Note that Next.js 16.3+ generates its own agent rules through `next dev`." [issue] | SKILL.md precedence section; detector keys `next_agent_rules`, `next_bundled_docs` | mapped |
 | 3 | "Decide whether to vendor, wrap or reference them, record why, and add the result." [issue] | Decision table; `upstream-sources.md`; the skill | mapped |
 | 4 | "Copy text only where the licence clearly allows it, and keep the notice." [issue] | Decision table (no text copied); `upstream-sources.md` | mapped |
-| 5 | "A Next.js project gets the guidance during plan and work, and review uses it." [issue] | Wiring table; `stack-skills.md`; review block + workflow dimension | mapped |
+| 5 | "A Next.js project gets the guidance during plan and work, and review uses it." [issue] | Wiring table; Built-in stack skills step; review block + workflow dimension | mapped |
 | 6 | "It must include a section headed exactly `## Formatter and linter defaults`" [brief] | SKILL.md section | mapped |
 | 7 | "Add one line pointing to `soleur:ai-elements` (built in parallel by item 10) for AI chat or agent screens." [brief] | SKILL.md line | mapped |
 | 8 | "with a deterministic test (e.g. detection on a fixture Next.js package.json selects the skill; a non-Next project does not)." [brief] | `test/detect-nextjs-react.test.sh` | mapped |
@@ -385,8 +415,8 @@ not a substring; nothing in the diff stores a hash or count the guard compares a
 | `references/upstream-sources.md` | asks 1, 3, 4 | asked |
 | `scripts/detect-nextjs-react.sh` | ask 5; brief "add a minimal detection, e.g. `next` in package.json dependencies or next.config.*" | asked |
 | `test/detect-nextjs-react.test.sh` | ask 8 | asked |
-| `plan/references/stack-skills.md` | — | inferred — justification: plan/work/review byte ceilings (11/36/888 B, merge-base anchored) leave no room for inline wiring; a reference is the only compliant home |
-| `plan-community-discovery.md` Step 0 | — | inferred — justification: same byte-ceiling constraint; §1.5 already reads this file |
+| `plan-community-discovery.md` Built-in stack skills step | — | inferred — justification: plan/work byte ceilings (11/36 B, merge-base anchored) leave no room for inline wiring; this reference is read at §1.5 and is not capped |
+| `plugins/soleur/NOTICE` entry | — | inferred — justification: CLO assessment; the NOTICE header lists projects whose ideas informed Soleur even when no text is copied |
 | plan/work/review SKILL.md pointer edits | ask 5 | asked |
 | `review.workflow.js` trigger + dimension | ask 5; brief "a review step/agent prompt that applies the skill" | asked |
 | `review/workflows/README.md` | — | inferred — justification: the README lists conditional dims; leaving it stale contradicts the code |
@@ -411,9 +441,10 @@ not a substring; nothing in the diff stores a hash or count the guard compares a
       non-Next fixtures, and every Guard Contract mutation row reddens it (measured on a sandbox
       copy, recorded in the PR body).
 - [ ] AC3 Run from this repo root, the detector prints `stack=nextjs` and `app_dirs=apps/web-platform`.
-- [ ] AC4 `stack-skills.md` is linked from `plan/SKILL.md` §1.5, `plan-community-discovery.md`,
-      `work/SKILL.md` Phase 1 and `review/SKILL.md`; `python3 scripts/lint-skill-body-budget.py
-      --base "$(git merge-base origin/main HEAD)"` passes.
+- [ ] AC4 `plan-community-discovery.md` carries the Built-in stack skills step (detector command,
+      `## Stack Skills` format); `plan/SKILL.md` §1.5 says it always runs; `work/SKILL.md` Phase 1
+      loads the plan's `## Stack Skills`; `review/SKILL.md` carries the Next.js/React block;
+      `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"` passes.
 - [ ] AC5 `review.workflow.js`: `nextjsReact` is in `CLASSIFY_SCHEMA` `required` and
       `properties`, in the classify prompt, and `conditionalDimensions({ nextjsReact: true })`
       includes `nextjs-react` while `conditionalDimensions({})` does not (checked by extracting the
@@ -425,6 +456,69 @@ not a substring; nothing in the diff stores a hash or count the guard compares a
       its absence), URL and pinned commit for each upstream source.
 - [ ] AC8 `bash scripts/test-all.sh` (affected gate) passes or every failure is shown pre-existing
       on `main`.
+
+## Domain Review
+
+**Domains relevant:** Engineering, Legal, Marketing
+
+### Engineering
+
+**Status:** reviewed
+**Assessment:** (soleur:engineering:cto) HIGH: three sibling branches were defining the stack-skill
+registry three ways, and the plan/work byte headroom (11/36 B) cannot absorb two branches' pointer
+edits. Ruled: adopt one hand-off contract (the TypeScript/Node branch's `## Stack Skills` section
++ Built-in stack skills step), keep stack-specific detection in uncapped files, write identical
+pointer intent so the merge keeps one copy. MEDIUM: scope the review trigger to changed files under
+`app_dirs` (this repo's `apps/web-platform` would otherwise trigger on every plugin TS diff);
+the trigger is model-judged by the classify agent (accepted, noted like `bashOnly`); use
+`${CLAUDE_PLUGIN_ROOT}` paths in prose; the lens must name the checklist path. LOW: two styles of
+stack review seat (agent file vs lens-only) — state it in the workflow README. All applied in the
+Wiring section. Optional ADR suggested for the shared registry contract — see Architecture note
+below.
+
+### Legal
+
+**Status:** reviewed
+**Assessment:** (soleur:legal:clo) No blocking issue. Own-words paraphrase of short technical
+practices plus pinned links is sound (ideas are not protected); avoid copying the upstream
+structure (category order, impact tags, code examples). `agent-skills` is "licence declared, not
+filed". No NOTICE entry is legally required; for consistency with the NOTICE header (which lists
+projects whose ideas informed Soleur) add one ideas-only entry for `vercel-labs/agent-skills`.
+Add a non-affiliation/trademark line to `upstream-sources.md`. Before PR-ready, run a verbatim
+overlap check of `nextjs-react/**` against the upstream files at the pinned commits
+(`hr-third-party-content-grep-on-undertaking`) and record the result in the PR body. All adopted.
+
+### Marketing
+
+**Status:** reviewed
+**Assessment:** (soleur:marketing:cmo) Developer tooling, almost no marketing surface: a one-line
+changelog entry leading with the outcome, general wording about the gap (no external project
+named), no "official/endorsed" wording, docs listing via `skills.js` (update the hand-kept
+"Development (N)" comment). References to `soleur:typescript-node` and `soleur:ai-elements`
+resolve only once their branches merge: merge in dependency order (recorded as a merge note). No
+blog/X post; announce together with the other stack skills.
+
+### GDPR gate (Phase 2.7)
+
+Invoked because trigger (d) fires (a plugin update ships the skill). Result: no planned path matches
+the canonical regulated-data regex; no schema, PII field, vendor, SDK or cross-border transfer; no
+findings on the five v1 checks. Advisory only.
+
+### Product/UX Gate
+
+Not run: no file in Files to Create/Edit matches the UI-surface glob superset
+(`brainstorm/references/ui-surface-terms.md`), and the change adds no user-facing page or flow.
+
+### Architecture note (Phase 2.10)
+
+The hand-off contract (`## Stack Skills` section, Built-in stack skills step) is introduced by the
+TypeScript/Node branch, which owns the shared selector; this branch adds one stack to it. No ADR is
+written here to avoid a second, competing ADR for the same contract; the PR body asks the
+coordinator to keep the single ADR (if any) on the owning branch. C4: no element, actor or external
+system changes (plugin content and a local read-only script, inside the already-modelled Skills
+container; no new actor, vendor or data store). One derived count moves: the Skills container
+description says "108 workflow skills" in `model.c4` and twice in `model.likec4.json`; the same
+same-length swap to 109 is an in-scope task, verified by `plugins/soleur/test/c4-count-parity.test.sh`.
 
 ## Test Scenarios
 

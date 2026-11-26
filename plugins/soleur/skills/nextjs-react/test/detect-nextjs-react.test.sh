@@ -1,0 +1,199 @@
+#!/usr/bin/env bash
+# Tests for plugins/soleur/skills/nextjs-react/scripts/detect-nextjs-react.sh.
+#
+# Every fixture is synthesized in a temp dir (no committed fixtures, no network).
+# Each case compares the detector's FULL stdout (all four key=value lines) with the
+# expected text, so a check cannot pass on a substring that also appears elsewhere.
+# A Next.js fixture must select the skill (stack=nextjs); non-Next fixtures must not.
+#
+# Non-vacuity: the suite counts the cases it ran and fails unless that equals
+# EXPECTED_CASES, so a broken loop or an early exit cannot report green.
+
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DETECTOR="${DETECTOR:-${SCRIPT_DIR}/../scripts/detect-nextjs-react.sh}"
+EXPECTED_CASES=30
+
+: "${TMPDIR:=/tmp}"
+WORK="$(mktemp -d "${TMPDIR%/}/detect-nextjs-react-test.XXXXXX")"
+trap 'rm -rf "${WORK}"' EXIT
+
+PASS=0
+FAIL=0
+RAN=0
+
+# --- Helpers ---
+# fixture NAME -> creates and prints a fresh fixture directory
+fixture() {
+  local dir="${WORK}/$1"
+  mkdir -p "${dir}"
+  printf '%s\n' "${dir}"
+}
+
+# put FILE CONTENT -> writes CONTENT to FILE, creating parent dirs
+put() {
+  mkdir -p "$(dirname "$1")"
+  printf '%s\n' "$2" >"$1"
+}
+
+# expect LABEL DIR STACK APP_DIRS AGENT_RULES BUNDLED_DOCS
+expect() {
+  local label="$1" dir="$2" want got rc
+  want="$(printf 'stack=%s\napp_dirs=%s\nnext_agent_rules=%s\nnext_bundled_docs=%s' "$3" "$4" "$5" "$6")"
+  got="$(bash "${DETECTOR}" "${dir}" 2>&1)"
+  rc=$?
+  RAN=$((RAN + 1))
+  if [[ ${rc} -eq 0 && "${got}" == "${want}" ]]; then
+    echo "PASS: ${label}"
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL: ${label} (rc=${rc})"
+    printf '  want: %s\n' "${want//$'\n'/ | }"
+    printf '  got:  %s\n' "${got//$'\n'/ | }"
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+# expect_error LABEL WANT_RC STDERR_SUBSTRING ARGS...
+expect_error() {
+  local label="$1" want_rc="$2" needle="$3" out rc
+  shift 3
+  out="$(bash "${DETECTOR}" "$@" 2>&1 >/dev/null)"
+  rc=$?
+  RAN=$((RAN + 1))
+  if [[ ${rc} -eq ${want_rc} && "${out}" == *"${needle}"* ]]; then
+    echo "PASS: ${label}"
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL: ${label} (rc=${rc}, stderr=${out})"
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+# expect_trigger LABEL DIR WANT CHANGED_PATH...  (last stdout line must be review_trigger=WANT)
+expect_trigger() {
+  local label="$1" dir="$2" want="$3" list got rc
+  shift 3
+  list="${WORK}/changed-$((RAN + 1)).txt"
+  printf '%s\n' "$@" >"${list}"
+  got="$(bash "${DETECTOR}" "${dir}" --changed-files "${list}" 2>&1)"
+  rc=$?
+  RAN=$((RAN + 1))
+  if [[ ${rc} -eq 0 && "$(printf '%s\n' "${got}" | wc -l | tr -d ' ')" == "5" \
+    && "${got##*$'\n'}" == "review_trigger=${want}" ]]; then
+    echo "PASS: ${label}"
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL: ${label} (rc=${rc})"
+    printf '  got: %s\n' "${got//$'\n'/ | }"
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+NEXT_PKG='{ "name": "web", "dependencies": { "next": "16.4.6", "react": "19.3.1", "react-dom": "19.3.1" } }'
+REACT_PKG='{ "name": "spa", "dependencies": { "react": "19.3.1", "react-dom": "19.3.1" }, "devDependencies": { "vite": "7.0.0" } }'
+NODE_PKG='{ "name": "api", "dependencies": { "express": "5.1.0" } }'
+
+# --- Next.js selects the skill ---
+d="$(fixture next-root)"; put "${d}/package.json" "${NEXT_PKG}"
+expect "Next.js package.json at the root selects nextjs" "${d}" nextjs "." absent absent
+
+d="$(fixture next-devdep-spacing)"
+put "${d}/package.json" '{ "devDependencies": { "next"   :   "^16.0.0" } }'
+expect "next under devDependencies with spacing before the colon" "${d}" nextjs "." absent absent
+
+d="$(fixture next-config-mts-only)"; put "${d}/next.config.mts" "export default {};"
+expect "next.config.mts alone selects nextjs" "${d}" nextjs "." absent absent
+
+d="$(fixture next-config-js-only)"; put "${d}/next.config.js" "module.exports = {};"
+expect "next.config.js alone selects nextjs" "${d}" nextjs "." absent absent
+
+d="$(fixture monorepo-one)"; put "${d}/package.json" '{ "name": "root", "private": true }'
+put "${d}/apps/web/package.json" "${NEXT_PKG}"
+expect "monorepo app at apps/web" "${d}" nextjs "apps/web" absent absent
+
+d="$(fixture monorepo-two)"; put "${d}/apps/a/package.json" "${NEXT_PKG}"
+put "${d}/apps/b/next.config.ts" "export default {};"
+put "${d}/services/api/package.json" "${NODE_PKG}"
+expect "two Next.js apps are both listed" "${d}" nextjs "apps/a apps/b" absent absent
+
+d="$(fixture next-beats-react)"; put "${d}/apps/spa/package.json" "${REACT_PKG}"
+put "${d}/apps/site/package.json" "${NEXT_PKG}"
+expect "Next.js wins when a React-only app sits beside it" "${d}" nextjs "apps/site" absent absent
+
+# --- Managed agent rules and bundled docs ---
+d="$(fixture rules-present)"; put "${d}/package.json" "${NEXT_PKG}"
+put "${d}/AGENTS.md" "$(printf '# Agents\n\n<!-- BEGIN:nextjs-agent-rules -->\nRead the docs.\n<!-- END:nextjs-agent-rules -->')"
+expect "managed agent-rules block is reported" "${d}" nextjs "." present absent
+
+d="$(fixture rules-legacy)"; put "${d}/apps/web/package.json" "${NEXT_PKG}"
+put "${d}/apps/web/AGENTS.md" "$(printf '<!-- NEXT-AGENTS-MD-START -->\nindex\n<!-- NEXT-AGENTS-MD-END -->')"
+expect "legacy codemod block in the app dir is reported" "${d}" nextjs "apps/web" present absent
+
+d="$(fixture rules-absent)"; put "${d}/package.json" "${NEXT_PKG}"
+put "${d}/AGENTS.md" "# Agents without the managed block"
+expect "AGENTS.md without the block reports absent" "${d}" nextjs "." absent absent
+
+d="$(fixture bundled-docs)"; put "${d}/apps/web/package.json" "${NEXT_PKG}"
+put "${d}/apps/web/node_modules/next/dist/docs/index.mdx" "# docs"
+expect "bundled docs in the app dir are reported" "${d}" nextjs "apps/web" absent present
+
+# --- React-only and non-Next projects do not select Next.js ---
+d="$(fixture react-only)"; put "${d}/package.json" "${REACT_PKG}"
+expect "React-only app reports react" "${d}" react "." absent absent
+
+d="$(fixture node-service)"; put "${d}/package.json" "${NODE_PKG}"
+expect "Node service reports none" "${d}" none "" absent absent
+
+d="$(fixture lookalike-keys)"
+put "${d}/package.json" '{ "dependencies": { "next-auth": "5.0.0", "@next/font": "14.0.0", "react-dom": "19.3.1" } }'
+expect "next-auth, @next/font and react-dom do not match" "${d}" none "" absent absent
+
+d="$(fixture node-modules-only)"; put "${d}/package.json" "${NODE_PKG}"
+put "${d}/node_modules/next/package.json" '{ "name": "next", "dependencies": { "next": "16.4.6" } }'
+put "${d}/node_modules/next/next.config.js" "module.exports = {};"
+expect "node_modules is never searched" "${d}" none "" absent absent
+
+d="$(fixture dot-dir-only)"; put "${d}/.cache/site/package.json" "${NEXT_PKG}"
+expect "dot directories are never searched" "${d}" none "" absent absent
+
+d="$(fixture too-deep)"; put "${d}/a/b/c/package.json" "${NEXT_PKG}"
+expect "an app three levels deep is outside the scan (documented limit)" "${d}" none "" absent absent
+
+d="$(fixture empty)"
+expect "empty directory reports none" "${d}" none "" absent absent
+
+d="$(fixture cjs-config)"; put "${d}/next.config.cjs" "module.exports = {};"
+expect "next.config.cjs is not a file Next.js loads" "${d}" none "" absent absent
+
+# --- Review trigger (--changed-files) ---
+d="$(fixture trig-root)"; put "${d}/package.json" "${NEXT_PKG}"
+expect_trigger "root app: a changed page triggers review" "${d}" true "app/page.tsx"
+expect_trigger "root app: a README-only diff does not trigger" "${d}" false "README.md" "docs/guide.md"
+expect_trigger "root app: next.config change triggers" "${d}" true "./next.config.ts"
+
+d="$(fixture trig-mono)"; put "${d}/apps/web/package.json" "${NEXT_PKG}"
+put "${d}/services/api/package.json" "${NODE_PKG}"
+expect_trigger "monorepo: a TS change outside the app does not trigger" "${d}" false "services/api/src/index.ts" "plugins/x/y.ts"
+expect_trigger "monorepo: a component change inside the app triggers" "${d}" true "services/api/src/index.ts" "apps/web/components/nav.tsx"
+expect_trigger "monorepo: a sibling dir sharing the app prefix does not trigger" "${d}" false "apps/web-old/page.tsx"
+
+d="$(fixture trig-react)"; put "${d}/package.json" "${REACT_PKG}"
+expect_trigger "React-only app: a changed component triggers" "${d}" true "src/App.jsx"
+
+d="$(fixture trig-none)"; put "${d}/package.json" "${NODE_PKG}"
+expect_trigger "non-Next project never triggers" "${d}" false "src/index.ts" "package.json"
+
+# --- Errors ---
+expect_error "missing changed-files list exits 2" 2 "not found" "${WORK}" --changed-files "${WORK}/no-such-list"
+expect_error "missing directory exits 2" 2 "not a directory" "${WORK}/does-not-exist"
+expect_error "two arguments exit 2 with usage" 2 "usage:" "${WORK}" "${WORK}"
+
+# --- Verdict ---
+echo "=== detect-nextjs-react: ${PASS} passed, ${FAIL} failed (${RAN}/${EXPECTED_CASES} cases ran) ==="
+if [[ ${RAN} -ne ${EXPECTED_CASES} ]]; then
+  echo "FAIL: ran ${RAN} cases, expected ${EXPECTED_CASES}"
+  exit 1
+fi
+[[ ${FAIL} -eq 0 ]]
