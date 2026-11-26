@@ -490,6 +490,17 @@ assert_eq "$EXPECT" "$GOT" "main validate verdicts == reconcile_counts on the ol
 assert_eq "1" "$RC" "validate exits 1 on drift"
 assert_contains "$OUT" "drift detected" "validate names the drift"
 
+echo "TS17b: validate fails closed (exit 2) when it cannot measure"
+# brainstorm Phase 0.25 maps exit 0 to "no drift" and exit 1 to verdict lines it pastes into every
+# domain-leader prompt, so "could not measure" must never read as either.
+E2E_RM="$E2E_ROOT/no-such-roadmap.md" run_main validate
+assert_eq "2" "$RC" "validate exits 2 on an unreadable roadmap file (never a false clean)"
+assert_eq "" "$CALLS" "no gh call when the roadmap file is unreadable"
+E2E_MS_BAD="$E2E_ROOT/ms-bad.json"; printf '%s' '[{"title":5,"state":"open","open_issues":1,"closed_issues":0}]' > "$E2E_MS_BAD"
+E2E_MS="$E2E_MS_BAD" E2E_RM="$E2E_RM_V" run_main validate
+assert_eq "2" "$RC" "validate exits 2 when the reconcile jq fails (never a false MISSING_ISSUE per phase)"
+assert_not_contains "$OUT" "MISSING_ISSUE|" "no MISSING_ISSUE verdict is printed when the reconcile could not run"
+
 echo "TS18: the suite's cleanup trap also removes the incident sandbox"
 CLEANUP_SNIPPET="$(awk '/^# rr-cleanup:start$/{f=1; next} /^# rr-cleanup:end$/{f=0} f' "${BASH_SOURCE[0]}")"
 [[ "$CLEANUP_SNIPPET" == *"trap _rr_cleanup EXIT"* ]] && pass "cleanup block extracted" || fail "cleanup block not extracted"
@@ -530,7 +541,7 @@ echo ""
 echo "=== roadmap-reconcile: $PASS passed, $FAIL failed ==="
 # Anti-vacuity: every assertion above must have run and recorded a verdict. Reported
 # with printf + exit, never through pass()/fail(), which it backstops.
-MIN_ASSERTIONS=109
+MIN_ASSERTIONS=116
 if [[ $((PASS + FAIL)) -lt $MIN_ASSERTIONS ]]; then
   printf 'FATAL: only %s assertions recorded, expected at least %s — an assertion or the verdict helpers stopped running.\n' "$((PASS + FAIL))" "$MIN_ASSERTIONS"
   exit 1

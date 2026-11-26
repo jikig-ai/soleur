@@ -5,8 +5,9 @@
 # Shared core behind `product-roadmap validate` (drift report) and `next`
 # (advisory next-action). Part of feat-roadmap-program-layer's report-only
 # design: this module NEVER writes to roadmap.md or any file. When drift is
-# found, remediation routes through the existing cron-roadmap-review.ts (the
-# sole writer, via reviewed fix PRs) — see ADR-033 / ADR-054.
+# found, remediation goes in a reviewed roadmap PR, never in a consumer's PR
+# (cron-roadmap-review.ts is one automated writer; cron-growth-audit.ts and
+# the product-roadmap workshop also write roadmap.md) — see ADR-033 / ADR-054.
 #
 # Verdict vocabulary mirrors cron-roadmap-review.ts's prompt:
 #   STALE_STATUS    — roadmap count cell disagrees with the live milestone
@@ -77,10 +78,12 @@ reconcile_counts() {
   [[ -z "$rows" ]] && return 0
   while IFS='|' read -r num ropen rclosed; do
     [[ -z "${num:-}" ]] && continue
+    # A jq failure (missing binary, malformed milestone data) must not read as
+    # "no milestone": that would print MISSING_ISSUE for every phase.
     found="$(jq -r --arg n "$num" '
       [ .[] | select(.title | test("^Phase " + $n + "[:( ]")) ] | first
       | if . == null then empty else "\(.open_issues)|\(.closed_issues)" end' \
-      <<< "$ms_json")"
+      <<< "$ms_json")" || return 2
     if [[ -z "$found" ]]; then
       printf 'MISSING_ISSUE|phase %s|roadmap=%so/%sc|milestone=none\n' "$num" "$ropen" "$rclosed"
       continue
@@ -200,11 +203,24 @@ main() {
         return 64
       fi
       local ms verdicts
+      # Fail closed before any comparison: an unreadable roadmap or a missing jq
+      # would otherwise report "clean" or a false MISSING_ISSUE for every phase.
+      if [[ ! -r "$ROADMAP_FILE" ]]; then
+        echo "roadmap-reconcile: ERROR — roadmap file not readable (run from the repository root)." >&2
+        return 2
+      fi
+      if ! command -v jq >/dev/null 2>&1; then
+        echo "roadmap-reconcile: ERROR — jq is required." >&2
+        return 2
+      fi
       if ! ms="$(_milestones_json 2>/dev/null)"; then
         echo "roadmap-reconcile: ERROR — could not fetch GitHub milestones (gh auth?)." >&2
         return 2
       fi
-      verdicts="$(reconcile_counts "$ROADMAP_FILE" <(printf '%s' "$ms"))"
+      if ! verdicts="$(reconcile_counts "$ROADMAP_FILE" <(printf '%s' "$ms"))"; then
+        echo "roadmap-reconcile: ERROR — could not reconcile roadmap counts against milestones." >&2
+        return 2
+      fi
       if [[ -z "$verdicts" ]]; then
         echo "roadmap-validate: clean — Current State counts match GitHub milestones."
         return 0

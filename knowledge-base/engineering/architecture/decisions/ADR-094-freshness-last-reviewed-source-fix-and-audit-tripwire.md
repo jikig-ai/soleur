@@ -144,19 +144,20 @@ replacing it with an `@AGENTS.rules.md` @-import. An @-import cannot strip
 frontmatter, so the YAML would leak into context — exactly what this ADR
 rejected.
 
-## Amendment — 2026-11-26: brainstorm is no longer a roadmap writer
+## Amendment — 2026-11-26 (brainstorm is no longer a roadmap writer)
 
 Context item 1 and Decision §2 name `plugins/soleur/skills/brainstorm/SKILL.md` "(the roadmap
 reconcile)" as one of the two automated writers. That is no longer true. Brainstorm Phase 0.25 is
 now report-only: it runs `roadmap-reconcile.sh validate`, passes the drift verdicts to the domain
 leaders and records them in the brainstorm document, and never edits, stages or commits
-`knowledge-base/product/roadmap.md`. Roadmap fixes go in their own reviewed PR (in this repository the
-roadmap-review cron, ADR-054; elsewhere `soleur:product-roadmap`).
-The guard is `plugins/soleur/test/brainstorm-roadmap-report-only.test.ts`.
+`knowledge-base/product/roadmap.md`. Roadmap fixes go in a separate, human-reviewed roadmap PR. This
+reverses the count-sync carve-out that `c06ca5ee8` (#5753) kept in Phase 0.25 ("a narrow count-sync
+write, distinct from the report-only validate skill"). The guard is
+`plugins/soleur/test/brainstorm-roadmap-report-only.test.ts`.
 
 **The decision itself is unchanged.** The `last_updated`/`last_reviewed` boundary (§1) still binds
-every automated writer, and the `.claude/hooks/context-reviewed-gate.sh` tripwire (§3) is unaffected.
-§2's other named writer, `cron-campaign-calendar.ts` STEP 3, is unaffected. Two automated writers of
-`roadmap.md` were outside §2's audit and are not changed by this amendment: `cron-roadmap-review.ts`
-and `cron-growth-audit.ts`. Whether their prompts carry the `last_updated`-only rule is an open
-follow-up.
+every automated writer, and the `.claude/hooks/context-reviewed-gate.sh` tripwire (§3) is unaffected,
+as is §2's other named writer, `cron-campaign-calendar.ts` STEP 3. Correction to §2's "Re-grepped for
+a third writer; none": `cron-roadmap-review.ts` and `cron-growth-audit.ts` also write `roadmap.md`,
+and neither prompt states the `last_updated`-only rule. No automated job reconciles the
+`## Current State` count cells now that brainstorm does not.
