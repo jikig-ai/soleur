@@ -171,7 +171,9 @@ not depend on that detection (merge into the existing `linter` object):
 
 **ESLint path.** Install the Next.js config, which bundles the Next.js, React, React Hooks
 (including the React Compiler rules), JSX accessibility and import plugins:
-`npm i -D eslint eslint-config-next`. The Next.js docs' `eslint.config.mjs`:
+`npm i -D eslint eslint-config-next`. The Next.js docs' `eslint.config.mjs` (copied from
+[`docs/01-app/03-api-reference/05-config/03-eslint.mdx`](https://github.com/vercel/next.js/blob/cf73f8ca1b6b27a29acf064d401b177f7aa875bb/docs/01-app/03-api-reference/05-config/03-eslint.mdx);
+MIT License, Copyright (c) 2025 Vercel, Inc.):
 
 ```js
 import { defineConfig, globalIgnores } from "eslint/config";

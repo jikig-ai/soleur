@@ -7,14 +7,14 @@ Plan: [2026-11-26-feat-nextjs-react-stack-skill-plan.md](../../plans/2026-11-26-
 - [x] 1.1 Scaffold `plugins/soleur/skills/nextjs-react/` with `init_skill.py` (grok block); commit early so sibling items can reference the name.
 - [x] 1.2 Write `test/detect-nextjs-react.test.sh` (synthesized fixtures, full-stdout compare, `PASS == EXPECTED_CASES` verdict).
 - [x] 1.3 Write `scripts/detect-nextjs-react.sh` (stack, app_dirs, next_agent_rules, next_bundled_docs, `--changed-files` review trigger, exit 1 on usage).
-- [ ] 1.4 Run the Guard Contract mutation rows 1-14 and harness row (a) on a sandbox copy; record results in `verification.md`.
+- [x] 1.4 Run the Guard Contract mutation rows 1-14 and harness row (a) on a sandbox copy; record results in `verification.md`.
 
 ## Phase 2: Skill content
 
 - [x] 2.1 `SKILL.md`: detect, precedence, planning, implementing, `soleur:ai-elements` line, `## Formatter and linter defaults`, upstream pointer.
 - [x] 2.2 `references/review-checklist.md` (framework items, severity-tagged, own wording).
 - [x] 2.3 `references/upstream-sources.md` (licence as published, pinned commits, decisions, non-affiliation line).
-- [ ] 2.4 Verbatim-overlap check against the upstream files at the pinned commits; record in `verification.md`.
+- [x] 2.4 Verbatim-overlap check against the upstream files at the pinned commits; record in `verification.md`.
 
 ## Phase 3: Registration
 

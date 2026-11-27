@@ -564,8 +564,8 @@ headless):**
       `plan-review-named-panel.test.ts`, `cursor-name-map.test.ts`, `c4-count-parity.test.sh`;
       `bash scripts/sync-readme-counts.sh --check` and `bash scripts/lint-orphan-test-suites.sh` pass.
 - [ ] AC7 A verbatim-overlap check of `plugins/soleur/skills/nextjs-react/**` against the upstream
-      files at the pinned commits finds no shared sentence of 8+ words and no shared code block
-      (result in `verification.md`).
+      files at the pinned commits finds no shared run of 8+ words except the ESLint config snippet
+      copied from the Next.js docs under MIT with its notice beside it (result in `verification.md`).
 - [ ] AC8 `bash scripts/test-all.sh` (affected gate) passes, or every failure is shown pre-existing
       on `main`.
 

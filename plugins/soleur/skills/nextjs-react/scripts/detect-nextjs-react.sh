@@ -213,7 +213,7 @@ if [[ -n "${CHANGED_FILES}" && "${STACK}" != "none" ]]; then
     if is_review_relevant "${changed}" && in_app_dir "${changed}"; then
       REVIEW_TRIGGER="true"
     fi
-  done < <(if [[ "${CHANGED_FILES}" == "-" ]]; then cat; else cat -- "${CHANGED_FILES}"; fi)
+  done < <(cat -- "${CHANGED_FILES}") # cat reads stdin for "-"
 fi
 
 printf 'stack=%s\n' "${STACK}"
