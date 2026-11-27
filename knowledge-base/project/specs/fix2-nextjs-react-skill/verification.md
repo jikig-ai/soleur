@@ -53,3 +53,12 @@ Result: 6 shared 8-word runs, all inside the `eslint.config.mjs` snippet copied 
 docs `03-eslint.mdx` (MIT License, Copyright (c) 2025 Vercel, Inc.); the licence, copyright line and
 source URL are written next to the snippet in `SKILL.md` and recorded in `upstream-sources.md`. No
 other overlap.
+
+## AC5: workflow dimension test and its mutation battery
+
+`bun test plugins/soleur/test/review-nextjs-react-dimension.test.ts` → 5 pass, 0 fail. The suite
+extracts and runs the real `conditionalDimensions` from `review.workflow.js`. Mutations applied to the
+committed workflow (restored byte-for-byte after each row): control rc=0; push line deleted, push
+gated on `antiSlop`, `nextjsReact` removed from `required`, prompt bullet without `--changed-files`,
+lens given an `agentType`, lens naming a missing checklist — all six KILLED (rc=1). The workflow body
+also passes the wrapped syntax check (`new AsyncFunction(src)`).

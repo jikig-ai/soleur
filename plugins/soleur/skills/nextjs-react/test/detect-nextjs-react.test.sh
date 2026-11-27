@@ -16,7 +16,18 @@ DETECTOR="${DETECTOR:-${SCRIPT_DIR}/../scripts/detect-nextjs-react.sh}"
 EXPECTED_CASES=41
 
 : "${TMPDIR:=/tmp}"
-WORK="$(mktemp -d "${TMPDIR%/}/detect-nextjs-react-test.XXXXXX")"
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+WORK="$(mktemp -d "${TMPDIR%/}/detect-nextjs-react-test.XXXXXX")" || exit 2
+assert_fixture_dir "${WORK}"
 trap 'rm -rf "${WORK}"' EXIT
 
 PASS=0
@@ -75,6 +86,7 @@ expect_error() {
 expect_trigger() {
   local label="$1" dir="$2" want="$3" list got rc base
   shift 3
+  assert_fixture_dir "${WORK}"
   list="${WORK}/changed-$((RAN + 1)).txt"
   printf '%s\n' "$@" >"${list}"
   got="$(bash "${DETECTOR}" "${dir}" --changed-files "${list}" 2>&1)"
