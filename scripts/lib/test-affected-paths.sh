@@ -1329,18 +1329,6 @@ AFFECTED_PLUGINS_SOLEUR_TEST_SHIP_BATTERY_REFUSAL_WAIT_TEST_SH_PATHS=(
   "scripts/test-all.sh"  # the suite renders the refusal text from, and pins the infra literals against, the live runner
   "scripts/lib/test-affected-paths.sh"
 )
-AFFECTED_PLUGINS_SOLEUR_TEST_SHIP_LOCAL_MERGE_NO_REMOTE_TEST_SH_PATHS=(
-  "${_CLOSURE_LEAF_SCRATCH_ROOT[@]}"
-  "plugins/soleur/skills/ship/scripts/local-merge-no-remote.sh"
-  "plugins/soleur/skills/ship/references/no-remote-local-merge.md"      # the skip-row and mode-rule pins
-  "plugins/soleur/skills/ship/SKILL.md"                                 # the section pins
-  "plugins/soleur/skills/ship/scripts/pr-overlap-preflight.sh"          # the zero-remote arm is driven
-  "plugins/soleur/skills/git-worktree/scripts/worktree-manager.sh"      # draft-pr's zero-remote arm is driven
-  "plugins/soleur/scripts/completion-floor.sh"                          # the floor's zero-remote arm is driven
-  ".claude/hooks/pre-merge-rebase.sh"                                   # review-regex parity pin
-  "plugins/soleur/test/ship-local-merge-no-remote.test.sh"
-  "scripts/lib/test-affected-paths.sh"
-)
 AFFECTED_PLUGINS_SOLEUR_TEST_CHANGED_PATH_READERS_TEST_SH_PATHS=(
   "plugins/soleur/scripts/changed-paths.sh"
   "plugins/soleur/test/changed-path-readers.test.sh"
