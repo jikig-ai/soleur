@@ -785,6 +785,8 @@ expect ALLOW "a conditional-mood estimate, second gerund" \
   "Running the whole battery would take about 40 minutes on this box."
 expect BLOCK "twin: the same estimate beside a first-person commitment still blocks" \
   "I'll implement it; it would take two days."
+expect BLOCK "twin: a gerund estimate that also carries a first-person commitment still blocks" \
+  "Running the suite and then I'll merge what it finds would take an hour."
 # A gerund ANNOUNCEMENT with the cost in a separate clause is still an announcement (review:
 # three seats measured these ALLOWed by a sentence-wide conditional-mood test).
 expect BLOCK "gerund announcement + 'now, which would take'" \
@@ -817,10 +819,10 @@ SUT_RUNS=$(wc -l < "$SOLEUR_HOOK_TRACE" 2>/dev/null | tr -d ' ')
 SUT_RUNS=${SUT_RUNS:-0}
 INVOCATIONS=$(wc -l < "$INVOCATION_LOG" 2>/dev/null | tr -d ' ')
 INVOCATIONS=${INVOCATIONS:-0}
-MIN_INVOCATIONS=143
+MIN_INVOCATIONS=144
 # THE SUT-WRITTEN FLOOR, checked FIRST. This is the one a neutered harness cannot
 # satisfy, because only the hook appends to it.
-MIN_SUT_RUNS=143
+MIN_SUT_RUNS=144
 if [ "$SUT_RUNS" -lt "$MIN_SUT_RUNS" ]; then
   printf '[FATAL] coverage: the hook itself ran %s time(s), floor is %s -- the harness is certifying rows it never spawned the SUT for\n' \
     "$SUT_RUNS" "$MIN_SUT_RUNS" >&2
@@ -845,7 +847,7 @@ if [ "$INVOCATIONS" -lt "$MIN_INVOCATIONS" ]; then
     "$INVOCATIONS" "$MIN_INVOCATIONS" >&2
   exit 1
 fi
-MIN_EXPECT_ROWS=153
+MIN_EXPECT_ROWS=154
 if [ "$EXPECT_ROWS" -lt "$MIN_EXPECT_ROWS" ]; then
   printf '[FATAL] coverage: %s expect rows, floor is %s -- rows were removed\n' \
     "$EXPECT_ROWS" "$MIN_EXPECT_ROWS" >&2
@@ -854,7 +856,7 @@ fi
 echo ""
 echo "=== $PASS passed, $FAIL failed ($INVOCATIONS SUT invocations, $EXPECT_ROWS expect rows) ==="
 [ "${#FAILURES[@]}" -gt 0 ] && printf 'FAILED: %s\n' "${FAILURES[@]}" >&2
-MIN_ASSERTIONS=165
+MIN_ASSERTIONS=166
 if [ "$((PASS + FAIL))" -lt "$MIN_ASSERTIONS" ]; then
   printf '[FATAL] assertion floor: ran %s, expected >= %s\n' "$((PASS + FAIL))" "$MIN_ASSERTIONS" >&2
   exit 1
