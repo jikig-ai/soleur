@@ -167,10 +167,11 @@ function fileVerdict(listPath, project) {
     const abs = join(root, rel);
     let body;
     try {
-      if (!statSync(abs).isFile()) continue;
+      // One read, no stat-then-read window: a directory throws EISDIR and a deleted path
+      // throws ENOENT, both of which mean there is nothing to review there.
       body = readFileSync(abs, "utf8");
     } catch {
-      continue; // deleted or unreadable path in the diff: nothing to review there
+      continue;
     }
     if (/(^|\/)ai-elements\//.test(rel) || AI_SDK_UI.some((re) => re.test(body))) {
       return { verdict: "yes", reason: `ai-sdk-ui:${rel}` };
