@@ -391,7 +391,7 @@ BLOCKED (token): `gh issue list --label code-review --state open --json number,t
 - [x] AC8 `bun test plugins/soleur/test/components.test.ts` and the agent-registry, cursor, grok,
   opencode, docs-agents, harness-parity suites pass; `bash plugins/soleur/test/c4-count-parity.test.sh`
   passes; README counts match.
-- [x] AC9 Affected gate green (`bash plugins/soleur/scripts/gate-or-skip.sh`).
+- [ ] AC9 Affected gate green (`bash plugins/soleur/scripts/gate-or-skip.sh`). NOT MET in this sandbox: rc 1; the branch-caused failure was fixed, the remaining 28 fail identically on `origin/main` here (tasks.md 4.3). CI is the backstop.
 
 ## Domain Review
 
