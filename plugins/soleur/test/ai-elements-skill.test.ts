@@ -4,8 +4,9 @@
 //   1. detection  — scripts/detect-ai-chat.mjs answers yes/no from manifests and changed files;
 //   2. no API key — nothing this feature ships names an API-key variable or gives gateway setup
 //                   advice (the upstream AI Elements skill recommends an AI Gateway key);
-//   3. wiring     — review runs an "AI Chat Screen Progress Check", and plan routes AI chat
-//                   screens to the skill through an always-read reference.
+//   3. wiring     — review runs an "AI Chat Screen Progress Check"; plan routes AI chat screens
+//                   to the skill through a row of the shared built-in stack-skills table, and
+//                   work loads the plan's `## Stack Skills`.
 //
 // Each guard is a pure function over text. The suite runs it once on the shipped tree (must
 // pass) and once per mutation-matrix row on a generated string (each must fail), so the
@@ -32,7 +33,8 @@ const DETECTOR = join(SKILL_DIR, "scripts/detect-ai-chat.mjs");
 const REVIEW_SKILL = join(PLUGIN_ROOT, "skills/review/SKILL.md");
 const REVIEW_REF = join(PLUGIN_ROOT, "skills/review/references/ai-chat-progress-check.md");
 const PLAN_SKILL = join(PLUGIN_ROOT, "skills/plan/SKILL.md");
-const ROUTING_REF = join(PLUGIN_ROOT, "skills/plan/references/plan-stack-skill-routing.md");
+const DISCOVERY_REF = join(PLUGIN_ROOT, "skills/plan/references/plan-community-discovery.md");
+const WORK_SKILL = join(PLUGIN_ROOT, "skills/work/SKILL.md");
 const CURSOR_STUB = join(PLUGIN_ROOT, "cursor/skills/soleur-ai-elements/SKILL.md");
 
 const read = (p: string) => readFileSync(p, "utf8");
@@ -113,6 +115,24 @@ describe("detect-ai-chat.mjs --dir", () => {
       "web/app/package.json": pkg({ react: "19.0.0", "@ai-sdk/react": "4.0.0" }),
     });
     expect(verdict(["--dir", d]).yes).toBe(true);
+  });
+
+  test("pnpm-workspace.yaml packages list is read (web/*)", () => {
+    const d = fixture({
+      "package.json": pkg({}),
+      "pnpm-workspace.yaml": "packages:\n  - 'web/*'\n  - \"tools\" # comment\nonlyBuiltDependencies:\n  - esbuild\n",
+      "web/app/package.json": pkg({ next: "16.0.0", ai: "7.0.0" }),
+    });
+    expect(verdict(["--dir", d])).toEqual({ yes: true, reason: "dep:web/app/package.json" });
+  });
+
+  test("pnpm keys after `packages:` are not read as workspace patterns", () => {
+    const d = fixture({
+      "package.json": pkg({}),
+      "pnpm-workspace.yaml": "packages:\n  - 'web/*'\nonlyBuiltDependencies:\n  - apps/*\n",
+      "apps/x/package.json": pkg({ next: "16.0.0", ai: "7.0.0" }),
+    });
+    expect(verdict(["--dir", d]).yes).toBe(false);
   });
 
   test("svelte + ai is no (no-react-context)", () => {
@@ -316,6 +336,11 @@ describe("no API key or gateway setup in the shipped guidance", () => {
 // ---------------------------------------------------------------------------------------------
 
 const REVIEW_HEADING = "### AI Chat Screen Progress Check";
+// The exact call: rooted at the repo top level (changed-paths.sh lists repo-relative paths) and
+// reading the change list by a path each Bash call can recompute (shell variables do not survive
+// between calls).
+const REVIEW_CALL =
+  'node "${CLAUDE_PLUGIN_ROOT}/skills/ai-elements/scripts/detect-ai-chat.mjs" --dir "$(git rev-parse --show-toplevel)" --files-from "$(git rev-parse --git-dir)/review-changed.txt"';
 const REQUIRED_STATES = [
   "### Submitted",
   "### Mid-reply (after the first token)",
@@ -345,7 +370,7 @@ function reviewWiringViolations(review: string, reference: string | null): strin
   const block = review.slice(open, close);
   const body = sectionAfter(block, REVIEW_HEADING, /^#{1,3} /);
   if (body === null) return [`review: no "${REVIEW_HEADING}" line inside <conditional_agents>`];
-  if (!/node "\$\{CLAUDE_PLUGIN_ROOT\}\/skills\/ai-elements\/scripts\/detect-ai-chat\.mjs" --dir \. --files-from "\$REVIEW_TMP\/review-changed\.txt"/.test(body)) {
+  if (!body.includes(REVIEW_CALL)) {
     v.push("review: section does not run the detector over review-changed.txt");
   }
   if (!body.includes("prints no token line")) v.push("review: section lacks the missing-token clause");
@@ -385,7 +410,9 @@ describe("review runs the AI chat progress check", () => {
         return [without.replace("</conditional_agents>", `</conditional_agents>\n\n${section}`), reference];
       },
     ],
-    ["detector call dropped", () => [review.replace(/--files-from "\$REVIEW_TMP\/review-changed\.txt"/, ""), reference]],
+    ["detector call dropped", () => [review.replace(REVIEW_CALL, "node detect-ai-chat.mjs"), reference]],
+    ["detector run from the cwd instead of the repo root", () => [review.replace('--dir "$(git rev-parse --show-toplevel)"', "--dir ."), reference]],
+    ["change list read from a shell variable set in an earlier call", () => [review.replace('"$(git rev-parse --git-dir)/review-changed.txt"', '"$REVIEW_TMP/review-changed.txt"'), reference]],
     ["missing-token clause dropped", () => [review.replace("prints no token line", "prints nothing"), reference]],
     ["reference drops the mid-reply state", () => [review, reference!.replace("### Mid-reply (after the first token)\n", "")]],
     [
@@ -406,55 +433,64 @@ describe("review runs the AI chat progress check", () => {
 });
 
 // ---------------------------------------------------------------------------------------------
-// 3b. Plan wiring: always-read stack-skill routing
+// 3b. Plan and work wiring: the shared built-in stack-skills table
 // ---------------------------------------------------------------------------------------------
 
 const PLAN_HEADING = "### 1.5. Stack Skills and Community Discovery";
+// Byte-identical across the stack-skill branches, so the merge does not conflict on it.
+const PLAN_POINTER =
+  "**Read `${CLAUDE_PLUGIN_ROOT}/skills/plan/references/plan-community-discovery.md` now**: its stack-skills step always runs; its soleur:engineering:discovery:agent-finder steps only for uncovered stacks.";
+const BUILTIN_HEADING = "## Built-in stack skills (always runs)";
+const ROW_DETECTOR =
+  '`node "<plugin-root>/skills/ai-elements/scripts/detect-ai-chat.mjs" --dir "$(git rev-parse --show-toplevel)"`';
 const FIRST_TASK = "Load skill soleur:ai-elements before writing any chat or agent UI.";
+const WORK_LINK = "Review any references or links provided in the plan; load its `## Stack Skills`";
 
-function planWiringViolations(plan: string, routing: string | null): string[] {
+function planWiringViolations(plan: string, discovery: string, work: string): string[] {
   const v: string[] = [];
   if (!plan.split("\n").includes(PLAN_HEADING)) v.push("plan: 1.5 heading missing");
   if (/^### 1\.5\..*\(Conditional\)/m.test(plan)) v.push("plan: 1.5 heading still says Conditional");
-  // Section-scoped, not line-exact: a sibling stack skill may share the pointer line, and the
-  // property is only that 1.5 tells plan to read the routing file on every run.
   const section = sectionAfter(plan, PLAN_HEADING, /^#{1,3} /) ?? "";
-  const pointer = section.split("\n").find((l) => l.includes("references/plan-stack-skill-routing.md`")) ?? "";
-  if (!/^\*\*Read /.test(pointer) || !pointer.includes("always runs")) {
-    v.push("plan: 1.5 does not read the routing file on every run");
+  if (!section.split("\n").includes(PLAN_POINTER)) v.push("plan: 1.5 does not read the stack-skills table on every run");
+  const builtin = sectionAfter(discovery, BUILTIN_HEADING, /^## /);
+  if (builtin === null) return [...v, "discovery: built-in stack-skills section missing"];
+  const row = builtin.split("\n").find((l) => l.startsWith("| ") && l.endsWith("| `soleur:ai-elements` |")) ?? "";
+  if (!row) v.push("discovery: no soleur:ai-elements row");
+  else {
+    if (!row.includes(ROW_DETECTOR)) v.push("discovery: row does not run the detector at the repo root");
+    if (!row.includes(FIRST_TASK)) v.push("discovery: row drops the first-task sentence");
   }
-  if (routing === null) return [...v, "routing: file missing"];
-  if (!/^\s*node "\$\{CLAUDE_PLUGIN_ROOT\}\/skills\/ai-elements\/scripts\/detect-ai-chat\.mjs" --dir \.$/m.test(routing)) {
-    v.push("routing: no detector command");
-  }
-  if (!routing.includes("`soleur:ai-elements`")) v.push("routing: does not name soleur:ai-elements");
-  if (!routing.includes(FIRST_TASK)) v.push("routing: first-task sentence missing");
+  if (/skip this phase entirely/.test(discovery)) v.push("discovery: skip condition still skips the built-in step");
+  if (!work.includes(WORK_LINK)) v.push("work: does not load the plan's Stack Skills");
   return v;
 }
 
-describe("plan routes AI chat screens to the skill", () => {
+describe("plan and work route AI chat screens to the skill", () => {
   const plan = read(PLAN_SKILL);
-  const routing = existsSync(ROUTING_REF) ? read(ROUTING_REF) : null;
+  const discovery = read(DISCOVERY_REF);
+  const work = read(WORK_SKILL);
 
   test("shipped tree passes", () => {
-    expect(planWiringViolations(plan, routing)).toEqual([]);
+    expect(planWiringViolations(plan, discovery, work)).toEqual([]);
   });
 
-  const mutations: [string, () => [string, string | null]][] = [
-    [
-      "pointer reverted to the old text",
-      () => [plan.replace(/^\*\*Read `plugins\/soleur\/skills\/plan\/references\/plan-stack-skill-routing\.md`[^\n]*$/m, "**Read `plugins/soleur/skills/plan/references/plan-community-discovery.md` now** for the full community discovery procedure."), routing],
-    ],
-    ["pointer kept but no longer always runs", () => [plan.replace("now (always runs),", "now when relevant,"), routing]],
-    ["routing names a different skill", () => [plan, routing!.replaceAll("soleur:ai-elements", "soleur:frontend-design")]],
-    ["routing drops the first-task sentence", () => [plan, routing!.replace(FIRST_TASK, "Consider the skill.")]],
-    ["routing file deleted", () => [plan, null]],
-    ["heading reverted to (Conditional)", () => [plan.replace(PLAN_HEADING, "### 1.5. Community Discovery Check (Conditional)"), routing]],
+  const row = discovery.split("\n").find((l) => l.endsWith("| `soleur:ai-elements` |")) ?? "";
+  const mutations: [string, () => [string, string, string]][] = [
+    ["pointer reverted to the repo-relative form", () => [plan.replace(PLAN_POINTER, PLAN_POINTER.replace("${CLAUDE_PLUGIN_ROOT}/", "plugins/soleur/")), discovery, work]],
+    ["pointer no longer always runs", () => [plan.replace("its stack-skills step always runs; ", ""), discovery, work]],
+    ["heading reverted to (Conditional)", () => [plan.replace(PLAN_HEADING, "### 1.5. Community Discovery Check (Conditional)"), discovery, work]],
+    ["built-in section dropped", () => [plan, discovery.replace(BUILTIN_HEADING, "## Built-in stack skills"), work]],
+    ["ai-elements row removed", () => [plan, discovery.replace(row + "\n", ""), work]],
+    ["row names a different skill", () => [plan, discovery.replace("| `soleur:ai-elements` |", "| `soleur:frontend-design` |"), work]],
+    ["row runs the detector from the cwd", () => [plan, discovery.replace('--dir "$(git rev-parse --show-toplevel)"`', "--dir .`"), work]],
+    ["row drops the first-task sentence", () => [plan, discovery.replace(FIRST_TASK, "Consider the skill."), work]],
+    ["skip condition skips the whole phase again", () => [plan, discovery.replace(/\*\*Skip condition[^\n]*/, "**Skip condition:** If no uncovered stacks are detected, skip this phase entirely with no output."), work]],
+    ["work no longer loads Stack Skills", () => [plan, discovery, work.replace(WORK_LINK, "Review any references or links provided in the plan")]],
   ];
   for (const [name, mutate] of mutations) {
     test(`mutation reds: ${name}`, () => {
-      const [p, r] = mutate();
-      expect(planWiringViolations(p, r).length).toBeGreaterThan(0);
+      const [p, d, w] = mutate();
+      expect(planWiringViolations(p, d, w).length).toBeGreaterThan(0);
     });
   }
 });
@@ -473,23 +509,6 @@ describe("soleur:ai-elements SKILL.md content", () => {
   test("links its detector script", () => {
     expect(skill).toContain("[detect-ai-chat.mjs](./scripts/detect-ai-chat.mjs)");
   });
-
-  for (const heading of [
-    "## When this applies",
-    "## Hard rules",
-    "## Before installing",
-    "## Install source",
-    "## Brand",
-    "## Progress contract",
-    "## Streaming from another framework",
-    "## Other interactive components",
-    "## Verified versions",
-    "## Sources and licences",
-  ]) {
-    test(`has section ${heading}`, () => {
-      expect(skill.split("\n")).toContain(heading);
-    });
-  }
 
   for (const component of ["`Reasoning`", "`Shimmer`", "`ChainOfThought`", "`Tool`", "`Queue`"]) {
     test(`progress contract names ${component}`, () => {

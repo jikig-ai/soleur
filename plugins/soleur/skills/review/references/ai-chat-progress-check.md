@@ -2,8 +2,7 @@
 
 If no changed file renders or feeds a streamed assistant reply, write `AI chat progress check: N/A` with a one-line reason and stop here; do not invent findings.
 
-Read from the review section `### AI Chat Screen Progress Check` in the review skill. It applies
-to any screen that shows a streamed AI reply: AI SDK `useChat`, AI Elements components, or a
+This check applies to any screen that shows a streamed AI reply: AI SDK `useChat`, AI Elements components, or a
 hand-rolled stream (`EventSource`, a fetch body reader, a WebSocket). The defect it exists to
 catch: once a reply starts streaming, the screen stops showing that the assistant is still
 working, so a pause looks like a frozen reply. The full contract the screen must meet is the

@@ -83,12 +83,37 @@ function isDir(p) {
   }
 }
 
-// Workspace patterns: package.json `workspaces` (array, or {packages: [...]}); else apps/* and
-// packages/*. Each pattern is expanded ONE directory level ("**" is read as "*"); negations and
-// node_modules are skipped.
+// pnpm declares workspaces in pnpm-workspace.yaml, not package.json. Read only the list items
+// under a top-level `packages:` key; anything else in the file is ignored. Returns null when the
+// file is absent or declares no packages.
+function pnpmPatterns() {
+  let text;
+  try {
+    text = readFileSync(join(root, "pnpm-workspace.yaml"), "utf8");
+  } catch {
+    return null;
+  }
+  const out = [];
+  let inPackages = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (/^packages\s*:/.test(line)) {
+      inPackages = true;
+      continue;
+    }
+    if (!inPackages) continue;
+    const item = line.match(/^\s+-\s*["']?([^"'#\s]+)["']?\s*(#.*)?$/);
+    if (item) out.push(item[1]);
+    else if (/^\S/.test(line)) inPackages = false;
+  }
+  return out.length > 0 ? out : null;
+}
+
+// Workspace patterns: package.json `workspaces` (array, or {packages: [...]}), else the
+// `packages:` list of pnpm-workspace.yaml, else apps/* and packages/*. Each pattern is expanded
+// ONE directory level ("**" is read as "*"); negations and node_modules are skipped.
 function workspaceDirs(rootPkg) {
   const ws = rootPkg?.workspaces;
-  let patterns = ["apps/*", "packages/*"];
+  let patterns = pnpmPatterns() ?? ["apps/*", "packages/*"];
   if (Array.isArray(ws)) patterns = ws;
   else if (ws && Array.isArray(ws.packages)) patterns = ws.packages;
   const out = [];
@@ -173,6 +198,8 @@ function fileVerdict(listPath, project) {
     } catch {
       continue;
     }
+    // A path under any `ai-elements/` directory counts, which includes this skill's own folder
+    // in the Soleur repo: such a review answers yes and the reference's N/A exit handles it.
     if (/(^|\/)ai-elements\//.test(rel) || AI_SDK_UI.some((re) => re.test(body))) {
       return { verdict: "yes", reason: `ai-sdk-ui:${rel}` };
     }

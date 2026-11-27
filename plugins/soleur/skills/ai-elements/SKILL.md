@@ -17,19 +17,20 @@ whether the assistant is still working.
 
 ## When this applies
 
-Run the detector from the project root before building:
+Run the detector before building:
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/skills/ai-elements/scripts/detect-ai-chat.mjs" --dir .
+node "${CLAUDE_PLUGIN_ROOT}/skills/ai-elements/scripts/detect-ai-chat.mjs" --dir "$(git rev-parse --show-toplevel)"
 ```
 
 [detect-ai-chat.mjs](./scripts/detect-ai-chat.mjs) prints one line,
 `AI_CHAT_SCREEN=yes reason=...` or `AI_CHAT_SCREEN=no reason=...`. `yes` means a package in the
 project pairs React or Next.js with the AI SDK (`@ai-sdk/react`, or `ai` with `react`/`next`).
-No line at all (no `node`) means: apply this skill anyway.
+`no reason=no-ai-sdk` means React or Next.js is there without the AI SDK yet. No line at all
+(no `node`) means: apply this skill anyway.
 
 - Apply this skill when the work builds or changes an AI chat or agent screen in a React or
-  Next.js project, whether the detector says `yes` or the project is about to add the AI SDK.
+  Next.js project: detector `yes`, `reason=no-ai-sdk`, no line, or a new React or Next.js app.
 - A `yes` from a project that uses `ai` only on the server (`generateText` in a route, no chat
   screen) is a false positive: do nothing here.
 - Ownership: this skill owns AI chat and agent screens. `soleur:nextjs-react` points here for

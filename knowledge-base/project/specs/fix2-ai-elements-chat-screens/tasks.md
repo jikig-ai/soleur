@@ -28,6 +28,8 @@ Branch: `fix2-ai-elements-chat-screens`. Issue: not yet filed (`Closes #ISSUE_PE
 - [x] 3.2 `plugins/soleur/skills/ai-elements/SKILL.md` (sections 1–10 of Deliverable 1).
 - [x] 3.3 `plugins/soleur/skills/plan/references/plan-stack-skill-routing.md`; plan SKILL.md 1.5
   heading + pointer line (exact text in the plan).
+  Amended in review (T6–T8): replaced by an ai-elements row in `plan-community-discovery.md`'s
+  built-in stack-skills table, the shared 1.5 pointer, and the shared work Phase 1 clause.
 - [x] 3.4 `plugins/soleur/skills/review/references/ai-chat-progress-check.md`; review SKILL.md
   `### AI Chat Screen Progress Check` section.
 - [x] 3.5 Registration: `docs/_data/skills.js`, `plugins/soleur/README.md`, root `README.md`,

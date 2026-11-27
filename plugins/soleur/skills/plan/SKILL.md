@@ -299,7 +299,7 @@ This step is a single file read, not a subagent spawn. If the feature descriptio
 
 ### 1.5. Stack Skills and Community Discovery
 
-**Read `plugins/soleur/skills/plan/references/plan-stack-skill-routing.md` now (always runs),** then `plan-community-discovery.md` in the same directory for the community gap check.
+**Read `${CLAUDE_PLUGIN_ROOT}/skills/plan/references/plan-community-discovery.md` now**: its stack-skills step always runs; its soleur:engineering:discovery:agent-finder steps only for uncovered stacks.
 
 ### 1.5b. Functional Overlap Check
 

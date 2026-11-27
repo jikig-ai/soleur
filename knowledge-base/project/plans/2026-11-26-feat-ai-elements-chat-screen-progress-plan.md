@@ -239,6 +239,14 @@ order; for `--dir`, the root manifest, then workspace packages in declaration or
 
 ### Deliverable 3 — plan wiring
 
+> **Amended in review (2026-11-27, CTO rulings T6–T8):** the separate routing file below was
+> replaced by an `soleur:ai-elements` row in the `## Built-in stack skills (always runs)` table of
+> `plan-community-discovery.md`, the format the sibling stack-skill branches use. The row carries
+> the detector call (run at the repo root), the trigger and the exact first-task sentence. The 1.5
+> pointer now reads `${CLAUDE_PLUGIN_ROOT}/skills/plan/references/plan-community-discovery.md`
+> with the siblings' wording, and `work/SKILL.md` Phase 1 gained the shared "load its `## Stack Skills`" clause (T7 amends T4).
+> The text below is the original plan, kept for the record.
+
 - `plugins/soleur/skills/plan/references/plan-stack-skill-routing.md` (new, always read): one rule
   plus the ownership order. Run `--dir` on the target repo; prescribe `skill: soleur:ai-elements` in
   the plan's Implementation Phases when the feature builds or changes an AI chat/agent screen and
