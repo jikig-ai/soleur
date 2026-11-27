@@ -263,7 +263,7 @@ BG_JQ='
     | select(contains("<task-notification>")) | split("<task-notification>") | last;
   def hdr: split("<summary>")[0] | split("<result>")[0] | split("<event>")[0]
     | split("<note>")[0] | split("<usage>")[0];
-  def interim: (split("<summary>") | .[1] // "") | split("</summary>")[0]
+  def interim: (split("<summary>") | .[1] // "") | (split("</summary>")[0] // "")
     | test("waiting on its own background work");
   def note: { i: ((hdr | capture("<task-id>(?<i>[^<]+)</task-id>") | .i) // ""),
               s: ((hdr | capture("<status>(?<s>[a-z_]+)</status>") | .s) // ""),

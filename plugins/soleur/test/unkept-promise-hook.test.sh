@@ -487,6 +487,12 @@ tx_promise()  { tx_both; r_say "Both agents finished. I'll merge their branches 
 tx_question() { tx_both; r_say "Both agents finished. Should I open the PR now?"; }
 tx_ci()       { tx_both; r_say "Merged both branches. Paused: waiting on CI run 123."; }
 tx_one()      { tx_base; r_notify "$(n_block "$A1" completed)"; }
+# Finished blocks with NO <summary> element: an earlier draft's interim test raised a jq error
+# on them, which dropped the whole record silently (found by the M4 mutation row).
+tx_nosummary() { tx_base; r_notify "$(printf '<task-notification>\n<task-id>%s</task-id>\n<status>completed</status>\n</task-notification><task-notification>\n<task-id>%s</task-id>\n<status>completed</status>\n</task-notification>' "$A1" "$A2")"; }
+# A block whose HEADER carries no status at all, while its event body does: only a reader
+# that scopes the status to the header leaves it unfinished.
+tx_evstatus() { tx_base; r_notify "$(printf '<task-notification>\n<task-id>%s</task-id>\n<event>step done: <status>completed</status></event>\n</task-notification>' "$A1")$(printf '<task-notification>\n<task-id>%s</task-id>\n<event>log: <status>failed</status></event>\n</task-notification>' "$A2")"; }
 tx_carried()  { r_prompt "Fix both."; r_launch "$A1"; r_launch "$A2"; r_say "$CARRIED"; r_end
                 r_notify "$(n_block "$A1" completed)$(n_block "$A2" completed)"; }
 tx_offvocab() { r_prompt "Fix both."; r_launch "$A1"; r_launch "$A2"; r_say "$OFFVOCAB"; r_end
@@ -502,7 +508,7 @@ tx_endstop()  { r_prompt "Fix it."; r_launch "$A1"; r_say "Paused: waiting for t
 tx_enddur()   { r_prompt "Fix it."; r_launch "$A1"; r_say "Paused: waiting for the agent."; r_end_dur; r_notify "$(n_block "$A1" completed)"; }
 tx_meta()     { tx_both; r_meta "Stop hook feedback: an earlier block"; }
 tx_nolaunch() { r_prompt "Run the suite in the background."; r_say "Paused: waiting on the suite."; r_end; r_notify "$(n_block b000000000000001 completed)"; }
-for _tx in both summary promise question ci one carried offvocab spoke interim stopped attach spoof queued unknown endstop enddur meta nolaunch; do
+for _tx in both summary promise question ci one evstatus nosummary carried offvocab spoke interim stopped attach spoof queued unknown endstop enddur meta nolaunch; do
   "tx_$_tx" > "$TX_DIR/$_tx.jsonl"
 done
 printf 'not json at all\n{"type":\n' > "$TX_DIR/garbage.jsonl"
@@ -553,10 +559,12 @@ texpect BLOCK "woken=1 launched=2 outstanding=0 newtext=0" "S2 the previous turn
   "$CARRIED" "$TX_DIR/carried.jsonl"
 texpect BLOCK "woken=1 launched=2 outstanding=0 newtext=0" "S2b a carried pause whose wording names no waiting verb, all agents reported" \
   "$OFFVOCAB" "$TX_DIR/offvocab.jsonl"
-texpect BLOCK "woken=1 launched=2 outstanding=0 newtext=0" "S2c the reported symptom verbatim: a carried 'Paused: waiting for the two agents.'" \
+texpect BLOCK "woken=1 launched=2 outstanding=0 newtext=0" "S2c the reported symptom: the last pause line carried over after every agent reported" \
   "Paused: waiting for the second agent." "$TX_DIR/both.jsonl"
 texpect BLOCK "woken=1 launched=2 outstanding=0 newtext=0" "S9 notifications delivered mid-turn as a queued_command attachment" \
   "" "$TX_DIR/attach.jsonl"
+texpect BLOCK "woken=1 launched=2 outstanding=0 newtext=0" "S9b finished blocks that carry no <summary> element still wake the turn" \
+  "" "$TX_DIR/nosummary.jsonl"
 texpect BLOCK "woken=1 launched=1 outstanding=0 newtext=0" "S17a the previous turn's end recorded as stop_hook_summary only" \
   "" "$TX_DIR/endstop.jsonl"
 texpect BLOCK "woken=1 launched=1 outstanding=0 newtext=0" "S17b the previous turn's end recorded as turn_duration only" \
@@ -571,6 +579,8 @@ texpect ALLOW "woken=1 launched=2 outstanding=0 newtext=1" "S3 a closing summary
   "$SUMMARY" "$TX_DIR/summary.jsonl"
 texpect ALLOW "woken=1 launched=2 outstanding=0 newtext=0" "S3c payload text the transcript does not show yet is trusted (two signals must agree)" \
   "$SUMMARY" "$TX_DIR/both.jsonl"
+texpect ALLOW "woken=1 launched=2 outstanding=0 newtext=1" "S3d text written earlier in the woken turn counts, even when the final message is empty" \
+  "" "$TX_DIR/summary.jsonl"
 texpect ALLOW "woken=1 launched=2 outstanding=1 newtext=0" "S5 a carried pause while one agent is still out is still true" \
   "$PAUSE_TWO" "$TX_DIR/one.jsonl"
 texpect ALLOW "woken=1 launched=2 outstanding=0 newtext=1" "a NEW pause on something else (CI) after the agents reported" \
@@ -585,6 +595,8 @@ texpect ALLOW "woken=0 launched=2 outstanding=0 newtext=0" "S8 'stopped' (resume
   "" "$TX_DIR/stopped.jsonl"
 texpect ALLOW "woken=0 launched=2 outstanding=2 newtext=0" "S10 a status inside the result body cannot forge the header" \
   "" "$TX_DIR/spoof.jsonl"
+texpect ALLOW "woken=0 launched=2 outstanding=2 newtext=0" "S10b a status only inside an event body (no header status) is not a finish" \
+  "" "$TX_DIR/evstatus.jsonl"
 texpect ALLOW "woken=0 launched=2 outstanding=0 newtext=0" "S11 a prompt typed mid-turn (queued_command prompt) counts as the operator speaking" \
   "" "$TX_DIR/queued.jsonl"
 texpect ALLOW "woken=0 launched=2 outstanding=2 newtext=0" "S16 a notification for a task-id never launched is not a trigger" \
@@ -694,10 +706,10 @@ SUT_RUNS=$(wc -l < "$SOLEUR_HOOK_TRACE" 2>/dev/null | tr -d ' ')
 SUT_RUNS=${SUT_RUNS:-0}
 INVOCATIONS=$(wc -l < "$INVOCATION_LOG" 2>/dev/null | tr -d ' ')
 INVOCATIONS=${INVOCATIONS:-0}
-MIN_INVOCATIONS=120
+MIN_INVOCATIONS=123
 # THE SUT-WRITTEN FLOOR, checked FIRST. This is the one a neutered harness cannot
 # satisfy, because only the hook appends to it.
-MIN_SUT_RUNS=120
+MIN_SUT_RUNS=123
 if [ "$SUT_RUNS" -lt "$MIN_SUT_RUNS" ]; then
   printf '[FATAL] coverage: the hook itself ran %s time(s), floor is %s -- the harness is certifying rows it never spawned the SUT for\n' \
     "$SUT_RUNS" "$MIN_SUT_RUNS" >&2
@@ -722,7 +734,7 @@ if [ "$INVOCATIONS" -lt "$MIN_INVOCATIONS" ]; then
     "$INVOCATIONS" "$MIN_INVOCATIONS" >&2
   exit 1
 fi
-MIN_EXPECT_ROWS=129
+MIN_EXPECT_ROWS=132
 if [ "$EXPECT_ROWS" -lt "$MIN_EXPECT_ROWS" ]; then
   printf '[FATAL] coverage: %s expect rows, floor is %s -- rows were removed\n' \
     "$EXPECT_ROWS" "$MIN_EXPECT_ROWS" >&2
@@ -731,7 +743,7 @@ fi
 echo ""
 echo "=== $PASS passed, $FAIL failed ($INVOCATIONS SUT invocations, $EXPECT_ROWS expect rows) ==="
 [ "${#FAILURES[@]}" -gt 0 ] && printf 'FAILED: %s\n' "${FAILURES[@]}" >&2
-MIN_ASSERTIONS=141
+MIN_ASSERTIONS=144
 if [ "$((PASS + FAIL))" -lt "$MIN_ASSERTIONS" ]; then
   printf '[FATAL] assertion floor: ran %s, expected >= %s\n' "$((PASS + FAIL))" "$MIN_ASSERTIONS" >&2
   exit 1
