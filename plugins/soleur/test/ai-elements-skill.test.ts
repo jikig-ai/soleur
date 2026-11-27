@@ -416,8 +416,12 @@ function planWiringViolations(plan: string, routing: string | null): string[] {
   const v: string[] = [];
   if (!plan.split("\n").includes(PLAN_HEADING)) v.push("plan: 1.5 heading missing");
   if (/^### 1\.5\..*\(Conditional\)/m.test(plan)) v.push("plan: 1.5 heading still says Conditional");
-  if (!/^\*\*Read `plugins\/soleur\/skills\/plan\/references\/plan-stack-skill-routing\.md` now \(always runs\),\*\*/m.test(plan)) {
-    v.push("plan: pointer line does not read the routing file first");
+  // Section-scoped, not line-exact: a sibling stack skill may share the pointer line, and the
+  // property is only that 1.5 tells plan to read the routing file on every run.
+  const section = sectionAfter(plan, PLAN_HEADING, /^#{1,3} /) ?? "";
+  const pointer = section.split("\n").find((l) => l.includes("references/plan-stack-skill-routing.md`")) ?? "";
+  if (!/^\*\*Read /.test(pointer) || !pointer.includes("always runs")) {
+    v.push("plan: 1.5 does not read the routing file on every run");
   }
   if (routing === null) return [...v, "routing: file missing"];
   if (!/^\s*node "\$\{CLAUDE_PLUGIN_ROOT\}\/skills\/ai-elements\/scripts\/detect-ai-chat\.mjs" --dir \.$/m.test(routing)) {
@@ -441,6 +445,7 @@ describe("plan routes AI chat screens to the skill", () => {
       "pointer reverted to the old text",
       () => [plan.replace(/^\*\*Read `plugins\/soleur\/skills\/plan\/references\/plan-stack-skill-routing\.md`[^\n]*$/m, "**Read `plugins/soleur/skills/plan/references/plan-community-discovery.md` now** for the full community discovery procedure."), routing],
     ],
+    ["pointer kept but no longer always runs", () => [plan.replace("now (always runs),", "now when relevant,"), routing]],
     ["routing names a different skill", () => [plan, routing!.replaceAll("soleur:ai-elements", "soleur:frontend-design")]],
     ["routing drops the first-task sentence", () => [plan, routing!.replace(FIRST_TASK, "Consider the skill.")]],
     ["routing file deleted", () => [plan, null]],

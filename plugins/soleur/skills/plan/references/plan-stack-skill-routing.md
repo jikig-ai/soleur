@@ -30,6 +30,9 @@ read this file from, cut at its last `/skills/`.
 
    `Load skill soleur:ai-elements before writing any chat or agent UI.`
 
+   If the plan carries a `## Stack Skills` section (one bullet per built-in stack skill), also
+   add `- soleur:ai-elements` there, creating the section when other stack skills apply.
+
 4. Record the detector line and the decision (prescribed or not, and why) in the plan's
    `## Research Insights`.
 
