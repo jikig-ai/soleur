@@ -26,9 +26,11 @@ function extractFunction(src: string, name: string): string {
   return src.slice(start, end + 2);
 }
 
-function extractConstLine(src: string, name: string): string {
-  const m = src.match(new RegExp(`^const ${name} = [^\\n]+$`, "m"));
-  if (!m) throw new Error(`const ${name} not found in workflow`);
+// Literal pattern (no RegExp built from a string): the one constant the
+// trigger function closes over.
+function extractSourceRe(src: string): string {
+  const m = src.match(/^const NEXTJS_REACT_SOURCE_RE = [^\n]+$/m);
+  if (!m) throw new Error("const NEXTJS_REACT_SOURCE_RE not found in workflow");
   return m[0];
 }
 
@@ -39,7 +41,7 @@ const conditionalDimensions = new Function(
 
 type Trigger = (line?: string, files?: string[]) => boolean;
 const nextjsReactTrigger = new Function(
-  `${extractConstLine(WORKFLOW, "NEXTJS_REACT_SOURCE_RE")}\n${extractFunction(WORKFLOW, "nextjsReactTrigger")}\nreturn nextjsReactTrigger;`,
+  `${extractSourceRe(WORKFLOW)}\n${extractFunction(WORKFLOW, "nextjsReactTrigger")}\nreturn nextjsReactTrigger;`,
 )() as Trigger;
 
 describe("review workflow: nextjs-react seat", () => {
