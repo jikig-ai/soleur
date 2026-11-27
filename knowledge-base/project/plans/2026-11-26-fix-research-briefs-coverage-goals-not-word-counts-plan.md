@@ -379,14 +379,14 @@ in the PR body's mutation table.
 
 ## Acceptance Criteria
 
-- [ ] AC1. `lintBrief` on the reference template returns ≥ 1 question, 0 length targets, `asksCoverageList` true, no problems; on the reference's anti-example sentence it reports the `1,500–3,500 words` target.
-- [ ] AC2. Every must-RED fixture in the Guard Contract harness rows yields a problem; every must-PASS fixture yields none.
-- [ ] AC3. plan SKILL.md has `### 0.8. Research Briefs: Coverage Questions, Not Word Counts` between `### 0.7.` and `### 1. Local Research`, whose body links `research-brief-coverage.md`, names tasks.md, and names the check before §1.7; work SKILL.md has `### Research Briefs: Coverage Questions, Not Word Counts` immediately before `### Phase 2.5`, whose body links the reference and carries its check clause.
-- [ ] AC4. The deepen-plan §4 template passes `lintBrief` and keeps `Task Explore:`; §4 links the reference and carries the §6 forward note; the fan-out Step B2 block carries the research-task instruction and Step B3 the check line.
-- [ ] AC5. The rendered `researchPrompt()` passes `lintBrief` with 2 questions for a two-question section and exactly 1 for a zero-question section; `coverageQuestions` and `openQuestions` are declared under `properties` and in no `required` array; the rendered `mergePrompt()` carries a fixture open question under `Open Questions`.
-- [ ] AC6. `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"` passes, and `ceiling − wc -c` ≥ 50 for plan, work and deepen-plan SKILL.md.
-- [ ] AC7. `npx markdownlint-cli2` passes on every changed `.md` file.
-- [ ] AC8. Green after staging: `bun test` on `research-brief-coverage`, `components`, `plan-scope-check`, `plan-skeleton-checkpoint`, `observability-schema-parity`, `mandatory-wireframes-hardening`, `workflow-fidelity`, `harness-model-map`, `workflow-model-pins`, `harness-parity`, `harness-parity-tree`, `harness-tool-map`, `saturation-fallback` (all under `plugins/soleur/test/`), and `bash plugins/soleur/test/schedule-task-design.test.sh`. The PR body carries the mutation table. (`bash scripts/test-all.sh` runs as a Phase 5 verification step, not an AC: on a shared machine its outcome also depends on sibling runs holding the runner lock — `cq-ac-must-not-depend-on-concurrent-sessions`.)
+- [x] AC1. `lintBrief` on the reference template returns ≥ 1 question, 0 length targets, `asksCoverageList` true, no problems; on the reference's anti-example sentence it reports the `1,500–3,500 words` target.
+- [x] AC2. Every must-RED fixture in the Guard Contract harness rows yields a problem; every must-PASS fixture yields none.
+- [x] AC3. plan SKILL.md has `### 0.8. Research Briefs: Coverage Questions, Not Word Counts` between `### 0.7.` and `### 1. Local Research`, whose body links `research-brief-coverage.md`, names tasks.md, and names the check before §1.7; work SKILL.md has `### Research Briefs: Coverage Questions, Not Word Counts` immediately before `### Phase 2.5`, whose body links the reference and carries its check clause.
+- [x] AC4. The deepen-plan §4 template passes `lintBrief` and keeps `Task Explore:`; §4 links the reference and carries the §6 forward note; the fan-out Step B2 block carries the research-task instruction and Step B3 the check line.
+- [x] AC5. The rendered `researchPrompt()` passes `lintBrief` with 2 questions for a two-question section and exactly 1 for a zero-question section; `coverageQuestions` and `openQuestions` are declared under `properties` and in no `required` array; the rendered `mergePrompt()` carries a fixture open question under `Open Questions`.
+- [x] AC6. `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"` passes, and `ceiling − wc -c` ≥ 50 for plan, work and deepen-plan SKILL.md.
+- [x] AC7. `npx markdownlint-cli2` passes on every changed `.md` file.
+- [x] AC8. Green after staging: `bun test` on `research-brief-coverage`, `components`, `plan-scope-check`, `plan-skeleton-checkpoint`, `observability-schema-parity`, `mandatory-wireframes-hardening`, `workflow-fidelity`, `harness-model-map`, `workflow-model-pins`, `harness-parity`, `harness-parity-tree`, `harness-tool-map`, `saturation-fallback` (all under `plugins/soleur/test/`), and `bash plugins/soleur/test/schedule-task-design.test.sh`. The PR body carries the mutation table. (`bash scripts/test-all.sh` runs as a Phase 5 verification step, not an AC: on a shared machine its outcome also depends on sibling runs holding the runner lock — `cq-ac-must-not-depend-on-concurrent-sessions`.)
 
 ## Domain Review
 
@@ -449,6 +449,24 @@ scope dropped), auto-applied; nothing persisted to `decision-challenges.md`.
 | Avoid model-colon tokens; stage before harness-parity; add harness-tool-map | Kieran | Applied (Sharp Edges, AC8) |
 | `test-all.sh` result depends on sibling lock holders | standing check `cq-ac-must-not-depend-on-concurrent-sessions` | Applied (verification step, not AC) |
 | Drop the ≥ 50 B margin | simplicity | Not applied: the sharp-edges catalogue requires it and sibling branches edit the same files |
+
+## Work Notes
+
+- **Pre-existing defect fixed inline:** `deepen-plan.workflow.js` did not parse on `main` —
+  the parse prompt's template literal carried unescaped backticks around `timeout 15s`
+  (introduced by #8412), so the workflow port threw at load. Escaped, and pinned by a
+  whole-file parse test in `research-brief-coverage.test.ts`.
+- **Byte trims as measured:** plan 174 B free, work 80 B free, deepen-plan 58 B free
+  (`lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"` OK). To fit work,
+  its pointer line carries "questions, no length target" and the check; "carry gaps as open
+  questions" lives in the reference it links.
+- **Mutation battery:** 14 rows (the 11 Guard Contract rows, split where a row had two
+  mutations, plus the parse-defect reintroduction and the "Keep it under 800 words." row),
+  14/14 RED, control and final GREEN, every restore verified with `cmp`.
+- **Affected gate:** 282/292 selected suites passed. The 10 failures were re-run in isolation
+  on HEAD and on a pristine `origin/main` worktree with identical results (sandbox lacks
+  `hostname`; pty/`timeout` and gitleaks-message environment differences); none touch this
+  diff.
 
 ## References
 
