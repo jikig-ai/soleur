@@ -4420,6 +4420,15 @@ create_draft_pr() {
     return 1
   fi
 
+  # No git remote at all: there is nowhere to push and no pull request can exist. Say so in one
+  # line BEFORE the first remote touch (gh pr list) and the empty initializing commit, instead of
+  # committing and then failing push and gh (ship's no-remote path: ship/references/no-remote-local-merge.md).
+  local remotes
+  if remotes=$(git remote 2>/dev/null) && [[ -z "$remotes" ]]; then
+    echo "SKIPPED (no git remote): draft PR"
+    return 0
+  fi
+
   # Check if PR already exists (idempotent)
   local existing_pr
   if ! existing_pr=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number' 2>&1); then

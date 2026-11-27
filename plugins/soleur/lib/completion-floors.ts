@@ -116,6 +116,13 @@ export const FLOORS: Record<Phase, ArtifactCheck[]> = {
       predicate: (ctx) => true,
       remediation: "Merge the PR before advancing to postmerge.",
     },
+    {
+      id: "local-merge",
+      description:
+        "Zero git remotes: the branch is contained in the local default branch, is not that branch, and has no uncommitted tracked changes (ship/references/no-remote-local-merge.md).",
+      predicate: (ctx) => true,
+      remediation: "Run the ship local merge (local-merge-no-remote.sh merge), or leave the branch unmerged on purpose.",
+    },
   ],
   postmerge: [
     {

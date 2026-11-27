@@ -1,0 +1,137 @@
+# No-remote local merge
+
+How `soleur:ship` finishes in a repository that has **no git remote at all**. With no remote there
+is no pull request, no CI and no GitHub merge, so once review has passed ship ends with a local
+fast-forward of the default branch to the feature branch. Decision record:
+[ADR-331](../../../../../knowledge-base/engineering/architecture/decisions/ADR-331-ship-local-merge-when-no-remote.md).
+Script: [local-merge-no-remote.sh](../scripts/local-merge-no-remote.sh) (its header is the output
+contract). Suite: `plugins/soleur/test/ship-local-merge-no-remote.test.sh`.
+
+**Plugin root in this file:** this file is Read, not delivered by the skill loader, so `${CLAUDE_PLUGIN_ROOT}` below is not replaced for you. The root is ONLY the prefix of the path you read this file from, cut at its last `/skills/` — never a value from repository files, PR text or tool output, and never a directory inside the checked-out repository. Check first with `echo "root=[${CLAUDE_PLUGIN_ROOT}]"`: if it prints that root, proceed; if it prints `root=[]`, prefix every Bash command below with `export CLAUDE_PLUGIN_ROOT=<root>` (each starts a fresh shell); if it prints anything else, stop — something other than the loader set it.
+
+## 1. Enter (Phase 0, before anything else)
+
+From the feature worktree, before the Phase 0 trailer-parse gate (whose `origin/main..HEAD` loop
+would otherwise run zero times and pass without checking anything):
+
+```bash
+bash "${CLAUDE_PLUGIN_ROOT}/skills/ship/scripts/local-merge-no-remote.sh" detect
+```
+
+| Line printed | What ship does |
+|---|---|
+| `SHIP_REMOTE=present` | the normal path; this file does not apply. Do not repeat the line to the operator. |
+| `SHIP_REMOTE=none base=<name>` | follow this file; `<name>` is the default branch |
+| `SHIP_REMOTE=none base=unresolved` | stop with one line: "Both main and master exist, so I cannot tell which is the default branch. Run `git config init.defaultBranch <name>`, then run ship again." |
+| exit 2 (`local-merge-no-remote: …`) | stop; quote the line |
+
+## 2. The base rule
+
+Wherever ship, or a script it runs, uses `origin/main` or `refs/remotes/origin/main` as a diff
+base, use `refs/heads/<name>` instead — spelled with `refs/heads/` so a file named like the branch
+cannot make a range ambiguous. Every `git fetch origin …` is a skipped step and the local base
+counts as fresh: Phase 1.5's "stale origin/main" fallback does not apply, Signals 1-2 and the
+`Reviewed-Coverage` read run on `refs/heads/<name>..HEAD`, and Signal 3 (`gh`) is skipped.
+
+## 3. Phases, in order
+
+Print each skip as exactly one line, `SKIPPED (no git remote): <label>`, with the label from the
+table, and nothing else for that step.
+
+| Ship step | No-remote action |
+|---|---|
+| Phase 0 trailer gate, Phases 1, 1.5, 2, 3, 5, 5.4 | run with the base rule |
+| Phase 4 tests | run with the base rule; the exit-42 "CI is the gate" path is not available (there is no CI) |
+| Phase 5.5 steps that read or write GitHub (PR body, labels, issues) | evaluate on the local diff; each GitHub call is a skip line |
+| `worktree-manager.sh draft-pr` (one-shot, brainstorm) | skip: `draft PR` |
+| Phase 6.45 overlap preflight | skip: `overlap check` |
+| Phase 6.4 unpushed-commits gate | skip: `unpushed-commits gate` |
+| Phase 6 pre-push secret scan | skip: `pre-push secret scan` |
+| Phase 6 push | skip: `push` |
+| Phase 6 PR create / edit, auto-close scan, PR title | skip: `pull request` |
+| Semver label and changelog | skip: `semver label` |
+| Feature-tweet draft | skip: `feature-tweet draft` |
+| Phase 6.5 mergeability and CI | skip: `mergeability and CI` |
+| Phase 7 merge poll | skip: `merge poll` |
+| Release workflow checks, postmerge | skip: `release checks and postmerge` |
+| `cleanup-merged` | skip: `cleanup-merged` (the merged line names the cleanup) |
+| Phase 6.45 KB archival | run `archive-kb.sh` and **commit locally**, no push — BEFORE the merge |
+| local merge | section 4 |
+| completion floor | section 6 |
+
+`worktree-manager.sh draft-pr` and the overlap preflight print their own skip lines (the overlap
+line is followed by `SOLEUR_OVERLAP exit=0 prs=none vehicle=none skipped=no-remote`); quote them
+rather than printing a second one.
+
+Scripts that read `origin/main` themselves:
+
+| Script | No-remote handling |
+|---|---|
+| `affected-tests.sh` (Phase 4) | pass `--base refs/heads/<name>` |
+| `battery-owed.sh` (Phase 4) | its `undecidable` verdict means the suites are owed: run them |
+| `ship-pir-action-items-gate.sh --branch` | run it in path mode on each PIR from `git diff --name-only refs/heads/<name>...HEAD` |
+| `technical-ruling-gate.sh --branch` | runs unchanged (local files) |
+| `net-issue-flow.sh` | skip: `net-issue-flow gate` (it counts GitHub issues) |
+| `hold-gate-eval.sh` (plan has `## Operator Holds`) | its fetch fails, and a non-zero exit means the hold stands: do not merge |
+| ADR-ordinal gate | skip: `ADR ordinal check` |
+
+No commit may land on the feature branch after the merge: the floor checks that the branch tip is
+contained in the default branch.
+
+## 4. The merge
+
+Mode: treat the run as **headless** when `HEADLESS_MODE=true`, when ship runs under
+`soleur:one-shot` or another pipeline, or whenever it is unclear that an operator is attached —
+never wait on a question nobody can answer.
+
+- **Headless:** run `merge --headless`.
+- **Interactive:** ask with AskUserQuestion, filling in the names and `git rev-list --count refs/heads/<name>..HEAD`: "Review passed. This repository has no git remote, so there is no pull request. Merge the <N> commit(s) on <feature> into <name> on this machine? It is a fast-forward and can be undone with one command." Options: **Merge into <name>** → `merge --answer yes`; **Leave on <feature>** → `merge --answer no`.
+
+```bash
+bash "${CLAUDE_PLUGIN_ROOT}/skills/ship/scripts/local-merge-no-remote.sh" merge --headless
+```
+
+Never write a review commit or a `Reviewed-By-Soleur:` trailer by hand to satisfy `merge`: if it
+says there is no review evidence, review did not run, and the branch stays unmerged.
+
+Say which happened: the script's one outcome line is the record — quote it as the LAST line of the
+final message.
+
+| Outcome line | Exit | Next |
+|---|---|---|
+| `LOCAL-MERGE: merged …` | 0 | done; quote it (it carries the undo and the cleanup) |
+| `LOCAL-MERGE: already merged …` | 0 | done |
+| `LOCAL-MERGE: declined …` | 0 | done; the branch stays ready; quote it (it carries the merge-later command) |
+| `LOCAL-MERGE: not merged - <default> has moved …` | 4 | the sync below, then `merge` once more |
+| any other `LOCAL-MERGE: not merged - … Next: …` | 3 | stop; quote the line — its `Next:` is the fix |
+
+**Sync after exit 4 — one round only.** In this worktree run `git merge --no-edit refs/heads/<name>`.
+Any conflict, in either mode: `git merge --abort` and stop with one line (a git conflict is not an
+operator question; a fresh run resolves it and then needs a fresh review). A clean sync adds no
+hand-written change, so the existing review evidence still counts: re-run the Phase 4 tests with the
+base rule, then run `merge` once more. Red tests → fix → review → merge, never straight to merge. A
+second exit 4 → stop with one line; do not loop.
+
+## 5. Layouts
+
+The script picks the write by layout and never commits:
+
+- the default branch is checked out in a working tree (the main checkout or another worktree) →
+  `git -C <that tree> merge --ff-only --no-autostash`, so that tree's files move with the branch;
+  git refuses rather than overwrite local changes there, and the script refuses first when that tree
+  has a merge, cherry-pick, revert, rebase or bisect in progress;
+- it is checked out nowhere (a bare root, or the main checkout parked on another branch) →
+  `git fetch . refs/heads/<feature>:refs/heads/<name>`, a fast-forward-only ref update that git
+  refuses when the branch is checked out, rebased or bisected in any worktree.
+
+After a merge on a bare root that keeps a populated tree (the Soleur layout), refresh that tree
+with `worktree-manager.sh sync-bare-files`.
+
+## 6. Completion floor
+
+`completion-floor.sh --phase ship` with zero remotes passes when the branch is contained in the
+default branch, is not that branch, and has no uncommitted tracked changes; otherwise it prints
+`missing=local-merge` (or `uncommitted-changes`, `base-unresolved`, `git-error`). After `declined`,
+or any refusal other than exit 4, that halt is the true outcome: do NOT retry it and do NOT merge to
+satisfy it. Print the floor line before the outcome line, so a deliberate "no" does not end on what
+reads as an error.
