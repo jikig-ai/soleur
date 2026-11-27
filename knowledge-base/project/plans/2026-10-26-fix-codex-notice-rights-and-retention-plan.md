@@ -444,6 +444,10 @@ authority claim. No code or offline proof changes those holds.
 
 ### 1. Request-time rights snapshot and job-bound export
 
+The [ADR-028 addendum](../../engineering/architecture/decisions/ADR-028-dsar-export-substrate-and-audit-retention.md#addendum--2026-11-27-pr-9051)
+records the CTO ruling on request identity, proof redemption, worker concurrency
+and the rollout fence.
+
 The accepted CLO policy requires access to retained non-secret subject metadata
 at the time the controller receives the request. A later worker read is too
 late: acknowledgment, expiry, erasure or lifecycle cleanup may already have
@@ -708,12 +712,36 @@ rulings preserve all six asks and keep #9051 draft with auto-merge off.
 - Given a second genuine request after a completed export, then admission creates
   a new job and fresh snapshot; retrying the original request returns only its
   original job/snapshot. No older archive satisfies the new request.
+- Given a lost response, concurrent duplicate submission or process restart,
+  then an authenticated retry returns the original receipt without consuming
+  fresh proof or another admission slot. A rollback before commit leaves
+  proof, job and capture consistent. Known mismatched proof reuse burns the
+  proof without giving the caller a job or receipt.
+- Given a fresh verified request while an earlier job is pending or running,
+  then a distinct job and receipt-time snapshot are admitted. Concurrent
+  workers may run jobs for different subjects and may run only one job per
+  subject. Recovery cannot make an active claim publish twice.
+- Given the supported server entry point and a synthetic admitted job,
+  then startup begins the worker lifecycle and the worker claims and
+  processes the job. Shutdown stops new claims and preserves the recovery
+  boundary for an unfinished job.
 - Given acknowledgment, expiry, erasure or lifecycle deletion concurrent with
   request admission, then transaction ordering gives one explicit receipt-time
   result: rows present at the admission point are preserved; rows deleted before
   that point are not recreated.
 - Given another member's issuance or a mismatched job snapshot, then admission
   omits it or the worker fails before publishing a partial archive.
+- Given no eligible rows at admission, then the new job carries an explicit
+  empty snapshot. Missing new-path snapshots fail before publication. Legacy
+  jobs retain their existing behavior through a verified rolling transition.
+- Given a mailbox request whose eligible row disappears between controller
+  receipt and identity verification, then qualification requires the preserved
+  original projection to reach only the verified subject's job. Cover deletion
+  before receipt, rows created only afterward, duplicate delivery, failed
+  preservation, and wrong or unverified subjects. Keep automated email held
+  until an independently reviewed procedure passes these cases and covers
+  verified delivery and deletion. Route unresolved cases through the existing
+  controlled rights process with the original receipt time.
 - Given the issuance table, when a source/test mutant grants direct service
   `SELECT`, adds an RLS policy/client grant, broadens the admission snapshot or
   includes `nonce_hash`, then the respective gate turns red.

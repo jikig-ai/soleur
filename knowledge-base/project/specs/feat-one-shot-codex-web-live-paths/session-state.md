@@ -4699,3 +4699,46 @@
   deletion, source coverage, rights, retention, shared schema equivalence
   and exact-head gates remain open. Both live command preparations remain
   held. No shared database or customer content was accessed.
+
+### Recovery continuation — 2026-11-27, tracked companion grant replay
+
+- Created the local stacked branch `recovery/pr9051-slice-a-grants-20261127`
+  from checkpoint `a73cc5b738`. The two grant suites went RED with seven
+  failures before integration. Commit `16c6b0e4ea` added the exact companion
+  SQL as migration 189, its paired verifier, and the RLS registry changes.
+  The focused tests passed 12/12 with Node 22.23.4.
+- At clean tracked head `16c6b0e4ea60740e67ab7fe2563f2a2f5cae689d`, the
+  disposable loopback PostgreSQL replay applied all 207 expected migrations
+  and ran all 255 RLS cases in 15 files under Node 22.23.4. All passed.
+  The SQL verifier returned zero for each of its four checks. The wrapper
+  verified fixture teardown. Evidence is under
+  `.soleur/codex9051-supabase.hfANOb4e/tracked-companion/` in the isolated
+  recovery worktree. This is local catalog parity for the grant prerequisite.
+- The CTO admission and concurrency ruling is in the
+  [ADR-028 addendum](../../../engineering/architecture/decisions/ADR-028-dsar-export-substrate-and-audit-retention.md#addendum--2026-11-27-pr-9051).
+  The separate CLO review confirmed the trusted original receipt-time
+  requirement. Automated email remains held pending evidence of equivalent
+  preservation, subject binding and delivery. The existing rights intake
+  stays available for unresolved cases.
+- Advisory GDPR diff check for migration 189 found no new schema columns,
+  PII tables, user foreign keys, vendors or special-category fields. The
+  correction restores existing DSAR metadata reads with a narrow projection
+  and leaves the private issuance table RPC-only. Final independent legal
+  and exact-head review, rights and retention implementation, the full
+  battery, QA, preflight and ship remain held. No provider or shared database
+  was contacted and no collection or writer-window command was prepared.
+- The source sweep found the DSAR export worker has no startup caller on
+  the companion base or on main `072879ef30`. ADR-028 and the plan now
+  require a boot-to-claim and shutdown regression after claim recovery is
+  fenced. Standalone filing was refused by the issue hook's measured-fix
+  requirement. The finding is recorded here under the held rights work.
+- Opening the draft companion would trigger the RLS workflow for the new
+  migration path. That workflow can read the production catalog when its
+  read-only token is configured. The companion therefore stays local under
+  the existing shared-database hold.
+- An expanded Node 22 DSAR baseline exposed four error-contract test
+  failures at three Codex read sites. Commit `f4f5f014d3` routes each through
+  the existing database error helper with the status of its own response.
+  The associated source, behavioral, route, reauthentication and per-row
+  scope suites passed 39/39. The separate notice issuance completeness
+  assertion still requires the request-time snapshot.
