@@ -19,18 +19,18 @@ Plan: [2026-11-26-feat-nextjs-react-stack-skill-plan.md](../../plans/2026-11-26-
 ## Phase 3: Registration
 
 - [x] 3.1 `docs/_data/skills.js` (Development), plugin README row, `sync-readme-counts.sh`, cursor mirror, `components.test.ts` budget (+17), C4 count, `components/skills.md` row.
-- [ ] 3.2 `best-practices-researcher.md`: replace the dead `TypeScript/React → react-best-practices` mapping with `Next.js/React → nextjs-react`.
+- [x] 3.2 `best-practices-researcher.md`: replace the dead `TypeScript/React → react-best-practices` mapping with `Next.js/React → nextjs-react`.
 
 ## Phase 4: Wiring
 
-- [ ] 4.1 `plan/references/plan-community-discovery.md`: always-run Built-in stack skills step (signature table row = detector), `## Stack Skills` format, plugin-root note, skip condition scoped to the community steps.
-- [ ] 4.2 `plan/SKILL.md` §1.5 pointer sentence (net <= 0 bytes).
-- [ ] 4.3 `work/SKILL.md` Phase 1 step 1: append `; load any listed skills`.
-- [ ] 4.4 `review/SKILL.md` Conditional Agents: one Next.js/React paragraph (`--changed-files`, checklist, general-purpose seat, unknown = run).
-- [ ] 4.5 `review/workflows/review.workflow.js`: `nextjsReact` classify trigger + prompt bullet, `nextjs-react` lens-only dimension, `conditionalDimensions` line; `workflows/README.md` prose.
-- [ ] 4.6 Bun test `plugins/soleur/test/review-nextjs-react-dimension.test.ts` (extract and run `conditionalDimensions`; schema `required`; lens names the checklist).
+- [x] 4.1 `plan/references/plan-community-discovery.md`: always-run Built-in stack skills step (signature table row = detector), `## Stack Skills` format, plugin-root note, skip condition scoped to the community steps.
+- [x] 4.2 `plan/SKILL.md` §1.5 pointer sentence (sibling-identical wording; reads the reference via `${CLAUDE_PLUGIN_ROOT}` after review).
+- [x] 4.3 `work/SKILL.md` Phase 1 step 1: append `; load its ## Stack Skills` (sibling-identical).
+- [x] 4.4 `review/SKILL.md` Conditional Agents: one Next.js/React paragraph (`--changed-files`, checklist, general-purpose seat, unknown = run).
+- [x] 4.5 `review/workflows/review.workflow.js`: `nextjsReactOutput` classify field (decided in code) + prompt bullet, `nextjs-react` lens-only dimension, `conditionalDimensions` line; `workflows/README.md` prose.
+- [x] 4.6 Bun test `plugins/soleur/test/review-nextjs-react-dimension.test.ts` (extract and run `conditionalDimensions`; schema `required`; lens names the checklist).
 
 ## Phase 5: Verify
 
-- [ ] 5.1 Byte budget lint, components/grok/cursor/C4/review suites listed in AC6, markdownlint on changed markdown, `lint-orphan-test-suites.sh`.
+- [x] 5.1 Byte budget lint, components/grok/cursor/C4/review suites listed in AC6, markdownlint on changed markdown, `lint-orphan-test-suites.sh`.
 - [ ] 5.2 `bash scripts/test-all.sh` (affected gate, never `--full`).

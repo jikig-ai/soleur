@@ -2,7 +2,8 @@
 
 `soleur:review` applies this checklist to a diff when the detector's `--changed-files` mode prints
 `review_trigger=true` (the predicate lives in the script's header). Review only changed files
-inside the reported `app_dirs`. Skip
+inside the reported `app_dirs`; if the detector failed (no `app_dirs` line), every changed source
+file is in scope, and the review says that detection failed. Skip
 items marked **(Next.js)** when `stack=react`. Before reporting a finding about a framework API,
 check the installed version's docs (`node_modules/next/dist/docs/` when present): a claim about an
 API's shape (signature, file convention, config key) that contradicts them is a false positive. Docs

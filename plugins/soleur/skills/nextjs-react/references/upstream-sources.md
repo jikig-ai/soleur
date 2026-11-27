@@ -30,7 +30,8 @@ failure mode for no gain.
 
 Install in the project with `npx skills add vercel/next.js --skill <name>`; each needs the Next.js
 release its own page names. These are third-party agent instructions fetched from the repository's
-default branch: show the operator the installed `SKILL.md` before relying on it.
+default branch: install them only with the operator's explicit approval (in an unattended run,
+skip and say so), and show the operator the installed `SKILL.md` before relying on it.
 
 | Skill | Use when |
 |---|---|

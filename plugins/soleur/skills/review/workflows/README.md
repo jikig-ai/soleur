@@ -104,8 +104,9 @@ resume an interrupted run, add `resumeFromRunId: "<runId>"` — unchanged
   seat (default agent, no reviewer agent file, so no `SEAT_REGISTRY` row and no
   fix-round re-check; ADR-267 addendum 2026-11-27): the classify agent copies the
   `nextjs-react` detector's whole stdout into `nextjsReactOutput`, and
-  `nextjsReactTrigger()` decides in code. A detector verdict next to its `stack=`
-  line decides (a `false` is not honoured on a PR-number target, where the
+  `nextjsReactTrigger()` decides in code. Only output that is exactly the
+  detector's four lines, each value from its own vocabulary, counts as a run
+  (anything else is unknown and runs the seat); a run's verdict decides (a `false` is not honoured on a PR-number target, where the
   detector read the local tree); a failed detector runs the seat, as in the prose
   skill; a detector the agent cannot find falls back to the detector's file
   predicate. `nextjsReactScope()` appends the detector's `stack=`/`app_dirs=` to

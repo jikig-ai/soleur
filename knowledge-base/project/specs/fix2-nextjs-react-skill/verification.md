@@ -87,5 +87,12 @@ After the full review panel, the suites and batteries were re-run on the fixed t
   0 fail. Workflow battery (`mutate_wf3.sh`, in place, restored byte-for-byte after each row):
   control green; 25 rows all KILLED, including the test-design seat's W1, W2, W4, W5, W7, W8, W9,
   W10 and W11, the PR-mode and stack=-pairing rules, first-occurrence parsing and the scope filter.
+- Fix round (inline, LIGHT MODE): the agent-native and security fix-round findings were applied
+  (strict four-line parse, directory-name allowlist under `LC_ALL=C`, symlinked `package.json`
+  refused, 1 MiB read cap, self-edit guard, PR-mode fall-through). Detector suite 71/71 (3 new rows
+  fail against PANEL_SHA); dimension suite 17/17. Supplemental batteries `mutate_wf4.sh` (11 rows)
+  and `mutate_det4.sh` (3 rows): all KILLED except one equivalent mutant (bash expands `$()` inside
+  an unquoted `[[ =~ ]]` regex word, so "admit `$()`" equals the original). Rows of `mutate_wf3.sh`
+  that targeted the replaced parse/trigger code no longer land and are superseded by `mutate_wf4.sh`.
 - Not mutated: D12 (stdin forced true) is covered by the stdin `false` row; D18 (empty
   `--changed-files` value) by its own error row.

@@ -35,13 +35,16 @@
 # named "next", peerDependencies, overrides) also matches; the key must be the
 # exact quoted name, so "next-auth", "@next/font" and "react-dom" never match.
 # Apps deeper than two levels are not found: pass the app directory instead.
-# Symlinked directories are not followed (a link can point outside the project).
-# Directory names holding whitespace or control characters are skipped, so the
-# space-separated app_dirs line stays unambiguous and cannot carry a fake line.
+# Symlinked directories and symlinked package.json files are not followed (a link
+# can point outside the project); package.json is read up to 1 MiB.
+# Only directory names made of [A-Za-z0-9._@-] are scanned (C locale): anything
+# else is skipped, so app_dirs stays unambiguous, cannot carry a fake line, and is
+# safe to pass to a shell.
 # Changed paths may end in CR (a CRLF list) or be git-quoted ("a\303\251.tsx",
 # core.quotePath); both are normalised before matching.
 
 set -euo pipefail
+export LC_ALL=C
 
 # --- Arguments ---
 usage() {
@@ -88,8 +91,8 @@ list_candidate_dirs() {
   printf '%s\n' "."
   while IFS= read -r -d '' path; do
     rel="${path#"${ROOT}"/}"
-    # Whitespace or control characters in a name: skip (see the header).
-    [[ "${rel}" =~ [[:space:][:cntrl:]] ]] && continue
+    # Allowlisted names only (see the header).
+    [[ "${rel}" =~ ^[A-Za-z0-9._@-]+(/[A-Za-z0-9._@-]+)?$ ]] || continue
     printf '%s\n' "${rel}"
   done < <(find "${ROOT}" -mindepth 1 -maxdepth 2 \
     \( -name node_modules -o -name '.*' -o -name examples -o -name fixtures \
@@ -112,8 +115,8 @@ dir_path() {
 # SIGPIPE its writer under pipefail on a large file.)
 declares_dep() {
   local dir="$1" name="$2" json
-  [[ -f "${dir}/package.json" ]] || return 1
-  json="$(<"${dir}/package.json")"
+  [[ -f "${dir}/package.json" && ! -L "${dir}/package.json" ]] || return 1
+  json="$(head -c 1048576 -- "${dir}/package.json" | tr -d '\0')"
   [[ "${json}" =~ \"${name}\"[[:space:]]*:[[:space:]]*\" ]]
 }
 

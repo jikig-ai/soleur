@@ -604,6 +604,17 @@ Fixed inline:
   regex, and pin first-occurrence parsing. Suite registered in the shard tables; mode 100755.
 - ADR-267 addendum records the lens-only seat's fix-round exception. (git-history P2)
 
+Fix round (inline, LIGHT MODE; agent-native and security re-checks):
+
+- Codemod pin is the target release (15.5+), a plain `x.y.z`; `@canary agents-md` and
+  `npx skills add` need explicit operator approval and are skipped unattended.
+- Workflow parse is strict: exactly four detector lines, each value from its vocabulary, app dirs
+  allowlisted; anything else is unknown (runs the seat). A diff that edits the detector cannot shed
+  its own seat. Lens names how to find the plugin root; classify prompt fills the real range/PR.
+- Detector scans only `[A-Za-z0-9._@-]` directory names under `LC_ALL=C` (closes U+2028 forgery and
+  shell metacharacters), refuses a symlinked `package.json`, reads at most 1 MiB.
+- Checklist and Step 0 say what "unknown" means; typegen runs only in Next.js app dirs.
+
 Accepted, not changed (with reason):
 
 - A copied `review_trigger=false` (next to `stack=`) sheds the seat on a branch review, an

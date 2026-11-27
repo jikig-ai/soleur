@@ -11,7 +11,7 @@ run that executes it, follow that stack's conventions.
 
 | Signature (any one) | Stack skill |
 |---------------------|-------------|
-| `bash "<plugin-root>/skills/nextjs-react/scripts/detect-nextjs-react.sh" "$(git rev-parse --show-toplevel)"` prints `stack=nextjs` or `stack=react`, or exits 1 (unknown counts as a match) | `soleur:nextjs-react` |
+| `bash "<plugin-root>/skills/nextjs-react/scripts/detect-nextjs-react.sh" "$(git rev-parse --show-toplevel)"` prints `stack=nextjs` or `stack=react`, or exits non-zero other than 127 (unknown counts as a match) | `soleur:nextjs-react` |
 | `Gemfile` + `config/routes.rb` at the root | `soleur:dhh-rails-style` |
 
 `<plugin-root>` is the prefix of the path this file was read from, cut at its last `/skills/` (this

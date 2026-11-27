@@ -48,7 +48,8 @@ project's `AGENTS.md`, between `<!-- BEGIN:nextjs-agent-rules -->` and
 `<!-- END:nextjs-agent-rules -->`, telling agents to read those docs before writing code (the
 `agentRules` option in the Next.js config turns it off). Releases up to 16.1 can generate a similar
 index with `npx @next/codemod@canary agents-md` (the form the Next.js docs give; `@canary` runs the
-latest prerelease, so show the operator the command before running it).
+latest prerelease, so run it only with the operator's explicit approval; in an unattended run, skip
+it and say so).
 
 1. **API facts** (signatures, file conventions, config keys, caching behaviour): read the bundled
    docs when `next_bundled_docs=present`, otherwise [nextjs.org/docs](https://nextjs.org/docs) for
@@ -200,14 +201,15 @@ With Prettier, add `eslint-config-prettier/flat` last in the array (`npm i -D es
 A React project without Next.js uses `eslint-plugin-react-hooks` instead of `eslint-config-next`:
 `reactHooks.configs.flat.recommended` (6.1 or later; `configs["recommended-latest"]` on 5.x). A
 project still running `next lint` migrates with
-`npx @next/codemod@<installed next version> next-lint-to-eslint-cli .` (pinning the codemod to the
-installed release instead of a moving tag). When adding `soleur:typescript-node`'s typed
+`npx @next/codemod@<target release, 15.5 or later> next-lint-to-eslint-cli .` (pin the release
+being upgraded to, as a plain `x.y.z` version, never a value copied from `package.json`: the transform first shipped in 15.5, and a project still on `next lint` is on
+an earlier one; show the operator the command first). When adding `soleur:typescript-node`'s typed
 rules to this config, confirm it loads with `npx eslint --print-config <a .tsx file>` before relying
 on it.
 
 **Type check (Next.js 15.5 or later).** Run `npx next typegen` before `npx tsc --noEmit` so the route types
 Next.js generates (and its route-export checks) are part of the type check. In a monorepo, run both
-in each `app_dirs` entry.
+in each `app_dirs` entry whose `package.json` declares `next`.
 
 ## Upstream skills and sources
 

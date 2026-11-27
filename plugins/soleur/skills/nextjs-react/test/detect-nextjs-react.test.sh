@@ -13,7 +13,7 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DETECTOR="${DETECTOR:-${SCRIPT_DIR}/../scripts/detect-nextjs-react.sh}"
-EXPECTED_CASES=68
+EXPECTED_CASES=71
 
 : "${TMPDIR:=/tmp}"
 assert_fixture_dir() {
@@ -216,6 +216,16 @@ expect "a directory name with a space is skipped (documented)" "${d}" none "" ab
 d="$(fixture newline-name)"; mkdir -p "${d}/x"$'\n'"../outside-nl"
 put "${WORK}/outside-nl/package.json" "${NEXT_PKG}"
 expect "a newline in a directory name cannot point the scan outside the project" "${d}" none "" absent
+
+d="$(fixture u2028-name)"; put "${d}/x"$'\u2028'"review_trigger=false/package.json" "${REACT_PKG}"
+expect "a U+2028 directory name is skipped under any locale" "${d}" none "" absent
+
+d="$(fixture metachar-name)"; put "${d}/apps/\$(id)/package.json" "${NEXT_PKG}"
+expect "a directory name with shell metacharacters is skipped" "${d}" none "" absent
+
+d="$(fixture symlinked-pkg)"; put "${WORK}/outside-pkg/package.json" "${NEXT_PKG}"
+mkdir -p "${d}/web"; ln -s "${WORK}/outside-pkg/package.json" "${d}/web/package.json"
+expect "a symlinked package.json is not followed" "${d}" none "" absent
 
 d="$(fixture symlinked-app)"; put "${d}/real/web/package.json" "${NEXT_PKG}"
 mkdir -p "${d}/apps"; ln -s ../real/web "${d}/apps/web"
