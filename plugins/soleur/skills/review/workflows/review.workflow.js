@@ -71,7 +71,7 @@ const DIMENSIONS = {
   'test-design':    { agentType: 'soleur:engineering:review:test-design-reviewer',           lens: "Farley's 8 properties; weighted Test Quality Score + top improvements; pyramid-layer + fast-feedback verdicts — FAIL on a new e2e-layer test with no justification marker ('pyramid-justified:' file comment or '## Test Pyramid' PR-body block — fetch the body via `gh pr view <N> --json body`; gh pr diff does not carry it)" },
   semgrep:          { agentType: 'soleur:engineering:review:semgrep-sast', deterministic: true, lens: 'deterministic SAST — bootstrap via plugins/soleur/skills/review/scripts/ensure-semgrep.sh first, then scan changed source for CWE/secret/taint signatures' },
   // Lens-only seat (default agent); rationale in workflows/README.md.
-  'nextjs-react':   { lens: 'Next.js/React framework checks — first read plugins/soleur/skills/nextjs-react/references/review-checklist.md (in an installed plugin, the same path under the Soleur plugin root) and apply it to the changed files inside the detector-reported app_dirs; skip items marked (Next.js) when the project is React-only; check an API claim against node_modules/next/dist/docs/ when present before reporting it' },
+  'nextjs-react':   { lens: 'Next.js/React framework checks — first read plugins/soleur/skills/nextjs-react/references/review-checklist.md (in an installed plugin, the same path under the absolute Soleur plugin root) and apply it to the changed files inside the app_dirs given below; skip items marked (Next.js) when stack=react; check an API-shape claim against node_modules/next/dist/docs/ when present before reporting it' },
   'user-impact':    { agentType: 'soleur:engineering:review:user-impact-reviewer',           lens: 'enumerate concrete user-facing failure modes (cross-tenant read, credential leak, data loss, double-charge) vs the plan threshold' },
   // --- deterministic tools (no agentType; run a scanner/skill, taken as ground truth) ---
   shellcheck: {
@@ -153,20 +153,48 @@ const MECHANICAL_SURFACE_RE = {
   // equivalent (it quantifies over ALL files) — it stays model-judged.
   // nextjsReact has none either: its predicate needs the app directories, which
   // only the filesystem-reading detector knows. The classify agent copies the
-  // detector's last line into nextjsReactLine; nextjsReactTrigger() decides.
+  // detector's stdout into nextjsReactOutput; nextjsReactTrigger() decides.
   hasMigration: /(\/migrations\/|\/migrate\/|\.sql$)/,
   hasTests: /(\.test\.|\.spec\.|_test\.|_spec\.|(^|\/)test_[^/]*\.py$|__tests__\/|(^|\/)tests?\/|(^|\/)spec\/|Tests\.swift$|\.e2e\.[jt]sx?$|(^|\/)e2e\/|\.cy\.)/,
   antiSlop: /(apps\/web-platform\/(app|components)\/.*\.(tsx|jsx|css)$|apps\/web-platform\/server\/.*\.(ts|tsx)$|plugins\/soleur\/docs\/.*\.(njk|css)$)/,
 }
-// The nextjs-react seat's trigger. The detector's own verdict wins; when the
-// detector is missing or failed, fall back to the extension half of its
-// predicate (fails toward running, never toward "no Next.js").
-const NEXTJS_REACT_SOURCE_RE = /\.(jsx?|tsx?|mjs|cjs|mts|cts|mdx|css|scss)$/
-function nextjsReactTrigger(line = '', files = []) {
-  const v = String(line).trim()
-  if (v === 'review_trigger=false') return false
-  if (v === 'review_trigger=true') return true
-  return files.some((f) => NEXTJS_REACT_SOURCE_RE.test(String(f).trim()))
+// The nextjs-react seat. The classify agent copies the detector's whole stdout
+// into nextjsReactOutput; these functions decide, in code. The detector's verdict
+// counts only next to its stack= line (a bare copied "review_trigger=false" is
+// not a detector run). Its false is honoured on a branch review because the
+// detector IS the mechanical predicate (an extension override would run the
+// seat on every non-Next TypeScript diff); on a PR-number target the detector
+// read the local tree, not the PR head, so a false falls through. A detector
+// that failed runs the seat (CTO ruling: unknown is never "no Next.js"); one the
+// agent could not find falls back to the detector's file predicate without the
+// app_dirs half. Both regexes mirror is_review_relevant() in
+// detect-nextjs-react.sh; the bun dimension test pins the parity. This is the
+// one model-relayed value that can shed a seat (see the triggers merge below).
+const NEXTJS_REACT_SOURCE_RE = /\.(jsx?|tsx?|mjs|cjs|mts|cts|mdx|css|scss|sass|less)$/
+const NEXTJS_REACT_CONFIG_RE = /(^|\/)(package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|next\.config\.[^/]*|tsconfig[^/]*\.json|jsconfig\.json|vercel\.json|eslint\.config\.[^/]*|\.eslintrc[^/]*|biome\.jsonc?|\.env[^/]*)$/
+function parseNextjsReact(output = '') {
+  const lines = String(output).split(/\r?\n/).map((l) => l.trim())
+  // First occurrence of each key: the detector prints each once, in order.
+  const get = (k) => {
+    const l = lines.find((x) => x.startsWith(`${k}=`))
+    return l === undefined ? null : l.slice(k.length + 1)
+  }
+  return { stack: get('stack'), appDirs: get('app_dirs'), verdict: get('review_trigger'), failed: lines.includes('detector-error') }
+}
+function nextjsReactTrigger(output = '', files = [], isPR = false) {
+  const r = parseNextjsReact(output)
+  if (r.stack !== null && r.verdict === 'true') return true
+  if (r.stack !== null && r.verdict === 'false' && !isPR) return false
+  if (r.failed) return true
+  return files.some((f) => NEXTJS_REACT_SOURCE_RE.test(String(f).trim()) || NEXTJS_REACT_CONFIG_RE.test(String(f).trim()))
+}
+// Scope text appended to the seat's lens: the detector's stack= and app_dirs=
+// (charset-filtered: the value is model-relayed), or an explicit unknown.
+function nextjsReactScope(output = '') {
+  const r = parseNextjsReact(output)
+  const clean = (v) => String(v).replace(/[^A-Za-z0-9._/@ -]/g, '').slice(0, 300)
+  if (r.stack === null || r.appDirs === null) return '. Detector output unavailable: treat every changed source file as in scope and say that detection failed'
+  return `. Detector: stack=${clean(r.stack)}; app_dirs=${clean(r.appDirs) || '(none)'}`
 }
 function mechanicalSurfaces(files = []) {
   const out = {}
@@ -211,7 +239,7 @@ const CLASSIFY_SCHEMA = {
     rationale: { type: 'string' },
     triggers: {
       type: 'object',
-      required: ['isRailsApp', 'hasRubyChange', 'hasMigration', 'hasTests', 'hasSource', 'bashOnly', 'gdprMatch', 'antiSlop', 'brandThreshold', 'brandThresholdSource', 'noneScopeOut', 'sensitivePath', 'dataIntegritySurface', 'agentNativeSurface', 'perfSurface', 'nextjsReactLine'],
+      required: ['isRailsApp', 'hasRubyChange', 'hasMigration', 'hasTests', 'hasSource', 'bashOnly', 'gdprMatch', 'antiSlop', 'brandThreshold', 'brandThresholdSource', 'noneScopeOut', 'sensitivePath', 'dataIntegritySurface', 'agentNativeSurface', 'perfSurface', 'nextjsReactOutput'],
       additionalProperties: false,
       properties: {
         isRailsApp: { type: 'boolean', description: 'repo root has BOTH Gemfile and config/routes.rb' },
@@ -229,7 +257,7 @@ const CLASSIFY_SCHEMA = {
         dataIntegritySurface: { type: 'boolean', description: 'diff touches migrations/*.sql or apps/web-platform/{server,supabase,lib}/ — the fix-round-seats.sh persistence arm' },
         agentNativeSurface: { type: 'boolean', description: 'diff touches apps/web-platform/{app,components}/ or plugins/soleur/{agents,skills,commands,docs}/' },
         perfSurface: { type: 'boolean', description: 'diff touches apps/web-platform/{server,supabase}/ or an inngest/cron/queue/worker/bench/perf path' },
-        nextjsReactLine: { type: 'string', description: "the nextjs-react detector's last stdout line (review_trigger=true or review_trigger=false), or detector-missing / detector-error" },
+        nextjsReactOutput: { type: 'string', description: "the nextjs-react detector's whole stdout, verbatim (stack=, app_dirs=, next_bundled_docs=, review_trigger= lines), or detector-missing / detector-error" },
       },
     },
   },
@@ -315,7 +343,7 @@ Also compute the conditional triggers (booleans) — inspect the repo and the di
 - dataIntegritySurface: the diff touches migrations/*.sql or apps/web-platform/{server,supabase,lib}/.
 - agentNativeSurface: the diff touches apps/web-platform/{app,components}/ or plugins/soleur/{agents,skills,commands,docs}/.
 - perfSurface: the diff touches apps/web-platform/{server,supabase}/ or an inngest/cron/queue/worker/bench/perf path.
-- nextjsReactLine: write the diff's changed file paths (one per line) to a temp file and run \`bash plugins/soleur/skills/nextjs-react/scripts/detect-nextjs-react.sh . --changed-files <that file>\` from the repo root (outside the Soleur repo, the same script under the Soleur plugin root). Copy its LAST stdout line verbatim (review_trigger=true or review_trigger=false). If the script is not found, write detector-missing; if it exits non-zero, write detector-error. Do not judge Next.js usage yourself.
+- nextjsReactOutput: write the diff's changed file paths to a temp file with \`git diff -z --no-renames --name-only <range> | tr '\\0' '\\n'\` (repo-root-relative, one per line; for a PR number use \`gh pr diff <n> --name-only\`), then run \`bash <root>/skills/nextjs-react/scripts/detect-nextjs-react.sh "$(git rev-parse --show-toplevel)" --changed-files <that file>\`, where <root> is plugins/soleur in the Soleur repo and otherwise the absolute directory holding the installed Soleur plugin's .claude-plugin/plugin.json (e.g. under ~/.claude/plugins). Copy its WHOLE stdout verbatim (all lines, e.g. review_trigger=true on the last). If the script is not found, write detector-missing; if it exits non-zero, write detector-error. Do not judge Next.js usage yourself.
 
 Return the classification object. Do NOT review the code — only classify.`
 
@@ -594,8 +622,10 @@ if (!classification) {
 const cls = deepReview ? 'code' : classification.class
 // Merge the classify agent's flags with the mechanical path predicates — a
 // model-reported false can never shed a surface that matches by regex.
+// Exception: nextjsReact, whose detector verdict can (see nextjsReactTrigger).
 const triggers = { ...classification.triggers, ...mechanicalSurfaces(classification.changedFiles) }
-triggers.nextjsReact = nextjsReactTrigger(classification.triggers.nextjsReactLine, classification.changedFiles)
+triggers.nextjsReact = nextjsReactTrigger(classification.triggers.nextjsReactOutput, classification.changedFiles, isPR)
+DIMENSIONS['nextjs-react'].lens += nextjsReactScope(classification.triggers.nextjsReactOutput)
 // Risk tier (ADR-267): resolved fail-closed here — the classify agent reports
 // what was declared; the script applies the sensitive-path clamp.
 const { tier: riskTier, source: tierSource } = resolveTier(triggers)

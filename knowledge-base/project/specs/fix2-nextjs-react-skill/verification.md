@@ -67,3 +67,25 @@ ignoring a `false` verdict; ignoring a `true` verdict; fallback always true; fal
 `.tsx`; `nextjsReactLine` removed from `required`; prompt bullet without `--changed-files`; lens given
 an `agentType`; lens naming a missing checklist — all eleven KILLED (rc=1). The workflow body passes
 the wrapped syntax check (`new AsyncFunction(src)` with `export` stripped).
+
+## Review panel round (supersedes the counts above)
+
+After the full review panel, the suites and batteries were re-run on the fixed tree.
+
+- Detector suite: `=== detect-nextjs-react: 68 passed, 0 failed (68/68 cases ran) ===`. The 30 new
+  rows close every surviving mutant the test-design seat named (D1-D17), plus the security seat's
+  shapes (CRLF list, git-quoted path, newline directory name escaping the project) and the new
+  relevance entries (lockfile, `.env*`, `.less`). Against the PANEL_SHA detector the new suite
+  fails 7 rows; against the fixed one it passes all 68.
+- Detector battery A (`mutate.py`, original rows re-anchored): rows 1-13, 15 and H-a KILLED. Row 14
+  ("newline flattening removed") became an equivalent mutant once `declares_dep` moved to a bash
+  regex (its `[[:space:]]` matches CR and LF), so the flattening was deleted and the row dropped.
+- Detector battery B (`mutate_det3.sh`, against a scratch copy via `DETECTOR=`): control green; 22
+  rows (D1, D2, D3, D4, D6, D7, D8, D9, D10, D11, D13, D14, D15, D16, D16b, D17, CR strip, quote
+  strip, whitespace/control skip, NUL split, lockfiles, `.env`) all KILLED.
+- Dimension suite: `bun test plugins/soleur/test/review-nextjs-react-dimension.test.ts` → 16 pass,
+  0 fail. Workflow battery (`mutate_wf3.sh`, in place, restored byte-for-byte after each row):
+  control green; 25 rows all KILLED, including the test-design seat's W1, W2, W4, W5, W7, W8, W9,
+  W10 and W11, the PR-mode and stack=-pairing rules, first-occurrence parsing and the scope filter.
+- Not mutated: D12 (stdin forced true) is covered by the stdin `false` row; D18 (empty
+  `--changed-files` value) by its own error row.

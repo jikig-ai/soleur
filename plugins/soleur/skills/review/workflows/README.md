@@ -102,8 +102,14 @@ resume an interrupted run, add `resumeFromRunId: "<runId>"` — unchanged
   shellcheck (bash), real `gdpr-gate` skill, anti-slop Tier-1, user-impact,
   nextjs-react) from deterministic `triggers` — `nextjs-react` is a lens-only
   seat (default agent, no reviewer agent file, so no `SEAT_REGISTRY` row and no
-  fix-round re-check): the classify agent copies the `nextjs-react` detector's
-  last line into `nextjsReactLine` and `nextjsReactTrigger()` decides in code
+  fix-round re-check; ADR-267 addendum 2026-11-27): the classify agent copies the
+  `nextjs-react` detector's whole stdout into `nextjsReactOutput`, and
+  `nextjsReactTrigger()` decides in code. A detector verdict next to its `stack=`
+  line decides (a `false` is not honoured on a PR-number target, where the
+  detector read the local tree); a failed detector runs the seat, as in the prose
+  skill; a detector the agent cannot find falls back to the detector's file
+  predicate. `nextjsReactScope()` appends the detector's `stack=`/`app_dirs=` to
+  the seat's lens. This is the one model-relayed trigger that can shed a seat.
 + deterministic-tool findings auto-confirmed (skip adversarial verify)
 + 1–3 skeptic adversarial verification, no-barrier pipeline
 + provenance-driven deterministic disposition

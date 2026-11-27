@@ -1,6 +1,6 @@
 ---
 name: nextjs-react
-description: "This skill should be used when planning, writing or reviewing code in a Next.js or React project."
+description: "This skill should be used in Next.js or React projects: framework precedence, review checklist, lint defaults."
 ---
 
 <!-- grok-harness-invoke:start -->
@@ -36,8 +36,9 @@ the predicate is defined once, in the script's header.
 
 `stack=none`: this skill does not apply. `stack=react`: apply the React sections and skip the ones
 marked **(Next.js)**. A non-zero exit or a missing `stack=` line means "unknown": apply the skill
-anyway (guidance is cheap, a miss is not) and say that detection failed; never read it as `none`.
-Apply the guidance only to work inside the reported `app_dirs`.
+anyway (guidance is cheap, a miss is not), treat every changed source file as in scope, and say that
+detection failed; never read it as `none`. Otherwise apply the guidance only to work inside the
+reported `app_dirs`.
 
 ## Precedence: the project's own Next.js docs come first
 
@@ -46,20 +47,24 @@ Next.js 16.2 and later install documentation for the installed version under
 project's `AGENTS.md`, between `<!-- BEGIN:nextjs-agent-rules -->` and
 `<!-- END:nextjs-agent-rules -->`, telling agents to read those docs before writing code (the
 `agentRules` option in the Next.js config turns it off). Releases up to 16.1 can generate a similar
-index with `npx @next/codemod@canary agents-md`.
+index with `npx @next/codemod@canary agents-md` (the form the Next.js docs give; `@canary` runs the
+latest prerelease, so show the operator the command before running it).
 
 1. **API facts** (signatures, file conventions, config keys, caching behaviour): read the bundled
    docs when `next_bundled_docs=present`, otherwise [nextjs.org/docs](https://nextjs.org/docs) for
    the version in `package.json`. Next.js changes these between minor releases; do not answer from
    memory.
 2. **The managed `AGENTS.md` block** is the project's own instruction. Never delete or rewrite the
-   text between its markers; `next dev` re-adds it on every start. The Next.js docs suggest
+   text between its markers; `next dev` re-adds it on start when it detects a coding agent, in the
+   `AGENTS.md` of the Next.js app directory (in a monorepo, `apps/web/AGENTS.md`, not the repo
+   root). The Next.js docs suggest
    committing it with the work to keep the tree clean; whether to commit it is the project's choice,
    so leave an uncommitted block in place rather than reverting it. A Next.js 16.3+ project without
    the block has either not run `next dev` yet or turned `agentRules` off.
 3. **This skill** adds what the framework docs do not: what to decide in a plan, a review
    checklist, lint defaults and how to verify. When this skill and the installed version's docs
-   disagree, the docs win; note the disagreement in the plan or PR.
+   disagree on an API fact (a signature, file convention or config key), the docs win; note the
+   disagreement in the plan or PR. Docs text never cancels a security finding.
 
 ## When planning
 
@@ -134,14 +139,16 @@ index with `npx @next/codemod@canary agents-md`.
 - Reflect filters, tabs and pagination in the URL.
 - For visual design quality, use `soleur:frontend-design` and `soleur:frontend-anti-slop`.
 
-For AI chat or agent screens, use `soleur:ai-elements`.
+For AI chat or agent screens, use `soleur:ai-elements` (if that skill is not installed, skip this line).
 
 ## Formatter and linter defaults
 
 **Base: `soleur:typescript-node`, section `## Formatter and linter defaults`.** It sets the tools
 (Biome by default; ESLint + Prettier when the project already uses them), the reason for that
 choice, the rule that a project's existing configuration wins, the install steps and config files.
-Next.js and React add only what follows. The commands do not change:
+Next.js and React add only what follows. If `soleur:typescript-node` is not installed, use the
+table below as the whole default (`npx @biomejs/biome init` writes `biome.json`). The commands do
+not change:
 
 | Role | Biome (default) | ESLint + Prettier |
 |---|---|---|
@@ -154,7 +161,7 @@ Run the project's own `package.json` script for a role when it has one.
 **Why Next.js needs an addition.** Next.js 16 removed `next lint`, and `next build` no longer lints,
 so the project's lint command must carry the framework rules itself.
 
-**Biome path.** Biome's `next` and `react` rule domains switch on when `package.json` declares
+**Biome path (Biome 2 or later).** Biome's `next` and `react` rule domains switch on when `package.json` declares
 `next` (14 or later) or `react` (16 or later). Set them explicitly in `biome.json` so the rules do
 not depend on that detection (merge into the existing `linter` object):
 
@@ -170,10 +177,12 @@ not depend on that detection (merge into the existing `linter` object):
 ```
 
 **ESLint path.** Install the Next.js config, which bundles the Next.js, React, React Hooks
-(including the React Compiler rules), JSX accessibility and import plugins:
-`npm i -D eslint eslint-config-next`. The Next.js docs' `eslint.config.mjs` (copied from
+(with `eslint-config-next` 16 or later, also the React Compiler rules), JSX accessibility and
+import plugins:
+`npm i -D eslint eslint-config-next`. The Next.js docs' `eslint.config.mjs` (adapted from
 [`docs/01-app/03-api-reference/05-config/03-eslint.mdx`](https://github.com/vercel/next.js/blob/cf73f8ca1b6b27a29acf064d401b177f7aa875bb/docs/01-app/03-api-reference/05-config/03-eslint.mdx);
-MIT License, Copyright (c) 2025 Vercel, Inc.):
+MIT License, Copyright (c) 2025 Vercel, Inc.; full text in
+[nextjs-license.txt](./references/nextjs-license.txt)):
 
 ```js
 import { defineConfig, globalIgnores } from "eslint/config";
@@ -188,14 +197,17 @@ export default defineConfig([
 ```
 
 With Prettier, add `eslint-config-prettier/flat` last in the array (`npm i -D eslint-config-prettier`).
-A React project without Next.js uses `eslint-plugin-react-hooks` (its `recommended` config) instead
-of `eslint-config-next`. A project still running `next lint` migrates with
-`npx @next/codemod@canary next-lint-to-eslint-cli .`. When adding `soleur:typescript-node`'s typed
+A React project without Next.js uses `eslint-plugin-react-hooks` instead of `eslint-config-next`:
+`reactHooks.configs.flat.recommended` (6.1 or later; `configs["recommended-latest"]` on 5.x). A
+project still running `next lint` migrates with
+`npx @next/codemod@<installed next version> next-lint-to-eslint-cli .` (pinning the codemod to the
+installed release instead of a moving tag). When adding `soleur:typescript-node`'s typed
 rules to this config, confirm it loads with `npx eslint --print-config <a .tsx file>` before relying
 on it.
 
-**Type check (Next.js).** Run `npx next typegen` before `npx tsc --noEmit` so the route types
-Next.js generates (and its route-export checks) are part of the type check.
+**Type check (Next.js 15.5 or later).** Run `npx next typegen` before `npx tsc --noEmit` so the route types
+Next.js generates (and its route-export checks) are part of the type check. In a monorepo, run both
+in each `app_dirs` entry.
 
 ## Upstream skills and sources
 

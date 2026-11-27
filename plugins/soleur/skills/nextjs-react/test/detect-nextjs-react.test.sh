@@ -13,7 +13,7 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DETECTOR="${DETECTOR:-${SCRIPT_DIR}/../scripts/detect-nextjs-react.sh}"
-EXPECTED_CASES=38
+EXPECTED_CASES=68
 
 : "${TMPDIR:=/tmp}"
 assert_fixture_dir() {
@@ -62,6 +62,33 @@ expect() {
     echo "FAIL: ${label} (rc=${rc})"
     printf '  want: %s\n' "${want//$'\n'/ | }"
     printf '  got:  %s\n' "${got//$'\n'/ | }"
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+# expect_trigger_raw LABEL DIR WANT file|stdin PRINTF_FORMAT
+# Writes the list with printf (raw bytes: no added newline, CR kept) and compares
+# the full stdout with the plain report plus review_trigger=WANT.
+expect_trigger_raw() {
+  local label="$1" dir="$2" want="$3" mode="$4" fmt="$5" list got rc base
+  assert_fixture_dir "${WORK}"
+  list="${WORK}/changed-raw-$((RAN + 1)).txt"
+  # shellcheck disable=SC2059 # the format IS the fixture
+  printf "${fmt}" >"${list}"
+  if [[ "${mode}" == "stdin" ]]; then
+    got="$(bash "${DETECTOR}" "${dir}" --changed-files - <"${list}" 2>&1)"
+  else
+    got="$(bash "${DETECTOR}" "${dir}" --changed-files "${list}" 2>&1)"
+  fi
+  rc=$?
+  base="$(bash "${DETECTOR}" "${dir}" 2>&1)"
+  RAN=$((RAN + 1))
+  if [[ ${rc} -eq 0 && "${got}" == "${base}"$'\n'"review_trigger=${want}" ]]; then
+    echo "PASS: ${label}"
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL: ${label} (rc=${rc})"
+    printf '  got: %s\n' "${got//$'\n'/ | }"
     FAIL=$((FAIL + 1))
   fi
 }
@@ -149,10 +176,59 @@ put "${d}/app/page.tsx" "export default function Page() { return null; }"
 put "${d}/apps/docs/package.json" "${NEXT_PKG}"
 expect "a root app with an app/ dir but no config is kept beside a nested app" "${d}" nextjs ". apps/docs" absent
 
+d="$(fixture root-next-config)"; put "${d}/next.config.ts" "export default {};"
+put "${d}/apps/docs/package.json" "${NEXT_PKG}"
+expect "a root next.config keeps the root beside a nested app" "${d}" nextjs ". apps/docs" absent
+
+d="$(fixture root-src)"; put "${d}/package.json" "${REACT_PKG}"; mkdir -p "${d}/src"
+put "${d}/apps/docs/package.json" "${NEXT_PKG}"
+expect "a root src/ keeps the root beside a nested app" "${d}" nextjs ". apps/docs" absent
+
+d="$(fixture root-pages)"; put "${d}/package.json" "${REACT_PKG}"; mkdir -p "${d}/pages"
+put "${d}/apps/docs/package.json" "${NEXT_PKG}"
+expect "a root pages/ keeps the root beside a nested app" "${d}" nextjs ". apps/docs" absent
+
+d="$(fixture root-index-html)"; put "${d}/package.json" "${REACT_PKG}"; put "${d}/index.html" "<div id=root></div>"
+put "${d}/apps/docs/package.json" "${NEXT_PKG}"
+expect "a root index.html keeps the root beside a nested app" "${d}" nextjs ". apps/docs" absent
+
+d="$(fixture root-override-react-app)"
+put "${d}/package.json" '{ "name": "root", "private": true, "pnpm": { "overrides": { "next": "16.4.6" } } }'
+put "${d}/apps/spa/package.json" "${REACT_PKG}"
+expect "a root next override beside a React-only app reports react" "${d}" react "apps/spa" absent
+
+d="$(fixture next-config-mjs-only)"; put "${d}/next.config.mjs" "export default {};"
+expect "next.config.mjs alone selects nextjs" "${d}" nextjs "." absent
+
+d="$(fixture templates-only)"; put "${d}/package.json" "${NODE_PKG}"
+put "${d}/templates/site/package.json" "${NEXT_PKG}"
+expect "templates/ trees are never searched" "${d}" none "" absent
+
+d="$(fixture fixtures-only)"; put "${d}/package.json" "${NODE_PKG}"
+put "${d}/fixtures/site/package.json" "${NEXT_PKG}"
+expect "fixtures/ trees are never searched" "${d}" none "" absent
+
+d="$(fixture space-name)"; put "${d}/apps/my web/package.json" "${NEXT_PKG}"
+expect "a directory name with a space is skipped (documented)" "${d}" none "" absent
+
+# A name "x<LF>.." with a child "outside-nl": split on newlines, the child reads
+# as ../outside-nl, a directory OUTSIDE the project holding a Next.js app.
+d="$(fixture newline-name)"; mkdir -p "${d}/x"$'\n'"../outside-nl"
+put "${WORK}/outside-nl/package.json" "${NEXT_PKG}"
+expect "a newline in a directory name cannot point the scan outside the project" "${d}" none "" absent
+
+d="$(fixture symlinked-app)"; put "${d}/real/web/package.json" "${NEXT_PKG}"
+mkdir -p "${d}/apps"; ln -s ../real/web "${d}/apps/web"
+expect "a symlinked app dir is not followed (documented); its target is found" "${d}" nextjs "real/web" absent
+
 # --- Bundled docs ---
 d="$(fixture bundled-docs)"; put "${d}/apps/web/package.json" "${NEXT_PKG}"
 put "${d}/apps/web/node_modules/next/dist/docs/index.mdx" "# docs"
 expect "bundled docs in the app dir are reported" "${d}" nextjs "apps/web" present
+
+d="$(fixture bundled-docs-root)"; put "${d}/package.json" '{ "name": "root", "private": true }'
+put "${d}/apps/web/package.json" "${NEXT_PKG}"; mkdir -p "${d}/node_modules/next/dist/docs"
+expect "bundled docs hoisted to the workspace root are reported" "${d}" nextjs "apps/web" present
 
 # --- React-only and non-Next projects do not select Next.js ---
 d="$(fixture react-only)"; put "${d}/package.json" "${REACT_PKG}"
@@ -220,15 +296,23 @@ expect_trigger "hoisted root react: a tools/ change does not trigger" "${d}" fal
 expect "hoisted root react is not an app dir" "${d}" nextjs "apps/web" absent
 
 d="$(fixture trig-stdin)"; put "${d}/apps/web/package.json" "${NEXT_PKG}"
-RAN=$((RAN + 1))
-got="$(printf 'apps/web/next.config.ts\n' | bash "${DETECTOR}" "${d}" --changed-files - 2>&1 | tail -n 1)"
-if [[ "${got}" == "review_trigger=true" ]]; then
-  echo "PASS: stdin list (-) is read"
-  PASS=$((PASS + 1))
-else
-  echo "FAIL: stdin list (-) is read (got ${got})"
-  FAIL=$((FAIL + 1))
-fi
+expect_trigger_raw "stdin list (-) is read: an app change triggers" "${d}" true stdin 'apps/web/next.config.ts\n'
+expect_trigger_raw "stdin list (-) is read: an outside change does not" "${d}" false stdin 'README.md\n'
+expect_trigger_raw "a list without a trailing newline is read" "${d}" true file 'apps/web/app/page.tsx'
+expect_trigger_raw "a CRLF list is read" "${d}" true file 'README.md\r\napps/web/app/page.tsx\r\n'
+expect_trigger_raw "a git-quoted path (core.quotePath) is read" "${d}" true file '"apps/web/app/caf\\303\\251.tsx"\n'
+expect_trigger "a ./-prefixed path inside a nested app triggers" "${d}" true "./apps/web/app/page.tsx"
+expect_trigger "an app package.json change alone triggers" "${d}" true "apps/web/package.json"
+expect_trigger "an app lockfile change alone triggers" "${d}" true "apps/web/pnpm-lock.yaml"
+expect_trigger "an app .env change alone triggers" "${d}" true "apps/web/.env.production"
+expect_trigger "an app eslint.config.mjs change triggers" "${d}" true "apps/web/eslint.config.mjs"
+expect_trigger "an app .eslintrc.json change triggers" "${d}" true "apps/web/.eslintrc.json"
+expect_trigger "an app biome.json change triggers" "${d}" true "apps/web/biome.json"
+expect_trigger "an app .css change triggers" "${d}" true "apps/web/app/globals.css"
+expect_trigger "an app .js change triggers" "${d}" true "apps/web/lib/a.js"
+expect_trigger "an app .mjs change triggers" "${d}" true "apps/web/scripts/b.mjs"
+expect_trigger "an app .less change triggers" "${d}" true "apps/web/styles/c.less"
+expect_trigger "an app .json data file does not trigger" "${d}" false "apps/web/messages/en.json"
 expect_trigger "an app tsconfig change triggers" "${d}" true "apps/web/tsconfig.json"
 
 d="$(fixture trig-none)"; put "${d}/package.json" "${NODE_PKG}"
@@ -238,6 +322,8 @@ expect_trigger "non-Next project never triggers" "${d}" false "src/index.ts" "pa
 expect_error "missing changed-files list exits 1" 1 "not found" "${WORK}" --changed-files "${WORK}/no-such-list"
 expect_error "missing directory exits 1" 1 "not a directory" "${WORK}/does-not-exist"
 expect_error "two arguments exit 1 with usage" 1 "usage:" "${WORK}" "${WORK}"
+expect_error "an unknown flag exits 1 with usage" 1 "usage:" "${WORK}" -x
+expect_error "an empty --changed-files value exits 1" 1 "usage:" "${WORK}" --changed-files ""
 
 # --- Verdict ---
 echo "=== detect-nextjs-react: ${PASS} passed, ${FAIL} failed (${RAN}/${EXPECTED_CASES} cases ran) ==="

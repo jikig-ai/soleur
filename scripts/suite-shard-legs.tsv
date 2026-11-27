@@ -163,6 +163,7 @@ plugins/soleur/skills/linear-fetch/test/assert-no-linear-telemetry.test.sh	5
 plugins/soleur/skills/linear-fetch/test/parity.test.sh	3
 plugins/soleur/skills/linear-fetch/test/persist-safe-integration.test.sh	4
 plugins/soleur/skills/linear-fetch/test/redact-linear-urls.test.sh	6
+plugins/soleur/skills/nextjs-react/test/detect-nextjs-react.test.sh	7
 plugins/soleur/skills/provision-hetzner/test/provision-hetzner-characterization.test.sh	1
 plugins/soleur/skills/registry-breakglass-mirror/test/mirror-ghcr-to-zot.test.sh	4
 plugins/soleur/skills/review/test/emit-review-trailer.test.sh	5

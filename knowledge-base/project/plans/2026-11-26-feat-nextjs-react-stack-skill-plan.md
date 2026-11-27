@@ -173,6 +173,12 @@ project, and a wrapper that fails when the dependency is absent adds a failure m
 
 ## Design
 
+> **Superseded in part.** The two review revision sections below ("Review design-pass revisions"
+> and "Review panel revisions") change the detector's output (no `next_agent_rules=`), the bullet
+> grammar (bare `- soleur:<name>`; section omitted on no match), the trigger plumbing
+> (`nextjsReactOutput` decided in code) and the relevance list. Where this section, the SpecFlow
+> rows, User-Brand Impact or Test Scenarios disagree with them, the revision sections win.
+
 ### Detector
 
 `plugins/soleur/skills/nextjs-react/scripts/detect-nextjs-react.sh [project-dir]` (bash, no
@@ -370,7 +376,7 @@ via `gh api -X GET repos/jikig-ai/soleur/issues -f labels=code-review` (96 open)
 
 ```yaml
 liveness_signal:
-  what: the detector's stack=<value> recorded on the plan's ## Stack Skills bullet and the review_trigger= line in the review classify rationale
+  what: presence of the "- soleur:nextjs-react" bullet in the plan's ## Stack Skills section (plan/work), and the detector stdout the review classify agent copies into nextjsReactOutput (workflow) or the review_trigger= line the prose review prints
   cadence: per plan/work/review run in a project
   alert_target: the running agent session (no paging; developer tooling, not a service)
   configured_in: plugins/soleur/skills/plan/references/plan-community-discovery.md (Built-in stack skills step)
@@ -557,13 +563,69 @@ headless):**
 - Rejected: "Step 1.5 runs before the plan file exists" — Phase 0.7 writes the skeleton first, so
   the `## Stack Skills` section has a file to land in.
 
+## Review panel revisions (full panel, 7 seats + scan receipt)
+
+Fixed inline:
+
+- Review prose: the detector runs on every review (no model-judged "if the project is Next.js"
+  gate), on the repo root, with the changed-files path inlined (`$REVIEW_TMP` does not survive a
+  new shell); the Task gets the `stack=` and `app_dirs=` lines. (structural P1, agent-native P2)
+- `plan/SKILL.md` §1.5 reads `plan-community-discovery.md` through `${CLAUDE_PLUGIN_ROOT}` so Step 0
+  is reachable from an installed plugin; Step 0 passes the repo root, says `<plugin-root>` must be
+  absolute, and separates exit 127 (wrong path) from exit 1 (unknown). (structural P1, security P3)
+- Workflow: the classify agent copies the detector's WHOLE stdout (`nextjsReactOutput`); code parses
+  it (first occurrence of each key), honours a verdict only next to its `stack=` line, ignores a
+  `false` on a PR-number target (the detector read the local tree), runs the seat on
+  `detector-error`, falls back to the file predicate on `detector-missing`, and appends the
+  detector's `stack=`/`app_dirs=` (charset-filtered) to the lens. (structural P2, security P2,
+  git-history P2, code-quality P2, agent-native P2/P3)
+- Detector: relevance list adds lockfiles, `.env*`, `jsconfig.json`, `vercel.json`, `.sass`, `.less`;
+  changed paths tolerate CR and git quoting; candidate dirs are NUL-split and names with whitespace
+  or control characters are skipped (a newline name could point the scan outside the project);
+  `declares_dep` no longer pipes into `grep -q`. (structural P2, security P3, test-design P2,
+  code-quality P3)
+- Licence: the ESLint snippet is "adapted from"; the full MIT text ships in
+  `references/nextjs-license.txt`; `plugins/soleur/NOTICE` lists it. (security P2 — the CLO ruling
+  covered paraphrase, not this snippet)
+- Unpinned remote code: the `next-lint-to-eslint-cli` codemod is pinned to the installed `next`
+  version; the `@canary` `agents-md` form (the only one the docs give) and `npx skills add` carry
+  an operator-visibility instruction. (security P2)
+- Facts: P1/P2 split for un-awaited request APIs (16 fails, 15 warns), version tags (Next.js
+  15.5 `typegen`, Biome 2 domains, `eslint-config-next` 16 compiler rules), the react-hooks flat
+  config name, the managed block's agent-detection condition and app-dir location, "docs win" scoped
+  to API-shape facts and never cancelling a security finding. (code-quality P3, security P3)
+- Fallbacks for unmerged siblings (`soleur:typescript-node`, `soleur:ai-elements`); monorepo type
+  check per `app_dirs` entry; description describes content; checklist drops a Soleur-only rule
+  cite; templates keep `## Stack Skills`; Step 0 example uses `- soleur:<name>`. (agent-native,
+  pattern P3s)
+- Tests: detector suite 38 → 68 cases (every surviving D-mutant from the test-design seat now has a
+  killing row); dimension suite rewritten to run the shipped wiring span, pin one binding site per
+  extracted name, assert the lens entry's exact key set, derive the fallback list from the shipped
+  regex, and pin first-occurrence parsing. Suite registered in the shard tables; mode 100755.
+- ADR-267 addendum records the lens-only seat's fix-round exception. (git-history P2)
+
+Accepted, not changed (with reason):
+
+- A copied `review_trigger=false` (next to `stack=`) sheds the seat on a branch review, an
+  exception to ADR-267's "a model report can only add a surface": the detector IS the mechanical
+  predicate, and an extension override would run the seat on every non-Next TypeScript diff
+  (including this repo's plugin code). Recorded in the workflow comment and README. (git-history P2)
+- `soleur:work` does not run the detector itself when a plan has no `## Stack Skills`: the work
+  clause is byte-identical to the sibling branch and capped; plans written before this change
+  get the skill on their next `soleur:plan`. (structural P2)
+- Detector reach limits stay documented, not widened: apps deeper than two levels, name-based
+  prunes at any depth (`apps/templates`), symlinked app dirs, hoisted `next` with no app-level
+  declaration, key-anywhere matching in `package.json`. Each is in the script header. (structural P3)
+- Every plan in this repo now lists `soleur:nextjs-react` (it has `apps/web-platform`); the skill
+  scopes itself to the reported `app_dirs`. This reverses SpecFlow P2-6 deliberately. (code-quality P3)
+
 ## Acceptance Criteria
 
 - [ ] AC1 `plugins/soleur/skills/nextjs-react/SKILL.md` passes `components.test.ts` and
       `grok-harness-invoke.test.ts`; `grep -c '^## Formatter and linter defaults$'` = 1 and
       `grep -c 'soleur:ai-elements'` >= 1 on it.
 - [ ] AC2 `bash plugins/soleur/skills/nextjs-react/test/detect-nextjs-react.test.sh` prints
-      `38 passed, 0 failed (38/38 cases ran)`; every Guard Contract mutation row, applied to a
+      `68 passed, 0 failed (68/68 cases ran)`; every Guard Contract mutation row, applied to a
       sandbox copy, makes it exit non-zero (results in `specs/fix2-nextjs-react-skill/verification.md`).
 - [ ] AC3 From this repo root the detector prints `stack=nextjs` and `app_dirs=apps/web-platform`.
 - [ ] AC4 Wiring greps: `plan-community-discovery.md` contains `detect-nextjs-react.sh` and

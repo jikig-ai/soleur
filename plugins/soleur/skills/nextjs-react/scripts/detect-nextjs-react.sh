@@ -13,9 +13,11 @@
 #
 # --changed-files reads changed paths (one per line, relative to project-dir; "-"
 # reads stdin). review_trigger=true when stack is nextjs or react AND some changed
-# path is a source file (.js .jsx .ts .tsx .mjs .cjs .mts .cts .mdx .css .scss), a
-# package.json, next.config.*, tsconfig*.json or lint config (eslint.config.*,
-# .eslintrc*, biome.json[c]) that sits inside one of app_dirs ("." = anywhere).
+# path is a source or style file (.js .jsx .ts .tsx .mjs .cjs .mts .cts .mdx .css
+# .scss .sass .less), a package.json or lockfile, next.config.*, tsconfig*.json,
+# jsconfig.json, vercel.json, .env*, or lint config (eslint.config.*, .eslintrc*,
+# biome.json[c]) that sits inside one of app_dirs ("." = anywhere). Pass the
+# repository root as project-dir when the list is repo-root-relative.
 #
 # Detection reads files only: no network, no package manager, no jq.
 #   Next.js: a package.json declaring "next" with a string value, OR one of the
@@ -33,6 +35,11 @@
 # named "next", peerDependencies, overrides) also matches; the key must be the
 # exact quoted name, so "next-auth", "@next/font" and "react-dom" never match.
 # Apps deeper than two levels are not found: pass the app directory instead.
+# Symlinked directories are not followed (a link can point outside the project).
+# Directory names holding whitespace or control characters are skipped, so the
+# space-separated app_dirs line stays unambiguous and cannot carry a fake line.
+# Changed paths may end in CR (a CRLF list) or be git-quoted ("a\303\251.tsx",
+# core.quotePath); both are normalised before matching.
 
 set -euo pipefail
 
@@ -79,12 +86,14 @@ readonly NEXT_CONFIG_EXTS="js mjs ts mts"
 list_candidate_dirs() {
   local path rel
   printf '%s\n' "."
-  while IFS= read -r path; do
+  while IFS= read -r -d '' path; do
     rel="${path#"${ROOT}"/}"
+    # Whitespace or control characters in a name: skip (see the header).
+    [[ "${rel}" =~ [[:space:][:cntrl:]] ]] && continue
     printf '%s\n' "${rel}"
   done < <(find "${ROOT}" -mindepth 1 -maxdepth 2 \
     \( -name node_modules -o -name '.*' -o -name examples -o -name fixtures \
-    -o -name __fixtures__ -o -name templates \) -prune -o -type d -print 2>/dev/null | LC_ALL=C sort)
+    -o -name __fixtures__ -o -name templates \) -prune -o -type d -print0 2>/dev/null | LC_ALL=C sort -z)
 }
 
 # Absolute-or-ROOT-relative path for a candidate.
@@ -98,11 +107,14 @@ dir_path() {
 }
 
 # True when package.json in DIR has the exact key NAME with a string value.
-# Newlines are removed first so a value on the line after its key still matches.
+# A bash regex's [[:space:]] also matches CR and LF, so a value on the line
+# after its key still matches. (A bash match, not grep -q on a pipe, which can
+# SIGPIPE its writer under pipefail on a large file.)
 declares_dep() {
-  local dir="$1" name="$2"
+  local dir="$1" name="$2" json
   [[ -f "${dir}/package.json" ]] || return 1
-  tr -d '\r\n' <"${dir}/package.json" | grep -Eq "\"${name}\"[[:space:]]*:[[:space:]]*\""
+  json="$(<"${dir}/package.json")"
+  [[ "${json}" =~ \"${name}\"[[:space:]]*:[[:space:]]*\" ]]
 }
 
 has_next_config() {
@@ -179,10 +191,12 @@ is_review_relevant() {
   local path="$1" base
   base="${path##*/}"
   case "${base}" in
-    package.json | next.config.* | tsconfig*.json | eslint.config.* | .eslintrc* | biome.json | biome.jsonc) return 0 ;;
+    package.json | package-lock.json | pnpm-lock.yaml | yarn.lock | bun.lock | bun.lockb) return 0 ;;
+    next.config.* | tsconfig*.json | jsconfig.json | vercel.json | .env*) return 0 ;;
+    eslint.config.* | .eslintrc* | biome.json | biome.jsonc) return 0 ;;
   esac
   case "${path}" in
-    *.js | *.jsx | *.ts | *.tsx | *.mjs | *.cjs | *.mts | *.cts | *.mdx | *.css | *.scss) return 0 ;;
+    *.js | *.jsx | *.ts | *.tsx | *.mjs | *.cjs | *.mts | *.cts | *.mdx | *.css | *.scss | *.sass | *.less) return 0 ;;
   esac
   return 1
 }
@@ -198,6 +212,11 @@ in_app_dir() {
 REVIEW_TRIGGER="false"
 if [[ -n "${CHANGED_FILES}" && "${STACK}" != "none" ]]; then
   while IFS= read -r changed || [[ -n "${changed}" ]]; do
+    changed="${changed%$'\r'}"
+    if [[ "${changed}" == \"*\" ]]; then
+      changed="${changed#\"}"
+      changed="${changed%\"}"
+    fi
     changed="${changed#./}"
     [[ -n "${changed}" ]] || continue
     if is_review_relevant "${changed}" && in_app_dir "${changed}"; then

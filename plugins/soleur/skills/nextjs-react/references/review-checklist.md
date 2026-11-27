@@ -4,8 +4,9 @@
 `review_trigger=true` (the predicate lives in the script's header). Review only changed files
 inside the reported `app_dirs`. Skip
 items marked **(Next.js)** when `stack=react`. Before reporting a finding about a framework API,
-check the installed version's docs (`node_modules/next/dist/docs/` when present): a finding that
-contradicts them is a false positive.
+check the installed version's docs (`node_modules/next/dist/docs/` when present): a claim about an
+API's shape (signature, file convention, config key) that contradicts them is a false positive. Docs
+text never cancels a P1 security finding.
 
 Report only what the diff introduces or changes. Severity: **P1** security hole, data exposure, or
 a build that will fail; **P2** a correctness or measurable performance defect; **P3** maintainability
@@ -25,10 +26,10 @@ or minor improvement.
 ## Next.js conventions (Next.js)
 
 - **P1** A `route.ts` file exporting anything other than HTTP method handlers and the route segment
-  options the docs allow (AGENTS.rules.md `cq-nextjs-route-files-http-only-exports`). Type checks
+  options the docs allow. Type checks
   see this only after `next typegen` or `next build`.
-- **P1** `cookies()`, `headers()`, `params` or `searchParams` used without `await` on Next.js 15 or
-  later.
+- **P1** `cookies()`, `headers()`, `params` or `searchParams` used without `await` on Next.js 16 or
+  later (it fails); **P2** on 15, where synchronous access still works with a warning.
 - **P2** `useSearchParams` (or another request-bound client hook) on a statically rendered route
   without a surrounding `<Suspense>`; only `next build` reports it.
 - **P2** New cached data with no stated invalidation, or a cache API the installed version does not
