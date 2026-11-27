@@ -88,9 +88,10 @@ assert "unmatched source emits code-quality floor" \
 assert "unmatched source also emits semgrep (source extension)" \
   'grep -qx "semgrep-sast" <<<"$OUT"' "out=$OUT"
 # Golden output pins membership AND order AND suppression: nothing else may be
-# emitted for a lone unmatched source path.
-assert "unmatched source emits EXACTLY code-quality + semgrep, in order" \
-  '[[ "$OUT" == $'"'"'code-quality-analyst\nsemgrep-sast'"'"' ]]' "out=$OUT"
+# emitted for a lone unmatched source path. The fixture is a .ts file, so the
+# TypeScript arm's seat (ARM 15) is part of the golden set.
+assert "unmatched source emits EXACTLY code-quality + typescript + semgrep, in order" \
+  '[[ "$OUT" == $'"'"'code-quality-analyst\ntypescript-reviewer\nsemgrep-sast'"'"' ]]' "out=$OUT"
 assert "unmatched source names the path on stderr (unmapped-paths)" \
   'grep -q "unmapped-paths: scripts/lib/foo.ts" <<<"$ERR"' "err=$ERR"
 
@@ -213,6 +214,47 @@ run crlf --files $'scripts/lib/foo.ts\r'
 assert "CR-trailing path still matches the source arm" \
   'grep -qx "code-quality-analyst" <<<"$OUT"' "out=$OUT"
 
+# ── ARM 15: TypeScript arm → typescript-reviewer (issue item 5) ───────────────
+# The deterministic test the issue asks for: a TypeScript diff selects the
+# TypeScript reviewer and a Ruby diff does not. review/SKILL.md block 14 and the
+# workflow's MECHANICAL_SURFACE_RE.hasTypeScript both read this one TS_RE arm.
+run tsdiff --files 'src/index.ts'
+assert "TypeScript diff selects typescript-reviewer" \
+  '[[ "$RC" -eq 0 ]] && grep -qx "typescript-reviewer" <<<"$OUT"' "rc=$RC out=$OUT"
+run rbdiff --files $'app/models/user.rb\nGemfile'
+assert "Ruby diff does NOT select typescript-reviewer" \
+  '[[ "$RC" -eq 0 ]] && ! grep -qx "typescript-reviewer" <<<"$OUT"' "rc=$RC out=$OUT"
+for _p in 'components/button.tsx' 'src/esm.mts' 'src/cjs.cts' 'types/env.d.ts' 'tsconfig.json' 'apps/web/tsconfig.build.json'; do
+  run tsvariant --files "$_p"
+  assert "TypeScript path ${_p} selects typescript-reviewer" \
+    'grep -qx "typescript-reviewer" <<<"$OUT"' "path=$_p out=$OUT"
+done
+for _p in 'src/index.js' 'src/index.mjs' 'docs/typescript.md' 'tsconfig.json.example' 'apps/web/jsconfig.json'; do
+  run tsnegative --files "$_p"
+  assert "non-TypeScript path ${_p} does NOT select typescript-reviewer" \
+    '! grep -qx "typescript-reviewer" <<<"$OUT"' "path=$_p out=$OUT"
+done
+# A TypeScript path listed AFTER a non-matching one must still select (the loop
+# must not stop at the first member), in both the newline and comma forms.
+run tsmixed --files $'app/models/user.rb\nsrc/index.ts'
+assert "mixed Ruby-then-TypeScript diff selects typescript-reviewer" \
+  'grep -qx "typescript-reviewer" <<<"$OUT"' "out=$OUT"
+run tsmixedcomma --files 'app/models/user.rb,src/index.ts'
+assert "comma-listed TypeScript path selects typescript-reviewer" \
+  'grep -qx "typescript-reviewer" <<<"$OUT"' "out=$OUT"
+# The TS arm is NOT an area arm: an otherwise-unmapped .ts file keeps the
+# code-quality-analyst floor (setting area=1 in the arm reds this row).
+run tsfloor --files 'src/index.ts'
+assert "TypeScript arm does not shed the code-quality floor" \
+  'grep -qx "code-quality-analyst" <<<"$OUT"' "out=$OUT"
+# Fix rounds: the reporting seat returns via --finding-seats in every spelling.
+run tsfind --files 'docs/guide.md' --finding-seats 'typescript'
+assert "dimension key 'typescript' normalizes to typescript-reviewer" \
+  '[[ "$RC" -eq 0 ]] && grep -qx "typescript-reviewer" <<<"$OUT"' "rc=$RC out=$OUT err=$ERR"
+run tsfindid --files 'docs/guide.md' --finding-seats 'soleur:engineering:review:typescript-reviewer'
+assert "canonical id normalizes to typescript-reviewer" \
+  'grep -qx "typescript-reviewer" <<<"$OUT" && ! grep -q "unknown-seat" <<<"$ERR"' "out=$OUT err=$ERR"
+
 # ── Accounting conservation (ADR-193 #3) — reported directly, never via verdict helpers ──
 if [[ $((passes + fails)) -ne "$CASES" ]]; then
   printf '\n[FATAL] accounting: passes+fails (%d) != CASES (%d).\n' \
@@ -223,7 +265,7 @@ if [[ $((passes + fails)) -ne "$CASES" ]]; then
 fi
 
 # ── Anti-vacuity floor (ADR-193 #1) — reads the INDEPENDENT counter ───────────
-FIXSEATS_MIN_ASSERTIONS=36
+FIXSEATS_MIN_ASSERTIONS=54
 if (( CASES < FIXSEATS_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$FIXSEATS_MIN_ASSERTIONS" >&2

@@ -1,4 +1,36 @@
-# Community Discovery Check (Conditional)
+# Stack Skills and Community Discovery Check
+
+## Built-in stack skills (always runs)
+
+Run this part on every plan, before the community check below and regardless of its skip condition.
+It loads the language skill Soleur ships for the project's stack so the plan, and the `soleur:work`
+run that executes it, follow that stack's conventions.
+
+**Step 0: Detect built-in stack skills** with Glob over the repository (ignore anything under
+`node_modules/`):
+
+| Signature (any one) | Stack skill |
+|---------------------|-------------|
+| a `tsconfig.json` or `tsconfig.*.json` anywhere; or a `package.json` whose `dependencies` / `devDependencies` has a `"typescript":` key | `soleur:typescript-node` |
+| `Gemfile` + `config/routes.rb` at the root | `soleur:dhh-rails-style` |
+
+For each matched skill:
+
+1. Read its `SKILL.md` and apply it to the plan: module layout, strictness settings, tests, docs,
+   and the formatter/linter commands the plan's verification steps should run (the skill's own
+   precedence rule applies — the project's existing tooling wins).
+2. Write a `## Stack Skills` section into the plan, one bullet per skill, exactly:
+
+   ```markdown
+   ## Stack Skills
+
+   - soleur:typescript-node
+   ```
+
+   `soleur:work` loads every skill listed there before writing code. Omit the section when no
+   signature matches.
+
+## Community discovery (conditional)
 
 After local research completes, check whether the project uses a stack not covered by built-in agents. If so, offer to install community agents from trusted registries.
 
@@ -39,4 +71,4 @@ and present suggestions for user approval."
 - If all suggestions were skipped: continue silently.
 - If soleur:engineering:discovery:agent-finder failed (network errors): continue silently. Discovery must never block planning.
 
-**Skip condition:** If no uncovered stacks are detected, skip this phase entirely with no output.
+**Skip condition (community steps 1–4 only):** If no uncovered stacks are detected, skip steps 1–4 with no output. The built-in stack-skills step above still runs.

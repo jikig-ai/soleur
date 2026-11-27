@@ -49,7 +49,7 @@ EOF
 # the never-shed floor seats come first. The parity guard
 # plugins/soleur/test/review-tier-parity.test.ts pins this set against
 # review.workflow.js DIMENSIONS/agentType — extend both, never one.
-SEAT_REGISTRY='security-sentinel code-quality-analyst git-history-analyzer pattern-recognition-specialist architecture-strategist performance-oracle data-integrity-guardian agent-native-reviewer user-impact-reviewer data-migration-expert deployment-verification-agent code-simplicity-reviewer kieran-rails-reviewer dhh-rails-reviewer test-design-reviewer structural-enumeration semgrep-sast shellcheck anti-slop gdpr-gate'
+SEAT_REGISTRY='security-sentinel code-quality-analyst git-history-analyzer pattern-recognition-specialist architecture-strategist performance-oracle data-integrity-guardian agent-native-reviewer user-impact-reviewer data-migration-expert deployment-verification-agent code-simplicity-reviewer kieran-rails-reviewer dhh-rails-reviewer typescript-reviewer test-design-reviewer structural-enumeration semgrep-sast shellcheck anti-slop gdpr-gate'
 
 # --finding-seats vocabulary: callers may report seats by workflow DIMENSION
 # key or canonical agent id; both normalize to the leaf name here.
@@ -69,6 +69,7 @@ dim_to_leaf() {
     code-simplicity)       echo code-simplicity-reviewer ;;
     rails-kieran)          echo kieran-rails-reviewer ;;
     rails-dhh)             echo dhh-rails-reviewer ;;
+    typescript)            echo typescript-reviewer ;;
     test-design)           echo test-design-reviewer ;;
     semgrep)               echo semgrep-sast ;;
     gdpr)                  echo gdpr-gate ;;
@@ -93,6 +94,9 @@ PERF_RE='(apps/web-platform/(server|supabase)/|inngest|cron|queue|worker|bench|p
 AGENT_SURFACE_RE='(apps/web-platform/(app|components)/|plugins/soleur/(agents|skills|commands|docs)/)'
 TEST_RE='(\.test\.|\.spec\.|_test\.|_spec\.|(^|/)test_[^/]*\.py$|__tests__/|(^|/)tests?/|(^|/)spec/|Tests\.swift$|\.e2e\.[jt]sx?$|(^|/)e2e/|\.cy\.)'
 SHELL_RE='\.(sh|bash|zsh)$'
+# TypeScript sources and tsconfig files → typescript-reviewer (the review SKILL.md
+# conditional block 14 and the workflow's hasTypeScript both read this arm).
+TS_RE='(\.(ts|tsx|mts|cts)$|(^|/)tsconfig(\.[^/]+)?\.json$)'
 ANTISLOP_RE='(apps/web-platform/(app|components)/.*\.(tsx|jsx|css)$|apps/web-platform/server/.*\.(ts|tsx)$|plugins/soleur/docs/.*\.(njk|css)$)'
 
 FILES_SEEN=""
@@ -144,6 +148,9 @@ while IFS= read -r f; do
   if grep -qE "$AGENT_SURFACE_RE" <<<"$f"; then add agent-native-reviewer; area=1; fi
   if grep -qE "$PERF_RE" <<<"$f"; then add performance-oracle; area=1; fi
   if grep -qE "$TEST_RE" <<<"$f"; then add test-design-reviewer; area=1; fi
+  # Deliberately NOT an area arm: a stack-convention seat does not replace the
+  # code-quality-analyst floor for an otherwise-unmapped TypeScript file.
+  if grep -qE "$TS_RE" <<<"$f"; then add typescript-reviewer; fi
   if grep -qE "$SHELL_RE" <<<"$f"; then
     add shellcheck
   elif grep -qE "$SOURCE_RE" <<<"$f"; then
