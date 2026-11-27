@@ -546,20 +546,20 @@ the overlap check when it opens the PR.
 
 ## Acceptance Criteria
 
-- [ ] AC1 `plugins/soleur/skills/ai-elements/SKILL.md` exists with `name: ai-elements`, a "This skill
+- [x] AC1 `plugins/soleur/skills/ai-elements/SKILL.md` exists with `name: ai-elements`, a "This skill
   should be used when" description, and sections for hard rules, brand, progress contract (Reasoning,
   Shimmer, ChainOfThought, Tool, Queue named), Mastra path with versions, UI SDK recommendation
   (pin, shipped docs), sources/licences.
-- [ ] AC2 the detector passes the detection table in Test Scenarios (token line and exit code per row).
-- [ ] AC3 Guards 1–3 are pure functions over text; the suite runs them on the shipped tree (pass) and
+- [x] AC2 the detector passes the detection table in Test Scenarios (token line and exit code per row).
+- [x] AC3 Guards 1–3 are pure functions over text; the suite runs them on the shipped tree (pass) and
   on every mutation-matrix row as a generated string (each RED), as permanent table tests.
-- [ ] AC4 `bun test plugins/soleur/test/ai-elements-skill.test.ts plugins/soleur/test/components.test.ts`
+- [x] AC4 `bun test plugins/soleur/test/ai-elements-skill.test.ts plugins/soleur/test/components.test.ts`
   green; `bun plugins/soleur/scripts/sync-cursor-name-map.ts --check` prints `cursor-name-map ok`.
-- [ ] AC5 `python3 scripts/lint-skill-body-budget.py --base origin/main` exits 0; plan ≤ 119950 and
+- [x] AC5 `python3 scripts/lint-skill-body-budget.py --base origin/main` exits 0; plan ≤ 119950 and
   review ≤ 475871 (≥ 50 bytes free each); `work/SKILL.md` unchanged.
-- [ ] AC6 `bash scripts/test-all.sh` (default affected mode) has no failure attributable to this diff.
-- [ ] AC7 markdownlint clean on every added/edited `.md`.
-- [ ] AC8 the shipped plugin files carry no vendor marketing marks or key setup:
+- [x] AC6 `bash scripts/test-all.sh` (default affected mode) has no failure attributable to this diff.
+- [x] AC7 markdownlint clean on every added/edited `.md`.
+- [x] AC8 the shipped plugin files carry no vendor marketing marks or key setup:
   `git diff origin/main...HEAD -- plugins/soleur/skills plugins/soleur/cursor` has no added line
   matching `powered by`, `\$5`, `AI_GATEWAY` or `_API_KEY` (the test file lives under
   `plugins/soleur/test/` and is outside this scope).
