@@ -138,7 +138,7 @@ For AI chat or agent screens, use `soleur:ai-elements`.
 
 ## Formatter and linter defaults
 
-Machine-readable form, read by the formatter and linter gate (ADR-331): [format-lint-defaults.md](./references/format-lint-defaults.md). Change both together.
+Machine-readable form, read by the formatter and linter gate (ADR-332): [format-lint-defaults.md](./references/format-lint-defaults.md). Change both together.
 
 **Base: `soleur:typescript-node`, section `## Formatter and linter defaults`.** It sets the tools
 (Biome by default; ESLint + Prettier when the project already uses them), the reason for that

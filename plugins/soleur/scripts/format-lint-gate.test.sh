@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Tests for format-lint-gate.py — every project Soleur works on has a formatter and a linter
-# (ADR-331). Deterministic and offline: every tool the gate runs is a stub on PATH or in a fixture's
+# (ADR-332). Deterministic and offline: every tool the gate runs is a stub on PATH or in a fixture's
 # node_modules/.bin, each stub logs its argv to $STUB_LOG and logs any call it does not expect to
 # $STUB_REFUSED (then exits 64), and every row that runs a tool asserts both logs.
 #
@@ -313,7 +313,9 @@ run_gate "$R" check
 check "detect control: check runs the same command" '[[ $RC -eq 0 && -e "$MARK" ]]' "$OUT"
 
 TMARK="$TMP/timeout-marker"
-put "$R/.soleur-format-lint.json" "{ \"format_check\": \"true\", \"lint\": \"sleep 3; touch $TMARK\" }"
+# The marker is written by a GRANDCHILD, so killing only the shell (not its process group) would
+# leave it alive to write the marker; a marker written by the shell itself dies with the shell.
+put "$R/.soleur-format-lint.json" "{ \"format_check\": \"true\", \"lint\": \"sh -c 'sleep 3; touch $TMARK' & wait\" }"
 OUT="$( (cd "$R" && SOLEUR_FORMAT_LINT_TIMEOUT=1 python3 "$GATE" check) 2>&1)"; RC=$?
 sleep 4
 check "timeout: exit 2 and the whole process group is killed" '[[ $RC -eq 2 && ! -e "$TMARK" ]] && has_out "timed out"' "$OUT"

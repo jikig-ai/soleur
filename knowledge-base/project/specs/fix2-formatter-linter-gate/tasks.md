@@ -20,7 +20,7 @@ Plan: [2026-11-26-fix-formatter-linter-gate-plan.md](../../plans/2026-11-26-fix-
 - [ ] 2.4 Write `plugins/soleur/skills/work/references/format-lint-gate.md` (contract, RESULT line, compatibility table, exit-2 recipe, pre-existing findings, untrusted heads, Soleur notes moved from work Phase 3).
 - [ ] 2.5 Edit work, review and ship SKILL.md (short headed sections; never name `lint-ratchet.py`); move ship's Merge-Base-Relative Lints rationale to `ship/references/merge-base-relative-lints.md`; keep ≥ 50 B headroom.
 - [ ] 2.6 Write `plugins/soleur/skills/{typescript-node,nextjs-react,mastra}/references/format-lint-defaults.md` from the merged sections and add one link line in each section.
-- [ ] 2.7 Write ADR-331 (cite ADR-290 and ADR-229) and amend the plugin description in `model.c4`; regenerate `model.likec4.json`.
+- [ ] 2.7 Write ADR-332 (cite ADR-290 and ADR-229) and amend the plugin description in `model.c4`; regenerate `model.likec4.json`.
 
 ## Phase 3: Testing
 

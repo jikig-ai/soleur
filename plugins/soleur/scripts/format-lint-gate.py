@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every project Soleur works on has a formatter and a linter (ADR-331).
+"""Every project Soleur works on has a formatter and a linter (ADR-332).
 
     python3 format-lint-gate.py detect   [--root DIR]
     python3 format-lint-gate.py check    [--root DIR]

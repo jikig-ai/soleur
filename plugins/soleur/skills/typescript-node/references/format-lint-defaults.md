@@ -1,7 +1,7 @@
 # Formatter and linter defaults: machine-readable form
 
 This file is what `plugins/soleur/scripts/format-lint-gate.py setup` installs on a TypeScript or
-Node.js project that has neither a formatter nor a linter (ADR-331). The choice and its reasons
+Node.js project that has neither a formatter nor a linter (ADR-332). The choice and its reasons
 are stated in the `## Formatter and linter defaults` section of [the skill](../SKILL.md); this file
 restates only the commands and the config file, in a form the gate parses. Change both together:
 `plugins/soleur/scripts/format-lint-gate.test.sh` fails when a command here is not stated in the
