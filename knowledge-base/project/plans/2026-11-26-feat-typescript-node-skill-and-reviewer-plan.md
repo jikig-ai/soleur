@@ -369,29 +369,29 @@ BLOCKED (token): `gh issue list --label code-review --state open --json number,t
 
 ## Acceptance Criteria
 
-- [ ] AC1 `plugins/soleur/skills/typescript-node/SKILL.md` exists with sections for code style,
+- [x] AC1 `plugins/soleur/skills/typescript-node/SKILL.md` exists with sections for code style,
   module layout, strictness settings (each flag with a reason), docs (README, ADR, TSDoc), and
   exactly one line `## Formatter and linter defaults` that names tools, reason, install command,
   config files, and the `format-check`, `format-write`, `lint` commands
   (`grep -c '^## Formatter and linter defaults$' plugins/soleur/skills/typescript-node/SKILL.md` = 1).
-- [ ] AC2 `plugins/soleur/agents/engineering/review/typescript-reviewer.md` has `name:
+- [x] AC2 `plugins/soleur/agents/engineering/review/typescript-reviewer.md` has `name:
   typescript-reviewer`, `model: inherit`, `stack: typescript`, a routing description with a
   disambiguation sentence, and a body that loads the skill.
-- [ ] AC3 `bash plugins/soleur/skills/review/scripts/fix-round-seats.sh --files src/a.ts` prints a
+- [x] AC3 `bash plugins/soleur/skills/review/scripts/fix-round-seats.sh --files src/a.ts` prints a
   `typescript-reviewer` line; `--files app/models/user.rb` prints none; both exit 0.
-- [ ] AC4 `bash plugins/soleur/skills/review/test/fix-round-seats.test.sh` passes with the TypeScript
+- [x] AC4 `bash plugins/soleur/skills/review/test/fix-round-seats.test.sh` passes with the TypeScript
   rows; each Guard 1 mutation drives a row RED (recorded in the spec dir).
-- [ ] AC5 `review/SKILL.md` carries block 14 `**If the diff touches TypeScript**` and stays under its
+- [x] AC5 `review/SKILL.md` carries block 14 `**If the diff touches TypeScript**` and stays under its
   ceiling.
-- [ ] AC6 `bun test plugins/soleur/test/review-tier-parity.test.ts` passes with the `hasTypeScript`
+- [x] AC6 `bun test plugins/soleur/test/review-tier-parity.test.ts` passes with the `hasTypeScript`
   rows; the workflow pushes `typescript` when `hasTypeScript` holds.
-- [ ] AC7 `plan-community-discovery.md` has the always-run stack-skills step; plan §1.5 line no
+- [x] AC7 `plan-community-discovery.md` has the always-run stack-skills step; plan §1.5 line no
   longer skips it; work's Phase 1 bullet loads listed skills; `best-practices-researcher.md` maps
   TypeScript/Node.js → `typescript-node`; plan/work/deepen-plan under their ceilings.
-- [ ] AC8 `bun test plugins/soleur/test/components.test.ts` and the agent-registry, cursor, grok,
+- [x] AC8 `bun test plugins/soleur/test/components.test.ts` and the agent-registry, cursor, grok,
   opencode, docs-agents, harness-parity suites pass; `bash plugins/soleur/test/c4-count-parity.test.sh`
   passes; README counts match.
-- [ ] AC9 Affected gate green (`bash plugins/soleur/scripts/gate-or-skip.sh`).
+- [x] AC9 Affected gate green (`bash plugins/soleur/scripts/gate-or-skip.sh`).
 
 ## Domain Review
 
