@@ -1,11 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "fs";
 import { resolve } from "path";
-import {
-  computeEngPanel,
-  ENG_PANEL_KEYS,
-  parseStackProbe,
-} from "../skills/plan-review/lib/eng-panel.mjs";
+import { computeEngPanel, parseStackProbe } from "../skills/plan-review/lib/eng-panel.mjs";
 
 // ---------------------------------------------------------------------------
 // Stack-gated plan-review engineering panel.
@@ -16,7 +12,8 @@ import {
 // always code-simplicity. parseStackProbe reads the script's stdout as the
 // Workflow port's detect agent relays it. Both are duplicated into the Workflow
 // script (the runtime cannot import); the parity block pins the copy that runs
-// to the copy tested here.
+// to the copy tested here, and the harness block RUNS the Workflow script under
+// stubbed runtime globals to check which reviewers it actually spawns.
 // ---------------------------------------------------------------------------
 
 const PLUGIN_ROOT = resolve(import.meta.dir, "..");
@@ -24,6 +21,16 @@ const WORKFLOW = resolve(PLUGIN_ROOT, "skills/plan-review/workflows/plan-review.
 const LIB = resolve(PLUGIN_ROOT, "skills/plan-review/lib/eng-panel.mjs");
 const SKILL = resolve(PLUGIN_ROOT, "skills/plan-review/SKILL.md");
 const REVIEW_SKILL = resolve(PLUGIN_ROOT, "skills/review/SKILL.md");
+const TS_AGENT = resolve(PLUGIN_ROOT, "agents/engineering/review/typescript-reviewer.md");
+
+const ID = {
+  dhh: "soleur:engineering:review:dhh-rails-reviewer",
+  kieran: "soleur:engineering:review:kieran-rails-reviewer",
+  ts: "soleur:engineering:review:typescript-reviewer",
+  arch: "soleur:engineering:review:architecture-strategist",
+  simp: "soleur:engineering:review:code-simplicity-reviewer",
+  flow: "soleur:product:spec-flow-analyzer",
+};
 
 describe("computeEngPanel", () => {
   test("Rails plan → DHH, Kieran, code-simplicity", () => {
@@ -51,12 +58,6 @@ describe("computeEngPanel", () => {
     expect(computeEngPanel({ rails: false, typescript: false })).toEqual(["architecture", "code-simplicity"]);
     expect(computeEngPanel(undefined)).toEqual(["architecture", "code-simplicity"]);
   });
-
-  test("every key it can return is a known key", () => {
-    for (const s of [{}, { rails: true }, { typescript: true }, { rails: true, typescript: true }]) {
-      for (const k of computeEngPanel(s)) expect(ENG_PANEL_KEYS).toContain(k);
-    }
-  });
 });
 
 describe("parseStackProbe", () => {
@@ -72,16 +73,45 @@ describe("parseStackProbe", () => {
     expect(parseStackProbe(OUT + "\n\n")).toEqual({ rails: true, typescript: false, source: "plan" });
   });
 
-  test("returns null when a required line is missing or the run failed", () => {
+  test("tolerates CRLF line ends and indentation", () => {
+    expect(parseStackProbe("rails=yes\r\ntypescript=yes\r\nsource=plan\r\n")).toEqual({
+      rails: true,
+      typescript: true,
+      source: "plan",
+    });
+    expect(parseStackProbe("  rails=no\n\ttypescript=yes\n  source=plan\n")).toEqual({
+      rails: false,
+      typescript: true,
+      source: "plan",
+    });
+  });
+
+  test("the first line for a key wins", () => {
+    expect(parseStackProbe("rails=no\ntypescript=no\nrails=yes\n")).toEqual({
+      rails: false,
+      typescript: false,
+      source: "unknown",
+    });
+  });
+
+  test("a key must start its line", () => {
+    expect(parseStackProbe("xrails=yes\ntypescript=no\n")).toBeNull();
+  });
+
+  test("returns null when the run failed", () => {
     expect(parseStackProbe("")).toBeNull();
     expect(parseStackProbe(undefined)).toBeNull();
     expect(parseStackProbe("ERROR: detect-stack.sh not found")).toBeNull();
+  });
+
+  test("returns null when a value is missing or malformed", () => {
     expect(parseStackProbe("rails=yes\nsource=plan\n")).toBeNull();
     expect(parseStackProbe("rails=maybe\ntypescript=no\n")).toBeNull();
   });
 
-  test("source defaults to 'unknown' when the line is absent", () => {
-    expect(parseStackProbe("rails=no\ntypescript=no\n")).toEqual({ rails: false, typescript: false, source: "unknown" });
+  test("source is plan, repo-root or unknown, never another token", () => {
+    expect(parseStackProbe("rails=no\ntypescript=no\n")?.source).toBe("unknown");
+    expect(parseStackProbe("rails=no\ntypescript=no\nsource=failed\n")?.source).toBe("unknown");
   });
 });
 
@@ -89,70 +119,163 @@ describe("plan-review workflow keeps the stack-gated panel (drift guard)", () =>
   const src = readFileSync(WORKFLOW, "utf-8");
   const libSrc = readFileSync(LIB, "utf-8");
 
-  // Extract the three duplicated pieces and normalize away comments, `export`
+  // Extract the two duplicated functions and normalize away comments, `export`
   // and whitespace, so the comparison sees only the logic.
   const extractLogic = (source: string): string => {
-    const keys = source.match(/ENG_PANEL_KEYS\s*=\s*\[[^\]]*\]/);
     const parse = source.match(/function parseStackProbe\(text\)\s*\{[\s\S]*?\n\}/);
     const panel = source.match(/function computeEngPanel\(signals\)\s*\{[\s\S]*?\n\}/);
-    if (!keys || !parse || !panel) return "";
+    if (!parse) return "missing parseStackProbe";
+    if (!panel) return "missing computeEngPanel";
     const norm = (s: string) =>
       s
         .replace(/\/\/[^\n]*\n/g, "\n")
         .replace(/\s+/g, " ")
         .trim();
-    return [keys[0], parse[0], panel[0]].map(norm).join(" || ");
+    return [parse[0], panel[0]].map(norm).join(" || ");
   };
 
   test("workflow copy is identical to the lib copy", () => {
     const w = extractLogic(src);
-    const l = extractLogic(libSrc);
-    expect(w).not.toBe("");
-    expect(l).not.toBe("");
-    expect(w).toBe(l);
+    expect(w).not.toMatch(/^missing /);
+    expect(w).toBe(extractLogic(libSrc));
   });
+});
 
-  test("the workflow builds the panel from computeEngPanel, not a fixed baseline", () => {
-    expect(src).not.toMatch(/^\s*const BASELINE_PANEL\s*=/m);
-    expect(src).toMatch(/computeEngPanel\(stack\)/);
-  });
+// ---------------------------------------------------------------------------
+// Harness: run the Workflow script with stubbed runtime globals. The detect
+// agent returns a canned stackProbe; every reviewer spawn is recorded.
+// ---------------------------------------------------------------------------
+interface Spawn {
+  label: string;
+  agentType?: string;
+  prompt: string;
+  schema?: { required?: string[] };
+}
 
-  test("every panel key has a REVIEWERS entry with an agentType", () => {
-    for (const key of ENG_PANEL_KEYS) {
-      const entry = new RegExp(`^\\s*'?${key}'?:\\s*\\{\\s*\\n\\s*agentType:\\s*'soleur:[a-z:-]+'`, "m");
-      expect(src, `REVIEWERS has no agentType for ${key}`).toMatch(entry);
+async function runWorkflow(opts: { probe: string; threshold?: boolean; args?: unknown }) {
+  const src = readFileSync(WORKFLOW, "utf-8").replace(/^export const meta/m, "const meta");
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const fn = new AsyncFunction("args", "agent", "parallel", "phase", "log", "budget", src);
+  const spawns: Spawn[] = [];
+  const logs: string[] = [];
+  const agent = async (prompt: string, o: Spawn) => {
+    spawns.push({ label: o.label, agentType: o.agentType, prompt, schema: o.schema });
+    if (o.label === "detect-threshold") {
+      return {
+        thresholdDeclared: !!opts.threshold,
+        stackProbe: opts.probe,
+        uiSurfaceHit: false,
+        productSignal: false,
+        marketingSignal: false,
+        uxSignal: false,
+        devexSignal: false,
+      };
     }
-    expect(src).toContain("agentType: 'soleur:engineering:review:typescript-reviewer'");
+    if (o.label === "consolidate") return { decisions: [], summary: "s" };
+    return { verdict: "approve", findings: [] };
+  };
+  const parallel = async (fns: Array<() => Promise<unknown>>) => Promise.all(fns.map((f) => f()));
+  const budget = { total: 0, remaining: () => 1e9, spent: () => 0 };
+  const args = opts.args === undefined ? { plan: "kb/plan.md", pluginRoot: "/opt/soleur" } : opts.args;
+  const report = await fn(args, agent, parallel, () => {}, (m: string) => logs.push(m), budget);
+  const detect = spawns.find((s) => s.label === "detect-threshold")!;
+  const reviewers = spawns.filter((s) => s.label.startsWith("review:")).map((s) => s.agentType);
+  return { report, detect, reviewers, logs };
+}
+
+const probe = (rails: string, ts: string, source = "plan") => `rails=${rails}\ntypescript=${ts}\nsource=${source}\n`;
+
+describe("plan-review workflow, run under a stub runtime", () => {
+  test("Rails plan spawns DHH, Kieran and code-simplicity", async () => {
+    const r = await runWorkflow({ probe: probe("yes", "no") });
+    expect(r.reviewers).toEqual([ID.dhh, ID.kieran, ID.simp]);
+    expect(r.report.stack).toEqual({ rails: true, typescript: false, source: "plan" });
+    expect(r.report.panel.simplification).toEqual(["dhh-rails", "code-simplicity"]);
+    expect(r.report.panel.correctness).toEqual(["kieran-rails"]);
   });
 
-  test("every agentType the panel can name is an agent file in this plugin", () => {
-    for (const id of [
-      "soleur:engineering:review:dhh-rails-reviewer",
-      "soleur:engineering:review:kieran-rails-reviewer",
-      "soleur:engineering:review:typescript-reviewer",
-      "soleur:engineering:review:architecture-strategist",
-      "soleur:engineering:review:code-simplicity-reviewer",
+  test("TypeScript plan spawns typescript-reviewer on the correctness axis", async () => {
+    const r = await runWorkflow({ probe: probe("no", "yes") });
+    expect(r.reviewers).toEqual([ID.ts, ID.simp]);
+    expect(r.report.panel.correctness).toEqual(["typescript"]);
+  });
+
+  test("a plan that is neither spawns architecture-strategist", async () => {
+    const r = await runWorkflow({ probe: probe("no", "no") });
+    expect(r.reviewers).toEqual([ID.arch, ID.simp]);
+  });
+
+  test("unusable probe → architecture + code-simplicity, source=failed, a warning", async () => {
+    const r = await runWorkflow({ probe: "ERROR: detect-stack.sh: No such file" });
+    expect(r.reviewers).toEqual([ID.arch, ID.simp]);
+    expect(r.report.stack.source).toBe("failed");
+    expect(r.logs.some((l) => l.startsWith("⚠ detect-stack.sh output unusable"))).toBe(true);
+  });
+
+  test("a probe answered from the repository root is flagged", async () => {
+    const r = await runWorkflow({ probe: probe("yes", "no", "repo-root") });
+    expect(r.reviewers).toEqual([ID.dhh, ID.kieran, ID.simp]);
+    expect(r.logs.some((l) => l.startsWith("⚠ detect-stack.sh could not read the plan"))).toBe(true);
+  });
+
+  test("threshold adds architecture + spec-flow, each once", async () => {
+    const rails = await runWorkflow({ probe: probe("yes", "no"), threshold: true });
+    expect(rails.reviewers).toEqual([ID.dhh, ID.kieran, ID.simp, ID.arch, ID.flow]);
+    const neither = await runWorkflow({ probe: probe("no", "no"), threshold: true });
+    expect(neither.reviewers).toEqual([ID.arch, ID.simp, ID.flow]);
+  });
+
+  test("the detect step runs the plugin's script on the plan and must return stackProbe", async () => {
+    const r = await runWorkflow({ probe: probe("no", "no") });
+    expect(r.detect.prompt).toContain('bash "/opt/soleur/scripts/detect-stack.sh" --plan "kb/plan.md"');
+    expect(r.detect.schema?.required).toContain("stackProbe");
+  });
+
+  test("without an absolute pluginRoot nothing is run and the stack falls back", async () => {
+    for (const args of [
+      { plan: "kb/plan.md" },
+      { plan: "kb/plan.md", pluginRoot: "plugins/soleur" },
+      { plan: "kb/plan.md", pluginRoot: "${CLAUDE_PLUGIN_ROOT}" },
+      "kb/plan.md",
     ]) {
+      const r = await runWorkflow({ probe: "ERROR: no absolute pluginRoot was passed", args });
+      expect(r.detect.prompt).not.toContain("detect-stack.sh");
+      expect(r.detect.prompt).toContain("ERROR: no absolute pluginRoot was passed");
+      expect(r.reviewers).toEqual([ID.arch, ID.simp]);
+    }
+  });
+
+  test("every agentType the workflow spawns is an agent file in this plugin", async () => {
+    const seen = new Set<string>();
+    for (const [rails, ts] of [
+      ["yes", "no"],
+      ["no", "yes"],
+      ["no", "no"],
+      ["yes", "yes"],
+    ]) {
+      for (const r of [await runWorkflow({ probe: probe(rails, ts) }), await runWorkflow({ probe: probe(rails, ts), threshold: true })]) {
+        for (const id of r.reviewers) seen.add(id!);
+      }
+    }
+    expect(seen.size).toBe(6);
+    for (const id of seen) {
       const file = resolve(PLUGIN_ROOT, "agents", ...id.replace(/^soleur:/, "").split(":")) + ".md";
       expect(existsSync(file), `${id} has no agent file at ${file}`).toBe(true);
     }
   });
-
-  test("the detect step relays detect-stack.sh output and the report carries the stack", () => {
-    expect(src).toMatch(/stackProbe:\s*\{\s*type:\s*'string'/);
-    expect(src).toContain("scripts/detect-stack.sh");
-    expect(src).toMatch(/^\s*stack,\s*$/m);
-  });
 });
 
-describe("plan-review SKILL.md and review SKILL.md text", () => {
-  const skill = readFileSync(SKILL, "utf-8");
-  const review = readFileSync(REVIEW_SKILL, "utf-8");
+describe("plan-review SKILL.md, review SKILL.md and the typescript-reviewer text", () => {
+  // HTML comments are removed first so a commented-out line cannot satisfy a pin.
+  const strip = (s: string) => s.replace(/<!--[\s\S]*?-->/g, "");
+  const skill = strip(readFileSync(SKILL, "utf-8"));
+  const review = strip(readFileSync(REVIEW_SKILL, "utf-8"));
 
-  test("the fixed Rails panel line is gone", () => {
-    expect(skill).not.toContain(
-      "Have soleur:engineering:review:dhh-rails-reviewer soleur:engineering:review:kieran-rails-reviewer soleur:engineering:review:code-simplicity-reviewer review this plan in parallel.",
-    );
+  test("no line names the old fixed Rails panel", () => {
+    for (const line of skill.split("\n")) {
+      const fixed = line.includes(ID.dhh) && line.includes(ID.kieran) && line.includes(ID.simp);
+      expect(fixed, `fixed panel line: ${line}`).toBe(false);
+    }
     expect(skill).not.toMatch(/^description:.*spawns DHH, Kieran/m);
   });
 
@@ -161,10 +284,44 @@ describe("plan-review SKILL.md and review SKILL.md text", () => {
     expect(skill).toMatch(/^\s*bash "\$\{CLAUDE_PLUGIN_ROOT\}\/scripts\/detect-stack\.sh" --plan /m);
   });
 
+  test("the mapping table has one row per signal", () => {
+    const rows: Array<[string, string[]]> = [
+      ["`rails=yes`", [ID.dhh, ID.kieran]],
+      ["`typescript=yes`", [ID.ts]],
+      ["both `no`", [ID.arch]],
+      ["always", [ID.simp]],
+    ];
+    for (const [signal, ids] of rows) {
+      const row = skill.split("\n").find((l) => l.startsWith(`| ${signal}`));
+      expect(row, `no table row for ${signal}`).toBeDefined();
+      for (const id of ids) expect(row).toContain(id);
+      for (const other of Object.values(ID)) if (!ids.includes(other)) expect(row).not.toContain(other);
+    }
+  });
+
+  test("a failed script falls back to architecture + code-simplicity, not a model judgement", () => {
+    const line = skill.split("\n").find((l) => l.includes("If the script cannot run"));
+    expect(line).toBeDefined();
+    expect(line).toContain(`spawn ${ID.arch} + ${ID.simp}`);
+    expect(line).not.toMatch(/yourself, and say/);
+  });
+
+  test("the threshold paragraph adds architecture-strategist once and spec-flow", () => {
+    const line = skill.split("\n").find((l) => l.startsWith("When the plan declares `Brand-survival threshold"));
+    expect(line).toBeDefined();
+    expect(line).toContain(`${ID.arch} (once, if not already in the panel)`);
+    expect(line).toContain(ID.flow);
+  });
+
+  test("typescript-reviewer has a plan-review exception for reviewing without a diff", () => {
+    const agent = readFileSync(TS_AGENT, "utf-8");
+    expect(agent).toMatch(/^\*\*Exception — `plan-review`:\*\* there is no diff yet\./m);
+  });
+
   test("review's Rails predicate and its pointer to detect-stack.sh sit together", () => {
     const at = review.indexOf("Gemfile AND config/routes.rb exist at repo root");
     expect(at).toBeGreaterThan(-1);
     const block = review.slice(at, at + 600);
-    expect(block).toContain("scripts/detect-stack.sh");
+    expect(block).toContain('detect-stack.sh"` prints `rails=yes` exactly when this check holds');
   });
 });

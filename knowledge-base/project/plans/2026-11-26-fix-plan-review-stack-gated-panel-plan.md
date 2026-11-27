@@ -53,8 +53,11 @@ soleur:engineering:review:code-simplicity-reviewer review this plan in parallel.
 'kieran-rails', 'code-simplicity']`), `plugins/soleur/skills/review/SKILL.md` ("If project is a Rails
 app (Gemfile AND config/routes.rb exist at repo root)"), `review.workflow.js` › `conditionalDimensions()`
 (`t.isRailsApp && t.hasRubyChange`). The premise holds: plan review has no stack gate. ADR corpus
-grep for the mechanism (stack detection / panel composition) found no decision covering it; ADR-084
-(decision classes) and ADR-176 (mechanism minimality) govern the surrounding skill and are not changed.
+grep for the mechanism (stack detection / panel composition) found no decision covering plan review;
+ADR-084 (decision classes) governs the surrounding skill and is not changed. ADR-267 (code review's
+risk-tiered panel and fix-round seats) owns the TypeScript path set (`TS_RE` in
+`review/scripts/fix-round-seats.sh`, "one map, two consumers"); this plan reuses that set and a parity
+test pins it (added at review).
 `typescript-reviewer.md` is absent on `main` (expected — sibling branch).
 
 **Property List (Phase 0.6b).**
@@ -168,8 +171,8 @@ rather than patched. v1 → v2:
 - **Cut** the corpus-derived heading allowlist, the first-token-per-line rule, path normalisation, the
   ancestor walk / planned-Rails-app case, the nested-tsconfig fallback, the five `source` values and the
   four-step root resolution. The script is now one predicate plus two suffix scans.
-- **Rails** = review's exact predicate at the repository root AND a Ruby file in the plan
-  (`isRailsApp && hasRubyChange`). A Rails app the plan creates inside a non-Rails repo, or one living
+- **Rails** = review's predicate at the repository root AND a Ruby file in the plan — the same
+  conjunction as review's `isRailsApp && hasRubyChange`, with a wider Ruby-file set. A Rails app the plan creates inside a non-Rails repo, or one living
   in a monorepo subdirectory, gets no Rails reviewers — the same answer code review gives.
 - **Token scan:** every `.rb`/`.erb`/`.rake`/`Gemfile` and `.ts`/`.tsx`/`.mts`/`.cts`/`tsconfig*.json`
   token inside "Files to …" sections; if the plan has no such section, the whole plan. Code fences are
@@ -226,7 +229,6 @@ source=plan|repo-root
 ### Panel mapping and probe parsing — `plugins/soleur/skills/plan-review/lib/eng-panel.mjs`
 
 ```js
-export const ENG_PANEL_KEYS = ['dhh-rails', 'kieran-rails', 'typescript', 'architecture', 'code-simplicity']
 export function parseStackProbe(text) {
   // finds ^rails=(yes|no)$ and ^typescript=(yes|no)$ on any trimmed line (ignores fences, blank and
   // other lines); returns { rails, typescript, source } or null when either key is missing
@@ -291,7 +293,7 @@ the axes by role, not by a fixed 3-agent / 5-agent count.
 ## Files to Create
 
 - `plugins/soleur/scripts/detect-stack.sh` — shared stack-signal script.
-- `plugins/soleur/skills/plan-review/lib/eng-panel.mjs` — `parseStackProbe`, `computeEngPanel`, `ENG_PANEL_KEYS`.
+- `plugins/soleur/skills/plan-review/lib/eng-panel.mjs` — `parseStackProbe`, `computeEngPanel` (`ENG_PANEL_KEYS` dropped at review: no runtime consumer).
 - `plugins/soleur/test/detect-stack.test.ts` — script behaviour (synthesized fixtures in temp dirs).
 - `plugins/soleur/test/plan-review-eng-panel.test.ts` — lib table tests, workflow parity, skill-text pins.
 
@@ -321,8 +323,8 @@ the axes by role, not by a fixed 3-agent / 5-agent count.
 `gh issue list --label code-review` returned 401 (read-only sandbox token); the search API fallback
 (`gh api search/issues`, per-path queries) found three open code-review issues whose bodies mention a
 file this plan edits, none about the panel: #8881 (test-scripts shard rebalance; mentions
-`review/SKILL.md` and `plan/SKILL.md`), #3150 (scheduled-audit composite action; `review/SKILL.md`),
-#4133 (Observability-block schema parity test; `plan/SKILL.md`). Disposition: **acknowledge** all
+`review/SKILL.md` and `plan/SKILL.md`), #3150 (scheduled-audit composite action; matched a per-path
+query, body names no file this plan edits), #4133 (Observability-block schema parity test; `plan/SKILL.md`). Disposition: **acknowledge** all
 three — different concerns; this plan adds one line to `review/SKILL.md` and edits one bullet in `plan/SKILL.md`.
 
 ## User-Brand Impact
@@ -368,7 +370,7 @@ discoverability_test:
 
 **Property.** The probe parse and the panel the Workflow port computes are those of the tested lib.
 
-**Assembly.** Two copies of `ENG_PANEL_KEYS`, `parseStackProbe` and `computeEngPanel`:
+**Assembly.** Two copies of `parseStackProbe` and `computeEngPanel`:
 `plugins/soleur/skills/plan-review/lib/eng-panel.mjs` (tested) and
 `plugins/soleur/skills/plan-review/workflows/plan-review.workflow.js` (runs). The chokepoint is the
 workflow's single `engPanel` construction from `computeEngPanel(stack)`.
@@ -446,16 +448,16 @@ One PR. The script, mapping, skill text and tests change together.
 
 ## Acceptance Criteria
 
-- [ ] AC1: Synthesized Rails repo (`Gemfile`, `config/routes.rb`) + plan whose `## Files to Edit` lists `app/models/user.rb` → `rails=yes`, `typescript=no`, `source=plan`; `computeEngPanel` → `['dhh-rails', 'kieran-rails', 'code-simplicity']`.
-- [ ] AC2: Synthesized repo with `tsconfig.json` + plan listing `app/page.tsx` → `rails=no`, `typescript=yes`; panel `['typescript', 'code-simplicity']`.
-- [ ] AC3: TS plan in a Rails repo → `rails=no typescript=yes`; Ruby gem (Gemfile, no routes) + `.rb` plan → `rails=no`; Python plan → `rails=no typescript=no`, panel `['architecture', 'code-simplicity']`; plain `.js` plan → `typescript=no`; a fenced `import "./x.ts"` in a Python plan → `typescript=no`; a plan with no "Files to" section whose prose names `src/a.ts` → `typescript=yes`; a "Files to Read" section listing `a.ts` beside a "Files to Edit" listing `a.py` → `typescript=no`.
-- [ ] AC4: No `--plan` in a Rails repo → `rails=yes`, `source=repo-root`; unreadable plan → `source=repo-root`, exit 0, `detect-stack:` on stderr; unknown flag → exit 2.
-- [ ] AC5: `parseStackProbe` returns signals for real script output, output wrapped in a code fence, and output with a trailing blank line; returns `null` for empty text, an `ERROR:` line, or a missing `typescript=` line.
-- [ ] AC6: The workflow's inlined copies normalize identical to the lib; the workflow has no literal `BASELINE_PANEL` array; every `ENG_PANEL_KEYS` entry has a `REVIEWERS` entry whose `agentType` string appears in the workflow.
-- [ ] AC7: `plugins/soleur/skills/plan-review/SKILL.md` no longer contains "Have soleur:engineering:review:dhh-rails-reviewer soleur:engineering:review:kieran-rails-reviewer soleur:engineering:review:code-simplicity-reviewer review this plan in parallel."; it contains a `## Stack-gated engineering panel` heading and the `detect-stack.sh` invocation; `review/SKILL.md` contains both "Gemfile AND config/routes.rb exist at repo root" and `detect-stack.sh`.
-- [ ] AC8: `bun plugins/soleur/scripts/sync-cursor-name-map.ts --check` prints `cursor-name-map ok`; `bun test plugins/soleur/test/components.test.ts plugins/soleur/test/plan-review-named-panel.test.ts plugins/soleur/test/plan-scope-check.test.ts plugins/soleur/test/workflow-model-pins.test.ts plugins/soleur/test/harness-model-map.test.ts plugins/soleur/test/detect-stack.test.ts plugins/soleur/test/plan-review-eng-panel.test.ts` passes; `bash plugins/soleur/test/cto-interface-selector.test.sh` passes; `python3 scripts/lint-skill-body-budget.py --base origin/main` passes.
-- [ ] AC9: `git grep -n -e 'DHH+Kieran+Simplicity' -e 'DHH/Kieran/Simplicity' -e 'DHH Rails Reviewer (challenges' -e 'It spawns DHH, Kieran' -- plugins/soleur/skills plugins/soleur/cursor` prints nothing.
-- [ ] AC10: After merging `fix2-typescript-node-skill-reviewer`, a test asserts every eng-panel `agentType` resolves to a file under `plugins/soleur/agents/`; if the sibling has not committed the agent by the end of the run, the report says `NEEDS-MERGE: fix2-typescript-node-skill-reviewer` and that one assertion is added by the coordinator's stacking.
+- [x] AC1: Synthesized Rails repo (`Gemfile`, `config/routes.rb`) + plan whose `## Files to Edit` lists `app/models/user.rb` → `rails=yes`, `typescript=no`, `source=plan`; `computeEngPanel` → `['dhh-rails', 'kieran-rails', 'code-simplicity']`.
+- [x] AC2: Synthesized repo with `tsconfig.json` + plan listing `app/page.tsx` → `rails=no`, `typescript=yes`; panel `['typescript', 'code-simplicity']`.
+- [x] AC3: TS plan in a Rails repo → `rails=no typescript=yes`; Ruby gem (Gemfile, no routes) + `.rb` plan → `rails=no`; Python plan → `rails=no typescript=no`, panel `['architecture', 'code-simplicity']`; plain `.js` plan → `typescript=no`; a fenced `import "./x.ts"` in a Python plan → `typescript=no`; a plan with no "Files to" section whose prose names `src/a.ts` → `typescript=yes`; a "Files to Read" section listing `a.ts` beside a "Files to Edit" listing `a.py` → `typescript=no`.
+- [x] AC4: No `--plan` in a Rails repo → `rails=yes`, `source=repo-root`; unreadable plan → `source=repo-root`, exit 0, `detect-stack:` on stderr; unknown flag → exit 2.
+- [x] AC5: `parseStackProbe` returns signals for real script output, output wrapped in a code fence, and output with a trailing blank line; returns `null` for empty text, an `ERROR:` line, or a missing `typescript=` line.
+- [x] AC6: The workflow's inlined copies normalize identical to the lib; the workflow has no literal `BASELINE_PANEL` array; run under a stub runtime, the workflow spawns the mapped reviewers for Rails, TypeScript, neither, a failed probe and the threshold, and every `agentType` it spawns resolves to an agent file (revised at review; `ENG_PANEL_KEYS` dropped).
+- [x] AC7: `plugins/soleur/skills/plan-review/SKILL.md` no longer contains "Have soleur:engineering:review:dhh-rails-reviewer soleur:engineering:review:kieran-rails-reviewer soleur:engineering:review:code-simplicity-reviewer review this plan in parallel."; it contains a `## Stack-gated engineering panel` heading and the `detect-stack.sh` invocation; `review/SKILL.md` contains both "Gemfile AND config/routes.rb exist at repo root" and `detect-stack.sh`.
+- [x] AC8: `bun plugins/soleur/scripts/sync-cursor-name-map.ts --check` prints `cursor-name-map ok`; `bun test plugins/soleur/test/components.test.ts plugins/soleur/test/plan-review-named-panel.test.ts plugins/soleur/test/plan-scope-check.test.ts plugins/soleur/test/workflow-model-pins.test.ts plugins/soleur/test/harness-model-map.test.ts plugins/soleur/test/detect-stack.test.ts plugins/soleur/test/plan-review-eng-panel.test.ts` passes; `bash plugins/soleur/test/cto-interface-selector.test.sh` passes; `python3 scripts/lint-skill-body-budget.py --base origin/main` passes.
+- [x] AC9: `git grep -n -e 'DHH+Kieran+Simplicity' -e 'DHH/Kieran/Simplicity' -e 'DHH Rails Reviewer (challenges' -e 'It spawns DHH, Kieran' -- plugins/soleur/skills plugins/soleur/cursor` prints nothing.
+- [x] AC10: After merging `fix2-typescript-node-skill-reviewer`, a test asserts every eng-panel `agentType` resolves to a file under `plugins/soleur/agents/`; if the sibling has not committed the agent by the end of the run, the report says `NEEDS-MERGE: fix2-typescript-node-skill-reviewer` and that one assertion is added by the coordinator's stacking.
 
 ## Test Scenarios
 

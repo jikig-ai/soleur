@@ -34,6 +34,11 @@ of the change.
 Leave general security, performance and architecture to their own reviewers; report them only when
 the cause is TypeScript-specific (for example an `as` cast that hides an unvalidated request body).
 
+**Exception — `plan-review`:** there is no diff yet. Review the plan instead: its TypeScript files
+(in the "Files to ..." sections) and the design it proposes for them. Apply the checks below to the
+planned types, module boundaries, async and error handling, and tooling choices. Do not run
+`git diff` and do not report that the diff is empty.
+
 ## 3. Check, in priority order
 
 **P1 — bugs and runtime risk**

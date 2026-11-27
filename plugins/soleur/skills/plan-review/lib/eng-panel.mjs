@@ -3,7 +3,7 @@
 //
 // PURE functions, kept importable so they are testable without live agents.
 // The Workflow runtime cannot import, so `plan-review.workflow.js` carries a
-// LOGIC-IDENTICAL copy of ENG_PANEL_KEYS, parseStackProbe and computeEngPanel;
+// LOGIC-IDENTICAL copy of parseStackProbe and computeEngPanel;
 // `plugins/soleur/test/plan-review-eng-panel.test.ts` normalizes away comments,
 // `export` and whitespace and asserts the copies match.
 //
@@ -11,16 +11,14 @@
 // prints `rails=yes|no`, `typescript=yes|no` and `source=plan|repo-root`.
 // ---------------------------------------------------------------------------
 
-// The engineering panel keys, in stable output order.
-export const ENG_PANEL_KEYS = ['dhh-rails', 'kieran-rails', 'typescript', 'architecture', 'code-simplicity']
-
 /**
  * Read detect-stack.sh output as a model relayed it. Lenient about wrapping
  * (code fences, blank lines, prose around it); strict about the two values.
  *
  * @param {string} text - the script's stdout, possibly wrapped
- * @returns {{rails: boolean, typescript: boolean, source: string} | null}
- *   null when either `rails=` or `typescript=` is missing or malformed
+ * @returns {{rails: boolean, typescript: boolean, source: 'plan' | 'repo-root' | 'unknown'} | null}
+ *   null when either `rails=` or `typescript=` is missing or malformed; the
+ *   first line for each key wins
  */
 export function parseStackProbe(text) {
   const found = {}
@@ -32,7 +30,8 @@ export function parseStackProbe(text) {
   const rails = yesNo(found.rails)
   const typescript = yesNo(found.typescript)
   if (rails === null || typescript === null) return null
-  return { rails, typescript, source: found.source || 'unknown' }
+  const source = found.source === 'plan' || found.source === 'repo-root' ? found.source : 'unknown'
+  return { rails, typescript, source }
 }
 
 /**
@@ -41,8 +40,8 @@ export function parseStackProbe(text) {
  * architecture-strategist as the correctness seat (CTO ruling); always
  * code-simplicity.
  *
- * @param {{rails?: boolean, typescript?: boolean}} signals
- * @returns {string[]} keys from ENG_PANEL_KEYS, stable order
+ * @param {{rails?: boolean, typescript?: boolean} | null | undefined} signals
+ * @returns {string[]} REVIEWERS keys in the workflow, stable order
  */
 export function computeEngPanel(signals) {
   const s = signals || {}

@@ -3,15 +3,16 @@
 // Rails = review's predicate (Gemfile AND config/routes.rb at the repository root)
 // AND a Ruby file in the plan. TypeScript = a TypeScript file in the plan. Without
 // a readable plan the repository root decides. Every fixture is synthesized in a
-// temp dir (cq-test-fixtures-synthesized-only) and every run passes --root, so no
+// temp dir (cq-test-fixtures-synthesized-only). Every run passes --root except the
+// one that checks the default, which runs inside its own fresh git repository, so no
 // git process is spawned against the contributor's repository.
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, join, resolve } from "path";
 import { gitCleanEnv } from "./lib/git-clean-env";
-import { computeEngPanel } from "../skills/plan-review/lib/eng-panel.mjs";
+import { computeEngPanel, parseStackProbe } from "../skills/plan-review/lib/eng-panel.mjs";
 
 const SCRIPT = resolve(import.meta.dir, "../scripts/detect-stack.sh");
 const roots: string[] = [];
@@ -43,8 +44,8 @@ interface Run {
   sig: Record<string, string>;
 }
 
-function run(args: string[]): Run {
-  const r = spawnSync("bash", [SCRIPT, ...args], { env: gitCleanEnv(), encoding: "utf8" });
+function run(args: string[], cwd?: string): Run {
+  const r = spawnSync("bash", [SCRIPT, ...args], { env: gitCleanEnv(), encoding: "utf8", cwd });
   const sig: Record<string, string> = {};
   for (const line of (r.stdout || "").split("\n")) {
     const m = line.match(/^(rails|typescript|source)=(.*)$/);
@@ -66,8 +67,8 @@ function expectSignals(r: Run, rails: string, typescript: string, source: string
   expect(r.stdout).toBe(`rails=${rails}\ntypescript=${typescript}\nsource=${source}\n`);
 }
 
-const panelOf = (r: Run) =>
-  computeEngPanel({ rails: r.sig.rails === "yes", typescript: r.sig.typescript === "yes" });
+// The same path the Workflow port takes: parse the stdout, then map it.
+const panelOf = (r: Run) => computeEngPanel(parseStackProbe(r.stdout));
 
 describe("detect-stack.sh — the panel for a Rails plan and for a TypeScript plan", () => {
   test("Rails plan in a Rails repo → DHH, Kieran, code-simplicity", () => {
@@ -170,6 +171,98 @@ describe("detect-stack.sh — what the plan scan reads", () => {
   });
 });
 
+describe("detect-stack.sh — section, fence and token edge cases", () => {
+  test("a sub-section inside a Files section is still read", () => {
+    const plan = "## Files to Edit\n\n### Backend\n\n- `app/models/a.rb`\n\n## Notes\n\nx\n";
+    expectSignals(detect(repo(RAILS), plan), "yes", "no", "plan");
+  });
+
+  test("a nested Files heading does not cut the outer section short", () => {
+    const plan = "## Files to Edit\n\n### Files to create\n\n- `a.py`\n\n### Backend\n\n- `app/b.rb`\n";
+    expectSignals(detect(repo(RAILS), plan), "yes", "no", "plan");
+  });
+
+  test("a file named in a heading inside a Files section counts", () => {
+    const plan = "## Files to Edit\n\n### `app/u.rb`\n\nadd a scope\n";
+    expectSignals(detect(repo(RAILS), plan), "yes", "no", "plan");
+  });
+
+  test("a shallower heading ends a deeper Files section", () => {
+    const plan = "### Files to Edit\n\n- `a.py`\n\n## Research\n\n- `x.ts`\n";
+    expectSignals(detect(repo({}), plan), "no", "no", "plan");
+  });
+
+  test("a level-1 Files heading is not a section, so the whole plan is read", () => {
+    const plan = "We read `x.ts` first.\n\n# Files to Edit\n\n- `a.py`\n";
+    expectSignals(detect(repo({}), plan), "no", "yes", "plan");
+  });
+
+  test("a singular File to Edit heading is a section", () => {
+    const plan = "## File to Edit\n\n- `a.py`\n\n## Research\n\n- `x.ts`\n";
+    expectSignals(detect(repo({}), plan), "no", "no", "plan");
+  });
+
+  test("Files to Remove and Files Not ... sections are not part of the change", () => {
+    const plan = "## Files to Remove\n\n- `app/a.rb`\n\n## Files Not to Touch\n\n- `app/b.rb`\n\n## Files to Edit\n\n- `a.py`\n";
+    expectSignals(detect(repo(RAILS), plan), "no", "no", "plan");
+    const not = "## Files to Not Touch\n\n- `app/b.rb`\n\n## Files to Edit\n\n- `a.py`\n";
+    expectSignals(detect(repo(RAILS), not), "no", "no", "plan");
+  });
+
+  test("a tilde line inside a backtick fence does not close it", () => {
+    const plan = `## Files to Edit\n\n${FENCE}\n~~~\nimport "./x.ts"\n${FENCE}\n\n- \`a.py\`\n`;
+    expectSignals(detect(repo({}), plan), "no", "no", "plan");
+  });
+
+  test("a shorter fence does not close a longer one", () => {
+    const plan = `## Files to Edit\n\n${FENCE}${"`"}\n${FENCE}\nimport "./x.ts"\n${FENCE}${"`"}\n\n- \`a.py\`\n`;
+    expectSignals(detect(repo({}), plan), "no", "no", "plan");
+  });
+
+  test("a tilde fence is skipped too", () => {
+    const plan = "## Files to Edit\n\n~~~\nimport './x.ts'\n~~~\n\n- `a.py`\n";
+    expectSignals(detect(repo({}), plan), "no", "no", "plan");
+  });
+
+  test("a fence indented four spaces is not a fence", () => {
+    const plan = `## Files to Edit\n\n    ${FENCE}\n- \`a.ts\`\n`;
+    expectSignals(detect(repo({}), plan), "no", "yes", "plan");
+  });
+
+  test("a trailing full stop is not part of the file name", () => {
+    expectSignals(detect(repo({}), "# P\n\nWe change src/a.ts.\n"), "no", "yes", "plan");
+  });
+
+  test(".erb, .rake, .mts and .cts count; Gemfile.lock does not", () => {
+    expectSignals(detect(repo(RAILS), "## Files to Edit\n\n- `app/views/a.html.erb`\n"), "yes", "no", "plan");
+    expectSignals(detect(repo(RAILS), "## Files to Edit\n\n- `lib/tasks/a.rake`\n"), "yes", "no", "plan");
+    expectSignals(detect(repo(RAILS), "## Files to Edit\n\n- `Gemfile.lock`\n"), "no", "no", "plan");
+    expectSignals(detect(repo({}), "## Files to Edit\n\n- `src/a.mts`\n"), "no", "yes", "plan");
+    expectSignals(detect(repo({}), "## Files to Edit\n\n- `src/a.cts`\n"), "no", "yes", "plan");
+  });
+
+  test("a relative plan path that looks like an awk assignment is read as a file", () => {
+    const root = repo({ "a=b.md": "## Files to Edit\n\n- `src/a.ts`\n" });
+    expectSignals(run(["--root", root, "--plan", "a=b.md"], root), "no", "yes", "plan");
+  });
+
+  test("the TypeScript set matches review's TS_RE (ADR-267)", () => {
+    const seats = readFileSync(resolve(import.meta.dir, "../skills/review/scripts/fix-round-seats.sh"), "utf8");
+    const m = seats.match(/^TS_RE='([^']+)'$/m);
+    expect(m).not.toBeNull();
+    const tsRe = new RegExp(m![1]);
+    const corpus = [
+      "a.ts", "a.tsx", "a.mts", "a.cts", "a.d.ts", "tsconfig.json", "tsconfig.build.json",
+      "pkg/tsconfig.json", "tsconfig-base.json", "a.js", "a.mjs", "a.tsv", "ts", "a.ts.bak", "mytsconfig.json",
+    ];
+    const root = repo({});
+    for (const tok of corpus) {
+      const r = detect(root, `## Files to Edit\n\n- \`${tok}\`\n`);
+      expect(r.sig.typescript, tok).toBe(tsRe.test(tok) ? "yes" : "no");
+    }
+  });
+});
+
 describe("detect-stack.sh — repository-root answer", () => {
   test("no --plan in a Rails repo → the root predicate", () => {
     expectSignals(run(["--root", repo(RAILS)]), "yes", "no", "repo-root");
@@ -184,6 +277,30 @@ describe("detect-stack.sh — repository-root answer", () => {
     const r = run(["--root", root, "--plan", join(root, "missing.md")]);
     expectSignals(r, "yes", "no", "repo-root");
     expect(r.stderr).toContain("detect-stack:");
+  });
+
+  test("a plan that cannot be read → repo-root answer, exit 0", () => {
+    if (process.getuid && process.getuid() === 0) return; // root reads a mode-000 file
+    const root = repo(RAILS);
+    const p = join(root, "locked.md");
+    writeFileSync(p, "## Files to Edit\n\n- `a.ts`\n");
+    chmodSync(p, 0o000);
+    const r = run(["--root", root, "--plan", p]);
+    expectSignals(r, "yes", "no", "repo-root");
+    expect(r.stderr).toContain("plan not readable");
+  });
+
+  test("without --root the git top level of the working directory decides", () => {
+    const root = repo(RAILS);
+    spawnSync("git", ["init", "-q", root], { env: gitCleanEnv() });
+    mkdirSync(join(root, "app"), { recursive: true });
+    expectSignals(run([], join(root, "app")), "yes", "no", "repo-root");
+  });
+
+  test("--plan with no value → exit 2", () => {
+    const r = run(["--root", repo({}), "--plan"]);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain("--plan needs a file");
   });
 
   test("unknown flag → exit 2", () => {
