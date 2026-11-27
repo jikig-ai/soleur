@@ -148,7 +148,7 @@ Before spawning review agents, classify the PR to right-size the panel.
 
    The "zero source-code extensions" guard on `deletion-dominated` closes a piggyback class: a 1000-line cleanup PR that adds a 50-line `.ts` file would otherwise route to 2 agents and bypass pattern-recognition / code-quality / architecture / data-integrity / performance / agent-native review on the new source file. Mirroring `lockfile-only`'s `$has_source` empty requirement keeps the savings on legitimate orphan-cleanup PRs while routing any deletion-dominated PR with new source code through the full 8-agent path.
 
-   Source-code extensions: `.ts`, `.tsx`, `.js`, `.jsx`, `.rb`, `.py`, `.go`, `.rs`, `.swift`, `.kt`, `.java`, `.c`, `.cpp`, `.cs`, `.php`, `.sh`, `.bash`, `.zsh`, `.mjs`, `.cjs` — any file containing executable logic. Non-code: `.md`, `.txt`, `.yml`, `.yaml`, `.toml`, `.json`, `.css`, `.html`, `.njk`, `.svg`, `.png`, `.jpg`, `.gif`, `.pen`, `LICENSE`, `CHANGELOG*`, `.github/**` workflow files, and plugin/agent/skill definition files (`plugins/**/*.md`, `agents/**/*.md`).
+   Source-code extensions: `.ts`, `.tsx`, `.js`, `.jsx`, `.rb`, `.py`, `.go`, `.rs`, `.swift`, `.kt`, `.java`, `.c`, `.cpp`, `.cs`, `.php`, `.sh`, `.bash`, `.zsh`, `.mjs`, `.cjs`, `.mts`, `.cts` — any file containing executable logic. Non-code: `.md`, `.txt`, `.yml`, `.yaml`, `.toml`, `.json`, `.css`, `.html`, `.njk`, `.svg`, `.png`, `.jpg`, `.gif`, `.pen`, `LICENSE`, `CHANGELOG*`, `.github/**` workflow files, and plugin/agent/skill definition files (`plugins/**/*.md`, `agents/**/*.md`).
 
    Compute the predicates inline (`set -uo pipefail` — drop the `e` so legitimately-empty greps don't abort):
 
@@ -161,7 +161,7 @@ Before spawning review agents, classify the PR to right-size the panel.
 
    LOCKFILE_RE='(^|/)(package-lock\.json|bun\.lock|yarn\.lock|Cargo\.lock|go\.sum|Gemfile\.lock|poetry\.lock|uv\.lock)$'
    ALLOWED_NONLOCK_RE='^(knowledge-base/|.*\.md$)'
-   SOURCE_RE='\.(ts|tsx|js|jsx|rb|py|go|rs|swift|kt|java|c|cpp|cs|php|sh|bash|zsh|mjs|cjs)$'
+   SOURCE_RE='\.(ts|tsx|js|jsx|rb|py|go|rs|swift|kt|java|c|cpp|cs|php|sh|bash|zsh|mjs|cjs|mts|cts)$'
 
    non_lock_files=$(grep -vE "$LOCKFILE_RE" "$REVIEW_TMP/review-changed.txt" || true)
    non_lock_non_doc=$(printf '%s\n' "$non_lock_files" | grep -vE "$ALLOWED_NONLOCK_RE" | grep -v '^$' || true)
@@ -280,7 +280,7 @@ These agents run ONLY when the PR matches the criteria below:
 - `soleur:engineering:review:kieran-rails-reviewer`: Strict Rails conventions, naming clarity, controller complexity, Turbo patterns
 - `soleur:engineering:review:dhh-rails-reviewer`: Rails philosophy adherence, JavaScript framework contamination, unnecessary abstraction
 
-**If the diff touches TypeScript** (`TS_RE` arm): run `bash "${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/fix-round-seats.sh" --files "$(cat "$REVIEW_TMP/review-changed.txt")"`; output listing the seat of soleur:engineering:review:typescript-reviewer, or a missing or empty `review-changed.txt` (fail toward review), spawns:
+**If the diff touches TypeScript** (`TS_RE` arm): run `REVIEW_TMP="$(git rev-parse --git-dir)"; bash "${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/fix-round-seats.sh" --files "$(cat "$REVIEW_TMP/review-changed.txt")"`; output listing the seat of soleur:engineering:review:typescript-reviewer, a non-zero exit, or a missing or empty `review-changed.txt` (fail toward review) spawns:
 
 14. Task soleur:engineering:review:typescript-reviewer(PR content) - TypeScript/Node.js conventions per the `typescript-node` skill
 

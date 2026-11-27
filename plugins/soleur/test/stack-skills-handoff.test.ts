@@ -22,7 +22,8 @@ const TS_SKILL = read("skills/typescript-node/SKILL.md");
 const TS_AGENT = read("agents/engineering/review/typescript-reviewer.md");
 
 function section(src: string, heading: string): string {
-  const start = src.indexOf(heading);
+  const at = src.indexOf(`\n${heading}\n`);
+  const start = at === -1 ? -1 : at + 1;
   expect(start, `heading present: ${heading}`).toBeGreaterThanOrEqual(0);
   const next = src.indexOf("\n## ", start + heading.length);
   return next === -1 ? src.slice(start) : src.slice(start, next);
@@ -43,6 +44,9 @@ describe("built-in stack-skill hand-off", () => {
     const skills = [...step0.matchAll(/^\|[^\n]*\|\s*`soleur:([a-z0-9-]+)`\s*\|\s*$/gm)].map((m) => m[1]);
     expect(skills.length, "Step 0 table has at least one row").toBeGreaterThanOrEqual(1);
     expect(skills).toContain("typescript-node");
+    const tsRow = step0.split("\n").find((l) => l.includes("`soleur:typescript-node`"))!;
+    expect(tsRow).toContain("tsconfig.json");
+    expect(tsRow).toContain('"typescript":');
     for (const name of skills) {
       expect(existsSync(resolve(PLUGIN_ROOT, `skills/${name}/SKILL.md`)), `skill ${name} exists`).toBe(true);
     }
@@ -63,6 +67,16 @@ describe("built-in stack-skill hand-off", () => {
   test("work loads the plan's `## Stack Skills` and passes them to fan-out subagents", () => {
     expect(WORK).toMatch(/^ {3}- Review any references or links provided in the plan; load its `## Stack Skills`$/m);
     expect(FANOUT).toMatch(/^STACK SKILLS:\n\[The plan's ## Stack Skills bullets/m);
+  });
+
+  test("review block 14 runs the path map over the changed-file list and fails toward review", () => {
+    const REVIEW = read("skills/review/SKILL.md");
+    const line = REVIEW.split("\n").find((l) => l.startsWith("**If the diff touches TypeScript**"));
+    expect(line, "block 14 heading line").toBeDefined();
+    expect(line!).toContain('REVIEW_TMP="$(git rev-parse --git-dir)"');
+    expect(line!).toContain('skills/review/scripts/fix-round-seats.sh" --files "$(cat "$REVIEW_TMP/review-changed.txt")"');
+    expect(line!).toContain("a non-zero exit, or a missing or empty `review-changed.txt`");
+    expect(REVIEW).toMatch(/^14\. Task soleur:engineering:review:typescript-reviewer\(PR content\)/m);
   });
 
   test("the skill's formatter contract section exists once with every role label", () => {

@@ -27,7 +27,8 @@ For each matched skill:
    ```
 
    `soleur:work` loads every skill listed there before writing code, and passes the list to any
-   subagent it spawns. Omit the section when no signature matches.
+   subagent it spawns. Only skills named in the Step 0 table belong there; work ignores any other
+   name. Omit the section when no signature matches.
 
 ## Community discovery (conditional)
 

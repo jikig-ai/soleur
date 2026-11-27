@@ -20,3 +20,15 @@ Control: `fix-round-seats.test.sh` 54 passed, 0 failed (54 assertions); `review-
 
 Axes not mutated: the review SKILL.md block 14 prose (prose path, no executable test; it calls the
 same script the suite tests).
+
+## Review round additions (2026-11-27)
+
+| Row | Mutation | Suite | Result |
+|---|---|---|---|
+| H-1 | drop the work Phase 1 `## Stack Skills` clause | stack-skills-handoff | KILLED |
+| H-2 | point Step 0 at a non-existent skill | stack-skills-handoff | KILLED |
+| H-3 | drop the fan-out `STACK SKILLS:` line | stack-skills-handoff | KILLED |
+| H-4 | restore plan §1.5 "Skip if no uncovered stacks detected" | stack-skills-handoff | KILLED |
+| H-5 | rename the `format-check` role row | stack-skills-handoff | KILLED |
+| W-1 | comment out `if (t.hasTypeScript) dims.push('typescript')` | review-tier-parity (executing) | KILLED |
+| W-2 | comment out the `typescript` DIMENSIONS entry | review-tier-parity (executing) | KILLED |

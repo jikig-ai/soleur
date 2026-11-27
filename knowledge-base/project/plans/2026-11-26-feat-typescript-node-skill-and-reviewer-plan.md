@@ -437,3 +437,21 @@ a TypeScript project carries `## Stack Skills` with `- soleur:typescript-node`.
 - <https://typescript-eslint.io/getting-started/typed-linting>
 - <https://nextjs.org/docs/app/guides/upgrading/version-16>
 - <https://google.github.io/styleguide/tsguide.html>
+
+## Review Round (2026-11-27) — supersedes the plan text above where they differ
+
+- The reviewer runs no project tooling (security P1: configs and committed `node_modules/.bin` are
+  code from the change); it reads conventions from the base branch and CI results for item 9.
+- The `dhh-rails-style` Step 0 row was dropped (no ask); Step 0 uses Glob for files and Grep for the
+  `package.json` key; only Step 0 skills may appear in `## Stack Skills`, and work passes them to
+  fan-out subagents (`work-subagent-fanout.md` brief line).
+- Skill commands use `npx --no-install`; the Biome install adds `typescript @types/node`; the sample
+  `package.json` is one coherent layout; library recipe sets `rootDir`; ESLint config sets
+  `tsconfigRootDir`; the dead `soleur:nextjs-react` pointer was removed.
+- `SOURCE_RE` gains `mts|cts` (review/SKILL.md, fix-round-seats.sh, workflow classify prompt).
+- Review block 14 sets `REVIEW_TMP` itself and spawns on a non-zero exit or a missing/empty list.
+- Tests: the parity test executes the workflow's `conditionalDimensions(mechanicalSurfaces(...))`;
+  ARM 15 gained anchor negatives, RC checks, a `.ts` golden and an `.mts` row (floor 61);
+  new `stack-skills-handoff.test.ts`. ADR-267 got a dated addendum.
+- Byte deltas measured on the final tree: work/SKILL.md +28, plan/SKILL.md −51, review/SKILL.md
+  stays under its ceiling (`lint-skill-body-budget.py --base origin/main` OK).

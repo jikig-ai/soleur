@@ -82,18 +82,17 @@ assert "migration path emits deployment-verification-agent" \
 # ── ARM 2: floor — an unmatched source path still emits code-quality-analyst ──
 # `scripts/lib/` hits no area arm (not web-platform, not plugins/soleur), so the
 # only mapped seat is the deterministic SAST one — the floor must still fire.
-run floor --files 'scripts/lib/foo.ts'
+run floor --files 'scripts/lib/foo.py'
 assert "unmatched source emits code-quality floor" \
   '[[ "$RC" -eq 0 ]] && grep -qx "code-quality-analyst" <<<"$OUT"' "rc=$RC out=$OUT"
 assert "unmatched source also emits semgrep (source extension)" \
   'grep -qx "semgrep-sast" <<<"$OUT"' "out=$OUT"
 # Golden output pins membership AND order AND suppression: nothing else may be
-# emitted for a lone unmatched source path. The fixture is a .ts file, so the
-# TypeScript arm's seat (ARM 15) is part of the golden set.
-assert "unmatched source emits EXACTLY code-quality + typescript + semgrep, in order" \
-  '[[ "$OUT" == $'"'"'code-quality-analyst\ntypescript-reviewer\nsemgrep-sast'"'"' ]]' "out=$OUT"
+# emitted for a lone unmatched source path.
+assert "unmatched source emits EXACTLY code-quality + semgrep, in order" \
+  '[[ "$OUT" == $'"'"'code-quality-analyst\nsemgrep-sast'"'"' ]]' "out=$OUT"
 assert "unmatched source names the path on stderr (unmapped-paths)" \
-  'grep -q "unmapped-paths: scripts/lib/foo.ts" <<<"$ERR"' "err=$ERR"
+  'grep -q "unmapped-paths: scripts/lib/foo.py" <<<"$ERR"' "err=$ERR"
 
 # ── ARM 3: multi-area union does not stop at the first member ─────────────────
 run multi --files $'plugins/soleur/skills/review/test/fix-round-seats.test.sh\napps/web-platform/supabase/migrations/20990101000000_x.sql'
@@ -229,10 +228,12 @@ for _p in 'components/button.tsx' 'src/esm.mts' 'src/cjs.cts' 'types/env.d.ts' '
   assert "TypeScript path ${_p} selects typescript-reviewer" \
     'grep -qx "typescript-reviewer" <<<"$OUT"' "path=$_p out=$OUT"
 done
-for _p in 'src/index.js' 'src/index.mjs' 'docs/typescript.md' 'tsconfig.json.example' 'apps/web/jsconfig.json'; do
+# The $ and (^|/) anchors: names that merely CONTAIN .ts / tsconfig must not select.
+for _p in 'src/index.js' 'src/index.mjs' 'docs/typescript.md' 'tsconfig.json.example' 'apps/web/jsconfig.json' \
+          'tsconfig.tsbuildinfo' 'fixtures/data.tsv' 'dist/index.d.ts.map' '__snapshots__/a.tsx.snap' 'foo-tsconfig.json'; do
   run tsnegative --files "$_p"
   assert "non-TypeScript path ${_p} does NOT select typescript-reviewer" \
-    '! grep -qx "typescript-reviewer" <<<"$OUT"' "path=$_p out=$OUT"
+    '[[ "$RC" -eq 0 ]] && ! grep -qx "typescript-reviewer" <<<"$OUT"' "path=$_p rc=$RC out=$OUT"
 done
 # A TypeScript path listed AFTER a non-matching one must still select (the loop
 # must not stop at the first member), in both the newline and comma forms.
@@ -247,6 +248,12 @@ assert "comma-listed TypeScript path selects typescript-reviewer" \
 run tsfloor --files 'src/index.ts'
 assert "TypeScript arm does not shed the code-quality floor" \
   'grep -qx "code-quality-analyst" <<<"$OUT"' "out=$OUT"
+assert "a lone unmatched .ts path emits EXACTLY code-quality + typescript + semgrep, in order" \
+  '[[ "$OUT" == $'"'"'code-quality-analyst\ntypescript-reviewer\nsemgrep-sast'"'"' ]]' "out=$OUT"
+# .mts/.cts are source files too: a lone one keeps the floor and the SAST seat.
+run tsmts --files 'src/esm.mts'
+assert "a lone .mts path emits code-quality + typescript + semgrep" \
+  '[[ "$OUT" == $'"'"'code-quality-analyst\ntypescript-reviewer\nsemgrep-sast'"'"' ]]' "out=$OUT"
 # Fix rounds: the reporting seat returns via --finding-seats in every spelling.
 run tsfind --files 'docs/guide.md' --finding-seats 'typescript'
 assert "dimension key 'typescript' normalizes to typescript-reviewer" \
@@ -265,8 +272,8 @@ if [[ $((passes + fails)) -ne "$CASES" ]]; then
 fi
 
 # ── Anti-vacuity floor (ADR-193 #1) — reads the INDEPENDENT counter ───────────
-# 36 on main + 18 ARM 15 (TypeScript) rows.
-FIXSEATS_MIN_ASSERTIONS=54
+# 36 on main + 25 ARM 15 (TypeScript) rows.
+FIXSEATS_MIN_ASSERTIONS=61
 if (( CASES < FIXSEATS_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$FIXSEATS_MIN_ASSERTIONS" >&2

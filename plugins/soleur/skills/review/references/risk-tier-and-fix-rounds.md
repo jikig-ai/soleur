@@ -52,7 +52,6 @@ Fix commits are the least-audited surface in the pipeline (learnings 2026-09-23,
 
 1. **Snapshot at panel spawn:** record `PANEL_SHA=$(git rev-parse HEAD)` when the full panel is dispatched.
 2. **Seat set per fix round:** `{seats that reported the findings these commits close} ∪ {path-mapped seats} ∪ {conditional seats}`, resolved mechanically:
-   Stack reviewers differ: soleur:engineering:review:typescript-reviewer has a `TS_RE` path arm, so a fix touching TypeScript re-spawns it; the Rails pair has no path arm and returns only as a reporting seat via `--finding-seats`.
 
    ```bash
    files=$(bash <plugin-root>/scripts/changed-paths.sh "$PANEL_SHA"..HEAD) || files=unknown   # unknown: skip the script, spawn the full class panel
@@ -62,6 +61,8 @@ Fix commits are the least-audited surface in the pipeline (learnings 2026-09-23,
        --finding-seats <seats from the dedup ledger>
    fi
    ```
+
+   Stack reviewers differ: soleur:engineering:review:typescript-reviewer has a `TS_RE` path arm, so a fix touching TypeScript re-spawns it; the Rails pair has no path arm and returns only as a reporting seat via `--finding-seats`.
 
    If `files` is `unknown` the fix diff is unverifiable: do not pass it to the script (it would read as one source path); spawn the full class panel. The script's path→seat map is the single source for both consumers: it also defines the `none`-tier trigger-gating predicates (the seat fires iff the diff touches a path its map arm covers). Add `soleur:engineering:review:security-sentinel` whenever the fix diff touches `SENSITIVE_PATH_RE` — that arm is mechanical — OR adds guard/deny-shaped lines, which is lead judgment (the script maps paths only). A source-touching fix never resolves to zero seats — the script emits the `soleur:engineering:review:code-quality-analyst` floor on unmatched source paths, and lists them on stderr as `unmapped-paths:`; an empty fix diff emits nothing (`note: empty fix diff` on stderr) and legitimately spawns zero seats. Pass `--files` from the fix commits' own range (`git diff $PANEL_SHA <last-fix-sha>`; when a merge sits in that range, the same `--first-parent` path list the scan gate uses in review/SKILL.md), never `$PANEL_SHA..HEAD` after a merge of `origin/main`: the merge's files are other people's changes, and on #10285 they turned a 9-file fix round into a 147-file seat resolution.
 3. **Report-only spawn** against `git diff $PANEL_SHA..HEAD` — the FIX diff, not the branch diff. **Tally (#9403):** fix-round seats are review seats — `gate seats <N>` (N = the resolved seat count) before dispatch and `incr seats <N>` after, on the branch ledger; a `STOP` verdict is the classified-stop path (write `status: budget-capped` + `budget-capped: seats=<n>/<cap>` to the feature's `session-state.md` and halt — do not silently shrink the round).
