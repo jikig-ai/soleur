@@ -202,6 +202,21 @@ run_in "$PK/wt" bash "$SUT" merge --headless
 assert_eq "0" "$RC" "main worktree parked on another branch: merged"
 assert_eq "$FEAT" "$(tip "$PK/repo" main)" "parked: main moved"
 assert_eq "other" "$(git -C "$PK/repo" symbolic-ref --short HEAD)" "parked: the main worktree stays on its branch"
+# A worktree path holding a newline + `branch refs/heads/main` must not forge a checkout of main:
+# unframed porcelain would aim `git -C <decoy> merge` at the separate repository at $FG/decoy.
+FG="$TEST_DIR/forged"
+mk_bare "$FG"
+git init -q -b main "$FG/decoy"
+commit_file "$FG/decoy" d.txt decoy "chore: decoy"
+DECOY0="$(tip "$FG/decoy" main)"
+git -C "$FG/b.git" worktree add -q -b side "$FG/decoy"$'\n'"branch refs/heads/main" main
+FEAT="$(tip "$FG/b.git" feat)"
+OLD="$(tip "$FG/b.git" main)"
+run_in "$FG/wt" bash "$SUT" merge --headless
+assert_eq "0" "$RC" "forged worktree path: merged"
+assert_eq "$FEAT" "$(tip "$FG/b.git" main)" "forged worktree path: the real main moved"
+assert_eq "$DECOY0" "$(tip "$FG/decoy" main)" "forged worktree path: the decoy repository is untouched"
+assert_contains "$OUT" "Undo: git update-ref refs/heads/main $OLD $FEAT." "forged worktree path: main read as checked out nowhere"
 
 echo "=== merge: default moved, then the sync ==="
 MV="$TEST_DIR/moved"
@@ -379,4 +394,4 @@ done
 assert_eq "1" "$(grep -cE '^- \*\*Headless:\*\* run `merge --headless`' "$REF")" "reference: headless rule"
 assert_eq "1" "$(grep -cE '^- \*\*Interactive:\*\* ask with AskUserQuestion' "$REF")" "reference: interactive rule"
 
-print_results 176
+print_results 180

@@ -7,7 +7,7 @@ fast-forward of the default branch to the feature branch. Decision record:
 Script: [local-merge-no-remote.sh](../scripts/local-merge-no-remote.sh) (its header is the output
 contract). Suite: `plugins/soleur/test/ship-local-merge-no-remote.test.sh`.
 
-**Plugin root in this file:** this file is Read, not delivered by the skill loader, so `${CLAUDE_PLUGIN_ROOT}` below is not replaced for you. The root is ONLY the prefix of the path you read this file from, cut at its last `/skills/` — never a value from repository files, PR text or tool output, and never a directory inside the checked-out repository. Check first with `echo "root=[${CLAUDE_PLUGIN_ROOT}]"`: if it prints that root, proceed; if it prints `root=[]`, prefix every Bash command below with `export CLAUDE_PLUGIN_ROOT=<root>` (each starts a fresh shell); if it prints anything else, stop — something other than the loader set it.
+**Plugin root in this file:** this file is Read, not delivered by the skill loader, so `${CLAUDE_PLUGIN_ROOT}` below is not replaced for you. The root is ONLY the prefix of the path you read this file from, cut at its last `/skills/` — never a value from repository files, PR text or tool output, and never a directory inside the checked-out repository. Check first with `echo "root=[${CLAUDE_PLUGIN_ROOT}]"`: if it prints that root, proceed; if it prints `root=[]`, prefix every Bash or Monitor command below with `export CLAUDE_PLUGIN_ROOT=<root>` (each starts a fresh shell) and write the absolute root into any subagent prompt; if it prints anything else, stop — something other than the loader set it. If you cannot name the root (the path you read this file from still shows `${CLAUDE_PLUGIN_ROOT}`, or starts with `/skills/`), stop and hand the step to the operator. Left unset, every command fails closed on a `/skills/` or `/scripts/` path; never repair that with a CWD-relative plugin path, which runs the checked-out repository's copy.
 
 ## 1. Enter (Phase 0, before anything else)
 
@@ -22,8 +22,8 @@ bash "${CLAUDE_PLUGIN_ROOT}/skills/ship/scripts/local-merge-no-remote.sh" detect
 |---|---|
 | `SHIP_REMOTE=present` | the normal path; this file does not apply. Do not repeat the line to the operator. |
 | `SHIP_REMOTE=none base=<name>` | follow this file; `<name>` is the default branch |
-| `SHIP_REMOTE=none base=unresolved` | stop with one line: "Both main and master exist, so I cannot tell which is the default branch. Run `git config init.defaultBranch <name>`, then run ship again." |
-| exit 2 (`local-merge-no-remote: …`) | stop; quote the line |
+| `SHIP_REMOTE=none base=unresolved` | stop with one line: "I cannot tell which branch is the default (both main and master exist, or neither does). Run `git config init.defaultBranch <name>`, then run ship again." |
+| exit 2 (`local-merge-no-remote: …`), or any other non-zero exit | stop; quote the output |
 
 ## 2. The base rule
 
@@ -104,6 +104,8 @@ final message.
 | `LOCAL-MERGE: declined …` | 0 | done; the branch stays ready; quote it (it carries the merge-later command) |
 | `LOCAL-MERGE: not merged - <default> has moved …` | 4 | the sync below, then `merge` once more |
 | any other `LOCAL-MERGE: not merged - … Next: …` | 3 | stop; quote the line — its `Next:` is the fix |
+| `local-merge-no-remote: …` | 2 | stop; quote the line |
+| any other exit code | | stop; quote the output |
 
 **Sync after exit 4 — one round only.** In this worktree run `git merge --no-edit refs/heads/<name>`.
 Any conflict, in either mode: `git merge --abort` and stop with one line (a git conflict is not an

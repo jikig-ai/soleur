@@ -123,6 +123,18 @@ export const FLOORS: Record<Phase, ArtifactCheck[]> = {
       predicate: (ctx) => true,
       remediation: "Run the ship local merge (local-merge-no-remote.sh merge), or leave the branch unmerged on purpose.",
     },
+    {
+      id: "uncommitted-changes",
+      description: "Zero git remotes: the worktree has no uncommitted tracked changes.",
+      predicate: (ctx) => true,
+      remediation: "Commit the changes, then run the ship local merge again.",
+    },
+    {
+      id: "git-error",
+      description: "Zero git remotes: git could compare the branch with the local default branch.",
+      predicate: (ctx) => true,
+      remediation: "Check the repository with git status and git log, then run the floor again.",
+    },
   ],
   postmerge: [
     {

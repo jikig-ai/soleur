@@ -128,23 +128,23 @@ op_in_progress() {
 }
 
 # checkout_of <branch> -> sets CHECKOUT to the working tree holding refs/heads/<branch> ("" when
-# none); rc 2 when the worktree list cannot be read. Capture first, parse second: a
-# `git worktree list --porcelain | grep -q` pipe SIGPIPEs under pipefail (worktree-manager.sh ›
-# _porcelain_has_line documents the measured failure). A path containing a newline cannot be
-# parsed here (`--porcelain -z` needs git 2.36); such a checkout reads as "nowhere", and the fetch
-# write then refuses it as checked out, so the limitation fails closed.
+# none); rc 2 when the worktree list cannot be read. NUL framing (`--porcelain -z`, git 2.36) is
+# load-bearing: without it git prints a path raw, and a worktree path holding a newline followed by
+# `branch refs/heads/<default>` forges a checkout, so the fast-forward would run in whatever
+# repository that path names (reproduced at review; scripts/lib/incidents-roots.sh documents the
+# same forgery). The loop reads the whole stream, never returning early, so git is not SIGPIPEd.
 CHECKOUT=""
 checkout_of() {
-  local want="refs/heads/$1" listing line path=""
+  local want="refs/heads/$1" field path="" seen=0
   CHECKOUT=""
-  listing="$(git worktree list --porcelain 2>/dev/null)" || return 2
-  [[ $'\n'"$listing" == *$'\n'"worktree "* ]] || return 2
-  while IFS= read -r line; do
-    case "$line" in
-      "worktree "*) path="${line#worktree }" ;;
-      "branch "*) if [[ "${line#branch }" == "$want" ]]; then CHECKOUT="$path"; return 0; fi ;;
+  git worktree list --porcelain -z >/dev/null 2>&1 || return 2
+  while IFS= read -r -d '' field; do
+    case "$field" in
+      "worktree "*) path="${field#worktree }"; seen=1 ;;
+      "branch "*) if [[ -z "$CHECKOUT" && "${field#branch }" == "$want" ]]; then CHECKOUT="$path"; fi ;;
     esac
-  done <<<"$listing"
+  done < <(git worktree list --porcelain -z 2>/dev/null)
+  if [[ $seen -eq 0 ]]; then CHECKOUT=""; return 2; fi
   return 0
 }
 

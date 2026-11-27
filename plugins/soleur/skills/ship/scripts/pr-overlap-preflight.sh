@@ -45,7 +45,8 @@
 # on the last line. Without `timeout`/`gtimeout` the clock is checked before every call.
 #
 # Output: a plain-language human block, then ONE last line for the calling agent:
-#   SOLEUR_OVERLAP exit=<code> prs=<n,n|none> vehicle=<n|this|none>[ deadline=hit]
+#   SOLEUR_OVERLAP exit=<code> prs=<n,n|none> vehicle=<n|this|none>[ deadline=hit][ skipped=no-remote]
+# `skipped=no-remote`: the repository has no git remote at all, so nothing can overlap; no gh call.
 # A change from outside the team is shown as a link only: its title is never printed.
 # Titles are attacker-controllable text on a public repository: they are printed as data (control,
 # format, bidirectional and line-separator characters stripped, change number and conventional-commit
