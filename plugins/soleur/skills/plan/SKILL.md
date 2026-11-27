@@ -263,6 +263,10 @@ Session Summary — degrading to the pre-#7418 behaviour rather than aborting a 
 paying for. Do not reach for the guard's acknowledgement opt-out to force the write: it asserts a
 real infrastructure step was reviewed, which would be false here.
 
+### 0.8. Research Briefs: Coverage Questions, Not Word Counts
+
+Every research brief this skill writes (§1, §1.6b, and research tasks written into tasks.md) follows [research-brief-coverage.md](./references/research-brief-coverage.md): numbered coverage questions, no length target; check each Coverage list before the §1.7 write.
+
 ## Main Tasks
 
 ### 1. Local Research (Always Runs - Parallel)
@@ -316,11 +320,6 @@ Based on signals from Step 0 and findings from Step 1, decide on external resear
 **Uncertainty or unfamiliar territory → research.** User is exploring, codebase has no examples, new technology. External perspective is valuable.
 
 **Announce the decision and proceed.** Brief explanation, then continue. User can redirect if needed.
-
-Examples:
-
-- "Your codebase has solid patterns for this. Proceeding without external research."
-- "This involves payment processing, so I'll research current best practices first."
 
 ### 1.6b. External Research (Conditional)
 
@@ -851,31 +850,6 @@ Apply the returned guidance before Step 5. Advisory only — do not block, loop,
 - [ ] Link to code using GitHub's permalink feature (press 'y' for permanent link)
 - [ ] Mention relevant team members with @username if needed
 - [ ] Add links to external resources with descriptive text
-
-**Code & Examples:**
-
-````markdown
-# Good example with syntax highlighting and line references
-
-
-```ruby
-# app/services/user_service.rb:42
-def process_user(user)
-
-# Implementation here
-
-end
-```
-
-# Collapsible error logs
-
-<details>
-<summary>Full error stacktrace</summary>
-
-`Error details here...`
-
-</details>
-````
 
 **AI-Era Considerations:**
 

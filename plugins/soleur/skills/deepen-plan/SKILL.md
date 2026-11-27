@@ -261,21 +261,18 @@ If NOT relevant after deeper analysis:
 
 ### 4. Launch Per-Section Research Agents
 
-<thinking>
-For each major section in the plan, spawn dedicated sub-agents to research improvements. Use the Explore agent type for open-ended research.
-</thinking>
-
-**For each identified section, launch parallel research:**
+**For each section, launch parallel research** ([research-brief-coverage.md](../plan/references/research-brief-coverage.md)):
 
 ```
-Task Explore: "Research best practices, patterns, and real-world examples for: [section topic].
-Find:
-- Industry standards and conventions
-- Performance considerations
-- Common pitfalls and how to avoid them
-- Documentation and tutorials
-Return concrete, actionable recommendations."
+Task Explore: "RESEARCH GOAL: [what this section must decide]
+COVERAGE QUESTIONS (answer each, else "not found" + where you looked):
+1. [question]
+2. [question]
+OUTPUT: cited recommendations. No length target.
+BEFORE YOU FINISH: end with "## Coverage": per question, answered/not found + where."
 ```
+
+Check each Coverage list at §6 before §7 writes; not-found goes under **Open Questions:**.
 
 **Also use Context7 MCP for framework documentation:**
 

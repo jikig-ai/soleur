@@ -1193,6 +1193,10 @@ rule for measurement loops and agent panels: they contend for one machine, so se
 
    **Feature-branch-CWD blind spot for `.claude/hooks/*.test.sh` (run once from a simulated `main` CWD).** A hook test whose outcome depends on a CWD/branch-resolved gate (`block-commit-on-main`, `git worktree list`, `symbolic-ref HEAD`) passes on the `feat-*` worktree but can fail ONLY on post-merge `main` — the local suite is NOT authoritative for these. When the diff touches them, run once from a throwaway committed-`main` CWD: recipe at [hook-test-main-cwd.md](./references/hook-test-main-cwd.md) (#5192).
 
+### Research Briefs: Coverage Questions, Not Word Counts
+
+Research briefs here (Tier B, task loop, Phase 2.5) follow [research-brief-coverage.md](../plan/references/research-brief-coverage.md): questions, no length target. Check each Coverage list before accepting output.
+
 ### Phase 2.5: Research Validation Loop (knowledge-base deliverables only)
 
 Rule source: AGENTS.md — migrated 2026-04-21 (PR #2754). When a research sprint produces recommendations, run the cascade-validate loop [id: wg-when-a-research-sprint-produces] [skill-enforced: work Phase 2.5]. **"Findings written" is NOT done — "findings applied, validated, and all documents reflect the final state" is done.** The full body of that rule lives here; AGENTS.md retains a one-line pointer preserving the `[id: ...]` tag.
@@ -1458,7 +1462,7 @@ See [references/key-principles.md](${CLAUDE_PLUGIN_ROOT}/skills/work/references/
 - **80% done syndrome** - Finish the feature, don't move on early
 - **Over-reviewing simple changes** - Save reviewer agents for complex work
 - **Silent plan omissions** - When dropping a conditional plan item, document why in the commit or plan
-- **Research without cascade-validate loop** - For knowledge-base research deliverables, Phase 2.5 enforces: cascade findings into source artifacts → re-run validation → cascade again if new weak spots emerge → update brief with final results → present founder summary. "Findings written" is not "done" — "findings applied, validated, and all documents reflect the final state" is done. See Phase 2.5.
+- **Research without cascade-validate loop** - "Findings written" is not done; see Phase 2.5.
 - **Missing founder summary** - After completing research, analysis, or audit work, present a concise summary: key findings table + all files changed table (file, what changed, before/after metrics if applicable). The founder needs to review what changed, not just what was discovered.
 - **Incomplete replace_all** - After any `replace_all` Edit operation, grep the file to verify zero remaining matches before proceeding to the next task. `replace_all` can miss occurrences with different surrounding context (whitespace, indentation).
 - **Encoded-blob value sweep** - When removing a value from a file that contains base64, hex, JSON-string-escape, or URL-encoded forms (JWT fixtures, encoded config snapshots, request payloads), source-form `grep` is insufficient. After substitution, decode each blob and grep the **decoded** form for the removed value. **Why:** PR #3054 — `replace_all "ifsccnjhymdmidffkzhl"` returned 0 source hits but `JWT_LOG_INJECT_U2028`'s base64 payload still encoded the dev Supabase ref; the secret scanner would have re-fired. See `knowledge-base/project/learnings/security-issues/2026-04-29-jwt-fixture-reminting-decode-verify.md`.
