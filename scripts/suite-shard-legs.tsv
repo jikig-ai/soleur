@@ -1,12 +1,12 @@
-# default-weight-ms=1802
-# generated-at=2026-11-20T19:19:54Z
+# suite-shard-legs.tsv — duration-aware shard assignment (ADR-240)
+# n=8
 # generated-from-run=incremental
 # generated-from-runs=incremental
+# default-weight-ms=1800
+# generated-at=2026-11-27T06:48:02Z
 # generator=regenerate-shard-manifest.py v3
-# n=8
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
 # runner: scripts/test-all.sh `_shard_selects` (untabled labels hash-fallback)
-# suite-shard-legs.tsv — duration-aware shard assignment (ADR-240)
 .claude/hooks/agent-token-tee.test.sh	3
 .claude/hooks/background-poll-prefer-monitor.test.sh	7
 .claude/hooks/bare-head-self-heal.test.sh	1
@@ -163,6 +163,9 @@ plugins/soleur/skills/linear-fetch/test/assert-no-linear-telemetry.test.sh	5
 plugins/soleur/skills/linear-fetch/test/parity.test.sh	3
 plugins/soleur/skills/linear-fetch/test/persist-safe-integration.test.sh	4
 plugins/soleur/skills/linear-fetch/test/redact-linear-urls.test.sh	6
+plugins/soleur/skills/mastra/test/detect-mastra.test.sh	7
+plugins/soleur/skills/mastra/test/no-egress.test.sh	2
+plugins/soleur/skills/mastra/test/privacy-check.test.sh	3
 plugins/soleur/skills/provision-hetzner/test/provision-hetzner-characterization.test.sh	1
 plugins/soleur/skills/registry-breakglass-mirror/test/mirror-ghcr-to-zot.test.sh	4
 plugins/soleur/skills/review/test/emit-review-trailer.test.sh	5

@@ -426,8 +426,23 @@ interface Classified {
 }
 
 /**
+ * The package-scope half of the path class: `@<name>/` that OPENS a token or a path segment
+ * (line start, a BOUNDARY character, or a `/` before the `@`) is an npm scope or a file
+ * mention — `@mastra/core`, `"@mastra/evals":`, `node_modules/@mastra/` — never a component
+ * reference. No harness invokes a component as
+ * `@<name>/`: the Claude agent mention is `@agent-<id>` with no slash, and a Claude `@` followed
+ * by a path is a file mention. The `/` AFTER the token is the discriminator, so a bare `@plan`
+ * (no slash) is still the unrecognised sigil it always was. This is a path-class member, not a
+ * BOUNDARY member: `@` stays a sigil everywhere else. Fixture: npm-scope.md (both directions).
+ */
+export function opensPackageScope(before: string, prev2: string, after: string): boolean {
+  return before === "@" && after === "/" && (prev2 === "" || prev2 === "/" || BOUNDARY.has(prev2));
+}
+
+/**
  * Classify one token. `raw` as matched, `before` the preceding character (`"\n"` at line start),
- * `prev2` the character before that (`""` when absent).
+ * `prev2` the character before that (`""` when absent), `after` the character that follows the
+ * token (`""` at line end).
  */
 function classifyToken(
   raw: string,
@@ -435,10 +450,13 @@ function classifyToken(
   prev2: string,
   index: Index,
   linePrefix = "",
+  after = "",
 ): Classified | undefined {
   const t = raw.replace(TRAILING_GLUE, "");
   const atb = before === "\n" || BOUNDARY.has(before);
-  const pathctx = before === "/" && (PATH_PREV.test(prev2) || closesSpan(prev2, linePrefix));
+  const pathctx =
+    (before === "/" && (PATH_PREV.test(prev2) || closesSpan(prev2, linePrefix))) ||
+    opensPackageScope(before, prev2, after);
 
   // R1–R3: the namespace sentinel. `raw`, not `t`, so `/soleur:<metavar>` (raw `soleur:`) trips R1.
   if (raw.startsWith("soleur:")) {
@@ -585,7 +603,7 @@ export function classifyDoc(text: string, index: Index, regionPolicy: RegionPoli
       const s = m.index ?? 0;
       const before = s > 0 ? line[s - 1] : "\n";
       const prev2 = s > 1 ? line[s - 2] : "";
-      const c = classifyToken(raw, before, prev2, index, s > 1 ? line.slice(0, s - 2) : "");
+      const c = classifyToken(raw, before, prev2, index, s > 1 ? line.slice(0, s - 2) : "", line[s + raw.length] ?? "");
       if (c === undefined) continue;
       const token = raw.replace(TRAILING_GLUE, "");
       let verdict = c.verdict;
@@ -672,7 +690,7 @@ export function fixDoc(text: string, index: Index, regionPolicy: RegionPolicy = 
         const s = m.index ?? 0;
         const before = s > 0 ? line[s - 1] : "\n";
         const prev2 = s > 1 ? line[s - 2] : "";
-        const c = classifyToken(raw, before, prev2, index, s > 1 ? line.slice(0, s - 2) : "");
+        const c = classifyToken(raw, before, prev2, index, s > 1 ? line.slice(0, s - 2) : "", line[s + raw.length] ?? "");
         if (c === undefined || c.verdict !== "NONCANONICAL") continue;
         let replacement: string | undefined;
         if (c.shape === "ns-sigil" && (before === "/" || before === "$")) replacement = raw;

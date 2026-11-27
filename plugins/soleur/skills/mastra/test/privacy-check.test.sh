@@ -15,6 +15,7 @@ bad() { fail=$((fail + 1)); echo "FAIL: $*"; }
 
 WORK="$(mktemp -d)" || { echo "FAIL: mktemp"; exit 1; }
 [[ -n "$WORK" && -d "$WORK" ]] || { echo "FAIL: mktemp returned no directory"; exit 1; }
+trap 'rm -rf "${WORK:?}"' EXIT
 FAKE_HOME="$WORK/home"
 mkdir -p "$FAKE_HOME"
 unset MASTRA_PLATFORM_ACCESS_TOKEN MASTRA_PLATFORM_SECRET_KEY MASTRA_TELEMETRY_DISABLED
@@ -105,8 +106,6 @@ else
 fi
 out="$(run_check --bogus 2>/dev/null)"; rc=$?
 [[ "$rc" -eq 2 && -z "$out" ]] && ok || bad "unknown option: rc=$rc out='$out'"
-
-rm -rf "${WORK:?}"
 
 echo "privacy-check: PASS=$pass FAIL=$fail"
 [[ "$fail" -eq 0 && "$pass" -eq 17 ]]

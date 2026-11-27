@@ -96,6 +96,16 @@ author's loop.
    an author who collides with one (a shell `$work`, a glob `"$d"/rclone-*`)
    braces or renames the identifier — the boundary set is never widened to admit
    a sigil.
+
+   > **Amended 2026-11-27 (soleur:mastra).** The path class gains one member,
+   > `opensPackageScope`: `@<name>/` whose `@` opens a token or a path segment
+   > (line start, a boundary character, or `/` before it) is an npm scope or a
+   > file mention, so `@mastra/core` and `node_modules/@mastra/` classify PATH.
+   > Renaming was not available: a stack skill is named after its framework, and
+   > the framework's packages carry that name as their scope. The discriminator is
+   > the `/` after the token, so `@plan` with no slash is still the unrecognised
+   > sigil, and `@` is still not a boundary member. Fixture: `npm-scope.md`, both
+   > directions.
 2. **Population and index are derived, never listed.** Population:
    `:(glob)plugins/soleur/{skills,codex/skills,devin/skills}/*/SKILL.md`,
    `:(glob)plugins/soleur/commands/*.md` and, since 2026-09-23 (ADR-245),

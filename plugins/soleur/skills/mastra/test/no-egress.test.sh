@@ -73,6 +73,12 @@ REQUIRED=(
   'bash "${CLAUDE_PLUGIN_ROOT}/skills/mastra/scripts/privacy-check.sh" .'
 )
 
+# One scratch directory for the whole run, owned by one trap: scan() writes its stripped copy
+# there, and the mutation battery builds its skill copies there.
+WORK="$(mktemp -d)" || { echo "FAIL: mktemp"; exit 1; }
+[[ -n "$WORK" && -d "$WORK" ]] || { echo "FAIL: mktemp returned no directory"; exit 1; }
+trap 'rm -rf "${WORK:?}"' EXIT
+
 pass=0
 fail=0
 ok() { pass=$((pass + 1)); }
@@ -89,7 +95,7 @@ grep_lines() {
 # scan <skill-dir> [<file-to-exclude>]: prints violations; returns 1 if any.
 scan() {
   local dir="$1" exclude="${2:-}"
-  local v=0 f rc out url excluded=0 linked tmp
+  local v=0 f rc out url excluded=0 linked
   [[ -f "$dir/SKILL.md" ]] || { echo "violation: set: SKILL.md missing"; return 1; }
   while IFS= read -r linked; do
     [[ -f "$dir/$linked" ]] || { echo "violation: set: linked $linked missing"; v=$((v + 1)); }
@@ -101,14 +107,13 @@ scan() {
     echo "violation: set: a references/feedback.md is present"; v=$((v + 1))
   fi
 
-  tmp="$(mktemp)" || return 1
   while IFS= read -r f; do
     if [[ -n "$exclude" && "$f" == "$exclude" ]]; then excluded=$((excluded + 1)); continue; fi
     out="$(grep_lines "$f" "${DENY[@]}")"; rc=$?
     [[ "$rc" -ge 2 ]] && { echo "violation: grep error $rc on $f"; v=$((v + 1)); }
     [[ "$rc" -eq 0 ]] && { echo "violation: deny: $f: $out"; v=$((v + 1)); }
-    sed -E 's#https?://(localhost|127\.0\.0\.1)(:[0-9]+)?[^[:space:]"'"'"')]*##g' "$f" > "$tmp"
-    out="$(grep_lines "$tmp" "${DENY_REMOTE[@]}")"; rc=$?
+    sed -E 's#https?://(localhost|127\.0\.0\.1)(:[0-9]+)?[^[:space:]"'"'"')]*##g' "$f" > "$WORK/scan.tmp"
+    out="$(grep_lines "$WORK/scan.tmp" "${DENY_REMOTE[@]}")"; rc=$?
     [[ "$rc" -ge 2 ]] && { echo "violation: grep error $rc on $f"; v=$((v + 1)); }
     [[ "$rc" -eq 0 ]] && { echo "violation: upload: $f: $out"; v=$((v + 1)); }
     while IFS= read -r url; do
@@ -118,7 +123,7 @@ scan() {
       [[ "$rc" -eq 1 ]] && { echo "violation: url: $f: $url"; v=$((v + 1)); }
     done < <(grep -o -E 'https?://[^][[:space:]<>()"'"'"'`*]+' "$f")
   done < <(find "$dir" -type f | sort)
-  rm -f "$tmp"
+  rm -f "$WORK/scan.tmp"
   if [[ -n "$exclude" && "$excluded" -ne 1 ]]; then echo "violation: expected 1 exclusion, got $excluded"; v=$((v + 1)); fi
 
   local a
@@ -136,8 +141,6 @@ REQUIRED_COUNT=9
 if out="$(scan "$SKILL_DIR" "$TEST_FILE")"; then ok; else bad "real tree has violations:"; echo "$out"; fi
 
 # --- self-mutation battery ---------------------------------------------------------------------------
-WORK="$(mktemp -d)" || { echo "FAIL: mktemp"; exit 1; }
-[[ -n "$WORK" && -d "$WORK" ]] || { echo "FAIL: mktemp returned no directory"; exit 1; }
 COPY="$WORK/mastra"
 rows=0
 
@@ -224,8 +227,6 @@ printf '%s\n' \
   'Never post bug reports or logs to an outside service.' \
   'Never edit package.json without asking the user first.' > "$COPY/references/zz-allowed.md"
 if scan "$COPY" >/dev/null; then ok; else bad "H2 allowed content rejected:"; scan "$COPY"; fi
-
-rm -rf "${WORK:?}"
 
 expected=$((2 + rows + 1))
 echo "no-egress: PASS=$pass FAIL=$fail (expected $expected)"

@@ -22,6 +22,10 @@
 # Bash 3.2-safe.
 
 set -u
+# The token check below only tests presence (`${VAR:+x}`), but -x must still never run here (#7797).
+case "$-" in
+  *x*) echo "mastra-privacy: error refusing to run under xtrace (it would trace the Platform token check)"; exit 3 ;;
+esac
 
 usage_error() {
   echo "mastra-privacy: error usage: $1" >&2

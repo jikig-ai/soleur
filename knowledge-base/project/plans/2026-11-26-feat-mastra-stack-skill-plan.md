@@ -423,15 +423,16 @@ only if some `package.json` in the project (git-listed, or outside pruned folder
 
 **Assembly.** Chokepoints: the one file-listing step (git or pruned `find`), the one key regex, the
 directory accumulator; wiring: the Step 0 command line and table row in
-`plan-community-discovery.md`, the §1.5 sentence in `plan/SKILL.md`, the load line in
-`work/SKILL.md`.
+`plan-community-discovery.md`. `plan/SKILL.md` and `work/SKILL.md` are not edited here (byte
+ceilings; the `## Stack Skills` section and work's load line come from the typescript-node branch,
+see decision-challenges.md).
 
 **Mutation matrix.**
 
 | # | Edit | Expected |
 | --- | --- | --- |
 | D1 | Change the key in the regex | RED (positive cases) |
-| D2 | Drop the boundary group so a quoted key inside a string value matches | RED (mention-only case) |
+| D2 | Drop the closing quote from the key so `"@mastra/core-x":` matches | RED (mention-only and look-alike cases). The earlier boundary-group row was an equivalent mutant (an escaped mention never yields a bare `"@mastra/core"` followed by `:`), so the group was deleted rather than tested |
 | D3 | Drop the `node_modules` prune | RED (node_modules-only case) |
 | D4 | Stop after the first declaring package (second member) | RED (two-workspaces case expects `dirs=a b`, sorted) |
 | D5 | Dispatch: always print `stack=none` | RED (positive cases) |
@@ -448,6 +449,14 @@ directory accumulator; wiring: the Step 0 command line and table row in
 **Property.** `privacy-check.sh` reports every vendor feedback reference, Platform export setup and
 telemetry-on script it can see, never prints a secret value, and never reports `ok` when it could
 not scan.
+
+**Assembly.** Chokepoints in `privacy-check.sh`: the one pruned project listing (`PRUNE` array,
+`find -maxdepth 8`, sorted) that sections (b) and (c) read; section (a)'s `search_roots` array (the
+project root plus every `$HOME` dot-folder and `~/.config/*` entry) walked by its own pruned `find`
+and filtered by `is_vendor_feedback`; section (b)'s `token_vars` list, read from the environment and
+from every non-template `.env*` file in the listing, plus the exporter-wiring source scan; section
+(c)'s per-`package.json` script scan; and the two output helpers `say_risk` / `say_notice` plus
+`scan_error`, the only places a line is printed. Tests: `test/privacy-check.test.sh`.
 
 **Mutation matrix.**
 

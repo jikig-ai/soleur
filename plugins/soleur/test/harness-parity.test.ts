@@ -208,6 +208,21 @@ describe("harness-parity fixtures — must-PASS (permitted contexts)", () => {
     expect(verdicts(doc, "PATH").map((s) => s.raw).sort()).toEqual(["plan", "work"]);
   });
 
+  // Both directions of `opensPackageScope`: `@<name>/` opening a token is an npm scope (a skill
+  // named after its framework, soleur:mastra, must be able to write `@mastra/core`), while a bare
+  // `@plan`, a backticked `@work` with no slash, and a non-opening `x@plan/` stay NONCANONICAL.
+  test("npm-scope.md: `@<name>/` opening a token is a PATH; `@name` without the slash still trips", () => {
+    const doc = fixture("skills", "npm-scope.md");
+    expect(verdicts(doc, "PATH").filter((s) => s.line === 3).map((s) => `${s.before}${s.raw}`)).toEqual([
+      "@plan",
+      "@work",
+      "@plan",
+      "@work", // node_modules/@work/ — a `/` before the `@` opens a path segment
+    ]);
+    expect(nonc(doc).map((s) => `${s.line}:${s.before}${s.raw}`)).toEqual(["5:@plan", "5:@work", "5:@plan"]);
+    expect(nonc(doc).every((s) => s.attribution === "unrecognised")).toBe(true);
+  });
+
   // The class that shipped three corruptions: a `/` after a delimiter that CLOSES a span is a
   // path separator. The pre-existing fix-refuses-unsound.md covered only the half where the
   // rewrite stays visibly non-canonical (`~/`, `!/`), which is the SELF-REPAIRING half — this
@@ -641,6 +656,7 @@ describe("harness-parity fixtures — fixDoc and census", () => {
         "skills/grok-stem.md",
         "skills/metavariable.md",
         "skills/novel-sigil.md",
+        "skills/npm-scope.md",
         "skills/region-forms-in-skill.md",
         "skills/self-name-under-skill.md",
         "skills/trailing-punctuation.md",
