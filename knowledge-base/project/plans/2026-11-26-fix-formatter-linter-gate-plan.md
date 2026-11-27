@@ -553,23 +553,23 @@ and recorded in Decisions.
 
 ## Acceptance Criteria
 
-- [ ] AC1 — `setup --root <fixture TS project with no tools>` (fixture stack skills) exits 0, calls the stubbed `npm install` once with the block's argv, writes every `config_files` entry with its fenced content, adds `lint`, `format`, `format:check` to package.json without touching other keys, and runs `npm run format` once.
-- [ ] AC2 — `check` on that project exits 1 with a `LINT_ERROR` marker in a source file (output names the lint run) and exits 0 without it.
-- [ ] AC3 — an `UNFORMATTED_MARKER` fails the format check (exit 1).
-- [ ] AC4 — a project with neither tool fails `check` with both roles MISSING; a project with only ESLint fails `setup` naming the missing formatter and writes nothing.
-- [ ] AC5 — a Python project with no tools fails `setup` with "no Soleur default" (exit 1).
-- [ ] AC6 — Soleur-shaped declaration (lint commands + `exempt.formatter`) committed on the base passes and prints `EXEMPT`; with no `lint` and no linter exemption it fails.
-- [ ] AC7 — a declaration added or changed on the branch, or a changed `lint` script body, prints `GATE-COMMAND-CHANGED` with old and new values and `commands=changed:` in the RESULT line, without changing the exit code; an unchanged one prints `commands=unchanged`.
-- [ ] AC8 — monorepo with a clean app and a failing app exits 1 naming the failing app; a change outside every project in a repo that has projects passes with the note; a repo with no manifest at all fails.
-- [ ] AC9 — `detect` on this worktree (Soleur's own repo) reports the declaration's lint and the formatter EXEMPT, exit 0, without running a command.
-- [ ] AC10 — for each of the three real stacks, `setup --stack <s> --skip-install` on a scratch TS project writes the reference's config files and scripts; every reference command appears in its section prose (drift row) and each section links its reference; a missing stack skill fails the row (NEEDS-MERGE while a prerequisite is unmerged).
-- [ ] AC11 — package manager from the lockfile: a `pnpm-lock.yaml` project runs `pnpm run lint` (stub argv logged); a non-npm lockfile makes `setup` stop with exit 1 unless `--skip-install`.
-- [ ] AC12 — a ruff project with `.lint-ratchet/ruff.baseline.txt` resolves its linter to `lint-ratchet.py auto` (detect output); a ratchet stub printing `SKIP lint-ratchet(` with exit 0 yields exit 2.
-- [ ] AC13 — exit mapping: a lint command exiting 127 yields 2; a command exceeding `SOLEUR_FORMAT_LINT_TIMEOUT` yields 2; one exit-1 and one exit-2 project yield 2; a missing `node_modules/.bin/biome` with a biome config yields 2 naming `npm install`; unknown `--stack` yields 2.
-- [ ] AC14 — `next` + `@mastra/core` dependencies select `mastra`; a second `setup` run changes no file; a repo with no manifest yields `DEFERRED` and exit 0 from `setup`; Biome + Prettier both configured run both.
-- [ ] AC15 — each of work, review and ship contains the gate command inside its named section (suite pin rows; heading found exactly once, body non-empty).
-- [ ] AC15b — hardening: a planted `node_modules/.bin/biome` above the git root is never run; a timed-out command's child process is gone after the run; a config-file target that is a dangling symlink is not written through; `detect` runs no command (a declaration whose lint creates a marker file leaves it absent, while `check` creates it); a fixture run with `GIT_DIR` pointing elsewhere still gates the fixture.
-- [ ] AC16 — `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"` passes with at least 50 B of headroom for work, review and ship, recorded per file; `tests/scripts/test_lint_ratchet.py` (TestSkillPointers) still passes.
+- [x] AC1 — `setup --root <fixture TS project with no tools>` (fixture stack skills) exits 0, calls the stubbed `npm install` once with the block's argv, writes every `config_files` entry with its fenced content, adds `lint`, `format`, `format:check` to package.json without touching other keys, and runs `npm run format` once.
+- [x] AC2 — `check` on that project exits 1 with a `LINT_ERROR` marker in a source file (output names the lint run) and exits 0 without it.
+- [x] AC3 — an `UNFORMATTED_MARKER` fails the format check (exit 1).
+- [x] AC4 — a project with neither tool fails `check` with both roles MISSING; a project with only ESLint fails `setup` naming the missing formatter and writes nothing.
+- [x] AC5 — a Python project with no tools fails `setup` with "no Soleur default" (exit 1).
+- [x] AC6 — Soleur-shaped declaration (lint commands + `exempt.formatter`) committed on the base passes and prints `EXEMPT`; with no `lint` and no linter exemption it fails.
+- [x] AC7 — a declaration added or changed on the branch, or a changed `lint` script body, prints `GATE-COMMAND-CHANGED` with old and new values and `commands=changed:` in the RESULT line, without changing the exit code; an unchanged one prints `commands=unchanged`.
+- [x] AC8 — monorepo with a clean app and a failing app exits 1 naming the failing app; a change outside every project in a repo that has projects passes with the note; a repo with no manifest at all fails.
+- [x] AC9 — `detect` on this worktree (Soleur's own repo) reports the declaration's lint and the formatter EXEMPT, exit 0, without running a command.
+- [x] AC10 — for each of the three real stacks, `setup --stack <s> --skip-install` on a scratch TS project writes the reference's config files and scripts; every reference command appears in its section prose (drift row) and each section links its reference; a missing stack skill fails the row (NEEDS-MERGE while a prerequisite is unmerged).
+- [x] AC11 — package manager from the lockfile: a `pnpm-lock.yaml` project runs `pnpm run lint` (stub argv logged); a non-npm lockfile makes `setup` stop with exit 1 unless `--skip-install`.
+- [x] AC12 — a ruff project with `.lint-ratchet/ruff.baseline.txt` resolves its linter to `lint-ratchet.py auto` (detect output); a ratchet stub printing `SKIP lint-ratchet(` with exit 0 yields exit 2.
+- [x] AC13 — exit mapping: a lint command exiting 127 yields 2; a command exceeding `SOLEUR_FORMAT_LINT_TIMEOUT` yields 2; one exit-1 and one exit-2 project yield 2; a missing `node_modules/.bin/biome` with a biome config yields 2 naming `npm install`; unknown `--stack` yields 2.
+- [x] AC14 — `next` + `@mastra/core` dependencies select `mastra`; a second `setup` run changes no file; a repo with no manifest yields `DEFERRED` and exit 0 from `setup`; Biome + Prettier both configured run both.
+- [x] AC15 — each of work, review and ship contains the gate command inside its named section (suite pin rows; heading found exactly once, body non-empty).
+- [x] AC15b — hardening: a planted `node_modules/.bin/biome` above the git root is never run; a timed-out command's child process is gone after the run; a config-file target that is a dangling symlink is not written through; `detect` runs no command (a declaration whose lint creates a marker file leaves it absent, while `check` creates it); a fixture run with `GIT_DIR` pointing elsewhere still gates the fixture.
+- [x] AC16 — `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"` passes with at least 50 B of headroom for work, review and ship, recorded per file; `tests/scripts/test_lint_ratchet.py` (TestSkillPointers) still passes.
 - [ ] AC17 — `bash scripts/test-all.sh --affected` green; markdownlint clean on new and edited markdown; `scripts/lint-orphan-test-suites.sh` clean after `git add`.
 
 ## Test Scenarios
