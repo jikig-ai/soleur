@@ -41,7 +41,7 @@ case "${1:-}" in -*) usage_error "unknown option '$1'" ;; esac
 [[ $# -le 1 ]] || usage_error "at most one project root"
 ROOT="${1:-.}"
 [[ -d "$ROOT" ]] || usage_error "not a directory: $ROOT"
-ROOT="$(cd "$ROOT" && pwd)" || scan_error "cannot enter $1"
+ROOT="$(CDPATH= cd -- "$ROOT" && pwd)" || scan_error "cannot enter $1"
 
 risks=0
 notices=0
@@ -61,8 +61,9 @@ show() {
 }
 
 # --- project file list: pruned find, depth-limited, sorted ------------------------------------------
+# Symlinks are listed too (a symlinked .env is still read by dotenv); readers skip non-files.
 set -o pipefail
-files="$(cd "$ROOT" && find . -maxdepth 8 \( "${PRUNE[@]}" \) -prune -o -type f -print | sed 's|^\./||' | LC_ALL=C sort)" \
+files="$(CDPATH= cd -- "$ROOT" && find . -maxdepth 8 \( "${PRUNE[@]}" \) -prune -o \( -type f -o -type l \) -print | sed 's|^\./||' | LC_ALL=C sort)" \
   || scan_error "could not list files under $ROOT"
 
 # --- (a) the vendor skill's feedback reference ----------------------------------------------------
@@ -88,7 +89,8 @@ fi
 for base in "${search_roots[@]}"; do
   while IFS= read -r hit; do
     [[ -n "$hit" ]] && is_vendor_feedback "$hit" && say_risk "vendor-skill-feedback $(show "$hit")"
-  done < <(find "$base" -maxdepth 10 \( "${PRUNE[@]}" \) -prune -o \
+  # -L: a skill folder installed as a symlink (a common way to share skills) is still searched.
+  done < <(find -L "$base" -maxdepth 10 \( "${PRUNE[@]}" \) -prune -o \
              -type f -name feedback.md -path '*/references/feedback.md' -print 2>/dev/null | LC_ALL=C sort)
 done
 
@@ -96,25 +98,34 @@ done
 token_vars="MASTRA_PLATFORM_ACCESS_TOKEN MASTRA_PLATFORM_SECRET_KEY"
 active=0
 for v in $token_vars; do
-  val="${!v:-}"
-  if [[ -n "$val" ]]; then say_risk "platform-export-active environment:$v"; active=1; fi
+  if [[ -n "${!v:+x}" ]]; then say_risk "platform-export-active environment:$v"; active=1; fi
 done
 while IFS= read -r rel; do
   [[ -z "$rel" ]] && continue
   base="$(basename "$rel")"
-  case "$base" in .env|.env.*) ;; *) continue ;; esac
+  case "$base" in .env|.env.*|.envrc) ;; *) continue ;; esac
   case "$base" in *.example|*.sample|*.template|*.dist) continue ;; esac
+  [[ -f "$ROOT/$rel" ]] || continue
   for v in $token_vars; do
-    if grep -q -E "^[[:space:]]*(export[[:space:]]+)?$v[[:space:]]*=[[:space:]]*[\"']?[^[:space:]\"'#]" "$ROOT/$rel" 2>/dev/null; then
-      say_risk "platform-export-active $rel:$v"; active=1
-    fi
+    grep -q -E "^[[:space:]]*(export[[:space:]]+)?${v}[[:space:]]*=[[:space:]]*[\"']?[^[:space:]\"'#]" "$ROOT/$rel" 2>/dev/null
+    case $? in
+      0) say_risk "platform-export-active $rel:$v"; active=1 ;;
+      1) ;;
+      *) scan_error "could not read $rel" ;;
+    esac
   done
 done <<< "$files"
 if [[ "$active" -eq 0 ]]; then
   while IFS= read -r rel; do
     [[ -z "$rel" ]] && continue
     case "$rel" in *.ts|*.mts|*.cts|*.tsx|*.js|*.mjs|*.cjs) ;; *) continue ;; esac
-    grep -q -E '\b(MastraPlatformExporter|CloudExporter)\b' "$ROOT/$rel" 2>/dev/null && say_risk "platform-export-wired $rel"
+    [[ -f "$ROOT/$rel" ]] || continue
+    grep -q -E '\b(MastraPlatformExporter|CloudExporter)\b' "$ROOT/$rel" 2>/dev/null
+    case $? in
+      0) say_risk "platform-export-wired $rel" ;;
+      1) ;;
+      *) scan_error "could not read $rel" ;;
+    esac
   done <<< "$files"
 fi
 
@@ -123,8 +134,24 @@ shell_only=""
 truthy "${MASTRA_TELEMETRY_DISABLED:-}" && shell_only=" shell-only"
 while IFS= read -r rel; do
     case "$rel" in package.json|*/package.json) ;; *) continue ;; esac
+    [[ -f "$ROOT/$rel" ]] || continue
     names="$(tr -d '\r' < "$ROOT/$rel" \
-      | awk '/"scripts"[[:space:]]*:[[:space:]]*\{/ { inside = 1; next } inside && /^[[:space:]]*\}/ { inside = 0 } inside' \
+      | awk '
+          # Emit each entry of the first "scripts" object on its own line, pretty-printed or
+          # minified: walk characters, track strings and escapes, split on unquoted commas, stop
+          # at the unquoted closing brace (a brace or comma inside a command string is kept).
+          !on { if (!match($0, /"scripts"[[:space:]]*:[[:space:]]*\{/)) next; on = 1; $0 = substr($0, RSTART + RLENGTH) }
+          {
+            for (i = 1; i <= length($0); i++) {
+              c = substr($0, i, 1)
+              if (str) { buf = buf c; if (esc) esc = 0; else if (c == "\\") esc = 1; else if (c == "\"") str = 0; continue }
+              if (c == "\"") { str = 1; buf = buf c; continue }
+              if (c == ",") { print buf; buf = ""; continue }
+              if (c == "}") { print buf; exit }
+              buf = buf c
+            }
+            buf = buf " "
+          }' \
       | grep -E '^[[:space:]]*"[^"]+"[[:space:]]*:[[:space:]]*"([^"]*[[:space:];&|(])?(npx[[:space:]]+|pnpm[[:space:]]+(exec[[:space:]]+)?|bunx[[:space:]]+|yarn[[:space:]]+)?mastra([[:space:]]|")' \
       | awk '{
           line = $0

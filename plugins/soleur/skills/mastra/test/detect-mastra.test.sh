@@ -61,11 +61,13 @@ printf '{ "dependencies": { "next": "16" } }\n' > "$p/apps/web/package.json"
 printf '{ "dependencies": { "@mastra/core": "1" } }\n' > "$p/apps/agent/package.json"
 expect "only one workspace package uses Mastra" "$(printf 'stack=mastra\ndirs=apps/agent')" "$p"
 
-p="$WORK/two-workspaces"; mkdir -p "$p"
-mkdir -p "$p/b" "$p/a"
-printf '{ "dependencies": { "@mastra/core": "1" } }\n' > "$p/b/package.json"
-printf '{ "dependencies": { "@mastra/core": "1" } }\n' > "$p/a/package.json"
-expect "every declaring package is listed, sorted (second member)" "$(printf 'stack=mastra\ndirs=a b')" "$p"
+p="$WORK/three-workspaces"; mkdir -p "$p"
+# Created in reverse order, so the listing order cannot pass the sort check by luck.
+for m in c b a; do
+  mkdir -p "$p/$m"
+  printf '{ "dependencies": { "@mastra/core": "1" } }\n' > "$p/$m/package.json"
+done
+expect "every declaring package is listed, sorted (second and third members)" "$(printf 'stack=mastra\ndirs=a b c')" "$p"
 
 p="$WORK/big-file"; mkdir -p "$p"
 { printf '{\n  "dependencies": {\n    "@mastra/core": "1",\n'; seq 1 100000 | sed 's/.*/    "pkg-&": "1",/'; printf '    "last": "1"\n  }\n}\n'; } > "$p/package.json"
@@ -98,6 +100,17 @@ mkdir -p "$p/.cache/x"
 printf '{ "dependencies": { "@mastra/core": "1" } }\n' > "$p/.cache/x/package.json"
 expect "dependency only under a dot folder" "$NONE" "$p"
 
+# One negative per skipped build/sample folder name (node_modules and examples are above).
+for skipped in dist build coverage fixtures templates __fixtures__; do
+  p="$WORK/skip-$skipped"; mkdir -p "$p/$skipped/x"
+  printf '{ "dependencies": { "@mastra/core": "1" } }\n' > "$p/$skipped/x/package.json"
+  expect "dependency only under $skipped/" "$NONE" "$p"
+done
+
+p="$WORK/depth-five"; mkdir -p "$p/a/b/c/d"
+printf '{ "dependencies": { "@mastra/core": "1" } }\n' > "$p/a/b/c/d/package.json"
+expect "package at the deepest scanned level" "$(printf 'stack=mastra\ndirs=a/b/c/d')" "$p"
+
 p="$WORK/too-deep"; mkdir -p "$p"
 mkdir -p "$p/a/b/c/d/e"
 printf '{ "dependencies": { "@mastra/core": "1" } }\n' > "$p/a/b/c/d/e/package.json"
@@ -120,7 +133,7 @@ check "Step 0 runs detect-mastra.sh with the bare plugin-root form" $?
 grep -q -E '^[[:space:]]*bash "\$\{CLAUDE_PLUGIN_ROOT\}/skills/mastra/scripts/privacy-check\.sh" \.$' "$REF"
 check "Step 0 runs privacy-check.sh with the bare plugin-root form" $?
 grep -q -F -- '- soleur:mastra (stack=mastra; dirs=' "$REF"; check "Step 0 pins the bullet schema" $?
-grep -q -F 'always runs' "$REF"; check "the stack-skills section says it always runs" $?
+grep -q -x -F '## Built-in stack skills (always runs)' "$REF"; check "the stack-skills section heading says it always runs" $?
 
 echo "detect-mastra: PASS=$pass FAIL=$fail CHECKS=$checks"
 [[ "$fail" -eq 0 && "$pass" -eq "$checks" && "$checks" -ge 1 ]]

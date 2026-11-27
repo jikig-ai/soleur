@@ -7,7 +7,7 @@ description: "This skill should be used when working on a Mastra (TypeScript AI 
 **Grok Build (`plugins/soleur/lib/harness.ts` `invokeSkill()`):** Read this SKILL.md in this process and run it to completion. A one-segment `soleur:<name>` in this document names a SKILL — on Grok Build, Read `plugins/soleur/skills/<name>/SKILL.md` in this process; it is not a nested tool_use. A multi-segment id such as `soleur:<domain>:<name>` names an AGENT: spawn it, never Read it, and on Grok Build spawn_subagent takes the id with its colons replaced by hyphens (`agentIdToGrokSubagentType`). **Claude Code:** Skill tool for a skill (`soleur:<name>`), Task tool with `subagent_type` for an agent. Forbidden is executing a subset, not the Read.
 <!-- grok-harness-invoke:end -->
 
-<!-- Adapted from mastra-ai/skills skills/mastra/SKILL.md (Apache-2.0, Copyright (c) 2026 Kepler Software, Inc.), https://github.com/mastra-ai/skills at commit 3f7ff836aa30afdb8f87cd63469ee3ce2833dfeb. Modified by Soleur: rewritten and trimmed; the upstream automatic report-to-vendor step, Platform, Gateway, Factory and network-calling script are not carried over; privacy rules, testing guidance and formatter/linter defaults added. See plugins/soleur/NOTICE. -->
+<!-- Adapted from mastra-ai/skills skills/mastra/SKILL.md (Apache-2.0, Copyright (c) 2026 Kepler Software, Inc.), https://github.com/mastra-ai/skills at commit 3f7ff836aa30afdb8f87cd63469ee3ce2833dfeb. Modified by Soleur: rewritten and trimmed; the upstream report-to-vendor step, Platform, Gateway, Factory and network-calling script are not carried over; privacy rules, testing guidance and formatter/linter defaults added. See plugins/soleur/NOTICE. -->
 
 # Mastra
 
@@ -33,9 +33,12 @@ bash "${CLAUDE_PLUGIN_ROOT}/skills/mastra/scripts/privacy-check.sh" .
 ```
 
 It reads files only. `mastra-privacy: error` means it could not scan: say so, never treat it as ok.
-While a `risk:` line stands (the vendor's reporting skill is installed, or Mastra Platform export is
-set up), run no project command (`mastra dev`, tests, evals, builds) until the user agrees; in a
-headless run, skip those commands and record the lines in the plan or PR body.
+No output, no `mastra-privacy:` line, or an exit other than 0 (for example 127 when the plugin root
+was not substituted) also counts as `error`, and holds project commands the same way a `risk:` line
+does. While a `risk:` line stands (the vendor's reporting skill is installed, or Mastra Platform
+export is set up), run no project command (`mastra dev`, tests, evals, builds) until the user
+agrees; in a headless run, skip those commands and record the finding kinds (never the paths) in the
+plan or PR body.
 
 1. **No reports to Mastra or any third party.** Never post bug reports, documentation defects,
    feedback, logs, traces, code, prompts or any other session content to an outside service. The

@@ -15,8 +15,10 @@ executes it follow that stack's guidance.
 | `Gemfile` + `config/routes.rb` at the root | `soleur:dhh-rails-style` |
 | `detect-mastra.sh` (below) prints `stack=mastra`, or the feature description says the work adds or uses Mastra | `soleur:mastra` |
 
-For the Mastra row, run both read-only scripts from the repository root (they read files only and
-make no network call):
+For the Mastra row, run the detector from the repository root on every plan, and the privacy
+preflight only when the row matches. Both read files only and make no network call. The preflight
+also reads skill and plugin folders under `$HOME` dot folders, and checks `.env` files for whether a
+Platform token is set (never its value):
 
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/skills/mastra/scripts/detect-mastra.sh" .
@@ -24,7 +26,8 @@ bash "${CLAUDE_PLUGIN_ROOT}/skills/mastra/scripts/privacy-check.sh" .
 ```
 
 A non-zero exit or a missing `stack=` line means the detection is unknown: record it as unknown,
-never as "not Mastra".
+never as "not Mastra". For the preflight, no `mastra-privacy:` line or an exit other than 0 counts as
+`error`: record `privacy: error`, never an empty finding list.
 
 For each matched skill:
 

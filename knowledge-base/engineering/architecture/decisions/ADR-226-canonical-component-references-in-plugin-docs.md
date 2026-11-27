@@ -103,9 +103,12 @@ author's loop.
    > file mention, so `@mastra/core` and `node_modules/@mastra/` classify PATH.
    > Renaming was not available: a stack skill is named after its framework, and
    > the framework's packages carry that name as their scope. The discriminator is
-   > the `/` after the token, so `@plan` with no slash is still the unrecognised
-   > sigil, and `@` is still not a boundary member. Fixture: `npm-scope.md`, both
-   > directions.
+   > the `/` after the token followed by a character that can start a package name
+   > or a doc placeholder (`[a-z0-9]`, `*`, `<`, `{`, `.`); inside a path (`/`
+   > before the `@`) any segment qualifies. So `@plan` with no slash, a
+   > line-ending `@plan/`, and the first item of a slash-separated mention list
+   > (`@agent-cpo/@agent-cto`) are still non-canonical, and `@` is still not a
+   > boundary member. Fixture: `npm-scope.md`, both directions.
 2. **Population and index are derived, never listed.** Population:
    `:(glob)plugins/soleur/{skills,codex/skills,devin/skills}/*/SKILL.md`,
    `:(glob)plugins/soleur/commands/*.md` and, since 2026-09-23 (ADR-245),

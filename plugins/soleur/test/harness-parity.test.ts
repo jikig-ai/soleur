@@ -219,8 +219,29 @@ describe("harness-parity fixtures — must-PASS (permitted contexts)", () => {
       "@plan",
       "@work", // node_modules/@work/ — a `/` before the `@` opens a path segment
     ]);
-    expect(nonc(doc).map((s) => `${s.line}:${s.before}${s.raw}`)).toEqual(["5:@plan", "5:@work", "5:@plan"]);
-    expect(nonc(doc).every((s) => s.attribution === "unrecognised")).toBe(true);
+    // Line start (no prev2); a placeholder, glob or elision after the slash; a line-ending
+    // directory inside a path.
+    expect(verdicts(doc, "PATH").filter((s) => s.line === 7).map((s) => `${s.before}${s.raw}`)).toEqual([
+      "@plan",
+      "@work",
+      "@plan",
+      "@work",
+      "@plan",
+    ]);
+    // The must-trip direction: no slash, a non-opening `@`, the first item of a slash-separated
+    // mention list (the character after the `/` is another `@`), and a line-ending `@plan/`.
+    expect(nonc(doc).map((s) => `${s.line}:${s.before}${s.raw}`)).toEqual([
+      "5:@plan",
+      "5:@work",
+      "5:@plan",
+      "9:@agent-cpo",
+      "9:@agent-cto",
+      "9:@plan",
+    ]);
+    expect(nonc(doc).filter((s) => s.line === 5).every((s) => s.attribution === "unrecognised")).toBe(true);
+    // The fixer shares the classifier's `after` arguments, so a scope is never rewritten.
+    const text = readFileSync(resolve(FIXTURE_ROOT, "skills/npm-scope.md"), "utf-8");
+    expect(fixDoc(text, index).split("\n").slice(0, 7)).toEqual(text.split("\n").slice(0, 7));
   });
 
   // The class that shipped three corruptions: a `/` after a delimiter that CLOSES a span is a
