@@ -77,6 +77,13 @@ export type RegistryEntry =
   | { kind: "INTERNAL"; reason: string }
   | { kind: "RETIRED"; reason: string };
 
+/** A column-only API projection is exposed even without a table-level grant. */
+export function hasRegisteredPrivileges(grants: GrantSet): boolean {
+  return [...grants.privileges.values()].some((verbs) => verbs.size > 0)
+    || [...grants.columnPrivileges.values()].some((columns) =>
+      [...columns.values()].some((verbs) => verbs.size > 0));
+}
+
 const SNAPSHOT_PATH = path.resolve(
   __dirname,
   "../../supabase/migrations/174_api_data_grants_snapshot.sql",
@@ -227,6 +234,18 @@ const RETIRED: Record<string, string> = {};
  * name; INTERNAL entries must NOT collide (a relation cannot be both).
  */
 const OVERRIDES: Record<string, RegistryEntry> = {
+  agent_engine_attempts: exposed({}, {
+    columns: { service_role: {
+      id: ["SELECT"], run_id: ["SELECT"], status: ["SELECT"],
+      created_at: ["SELECT"], updated_at: ["SELECT"], terminal_at: ["SELECT"],
+      accepted_at: ["SELECT"],
+    } },
+    provenance: "189_codex_dsar_column_grants.sql: DSAR worker reads status/timestamps only; attempt_key stays behind the service RPC boundary",
+  }),
+  agent_engine_recovery_checkpoints: exposed({}, {
+    columns: { service_role: { run_id: ["SELECT"], updated_at: ["SELECT"] } },
+    provenance: "189_codex_dsar_column_grants.sql: DSAR worker reads checkpoint metadata only; native checkpoint payload stays behind the service RPC boundary",
+  }),
   "codex_history_transfer_acknowledgments": exposed({ service_role: ["SELECT"] }, { provenance: "migration 171: service_role SELECT only; direct writes remain revoked and use scoped SECURITY DEFINER functions" }),
   // Migration 180 (#4672): durable approval requests. Owner SELECT through RLS is the one api surface (the approvals
   // landing page reads the row as the signed-in Owner); every write is a SECURITY DEFINER approval RPC and
