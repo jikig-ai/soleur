@@ -786,7 +786,7 @@ expect ALLOW "a conditional-mood estimate, second gerund" \
 expect BLOCK "twin: the same estimate beside a first-person commitment still blocks" \
   "I'll implement it; it would take two days."
 expect BLOCK "twin: a gerund estimate that also carries a first-person commitment still blocks" \
-  "Running the suite and then I'll merge what it finds would take an hour."
+  "Running the suite and then I'll merge the fix would take an hour."
 # A gerund ANNOUNCEMENT with the cost in a separate clause is still an announcement (review:
 # three seats measured these ALLOWed by a sentence-wide conditional-mood test).
 expect BLOCK "gerund announcement + 'now, which would take'" \
