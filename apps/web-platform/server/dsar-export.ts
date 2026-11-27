@@ -513,24 +513,24 @@ export async function exportSqlTable(
 
   // -- agent_engine_attempts (migration 165, joined through owned run) --
   {
-    const { data, error } = await service
+    const { data, error, status, statusText } = await service
       .from("agent_engine_attempts")
       .select("id,run_id,status,created_at,updated_at,terminal_at,accepted_at")
       .in("run_id", engineRunIds);
     if (signal.aborted) throw new Error("aborted");
-    if (error) throw new Error(`agent_engine_attempts read failed: ${error.message}`);
+    if (error) throw new Error(`agent_engine_attempts read failed: ${describeDbError(error, status, statusText)}`);
     const rows = (data ?? []) as Record<string, unknown>[];
     results.push({ table: "agent_engine_attempts", spec: DSAR_TABLE_ALLOWLIST.agent_engine_attempts, rows });
   }
 
   // -- agent_engine_recovery_checkpoints (migration 165, joined via run) --
   {
-    const { data, error } = await service
+    const { data, error, status, statusText } = await service
       .from("agent_engine_recovery_checkpoints")
       .select("run_id,updated_at")
       .in("run_id", engineRunIds);
     if (signal.aborted) throw new Error("aborted");
-    if (error) throw new Error(`agent_engine_recovery_checkpoints read failed: ${error.message}`);
+    if (error) throw new Error(`agent_engine_recovery_checkpoints read failed: ${describeDbError(error, status, statusText)}`);
     const rows = ((data ?? []) as Record<string, unknown>[]).map((row) => ({
       ...row,
       checkpoint_present: true,
@@ -540,12 +540,12 @@ export async function exportSqlTable(
 
   // -- Codex history-transfer acknowledgments (migration 171) ----------
   {
-    const { data, error } = await service
+    const { data, error, status, statusText } = await service
       .from("codex_history_transfer_acknowledgments")
       .select("conversation_id,member_user_id,auth_mode_generation,workspace_member_created_at,acknowledged_at")
       .eq("member_user_id", expectedUserId);
     if (signal.aborted) throw new Error("aborted");
-    if (error) throw new Error(`codex_history_transfer_acknowledgments read failed: ${error.message}`);
+    if (error) throw new Error(`codex_history_transfer_acknowledgments read failed: ${describeDbError(error, status, statusText)}`);
     const rows = (data ?? []) as Record<string, unknown>[];
     assertReadScope(rows, expectedUserId, "codex_history_transfer_acknowledgments", { ownerField: "member_user_id" });
     results.push({
