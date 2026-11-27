@@ -265,6 +265,7 @@ if [[ $((passes + fails)) -ne "$CASES" ]]; then
 fi
 
 # ── Anti-vacuity floor (ADR-193 #1) — reads the INDEPENDENT counter ───────────
+# 36 on main + 18 ARM 15 (TypeScript) rows.
 FIXSEATS_MIN_ASSERTIONS=54
 if (( CASES < FIXSEATS_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \

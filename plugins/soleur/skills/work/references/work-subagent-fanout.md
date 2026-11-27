@@ -30,6 +30,9 @@ YOUR TASKS:
 REFERENCED FILES:
 [List files this group needs to read or modify]
 
+STACK SKILLS:
+[The plan's ## Stack Skills bullets, e.g. soleur:typescript-node — Read each SKILL.md before editing; omit when the plan has none]
+
 INSTRUCTIONS:
 - Read referenced files before modifying them
 - Follow existing codebase patterns and conventions

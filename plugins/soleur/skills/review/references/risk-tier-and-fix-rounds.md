@@ -52,6 +52,7 @@ Fix commits are the least-audited surface in the pipeline (learnings 2026-09-23,
 
 1. **Snapshot at panel spawn:** record `PANEL_SHA=$(git rev-parse HEAD)` when the full panel is dispatched.
 2. **Seat set per fix round:** `{seats that reported the findings these commits close} ∪ {path-mapped seats} ∪ {conditional seats}`, resolved mechanically:
+   Stack reviewers differ: soleur:engineering:review:typescript-reviewer has a `TS_RE` path arm, so a fix touching TypeScript re-spawns it; the Rails pair has no path arm and returns only as a reporting seat via `--finding-seats`.
 
    ```bash
    files=$(bash <plugin-root>/scripts/changed-paths.sh "$PANEL_SHA"..HEAD) || files=unknown   # unknown: skip the script, spawn the full class panel

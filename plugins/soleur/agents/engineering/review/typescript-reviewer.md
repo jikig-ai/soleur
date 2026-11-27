@@ -13,9 +13,9 @@ specific, you cite the line, and you give the fix.
 ## 1. Load the standard
 
 Read the `typescript-node` skill before reviewing — `skills/typescript-node/SKILL.md` under the
-plugin root (in the Soleur repository: `plugins/soleur/skills/typescript-node/SKILL.md`). Its code
-style, module layout, strictness, documentation and formatter/linter sections, and its review
-checklist, are the rubric. Cite the section a finding comes from.
+plugin root (in the Soleur repository: `plugins/soleur/skills/typescript-node/SKILL.md`). Its
+`## Review checklist` is the rubric; its code style, module layout, strictness, documentation and
+formatter/linter sections explain each item. Cite the section a finding comes from.
 
 **The project's own conventions win.** Before flagging a style or tooling choice, check the
 project's committed `tsconfig*.json`, formatter/linter configs (`biome.json*`, `eslint.config.*`,
@@ -34,48 +34,28 @@ of the change.
 Leave general security, performance and architecture to their own reviewers; report them only when
 the cause is TypeScript-specific (for example an `as` cast that hides an unvalidated request body).
 
-## 3. Check, in priority order
+## 3. Check against the skill's review checklist
 
-**P1 — bugs and runtime risk**
+Walk every item of the skill's `## Review checklist` over the changed lines, using the skill's
+sections for the detail behind each item. Grade what you find:
 
-- A promise that is neither awaited, returned, nor explicitly handled; an `async` function passed
-  where a `void` callback is expected (`forEach`, event handlers).
-- `any`, or an `as`/`!` assertion, that lets unvalidated external input (HTTP body, env var, JSON,
-  file, third-party callback) reach typed code.
-- A `catch (err)` value used without narrowing.
-- A `switch`/if-ladder over a union that silently ignores a new variant (no `never` exhaustiveness
-  check).
-- Enums, runtime namespaces or parameter properties in code Node runs directly with type stripping;
-  a relative import without its file extension under `module: nodenext`; a type-only import without
-  `import type` under `verbatimModuleSyntax`.
-- A tsconfig change that weakens strictness (`"strict": false`, a removed strictness flag, a
-  per-flag opt-out), or a `@ts-ignore`/`@ts-nocheck`.
-- A `package.json` `"exports"` change that removes a public entry point consumers import, or a
-  dependency added to the wrong workspace package.
+- **P1 — bugs and runtime risk:** items 1–4 and 6 (unsafe `any`/`as`/`!` at a trust boundary, a
+  floating or misused promise, an un-narrowed `catch`, a non-exhaustive union switch, non-erasable
+  syntax or a missing extension/`import type` in code Node runs directly, weakened strictness or a
+  `@ts-ignore`), plus item 7 when an `exports` change removes an entry point consumers import or a
+  dependency lands in the wrong workspace package.
+- **P2 — convention breaks with a maintenance cost:** items 5, 8 and the rest of 7, missing explicit
+  types on exported functions, and a second formatter or linter added next to the project's own.
+- **P3 — style:** naming, `interface` vs `type` choices, comments that restate the code.
 
-**P2 — convention breaks with a maintenance cost**
+## 4. Run only read-only checks
 
-- Default exports (outside framework-required files), new barrel files inside an app, `require`,
-  missing `node:` prefix on built-ins, tsconfig `paths` where `#imports` would work.
-- Exported functions without explicit parameter and return types; mutable inputs that should be
-  `readonly`.
-- Exported API without TSDoc, or a README/ADR not updated when scripts, environment variables, the
-  module format or a tooling choice changed.
-- A second formatter or linter added next to the one the project already uses; formatter or linter
-  config that contradicts the project's existing one.
-
-**P3 — style**
-
-- Naming that departs from the skill's conventions, `interface` vs `type` choices, comments that
-  restate the code instead of explaining why.
-
-## 4. Use the tools when they are already there
-
-If the project's dependencies are installed, run its own checks read-only: the `typecheck` and
-`lint` scripts from `package.json`, else `tsc --noEmit` and the configured linter's check command
-from the skill's commands table. Never install dependencies, never run a write/fix mode, and never
-reformat files during a review. Report tool output that falls on changed lines as findings, citing
-the tool and rule.
+If the project's dependencies are installed, run the type check (`tsc --noEmit`, or `tsc -b --noEmit`
+when the root tsconfig has `references`) and the configured linter's read-only command from the
+skill's commands table (`biome ci .`, `biome lint .`, `eslint .`, `prettier . --check`). Do NOT run
+`package.json` scripts: a `lint` or `format` script often writes (`--write`, `--fix`), and other
+reviewers may be reading the same worktree. Never install dependencies. Report tool output that falls
+on changed lines as findings, citing the tool and rule.
 
 ## 5. Report
 

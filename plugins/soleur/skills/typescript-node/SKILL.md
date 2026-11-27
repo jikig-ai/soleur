@@ -299,13 +299,13 @@ config reports `@typescript-eslint/no-floating-promises` as an error and `eslint
 `prettier . --check` exits 1 until `prettier . --write` has run. On the ESLint path keep exactly
 one TypeScript version that typescript-eslint supports (its peer range is `typescript >=4.8.4 <6.1.0`
 as of 2026-11, hence `typescript@<6.1` above) for both `tsc` and ESLint, so the two never disagree
-about types. Re-check this
-default when typescript-eslint ships TypeScript 7 support. Next.js projects add
+about types. Re-check this default when typescript-eslint ships TypeScript 7 support. Next.js projects add
 `eslint-config-next` (see `soleur:nextjs-react` where installed).
 
 ## Review checklist
 
-Used by `soleur:engineering:review:typescript-reviewer`; useful as a self-check before commit.
+The single rubric: `soleur:engineering:review:typescript-reviewer` grades changes against these
+items, and `soleur:work` uses them as a self-check before commit.
 
 1. No new `any`, unexplained `as`/`!`, `@ts-ignore`, or unscoped lint suppression.
 2. Every promise is awaited, returned or handled; no `async` callback where `void` is expected.
@@ -322,16 +322,8 @@ Used by `soleur:engineering:review:typescript-reviewer`; useful as a self-check 
    changed.
 9. Formatter and linter pass with the project's toolchain (see the commands table).
 
-## Sources
+## Sources and licences
 
-Checked 2026-11-26. TypeScript: [tsconfig reference](https://www.typescriptlang.org/tsconfig/),
-[TypeScript 7.0](https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/). Node.js:
-[packages](https://nodejs.org/api/packages.html), [TypeScript support](https://nodejs.org/api/typescript.html),
-[release lines](https://github.com/nodejs/release) (26.x Active LTS). Tools:
-[Biome CLI](https://biomejs.dev/reference/cli/), [Biome domains](https://biomejs.dev/linter/domains/),
-[typescript-eslint](https://typescript-eslint.io/), [Prettier CLI](https://prettier.io/docs/cli),
-[ESLint v10](https://eslint.org/blog/2026/02/eslint-v10.0.0-released/),
-[Next.js 16 upgrade](https://nextjs.org/docs/app/guides/upgrading/version-16). Style:
-[Google TypeScript Style Guide](https://google.github.io/styleguide/tsguide.html),
-[TSDoc](https://tsdoc.org/), [@tsconfig/bases](https://github.com/tsconfig/bases) (MIT). No text is
-copied from these sources; the wording here is original.
+Every fact above links its source inline and was checked on 2026-11-26. The wording here is
+original; nothing is copied. @tsconfig/bases is MIT; the Google TypeScript Style Guide is CC-BY 3.0;
+tsdoc.org prose carries no stated licence, so it is linked, not quoted.
