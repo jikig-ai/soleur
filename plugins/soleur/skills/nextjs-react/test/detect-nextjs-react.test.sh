@@ -2,7 +2,7 @@
 # Tests for plugins/soleur/skills/nextjs-react/scripts/detect-nextjs-react.sh.
 #
 # Every fixture is synthesized in a temp dir (no committed fixtures, no network).
-# Each case compares the detector's FULL stdout (all four key=value lines) with the
+# Each case compares the detector's FULL stdout (all key=value lines) with the
 # expected text, so a check cannot pass on a substring that also appears elsewhere.
 # A Next.js fixture must select the skill (stack=nextjs); non-Next fixtures must not.
 #
@@ -13,7 +13,7 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DETECTOR="${DETECTOR:-${SCRIPT_DIR}/../scripts/detect-nextjs-react.sh}"
-EXPECTED_CASES=41
+EXPECTED_CASES=38
 
 : "${TMPDIR:=/tmp}"
 assert_fixture_dir() {
@@ -48,10 +48,10 @@ put() {
   printf '%s\n' "$2" >"$1"
 }
 
-# expect LABEL DIR STACK APP_DIRS AGENT_RULES BUNDLED_DOCS
+# expect LABEL DIR STACK APP_DIRS BUNDLED_DOCS
 expect() {
   local label="$1" dir="$2" want got rc
-  want="$(printf 'stack=%s\napp_dirs=%s\nnext_agent_rules=%s\nnext_bundled_docs=%s' "$3" "$4" "$5" "$6")"
+  want="$(printf 'stack=%s\napp_dirs=%s\nnext_bundled_docs=%s' "$3" "$4" "$5")"
   got="$(bash "${DETECTOR}" "${dir}" 2>&1)"
   rc=$?
   RAN=$((RAN + 1))
@@ -82,7 +82,7 @@ expect_error() {
   fi
 }
 
-# expect_trigger LABEL DIR WANT CHANGED_PATH...  (last stdout line must be review_trigger=WANT)
+# expect_trigger LABEL DIR WANT CHANGED_PATH...  (stdout must be the plain report plus review_trigger=WANT)
 expect_trigger() {
   local label="$1" dir="$2" want="$3" list got rc base
   shift 3
@@ -91,7 +91,7 @@ expect_trigger() {
   printf '%s\n' "$@" >"${list}"
   got="$(bash "${DETECTOR}" "${dir}" --changed-files "${list}" 2>&1)"
   rc=$?
-  # The full stdout must be the plain four-line report plus exactly one trigger line.
+  # The full stdout must be the plain report plus exactly one trigger line.
   base="$(bash "${DETECTOR}" "${dir}" 2>&1)"
   RAN=$((RAN + 1))
   if [[ ${rc} -eq 0 && "${got}" == "${base}"$'\n'"review_trigger=${want}" ]]; then
@@ -110,101 +110,89 @@ NODE_PKG='{ "name": "api", "dependencies": { "express": "5.1.0" } }'
 
 # --- Next.js selects the skill ---
 d="$(fixture next-root)"; put "${d}/package.json" "${NEXT_PKG}"
-expect "Next.js package.json at the root selects nextjs" "${d}" nextjs "." absent absent
+expect "Next.js package.json at the root selects nextjs" "${d}" nextjs "." absent
 
 d="$(fixture next-devdep-spacing)"
 put "${d}/package.json" '{ "devDependencies": { "next"   :   "^16.0.0" } }'
-expect "next under devDependencies with spacing before the colon" "${d}" nextjs "." absent absent
+expect "next under devDependencies with spacing before the colon" "${d}" nextjs "." absent
 
 d="$(fixture next-value-next-line)"
 put "${d}/package.json" "$(printf '{\n  "dependencies": {\n    "next":\n      "16.4.6"\n  }\n}')"
-expect "a value on the line after the key still matches" "${d}" nextjs "." absent absent
+expect "a value on the line after the key still matches" "${d}" nextjs "." absent
 
 d="$(fixture next-config-mts-only)"; put "${d}/next.config.mts" "export default {};"
-expect "next.config.mts alone selects nextjs" "${d}" nextjs "." absent absent
+expect "next.config.mts alone selects nextjs" "${d}" nextjs "." absent
 
 d="$(fixture next-config-js-only)"; put "${d}/next.config.js" "module.exports = {};"
-expect "next.config.js alone selects nextjs" "${d}" nextjs "." absent absent
+expect "next.config.js alone selects nextjs" "${d}" nextjs "." absent
 
 d="$(fixture monorepo-one)"; put "${d}/package.json" '{ "name": "root", "private": true }'
 put "${d}/apps/web/package.json" "${NEXT_PKG}"
-expect "monorepo app at apps/web" "${d}" nextjs "apps/web" absent absent
+expect "monorepo app at apps/web" "${d}" nextjs "apps/web" absent
 
 d="$(fixture monorepo-two)"; put "${d}/apps/a/package.json" "${NEXT_PKG}"
 put "${d}/apps/b/next.config.ts" "export default {};"
 put "${d}/services/api/package.json" "${NODE_PKG}"
-expect "two Next.js apps are both listed" "${d}" nextjs "apps/a apps/b" absent absent
+expect "two Next.js apps are both listed" "${d}" nextjs "apps/a apps/b" absent
 
 d="$(fixture next-beats-react)"; put "${d}/apps/spa/package.json" "${REACT_PKG}"
 put "${d}/apps/site/package.json" "${NEXT_PKG}"
-expect "Next.js wins; the React app beside it is still listed" "${d}" nextjs "apps/site apps/spa" absent absent
+expect "Next.js wins; the React app beside it is still listed" "${d}" nextjs "apps/site apps/spa" absent
 
 d="$(fixture root-overrides)"
 put "${d}/package.json" '{ "private": true, "pnpm": { "overrides": { "next": "16.4.6" } } }'
 put "${d}/apps/web/package.json" "${NEXT_PKG}"
-expect "root overrides naming next are ignored beside a nested app" "${d}" nextjs "apps/web" absent absent
+expect "root overrides naming next are ignored beside a nested app" "${d}" nextjs "apps/web" absent
 
 d="$(fixture root-app-no-config)"; put "${d}/package.json" "${NEXT_PKG}"
 put "${d}/app/page.tsx" "export default function Page() { return null; }"
 put "${d}/apps/docs/package.json" "${NEXT_PKG}"
-expect "a root app with an app/ dir but no config is kept beside a nested app" "${d}" nextjs ". apps/docs" absent absent
+expect "a root app with an app/ dir but no config is kept beside a nested app" "${d}" nextjs ". apps/docs" absent
 
-# --- Managed agent rules and bundled docs ---
-d="$(fixture rules-present)"; put "${d}/package.json" "${NEXT_PKG}"
-put "${d}/AGENTS.md" "$(printf '# Agents\n\n<!-- BEGIN:nextjs-agent-rules -->\nRead the docs.\n<!-- END:nextjs-agent-rules -->')"
-expect "managed agent-rules block is reported" "${d}" nextjs "." present absent
-
-d="$(fixture rules-legacy)"; put "${d}/apps/web/package.json" "${NEXT_PKG}"
-put "${d}/apps/web/AGENTS.md" "$(printf '<!-- NEXT-AGENTS-MD-START -->\nindex\n<!-- NEXT-AGENTS-MD-END -->')"
-expect "legacy codemod block in the app dir is reported" "${d}" nextjs "apps/web" present absent
-
-d="$(fixture rules-absent)"; put "${d}/package.json" "${NEXT_PKG}"
-put "${d}/AGENTS.md" "# Agents without the managed block"
-expect "AGENTS.md without the block reports absent" "${d}" nextjs "." absent absent
-
+# --- Bundled docs ---
 d="$(fixture bundled-docs)"; put "${d}/apps/web/package.json" "${NEXT_PKG}"
 put "${d}/apps/web/node_modules/next/dist/docs/index.mdx" "# docs"
-expect "bundled docs in the app dir are reported" "${d}" nextjs "apps/web" absent present
+expect "bundled docs in the app dir are reported" "${d}" nextjs "apps/web" present
 
 # --- React-only and non-Next projects do not select Next.js ---
 d="$(fixture react-only)"; put "${d}/package.json" "${REACT_PKG}"
-expect "React-only app reports react" "${d}" react "." absent absent
+expect "React-only app reports react" "${d}" react "." absent
 
 d="$(fixture node-service)"; put "${d}/package.json" "${NODE_PKG}"
-expect "Node service reports none" "${d}" none "" absent absent
+expect "Node service reports none" "${d}" none "" absent
 
 d="$(fixture react-native)"
 put "${d}/package.json" '{ "dependencies": { "react": "19.1.0", "react-native": "0.81.0" } }'
-expect "React Native app reports none" "${d}" none "" absent absent
+expect "React Native app reports none" "${d}" none "" absent
 
 d="$(fixture expo)"
 put "${d}/package.json" '{ "dependencies": { "react": "19.1.0", "expo": "54.0.0" } }'
-expect "Expo app reports none" "${d}" none "" absent absent
+expect "Expo app reports none" "${d}" none "" absent
 
 d="$(fixture examples-only)"; put "${d}/package.json" "${NODE_PKG}"
 put "${d}/examples/with-next/package.json" "${NEXT_PKG}"
-expect "examples/ trees are never searched" "${d}" none "" absent absent
+expect "examples/ trees are never searched" "${d}" none "" absent
 
 d="$(fixture lookalike-keys)"
 put "${d}/package.json" '{ "dependencies": { "next-auth": "5.0.0", "@next/font": "14.0.0", "react-dom": "19.3.1" } }'
-expect "next-auth, @next/font and react-dom do not match" "${d}" none "" absent absent
+expect "next-auth, @next/font and react-dom do not match" "${d}" none "" absent
 
 d="$(fixture node-modules-only)"; put "${d}/package.json" "${NODE_PKG}"
 put "${d}/node_modules/next/package.json" '{ "name": "next", "dependencies": { "next": "16.4.6" } }'
 put "${d}/node_modules/next/next.config.js" "module.exports = {};"
-expect "node_modules is never searched" "${d}" none "" absent absent
+expect "node_modules is never searched" "${d}" none "" absent
 
 d="$(fixture dot-dir-only)"; put "${d}/.cache/site/package.json" "${NEXT_PKG}"
-expect "dot directories are never searched" "${d}" none "" absent absent
+expect "dot directories are never searched" "${d}" none "" absent
 
 d="$(fixture too-deep)"; put "${d}/a/b/c/package.json" "${NEXT_PKG}"
-expect "an app three levels deep is outside the scan (documented limit)" "${d}" none "" absent absent
+expect "an app three levels deep is outside the scan (documented limit)" "${d}" none "" absent
 
 d="$(fixture empty)"
-expect "empty directory reports none" "${d}" none "" absent absent
+expect "empty directory reports none" "${d}" none "" absent
 
 d="$(fixture cjs-config)"; put "${d}/next.config.cjs" "module.exports = {};"
-expect "next.config.cjs is not a file Next.js loads" "${d}" none "" absent absent
+expect "next.config.cjs is not a file Next.js loads" "${d}" none "" absent
 
 # --- Review trigger (--changed-files) ---
 d="$(fixture trig-root)"; put "${d}/package.json" "${NEXT_PKG}"
@@ -229,7 +217,7 @@ d="$(fixture trig-hoisted-react)"
 put "${d}/package.json" '{ "private": true, "devDependencies": { "react": "19.3.1", "@storybook/react": "9.0.0" } }'
 put "${d}/apps/web/package.json" "${NEXT_PKG}"
 expect_trigger "hoisted root react: a tools/ change does not trigger" "${d}" false "tools/cli/index.ts"
-expect "hoisted root react is not an app dir" "${d}" nextjs "apps/web" absent absent
+expect "hoisted root react is not an app dir" "${d}" nextjs "apps/web" absent
 
 d="$(fixture trig-stdin)"; put "${d}/apps/web/package.json" "${NEXT_PKG}"
 RAN=$((RAN + 1))

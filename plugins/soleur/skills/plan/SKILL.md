@@ -297,9 +297,9 @@ echo 'SOLEUR_RULE_APPLIED rule=hr-ssh-diagnosis-verify-firewall note=When a plan
 
 This step is a single file read, not a subagent spawn. If the feature description does not match any trigger pattern, skip this step silently.
 
-### 1.5. Community Discovery Check (Conditional)
+### 1.5. Stack Skills and Community Discovery
 
-**Read `plugins/soleur/skills/plan/references/plan-community-discovery.md` now**: built-in stack skills always run (writes `## Stack Skills`); the community steps (soleur:engineering:discovery:agent-finder) skip if no uncovered stacks.
+**Read `plugins/soleur/skills/plan/references/plan-community-discovery.md` now**: its stack-skills step always runs; its soleur:engineering:discovery:agent-finder steps only for uncovered stacks.
 
 ### 1.5b. Functional Overlap Check
 

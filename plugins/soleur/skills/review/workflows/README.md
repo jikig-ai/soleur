@@ -102,8 +102,8 @@ resume an interrupted run, add `resumeFromRunId: "<runId>"` — unchanged
   shellcheck (bash), real `gdpr-gate` skill, anti-slop Tier-1, user-impact,
   nextjs-react) from deterministic `triggers` — `nextjs-react` is a lens-only
   seat (default agent, no reviewer agent file, so no `SEAT_REGISTRY` row and no
-  fix-round re-check) whose trigger the classify agent copies from the
-  `nextjs-react` detector's `review_trigger=` line
+  fix-round re-check): the classify agent copies the `nextjs-react` detector's
+  last line into `nextjsReactLine` and `nextjsReactTrigger()` decides in code
 + deterministic-tool findings auto-confirmed (skip adversarial verify)
 + 1–3 skeptic adversarial verification, no-barrier pipeline
 + provenance-driven deterministic disposition

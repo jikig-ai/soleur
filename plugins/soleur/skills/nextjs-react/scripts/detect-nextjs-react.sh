@@ -7,7 +7,6 @@
 # Prints these key=value lines on stdout and exits 0:
 #   stack=nextjs|react|none
 #   app_dirs=<Next.js and React app dirs relative to project-dir; "." is the root>
-#   next_agent_rules=present|absent    a Next.js-managed block in an AGENTS.md
 #   next_bundled_docs=present|absent   node_modules/next/dist/docs (Next.js 16.2+)
 #   review_trigger=true|false          only with --changed-files (see below)
 # Exits 1 with one stderr line on bad usage, a missing directory or a missing list.
@@ -72,8 +71,6 @@ ROOT="${ROOT%/}"
 [[ -n "${ROOT}" ]] || ROOT="/"
 
 readonly NEXT_CONFIG_EXTS="js mjs ts mts"
-readonly RULES_MARKER="<!-- BEGIN:nextjs-agent-rules -->"
-readonly LEGACY_RULES_MARKER="<!-- NEXT-AGENTS-MD-START -->"
 
 # --- Helpers ---
 # Prints the candidate directories relative to ROOT: ".", then depth 1 and 2,
@@ -166,17 +163,11 @@ if [[ ${#ALL_DIRS[@]} -gt 0 ]]; then
   APP_DIRS="${ALL_DIRS[*]}"
 fi
 
-# --- Next.js-managed agent rules and bundled docs (root and each Next.js app dir) ---
-AGENT_RULES="absent"
+# --- Bundled docs (root and each Next.js app dir) ---
 BUNDLED_DOCS="absent"
 if [[ "${STACK}" == "nextjs" ]]; then
   for rel in . "${NEXT_DIRS[@]}"; do
-    dir="$(dir_path "${rel}")"
-    if [[ -f "${dir}/AGENTS.md" ]] \
-      && grep -Fq -e "${RULES_MARKER}" -e "${LEGACY_RULES_MARKER}" "${dir}/AGENTS.md"; then
-      AGENT_RULES="present"
-    fi
-    if [[ -d "${dir}/node_modules/next/dist/docs" ]]; then
+    if [[ -d "$(dir_path "${rel}")/node_modules/next/dist/docs" ]]; then
       BUNDLED_DOCS="present"
     fi
   done
@@ -198,7 +189,7 @@ is_review_relevant() {
 
 in_app_dir() {
   local path="$1" app
-  for app in "${MATCH_DIRS[@]}"; do
+  for app in "${ALL_DIRS[@]}"; do
     [[ "${app}" == "." || "${path}" == "${app}/"* ]] && return 0
   done
   return 1
@@ -206,7 +197,6 @@ in_app_dir() {
 
 REVIEW_TRIGGER="false"
 if [[ -n "${CHANGED_FILES}" && "${STACK}" != "none" ]]; then
-  MATCH_DIRS=("${ALL_DIRS[@]}")
   while IFS= read -r changed || [[ -n "${changed}" ]]; do
     changed="${changed#./}"
     [[ -n "${changed}" ]] || continue
@@ -218,7 +208,6 @@ fi
 
 printf 'stack=%s\n' "${STACK}"
 printf 'app_dirs=%s\n' "${APP_DIRS}"
-printf 'next_agent_rules=%s\n' "${AGENT_RULES}"
 printf 'next_bundled_docs=%s\n' "${BUNDLED_DOCS}"
 if [[ -n "${CHANGED_FILES}" ]]; then
   printf 'review_trigger=%s\n' "${REVIEW_TRIGGER}"

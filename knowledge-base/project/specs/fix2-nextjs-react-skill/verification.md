@@ -5,7 +5,7 @@ Evidence for the plan's AC2 and AC7, recorded so `soleur:ship` can fold it into 
 ## AC2: detector suite and mutation battery
 
 `bash plugins/soleur/skills/nextjs-react/test/detect-nextjs-react.test.sh` →
-`=== detect-nextjs-react: 41 passed, 0 failed (41/41 cases ran) ===`.
+`=== detect-nextjs-react: 38 passed, 0 failed (38/38 cases ran) ===` (after the review design pass removed `next_agent_rules` and its three cases).
 
 Mutation battery (2026-11-26): each row edits a copy of the detector under `/var/tmp`, asserts the
 edit landed (anchor occurs exactly once, mutant differs from the source), and runs the suite with
@@ -30,7 +30,6 @@ is void.
 | 13 | workspace-tooling drop ignores router dirs | 1 | KILLED |
 | 14 | newline flattening removed from `declares_dep` | 1 | KILLED |
 | 15 | changed-files list replaced by `/dev/null` | 1 | KILLED |
-| 16 | agent-rules check limited to the root | 1 | KILLED |
 | H-a | suite verdict without the `FAIL` check, against a broken detector | 1 | KILLED |
 
 Row 15 first ran as "stdin branch disabled" and SURVIVED: the mutant was equivalent, because
@@ -38,7 +37,8 @@ Row 15 first ran as "stdin branch disabled" and SURVIVED: the mutant was equival
 read itself.
 
 Axes not mutated: the error-path messages (asserted by substring, not mutated) and the
-`next_bundled_docs` path string.
+`next_bundled_docs` path string. The former row 16 (agent-rules loop limited to the root) was
+dropped with the `next_agent_rules` key it tested.
 
 ## AC7: verbatim-overlap check
 
@@ -56,9 +56,14 @@ other overlap.
 
 ## AC5: workflow dimension test and its mutation battery
 
-`bun test plugins/soleur/test/review-nextjs-react-dimension.test.ts` → 5 pass, 0 fail. The suite
-extracts and runs the real `conditionalDimensions` from `review.workflow.js`. Mutations applied to the
-committed workflow (restored byte-for-byte after each row): control rc=0; push line deleted, push
-gated on `antiSlop`, `nextjsReact` removed from `required`, prompt bullet without `--changed-files`,
-lens given an `agentType`, lens naming a missing checklist — all six KILLED (rc=1). The workflow body
-also passes the wrapped syntax check (`new AsyncFunction(src)`).
+`bun test plugins/soleur/test/review-nextjs-react-dimension.test.ts` → 7 pass, 0 fail. The suite
+extracts and runs the real `conditionalDimensions` and `nextjsReactTrigger` from
+`review.workflow.js`. After the review design pass the decision moved into code: the classify agent
+copies the detector's last line into `nextjsReactLine` and `nextjsReactTrigger()` decides (a missing
+or failed detector falls back to the extension half of the predicate). Mutations applied to the
+workflow (restored byte-for-byte after each row): control rc=0; push line deleted; push gated on
+`antiSlop`; the `triggers.nextjsReact = nextjsReactTrigger(…)` wiring line deleted; the trigger
+ignoring a `false` verdict; ignoring a `true` verdict; fallback always true; fallback regex without
+`.tsx`; `nextjsReactLine` removed from `required`; prompt bullet without `--changed-files`; lens given
+an `agentType`; lens naming a missing checklist — all eleven KILLED (rc=1). The workflow body passes
+the wrapped syntax check (`new AsyncFunction(src)` with `export` stripped).

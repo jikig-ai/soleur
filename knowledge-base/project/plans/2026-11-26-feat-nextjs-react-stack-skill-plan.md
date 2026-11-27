@@ -226,7 +226,7 @@ sibling's, re-read at its commit `d607812a9` after its v2 plan review cut its sh
 - `plan/SKILL.md` §1.5: rewrite the pointer sentence (net zero or fewer bytes) so the built-in
   stack-skills step always runs; only agent-finder is skipped when no uncovered stack exists.
 - `work/SKILL.md` Phase 1 step 1: the bullet "Review any references or links provided in the plan"
-  gains `; load any listed skills` (25 bytes) — byte-identical to the sibling's planned clause, so
+  gains `; load its ## Stack Skills` (the sibling's committed clause) — byte-identical to the sibling's planned clause, so
   the two branches make the same change to that line.
 - Detection lives in this skill's own detector: the signature row for `soleur:nextjs-react` is the
   detector command (a Glob row cannot compute `app_dirs`, the workspace-tooling drop or the
@@ -507,7 +507,7 @@ ran at Phase 3). Phase 6.5 sharp-edges pass also folded in here.
   detection is written as a plain line `Detected, not in scope: soleur:nextjs-react (…)`, not a
   `- soleur:` bullet, so work does not load it (Kieran 6). "(detected, not in scope)" is the
   planner's judgement and is labelled as such (simplicity).
-- Work clause byte-identical to the sibling's: `; load any listed skills` (Kieran 7). Review block
+- Work clause byte-identical to the sibling's: `; load its ## Stack Skills` (Kieran 7). Review block
   kept to one short paragraph; joint headroom re-measured after the coordinator's merges.
 - ACs carry grep targets; the verbatim-overlap check is an AC; mutation and overlap evidence goes to
   `knowledge-base/project/specs/fix2-nextjs-react-skill/verification.md`, which ship folds into the
@@ -540,23 +540,41 @@ headless):**
 - CTO 6 (Taste): pin Next.js facts to the `v16.4.6` tag instead of a canary SHA. Not applied: the
   skills and agent-rules docs live on canary; the record carries `checked 2026-11-26`.
 
+## Review design-pass revisions (applied before the full panel)
+
+- Adopted the sibling branch's committed contract byte-for-byte where it touches capped files:
+  plan/SKILL.md §1.5 heading and pointer, and the work clause `; load its ## Stack Skills`;
+  `plan-community-discovery.md` now uses the sibling's "Built-in stack skills" structure with this
+  branch's `soleur:nextjs-react` row (bullets are bare `- soleur:<name>`; the section is omitted when
+  nothing matches; an unknown detection counts as a match). (architecture-strategist)
+- `next_agent_rules=` removed: after the "do not tell users to commit the block" change nothing
+  consumed it. (code-simplicity-reviewer, new evidence against the earlier taste ruling)
+- The review trigger decision moved into workflow code: `nextjsReactLine` (copied detector line) +
+  `nextjsReactTrigger()`; a missing/failed detector falls back to a source-extension check instead of
+  running the seat on every review in a non-JS project. (architecture-strategist)
+- Prose restatements of the trigger predicate replaced by a pointer to the script header.
+  (code-simplicity-reviewer)
+- Rejected: "Step 1.5 runs before the plan file exists" — Phase 0.7 writes the skeleton first, so
+  the `## Stack Skills` section has a file to land in.
+
 ## Acceptance Criteria
 
 - [ ] AC1 `plugins/soleur/skills/nextjs-react/SKILL.md` passes `components.test.ts` and
       `grok-harness-invoke.test.ts`; `grep -c '^## Formatter and linter defaults$'` = 1 and
       `grep -c 'soleur:ai-elements'` >= 1 on it.
 - [ ] AC2 `bash plugins/soleur/skills/nextjs-react/test/detect-nextjs-react.test.sh` prints
-      `41 passed, 0 failed (41/41 cases ran)`; every Guard Contract mutation row, applied to a
+      `38 passed, 0 failed (38/38 cases ran)`; every Guard Contract mutation row, applied to a
       sandbox copy, makes it exit non-zero (results in `specs/fix2-nextjs-react-skill/verification.md`).
 - [ ] AC3 From this repo root the detector prints `stack=nextjs` and `app_dirs=apps/web-platform`.
 - [ ] AC4 Wiring greps: `plan-community-discovery.md` contains `detect-nextjs-react.sh` and
       `## Stack Skills`; `plan/SKILL.md` §1.5 line contains `stack skills`; `work/SKILL.md` contains
-      `; load any listed skills`; `review/SKILL.md` contains `review-checklist.md` and
+      `load its ## Stack Skills`; `review/SKILL.md` contains `review-checklist.md` and
       `--changed-files`; `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"`
       exits 0.
 - [ ] AC5 `review.workflow.js`: wrapped syntax check passes; the committed bun test shows
       `conditionalDimensions({ nextjsReact: true })` includes `nextjs-react`, `conditionalDimensions({})`
-      does not, `nextjsReact` is in the classify schema `required` list, and the `nextjs-react` lens
+      does not, `nextjsReactTrigger()` honours the detector line with an extension fallback,
+      `nextjsReactLine` is in the classify schema `required` list, and the `nextjs-react` lens
       names `review-checklist.md`.
 - [ ] AC6 These pass: `review-tier-parity.test.ts`, `workflow-model-pins.test.ts`,
       `fix-round-seats.test.sh`, `review-scan-gate.test.sh`, `cto-interface-selector.test.sh`,

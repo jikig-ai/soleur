@@ -23,21 +23,21 @@ root. Pass the app directory instead of `.` when the app sits more than two leve
 bash "${CLAUDE_PLUGIN_ROOT}/skills/nextjs-react/scripts/detect-nextjs-react.sh" .
 ```
 
-It reads files only (no network, no package manager) and prints four lines:
+It reads files only (no network, no package manager) and prints three lines:
 
 | Line | Values | Meaning |
 |---|---|---|
 | `stack=` | `nextjs`, `react`, `none` | `nextjs` when a `package.json` declares `next` or a `next.config.{js,mjs,ts,mts}` exists; `react` when only `react` is declared (React Native and Expo apps count as `none`) |
 | `app_dirs=` | space-separated paths | every Next.js and React app directory (`.` is the root; apps such as `apps/web` are found up to two levels deep; `examples/`, `fixtures/` and `templates/` trees are skipped) |
-| `next_agent_rules=` | `present`, `absent` | an `AGENTS.md` already carries the block Next.js writes itself |
 | `next_bundled_docs=` | `present`, `absent` | `node_modules/next/dist/docs/` exists (Next.js 16.2 and later) |
 
-With `--changed-files <file>` (one path per line, `-` for stdin) it adds `review_trigger=true` when a
-changed source, style, `package.json` or `next.config.*` file sits inside one of `app_dirs`.
+With `--changed-files <file>` (one path per line, `-` for stdin) it adds a `review_trigger=` line;
+the predicate is defined once, in the script's header.
 
 `stack=none`: this skill does not apply. `stack=react`: apply the React sections and skip the ones
-marked **(Next.js)**. A non-zero exit or a missing `stack=` line means "unknown": say so and continue
-without this skill; never read it as `none`.
+marked **(Next.js)**. A non-zero exit or a missing `stack=` line means "unknown": apply the skill
+anyway (guidance is cheap, a miss is not) and say that detection failed; never read it as `none`.
+Apply the guidance only to work inside the reported `app_dirs`.
 
 ## Precedence: the project's own Next.js docs come first
 
@@ -55,8 +55,8 @@ index with `npx @next/codemod@canary agents-md`.
 2. **The managed `AGENTS.md` block** is the project's own instruction. Never delete or rewrite the
    text between its markers; `next dev` re-adds it on every start. The Next.js docs suggest
    committing it with the work to keep the tree clean; whether to commit it is the project's choice,
-   so leave an uncommitted block in place rather than reverting it. `next_agent_rules=absent` on
-   Next.js 16.3 or later only means `next dev` has not run yet (or `agentRules` is off).
+   so leave an uncommitted block in place rather than reverting it. A Next.js 16.3+ project without
+   the block has either not run `next dev` yet or turned `agentRules` off.
 3. **This skill** adds what the framework docs do not: what to decide in a plan, a review
    checklist, lint defaults and how to verify. When this skill and the installed version's docs
    disagree, the docs win; note the disagreement in the plan or PR.
