@@ -16,7 +16,11 @@ and options below were checked in those versions; re-check them in the installed
 
 Run the first two layers on every change and in CI. Keep the third in a separate Vitest project
 or file pattern that runs only when its API key is present. Never commit API keys and never add
-them to `.env.example` values.
+them to `.env.example` values. Those real-model runs send eval inputs to the model provider; say so
+in the suite's description.
+
+`@mastra/core` sends feature-usage telemetry from the process that imports it unless
+`MASTRA_TELEMETRY_DISABLED` is `1`, `true` or `yes`, so set it for the test process (below).
 
 ## runEvals inside Vitest
 
@@ -32,6 +36,7 @@ export default defineConfig({
   test: {
     reporters: ['default', new MastraEvalsReporter()],
     setupFiles: ['@mastra/evals/vitest/setup'],
+    env: { MASTRA_TELEMETRY_DISABLED: '1' },
   },
 })
 ```
@@ -127,54 +132,157 @@ const result = await runEvals({
   throws.
 - Outside Vitest matchers, fail the process yourself on `verdict === 'failed'`.
 
-## Built-in and custom scorers
 
-Built-in scorers come from `@mastra/evals/scorers/prebuilt` as `create...Scorer` factories (for
-example `createFaithfulnessScorer({ model })`). Most take a judge `model` and therefore a key; a few
-are computed in code. List them from the installed `docs-evals-built-in-scorers.md`.
+## Built-in scorers
 
-Custom scorers are built with `createScorer` (from `@mastra/core/evals`): a pipeline of
-`preprocess`, `analyze`, `generateScore` and `generateReason` steps, where each step is either a
-function (deterministic) or a prompt object run by a `judge` model. Quick Checks are themselves
-`createScorer` instances that use only `preprocess` and `generateScore`. Return `notScorable()`
-from a scorer when an item has no evidence, so it is left out of averages and verdicts.
+Import the factories from `@mastra/evals/scorers/prebuilt`.
+
+| Needs a judge `model` (and its key) | Computed in code (no model) |
+| --- | --- |
+| `createAnswerRelevancyScorer`, `createAnswerSimilarityScorer`, `createFaithfulnessScorer`, `createHallucinationScorer`, `createBiasScorer`, `createToxicityScorer`, `createPromptAlignmentScorerLLM`, `createSummarizationScorer`, `createRubricScorer` (`criteria`), `createContextRelevanceScorerLLM`, `createContextPrecisionScorer`, `createContextRecallScorer`, `createNoiseSensitivityScorerLLM`, `createToolCallAccuracyScorerLLM` (`availableTools`), `createTrajectoryAccuracyScorerLLM`, `createMultiTurnJudgeScorer` (`criterion`) | `createCompletenessScorer`, `createContentSimilarityScorer`, `createTextualDifferenceScorer`, `createKeywordCoverageScorer`, `createToneScorer`, `createToolCallAccuracyScorerCode` (`expectedTool`, `strictMode?`, `expectedToolOrder?`), `createTrajectoryAccuracyScorerCode`, `createTrajectoryScorerCode` |
+
+Register scorers on the `Mastra` instance (`scorers: { ... }`) when their results should be stored
+and when tests fetch them with `mastra.getScorer('<key>')`.
+
+## Custom scorers
+
+```typescript
+import { createScorer, notScorable } from '@mastra/core/evals'
+import { getAssistantMessageFromRunOutput } from '@mastra/evals/scorers/utils'
+
+export const mentionsCityScorer = createScorer({
+  id: 'mentions-city',
+  description: 'Answer names the city the user asked about',
+  type: 'agent',
+})
+  .preprocess(({ run }) => ({
+    city: run.groundTruth?.city,
+    text: getAssistantMessageFromRunOutput(run.output) ?? '',
+  }))
+  .generateScore(({ results }) => {
+    const { city, text } = results.preprocessStepResult
+    if (!city) return notScorable('no expected city')
+    return text.includes(city) ? 1 : 0
+  })
+```
+
+- Steps: `preprocess` and `analyze` (optional), `generateScore` (required), `generateReason`
+  (optional). A step given as a function is deterministic; a step given as a prompt object
+  (`{ description, createPrompt, outputSchema? }`) runs the scorer's `judge` (`{ model,
+  instructions }`) and therefore needs a key. In `generateScore` the judge returns the score, so do
+  not set `outputSchema` there.
+- `type: 'agent'` types `run.input`/`run.output` as an agent run; `type: 'trajectory'` scores a
+  trajectory.
+- Return `notScorable(reason)` when an item has no evidence: it is left out of averages, gates and
+  thresholds.
+- `filterRun({ partTypes?, toolNames?, ... })` builds a `prepareRun` that trims what the scorer sees.
+- `createClassifierScorer` turns a configured `Classifier` (`@mastra/core/classifier`) and a
+  question into a scorer.
+- Later steps read earlier ones through `results.preprocessStepResult` and
+  `results.analyzeStepResult`. With `type: 'agent'`, `run.output` is a list of messages; read the
+  answer text with `getAssistantMessageFromRunOutput(run.output)`.
+
+**Unit-test a scorer without a model.** `@mastra/evals/scorers/utils` builds synthetic runs:
+
+```typescript
+import { createAgentTestRun, createTestMessage } from '@mastra/evals/scorers/utils'
+
+const testRun = createAgentTestRun({
+  inputMessages: [createTestMessage({ content: 'Weather in Paris?', role: 'user' })],
+  output: [createTestMessage({ content: 'Paris: 18°C and sunny.', role: 'assistant' })],
+})
+const result = await mentionsCityScorer.run({ ...testRun, groundTruth: { city: 'Paris' } })
+// result.score === 1 (or result.notScorable when the scorer opted out)
+```
+
+`createToolInvocation`, `createTrajectoryTestRun`, `extractToolCalls`, `extractToolResults` and
+`compareTrajectories` from the same module cover tool calls and trajectories.
 
 ## Trajectory scorers: did the agent take the expected steps
 
-Give data items an `expectedTrajectory` and score it with a trajectory scorer. For workflows, pass
-`scorers` as an object so step trajectories are scored separately:
+Give a data item an `expectedTrajectory` and score it with a trajectory scorer. Agents and workflows
+both take a categorized `scorers` object with a `trajectory` list.
 
 ```typescript
+import { createTrajectoryScorerCode } from '@mastra/evals/scorers/prebuilt'
+
 const result = await runEvals({
-  target: mastra.getWorkflow('weatherWorkflow'),
+  target: mastra.getAgent('weatherAgent'),
   data: [{
-    input: { city: 'London' },
+    input: 'Weather in Oslo, then a packing list',
     expectedTrajectory: {
       steps: [
-        { stepType: 'workflow_step', name: 'fetch-weather' },
-        { stepType: 'workflow_step', name: 'plan-activities' },
+        { stepType: 'tool_call', name: 'get_weather' },
+        { stepType: 'tool_call', name: 'packing_list' },
       ],
+      ordering: 'strict',
+      blacklistedTools: ['delete_user'],
+      maxRetriesPerTool: 1,
     },
   }],
-  scorers: { trajectory: [mastra.getScorer('trajectoryAccuracyScorer')] },
+  scorers: { trajectory: [createTrajectoryScorerCode()] },
 })
-expect(result).toHaveScoreAbove('trajectory.code-trajectory-accuracy-scorer', 0.9)
 ```
 
-Nested scores use dot paths (`trajectory.<scorer id>`, `steps.<step id>.<scorer id>`). For a
-cheap order check on agent tool calls, `checks.toolOrder([...])` is often enough.
+- `expectedTrajectory` fields: `steps` (each `{ stepType?, name }`; step types include `tool_call`,
+  `mcp_tool_call`, `model_generation`, `agent_run`, `workflow_step` and other workflow kinds),
+  `ordering` (`strict`, `relaxed` (default) or `unordered`), `allowRepeatedSteps`, `maxSteps`,
+  `maxTotalTokens`, `maxTotalDurationMs`, `noRedundantCalls`, `blacklistedTools`,
+  `blacklistedSequences`, `maxRetriesPerTool`.
+- `createTrajectoryAccuracyScorerCode({ expectedTrajectory?, comparisonOptions? })` scores step
+  match only; `createTrajectoryScorerCode({ defaults?, weights? })` combines accuracy, efficiency,
+  blacklist and tool-failure checks (a blacklist hit forces 0). Both are code, no model.
+  `createTrajectoryAccuracyScorerLLM` is the judge-model variant.
+- For workflows use step names with `stepType: 'workflow_step'`; nested scores are addressed with
+  dot paths in matchers, for example `trajectory.<scorer id>` or `steps.<step id>.<scorer id>`.
+- Trace-based trajectories need the target resolved from the `Mastra` instance.
+- For a quick order check `checks.toolOrder([...])` is often enough.
+
+## Multi-turn conversations
+
+An agent data item may carry `inputs: [...]` (each sent in turn on one thread) or
+`turns: [{ input, gates?, scorers? }]` (per-turn checks) instead of `input`. Quick Checks see the
+whole conversation; the prebuilt LLM scorers see only the last assistant message.
+`createMultiTurnJudgeScorer({ model, criterion })` judges the whole conversation (needs a key).
+Cross-turn recall needs memory storage on the agent; see the memory section.
 
 ## Datasets and experiments
 
-`mastra.datasets.create({ name, description })` returns a stored dataset; add cases with
-`dataset.addItem({...})` / `dataset.addItems({ items })` and run them with
-`dataset.startExperiment({...})`, either against a registered target (`targetType`, `targetId`) or
-an inline `task` function, with `scorers`. Datasets and results are versioned in the `Mastra`
-instance's storage, so use a local store (for example LibSQL with a file URL) for local runs.
+Datasets need storage on the `Mastra` instance (the docs use `LibSQLStore` from `@mastra/libsql`
+with a local `file:` URL). Datasets, items and experiment results are versioned there.
 
-Items can carry `toolMocks` (`{ toolName, args, output }`) so side-effecting tools return the
-declared output instead of running (agent targets only). Set `unmockedToolPolicy: 'deny'` on the
-experiment to fail any tool call without a mock (`TOOL_MOCK_NOT_DECLARED`).
+```typescript
+const dataset = await mastra.datasets.create({ name: 'weather-cases', description: 'Core questions' })
+await dataset.addItems({
+  items: [
+    {
+      input: 'What is the weather in Seattle?',
+      groundTruth: { city: 'Seattle' },
+      toolMocks: [{ toolName: 'getWeather', args: { city: 'Seattle' }, output: { temperature: 60 } }],
+    },
+  ],
+})
+const summary = await dataset.startExperiment({
+  targetType: 'agent',
+  targetId: 'weather-agent',
+  scorers: [mentionsCityScorer],
+  unmockedToolPolicy: 'deny',
+})
+```
+
+- Items: `input` (required), `groundTruth`, `expectedTrajectory`, `toolMocks`,
+  `unmockedToolPolicy`, `scorerIds`, `requestContext`, `metadata`, `externalId`.
+- `startExperiment` options include `targetType` (`agent`, `workflow`, `scorer`) with `targetId`, or
+  an inline `task`; `scorers`; `maxConcurrency` (default 5); `itemTimeout`; `maxRetries`;
+  `persistence`; lifecycle hooks `beforeAll`/`beforeEach`/`afterEach`/`afterAll`; `onEvent`.
+  `startExperimentAsync` returns before the run finishes.
+- `summary` has `experimentId`, `status`, `totalItems`, `succeededCount`, `failedCount`,
+  `skippedCount` and per-item `results` with `scores`.
+- Compare runs with `mastra.datasets.compareExperiments({ experimentIds, baselineId? })` (2 to 10
+  ids) and page results with `dataset.listExperimentResults({ experimentId })`.
+- Tool mocks work for agent targets only. With `unmockedToolPolicy: 'deny'` a tool call without a
+  mock fails with `TOOL_MOCK_NOT_DECLARED` before the tool runs.
+- An experiment runs the target's real model unless the agent was given a mock model; budget for it.
 
 ## Evals for agents with memory
 
@@ -194,9 +302,10 @@ eval fails with `ObservationalMemory (scope: 'thread') requires a threadId`.
 
 Pre-seeding `RequestContext` with memory is not a supported way to drive memory into an agent.
 
+
 ## Live scoring
 
-Agents accept `scorers: { <name>: { scorer, sampling: { type: 'ratio', rate } } }` to score a
-sample of production runs. Scores go to the `Mastra` instance's storage; sending them to Mastra
-Platform needs the Platform exporter, which the privacy rules in the skill leave off unless the
-user asks.
+Agents accept `scorers: { <name>: { scorer, sampling?, filter? } }`, where `sampling` is
+`{ type: 'none' }` or `{ type: 'ratio', rate }` (deterministic per trace). Scores are written to the
+`Mastra` instance's storage. Sending them, or traces, to Mastra Platform needs the Platform
+exporter, which the skill's privacy rules leave off unless the user asks for it.

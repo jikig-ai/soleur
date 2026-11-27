@@ -358,9 +358,14 @@ mastra-ai/skills (skills/mastra)
     query and `mastra api` references; the companion mastra-factory skill;
     and scripts/provider-registry.mjs, which calls a network service
     (replaced by a lookup in the registry file the installed package
-    ships). skills/mastra/references/testing-agents.md is written for
-    Soleur from the embedded docs of @mastra/core and @mastra/evals
-    (Apache-2.0) and is not derived from mastra-ai/skills.
+    ships). skills/mastra/references/testing-agents.md and the scripts
+    and tests under skills/mastra/ are written for Soleur from the
+    embedded docs of @mastra/core and @mastra/evals (Apache-2.0) and are
+    not derived from mastra-ai/skills.
+  Not a content-vendoring bundle: rewritten rather than lifted
+    (knowledge-base/engineering/policies/content-vendoring.md section 1,
+    out of scope); no drift tracking.
+  Full licence text: licenses/Apache-2.0.txt
 
   Apache License 2.0 (upstream LICENSE file, reproduced verbatim)
 

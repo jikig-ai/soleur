@@ -294,7 +294,7 @@ All commands use the `soleur:` prefix to avoid collisions with built-in commands
 | `dhh-rails-style` | Write Ruby/Rails code in DHH's 37signals style |
 | `dspy-ruby` | Build type-safe LLM applications with DSPy.rb |
 | `frontend-design` | Create production-grade frontend interfaces |
-| `mastra` | Build and test Mastra (TypeScript AI agent framework) projects, with no data sent off-machine |
+| `mastra` | Build and test Mastra (TypeScript AI agent framework) projects, with no session content sent off-machine |
 | `model-launch-review` | Audit the per-model-release checklist (Anthropic; xAI/Cognition freshness rows) and auto-fix stale model-ID swaps via a CI-gated PR |
 | `skill-creator` | Create, refine, audit, and package Claude Code skills |
 | `spec-templates` | Structured feature specifications and task tracking |
