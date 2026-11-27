@@ -1,6 +1,6 @@
 ---
 name: plan-review
-description: "This skill should be used when having multiple specialized agents review a plan in parallel. It spawns DHH, Kieran, and code simplicity reviewers to provide diverse feedback on implementation plans."
+description: "This skill should be used when having multiple specialized agents review a plan in parallel. It picks reviewers by the plan's stack (Rails, TypeScript) plus a code simplicity reviewer."
 ---
 
 <!-- soleur-cloud-mode:start -->
@@ -11,17 +11,34 @@ description: "This skill should be used when having multiple specialized agents 
 **Grok Build (`plugins/soleur/lib/harness.ts` `invokeSkill()`):** Read this SKILL.md in this process and run it to completion. A one-segment `soleur:<name>` in this document names a SKILL — on Grok Build, Read `plugins/soleur/skills/<name>/SKILL.md` in this process; it is not a nested tool_use. A multi-segment id such as `soleur:<domain>:<name>` names an AGENT: spawn it, never Read it, and on Grok Build spawn_subagent takes the id with its colons replaced by hyphens (`agentIdToGrokSubagentType`). **Claude Code:** Skill tool for a skill (`soleur:<name>`), Task tool with `subagent_type` for an agent. Forbidden is executing a subset, not the Read.
 <!-- grok-harness-invoke:end -->
 
-> **Dynamic-workflow alternative (opt-in).** A [`Workflow`-tool](https://claude.com/blog/introducing-dynamic-workflows-in-claude-code) port of this skill lives at [`workflows/plan-review.workflow.js`](./workflows/plan-review.workflow.js) — deterministic fan-out, journaled resume, schema-validated output. Run it with `Workflow({ scriptPath: "plugins/soleur/skills/plan-review/workflows/plan-review.workflow.js", args: ... })`. The prose skill below stays the default; the two coexist during calibration. **Known divergence:** the port's consolidation prompt still carries the older "is this over-architected? what should be cut?" panel framing. (The `code-simplicity` lens string was aligned in #9398 — it now names the per-mechanism requirement question against `## Scope Check`.) See [`knowledge-base/project/specs/archive/20261013-032858-feat-review-workflow-prototype/spec.md`](../../../../knowledge-base/project/specs/archive/20261013-032858-feat-review-workflow-prototype/spec.md).
+> **Dynamic-workflow alternative (opt-in).** A [`Workflow`-tool](https://claude.com/blog/introducing-dynamic-workflows-in-claude-code) port of this skill lives at [`workflows/plan-review.workflow.js`](./workflows/plan-review.workflow.js) — deterministic fan-out, journaled resume, schema-validated output. Run it with `Workflow({ scriptPath: "plugins/soleur/skills/plan-review/workflows/plan-review.workflow.js", args: { plan: "<plan path>", pluginRoot: "${CLAUDE_PLUGIN_ROOT}" } })` — `pluginRoot` is the plugin root its detect step runs `detect-stack.sh` from. The prose skill below stays the default; the two coexist during calibration. **Known divergence:** the port's consolidation prompt still carries the older "is this over-architected? what should be cut?" panel framing (it now names the reviewers actually present on each axis). (The `code-simplicity` lens string was aligned in #9398 — it now names the per-mechanism requirement question against `## Scope Check`.) See [`knowledge-base/project/specs/archive/20261013-032858-feat-review-workflow-prototype/spec.md`](../../../../knowledge-base/project/specs/archive/20261013-032858-feat-review-workflow-prototype/spec.md).
 
 # Plan Review
 
-Have soleur:engineering:review:dhh-rails-reviewer soleur:engineering:review:kieran-rails-reviewer soleur:engineering:review:code-simplicity-reviewer review this plan in parallel.
+## Stack-gated engineering panel
+
+Pick the engineering reviewers from the plan's stack, not a fixed list. Run:
+
+```bash
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/detect-stack.sh" --plan "<plan path>"
+```
+
+It prints `rails=yes|no`, `typescript=yes|no` and `source=plan|repo-root`. `rails=yes` means code review's Rails check holds (`Gemfile` AND `config/routes.rb` at the repository root) AND the plan names a Ruby file; `typescript=yes` means the plan names a TypeScript file. The plan's "Files to …" sections are read (the whole plan when it has none), so a plan whose stack differs from the repository's is judged by its own files. When the plan is not a file, run it without `--plan` and the repository root decides. Spawn, in parallel:
+
+| Signal | Reviewers |
+|---|---|
+| `rails=yes` | soleur:engineering:review:dhh-rails-reviewer + soleur:engineering:review:kieran-rails-reviewer |
+| `typescript=yes` | soleur:engineering:review:typescript-reviewer |
+| both `no` (Python, Go, shell, docs, plain JS, …) | soleur:engineering:review:architecture-strategist (the correctness seat) |
+| always | soleur:engineering:review:code-simplicity-reviewer |
+
+Print one line naming the panel and the `source` before spawning. If the script cannot run, check for `Gemfile` + `config/routes.rb` at the repository root and for Ruby/TypeScript paths in the plan's file list yourself, and say that detection fell back.
 
 **Prompt `soleur:engineering:review:code-simplicity-reviewer` per mechanism, not per plan.** Its question is *"which requirement does this mechanism satisfy, and does a simpler mechanism already satisfy it?"* — never "is this plan good?". A reviewer asked to assess quality optimizes the design it was handed; asked to justify each mechanism against a requirement, it can recommend deleting one. Feed it the **Property List** and **Cut List** from the plan's `## Research Insights` section so "which requirement" has something to check against; if the plan carries neither, report that absence as the first finding rather than inferring a requirement. Also feed it the `## Scope Check` section — `### Ask Mapping` and `### Plan-Item Provenance` give it the verbatim ask list, so an `inferred` item or a mechanism answering no ask is a named finding rather than a re-derivation. (`soleur:engineering:review:code-simplicity-reviewer` renders `### Goal Verification` per its own `plan-review` carve-out — without that carve-out this instruction is silently no-opped.) **Why:** #7418 / ADR-176 — a six-agent plan-review panel returned eight P0s and every one of them made the proposed cursor *better*, with `soleur:engineering:review:code-simplicity-reviewer` in that panel; the same agent class, asked post-implementation whether the design was necessary at all, said delete it — at roughly ten times the cost to act on.
 
-When the plan declares `Brand-survival threshold: single-user incident` in its `## User-Brand Impact` section, also include soleur:engineering:review:architecture-strategist and soleur:product:spec-flow-analyzer in the parallel batch — the 3-agent baseline catches overengineering and convention drift; the 5-agent panel catches blast-radius and flow gaps.
+When the plan declares `Brand-survival threshold: single-user incident` in its `## User-Brand Impact` section, also include soleur:engineering:review:architecture-strategist (once, if not already in the panel) and soleur:product:spec-flow-analyzer in the parallel batch — the stack-gated baseline catches overengineering and convention drift; the additions catch blast-radius and flow gaps.
 
-When consolidating a 5-agent panel's findings, treat the simplification panel (DHH + code-simplicity) and the correctness panel (Kieran + soleur:engineering:review:architecture-strategist + spec-flow) as orthogonal axes. **When BOTH panels fire on the same scope, prefer delete over fix** — a feature that simultaneously triggers "too complex, remove" and "has 4 specific bugs" is over-architected; cutting it dissolves the bugs. Many "paper-resolution" findings (FRs added without implementation) vanish when the cuts land. **Why:** 2026-05-11 #2720 plan v1→v2 — 953→829 lines, 4 P0 issues dissolved when the matrix-split cut landed; see `knowledge-base/project/learnings/2026-05-11-five-agent-plan-review-panel-and-architectural-false-trails.md`.
+When consolidating the panel's findings, treat the simplification panel (DHH when the plan is Rails, + code-simplicity) and the correctness panel (Kieran when Rails, soleur:engineering:review:typescript-reviewer when TypeScript, soleur:engineering:review:architecture-strategist, spec-flow) as orthogonal axes. **When BOTH panels fire on the same scope, prefer delete over fix** — a feature that simultaneously triggers "too complex, remove" and "has 4 specific bugs" is over-architected; cutting it dissolves the bugs. Many "paper-resolution" findings (FRs added without implementation) vanish when the cuts land. **Why:** 2026-05-11 #2720 plan v1→v2 — 953→829 lines, 4 P0 issues dissolved when the matrix-split cut landed; see `knowledge-base/project/learnings/2026-05-11-five-agent-plan-review-panel-and-architectural-false-trails.md`.
 
 ## Named CEO/design/devex panel (relevance-gated)
 

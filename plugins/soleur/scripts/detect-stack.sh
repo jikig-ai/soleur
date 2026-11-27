@@ -16,7 +16,7 @@
 # With a readable --plan (source=plan):
 #   rails=yes      iff the predicate holds AND the plan names a Ruby file
 #                  (.rb .erb .rake, or Gemfile) -- review's isRailsApp && hasRubyChange
-#   typescript=yes iff the plan names a TypeScript file (.ts .tsx .mts .cts, or tsconfig*.json)
+#   typescript=yes iff the plan names a TypeScript file (.ts .tsx .mts .cts, tsconfig.json or tsconfig.<x>.json)
 # The plan is scanned in its "Files to ..." sections (any heading level 2-6, except
 # "Files to Delete/Remove/Read/Not ..."); a plan without such a section is scanned
 # whole. Lines inside code fences are skipped. Over-inclusion costs one extra
@@ -80,7 +80,8 @@ if [ -n "$plan" ] && [ -f "$plan" ] && [ -r "$plan" ]; then
         tok = w[i]
         sub(/[.]+$/, "", tok)
         if (tok ~ /\.(rb|erb|rake)$/ || tok ~ /(^|\/)Gemfile$/) ruby = 1
-        if (tok ~ /\.(ts|tsx|mts|cts)$/ || tok ~ /(^|\/)tsconfig[A-Za-z0-9_.-]*\.json$/) ts = 1
+        # Same set as review/scripts/fix-round-seats.sh TS_RE.
+        if (tok ~ /\.(ts|tsx|mts|cts)$/ || tok ~ /(^|\/)tsconfig(\.[^\/]+)?\.json$/) ts = 1
       }
     }
     FNR == 1 { pass++; fence = 0; insec = 0 }
