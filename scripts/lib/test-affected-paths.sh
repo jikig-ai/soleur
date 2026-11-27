@@ -2327,24 +2327,6 @@ AFFECTED_PLUGINS_SOLEUR_SCRIPTS_RESOLVE_REGENERABLE_CONFLICTS_TEST_SH_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
-# plugins/soleur/scripts/format-lint-gate.test.sh (ADR-332) — its recursive greps and finds walk
-# sandbox fixtures only; the real files it reads are the gate, the stack skills' defaults, the
-# three lifecycle skills it pins, and this repository's own declarations.
-AFFECTED_PLUGINS_SOLEUR_SCRIPTS_FORMAT_LINT_GATE_TEST_SH_PATHS=(
-  ".soleur-format-lint.json"
-  "apps/web-platform/.soleur-format-lint.json"
-  "plugins/soleur/scripts/format-lint-gate.py"
-  "plugins/soleur/scripts/format-lint-gate.test.sh"
-  "plugins/soleur/skills/mastra/"
-  "plugins/soleur/skills/nextjs-react/"
-  "plugins/soleur/skills/review/SKILL.md"
-  "plugins/soleur/skills/ship/SKILL.md"
-  "plugins/soleur/skills/typescript-node/"
-  "plugins/soleur/skills/work/SKILL.md"
-  "plugins/soleur/test/test-helpers.sh"
-  "scripts/lib/test-affected-paths.sh"
-)
-
 # plugins/soleur/test/ci-concurrency-key.test.sh — derived edges could not reach its subject; declared from the
 # repo paths its suite file names.
 AFFECTED_PLUGINS_SOLEUR_TEST_CI_CONCURRENCY_KEY_TEST_SH_PATHS=(

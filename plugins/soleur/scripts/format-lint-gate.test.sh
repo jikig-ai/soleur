@@ -147,15 +147,16 @@ cat > "$STUBS/tool-stub.sh" <<'SH'
 #!/usr/bin/env bash
 name="${0##*/}"
 printf '%s %s\n' "$name" "$*" >> "$STUB_LOG"
-has() { grep -rlq --exclude-dir=node_modules --exclude-dir=.git -- "$1" . 2>/dev/null; }
+# Fixture sources live under src/ only; the stub never scans beyond it.
+has() { [ -d src ] && find src -type f -exec grep -lq -- "$1" {} + 2>/dev/null; }
 case "$name $*" in
   "biome format ."|"prettier --check ."|"ruff format --check .") if has UNFORMATTED_MARKER; then echo "would reformat"; exit 1; fi; exit 0 ;;
   "biome format --write .")
-    grep -rl --exclude-dir=node_modules --exclude-dir=.git -- UNFORMATTED_MARKER . 2>/dev/null \
+    find src -type f -exec grep -l -- UNFORMATTED_MARKER {} + 2>/dev/null \
       | while IFS= read -r f; do sed -i 's/UNFORMATTED_MARKER/formatted/' "$f"; done
     exit 0 ;;
   "biome lint ."|"eslint ."|"ruff check ."|"go vet ./...") if has LINT_ERROR; then echo "lint error found"; exit 1; fi; exit 0 ;;
-  "gofmt -l .") grep -rl --exclude-dir=.git -- UNFORMATTED_MARKER . 2>/dev/null; exit 0 ;;
+  "gofmt -l .") find src -type f -exec grep -l -- UNFORMATTED_MARKER {} + 2>/dev/null; exit 0 ;;
   "mastra lint") exit 0 ;;
 esac
 printf '%s %s\n' "$name" "$*" >> "$STUB_REFUSED"
@@ -372,10 +373,10 @@ check "ruff: an adopted ratchet baseline is the lint command" 'has_out "lint-rat
 run_gate "$R" check
 check "ruff: a SKIP from the ratchet is exit 2, never a pass" '[[ $RC -eq 2 ]] && has_out "skipped its scan"' "$OUT"
 
-R="$(new_repo gomod)"; put "$R/go.mod" 'module x'; put "$R/main.go" 'package main'; base_commit "$R"
+R="$(new_repo gomod)"; put "$R/go.mod" 'module x'; put "$R/src/main.go" 'package main'; base_commit "$R"
 run_gate "$R" check
 check "go: built-in gofmt and go vet pass on clean code" '[[ $RC -eq 0 ]] && has_out "formatter=OK linter=OK"' "$OUT"
-put "$R/main.go" 'package main // UNFORMATTED_MARKER'
+put "$R/src/main.go" 'package main // UNFORMATTED_MARKER'
 run_gate "$R" check
 check "go: gofmt listing a file fails even though it exits 0" '[[ $RC -eq 1 ]] && has_out "gofmt would reformat"' "$OUT"
 
