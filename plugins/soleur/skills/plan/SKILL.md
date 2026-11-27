@@ -299,7 +299,7 @@ This step is a single file read, not a subagent spawn. If the feature descriptio
 
 ### 1.5. Community Discovery Check (Conditional)
 
-**Read `plugins/soleur/skills/plan/references/plan-community-discovery.md` now** for the full community discovery procedure (stack detection, coverage gap check, soleur:engineering:discovery:agent-finder). Skip if no uncovered stacks detected.
+**Read `plugins/soleur/skills/plan/references/plan-community-discovery.md` now**: built-in stack skills always run (writes `## Stack Skills`); the community steps (soleur:engineering:discovery:agent-finder) skip if no uncovered stacks.
 
 ### 1.5b. Functional Overlap Check
 

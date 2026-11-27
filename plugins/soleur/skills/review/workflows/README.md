@@ -99,8 +99,11 @@ resume an interrupted run, add `resumeFromRunId: "<runId>"` — unchanged
 
 + always-on dimension agents (class-gated 2/4/8 fan-out)
 + conditional dimensions (Rails ×2, migration ×2, test-design, semgrep-SAST,
-  shellcheck (bash), real `gdpr-gate` skill, anti-slop Tier-1, user-impact)
-  from deterministic `triggers`
+  shellcheck (bash), real `gdpr-gate` skill, anti-slop Tier-1, user-impact,
+  nextjs-react) from deterministic `triggers` — `nextjs-react` is a lens-only
+  seat (default agent, no reviewer agent file, so no `SEAT_REGISTRY` row and no
+  fix-round re-check) whose trigger the classify agent copies from the
+  `nextjs-react` detector's `review_trigger=` line
 + deterministic-tool findings auto-confirmed (skip adversarial verify)
 + 1–3 skeptic adversarial verification, no-barrier pipeline
 + provenance-driven deterministic disposition
