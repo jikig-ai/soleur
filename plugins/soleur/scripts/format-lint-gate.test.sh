@@ -398,6 +398,14 @@ put "$R/docs/notes.md" '# changed'
 run_gate "$R" check
 check "mono: a change outside every project passes with the note" '[[ $RC -eq 0 ]] && has_out "the change touches no project" && has_out "not gated (outside any project): docs/notes.md"' "$OUT"
 
+COUNT="$TMP/decl-runs.log"; : > "$COUNT"
+R="$(new_repo mono-decl)"
+put "$R/.soleur-format-lint.json" "{ \"format_check\": \"true\", \"lint\": \"echo run >> $COUNT\" }"
+ts_pkg "$R/packages/one"; ts_pkg "$R/packages/two"; base_commit "$R"
+put "$R/packages/one/src/index.ts" 'export const a = 2;'; put "$R/packages/two/src/index.ts" 'export const b = 2;'
+run_gate "$R" check
+check "mono: a shared declaration's command runs once for two projects" '[[ $RC -eq 0 && "$(wc -l < "$COUNT")" -eq 1 ]] && has_out "same command already ran for project packages/one"' "$OUT"
+
 OUTER="$TMP/outer"; mkdir -p "$OUTER/node_modules/.bin"; cp "$STUB_BIOME" "$OUTER/node_modules/.bin/biome"
 R="$OUTER/inner"; assert_fixture_dir "$R"; mkdir -p "$R"
 git -C "$R" init -q -b main; git -C "$R" config user.email t@example.invalid; git -C "$R" config user.name t
@@ -467,7 +475,7 @@ done
 
 printf '\n=== format-lint-gate: %d passed, %d failed (of %d) ===\n' "$passes" "$fails" "$CASES"
 # Anti-vacuity floor: a suite that ran almost nothing must not exit green.
-MIN_CASES=66
+MIN_CASES=67
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf 'FATAL: only %s cases ran (floor %s)\n' "$CASES" "$MIN_CASES" >&2
   exit 1

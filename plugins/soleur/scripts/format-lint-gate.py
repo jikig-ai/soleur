@@ -317,7 +317,8 @@ def resolve_declaration(path: Path, top: Path) -> dict[str, list[Tool]]:
     tools: dict[str, list[Tool]] = {}
     for role, key in (("formatter", "format_check"), ("linter", "lint")):
         if key in data:
-            tools[role] = [Tool("declared " + key, rel(path, top), path.parent, "shell", c) for c in data[key]]
+            tools[role] = [Tool("declared {}: {}".format(key, c), rel(path, top), path.parent, "shell", c)
+                           for c in data[key]]
         elif role in data.get("exempt", {}):
             tools[role] = [Tool("exempt", rel(path, top), path.parent, "exempt", note=data["exempt"][role])]
         else:
@@ -480,12 +481,13 @@ def run(argv: list[str], cwd: Path, label: str, keep_secrets: bool = False) -> t
     try:
         output, _ = proc.communicate(timeout=limit)
     except subprocess.TimeoutExpired:
+        note = ""
         try:
             os.killpg(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+        except (ProcessLookupError, PermissionError) as exc:
+            note = "; the process group was already gone ({})".format(exc)
         proc.communicate()
-        return 2, "{}: timed out after {}s (SOLEUR_FORMAT_LINT_TIMEOUT)".format(label, limit)
+        return 2, "{}: timed out after {}s (SOLEUR_FORMAT_LINT_TIMEOUT){}".format(label, limit, note)
     output = clean(output or "")
     if proc.returncode == 0:
         return 0, output
@@ -556,7 +558,9 @@ def discover(top: Path, base: str | None) -> list[Path]:
     return sorted(projects)
 
 
-def gate_project(project: Path, top: Path, base: str | None, execute: bool) -> int:
+def gate_project(project: Path, top: Path, base: str | None, execute: bool, cache: dict) -> int:
+    """Gate one project. `cache` maps (cwd, command) to a verdict already measured in this run, so a
+    monorepo-wide declaration's commands run once however many projects resolve to them."""
     where = rel(project, top)
     say("project {}".format(where))
     tools = resolve(project, top)
@@ -579,20 +583,22 @@ def gate_project(project: Path, top: Path, base: str | None, execute: bool) -> i
     for _, line in changes:
         say("  GATE-COMMAND-CHANGED " + line)
     if execute:
-        seen = set()
         for role in ROLES:
             role_worst = 0
             for tool in tools[role]:
                 if tool.kind in ("exempt", "uncheckable"):
                     continue
-                key = (str(tool.cwd), json.dumps(tool.command))
-                if key in seen:
-                    continue
-                seen.add(key)
-                code, output = run_tool(role, tool, top)
-                say("  run {} {}: {}".format(role, tool.name, ("PASS", "FAIL", "ERROR")[code]))
-                for line in output.splitlines():
-                    print("    | " + line)
+                key = (str(tool.cwd), tool.kind, json.dumps(tool.command))
+                if key in cache:
+                    code, first = cache[key]
+                    say("  run {} {}: {} (same command already ran for project {})".format(
+                        role, tool.name, ("PASS", "FAIL", "ERROR")[code], first))
+                else:
+                    code, output = run_tool(role, tool, top)
+                    cache[key] = (code, where)
+                    say("  run {} {}: {}".format(role, tool.name, ("PASS", "FAIL", "ERROR")[code]))
+                    for line in output.splitlines():
+                        print("    | " + line)
                 role_worst = max(role_worst, code)
             if role_worst and state.get(role) == "OK":
                 state[role] = STATE_NAMES[role_worst]
@@ -625,8 +631,9 @@ def cmd_gate(args, top: Path | None, execute: bool) -> int:
         base = merge_base(top)
         projects = discover(top, base)
     worst = 0
+    cache: dict = {}
     for project in projects:
-        worst = max(worst, gate_project(project, top, base, execute))
+        worst = max(worst, gate_project(project, top, base, execute, cache))
     say("{} ({} project(s){})".format(("PASS", "FAIL", "ERROR")[worst], len(projects),
                                       "" if execute else "; detect only, nothing was run"))
     return worst
