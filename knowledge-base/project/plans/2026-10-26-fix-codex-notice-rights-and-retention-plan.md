@@ -254,7 +254,8 @@ transaction and idle timeouts are defense-in-depth, not an operation lease.
 If the candidate cannot prove an accepted maximum stop time for active sessions
 and transactions under scheduler or network failure, reject this collector
 substrate and keep collection blocked; select and review another substrate
-before implementation. Current ADR values are `operation_deadline: UNSET / NO-GO`,
+before implementation. [ADR-331](../../engineering/architecture/decisions/ADR-331-bounded-holder-evidence-worker.md)
+records the no-go. Its current values are `operation_deadline: UNSET / NO-GO`,
 `maximum_backend_stop: NOT PROVEN`, and `scheduler_maximum_lag: NOT PROVEN`.
 The existing 24-hour receipt-retention ceiling does not justify a 24-hour
 operation. Before setting a runtime value, cap each included source's connect
@@ -287,8 +288,10 @@ after erasure. This candidate is not approved: Cloud KMS documents a zero
 destruction delay for imported-only keys but key material may remain in Google
 active/backup systems for up to 45 days. If CLO requires physical provider-side
 removal within 24 hours, reject this candidate; if customer-inaccessible
-crypto-erasure is sufficient, obtain explicit CLO and contract approval and
-prove it with disposable-project restore/erasure tests. See [key states](https://docs.cloud.google.com/kms/docs/key-states),
+crypto-erasure is proposed as sufficient, the stricter existing all-copy rule
+still applies until the processing-gate requirements for changing it are met,
+including explicit CLO and contract approval and disposable-project
+restore/erasure tests. See [key states](https://docs.cloud.google.com/kms/docs/key-states),
 [destroy and restore](https://docs.cloud.google.com/kms/docs/destroy-restore),
 and [key import](https://docs.cloud.google.com/kms/docs/importing-a-key).
 
@@ -352,8 +355,10 @@ the cgroup empties, expired credentials cannot reconnect, and observer outage
 retains the fence. Before qualification, verify on the exact hosted project
 that `max_prepared_transactions=0`; if it is nonzero or unverifiable, prohibit
 `PREPARE TRANSACTION` and prove a database-owned recovery path removes every
-operation-owned prepared transaction before stop evidence can pass. Session
-termination cannot remove a prepared transaction.
+operation-owned prepared transaction before stop evidence can pass. PostgreSQL's
+rollback restrictions and the unresolved managed-service authority are recorded
+in [ADR-331](../../engineering/architecture/decisions/ADR-331-bounded-holder-evidence-worker.md#decision).
+Prepared transactions survive session termination.
 Passing these local tests
 does not establish production authority, Firestore IAM, provider coverage or
 permission to collect.
@@ -385,9 +390,13 @@ tombstones as potentially linkable. The control ledger never contains receipt
 bodies or raw provider responses. Preserve the existing 24-hour maximum for
 filtered receipt copies from capture; any longer or broader retention needs a
 new privacy review. No receipt-bearing copy may rely on a tombstone alone to
-meet the 24-hour deletion limit: either exclude it from backups/snapshots or
-use per-operation envelope encryption with keys outside every ciphertext
-backup/replica domain and prove crypto-erasure by 24 hours. A restore must
+meet the 24-hour deletion limit. Exclude it from backups/snapshots unless each
+copy can meet the existing deletion and verification requirement. The
+[retention design](../specs/feat-one-shot-codex-web-live-paths/holder-retention-controller-design.md#concrete-candidate-and-isolation-boundary)
+does not accept key destruction as a substitute. Per-operation crypto-erasure
+remains an unapproved proposal; using it instead requires a dated CLO decision,
+contract and legal-risk approval, technical proof, and an explicit correction
+of that stricter record. A restore must
 consult an independently retained tombstone and reject deleted generations.
 Set separate necessity, access, retention and deletion
 rules for minimized reports, authority/revocation records, tombstones, deletion
@@ -1016,8 +1025,8 @@ it must not be treated as available until added and tested.
       proxy ACL and Hetzner outbound firewall. No broad wildcard is allowed.
 - [ ] The vault provider, service/account, region, replication, backup and key
       management are identified and reviewed. Receipt-bearing backups are
-      excluded or per-operation encryption keys are held outside every copy
-      domain and crypto-erased within 24 hours; restore tests reject tombstoned
+      excluded unless every copy meets the existing deletion and verification
+      requirement; restore tests reject tombstoned
       generations. Sentry receives only approved aggregate counts/ages and
       transition categories without operation IDs or principal digests, and
       CLO-approved retention bounds exist for every record class.
@@ -1052,7 +1061,7 @@ it must not be treated as available until added and tested.
       retention, deletion, rights and restore behavior. Filtered receipts expire
       within 24 hours of capture across Firestore history, database, host/volume
       snapshots, temporary files, dumps, logs and restored copies by verified
-      deletion or crypto-erasure; an external tombstone prevents resurrection
+      deletion; an external tombstone prevents resurrection
       and re-deletion is verified.
 - [ ] A CLO-approved rights process covers people represented in holder
       evidence across receipts, reports, authority records, tombstones,
@@ -1143,5 +1152,5 @@ it must not be treated as available until added and tested.
    project's pooler. Add and validate the manifest before egress implementation.
 5. Which source set from `holder-provider-coverage-design.md` is in scope, and
    what vault provider/region/key-management and backup topology satisfies
-   separate custody and 24-hour crypto-erasure? Resolve these in the technical
+   separate custody and the current all-copy deletion requirement? Resolve these in the technical
    ADR and source-specific CLO review before infrastructure implementation.

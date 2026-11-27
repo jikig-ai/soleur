@@ -20,6 +20,35 @@ branches, service names and secret-reference names are arbitrary strings: use
 approved classifications or a separately reviewed mapping; never persist an
 unrecognized raw string merely because it is a metadata field.
 
+## Source disposition inventory — 2026-11-19
+
+This inventory identifies review work; `undecided` is neither inclusion nor
+exclusion and does not authorize access. Limits below are deliberately unset:
+they must be selected and reviewed for the exact operation before manifest or
+network implementation. The detailed candidate projections and limitations
+in the sections below remain authoritative.
+
+For every row, the operation-specific purpose and lawful basis, controller and
+processor roles, actual service/project and region, recipients and transfer
+terms, approved schema and numeric limits, all-copy retention and deletion, and
+rights/notice procedure remain unverified. The notice DSAR snapshot is a
+separate store and does not resolve the holder inventory's rights handling.
+
+| Candidate source | Scope disposition | Minimum candidate projection | Completion and copy gaps |
+|---|---|---|---|
+| GitHub workflows and runs | Undecided | Reviewed workflow ID/path, run ID, status, conclusion, event, actor ID and ref representation, subject to minimization | Validate pagination and the filtered-search ceiling; cover every nonterminal run on every ref for each target workflow. Fix page, row, byte, time and retry limits and receipt/deletion destinations. A traversal cannot fence later runs. |
+| GitHub collaborators, installations and installation repositories | Undecided | Numeric principal, app, installation and repository IDs and allowlisted access classes | Establish organization and per-installation visibility; fix traversal limits and receipt/deletion destinations. These sources do not identify copied credentials. |
+| GitHub environments and secret metadata | Undecided | Environment identifiers, approved protection classes and secret-name classifications | Verify effective access, pagination and limits; exclude secret values and unapproved names; define every persisted copy and retention. |
+| Supabase organization membership | Undecided | User ID and allowlisted role | Pagination and project-specific membership coverage are unverified; set response and time limits and receipt/deletion destinations. Do not fetch API keys. |
+| Doppler token roster and activity metadata | Undecided | Opaque token or actor identifier, approved scope/access class and necessary timestamps | Permissions, pagination and full holder coverage are unverified; reject unexpected sensitive fields, bound responses and define copies and deletion. Cached exports remain unknown. |
+| Deployment and local consumer inventory | Undecided | Reviewed identifiers, enabled/scheduled state, environment/config reference, reachable write path and fence classification, subject to minimization | Exact platforms, access, response shapes, pagination and local scope remain unverified. Verify each claimed fence; no missing record proves absence. Enumerate receipt copies and limits before use. |
+
+The database catalog and Firestore/control-plane boundaries are separate from
+these provider sources; their exact project, service, fields, identities,
+regions and copy lifecycles need the same operation-specific review. None of
+the rows establishes completeness, lawful basis, a retention approval, or a
+writer fence.
+
 ## GitHub
 
 The repository and workflow numeric IDs/path pairs are listed in the

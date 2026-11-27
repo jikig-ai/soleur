@@ -189,6 +189,7 @@ export function exposed(
  * sentinel to carry a reason; this map requires the same, keyed by relname.
  */
 const INTERNAL: Record<string, string> = {
+  codex_history_transfer_notice_issuances: "migration 175: private one-use notice ledger; direct access revoked for all API roles, with access through scoped SECURITY DEFINER functions",
   // Migration 182 (#8211): the git-data erasure ledger and its counter. RLS on with no policy; every api role is
   // revoked and the tables are reached only through service_role-only SECURITY DEFINER RPCs (the `soleur:no-data-api:`
   // sentinels in the migration carry the same reasons).
@@ -226,6 +227,7 @@ const RETIRED: Record<string, string> = {};
  * name; INTERNAL entries must NOT collide (a relation cannot be both).
  */
 const OVERRIDES: Record<string, RegistryEntry> = {
+  "codex_history_transfer_acknowledgments": exposed({ service_role: ["SELECT"] }, { provenance: "migration 171: service_role SELECT only; direct writes remain revoked and use scoped SECURITY DEFINER functions" }),
   // Migration 180 (#4672): durable approval requests. Owner SELECT through RLS is the one api surface (the approvals
   // landing page reads the row as the signed-in Owner); every write is a SECURITY DEFINER approval RPC and
   // service_role holds NO table privilege at all (it reaches the table only through the RPCs). Created after the 174 snapshot.

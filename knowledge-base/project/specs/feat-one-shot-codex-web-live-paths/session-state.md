@@ -4602,3 +4602,100 @@
   because the PR remains draft and owes the full battery. No collection,
   writer-window, or ship gate is cleared. The original worktree remains at 144
   uncommitted entries and Firestore live writes remain hard-disabled.
+- On 2026-11-19, local uncommitted preparation classified the two notice tables
+  in the RLS grant registry according to their migration declarations; the
+  effective catalog and the remaining agent-engine grants remain unverified.
+  Draft ADR-329 records the collector no-go and the unproven backend stop and
+  scheduler bounds. A focused technical review of the draft found no blocking
+  error; PostgreSQL documentation confirms that prepared transactions outlive
+  their sessions and that rollback has role and transaction-block limits.
+  These facts do not qualify the managed-service mechanism. An offline source
+  inventory marks all provider surfaces undecided and records missing scope,
+  minimization, legal, retention and rights evidence.
+- A focused internal privacy review found that the plan had presented
+  crypto-erasure as an available substitute for deletion despite the stricter
+  existing retention design. The local plan now retains verified all-copy
+  deletion and treats any substitution as an unapproved proposal requiring
+  the specified legal decisions, proof and correction of the prior record.
+  Focused technical and privacy re-reviews found no remaining inconsistency in
+  the changed passages. They are not exact-head review, legal processing
+  clearance or proof of deletion. ADR ordinal, changed-document infrastructure
+  lint, registry import, ESLint and whitespace checks passed. No provider
+  account or database was contacted, and collection, writer-window, RLS parity and ship
+  gates remain held. The changes in this entry are not committed or pushed.
+
+### Recovery continuation — 2026-11-27, disposable grant replay
+
+- The isolated recovery worktree started at
+  `2cb8c6d9832521489c41b5a69726f11f0a26950c`. The local `origin/main`
+  snapshot `072879ef30` already assigns ADR-329 and ADR-330. The collector
+  no-go draft and its plan link now use ADR-331. Recheck the ordinal against
+  current main before merge.
+- A cached Supabase PostgreSQL 17.6 image ran a disposable, network-disabled
+  database with synthesized dependency tables and API roles. The replay
+  applied the isolated tree's 165, 171 and 175 SQL and modeled the
+  `accepted_at` column from 167. Both notice registry entries matched
+  effective table and column privileges across all three API roles before and
+  after the companion correction. Frozen migrations 165 and 175 are unchanged.
+- The companion migration and verifier came directly from
+  `4f0c8407aba51fdd9c846c252e8d1edceb1cb3d1`. The verifier reported nine
+  missing column grants before the migration and zero violations afterward.
+  An inherited grant on the notice nonce hash produced one mismatch. A
+  `PUBLIC` grant on the checkpoint payload produced three. Rolling back the
+  fixtures restored zero violations. The companion correction stays on its
+  local branch.
+- The catch-all RLS grant query returned zero rows for the synthetic
+  inherited nonce-hash grant before the test change. The updated query uses
+  effective PostgreSQL column privileges and returned the expected single
+  row. It also detected all three roles for the synthetic `PUBLIC` grant.
+  Its clean nonce-hash control returned zero rows. The scratch replay is at
+  `.soleur/codex9051-offline-grants-20261127/check.py` in the isolated worktree.
+- This verifies a four-relation fixture and the catch-all query. Full
+  migration-order equivalence, the full RLS fuzz run, effective grants on
+  any shared database, and exact-head review remain open. Runtime authority,
+  vault and restore, source coverage, rights and retention remain
+  unqualified. Collection and writer-window commands remain unprepared,
+  customer content stays blocked, and Firestore live writes stay disabled.
+- Local RLS census and DSN-guard tests passed 17/17. Targeted ESLint,
+  ADR ordinal validation, infrastructure document lint, and whitespace
+  checks passed. The full local Supabase CI stack requires the CLI and
+  its service images. Only the PostgreSQL image was available for this
+  offline run. The changes remain uncommitted in the isolated worktree.
+- The app typecheck exhausted the default V8 heap. The rerun passed
+  with the repository pre-commit hook's 6144 MiB heap ceiling and
+  incremental writes disabled.
+
+### Recovery continuation — 2026-11-27, full disposable migration replay
+
+- Verified PR #9051 is open and draft at
+  `2cb8c6d9832521489c41b5a69726f11f0a26950c` with auto-merge off. The live
+  main reference matched `072879ef3012ffd823d80ba3c14a03d6eacfc8d4` at the
+  ordinal check. ADR-331 was free and the stale ADR-329 plan reference was
+  corrected. Recheck before merge.
+- Supabase CLI 2.84.2 started a disposable PostgreSQL database under the
+  canonical local wrapper. The wrapper verified its sole published binding
+  was loopback and normalized default privileges. The filename-tracked
+  runner applied all 206 base migrations with none skipped, including the
+  frozen 165 and 175. The full RLS suite ran all 249 cases with 246 passing.
+  Catalog parity reported only the two unclassified agent-engine relations.
+  Two RPC lifecycle cases failed on denied direct reads of those relations.
+- A separate scratch composition added the unchanged companion SQL and
+  verifier bytes from `4f0c8407aba51fdd9c846c252e8d1edceb1cb3d1` as 189,
+  reserving that number only for this replay. Its registry used the
+  companion column projections and the base notice classifications. An
+  initial Vitest setup failure exposed a missing repository-level test
+  helper in the scratch copy. After restoring it, a fresh database replay
+  applied all 207 migrations, returned zero on all four SQL verifier checks,
+  and passed all 249 RLS cases in 14 files. The retained logs and scratch
+  inputs are in `.soleur/codex9051-supabase.hfANOb4e/`. The Vitest runs used
+  local Node 26.12.0; the CI Node 22 run and exact integrated head remain
+  pending.
+- The focused notice and DSAR test run passed 51 of 52 tests. The failure is
+  the completeness assertion for `codex_history_transfer_notice_issuances`,
+  tracked by open issue #11170. The grant correction covers the two existing
+  agent-engine metadata reads; the request-time notice snapshot and bounded
+  retention still require their own implementation.
+- Runtime authority remains at the ADR-331 no-go. Vault restore and
+  deletion, source coverage, rights, retention, shared schema equivalence
+  and exact-head gates remain open. Both live command preparations remain
+  held. No shared database or customer content was accessed.

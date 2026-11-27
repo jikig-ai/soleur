@@ -302,51 +302,39 @@ describe.skipIf(!ENABLED)("RLS/authz-fuzz — api-role grant coverage (local, ca
     expect(violations).toEqual([]);
   });
 
-  // The registered-splits loop above only probes relations that HAVE
-  // columnPrivileges — a NEW column grant on a relation registered without
-  // them (e.g. `GRANT SELECT (newcol) ON t TO authenticated` where SELECT is
-  // not held at table level) changes effective privileges yet never enters
-  // `flagged`. This sweep enumerates EVERY api-role column ACL in the catalog
-  // (aclexplode(pg_attribute.attacl)) and requires each to be registered —
-  // unless the same verb is already registered at table level for that role
-  // (a redundant-but-harmless column grant; effective state was already
-  // asserted equal by the table-level probe).
-  test("every live column-level ACL is registered or covered by a table-level grant", async () => {
-    const aclRows = await withTransientRetry(() => sql<{ relname: string; col: string; grantee: string; verb: string }[]>`
-      select c.relname, a.attname as col,
-             case when x.grantee = 0 then 'PUBLIC' else g.rolname end as grantee,
-             x.privilege_type as verb
+  // The registered-splits loop only checks declared splits. Probe columns
+  // with explicit ACLs for effective grants, including PUBLIC and inherited
+  // rights. The table-level probe handles any privilege held table-wide.
+  test("every effective column-only grant is registered", async () => {
+    const aclRows = await withTransientRetry(() => sql<{ relname: string; col: string; grantee: ApiRole; verb: string }[]>`
+      select c.relname, a.attname as col, r.role as grantee, v.verb
       from pg_class c
       join pg_namespace n on n.oid = c.relnamespace
       join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
-      cross join lateral aclexplode(a.attacl) x
-      left join pg_roles g on g.oid = x.grantee
+      cross join unnest(array['anon','authenticated','service_role']) as r(role)
+      cross join unnest(array['INSERT','REFERENCES','SELECT','UPDATE']) as v(verb)
       where n.nspname = 'public'
         and c.relkind in ('r', 'v', 'm', 'p', 'f')
         and not c.relispartition
-        and (x.grantee = 0 or g.rolname in ('anon','authenticated','service_role'))
+        and a.attacl is not null
+        and has_column_privilege(r.role, c.oid, a.attnum, v.verb)
+        and not has_table_privilege(r.role, c.oid, v.verb)
       order by c.relname, a.attname, grantee, verb`);
 
     const violations: string[] = [];
-    for (const r of aclRows) {
-      // PUBLIC is effective for every role; expand it to the api roles.
-      const roles: readonly string[] = r.grantee === "PUBLIC" ? API_ROLES : [r.grantee];
-      for (const role of roles) {
-        const entry = TABLE_GRANT_REGISTRY.get(r.relname);
-        if (!entry) continue; // unclassified — the parity test owns that red
-        if (entry.kind === "INTERNAL" || entry.kind === "RETIRED") {
-          violations.push(
-            `${r.relname}.${r.col}: ${role} ${r.verb} held at column level but the relation is ${entry.kind} — over-grant`,
-          );
-          continue;
-        }
-        const registeredCol = entry.grants.columnPrivileges.get(role as ApiRole)?.get(r.col)?.has(r.verb) === true;
-        const coveredByTable = entry.grants.privileges.get(role as ApiRole)?.has(r.verb) === true;
-        if (!registeredCol && !coveredByTable) {
-          violations.push(
-            `${r.relname}.${r.col}: ${role} ${r.verb} held at column level but NOT registered — register the split in table-grants.ts columnPrivileges or revoke the grant`,
-          );
-        }
+    for (const { relname, col, grantee, verb } of aclRows) {
+      const entry = TABLE_GRANT_REGISTRY.get(relname);
+      if (!entry) continue; // Catalog parity reports unclassified relations.
+      if (entry.kind !== "EXPOSED") {
+        violations.push(
+          `${relname}.${col}: ${grantee} ${verb} held at column level but the relation is ${entry.kind} — over-grant`,
+        );
+        continue;
+      }
+      if (!entry.grants.columnPrivileges.get(grantee)?.get(col)?.has(verb)) {
+        violations.push(
+          `${relname}.${col}: ${grantee} ${verb} held at column level but NOT registered — register the split in table-grants.ts columnPrivileges or revoke the grant`,
+        );
       }
     }
     expect(violations).toEqual([]);
