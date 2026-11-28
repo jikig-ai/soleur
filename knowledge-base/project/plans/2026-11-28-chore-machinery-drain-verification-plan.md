@@ -104,7 +104,7 @@ Credential posture: requires `GH_TOKEN` with the sweeper's existing `actions: re
 4. Download `repos/.../actions/jobs/<job-id>/steps/<drain-step-number>/logs` via `gh api --allow-escape-sequences`. Empty or unreadable logs exit 3. Before any PASS, require positive completeness evidence in that same log: the fixed `allowed_bots: soleur-ai[bot]` input echo, the drain.run start/end action markers, and ordered post-gate evidence that `Actor soleur-ai[bot] is in allowed_bots list, skipping human actor check` follows `Actor type: Bot`. Missing controls exit 3 because absence of the refusal is not proof that the gate was reached and passed.
 5. Detect the actor refusal only as an emitted runtime line anchored after the timestamp: `##[error]Action failed with error: Workflow initiated by non-human actor: soleur-ai (type: Bot).` Do not strip ANSI before matching and never match the bare sentence. Fixture rows cover colourised or indented echoed `run:` source. If this line is present, print the run URL and exit 1 immediately.
 6. Establish drain outcome evidence independently of step conclusion. A substantive non-actor diagnosis is an emitted `##[error]` line inside the Drain step log that is neither the actor refusal nor the generic `Process completed with exit code` line. `drain.run` success needs no diagnosis. `drain.run` failure with only the generic process line is not "clearly diagnosed" and exits 3.
-7. Download the Update step log and require the emitted end-anchored line `updated standing issue #9508` (echoed `echo "updated standing issue..."` source must not count). Then read `repos/.../issues/9508/comments?since=<run-created-at>&per_page=100`; sort matching comments client-side by `created_at` and accept only a `github-actions[bot]` comment created within `[run.created_at, emitted-update timestamp + 900s]`, containing `Machinery drain outcome:` and a parseable `before=<n> after=<n> closed=<N> floor=<n>` line. Missing, stale, wrong-author, or unparseable evidence exits 3.
+7. Download the Update step log and require the emitted end-anchored line `updated standing issue #9508` (echoed `echo "updated standing issue..."` source must not count). Then parse the exact emitted `https://github.com/jikig-ai/soleur/issues/9508#issuecomment-<id>` URL from that same Update step log, fetch `repos/.../issues/comments/<id>`, and accept only that exact `github-actions[bot]` comment when its `created_at` is within `[run.created_at, emitted-update timestamp + 900s]` and its body contains `Machinery drain outcome:` plus a parseable `before=<n> after=<n> closed=<N> floor=<n>` line. Missing URL, stale, wrong-author, or unparseable evidence exits 3.
 8. Exit 0 only when the actor refusal is absent, positive post-gate execution evidence exists, the correlated comment evidence exists, AND one of these holds: `closed>0`; or `closed=0` with a substantive non-actor Drain-step diagnosis detected by the probe; or `closed=0` with an explicit `WAIVED-EMPTY`/`WAIVED-SUPPLY` verdict (a diagnosed non-actor outcome, not a drain failure). The probe prints fixed-vocabulary identifiers and never republishes raw log text. Otherwise exit 3 with the missing evidence named. Exit 2 is reserved for no qualifying completed measurement yet.
 
 Cost is bounded at roughly five authenticated reads for the normal path (run list, jobs, two step logs, comments) and below 30s healthy time, far under the sweeper's 300s per-probe cap. Every `gh` invocation gets a bounded timeout; malformed JSON is an exit-3 input failure.
@@ -194,7 +194,7 @@ discoverability_test:
 
 **Property.** The tracker closes only when the first qualifying bot-triggered post-cutoff measurement run has no emitted actor refusal in its Drain step runtime log and has correlated #9508 verdict evidence; echoed source, run conclusion, wrong actors, stale comments, and malformed evidence must never close it.
 
-**Assembly.** Every verdict flows through one probe decision path: workflow-runs API selection -> jobs API exact step resolution -> per-step Drain log scan -> Update-step emitted-comment confirmation -> #9508 comments API correlation -> exit-code decision. The fixture suite exercises that path through a strict `gh` stub; no alternative input path may decide the exit.
+**Assembly.** Every verdict flows through one probe decision path: workflow-runs API selection -> jobs API exact step resolution -> per-step Drain log scan -> Update-step emitted-comment URL confirmation -> exact issue-comment API verification -> exit-code decision. The fixture suite exercises that path through a strict `gh` stub; no alternative input path may decide the exit.
 
 **Mutation matrix.**
 
@@ -253,7 +253,7 @@ discoverability_test:
 - [ ] The probe selects the first qualifying completed post-cutoff `scheduled-machinery-drain.yml` workflow_dispatch run on main whose `triggering_actor.login` is `soleur-ai[bot]`, with cancelled/skipped non-measurements explicitly skipped and reported.
 - [ ] The probe reads the exact `Drain the machinery ledger` step through the per-step logs API; run conclusion and parent step conclusion are never used as actor-gate evidence.
 - [ ] The actor-refusal detector matches only timestamped emitted `##[error]Action failed...` runtime lines and fixture rows prove echoed workflow/shell source does not count.
-- [ ] The probe requires emitted `updated standing issue #9508` evidence in the Update step log and a correlated `github-actions[bot]` #9508 comment inside the run window containing `Machinery drain outcome:` plus parseable `closed=N`.
+- [ ] The probe requires emitted `updated standing issue #9508` evidence plus the exact emitted `#issuecomment-<id>` URL in the Update step log, then verifies that exact causal `github-actions[bot]` comment contains `Machinery drain outcome:` plus parseable `closed=N`.
 - [ ] Exit semantics are exactly: 2 when no qualifying completed measurement exists; 1 when the refusal persists; 3 when evidence cannot be established; 0 only under the evidence bar in the algorithm.
 - [ ] `scripts/followthroughs/machinery-drain-actor-gate-13122.test.sh` uses synthesized fixtures, includes all mutation-matrix rows, and passes locally; probe/lint suites pass (`lint-followthrough-varq-ban.sh`, followthrough exec-bit/predicate parity as applicable).
 - [ ] `scripts/test-all.sh` registers the suite and `suite-shard-legs.tsv`/`suite-durations.tsv` are regenerated with the documented incremental command.
@@ -312,7 +312,7 @@ No cross-domain implications detected — internal engineering/ops verification 
 
 - **GitHub log API availability/shape drift** — mitigated by malformed-shape exit 3, fixture-pinned endpoint shapes, and bounded retries through the daily sweeper.
 - **First week `closed=0` ambiguity** — deliberately not an automatic failure; the exit-0 bar requires either positive drain count or explicit non-actor diagnosis/waiver.
-- **Comment correlation false-positive** — mitigated by the Update-step emitted line plus author/time/body conjuncts.
+- **Comment correlation false-positive** — mitigated by the exact emitted comment URL plus author/time/body conjuncts on that single comment, eliminating stale or retry-ambiguous window selection.
 - **Tracker lifecycle inversion** — mitigated by using a separate post-merge tracker and `Ref` rather than `Closes` in the implementation PR.
 - **Sweeper dry-run is a workflow dispatch** — it is read-only by design (`dry_run=true`) and is the convention-required validation; it is distinct from the forbidden machinery-drain production trigger.
 
@@ -342,7 +342,7 @@ Mechanical halt gates were executed against this file. The harness exposes no Ta
 ### Deepen findings folded in
 
 - **Pagination/first-run soundness:** the workflow-runs algorithm now requires `total_count <= per_page`; otherwise it exits 3 rather than silently reading only the newest page and misidentifying the first qualifying run.
-- **Comment ordering:** matching #9508 comments are sorted client-side by `created_at` before selecting the correlated verdict, rather than relying on endpoint ordering.
+- **Comment correlation:** the exact emitted issue-comment id is fetched and verified, so endpoint ordering and pagination are irrelevant.
 - **Live regex validation:** the anchored actor-refusal regex matched exactly once in the real pre-fix step log; the generic `Process completed with exit code` error matched separately, confirming why generic process errors cannot count as a "clearly diagnosed" non-actor failure.
 - **Live emitted-vs-echo validation:** the real Update-step log contains colourised source `echo "updated standing issue #$existing"` and a separate plain emitted `updated standing issue #9508`; the probe's end-anchored emitted-line requirement is therefore observable and necessary.
 - **Overlap validation:** `scripts/followthroughs/cron-machinery-soak-9272.sh` concerns community-monitor/Sentry/reaper soak, not the machinery-drain actor gate; no existing probe covers this property.
@@ -350,11 +350,11 @@ Mechanical halt gates were executed against this file. The harness exposes no Ta
 
 ## Enhancement Summary
 
-Deepening narrowed three ambiguous implementation forks into fail-closed behavior: non-measurement rows are explicitly limited to cancelled/skipped runs, first-run selection refuses an incomplete result page, and comment correlation is time/author/body/order conjunctive rather than a loose latest-comment read. The plan now also distinguishes generic process failure from substantive non-actor diagnosis, preventing a vacuous `closed=0` PASS.
+Deepening narrowed three ambiguous implementation forks into fail-closed behavior: non-measurement rows are explicitly limited to cancelled/skipped runs, first-run selection refuses an incomplete result page, and comment correlation is exact-comment causal rather than a loose latest-comment/window read. The plan now also distinguishes generic process failure from substantive non-actor diagnosis, preventing a vacuous `closed=0` PASS.
 
 ### Key Improvements
 
-- Added the pagination guard and client-side comment sort.
+- Added the first-run pagination guard and exact emitted-comment correlation.
 - Validated both load-bearing emitted-line anchors against the real pre-fix run log.
 - Recorded technical rulings in `decision-challenges.md` instead of asking the operator implementation questions.
 - Confirmed no overlapping existing probe and no secret/workflow edit is needed.

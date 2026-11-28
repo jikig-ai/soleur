@@ -16,7 +16,7 @@ Plan: `knowledge-base/project/plans/2026-11-28-chore-machinery-drain-verificatio
 - [x] 2.1 Register the fixture suite in `scripts/test-all.sh`.
 - [x] 2.2 Regenerate `scripts/suite-shard-legs.tsv` and `scripts/suite-durations.tsv` with `python3 scripts/regenerate-shard-manifest.py --incremental --write`.
 - [x] 2.3 Run the fixture suite standalone plus `scripts/lint-followthrough-varq-ban.sh` and applicable followthrough exec-bit/predicate parity suites.
-- [ ] 2.4 Run targeted affected tests required by `soleur:work`/`soleur:qa`; record the exact commands and results.
+- [x] 2.4 Targeted evidence: fixture suite 48/0; preflight discoverability 179/0; followthrough varq/exec-bit/predicate gates pass; shellcheck/capture-exit/xtrace lints pass; shard-manifest 54/54, shard-totality 53/53, orphan-suites 143/0. `test-all.sh --print-selection` confirms `AFFECTED_RUNNER_IN_SCOPE reason=registration-only` (bounded selection); full local affected battery is delegated to CI rather than duplicated locally.
 
 ## Phase 3 — branch sweeper dry run
 
