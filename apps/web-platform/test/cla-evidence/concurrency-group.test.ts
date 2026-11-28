@@ -41,20 +41,22 @@ type RunContext = Record<(typeof MODELLED)[number], string>;
 const SHA_A = "a".repeat(40);
 const SHA_B = "b".repeat(40);
 let runs = 1000;
-/** Every event is its own run; a path the payload lacks is the empty string, as on GitHub. */
-const run = (fields: Partial<RunContext>): RunContext => ({
-  ...(Object.fromEntries(MODELLED.map((path) => [path, ""])) as RunContext),
+// Every event is its own run. A path the payload lacks is '', as on GitHub, and is
+// stated per event: adding to MODELLED forces a value in both (tsc).
+const head = (number: number, sha: string): RunContext => ({
+  "github.event_name": "pull_request_target",
   "github.run_id": String(++runs),
-  ...fields,
+  "github.event.pull_request.number": String(number),
+  "github.event.pull_request.head.sha": sha,
+  "github.event.issue.number": "",
 });
-const head = (number: number, sha: string) =>
-  run({
-    "github.event_name": "pull_request_target",
-    "github.event.pull_request.number": String(number),
-    "github.event.pull_request.head.sha": sha,
-  });
-const comment = (number: number) =>
-  run({ "github.event_name": "issue_comment", "github.event.issue.number": String(number) });
+const comment = (number: number): RunContext => ({
+  "github.event_name": "issue_comment",
+  "github.run_id": String(++runs),
+  "github.event.pull_request.number": "",
+  "github.event.pull_request.head.sha": "",
+  "github.event.issue.number": String(number),
+});
 
 /** Resolves `||` chains of MODELLED paths and quoted literals; throws on anything else. */
 function resolveGroup(group: unknown, context: RunContext): string {
@@ -88,6 +90,9 @@ function violations(doc: Workflow): string[] {
     return [...found, "no workflow-level concurrency mapping"];
   }
   const mapping = concurrency as { group?: unknown; "cancel-in-progress"?: unknown };
+  // `queue: max` would keep every pending run, so comments would stop coalescing.
+  const unknown = Object.keys(mapping).filter((key) => !["group", "cancel-in-progress"].includes(key));
+  if (unknown.length > 0) found.push(`unknown concurrency keys: ${unknown.join(",")}`);
   if (mapping["cancel-in-progress"] !== false) {
     found.push("cancel-in-progress is not literal false");
   }
@@ -140,8 +145,8 @@ describe("cla-evidence.yml concurrency groups", () => {
   const mutants: [string, (doc: Workflow) => void, string][] = [
     ["the old shared group", withGroup(`cla-evidence-${NUMBER}`), "a comment shares the head's group"],
     ["event name and number only", withGroup(`c-\${{ github.event_name }}-${NUMBER}`), "two heads of one PR share a group"],
-    ["no PR number", withGroup(`c-${HEAD}`), "comments of two PRs share a group"],
-    ["no PR number for heads", withGroup(`c-\${{ ${SHA} || github.event.issue.number }}`), "two PRs with one head SHA share a group"],
+    ["comments without their PR number", withGroup(`c-\${{ github.event.pull_request.number }}-${HEAD}`), "comments of two PRs share a group"],
+    ["no PR number for heads", withGroup(`c-\${{ github.event.issue.number }}-${HEAD}`), "two PRs with one head SHA share a group"],
     ["comments keyed per run", withGroup(`c-${NUMBER}-\${{ ${SHA} || github.run_id }}`), "not coalesced (see #7816)"],
     ["cancel-in-progress true", withConcurrency({ group: GOOD, "cancel-in-progress": true }), "not literal false"],
     ["cancel-in-progress expression", withConcurrency({ group: GOOD, "cancel-in-progress": "${{ true }}" }), "not literal false"],
@@ -152,8 +157,12 @@ describe("cla-evidence.yml concurrency groups", () => {
     ["no group", withConcurrency({ "cancel-in-progress": false }), "unreadable group"],
     ["a job-level mapping", (doc) => { doc.jobs["cla-evidence"].concurrency = { group: GOOD, "cancel-in-progress": false }; }, "job cla-evidence has its own concurrency"],
     ["an empty job-level value on a second job", (doc) => { doc.jobs.other = { concurrency: null }; }, "job other has its own concurrency"],
+    ["an unknown concurrency key", withConcurrency({ group: GOOD, "cancel-in-progress": false, queue: "max" }), "unknown concurrency keys: queue"],
+    ["a swapped trigger", (doc) => { delete doc.on.issue_comment; doc.on.push = {}; }, "triggers changed"],
     ["a third trigger", (doc) => { doc.on.push = {}; }, "triggers changed"],
     ["an unsupported expression", withGroup(`c-${NUMBER}-\${{ hashFiles('x') }}`), "unmodelled operand: hashFiles('x')"],
+    ["an unsupported operator", withGroup(`c-${NUMBER}-\${{ 'a' && 'b' }}`), "unmodelled operand: 'a' && 'b'"],
+    ["an unmodelled operand behind a set one", withGroup(`c-${NUMBER}-\${{ ${SHA} || github.event.issue.number || github.sha }}`), "unmodelled operand: github.sha"],
     ["an unterminated expression", withGroup(`${GOOD}-\${{ ${SHA}`), "unterminated expression"],
     ["a branch name ahead of the SHA", withGroup(`c-${NUMBER}-\${{ github.head_ref || ${SHA} || 'comment' }}`), "unmodelled operand: github.head_ref"],
     ["the pusher instead of the SHA", withGroup(`c-${NUMBER}-\${{ github.event.issue.number || github.actor }}`), "unmodelled operand: github.actor"],

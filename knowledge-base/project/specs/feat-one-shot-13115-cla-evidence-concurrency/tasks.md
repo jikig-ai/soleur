@@ -5,7 +5,7 @@ Rulings: `knowledge-base/project/specs/feat-one-shot-13115-cla-evidence-concurre
 
 ## 1. RED guard
 
-- [x] 1.1 Create `apps/web-platform/test/cla-evidence/concurrency-group.test.ts` per the plan's Guard Contract (real file, 11 mutation rows as 20 mutants, swapped-order must-pass row).
+- [x] 1.1 Create `apps/web-platform/test/cla-evidence/concurrency-group.test.ts` per the plan's Guard Contract (real file, 11 mutation rows as 24 mutants, swapped-order must-pass row).
 - [x] 1.2 Add it to `REPO_WIDE_SUITES` in `apps/web-platform/test/repo-wide-suites.ts`.
 - [x] 1.3 Run it against the unchanged workflow and record the failure (expected: head equals comment, two heads collide).
 
@@ -18,7 +18,7 @@ Rulings: `knowledge-base/project/specs/feat-one-shot-13115-cla-evidence-concurre
 - [x] 3.1 `cd apps/web-platform && npx vitest run test/cla-evidence test/repo-wide-containment.test.ts`
 - [x] 3.2 `bash plugins/soleur/test/pr-fanout-ledger.test.sh` (takes over two minutes; run in the background)
 - [x] 3.3 `actionlint -shellcheck=` (1.7.7) on the workflow
-- [x] 3.4 Security review of the final diff at review time
+- [x] 3.4 Security review at 2153d675a1 and again on the fix range at 726bffd91f
 - [x] 3.5 Review fixes: closed operand set, job-level `concurrency` refused, comment wording, local affected edge for a workflow-only edit
 
 ## 4. Follow-up

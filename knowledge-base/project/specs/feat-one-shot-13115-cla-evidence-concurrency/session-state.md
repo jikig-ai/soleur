@@ -10,7 +10,7 @@ run_health_dir: .soleur/runs/feat-one-shot-13115-cla-evidence-concurrency-202611
 
 ### Errors
 
-None failed. Steps were cut for proportionality: plan research inline, plan review without the DHH seat, deepen-plan with three reviewers. Ledger suite Part B not finished at plan time; guard rows 10 and 11 not prototyped.
+None failed. Steps were cut for proportionality: plan research inline, plan review without the DHH seat, deepen-plan with three reviewers. Ledger suite Part B not finished at plan time; plan-time guard rows 10 and 11 not prototyped.
 
 ### Decisions
 

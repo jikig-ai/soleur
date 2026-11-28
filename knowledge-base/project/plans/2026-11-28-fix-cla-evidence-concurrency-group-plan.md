@@ -18,7 +18,7 @@ brand_survival_threshold: none
 
 **Deepened on:** 2026-11-28
 **Agents used:** CTO (two rounds of rulings), security-sentinel, code-simplicity-reviewer, kieran-rails-reviewer. The fan-out was kept small on purpose: the deliverable is one expression and one guard.
-**Changes:** the property now names comment coalescing; the violation function catches the evaluator's error; a prototype guard was run against mutation rows 1 to 9; rows 10 and 11 and the actionlint criterion came from the correctness review; the fork-PR run count and the bypass-key 429 are stated and accepted; the follow-up issue carries the suppression risk as a hard prerequisite.
+**Changes:** the property now names comment coalescing; the violation function catches the evaluator's error; a prototype guard was run against rows 1 to 9 of the plan-time matrix; its rows 10 and 11 and the actionlint criterion came from the correctness review; the fork-PR run count and the bypass-key 429 are stated and accepted; the #7816 comment carries the suppression risk as a hard prerequisite. The review then tightened the guard and rewrote matrix rows 5, 6, 7, 9 and 11.
 
 ## Overview
 
@@ -34,7 +34,7 @@ brand_survival_threshold: none
 
 **Serialization is not needed for correctness.** `pull_request_target` only does the bypass PUT and `issue_comment` only does the evidence PUT and the receipt comment, so the two paths share no object. Both PUTs go through `apps/cla-evidence/scripts/r2-conditional-put.sh` (`If-None-Match: *`; 412 and `ObjectLockedByBucketPolicy` exit 0). The bypass key is per principal and quarter, first writer wins. The evidence key is a hash of a payload that contains `workflow_run_id`. An edit or delete appends its own record; nothing mutates an existing one. Two heads of one allowlisted PR can PUT the same bypass key at once and may draw a 429; the script retries and a third failure reddens the check loudly, so the race is integrity-safe (accepted, security finding L2). No step writes a commit status.
 
-**Superseded heads on same-repo PRs are already reaped.** `.github/workflows/cancel-superseded-pr-runs.yml` cancels not-yet-started `pull_request_target` runs, but `current-head` rows are skipped, so it does not recreate this bug. It skips fork and Dependabot PRs, so there the live run count rises from at most two per PR to one per pushed SHA. Accepted (CTO ruling on security finding L1): the runs execute base code only, so an outsider controls their number and not their length, and `cla.yml` already has that shape. The ruling flips on an observed hung run, or on one throttled Doppler read observed to fail the check on another PR (each run makes four reads; the limit is not measured). The `cla-evidence.yml` row in `scripts/pr-fanout-ledger.txt` stays valid (`cancel=no`); do not edit it.
+**Superseded heads on same-repo PRs are already reaped.** `.github/workflows/cancel-superseded-pr-runs.yml` cancels not-yet-started `pull_request_target` runs, but `current-head` rows are skipped, so it does not recreate this bug. It skips fork and Dependabot PRs, so there the live run count rises from at most two per PR to one per pushed SHA. Accepted (CTO ruling on security finding L1): the runs execute base code only, so an outsider controls their number and not their length, and `cla.yml` already has that shape. The ruling flips on an observed hung or throttled run. The `cla-evidence.yml` row in `scripts/pr-fanout-ledger.txt` stays valid (`cancel=no`); do not edit it.
 
 **Why not the alternatives.** Deleting the block, or keying comments on `run_id`, removes comment coalescing, and each PR-comment run polls the statuses API about ten times, so a comment burst could spend the repository's `GITHUB_TOKEN` budget. `queue: max` exists in GitHub's docs, but CI's pinned actionlint 1.7.7 rejects the key (verified locally: `unexpected key "queue"`). Splitting only by `github.event_name` leaves head-versus-head displacement open, and GitHub does not guarantee ordering.
 
@@ -88,7 +88,7 @@ Run the suites in Acceptance Criteria. Security review of the diff at review tim
 
 ### Phase 4: Record the dormant gate on #7816
 
-Comment on #7816 (no new issue; CTO ruling D1 after the review): the cause and the 52-run measurement, plus two acceptance conditions. The sign-phrase predicate, and un-coalescing comment runs (or filtering non-sign comments before they enter the group), land before or with the revived gate; otherwise anyone able to comment could suppress a pending signing record. Describe the measurement only; the legal posture belongs to `soleur:legal:clo`.
+Comment on #7816 (no new issue; CTO ruling `dormant-gate-r`): the cause and the 52-run measurement, plus two acceptance conditions. The sign-phrase predicate, and un-coalescing comment runs (or filtering non-sign comments before they enter the group), land before or with the revived gate; otherwise anyone able to comment could suppress a pending signing record. Describe the measurement only; the legal posture belongs to `soleur:legal:clo`.
 
 ## Files to Edit
 
@@ -110,7 +110,7 @@ None.
 
 **Property.** Under the one concurrency mapping `cla-evidence.yml` may have, a `pull_request_target` run of one PR head never resolves to the same group as any run of another head, another PR, or a comment; comments of different PRs never share a group while comments of one PR always do; and it never cancels an in-progress run.
 
-**Assembly.** The parsed workflow document (tightened at review, CTO ruling D2). The top level must be a mapping, and a `concurrency` key on any job, even null, is a violation, so there is one group expression to judge. One evaluator resolves `||` chains of a closed operand set (`github.event_name`, `github.run_id`, the PR number, the PR head SHA, the issue number) and quoted literals, and throws on any other operand: resolving an unknown path to the empty string would pass a key that GitHub fills in. `violations` reports the throw. The two-PR fixtures share one head SHA. The parsed `on:` keys must equal `pull_request_target` plus `issue_comment`. Not covered, and stated in the suite header: another workflow reusing the string, activity types and filters, the job's `if:`/`name:`/`timeout-minutes:`/`uses:`, and steps or workflows that cancel runs.
+**Assembly.** The parsed workflow document (tightened at review, CTO ruling `guard-r`). The top level must be a mapping with only `group` and `cancel-in-progress`, and a `concurrency` key on any job, even null, is a violation, so there is one group expression to judge. One evaluator resolves `||` chains of a closed operand set (`github.event_name`, `github.run_id`, the PR number, the PR head SHA, the issue number) and quoted literals, and throws on any other operand: resolving an unknown path to the empty string would pass a key that GitHub fills in. `violations` reports the throw. The two-PR fixtures share one head SHA. The parsed `on:` keys must equal `pull_request_target` plus `issue_comment`. Not covered, and stated in the suite header: another workflow reusing the string, activity types and filters, the job's `if:`/`name:`/`timeout-minutes:`/`uses:`, and steps or workflows that cancel runs.
 
 **Mutation matrix.**
 
@@ -118,17 +118,17 @@ None.
 |---|------|----------|
 | 1 | Restore the old shared group expression | RED: head equals comment |
 | 2 | Key by `github.event_name` and number only | RED: two heads of one PR collide |
-| 3 | Drop the PR number, keep only the head SHA or `'comment'` | RED: two PRs' comments collide |
+| 3 | Drop the PR number for comments only | RED: two PRs' comments collide |
 | 4 | Key comments on `github.run_id` | RED: comments of one PR are no longer coalesced (P3, cites #7816) |
 | 5 | Set `cancel-in-progress` to `true`, to the string `${{ true }}`, or omit it | RED each time: it must be literal `false` |
-| 6 | Delete the concurrency block, empty it, make it a plain string, or drop its `group` | RED each time |
+| 6 | Delete the concurrency block, empty it, make it a plain string, drop its `group`, or add a key such as `queue: max` | RED each time |
 | 7 | Add a job-level mapping, or an empty job-level value on a second job | RED: any job-level `concurrency` is a violation |
-| 8 | Add a third trigger under `on:` | RED |
-| 9 | Make the group use an unsupported or unterminated expression | RED: the violation list carries the evaluator's error |
-| 10 | Drop the PR number for head runs only (head SHA, else issue number) | RED: two PRs sharing a head SHA collide |
+| 8 | Add a third trigger under `on:`, or swap one | RED |
+| 9 | Make the group use an unsupported expression or operator, an unmodelled operand behind a set one, or an unterminated expression | RED: the violation list carries the evaluator's error |
+| 10 | Drop the PR number for head runs only | RED: two PRs sharing a head SHA collide |
 | 11 | Put `github.head_ref` ahead of the SHA; use `github.actor` instead of it; key comments on `github.sha` | RED each time: unmodelled operand |
 
-**Harness rows.** Each mutant is applied to the parsed document in the test and passed to the same `violations(doc)` function the real file uses; every mutant row asserts a non-empty result that contains its expected reason, and the real document asserts an empty one. The 11 rows expand to 20 mutants. Stubbing `violations` to return an empty list must therefore fail all 20. Must-pass input that is not the canonical: the same two operands with the fragment order swapped (head SHA before number) is accepted.
+**Harness rows.** Each mutant is applied to the parsed document in the test and passed to the same `violations(doc)` function the real file uses; every mutant row asserts a non-empty result that contains its expected reason, and the real document asserts an empty one. The 11 rows expand to 24 mutants. Stubbing `violations` to return an empty list must therefore fail all 24. Must-pass input that is not the canonical: the same two operands with the fragment order swapped (head SHA before number) is accepted.
 
 **Anchor.** The guard compares behaviour computed from the workflow, not a stored copy of the expression, so one edit cannot move a pinned value and the thing together.
 
@@ -180,12 +180,13 @@ No ADR and no C4 change (CTO ruling): no boundary, actor, external system, data 
 | `cla-evidence.yml` | "Prevent the cancellation" | asked |
 | `concurrency-group.test.ts` and Guard 1 | "one YAML expression plus a guard test" | asked |
 | `repo-wide-suites.ts` | — | inferred — justification: `repo-wide-containment.test.ts` fails when a suite that reads outside the app is not listed |
+| `test-affected-paths.sh` | — | inferred — justification: review finding; without the edge a workflow-only edit does not select the guard locally |
 | Phase 4 comment on #7816 | — | inferred — justification: `wg-when-an-audit-identifies-pre-existing` requires a durable record for a pre-existing defect the research found; CTO ruling |
 
 ### Split Assessment
 
-- Subsystems touched: 2 — `.github`, `apps/web-platform`
-- Planned files: 3 | Estimated changed lines: 170
+- Subsystems touched: 3 — `.github`, `apps/web-platform`, `scripts`
+- Planned files: 4 | Estimated changed lines: 170
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR
 
@@ -218,5 +219,5 @@ No ADR and no C4 change (CTO ruling): no boundary, actor, external system, data 
 - A plan whose `## User-Brand Impact` section is empty, contains only placeholder text, or omits the threshold fails `deepen-plan` Phase 4.6.
 - Do not "tidy" the comment path to `run_id`: guard row 4 rejects it until #7816 settles.
 - Concurrency group names are repository-wide; `cla-evidence-timestamp` is the only neighbour and cannot equal a numbered group.
-- A prototype of the guard (the `yaml` package, about 40 lines) was run at plan time: the shipped block gave `prt=comment` and `heads`, the new key gave no violations, mutation rows 1 to 9 went red and the swapped-order input passed; rows 10 and 11 were added afterwards.
+- A prototype of the guard (the `yaml` package, about 40 lines) was run at plan time: the shipped block gave `prt=comment` and `heads`, the new key gave no violations, rows 1 to 9 of the plan-time matrix went red and the swapped-order input passed; rows 10 and 11 were added afterwards.
 - The new suite must name `repoRoot` (as `cla-doc-path.test.ts` does) or use at least three `..` hops, or the containment guard reads the manifest entry as stale.
