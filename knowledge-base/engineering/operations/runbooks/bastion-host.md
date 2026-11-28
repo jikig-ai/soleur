@@ -126,7 +126,7 @@ After a failure, the run summary prints a `next dispatch` line. It is computed f
 - **State holds the server but the API shows none.** The summary says `none applies` and prints no command. Stop and take it to the owner.
 - **Two or more `soleur-bastion` servers exist.** Every route refuses to guess. Stop and inspect the Hetzner project with the owner.
 - **Cancelled mid-run.** If the apply was reached and verify did not pass, the cancel step powers off the replacement, never a pre-apply server. Read the summary's power-off line before any re-dispatch.
-- **The API shows a server but state holds none.** The summary prints no command, and every pin is refused. Stop and take it to the owner (#13117). If the host key and the firewall are still in state, the key is not lost: this is an apply cut off before its state write, not the "Lost state" section above. Boot-verify reads no state, so a replace command in its not-ready comment does not apply here.
+- **The API shows a server but state holds none.** The summary prints no command, and every pin is refused. Stop and take it to the owner (#13117). If the host key and the firewall are still in state, the key is not lost: this is an apply cut off before its state write, not the "Lost state" section above. Boot-verify reads no state, so a replace command in the run log's recovery line does not apply here.
 - **Lost state with a live server, or a key rotation.** Both are refused: #13117 and #13116 (see the sections above).
 
 ## First-boot window
