@@ -1781,12 +1781,15 @@ AFFECTED_TESTS_SCRIPTS_BASTION_HOST_BIRTH_GATE_PATHS=(
 )
 
 # tests/scripts/bastion-host-replace-workflow (#12879, CTO ruling Q-R4) — the suite reads and EXECUTES the
-# two reusable bastion workflows' step bodies against the real boot-verify and bearer-curl libraries and
+# two reusable bastion workflows' step bodies against the real boot-verify, bearer-curl and
+# birth-readiness libraries and the real bastion-cloud-init.yml (symlinked into each fake workspace), and
 # reads the credential loader's declared outputs; none of those is an argv literal or a source edge.
 AFFECTED_TESTS_SCRIPTS_BASTION_HOST_REPLACE_WORKFLOW_PATHS=(
   ".github/actions/infra-credentials/action.yml"
   ".github/workflows/bastion-host-create.yml"
   ".github/workflows/bastion-host-replace.yml"
+  "apps/web-platform/infra/bastion-cloud-init.yml"
+  "scripts/lib/bastion-birth-readiness.sh"
   "scripts/lib/bastion-boot-verify.sh"
   "scripts/lib/bearer-curl.sh"
   "scripts/lib/test-affected-paths.sh"
