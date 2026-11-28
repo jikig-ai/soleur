@@ -3,6 +3,10 @@ name: feature-orchestrator
 description: "This skill should be used when decomposing a design into dependency-aware features and fanning them out through one-shot."
 ---
 
+<!-- grok-harness-invoke:start -->
+**Grok Build (`plugins/soleur/lib/harness.ts` `invokeSkill()`):** Read this SKILL.md in this process and run it to completion. A one-segment `soleur:<name>` in this document names a SKILL — on Grok Build, Read `plugins/soleur/skills/<name>/SKILL.md` in this process; it is not a nested tool_use. A multi-segment id such as `soleur:<domain>:<name>` names an AGENT: spawn it, never Read it, and on Grok Build spawn_subagent takes the id with its colons replaced by hyphens (`agentIdToGrokSubagentType`). **Claude Code:** Skill tool for a skill (`soleur:<name>`), Task tool with `subagent_type` for an agent. Forbidden is executing a subset, not the Read.
+<!-- grok-harness-invoke:end -->
+
 # Feature Orchestrator
 
 `feature-orchestrator` is an internal, unrouted composition layer. It decomposes one already-approved design into a small dependency-aware feature graph, obtains exact-byte operator approval, emits dispatch envelopes for `soleur:one-shot`, and reconciles machine-verifiable child completion. It is not routed from `soleur:go`, is not registered as a workflow-fidelity pipeline stage, and does not replace `soleur:one-shot`.
@@ -77,5 +81,5 @@ Before merge, compare the child PR's changed paths with the child node's `file_h
 ## v1 boundaries
 
 - No live fan-out is executed by the implementation PR. Validation uses mocks and fixtures only.
-- No `/go` routing, workflow-fidelity pipeline registration, server-side service, or replacement pipeline.
+- No `soleur:go` routing, workflow-fidelity pipeline registration, server-side service, or replacement pipeline.
 - No silent dependency synthesis, retry of side-effecting children, direct child-skill invocation by the controller, or success claim from issue closure alone.

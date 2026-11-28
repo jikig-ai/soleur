@@ -247,7 +247,7 @@ describe("one-shot and postmerge integration contract", () => {
     const raw = readFileSync(resolve(pluginRoot, "skills/feature-orchestrator/SKILL.md"), "utf8");
     expect(raw).toContain("internal, unrouted composition layer");
     expect(raw).toContain("does not invoke a child skill");
-    expect(raw).toContain("No `/go` routing");
+    expect(raw).toContain("No `soleur:go` routing");
     expect(raw).toContain("No live fan-out is executed by the implementation PR");
   });
 });
