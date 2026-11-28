@@ -3,7 +3,7 @@
 # generated-from-run=incremental
 # generated-from-runs=incremental
 # default-weight-ms=1539
-# generated-at=2026-11-28T10:19:26Z
+# generated-at=2026-11-28T17:52:15Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
 # runner: scripts/test-all.sh `_shard_selects` (untabled labels hash-fallback)
@@ -226,6 +226,7 @@ plugins/soleur/test/drain-labeled-backlog.test.sh	9
 plugins/soleur/test/drain-prs.test.sh	5
 plugins/soleur/test/ext-filter-detect-hook.test.sh	1
 plugins/soleur/test/fanout-suite-scope.test.sh	4
+plugins/soleur/test/feature-orchestrator-graph.test.sh	9
 plugins/soleur/test/fixture-cd-containment.test.sh	7
 plugins/soleur/test/fixture-dir-operand-assert.test.sh	8
 plugins/soleur/test/fixture-env-adoption.test.sh	4

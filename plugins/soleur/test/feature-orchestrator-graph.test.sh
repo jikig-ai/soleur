@@ -7,6 +7,7 @@ SUITE_TMP=$(mktemp -d)
 trap 'rm -rf "$SUITE_TMP"' EXIT
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/test-helpers.sh"
 assert_fixture_dir "$SUITE_TMP"
@@ -426,18 +427,18 @@ assert_contains "$(cat "$SUITE_TMP/t17s.out")" '"kind":"status"' "status succeed
 
 
 echo "=== T19: orchestrated one-shot contract wires pre-merge scope containment and parent recheck data ==="
-ONESHOT_SKILL="plugins/soleur/skills/one-shot/SKILL.md"
+ONESHOT_SKILL="$REPO_ROOT/plugins/soleur/skills/one-shot/SKILL.md"
 assert_contains "$(cat "$ONESHOT_SKILL")" 'Any out-of-scope path is a hard pre-merge stop' "one-shot requires pre-merge scope containment"
 assert_contains "$(cat "$ONESHOT_SKILL")" 'scope-containment-violation' "one-shot names the scope-violation failure class"
 assert_contains "$(cat "$ONESHOT_SKILL")" 'changed_paths' "one-shot requires postmerge changed-path evidence for parent recheck"
 assert_contains "$(cat "$ONESHOT_SKILL")" 'orchestrator_postmerge_path' "one-shot names the exact orchestrated-child postmerge metadata key"
-assert_contains "$(cat plugins/soleur/skills/postmerge/SKILL.md)" '"changed_paths"' "postmerge verification schema carries final merged diff paths"
+assert_contains "$(cat "$REPO_ROOT/plugins/soleur/skills/postmerge/SKILL.md")" '"changed_paths"' "postmerge verification schema carries final merged diff paths"
 
 
 echo "=== T20: default state root is shared across invoking working directories ==="
 T20_RUN="run-t20-$$"
 (
-  cd plugins/soleur
+  cd "$REPO_ROOT/plugins/soleur"
   node "$CLI" approve --graph "$FIXTURES/valid.json" --run "$T20_RUN" --yes >"$SUITE_TMP/t20a.out" 2>&1
   printf '%s' "$?" >"$SUITE_TMP/t20a.rc"
 )

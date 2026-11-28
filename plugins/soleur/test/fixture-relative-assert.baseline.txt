@@ -433,6 +433,7 @@
 1	plugins/soleur/test/drain-prs.test.sh
 1	plugins/soleur/test/ext-filter-detect-hook.test.sh
 6	plugins/soleur/test/fanout-suite-scope.test.sh
+2	plugins/soleur/test/feature-orchestrator-graph.test.sh
 1	plugins/soleur/test/fixture-dir-operand-assert.test.sh
 2	plugins/soleur/test/fixture-env-adoption.test.sh
 1	plugins/soleur/test/fixture-relative-assert.test.sh

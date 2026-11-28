@@ -2,7 +2,7 @@
 # group=light
 # generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
 # default-weight-ms=1539
-# generated-at=2026-11-28T10:19:26Z
+# generated-at=2026-11-28T17:52:15Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=d8179c4f4c389f9b127336b4cfec95e3c6ae7c68bd15595190cb508650edfd52
 .claude/hooks/agent-token-tee.test.sh	6648	measured
@@ -224,6 +224,7 @@ plugins/soleur/test/drain-labeled-backlog.test.sh	181	measured
 plugins/soleur/test/drain-prs.test.sh	550	measured
 plugins/soleur/test/ext-filter-detect-hook.test.sh	120	measured
 plugins/soleur/test/fanout-suite-scope.test.sh	23760	measured
+plugins/soleur/test/feature-orchestrator-graph.test.sh	1539	floor
 plugins/soleur/test/fixture-cd-containment.test.sh	1535	measured
 plugins/soleur/test/fixture-dir-operand-assert.test.sh	11146	measured
 plugins/soleur/test/fixture-env-adoption.test.sh	11601	measured
