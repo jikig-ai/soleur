@@ -34,6 +34,7 @@ import type { ApprovalRpcClient } from "./approval/service";
 import { AgentEnginePersistenceRepository, type PersistenceClient } from "./agent-engine-persistence";
 import { dispatchCodexConversationToWebSocket } from "./codex-conversation-dispatch";
 import { codexConversationRuntime } from "./codex-conversation-runtime";
+import { codexDispatchQualified } from "./codex-dispatch-qualification";
 import type { EngineBinding } from "./agent-engine-contract";
 
 // Agent runner stubs -- will be implemented in server/agent-runner.ts
@@ -1554,11 +1555,6 @@ async function dispatchCodexChatTurn(
     if (codexTurnAbortControllers.get(key) === controller) codexTurnAbortControllers.delete(key);
     if (codexTurnClientTurnIds.get(key) === clientTurnId) codexTurnClientTurnIds.delete(key);
   }
-}
-
-function codexDispatchQualified(): boolean {
-  // The WS hold remains unconditional until durable claim/status fencing is verified.
-  return false;
 }
 
 /**

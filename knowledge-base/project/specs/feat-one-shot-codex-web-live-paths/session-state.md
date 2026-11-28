@@ -5103,3 +5103,19 @@
   cleanup-health admission, rollback, monitoring and final CLO review.
   This checkpoint started no application worker, assigned no ordinal and
   changed no production migration SQL. Main's highest ordinal is 188.
+
+### Recovery continuation — 2026-11-28, WebSocket qualification coverage
+
+- The existing WebSocket boundary suite had 24 failures with the draft's
+  unconditional dispatch hold. Tests for the downstream lifecycle were
+  returning at the hold before reaching their assertions. After isolating
+  that predicate, the fixtures also needed the active workspace row and the
+  degradation-aware repository result used by the real admission check.
+- Both production handlers still call the unconditional qualification
+  predicate. It now lives in a module with no flag, environment input, or
+  caller override. The three hold cases invoke the real predicate and pin
+  the hold error codes. The remaining cases mock it only inside Vitest and
+  exercise downstream authorization, notice delivery and cancellation.
+  All 30 WebSocket tests and five existing migration checks passed.
+  Targeted ESLint reported zero errors and the same three fallthrough
+  warnings as the parent source.

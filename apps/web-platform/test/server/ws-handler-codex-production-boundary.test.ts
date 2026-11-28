@@ -14,6 +14,7 @@ const fixture = vi.hoisted(() => ({
   repoUrl: "https://github.com/example/synthetic-repo.git",
   mode: "api-key" as "api-key" | "managed",
   generation: 0,
+  useRealQualification: false,
   tenantGate: null as Promise<void> | null,
   tenantMintStarted: vi.fn(),
   rpc: vi.fn(async (_name: string, _args?: SyntheticRpcArgs): Promise<{ data: unknown; error: unknown }> => ({ data: null, error: null })),
@@ -57,6 +58,7 @@ vi.mock("@/lib/supabase/tenant", () => ({
 }));
 vi.mock("@/server/current-repo-url", () => ({
   getCurrentRepoUrl: vi.fn(async () => fixture.repoUrl),
+  readCurrentRepoUrlResult: vi.fn(async () => ({ url: fixture.repoUrl, degraded: false })),
 }));
 vi.mock("@/server/agent-runner", () => ({
   startAgentSession: fixture.startAgentSession,
@@ -85,6 +87,12 @@ vi.mock("@/server/observability", () => ({
   reportSilentFallback: fixture.reportSilentFallback,
   warnSilentFallback: vi.fn(),
 }));
+vi.mock("@/server/codex-dispatch-qualification", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/codex-dispatch-qualification")>();
+  return {
+    codexDispatchQualified: () => fixture.useRealQualification ? actual.codexDispatchQualified() : true,
+  };
+});
 
 // Runtime, deployment registry, adapter factories and dispatch bridge stay real.
 import { handleMessage, sessions, type ClientSession } from "@/server/ws-handler";
@@ -94,6 +102,7 @@ describe("Codex real production handler boundary", () => {
     vi.clearAllMocks();
     fixture.mode = "api-key";
     fixture.generation = 0;
+    fixture.useRealQualification = false;
     fixture.tenantGate = null;
     fixture.tenantMintStarted.mockReset();
     fixture.rpc.mockReset().mockResolvedValue({ data: null, error: null });
@@ -103,9 +112,11 @@ describe("Codex real production handler boundary", () => {
       const chain: Record<string, unknown> = {};
       chain.select = vi.fn(() => chain);
       chain.eq = vi.fn(() => chain);
-      const result = () => ({
-        error: null,
-        data: table === "agent_engine_runs" ? {
+      const result = () => {
+        if (table === "user_session_state") {
+          return { data: { current_workspace_id: fixture.workspaceId }, error: null };
+        }
+        const data = table === "agent_engine_runs" ? {
           id: "synthetic-codex-run", execution_kind: "conversation",
           conversation_id: fixture.conversationId, workspace_id: fixture.workspaceId,
           engine_id: "codex", auth_mode: fixture.mode, adapter_version: "codex-v1",
@@ -114,8 +125,9 @@ describe("Codex real production handler boundary", () => {
         } : {
           id: fixture.conversationId, user_id: fixture.userId,
           workspace_id: fixture.workspaceId, repo_url: fixture.repoUrl,
-        },
-      });
+        };
+        return { data, error: null };
+      };
       chain.single = vi.fn(async () => result());
       chain.maybeSingle = vi.fn(async () => result());
       return chain;
@@ -157,24 +169,27 @@ describe("Codex real production handler boundary", () => {
   }
 
   it("holds Codex dispatch before constructing a runtime or claiming a turn", async () => {
+    fixture.useRealQualification = true;
     const runtime = vi.spyOn(codexRuntimeModule, "codexConversationRuntime");
     const frames = await chat();
-    expect(frames).toEqual([expect.objectContaining({ type: "error" })]);
+    expect(frames).toEqual([expect.objectContaining({ type: "error", errorCode: "codex_dispatch_unavailable" })]);
     expect(runtime).not.toHaveBeenCalled();
     expect(fixture.rpc).not.toHaveBeenCalledWith("start_agent_engine_attempt", expect.anything());
     expect(fixture.spawn).not.toHaveBeenCalled();
   });
 
   it("holds switched-conversation notice writes while Codex is unqualified", async () => {
+    fixture.useRealQualification = true;
     fixture.generation = 1;
     fixture.rpc.mockResolvedValue({ data: false, error: null });
     const frames = await chat();
-    expect(frames).toEqual([expect.objectContaining({ type: "error" })]);
+    expect(frames).toEqual([expect.objectContaining({ type: "error", errorCode: "codex_dispatch_unavailable" })]);
     expect(fixture.rpc).not.toHaveBeenCalled();
     expect(fixture.spawn).not.toHaveBeenCalled();
   });
 
   it("holds a direct acknowledgment without issuing or consuming a notice", async () => {
+    fixture.useRealQualification = true;
     const send = vi.fn();
     sessions.set(fixture.userId, {
       ws: { readyState: 1, send, close: vi.fn() }, conversationId: fixture.conversationId,
@@ -184,7 +199,9 @@ describe("Codex real production handler boundary", () => {
     await handleMessage(fixture.userId, JSON.stringify({ type: "codex_history_transfer_acknowledge",
       conversationId: fixture.conversationId, authModeGeneration: 1, noticeNonce: "A".repeat(43) }));
     expect(fixture.rpc).not.toHaveBeenCalled();
-    expect(send.mock.calls.map(([frame]) => JSON.parse(frame as string))).toContainEqual(expect.objectContaining({ type: "error" }));
+    expect(send.mock.calls.map(([frame]) => JSON.parse(frame as string))).toContainEqual(expect.objectContaining({
+      type: "error", errorCode: "codex_history_transfer_acknowledgment_failed",
+    }));
   });
 
   it.each(["api-key", "managed"] as const)("rejects %s before credentials, attempts or provider calls", async (mode) => {
