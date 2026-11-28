@@ -461,6 +461,60 @@ assert_eq "0" "$(cat "$SUITE_TMP/t21resume.rc")" "explicit resume succeeds"
 assert_contains "$(cat "$SUITE_TMP/t21resume.out")" '"node_id":"a"' "explicit resume emits the held ready child"
 assert_contains "$(cat "$STATE/run-t21/journal.json")" '"stop_requested":false' "explicit resume clears the stop latch"
 
+
+echo "=== T22: approved graph bytes are durable and post-approval source mutation cannot rewrite run semantics ==="
+cp "$FIXTURES/valid.json" "$SUITE_TMP/graph-t22.json"
+run_cli "$SUITE_TMP/t22a.out" "$SUITE_TMP/t22a.rc" approve --graph "$SUITE_TMP/graph-t22.json" --run run-t22 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t22a.rc")" "run-t22 approval succeeds"
+assert_file_exists "$STATE/run-t22/approved-graph.json" "approval stores canonical graph bytes durably"
+python3 - <<'PY22' "$SUITE_TMP/graph-t22.json"
+import json,sys
+path=sys.argv[1]
+g=json.load(open(path))
+g['nodes'][1]['depends_on']=[]
+json.dump(g,open(path,'w'))
+PY22
+run_cli "$SUITE_TMP/t22s.out" "$SUITE_TMP/t22s.rc" status --run run-t22 --json
+assert_eq "0" "$(cat "$SUITE_TMP/t22s.rc")" "status uses the approved graph artifact after source mutation"
+assert_contains "$(cat "$SUITE_TMP/t22s.out")" 'waiting-on:a' "post-approval source mutation cannot remove the approved dependency edge"
+rm "$SUITE_TMP/graph-t22.json"
+run_cli "$SUITE_TMP/t22d.out" "$SUITE_TMP/t22d.rc" status --run run-t22 --json
+assert_eq "0" "$(cat "$SUITE_TMP/t22d.rc")" "status remains available after the source graph file disappears"
+
+
+echo "=== T23: scope escalation from unaccounted to failed-permanent releases the active scheduler slot ==="
+run_cli "$SUITE_TMP/t23a.out" "$SUITE_TMP/t23a.rc" approve --graph "$FIXTURES/valid.json" --run run-t23 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t23a.rc")" "run-t23 approval succeeds"
+run_cli "$SUITE_TMP/t23r.out" "$SUITE_TMP/t23r.rc" run --graph "$FIXTURES/valid.json" --run run-t23
+assert_eq "0" "$(cat "$SUITE_TMP/t23r.rc")" "run-t23 dispatch succeeds"
+cat > "$SUITE_TMP/receipt-t23.json" <<'JSON'
+{"schema_version":1,"run_id":"run-t23","node_id":"a","branch":"feat-orc-run-t23-a","pr":23,"merge_sha":"0123456789abcdef0123456789abcdef01234567","terminal_state":"unaccounted","finished_at":"2026-11-28T00:00:00Z"}
+JSON
+cat > "$SUITE_TMP/postmerge-t23.json" <<'JSON'
+{"schema_version":1,"pr":23,"branch":"feat-orc-run-t23-a","merge_commit":"0123456789abcdef0123456789abcdef01234567","status":"pass","ci_on_main":"pass","production_health":"skipped","live_verification":"skipped","verified_at":"2026-11-28T00:00:00Z","blocking_failures":[],"changed_paths":["plugins/soleur/skills/unrelated/SKILL.md"]}
+JSON
+run_cli "$SUITE_TMP/t23rec.out" "$SUITE_TMP/t23rec.rc" record-receipt --run run-t23 --node a --receipt "$SUITE_TMP/receipt-t23.json" --postmerge-artifact "$SUITE_TMP/postmerge-t23.json" --pr 23 --pr-merged true
+assert_eq "0" "$(cat "$SUITE_TMP/t23rec.rc")" "run-t23 receipt is recorded"
+assert_contains "$(cat "$SUITE_TMP/t23rec.out")" '"state":"failed-permanent"' "scope breach escalates the negative receipt to permanent failure"
+assert_contains "$(cat "$STATE/run-t23/journal.json")" '"active_slots_reserved":0' "scope-escalated permanent failure releases the scheduler slot"
+
+
+echo "=== T24: reusing a run id cannot overwrite durable approval or dispatch state ==="
+run_cli "$SUITE_TMP/t24a.out" "$SUITE_TMP/t24a.rc" approve --graph "$FIXTURES/valid.json" --run run-t24 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t24a.rc")" "run-t24 approval succeeds"
+run_cli "$SUITE_TMP/t24r.out" "$SUITE_TMP/t24r.rc" run --graph "$FIXTURES/valid.json" --run run-t24
+assert_eq "0" "$(cat "$SUITE_TMP/t24r.rc")" "run-t24 dispatch succeeds"
+run_cli "$SUITE_TMP/t24re.out" "$SUITE_TMP/t24re.rc" approve --graph "$FIXTURES/valid.json" --run run-t24 --yes
+if [[ "$(cat "$SUITE_TMP/t24re.rc")" != "0" ]]; then
+  echo "  PASS: reapproval with a reused run id refuses to overwrite state"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: reapproval with a reused run id refuses to overwrite state"
+  FAIL=$((FAIL + 1))
+fi
+assert_contains "$(cat "$SUITE_TMP/t24re.out")" 'run-id-collision' "run-id reuse is classified explicitly"
+assert_contains "$(cat "$STATE/run-t24/journal.json")" '"attempts":1' "existing dispatch journal survives refused reapproval"
+
 echo "Passed: $PASS, Failed: $FAIL"
 if [[ "$FAIL" -gt 0 ]]; then
   exit 1

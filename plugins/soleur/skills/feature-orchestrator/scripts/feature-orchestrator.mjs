@@ -797,24 +797,33 @@ function commandIntake(args) {
 function commandApprove(args) {
   if (!args.run) throw new Error("approve requires --run <id>");
   if (!args.yes) throw new Error("approve requires --yes after exact preview inspection");
-  const { graph, graphHash, previews } = runPreviewLike(args);
-  fs.mkdirSync(runDir(args.run), { recursive: true });
-  const approval = {
-    schema_version: 1,
-    run_id: args.run,
-    graph_hash: graphHash,
-    public_write_hash: sha256(JSON.stringify(previews)),
-    graph_path: path.resolve(args.graph),
-    approved_at: new Date().toISOString(),
-    approved_bytes: "canonical graph bytes and exact public-write previews"
-  };
-  writeJson(approvalPath(args.run), approval);
-  const journal = buildJournal(graph, args.run, approval, previews);
-  journal.child_caps = childCaps(args);
-  journal.stall_after_minutes = positiveInt(args.stall_minutes, 30);
-  journal.deadline_minutes = positiveInt(args.deadline_minutes, 360);
-  writeJson(journalPath(args.run), journal);
-  output({ ok: true, kind: "approval", schema_version: 1, run_id: args.run, approval_path: approvalPath(args.run), graph_hash: graphHash, public_write_hash: approval.public_write_hash });
+  const { graph, bytes, graphHash, previews } = runPreviewLike(args);
+  return withRunLock(args.run, () => {
+    if (fs.existsSync(approvalPath(args.run)) || fs.existsSync(journalPath(args.run))) {
+      output({ ok: false, error_class: "run-id-collision", run_id: args.run, message: "run id already has approval/journal state; choose a fresh run id rather than overwriting durable orchestration state" });
+      process.exit(1);
+    }
+    fs.mkdirSync(runDir(args.run), { recursive: true });
+    const approvedGraphPath = path.join(runDir(args.run), "approved-graph.json");
+    fs.writeFileSync(approvedGraphPath, bytes);
+    const approval = {
+      schema_version: 1,
+      run_id: args.run,
+      graph_hash: graphHash,
+      public_write_hash: sha256(JSON.stringify(previews)),
+      graph_path: approvedGraphPath,
+      source_graph_path: path.resolve(args.graph),
+      approved_at: new Date().toISOString(),
+      approved_bytes: "canonical graph bytes and exact public-write previews"
+    };
+    writeJson(approvalPath(args.run), approval);
+    const journal = buildJournal(graph, args.run, approval, previews);
+    journal.child_caps = childCaps(args);
+    journal.stall_after_minutes = positiveInt(args.stall_minutes, 30);
+    journal.deadline_minutes = positiveInt(args.deadline_minutes, 360);
+    writeJson(journalPath(args.run), journal);
+    output({ ok: true, kind: "approval", schema_version: 1, run_id: args.run, approval_path: approvalPath(args.run), graph_hash: graphHash, public_write_hash: approval.public_write_hash });
+  });
 }
 
 function commandRun(args) {
@@ -912,8 +921,7 @@ function commandStatus(args) {
   if (!args.run) throw new Error("status requires --run <id>");
   return withRunLock(args.run, () => {
     const journal = loadJournal(args.run);
-    const graph = journal.graph_path && fs.existsSync(journal.graph_path) ? readJson(journal.graph_path) : null;
-    if (!graph) throw new Error("journal lacks readable graph_path; re-approval artifact is required for status reconstruction");
+    const graph = graphForJournal(journal);
     updateStalls(graph, journal, nowIso(args));
     writeJson(journalPath(args.run), journal);
     const nodes = statusNodes(graph, journal);
@@ -1005,7 +1013,6 @@ function commandRecordReceipt(args) {
       node.blocker = evidence.reasons.join(";") || "unaccounted-terminal-evidence";
       node.next_action = "reconcile-child-artifacts";
     }
-    releaseSlotIfTerminal(journal, node, beforeState, node.state);
     const graph = graphForJournal(journal);
     const graphNode = graph.nodes.find((item) => item.id === args.node) ?? { file_hints: [], exclusions: [] };
     const scope = verifyScopeContainment(postmerge?.scope_paths ?? postmerge?.changed_paths ?? [], graphNode);
@@ -1018,6 +1025,7 @@ function commandRecordReceipt(args) {
       evidence.ok = false;
       evidence.reasons = ["scope-containment-violation"];
     }
+    releaseSlotIfTerminal(journal, node, beforeState, node.state);
     const tally = snapshotTally(journal, node);
     journal.terminal_receipts.push({ node_id: args.node, receipt: path.resolve(args.receipt), evidence, recorded_at: new Date().toISOString() });
     propagate(graph, journal);
@@ -1028,7 +1036,11 @@ function commandRecordReceipt(args) {
 
 function graphForJournal(journal) {
   const graph = journal.graph_path && fs.existsSync(journal.graph_path) ? readJson(journal.graph_path) : null;
-  if (!graph) throw new Error("journal lacks readable graph_path");
+  if (!graph) throw new Error("journal lacks readable approved graph artifact");
+  const validation = validateGraph(graph);
+  if (!validation.ok) throw new Error("approved graph artifact failed schema validation");
+  const actualHash = graphHashPure(graph);
+  if (actualHash !== journal.graph_hash) throw new Error(`approved graph artifact hash mismatch: expected ${journal.graph_hash}, got ${actualHash}`);
   return graph;
 }
 

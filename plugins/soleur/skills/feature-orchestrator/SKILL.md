@@ -45,7 +45,7 @@ Before every child dispatch, run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/pipeline-t
      --graph <graph.json> --run <run-id> --yes
    ```
 
-   Approval binds the SHA-256 of canonical graph bytes and the exact public-write bytes. Any mutation invalidates approval. Dispatch refuses `approval-hash-mismatch`; do not patch the journal or reuse the old hash.
+   Approval binds the SHA-256 of canonical graph bytes and the exact public-write bytes, and stores the approved canonical graph in the run state so later status/receipt reconciliation cannot be rewritten by editing the source graph file. Any mutation invalidates approval. Dispatch refuses `approval-hash-mismatch`; do not patch the journal or reuse the old hash. Run ids are single-use: a second approval with the same run id is refused rather than overwriting durable orchestration state.
 5. **Create immutable child issues and emit envelopes.** Run:
 
    ```bash
