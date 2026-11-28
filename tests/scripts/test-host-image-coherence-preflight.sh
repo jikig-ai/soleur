@@ -123,22 +123,76 @@ t_missing_pinned_aborts() {
 # The digest/hash pair is the measured production image already present in zot; the
 # workflow must evaluate the same image-dependent boot hash that Terraform applies.
 t_recovery_shim_wired() {
-  local server_tf="$REPO_ROOT/apps/web-platform/infra/server.tf"
-  local workflow="$REPO_ROOT/.github/workflows/apply-web-platform-infra.yml"
-  local preflight="$REPO_ROOT/apps/web-platform/infra/scripts/host-image-coherence-preflight.sh"
-  local image='ghcr.io/jikig-ai/soleur-web-platform@sha256:bc3e411c3c3a857a2db107f6e588ac5fd5ee5108aaced73fe24f948f642ccb4b'
-  local hash='8b7b79ba551310b835469e73d1d24945f360ceff35d8d749498a5245dda521a8'
-  local console_count
-  console_count=$(grep -F "terraform console -input=false -var \"image_name=\${PINNED}\"" "$workflow" | grep -c 'local.host_scripts_boot_hash' || true)
-  if grep -Fq "$image" "$server_tf" \
-    && grep -Fq "$hash" "$server_tf" \
-    && grep -Fq 'host_scripts_content_hash = local.host_scripts_boot_hash' "$server_tf" \
-    && grep -Fq 'var.image_name == local.zot_bridge_recovery_v0415_image' "$server_tf" \
-    && grep -Fq "terraform console -input=false -var \"image_name=\${PINNED}\" <<<'local.host_scripts_boot_hash'" "$preflight" \
-    && [[ "$console_count" -eq 2 ]]; then
-    _report "T7 v0.415.0 recovery shim is pinned in Terraform and evaluated in both preflights" ok
+  local detail rc=0
+  detail=$(python3 - "$REPO_ROOT" 2>&1 <<'PY'
+import re
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+failures = []
+
+def check(name, condition):
+    if not condition:
+        failures.append(name)
+
+def strip_comments(text):
+    return re.sub(r"(?m)#.*$", "", text)
+
+def squash(text):
+    return re.sub(r"\s+", " ", text)
+
+image = "ghcr.io/jikig-ai/soleur-web-platform@sha256:bc3e411c3c3a857a2db107f6e588ac5fd5ee5108aaced73fe24f948f642ccb4b"
+hashv = "8b7b79ba551310b835469e73d1d24945f360ceff35d8d749498a5245dda521a8"
+
+server = squash(strip_comments((root / "apps/web-platform/infra/server.tf").read_text()))
+check("server recovery image assignment", f'zot_bridge_recovery_v0415_image = "{image}"' in server)
+check("server recovery hash assignment", f'zot_bridge_recovery_v0415_hostscripts_hash = "{hashv}"' in server)
+conditional = (
+    "host_scripts_boot_hash = ( "
+    "var.image_name == local.zot_bridge_recovery_v0415_image "
+    "? local.zot_bridge_recovery_v0415_hostscripts_hash "
+    ": local.host_scripts_content_hash )"
+)
+check("server exact conditional arms", conditional in server)
+check("server user_data boot hash", "host_scripts_content_hash = local.host_scripts_boot_hash" in server)
+
+preflight = squash(strip_comments((root / "apps/web-platform/infra/scripts/host-image-coherence-preflight.sh").read_text()))
+console = "terraform console -input=false -var \"image_name=${PINNED}\" <<<'local.host_scripts_boot_hash'"
+check("standalone preflight image-dependent WANT", console in preflight)
+
+workflow_text = (root / ".github/workflows/apply-web-platform-infra.yml").read_text()
+lines = workflow_text.splitlines()
+def job_block(name):
+    start = next((i for i, line in enumerate(lines) if line == f"  {name}:"), None)
+    if start is None:
+        return ""
+    end = next((i for i in range(start + 1, len(lines)) if re.match(r"^  [A-Za-z0-9_]+:", lines[i])), len(lines))
+    return "\n".join(lines[start:end])
+
+for job in ("web_host_create", "web_host_replace"):
+    block = squash(job_block(job))
+    check(f"{job} block exists", bool(block))
+    check(f"{job} boot-hash console exactly once", block.count(console) == 1)
+    check(f"{job} WANT is injected", 'HOST_SCRIPTS_WANT_HASH="$WANT" PINNED="$PINNED"' in block)
+    check(f"{job} preflight is invoked", "host-image-coherence-preflight.sh" in block)
+
+cloud_init = squash((root / "apps/web-platform/infra/cloud-init.yml").read_text())
+check("cloud-init receives the rendered hash", "HOST_SCRIPTS_HASH='${host_scripts_content_hash}'" in cloud_init)
+got_pipeline = "GOT=$(cd \"$SEED\" && find . -type f -exec sha256sum {} + | awk '{print $1}' | LC_ALL=C sort | tr -d '\\n' | sha256sum | awk '{print $1}')"
+check("cloud-init boot-identical recompute", got_pipeline in cloud_init)
+check("cloud-init compares before installer", '[ "$GOT" = "$HOST_SCRIPTS_HASH" ] || exit 1' in cloud_init)
+
+if failures:
+    print("; ".join(failures))
+    sys.exit(1)
+print("ok")
+PY
+) || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    _report "T7 v0.415.0 recovery shim is pinned semantically through Terraform, both preflights, and cloud-init" ok
   else
-    _report "T7 v0.415.0 recovery shim is pinned in Terraform and evaluated in both preflights" fail "console_count=$console_count"
+    _report "T7 v0.415.0 recovery shim is pinned semantically through Terraform, both preflights, and cloud-init" fail "$detail"
   fi
 }
 

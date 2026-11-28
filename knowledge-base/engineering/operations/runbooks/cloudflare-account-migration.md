@@ -781,8 +781,18 @@ on their `_PREV` keys.
 
    ```bash
    gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=web-host-replace \
-     -f web_host_key=web-2 -f confirm=REPLACE-web-2 -f plan_only=true -f reason='#12931 tunnel token'
+     -f web_host_key=web-2 -f image_tag=v0.415.0 -f confirm=REPLACE-web-2 -f plan_only=true -f reason='#12931 tunnel token'
    ```
+
+   `-f image_tag=v0.415.0` is mandatory for this first recovery replacement. The workflow must resolve it
+   exactly to `ghcr.io/jikig-ai/soleur-web-platform@sha256:bc3e411c3c3a857a2db107f6e588ac5fd5ee5108aaced73fe24f948f642ccb4b`.
+   Immediately before dispatch, prove zot pullability from web-2's own private-network vantage (web-2 is the host
+   about to be destroyed, so the pull cannot harm a serving peer): SSH to it from an ADMIN_IPS egress using the
+   committed host-key pin, read `/etc/default/soleur-zot-read` without printing it, log in to `10.0.1.30:5000`
+   with `ZOT_PULL_USER`/`ZOT_PULL_TOKEN`, and `docker pull
+   10.0.1.30:5000/jikig-ai/soleur-web-platform@sha256:bc3e411c3c3a857a2db107f6e588ac5fd5ee5108aaced73fe24f948f642ccb4b`.
+   Record only the non-secret verdict and digest on #12931. Any manifest, auth, blob, or network failure means stop
+   before the destructive replace; do not treat the GHCR coherence preflight as proof zot can serve the image.
 
    Expected: the replace gate sees exactly its four allow-listed addresses, web-2 boots, and
    `soleur-wait-ready service cloudflared` passes (a failure emits a fresh-boot Sentry event and a Better Stack boot
@@ -803,6 +813,14 @@ on their `_PREV` keys.
      the Terraform outputs `cf_tunnel_id` and `cf_tunnel_account_id`, not Doppler's `CF_ACCOUNT_ID`; `deploy-status`
      200 through `deploy.` with the new Access pair);
    - a CI SSH bridge round-trip and a `registry.` push canary succeed;
+   - mirror a current release image into zot without resuming normal deploy fan-out (a supervised no-deploy
+     release/mirror path), and verify the exact current digest/index in zot;
+   - **replace web-2 a second time** with an explicit `-f image_tag=<that current release>` so it no longer runs
+     v0.415.0's birth-frozen deploy/LUKS scripts. This convergence replacement is mandatory before release fan-out;
+     `apply-deploy-pipeline-fix` alone cannot deliver birth-frozen files such as `luks-monitor.sh` and
+     `workspaces-luks-emit.sh`;
+   - after the final replacement only, run `scripts/capture-web-2-host-key.sh` from an ADMIN_IPS egress, merge the
+     updated `web-2-ssh-host-key.pub`, and require `apply-deploy-pipeline-fix.yml` green before fan-out;
    - `Operator-authorizes:` `gh workflow run web-platform-release.yml --ref main -f bump_type=patch`; the redeploy
      loads the new runtime `CF_ZONE_ID`, `CF_API_TOKEN_PURGE`, `CF_API_TOKEN_DNS_EDIT` and the new certificate;
      `curl -sS -o /dev/null -w '%{http_code} %{redirect_url}\n' https://app.soleur.ai/health` returns `200` under

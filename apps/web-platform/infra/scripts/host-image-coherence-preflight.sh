@@ -32,11 +32,15 @@
 #                          ../  = apps/web-platform/infra). Used only when
 #                          HOST_SCRIPTS_WANT_HASH is unset.
 #
-# Test seams (env; unset in prod):
+# Inputs/seams (env):
 #   HOST_SCRIPTS_WANT_HASH   inject the applied hash instead of `terraform
-#                              console local.host_scripts_boot_hash`.
-#   HOST_SCRIPTS_SEED_DIR    inject an already-extracted host-scripts dir instead
-#                              of `docker create` + `docker cp` from $PINNED.
+#                              console local.host_scripts_boot_hash`. The
+#                              production workflows use this because they must
+#                              evaluate Terraform under the canonical Doppler
+#                              tf-var environment; it is also the test seam.
+#   HOST_SCRIPTS_SEED_DIR    TEST ONLY. inject an already-extracted host-scripts
+#                              dir instead of `docker create` + `docker cp` from
+#                              $PINNED.
 #
 # Exit: 0 = coherent (safe to -replace); non-zero = ABORT (do NOT -replace).
 set -euo pipefail

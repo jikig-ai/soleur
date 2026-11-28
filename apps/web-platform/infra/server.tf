@@ -334,15 +334,25 @@ locals {
     for f in local.host_script_files : filesha256("${path.module}/${f}")
   ])))
 
-  # TEMPORARY #12937 zot-bridge recovery shim — remove it after the restored tunnel
-  # has mirrored a current release image into zot and web-2 no longer needs the
-  # production v0.415.0 image to boot. The circular dependency is exact: v0.415.0 is
-  # the newest image already in zot, its baked host-scripts hash is the pinned value
-  # below, and the current tree hash differs because releases could not mirror while
-  # the bridge was down. The shim activates only for the complete immutable production
-  # image ref; every other image keeps the normal tree hash. It does not weaken the
-  # coherence check — it makes the boot contract truthful for the one reviewed image
-  # that can break the deadlock.
+  # TEMPORARY #12937 zot-bridge recovery shim — removal is tracked in #13134 and is
+  # required after the restored tunnel has mirrored a current release image into zot
+  # and web-2 has been converged onto that current image. The circular dependency is
+  # exact: v0.415.0 is the newest image already in zot, its baked host-scripts hash is
+  # the pinned value below, and the current tree hash differs because host scripts
+  # changed after v0.415.0. This is a deliberately scoped ADR-080 exception: it
+  # weakens tree↔image coherence for this one immutable digest so the deadlock can be
+  # broken; it does not preserve the normal invariant. Compatibility evidence: the
+  # post-v0.415.0 host-script drift is limited to cat-deploy-state.sh, ci-deploy.sh,
+  # cron-egress-allowlist-cidr.txt, luks-monitor.sh, and workspaces-luks-emit.sh; the
+  # boot-invoked contract helpers soleur-host-bootstrap.sh, workspaces-luks-provision.sh,
+  # soleur-wait-ready, egress-gateway-bootstrap.sh, and web-probe-envwrite.sh are
+  # unchanged, while the deploy-pipeline drift is exactly why convergence is mandatory.
+  # The shim activates only for the complete immutable production image ref; every
+  # other image keeps the normal tree hash. The booted web-2 still carries v0.415.0's
+  # baked deploy scripts, so after the tunnel restores mirroring it must be replaced
+  # again onto a current image before normal release fan-out treats it as a current
+  # peer. Reconfirm the exact digest/index is still present in zot immediately before
+  # dispatch; the preflight validates GHCR content, not zot availability.
   zot_bridge_recovery_v0415_image            = "ghcr.io/jikig-ai/soleur-web-platform@sha256:bc3e411c3c3a857a2db107f6e588ac5fd5ee5108aaced73fe24f948f642ccb4b"
   zot_bridge_recovery_v0415_hostscripts_hash = "8b7b79ba551310b835469e73d1d24945f360ceff35d8d749498a5245dda521a8"
   host_scripts_boot_hash = (
