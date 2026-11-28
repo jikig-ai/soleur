@@ -95,7 +95,7 @@
 //     success: the cleanup verdict (true = every DELETE answered JSON success and the re-list shows none).
 //     matches: tokens with that name (or id) the re-list still shows (absent when the re-list could not run).
 //     del_status/del_contentType: the first DELETE that did not answer JSON success (absent if none).
-//     success:false: a token with this name (or id) MAY still exist; read the list before any re-mint.
+//     success:false: a token with this name (or id) MAY still exist; stop, CTO ruling before any re-mint.
 //   {error:<e.name>}                           a thrown error before the POST was sent
 //   {error:<e.name>, [id8, status, contentType], success, [matches, del_status, del_contentType]}
 //                                              a thrown error after the POST was sent; the cleanup as above

@@ -1503,7 +1503,7 @@ row_sr_url_pin() { # <src> [<wrapper>] — the staged URLs have the same paths a
   WHY="url-pin staged=$(tr '\n' ' ' <<<"$a") wrapper=$(tr '\n' ' ' <<<"$b")"
   [[ "$(grep -c . <<<"$b")" -eq 2 && "$a" == "$b" ]]
 }
-row_w1_writers() { # <src> — every Doppler write goes through copy_secret: three calls, each from "$TFC", and one secrets-set
+row_w1_writers() { # <src> — every Doppler value write goes through copy_secret (secrets delete is not counted here): three calls, each from "$TFC", and one secrets-set
   # Whole-line comments are stripped; a writer named in a trailing comment counts, so the row fails closed.
   local code calls tfc sets
   at count

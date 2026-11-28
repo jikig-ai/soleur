@@ -50,8 +50,8 @@
 // `x-atok` plus `x-cross-site-security: dash`, the headers of the 2026-11-26 deletes that returned 200 (#12931
 // comment 7203873359); Node-side page.request.delete, no redirect followed, 30 s timeout (an in-page fetch DELETE
 // got an HTML 403 from the dashboard edge, measured 2026-11-26). Only 200 with success:true is a delete. What
-// confirms it is outside this body: mode revoke, the section 7 step 3 read-back; mode retire, section 12 step 4
-// decides (SOLEUR_P5_PREV is the old token there, never the retired one, so no read-back names it).
+// confirms it is outside this body: mode revoke, the section 7 step 3 read-back; mode retire, section 12
+// decides (SOLEUR_P5_PREV never names the retired token, so no read-back covers it).
 //
 // ENDPOINTS (dash.cloudflare.com/api/v4 proxies the public v4 API with the session):
 //   GET    /user/tokens?page=&per_page=                 developers.cloudflare.com/api/resources/user/subresources/tokens/methods/list/
@@ -72,7 +72,7 @@
 //                                      and the error line below says what decides)
 //   {error:<e.name>}                   a thrown error (e.message may carry the request; never returned); a
 //                                      DELETE may have been sent if the throw came after the list (mode revoke: the
-//                                      section 7 step 3 read-back decides; mode retire: section 12 step 4 decides)
+//                                      section 7 step 3 read-back decides; mode retire: section 12 decides)
 // Never returned or logged: the atok, a full token id, a token value, e.message. A final guard drops any
 // return that breaks this allowlist to {error:"ShapeError"}.
 (args) => async (page) => {

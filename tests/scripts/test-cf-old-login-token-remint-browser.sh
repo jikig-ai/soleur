@@ -1367,6 +1367,8 @@ row('H9 P5-REFUSED is looked up (section 7), stops a mint on any matching record
   const types = ((/test\(\\"\^P5-\(([A-Z|-]+)\)/.exec((runbook().split('## 7. Revoke')[1] || '').split('\n## ')[0]) || [])[1] || '').split('|');
   must(types.includes('SCOPE'), 'instrument: no lookup regex found');
   must(types.includes('REFUSED'), 'the lookup does not list REFUSED');
+  must(types.includes('UNHELD'), 'the lookup does not list UNHELD');
+  must(section('5. Mint').includes('A `P5-UNHELD` for this key and pin, any owner: stop, unless the go cites a CTO ruling later than the newest one.'), 'section 5 has no P5-UNHELD gate before a mint');
   const gate = (/Before any mint: a `P5-REFUSED`.*?: stop, unless the go cites a later CTO ruling/.exec(section('5. Mint')) || [''])[0];
   must(gate !== '', 'section 5 has no P5-REFUSED gate before a mint');
   must(gate.includes('any such record, not only the newest'), 'the section 5 gate does not count every matching record');
@@ -1884,6 +1886,8 @@ rb_mut XH17 "old_id dropped from the section 12 step 4 retire" 's/("pin":"<bad_i
 rb_mut XH18 "pin and old_id swapped in the unheld-mint retire" 's/"pin":"<id8>","old_id":"<old_id>"/"pin":"<old_id>","old_id":"<id8>"/' H7 'object 2 CF_API_TOKEN_AUDIT: {"refused":"retire-name"}'
 rb_mut XH19 "a retire object removed" 's/\{"mode":"retire"[^}]*\}//' H7 'want 2 retire objects, got 1'
 rb_mut XH20 "REFUSED dropped from the record lookup" 's/\|REFUSED\b//' H9 'the lookup does not list REFUSED'
+rb_mut XH41 "UNHELD dropped from the record lookup" 's/\|UNHELD\b//' H9 'the lookup does not list UNHELD'
+rb_mut XH42 "the section 5 P5-UNHELD gate dropped" 's/A `P5-UNHELD` for this key/A note for this key/' H9 'section 5 has no P5-UNHELD gate before a mint'
 rb_mut XH21 "the 1a key condition dropped" 's/(1a\. Only when the)\s+rolled-back\s+key\s+is\s+not\s+`CF_API_TOKEN_AUDIT`/$1/' H10 'no 1a key condition'
 rb_mut XH22 "the 1b key condition widened" 's/(1b\. Only when the\s+rolled-back\s+key\s+is)\s+`CF_API_TOKEN_AUDIT`/$1 any key/' H10 'no 1b key condition'
 # J2, J3, J6: the revoke holds' REVOKE_READY condition, the P5-REFUSED gate and post, the rollback fragments, the account_id rule.
@@ -1925,8 +1929,8 @@ sink_mut XS2 "sink keeps a partial file on a failed fsync" 'os.unlink(out)' 'pas
 # --- anti-vacuity floor: EXACT counts (reported directly, never through fail()) -----------------
 TOTAL=$((PASS + FAIL))
 SELFTEST_PASSES=1
-EXPECT_FULL=510
-EXPECT_MUTANTS=297
+EXPECT_FULL=514
+EXPECT_MUTANTS=301
 case "$MODE" in full) want_n="$EXPECT_FULL" ;; *) want_n="$EXPECT_MUTANTS" ;; esac
 if [[ $((TOTAL - SELFTEST_PASSES)) -ne "$want_n" ]]; then
   printf '  [FAIL] anti-vacuity floor: %s assertions ran in %s mode, the exact floor is %s\n' "$((TOTAL - SELFTEST_PASSES))" "$MODE" "$want_n" >&2
