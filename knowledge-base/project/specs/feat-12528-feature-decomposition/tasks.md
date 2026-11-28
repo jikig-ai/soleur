@@ -72,5 +72,5 @@ Source plan: `knowledge-base/project/plans/2026-11-28-feat-design-level-feature-
 - [x] 7.4 Add `plugins/soleur/test/feature-orchestrator-graph.test.ts` unit coverage.
 - [x] 7.5 Add `plugins/soleur/test/feature-orchestrator-graph.test.sh` and fixtures.
 - [x] 7.6 Cover valid DAG, duplicate IDs, dangling refs, self-deps, cycles, wrong schema version, unsafe IDs, unknown resource keys, overlap policy failure, cap policy failure, deterministic ordering, permanent failure propagation, independent continuation, missing evidence, stalled deadline, approval-hash mismatch, crash reconciliation, foreign collision, stop-scheduling, resume, and scope breach.
-- [ ] 7.7 Run skill-description budget measurement and affected plugin test suites.
+- [x] 7.7 Run skill-description budget measurement and affected plugin test suites.
 - [x] 7.8 Do not execute a real live fan-out in this PR; document post-merge dogfood invocation and metrics.
