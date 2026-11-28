@@ -192,7 +192,7 @@ FIRST_RE="^${TS_RE} ##\\[group\\]Run anthropics/claude-code-action@3b7e1a45ca6f2
 CONTROL_RE="^${TS_RE}[[:space:]]+allowed_bots: soleur-ai\\[bot\\][[:space:]]*$"
 START_RE="^${TS_RE} ##\\[start-action display=Run Claude Code Action;id=drain\\.run\\]"
 END_RE="^${TS_RE} ##\\[end-action id=drain\\.run;"
-head -n 1 "$DRAIN_LOG.clean" | grep -aEq "$FIRST_RE" \
+grep -aEq "$FIRST_RE" < <(head -n 1 "$DRAIN_LOG.clean") \
   || cannot "run ${run_id} Drain step log lacks the first-line pinned action launch marker"
 grep -aEq "$CONTROL_RE" "$DRAIN_LOG.clean" \
   || cannot "run ${run_id} Drain step log lacks the fixed allowed_bots input control"
@@ -248,7 +248,7 @@ if (( closed > 0 )); then
   exit 0
 fi
 
-if printf '%s\n' "$outcome_block" | grep -aEq '^WAIVED-(EMPTY|SUPPLY):'; then
+if grep -aEq '^WAIVED-(EMPTY|SUPPLY):' <<<"$outcome_block"; then
   waiver="$(printf '%s\n' "$outcome_block" | sed -n 's/^\(WAIVED-\(EMPTY\|SUPPLY\)\):.*/\1/p' | sed -n '1p')"
   echo "PASS: run ${run_id} measured without the actor refusal; #${ISSUE} reports closed=0 with explicit ${waiver}"
   exit 0

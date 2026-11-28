@@ -32,11 +32,11 @@ assert_fixture_dir() {
     /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
     /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
     /*) : ;;
-    *) printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
   esac
 }
 
-ROOT="$(mktemp -d "${TMPDIR:-/var/tmp}/mdag-13122.XXXXXXXX")" || abort "mktemp -d failed"
+ROOT="$(mktemp -d -t mdag-13122.XXXXXXXX)" || abort "mktemp -d failed"
 assert_fixture_dir "$ROOT"
 [[ -d "$ROOT" && ! -L "$ROOT" ]] || abort "scratch root is not a plain directory: $ROOT"
 readonly ROOT
