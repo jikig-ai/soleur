@@ -261,10 +261,15 @@ export function validatePolicy(graph, options = {}) {
 export function propagateStates(graph, states) {
   const out = { ...(states ?? {}) };
   const deps = dependencyMap(graph);
-  for (const node of graph.nodes ?? []) {
-    const blocked = (deps.get(node.id) ?? []).some((dep) => out[dep] === "failed-permanent" || out[dep] === "skipped-blocked");
-    if (blocked && !["complete", "failed-permanent", "active"].includes(out[node.id])) {
-      out[node.id] = "skipped-blocked";
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const node of graph.nodes ?? []) {
+      const blocked = (deps.get(node.id) ?? []).some((dep) => out[dep] === "failed-permanent" || out[dep] === "skipped-blocked");
+      if (blocked && !["complete", "failed-permanent", "skipped-blocked", "active"].includes(out[node.id])) {
+        out[node.id] = "skipped-blocked";
+        changed = true;
+      }
     }
   }
   return out;
@@ -273,7 +278,7 @@ export function propagateStates(graph, states) {
 export function readyNodes(graph, states, { concurrency = 2 } = {}) {
   const propagated = propagateStates(graph, states);
   const deps = dependencyMap(graph);
-  const active = Object.values(propagated).filter((state) => state === "active").length;
+  const active = Object.values(propagated).filter((state) => ["active", "stalled", "unaccounted"].includes(state)).length;
   const slots = Math.max(0, concurrency - active);
   if (slots === 0) return [];
   return topologicalOrder(graph)
@@ -293,11 +298,28 @@ export function classifyEvidence(input) {
   if (!isObject(value.postmergeArtifact) || value.postmergeArtifact.schema_version !== 1 || typeof value.postmergeArtifact.status !== "string") {
     return finish("malformed-evidence");
   }
+  if (!Number.isInteger(value.postmergeArtifact.pr) || typeof value.postmergeArtifact.branch !== "string" || !/^[a-f0-9]{40}$/.test(String(value.postmergeArtifact.merge_commit ?? ""))) {
+    return finish("malformed-evidence");
+  }
+  if (typeof value.postmergeArtifact.ci_on_main !== "string" || typeof value.postmergeArtifact.production_health !== "string" || typeof value.postmergeArtifact.live_verification !== "string" || typeof value.postmergeArtifact.verified_at !== "string" || !Array.isArray(value.postmergeArtifact.blocking_failures)) {
+    return finish("malformed-evidence");
+  }
   if (value.postmergeArtifact.status !== "pass") return finish("negative-state");
   if (value.receipt === null || value.receipt === undefined) return finish("missing-evidence");
-  if (!isObject(value.receipt) || value.receipt.terminal_state !== "complete") return finish("malformed-evidence");
+  if (!isObject(value.receipt) || value.receipt.schema_version !== 1 || value.receipt.terminal_state !== "complete" || typeof value.receipt.finished_at !== "string") return finish("malformed-evidence");
+  if (!Number.isInteger(value.receipt.pr) || value.receipt.pr !== value.postmergeArtifact.pr) return finish("malformed-evidence");
+  if (typeof value.receipt.merge_sha !== "string" || value.receipt.merge_sha !== value.postmergeArtifact.merge_commit) return finish("malformed-evidence");
   if (value.deadlineExceeded === true) return finish("timeout");
   const expected = value.expected ?? {};
+  if (expected.branch !== undefined && value.postmergeArtifact.branch !== undefined && value.postmergeArtifact.branch !== expected.branch) {
+    return finish("malformed-evidence");
+  }
+  if (expected.pr !== undefined && value.postmergeArtifact.pr !== undefined && value.postmergeArtifact.pr !== expected.pr) {
+    return finish("malformed-evidence");
+  }
+  if (value.receipt.merge_sha !== undefined && value.postmergeArtifact.merge_commit !== undefined && value.receipt.merge_sha !== value.postmergeArtifact.merge_commit) {
+    return finish("malformed-evidence");
+  }
   for (const key of ["run_id", "node_id", "branch", "pr"]) {
     if (expected[key] !== undefined && value.receipt[key] !== expected[key]) return finish("malformed-evidence");
   }

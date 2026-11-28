@@ -241,6 +241,16 @@ Use at least three real internal design documents before considering external ex
 - at least 25% wall-clock improvement on graphs with width 2 or more, without more than 10% orchestration overhead in agent/CI work units;
 - median no more than one post-approval operator intervention per run.
 
+Post-merge dogfood invocation, deliberately not executed in the implementation PR:
+
+1. choose an internal approved design with two independent leaf features and one dependent feature;
+2. run `feature-orchestrator.mjs intake --design <design> --parent-issue <issue>` and author the candidate graph from the design;
+3. run `canonicalize`, inspect `preview`, then `approve --yes` only after operator review;
+4. run `run --write-issues` once in a controlled internal repository, execute emitted envelopes through the harness sequentially first, and only enable concurrent execution after the harness-specific evidence records two resumable children without occupancy leakage;
+5. collect dogfood metrics from run journals, `final-report.json`, `pipeline-tally.sh show --branch <branch>` snapshots, duplicate-artifact counts, premature-dependent counts, operator interventions, and wall-clock/work-unit comparisons against a sequential baseline.
+
+The implementation PR uses mocks and fixtures only; no live fan-out is executed before merge.
+
 ## Legal and Compliance Constraints
 
 - v1 is plugin-local and internal-only.

@@ -113,6 +113,354 @@ else
   PASS=$((PASS + 1))
 fi
 
+
+echo "=== T8: mock harness prototype executes envelopes noninteractively and propagates child caps/tally telemetry ==="
+cat > "$FIXTURES-independent.tmp.json" <<'JSON'
+{"schema_version":1,"nodes":[
+{"id":"x","title":"Ship x","scope":"Implement x","exclusions":[],"depends_on":[],"file_hints":["x/"],"acceptance":["x passes"],"shared_resources":[]},
+{"id":"y","title":"Ship y","scope":"Implement y","exclusions":[],"depends_on":[],"file_hints":["y/"],"acceptance":["y passes"],"shared_resources":[]}
+]}
+JSON
+mv "$FIXTURES-independent.tmp.json" "$SUITE_TMP/independent.json"
+run_cli "$SUITE_TMP/t8a.out" "$SUITE_TMP/t8a.rc" approve --graph "$SUITE_TMP/independent.json" --run run-t8 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t8a.rc")" "independent fixture approval succeeds"
+run_cli "$SUITE_TMP/t8run.out" "$SUITE_TMP/t8run.rc" run --graph "$SUITE_TMP/independent.json" --run run-t8
+assert_eq "0" "$(cat "$SUITE_TMP/t8run.rc")" "independent fixture emits dispatch envelopes"
+assert_contains "$(cat "$SUITE_TMP/t8run.out")" '"max_seats":12' "dispatch envelope propagates allocated child seat cap"
+assert_contains "$(cat "$SUITE_TMP/t8run.out")" '--max-agent-rounds' "dispatch harness args carry child agent-round cap"
+assert_contains "$(cat "$SUITE_TMP/t8run.out")" '"approved_sibling_set":["x","y"]' "dispatch envelope carries narrow approved sibling correlation"
+cat > "$SUITE_TMP/mock-tally.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'tally: seats=3 ci_cycles=2 fix_rounds=1 agent_rounds=4 ci_wall_s=unmeasured\n'
+SH
+chmod +x "$SUITE_TMP/mock-tally.sh"
+cat > "$SUITE_TMP/mock-child.mjs" <<'JS'
+import fs from "node:fs";
+import path from "node:path";
+const args = process.argv.slice(2);
+function value(flag) { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : null; }
+for (const flag of ["--orchestrator-run-id", "--orchestrator-node-id", "--orchestrator-graph-hash", "--orchestrator-branch", "--orchestrator-receipt-path", "--orchestrator-postmerge-path", "--orchestrator-issue", "--max-seats", "--max-ci-cycles", "--max-fix-rounds", "--max-agent-rounds"]) {
+  if (!value(flag)) throw new Error(`missing ${flag}`);
+}
+const started = new Date().toISOString();
+await new Promise((resolve) => setTimeout(resolve, Number(process.env.MOCK_SLEEP_MS ?? 80)));
+const finished = new Date().toISOString();
+const receiptPath = value("--orchestrator-receipt-path");
+const postmergePath = value("--orchestrator-postmerge-path");
+fs.mkdirSync(path.dirname(receiptPath), { recursive: true });
+const receipt = { schema_version: 1, run_id: value("--orchestrator-run-id"), node_id: value("--orchestrator-node-id"), branch: value("--orchestrator-branch"), pr: Number(process.env.MOCK_PR ?? (value("--orchestrator-node-id") === "y" ? 102 : 101)), merge_sha: "0123456789abcdef0123456789abcdef01234567", terminal_state: "complete", started_at: started, finished_at: finished };
+const postmerge = { schema_version: 1, pr: receipt.pr, branch: receipt.branch, merge_commit: receipt.merge_sha, status: "pass", ci_on_main: "pass", production_health: "skipped", live_verification: "skipped", verified_at: finished, blocking_failures: [] };
+for (const [file, value] of [[receiptPath, receipt], [postmergePath, postmerge]]) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(value)}\n`);
+  fs.renameSync(tmp, file);
+}
+JS
+node "$SCRIPT_DIR/../skills/feature-orchestrator/scripts/mock-harness-prototype.mjs" --controller-output "$SUITE_TMP/t8run.out" --mode parallel --child "$SUITE_TMP/mock-child.mjs" --summary "$SUITE_TMP/t8-summary.json" >"$SUITE_TMP/t8proto.out" 2>&1
+assert_eq "0" "$?" "mock harness prototype exits zero"
+assert_contains "$(cat "$SUITE_TMP/t8-summary.json")" '"parallel_observed":true' "prototype proves two concurrent mock children"
+assert_contains "$(cat "$SUITE_TMP/t8-summary.json")" '"harness_direct_skill_invocation":false' "envelopes execute through harness adapter without controller direct skill invocation"
+assert_file_exists "$STATE/run-t8/x-receipt.json" "mock child x wrote terminal receipt"
+assert_file_exists "$STATE/run-t8/y-postmerge.json" "mock child y wrote postmerge evidence"
+FEATURE_ORCHESTRATOR_TALLY_SCRIPT="$SUITE_TMP/mock-tally.sh" MOCK_PR=101 run_cli "$SUITE_TMP/t8rx.out" "$SUITE_TMP/t8rx.rc" record-receipt --run run-t8 --node x --receipt "$STATE/run-t8/x-receipt.json" --postmerge-artifact "$STATE/run-t8/x-postmerge.json" --pr 101 --pr-merged true
+assert_eq "0" "$(cat "$SUITE_TMP/t8rx.rc")" "record x receipt succeeds"
+FEATURE_ORCHESTRATOR_TALLY_SCRIPT="$SUITE_TMP/mock-tally.sh" MOCK_PR=102 run_cli "$SUITE_TMP/t8ry.out" "$SUITE_TMP/t8ry.rc" record-receipt --run run-t8 --node y --receipt "$STATE/run-t8/y-receipt.json" --postmerge-artifact "$STATE/run-t8/y-postmerge.json" --pr 102 --pr-merged true
+assert_eq "0" "$(cat "$SUITE_TMP/t8ry.rc")" "record y receipt succeeds"
+assert_contains "$(cat "$SUITE_TMP/t8ry.out")" '"class":"success"' "mock child evidence classifies as success"
+assert_contains "$(cat "$STATE/run-t8/journal.json")" '"tally_snapshot"' "parent journal records child tally telemetry as a snapshot"
+assert_contains "$(cat "$STATE/run-t8/journal.json")" '"active_slots_reserved":0' "occupancy ledger releases active slots after receipts"
+run_cli "$SUITE_TMP/t8resume.out" "$SUITE_TMP/t8resume.rc" run --graph "$SUITE_TMP/independent.json" --run run-t8
+assert_eq "0" "$(cat "$SUITE_TMP/t8resume.rc")" "resume after completed mock children succeeds"
+if grep -q '"node_id":"x"' "$SUITE_TMP/t8resume.out"; then
+  echo "  FAIL: resume duplicated completed child x"
+  FAIL=$((FAIL + 1))
+else
+  echo "  PASS: resume does not duplicate completed child x"
+  PASS=$((PASS + 1))
+fi
+
+echo "=== T9: status renders blockers, next actions, links, and exact resume command ==="
+run_cli "$SUITE_TMP/t9a.out" "$SUITE_TMP/t9a.rc" approve --graph "$FIXTURES/valid.json" --run run-t9 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t9a.rc")" "run-t9 approval succeeds"
+run_cli "$SUITE_TMP/t9r.out" "$SUITE_TMP/t9r.rc" run --graph "$FIXTURES/valid.json" --run run-t9
+assert_eq "0" "$(cat "$SUITE_TMP/t9r.rc")" "run-t9 dispatch succeeds"
+run_cli "$SUITE_TMP/t9s.out" "$SUITE_TMP/t9s.rc" status --run run-t9
+assert_eq "0" "$(cat "$SUITE_TMP/t9s.rc")" "run-t9 status succeeds"
+assert_contains "$(cat "$SUITE_TMP/t9s.out")" 'blocker=waiting-on:a' "status names dependency blocker"
+assert_contains "$(cat "$SUITE_TMP/t9s.out")" 'next_action=await-prerequisite:a' "status names next action"
+assert_contains "$(cat "$SUITE_TMP/t9s.out")" 'resume_command=' "status carries exact resume command"
+assert_contains "$(cat "$SUITE_TMP/t9s.out")" 'run --graph' "resume command names run and graph"
+run_cli "$SUITE_TMP/t9j.out" "$SUITE_TMP/t9j.rc" status --run run-t9 --json
+assert_contains "$(cat "$SUITE_TMP/t9j.out")" '"next_action"' "machine status carries next_action"
+assert_contains "$(cat "$SUITE_TMP/t9j.out")" '"links"' "machine status carries issue/PR links"
+
+echo "=== T10: stall heartbeat/deadline policy produces unaccounted state and a partial final report ==="
+run_cli "$SUITE_TMP/t10a.out" "$SUITE_TMP/t10a.rc" approve --graph "$FIXTURES/valid.json" --run run-t10 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t10a.rc")" "run-t10 approval succeeds"
+run_cli "$SUITE_TMP/t10r.out" "$SUITE_TMP/t10r.rc" run --graph "$FIXTURES/valid.json" --run run-t10
+assert_eq "0" "$(cat "$SUITE_TMP/t10r.rc")" "run-t10 dispatch succeeds"
+STALLED_AT=$(python3 - <<'PY2' "$STATE/run-t10/journal.json"
+import json,sys,datetime
+j=json.load(open(sys.argv[1]))
+start=datetime.datetime.fromisoformat(j['nodes']['a']['started_at'].replace('Z','+00:00'))
+print((start+datetime.timedelta(minutes=31)).isoformat().replace('+00:00','Z'))
+PY2
+)
+run_cli "$SUITE_TMP/t10st.out" "$SUITE_TMP/t10st.rc" status --run run-t10 --now "$STALLED_AT" --json
+assert_contains "$(cat "$SUITE_TMP/t10st.out")" '"state":"stalled"' "stale heartbeat marks active child stalled"
+run_cli "$SUITE_TMP/t10h.out" "$SUITE_TMP/t10h.rc" record-heartbeat --run run-t10 --node a --at "$STALLED_AT"
+assert_eq "0" "$(cat "$SUITE_TMP/t10h.rc")" "heartbeat recording succeeds"
+DEADLINE_AT=$(python3 - <<'PY2' "$STATE/run-t10/journal.json"
+import json,sys,datetime
+j=json.load(open(sys.argv[1]))
+start=datetime.datetime.fromisoformat(j['nodes']['a']['started_at'].replace('Z','+00:00'))
+print((start+datetime.timedelta(hours=6,minutes=1)).isoformat().replace('+00:00','Z'))
+PY2
+)
+run_cli "$SUITE_TMP/t10d.out" "$SUITE_TMP/t10d.rc" status --run run-t10 --now "$DEADLINE_AT" --json
+assert_contains "$(cat "$SUITE_TMP/t10d.out")" '"state":"unaccounted"' "deadline expiry converts stalled child to unaccounted"
+assert_contains "$(cat "$SUITE_TMP/t10d.out")" '"evidence_class":"timeout"' "deadline expiry records timeout evidence"
+run_cli "$SUITE_TMP/t10f.out" "$SUITE_TMP/t10f.rc" final-report --run run-t10 --now "$DEADLINE_AT"
+assert_eq "0" "$(cat "$SUITE_TMP/t10f.rc")" "final report succeeds for partial run"
+assert_contains "$(cat "$SUITE_TMP/t10f.out")" '"partial":true' "stalled/deadline run emits partial final report"
+assert_file_exists "$STATE/run-t10/final-report.json" "final report persists durable artifact"
+
+echo "=== T11: terminal child issue cleanup is deterministic, labelled, commented, and closed only where terminal ==="
+run_cli "$SUITE_TMP/t11a.out" "$SUITE_TMP/t11a.rc" approve --graph "$SUITE_TMP/independent.json" --run run-t11 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t11a.rc")" "run-t11 approval succeeds"
+run_cli "$SUITE_TMP/t11r.out" "$SUITE_TMP/t11r.rc" run --graph "$SUITE_TMP/independent.json" --run run-t11
+assert_eq "0" "$(cat "$SUITE_TMP/t11r.rc")" "run-t11 dispatch succeeds"
+python3 - <<'PY2' "$STATE/run-t11/journal.json"
+import json,sys
+p=sys.argv[1]
+j=json.load(open(p))
+j['nodes']['x']['issue']='https://github.com/example/repo/issues/501'
+j['nodes']['x']['state']='skipped-blocked'
+j['nodes']['y']['issue']='https://github.com/example/repo/issues/502'
+j['nodes']['y']['state']='unaccounted'
+json.dump(j,open(p,'w'),indent=2)
+PY2
+run_cli "$SUITE_TMP/t11dry.out" "$SUITE_TMP/t11dry.rc" cleanup-issues --run run-t11 --dry-run
+assert_eq "0" "$(cat "$SUITE_TMP/t11dry.rc")" "cleanup dry-run succeeds"
+assert_contains "$(cat "$SUITE_TMP/t11dry.out")" 'gh issue close' "terminal skipped node is closed"
+assert_contains "$(cat "$SUITE_TMP/t11dry.out")" 'orchestrator-blocked' "unaccounted node receives blocked label transition"
+cat > "$SUITE_TMP/mock-gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$MOCK_GH_LOG"
+exit 0
+SH
+chmod +x "$SUITE_TMP/mock-gh"
+: > "$SUITE_TMP/gh.log"
+MOCK_GH_LOG="$SUITE_TMP/gh.log" FEATURE_ORCHESTRATOR_GH_BIN="$SUITE_TMP/mock-gh" run_cli "$SUITE_TMP/t11x.out" "$SUITE_TMP/t11x.rc" cleanup-issues --run run-t11
+assert_eq "0" "$(cat "$SUITE_TMP/t11x.rc")" "cleanup with mock gh succeeds"
+assert_contains "$(cat "$SUITE_TMP/gh.log")" 'issue close https://github.com/example/repo/issues/501' "cleanup closes terminal skipped issue"
+assert_contains "$(cat "$SUITE_TMP/gh.log")" 'issue comment https://github.com/example/repo/issues/502' "cleanup comments unaccounted issue"
+
+echo "=== T12: resume reconciliation adopts exact-key artifacts and stops foreign collisions without duplication ==="
+run_cli "$SUITE_TMP/t12a.out" "$SUITE_TMP/t12a.rc" approve --graph "$SUITE_TMP/independent.json" --run run-t12 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t12a.rc")" "run-t12 approval succeeds"
+GRAPH_HASH=$(python3 - <<'PY2' "$STATE/run-t12/approval.json"
+import json,sys
+print(json.load(open(sys.argv[1]))['graph_hash'])
+PY2
+)
+cat > "$SUITE_TMP/reconcile.json" <<JSON
+{"schema_version":1,"issues":[
+{"url":"https://github.com/example/repo/issues/601","title":"adopted x","body":"feature-orchestrator run: run-t12\\nnode: x\\nbranch: feat-orc-run-t12-x\\ngraph sha256: ${GRAPH_HASH}","state":"OPEN"}
+],"pull_requests":[
+{"number":701,"branch":"feat-orc-run-t12-y","run_id":"foreign-run","node_id":"y","graph_hash":"foreign","state":"OPEN","url":"https://github.com/example/repo/pull/701"}
+],"worktrees":[]}
+JSON
+run_cli "$SUITE_TMP/t12r.out" "$SUITE_TMP/t12r.rc" run --graph "$SUITE_TMP/independent.json" --run run-t12 --reconcile-fixture "$SUITE_TMP/reconcile.json"
+assert_eq "0" "$(cat "$SUITE_TMP/t12r.rc")" "reconciled resume succeeds"
+assert_contains "$(cat "$STATE/run-t12/journal.json")" 'https://github.com/example/repo/issues/601' "exact-key crashed issue is adopted"
+assert_contains "$(cat "$STATE/run-t12/journal.json")" '"foreign_collision":true' "foreign branch/PR collision is journaled"
+assert_contains "$(cat "$STATE/run-t12/journal.json")" '"state":"unaccounted"' "foreign collision stops affected node as unaccounted"
+Y_DISPATCHED=$(python3 - <<'PY2' "$SUITE_TMP/t12r.out"
+import json,sys
+payload=json.loads(open(sys.argv[1]).read().splitlines()[0])
+print('yes' if any(e.get('node_id')=='y' for e in payload.get('dispatch_envelopes',[])) else 'no')
+PY2
+)
+if [[ "$Y_DISPATCHED" == "yes" ]]; then
+  echo "  FAIL: foreign-collided node y was dispatched"
+  FAIL=$((FAIL + 1))
+else
+  echo "  PASS: foreign-collided node y is not dispatched"
+  PASS=$((PASS + 1))
+fi
+run_cli "$SUITE_TMP/t12second.out" "$SUITE_TMP/t12second.rc" run --graph "$SUITE_TMP/independent.json" --run run-t12 --reconcile-fixture "$SUITE_TMP/reconcile.json"
+assert_eq "0" "$(cat "$SUITE_TMP/t12second.rc")" "second reconciled resume succeeds"
+if grep -q '"node_id":"x"' "$SUITE_TMP/t12second.out"; then
+  echo "  FAIL: resume duplicated adopted/active child x"
+  FAIL=$((FAIL + 1))
+else
+  echo "  PASS: resume does not duplicate adopted/active child x"
+  PASS=$((PASS + 1))
+fi
+
+echo "=== T13: design intake emits a decomposition brief and canonicalize writes canonical graph bytes ==="
+cat > "$SUITE_TMP/design.md" <<'EOF'
+# Design
+
+A small design document used as intake input.
+EOF
+run_cli "$SUITE_TMP/t13i.out" "$SUITE_TMP/t13i.rc" intake --design "$SUITE_TMP/design.md" --parent-issue 12528
+assert_eq "0" "$(cat "$SUITE_TMP/t13i.rc")" "design intake succeeds"
+assert_contains "$(cat "$SUITE_TMP/t13i.out")" '"kind":"decomposition-intake"' "intake emits machine-readable decomposition brief"
+assert_contains "$(cat "$SUITE_TMP/t13i.out")" '"parent_issue":12528' "intake carries parent issue correlation"
+run_cli "$SUITE_TMP/t13c.out" "$SUITE_TMP/t13c.rc" canonicalize --graph "$FIXTURES/valid.json" --out "$SUITE_TMP/canonical.json"
+assert_eq "0" "$(cat "$SUITE_TMP/t13c.rc")" "canonicalize succeeds"
+assert_file_exists "$SUITE_TMP/canonical.json" "canonical graph bytes are written"
+assert_contains "$(cat "$SUITE_TMP/t13c.out")" '"canonical_bytes_sha256"' "canonicalize reports byte hash"
+
+
+echo "=== T14: merged-diff scope breach is fail-closed and propagates permanent failure to dependents ==="
+run_cli "$SUITE_TMP/t14a.out" "$SUITE_TMP/t14a.rc" approve --graph "$FIXTURES/valid.json" --run run-t14 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t14a.rc")" "run-t14 approval succeeds"
+run_cli "$SUITE_TMP/t14r.out" "$SUITE_TMP/t14r.rc" run --graph "$FIXTURES/valid.json" --run run-t14
+assert_eq "0" "$(cat "$SUITE_TMP/t14r.rc")" "run-t14 dispatch succeeds"
+cat > "$SUITE_TMP/receipt-t14.json" <<'JSON'
+{"schema_version":1,"run_id":"run-t14","node_id":"a","branch":"feat-orc-run-t14-a","pr":14,"merge_sha":"0123456789abcdef0123456789abcdef01234567","terminal_state":"complete","finished_at":"2026-11-28T00:00:00Z"}
+JSON
+cat > "$SUITE_TMP/postmerge-t14.json" <<'JSON'
+{"schema_version":1,"pr":14,"branch":"feat-orc-run-t14-a","merge_commit":"0123456789abcdef0123456789abcdef01234567","status":"pass","ci_on_main":"pass","production_health":"skipped","live_verification":"skipped","verified_at":"2026-11-28T00:00:00Z","blocking_failures":[],"changed_paths":["plugins/soleur/skills/alpha/SKILL.md","plugins/soleur/skills/unrelated/SKILL.md"]}
+JSON
+run_cli "$SUITE_TMP/t14rec.out" "$SUITE_TMP/t14rec.rc" record-receipt --run run-t14 --node a --receipt "$SUITE_TMP/receipt-t14.json" --postmerge-artifact "$SUITE_TMP/postmerge-t14.json" --pr 14 --pr-merged true
+assert_eq "0" "$(cat "$SUITE_TMP/t14rec.rc")" "scope-breach receipt is recorded"
+assert_contains "$(cat "$SUITE_TMP/t14rec.out")" '"state":"failed-permanent"' "scope breach blocks completion"
+assert_contains "$(cat "$SUITE_TMP/t14rec.out")" 'plugins/soleur/skills/unrelated/SKILL.md' "scope breach names violating path"
+assert_contains "$(cat "$STATE/run-t14/journal.json")" '"state":"skipped-blocked"' "scope breach propagates permanent failure to dependent"
+
+
+echo "=== T15: write-issues creates immutable correlated blocked/holding child issues once ==="
+cat > "$SUITE_TMP/reconcile-empty.json" <<'JSON'
+{"schema_version":1,"issues":[],"pull_requests":[],"branches":[],"worktrees":[]}
+JSON
+cat > "$SUITE_TMP/mock-gh-create" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$MOCK_GH_LOG"
+if [[ "$1" == "issue" && "$2" == "create" ]]; then
+  case "$*" in
+    *"Ship x"*) printf 'https://github.com/example/repo/issues/801\n' ;;
+    *"Ship y"*) printf 'https://github.com/example/repo/issues/802\n' ;;
+    *) printf 'https://github.com/example/repo/issues/899\n' ;;
+  esac
+fi
+exit 0
+SH
+chmod +x "$SUITE_TMP/mock-gh-create"
+run_cli "$SUITE_TMP/t15a.out" "$SUITE_TMP/t15a.rc" approve --graph "$SUITE_TMP/independent.json" --run run-t15 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t15a.rc")" "run-t15 approval succeeds"
+: > "$SUITE_TMP/gh-create.log"
+MOCK_GH_LOG="$SUITE_TMP/gh-create.log" FEATURE_ORCHESTRATOR_GH_BIN="$SUITE_TMP/mock-gh-create" run_cli "$SUITE_TMP/t15r.out" "$SUITE_TMP/t15r.rc" run --graph "$SUITE_TMP/independent.json" --run run-t15 --write-issues --reconcile-fixture "$SUITE_TMP/reconcile-empty.json"
+assert_eq "0" "$(cat "$SUITE_TMP/t15r.rc")" "write-issues run succeeds"
+assert_contains "$(cat "$SUITE_TMP/gh-create.log")" 'issue create' "write-issues invokes gh issue create"
+assert_contains "$(cat "$SUITE_TMP/gh-create.log")" 'orchestration_state: blocked-holding' "child issue carries blocked/holding state"
+assert_contains "$(cat "$SUITE_TMP/gh-create.log")" 'graph sha256:' "child issue carries graph correlation"
+assert_contains "$(cat "$STATE/run-t15/journal.json")" 'https://github.com/example/repo/issues/801' "journal records immutable child issue x"
+CREATE_COUNT=$(grep -c 'issue create' "$SUITE_TMP/gh-create.log" || true)
+assert_eq "2" "$CREATE_COUNT" "exactly one issue per independent feature"
+MOCK_GH_LOG="$SUITE_TMP/gh-create.log" FEATURE_ORCHESTRATOR_GH_BIN="$SUITE_TMP/mock-gh-create" run_cli "$SUITE_TMP/t15r2.out" "$SUITE_TMP/t15r2.rc" run --graph "$SUITE_TMP/independent.json" --run run-t15 --write-issues --reconcile-fixture "$SUITE_TMP/reconcile-empty.json"
+assert_eq "0" "$(cat "$SUITE_TMP/t15r2.rc")" "write-issues resume succeeds"
+CREATE_COUNT_AFTER=$(grep -c 'issue create' "$SUITE_TMP/gh-create.log" || true)
+assert_eq "2" "$CREATE_COUNT_AFTER" "resume does not duplicate immutable child issues"
+
+
+echo "=== T18: partial issue-write failure preserves the first immutable child issue in the journal ==="
+cat > "$SUITE_TMP/mock-gh-partial" <<'SH'
+#!/usr/bin/env bash
+printf '%s
+' "$*" >> "$MOCK_GH_LOG"
+if [[ "$1" == "issue" && "$2" == "create" ]]; then
+  case "$*" in
+    *"Ship x"*) printf 'https://github.com/example/repo/issues/901
+'; exit 0 ;;
+    *) echo 'simulated second issue-write failure' >&2; exit 1 ;;
+  esac
+fi
+exit 0
+SH
+chmod +x "$SUITE_TMP/mock-gh-partial"
+run_cli "$SUITE_TMP/t18a.out" "$SUITE_TMP/t18a.rc" approve --graph "$SUITE_TMP/independent.json" --run run-t18 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t18a.rc")" "run-t18 approval succeeds"
+: > "$SUITE_TMP/gh-partial.log"
+set +e
+MOCK_GH_LOG="$SUITE_TMP/gh-partial.log" FEATURE_ORCHESTRATOR_GH_BIN="$SUITE_TMP/mock-gh-partial" run_cli "$SUITE_TMP/t18r.out" "$SUITE_TMP/t18r.rc" run --graph "$SUITE_TMP/independent.json" --run run-t18 --write-issues --reconcile-fixture "$SUITE_TMP/reconcile-empty.json"
+set -e
+if [[ "$(cat "$SUITE_TMP/t18r.rc")" != "0" ]]; then
+  echo "  PASS: partial issue-write failure exits nonzero"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: partial issue-write failure exits nonzero"
+  FAIL=$((FAIL + 1))
+fi
+assert_contains "$(cat "$STATE/run-t18/journal.json")" 'https://github.com/example/repo/issues/901' "first successful child issue is journaled before the later write failure"
+
+
+echo "=== T16: secret-bearing child evidence is fail-closed even when status says pass ==="
+run_cli "$SUITE_TMP/t16a.out" "$SUITE_TMP/t16a.rc" approve --graph "$FIXTURES/valid.json" --run run-t16 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t16a.rc")" "run-t16 approval succeeds"
+run_cli "$SUITE_TMP/t16r.out" "$SUITE_TMP/t16r.rc" run --graph "$FIXTURES/valid.json" --run run-t16
+assert_eq "0" "$(cat "$SUITE_TMP/t16r.rc")" "run-t16 dispatch succeeds"
+cat > "$SUITE_TMP/receipt-t16.json" <<'JSON'
+{"schema_version":1,"run_id":"run-t16","node_id":"a","branch":"feat-orc-run-t16-a","pr":16,"merge_sha":"0123456789abcdef0123456789abcdef01234567","terminal_state":"complete","finished_at":"2026-11-28T00:00:00Z"}
+JSON
+cat > "$SUITE_TMP/postmerge-t16.json" <<'JSON'
+{"schema_version":1,"pr":16,"branch":"feat-orc-run-t16-a","merge_commit":"0123456789abcdef0123456789abcdef01234567","status":"pass","ci_on_main":"pass","production_health":"skipped","live_verification":"skipped","verified_at":"2026-11-28T00:00:00Z","blocking_failures":[],"note":"ghp_abcdefghijklmnopqrstuvwxyz123456"}
+JSON
+run_cli "$SUITE_TMP/t16rec.out" "$SUITE_TMP/t16rec.rc" record-receipt --run run-t16 --node a --receipt "$SUITE_TMP/receipt-t16.json" --postmerge-artifact "$SUITE_TMP/postmerge-t16.json" --pr 16 --pr-merged true
+assert_eq "0" "$(cat "$SUITE_TMP/t16rec.rc")" "secret-bearing receipt is recorded"
+assert_contains "$(cat "$SUITE_TMP/t16rec.out")" '"state":"unaccounted"' "secret-bearing evidence blocks completion"
+assert_contains "$(cat "$SUITE_TMP/t16rec.out")" 'secret-bearing-evidence' "secret-bearing evidence is named"
+
+
+echo "=== T17: stale run lock is recovered without weakening a live lock ==="
+run_cli "$SUITE_TMP/t17a.out" "$SUITE_TMP/t17a.rc" approve --graph "$FIXTURES/valid.json" --run run-t17 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t17a.rc")" "run-t17 approval succeeds"
+mkdir -p "$STATE/run-t17"
+printf '99999999\n' > "$STATE/run-t17/lock"
+run_cli "$SUITE_TMP/t17s.out" "$SUITE_TMP/t17s.rc" status --run run-t17 --json
+assert_eq "0" "$(cat "$SUITE_TMP/t17s.rc")" "stale lock is reclaimed"
+assert_contains "$(cat "$SUITE_TMP/t17s.out")" '"kind":"status"' "status succeeds after stale-lock recovery"
+
+
+echo "=== T19: orchestrated one-shot contract wires pre-merge scope containment and parent recheck data ==="
+ONESHOT_SKILL="plugins/soleur/skills/one-shot/SKILL.md"
+assert_contains "$(cat "$ONESHOT_SKILL")" 'Any out-of-scope path is a hard pre-merge stop' "one-shot requires pre-merge scope containment"
+assert_contains "$(cat "$ONESHOT_SKILL")" 'scope-containment-violation' "one-shot names the scope-violation failure class"
+assert_contains "$(cat "$ONESHOT_SKILL")" 'changed_paths' "one-shot requires postmerge changed-path evidence for parent recheck"
+
+
+echo "=== T20: default state root is shared across invoking working directories ==="
+T20_RUN="run-t20-$$"
+(
+  cd plugins/soleur
+  node "$CLI" approve --graph "$FIXTURES/valid.json" --run "$T20_RUN" --yes >"$SUITE_TMP/t20a.out" 2>&1
+  printf '%s' "$?" >"$SUITE_TMP/t20a.rc"
+)
+assert_eq "0" "$(cat "$SUITE_TMP/t20a.rc")" "approval from a nested working directory succeeds"
+set +e
+node "$CLI" status --run "$T20_RUN" --json >"$SUITE_TMP/t20s.out" 2>&1
+printf '%s' "$?" >"$SUITE_TMP/t20s.rc"
+set -e
+assert_eq "0" "$(cat "$SUITE_TMP/t20s.rc")" "status from repository root reads the same run"
+assert_contains "$(cat "$SUITE_TMP/t20s.out")" '"kind":"status"' "shared default state root preserves the journal across cwd"
+
+
+echo "=== T21: explicit resume clears stop-scheduling exactly once operator intent is supplied ==="
+run_cli "$SUITE_TMP/t21a.out" "$SUITE_TMP/t21a.rc" approve --graph "$FIXTURES/valid.json" --run run-t21 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t21a.rc")" "run-t21 approval succeeds"
+run_cli "$SUITE_TMP/t21stop.out" "$SUITE_TMP/t21stop.rc" stop-scheduling --run run-t21
+assert_eq "0" "$(cat "$SUITE_TMP/t21stop.rc")" "run-t21 stop succeeds"
+run_cli "$SUITE_TMP/t21hold.out" "$SUITE_TMP/t21hold.rc" run --graph "$FIXTURES/valid.json" --run run-t21
+assert_eq "0" "$(cat "$SUITE_TMP/t21hold.rc")" "stopped run remains held without explicit resume"
+assert_contains "$(cat "$SUITE_TMP/t21hold.out")" '"stop_requested":true' "plain run does not clear stop-scheduling"
+run_cli "$SUITE_TMP/t21resume.out" "$SUITE_TMP/t21resume.rc" run --graph "$FIXTURES/valid.json" --run run-t21 --resume
+assert_eq "0" "$(cat "$SUITE_TMP/t21resume.rc")" "explicit resume succeeds"
+assert_contains "$(cat "$SUITE_TMP/t21resume.out")" '"node_id":"a"' "explicit resume emits the held ready child"
+assert_contains "$(cat "$STATE/run-t21/journal.json")" '"stop_requested":false' "explicit resume clears the stop latch"
+
 echo "Passed: $PASS, Failed: $FAIL"
 if [[ "$FAIL" -gt 0 ]]; then
   exit 1

@@ -59,16 +59,18 @@ Defaults are max 5 features and concurrency 2. Hard stops are 10 features and co
 - `timeout`: deadline expired;
 - `success`: PR merged, postmerge artifact passes, and receipt correlates exactly by run id, node id, branch, and PR.
 
-Missing or malformed evidence is fail-closed. Child issue closure is informational only.
+Missing or malformed evidence is fail-closed. Child issue closure is informational only. A merged diff outside the node file hints or inside exclusions is a scope-containment violation: the node is not complete even when PR/postmerge/receipt evidence otherwise passes.
 
 ## Dispatch and status surfaces
 
-A dispatch envelope is versioned JSON with `schema_version: 1`, `kind: "dispatch-envelope"`, run/node identity, graph hash, immutable issue/branch/receipt keys, `harness_invoke.skill: "soleur:one-shot"`, exact args, and a merge gate naming the three required evidence classes. The controller emits but never executes envelopes.
+A dispatch envelope is versioned JSON with `schema_version: 1`, `kind: "dispatch-envelope"`, run/node identity, graph hash, immutable issue/branch/receipt keys, approved sibling set, parent linkage, allocated child caps, `harness_invoke.skill: "soleur:one-shot"`, exact args, and a merge gate naming the three required evidence classes. The controller emits but never executes envelopes. Child caps default to seats 12, CI cycles 8, fix rounds 4, and agent rounds 8; the harness passes them through unchanged. Parent tally entries count only dispatch occupancy, while child counter output is read through `pipeline-tally.sh show --branch <child-branch>` and stored as a snapshot without double counting.
 
 `status` prints a human tree whose first line is:
 
 ```text
-feature-orchestrator-status schema_version=1 run=<run-id> classification=<class>
+run=<run-id>
 ```
 
-Each child line carries node id, state, branch, issue, PR, and evidence class. `status --json` returns the same versioned state as machine-readable JSON. `stop-scheduling` writes a stop marker and prints `active_children=`, residual-spend disclosure, and `cancellation_claimed=false`.
+Each child line carries node id, state, branch, issue, PR, evidence class, blocker, next action, links, and the exact resume command. `status --json` returns the same versioned state as machine-readable JSON. `stop-scheduling` writes a stop marker and prints `active_children=`, residual-spend disclosure, and `cancellation_claimed=false`.
+
+Internal operator surfaces are `intake`, `canonicalize`, `record-heartbeat`, `record-receipt`, `final-report`, and `cleanup-issues`. `intake` hashes the design input and emits a decomposition brief; the harness, not the controller, performs judgment-based decomposition and writes the candidate graph. `canonicalize` validates and writes canonical graph bytes. Heartbeats older than the configured probe interval (default 30 minutes) mark an active child `stalled`; exceeding the evidence deadline (default 6 hours) marks it `unaccounted` with `timeout` evidence. `final-report` always writes `final-report.json`; `partial: true` means at least one node is incomplete, blocked, stalled, or unaccounted. `cleanup-issues` comments and applies `orchestrator-terminal` or `orchestrator-blocked`; it closes only terminal successful/failed/skipped/stopped child issues and leaves unaccounted or budget-paused issues open.

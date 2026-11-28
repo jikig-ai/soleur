@@ -48,6 +48,7 @@ describe("feature graph schema validation", () => {
     expect(validateGraph(graph([], { schema_version: 2 })).errors.map((e) => e.code)).toContain("schema-version");
     expect(validateGraph(graph([node("a"), node("a")])).errors.map((e) => e.code)).toContain("duplicate-node-id");
     expect(validateGraph(graph([node("a", { depends_on: ["missing"] })])).errors.map((e) => e.code)).toContain("unknown-dependency");
+    expect(validateGraph(graph([node("a", { depends_on: ["a"] })])).errors.map((e) => e.code)).toContain("cycle");
     expect(validateGraph(graph([node("a", { depends_on: ["b"] }), node("b", { depends_on: ["a"] })])).errors.map((e) => e.code)).toContain("cycle");
   });
 
@@ -122,6 +123,24 @@ describe("feature graph scheduling and state machine", () => {
     expect(readyNodes(g, states, { concurrency: 2 })).toEqual(["d"]);
   });
 
+  test("permanent failure propagation is recursive independent of graph node order", () => {
+    const unordered = graph([
+      node("c", { depends_on: ["b"] }),
+      node("b", { depends_on: ["a"] }),
+      node("a"),
+    ]);
+    const states = propagateStates(unordered, { a: "failed-permanent", b: "pending", c: "pending" });
+    expect(states.b).toBe("skipped-blocked");
+    expect(states.c).toBe("skipped-blocked");
+  });
+
+  test("stalled and unaccounted children still occupy scheduler slots", () => {
+    const g = graph([node("a"), node("b"), node("c")]);
+    for (const state of ["active", "stalled", "unaccounted"]) {
+      expect(readyNodes(g, { a: state, b: "pending", c: "pending" }, { concurrency: 2 })).toHaveLength(1);
+    }
+  });
+
   test("unaccounted and budget-paused prerequisites block descendants", () => {
     const g = graph([node("a"), node("b", { depends_on: ["a"] })]);
     for (const state of ["unaccounted", "paused-budget-capped", "stalled"]) {
@@ -134,8 +153,8 @@ describe("evidence and terminal classification", () => {
   const base = {
     transportOk: true,
     prMerged: true,
-    postmergeArtifact: { schema_version: 1, status: "pass" },
-    receipt: { terminal_state: "complete", run_id: "run", node_id: "a", branch: "feat-a", pr: 12 },
+    postmergeArtifact: { schema_version: 1, pr: 12, branch: "feat-a", merge_commit: "0123456789abcdef0123456789abcdef01234567", status: "pass", ci_on_main: "pass", production_health: "skipped", live_verification: "skipped", verified_at: "2026-11-28T00:00:00Z", blocking_failures: [] },
+    receipt: { schema_version: 1, terminal_state: "complete", run_id: "run", node_id: "a", branch: "feat-a", pr: 12, merge_sha: "0123456789abcdef0123456789abcdef01234567", finished_at: "2026-11-28T00:00:00Z" },
     expected: { run_id: "run", node_id: "a", branch: "feat-a", pr: 12 },
     deadlineExceeded: false,
   };
@@ -144,12 +163,18 @@ describe("evidence and terminal classification", () => {
     expect(classifyEvidence(base).class).toBe("success");
     expect(classifyEvidence({ ...base, transportOk: false }).class).toBe("transport-failure");
     expect(classifyEvidence({ ...base, prMerged: false }).class).toBe("negative-state");
-    expect(classifyEvidence({ ...base, postmergeArtifact: { schema_version: 1, status: "fail" } }).class).toBe("negative-state");
+    expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, status: "fail" } }).class).toBe("negative-state");
     expect(classifyEvidence({ ...base, postmergeArtifact: "bad" }).class).toBe("malformed-evidence");
+    expect(classifyEvidence({ ...base, receipt: { ...base.receipt, schema_version: 2 } }).class).toBe("malformed-evidence");
+    expect(classifyEvidence({ ...base, receipt: { ...base.receipt, pr: 13 } }).class).toBe("malformed-evidence");
+    expect(classifyEvidence({ ...base, receipt: { ...base.receipt, merge_sha: undefined } }).class).toBe("malformed-evidence");
+    expect(classifyEvidence({ ...base, postmergeArtifact: { schema_version: 1, status: "pass" } }).class).toBe("malformed-evidence");
     expect(classifyEvidence({ ...base, postmergeArtifact: null }).class).toBe("missing-evidence");
     expect(classifyEvidence({ ...base, receipt: null }).class).toBe("missing-evidence");
     expect(classifyEvidence({ ...base, deadlineExceeded: true }).class).toBe("timeout");
     expect(classifyEvidence({ ...base, receipt: { ...base.receipt, node_id: "wrong" } }).class).toBe("malformed-evidence");
+    expect(classifyEvidence({ ...base, postmergeArtifact: { schema_version: 1, status: "pass", branch: "wrong", pr: 12 } }).class).toBe("malformed-evidence");
+    expect(classifyEvidence({ ...base, postmergeArtifact: { schema_version: 1, status: "pass", branch: "feat-a", pr: 13 } }).class).toBe("malformed-evidence");
   });
 
   test("run classification never reports success when evidence is missing", () => {
@@ -192,6 +217,8 @@ describe("one-shot and postmerge integration contract", () => {
       "terminal_state",
     ]) expect(raw).toContain(token);
     expect(raw).toContain("In orchestrated-child mode the branch is exactly `--orchestrator-branch`");
+    expect(raw).toContain("intentional sibling only when it carries the same orchestrator run id and graph hash");
+    expect(raw).toContain("Never disable or broaden the ordinary collision gate");
   });
 
   test("postmerge owns a machine-readable verification artifact surface", () => {
