@@ -146,16 +146,18 @@ function hasChoiceOption(workflow: string, choice: string): boolean {
  * outside single and double quotes AND at the line start or after whitespace, so `${#arr[@]}` (a `{`
  * before it) and `"a#b"` are code, while `foo # -replace=...` is a comment. `//` is NOT a comment here:
  * workflow text carries URLs. An apostrophe INSIDE a word (a letter or digit on its left, a letter on its
- * right: `bastion's`, `don't`) is prose in a YAML scalar and never opens single-quote state; a quote after
- * `=`, `(`, `$` or whitespace still does, and any `'` closes an open single quote.
+ * right: `bastion's`, `don't`) is prose, and never opens single-quote state, only on a YAML `key: value`
+ * line whose key is not `run` (a step name, a description). On every other line (a shell line of a `run`
+ * block) it opens a quote exactly as bash reads it, so `a'b #' -replace=...` keeps its live `-replace`.
  */
 function stripShellComment(line: string): string {
   let sq = false;
   let dq = false;
+  const yamlProse = /^\s*(?:-\s+)?(?!run:)[A-Za-z_][A-Za-z0-9_-]*:\s/.test(line);
   for (let i = 0; i < line.length; i++) {
     const c = line[i];
     if (c === "'" && !dq) {
-      const inWord = !sq && /[A-Za-z0-9]/.test(line[i - 1] ?? "") && /[A-Za-z]/.test(line[i + 1] ?? "");
+      const inWord = yamlProse && !sq && /[A-Za-z0-9]/.test(line[i - 1] ?? "") && /[A-Za-z]/.test(line[i + 1] ?? "");
       if (!inWord) sq = !sq;
     }
     else if (c === '"' && !sq && line[i - 1] !== "\\") dq = !dq;
@@ -738,6 +740,13 @@ describe("hasReplaceLine reads code, never comments (Guard 3, #12879)", () => {
   });
   test("control: a quote that opens after = still hides a # (so the apostrophe rule is not a blanket ignore)", () => {
     expect(hasReplaceLine("          y='it #s' -replace='hcloud_server.x'\n", x)).toBe(true);
+  });
+  test("control: a quote that opens inside a shell word still hides a # (the -replace after it is live)", () => {
+    expect(hasReplaceLine("          terraform plan -target=a'b #' -replace='hcloud_server.x'\n", x)).toBe(true);
+    expect(hasReplaceLine("      - run: terraform plan -target=a'b #' -replace='hcloud_server.x'\n", x)).toBe(true);
+  });
+  test("control: the same shell word with its quote closed leaves the # a comment", () => {
+    expect(hasReplaceLine("          terraform plan -target=a'b' # -replace='hcloud_server.x'\n", x)).toBe(false);
   });
   test("an empty workflow text matches nothing", () => {
     expect(hasReplaceLine("", x)).toBe(false);
