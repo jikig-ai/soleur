@@ -857,9 +857,9 @@ not have: the key is a no-op, so the plan JSON's `prior_state` holds `private_ke
 text. Deepen-Plan Research Insights prescribes the mitigation: `umask 077` in `$RUNNER_TEMP`, a mask
 for every line, no value printing, and an `always()` delete.
 
-**Brand-survival threshold:** none
+- **Brand-survival threshold:** none
 
-- threshold: none, reason: the route mutates only the never-yet-born, consumer-less bastion, and its
+- threshold: none, reason: the route mutates only the consumer-less bastion (born 2026-11-28), and its
 gate refuses any plan that touches another address or another physical server, so no user data or
 user-facing surface is within its reach in this PR.
 
