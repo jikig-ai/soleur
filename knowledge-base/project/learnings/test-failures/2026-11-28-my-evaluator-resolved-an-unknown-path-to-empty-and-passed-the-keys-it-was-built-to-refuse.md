@@ -30,7 +30,7 @@ A partial model of a vendor's evaluator must throw outside its domain. Empty is 
 ## Session Errors
 
 1. **Review seats were spawned in the same batch that wrote their shared brief, and a hook denied the write.** Recovery: the brief was written by another tool and every seat was told to re-read it; two seats had already acted without its rules. **Prevention:** write the brief in an earlier call and confirm it exists before spawning (bullet added to `review/SKILL.md`).
-2. **A pushed spec row described a pre-existing exposure on a public repository before it was assessed.** Recovery: the CTO agent moved it to a private draft advisory and the row became a pointer; the earlier commit stays readable. **Prevention:** record such a row as a pointer from the start (line added to `technical-ruling-delegation.md`).
+2. **A ruling row was written in full before its destination was ruled.** Recovery: the CTO agent ruled a private record and the row became a pointer. **Prevention:** write such a row as a pointer from the start (line added to `technical-ruling-delegation.md`).
 3. **The local affected gate spent its whole 900 s budget queued behind a sibling run (rc=6) and ran nothing.** Recovery: CI is authoritative, stated in the PR. **Prevention:** tracked by #12013 and #11679.
 4. **A heredoc that quoted a forbidden process-match command was denied.** Recovery: the Write tool. **Prevention:** already hook-enforced.
 5. **The first mutation battery ran on a red control** because the sandbox was not a git repository. Recovery: `git init` and `git add` in the sandbox. **Prevention:** already in the review skill.
