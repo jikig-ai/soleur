@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-17
+last_updated: 2026-11-28
 last_reviewed: 2026-06-02
 review_cadence: monthly
 owner: cfo
@@ -400,6 +400,8 @@ Monthly burn is split into two scopes: **R&D / dev tooling** (investments that a
 | Hetzner Volume (inngest, 10 GB) | 0.62 [expenses.md@2026-07-17] | `expenses.md` (FX-basis corrected — #6602). **RETIRED 2026-10-09 (#8285): the ledger row is `retired`. The 0.62 stays in the derived totals until the next monthly review re-derives them (immaterial: about 0.2% of Product COGS).** |
 | Hetzner Volume (inngest LUKS, 10 GB) | 0.62 [expenses.md@2026-09-18] | `expenses.md` (#6894 — the additive cutover target; bills concurrently with the row above until the backstop is retired, #8285 — retired 2026-10-09, so this is now the only Inngest volume line) |
 | Hetzner Primary IPv4 (inngest) | 0.54 [expenses.md@2026-07-16] | `expenses.md` |
+| Hetzner CX23 (bastion) | 5.93 [expenses.md@2026-11-28] | `expenses.md` (ADR-327, #12866; catalog estimate) |
+| Hetzner Primary IPv4 (bastion) | 0.54 [expenses.md@2026-11-28] | `expenses.md` (#12866; catalog estimate) |
 | Supabase Pro + Custom Domain | 35.00 [expenses.md@2026-04-19] | `expenses.md` |
 | Supabase Inngest project (`soleur-inngest-prd`, Micro compute) | 10.00 [expenses.md@2026-07-16] | `expenses.md` |
 | Supabase compute add-on — Small (prd app project, `ifsccnjhymdmidffkzhl`) | 5.00 [expenses.md@2026-09-29] | `expenses.md` (live `ci_small` since 2026-09-29; Small $15/mo vs Micro ~$10/mo Pro-credited → net delta) |
@@ -412,7 +414,7 @@ Monthly burn is split into two scopes: **R&D / dev tooling** (investments that a
 | Resend Pro (outbound + transactional email, 50K emails/mo) | 20.00 [expenses.md@2026-06-16] | `expenses.md` (estimate — verify on next invoice) |
 | Proton Mail Workspace Standard (2 users — `ops@soleur.ai` intake) | 14.00 [expenses.md@2026-07-16] | `expenses.md` (estimate — confirm exact monthly rate from Proton billing) |
 | Flagsmith | 45.00 [expenses.md@2026-09-22] | `expenses.md` (active monthly subscription; upgraded after reaching the prior account limit) |
-| **Subtotal Product COGS** | **360.57 [expenses.md@2026-11-17]** | |
+| **Subtotal Product COGS** | **367.04 [expenses.md@2026-11-28]** | |
 
 > **2026-11-16 Better Stack correction.** `expenses.md` now splits Better Stack by invoice line
 > (the 2026-11-14 invoice): **Better Stack Responder 68.00** (2 Responder licenses at $34) and
@@ -430,6 +432,12 @@ Monthly burn is split into two scopes: **R&D / dev tooling** (investments that a
 > deferred row stands". The earlier review note's "Better Stack's paid observability plan
 > (**+$68/month**, active since 2026-08-16)" equals the 2-license Responder line on this invoice;
 > whether the 2026-08-16 charge was that same line is not verified (see `expenses.md`).
+
+> **2026-11-28 bastion (#12866).** Line-and-anchor update: COGS **360.57 → 367.04** (+1.79%), all-in
+> floor **≥1,300.42 → ≥1,306.89**. Counts unchanged: COGS 8 at $49 and $48; all-in 27 at $49, 28 at $48.
+> After the pending Responder cut: 333.04 (7 at both) and ≥1,272.89 (26 / 27). Earlier notes'
+> projections exclude this +6.47. The retired 0.62 Inngest line remains; Totals and the sections below
+> keep their prior basis until the next monthly review.
 
 > **Proton Mail is COGS, not overhead (#6538, 2026-07-16).** The row is easy to read as
 > G&A — it is not. Proton delivers `ops@soleur.ai`, the company operational address that

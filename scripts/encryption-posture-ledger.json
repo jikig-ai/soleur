@@ -415,7 +415,7 @@
     "defends_against": "nothing at rest; there is no user data on this disk to protect",
     "does_not_defend": "a seized or RMA'd root disk, or any root on the host (user_data is readable from the metadata endpoint), yields the host private key and the Sentry DSN; a reader of main-root Terraform state reads the same key in clear",
     "disclosed_as": "not-publicly-claimed",
-    "live_verification": "unavailable:no inbound path to the bastion in step 2a (sshd masked, zero-rule Hetzner firewall); the host is not yet born (post-merge bastion-host-create, #12866)",
+    "live_verification": "unavailable:no inbound path to the bastion in step 2a (sshd masked, zero-rule Hetzner firewall); born 2026-11-28 (bastion-host-create run 46196464336), which opened no inbound path",
     "exception": {
      "justification": "the bastion root disk holds no user data; LUKS would need an unlock secret at boot on a host whose only secret is its own host key, so it would move the plaintext rather than remove it",
      "tracking_issue": "#12867",

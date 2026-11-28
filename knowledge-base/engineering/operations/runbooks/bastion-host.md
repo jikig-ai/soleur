@@ -8,7 +8,7 @@ this page holds only the acts.
 - **Approval:** the `web-platform-infra-apply` environment reviewer. The `confirm` token is a typo-guard only.
 - **Resource list:** `tests/scripts/lib/bastion-resources.txt`. The job `-target`s exactly this list, and the birth gate admits nothing else.
 - **Cost:** EUR 5.99 per month (cx23 plus its primary IPv4). The owner's go on the real birth accepts it.
-- **State in 2a:** declared, not born. The host exists only after a `bastion-host-create` run reports ready.
+- **State:** born 2026-11-28 (run 46196464336, verdict=ready). Never dispatch a second birth.
 - **Once born:** no role. sshd is masked and nothing dials it. Egress is DNS to the Hetzner resolvers, DHCP requests for `systemd-network`, NTP for `systemd-timesync`, the metadata endpoint for root, and tcp/443 to the apt mirrors and Sentry ingest for root and `_apt`. Nothing else leaves the host, and no private address is reachable. The sshd drop-in (for step 3) refuses root login and every forwarding but TCP. It has no heartbeat until #12879.
 
 ## Birth

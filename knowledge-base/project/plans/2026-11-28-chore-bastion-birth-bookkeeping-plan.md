@@ -183,18 +183,18 @@ None (checked against open `code-review` issues, 2026-11-28).
 
 ### Pre-merge
 
-- [ ] AC1. `grep -c '^- \[ \] AC' <archived plan>` prints 0, and the AC9 item carries both run IDs, both commits, the
+- [x] AC1. `grep -c '^- \[ \] AC' <archived plan>` prints 0, and the AC9 item carries both run IDs, both commits, the
   fingerprint, the IP and the sentence that #12866 closes when the birth reads ready and #12879 has merged.
-- [ ] AC2. `grep -cE '^\| Hetzner (CX23|Primary IPv4) \(bastion\) \|.*\| active \| 2026-11-28 \|' knowledge-base/operations/expenses.md`
+- [x] AC2. `grep -cE '^\| Hetzner (CX23|Primary IPv4) \(bastion\) \|.*\| active \| 2026-11-28 \|' knowledge-base/operations/expenses.md`
   prints 2, and neither row matches `PHANTOM until provision`, `Excluded from current burn` or `Billing begins`.
-- [ ] AC3. `bash scripts/expenses-verify-by-check.sh` prints `candidates=35 parsed_ok=35 expired=30 anomalies=0` and
+- [x] AC3. `bash scripts/expenses-verify-by-check.sh` prints `candidates=35 parsed_ok=35 expired=30 anomalies=0` and
   no `(bastion)` line. It exits 1, as on main (30 older rows). The counts assume a 2026-11-28 run; on or after
   2026-12-01 (UTC) the 2026-11-30 marker also expires, so compare against main on the same day.
-- [ ] AC4. `bash scripts/expenses-verify-by-check.test.sh` reports 11/11 passed.
-- [ ] AC5. `python3 scripts/lint-encryption-posture.py` reports PASS, and
+- [x] AC4. `bash scripts/expenses-verify-by-check.test.sh` reports 11/11 passed.
+- [x] AC5. `python3 scripts/lint-encryption-posture.py` reports PASS, and
   `awk '/^### Product COGS/{f=1} /Subtotal Product COGS/{f=0} f' knowledge-base/finance/cost-model.md | awk -F'|' '$3 ~ /^ [0-9]/{split($3,a," "); s+=a[1]; n++} END{print n, s}'`
   prints `24 367.04` (main prints `22 360.57`).
-- [ ] AC6. The diff outside `plans/2026-11-28-*` and the branch's `specs/` directory touches only the five files above;
+- [x] AC6. The diff outside `plans/2026-11-28-*` and the branch's `specs/` directory touches only the five files above;
   the PR body says `Ref #12866` and has no closing keyword for it.
 
 ### Post-merge (done by the lead, no operator step)
