@@ -1,5 +1,10 @@
 {
   "schema_version": 1,
+  "origin": {
+    "design_path": "knowledge-base/project/specs/feat-12528-feature-decomposition/spec.md",
+    "design_sha256": "059e3f3b63a73fab53f33f4c8eec2a2f7bf5960cc27b36412b18e47a86d10341",
+    "parent_issue": 12528
+  },
   "nodes": [
     {
       "id": "a",
@@ -7,8 +12,12 @@
       "scope": "Implement alpha behind its declared file boundary",
       "exclusions": [],
       "depends_on": [],
-      "file_hints": ["plugins/soleur/skills/alpha/"],
-      "acceptance": ["alpha preview exits zero"],
+      "file_hints": [
+        "plugins/soleur/skills/alpha/"
+      ],
+      "acceptance": [
+        "alpha preview exits zero"
+      ],
       "shared_resources": []
     },
     {
@@ -16,9 +25,15 @@
       "title": "Ship beta",
       "scope": "Implement beta after alpha",
       "exclusions": [],
-      "depends_on": ["a"],
-      "file_hints": ["plugins/soleur/skills/beta/"],
-      "acceptance": ["beta preview exits zero"],
+      "depends_on": [
+        "a"
+      ],
+      "file_hints": [
+        "plugins/soleur/skills/beta/"
+      ],
+      "acceptance": [
+        "beta preview exits zero"
+      ],
       "shared_resources": []
     }
   ]

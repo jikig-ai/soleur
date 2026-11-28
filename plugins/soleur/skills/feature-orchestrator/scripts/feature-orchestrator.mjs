@@ -192,6 +192,9 @@ function publicWritePreviews(graph, runId, graphHash) {
       `node: ${node.id}`,
       `branch: ${branch}`,
       `graph sha256: ${graphHash}`,
+      `parent design: ${graph.origin.design_path}`,
+      `design sha256: ${graph.origin.design_sha256}`,
+      `parent issue: ${graph.origin.parent_issue === null ? "none" : `#${graph.origin.parent_issue}`}`,
       `approved sibling set: ${siblings}`,
       `receipt path: orchestrator-state://${runId}/${node.id}-receipt.json`,
       `postmerge verification path: orchestrator-state://${runId}/${node.id}-postmerge.json`,
@@ -260,6 +263,9 @@ function dispatchEnvelope(graph, runId, node, preview, stateDir, caps) {
       run_id: runId,
       node_id: node.id,
       graph_hash: graphHash,
+      design_path: graph.origin.design_path,
+      design_sha256: graph.origin.design_sha256,
+      parent_issue: graph.origin.parent_issue,
       approved_sibling_set: preview.approved_sibling_set
     },
     child_caps: caps,
@@ -354,6 +360,9 @@ function buildJournal(graph, runId, approval, previews) {
     schema_version: 1,
     run_id: runId,
     graph_hash: approval.graph_hash,
+    design_path: graph.origin.design_path,
+    design_sha256: graph.origin.design_sha256,
+    parent_issue: graph.origin.parent_issue,
     graph_path: approval.graph_path ?? null,
     nodes: Object.fromEntries(graph.nodes.map((node) => [node.id, initialNode(graph, runId, node, previews)])),
     ledger: { active_slots_reserved: 0, approved_dispatch_count: 0, retry_count: 0 },
@@ -611,6 +620,15 @@ function snapshotTally(journal, node) {
   return snapshot;
 }
 
+function budgetResumeArtifact(journal, runId, nodeId) {
+  return {
+    node_id: nodeId,
+    artifact: journalPath(runId),
+    resume_command: `run --graph ${journal.graph_path ?? "<approved-graph.json>"} --run ${runId} --resume`,
+    disclosure: "Parent scheduling is paused because a correlated child receipt reported paused-budget-capped. Resume is explicit operator intent; the capped child itself resumes through its own session artifact and is never silently redispatched."
+  };
+}
+
 function releaseSlotIfTerminal(journal, node, beforeState, terminalState) {
   const wasReserved = ["active", "stalled", "unaccounted"].includes(beforeState);
   const isTerminal = ["complete", "failed-permanent", "paused-budget-capped"].includes(terminalState);
@@ -644,6 +662,9 @@ function statusNodes(graph, journal) {
     } else if (node.state === "unaccounted") {
       blocker = blocker ?? "missing-or-ambiguous-terminal-evidence";
       nextAction = nextAction ?? "reconcile-child-artifacts";
+    } else if (node.state === "paused-budget-capped") {
+      blocker = blocker ?? "budget-capped";
+      nextAction = nextAction ?? "resume-child-from-its-session-artifact; then record terminal evidence";
     } else if (node.state === "complete") {
       blocker = null;
       nextAction = "none";
@@ -784,18 +805,27 @@ function commandCanonicalize(args) {
 
 function commandIntake(args) {
   if (!args.design) throw new Error("intake requires --design <file>");
+  if (path.isAbsolute(args.design) || args.design.includes("..") || /[\s;`$()|&<>]/.test(args.design)) {
+    throw new Error("intake requires a repository-relative design path without whitespace, parent traversal, or shell metacharacters");
+  }
   const bytes = fs.readFileSync(args.design);
   output({
     ok: true,
     kind: "decomposition-intake",
     schema_version: 1,
-    design_path: path.resolve(args.design),
+    design_path: args.design,
     design_sha256: sha256(bytes),
     parent_issue: args.parent_issue ? positiveInt(args.parent_issue, 0) : null,
+    origin: {
+      design_path: args.design,
+      design_sha256: sha256(bytes),
+      parent_issue: args.parent_issue ? positiveInt(args.parent_issue, 0) : null
+    },
     graph_contract: "plugins/soleur/skills/feature-orchestrator/references/graph-schema.md",
     instructions: [
       "Read the design and relevant repository context before proposing boundaries.",
       "Author one independent node per feature, explicit depends_on edges, file_hints, exclusions, acceptance evidence, and controlled shared_resources.",
+      "Copy the emitted origin object verbatim into the candidate graph top level; it is the durable design/parent lineage signed by approval.",
       "Write the candidate graph as JSON, canonicalize it, inspect preview public writes, then approve only after operator confirmation."
     ]
   });
@@ -819,6 +849,11 @@ function commandApprove(args) {
       graph_hash: graphHash,
       public_write_hash: sha256(JSON.stringify(previews)),
       graph_path: approvedGraphPath,
+      design_path: graph.origin.design_path,
+      design_sha256: graph.origin.design_sha256,
+      parent_issue: graph.origin.parent_issue,
+      max_concurrency: positiveInt(args.max_concurrency, 2),
+      max_features: positiveInt(args.max_features, 5),
       source_graph_path: path.resolve(args.graph),
       approved_at: new Date().toISOString(),
       approved_bytes: "canonical graph bytes and exact public-write previews"
@@ -826,6 +861,8 @@ function commandApprove(args) {
     writeJson(approvalPath(args.run), approval);
     const journal = buildJournal(graph, args.run, approval, previews);
     journal.child_caps = childCaps(args);
+    journal.max_concurrency = positiveInt(args.max_concurrency, 2);
+    journal.max_features = positiveInt(args.max_features, 5);
     journal.stall_after_minutes = positiveInt(args.stall_minutes, 30);
     journal.deadline_minutes = positiveInt(args.deadline_minutes, 360);
     writeJson(journalPath(args.run), journal);
@@ -878,8 +915,16 @@ function commandRun(args) {
         }
       }
     }
+    const budgetPaused = Object.values(journal.nodes).find((node) => node.state === "paused-budget-capped");
+    if (budgetPaused && !args.resume) {
+      journal.budget_capped = true;
+      journal.budget_resume = budgetResumeArtifact(journal, args.run, budgetPaused.id);
+      writeJson(journalPath(args.run), journal);
+      output({ ok: true, kind: "run", run_id: args.run, graph_hash: journal.graph_hash, budget_capped: true, budget_resume: journal.budget_resume, dispatch_envelopes: [], reconciliation_events: reconciliationEvents, ledger: journal.ledger, journal_path: journalPath(args.run) });
+      return;
+    }
     const states = Object.fromEntries(Object.entries(journal.nodes).map(([id, node]) => [id, node.state]));
-    const maxConcurrency = positiveInt(args.max_concurrency, 2);
+    const maxConcurrency = positiveInt(journal.max_concurrency, 2);
     const ready = readyNodes(graph, states, { concurrency: maxConcurrency });
     const envelopes = [];
     const budgetPerNode = graph.nodes.length;
@@ -1015,6 +1060,11 @@ function commandRecordReceipt(args) {
       node.state = receipt.terminal_state;
       node.blocker = evidence.reasons.join(";") || "terminal-evidence-negative";
       node.next_action = node.state === "failed-permanent" ? "propagate-permanent-failure" : "reconcile-negative-evidence";
+      if (node.state === "paused-budget-capped") {
+        journal.budget_capped = true;
+        journal.budget_resume = budgetResumeArtifact(journal, args.run, node.id);
+        node.next_action = "resume-child-from-its-session-artifact; parent scheduling requires explicit resume";
+      }
     } else {
       node.state = "unaccounted";
       node.blocker = evidence.reasons.join(";") || "unaccounted-terminal-evidence";

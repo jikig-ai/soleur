@@ -39,6 +39,9 @@ const REQUIRED_NODE_FIELDS = [
 ];
 
 const SAFE_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const TOP_LEVEL_FIELDS = ["schema_version", "origin", "nodes"];
+const ORIGIN_FIELDS = ["design_path", "design_sha256", "parent_issue"];
+
 
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -101,11 +104,39 @@ function validatePathHint(path, nodeId, errors) {
   }
 }
 
+function validateOrigin(origin, errors) {
+  if (!isObject(origin)) {
+    errors.push(err("missing-origin", "origin must be an object carrying design_path, design_sha256, and parent_issue"));
+    return;
+  }
+  for (const field of ORIGIN_FIELDS) {
+    if (!(field in origin)) errors.push(err("missing-field", `missing required origin field ${field}`));
+  }
+  for (const key of Object.keys(origin)) {
+    if (!ORIGIN_FIELDS.includes(key)) errors.push(err("unknown-field", `unknown origin field ${key}`));
+  }
+  if (typeof origin.design_path !== "string" || origin.design_path.trim() === "") {
+    errors.push(err("field-type", "origin.design_path must be a non-empty string"));
+  } else if (origin.design_path.startsWith("/") || origin.design_path.includes("..") || /[\s;`$()|&<>]/.test(origin.design_path)) {
+    errors.push(err("unsafe-design-path", `unsafe design path ${JSON.stringify(origin.design_path)}`));
+  }
+  if (typeof origin.design_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(origin.design_sha256)) {
+    errors.push(err("field-type", "origin.design_sha256 must be a lowercase SHA-256 hex digest"));
+  }
+  if (!(origin.parent_issue === null || Number.isSafeInteger(origin.parent_issue) && origin.parent_issue > 0)) {
+    errors.push(err("field-type", "origin.parent_issue must be a positive integer or null"));
+  }
+}
+
 export function validateGraph(graph) {
   const errors = [];
   if (!isObject(graph)) {
     return { ok: false, errors: [err("graph-type", "graph must be an object")] };
   }
+  for (const key of Object.keys(graph)) {
+    if (!TOP_LEVEL_FIELDS.includes(key)) errors.push(err("unknown-field", `unknown graph field ${key}`));
+  }
+  validateOrigin(graph.origin, errors);
   if (graph.schema_version !== GRAPH_SCHEMA_VERSION) {
     errors.push(err("schema-version", `schema_version must be integer ${GRAPH_SCHEMA_VERSION}`));
   }

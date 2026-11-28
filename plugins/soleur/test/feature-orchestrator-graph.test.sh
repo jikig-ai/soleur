@@ -117,7 +117,7 @@ fi
 
 echo "=== T8: mock harness prototype executes envelopes noninteractively and propagates child caps/tally telemetry ==="
 cat > "$FIXTURES-independent.tmp.json" <<'JSON'
-{"schema_version":1,"nodes":[
+{"schema_version":1,"origin":{"design_path":"knowledge-base/project/specs/feat-12528-feature-decomposition/spec.md","design_sha256":"059e3f3b63a73fab53f33f4c8eec2a2f7bf5960cc27b36412b18e47a86d10341","parent_issue":12528},"nodes":[
 {"id":"x","title":"Ship x","scope":"Implement x","exclusions":[],"depends_on":[],"file_hints":["x/"],"acceptance":["x passes"],"shared_resources":[]},
 {"id":"y","title":"Ship y","scope":"Implement y","exclusions":[],"depends_on":[],"file_hints":["y/"],"acceptance":["y passes"],"shared_resources":[]}
 ]}
@@ -301,15 +301,11 @@ else
 fi
 
 echo "=== T13: design intake emits a decomposition brief and canonicalize writes canonical graph bytes ==="
-cat > "$SUITE_TMP/design.md" <<'EOF'
-# Design
-
-A small design document used as intake input.
-EOF
-run_cli "$SUITE_TMP/t13i.out" "$SUITE_TMP/t13i.rc" intake --design "$SUITE_TMP/design.md" --parent-issue 12528
+run_cli "$SUITE_TMP/t13i.out" "$SUITE_TMP/t13i.rc" intake --design knowledge-base/project/specs/feat-12528-feature-decomposition/spec.md --parent-issue 12528
 assert_eq "0" "$(cat "$SUITE_TMP/t13i.rc")" "design intake succeeds"
 assert_contains "$(cat "$SUITE_TMP/t13i.out")" '"kind":"decomposition-intake"' "intake emits machine-readable decomposition brief"
 assert_contains "$(cat "$SUITE_TMP/t13i.out")" '"parent_issue":12528' "intake carries parent issue correlation"
+assert_contains "$(cat "$SUITE_TMP/t13i.out")" '"origin"' "intake emits copyable graph origin lineage"
 run_cli "$SUITE_TMP/t13c.out" "$SUITE_TMP/t13c.rc" canonicalize --graph "$FIXTURES/valid.json" --out "$SUITE_TMP/canonical.json"
 assert_eq "0" "$(cat "$SUITE_TMP/t13c.rc")" "canonicalize succeeds"
 assert_file_exists "$SUITE_TMP/canonical.json" "canonical graph bytes are written"
@@ -359,6 +355,9 @@ assert_eq "0" "$(cat "$SUITE_TMP/t15r.rc")" "write-issues run succeeds"
 assert_contains "$(cat "$SUITE_TMP/gh-create.log")" 'issue create' "write-issues invokes gh issue create"
 assert_contains "$(cat "$SUITE_TMP/gh-create.log")" 'orchestration_state: blocked-holding' "child issue carries blocked/holding state"
 assert_contains "$(cat "$SUITE_TMP/gh-create.log")" 'graph sha256:' "child issue carries graph correlation"
+assert_contains "$(cat "$SUITE_TMP/gh-create.log")" 'parent design:' "child issue links back to the parent design"
+assert_contains "$(cat "$SUITE_TMP/gh-create.log")" 'parent issue: #12528' "child issue links back to the parent issue"
+assert_contains "$(cat "$STATE/run-t15/journal.json")" '"design_sha256"' "journal records the approved design hash"
 assert_contains "$(cat "$STATE/run-t15/journal.json")" 'https://github.com/example/repo/issues/801' "journal records immutable child issue x"
 CREATE_COUNT=$(grep -c 'issue create' "$SUITE_TMP/gh-create.log" || true)
 assert_eq "2" "$CREATE_COUNT" "exactly one issue per independent feature"
@@ -584,6 +583,40 @@ else
   echo "  FAIL: exactly correlated PR is not misclassified as foreign"
   FAIL=$((FAIL + 1))
 fi
+
+
+echo "=== T26: approved concurrency is immutable and a budget-capped child pauses scheduling until explicit resume ==="
+run_cli "$SUITE_TMP/t26a.out" "$SUITE_TMP/t26a.rc" approve --graph "$SUITE_TMP/independent.json" --run run-t26 --yes --max-concurrency 1
+assert_eq "0" "$(cat "$SUITE_TMP/t26a.rc")" "run-t26 approval succeeds"
+run_cli "$SUITE_TMP/t26r.out" "$SUITE_TMP/t26r.rc" run --graph "$SUITE_TMP/independent.json" --run run-t26 --max-concurrency 3
+assert_eq "0" "$(cat "$SUITE_TMP/t26r.rc")" "run-t26 first dispatch succeeds"
+if grep -q '"node_id":"y"' "$SUITE_TMP/t26r.out"; then
+  echo "  FAIL: runtime max-concurrency overrode approved concurrency 1"
+  FAIL=$((FAIL + 1))
+else
+  echo "  PASS: runtime max-concurrency cannot widen the approved concurrency envelope"
+  PASS=$((PASS + 1))
+fi
+cat > "$SUITE_TMP/receipt-t26.json" <<'JSON'
+{"schema_version":1,"run_id":"run-t26","node_id":"x","branch":"feat-orc-run-t26-x","pr":26,"merge_sha":"0123456789abcdef0123456789abcdef01234567","terminal_state":"paused-budget-capped","finished_at":"2026-11-28T00:00:00Z"}
+JSON
+run_cli "$SUITE_TMP/t26rec.out" "$SUITE_TMP/t26rec.rc" record-receipt --run run-t26 --node x --receipt "$SUITE_TMP/receipt-t26.json" --pr 26 --pr-merged false
+assert_eq "0" "$(cat "$SUITE_TMP/t26rec.rc")" "budget-capped receipt is recorded"
+assert_contains "$(cat "$SUITE_TMP/t26rec.out")" '"state":"paused-budget-capped"' "correlated budget-capped receipt preserves its classified state"
+run_cli "$SUITE_TMP/t26hold.out" "$SUITE_TMP/t26hold.rc" run --graph "$SUITE_TMP/independent.json" --run run-t26
+assert_eq "0" "$(cat "$SUITE_TMP/t26hold.rc")" "budget-capped parent run remains controlled"
+assert_contains "$(cat "$SUITE_TMP/t26hold.out")" '"budget_capped":true' "budget-capped child pauses parent scheduling"
+assert_contains "$(cat "$SUITE_TMP/t26hold.out")" '"resume_command"' "budget-capped pause emits a resume artifact"
+if grep -q '"node_id":"y"' "$SUITE_TMP/t26hold.out"; then
+  echo "  FAIL: parent dispatched independent work while budget-capped without explicit resume"
+  FAIL=$((FAIL + 1))
+else
+  echo "  PASS: parent does not dispatch independent work while budget-capped without explicit resume"
+  PASS=$((PASS + 1))
+fi
+run_cli "$SUITE_TMP/t26resume.out" "$SUITE_TMP/t26resume.rc" run --graph "$SUITE_TMP/independent.json" --run run-t26 --resume
+assert_eq "0" "$(cat "$SUITE_TMP/t26resume.rc")" "explicit budget resume succeeds"
+assert_contains "$(cat "$SUITE_TMP/t26resume.out")" '"node_id":"y"' "explicit resume permits independent work without redispatching the capped child"
 
 echo "Passed: $PASS, Failed: $FAIL"
 if [[ "$FAIL" -gt 0 ]]; then

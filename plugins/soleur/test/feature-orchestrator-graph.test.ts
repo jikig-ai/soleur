@@ -30,7 +30,16 @@ function node(id: string, extra: Record<string, unknown> = {}) {
 }
 
 function graph(nodes: unknown[], extra: Record<string, unknown> = {}) {
-  return { schema_version: 1, nodes, ...extra };
+  return {
+    schema_version: 1,
+    origin: {
+      design_path: "knowledge-base/project/specs/feat-12528-feature-decomposition/spec.md",
+      design_sha256: "059e3f3b63a73fab53f33f4c8eec2a2f7bf5960cc27b36412b18e47a86d10341",
+      parent_issue: 12528,
+    },
+    nodes,
+    ...extra,
+  };
 }
 
 describe("feature graph schema validation", () => {
@@ -47,6 +56,8 @@ describe("feature graph schema validation", () => {
     expect(validateGraph({ schema_version: 1, nodes: "x" }).ok).toBe(false);
     expect(validateGraph(graph([], { schema_version: 2 })).errors.map((e) => e.code)).toContain("schema-version");
     expect(validateGraph(graph([node("a"), node("a")])).errors.map((e) => e.code)).toContain("duplicate-node-id");
+    expect(validateGraph(graph([node("a")], { origin: undefined })).errors.map((e) => e.code)).toContain("missing-origin");
+    expect(validateGraph(graph([node("a")], { extra: true })).errors.map((e) => e.code)).toContain("unknown-field");
     expect(validateGraph(graph([node("a", { depends_on: ["missing"] })])).errors.map((e) => e.code)).toContain("unknown-dependency");
     expect(validateGraph(graph([node("a", { depends_on: ["a"] })])).errors.map((e) => e.code)).toContain("cycle");
     expect(validateGraph(graph([node("a", { depends_on: ["b"] }), node("b", { depends_on: ["a"] })])).errors.map((e) => e.code)).toContain("cycle");

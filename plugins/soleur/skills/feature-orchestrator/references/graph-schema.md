@@ -7,11 +7,16 @@ The graph is the machine-readable boundary between an approved design and child 
 ```json
 {
   "schema_version": 1,
+  "origin": {
+    "design_path": "knowledge-base/project/specs/example/spec.md",
+    "design_sha256": "<64 lowercase hex chars>",
+    "parent_issue": 12528
+  },
   "nodes": []
 }
 ```
 
-`nodes` must be non-empty. Unknown node fields are rejected so a typo cannot silently drop a safety constraint.
+`nodes` must be non-empty. Unknown top-level, origin, or node fields are rejected so a typo cannot silently drop a safety constraint. `origin` is required lineage, not optional metadata: `design_path` is the operator-supplied design locator, `design_sha256` is the exact design-input digest emitted by `intake`, and `parent_issue` is a positive integer or `null`. Approval, child issues, dispatch envelopes, and the run journal all carry this lineage so every child links back to the parent design/issue. Design paths are repository-relative display/linkage text, never shell fragments; absolute paths, whitespace, parent traversal, and shell metacharacters are rejected.
 
 ## Node fields
 
@@ -42,7 +47,7 @@ The controller CLI separates validation classes by exit code:
 | 6 | lock-busy | another live controller owns the run |
 | 7 | missing-approval | run was never approved |
 
-Defaults are max 5 features and concurrency 2. Hard stops are 10 features and concurrency 3. Cap failures are policy failures, not schema failures. Two nodes that overlap file hints or share a controlled resource are invalid policy unless one is explicitly ordered after the other through `depends_on`; the orchestrator must not synthesize hidden serialization edges.
+Defaults are max 5 features and concurrency 2. Hard stops are 10 features and concurrency 3. Cap failures are policy failures, not schema failures. Approval persists the approved concurrency/feature envelope in the journal; a later `run --max-concurrency` flag cannot widen it. Two nodes that overlap file hints or share a controlled resource are invalid policy unless one is explicitly ordered after the other through `depends_on`; the orchestrator must not synthesize hidden serialization edges.
 
 ## Node states
 
@@ -63,9 +68,9 @@ Missing or malformed evidence is fail-closed. The postmerge artifact must carry 
 
 ## Dispatch and status surfaces
 
-A dispatch envelope is versioned JSON with `schema_version: 1`, `kind: "dispatch-envelope"`, run/node identity, graph hash, immutable issue/branch/receipt keys, approved sibling set, parent linkage, allocated child caps, `harness_invoke.skill: "soleur:one-shot"`, exact args, and a merge gate naming the three required evidence classes. The controller emits but never executes envelopes. Child caps default to seats 12, CI cycles 8, fix rounds 4, and agent rounds 8; the harness passes them through unchanged. Parent tally entries count only dispatch occupancy, while child counter output is read through `pipeline-tally.sh show --branch <child-branch>` and stored as a snapshot without double counting.
+A dispatch envelope is versioned JSON with `schema_version: 1`, `kind: "dispatch-envelope"`, run/node identity, graph hash, immutable issue/branch/receipt keys, approved sibling set, parent linkage (run, graph, design hash/path, and parent issue), allocated child caps, `harness_invoke.skill: "soleur:one-shot"`, exact args, and a merge gate naming the three required evidence classes. The controller emits but never executes envelopes. Child caps default to seats 12, CI cycles 8, fix rounds 4, and agent rounds 8; the harness passes them through unchanged. Parent tally entries count only dispatch occupancy, while child counter output is read through `pipeline-tally.sh show --branch <child-branch>` and stored as a snapshot without double counting.
 
-`status` prints a human tree whose first line is:
+When a correlated child receipt reports `paused-budget-capped`, the journal records `budget_capped` plus a `budget_resume` artifact. Subsequent plain `run` invocations emit no further envelopes; only an explicit `--resume` permits independent scheduling to continue. The capped child is never redispatched by the parent: it resumes through its own child session artifact and later returns terminal evidence. `status` prints a human tree whose first line is:
 
 ```text
 run=<run-id>
