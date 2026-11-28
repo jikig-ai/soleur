@@ -441,6 +441,29 @@ identity, stale lease, denied delete, lost response, multiple receipt copies,
 open descriptors, clock skew, due-time boundary and independent observer
 failure. A model or a same-host process-kill alone is not host-loss proof.
 
+### Disposable restore and deletion rehearsal
+
+The fixture in `apps/web-platform/scripts/spike/holder_vault_restore.py`
+uses an AES-GCM encrypted synthetic receipt, private POSIX copy locations,
+and a SQLite retirement journal outside the restored directories. The
+custodian opens a registered restored copy and checks its authenticated
+contents. The journal tombstone prevents reads when the same bytes later
+reappear in quarantine. The deletion worker enumerates enrolled locations,
+checks directory and file identity, unlinks only the registered receipt,
+and syncs the directories. A fresh verifier requires a healthy journal,
+closed cooperative readers, and synced absence across all registered
+locations. The fixture uses the local Python `cryptography` package
+(verified with 50.0.1). [Authenticated encryption documentation](https://cryptography.io/en/latest/hazmat/primitives/aead/).
+
+The same-host rehearsal exercises a lost deletion reply, partial unlink,
+unavailable authority, wrong volume identity, unexpected files and a live
+reader in a separate process. Another case keeps a raw same-UID descriptor
+open after registered pathname absence. The proof therefore covers only
+registered copies and cooperating readers on the disposable host. It
+leaves independent-failure-domain operation, authority rollback, closure
+of untracked handles, deadlines, and provider-side backup and replica
+deletion open.
+
 ## Observability
 
 - **Signal:** independent-job admission, heartbeat, vault ownership conflict,

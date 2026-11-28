@@ -5123,3 +5123,28 @@
   default 2 GiB heap. Re-running with the pinned Node 22 CLI,
   `--max-old-space-size=4096`, and the incremental cache outside the
   worktree exited zero. Use the explicit heap size for the next full check.
+
+### Recovery continuation — 2026-11-28, disposable holder vault restore
+
+- The earlier POSIX fixture wrote and tombstoned a fixed file. The new
+  restore fixture uses real AES-GCM ciphertext in live, backup and quarantine
+  slots. It binds the file and directory identities in a SQLite journal
+  outside the restore set. Custody verified an authorized restore before
+  tombstoning. Reintroducing those exact bytes after erasure left the read
+  fenced and made absence unresolved. Enrollment in the owned quarantine
+  allowed scoped re-deletion and fresh absence readback.
+- Eleven cases passed, including a reader in another process, a deletion
+  worker that exited before replying, partial unlink and retry, unavailable
+  authority, hard links, wrong directory identity, and directory sync
+  failure. The original four POSIX/interruption/IPC/vault suites also
+  passed (25 tests). Mutation controls caught removing the tombstone and
+  reader gates, skipping final directory sync, and a blocking open on a
+  FIFO. The existing checked-open helper now uses a nonblocking descriptor
+  and rejects the FIFO after file-type inspection.
+- A direct same-UID reader retained bytes after the registered path was
+  deleted. The fixture reports only local registered-copy absence. The
+  hosted vault, independent identity and scheduler, deadline, uncontrolled
+  handles, physical replicas, backup copies and final CLO review still
+  require exact-substrate evidence. The rehearsal changed no migrations or
+  provider data. PR #9051 remains draft at `2cb8c6d98325`; GitHub main tops
+  out at ordinal 188.

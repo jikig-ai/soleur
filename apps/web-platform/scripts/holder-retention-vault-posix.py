@@ -28,7 +28,8 @@ def _valid_id(value):
 
 
 def _checked_file(directory, name, flags=os.O_RDONLY):
-    fd = os.open(name, flags | _FLAGS, dir_fd=directory)
+    # Open before fstat without waiting for a writer on a restored FIFO.
+    fd = os.open(name, flags | _FLAGS | os.O_NONBLOCK, dir_fd=directory)
     try:
         s = os.fstat(fd)
         if not stat.S_ISREG(s.st_mode) or s.st_uid != os.geteuid() or s.st_nlink != 1 or stat.S_IMODE(s.st_mode) != 0o600:
