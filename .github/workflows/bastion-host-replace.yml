@@ -175,10 +175,16 @@ jobs:
           printf 'AWS_ACCESS_KEY_ID=%s\n' "$KEY_ID" >> "$GITHUB_ENV"
           printf 'AWS_SECRET_ACCESS_KEY=%s\n' "$SECRET" >> "$GITHUB_ENV"
           # The DSN is the replacement's only way to report its boot (bastion.tf accepts an empty one).
+          # The CLI's stderr goes to a per-run file and never to the log: a Doppler auth error can quote the
+          # token prefix, which add-mask does not cover (infra-credentials withholds it the same way).
           dsn_rc=0
-          DSN=$(doppler secrets get SENTRY_DSN --plain 2>/tmp/doppler-dsn.err) || dsn_rc=$?
+          dsn_err="$(mktemp "${RUNNER_TEMP:?}/doppler-dsn.XXXXXXXX")"
+          DSN=$(doppler secrets get SENTRY_DSN --plain 2>"$dsn_err") || dsn_rc=$?
+          why="the secret is absent or unreadable"
+          if grep -qiE 'unauthor|invalid.*token|authentication' "$dsn_err"; then why="DOPPLER_TOKEN was rejected"; fi
+          rm -f "$dsn_err"
           if [[ "$dsn_rc" -ne 0 ]]; then
-            echo "::error::could not READ SENTRY_DSN from Doppler prd_terraform (rc=${dsn_rc}) — fail-closed. doppler stderr: $(tr '\n' ' ' </tmp/doppler-dsn.err | tail -c 300)"
+            echo "::error::could not READ SENTRY_DSN from Doppler prd_terraform (rc=${dsn_rc}) — fail-closed. ${why} (the CLI's stderr is withheld). Nothing was planned or destroyed."
             exit 1
           fi
           if [[ -z "$DSN" ]]; then
@@ -474,8 +480,8 @@ jobs:
 
       - name: Dispatch summary
         id: summary
+        # No working-directory: Require main refuses before the checkout, when that directory does not exist.
         if: always()
-        working-directory: ${{ env.INFRA_DIR }}
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
           REASON: ${{ inputs.reason }}
@@ -499,13 +505,15 @@ jobs:
             refused_no_preids) po="**power-off REFUSED: the pre-apply id set was missing or malformed.** Check the Hetzner project for which soleur-bastion is this run's." ;;
             failed) po="**power-off FAILED — the replacement may be running.** Power it off in the Hetzner console now (Servers > soleur-bastion > Power > Power off)." ;;
             not_needed) po="Ready: no power-off was needed." ;;
-            *) po="Power-off: no verdict recorded (boot-verify did not run to completion)." ;;
+            "") po="Power-off: no verdict recorded (boot-verify did not run to completion)." ;;
+            *) po="**power-off: UNKNOWN verdict (boot-verify recorded a result this summary does not map) — the replacement may be running.** Power it off in the Hetzner console now." ;;
           esac
           case "${COMMENT_RESULT}" in
             posted) cm="The run was commented on #9421." ;;
             failed) cm="**The #9421 comment did NOT post**; post the run URL there by hand." ;;
             no_token) cm="No comment was posted to #9421 (GH_TOKEN unset)." ;;
-            *) cm="" ;;
+            "") cm="" ;;
+            *) cm="**#9421 comment: UNKNOWN verdict**; check the issue by hand." ;;
           esac
           # The cancel step's own verdict, one line each (a REFUSED power-off is not a FAILED one).
           case "${CANCEL_POWEROFF}" in
@@ -531,7 +539,7 @@ jobs:
               doc="${PLAN_DIR:-${RUNNER_TEMP}}/hetzner-servers-after.json"
               _bbv_servers_doc "$doc" >/dev/null 2>&1 || doc=-
               st=unread
-              if sl="$(doppler run --preserve-env -p soleur -c prd_terraform -- terraform state list 2>/dev/null)"; then
+              if sl="$(cd "${GITHUB_WORKSPACE}/${INFRA_DIR}" 2>/dev/null && doppler run --preserve-env -p soleur -c prd_terraform -- terraform state list 2>/dev/null)"; then
                 st=0
                 if grep -qx 'hcloud_server.bastion' <<<"$sl"; then st=1; fi
               fi
