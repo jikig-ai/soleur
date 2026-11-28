@@ -681,7 +681,7 @@ tests/scripts/audit-bot-codeql-coverage	816	measured
 tests/scripts/audit-ruleset-bypass	4049	measured
 tests/scripts/bastion-boot-verify	1530	measured
 tests/scripts/bastion-host-birth-gate	5196	measured
-tests/scripts/bastion-host-replace-gate	16200	measured
+tests/scripts/bastion-host-replace-gate	27000	estimate
 tests/scripts/bastion-host-replace-workflow	234924	estimate
 tests/scripts/betterstack-absence-classifier	54	measured
 tests/scripts/betterstack-ingest-probe	89	measured

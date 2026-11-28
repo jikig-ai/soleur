@@ -11580,7 +11580,7 @@ describe("bastion: one resource list, pinned to the birth job and the exclusions
       expect(bwfText.length).toBeGreaterThan(0);
       const c = stripComments(caller);
       expect(c).toMatch(new RegExp(`^\\s*if: github\\.event_name == 'workflow_dispatch' && inputs\\.apply_target == '${route.target}'\\s*$`, "m"));
-      expect(c).toMatch(new RegExp(`^\\s*uses: \\./\\.github/workflows/${route.file.replace(/\./g, "\\.")}\\s*$`, "m"));
+      expect(c).toMatch(new RegExp(`^\\s*uses: \\./\\.github/workflows/${escapeRe(route.file)}\\s*$`, "m"));
       for (const k of route.inputs) expect(c).toMatch(new RegExp(`^\\s*${k}: \\$\\{\\{ inputs\\.${k} \\}\\}\\s*$`, "m"));
       // Secrets by name, never `secrets: inherit` (the git-data root-token census allows inherit only on
       // the release callers): every secret the callee declares, the environment-only one included.
