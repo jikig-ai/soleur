@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "origin": {
-    "design_path": "knowledge-base/project/specs/feat-12528-feature-decomposition/spec.md",
-    "design_sha256": "059e3f3b63a73fab53f33f4c8eec2a2f7bf5960cc27b36412b18e47a86d10341",
+    "design_path": "plugins/soleur/test/fixtures/feature-orchestrator/design.md",
+    "design_sha256": "175d5be0fedfc5eda4816b64eafc4607265eef1daae98755e5f4364f55a8ce2f",
     "parent_issue": 12528
   },
   "nodes": [

@@ -117,7 +117,7 @@ fi
 
 echo "=== T8: mock harness prototype executes envelopes noninteractively and propagates child caps/tally telemetry ==="
 cat > "$FIXTURES-independent.tmp.json" <<'JSON'
-{"schema_version":1,"origin":{"design_path":"knowledge-base/project/specs/feat-12528-feature-decomposition/spec.md","design_sha256":"059e3f3b63a73fab53f33f4c8eec2a2f7bf5960cc27b36412b18e47a86d10341","parent_issue":12528},"nodes":[
+{"schema_version":1,"origin":{"design_path":"plugins/soleur/test/fixtures/feature-orchestrator/design.md","design_sha256":"175d5be0fedfc5eda4816b64eafc4607265eef1daae98755e5f4364f55a8ce2f","parent_issue":12528},"nodes":[
 {"id":"x","title":"Ship x","scope":"Implement x","exclusions":[],"depends_on":[],"file_hints":["x/"],"acceptance":["x passes"],"shared_resources":[]},
 {"id":"y","title":"Ship y","scope":"Implement y","exclusions":[],"depends_on":[],"file_hints":["y/"],"acceptance":["y passes"],"shared_resources":[]}
 ]}
@@ -301,7 +301,7 @@ else
 fi
 
 echo "=== T13: design intake emits a decomposition brief and canonicalize writes canonical graph bytes ==="
-run_cli "$SUITE_TMP/t13i.out" "$SUITE_TMP/t13i.rc" intake --design knowledge-base/project/specs/feat-12528-feature-decomposition/spec.md --parent-issue 12528
+run_cli "$SUITE_TMP/t13i.out" "$SUITE_TMP/t13i.rc" intake --design plugins/soleur/test/fixtures/feature-orchestrator/design.md --parent-issue 12528
 assert_eq "0" "$(cat "$SUITE_TMP/t13i.rc")" "design intake succeeds"
 assert_contains "$(cat "$SUITE_TMP/t13i.out")" '"kind":"decomposition-intake"' "intake emits machine-readable decomposition brief"
 assert_contains "$(cat "$SUITE_TMP/t13i.out")" '"parent_issue":12528' "intake carries parent issue correlation"
