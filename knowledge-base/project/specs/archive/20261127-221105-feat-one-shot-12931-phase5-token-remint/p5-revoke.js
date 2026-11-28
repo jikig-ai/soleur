@@ -41,15 +41,17 @@
 // with old_id, active, named as the same key's token with a date no later than retire_name's.
 //
 // FLOW. First stop any trace an earlier run_code call started and refuse `tampered`, before any request, a
-// page.request that is not the context's own or carries an own post or delete (p5-mint.js step 0). Then goto
+// page.request that is not the context's own or carries an own post, delete, fetch or _innerFetch (p5-mint.js
+// step 0). Then goto
 // https://dash.cloudflare.com/profile/api-tokens (a page not reloaded since sign-in listed 0 tokens on
 // 2026-11-26) and wait up to 15 s for window.bootstrap.atok, which the dashboard sets after DOMContentLoaded
 // (measured 2026-11-28); in-page list of every page (a page shorter than per_page ends it unless
 // result_info.total_count says more; 20 pages without an end refuses `listing`), with window.bootstrap.atok as
 // `x-atok` plus `x-cross-site-security: dash`, the headers of the 2026-11-26 deletes that returned 200 (#12931
 // comment 7203873359); Node-side page.request.delete, no redirect followed, 30 s timeout (an in-page fetch DELETE
-// got an HTML 403 from the dashboard edge, measured 2026-11-26). Only 200 with success:true is a delete; the
-// read-back is section 7 step 3, outside this body.
+// got an HTML 403 from the dashboard edge, measured 2026-11-26). Only 200 with success:true is a delete. What
+// confirms it is outside this body: mode revoke, the section 7 step 3 read-back; mode retire, section 12 step 4
+// decides (SOLEUR_P5_PREV is the old token there, never the retired one, so no read-back names it).
 //
 // ENDPOINTS (dash.cloudflare.com/api/v4 proxies the public v4 API with the session):
 //   GET    /user/tokens?page=&per_page=                 developers.cloudflare.com/api/resources/user/subresources/tokens/methods/list/
@@ -66,10 +68,11 @@
 //   {matches:<n>}                      n != 1 tokens carry the pin prefix (0: this login does not own it -- ask
 //                                      the operator to sign in as the owner); nothing deleted
 //   {status, contentType, success}     the list failed (success:false, nothing deleted) or the DELETE answered
-//                                      (success:true only for 200 + JSON success:true; false: it MAY still exist)
+//                                      (success:true only for 200 + JSON success:true; false: it MAY still exist,
+//                                      and the error line below says what decides)
 //   {error:<e.name>}                   a thrown error (e.message may carry the request; never returned); a
-//                                      DELETE may have been sent if the throw came after the list (the read-back
-//                                      decides)
+//                                      DELETE may have been sent if the throw came after the list (mode revoke: the
+//                                      section 7 step 3 read-back decides; mode retire: section 12 step 4 decides)
 // Never returned or logged: the atok, a full token id, a token value, e.message. A final guard drops any
 // return that breaks this allowlist to {error:"ShapeError"}.
 (args) => async (page) => {
@@ -182,7 +185,8 @@
   try {
     await page.context().tracing.stop().catch(() => {});
     const rq = page.request;
-    if (rq !== page.context().request || Object.hasOwn(rq, 'post') || Object.hasOwn(rq, 'delete')) {
+    if (rq !== page.context().request
+      || ['post', 'delete', 'fetch', '_innerFetch'].some((k) => Object.hasOwn(rq, k))) {
       return safe({ refused: 'tampered' });
     }
     await page.goto(`${DASH}/profile/api-tokens`, { waitUntil: 'domcontentloaded' });

@@ -93,6 +93,7 @@ the step needs); `patterns/mutation-score-is-not-predicate-correctness.md` (esca
    oracle requires equality both ways)
 8. `plugins/soleur/agents/engineering/infra/infra-security.md` (one sentence, ruling G)
 9. `.claude/hooks/grep-q-pipe-guard.test.sh` (review: the bootstrap suite's `jq` shim needs a pass-through row)
+10. `knowledge-base/engineering/operations/runbooks/inngest-server.md` (review: the `account-owned-unsupported` route)
 
 ## Files to Create
 
@@ -103,6 +104,8 @@ None.
 None (queried 2026-11-28 for each path above).
 
 ## Implementation Phases
+
+The review rulings (the `Review:` rows of `decision-challenges.md`) supersede this section where they differ.
 
 Write the failing rows first in each phase (`cq-write-failing-tests-before`). Mutants live in the Guard Contract
 matrices; the phases list rows only.

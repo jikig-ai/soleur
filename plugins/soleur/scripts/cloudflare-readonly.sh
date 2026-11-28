@@ -111,9 +111,9 @@
 #
 # account-owned-unsupported (GET reads only, ruling D of #13137): HTTP 400 with a numeric errors[0].code of 1011. Measured 2026-11-28 on the
 # Page Rules endpoint with an account-owned token; that 1011 means the same on the other GET endpoints is unverified, and a 1011 on a
-# user-owned token reopens ruling D. What to do (any GET read): it is an owner fault, not a scope fault, so never re-mint with more groups.
-# C: re-mint user-owned per cloudflare-old-login-token-remint.md, after the token verifies at `/accounts/<id>/tokens/verify` (account-owned).
-# Any other check: stop, CTO ruling.
+# user-owned token reopens ruling D. What to do (any GET read): never re-mint with more groups on it. C: with a token that verifies at
+# `/accounts/<id>/tokens/verify`: an owner change, stop for a CTO ruling (CTO B), then re-mint user-owned per
+# cloudflare-old-login-token-remint.md. Any other check, or a user-owned token: stop, CTO ruling (CTO D).
 #
 # Exit codes: 0 ok | 10 no-credential | 11 token-invalid / token-lacks-scope (401, 403), account-owned-unsupported (400) | 14 not-found, api-error, no-zone-access,
 #   upstream-error (429, 5xx, other non-2xx, curl failure), bad-response or no-tool | 64 usage or refused source / token

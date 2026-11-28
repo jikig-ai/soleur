@@ -75,7 +75,8 @@
 //   {refused:"args:<field>"}                   a bad argument (field object, unknown, or the field's name)
 //   {refused:"origin"}                         the page is not on https://dash.cloudflare.com
 //   {refused:"groups", matches:<n>}            only n of the asked names resolved to exactly one group
-//   {refused:"tampered"}                       page.request is not the context's own or is patched; no request sent
+//   {refused:"tampered"}                       page.request is not the context's own, or carries an own post, delete,
+//                                              fetch or _innerFetch; no request sent
 //   {refused:"listing"}                        the token list did not end within 20 pages, or (owner user) it is
 //                                              empty or has a row without an id
 //   {refused:"old-owner-login", matches:<n>}   owner user: n listed tokens start with a refuse_ids prefix
@@ -320,12 +321,14 @@
   try {
     // 0. the session itself (CTO R2, 2026-11-28): an earlier run_code call shares this `page`. Stop any trace it
     //    started (a trace records request and response bodies), and refuse, before any request, a page.request
-    //    that is not the context's own or that carries an own post/delete (a monkey-patch). `page.request` is an
-    //    own property by design (playwright-core 0.0.78 sets it in the Page constructor); a patched PROTOTYPE is
-    //    invisible from here, so the runbook restarts the MCP server before the sitting.
+    //    that is not the context's own or that carries an own post, delete, fetch or _innerFetch (a monkey-patch:
+    //    post and delete call fetch, which calls _innerFetch). `page.request` is an own property by design
+    //    (playwright-core 0.0.78 sets it in the Page constructor); a patched PROTOTYPE is invisible from here, so
+    //    the runbook restarts the MCP server before the sitting.
     await page.context().tracing.stop().catch(() => {});
     const rq = page.request;
-    if (rq !== page.context().request || Object.hasOwn(rq, 'post') || Object.hasOwn(rq, 'delete')) {
+    if (rq !== page.context().request
+      || ['post', 'delete', 'fetch', '_innerFetch'].some((k) => Object.hasOwn(rq, k))) {
       return safe({ refused: 'tampered' });
     }
     await page.goto(`${DASH}/profile/api-tokens`, { waitUntil: 'domcontentloaded' });
