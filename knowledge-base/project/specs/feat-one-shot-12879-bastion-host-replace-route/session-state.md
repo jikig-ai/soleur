@@ -38,3 +38,12 @@
 - Status: complete (implementation by one delegated agent, lead verified)
 - Affected gate: rc=1 under contention (load 27). Own defect fixed: missing weight row for the new suite. Isolated re-runs green: tmp-purge, check-deps-adapter-drift, ci-head-verdict, lint-orphan-test-suites rows 19-40, decide-boundary, c4-render-argv-fixture, sandbox-wrapped-command-runtime, compound-promote-create-persist. redirect-tombstones and roster-entry-gate were red because the shared repo had been made shallow (tracked class 8607); unshallowed, both green. pencil-adapter-stub-repl two-sessions hang is tracked in 12853. approval-guard1-mutation timed out at 580s under load (UNRESOLVED, contention); CI required test context is the merge gate.
 - Apply workflow bytes after rebase: 487285
+
+## Review Phase
+
+- Status: complete. Panel 9/9 (design pass 2, panel 7), tier none. Trailers af4de716d9 (Reviewed-Coverage full 9/9) and f6c4248997 (fix round full 4/4, range dbdf69153d..c45b5c187f).
+- CTO rulings Q-R1..Q-R10 recorded in decision-challenges.md (the 2nd and last CTO spawn).
+- Fix rounds: 2, then one verification seat. Its two P2 survivors were siblings of round 2, so the class was closed and the suite's residuals stated (commit f914b39541); the lead verified with 2 sandboxed mutants, both RED. No third seat round.
+- Filed #13127 (not-ready comment target off epic #9421). Updated the #9421 checklist; carry-overs on #13113; gate note on #12867.
+- Known: the shared .git/config has core.hooksPath=/dev/null (since 2026-11-19 at the latest; not set by this session). Lints run by hand: lint-infra-no-human-steps, markdownlint, shellcheck, actionlint.
+- Pre-existing wontfix: raw dispatch input echoed into ::error:: in other apply-workflow routes.
