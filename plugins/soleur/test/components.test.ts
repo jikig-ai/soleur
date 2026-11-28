@@ -314,6 +314,7 @@ const AUTONOMOUS_LOOP_SKILLS = [
   "resolve-pr-parallel",
   "work",
   "one-shot",
+  "feature-orchestrator",
   "eval-harness",
 ];
 

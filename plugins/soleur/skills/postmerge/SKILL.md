@@ -581,6 +581,29 @@ drive-by edit to a SIBLING feature's in-flight spec — verify the dir belongs t
 edit (`git checkout origin/main -- <path>` then commit) rather than `git mv`-ing another feature's dir. Like Phases 5.6/5.7
 it never blocks the "done" verdict; the signal is for immediate operator attention, not rollback.
 
+## Phase 5.9: Machine-readable verification artifact (BLOCKING for orchestrated children)
+
+Before the Phase 6 issue comment, write the postmerge result as atomic JSON. If `.soleur/orchestrated-child.json` exists in the child worktree, read `orchestrator_postmerge_path` from it and write exactly there. Otherwise write `.soleur/postmerge/pr-<number>-verification.json` in the current worktree. Create the parent directory first, write to a sibling temporary file, then rename. Never include secrets, signed URLs, bearer tokens, or raw transcripts.
+
+Required schema:
+
+```json
+{
+  "schema_version": 1,
+  "pr": 123,
+  "branch": "feat-example",
+  "merge_commit": "40-hex-sha",
+  "status": "pass",
+  "ci_on_main": "pass",
+  "production_health": "pass|skipped|failed",
+  "live_verification": "pass|skipped|cant-run|unverified",
+  "verified_at": "RFC3339 timestamp",
+  "blocking_failures": []
+}
+```
+
+`status` is `pass` only when every blocking verification needed for this PR passed or was explicitly inapplicable; otherwise it is `fail`. `live_verification: "skipped"` is acceptable only under the same conditions that permit the prose summary to print SKIPPED. Malformed, missing, or secret-bearing artifact content is a verification failure. For an orchestrated child this artifact is part of the parent merge gate: issue closure, the prose Phase 6 comment, and the Phase 7 summary do not substitute for it.
+
 ## Phase 6: Update Issue and Compound
 
 If the PR body contained `Closes #N`, update the linked issue with verification results:
@@ -598,6 +621,7 @@ gh issue comment <issue-number> --body "Post-merge verification complete for PR 
 - Live verification: <PASS/FAIL/CANT-RUN:reason/SKIPPED/UNVERIFIED:capability> (blocking in CI, #5463)
 - Sole-copy read-back: <protected/not-protected/volume-gone/read-failed/missing-token/no word/SKIPPED> (report-only, #9879)
 - KB archival read-back: <clean/verbatim rows> (report-only)
+- Verification artifact: <absolute-path> (status=<pass/fail>)
 "
 ```
 
@@ -626,6 +650,7 @@ Browser verification: <PASSED/SKIPPED/DELEGATED-TO-LIVE-VERIFY>
 Live verification: <PASS/FAIL/CANT-RUN:reason/SKIPPED/UNVERIFIED:capability> (blocking in CI, #5463)
 Sole-copy read-back: <protected/not-protected/volume-gone/read-failed/missing-token/no word/SKIPPED> (report-only, #9879)
 KB archival read-back: <clean/verbatim rows> (report-only)
+Verification artifact: <absolute-path> (status=<pass/fail>)
 Feature-tweet draft: <path + "flip publish_date + status: scheduled to publish" / CATCH-UP: run soleur:feature-tweet #N / NONE — ineligible>
 ```
 

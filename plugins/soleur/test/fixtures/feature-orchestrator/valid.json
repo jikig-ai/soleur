@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "nodes": [
+    {
+      "id": "a",
+      "title": "Ship alpha",
+      "scope": "Implement alpha behind its declared file boundary",
+      "exclusions": [],
+      "depends_on": [],
+      "file_hints": ["plugins/soleur/skills/alpha/"],
+      "acceptance": ["alpha preview exits zero"],
+      "shared_resources": []
+    },
+    {
+      "id": "b",
+      "title": "Ship beta",
+      "scope": "Implement beta after alpha",
+      "exclusions": [],
+      "depends_on": ["a"],
+      "file_hints": ["plugins/soleur/skills/beta/"],
+      "acceptance": ["beta preview exits zero"],
+      "shared_resources": []
+    }
+  ]
+}

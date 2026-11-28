@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "nodes": [
+    {"id":"a","title":"A","scope":"A","exclusions":[],"depends_on":[],"file_hints":["a"],"acceptance":["a"],"shared_resources":[]},
+    {"id":"b","title":"B","scope":"B","exclusions":[],"depends_on":[],"file_hints":["b"],"acceptance":["b"],"shared_resources":[]},
+    {"id":"c","title":"C","scope":"C","exclusions":[],"depends_on":[],"file_hints":["c"],"acceptance":["c"],"shared_resources":[]},
+    {"id":"d","title":"D","scope":"D","exclusions":[],"depends_on":[],"file_hints":["d"],"acceptance":["d"],"shared_resources":[]},
+    {"id":"e","title":"E","scope":"E","exclusions":[],"depends_on":[],"file_hints":["e"],"acceptance":["e"],"shared_resources":[]},
+    {"id":"f","title":"F","scope":"F","exclusions":[],"depends_on":[],"file_hints":["f"],"acceptance":["f"],"shared_resources":[]}
+  ]
+}

@@ -1,0 +1,81 @@
+---
+name: feature-orchestrator
+description: "This skill should be used when decomposing a design into dependency-aware features and fanning them out through one-shot."
+---
+
+# Feature Orchestrator
+
+`feature-orchestrator` is an internal, unrouted composition layer. It decomposes one already-approved design into a small dependency-aware feature graph, obtains exact-byte operator approval, emits dispatch envelopes for `soleur:one-shot`, and reconciles machine-verifiable child completion. It is not routed from `soleur:go`, is not registered as a workflow-fidelity pipeline stage, and does not replace `soleur:one-shot`.
+
+## Clean-room provenance boundary
+
+This skill implements only the design approved for this repository. Do not retrieve, inspect, copy, paraphrase, or re-derive upstream inspiration, source code, prompts, schemas, tests, or expressive material. If provenance is requested, cite ADR-333 and state that the implementation is independent clean-room work.
+
+## Cost and tally
+
+<decision_gate>
+**API budget.** Each dispatched child is a full `soleur:one-shot` pipeline run. A five-feature graph can therefore multiply the normal 30–90 minute plan → work → review → ship cost by five, before parent reconciliation and retries. Soleur does not bill or proxy these calls — Anthropic does, against the key in your session. The Soleur LICENSE (BSL 1.1) disclaims warranty for runtime cost; you operate this loop against your own budget. `stop-scheduling` prevents new dispatch but does not cancel active children or their residual spend.
+</decision_gate>
+
+Before the first dispatch envelope is executed, run:
+
+```bash
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/pipeline-tally.sh" init
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/pipeline-tally.sh" gate agent_rounds
+```
+
+Before every child dispatch, run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/pipeline-tally.sh" gate agent_rounds`; after each child invocation is accepted by the harness, run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/pipeline-tally.sh" incr agent_rounds`. Child pipelines own their own counters; read them with `pipeline-tally.sh show --branch <child-branch>` as telemetry and never add them into the parent ledger.
+
+## Operating contract
+
+1. **Intake.** Start from an approved design, plan, or spec already present in the repository. Produce a graph JSON document conforming to [references/graph-schema.md](references/graph-schema.md). The graph is machine input, not prose: every feature needs a safe lowercase id, scope, exclusions, dependency ids, file hints, acceptance criteria, and controlled-resource declarations.
+2. **Validate before side effects.** Run:
+
+   ```bash
+   node "${CLAUDE_PLUGIN_ROOT}/skills/feature-orchestrator/scripts/feature-orchestrator.mjs" preview \
+     --graph <graph.json> --run <run-id>
+   ```
+
+   Exit 2 is schema validation; exit 3 is policy validation. Either outcome is terminal before GitHub issues, branches, worktrees, or child pipelines are created. Overlapping file hints or shared controlled resources must be resolved by an explicit dependency edge; never silently serialize overlapping children.
+3. **Preview exactly what will be published.** Show the operator the preview's graph hash, public-write hash, child issue titles/bodies, sibling set, concurrency, caps, and cost disclosure. The controlled parallel-dispatch prototype is the two-node noninteractive fixture covered by `plugins/soleur/test/feature-orchestrator-graph.test.sh`; until a harness-specific live prototype has proven two independent resumable children, execute envelopes sequentially even when the graph permits concurrency. Say `parallelism: degraded-sequential` rather than claiming parallel execution.
+4. **Approve exact bytes.** After explicit operator approval, run:
+
+   ```bash
+   node "${CLAUDE_PLUGIN_ROOT}/skills/feature-orchestrator/scripts/feature-orchestrator.mjs" approve \
+     --graph <graph.json> --run <run-id> --yes
+   ```
+
+   Approval binds the SHA-256 of canonical graph bytes and the exact public-write bytes. Any mutation invalidates approval. Dispatch refuses `approval-hash-mismatch`; do not patch the journal or reuse the old hash.
+5. **Create immutable child issues and emit envelopes.** Run:
+
+   ```bash
+   node "${CLAUDE_PLUGIN_ROOT}/skills/feature-orchestrator/scripts/feature-orchestrator.mjs" run \
+     --graph <graph.json> --run <run-id> --write-issues
+   ```
+
+   The controller creates at most one child issue per approved feature when `--write-issues` is present, journals the idempotency key before dispatch state is exposed, and emits explicit dispatch envelopes. The controller does not invoke a child skill. You, the harness supervisor, must read each envelope and invoke `soleur:one-shot` with exactly the envelope's `harness_invoke.args` through the active harness. Do not widen the brief, add unrelated work, or invoke a different pipeline.
+6. **Supervise.** Repeat this loop: reconcile child state → reserve capacity → emit or execute the next envelope → wait/wake → record the result. Active children are independent `one-shot` runs; do not edit their branches from the parent. The parent ledger is authoritative only for active slots, approved dispatch count, and retry count.
+7. **Merge gate.** A prerequisite is complete only when all three are true: its child PR is merged, its machine-readable postmerge verification artifact exists and reports `status: "pass"`, and a terminal receipt correlates exactly by run id, node id, branch, and PR. Child issue closure is informational and is never sufficient evidence. Missing or malformed evidence is fail-closed, not success.
+8. **Record completion.** After a child terminates, run `record-receipt` with the receipt path, PR number, merge state, and postmerge artifact path. Transport failure, missing evidence, and timeout produce `unaccounted`; negative or malformed evidence produces `failed-permanent`. Never auto-retry a side-effecting child. A terminal failure recursively marks descendants `skipped-blocked`; `unaccounted` blocks descendants pending reconciliation.
+9. **Status.** Use `status --run <run-id>` for the operator-facing tree and `status --run <run-id> --json` for machine consumers. The JSON shape is versioned by `schema_version: 1`.
+10. **Stop scheduling.** `stop-scheduling --run <run-id>` only prevents new envelopes. Report its `active_children=` and residual-spend disclosure verbatim. Never claim cancellation, branch cleanup, or spend cessation for active children.
+11. **Resume.** Resume by rerun of `run` with the same run id and unchanged graph. Matching keys are run id, graph hash, feature id, child issue, branch, worktree, PR, merge SHA, and receipt. A modified graph hash refuses resume. Exact-key orchestrated artifacts may be adopted; foreign collisions stop the node as `unaccounted` until reconciled.
+
+## Scope containment
+
+Before merge, compare the child PR's changed paths with the child node's `file_hints` and `exclusions` using `verifyScopeContainment` from `lib/feature-graph.mjs`. Out-of-scope paths block merge. Missing coverage of an acceptance-critical declared path is a completion-insufficiency signal, not automatic success. Testimony does not substitute for the merged diff plus machine-readable evidence.
+
+## Failure handling
+
+- Schema or policy failure: stop before external writes.
+- Secret-scan failure: no approval artifact and no public write.
+- Approval/hash mismatch: refuse dispatch; require fresh validation, preview, hash, and approval.
+- Lock busy: one controller instance owns the run; do not force-remove a live lock.
+- Transport failure or crash after issue creation: reconcile from immutable issue, branch, PR, receipt, and journal keys; mark `unaccounted` rather than guessing.
+- Budget cap: write `paused-budget-capped`, preserve the journal, and do not emit further envelopes.
+
+## v1 boundaries
+
+- No live fan-out is executed by the implementation PR. Validation uses mocks and fixtures only.
+- No `/go` routing, workflow-fidelity pipeline registration, server-side service, or replacement pipeline.
+- No silent dependency synthesis, retry of side-effecting children, direct child-skill invocation by the controller, or success claim from issue closure alone.

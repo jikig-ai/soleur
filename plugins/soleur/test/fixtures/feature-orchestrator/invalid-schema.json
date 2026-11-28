@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "nodes": [
+    {
+      "id": "bad;rm",
+      "title": "Unsafe",
+      "scope": "Unsafe id",
+      "exclusions": [],
+      "depends_on": [],
+      "file_hints": [],
+      "acceptance": ["none"],
+      "shared_resources": []
+    }
+  ]
+}
