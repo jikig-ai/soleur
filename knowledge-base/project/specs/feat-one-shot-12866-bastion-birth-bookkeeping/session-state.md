@@ -23,3 +23,6 @@ cto_spawns=1
 - constraint: no git stash
 - constraint: Ref #12866, never Closes; do not close #12866 while #12879 is open
 - constraint: do not touch #12937
+- ci-is-the-gate: continue through QA, compound and ship and rely on CI instead of local affected test gate
+
+Review: complete, coverage full 4/4, fix round full 4/4, no open P1/P2. QA: 2/2. Local affected gate: stopped by the operator, no verdict.
