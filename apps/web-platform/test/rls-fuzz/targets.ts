@@ -95,6 +95,10 @@ export const EXCLUDED_ISOLATION: Record<string, string> = {
     "private one-use notice ledger (mig 175): RLS ENABLED with ZERO policies and ALL direct table privileges revoked from anon/authenticated/service_role; only scoped SECURITY DEFINER RPCs can access it. A tenant SELECT positive control is schema-impossible; disposable PostgreSQL coverage in migration-171-codex-history-transfer-ack.integration.test.ts verifies a stored issuance and direct-access denial, while rls-rpc.integration.test.ts attacks the authenticated acknowledgment RPC.",
   dsar_export_jobs:
     "GDPR DSAR export jobs, user-keyed (auth.uid()=user_id), SELECT-only policy → now fuzzed on SELECT-USING (owner sees, co-member denied) in rls-excluded-deepened; INSERT default-denied (no INSERT policy) so no write-forge",
+  dsar_export_proofs:
+    "DSAR step-up proofs (migration 191): zero policies and zero direct API-role grants. Catalog grant parity checks direct denial, and the disposable admission fixture exercises proof binding and redemption through service-only RPCs.",
+  dsar_notice_snapshots:
+    "DSAR request-time snapshots (migration 191): zero policies and zero direct API-role grants. Catalog grant parity checks direct denial, and the disposable admission fixture exercises snapshot reads bound to the job, subject, workspace and claim.",
   workspace_egress_audit_rollup:
     "egress audit rollup (mig 162, #9545 PR1): RLS ENABLED with ZERO policies and ALL privileges revoked from anon/authenticated (service-role RPC writes only, nothing reads in PR1) -> every authenticated read or write is denied by grant, fuzzed in egress-audit-rollup.integration.test.ts (members of both workspaces denied 42501 with a service-role positive control). PR2 (mig 177) does NOT add a member SELECT policy: members read only through the get_egress_audit_summary RPC. #11238 (mig 183) adds a second read function, get_egress_audit_window_summary, with a 24h/7d/30d window and the same membership-first contract; still no member SELECT policy and no table grant, so this table stays an excluded, zero-policy target (ADR-288 amendments).",
   approval_request:
