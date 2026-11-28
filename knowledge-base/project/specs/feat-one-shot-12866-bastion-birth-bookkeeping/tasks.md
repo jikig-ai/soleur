@@ -1,0 +1,24 @@
+---
+lane: cross-domain
+---
+
+# Tasks — record the soleur-bastion birth (Ref #12866)
+
+Exact replacement texts are in `knowledge-base/project/plans/2026-11-28-chore-bastion-birth-bookkeeping-plan.md`.
+
+## 1. Edits
+
+- [ ] 1.1 Archived bastion plan: tick AC9 and append the evidence, keep its closing sentence
+- [ ] 1.2 `expenses.md`: two rows to `active | 2026-11-28`, prose, `last_updated`; markers and amounts unchanged
+- [ ] 1.3 `cost-model.md`: two COGS rows, subtotal 367.04, dated note, `last_updated`
+- [ ] 1.4 `runbooks/bastion-host.md`: the `State` line
+- [ ] 1.5 `scripts/encryption-posture-ledger.json`: `live_verification` text
+
+## 2. Verification
+
+- [ ] 2.1 AC1 to AC6 (checker exits 1 on main too: compare counts, not the exit code)
+
+## 3. Post-merge (lead)
+
+- [ ] 3.1 Comment on #12866: stays open until #12879 lands
+- [ ] 3.2 Comments on #13111 and #12879 carrying the deferred C4 text
