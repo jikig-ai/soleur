@@ -111,7 +111,7 @@ Cost is bounded at roughly five authenticated reads for the normal path (run lis
 
 ### Enrollment
 
-Post-merge, create a new tracker issue titled `follow-through: weekly machinery-drain actor-gate verification` with labels `follow-through` and `meta/machinery`, milestone `Post-MVP / Later`, close criteria in prose, and this unfenced column-0 directive:
+Post-merge, create a new tracker issue titled `follow-through: weekly machinery-drain actor-gate verification` with labels `follow-through`, `meta/machinery`, and `keep-open`, milestone `Post-MVP / Later`, close criteria in prose, and this unfenced column-0 directive. The `keep-open` label is required only while the tracker is open: without it the tracker enters the same meta/machinery drain population it exists to verify, a drain-population self-reference that could close the verifier before the probe evidence bar is met:
 
 ```html
 <!-- soleur:followthrough
@@ -258,7 +258,7 @@ discoverability_test:
 - [ ] `scripts/followthroughs/machinery-drain-actor-gate-13122.test.sh` uses synthesized fixtures, includes all mutation-matrix rows, and passes locally; probe/lint suites pass (`lint-followthrough-varq-ban.sh`, followthrough exec-bit/predicate parity as applicable).
 - [ ] `scripts/test-all.sh` registers the suite and `suite-shard-legs.tsv`/`suite-durations.tsv` are regenerated with the documented incremental command.
 - [ ] A read-only sweeper dry-run on the branch completes and the run log shows the probe parse/exit line with no missing-secret error.
-- [ ] Post-merge, a new issue is created with label `follow-through`, the exact column-0 unfenced directive, `earliest=2026-11-30T18:00:00Z`, and `secrets=GH_TOKEN`; #13122 is then closed with a comment naming that tracker.
+- [ ] Post-merge, a new issue is created with labels `follow-through`, `meta/machinery`, and `keep-open`, milestone `Post-MVP / Later`, the exact column-0 unfenced directive, `earliest=2026-11-30T18:00:00Z`, and `secrets=GH_TOKEN`; #13122 is then closed with a comment naming that tracker.
 - [ ] `.github/workflows/scheduled-followthrough-sweeper.yml` is not edited because `GH_TOKEN` is already bound.
 
 ## Test Scenarios
@@ -292,7 +292,7 @@ discoverability_test:
 
 ### Phase 3 — Post-merge enrollment
 
-1. Create the new tracker issue with labels `follow-through` and `meta/machinery`, milestone `Post-MVP / Later`, and the directive exactly as specified.
+1. Create the new tracker issue with labels `follow-through`, `meta/machinery`, and `keep-open`, milestone `Post-MVP / Later`, and the directive exactly as specified.
 2. Verify `gh issue view <tracker> --json labels,body` shows label + unfenced column-0 directive.
 3. Close #13122 with a comment naming the tracker and dry-run evidence. Do not close the new tracker; the probe closes it only on PASS.
 

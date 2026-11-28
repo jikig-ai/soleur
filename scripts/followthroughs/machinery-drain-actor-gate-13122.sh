@@ -12,8 +12,8 @@
 #     `##[error]Action failed ... Workflow initiated by non-human actor` line;
 #   * read the exact per-step log of `Update the standing measurement issue`
 #     and find the emitted `updated standing issue #9508` line;
-#   * find a correlated github-actions[bot] comment on #9508 within fifteen
-#     minutes of the emitted update timestamp whose body has `Machinery drain outcome:` and a
+#   * find a correlated github-actions[bot] comment URL in the Update log, fetch that exact github-actions[bot]
+#     comment, and verify that its body has `Machinery drain outcome:` and a
 #     parseable `closed=N` in that outcome block.
 #
 # Echoed workflow source is not evidence either way: GitHub echoes the workflow
@@ -55,7 +55,6 @@ REPO='jikig-ai/soleur'
 WF='scheduled-machinery-drain.yml'
 CUTOFF='2026-11-28T12:57:15Z'
 PER_PAGE=100
-MAX_COMMENT_PAGES=10
 CUTOFF_ENC="${CUTOFF//:/%3A}"
 RUNS_ENDPOINT="repos/${REPO}/actions/workflows/${WF}/runs?actor=soleur-ai%5Bbot%5D&status=completed&event=workflow_dispatch&created=%3E%3D${CUTOFF_ENC}&per_page=${PER_PAGE}"
 ISSUE=9508
@@ -185,13 +184,16 @@ sed -i '1s/^\xef\xbb\xbf//' "$DRAIN_LOG.clean" "$UPDATE_LOG.clean"
 TS_RE='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z'
 REFUSAL_RE="^${TS_RE} ##\\[error\\]Action failed with error: Workflow initiated by non-human actor: soleur-ai \\(type: Bot\\)\\."
 if grep -aEq "$REFUSAL_RE" "$DRAIN_LOG.clean"; then
-  echo "FAIL: run ${run_id} job ${job_id} step ${drain_step} emitted the non-human actor refusal; the PR #13096 actor gate did not take effect" >&2
+  echo "FAIL: run ${run_id} job ${job_id} step ${drain_step} emitted the non-human actor refusal; run https://github.com/jikig-ai/soleur/actions/runs/${run_id}; the PR #13096 actor gate did not take effect" >&2
   exit 1
 fi
 
+FIRST_RE="^${TS_RE} ##\\[group\\]Run anthropics/claude-code-action@3b7e1a45ca6f231c62605aabcf79e6a41b08c7da[[:space:]]*$"
 CONTROL_RE="^${TS_RE}[[:space:]]+allowed_bots: soleur-ai\\[bot\\][[:space:]]*$"
 START_RE="^${TS_RE} ##\\[start-action display=Run Claude Code Action;id=drain\\.run\\]"
 END_RE="^${TS_RE} ##\\[end-action id=drain\\.run;"
+head -n 1 "$DRAIN_LOG.clean" | grep -aEq "$FIRST_RE" \
+  || cannot "run ${run_id} Drain step log lacks the first-line pinned action launch marker"
 grep -aEq "$CONTROL_RE" "$DRAIN_LOG.clean" \
   || cannot "run ${run_id} Drain step log lacks the fixed allowed_bots input control"
 grep -aEq "$START_RE" "$DRAIN_LOG.clean" \
@@ -218,41 +220,23 @@ update_ts="$(grep -aE "$UPDATE_RE" "$UPDATE_LOG.clean" | sed -n '1s/^\([^ ]*\) .
 update_epoch="$(iso_epoch "$update_ts")" || cannot "could not parse the emitted update timestamp '${update_ts}'"
 [[ "$update_epoch" =~ ^[0-9]+$ ]] || cannot "could not parse the emitted update timestamp '${update_ts}'"
 deadline="$(date -u -d "@$((update_epoch + 900))" +%Y-%m-%dT%H:%M:%SZ)" || cannot 'could not compute the comment correlation deadline'
-since_enc="${run_created//:/%3A}"
-comment_json=''
-comment_scan_incomplete=0
-for page in $(seq 1 "$MAX_COMMENT_PAGES"); do
-  page_json="$(ghx "repos/${REPO}/issues/${ISSUE}/comments?since=${since_enc}&per_page=${PER_PAGE}&page=${page}")" \
-    || cannot "reading comments page ${page} on #${ISSUE} failed"
-  printf '%s' "$page_json" | jq -e 'type == "array"' >/dev/null 2>&1 \
-    || cannot "the comments page ${page} response for #${ISSUE} has an unexpected shape"
-  comment_count="$(printf '%s' "$page_json" | jq 'length')" || cannot "could not count comments page ${page} on #${ISSUE}"
-  (( comment_count > 0 )) || break
-
-  comment_json="$(printf '%s' "$page_json" | jq -c --arg start "$run_created" --arg end "$deadline" '
-    [.[] | select(.created_at >= $start and .created_at <= $end
-      and .user.login == "github-actions[bot]"
-      and (.body | type == "string")
-      and (.body | contains("Machinery drain outcome:")))]
-    | sort_by(.created_at) | .[0] // empty
-  ')" || cannot "could not project comments page ${page} on #${ISSUE}"
-  [[ -n "$comment_json" ]] && break
-
-  if printf '%s' "$page_json" | jq -e --arg end "$deadline" 'any(.[]; (.created_at | type == "string") and .created_at > $end)' >/dev/null 2>&1; then
-    break
-  fi
-  (( comment_count < PER_PAGE )) && break
-  if (( page == MAX_COMMENT_PAGES )); then
-    comment_scan_incomplete=1
-  fi
-done
-if (( comment_scan_incomplete == 1 )); then
-  cannot "#${ISSUE} has more than $((PER_PAGE * MAX_COMMENT_PAGES)) post-run comments inside the correlation scan; refusing to infer absence from an incomplete scan"
-fi
-
-if [[ -z "$comment_json" ]]; then
-  cannot "no correlated github-actions[bot] 'Machinery drain outcome:' comment on #${ISSUE} within fifteen minutes of the emitted update for run ${run_id}"
-fi
+comment_url_re="^${TS_RE} https://github.com/jikig-ai/soleur/issues/${ISSUE}#issuecomment-[0-9]+[[:space:]]*$"
+comment_url_line="$(grep -aE "$comment_url_re" "$UPDATE_LOG.clean" | sed -n '1p')"
+[[ -n "$comment_url_line" ]] \
+  || cannot "run ${run_id} Update step log lacks the exact emitted #${ISSUE} comment URL"
+comment_id="${comment_url_line##*#issuecomment-}"
+[[ "$comment_id" =~ ^[0-9]+$ ]] \
+  || cannot "run ${run_id} emitted malformed standing-issue comment id '${comment_id}'"
+comment_json="$(ghx "repos/${REPO}/issues/comments/${comment_id}")" \
+  || cannot "reading exact standing-issue comment ${comment_id} failed"
+printf '%s' "$comment_json" | jq -e 'type == "object" and (.created_at | type == "string") and (.user.login | type == "string") and (.body | type == "string")' >/dev/null 2>&1 \
+  || cannot "the exact standing-issue comment ${comment_id} response has an unexpected shape"
+printf '%s' "$comment_json" | jq -e --arg start "$run_created" --arg end "$deadline" '
+  .created_at >= $start and .created_at <= $end
+  and .user.login == "github-actions[bot]"
+  and (.body | contains("Machinery drain outcome:"))
+' >/dev/null 2>&1 \
+  || cannot "exact standing-issue comment ${comment_id} is not causal github-actions[bot] outcome evidence for run ${run_id}"
 
 body="$(printf '%s' "$comment_json" | jq -r '.body')" || cannot 'could not read the correlated comment body'
 outcome_block="$(printf '%s\n' "$body" | sed -n '/Machinery drain outcome:/,$p')"

@@ -81,11 +81,10 @@ case "$endpoint" in
     if [[ ! -f "$FX/log_${job}_${step}.txt" ]]; then unexpected "$@"; fi
     if [[ "$allow_escape" -ne 1 ]] && grep -q $'\033' "$FX/log_${job}_${step}.txt"; then unexpected "$@"; fi
     cat "$FX/log_${job}_${step}.txt" ;;
-  repos/jikig-ai/soleur/issues/9508/comments\?since=*\&per_page=100\&page=*)
-    page="${endpoint##*&page=}"
-    since="${endpoint#*?since=}"; since="${since%%&per_page=*}"
-    [[ "$since" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}%3A[0-9]{2}%3A[0-9]{2}Z$ && "$page" =~ ^[0-9]+$ ]] || unexpected "$@"
-    if [[ -f "$FX/comments_p$page.json" ]]; then cat "$FX/comments_p$page.json"; else cat "$FX/comments.json"; fi ;;
+  repos/jikig-ai/soleur/issues/comments/*)
+    cid="${endpoint##*/}"
+    [[ "$cid" == "1234567890" ]] || unexpected "$@"
+    cat "$FX/comments.json" ;;
   *) unexpected "$@" ;;
 esac
 STUB
@@ -95,7 +94,7 @@ TS='2026-11-30T09:04:29.4658081Z'
 write_logs() {
   local drain_mode="$1" closed="$2" crlf="${3:-}"
   {
-    printf '%s ##[group]Run anthropics/claude-code-action@v1.0.263\n' "$TS"
+    printf '%s ##[group]Run anthropics/claude-code-action@3b7e1a45ca6f231c62605aabcf79e6a41b08c7da\n' "$TS"
     printf '%s   allowed_bots: soleur-ai[bot]\n' "$TS"
     printf '%s ##[start-action display=Run Claude Code Action;id=drain.run]\n' "$TS"
     if [[ "$drain_mode" != "refusal" && "$drain_mode" != "pregate-error" ]]; then
@@ -122,6 +121,7 @@ write_logs() {
   } > "$FX/log_777_5.txt"
   {
     printf "%s \033[36;1mecho \"updated standing issue #\$existing\"\033[0m\n" '2026-11-30T09:04:32.1000000Z'
+    printf '%s https://github.com/jikig-ai/soleur/issues/9508#issuecomment-1234567890\n' '2026-11-30T09:04:32.4000000Z'
     printf '%s updated standing issue #9508\n' '2026-11-30T09:04:32.5899400Z'
   } > "$FX/log_777_7.txt"
   if [[ -n "$crlf" ]]; then sed -i 's/$/\r/' "$FX/log_777_5.txt" "$FX/log_777_7.txt"; fi
@@ -148,21 +148,21 @@ write_world() {
     cancelled-first)
       printf '%s\n' '{"total_count":2,"workflow_runs":[{"id":112,"created_at":"2026-11-30T09:03:54Z","event":"workflow_dispatch","head_branch":"main","conclusion":"cancelled","triggering_actor":{"login":"soleur-ai[bot]"}},{"id":111,"created_at":"2026-11-30T09:04:54Z","event":"workflow_dispatch","head_branch":"main","conclusion":"failure","triggering_actor":{"login":"soleur-ai[bot]"}}]}' > "$FX/runs.json"
       write_jobs 111
-      printf '%s\n' '[{"created_at":"2026-11-30T09:05:32Z","user":{"login":"github-actions[bot]"},"body":"Machinery drain outcome:\n\n~~~\nbefore=363 after=360 closed=3 floor=20\n~~~"}]' > "$FX/comments.json" ;;
+      printf '%s\n' '{"created_at":"2026-11-30T09:05:32Z","user":{"login":"github-actions[bot]"},"body":"Machinery drain outcome:\n\n~~~\nbefore=363 after=360 closed=3 floor=20\n~~~"}' > "$FX/comments.json" ;;
     malformed-runs)
       printf 'not json\n' > "$FX/runs.json" ;;
     stale-comment)
       printf '%s\n' '{"total_count":1,"workflow_runs":[{"id":111,"created_at":"2026-11-30T09:03:54Z","event":"workflow_dispatch","head_branch":"main","conclusion":"failure","triggering_actor":{"login":"soleur-ai[bot]"}}]}' > "$FX/runs.json"
       write_jobs 111
-      printf '%s\n' '[{"created_at":"2026-11-23T09:04:32Z","user":{"login":"github-actions[bot]"},"body":"Machinery drain outcome:\n\n~~~\nbefore=363 after=360 closed=3 floor=20\n~~~"}]' > "$FX/comments.json" ;;
+      printf '%s\n' '{"created_at":"2026-11-23T09:04:32Z","user":{"login":"github-actions[bot]"},"body":"Machinery drain outcome:\n\n~~~\nbefore=363 after=360 closed=3 floor=20\n~~~"}' > "$FX/comments.json" ;;
     decoy-comment)
       printf '%s\n' '{"total_count":1,"workflow_runs":[{"id":111,"created_at":"2026-11-30T09:03:54Z","event":"workflow_dispatch","head_branch":"main","conclusion":"failure","triggering_actor":{"login":"soleur-ai[bot]"}}]}' > "$FX/runs.json"
       write_jobs 111
-      printf '%s\n' '[{"created_at":"2026-11-30T09:04:32Z","user":{"login":"github-actions[bot]"},"body":"Machinery drain outcome:\n\nincidental prose closed=99 but no measurement line"}]' > "$FX/comments.json" ;;
+      printf '%s\n' '{"created_at":"2026-11-30T09:04:32Z","user":{"login":"github-actions[bot]"},"body":"Machinery drain outcome:\n\nincidental prose closed=99 but no measurement line"}' > "$FX/comments.json" ;;
     *)
       printf '%s\n' '{"total_count":1,"workflow_runs":[{"id":111,"created_at":"2026-11-30T09:03:54Z","event":"workflow_dispatch","head_branch":"main","conclusion":"failure","triggering_actor":{"login":"soleur-ai[bot]"}}]}' > "$FX/runs.json"
       write_jobs 111
-      printf '%s\n' '[{"created_at":"2026-11-30T09:04:32Z","user":{"login":"github-actions[bot]"},"body":"Machinery drain outcome:\n\n~~~\nbefore=363 after=360 closed=3 floor=20\n~~~"}]' > "$FX/comments.json" ;;
+      printf '%s\n' '{"created_at":"2026-11-30T09:04:32Z","user":{"login":"github-actions[bot]"},"body":"Machinery drain outcome:\n\n~~~\nbefore=363 after=360 closed=3 floor=20\n~~~"}' > "$FX/comments.json" ;;
   esac
 }
 
@@ -191,17 +191,21 @@ write_world empty; expect 'no qualifying completed measurement -> 2' 2 "$(run_pr
 write_world pass; expect 'clean post-cutoff measurement with closed=3 -> 0' 0 "$(run_probe)"
 
 write_world pass; write_logs refusal 0; expect 'emitted actor refusal -> 1' 1 "$(run_probe)"
+if grep -q 'https://github.com/jikig-ai/soleur/actions/runs/111' "$ERR"; then pass 'refusal output names the canonical run URL'; else fail 'refusal output names the canonical run URL'; fi
 
 write_world pass; write_logs echo-only 3; expect 'colourised echoed source actor text is not a refusal' 0 "$(run_probe)"
 
 write_world pass; write_logs clean 0; sed -i 's/before=363 after=360 closed=3 floor=20/before=363 after=363 closed=0 floor=20\\nWAIVED-EMPTY: pool is 0 -- nothing to drain/' "$FX/comments.json"; expect 'explicit WAIVED closed=0 -> 0' 0 "$(run_probe)"
 write_world pass; write_logs clean 0; sed -i 's/before=363 after=360 closed=3 floor=20/before=363 after=363 closed=0 floor=20\\nWAIVED-SUPPLY: closed=0 of 10 candidates; pool below floor/' "$FX/comments.json"; expect 'explicit WAIVED-SUPPLY closed=0 -> 0' 0 "$(run_probe)"
+write_world pass; write_logs clean 0; sed -i 's/before=363 after=360 closed=3 floor=20/before=363 after=363 closed=0 floor=20\\nWAIVED-POOL-EMPTY: not a real verdict/' "$FX/comments.json"; expect 'bogus WAIVED token closed=0 -> 3' 3 "$(run_probe)"
 
 write_world pass; write_logs substantive 0; sed -i 's/before=363 after=360 closed=3 floor=20/before=363 after=363 closed=0 floor=20/' "$FX/comments.json"; expect 'substantive non-actor error diagnoses closed=0 -> 0' 0 "$(run_probe)"
+if grep -q 'permission denied for relation machinery_candidates' "$OUT" "$ERR"; then fail 'fixed-vocabulary PASS withholds raw substantive log text'; elif grep -q 'job 777 step 5' "$OUT"; then pass 'fixed-vocabulary PASS withholds raw substantive log text'; else fail 'fixed-vocabulary PASS withholds raw substantive log text'; fi
 
 write_world pass; write_logs generic 0; sed -i 's/before=363 after=360 closed=3 floor=20/before=363 after=363 closed=0 floor=20/' "$FX/comments.json"; expect 'unexplained closed=0 with generic process error -> 3' 3 "$(run_probe)"
 
 write_world stale-comment; expect 'stale standing-issue comment is not evidence -> 3' 3 "$(run_probe)"
+write_world pass; sed -i 's/2026-11-30T09:04:32Z/2026-11-30T09:19:33Z/' "$FX/comments.json"; expect 'exact comment after causal deadline -> 3' 3 "$(run_probe)"
 write_world decoy-comment; expect 'decoy closed token inside outcome block is not evidence -> 3' 3 "$(run_probe)"
 write_world overflow; expect 'incomplete newest page -> 3' 3 "$(run_probe)"
 write_world wrong-actor; expect 'non-soleur actor row is not a measurement -> 2' 2 "$(run_probe)"
@@ -215,6 +219,16 @@ write_world pass; write_logs clean 3 crlf; expect 'CRLF step logs -> 0' 0 "$(run
 write_world pass; sed -i 's/2026-11-30T09:03:54Z/2026-11-30T08:20:54Z/' "$FX/runs.json"; expect 'long-running measurement correlates from the emitted update time -> 0' 0 "$(run_probe)"
 write_world pass; : > "$FX/log_777_5.txt"; expect 'empty Drain step log -> 3' 3 "$(run_probe)"
 write_world pass; sed -i '/allowed_bots: soleur-ai\[bot\]/d' "$FX/log_777_5.txt"; expect 'missing fixed-input control -> 3' 3 "$(run_probe)"
+write_world pass; sed -i 's/allowed_bots: soleur-ai\[bot\]/allowed_bots: '"'"'*'"'"'/' "$FX/log_777_5.txt"; expect 'wrong fixed-input control -> 3' 3 "$(run_probe)"
+write_world pass; sed -i '/start-action display=Run Claude Code Action/d' "$FX/log_777_5.txt"; expect 'missing drain.run start marker -> 3' 3 "$(run_probe)"
+write_world pass; python3 - "$FX/log_777_5.txt" <<'PYREV'
+import sys
+p=sys.argv[1]; x=open(p).read().splitlines()
+ai=next(i for i,l in enumerate(x) if ' Actor type: Bot' in l); gi=next(i for i,l in enumerate(x) if ' is in allowed_bots list,' in l)
+x[ai],x[gi]=x[gi],x[ai]; open(p,'w').write('\n'.join(x)+'\n')
+PYREV
+expect 'reversed post-gate ordering -> 3' 3 "$(run_probe)"
+write_world pass; sed -i 's/"total_count":1/"total_count":2/' "$FX/jobs_111.json"; expect 'incomplete latest jobs page -> 3' 3 "$(run_probe)"
 write_world pass; write_logs pregate-error 0; sed -i 's/before=363 after=360 closed=3 floor=20/before=363 after=363 closed=0 floor=20/' "$FX/comments.json"; expect 'pre-gate OIDC failure is not actor-gate evidence -> 3' 3 "$(run_probe)"
 write_world pass; sed -i '/Actor soleur-ai\[bot\] is in allowed_bots list/d' "$FX/log_777_5.txt"; expect 'missing post-gate admission evidence -> 3' 3 "$(run_probe)"
 write_world pass; sed -i '/end-action id=drain\.run/d' "$FX/log_777_5.txt"; expect 'truncated Drain step log -> 3' 3 "$(run_probe)"
@@ -230,7 +244,7 @@ for i in range(100):
 open(__import__('sys').argv[1] + '/comments_p1.json','w').write(json.dumps(rows))
 PYFIX
 [[ -s "$FX/comments_p1.json" ]] || abort 'failed to synthesize paginated comments fixture'
-expect 'valid outcome comment behind a full noise page -> 0' 0 "$(run_probe)"
+expect 'exact comment fetch is used even when noise pages exist -> 0' 0 "$(run_probe)"
 write_world pass; sed -i '/^2026-11-30T09:04:32\.5899400Z updated standing issue #9508$/d' "$FX/log_777_7.txt"; expect 'echoed update source without emitted update line -> 3' 3 "$(run_probe)"
 write_world pass; sed -i 's/^2026-11-30T09:04:32\.5899400Z updated standing issue #9508$/2026-11-30T09:04:32.5899400Z updated standing issue #9509/' "$FX/log_777_7.txt"; expect 'emitted update for the wrong standing issue -> 3' 3 "$(run_probe)"
 write_world pass
@@ -310,11 +324,11 @@ printf '%s
 cp "$FX/log_777_7.txt" "$FX/log_888_7.txt"
 write_logs refusal 0; mv "$FX/log_777_5.txt" "$FX/log_888_5.txt"; write_logs clean 3
 printf '%s
-' '[{"created_at":"2026-11-30T09:04:32Z","user":{"login":"github-actions[bot]"},"body":"Machinery drain outcome:
+' '{"created_at":"2026-11-30T09:04:32Z","user":{"login":"github-actions[bot]"},"body":"Machinery drain outcome:
 
 ~~~
 before=363 after=360 closed=3 floor=20
-~~~"}]' > "$FX/comments.json"
+~~~"}' > "$FX/comments.json"
 make_mutant newest-first "$ROOT/mutant-newest.sh"
 expect_mutant_detected 'mutation M3 newest-first selection is caught when verdicts differ' 0 "$(run_file "$ROOT/mutant-newest.sh")"
 
@@ -336,11 +350,11 @@ expect_mutant_detected 'mutation M7 dropping the post-gate [bot] suffix is caugh
 
 write_world pass
 printf '%s
-' '[{"created_at":"2026-11-30T09:04:32Z","user":{"login":"soleur-ai[bot]"},"body":"Machinery drain outcome:
+' '{"created_at":"2026-11-30T09:04:32Z","user":{"login":"soleur-ai[bot]"},"body":"Machinery drain outcome:
 
 ~~~
 before=363 after=360 closed=3 floor=20
-~~~"}]' > "$FX/comments.json"
+~~~"}' > "$FX/comments.json"
 expect 'wrong-author outcome comment is not evidence -> 3' 3 "$(run_probe)"
 
 write_world pass
