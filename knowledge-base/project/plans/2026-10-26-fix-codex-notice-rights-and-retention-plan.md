@@ -996,6 +996,18 @@ rulings preserve all six asks and keep #9051 draft with auto-merge off.
    cache expiry and exactly-one explicit resend. Commit the `.pen` before UI
    coding. Implement this dependent slice on Slice A; keep all six asks in one
    completion gate across the stack.
+   - [x] Reproduce the clock defects against exact migration 175 in a
+     disposable database. A local candidate passes the same five behaviors,
+     including delivery repair and consumption after a lock wait crosses
+     expiry. The probe also checks successful live consumption.
+   - [x] Exercise a bounded oldest-first sweep, contention, a real one-minute
+     `pg_cron` run, and aggregate backlog and freshness in disposable
+     PostgreSQL. The fixture batch and thresholds establish synthetic
+     behavior. Production limits still depend on measured traffic and lock
+     delay, the exact hosted scheduler role, and independent monitoring.
+   - [ ] Integrate the clock and sweep in a forward migration after the
+     trusted contracting-subject rule, explicit renewal, cleanup-health
+     admission fence and rollback behavior are reviewed together.
 10. **Offline integration and QA:** use only disposable PostgreSQL and
    synthesized fixtures, with no ambient shared DB/provider credentials. Run
    focused migration/DSAR/handler/client/UI suites, RLS fuzz, typecheck,

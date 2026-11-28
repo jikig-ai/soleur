@@ -5070,3 +5070,36 @@
   Hosted abort timing, provider-side orphan absence, shipped HTTP and
   worker lifecycle, and the existing email, vault, retention, and shipping
   holds remain open. GitHub main still tops out at migration ordinal 188.
+
+### Recovery continuation — 2026-11-28, disposable notice retention
+
+- The network-isolated fixture applies exact migrations 171, 172 and 175.
+  Baseline reproduced five failures. A same-nonce retry erased the marker,
+  a replacement kept the old issuance clock, and expired repair and
+  acknowledgment operations could still succeed. Two arms confirmed via
+  `pg_stat_activity` that the operation was waiting on a row lock before
+  expiry, then released the lock after expiry.
+- The SQL under `apps/web-platform/scripts/spike/` passed those five cases
+  and the live issue, delivery and consumption controls. Two mutations
+  replacing the post-lock wall clock with transaction-start time failed the
+  targeted checks. The delivery mutation also failed the expired delivery
+  case in the same transaction. The PostgreSQL fixture uses the exact
+  interval syntax for a wall-clock calculation and the short GUC unit
+  syntax for statement timeouts.
+- A disposable PostgreSQL instance ran a real one-minute `pg_cron` job.
+  Four bounded sweeps removed 4,000 of 4,096 expired rows, skipped the
+  locked oldest row, and preserved four live rows. The scheduled run
+  removed the 96 remaining expired rows after lock release and preserved
+  all four live rows. The first 1,000-row batch took 6.76 and 9.47 ms
+  across two runs. Removing the batch limit or row-lock skip failed the
+  expected fixture check. Aggregate health refused missing, failed and stale runs,
+  old expired rows, and a backlog exceeding the fixture batch capacity.
+  This is disposable data and does not establish a production capacity
+  limit or check the hosted scheduler role.
+- The scoped advisory GDPR check found fixture-only data and maintenance
+  functions, existing definer signatures, and no new API grants, external
+  processors, or production data categories. Production expiry changes
+  still depend on a trusted contracting-subject rule, explicit renewal,
+  cleanup-health admission, rollback, monitoring and final CLO review.
+  This checkpoint started no application worker, assigned no ordinal and
+  changed no production migration SQL. Main's highest ordinal is 188.
