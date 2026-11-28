@@ -517,6 +517,73 @@ fi
 assert_contains "$(cat "$SUITE_TMP/t24re.out")" 'run-id-collision' "run-id reuse is classified explicitly"
 assert_contains "$(cat "$STATE/run-t24/journal.json")" '"attempts":1' "existing dispatch journal survives refused reapproval"
 
+
+echo "=== T25: same-branch PR ambiguity is a foreign collision while exact PR correlation is adoptable ==="
+run_cli "$SUITE_TMP/t25a.out" "$SUITE_TMP/t25a.rc" approve --graph "$SUITE_TMP/independent.json" --run run-t25 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t25a.rc")" "run-t25 approval succeeds"
+T25_HASH=$(python3 - <<'PY25' "$STATE/run-t25/approval.json"
+import json,sys
+print(json.load(open(sys.argv[1]))['graph_hash'])
+PY25
+)
+cat > "$SUITE_TMP/reconcile-t25.json" <<JSON
+{"schema_version":1,"issues":[],"pull_requests":[
+{"number":751,"branch":"feat-orc-run-t25-x","run_id":"run-t25","node_id":"x","graph_hash":"${T25_HASH}","state":"OPEN","url":"https://github.com/example/repo/pull/751"},
+{"number":752,"branch":"feat-orc-run-t25-x","state":"OPEN","url":"https://github.com/example/repo/pull/752"}
+],"worktrees":[]}
+JSON
+run_cli "$SUITE_TMP/t25r.out" "$SUITE_TMP/t25r.rc" run --graph "$SUITE_TMP/independent.json" --run run-t25 --reconcile-fixture "$SUITE_TMP/reconcile-t25.json"
+assert_eq "0" "$(cat "$SUITE_TMP/t25r.rc")" "run-t25 reconciliation succeeds"
+assert_contains "$(cat "$STATE/run-t25/journal.json")" '"foreign_collision":true' "uncorrelated same-branch PR makes ownership ambiguous"
+python3 - <<'PY25' "$SUITE_TMP/reconcile-t25.json"
+import json,sys
+p=sys.argv[1]
+f=json.load(open(p))
+f['pull_requests']=f['pull_requests'][:1]
+json.dump(f,open(p,'w'))
+PY25
+run_cli "$SUITE_TMP/t25exact.out" "$SUITE_TMP/t25exact.rc" approve --graph "$SUITE_TMP/independent.json" --run run-t25exact --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t25exact.rc")" "run-t25exact approval succeeds"
+python3 - <<'PY25' "$SUITE_TMP/reconcile-t25.json" "$STATE/run-t25exact/approval.json"
+import json,sys
+p,ap=sys.argv[1:]
+f=json.load(open(p))
+h=json.load(open(ap))['graph_hash']
+for pr in f['pull_requests']:
+    pr['branch']='feat-orc-run-t25exact-x'
+    pr['run_id']='run-t25exact'
+    pr['graph_hash']=h
+json.dump(f,open(p,'w'))
+PY25
+run_cli "$SUITE_TMP/t25er.out" "$SUITE_TMP/t25er.rc" run --graph "$SUITE_TMP/independent.json" --run run-t25exact --reconcile-fixture "$SUITE_TMP/reconcile-t25.json"
+assert_eq "0" "$(cat "$SUITE_TMP/t25er.rc")" "exactly correlated PR reconciliation succeeds"
+assert_contains "$(cat "$STATE/run-t25exact/journal.json")" 'https://github.com/example/repo/pull/751' "exactly correlated PR is adopted"
+assert_contains "$(cat "$STATE/run-t25exact/journal.json")" 'existing-pr-without-terminal-evidence' "adopted PR without terminal evidence is unaccounted rather than redispatched"
+if python3 - <<'PY25' "$SUITE_TMP/t25er.out"
+import json,sys
+payload=json.loads(open(sys.argv[1]).read().splitlines()[0])
+raise SystemExit(0 if any(e.get('node_id')=='x' for e in payload.get('dispatch_envelopes',[])) else 1)
+PY25
+then
+  echo "  FAIL: adopted PR child x was redispatched"
+  FAIL=$((FAIL + 1))
+else
+  echo "  PASS: adopted PR child x is not redispatched"
+  PASS=$((PASS + 1))
+fi
+if python3 - <<'PY25' "$STATE/run-t25exact/journal.json"
+import json,sys
+j=json.load(open(sys.argv[1]))
+raise SystemExit(0 if j['nodes']['x']['foreign_collision'] is False else 1)
+PY25
+then
+  echo "  PASS: exactly correlated PR is not misclassified as foreign"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: exactly correlated PR is not misclassified as foreign"
+  FAIL=$((FAIL + 1))
+fi
+
 echo "Passed: $PASS, Failed: $FAIL"
 if [[ "$FAIL" -gt 0 ]]; then
   exit 1

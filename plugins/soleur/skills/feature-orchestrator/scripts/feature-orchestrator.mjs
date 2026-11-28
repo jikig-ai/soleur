@@ -499,12 +499,19 @@ function reconcileWithLiveState(graph, journal, live, at) {
     const prsForBranch = pullRequests.filter((pr) => pr.branch === node.branch || pr.head_branch === node.branch);
     const explicitlyCorrelated = (pr) => pr.run_id === journal.run_id && pr.node_id === node.id && pr.graph_hash === journal.graph_hash;
     const explicitlyForeign = (pr) => (pr.run_id && pr.run_id !== journal.run_id) || (pr.node_id && pr.node_id !== node.id) || (pr.graph_hash && pr.graph_hash !== journal.graph_hash);
-    const exactPr = prsForBranch.find((pr) => explicitlyCorrelated(pr) || (exactIssue && !explicitlyForeign(pr)));
-    const foreignPr = prsForBranch.find((pr) => pr !== exactPr && (!exactIssue || explicitlyForeign(pr)));
+    const correlatedPrs = prsForBranch.filter((pr) => explicitlyCorrelated(pr));
+    const ambiguousPrs = prsForBranch.filter((pr) => !explicitlyCorrelated(pr));
+    const exactPr = correlatedPrs.length === 1 ? correlatedPrs[0] : null;
+    const foreignPr = correlatedPrs.length > 1 ? correlatedPrs[1] : ambiguousPrs[0];
     const foreignBranch = (live.branches ?? []).find((branch) => branch.name === node.branch && !exactIssue && !exactPr);
     const foreignWorktree = worktrees.find((item) => item.branch === node.branch && !exactIssue && !exactPr);
     if (!node.pr && exactPr) {
       node.pr = exactPr.url ?? (exactPr.number ? `https://github.com/pull/${exactPr.number}` : null);
+      if (node.state === "pending" && node.attempts === 0) {
+        node.state = "unaccounted";
+        node.blocker = "existing-pr-without-terminal-evidence";
+        node.next_action = "reconcile-existing-child-pr; do not dispatch a duplicate while terminal evidence is absent";
+      }
       events.push({ at, node_id: node.id, event: "adopted-pr", pr: node.pr });
     }
     if (conflictingIssue || foreignPr || foreignBranch || foreignWorktree) {
