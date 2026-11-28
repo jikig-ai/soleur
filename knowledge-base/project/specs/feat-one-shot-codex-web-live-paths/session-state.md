@@ -4793,3 +4793,35 @@
   remains local because opening it can trigger a shared catalog read.
   Automated email, collection, the writer window, customer content and
   shared database access remain under their existing gates.
+
+### Recovery continuation — 2026-11-28, disposable Storage authority
+
+- The harness at `apps/web-platform/scripts/spike/dsar-storage-authority.sh`
+  runs `baseline`, `fenced` and `crash` modes with cached Storage API
+  v1.44.11, PostgreSQL 17.6 and a file backend. The containers share an
+  isolated loopback namespace with no published ports. The fixtures use
+  synthetic archive bytes and locally generated tokens. All three modes
+  exited zero and teardown left no fixture containers or volumes.
+- In `baseline`, a fresh PUT using an expired signed upload URL returned
+  HTTP 400. An upload with its first chunk already on disk before expiry
+  completed afterward and returned HTTP 200. A service-role read returned
+  those bytes. A signed URL deadline alone does not stop accepted writes.
+- In `fenced`, a private bucket denied direct reads by the owner and the
+  anonymous role. The legacy owner-prefix policy served the read control.
+  The fixture ledger and metadata trigger denied fresh and already
+  accepted writes after expiry and after explicit revocation. No metadata
+  became readable, and the file backend removed the rejected bytes when
+  the request handler completed. A live upload and its duplicate verified
+  immutable object bytes.
+- In `crash`, the first chunk reached disk and the fixture revoked the
+  attempt before killing Storage. After restart, the service-role read
+  reported the object missing. Bulk deletion returned HTTP 200 with an
+  empty result. The original partial bytes still occupied the preserved
+  fixture volume. A metadata check plus the normal Storage deletion API
+  cannot verify physical erasure after interruption on this backend.
+- Evidence logs are under `.soleur/dsar-storage-proof/`. This is a
+  disposable storage-boundary result. It does not clear the ADR-028
+  gates for the hosted backend, job publication, archive delivery,
+  restore, or startup. The next candidate needs write authority with a
+  bounded completion horizon and a way to identify and verify removal
+  of physical attempts that never acquired Storage metadata.
