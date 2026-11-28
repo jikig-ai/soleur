@@ -1,6 +1,6 @@
 # Tasks — feat-one-shot-13122-machinery-drain-verification (#13122)
 
-Plan: `knowledge-base/project/plans/2026-11-28-chore-machinery-drain-verification-plan.md`
+Plan: `knowledge-base/project/plans/archive/20261128-225521-2026-11-28-chore-machinery-drain-verification-plan.md`
 
 ## Phase 1 — probe and fixture harness
 

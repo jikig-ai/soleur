@@ -325,7 +325,7 @@ No cross-domain implications detected — internal engineering/ops verification 
 
 ## Deepen Gate Results (deepen-plan pass, 2026-11-28)
 
-Mechanical halt gates were executed against this file. The harness exposes no Task/subagent tool and the `claude` CLI is not logged in, so the agent fan-out phases could not be literal independent spawns; equivalent coverage was performed inline through live read-only API verification, repository precedent reads, the technical-ruling record in `knowledge-base/project/specs/feat-one-shot-13122-machinery-drain-verification/decision-challenges.md`, and the mutation-matrix design.
+Mechanical halt gates were executed against this file. The harness exposes no Task/subagent tool and the `claude` CLI is not logged in, so the agent fan-out phases could not be literal independent spawns; equivalent coverage was performed inline through live read-only API verification, repository precedent reads, the technical-ruling record in `knowledge-base/project/specs/archive/20261128-225521-feat-one-shot-13122-machinery-drain-verification/decision-challenges.md`, and the mutation-matrix design.
 
 - **4.4 Precedent-diff:** PASS — follows `claude-cli-fable-bump-12514.sh` and `bearer-curl-s4-first-runs-9905.sh` for first-post-merge evidence and strict fixture seams; differs only in using the documented per-step logs endpoint because live evidence shows composite-action output can be `UNKNOWN STEP` in aggregate logs.
 - **4.5 Network-outage:** SKIP — no network-outage trigger pattern and no Terraform apply operation.

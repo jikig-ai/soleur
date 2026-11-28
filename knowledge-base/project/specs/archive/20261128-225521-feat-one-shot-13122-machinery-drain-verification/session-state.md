@@ -1,7 +1,7 @@
 # Session State
 
 ## Plan Phase
-- Plan file: /data/git-repositories/jikig-ai/soleur/.worktrees/feat-one-shot-13122-machinery-drain-verification/knowledge-base/project/plans/2026-11-28-chore-machinery-drain-verification-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261128-225521-2026-11-28-chore-machinery-drain-verification-plan.md
 - Status: complete
 
 ### Errors
@@ -20,7 +20,7 @@
 - `deepen-plan` workflow, read and executed as a strict checklist
 - `scripts/lint-guard-contract.py` validation
 - Read-only GitHub CLI/API verification for issues, labels, workflow runs, jobs, step logs, and comments
-- Technical-ruling artifact: `/data/git-repositories/jikig-ai/soleur/.worktrees/feat-one-shot-13122-machinery-drain-verification/knowledge-base/project/specs/feat-one-shot-13122-machinery-drain-verification/decision-challenges.md`
+- Technical-ruling artifact: `knowledge-base/project/specs/archive/20261128-225521-feat-one-shot-13122-machinery-drain-verification/decision-challenges.md`
 
 ## Operator Constraints
 
