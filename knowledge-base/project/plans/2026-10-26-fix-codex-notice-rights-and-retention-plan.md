@@ -907,6 +907,8 @@ rulings preserve all six asks and keep #9051 draft with auto-merge off.
    - [x] Exercise an isolated file-store candidate for bounded writes, physical
      cleanup after writer death, publication, download, expiry, erasure and
      reconciliation of restored bytes.
+   - [x] Exercise a disposable PostgreSQL publication transaction using a
+     real job claim and a separately written synthetic snapshot projection.
    - [ ] Prove fenced archive publication, the read and deletion lifecycle,
      and startup/shutdown under the November 28 ADR-028 ruling before
      enabling the worker.

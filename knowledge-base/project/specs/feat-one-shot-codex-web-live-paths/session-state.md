@@ -4860,3 +4860,36 @@
   the final bases and the authorized ledger before merge. PR #9051 remained
   draft at `2cb8c6d9832521489c41b5a69726f11f0a26950c`; the companion
   remains local. No shared database or customer content was accessed.
+
+### Recovery continuation — 2026-11-28, PostgreSQL publication fixture
+
+- The exact `fc2a67b8f21bffb60949e1c883c45d9cf39ea8ce` loopback replay
+  applied 209 of 209 migrations. Migration 192 returned zero on all four
+  effective-grant checks. All 255 RLS tests passed in 15 files and teardown
+  was verified. Evidence is under `.soleur/dsar-file-candidate/full/`.
+  The focused completeness suite still reports the notice-issuance gap
+  until the archive worker consumes the snapshot.
+- Ruled by CTO agent. Keep boot wiring held until one disposable run binds
+  the actual PostgreSQL job and claim to the supervised archive writer,
+  application download, reissue, expiry and erasure, legacy rollout
+  fencing and restore with retirement state outside the archive restore.
+  The hosted selector still requires evidence that accepted writes stop
+  within a bound and that an orphan can be found and removed without an
+  object metadata row. Dissent: none.
+- The no-network PostgreSQL fixture ran
+  `bash apps/web-platform/scripts/spike/dsar-postgres-pointer.sh candidate`.
+  It calls the existing web proof, request admission, leased claim,
+  claim recovery, snapshot read and claim-finalization SQL. It commits
+  each immutable attempt identifier before creating its fixture file.
+  A separate bounded process writes the winning synthetic projection.
+  Publication rejects an absent file, a stale claim with existing bytes,
+  and size or digest mismatches. The fixture verifies that rollback
+  preserves the running job and snapshot without a pointer. A later
+  transaction commits the pointer with the completed job and clears the
+  snapshot. A retry resolves the same winner from committed state.
+- The baseline stopped at the missing prototype reservation function.
+  The cached PostgreSQL image uses BusyBox timeout. Its short-form
+  flags passed the candidate run after GNU-only flags returned an error.
+  The prototype uses local files inside the disposable database container.
+  The real archive worker and HTTP routes still require a single
+  end-to-end lifecycle proof with the selected adapter.
