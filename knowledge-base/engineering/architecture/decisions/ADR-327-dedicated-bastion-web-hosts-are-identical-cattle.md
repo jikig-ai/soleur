@@ -186,8 +186,9 @@ real bastion, the PR and its commits say `Ref #12879`, not a closing keyword. Th
   required on every label and by `_bbv_poweroff` itself: there is no no-argument form (review Q-R8).
 - **The reviewer gate is the owner's own approval.** `web-platform-infra-apply` requires one reviewer, user
   54279, which is the owner and not a second person. The same is true of the birth.
-- **"Its own replace route bounds that risk" holds only once a bastion exists.** The route is built, but
-  until the birth (gated on #12942), there is nothing for it to replace.
+- **"Its own replace route bounds that risk" holds only once the route has run.** The bastion was born on
+  2026-11-28 (run 46196464336), before this route merged and before #12942. The route is built and tested on
+  synthesized plans; its first run against the live bastion is the `plan_only` rehearsal, which is an owner act.
 - **Step 3 (#12867) must revisit replace downtime.** The replace destroys before it creates, so the
   bastion is gone for the length of the run. That is acceptable while nothing dials it. Once step 3 gives it
   consumers, step 3 must choose either a blue-green design (a second name and IP) or a drain-then-replace
