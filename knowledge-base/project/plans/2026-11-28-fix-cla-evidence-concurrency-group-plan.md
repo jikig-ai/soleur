@@ -190,10 +190,10 @@ No ADR and no C4 change (CTO ruling): no boundary, actor, external system, data 
 
 ### Pre-merge
 
-- [ ] `cd apps/web-platform && npx vitest run test/cla-evidence test/repo-wide-containment.test.ts` passes; `concurrency-group.test.ts` was seen failing against the unchanged workflow.
+- [x] `cd apps/web-platform && npx vitest run test/cla-evidence test/repo-wide-containment.test.ts` passes; `concurrency-group.test.ts` was seen failing against the unchanged workflow.
 - [ ] `git diff origin/main...HEAD -- .github/workflows/cla-evidence.yml` touches only the `concurrency:` block and its comment: no change to `on:`, `permissions:`, `jobs:`, or any `uses:` line. `git diff --stat origin/main...HEAD -- .github/workflows/cla.yml scripts/pr-fanout-ledger.txt docs` is empty.
-- [ ] `actionlint -shellcheck= .github/workflows/cla-evidence.yml` (1.7.7, the version pinned in `ci.yml`) exits 0. With shellcheck on it exits 1 before and after the change (pre-existing SC2129 in `Load Doppler secrets`).
-- [ ] `bash plugins/soleur/test/pr-fanout-ledger.test.sh` passes (it takes over two minutes).
+- [x] `actionlint -shellcheck= .github/workflows/cla-evidence.yml` (1.7.7, the version pinned in `ci.yml`) exits 0. With shellcheck on it exits 1 before and after the change (pre-existing SC2129 in `Load Doppler secrets`).
+- [x] `bash plugins/soleur/test/pr-fanout-ledger.test.sh` passes (it takes over two minutes).
 - [ ] The tracking issue from Phase 4 exists and its body references #7816 and #7813.
 - [ ] PR body carries `Closes #13115`.
 

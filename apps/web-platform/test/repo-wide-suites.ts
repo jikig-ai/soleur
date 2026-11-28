@@ -46,6 +46,7 @@ export const REPO_WIDE_SUITES: readonly string[] = [
   "test/cc-reprovision-git-discriminator.test.ts",
   "test/cla-evidence/allowlist.test.ts",
   "test/cla-evidence/cla-doc-path.test.ts",
+  "test/cla-evidence/concurrency-group.test.ts",
   "test/cla-evidence/hash.test.ts",
   "test/cla-evidence/roster-entry-gate.test.ts",
   "test/claude-pin-lockstep.test.ts",

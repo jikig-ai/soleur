@@ -5,19 +5,19 @@ Rulings: `knowledge-base/project/specs/feat-one-shot-13115-cla-evidence-concurre
 
 ## 1. RED guard
 
-- [ ] 1.1 Create `apps/web-platform/test/cla-evidence/concurrency-group.test.ts` per the plan's Guard Contract (real file, 11 mutation rows, swapped-order must-pass row).
-- [ ] 1.2 Add it to `REPO_WIDE_SUITES` in `apps/web-platform/test/repo-wide-suites.ts`.
-- [ ] 1.3 Run it against the unchanged workflow and record the failure (expected: head equals comment, two heads collide).
+- [x] 1.1 Create `apps/web-platform/test/cla-evidence/concurrency-group.test.ts` per the plan's Guard Contract (real file, 11 mutation rows, swapped-order must-pass row).
+- [x] 1.2 Add it to `REPO_WIDE_SUITES` in `apps/web-platform/test/repo-wide-suites.ts`.
+- [x] 1.3 Run it against the unchanged workflow and record the failure (expected: head equals comment, two heads collide).
 
 ## 2. GREEN
 
-- [ ] 2.1 Replace the comment and `concurrency:` block in `.github/workflows/cla-evidence.yml` with the plan's block. Touch nothing else in the file.
+- [x] 2.1 Replace the comment and `concurrency:` block in `.github/workflows/cla-evidence.yml` with the plan's block. Touch nothing else in the file.
 
 ## 3. Verify
 
-- [ ] 3.1 `cd apps/web-platform && npx vitest run test/cla-evidence test/repo-wide-containment.test.ts`
-- [ ] 3.2 `bash plugins/soleur/test/pr-fanout-ledger.test.sh` (takes over two minutes; run in the background)
-- [ ] 3.3 `actionlint -shellcheck=` (1.7.7) on the workflow
+- [x] 3.1 `cd apps/web-platform && npx vitest run test/cla-evidence test/repo-wide-containment.test.ts`
+- [x] 3.2 `bash plugins/soleur/test/pr-fanout-ledger.test.sh` (takes over two minutes; run in the background)
+- [x] 3.3 `actionlint -shellcheck=` (1.7.7) on the workflow
 - [ ] 3.4 Security review of the final diff at review time
 
 ## 4. Follow-up
