@@ -9,7 +9,7 @@
 #
 # Runs OFF-HOST, BEFORE the destructive `terraform apply -replace`, to prove the
 # pinned `@sha256` image's baked /opt/soleur/host-scripts recompute to the SAME
-# combined content-hash that Terraform applied (local.host_scripts_content_hash).
+# image-dependent boot hash that Terraform applied (local.host_scripts_boot_hash).
 # If they diverge, recreating the host would RE-ABORT at cloud-init stage=verify
 # (the `STAGE=verify` block in cloud-init.yml) — the exact ADR-080 stale-image
 # trap the hash-verify surfaces. Catching it here means NO destruction happens
@@ -34,7 +34,7 @@
 #
 # Test seams (env; unset in prod):
 #   HOST_SCRIPTS_WANT_HASH   inject the applied hash instead of `terraform
-#                              console local.host_scripts_content_hash`.
+#                              console local.host_scripts_boot_hash`.
 #   HOST_SCRIPTS_SEED_DIR    inject an already-extracted host-scripts dir instead
 #                              of `docker create` + `docker cp` from $PINNED.
 #
@@ -55,16 +55,17 @@ if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
   die "PINNED digest '${DIGEST}' is not ^sha256:[0-9a-f]{64}\$ — refusing to proceed."
 fi
 
-# 2. WANT = the applied combined content-hash (single source of truth: terraform
-#    console local.host_scripts_content_hash — do NOT re-implement the file list
-#    in bash, which would drift from server.tf's lockstep-with-Dockerfile list).
+# 2. WANT = the applied image-dependent boot hash (single source of truth:
+#    terraform console local.host_scripts_boot_hash with the same image_name
+#    Terraform will apply — do NOT re-implement the file list in bash, which
+#    would drift from server.tf's lockstep-with-Dockerfile list).
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INFRA_DIR="${INFRA_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 if [[ -n "${HOST_SCRIPTS_WANT_HASH:-}" ]]; then
   WANT="$HOST_SCRIPTS_WANT_HASH"
 else
-  WANT="$(cd "$INFRA_DIR" && terraform console <<<'local.host_scripts_content_hash' | tr -d '"')" \
-    || die "terraform console failed to resolve local.host_scripts_content_hash."
+  WANT="$(cd "$INFRA_DIR" && terraform console -input=false -var "image_name=${PINNED}" <<<'local.host_scripts_boot_hash' | tr -d '"')" \
+    || die "terraform console failed to resolve local.host_scripts_boot_hash."
 fi
 if [[ ! "$WANT" =~ ^[0-9a-f]{64}$ ]]; then
   die "applied hash WANT='${WANT}' is not ^[0-9a-f]{64}\$ (terraform console failure or unresolved vars)."
@@ -104,7 +105,7 @@ fi
 
 # 5. The load-bearing comparison.
 if [[ "$GOT" != "$WANT" ]]; then
-  die "COHERENCE MISMATCH: the pinned digest ${DIGEST} bakes host-scripts hashing to ${GOT}, but the applied local.host_scripts_content_hash is ${WANT}. Creating or replacing a host on this image would RE-ABORT at cloud-init stage=verify, leaving it dark (runcmd is once-per-instance; no reboot repairs it). The checkout has drifted from the pinned image — either pin an older digest whose baked scripts match this tree, or wait for the image rebuild that matches this commit (web-platform-release.yml rebuilds on every merge to main). NOT proceeding."
+  die "COHERENCE MISMATCH: the pinned digest ${DIGEST} bakes host-scripts hashing to ${GOT}, but the applied local.host_scripts_boot_hash is ${WANT}. Creating or replacing a host on this image would RE-ABORT at cloud-init stage=verify, leaving it dark (runcmd is once-per-instance; no reboot repairs it). The checkout has drifted from the pinned image — either pin an older digest whose baked scripts match this tree, or wait for the image rebuild that matches this commit (web-platform-release.yml rebuilds on every merge to main). NOT proceeding."
 fi
 
-echo "host-image-coherence-preflight: COHERENT — pinned ${DIGEST} baked host-scripts hash == applied ${WANT}. Safe to -replace."
+echo "host-image-coherence-preflight: COHERENT — pinned ${DIGEST} baked host-scripts hash == applied boot hash ${WANT}. Safe to -replace."
