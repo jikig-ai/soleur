@@ -132,8 +132,32 @@ ROW4_DELETE="$(mk "$ADD add({address: \"hcloud_volume.workspaces[\\\"web-2\\\"]\
 row "4: the plan deletes an unrelated resource" RED "$ROW4_DELETE" "destroy"
 row "5: partial-birth retry (key and firewall no-op, server and NIC create) passes" PASS \
   "$(mk "$SET"' set("tls_private_key.bastion_host_ssh"; .change.actions = ["no-op"] | .change.before = .change.after) | set("hcloud_firewall.bastion"; .change.actions = ["no-op"] | .change.before = .change.after | .change.after_unknown = {})')"
-row "5 (re-birth): the firewall attachment UPDATES to the new server, and passes" PASS \
-  "$(mk "$SET"' set("tls_private_key.bastion_host_ssh"; .change.actions = ["no-op"]) | set("hcloud_firewall.bastion"; .change.actions = ["no-op"] | .change.after_unknown = {}) | set("hcloud_firewall_attachment.bastion"; .change.actions = ["update"] | .change.before = {server_ids: []})')"
+# The re-birth as provider hcloud 1.63.0 plans it (the server is gone, the firewall binds nothing live, and
+# the attachment's before keeps the dead id): a no-op key and firewall, the attachment an update.
+REBIRTH="$(mk "$SET"' set("tls_private_key.bastion_host_ssh"; .change.actions = ["no-op"])
+  | set("hcloud_firewall.bastion"; .change.actions = ["no-op"] | .change.after.id = "9001" | .change.before = .change.after | .change.after_unknown = {})
+  | set("hcloud_firewall_attachment.bastion"; .change.actions = ["update"]
+      | .change.before = {id: "9001", firewall_id: 9001, label_selectors: [], server_ids: [61234567]}
+      | .change.after = {id: "9001", firewall_id: 9001, label_selectors: []} | .change.after_unknown = {label_selectors: [], server_ids: true})')"
+# rb <jq-edit>: one edit of the re-birth plan.
+rb() { local f; f="$(mktemp "$WORK/p.XXXXXXXX")" || harness "mktemp failed"; jq "$SET$1" "$REBIRTH" > "$f" || harness "fixture edit failed: $1"; printf '%s' "$f"; }
+BATT='"hcloud_firewall_attachment.bastion"'; BFW='"hcloud_firewall.bastion"'
+row "5 (re-birth): the firewall attachment UPDATES to the new server from a stale before id, and passes" PASS "$REBIRTH"
+row "5 (re-birth): an update from before.server_ids [] passes" PASS "$(rb 'set('"$BATT"'; .change.before.server_ids = [])')"
+# A firewall wrongly bound to another server is never an apply_to [] plan: the provider's Read writes the
+# live binding into apply_to, so the realistic plan carries both, and refuses.
+REBIRTH_BOUND="$(rb 'set('"$BATT"'; .change.before.server_ids = [70000000]) | set('"$BFW"'; .change.before.apply_to = [{label_selector: "", server: 70000000}] | .change.after.apply_to = [{label_selector: "", server: 70000000}])')"
+row "5 (re-birth): the firewall still bound to another server (live apply_to names it) refuses" RED "$REBIRTH_BOUND" "LABEL BINDING: hcloud_firewall.bastion sets apply_to"
+row "5 (re-birth): the firewall still bound by a label selector (live apply_to) refuses" RED \
+  "$(rb 'set('"$BATT"'; .change.before.label_selectors = ["role=web"]) | set('"$BFW"'; .change.before.apply_to = [{label_selector: "role=web", server: 0}] | .change.after.apply_to = [{label_selector: "role=web", server: 0}])')" "LABEL BINDING"
+REBIRTH_LABELS="$(rb 'set('"$BATT"'; .change.before.label_selectors = ["role=web"])')"
+row "5 (re-birth): before.label_selectors non-empty refuses" RED "$REBIRTH_LABELS" "ATTACHMENT BEFORE LABEL BINDING"
+REBIRTH_FW="$(rb 'set('"$BATT"'; .change.before.firewall_id = 999)')"
+row "5 (re-birth): before.firewall_id another firewall refuses" RED "$REBIRTH_FW" "ATTACHMENT BEFORE FIREWALL"
+REBIRTH_NOBEFORE="$(rb 'set('"$BATT"'; .change.before = null)')"
+row "5 (re-birth): an update with no before object refuses" RED "$REBIRTH_NOBEFORE" "ATTACHMENT BEFORE UNREADABLE"
+row "5 (re-birth): an update whose before lacks label_selectors refuses" RED "$(rb 'set('"$BATT"'; .change.before |= del(.label_selectors))')" "ATTACHMENT BEFORE UNREADABLE"
+row "5 (re-birth): a string id in before.server_ids refuses" RED "$(rb 'set('"$BATT"'; .change.before.server_ids = ["61234567"])')" "ATTACHMENT BEFORE UNREADABLE"
 row "5a: the host key is updated" RED "$(mk "$SET"' set("tls_private_key.bastion_host_ssh"; .change.actions = ["update"])')" "host key"
 row "5a: the host key is deleted" RED "$(mk "$SET"' set("tls_private_key.bastion_host_ssh"; .change.actions = ["delete"])')"
 row "5a: the host key is replaced (delete, create)" RED "$(mk "$SET"' set("tls_private_key.bastion_host_ssh"; .change.actions = ["delete","create"])')"
@@ -320,6 +344,11 @@ gmrow "the attachment's label_selectors check dropped" \
 gmrow "the firewall's apply_to check dropped" \
   'if [[ "$fw_apply_to" -ne 0 ]]; then' 'if false; then' \
   "$(mk "$SET"' set("hcloud_firewall.bastion"; .change.after.apply_to = [{label_selector: "role=web", server: null}])')" "LABEL BINDING"
+gmrow "a live binding of another server passes a re-birth (the apply_to check dropped)" \
+  'if [[ "$fw_apply_to" -ne 0 ]]; then' 'if false; then' "$REBIRTH_BOUND" "LABEL BINDING"
+gmrow "the attachment before arm dropped (label selector)" 'if [[ "$BGC_ATT_BEFORE_BAD" -ne 0 ]]; then' 'if false; then' "$REBIRTH_LABELS" "ATTACHMENT BEFORE LABEL BINDING"
+gmrow "the before.firewall_id leg dropped" ' and (.change.before.firewall_id as $b | $b == null or ($fw != null and ($b | tostring) == $fw))' '' "$REBIRTH_FW" "ATTACHMENT BEFORE FIREWALL"
+gmrow "the create-side judge call deleted" '  bastion_gate_create_side_judge "$g" "$plan_json" || return 1' '  :' "$REBIRTH_NOBEFORE" "ATTACHMENT BEFORE UNREADABLE"
 
 # ── Row 6: the apply consumes the gated plan file ───────────────────────────────────────────
 echo "Row 6 (workflow structure)"
@@ -359,14 +388,14 @@ h1="$(
   printf '%s %s' "$passes" "$fails"
 )"
 cases=$((cases + 1))
-if [[ "${#RED_ROWS[@]}" -ge 45 && "$h1" == "0 ${#RED_ROWS[@]}" ]]; then
+if [[ "${#RED_ROWS[@]}" -ge 52 && "$h1" == "0 ${#RED_ROWS[@]}" ]]; then
   pass "H1: all ${#RED_ROWS[@]} RED rows fail against a neutered gate"
 else
   fail "H1: RED rows=${#RED_ROWS[@]}, neutered-gate passes/fails=${h1}"
 fi
 
 echo
-MIN_CASES=68
+MIN_CASES=80  # measured 2026-11-28 (round 3: 68 -> 80, the realistic re-birth rows and the attachment before)
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'test-bastion-host-birth-gate: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1

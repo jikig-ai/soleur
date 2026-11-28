@@ -15,9 +15,9 @@
 #   at ip 10.0.1.70, known at plan time              private IP, and step 3's dialer has nothing to dial;
 #                                                    bastion.tf fixes local.bastion_private_ip there
 #   the firewall attachment binds exactly this       outcome, not verb: on a re-birth after the server
-#   firewall to exactly this server                  was lost the attachment survives refresh with
-#                                                    server_ids emptied and plans an UPDATE (the hcloud
-#                                                    provider's attachment id is the firewall's), so
+#   firewall to exactly this server                  was lost the attachment survives refresh (its id is
+#                                                    the firewall's; its server_ids keep the stale ids)
+#                                                    and plans an UPDATE, so
 #                                                    requiring a create would wedge that retry. Read
 #                                                    from the plan's CONFIGURATION references; a known
 #                                                    value only says how many, the references say which.
@@ -26,6 +26,10 @@
 #   no label binding, readably: the attachment's     a label selector (on either side) binds by label,
 #   label_selectors and the firewall's apply_to      so it reaches whatever servers carry the label,
 #   are empty and known                              which the server-id binding above cannot see
+#   an attachment update's before is readable, has   the provider removes what the firewall binds LIVE
+#   no label selector, and is of this firewall       and never the before ids, and the plan's apply_to is
+#                                                    that live binding (bastion-gate-common.sh): so apply_to
+#                                                    [] is the proof that the update strips no server
 #   hcloud_firewall.bastion has zero rules, readably the deny-all firewall plus the host's own nftables
 #                                                    are the whole inbound posture (F8)
 #   every listed address is present, create or no-op a partial-birth retry (key and firewall landed
@@ -82,7 +86,7 @@ bastion_host_birth_gate() {
   plan_gate_assert_numeric "$g" "creates=${creates}" "destroys=${destroys}" "out_of_scope=${out_of_scope}" \
     "key_touched=${key_touched}" "nic_creates=${nic_creates}" || return 1
 
-  echo "${g}: host_creates=${creates} destroys=${destroys} out_of_scope=${out_of_scope} key_touched=${key_touched} nic_creates=${nic_creates} nic_ip_ok=${BGC_NIC_IP_OK} fw_rules=${BGC_FW_RULES} fw_unreadable=${BGC_FW_UNREADABLE} fw_apply_to=${BGC_FW_APPLY_TO} att_labels=${BGC_ATT_LABELS} inline_fw=${BGC_INLINE_FW} att_ok=${BGC_ATT_OK}"
+  echo "${g}: host_creates=${creates} destroys=${destroys} out_of_scope=${out_of_scope} key_touched=${key_touched} nic_creates=${nic_creates} nic_ip_ok=${BGC_NIC_IP_OK} fw_rules=${BGC_FW_RULES} fw_unreadable=${BGC_FW_UNREADABLE} fw_apply_to=${BGC_FW_APPLY_TO} att_labels=${BGC_ATT_LABELS} inline_fw=${BGC_INLINE_FW} att_ok=${BGC_ATT_OK} att_before_bad=${BGC_ATT_BEFORE_BAD}"
 
   # Destroys first: a server replace (delete+create) is one create to a counter.
   if [[ "$destroys" -ne 0 ]]; then
@@ -117,7 +121,7 @@ bastion_host_birth_gate() {
     echo "${g}: ABORT — the plan births ${want_addr} but does not create ${nic_addr} (${nic_creates} creates). A new server entails a new NIC attachment; without it the bastion has no private IP. The -target set is mis-scoped."
     return 1
   fi
-  # The create-side arms (NIC IP pin, inline firewall_ids, firewall content, label bindings, the
+  # The shared arms (the attachment's before, NIC IP pin, inline firewall_ids, firewall content, label bindings, the
   # attachment binding), shared with the replace gate: bastion-gate-common.sh.
   bastion_gate_create_side_judge "$g" "$plan_json" || return 1
   while IFS= read -r a; do

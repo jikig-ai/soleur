@@ -11,21 +11,23 @@
 #             same ONE server (exactly one `soleur-bastion`, label role=bastion), compared as strings:
 #             before.id is a string in plan JSON, the API id a number. The plan destroys exactly it
 #             and recreates it; its NIC (before.server_id = pin, before.ip 10.0.1.70) is recreated,
-#             or a bare create after a partial replace; its firewall attachment updates from
-#             before.server_ids [pin], or from [] / null after a partial replace that never re-bound
-#             it, or is a bare create (before null), and binds the NEW, still-unknown id (Q-R2).
+#             or a bare create after a partial replace; its firewall attachment is an update or a bare
+#             create (before null) and binds the NEW, still-unknown id (Q-R2); and the firewall's LIVE
+#             binding is exactly the pinned server, or empty (a partial replace that never re-bound it).
 #   recovery  (pin = none)  no soleur-bastion in the API AND none in prior_state: a bare create. The
-#             attachment is a bare create, or an update from before.server_ids [] / null (Q-R1).
+#             attachment is a bare create or an update, and the firewall's LIVE binding is empty (Q-R1).
 #             This departs from web-host-replace-gate.sh, which routes a bare create to the birth
 #             route: here only this gate reads the API, so only it can prove zero servers (ADR-327
 #             2026-11-28 addendum).
 #
-# On BOTH arms (Q-R1): an attachment update is graded on its BEFORE as well as its after. Its
-# before.server_ids and before.label_selectors must both be present, each an array or null, and
-# label_selectors empty: an update away from any other binding strips the deny-all firewall from
-# another server; an update from an empty binding removes nothing. A missing before, a missing key or
-# a value that is neither an array nor null is ATTACHMENT BEFORE UNREADABLE, never a pass. A present
-# before.firewall_id must be hcloud_firewall.bastion's id (ATTACHMENT BEFORE FIREWALL).
+# THE LIVE BINDING (Q-R1 and Q-R2, amended 2026-11-28 on measurement): what an attachment update can unbind
+# is what the firewall binds NOW, which the plan carries as hcloud_firewall.bastion's after.apply_to (the
+# provider's Read fills it; the firewall is no-op). before.server_ids is state plus live and never shrinks,
+# and the provider's Update never removes by it, so its values do not gate: it only has to be readable.
+# The rule, the attachment-before rule (readable, no label selector, this firewall) and both messages live
+# in bastion-gate-common.sh; its header has the measured provider facts. A missing, unknown, null or
+# malformed apply_to, a second entry, another server, any label selector, or an apply_to in the firewall's
+# configuration is LIVE BINDING, never a pass. The TOCTOU step re-reads the same binding before the apply.
 #
 # On BOTH arms: the host key and the firewall are exactly no-op (a key rotation is #13116), every other
 # bastion-resources.txt member is exactly no-op (so an address step 3 or #13113 adds is never
@@ -45,8 +47,9 @@
 #
 # OUTPUT. Only addresses, actions, ids and attribute names are printed, never a value: on a replace the
 # plan JSON carries the host's private key in clear text (the key is a no-op, so prior_state and its
-# change hold every private_key_* field). API strings are printed through @json; ids only once they
-# match ^[0-9]+$. Every ABORT ends with "NOTHING HAS BEEN DESTROYED — this gate runs before the apply."
+# change hold every private_key_* field). API strings are printed through @json; an API id or before.id
+# only once the whole value is digits (anything else prints <non-numeric>, which equals no pin). Every
+# ABORT ends with "NOTHING HAS BEEN DESTROYED — this gate runs before the apply."
 #
 # Usage:  source tests/scripts/lib/bastion-host-replace-gate.sh
 #         bastion_host_replace_gate <plan-json> <expected-id|none> <hetzner-servers-json-file>  # 0 PASS, 1 ABORT
@@ -91,7 +94,7 @@ bastion_replace_identity() {
   fi
   n=$(jq '.servers | length' < "$doc" 2>/dev/null)
   plan_gate_assert_numeric "$g" "api_count=${n}" || return 1
-  ids=$(jq -r '[.servers[] | (.id | tostring) | if test("^[0-9]+$") then . else "<non-numeric>" end] | join(",")' < "$doc" 2>/dev/null)
+  ids=$(jq -r '[.servers[] | (.id | tostring) | if test("\\A[0-9]+\\z") then . else "<non-numeric>" end] | join(",")' < "$doc" 2>/dev/null)
   if [[ "$pin" == none ]]; then
     if [[ "$n" -ne 0 ]]; then
       _bhrg_abort "$g" "LOST STATE: pin none but the Hetzner project still holds ${n} soleur-bastion server(s) (ids ${ids:-none}). This route refuses lost state while a server is live: that is #13117, which depends on #13116 (losing state loses the host key). Do not use the birth route either."
@@ -119,7 +122,7 @@ bastion_replace_identity() {
     _bhrg_abort "$g" "API ROLE MISMATCH: soleur-bastion's role label is $(jq -c '.servers[0].labels.role | @json' < "$doc" 2>/dev/null), not \"${_BGC_ROLE}\"."
     return 1
   fi
-  if ! jq -e '(.servers[0].id | type) == "number" and (.servers[0].id | tostring | test("^[0-9]+$"))' < "$doc" >/dev/null 2>&1; then
+  if ! jq -e '(.servers[0].id | type) == "number" and (.servers[0].id | tostring | test("\\A[0-9]+\\z"))' < "$doc" >/dev/null 2>&1; then
     _bhrg_abort "$g" "API ID NOT NUMERIC: the API's server id is not a number."
     return 1
   fi
@@ -132,8 +135,8 @@ bastion_replace_identity() {
 
 bastion_host_replace_gate() {
   local plan_json="${1:-}" pin="${2-}" doc="${3:-}" g="bastion_host_replace_gate"
-  local allow_json arm before_id prior_has out_of_scope bad_actions missing nic_before_ok att_before_ok
-  local att_before_unreadable att_before_labels att_before_fw att_rebound shape_type shape_name shape_role offenders api_ids
+  local allow_json arm before_id prior_has out_of_scope bad_actions missing nic_before_ok
+  local att_rebound shape_type shape_name shape_role offenders api_ids
   local srv="$_BGC_WANT_ADDR" key="$_BGC_KEY_ADDR" nic="$_BGC_NIC_ADDR" att="$_BGC_ATT_ADDR" ip="$_BGC_NIC_IP"
   if ! _bhrg_pin_ok "$pin"; then
     _bhrg_abort "$g" "pin argument malformed: it must be a Hetzner server id (^[1-9][0-9]{0,11}\$) or the literal none."
@@ -147,7 +150,7 @@ bastion_host_replace_gate() {
   bastion_gate_load_allow "$g" "$_BHRG_LIST" || { _bhrg_abort "$g" "the allow-set list refused (the line above)."; return 1; }
   allow_json="$BASTION_GATE_ALLOW_JSON"
 
-  before_id=$(jq -r --arg s "$srv" '[.resource_changes[] | select(.address == $s) | .change.before | select(type == "object") | .id | select(. != null) | tostring][0] // "none"' < "$plan_json" 2>/dev/null)
+  before_id=$(jq -r --arg s "$srv" '[.resource_changes[] | select(.address == $s) | .change.before | select(type == "object") | .id | select(. != null) | tostring | if test("\\A[0-9]+\\z") then . else "<non-numeric>" end][0] // "none"' < "$plan_json" 2>/dev/null)
   [[ -n "$before_id" ]] || before_id=unread
   prior_has=$(jq --arg s "$srv" '[(.prior_state // {}) | .. | objects | select(.address? == $s and has("values"))] | length' < "$plan_json" 2>/dev/null)
   out_of_scope=$(jq --argjson allow "$allow_json" '[.resource_changes[]
@@ -168,34 +171,6 @@ bastion_host_replace_gate() {
   nic_before_ok=$(jq --arg pin "$pin" --arg n "$nic" --arg ip "$ip" '[.resource_changes[] | select(.address == $n)
     | select((.change.actions != ["delete","create"])
           or (((.change.before.server_id? // null) | tostring) == $pin and (.change.before.ip? // null) == $ip))] | length' < "$plan_json" 2>/dev/null)
-  # Both arms (Q-R1, Q-R2): the attachment's BEFORE, ONE counter (att_before_ok, required == 1). A bare
-  # create carries no before; an update's before names both keys, label_selectors [] or null, and
-  # server_ids [] or null or, on the replace arm only, exactly [pin], and a before.firewall_id, when
-  # present, equal to hcloud_firewall.bastion's id (as strings: the firewall the TOCTOU step re-reads).
-  # The three counters after it only choose the ABORT message (UNREADABLE, LABEL BINDING, FIREWALL, else
-  # PIN); they never pass a plan.
-  att_before_ok=$(jq --arg pin "$pin" --arg arm "$arm" --arg t "$att" --arg f "$_BGC_FW_ADDR" '
-    ([.resource_changes[] | select(.address == $f) | .change.after.id | select(. != null) | tostring][0] // null) as $fw
-    | [.resource_changes[] | select(.address == $t)
-    | select((.change.actions == ["create"] and .change.before == null)
-          or (.change.actions == ["update"] and (.change.before | type) == "object"
-              and (.change.before | has("server_ids") and has("label_selectors"))
-              and (.change.before.label_selectors | . == null or . == [])
-              and (.change.before.firewall_id as $b | $b == null or ($fw != null and ($b | tostring) == $fw))
-              and (.change.before.server_ids | . == null or . == []
-                   or ($arm == "replace" and type == "array" and map(tostring) == [$pin]))))] | length' < "$plan_json" 2>/dev/null)
-  att_before_fw=$(jq --arg t "$att" --arg f "$_BGC_FW_ADDR" '
-    ([.resource_changes[] | select(.address == $f) | .change.after.id | select(. != null) | tostring][0] // null) as $fw
-    | [.resource_changes[] | select(.address == $t) | select(.change.actions == ["update"])
-    | select((.change.before | type) == "object") | select(.change.before.firewall_id as $b | $b != null and ($fw == null or ($b | tostring) != $fw))] | length' < "$plan_json" 2>/dev/null)
-  att_before_unreadable=$(jq --arg t "$att" '[.resource_changes[] | select(.address == $t)
-    | select((.change.actions == ["create"] and .change.before != null)
-          or (.change.actions == ["update"] and (.change.before
-               | if type != "object" then true
-                 elif (has("server_ids") and has("label_selectors")) | not then true
-                 else ([.server_ids, .label_selectors] | any(type != "array" and type != "null")) end)))] | length' < "$plan_json" 2>/dev/null)
-  att_before_labels=$(jq --arg t "$att" '[.resource_changes[] | select(.address == $t) | select(.change.actions == ["update"])
-    | select(((.change.before | objects | .label_selectors) // null) | (. != null and . != []))] | length' < "$plan_json" 2>/dev/null)
   # The attachment binds the NEW server: its server_ids stay unknown at plan time (a known old id is a no-op re-bind).
   att_rebound=$(jq --arg t "$att" '[.resource_changes[] | select(.address == $t)
     | select(((.change.after_unknown.server_ids? // null) == true)
@@ -203,15 +178,14 @@ bastion_host_replace_gate() {
   shape_type=$(jq --arg s "$srv" --arg v "$_BGC_TYPE" '[.resource_changes[] | select(.address == $s) | select(.change.after.server_type? == $v)] | length' < "$plan_json" 2>/dev/null)
   shape_name=$(jq --arg s "$srv" --arg v "$_BGC_NAME" '[.resource_changes[] | select(.address == $s) | select(.change.after.name? == $v)] | length' < "$plan_json" 2>/dev/null)
   shape_role=$(jq --arg s "$srv" --arg v "$_BGC_ROLE" '[.resource_changes[] | select(.address == $s) | select(.change.after.labels.role? == $v)] | length' < "$plan_json" 2>/dev/null)
-  bastion_gate_create_side_measure "$g" "$plan_json" || { _bhrg_abort "$g" "a shared counter did not evaluate (the line above)."; return 1; }
+  bastion_gate_create_side_measure "$g" "$plan_json" "$pin" || { _bhrg_abort "$g" "a shared counter did not evaluate (the line above)."; return 1; }
 
   plan_gate_assert_numeric "$g" "prior_has=${prior_has}" "out_of_scope=${out_of_scope}" "nic_before_ok=${nic_before_ok}" \
-    "att_before_ok=${att_before_ok}" "att_before_unreadable=${att_before_unreadable}" "att_before_labels=${att_before_labels}" \
-    "att_before_fw=${att_before_fw}" "att_rebound=${att_rebound}" "shape_type=${shape_type}" "shape_name=${shape_name}" \
+    "att_rebound=${att_rebound}" "shape_type=${shape_type}" "shape_name=${shape_name}" \
     "shape_role=${shape_role}" || { _bhrg_abort "$g" "a counter did not evaluate (the line above)."; return 1; }
 
-  api_ids=$(jq -r '[.servers[]? | (.id | tostring) | if test("^[0-9]+$") then . else "<non-numeric>" end] | join(",")' < "$doc" 2>/dev/null) || api_ids=unread
-  echo "${g}: arm=${arm} pin=${pin} api_ids=${api_ids:-none} before.id=${before_id} prior_has=${prior_has} out_of_scope=${out_of_scope} nic_before_ok=${nic_before_ok} att_before_ok=${att_before_ok} att_before_unreadable=${att_before_unreadable} att_before_labels=${att_before_labels} att_before_fw=${att_before_fw} att_rebound=${att_rebound} shape=${shape_type}/${shape_name}/${shape_role} nic_ip_ok=${BGC_NIC_IP_OK} fw_rules=${BGC_FW_RULES} fw_unreadable=${BGC_FW_UNREADABLE} fw_apply_to=${BGC_FW_APPLY_TO} att_labels=${BGC_ATT_LABELS} inline_fw=${BGC_INLINE_FW} att_ok=${BGC_ATT_OK}"
+  api_ids=$(jq -r '[.servers[]? | (.id | tostring) | if test("\\A[0-9]+\\z") then . else "<non-numeric>" end] | join(",")' < "$doc" 2>/dev/null) || api_ids=unread
+  echo "${g}: arm=${arm} pin=${pin} api_ids=${api_ids:-none} before.id=${before_id} prior_has=${prior_has} out_of_scope=${out_of_scope} nic_before_ok=${nic_before_ok} att_before_bad=${BGC_ATT_BEFORE_BAD} att_before_unreadable=${BGC_ATT_BEFORE_UNREADABLE} att_before_labels=${BGC_ATT_BEFORE_LABELS} att_before_fw=${BGC_ATT_BEFORE_FW} att_rebound=${att_rebound} shape=${shape_type}/${shape_name}/${shape_role} nic_ip_ok=${BGC_NIC_IP_OK} fw_rules=${BGC_FW_RULES} fw_unreadable=${BGC_FW_UNREADABLE} fw_apply_to=${BGC_FW_APPLY_TO} att_labels=${BGC_ATT_LABELS} inline_fw=${BGC_INLINE_FW} att_ok=${BGC_ATT_OK}"
 
   bastion_replace_identity "$pin" "$doc" "$before_id" "$g" || return 1
   if [[ "$arm" == recovery ]]; then
@@ -244,23 +218,8 @@ bastion_host_replace_gate() {
       return 1
     fi
   fi
-  # The attachment's before, on BOTH arms (Q-R1). The message: unreadable, then a label binding, then the ids.
-  if [[ "$att_before_ok" -ne 1 ]]; then
-    if [[ "$att_before_unreadable" -ne 0 ]]; then
-      _bhrg_abort "$g" "ATTACHMENT BEFORE UNREADABLE: ${att}'s update carries no before object, lacks before.server_ids or before.label_selectors, or holds a value that is neither an array nor null (or a create carries a before). A before the gate cannot read is not evidence of an empty binding."
-    elif [[ "$att_before_labels" -ne 0 ]]; then
-      _bhrg_abort "$g" "ATTACHMENT BEFORE LABEL BINDING: ${att}'s before.label_selectors is not empty. The update would remove that selector and strip the deny-all firewall from every server carrying the label."
-    elif [[ "$att_before_fw" -ne 0 ]]; then
-      _bhrg_abort "$g" "ATTACHMENT BEFORE FIREWALL: ${att}'s before.firewall_id is not ${_BGC_FW_ADDR}'s id (compared as strings). The update would re-bind another firewall's attachment, which the TOCTOU firewall re-read does not cover."
-    elif [[ "$arm" == replace ]]; then
-      _bhrg_abort "$g" "ATTACHMENT BEFORE PIN: ${att}'s before.server_ids is not [${pin}], [] or null. An attachment mapped onto another server would strip that server's firewall binding."
-    else
-      _bhrg_abort "$g" "ATTACHMENT BEFORE PIN: ${att}'s before.server_ids is not [] or null on the recovery arm (no bastion exists, so any id it holds is another server's). The update would strip that server's firewall binding."
-    fi
-    return 1
-  fi
-  # The create-side arms shared with the birth gate (NIC IP pin, inline firewall_ids, firewall content,
-  # label bindings, the attachment binding): bastion-gate-common.sh.
+  # The arms shared with the birth gate (the attachment's before, NIC IP pin, inline firewall_ids, firewall
+  # content, the live binding, label bindings, the attachment binding): bastion-gate-common.sh.
   bastion_gate_create_side_judge "$g" "$plan_json" || { _bhrg_abort "$g" "a shared create-side check refused (the line above)."; return 1; }
   if [[ "$att_rebound" -ne 1 ]]; then
     _bhrg_abort "$g" "ATTACHMENT NOT RE-BOUND: ${att}'s after.server_ids is not the new server's still-unknown id ([null] with after_unknown [true], or wholly unknown). A known id is the old server's."
