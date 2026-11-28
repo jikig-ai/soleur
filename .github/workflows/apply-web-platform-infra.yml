@@ -72,7 +72,7 @@ on:
       # guard, still resolves to an immutable digest, and still faces the coherence
       # preflight. Same env:-routed, shape-validated handling as web_host_key.
       image_tag:
-        description: "For apply_target=web-host-create and web-host-replace: pin the image to this released tag (e.g. v1.2.3) instead of reading web-1's /health. Required for a fresh birth (the default reads the RUNNING version, which will not carry the baked fresh-boot LUKS provisioner; web-1 itself is refused by web-host-create) and when the fleet is down."
+        description: "For apply_target=web-host-create and web-host-replace: pin the image to this released tag (e.g. v1.2.3) instead of reading web-1's /health. During the temporary #12937 zot-bridge recovery, use v0.415.0 for the first web-2 replacement; it is the reviewed zot-resident compatibility image. Required for a fresh birth (the default reads the RUNNING version, which will not carry the baked fresh-boot LUKS provisioner; web-1 itself is refused by web-host-create) and when the fleet is down."
         required: false
         type: string
       # For apply_target=workspaces-luks-recut ONLY. The Hetzner id of the ORPHANED LUKS volume the
@@ -815,9 +815,9 @@ jobs:
             echo "::error::  • hcloud_server.registry → no dispatch creates it FROM AN EMPTY ROOT, but two dispatches CAN re-create a registry host that is absent from state: 'registry-region-migrate' (a pure create in the new region) and 'registry-luks-recut' (its resume arm, admitted only by a live Hetzner probe). Both are gated by out_of_scope==0 over the registry's own 6-member allow-set, so neither can birth the fleet's other resources. If the registry host is missing ALONGSIDE out-of-scope resources, that is a from-empty root: run the operator-local full apply per the OPERATOR_APPLIED_EXCLUSIONS contract (ADR-096) BEFORE merging."
             echo "::error::  • a legitimate new WEB host (e.g. web-3 added to var.web_hosts) → dispatch web-host-create for that key, as above. Order matters: adding a key to var.web_hosts makes EVERY subsequent merge HALT here until the host is actually born, so dispatch promptly after the merge that introduces the key. For a NON-web new host, no dispatch creates it; note also that the HALT is NOT inherited — it is a separate inline copy per workflow (plus a distinct sourced gate for the luks cutover), living in the apply job whose if: guard is mutually exclusive with every dispatch job. A NEW dispatch job inherits nothing and MUST add its own guard."
             echo "::error::PINNED-IMAGE CHAIN — the BREAK-GLASS fallback only, for when the web-host-create dispatch is itself unavailable (the job automates every step below). A create bakes var.image_name into user_data; the mutable ':latest' can resolve to an image whose baked /opt/soleur/host-scripts disagree with this tree, and the new host then aborts cloud-init at STAGE=verify and never serves (ADR-080). Pin a digest and prove coherence first:"
-            echo "::error::    DIGEST=\$(crane digest ghcr.io/jikig-ai/soleur-web-platform:latest)   # any OCI digest reader works; crane is not preinstalled — go install github.com/google/go-containerregistry/cmd/crane@latest"
+            echo "::error::    DIGEST=\$(crane digest ghcr.io/jikig-ai/soleur-web-platform:v0.415.0)   # TEMPORARY #12937 recovery pin; after the shim is removed this chain again applies to the reviewed current tag. any OCI digest reader works; crane is not preinstalled — go install github.com/google/go-containerregistry/cmd/crane@latest"
             echo "::error::    PINNED=\"ghcr.io/jikig-ai/soleur-web-platform@\${DIGEST}\""
-            echo "::error::    PINNED=\"\$PINNED\" bash apps/web-platform/infra/scripts/host-image-coherence-preflight.sh   # docker-cp the pinned image's baked host-scripts out, recompute their combined sha256 byte-identically to the cloud-init boot check, and compare against 'terraform console local.host_scripts_content_hash'. exit 0 = coherent, non-zero = do NOT apply."
+            echo "::error::    PINNED=\"\$PINNED\" bash apps/web-platform/infra/scripts/host-image-coherence-preflight.sh   # docker-cp the pinned image's baked host-scripts out, recompute their combined sha256 byte-identically to the cloud-init boot check, and compare against 'terraform console -var image_name=\$PINNED local.host_scripts_boot_hash'. exit 0 = coherent, non-zero = do NOT apply."
             echo "::error::    test -n \"\$(doppler secrets get SENTRY_DSN -p soleur -c prd_terraform --plain)\" || { echo 'EMPTY SENTRY_DSN — do NOT create the host'; exit 1; }   # MANDATORY (#6575, ADR-128 R1). The pre-extraction boot stages read ONLY the baked \${sentry_dsn}; doppler is not installed yet, so its fallback is dead. An empty DSN means the host boots DARK: no telemetry, no page, no signal that it died. The web-host-create job asserts this automatically — this line exists for the break-glass path, where nothing does."
             echo "::error::    cd apps/web-platform/infra && doppler run -p soleur -c prd_terraform --name-transformer tf-var -- terraform apply -var image_name=\"\$PINNED\"   # full apply per the OPERATOR_APPLIED_EXCLUSIONS contract (ADR-096); abort if it replaces hcloud_server.inngest (#12742) or births or replaces the bastion (#12866)"
             echo "::error::    Do not substitute 'just run the preflight' for this chain: the preflight REFUSES a mutable tag by design, so it is only actionable once DIGEST is resolved. And do not skip it — an incoherent pin destroys nothing at plan time, it strands you with a booted host that never passes verify."
@@ -4892,7 +4892,7 @@ jobs:
               sleep 10
             done
             if [[ -z "$RUNNING_VERSION" ]]; then
-              echo "::error::could not read a running version from ${HEALTH_URL} after 12 attempts, and no image_tag input was supplied. Refusing to fall back to ':latest' — a birth on an unvetted image is the ADR-080 stale-image trap and the host cannot be repaired by a reboot if it aborts at stage=verify. If the fleet is down, or this host's image must carry files the RUNNING version does not (a fresh web-2 needs the baked workspaces-luks-provision.sh), this read is wrong or CIRCULAR by construction: re-dispatch with -f image_tag=<vX.Y.Z>, naming a released version built from the commit you are applying. It is still digest-pinned and coherence-preflighted. (web-host-create refuses web-1 by name.)"
+              echo "::error::could not read a running version from ${HEALTH_URL} after 12 attempts, and no image_tag input was supplied. Refusing to fall back to ':latest' — a birth on an unvetted image is the ADR-080 stale-image trap and the host cannot be repaired by a reboot if it aborts at stage=verify. If the fleet is down, or this host's image must carry files the RUNNING version does not (a fresh web-2 needs the baked workspaces-luks-provision.sh), this read is wrong or CIRCULAR by construction: re-dispatch with -f image_tag=<vX.Y.Z>, naming the reviewed recovery tag v0.415.0 for the first #12937 zot-bridge web-2 replacement, or otherwise a released version appropriate to the apply. It is still digest-pinned and coherence-preflighted. (web-host-create refuses web-1 by name.)"
               exit 1
             fi
             echo "pin source: web-1 live /health (${HEALTH_URL})"
@@ -4922,7 +4922,7 @@ jobs:
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
         # The pinned digest's baked /opt/soleur/host-scripts MUST recompute to the applied
-        # local.host_scripts_content_hash. If they diverge, the born host aborts cloud-init
+        # local.host_scripts_boot_hash. If they diverge, the born host aborts cloud-init
         # at stage=verify — no cloudflared, no deploy webhook, no monitors — and runcmd is
         # once-per-instance, so nothing repairs it but replacement. Catching it here means
         # the host is never created at all. The WANT hash comes from `terraform console`
@@ -4931,9 +4931,9 @@ jobs:
         run: |
           set -euo pipefail
           WANT=$(doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
-            terraform console -input=false <<<'local.host_scripts_content_hash' | tr -d '"')
+            terraform console -input=false -var "image_name=${PINNED}" <<<'local.host_scripts_boot_hash' | tr -d '"')
           if [[ -z "$WANT" ]]; then
-            echo "::error::terraform console returned an empty local.host_scripts_content_hash — the preflight cannot compare against nothing. Fail-closed: an unknown WANT hash is not a match."
+            echo "::error::terraform console returned an empty local.host_scripts_boot_hash — the preflight cannot compare against nothing. Fail-closed: an unknown WANT hash is not a match."
             exit 1
           fi
           HOST_SCRIPTS_WANT_HASH="$WANT" PINNED="$PINNED" INFRA_DIR="$PWD" \
@@ -5309,7 +5309,7 @@ jobs:
               sleep 10
             done
             if [[ -z "$RUNNING_VERSION" ]]; then
-              echo "::error::could not read a running version from ${HEALTH_URL} after 12 attempts, and no image_tag input was supplied. Refusing to fall back to ':latest' — a replace onto an unvetted image is the ADR-080 stale-image trap, and the host being replaced is destroyed BEFORE the new one is created, so there is nothing to fall back to. Re-dispatch with -f image_tag=<vX.Y.Z> naming the last known-good released version."
+              echo "::error::could not read a running version from ${HEALTH_URL} after 12 attempts, and no image_tag input was supplied. Refusing to fall back to ':latest' — a replace onto an unvetted image is the ADR-080 stale-image trap, and the host being replaced is destroyed BEFORE the new one is created, so there is nothing to fall back to. Re-dispatch with -f image_tag=<vX.Y.Z> naming the last known-good released version; for the first #12937 zot-bridge web-2 replacement that tag is the reviewed recovery tag v0.415.0."
               exit 1
             fi
             echo "pin source: web-1 live /health (${HEALTH_URL})"
@@ -5335,7 +5335,7 @@ jobs:
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
         # The pinned digest's baked /opt/soleur/host-scripts MUST recompute to the applied
-        # local.host_scripts_content_hash. If they diverge the replacement aborts cloud-init
+        # local.host_scripts_boot_hash. If they diverge the replacement aborts cloud-init
         # at stage=verify — no cloudflared, no deploy webhook, no monitors — and runcmd is
         # once-per-instance, so nothing repairs it but another replacement. On a REPLACE that
         # is strictly worse than on a birth: the previous host has already been destroyed, so
@@ -5344,9 +5344,9 @@ jobs:
         run: |
           set -euo pipefail
           WANT=$(doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
-            terraform console -input=false <<<'local.host_scripts_content_hash' | tr -d '"')
+            terraform console -input=false -var "image_name=${PINNED}" <<<'local.host_scripts_boot_hash' | tr -d '"')
           if [[ -z "$WANT" ]]; then
-            echo "::error::terraform console returned an empty local.host_scripts_content_hash — the preflight cannot compare against nothing. Fail-closed: an unknown WANT hash is not a match."
+            echo "::error::terraform console returned an empty local.host_scripts_boot_hash — the preflight cannot compare against nothing. Fail-closed: an unknown WANT hash is not a match."
             exit 1
           fi
           HOST_SCRIPTS_WANT_HASH="$WANT" PINNED="$PINNED" INFRA_DIR="$PWD" \
