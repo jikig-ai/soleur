@@ -1,0 +1,219 @@
+---
+title: "fix(ci): a comment run must not cancel the PR head's pending cla-evidence run"
+type: fix
+date: 2026-11-28
+slug: fix-cla-evidence-concurrency-group
+branch: feat-one-shot-13115-cla-evidence-concurrency
+issue: 13115
+closes: 13115
+priority: p3
+domain: engineering
+lane: single-domain
+brand_survival_threshold: none
+---
+
+# fix(ci): a comment run must not cancel the PR head's pending cla-evidence run
+
+## Enhancement Summary
+
+**Deepened on:** 2026-11-28
+**Agents used:** CTO (two rounds of rulings), security-sentinel, code-simplicity-reviewer, kieran-rails-reviewer. The fan-out was kept small on purpose: the deliverable is one expression and one guard.
+**Changes:** the property now names comment coalescing; the violation function catches the evaluator's error; a prototype guard was run against mutation rows 1 to 9; rows 10 and 11 and the actionlint criterion came from the correctness review; the fork-PR run count and the bypass-key 429 are stated and accepted; the follow-up issue carries the suppression risk as a hard prerequisite.
+
+## Overview
+
+`.github/workflows/cla-evidence.yml` puts `pull_request_target` runs (which report the required `cla-evidence` check on the PR head) and `issue_comment` runs (which report on `main`) in one per-PR concurrency group. GitHub keeps one running and one pending run per group, so a comment can displace the head's pending run and the PR stays BLOCKED until someone reruns it. The fix changes the group expression: the `pull_request_target` path is keyed on PR number plus head SHA, and comments keep their per-PR coalescing in a separate group. A small vitest guard pins the property.
+
+## Research Insights
+
+**Premise validation.** #13115 is OPEN with no closing PR; the only open PR that names it is this branch's own #13136. The shared block is present at `origin/main`. No ADR rejects the mechanism (the hits for "concurrency" concern app and Terraform concurrency). The issue's re-evaluation trigger ("the next cancellation on a PR head") has fired repeatedly, see below.
+
+**Measured 2026-11-28** (`gh run list --workflow cla-evidence.yml --limit 400`, window 2026-11-26T14:34Z to 11-28T20:44Z): 9 `pull_request_target` and 6 `issue_comment` runs cancelled. Head runs cancelled 1 to 2 s after a comment run was created: `46143180825` (by `46143182327`), `46081071984`, `46060492942`, `45862265426`, `46134789070`. At least one, `46163447516`, was displaced by a newer head's run, which is harmless.
+
+**Sibling `cla.yml`:** same two triggers, no `concurrency:` block, so it does not have the problem. No edit.
+
+**Serialization is not needed for correctness.** `pull_request_target` only does the bypass PUT and `issue_comment` only does the evidence PUT and the receipt comment, so the two paths share no object. Both PUTs go through `apps/cla-evidence/scripts/r2-conditional-put.sh` (`If-None-Match: *`; 412 and `ObjectLockedByBucketPolicy` exit 0). The bypass key is per principal and quarter, first writer wins. The evidence key is a hash of a payload that contains `workflow_run_id`. An edit or delete appends its own record; nothing mutates an existing one. Two heads of one allowlisted PR can PUT the same bypass key at once and may draw a 429; the script retries and a third failure reddens the check loudly, so the race is integrity-safe (accepted, security finding L2). No step writes a commit status.
+
+**Superseded heads on same-repo PRs are already reaped.** `.github/workflows/cancel-superseded-pr-runs.yml` cancels not-yet-started `pull_request_target` runs, but `current-head` rows are skipped, so it does not recreate this bug. It skips fork and Dependabot PRs, so there the live run count rises from at most two per PR to one per pushed SHA. Accepted (CTO ruling on security finding L1): the runs execute base code only, so an outsider controls their number and not their length, and `cla.yml` already has that shape. The `cla-evidence.yml` row in `scripts/pr-fanout-ledger.txt` stays valid (`cancel=no`); do not edit it.
+
+**Why not the alternatives.** Deleting the block, or keying comments on `run_id`, removes comment coalescing, and each PR-comment run polls the statuses API about ten times, so a comment burst could spend the repository's `GITHUB_TOKEN` budget. `queue: max` exists in GitHub's docs, but CI's pinned actionlint 1.7.7 rejects the key (verified locally: `unexpected key "queue"`). Splitting only by `github.event_name` leaves head-versus-head displacement open, and GitHub does not guarantee ordering.
+
+**Candidate checked:** pinned actionlint 1.7.7 with shellcheck disabled exits 0 on the new expression and on the unchanged file.
+
+**Separate finding (not fixed here).** The comment evidence write is dormant: 0 of 52 recent successful `issue_comment` runs executed `Build and write evidence record`. Its gate polls a commit status with context `license/cla`; the pinned `contributor-assistant/github-action` bundle (`ca4a40a7`) contains neither that string nor a `createCommitStatus` call, and head `80805cb2d7` carries no commit statuses. #7816 notes the skip but not this cause. Reviving the gate before #7816's sign-phrase check would start the capture #7813 contests, so the CTO ruled it a new tracked issue (task 4).
+
+**Property list.** P1: no comment run can displace a head's `cla-evidence` run. P2: no run for another head can displace it. P3: comment coalescing per PR is unchanged. P4: the privileged envelope is not widened.
+**Cut list.** `queue: max` (rejected by the linter); removing the block (loses P3); a third-trigger re-evaluation note (covered by the guard's trigger check).
+
+**Research scope note.** Research ran inline: no external framework question, stack gap or community-registry overlap applies to a one-line group key in this repository's own workflow.
+
+## User-Brand Impact
+
+- **If this lands broken, the user experiences:** a contributor's PR stays BLOCKED on a missing or cancelled `cla-evidence` check, which is today's defect.
+- **If this leaks, the user's data is exposed via:** no new path. The group key holds only a GitHub-assigned number and a hex SHA, no permission, trigger, step or secret changes.
+- **Brand-survival threshold:** none
+- threshold: none, reason: the edit to this privileged workflow changes only a concurrency group key, so no data, secret or evidence write path moves.
+- **Threshold decision (challengeable):** `none` because the worst outcome is a delayed merge that a rerun clears; nothing reaches user data.
+
+## Implementation Phases
+
+### Phase 1: RED guard
+
+Create `apps/web-platform/test/cla-evidence/concurrency-group.test.ts` and list it in `REPO_WIDE_SUITES` in `apps/web-platform/test/repo-wide-suites.ts` (beside `test/cla-evidence/cla-doc-path.test.ts`). Run it against the unchanged workflow and see it fail.
+
+### Phase 2: GREEN
+
+Replace the comment and `concurrency:` block in `.github/workflows/cla-evidence.yml`:
+
+```yaml
+# Concurrency groups keep one running and one pending run; a newer pending run
+# cancels the older, even with cancel-in-progress: false.
+# - pull_request_target reports the REQUIRED cla-evidence check on the PR head,
+#   so it is keyed per PR + head SHA: no comment or other head can displace it (#13115).
+# - issue_comment stays coalesced per PR: each run polls the API for 30s, so
+#   unbounded comment runs would drain the repository's GITHUB_TOKEN budget.
+#   Revisit before the evidence write goes live (#7816): a displaced comment
+#   run records nothing.
+# No write needs serializing: R2 PUTs are conditional.
+concurrency:
+  group: cla-evidence-${{ github.event.pull_request.number || github.event.issue.number }}-${{ github.event.pull_request.head.sha || 'comment' }}
+  cancel-in-progress: false
+```
+
+### Phase 3: Verify
+
+Run the suites in Acceptance Criteria. Security review of the diff at review time (`soleur:engineering:review:security-sentinel`).
+
+### Phase 4: Track the dormant gate
+
+File one issue for the dormant `license/cla` gate (blocked by #7816 and #7813; un-coalescing comment runs, or filtering non-sign comments before they enter the group, is a hard prerequisite of going live: otherwise anyone able to comment could suppress a pending signing record). Its body references #7816 and #7813, which GitHub cross-links there. Describe the measurement only; the legal posture belongs to `soleur:legal:clo`.
+
+## Files to Edit
+
+- `.github/workflows/cla-evidence.yml`
+- `apps/web-platform/test/repo-wide-suites.ts`
+
+## Files to Create
+
+- `apps/web-platform/test/cla-evidence/concurrency-group.test.ts`
+
+## Open Code-Review Overlap
+
+None.
+
+## Guard Contract
+
+### Guard 1 — cla-evidence concurrency groups
+
+**Property.** For every concurrency mapping in `cla-evidence.yml`, a `pull_request_target` run of one PR head never resolves to the same group as any run of another head, another PR, or a comment; comments of different PRs never share a group while comments of one PR always do; and no mapping cancels an in-progress run.
+
+**Assembly.** The parsed workflow document: the top-level `concurrency` value plus the `concurrency` value of every entry under `jobs`, in both the mapping form and the plain-string form, discovered by walking the parsed YAML and not by a list of places. Each group expression is resolved by one evaluator that accepts `||`, dotted context paths and quoted literals, and throws on anything else; `violations` catches the throw and reports it, so an expression it cannot read is a failure. Event fixtures carry `event_name` and `run_id`, and a missing path resolves to the empty string, as GitHub does; the two-PR fixtures share one head SHA. No two mappings may resolve to the same group for one event, because GitHub cancels a job that waits on its own workflow's group. The event set is the parsed `on:` keys and must equal `pull_request_target` plus `issue_comment`, so a third trigger forces this guard to be revisited.
+
+**Mutation matrix.**
+
+| # | Edit | Expected |
+|---|------|----------|
+| 1 | Restore the old shared group expression | RED: head equals comment |
+| 2 | Key by `github.event_name` and number only | RED: two heads of one PR collide |
+| 3 | Drop the PR number, keep only the head SHA or `'comment'` | RED: two PRs' comments collide |
+| 4 | Key comments on `github.run_id` | RED: comments of one PR are no longer coalesced (P3, cites #7816) |
+| 5 | Set `cancel-in-progress` to `true`, then to the string `${{ true }}` | RED both times: the mapping form must carry literal `false` |
+| 6 | Delete the concurrency block | RED: zero mappings is a failure, not a pass |
+| 7 | Add a second, job-level mapping keyed on the PR number only (mapping form, and string form) | RED: the second member is checked too |
+| 8 | Add a third trigger under `on:` | RED |
+| 9 | Make the group use an unsupported expression | RED: the violation list carries the evaluator's error |
+| 10 | Drop the PR number for head runs only (head SHA, else issue number) | RED: two PRs sharing a head SHA collide |
+| 11 | Add a job-level mapping that copies the workflow group | RED: one event resolves two mappings to one group |
+
+**Harness rows.** Each mutant is applied to the parsed document in the test and passed to the same `violations(doc)` function the real file uses; every mutant row asserts a non-empty result that contains its expected reason, and the real document asserts an empty one. Stubbing `violations` to return an empty list must therefore fail rows 1 to 11. Must-pass input that is not the canonical: the same two operands with the fragment order swapped (head SHA before number) is accepted.
+
+**Anchor.** The guard compares behaviour computed from the workflow, not a stored copy of the expression, so one edit cannot move a pinned value and the thing together.
+
+## Observability
+
+```yaml
+liveness_signal:
+  what: "the required cla-evidence check run on every PR head"
+  cadence: "per PR push"
+  alert_target: "the PR's merge state; ship's Phase 7 required-set read reports state=absent"
+  configured_in: ".github/workflows/cla-evidence.yml"
+error_reporting:
+  destination: "GitHub Actions run conclusion on the PR head"
+  fail_loud: "a cancelled or missing required check keeps the PR BLOCKED"
+failure_modes:
+  - mode: "a head run is displaced again"
+    detection: "concurrency-group.test.ts in CI; ship's required-set read at merge time"
+    alert_route: "the PR author and the shipping session"
+logs:
+  where: "GitHub Actions run logs"
+  retention: "90 days"
+discoverability_test:
+  command: grep -F "group: cla-evidence-" .github/workflows/cla-evidence.yml
+  expected_output: "github.event.pull_request.head.sha"
+```
+
+## Architecture Decision (ADR/C4)
+
+No ADR and no C4 change (CTO ruling): no boundary, actor, external system, data store or access relationship changes; the workflow comment is the record.
+
+## Scope Check
+
+### Ask Mapping
+
+| # | User ask (verbatim) | Plan item | Status |
+|---|---------------------|-----------|--------|
+| 1 | "Prevent the cancellation (candidate: split the group by github.event_name; the CTO agent rules the design" [brief] | Phase 2 | mapped |
+| 2 | "changing its concurrency key (for example splitting the group by `github.event_name`, or keying the comment path on the PR head) needs its own review" [issue #13115] | Phase 3 security review; CTO rulings | mapped |
+| 3 | "Note the sibling .github/workflows/cla.yml: check whether it has the same sharing problem." [brief] | Research Insights: it has none | mapped |
+| 4 | "check serialization needs: whether the sidecar's writes (R2, comments, statuses, tombstones) are safe if the two event types run concurrently for one PR" [brief] | Research Insights | mapped |
+| 5 | "whether two pull_request_target runs (synchronize) of one PR can still cancel a pending run for the newer head" [brief] | Phase 2 head SHA key; Guard 1 row 2 | mapped |
+| 6 | "check whether multiple pending issue_comment runs cancelling each other loses evidence" and "decide scope with the CTO" [brief] | Research Insights; Phase 4; ruled out of scope | mapped |
+| 7 | "the probable diff is one YAML expression plus a guard test" [brief] | Phases 1 and 2 | mapped |
+
+### Plan-Item Provenance
+
+| Plan item | User words cited (verbatim quote) | Verdict |
+|-----------|-----------------------------------|---------|
+| `cla-evidence.yml` | "Prevent the cancellation" | asked |
+| `concurrency-group.test.ts` and Guard 1 | "one YAML expression plus a guard test" | asked |
+| `repo-wide-suites.ts` | — | inferred — justification: `repo-wide-containment.test.ts` fails when a suite that reads outside the app is not listed |
+| Phase 4 issue | — | inferred — justification: `wg-when-an-audit-identifies-pre-existing` requires a tracked issue for a pre-existing defect the research found; CTO ruling |
+
+### Split Assessment
+
+- Subsystems touched: 2 — `.github`, `apps/web-platform`
+- Planned files: 3 | Estimated changed lines: 170
+- Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
+- Recommendation: single PR
+
+## Acceptance Criteria
+
+### Pre-merge
+
+- [ ] `cd apps/web-platform && npx vitest run test/cla-evidence test/repo-wide-containment.test.ts` passes; `concurrency-group.test.ts` was seen failing against the unchanged workflow.
+- [ ] `git diff origin/main...HEAD -- .github/workflows/cla-evidence.yml` touches only the `concurrency:` block and its comment: no change to `on:`, `permissions:`, `jobs:`, or any `uses:` line. `git diff --stat origin/main...HEAD -- .github/workflows/cla.yml scripts/pr-fanout-ledger.txt docs` is empty.
+- [ ] `actionlint -shellcheck= .github/workflows/cla-evidence.yml` (1.7.7, the version pinned in `ci.yml`) exits 0. With shellcheck on it exits 1 before and after the change (pre-existing SC2129 in `Load Doppler secrets`).
+- [ ] `bash plugins/soleur/test/pr-fanout-ledger.test.sh` passes (it takes over two minutes).
+- [ ] The tracking issue from Phase 4 exists and its body references #7816 and #7813.
+- [ ] PR body carries `Closes #13115`.
+
+### Post-merge
+
+- [ ] `pull_request_target` never reads the workflow from the PR head, so this PR's own checks still use the old key. After merge, list `cla-evidence.yml` `pull_request_target` runs created after the merge with conclusion `cancelled` (`gh run list --workflow cla-evidence.yml --event pull_request_target --status cancelled --limit 200 --created ">=<merge time>" --json databaseId,headSha,headBranch,createdAt`); every one must be on a head that a later push superseded. An empty list also passes. Does not depend on a production deploy.
+
+## Domain Review
+
+**Domains relevant:** Engineering
+
+### Engineering
+
+**Status:** reviewed
+**Assessment:** the CTO ruled the design, the write-safety question, the scope of comment-versus-comment displacement, the guard, and the follow-up (2026-11-28). See the spec's `decision-challenges.md`. Legal was assessed as not engaged: no processing, capture predicate or disclosure changes; the dormant gate goes to its own issue.
+
+## Sharp Edges
+
+- A plan whose `## User-Brand Impact` section is empty, contains only placeholder text, or omits the threshold fails `deepen-plan` Phase 4.6.
+- Do not "tidy" the comment path to `run_id`: guard row 4 rejects it until #7816 settles.
+- Concurrency group names are repository-wide; `cla-evidence-timestamp` is the only neighbour and cannot equal a numbered group.
+- A prototype of the guard (the `yaml` package, about 40 lines) was run at plan time: the shipped block gave `prt=comment` and `heads`, the new key gave no violations, mutation rows 1 to 9 went red and the swapped-order input passed; rows 10 and 11 were added afterwards.
+- The new suite must name `repoRoot` (as `cla-doc-path.test.ts` does) or use at least three `..` hops, or the containment guard reads the manifest entry as stale.
