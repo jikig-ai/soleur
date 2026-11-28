@@ -29,7 +29,9 @@
 # EVERYTHING ELSE POWERS THE HOST OFF: not_ready, skipped, a missing or doubled verdict, a failed
 # apply that still created the server. The bastion has no heartbeat until #13113, so a host that did
 # not prove ready must not sit running on the private network. Power-off (not delete) keeps the disk
-# for the post-mortem; the recovery is bastion-host-replace (the printed line pins the powered-off id).
+# for the post-mortem; the recovery is bastion-host-replace (the printed line pins the powered-off id),
+# except on the birth label with no server (re-dispatch the birth) or with only a server that predates it
+# (lost state: no command, take it to the owner), as the bastion-host runbook says.
 # The run URL is commented on #9421, the open web-1 retirement epic (#12879 R4; that target must move
 # again before #9421 closes).
 #
@@ -187,6 +189,11 @@ _bbv_dispatch_line() {
   printf "gh workflow run apply-web-platform-infra.yml -f apply_target=bastion-host-replace -f confirm=REPLACE-bastion -f expected_bastion_server_id=%s -f plan_only=true -f reason='<why>'" "$1"
 }
 
+# _bbv_birth_line: the ready-to-run birth dispatch, a plan_only=true rehearsal (a partial birth's retry).
+_bbv_birth_line() {
+  printf "gh workflow run apply-web-platform-infra.yml -f apply_target=bastion-host-create -f confirm=BIRTH-bastion -f plan_only=true -f reason='<why>'"
+}
+
 # _bbv_servers_doc <out-file>: GET /v1/servers?name=soleur-bastion into <out-file>; 0 only on HTTP 200
 # with a `.servers` array. On anything else the file is removed and one line names http=<code> and
 # .error.code (the body itself is never printed).
@@ -280,18 +287,28 @@ bastion_boot_verify() {
     *) poweroff_note="the power-off FAILED, soleur-bastion may still be running"
       _bbv_record failed "- boot-verify: **NOT READY and the power-off FAILED** — soleur-bastion may still be running. Power it off in the Hetzner console now." ;;
   esac
-  local recovery
-  if [[ "$_BBV_POWEROFF" == old_untouched ]]; then
-    recovery="::error::Recovery: the apply did not replace the pre-apply soleur-bastion ${_BBV_PRE_ID}; it is untouched and still the live bastion. Read the apply log above, then re-dispatch with the same pin: $(_bbv_dispatch_line "$next_id") (rehearse, then re-run without plan_only)"
-  else
-    recovery="::error::Recovery: read the boot-trail stage above, fix bastion-cloud-init.yml if it is a template fault, then replace (this destroys the kept disk): $(_bbv_dispatch_line "$next_id") (rehearse, then re-run without plan_only)"
-  fi
-  [[ "$label" == bastion-host-create ]] && recovery="${recovery} Do not re-run bastion-host-create: the server exists, so its gate refuses."
+  # The recovery is chosen on (label, verdict) and says what the bastion-host runbook says. On the birth
+  # label, a partial birth with no server re-dispatches the birth, and a server that predates the birth is
+  # lost state: no command, the owner decides.
+  local recovery route="Recovery is bastion-host-replace."
+  case "${label}/${_BBV_POWEROFF}" in
+    bastion-host-create/absent) route="Recovery is a bastion-host-create re-dispatch (runbook: Partial birth)."
+      recovery="::error::Recovery: no soleur-bastion server exists, so there is no disk and nothing to replace. Read the apply log above, then re-dispatch the birth (bastion-host.md 'Partial birth'): $(_bbv_birth_line) (rehearse, then re-run without plan_only)" ;;
+    bastion-host-create/old_untouched) route="Recovery: LOST STATE, stop and take it to the owner (runbook: Lost state)."
+      recovery="::error::Recovery: LOST STATE — soleur-bastion ${_BBV_PRE_ID} existed before this birth and is untouched. Do not re-dispatch either bastion route. Stop and take it to the owner: bastion-host.md 'Lost state while Hetzner shows soleur-bastion' (#13117)." ;;
+    */old_untouched)
+      recovery="::error::Recovery: the apply did not replace the pre-apply soleur-bastion ${_BBV_PRE_ID}; it is untouched and still the live bastion. Read the apply log above, then re-dispatch with the same pin: $(_bbv_dispatch_line "$next_id") (rehearse, then re-run without plan_only)" ;;
+    */absent)
+      recovery="::error::Recovery: no soleur-bastion server exists, so there is no disk to keep. Read the apply log above, then dispatch the recovery arm: $(_bbv_dispatch_line "$next_id") (rehearse, then re-run without plan_only)" ;;
+    *)
+      recovery="::error::Recovery: read the boot-trail stage above, fix bastion-cloud-init.yml if it is a template fault, then replace (this destroys the kept disk): $(_bbv_dispatch_line "$next_id") (rehearse, then re-run without plan_only)"
+      [[ "$label" == bastion-host-create ]] && recovery="${recovery} Do not re-run bastion-host-create: the server exists, so its gate refuses." ;;
+  esac
   echo "$recovery"
   if [[ -n "${GH_TOKEN:-}" ]]; then
     local repo=()
     [[ -n "${GITHUB_REPOSITORY:-}" ]] && repo=(--repo "$GITHUB_REPOSITORY")
-    if gh issue comment 9421 "${repo[@]}" --body "${label} did not reach ready (${poweroff_note}). Run: ${RUN_URL:-unknown}. Recovery is bastion-host-replace." >/dev/null 2>&1; then
+    if gh issue comment 9421 "${repo[@]}" --body "${label} did not reach ready (${poweroff_note}). Run: ${RUN_URL:-unknown}. ${route}" >/dev/null 2>&1; then
       _bbv_record_comment posted "- boot-verify: the run URL was commented on #9421."
     else
       if [[ "$label" == bastion-host-replace ]]; then

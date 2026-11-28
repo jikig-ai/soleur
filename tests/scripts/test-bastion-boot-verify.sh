@@ -213,6 +213,15 @@ srow "the trail teed by reopening /dev/fd/N" '      | { while IFS= read -r line 
 echo "power-off arm"
 run noserver 'verdict=not_ready\n' 1 failure BBV_LOOKUP_BODY='{"servers":[]}'
 t "no soleur-bastion server: nothing to power off, still returns 1 and comments" "$([[ "$RC" -eq 1 && "$CURL" != *POST* && "$GH" == *"9421"* && "$OUT" == *"no soleur-bastion server"* && "$PO" == absent ]]; echo $?)"
+REPLACE_CMD="-f apply_target=bastion-host-replace" BIRTH_CMD="gh workflow run apply-web-platform-infra.yml -f apply_target=bastion-host-create -f confirm=BIRTH-bastion -f plan_only=true"
+create_absent_shape() { [[ "$RC" -eq 1 && "$PO" == absent && "$OUT" == *"::error::Recovery:"*"Partial birth"*"$BIRTH_CMD"* && "$OUT" != *"$REPLACE_CMD"* && "$OUT" != *"Do not re-run bastion-host-create"* && "$OUT" != *"kept disk"* ]]; }
+t "create label, no server (partial birth): the recovery re-dispatches the birth, never the replace route" "$(create_absent_shape; echo $?)"
+t "create label, no server: the #9421 comment names the birth, never 'Recovery is bastion-host-replace'" "$([[ "$GH" == *"Recovery is a bastion-host-create re-dispatch"* && "$GH" != *"bastion-host-replace"* ]]; echo $?)"
+LABEL_ARG=bastion-host-replace PRE_ARG=4343
+run replacenoserver 'verdict=not_ready\n' 1 failure BBV_LOOKUP_BODY='{"servers":[]}'
+LABEL_ARG="" PRE_ARG=none
+t "replace label, no server: the recovery arm (pin none), never a birth, and no claim of a kept disk" \
+  "$([[ "$RC" -eq 1 && "$PO" == absent && "$OUT" == *"$REPLACE_CMD"*"expected_bastion_server_id=none"* && "$OUT" != *"BIRTH-bastion"* && "$OUT" != *"destroys the kept disk"* ]]; echo $?)"
 run twoservers 'verdict=not_ready\n' 1 success BBV_LOOKUP_BODY='{"servers":[{"id":4242,"name":"soleur-bastion"},{"id":4343,"name":"soleur-bastion"}]}'
 two_servers_shape() { [[ "$RC" -eq 1 && "$CURL" != *POST* && "$OUT" == *"2 servers"* && "$PO" == failed && "$GH" == *"issue comment 9421"*"power-off FAILED"* ]]; }
 t "two servers named soleur-bastion: refuses to guess, powers off nothing, returns 1, still comments the failure" "$(two_servers_shape; echo $?)"
@@ -330,6 +339,9 @@ LABEL_ARG=bastion-host-create PRE_ARG=4242
 run precreate 'verdict=not_ready\n' 1 failure
 LABEL_ARG="" PRE_ARG=none
 t "the birth route passes the set too: a live bastion that predates a failed birth is never powered off" "$([[ "$CURL" != *POST* && "$PO" == old_untouched ]]; echo $?)"
+create_lost_shape() { [[ "$RC" -eq 1 && "$PO" == old_untouched && "$OUT" == *"::error::Recovery: LOST STATE"*"soleur-bastion 4242"*"take it to the owner"*"#13117"* && "$OUT" != *"gh workflow run"* && "$OUT" != *"same pin"* ]]; }
+t "create label, only a pre-apply server (lost state): stop and take it to the owner, no command printed" "$(create_lost_shape; echo $?)"
+t "create label, lost state: the #9421 comment says lost state, never 'Recovery is bastion-host-replace'" "$([[ "$GH" == *"LOST STATE"* && "$GH" != *"Recovery is bastion-host-replace"* ]]; echo $?)"
 # The cancel path calls _bbv_poweroff directly.
 run_po() { # <case> <args...>: sources the library, calls _bbv_poweroff with the args -> RC OUT CURL POR
   local name="$1"; shift
@@ -461,6 +473,10 @@ LABEL_ARG=bastion-host-replace PRE_ARG=""
 mrow "the pre-id check dropped from _bbv_poweroff (the lowest level)" '  if ! _bbv_preids_ok "$pre"; then
     echo "::error::bastion-boot-verify: the pre-apply id set' '  if false; then
     echo "::error::bastion-boot-verify: the pre-apply id set' refused_shape premissing 'verdict=not_ready\n' 1 success
+LABEL_ARG=bastion-host-create PRE_ARG=4242
+mrow "the birth's lost-state recovery folded into the replace one" '    bastion-host-create/old_untouched)' '    never/old_untouched)' create_lost_shape precreate 'verdict=not_ready\n' 1 failure
+LABEL_ARG=bastion-host-create PRE_ARG=none
+mrow "the birth's no-server recovery folded into the replace one" '    bastion-host-create/absent)' '    never/absent)' create_absent_shape noserver 'verdict=not_ready\n' 1 failure 'BBV_LOOKUP_BODY={"servers":[]}'
 LABEL_ARG=bastion-host-create PRE_ARG="__unset__"
 mrow "the required set dropped from bastion_boot_verify (the 3-argument create form restored)" '  if ! _bbv_preids_ok "$pre"; then
     reason=' '  if [[ $# -ge 4 ]] && ! _bbv_preids_ok "$pre"; then
@@ -499,7 +515,7 @@ mrow "a failed comment recorded as posted" '      _bbv_record_comment failed "- 
 LABEL_ARG="" PRE_ARG=none
 
 echo
-MIN_CASES=98  # measured 2026-11-28 (#12879: 47 -> 88; review: 88 -> 98, Q-R8 no-arg refusals, Q-R10 seams, the comment-only template)
+MIN_CASES=105  # measured 2026-11-28 (#12879: 47 -> 88; round 3: 105, the birth label's recovery lines; review: 88 -> 98, Q-R8 no-arg refusals, Q-R10 seams, the comment-only template)
 if [[ "$cases" -lt "$MIN_CASES" ]]; then printf 'test-bastion-boot-verify: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1; fi
 if [[ $((passes + fails)) -ne "$cases" ]]; then printf 'test-bastion-boot-verify: FAIL (accounting: passes+fails=%d != cases=%d)\n' "$((passes + fails))" "$cases" >&2; exit 1; fi
 if [[ "$fails" -gt 0 ]]; then printf 'test-bastion-boot-verify: FAIL (%d of %d assertions failed)\n' "$fails" "$cases" >&2; exit 1; fi
