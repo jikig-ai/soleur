@@ -304,6 +304,9 @@ export function classifyEvidence(input) {
   if (typeof value.postmergeArtifact.ci_on_main !== "string" || typeof value.postmergeArtifact.production_health !== "string" || typeof value.postmergeArtifact.live_verification !== "string" || typeof value.postmergeArtifact.verified_at !== "string" || !Array.isArray(value.postmergeArtifact.blocking_failures)) {
     return finish("malformed-evidence");
   }
+  if (!Array.isArray(value.postmergeArtifact.changed_paths) || value.postmergeArtifact.changed_paths.some((item) => typeof item !== "string" || item.length === 0)) {
+    return finish("malformed-evidence");
+  }
   if (value.postmergeArtifact.status !== "pass") return finish("negative-state");
   if (value.receipt === null || value.receipt === undefined) return finish("missing-evidence");
   if (!isObject(value.receipt) || value.receipt.schema_version !== 1 || value.receipt.terminal_state !== "complete" || typeof value.receipt.finished_at !== "string") return finish("malformed-evidence");

@@ -59,7 +59,7 @@ Defaults are max 5 features and concurrency 2. Hard stops are 10 features and co
 - `timeout`: deadline expired;
 - `success`: PR merged, postmerge artifact passes, and receipt correlates exactly by run id, node id, branch, and PR.
 
-Missing or malformed evidence is fail-closed. Child issue closure is informational only. A merged diff outside the node file hints or inside exclusions is a scope-containment violation: the node is not complete even when PR/postmerge/receipt evidence otherwise passes.
+Missing or malformed evidence is fail-closed. The postmerge artifact must carry the final merged diff in `changed_paths`; absent or non-string path entries are malformed evidence, never a vacuous scope pass. Child issue closure is informational only. A merged diff outside the node file hints or inside exclusions is a scope-containment violation: the node is not complete even when PR/postmerge/receipt evidence otherwise passes.
 
 ## Dispatch and status surfaces
 

@@ -153,7 +153,7 @@ describe("evidence and terminal classification", () => {
   const base = {
     transportOk: true,
     prMerged: true,
-    postmergeArtifact: { schema_version: 1, pr: 12, branch: "feat-a", merge_commit: "0123456789abcdef0123456789abcdef01234567", status: "pass", ci_on_main: "pass", production_health: "skipped", live_verification: "skipped", verified_at: "2026-11-28T00:00:00Z", blocking_failures: [] },
+    postmergeArtifact: { schema_version: 1, pr: 12, branch: "feat-a", merge_commit: "0123456789abcdef0123456789abcdef01234567", status: "pass", ci_on_main: "pass", production_health: "skipped", live_verification: "skipped", verified_at: "2026-11-28T00:00:00Z", blocking_failures: [], changed_paths: ["src/a.ts"] },
     receipt: { schema_version: 1, terminal_state: "complete", run_id: "run", node_id: "a", branch: "feat-a", pr: 12, merge_sha: "0123456789abcdef0123456789abcdef01234567", finished_at: "2026-11-28T00:00:00Z" },
     expected: { run_id: "run", node_id: "a", branch: "feat-a", pr: 12 },
     deadlineExceeded: false,
@@ -169,6 +169,7 @@ describe("evidence and terminal classification", () => {
     expect(classifyEvidence({ ...base, receipt: { ...base.receipt, pr: 13 } }).class).toBe("malformed-evidence");
     expect(classifyEvidence({ ...base, receipt: { ...base.receipt, merge_sha: undefined } }).class).toBe("malformed-evidence");
     expect(classifyEvidence({ ...base, postmergeArtifact: { schema_version: 1, status: "pass" } }).class).toBe("malformed-evidence");
+    expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, changed_paths: undefined } }).class).toBe("malformed-evidence");
     expect(classifyEvidence({ ...base, postmergeArtifact: null }).class).toBe("missing-evidence");
     expect(classifyEvidence({ ...base, receipt: null }).class).toBe("missing-evidence");
     expect(classifyEvidence({ ...base, deadlineExceeded: true }).class).toBe("timeout");
@@ -227,6 +228,7 @@ describe("one-shot and postmerge integration contract", () => {
     expect(raw).toContain('"schema_version": 1');
     expect(raw).toContain('"status": "pass"');
     expect(raw).toContain("orchestrator_postmerge_path");
+    expect(raw).toContain('"changed_paths"');
     expect(raw).toContain("For an orchestrated child this artifact is part of the parent merge gate");
   });
 

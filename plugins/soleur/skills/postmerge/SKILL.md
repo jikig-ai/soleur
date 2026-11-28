@@ -598,11 +598,12 @@ Required schema:
   "production_health": "pass|skipped|failed",
   "live_verification": "pass|skipped|cant-run|unverified",
   "verified_at": "RFC3339 timestamp",
-  "blocking_failures": []
+  "blocking_failures": [],
+  "changed_paths": ["path/in/the/final/merged/diff"]
 }
 ```
 
-`status` is `pass` only when every blocking verification needed for this PR passed or was explicitly inapplicable; otherwise it is `fail`. `live_verification: "skipped"` is acceptable only under the same conditions that permit the prose summary to print SKIPPED. Malformed, missing, or secret-bearing artifact content is a verification failure. For an orchestrated child this artifact is part of the parent merge gate: issue closure, the prose Phase 6 comment, and the Phase 7 summary do not substitute for it.
+`changed_paths` is the complete final merged diff path list used by the orchestrator parent to re-check scope containment; an empty array is valid only for a truly empty merged diff. `status` is `pass` only when every blocking verification needed for this PR passed or was explicitly inapplicable; otherwise it is `fail`. `live_verification: "skipped"` is acceptable only under the same conditions that permit the prose summary to print SKIPPED. Malformed, missing, or secret-bearing artifact content is a verification failure. For an orchestrated child this artifact is part of the parent merge gate: issue closure, the prose Phase 6 comment, and the Phase 7 summary do not substitute for it.
 
 ## Phase 6: Update Issue and Compound
 

@@ -87,7 +87,7 @@ cat > "$SUITE_TMP/receipt-a.json" <<'JSON'
 {"schema_version":1,"run_id":"run-t4","node_id":"a","branch":"feat-orc-run-t4-a","pr":12,"merge_sha":"0123456789abcdef0123456789abcdef01234567","terminal_state":"complete","finished_at":"2026-11-28T00:00:00Z"}
 JSON
 cat > "$SUITE_TMP/postmerge-a.json" <<'JSON'
-{"schema_version":1,"pr":12,"branch":"feat-orc-run-t4-a","merge_commit":"0123456789abcdef0123456789abcdef01234567","status":"pass","ci_on_main":"pass","production_health":"skipped","live_verification":"skipped","verified_at":"2026-11-28T00:00:00Z","blocking_failures":[]}
+{"schema_version":1,"pr":12,"branch":"feat-orc-run-t4-a","merge_commit":"0123456789abcdef0123456789abcdef01234567","status":"pass","ci_on_main":"pass","production_health":"skipped","live_verification":"skipped","verified_at":"2026-11-28T00:00:00Z","blocking_failures":[],"changed_paths":["plugins/soleur/skills/alpha/SKILL.md"]}
 JSON
 run_cli "$SUITE_TMP/t6r.out" "$SUITE_TMP/t6r.rc" record-receipt --run run-t4 --node a --receipt "$SUITE_TMP/receipt-a.json" --postmerge-artifact "$SUITE_TMP/postmerge-a.json" --pr 12 --pr-merged true
 assert_eq "0" "$(cat "$SUITE_TMP/t6r.rc")" "record-receipt accepts correlated passing evidence"
@@ -149,7 +149,7 @@ const receiptPath = value("--orchestrator-receipt-path");
 const postmergePath = value("--orchestrator-postmerge-path");
 fs.mkdirSync(path.dirname(receiptPath), { recursive: true });
 const receipt = { schema_version: 1, run_id: value("--orchestrator-run-id"), node_id: value("--orchestrator-node-id"), branch: value("--orchestrator-branch"), pr: Number(process.env.MOCK_PR ?? (value("--orchestrator-node-id") === "y" ? 102 : 101)), merge_sha: "0123456789abcdef0123456789abcdef01234567", terminal_state: "complete", started_at: started, finished_at: finished };
-const postmerge = { schema_version: 1, pr: receipt.pr, branch: receipt.branch, merge_commit: receipt.merge_sha, status: "pass", ci_on_main: "pass", production_health: "skipped", live_verification: "skipped", verified_at: finished, blocking_failures: [] };
+const postmerge = { schema_version: 1, pr: receipt.pr, branch: receipt.branch, merge_commit: receipt.merge_sha, status: "pass", ci_on_main: "pass", production_health: "skipped", live_verification: "skipped", verified_at: finished, blocking_failures: [], changed_paths: [`${value("--orchestrator-node-id")}/mock.txt`] };
 for (const [file, value] of [[receiptPath, receipt], [postmergePath, postmerge]]) {
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, `${JSON.stringify(value)}\n`);
@@ -407,7 +407,7 @@ cat > "$SUITE_TMP/receipt-t16.json" <<'JSON'
 {"schema_version":1,"run_id":"run-t16","node_id":"a","branch":"feat-orc-run-t16-a","pr":16,"merge_sha":"0123456789abcdef0123456789abcdef01234567","terminal_state":"complete","finished_at":"2026-11-28T00:00:00Z"}
 JSON
 cat > "$SUITE_TMP/postmerge-t16.json" <<'JSON'
-{"schema_version":1,"pr":16,"branch":"feat-orc-run-t16-a","merge_commit":"0123456789abcdef0123456789abcdef01234567","status":"pass","ci_on_main":"pass","production_health":"skipped","live_verification":"skipped","verified_at":"2026-11-28T00:00:00Z","blocking_failures":[],"note":"ghp_abcdefghijklmnopqrstuvwxyz123456"}
+{"schema_version":1,"pr":16,"branch":"feat-orc-run-t16-a","merge_commit":"0123456789abcdef0123456789abcdef01234567","status":"pass","ci_on_main":"pass","production_health":"skipped","live_verification":"skipped","verified_at":"2026-11-28T00:00:00Z","blocking_failures":[],"changed_paths":["plugins/soleur/skills/alpha/SKILL.md"],"note":"ghp_abcdefghijklmnopqrstuvwxyz123456"}
 JSON
 run_cli "$SUITE_TMP/t16rec.out" "$SUITE_TMP/t16rec.rc" record-receipt --run run-t16 --node a --receipt "$SUITE_TMP/receipt-t16.json" --postmerge-artifact "$SUITE_TMP/postmerge-t16.json" --pr 16 --pr-merged true
 assert_eq "0" "$(cat "$SUITE_TMP/t16rec.rc")" "secret-bearing receipt is recorded"
@@ -430,6 +430,8 @@ ONESHOT_SKILL="plugins/soleur/skills/one-shot/SKILL.md"
 assert_contains "$(cat "$ONESHOT_SKILL")" 'Any out-of-scope path is a hard pre-merge stop' "one-shot requires pre-merge scope containment"
 assert_contains "$(cat "$ONESHOT_SKILL")" 'scope-containment-violation' "one-shot names the scope-violation failure class"
 assert_contains "$(cat "$ONESHOT_SKILL")" 'changed_paths' "one-shot requires postmerge changed-path evidence for parent recheck"
+assert_contains "$(cat "$ONESHOT_SKILL")" 'orchestrator_postmerge_path' "one-shot names the exact orchestrated-child postmerge metadata key"
+assert_contains "$(cat plugins/soleur/skills/postmerge/SKILL.md)" '"changed_paths"' "postmerge verification schema carries final merged diff paths"
 
 
 echo "=== T20: default state root is shared across invoking working directories ==="
