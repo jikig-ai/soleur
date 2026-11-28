@@ -37,6 +37,21 @@ BEGIN
      OR has_function_privilege('authenticated', 'codex_retention_fixture.status()', 'EXECUTE') THEN
     RAISE EXCEPTION 'fixture exposed a private maintenance function to an API role';
   END IF;
+  IF NOT has_function_privilege('codex_fixture_sweeper', 'codex_retention_fixture.sweep()', 'EXECUTE')
+     OR NOT has_function_privilege('codex_fixture_observer', 'codex_retention_fixture.status()', 'EXECUTE')
+     OR has_function_privilege('codex_fixture_sweeper', 'codex_retention_fixture.status()', 'EXECUTE')
+     OR has_function_privilege('codex_fixture_observer', 'codex_retention_fixture.sweep()', 'EXECUTE') THEN
+    RAISE EXCEPTION 'scheduler and observer must have distinct narrow function grants';
+  END IF;
+  IF EXISTS (
+    SELECT FROM (VALUES ('codex_fixture_sweeper'), ('codex_fixture_observer')) AS roles(name)
+    WHERE has_any_column_privilege(roles.name, 'public.codex_history_transfer_notice_issuances', 'SELECT')
+       OR has_any_column_privilege(roles.name, 'public.codex_history_transfer_notice_issuances', 'UPDATE')
+       OR has_any_column_privilege(roles.name, 'public.codex_history_transfer_notice_issuances', 'INSERT')
+       OR has_table_privilege(roles.name, 'public.codex_history_transfer_notice_issuances', 'DELETE, TRUNCATE')
+  ) THEN
+    RAISE EXCEPTION 'maintenance identities have direct notice privileges';
+  END IF;
   started_at := clock_timestamp();
   IF codex_retention_fixture.sweep() <> 1000 THEN
     RAISE EXCEPTION 'sweep did not delete exactly one bounded batch';
@@ -67,8 +82,8 @@ RESET statement_timeout;
 SELECT dblink_exec('holder', 'COMMIT') AS commit \gset
 SELECT dblink_disconnect('holder') AS holder \gset
 
-SELECT cron.schedule('codex-notice-fixture-sweep', '* * * * *',
-  'SELECT codex_retention_fixture.sweep();') AS job_id \gset
+SELECT cron.schedule_in_database('codex-notice-fixture-sweep', '* * * * *',
+  'SELECT codex_retention_fixture.sweep();', current_database(), 'codex_fixture_sweeper') AS job_id \gset
 DO $$
 DECLARE
   deadline timestamptz := clock_timestamp() + interval '70 seconds';
@@ -91,6 +106,35 @@ BEGIN
   END IF;
 END;
 $$;
+
+SELECT dblink_connect('observer', 'host=/tmp dbname=postgres user=codex_fixture_observer') AS observer \gset
+DO $$ BEGIN
+  IF (
+    SELECT observed.healthy FROM dblink('observer', 'SELECT healthy FROM codex_retention_fixture.status()')
+      AS observed(healthy boolean)
+  ) IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'independent observer cannot verify the restricted scheduler run';
+  END IF;
+END $$;
+SELECT dblink_disconnect('observer') AS observer \gset
+SET ROLE codex_fixture_observer;
+DO $$ BEGIN
+  IF EXISTS (SELECT FROM cron.job_run_details) THEN
+    RAISE EXCEPTION 'observer can read raw scheduler history';
+  END IF;
+EXCEPTION WHEN insufficient_privilege THEN
+  NULL;
+END $$;
+RESET ROLE;
+
+BEGIN;
+UPDATE cron.job AS j SET username = current_user WHERE j.jobid = :job_id;
+DO $$ BEGIN
+  IF (SELECT s.healthy FROM codex_retention_fixture.status() AS s) IS DISTINCT FROM false THEN
+    RAISE EXCEPTION 'unapproved scheduler role was treated as healthy';
+  END IF;
+END $$;
+ROLLBACK;
 
 BEGIN;
 INSERT INTO public.codex_history_transfer_notice_issuances

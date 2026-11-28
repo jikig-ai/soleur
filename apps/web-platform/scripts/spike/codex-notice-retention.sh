@@ -58,6 +58,10 @@ SQL
     ../../supabase/migrations/175_codex_history_notice_issuance.sql || exit 2
   if [[ "$mode" == clock-candidate ]]; then cat "$2" || exit 2; fi
   if [[ "$mode" == sweep ]]; then
+    cat <<'SQL'
+CREATE ROLE codex_fixture_sweeper LOGIN;
+CREATE ROLE codex_fixture_observer LOGIN;
+SQL
     cat codex-notice-sweep.sql codex-notice-sweep.test.sql || exit 2
   else
     cat codex-notice-retention.test.sql || exit 2

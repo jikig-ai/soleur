@@ -1019,6 +1019,10 @@ rulings preserve all six asks and keep #9051 draft with auto-merge off.
      PostgreSQL. The fixture batch and thresholds establish synthetic
      behavior. Production limits still depend on measured traffic and lock
      delay, the exact hosted scheduler role, and independent monitoring.
+   - [x] Run the disposable cron job under a restricted scheduler identity.
+     Verify that a separate observer can read aggregate health, that
+     neither identity has direct notice access, and that health rejects a
+     job configured for the wrong scheduler role.
    - [ ] Integrate the clock and sweep in a forward migration after the
      trusted contracting-subject rule, explicit renewal, cleanup-health
      admission fence and rollback behavior are reviewed together.
@@ -1358,3 +1362,12 @@ it must not be treated as available until added and tested.
   requires a provider-backed maximum for active retirement of accepted writes
   and verification that the relevant copies have been removed.
   [Cloudflare R2 lifecycle timing](https://developers.cloudflare.com/r2/buckets/object-lifecycles/#behavior).
+- The workspace schema migration describes service membership as part of
+  account contract performance. The Terms distinguish a natural-person
+  owner from a legal-entity owner and place co-members under the owner's
+  account. An eligibility source for this notice still needs to establish
+  the person's capacity for the specific workspace and Jikigai's role for
+  the notice processing. The membership record and the terms acceptance
+  event alone leave those facts open.
+  [Workspace schema](../../../apps/web-platform/supabase/migrations/053_organizations_and_workspace_members.sql),
+  [Terms §3b](../../../docs/legal/terms-and-conditions.md#3b-workspace-members).

@@ -1,9 +1,10 @@
 -- Prototype only. The fixture batch limit is not a production capacity decision.
 CREATE SCHEMA codex_retention_fixture;
 REVOKE ALL ON SCHEMA codex_retention_fixture FROM PUBLIC;
+GRANT USAGE ON SCHEMA codex_retention_fixture TO codex_fixture_sweeper, codex_fixture_observer;
 CREATE INDEX fixture_notice_issued_at ON public.codex_history_transfer_notice_issuances (issued_at);
 
-CREATE FUNCTION codex_retention_fixture.sweep() RETURNS integer LANGUAGE sql
+CREATE FUNCTION codex_retention_fixture.sweep() RETURNS integer LANGUAGE sql SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
   WITH cutoff AS MATERIALIZED (
@@ -25,6 +26,7 @@ AS $$
   SELECT count(*)::integer FROM removed
 $$;
 REVOKE ALL ON FUNCTION codex_retention_fixture.sweep() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION codex_retention_fixture.sweep() TO codex_fixture_sweeper;
 
 -- Aggregate health only. Use the actual scheduler's catalog, with no
 -- per-tick writes and no success on a missing or unverified run.
@@ -32,7 +34,7 @@ CREATE FUNCTION codex_retention_fixture.status()
 RETURNS TABLE (
   healthy boolean, oldest_expired_seconds double precision, expired_backlog_at_least integer, latest_run_status text
 )
-LANGUAGE sql SET search_path = public, pg_temp
+LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp
 AS $$
   WITH sampled AS MATERIALIZED (
     SELECT clock_timestamp() AS at
@@ -40,7 +42,7 @@ AS $$
   schedule AS (
     SELECT j.jobid FROM cron.job AS j
     WHERE j.jobname = 'codex-notice-fixture-sweep' AND j.active
-      AND j.schedule = '* * * * *' AND j.username = current_user
+      AND j.schedule = '* * * * *' AND j.username = 'codex_fixture_sweeper'
       AND j.database = current_database()
       AND j.command = 'SELECT codex_retention_fixture.sweep();'
   ),
@@ -67,3 +69,4 @@ AS $$
   FROM sampled AS s CROSS JOIN backlog AS b LEFT JOIN latest AS l ON true LEFT JOIN oldest AS o ON true
 $$;
 REVOKE ALL ON FUNCTION codex_retention_fixture.status() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION codex_retention_fixture.status() TO codex_fixture_observer;

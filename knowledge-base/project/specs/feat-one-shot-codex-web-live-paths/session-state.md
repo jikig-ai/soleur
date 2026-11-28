@@ -5272,3 +5272,29 @@
   under pinned Node 22.23.4. PR #9051 remains draft and main still ends at
   ordinal 188. No local migration changed and the shared ledger was outside
   the rehearsal.
+
+### Recovery continuation — 2026-11-29, restricted retention scheduler and observer
+
+- The existing sweep and health functions ran as the fixture bootstrap
+  owner. The disposable test now schedules the real one-minute
+  `pg_cron` job under a dedicated login role and opens a separate
+  database session as the observer. The scheduler can execute the bounded
+  sweep, the observer can execute the aggregate health function, and
+  neither can directly read or write the notice table. The observer sees
+  no raw scheduler rows under the installed extension's effective ACL
+  and row-level policy. The function signatures and grants are confined
+  to the disposable schema.
+- The first regression run refused the missing narrow grants. A subsequent
+  check found that pg_cron exposes a table-level history grant, so the
+  fixture now checks effective row visibility as the observer instead.
+  The final sweep returned `NOTICE_SWEEP_FIXTURE_VERIFIED`. It removed the
+  remaining expired rows, preserved four live rows, reported healthy via
+  the observer connection, and refused an otherwise unchanged schedule
+  assigned to a different role. Failure, stale-history and backlog controls
+  passed. The first synthetic 1,000-row sweep took 5.96 ms.
+- The plan records the workspace and Terms sources for the outstanding
+  contracting-subject decision. Hosted scheduler identity and capacity,
+  off-host monitoring, admission and rollback still require qualification
+  before forward integration. GitHub main at `852b0865027a` ends at ordinal
+  188. PR #9051 is draft at `2cb8c6d98325`. This run changed no migration
+  and did not access the shared ledger.
