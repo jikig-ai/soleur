@@ -32,8 +32,9 @@
 // the owner's own permission_groups list and resolve each name to exactly ONE selectable group whose
 // `scopes` holds the expected scope; in-page list of every page of the owner's token list (a page shorter than
 // per_page ends it, unless result_info.total_count says more; 20 pages without an end refuses `listing`); refuse
-// a refuse_ids token (owner user) and a same-name token (one token per exact name); the token POST, Node-side
-// (page.request.post, the atok read from the page just before it, no redirect followed); in-page GET of
+// (owner user) an empty list or a row without an id (`listing`) and a refuse_ids token, and a same-name token (one
+// token per exact name); the token POST, Node-side (page.request.post, the atok read from the page just before
+// it, no redirect followed); in-page GET of
 // the new token and the read-back (every resource key exactly com.cloudflare.api.account.zone.<zone> or, for
 // account groups only, com.cloudflare.api.account.<acct>; value "*"; no "*" in a key; effect allow; group set ==
 // the resolved set; name, expires_on and status active as asked); only then a Node-side `page.request.post` of
@@ -74,7 +75,9 @@
 //   {refused:"args:<field>"}                   a bad argument (field object, unknown, or the field's name)
 //   {refused:"origin"}                         the page is not on https://dash.cloudflare.com
 //   {refused:"groups", matches:<n>}            only n of the asked names resolved to exactly one group
-//   {refused:"listing"}                        the token list did not end within 20 pages
+//   {refused:"tampered"}                       page.request is not the context's own or is patched; no request sent
+//   {refused:"listing"}                        the token list did not end within 20 pages, or (owner user) it is
+//                                              empty or has a row without an id
 //   {refused:"old-owner-login", matches:<n>}   owner user: n listed tokens start with a refuse_ids prefix
 //   {refused:"name-exists", matches:<n>}       n tokens already carry this exact name
 //   {status, contentType, success:false}       the group read or the list answered no usable result
@@ -351,6 +354,7 @@
     const listed = await listAll();
     if (!listed.tokens) return safe(listed.stop);
     if (a.owner === 'user') {
+      if (listed.tokens.length === 0 || !listed.tokens.every((t) => t && typeof t.id === 'string')) return safe({ refused: 'listing' });
       const old = listed.tokens.filter((t) => t && typeof t.id === 'string'
         && a.refuse_ids.some((p) => t.id.startsWith(p))).length;
       if (old !== 0) return safe({ refused: 'old-owner-login', matches: old });

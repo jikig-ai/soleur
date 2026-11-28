@@ -72,7 +72,7 @@ set -f
 # founder, with no `|` in them.
 #
 # SOLEUR-STAGE inventory|read|Nothing changes: this reports, by name and as old, new, other, revoked or absent only, which Doppler configs hold each manifest key.|None needed.
-# SOLEUR-STAGE swap|write|For each key with a staged KEY_NEXT, Doppler prd_terraform first keeps the old token in KEY_PREV, then KEY takes the new token and KEY_NEXT is deleted, so the read-only diagnostics use the new token from then on.|A partial swap has no rollback: re-run swap, which resumes every partial state. A completed swap whose new token is bad: first undo holder-copies, then the runbook's guarded _PREV-over-KEY copy (section 12), then retire the bad token.
+# SOLEUR-STAGE swap|write|For each key with a staged KEY_NEXT, Doppler prd_terraform first keeps the old token in KEY_PREV, then KEY takes the new token and KEY_NEXT is deleted, so the read-only diagnostics use the new token from then on.|A partial swap has no rollback: re-run swap, which resumes every partial state unless a staged token is refused; that stops the stage for every key (runbook section 12). A completed swap whose new token is bad: follow the runbook's section 12 rollback (undo holder-copies only for AUDIT, then the guarded _PREV-over-KEY copy, then retire the bad token).
 # SOLEUR-STAGE holder-copies|write|Every other Doppler config the manifest names that still holds the old token gets the new token copied from prd_terraform.|Until the old token is revoked, copy prd_terraform KEY_PREV back into that config; after that revoke, fix forward.
 # SOLEUR-STAGE verify|read|Nothing changes: this checks each key's token, its consumer read and every holder by name and verdict only, and prints REVOKE_READY when the old token can be revoked.|None needed.
 
@@ -430,10 +430,11 @@ unset v
 #     reads (`doppler run --no-fallback --only-secrets ...`);
 #   - swap reads each staged _NEXT at its key's own consumer endpoint (SOLEUR_P5_STAGED_READ, rulings A and J of
 #     `knowledge-base/project/specs/**/*feat-one-shot-13137-cf-token-1011/decision-challenges.md`) at plan and at
-#     apply, except in delete mode: only verdict=pass continues;
+#     apply, except in delete mode: only verdict=pass continues, and any other verdict stops the stage for every
+#     key, a delete-mode key included;
 #   - the old token's state is its verify answer at prd_terraform <KEY>_PREV (SOLEUR_P5_PREV, CTO D6): after
 #     the revoke (no reference, _PREV denied) verify prints verdict=revoked, never ok or REVOKE_READY; swap
-#     overwrites only an absent or denied _PREV, and resumes over a pinned one;
+#     overwrites only an absent or denied _PREV, and resumes over a pinned one (while no staged read stops it);
 #   - every manifest line is parsed or refused, never skipped (SOLEUR_P5_MANIFEST_INVALID line= reason=);
 #   - no value, digest, length or value prefix is ever printed: holders are classes, ids are 8
 #     characters, consumer reads print their first verdict line only.
@@ -942,8 +943,8 @@ plan_swap() {
       rc=0; staged_read "$k" "$nid" || rc=$?
       case "$rc" in
         0) ;;
-        3) swap_refuse "The consumer endpoint of ${k} gave no verdict on the staged token (rate limit, outage, network or an unreadable value), so nothing is decided. Run this stage again later." ;;
-        *) swap_refuse "The consumer endpoint of ${k} did not answer OK for the staged token in ${TFC}/${k}_NEXT (the SOLEUR_P5_STAGED_READ line; code=1011 means that endpoint refuses account-owned tokens). Run this stage once more; if it refuses again, leave ${k}_NEXT staged and stop (runbook section 12)." ;;
+        3) swap_refuse "The consumer endpoint of ${k} gave no verdict on the staged token (rate limit, timeout, outage, network, an edge page or an unreadable value), so nothing is decided. Run this stage again later." ;;
+        *) swap_refuse "The consumer read of ${k} did not pass for the staged token in ${TFC}/${k}_NEXT (the SOLEUR_P5_STAGED_READ line). http=000: no answer was read (no request is sent for a malformed value or a key with no read defined), so stop. Any other http: run this stage once more; if it refuses again, leave ${k}_NEXT staged and stop (runbook section 12; code=1011 means that endpoint refuses account-owned tokens)." ;;
       esac
     fi
     # The plan names the staged token's id and owner, so the approved digest binds WHICH token goes in: a
@@ -1088,7 +1089,6 @@ run_readonly() {
 
 # consumer_answer <name> <url> [<config-line>...] — one bearer_get of prd_terraform <name>: sets CA_RC, CA_HTTP (three
 # digits, else 000) and CA_BODY, which is never printed.
-CA_RC=0; CA_HTTP=000; CA_BODY=""
 consumer_answer() {
   local out
   CA_RC=0; CA_HTTP=000; CA_BODY=""
@@ -1122,13 +1122,15 @@ graphql_gate() {
   [[ "$verdict" == "match 0" ]]
 }
 
-# staged_read <key> <new_id> — the key's consumer endpoint, read with the staged <KEY>_NEXT (rulings A, J). Prints
+# staged_read <key> <new_id> — the key's consumer endpoint, read with the staged <KEY>_NEXT (rulings A, J; the 4xx rule:
+# an edge page is not an answer). Prints
 #   SOLEUR_P5_STAGED_READ key= new_id= verdict=pass|refuse|none http= code= [errors=]   (errors: GraphQL only)
-# and never a body. rc 0 pass; rc 3 none (429, 5xx, transport, unreadable); rc 1 refuse (everything else). The
-# fragments of both URLs are cloudflare-readonly.sh's own (the suite compares them).
+# and never a body. rc 0 pass; rc 3 none (408, 429, 5xx, a 4xx that is not a JSON object, transport, unreadable, a bad
+# audit window); rc 1 refuse (everything else). The query parameters of both URLs are cloudflare-readonly.sh's own
+# (the suite compares their names).
 readonly STAMP_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 staged_read() {
-  local k="$1" n="${1}_NEXT" verdict=refuse ask=1 gql=0 ok=no code errs=none win since before
+  local k="$1" n="${1}_NEXT" verdict=refuse ok=no code errs="" win since before
   CA_RC=0; CA_HTTP=000; CA_BODY=""
   case "$k" in
     CF_API_TOKEN_PAGERULES_READ) consumer_answer "$n" "${CF_API}/zones/${NEW_ZONE}/pagerules?status=active" ;;
@@ -1138,28 +1140,23 @@ staged_read() {
       since="${win%% *}"; before="${win#* }"
       if [[ "$since" =~ $STAMP_RE && "$before" =~ $STAMP_RE ]]; then
         consumer_answer "$n" "${CF_API}/accounts/${NEW_ACCT}/logs/audit?since=${since}&before=${before}&limit=1&direction=desc"
-      else ask=0; verdict=none; fi ;;
-    CF_API_TOKEN_ANALYTICS_READ) gql=1; consumer_answer "$n" "$GQL_URL" "$GQL_CT_LINE" "$GQL_DATA_LINE" ;;
-    *) ask=0 ;;
+      else verdict=none; fi ;;
+    CF_API_TOKEN_ANALYTICS_READ)
+      consumer_answer "$n" "$GQL_URL" "$GQL_CT_LINE" "$GQL_DATA_LINE"
+      errs="$(jq -r 'if .errors == null then 0 elif (.errors | type) == "array" then (.errors | length) else "none" end' <<<"$CA_BODY" 2>/dev/null)" || errs=none
+      [[ "$CA_HTTP" == 200 && "$errs" =~ ^[0-9]{1,5}$ ]] || errs=none
+      [[ "$errs" != 0 || "$(gql_verdict)" != "match 0" ]] || ok=true ;;
   esac
-  if [[ "$gql" -eq 1 ]]; then
-    errs="$(jq -r 'if .errors == null then 0 elif (.errors | type) == "array" then (.errors | length) else "none" end' <<<"$CA_BODY" 2>/dev/null)" || errs=none
-    [[ "$CA_HTTP" == 200 && "$errs" =~ ^[0-9]{1,5}$ ]] || errs=none
-    [[ "$errs" != 0 || "$(gql_verdict)" != "match 0" ]] || ok=true
-  else
-    ok="$(jq -r '.success == true and (.result | type) == "array"' <<<"$CA_BODY" 2>/dev/null)" || ok=no
-  fi
+  [[ -n "$errs" ]] || ok="$(jq -r '.success == true and (.result | type) == "array"' <<<"$CA_BODY" 2>/dev/null)" || ok=no
   code="$(jq -r 'if (.errors[0].code | type) == "number" then .errors[0].code else "none" end' <<<"$CA_BODY" 2>/dev/null)" || code=none
   [[ "$code" =~ ^[0-9]{1,5}$ ]] || code=none
-  if [[ "$ask" -eq 1 ]]; then
-    case "${CA_RC}:${CA_HTTP}" in
-      0:200) [[ "$ok" != true ]] || verdict=pass ;;
-      0:429|0:5??) verdict=none ;;
-      0:*|2:*) ;;
-      *) verdict=none ;;
-    esac
-  fi
-  printf 'SOLEUR_P5_STAGED_READ key=%s new_id=%s verdict=%s http=%s code=%s%s\n' "$k" "$2" "$verdict" "$CA_HTTP" "$code" "$([[ "$gql" -eq 0 ]] || printf ' errors=%s' "$errs")"
+  # An rc or status with no arm keeps the verdict set above.
+  case "${CA_RC}:${CA_HTTP}" in
+    0:200) [[ "$ok" != true ]] || verdict=pass ;;
+    0:408|0:429|0:5??|1:*|1??:*) verdict=none ;;
+    0:4??) jq -e 'type == "object"' >/dev/null 2>&1 <<<"$CA_BODY" || verdict=none ;;
+  esac
+  printf 'SOLEUR_P5_STAGED_READ key=%s new_id=%s verdict=%s http=%s code=%s%s\n' "$k" "$2" "$verdict" "$CA_HTTP" "$code" "${errs:+ errors=$errs}"
   case "$verdict" in pass) return 0 ;; none) return 3 ;; *) return 1 ;; esac
 }
 

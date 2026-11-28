@@ -1331,6 +1331,10 @@ status_cells() { # $1 = subcommand
       "400-string|400|{\"success\":false,\"errors\":[{\"code\":\"1011\",\"message\":\"$CANARY_BODY\"}],\"result\":null}|0||14|unverified - upstream-error"
       "400-nonjson|400|<html>1011 $CANARY_BODY|0||14|unverified - upstream-error"
       "403-1011|403|{\"success\":false,\"errors\":[$e1011],\"result\":null}|0||11|unverified - token-lacks-scope"
+      "400-1011-first|400|{\"success\":false,\"errors\":[$e1011,$e1012],\"result\":null}|0||11|unverified - account-owned-unsupported"
+      "400-empty|400||0||14|unverified - upstream-error"
+      "401-1011|401|{\"success\":false,\"errors\":[$e1011],\"result\":null}|0||11|unverified - token-invalid"
+      "404-1011|404|{\"success\":false,\"errors\":[$e1011],\"result\":null}|0||14|unverified - not-found"
     )
   fi
   local name st body ce se wrc wl
@@ -1379,7 +1383,7 @@ grp_status() {
   t "leak control: needle list has at least 14 non-empty members" test "${#LEAK_NEEDLES[@]}" -ge 14
   EXERCISED=0
   for s in "${ALLSUBS[@]}"; do status_cells "$s"; done
-  t "status floor: all ${#ALLSUBS[@]} subcommands x 15 outcomes plus ${#SUBS[@]} GET subcommands x 6 code-1011 outcomes exercised ($EXERCISED cells)" test "$EXERCISED" -eq "$((${#ALLSUBS[@]} * 15 + ${#SUBS[@]} * 6))"
+  t "status floor: all ${#ALLSUBS[@]} subcommands x 15 outcomes plus ${#SUBS[@]} GET subcommands x 10 code-1011 outcomes exercised ($EXERCISED cells)" test "$EXERCISED" -eq "$((${#ALLSUBS[@]} * 15 + ${#SUBS[@]} * 10))"
 }
 
 # =============================================================================================
@@ -2852,13 +2856,15 @@ if [[ -z "$INNER" ]] && want all; then
   mutate "CE.6 a caller-set marker skips the re-exec" "wire[closed-env]: a caller-set CF_RO_ENV_CLOSED with an open environment is refused" closed 'if [ "${#ENV_DROP[@]}" -gt 0 ]; then' 'if [ "${#ENV_DROP[@]}" -gt 0 ] && [ -z "${CF_RO_ENV_CLOSED:-}" ]; then'
   mutate "CE.7 the decision keyed on the marker instead of the names" "wire[closed-env/ssl-mode]: an allowed-names-only environment is not re-exec'd" closed 'if [ "${#ENV_DROP[@]}" -gt 0 ]; then' 'if [ -z "${CF_RO_ENV_CLOSED:-}" ]; then'
 
-  # --- the code-1011 class (#13137, ruling D): plan Guard 4, rows 1 to 7; 3b and 3c are two more escape inputs ---
+  # --- the code-1011 class (#13137, ruling D): plan Guard 4, rows 1 to 7; 3b to 3e are more escape inputs ---
   C1011='errors[0].code == 1011'
   mutate "G4.1 the 400 arm removed" "status[pagerules-ssl/400-1011]: first line is 'unverified - account-owned-unsupported'" status $'    400) get_400 ;;\n' ''
   mutate "G4.2 errors[0] widened to any element" "status[pagerules-ssl/400-index1]: exit 14" status ".$C1011" 'any(.errors[]; .code == 1011)'
   mutate "G4.3 == 1011 widened to any number" "status[pagerules-ssl/400-1012]: exit 14" status ".$C1011" '(.errors[0].code | type) == "number"'
   mutate "G4.3b a string code accepted" "status[pagerules-ssl/400-string]: exit 14" status ".$C1011" '(.errors[0].code | tostring) == "1011"'
   mutate "G4.3c a jq failure read as 1011" "status[pagerules-ssl/400-nonjson]: exit 14" status 'if [ "$jrc" -eq 0 ] && [ "$kind" = unsupported ]; then' 'if [ "$jrc" -ne 0 ] || [ "$kind" = unsupported ]; then'
+  mutate "G4.3d only a lone error counts" "status[pagerules-ssl/400-1011-first]: exit 11" status ".$C1011" '(.errors | length) == 1 and .errors[0].code == 1011'
+  mutate "G4.3e no answer from jq read as 1011" "status[pagerules-ssl/400-empty]: exit 14" status '[ "$kind" = unsupported ]' '[ "$kind" != other ]'
   mutate "G4.4 exit 11 becomes 14" "status[pagerules-ssl/400-1011]: exit 11" status 'unverified account-owned-unsupported 11' 'unverified account-owned-unsupported 14'
   mutate "G4.5 403 routed to get_400 too" "status[pagerules-ssl/403-1011]: first line is 'unverified - token-lacks-scope'" status $'    403) unverified token-lacks-scope 11 ;;\n    404) unverified not-found 14 ;;\n    400) get_400 ;;' $'    404) unverified not-found 14 ;;\n    400 | 403) get_400 ;;'
   mutate "G4.6 the 400 jq without env -i" "census: every jq/date use is the exact call form" source "  kind=\$(/usr/bin/env -i /usr/bin/jq -r 'if (.errors" "  kind=\$(/usr/bin/jq -r 'if (.errors"
@@ -2866,7 +2872,7 @@ if [[ -z "$INNER" ]] && want all; then
 
   collect
   t "mutation floor: every mutation row ran and was caught ($MUT_CAUGHT of $MUT_TOTAL)" eq "$MUT_CAUGHT" "$MUT_TOTAL"
-  t "mutation floor: at least 282 mutation rows ran (the exact current count; observed $MUT_TOTAL)" test "$MUT_TOTAL" -ge 282
+  t "mutation floor: at least 284 mutation rows ran (the exact current count; observed $MUT_TOTAL)" test "$MUT_TOTAL" -ge 284
 fi
 
 # --- accounting ---
@@ -2874,7 +2880,7 @@ if [[ "$((pass + fail))" != "$asserted" ]]; then
   no "accounting: passes + fails ($((pass + fail))) != asserted ($asserted) - a verdict was dropped"
 fi
 if [[ "$SELECT" == all && -z "$INNER" ]]; then
-  t "floor: at least 2717 assertions ran (a suite that checked nothing is RED; observed $asserted)" test "$asserted" -ge 2717
+  t "floor: at least 2815 assertions ran (a suite that checked nothing is RED; observed $asserted)" test "$asserted" -ge 2815
 fi
 printf '\n%s passed, %s failed (%s asserted)\n' "$pass" "$fail" "$asserted"
 if [[ "$fail" -gt 0 ]]; then exit 1; fi

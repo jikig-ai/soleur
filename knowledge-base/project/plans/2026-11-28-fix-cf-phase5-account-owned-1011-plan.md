@@ -92,6 +92,7 @@ the step needs); `patterns/mutation-score-is-not-predicate-correctness.md` (esca
    `scripts/test-affected-kb-consumers.baseline.txt` (remove that suite's `knowledge-base/project/plans` row: the
    oracle requires equality both ways)
 8. `plugins/soleur/agents/engineering/infra/infra-security.md` (one sentence, ruling G)
+9. `.claude/hooks/grep-q-pipe-guard.test.sh` (review: the bootstrap suite's `jq` shim needs a pass-through row)
 
 ## Files to Create
 
@@ -241,7 +242,7 @@ outside it by design (it restores the old token).
 | 2 | the call moved into `swap_one`, after the `<KEY>` copy (reorder) | the 1011 row at its refuse step, why `SOLEUR_BOOTSTRAP_PLAN ` |
 | 3 | only the first staged key is read (second member bad) | the second-key row |
 | 4 | a 200 with `success:false` accepted | the `staged-200-false` row |
-| 5 | 429 treated as a pass | the 429 row |
+| 5 | 429 treated as a pass; 408 or the JSON-object test dropped (review ruling A) | the 429, 408 and HTML 403 rows |
 | 6 | the call dropped entirely (dispatch) | the pass row, which requires three `SOLEUR_P5_STAGED_READ` lines |
 | 7 | reading `<KEY>` instead of `<KEY>_NEXT` | the 1011 row (only PAGERULES staged; the stub's flags spare OLD kinds) |
 | 8 | the `mode` condition removed (a `delete` resume is read) | the `delete` row |
@@ -256,7 +257,9 @@ canonical: an account-owned (`ACCT`) AUDIT token, and an interrupted swap in `mo
 ### Guard 2 - the revoke target
 
 **Property.** A non-retire delete removes only the same key's strictly older token while its active replacement is
-listed; a retire never removes the key's old token, as named by the hold's `old_id`.
+listed; a retire never removes the key's old token, as named by the hold's `old_id`, which must be listed as that key's
+live, no-later token (review ruling R). Residual: the body cannot read Doppler, so an `old_id` typed without this
+sitting's REVOKE_READY line can delete the same key's older token while Doppler still uses it.
 
 **Assembly.** The single `page.request.delete` in `p5-revoke.js`, after `listInPage`; both scopes and both modes share it.
 
@@ -272,6 +275,7 @@ listed; a retire never removes the key's old token, as named by the hold's `old_
 | 6 | the replacement check deleted (XR6) | R7b |
 | 7 | the replacement's `status` not checked | R14e |
 | 8 | retire's `pin === old_id` refusal dropped (XR9) | R13d |
+| 9 | each condition of retire's live-old-token check dropped (XR34 to XR44) | R13g to R13m |
 
 **Harness rows.** XL1 and XL2 already prove the shape and serialization checks can red. Must-PASS: R14a (a user-scope
 ANALYTICS pair) and R7.

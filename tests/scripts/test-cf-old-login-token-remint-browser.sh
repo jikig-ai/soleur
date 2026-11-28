@@ -18,10 +18,11 @@
 #   P-revoke  (#13137 rulings B, H, R, S) refusals before any request: pin != old_id, old_id == new_id; after the
 #             list: a name equal to new_name, no single listed active replacement, a target that is not the same
 #             key's earlier token; 0 or 2 prefix matches; paging without total_count; user and account
-#             endpoints; DELETE Node-side with both headers. Retire mode (D8): exact retire_name, never old_id.
+#             endpoints; DELETE Node-side with both headers, no redirect followed, 30 s, disposed. Retire mode (D8):
+#             exact retire_name, never old_id, and old_id listed as that key's one live, no-later token.
 #   P-mint    group resolution by name AND scope (decoy listed first) from the owner's own list; one token per EXACT name (a different
 #             date suffix does not block); paging without total_count; expires_on >= now + 30 days; owner
-#             account|user (D7) with the old-owner pin refusal; read-back failures (account-wide resource,
+#             account|user (D7) with the old-owner pin refusal and (user) a usable list; read-back failures (account-wide resource,
 #             another zone, another account, extra group, deny, non-"*" value, expiry, name or status drift)
 #             and sink failures (down, refused, not "ok", redirected) run the cleanup and never reach the sink;
 #             the cleanup re-lists by name after ANY post-POST failure (error, non-JSON, bad id, throw) and
@@ -34,7 +35,7 @@
 #             0.0.78 has no global fetch (measured 2026-11-28), and the emulation exposes no host global.
 #   P-noglobal N1: a trap fetch on the run context is never called on the mint, revoke and read happy paths.
 #   P-session T1-T3 (CTO R2): an own page.request.post, or a page.request that is not the context's, refuses
-#             `tampered` before any request; a running trace is stopped before the first request. M9d (CTO R3):
+#             `tampered` before any request; a running trace is stopped before the first request (R15a-R15d: the same in p5-revoke.js). M9d (CTO R3):
 #             a sink answering "ok" instead of the url fragment's answer is refused and the token deleted.
 #   P-read    p5-read.js: groups (account and user scope), policies (names, counts, key kinds only), every
 #             refusal, GET only.
@@ -50,7 +51,8 @@
 #   P-holds   (#13137 rulings E, I) every runbook `- Hold:` line starts Operator-authorizes; exactly three carry a
 #             p5-mint.js object; each, with its placeholders filled, is accepted by p5-mint.js and posted to the
 #             endpoint its key needs; a user-owned mint's refuse_ids is non-empty, disjoint from the bootstrap's
-#             P5-MANIFEST pins and listed in section 2.
+#             P5-MANIFEST pins and listed in section 2. Each mint stores to <KEY>_NEXT; the three revoke objects and
+#             every retire object run through p5-revoke.js; the record lookup and the rollback conditions are read.
 #   P-compose the runbook's section 5 composition line (read from the runbook, placeholders filled) yields a
 #             run file that the browser_run_code_unsafe wrapping runs, byte-equal to
 #             `(<body>)(JSON.parse(<json string>))`; a JavaScript-expression argument is DATA: refused at jq
@@ -68,42 +70,6 @@
 #
 # MUTATIONS (--mutants, and the tail of a full run). Every scored row first runs GREEN on the pristine bodies
 # (else exit 2); a mutant must land (cmp differs) and its row's FAIL text must name the expected outcome.
-#   XR1 pin guard deleted -> R2            XR2 same-id guard deleted -> R3      XR3 name guard deleted -> R4
-#   XR4 replacement check limited to account scope -> R8u   XR5 key comparison dropped -> R4c
-#   XR6 replacement check deleted -> R7b
-#   XR7 paging ends on the requested per_page -> R1b                           XR8 retire-name guard -> R13c
-#   XR9 retire old-pin guard deleted -> R13d   XR10 the date check `<` becomes `!==` -> R14b
-#   XR11 old-name skipped for account scope -> R14d   XR12 a name outside the form accepted -> R14c
-#   XR13 NAME_RE unanchored at the end -> R14c        XR14 NAME_RE unanchored at the start -> R14c
-#   XR15 the replacement's status not checked -> R14e
-#   XM1 account key accepted for zone groups -> M7a     XM2 one-token-per-exact-name deleted -> M6
-#   XM3 cleanup verdict starts true -> M16f             XM4 a DELETE starts as ok -> M16a
-#   XM5 no cleanup after a non-JSON POST -> M16c        XM6 sink redirect followed -> M9c
-#   XM7 mint paging ends on the requested per_page -> M6c                      XM8 30-day expiry floor deleted -> M17
-#   XM9 old-owner-login refusal deleted -> M18b         XM10 owner user posts to the account endpoint -> M18a
-#   XM11 the cleanup ignores the answered id (a drifted stored name survives) -> M7h
-#   XM12-XM16 the token POST (in-page again, redirects followed, read as text, atok guard, disposed early)
-#   XM17 the sink hand-off sent with a bare global fetch -> N1   XM18 the sink answer not disposed -> M1
-#   XM19 the sink hand-off timeout dropped -> M1
-#   XM20 any non-empty sink answer accepted -> M9d  XM21 the tamper check deleted -> T1
-#   XM22 the trace stop deleted -> T3              XM23 the cleanup DELETE answer not disposed -> M8
-#   XM24 owner user reads the account group list -> M18d
-#   XS1 sink peer check deleted -> S2b                  XS2 sink keeps a partial file on a failed fsync -> S8
-#   XW1 the read wait deleted -> L1     XW2 the mint wait deleted -> L2     XW3 the revoke wait deleted -> L3
-#   XW4 the read wait's .catch dropped -> D7 ({error:TimeoutError})
-#   XW5 the read wait moved above its goto -> L1   XW6 a second goto after the revoke wait -> L3
-#   XW7 the read wait timeout 15 ms -> L1          XW8 the read wait polls 'raf' -> L1
-#   XW9 the read wait called with two arguments (no options) -> L1
-#   XW10 the read wait condition true before the atok (!!window.bootstrap) -> L1
-#   XW11 the mint wait's .catch dropped -> M3      XW12 the revoke wait's .catch dropped -> R6
-#   XH1 PAGERULES hold account-owned -> H3   XH2 its refuse_ids removed -> H4
-#   XH3 refuse_ids the manifest pins -> H5   XH4 an id outside section 2 -> H5   XH5 refuse_ids empty -> H5
-#   XH6 a mint hold deleted -> H2            XH7 a fourth added -> H2            XH8 none extracted -> H2
-#   XH9 a hold without Operator-authorizes -> H1
-#   XC1 a runbook sha written outside the <body> (sha256=<hex>) form -> the runbook citation check
-#   Instrument: XL1 a revoke return that bypasses the guard and carries the atok -> R1 (P-shape);
-#               XL2 an in-page function closing over a Node-side variable -> R1 (page serialization);
-#               XL3 a read return that bypasses the guard with resource keys -> D5 (P-shape)
 #
 # LOCATION: finds its files by glob, so an archive-kb move of the spec directory breaks nothing.
 # The pristine and mutant sink runs reset FAIL inside a ( ) subshell on purpose: their rows must not count.
@@ -264,6 +230,7 @@ function makeWorld(over = {}) {
     mintResp: null, mutateStored: null, sinkMode: 'ok', deleteResp: null, listFail: false, throwOnReadback: false,
     onGetToken: null, onList: null, win: null, lateAtok: false, waits: [], postText: 0, postDisposed: 0,
     sinkDisposed: 0, fetchTrap: false, bareFetch: 0, delDisposed: 0, traceStops: [], tracing: false, tamper: null,
+    listResp: null, delRedirect: false,
     ...over,
   };
 }
@@ -275,7 +242,7 @@ function page(world) {
     const per = Math.min(Number(u.searchParams.get('per_page') || 20), world.pageCap);
     const pg = Number(u.searchParams.get('page') || 1);
     const src = world.endless ? Array.from({ length: per }, (_, i) => ({ id: OTHER[i % OTHER.length], name: `endless-${i}` })) : arr;
-    const slice = (world.endless ? src : src.slice((pg - 1) * per, pg * per)).map(({ value, ...t }) => t);
+    const slice = (world.endless ? src : src.slice((pg - 1) * per, pg * per)).map((t) => { if (!t) return t; const { value, ...x } = t; return x; });
     const info = { page: pg, per_page: per, count: slice.length };
     if (world.onList) world.onList(world, !world.endless && pg * per >= arr.length);   // (world, last page)
     if (!world.noTotal && !world.endless) info.total_count = arr.length;
@@ -306,6 +273,7 @@ function page(world) {
     if (method !== 'GET') return html(403);
     const p = u.pathname;
     if (world.listFail && method === 'GET' && /\/tokens$/.test(p)) return json(403, { success: false, errors: [{ code: 9109 }] });
+    if (world.listResp && method === 'GET' && /\/tokens$/.test(p)) return world.listResp(tokenList(p));
     if (method === 'GET' && p === `/api/v4/accounts/${NA}/tokens/permission_groups`) return json(200, { success: true, result: world.groups });
     if (method === 'GET' && p === '/api/v4/user/tokens/permission_groups') return json(200, { success: true, result: world.userGroups || world.groups });
     if (method === 'GET' && p === `/api/v4/accounts/${NA}/tokens`) return paged(world.acctTokens, u);
@@ -382,7 +350,8 @@ function page(world) {
         const h = (opts && opts.headers) || {};
         const u = new URL(url);
         const okHdr = u.origin === DASH && h['x-atok'] === world.atok && h['x-cross-site-security'] === 'dash';
-        world.deletes.push({ path: u.pathname, okHdr });
+        const hit = { path: u.pathname, okHdr, maxRedirects: opts.maxRedirects, failOnStatusCode: opts.failOnStatusCode, timeout: opts.timeout };
+        world.deletes.push(hit);
         const reply = (status, ct, body) => {
           let disposed = false;
           const live = () => { if (disposed) throw new Error('Response has been disposed'); };
@@ -391,6 +360,9 @@ function page(world) {
             dispose: async () => { world.delDisposed += 1; disposed = true; } };
         };
         if (world.deleteResp) return world.deleteResp(reply);
+        // A 307: Playwright returns it unfollowed with maxRedirects 0, else repeats the DELETE at the new place.
+        if (world.delRedirect && opts.maxRedirects === 0) return reply(307, 'application/json', '{"success":true}');
+        if (world.delRedirect) world.deletes.push({ ...hit, followed: true });
         if (!okHdr) return reply(403, 'application/json', '{"success":false}');
         let m = u.pathname.match(/^\/api\/v4\/user\/tokens\/([0-9a-f]{32})$/);
         let list = world.userTokens;
@@ -414,6 +386,7 @@ function page(world) {
   } } };
   pg.context = () => ctxObj;
   if (world.tamper === 'own-post') pg.request.post = async () => { throw new Error('patched'); };
+  if (world.tamper === 'own-delete') pg.request.delete = async () => { throw new Error('patched'); };
   if (world.tamper === 'swap') pg.request = Object.create(proto);
   return pg;
 }
@@ -823,6 +796,29 @@ row('M18d owner user, the group only in the user list -> minted, the account gro
   want(r, { status: 200, contentType: JS, success: true, id8: ID8 });
   must(!w.log.some((l) => l.path === `/api/v4/accounts/${NA}/tokens/permission_groups`), 'read the account group list');
 });
+row('M18e owner account, the group only in the account list -> minted, the user group list never read', async () => {
+  const w = makeWorld({ userGroups: [] });
+  const r = await exec('mint', MINT_P, w);
+  want(r, { status: 200, contentType: JS, success: true, id8: ID8 });
+  must(!w.log.some((l) => l.path.startsWith('/api/v4/user/')), 'read a user endpoint');
+});
+row('M20a owner user, an empty token list -> {refused:listing}, nothing minted', async () => {
+  const w = makeWorld({ userTokens: [] });
+  const r = await exec('mint', MINT_U, w);
+  want(r, { refused: 'listing' }); must(posts(w).length === 0, 'minted');
+});
+row('M20b owner user, a listed row without a string id -> {refused:listing}, nothing minted', async () => {
+  for (const [tag, bad] of [['no id', { name: 'x', status: 'active' }], ['a numeric id', { id: 86, name: 'x' }], ['null', null]]) {
+    const w = userLogin(); w.userTokens.push(bad);
+    const r = await exec('mint', MINT_U, w);
+    must(eq(r, { refused: 'listing' }), `${tag}: want {"refused":"listing"} got ${canon(r)}`); must(posts(w).length === 0, 'minted');
+  }
+});
+row('M20c owner account, an empty token list -> minted', async () => {
+  const w = makeWorld({ acctTokens: [] });
+  const r = await exec('mint', MINT_P, w);
+  want(r, { status: 200, contentType: JS, success: true, id8: ID8 });
+});
 
 // ---- p5-revoke.js ------------------------------------------------------------------------------------------
 row('N1 no body calls a bare global fetch Node-side (the @playwright/mcp 0.0.78 run context has none): a trap fetch on the run context is never called on the mint, revoke and read happy paths', async () => {
@@ -863,6 +859,10 @@ row('R1 user-scope revoke over paged lists: Node-side DELETE of the one prefix m
   must(w.deletes.length === 1 && w.deletes[0].okHdr && w.deletes[0].path === `/api/v4/user/tokens/${OLD_P}`, `delete ${JSON.stringify(w.deletes.map((d) => d.okHdr))}`);
   must(w.log.filter((l) => l.path === '/api/v4/user/tokens').length === 2, 'did not page through the list');
   must(!w.log.some((l) => l.method === 'DELETE'), 'an in-page DELETE');
+  const d = w.deletes[0];
+  must(d.maxRedirects === 0 && d.failOnStatusCode === false && d.timeout === 30000,
+    `DELETE options maxRedirects=${d.maxRedirects} failOnStatusCode=${d.failOnStatusCode} timeout=${d.timeout}`);
+  must(w.delDisposed === 1, `DELETE answers disposed: ${w.delDisposed}`);
 });
 row('R1b no total_count, the target on page 2 -> found and deleted', async () => {
   const w = withLive(makeWorld({ noTotal: true }));
@@ -931,6 +931,12 @@ row('R7c account scope, the new_id token carries another name -> {refused:new-to
 row('R7d account scope, two tokens start with new_id -> {refused:new-token}', async () => {
   const w = withLiveA(makeWorld()); const twin = `${ID8}${hex(12)}`; SENTINELS.push(twin);
   w.acctTokens.push({ id: twin, name: REV_A.new_name, status: 'active' });
+  const r = await exec('revoke', REV_A, w);
+  want(r, { refused: 'new-token' }); must(w.deletes.length === 0, 'deleted');
+});
+row('R7e an inactive twin starting with new_id still counts -> {refused:new-token}', async () => {
+  const w = withLiveA(makeWorld()); const twin = `${ID8}${hex(12)}`; SENTINELS.push(twin);
+  w.acctTokens.push({ id: twin, name: REV_A.new_name, status: 'disabled' });
   const r = await exec('revoke', REV_A, w);
   want(r, { refused: 'new-token' }); must(w.deletes.length === 0, 'deleted');
 });
@@ -1005,6 +1011,60 @@ row('R14e the listed replacement is not active, or the list carries no status ->
     must(eq(r, { refused: 'new-token' }), `status ${status}: want {"refused":"new-token"} got ${canon(r)}`); must(w.deletes.length === 0, 'deleted');
   }
 });
+row('R14f the target is another key with a same-length, shorter or longer name -> {refused:old-name}, nothing deleted', async () => {
+  for (const key of ['cf_api_token_pagerules_edit', 'cf_api_token_pagerules', 'cf_api_token_pagerules_read_x']) {
+    const w = withLive(makeWorld()); w.userTokens.find((t) => t.id === OLD_P).name = `${key}-soleur-20261101`;
+    const r = await exec('revoke', REV, w);
+    must(eq(r, { refused: 'old-name' }), `${key}: want {"refused":"old-name"} got ${canon(r)}`); must(w.deletes.length === 0, 'deleted');
+  }
+});
+row('R14g the target is the same key\'s token of an earlier day of the same month -> deleted', async () => {
+  const w = withLive(makeWorld()); w.userTokens.find((t) => t.id === OLD_P).name = 'cf_api_token_pagerules_read-soleur-20261203';
+  const r = await exec('revoke', REV, w);
+  want(r, DEL_OK);
+});
+row('R14h the target name is not a string (an array that prints as one) -> {refused:old-name}, nothing deleted', async () => {
+  const w = withLive(makeWorld()); w.userTokens.find((t) => t.id === OLD_P).name = ['cf_api_token_pagerules_read-soleur-20261101'];
+  const r = await exec('revoke', REV, w);
+  want(r, { refused: 'old-name' }); must(w.deletes.length === 0, 'deleted');
+});
+[['a', 'an own page.request.post', 'own-post'], ['b', 'an own page.request.delete', 'own-delete'],
+  ['c', 'a page.request that is not the context request', 'swap']].forEach(([tag, why, tamper]) => {
+  row(`R15${tag} ${why} -> {refused:tampered} before any request`, async () => {
+    const w = withLive(makeWorld({ tamper })); const r = await exec('revoke', REV, w);
+    want(r, { refused: 'tampered' }); nothingSent(w);
+  });
+});
+row('R15d a trace an earlier call started is stopped before the first request, and the revoke still runs', async () => {
+  const w = withLive(makeWorld({ tracing: true })); const r = await exec('revoke', REV, w);
+  want(r, DEL_OK);
+  must(w.traceStops.length === 1 && w.traceStops[0] === 0 && w.tracing === false, `trace stops ${JSON.stringify(w.traceStops)}`);
+});
+row('R15e the DELETE answers 307 -> not followed, {status:307, success:false}', async () => {
+  const w = withLive(makeWorld({ delRedirect: true })); const r = await exec('revoke', REV, w);
+  want(r, { status: 307, contentType: JS, success: false });
+  must(w.deletes.length === 1, 'the redirect was followed');
+});
+row('R15f the DELETE throws (a timeout) -> {error:TimeoutError}', async () => {
+  const w = withLive(makeWorld({ deleteResp: () => { const e = new Error('timeout'); e.name = 'TimeoutError'; throw e; } }));
+  const r = await exec('revoke', REV, w);
+  want(r, { error: 'TimeoutError' });
+});
+row('R16a the DELETE answers 200 with success:false -> {status:200, success:false}', async () => {
+  const w = withLive(makeWorld({ deleteResp: (reply) => reply(200, 'application/json', '{"success":false}') }));
+  const r = await exec('revoke', REV, w);
+  want(r, { status: 200, contentType: JS, success: false });
+});
+row('R16b the list answers 200 with success:false -> {status:200, success:false}, nothing deleted', async () => {
+  const w = withLive(makeWorld({ listResp: (list) => json(200, { success: false, result: list }) }));
+  const r = await exec('revoke', REV, w);
+  want(r, { status: 200, contentType: JS, success: false }); must(w.deletes.length === 0, 'deleted');
+});
+row('R16c the list answers 500 with success:true -> {status:500, success:false}, nothing deleted', async () => {
+  const w = withLive(makeWorld({ listResp: (list) => json(500, { success: true, result: list }) }));
+  const r = await exec('revoke', REV, w);
+  want(r, { status: 500, contentType: JS, success: false }); must(w.deletes.length === 0, 'deleted');
+});
 // retire mode (D8): the bad NEW token, by id8 and exact name.
 const RET = { mode: 'retire', pin: ID8, old_id: PIN_P, retire_name: 'cf_api_token_pagerules_read-soleur-20261204', scope: 'user' };
 const withBad = (w, list = 'userTokens', name = RET.retire_name) => { w[list].push({ id: NEW_FULL, name, status: 'active' }); return w; };
@@ -1014,7 +1074,8 @@ row('R13a retire, user scope: deletes the one token with that id8 and exact name
   must(w.deletes.length === 1 && w.deletes[0].okHdr && w.deletes[0].path === `/api/v4/user/tokens/${NEW_FULL}`, 'retire delete');
 });
 row('R13b retire, account scope: deletes on /accounts/<acct>/tokens', async () => {
-  const w = withBad(makeWorld(), 'acctTokens'); const r = await exec('revoke', { ...RET, scope: 'account', account_id: NA }, w);
+  const name = 'cf_api_token_audit-soleur-20261204'; const w = withBad(makeWorld(), 'acctTokens', name);
+  const r = await exec('revoke', { ...RET, old_id: 'dd6d1427', retire_name: name, scope: 'account', account_id: NA }, w);
   want(r, DEL_OK);
   must(w.deletes.length === 1 && w.deletes[0].path === `/api/v4/accounts/${NA}/tokens/${NEW_FULL}`, 'retire delete');
 });
@@ -1036,6 +1097,33 @@ row('R13e retire, zero prefix matches -> {matches:0}', async () => {
     const w = makeWorld(); const r = await exec('revoke', JSON.parse(JSON.stringify({ ...RET, ...over })), w);
     want(r, { refused: `args:${field}` }); nothingSent(w);
   });
+});
+
+// old_id must be listed as the key's one live, no-later token. OLD_T: the old token in the list.
+const OLD_T = (w) => w.userTokens.find((t) => t.id === OLD_P);
+const oldPinRow = (tag, why, cases) => row(`R13${tag} retire, old_id ${why} -> {refused:old-pin}, nothing deleted`, async () => {
+  for (const [label, edit] of cases) {
+    const w = withBad(makeWorld()); edit(w);
+    const r = await exec('revoke', RET, w);
+    must(eq(r, { refused: 'old-pin' }), `${label}: want {"refused":"old-pin"} got ${canon(r)}`); must(w.deletes.length === 0, 'deleted');
+  }
+});
+const named = (name) => [JSON.stringify(name), (w) => { OLD_T(w).name = name; }];
+oldPinRow('g', 'is not listed', [['dead', (w) => { w.userTokens = w.userTokens.filter((t) => t.id !== OLD_P); }]]);
+oldPinRow('h', 'is another key\'s token', ['cf_api_token_dns_read', 'cf_api_token_pagerules_edit', 'cf_api_token_pagerules', 'cf_api_token_pagerules_read_x']
+  .map((k) => named(`${k}-soleur-20261101`)));
+oldPinRow('i', 'carries a later date', [named('cf_api_token_pagerules_read-soleur-20261205')]);
+oldPinRow('j', 'is not active, or the list carries no status', [['expired', (w) => { OLD_T(w).status = 'expired'; }], ['disabled', (w) => { OLD_T(w).status = 'disabled'; }],
+  ['absent', (w) => { delete OLD_T(w).status; }]]);
+const twinOld = (status) => [`twin ${status}`, (w) => { const id = `${PIN_P}${hex(12)}`; SENTINELS.push(id); w.userTokens.push({ id, name: 'cf_api_token_pagerules_read-soleur-20261102', status }); }];
+oldPinRow('k', 'starts two listed tokens', [twinOld('active'), twinOld('disabled')]);
+oldPinRow('l', 'has a name outside the <key>-soleur-<YYYYMMDD> form', [named('soleur-pagerules-read'), named('cf_api_token_pagerules_read-soleur-20261101x'),
+  named(['cf_api_token_pagerules_read-soleur-20261101'])]);
+row('R13m retire, the old token has the same date -> deleted', async () => {
+  const w = withBad(makeWorld()); OLD_T(w).name = RET.retire_name;
+  const r = await exec('revoke', RET, w);
+  want(r, DEL_OK);
+  must(w.deletes.length === 1 && w.deletes[0].path === `/api/v4/user/tokens/${NEW_FULL}`, 'retire delete');
 });
 
 // ---- p5-read.js --------------------------------------------------------------------------------------------
@@ -1149,8 +1237,25 @@ const mintHolds = () => holdLines().filter((l) => l.includes('p5-mint.js')).map(
     args = JSON.parse(obj.replaceAll('<YYYYMMDD>', '20261204').replaceAll('<zone groups>', JSON.stringify(zg))
       .replaceAll('<account groups>', JSON.stringify(ag)).replaceAll('<expiry>', EXP).replaceAll('<sink>', MINT_P.sink_url));
   } catch (e) { args = null; }
-  return { key, args };
+  return { key, args, line: l };
 });
+// The manifest pins in bootstrap.sh, by key.
+const manifestPins = () => new Map([...fs.readFileSync(process.env.P5_BOOTSTRAP, 'utf8')
+  .matchAll(/^# P5-MANIFEST (CF_\S+) +\| ([0-9a-f]{8}) /gm)].map((m) => [m[1], m[2]]));
+// One key's old and new token on the list of the owner it is held by.
+const holdWorld = (key) => {
+  const pin = manifestPins().get(key); const scope = HOLD_OWNER[key]; const name = `${key.toLowerCase()}-soleur-20261204`;
+  const old = `${pin}${hex(12)}`; SENTINELS.push(old);
+  const w = makeWorld({ userTokens: [], acctTokens: [] });
+  w[scope === 'user' ? 'userTokens' : 'acctTokens'].push({ id: old, name: `${key.toLowerCase()}-soleur-20261101`, status: 'active' }, { id: NEW_FULL, name, status: 'active' });
+  return { w, pin, scope, name, old, dir: scope === 'user' ? '/api/v4/user/tokens' : `/api/v4/accounts/${NA}/tokens` };
+};
+// Fills a runbook p5-revoke.js object; null when it is not JSON once filled.
+const fillRevoke = (obj, fills, scope) => {
+  let t = obj || '';
+  for (const [k, v] of Object.entries(fills)) t = t.replaceAll(`<${k}>`, v);
+  try { return { ...JSON.parse(t), ...(scope === 'account' ? { account_id: NA } : {}) }; } catch (e) { return null; }
+};
 const runHold = async (h) => { const w = userLogin(); return { w, r: await exec('mint', h.args, w) }; };
 row('H1 every runbook hold line starts "- Hold: Operator-authorizes:"', async () => {
   const ls = holdLines(); const bare = ls.filter((l) => !l.startsWith('- Hold: Operator-authorizes:')).length;
@@ -1174,10 +1279,14 @@ row('H4 each mint hold is accepted: minted under its key\'s name on the new zone
     const b = JSON.parse(posts(w)[0].body);
     must(b.name === `${h.key.toLowerCase()}-soleur-20261204`, `${h.key}: name`);
     must(eq(b.policies.map((x) => Object.keys(x.resources)), HOLD_GROUPS[h.key][1].length ? [[ZK], [AK]] : [[ZK]]), `${h.key}: resources`);
+    const ids = (names, scope) => names.map((n) => GROUPS.find((g) => g.name === n && g.scopes[0] === scope).id);
+    const [zg, ag] = HOLD_GROUPS[h.key];
+    must(eq(b.policies.map((x) => x.permission_groups.map((g) => g.id)), [ids(zg, 'com.cloudflare.api.account.zone'),
+      ...(ag.length ? [ids(ag, 'com.cloudflare.api.account')] : [])]), `${h.key}: posted groups`);
   }
 });
 row('H5 a user-owned mint hold refuses the live old-owner tokens: refuse_ids non-empty, no manifest pin, each in section 2', async () => {
-  const pins = [...fs.readFileSync(process.env.P5_BOOTSTRAP, 'utf8').matchAll(/^# P5-MANIFEST CF_\S+ +\| ([0-9a-f]{8}) /gm)].map((m) => m[1]);
+  const pins = [...manifestPins().values()];
   const s2 = [...runbook().split('## 2. Facts')[1].split('\n## ')[0].matchAll(/^\| `([0-9a-f]{8})` \|/gm)].map((m) => m[1]);
   must(pins.length === 3 && s2.length > 0, `instrument: ${pins.length} pins, ${s2.length} section 2 ids`);
   for (const h of mintHolds().filter((x) => HOLD_OWNER[x.key] === 'user')) {
@@ -1186,6 +1295,51 @@ row('H5 a user-owned mint hold refuses the live old-owner tokens: refuse_ids non
     must(!ids.some((i) => pins.includes(i)), `${h.key}: refuse_ids holds a manifest pin`);
     must(ids.every((i) => s2.includes(i)), `${h.key}: refuse_ids holds an id outside section 2`);
   }
+});
+
+row('H6 the three revoke holds, filled, each delete their key\'s manifest-pinned old token through p5-revoke.js', async () => {
+  const hs = holdLines().filter((l) => l.includes('p5-revoke.js')); const pins = manifestPins();
+  const keys = hs.map((l) => (/revoke `(CF_API_TOKEN_[A-Z0-9_]+)` old id/.exec(l) || [])[1]).sort();
+  must(eq(keys, [...pins.keys()].sort()) && keys.length === 3, `want 3 revoke holds, one per manifest key, got ${hs.length}`);
+  for (const l of hs) {
+    const key = /revoke `(CF_API_TOKEN_[A-Z0-9_]+)`/.exec(l)[1]; const x = holdWorld(key);
+    const said = [...l.matchAll(/old id `([0-9a-f]{8})`|"pin":"([0-9a-f]{8})"|old_id=([0-9a-f]{8})`/g)].map((m) => m[1] || m[2] || m[3]);
+    must(said.length === 3 && said.every((p) => p === x.pin), `${key}: the hold's three pins are not the manifest pin`);
+    const args = fillRevoke((/with `(\{[^`]*\})`/.exec(l) || [])[1], { old_id: x.pin, new_id: ID8, new_name: x.name, old_owner: x.scope }, x.scope);
+    const r = await exec('revoke', args, x.w);
+    must(eq(r, DEL_OK), `${key}: ${canon(r)}`);
+    must(x.w.deletes.length === 1 && x.w.deletes[0].path === `${x.dir}/${x.old}`, `${key}: the old token was not the one deleted`);
+  }
+});
+row('H7 both retire objects, filled, delete the bad token and only it through p5-revoke.js, for each key', async () => {
+  const objs = [...runbook().matchAll(/\{"mode":"retire"[^}]*\}/g)].map((m) => m[0]);
+  must(objs.length === 2, `want 2 retire objects, got ${objs.length}`);
+  for (const [i, obj] of objs.entries()) {
+    for (const key of manifestPins().keys()) {
+      const x = holdWorld(key);
+      const args = fillRevoke(obj, { bad_id8: ID8, id8: ID8, bad_name: x.name, name: x.name, old_id: x.pin, owner: x.scope }, x.scope);
+      const r = await exec('revoke', args, x.w);
+      must(eq(r, DEL_OK), `object ${i + 1} ${key}: ${canon(r)}`);
+      must(x.w.deletes.length === 1 && x.w.deletes[0].path === `${x.dir}/${NEW_FULL}`, `object ${i + 1} ${key}: the bad token was not the one deleted`);
+    }
+  }
+});
+row('H8 each mint hold ends by storing its own key\'s .tok to <KEY>_NEXT', async () => {
+  for (const h of mintHolds()) {
+    const tok = `"<scratchpad>/${h.key.toLowerCase()}.tok"`;
+    const tail = `, then \`[ -s ${tok} ] && LC_ALL=C awk 'NR>1{printf "\\n"} {printf "%s",$0}' < ${tok} | doppler secrets set ${h.key}_NEXT -p soleur -c prd_terraform --silent > /dev/null\``;
+    must(h.line.endsWith(tail) && h.line.split('doppler ').length === 2, `${h.key}: the shell tail is not the _NEXT write`);
+  }
+});
+row('H9 the section 7 record lookup lists P5-REFUSED', async () => {
+  const types = ((/test\(\\"\^P5-\(([A-Z|-]+)\)/.exec((runbook().split('## 7. Revoke')[1] || '').split('\n## ')[0]) || [])[1] || '').split('|');
+  must(types.includes('SCOPE'), 'instrument: no lookup regex found');
+  must(types.includes('REFUSED'), 'the lookup does not list REFUSED');
+});
+row('H10 the rollback\'s AUDIT holder steps carry their key conditions (1a not AUDIT, 1b AUDIT)', async () => {
+  const s12 = (runbook().split('## 12. Halt')[1] || '').replace(/\s+/g, ' ');
+  must(/\b1a\. Only when the rolled-back key is not `CF_API_TOKEN_AUDIT` and this sitting's `verify` printed `SOLEUR_P5_VERIFY key=CF_API_TOKEN_AUDIT verdict=fail reason=old-holder`/.test(s12), 'no 1a key condition');
+  must(/\b1b\. Only when the rolled-back key is `CF_API_TOKEN_AUDIT`:/.test(s12), 'no 1b key condition');
 });
 
 // ---- composed run files (P-compose) and the real sink (integration) -----------------------------------------
@@ -1513,9 +1667,9 @@ killed_row() { # <mint> <revoke> <read> <row> <expected text>: the row is RED an
   fl="$(grep "^FAIL $4 " "$H_OUT" || true)"
   grep -qF -- "$5" <<<"$fl"
 }
-SCORED="R1,R1b,R2,R3,R4,R4c,R7b,R8u,R13c,R13d,R14b,R14c,R14d,R14e,M1,M6,M6c,M7a,M7h,M9c,M16a,M16c,M16f,M17,M18a,M18b,M18d,M19,D5,L1,L2,L3,D7,M3,R6,H1,H2,H3,H4,H5"
+SCORED="R1,R1b,R2,R3,R4,R4c,R7b,R8u,R13b,R13c,R13d,R13g,R13h,R13i,R13j,R13k,R13l,R13m,R7e,R14b,R14c,R14d,R14e,R14f,R14g,R14h,R15a,R15b,R15c,R15d,R15e,R16a,R16b,R16c,M1,M6,M6c,M7a,M7h,M9c,M16a,M16c,M16f,M17,M18a,M18b,M18d,M18e,M19,M20a,M20b,M20c,D5,L1,L2,L3,D7,M3,R6,H1,H2,H3,H4,H5,H6,H7,H8,H9,H10"
 harness "$MINT" "$REVOKE" "$READ" P5_ONLY="$SCORED"
-if [[ "$(grep -c '^ok ' "$H_OUT")" -ne 40 ]] || grep -q '^FAIL ' "$H_OUT"; then
+if [[ "$(grep -c '^ok ' "$H_OUT")" -ne 69 ]] || grep -q '^FAIL ' "$H_OUT"; then
   printf 'HARNESS: a scored row is RED on the pristine bodies:\n' >&2; grep -v '^ok ' "$H_OUT" | cut -c1-300 >&2; exit 2
 fi
 SINK_PRISTINE="$SB/sink-pristine.err"
@@ -1532,22 +1686,56 @@ mut() { # <id> <label> <body:mint|revoke|read> <from> <to> <row> <expected text>
   case "$which" in mint) m="$dst" ;; revoke) r="$dst" ;; read) d="$dst" ;; esac
   killed_row "$m" "$r" "$d" "$6" "$7"; check "$id ($label) turns $6 RED naming $7" $?
 }
-mut XR1 "pin guard deleted" revoke "if (a.pin !== a.old_id) return safe({ refused: 'pin' });" "" R2 '"refused":"pin"'
-mut XR2 "same-id guard deleted" revoke "if (a.old_id === a.new_id) return safe({ refused: 'same-id' });" "" R3 '"refused":"same-id"'
+mut XR1 "pin guard deleted" revoke "if (a.pin !== a.old_id) return safe({ refused: 'pin' });" "" R2 'want {"refused":"pin"} got {"matches":0}'
+mut XR2 "same-id guard deleted" revoke "if (a.old_id === a.new_id) return safe({ refused: 'same-id' });" "" R3 'want {"refused":"same-id"} got {"refused":"new-token"}'
 mut XR3 "name guard deleted" revoke "if (typeof target.name === 'string' && norm(target.name) === norm(a.new_name)) return safe({ refused: 'name' });" "" R4 'want {"refused":"name"}'
 mut XR4 "replacement check limited to account scope" revoke "return safe({ refused: 'new-token' });" "if (a.scope === 'account') return safe({ refused: 'new-token' });" R8u 'want {"refused":"new-token"} got {"contentType":"application/json","status":200,"success":true}'
-mut XR5 "key comparison dropped" revoke "older[1] !== newer[1] || " "" R4c 'want {"refused":"old-name"} got {"contentType":"application/json","status":200,"success":true}'
-mut XR6 "live-replacement check deleted" revoke "return safe({ refused: 'new-token' });" "" R7b '"refused":"new-token"'
+mut XR5 "key comparison dropped" revoke " && o[1] === n[1]" "" R4c 'want {"refused":"old-name"} got {"contentType":"application/json","status":200,"success":true}'
+mut XR6 "live-replacement check deleted" revoke "return safe({ refused: 'new-token' });" "" R7b 'want {"refused":"new-token"} got {"contentType":"application/json","status":200,"success":true}'
 mut XR7 "paging ends on the requested per_page" revoke "if (j.result.length < per && !more)" "if (j.result.length < PER && !more)" R1b 'want {"contentType":"application/json","status":200,"success":true}'
-mut XR8 "retire-name guard deleted" revoke "if (target.name !== a.retire_name) return safe({ refused: 'retire-name' });" "" R13c '"refused":"retire-name"'
+mut XR8 "retire-name guard deleted" revoke "if (target.name !== a.retire_name) return safe({ refused: 'retire-name' });" "" R13c 'want {"refused":"retire-name"} got {"contentType":"application/json","status":200,"success":true}'
 mut XR9 "retire old-pin guard deleted" revoke "if (a.pin === a.old_id) return safe({ refused: 'old-pin' });" "" R13d 'want {"refused":"old-pin"} got {"contentType":"application/json","status":200,"success":true}'
-mut XR10 "the date check accepts a later date" revoke "older[2] < newer[2]" "older[2] !== newer[2]" R14b 'want {"refused":"old-name"} got {"contentType":"application/json","status":200,"success":true}'
+mut XR10 "the date check accepts a later date" revoke "d[0] < d[1]" "d[0] !== d[1]" R14b 'want {"refused":"old-name"} got {"contentType":"application/json","status":200,"success":true}'
 mut XR11 "old-name skipped for account scope" revoke "return safe({ refused: 'old-name' });" "{ if (a.scope === 'user') return safe({ refused: 'old-name' }); }" R14d 'want {"refused":"old-name"} got {"contentType":"application/json","status":200,"success":true}'
-mut XR12 "a name outside the form accepted" revoke "if (!older || older[1] !== newer[1] || !(older[2] < newer[2]))" "if (older && (older[1] !== newer[1] || !(older[2] < newer[2])))" R14c 'soleur-pagerules-read: want {"refused":"old-name"} got {"contentType":"application/json","status":200,"success":true}'
+mut XR12 "a name outside the form accepted" revoke "if (!d || !(d[0] < d[1]))" "if (d && !(d[0] < d[1]))" R14c 'soleur-pagerules-read: want {"refused":"old-name"} got {"contentType":"application/json","status":200,"success":true}'
 mut XR13 "NAME_RE unanchored at the end" revoke "-soleur-(\\d{8})\$/;" "-soleur-(\\d{8})/;" R14c '20261101x: want {"refused":"old-name"} got {"contentType":"application/json","status":200,"success":true}'
 mut XR14 "NAME_RE unanchored at the start" revoke "const NAME_RE = /^(cf" "const NAME_RE = /(cf" R14c 'x-cf_api_token_pagerules_read-soleur-20261101: want {"refused":"old-name"} got {"contentType":"application/json","status":200,"success":true}'
 mut XR15 "the replacement's status not checked" revoke "
         || live[0].status !== 'active') {" ") {" R14e 'want {"refused":"new-token"} got {"contentType":"application/json","status":200,"success":true}'
+mut XR16 "the key comparison by length only" revoke "o[1] === n[1]" "o[1].length === n[1].length" R14f 'cf_api_token_pagerules_edit: want {"refused":"old-name"} got {"contentType":"application/json","status":200,"success":true}'
+mut XR17 "a key that starts the new key accepted" revoke "o[1] === n[1]" "n[1].startsWith(o[1])" R14f 'cf_api_token_pagerules: want {"refused":"old-name"} got {"contentType":"application/json","status":200,"success":true}'
+mut XR18 "a key that the new key starts accepted" revoke "o[1] === n[1]" "o[1].startsWith(n[1])" R14f 'cf_api_token_pagerules_read_x: want {"refused":"old-name"} got {"contentType":"application/json","status":200,"success":true}'
+mut XR19 "the date check by month only" revoke "d[0] < d[1]" "d[0].slice(0, 6) < d[1].slice(0, 6)" R14g 'want {"contentType":"application/json","status":200,"success":true} got {"refused":"old-name"}'
+mut XR20 "a name that is not a string coerced" revoke "typeof oldName === 'string' ? NAME_RE.exec(norm(oldName)) : null" "NAME_RE.exec(norm(oldName))" R14h 'want {"refused":"old-name"} got {"contentType":"application/json","status":200,"success":true}'
+mut XR21 "inactive replacement twins not counted" revoke "const live = Array.isArray(l.pairHits) ? l.pairHits : [];" "const live = l.pairHits.filter((t) => t.status === 'active');" R7e 'want {"refused":"new-token"} got {"contentType":"application/json","status":200,"success":true}'
+# The DELETE and its answer (#13137 ruling 9 of the review round), and the list answer.
+mut XR22 "the DELETE follows redirects" revoke "failOnStatusCode: false, maxRedirects: 0," "failOnStatusCode: false," R15e 'want {"contentType":"application/json","status":307,"success":false} got {"contentType":"application/json","status":200,"success":true}'
+mut XR23 "the DELETE throws on a 4xx" revoke "failOnStatusCode: false, maxRedirects: 0," "maxRedirects: 0," R1 'failOnStatusCode=undefined'
+mut XR24 "the DELETE timeout dropped" revoke "maxRedirects: 0, timeout: 30000," "maxRedirects: 0," R1 'timeout=undefined'
+mut XR25 "the DELETE answer not disposed" revoke "await r.dispose().catch(() => {});" "" R1 'DELETE answers disposed: 0'
+mut XR26 "the tamper check misses an own post" revoke "Object.hasOwn(rq, 'post') || " "" R15a 'want {"refused":"tampered"} got {"contentType":"application/json","status":200,"success":true}'
+mut XR27 "the tamper check misses an own delete" revoke " || Object.hasOwn(rq, 'delete')" "" R15b 'want {"refused":"tampered"} got {"error":"Error"}'
+mut XR28 "the tamper check misses another request object" revoke "rq !== page.context().request || " "" R15c 'want {"refused":"tampered"} got {"contentType":"application/json","status":200,"success":true}'
+mut XR29 "the trace stop deleted" revoke "await page.context().tracing.stop().catch(() => {});" "" R15d 'trace stops []'
+mut XR30 "the DELETE answer's success not read" revoke "success = r.status() === 200 && !!j && j.success === true;" "success = r.status() === 200 && !!j;" R16a 'want {"contentType":"application/json","status":200,"success":false} got {"contentType":"application/json","status":200,"success":true}'
+mut XR31 "the list answer's success not read" revoke "!j || j.success !== true ||" "!j ||" R16b 'want {"contentType":"application/json","status":200,"success":false} got {"contentType":"application/json","status":200,"success":true}'
+mut XR32 "the list answer's status not read" revoke "if (r.status !== 200 || !j" "if (!j" R16c 'want {"contentType":"application/json","status":500,"success":false} got {"contentType":"application/json","status":200,"success":true}'
+mut XR33 "the DELETE answer's status not read" revoke "success = r.status() === 200 && !!j" "success = !!j" R15e 'got {"contentType":"application/json","status":307,"success":true}'
+# Retire: old_id must be the key's one listed, active, no-later token (ruling 1 of the review round).
+mut XR34 "retire skips the old_id checks" revoke "      if (live.length !== 1 || live[0].status !== 'active') return safe({ refused: 'old-pin' });
+      const d = datesOf(live[0].name, a.retire_name);
+      if (!d || d[0] > d[1]) return safe({ refused: 'old-pin' });
+" "" R13g 'dead: want {"refused":"old-pin"} got {"contentType":"application/json","status":200,"success":true}'
+mut XR35 "retire accepts two old_id hits" revoke "if (live.length !== 1 || live[0].status !== 'active') return safe({ refused: 'old-pin' });" "if (live.length < 1 || live[0].status !== 'active') return safe({ refused: 'old-pin' });" R13k 'twin active: want {"refused":"old-pin"} got {"contentType":"application/json","status":200,"success":true}'
+mut XR36 "retire does not count an inactive old_id twin" revoke "const live = Array.isArray(l.pairHits) ? l.pairHits : [];" "const live = l.pairHits.filter((t) => t.status === 'active');" R13k 'twin disabled: want {"refused":"old-pin"} got {"contentType":"application/json","status":200,"success":true}'
+mut XR37 "retire does not check the old token's status" revoke "if (live.length !== 1 || live[0].status !== 'active') return safe({ refused: 'old-pin' });" "if (live.length !== 1) return safe({ refused: 'old-pin' });" R13j 'expired: want {"refused":"old-pin"} got {"contentType":"application/json","status":200,"success":true}'
+mut XR38 "retire accepts a list without status" revoke "if (live.length !== 1 || live[0].status !== 'active') return safe({ refused: 'old-pin' });" "if (live.length !== 1 || (live[0].status && live[0].status !== 'active')) return safe({ refused: 'old-pin' });" R13j 'absent: want {"refused":"old-pin"} got {"contentType":"application/json","status":200,"success":true}'
+mut XR39 "retire accepts another key's old token" revoke " && o[1] === n[1]" "" R13h 'cf_api_token_dns_read-soleur-20261101": want {"refused":"old-pin"} got {"contentType":"application/json","status":200,"success":true}'
+mut XR40 "retire accepts an old token with a legacy name" revoke "if (!d || d[0] > d[1])" "if (d && d[0] > d[1])" R13l '"soleur-pagerules-read": want {"refused":"old-pin"} got {"contentType":"application/json","status":200,"success":true}'
+mut XR41 "retire accepts a later old token" revoke "if (!d || d[0] > d[1])" "if (!d)" R13i 'want {"refused":"old-pin"} got {"contentType":"application/json","status":200,"success":true}'
+mut XR42 "retire compares the date by month only" revoke "if (!d || d[0] > d[1])" "if (!d || d[0].slice(0, 6) > d[1].slice(0, 6))" R13i 'want {"refused":"old-pin"} got {"contentType":"application/json","status":200,"success":true}'
+mut XR43 "retire refuses a same-day old token" revoke "if (!d || d[0] > d[1])" "if (!d || d[0] >= d[1])" R13m 'want {"contentType":"application/json","status":200,"success":true} got {"refused":"old-pin"}'
+mut XR44 "retire never looks for old_id" revoke "pairPrefix: retire ? a.old_id : a.new_id" "pairPrefix: a.new_id || '-'" R13b 'want {"contentType":"application/json","status":200,"success":true} got {"refused":"old-pin"}'
 mut XM1 "account key accepted for zone groups" mint "if (k === zoneKey) {" "if (k === zoneKey || k === acctKey) {" M7a '"refused":"readback"'
 mut XM2 "one-token-per-exact-name deleted" mint "if (same !== 0) return safe({ refused: 'name-exists', matches: same });" "" M6 '"refused":"name-exists"'
 mut XM3 "cleanup verdict starts true" mint "const out = { success: false };" "const out = { success: true };" M16f '"success":false}'
@@ -1580,6 +1768,16 @@ mut XM22 "the trace stop deleted" mint "await page.context().tracing.stop().catc
 mut XM23 "the cleanup DELETE answer not disposed" mint "          await r.dispose().catch(() => {});
         }" "        }" M8 'DELETE answers were not disposed'
 mut XM24 "owner user reads the account group list" mint "\`\${base}/permission_groups\`" "\`/api/v4/accounts/\${acct}/tokens/permission_groups\`" M18d '"matches":0,"refused":"groups"'
+mut XM25 "owner account reads the user group list" mint "\`\${base}/permission_groups\`" "'/api/v4/user/tokens/permission_groups'" M18e '"matches":0,"refused":"groups"'
+MINTED='got {"contentType":"application/json","id8":"c0ffee12","status":200,"success":true}'
+mut XM26 "an empty user list accepted" mint "listed.tokens.length === 0 || !listed.tokens.every" "!listed.tokens.every" M20a "want {\"refused\":\"listing\"} $MINTED"
+mut XM27 "a user list row without an id accepted" mint "listed.tokens.length === 0 || !listed.tokens.every((t) => t && typeof t.id === 'string')" "listed.tokens.length === 0" M20b "no id: want {\"refused\":\"listing\"} $MINTED"
+mut XM28 "a non-string id accepted" mint "every((t) => t && typeof t.id === 'string')" "every((t) => t && t.id)" M20b "a numeric id: want {\"refused\":\"listing\"} $MINTED"
+mut XM29 "a null list row not handled" mint "every((t) => t && typeof t.id" "every((t) => typeof t.id" M20b 'null: want {"refused":"listing"} got {"error":"TypeError"}'
+mut XM30 "an empty account list refused" mint "    if (a.owner === 'user') {
+      if (listed" "    if (listed.tokens.length === 0) return safe({ refused: 'listing' });
+    if (a.owner === 'user') {
+      if (listed" M20c 'got {"refused":"listing"}'
 # Instrument rows: the P-shape/P-leak check and the page-serialization emulation must each catch a real slip.
 mut XL1 "a revoke return bypasses the guard and carries the atok" revoke "return safe({ status: r.status(), contentType, success });" "return { status: r.status(), contentType, success, atok: l.atok };" R1 'P-shape'
 mut XL2 "an in-page function closes over a Node-side variable" revoke "if (t.id.startsWith(prefix)) hits.push" "if (t.id.startsWith(a.pin)) hits.push" R1 'ReferenceError'
@@ -1603,11 +1801,12 @@ mut XW11 "the mint wait's .catch dropped" mint "polling: 100 }).catch(() => {});
 mut XW12 "the revoke wait's .catch dropped" revoke "polling: 100 }).catch(() => {});" "polling: 100 });" R6 '"error":"TimeoutError"'
 # The runbook's mint holds (#13137 rulings E, I): each mutant is a perl edit of the hold lines.
 HOLD_PINS="$(sed -nE 's/^# P5-MANIFEST CF_[^ ]+ +\| ([0-9a-f]{8}) .*/"\1"/p' "$BOOTSTRAP" | paste -sd, -)"; export HOLD_PINS
-hold_mut() { # <id> <label> <perl -pe expression> <row> <expected text>
-  perl -pe 'if (/^- Hold:/) {'"$3"'}' "$RUNBOOK" > "$M/$1.md"
+rb_mut() { # <id> <label> <perl -0pe expression over the whole runbook> <row> <expected text>
+  perl -0pe "$3" "$RUNBOOK" > "$M/$1.md"
   ! cmp -s "$RUNBOOK" "$M/$1.md"; check "$1 lands" $?
   P5_HOLDS="$M/$1.md" killed_row "$MINT" "$REVOKE" "$READ" "$4" "$5"; check "$1 ($2) turns $4 RED naming $5" $?
 }
+hold_mut() { rb_mut "$1" "$2" 's{^(- Hold:.*\n)}{local $_ = $1; '"$3"'; $_}gme' "$4" "$5"; }   # edits only the hold lines
 hold_mut XH1 "the PAGERULES mint hold account-owned" 's/"owner":"user"/"owner":"account"/; s/,"refuse_ids":\[[^\]]*\]//' H3 'CF_API_TOKEN_PAGERULES_READ: not posted to the user endpoint'
 hold_mut XH2 "refuse_ids removed" 's/,"refuse_ids":\[[^\]]*\]//' H4 'CF_API_TOKEN_PAGERULES_READ: {"refused":"args:refuse_ids"}'
 hold_mut XH3 "refuse_ids set to the manifest pins" 's/("refuse_ids":)\[[^\]]*\]/$1\[$ENV{HOLD_PINS}\]/' H5 'refuse_ids holds a manifest pin'
@@ -1617,6 +1816,19 @@ hold_mut XH6 "a mint hold deleted" '$_ = "" if /mint of `CF_API_TOKEN_AUDIT`/' H
 hold_mut XH7 "a fourth mint hold added" '$_ .= $_ if /mint of `CF_API_TOKEN_AUDIT`/' H2 'got 4 lines and 4 objects'
 hold_mut XH8 "no mint object extracted" 's/p5-mint\.js/p5-other.js/' H2 'got 0 lines and 0 objects'
 hold_mut XH9 "a hold without Operator-authorizes" 's/Operator-authorizes: // if /^- Hold: Operator-authorizes: revoke `CF_API_TOKEN_AUDIT`/' H1 ', 1 without Operator-authorizes'
+hold_mut XH10 "the PAGERULES mint hold widened to DNS Read" 's/<zone groups>/["Page Rules Read","DNS Read"]/ if /mint of `CF_API_TOKEN_PAGERULES_READ`/' H4 'CF_API_TOKEN_PAGERULES_READ: posted groups'
+hold_mut XH11 "the PAGERULES mint hold stores past _NEXT" 's/CF_API_TOKEN_PAGERULES_READ_NEXT/CF_API_TOKEN_PAGERULES_READ/ if /mint of /' H8 'CF_API_TOKEN_PAGERULES_READ: the shell tail is not the _NEXT write'
+hold_mut XH12 "the ANALYTICS mint hold stores another key's .tok" 's/cf_api_token_analytics_read\.tok/cf_api_token_audit.tok/g if /mint of /' H8 'CF_API_TOKEN_ANALYTICS_READ: the shell tail is not the _NEXT write'
+hold_mut XH13 "old_id and new_id swapped in the AUDIT revoke hold" 's/"old_id":"<old_id>","new_id":"<new_id>"/"old_id":"<new_id>","new_id":"<old_id>"/ if /revoke `CF_API_TOKEN_AUDIT`/' H6 'CF_API_TOKEN_AUDIT: {"refused":"pin"}'
+hold_mut XH14 "a revoke hold's pin is not the manifest pin" 's/"pin":"[0-9a-f]{8}"/"pin":"0badf00d"/ if /revoke `CF_API_TOKEN_ANALYTICS_READ`/' H6 "CF_API_TOKEN_ANALYTICS_READ: the hold's three pins are not the manifest pin"
+hold_mut XH15 "a revoke hold deleted" '$_ = "" if /revoke `CF_API_TOKEN_AUDIT`/' H6 'want 3 revoke holds, one per manifest key, got 2'
+hold_mut XH16 "the PAGERULES revoke hold without a scope" 's/,"scope":"<old_owner>"// if /revoke `CF_API_TOKEN_PAGERULES_READ`/' H6 'CF_API_TOKEN_PAGERULES_READ: {"refused":"args:scope"}'
+rb_mut XH17 "old_id dropped from the section 12 step 4 retire" 's/("pin":"<bad_id8>"),"old_id":"<old_id>"/$1/' H7 'object 1 CF_API_TOKEN_AUDIT: {"refused":"args:old_id"}'
+rb_mut XH18 "pin and old_id swapped in the unheld-mint retire" 's/"pin":"<id8>","old_id":"<old_id>"/"pin":"<old_id>","old_id":"<id8>"/' H7 'object 2 CF_API_TOKEN_AUDIT: {"refused":"retire-name"}'
+rb_mut XH19 "a retire object removed" 's/\{"mode":"retire"[^}]*\}//' H7 'want 2 retire objects, got 1'
+rb_mut XH20 "REFUSED dropped from the record lookup" 's/\|REFUSED\b//' H9 'the lookup does not list REFUSED'
+rb_mut XH21 "the 1a key condition dropped" 's/(1a\. Only when the)\s+rolled-back\s+key\s+is\s+not\s+`CF_API_TOKEN_AUDIT`/$1/' H10 'no 1a key condition'
+rb_mut XH22 "the 1b key condition widened" 's/(1b\. Only when the\s+rolled-back\s+key\s+is)\s+`CF_API_TOKEN_AUDIT`/$1 any key/' H10 'no 1b key condition'
 # Citation coverage: a sha written outside the <body> (sha256=<hex>) form is not silently uncited.
 cp "$RUNBOOK" "$M/XC1.md"
 FROM='retire the bad token with `p5-revoke.js` (sha256=' TO='retire the bad token with `p5-revoke.js` at sha256=' perl -0pi -e 's/\Q$ENV{FROM}\E/$ENV{TO}/' "$M/XC1.md"
@@ -1637,8 +1849,8 @@ sink_mut XS2 "sink keeps a partial file on a failed fsync" 'os.unlink(out)' 'pas
 # --- anti-vacuity floor: EXACT counts (reported directly, never through fail()) -----------------
 TOTAL=$((PASS + FAIL))
 SELFTEST_PASSES=1
-EXPECT_FULL=324
-EXPECT_MUTANTS=147
+EXPECT_FULL=449
+EXPECT_MUTANTS=243
 case "$MODE" in full) want_n="$EXPECT_FULL" ;; *) want_n="$EXPECT_MUTANTS" ;; esac
 if [[ $((TOTAL - SELFTEST_PASSES)) -ne "$want_n" ]]; then
   printf '  [FAIL] anti-vacuity floor: %s assertions ran in %s mode, the exact floor is %s\n' "$((TOTAL - SELFTEST_PASSES))" "$MODE" "$want_n" >&2
