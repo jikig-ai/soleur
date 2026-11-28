@@ -34,6 +34,38 @@ class PostgresHttpTest(unittest.TestCase):
         self.assertEqual(code, 202, body)
         return json.loads(body)["id"]
 
+    def test_legacy_and_snapshot_claims_are_separate(self):
+        with tempfile.TemporaryDirectory(prefix="dsar-rollout-claim-") as scratch:
+            with Lifecycle(Path(scratch)) as app:
+                legacy = app.seed_legacy()
+                self.assertIsNone(app.new_claim(str(uuid4())))
+                self.assertEqual(app.legacy_claim(), legacy)
+
+    def test_legacy_updates_cannot_cross_rollout_fence(self):
+        with tempfile.TemporaryDirectory(prefix="dsar-rollout-sweep-") as scratch:
+            with Lifecycle(Path(scratch)) as app:
+                self.url = app.url
+                legacy = app.seed_legacy()
+                snapshot = self.admit()
+                self.assertEqual(app.legacy_claim(), legacy)
+                self.assertEqual(app.new_claim(str(uuid4())), snapshot)
+                self.assertTrue(app.legacy_reset_denied(snapshot))
+                self.assertEqual(app.job(snapshot)["status"], "running")
+                reset = app.query("""
+                    UPDATE public.dsar_export_jobs SET status = 'pending', started_at = NULL
+                    WHERE status = 'running' AND NOT notice_snapshot_required RETURNING id;
+                """, role="service_role")
+                self.assertEqual(reset, legacy)
+                self.assertEqual(app.job(snapshot)["status"], "running")
+                self.assertEqual(app.query("""
+                    SELECT has_table_privilege('service_role', 'public.dsar_export_jobs', 'TRUNCATE');
+                """), "f")
+                app.query("UPDATE public.dsar_export_jobs SET status = 'completed', signed_url_expires_at = now() - interval '1 second';")
+                self.assertTrue(app.legacy_delete_denied(snapshot))
+                app.legacy_sweep()
+                self.assertEqual(app.job(legacy)["status"], "expired")
+                self.assertEqual(app.job(snapshot)["status"], "completed")
+
     def test_admission_claim_publication_retirement_and_restore(self):
         with tempfile.TemporaryDirectory(prefix="dsar-http-fixture-") as scratch:
             with Lifecycle(Path(scratch)) as app:

@@ -4979,3 +4979,27 @@
   failed the intended case. The suite caught removal of subject scope,
   swapped workspace and claim parameters, and a literal direct read
   of the issuance table. Logs are under `.soleur/dsar-app-archive-replay/`.
+
+### Recovery continuation — 2026-11-28, legacy rollout fence
+
+- Forward migration 194 separates the lease-based snapshot claim from the
+  existing legacy claim. It rejects direct service-role updates and deletes
+  of snapshot jobs, revokes service-role TRUNCATE, and limits the existing
+  database-owned expiry cron to legacy jobs. Earlier migrations match
+  `6c1b94cce1` byte for byte.
+- The legacy Next.js download and reissue handlers, the legacy startup reset,
+  and the legacy account-delete abort step explicitly scope their operations
+  to legacy jobs. The new lifecycle's application download, cleanup and
+  worker startup remain held. The scoped GDPR advisory check found no new
+  data categories or access grants. The migrated cron leaves snapshot expiry
+  to the lifecycle that can verify archive cleanup.
+- Two disposable database tests failed before the forward fence, and both
+  route guards reproduced HTTP 200 on a completed snapshot fixture before
+  the application checks. Three coupled disposable tests and 108 focused
+  Vitest tests passed with the new fence, including legacy success controls
+  and expiry under a mixed workload. Targeted ESLint passed. The opt-in
+  shared Supabase test was not run. Its cleanup now relies on the existing
+  synthetic-user teardown and asserts direct legacy mutation is refused.
+- Logs are under `.soleur/dsar-rollout-fence/`. No local worktree or GitHub
+  main had allocated ordinal 194 at the check. Recheck the final bases and
+  the authorized shared ledger before migration or merge.

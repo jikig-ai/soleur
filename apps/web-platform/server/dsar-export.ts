@@ -2425,7 +2425,7 @@ async function runExport(job: {
 // ---------------------------------------------------------------------------
 // Poller — mirrors agent-runner.ts:698-714 pattern.
 //
-// On-startup orphan reset per S3: any job in `running` status from a
+// On-startup orphan reset per S3: a legacy job in `running` status from a
 // previous Node lifetime is reset to `pending` so the next tick claims
 // it. Replaces TR12's pg_cron stuck-job sweep.
 // ---------------------------------------------------------------------------
@@ -2448,7 +2448,8 @@ export async function startDsarExportReaper(): Promise<NodeJS.Timeout> {
     } = await service
       .from("dsar_export_jobs")
       .update({ status: "pending", started_at: null })
-      .eq("status", "running");
+      .eq("status", "running")
+      .eq("notice_snapshot_required", false);
     if (resetErr) {
       log.error(
         { err: describeDbError(resetErr, resetErrStatus, resetErrStatusText) },

@@ -916,6 +916,9 @@ rulings preserve all six asks and keep #9051 draft with auto-merge off.
    - [x] Include the application archive builder in that disposable run.
      Verify the claim-bound projection, Article 15 manifest entry, exact
      large generation values and ZIP bytes returned by the HTTP lifecycle.
+   - [x] Exercise the forward database rollout fence and the legacy
+     Next.js download and reissue guards. Verify legacy claims and expiry
+     still work while the same paths refuse snapshot jobs.
    - [ ] Prove fenced archive publication, the read and deletion lifecycle,
      and startup/shutdown under the November 28 ADR-028 ruling before
      enabling the worker.

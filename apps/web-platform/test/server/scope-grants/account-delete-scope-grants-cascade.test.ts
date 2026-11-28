@@ -76,10 +76,12 @@ vi.mock("@/lib/supabase/service", () => ({
       return mockRpc(name, args);
     },
     from: (_table: string) => ({
-      // dsar_export_jobs.update().eq().in() chain in step 1.5
+      // Legacy DSAR job abort in step 1.5.
       update: (_patch: unknown) => ({
         eq: (_col: string, _val: unknown) => ({
-          in: (_col2: string, _vals: unknown[]) => mockTableUpdate(),
+          eq: (_flagCol: string, _flagVal: unknown) => ({
+            in: (_statusCol: string, _statuses: unknown[]) => mockTableUpdate(),
+          }),
         }),
       }),
       // mig 068 #4318 step 3.901 ordering-guard probe.
@@ -102,6 +104,7 @@ vi.mock("@/server/agent-runner", () => ({
 }));
 
 vi.mock("@/server/workspace", () => ({
+  purgeWorkspaceLogoObjects: vi.fn().mockResolvedValue(undefined),
   deleteWorkspace: mockDeleteWorkspace,
 }));
 

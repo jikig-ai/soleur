@@ -82,6 +82,7 @@ export async function POST(
     .select("id, user_id, status, signed_url_expires_at")
     .eq("id", jobId)
     .eq("user_id", userId)
+    .eq("notice_snapshot_required", false)
     .maybeSingle();
   if (fetchErr) {
     return NextResponse.json({ error: "Lookup failed" }, { status: 500 });
@@ -108,7 +109,8 @@ export async function POST(
       signed_url_expires_at: newExpiry.toISOString(),
     })
     .eq("id", jobId)
-    .eq("user_id", userId);
+    .eq("user_id", userId)
+    .eq("notice_snapshot_required", false);
   if (updateErr) {
     return NextResponse.json({ error: "Reissue failed" }, { status: 500 });
   }

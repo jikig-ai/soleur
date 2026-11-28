@@ -112,6 +112,7 @@ export async function GET(
     )
     .eq("id", jobId)
     .eq("user_id", userId)
+    .eq("notice_snapshot_required", false)
     .maybeSingle();
   if (fetchErr) {
     return NextResponse.json({ error: "Lookup failed" }, { status: 500 });
@@ -172,6 +173,7 @@ export async function GET(
     })
     .eq("id", jobId)
     .eq("status", "completed")
+    .eq("notice_snapshot_required", false)
     .select("id")
     .maybeSingle();
   if (claimErr) {

@@ -36,6 +36,7 @@ vi.mock("@/server/agent-runner", () => ({
 const mockDeleteWorkspace = vi.fn();
 vi.mock("@/server/workspace", () => ({
   deleteWorkspace: (...args: unknown[]) => mockDeleteWorkspace(...args),
+  purgeWorkspaceLogoObjects: vi.fn().mockResolvedValue(undefined),
 }));
 
 // Art. 17 erasure of the shared git-data bare repo (#5274 Sub-PR 3.D, DL-1/AC9).
@@ -125,7 +126,9 @@ function setupSupabaseMocks(overrides: {
   mockFrom.mockImplementation(() => ({
     update: () => ({
       eq: () => ({
-        in: () => Promise.resolve({ error: null }),
+        eq: () => ({
+          in: () => Promise.resolve({ error: null }),
+        }),
       }),
     }),
     delete: () => ({ eq: () => Promise.resolve({ error: null }) }),
@@ -184,10 +187,13 @@ describe("deleteAccount", () => {
         return {
           update: () => ({
             eq: () => ({
-              in: () => {
-                callOrder.push("abort-dsar-jobs");
-                return Promise.resolve({ error: null });
-              },
+              eq: (column: string, value: unknown) => ({
+                in: () => {
+                  callOrder.push(column === "notice_snapshot_required" && value === false
+                    ? "abort-dsar-jobs" : "unscoped-dsar-abort");
+                  return Promise.resolve({ error: null });
+                },
+              }),
             }),
           }),
         };
@@ -705,10 +711,13 @@ describe("deleteAccount", () => {
         return {
           update: () => ({
             eq: () => ({
-              in: () => {
-                callOrder.push("abort-dsar-jobs");
-                return Promise.resolve({ error: null });
-              },
+              eq: (column: string, value: unknown) => ({
+                in: () => {
+                  callOrder.push(column === "notice_snapshot_required" && value === false
+                    ? "abort-dsar-jobs" : "unscoped-dsar-abort");
+                  return Promise.resolve({ error: null });
+                },
+              }),
             }),
           }),
         };

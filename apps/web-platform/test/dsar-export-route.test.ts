@@ -76,6 +76,7 @@ vi.mock("@/server/logger", () => ({
 
 import { POST as postExport } from "../app/api/account/export/route";
 import { POST as postReauth } from "../app/(dashboard)/dashboard/settings/privacy/reauth/route";
+import { POST as postReissue } from "../app/api/account/export/[jobId]/route";
 import { GET as getDownload } from "../app/api/account/export/[jobId]/download/route";
 
 const USER_ID = "11111111-1111-1111-1111-111111111111";
@@ -247,24 +248,22 @@ describe("GET /api/account/export/[jobId]/download — lifecycle gates", () => {
   function mockFromJob(jobRow: Record<string, unknown> | null) {
     hoisted.fromMock.mockImplementation((tableName: string) => {
       if (tableName === "dsar_export_jobs") {
-        return {
-          select: () => ({
-            eq: () => ({
-              eq: () => ({
-                maybeSingle: async () => ({ data: jobRow, error: null }),
-              }),
-            }),
-          }),
-          update: () => ({
-            eq: () => ({
-              eq: () => ({
-                select: () => ({
-                  maybeSingle: async () => ({ data: jobRow, error: null }),
-                }),
-              }),
-            }),
+        const row = jobRow && { notice_snapshot_required: false, ...jobRow };
+        const filters: Array<[string, unknown]> = [];
+        const chain = {
+          select: () => chain,
+          update: () => chain,
+          eq: (column: string, value: unknown) => {
+            filters.push([column, value]);
+            return chain;
+          },
+          maybeSingle: async () => ({
+            data: row && filters.every(([column, value]) => row[column as keyof typeof row] === value)
+              ? row : null,
+            error: null,
           }),
         };
+        return chain;
       }
       if (tableName === "dsar_export_audit_pii") {
         return {
@@ -282,6 +281,76 @@ describe("GET /api/account/export/[jobId]/download — lifecycle gates", () => {
       throw new Error(`Unexpected from(${tableName})`);
     });
   }
+
+  it("keeps the legacy download path away from a completed snapshot job", async () => {
+    setUserAndSession();
+    mockFromJob({
+      id: JOB_ID,
+      user_id: USER_ID,
+      status: "completed",
+      owner_session_id: SESSION_ID,
+      signed_url_expires_at: new Date(Date.now() + 60_000).toISOString(),
+      notice_snapshot_required: true,
+    });
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("synthetic legacy archive"));
+    try {
+      const res = await getDownload(
+        makeRequest("GET", `/api/account/export/${JOB_ID}/download`),
+        { params: Promise.resolve({ jobId: JOB_ID }) },
+      );
+      expect(res.status).toBe(410);
+      expect(hoisted.fromMock).toHaveBeenCalledExactlyOnceWith("dsar_export_jobs");
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it("keeps the legacy reissue path away from a completed snapshot job", async () => {
+    setUserAndSession();
+    mockFromJob({
+      id: JOB_ID,
+      user_id: USER_ID,
+      status: "completed",
+      signed_url_expires_at: new Date(Date.now() + 60_000).toISOString(),
+      notice_snapshot_required: true,
+    });
+    const res = await postReissue(
+      makeRequest("POST", `/api/account/export/${JOB_ID}`),
+      { params: Promise.resolve({ jobId: JOB_ID }) },
+    );
+    expect(res.status).toBe(404);
+    expect(hoisted.fromMock).toHaveBeenCalledExactlyOnceWith("dsar_export_jobs");
+    expect(hoisted.rpcMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps completed legacy bundle download and reissue available", async () => {
+    setUserAndSession();
+    mockFromJob({
+      id: JOB_ID,
+      user_id: USER_ID,
+      status: "completed",
+      owner_session_id: SESSION_ID,
+      signed_url_expires_at: new Date(Date.now() + 60_000).toISOString(),
+    });
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("synthetic legacy archive"));
+    try {
+      const reissued = await postReissue(
+        makeRequest("POST", `/api/account/export/${JOB_ID}`),
+        { params: Promise.resolve({ jobId: JOB_ID }) },
+      );
+      expect(reissued.status).toBe(200);
+      const downloaded = await getDownload(
+        makeRequest("GET", `/api/account/export/${JOB_ID}/download`),
+        { params: Promise.resolve({ jobId: JOB_ID }) },
+      );
+      expect(downloaded.status).toBe(200);
+      expect(await downloaded.text()).toBe("synthetic legacy archive");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
 
   it("returns 401 when unauthenticated (no session_id claim)", async () => {
     await setUserAndUnknownSession();

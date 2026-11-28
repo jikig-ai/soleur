@@ -95,7 +95,12 @@ class Lifecycle:
             CREATE TABLE auth.users (id uuid PRIMARY KEY);
             CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS 'SELECT NULL::uuid';
             CREATE SCHEMA cron;
-            CREATE FUNCTION cron.schedule(text, text, text) RETURNS bigint LANGUAGE sql AS 'SELECT 1::bigint';
+            CREATE TABLE cron.job (jobname text PRIMARY KEY, schedule text, command text);
+            CREATE FUNCTION cron.schedule(text, text, text) RETURNS bigint LANGUAGE sql AS $$
+              INSERT INTO cron.job VALUES ($1, $2, $3)
+              ON CONFLICT (jobname) DO UPDATE SET schedule = EXCLUDED.schedule, command = EXCLUDED.command;
+              SELECT 1::bigint;
+            $$;
             CREATE ROLE anon;
             CREATE ROLE authenticated;
             CREATE ROLE service_role BYPASSRLS;
@@ -117,7 +122,8 @@ class Lifecycle:
             + (MIGRATIONS / "191_dsar_notice_admission.sql").read_text()
             + (MIGRATIONS / "193_dsar_notice_snapshot_bigint.sql").read_text()
             + (HERE / "dsar-postgres-pointer.sql").read_text()
-            + (HERE / "dsar-postgres-http.sql").read_text())
+            + "GRANT SELECT, UPDATE, DELETE, TRUNCATE ON public.dsar_export_jobs TO service_role;"
+            + (MIGRATIONS / "194_dsar_legacy_rollout_fence.sql").read_text())
         self.query(f"""
             INSERT INTO auth.users VALUES ({uid(SUBJECT)}), ({uid(OTHER)});
             INSERT INTO public.workspaces VALUES ({uid(WORKSPACE)}), ({uid(TEAM)});
@@ -133,6 +139,19 @@ class Lifecycle:
             INSERT INTO public.dsar_export_jobs (user_id, workspace_id)
             VALUES ({uid(OTHER)}, {uid(TEAM)}) RETURNING id;
         """)
+
+    def new_claim(self, claim):
+        return self.query(f"SELECT id FROM public.claim_next_dsar_export_job({uid(claim)});", role="service_role")
+
+    def legacy_sweep(self):
+        command = self.query("SELECT command FROM cron.job WHERE jobname = 'dsar-export-bundle-ttl-sweep';")
+        if not command:
+            raise RuntimeError("Legacy expiry schedule did not register")
+        self.query(command)
+
+    def legacy_delete_denied(self, job):
+        return self.query(f"DELETE FROM public.dsar_export_jobs WHERE id = {uid(job)};",
+                          role="service_role", denial=True)
 
     def legacy_claim(self):
         return self.query("SELECT id FROM public.claim_next_dsar_export_job();", role="service_role")
@@ -214,7 +233,7 @@ class Lifecycle:
 
     def write_one(self):
         claim = str(uuid4())
-        job = self.query(f"SELECT id FROM public.claim_next_dsar_export_job({uid(claim)});", role="service_role")
+        job = self.new_claim(claim)
         row = self.job(job)
         subject, workspace, session = (row[key] for key in ("user_id", "workspace_id", "owner_session_id"))
         if not row["notice_snapshot_required"]:

@@ -275,22 +275,14 @@ describe.skipIf(!INTEGRATION_ENABLED)(
         expect((rows![0] as { user_id: string }).user_id).toBe(userA.id);
         expect((rows![0] as { workspace_id: string }).workspace_id).toBe(userA.id);
 
-        // Cleanup the test job so the user can re-run the test. Mirror
-        // production's abort step (account-delete.ts): UPDATE status to a
-        // terminal state — a raw DELETE is dead code here because the
-        // audit_pii.job_id SET NULL cascade fires the WORM trigger (and
-        // the {error} return was unchecked, so it silently leaked a
-        // 'pending' NULL-user job that claim_next_dsar_export_job would
-        // pick up on dev).
+        // The legacy writer cannot abort a snapshot job. Test teardown
+        // deletes the synthetic auth user, which clears the job's private
+        // snapshot through the existing foreign-key actions.
         const { error: abortErr } = await service
           .from("dsar_export_jobs")
-          .update({
-            status: "failed",
-            failure_reason: "test_cleanup",
-            completed_at: new Date().toISOString(),
-          })
+          .update({ status: "failed" })
           .eq("id", jobId);
-        expect(abortErr, "abort test job").toBeNull();
+        expect(abortErr?.code).toBe("42501");
       },
       30_000,
     );
