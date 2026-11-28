@@ -117,13 +117,17 @@ matrices; the phases list rows only.
    strictly smaller. `new-token` also requires the one listed replacement's `status` to be `active` (`listInPage` carries
    `status` for the new hits; ruling S). Retire (R): `old_id` becomes required; `old-pin` refuses before any request
    when `pin === old_id`; `OLD_PINS` and `isOld` go. Update ARGS, MODES, GUARDS, RETURN, `REFUSALS`.
-   Rows: R1's target becomes a same-key earlier name with its replacement listed on `/user/tokens` (R7's `OLD_A`
-   already fits); R1b, R1c and the other user-scope rows follow; R8u becomes "user scope, no listed replacement ->
-   `new-token`" (its fixture lists a matching target, its id in `SENTINELS`); R4c becomes another key's name ->
-   `old-name`; R14a the `65c14d6c` shape deleted; R14b a later date; R14c a target name outside the form; R14d account
-   scope with another key's name. XR4 and XR5 are replaced. `SCORED` and its literal count grow with every scored row.
-   R14e a listed but disabled replacement -> `new-token` (every listing fixture gains `status`). R13d, R13f and XR9
-   move to the new retire rule: a pin equal to `old_id`, a missing `old_id`, and a pin outside the three old ones.
+   Fixtures: extend `withLive` (account-only today) to the user list with `status: 'active'` and apply it to R1, R1b,
+   R8v, R10, R11, L3, N1's revoke arm and C1 (N1 and C1 are outside `SCORED`, so nothing else catches them). Rename
+   `OLD_P` to `cf_api_token_pagerules_read-soleur-20261101`, still on page 2 (XR7). Never put `NEW_FULL` in `makeWorld`
+   (R13a, R13e). Every R13 argument object gains `old_id`.
+   Rows: R4c `cf_api_token_dns_read-soleur-20261101` (another key, an earlier date) -> `old-name`; R8u a same-key
+   earlier name, no listed replacement -> `new-token`, zero deletes asserted instead of `nothingSent`, its id in
+   `SENTINELS`; R14a a user-scope ANALYTICS pair deleted; R14b a later date; R14c `soleur-pagerules-read` and
+   `...-soleur-20261101x`; R14d account scope with another key's name; R14e a listed but disabled replacement ->
+   `new-token`; R13d, R13f and XR9 move to the new retire rule (a pin equal to `old_id`, a missing `old_id`, a pin
+   outside the three old ones). R4c and R14a to R14d list the replacement, or they stop at `new-token`. XR4 and XR5 are
+   replaced. `SCORED` and its literal count grow with every scored row.
    A same-date target is already refused by `name`, so it has no row of its own.
 3. Re-pin `p5-browser.sha256` and the four runbook quotes (the section 12 quote keeps its wording: XC1's anchor).
 
@@ -140,7 +144,7 @@ matrices; the phases list rows only.
 3. Suite cells per GET subcommand: 400 with code 1011 -> exit 11; unchanged `upstream-error` for 1011 at index 1, code
    1012, code `"1011"`, a non-JSON body; 403 with the 1011 body stays `token-lacks-scope`; each keeps the leak scan and
    one-request assertion. Censuses: jq/date uses 9 -> 10 (jq five), `< <(` feeds 8 -> 9, the "x 15 outcomes" text, the
-   floors by the exact rows added.
+   floor made exact (`ALLSUBS*15` plus GET subcommands times the new cells; `>=` leaves slack).
 
 ### Phase 3 - `bootstrap.sh` staged read (A, J)
 
@@ -163,9 +167,11 @@ matrices; the phases list rows only.
    named), so nothing is written and the whole stage waits.
 3. Suite stub: both new URLs answer 200 for any recognised kind whatever the key (G2M11, G2M12, G2M14 and NDM stage
    OLD, EXPIRED or foreign-key tokens and must still reach `SOLEUR_BOOTSTRAP_PLAN `); only flags `staged-1011`,
-   `staged-403`, `staged-429`, `staged-200-false` refuse, and only for non-OLD kinds. Rows: three passes then swap;
-   1011 with only PAGERULES staged; 403; 429 is `none`; `success:false`; GraphQL 429 is `none` and 200 with errors
-   `refuse`; the second key refused while the first passes; `delete` mode sends no staged read; equal digests from two
+   `staged-403`, `staged-429`, `staged-200-false` (body `result: []`, so only `success` refuses) refuse, and only for non-OLD kinds. Rows: three passes then swap;
+   1011 with only PAGERULES staged; 403; 429 is `none`; `success:false`; GraphQL 429 (new flag `graphql-429`) is `none` and 200 with errors
+   `refuse`; the second key refused while the first passes (existing flag
+   `graphql-errors`: manifest order is AUDIT, ANALYTICS, PAGERULES); `delete` mode sends no staged read (zero
+   `SOLEUR_P5_STAGED_READ key=` lines for that key and no `/logs/audit` call: the seed stages all three keys); equal digests from two
    plan runs; a flag raised between plan and apply refuses the apply. Every refusal row asserts zero mutating calls.
    Every staged stub body carries the P-leak sentinels (actor, IP, `SYNTH-` message, a 32-hex id); one row runs with a
    `jq` whose stamps are malformed and expects `none` and no request.
@@ -267,8 +273,8 @@ listed; a retire never removes the key's old token, as named by the hold's `old_
 | 7 | the replacement's `status` not checked | R14e |
 | 8 | retire's `pin === old_id` refusal dropped (XR9) | R13d |
 
-**Harness rows.** XL1 and XL2 already prove the shape and serialization checks can red. Must-PASS: R14a (a key the
-canonical REV does not use) and R7.
+**Harness rows.** XL1 and XL2 already prove the shape and serialization checks can red. Must-PASS: R14a (a user-scope
+ANALYTICS pair) and R7.
 
 **Anchor.** The listed replacement comes from the vendor's live list; the arguments come from `REVOKE_READY` and `P5-MINTED`.
 
@@ -280,12 +286,16 @@ canonical REV does not use) and R7.
 `p5-mint.js` object. The expected owner per key is a literal in the suite. `refuse_ids` is non-empty, disjoint from the
 `# P5-MANIFEST` pins, and each id is in the section 2 table.
 
+Count, owner and endpoint, acceptance, and the `refuse_ids` invariant are four separate rows, each with its own failure
+text, so one cannot mask another; they run in `userLogin()` (the default world's `86aa993e` would answer
+`old-owner-login`).
+
 **Mutation matrix.**
 
 | # | Mutation | Must go RED |
 |---|---|---|
 | 1 | PAGERULES `owner:"account"`, `refuse_ids` dropped | the endpoint assertion |
-| 2 | `refuse_ids` removed from PAGERULES | `args:refuse_ids` |
+| 2 | `refuse_ids` removed from PAGERULES | the acceptance row (`args:refuse_ids`) |
 | 3 | `refuse_ids` set to the three revoked pins | the disjointness assertion |
 | 4 | a mint hold deleted, or a fourth added (dispatch) | the exact count of three |
 
