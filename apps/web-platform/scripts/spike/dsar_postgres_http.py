@@ -31,8 +31,10 @@ def uid(value):
 
 
 class Lifecycle:
-    def __init__(self, root):
+    def __init__(self, root, *, socket_dir=None):
         self.root = root
+        self.socket_dir = socket_dir
+        self.postgres_socket = "/fixture" if socket_dir is not None else "/tmp"
         self.volume = root / "private-archive"
         self.volume.mkdir(mode=0o700)
         self.store = AttemptStore(root / "authority.sqlite", self.volume, initialize=True)
@@ -43,15 +45,19 @@ class Lifecycle:
         with ExitStack() as stack:
             # Register teardown before launch so setup failures still remove the fixture.
             stack.callback(self.cleanup_container)
+            mount = []
+            if self.socket_dir is not None:
+                mount = ["--mount", f"type=bind,source={self.socket_dir},target={self.postgres_socket}"]
             subprocess.run([
                 "docker", "run", "--detach", "--pull=never", "--network", "none", "--user", "postgres",
-                "--name", self.container, "--entrypoint", "/bin/bash", "public.ecr.aws/supabase/postgres:17.6.1.167",
+                *mount, "--name", self.container, "--entrypoint", "/bin/bash", "public.ecr.aws/supabase/postgres:17.6.1.167",
                 "-euc", 'data=$(mktemp -d); initdb -D "$data" -A trust >/dev/null; '
-                'exec postgres -D "$data" -k /tmp -c listen_addresses=',
+                'exec postgres -D "$data" -k "$1" -c listen_addresses=', "postgres", self.postgres_socket,
             ], check=True, stdout=subprocess.DEVNULL, timeout=20)
             subprocess.run([
                 "docker", "exec", self.container, "/bin/bash", "-euc",
-                'for i in {1..100}; do if pg_isready -q -h /tmp; then exit 0; fi; sleep 0.1; done; exit 1',
+                'for i in {1..100}; do if pg_isready -q -h "$1"; then exit 0; fi; sleep 0.1; done; exit 1',
+                "pg_isready", self.postgres_socket,
             ], check=True, timeout=15)
             self.bootstrap()
             server = ThreadingHTTPServer(("127.0.0.1", 0), self.handler())
@@ -76,7 +82,7 @@ class Lifecycle:
             assert role == "service_role"
             sql = "SET ROLE service_role;\n" + sql
         result = subprocess.run([
-            "docker", "exec", "-i", self.container, "psql", "-h", "/tmp",
+            "docker", "exec", "-i", self.container, "psql", "-h", self.postgres_socket,
             "--no-psqlrc", "-qAt", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose",
         ], input=sql, capture_output=True, text=True, timeout=10)
         if denial:

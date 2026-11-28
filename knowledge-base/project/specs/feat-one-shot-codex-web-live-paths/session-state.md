@@ -5148,3 +5148,51 @@
   require exact-substrate evidence. The rehearsal changed no migrations or
   provider data. PR #9051 remains draft at `2cb8c6d98325`; GitHub main tops
   out at ordinal 188.
+
+### Recovery continuation — 2026-11-28, shipped route and source qualification
+
+- Added a synthetic rehearsal of the checked-in Next.js export handlers
+  and snapshot reader through the Supabase client, PostgREST 14.7 and
+  disposable PostgreSQL. Only the browser session is stubbed. The two
+  Docker containers have no network and share Unix sockets in private
+  scratch. A loopback gateway carries only PostgREST requests. The Node
+  test process gets synthetic credentials and a fresh environment.
+- The two replay cases passed. Admission returned a distinct job and
+  replayed the same receipt. The snapshot projection carried the exact
+  maximum positive PostgreSQL bigint and no nonce or hash, and rejected
+  a wrong claim. The owner could see the job. A different authenticated
+  subject received 404 under RLS. The legacy handlers refused snapshot
+  download and reissue while allowing legacy reissue. Database readback
+  confirmed the held completed job was unchanged, its projection had
+  already been removed by completion, and no legacy action was audited
+  for it. The initial fixture asserted that a safe integer was a string
+  and expected a completed job to retain its snapshot. Both assertions
+  were corrected to match the forward migrations.
+- The focused route, archive, reauthentication, allowlist and worker
+  scope suites passed 52 tests. All four coupled archive cases passed
+  after Docker became responsive again. The earlier runs hit the private
+  archive assembly timeout and then Docker launch and cleanup timeouts.
+  The serial rerun kept the existing fixture and storage deadlines.
+  Targeted ESLint passed. A cold full TypeScript process was killed with
+  exit 137. The pinned Node 22 full check passed with the 4 GiB heap and
+  a copy of the previously verified incremental cache, run after the
+  disposable regression suite.
+  The advisory regulated-data check for
+  this checkpoint covers synthetic data and route verification. It found
+  no new data categories, runtime grants, processors or migrations. Runtime
+  worker startup, snapshot download/reissue/deletion and shared-host
+  behavior remain open.
+- The plan records the public-source findings on terms acceptance,
+  Proton mailbox provenance and hosted storage. Public MX resolves to
+  Proton. The provider-added header is a candidate for original receipt
+  time and remains to be qualified with synthetic direct and forwarded
+  controls at the actual intake boundary. Terms acceptance needs a
+  separate verified binding to the contract and controller capacity.
+  The ordinary GCS deletion timeline does not satisfy the existing vault
+  rule, and R2's upload-ID terminal condition supplies no numeric bound.
+  No hosted target was qualified.
+- GitHub main at `71cbf50efa63` ends at ordinal 188. The local branch
+  retains 190–194 byte-identically. PR #9051 is open and draft at
+  `2cb8c6d98325`. The companion is local, and the shared migration ledger
+  was outside this rehearsal. Recheck ordinals and the authorized ledger
+  before any shared apply or merge.

@@ -986,6 +986,10 @@ rulings preserve all six asks and keep #9051 draft with auto-merge off.
    - [x] Exercise the forward database rollout fence and the legacy
      Next.js download and reissue guards. Verify legacy claims and expiry
      still work while the same paths refuse snapshot jobs.
+   - [x] Invoke the shipped Next.js handlers and claim-bound snapshot reader
+     through PostgREST and disposable PostgreSQL. Verify receipt replay, owner
+     and non-owner status, exact bigint projection, and legacy route refusal
+     with database readback.
    - [ ] Prove fenced archive publication, the read and deletion lifecycle,
      and startup/shutdown under the November 28 ADR-028 ruling before
      enabling the worker.
@@ -1290,3 +1294,39 @@ it must not be treated as available until added and tested.
    what vault provider/region/key-management and backup topology satisfies
    separate custody and the current all-copy deletion requirement? Resolve these in the technical
    ADR and source-specific CLO review before infrastructure implementation.
+
+### Source qualification — 2026-11-28 (#11170)
+
+- **Contracting subject.** The authenticated `accept_terms` RPC supplies
+  subject ID, accepted version, document hash and acceptance time via
+  `public.tc_acceptances`. This can establish which terms a subject accepted.
+  Eligibility also needs a reviewed source that binds the verified natural
+  person to the contract for the specific workspace and establishes Jikigai's
+  capacity for this processing. Workspace ownership and Stripe customer links
+  answer authorization and billing questions. Keep issuance and provider
+  admission held until both eligibility facts are available and reviewed.
+  [Acceptance ledger](../../../apps/web-platform/supabase/migrations/044_add_tc_acceptances_ledger.sql).
+- **Mailbox receipt.** Public MX still points to Proton Mail. Proton
+  documents that it adds the topmost `Received` header. That timestamp is
+  a candidate for the controlled rights register when obtained from the
+  original message in the controller's mailbox. Verify the exact intake path
+  with a synthetic direct delivery and a forwarded control. Keep the receipt
+  record linked to its source and verify the subject independently. Resend's
+  webhook and its signature clock remain triage inputs. Even a verified
+  mailbox receipt time needs a separate, reviewed preservation mechanism for
+  the notice projection at receipt. The controlled rights workflow remains
+  the intake path for unresolved cases.
+  [Proton header provenance](https://proton.me/blog/what-are-email-headers#check-the-received-fields),
+  [Resend inbound event](https://resend.com/docs/webhooks/emails/received).
+- **Hosted storage.** R2's terminal upload-ID rule still needs a bounded
+  provider-backed time to reach terminal state and evidence for the accepted
+  parts and provider copies. A successful operator-scoped fixture run would
+  supply an observation. Google's published deletion pipeline allows active
+  garbage collection and backup expiry to extend beyond the vault's current
+  24-hour all-copy requirement. The ordinary GCS configuration therefore
+  fails qualification under that requirement. A dedicated GCS fixture can
+  measure recoverability and visible generations, while only a stronger
+  exact-service commitment could establish timely provider-side removal.
+  Approved exact targets for both tests remain unidentified.
+  [R2 ambiguous completion](https://developers.cloudflare.com/r2/api/s3/conditional-operations/#reconcile-an-ambiguous-completion),
+  [Google Cloud deletion timeline](https://docs.cloud.google.com/docs/security/deletion#deletion-timeline).
