@@ -281,6 +281,10 @@ elif mode == 'drop-postgate-bot-suffix':
     needle = 'Actor soleur-ai\\[bot\\] is'
     assert needle in text
     text = text.replace(needle, 'Actor soleur-ai is', 1)
+elif mode == 'drop-comment-author-conjunct':
+    needle = '  and .user.login == "github-actions[bot]"'
+    assert needle in text
+    text = text.replace(needle, '', 1)
 elif mode == 'drop-escape-flag':
     needle = 'ghx --allow-escape-sequences'
     assert needle in text
@@ -324,11 +328,7 @@ printf '%s
 cp "$FX/log_777_7.txt" "$FX/log_888_7.txt"
 write_logs refusal 0; mv "$FX/log_777_5.txt" "$FX/log_888_5.txt"; write_logs clean 3
 printf '%s
-' '{"created_at":"2026-11-30T09:04:32Z","user":{"login":"github-actions[bot]"},"body":"Machinery drain outcome:
-
-~~~
-before=363 after=360 closed=3 floor=20
-~~~"}' > "$FX/comments.json"
+' '{"created_at":"2026-11-30T09:04:32Z","user":{"login":"github-actions[bot]"},"body":"Machinery drain outcome:\n\n~~~\nbefore=363 after=360 closed=3 floor=20\n~~~"}' > "$FX/comments.json"
 make_mutant newest-first "$ROOT/mutant-newest.sh"
 expect_mutant_detected 'mutation M3 newest-first selection is caught when verdicts differ' 0 "$(run_file "$ROOT/mutant-newest.sh")"
 
@@ -350,12 +350,10 @@ expect_mutant_detected 'mutation M7 dropping the post-gate [bot] suffix is caugh
 
 write_world pass
 printf '%s
-' '{"created_at":"2026-11-30T09:04:32Z","user":{"login":"soleur-ai[bot]"},"body":"Machinery drain outcome:
-
-~~~
-before=363 after=360 closed=3 floor=20
-~~~"}' > "$FX/comments.json"
+' '{"created_at":"2026-11-30T09:04:32Z","user":{"login":"soleur-ai[bot]"},"body":"Machinery drain outcome:\n\n~~~\nbefore=363 after=360 closed=3 floor=20\n~~~"}' > "$FX/comments.json"
 expect 'wrong-author outcome comment is not evidence -> 3' 3 "$(run_probe)"
+make_mutant drop-comment-author-conjunct "$ROOT/mutant-drop-comment-author.sh"
+expect_mutant_detected 'mutation M8 dropping the outcome-comment author conjunct is caught by wrong-author fixture' 3 "$(run_file "$ROOT/mutant-drop-comment-author.sh")"
 
 write_world pass
 printf '%s
