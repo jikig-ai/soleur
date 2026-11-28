@@ -59,8 +59,8 @@ if [[ ! "$WEB1_IP" =~ ^10\.0\.1\.[0-9]{1,3}$ ]]; then
   exit 1
 fi
 
-CF_API_TOKEN=$(doppler secrets get CF_API_TOKEN -p soleur -c prd_terraform --plain 2>/dev/null || true)
-CF_ACCOUNT_ID=$(doppler secrets get CF_ACCOUNT_ID -p soleur -c prd_terraform --plain 2>/dev/null || true)
+CF_API_TOKEN=$(doppler secrets get CF_API_TOKEN -p soleur -c prd_terraform --plain --raw 2>/dev/null || true)
+CF_ACCOUNT_ID=$(doppler secrets get CF_ACCOUNT_ID -p soleur -c prd_terraform --plain --raw 2>/dev/null || true)
 [[ -n "$CF_API_TOKEN" ]] && echo "::add-mask::$CF_API_TOKEN"
 if [[ -z "$CF_API_TOKEN" || -z "$CF_ACCOUNT_ID" ]]; then
   # Fail CLOSED. A missing credential means the check did not run; treating that as a

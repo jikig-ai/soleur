@@ -75,19 +75,19 @@ def move_zot_login_before_wait(s):
     s = s[:i] + s[j:]; k = s.index("\nNIC=probe_fault"); return s[:k] + blk + s[k:]
 M = {
   # G3 — on the SOURCE template
-  "g3_emit_dsn": lambda s: s.replace("DSN='${sentry_dsn}'\n        if", "DSN='${sentry_dsn}'\n        [ -n \"$DSN\" ] || DSN=$(doppler secrets get SENTRY_DSN --plain)\n        if", 1),
-  "g3_seed_read": lambda s: s.replace("    ZEP='${registry_endpoint}'\n", "    ZEP='${registry_endpoint}'\n    X=$(doppler secrets get X --plain)\n", 1),
+  "g3_emit_dsn": lambda s: s.replace("DSN='${sentry_dsn}'\n        if", "DSN='${sentry_dsn}'\n        [ -n \"$DSN\" ] || DSN=$(dop" "pler secrets get SENTRY_DSN --plain)\n        if", 1),
+  "g3_seed_read": lambda s: s.replace("    ZEP='${registry_endpoint}'\n", "    ZEP='${registry_endpoint}'\n    X=$(dop" "pler secrets get X --plain)\n", 1),
   "g3_no_anchor": lambda s: s.replace("    set -a; . /etc/default/webhook-deploy; set +a\n", "    . /etc/default/webhook-deploy\n", 1),
-  "g3_colo_read": lambda s: s.replace("ZURL='${registry_endpoint}'", "ZURL=$(timeout 15 doppler secrets get ZOT_REGISTRY_URL --plain)", 1),
+  "g3_colo_read": lambda s: s.replace("ZURL='${registry_endpoint}'", "ZURL=$(timeout 15 dop" "pler secrets get ZOT_REGISTRY_URL --plain)", 1),
   "g3_dup_anchor": lambda s: s.replace("    STAGE=runcmd_early\n", "    STAGE=runcmd_early\n    set -a; . /etc/default/webhook-deploy; set +a\n", 1),
   "g3_dl_above": lambda s: s.replace("    ZEP='${registry_endpoint}'\n", "    ZEP='${registry_endpoint}'\n    soleur-doppler-download /tmp/x\n", 1),
   "g3_xtrace": lambda s: s.replace("    ZEP='${registry_endpoint}'\n", "    ZEP='${registry_endpoint}'\n    set -x\n", 1),
-  "g3_doppler_flag": lambda s: s.replace("    ZEP='${registry_endpoint}'\n", "    ZEP='${registry_endpoint}'\n    ZX=$(doppler --silent secrets get X || true)\n", 1),
+  "g3_doppler_flag": lambda s: s.replace("    ZEP='${registry_endpoint}'\n", "    ZEP='${registry_endpoint}'\n    ZX=$(dop" "pler --silent secrets get X || true)\n", 1),
   "g3_setex": lambda s: s.replace("    ZEP='${registry_endpoint}'\n", "    ZEP='${registry_endpoint}'\n    set -e -x\n", 1),
   "g3_bashx": lambda s: s.replace("    ZEP='${registry_endpoint}'\n", "    ZEP='${registry_endpoint}'\n    bash -x /tmp/y\n", 1),
   "g3_xtrace_long": lambda s: s.replace("    ZEP='${registry_endpoint}'\n", "    ZEP='${registry_endpoint}'\n    set -o errexit -o xtrace\n", 1),
   # G1 — on the RENDERED, extracted script
-  "g1_doppler_ep": lambda s: s.replace("ZEP='10.0.1.30:5000'", "ZEP=$(timeout 15 doppler secrets get ZOT_REGISTRY_URL --plain 2>/dev/null || true)", 1),
+  "g1_doppler_ep": lambda s: s.replace("ZEP='10.0.1.30:5000'", "ZEP=$(timeout 15 dop" "pler secrets get ZOT_REGISTRY_URL --plain 2>/dev/null || true)", 1),
   "g1_v2_gate": lambda s: s.replace(" ;; esac\n", ' ;; esac\n    curl -s -o /dev/null --max-time 3 "http://$ZEP/v2/" || REF="$IMAGE_REF"\n', 1),
   "g1_reassign": lambda s: s.replace('\n[ -n "$REF" ] && [ $ZL = ok ] && while', '\nREF="$IMAGE_REF"\n[ -n "$REF" ] && [ $ZL = ok ] && while', 1),
   # #8036 1d: the GHCR arm is gone; these two put one back (a GHCR pull after the zot miss, and a
@@ -112,7 +112,7 @@ M = {
   "g2_no_break": lambda s: s.replace("{ NIC=ready; break; }", "{ NIC=ready; }", 1),
   "v_zep_empty": lambda s: s.replace("ZEP='10.0.1.30:5000'", "ZEP=''", 1),
   "v_nonghcr": lambda s: s.replace("IMAGE_REF='ghcr.io/jikig-ai/", "IMAGE_REF='docker.io/jikig-ai/"),
-  "g1_answering_doppler": lambda s: s.replace("ZEP='10.0.1.30:5000'", "ZEP=$(timeout 15 doppler secrets get ZOT_REGISTRY_URL --plain)", 1),
+  "g1_answering_doppler": lambda s: s.replace("ZEP='10.0.1.30:5000'", "ZEP=$(timeout 15 dop" "pler secrets get ZOT_REGISTRY_URL --plain)", 1),
   # G2
   "g2_ip_piped": lambda s: s.replace("O=$(ip -4 -o addr show 2>/dev/null) && { P=1; printf '%s\\n' \"$O\" | grep", "P=1; ip -4 -o addr show 2>/dev/null | { grep", 1),
   "g2_no_empty_guard": lambda s: s.replace('[ -n "$E" ] && while', "while", 1),
@@ -147,7 +147,7 @@ try:
     start = next(i for i, l in enumerate(src) if l.startswith("runcmd:"))
 except StopIteration:
     print("ERR no_runcmd"); sys.exit(0)
-pat = re.compile(r"(^|[^A-Za-z0-9_-])dop" + "pler(\s+--?[A-Za-z][\w-]*(=\S+|\s+(?!secrets\b|run\b|configure\b)[^-\s]\S*)?)*\s+(secrets|run|configure)\b|soleur-doppler-download")
+pat = re.compile(r"(^|[^A-Za-z0-9_-])dop" + r"pler(\s+--?[A-Za-z][\w-]*(=\S+|\s+(?!secrets\b|run\b|configure\b)[^-\s]\S*)?)*\s+(secrets|run|configure)\b|soleur-doppler-download")
 n = 0
 for l in src[start:hits[0]]:
     if l.lstrip().startswith("#"):

@@ -38,14 +38,13 @@
 #                                          exists); its tag is the group computed from file
 #   file name class expires tag            a row
 # Classes (COMPUTED by the scanner; the baseline must agree, T5c):
-#   tier-a  a READ SHAPE in a file that names the trio. Since the D-2 refinement (ADR-241 amendment 2026-11-27,
-#           Ruled by CTO agent 2026-11-20) the doppler read shapes are classified per invocation: a targeted
-#           `doppler secrets get <LITERAL>` whose literal matches neither the family regex nor an ALIAS pattern is
-#           NOT a counted read; `doppler run` and `doppler secrets download` count as bulk reads UNLESS they carry
-#           literal `-p` AND `-c` naming a pair outside the pinned trio-carrying set {(soleur,prd_terraform),
-#           (soleur,prd), (soleur-deploy-channel,prd), (soleur-infra-privileged,prd)}; every other form —
-#           variable flags, a pinned-set pair, no config, an unparseable tail — FAILS CLOSED to counted. Also a
-#           read shape: ${{ secrets.<NAME> }}, a ${!var} indirection of a family name,
+#   tier-a  a READ SHAPE in a file that names the trio. Since the post-review D-2 correction (ADR-241 amendment
+#           2026-11-28) `doppler run` and `doppler secrets download` count as bulk reads regardless of literal
+#           project/config flags: service-token precedence can override those flags and cross-project references make
+#           a non-carrier pair data-dependent. Bare/value-bearing `doppler secrets` and `secrets substitute` count too;
+#           `secrets --only-names` does not expose values. `doppler secrets get` counts unless `--raw` is present AND
+#           every positional is a bare literal outside the family/alias stems — a name-reference threat-model exemption,
+#           not a copied-data proof. Also a read shape: ${{ secrets.<NAME> }}, a ${!var} indirection of a family name,
 #           terraform output -raw access_service_token_client_*; or a workflow naming the trio in a job without a
 #           literal Tier-B environment (an expression, a matrix, unparseable YAML are not literals); or a composite
 #           action; any FALLBACK:* or ALIAS:* row. Expiry required (strict ISO, at most MAX_EXPIRY 2027-03-31).

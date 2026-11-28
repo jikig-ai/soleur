@@ -411,6 +411,7 @@ jobs:
 
       - name: Load deploy-channel credentials
         uses: ./.github/actions/infra-credentials
+        timeout-minutes: 3
         with:
           doppler-project: soleur-deploy-channel
           doppler-token-deploy-channel: ${{ secrets.DOPPLER_TOKEN_DEPLOY_CHANNEL }}

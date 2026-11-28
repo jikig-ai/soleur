@@ -192,7 +192,7 @@ _bs_read_remedy() {
   local label="$1" rc="$2" errfile="$3" rowsfile="$4" step="${5:-2.0}" err1 body_len body_class
   err1="$(head -1 "$errfile" 2>/dev/null | tr -d '\r\n' | sed -E "s/'[^']*'/'<redacted>'/g; s/[A-Za-z0-9.-]*betterstackdata\.com/<host>/g" | cut -c1-200 || true)"
   case "$rc" in
-    3)  echo "::error::$step $label read: betterstack-query.sh rc=3 — BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} not injected. Check: doppler secrets get BETTERSTACK_QUERY_HOST -p soleur -c prd_terraform --plain | wc -c (value-silent) must be non-zero. stderr: ${err1:-<none>}" ;;
+    3)  echo "::error::$step $label read: betterstack-query.sh rc=3 — BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} not injected. Check: doppler secrets get BETTERSTACK_QUERY_HOST -p soleur -c prd_terraform --plain --raw | wc -c (value-silent) must be non-zero. stderr: ${err1:-<none>}" ;;
     1)  echo "::error::$step $label read: the Doppler injection or the reader exited 1 — read stderr: if it begins 'Doppler Error' check the DOPPLER_TOKEN repo secret; otherwise file an issue with this run URL. stderr: ${err1:-<none>}" ;;
     22) body_len="$(wc -c < "$rowsfile" 2>/dev/null | tr -d '[:space:]' || true)"
         # (#8178) The partition moved to scripts/lib/betterstack-read-classify.sh so the
@@ -498,7 +498,7 @@ _hcloud_created_epoch() {
 #     $INNGEST_HOST only.
 _inngest_server_created_epoch() {
   local tok resp rc=0 code body epoch now
-  tok="$(doppler secrets get HCLOUD_TOKEN_READONLY -p soleur -c prd_terraform --plain 2>/dev/null || true)"
+  tok="$(doppler secrets get HCLOUD_TOKEN_READONLY -p soleur -c prd_terraform --plain --raw 2>/dev/null || true)"
   if [[ -z "$tok" ]]; then
     echo "::warning::G3 generation anchor: doppler returned nothing for HCLOUD_TOKEN_READONLY in prd_terraform (unset, a Doppler auth failure or a network failure — not distinguished), so the current $INNGEST_HOST server could not be identified. Nothing was written. Check the Doppler read first (auth or network) and re-dispatch if that was transient; only if the secret is genuinely absent, restore it (the owner mints it in the Hetzner console, step O5 of infra-credential-tiers-8209.md)." >&2
     printf '%s' '__UNREADABLE__'
@@ -2608,10 +2608,10 @@ case "$OP" in
     # already rollback/rolled-back; for a non-forward state (unset/empty/aborted) there is nothing
     # on the dedicated host to reverse. Fail-CLOSED on a read error (a swallowed read must not be
     # mistaken for 'unset'). The flip state is a public enum — not masked.
-    if ! DOPPLER_TOKEN="$DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE" doppler secrets get DOPPLER_PROJECT -p soleur-inngest -c prd --plain >/dev/null 2>&1; then
+    if ! DOPPLER_TOKEN="$DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE" doppler secrets --only-names --json -p soleur-inngest -c prd 2>/dev/null | jq -e 'has("DOPPLER_PROJECT")' >/dev/null 2>&1; then
       echo "::error::op=rollback: cannot read soleur-inngest/prd (config-readability probe failed). Refusing the reverse-flip decision FAIL-CLOSED; retry once the read path is healthy. Do NOT SSH the host."; exit 1
     fi
-    RB_CUR=$(DOPPLER_TOKEN="$DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE" doppler secrets get INNGEST_CUTOVER_FLIP -p soleur-inngest -c prd --plain 2>/dev/null || echo "unset")
+    RB_CUR=$(DOPPLER_TOKEN="$DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE" doppler secrets get INNGEST_CUTOVER_FLIP -p soleur-inngest -c prd --plain --raw 2>/dev/null || echo "unset")
     case "$RB_CUR" in
       armed|flipping|flushed|done)
         echo "::notice::op=rollback: G1' — forward flip is '$RB_CUR'; writing the reverse flip to stop the dedicated scheduler BEFORE re-enabling the web schedulers (prevents two live schedulers double-firing prod crons)."
@@ -2695,7 +2695,7 @@ case "$OP" in
     # while the warning below asserts "unreadable from prd_terraform". Fail-open is correct here
     # (a missed pause pages the operator; blocking would withhold the safety-critical web
     # re-enable), but the unscoped read made that the LIKELY path rather than the exceptional one.
-    BS_API=$(doppler secrets get BETTERSTACK_API_TOKEN -p soleur -c prd_terraform --plain 2>/dev/null || true)
+    BS_API=$(doppler secrets get BETTERSTACK_API_TOKEN -p soleur -c prd_terraform --plain --raw 2>/dev/null || true)
     # Shape-check FIRST, mask second (the HCLOUD arm's order): `::add-mask::` is itself a workflow command, so a value holding a newline must never
     # reach it. A value that fails the check is printed nowhere and needs no mask; `-n` stays so an empty read still emits no bare `::add-mask::`.
     _bearer_ok "$BS_API" && [[ -n "$BS_API" ]] && printf '::add-mask::%s\n' "$BS_API"
@@ -2845,7 +2845,7 @@ case "$OP" in
     if [[ -z "${DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE:-}" ]]; then
       echo "::error::op=resume: DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE is empty — the inngest-cutover ENVIRONMENT secret did not resolve (approve the environment's required-reviewer gate on this dispatch; if it is genuinely unset, run the relay script knowledge-base/project/specs/archive/20261113-090857-feat-one-shot-9927-d2-2-new-write-path/relay-inngest-write-token.sh). Refusing the post-flush re-entry write — never a fallback to the arm token."; exit 1
     fi
-    RS_CUR=$(DOPPLER_TOKEN="$DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE" doppler secrets get INNGEST_CUTOVER_FLIP -p soleur-inngest -c prd --plain 2>/dev/null || echo "__READ_FAILED__")
+    RS_CUR=$(DOPPLER_TOKEN="$DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE" doppler secrets get INNGEST_CUTOVER_FLIP -p soleur-inngest -c prd --plain --raw 2>/dev/null || echo "__READ_FAILED__")
     # SCOPED TO `done`, and that scoping IS the safety argument. `done` is the only value that
     # evidences a COMPLETED flip, i.e. that a FLUSHALL actually happened — which is exactly what
     # writing `flushed` asserts. Widening this to aborted/rolled-back would let the resume arm

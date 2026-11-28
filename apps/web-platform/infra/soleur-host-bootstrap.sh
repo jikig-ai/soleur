@@ -49,8 +49,8 @@ _sentry_emit() {
     # shellcheck disable=SC2034  # no export on purpose (parity with the old `.`): the doppler child inherits it only when the caller already exported one
     [ -z "$_t" ] || DOPPLER_TOKEN=$_t
     DSN="${SOLEUR_SENTRY_DSN:-}"
-    [ -n "$DSN" ] || DSN=$(timeout 15 doppler secrets get SENTRY_DSN --plain --project soleur --config prd 2>/dev/null \
-          || timeout 15 doppler secrets get NEXT_PUBLIC_SENTRY_DSN --plain --project soleur --config prd 2>/dev/null \
+    [ -n "$DSN" ] || DSN=$(timeout 15 doppler secrets get SENTRY_DSN --plain --raw --project soleur --config prd 2>/dev/null \
+          || timeout 15 doppler secrets get NEXT_PUBLIC_SENTRY_DSN --plain --raw --project soleur --config prd 2>/dev/null \
           || true)
     # Transport stays BYTE-IDENTICAL to cron-egress-enforce-probe.sh (its
     # cron-egress-enforce-probe.test.sh "Sentry TRANSPORT parity" drift guard asserts these
@@ -484,7 +484,14 @@ overlay_github_app_key() {
     return 0
   fi
   # Bounded retry, like the prd download's: a transient Doppler error must not cost the key.
-  # Only a non-zero exit is retried; a wrong key-line count is a deterministic answer.
+  # Only a non-zero exit is retried; a wrong key-line count is a deterministic answer. The fetch is
+  # the single needed name with --raw, not a bulk download of the isolated project: Doppler resolves
+  # secret references on computed reads, and the bulk shape injects every name the project carries.
+  # `--plain` prints one CLI terminator newline after the value. A plain command substitution would strip
+  # that terminator AND every newline belonging to the key, so the capture carries a control-byte sentinel
+  # plus the child status: PEM base64 cannot contain that byte, the exact stdout survives, and python3 (a
+  # cloud-init dependency already used by this boot script) removes exactly one terminator before encoding
+  # every remaining newline as docker-format literal `\n` separators.
   # The two knobs are test seams (digits only; anything else falls back to the default).
   _gak_max=${GITHUB_APP_KEY_FETCH_ATTEMPTS:-3}
   _gak_bo=${GITHUB_APP_KEY_FETCH_BACKOFF:-2}
@@ -493,11 +500,21 @@ overlay_github_app_key() {
   _gak_try=1
   while :; do
     _gak_rc=0
-    _gak_dl=$(DOPPLER_TOKEN="$GITHUB_APP_DOPPLER_TOKEN" timeout -k 5 20 doppler secrets download --no-file --format docker --project soleur-github-app --config prd 2>/dev/null) || _gak_rc=$?
+    _gak_sent=$(printf '\036')
+    _gak_raw=$(DOPPLER_TOKEN="$GITHUB_APP_DOPPLER_TOKEN" timeout -k 5 20 doppler secrets get GITHUB_APP_PRIVATE_KEY --plain --raw --project soleur-github-app --config prd 2>/dev/null; printf '%s%s' "$_gak_sent" "$?")
+    _gak_rc=${_gak_raw##*"$_gak_sent"}
+    _gak_raw=${_gak_raw%"$_gak_sent$_gak_rc"}
+    case $_gak_rc in '' | *[!0-9]*) _gak_rc=1 ;; esac
     if [ "$_gak_rc" -eq 0 ] || [ "$_gak_try" -ge "$_gak_max" ]; then break; fi
     sleep $((_gak_try * _gak_bo))
     _gak_try=$((_gak_try + 1))
   done
+  _gak_dl=
+  if [ "$_gak_rc" -eq 0 ] && [ -n "$_gak_raw" ]; then
+    _gak_line="GITHUB_APP_PRIVATE_KEY=$(printf '%s' "$_gak_raw" | python3 -c 'import sys; d=sys.stdin.buffer.read(); d=d[:-1] if d.endswith(b"\n") else d; sys.stdout.write(d.decode("ascii").replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n"))' 2>/dev/null)"
+    _gak_dl=$_gak_line
+  fi
+  unset _gak_raw
   _gak_n=$(printf '%s\n' "$_gak_dl" | grep -cE '^GITHUB_APP_PRIVATE_KEY=.') || _gak_n=0
   if [ "$_gak_rc" -ne 0 ] || [ "$_gak_n" -ne 1 ]; then
     GITHUB_APP_KEY_FETCH=failed
@@ -1071,7 +1088,7 @@ logger -t SOLEUR_FRESH_BOOT_READY "$LINE" 2>/dev/null || true
 # Token: prefer an injected env var, else fetch from Doppler HERE (baked -> 0 user_data; mirrors the
 # soleur-boot-emit baked-DSN + doppler-fallback shape). `|| true` so a doppler hiccup never aborts.
 TOKEN="${BETTERSTACK_LOGS_TOKEN:-}"
-[ -n "$TOKEN" ] || TOKEN=$(doppler secrets get BETTERSTACK_LOGS_TOKEN --plain --project soleur --config prd 2>/dev/null || true)
+[ -n "$TOKEN" ] || TOKEN=$(doppler secrets get BETTERSTACK_LOGS_TOKEN --plain --raw --project soleur --config prd 2>/dev/null || true)
 INGEST_URL="${BETTERSTACK_INGEST_URL:-}"
 # (#7797) The bearer goes only to the one Better Stack source it belongs to (the same literal as
 # zot-registry.tf local.betterstack_logs_ingest_url). Any other value skips this channel and keeps

@@ -485,6 +485,44 @@ if [[ "${1:-}" == "secrets" && "${2:-}" == "get" ]]; then
       [[ "${MOCK_ZOT_CONFIGURED:-}" == "1" ]] && echo "mock-${3}"
       exit 0 ;;
   esac
+  if [[ "${3:-}" == "GITHUB_APP_PRIVATE_KEY" ]]; then
+    # Guard 7's boot overlay now reads the single key with `secrets get --raw` rather than bulk-downloading
+    # the isolated project. Serve the same fixture key, undoing the docker-format literal `\n` join.
+    _dp=""; _dprev=""
+    for _a in "$@"; do
+      [[ "$_dprev" == "--project" ]] && _dp="$_a"
+      _dprev="$_a"
+    done
+    if [[ "$_dp" == "soleur-github-app" ]]; then
+      if [[ -n "${MOCK_DOPPLER_CALL_LOG:-}" ]]; then
+        _dc=""
+        _dprev=""
+        for _a in "$@"; do
+          [[ "$_dprev" == "--config" ]] && _dc="$_a"
+          _dprev="$_a"
+        done
+        printf 'project=%s config=%s token=%s\n' "$_dp" "$_dc" "${DOPPLER_TOKEN:-}" >> "$MOCK_DOPPLER_CALL_LOG"
+      fi
+      if [[ -n "${MOCK_GAK_APP_FAIL_FIRST:-}" && -f "$MOCK_GAK_APP_FAIL_FIRST" ]]; then
+        _gn=$(cat "$MOCK_GAK_APP_FAIL_FIRST" 2>/dev/null || echo 0)
+        if [[ "$_gn" =~ ^[0-9]+$ ]] && (( _gn > 0 )); then
+          echo $(( _gn - 1 )) > "$MOCK_GAK_APP_FAIL_FIRST"
+          printf 'Doppler Error: transient %s\n' "${MOCK_GAK_STDERR_CANARY:-}" >&2
+          exit 1
+        fi
+      fi
+      if [[ "${MOCK_GAK_APP_FAIL:-}" == "1" ]]; then
+        printf 'Doppler Error: invalid service token %s\n' "${MOCK_GAK_STDERR_CANARY:-}" >&2
+        exit 1
+      fi
+      if [[ -n "${MOCK_GAK_APP_BODY:-}" ]]; then
+        grep -m1 '^GITHUB_APP_PRIVATE_KEY=' "$MOCK_GAK_APP_BODY" | awk '{sub(/^GITHUB_APP_PRIVATE_KEY=/,""); gsub(/\\n/,"\n"); printf "%s\n", $0}'
+        exit 0
+      fi
+      printf 'mock-isolated-app-key'
+      exit 0
+    fi
+  fi
   echo "mock-${3:-VALUE}"
   exit 0
 fi
@@ -11768,10 +11806,10 @@ _gak_prd_base() { printf 'KEY=value\nDOPPLER_PROJECT=soleur\nDOPPLER_CONFIG=prd\
 { printf 'GITHUB_APP_PRIVATE_KEY=%s\n' "$GAK_PRD_KEY"; _gak_prd_base; printf 'GITHUB_APP_PRIVATE_KEY=%s\nZZ_LAST=1\n' "$GAK_PRD_KEY"; } > "$GAK_FIX/prd-twice.env"
 { _gak_prd_base; printf 'ZZ_LAST=1\n'; } > "$GAK_FIX/prd-nokey.env"
 { _gak_prd_base; printf 'GITHUB_APP_PRIVATE_KEY=EVICTED_SEE_ADR_241\nZZ_LAST=1\n'; } > "$GAK_FIX/prd-evicted.env"
-# The parked _RETIRED name shares the prefix (rows 7.2/7.2c); a real host token cannot see it, the stub can.
+# The parked _RETIRED name shares the prefix: the mock's `^GITHUB_APP_PRIVATE_KEY=` grep must not pick it up
+# for the single-name read (a real host token cannot see it at all, the stub can).
 printf 'GITHUB_APP_PRIVATE_KEY_RETIRED=%s\nGITHUB_APP_PRIVATE_KEY=%s\n' "$GAK_RETIRED_KEY" "$GAK_ISO_KEY" > "$GAK_FIX/app.env"
 printf 'GITHUB_APP_PRIVATE_KEY_RETIRED=%s\n' "$GAK_RETIRED_KEY" > "$GAK_FIX/app-empty.env"
-printf 'GITHUB_APP_PRIVATE_KEY=%s\nGITHUB_APP_PRIVATE_KEY=%s\n' "$GAK_ISO_KEY" "$GAK_RETIRED_KEY" > "$GAK_FIX/app-two.env"
 # A `mv` that refuses to rename the overlay's merge temp file (the atomic-write failure arm).
 mkdir -p "$GAK_FIX/mvfail"
 printf '#!/bin/bash\ncase "$*" in *.gak.*) exit 1 ;; esac\nexec %s "$@"\n' "$GAK_REAL_MV" > "$GAK_FIX/mvfail/mv"
@@ -11865,6 +11903,10 @@ gak_run_boot() {
   awk "/cat > \/usr\/local\/bin\/soleur-doppler-download <[<]'DDLEOF'/{f=1;next} f&&/^DDLEOF\$/{f=0} f{print}" "$boot" > "$d/bin/soleur-doppler-download"
   awk "/cat > \/usr\/local\/bin\/soleur-github-app-key-check <[<]'GAKEOF'/{f=1;next} f&&/^GAKEOF\$/{f=0} f{print}" "$boot" > "$d/bin/soleur-github-app-key-check"
   create_mock_doppler "$d/bin"; create_mock_logger "$d/bin"
+  # The boot helper's prd leg execs soleur-doppler-fetch by name (#9294 PR-B: the baked shim whose
+  # whole body is the one bulk download line). Copy the REAL shim — its doppler exec resolves to the
+  # mock first on PATH, so the production fetch chain is exercised end to end.
+  cp "$SCRIPT_DIR/soleur-doppler-fetch.sh" "$d/bin/soleur-doppler-fetch"
   cat > "$d/bin/docker" <<'MOCK'
 #!/bin/bash
 case " $* " in *" --password-stdin "*) [ -t 0 ] || timeout 2 cat >/dev/null ;; esac
@@ -12176,7 +12218,6 @@ declare -A GAK_SCN=(
   [absent]="yes|$GAK_FIX/prd.env|export MOCK_GAK_PROBE_OUT='' MOCK_GAK_PROBE_RC=127"
   [fetchfail]="yes|$GAK_FIX/prd.env|export MOCK_GAK_APP_FAIL=1"
   [appempty]="yes|$GAK_FIX/prd.env|export MOCK_GAK_APP_BODY=$GAK_FIX/app-empty.env"
-  [apptwo]="yes|$GAK_FIX/prd.env|export MOCK_GAK_APP_BODY=$GAK_FIX/app-two.env"
   [flaky]="yes|$GAK_FIX/prd.env|printf 1 > \"\$MOCK_GAK_LOG.failfirst\"; export MOCK_GAK_APP_FAIL_FIRST=\"\$MOCK_GAK_LOG.failfirst\""
   [missing]="yes|$GAK_FIX/prd-nokey.env|export MOCK_GAK_APP_FAIL=1"
   [evicted]="no|$GAK_FIX/prd-evicted.env|"
@@ -12203,7 +12244,7 @@ declare -A GAK_SCN=(
   [twice]="yes|$GAK_FIX/prd-twice.env|"
 )
 declare -A GAK_CHK=([iso]=_gak_chk_iso [prd]=_gak_chk_prd [transport]=_gak_chk_transport [absent]=_gak_chk_absent
-  [fetchfail]=_gak_chk_fetchfail [appempty]=_gak_chk_fetchfail [apptwo]=_gak_chk_fetchfail [flaky]=_gak_chk_flaky
+  [fetchfail]=_gak_chk_fetchfail [appempty]=_gak_chk_fetchfail [flaky]=_gak_chk_flaky
   [missing]=_gak_chk_missing [evicted]=_gak_chk_missing [rejected]=_gak_chk_rejected [planted]=_gak_chk_planted
   [noverdict]=_gak_chk_noverdict [unverified]=_gak_chk_unverified [cosignfail]=_gak_chk_unverified
   [sigtag]=_gak_chk_sig [sigbranch]=_gak_chk_sig [sigfork]=_gak_chk_sig [cache]=_gak_chk_cache
@@ -12317,7 +12358,7 @@ TOTAL=$((TOTAL + 1))
 _st_bad=""
 _gak_row_core iso ci 'github_app_key_present() {' $'# guard7 self-test: a harmless landed edit\ngithub_app_key_present() {' && _st_bad="$_st_bad [a harmless mutation scored as a kill]"
 _gak_row_core iso "" 'github_app_key_present() {' $'github_app_key_present() {\n  return 0' && _st_bad="$_st_bad [an empty site list scored as a kill]"
-_gak_row_core iso ci '_gak_dl=$(DOPPLER_TOKEN="$GITHUB_APP_DOPPLER_TOKEN" timeout' '_gak_dl=$(timeout' || _st_bad="$_st_bad [a known killer did not score:$GAK_ROW_BAD]"
+_gak_row_core iso ci '_gak_raw=$(DOPPLER_TOKEN="$GITHUB_APP_DOPPLER_TOKEN" timeout' '_gak_raw=$(timeout' || _st_bad="$_st_bad [a known killer did not score:$GAK_ROW_BAD]"
 if [[ -z "$_st_bad" ]]; then PASS=$((PASS + 1)); echo "  PASS: 7.st row machinery — a harmless mutant and an empty site list FAIL a row; a known killer PASSes"
 else FAIL=$((FAIL + 1)); echo "  FAIL: 7.st row machinery —$_st_bad"; fi
 
@@ -12330,7 +12371,7 @@ for _s in $GAK_BOTH; do gak_ctrl "$_s" iso || _g0_bad="$_g0_bad [$_s: ${GAK_CTRL
 if [[ -z "$_g0_bad" ]]; then PASS=$((PASS + 1)); echo "  PASS: 7.0 precondition — one '--project soleur-github-app --config prd' call made with the app token, on both sites"
 else FAIL=$((FAIL + 1)); echo "  FAIL: 7.0 precondition —$_g0_bad"; fi
 gak_row 7.0m "the isolated fetch runs under the ambient prd token instead of the app token" iso "$GAK_BOTH" \
-  '_gak_dl=$(DOPPLER_TOKEN="$GITHUB_APP_DOPPLER_TOKEN" timeout' '_gak_dl=$(timeout'
+  '_gak_raw=$(DOPPLER_TOKEN="$GITHUB_APP_DOPPLER_TOKEN" timeout' '_gak_raw=$(timeout'
 gak_row 7.1 "overlay appends the isolated line but keeps the prd line" iso "$GAK_BOTH" \
   "_gak_rest=\$(grep -vE '^GITHUB_APP_PRIVATE_KEY=' \"\$1\")" '_gak_rest=$(cat "$1")'
 gak_row 7.1b "prd holds the key line twice and the overlay drops only the first" twice "$GAK_BOTH" \
@@ -12340,13 +12381,17 @@ _g_gt='>'
 gak_row 7.1c "the overlay keeps only the key lines of the prd env (the container loses DATABASE_URL & co)" iso "$GAK_BOTH" \
   "printf '%s\\n%s\\n' \"\$_gak_rest\" \"\$_gak_line\" $_g_gt \"\$_gak_tmp\"" \
   "printf '%s\\n%s\\n' \"\$(printf '%s\\n' \"\$_gak_rest\" | grep '^GITHUB_APP_PRIVATE_KEY=')\" \"\$_gak_line\" $_g_gt \"\$_gak_tmp\""
-gak_row 7.2 "overlay filter unanchored, so GITHUB_APP_PRIVATE_KEY_RETIRED= also passes" iso "$GAK_BOTH" \
-  "'^GITHUB_APP_PRIVATE_KEY=.'" "'^GITHUB_APP_PRIVATE_KEY'" all
-gak_row 7.2c "the key-line EXTRACTOR alone is unanchored: the _RETIRED key rides into the container" iso "$GAK_BOTH" \
-  "grep -E '^GITHUB_APP_PRIVATE_KEY=.') || _gak_line=" "grep -E '^GITHUB_APP_PRIVATE_KEY') || _gak_line="
+# (Rows 7.2 / 7.2c / 7.2e retired with the overlay's bulk-download → single-name-get narrowing: the
+# untrusted multi-line body they mutated no longer exists — `secrets get GITHUB_APP_PRIVATE_KEY` returns
+# one value by construction (a duplicated name is not a representable Doppler shape, which is why the mock
+# serves -m1), production builds `_gak_dl` as exactly one line itself, and every newline of the raw value
+# is python-encoded to a literal `\n` before the line is built, so neither a `_RETIRED` sibling nor a
+# second key line nor a crafted `INJECTED=` newline can ride in through the read. The anchor mutations are
+# vacuous against a production-constructed single line, and the apptwo fixture is unreachable. The surviving
+# injection tripwire is behavioral: the iso fixture key carries REAL newlines (the mock's gsub), so any
+# regression that drops the encoding splays the PEM across env lines, breaks vref=match, and turns the
+# 7.p2/iso controls RED.)
 gak_row 7.2d "the one-key-line rule dropped: an isolated body with NO key line strips the prd key" appempty "$GAK_BOTH" \
-  'if [ "$_gak_rc" -ne 0 ] || [ "$_gak_n" -ne 1 ]; then' 'if [ "$_gak_rc" -ne 0 ]; then'
-gak_row 7.2e "the one-key-line rule dropped: an isolated body with TWO key lines is merged" apptwo "$GAK_BOTH" \
   'if [ "$_gak_rc" -ne 0 ] || [ "$_gak_n" -ne 1 ]; then' 'if [ "$_gak_rc" -ne 0 ]; then'
 gak_row 7.2b "overlay fetches --project soleur instead of soleur-github-app" iso "$GAK_BOTH" \
   '--project soleur-github-app --config prd' '--project soleur --config prd'
@@ -12795,7 +12840,7 @@ gak_must_pass 7.p2 "token present, both projects keyed, escaped-\\n PEM, probe o
 gak_must_pass 7.p3 "probe transport (5xx/429/403+rate-limit/timeout) → promotes with a Sentry warning" transport "$GAK_BOTH"
 gak_must_pass 7.p4 "probe script genuinely absent (rc 127, older image) → promotes, at warning on both sites" absent "$GAK_BOTH"
 gak_must_pass 7.p5 "isolated fetch fails, or answers 0 / 2 key lines → prd key, fetch=failed, Sentry error, no Doppler stderr" fetchfail "$GAK_BOTH"
-for _scn in appempty apptwo flaky; do gak_must_pass "7.p5/$_scn" "isolated-body control" "$_scn" "$GAK_BOTH"; done
+for _scn in appempty flaky; do gak_must_pass "7.p5/$_scn" "isolated-body control" "$_scn" "$GAK_BOTH"; done
 gak_must_pass 7.p6 "unverified image (bare tag) keeps the isolated key away" unverified "$GAK_BOTH"
 for _scn in cosignfail sigtag sigbranch sigfork cache; do gak_must_pass "7.p6/$_scn" "no key for a WARN-fail-open / non-main / fork / local-cache image" "$_scn" ci; done
 for _scn in norec recmismatch tagref; do gak_must_pass "7.p6/$_scn" "boot: no key without a matching verified-digest record" "$_scn" boot; done
@@ -13728,7 +13773,11 @@ echo "=== Results: $PASS/$TOTAL passed, $FAIL failed ==="
 # not-found, null Env, abort-token map), NX-1..9 and HK-35..38 (the CTO Q1 key_unverifiable check: unit, placement, end to end
 # with its control), HK-39 (the metadata curl flags), and HKV-15..22 (eight boundary/parity rows in the shared table).
 # Verify pass: 832 -> 833, HKV-23 (a trailing-comma roster pins the `try` around fromjson).
-CI_DEPLOY_ASSERT_FLOOR=833
+# #9294 PR-B fix round: lowered 833 -> 829 (-4, measured 829/829 on the green run). The overlay's bulk-download -> single-name-get
+# narrowing retired rows 7.2 / 7.2c / 7.2e and the 7.p5/apptwo control: the untrusted multi-line body they mutated no longer exists
+# (`secrets get` of one name cannot answer two key lines, production builds the env line itself, and the python newline encoding makes
+# a `_RETIRED` sibling or a crafted injection line unrepresentable). The derivation is in the Guard-7 row block where they were declared.
+CI_DEPLOY_ASSERT_FLOOR=829
 if [[ "$TOTAL" -lt "$CI_DEPLOY_ASSERT_FLOOR" || $((PASS + FAIL)) -ne "$TOTAL" ]]; then
   printf 'FAIL: assertion-count floor: TOTAL=%s (PASS+FAIL=%s), expected TOTAL >= %s and PASS+FAIL == TOTAL — the suite narrowed or a row miscounted.\n' \
     "$TOTAL" "$((PASS + FAIL))" "$CI_DEPLOY_ASSERT_FLOOR"

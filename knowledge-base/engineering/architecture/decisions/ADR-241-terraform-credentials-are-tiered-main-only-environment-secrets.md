@@ -1324,15 +1324,18 @@ CTO rulings: `knowledge-base/project/plans/2026-11-20-feat-deploy-trio-consumer-
   already requires — a new file bulk-reading a surviving carrier through the wrapper then produces
   the same tier-a row the literal shape would. Until then the control is review discipline on the
   wrapper's call sites plus the environment-gating of every job that runs one.
-- **D-2 scanner refinement, recorded.** `test-trio-baseline-census.sh` counts two read shapes inside files
-  that already name the trio: (a) `doppler secrets get <LITERAL>` counts only when the literal matches the
-  family regex or an ALIAS pattern — a targeted get of a non-trio name is not a read; (b) `doppler run` /
-  `doppler secrets download` counts as a bulk read UNLESS it carries literal `-p` AND `-c` naming a pair
-  outside the pinned trio-carrying set `{(soleur,prd_terraform), (soleur,prd), (soleur-deploy-channel,prd),
-  (soleur-infra-privileged,prd)}` — every other form (variable flags, a pinned-set pair, `doppler run` with
-  no config) stays counted. The default is fail-closed (mutation rows m54e/m54f re-pinned). Residual
-  `prd_terraform` bulk reads resolved per file — targeted gets where few names are needed
-  (`betterstack-query.sh` via `doppler-read.sh bs`), per-file splits for generic helpers — never by
+- **D-2 scanner refinement, corrected after fix-round review.** `test-trio-baseline-census.sh` counts bulk
+  Doppler exposure shapes inside files that already name the trio without exempting literal non-carrier pairs:
+  service-token precedence can override `-p`/`-c`, and Doppler cross-project secret references make a non-carrier
+  project/config data-dependent rather than a static proof that the trio cannot be read. `doppler run`,
+  `doppler secrets download`, value-bearing bare `doppler secrets` forms and `doppler secrets substitute` therefore
+  count regardless of pair flags; `doppler secrets --only-names` is not counted because it omits values. A targeted
+  `doppler secrets get` counts unless it uses `--raw` (suppressing recursive `${...}` reference resolution) and every
+  positional name is a bare literal outside the trio family and alias stems. That residual is a name-reference
+  threat-model ruling, not a claim about secret data copied under another name. Shell redirections are tokenized as
+  redirections rather than command terminators, and expansion-bearing redirection targets fail closed. Residual
+  `prd_terraform` bulk reads are resolved per file — targeted raw single-name reads where few names are needed,
+  canonical wrappers such as `scripts/dev.sh` and `doppler-read.sh`, per-file splits for generic helpers — never by
   exempting `prd_terraform` wholesale.
 - **The `inngest-soak-6178` followthrough probes are retired** (3 files deleted; `test-all.sh` and
   `grep-q-pipe-guard.test.sh` updated): their soak window closed with the cutover, and their trio reads

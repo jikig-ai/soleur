@@ -632,8 +632,8 @@ assert "#7674 _bs_query_rows extraction is non-vacuous (>3 lines, got $FLQ_FN_N)
 # The no-SSH invariant, migrated here from confirm_flip_state when the reader was extracted.
 assert "#7674 the shared reader queries via betterstack-query.sh (no SSH, no new transport)" \
   "grep -qE 'betterstack-query.sh' '$FLQ_FN' && ! grep -qE 'deploy-status' '$FLQ_FN'"
-assert "#7674 the shared reader queries via prd_terraform (the betterstack-query cred config)" \
-  "grep -qF -- '-c prd_terraform' '$FLQ_FN'"
+assert "#7674 the shared reader enters the canonical bs wrapper, whose own read config is soleur/prd_terraform" \
+  "grep -qF -- 'doppler-read.sh bs bash scripts/betterstack-query.sh' '$FLQ_FN' && grep -qF -- '-p soleur -c prd_terraform --plain' '$REPO_ROOT/scripts/lib/doppler-read.sh'"
 
 # --- GENERATION FIXTURES (2026-09-24 host-replace class). -------------------------------------
 # Every liveness row now carries the two clocks the generation floor reads: the host's own event
@@ -785,10 +785,48 @@ lv_rows() {
 lv_mocks() {
   LV_MODE="$1"; LV_ANCHOR="${2:-ok}"; LV_TOK="${3:-both}"; LV_SET="${4:-}"
   : > "$FLV_ARGV"; : > "$FLV_CURL_ARGV"; : > "$FLV_CURL_STDIN"; : > "$FLV_CURL_CALLS"; : > "$FLV_HC_READS"
-  # shellcheck disable=SC2317  # invoked indirectly, by the eval'd readers
-  dop''pler() {
+  # The production reader enters scripts/lib/doppler-read.sh and that wrapper execs
+  # scripts/betterstack-query.sh by relative path. A shell-function doppler fake cannot cross those
+  # external-bash boundaries, so the liveness unit runs from a generated fixture root. The wrapper there
+  # is a transparent pass-through (the wrapper's own credential contract is pinned by static assertions
+  # against the real file); the query stub records the exact argv and replays the mode's fixture rows.
+  LV_FIXTURE_ROOT="$FLV_STUB_MISS.fixture-root"
+  mkdir -p "$LV_FIXTURE_ROOT/scripts/lib" "$LV_FIXTURE_ROOT/scripts"
+  cat > "$LV_FIXTURE_ROOT/scripts/lib/doppler-read.sh" <<'SH'
+#!/usr/bin/env bash
+[[ "${1:-}" == bs ]] || { echo "unexpected fixture wrapper mode: ${1:-<none>}" >&2; exit 2; }
+shift
+exec "$@"
+SH
+  chmod +x "$LV_FIXTURE_ROOT/scripts/lib/doppler-read.sh"
+  {
+    printf '#!/usr/bin/env bash\n'
+    # Serialize the fixture rows and row-builder functions as data. This is deliberately explicit:
+    # the external query stub cannot see the test shell's unexported functions or variables.
+    local _vnames
+    _vnames="$(compgen -v | grep -E '^(FIX_|FLV_)' | sort | tr '\n' ' ')"
+    # shellcheck disable=SC2086 # the generated name list is controlled above
+    declare -p $_vnames LV_MODE LV_SET 2>/dev/null
+    declare -f lv_emit lv_rows fix_row
+    cat <<'QUERY_STUB'
+printf '%s\n' "$*" > "$FLV_ARGV"
+case "$LV_MODE" in
+  fail) exit 7 ;;
+  *) lv_rows "$LV_MODE" "$LV_SET" ;;
+esac
+QUERY_STUB
+  } > "$LV_FIXTURE_ROOT/scripts/betterstack-query.sh"
+  chmod +x "$LV_FIXTURE_ROOT/scripts/betterstack-query.sh"
+  # A function definition cannot itself be quote-concatenated (`dop''pler` is not a valid identifier),
+  # so write the strict fake with the command name generated as data and source it. This stays a test-local
+  # function; production still invokes the binary its PATH resolves.
+  local doppler_def="$FLV_STUB_MISS.doppler-fn"
+  SCRATCH+=("$doppler_def")
+  {
+    printf '%s\n' 'dop''pler() {'
+    cat <<'DOPPLER_MOCK_BODY'
     case "$*" in
-      "secrets get HCLOUD_TOKEN_READONLY -p soleur -c prd_terraform --plain")
+      "secrets get HCLOUD_TOKEN_READONLY -p soleur -c prd_terraform --plain --raw")
         echo HCLOUD_TOKEN_READONLY >> "$FLV_HC_READS"
         case "$LV_TOK" in both|ro) printf '%s\n' 'RO-TOKEN-SENTINEL' ;; esac
         return 0 ;;
@@ -808,6 +846,10 @@ lv_mocks() {
       *) lv_rows "$LV_MODE" "$LV_SET"; return 0 ;;
     esac
   }
+DOPPLER_MOCK_BODY
+  } > "$doppler_def"
+  # shellcheck disable=SC1090  # generated above in this same function
+  . "$doppler_def"
   # shellcheck disable=SC2317  # invoked indirectly, by the eval'd anchor
   curl() {
     printf '%s\n' "$@" > "$FLV_CURL_ARGV"
@@ -866,6 +908,7 @@ call_flip_liveness_count() { # $1 = rows mode, $2 = anchor mode (default ok), $3
     eval "$(cat "$GEN_FN")"
     eval "$(cat "$FLV_FN")"
     lv_mocks "$1" "${2:-ok}" "${3:-both}" FLIP
+    cd "$LV_FIXTURE_ROOT"
     # DO NOT export FLIP_LIVENESS_SINCE here (#7674 review). Exporting it made the `--since 15m`
     # argv assertion measure the TEST'S OWN value, so widening the SUT to 365d — the fail-open
     # direction the SUT comment warns about — survived with the suite green. Source the real
@@ -1187,7 +1230,7 @@ assert "G3 generation: no curl/doppler request in this section deviated from the
   "[[ ! -s '$FLV_STUB_MISS' ]]"
 # Positive controls: the stubs must be able to REJECT, or the ledger above proves nothing.
 ( lv_mocks current ok both; printf 'x' | curl --disable --noproxy '*' -s --proto =https --max-time 20 -H @- -w '\n%{http_code}' https://api.hetzner.cloud/v1/servers >/dev/null ) || true
-( lv_mocks current ok both; doppler secrets get HCLOUD_TOKEN_READONLY -p soleur -c prd --plain >/dev/null ) || true
+( lv_mocks current ok both; dop''pler secrets get HCLOUD_TOKEN_READONLY -p soleur -c prd --plain >/dev/null ) || true
 assert "G3 generation: stub control — curl without --get and doppler with the wrong config are both recorded as misses" \
   "grep -qF 'unexpected-curl: w=1 get=0' '$FLV_STUB_MISS' && grep -qF 'unexpected-doppler: secrets get HCLOUD_TOKEN_READONLY -p soleur -c prd --plain' '$FLV_STUB_MISS'"
 
@@ -1581,15 +1624,22 @@ assert "#9755 the loader call passes the environment-scoped Tier-B token (the co
 # `uses:` count to exactly one first (comments cannot inflate it — the anchor demands `uses:`
 # at line start modulo `- `); then the block below is THE ONE block and the two greps inside
 # it are a per-block assertion, not a union.
-LOADER_USES_N=$(grep -cE '^[[:space:]]*(-[[:space:]]*)?uses:[[:space:]]*\./\.github/actions/infra-credentials' "$WF_YAML" || true)
-assert "#9755 exactly ONE infra-credentials uses: step in the workflow (a second caller would union the block assertions below)" \
-  "[[ '$LOADER_USES_N' -eq 1 ]]"
-LOADER_STEP_BLOCK="$(awk '/^      - / { if (has) printf "%s", block; block=""; has=0 }
-                         { block = block $0 "\n" }
-                         /uses:[[:space:]]*\.\/\.github\/actions\/infra-credentials/ { has=1 }
-                         END { if (has) printf "%s", block }' "$WF_YAML")"
-assert "#9755 the loader step's own block carries BOTH the op=backup if: and the doppler-token-infra-privileged: input (co-located on THE ONE step)" \
-  "grep -qE \"if:[[:space:]]*inputs\\.op == 'backup'\" <<<\"\$LOADER_STEP_BLOCK\" && grep -qE 'doppler-token-infra-privileged:' <<<\"\$LOADER_STEP_BLOCK\""
+LOADER_SUMMARY="$(python3 - "$WF_YAML" <<'PYYML'
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+steps = []
+for job in d.get("jobs", {}).values():
+    steps.extend(job.get("steps", []))
+loaders = [s for s in steps if s.get("uses") == "./.github/actions/infra-credentials"]
+backup = [s for s in loaders if "doppler-token-infra-privileged" in (s.get("with") or {})]
+deploy = [s for s in loaders if (s.get("with") or {}).get("doppler-project") == "soleur-deploy-channel"]
+print(len(loaders),
+      int(len(backup) == 1 and backup[0].get("if") == "inputs.op == 'backup'"),
+      int(len(deploy) == 1 and "doppler-token-deploy-channel" in (deploy[0].get("with") or {})))
+PYYML
+)"
+assert "#9755 exactly two loader steps: the op=backup-scoped Tier-B loader and the ambient deploy-channel loader, each exactly once and correctly wired" \
+  "[[ '$LOADER_SUMMARY' == '2 1 1' ]]"
 assert "#9755 no doppler-token-legacy input anywhere in the file (a Tier-A fallback would defeat the gate)" \
   "! grep -qE 'doppler-token-legacy:' '$WF_YAML'"
 
@@ -1969,23 +2019,29 @@ assert "#7761 the probe's EXPECTED_GUARD equals the emitter's GUARD_REV (emitter
   "[[ -n '$EMIT_GUARD' && '$EMIT_GUARD' == '$PROBE_GUARD' ]]"
 # --- _flip_transition_dt EXECUTED against a stubbed row source. A static grep for "limit"
 # survived a mutation that DELETED the truncation guard outright, which is the whole reason
-# this runs the function instead of reading it. `doppler` is stubbed on PATH, so the real
-# parsing, the truncation guard and the shape guard all execute with no network. ---
+# this runs the function instead of reading it. The wrapper/query pair is stubbed in a fixture
+# root, so the real parsing, the truncation guard and the shape guard all execute with no network. ---
 FTD_OUT=""; FTD_RC=0
 call_flip_transition_dt() {  # $1 = number of rows the stubbed query returns; $2 = emitter (default the flip FSM's tag)
-  local nrows="$1" ident="${2:-inngest-cutover-flip}" bindir; bindir=$(mktemp -d); SCRATCH+=("$bindir")
-  cat > "$bindir/doppler" <<STUB
+  local nrows="$1" ident="${2:-inngest-cutover-flip}" fixroot; fixroot=$(mktemp -d); SCRATCH+=("$fixroot")
+  mkdir -p "$fixroot/scripts/lib" "$fixroot/scripts"
+  cat > "$fixroot/scripts/lib/doppler-read.sh" <<'PASSSTUB'
+#!/usr/bin/env bash
+[[ "${1:-}" == bs ]] || exit 2
+shift
+exec "$@"
+PASSSTUB
+  cat > "$fixroot/scripts/betterstack-query.sh" <<STUB
 #!/usr/bin/env bash
 for ((i=0; i<$nrows; i++)); do
   printf '{"dt":"2026-01-15 12:%02d:56.000000","raw":"{\\\\"host\\\\":\\\\"soleur-inngest\\\\",\\\\"host_name\\\\":\\\\"soleur-inngest-prd\\\\",\\\\"SYSLOG_IDENTIFIER\\\\":\\\\"$ident\\\\",\\\\"message\\\\":{\\\\"flag\\\\":\\\\"done\\\\",\\\\"reason\\\\":\\\\"flip-complete\\\\"}}"}\n' "\$i"
 done
 STUB
-  chmod +x "$bindir/doppler"
+  chmod +x "$fixroot/scripts/lib/doppler-read.sh" "$fixroot/scripts/betterstack-query.sh"
   set +e
-  FTD_OUT=$(PATH="$bindir:$PATH" INNGEST_HOST=soleur-inngest INNGEST_HOST_NAME=soleur-inngest-prd bash -c "eval \"\$(cat '$DF_HARNESS_SRC')\"; _flip_transition_dt" 2>&1)
+  FTD_OUT=$(cd "$fixroot" && INNGEST_HOST=soleur-inngest INNGEST_HOST_NAME=soleur-inngest-prd bash -c "eval \"\$(cat '$DF_HARNESS_SRC')\"; _flip_transition_dt" 2>&1)
   FTD_RC=$?
   set -e
-  rm -rf "$bindir"
 }
 
 call_flip_transition_dt 1
@@ -2583,7 +2639,7 @@ assert "#8079 2x2 fixtures differ from H5 in the flag ONLY (done/armed probe row
 # writes ONE blank line (`printf '%s\n' "$rows"`); four review agents then found that the real
 # byte shape graded `unreadable` where the render said `silent` — the stub's shape had become the
 # fixture's shape. So the driver now extracts the REAL `_bs_query_rows` and `_bs_read_remedy` from
-# the script under test and stubs `doppler` (the process the reader execs), recording its argv so
+# the script under test and builds a fixture root at the wrapper/query process boundary, recording the query argv so
 # the `--since`/`--grep`/`--limit` operands are pinned, and emitting each fixture exactly as the
 # real query would print it (rows on stdout; an HTTP-error body on stdout with rc 22).
 BS_READER_FN="$(awk '/^_bs_query_rows\(\) \{$/,/^\}$/' "$BODY_SH")"
@@ -2615,10 +2671,10 @@ render_2_0() {
   tmpd="$(mktemp -d)"; printf '%s\n' "$tmpd" >> "$RENDER_TMPDS"
   driver="$tmpd/driver.sh"
   {
-    printf 'cd %q || exit 97\n' "$REPO_ROOT"
     printf 'set -euo pipefail\n'
+    printf 'REPO_ROOT=%q\n' "$REPO_ROOT"
     printf 'export RUNNER_TEMP=%q TMPDIR=%q\n' "$tmpd" "$tmpd"
-    printf 'BASE="https://stub.invalid"; WEBHOOK_SECRET="stub"; CF_ACCESS_CLIENT_ID="stub"; CF_ACCESS_CLIENT_SECRET="stub"\n'
+    printf 'BASE="https://stub.invalid"; WEBHOOK_DEPLOY_SECRET="stub"; CF_ACCESS_CLIENT_ID="stub"; CF_ACCESS_CLIENT_SECRET="stub"\n'
     printf 'INNGEST_HOST="soleur-inngest"; INNGEST_HOST_NAME="soleur-inngest-prd"; FLIP_LIVENESS_SINCE="15m"\n'
     printf 'STUB_CODE=%q; STUB_BODY=%q; PMODE=%q; HMODE=%q; TMPD=%q\n' "$code" "$body" "$pmode" "$hmode" "$tmpd"
     printf 'H5_PROBE_ROW=%q; H5_HB_ROW=%q\n' "$H5_PROBE_ROW" "$H5_HB_ROW"
@@ -2626,51 +2682,68 @@ render_2_0() {
     printf 'SERVING_PROBE_ROW=%q; WRONGHOST_PROBE_ROW=%q; STALE_PROBE_ROW=%q; SCHEMA9_PROBE_ROW=%q; UNKNOWNFLAG_PROBE_ROW=%q; ABORTED_PROBE_ROW=%q\n' \
       "$SERVING_PROBE_ROW" "$WRONGHOST_PROBE_ROW" "$STALE_PROBE_ROW" "$SCHEMA9_PROBE_ROW" "$UNKNOWNFLAG_PROBE_ROW" "$ABORTED_PROBE_ROW"
     printf 'ROLLBACKFLAG_HB_ROW=%q; ABORTED_HB_ROW=%q\n' "$ROLLBACKFLAG_HB_ROW" "$ABORTED_HB_ROW"
+    printf 'export STUB_CODE STUB_BODY PMODE HMODE TMPD H5_PROBE_ROW H5_HB_ROW DONE_PROBE_ROW ARMED_PROBE_ROW DONE_HB_ROW ARMED_HB_ROW SERVING_PROBE_ROW WRONGHOST_PROBE_ROW STALE_PROBE_ROW SCHEMA9_PROBE_ROW UNKNOWNFLAG_PROBE_ROW ABORTED_PROBE_ROW ROLLBACKFLAG_HB_ROW ABORTED_HB_ROW\n'
     printf '%s\n' "$BS_CLASSIFY_FN"
     printf '%s\n' "$BS_READER_FN"
     printf '%s\n' "$BS_REMEDY_FN"
     printf '%s\n' "$SIG_CURL_FNS"
     cat <<'DRIVER'
 curl() { local o=""; while [[ $# -gt 0 ]]; do [[ "$1" == "-o" ]] && o="$2"; shift; done; printf '%s' "$STUB_BODY" > "$o"; printf '%s' "$STUB_CODE"; }
-# doppler <run args…> -- bash scripts/betterstack-query.sh --since S --grep T --limit N : the process
-# the real reader execs. Records the reader's argv, then answers per the --grep term and the mode.
-doppler() {
-  local term="" a
-  for a in "$@"; do [[ "${_prev:-}" == "--grep" ]] && term="$a"; _prev="$a"; done
-  printf '%s\n' "$*" >> "$TMPD/doppler.argv"
-  case "$term" in
-    SOLEUR_INNGEST_SERVER_PROBE)
-      case "$PMODE" in
-        h5)        printf '%s\n' "$H5_PROBE_ROW"; return 0 ;;
-        done)      printf '%s\n' "$DONE_PROBE_ROW"; return 0 ;;
-        armed)     printf '%s\n' "$ARMED_PROBE_ROW"; return 0 ;;
-        empty)     return 0 ;;
-        serving)     printf '%s\n' "$SERVING_PROBE_ROW"; return 0 ;;
-        wronghost)   printf '%s\n' "$WRONGHOST_PROBE_ROW"; return 0 ;;
-        stale)       printf '%s\n' "$STALE_PROBE_ROW"; return 0 ;;
-        schema9)     printf '%s\n' "$SCHEMA9_PROBE_ROW"; return 0 ;;
-        unknownflag) printf '%s\n' "$UNKNOWNFLAG_PROBE_ROW"; return 0 ;;
-        aborted)     printf '%s\n' "$ABORTED_PROBE_ROW"; return 0 ;;
-        badjson)     printf 'not json\n'; return 0 ;;
-        fail)      printf '{"exception":"Code: 241. DB::Exception: Memory limit exceeded; source under maintenance"}'; return 22 ;;
-        authfail)  printf '{"exception":"Code: 516. DB::Exception: u123secretuser-connect: Authentication failed: password is incorrect, or there is no user with such name."}'; return 22 ;;
-        forbidden) touch "$TMPD/PROBE_READ_HAPPENED"; return 0 ;;
-      esac ;;
-    inngest-cutover-flip)
-      case "$HMODE" in
-        h5)        printf '%s\n' "$H5_HB_ROW"; return 0 ;;
-        done)      printf '%s\n' "$DONE_HB_ROW"; return 0 ;;
-        armed)     printf '%s\n' "$ARMED_HB_ROW"; return 0 ;;
-        empty)     return 0 ;;
-        rollbackflag) printf '%s\n' "$ROLLBACKFLAG_HB_ROW"; return 0 ;;
-        aborted)      printf '%s\n' "$ABORTED_HB_ROW"; return 0 ;;
-        badjson)      printf 'not json\n'; return 0 ;;
-        fail)         printf '{"exception":"Code: 241. DB::Exception: Memory limit exceeded; source under maintenance"}'; return 22 ;;
-        forbidden) touch "$TMPD/HB_READ_HAPPENED"; return 0 ;;
-      esac ;;
-  esac
-  return 99
-}
+# The real reader enters scripts/lib/doppler-read.sh and that wrapper execs
+# scripts/betterstack-query.sh by relative path. Build a fixture root around that process
+# boundary: the wrapper is a pass-through here (its credential contract is pinned statically
+# against the real file), while the query script records the pinned argv and emits the fixture.
+mkdir -p "$TMPD/fixture/scripts/lib" "$TMPD/fixture/tests/scripts"
+ln -s "$REPO_ROOT/tests/scripts/lib" "$TMPD/fixture/tests/scripts/lib"
+for _lib in "$REPO_ROOT/scripts/lib/"*; do ln -s "$_lib" "$TMPD/fixture/scripts/lib/$(basename "$_lib")"; done
+rm "$TMPD/fixture/scripts/lib/doppler-read.sh"
+cat > "$TMPD/fixture/scripts/lib/doppler-read.sh" <<'FIXTURE_WRAPPER'
+#!/usr/bin/env bash
+[[ "${1:-}" == bs ]] || { echo "unexpected fixture wrapper mode: ${1:-<none>}" >&2; exit 2; }
+shift
+exec "$@"
+FIXTURE_WRAPPER
+cat > "$TMPD/fixture/scripts/betterstack-query.sh" <<'FIXTURE_QUERY'
+#!/usr/bin/env bash
+term=""; prev=""
+for a in "$@"; do [[ "$prev" == "--grep" ]] && term="$a"; prev="$a"; done
+printf '%s
+' "$*" >> "$TMPD/doppler.argv"
+case "$term" in
+  SOLEUR_INNGEST_SERVER_PROBE)
+    case "$PMODE" in
+      h5)        printf '%s\n' "$H5_PROBE_ROW"; exit 0 ;;
+      done)      printf '%s\n' "$DONE_PROBE_ROW"; exit 0 ;;
+      armed)     printf '%s\n' "$ARMED_PROBE_ROW"; exit 0 ;;
+      empty)     exit 0 ;;
+      serving)     printf '%s\n' "$SERVING_PROBE_ROW"; exit 0 ;;
+      wronghost)   printf '%s\n' "$WRONGHOST_PROBE_ROW"; exit 0 ;;
+      stale)       printf '%s\n' "$STALE_PROBE_ROW"; exit 0 ;;
+      schema9)     printf '%s\n' "$SCHEMA9_PROBE_ROW"; exit 0 ;;
+      unknownflag) printf '%s\n' "$UNKNOWNFLAG_PROBE_ROW"; exit 0 ;;
+      aborted)     printf '%s\n' "$ABORTED_PROBE_ROW"; exit 0 ;;
+      badjson)     printf 'not json\n'; exit 0 ;;
+      fail)      printf '{"exception":"Code: 241. DB::Exception: Memory limit exceeded; source under maintenance"}'; exit 22 ;;
+      authfail)  printf '{"exception":"Code: 516. DB::Exception: u123secretuser-connect: Authentication failed: password is incorrect, or there is no user with such name."}'; exit 22 ;;
+      forbidden) touch "$TMPD/PROBE_READ_HAPPENED"; exit 0 ;;
+    esac ;;
+  inngest-cutover-flip)
+    case "$HMODE" in
+      h5)        printf '%s\n' "$H5_HB_ROW"; exit 0 ;;
+      done)      printf '%s\n' "$DONE_HB_ROW"; exit 0 ;;
+      armed)     printf '%s\n' "$ARMED_HB_ROW"; exit 0 ;;
+      empty)     exit 0 ;;
+      rollbackflag) printf '%s\n' "$ROLLBACKFLAG_HB_ROW"; exit 0 ;;
+      aborted)      printf '%s\n' "$ABORTED_HB_ROW"; exit 0 ;;
+      badjson)      printf 'not json\n'; exit 0 ;;
+      fail)         printf '{"exception":"Code: 241. DB::Exception: Memory limit exceeded; source under maintenance"}'; exit 22 ;;
+      forbidden) touch "$TMPD/HB_READ_HAPPENED"; exit 0 ;;
+    esac ;;
+esac
+exit 99
+FIXTURE_QUERY
+chmod +x "$TMPD/fixture/scripts/lib/doppler-read.sh" "$TMPD/fixture/scripts/betterstack-query.sh"
+cd "$TMPD/fixture" || exit 97
 DRIVER
     printf 'source %q\n' "$region"
     printf 'echo "__REGION_FELL_THROUGH__"\n'
@@ -3003,13 +3076,25 @@ if [[ "$FAIL" -eq $((_kn_f + 1)) && "$PASS" -eq "$_kn_p" ]]; then
 else
   PASS=$_kn_p; FAIL=$_kn_f; assert "#8054 mutate_file known-negative: the harness reports 'reddens' for a dead line — it cannot tell a live line from a dead one" "false"
 fi
-# Row 17 — the reader swallows the query's rc. Property: with doppler stubbed to rc 7, the
-# extracted reader returns 7.
+# Row 17 — the reader swallows the query's rc. Property: with the query exiting 7 at the
+# wrapper/query process boundary (the real reader execs scripts/betterstack-query.sh through
+# scripts/lib/doppler-read.sh by relative path, so a shell-function stub cannot reach it),
+# the extracted reader returns 7.
 check_reader_returns_rc() {
-  local f="$1" fn rc=0
+  local f="$1" fn rc=0 fixroot
   fn="$(awk '/^_bs_query_rows\(\) \{$/,/^\}$/' "$f")"
   [[ -n "$fn" ]] || return 1
-  ( set +e; eval "$fn"; dop''pler() { return 7; }; _bs_query_rows 15m t 5 >/dev/null 2>&1; exit $? ) || rc=$?
+  fixroot="$(mktemp -d)"; SCRATCH+=("$fixroot")
+  mkdir -p "$fixroot/scripts/lib"
+  cat > "$fixroot/scripts/lib/doppler-read.sh" <<'R17WRAP'
+#!/usr/bin/env bash
+[[ "${1:-}" == bs ]] || exit 2
+shift
+exec "$@"
+R17WRAP
+  printf '#!/usr/bin/env bash\nexit 7\n' > "$fixroot/scripts/betterstack-query.sh"
+  chmod +x "$fixroot/scripts/lib/doppler-read.sh" "$fixroot/scripts/betterstack-query.sh"
+  ( set +e; eval "$fn"; cd "$fixroot" && _bs_query_rows 15m t 5 >/dev/null 2>&1; exit $? ) || rc=$?
   [[ "$rc" -eq 7 ]]
 }
 mutate_file "row17 reader swallows rc" "$BODY_SH" 's|^  rows=\$(bash scripts/lib/doppler-read.sh bs bash scripts/betterstack-query.sh --since "\$since" --grep "\$term" --limit "\$limit" 2>"\$errfile") \|\| rc=\$?$|  rows=$(bash scripts/lib/doppler-read.sh bs bash scripts/betterstack-query.sh --since "$since" --grep "$term" --limit "$limit" 2>"$errfile") \|\| true|' check_reader_returns_rc
@@ -3376,7 +3461,7 @@ render_2_2() { # $1 region  $2 SOURCE  $3 STUB_SEQ → stdout+stderr, __RC=, __C
   {
     printf 'cd %q || exit 97\n' "$REPO_ROOT"
     printf 'set -euo pipefail\n'
-    printf 'BASE="https://stub.invalid"; WEBHOOK_SECRET="stub"; CF_ACCESS_CLIENT_ID="stub"; CF_ACCESS_CLIENT_SECRET="stub"\n'
+    printf 'BASE="https://stub.invalid"; WEBHOOK_DEPLOY_SECRET="stub"; CF_ACCESS_CLIENT_ID="stub"; CF_ACCESS_CLIENT_SECRET="stub"\n'
     printf 'SOURCE=%q; STUB_SEQ=%q; TMPD=%q\n' "$src" "$seq" "$tmpd"
     printf 'QUIESCED_BODY=%q; QUIESCED_MULTI_BODY=%q; FATAL_BODY=%q; NOTQ_BODY=%q; EMPTY_BODY=""\n' \
       "$R22_QUIESCED" "$R22_QUIESCED_MULTI" "$R22_FATAL" "$R22_NOT_QUIESCED"
@@ -3585,7 +3670,7 @@ render_qw_pf() { # $1 HTTP code  $2 body  $3 checkout file to REMOVE from the sa
   {
     printf 'cd %q || exit 97\n' "$root"
     printf 'set -euo pipefail\n'
-    printf 'BASE="https://stub.invalid"; WEBHOOK_SECRET="stub"; CF_ACCESS_CLIENT_ID="stub"; CF_ACCESS_CLIENT_SECRET="stub"\n'
+    printf 'BASE="https://stub.invalid"; WEBHOOK_DEPLOY_SECRET="stub"; CF_ACCESS_CLIENT_ID="stub"; CF_ACCESS_CLIENT_SECRET="stub"\n'
     printf 'STUB_CODE=%q; STUB_BODY=%q; TMPD=%q\n' "$code" "$body" "$tmpd"
     printf '%s\n' "$SIG_CURL_FNS"
     cat <<'DRIVER'
@@ -3661,7 +3746,7 @@ render_qw_poll() { # $1 QSEQ `reason:exit,…` → output, __RC=, __CALLS=
   sed "s|/tmp/quiesce-status|$tmpd/quiesce-status|g" "$QW_POLL_REGION" > "$tmpd/region.sh"
   {
     printf 'set -euo pipefail\n'
-    printf 'BASE="https://stub.invalid"; WEBHOOK_SECRET="stub"; CF_ACCESS_CLIENT_ID="stub"; CF_ACCESS_CLIENT_SECRET="stub"\n'
+    printf 'BASE="https://stub.invalid"; WEBHOOK_DEPLOY_SECRET="stub"; CF_ACCESS_CLIENT_ID="stub"; CF_ACCESS_CLIENT_SECRET="stub"\n'
     printf 'QSEQ=%q; TMPD=%q\n' "$seq" "$tmpd"
     printf '%s\n' "$SIG_CURL_FNS"
     cat <<'DRIVER'
@@ -4527,7 +4612,12 @@ _DISPATCHED=$((PASS + FAIL))
 #   + authenticated-read + step-ordering, rollback)/resume) new-variable reads + no arm-token auth, the
 #   static-grep no-github-secret pin, the by-reference read/write declaration pin, and the widened-set
 #   non-vacuity row.
-_EXACT_FLOOR=995
+# 995 -> 994 (-1) at #9294 PR-B (D-6), measured: the workflow legitimately carries TWO loader steps now
+#   (the op=backup-scoped Tier-B loader plus the ambient deploy-channel loader), so the exactly-ONE-uses
+#   pin and the single-block co-location pin were replaced by the ONE two-loader census row (loader count,
+#   backup loader if:/input wiring, deploy-channel loader project/token wiring) (-1); the #7674 reader pin
+#   was reworded for the bs-wrapper shape (same count).
+_EXACT_FLOOR=994
 if [[ "$_DISPATCHED" -lt "$_EXACT_FLOOR" ]]; then
   printf '\n[FATAL] anti-deletion floor: suite dispatched %d assertions, floor is %d — an assertion was removed or skipped.\n' "$_DISPATCHED" "$_EXACT_FLOOR" >&2
   echo ""

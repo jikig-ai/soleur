@@ -58,18 +58,25 @@ esac
 case "$_mode" in
   hash)
     shift
-    _v="$(doppler secrets get "$3" --plain -p "$1" -c "$2" 2>/dev/null)" || {
-      printf 'doppler-read.sh: hash read failed (project %s config %s)\n' "$1" "$2" >&2; exit 1; }
+    # Exit-code contract (the caller's cause classes depend on it): the inner
+    # read's exit code is propagated (124/137 read as a timeout downstream), a
+    # successful-but-EMPTY value is exit 3, and only exit 0 prints the hash.
+    _rc=0
+    _v="$(doppler secrets get "$3" --plain --raw -p "$1" -c "$2" 2>/dev/null)" || _rc=$?
+    [ "$_rc" -eq 0 ] || {
+      printf 'doppler-read.sh: hash read failed (project %s config %s)\n' "$1" "$2" >&2; exit "$_rc"; }
     [ -n "$_v" ] || {
-      printf 'doppler-read.sh: hash read empty (project %s config %s)\n' "$1" "$2" >&2; exit 1; }
+      printf 'doppler-read.sh: hash read empty (project %s config %s)\n' "$1" "$2" >&2; exit 3; }
     printf '%s' "$_v" | sha256sum | cut -c1-64
     ;;
   get)
     shift
-    _v="$(doppler secrets get "$3" --plain -p "$1" -c "$2" 2>/dev/null)" || {
-      printf 'doppler-read.sh: get read failed (project %s config %s)\n' "$1" "$2" >&2; exit 1; }
+    _rc=0
+    _v="$(doppler secrets get "$3" --plain --raw -p "$1" -c "$2" 2>/dev/null)" || _rc=$?
+    [ "$_rc" -eq 0 ] || {
+      printf 'doppler-read.sh: get read failed (project %s config %s)\n' "$1" "$2" >&2; exit "$_rc"; }
     [ -n "$_v" ] || {
-      printf 'doppler-read.sh: get read empty (project %s config %s)\n' "$1" "$2" >&2; exit 1; }
+      printf 'doppler-read.sh: get read empty (project %s config %s)\n' "$1" "$2" >&2; exit 3; }
     printf '%s\n' "$_v"
     ;;
   tf)

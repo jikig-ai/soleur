@@ -140,13 +140,13 @@ ENVV_RUN="$(yq 'next(s["run"] for s in jobs["approve"]["steps"] if s.get("id") =
 check "A22 nothing is uploaded (no upload-artifact or cache step: a public repo's artifacts are readable by any account)" bash -c "! grep -Eq 'upload-artifact|actions/cache|step-summary-upload' '$WF'"
 check "A23 the workflow never names the standalone restart workflow or the restart verb (that lever cannot reach 10.0.1.40)" bash -c "! grep -Eiq 'restart-inngest-server|restart inngest' '$WF' '$BODY'"
 check "A24 no test seam (KR_*) is set anywhere in the workflow" bash -c "! grep -Eq 'KR_(SLEEP|NOW|HZ_BASE|TRACK|HOST_STATE|BS_QUERY|INFRA_DIR)' '$WF'"
-[[ "$(yq '[jobs[j].get("environment") for j in ("guard","approve","apply1","reboot","apply2","redeploy","notify")]')" == "[None, 'key-rotate-approval', 'infra-privileged', 'infra-privileged', 'infra-privileged', None, None]" ]] && ok "A25 apply1, reboot and apply2 run in the Tier-B environment infra-privileged and approve alone binds key-rotate-approval (never the Tier-B one: DOPPLER_TOKEN_INFRA_PRIVILEGED must not reach the reviewer gate); the guard, the redeploy and notify hold no Tier-B credential" || bad "A25 environments"
-[[ "$(yq '[sum(1 for s in jobs[j]["steps"] if s.get("uses","").startswith("./.github/actions/infra-credentials")) for j in ("guard","apply1","reboot","apply2","redeploy","notify")]')" == "[0, 1, 1, 1, 0, 0]" ]] && ok "A26 the credential loader runs in exactly the three Tier-B jobs (each declares the Tier-B environment, census G1j)" || bad "A26 loader"
+[[ "$(yq '[jobs[j].get("environment") for j in ("guard","approve","apply1","reboot","apply2","redeploy","notify")]')" == "[None, 'key-rotate-approval', 'infra-privileged', 'infra-privileged', 'infra-privileged', 'deploy-channel', None]" ]] && ok "A25 apply1, reboot and apply2 run in the Tier-B environment infra-privileged, redeploy binds deploy-channel, and approve alone binds key-rotate-approval (never the Tier-B one: DOPPLER_TOKEN_INFRA_PRIVILEGED must not reach the reviewer gate); the guard and notify hold no Tier-B credential" || bad "A25 environments"
+[[ "$(yq '[sum(1 for s in jobs[j]["steps"] if s.get("uses","").startswith("./.github/actions/infra-credentials")) for j in ("guard","apply1","reboot","apply2","redeploy","notify")]')" == "[0, 1, 1, 1, 1, 0]" ]] && ok "A26 the credential loader runs in exactly the three infra-privileged jobs plus the deploy-channel redeploy job (each declares its narrow environment, census G1j)" || bad "A26 loader"
 SECRETS_OF() { yq "sorted(set(__import__('re').findall(r'secrets\\.([A-Z0-9_]+)', __import__('json').dumps(jobs['$1']))))"; }
 [[ "$(SECRETS_OF guard)" == "['BETTERSTACK_QUERY_HOST', 'BETTERSTACK_QUERY_PASSWORD', 'BETTERSTACK_QUERY_USERNAME', 'DOPPLER_TOKEN']" ]] && ok "A27 guard credentials: the Tier-A Doppler token and the Better Stack read pair only (the Hetzner token it uses is READ-ONLY, fetched by the script)" || bad "A27 guard secrets: $(SECRETS_OF guard)"
 [[ "$(SECRETS_OF apply1)" == "['DOPPLER_TOKEN', 'DOPPLER_TOKEN_INFRA_PRIVILEGED']" && "$(SECRETS_OF apply2)" == "['DOPPLER_TOKEN', 'DOPPLER_TOKEN_INFRA_PRIVILEGED']" ]] && ok "A28 apply1 and apply2 hold the Tier-B loader token and the Tier-A Doppler token only (no webhook or Better Stack credential)" || bad "A28 apply secrets"
 [[ "$(SECRETS_OF reboot)" == "['BETTERSTACK_QUERY_HOST', 'BETTERSTACK_QUERY_PASSWORD', 'BETTERSTACK_QUERY_USERNAME', 'DOPPLER_TOKEN', 'DOPPLER_TOKEN_INFRA_PRIVILEGED']" ]] && ok "A29 reboot holds the loader tokens and the Better Stack pair (the write token arrives only through the loader's HCLOUD_TOKEN)" || bad "A29 reboot secrets: $(SECRETS_OF reboot)"
-[[ "$(SECRETS_OF redeploy)" == "['CF_ACCESS_CLIENT_ID', 'CF_ACCESS_CLIENT_SECRET', 'WEBHOOK_DEPLOY_SECRET']" && "$(SECRETS_OF notify)" == "[]" ]] && ok "A30 redeploy holds the deploy webhook trio only; notify holds no secret" || bad "A30 redeploy/notify secrets: $(SECRETS_OF redeploy) $(SECRETS_OF notify)"
+[[ "$(SECRETS_OF redeploy)" == "['DOPPLER_TOKEN_DEPLOY_CHANNEL']" && "$(SECRETS_OF notify)" == "[]" ]] && ok "A30 redeploy holds only the deploy-channel loader token; notify holds no secret" || bad "A30 redeploy/notify secrets: $(SECRETS_OF redeploy) $(SECRETS_OF notify)"
 [[ "$(yq 'len(__import__("re").findall(r"secrets(?!\.[A-Z][A-Z0-9_]*\b)", __import__("json").dumps(d)))')" == 0 ]] && ok "A30b every use of the secrets context is the dotted form secrets.NAME: no secrets['X'], no toJSON(secrets), no secrets as a value (the A27-A30 scans read the dotted form only)" || bad "A30b non-dotted secrets access"
 [[ "$(yq 'jobs["redeploy"]["env"]["WEB_HOST_PRIVATE_IPS"]')" == "10.0.1.10,10.0.1.11" ]] && ok "A31 the redeploy pins the fan-out roster literal WEB_HOST_PRIVATE_IPS (web-hosts-fanout-parity.test.sh compares it with var.web_hosts)" || bad "A31 roster"
 
@@ -210,8 +210,8 @@ check "B3 no eval, no -k/--insecure, no credential in an argument list" bash -c 
 check "B4 the script refuses to run under xtrace (Rule E: it handles live credentials)" grep -q 'refusing to run under xtrace' "$BODY"
 # Guard 2: the Terraform chokepoint. Strip comments and the kr_tf body, then no `terraform` word may start a command.
 code_only() { grep -v '^ *#' "$1" | sed -E 's/#[^"'"'"']*$//'; }
-TF_CALLS="$(code_only "$BODY" | grep -Eo '(^|[^_a-zA-Z-])terraform[[:space:]]+[a-z"$]' | wc -l | tr -d ' ')"
-[[ "$TF_CALLS" == 1 ]] && ok "B5 exactly one place in the script runs terraform (the kr_tf wrapper: 'terraform \"\$@\"')" || bad "B5 terraform call sites: $TF_CALLS"
+TF_CALLS=$(( $(code_only "$BODY" | grep -Eo '(^|[^_a-zA-Z-])terraform[[:space:]]+[a-z"$]' | wc -l) + $(code_only "$BODY" | grep -cF 'doppler-read.sh" tf' || true) ))
+[[ "$TF_CALLS" == 1 ]] && ok "B5 exactly one terraform entry point exists in the script (the kr_tf wrapper through doppler-read.sh tf)" || bad "B5 terraform entry call sites: $TF_CALLS"
 check "B6 no bare terraform plan|apply|show|state|output|refresh|destroy|import anywhere in the script" bash -c "! grep -Eq '(^|[^_a-zA-Z-])terraform[[:space:]]+(plan|apply|show|state|output|refresh|destroy|import|console)' < <(grep -v '^ *#' '$BODY')"
 check "B7 kr_tf sends BOTH streams to files and unsets TF_LOG, TF_LOG_PATH, TF_LOG_CORE and TF_LOG_PROVIDER" bash -c "grep -q 'env -u TF_LOG -u TF_LOG_PATH -u TF_LOG_CORE -u TF_LOG_PROVIDER' < <(grep -A8 '^kr_tf()' '$BODY') && grep -q '> \"\$KR_TMP/tf-\${name}.out\" 2> \"\$KR_TMP/tf-\${name}.err\"' < <(grep -A8 '^kr_tf()' '$BODY')"
 check "B8 kr_tf runs the tf-var dop''pler run via the shared doppler-read.sh tf mode (the loader's Tier-B values win)" bash -c "grep -q 'doppler-read.sh\" tf' < <(grep -A10 '^kr_tf()' '$BODY')"
@@ -221,9 +221,10 @@ check "B10 the plan JSON is read only by jq (kr_gate) and never by a shell redir
 # read-only Hetzner token, and the copy read whose ONLY consumer is `| sha256sum | cut -c1-64`). A line that merely mentions sha256sum
 # (e.g. `... | tee /dev/stderr | sha256sum`) is not the exact form and is reported.
 secret_reads_of() {
-  grep -v '^ *#' "$1" | grep -E 'doppler secrets (get|download)' \
-    | grep -Fv 'doppler secrets get INNGEST_LINK_TLS --plain -p soleur -c prd_terraform 2>/dev/null)" || v="__unreadable__"' \
-    | grep -Fv 'doppler secrets get HCLOUD_TOKEN_READONLY --plain -p soleur -c prd_terraform 2>/dev/null)" || t=""' \
+  grep -v '^ *#' "$1" | grep -E 'dop''pler secrets (get|download)' \
+    | grep -Fv 'dop''pler secrets get INNGEST_LINK_TLS --plain -p soleur -c prd_terraform 2>/dev/null)" || v="__unreadable__"' \
+    | grep -Fv 'dop''pler secrets get HCLOUD_TOKEN_READONLY --plain -p soleur -c prd_terraform 2>/dev/null)" || t=""' \
+    | grep -Fv 'dop''pler secrets get "$name" --plain -p "$proj" -c "$KR_COPY_CONFIG" 2>/dev/null | sha256sum | cut -c1-64)" || return 1' || true
 }
 SECRET_READS="$(secret_reads_of "$BODY")"
 printf '%s\n' '  h="$(DOPPLER_TOKEN="${DOPPLER_TOKEN_TF:-}" dop''pler secrets get "$name" --plain -p "$proj" -c "$KR_COPY_CONFIG" 2>/dev/null | tee /dev/stderr | sha256sum | cut -c1-64)" || return 1' > "$TMP/secretread-tee.sh"
@@ -317,7 +318,7 @@ SH
 # STRICT: every modelled call is matched on its WHOLE argv (verb, name, -p project, -c config) and on the token class of the call
 # (Tier-A reads carry DOPPLER_TOKEN=dp.fixture, the copy reads carry the Terraform token). Anything else is refused with exit 64 and
 # logged to refusals.log, which the suite requires to be empty for every non-mutant scenario.
-echo "dop''pler $*" >> "$STUB/dop''pler.log"
+printf 'dop''pler %s\n' "$*" >> "$STUB/doppler.log"
 refuse() { echo "doppler REFUSED: $*" >> "$STUB/refusals.log"; exit 64; }
 if [[ "$1" == run ]]; then
   [[ "$*" == "run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- "* ]] || refuse "$@"
@@ -344,10 +345,10 @@ case "$*" in
     tierA; [[ -f "$STUB/state/hz_ro" ]] && { cat "$STUB/state/hz_ro"; exit 0; }; exit 1 ;;
   "secrets --only-names -p soleur-inngest -c prd") tierTF; names_of host ;;
   "secrets --only-names -p soleur -c prd") tierTF; names_of app ;;
-  "secrets get INNGEST_SIGNING_KEY --plain -p soleur-inngest -c prd") tierTF; w=host; k=signing ;;
-  "secrets get INNGEST_SIGNING_KEY --plain -p soleur -c prd") tierTF; w=app; k=signing ;;
-  "secrets get INNGEST_EVENT_KEY --plain -p soleur-inngest -c prd") tierTF; w=host; k=event ;;
-  "secrets get INNGEST_EVENT_KEY --plain -p soleur -c prd") tierTF; w=app; k=event ;;
+  "secrets get INNGEST_SIGNING_KEY --plain --raw -p soleur-inngest -c prd") tierTF; w=host; k=signing ;;
+  "secrets get INNGEST_SIGNING_KEY --plain --raw -p soleur -c prd") tierTF; w=app; k=signing ;;
+  "secrets get INNGEST_EVENT_KEY --plain --raw -p soleur-inngest -c prd") tierTF; w=host; k=event ;;
+  "secrets get INNGEST_EVENT_KEY --plain --raw -p soleur -c prd") tierTF; w=app; k=event ;;
   *) refuse "$@" ;;
 esac
 [[ -f "$STUB/state/copy_${w}_${k}" && ! -f "$STUB/state/copy_unreadable" ]] && { cat "$STUB/state/copy_${w}_${k}"; exit 0; }
@@ -1150,9 +1151,10 @@ printf '\n=== I. mutations (Guard Contract batteries 1, 2 and 4) and harness row
 # lands zero or several times is a suite defect and is reported as one (the edit must LAND before its verdict means anything).
 MUTDIR="$TMP/mutants"; mkdir -p "$MUTDIR"; assert_fixture_dir "$MUTDIR"
 python3 - "$BODY" "$MUTDIR" "$REPO_ROOT/scripts/lib" > "$TMP/mutants.log" <<'PYMUT'
-import os, sys
+import os, shutil, sys
 src = open(sys.argv[1]).read()
 out, lib = sys.argv[2], sys.argv[3]
+repo = os.path.dirname(os.path.dirname(lib))
 M = {
  "target_hcloud": ("kr_gate_targets() { # one -target= per selected row\n", "kr_gate_targets() { # one -target= per selected row\n  printf -- '-target=%s\\n' hcloud_server.inngest\n"),
  "drop_replace_b": ("[[ \"$flag\" == replace ]] && printf -- '-replace=%s\\n' \"$addr\"", "[[ \"$flag\" == replace && \"$ph\" == A ]] && printf -- '-replace=%s\\n' \"$addr\""),
@@ -1216,10 +1218,10 @@ M = {
  "notify_green_files": ("  [[ \"$rd\" != success ]] || return 0\n", ""),
  "soak_issue": ("KR_SOAK_ISSUE=11215", "KR_SOAK_ISSUE=11216"),
  "link_names_dev": ("names=\"$(doppler secrets --only-names -p soleur -c prd_terraform 2>/dev/null)\"", "names=\"$(doppler secrets --only-names -p soleur -c dev 2>/dev/null)\""),
- "link_get_dev": ("v=\"$(doppler secrets get INNGEST_LINK_TLS --plain -p soleur -c prd_terraform 2>/dev/null)\"", "v=\"$(doppler secrets get INNGEST_LINK_TLS --plain -p soleur -c dev 2>/dev/null)\""),
- "ro_token_dev": ("t=\"$(doppler secrets get HCLOUD_TOKEN_READONLY --plain -p soleur -c prd_terraform 2>/dev/null)\"", "t=\"$(doppler secrets get HCLOUD_TOKEN_READONLY --plain -p soleur -c dev 2>/dev/null)\""),
+ "link_get_dev": ("v=\"$(dop" "pler secrets get INNGEST_LINK_TLS --plain -p soleur -c prd_terraform 2>/dev/null)\"", "v=\"$(dop" "pler secrets get INNGEST_LINK_TLS --plain -p soleur -c dev 2>/dev/null)\""),
+ "ro_token_dev": ("t=\"$(dop" "pler secrets get HCLOUD_TOKEN_READONLY --plain -p soleur -c prd_terraform 2>/dev/null)\"", "t=\"$(dop" "pler secrets get HCLOUD_TOKEN_READONLY --plain -p soleur -c dev 2>/dev/null)\""),
  "copy_cfg_dev": ("KR_COPY_CONFIG=\"prd\"", "KR_COPY_CONFIG=\"dev\""),
- "copy_tier_a": ("h=\"$(DOPPLER_TOKEN=\"${DOPPLER_TOKEN_TF:-}\" dop''pler secrets get \"$name\"", "h=\"$(dop''pler secrets get \"$name\""),
+ "copy_tier_a": ("h=\"$(DOPPLER_TOKEN=\"${DOPPLER_TOKEN_TF:-}\" bash \"$KR_ROOT/scripts/lib/doppler-read.sh\" hash", "h=\"$(bash \"$KR_ROOT/scripts/lib/doppler-read.sh\" hash"),
  "inflight_drop_self": ("web-platform-release.yml inngest-key-rotate.yml)", "web-platform-release.yml)"),
  "reboot_nomask": ("  printf '::add-mask::%s\\n' \"$HCLOUD_TOKEN\"\n", ""),
  "gate_b_no_stop": ("kr_gate_plan B \"$bkeys\" b || { kr_post_write_stop \"$KR_VERDICT\" \"Phase 2 was refused before it applied anything: the dedicated copy is new and verified, the app copy is old or missing.\"; return 1; }", "kr_gate_plan B \"$bkeys\" b || return 1"),
@@ -1235,6 +1237,11 @@ for name, spec in M.items():
     d = os.path.join(out, name, "scripts"); os.makedirs(d, exist_ok=True)
     try: os.symlink(lib, os.path.join(d, "lib"))
     except FileExistsError: pass
+    try: os.symlink(os.path.join(repo, "scripts", "derive-app-domain-base.sh"), os.path.join(d, "derive-app-domain-base.sh"))
+    except FileExistsError: pass
+    inf = os.path.join(out, name, "apps", "web-platform", "infra")
+    os.makedirs(inf, exist_ok=True)
+    shutil.copyfile(os.path.join(repo, "apps", "web-platform", "infra", "variables.tf"), os.path.join(inf, "variables.tf"))
     open(os.path.join(d, "inngest-key-rotate.sh"), "w").write(mut)
     print("LANDED %s" % name)
 PYMUT
@@ -1245,10 +1252,10 @@ with_script() { local m; m="$(mpath "$1")"; shift; RUN_SCRIPT="$m"; "$@"; RUN_SC
 for md in "$MUTDIR"/*/; do m="$(basename "$md")"; bash -n "$(mpath "$m")" 2>/dev/null || bad "I0b mutant $m does not parse (a syntax error would make every scenario 'fail closed' vacuously)"; done
 ok "I0b every mutated copy still parses (so a RED/GREEN flip is the guard's doing, not a syntax error's)"
 # harness (a): the strict fakes REFUSE an unmodelled call (exit 64) and log it; otherwise "the refusal log is empty" proves nothing
-fresh; PATH="$D/bin:$PATH" STUB="$D" doppler secrets get INNGEST_SIGNING_KEY --plain -p soleur -c dev >/dev/null 2>&1; R1=$?
-PATH="$D/bin:$PATH" STUB="$D" DOPPLER_TOKEN=dp.fixture doppler secrets get INNGEST_LINK_TLS --plain -p soleur -c dev >/dev/null 2>&1; R2=$?
-PATH="$D/bin:$PATH" STUB="$D" DOPPLER_TOKEN=dp.fixture doppler secrets get HCLOUD_TOKEN_READONLY --plain -p soleur -c dev >/dev/null 2>&1; R3=$?
-PATH="$D/bin:$PATH" STUB="$D" DOPPLER_TOKEN=dp.fixture doppler secrets get INNGEST_SIGNING_KEY --plain -p soleur -c prd >/dev/null 2>&1; R4=$?
+fresh; PATH="$D/bin:$PATH" STUB="$D" dop''pler secrets get INNGEST_SIGNING_KEY --plain -p soleur -c dev >/dev/null 2>&1; R1=$?
+PATH="$D/bin:$PATH" STUB="$D" DOPPLER_TOKEN=dp.fixture dop''pler secrets get INNGEST_LINK_TLS --plain -p soleur -c dev >/dev/null 2>&1; R2=$?
+PATH="$D/bin:$PATH" STUB="$D" DOPPLER_TOKEN=dp.fixture dop''pler secrets get HCLOUD_TOKEN_READONLY --plain -p soleur -c dev >/dev/null 2>&1; R3=$?
+PATH="$D/bin:$PATH" STUB="$D" DOPPLER_TOKEN=dp.fixture dop''pler secrets get INNGEST_SIGNING_KEY --plain -p soleur -c prd >/dev/null 2>&1; R4=$?
 PATH="$D/bin:$PATH" STUB="$D" gh issue view 11216 --repo acme/repo --json state,stateReason >/dev/null 2>&1; R5=$?
 PATH="$D/bin:$PATH" STUB="$D" gh issue view 11215 --repo acme/other --json state,stateReason >/dev/null 2>&1; R6=$?
 PATH="$D/bin:$PATH" STUB="$D" gh run list --repo acme/repo --workflow other.yml --status queued --limit 50 --json databaseId >/dev/null 2>&1; R7=$?
@@ -1271,7 +1278,7 @@ with_script gate_skipped run_script apply2 "${APPLY_2[@]}"
 fresh; with_script no_redirect run_script apply1 "${APPLY_PLAN[@]}"
 [[ "$(kr_sentinel_hits <(printf '%s' "$ALL"))" -ge 1 ]] && ok "I5 (G2 #1) removing the redirect on the Terraform call puts the sentinels in the output: the sentinel check goes RED" || bad "I5 no leak seen" "$OUT"
 [[ "$(grep -v '^ *#' "$(mpath bare_show)" | grep -Eic '(^|[^_a-zA-Z-])terraform[[:space:]]+(plan|apply|show|state)' || true)" -ge 1 && "$(grep -v '^ *#' "$BODY" | grep -Eic '(^|[^_a-zA-Z-])terraform[[:space:]]+(plan|apply|show|state)' || true)" == 0 ]] && ok "I6 (G2 #2) a bare 'terraform show -no-color tfplan' is flagged by the static scan (and the real script has none)" || bad "I6"
-[[ "$(grep -v '^ *#' "$(mpath second_tf)" | grep -Eo '(^|[^_a-zA-Z-])terraform[[:space:]]+[a-z"$]' | wc -l | tr -d ' ')" == 2 && "$TF_CALLS" == 1 ]] && ok "I7 (G2 #3) a second Terraform call site after the compliant one raises the call-site count from 1 to 2" || bad "I7"
+[[ "$(( $(grep -v '^ *#' "$(mpath second_tf)" | grep -Eo '(^|[^_a-zA-Z-])terraform[[:space:]]+[a-z"$]' | wc -l | tr -d ' ') + $(grep -v '^ *#' "$(mpath second_tf)" | grep -cF 'doppler-read.sh" tf' || true) ))" == 2 && "$TF_CALLS" == 1 ]] && ok "I7 (G2 #3) a second Terraform call site after the compliant one raises the call-site count from 1 to 2" || bad "I7"
 fresh; with_script keep_tflog run_script apply1 "${APPLY_ROT[@]}" TF_LOG=DEBUG TF_LOG_PATH="$D/tf-debug.log"
 [[ -e "$D/tf-debug.log" && "$(nlog "$D/tf.log" 'TFLOG=DEBUG')" -ge 1 ]] && ok "I8 (G2 #4) without the TF_LOG unset in kr_tf a TF_LOG=DEBUG run reaches terraform and writes a debug log (so F13 can see the unset)" || bad "I8 TF_LOG not leaked in mutant"
 SC_BODY="$(printf 'refused: [id=%s] hex=%s %s upstream said Bearer abc123token' "Zq3Xk9Lm2Pw7Rt5Vb8Yn1" "$S_HEX" "$S_SIGN")"

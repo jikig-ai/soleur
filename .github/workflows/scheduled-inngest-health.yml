@@ -1597,8 +1597,8 @@ jobs:
           # marker visible on the run log.
           source "${GITHUB_WORKSPACE:?}/scripts/lib/bearer-curl.sh" || { echo "::error::scripts/lib/bearer-curl.sh could not be loaded from the job checkout."; exit 1; }
 
-          CF_API_TOKEN=$(doppler secrets get CF_API_TOKEN --project soleur --config prd_terraform --plain 2>/dev/null || true)
-          CF_ACCOUNT_ID=$(doppler secrets get CF_ACCOUNT_ID --project soleur --config prd_terraform --plain 2>/dev/null || true)
+          CF_API_TOKEN=$(doppler secrets get CF_API_TOKEN --project soleur --config prd_terraform --plain --raw 2>/dev/null || true)
+          CF_ACCOUNT_ID=$(doppler secrets get CF_ACCOUNT_ID --project soleur --config prd_terraform --plain --raw 2>/dev/null || true)
           # GHA auto-masks `secrets.*` but NOT values fetched at runtime. Mask before first use
           # so the next diagnostic someone adds to this step cannot print the token.
           # (Precedent: apply-web-platform-infra.yml's mask-before-use.)

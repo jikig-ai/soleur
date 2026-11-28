@@ -157,9 +157,9 @@ WARNING: SENTRY_AUTH_TOKEN not set. Skipping Sentry health verification.
 Query cron monitors:
 
 ```bash
-SENTRY_TOKEN=$(doppler secrets get SENTRY_AUTH_TOKEN -p soleur -c prd --plain 2>/dev/null || \
-  doppler secrets get SENTRY_API_TOKEN -p soleur -c prd --plain)
-SENTRY_ORG=$(doppler secrets get SENTRY_ORG -p soleur -c prd --plain 2>/dev/null || echo "jikigai-eu")
+SENTRY_TOKEN=$(doppler secrets get SENTRY_AUTH_TOKEN -p soleur -c prd --plain --raw 2>/dev/null || \
+  doppler secrets get SENTRY_API_TOKEN -p soleur -c prd --plain --raw)
+SENTRY_ORG=$(doppler secrets get SENTRY_ORG -p soleur -c prd --plain --raw 2>/dev/null || echo "jikigai-eu")
 API_HOST="${SENTRY_ORG}.sentry.io"
 
 # argv shows in /proc/<pid>/cmdline, so the token rides curl's stdin config. Bash only; `bash -x` would print the token.
