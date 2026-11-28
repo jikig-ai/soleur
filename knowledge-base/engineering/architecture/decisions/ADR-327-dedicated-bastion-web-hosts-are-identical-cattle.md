@@ -151,14 +151,22 @@ real bastion, the PR and its commits say `Ref #12879`, not a closing keyword. Th
   `web-host-replace-gate.sh` refuses a bare create and sends it to the birth route. The bastion
   admits it because the issue requires an in-repo exit for a lost server, and because only this gate
   checks the API for zero servers first.
-- **The attachment's before is graded on both arms (review Q-R1, Q-R2).** An update of
-  `hcloud_firewall_attachment.bastion` rewrites its `server_ids` and `label_selectors`, so whatever its
-  `before` holds is unbound from the zero-rule firewall. The gate therefore requires `before.server_ids`
-  and `before.label_selectors` to be present, `label_selectors` empty, and `server_ids` empty or (replace
-  arm only) exactly the pin; anything unreadable refuses. The replace arm also admits the two shapes a
-  partial replace leaves behind (the new server created, the attachment never re-bound): an update from
-  an empty `before.server_ids`, and a bare create with no `before`. The next dispatch after such a run is
-  the normal replace pinning the new id.
+- **The firewall's live binding is graded on both arms (review Q-R1, Q-R2, amended on measurement).** An
+  update of `hcloud_firewall_attachment.bastion` removes whatever the zero-rule firewall binds and the new
+  set does not. On the locked provider (hcloud 1.63.0, measured with real plans against a fake API) that is
+  the LIVE binding: the provider's Update diffs the desired set against the firewall it reads from the API.
+  `before.server_ids` is state plus live and never shrinks on refresh, so it keeps dead ids and proves
+  nothing; the first form of this rule, which pinned it, refused every recovery. The live binding is in the
+  plan, as the no-op `hcloud_firewall.bastion`'s `after.apply_to`. The replace arm requires it to be `[]` or
+  exactly one entry, the pinned server with no label selector. The recovery arm and the birth require `[]`.
+  On the replace route a missing, unknown or malformed `apply_to`, or a firewall configuration that sets
+  it, refuses. A run cut off after the create and before the re-binding therefore passes as a normal
+  replace pinning the new id.
+- **The attachment's before must still be readable.** On both routes an update needs `before.server_ids`
+  (null or an array of canonical integers, values not graded) and `before.label_selectors` (empty), and a
+  `before.firewall_id` that is present must be `hcloud_firewall.bastion`'s id: an update of another
+  firewall's attachment is refused, because the live binding this gate reads is not that firewall's. A
+  create must carry no `before`.
 - **A separate reusable callee.** This amends 2a's "2b's replace job joins it there". The body lives in
   `bastion-host-replace.yml`, not inside `bastion-host-create.yml`. The reason is that
   `calledApplyingSteps` in `stock-preflight-coverage.test.ts` reads exactly one applying job per called

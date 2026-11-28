@@ -1420,4 +1420,9 @@ CTO rulings Q-R1..Q-R10 (decision-challenges.md) are what shipped:
   with stub binaries (Q-R4). The gate suite's Guard 2 and F4 blocks were deleted.
 - The main-only guard is the callee's first step, not a job-level `if:` (Q-R6).
 - The attachment before-binding, the partial-replace shapes and the TOCTOU firewall re-read follow Q-R1, Q-R2 and Q-R3.
+- Q-R1 and Q-R2 are amended on measurement (decision-challenges.md): the gate grades the firewall's live binding
+  (`hcloud_firewall.bastion` `after.apply_to`), never the values of the attachment's `before.server_ids`, which the
+  provider does not shrink. "The pin covers every bastion record" and the rows that require `before.server_ids` to be
+  `[pin]` are superseded by that rule; `before.label_selectors` and `before.firewall_id` stay pinned, on the birth too.
+- The shared jq helper is `_BGC_JQ_UNKNOWN` in `bastion-gate-common.sh` (Phase 1 names it `_BHBG_JQ_UNKNOWN`).
 - `bastion_replace_identity` is no longer called by the TOCTOU step; the gate still calls it.

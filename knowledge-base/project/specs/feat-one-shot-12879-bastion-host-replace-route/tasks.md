@@ -47,7 +47,9 @@ rotation), #13117 (lost-state recovery).
     - the gate-mutation rows;
     - the R3b behaviour rows plus the call-site mutant;
   - [x] the plan-chain and order rows of Guard 2;
-  - [x] a fixture type self-check (string `before.id`, numeric API id, `[null]`/`[true]` attachment);
+  - [x] a fixture type self-check (string `before.id`, numeric API id, `[null]`/`[true]` attachment;
+    amended in review: the canonical fixture is the provider's own shape, a wholly unknown `server_ids` and
+    a live `apply_to`);
   - [x] a literal `MIN_CASES` floor.
 
   H2 is dropped.
@@ -91,10 +93,13 @@ rotation), #13117 (lost-state recovery).
     gate, stock, the summary (`always()`), TOCTOU, apply, boot-verify with the old id, cancel
     power-off, pin read-back, then the dispatch summary;
   - [x] every mutating step guarded with `inputs.plan_only != true`;
-  - [x] a job-level `if: github.ref == 'refs/heads/main'`;
+  - [x] a job-level `if: github.ref == 'refs/heads/main'` (superseded by Q-R6: the main-only guard is the
+    callee's first step, before checkout; there is no job-level `if:`);
   - [x] the plan files written under `umask 077` in a `$RUNNER_TEMP` mktemp directory, each line of every `private_key_*` field (openssh, pem, pem_pkcs8)
     masked, and the directory deleted on `always()`;
-  - [x] TOCTOU re-checks identity through `bastion_replace_identity`;
+  - [x] TOCTOU re-checks identity through `bastion_replace_identity` (superseded in review: the step
+    compares its fresh read with the graded document and re-reads the firewall's live binding (Q-R3); only
+    the gate calls `bastion_replace_identity`);
   - [x] the always-run summary computes the next-dispatch line (`none`, the new id, the same pin, or unread).
 - [x] 6.2 Edit `apply-web-platform-infra.yml`:
   - [x] Check GitHub's dispatch-input limit first.
