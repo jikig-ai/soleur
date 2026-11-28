@@ -103,7 +103,7 @@ Nothing is destroyed by any refusal before the apply, but the closing words diff
 | Refusal | How the line ends |
 | --- | --- |
 | Not on `main`, the Tier-B credential check, `confirm`, the pin's shape, an empty `SENTRY_DSN`, the plan-time Hetzner read | `Nothing was planned or destroyed.` |
-| `SENTRY_DSN` could not be READ from Doppler (`could not READ SENTRY_DSN from Doppler prd_terraform (rc=<n>) — fail-closed.`) | `doppler stderr: <the last 300 bytes of doppler's stderr>` |
+| `SENTRY_DSN` could not be READ from Doppler (`could not READ SENTRY_DSN from Doppler prd_terraform (rc=<n>) — fail-closed.`) | `<DOPPLER_TOKEN was rejected, or the secret is absent or unreadable> (the CLI's stderr is withheld). Nothing was planned or destroyed.` |
 | `terraform init` failed | No `::error::` line of the route's own: the step fails on terraform's `Error:` output. It stops before any read or plan. |
 | The birth-readiness interlock (`bastion-host-replace is HELD: ...`) | `Nothing was planned or created.` |
 | The plan itself failed, or its JSON could not be read for masking | `Nothing was destroyed.` / `Fail-closed: nothing was destroyed.` |
