@@ -22,7 +22,7 @@ import { resolve } from "node:path";
 // and assertReadScope is the runtime catch but the lint is the
 // no-runtime-failures-make-it-to-prod first line."
 
-import { DSAR_TABLE_ALLOWLIST } from "../server/dsar-export-allowlist";
+import { DSAR_JOB_SNAPSHOT_ALLOWLIST, DSAR_TABLE_ALLOWLIST } from "../server/dsar-export-allowlist";
 
 const WORKER_PATH = resolve(__dirname, "../server/dsar-export.ts");
 
@@ -92,6 +92,11 @@ describe("DSAR worker per-row WHERE lint (AC30)", () => {
           `the worker — silent absence is an Art. 15 completeness regression.`,
       ).toBe(true);
     }
+  });
+
+  it("job-snapshot sources have no direct table reads in the worker", () => {
+    const directSnapshotReads = chains.filter(({ table }) => Object.hasOwn(DSAR_JOB_SNAPSHOT_ALLOWLIST, table));
+    expect(directSnapshotReads.map(({ table }) => table)).toEqual([]);
   });
 
   it("every direct-owner table read carries .eq(<ownerField>, ...) OR .or(...<ownerField>.eq....)", () => {

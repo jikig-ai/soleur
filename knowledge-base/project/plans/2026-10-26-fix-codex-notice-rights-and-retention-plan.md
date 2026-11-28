@@ -913,6 +913,9 @@ rulings preserve all six asks and keep #9051 draft with auto-merge off.
      and loopback HTTP lifecycle in a disposable candidate. Consume the
      job snapshot, exercise the old SQL paths and reconcile stale restored
      bytes against retirement state outside the restore.
+   - [x] Include the application archive builder in that disposable run.
+     Verify the claim-bound projection, Article 15 manifest entry, exact
+     large generation values and ZIP bytes returned by the HTTP lifecycle.
    - [ ] Prove fenced archive publication, the read and deletion lifecycle,
      and startup/shutdown under the November 28 ADR-028 ruling before
      enabling the worker.

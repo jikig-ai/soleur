@@ -3,13 +3,17 @@ import { unlink } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { DSAR_TABLE_ALLOWLIST } from "../server/dsar-export-allowlist";
 
-const { listAttachments, enumerateCoUploaderAttachments } = vi.hoisted(() => ({
+const { listAttachments, enumerateCoUploaderAttachments, readSnapshot } = vi.hoisted(() => ({
   listAttachments: vi.fn().mockResolvedValue({ data: [], error: null }),
   enumerateCoUploaderAttachments: vi.fn().mockResolvedValue([]),
+  readSnapshot: vi.fn(),
 }));
 
 vi.mock("@/lib/supabase/service", () => ({
-  createServiceClient: () => ({ storage: { from: () => ({ list: listAttachments }) } }),
+  createServiceClient: () => ({
+    storage: { from: () => ({ list: listAttachments }) },
+    rpc: readSnapshot,
+  }),
   serverUrl: () => "https://supabase.test.local",
 }));
 vi.mock("../server/dsar-export-co-uploader", () => ({ enumerateCoUploaderAttachments }));
@@ -30,6 +34,7 @@ import {
   CrossTenantViolation,
   dsarStringify,
   buildArchiveToDisk,
+  readDsarNoticeSnapshot,
 } from "../server/dsar-export";
 
 describe("Codex history acknowledgment portability", () => {
@@ -54,6 +59,67 @@ describe("Codex history acknowledgment portability", () => {
     } finally {
       await unlink(archive.localPath);
     }
+  });
+});
+
+describe("request-time Codex notice snapshot", () => {
+  const claim = { jobId: randomUUID(), userId: randomUUID(), workspaceId: randomUUID(), claimId: randomUUID() };
+  const signal = new AbortController().signal;
+  const notice = {
+    conversation_id: randomUUID(),
+    workspace_id: randomUUID(),
+    member_user_id: claim.userId,
+    auth_mode_generation: 2,
+    workspace_member_created_at: "2026-11-27T10:00:00Z",
+    issued_at: "2026-11-27T10:10:00Z",
+    delivered_at: null,
+    expires_at: "2026-11-27T10:40:00Z",
+  };
+
+  function respond(data: unknown) {
+    readSnapshot.mockReset();
+    readSnapshot.mockReturnValue({
+      abortSignal: (received: AbortSignal) => {
+        expect(received).toBe(signal);
+        return Promise.resolve({ data, error: null });
+      },
+    });
+  }
+
+  it("binds all claim fields and emits only the subject's access projection", async () => {
+    respond([{ ...notice, nonce_hash: "synthetic proof material" }]);
+    const projection = await readDsarNoticeSnapshot(claim, signal);
+    expect(readSnapshot).toHaveBeenCalledExactlyOnceWith("read_dsar_notice_snapshot", {
+      p_job_id: claim.jobId,
+      p_user_id: claim.userId,
+      p_workspace_id: claim.workspaceId,
+      p_claim_id: claim.claimId,
+    });
+    expect(notice.workspace_id).not.toBe(claim.workspaceId);
+    expect(projection).toMatchObject({
+      table: "codex_history_transfer_notice_issuances",
+      spec: { article: "15" },
+      rows: [notice],
+    });
+    expect(projection.rows).toEqual([notice]);
+  });
+
+  it("distinguishes an explicit empty projection from an absent or malformed snapshot", async () => {
+    respond([]);
+    await expect(readDsarNoticeSnapshot(claim, signal)).resolves.toMatchObject({ rows: [] });
+    respond(null);
+    await expect(readDsarNoticeSnapshot(claim, signal)).rejects.toThrow("snapshot unavailable");
+    respond([{ ...notice, auth_mode_generation: undefined }]);
+    await expect(readDsarNoticeSnapshot(claim, signal)).rejects.toThrow("invalid snapshot row");
+  });
+
+  it("refuses the whole snapshot if a later row belongs to another subject", async () => {
+    const other = randomUUID();
+    respond([notice, { ...notice, member_user_id: other }]);
+    const result = readDsarNoticeSnapshot(claim, signal);
+    await expect(result).rejects.toBeInstanceOf(CrossTenantViolation);
+    await expect(result).rejects.not.toThrow(claim.userId);
+    await expect(result).rejects.not.toThrow(other);
   });
 });
 

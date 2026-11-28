@@ -2,13 +2,14 @@
 
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from io import BytesIO
 import json
 from pathlib import Path
+import os
 import subprocess
+from tempfile import TemporaryDirectory
 from threading import Lock, Thread
 from uuid import UUID, uuid4
-from zipfile import ZipFile
+from urllib.parse import parse_qs, urlsplit
 
 from dsar_attempt_store import AttemptStore, Refused
 
@@ -22,10 +23,7 @@ REPLACEMENT = "00000000-0000-4000-8000-000000000005"
 TEAM = "00000000-0000-4000-8000-000000000006"
 SESSIONS = {"original": (SUBJECT, SESSION), "replacement": (SUBJECT, REPLACEMENT),
             "other": (OTHER, SESSION)}
-NOTICE_FIELDS = (
-    "conversation_id", "workspace_id", "member_user_id", "auth_mode_generation",
-    "workspace_member_created_at", "issued_at", "delivered_at", "expires_at",
-)
+ARCHIVE_FIXTURE_KEY = "dsar-disposable-fixture"
 
 
 def uid(value):
@@ -219,25 +217,32 @@ class Lifecycle:
         subject, workspace, session = (row[key] for key in ("user_id", "workspace_id", "owner_session_id"))
         if not row["notice_snapshot_required"]:
             raise Refused("legacy job cannot enter the candidate")
-        snapshot = self.query(f"""
-            SELECT public.read_dsar_notice_snapshot({uid(job)}, {uid(subject)}, {uid(workspace)}, {uid(claim)});
-        """, role="service_role")
-        if snapshot is None:
-            raise Refused("claim-bound snapshot missing")
-        rows = json.loads(snapshot)
-        if not isinstance(rows, list) or any(row["member_user_id"] != subject for row in rows):
-            raise Refused("claim-bound snapshot has an invalid subject")
-        archive = BytesIO()
-        with ZipFile(archive, "w") as bundle:
-            bundle.writestr("tables/codex_history_transfer_notice_issuances.json",
-                            json.dumps([{field: row[field] for field in NOTICE_FIELDS} for row in rows]))
-        content = archive.getvalue()
         self.store.admit(job, subject, session, lifetime=168 * 3600)
         attempt = self.store.reserve(job, lease=8)
         reserved = self.query(f"SELECT dsar_pointer_fixture.reserve({uid(job)}, {uid(claim)}, {uid(attempt)});")
         if reserved != "t":
             self.store.revoke(attempt)
             raise Refused("PostgreSQL reservation rejected")
+        try:
+            with TemporaryDirectory(dir=self.root, prefix=f"{attempt}-") as assembly:
+                result = subprocess.run([
+                    "./node_modules/.bin/tsx", str(HERE / "dsar-claimed-archive.ts"),
+                    job, subject, workspace, claim,
+                ], cwd=HERE.parent.parent, check=False, capture_output=True, timeout=12, env={
+                    "PATH": os.environ["PATH"],
+                    "NODE_ENV": "test",
+                    "SENTRY_USERID_PEPPER": "disposable-dsar-fixture",
+                    "SUPABASE_URL": self.url,
+                    "SUPABASE_SERVICE_ROLE_KEY": ARCHIVE_FIXTURE_KEY,
+                    "TMPDIR": assembly,
+                })
+        except subprocess.TimeoutExpired:
+            self.store.revoke(attempt)
+            raise
+        if result.returncode or not result.stdout.startswith(b"PK"):
+            self.store.revoke(attempt)
+            raise Refused(f"application archive assembly failed: {result.stderr.decode()}")
+        content = result.stdout
         with self.store.start_writer(attempt) as writer:
             writer.communicate(content, timeout=9)
             if writer.returncode:
@@ -340,13 +345,40 @@ class Lifecycle:
                 return 410, {}
             return 404, {}
 
+    def archive_request(self, method, path, body):
+        target = urlsplit(path)
+        if method == "POST" and target.path == "/rest/v1/rpc/read_dsar_notice_snapshot":
+            args = json.loads(body)
+            result = self.query(f"""
+                SELECT public.read_dsar_notice_snapshot(
+                    {uid(args['p_job_id'])}, {uid(args['p_user_id'])},
+                    {uid(args['p_workspace_id'])}, {uid(args['p_claim_id'])}
+                );
+            """, role="service_role")
+            return 200, json.loads(result) if result is not None else None
+        # The synthetic job contains no attachments. Pin the SDK's subject
+        # and selected columns so the empty fixture is scoped.
+        if method == "POST" and target.path == "/storage/v1/object/list/chat-attachments":
+            if json.loads(body).get("prefix") == SUBJECT:
+                return 200, []
+        if method == "GET" and target.path == "/rest/v1/workspace_members":
+            if parse_qs(target.query) == {"select": ["workspace_id"], "user_id": [f"eq.{SUBJECT}"]}:
+                return 200, []
+        return 404, {"message": "Unexpected disposable archive request"}
+
     def handler(self):
         lifecycle = self
 
         class Handler(BaseHTTPRequestHandler):
             def respond(self):
                 scheme, _, auth = self.headers.get("Authorization", "").partition(" ")
-                if scheme != "Bearer" or auth not in SESSIONS:
+                if scheme == "Bearer" and auth == ARCHIVE_FIXTURE_KEY:
+                    if self.headers.get("apikey") != ARCHIVE_FIXTURE_KEY:
+                        status, content = 401, {}
+                    else:
+                        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                        status, content = lifecycle.archive_request(self.command, self.path, body)
+                elif scheme != "Bearer" or auth not in SESSIONS:
                     status, content = 401, {}
                 else:
                     status, content = lifecycle.dispatch(self.command, self.path, *SESSIONS[auth])

@@ -9,8 +9,8 @@ import { resolve, join } from "node:path";
 // "user-FK" if it has a column that references public.users(id) or
 // auth.users(id) (directly or transitively via FK chains we encode
 // here), and asserts that every user-FK table appears in either
-// `DSAR_TABLE_ALLOWLIST` or `DSAR_TABLE_EXCLUSIONS` with a non-empty
-// reason.
+// the direct-read allowlist, the job-snapshot allowlist, or the exclusions
+// with a non-empty reason.
 //
 // Failure mode this prevents: a future migration adds
 // `public.feature_x_settings (user_id uuid references public.users)`
@@ -25,6 +25,7 @@ import { resolve, join } from "node:path";
 // honour it.
 
 import {
+  DSAR_JOB_SNAPSHOT_ALLOWLIST,
   DSAR_TABLE_ALLOWLIST,
   DSAR_TABLE_EXCLUSIONS,
   DSAR_TABLES_KNOWN,
@@ -124,8 +125,8 @@ describe("DSAR allowlist completeness (AC28 + S6)", () => {
     expect(
       missing,
       `Tables found in migrations with FK to public.users / auth.users ` +
-        `(or transitive) that are missing from both DSAR_TABLE_ALLOWLIST ` +
-        `and DSAR_TABLE_EXCLUSIONS: ${missing.join(", ")}. Add to one of ` +
+        `(or transitive) that are missing from the direct, job-snapshot and ` +
+        `exclusion lists: ${missing.join(", ")}. Add to one of ` +
         `these in apps/web-platform/server/dsar-export-allowlist.ts. ` +
         `An exclusion MUST carry a reason explaining why the table holds ` +
         `no Art. 15-relevant personal data.`,
@@ -142,19 +143,18 @@ describe("DSAR allowlist completeness (AC28 + S6)", () => {
     }
   });
 
-  it("allowlist and exclusions do not overlap", () => {
-    const overlap = Object.keys(DSAR_TABLE_ALLOWLIST).filter(
-      (t) => t in DSAR_TABLE_EXCLUSIONS,
-    );
-    expect(
-      overlap,
-      `Tables appear in BOTH allowlist and exclusions: ${overlap.join(", ")}. ` +
-        `Choose one.`,
-    ).toEqual([]);
+  it("classifies every known table exactly once", () => {
+    for (const table of DSAR_TABLES_KNOWN) {
+      expect(
+        [DSAR_TABLE_ALLOWLIST, DSAR_JOB_SNAPSHOT_ALLOWLIST, DSAR_TABLE_EXCLUSIONS]
+          .filter((classification) => Object.hasOwn(classification, table)),
+        `Expected one DSAR classification for ${table}`,
+      ).toHaveLength(1);
+    }
   });
 
   it("ownerField for every allowlisted table matches a column in the migration", () => {
-    for (const [table, spec] of Object.entries(DSAR_TABLE_ALLOWLIST)) {
+    for (const [table, spec] of Object.entries({ ...DSAR_TABLE_ALLOWLIST, ...DSAR_JOB_SNAPSHOT_ALLOWLIST })) {
       if (spec.joinVia) continue; // owner resolved via parent table
       const parsed =
         userFkTables.get(table) ?? tables.find((t) => t.name === table);

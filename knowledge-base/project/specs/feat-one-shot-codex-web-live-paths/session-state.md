@@ -4936,3 +4936,32 @@
   188 as its highest three-digit migration. The separate credential-broker
   worktree uses 189 and this companion uses 190 through 192. Recheck the
   final bases and authorized ledger before any merge or shared apply.
+
+### Recovery continuation — 2026-11-28, application archive in the disposable run
+
+- The coupled loopback test now uses the application's Supabase client to
+  read migration 191's job, subject, workspace and claim-bound RPC. It writes
+  that projection through the application's ZIP and manifest builder and
+  sends those bytes through the supervised attempt writer. The loopback
+  download returns the same ZIP. The harness supplies synthetic sessions,
+  an empty attachment fixture and a private disposable assembly directory.
+- The application checks each returned row's subject, preserves team
+  workspace references and copies only the eight allowed fields. The
+  manifest verifies the Article 15 entry, row count and exact entry digest.
+  The test covers a notice deleted after admission, a distinct empty
+  snapshot, and PostgreSQL's largest positive bigint generation. The
+  original large-generation run refused the archive. Migration 191 now
+  represents values beyond JavaScript's safe range as exact decimal strings.
+- The scoped GDPR advisory review found raw subject IDs in the existing
+  cross-tenant error message. The message now contains the table only and
+  the mirrored event retains the established hashed identifiers. The read
+  function keeps its existing claim bounds and grants. The disposable
+  archive includes no notice authenticator. Final CLO review stays open.
+- All 52 focused Vitest tests, targeted ESLint, Node 22 typecheck and the
+  disposable admission replay passed. The existing direct-table scope
+  lint remains in effect. The additional test distinguishes the
+  job-snapshot allowlist from a direct source read.
+- This closes the application archive construction item for the disposable
+  run. The production worker, application HTTP lifecycle, hosted storage
+  qualification and authorization gates remain open. GitHub main still
+  listed ordinal 188 at `e4a8a98d19ee11e82fd14fd2d78b83fc33924de6`.

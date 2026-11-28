@@ -16,6 +16,8 @@ from zipfile import ZipFile
 from dsar_attempt_store import AttemptStore
 from dsar_postgres_http import Lifecycle, SUBJECT, WORKSPACE, OTHER
 
+NOTICE_PATH = "tables/codex_history_transfer_notice_issuances.json"
+
 
 class PostgresHttpTest(unittest.TestCase):
     def request(self, method, path, token="original"):
@@ -80,8 +82,18 @@ class PostgresHttpTest(unittest.TestCase):
                 self.assertCountEqual([code for code, _ in results], [200, 410])
                 bundle = next(body for code, body in results if code == 200)
                 with ZipFile(BytesIO(bundle)) as archive:
-                    self.assertEqual(archive.namelist(), ["tables/codex_history_transfer_notice_issuances.json"])
-                    rows = json.loads(archive.read(archive.namelist()[0]))
+                    self.assertEqual(archive.namelist(), [NOTICE_PATH, "manifest.json"])
+                    projection = json.loads(archive.read(NOTICE_PATH))
+                    manifest = json.loads(archive.read("manifest.json"))
+                    self.assertEqual(manifest["job_id"], first)
+                    self.assertEqual(manifest["user_id"], SUBJECT)
+                    self.assertEqual(manifest["files"][0]["article"], "15")
+                    self.assertEqual(manifest["files"][0]["sha256"], sha256(archive.read(NOTICE_PATH)).hexdigest())
+                    self.assertEqual(manifest["files"][0]["row_count"], 1)
+                    self.assertEqual(set(projection["field_context"]), {
+                        "auth_mode_generation", "workspace_member_created_at",
+                    })
+                    rows = projection["rows"]
                 self.assertEqual(len(rows), 1)
                 self.assertEqual(rows[0]["member_user_id"], SUBJECT)
                 self.assertNotEqual(rows[0]["workspace_id"], WORKSPACE)
@@ -106,7 +118,8 @@ class PostgresHttpTest(unittest.TestCase):
                 self.assertNotEqual(first, second)
                 claim, expiring, content = app.write_one()
                 with ZipFile(BytesIO(content)) as archive:
-                    self.assertEqual(json.loads(archive.read(archive.namelist()[0])), [])
+                    self.assertEqual(json.loads(archive.read(NOTICE_PATH))["rows"], [])
+                    self.assertEqual(json.loads(archive.read("manifest.json"))["files"][0]["row_count"], 0)
                 self.assertEqual(app.publish(second, claim, expiring, content), expiring)
                 app.elapse(second)
                 self.assertEqual(self.request("POST", f"/jobs/{second}/reissue", "replacement")[0], 410)
@@ -117,8 +130,17 @@ class PostgresHttpTest(unittest.TestCase):
                 self.assertFalse((app.volume / expiring).exists())
 
                 app.elapse_admission_limit()
+                app.query(f"""
+                    INSERT INTO public.codex_history_transfer_notice_issuances VALUES (
+                        gen_random_uuid(), '{WORKSPACE}', '{SUBJECT}', 9223372036854775807,
+                        now(), repeat('c', 64), NULL, now()
+                    );
+                """)
                 third = self.admit()
                 claim, erasing, content = app.write_one()
+                with ZipFile(BytesIO(content)) as archive:
+                    row, = json.loads(archive.read(NOTICE_PATH))["rows"]
+                    self.assertEqual(row["auth_mode_generation"], "9223372036854775807")
                 self.assertEqual(app.publish(third, claim, erasing, content), erasing)
                 copytree(app.volume, backup, dirs_exist_ok=True)
                 self.assertEqual(self.request("DELETE", "/account")[0], 204)

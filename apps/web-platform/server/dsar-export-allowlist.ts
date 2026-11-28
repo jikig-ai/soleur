@@ -3,8 +3,8 @@
 //
 // AC28 + S6: every public table with a column referencing
 // auth.users (or public.users which cascades from auth.users) MUST be
-// either in `DSAR_TABLE_ALLOWLIST` (exported as part of the bundle)
-// or in `DSAR_TABLE_EXCLUSIONS` (with a documented reason). The
+// covered by a direct or job-snapshot export, or in
+// `DSAR_TABLE_EXCLUSIONS` with a documented reason. The
 // file-parse lint `dsar-allowlist-completeness.test.ts` enforces this
 // at CI time so a future migration adding a new user-FK table cannot
 // silently widen Art. 15 completeness drift.
@@ -55,6 +55,12 @@ export interface DsarTableSpec {
     parentJoinColumn: string; // FK column on the child pointing at parent.id
   };
 }
+
+export const CODEX_NOTICE_SNAPSHOT_TABLE = "codex_history_transfer_notice_issuances";
+
+export const DSAR_JOB_SNAPSHOT_ALLOWLIST: Readonly<Record<typeof CODEX_NOTICE_SNAPSHOT_TABLE, DsarTableSpec>> = {
+  [CODEX_NOTICE_SNAPSHOT_TABLE]: { ownerField: "member_user_id", article: "15" },
+};
 
 export const DSAR_TABLE_ALLOWLIST: Readonly<Record<string, DsarTableSpec>> = {
   // Account profile (Art. 15: identification data).
@@ -657,9 +663,10 @@ export const DSAR_TABLE_EXCLUSIONS: Readonly<Record<string, string>> = {
 /**
  * Test helper: union of every table the worker is aware of. Used by
  * the file-parse lint to assert the migration discovery set is
- * partitioned by allowlist + exclusions with no leftover.
+ * partitioned by both allowlists and exclusions with no leftover.
  */
 export const DSAR_TABLES_KNOWN: ReadonlySet<string> = new Set([
   ...Object.keys(DSAR_TABLE_ALLOWLIST),
+  ...Object.keys(DSAR_JOB_SNAPSHOT_ALLOWLIST),
   ...Object.keys(DSAR_TABLE_EXCLUSIONS),
 ]);

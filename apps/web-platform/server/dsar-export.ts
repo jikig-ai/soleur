@@ -69,6 +69,8 @@ import {
 } from "./notifications";
 import { createChildLogger } from "./logger";
 import {
+  CODEX_NOTICE_SNAPSHOT_TABLE,
+  DSAR_JOB_SNAPSHOT_ALLOWLIST,
   DSAR_TABLE_ALLOWLIST,
   type DsarTableSpec,
 } from "./dsar-export-allowlist";
@@ -115,11 +117,7 @@ export class CrossTenantViolation extends Error {
     expectedUserId: string,
     offendingUserId: string | null,
   ) {
-    super(
-      `Cross-tenant violation in table "${tableName}": ` +
-        `row owned by ${offendingUserId ?? "(no owner_id field)"} ` +
-        `appeared in a read scoped to ${expectedUserId}`,
-    );
+    super(`Cross-tenant violation in table "${tableName}"`);
     this.tableName = tableName;
     this.expectedUserId = expectedUserId;
     this.offendingUserId = offendingUserId;
@@ -346,6 +344,7 @@ interface TableExportResult {
   table: string;
   spec: DsarTableSpec;
   rows: Record<string, unknown>[];
+  fieldContext?: Readonly<Record<string, string>>;
   // Error-mode: if the read failed for any reason, the worker fails
   // the entire job loud rather than silently skipping a table (Art. 15
   // completeness).
@@ -353,6 +352,72 @@ interface TableExportResult {
   // Art. 15(4) author-only redaction count for this table (#4319).
   // Surfaced into manifest.redactions[] by buildArchiveToDisk.
   redactionCount?: number;
+}
+
+interface DsarNoticeClaim {
+  jobId: string;
+  userId: string;
+  workspaceId: string;
+  claimId: string;
+}
+
+function isSnapshotTimestamp(value: unknown): value is string {
+  return typeof value === "string" && Number.isFinite(Date.parse(value));
+}
+
+function isSnapshotGeneration(value: unknown): value is number | string {
+  if (typeof value === "number") return Number.isSafeInteger(value) && value > 0;
+  return typeof value === "string" && /^[1-9]\d{0,18}$/.test(value) &&
+    BigInt(value) <= BigInt("9223372036854775807");
+}
+
+export async function readDsarNoticeSnapshot(
+  { jobId, userId, workspaceId, claimId }: DsarNoticeClaim,
+  signal: AbortSignal,
+): Promise<TableExportResult> {
+  const table = CODEX_NOTICE_SNAPSHOT_TABLE;
+  const spec = DSAR_JOB_SNAPSHOT_ALLOWLIST[table];
+  const { data, error, status, statusText } = await createServiceClient()
+    .rpc("read_dsar_notice_snapshot", {
+      p_job_id: jobId,
+      p_user_id: userId,
+      p_workspace_id: workspaceId,
+      p_claim_id: claimId,
+    })
+    .abortSignal(signal);
+  if (error) {
+    throw new Error(`DSAR notice snapshot read failed: ${describeDbError(error, status, statusText)}`);
+  }
+  if (!Array.isArray(data)) throw new Error("DSAR notice snapshot unavailable");
+  const rows = data.map((row: unknown) => {
+    if (!isPlainObject(row)) throw new Error("DSAR invalid snapshot row");
+    assertReadScope([row], userId, table, { ownerField: spec.ownerField });
+    const {
+      conversation_id, workspace_id, member_user_id, auth_mode_generation,
+      workspace_member_created_at, issued_at, delivered_at, expires_at,
+    } = row;
+    if (
+      !isUuid(conversation_id) || !isUuid(workspace_id) ||
+      !isSnapshotGeneration(auth_mode_generation) ||
+      !isSnapshotTimestamp(workspace_member_created_at) || !isSnapshotTimestamp(issued_at) ||
+      (delivered_at !== null && !isSnapshotTimestamp(delivered_at)) || !isSnapshotTimestamp(expires_at)
+    ) {
+      throw new Error("DSAR invalid snapshot row");
+    }
+    return {
+      conversation_id, workspace_id, member_user_id, auth_mode_generation,
+      workspace_member_created_at, issued_at, delivered_at, expires_at,
+    };
+  });
+  return {
+    table,
+    spec,
+    rows,
+    fieldContext: {
+      auth_mode_generation: "Version of the conversation's authentication mode at issuance. Large versions are decimal strings to preserve precision.",
+      workspace_member_created_at: "Start time of the workspace membership associated with the notice.",
+    },
+  };
 }
 
 // Post-mig 059 audit (#4319 Phase 0.3): the messages_workspace_member_insert
@@ -1967,6 +2032,7 @@ export async function buildArchiveToDisk(
       table: t.table,
       article: t.spec.article,
       row_count: t.rows.length,
+      ...(t.fieldContext && { field_context: t.fieldContext }),
       rows: t.rows,
     });
     const buf = Buffer.from(json, "utf-8");
