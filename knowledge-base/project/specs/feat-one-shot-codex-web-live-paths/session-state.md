@@ -5250,3 +5250,25 @@
   production failure reporting remain open.
 - PR #9051 is still draft at `2cb8c6d98325` and GitHub main still ends at
   ordinal 188. The shared ledger and hosted services were outside the run.
+
+### Recovery continuation — 2026-11-29, SIGTERM and erasure before publication
+
+- The worker rehearsal now raises SIGTERM in the fixture process while
+  the first job is running. The signal handler sets a stop flag, so the
+  active archive can finish and the next claim stays pending until restart.
+  Both archives download. The fixture restores its original signal handler
+  after normal shutdown and after the missing-snapshot error.
+- A second control calls the disposable account erasure endpoint after
+  sealing the archive and before publication. Before the fix, the late
+  publisher tried to read the file already removed by erasure and raised
+  `FileNotFoundError`. The publisher now checks that the claimed job still
+  has an owner before reading the file. The old claim cannot publish.
+  Readback verifies snapshot and file absence, no publication pointer,
+  refusal of download, and an unaffected unrelated account.
+- These are fixture entry-point and local storage checks. The production
+  custom server lifecycle, hosted archive bounds and restore behavior,
+  original mailbox receipt with projection preservation, and verified
+  contracting-subject source remain open. All eight coupled tests passed
+  under pinned Node 22.23.4. PR #9051 remains draft and main still ends at
+  ordinal 188. No local migration changed and the shared ledger was outside
+  the rehearsal.

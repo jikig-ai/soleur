@@ -994,9 +994,12 @@ rulings preserve all six asks and keep #9051 draft with auto-merge off.
      PostgreSQL pointer and file authority. Preserve an unresolved attempt
      during a database outage, then delete the superseded attempt and publish
      a fresh archive under the replacement claim.
-   - [x] Exercise stop and restart in the disposable worker loop. Verify that
-     the active claim can finish, the queued job keeps its snapshot until
-     restart, and a missing snapshot creates no archive attempt.
+   - [x] Exercise SIGTERM and restart in the disposable worker loop. Verify
+     that the active claim can finish, the queued job keeps its snapshot
+     until restart, and a missing snapshot creates no archive attempt.
+   - [x] Erase the account after staging an archive and before publishing.
+     Verify that the old claim cannot publish, the snapshot and sealed file
+     are removed, and an unrelated account remains intact.
    - [ ] Prove fenced archive publication, the read and deletion lifecycle,
      and startup/shutdown under the November 28 ADR-028 ruling before
      enabling the worker.

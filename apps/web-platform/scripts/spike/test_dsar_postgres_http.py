@@ -6,8 +6,8 @@ from io import BytesIO
 import json
 from pathlib import Path
 from shutil import copytree
+from signal import SIGTERM, getsignal, raise_signal
 import tempfile
-from threading import Event
 import unittest
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
@@ -106,48 +106,42 @@ class PostgresHttpTest(unittest.TestCase):
                 self.assertEqual(app.job(legacy)["status"], "expired")
                 self.assertEqual(app.job(snapshot)["status"], "completed")
 
-    def test_worker_stop_finishes_active_claim_and_restart_takes_pending_job(self):
+    def test_worker_sigterm_finishes_active_claim_and_restart_takes_pending_job(self):
         with tempfile.TemporaryDirectory(prefix="dsar-worker-stop-") as scratch:
-            with Lifecycle(Path(scratch)) as app, ThreadPoolExecutor(1) as worker:
+            with Lifecycle(Path(scratch)) as app:
                 self.url = app.url
                 first = self.admit()
                 app.elapse_admission_limit()
                 second = self.admit()
-                entered, release, stop = Event(), Event(), Event()
+                previous_handler = getsignal(SIGTERM)
                 write_claimed = app.write_claimed
 
-                def pause_assembly(job, claim):
+                def stop_during_first_claim(job, claim):
                     self.assertEqual(job, first)
-                    entered.set()
-                    if not release.wait(timeout=15):
-                        raise TimeoutError("test did not release active claim")
+                    self.assertEqual(app.job(first)["status"], "running")
+                    self.assertEqual(app.job(second)["status"], "pending")
+                    self.assertIsNot(getsignal(SIGTERM), previous_handler)
+                    raise_signal(SIGTERM)
                     return write_claimed(job, claim)
 
-                with patch.object(app, "write_claimed", side_effect=pause_assembly):
-                    active = worker.submit(app.run_worker, stop)
-                    try:
-                        self.assertTrue(entered.wait(timeout=15))
-                        self.assertEqual(app.job(first)["status"], "running")
-                        self.assertEqual(app.job(second)["status"], "pending")
-                    finally:
-                        stop.set()
-                        release.set()
-                    active.result(timeout=20)
+                with patch.object(app, "write_claimed", side_effect=stop_during_first_claim):
+                    app.run_worker_until_sigterm()
+                self.assertIs(getsignal(SIGTERM), previous_handler)
                 self.assertEqual(app.job(first)["status"], "completed")
                 self.assertFalse(app.has_snapshot(first))
                 self.assertEqual(app.job(second)["status"], "pending")
                 self.assertIsNone(app.job(second)["claim_id"])
                 self.assertTrue(app.has_snapshot(second))
 
-                restart_stop = Event()
-
                 def stop_on_restarted_claim(job, claim):
                     self.assertEqual(job, second)
-                    restart_stop.set()
+                    self.assertIsNot(getsignal(SIGTERM), previous_handler)
+                    raise_signal(SIGTERM)
                     return write_claimed(job, claim)
 
                 with patch.object(app, "write_claimed", side_effect=stop_on_restarted_claim):
-                    app.run_worker(restart_stop)
+                    app.run_worker_until_sigterm()
+                self.assertIs(getsignal(SIGTERM), previous_handler)
                 self.assertEqual(self.request("GET", f"/jobs/{first}/download")[0], 200)
                 self.assertEqual(self.request("GET", f"/jobs/{second}/download")[0], 200)
 
@@ -157,10 +151,12 @@ class PostgresHttpTest(unittest.TestCase):
                 self.url = app.url
                 job = self.admit()
                 app.query(f"DELETE FROM public.dsar_notice_snapshots WHERE job_id = {uid(job)};")
+                previous_handler = getsignal(SIGTERM)
 
                 with self.assertRaisesRegex(Refused, "DSAR notice snapshot unavailable"):
-                    app.run_worker(Event())
+                    app.run_worker_until_sigterm()
 
+                self.assertIs(getsignal(SIGTERM), previous_handler)
                 self.assertEqual(app.job(job)["status"], "running")
                 self.assertIsNotNone(app.job(job)["claim_expires_at"])
                 self.assertEqual(app.query(f"""
@@ -168,6 +164,27 @@ class PostgresHttpTest(unittest.TestCase):
                 """), "0")
                 self.assertEqual(list(app.volume.iterdir()), [])
                 self.assertEqual(self.request("GET", f"/jobs/{job}/download")[0], 410)
+
+    def test_erasure_before_publication_refuses_sealed_archive(self):
+        with tempfile.TemporaryDirectory(prefix="dsar-worker-erasure-") as scratch:
+            with Lifecycle(Path(scratch)) as app:
+                self.url = app.url
+                job = self.admit()
+                claim, attempt, content = app.write_one()
+                self.assertTrue(app.has_snapshot(job))
+                self.assertEqual(app.store.state(attempt), "sealed")
+
+                self.assertEqual(self.request("DELETE", "/account")[0], 204)
+                self.assertIsNone(app.publish(job, claim, attempt, content))
+                self.assertFalse(app.has_snapshot(job))
+                self.assertIsNone(app.job(job)["user_id"])
+                self.assertEqual(app.store.state(attempt), "cleaned")
+                self.assertFalse((app.volume / attempt).exists())
+                self.assertIsNone(app.query(f"""
+                    SELECT attempt FROM dsar_pointer_fixture.pointers WHERE job = {uid(job)};
+                """))
+                self.assertEqual(self.request("GET", f"/jobs/{job}/download")[0], 410)
+                self.assertTrue(app.account_exists(OTHER))
 
     def test_publication_recovers_lost_commit_response_and_superseded_attempt(self):
         with tempfile.TemporaryDirectory(prefix="dsar-publication-response-") as scratch:

@@ -5,9 +5,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import os
+from signal import SIGTERM, signal
 import subprocess
 from tempfile import TemporaryDirectory
-from threading import Event, Lock, Thread
+from threading import Lock, Thread
+from time import sleep
 from uuid import UUID, uuid4
 from urllib.parse import parse_qs, urlsplit
 
@@ -245,18 +247,27 @@ class Lifecycle:
         attempt, content = self.write_claimed(job, claim)
         return claim, attempt, content
 
-    def run_worker(self, stop: Event):
-        # A stop request closes the next claim boundary. Allow the current
-        # claim, including its bounded assembly and publication, to settle.
-        while not stop.is_set():
-            claim = str(uuid4())
-            job = self.new_claim(claim)
-            if job is None:
-                stop.wait(timeout=0.25)
-                continue
-            attempt, content = self.write_claimed(job, claim)
-            if self.publish(job, claim, attempt, content) != attempt:
-                raise Refused("worker could not publish its archive")
+    def run_worker_until_sigterm(self):
+        stopping = False
+
+        def request_stop(_signum, _frame):
+            nonlocal stopping
+            stopping = True
+
+        previous_handler = signal(SIGTERM, request_stop)
+        try:
+            # Finish work already claimed before stopping at the poll boundary.
+            while not stopping:
+                claim = str(uuid4())
+                job = self.new_claim(claim)
+                if job is None:
+                    sleep(0.25)
+                    continue
+                attempt, content = self.write_claimed(job, claim)
+                if self.publish(job, claim, attempt, content) != attempt:
+                    raise Refused("worker could not publish its archive")
+        finally:
+            signal(SIGTERM, previous_handler)
 
     def write_claimed(self, job, claim):
         row = self.job(job)
@@ -308,7 +319,8 @@ class Lifecycle:
 
     def publish(self, job, claim, attempt, content):
         with self.lock:
-            if self.job(job)["claim_id"] != claim:
+            row = self.job(job)
+            if row is None or row["user_id"] is None or row["claim_id"] != claim:
                 return None
             sealed_bytes = (self.volume / attempt).read_bytes()
             if content != sealed_bytes:
