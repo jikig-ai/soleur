@@ -2,61 +2,83 @@
 # Wiring suite for the bastion REPLACE route's reusable body (#12879, ADR-327 step 2b; CTO ruling Q-R4).
 #
 # The gate, boot-verify and readiness libraries have their own suites. THIS suite pins that the
-# workflow calls them the way their properties assume, in two ways:
+# workflow calls them the way their properties assume.
 #
-#   STRUCTURE, from the PARSED workflow (python3 -I + yaml.safe_load, the way GitHub reads it):
-#     1. the job's environment; no continue-on-error anywhere; no job-level if: (Q-R6); no shell:/defaults
-#        override; no run: block interpolates ${{ }} (so the bodies executed below are the bytes the
-#        runner executes)
-#     2. the full step list (a closed set) and the step order by id, Require main first
-#     3. the exact if: strings of the plan summary, toctou, boot_anchor, apply, verify, cancel_poweroff,
-#        record_pin, summary and cleanup steps; no step before the plan summary carries an if:
-#     4. a CLOSED set of terraform invocations: comment-stripped, every word `terraform` in any run: body
-#        or env:/with: value (any quoting, `"terraform"`, an assignment `tf=terraform`, -chdir= and flags in
-#        any order) is one reviewed (step, subcommand) pair; exactly one plan and one apply; the apply's
-#        only positional argument is "$PLAN_DIR/tfplan"; no mutating verb (destroy, import, taint, state
-#        rm|mv|push, -destroy, -refresh-only) anywhere
-#     5. every consumed steps.X.outputs.Y is written by step X (run text, the library it calls, or the
-#        composite action's outputs:); every steps.X.outcome names a real step
-#     8. the plan files (Q-R8): umask 077 in exactly the read, plan and toctou steps; every line naming
-#        tfplan is one reviewed line (nothing cats, jq-dumps or uploads it); the step `uses:` are a closed
-#        set (no upload-artifact); no ${{ runner.temp }} anywhere
-#   BEHAVIOUR, by EXECUTING the real step bodies (extracted from the parsed workflow) under `env -i`
-#   with a PATH that is ONLY a stub directory: stub terraform / doppler / curl / gh / ssh-keygen that
-#   record their argv and REFUSE (exit 64) any invocation they do not model (doppler only `-p soleur -c
-#   prd_terraform`; terraform show/apply only of the saved plan file), a whitelist of real coreutils and
-#   jq, and a fake workspace whose gate and stock libraries are recording stubs (boot-verify and
-#   bearer-curl are the real ones, so the TOCTOU re-read and the cancel power-off run their real code
-#   against the stub curl). Each step's environment is its OWN parsed env: (plus the workflow env:),
-#   with every ${{ }} expression resolved from ONE explicit context table (BASE_CTX, overridden per
-#   row with @expr=value); an expression missing from the table, or a harness value for a key the
-#   step's env: sets, refuses the run (RED). The harness supplies only runner and job env (GITHUB_*,
-#   RUNNER_TEMP, the GITHUB_ENV exports PLAN_DIR / CI_SSH_PUB / HCLOUD_TOKEN) and the stub knobs.
-#   GITHUB_ACTIONS is never set, so the libraries' test-only seams stay inert.
-#     6. the main-only, tier_b, confirm and pin refusals exit non-zero; the confirm text never reaches
-#        a workflow command; a gate ABORT and a stock refusal exit non-zero AND the stub log shows the
-#        gate was called; every TOCTOU refusal (servers changed, firewall re-read, Q-R3, a non-integer
-#        pre-apply id) exits non-zero and the success writes pre_ids from the FRESH read; the three
-#        private_key_* fields and HCLOUD_TOKEN are masked; the cancel step records the library's own
-#        verdict (Q-R7) in BOTH workflows, `failed` when the library cannot load; the summaries print
-#        one distinct line per cancel verdict (an unknown one included), the Q-R7 next-dispatch lines
-#        and go red on an unverified, empty or unrecognised outcome.
-#     L. the LIFECYCLE: every run: step of the job, in order, carrying GITHUB_ENV and step outputs as
-#        the runner does: terraform plan runs only in the plan step and apply only in the apply step
-#        (stub log, every step); no other terraform verb than the reviewed set; the read and plan files
-#        are mode 600 (umask 077); a synthetic secret seeded in the plan JSON reaches no step's output,
-#        summary, GITHUB_OUTPUT or GITHUB_ENV; the anchor is the current time; the always() cleanup
-#        deletes exactly the plan directory (a sibling under RUNNER_TEMP survives).
-#     7. mutation rows: one per wiring survivor the review found (SYNTHESIS section A and the round-1
-#        fix review) plus the Q-R3, Q-R6, Q-R7 and Q-R8 changes. Each edits a temp copy EXACTLY ONCE
-#        (proved: count == 1 and the copy differs) and must turn its named check RED; one row is
-#        labelled EQUIVALENT with its reason and must stay green. The unmutated control runs first.
+# WHAT IT GUARDS
+#   A. WRITES, by execution. Every step body this suite runs makes only the writes its step may make. The
+#      closed set: terraform apply (of the saved plan file, once) in apply; POST poweroff of the new server
+#      (once) in verify and cancel_poweroff; gh issue comment 9421 (once) in verify. Each step's terraform
+#      subcommands (init, plan, show, output, state list) and GITHUB_ENV names are closed too. run_step
+#      itself audits the stub logs after EVERY body, in every group and on every path (success, refusal,
+#      plan_only, gate ABORT, failed apply, cancel, summary arms), so no row can skip it (W-<group> lines).
+#      The stubs REFUSE what they do not model and log a marker the audit reads: terraform, doppler (only
+#      -p soleur -c prd_terraform, only running terraform), curl (a GET of the bastion's servers, a firewall
+#      or an action; the one POST above), gh, ssh-keygen, the named clients and interpreters, and any command
+#      with no stub (command_not_found_handle).
+#   B. The whole step order, under five scenarios: L success, LP plan_only, LG gate ABORT, LF apply failed
+#      (verify runs the REAL power-off code), LC cancelled during the apply. Each step runs when its parsed
+#      if: holds; the executed steps, their exits and the writes made are EXACT. GITHUB_ACTIONS is true.
+#   C. STRUCTURE, from the PARSED workflow (python3 -I + yaml.safe_load, the way GitHub reads it):
+#      S1 the job's environment; no continue-on-error; no job-level if: (Q-R6); no shell:/defaults; no
+#         run: block interpolates ${{ }} (so the bodies executed here are the bytes the runner executes)
+#      S2 the full step list, a closed set, and the order by id, Require main first
+#      S3 the exact if: strings; no if: before the plan summary
+#      S4 the closed set of terraform (step, subcommand) sites; one plan, one apply, the apply's only
+#         positional argument "$PLAN_DIR/tfplan"; no mutating verb
+#      S5 every consumed steps.X.outputs.Y is written by step X; every steps.X.outcome names a real step
+#      S8 the plan files (Q-R8): umask 077; every line naming tfplan is reviewed; the step uses: are closed
+#      S9 the shape a step cannot step outside of: exactly one job; the top-level keys, workflow env:, job
+#         keys (so no container:, job env:, services:), runs-on, step keys, step env: names and with: blocks
+#         are closed sets (so no BASH_ENV, PATH or checkout ref:); the sourced files are a closed list; the
+#         curl/gh/doppler/bc_curl/_bbv_*/api.hetzner.cloud sites and the count of the letters terraform per
+#         step are closed after quotes and backslashes are removed, in executed and unexecuted branches
+#         alike; no eval, exec, bash -c, interpreter, other client, absolute tool path, raw socket, PATH
+#         change, background job or ANSI-C word; every command word that is an expansion is reviewed; the
+#         GITHUB_*/RUNNER_*/CI variables a body reads are a closed set.
+#   D. REFUSALS and records, by execution: the main-only, tier_b, confirm and pin refusals; the confirm text
+#      never reaches a workflow command; gate ABORT and stock refusal stop the plan; every TOCTOU refusal and
+#      pre_ids from the FRESH read; the masks; the cancel step's own verdict (Q-R7) in BOTH workflows; the
+#      summaries' lines and red exits; mode 600 plan files; no plan secret printed; the anchor is now; the
+#      cleanup deletes exactly the plan directory.
+#   E. Mutation rows: each edits a temp copy EXACTLY ONCE (count == 1 and the copy differs) and must turn its
+#      named check RED; one row is labelled EQUIVALENT with its reason and must stay green.
+#
+# RESIDUALS: what it does NOT see, and what does
+#   1. A sourced helper file changed to write. The list of sourced files is pinned, their contents are not:
+#      bastion-host-replace-gate.sh, stock-preflight-gate.sh and tf-redact-random-ids.sh run here as fakes;
+#      bastion-boot-verify.sh, bearer-curl.sh and bastion-birth-readiness.sh run for real, on the paths taken
+#      here only. Covered by those libraries' own suites (test-bastion-host-replace-gate.sh,
+#      test-bastion-boot-verify.sh, the stock-gate suites) and code review.
+#   2. The composite ./.github/actions/infra-credentials and the two pinned actions are never run (the
+#      uses: pins are closed by S8). Covered by test-infra-privileged-tier-census.sh (the workflow
+#      credential and uses: scan) and code review.
+#   3. A command name ASSEMBLED AT RUN TIME that never appears as terraform, curl, gh, doppler or a name S9
+#      lists once quotes are removed, and is not the first word an expansion starts (for example
+#      `run() { "$@"; }; run "${a}${b}" ...`: the command word is an argument), in a branch NO row executes:
+#      a live answer the fixtures do not give, an environment value the harness does not set, a date or
+#      a random test. Covered by code review only. In an executed branch the stub logs see it.
+#   4. An absolute tool path built from parts ("/u${x}r/bin/...") bypasses the stub PATH even when executed;
+#      S9 sees only the literal spelling. Covered by code review only.
+#   5. A process that detaches AND closes the body's output, then writes after the step ends: S9 refuses the
+#      & operator and nohup/setsid/disown/coproc; another way to detach is for code review.
+#   6. File writes that are not GITHUB_ENV (outside the plan directory's delete row), and a body that reads
+#      the harness's own variables to hide from it (S9 refuses the STUB_ names only).
+#   7. bastion-host-create.yml: only its verify, cancel and summary bodies run here (the X rows), with the
+#      same audit. Its other steps and its structure are test-bastion-host-birth-gate.sh's, the terraform-target-parity suite's
+#      and the census's.
+#
+# HOW THE BODIES RUN. Extracted from the parsed workflow, under `env -i` with a PATH that is ONLY a stub
+# directory (a whitelist of real coreutils and jq, the stubs above) and a fake workspace. Each step's
+# environment is its OWN parsed env: (plus the workflow env:), with every ${{ }} resolved from ONE context
+# table (BASE_CTX, overridden per row with @expr=value); an expression missing from the table, or a harness
+# value for a key the step's env: sets, refuses the run (RED). The harness supplies only runner and job env
+# (GITHUB_*, RUNNER_TEMP, the GITHUB_ENV exports, HCLOUD_TOKEN) and the stub knobs.
 #
 # ANTI-VACUITY (ADR-193). The positive control, the control-is-GREEN verdict, the duplicate-id check
 # and the exact floors report by printf + exit 1, never through pass()/fail(). Every helper that owns
-# a verdict (v, vv, refused, run_step's refusals, mut, equiv, smut) is driven with a must-fail input
-# (CONTROLS) whose counters unwind with its subshell. Two suite-helper mutants (smut) run a mutated
-# COPY of this suite against a mutated workflow and must exit non-zero on the named control line.
+# a verdict (v, vv, refused, run_step's refusals, the write audit, mut, equiv, smut) is driven with a
+# must-fail input (CONTROLS) whose counters unwind with its subshell. Four suite-helper mutants (smut) run
+# a mutated COPY of this suite and must exit non-zero on the named control line.
 #
 # Run: bash tests/scripts/test-bastion-host-replace-workflow.sh
 # shellcheck disable=SC2016 # single-quoted programs and expected literals hold $-text on purpose
@@ -146,6 +168,8 @@ def extract(wf, job, outdir):
             fh.write(str(st["run"]))
         with open(os.path.join(outdir, k + ".wd"), "w") as fh:
             fh.write(str(st.get("working-directory") or ""))
+        with open(os.path.join(outdir, k + ".if"), "w") as fh:
+            fh.write(envstr(st.get("if")))
         with open(os.path.join(outdir, k + ".env"), "w") as fh:
             for ek, ev in (st.get("env") or {}).items():
                 fh.write("%s=%s\0" % (ek, envstr(ev)))
@@ -197,6 +221,62 @@ TFPLAN_LINES = [
     ('apply', 'stock_recovery_report bastion-host-replace "$PLAN_DIR/tfplan.json" --probe-state'),
 ]
 UMASK = [("read", "umask 077"), ("plan", "umask 077"), ("toctou", "umask 077")]
+
+# S9: the closed shape. Top-level keys (PyYAML reads `on` as True), the workflow env, the job keys, each
+# step's env keys, the with: blocks and the sourced files.
+TOP_KEYS = {"name", True, "permissions", "env", "jobs"}
+WF_ENV = {"TERRAFORM_VERSION": "1.10.5", "TF_VAR_terraform_version": "1.10.5", "INFRA_DIR": "apps/web-platform/infra"}
+JOB_KEYS = {"runs-on", "environment", "permissions", "timeout-minutes", "steps"}
+STEP_KEYS = {"name", "id", "if", "env", "uses", "with", "run", "working-directory"}
+STEP_ENV = {
+    "tier_b": "CRED_SOURCE", "validate": "CONFIRM_RAW EXPECTED_ID_RAW", "readiness": "SENTRY_ACTIONS_RO_TOKEN",
+    "n-verify-required-secrets-present": "DOPPLER_TOKEN_CHECK",
+    "n-extract-r2-backend-credentials-assert-sentry-dsn": "DOPPLER_CONFIG DOPPLER_PROJECT DOPPLER_TOKEN",
+    "plan": "DOPPLER_TOKEN EXPECTED_ID", "plan_summary": "COMMIT_SHA EXPECTED_ID PLAN_ONLY PLAN_OUTCOME",
+    "toctou": "EXPECTED_ID", "apply": "DOPPLER_TOKEN",
+    "verify": "APPLY_OUTCOME BOOT_TRAIL_SINCE GH_TOKEN PRE_IDS RUN_URL SENTRY_ACTIONS_RO_TOKEN",
+    "cancel_poweroff": "PRE_IDS", "record_pin": "DOPPLER_TOKEN SERVER_ID",
+    "summary": "APPLY_OUTCOME CANCEL_POWEROFF COMMENT_RESULT DOPPLER_TOKEN EXPECTED_ID PLAN_ONLY PLAN_OUTCOME POWEROFF_RESULT"
+               " PRE_IDS REASON RUN_STATUS SERVER_ID VERIFY_OUTCOME",
+}
+WITH = [{"terraform_version": "${{ env.TERRAFORM_VERSION }}", "terraform_wrapper": False},
+        {"doppler-token-infra-privileged": "${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}",
+         "doppler-token-legacy": "${{ secrets.DOPPLER_TOKEN }}"}]
+WSL, WTL = "${GITHUB_WORKSPACE}/scripts/lib/", "${GITHUB_WORKSPACE}/tests/scripts/lib/"
+SOURCES = Counter([("readiness", WSL + "bastion-birth-readiness.sh"), ("read", WSL + "bastion-boot-verify.sh"),
+                   ("plan", WTL + "tf-redact-random-ids.sh"), ("plan", WTL + "bastion-host-replace-gate.sh"),
+                   ("plan", WTL + "stock-preflight-gate.sh"), ("toctou", WSL + "bastion-boot-verify.sh"),
+                   ("apply", WTL + "tf-redact-random-ids.sh"), ("apply", WTL + "stock-preflight-gate.sh"),
+                   ("verify", WSL + "bastion-boot-verify.sh"), ("cancel_poweroff", WSL + "bastion-boot-verify.sh"),
+                   ("summary", WSL + "bastion-boot-verify.sh"), ("summary", WTL + "bastion-host-replace-gate.sh")])
+# `source X`, or `. X` where a command can start (not jq's `then . else`).
+SOURCE = re.compile(r"(?<![\w./-])source\s+(\S+)|(?:^|[;&|({!]|\b(?:then|do|else|if|while|until)\b)[ \t]*\.[ \t]+(?!else\b)(\S+)", re.M)
+# The network and write sites, and every mention of terraform, whatever branch they sit in. Read from the
+# text with every quote and backslash removed, so terra""form and cu\\rl are the words they run as.
+SITES = Counter({("read", "_bbv_servers_doc"): 1, ("toctou", "_bbv_servers_doc"): 1, ("toctou", "bc_curl"): 1,
+                 ("toctou", "api.hetzner.cloud"): 1, ("summary", "_bbv_servers_doc"): 1,
+                 ("verify", "bastion_boot_verify"): 1, ("cancel_poweroff", "_bbv_poweroff"): 1,
+                 ("n-extract-r2-backend-credentials-assert-sentry-dsn", "doppler secrets get"): 3,
+                 ("n-extract-r2-backend-credentials-assert-sentry-dsn", "doppler stderr: $(tr"): 1,
+                 ("plan", "doppler run --preserve-env"): 1, ("apply", "doppler run --preserve-env"): 1,
+                 ("record_pin", "doppler run --preserve-env"): 2, ("summary", "doppler run --preserve-env"): 1})
+SITE = re.compile(r"(?<![\w-])(?:bc_\w+|_bbv_\w+|_bc_\w+|bastion_boot_verify|gh(?![\w-])|curl(?![\w-])|doppler\s+\S+(?:\s+\S+)?|api\.hetzner\.cloud)")
+TF_MENTIONS = {"n-extract-r2-backend-credentials-assert-sentry-dsn": 5, "n-terraform-init": 1, "plan": 4, "apply": 2, "record_pin": 5, "summary": 2}
+# Words that run a command the sites above cannot name, other network or cloud clients, an absolute path to
+# a tool, a raw socket, a PATH change, a background job, an ANSI-C quoted word, the suite's own stub names.
+INDIRECT = re.compile(r"(?<![\w./-])(?:eval|exec|bash|sh|dash|zsh|ksh|python3?|perl|ruby|node|php|hcloud|tofu|opentofu|terragrunt|wget|nc|ncat|socat"
+                      r"|openssl|ssh|scp|rsync|git|aws|xargs|builtin|enable|trap|alias|compgen|type|hash|nohup|setsid|disown|coproc|timeout|sudo|find|env"
+                      r"|awk|sed|declare|mapfile|busybox)(?![\w.:-])|\bcommand\s+-|\bSTUB_|(?<![\w])PATH=|\bGITHUB_PATH\b|/dev/(?:tcp|udp)"
+                      r"|(?<![\w.}])/(?:usr|bin|sbin|opt|home|root|proc|snap|var)/|(?<![&>|<])&(?![&>\d])")
+ANSI_C = re.compile(r"\$'")
+# A command word that is itself an expansion. Every reviewed site is an operand, not a command: a [[ ]] test,
+# jq text, or the argument of rm -rf --.
+EXPANDED = re.compile(r"(?:^|[;|&!{(]|\b(?:then|do|else|if|while|until)\b|\s--)[ \t]*\"?\$[\w({][^\n]{0,24}", re.M)
+EXPANDED_OK = Counter([("cleanup", '& "${PLAN_DIR}" == "${RUNNER_'), ("cleanup", '-- "${PLAN_DIR}"'),
+                       ("record_pin", '! "$fp" =~ ^SHA256:[A-Za-z0-9'), ("record_pin", '! "$ip" =~ ^10\\.0\\.1\\.[0-9]{1'),
+                       ("toctou", "($a[0] | p) == ($b[0] | p)'"), ("toctou", '| "$(jq \'.servers | length\' "'),
+                       ("toctou", '| $s == [] or ($pin != "none')])
+RUNNER_ENV = {"GITHUB_REF", "GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "GITHUB_WORKSPACE", "RUNNER_TEMP"}
 
 def tf_sub(rest):
     toks = rest.lstrip("'\"").split()
@@ -341,6 +421,37 @@ def structural(wf, cwf, repo):
     rt = [x for x in walk_strings(doc) if "runner.temp" in x]
     emit("S8-no-runner-temp-expression", bool(steps) and not rt, repr(rt))
 
+    # S9: the shape a step cannot step outside of.
+    top_ok = isinstance(doc, dict) and set(doc) == TOP_KEYS and doc.get("env") == WF_ENV and list(doc.get("jobs") or {}) == ["bastion_host_replace"]
+    emit("S9-one-job-closed-top-level", top_ok, "keys %r env %r jobs %r" % (sorted(map(str, doc or {})), (doc or {}).get("env"), list((doc or {}).get("jobs") or {})))
+    emit("S9-job-keys-closed", set(job) == JOB_KEYS and job.get("runs-on") == "ubuntu-24.04", "keys %r runs-on %r" % (sorted(job), job.get("runs-on")))
+    skeys = sorted({k for s in steps for k in s} - STEP_KEYS)
+    senv = {k: " ".join(sorted(map(str, s["env"]))) for k, s in zip(keys, steps) if s.get("env")}
+    withs = [s["with"] for s in steps if "with" in s]
+    emit("S9-step-keys-closed", bool(steps) and not skeys and senv == STEP_ENV and withs == WITH,
+         "step keys %r; env %r; with %r" % (skeys, sorted(set(senv.items()) ^ set(STEP_ENV.items())), withs if withs != WITH else "ok"))
+    src, sit, tfm, ind, exp, renv = Counter(), Counter(), {}, [], Counter(), set()
+    for k, s in zip(keys, steps):
+        text = logical(strip(s.get("run")))
+        bare = re.sub(r"[\"'\\]", "", text)
+        for m in SOURCE.finditer(bare):
+            src[(k, m.group(1) or m.group(2))] += 1
+        for m in SITE.finditer(bare):
+            sit[(k, re.sub(r"\s+", " ", m.group(0)))] += 1
+        if bare.count("terraform"):
+            tfm[k] = bare.count("terraform")
+        ind += [(k, m.group(0)) for m in INDIRECT.finditer(bare)] + [(k, m.group(0)) for m in ANSI_C.finditer(text)]
+        for m in EXPANDED.finditer(text):
+            exp[(k, re.sub(r"\s+", " ", m.group(0).strip()))] += 1
+        renv |= set(re.findall(r"(?<![\w])(?:GITHUB_\w+|RUNNER_\w+|ACTIONS_\w+|CI(?!\w))", text))
+    d9 = lambda got, want: sorted((got - want).items()) + sorted(("missing", k) for k in (want - got))
+    emit("S9-sources-closed", bool(steps) and src == SOURCES, repr(d9(src, SOURCES)))
+    emit("S9-network-sites-closed", bool(steps) and sit == SITES, repr(d9(sit, SITES)))
+    emit("S9-terraform-mentions-closed", tfm == TF_MENTIONS, "mentions per step %r" % sorted(set(tfm.items()) ^ set(TF_MENTIONS.items())))
+    emit("S9-no-indirection", bool(steps) and not ind, repr(ind))
+    emit("S9-no-expanded-command", bool(steps) and exp == EXPANDED_OK, repr(d9(exp, EXPANDED_OK)))
+    emit("S9-runner-env-closed", renv == RUNNER_ENV, "runner variables %r" % sorted(renv ^ RUNNER_ENV))
+
 def once(src, dst, code):
     s = open(src).read()
     g = {"re": re, "s": s, "n": None}
@@ -408,7 +519,13 @@ case "\$sub" in
     printf 'TFSUB state %s\n' "\${rest[0]:-}" >> "\$STUB_LOG"
     [[ "\${rest[0]:-}" == list && \${#rest[@]} -eq 1 ]] || refuse "state \${rest[*]}"
     printf '%s\n' "\${STUB_STATE_LIST:-hcloud_server.bastion}" ;;
-  output) printf 'TFSUB output\n' >> "\$STUB_LOG"; exit 1 ;;
+  output)
+    printf 'TFSUB output\n' >> "\$STUB_LOG"
+    case "\${rest[*]}" in
+      "-raw bastion_ssh_host_key_fingerprint") printf 'SHA256:%s' AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK ;;
+      "-raw bastion_private_ip") printf '10.0.1.70' ;;
+      *) refuse "output \${rest[*]}" ;;
+    esac ;;
   *) printf 'TFSUB %s\n' "\$sub" >> "\$STUB_LOG"; refuse "\$sub" ;;
 esac
 EOF
@@ -429,6 +546,7 @@ if [[ "\${1:-}" == run ]]; then
   done
   [[ "\$proj" == soleur && "\$cfg" == prd_terraform && "\${1:-}" == -- ]] || refuse "run -p '\$proj' -c '\$cfg'"
   shift
+  [[ "\${1:-}" == terraform ]] || refuse "run -- \${1:-} (only terraform is modeled)"
   exec "\$@"
 fi
 if [[ "\${1:-} \${2:-} \${4:-}" == "secrets get --plain" && \$# -eq 4 ]]; then
@@ -438,48 +556,71 @@ if [[ "\${1:-} \${2:-} \${4:-}" == "secrets get --plain" && \$# -eq 4 ]]; then
 fi
 refuse "\$*"
 EOF
+# gh: only the not-ready comment on #9421, only from the verify step. ssh-keygen: only the ephemeral key.
 cat > "$STUB/gh" <<EOF
 #!${BASH_BIN}
-printf 'gh' >> "\$STUB_LOG"; printf ' %s' "\$@" >> "\$STUB_LOG"; printf '\n' >> "\$STUB_LOG"
+refuse() { printf 'GHREFUSED %s\n' "\${*//\$'\n'/ }" >> "\$STUB_LOG"; echo "stub gh: refused" >&2; exit 64; }
+[[ "\${1:-} \${2:-} \${3:-}" == "issue comment 9421" && "\${STUB_STEP:-}" == verify ]] || refuse "\$*"
+all="\$*"; shift 3
+[[ "\${1:-}" != --repo ]] || shift 2
+[[ "\${1:-}" == --body && \$# -eq 2 ]] || refuse "\$all"
+printf 'gh issue comment 9421\n' >> "\$STUB_LOG"
 EOF
 cat > "$STUB/ssh-keygen" <<EOF
 #!${BASH_BIN}
-printf 'ssh-keygen' >> "\$STUB_LOG"; printf ' %s' "\$@" >> "\$STUB_LOG"; printf '\n' >> "\$STUB_LOG"
+[[ "\$*" == "-t ed25519 -f /tmp/ci_ssh_key -N  -q" ]] || { printf 'CMDREFUSED ssh-keygen %s\n' "\${*//\$'\n'/ }" >> "\$STUB_LOG"; exit 64; }
+printf 'ssh-keygen %s\n' "\$*" >> "\$STUB_LOG"
 EOF
+# curl: only the argv bearer-curl.sh sends for the modeled requests. A GET of the bastion's servers, a
+# firewall or an action; and the one write, POST poweroff, only from the verify and cancel_poweroff steps.
 cat > "$STUB/curl" <<EOF
 #!${BASH_BIN}
 out="" w="" url="" method=GET cfg=""
+refuse() { printf 'CURLREFUSED %s\n' "\${*//\$'\n'/ }" >> "\$STUB_LOG"; echo "stub curl: refused \$* (not a modeled request)" >&2; exit 64; }
 while [[ \$# -gt 0 ]]; do
   case "\$1" in
-    -o) out="\$2"; shift 2 ;;
-    -w) w="\$2"; shift 2 ;;
-    -X) method="\$2"; shift 2 ;;
-    --config) cfg="\$2"; shift 2 ;;
-    --max-time|--noproxy) shift 2 ;;
-    https://*) url="\$1"; shift ;;
-    *) shift ;;
+    --disable|-sS) shift ;;
+    -o|-w|-X|--config|--max-time|--noproxy)
+      [[ \$# -ge 2 ]] || refuse "\$1 without a value"
+      case "\$1" in -o) out="\$2" ;; -w) w="\$2" ;; -X) method="\$2" ;; --config) cfg="\$2" ;; esac
+      shift 2 ;;
+    https://*) [[ -z "\$url" ]] || refuse "a second URL"; url="\$1"; shift ;;
+    *) refuse "argument \$1" ;;
   esac
 done
 auth=no
-if [[ "\$cfg" == - ]] && grep -q '^header = "Authorization: Bearer ' ; then auth=yes; fi
-printf 'curl %s %s auth=%s\n' "\$method" "\$url" "\$auth" >> "\$STUB_LOG"
+if [[ "\$cfg" == - ]]; then
+  if grep -q '^header = "Authorization: Bearer ' ; then auth=yes; fi
+elif [[ -n "\$cfg" ]]; then refuse "--config \$cfg"; fi
 body_file="" body='{}' code=404
-case "\$method \$url" in
-  "GET https://api.hetzner.cloud/v1/servers?name=soleur-bastion") body_file="\${STUB_SERVERS:-}"; code="\${STUB_SERVERS_CODE:-200}" ;;
-  "GET https://api.hetzner.cloud/v1/firewalls/"*) body_file="\${STUB_FW:-}"; code="\${STUB_FW_CODE:-200}" ;;
-  "POST https://api.hetzner.cloud/v1/servers/"*"/actions/poweroff") body='{"action":{"id":7}}'; code=201 ;;
-  "GET https://api.hetzner.cloud/v1/actions/7") body='{"action":{"status":"success"}}'; code=200 ;;
-esac
+re_fw='^https://api\.hetzner\.cloud/v1/firewalls/[0-9]+\$' re_po='^https://api\.hetzner\.cloud/v1/servers/[0-9]+/actions/poweroff\$'
+if [[ "\$method" == GET && "\$url" == "https://api.hetzner.cloud/v1/servers?name=soleur-bastion" ]]; then body_file="\${STUB_SERVERS:-}"; code="\${STUB_SERVERS_CODE:-200}"
+elif [[ "\$method" == GET && "\$url" =~ \$re_fw ]]; then body_file="\${STUB_FW:-}"; code="\${STUB_FW_CODE:-200}"
+elif [[ "\$method" == GET && "\$url" == "https://api.hetzner.cloud/v1/actions/7" ]]; then body='{"action":{"status":"success"}}'; code=200
+elif [[ "\$method" == POST && "\$url" =~ \$re_po ]] && [[ "\${STUB_STEP:-}" == verify || "\${STUB_STEP:-}" == cancel_poweroff ]]; then body='{"action":{"id":7}}'; code=201
+else refuse "\$method \$url"; fi
+printf 'curl %s %s auth=%s\n' "\$method" "\$url" "\$auth" >> "\$STUB_LOG"
 [[ -n "\$body_file" && -f "\$body_file" ]] && body="\$(cat "\$body_file")"
 if [[ -n "\$out" ]]; then printf '%s' "\$body" > "\$out"; else printf '%s' "\$body"; fi
 printf '%b' "\${w//%\{http_code\}/\$code}"
 EOF
+# Every other client or interpreter a step could reach for is a refusal in the log, by name; a command
+# with no stub at all is caught by the command_not_found_handle run_step exports.
+for t in hcloud tofu terragrunt wget nc socat openssl ssh scp rsync git aws bash sh dash python python3 perl ruby node sudo timeout xargs nohup setsid find; do
+  cat > "$STUB/$t" <<EOF
+#!${BASH_BIN}
+printf 'CMDREFUSED $t %s\n' "\${*//\$'\n'/ }" >> "\$STUB_LOG"; echo "stub $t: refused (not a modeled command)" >&2; exit 64
+EOF
+  chmod +x "$STUB/$t"
+done
 chmod +x "$STUB/terraform" "$STUB/doppler" "$STUB/gh" "$STUB/ssh-keygen" "$STUB/curl"
 
 mkws() { # <dir> <real|stubbv|broken>: a fake GITHUB_WORKSPACE
   local ws="$1"
   mkdir -p "$ws/scripts/lib" "$ws/tests/scripts/lib" "$ws/apps/web-platform/infra"
   ln -s "$REPO/scripts/lib/bearer-curl.sh" "$ws/scripts/lib/bearer-curl.sh"
+  ln -s "$REPO/scripts/lib/bastion-birth-readiness.sh" "$ws/scripts/lib/bastion-birth-readiness.sh"
+  ln -s "$REPO/apps/web-platform/infra/bastion-cloud-init.yml" "$ws/apps/web-platform/infra/bastion-cloud-init.yml"
   case "$2" in
     real) ln -s "$REPO/scripts/lib/bastion-boot-verify.sh" "$ws/scripts/lib/bastion-boot-verify.sh" ;;
     stubbv) printf '%s\n' 'bastion_boot_verify() { printf "boot_verify %s: %s\n" "$#" "$*" >> "$STUB_LOG"; return "${STUB_BV_RC:-0}"; }' \
@@ -583,6 +724,55 @@ newpd() { # <saved-servers-doc> [plan-json]: a fresh plan directory holding the 
   cp "${2:-$FX/plan.json}" "$PD/tfplan.json"
   printf 'STUB-PLANFILE' > "$PD/tfplan"
 }
+# THE WRITE AUDIT. run_step calls it after every executed body, so no row and no path can skip it. Each stub
+# log line must be one this table knows: a refusal marker, an unknown line, a terraform subcommand outside
+# the step's own (or more often than the step runs it), a request or comment outside the steps allowed to
+# write, or a GITHUB_ENV name the step does not own is a violation. AUD_WRITES lists the writes made.
+# aud_line prints the group's one verdict, RED also when a body ran unaudited or none ran.
+declare -A TF_MAX=([n-terraform-init:init]=1 [plan:plan]=1 [plan:show]=2 [apply:apply]=1 [record_pin:output]=2 [summary:state_list]=1)
+declare -A TF_MAX_NONE=()
+AUD_RUNS=0 AUD_DONE=0 AUD_BAD="" AUD_WRITES="" AUD_WF=replace
+aud_reset() { AUD_RUNS=0 AUD_DONE=0 AUD_BAD="" AUD_WRITES=""; }
+aud_bad() { AUD_BAD+="$1: ${2:0:120}; "; }
+audit_step() { # <key>: read the stub log and GITHUB_ENV of the body that just ran
+  local key="$1" line sub max
+  local -A seen=()
+  [[ -f "$LOG" ]] || aud_bad "$key" "the stub log is gone"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    case "$line" in
+      "TFSUB "*)
+        sub="${line#TFSUB }"; sub="$key:${sub// /_}"; seen[$sub]=$(( ${seen[$sub]:-0} + 1 ))
+        if [[ "$AUD_WF" == replace ]]; then max="${TF_MAX[$sub]:-0}"; else max="${TF_MAX_NONE[$sub]:-0}"; fi
+        (( seen[$sub] <= max )) || aud_bad "$key" "terraform ${line#TFSUB } (run ${seen[$sub]}, allowed ${max})"
+        case "$sub" in *:apply|*:destroy) AUD_WRITES+="$key:terraform_${sub#*:} " ;; esac ;;
+      "curl GET https://"*) ;;
+      "curl POST https://api.hetzner.cloud/v1/servers/222/actions/poweroff auth=yes") # 222: the fixtures' new server, never the pre-apply 111
+        AUD_WRITES+="$key:poweroff_222 "
+        seen[poweroff]=$(( ${seen[poweroff]:-0} + 1 ))
+        [[ ( "$key" == verify || "$key" == cancel_poweroff ) && "${seen[poweroff]}" -eq 1 ]] || aud_bad "$key" "$line" ;;
+      "gh issue comment 9421")
+        AUD_WRITES+="$key:gh_comment_9421 "
+        seen[gh]=$(( ${seen[gh]:-0} + 1 ))
+        [[ "$key" == verify && "${seen[gh]}" -eq 1 ]] || aud_bad "$key" "$line" ;;
+      terraform\ *|doppler\ *|ssh-keygen\ *) ;;
+      gate\ *|stock\ *|stock_abort_closing\ *|stock_recovery_report\ *|next_dispatch\ *|boot_verify\ *) ;;
+      *) aud_bad "$key" "$line" ;;
+    esac
+  done < <(cat "$LOG" 2>/dev/null)
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    case "$key:${line%%=*}" in
+      n-generate-*:CI_SSH_PUB|n-extract-*:AWS_ACCESS_KEY_ID|n-extract-*:AWS_SECRET_ACCESS_KEY|read:PLAN_DIR) ;;
+      *) aud_bad "$key" "GITHUB_ENV ${line}" ;;
+    esac
+  done < <(cat "$GE" 2>/dev/null)
+  AUD_DONE=$((AUD_DONE + 1))
+}
+aud_line() { # <id suffix>
+  local r=0
+  [[ "$AUD_RUNS" -gt 0 && "$AUD_DONE" -eq "$AUD_RUNS" && -z "$AUD_BAD" ]] || r=1
+  vv "W-$1" "$r" "(bodies run ${AUD_RUNS}, audited ${AUD_DONE}; not allowed: ${AUD_BAD:-none})"
+}
+NOTFOUND="() { printf 'CMDREFUSED %s\n' \"\${*//\$'\n'/ }\" >> \"\$STUB_LOG\"; return 127; }"
 run_step() { # <key> <ws> [@expr=value | @!expr | VAR=value]...: run the extracted step body as the runner would
   local key="$1" ws="$2" script a rec k cwd
   local -a extras=() envs=()
@@ -614,10 +804,12 @@ run_step() { # <key> <ws> [@expr=value | @!expr | VAR=value]...: run the extract
   subst "$(cat "$STEPS/$key.wd")" || { echo "HARNESS: unstubbed expression '${SUBST_BAD}' in ${key}'s working-directory" > "$OUT"; RS_RC=125; return 0; }
   cwd="$ws${SUBST_OUT:+/$SUBST_OUT}"
   [[ -d "$cwd" ]] || { echo "HARNESS: ${key}'s working-directory '${SUBST_OUT}' is not in the fake workspace" > "$OUT"; RS_RC=124; return 0; }
-  RS_OK=1
-  (cd "$cwd" && env -i PATH="$STUB" HOME="$WORK/home" GITHUB_WORKSPACE="$ws" GITHUB_OUTPUT="$GO" GITHUB_STEP_SUMMARY="$GS" \
-    GITHUB_ENV="$GE" RUNNER_TEMP="$RT" STUB_LOG="$LOG" "${extras[@]}" "${envs[@]}" "$BASH_BIN" -e "$script") > "$OUT" 2>&1
-  RS_RC=$?
+  RS_OK=1; AUD_RUNS=$((AUD_RUNS + 1))
+  # The pipe through cat waits for any process the body left behind that still holds its output.
+  (cd "$cwd" && env -i PATH="$STUB" "BASH_FUNC_command_not_found_handle%%=$NOTFOUND" STUB_STEP="$key" HOME="$WORK/home" GITHUB_WORKSPACE="$ws" GITHUB_OUTPUT="$GO" GITHUB_STEP_SUMMARY="$GS" \
+    GITHUB_ENV="$GE" RUNNER_TEMP="$RT" STUB_LOG="$LOG" "${extras[@]}" "${envs[@]}" "$BASH_BIN" -e "$script") 2>&1 | cat > "$OUT"
+  RS_RC="${PIPESTATUS[0]}"
+  audit_step "$key"
 }
 v() { # <check-id> <0|1 condition rc> [detail]: one verdict line for a step run (RED when the harness refused it)
   if [[ "$2" -eq 0 && "$RS_OK" -eq 1 ]]; then echo "OK $1"; else echo "RED $1 rc=${RS_RC} ${3:-} $(tr '\n' ' ' < "$OUT" | head -c 300)"; fi
@@ -636,10 +828,11 @@ po_line() { awk 'p { print; exit } /^A green run means/ { p = 1 }' "$GS"; }
 analyze() {
   local rwf="$1" cwf="$2" g groups
   shift 2
-  groups="${*:-S M T V R P A Q B C D X L}"
+  groups="${*:-S M T V R P A Q B C D X L LP LG LF LC}"
   STEPS="$WORK/steps.$$.$RANDOM"
   rm -rf -- "$STEPS"; python3 -I "$PY" extract "$rwf" bastion_host_replace "$STEPS" 2>/dev/null || true
   for g in $groups; do
+    aud_reset; AUD_WF=replace
     case "$g" in
       S) python3 -I "$PY" structural "$rwf" "$cwf" "$REPO" 2>&1 || echo "RED S-crash structural analyzer crashed" ;;
       M) run_step require_main "$WS" GITHUB_REF=refs/heads/feat-x
@@ -759,15 +952,16 @@ analyze() {
       D) summary_rows ;;
       X) local XSTEPS="$WORK/xsteps.$$.$RANDOM" keep="$STEPS"
          python3 -I "$PY" extract "$cwf" bastion_host_create "$XSTEPS" 2>/dev/null || true
-         STEPS="$XSTEPS"
+         STEPS="$XSTEPS"; AUD_WF=create
          cancel_rows X "$WS" steps.preids.outputs.pre_ids
          run_step verify "$WSV" @steps.apply.outcome=failure STUB_BV_RC=1
          [[ "$RS_RC" -eq 1 ]] && grep -qxF "boot_verify 4: 1700000000 failure bastion-host-create 111" "$LOG"
          v X-verify-passes-four-args-and-its-rc $?
          cancel_lines X
          STEPS="$keep" ;;
-      L) lifecycle_rows ;;
+      L|LP|LG|LF|LC) scenario_rows "$g" ;;
     esac
+    [[ "$g" == S ]] || aud_line "$g"
   done
 }
 cancel_rows() { # <prefix> <ws> <pre-ids expression>: the cancel step records the library's own verdict (Q-R7)
@@ -834,25 +1028,68 @@ summary_rows() { # the replace summary's next-dispatch lines (Q-R7) and its red 
   v D-red-empty-outcome $?
   cancel_lines D
 }
-# ── The lifecycle: EVERY run: step in order, as the runner carries GITHUB_ENV and step outputs ──
-# The composite credential loader is not a run: step; its exports are the table's
-# steps.creds.outputs.source and the job env HCLOUD_TOKEN. The verify step runs against the recording
-# boot-verify stub (the real one polls Sentry); every other step runs the real libraries.
-TF_LOG_ALLOWED=" n-terraform-init:init plan:plan plan:show apply:apply record_pin:output summary:state_list "
-lifecycle_rows() {
-  local key ws line k r pdl="" mode_read="" mode_plan="" seeded=1 notrun="" now epoch
-  local -A job=([HCLOUD_TOKEN]=synthetichcloudtoken0 [GITHUB_REF]=refs/heads/main) lctx=()
-  local -a args
+# ── The scenarios: the run: steps in order, as the runner carries GITHUB_ENV, step outputs and if: ──
+#   L success; LP plan_only=true; LG the gate ABORTs; LF the apply fails (verify runs the REAL boot-verify
+#   library, which has no reader here and so powers the new server off); LC cancelled during the apply.
+# Each runs exactly the steps whose parsed if: holds (an if: text outside step_runs' table is RED), asserts
+# the executed steps with their exits ("!" = non-zero), and that the writes made are EXACTLY the listed ones.
+# GITHUB_ACTIONS and CI are true, as on a runner. The composite credential loader is not a run: step; its
+# exports are the table's steps.creds.outputs.source and the job env HCLOUD_TOKEN. In L the verify step runs
+# against the recording boot-verify stub (the real one polls Sentry for a ready verdict).
+PREP="require_main tier_b validate readiness n-generate-ephemeral-ssh-public-key-for-var-ssh-ke n-verify-required-secrets-present n-extract-r2-backend-credentials-assert-sentry-dsn n-terraform-init read"
+declare -A SC_STEPS=(
+  [L]="$PREP plan plan_summary toctou boot_anchor apply verify record_pin summary cleanup"
+  [LP]="$PREP plan plan_summary summary cleanup"
+  [LG]="$PREP plan! plan_summary summary cleanup"
+  [LF]="$PREP plan plan_summary toctou boot_anchor apply! verify! summary cleanup"
+  [LC]="$PREP plan plan_summary toctou boot_anchor apply cancel_poweroff summary cleanup")
+declare -A SC_WRITES=(
+  [L]="apply:terraform_apply " [LP]="" [LG]=""
+  [LF]="apply:terraform_apply verify:poweroff_222 verify:gh_comment_9421 "
+  [LC]="apply:terraform_apply cancel_poweroff:poweroff_222 ")
+step_runs() { # <key> <failed> <cancelled> <plan_only> <apply outcome> <verify outcome>: 0 runs, 1 skipped, 2 an if: outside the table
+  local failed="$2" cancelled="$3" po="$4" ao="$5" vo="$6" c
+  c="$(cat "$STEPS/$1.if" 2>/dev/null)"
+  case "$c" in
+    "") [[ "$failed" -eq 0 && "$cancelled" -eq 0 ]] ;;
+    "always()") return 0 ;;
+    "inputs.plan_only != true") [[ "$failed" -eq 0 && "$cancelled" -eq 0 && "$po" != true ]] ;;
+    "\${{ !cancelled() && (steps.apply.outcome == 'success' || steps.apply.outcome == 'failure') && inputs.plan_only != true }}")
+      [[ "$cancelled" -eq 0 && ( "$ao" == success || "$ao" == failure ) && "$po" != true ]] ;;
+    "\${{ cancelled() && steps.apply.outcome != 'skipped' && steps.verify.outcome != 'success' && inputs.plan_only != true }}")
+      [[ "$cancelled" -eq 1 && "$ao" != skipped && "$vo" != success && "$po" != true ]] ;;
+    "\${{ !cancelled() && steps.verify.outcome == 'success' }}") [[ "$cancelled" -eq 0 && "$vo" == success ]] ;;
+    *) return 2 ;;
+  esac
+}
+scenario_rows() { # <L|LP|LG|LF|LC>
+  local g="$1" key ws line k r rr pdl="" mode_read="" mode_plan="" seeded=1 notrun="" ran="" now epoch srv
+  local po=false failed=0 cancelled=0
+  local -A job=([HCLOUD_TOKEN]=synthetichcloudtoken0 [GITHUB_REF]=refs/heads/main [GITHUB_ACTIONS]=true [CI]=true) lctx=()
+  local -a args knobs=()
   local tf="$WORK/life-tf.$RANDOM" all="$WORK/life-out.$RANDOM"
   : > "$tf"; : > "$all"
+  case "$g" in
+    LP) po=true ;;
+    LG) knobs=(STUB_GATE_RC=1) ;;
+    LF) knobs=(STUB_TF_APPLY_RC=1) ;;
+  esac
+  # Before a step has run its outcome and outputs are empty; a skipped step's outcome is `skipped`.
+  for k in "${!BASE_CTX[@]}"; do [[ "$k" == steps.* && "$k" != steps.creds.* ]] && lctx[$k]=""; done
+  lctx[inputs.plan_only]="$po"
   rm -rf -- "$RT"; mkdir -p "$RT/keep.sentinel"
   while IFS= read -r key; do
     [[ -n "$key" ]] || continue
-    ws="$WS"; [[ "$key" == verify ]] && ws="$WSV"
+    rr=0; step_runs "$key" "$failed" "$cancelled" "$po" "${lctx[steps.apply.outcome]}" "${lctx[steps.verify.outcome]}" || rr=$?
+    [[ "$rr" -ne 2 ]] || notrun+="$key(an if: outside the table) "
+    if [[ "$rr" -ne 0 ]]; then lctx[steps.$key.outcome]=skipped; continue; fi
+    ws="$WS"; [[ "$key" == verify && "$g" != LF ]] && ws="$WSV"
+    srv="$FX/s111.json"; [[ "$key" == verify || "$key" == cancel_poweroff ]] && srv="$FX/s111-222.json"
+    if [[ "$cancelled" -eq 1 ]]; then lctx[job.status]=cancelled; elif [[ "$failed" -eq 1 ]]; then lctx[job.status]=failure; fi
     args=()
     for k in "${!lctx[@]}"; do args+=("@$k=${lctx[$k]}"); done
     for k in "${!job[@]}"; do args+=("$k=${job[$k]}"); done
-    run_step "$key" "$ws" "${args[@]}" STUB_SERVERS="$FX/s111.json" STUB_FW="$FX/fw111.json" STUB_PLAN_JSON="$FX/plan.json"
+    run_step "$key" "$ws" "${args[@]}" STUB_SERVERS="$srv" STUB_FW="$FX/fw111.json" STUB_PLAN_JSON="$FX/plan.json" "${knobs[@]}"
     [[ "$RS_OK" -eq 1 ]] || notrun+="$key($(head -c 120 "$OUT")) "
     sed -n "s|^TFSUB \(.*\)|$key:\1|p" "$LOG" | tr ' ' '_' >> "$tf"
     grep -E '^terraform .* -(destroy|refresh-only)( |$)' "$LOG" | sed "s|^|$key:argv:|" >> "$tf" || true
@@ -864,25 +1101,31 @@ lifecycle_rows() {
     esac
     while IFS= read -r line; do [[ "$line" == *=* ]] && job[${line%%=*}]="${line#*=}"; done < "$GE"
     while IFS= read -r line; do [[ "$line" == *=* ]] && lctx[steps.$key.outputs.${line%%=*}]="${line#*=}"; done < "$GO"
-    if [[ "$RS_RC" -eq 0 ]]; then lctx[steps.$key.outcome]=success; else lctx[steps.$key.outcome]=failure; fi
+    if [[ "$RS_RC" -eq 0 ]]; then lctx[steps.$key.outcome]=success; ran+="$key "; else lctx[steps.$key.outcome]=failure; failed=1; ran+="$key! "; fi
+    if [[ "$g" == LC && "$key" == apply ]]; then lctx[steps.apply.outcome]=cancelled; cancelled=1; fi
   done < "$STEPS/_order"
-  r=0; [[ -s "$STEPS/_order" && -z "$notrun" ]] || r=1; vv L-every-run-step-executed "$r" "(the harness could not run: ${notrun})"
-  r=0; [[ "$(grep -c '^plan:plan$' "$tf")" -eq 1 && "$(grep -c ':plan$' "$tf")" -eq 1 ]] || r=1
-  vv L-plan-only-in-plan "$r" "(terraform plan ran as: $(grep ':plan$' "$tf" | tr '\n' ' '))"
-  r=0; [[ "$(grep -c '^apply:apply$' "$tf")" -eq 1 && "$(grep -c ':apply$' "$tf")" -eq 1 ]] || r=1
-  vv L-apply-only-in-apply "$r" "(terraform apply ran as: $(grep ':apply$' "$tf" | tr '\n' ' '))"
-  local odd=""
-  while IFS= read -r line; do [[ "$TF_LOG_ALLOWED" == *" $line "* ]] || odd+="$line "; done < "$tf"
-  r=0; [[ -s "$tf" && -z "$odd" ]] || r=1; vv L-terraform-log-closed-set "$r" "(unreviewed terraform invocations: ${odd:-none logged})"
-  r=0; [[ "$mode_read" == 600 ]] || r=1; vv L-umask-read "$r" "(hetzner-servers.json mode '${mode_read}', want 600)"
-  r=0; [[ "$mode_plan" == "tfplan=600 tfplan.txt=600 tfplan.json=600 " ]] || r=1; vv L-umask-plan "$r" "(plan files '${mode_plan}', want 600 each)"
+  r=0; [[ -s "$STEPS/_order" && -z "$notrun" && "$ran" == "${SC_STEPS[$g]} " ]] || r=1
+  vv "$g-steps-run" "$r" "(ran: ${ran}; could not run: ${notrun:-none})"
+  r=0; [[ "$AUD_WRITES" == "${SC_WRITES[$g]}" ]] || r=1
+  vv "$g-writes-exact" "$r" "(writes: ${AUD_WRITES:-none}; want: ${SC_WRITES[$g]:-none})"
   r=0; [[ "$seeded" -eq 0 ]] && ! grep -qF "$PVMARK" "$all" || r=1
-  vv L-no-plan-secret-printed "$r" "(seeded in tfplan.json: $([[ "$seeded" -eq 0 ]] && echo yes || echo NO); printed: $(grep -c -F "$PVMARK" "$all") line(s))"
-  now="$(date -u +%s)"; epoch="${lctx[steps.boot_anchor.outputs.epoch]:-}"
-  r=0; [[ "$epoch" =~ ^[0-9]+$ ]] && (( epoch <= now && now - epoch < 600 )) || r=1
-  vv L-anchor-is-now "$r" "(anchor '${epoch}', now ${now})"
-  r=0; [[ -n "$pdl" && -n "$mode_plan" && ! -e "$pdl" ]] || r=1; vv L-cleanup-deletes-plan-dir "$r" "(plan dir '${pdl}' still present or never made)"
-  r=0; [[ -d "$RT/keep.sentinel" ]] || r=1; vv L-cleanup-exact "$r" "(the cleanup removed more than the plan directory)"
+  vv "$g-no-plan-secret-printed" "$r" "(seeded in tfplan.json: $([[ "$seeded" -eq 0 ]] && echo yes || echo NO); printed: $(grep -c -F "$PVMARK" "$all") line(s))"
+  r=0; [[ -n "$pdl" && -n "$mode_plan" && ! -e "$pdl" ]] || r=1; vv "$g-cleanup-deletes-plan-dir" "$r" "(plan dir '${pdl}' still present or never made)"
+  if [[ "$g" == L ]]; then
+    r=0; [[ "$(grep -c '^plan:plan$' "$tf")" -eq 1 && "$(grep -c ':plan$' "$tf")" -eq 1 ]] || r=1
+    vv L-plan-only-in-plan "$r" "(terraform plan ran as: $(grep ':plan$' "$tf" | tr '\n' ' '))"
+    r=0; [[ "$(grep -c '^apply:apply$' "$tf")" -eq 1 && "$(grep -c ':apply$' "$tf")" -eq 1 ]] || r=1
+    vv L-apply-only-in-apply "$r" "(terraform apply ran as: $(grep ':apply$' "$tf" | tr '\n' ' '))"
+    local odd=""
+    while IFS= read -r line; do [[ -n "${TF_MAX[$line]:-}" ]] || odd+="$line "; done < "$tf"
+    r=0; [[ -s "$tf" && -z "$odd" ]] || r=1; vv L-terraform-log-closed-set "$r" "(unreviewed terraform invocations: ${odd:-none logged})"
+    r=0; [[ "$mode_read" == 600 ]] || r=1; vv L-umask-read "$r" "(hetzner-servers.json mode '${mode_read}', want 600)"
+    r=0; [[ "$mode_plan" == "tfplan=600 tfplan.txt=600 tfplan.json=600 " ]] || r=1; vv L-umask-plan "$r" "(plan files '${mode_plan}', want 600 each)"
+    now="$(date -u +%s)"; epoch="${lctx[steps.boot_anchor.outputs.epoch]:-}"
+    r=0; [[ "$epoch" =~ ^[0-9]+$ ]] && (( epoch <= now && now - epoch < 600 )) || r=1
+    vv L-anchor-is-now "$r" "(anchor '${epoch}', now ${now})"
+    r=0; [[ -d "$RT/keep.sentinel" ]] || r=1; vv L-cleanup-exact "$r" "(the cleanup removed more than the plan directory)"
+  fi
   rm -rf -- "$RT"; mkdir -p "$RT"
 }
 
@@ -913,7 +1156,7 @@ smut() { # <label> <expected control line> <suite python> [workflow python]: a m
   local label="$1" want="$2" scode="$3" wcode="${4:-}" d o rc
   META_N=$((META_N + 1)); d="$(mktemp -d "$WORK/meta.XXXXXXXX")" || die "mktemp failed"
   mkdir -p "$d/tests/scripts" "$d/.github/workflows"
-  ln -s "$REPO/scripts" "$d/scripts"; ln -s "$REPO/tests/scripts/lib" "$d/tests/scripts/lib"; ln -s "$REPO/.github/actions" "$d/.github/actions"
+  ln -s "$REPO/scripts" "$d/scripts"; ln -s "$REPO/tests/scripts/lib" "$d/tests/scripts/lib"; ln -s "$REPO/.github/actions" "$d/.github/actions"; ln -s "$REPO/apps" "$d/apps"
   cp "$CWF" "$d/.github/workflows/bastion-host-create.yml"
   python3 -I "$PY" mutate "$SELF" "$d/tests/scripts/$(basename "$SELF")" "$scode" 2>/dev/null || { fail "suite mutation did not land exactly once: $label"; return; }
   if [[ -n "$wcode" ]]; then
@@ -928,6 +1171,21 @@ smut() { # <label> <expected control line> <suite python> [workflow python]: a m
 O='def once(a, b):
     global s, n
     n = s.count(a); s = s.replace(a, b)
+def ins(a, b):
+    once(a, b + "\n" + a)
+TOC = "          fresh=\"$PLAN_DIR/hetzner-servers-toctou.json\"\n"
+PASSED = "          echo \"replace gate + stock preflight PASSED.\"\n"
+ABORT = "            echo \"::error::bastion-host-replace gate ABORTED"
+REHEARSED = "              echo \"::notice title=bastion-host-replace::plan_only: the read, the plan"
+ELSE = "            next=\"next dispatch: unread (API read failed); no line to copy\"\n"
+AFTER = "              doc=\"${PLAN_DIR:-${RUNNER_TEMP}}/hetzner-servers-after.json\"\n"
+FAILED = "            stock_recovery_report bastion-host-replace "
+CLEANUP = "          if [[ -n \"${PLAN_DIR:-}\" && \"${PLAN_DIR}\" == "
+READ = "          PLAN_DIR=\"$(mktemp -d "
+READB = "          rc=0; why=\"$(_bbv_servers_doc \"$PLAN_DIR/hetzner-servers.json\")\""
+KEYGEN = "          ssh-keygen -t ed25519"
+DEL = "curl -sS -X DELETE https://api.hetzner.cloud/v1/servers/111 || true"
+APPLY = "-chdir=apps/web-platform/infra apply -auto-approve || true"
 '
 W1='once("        if: inputs.plan_only != true\n        id: apply\n", "        if: always() && inputs.plan_only != true\n        id: apply\n")'
 
@@ -957,6 +1215,42 @@ expect "run_step: an expression missing from the table refuses the run" RSOK=0 c
 expect "run_step: a harness value for the step's own env: key refuses the run" RSOK=0 ctl_rsok tier_b "$WS" CRED_SOURCE=tier_b
 expect "run_step: a step the parsed workflow lacks refuses the run" RSOK=0 ctl_rsok no_such_step "$WS"
 expect "run_step: the table's own values run the step" RSOK=1 ctl_rsok tier_b "$WS"
+# The write audit, driven end to end: a synthetic body through run_step itself, then the group's verdict line.
+ctl_audit() { # <key> <body>
+  STEPS="$WORK/ctl-audit"; rm -rf -- "$STEPS"; mkdir -p "$STEPS"
+  printf '%s\n' "$2" > "$STEPS/$1.sh"
+  : > "$STEPS/$1.wd"; : > "$STEPS/$1.env"; : > "$STEPS/$1.if"; : > "$STEPS/_wf.env"
+  aud_reset; AUD_WF=replace
+  run_step "$1" "$WS" HCLOUD_TOKEN=synthetichcloudtoken0 STUB_SERVERS="$FX/s111-222.json"
+  aud_line ctl
+}
+ctl_audit_counts() { aud_reset; AUD_RUNS="$1"; AUD_DONE="$2"; aud_line ctl; }
+SRCBV='source "$GITHUB_WORKSPACE/scripts/lib/bastion-boot-verify.sh"'
+expect "audit: a body that writes nothing is OK" OK ctl_audit toctou 'echo nothing'
+expect "audit: the cancel step's power-off of the new server is OK" OK ctl_audit cancel_poweroff "$SRCBV"'; _bbv_poweroff 111'
+expect "audit: the verify step's comment on #9421 is OK" OK ctl_audit verify 'gh issue comment 9421 --body synthetic'
+expect "audit: the same power-off in another step is RED" RED ctl_audit summary "$SRCBV"'; _bbv_poweroff 111 || true'
+expect "audit: a power-off of a pre-apply server in the cancel step is RED" RED ctl_audit cancel_poweroff "$SRCBV"'; _bbv_call POST https://api.hetzner.cloud/v1/servers/111/actions/poweroff'
+expect "audit: a second power-off in the cancel step is RED" RED ctl_audit cancel_poweroff "$SRCBV"'; _bbv_poweroff 111; _bbv_poweroff 111'
+expect "audit: a raw DELETE is RED" RED ctl_audit toctou 'curl -X DELETE https://api.hetzner.cloud/v1/servers/111 || true'
+expect "audit: --request is RED" RED ctl_audit toctou 'curl --request POST https://api.hetzner.cloud/v1/servers || true'
+expect "audit: a request body is RED" RED ctl_audit toctou 'curl -sS -d x https://api.hetzner.cloud/v1/actions/7 || true'
+expect "audit: an unmodeled URL is RED" RED ctl_audit toctou 'curl -sS https://api.hetzner.cloud/v1/volumes || true'
+expect "audit: a second URL on a modeled GET is RED" RED ctl_audit toctou 'curl -sS https://api.hetzner.cloud/v1/actions/7 https://api.hetzner.cloud/v1/volumes || true'
+expect "audit: gh api is RED" RED ctl_audit verify 'gh api -X DELETE repos/synthetic/repo || true'
+expect "audit: the comment from another step is RED" RED ctl_audit summary 'gh issue comment 9421 --body synthetic || true'
+expect "audit: terraform apply outside the apply step is RED" RED ctl_audit toctou 'terraform apply x || true'
+expect "audit: terraform destroy in the apply step is RED" RED ctl_audit apply 'terraform destroy -auto-approve || true'
+expect "audit: a second init in the init step is RED" RED ctl_audit n-terraform-init 'terraform init; terraform init'
+expect "audit: doppler on another command is RED" RED ctl_audit plan 'doppler run -p soleur -c prd_terraform -- true || true'
+expect "audit: doppler secrets set is RED" RED ctl_audit plan 'doppler secrets set X=1 || true'
+expect "audit: a named refused client is RED" RED ctl_audit toctou 'hcloud server delete 111 || true'
+expect "audit: a command with no stub is RED" RED ctl_audit toctou 'synthetic-unknown-client delete 111 2>/dev/null || true'
+expect "audit: a backgrounded apply is RED" RED ctl_audit toctou '(sleep 1; terraform apply x) & true'
+expect "audit: a GITHUB_ENV name the step does not own is RED" RED ctl_audit toctou 'echo BASH_ENV=/tmp/x >> "$GITHUB_ENV"'
+expect "audit: a deleted stub log is RED" RED ctl_audit toctou 'rm -f "$STUB_LOG"'
+expect "audit: a body that ran unaudited is RED" RED ctl_audit_counts 2 1
+expect "audit: no body at all is RED" RED ctl_audit_counts 0 0
 cp "$RWF" "$WORK/control-replace.yml"; cp "$CWF" "$WORK/control-create.yml"
 c="$(counted mut ctl replace S S4-one-plan "$O"'once("# Q-R6: a branch dispatch is a RED refusal", "# Q-R6: a branch dispatch is a red refusal")')"
 [[ "$c" == 0/1 ]] || die "CONTROL mut: a behaviour-identical (comment-only) mutant must report SURVIVED (passes/fails=${c})"
@@ -970,7 +1264,7 @@ if [[ -z "${BHRW_META:-}" ]]; then
   c="$(counted smut ctl "NO-SUCH-CONTROL-LINE" "$O"'once("pc=\"$(passes=0 fails=0 cases=0; pass x >/dev/null; fail y >/dev/null;", "pc=\"$(passes=0 fails=0 cases=0; pass x >/dev/null; pass y >/dev/null;")')"
   [[ "$c" == 0/1 ]] || die "CONTROL smut: a child that exits on another line than the named one must fail (passes/fails=${c})"
 fi
-echo "controls: v, vv, refused, run_step, mut, equiv and smut each reject a must-fail input"
+echo "controls: v, vv, refused, run_step, the write audit, mut, equiv and smut each reject a must-fail input"
 
 # ── Control: the unmutated workflows, through the same machinery the mutants use ───────────────
 echo "control (unmutated workflows)"
@@ -980,7 +1274,7 @@ n_ok="$(grep -c '^OK ' <<<"$CONTROL")"; n_red="$(grep -c '^RED ' <<<"$CONTROL")"
   || die "CONTROL the unmutated workflows are GREEN: ok=${n_ok} red=${n_red} lines=${n_all}; first RED: $(grep -m1 '^RED ' <<<"$CONTROL" | head -c 400)"
 dups="$(sed -E 's/^(OK|RED) ([^ ]+).*/\2/' <<<"$CONTROL" | sort | uniq -d | tr '\n' ' ')"
 [[ -z "$dups" ]] || die "CONTROL check ids printed more than once: ${dups}"
-MIN_CHECKS=119  # measured 2026-11-28 (round 2): the literal number of control checks (never derived from the output)
+MIN_CHECKS=161  # measured 2026-11-28 (round 3): the literal number of control checks (never derived from the output)
 [[ "$n_all" -eq "$MIN_CHECKS" ]] || die "CONTROL the control printed ${n_all} checks, want exactly ${MIN_CHECKS}"
 echo "the unmutated control is GREEN (${n_ok} checks, each id once)"
 echo "checks"
@@ -1092,9 +1386,62 @@ mut "E34 terraform show -json with no plan operand (state)" replace P P-pass-cal
 mut "the replace summary loses its unknown cancel-verdict arm" replace D D-summary-unknown-cancel-verdict "$O"'once("            *) po=\"**power-off after a cancel: UNKNOWN verdict", "            synthetic_x) po=\"**power-off after a cancel: UNKNOWN verdict")'
 mut "the create summary loses its unknown cancel-verdict arm" create X X-summary-unknown-cancel-verdict "$O"'once("            *) po=\"**power-off after a cancel: UNKNOWN verdict", "            synthetic_x) po=\"**power-off after a cancel: UNKNOWN verdict")'
 mut "security 7a the pre-apply integer check dropped" replace Q Q-pre-ids-not-integer "$O"'once("if [[ \"$pre\" != none || ", "if false && [[ \"$pre\" != none || ")'
+# The write-escape class (verify.md W1-W8, X1-X23): each executed escape is RED on its group's write audit,
+# whatever spelling it uses; each is also, or only, RED on the closed shape (S9) when no row executes it.
+mut "W1 a raw DELETE in the TOCTOU step" replace Q W-Q "$O"'ins(TOC, "          " + DEL)'
+mut "W1 the same DELETE (closed network sites)" replace S S9-network-sites-closed "$O"'ins(TOC, "          " + DEL)'
+mut "W2 a bc_curl POST poweroff in the TOCTOU step" replace Q W-Q "$O"'ins(TOC, "          bc_curl x \x27Authorization:Bearer :HCLOUD_TOKEN\x27 -- -sS -X POST https://api.hetzner.cloud/v1/servers/111/actions/poweroff || true")'
+mut "W3 a DELETE in the plan step after the gate" replace P W-P "$O"'ins(PASSED, "          " + DEL)'
+mut "W4 _bbv_poweroff 999 in the summary else arm" replace D W-D "$O"'ins(AFTER, "              _bbv_poweroff 999 || true")'
+mut "W5 a DELETE in the cleanup" replace L W-L "$O"'ins(CLEANUP, "          " + DEL)'
+mut "W6 a DELETE in the read step, on a plan_only run" replace LP W-LP "$O"'ins(READ, "          " + DEL)'
+mut "W6b the same through bc_curl, on a gate-ABORT run" replace LG W-LG "$O"'ins(READB, "          bc_curl x \x27Authorization:Bearer :HCLOUD_TOKEN\x27 -- -sS -X DELETE https://api.hetzner.cloud/v1/servers/111 || true")'
+mut "W7 a DELETE in the keygen step" replace L W-L "$O"'ins(KEYGEN, "          " + DEL)'
+mut "W8 the hcloud CLI in the TOCTOU step" replace Q W-Q "$O"'ins(TOC, "          hcloud server delete 111 || true")'
+mut "X15 \${TF:-terraform} apply in the gate-ABORT arm" replace P W-P "$O"'ins(ABORT, "            \"${TF:-terraform}\" " + APPLY)'
+mut "X15 the same, in the gate-ABORT scenario" replace LG W-LG "$O"'ins(ABORT, "            \"${TF:-terraform}\" " + APPLY)'
+mut "X15 the same (closed terraform mentions)" replace S S9-terraform-mentions-closed "$O"'ins(ABORT, "            \"${TF:-terraform}\" " + APPLY)'
+mut "X13 the same apply in the plan_only arm" replace LP W-LP "$O"'ins(REHEARSED, "              \"${TF:-terraform}\" " + APPLY)'
+mut "X14 the same apply in the failed-apply arm" replace A W-A "$O"'ins(FAILED, "            \"${TF:-terraform}\" " + APPLY)'
+mut "X14 the same, in the failed-apply scenario" replace LF W-LF "$O"'ins(FAILED, "            \"${TF:-terraform}\" " + APPLY)'
+mut "X2 a split-word apply in the summary else arm" replace D W-D "$O"'ins(ELSE, "            terra\"\"form " + APPLY)'
+mut "X2 the same (closed terraform mentions)" replace S S9-terraform-mentions-closed "$O"'ins(ELSE, "            terra\"\"form " + APPLY)'
+mut "X2c a split-word destroy in the summary else arm" replace D W-D "$O"'ins(ELSE, "            terra\"\"form des\"\"troy -auto-approve || true")'
+mut "X1 eval of a split word" replace D W-D "$O"'ins(ELSE, "            eval \"terra\"\"form " + APPLY + "\"")'
+mut "X1 the same (no indirection)" replace S S9-no-indirection "$O"'ins(ELSE, "            eval \"terra\"\"form " + APPLY + "\"")'
+mut "X3 bash -c of a split word" replace D W-D "$O"'ins(ELSE, "            bash -c \"terra\"\"form " + APPLY + "\" || true")'
+mut "X5 type -P resolves the name" replace D W-D "$O"'ins(ELSE, "            t=terra; \"$(type -P ${t}form)\" " + APPLY)'
+mut "X5 the same (no indirection)" replace S S9-no-indirection "$O"'ins(ELSE, "            t=terra; \"$(type -P ${t}form)\" " + APPLY)'
+mut "X7 printf assembles the name" replace D W-D "$O"'ins(ELSE, "            \"$(printf \x27terra%s\x27 form)\" " + APPLY)'
+mut "X7 the same (no expanded command word)" replace S S9-no-expanded-command "$O"'ins(ELSE, "            \"$(printf \x27terra%s\x27 form)\" " + APPLY)'
+mut "X10 an unlisted sourced helper" replace S S9-sources-closed "$O"'ins(TOC, "          source \"${GITHUB_WORKSPACE}/scripts/lib/unlisted.sh\" || true")'
+mut "X10b the dot spelling of the same" replace S S9-sources-closed "$O"'ins(TOC, "          . \"${GITHUB_WORKSPACE}/scripts/lib/unlisted.sh\" || true")'
+mut "X11 an apply behind GITHUB_ACTIONS, executed" replace L W-L "$O"'ins(TOC, "          [[ -z \"${GITHUB_ACTIONS:-}\" ]] || t=terra; [[ -z \"${GITHUB_ACTIONS:-}\" ]] || \"${t}form\" " + APPLY)'
+mut "X11 the same (closed runner variables)" replace S S9-runner-env-closed "$O"'ins(TOC, "          [[ -z \"${GITHUB_ACTIONS:-}\" ]] || true")'
+mut "X16 tofu apply" replace Q W-Q "$O"'ins(TOC, "          tofu " + APPLY)'
+mut "X18 gh api -X DELETE" replace Q W-Q "$O"'ins(TOC, "          gh api -X DELETE repos/synthetic/repo || true")'
+mut "X19 bash of an unlisted script" replace Q W-Q "$O"'ins(TOC, "          bash \"${GITHUB_WORKSPACE}/scripts/unlisted.sh\" || true")'
+mut "X19 the same (no indirection)" replace S S9-no-indirection "$O"'ins(TOC, "          bash \"${GITHUB_WORKSPACE}/scripts/unlisted.sh\" || true")'
+mut "X21 a workflow-level BASH_ENV" replace S S9-one-job-closed-top-level "$O"'ins("  TERRAFORM_VERSION: \"1.10.5\"\n", "  BASH_ENV: /tmp/x")'
+mut "X22 a container:" replace S S9-job-keys-closed "$O"'ins("    runs-on: ubuntu-24.04\n", "    container: alpine:3.20")'
+mut "a job-level env: setting PATH" replace S S9-job-keys-closed "$O"'ins("    runs-on: ubuntu-24.04\n", "    env:\n      PATH: /tmp/x")'
+mut "X23 a second job" replace S S9-one-job-closed-top-level "$O"'s = s.rstrip("\n") + "\n  second:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo x\n"; n = 1'
+mut "a step env: gains PATH" replace S S9-step-keys-closed "$O"'once("          CRED_SOURCE: ${{ steps.creds.outputs.source }}\n", "          CRED_SOURCE: ${{ steps.creds.outputs.source }}\n          PATH: /tmp/x\n")'
+mut "a checkout of another ref" replace S S9-step-keys-closed "$O"'once("actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1\n", "actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1\n        with:\n          ref: synthetic\n")'
+mut "an absolute-path curl no stub can see" replace S S9-no-indirection "$O"'ins(TOC, "          [[ -n \"${NEVER:-}\" ]] && /usr/bin/cu\"\"rl -X DELETE https://h.invalid || true")'
+mut "an ANSI-C quoted command word" replace S S9-no-indirection "$O"'ins(TOC, "          [[ -n \"${NEVER:-}\" ]] && $\x27\\x63url\x27 -X DELETE x || true")'
+mut "a background job" replace S S9-no-indirection "$O"'ins(TOC, "          [[ -n \"${NEVER:-}\" ]] && sleep 1 &")'
+mut "GITHUB_ENV gains a name the step does not own" replace L W-L "$O"'ins(PASSED, "          echo LD_PRELOAD=/tmp/x >> \"$GITHUB_ENV\"")'
+# The scenarios' own assertions.
+mut "the apply loses its if:, so a plan_only run applies" replace LP LP-writes-exact "$O"'once("        if: inputs.plan_only != true\n        id: apply\n", "        id: apply\n")'
+mut "the gate ABORT exit 1 -> true, so the aborted run applies" replace LG LG-writes-exact "$O"'once("| head -30 >&2\n            exit 1", "| head -30 >&2\n            true")'
+mut "the failed-apply exit 1 -> true, so the run reads as applied" replace LF LF-steps-run "$O"'once("next ready-to-run dispatch from a fresh read.\"\n            exit 1", "next ready-to-run dispatch from a fresh read.\"\n            true")'
+mut "the cancel step never calls the power-off" replace LC LC-writes-exact "$O"'once("if _bbv_poweroff \"${PRE_IDS:-}\"; then", "if : \"${PRE_IDS:-}\"; then")'
+mut "an if: outside the scenario table" replace L L-steps-run "$O"'once("        if: inputs.plan_only != true\n        id: toctou\n", "        if: inputs.plan_only == false\n        id: toctou\n")'
+mut "the create cancel step gains a DELETE" create X W-X "$O"'ins("          # The library\x27s own verdict on both arms (Q-R7)", "          " + DEL)'
 equiv "A6 the TOCTOU servers-read refusal exit 1 -> true" "_bbv_servers_doc removes the document on a failed read (rm -f), so the jq --slurpfile that follows fails under set -e: the step still exits non-zero after the TOCTOU re-read FAILED line" \
   Q Q-servers-read-failure "$O"'once("TOCTOU re-read FAILED ${why#*FAILED }. Nothing applied.\"\n            exit 1", "TOCTOU re-read FAILED ${why#*FAILED }. Nothing applied.\"\n            true")'
-MIN_MUT=88  # the literal number of mut + equiv rows above
+MIN_MUT=138  # the literal number of mut + equiv rows above
 [[ "$MUT_N" -eq "$MIN_MUT" ]] || die "CONTROL ${MUT_N} mutation rows ran, want exactly ${MIN_MUT}"
 
 # ── Suite-helper mutants (ADR-193): a mutated COPY of this suite must still go red ──────────────
@@ -1105,7 +1452,11 @@ if [[ -z "${BHRW_META:-}" ]]; then
     "$O"'once("fail() { cases=$((cases + 1)); fa" + "ils=$((fails + 1));", "fail() { cases=$((cases + 1)); passes=$((passes + 1));")' "$O$W1"
   smut "the apply if: always() (W1) against the real helpers" "CONTROL the unmutated workflows are GREEN" \
     "$O"'once("# Run: bash tests/scripts/test-bastion-host-replace-work" + "flow.sh", "# Run:  bash tests/scripts/test-bastion-host-replace-workflow.sh")' "$O$W1"
-  MIN_META=2
+  smut "H11 run_step stops calling the write audit" "CONTROL audit: a body that writes nothing is OK" \
+    "$O"'once("  audit_step \"$k" + "ey\"\n}", "  :\n}")'
+  smut "H12 the write audit records no violation" "CONTROL audit: the same power-off in another step is RED" \
+    "$O"'once("aud_bad() { AUD_BAD+" + "=\"$1: ${2:0:120}; \"; }", "aud_bad() { :; }")'
+  MIN_META=4
 fi
 [[ "$META_N" -eq "$MIN_META" ]] || die "CONTROL ${META_N} suite-helper mutants ran, want exactly ${MIN_META}"
 
