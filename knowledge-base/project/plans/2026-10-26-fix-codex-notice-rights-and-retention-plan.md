@@ -549,10 +549,25 @@ Repeat across restart and a simulated restore using the external retirement
 ledger. Keep any ambiguous or unavailable provider state open for retry.
 R2 documents atomic multipart completion and strongly consistent reads.
 It also documents that a missing object response alone leaves an in-flight
-write unresolved. Obtain a provider-backed completion or cancellation bound
-for the exact hosted path and measure the fault cases before selecting it.
+write unresolved. For a known multipart upload ID, R2 explicitly guarantees
+that pending completion cannot commit after `NoSuchUpload`. This establishes
+the order of the terminal check and the subsequent object read. The time to
+reach that terminal state, in-flight part behavior, and removal of provider
+copies still need qualification on the exact hosted path.
 [R2 conditional operations](https://developers.cloudflare.com/r2/api/s3/conditional-operations/),
 [R2 consistency model](https://developers.cloudflare.com/r2/reference/consistency/).
+
+The probe at `apps/web-platform/scripts/spike/dsar_r2_probe.py` supports
+`lost-create`, `race`, and `reconcile`. It requires an explicitly named
+`soleur-dsar-fixture-*` bucket, an exact R2 S3 endpoint, and a private
+journal outside the bucket. Use distinct, fixture-scoped credential
+identities for coordination, retirement, and observation. The probe reads
+the `DSAR_R2_<ROLE>_ACCESS_KEY_ID` and `DSAR_R2_<ROLE>_SECRET_ACCESS_KEY`
+environment variables, with `COORDINATOR`, `RETIREMENT`, and `OBSERVER`
+as roles. Reconciliation requires only the latter two. The isolated SDK
+check used boto3 1.44.13. Use a fresh journal for each run and the same
+journal for recovery. An `OBSERVED` result records one run; it establishes
+neither a service deadline nor proof that a stalled request reached R2.
 
 ### 2. Expiry and bounded cleanup
 

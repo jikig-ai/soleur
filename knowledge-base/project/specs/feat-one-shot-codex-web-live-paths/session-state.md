@@ -5044,3 +5044,29 @@
   identical. Recheck the final bases and the authorized ledger before
   any shared apply or merge. PR #9051 remains draft and the companion
   remains local.
+
+### Recovery continuation — 2026-11-28, R2 terminal-state probe
+
+- The R2 conditional-operations documentation explicitly states that
+  pending completion for an upload ID cannot commit after that ID has
+  returned `404 NoSuchUpload`. This closes the question of how to order the
+  object absence check for that ID. It provides no numeric terminal-state
+  deadline. The accepted-part and provider-copy questions also remain open.
+- Added a synthetic probe for lost-create discovery, a race between part
+  upload, completion, and abort, replay of the previously signed part URL,
+  and independent reconciliation from a durable external journal. The
+  observer requires `NoSuchUpload` before treating the completed-object
+  checks as meaningful. Recovery requires the retirement and observer
+  credentials only. Probe results are observations.
+- Nine offline controls passed. Three targeted mutations failed when the
+  terminal, second-list, or object-list guards were removed. A separate
+  boto3 1.44.13 SDK-model check confirmed the endpoint guard, part URL's
+  binding and clock, and the two absence error mappings. The SDK lived in
+  a temporary virtual environment. Its installer copied files after an
+  optional cache hardlink failed. No application package changed.
+- Repository configuration and development Doppler credential names did
+  not identify an approved dedicated DSAR R2 fixture. No hosted object,
+  credential value, customer content, or shared ledger was accessed.
+  Hosted abort timing, provider-side orphan absence, shipped HTTP and
+  worker lifecycle, and the existing email, vault, retention, and shipping
+  holds remain open. GitHub main still tops out at migration ordinal 188.
