@@ -197,6 +197,8 @@ export function exposed(
  */
 const INTERNAL: Record<string, string> = {
   codex_history_transfer_notice_issuances: "migration 175: private one-use notice ledger; direct access revoked for all API roles, with access through scoped SECURITY DEFINER functions",
+  dsar_export_proofs: "migration 191: private step-up proofs issued and redeemed through service-only RPCs",
+  dsar_notice_snapshots: "migration 191: private receipt-time projection read by job and active claim through a service-only RPC",
   // Migration 182 (#8211): the git-data erasure ledger and its counter. RLS on with no policy; every api role is
   // revoked and the tables are reached only through service_role-only SECURITY DEFINER RPCs (the `soleur:no-data-api:`
   // sentinels in the migration carry the same reasons).
@@ -278,7 +280,7 @@ const OVERRIDES: Record<string, RegistryEntry> = {
   "api_keys": exposed({ authenticated: ["SELECT"], service_role: ["DELETE","INSERT","MAINTAIN","REFERENCES","SELECT","TRIGGER","TRUNCATE","UPDATE"] }, { provenance: "migration 178 (#11193): authenticated reads it via tenant/cookie clients (byok-lease, codex-credential-provider, agent-runner, /api/services); all writes are service-client" }),
   "audit_byok_use": exposed({ authenticated: ["SELECT"], service_role: ["DELETE","INSERT","MAINTAIN","REFERENCES","SELECT","TRIGGER","TRUNCATE","UPDATE"] }, { provenance: "migration 178 (#11193): authenticated reads it via cookie client (dashboard/audit, today-cost route); writes via SECURITY DEFINER RPCs need no base-table grant" }),
   "audit_github_token_use": exposed({ authenticated: ["SELECT"], service_role: ["DELETE","INSERT","MAINTAIN","REFERENCES","SELECT","TRIGGER","TRUNCATE","UPDATE"] }, { provenance: "migration 178 (#11193): authenticated reads it via cookie client (dashboard/audit/github); writes via record_github_token_use definer RPC" }),
-  "dsar_export_jobs": exposed({ authenticated: ["SELECT"], service_role: ["DELETE","INSERT","MAINTAIN","REFERENCES","SELECT","TRIGGER","TRUNCATE","UPDATE"] }, { provenance: "migration 178 (#11193): authenticated SELECT is the GDPR data-portability surface (settings/privacy, /api/account/export/*); writes via service-client dsar-export/account-delete" }),
+  "dsar_export_jobs": exposed({ authenticated: ["SELECT"], service_role: ["DELETE","MAINTAIN","REFERENCES","SELECT","TRIGGER","TRUNCATE","UPDATE"] }, { provenance: "migration 178 (#11193): authenticated reads its own jobs; migration 191 (#11170) requires the admission RPC for inserts" }),
   "flag_flip_audit": exposed({ service_role: ["DELETE","INSERT","MAINTAIN","REFERENCES","SELECT","TRIGGER","TRUNCATE","UPDATE"] }, { provenance: "migration 178 (#11193): no anon/authenticated call site exists; writes via audit_flag_flip definer RPC; service_role-only per the 175 convention" }),
   "users": exposed(
     { authenticated: ["SELECT"], service_role: ["DELETE","INSERT","MAINTAIN","REFERENCES","SELECT","TRIGGER","TRUNCATE","UPDATE"] },

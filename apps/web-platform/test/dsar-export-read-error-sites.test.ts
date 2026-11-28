@@ -177,10 +177,9 @@ describe("exportSqlTable read-failure sites", () => {
 describe("job-management and worker sites", () => {
   it("builds each message or log field through describeDbError, exactly once", () => {
     for (const anchor of [
-      "dsar idempotency lookup failed: ${describeDbError(lookupErr, lookupErrStatus, lookupErrStatusText)}",
-      "dsar_export_jobs insert failed: ${insertErr ? describeDbError(insertErr, insertErrStatus, insertErrStatusText) : \"no row\"}",
+      "DSAR proof issuance failed: ${describeDbError(error, status, statusText)}",
+      "DSAR admission failed: ${describeDbError(error, status, statusText)}",
       "job complete update failed: ${describeDbError(updateErr, updateErrStatus, updateErrStatusText)}",
-      "err: describeDbError(auditErr, auditErrStatus, auditErrStatusText)",
       "err: describeDbError(resetErr, resetErrStatus, resetErrStatusText)",
       "err: describeDbError(error, status, statusText)",
     ]) {

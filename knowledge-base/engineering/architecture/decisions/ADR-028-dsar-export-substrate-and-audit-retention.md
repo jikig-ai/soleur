@@ -251,3 +251,35 @@ production lifecycle described above remains the baseline until rollout.
 
 The [implementation plan](../../../project/plans/2026-10-26-fix-codex-notice-rights-and-retention-plan.md#1-request-time-rights-snapshot-and-job-bound-export)
 owns the snapshot projection and acceptance scenarios.
+
+## Addendum — 2026-11-28 (PR #9051)
+
+Ruled by CTO agent. The account tool leads the user to the authenticated
+privacy settings flow. The tool runner supplies a conversation ID and
+does not carry verified browser session provenance or trusted request
+metadata. Direct tool admission requires both across each eligible entry
+point.
+
+The personal workspace anchors the web proof, receipt and worker read.
+Admission captures the verified member's retained notice metadata across
+their workspaces, including team workspaces. It scopes the projection by
+the member identifier and the worker verifies that identifier on every
+row. Reissue of a download can change its session binding. A durable
+receipt continues to use the original admission session binding.
+
+Ruled by CTO agent. Worker startup and archive publication require an
+end-to-end disposable proof of private per-attempt storage, a durable
+cleanup record created before upload, and atomic publication of the
+winning object pointer under the current claim. Legacy readers and
+writers must pass the rollout fence. Download, expiry and erasure must
+record cleanup durably, and reissue must respect the hard retention
+ceiling. The current owner-prefix Storage policy allows direct reads.
+The worker also uses shared local and remote filenames per job.
+
+The proof must resolve lost upload and finalization responses from
+durable state and keep uncertain deletions open for retry. Erasure
+requires a write-authority fence and a verified absence check after the
+last possible accepted upload completes. A database lease bounds the job
+transition. A separate authority and completion bound must cover Storage
+writes. Restore and overlapping lifecycle transitions are part of the
+same proof.

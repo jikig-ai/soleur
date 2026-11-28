@@ -254,12 +254,14 @@ describe.skipIf(!INTEGRATION_ENABLED)(
     test(
       "service-role re-check after enqueueExport: in-flight row's user_id and workspace_id match the requester (#4396)",
       async () => {
-        const { enqueueExport } = await import("../server/dsar-export");
+        const { enqueueExport, issueDsarExportProof } = await import("../server/dsar-export");
+        const proofId = await issueDsarExportProof(userA.id, userA.id);
+        if (!proofId) throw new Error("Synthetic DSAR proof was not issued");
         const { jobId } = await enqueueExport({
           userId: userA.id,
           workspaceId: userA.id,
           sessionId: userA.id, // dummy session id for the binding test
-          reauthEventId: "00000000-0000-0000-0000-000000000000",
+          reauthEventId: proofId,
           requesterIp: "127.0.0.1",
           userAgent: "vitest",
         });

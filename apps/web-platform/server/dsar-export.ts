@@ -39,6 +39,7 @@ import { mkdir, rm, stat, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, posix as posixPath } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
+import { isIP } from "node:net";
 import { Readable, PassThrough } from "node:stream";
 import { pipeline } from "node:stream/promises";
 // archiver@8 is ESM-only with NO default export (breaking change from v7);
@@ -57,8 +58,10 @@ const ZipArchive = (
 ).ZipArchive;
 import { createWriteStream } from "node:fs";
 
+import { isUuid } from "@/lib/is-uuid";
 import { createServiceClient, serverUrl } from "@/lib/supabase/service";
 import { describeDbError } from "@/server/dsar-db-error";
+import { DsarAdmissionRateLimited, ReauthEventInvalid } from "./dsar-reauth";
 import { mirrorCrossTenantViolation, hashUserId } from "./observability";
 import {
   sendDsarExportReadyEmail,
@@ -2184,93 +2187,60 @@ async function uploadToStorage(
 }
 
 // ---------------------------------------------------------------------------
-// enqueueExport — INSERT a job row + audit-PII row, return 202 payload.
+// Request proof and admission. Postgres owns the receipt, rate limit and
+// atomic snapshot. The caller supplies the authenticated web session.
 // ---------------------------------------------------------------------------
 
-export async function enqueueExport(
-  input: EnqueueExportInput,
-): Promise<EnqueueExportResult> {
-  if (!input.workspaceId) {
-    throw new Error("enqueueExport: workspaceId is required");
-  }
-  const service = createServiceClient();
-
-  // Application-layer idempotency aligned to the partial unique index:
-  // at most one in-flight or completed-not-yet-expired job per user
-  // (status IN ('pending','running','completed')). The hourly TR14
-  // sweep flips completed -> expired when signed_url_expires_at lapses,
-  // so 'completed' is bounded to the bundle TTL (~7d). Fix from
-  // code-review P1 (data-integrity-guardian, PR #3634): the prior
-  // .gte("requested_at", now-24h) predicate let lookups miss a still-
-  // completed row from >24h ago; the INSERT path then collided with
-  // the unbounded partial unique index and 500'd the user. Aligning
-  // the lookup with the index makes "1 active or completed-in-TTL"
-  // the load-bearing invariant in BOTH layers.
-  const {
-    data: existing,
-    error: lookupErr,
-    status: lookupErrStatus,
-    statusText: lookupErrStatusText,
-  } = await service
-    .from("dsar_export_jobs")
-    .select("id, status, requested_at, acknowledged_at")
-    .eq("user_id", input.userId)
-    .in("status", ["pending", "running", "completed"])
-    .order("requested_at", { ascending: false })
-    .limit(1);
-  if (lookupErr) {
-    throw new Error(
-      `dsar idempotency lookup failed: ${describeDbError(lookupErr, lookupErrStatus, lookupErrStatusText)}`,
-    );
-  }
-  if (existing && existing.length > 0) {
-    const row = existing[0] as { id: string; acknowledged_at: string };
-    return { jobId: row.id, acknowledgedAt: row.acknowledged_at };
-  }
-
-  const {
-    data: inserted,
-    error: insertErr,
-    status: insertErrStatus,
-    statusText: insertErrStatusText,
-  } = await service
-    .from("dsar_export_jobs")
-    .insert({
-      user_id: input.userId,
-      workspace_id: input.workspaceId,
-      owner_session_id: input.sessionId,
-      reauth_event_id: input.reauthEventId,
-      status: "pending",
-    })
-    .select("id, acknowledged_at")
-    .single();
-  if (insertErr || !inserted) {
-    throw new Error(
-      `dsar_export_jobs insert failed: ${insertErr ? describeDbError(insertErr, insertErrStatus, insertErrStatusText) : "no row"}`,
-    );
-  }
-  const row = inserted as { id: string; acknowledged_at: string };
-
-  // Audit PII (separate table, WORM-trigger gated, service-role only).
-  const {
-    error: auditErr,
-    status: auditErrStatus,
-    statusText: auditErrStatusText,
-  } = await service.rpc("write_dsar_export_audit_pii", {
-    p_job_id: row.id,
-    p_user_id: input.userId,
-    p_event_type: "enqueue",
-    p_requester_ip: input.requesterIp,
-    p_user_agent: input.userAgent,
+export async function issueDsarExportProof(
+  userId: string,
+  sessionId: string,
+  oauthAuthTime?: number,
+): Promise<string | null> {
+  if (!isUuid(userId) || !isUuid(sessionId)) return null;
+  const oauthTime = oauthAuthTime === undefined ? null : new Date(oauthAuthTime * 1000);
+  if (oauthTime && !Number.isFinite(oauthTime.getTime())) return null;
+  const { data, error, status, statusText } = await createServiceClient().rpc("issue_dsar_export_proof", {
+    p_user_id: userId,
+    p_workspace_id: userId,
+    p_session_id: sessionId,
+    p_oauth_auth_time: oauthTime?.toISOString() ?? null,
   });
-  if (auditErr) {
-    log.error(
-      { jobId: row.id, err: describeDbError(auditErr, auditErrStatus, auditErrStatusText) },
-      "audit PII write failed (non-fatal)",
-    );
-  }
+  if (error) throw new Error(`DSAR proof issuance failed: ${describeDbError(error, status, statusText)}`);
+  if (data !== null && !isUuid(data)) throw new Error("DSAR proof response invalid");
+  return data as string | null;
+}
 
-  return { jobId: row.id, acknowledgedAt: row.acknowledged_at };
+export async function enqueueExport(input: EnqueueExportInput): Promise<EnqueueExportResult> {
+  const { userId, workspaceId, sessionId, reauthEventId, requesterIp, userAgent } = input;
+  if (!isUuid(userId) || !isUuid(workspaceId) || !isUuid(sessionId) || !isUuid(reauthEventId)) {
+    throw new ReauthEventInvalid("not_found");
+  }
+  const { data, error, status, statusText } = await createServiceClient().rpc("admit_dsar_export_request", {
+    p_request_id: reauthEventId,
+    p_user_id: userId,
+    p_workspace_id: workspaceId,
+    p_session_id: sessionId,
+    p_requester_ip: isIP(requesterIp) ? requesterIp : null,
+    p_user_agent: userAgent || null,
+  });
+  if (error) throw new Error(`DSAR admission failed: ${describeDbError(error, status, statusText)}`);
+  if (!Array.isArray(data) || data.length !== 1) throw new Error("DSAR admission response invalid");
+  const result = data[0];
+  switch (result?.outcome) {
+    case "admitted":
+    case "replayed":
+      if (isUuid(result.job_id) && typeof result.acknowledged_at === "string") {
+        return { jobId: result.job_id, acknowledgedAt: result.acknowledged_at };
+      }
+      break;
+    case "rate_limited":
+      throw new DsarAdmissionRateLimited();
+    case "not_found":
+    case "expired":
+    case "session_mismatch":
+      throw new ReauthEventInvalid(result.outcome);
+  }
+  throw new Error("DSAR admission response invalid");
 }
 
 // ---------------------------------------------------------------------------

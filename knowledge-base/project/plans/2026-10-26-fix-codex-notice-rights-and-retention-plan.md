@@ -467,6 +467,12 @@ completed archive for that new request. Worker retries and restarts remain
 bound to the admitted `job_id`. The email channel must use the same admission
 and snapshot boundary after its own identity verification.
 
+The [November 28 ADR-028 addendum](../../engineering/architecture/decisions/ADR-028-dsar-export-substrate-and-audit-retention.md#addendum--2026-11-28-pr-9051)
+defines the account tool's authenticated web handoff and the account-wide
+notice projection. The web proof and job use the personal workspace as
+their binding, including when the member has retained notices in team
+workspaces.
+
 Return every retained non-secret field or a faithful intelligible equivalent:
 conversation, workspace and member references, generation, membership
 timestamp, issuance and delivery-marker times, and the derived expiry. Explain

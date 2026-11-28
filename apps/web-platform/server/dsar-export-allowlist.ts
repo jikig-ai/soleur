@@ -426,6 +426,10 @@ export const DSAR_TABLE_EXCLUSIONS: Readonly<Record<string, string>> = {
     "PII-segregated audit; subject to Art. 17 anonymisation cascade " +
     "(account-delete.ts), not Art. 15 export. The user-readable jobs " +
     "row in dsar_export_jobs already covers their own request history.",
+  dsar_export_proofs:
+    "Short-lived step-up proofs for DSAR admission. Proof IDs authorize redemption and are excluded from the archive.",
+  dsar_notice_snapshots:
+    "Request-bound preservation copies. The active claim reads only its own job's subject-scoped notice projection through the snapshot RPC.",
 
   // Operational state (no personal data) — covers the two entries immediately
   // below; denied_jti after them IS personal data, on a different ground.
