@@ -434,10 +434,11 @@ Monthly burn is split into two scopes: **R&D / dev tooling** (investments that a
 > whether the 2026-08-16 charge was that same line is not verified (see `expenses.md`).
 
 > **2026-11-28 bastion (#12866).** Line-and-anchor update: COGS **360.57 → 367.04** (+1.79%), all-in
-> floor **≥1,300.42 → ≥1,306.89**. Counts unchanged: COGS 8 at $49 and $48; all-in 27 at $49, 28 at $48.
+> floor **≥1,300.42 → ≥1,306.89**. Counts unchanged on the booked rows: COGS 8 at $49 and $48; all-in 27 at $49, 28 at $48.
 > After the pending Responder cut: 333.04 (7 at both) and ≥1,272.89 (26 / 27). Earlier notes'
 > projections exclude this +6.47. The retired 0.62 Inngest line remains; Totals and the sections below
-> keep their prior basis until the next monthly review.
+> still read the 2026-09-29 basis (359.47 / 1,299.32) until the next monthly review. Near boundary: the
+> unbooked web-2 rows (+22.83) or git-data rows (+22.21) would each take COGS to 9 users at $48 (#6460).
 
 > **Proton Mail is COGS, not overhead (#6538, 2026-07-16).** The row is easy to read as
 > G&A — it is not. Proton delivers `ops@soleur.ai`, the company operational address that

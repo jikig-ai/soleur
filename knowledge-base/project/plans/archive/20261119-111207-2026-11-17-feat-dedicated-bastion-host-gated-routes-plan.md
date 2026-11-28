@@ -920,11 +920,14 @@ cutover's user-facing check (git access and workspace saves keep working).
   bastion's resources; the real run applies, the trail reads `fresh_boot_ready` for `soleur-bastion`,
   and the ledger rows flip to `active` in a follow-up commit. The PR body uses
   `Ref #12866`; #12866 closes when the birth reads ready and #12879 has merged.
-  **Done 2026-11-28.** Rehearsal: run 46194582583 (`plan_only=true`, commit `71cbf50efa`), plan 5 to add, 0 to
+  **Done 2026-11-28.** Rehearsal (`plan_only`): run 46194582583 (`plan_only=true`, commit `71cbf50efa`), plan 5 to add, 0 to
   change, 0 to destroy, `bastion_host_birth_gate` PASS, stopped before any apply. Birth: run 46196464336
   (`plan_only=false`, commit `852b086502`), apply 5 added, 0 changed, 0 destroyed; the trail reads
   `fresh_boot_ready` for `soleur-bastion`, `verdict=ready`. Host key fingerprint
-  `SHA256:13Vgres8zzS7Zo0Kcz+m+ZUUlFBjFKAZWYDsGrpbwhU`, private IP 10.0.1.70. The ledger rows flipped to
+  `SHA256:13Vgres8zzS7Zo0Kcz+m+ZUUlFBjFKAZWYDsGrpbwhU`, private IP 10.0.1.70. The two commits differ by PR
+  #13132 alone (web-host image pin and its preflight), no bastion file, and the birth plan listed the same five
+  addresses. The runbook's boot-rehearsal dispatch of `infra-validation.yml` was not found for the birth commit
+  (#12942 tracks tying the birth to its rehearsal). The ledger rows flipped to
   `active` in PR #13140. #12866 stays open: #12879 has not merged.
 - [x] AC10. #12879 (2b), #12880 (git-data allowlist) and #12882 (shared ADR-326 block) are filed, and #12867 is marked blocked by
   #12879 (done at plan time, 2026-11-17).

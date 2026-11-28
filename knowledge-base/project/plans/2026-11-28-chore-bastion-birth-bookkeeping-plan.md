@@ -15,7 +15,7 @@ Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 
 ## Enhancement Summary
 
-Deepened 2026-11-28, kept at MINIMAL. Every prescribed edit was dry-run on a scratch copy and the ACs held.
+Deepened 2026-11-28, kept at MINIMAL. AC1 to AC5 were measured on the committed tree.
 The broad agent fan-out was not run for a five-file text change; the CFO and CTO rulings are the independent reads.
 
 ## Overview
@@ -194,17 +194,18 @@ None (checked against open `code-review` issues, 2026-11-28).
 - [x] AC5. `python3 scripts/lint-encryption-posture.py` reports PASS, and
   `awk '/^### Product COGS/{f=1} /Subtotal Product COGS/{f=0} f' knowledge-base/finance/cost-model.md | awk -F'|' '$3 ~ /^ [0-9]/{split($3,a," "); s+=a[1]; n++} END{print n, s}'`
   prints `24 367.04` (main prints `22 360.57`).
-- [x] AC6. The diff outside `plans/2026-11-28-*` and the branch's `specs/` directory touches only the five files above;
-  the PR body says `Ref #12866` and has no closing keyword for it.
+- [x] AC6. The diff outside `plans/2026-11-28-*` and the branch's `specs/` directory touches only the five files above.
+- [ ] AC6b. The PR body says `Ref #12866` and has no closing keyword for it (set and checked at ship).
 
 ### Post-merge (done by the lead, no operator step)
 
 - [ ] AC7. A comment on #12866 says the record is in, and that the issue stays open until #12879 lands.
-- [ ] AC8. A comment on #13111, and an unchecked item commented on #12879, carry the deferred C4 text: in `model.c4`
-  replace `DECLARED, NOT YET BORN: ... Once born it has no role:` with
+- [ ] AC8. An unchecked item commented on #12879 (not on #13111, which is another session's PR) carries what #13111 must
+  pick up: (a) in `model.c4` replace `DECLARED, NOT YET BORN: ... Once born it has no role:` with
   `BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). It has no role:` and regenerate
-  `model.likec4.json`. They also say to keep the new runbook `State` line when merging main into #13111
-  (one expected adjacent-line conflict). If #13111 is abandoned, #12866, still open, takes the C4 text.
+  `model.likec4.json`; (b) keep the new runbook `State` line and the HALT section's post-birth paragraph when merging main;
+  (c) drop "the birth is gated on #12942" from #13111's runbook section and ADR-327 addendum, since the birth is done.
+  If #13111 is abandoned, #12866, still open, takes the C4 text.
 
 ## Domain Review
 

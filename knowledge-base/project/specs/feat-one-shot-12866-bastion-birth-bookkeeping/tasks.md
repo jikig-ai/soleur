@@ -16,9 +16,9 @@ Exact replacement texts are in `knowledge-base/project/plans/2026-11-28-chore-ba
 
 ## 2. Verification
 
-- [x] 2.1 AC1 to AC6 (checker exits 1 on main too: compare counts, not the exit code)
+- [x] 2.1 AC1 to AC6 (AC6b, the PR body, is set at ship) (checker exits 1 on main too: compare counts, not the exit code)
 
 ## 3. Post-merge (lead)
 
 - [ ] 3.1 Comment on #12866: stays open until #12879 lands
-- [ ] 3.2 Comments on #13111 and #12879 carrying the deferred C4 text
+- [ ] 3.2 Comment on #12879 carrying the deferred C4 text and the #13111 merge notes
