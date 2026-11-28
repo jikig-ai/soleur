@@ -5119,3 +5119,7 @@
   All 30 WebSocket tests and five existing migration checks passed.
   Targeted ESLint reported zero errors and the same three fallthrough
   warnings as the parent source.
+- The full web-platform TypeScript check at `8c8bffc969` exhausted Node's
+  default 2 GiB heap. Re-running with the pinned Node 22 CLI,
+  `--max-old-space-size=4096`, and the incremental cache outside the
+  worktree exited zero. Use the explicit heap size for the next full check.
