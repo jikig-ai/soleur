@@ -81,6 +81,7 @@ plugins/soleur	knowledge-base/project/plans	dir-operand-tests	false-positive: sh
 plugins/soleur	knowledge-base/project/plans/archive	dir-operand-tests	false-positive: model-launch-review.test.ts creates this directory inside a scratch root
 plugins/soleur	knowledge-base/project/specs	dir-operand-tests	false-positive: terraform-target-parity.test.ts uses the directory as the join base; its one real read (the spec's measurements.md) is covered by a dedicated edge
 plugins/soleur	knowledge-base/project/specs/archive	dir-operand-tests	false-positive: terraform-target-parity.test.ts falls back to a timestamp-renamed archive copy of the same file; a rename out of the live directory is a deleted declared subject (ADR-242 decision 17)
+plugins/soleur	knowledge-base/project/specs/feat-12528-feature-decomposition/spec.md	dir-operand-tests	false-positive: feature-orchestrator-graph.test.ts embeds this path as graph fixture data and never reads the real spec; the shell suite real intake read is covered by a dedicated edge
 plugins/soleur/scripts/merge-effect-class.test.sh	knowledge-base
 plugins/soleur/scripts/merge-effect-class.test.sh	knowledge-base/project
 plugins/soleur/scripts/resolve-regenerable-conflicts.test.sh	knowledge-base/engineering/architecture/diagrams

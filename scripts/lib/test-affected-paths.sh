@@ -628,6 +628,13 @@ AFFECTED_PLUGINS_SOLEUR_TEST_DESTRUCTIVE_COMMAND_GUARD_MUTATION_TEST_SH_PATHS=(
   "plugins/soleur/test/destructive-command-guard-mutation.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
+AFFECTED_PLUGINS_SOLEUR_TEST_FEATURE_ORCHESTRATOR_GRAPH_TEST_SH_PATHS=(
+  "knowledge-base/project/specs/feat-12528-feature-decomposition/spec.md"  # real read: intake hashes this design input (plugins/soleur/test/feature-orchestrator-graph.test.sh:304)
+  "plugins/soleur/skills/feature-orchestrator/"  # SUT and mock harness
+  "plugins/soleur/test/feature-orchestrator-graph.test.sh"
+  "plugins/soleur/test/fixtures/feature-orchestrator/"  # graph fixtures under test
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
 AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_RULES_TEST_SH_PATHS=(
   ".gitleaks.toml"  # plugins/soleur/test/gitleaks-rules.test.sh:2
   "plugins/soleur/test/gitleaks-rules.test.sh"
