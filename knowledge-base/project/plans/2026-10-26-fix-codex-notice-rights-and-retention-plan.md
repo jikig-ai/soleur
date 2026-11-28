@@ -1023,6 +1023,12 @@ rulings preserve all six asks and keep #9051 draft with auto-merge off.
      Verify that a separate observer can read aggregate health, that
      neither identity has direct notice access, and that health rejects a
      job configured for the wrong scheduler role.
+   - [x] Exercise cleanup health in the disposable issuance RPC after its
+     row locks and before any notice write. Verify that missing, failed,
+     stale and mismatched cleanup history refuse issuance or replacement,
+     including a failure committed while issuance waits on the notice lock.
+   - [x] Disable issuance in the disposable sweep rehearsal and verify that
+     the scheduled role still deletes the remaining expired notices.
    - [ ] Integrate the clock and sweep in a forward migration after the
      trusted contracting-subject rule, explicit renewal, cleanup-health
      admission fence and rollback behavior are reviewed together.

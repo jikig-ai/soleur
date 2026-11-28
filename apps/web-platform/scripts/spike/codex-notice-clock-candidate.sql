@@ -1,5 +1,5 @@
--- Disposable Slice B clock prototype. The production migration needs the
--- trusted subject eligibility, explicit renewal and cleanup-health gates.
+-- Disposable Slice B clock and cleanup-health prototype. The production
+-- migration also needs the trusted subject eligibility and explicit renewal.
 -- This is deliberately outside the migration directory.
 CREATE OR REPLACE FUNCTION public.issue_codex_history_transfer_notice(
   p_conversation_id uuid,
@@ -44,6 +44,16 @@ BEGIN
      AND m.user_id = v_member_user_id
    FOR UPDATE OF m;
   IF NOT FOUND OR NOT public.is_workspace_member(v_workspace_id, v_member_user_id) THEN
+    RETURN false;
+  END IF;
+
+  -- The sweep can hold an issuance row independently of the conversation.
+  -- Sample health after that wait and before deleting or replacing a notice.
+  PERFORM FROM public.codex_history_transfer_notice_issuances AS i
+   WHERE i.conversation_id = p_conversation_id AND i.member_user_id = v_member_user_id
+   ORDER BY i.auth_mode_generation, i.workspace_member_created_at
+   FOR UPDATE OF i;
+  IF (SELECT s.healthy FROM codex_retention_fixture.status() AS s) IS DISTINCT FROM true THEN
     RETURN false;
   END IF;
 

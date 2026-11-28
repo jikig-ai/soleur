@@ -5298,3 +5298,33 @@
   before forward integration. GitHub main at `852b0865027a` ends at ordinal
   188. PR #9051 is draft at `2cb8c6d98325`. This run changed no migration
   and did not access the shared ledger.
+
+### Recovery continuation — 2026-11-29, cleanup-health admission
+
+- The disposable issuance candidate now locks existing notice rows after
+  locking the conversation and membership. It checks cleanup health there,
+  before deleting or replacing any notice. The first regression reproduced
+  issuance with no schedule. The candidate refuses a missing schedule, no
+  first result, failed or stale runs, and a result for a different command.
+  The refused replacement controls preserve the whole original receipt.
+  Fresh matching success allows a replacement with a new issuance time.
+- The status function checks the latest run's role, database and command
+  against the approved schedule. A fresh result for a different command
+  under the same job ID previously passed. The fixture now refuses it
+  without falling back to an older result.
+- A separate backend waited on the notice lock while cleanup health was
+  good. The lock holder committed a failed cleanup result before releasing
+  that lock. The waiting issuance refused and left the existing notice
+  unchanged. The admission fixture disables cron launching for these
+  controlled transitions. The clock-only suite uses a fixed healthy
+  control, and the sweep fixture runs the actual scheduler.
+- The rollback control committed the scheduled job and the loss of the
+  service role's issuance grant together. With issuance unavailable, the
+  real cron run drained the expired backlog and preserved four live rows.
+  The health-admission fixture, all five clock cases, and the actual sweep
+  passed, including a separate sweep rerun with the rollback control.
+- The scope remains disposable. Hosted runtime and cleanup thresholds,
+  production monitoring, hosted rollback, explicit renewal and the verified
+  contracting-subject source still need qualification. GitHub main ends at
+  188, and PR #9051 remains draft at `2cb8c6d98325`. No migration or shared
+  ledger changed.

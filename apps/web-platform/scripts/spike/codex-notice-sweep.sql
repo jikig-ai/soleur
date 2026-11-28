@@ -40,15 +40,16 @@ AS $$
     SELECT clock_timestamp() AS at
   ),
   schedule AS (
-    SELECT j.jobid FROM cron.job AS j
+    SELECT j.jobid, j.username, j.database, j.command FROM cron.job AS j
     WHERE j.jobname = 'codex-notice-fixture-sweep' AND j.active
       AND j.schedule = '* * * * *' AND j.username = 'codex_fixture_sweeper'
       AND j.database = current_database()
       AND j.command = 'SELECT codex_retention_fixture.sweep();'
   ),
   latest AS (
-    SELECT d.status, d.end_time FROM cron.job_run_details AS d
-    JOIN schedule AS s ON s.jobid = d.jobid
+    SELECT d.status, d.end_time,
+      d.username = j.username AND d.database = j.database AND d.command = j.command AS matches_schedule
+    FROM cron.job_run_details AS d JOIN schedule AS j ON j.jobid = d.jobid
     ORDER BY d.runid DESC LIMIT 1
   ),
   oldest AS (
@@ -64,7 +65,8 @@ AS $$
       LIMIT 1001
     ) AS bounded
   )
-  SELECT coalesce(l.status = 'succeeded' AND l.end_time BETWEEN s.at - interval '3 minutes' AND s.at
+  SELECT coalesce(l.matches_schedule AND l.status = 'succeeded'
+      AND l.end_time BETWEEN s.at - interval '3 minutes' AND s.at
       AND coalesce(o.age, 0) < 240 AND b.size <= 1000, false), o.age, b.size, l.status
   FROM sampled AS s CROSS JOIN backlog AS b LEFT JOIN latest AS l ON true LEFT JOIN oldest AS o ON true
 $$;

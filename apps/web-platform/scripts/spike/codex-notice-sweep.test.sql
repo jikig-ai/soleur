@@ -82,8 +82,26 @@ RESET statement_timeout;
 SELECT dblink_exec('holder', 'COMMIT') AS commit \gset
 SELECT dblink_disconnect('holder') AS holder \gset
 
+-- Commit the schedule and issuance shutdown together. The first scheduled
+-- run must drain the remaining backlog with issuance already unavailable.
+BEGIN;
+DO $$ BEGIN
+  IF NOT has_function_privilege('service_role',
+    'public.issue_codex_history_transfer_notice(uuid, bigint, uuid, text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'rollback control did not start with issuance enabled';
+  END IF;
+END $$;
 SELECT cron.schedule_in_database('codex-notice-fixture-sweep', '* * * * *',
   'SELECT codex_retention_fixture.sweep();', current_database(), 'codex_fixture_sweeper') AS job_id \gset
+REVOKE EXECUTE ON FUNCTION public.issue_codex_history_transfer_notice(uuid, bigint, uuid, text)
+FROM service_role;
+DO $$ BEGIN
+  IF has_function_privilege('service_role',
+    'public.issue_codex_history_transfer_notice(uuid, bigint, uuid, text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'issuance is still available during the rollback control';
+  END IF;
+END $$;
+COMMIT;
 DO $$
 DECLARE
   deadline timestamptz := clock_timestamp() + interval '70 seconds';
