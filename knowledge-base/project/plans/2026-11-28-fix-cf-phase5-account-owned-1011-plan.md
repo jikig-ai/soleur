@@ -14,6 +14,12 @@ brand_survival_threshold: none
 
 # fix(cloudflare): Phase 5 token tooling handles code 1011
 
+## Enhancement Summary
+
+Deepened 2026-11-28 (security-sentinel, test-design-reviewer, three CTO ruling batches; all halt gates pass).
+New: retire's old-token guard (R), an active replacement (S), the stamp check before the AUDIT URL, marker field
+shapes, leak sentinels in the staged stub, and a narrowed Guard 1 property (T).
+
 Spec lacks valid lane: defaulted to cross-domain (TR2 fail-closed).
 
 ## Overview
@@ -21,7 +27,7 @@ Spec lacks valid lane: defaulted to cross-domain (TR2 fail-closed).
 Cloudflare's Page Rules endpoint refuses account-owned tokens (HTTP 400, code 1011). The Phase 5 runbook, the committed
 browser bodies, the bootstrap and the read-only wrapper did not model that answer, so a live key was swapped to a token
 its consumer could not use. This PR teaches them to, before the next rotation (#13085). It makes no production write.
-Rulings: `knowledge-base/project/specs/feat-one-shot-13137-cf-token-1011/decision-challenges.md` (rows A to Q); this
+Rulings: `knowledge-base/project/specs/feat-one-shot-13137-cf-token-1011/decision-challenges.md` (rows A to T); this
 plan does not repeat their rationale.
 
 ## Research Insights
@@ -108,12 +114,16 @@ matrices; the phases list rows only.
 2. Revoke (H): drop `unpinned`, `soleur-name` and any legacy branch. Order: `pin`, `same-id`, then after the list
    `matches`, `name`, `new-token` (both scopes; keep `return safe({ refused: 'new-token' });` verbatim, XR6's anchor),
    `old-name`: both names match `^(cf_api_token_[a-z0-9_]+)-soleur-(\d{8})$` after `norm`, same key part, target date
-   strictly smaller. `OLD_PINS` stays for the retire refusal only. Update GUARDS, RETURN, `REFUSALS`.
+   strictly smaller. `new-token` also requires the one listed replacement's `status` to be `active` (`listInPage` carries
+   `status` for the new hits; ruling S). Retire (R): `old_id` becomes required; `old-pin` refuses before any request
+   when `pin === old_id`; `OLD_PINS` and `isOld` go. Update ARGS, MODES, GUARDS, RETURN, `REFUSALS`.
    Rows: R1's target becomes a same-key earlier name with its replacement listed on `/user/tokens` (R7's `OLD_A`
    already fits); R1b, R1c and the other user-scope rows follow; R8u becomes "user scope, no listed replacement ->
    `new-token`" (its fixture lists a matching target, its id in `SENTINELS`); R4c becomes another key's name ->
    `old-name`; R14a the `65c14d6c` shape deleted; R14b a later date; R14c a target name outside the form; R14d account
    scope with another key's name. XR4 and XR5 are replaced. `SCORED` and its literal count grow with every scored row.
+   R14e a listed but disabled replacement -> `new-token` (every listing fixture gains `status`). R13d, R13f and XR9
+   move to the new retire rule: a pin equal to `old_id`, a missing `old_id`, and a pin outside the three old ones.
    A same-date target is already refused by `name`, so it has no row of its own.
 3. Re-pin `p5-browser.sha256` and the four runbook quotes (the section 12 quote keeps its wording: XC1's anchor).
 
@@ -138,12 +148,16 @@ matrices; the phases list rows only.
    ops, only when `mode` is not `delete`:
    - PAGERULES: `bearer_get` on `<KEY>_NEXT`, `/zones/<NEW_ZONE>/pagerules?status=active`.
    - AUDIT: the same on `/accounts/<NEW_ACCT>/logs/audit?since=&before=&limit=1&direction=desc`; the window comes from
-     one `jq -n` call and never enters a plan op.
+     one `env -i` `jq -n` call and never enters a plan op. Both stamps must match the wrapper's `STAMP_RE` shape before
+     the URL is built (`bearer_config` passes the URL through `awk -v` and does not escape a quote); a mismatch is
+     `verdict=none` with no request.
    - ANALYTICS: the existing zone-tag query. Split the request out of `graphql_gate` so the HTTP status is kept;
      `graphql_gate`'s marker and verdict stay byte-identical, and its `"$verdict" == "match 0"` line stays the first
      such line in the file (mutant S7M).
    - any other key: `refuse`.
-2. Marker `SOLEUR_P5_STAGED_READ key= new_id= verdict=pass|refuse|none http= code= [errors=]`, never a body. Pass = 200,
+2. Marker `SOLEUR_P5_STAGED_READ key= new_id= verdict=pass|refuse|none http= code= [errors=]`, never a body: `http`
+   matches `^[0-9]{3}$` else `000`, `code` is a number of one to five digits else `none`, `errors` (GraphQL: null or an
+   array, anything else is `refuse`) is at most five digits; jq's stderr is dropped. Pass = 200,
    `success:true`, `result` an array (GraphQL `zone_tag=match errors=0`). `none` = 429, 5xx, transport, unreadable.
    Everything else is `refuse`. Only `pass` continues; the other two call `swap_refuse` with their own text (1011 is
    named), so nothing is written and the whole stage waits.
@@ -153,6 +167,8 @@ matrices; the phases list rows only.
    1011 with only PAGERULES staged; 403; 429 is `none`; `success:false`; GraphQL 429 is `none` and 200 with errors
    `refuse`; the second key refused while the first passes; `delete` mode sends no staged read; equal digests from two
    plan runs; a flag raised between plan and apply refuses the apply. Every refusal row asserts zero mutating calls.
+   Every staged stub body carries the P-leak sentinels (actor, IP, `SYNTH-` message, a 32-hex id); one row runs with a
+   `jq` whose stamps are malformed and expects `none` and no request.
    URL pin: the fragments `/pagerules?status=active`, `/logs/audit?since=`, `&before=`, `&limit=` and
    `&direction=desc` occur in both files.
 4. CONTRACT comment: one bullet. `SOLEUR-STAGE` lines unchanged (the suite pins their text).
@@ -171,7 +187,8 @@ token) and point to it.
 - Section 5: "Owner and name" (no longer always account-owned); "Account-owned limits": the 1011 trigger, the vendor
   matrix link, `refuse_ids` (C), and an owner change on AUDIT or ANALYTICS stops to a CTO ruling, the GraphQL-refusal
   and missing-group sentences included (O); one mint per call with the batch rules of G; the `_NEXT` verify line uses
-  the token owner's endpoint (user for PAGERULES); browser-returns rows for `new-token`, `old-name`, `groups`, and the
+  the token owner's endpoint (user for PAGERULES); browser-returns rows for `new-token` (names a list without
+  `status` as a stop to a CTO ruling), `old-name`, `groups`, and the
   removed `unpinned` and `soleur-name`.
 - Section 6: the PAGERULES mint hold says user-owned, `owner:"user"`, `refuse_ids`; revoke holds say "signed in as the
   login that owns the old token"; the shared placeholder text adds `account_id` when `scope` is `account`, before the
@@ -180,7 +197,9 @@ token) and point to it.
   section 2, section 6, the bootstrap suite's literal pins); the inputs and the `P5-REVOKED`-wins rule (F); `refuse_ids`
   re-derived from section 2 rows still live on the old-owner login, at least one (C); the current tokens' owners; an
   owner change refuses `new-token` and stops (B).
-- Section 12: the holder-copies step before the `_PREV`-over-`KEY` copy exactly as ruling P conditions it; step 5 names
+- Section 12: all retire objects (step 4, `name-exists`, unheld mint) gain `old_id`, copied from the key's
+  `# P5-MANIFEST` line in `<B>` and quoted in the go, with R's residual in one sentence (a wrong `old_id` in the go
+  defeats it; the exact name is the second check); the holder-copies step before the `_PREV`-over-`KEY` copy exactly as ruling P conditions it; step 5 names
   1011 beside the GraphQL refusal with the O stop; the refused-staged-token stop (L to O): re-run the plan once, then
   leave `_NEXT`, post the marker, CTO ruling, with the two facts for that ruling.
 
@@ -200,7 +219,9 @@ token) and point to it.
 
 ### Guard 1 - the staged read
 
-**Property.** No `<KEY>_NEXT` value whose own consumer endpoint did not answer success in this run is copied over `<KEY>`.
+**Property.** No swap proceeds for a key unless the staged value this stage read passed its consumer read in this run.
+Residual (ruling T): Doppler is read separately for the probe and the copy; the plan digest binds `new_id`,
+REVOKE_READY's `new_id` must equal the `P5-MINTED` id, and verify repeats the read on the live value.
 
 **Assembly.** The single chokepoint is `plan_swap`'s per-key loop, which every `swap` plan and apply runs and which is
 the only writer of `SWAP_KEYS`; `apply_swap` writes only from that array. Section 12's `_PREV`-over-`KEY` copy is
@@ -218,6 +239,8 @@ outside it by design (it restores the old token).
 | 6 | the call dropped entirely (dispatch) | the pass row, which requires three `SOLEUR_P5_STAGED_READ` lines |
 | 7 | reading `<KEY>` instead of `<KEY>_NEXT` | the 1011 row (only PAGERULES staged; the stub's flags spare OLD kinds) |
 | 8 | the `mode` condition removed (a `delete` resume is read) | the `delete` row |
+| 9 | the stamp check dropped | the malformed-stamp row |
+| 10 | the response body echoed, or the vendor message appended to the marker | P-leak |
 
 **Harness rows.** A stub that ignores the `staged-*` flags must red the 1011 row. Must-PASS that differs from the
 canonical: an account-owned (`ACCT`) AUDIT token, and an interrupted swap in `mode=swap`.
@@ -226,9 +249,10 @@ canonical: an account-owned (`ACCT`) AUDIT token, and an interrupted swap in `mo
 
 ### Guard 2 - the revoke target
 
-**Property.** A non-retire delete removes only the same key's strictly older token while its replacement is listed.
+**Property.** A non-retire delete removes only the same key's strictly older token while its active replacement is
+listed; a retire never removes the key's old token, as named by the hold's `old_id`.
 
-**Assembly.** The single `page.request.delete` in `p5-revoke.js`, after `listInPage`; both scopes share one path.
+**Assembly.** The single `page.request.delete` in `p5-revoke.js`, after `listInPage`; both scopes and both modes share it.
 
 **Mutation matrix.**
 
@@ -240,6 +264,8 @@ canonical: an account-owned (`ACCT`) AUDIT token, and an interrupted swap in `mo
 | 4 | `old-name` skipped for account scope | R14d |
 | 5 | a name outside the form accepted | R14c |
 | 6 | the replacement check deleted (XR6) | R7b |
+| 7 | the replacement's `status` not checked | R14e |
+| 8 | retire's `pin === old_id` refusal dropped (XR9) | R13d |
 
 **Harness rows.** XL1 and XL2 already prove the shape and serialization checks can red. Must-PASS: R14a (a key the
 canonical REV does not use) and R7.
@@ -393,7 +419,7 @@ discoverability_test:
 ### Engineering
 
 **Status:** reviewed
-**Assessment:** CTO agent rulings A to Q (decision-challenges.md). No UI surface, no legal or product impact.
+**Assessment:** CTO agent rulings A to T (decision-challenges.md). No UI surface, no legal or product impact.
 
 ## Infrastructure, encryption, ADR
 

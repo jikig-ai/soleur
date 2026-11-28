@@ -11,9 +11,9 @@ The plan is the contract; each task points at its phase. Write the failing rows 
 
 ## 1. Browser bodies (plan Phase 1)
 
-- [ ] 1.1 Rows M18d, R4c, R8u, R14a to R14d and the changed user-scope fixtures (RED)
+- [ ] 1.1 Rows M18d, R4c, R8u, R14a to R14e, the retire rows and the changed user-scope fixtures (RED)
 - [ ] 1.2 `p5-mint.js`: user-owner group path and header
-- [ ] 1.3 `p5-revoke.js`: `name`, `new-token`, `old-name`; drop `unpinned`, `soleur-name`, the legacy branch
+- [ ] 1.3 `p5-revoke.js`: `name`, `new-token`, `old-name`; drop `unpinned`, `soleur-name`, `OLD_PINS`; retire `old_id`
 - [ ] 1.4 Mutants, `SCORED` and its count, exact floors
 - [ ] 1.5 Re-pin `p5-browser.sha256` and the four runbook quotes
 
