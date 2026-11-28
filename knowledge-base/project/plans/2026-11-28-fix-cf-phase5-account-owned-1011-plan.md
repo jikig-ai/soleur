@@ -21,7 +21,7 @@ Spec lacks valid lane: defaulted to cross-domain (TR2 fail-closed).
 Cloudflare's Page Rules endpoint refuses account-owned tokens (HTTP 400, code 1011). The Phase 5 runbook, the committed
 browser bodies, the bootstrap and the read-only wrapper did not model that answer, so a live key was swapped to a token
 its consumer could not use. This PR teaches them to, before the next rotation (#13085). It makes no production write.
-Rulings: `knowledge-base/project/specs/feat-one-shot-13137-cf-token-1011/decision-challenges.md` (rows A to G); this
+Rulings: `knowledge-base/project/specs/feat-one-shot-13137-cf-token-1011/decision-challenges.md` (rows A to Q); this
 plan does not repeat their rationale.
 
 ## Research Insights
@@ -70,8 +70,9 @@ the step needs); `patterns/mutation-score-is-not-predicate-correctness.md` (esca
 5. The old-owner login is still refused for a user mint.
 6. A fresh session following the runbook mints PAGERULES user-owned and does the steps in an order that works.
 
-**Cut List.** Negative control on the pre-swap read (ruling A). A `--staged` wrapper flag (F9). A per-rotation pin edit
-in `p5-revoke.js` (ruling B). Section 2 and manifest edits now (ruling F).
+**Cut List.** Negative control on the pre-swap read (A). A `--staged` wrapper flag (F9). A per-rotation pin edit in
+`p5-revoke.js` and its dead legacy branch (H). A delete-and-re-mint recipe for a refused staged token (L to O). A
+`supersedes=` scope record and a group id-prefix comparison (K, L). Section 2 and manifest edits now (F).
 
 ## Files to Edit
 
@@ -81,8 +82,9 @@ in `p5-revoke.js` (ruling B). Section 2 and manifest edits now (ruling F).
 4. `knowledge-base/engineering/operations/runbooks/cloudflare-old-login-token-remint.md`
 5. `plugins/soleur/scripts/cloudflare-readonly.sh`, `plugins/soleur/test/cloudflare-readonly.test.sh`
 6. `tests/scripts/test-cf-old-login-token-remint-browser.sh`, `tests/scripts/test-cf-old-login-token-remint-bootstrap.sh`
-7. `scripts/lib/test-affected-paths.sh` (the browser suite no longer reads the archived plan); the matching
-   `scripts/test-affected-kb-consumers.baseline.txt` row only if its gate asks
+7. `scripts/lib/test-affected-paths.sh` (the browser suite no longer reads the archived plan) and
+   `scripts/test-affected-kb-consumers.baseline.txt` (remove that suite's `knowledge-base/project/plans` row: the
+   oracle requires equality both ways)
 8. `plugins/soleur/agents/engineering/infra/infra-security.md` (one sentence, ruling G)
 
 ## Files to Create
@@ -95,93 +97,102 @@ None (queried 2026-11-28 for each path above).
 
 ## Implementation Phases
 
-Write the failing rows first in each phase (`cq-write-failing-tests-before`).
+Write the failing rows first in each phase (`cq-write-failing-tests-before`). Mutants live in the Guard Contract
+matrices; the phases list rows only.
 
 ### Phase 1 - `p5-mint.js` and `p5-revoke.js`
 
 1. Mint: the group read path is `/api/v4/user/tokens/permission_groups` for `owner:"user"`, the account path
-   otherwise. Update the header (ARGS `account_id`, FLOW, ENDPOINTS).
-   Rows: M18d (user owner, the group only in the user list: minted, and the account group path never requested); M18e
-   (user owner, the group only in the account list: `{refused:"groups"}`). Mutant XM24 restores the account path -> M18d.
-2. Revoke (ruling B): drop `unpinned`. `legacy` = scope `user` and `old_id` in `OLD_PINS`; a legacy target keeps
-   `soleur-name` and needs no listed replacement. Every other revoke needs `new-token` to pass, then `old-name`: both
-   names match `^(cf_api_token_[a-z0-9_]+)-soleur-(\d{8})$` after `norm`, the same key part, target date strictly
-   smaller. The `pin`, `same-id`, `name` and retire guards are unchanged. Update GUARDS, RETURN, `REFUSALS`.
-   Rows: R8u becomes "user scope, unpinned id, no listed replacement -> `new-token`, nothing deleted"; new R14a (the
-   `65c14d6c` shape: deleted on `/user/tokens`), R14b another key's name, R14c same date, R14d later date, R14e a
-   target name outside the form, R14f two listed `new_id` matches, R14g account scope with another key's name. R7's
-   target gets the same key and an earlier date. Mutants: XR4 retargeted (the replacement check skipped for user scope
-   -> R8u); XR10 key comparison dropped -> R14b; XR11 `<` becomes `<=` -> R14c; XR12 `old-name` skipped for account
-   scope -> R14g.
-3. Re-pin `p5-browser.sha256` and the four runbook quotes; `git grep` for the two old shas must then hit only archived
-   plans and specs other than `S`.
+   otherwise. Update the header (ARGS `account_id`, FLOW, ENDPOINTS). Row M18d (user owner, the group only in the user
+   list: minted, and the account group path never requested); mutant XM24 restores the account path -> M18d.
+2. Revoke (H): drop `unpinned`, `soleur-name` and any legacy branch. Order: `pin`, `same-id`, then after the list
+   `matches`, `name`, `new-token` (both scopes; keep `return safe({ refused: 'new-token' });` verbatim, XR6's anchor),
+   `old-name`: both names match `^(cf_api_token_[a-z0-9_]+)-soleur-(\d{8})$` after `norm`, same key part, target date
+   strictly smaller. `OLD_PINS` stays for the retire refusal only. Update GUARDS, RETURN, `REFUSALS`.
+   Rows: R1's target becomes a same-key earlier name with its replacement listed on `/user/tokens` (R7's `OLD_A`
+   already fits); R1b, R1c and the other user-scope rows follow; R8u becomes "user scope, no listed replacement ->
+   `new-token`" (its fixture lists a matching target, its id in `SENTINELS`); R4c becomes another key's name ->
+   `old-name`; R14a the `65c14d6c` shape deleted; R14b a later date; R14c a target name outside the form; R14d account
+   scope with another key's name. XR4 and XR5 are replaced. `SCORED` and its literal count grow with every scored row.
+   A same-date target is already refused by `name`, so it has no row of its own.
+3. Re-pin `p5-browser.sha256` and the four runbook quotes (the section 12 quote keeps its wording: XC1's anchor).
 
 ### Phase 2 - `cloudflare-readonly.sh`
 
 1. `cf_get` gains `400) get_400 ;;` after `404)`. `get_400` runs one
    `$(/usr/bin/env -i /usr/bin/jq -r ... < <(printf '%s' "$BODY") 2>&1)` that prints one fixed word; on rc 0 and the
-   1011 word it calls `unverified account-owned-unsupported 11`, else `unverified upstream-error 14`. Reuse the names
-   `kind` and `jrc` so the closed name census is unchanged.
-2. Header: exit 11 line, the C records entry ("the token is account-owned and the endpoint refuses that; re-mint
-   user-owned only after the token verifies at the account endpoint"), the 1011 source (measured 2026-11-28; collision
-   on other endpoints unverified). The existing "exit 11 and 14 reason -> `other: <leading reason token>`" rule already
-   covers Records.
-3. Suite: status cells for each GET subcommand (400 + 1011 -> exit 11) and the escape inputs (1011 at index 1; code
-   1012; code `"1011"`; `errors` an object; non-JSON; empty body; 200 with the 1011 body -> unchanged `api-error`;
-   403 with the 1011 body -> unchanged `token-lacks-scope`; GraphQL 400 with code 1011 -> unchanged `api-error`), each
-   with the leak scan and one-request assertion. jq census 9 -> 10. Mutants: the arm removed; `[0]` widened to `any`;
-   `== 1011` widened to a number test; the exit code changed to 14; `BODY` echoed. Move the floors by the rows added.
-4. The PAGERULES row of the bootstrap suite's wrapper stub is untouched; `run_readonly`'s line regex already admits the
-   new reason.
+   1011 word it calls `unverified account-owned-unsupported 11`, else `unverified upstream-error 14`. It requires an
+   `errors` array and a numeric `errors[0].code == 1011`. Reuse `kind` and `jrc`. Its jq program must not start with
+   `"if .success` or `"$JQ_DEFS` (anchors of W1.x).
+2. Header: the exit 11 line; the C records entry (re-mint user-owned only after the token verifies at the account
+   endpoint); the source (measured 2026-11-28, collision on other endpoints unverified, a 1011 on a user-owned token
+   reopens ruling D). The existing "exit 11 and 14 reason" rule already covers Records.
+3. Suite cells per GET subcommand: 400 with code 1011 -> exit 11; unchanged `upstream-error` for 1011 at index 1, code
+   1012, code `"1011"`, a non-JSON body; 403 with the 1011 body stays `token-lacks-scope`; each keeps the leak scan and
+   one-request assertion. Censuses: jq/date uses 9 -> 10 (jq five), `< <(` feeds 8 -> 9, the "x 15 outcomes" text, the
+   floors by the exact rows added.
 
-### Phase 3 - `bootstrap.sh` staged read (ruling A)
+### Phase 3 - `bootstrap.sh` staged read (A, J)
 
-1. `staged_read <key> <new_id>` before the plan ops of each key whose mode is not `delete`:
+1. `staged_read <key> <new_id>`, defined below `graphql_gate` and called in `plan_swap`'s loop just before the plan
+   ops, only when `mode` is not `delete`:
    - PAGERULES: `bearer_get` on `<KEY>_NEXT`, `/zones/<NEW_ZONE>/pagerules?status=active`.
-   - AUDIT: the same, `/accounts/<NEW_ACCT>/logs/audit?since=&before=&limit=1&direction=desc`, window from one `jq -n`
-     call (`now`), never in a plan op.
-   - ANALYTICS: the existing zone-tag query. Split the request out of `graphql_gate` so both callers share it and the
-     HTTP status is kept; `graphql_gate`'s marker and verdict stay byte-identical.
-   - any other key: refuse (no read defined), as `consumer_read` does.
-2. Verdict: pass = HTTP 200, JSON `success:true` and `result` an array (GraphQL: `zone_tag=match errors=0`). No verdict
-   = 429, 5xx, transport, an unreadable value (message: run the stage again). Refuse = everything else; 1011 names the
-   user-owned re-mint. Print `SOLEUR_P5_STAGED_READ key= new_id= http=<3 digits|none> code=<int|none>`; never the body.
-   Refusals use `swap_refuse`, so nothing is written.
-3. Suite: the curl stub answers the two new URLs by token kind and flags (`staged-1011`, `staged-403`, `staged-429`,
-   `staged-503`, `staged-200-false`, `staged-redirect`, `staged-html`). Rows: pass on all three keys then swap; each
-   refusal and no-verdict class with zero mutating calls; the second key refused while the first passes (nothing
-   written); `delete` mode sends no staged read; the plan digest is stable across two plan runs; the apply re-reads
-   (a flag raised between plan and apply refuses with no write); GraphQL 429 is no verdict, GraphQL 200 with errors
-   refuses. URL pin: the PAGERULES and AUDIT path text in the bootstrap must appear in the real wrapper's `cf_get`
-   lines. `verify` and `inventory` send no staged read.
+   - AUDIT: the same on `/accounts/<NEW_ACCT>/logs/audit?since=&before=&limit=1&direction=desc`; the window comes from
+     one `jq -n` call and never enters a plan op.
+   - ANALYTICS: the existing zone-tag query. Split the request out of `graphql_gate` so the HTTP status is kept;
+     `graphql_gate`'s marker and verdict stay byte-identical, and its `"$verdict" == "match 0"` line stays the first
+     such line in the file (mutant S7M).
+   - any other key: `refuse`.
+2. Marker `SOLEUR_P5_STAGED_READ key= new_id= verdict=pass|refuse|none http= code= [errors=]`, never a body. Pass = 200,
+   `success:true`, `result` an array (GraphQL `zone_tag=match errors=0`). `none` = 429, 5xx, transport, unreadable.
+   Everything else is `refuse`. Only `pass` continues; the other two call `swap_refuse` with their own text (1011 is
+   named), so nothing is written and the whole stage waits.
+3. Suite stub: both new URLs answer 200 for any recognised kind whatever the key (G2M11, G2M12, G2M14 and NDM stage
+   OLD, EXPIRED or foreign-key tokens and must still reach `SOLEUR_BOOTSTRAP_PLAN `); only flags `staged-1011`,
+   `staged-403`, `staged-429`, `staged-200-false` refuse, and only for non-OLD kinds. Rows: three passes then swap;
+   1011 with only PAGERULES staged; 403; 429 is `none`; `success:false`; GraphQL 429 is `none` and 200 with errors
+   `refuse`; the second key refused while the first passes; `delete` mode sends no staged read; equal digests from two
+   plan runs; a flag raised between plan and apply refuses the apply. Every refusal row asserts zero mutating calls.
+   URL pin: the fragments `/pagerules?status=active`, `/logs/audit?since=`, `&before=`, `&limit=` and
+   `&direction=desc` occur in both files.
 4. CONTRACT comment: one bullet. `SOLEUR-STAGE` lines unchanged (the suite pins their text).
 
 ### Phase 4 - runbook
 
-- Section 1 step 4: which login each sitting needs, for a rotation (the login that owns the key's current token).
-- Section 4: the trigger beside the reconcile rule. A key to be minted user-owned also needs `p5-read.js` groups with
-  `scope:"user"` to list each group exactly once, with the right scope and the account list's id prefix, else stop.
-  Rule 2 stops naming the old-account-owner login for later rotations.
-- Section 5: "Account-owned limits" adds the 1011 trigger, the vendor matrix link, and `refuse_ids` per ruling C; mints
-  run one per call with the batch-cancel rules of ruling G; "Before the sitting" says bootstrap applies need the normal
-  permission mode (`operator-stage-approval.sh` refuses bypass, dontAsk and auto), so the session must start in it;
-  the `_NEXT` verify line takes the verify path of the token's owner; browser-returns rows for `old-name`, the widened
-  `new-token`, and the dropped `unpinned`; `groups` names the list that was read.
-- Section 6: the PAGERULES mint hold becomes `owner:"user"` with `refuse_ids`; the AUDIT and ANALYTICS mint holds stay
-  account-owned; revoke holds say "signed in as the login that owns the old token"; marker rows for
-  `SOLEUR_P5_STAGED_READ`; `swap` text mentions the read.
-- Section 7 step 2 and section 11: the owning login; section 11 carries ruling F (inputs, records win, `pin` values
-  change in that same edit, `refuse_ids` re-derived) and the owner-change stop.
-- Section 12: the holder-copies-first rule before the START record; step 5 names 1011 beside the GraphQL refusal; the
-  failed-staged-token bullet (ruling A2).
-- The sha quotes (Phase 1 step 3).
+State the owning-login rule once (section 1 step 4: each sitting signs in as the login that owns the key's current
+token) and point to it.
+
+- Section 1: one sentence before the table sends a rotation to section 11 first (Q); step 2 says a bootstrap apply
+  needs the normal permission mode (`operator-stage-approval.sh` denies bypass, dontAsk and auto), so a swap-only
+  session sees it too; section 5 "Before the sitting" and section 6 point to it.
+- Section 4: rule 1 runs with the mint's owner scope. Rule 2 runs only for an `owner=user` old token; otherwise the
+  newest `P5-SCOPE` is the source. Before a user mint of a user-owned key, `p5-read.js` policies for the pin must return
+  `success:true` in that login; `matches:0` is the wrong login (K). The 1011 trigger sits beside the reconcile rule.
+- Section 5: "Owner and name" (no longer always account-owned); "Account-owned limits": the 1011 trigger, the vendor
+  matrix link, `refuse_ids` (C), and an owner change on AUDIT or ANALYTICS stops to a CTO ruling, the GraphQL-refusal
+  and missing-group sentences included (O); one mint per call with the batch rules of G; the `_NEXT` verify line uses
+  the token owner's endpoint (user for PAGERULES); browser-returns rows for `new-token`, `old-name`, `groups`, and the
+  removed `unpinned` and `soleur-name`.
+- Section 6: the PAGERULES mint hold says user-owned, `owner:"user"`, `refuse_ids`; revoke holds say "signed in as the
+  login that owns the old token"; the shared placeholder text adds `account_id` when `scope` is `account`, before the
+  go and quoted in it (Q); the batched-go sentence points to the section 5 rules; `SOLEUR_P5_STAGED_READ` marker row.
+- Section 7 step 2: the guards `p5-revoke.js` now has. Section 11: a rotation starts with its merged pin PR (manifest,
+  section 2, section 6, the bootstrap suite's literal pins); the inputs and the `P5-REVOKED`-wins rule (F); `refuse_ids`
+  re-derived from section 2 rows still live on the old-owner login, at least one (C); the current tokens' owners; an
+  owner change refuses `new-token` and stops (B).
+- Section 12: the holder-copies step before the `_PREV`-over-`KEY` copy exactly as ruling P conditions it; step 5 names
+  1011 beside the GraphQL refusal with the O stop; the refused-staged-token stop (L to O): re-run the plan once, then
+  leave `_NEXT`, post the marker, CTO ruling, with the two facts for that ruling.
 
 ### Phase 5 - suite guard on the holds, records, sweep
 
-1. Browser suite: replace P-holds and XH1 per ruling E; exact floors move; header and `test-affected-paths.sh` follow.
-2. `S/decision-challenges.md` rows; `infra-security.md` sentence.
-3. Run: the two remint suites (full and `--mutants`), `cloudflare-readonly.test.sh`, `components.test.ts`,
-   `terraform-target-parity.test.ts`, shellcheck on edited scripts, the affected-paths gate.
+1. Browser suite: replace P-holds and XH1 per E and I (Guard 3). The hold objects carry 32-hex ids, so pass them to the
+   harness by file and print counts and field names only (the P-leak scan reds a hex run over 8). Exact floors move.
+2. `S/decision-challenges.md`: the 2026-11-28 ruling row (issuecomment-7245364602) and one amendment row each for D7,
+   F9' and P-holds. The `infra-security.md` sentence (G).
+3. Run: both remint suites (full and `--mutants`), `cloudflare-readonly.test.sh`, `components.test.ts`,
+   `terraform-target-parity.test.ts`, `scripts/test-affected-kb-consumers.test.sh`, shellcheck on edited scripts, the
+   affected-paths gate.
 4. At ship, before merge: a comment on #13085 carrying the section 2 and manifest item. PR body: `Closes #13137`,
    `Ref #12931`, and #13085 only as a plain reference.
 
@@ -192,43 +203,45 @@ Write the failing rows first in each phase (`cq-write-failing-tests-before`).
 **Property.** No `<KEY>_NEXT` value whose own consumer endpoint did not answer success in this run is copied over `<KEY>`.
 
 **Assembly.** The single chokepoint is `plan_swap`'s per-key loop, which every `swap` plan and apply runs and which is
-the only writer of `SWAP_KEYS`; `apply_swap` writes only from that array. `section 12`'s `_PREV`-over-`KEY` copy is
+the only writer of `SWAP_KEYS`; `apply_swap` writes only from that array. Section 12's `_PREV`-over-`KEY` copy is
 outside it by design (it restores the old token).
 
 **Mutation matrix.**
 
 | # | Mutation | Must go RED |
 |---|---|---|
-| 1 | `staged_read`'s refusal returns 0 | the 1011 row |
-| 2 | the call is moved after the plan ops (reorder) | the plan-op-absent assertion on a refused key |
-| 3 | only the first key is read (second member bad) | the second-key row |
+| 1 | `staged_read`'s refusal returns 0 | the 1011 row (a plan is printed) |
+| 2 | the call moved into `swap_one`, after the `<KEY>` copy (reorder) | the 1011 row at its refuse step, why `SOLEUR_BOOTSTRAP_PLAN ` |
+| 3 | only the first staged key is read (second member bad) | the second-key row |
 | 4 | a 200 with `success:false` accepted | the `staged-200-false` row |
-| 5 | 429 treated as a refusal, or as a pass | the no-verdict text row |
+| 5 | 429 treated as a pass | the 429 row |
 | 6 | the call dropped entirely (dispatch) | the pass row, which requires three `SOLEUR_P5_STAGED_READ` lines |
-| 7 | reading `<KEY>` instead of `<KEY>_NEXT` | the 1011 row (the old token passes the stub) |
+| 7 | reading `<KEY>` instead of `<KEY>_NEXT` | the 1011 row (only PAGERULES staged; the stub's flags spare OLD kinds) |
+| 8 | the `mode` condition removed (a `delete` resume is read) | the `delete` row |
 
-**Harness rows.** The stub answering 200 for every kind must red the 1011 row. Must-PASS that differs from the
+**Harness rows.** A stub that ignores the `staged-*` flags must red the 1011 row. Must-PASS that differs from the
 canonical: an account-owned (`ACCT`) AUDIT token, and an interrupted swap in `mode=swap`.
 
-**Anchor.** The URL text is compared with the wrapper's own `cf_get` lines, a file this guard does not own.
+**Anchor.** The URL fragments are compared with the wrapper's own `cf_get` lines, a file this guard does not own.
 
 ### Guard 2 - the revoke target
 
-**Property.** A non-retire delete removes only an old pinned token, or the same key's older token while its replacement is listed.
+**Property.** A non-retire delete removes only the same key's strictly older token while its replacement is listed.
 
-**Assembly.** The single `page.request.delete` in `p5-revoke.js`, after `listInPage`; both scopes share the branch.
+**Assembly.** The single `page.request.delete` in `p5-revoke.js`, after `listInPage`; both scopes share one path.
 
 **Mutation matrix.**
 
 | # | Mutation | Must go RED |
 |---|---|---|
-| 1 | replacement check skipped for user scope | R8u |
-| 2 | key comparison dropped | R14b |
-| 3 | `<` becomes `<=` | R14c |
-| 4 | `old-name` skipped for account scope | R14g |
-| 5 | the legacy branch widened to every user revoke | R8u |
+| 1 | the replacement check limited to account scope | R8u |
+| 2 | the key comparison dropped | R4c |
+| 3 | `<` becomes `!==` | R14b |
+| 4 | `old-name` skipped for account scope | R14d |
+| 5 | a name outside the form accepted | R14c |
+| 6 | the replacement check deleted (XR6) | R7b |
 
-**Harness rows.** XL1 and XL2 already prove the shape and serialization checks can red. Must-PASS: R14a (a name the
+**Harness rows.** XL1 and XL2 already prove the shape and serialization checks can red. Must-PASS: R14a (a key the
 canonical REV does not use) and R7.
 
 **Anchor.** The listed replacement comes from the vendor's live list; the arguments come from `REVOKE_READY` and `P5-MINTED`.
@@ -237,26 +250,28 @@ canonical REV does not use) and R7.
 
 **Property.** Every section 6 mint hold, as written, is an argument object `p5-mint.js` accepts and posts to the owner endpoint its key needs.
 
-**Assembly.** The `- Hold:` lines of the runbook, extracted as a set; exactly three carry a `p5-mint.js` object. The
-expected owner per key is a literal in the suite (PAGERULES user, AUDIT and ANALYTICS account).
+**Assembly.** The runbook's `- Hold:` lines as a set (each starts `- Hold: Operator-authorizes:`); exactly three carry a
+`p5-mint.js` object. The expected owner per key is a literal in the suite. `refuse_ids` is non-empty, disjoint from the
+`# P5-MANIFEST` pins, and each id is in the section 2 table.
 
 **Mutation matrix.**
 
 | # | Mutation | Must go RED |
 |---|---|---|
-| 1 | PAGERULES `owner:"account"` (and `refuse_ids` dropped, so the body accepts it) | the endpoint assertion |
+| 1 | PAGERULES `owner:"account"`, `refuse_ids` dropped | the endpoint assertion |
 | 2 | `refuse_ids` removed from PAGERULES | `args:refuse_ids` |
-| 3 | a fourth mint hold added, or one deleted | the exact count of three (dispatch) |
-| 4 | `refuse_ids` set back to the three revoked pins | the assertion that the list equals `["bb4a334a","34acd675","9e4ce00e"]` |
+| 3 | `refuse_ids` set to the three revoked pins | the disjointness assertion |
+| 4 | a mint hold deleted, or a fourth added (dispatch) | the exact count of three |
 
 **Harness rows.** An extraction that yields nothing fails the count. Must-PASS: the AUDIT object, whose
 `account_groups` is non-empty.
 
-**Anchor.** `p5-mint.js` is sha-pinned in `p5-browser.sha256`, which the runbook quotes.
+**Anchor.** `p5-mint.js` is sha-pinned in `p5-browser.sha256`, which the runbook quotes; the pins come from the
+bootstrap and the table from section 2.
 
 ### Guard 4 - the 1011 class
 
-**Property.** A GET answered 400 with numeric `errors[0].code` 1011 is reported as `account-owned-unsupported`, and no other answer is.
+**Property.** A GET answered 400 with a numeric `errors[0].code` of 1011 is reported as `account-owned-unsupported`, and no other answer is.
 
 **Assembly.** `cf_get`'s status `case`, the only GET site (census: one).
 
@@ -264,15 +279,17 @@ expected owner per key is a literal in the suite (PAGERULES user, AUDIT and ANAL
 
 | # | Mutation | Must go RED |
 |---|---|---|
-| 1 | the 400 arm removed (dispatch) | the 400+1011 cells |
+| 1 | the 400 arm removed (dispatch) | the 400-with-1011 cells |
 | 2 | `errors[0]` widened to any element | the index-1 cell |
 | 3 | `== 1011` widened to any number | the 1012 cell |
 | 4 | exit 11 becomes 14 | the exit cell |
-| 5 | the arm moved to run for 403 too | the 403-with-1011 cell |
+| 5 | 403 routed to `get_400` too | the 403-with-1011 cell |
+| 6 | `get_400`'s jq without `env -i` | the call-form census |
+| 7 | `BODY` echoed in `get_400` | the leak scan |
 
-**Harness rows.** The existing `mutate_suite` controls; must-PASS: all other 400 cells stay `upstream-error`.
+**Harness rows.** The existing `mutate_suite` controls; must-PASS: the other 400 cells stay `upstream-error`.
 
-**Anchor.** None needed: it compares live input, not a stored value.
+**Anchor.** None needed: it classifies live input and compares no stored value.
 
 ## Scope Check
 
@@ -280,9 +297,9 @@ expected owner per key is a literal in the suite (PAGERULES user, AUDIT and ANAL
 
 | # | User ask (verbatim) | Plan item | Status |
 |---|---|---|---|
-| 1 | "Runbook ... sections 4, 5, 6, 12: add \"a consumer endpoint that refuses account-owned tokens (code 1011)\" as a user-owned trigger. The PAGERULES hold becomes `owner:\"user\"` with `refuse_ids`; its `_NEXT` verify uses the user endpoint." | Phase 4; Guard 3 | mapped |
-| 2 | "run `holder-copies` for the other keys before the `_PREV`-over-`KEY` copy" | Phase 4, section 12 | mapped |
-| 3 | "bootstrap applies need the normal permission mode" | Phase 4, section 5 | mapped (placed in "Before the sitting" so it is read first; section 6 points to it) |
+| 1 | "Runbook `cloudflare-old-login-token-remint.md` sections 4, 5, 6, 12: add \"a consumer endpoint that refuses account-owned tokens (code 1011)\" as a user-owned trigger. The PAGERULES hold becomes `owner:\"user\"` with `refuse_ids`; its `_NEXT` verify uses the user endpoint." | Phase 4; Guard 3 | mapped (ruling O: PAGERULES' committed hold is user-owned; on another key 1011 triggers a CTO ruling, not an automatic re-mint) |
+| 2 | "run `holder-copies` for the other keys before the `_PREV`-over-`KEY` copy" | Phase 4, section 12 | mapped (ruling P) |
+| 3 | "bootstrap applies need the normal permission mode" | Phase 4, section 5 | mapped (section 1 step 2; sections 5 and 6 point to it) |
 | 4 | "run each mint in its own call after reading the previous key's staging result" | Phase 4, section 5 | mapped |
 | 5 | "Pre-swap read: test the consumer endpoint with the staged `_NEXT` token before the swap." | Phase 3; Guard 1 | mapped (ruling A) |
 | 6 | "`owner:\"user\"` resolves groups from `/user/tokens/permission_groups`. ... Re-pin the sha256 everywhere it is quoted." | Phase 1 | mapped |
@@ -299,7 +316,8 @@ expected owner per key is a literal in the suite (PAGERULES user, AUDIT and ANAL
 | Phases 1 to 4 | rows 1 to 9 above | asked |
 | P-holds replacement | - | inferred - justification: ask 1 edits hold lines that row pins to an archived plan |
 | `infra-security.md` sentence | - | inferred - justification: the completed re-mint made it tell agents to dismiss a real 403 (ruling G) |
-| failed-staged-token bullet | - | inferred - justification: ask 5 creates a refusal that needs a next step (ruling A2) |
+| refused-staged-token stop | - | inferred - justification: ask 5 creates a refusal that needs a next step (rulings L to O) |
+| user-mint login check, rotation-start sentence, `account_id` placeholder | - | inferred - justification: review found the next rotation could not complete a user-owned revoke without them (rulings K, Q) |
 
 ### Split Assessment
 
@@ -335,10 +353,10 @@ error_reporting:
   fail_loud: yes, every refusal prints a marker and exits non-zero
 failure_modes:
   - mode: consumer endpoint refuses the staged token
-    detection: SOLEUR_P5_STAGED_READ code=1011, stage refused
+    detection: SOLEUR_P5_STAGED_READ verdict=refuse code=1011, stage refused
     alert_route: agent transcript, runbook section 12
   - mode: endpoint unreachable
-    detection: SOLEUR_P5_STAGED_READ http=429 or 5xx or none
+    detection: SOLEUR_P5_STAGED_READ verdict=none
     alert_route: agent transcript, re-run
   - mode: live read meets 1011
     detection: cloudflare-readonly "unverified - account-owned-unsupported", exit 11
@@ -347,8 +365,8 @@ logs:
   where: agent transcript and bootstrap-runs.jsonl beside the script
   retention: session and the local ledger
 discoverability_test:
-  command: grep -o -m1 "unverified account-owned-unsupported 11" plugins/soleur/scripts/cloudflare-readonly.sh
-  expected_output: "unverified account-owned-unsupported 11"
+  command: grep -o -m1 "account-owned-unsupported" plugins/soleur/scripts/cloudflare-readonly.sh
+  expected_output: "account-owned-unsupported"
 ```
 
 ## Acceptance Criteria
@@ -356,11 +374,11 @@ discoverability_test:
 - AC1 `bash tests/scripts/test-cf-old-login-token-remint-browser.sh` and `--mutants` exit 0 at their new exact floors.
 - AC2 `bash tests/scripts/test-cf-old-login-token-remint-bootstrap.sh` and `--mutants` exit 0; every Guard 1 row has a
   scored mutant.
-- AC3 `bash plugins/soleur/test/cloudflare-readonly.test.sh` exits 0 with the raised floors.
+- AC3 `bash plugins/soleur/test/cloudflare-readonly.test.sh` and `bash scripts/test-affected-kb-consumers.test.sh` exit 0.
 - AC4 `sha256sum -c p5-browser.sha256` passes in `S`. `git grep -l` for `63f678b5ff58246c` and `950193b2afd3af7a`
   lists only this branch's own plan and spec files, if any, and archived files outside `S`.
 - AC5 The runbook's PAGERULES mint hold parses as JSON once its placeholders are filled, has `owner` `user` and the
-  ruling C list (Guard 3 proves it); no `- Hold:` line names the old-account-owner login.
+  ruling C ids (Guard 3 checks it); no `- Hold:` line names the old-account-owner login.
 - AC6 `bootstrap.sh`'s `# P5-MANIFEST` lines and the runbook section 2 table are unchanged against `origin/main`.
 - AC7 `git diff origin/main --stat` shows no file outside `## Files to Edit`, this plan, its spec directory, and the
   compound learning.
@@ -375,20 +393,22 @@ discoverability_test:
 ### Engineering
 
 **Status:** reviewed
-**Assessment:** CTO agent rulings A to G (decision-challenges.md). No UI surface, no legal or product impact.
+**Assessment:** CTO agent rulings A to Q (decision-challenges.md). No UI surface, no legal or product impact.
 
 ## Infrastructure, encryption, ADR
 
 No new infrastructure, store or connection. No architectural decision: ADR-264 (staged operator scripts) and ADR-289
 stand, and no C4 element or edge changes; `cloudflare-readonly.sh` gains one verdict for an endpoint it already calls.
 
-## Test Scenarios
+## Plan Review
 
-The row lists in Phases 1 to 3 and the Guard Contract matrices.
+Code-simplicity, correctness (Kieran) and flow reviews ran on 2026-11-28; their findings are applied through rulings H
+to Q and the row corrections above. Not run: the DHH seat, the advisor consult (the CTO seat ruled the forks twice), and
+community or functional discovery (internal tooling with no registry equivalent).
 
 ## Sharp Edges
 
-- `cf_get` mutation anchors need `2??) : ;;` directly followed by `401)`; put the 400 arm after `404)`.
-- `set -e` in the bootstrap: capture `bearer_get` with `|| rc=$?`; never end a pipe in an early-exit reader.
-- Re-pin after the last edit to a body, comments included.
-- `norm` lowercases names; the `old-name` regex runs on the normalised form on both sides.
+- `cf_get` mutation anchors need `2??) : ;;` directly followed by `401)`.
+- Capture `bearer_get` with `|| rc=$?`; never end a pipe in an early-exit reader under `pipefail`.
+- Re-pin after the last edit to a body, comments included; then sweep `git grep` for both old shas.
+- A plan whose `## User-Brand Impact` section is empty or omits the threshold fails deepen-plan Phase 4.6.
