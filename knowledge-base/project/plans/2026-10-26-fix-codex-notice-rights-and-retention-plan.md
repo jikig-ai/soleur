@@ -909,6 +909,10 @@ rulings preserve all six asks and keep #9051 draft with auto-merge off.
      reconciliation of restored bytes.
    - [x] Exercise a disposable PostgreSQL publication transaction using a
      real job claim and a separately written synthetic snapshot projection.
+   - [x] Couple the supervised file writer, PostgreSQL claim and publication,
+     and loopback HTTP lifecycle in a disposable candidate. Consume the
+     job snapshot, exercise the old SQL paths and reconcile stale restored
+     bytes against retirement state outside the restore.
    - [ ] Prove fenced archive publication, the read and deletion lifecycle,
      and startup/shutdown under the November 28 ADR-028 ruling before
      enabling the worker.

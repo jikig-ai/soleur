@@ -205,12 +205,14 @@ class AttemptStore:
             raise Refused("archive integrity check failed")
         return content
 
-    def download(self, job_id, subject, session):
+    def download(self, job_id, subject, session, *, expected_attempt=None):
         with self.transaction() as db:
             job = self.row(db, "SELECT * FROM jobs WHERE id = ?", job_id)
             self.require_live_job(db, job)
             if job["subject"] != subject or job["session"] != session or not job["winner"]:
                 raise Refused("download binding does not match")
+            if expected_attempt is not None and job["winner"] != expected_attempt:
+                raise Refused("publication pointer does not match")
             attempt = self.row(db, "SELECT * FROM attempts WHERE id = ?", job["winner"])
             if attempt["state"] != "published":
                 raise Refused("published archive unavailable")
@@ -219,12 +221,14 @@ class AttemptStore:
             self.retire(db, attempt)
             return body
 
-    def reissue(self, job_id, subject, new_session):
+    def reissue(self, job_id, subject, new_session, *, expected_attempt=None):
         with self.transaction() as db:
             job = self.row(db, "SELECT * FROM jobs WHERE id = ?", job_id)
             self.require_live_job(db, job)
             if job["subject"] != subject or not job["winner"]:
                 raise Refused("download binding does not match")
+            if expected_attempt is not None and job["winner"] != expected_attempt:
+                raise Refused("publication pointer does not match")
             db.execute("UPDATE jobs SET session = ? WHERE id = ?", (new_session, job_id))
 
     @staticmethod
@@ -265,6 +269,10 @@ class AttemptStore:
             for attempt in rows:
                 self.retire(db, attempt)
         self.drain()
+
+    def is_erased(self, subject):
+        with self.transaction() as db:
+            return db.execute("SELECT 1 FROM erased_subjects WHERE subject = ?", (subject,)).fetchone() is not None
 
     def erase(self, subject):
         with self.transaction() as db:

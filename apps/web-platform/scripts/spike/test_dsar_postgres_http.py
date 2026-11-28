@@ -1,0 +1,147 @@
+"""Disposable ADR-028 HTTP and PostgreSQL lifecycle acceptance test."""
+
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+from io import BytesIO
+import json
+from pathlib import Path
+from shutil import copytree
+import tempfile
+import unittest
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, Request, build_opener
+from uuid import uuid4
+from zipfile import ZipFile
+
+from dsar_attempt_store import AttemptStore
+from dsar_postgres_http import Lifecycle, SUBJECT, WORKSPACE, OTHER
+
+
+class PostgresHttpTest(unittest.TestCase):
+    def request(self, method, path, token="original"):
+        headers = {"Authorization": f"Bearer {token}"}
+        try:
+            with build_opener(ProxyHandler({})).open(Request(self.url + path, method=method, headers=headers), timeout=10) as response:
+                return response.status, response.read()
+        except HTTPError as error:
+            with error:
+                return error.code, error.read()
+
+    def admit(self, token="original"):
+        code, body = self.request("POST", "/requests", token)
+        self.assertEqual(code, 202, body)
+        return json.loads(body)["id"]
+
+    def test_admission_claim_publication_retirement_and_restore(self):
+        with tempfile.TemporaryDirectory(prefix="dsar-http-fixture-") as scratch:
+            with Lifecycle(Path(scratch)) as app:
+                self.url = app.url
+                self.assertEqual(self.request("POST", "/requests", "invalid")[0], 401)
+                legacy = app.seed_legacy()
+                first = self.admit()
+                self.assertEqual(app.legacy_claim(), legacy)
+                self.assertIsNone(app.legacy_claim())
+                self.assertTrue(app.legacy_insert_denied())
+                app.delete_source_notices()
+
+                claim, attempt, content = app.write_one()
+                self.assertEqual(app.job(first)["claim_id"], claim)
+                self.assertTrue(app.legacy_reset_denied(first))
+                self.assertEqual(self.request("GET", f"/jobs/{first}/download")[0], 410)
+                self.assertIsNone(app.publish(first, str(uuid4()), attempt, content))
+                self.assertIsNone(app.publish(first, claim, attempt, content + b"stale"))
+                self.assertEqual(app.store.state(attempt), "sealed")
+                self.assertEqual(app.publish(first, claim, attempt, content), attempt)
+                app.store = AttemptStore(app.store.ledger, app.volume)
+                self.assertEqual(app.publish(first, claim, attempt, content), attempt)
+                before = app.job(first)
+                self.assertEqual(before["bundle_sha256"], sha256(content).hexdigest())
+                self.assertFalse(app.has_snapshot(first))
+                self.assertTrue(app.legacy_reissue_denied(first))
+                self.assertTrue(app.legacy_download_denied(first))
+                self.assertEqual(self.request("GET", f"/jobs/{first}/download", "other")[0], 410)
+                wrong_attempt = str(uuid4())
+                app.insert_unrelated_attempt(first, wrong_attempt)
+                app.replace_pointer(first, wrong_attempt)
+                self.assertEqual(self.request("GET", f"/jobs/{first}/download")[0], 410)
+                self.assertEqual(app.store.state(attempt), "published")
+                app.replace_pointer(first, attempt)
+                self.assertEqual(self.request("POST", f"/jobs/{first}/reissue", "replacement")[0], 200)
+                self.assertEqual(app.job(first)["signed_url_expires_at"], before["signed_url_expires_at"])
+                self.assertEqual(self.request("GET", f"/jobs/{first}/download")[0], 409)
+
+                backup = Path(scratch) / "byte-snapshot"
+                copytree(app.volume, backup)
+                with ThreadPoolExecutor(2) as readers:
+                    results = list(readers.map(
+                        lambda _: self.request("GET", f"/jobs/{first}/download", "replacement"),
+                        range(2),
+                    ))
+                self.assertCountEqual([code for code, _ in results], [200, 410])
+                bundle = next(body for code, body in results if code == 200)
+                with ZipFile(BytesIO(bundle)) as archive:
+                    self.assertEqual(archive.namelist(), ["tables/codex_history_transfer_notice_issuances.json"])
+                    rows = json.loads(archive.read(archive.namelist()[0]))
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0]["member_user_id"], SUBJECT)
+                self.assertNotEqual(rows[0]["workspace_id"], WORKSPACE)
+                self.assertEqual(rows[0]["auth_mode_generation"], 2)
+                self.assertEqual(set(rows[0]), {
+                    "conversation_id", "workspace_id", "member_user_id", "auth_mode_generation",
+                    "workspace_member_created_at", "issued_at", "delivered_at", "expires_at",
+                })
+                self.assertEqual(app.job(first)["status"], "delivered")
+                self.assertEqual(app.store.state(attempt), "cleaned")
+                self.assertFalse((app.volume / attempt).exists())
+
+                copytree(backup, app.volume, dirs_exist_ok=True)
+                app.restore_completed_status(first)
+                self.assertEqual(self.request("GET", f"/jobs/{first}/download", "replacement")[0], 410)
+                self.assertTrue((app.volume / attempt).exists())
+                app.restore()
+                self.assertEqual(list(app.volume.iterdir()), [])
+                self.assertEqual(self.request("POST", "/requests")[0], 429)
+                app.elapse_admission_limit()
+                second = self.admit()
+                self.assertNotEqual(first, second)
+                claim, expiring, content = app.write_one()
+                with ZipFile(BytesIO(content)) as archive:
+                    self.assertEqual(json.loads(archive.read(archive.namelist()[0])), [])
+                self.assertEqual(app.publish(second, claim, expiring, content), expiring)
+                app.elapse(second)
+                self.assertEqual(self.request("POST", f"/jobs/{second}/reissue", "replacement")[0], 410)
+                self.assertEqual(self.request("GET", f"/jobs/{second}/download")[0], 410)
+                app.sweep()
+                self.assertEqual(app.job(second)["status"], "expired")
+                self.assertEqual(app.store.state(expiring), "cleaned")
+                self.assertFalse((app.volume / expiring).exists())
+
+                app.elapse_admission_limit()
+                third = self.admit()
+                claim, erasing, content = app.write_one()
+                self.assertEqual(app.publish(third, claim, erasing, content), erasing)
+                copytree(app.volume, backup, dirs_exist_ok=True)
+                self.assertEqual(self.request("DELETE", "/account")[0], 204)
+                self.assertIsNone(app.job(third)["user_id"])
+                self.assertEqual(app.store.state(erasing), "cleaned")
+                self.assertFalse((app.volume / erasing).exists())
+                self.assertEqual(self.request("POST", "/requests")[0], 410)
+                self.assertEqual(self.request("GET", f"/jobs/{third}/download")[0], 410)
+
+                copytree(backup, app.volume, dirs_exist_ok=True)
+                self.assertEqual({path.name for path in app.volume.iterdir()}, {attempt, erasing})
+                app.restore_completed_status(third)
+                self.assertEqual(app.job(third)["status"], "completed")
+                self.assertEqual(app.job(third)["user_id"], SUBJECT)
+                self.assertEqual(self.request("POST", "/requests")[0], 410)
+                self.assertEqual(self.request("GET", f"/jobs/{third}/download")[0], 410)
+                self.assertTrue((app.volume / erasing).exists())
+                app.restore()
+                self.assertEqual(list(app.volume.iterdir()), [])
+                self.assertEqual(self.request("GET", f"/jobs/{first}/download", "replacement")[0], 410)
+                self.assertEqual(self.request("GET", f"/jobs/{third}/download")[0], 410)
+                self.assertTrue(app.account_exists(OTHER))
+
+
+if __name__ == "__main__":
+    unittest.main()

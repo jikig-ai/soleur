@@ -4893,3 +4893,46 @@
   The prototype uses local files inside the disposable database container.
   The real archive worker and HTTP routes still require a single
   end-to-end lifecycle proof with the selected adapter.
+
+### Recovery continuation — 2026-11-28, coupled PostgreSQL and loopback HTTP
+
+- The disposable lifecycle test at
+  `apps/web-platform/scripts/spike/test_dsar_postgres_http.py` passed.
+  It uses a network-isolated PostgreSQL container, an ephemeral loopback
+  HTTP listener, synthetic sessions and the previous supervised file
+  writer. The test first failed for a missing harness. The initial
+  bootstrap selected migration 041 by ordinal and collided with another
+  historical 041 file. It now uses exact filenames. Adding the existing
+  migration 160 fixed the fixture's audit cascade refusal on erasure.
+- HTTP admission calls the real proof and admission functions. After
+  removing the source notices, the fixture claims the job and passes its
+  snapshot ZIP through the supervised writer. The ZIP contains the
+  subject's retained team notice and omits the other subject and all
+  authenticators. A later request after the rate-limit window has a
+  distinct job and an explicit empty projection. PostgreSQL publication
+  rejects a stale claim and commits the winning pointer, archive digest
+  and snapshot removal together. Reopening the file authority and
+  retrying resolves the same winner.
+- The old claim admits the seeded legacy row and skips the snapshot job.
+  The existing INSERT revoke stops legacy admission. A fixture trigger
+  rejects the old startup reset, download claim and reissue UPDATE as
+  service role. HTTP checks the PostgreSQL pointer against the file
+  authority, rebinds the session without extending expiry, and serves
+  one of two concurrent downloads. Download, expiry and account erasure
+  each leave verified file absence. Restoring the old bytes with a stale
+  completed job still refuses delivery. A restored account row also
+  cannot admit a fresh job after erasure. Reconciliation removes the
+  restored files using the authority ledger outside the restored volume.
+- The prior PostgreSQL pointer regression and all ten file-store tests
+  passed after the coupled run reused the PostgreSQL publication check.
+  This is local candidate evidence. The HTTP adapter, legacy trigger
+  and restore simulation are fixture code. The shipped Next.js routes,
+  production archive manifest, legacy object Storage access, distributed
+  lifecycle, real backup/PITR restore and server startup/shutdown remain
+  unverified. Hosted backend qualification still requires the accepted
+  write bound and independent physical orphan discovery and removal.
+  Automated email receipt-time and holder-vault verification remain held.
+- GitHub main at `e4a8a98d19ee11e82fd14fd2d78b83fc33924de6` listed ordinal
+  188 as its highest three-digit migration. The separate credential-broker
+  worktree uses 189 and this companion uses 190 through 192. Recheck the
+  final bases and authorized ledger before any merge or shared apply.
