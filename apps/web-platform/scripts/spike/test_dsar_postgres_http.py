@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
+from unittest.mock import patch
 from uuid import uuid4
 from zipfile import ZipFile
 
@@ -103,6 +104,60 @@ class PostgresHttpTest(unittest.TestCase):
                 app.legacy_sweep()
                 self.assertEqual(app.job(legacy)["status"], "expired")
                 self.assertEqual(app.job(snapshot)["status"], "completed")
+
+    def test_publication_recovers_lost_commit_response_and_superseded_attempt(self):
+        with tempfile.TemporaryDirectory(prefix="dsar-publication-response-") as scratch:
+            with Lifecycle(Path(scratch)) as app:
+                self.url = app.url
+                job = self.admit()
+                claim, attempt, content = app.write_one()
+                query = app.query
+
+                def lose_response(sql, **kwargs):
+                    result = query(sql, **kwargs)
+                    if "dsar_pointer_fixture.publish_bytes(" in sql:
+                        raise TimeoutError("commit response lost")
+                    return result
+
+                with patch.object(app, "query", side_effect=lose_response):
+                    with self.assertRaises(TimeoutError):
+                        app.publish(job, claim, attempt, content)
+                app.store = AttemptStore(app.store.ledger, app.volume)
+                self.assertEqual(app.reconcile_publication(job, claim, attempt), "published")
+                self.assertFalse(app.has_snapshot(job))
+                self.assertEqual(self.request("GET", f"/jobs/{job}/download"), (200, content))
+
+                app.elapse_admission_limit()
+                job = self.admit()
+                claim, attempt, content = app.write_one()
+
+                def fail_before_commit(sql, **kwargs):
+                    if "dsar_pointer_fixture.publish_bytes(" in sql:
+                        raise TimeoutError("publication did not reach PostgreSQL")
+                    return query(sql, **kwargs)
+
+                with patch.object(app, "query", side_effect=fail_before_commit):
+                    with self.assertRaises(TimeoutError):
+                        app.publish(job, claim, attempt, content)
+                app.store = AttemptStore(app.store.ledger, app.volume)
+                with patch.object(app, "query", side_effect=TimeoutError("database unavailable")):
+                    with self.assertRaises(TimeoutError):
+                        app.reconcile_publication(job, claim, attempt)
+                self.assertTrue((app.volume / attempt).exists())
+                self.assertEqual(app.reconcile_publication(job, claim, attempt), "retry")
+                self.assertEqual(self.request("GET", f"/jobs/{job}/download")[0], 410)
+                self.assertTrue(app.has_snapshot(job))
+                app.query(f"""
+                    UPDATE public.dsar_export_jobs SET claim_expires_at = clock_timestamp()
+                    WHERE id = {uid(job)};
+                """)
+                new_claim, new_attempt, new_content = app.write_one()
+                self.assertEqual(app.store.state(attempt), "cleaned")
+                self.assertFalse((app.volume / attempt).exists())
+                self.assertNotEqual(new_claim, claim)
+                self.assertNotEqual(new_attempt, attempt)
+                self.assertEqual(app.publish(job, new_claim, new_attempt, new_content), new_attempt)
+                self.assertEqual(self.request("GET", f"/jobs/{job}/download"), (200, new_content))
 
     def test_admission_claim_publication_retirement_and_restore(self):
         with tempfile.TemporaryDirectory(prefix="dsar-http-fixture-") as scratch:

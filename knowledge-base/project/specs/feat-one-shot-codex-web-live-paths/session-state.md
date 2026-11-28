@@ -5196,3 +5196,33 @@
   `2cb8c6d98325`. The companion is local, and the shared migration ledger
   was outside this rehearsal. Recheck ordinals and the authorized ledger
   before any shared apply or merge.
+
+### Recovery continuation — 2026-11-29, ambiguous archive publication
+
+- The coupled rehearsal injected response loss after a real disposable
+  PostgreSQL commit, and separately before the publication SQL reached
+  PostgreSQL. The first case reopened the file authority and recovered the
+  winning pointer, snapshot cleanup and download. In the second case a
+  database outage left the archive bytes in place. The confirmed live claim
+  stayed retryable with the source snapshot intact and download refused.
+  Once that claim expired, the replacement worker fenced and deleted the
+  stale attempt, verified local absence and published a fresh attempt for
+  the same job.
+- The coordinator takes the finalizer's row lock before reading the pointer
+  in a fresh statement snapshot. A failed lock or read leaves recovery
+  unresolved. The disposable file authority reuses the matching admission
+  without extending its deadline. Retirement of an unpublished attempt
+  releases that attempt's reservation and keeps the job eligible for the
+  replacement claim.
+- Five coupled cases passed under pinned Node 22.23.4, and 19 local attempt
+  store and R2 probe controls passed. The advisory regulated-data check
+  covered fixture-only storage, recovery and deletion. It found no new
+  runtime grants, processors, production data fields or retention rules.
+  The worker entry point and hosted archive lifecycle still need exact
+  storage, startup/shutdown, erasure and restore evidence.
+- The plan records Proton's header-export path for the synthetic direct
+  and forwarded controls and Cloudflare's published lifecycle timing. The
+  approved hosted targets, provider-backed bounds, contract-to-workspace
+  binding and original mailbox receipt with projection preservation
+  remain open. GitHub main at `852b0865027a` ends at ordinal 188. No local
+  migration changed and the shared ledger was outside this checkpoint.

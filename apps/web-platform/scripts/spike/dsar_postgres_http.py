@@ -244,6 +244,13 @@ class Lifecycle:
         subject, workspace, session = (row[key] for key in ("user_id", "workspace_id", "owner_session_id"))
         if not row["notice_snapshot_required"]:
             raise Refused("legacy job cannot enter the candidate")
+        superseded = self.query(f"""
+            SELECT a.claim, a.id FROM dsar_pointer_fixture.attempts AS a
+            WHERE a.job = {uid(job)} AND a.claim <> {uid(claim)};
+        """)
+        for line in superseded.splitlines() if superseded else ():
+            old_claim, old_attempt = line.split("|")
+            self.reconcile_publication(job, old_claim, UUID(old_attempt).hex)
         # Assembly uses private fixture scratch and the database claim. Start
         # the shorter storage lease after assembly, before any attempt bytes.
         with TemporaryDirectory(dir=self.root, prefix="assembly-") as assembly:
@@ -292,10 +299,45 @@ class Lifecycle:
                 );
             """)
             if candidate is None:
-                self.store.revoke(attempt)
-                self.store.cleanup(attempt)
+                self._resolve_publication(job, claim, attempt)
                 return None
             return UUID(candidate).hex
+
+    def reconcile_publication(self, job, claim, attempt):
+        with self.lock:
+            return self._resolve_publication(job, claim, attempt)
+
+    def _resolve_publication(self, job, claim, attempt):
+        # Take the finalizer's row lock first, then read in a fresh statement
+        # snapshot so a commit that completed during the wait is visible.
+        # A failed read or lock wait leaves the sealed bytes for retry.
+        state = self.query(f"""
+            BEGIN ISOLATION LEVEL READ COMMITTED;
+            SET LOCAL lock_timeout = '2s';
+            DO $lock$
+            BEGIN
+                PERFORM FROM public.dsar_export_jobs AS j WHERE j.id = {uid(job)} FOR UPDATE;
+            END
+            $lock$;
+            SELECT CASE
+                WHEN p.attempt = a.id THEN 'published'
+                WHEN p.attempt IS NULL AND j.status = 'running' AND j.user_id IS NOT NULL
+                  AND j.claim_id = a.claim AND j.claim_expires_at > clock_timestamp()
+                  THEN 'retry'
+                ELSE 'retired'
+            END
+            FROM dsar_pointer_fixture.attempts AS a
+            LEFT JOIN public.dsar_export_jobs AS j ON j.id = a.job
+            LEFT JOIN dsar_pointer_fixture.pointers AS p ON p.job = a.job
+            WHERE a.job = {uid(job)} AND a.claim = {uid(claim)} AND a.id = {uid(attempt)};
+            COMMIT;
+        """)
+        if state is None:
+            raise Refused("publication attempt is unregistered")
+        if state == "retired":
+            self.store.discard_unpublished(job, attempt)
+            self.store.cleanup(attempt)
+        return state
 
     def elapse(self, job):
         self.query(f"""

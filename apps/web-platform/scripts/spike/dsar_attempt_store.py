@@ -81,9 +81,13 @@ class AttemptStore:
             if db.execute("SELECT 1 FROM erased_subjects WHERE subject = ?", (subject,)).fetchone():
                 raise Refused("subject erased")
             db.execute(
-                "INSERT INTO jobs(id, subject, session, expires) VALUES (?, ?, ?, ?)",
+                "INSERT INTO jobs(id, subject, session, expires) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
                 (job_id, subject, session, time.time() + lifetime),
             )
+            job = self.row(db, "SELECT * FROM jobs WHERE id = ?", job_id)
+            self.require_live_job(db, job)
+            if job["subject"] != subject or job["session"] != session:
+                raise Refused("job admission identity changed")
 
     def reserve(self, job_id, *, lease):
         if not 0 < lease <= MAX_LEASE_SECONDS:
@@ -242,6 +246,17 @@ class AttemptStore:
     def revoke(self, attempt):
         with self.transaction() as db:
             self.retire(db, self.row(db, "SELECT * FROM attempts WHERE id = ?", attempt))
+
+    def discard_unpublished(self, job, attempt):
+        # Only the PostgreSQL coordinator can establish that this staged
+        # winner has no published pointer and can never acquire one.
+        with self.transaction() as db:
+            row = self.row(db, "SELECT * FROM attempts WHERE id = ?", attempt)
+            if row["job"] != job:
+                raise Refused("attempt belongs to another job")
+            db.execute("UPDATE jobs SET winner = NULL WHERE id = ? AND winner = ?", (job, attempt))
+            if row["state"] != "cleaned":
+                db.execute("UPDATE attempts SET state = 'retired' WHERE id = ?", (attempt,))
 
     def cleanup(self, attempt):
         with self.transaction() as db:

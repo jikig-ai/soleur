@@ -990,6 +990,10 @@ rulings preserve all six asks and keep #9051 draft with auto-merge off.
      through PostgREST and disposable PostgreSQL. Verify receipt replay, owner
      and non-owner status, exact bigint projection, and legacy route refusal
      with database readback.
+   - [x] Reconcile a lost publication response from the disposable
+     PostgreSQL pointer and file authority. Preserve an unresolved attempt
+     during a database outage, then delete the superseded attempt and publish
+     a fresh archive under the replacement claim.
    - [ ] Prove fenced archive publication, the read and deletion lifecycle,
      and startup/shutdown under the November 28 ADR-028 ruling before
      enabling the worker.
@@ -1330,3 +1334,21 @@ it must not be treated as available until added and tested.
   Approved exact targets for both tests remain unidentified.
   [R2 ambiguous completion](https://developers.cloudflare.com/r2/api/s3/conditional-operations/#reconcile-an-ambiguous-completion),
   [Google Cloud deletion timeline](https://docs.cloud.google.com/docs/security/deletion#deletion-timeline).
+
+### Source qualification — 2026-11-29 (#11170)
+
+- Proton's per-message header export can supply a synthetic control directly
+  from the receiving mailbox. Compare a direct synthetic delivery with a
+  separately forwarded copy of the same message. Record the provider-added
+  receive times and the source of each artifact without retaining message
+  bodies. A forwarded copy's receive time belongs to that copy. This check
+  would establish intake timestamp provenance only. The verified subject
+  binding and preservation of the notice projection at original receipt
+  still need evidence from the actual intake path.
+  [Proton header export](https://proton.me/support/check-email-headers).
+- Cloudflare documents a seven-day default cleanup rule for incomplete
+  multipart uploads, configurable by age, and describes object expiration
+  timing as typical. Use lifecycle rules as a fallback. Qualification still
+  requires a provider-backed maximum for active retirement of accepted writes
+  and verification that the relevant copies have been removed.
+  [Cloudflare R2 lifecycle timing](https://developers.cloudflare.com/r2/buckets/object-lifecycles/#behavior).
