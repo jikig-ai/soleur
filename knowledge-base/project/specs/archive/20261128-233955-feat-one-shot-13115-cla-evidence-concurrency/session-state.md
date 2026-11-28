@@ -4,9 +4,9 @@ run_health_dir: .soleur/runs/feat-one-shot-13115-cla-evidence-concurrency-202611
 
 ## Plan Phase
 
-- Plan file: knowledge-base/project/plans/2026-11-28-fix-cla-evidence-concurrency-group-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261128-233955-2026-11-28-fix-cla-evidence-concurrency-group-plan.md
 - Status: complete
-- cto_spawns=2
+- cto_spawns=3 (the third, for the overlap vehicle, was approved by the operator on 2026-11-28)
 
 ### Errors
 

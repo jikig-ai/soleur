@@ -1,7 +1,7 @@
 # Tasks: fix(ci) a comment run must not cancel the PR head's pending cla-evidence run
 
-Plan: `knowledge-base/project/plans/2026-11-28-fix-cla-evidence-concurrency-group-plan.md`
-Rulings: `knowledge-base/project/specs/feat-one-shot-13115-cla-evidence-concurrency/decision-challenges.md`
+Plan: `knowledge-base/project/plans/archive/20261128-233955-2026-11-28-fix-cla-evidence-concurrency-group-plan.md`
+Rulings: `knowledge-base/project/specs/archive/20261128-233955-feat-one-shot-13115-cla-evidence-concurrency/decision-challenges.md`
 
 ## 1. RED guard
 

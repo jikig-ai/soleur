@@ -1,6 +1,6 @@
 # Decision challenges — feat-one-shot-13115-cla-evidence-concurrency
 
-Plan: `knowledge-base/project/plans/2026-11-28-fix-cla-evidence-concurrency-group-plan.md`.
+Plan: `knowledge-base/project/plans/archive/20261128-233955-2026-11-28-fix-cla-evidence-concurrency-group-plan.md`.
 Every technical fork was ruled by the CTO agent. None was put to the operator.
 
 ## Decision Classes
@@ -23,3 +23,4 @@ Every technical fork was ruled by the CTO agent. None was put to the operator.
 | guard-scope-r (pin the `pull_request_target` activity types too?). | technical | Ruled by CTO agent, 2026-11-28: upheld - residual text in the suite header only; the job `if` admits every `pull_request_target` type (`.github/workflows/cla-evidence.yml`, job `cla-evidence`), so an added type cannot skip the job. Dissent: architecture seat wants the types pinned. Flips when that `if` becomes action-dependent. |
 | L1-r (security seat asks for an added flip condition). | technical | Ruled by CTO agent, 2026-11-28: upheld - accepted, with an added flip: one throttled run observed on another PR. Compensating control: the `Load Doppler secrets` step (`.github/workflows/cla-evidence.yml`) fails loudly on the required check. Dissent: security seat prefers hardening now. |
 | wording-r (workflow comment and fan-out ledger). | technical | Ruled by CTO agent, 2026-11-28: amended - the comment says "could exhaust", and "disjoint objects and the PUTs are conditional"; the ledger row stays untouched because `cancel=no` is correct and its reason follows the required grammar. Dissent: history seat wants the ledger reworded. Flips when `cancel-in-progress` stops being literal false. |
+| overlap vehicle | technical | Ruled by CTO agent, 2026-11-28: #13136 continues and #13006 is left untouched - #13006 has no cla-evidence edit, the one shared file merges with 0 conflicts, and the title match is trailer boilerplate (#13139). Flips if a new #13006 head edits `.github/workflows/cla-evidence.yml` or makes the same list edit; vehicle=this |
