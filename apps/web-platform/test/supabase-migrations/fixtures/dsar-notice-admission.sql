@@ -219,3 +219,61 @@ BEGIN
 END;
 $$;
 SELECT dblink_disconnect('duplicate');
+
+-- A deletion in progress has no effect until it commits. The projection
+-- captured by admission must remain available after that commit.
+UPDATE public.dsar_export_jobs SET status = 'failed'
+WHERE id = (SELECT job_id FROM dsar_duplicate_probe);
+INSERT INTO auth.users (id) VALUES ('00000000-0000-4000-8000-000000000005');
+INSERT INTO public.workspace_members (workspace_id, user_id)
+VALUES ('00000000-0000-4000-8000-000000000003', '00000000-0000-4000-8000-000000000005');
+INSERT INTO public.codex_history_transfer_notice_issuances (
+  conversation_id, workspace_id, member_user_id, auth_mode_generation,
+  workspace_member_created_at, nonce_hash, issued_at
+) VALUES (
+  '00000000-0000-4000-8000-000000000035', '00000000-0000-4000-8000-000000000003',
+  '00000000-0000-4000-8000-000000000005', 2, now(), repeat('d', 64), now()
+);
+SELECT dblink_connect('deletion', format(
+  'host=%s port=%s dbname=%s',
+  current_setting('unix_socket_directories'), current_setting('port'), current_database()
+));
+SELECT dblink_exec('deletion', 'BEGIN');
+DO $$
+DECLARE
+  subject constant uuid := '00000000-0000-4000-8000-000000000005';
+  workspace constant uuid := '00000000-0000-4000-8000-000000000003';
+  active_session constant uuid := '00000000-0000-4000-8000-000000000007';
+  claim constant uuid := '00000000-0000-4000-8000-000000000025';
+  proof_id uuid;
+  decision record;
+  snapshot jsonb;
+BEGIN
+  IF dblink_exec('deletion', $remote$
+    DELETE FROM public.codex_history_transfer_notice_issuances
+    WHERE conversation_id = '00000000-0000-4000-8000-000000000035'
+  $remote$) <> 'DELETE 1' THEN
+    RAISE EXCEPTION 'overlap fixture did not delete its source row';
+  END IF;
+
+  SET LOCAL ROLE service_role;
+  proof_id := public.issue_dsar_export_proof(subject, workspace, active_session, NULL);
+  SELECT * INTO STRICT decision FROM public.admit_dsar_export_request(proof_id, subject, workspace, active_session, NULL, NULL);
+  IF decision.outcome <> 'admitted' THEN RAISE EXCEPTION 'request with overlapping deletion was not admitted'; END IF;
+  RESET ROLE;
+  PERFORM dblink_exec('deletion', 'COMMIT');
+  IF EXISTS (SELECT FROM public.codex_history_transfer_notice_issuances WHERE member_user_id = subject) THEN
+    RAISE EXCEPTION 'overlap fixture source deletion did not commit';
+  END IF;
+
+  SET LOCAL ROLE service_role;
+  PERFORM FROM public.claim_next_dsar_export_job(claim) WHERE id = decision.job_id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'overlap fixture job was not claimed'; END IF;
+  snapshot := public.read_dsar_notice_snapshot(decision.job_id, subject, workspace, claim);
+  IF jsonb_array_length(snapshot) IS DISTINCT FROM 1
+    OR snapshot->0->>'conversation_id' IS DISTINCT FROM '00000000-0000-4000-8000-000000000035' THEN
+    RAISE EXCEPTION 'admission lost metadata from a source deletion that committed afterward';
+  END IF;
+END;
+$$;
+SELECT dblink_disconnect('deletion');

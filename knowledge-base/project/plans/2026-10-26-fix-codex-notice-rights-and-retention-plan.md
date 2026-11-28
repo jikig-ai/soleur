@@ -899,6 +899,14 @@ rulings preserve all six asks and keep #9051 draft with auto-merge off.
    non-reuse, job-bound worker reads, email admission, tenant scope, snapshot
    deletion/restore and no nonce/hash. Implement and QA this slice in a
    companion PR stacked on the held #9051 feature branch.
+   - [x] Exercise synthetic web proof issuance, atomic admission, receipt
+     replay, and the account-wide job-bound projection in disposable
+     PostgreSQL and focused HTTP tests.
+   - [x] Exercise database claim exclusion, lease recovery and stale claim
+     rejection with two disposable PostgreSQL backends.
+   - [ ] Prove fenced archive publication, the read and deletion lifecycle,
+     and startup/shutdown under the November 28 ADR-028 ruling before
+     enabling the worker.
 9. **Slice B — lifetime, cleanup and renewal:** add RED tests for contract-role
    refusal before issuance/provider admission, post-lock clock boundary,
    same-nonce and replacement timestamp, one-minute bounded `pg_cron`, backlog

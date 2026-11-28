@@ -4742,3 +4742,54 @@
   The associated source, behavioral, route, reauthentication and per-row
   scope suites passed 39/39. The separate notice issuance completeness
   assertion still requires the request-time snapshot.
+
+### Recovery continuation — 2026-11-28, synthetic admission and claim recovery
+
+- Commit `f3e762fb91` adds migration 190 and the two-backend claim fixture.
+  The first implementation locked unrelated candidates during cursor
+  prefetch. The fixture caught it and passed after the claim loop began
+  locking one candidate at a time. It verifies subject exclusion, parallel
+  claims for different subjects, lease recovery, and rejection of expired,
+  stale and repeated finalization. This certifies the database transition.
+- Commit `01d7863aef` adds migration 191, durable web step-up and atomic
+  receipt/snapshot admission. The no-network PostgreSQL fixture covered
+  proof rollback and mismatch burn, same-request replay across backends,
+  fresh-request rate limiting, rotated download-session independence,
+  exclusion of the legacy claim and insert paths, explicit empty snapshots,
+  and job, subject, workspace and claim binding. The projection retains
+  the subject's own team notices and omits authenticators and other members.
+  A subsequent fixture held a source deletion open in a different backend,
+  admitted the request, committed the deletion, and read the retained
+  projection through the job's claim.
+- The PostgreSQL replay at clean head
+  `2b4a9349004442cabdf2c2f5ce1511663978dd1d` used Node 22.23.4 and a
+  disposable loopback project. It applied 209 of 209 migrations, passed 255
+  of 255 RLS tests, returned zero for all four migration 189 verifier
+  checks and verified container teardown. The preceding replay found both
+  new private tables missing from the workspace-tenancy census. The
+  `2b4a934900` classification fixed that result. Evidence is in
+  `.soleur/dsar-claim-recovery/` in this worktree.
+- The focused Node 22 suite passed 106 tests. TypeScript passed with an
+  explicit 6 GiB Node heap after the default heap exhausted. Targeted
+  ESLint reported zero errors and three existing warnings in
+  `agent-runner.ts`. The separate DSAR allowlist completeness test still
+  flags the notice issuance table until the worker consumes the job
+  snapshot in the archive path.
+- The [November 28 ADR-028 addendum](../../../engineering/architecture/decisions/ADR-028-dsar-export-substrate-and-audit-retention.md#addendum--2026-11-28-pr-9051)
+  records the CTO rulings for the account tool and storage. The account
+  tool links to authenticated privacy settings. The current owner-prefix
+  Storage policy and shared per-job filenames require a distinct synthetic
+  publication and deletion proof before startup. That proof still needs
+  private attempt storage, bounded upload authority, a durable cleanup
+  record and restore verification. The holder vault retention model and
+  synthetic attestation suites passed 16 tests. They supply simulation and
+  signature evidence for the still-held ADR-331 decision.
+- GitHub main was at migration ordinal 188. The local credential-broker
+  worktree associated with draft PR #12967 also uses ordinal 189. The
+  published draft head still ends at 188. Resolve the local overlap and
+  rerun the ordinal check against
+  final bases and the authorized ledger before merge. PR #9051 remained
+  draft at `2cb8c6d9832521489c41b5a69726f11f0a26950c`. The companion
+  remains local because opening it can trigger a shared catalog read.
+  Automated email, collection, the writer window, customer content and
+  shared database access remain under their existing gates.
