@@ -19,10 +19,11 @@
 # with []. The attachment's Read starts from the STATE ids and appends the live ones, so before.server_ids
 # never shrinks; its Update diffs the desired set against the LIVE firewall, so a stale before id removes
 # nothing. What an apply can unbind is therefore read from apply_to, never from before.server_ids:
-#   birth      apply_to [] and known (no third argument): no server exists to be bound.
+#   birth      apply_to [], null or absent, and not unknown (no third argument): no server exists to be bound.
 #   replace    apply_to [] or exactly [{server == pin, label_selector "" or null}].
 #   recovery   apply_to [] only (the pin argument is `none`, which no numeric server id equals).
-# On the replace gate's two arms the firewall's CONFIGURATION must also be present and carry no apply_to.
+# On the replace gate's two arms the firewall's CONFIGURATION must also be present and carry no literal
+# apply_to argument or block (a `dynamic` block is not seen here; the live apply_to above still grades it).
 # An attachment update's BEFORE, on every route: server_ids an array (or null) of canonical integers whose
 # values do not gate, label_selectors [] or null, firewall_id absent or hcloud_firewall.bastion's id.
 #

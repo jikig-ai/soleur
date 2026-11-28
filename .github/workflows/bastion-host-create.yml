@@ -160,7 +160,7 @@ jobs:
           printf 'AWS_SECRET_ACCESS_KEY=%s\n' "$SECRET" >> "$GITHUB_ENV"
           # bastion.tf's precondition accepts an EMPTY dsn (so a bare validate works); this job
           # does not, because the DSN is the bastion's only way to report its boot.
-          # The CLI's stderr goes to a per-run file and never to the log: a Doppler auth error can quote the
+          # THIS read's stderr goes to a per-run file and never to the log: a Doppler auth error can quote the
           # token prefix, which add-mask does not cover (infra-credentials withholds it the same way).
           dsn_rc=0
           dsn_err="$(mktemp "${RUNNER_TEMP:?}/doppler-dsn.XXXXXXXX")"

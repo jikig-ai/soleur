@@ -175,7 +175,7 @@ jobs:
           printf 'AWS_ACCESS_KEY_ID=%s\n' "$KEY_ID" >> "$GITHUB_ENV"
           printf 'AWS_SECRET_ACCESS_KEY=%s\n' "$SECRET" >> "$GITHUB_ENV"
           # The DSN is the replacement's only way to report its boot (bastion.tf accepts an empty one).
-          # The CLI's stderr goes to a per-run file and never to the log: a Doppler auth error can quote the
+          # THIS read's stderr goes to a per-run file and never to the log: a Doppler auth error can quote the
           # token prefix, which add-mask does not cover (infra-credentials withholds it the same way).
           dsn_rc=0
           dsn_err="$(mktemp "${RUNNER_TEMP:?}/doppler-dsn.XXXXXXXX")"
