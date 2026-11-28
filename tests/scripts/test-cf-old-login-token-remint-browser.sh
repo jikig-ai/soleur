@@ -1368,7 +1368,7 @@ row('H9 P5-REFUSED is looked up (section 7), stops a mint on any matching record
   must(types.includes('SCOPE'), 'instrument: no lookup regex found');
   must(types.includes('REFUSED'), 'the lookup does not list REFUSED');
   must(types.includes('UNHELD'), 'the lookup does not list UNHELD');
-  must(section('5. Mint').includes('A `P5-UNHELD` for this key and pin, any owner: stop, unless the go cites a CTO ruling later than the newest one.'), 'section 5 has no P5-UNHELD gate before a mint');
+  must(section('5. Mint').includes('A `P5-UNHELD` for this key and pin, any owner: stop, unless the go cites a CTO ruling later than the newest one and, if that ruling names an `id8`, its retire\'s `success:true` posted on #12931.'), 'section 5 has no P5-UNHELD gate before a mint');
   const gate = (/Before any mint: a `P5-REFUSED`.*?: stop, unless the go cites a later CTO ruling/.exec(section('5. Mint')) || [''])[0];
   must(gate !== '', 'section 5 has no P5-REFUSED gate before a mint');
   must(gate.includes('any such record, not only the newest'), 'the section 5 gate does not count every matching record');

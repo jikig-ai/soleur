@@ -209,7 +209,7 @@ off. The old policies are read only to surface a consumer this table missed. Eve
 Each mint is a hold in section 6. These are the rules every mint follows. Before any mint: a `P5-REFUSED` record
 (any such record, not only the newest) for this key and pin whose `owner` equals the hold's owner: stop, unless the go
 cites a later CTO ruling (CTO L to O). A `P5-UNHELD` for this key and pin, any owner: stop, unless the go cites a CTO
-ruling later than the newest one.
+ruling later than the newest one and, if that ruling names an `id8`, its retire's `success:true` posted on #12931.
 
 **Committed bodies (CTO D1, D7).** The dashboard steps run committed code, never code written at the hold. Beside
 `<B>`: `p5-read.js` (the two section 4 reads), `p5-mint.js` (permission-group resolve, token POST, policy read-back,
@@ -680,7 +680,7 @@ owner change in either direction refuses `new-token`: stop, CTO ruling (CTO B).
      first (section 5 "Account-owned limits").
   After the revoke the old token is dead: fix forward.
 - A mint result whose row in the section 5 browser returns table says a token may exist: the section 5 `P5-UNHELD`
-  post and stop; no re-mint before its ruling. A same-day re-mint otherwise refuses `name-exists`.
+  post and stop; no re-mint before its ruling and any retire that ruling names. A same-day re-mint otherwise refuses `name-exists`.
 - Unheld mint (section 1 row 5), in one sitting: Operator-authorizes: the `p5-revoke.js` (same sha256) retire
   `{"mode":"retire","pin":"<id8>","old_id":"<old_id>","retire_name":"<name>","scope":"<owner>"}` (plus `"account_id"`
   for `account`, and `<old_id>` as in step 4), with the newest `P5-MINTED`'s fields (a token with no `P5-MINTED`
