@@ -248,17 +248,7 @@ LANGUAGE sql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
-  SELECT (
-    -- JSONB retains the exact bigint. Use decimal strings where a JSON
-    -- number would lose precision in the archive consumer.
-    SELECT coalesce(jsonb_agg(
-      CASE WHEN (n.notice->>'auth_mode_generation')::bigint > 9007199254740991
-        THEN jsonb_set(n.notice, '{auth_mode_generation}', to_jsonb(n.notice->>'auth_mode_generation'))
-        ELSE n.notice
-      END ORDER BY n.ordinality
-    ), '[]'::jsonb)
-    FROM jsonb_array_elements(s.notice_rows) WITH ORDINALITY AS n(notice, ordinality)
-  )
+  SELECT s.notice_rows
   FROM public.dsar_notice_snapshots AS s
   JOIN public.dsar_export_jobs AS j
     ON j.id = s.job_id AND j.user_id = s.user_id AND j.workspace_id = s.workspace_id

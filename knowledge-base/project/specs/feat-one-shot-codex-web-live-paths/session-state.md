@@ -4965,3 +4965,17 @@
   run. The production worker, application HTTP lifecycle, hosted storage
   qualification and authorization gates remain open. GitHub main still
   listed ordinal 188 at `e4a8a98d19ee11e82fd14fd2d78b83fc33924de6`.
+
+### Recovery correction — 2026-11-28, forward-only precision migration
+
+- Issue #11170 requires preserving existing migration SQL bytes. The
+  application archive checkpoint initially changed migration 191. Its
+  original bytes match `37a2fee80c` again, and forward migration 193 owns
+  the precision change. The coupled PostgreSQL and HTTP test passed with
+  191 and 193 applied in order. GitHub main still topped out at 188 and
+  the local worktree scan found no other ordinal 193. The authorized
+  shared ledger and final bases must be checked before merge.
+- The isolated mutation control passed 24 tests. Three mutations each
+  failed the intended case. The suite caught removal of subject scope,
+  swapped workspace and claim parameters, and a literal direct read
+  of the issuance table. Logs are under `.soleur/dsar-app-archive-replay/`.

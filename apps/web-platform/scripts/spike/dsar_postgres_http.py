@@ -114,7 +114,9 @@ class Lifecycle:
               workspace_member_created_at timestamptz, nonce_hash text, delivered_at timestamptz, issued_at timestamptz
             );
         """ + (MIGRATIONS / "160_dsar_export_audit_pii_cascade_null_carveout.sql").read_text()
-            + (MIGRATIONS / "191_dsar_notice_admission.sql").read_text() + (HERE / "dsar-postgres-pointer.sql").read_text()
+            + (MIGRATIONS / "191_dsar_notice_admission.sql").read_text()
+            + (MIGRATIONS / "193_dsar_notice_snapshot_bigint.sql").read_text()
+            + (HERE / "dsar-postgres-pointer.sql").read_text()
             + (HERE / "dsar-postgres-http.sql").read_text())
         self.query(f"""
             INSERT INTO auth.users VALUES ({uid(SUBJECT)}), ({uid(OTHER)});
