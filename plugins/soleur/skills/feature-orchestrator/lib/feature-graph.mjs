@@ -154,7 +154,7 @@ export function validateGraph(graph) {
       continue;
     }
     const id = typeof candidate.id === "string" ? candidate.id : "<missing>";
-    if (!SAFE_ID.test(id)) errors.push(err("unsafe-node-id", `unsafe node id ${JSON.stringify(id)}`, id));
+    if (!SAFE_ID.test(id) || id.endsWith(".") || id.endsWith(".lock")) errors.push(err("unsafe-node-id", `unsafe node id ${JSON.stringify(id)}`, id));
     if (ids.has(id)) errors.push(err("duplicate-node-id", `duplicate node id ${id}`, id));
     ids.add(id);
     nodeMap.set(id, candidate);
@@ -338,6 +338,10 @@ export function classifyEvidence(input) {
   if (!Array.isArray(value.postmergeArtifact.changed_paths) || value.postmergeArtifact.changed_paths.some((item) => typeof item !== "string" || item.length === 0)) {
     return finish("malformed-evidence");
   }
+  if (value.postmergeArtifact.scope_paths !== undefined) return finish("malformed-evidence");
+  const verificationStates = [value.postmergeArtifact.ci_on_main, value.postmergeArtifact.production_health, value.postmergeArtifact.live_verification];
+  if (verificationStates.some((state) => !["pass", "skipped", "not-applicable"].includes(state))) return finish("malformed-evidence");
+  if (value.postmergeArtifact.blocking_failures.length > 0) return finish("malformed-evidence");
   if (value.postmergeArtifact.status !== "pass") return finish("negative-state");
   if (value.receipt === null || value.receipt === undefined) return finish("missing-evidence");
   if (!isObject(value.receipt) || value.receipt.schema_version !== 1 || value.receipt.terminal_state !== "complete" || typeof value.receipt.finished_at !== "string") return finish("malformed-evidence");
@@ -350,6 +354,14 @@ export function classifyEvidence(input) {
   }
   if (expected.pr !== undefined && value.postmergeArtifact.pr !== undefined && value.postmergeArtifact.pr !== expected.pr) {
     return finish("malformed-evidence");
+  }
+  if (expected.merge_sha !== undefined && value.postmergeArtifact.merge_commit !== expected.merge_sha) {
+    return finish("malformed-evidence");
+  }
+  if (Array.isArray(expected.changed_paths)) {
+    const actual = [...value.postmergeArtifact.changed_paths].sort();
+    const wanted = [...expected.changed_paths].sort();
+    if (JSON.stringify(actual) !== JSON.stringify(wanted)) return finish("malformed-evidence");
   }
   if (value.receipt.merge_sha !== undefined && value.postmergeArtifact.merge_commit !== undefined && value.receipt.merge_sha !== value.postmergeArtifact.merge_commit) {
     return finish("malformed-evidence");

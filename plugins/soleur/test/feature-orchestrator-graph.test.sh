@@ -17,11 +17,55 @@ FIXTURES="$SCRIPT_DIR/fixtures/feature-orchestrator"
 STATE="$SUITE_TMP/state"
 mkdir -p "$STATE"
 
+cat > "$SUITE_TMP/mock-gh-default" <<'SH'
+#!/usr/bin/env bash
+if [[ -n "${MOCK_GH_LOG:-}" ]]; then printf '%s
+' "$*" >> "$MOCK_GH_LOG"; fi
+if [[ "$1" == "pr" && "$2" == "view" ]]; then
+  num="$3"
+  branch=""; path=""; state="MERGED"; merged="2026-11-28T00:00:00Z"; merge="0123456789abcdef0123456789abcdef01234567"
+  case "$num" in
+    12) branch="feat-orc-run-t4-a"; path="plugins/soleur/skills/alpha/SKILL.md" ;;
+    14) branch="feat-orc-run-t14-a"; path="plugins/soleur/skills/alpha/SKILL.md plugins/soleur/skills/unrelated/SKILL.md" ;;
+    16) branch="feat-orc-run-t16-a"; path="plugins/soleur/skills/alpha/SKILL.md" ;;
+    23) branch="feat-orc-run-t23-a"; path="plugins/soleur/skills/unrelated/SKILL.md" ;;
+    26) branch="feat-orc-run-t26-x"; path="x/mock.txt"; state="OPEN"; merged="" ; merge="" ;;
+    101) branch="feat-orc-run-t8-x"; path="x/mock.txt" ;;
+    102) branch="feat-orc-run-t8-y"; path="y/mock.txt" ;;
+  esac
+  files='[]'
+  if [[ -n "$path" ]]; then
+    files='['
+    first=1
+    for item in $path; do
+      if [[ "$first" == 0 ]]; then files+=','; fi
+      files+="{\"path\":\"$item\"}"
+      first=0
+    done
+    files+=']'
+  fi
+  if [[ -n "$merge" ]]; then merge_json="{\"oid\":\"$merge\"}"; else merge_json='null'; fi
+  if [[ -n "$merged" ]]; then merged_json="\"$merged\""; else merged_json='null'; fi
+  printf '{"number":%s,"url":"https://github.com/example/repo/pull/%s","state":"%s","mergedAt":%s,"mergeCommit":%s,"headRefName":"%s","files":%s}
+' "$num" "$num" "$state" "$merged_json" "$merge_json" "$branch" "$files"
+  exit 0
+fi
+if [[ "$1" == "issue" && "$2" == "list" ]]; then printf '[]
+'; exit 0; fi
+if [[ "$1" == "pr" && "$2" == "list" ]]; then printf '[]
+'; exit 0; fi
+if [[ "$1" == "issue" && "$2" == "create" ]]; then printf 'https://github.com/example/repo/issues/899
+'; exit 0; fi
+exit 0
+SH
+chmod +x "$SUITE_TMP/mock-gh-default"
+
 run_cli() {
   local out_file="$1" rc_file="$2"
   shift 2
   set +e
-  FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" "$@" >"$out_file" 2>&1
+  local gh_bin="${FEATURE_ORCHESTRATOR_GH_BIN:-$SUITE_TMP/mock-gh-default}"
+  FEATURE_ORCHESTRATOR_GH_BIN="$gh_bin" FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" "$@" >"$out_file" 2>&1
   local rc=$?
   set -e
   printf '%s' "$rc" >"$rc_file"
@@ -63,20 +107,38 @@ run_cli "$SUITE_TMP/t4c.out" "$SUITE_TMP/t4c.rc" run --offline-mock --graph "$SU
 assert_eq "5" "$(cat "$SUITE_TMP/t4c.rc")" "mutated graph refuses dispatch"
 assert_contains "$(cat "$SUITE_TMP/t4c.out")" "approval-hash-mismatch" "mutation reports hash mismatch"
 
-echo "=== T5: concurrent run invocations serialize and do not duplicate envelopes ==="
-node "$CLI" preview --graph "$FIXTURES/valid.json" >/dev/null
+echo "=== T5: concurrent first-dispatch invocations serialize and do not duplicate envelopes ==="
+run_cli "$SUITE_TMP/t5a.out" "$SUITE_TMP/t5a.rc" approve --graph "$FIXTURES/valid.json" --run run-t5 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t5a.rc")" "run-t5 approval succeeds"
 p1="$SUITE_TMP/p1.out"; p2="$SUITE_TMP/p2.out"
-FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t4 >"$p1" 2>&1 & pid1=$!
-FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t4 >"$p2" 2>&1 & pid2=$!
+FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t5 >"$p1" 2>&1 & pid1=$!
+FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t5 >"$p2" 2>&1 & pid2=$!
 wait "$pid1" || true
 wait "$pid2" || true
-combined="$(cat "$p1" "$p2")"
-count=$(printf '%s' "$combined" | { grep -o '"node_id":"a"' || true; } | wc -l | tr -d ' ')
+count=$(python3 - <<'PYCOUNT' "$p1" "$p2"
+import json,sys
+count=0
+for file in sys.argv[1:]:
+    try:
+        payload=json.loads(open(file).read().splitlines()[0])
+    except Exception:
+        continue
+    count += sum(1 for envelope in payload.get('dispatch_envelopes',[]) if envelope.get('node_id')=='a')
+print(count)
+PYCOUNT
+)
 if [[ "$count" -le 1 ]]; then
-  echo "  PASS: concurrent invocations emit node a at most once"
+  echo "  PASS: concurrent first-dispatch invocations emit node a at most once"
   PASS=$((PASS + 1))
 else
-  echo "  FAIL: concurrent invocations duplicated node a ($count)"
+  echo "  FAIL: concurrent first-dispatch invocations duplicated node a ($count)"
+  FAIL=$((FAIL + 1))
+fi
+if grep -q 'lock-busy' "$p1" "$p2"; then
+  echo "  PASS: live lock owner refuses the concurrent contender"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: live lock owner refuses the concurrent contender"
   FAIL=$((FAIL + 1))
 fi
 
@@ -99,8 +161,8 @@ assert_contains "$(cat "$SUITE_TMP/t6n.out")" '"node_id":"b"' "dependent node be
 
 run_cli "$SUITE_TMP/t6s.out" "$SUITE_TMP/t6s.rc" stop-scheduling --run run-t4
 assert_eq "0" "$(cat "$SUITE_TMP/t6s.rc")" "stop-scheduling exits 0"
-assert_contains "$(cat "$SUITE_TMP/t6s.out")" 'active_children=' "stop output discloses active children"
-assert_contains "$(cat "$SUITE_TMP/t6s.out")" 'cancellation_claimed=false' "stop output does not claim cancellation"
+assert_contains "$(cat "$SUITE_TMP/t6s.out")" '"active_children"' "stop output discloses active children"
+assert_contains "$(cat "$SUITE_TMP/t6s.out")" '"cancellation_claimed":false' "stop output does not claim cancellation"
 
 echo "=== T7: secret-bearing public-write preview is blocked before approval ==="
 run_cli "$SUITE_TMP/t7.out" "$SUITE_TMP/t7.rc" approve --graph "$FIXTURES/secret.json" --run run-secret --yes
@@ -116,13 +178,12 @@ fi
 
 
 echo "=== T8: mock harness prototype executes envelopes noninteractively and propagates child caps/tally telemetry ==="
-cat > "$FIXTURES-independent.tmp.json" <<'JSON'
+cat > "$SUITE_TMP/independent.json" <<'JSON'
 {"schema_version":1,"origin":{"design_path":"plugins/soleur/test/fixtures/feature-orchestrator/design.md","design_sha256":"175d5be0fedfc5eda4816b64eafc4607265eef1daae98755e5f4364f55a8ce2f","parent_issue":12528},"nodes":[
 {"id":"x","title":"Ship x","scope":"Implement x","exclusions":[],"depends_on":[],"file_hints":["x/"],"acceptance":["x passes"],"shared_resources":[]},
 {"id":"y","title":"Ship y","scope":"Implement y","exclusions":[],"depends_on":[],"file_hints":["y/"],"acceptance":["y passes"],"shared_resources":[]}
 ]}
 JSON
-mv "$FIXTURES-independent.tmp.json" "$SUITE_TMP/independent.json"
 run_cli "$SUITE_TMP/t8a.out" "$SUITE_TMP/t8a.rc" approve --graph "$SUITE_TMP/independent.json" --run run-t8 --yes
 assert_eq "0" "$(cat "$SUITE_TMP/t8a.rc")" "independent fixture approval succeeds"
 run_cli "$SUITE_TMP/t8run.out" "$SUITE_TMP/t8run.rc" run --offline-mock --graph "$SUITE_TMP/independent.json" --run run-t8
@@ -356,7 +417,7 @@ assert_contains "$(cat "$SUITE_TMP/gh-create.log")" 'issue create' "write-issues
 assert_contains "$(cat "$SUITE_TMP/gh-create.log")" 'orchestration_state: blocked-holding' "child issue carries blocked/holding state"
 assert_contains "$(cat "$SUITE_TMP/gh-create.log")" 'graph sha256:' "child issue carries graph correlation"
 assert_contains "$(cat "$SUITE_TMP/gh-create.log")" 'parent design:' "child issue links back to the parent design"
-assert_contains "$(cat "$SUITE_TMP/gh-create.log")" 'parent issue: #12528' "child issue links back to the parent issue"
+assert_contains "$(cat "$SUITE_TMP/gh-create.log")" 'parent issue: issue-12528' "child issue links back to the parent issue without collision-token syntax"
 assert_contains "$(cat "$STATE/run-t15/journal.json")" '"design_sha256"' "journal records the approved design hash"
 assert_contains "$(cat "$STATE/run-t15/journal.json")" 'https://github.com/example/repo/issues/801' "journal records immutable child issue x"
 CREATE_COUNT=$(grep -c 'issue create' "$SUITE_TMP/gh-create.log" || true)
@@ -436,14 +497,20 @@ assert_contains "$(cat "$REPO_ROOT/plugins/soleur/skills/postmerge/SKILL.md")" '
 
 echo "=== T20: default state root is shared across invoking working directories ==="
 T20_RUN="run-t20-$$"
+T20_REPO="$SUITE_TMP/t20repo"
+git init -q "$T20_REPO"
+mkdir -p "$T20_REPO/nested"
 (
-  cd "$REPO_ROOT/plugins/soleur"
+  cd "$T20_REPO/nested"
   node "$CLI" approve --graph "$FIXTURES/valid.json" --run "$T20_RUN" --yes >"$SUITE_TMP/t20a.out" 2>&1
   printf '%s' "$?" >"$SUITE_TMP/t20a.rc"
 )
 assert_eq "0" "$(cat "$SUITE_TMP/t20a.rc")" "approval from a nested working directory succeeds"
 set +e
-node "$CLI" status --run "$T20_RUN" --json >"$SUITE_TMP/t20s.out" 2>&1
+(
+  cd "$T20_REPO"
+  node "$CLI" status --run "$T20_RUN" --json >"$SUITE_TMP/t20s.out" 2>&1
+)
 printf '%s' "$?" >"$SUITE_TMP/t20s.rc"
 set -e
 assert_eq "0" "$(cat "$SUITE_TMP/t20s.rc")" "status from repository root reads the same run"
@@ -616,7 +683,13 @@ else
 fi
 run_cli "$SUITE_TMP/t26resume.out" "$SUITE_TMP/t26resume.rc" run --offline-mock --graph "$SUITE_TMP/independent.json" --run run-t26 --resume
 assert_eq "0" "$(cat "$SUITE_TMP/t26resume.rc")" "explicit budget resume succeeds"
-assert_contains "$(cat "$SUITE_TMP/t26resume.out")" '"node_id":"y"' "explicit resume permits independent work without redispatching the capped child"
+if grep -q '"node_id":"y"' "$SUITE_TMP/t26resume.out"; then
+  echo "  FAIL: parent dispatched independent work while the paused child still reserves its approved slot"
+  FAIL=$((FAIL + 1))
+else
+  echo "  PASS: explicit resume keeps the paused child slot reserved and does not exceed approved concurrency"
+  PASS=$((PASS + 1))
+fi
 
 
 echo "=== T27: production run reconciles live state by default and fails closed when that transport is absent ==="
