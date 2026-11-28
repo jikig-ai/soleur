@@ -85,7 +85,7 @@ The birth gate refuses any change to the key, so rotation cannot ride this route
 
 ## Per-merge `host_creates` HALT
 
-**Since the birth (2026-11-28), a per-merge HALT on `hcloud_server.bastion` means Terraform lost its state or the server was removed.** Stop and take it to the owner; do not dispatch the birth route (the birth gate grades only the plan, so it would admit a create against empty state; see "Lost state" above). Never run a full apply. The paragraph below is the pre-birth record.
+**Since the birth (2026-11-28), a per-merge HALT on `hcloud_server.bastion` means Terraform lost its state, the server was removed, or an edit plans a replace (the HALT counts replaces too).** Stop and take it to the owner; do not dispatch the birth route (the birth gate grades only the plan, so it would admit a create against empty state; see "Lost state" above). Never run a full apply. The paragraph below is the pre-birth record.
 
 If the per-merge apply ever HALTs on `hcloud_server.bastion`, the remediation is this page's birth route (`apply_target=bastion-host-create`, `confirm=BIRTH-bastion`, `plan_only=true` first), never a full apply. Its gate admits only the `bastion-resources.txt` addresses. If the bastion already exists and is not ready, the recovery is `bastion-host-replace` (#12879), never a second create.
 

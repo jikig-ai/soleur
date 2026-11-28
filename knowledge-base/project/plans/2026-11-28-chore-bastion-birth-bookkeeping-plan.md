@@ -15,7 +15,7 @@ Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 
 ## Enhancement Summary
 
-Deepened 2026-11-28, kept at MINIMAL. AC1 to AC5 were measured on the committed tree.
+Deepened 2026-11-28, kept at MINIMAL. AC1 to AC5 were measured on the committed tree. Review (546885e658) changed some of the replacement texts below; the committed files are authoritative.
 The broad agent fan-out was not run for a five-file text change; the CFO and CTO rulings are the independent reads.
 
 ## Overview
@@ -223,6 +223,7 @@ Watch: when web-2's rows (+22.83) bill, COGS reaches 9 users at $48 and needs a 
 
 **Status:** reviewed
 **Assessment:** CTO, 2026-11-28: correct the runbook and the posture ledger here, carry the C4 text on #13111, leave ADR-327.
+Delivery change at review: the ruling's comment on #13111 is posted on #12879 only, because one-shot does not comment on another session's PR; what it carries is unchanged.
 
 Product: not relevant (no UI surface in the file list).
 

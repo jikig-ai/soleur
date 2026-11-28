@@ -925,9 +925,9 @@ cutover's user-facing check (git access and workspace saves keep working).
   (`plan_only=false`, commit `852b086502`), apply 5 added, 0 changed, 0 destroyed; the trail reads
   `fresh_boot_ready` for `soleur-bastion`, `verdict=ready`. Host key fingerprint
   `SHA256:13Vgres8zzS7Zo0Kcz+m+ZUUlFBjFKAZWYDsGrpbwhU`, private IP 10.0.1.70. The two commits differ by PR
-  #13132 alone (web-host image pin and its preflight), no bastion file, and the birth plan listed the same five
+  #13132 alone (web-host image pin, its preflight, a web-host shim in `server.tf` and the apply workflow's web-host legs), no bastion file, and the birth plan listed the same five
   addresses. The runbook's boot-rehearsal dispatch of `infra-validation.yml` was not found for the birth commit
-  (#12942 tracks tying the birth to its rehearsal). The ledger rows flipped to
+  (only push run 46194870038, where `bastion-boot-rehearsal` is skipped; #12942 tracks tying the birth to its rehearsal). The ledger rows flipped to
   `active` in PR #13140. #12866 stays open: #12879 has not merged.
 - [x] AC10. #12879 (2b), #12880 (git-data allowlist) and #12882 (shared ADR-326 block) are filed, and #12867 is marked blocked by
   #12879 (done at plan time, 2026-11-17).

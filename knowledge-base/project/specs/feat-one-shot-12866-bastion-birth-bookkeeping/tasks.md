@@ -4,7 +4,7 @@ lane: cross-domain
 
 # Tasks — record the soleur-bastion birth (Ref #12866)
 
-Exact replacement texts are in `knowledge-base/project/plans/2026-11-28-chore-bastion-birth-bookkeeping-plan.md`.
+Replacement texts are in `knowledge-base/project/plans/2026-11-28-chore-bastion-birth-bookkeeping-plan.md`. Review changed some of them (546885e658); the committed files are authoritative.
 
 ## 1. Edits
 
@@ -22,3 +22,4 @@ Exact replacement texts are in `knowledge-base/project/plans/2026-11-28-chore-ba
 
 - [ ] 3.1 Comment on #12866: stays open until #12879 lands
 - [ ] 3.2 Comment on #12879 carrying the deferred C4 text and the #13111 merge notes
+- [x] 3.3 Comment on #6460: git-data and web-2 ledger drift found at review
