@@ -15,12 +15,11 @@
 #             independent allowlist here, not the body's own guard).
 #   P-leak    no return, page console line, sink line or harness line carries the stub's synthesized token
 #             value, atok, any 12-character window of either, or any full token id (nor any hex run over 8).
-#   P-revoke  refusals before any request: pin != old_id, old_id == new_id, a user-scope old_id that is not a
-#             committed old pin; after the list: a name equal to new_name, a replacement-shaped name (user
-#             scope), no single live replacement (account scope); 0 or 2 prefix matches; paging without
-#             total_count; user and account endpoints; DELETE Node-side with both headers. Retire mode (D8):
-#             exact retire_name, never an old pin.
-#   P-mint    group resolution by name AND scope (decoy listed first); one token per EXACT name (a different
+#   P-revoke  (#13137 rulings B, H, R, S) refusals before any request: pin != old_id, old_id == new_id; after the
+#             list: a name equal to new_name, no single listed active replacement, a target that is not the same
+#             key's earlier token; 0 or 2 prefix matches; paging without total_count; user and account
+#             endpoints; DELETE Node-side with both headers. Retire mode (D8): exact retire_name, never old_id.
+#   P-mint    group resolution by name AND scope (decoy listed first) from the owner's own list; one token per EXACT name (a different
 #             date suffix does not block); paging without total_count; expires_on >= now + 30 days; owner
 #             account|user (D7) with the old-owner pin refusal; read-back failures (account-wide resource,
 #             another zone, another account, extra group, deny, non-"*" value, expiry, name or status drift)
@@ -48,8 +47,10 @@
 #             knowledge-base/project/plans/archive/20261128-131628-2026-11-28-fix-p5-browser-bodies-wait-for-atok-plan.md) with a
 #             timeout in [1000, 30000] ms, interval polling below it, and a condition that is true only when
 #             the atok is set (L1-L3); a signed-out page still returns {atok:false} (M3, R6, D7).
-#   P-holds   the archived plan's Operator Holds equal the runbook's section 6 holds, modulo an exact
-#             sha256=<64 hex> value (CTO F5; the archived plan is never edited on a re-pin).
+#   P-holds   (#13137 rulings E, I) every runbook `- Hold:` line starts Operator-authorizes; exactly three carry a
+#             p5-mint.js object; each, with its placeholders filled, is accepted by p5-mint.js and posted to the
+#             endpoint its key needs; a user-owned mint's refuse_ids is non-empty, disjoint from the bootstrap's
+#             P5-MANIFEST pins and listed in section 2.
 #   P-compose the runbook's section 5 composition line (read from the runbook, placeholders filled) yields a
 #             run file that the browser_run_code_unsafe wrapping runs, byte-equal to
 #             `(<body>)(JSON.parse(<json string>))`; a JavaScript-expression argument is DATA: refused at jq
@@ -68,9 +69,13 @@
 # MUTATIONS (--mutants, and the tail of a full run). Every scored row first runs GREEN on the pristine bodies
 # (else exit 2); a mutant must land (cmp differs) and its row's FAIL text must name the expected outcome.
 #   XR1 pin guard deleted -> R2            XR2 same-id guard deleted -> R3      XR3 name guard deleted -> R4
-#   XR4 old-pin allowlist deleted -> R8u   XR5 soleur-name guard deleted -> R4c XR6 live-replacement check -> R7b
+#   XR4 replacement check limited to account scope -> R8u   XR5 key comparison dropped -> R4c
+#   XR6 replacement check deleted -> R7b
 #   XR7 paging ends on the requested per_page -> R1b                           XR8 retire-name guard -> R13c
-#   XR9 retire old-pin guard deleted -> R13d
+#   XR9 retire old-pin guard deleted -> R13d   XR10 the date check `<` becomes `!==` -> R14b
+#   XR11 old-name skipped for account scope -> R14d   XR12 a name outside the form accepted -> R14c
+#   XR13 NAME_RE unanchored at the end -> R14c        XR14 NAME_RE unanchored at the start -> R14c
+#   XR15 the replacement's status not checked -> R14e
 #   XM1 account key accepted for zone groups -> M7a     XM2 one-token-per-exact-name deleted -> M6
 #   XM3 cleanup verdict starts true -> M16f             XM4 a DELETE starts as ok -> M16a
 #   XM5 no cleanup after a non-JSON POST -> M16c        XM6 sink redirect followed -> M9c
@@ -82,6 +87,7 @@
 #   XM19 the sink hand-off timeout dropped -> M1
 #   XM20 any non-empty sink answer accepted -> M9d  XM21 the tamper check deleted -> T1
 #   XM22 the trace stop deleted -> T3              XM23 the cleanup DELETE answer not disposed -> M8
+#   XM24 owner user reads the account group list -> M18d
 #   XS1 sink peer check deleted -> S2b                  XS2 sink keeps a partial file on a failed fsync -> S8
 #   XW1 the read wait deleted -> L1     XW2 the mint wait deleted -> L2     XW3 the revoke wait deleted -> L3
 #   XW4 the read wait's .catch dropped -> D7 ({error:TimeoutError})
@@ -90,7 +96,10 @@
 #   XW9 the read wait called with two arguments (no options) -> L1
 #   XW10 the read wait condition true before the atok (!!window.bootstrap) -> L1
 #   XW11 the mint wait's .catch dropped -> M3      XW12 the revoke wait's .catch dropped -> R6
-#   XH1 wording after the sha on a sha-bearing runbook hold edited -> the sha-normalized hold compare
+#   XH1 PAGERULES hold account-owned -> H3   XH2 its refuse_ids removed -> H4
+#   XH3 refuse_ids the manifest pins -> H5   XH4 an id outside section 2 -> H5   XH5 refuse_ids empty -> H5
+#   XH6 a mint hold deleted -> H2            XH7 a fourth added -> H2            XH8 none extracted -> H2
+#   XH9 a hold without Operator-authorizes -> H1
 #   XC1 a runbook sha written outside the <body> (sha256=<hex>) form -> the runbook citation check
 #   Instrument: XL1 a revoke return that bypasses the guard and carries the atok -> R1 (P-shape);
 #               XL2 an in-page function closing over a Node-side variable -> R1 (page serialization);
@@ -98,7 +107,8 @@
 #
 # LOCATION: finds its files by glob, so an archive-kb move of the spec directory breaks nothing.
 # The pristine and mutant sink runs reset FAIL inside a ( ) subshell on purpose: their rows must not count.
-# shellcheck disable=SC2030,SC2031
+# The hold_mut perl expressions are single-quoted on purpose: their $ must not expand in the shell.
+# shellcheck disable=SC2030,SC2031,SC2016
 set -uo pipefail
 
 export LC_ALL=C
@@ -124,7 +134,9 @@ REVOKE="$(find_one p5-revoke.js)" || exit 2
 READ="$(find_one p5-read.js)" || exit 2
 SINK="$(find_one p5-sink.py)" || exit 2
 MANIFEST="$(find_one p5-browser.sha256)" || exit 2
+BOOTSTRAP="$(find_one bootstrap.sh)" || exit 2
 RUNBOOK="${REPO_ROOT}/knowledge-base/engineering/operations/runbooks/cloudflare-old-login-token-remint.md"
+export P5_HOLDS="$RUNBOOK" P5_BOOTSTRAP="$BOOTSTRAP"   # the H rows read both by path
 
 for bin in node python3 sha256sum stat cmp perl jq; do command -v "$bin" >/dev/null 2>&1 || { printf 'HARNESS: %s is required\n' "$bin" >&2; exit 2; }; done
 
@@ -242,7 +254,7 @@ function makeWorld(over = {}) {
     atok: ATOK, origin: DASH, groups: GROUPS.map((g) => ({ ...g })), userGroups: null,
     userTokens: [
       ...OTHER.slice(0, 7).map((id, i) => ({ id, name: `other-${i}`, status: 'active' })),
-      { id: OLD_P, name: 'soleur-pagerules-read', status: 'active' },
+      { id: OLD_P, name: 'cf_api_token_pagerules_read-soleur-20261101', status: 'active' },
     ],
     acctTokens: [
       { id: OLD_A, name: 'cf_api_token_audit-soleur-20261101', status: 'active' },
@@ -805,13 +817,20 @@ row('M18c owner user read-back failure -> the cleanup deletes on /user/tokens', 
   must(w.deletes.length === 1 && w.deletes[0].path === `/api/v4/user/tokens/${NEW_FULL}` && listed(w.userTokens, MINT_P.name) === 0, 'user cleanup');
 });
 
+row('M18d owner user, the group only in the user list -> minted, the account group list never read', async () => {
+  const w = userLogin(); w.userGroups = w.groups; w.groups = w.groups.filter((g) => g.name !== 'Page Rules Read');
+  const r = await exec('mint', MINT_U, w);
+  want(r, { status: 200, contentType: JS, success: true, id8: ID8 });
+  must(!w.log.some((l) => l.path === `/api/v4/accounts/${NA}/tokens/permission_groups`), 'read the account group list');
+});
+
 // ---- p5-revoke.js ------------------------------------------------------------------------------------------
 row('N1 no body calls a bare global fetch Node-side (the @playwright/mcp 0.0.78 run context has none): a trap fetch on the run context is never called on the mint, revoke and read happy paths', async () => {
   const wm = makeWorld({ fetchTrap: true }); const rm = await exec('mint', MINT_P, wm);
   must(wm.bareFetch === 0, `mint called a bare global fetch ${wm.bareFetch} time(s)`);
   want(rm, { status: 200, contentType: JS, success: true, id8: ID8 });
   must(wm.sinkCalls.length === 1, 'the mint did not hand the value to the sink');
-  const wr = makeWorld({ fetchTrap: true }); const rr = await exec('revoke', REV, wr);
+  const wr = withLive(makeWorld({ fetchTrap: true })); const rr = await exec('revoke', REV, wr);
   must(wr.bareFetch === 0, `revoke called a bare global fetch ${wr.bareFetch} time(s)`);
   want(rr, DEL_OK);
   const wd = makeWorld({ fetchTrap: true }); const rd = await exec('read', { what: 'groups', scope: 'account', acct: NA }, wd);
@@ -834,9 +853,10 @@ row('T3 a trace an earlier call started is stopped before the first request, and
 const REV = { pin: PIN_P, old_id: PIN_P, new_id: ID8, new_name: 'cf_api_token_pagerules_read-soleur-20261204', scope: 'user' };
 const REV_A = { pin: 'dd6d1427', old_id: 'dd6d1427', new_id: ID8, new_name: 'cf_api_token_audit-soleur-20270215', scope: 'account', account_id: NA };
 const DEL_OK = { status: 200, contentType: JS, success: true };
-const withLive = (w, name = REV_A.new_name) => { w.acctTokens.push({ id: NEW_FULL, name, status: 'active' }); return w; };
+const withLive = (w, list = 'userTokens', name = REV.new_name, status = 'active') => { w[list].push({ id: NEW_FULL, name, status }); return w; };
+const withLiveA = (w, name = REV_A.new_name) => withLive(w, 'acctTokens', name);
 row('R1 user-scope revoke over paged lists: Node-side DELETE of the one prefix match with both headers', async () => {
-  const w = makeWorld();
+  const w = withLive(makeWorld());
   const r = await exec('revoke', REV, w);
   want(r, DEL_OK);
   must(w.gotos[0] === `${DASH}/profile/api-tokens`, 'no goto first');
@@ -845,7 +865,7 @@ row('R1 user-scope revoke over paged lists: Node-side DELETE of the one prefix m
   must(!w.log.some((l) => l.method === 'DELETE'), 'an in-page DELETE');
 });
 row('R1b no total_count, the target on page 2 -> found and deleted', async () => {
-  const w = makeWorld({ noTotal: true });
+  const w = withLive(makeWorld({ noTotal: true }));
   must(w.userTokens.findIndex((t) => t.id === OLD_P) >= w.pageCap, 'instrument: the target is not on page 2');
   const r = await exec('revoke', REV, w);
   want(r, DEL_OK);
@@ -874,10 +894,10 @@ row('R4b the name match ignores case and spacing', async () => {
   const r = await exec('revoke', REV, w);
   want(r, { refused: 'name' }); must(w.deletes.length === 0, 'deleted');
 });
-row('R4c user scope: a target with a replacement-shaped name (-soleur-<8 digits>) -> {refused:soleur-name}', async () => {
-  const w = makeWorld(); w.userTokens.find((t) => t.id === OLD_P).name = 'cf_api_token_dns_read-soleur-20261204';
+row('R4c the target is another key\'s token, an earlier date -> {refused:old-name}, nothing deleted', async () => {
+  const w = withLive(makeWorld()); w.userTokens.find((t) => t.id === OLD_P).name = 'cf_api_token_dns_read-soleur-20261101';
   const r = await exec('revoke', REV, w);
-  want(r, { refused: 'soleur-name' }); must(w.deletes.length === 0, 'deleted');
+  want(r, { refused: 'old-name' }); must(w.deletes.length === 0, 'deleted');
 });
 row('R5 zero prefix matches -> {matches:0}', async () => {
   const w = makeWorld(); w.userTokens = w.userTokens.filter((t) => t.id !== OLD_P);
@@ -894,7 +914,7 @@ row('R6 signed out -> {atok:false}', async () => {
   want(r, { atok: false }); must(w.deletes.length === 0, 'deleted');
 });
 row('R7 account scope with the live replacement listed: lists and deletes on /accounts/<acct>/tokens only', async () => {
-  const w = withLive(makeWorld());
+  const w = withLiveA(makeWorld());
   const r = await exec('revoke', REV_A, w);
   want(r, DEL_OK);
   must(w.deletes.length === 1 && w.deletes[0].path === `/api/v4/accounts/${NA}/tokens/${OLD_A}`, 'account delete path');
@@ -905,12 +925,12 @@ row('R7b account scope, no token starts with new_id -> {refused:new-token}, noth
   want(r, { refused: 'new-token' }); must(w.deletes.length === 0, 'deleted');
 });
 row('R7c account scope, the new_id token carries another name -> {refused:new-token}', async () => {
-  const w = withLive(makeWorld(), 'cf_api_token_audit-soleur-20991231'); const r = await exec('revoke', REV_A, w);
+  const w = withLiveA(makeWorld(), 'cf_api_token_audit-soleur-20991231'); const r = await exec('revoke', REV_A, w);
   want(r, { refused: 'new-token' }); must(w.deletes.length === 0, 'deleted');
 });
 row('R7d account scope, two tokens start with new_id -> {refused:new-token}', async () => {
-  const w = withLive(makeWorld()); const twin = `${ID8}${hex(12)}`; SENTINELS.push(twin);
-  w.acctTokens.push({ id: twin, name: REV_A.new_name });
+  const w = withLiveA(makeWorld()); const twin = `${ID8}${hex(12)}`; SENTINELS.push(twin);
+  w.acctTokens.push({ id: twin, name: REV_A.new_name, status: 'active' });
   const r = await exec('revoke', REV_A, w);
   want(r, { refused: 'new-token' }); must(w.deletes.length === 0, 'deleted');
 });
@@ -924,12 +944,14 @@ row('R7d account scope, two tokens start with new_id -> {refused:new-token}', as
     want(r, { refused: w8 }); nothingSent(w);
   });
 });
-row('R8u user scope, old_id not a committed old pin -> {refused:unpinned} before any request', async () => {
-  const w = makeWorld(); const r = await exec('revoke', { ...REV, pin: 'aa000001', old_id: 'aa000001' }, w);
-  want(r, { refused: 'unpinned' }); nothingSent(w);
+row('R8u user scope, a same-key earlier token, no listed replacement -> {refused:new-token}, nothing deleted', async () => {
+  const w = makeWorld(); const id = `ab000001${hex(12)}`; SENTINELS.push(id);
+  w.userTokens.push({ id, name: 'cf_api_token_pagerules_read-soleur-20261102', status: 'active' });
+  const r = await exec('revoke', { ...REV, pin: 'ab000001', old_id: 'ab000001' }, w);
+  want(r, { refused: 'new-token' }); must(w.deletes.length === 0, 'deleted');
 });
 row('R8v mode "revoke" spelled out behaves as the default', async () => {
-  const w = makeWorld(); const r = await exec('revoke', { ...REV, mode: 'revoke' }, w);
+  const w = withLive(makeWorld()); const r = await exec('revoke', { ...REV, mode: 'revoke' }, w);
   want(r, DEL_OK);
 });
 row('R9 the list answers 403 -> {status:403, success:false}', async () => {
@@ -937,12 +959,12 @@ row('R9 the list answers 403 -> {status:403, success:false}', async () => {
   want(r, { status: 403, contentType: JS, success: false }); must(w.deletes.length === 0, 'deleted');
 });
 row('R10 the DELETE answers a JSON 403 -> {status:403, success:false}', async () => {
-  const w = makeWorld({ deleteResp: (reply) => reply(403, 'application/json', '{"success":false,"errors":[{"code":9109}]}') });
+  const w = withLive(makeWorld({ deleteResp: (reply) => reply(403, 'application/json', '{"success":false,"errors":[{"code":9109}]}') }));
   const r = await exec('revoke', REV, w);
   want(r, { status: 403, contentType: JS, success: false });
 });
 row('R11 the DELETE answers HTML -> {contentType:text/html, success:false}', async () => {
-  const w = makeWorld({ deleteResp: (reply) => reply(403, 'text/html', '<html>no</html>') });
+  const w = withLive(makeWorld({ deleteResp: (reply) => reply(403, 'text/html', '<html>no</html>') }));
   const r = await exec('revoke', REV, w);
   want(r, { status: 403, contentType: 'text/html', success: false });
 });
@@ -950,8 +972,41 @@ row('R12 a page off dash.cloudflare.com -> {refused:origin}', async () => {
   const w = makeWorld({ origin: 'https://evil.example' }); const r = await exec('revoke', REV, w);
   want(r, { refused: 'origin' }); must(w.deletes.length === 0, 'deleted');
 });
+row('R14a user scope, an ANALYTICS pair -> the older token deleted', async () => {
+  const w = withLive(makeWorld(), 'userTokens', 'cf_api_token_analytics_read-soleur-20270215');
+  const id = `ab000002${hex(12)}`; SENTINELS.push(id);
+  w.userTokens.push({ id, name: 'cf_api_token_analytics_read-soleur-20261128', status: 'active' });
+  const r = await exec('revoke', { ...REV, pin: 'ab000002', old_id: 'ab000002', new_name: 'cf_api_token_analytics_read-soleur-20270215' }, w);
+  want(r, DEL_OK);
+  must(w.deletes.length === 1 && w.deletes[0].path === `/api/v4/user/tokens/${id}`, 'delete');
+});
+row('R14b the target carries a later date than the replacement -> {refused:old-name}, nothing deleted', async () => {
+  const w = withLive(makeWorld()); w.userTokens.find((t) => t.id === OLD_P).name = 'cf_api_token_pagerules_read-soleur-20261205';
+  const r = await exec('revoke', REV, w);
+  want(r, { refused: 'old-name' }); must(w.deletes.length === 0, 'deleted');
+});
+row('R14c a target name outside the <key>-soleur-<YYYYMMDD> form -> {refused:old-name}, nothing deleted', async () => {
+  for (const name of ['soleur-pagerules-read', 'cf_api_token_pagerules_read-soleur-20261101x', 'x-cf_api_token_pagerules_read-soleur-20261101']) {
+    const w = withLive(makeWorld()); w.userTokens.find((t) => t.id === OLD_P).name = name;
+    const r = await exec('revoke', REV, w);
+    must(eq(r, { refused: 'old-name' }), `${name}: want {"refused":"old-name"} got ${canon(r)}`); must(w.deletes.length === 0, 'deleted');
+  }
+});
+row('R14d account scope, the target is another key\'s token -> {refused:old-name}, nothing deleted', async () => {
+  const w = withLiveA(makeWorld()); w.acctTokens.find((t) => t.id === OLD_A).name = 'cf_api_token_dns_read-soleur-20261101';
+  const r = await exec('revoke', REV_A, w);
+  want(r, { refused: 'old-name' }); must(w.deletes.length === 0, 'deleted');
+});
+row('R14e the listed replacement is not active, or the list carries no status -> {refused:new-token}, nothing deleted', async () => {
+  for (const status of ['disabled', 'expired', null]) {
+    const w = withLive(makeWorld(), 'userTokens', REV.new_name, status);
+    if (status === null) delete w.userTokens.at(-1).status;
+    const r = await exec('revoke', REV, w);
+    must(eq(r, { refused: 'new-token' }), `status ${status}: want {"refused":"new-token"} got ${canon(r)}`); must(w.deletes.length === 0, 'deleted');
+  }
+});
 // retire mode (D8): the bad NEW token, by id8 and exact name.
-const RET = { mode: 'retire', pin: ID8, retire_name: 'cf_api_token_pagerules_read-soleur-20261204', scope: 'user' };
+const RET = { mode: 'retire', pin: ID8, old_id: PIN_P, retire_name: 'cf_api_token_pagerules_read-soleur-20261204', scope: 'user' };
 const withBad = (w, list = 'userTokens', name = RET.retire_name) => { w[list].push({ id: NEW_FULL, name, status: 'active' }); return w; };
 row('R13a retire, user scope: deletes the one token with that id8 and exact name on /user/tokens', async () => {
   const w = withBad(makeWorld()); const r = await exec('revoke', RET, w);
@@ -967,15 +1022,15 @@ row('R13c retire, the token name differs from retire_name (exact match) -> {refu
   const w = withBad(makeWorld(), 'userTokens', RET.retire_name.toUpperCase()); const r = await exec('revoke', RET, w);
   want(r, { refused: 'retire-name' }); must(w.deletes.length === 0, 'deleted');
 });
-row('R13d retire, pin is a committed old pin -> {refused:old-pin} before any request', async () => {
-  const w = makeWorld(); const r = await exec('revoke', { ...RET, pin: PIN_P }, w);
+row('R13d retire, pin equals old_id -> {refused:old-pin} before any request', async () => {
+  const w = withBad(makeWorld()); const r = await exec('revoke', { ...RET, old_id: ID8 }, w);
   want(r, { refused: 'old-pin' }); nothingSent(w);
 });
 row('R13e retire, zero prefix matches -> {matches:0}', async () => {
   const w = makeWorld(); const r = await exec('revoke', RET, w);
   want(r, { matches: 0 }); must(w.deletes.length === 0, 'deleted');
 });
-[['old_id', { old_id: ID8 }], ['new_id', { new_id: ID8 }], ['new_name', { new_name: RET.retire_name }],
+[['old_id', { old_id: undefined }], ['old_id', { old_id: '86AA993E' }], ['new_id', { new_id: ID8 }], ['new_name', { new_name: RET.retire_name }],
   ['retire_name', { retire_name: undefined }], ['retire_name', { retire_name: 'soleur-x' }]].forEach(([field, over], i) => {
   row(`R13f${String.fromCharCode(97 + i)} retire with bad ${field} -> {refused:args:${field}} before any request`, async () => {
     const w = makeWorld(); const r = await exec('revoke', JSON.parse(JSON.stringify({ ...RET, ...over })), w);
@@ -1063,7 +1118,7 @@ row('L2 mint, atok set only after DOMContentLoaded -> minted, value to the sink 
   waitedOnce(w);
 });
 row('L3 revoke, atok set only after DOMContentLoaded -> the one match deleted', async () => {
-  const w = makeWorld({ lateAtok: true }); const r = await exec('revoke', REV, w);
+  const w = withLive(makeWorld({ lateAtok: true })); const r = await exec('revoke', REV, w);
   want(r, DEL_OK);
   must(w.deletes.length === 1 && w.deletes[0].okHdr && w.deletes[0].path === `/api/v4/user/tokens/${OLD_P}`, 'delete');
   waitedOnce(w);
@@ -1078,12 +1133,67 @@ row('L3 revoke, atok set only after DOMContentLoaded -> the one match deleted', 
   });
 });
 
+// ---- the runbook's mint holds (P-holds) --------------------------------------------------------------------
+// Failure texts carry counts and field names only: the objects hold 32-hex ids.
+const HOLD_OWNER = { CF_API_TOKEN_PAGERULES_READ: 'user', CF_API_TOKEN_AUDIT: 'account', CF_API_TOKEN_ANALYTICS_READ: 'account' };
+const HOLD_GROUPS = { CF_API_TOKEN_PAGERULES_READ: [MINT_P.zone_groups, []], CF_API_TOKEN_AUDIT: [MINT_A.zone_groups, MINT_A.account_groups],
+  CF_API_TOKEN_ANALYTICS_READ: [['Analytics Read'], []] };
+const runbook = () => fs.readFileSync(process.env.P5_HOLDS, 'utf8');
+const holdLines = () => runbook().split('\n').filter((l) => l.startsWith('- Hold:'));
+const mintHolds = () => holdLines().filter((l) => l.includes('p5-mint.js')).map((l) => {
+  const key = (/mint of `(CF_API_TOKEN_[A-Z0-9_]+)`/.exec(l) || [])[1];
+  const obj = (/`p5-mint\.js` \([^)]*\) with `(\{[^`]*\})`/.exec(l) || [])[1];
+  const [zg, ag] = HOLD_GROUPS[key] || [[], []];
+  let args = null;
+  try {
+    args = JSON.parse(obj.replaceAll('<YYYYMMDD>', '20261204').replaceAll('<zone groups>', JSON.stringify(zg))
+      .replaceAll('<account groups>', JSON.stringify(ag)).replaceAll('<expiry>', EXP).replaceAll('<sink>', MINT_P.sink_url));
+  } catch (e) { args = null; }
+  return { key, args };
+});
+const runHold = async (h) => { const w = userLogin(); return { w, r: await exec('mint', h.args, w) }; };
+row('H1 every runbook hold line starts "- Hold: Operator-authorizes:"', async () => {
+  const ls = holdLines(); const bare = ls.filter((l) => !l.startsWith('- Hold: Operator-authorizes:')).length;
+  must(ls.length > 0 && bare === 0, `${ls.length} hold lines, ${bare} without Operator-authorizes`);
+});
+row('H2 exactly three holds carry a p5-mint.js object, one per key', async () => {
+  const hs = mintHolds(); const good = hs.filter((h) => h.args).map((h) => h.key).sort();
+  must(hs.length === 3 && eq(good, Object.keys(HOLD_OWNER).sort()), `want 3 mint holds, one per key, got ${hs.length} lines and ${good.length} objects`);
+});
+row('H3 each mint hold posts to the owner endpoint its key needs', async () => {
+  for (const h of mintHolds()) {
+    const { w } = await runHold(h); const p = posts(w);
+    const want_ = HOLD_OWNER[h.key] === 'user' ? '/api/v4/user/tokens' : `/api/v4/accounts/${NA}/tokens`;
+    must(h.args.owner === HOLD_OWNER[h.key] && p.length === 1 && p[0].path === want_, `${h.key}: not posted to the ${HOLD_OWNER[h.key]} endpoint`);
+  }
+});
+row('H4 each mint hold is accepted: minted under its key\'s name on the new zone, AUDIT with its account groups', async () => {
+  for (const h of mintHolds()) {
+    const { w, r } = await runHold(h);
+    must(r.success === true, `${h.key}: ${canon(r)}`);
+    const b = JSON.parse(posts(w)[0].body);
+    must(b.name === `${h.key.toLowerCase()}-soleur-20261204`, `${h.key}: name`);
+    must(eq(b.policies.map((x) => Object.keys(x.resources)), HOLD_GROUPS[h.key][1].length ? [[ZK], [AK]] : [[ZK]]), `${h.key}: resources`);
+  }
+});
+row('H5 a user-owned mint hold refuses the live old-owner tokens: refuse_ids non-empty, no manifest pin, each in section 2', async () => {
+  const pins = [...fs.readFileSync(process.env.P5_BOOTSTRAP, 'utf8').matchAll(/^# P5-MANIFEST CF_\S+ +\| ([0-9a-f]{8}) /gm)].map((m) => m[1]);
+  const s2 = [...runbook().split('## 2. Facts')[1].split('\n## ')[0].matchAll(/^\| `([0-9a-f]{8})` \|/gm)].map((m) => m[1]);
+  must(pins.length === 3 && s2.length > 0, `instrument: ${pins.length} pins, ${s2.length} section 2 ids`);
+  for (const h of mintHolds().filter((x) => HOLD_OWNER[x.key] === 'user')) {
+    const ids = h.args.refuse_ids || [];
+    must(ids.length > 0, `${h.key}: refuse_ids empty`);
+    must(!ids.some((i) => pins.includes(i)), `${h.key}: refuse_ids holds a manifest pin`);
+    must(ids.every((i) => s2.includes(i)), `${h.key}: refuse_ids holds an id outside section 2`);
+  }
+});
+
 // ---- composed run files (P-compose) and the real sink (integration) -----------------------------------------
 if (process.env.P5_RUNFILE_REVOKE) {
   row('C1 the runbook-composed revoke run file runs and equals (<body>)(JSON.parse(<json string>))', async () => {
     const code = fs.readFileSync(process.env.P5_RUNFILE_REVOKE, 'utf8');
     must(code === compose(SRC.revoke, JSON.parse(process.env.P5_ARGS_REVOKE)), 'the runbook composition differs from (<body>)(JSON.parse(<json string>))');
-    const w = makeWorld(); const r = await exec('revoke', null, w, { code });
+    const w = withLive(makeWorld()); const r = await exec('revoke', null, w, { code });
     want(r, DEL_OK);
   });
 }
@@ -1304,20 +1414,6 @@ cite_check() { # <runbook>: sets cites, bad_cite, OUT
 }
 cite_check "$RUNBOOK"
 [[ "$bad_cite" -eq 0 ]]; check "the runbook is readable and its ${cites} sha256 citations (>= 5, both forms, every 64-hex value) each equal the file's sha256" $?
-# The archived plan's Operator Holds must keep the runbook's section 6 hold wording verbatim, except for an exact
-# sha256=<64 hex> value (CTO F5): the archived plan is never edited, so a body re-pin leaves it quoting a superseded
-# sha. The runbook's sha values are checked against the files by the citation check above; the plan's are not.
-holds_norm() { grep -a '^- Hold:' "$1" | sed -E 's/sha256=[0-9a-f]{64}/sha256=<pinned>/g'; }
-PLAN_FILE="$(find "${REPO_ROOT}/knowledge-base/project/plans" -name '*2026-11-27-chore-cf-phase5-old-login-token-remint-plan.md' | head -1)"
-OUT="plan unreadable: ${PLAN_FILE:-none}"
-if [[ -r "$PLAN_FILE" && -r "$RUNBOOK" ]]; then
-  ph="$(holds_norm "$PLAN_FILE" || true)"; rh="$(holds_norm "$RUNBOOK" || true)"
-  OUT="plan holds=$(grep -c . <<<"$ph") runbook holds=$(grep -c . <<<"$rh")"
-  [[ -n "$rh" && "$ph" == "$rh" ]]
-else
-  false
-fi
-check "the plan's Operator Holds lines equal the runbook's section 6 hold lines (${OUT})" $?
 for f in "$MINT" "$REVOKE" "$READ"; do
   OUT="$(tail -c 2 "$f" | od -An -c | tr -d ' ')"
   [[ "$OUT" == '}\n' ]]; check "$(basename "$f") ends in the function's closing brace (no trailing ;) for the composition line" $?
@@ -1417,9 +1513,9 @@ killed_row() { # <mint> <revoke> <read> <row> <expected text>: the row is RED an
   fl="$(grep "^FAIL $4 " "$H_OUT" || true)"
   grep -qF -- "$5" <<<"$fl"
 }
-SCORED="R1,R1b,R2,R3,R4,R4c,R7b,R8u,R13c,R13d,M1,M6,M6c,M7a,M7h,M9c,M16a,M16c,M16f,M17,M18a,M18b,M19,D5,L1,L2,L3,D7,M3,R6"
+SCORED="R1,R1b,R2,R3,R4,R4c,R7b,R8u,R13c,R13d,R14b,R14c,R14d,R14e,M1,M6,M6c,M7a,M7h,M9c,M16a,M16c,M16f,M17,M18a,M18b,M18d,M19,D5,L1,L2,L3,D7,M3,R6,H1,H2,H3,H4,H5"
 harness "$MINT" "$REVOKE" "$READ" P5_ONLY="$SCORED"
-if [[ "$(grep -c '^ok ' "$H_OUT")" -ne 30 ]] || grep -q '^FAIL ' "$H_OUT"; then
+if [[ "$(grep -c '^ok ' "$H_OUT")" -ne 40 ]] || grep -q '^FAIL ' "$H_OUT"; then
   printf 'HARNESS: a scored row is RED on the pristine bodies:\n' >&2; grep -v '^ok ' "$H_OUT" | cut -c1-300 >&2; exit 2
 fi
 SINK_PRISTINE="$SB/sink-pristine.err"
@@ -1439,12 +1535,19 @@ mut() { # <id> <label> <body:mint|revoke|read> <from> <to> <row> <expected text>
 mut XR1 "pin guard deleted" revoke "if (a.pin !== a.old_id) return safe({ refused: 'pin' });" "" R2 '"refused":"pin"'
 mut XR2 "same-id guard deleted" revoke "if (a.old_id === a.new_id) return safe({ refused: 'same-id' });" "" R3 '"refused":"same-id"'
 mut XR3 "name guard deleted" revoke "if (typeof target.name === 'string' && norm(target.name) === norm(a.new_name)) return safe({ refused: 'name' });" "" R4 'want {"refused":"name"}'
-mut XR4 "old-pin allowlist deleted" revoke "if (a.scope === 'user' && !OLD_PINS.includes(a.old_id)) return safe({ refused: 'unpinned' });" "" R8u '"refused":"unpinned"'
-mut XR5 "soleur-name guard deleted" revoke "if (a.scope === 'user' && /-soleur-\\d{8}\$/.test(norm(target.name))) return safe({ refused: 'soleur-name' });" "" R4c '"refused":"soleur-name"'
+mut XR4 "replacement check limited to account scope" revoke "return safe({ refused: 'new-token' });" "if (a.scope === 'account') return safe({ refused: 'new-token' });" R8u 'want {"refused":"new-token"} got {"contentType":"application/json","status":200,"success":true}'
+mut XR5 "key comparison dropped" revoke "older[1] !== newer[1] || " "" R4c 'want {"refused":"old-name"} got {"contentType":"application/json","status":200,"success":true}'
 mut XR6 "live-replacement check deleted" revoke "return safe({ refused: 'new-token' });" "" R7b '"refused":"new-token"'
 mut XR7 "paging ends on the requested per_page" revoke "if (j.result.length < per && !more)" "if (j.result.length < PER && !more)" R1b 'want {"contentType":"application/json","status":200,"success":true}'
 mut XR8 "retire-name guard deleted" revoke "if (target.name !== a.retire_name) return safe({ refused: 'retire-name' });" "" R13c '"refused":"retire-name"'
-mut XR9 "retire old-pin guard deleted" revoke "if (isOld(a.pin)) return safe({ refused: 'old-pin' });" "" R13d '"refused":"old-pin"'
+mut XR9 "retire old-pin guard deleted" revoke "if (a.pin === a.old_id) return safe({ refused: 'old-pin' });" "" R13d 'want {"refused":"old-pin"} got {"contentType":"application/json","status":200,"success":true}'
+mut XR10 "the date check accepts a later date" revoke "older[2] < newer[2]" "older[2] !== newer[2]" R14b 'want {"refused":"old-name"} got {"contentType":"application/json","status":200,"success":true}'
+mut XR11 "old-name skipped for account scope" revoke "return safe({ refused: 'old-name' });" "{ if (a.scope === 'user') return safe({ refused: 'old-name' }); }" R14d 'want {"refused":"old-name"} got {"contentType":"application/json","status":200,"success":true}'
+mut XR12 "a name outside the form accepted" revoke "if (!older || older[1] !== newer[1] || !(older[2] < newer[2]))" "if (older && (older[1] !== newer[1] || !(older[2] < newer[2])))" R14c 'soleur-pagerules-read: want {"refused":"old-name"} got {"contentType":"application/json","status":200,"success":true}'
+mut XR13 "NAME_RE unanchored at the end" revoke "-soleur-(\\d{8})\$/;" "-soleur-(\\d{8})/;" R14c '20261101x: want {"refused":"old-name"} got {"contentType":"application/json","status":200,"success":true}'
+mut XR14 "NAME_RE unanchored at the start" revoke "const NAME_RE = /^(cf" "const NAME_RE = /(cf" R14c 'x-cf_api_token_pagerules_read-soleur-20261101: want {"refused":"old-name"} got {"contentType":"application/json","status":200,"success":true}'
+mut XR15 "the replacement's status not checked" revoke "
+        || live[0].status !== 'active') {" ") {" R14e 'want {"refused":"new-token"} got {"contentType":"application/json","status":200,"success":true}'
 mut XM1 "account key accepted for zone groups" mint "if (k === zoneKey) {" "if (k === zoneKey || k === acctKey) {" M7a '"refused":"readback"'
 mut XM2 "one-token-per-exact-name deleted" mint "if (same !== 0) return safe({ refused: 'name-exists', matches: same });" "" M6 '"refused":"name-exists"'
 mut XM3 "cleanup verdict starts true" mint "const out = { success: false };" "const out = { success: true };" M16f '"success":false}'
@@ -1476,6 +1579,7 @@ mut XM21 "the tamper check deleted" mint "if (rq !== page.context().request || O
 mut XM22 "the trace stop deleted" mint "await page.context().tracing.stop().catch(() => {});" "" T3 'trace stops'
 mut XM23 "the cleanup DELETE answer not disposed" mint "          await r.dispose().catch(() => {});
         }" "        }" M8 'DELETE answers were not disposed'
+mut XM24 "owner user reads the account group list" mint "\`\${base}/permission_groups\`" "\`/api/v4/accounts/\${acct}/tokens/permission_groups\`" M18d '"matches":0,"refused":"groups"'
 # Instrument rows: the P-shape/P-leak check and the page-serialization emulation must each catch a real slip.
 mut XL1 "a revoke return bypasses the guard and carries the atok" revoke "return safe({ status: r.status(), contentType, success });" "return { status: r.status(), contentType, success, atok: l.atok };" R1 'P-shape'
 mut XL2 "an in-page function closes over a Node-side variable" revoke "if (t.id.startsWith(prefix)) hits.push" "if (t.id.startsWith(a.pin)) hits.push" R1 'ReferenceError'
@@ -1497,14 +1601,22 @@ mut XW9 "the read wait called with two arguments" read "window.bootstrap.atok), 
 mut XW10 "the read wait condition true before the atok" read "() => !!(window.bootstrap && window.bootstrap.atok), null" "() => !!window.bootstrap, null" L1 'the wait condition is not'
 mut XW11 "the mint wait's .catch dropped" mint "polling: 100 }).catch(() => {});" "polling: 100 });" M3 '"error":"TimeoutError"'
 mut XW12 "the revoke wait's .catch dropped" revoke "polling: 100 }).catch(() => {});" "polling: 100 });" R6 '"error":"TimeoutError"'
-# Hold-wording parity (CTO F5): the sha-normalized compare still sees an edit AFTER the sha on a sha-bearing hold,
-# so a normalization that ate the rest of the line would be RED here.
-cp "$RUNBOOK" "$M/XH1.md"
-FROM=', signed in as the old-account-owner login, only after' TO=', only after' perl -0pi -e 's/\Q$ENV{FROM}\E/$ENV{TO}/' "$M/XH1.md"
-! cmp -s "$RUNBOOK" "$M/XH1.md"; check "XH1 lands" $?
-OUT="plan holds vs mutated runbook holds"
-[[ -r "$PLAN_FILE" && "$(holds_norm "$PLAN_FILE")" != "$(holds_norm "$M/XH1.md")" ]]
-check "XH1 (a runbook hold's wording edited) turns the hold compare RED" $?
+# The runbook's mint holds (#13137 rulings E, I): each mutant is a perl edit of the hold lines.
+HOLD_PINS="$(sed -nE 's/^# P5-MANIFEST CF_[^ ]+ +\| ([0-9a-f]{8}) .*/"\1"/p' "$BOOTSTRAP" | paste -sd, -)"; export HOLD_PINS
+hold_mut() { # <id> <label> <perl -pe expression> <row> <expected text>
+  perl -pe 'if (/^- Hold:/) {'"$3"'}' "$RUNBOOK" > "$M/$1.md"
+  ! cmp -s "$RUNBOOK" "$M/$1.md"; check "$1 lands" $?
+  P5_HOLDS="$M/$1.md" killed_row "$MINT" "$REVOKE" "$READ" "$4" "$5"; check "$1 ($2) turns $4 RED naming $5" $?
+}
+hold_mut XH1 "the PAGERULES mint hold account-owned" 's/"owner":"user"/"owner":"account"/; s/,"refuse_ids":\[[^\]]*\]//' H3 'CF_API_TOKEN_PAGERULES_READ: not posted to the user endpoint'
+hold_mut XH2 "refuse_ids removed" 's/,"refuse_ids":\[[^\]]*\]//' H4 'CF_API_TOKEN_PAGERULES_READ: {"refused":"args:refuse_ids"}'
+hold_mut XH3 "refuse_ids set to the manifest pins" 's/("refuse_ids":)\[[^\]]*\]/$1\[$ENV{HOLD_PINS}\]/' H5 'refuse_ids holds a manifest pin'
+hold_mut XH4 "refuse_ids carries an id outside section 2" 's/("refuse_ids":\[)/$1"0badf00d",/' H5 'refuse_ids holds an id outside section 2'
+hold_mut XH5 "refuse_ids empty" 's/("refuse_ids":)\[[^\]]*\]/$1\[\]/' H5 'refuse_ids empty'
+hold_mut XH6 "a mint hold deleted" '$_ = "" if /mint of `CF_API_TOKEN_AUDIT`/' H2 'got 2 lines and 2 objects'
+hold_mut XH7 "a fourth mint hold added" '$_ .= $_ if /mint of `CF_API_TOKEN_AUDIT`/' H2 'got 4 lines and 4 objects'
+hold_mut XH8 "no mint object extracted" 's/p5-mint\.js/p5-other.js/' H2 'got 0 lines and 0 objects'
+hold_mut XH9 "a hold without Operator-authorizes" 's/Operator-authorizes: // if /^- Hold: Operator-authorizes: revoke `CF_API_TOKEN_AUDIT`/' H1 ', 1 without Operator-authorizes'
 # Citation coverage: a sha written outside the <body> (sha256=<hex>) form is not silently uncited.
 cp "$RUNBOOK" "$M/XC1.md"
 FROM='retire the bad token with `p5-revoke.js` (sha256=' TO='retire the bad token with `p5-revoke.js` at sha256=' perl -0pi -e 's/\Q$ENV{FROM}\E/$ENV{TO}/' "$M/XC1.md"
@@ -1525,8 +1637,8 @@ sink_mut XS2 "sink keeps a partial file on a failed fsync" 'os.unlink(out)' 'pas
 # --- anti-vacuity floor: EXACT counts (reported directly, never through fail()) -----------------
 TOTAL=$((PASS + FAIL))
 SELFTEST_PASSES=1
-EXPECT_FULL=283
-EXPECT_MUTANTS=118
+EXPECT_FULL=324
+EXPECT_MUTANTS=147
 case "$MODE" in full) want_n="$EXPECT_FULL" ;; *) want_n="$EXPECT_MUTANTS" ;; esac
 if [[ $((TOTAL - SELFTEST_PASSES)) -ne "$want_n" ]]; then
   printf '  [FAIL] anti-vacuity floor: %s assertions ran in %s mode, the exact floor is %s\n' "$((TOTAL - SELFTEST_PASSES))" "$MODE" "$want_n" >&2

@@ -110,7 +110,11 @@
 # The 401 / 403 reasons (token-invalid / token-lacks-scope) are keyed on the HTTP status alone: the cause is NOT distinguished
 # from an IP or WAF block.
 #
-# Exit codes: 0 ok | 10 no-credential | 11 token-invalid / token-lacks-scope (401, 403) | 14 not-found, api-error, no-zone-access,
+# account-owned-unsupported (GET reads only, ruling D of #13137): HTTP 400 with a numeric errors[0].code of 1011. Measured 2026-11-28 on the
+# Page Rules endpoint with an account-owned token; that 1011 means the same on the other GET endpoints is unverified, and a 1011 on a
+# user-owned token reopens ruling D.
+#
+# Exit codes: 0 ok | 10 no-credential | 11 token-invalid / token-lacks-scope (401, 403), account-owned-unsupported (400) | 14 not-found, api-error, no-zone-access,
 #   upstream-error (429, 5xx, other non-2xx, curl failure), bad-response or no-tool | 64 usage or refused source / token
 #   shape / id shape / date failure (nothing was sent) | 78 refused to run under shell tracing with a live credential.
 #
@@ -141,6 +145,8 @@
 #   C pagerules-ssl     figures active_rule_count, ssl_rule_count and per rule the matches_app_host substring figure. Records
 #                       ok ONLY when ssl_rule_count is 0. Any SSL page rule is recorded not ok with the figures and flagged
 #                       for CTO review even when matches_app_host is false (a wildcard pattern defeats that boolean).
+#                       account-owned-unsupported: re-mint the token user-owned, only after it verifies at the account endpoint
+#                       (`/accounts/<id>/tokens/verify`), which shows it is account-owned.
 #   E change-history    figures rows, truncated, by_action_type (every type with its count) and by_resource_type. Never a
 #                       `Checked:` line: always `Unverified: ..., other: window-7d-only` unless it yields a positive change
 #                       finding. Evidence only, never a gate.
@@ -365,6 +371,13 @@ load_credential() { # $1 = zone | account ; needs TOKVAR ; sets TOK (never expor
 preflight() { # the tools every read needs, checked before any request is made
   [ -x /usr/bin/jq ] || unverified "no-tool (jq)" 14
 }
+get_400() { # a GET answered 400 (ruling D): only a numeric errors[0].code of 1011 is account-owned-unsupported
+  local kind jrc
+  kind=$(/usr/bin/env -i /usr/bin/jq -r 'if (.errors | type) == "array" and .errors[0].code == 1011 then "unsupported" else "other" end' < <(printf '%s' "$BODY") 2>&1)
+  jrc=$?
+  if [ "$jrc" -eq 0 ] && [ "$kind" = unsupported ]; then unverified account-owned-unsupported 11; fi
+  unverified upstream-error 14
+}
 cf_get() { # $1 = full URL ; sets BODY, or exits with the mapped verdict
   local url="$1" out rc
   preflight
@@ -381,6 +394,7 @@ cf_get() { # $1 = full URL ; sets BODY, or exits with the mapped verdict
     401) unverified token-invalid 11 ;;
     403) unverified token-lacks-scope 11 ;;
     404) unverified not-found 14 ;;
+    400) get_400 ;;
     *) unverified upstream-error 14 ;;
   esac
 }

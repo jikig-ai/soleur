@@ -5296,8 +5296,8 @@ AFFECTED_TESTS_SCRIPTS_CF_OLD_LOGIN_TOKEN_REMINT_BOOTSTRAP_PATHS=(
 # that bootstrap (CTO ruling D1), found by glob; the glob also matches the spec directory after archive-kb.
 AFFECTED_TESTS_SCRIPTS_CF_OLD_LOGIN_TOKEN_REMINT_BROWSER_PATHS=(
   "glob:knowledge-base/project/specs/*feat-one-shot-12931-phase5-token-remint/p5-*"  # real read: the bodies, the sink, the sha256 manifest
-  "knowledge-base/engineering/operations/runbooks/cloudflare-old-login-token-remint.md"  # real read: its `<file> sha256=` citations
-  "glob:knowledge-base/project/plans/*2026-11-27-chore-cf-phase5-old-login-token-remint-plan.md"  # real read: its ## Operator Holds (parity with runbook section 6)
+  "knowledge-base/engineering/operations/runbooks/cloudflare-old-login-token-remint.md"  # real read: its `<file> sha256=` citations and section 6 mint holds
+  "glob:knowledge-base/project/specs/*feat-one-shot-12931-phase5-token-remint/bootstrap.sh"  # real read: its # P5-MANIFEST pins
   "scripts/lib/test-affected-paths.sh"
   "tests/scripts/test-cf-old-login-token-remint-browser.sh"
 )

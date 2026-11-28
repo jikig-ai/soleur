@@ -367,7 +367,7 @@ curl_assigns() { grep -cE '(^|[^[:alnum:]_])CURL[[:space:]]*\+?=' "$1"; }
 # whitespace-before-# form leaves `$#`, `${x##y}` and `"$#"` alone.
 strip_trailing() { sed -E 's/[[:space:]]+#.*$//' "$1"; }
 # Every use of /usr/bin/jq or /usr/bin/date outside the `[ -x` preflight tests, and how many of them are the exact call form
-# `$(/usr/bin/env -i /usr/bin/<tool> `. The two counts must be equal (and 9).
+# `$(/usr/bin/env -i /usr/bin/<tool> `. The two counts must be equal (and 10).
 tool_uses() { grep -vE '\[ -x ' "$1" | grep -oE '/usr/bin/(jq|date)' | wc -l; }
 tool_anchored() { grep -vE '\[ -x ' "$1" | grep -oE '[$][(]/usr/bin/env -i /usr/bin/(jq|date) ' | wc -l; }
 # A tool path built from a variable: a /usr/bin directory stored in a variable, $VAR/jq, or an assignment whose value ends in /jq or /date.
@@ -440,7 +440,7 @@ code_only() {
 SOURCE_BAN_RE='(^|[;&|({!]|[[:space:]])(source|\.)[[:space:]]+[^[:space:]]'
 TILDE_BAN_RE='(^|[^=])~|[A-Za-z0-9_]=~'
 # redir_bad <file>: the code lines (code_only output) that hold an input redirection reading a FILE. Every `<` in the wrapper's code
-# today is `< <(` (8 of them: stdin from a process substitution, whose contents are code that the other censuses read) or a `<=`
+# today is `< <(` (9 of them: stdin from a process substitution, whose contents are code that the other censuses read) or a `<=`
 # inside `for (( ))`. Decided per form, in order: (( )) regions (with $(( and for ((, parentheses balanced) are dropped, as their
 # < and <= compare; `<<` and `<<<` are dropped, as heredocs and here-strings carry literal text and have their own refusing row
 # ("no here-string or heredoc"); `< <(` and a bare `<(` (a process substitution passed as an argument) are dropped. Any `<` left is
@@ -561,7 +561,7 @@ grp_source() {
   t "census control: an exported form counts 1" eq "$(curl_assigns "$WORK/cu2.txt")" 1
   strip_trailing "$STRIPPED" > "$WORK/nocomment.sh"
   t "census: anchor - the comment-free source still contains jq/date invocations" test -s "$WORK/nocomment.sh"
-  t "census: jq and date are used in exactly 9 places (jq four times, date five times)" eq "$(tool_uses "$WORK/nocomment.sh")" 9
+  t "census: jq and date are used in exactly 10 places (jq five times, date five times)" eq "$(tool_uses "$WORK/nocomment.sh")" 10
   t "census: every jq/date use is the exact call form \$(/usr/bin/env -i /usr/bin/<tool> ... (a trailing comment does not count)" eq "$(tool_anchored "$WORK/nocomment.sh")" "$(tool_uses "$WORK/nocomment.sh")"
   tn "census: no bare jq or date command" src_has '(^|[^[:alnum:]_/.-])(jq|date)[[:space:]]+-'
   t "census: no tool path built from a variable" eq "$(varpath_hits "$WORK/nocomment.sh")" 0
@@ -759,7 +759,7 @@ Q11_CF_GRAPHQL
   t "source control: neither ban flags a jq program, a message, the =~ operator, a quoted ~, a comment, a _source name or \${y%.*}" eq "$(code_only "$WORK/ban_ok.txt" | grep -cE "$SOURCE_BAN_RE|$TILDE_BAN_RE")" 0
   # every input redirection in code is a process substitution: no `<` reads a path (a file, /proc/self/stat, another process's environ)
   t "source: every input redirection in the code is < <( (process substitution); none reads a file or /proc (redirections:$(redir_bad "$STRIPPED" | tr '\n' ' ' | cut -c1-120))" eq "$(redir_bad "$STRIPPED")" ""
-  t "source: anchor - the redirection census sees the wrapper's eight < <( feeds (so its zero is not a blind scan)" eq "$(code_only "$STRIPPED" | grep -o '< <[(]' | wc -l)" 8
+  t "source: anchor - the redirection census sees the wrapper's nine < <( feeds (so its zero is not a blind scan)" eq "$(code_only "$STRIPPED" | grep -o '< <[(]' | wc -l)" 9
   printf '%s\n' '[ -r /var/tmp/cfro_url ] && read -r GQL_URL < /var/tmp/cfro_url' '[ -r /etc/cfro/url ] && GQL_URL=$(< /etc/cfro/url)' \
     "read -r _ _ _ p _ < /proc/self/stat; while IFS= read -r -d '' s; do :; done < /proc/\$p/environ" '[ -r ~/.cfro_url ] && read -r GQL_URL < ~/.cfro_url' \
     'mapfile -t a <"$f"' 'x=$(<"$f")' 'read v 0</etc/x' 'read v <> /etc/x' 'y="$(read -r z < /etc/x; printf %s "$z")"' > "$WORK/redir_bad.txt"
@@ -1321,6 +1321,18 @@ status_cells() { # $1 = subcommand
     "success-false|200|SFB|0||14|unverified - api-error"
     "empty-output|NONE|OK|0||14|unverified - bad-response"
   )
+  # the code-1011 class (ruling D), GET subcommands only; every body carries the canary
+  if [[ "$s" != analytics-* ]]; then
+    local e1011="{\"code\":1011,\"message\":\"$CANARY_BODY\"}" e1012="{\"code\":1012,\"message\":\"$CANARY_BODY\"}"
+    cells+=(
+      "400-1011|400|{\"success\":false,\"errors\":[$e1011],\"result\":null}|0||11|unverified - account-owned-unsupported"
+      "400-index1|400|{\"success\":false,\"errors\":[$e1012,$e1011],\"result\":null}|0||14|unverified - upstream-error"
+      "400-1012|400|{\"success\":false,\"errors\":[$e1012],\"result\":null}|0||14|unverified - upstream-error"
+      "400-string|400|{\"success\":false,\"errors\":[{\"code\":\"1011\",\"message\":\"$CANARY_BODY\"}],\"result\":null}|0||14|unverified - upstream-error"
+      "400-nonjson|400|<html>1011 $CANARY_BODY|0||14|unverified - upstream-error"
+      "403-1011|403|{\"success\":false,\"errors\":[$e1011],\"result\":null}|0||11|unverified - token-lacks-scope"
+    )
+  fi
   local name st body ce se wrc wl
   for cell in "${cells[@]}"; do
     IFS='|' read -r name st body ce se wrc wl <<<"$cell"
@@ -1367,7 +1379,7 @@ grp_status() {
   t "leak control: needle list has at least 14 non-empty members" test "${#LEAK_NEEDLES[@]}" -ge 14
   EXERCISED=0
   for s in "${ALLSUBS[@]}"; do status_cells "$s"; done
-  t "status floor: all ${#ALLSUBS[@]} subcommands x 15 outcomes exercised ($EXERCISED cells)" test "$EXERCISED" -ge "$((${#ALLSUBS[@]} * 15))"
+  t "status floor: all ${#ALLSUBS[@]} subcommands x 15 outcomes plus ${#SUBS[@]} GET subcommands x 6 code-1011 outcomes exercised ($EXERCISED cells)" test "$EXERCISED" -eq "$((${#ALLSUBS[@]} * 15 + ${#SUBS[@]} * 6))"
 }
 
 # =============================================================================================
@@ -2840,9 +2852,21 @@ if [[ -z "$INNER" ]] && want all; then
   mutate "CE.6 a caller-set marker skips the re-exec" "wire[closed-env]: a caller-set CF_RO_ENV_CLOSED with an open environment is refused" closed 'if [ "${#ENV_DROP[@]}" -gt 0 ]; then' 'if [ "${#ENV_DROP[@]}" -gt 0 ] && [ -z "${CF_RO_ENV_CLOSED:-}" ]; then'
   mutate "CE.7 the decision keyed on the marker instead of the names" "wire[closed-env/ssl-mode]: an allowed-names-only environment is not re-exec'd" closed 'if [ "${#ENV_DROP[@]}" -gt 0 ]; then' 'if [ -z "${CF_RO_ENV_CLOSED:-}" ]; then'
 
+  # --- the code-1011 class (#13137, ruling D): plan Guard 4, rows 1 to 7; 3b and 3c are two more escape inputs ---
+  C1011='errors[0].code == 1011'
+  mutate "G4.1 the 400 arm removed" "status[pagerules-ssl/400-1011]: first line is 'unverified - account-owned-unsupported'" status $'    400) get_400 ;;\n' ''
+  mutate "G4.2 errors[0] widened to any element" "status[pagerules-ssl/400-index1]: exit 14" status ".$C1011" 'any(.errors[]; .code == 1011)'
+  mutate "G4.3 == 1011 widened to any number" "status[pagerules-ssl/400-1012]: exit 14" status ".$C1011" '(.errors[0].code | type) == "number"'
+  mutate "G4.3b a string code accepted" "status[pagerules-ssl/400-string]: exit 14" status ".$C1011" '(.errors[0].code | tostring) == "1011"'
+  mutate "G4.3c a jq failure read as 1011" "status[pagerules-ssl/400-nonjson]: exit 14" status 'if [ "$jrc" -eq 0 ] && [ "$kind" = unsupported ]; then' 'if [ "$jrc" -ne 0 ] || [ "$kind" = unsupported ]; then'
+  mutate "G4.4 exit 11 becomes 14" "status[pagerules-ssl/400-1011]: exit 11" status 'unverified account-owned-unsupported 11' 'unverified account-owned-unsupported 14'
+  mutate "G4.5 403 routed to get_400 too" "status[pagerules-ssl/403-1011]: first line is 'unverified - token-lacks-scope'" status $'    403) unverified token-lacks-scope 11 ;;\n    404) unverified not-found 14 ;;\n    400) get_400 ;;' $'    404) unverified not-found 14 ;;\n    400 | 403) get_400 ;;'
+  mutate "G4.6 the 400 jq without env -i" "census: every jq/date use is the exact call form" source "  kind=\$(/usr/bin/env -i /usr/bin/jq -r 'if (.errors" "  kind=\$(/usr/bin/jq -r 'if (.errors"
+  mutate "G4.7 BODY echoed by get_400" "leak[pagerules-ssl/400-1011]" status 'unverified account-owned-unsupported 11' '{ printf "%s\n" "$BODY" >&2; unverified account-owned-unsupported 11; }'
+
   collect
   t "mutation floor: every mutation row ran and was caught ($MUT_CAUGHT of $MUT_TOTAL)" eq "$MUT_CAUGHT" "$MUT_TOTAL"
-  t "mutation floor: at least 273 mutation rows ran (the exact current count; observed $MUT_TOTAL)" test "$MUT_TOTAL" -ge 273
+  t "mutation floor: at least 282 mutation rows ran (the exact current count; observed $MUT_TOTAL)" test "$MUT_TOTAL" -ge 282
 fi
 
 # --- accounting ---
@@ -2850,7 +2874,7 @@ if [[ "$((pass + fail))" != "$asserted" ]]; then
   no "accounting: passes + fails ($((pass + fail))) != asserted ($asserted) - a verdict was dropped"
 fi
 if [[ "$SELECT" == all && -z "$INNER" ]]; then
-  t "floor: at least 2564 assertions ran (a suite that checked nothing is RED; observed $asserted)" test "$asserted" -ge 2564
+  t "floor: at least 2717 assertions ran (a suite that checked nothing is RED; observed $asserted)" test "$asserted" -ge 2717
 fi
 printf '\n%s passed, %s failed (%s asserted)\n' "$pass" "$fail" "$asserted"
 if [[ "$fail" -gt 0 ]]; then exit 1; fi

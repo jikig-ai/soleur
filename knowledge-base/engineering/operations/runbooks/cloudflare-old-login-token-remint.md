@@ -60,8 +60,11 @@ Start here in a fresh session.
    `SOLEUR_BOOTSTRAP_IMPACT` and `SOLEUR_BOOTSTRAP_ROLLBACK` lines, and the exact apply command on the line after
    `SOLEUR_BOOTSTRAP_APPLY_COMMAND`. Relay the impact and rollback lines verbatim, and issue that printed command
    verbatim at the hold; `<D>` is its `--plan-digest` value. A plan that says `operations=0` is already done.
-   `PRECONDITION_FAILED need=<stage>` means run that stage first.
-3. `Agent:` map the inventory rows to the next step, per key. Read rows only from a run that printed
+   `PRECONDITION_FAILED need=<stage>` means run that stage first. An apply needs the session in the normal permission
+   mode: `operator-stage-approval.sh` denies it under `bypassPermissions`, `dontAsk` and `auto`. Ask for the mode
+   change before the plan run.
+3. A rotation starts at section 11: its pin PR is merged before this table is read (CTO Q). `Agent:` map the
+   inventory rows to the next step, per key. Read rows only from a run that printed
    `SOLEUR_BOOTSTRAP_STAGE_OK stage=inventory`. Re-run inventory once in the same sitting when a run printed
    `SOLEUR_BOOTSTRAP_STAGE_FAILED` (a `source=unknown`, `SOLEUR_P5_UNREADABLE`, `SOLEUR_P5_CENSUS_BLIND` or
    `SOLEUR_P5_FLOOR_MISSING` line ends a run that way), or when a `STAGE_OK` run printed
@@ -104,11 +107,12 @@ Start here in a fresh session.
    acting on it.
 
 4. Logins, in three sittings. A person signs in because each login needs its own password and second factor, which
-   the agent never holds:
-   1. Old-account-owner login: the section 4 read of the old tokens' policies (only the owning login lists them).
-   2. A login that can mint account-owned tokens on the Soleur account: the section 4 permission-group read, the
-      section 5 mints and the policy read-back.
-   3. Old-account-owner login again: the section 7 revokes.
+   the agent never holds. Owning-login rule: a read, mint or delete of a user-owned token runs as the login that owns
+   the key's current token. An account-owned token needs a login that can list and mint account tokens on the Soleur
+   account.
+   1. The owning login: the section 4 read of the old tokens' policies.
+   2. The minting login: the section 4 permission-group read, the section 5 mints and the policy read-back.
+   3. The owning login again: the section 7 revokes.
 
    The agent asks for the right login at each sitting. It never switches logins itself.
 
@@ -165,13 +169,16 @@ Also:
 Reconcile rule, at the mint sitting, before any mint:
 
 1. `Agent:` in the signed-in dashboard session, run `p5-read.js` (section 5) with
-   `{"what":"groups","scope":"account","acct":"66d4f93f7397f196544e9fe84c3557c2"}`. It returns group names, scopes
+   `{"what":"groups","scope":"account","acct":"66d4f93f7397f196544e9fe84c3557c2"}`, or `{"what":"groups","scope":"user"}`
+   for a key its hold mints user-owned. It returns group names, scopes
    and 8-character id prefixes only. Never type a group name from memory. The mint body (`p5-mint.js`) resolves each
    name to its full id itself and refuses a name that matches no selectable group or more than one, so the prefixes
    are for the record only.
-2. `Agent:` signed in as the old-account-owner login (only the owning login lists its tokens), run `p5-read.js` with
-   `{"what":"policies","scope":"user","pin":"<pin>"}` once per key. It returns each policy's effect, group names and
-   resource counts by kind, never an id or a value.
+2. `Agent:` for each key whose old token is user-owned, signed in as the owning login (section 1 step 4), run
+   `p5-read.js` with `{"what":"policies","scope":"user","pin":"<pin>"}`. It returns each policy's effect, group names
+   and resource counts by kind, never an id or a value. Before a user-owned mint this read must return `success:true`
+   in the login that will mint; `{matches:0}` there is the wrong login (CTO K). For an account-owned old token the
+   newest `P5-SCOPE` is the source.
 3. Re-scope to the new account and zone. Trim to the endpoints in this table.
 4. Post the final groups on #12931 as one comment of exactly three lines, one per key, each in this form (the
    arrays are JSON, exact group names; `account_groups` is `[]` for the two zone-only keys):
@@ -181,6 +188,10 @@ Reconcile rule, at the mint sitting, before any mint:
    ```
 
    The mint hold copies both arrays into its argument object as written. Each mint go cites that comment.
+
+A consumer endpoint that refuses account-owned tokens (HTTP 400, `errors[0].code` 1011; Page Rules, measured
+2026-11-28) is a user-owned trigger. The section 6 hold of `CF_API_TOKEN_PAGERULES_READ` is user-owned for that reason;
+for another key see "Account-owned limits" in section 5.
 
 The `P5-SCOPE` set is an allowlist built from this table. It is never the old token's policies with groups trimmed
 off. The old policies are read only to surface a consumer this table missed. Every group is a Read group.
@@ -196,8 +207,8 @@ sink hand-off), `p5-revoke.js` (the guarded delete, section 7, and the `retire` 
 
 ```text
 p5-read.js sha256=fbcab106aec79f28883a04d2dbf00dd0d933ff832001b09aecd17b7ed2ded5ad
-p5-mint.js sha256=63f678b5ff58246c4422037ee3dfd1d03ef0e13e7c38b756b8ec18c560a513d6
-p5-revoke.js sha256=950193b2afd3af7acf5fbb34792f918df64a086bf9e928dae407eece62eec2c3
+p5-mint.js sha256=cd13f3c3df247b25b531ff01a858d98a93f61c35731ccbf34b53d149d510f1a2
+p5-revoke.js sha256=d901475c0431f4c5e0ebecfea452c40b8a74003c1fb4056d9eb0b1a58c0e9bd0
 p5-sink.py sha256=67d960eb4bbfe73165019f89fbdf0c4ca39b89dcca7333821954fa28d9cbe94a
 ```
 
@@ -228,7 +239,7 @@ ids, names, dates and the sink URL, never a secret. Placeholders: `<YYYYMMDD>` i
 (UTC); `<scratchpad>` is the absolute path of this session's scratchpad directory.
 
 **Before the sitting.** `Agent:` use the repo `playwright` MCP server (`.mcp.json`), restarted (a full Claude Code
-restart, not `/mcp` reconnect) from a checkout that carries this runbook's section 5 shas, so the redact proxy that
+restart, not `/mcp` reconnect; start it in the permission mode section 1 step 2 asks for) from a checkout that carries this runbook's section 5 shas, so the redact proxy that
 launched it refuses, at start, every setting that could proxy, record or MITM the `page.request` hand-off:
 `--proxy-server`, `--proxy-bypass`, `--save-trace`, `--save-session`, `--save-video` (0.0.78 has only
 `--save-session`; the proxy refuses the other names anyway), their `PLAYWRIGHT_MCP_*` env twins, `NODE_OPTIONS`,
@@ -254,7 +265,8 @@ dashboard again in that browser before the first body runs. Run every body throu
 the sitting, call no `browser_run_code_unsafe` other than the composed run files, and no `browser_network_request`, `browser_network_requests`, `browser_console_messages`,
 snapshot or screenshot.
 
-**Owner and name.** Account-owned on the Soleur account (`"owner":"account"`). Name `<key>-soleur-<YYYYMMDD>`, with `<key>` the lowercase key
+**Owner and name.** The owner is the hold's `"owner"`: `account` (on the Soleur account) for AUDIT and ANALYTICS, `user`
+for PAGERULES. Name `<key>-soleur-<YYYYMMDD>`, with `<key>` the lowercase key
 name (for example `cf_api_token_audit-soleur-20261204`). `expires_on` equal to the 0a/0b expiry, read with:
 
 ```bash
@@ -291,12 +303,21 @@ endpoint). `verdict=no-read`, or no `success=true` line: stop; the read decided 
 **Account-owned limits.** Since Cloudflare's 2026-10-01 change, API Token Provisioning members can create account
 tokens, and can grant only permissions they hold. The docs do not say whether zone groups are selectable on an
 account token, or whether GraphQL accepts one. The permission-group read and the post-swap zone-tag query settle both.
-A key whose group the account list lacks is minted user-owned and recorded on #12931. A GraphQL refusal on the
-account-owned ANALYTICS token (`verify` `reason=consumer-read` with `SOLEUR_P5_GRAPHQL ... errors=` non-zero) means the
-section 12 bad-token rollback, then a user-owned re-mint of that key. The user-owned mint is the same `p5-mint.js` with `"owner":"user"` and
-`"refuse_ids":["86aa993e","dd6d1427","5993721f"]`: it lists the signed-in login's own tokens first and refuses
-`old-owner-login` if any starts with a pin, so it can never run as the old-account owner (CTO D7, amending F17 and
-F21). It is its own hold, recorded on #12931; with no other login available it stays a hold.
+Cloudflare's [compatibility matrix](https://developers.cloudflare.com/fundamentals/api/get-started/account-owned-tokens/)
+lists Page Rules as not supported; the endpoint answers HTTP 400 with code 1011 (measured 2026-11-28), so PAGERULES is
+minted user-owned. The matrix is a pointer; the measured read decides. On AUDIT or ANALYTICS, a 1011, a group the
+account list lacks, or a GraphQL refusal (`verify` `reason=consumer-read` with `SOLEUR_P5_GRAPHQL ... errors=`
+non-zero) is an owner change: stop and spawn the CTO agent for a ruling (CTO O). After a swap, the section 12 bad-token
+rollback runs through step 4 first.
+
+A user-owned mint is the same `p5-mint.js` with `"owner":"user"` and `refuse_ids`, the tokens still live on the
+old-account-owner login: it lists the signed-in login's own tokens first and refuses `old-owner-login` if any starts
+with one (CTO C, amending D7). `refuse_ids` never holds a manifest pin: the minting login owns the current token, and
+the mint would refuse it. Section 11 says how to re-derive the list.
+
+**One mint per call.** Each mint and its `_NEXT` write run in their own call, only after the previous key's staging
+printed `digest=equal` and `status=active`. Never batch a mint with the previous key's staging step. Any other result
+cancels the rest of a batched go. A batched go covers one login, and the sink's 15 minutes bound each mint (CTO G).
 
 **Policy read-back** (CTO F9'), checked inside `p5-mint.js`. It passes only if all of these hold:
 
@@ -318,7 +339,8 @@ On any failure the body deletes the new token and returns `refused:"readback"`; 
    ```
 
    Expected: `digest=equal`. `unreadable` or `differ`: stop. Never print the `sha256sum` output.
-2. Verify the token at the account endpoint first (the user endpoint only for a user-owned fallback). The value is
+2. Verify the token at its owner's endpoint. The line below is the account form; for a user-owned token (PAGERULES)
+   replace `accounts/66d4f93f7397f196544e9fe84c3557c2/tokens/verify` with `user/tokens/verify`. The value is
    shape-checked before it reaches a header:
 
    ```bash
@@ -354,9 +376,9 @@ exist means a live token nothing holds: list it by name and delete it in the sam
 | `{refused:"args:<field>"}` | an argument is wrong; no request was sent | fix the argument object, new go |
 | `{refused:"origin"}` | the page is not on dash.cloudflare.com | open the dashboard, new go |
 | `{refused:"tampered"}` | an earlier `browser_run_code_unsafe` call left `page.request` patched or replaced; nothing was sent | restart Claude Code (a fresh Playwright MCP server and browser), then a new sink and a new go |
-| `{refused:"groups",matches:<n>}` | only n of the asked names resolved to exactly one selectable group | re-read the groups (section 4); a group the account list lacks is the user-owned fallback |
+| `{refused:"groups",matches:<n>}` | only n of the asked names resolved to exactly one selectable group | re-read the groups (section 4) at the mint's owner scope; a group that list still lacks: stop, CTO ruling (CTO O) |
 | `{refused:"listing"}` | the token list did not end within 20 pages | stop; post it on #12931 |
-| `{refused:"old-owner-login",matches:<n>}` | a user mint run under the old-account-owner login | sign in as another login |
+| `{refused:"old-owner-login",matches:<n>}` | a user mint run under the old-account-owner login | sign in as the owning login (section 1 step 4) |
 | `{refused:"name-exists",matches:<n>}` | a token with this exact name exists | list it by name and retire it with the listed token's `id8` and name (section 12 "Unheld mint" form) |
 | `{status,contentType,success:false}` (no `id8`, no `refused`) | the groups read or the list failed | re-run with a new sink |
 | `{error:<name>}` | a throw before the POST | re-run with a new sink |
@@ -378,10 +400,11 @@ exist means a live token nothing holds: list it by name and delete it in the sam
 | Return | Meaning | Next |
 |---|---|---|
 | `{atok:false}`, `{refused:"args:<field>"}`, `{refused:"origin"}` | nothing was sent | fix and take a new go |
-| `{refused:"pin"\|"same-id"\|"unpinned"\|"old-pin"}` | the ids in the argument object disagree, or are not the committed pins | re-copy them from the `REVOKE_READY` line and the `P5-MINTED` record |
+| `{refused:"pin"\|"same-id"\|"old-pin"}` | the ids in the argument object disagree, or a retire names the key's old token (its `old_id`); no request was sent | re-copy them: a revoke from the `REVOKE_READY` line and the `P5-MINTED` record, a retire from its record and the key's `# P5-MANIFEST` line |
 | `{refused:"listing"}` or `{status,contentType,success:false}` from the list | the list failed; nothing was deleted | re-run |
 | `{matches:<n>}` | not exactly one token carries the pin under this login | `0`: wrong login or already revoked (read `SOLEUR_P5_PREV`); more: stop |
-| `{refused:"name"\|"soleur-name"\|"new-token"\|"retire-name"}` | the target looks like a new token, or the replacement is not listed, or the retire name differs | stop; post it on #12931 |
+| `{refused:"new-token"}` | the replacement is not listed as exactly one `active` token with that name in this list: wrong login, an owner change, or a list without `status` | stop; post it on #12931; CTO ruling unless it was the wrong login |
+| `{refused:"name"\|"old-name"\|"retire-name"}` | the target has the new token's name; or it is not the same key's older `<key>-soleur-<YYYYMMDD>` token; or the retire name differs | stop; post it on #12931 |
 | `{status,contentType,success:true}` | deleted | the section 7 read-back |
 | `{status,contentType,success:false}` from the delete, or `{error:<name>}` | the token may still exist | the section 7 read-back decides; never re-run the delete blind |
 
@@ -420,6 +443,7 @@ Names, 8-character ids, classes and exit codes only; never a value or a digest.
 | `SOLEUR_P5_OLD_HOLDER key= holder=` | verify | a config other than prd_terraform `_PREV` still holds the old value |
 | `SOLEUR_P5_VERIFY key= verdict=ok\|fail\|revoked reason=` | verify | per-key verdict (`revoked`: the old token is gone, the `_PREV` delete is next); a final `SOLEUR_P5_VERIFY verdict=` line covers all keys |
 | `SOLEUR_P5_REVOKE_READY key= old_id= new_id= owner= old_owner=` | verify | the only line that admits a revoke, in the same sitting; the revoke's `scope` is `old_owner` |
+| `SOLEUR_P5_STAGED_READ key= new_id= verdict=pass\|refuse\|none http= code= [errors=]` | swap | the consumer endpoint read with the staged `<KEY>_NEXT`, before any write. Only `pass` goes on; `none` is a 429, 5xx, transport or unreadable answer: re-run later, and post a repeated one on #12931; `refuse` (`code=1011`: the endpoint refuses account-owned tokens): section 12 "Refused staged token" |
 | `SOLEUR_P5_SWAPPED key= staging=deleted verified=digest` | swap | the key holds the new token and `_NEXT` is gone |
 | `SOLEUR_P5_PREV_NOT_PINNED`, `SOLEUR_P5_PREV_LIVE`, `SOLEUR_P5_KEY_UNEXPECTED`, `SOLEUR_P5_NEXT_NOT_DISTINCT`, `SOLEUR_P5_SWAP_MISMATCH`, `SOLEUR_P5_DELETE_NOT_CONFIRMED` | swap | refusals: `_PREV` not the old token; `_PREV` holds a live non-pinned token; `<KEY>` neither old nor staged; `_NEXT` equals another `CF_API_TOKEN*` key; a copy did not read back; a delete did not take |
 | `SOLEUR_P5_COPIED` / `SOLEUR_P5_COPY_MISMATCH` / `SOLEUR_P5_HOLDER_COPY` / `SOLEUR_P5_HOLDER_REFUSED` | swap, holder-copies | a digest-verified copy, a failed one, a planned holder copy, a holder not written |
@@ -435,7 +459,8 @@ than `unreachable` and the four that name a stage to run is a stop: see section 
 
 Each line below runs only after the operator's typed go naming that exact command in the session
 (`hr-menu-option-ack-not-prod-write-auth`). One typed go may quote all three mint commands together, each named in
-full; every other line takes its own go. Bootstrap applies run from a `main` checkout after merge. `<B>` is the path
+full, and they run by the section 5 "One mint per call" rules; every other line takes its own go. An apply needs the
+permission mode of section 1 step 2. Bootstrap applies run from a `main` checkout after merge. `<B>` is the path
 section 1 printed. A bootstrap apply is the command its plan run printed after `SOLEUR_BOOTSTRAP_APPLY_COMMAND` in
 this sitting, issued verbatim, with the `SOLEUR_BOOTSTRAP_IMPACT` and `SOLEUR_BOOTSTRAP_ROLLBACK` lines relayed first.
 
@@ -444,6 +469,7 @@ Placeholders, each filled before the go and quoted in it:
 - `<zone groups>` and `<account groups>`: the two JSON arrays on that key's `P5-SCOPE` line, copied as written.
 - `<expiry>`: the `expires_on` read in section 5. `<sink>`: the `url=` the sink printed for that key.
 - `<new_id>`, `<new_name>`: the `id8=` and `name=` on that key's `P5-MINTED` record (section 7 lookup).
+- Where a `scope` fills to `account`, the object also gets `"account_id":"66d4f93f7397f196544e9fe84c3557c2"` (CTO Q).
 - `<old_id>`, `<old_owner>`, `<owner>`: from that key's same-sitting `SOLEUR_P5_REVOKE_READY` line (`owner=` is the
   new token's owner, `old_owner=` the old token's).
 - A revoke hold's `pin` is the key's pinned id in the bootstrap's `# P5-MANIFEST` block (today `86aa993e`,
@@ -456,16 +482,16 @@ comment. The swap go quotes, per key, the `new_id=` and `owner=` on the plan's `
 which must equal that key's `P5-MINTED` `id8=` and `owner=` (CTO D5, D9); a key whose plan has no
 `copy-staged-token` line (an interrupted swap that only deletes `_NEXT`) has nothing to quote. In order:
 
-- Hold: Operator-authorizes: account-owned mint of `CF_API_TOKEN_PAGERULES_READ`: `p5-mint.js` (sha256=63f678b5ff58246c4422037ee3dfd1d03ef0e13e7c38b756b8ec18c560a513d6) with `{"owner":"account","account_id":"66d4f93f7397f196544e9fe84c3557c2","zone_id":"951ce525552201ec6c696b24251abed7","name":"cf_api_token_pagerules_read-soleur-<YYYYMMDD>","zone_groups":<zone groups>,"account_groups":[],"expires_on":"<expiry>","sink_url":"<sink>"}`, then `[ -s "<scratchpad>/cf_api_token_pagerules_read.tok" ] && LC_ALL=C awk 'NR>1{printf "\n"} {printf "%s",$0}' < "<scratchpad>/cf_api_token_pagerules_read.tok" | doppler secrets set CF_API_TOKEN_PAGERULES_READ_NEXT -p soleur -c prd_terraform --silent > /dev/null`
+- Hold: Operator-authorizes: user-owned mint of `CF_API_TOKEN_PAGERULES_READ`, signed in as the owning login: `p5-mint.js` (sha256=cd13f3c3df247b25b531ff01a858d98a93f61c35731ccbf34b53d149d510f1a2) with `{"owner":"user","account_id":"66d4f93f7397f196544e9fe84c3557c2","zone_id":"951ce525552201ec6c696b24251abed7","name":"cf_api_token_pagerules_read-soleur-<YYYYMMDD>","zone_groups":<zone groups>,"account_groups":[],"expires_on":"<expiry>","refuse_ids":["bb4a334a","34acd675","9e4ce00e"],"sink_url":"<sink>"}`, then `[ -s "<scratchpad>/cf_api_token_pagerules_read.tok" ] && LC_ALL=C awk 'NR>1{printf "\n"} {printf "%s",$0}' < "<scratchpad>/cf_api_token_pagerules_read.tok" | doppler secrets set CF_API_TOKEN_PAGERULES_READ_NEXT -p soleur -c prd_terraform --silent > /dev/null`
 - Hold: Operator-authorizes: account-owned mint of `CF_API_TOKEN_AUDIT`: `p5-mint.js` (same sha256) with `{"owner":"account","account_id":"66d4f93f7397f196544e9fe84c3557c2","zone_id":"951ce525552201ec6c696b24251abed7","name":"cf_api_token_audit-soleur-<YYYYMMDD>","zone_groups":<zone groups>,"account_groups":<account groups>,"expires_on":"<expiry>","sink_url":"<sink>"}`, then `[ -s "<scratchpad>/cf_api_token_audit.tok" ] && LC_ALL=C awk 'NR>1{printf "\n"} {printf "%s",$0}' < "<scratchpad>/cf_api_token_audit.tok" | doppler secrets set CF_API_TOKEN_AUDIT_NEXT -p soleur -c prd_terraform --silent > /dev/null`
 - Hold: Operator-authorizes: owner mint of `CF_API_TOKEN_ANALYTICS_READ` (account-owned): `p5-mint.js` (same sha256) with `{"owner":"account","account_id":"66d4f93f7397f196544e9fe84c3557c2","zone_id":"951ce525552201ec6c696b24251abed7","name":"cf_api_token_analytics_read-soleur-<YYYYMMDD>","zone_groups":<zone groups>,"account_groups":[],"expires_on":"<expiry>","sink_url":"<sink>"}`, then `[ -s "<scratchpad>/cf_api_token_analytics_read.tok" ] && LC_ALL=C awk 'NR>1{printf "\n"} {printf "%s",$0}' < "<scratchpad>/cf_api_token_analytics_read.tok" | doppler secrets set CF_API_TOKEN_ANALYTICS_READ_NEXT -p soleur -c prd_terraform --silent > /dev/null`
 - Hold: Operator-authorizes: `doppler secrets delete CF_API_TOKEN_AUDIT -p soleur -c dev_personal --yes > /dev/null` (CTO F20), only after a `bash <B> --stage inventory` run in this sitting printed `SOLEUR_P5_HOLDER project=soleur config=dev_personal key=CF_API_TOKEN_AUDIT value=old`. Rollback (that row proved the deleted value is the old token), with `<src>` = `CF_API_TOKEN_AUDIT_PREV` when that inventory printed `SOLEUR_P5_REFERENCE key=CF_API_TOKEN_AUDIT source=PREV`, else `CF_API_TOKEN_AUDIT`: `set -o pipefail; doppler secrets get <src> -p soleur -c prd_terraform --plain | LC_ALL=C awk 'NR>1{printf "\n"} {printf "%s",$0}' | doppler secrets set CF_API_TOKEN_AUDIT -p soleur -c dev_personal --silent > /dev/null`, then a same-sitting inventory that must print that config's row `value=old`
 - Hold: Operator-authorizes: `doppler secrets delete CF_API_TOKEN_AUDIT -p soleur -c dev_scheduled --yes > /dev/null`, only after a same-sitting row `SOLEUR_P5_HOLDER project=soleur config=dev_scheduled key=CF_API_TOKEN_AUDIT value=old`; rollback as above with `-c dev_scheduled`
 - Hold: Operator-authorizes: `bash <B> --stage swap --apply --plan-digest <D>` (the printed apply command)
 - Hold: Operator-authorizes: `bash <B> --stage holder-copies --apply --plan-digest <D>` (the printed apply command)
-- Hold: Operator-authorizes: revoke `CF_API_TOKEN_PAGERULES_READ` old id `86aa993e`: `p5-revoke.js` (sha256=950193b2afd3af7acf5fbb34792f918df64a086bf9e928dae407eece62eec2c3) with `{"pin":"86aa993e","old_id":"<old_id>","new_id":"<new_id>","new_name":"<new_name>","scope":"<old_owner>"}`, signed in as the old-account-owner login, only after `bash <B> --stage verify` printed `SOLEUR_P5_REVOKE_READY key=CF_API_TOKEN_PAGERULES_READ old_id=86aa993e` in the same sitting
-- Hold: Operator-authorizes: revoke `CF_API_TOKEN_AUDIT` old id `dd6d1427`: `p5-revoke.js` (same sha256) with `{"pin":"dd6d1427","old_id":"<old_id>","new_id":"<new_id>","new_name":"<new_name>","scope":"<old_owner>"}`, only after a same-sitting `SOLEUR_P5_REVOKE_READY key=CF_API_TOKEN_AUDIT old_id=dd6d1427`
-- Hold: Operator-authorizes: revoke `CF_API_TOKEN_ANALYTICS_READ` old id `5993721f`: `p5-revoke.js` (same sha256) with `{"pin":"5993721f","old_id":"<old_id>","new_id":"<new_id>","new_name":"<new_name>","scope":"<old_owner>"}`, only after a same-sitting `SOLEUR_P5_REVOKE_READY key=CF_API_TOKEN_ANALYTICS_READ old_id=5993721f`
+- Hold: Operator-authorizes: revoke `CF_API_TOKEN_PAGERULES_READ` old id `86aa993e`: `p5-revoke.js` (sha256=d901475c0431f4c5e0ebecfea452c40b8a74003c1fb4056d9eb0b1a58c0e9bd0) with `{"pin":"86aa993e","old_id":"<old_id>","new_id":"<new_id>","new_name":"<new_name>","scope":"<old_owner>"}`, signed in as the login that owns the old token, only after `bash <B> --stage verify` printed `SOLEUR_P5_REVOKE_READY key=CF_API_TOKEN_PAGERULES_READ old_id=86aa993e` in the same sitting
+- Hold: Operator-authorizes: revoke `CF_API_TOKEN_AUDIT` old id `dd6d1427`: `p5-revoke.js` (same sha256) with `{"pin":"dd6d1427","old_id":"<old_id>","new_id":"<new_id>","new_name":"<new_name>","scope":"<old_owner>"}`, signed in as the login that owns the old token, only after a same-sitting `SOLEUR_P5_REVOKE_READY key=CF_API_TOKEN_AUDIT old_id=dd6d1427`
+- Hold: Operator-authorizes: revoke `CF_API_TOKEN_ANALYTICS_READ` old id `5993721f`: `p5-revoke.js` (same sha256) with `{"pin":"5993721f","old_id":"<old_id>","new_id":"<new_id>","new_name":"<new_name>","scope":"<old_owner>"}`, signed in as the login that owns the old token, only after a same-sitting `SOLEUR_P5_REVOKE_READY key=CF_API_TOKEN_ANALYTICS_READ old_id=5993721f`
 - Hold: Operator-authorizes: `doppler secrets delete CF_API_TOKEN_PAGERULES_READ_PREV -p soleur -c prd_terraform --yes > /dev/null`, only after a same-sitting inventory printed `SOLEUR_P5_PREV key=CF_API_TOKEN_PAGERULES_READ state=denied` and that key's `P5-REVOKED` record is posted (section 7)
 - Hold: Operator-authorizes: `doppler secrets delete CF_API_TOKEN_AUDIT_PREV -p soleur -c prd_terraform --yes > /dev/null` (same condition, for that key)
 - Hold: Operator-authorizes: `doppler secrets delete CF_API_TOKEN_ANALYTICS_READ_PREV -p soleur -c prd_terraform --yes > /dev/null` (same condition, for that key)
@@ -492,11 +518,11 @@ user-endpoint read is not used here: it answers `success=false` for an account-o
    this sitting, with nothing written to that key since. Match the line by its leading
    `SOLEUR_P5_REVOKE_READY key=<KEY>` plus one space, and read the fields from it. `new_id` must equal that key's
    `P5-MINTED` `id8`; else stop.
-2. The revoke hold. Sign in as the old-account-owner login and reload `/profile/api-tokens` first (a page not reloaded
-   since sign-in showed 0 tokens on 2026-11-26). Run `p5-revoke.js` with the hold's argument object. Before any
-   request it checks the argument shapes and, for `scope:"user"`, that `pin` is one of the committed old pins. It
-   lists every page of the login's tokens, needs exactly one id starting with `old_id`, and refuses a target whose
-   name is the new token's name or has the `-soleur-<YYYYMMDD>` form (CTO F21). Its returns are in the section 5
+2. The revoke hold. Sign in as the login that owns the old token and reload `/profile/api-tokens` first (a page not
+   reloaded since sign-in showed 0 tokens on 2026-11-26). Run `p5-revoke.js` with the hold's argument object. Before
+   any request it checks the argument shapes and that `pin` equals `old_id` and differs from `new_id`. It lists every
+   page of the scope's tokens and needs exactly one id starting with `old_id`, the replacement listed once as `active`
+   with `new_name`, and a target named as the same key's token with an earlier date (CTO B, H, S). Its returns are in the section 5
    browser returns table.
 3. Read-back: `Agent:` run `bash <B> --stage inventory`. Only `SOLEUR_P5_PREV key=<KEY> state=denied` confirms the
    revoke. `unreachable` or `unreadable`: re-run. `pinned`: the delete did not take; stop, post it on #12931.
@@ -565,18 +591,26 @@ token on the new account. That is a precondition of #12983 (marker `P5-GH-SECRET
 ## 11. Rotation
 
 The bootstrap stays as the rotation tool; the migration runbook's Phase 5 cleanup does not delete it (CTO D4). A
-rotation edits the `# P5-MANIFEST` block just below the script's `# STAGES` banner (key, pinned old id, holders) and regenerates this
-runbook's section 2 facts and the section 6 hold lines (their `pin` values and names), then runs sections 4 to 7
-again. The new pins are the `new_id` values on the `P5-REVOKED` records. All three tokens share the 0a/0b expiry,
-so rotate 0a/0b first (migration runbook) and read the new expiry from `CF_API_TOKEN_PURGE` at whichever verify
-endpoint answers for its owner; `p5-mint.js` refuses an expiry less than 30 days away. Reminder: #13085 (rotate
-before the ~2027-02-20 expiry). The drift-script expiry warning is #13086.
+rotation starts with its pin PR, merged before any other step (CTO Q). The PR edits the `# P5-MANIFEST` block just below
+the script's `# STAGES` banner (key, pinned old id, holders), this runbook's section 2 facts, the section 6 hold lines
+(their `pin` values and names) and the bootstrap suite's literal pins. Then sections 4 to 7 run again.
 
-The tokens this runbook mints are account-owned, so a rotation's `_PREV` is account-owned too. The bootstrap's
-`SOLEUR_P5_PREV` read asks both endpoints, so the id read and the read-back need no change. The revoke runs
-`p5-revoke.js` with `"scope":"<old_owner>"` from the `REVOKE_READY` line (`account` adds
-`"account_id":"66d4f93f7397f196544e9fe84c3557c2"`, and lists and deletes at `/accounts/<acct>/tokens[/<id>]`). A key
-minted user-owned under the F17 fallback keeps the user forms.
+Inputs of that PR:
+
+- The new pins are the `new_id` values on the `P5-REVOKED` records, and those records win over this text (CTO F).
+  From the 2026-11-28 sitting: `CF_API_TOKEN_PAGERULES_READ` `65c14d6c` (user-owned), `CF_API_TOKEN_AUDIT` `fa2b2a53`
+  and `CF_API_TOKEN_ANALYTICS_READ` `0248314f` (account-owned).
+- `refuse_ids` in the PAGERULES mint hold: every section 2 row still live on the old-account-owner login, never a
+  manifest pin. An empty list is a stop: CTO ruling (CTO C).
+
+All three tokens share the 0a/0b expiry, so rotate 0a/0b first (migration runbook) and read the new expiry from
+`CF_API_TOKEN_PURGE` at whichever verify endpoint answers for its owner; `p5-mint.js` refuses an expiry less than 30
+days away. Reminder: #13085 (rotate before the ~2027-02-20 expiry). The drift-script expiry warning is #13086.
+
+A rotation mints each key with its current owner. `p5-revoke.js` needs the old and the new token in one list, so an
+owner change in either direction refuses `new-token`: stop, CTO ruling (CTO B). The bootstrap's `SOLEUR_P5_PREV` read
+asks both endpoints, so the id read and the read-back need no change. The revoke's `scope` is the `REVOKE_READY`
+line's `old_owner` (section 6 placeholders).
 
 ## 12. Halt
 
@@ -590,7 +624,11 @@ minted user-owned under the F17 fallback keeps the user forms.
   is `P5-ROLLBACK-START key=<KEY> pin=<the pin> bad_id8=<id8> bad_name=<name> owner=<account|user>`, copied from that
   `P5-MINTED`, and read it back through the section 7 lookup before step 1 (no START in the lookup: stop). Section
   1 rows 2 and 10 stop a later session until step 4's `P5-RETIRED` exists.
-  1. Operator-authorizes, one go per holder write: undo `holder-copies` with, for each manifest holder it wrote, the
+  1. Only when this sitting's `verify` printed `SOLEUR_P5_VERIFY key=CF_API_TOKEN_AUDIT verdict=fail reason=old-holder`,
+     `Agent:` run the `holder-copies` plan before step 3, and apply it on its own go if the plan succeeds; skip it if
+     the plan refuses (CTO P; `holder-copies` requires every manifest key to be swapped, so it refuses once step 3 has
+     run). Never swap another key to enable a rollback.
+     Operator-authorizes, one go per holder write: undo `holder-copies` with, for each manifest holder it wrote, the
      AUDIT rollback form in section 6 with `<src>` = `<KEY>_PREV` and that holder's config.
   2. `Agent:` run `bash <B> --stage inventory` and `bash <B> --stage verify`. Go on only when this sitting shows
      `source=PREV`, `SOLEUR_P5_STAGED key=<KEY> next=absent`, `SOLEUR_P5_PREV key=<KEY> state=pinned` and
@@ -598,23 +636,25 @@ minted user-owned under the F17 fallback keeps the user forms.
   3. Operator-authorizes: `set -o pipefail; doppler secrets get <KEY>_PREV -p soleur -c prd_terraform --plain | LC_ALL=C awk 'NR>1{printf "\n"} {printf "%s",$0}' | doppler secrets set <KEY> -p soleur -c prd_terraform --silent > /dev/null`,
      then `Agent:` the section 5 digest compare with `<KEY>` and `<KEY>_PREV` as the two reads; it must print
      `digest=equal`.
-  4. Operator-authorizes: retire the bad token with `p5-revoke.js` (sha256=950193b2afd3af7acf5fbb34792f918df64a086bf9e928dae407eece62eec2c3) and
-     `{"mode":"retire","pin":"<bad_id8>","retire_name":"<bad_name>","scope":"<owner>"}` from the START record (plus
-     `"account_id"` for `account`). It deletes only the one token with that id prefix and that exact name, and
-     refuses any of the old pins. The value also stays in Doppler version history, which is why the token itself
+  4. Operator-authorizes: retire the bad token with `p5-revoke.js` (sha256=d901475c0431f4c5e0ebecfea452c40b8a74003c1fb4056d9eb0b1a58c0e9bd0) and
+     `{"mode":"retire","pin":"<bad_id8>","old_id":"<old_id>","retire_name":"<bad_name>","scope":"<owner>"}` from the
+     START record (plus `"account_id"` for `account`). `<old_id>` is the pin on the key's `# P5-MANIFEST` line in `<B>`,
+     quoted in the go. It deletes only the one token with that id prefix and that exact name, and refuses `<old_id>`.
+     A wrong `old_id` in the go defeats that refusal; the exact name is the second check (CTO R). The value also stays in Doppler version history, which is why the token itself
      must go. Only on `{status:200,...,success:true}` from that delete, `Agent:` post on #12931 one comment whose
      first line is `P5-RETIRED key=<KEY> pin=<the pin> id8=<bad_id8>`. `{matches:0}` means the wrong login: sign in
      as the owning login (the minting login for `user`; a login that lists account tokens for `account`) and re-run;
      never close on `matches:0`; `{matches:0}` again under the owning login: "Interrupted states". `success:false`
      or an error: stop.
-  5. Re-mint that key (section 5; the user-owned form when the fault was a GraphQL refusal), then `swap`: it resumes
-     from `source=PREV` with `<KEY>` back on the old token.
+  5. Re-mint that key (section 5), then `swap`: it resumes from `source=PREV` with `<KEY>` back on the old token. When the
+     fault was a 1011 or a GraphQL refusal on AUDIT or ANALYTICS, the re-mint is an owner change: stop for a CTO ruling
+     first (section 5 "Account-owned limits").
   After the revoke the old token is dead: fix forward.
 - A mint result whose row in the section 5 browser returns table says a token may exist: list it by name and retire
-  it as in step 4 before any re-mint; a same-day re-mint otherwise refuses `name-exists`.
+  it as in step 4 (with `old_id`) before any re-mint; a same-day re-mint otherwise refuses `name-exists`.
 - Unheld mint (section 1 row 5), in one sitting: Operator-authorizes: the `p5-revoke.js` (same sha256) retire
-  `{"mode":"retire","pin":"<id8>","retire_name":"<name>","scope":"<owner>"}` (plus `"account_id"` for `account`),
-  with the newest `P5-MINTED`'s fields (a `name-exists` token with no `P5-MINTED`: the listed token's `id8` and name,
+  `{"mode":"retire","pin":"<id8>","old_id":"<old_id>","retire_name":"<name>","scope":"<owner>"}` (plus `"account_id"`
+  for `account`, and `<old_id>` as in step 4), with the newest `P5-MINTED`'s fields (a `name-exists` token with no `P5-MINTED`: the listed token's `id8` and name,
   and no `P5-RETIRED` post). Only on `success:true`, `Agent:` post `P5-RETIRED key=<KEY> pin=<the pin> id8=<id8>`.
   On `{matches:0}`, the owning login re-runs it; never close; `{matches:0}` again under the owning login (a delete
   whose `P5-RETIRED` was never posted, or a token already gone): "Interrupted states". Then
@@ -641,6 +681,10 @@ minted user-owned under the F17 fallback keeps the user forms.
   that says `_PREV` holds a value that is not a well-formed token, or a token that is not the pinned old id: stop, post
   it on #12931 and decide it; never overwrite it.
 - `SOLEUR_P5_NEXT_NOT_DISTINCT`: the staged value equals another `CF_API_TOKEN*` key; re-stage the right `.tok`.
+- Refused staged token (`SOLEUR_P5_STAGED_READ verdict=refuse`, nothing written): re-run the plan once. Refused
+  again: stop with `<KEY>_NEXT` in place, post the marker line on #12931, and take a CTO ruling (CTO L to O). The old
+  token is live, and `<KEY>_NEXT` routes a later session back to `swap`. Two facts for that ruling: a ruled retire
+  deletes `<KEY>_NEXT` first, and with `source=PREV` a session that ends after that delete lands on section 1 row 10.
 - `429`, `5xx` or a transport failure on a verify read (`SOLEUR_P5_TOKEN_UNREACHABLE`, `reason=unreachable`) is never
   a verdict. Re-run the read; never re-mint on it alone.
 - A refused policy read-back with `success:true` on its cleanup: `p5-mint.js` deleted the new token; re-mint before any

@@ -1,7 +1,8 @@
 // p5-revoke.js — #12931 Phase 5 token slice: ONE Cloudflare token delete, run in the operator's signed-in
 // dashboard session (runbook cloudflare-old-login-token-remint.md section 7 step 3; the migration runbook's
-// "Revoke recipe" step 3; CTO rulings F21, D1, D8, D9). Nothing is edited into this file: its sha256 is pinned
-// in p5-browser.sha256, and every per-run value arrives in the single JSON argument object below.
+// "Revoke recipe" step 3; CTO rulings D1, D8, D9; #13137 rulings B, H, R, S). Nothing is edited into this file:
+// its sha256 is pinned in p5-browser.sha256, and every per-run value arrives in the single JSON argument object
+// below.
 //
 // SHAPE. This file is ONE function expression `(args) => async (page) => {...}` with no trailing semicolon. The
 // run file is `(<this file>)(JSON.parse(<string>))`, where <string> is the argument object re-encoded as ONE JSON
@@ -18,26 +19,24 @@
 //   old_id      required: 8-hex `old_id` from this sitting's `SOLEUR_P5_REVOKE_READY` line
 //   new_id      required: 8-hex `new_id` from the same line (the replacement token)
 //   new_name    required: the replacement token's name, /^cf_api_token_[a-z0-9_]+-soleur-\d{8}$/
-//   scope       required: "user"    -> list GET /user/tokens, DELETE /user/tokens/<id> (the old-login tokens)
-//                         "account" -> list GET /accounts/<account_id>/tokens, DELETE .../tokens/<id> (a later
-//                                      rotation revoking an account-owned `_PREV` token; runbook section 7 tail)
+//   scope       required: "user"    -> list GET /user/tokens, DELETE /user/tokens/<id>
+//                         "account" -> list GET /accounts/<account_id>/tokens, DELETE .../tokens/<id>
 //   account_id  required with scope "account" (32-hex); must be absent with scope "user"
 // ARGS, mode retire:
 //   mode        required: "retire"
-//   pin         required: 8-hex id prefix of the bad NEW token (its id8); never one of the committed old pins
+//   pin         required: 8-hex id prefix of the bad NEW token (its id8); never old_id
+//   old_id      required: 8-hex id prefix of the key's old token (its `# P5-MANIFEST` line in bootstrap.sh)
 //   retire_name required: that token's exact name, /^cf_api_token_[a-z0-9_]+-soleur-\d{8}$/
 //   scope       required: "user" | "account", as above
 //   account_id  as above
-//   (old_id, new_id, new_name must be absent in retire mode.)
+//   (new_id, new_name must be absent in retire mode.)
 //
-// GUARDS. Before any request, revoke: pin == old_id; old_id != new_id; scope user: old_id is one of the
-// committed old pins 86aa993e, dd6d1427, 5993721f (anything else is refused). Retire: pin is NOT one of those
-// pins. After the list (one in-page pass over every page, collecting the old_id hits and the new_id hits):
-// exactly one token whose id starts with pin, else {matches:<n>}. Revoke: refuse when that token's name equals
-// new_name (case- and space-insensitive); scope user: refuse a target whose name ends `-soleur-<8 digits>` (a
-// replacement-shaped name never dies here); scope account: require exactly one listed token whose id starts
-// with new_id and whose normalised name equals new_name (the replacement is live in this list). Retire: refuse
-// unless the target's name equals retire_name exactly, and any target whose id starts with an old pin.
+// GUARDS. Before any request, revoke: pin == old_id; old_id != new_id. Retire: pin != old_id. After the list (one
+// in-page pass over every page, collecting the pin hits and the new_id hits): exactly one token whose id starts
+// with pin, else {matches:<n>}. Revoke, in this order: refuse when that token's name equals new_name (case- and
+// space-insensitive); require exactly one listed token whose id starts with new_id, named new_name and active;
+// require both names to be <key>-soleur-<YYYYMMDD> of the same key, the target's date the earlier one. Retire:
+// refuse unless the target's name equals retire_name exactly.
 //
 // FLOW. goto https://dash.cloudflare.com/profile/api-tokens first (a page not reloaded since sign-in listed 0
 // tokens on 2026-11-26), then wait up to 15 s for window.bootstrap.atok, which the dashboard sets after
@@ -57,8 +56,8 @@
 // RETURN. Only these keys ever appear: atok, matches, refused, status, contentType, success, error.
 //   {atok:false}                       the page is signed out; nothing deleted
 //   {refused:<reason>}                 nothing deleted. Before any request: args:<field> (object, unknown, or the
-//                                      field's name), pin, same-id, unpinned, old-pin. After the list: origin,
-//                                      listing, name, soleur-name, new-token, retire-name, old-pin.
+//                                      field's name), pin, same-id, old-pin. After the list: origin, listing,
+//                                      name, new-token, old-name, retire-name.
 //   {matches:<n>}                      n != 1 tokens carry the pin prefix (0: this login does not own it -- ask
 //                                      the operator to sign in as the owner); nothing deleted
 //   {status, contentType, success}     the list failed (success:false, nothing deleted) or the DELETE answered
@@ -71,12 +70,11 @@
   const DASH = 'https://dash.cloudflare.com';
   const HEX8 = /^[0-9a-f]{8}$/;
   const HEX32 = /^[0-9a-f]{32}$/;
-  const NAME_RE = /^cf_api_token_[a-z0-9_]+-soleur-\d{8}$/;
-  const OLD_PINS = ['86aa993e', 'dd6d1427', '5993721f'];
+  const NAME_RE = /^(cf_api_token_[a-z0-9_]+)-soleur-(\d{8})$/;
   const KEYS = ['atok', 'matches', 'refused', 'status', 'contentType', 'success', 'error'];
   const ARG_KEYS = ['mode', 'pin', 'old_id', 'new_id', 'new_name', 'retire_name', 'scope', 'account_id'];
   const REFUSALS = ['args:object', 'args:unknown', ...ARG_KEYS.map((k) => `args:${k}`), 'pin', 'same-id',
-    'unpinned', 'old-pin', 'origin', 'listing', 'name', 'soleur-name', 'new-token', 'retire-name'];
+    'old-pin', 'origin', 'listing', 'name', 'new-token', 'old-name', 'retire-name'];
 
   const safe = (r) => {
     if (!r || typeof r !== 'object') return { error: 'ShapeError' };
@@ -103,7 +101,6 @@
     return /^[A-Za-z][A-Za-z0-9]{0,39}$/.test(n) ? n : 'Error';
   };
   const norm = (s) => String(s).trim().replace(/\s+/g, ' ').toLowerCase();
-  const isOld = (id) => OLD_PINS.some((p) => id.startsWith(p));
 
   // ---- arguments and the literal guards (before any request) ---------------------------------------------
   const a = args;
@@ -112,11 +109,11 @@
   if (a.mode !== undefined && a.mode !== 'revoke' && a.mode !== 'retire') return safe({ refused: 'args:mode' });
   const retire = a.mode === 'retire';
   if (typeof a.pin !== 'string' || !HEX8.test(a.pin)) return safe({ refused: 'args:pin' });
+  if (typeof a.old_id !== 'string' || !HEX8.test(a.old_id)) return safe({ refused: 'args:old_id' });
   if (retire) {
-    for (const k of ['old_id', 'new_id', 'new_name']) if (a[k] !== undefined) return safe({ refused: `args:${k}` });
+    for (const k of ['new_id', 'new_name']) if (a[k] !== undefined) return safe({ refused: `args:${k}` });
     if (typeof a.retire_name !== 'string' || !NAME_RE.test(a.retire_name)) return safe({ refused: 'args:retire_name' });
   } else {
-    if (typeof a.old_id !== 'string' || !HEX8.test(a.old_id)) return safe({ refused: 'args:old_id' });
     if (typeof a.new_id !== 'string' || !HEX8.test(a.new_id)) return safe({ refused: 'args:new_id' });
     if (typeof a.new_name !== 'string' || !NAME_RE.test(a.new_name)) return safe({ refused: 'args:new_name' });
     if (a.retire_name !== undefined) return safe({ refused: 'args:retire_name' });
@@ -127,17 +124,16 @@
     return safe({ refused: 'args:account_id' });
   }
   if (retire) {
-    if (isOld(a.pin)) return safe({ refused: 'old-pin' });
+    if (a.pin === a.old_id) return safe({ refused: 'old-pin' });
   } else {
     if (a.pin !== a.old_id) return safe({ refused: 'pin' });
     if (a.old_id === a.new_id) return safe({ refused: 'same-id' });
-    if (a.scope === 'user' && !OLD_PINS.includes(a.old_id)) return safe({ refused: 'unpinned' });
   }
   const base = a.scope === 'account' ? `/api/v4/accounts/${a.account_id}/tokens` : '/api/v4/user/tokens';
 
   // Runs IN THE PAGE (serialized by page.evaluate: it may use no Node-side variable). Lists every page of
   // `base` and returns {origin:false}, {atok:false}, {fail:{status, contentType}}, {capped:true} or
-  // {atok, hits:[{id,name}], newHits:[{id,name}]} with only the tokens whose id starts with `prefix` (hits) or
+  // {atok, hits:[{id,name}], newHits:[{name,status}]} with only the tokens whose id starts with `prefix` (hits) or
   // `newPrefix` (newHits). The atok and full ids go to Node-local variables only.
   const listInPage = async ({ base: b, prefix, newPrefix, per: PER, pages }) => {
     if (location.origin !== 'https://dash.cloudflare.com') return { origin: false };
@@ -159,7 +155,7 @@
       for (const t of j.result) {
         if (!t || typeof t.id !== 'string') continue;
         if (t.id.startsWith(prefix)) hits.push({ id: t.id, name: t.name });
-        if (newPrefix && t.id.startsWith(newPrefix)) newHits.push({ id: t.id, name: t.name });
+        if (newPrefix && t.id.startsWith(newPrefix)) newHits.push({ name: t.name, status: t.status });
       }
       seen += j.result.length;
       const ri = j.result_info || {};
@@ -187,16 +183,16 @@
     }
     if (retire) {
       if (target.name !== a.retire_name) return safe({ refused: 'retire-name' });
-      if (isOld(target.id)) return safe({ refused: 'old-pin' });
     } else {
       if (typeof target.name === 'string' && norm(target.name) === norm(a.new_name)) return safe({ refused: 'name' });
-      if (a.scope === 'user' && /-soleur-\d{8}$/.test(norm(target.name))) return safe({ refused: 'soleur-name' });
-      if (a.scope === 'account') {
-        const live = Array.isArray(l.newHits) ? l.newHits : [];
-        if (live.length !== 1 || typeof live[0].name !== 'string' || norm(live[0].name) !== norm(a.new_name)) {
-          return safe({ refused: 'new-token' });
-        }
+      const live = Array.isArray(l.newHits) ? l.newHits : [];
+      if (live.length !== 1 || typeof live[0].name !== 'string' || norm(live[0].name) !== norm(a.new_name)
+        || live[0].status !== 'active') {
+        return safe({ refused: 'new-token' });
       }
+      const older = NAME_RE.exec(norm(target.name));
+      const newer = NAME_RE.exec(a.new_name);
+      if (!older || older[1] !== newer[1] || !(older[2] < newer[2])) return safe({ refused: 'old-name' });
     }
 
     const r = await page.request.delete(`${DASH}${base}/${target.id}`, {
