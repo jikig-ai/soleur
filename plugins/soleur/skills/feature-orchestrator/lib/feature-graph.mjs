@@ -19,6 +19,7 @@ export const NODE_STATES = new Set([
   "pending",
   "ready",
   "active",
+  "offered",
   "complete",
   "failed-permanent",
   "skipped-blocked",
@@ -246,7 +247,7 @@ function hasDependencyPath(graph, from, to) {
   return false;
 }
 
-function pathsOverlap(a, b) {
+export function pathsOverlap(a, b) {
   if (a === b) return true;
   const dirA = a.endsWith("/") ? a : `${a}/`;
   const dirB = b.endsWith("/") ? b : `${b}/`;
@@ -297,7 +298,8 @@ export function propagateStates(graph, states) {
     changed = false;
     for (const node of graph.nodes ?? []) {
       const blocked = (deps.get(node.id) ?? []).some((dep) => out[dep] === "failed-permanent" || out[dep] === "skipped-blocked");
-      if (blocked && !["complete", "failed-permanent", "skipped-blocked", "active"].includes(out[node.id])) {
+      const current = out[node.id] ?? "pending";
+      if (blocked && current === "pending") {
         out[node.id] = "skipped-blocked";
         changed = true;
       }
@@ -309,7 +311,7 @@ export function propagateStates(graph, states) {
 export function readyNodes(graph, states, { concurrency = 2 } = {}) {
   const propagated = propagateStates(graph, states);
   const deps = dependencyMap(graph);
-  const active = Object.values(propagated).filter((state) => ["active", "stalled", "unaccounted"].includes(state)).length;
+  const active = Object.values(propagated).filter((state) => ["active", "offered", "stalled", "unaccounted", "paused-budget-capped"].includes(state)).length;
   const slots = Math.max(0, concurrency - active);
   if (slots === 0) return [];
   return topologicalOrder(graph)

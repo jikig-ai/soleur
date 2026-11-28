@@ -20,10 +20,10 @@ function readControllerOutput(file) {
   return payload.dispatch_envelopes;
 }
 
-function invokeChild(child, envelope) {
+function invokeChild(child, envelope, extraEnv = {}) {
   return new Promise((resolve, reject) => {
     const started = new Date();
-    const proc = spawn(process.execPath, [child, ...envelope.harness_invoke.args], { stdio: ["ignore", "pipe", "pipe"], env: process.env });
+    const proc = spawn(process.execPath, [child, ...envelope.harness_invoke.args], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...extraEnv } });
     let stdout = "";
     let stderr = "";
     proc.stdout.on("data", (chunk) => { stdout += chunk; });
@@ -48,17 +48,20 @@ async function main() {
   const child = path.resolve(args.child);
   const runs = [];
   if (mode === "parallel") {
-    runs.push(...await Promise.all(envelopes.map((envelope) => invokeChild(child, envelope))));
+    const barrierEnv = args.barrier_dir ? { MOCK_BARRIER_DIR: path.resolve(args.barrier_dir) } : {};
+    runs.push(...await Promise.all(envelopes.map((envelope) => invokeChild(child, envelope, barrierEnv))));
   } else {
     for (const envelope of envelopes) runs.push(await invokeChild(child, envelope));
   }
   const failures = runs.filter((run) => run.exit_code !== 0);
-  const parallelObserved = mode === "parallel" && runs.some((a, i) => runs.some((b, j) => i !== j && overlaps(a, b)));
+  const overlapObserved = runs.some((a, i) => runs.some((b, j) => i !== j && overlaps(a, b)));
+  const parallelObserved = mode === "parallel" && overlapObserved;
   const summary = {
     schema_version: 1,
     kind: "feature-orchestrator-mock-harness-prototype",
     mode,
     parallel_observed: parallelObserved,
+    overlap_observed: overlapObserved,
     parallel_unavailable_reason: mode === "parallel" && !parallelObserved ? "mock children did not overlap" : null,
     sequential_fallback: !parallelObserved,
     harness_direct_skill_invocation: false,

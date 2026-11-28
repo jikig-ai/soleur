@@ -147,9 +147,15 @@ describe("feature graph scheduling and state machine", () => {
 
   test("stalled and unaccounted children still occupy scheduler slots", () => {
     const g = graph([node("a"), node("b"), node("c")]);
-    for (const state of ["active", "stalled", "unaccounted"]) {
+    for (const state of ["active", "offered", "stalled", "unaccounted", "paused-budget-capped"]) {
       expect(readyNodes(g, { a: state, b: "pending", c: "pending" }, { concurrency: 2 })).toHaveLength(1);
     }
+  });
+
+  test("failure propagation never silently rewrites an active descendant", () => {
+    const g = graph([node("a"), node("b", { depends_on: ["a"] })]);
+    const states = propagateStates(g, { a: "failed-permanent", b: "active" });
+    expect(states.b).toBe("active");
   });
 
   test("unaccounted and budget-paused prerequisites block descendants", () => {
