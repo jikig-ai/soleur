@@ -278,7 +278,7 @@ bastion_replace_next_dispatch() {
       return 0
     fi
     if [[ "$state" == 0 ]]; then
-      echo "next dispatch: none applies (the Hetzner project shows soleur-bastion ${id} but state holds no hcloud_server.bastion); no line to copy. Lost state, or an apply cut off mid-create: #13117, bastion-host.md 'Lost state'."
+      echo "next dispatch: none applies (the Hetzner project shows soleur-bastion ${id} but state holds no hcloud_server.bastion); no line to copy. Lost state, or an apply cut off before its state write: #13117, bastion-host.md 'Recovering a failed replace'."
       return 0
     fi
   else
