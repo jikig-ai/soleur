@@ -135,7 +135,7 @@ containers on the pinned `ubuntu:24.04` image. It runs in the `bastion-boot-rehe
 
 This PR adds the bastion replace route. Until a post-birth `plan_only` run of it passes against the
 real bastion, the PR and its commits say `Ref #12879`, not a closing keyword. The plan is
-`knowledge-base/project/plans/2026-11-28-feat-bastion-host-replace-route-plan.md`; the operator acts are in
+`knowledge-base/project/plans/archive/20261129-003616-2026-11-28-feat-bastion-host-replace-route-plan.md`; the operator acts are in
 `knowledge-base/engineering/operations/runbooks/bastion-host.md` ("Replacing the bastion").
 
 - **The route.** `bastion-host-replace` is an `apply_target` choice. It takes `confirm=REPLACE-bastion` and
