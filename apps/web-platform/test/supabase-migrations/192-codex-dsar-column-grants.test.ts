@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 import { API_ROLES, TABLE_VERBS, parseSnapshotGrants, TABLE_GRANT_REGISTRY } from "../rls-fuzz/table-grants";
 
 const root = path.resolve(__dirname, "../..");
-const migration = path.join(root, "supabase/migrations/189_codex_dsar_column_grants.sql");
-const verification = path.join(root, "supabase/verify/189_codex_dsar_column_grants.sql");
+const migration = path.join(root, "supabase/migrations/192_codex_dsar_column_grants.sql");
+const verification = path.join(root, "supabase/verify/192_codex_dsar_column_grants.sql");
 const executable = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/--[^\n]*/g, "");
 
 describe("Codex DSAR column-grant correction", () => {

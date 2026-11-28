@@ -4825,3 +4825,38 @@
   restore, or startup. The next candidate needs write authority with a
   bounded completion horizon and a way to identify and verify removal
   of physical attempts that never acquired Storage metadata.
+
+### Recovery continuation — 2026-11-28, bounded file-store candidate
+
+- Re-ran the Storage API crash fixture. The process exited zero after
+  reproducing metadata absence with partial bytes still present.
+- Run `python3 -B apps/web-platform/scripts/spike/test_dsar_attempt_store.py -v`
+  for the disposable candidate. Ten tests passed. The candidate records the
+  immutable file identifier before opening it. A separate watchdog reaps a
+  stalled writer. Each chunk checks the current claim and deadline under the
+  same transaction lock used by revocation and deletion. A killed writer can
+  leave bytes without a sealed archive. Cleanup preserves the fence, retries
+  a failed or contended unlink and records completion after directory sync
+  and an absence check.
+- The candidate also exercised stale-claim rejection, replay of the
+  committed pointer after a lost response, concurrent single-use download,
+  subject and session binding, reissue without a later expiry, subject-wide
+  erasure during upload and offline reconciliation of stale restored bytes.
+  The restore test keeps the authority ledger outside the byte snapshot.
+  Restore with an unavailable ledger or unknown file leaves reconciliation
+  unresolved.
+- This evidence covers one local filesystem, a SQLite authority ledger,
+  bounded synthetic bytes and a single-process writer. It does not establish
+  a kill deadline during uninterruptible host I/O, encrypted or streamed
+  production archives, hosted backend deletion, independent backup
+  erasure, Postgres pointer publication, the legacy rollout fence or
+  production restore. Worker startup, shutdown and snapshot consumption
+  remain held on those archive-path prerequisites. ADR-331 vault and
+  trusted email receipt-time proof remain open.
+- GitHub main still ends at ordinal 188. The credential-broker worktree
+  retains 189. Moved the companion grant script and verifier to 192 with
+  unchanged SQL bytes. Migrations 190 and 191 do not require the grant before
+  they apply. The Node 22 grant and registry suites passed 8 tests. Recheck
+  the final bases and the authorized ledger before merge. PR #9051 remained
+  draft at `2cb8c6d9832521489c41b5a69726f11f0a26950c`; the companion
+  remains local. No shared database or customer content was accessed.

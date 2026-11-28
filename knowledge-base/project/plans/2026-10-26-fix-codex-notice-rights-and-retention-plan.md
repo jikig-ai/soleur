@@ -904,6 +904,9 @@ rulings preserve all six asks and keep #9051 draft with auto-merge off.
      PostgreSQL and focused HTTP tests.
    - [x] Exercise database claim exclusion, lease recovery and stale claim
      rejection with two disposable PostgreSQL backends.
+   - [x] Exercise an isolated file-store candidate for bounded writes, physical
+     cleanup after writer death, publication, download, expiry, erasure and
+     reconciliation of restored bytes.
    - [ ] Prove fenced archive publication, the read and deletion lifecycle,
      and startup/shutdown under the November 28 ADR-028 ruling before
      enabling the worker.

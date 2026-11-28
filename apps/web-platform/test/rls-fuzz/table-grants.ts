@@ -242,11 +242,11 @@ const OVERRIDES: Record<string, RegistryEntry> = {
       created_at: ["SELECT"], updated_at: ["SELECT"], terminal_at: ["SELECT"],
       accepted_at: ["SELECT"],
     } },
-    provenance: "189_codex_dsar_column_grants.sql: DSAR worker reads status/timestamps only; attempt_key stays behind the service RPC boundary",
+    provenance: "192_codex_dsar_column_grants.sql: DSAR worker reads status/timestamps only; attempt_key stays behind the service RPC boundary",
   }),
   agent_engine_recovery_checkpoints: exposed({}, {
     columns: { service_role: { run_id: ["SELECT"], updated_at: ["SELECT"] } },
-    provenance: "189_codex_dsar_column_grants.sql: DSAR worker reads checkpoint metadata only; native checkpoint payload stays behind the service RPC boundary",
+    provenance: "192_codex_dsar_column_grants.sql: DSAR worker reads checkpoint metadata only; native checkpoint payload stays behind the service RPC boundary",
   }),
   "codex_history_transfer_acknowledgments": exposed({ service_role: ["SELECT"] }, { provenance: "migration 171: service_role SELECT only; direct writes remain revoked and use scoped SECURITY DEFINER functions" }),
   // Migration 180 (#4672): durable approval requests. Owner SELECT through RLS is the one api surface (the approvals
