@@ -2014,7 +2014,10 @@ AFFECTED_TESTS_SCRIPTS_RUNDEVOO_DNS_SET_EQUALITY_PATHS=(
 # tests/scripts/host-image-coherence-preflight — derived edges could not reach its subject; declared from the
 # repo paths its suite file names.
 AFFECTED_TESTS_SCRIPTS_HOST_IMAGE_COHERENCE_PREFLIGHT_PATHS=(
+  ".github/workflows/apply-web-platform-infra.yml"
+  "apps/web-platform/infra/cloud-init.yml"
   "apps/web-platform/infra/scripts/host-image-coherence-preflight.sh"
+  "apps/web-platform/infra/server.tf"
   "scripts/lib/test-affected-paths.sh"
   "tests/scripts/test-host-image-coherence-preflight.sh"
 )
