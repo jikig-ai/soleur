@@ -1409,3 +1409,15 @@ processing is added.
 - The `apply_target` options regex in `terraform-target-parity.test.ts` needs the option list to stay
   followed by a blank line and `concurrency:`. Insert the option inside the list, not at its end.
 - The `run_suite` line goes inside the `want_scripts` block, never at the file's end (learning 2026-11-09).
+
+## Addendum — 2026-11-28 (review of PR #13111)
+
+The sections above are the plan as reviewed at plan time. Where they disagree with this addendum, the addendum and the
+CTO rulings Q-R1..Q-R10 (decision-challenges.md) are what shipped:
+
+- Guard 2's plan-chain and step-order rows moved out of `tests/scripts/test-bastion-host-replace-gate.sh` into
+  `tests/scripts/test-bastion-host-replace-workflow.sh`, which parses the callee's YAML and executes the real step bodies
+  with stub binaries (Q-R4). The gate suite's Guard 2 and F4 blocks were deleted.
+- The main-only guard is the callee's first step, not a job-level `if:` (Q-R6).
+- The attachment before-binding, the partial-replace shapes and the TOCTOU firewall re-read follow Q-R1, Q-R2 and Q-R3.
+- `bastion_replace_identity` is no longer called by the TOCTOU step; the gate still calls it.
