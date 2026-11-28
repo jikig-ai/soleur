@@ -2,11 +2,18 @@
 //
 // GitHub keeps one running and one PENDING run per concurrency group, and a
 // newer pending run cancels the older one even with `cancel-in-progress: false`.
-// `cla-evidence` is a REQUIRED check reported on the PR head, so any other event
-// that can land in a head's group can leave that head BLOCKED.
+// `cla-evidence` is a REQUIRED check reported on the PR head, so a run that
+// reports elsewhere but lands in a head's group can leave that head BLOCKED.
 //
-// The property is checked by resolving every group expression for concrete
+// The property is checked by resolving the group expression for concrete
 // events and comparing the results. No copy of the expression is stored here.
+// An operand outside MODELLED throws: resolving it to '' would let a key pass
+// that GitHub fills in (`github.head_ref`, `github.actor`, `github.sha`).
+//
+// NOT covered: another workflow reusing the group string; activity types,
+// `branches:` / `paths:` filters; the job's `if:`, `name:`, `timeout-minutes:` or
+// `uses:`; a step or another workflow that cancels runs. Two runs of one head
+// may share a group on purpose: the newer one reports on the same SHA.
 import { describe, it, expect } from "vitest";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -16,50 +23,55 @@ import { parse } from "yaml";
 const repoRoot = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
 const source = readFileSync(join(repoRoot, ".github/workflows/cla-evidence.yml"), "utf8");
 
-type Concurrency = string | { group?: unknown; "cancel-in-progress"?: unknown } | null;
 interface Workflow {
   on: Record<string, unknown>;
-  concurrency?: Concurrency;
-  jobs: Record<string, { concurrency?: Concurrency }>;
+  concurrency?: unknown;
+  jobs: Record<string, { concurrency?: unknown }>;
 }
-type Context = { [key: string]: Context | string | number };
+
+const MODELLED = [
+  "github.event_name",
+  "github.run_id",
+  "github.event.pull_request.number",
+  "github.event.pull_request.head.sha",
+  "github.event.issue.number",
+] as const;
+type RunContext = Record<(typeof MODELLED)[number], string>;
 
 const SHA_A = "a".repeat(40);
 const SHA_B = "b".repeat(40);
 let runs = 1000;
-/** Every event is its own run: the per-run fields differ between any two of them. */
-const run = (event_name: string, event: Context): Context => {
-  const id = ++runs;
-  return { github: { event_name, run_id: id, run_number: id, actor: `user-${id}`, event } };
-};
+/** Every event is its own run; a path the payload lacks is the empty string, as on GitHub. */
+const run = (fields: Partial<RunContext>): RunContext => ({
+  ...(Object.fromEntries(MODELLED.map((path) => [path, ""])) as RunContext),
+  "github.run_id": String(++runs),
+  ...fields,
+});
 const head = (number: number, sha: string) =>
-  run("pull_request_target", { pull_request: { number, head: { sha } } });
+  run({
+    "github.event_name": "pull_request_target",
+    "github.event.pull_request.number": String(number),
+    "github.event.pull_request.head.sha": sha,
+  });
 const comment = (number: number) =>
-  run("issue_comment", { issue: { number }, comment: { id: runs + 5000 } });
+  run({ "github.event_name": "issue_comment", "github.event.issue.number": String(number) });
 
-/** Resolves `||` chains of dotted `github.*` paths and quoted literals; throws on anything else. */
-function resolveGroup(group: unknown, context: Context): string {
+/** Resolves `||` chains of MODELLED paths and quoted literals; throws on anything else. */
+function resolveGroup(group: unknown, context: RunContext): string {
   if (typeof group !== "string") throw new Error(`unreadable group: ${JSON.stringify(group)}`);
   const resolved = group.replace(/\$\{\{(.*?)\}\}/gs, (_, body: string) => {
-    // A missing path is the empty string, which is falsy, as on GitHub.
     let value = "";
+    // Every operand is read, so an unmodelled one throws even behind a truthy one.
     for (const operand of body.split("||").map((part) => part.trim())) {
       const literal = /^'([^']*)'$/.exec(operand);
-      if (literal) value = literal[1];
-      else if (/^github(\.[a-z_]+)+$/.test(operand)) {
-        let node: Context | string | number | undefined = context;
-        for (const key of operand.split(".")) {
-          node = typeof node === "object" ? node[key] : undefined;
-        }
-        if (typeof node === "object") throw new Error(`not a scalar: ${operand}`);
-        value = String(node ?? "");
-      } else throw new Error(`unsupported expression: ${operand}`);
-      if (value !== "") break;
+      const known = MODELLED.find((path) => path === operand);
+      if (!literal && !known) throw new Error(`unmodelled operand: ${operand}`);
+      value ||= literal ? literal[1] : context[known!];
     }
     return value;
   });
   if (resolved.includes("${{")) throw new Error(`unterminated expression: ${group}`);
-  return resolved.toLowerCase(); // group names are case-insensitive
+  return resolved;
 }
 
 /** Reasons the workflow breaks the property; an empty list means it holds. */
@@ -67,72 +79,52 @@ function violations(doc: Workflow): string[] {
   const found: string[] = [];
   const triggers = Object.keys(doc.on).sort().join(",");
   if (triggers !== "issue_comment,pull_request_target") found.push(`triggers changed: ${triggers}`);
-
-  const mappings: [string, Concurrency][] = [];
-  if (doc.concurrency !== undefined) mappings.push(["workflow", doc.concurrency]);
   for (const [id, job] of Object.entries(doc.jobs)) {
-    if (job.concurrency !== undefined) mappings.push([`job ${id}`, job.concurrency]);
+    if ("concurrency" in job) found.push(`job ${id} has its own concurrency`);
   }
-  if (mappings.length === 0) found.push("no concurrency mapping");
 
-  const events = {
-    head: head(1, SHA_A),
-    otherHead: head(1, SHA_B),
-    otherPrSameSha: head(2, SHA_A),
-    comment: comment(1),
-    samePrComment: comment(1),
-    otherPrComment: comment(2),
-  };
-  type Name = keyof typeof events;
-  const groups: { where: string; by: Record<Name, string> }[] = [];
-  for (const [where, value] of mappings) {
-    const isString = typeof value === "string";
-    if (!isString && value?.["cancel-in-progress"] !== false) {
-      found.push(`${where}: cancel-in-progress is not literal false`);
+  const { concurrency } = doc;
+  if (typeof concurrency !== "object" || concurrency === null) {
+    return [...found, "no workflow-level concurrency mapping"];
+  }
+  const mapping = concurrency as { group?: unknown; "cancel-in-progress"?: unknown };
+  if (mapping["cancel-in-progress"] !== false) {
+    found.push("cancel-in-progress is not literal false");
+  }
+
+  try {
+    const groupOf = (event: RunContext) => resolveGroup(mapping.group, event);
+    const differ = (a: RunContext, b: RunContext, reason: string) => {
+      if (groupOf(a) === groupOf(b)) found.push(reason);
+    };
+    differ(head(1, SHA_A), comment(1), "a comment shares the head's group");
+    differ(head(1, SHA_A), head(1, SHA_B), "two heads of one PR share a group");
+    differ(head(1, SHA_A), head(2, SHA_A), "two PRs with one head SHA share a group");
+    differ(comment(1), comment(2), "comments of two PRs share a group");
+    if (groupOf(comment(1)) !== groupOf(comment(1))) {
+      found.push("comments of one PR are not coalesced (see #7816)");
     }
-    const group = isString ? value : value?.group;
-    try {
-      const by = {} as Record<Name, string>;
-      for (const name of Object.keys(events) as Name[]) by[name] = resolveGroup(group, events[name]);
-      const differ = (a: Name, b: Name, reason: string) => {
-        if (by[a] === by[b]) found.push(`${where}: ${reason}`);
-      };
-      differ("head", "comment", "a comment shares the head's group");
-      differ("head", "otherPrComment", "another PR's comment shares the head's group");
-      differ("head", "otherHead", "two heads of one PR share a group");
-      differ("head", "otherPrSameSha", "two PRs with one head SHA share a group");
-      differ("comment", "otherPrComment", "comments of two PRs share a group");
-      if (by.comment !== by.samePrComment) {
-        found.push(`${where}: comments of one PR are not coalesced (see #7816)`);
-      }
-      for (const other of groups) {
-        // GitHub cancels a job that waits on a group its own run already holds.
-        if ((Object.keys(by) as Name[]).some((name) => by[name] === other.by[name])) {
-          found.push(`${where}: resolves to the same group as ${other.where}`);
-        }
-      }
-      groups.push({ where, by });
-    } catch (error) {
-      found.push(`${where}: ${(error as Error).message}`);
-    }
+  } catch (error) {
+    found.push((error as Error).message);
   }
   return found;
 }
 
 const load = (): Workflow => parse(source) as Workflow;
 const NUMBER = "${{ github.event.pull_request.number || github.event.issue.number }}";
-const HEAD = "${{ github.event.pull_request.head.sha || 'comment' }}";
-const withGroup = (group: string) => (doc: Workflow) => {
-  doc.concurrency = { group, "cancel-in-progress": false };
+const SHA = "github.event.pull_request.head.sha";
+const HEAD = `\${{ ${SHA} || 'comment' }}`;
+const withConcurrency = (concurrency: unknown) => (doc: Workflow) => {
+  doc.concurrency = concurrency;
 };
-const setJob = (doc: Workflow, concurrency: Concurrency) => {
-  doc.jobs["cla-evidence"].concurrency = concurrency;
-};
+const withGroup = (group: string) => withConcurrency({ group, "cancel-in-progress": false });
+const GOOD = `c-${NUMBER}-${HEAD}`;
 
 describe("cla-evidence.yml concurrency groups", () => {
   it("anti-vacuity: the document under test is the tracked workflow", () => {
     expect(source).toContain("Compute CLA doc hash at PR base SHA");
-    expect(Object.keys(load().jobs)).toEqual(["cla-evidence"]);
+    // The job id is the required check's name.
+    expect(Object.keys(load().jobs)).toContain("cla-evidence");
   });
 
   it("the tracked workflow holds the property", () => {
@@ -149,22 +141,28 @@ describe("cla-evidence.yml concurrency groups", () => {
     ["the old shared group", withGroup(`cla-evidence-${NUMBER}`), "a comment shares the head's group"],
     ["event name and number only", withGroup(`c-\${{ github.event_name }}-${NUMBER}`), "two heads of one PR share a group"],
     ["no PR number", withGroup(`c-${HEAD}`), "comments of two PRs share a group"],
-    ["comments keyed per run", withGroup(`c-${NUMBER}-\${{ github.event.pull_request.head.sha || github.run_id }}`), "not coalesced (see #7816)"],
-    ["cancel-in-progress true", (doc) => { doc.concurrency = { group: `c-${NUMBER}-${HEAD}`, "cancel-in-progress": true }; }, "not literal false"],
-    ["cancel-in-progress expression", (doc) => { doc.concurrency = { group: `c-${NUMBER}-${HEAD}`, "cancel-in-progress": "${{ true }}" }; }, "not literal false"],
-    ["no concurrency block", (doc) => { delete doc.concurrency; }, "no concurrency mapping"],
-    ["a second, job-level mapping", (doc) => setJob(doc, { group: `job-${NUMBER}`, "cancel-in-progress": false }), "job cla-evidence: a comment shares the head's group"],
-    ["a second, job-level string", (doc) => setJob(doc, `job-${NUMBER}`), "job cla-evidence: a comment shares the head's group"],
+    ["no PR number for heads", withGroup(`c-\${{ ${SHA} || github.event.issue.number }}`), "two PRs with one head SHA share a group"],
+    ["comments keyed per run", withGroup(`c-${NUMBER}-\${{ ${SHA} || github.run_id }}`), "not coalesced (see #7816)"],
+    ["cancel-in-progress true", withConcurrency({ group: GOOD, "cancel-in-progress": true }), "not literal false"],
+    ["cancel-in-progress expression", withConcurrency({ group: GOOD, "cancel-in-progress": "${{ true }}" }), "not literal false"],
+    ["cancel-in-progress omitted", withConcurrency({ group: GOOD }), "not literal false"],
+    ["no concurrency block", (doc) => { delete doc.concurrency; }, "no workflow-level concurrency mapping"],
+    ["an empty concurrency value", withConcurrency(null), "no workflow-level concurrency mapping"],
+    ["a plain-string concurrency value", withConcurrency(GOOD), "no workflow-level concurrency mapping"],
+    ["no group", withConcurrency({ "cancel-in-progress": false }), "unreadable group"],
+    ["a job-level mapping", (doc) => { doc.jobs["cla-evidence"].concurrency = { group: GOOD, "cancel-in-progress": false }; }, "job cla-evidence has its own concurrency"],
+    ["an empty job-level value on a second job", (doc) => { doc.jobs.other = { concurrency: null }; }, "job other has its own concurrency"],
     ["a third trigger", (doc) => { doc.on.push = {}; }, "triggers changed"],
-    ["an unsupported expression", withGroup(`c-${NUMBER}-\${{ hashFiles('x') }}`), "unsupported expression"],
-    ["no PR number for heads", withGroup("c-${{ github.event.pull_request.head.sha || github.event.issue.number }}"), "two PRs with one head SHA share a group"],
-    ["a job-level copy of the workflow group", (doc) => setJob(doc, `c-${NUMBER}-${HEAD}`), "resolves to the same group as workflow"],
-    ["an empty concurrency value", (doc) => { doc.concurrency = null; }, "unreadable group"],
+    ["an unsupported expression", withGroup(`c-${NUMBER}-\${{ hashFiles('x') }}`), "unmodelled operand: hashFiles('x')"],
+    ["an unterminated expression", withGroup(`${GOOD}-\${{ ${SHA}`), "unterminated expression"],
+    ["a branch name ahead of the SHA", withGroup(`c-${NUMBER}-\${{ github.head_ref || ${SHA} || 'comment' }}`), "unmodelled operand: github.head_ref"],
+    ["the pusher instead of the SHA", withGroup(`c-${NUMBER}-\${{ github.event.issue.number || github.actor }}`), "unmodelled operand: github.actor"],
+    ["comments keyed on the default branch", withGroup(`c-${NUMBER}-\${{ ${SHA} || github.sha }}`), "unmodelled operand: github.sha"],
   ];
   it.each(mutants)("rejects %s", (_name, mutate, reason) => {
     const doc = load();
     // Mutate from a known-good base, so the expected reason is the mutation's own.
-    withGroup(`c-${NUMBER}-${HEAD}`)(doc);
+    withGroup(GOOD)(doc);
     expect(violations(doc)).toEqual([]);
     mutate(doc);
     expect(violations(doc).join("\n")).toContain(reason);

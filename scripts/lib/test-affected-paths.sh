@@ -518,6 +518,7 @@ AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS=(
   ".github/workflows/test-pretooluse-hooks.yml"  # claude-pin-lockstep.test.ts › EXPECTED_CARRIERS
   "plugins/soleur/skills/operator-digest/assets/operator-digest.workflow.yml"  # claude-pin-lockstep.test.ts › DIGEST_ASSET
   "plugins/soleur/skills/constraint-scaffold/references/fix-constraints-stage-a.template"  # claude-pin-lockstep.test.ts › TEMPLATE
+  ".github/workflows/cla-evidence.yml"  # cla-evidence/concurrency-group.test.ts › source
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
