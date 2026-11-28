@@ -1315,7 +1315,7 @@ processing is added.
 
 ### Pre-merge
 
-- [ ] AC1. After the final rebase on `origin/main`, `wc -c .github/workflows/apply-web-platform-infra.yml`
+- [x] AC1. After the final rebase on `origin/main`, `wc -c .github/workflows/apply-web-platform-infra.yml`
   is at most 488,000, and `bun test plugins/soleur/test/workflow-file-size.test.ts` passes.
 - [x] AC2. The relocation is its own commit, and the parsed YAML on both sides of it is exactly equal:
   `python3 -c 'import yaml,sys; print(yaml.safe_load(open(sys.argv[1]))==yaml.safe_load(open(sys.argv[2])))' <before> <after>`

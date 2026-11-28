@@ -277,6 +277,10 @@ bastion_replace_next_dispatch() {
       echo "next dispatch: the API's server id is not numeric; no line to copy"
       return 0
     fi
+    if [[ "$state" == 0 ]]; then
+      echo "next dispatch: none applies (the Hetzner project shows soleur-bastion ${id} but state holds no hcloud_server.bastion); no line to copy. Lost state, or an apply cut off mid-create: #13117, bastion-host.md 'Lost state'."
+      return 0
+    fi
   else
     echo "next dispatch: ${n} soleur-bastion servers exist; refusing to guess, no line to copy"
     return 0

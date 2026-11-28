@@ -463,6 +463,8 @@ nrow "only the pre-apply id exists: the line keeps the same pin" "expected_basti
 nrow "the API read failed: unread, no line to copy" "next dispatch: unread (API read failed); no line to copy" "$PIN" - 1 "gh workflow run"
 nrow "two servers: no line to copy" "no line to copy" "$PIN" "$(mk "$A1" '.servers += [.servers[0] | .id = '"$OTHER"']')" 1 "gh workflow run"
 nrow "the API shows none but state holds the server: no line to copy" "no line to copy" "$PIN" "$A0" 1 "gh workflow run"
+nrow "the API shows a server but state holds none: no line to copy (#13117)" "#13117" "$PIN" "$A1" 0 "gh workflow run"
+nrow "the same for a new id: no line to copy" "no line to copy" "$PIN" "$(mk "$A1" ".servers[0].id = $OTHER")" 0 "gh workflow run"
 nrow "the state read failed: no next dispatch" "post-failure state read FAILED; no next dispatch" "$PIN" "$A1" unread "gh workflow run"
 nrow "the line names the route and its confirm token" "-f apply_target=bastion-host-replace -f confirm=REPLACE-bastion" "$PIN" "$A1" 1
 nrow "a non-numeric API id is never printed into a line" "no line to copy" "$PIN" "$(mk "$A1" '.servers[0].id = "1;rm"')" 1 "gh workflow run"
