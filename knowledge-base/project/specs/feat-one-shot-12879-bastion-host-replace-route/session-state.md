@@ -45,7 +45,7 @@
 - CTO rulings Q-R1..Q-R10 recorded in decision-challenges.md (the 2nd and last CTO spawn).
 - Fix rounds: 2, then one verification seat. Its two P2 survivors were siblings of round 2, so the class was closed and the suite's residuals stated (commit f914b39541); the lead verified with 2 sandboxed mutants, both RED. No third seat round at that point.
 - Filed #13127 (not-ready comment target off epic #9421). Updated the #9421 checklist; carry-overs on #13113; gate note on #12867.
-- Known: the shared .git/config has core.hooksPath=/dev/null (since 2026-11-19 at the latest; not set by this session). Lints run by hand: lint-infra-no-human-steps, markdownlint, shellcheck, actionlint.
+- Known: the shared .git/config has core.hooksPath=/dev/null (since 2026-10-08 at the latest; not set by this session). Lints run by hand: lint-infra-no-human-steps, markdownlint, shellcheck, actionlint.
 - Pre-existing wontfix: raw dispatch input echoed into ::error:: in other apply-workflow routes.
 - Correction (2026-11-28): a third fix round was owed the full-class escalation, and the f6c4248997 trailer's
   "full 4/4 ..c45b5c187f" covered f914b39541, which no seat had read. The escalation panel (6 seats: security,

@@ -158,9 +158,10 @@ real bastion, the PR and its commits say `Ref #12879`, not a closing keyword. Th
   `before.server_ids` is state plus live and never shrinks on refresh, so it keeps dead ids and proves
   nothing; the first form of this rule, which pinned it, refused every recovery. The live binding is in the
   plan, as the no-op `hcloud_firewall.bastion`'s `after.apply_to`. The replace arm requires it to be `[]` or
-  exactly one entry, the pinned server with no label selector. The recovery arm and the birth require `[]`.
+  exactly one entry, the pinned server with no label selector. The recovery arm requires `[]`; the birth
+  refuses a non-empty or unknown one (null or absent passes there, since no server exists to be bound).
   On the replace route a missing, unknown or malformed `apply_to`, or a firewall configuration that sets
-  it, refuses. A run cut off after the create and before the re-binding therefore passes as a normal
+  it literally (a `dynamic` block is not seen; the live value still grades it), refuses. A run cut off after the create and before the re-binding therefore passes as a normal
   replace pinning the new id.
 - **The attachment's before must still be readable.** On both routes an update needs `before.server_ids`
   (null or an array of canonical integers, values not graded) and `before.label_selectors` (empty), and a

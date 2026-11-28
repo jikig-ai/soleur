@@ -29,7 +29,7 @@
 #   an attachment update's before is readable, has   the provider removes what the firewall binds LIVE
 #   no label selector, and is of this firewall       and never the before ids, and the plan's apply_to is
 #                                                    that live binding (bastion-gate-common.sh): so apply_to
-#                                                    [] is the proof that the update strips no server
+#                                                    [] (or null) says the update strips no server
 #   hcloud_firewall.bastion has zero rules, readably the deny-all firewall plus the host's own nftables
 #                                                    are the whole inbound posture (F8)
 #   every listed address is present, create or no-op a partial-birth retry (key and firewall landed

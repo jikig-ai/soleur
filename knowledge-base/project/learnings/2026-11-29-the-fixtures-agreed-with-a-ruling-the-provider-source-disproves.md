@@ -13,8 +13,8 @@ pr: 13111
 ## Problem
 
 PR #13111 adds a gate that reads a Terraform plan before replacing the bastion. Two review rulings (Q-R1, Q-R2) assumed
-that a refresh empties `hcloud_firewall_attachment.server_ids` and that a no-op firewall plans `apply_to: []`. Every
-fixture was written by hand to match, so 144 gate rows, the mutation rows and two fix rounds were green.
+that a refresh empties `hcloud_firewall_attachment.server_ids`, and the hand-written fixtures assumed that a no-op
+firewall plans `apply_to: []`. Every fixture matched the predicate, so 144 gate rows, the mutation rows and two fix rounds were green.
 
 The locked provider (hcloud 1.63.0) does neither:
 
@@ -56,7 +56,7 @@ the suite tests the belief against itself, and no mutation row can see it. Produ
    **Prevention:** compare `files=` with the classified count before reading the token.
 5. **`core.hooksPath=/dev/null` in the shared `.git/config`: no local hook ran on this branch.** Recovery: lints run by hand.
    **Prevention:** null guardrail, unwired: the lefthook checks exist and nothing runs them locally until the owner
-   confirms why the setting is there (recorded since 2026-11-19).
+   confirms why the setting is there (recorded since 2026-10-08).
    The lead also passed `-c core.hooksPath=/dev/null` on two cherry-picks, which added nothing to the disabled state and
    should not have been typed.
 6. **Three agents stalled or ended with an empty report.** Recovery: resumed. **Prevention:** tell agents to run suites in
