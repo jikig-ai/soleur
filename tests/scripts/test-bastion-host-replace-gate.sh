@@ -264,7 +264,7 @@ row "the NIC deleted with no create" RED "$(mk "$R" "$SET"' set("hcloud_server_n
 row "the server create-before-destroy (no create_before_destroy is declared)" RED "$(mk "$R" "$SET"' set("hcloud_server.bastion"; .change.actions = ["create","delete"])')" "$PIN" "$A1" "ACTION NOT ALLOWED: hcloud_server.bastion"
 row "the NIC's before.server_id is another server (web-1's NIC mapped onto the bastion address)" RED \
   "$(mk "$R" "$SET"' set("hcloud_server_network.bastion"; .change.before.server_id = '"$OTHER"')')" "$PIN" "$A1" "NIC BEFORE PIN"
-row "the NIC's before.ip is not 10.0.1.70" RED "$(mk "$R" "$SET"' set("hcloud_server_network.bastion"; .change.before.ip = "10.0.1.10")')" "$PIN" "$A1" "NIC BEFORE PIN"
+row "the NIC's before.ip is not 10.0.1.70" RED "$(mk "$R" "$SET"' set("hcloud_server_network.bastion"; .change.before.ip = "10.0.1.99")')" "$PIN" "$A1" "NIC BEFORE PIN"
 echo "Q-R1 / Q-R2: the live binding (apply_to) and the attachment's before, on both arms"
 ATT='"hcloud_firewall_attachment.bastion"'; FW='"hcloud_firewall.bastion"'
 # live <base> <apply_to-jq>: the firewall's live binding in a no-op plan (before and after agree).
