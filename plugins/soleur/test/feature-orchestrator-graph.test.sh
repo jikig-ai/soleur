@@ -48,7 +48,7 @@ echo "=== T4: approve binds exact graph and public-write bytes; mutation refuses
 run_cli "$SUITE_TMP/t4a.out" "$SUITE_TMP/t4a.rc" approve --graph "$FIXTURES/valid.json" --run run-t4 --yes
 assert_eq "0" "$(cat "$SUITE_TMP/t4a.rc")" "approval succeeds for valid fixture"
 assert_file_exists "$STATE/run-t4/approval.json" "approval artifact is written"
-run_cli "$SUITE_TMP/t4b.out" "$SUITE_TMP/t4b.rc" run --graph "$FIXTURES/valid.json" --run run-t4
+run_cli "$SUITE_TMP/t4b.out" "$SUITE_TMP/t4b.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t4
 assert_eq "0" "$(cat "$SUITE_TMP/t4b.rc")" "run emits dispatch envelope after exact approval"
 assert_contains "$(cat "$SUITE_TMP/t4b.out")" '"dispatch_envelopes"' "run output carries dispatch envelopes"
 assert_contains "$(cat "$SUITE_TMP/t4b.out")" 'soleur:one-shot' "dispatch envelope targets soleur:one-shot"
@@ -59,15 +59,15 @@ g=json.load(open(src))
 g['nodes'][0]['title']='Mutated after approval'
 json.dump(g,open(out,'w'))
 PY2
-run_cli "$SUITE_TMP/t4c.out" "$SUITE_TMP/t4c.rc" run --graph "$SUITE_TMP/mutated.json" --run run-t4
+run_cli "$SUITE_TMP/t4c.out" "$SUITE_TMP/t4c.rc" run --offline-mock --graph "$SUITE_TMP/mutated.json" --run run-t4
 assert_eq "5" "$(cat "$SUITE_TMP/t4c.rc")" "mutated graph refuses dispatch"
 assert_contains "$(cat "$SUITE_TMP/t4c.out")" "approval-hash-mismatch" "mutation reports hash mismatch"
 
 echo "=== T5: concurrent run invocations serialize and do not duplicate envelopes ==="
 node "$CLI" preview --graph "$FIXTURES/valid.json" >/dev/null
 p1="$SUITE_TMP/p1.out"; p2="$SUITE_TMP/p2.out"
-FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" run --graph "$FIXTURES/valid.json" --run run-t4 >"$p1" 2>&1 & pid1=$!
-FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" run --graph "$FIXTURES/valid.json" --run run-t4 >"$p2" 2>&1 & pid2=$!
+FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t4 >"$p1" 2>&1 & pid1=$!
+FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t4 >"$p2" 2>&1 & pid2=$!
 wait "$pid1" || true
 wait "$pid2" || true
 combined="$(cat "$p1" "$p2")"
@@ -93,7 +93,7 @@ JSON
 run_cli "$SUITE_TMP/t6r.out" "$SUITE_TMP/t6r.rc" record-receipt --run run-t4 --node a --receipt "$SUITE_TMP/receipt-a.json" --postmerge-artifact "$SUITE_TMP/postmerge-a.json" --pr 12 --pr-merged true
 assert_eq "0" "$(cat "$SUITE_TMP/t6r.rc")" "record-receipt accepts correlated passing evidence"
 assert_contains "$(cat "$SUITE_TMP/t6r.out")" '"class":"success"' "record-receipt classifies exact evidence as success"
-run_cli "$SUITE_TMP/t6n.out" "$SUITE_TMP/t6n.rc" run --graph "$FIXTURES/valid.json" --run run-t4
+run_cli "$SUITE_TMP/t6n.out" "$SUITE_TMP/t6n.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t4
 assert_eq "0" "$(cat "$SUITE_TMP/t6n.rc")" "run after prerequisite completion succeeds"
 assert_contains "$(cat "$SUITE_TMP/t6n.out")" '"node_id":"b"' "dependent node becomes dispatchable only after evidence success"
 
@@ -125,7 +125,7 @@ JSON
 mv "$FIXTURES-independent.tmp.json" "$SUITE_TMP/independent.json"
 run_cli "$SUITE_TMP/t8a.out" "$SUITE_TMP/t8a.rc" approve --graph "$SUITE_TMP/independent.json" --run run-t8 --yes
 assert_eq "0" "$(cat "$SUITE_TMP/t8a.rc")" "independent fixture approval succeeds"
-run_cli "$SUITE_TMP/t8run.out" "$SUITE_TMP/t8run.rc" run --graph "$SUITE_TMP/independent.json" --run run-t8
+run_cli "$SUITE_TMP/t8run.out" "$SUITE_TMP/t8run.rc" run --offline-mock --graph "$SUITE_TMP/independent.json" --run run-t8
 assert_eq "0" "$(cat "$SUITE_TMP/t8run.rc")" "independent fixture emits dispatch envelopes"
 assert_contains "$(cat "$SUITE_TMP/t8run.out")" '"max_seats":12' "dispatch envelope propagates allocated child seat cap"
 assert_contains "$(cat "$SUITE_TMP/t8run.out")" '--max-agent-rounds' "dispatch harness args carry child agent-round cap"
@@ -170,7 +170,7 @@ assert_eq "0" "$(cat "$SUITE_TMP/t8ry.rc")" "record y receipt succeeds"
 assert_contains "$(cat "$SUITE_TMP/t8ry.out")" '"class":"success"' "mock child evidence classifies as success"
 assert_contains "$(cat "$STATE/run-t8/journal.json")" '"tally_snapshot"' "parent journal records child tally telemetry as a snapshot"
 assert_contains "$(cat "$STATE/run-t8/journal.json")" '"active_slots_reserved":0' "occupancy ledger releases active slots after receipts"
-run_cli "$SUITE_TMP/t8resume.out" "$SUITE_TMP/t8resume.rc" run --graph "$SUITE_TMP/independent.json" --run run-t8
+run_cli "$SUITE_TMP/t8resume.out" "$SUITE_TMP/t8resume.rc" run --offline-mock --graph "$SUITE_TMP/independent.json" --run run-t8
 assert_eq "0" "$(cat "$SUITE_TMP/t8resume.rc")" "resume after completed mock children succeeds"
 if grep -q '"node_id":"x"' "$SUITE_TMP/t8resume.out"; then
   echo "  FAIL: resume duplicated completed child x"
@@ -183,7 +183,7 @@ fi
 echo "=== T9: status renders blockers, next actions, links, and exact resume command ==="
 run_cli "$SUITE_TMP/t9a.out" "$SUITE_TMP/t9a.rc" approve --graph "$FIXTURES/valid.json" --run run-t9 --yes
 assert_eq "0" "$(cat "$SUITE_TMP/t9a.rc")" "run-t9 approval succeeds"
-run_cli "$SUITE_TMP/t9r.out" "$SUITE_TMP/t9r.rc" run --graph "$FIXTURES/valid.json" --run run-t9
+run_cli "$SUITE_TMP/t9r.out" "$SUITE_TMP/t9r.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t9
 assert_eq "0" "$(cat "$SUITE_TMP/t9r.rc")" "run-t9 dispatch succeeds"
 run_cli "$SUITE_TMP/t9s.out" "$SUITE_TMP/t9s.rc" status --run run-t9
 assert_eq "0" "$(cat "$SUITE_TMP/t9s.rc")" "run-t9 status succeeds"
@@ -198,7 +198,7 @@ assert_contains "$(cat "$SUITE_TMP/t9j.out")" '"links"' "machine status carries 
 echo "=== T10: stall heartbeat/deadline policy produces unaccounted state and a partial final report ==="
 run_cli "$SUITE_TMP/t10a.out" "$SUITE_TMP/t10a.rc" approve --graph "$FIXTURES/valid.json" --run run-t10 --yes
 assert_eq "0" "$(cat "$SUITE_TMP/t10a.rc")" "run-t10 approval succeeds"
-run_cli "$SUITE_TMP/t10r.out" "$SUITE_TMP/t10r.rc" run --graph "$FIXTURES/valid.json" --run run-t10
+run_cli "$SUITE_TMP/t10r.out" "$SUITE_TMP/t10r.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t10
 assert_eq "0" "$(cat "$SUITE_TMP/t10r.rc")" "run-t10 dispatch succeeds"
 STALLED_AT=$(python3 - <<'PY2' "$STATE/run-t10/journal.json"
 import json,sys,datetime
@@ -229,7 +229,7 @@ assert_file_exists "$STATE/run-t10/final-report.json" "final report persists dur
 echo "=== T11: terminal child issue cleanup is deterministic, labelled, commented, and closed only where terminal ==="
 run_cli "$SUITE_TMP/t11a.out" "$SUITE_TMP/t11a.rc" approve --graph "$SUITE_TMP/independent.json" --run run-t11 --yes
 assert_eq "0" "$(cat "$SUITE_TMP/t11a.rc")" "run-t11 approval succeeds"
-run_cli "$SUITE_TMP/t11r.out" "$SUITE_TMP/t11r.rc" run --graph "$SUITE_TMP/independent.json" --run run-t11
+run_cli "$SUITE_TMP/t11r.out" "$SUITE_TMP/t11r.rc" run --offline-mock --graph "$SUITE_TMP/independent.json" --run run-t11
 assert_eq "0" "$(cat "$SUITE_TMP/t11r.rc")" "run-t11 dispatch succeeds"
 python3 - <<'PY2' "$STATE/run-t11/journal.json"
 import json,sys
@@ -272,7 +272,7 @@ cat > "$SUITE_TMP/reconcile.json" <<JSON
 {"number":701,"branch":"feat-orc-run-t12-y","run_id":"foreign-run","node_id":"y","graph_hash":"foreign","state":"OPEN","url":"https://github.com/example/repo/pull/701"}
 ],"worktrees":[]}
 JSON
-run_cli "$SUITE_TMP/t12r.out" "$SUITE_TMP/t12r.rc" run --graph "$SUITE_TMP/independent.json" --run run-t12 --reconcile-fixture "$SUITE_TMP/reconcile.json"
+run_cli "$SUITE_TMP/t12r.out" "$SUITE_TMP/t12r.rc" run --offline-mock --graph "$SUITE_TMP/independent.json" --run run-t12 --reconcile-fixture "$SUITE_TMP/reconcile.json"
 assert_eq "0" "$(cat "$SUITE_TMP/t12r.rc")" "reconciled resume succeeds"
 assert_contains "$(cat "$STATE/run-t12/journal.json")" 'https://github.com/example/repo/issues/601' "exact-key crashed issue is adopted"
 assert_contains "$(cat "$STATE/run-t12/journal.json")" '"foreign_collision":true' "foreign branch/PR collision is journaled"
@@ -290,7 +290,7 @@ else
   echo "  PASS: foreign-collided node y is not dispatched"
   PASS=$((PASS + 1))
 fi
-run_cli "$SUITE_TMP/t12second.out" "$SUITE_TMP/t12second.rc" run --graph "$SUITE_TMP/independent.json" --run run-t12 --reconcile-fixture "$SUITE_TMP/reconcile.json"
+run_cli "$SUITE_TMP/t12second.out" "$SUITE_TMP/t12second.rc" run --offline-mock --graph "$SUITE_TMP/independent.json" --run run-t12 --reconcile-fixture "$SUITE_TMP/reconcile.json"
 assert_eq "0" "$(cat "$SUITE_TMP/t12second.rc")" "second reconciled resume succeeds"
 if grep -q '"node_id":"x"' "$SUITE_TMP/t12second.out"; then
   echo "  FAIL: resume duplicated adopted/active child x"
@@ -315,7 +315,7 @@ assert_contains "$(cat "$SUITE_TMP/t13c.out")" '"canonical_bytes_sha256"' "canon
 echo "=== T14: merged-diff scope breach is fail-closed and propagates permanent failure to dependents ==="
 run_cli "$SUITE_TMP/t14a.out" "$SUITE_TMP/t14a.rc" approve --graph "$FIXTURES/valid.json" --run run-t14 --yes
 assert_eq "0" "$(cat "$SUITE_TMP/t14a.rc")" "run-t14 approval succeeds"
-run_cli "$SUITE_TMP/t14r.out" "$SUITE_TMP/t14r.rc" run --graph "$FIXTURES/valid.json" --run run-t14
+run_cli "$SUITE_TMP/t14r.out" "$SUITE_TMP/t14r.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t14
 assert_eq "0" "$(cat "$SUITE_TMP/t14r.rc")" "run-t14 dispatch succeeds"
 cat > "$SUITE_TMP/receipt-t14.json" <<'JSON'
 {"schema_version":1,"run_id":"run-t14","node_id":"a","branch":"feat-orc-run-t14-a","pr":14,"merge_sha":"0123456789abcdef0123456789abcdef01234567","terminal_state":"complete","finished_at":"2026-11-28T00:00:00Z"}
@@ -401,7 +401,7 @@ assert_contains "$(cat "$STATE/run-t18/journal.json")" 'https://github.com/examp
 echo "=== T16: secret-bearing child evidence is fail-closed even when status says pass ==="
 run_cli "$SUITE_TMP/t16a.out" "$SUITE_TMP/t16a.rc" approve --graph "$FIXTURES/valid.json" --run run-t16 --yes
 assert_eq "0" "$(cat "$SUITE_TMP/t16a.rc")" "run-t16 approval succeeds"
-run_cli "$SUITE_TMP/t16r.out" "$SUITE_TMP/t16r.rc" run --graph "$FIXTURES/valid.json" --run run-t16
+run_cli "$SUITE_TMP/t16r.out" "$SUITE_TMP/t16r.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t16
 assert_eq "0" "$(cat "$SUITE_TMP/t16r.rc")" "run-t16 dispatch succeeds"
 cat > "$SUITE_TMP/receipt-t16.json" <<'JSON'
 {"schema_version":1,"run_id":"run-t16","node_id":"a","branch":"feat-orc-run-t16-a","pr":16,"merge_sha":"0123456789abcdef0123456789abcdef01234567","terminal_state":"complete","finished_at":"2026-11-28T00:00:00Z"}
@@ -455,10 +455,10 @@ run_cli "$SUITE_TMP/t21a.out" "$SUITE_TMP/t21a.rc" approve --graph "$FIXTURES/va
 assert_eq "0" "$(cat "$SUITE_TMP/t21a.rc")" "run-t21 approval succeeds"
 run_cli "$SUITE_TMP/t21stop.out" "$SUITE_TMP/t21stop.rc" stop-scheduling --run run-t21
 assert_eq "0" "$(cat "$SUITE_TMP/t21stop.rc")" "run-t21 stop succeeds"
-run_cli "$SUITE_TMP/t21hold.out" "$SUITE_TMP/t21hold.rc" run --graph "$FIXTURES/valid.json" --run run-t21
+run_cli "$SUITE_TMP/t21hold.out" "$SUITE_TMP/t21hold.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t21
 assert_eq "0" "$(cat "$SUITE_TMP/t21hold.rc")" "stopped run remains held without explicit resume"
 assert_contains "$(cat "$SUITE_TMP/t21hold.out")" '"stop_requested":true' "plain run does not clear stop-scheduling"
-run_cli "$SUITE_TMP/t21resume.out" "$SUITE_TMP/t21resume.rc" run --graph "$FIXTURES/valid.json" --run run-t21 --resume
+run_cli "$SUITE_TMP/t21resume.out" "$SUITE_TMP/t21resume.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t21 --resume
 assert_eq "0" "$(cat "$SUITE_TMP/t21resume.rc")" "explicit resume succeeds"
 assert_contains "$(cat "$SUITE_TMP/t21resume.out")" '"node_id":"a"' "explicit resume emits the held ready child"
 assert_contains "$(cat "$STATE/run-t21/journal.json")" '"stop_requested":false' "explicit resume clears the stop latch"
@@ -487,7 +487,7 @@ assert_eq "0" "$(cat "$SUITE_TMP/t22d.rc")" "status remains available after the 
 echo "=== T23: scope escalation from unaccounted to failed-permanent releases the active scheduler slot ==="
 run_cli "$SUITE_TMP/t23a.out" "$SUITE_TMP/t23a.rc" approve --graph "$FIXTURES/valid.json" --run run-t23 --yes
 assert_eq "0" "$(cat "$SUITE_TMP/t23a.rc")" "run-t23 approval succeeds"
-run_cli "$SUITE_TMP/t23r.out" "$SUITE_TMP/t23r.rc" run --graph "$FIXTURES/valid.json" --run run-t23
+run_cli "$SUITE_TMP/t23r.out" "$SUITE_TMP/t23r.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t23
 assert_eq "0" "$(cat "$SUITE_TMP/t23r.rc")" "run-t23 dispatch succeeds"
 cat > "$SUITE_TMP/receipt-t23.json" <<'JSON'
 {"schema_version":1,"run_id":"run-t23","node_id":"a","branch":"feat-orc-run-t23-a","pr":23,"merge_sha":"0123456789abcdef0123456789abcdef01234567","terminal_state":"unaccounted","finished_at":"2026-11-28T00:00:00Z"}
@@ -504,7 +504,7 @@ assert_contains "$(cat "$STATE/run-t23/journal.json")" '"active_slots_reserved":
 echo "=== T24: reusing a run id cannot overwrite durable approval or dispatch state ==="
 run_cli "$SUITE_TMP/t24a.out" "$SUITE_TMP/t24a.rc" approve --graph "$FIXTURES/valid.json" --run run-t24 --yes
 assert_eq "0" "$(cat "$SUITE_TMP/t24a.rc")" "run-t24 approval succeeds"
-run_cli "$SUITE_TMP/t24r.out" "$SUITE_TMP/t24r.rc" run --graph "$FIXTURES/valid.json" --run run-t24
+run_cli "$SUITE_TMP/t24r.out" "$SUITE_TMP/t24r.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t24
 assert_eq "0" "$(cat "$SUITE_TMP/t24r.rc")" "run-t24 dispatch succeeds"
 run_cli "$SUITE_TMP/t24re.out" "$SUITE_TMP/t24re.rc" approve --graph "$FIXTURES/valid.json" --run run-t24 --yes
 if [[ "$(cat "$SUITE_TMP/t24re.rc")" != "0" ]]; then
@@ -532,7 +532,7 @@ cat > "$SUITE_TMP/reconcile-t25.json" <<JSON
 {"number":752,"branch":"feat-orc-run-t25-x","state":"OPEN","url":"https://github.com/example/repo/pull/752"}
 ],"worktrees":[]}
 JSON
-run_cli "$SUITE_TMP/t25r.out" "$SUITE_TMP/t25r.rc" run --graph "$SUITE_TMP/independent.json" --run run-t25 --reconcile-fixture "$SUITE_TMP/reconcile-t25.json"
+run_cli "$SUITE_TMP/t25r.out" "$SUITE_TMP/t25r.rc" run --offline-mock --graph "$SUITE_TMP/independent.json" --run run-t25 --reconcile-fixture "$SUITE_TMP/reconcile-t25.json"
 assert_eq "0" "$(cat "$SUITE_TMP/t25r.rc")" "run-t25 reconciliation succeeds"
 assert_contains "$(cat "$STATE/run-t25/journal.json")" '"foreign_collision":true' "uncorrelated same-branch PR makes ownership ambiguous"
 python3 - <<'PY25' "$SUITE_TMP/reconcile-t25.json"
@@ -555,7 +555,7 @@ for pr in f['pull_requests']:
     pr['graph_hash']=h
 json.dump(f,open(p,'w'))
 PY25
-run_cli "$SUITE_TMP/t25er.out" "$SUITE_TMP/t25er.rc" run --graph "$SUITE_TMP/independent.json" --run run-t25exact --reconcile-fixture "$SUITE_TMP/reconcile-t25.json"
+run_cli "$SUITE_TMP/t25er.out" "$SUITE_TMP/t25er.rc" run --offline-mock --graph "$SUITE_TMP/independent.json" --run run-t25exact --reconcile-fixture "$SUITE_TMP/reconcile-t25.json"
 assert_eq "0" "$(cat "$SUITE_TMP/t25er.rc")" "exactly correlated PR reconciliation succeeds"
 assert_contains "$(cat "$STATE/run-t25exact/journal.json")" 'https://github.com/example/repo/pull/751' "exactly correlated PR is adopted"
 assert_contains "$(cat "$STATE/run-t25exact/journal.json")" 'existing-pr-without-terminal-evidence' "adopted PR without terminal evidence is unaccounted rather than redispatched"
@@ -588,7 +588,7 @@ fi
 echo "=== T26: approved concurrency is immutable and a budget-capped child pauses scheduling until explicit resume ==="
 run_cli "$SUITE_TMP/t26a.out" "$SUITE_TMP/t26a.rc" approve --graph "$SUITE_TMP/independent.json" --run run-t26 --yes --max-concurrency 1
 assert_eq "0" "$(cat "$SUITE_TMP/t26a.rc")" "run-t26 approval succeeds"
-run_cli "$SUITE_TMP/t26r.out" "$SUITE_TMP/t26r.rc" run --graph "$SUITE_TMP/independent.json" --run run-t26 --max-concurrency 3
+run_cli "$SUITE_TMP/t26r.out" "$SUITE_TMP/t26r.rc" run --offline-mock --graph "$SUITE_TMP/independent.json" --run run-t26 --max-concurrency 3
 assert_eq "0" "$(cat "$SUITE_TMP/t26r.rc")" "run-t26 first dispatch succeeds"
 if grep -q '"node_id":"y"' "$SUITE_TMP/t26r.out"; then
   echo "  FAIL: runtime max-concurrency overrode approved concurrency 1"
@@ -603,7 +603,7 @@ JSON
 run_cli "$SUITE_TMP/t26rec.out" "$SUITE_TMP/t26rec.rc" record-receipt --run run-t26 --node x --receipt "$SUITE_TMP/receipt-t26.json" --pr 26 --pr-merged false
 assert_eq "0" "$(cat "$SUITE_TMP/t26rec.rc")" "budget-capped receipt is recorded"
 assert_contains "$(cat "$SUITE_TMP/t26rec.out")" '"state":"paused-budget-capped"' "correlated budget-capped receipt preserves its classified state"
-run_cli "$SUITE_TMP/t26hold.out" "$SUITE_TMP/t26hold.rc" run --graph "$SUITE_TMP/independent.json" --run run-t26
+run_cli "$SUITE_TMP/t26hold.out" "$SUITE_TMP/t26hold.rc" run --offline-mock --graph "$SUITE_TMP/independent.json" --run run-t26
 assert_eq "0" "$(cat "$SUITE_TMP/t26hold.rc")" "budget-capped parent run remains controlled"
 assert_contains "$(cat "$SUITE_TMP/t26hold.out")" '"budget_capped":true' "budget-capped child pauses parent scheduling"
 assert_contains "$(cat "$SUITE_TMP/t26hold.out")" '"resume_command"' "budget-capped pause emits a resume artifact"
@@ -614,9 +614,74 @@ else
   echo "  PASS: parent does not dispatch independent work while budget-capped without explicit resume"
   PASS=$((PASS + 1))
 fi
-run_cli "$SUITE_TMP/t26resume.out" "$SUITE_TMP/t26resume.rc" run --graph "$SUITE_TMP/independent.json" --run run-t26 --resume
+run_cli "$SUITE_TMP/t26resume.out" "$SUITE_TMP/t26resume.rc" run --offline-mock --graph "$SUITE_TMP/independent.json" --run run-t26 --resume
 assert_eq "0" "$(cat "$SUITE_TMP/t26resume.rc")" "explicit budget resume succeeds"
 assert_contains "$(cat "$SUITE_TMP/t26resume.out")" '"node_id":"y"' "explicit resume permits independent work without redispatching the capped child"
+
+
+echo "=== T27: production run reconciles live state by default and fails closed when that transport is absent ==="
+run_cli "$SUITE_TMP/t27a.out" "$SUITE_TMP/t27a.rc" approve --graph "$FIXTURES/valid.json" --run run-t27 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t27a.rc")" "run-t27 approval succeeds"
+mkdir -p "$SUITE_TMP/live-repo"
+git -C "$SUITE_TMP/live-repo" init -q
+cat > "$SUITE_TMP/mock-gh-live" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$MOCK_GH_LOG"
+if [[ "${1:-}" == issue || "${1:-}" == pr ]] && [[ "${2:-}" == list ]]; then
+  echo '[]'
+else
+  echo 'unexpected gh invocation' >&2
+  exit 1
+fi
+SH
+chmod +x "$SUITE_TMP/mock-gh-live"
+: > "$SUITE_TMP/gh-live.log"
+set +e
+(
+  cd "$SUITE_TMP/live-repo" || exit 99
+  MOCK_GH_LOG="$SUITE_TMP/gh-live.log" FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" FEATURE_ORCHESTRATOR_GH_BIN="$SUITE_TMP/mock-gh-live" node "$CLI" run --graph "$FIXTURES/valid.json" --run run-t27 >"$SUITE_TMP/t27r.out" 2>&1
+)
+t27rc=$?
+set -e
+if [[ "$t27rc" != "0" ]]; then
+  echo "  PASS: production run fails closed when live reconciliation transport is absent"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: production run dispatched without live reconciliation"
+  FAIL=$((FAIL + 1))
+fi
+assert_contains "$(cat "$SUITE_TMP/t27r.out")" 'reconciliation-transport-failure' "live reconciliation failure is classified"
+assert_contains "$(cat "$SUITE_TMP/gh-live.log")" 'issue list' "default production run attempts live issue reconciliation"
+if grep -q '"dispatch_envelopes":\[{' "$SUITE_TMP/t27r.out"; then
+  echo "  FAIL: transport failure still emitted a dispatch envelope"
+  FAIL=$((FAIL + 1))
+else
+  echo "  PASS: transport failure emits no dispatch envelope"
+  PASS=$((PASS + 1))
+fi
+
+mkdir -p "$SUITE_TMP/live-remote.git" "$SUITE_TMP/live-repo-with-origin"
+git init -q --bare "$SUITE_TMP/live-remote.git"
+git -C "$SUITE_TMP/live-repo-with-origin" init -q
+git -C "$SUITE_TMP/live-repo-with-origin" remote add origin "$SUITE_TMP/live-remote.git"
+: > "$SUITE_TMP/gh-live.log"
+set +e
+(
+  cd "$SUITE_TMP/live-repo-with-origin" || exit 99
+  MOCK_GH_LOG="$SUITE_TMP/gh-live.log" FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" FEATURE_ORCHESTRATOR_GH_BIN="$SUITE_TMP/mock-gh-live" node "$CLI" run --graph "$FIXTURES/valid.json" --run run-t27 >"$SUITE_TMP/t27missing.out" 2>&1
+)
+t27missingrc=$?
+set -e
+assert_eq "1" "$t27missingrc" "successful live reconciliation refuses production dispatch without immutable child issues"
+assert_contains "$(cat "$SUITE_TMP/t27missing.out")" 'missing-child-issue' "missing immutable child issue is classified before dispatch"
+assert_contains "$(cat "$SUITE_TMP/gh-live.log")" 'issue list' "successful production path performs live issue reconciliation"
+if grep -q '"dispatch_envelopes":\[{' "$SUITE_TMP/t27missing.out"; then
+  echo "  FAIL: missing child issue still emitted a dispatch envelope"
+  FAIL=$((FAIL + 1))
+else
+  echo "  PASS: missing child issue emits no dispatch envelope"
+  PASS=$((PASS + 1))
+fi
 
 echo "Passed: $PASS, Failed: $FAIL"
 if [[ "$FAIL" -gt 0 ]]; then

@@ -26,8 +26,8 @@ function usage() {
 
 operator verbs:
   preview --graph <file>
-  approve --graph <file> --run <id> --yes [--write-issues]
-  run --graph <file> --run <id> [--write-issues] [--reconcile-fixture <file>] [--now <iso>] [--resume]
+  approve --graph <file> --run <id> --yes
+  run --graph <file> --run <id> [--write-issues] [--offline-mock] [--reconcile-fixture <file>] [--now <iso>] [--resume]
   status --run <id> [--json] [--now <iso>]
   stop-scheduling --run <id>
 
@@ -47,7 +47,7 @@ function parseArgs(argv) {
   const args = { _: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
-    if (token === "--yes" || token === "--write-issues" || token === "--json" || token === "--dry-run" || token === "--resume") {
+    if (token === "--yes" || token === "--write-issues" || token === "--offline-mock" || token === "--json" || token === "--dry-run" || token === "--resume") {
       args[token.slice(2).replaceAll("-", "_")] = true;
     } else if (token.startsWith("--")) {
       const key = token.slice(2).replaceAll("-", "_");
@@ -872,6 +872,7 @@ function commandApprove(args) {
 
 function commandRun(args) {
   if (!args.run) throw new Error("run requires --run <id>");
+  if (args.offline_mock && args.write_issues) throw new Error("--offline-mock cannot be combined with --write-issues");
   const graph = readGraph(args);
   return withRunLock(args.run, () => {
     const { previews } = ensureApproval(graph, args);
@@ -882,7 +883,7 @@ function commandRun(args) {
     journal.deadline_minutes = journal.deadline_minutes ?? positiveInt(args.deadline_minutes, 360);
     const at = nowIso(args);
     let live = readReconcileFixture(args);
-    if (!live && args.write_issues) live = collectLiveState(graph, journal);
+    if (!live && !args.offline_mock) live = collectLiveState(graph, journal);
     if (live?.errors?.length) {
       writeJson(journalPath(args.run), journal);
       output({ ok: false, error_class: "reconciliation-transport-failure", errors: live.errors, run_id: args.run });
@@ -926,6 +927,12 @@ function commandRun(args) {
     const states = Object.fromEntries(Object.entries(journal.nodes).map(([id, node]) => [id, node.state]));
     const maxConcurrency = positiveInt(journal.max_concurrency, 2);
     const ready = readyNodes(graph, states, { concurrency: maxConcurrency });
+    const missingIssue = ready.filter((nodeId) => !journal.nodes[nodeId].issue && !args.offline_mock);
+    if (missingIssue.length) {
+      writeJson(journalPath(args.run), journal);
+      output({ ok: false, error_class: "missing-child-issue", run_id: args.run, nodes: missingIssue, message: "production dispatch requires an immutable child issue; rerun with --write-issues for initial creation or use --offline-mock only for fixture validation" });
+      process.exit(1);
+    }
     const envelopes = [];
     const budgetPerNode = graph.nodes.length;
     const availableSlots = Math.max(0, maxConcurrency - journal.ledger.active_slots_reserved);
@@ -936,8 +943,8 @@ function commandRun(args) {
       if (node.attempts > 0 || node.foreign_collision) continue;
       const graphNode = graph.nodes.find((item) => item.id === nodeId);
       const preview = previews.find((item) => item.node_id === nodeId);
-      if (args.write_issues && node.issue) preview.issue = node.issue;
-      if (!args.write_issues) preview.issue = `dry-run:${args.run}/${nodeId}`;
+      if (node.issue) preview.issue = node.issue;
+      else preview.issue = `dry-run:${args.run}/${nodeId}`;
       const envelope = dispatchEnvelope(graph, args.run, graphNode, preview, runDir(args.run), journal.child_caps);
       envelopes.push(envelope);
       const before = node.state;
