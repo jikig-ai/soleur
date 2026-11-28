@@ -14,7 +14,7 @@ from uuid import uuid4
 from zipfile import ZipFile
 
 from dsar_attempt_store import AttemptStore
-from dsar_postgres_http import Lifecycle, SUBJECT, WORKSPACE, OTHER
+from dsar_postgres_http import Lifecycle, SUBJECT, WORKSPACE, OTHER, TEAM, uid
 
 NOTICE_PATH = "tables/codex_history_transfer_notice_issuances.json"
 
@@ -40,6 +40,44 @@ class PostgresHttpTest(unittest.TestCase):
                 legacy = app.seed_legacy()
                 self.assertIsNone(app.new_claim(str(uuid4())))
                 self.assertEqual(app.legacy_claim(), legacy)
+
+    def test_later_web_admission_cannot_reconstruct_the_mailbox_projection(self):
+        with tempfile.TemporaryDirectory(prefix="dsar-mailbox-gap-") as scratch:
+            with Lifecycle(Path(scratch)) as app:
+                self.url = app.url
+                retained_at_receipt = app.query(f"""
+                    SELECT conversation_id FROM public.codex_history_transfer_notice_issuances
+                    WHERE member_user_id = {uid(SUBJECT)};
+                """)
+                self.assertIsNotNone(retained_at_receipt)
+                mailbox_receipt = app.query("SELECT clock_timestamp();")
+
+                new_notice = str(uuid4())
+                app.query(f"""
+                    DELETE FROM public.codex_history_transfer_notice_issuances
+                    WHERE conversation_id = {uid(retained_at_receipt)};
+                    INSERT INTO public.codex_history_transfer_notice_issuances VALUES (
+                        {uid(new_notice)}, {uid(TEAM)}, {uid(SUBJECT)}, 2,
+                        now(), repeat('c', 64), NULL, clock_timestamp()
+                    );
+                """)
+
+                job = self.admit()
+                claim = str(uuid4())
+                self.assertEqual(app.new_claim(claim), job)
+                snapshot = json.loads(app.query(f"""
+                    SELECT public.read_dsar_notice_snapshot(
+                        {uid(job)}, {uid(SUBJECT)}, {uid(WORKSPACE)}, {uid(claim)}
+                    );
+                """, role="service_role"))
+                self.assertEqual([row["conversation_id"] for row in snapshot], [new_notice])
+                self.assertEqual(app.query(f"""
+                    SELECT j.requested_at > '{mailbox_receipt}'::timestamptz
+                       AND (s.notice_rows->0->>'issued_at')::timestamptz > '{mailbox_receipt}'::timestamptz
+                    FROM public.dsar_export_jobs AS j
+                    JOIN public.dsar_notice_snapshots AS s ON s.job_id = j.id
+                    WHERE j.id = {uid(job)};
+                """), "t")
 
     def test_legacy_updates_cannot_cross_rollout_fence(self):
         with tempfile.TemporaryDirectory(prefix="dsar-rollout-sweep-") as scratch:

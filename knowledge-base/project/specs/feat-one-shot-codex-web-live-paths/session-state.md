@@ -5003,3 +5003,44 @@
 - Logs are under `.soleur/dsar-rollout-fence/`. No local worktree or GitHub
   main had allocated ordinal 194 at the check. Recheck the final bases and
   the authorized shared ledger before migration or merge.
+
+### Recovery continuation — 2026-11-28, hosted storage and mailbox evidence
+
+- At `c940c02efafe2e48cc5763431bff97fe526090ea` the full disposable
+  loopback replay applied all 211 migrations, including 193 and 194.
+  All four migration 192 grant checks returned zero and all 255 RLS tests
+  in 15 files passed. The harness verified teardown. Evidence remains in
+  `.soleur/dsar-file-candidate/full/`. The replay deliberately allowed
+  branch-only migrations on loopback and skipped the optional hosted
+  PostgREST reload. No shared migration ledger was read.
+- The coupled synthetic case now records a mailbox receipt while a member's
+  team notice still exists, deletes it, then adds a newer notice before
+  verified web admission. The real PostgreSQL admission/read functions
+  capture only the newer notice and set a later request time. All 75
+  inbound route and triage tests passed. They cover the signature-timestamp
+  fallback as a triage behavior; they do not prove rights-request receipt
+  time, preservation or subject binding for the automated email channel.
+- The same coupled run exposed an eight-second fixture lease covering both
+  archive assembly and storage. Assembly now finishes in bounded private
+  fixture scratch before the storage lease starts. SQLite and PostgreSQL
+  attempt reservations still precede any byte written to the supervised
+  store. Write-path failure fences and cleans the attempt. The explicit
+  Node 22 Docker run passed all four coupled tests, and the separate local
+  store passed all ten tests. Sandbox-only Docker access was denied, so
+  the coupled rerun used approved host access with unpublished,
+  network-isolated fixture containers.
+- The plan records the hosted R2 multipart candidate and its remaining
+  proof obligations. A durable upload ID must precede writer access, and
+  abort and completion races must reach a provider-backed terminal state
+  before absence can close deletion. The public Supabase and R2 interfaces
+  reviewed here establish no completion bound for the proposed exact path.
+  No hosted storage candidate was selected or exercised.
+- The holder-vault plan now includes GCS soft-deleted generations in the
+  restore and deletion check. The 11 synthetic retention-model and five
+  signature-attestation tests passed. Provider configuration, real restore,
+  verified all-copy deletion and final CLO review remain open.
+- GitHub main `71cbf50efa636376e5b38a8c71b78b9fd7d0299c` still ends at
+  ordinal 188. This checkpoint adds no migration and leaves 190–194 byte
+  identical. Recheck the final bases and the authorized ledger before
+  any shared apply or merge. PR #9051 remains draft and the companion
+  remains local.

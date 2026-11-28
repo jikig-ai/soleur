@@ -295,6 +295,14 @@ restore/erasure tests. See [key states](https://docs.cloud.google.com/kms/docs/k
 [destroy and restore](https://docs.cloud.google.com/kms/docs/destroy-restore),
 and [key import](https://docs.cloud.google.com/kms/docs/importing-a-key).
 
+GCS enables seven-day soft delete by default. Setting the policy to zero
+affects future deletes. Copies already soft-deleted remain recoverable until
+their original retention deadline. The disposable vault test must verify the
+policy before writing, inspect live, noncurrent and soft-deleted generations,
+and exercise restore from a separate backup against the external tombstone.
+An absent live object or a disabled key leaves the all-copy gate open.
+[GCS soft delete policy](https://docs.cloud.google.com/storage/docs/soft-delete).
+
 Use a new private network and subnet containing only the collector and its
 dedicated egress gateway; do not join `soleur-private`, which is shared with
 production web, git-data, registry and Inngest hosts. The collector has no
@@ -467,6 +475,18 @@ completed archive for that new request. Worker retries and restarts remain
 bound to the admitted `job_id`. The email channel must use the same admission
 and snapshot boundary after its own identity verification.
 
+The signed inbound webhook verifies the event envelope. Resend describes the
+two payload timestamps as event creation and email creation. The existing
+route also accepts the signature timestamp as a fallback for triage. The
+rights path still needs evidence of when the controlled mailbox received the
+request and which projection was preserved at that point. In the disposable
+case, a row present at mailbox receipt is deleted and a newer row is issued
+before later web admission. Web admission returns only the newer row and
+records its own time. Any preservation proposal must prevent release for the
+wrong or unverified subject, establish the provenance of the original time,
+and preserve the request under the controlled rights workflow if capture
+fails. [Resend inbound event reference](https://resend.com/docs/webhooks/emails/received).
+
 The [November 28 ADR-028 addendum](../../engineering/architecture/decisions/ADR-028-dsar-export-substrate-and-audit-retention.md#addendum--2026-11-28-pr-9051)
 defines the account tool's authenticated web handoff and the account-wide
 notice projection. The web proof and job use the personal workspace as
@@ -501,6 +521,38 @@ tables. Update allowlist completeness, per-row scope, archive-manifest and
 cross-tenant tests without adding a permanent history table.
 
 Successful acknowledgment may delete the issuance without permanent history.
+
+#### Hosted archive storage qualification
+
+Supabase documents a separate metadata and object store. The disposable
+Storage API crash fixture left payload bytes behind after the metadata read
+and delete paths reported no object. Qualification of the hosted backend
+requires an independent way to enumerate and remove those bytes plus a
+provider-backed bound on writes already accepted before revocation.
+[Supabase Storage schema](https://supabase.com/docs/guides/storage/schema/design).
+
+Cloudflare R2 multipart upload is a candidate for a synthetic hosted test.
+Reserve a unique key in the durable cleanup ledger before starting a
+multipart upload. Commit the upload ID before allowing any payload to reach
+R2. The producer receives authority for parts of that upload ID only. A
+separate coordinator controls creation and completion, and the retirement
+authority can list and abort attempts and delete the completed object. Losing
+the create response can leave an empty upload discoverable by key. Direct
+PUT or copy capabilities would bypass the upload ID fence.
+[R2 multipart and S3 operations](https://developers.cloudflare.com/r2/api/s3/api/).
+
+Exercise accepted part upload and completion racing abort, a lost create or
+completion response, and a stopped writer. Confirm the provider's terminal
+upload state closes that upload ID before verifying both part and object
+absence. If completion won the race, verify the exact object is deleted too.
+Repeat across restart and a simulated restore using the external retirement
+ledger. Keep any ambiguous or unavailable provider state open for retry.
+R2 documents atomic multipart completion and strongly consistent reads.
+It also documents that a missing object response alone leaves an in-flight
+write unresolved. Obtain a provider-backed completion or cancellation bound
+for the exact hosted path and measure the fault cases before selecting it.
+[R2 conditional operations](https://developers.cloudflare.com/r2/api/s3/conditional-operations/),
+[R2 consistency model](https://developers.cloudflare.com/r2/reference/consistency/).
 
 ### 2. Expiry and bounded cleanup
 

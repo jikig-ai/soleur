@@ -238,36 +238,38 @@ class Lifecycle:
         subject, workspace, session = (row[key] for key in ("user_id", "workspace_id", "owner_session_id"))
         if not row["notice_snapshot_required"]:
             raise Refused("legacy job cannot enter the candidate")
-        self.store.admit(job, subject, session, lifetime=168 * 3600)
-        attempt = self.store.reserve(job, lease=8)
-        reserved = self.query(f"SELECT dsar_pointer_fixture.reserve({uid(job)}, {uid(claim)}, {uid(attempt)});")
-        if reserved != "t":
-            self.store.revoke(attempt)
-            raise Refused("PostgreSQL reservation rejected")
-        try:
-            with TemporaryDirectory(dir=self.root, prefix=f"{attempt}-") as assembly:
-                result = subprocess.run([
-                    "./node_modules/.bin/tsx", str(HERE / "dsar-claimed-archive.ts"),
-                    job, subject, workspace, claim,
-                ], cwd=HERE.parent.parent, check=False, capture_output=True, timeout=12, env={
-                    "PATH": os.environ["PATH"],
-                    "NODE_ENV": "test",
-                    "SENTRY_USERID_PEPPER": "disposable-dsar-fixture",
-                    "SUPABASE_URL": self.url,
-                    "SUPABASE_SERVICE_ROLE_KEY": ARCHIVE_FIXTURE_KEY,
-                    "TMPDIR": assembly,
-                })
-        except subprocess.TimeoutExpired:
-            self.store.revoke(attempt)
-            raise
+        # Assembly uses private fixture scratch and the database claim. Start
+        # the shorter storage lease after assembly, before any attempt bytes.
+        with TemporaryDirectory(dir=self.root, prefix="assembly-") as assembly:
+            result = subprocess.run([
+                "./node_modules/.bin/tsx", str(HERE / "dsar-claimed-archive.ts"),
+                job, subject, workspace, claim,
+            ], cwd=HERE.parent.parent, check=False, capture_output=True, timeout=12, env={
+                "PATH": os.environ["PATH"],
+                "NODE_ENV": "test",
+                "SENTRY_USERID_PEPPER": "disposable-dsar-fixture",
+                "SUPABASE_URL": self.url,
+                "SUPABASE_SERVICE_ROLE_KEY": ARCHIVE_FIXTURE_KEY,
+                "TMPDIR": assembly,
+            })
         if result.returncode or not result.stdout.startswith(b"PK"):
-            self.store.revoke(attempt)
             raise Refused(f"application archive assembly failed: {result.stderr.decode()}")
         content = result.stdout
-        with self.store.start_writer(attempt) as writer:
-            writer.communicate(content, timeout=9)
-            if writer.returncode:
-                raise Refused("supervised writer failed")
+
+        self.store.admit(job, subject, session, lifetime=168 * 3600)
+        attempt = self.store.reserve(job, lease=8)
+        try:
+            reserved = self.query(f"SELECT dsar_pointer_fixture.reserve({uid(job)}, {uid(claim)}, {uid(attempt)});")
+            if reserved != "t":
+                raise Refused("PostgreSQL reservation rejected")
+            with self.store.start_writer(attempt) as writer:
+                writer.communicate(content, timeout=9)
+                if writer.returncode:
+                    raise Refused("supervised writer failed")
+        except (OSError, Refused, RuntimeError, subprocess.TimeoutExpired):
+            self.store.revoke(attempt)
+            self.store.cleanup(attempt)
+            raise
         return claim, attempt, content
 
     def publish(self, job, claim, attempt, content):
