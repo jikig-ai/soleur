@@ -195,7 +195,7 @@ None (checked against open `code-review` issues, 2026-11-28).
   `awk '/^### Product COGS/{f=1} /Subtotal Product COGS/{f=0} f' knowledge-base/finance/cost-model.md | awk -F'|' '$3 ~ /^ [0-9]/{split($3,a," "); s+=a[1]; n++} END{print n, s}'`
   prints `24 367.04` (main prints `22 360.57`).
 - [x] AC6. The diff outside `plans/2026-11-28-*` and the branch's `specs/` directory touches only the five files above.
-- [ ] AC6b. The PR body says `Ref #12866` and has no closing keyword for it (set and checked at ship).
+- [x] AC6b. The PR body says `Ref #12866` and has no closing keyword for it (set and checked at ship).
 
 ### Post-merge (done by the lead, no operator step)
 
