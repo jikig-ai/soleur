@@ -20,17 +20,17 @@ The guard shipped to review with 14 mutants, all red. Five of eight seats then f
 
 - A closed operand set. Anything outside it throws, and the throw is a violation. Every operand is read, so an unmodelled one throws even behind a truthy one.
 - Both event fixtures state every modelled path. The type forces it, so adding an operand needs a value in both.
-- The mapping may hold only `group` and `cancel-in-progress` (`queue: max` passed before), and any job-level `concurrency` is a violation. Refusing the shape is shorter than judging it and removed four untested branches.
+- The mapping may hold only `group` and `cancel-in-progress` (`queue: max` passed before), and any job-level `concurrency` is a violation. Refusing the shape is shorter than judging it.
 - What the guard does not cover is listed in its header.
 
 ## Key Insight
 
-A partial model of a vendor's evaluator must throw outside its domain. Empty is an answer, and here it was the answer that made distinct groups look distinct. The battery could not see it: every mutant used operands the author had modelled. The quick test for such a guard is to swap in an operand the author did not think of.
+A partial model of a vendor's evaluator must throw outside its domain. Empty is an answer, and here it was the answer that made colliding groups look distinct. The battery could not see it: every mutant that resolved used operands the author had modelled. The quick test for such a guard is to swap in an operand the author did not think of.
 
 ## Session Errors
 
-1. **Review seats were spawned in the same batch that wrote their shared brief, and a hook denied the write.** Recovery: the brief was written by another tool and every seat was told to re-read it; two seats had already acted without its rules. **Prevention:** write the brief in an earlier call and confirm it exists before spawning (bullet added to `review/SKILL.md`).
-2. **A ruling row was written in full before its destination was ruled.** Recovery: the CTO agent ruled a private record and the row became a pointer. **Prevention:** write such a row as a pointer from the start (line added to `technical-ruling-delegation.md`).
+1. **Review seats were spawned in the same batch that wrote their shared brief, and a hook denied the write.** Recovery: the brief was written by another tool and every seat was told to re-read it; two seats had already acted without its rules. **Prevention:** write the brief in an earlier message and confirm it exists before spawning (bullet added to `review/SKILL.md`).
+2. **A ruling row was written in full before its destination was ruled.** Recovery: the CTO agent ruled a private record and the row became a pointer. **Prevention:** write such a row as a pointer from the start (line added to `technical-ruling-delegation.md`, section 4).
 3. **The local affected gate spent its whole 900 s budget queued behind a sibling run (rc=6) and ran nothing.** Recovery: CI is authoritative, stated in the PR. **Prevention:** tracked by #12013 and #11679.
 4. **A heredoc that quoted a forbidden process-match command was denied.** Recovery: the Write tool. **Prevention:** already hook-enforced.
 5. **The first mutation battery ran on a red control** because the sandbox was not a git repository. Recovery: `git init` and `git add` in the sandbox. **Prevention:** already in the review skill.

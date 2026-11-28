@@ -199,7 +199,7 @@ No ADR and no C4 change (CTO ruling): no boundary, actor, external system, data 
 - [x] `actionlint -shellcheck= .github/workflows/cla-evidence.yml` (1.7.7, the version pinned in `ci.yml`) exits 0. With shellcheck on it exits 1 before and after the change (pre-existing SC2129 in `Load Doppler secrets`).
 - [x] `bash plugins/soleur/test/pr-fanout-ledger.test.sh` passes (it takes over two minutes).
 - [x] The Phase 4 comment exists on #7816 and names #7813.
-- [ ] PR body carries `Closes #13115`.
+- [x] PR body carries `Closes #13115`.
 
 ### Post-merge
 
