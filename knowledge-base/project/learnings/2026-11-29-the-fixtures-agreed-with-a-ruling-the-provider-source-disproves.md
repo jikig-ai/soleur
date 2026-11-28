@@ -56,7 +56,7 @@ the suite tests the belief against itself, and no mutation row can see it. Produ
    **Prevention:** compare `files=` with the classified count before reading the token.
 5. **`core.hooksPath=/dev/null` in the shared `.git/config`: no local hook ran on this branch.** Recovery: lints run by hand.
    **Prevention:** null guardrail, unwired: the lefthook checks exist and nothing runs them locally until the owner
-   confirms why the setting is there (recorded since 2026-10-08).
+   confirms why the setting is there (recorded since at least 2026-10-07).
    The lead also passed `-c core.hooksPath=/dev/null` on two cherry-picks, which added nothing to the disabled state and
    should not have been typed.
 6. **Three agents stalled or ended with an empty report.** Recovery: resumed. **Prevention:** tell agents to run suites in
