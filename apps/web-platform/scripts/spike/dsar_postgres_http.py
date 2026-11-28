@@ -1,4 +1,4 @@
-"""Synthetic loopback HTTP candidate, with no production entry point."""
+"""Synthetic loopback HTTP and worker candidate, with no production entry point."""
 
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -7,7 +7,7 @@ from pathlib import Path
 import os
 import subprocess
 from tempfile import TemporaryDirectory
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 from uuid import UUID, uuid4
 from urllib.parse import parse_qs, urlsplit
 
@@ -240,7 +240,28 @@ class Lifecycle:
     def write_one(self):
         claim = str(uuid4())
         job = self.new_claim(claim)
+        if job is None:
+            raise Refused("no snapshot job available")
+        attempt, content = self.write_claimed(job, claim)
+        return claim, attempt, content
+
+    def run_worker(self, stop: Event):
+        # A stop request closes the next claim boundary. Allow the current
+        # claim, including its bounded assembly and publication, to settle.
+        while not stop.is_set():
+            claim = str(uuid4())
+            job = self.new_claim(claim)
+            if job is None:
+                stop.wait(timeout=0.25)
+                continue
+            attempt, content = self.write_claimed(job, claim)
+            if self.publish(job, claim, attempt, content) != attempt:
+                raise Refused("worker could not publish its archive")
+
+    def write_claimed(self, job, claim):
         row = self.job(job)
+        if row is None or row["status"] != "running" or row["claim_id"] != claim:
+            raise Refused("worker no longer owns the job claim")
         subject, workspace, session = (row[key] for key in ("user_id", "workspace_id", "owner_session_id"))
         if not row["notice_snapshot_required"]:
             raise Refused("legacy job cannot enter the candidate")
@@ -283,7 +304,7 @@ class Lifecycle:
             self.store.revoke(attempt)
             self.store.cleanup(attempt)
             raise
-        return claim, attempt, content
+        return attempt, content
 
     def publish(self, job, claim, attempt, content):
         with self.lock:

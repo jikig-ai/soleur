@@ -5226,3 +5226,27 @@
   binding and original mailbox receipt with projection preservation
   remain open. GitHub main at `852b0865027a` ends at ordinal 188. No local
   migration changed and the shared ledger was outside this checkpoint.
+
+### Recovery continuation — 2026-11-29, disposable worker stop and restart
+
+- The fixture worker claims one snapshot job at a time through the
+  PostgreSQL RPC and uses the application archive builder with disposable
+  file authority. The test pauses the first claim before archive assembly,
+  requests stop, then releases it. The active job publishes and clears its
+  snapshot. The other job remains pending with no claim and an intact
+  snapshot. Restart claims the queued job, and both archives download.
+- The missing-snapshot control removes the synthetic snapshot before worker
+  start. The application reader refuses the job and the error reaches the
+  fixture caller. PostgreSQL retains the bounded running claim. The
+  reservation table and private archive volume have no attempt and there
+  is no downloadable archive. The initial coupled run reached the
+  12-second archive subprocess timeout in this case. The focused rerun
+  passed with the existing timeout. A complete serial rerun passed all
+  seven coupled cases under pinned Node 22.23.4.
+- Stop is cooperative at the poll boundary. A claim already in progress
+  can finish before the loop exits. This rehearsal exercises the fixture
+  worker entry point, archive assembly and publication. The custom server
+  startup and signal handling, hosted write and deletion bounds, and
+  production failure reporting remain open.
+- PR #9051 is still draft at `2cb8c6d98325` and GitHub main still ends at
+  ordinal 188. The shared ledger and hosted services were outside the run.
