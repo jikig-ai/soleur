@@ -670,8 +670,12 @@ cat > "$VT_STUBS/doppler" <<'VT_DOPPLER'
 #!/usr/bin/env bash
 set -u
 case "${1:-}" in
-  # The console session answers two expressions, one per line: web-1's private IP, then local.registry_endpoint.
-  run) printf '"10.0.1.12"\n"10.0.1.30:5000"\n' ;;
+  # Piped `terraform console` prints one result, so the script sends ONE tuple expression (#13149); any other argv or stdin gets no answer.
+  run)
+    [[ "$*" == "run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- terraform console" ]] || exit 64
+    expr=""; IFS= read -r -d '' expr || true
+    [[ "$expr" == 'jsonencode([var.web_hosts["'+([a-z0-9-])'"].private_ip, local.registry_endpoint])'$'\n' ]] || exit 1
+    printf '%s\n' '"[\"10.0.1.12\",\"10.0.1.30:5000\"]"' ;;
   secrets)
     case "${3:-}" in
       CF_API_TOKEN) printf '%s' "${VT_CF_API_TOKEN:-}" ;;
@@ -759,8 +763,8 @@ for mode in env flag; do
 done
 # mutations: argv restored on the second call; guards removed. A mutated copy lives outside the infra
 # directory, so its $INFRA_DIR-relative call to the tf-var wrapper (#9294) would not resolve — redirect it
-# to the stub-answered `doppler run ... terraform` call the wrapper runs (the stub ignores the arguments).
-vt_lib_stub() { mutated_copy "$1" "$1" 'bash "$INFRA_DIR/../../../scripts/lib/doppler-read.sh" tf' 'dop''pler run --preserve-env -- terraform'; }
+# to the exact argv the wrapper runs; the tuple double refuses anything else.
+vt_lib_stub() { mutated_copy "$1" "$1" 'bash "$INFRA_DIR/../../../scripts/lib/doppler-read.sh" tf' 'dop''pler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- terraform'; }
 mutated_copy "$VTIO" "$SYN/vtio-argv.sh" '< <(printf '"'"'header = "X-Signature-256: sha256=%s"\nheader = "CF-Access-Client-Id: %s"\nheader = "CF-Access-Client-Secret: %s"\n'"'"' \
           "$HMAC" "$CF_ACCESS_ID" "$CF_ACCESS_SECRET")' '-H "CF-Access-Client-Secret: ${CF_ACCESS_SECRET}"'
 vt_lib_stub "$SYN/vtio-argv.sh"

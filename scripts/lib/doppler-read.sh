@@ -115,7 +115,9 @@ case "$_mode" in
       printf 'doppler-read.sh: AWS state secret read failed\n' >&2; exit 1; }
     [ -n "$_aws_id" ] && [ -n "$_aws_secret" ] || {
       printf 'doppler-read.sh: AWS state pair read empty\n' >&2; exit 1; }
-    AWS_ACCESS_KEY_ID="$_aws_id" AWS_SECRET_ACCESS_KEY="$_aws_secret"       exec doppler run -p soleur-infra-privileged -c prd --name-transformer tf-var --         doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- terraform "$@"
+    AWS_ACCESS_KEY_ID="$_aws_id" AWS_SECRET_ACCESS_KEY="$_aws_secret" \
+      exec doppler run --preserve-env -p soleur-infra-privileged -c prd --name-transformer tf-var -- \
+        doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- terraform "$@"
     ;;
   bs)
     shift

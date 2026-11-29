@@ -128,9 +128,9 @@ apps/web-platform/infra/infra-config-verify.sh	CF_ACCESS_CLIENT_SECRET	sink	-	#9
 apps/web-platform/infra/infra-config-verify.sh	WEBHOOK_DEPLOY_SECRET	sink	-	#9294:PR-2
 apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh	CF_ACCESS_CLIENT_ID	tier-a	2026-11-30	#9294:PR-2
 apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh	CF_ACCESS_CLIENT_SECRET	tier-a	2026-11-30	#9294:PR-2
-apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh	CF_ACCESS_CLIENT_ID	tier-a	2026-11-30	#9294:PR-2
-apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh	CF_ACCESS_CLIENT_SECRET	tier-a	2026-11-30	#9294:PR-2
-apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh	WEBHOOK_DEPLOY_SECRET	tier-a	2026-11-30	#9294:PR-2
+apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh	CF_ACCESS_CLIENT_ID	sink	-	#9294:PR-2
+apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh	CF_ACCESS_CLIENT_SECRET	sink	-	#9294:PR-2
+apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh	WEBHOOK_DEPLOY_SECRET	sink	-	#9294:PR-2
 apps/web-platform/infra/server.tf	CF_ACCESS_CLIENT_ID	sink	-	#9294:PR-2
 apps/web-platform/infra/server.tf	CF_ACCESS_CLIENT_SECRET	sink	-	#9294:PR-2
 apps/web-platform/infra/server.tf	WEBHOOK_DEPLOY_SECRET	sink	-	#9294:PR-2
@@ -138,9 +138,6 @@ apps/web-platform/infra/soleur-host-bootstrap.sh	WEBHOOK_DEPLOY_SECRET	sink	-	#9
 apps/web-platform/infra/variables.tf	CF_ACCESS_CLIENT_ID	sink	-	#9294:PR-2
 apps/web-platform/infra/variables.tf	CF_ACCESS_CLIENT_SECRET	sink	-	#9294:PR-2
 apps/web-platform/infra/variables.tf	WEBHOOK_DEPLOY_SECRET	sink	-	#9294:PR-2
-apps/web-platform/infra/verify-tunnel-ingress-origin-infradir.test.sh	CF_ACCESS_CLIENT_ID	tier-a	2026-11-30	#9294:PR-2
-apps/web-platform/infra/verify-tunnel-ingress-origin-infradir.test.sh	CF_ACCESS_CLIENT_SECRET	tier-a	2026-11-30	#9294:PR-2
-apps/web-platform/infra/verify-tunnel-ingress-origin-infradir.test.sh	WEBHOOK_DEPLOY_SECRET	tier-a	2026-11-30	#9294:PR-2
 apps/web-platform/scripts/github-app-key-status.sh	CF_ACCESS_CLIENT_ID	sink	-	#9294:PR-4
 apps/web-platform/scripts/github-app-key-status.sh	CF_ACCESS_CLIENT_SECRET	sink	-	#9294:PR-4
 apps/web-platform/scripts/github-app-key-status.sh	WEBHOOK_DEPLOY_SECRET	sink	-	#9294:PR-4

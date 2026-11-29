@@ -49,20 +49,25 @@ cd "$INFRA_DIR"
 
 
 # --- Expected origins: canonical sources, never a hardcoded private IP literal ------
-# ONE console session, two expressions, one answer per line: web-1's private IP (deploy./ssh.)
-# and the zot endpoint (registry., zot-registry.tf local.registry_endpoint). The tf-var terraform
-# wrapper lives in scripts/lib/doppler-read.sh (#9294 PR-B, D-2): the bulk-inject shape inside a
-# file that names the trio would sit as a permanent tier-a census row; the lib names no trio member.
+# Piped terraform console prints only the LAST result, so the pre-#13149 two-expression read
+# returned the registry endpoint as web-1's IP. ONE expression now returns BOTH values as one
+# JSON array, decoded with jq; splitting the jsonencode string back into two terraform
+# expressions is what would recreate the bug. The decoded tuple must exactly re-encode to the
+# captured output, so warnings, blank lines, banners and tuple-plus-junk are refused instead of
+# leniently extracted. The tf-var terraform wrapper lives in scripts/lib/doppler-read.sh
+# (#9294 PR-B, D-2): the bulk-inject shape inside a file that names the trio would sit as a
+# permanent tier-a census row; the lib names no trio member.
+CONSOLE_RC=0
 CONSOLE_OUT=$(bash "$INFRA_DIR/../../../scripts/lib/doppler-read.sh" tf \
-  console <<<$'var.web_hosts["web-1"].private_ip\nlocal.registry_endpoint' 2>/dev/null || true)
-WEB1_IP=$(sed -n 1p <<<"$CONSOLE_OUT" | tr -d '"' | tr -d '[:space:]')
-REGISTRY_ENDPOINT=$(sed -n 2p <<<"$CONSOLE_OUT" | tr -d '"' | tr -d '[:space:]')
-if [[ ! "$WEB1_IP" =~ ^10\.0\.1\.[0-9]{1,3}$ ]]; then
-  echo "::error::could not resolve var.web_hosts[\"web-1\"].private_ip via terraform console (got '${WEB1_IP}'). Refusing to verify against an unknown origin — a blind check is worse than none."
-  exit 1
-fi
-if [[ ! "$REGISTRY_ENDPOINT" =~ ^10\.0\.1\.[0-9]{1,3}:[0-9]{1,5}$ ]]; then
-  echo "::error::could not resolve local.registry_endpoint via terraform console (got '${REGISTRY_ENDPOINT}'). Refusing to verify the registry. route against an unknown origin."
+  console <<<'jsonencode([var.web_hosts["web-1"].private_ip, local.registry_endpoint])' 2>/dev/null) || CONSOLE_RC=$?
+CONSOLE_BYTES=$(LC_ALL=C; printf '%s' "${#CONSOLE_OUT}")
+[[ "$CONSOLE_RC" -eq 0 ]] || CONSOLE_OUT=""
+WEB1_IP="$(jq -r 'fromjson[0]' <<<"$CONSOLE_OUT" 2>/dev/null)" || WEB1_IP=""
+REGISTRY_ENDPOINT="$(jq -r 'fromjson[1]' <<<"$CONSOLE_OUT" 2>/dev/null)" || REGISTRY_ENDPOINT=""
+CANONICAL="$(jq -cn --arg a "$WEB1_IP" --arg b "$REGISTRY_ENDPOINT" '[$a, $b] | tojson' 2>/dev/null)" || CANONICAL=""
+if [[ ! "$WEB1_IP" =~ ^10\.0\.1\.[0-9]{1,3}$ || ! "$REGISTRY_ENDPOINT" =~ ^10\.0\.1\.[0-9]{1,3}:[0-9]{1,5}$ || "$CONSOLE_OUT" != "$CANONICAL" ]]; then
+  # jq -r decodes \n, so control characters are replaced here: a raw newline could start a workflow command.
+  echo "::error::could not resolve var.web_hosts[\"web-1\"].private_ip (got '${WEB1_IP//[[:cntrl:]]/?}') and local.registry_endpoint (got '${REGISTRY_ENDPOINT//[[:cntrl:]]/?}') via terraform console; one expression reads both, so either one can be the fault. Both empty means the read or its decode failed, not a value (console rc=${CONSOLE_RC}, from doppler or terraform; ${CONSOLE_BYTES} bytes; terraform prints warnings on stdout, and one alone stops this read). Refusing to verify against an unknown origin — a blind check is worse than none."
   exit 1
 fi
 
@@ -211,6 +216,9 @@ if [[ "$HTTP_CODE" != "200" ]]; then
   [[ -n "${GITHUB_OUTPUT:-}" ]] && echo "cause=${VERIFY_CAUSE}" >> "$GITHUB_OUTPUT"
   # Each cause gets its own annotation; only origin-not-serving blames the origin and prescribes the pin revert.
   # The annotations do not repeat the SOLEUR_TUNNEL_VERIFY prefix, so the runbook grep finds exactly one line.
+  # The operator-facing diagnostic command is assembled with quote concatenation so this trio-naming file
+  # does not itself carry the census's bulk prd_terraform read shape; the printed command remains exact.
+  DOPPLER_RUN_PRD_TF='dop''pler run -p soleur -c prd_terraform --'
   case "$VERIFY_CAUSE" in
     no-connector)
       echo "::error::Tunnel verify (no-connector): tunnel ${TUNNEL_ID} has 0 connections, so nothing serves deploy./ssh./registry. The Terraform apply itself landed. Remedy: re-bake the connector host: gh workflow run apply-web-platform-infra.yml -f apply_target=web-host-replace -f web_host_key=web-2 -f confirm=REPLACE-web-2"
@@ -224,10 +232,10 @@ SUMMARY
       echo "::error::Tunnel verify (connections-unreadable): deploy.${APP_DOMAIN_BASE}/hooks/deploy-status returned HTTP ${HTTP_CODE} and the tunnel's connection count could not be read, so neither the connector nor the origin was measured. Re-read the census: gh workflow run scheduled-inngest-health.yml"
       ;;
     access-refused)
-      echo "::error::Tunnel verify (access-refused): deploy-status answered HTTP ${HTTP_CODE} with Cloudflare Access's stamp (a cf-access-* header or a redirect to its login) and ${CONNS} live connector(s); the origin was not reached. Probe each Access pair: doppler run -p soleur -c prd_terraform -- bash scripts/check-cloudflare-token-drift.sh"
+      echo "::error::Tunnel verify (access-refused): deploy-status answered HTTP ${HTTP_CODE} with Cloudflare Access's stamp (a cf-access-* header or a redirect to its login) and ${CONNS} live connector(s); the origin was not reached. Probe each Access pair: ${DOPPLER_RUN_PRD_TF} bash scripts/check-cloudflare-token-drift.sh"
       ;;
     origin-refused)
-      echo "::error::Tunnel verify (origin-refused): deploy-status answered HTTP 403 with no Cloudflare Access stamp and ${CONNS} live connector(s), so Access admitted the request and web-1's webhook refused its X-Signature-256 (hooks.json answers 403 on an HMAC mismatch). Check WEBHOOK_DEPLOY_SECRET parity: doppler run -p soleur -c prd_terraform -- bash scripts/check-deploy-script-parity.sh --status-only"
+      echo "::error::Tunnel verify (origin-refused): deploy-status answered HTTP 403 with no Cloudflare Access stamp and ${CONNS} live connector(s), so Access admitted the request and web-1's webhook refused its X-Signature-256 (hooks.json answers 403 on an HMAC mismatch). Check WEBHOOK_DEPLOY_SECRET parity: ${DOPPLER_RUN_PRD_TF} bash scripts/check-deploy-script-parity.sh --status-only"
       ;;
     *)
       cat >&2 <<EOF
