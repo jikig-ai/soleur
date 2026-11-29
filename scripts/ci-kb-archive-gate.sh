@@ -113,6 +113,8 @@ else
 fi
 pr=$((10#$pr)) # normalise leading zeros so the numeric compare below is exact
 
+again="re-run the failed job"
+[ "$EVENT_NAME" = pull_request ] || again="re-queue the PR"
 sleep_s="${KB_ARCHIVE_RETRY_SLEEP:-2}"
 [[ "$sleep_s" =~ ^[0-9]+$ ]] || sleep_s=2
 
@@ -129,14 +131,14 @@ for attempt in 1 2; do
   code="$(grep -oE 'HTTP [0-9]{3}' "$census" | head -n1 | cut -d' ' -f2)"
   [ "$attempt" -eq 1 ] && sleep "$sleep_s"
 done
-[ "$fetched" -eq 1 ] || fail "label state unreadable (HTTP ${code:-unknown}); re-run the failed job"
+[ "$fetched" -eq 1 ] || fail "label state unreadable (HTTP ${code:-unknown}); $again"
 
 # A wrong or partial body must never pass as "exempt".
 jq -e --argjson pr "$pr" '(.number == $pr) and (.labels | type == "array")' <<<"$payload" >/dev/null 2>&1 \
-  || fail "label state unreadable (unexpected response body); re-run the failed job"
+  || fail "label state unreadable (unexpected response body); $again"
 jq -e '[.labels[] | .name] | any(. == "kb-archive-exempt")' <<<"$payload" >/dev/null 2>&1
 exempt=$?
-[ "$exempt" -le 1 ] || fail "label state unreadable (label list could not be evaluated); re-run the failed job"
+[ "$exempt" -le 1 ] || fail "label state unreadable (label list could not be evaluated); $again"
 
 print_rows() { # sanitized, at most 10 rows of 80 characters (a longer path keeps its end), never at line start
   local p n=0
@@ -162,12 +164,11 @@ fi
 
 printf '::error::kb-archive: %d knowledge-base artifact(s) would land at live paths; archive them before merging\n' "$count"
 print_rows
-echo "Full paths: git diff --no-renames --name-only --diff-filter=AMT \"\$(git merge-base origin/main HEAD)\" HEAD -- knowledge-base/project/{specs,plans,brainstorms} ':(exclude,glob)knowledge-base/project/*/archive/**'"
-echo "Fix, on the PR branch, in this order, committing after each step (archive-kb reads the branch's commits):"
-echo "1. A sibling feature's file is not yours to archive. Restore it: git checkout \"\$(git merge-base origin/main HEAD)\" -- PATH"
-echo "   A file you added to a sibling's directory: git rm PATH"
+echo "Fix, from the repository root of the PR branch after git fetch origin main, and commit after each step (archive-kb reads commits). List the changes with:"
+echo "  git -c core.quotePath=false diff --no-renames --ignore-submodules=none --name-status \"\$(git merge-base origin/main HEAD)\" HEAD -- knowledge-base/project/{specs,plans,brainstorms} ':(exclude,glob)knowledge-base/project/*/archive/**' ':(exclude)knowledge-base/project/specs/.gitkeep'"
+echo "1. Undo what is not this feature's own (a sibling feature's file, a replaced root directory). A rows: git rm PATH; M, T and D rows: git checkout \"\$(git merge-base origin/main HEAD)\" -- PATH"
 echo "2. Archive your own artifacts: bash plugins/soleur/skills/archive-kb/scripts/archive-kb.sh"
-echo "3. A row still listed after that: git mv it into its own root's archive/ directory."
+echo "3. An A, M or T row still listed after that: git mv it into its own root's archive/ directory."
 echo "Then push."
 if [ "$EVENT_NAME" = pull_request ]; then
   echo "If the artifact must land live: add the label kb-archive-exempt, then re-run the failed job (adding a label does not re-trigger it)."

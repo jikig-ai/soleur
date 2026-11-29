@@ -186,6 +186,7 @@ new_repo() { # new_repo <dir>: <dir>/origin.git and <dir>/work on main with the 
   g "$1/work" config user.name selftest
   g "$1/work" config commit.gpgsign false
   put "$1/work" "$KB/specs/live-sib/spec.md" "a sibling feature's live spec, long enough to be a rename source"
+  put "$1/work" "$KB/specs/live-sib/tasks.md" "a sibling feature's live tasks, long enough to be a rename source"
   put "$1/work" "$KB/plans/live-old.md" "a live plan that was already on main, long enough to be a rename source"
   put "$1/work" "$KB/specs/archive/old/spec.md" "an archived spec, long enough to be a rename source for a git mv"
   put "$1/work" "code.txt" "not knowledge base content, long enough to be a rename source for a git mv"
@@ -267,7 +268,9 @@ done
 # Near misses of the exempt set; feat-near<N> keeps each one for the H mutants.
 NEAR=""; N=0
 for NEAR in specs/archive-notes.md plans/archived.md brainstorms/archive.md plans/a/archive/x.md brainstorms/a/archive/x.md \
-  plans/Archive/x.md plans/.gitkeep specs/a/.gitkeep specs/.gitkeep2 specs/Archive/x.md brainstorms/Archive/x.md brainstorms/.gitkeep; do
+  plans/Archive/x.md plans/.gitkeep specs/a/.gitkeep specs/.gitkeep2 specs/Archive/x.md brainstorms/Archive/x.md brainstorms/.gitkeep \
+  specs/archive-x/y.md plans/archive-x/y.md brainstorms/archive-x/y.md specs/x-archive/y.md plans/x-archive/y.md \
+  brainstorms/x-archive/y.md plans/a/.gitkeep brainstorms/a/.gitkeep specs/.gitkeep/x; do
   N=$((N + 1))
   build near
   g "$SW" branch -q -f "feat-near$N"
@@ -331,6 +334,8 @@ g "$SW" update-index --add --cacheinfo "160000,$BASE,$KB/specs/m"
 g "$SW" commit -q -m gitlink
 LINK_HEAD="$(g "$SW" rev-parse HEAD)"
 no_label; run_gate "$SCRIPT" "$SW" $(mg_env "$LINK_HEAD" "$BASE"); expect_rc "A2 gitlink under ignore = all fails" 1 'would land at live paths'
+LIST="$(sed -n 's/^  \(git -c .*\)$/\1/p' <<<"$OUT")"
+[ "$(cd "$SW" && eval "$LIST")" = "A	$KB/specs/m" ]; verdict $? "A2 the printed list shows that gitlink" "$LIST"
 
 new_repo "$WORK/tagged"
 TW="$WORK/tagged/work"
@@ -464,7 +469,12 @@ reset_stub; set_resp last 0 "" "$(body 7 kb-archive-exempt)"
 run_gate "$SCRIPT" "$SW" $(pr_env "$LIVE_SHA") REPO=other-org/elsewhere; expect_rc "D another REPO" 0 '::warning::kb-archive: '
 [ "$(calls)" = "api repos/other-org/elsewhere/pulls/7" ]; verdict $? "D another REPO is the one read" "$(calls)"
 reset_stub; set_resp last 1 "boom" ""
-run_gate "$SCRIPT" "$SW" $(pr_env "$LIVE_SHA"); expect_rc "D a failure without a status is HTTP unknown" 1 'label state unreadable (HTTP unknown)'
+run_gate "$SCRIPT" "$SW" $(pr_env "$LIVE_SHA"); expect_rc "D pull_request: an unreadable label says re-run" 1 '; re-run the failed job'
+expect_rc "D a failure without a status is HTTP unknown" 1 'label state unreadable (HTTP unknown)'
+for resp in "1|gh: (HTTP 503)|" "0||[]" '0||{"number":7,"labels":[5]}'; do
+  reset_stub; IFS='|' read -r a b c <<<"$resp"; set_resp last "$a" "$b" "$c"
+  run_gate "$SCRIPT" "$SW" $(mg_env "$LIVE_SHA" "$BASE"); expect_rc "D merge_group: unreadable ($resp) says re-queue" 1 '; re-queue the PR'
+done
 for w in 0:0 5:5 :2 abc:2 -1:2; do
   reset_stub; set_resp last 1 "gh: (HTTP 502)" ""
   run_gate "$SCRIPT" "$SW" $(pr_env "$LIVE_SHA") "KB_ARCHIVE_RETRY_SLEEP=${w%%:*}"
@@ -485,7 +495,7 @@ no_label; run_gate "$SCRIPT" "$SW" $(pr_env "$MANY")
 [[ "$OUT" == *'re-run the failed job'* && "$OUT" != *'re-queue the PR'* ]]; verdict $? "E pull_request text says re-run" "$OUT"
 grep -qxF "kb-archive row: $KB/plans/z01.md" <<<"$OUT"; verdict $? "E a row prints its path" "$OUT"
 grep -qx '::error::kb-archive: 12 .*' <<<"$OUT"; verdict $? "E the verdict is an annotation at line start" "$OUT"
-for t in 'plugins/soleur/skills/archive-kb/scripts/archive-kb.sh' 'git mv' 'kb-archive-exempt' 'sibling' 'committing after each step' 'git rm PATH'; do
+for t in 'plugins/soleur/skills/archive-kb/scripts/archive-kb.sh' 'git mv' 'kb-archive-exempt' 'sibling' 'commit after each step' 'git rm PATH' 'git fetch origin main' 'from the repository root'; do
   [[ "$OUT" == *"$t"* ]]; verdict $? "E failure text names '$t'"
 done
 no_label; run_gate "$SCRIPT" "$SW" $(mg_env "$MANY" "$BASE")
@@ -497,27 +507,46 @@ mkdir -p "$WORK/tmp"
 no_label; run_gate "$SCRIPT" "$SW" $(pr_env "$MANY") "TMPDIR=$WORK/tmp"
 [ -z "$(ls -A "$WORK/tmp")" ]; verdict $? "E the temporary file is removed" "$(ls -A "$WORK/tmp")"
 
-# The printed sibling remedy must clear the check on a branch whose sibling file main has since edited.
+# The printed steps, followed literally, clear the check and leave a sibling's files as the base has them.
 g "$MW" checkout -q -f -b feat-remedy feat-moved
-r_sibling "$MW"; put "$MW" "$KB/plans/live-old.md" "edited by another feature"; put "$MW" "$KB/plans/2026-01-01-own-plan.md" mine
-put "$MW" "$KB/specs/live-sib/added.md" "added by another feature"
-commit_all "$MW" "own plan, plus edits to a sibling's live spec and plan"
-no_label; run_gate "$SCRIPT" "$MW" $(pr_env "$(g "$MW" rev-parse HEAD)"); expect_rc "E remedy: red before" 1 "$KB/specs/live-sib/spec.md"
-REMEDY="$(sed -n 's/^1\. .*Restore it: \(git checkout .*\) PATH$/\1/p' <<<"$OUT")"
-[ -n "$REMEDY" ]; verdict $? "E remedy: the text carries one command" "$OUT"
-(cd "$MW" && eval "$REMEDY '$KB/specs/live-sib/spec.md' '$KB/plans/live-old.md'") >/dev/null 2>&1; verdict $? "E remedy: the command runs" "$REMEDY"
-(cd "$MW" && git rm -q "$KB/specs/live-sib/added.md"); verdict $? "E remedy: the added sibling file is removed"
-commit_all "$MW" "apply step 1"
-(cd "$MW" && bash "$ROOT/plugins/soleur/skills/archive-kb/scripts/archive-kb.sh") >"$WORK/akb.log" 2>&1; verdict $? "E remedy: archive-kb runs" "$(tail -3 "$WORK/akb.log")"
-commit_all "$MW" "apply step 2"
-[ "$(g "$MW" diff --name-status feat-moved HEAD -- "$KB_ROOT" | grep -c .)" -eq 1 ] && g "$MW" diff --name-only feat-moved HEAD -- "$KB_ROOT" | grep -qE '^knowledge-base/project/plans/archive/[^/]*2026-01-01-own-plan\.md$'
-verdict $? "E remedy: only the own plan moved" "$(g "$MW" diff --name-status feat-moved HEAD)"
-FULL="$(sed -n 's/^Full paths: //p' <<<"$OUT")"
-[ "$(cd "$MW" && git checkout -q feat-remedy~2 && eval "$FULL"; git checkout -q feat-remedy)" = "$KB/plans/2026-01-01-own-plan.md
-$KB/plans/live-old.md
-$KB/specs/live-sib/added.md
-$KB/specs/live-sib/spec.md" ]; verdict $? "E the printed full-path command lists the rows" "$FULL"
-[ -n "$FULL" ] && [ -z "$(cd "$MW" && eval "$FULL")" ]; verdict $? "E the printed full-path command is empty once archived" "$(cd "$MW" && eval "$FULL")"
+r_sibling "$MW"; r_type "$MW"; put "$MW" "$KB/specs/live-sib/added.md" "added by another feature"
+git_mv "$MW" "$KB/specs/live-sib/tasks.md" "$KB/specs/live-sib/tasks2.md"
+put "$MW" "$KB/plans/2026-01-01-own-plan.md" mine; put "$MW" "$KB/brainstorms/2026-01-01-own.md" mine
+put "$MW" "$KB/plans/a/archive/own.md" mine; put "$MW" "$KB/plans/own-é.md" mine; r_gitkeep "$MW"
+commit_all "$MW" "own artifacts, plus four kinds of sibling change"
+no_label; run_gate "$SCRIPT" "$MW" $(pr_env "$(g "$MW" rev-parse HEAD)"); expect_rc "E remedy: red before" 1 '::error::kb-archive: 8 '
+LIST="$(sed -n 's/^  \(git -c .*\)$/\1/p' <<<"$OUT")"
+RM_CMD="$(sed -n 's/^1\. .* A rows: \(git rm\) PATH; .*$/\1/p' <<<"$OUT")"
+RESTORE="$(sed -n 's/^1\. .* M, T and D rows: \(git checkout .*\) PATH$/\1/p' <<<"$OUT")"
+ARCHIVE="$(sed -n 's/^2\. .*: \(bash .*\)$/\1/p' <<<"$OUT")"
+[ -n "$LIST" ] && [ -n "$RM_CMD" ] && [ -n "$RESTORE" ] && [ -n "$ARCHIVE" ]; verdict $? "E remedy: the text carries its commands" "$OUT"
+[ "$(cd "$MW" && eval "$LIST")" = "A	$KB/brainstorms/2026-01-01-own.md
+A	$KB/plans/2026-01-01-own-plan.md
+A	$KB/plans/a/archive/own.md
+T	$KB/plans/live-old.md
+A	$KB/plans/own-é.md
+A	$KB/specs/live-sib/added.md
+M	$KB/specs/live-sib/spec.md
+D	$KB/specs/live-sib/tasks.md
+A	$KB/specs/live-sib/tasks2.md" ]; verdict $? "E remedy: the list is the census plus the deletions" "$(cd "$MW" && eval "$LIST")"
+STEPS=0
+while IFS=$'\t' read -r st path; do
+  case "$st:$path" in
+    *own*) continue ;;
+    A:*) (cd "$MW" && eval "$RM_CMD -q '$path'") || STEPS=1 ;;
+    *) (cd "$MW" && eval "$RESTORE '$path'") 2>/dev/null || STEPS=1 ;;
+  esac
+done < <(cd "$MW" && eval "$LIST")
+verdict "$STEPS" "E remedy: step 1 runs on every row"
+commit_all "$MW" "step 1"
+(cd "$MW" && bash "$ROOT/${ARCHIVE#bash }") >"$WORK/akb.log" 2>&1; verdict $? "E remedy: step 2 runs" "$(tail -3 "$WORK/akb.log")"
+commit_all "$MW" "step 2"
+while IFS=$'\t' read -r _ path; do git_mv "$MW" "$path" "$KB/plans/archive/${path##*/}"; done < <(cd "$MW" && eval "$LIST")
+commit_all "$MW" "step 3"
+[ -z "$(cd "$MW" && eval "$LIST")" ]; verdict $? "E remedy: the list is empty at the end" "$(cd "$MW" && eval "$LIST")"
+REST="$(g "$MW" -c core.quotePath=false diff --no-renames --name-status feat-moved HEAD -- "$KB_ROOT")"
+[ "$(grep -c . <<<"$REST")" -eq 5 ] && ! grep -vE "^A	$KB/(specs/\.gitkeep|plans/archive/[^/]+|brainstorms/archive/[^/]+)\$" <<<"$REST"
+verdict $? "E remedy: only the feature's own files differ, all archived" "$REST"
 no_label; run_gate "$SCRIPT" "$MW" $(pr_env "$(g "$MW" rev-parse HEAD)"); expect_rc "E remedy: green after" 0 "$CLEAN_MSG"
 g "$MW" checkout -q -f feat-moved
 
@@ -567,7 +596,6 @@ g "$SW" checkout -q -f main
 # ─── F. wiring ───────────────────────────────────────────────────────────────────────────────────
 wiring() { # wiring <workflow file>: prints one finding per broken pin, rc 0 iff none
   python3 -I - "$1" <<'PYEOF'
-import json
 import re
 import sys
 
@@ -614,14 +642,24 @@ else:
 # Everything that reaches another member step: the other steps, and env/defaults of the job and of the workflow.
 others = [[s for s in steps if s.get("id") != "kb-archive"], {k: v for k, v in job.items() if k not in ("steps", "permissions")},
           doc.get("env"), doc.get("defaults")]
-text = json.dumps(others)
-exprs = " ".join(re.findall(r"\$\{\{((?:'[^']*'|.)*?)\}\}", text))
-# Expression contexts and functions are case-insensitive; a quoted string may hold "}}".
-if re.search(r"\bgithub\s*\.\s*(token|\*)|\bgithub\s*\[|\(\s*github\s*[,)]|\bsecrets\b", exprs, re.I) \
+def leaves(v):
+    if isinstance(v, dict):
+        return [x for k, w in v.items() for x in leaves(k) + leaves(w)]
+    return [x for w in v for x in leaves(w)] if isinstance(v, list) else [str(v)]
+
+
+text = "\n".join(leaves(others))
+# Each ${{ }} without its string literals (a literal may hold "}}"); names are case-insensitive.
+exprs = " ".join(re.sub(r"'[^']*'", "", e) for e in re.findall(r"\$\{\{((?:'[^']*'|[^'])*?)\}\}", text))
+# github alone, indexed, starred or .token; github.<other name> is allowed.
+if re.search(r"\bgithub\b(?!\s*\.\s*(?!token\b)[a-z_])|\bsecrets\b", exprs, re.I) \
         or re.search(r"GH_TOKEN|GITHUB_TOKEN|ci-kb-archive-gate\.sh", text):
     errs.append("token-elsewhere")
-checkout = [s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@")]
-if len(checkout) != 1 or checkout[0].get("with", {}).get("persist-credentials") is not False:
+# An action takes the token as a default input, so the set is closed.
+uses = sorted(str(s["uses"]).split("@")[0].lower() for s in steps if "uses" in s)
+if uses != ["actions/checkout", "actions/setup-node", "oven-sh/setup-bun"]:
+    errs.append("step-uses")
+elif next(s for s in steps if "checkout@" in str(s.get("uses")).lower()).get("with", {}).get("persist-credentials") is not False:
     errs.append("checkout-credentials")
 agg = next((str(s.get("run")) for s in steps if s.get("id") == "aggregate"), "")
 if [l.strip() for l in agg.split("\n")].count(ROW) != 1:
@@ -639,6 +677,25 @@ for m in 's/cve-safe-status, kb-archive, /cve-safe-status, /' 's/kb-archive \(#1
 done
 for f in scripts/ci-kb-archive-gate.sh scripts/ci-kb-archive-gate.test.sh; do
   grep -qE "^/${f//./\\.}[[:space:]]+@deruelle([[:space:]]|$)" "$OWNERS"; verdict $? "F CODEOWNERS row for $f"
+done
+# The near-miss rows are samples; the exempt arms themselves are pinned in both copies, so no widening goes unseen.
+KBP="knowledge-base/project"
+arms() { awk -v v="case \"\$$2\" in" 'index($0, v) { f = 1 } f && $1 !~ /^#/ { $1 = $1; gsub(/ \| /, "|"); print } f && $1 == "esac" { exit }' "$1"; }
+GATE_ARMS="case \"\$path\" in
+$KBP/specs/archive/*|$KBP/plans/archive/*|$KBP/brainstorms/archive/*|$KBP/specs/.gitkeep) ;;
+*) rows+=(\"\$path\") ;;
+esac"
+HOOK_ARMS="case \"\$_path\" in
+$KBP/specs/archive/*|$KBP/plans/archive/*|$KBP/brainstorms/archive/*) continue ;;
+$KBP/specs/.gitkeep) continue ;;
+$KBP/specs/*|$KBP/plans/*|$KBP/brainstorms/*) ;;
+*) continue ;;
+esac"
+[ "$(arms "$SCRIPT" path)" = "$GATE_ARMS" ]; verdict $? "F the gate's arms are exactly these" "$(arms "$SCRIPT" path)"
+[ "$(arms "$HOOK" _path)" = "$HOOK_ARMS" ]; verdict $? "F the hook's arms are exactly these" "$(arms "$HOOK" _path)"
+for f in "$SCRIPT:path" "$HOOK:_path"; do
+  sed 's|knowledge-base/project/plans/archive/\*|&\|knowledge-base/project/specs/archive*/*|' "${f%:*}" >"$WORK/arms-mut.sh"
+  ! cmp -s "${f%:*}" "$WORK/arms-mut.sh" && [ "$(arms "$WORK/arms-mut.sh" "${f##*:}")" != "$(arms "${f%:*}" "${f##*:}")" ]; verdict $? "F a widened arm in ${f##*/} is seen"
 done
 # mutate <src> <dst> <python expression over s>: rc 1 when the source did not change
 mutate() {
@@ -668,6 +725,12 @@ wmut 4-narrow-if step-if "re.sub(r\"(- id: kb-archive\n        if: \\\$\{\{ !can
 wmut 5-second-run token-elsewhere "s.replace('      - id: adr-ordinals\n', '      - id: kb-archive-2\n        if: \${{ !cancelled() }}\n        name: again\n        env:\n          GH_TOKEN: \${{ github.token }}\n        run: bash scripts/ci-kb-archive-gate.sh\n\n      - id: adr-ordinals\n', 1)"
 wmut 5-token-other-name token-elsewhere "s.replace('      - id: adr-ordinals\n', '      - id: adr-ordinals\n        env:\n          API_TOKEN: \${{ github.token }}\n', 1)"
 wmut 5-token-quoted token-elsewhere "s.replace('      - id: adr-ordinals\n', '      - id: adr-ordinals\n        env:\n          API_TOKEN: \${{ format(\'}}{0}\', github.token) }}\n', 1)"
+wmut 5-token-multiline token-elsewhere "s.replace('      - id: adr-ordinals\n', '      - id: adr-ordinals\n        env:\n          A: |-\n            \${{\n            github.token\n            }}\n', 1)"
+wmut 5-secrets-multiline token-elsewhere "s.replace('      - id: adr-ordinals\n', '      - id: adr-ordinals\n        env:\n          A: |-\n            \${{\n            secrets.X\n            }}\n', 1)"
+wmut 5-whole-context token-elsewhere "s.replace('      - id: adr-ordinals\n', '      - id: adr-ordinals\n        env:\n          A: \${{ toJSON(true && github) }}\n', 1)"
+wmut 5-indexed token-elsewhere "s.replace('      - id: adr-ordinals\n', '      - id: adr-ordinals\n        env:\n          A: \${{ github[\'token\'] }}\n', 1)"
+wmut 5-second-checkout step-uses "s.replace('      - id: adr-ordinals\n', '      - uses: Actions/Checkout@v4\n      - id: adr-ordinals\n', 1)"
+wmut 5-other-action step-uses "s.replace('      - id: adr-ordinals\n', '      - uses: actions/github-script@v7\n      - id: adr-ordinals\n', 1)"
 wmut 5-token-case token-elsewhere "s.replace('      - id: adr-ordinals\n', '      - id: adr-ordinals\n        env:\n          API_TOKEN: \${{ GitHub.Token }}\n', 1)"
 wmut 5-all-secrets token-elsewhere "s.replace('      - id: adr-ordinals\n', '      - id: adr-ordinals\n        env:\n          ALL: \${{ toJSON(secrets) }}\n', 1)"
 wmut 5-persist-credentials checkout-credentials "(lambda p: p[0] + p[1] + p[2].replace('          persist-credentials: false', '          persist-credentials: true', 1))(s.partition('\n  guards-ruleset:\n'))"
@@ -680,7 +743,7 @@ wmut 7-draft-remapped step-env "s.replace('PR_DRAFT: \${{ github.event.pull_requ
 wmut job-if job-if "s.replace('  guards-ruleset:\n', '  guards-ruleset:\n    if: \${{ false }}\n', 1)"
 wmut permissions-widened permissions "re.sub(r'(  guards-ruleset:\n(?:    [^\n]*\n)*?      pull-requests: )read', r'\1write', s)"
 # must-PASS: an unrelated extra member step does not trip the checker
-mutate "$WORKFLOW" "$WORK/wf-extra.yml" "s.replace('      - id: adr-ordinals\n', '      - id: extra\n        if: \${{ !cancelled() }}\n        name: extra\n        run: bash scripts/lint-secrets.sh\n\n      - id: adr-ordinals\n', 1)"
+mutate "$WORKFLOW" "$WORK/wf-extra.yml" "s.replace('      - id: adr-ordinals\n', '      - id: extra\n        if: \${{ !cancelled() && github.head_ref != \'secrets\' }}\n        name: extra\n        run: bash scripts/lint-secrets.sh\n\n      - id: adr-ordinals\n', 1)"
 verdict $? "F must-pass mutation landed"
 F_OUT="$(wiring "$WORK/wf-extra.yml")"; verdict $? "F must-pass: an unrelated extra step" "$F_OUT"
 
@@ -823,8 +886,8 @@ g "$SW" checkout -q -f main
 
 # ─── accounting, floor, verdict ──────────────────────────────────────────────────────────────────
 if [ "$((PASS + FAIL))" -ne "$TOTAL" ]; then printf 'kb-archive selftest FAILED: PASS %d + FAIL %d != TOTAL %d\n' "$PASS" "$FAIL" "$TOTAL" >&2; exit 1; fi
-# The actual row count (341) minus two; it stays on the line directly above the `if` (guard-vacuity-floor.test.sh binds it).
-MIN_ROWS=339
+# The actual row count (375) minus two; it stays on the line directly above the `if` (guard-vacuity-floor.test.sh binds it).
+MIN_ROWS=373
 if [ "$TOTAL" -lt "$MIN_ROWS" ]; then
   printf 'kb-archive selftest FAILED: anti-vacuity floor: only %d rows ran (minimum %d)\n' "$TOTAL" "$MIN_ROWS" >&2
   exit 1

@@ -1219,7 +1219,8 @@ rejected: the set of spellings is open. The required umbrella `guards-ruleset` n
   1. A ruleset bypass actor using raw `--admin` or the UI is not bound.
   2. A PR that edits the check, the program of an earlier step, or `scripts/lib/umbrella-member.sh` is judged by its own
      copy, and a new workflow file whose job is named `guards-ruleset` posts a second context of that name (the umbrella
-     lint does not look for one; `probe-merge-group-coverage.sh` in the `test` check does, but the PR's own copy of it runs). CODEOWNERS routes review and does not enforce it; `admin-merge-ready.sh` refuses edits under
+     lint does not look for one; `probe-merge-group-coverage.sh` in the `test` check catches a literal duplicate name, not one built by an
+     expression, and the PR's own copy of it runs). CODEOWNERS routes review and does not enforce it; `admin-merge-ready.sh` refuses edits under
      `.github/workflows/` and `.github/actions/`, not under `scripts/`.
   3. A label added after the `merge_group` build ran is not seen (dequeue and requeue), nor is one removed after an
      exempt build. The label is not bound to a sha: live rows pushed after labelling stay exempt.
