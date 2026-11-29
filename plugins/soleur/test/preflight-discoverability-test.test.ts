@@ -3161,7 +3161,12 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // (`bash scripts/followthroughs/machinery-drain-actor-gate-13122.sh`) reads GitHub Actions per-step logs through
   // `gh api` with GH_TOKEN actions:read. NO SUBSTITUTE: the step-log endpoint returned HTTP 403 unauthenticated in
   // live validation, so no unauthenticated probe verifies the same property. Genuine.
-  const BASELINE_DECLARED_PROBES = 102;
+  // 102 -> 103 on 2026-11-29 (#13113, PR #13154 bastion heartbeat): the new entry is
+  // `2026-11-29-feat-bastion-better-stack-heartbeat-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`arm-heartbeats.sh --status
+  // soleur-bastion-prd`) reads one monitor through the Better Stack API with BETTERSTACK_API_TOKEN_READONLY.
+  // NO SUBSTITUTE: a heartbeat's live state has no unauthenticated read. Genuine.
+  const BASELINE_DECLARED_PROBES = 103;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");

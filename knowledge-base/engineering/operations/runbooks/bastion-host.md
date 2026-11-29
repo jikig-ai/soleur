@@ -1,7 +1,7 @@
 # Runbook — the dedicated bastion (`soleur-bastion`)
 
-ADR-327 steps 2a (#12866) and 2b (#12879). The design and its residuals are in the ADR-327 addenda of
-2026-11-18 and 2026-11-28; this page holds only the acts.
+ADR-327 steps 2a (#12866) and 2b (#12879), and the heartbeat (#13113). The design and its residuals are in the
+ADR-327 addenda of 2026-11-18, 2026-11-28 and 2026-11-29; this page holds only the acts.
 
 - **Birth route:** `apply-web-platform-infra.yml`, `apply_target=bastion-host-create`, `confirm=BIRTH-bastion`.
 - **Replace route:** `apply-web-platform-infra.yml`, `apply_target=bastion-host-replace`, `confirm=REPLACE-bastion`, `expected_bastion_server_id=<the live id>` (or `none` to recover a lost server). See "Replacing the bastion".
@@ -9,7 +9,7 @@ ADR-327 steps 2a (#12866) and 2b (#12879). The design and its residuals are in t
 - **Resource list:** `tests/scripts/lib/bastion-resources.txt`. The job `-target`s exactly this list, and the birth gate admits nothing else.
 - **Cost:** EUR 5.99 per month (cx23 plus its primary IPv4). The owner's go on the real birth accepts it.
 - **State:** born 2026-11-28 (run 46196464336, verdict=ready). Never dispatch a second birth while it exists. If a plan wants to create it again, stop and take it to the owner ("Per-merge `host_creates` HALT" below). The one exception is the replace route's recovery arm, after a replace whose destroy landed ("Recovering a failed replace" below).
-- **Once born:** no role. sshd is masked and nothing dials it. Egress is DNS to the Hetzner resolvers, DHCP requests for `systemd-network`, NTP for `systemd-timesync`, the metadata endpoint for root, and tcp/443 to the apt mirrors and Sentry ingest for root and `_apt`. Nothing else leaves the host, and no private address is reachable. The sshd drop-in (for step 3) refuses root login and every forwarding but TCP. It has no heartbeat until #13113.
+- **Once born:** no role. sshd is masked and nothing dials it. Egress is DNS to the Hetzner resolvers, DHCP requests for `systemd-network`, NTP for `systemd-timesync`, the metadata endpoint for root, and tcp/443 to the apt mirrors, Sentry ingest and `uptime.betterstack.com` for root and `_apt`. Nothing else leaves the host, and no private address is reachable. The sshd drop-in (for step 3) refuses root login and every forwarding but TCP. Its heartbeat is not armed until D4 ("Heartbeat" below).
 
 ## Birth
 
@@ -128,6 +128,56 @@ After a failure, the run summary prints a `next dispatch` line. It is computed f
 - **Cancelled mid-run.** If the apply was reached and verify did not pass, the cancel step powers off the replacement, never a pre-apply server. Read the summary's power-off line before any re-dispatch.
 - **The API shows a server but state holds none.** The summary prints no command, and every pin is refused. Stop and take it to the owner (#13117). If the host key and the firewall are still in state, the key is not lost: this is an apply cut off before its state write, not the "Lost state" section above. Boot-verify reads no state, so a replace command in the run log's recovery line does not apply here.
 - **Lost state with a live server, or a key rotation.** Both are refused: #13117 and #13116 (see the sections above).
+
+## Heartbeat
+
+`soleur-bastion-prd` (#13113). A 60 s timer (`bastion-heartbeat.timer`) beats while the egress allowlist was refreshed within 2700 s. The monitor is created paused by the per-merge apply; nothing pages until D4 arms it. Period 60 s, grace 1200 s: silence pages the owner by email about 21 minutes after the last beat.
+
+**Delivery, in order.** D1a, D2, D3 and D4 each need the owner's typed go naming the exact command.
+
+| Step | Act |
+| --- | --- |
+| D1 | Agent, read-only: the status form below prints exactly one match with `paused=true`. Judge by this, not by the apply run's colour. Two matches: stop, the owner decides. |
+| D1a | Only if D1 printed none: `gh workflow run apply-web-platform-infra.yml -f apply_target=manual-rerun -f reason='create soleur-bastion-prd (#13113)'`, then D1 again. |
+| D1b | Agent, read-only: the boot evidence of "Pre-birth boot evidence" above, at D2's commit. Redo D1b and D2 if main moves before D3. |
+| D2 | `gh workflow run apply-web-platform-infra.yml -f apply_target=bastion-host-replace -f confirm=REPLACE-bastion -f expected_bastion_server_id=<live id> -f plan_only=true -f reason='bastion heartbeat rehearsal (#13113)'` |
+| D3 | The same command with `-f plan_only=false`, at D2's commit, quoting D2's run id in `reason`. Not READY: no D4; follow "Recovering a failed replace". |
+| D4 | After READY: the status form again for the id, then the arm form. `outcome=armed` and then `status=up` are the ping proof. Warn the owner first: a `/fail` during the 150 s poll emails before the rollback. |
+| D5 | Agent: the record PR. It drops `arming_pending`, updates the state lines and closes #13113. |
+
+**No bastion dispatch before D1 reads one match.** Between the merge and D1, a bastion plan shows the heartbeat as a create and the gate refuses it; nothing is destroyed. #12879's AC13 rehearsal belongs to its own session: it is safe before the merge or after D1, and is refused harmlessly in between.
+
+Run both forms from a clean detached worktree at D2's commit, in a clean shell, with no apply in flight. Give the arm form a 300 s timeout.
+
+```bash
+doppler run --no-fallback --only-secrets BETTERSTACK_API_TOKEN_READONLY -p soleur -c prd_terraform -- \
+  env -u SHELLOPTS -u BASH_ENV -u BASHOPTS bash --noprofile --norc -c \
+  'BS_TOKEN="$BETTERSTACK_API_TOKEN_READONLY" exec bash apps/web-platform/infra/arm-heartbeats.sh --status soleur-bastion-prd'
+doppler run --no-fallback --only-secrets BETTERSTACK_API_TOKEN -p soleur -c prd_terraform -- \
+  env -u SHELLOPTS -u BASH_ENV -u BASHOPTS bash --noprofile --norc -c \
+  'ARMED_UNCONFIRMED="$HOME/.arm-one-books" BS_TOKEN="$BETTERSTACK_API_TOKEN" exec bash apps/web-platform/infra/arm-heartbeats.sh --arm-one soleur-bastion-prd --id <id from status>'
+```
+
+**D4 outcomes.**
+
+- `armed`: done.
+- `rolled-back`: no beat arrived. The monitor is paused again and nothing pages. Read the cause: `doppler run -p soleur -c prd -- scripts/sentry-issue.sh --host-events soleur-bastion --stage heartbeat_first_beat --start <D3 start> --end <now>` (UTC, `YYYY-MM-DDTHH:MM:SS`). The detail's `ExecMainStatus` names it: 101 the env file is unreadable, 102 the URL has the wrong shape, 103/104/105 a 3xx/4xx/5xx answer, 106 no egress stamp yet, 107 any other answer, 200 to 243 a systemd sandbox fault, anything else curl's own exit code. Zero rows means the first beat passed, or the event was not delivered, or the beat failed after boot.
+- `live-not-up`, `unpause-unknown`, `rollback-failed`: the monitor may be live. Run the status form first, then follow the recovery text in `git-data-luks-cutover-5274.md`.
+
+**A plan refused on the heartbeat.** Both gates require `betteruptime_heartbeat.bastion` to be exactly `no-op`. The remedy: run the per-merge apply until this address plans no-op, then re-dispatch. With `betterstack_paid_tier` true, a pending change on `betteruptime_policy.inngest` refuses bastion plans the same way. A bastion plan now reads the Better Stack API, so an outage of that API stops the plan (nothing is destroyed).
+
+**A replace of an armed bastion pages after 21 minutes** if the new host is not beating by then. A persisting incident means boot-verify powered the host off.
+
+**Triage of an absence page (no SSH; the host has no inbound path).**
+
+1. Hetzner `GET /v1/servers?name=soleur-bastion`: its status, then its network metrics. `off` means boot-verify or a person stopped it.
+2. Sentry boot events for `soleur-bastion` (`scripts/sentry-issue.sh --host-events soleur-bastion`): an unplanned reboot shows a new boot trail.
+3. Running, with traffic, no new events: the beat or its path failed (timer, DNS, or an address the frozen set no longer holds). These look the same from outside.
+4. The exit in every case is the replace route.
+
+A `/fail` incident with `reason=egress_refresh_stale` means the host is up and its allowlist refresh has failed for 45 minutes; a persisting one also ends in a replace.
+
+**Recreate the monitor if its URL appears in a log.** The URL is a credential: whoever holds it can send false beats. On the host it is in a root-only 0600 file and in `user_data`.
 
 ## First-boot window
 

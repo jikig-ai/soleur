@@ -15,6 +15,9 @@
 #
 # EVERY HOSTNAME CITES ITS CONSUMER ON THE BASTION (`soleur-egress: <unit or file>`); bastion.test.sh
 # rejects an uncited row and a citation the render does not install.
+#
+# NOT an exfiltration boundary: the archive's and Better Stack's addresses are shared Cloudflare edges that
+# answer for other sites by SNI (ADR-327 addendum 2026-11-29).
 set -euo pipefail
 
 ENV_FILE="${BASTION_EGRESS_ENV:-/etc/soleur/bastion-egress.env}"

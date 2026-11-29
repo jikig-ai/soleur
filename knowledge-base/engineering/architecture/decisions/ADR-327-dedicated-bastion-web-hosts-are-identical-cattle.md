@@ -196,3 +196,28 @@ real bastion, the PR and its commits say `Ref #12879`, not a closing keyword. Th
 - **Step 3 is gated on #13113 (the heartbeat).** Giving the bastion a consumer is blocked until #13113
   ships its heartbeat. A bastion that something dials but that nothing monitors would fail silently, so the
   heartbeat comes before the first consumer, not after.
+
+## Addendum — 2026-11-29 (#13113, the heartbeat)
+
+The bastion gets a Better Stack heartbeat, `soleur-bastion-prd`. Status: adopting, until the monitor
+is armed (runbook D4). It is built in one PR and delivered in owner-gated steps after it merges. The plan is `knowledge-base/project/plans/2026-11-29-feat-bastion-better-stack-heartbeat-plan.md`.
+
+- **The monitor is not a bastion resource.** `betteruptime_heartbeat.bastion` lives in `uptime-alerts.tf`. The per-merge
+  apply creates it, paused. `bastion-resources.txt` is not widened: the monitor's URL is read by the bastion's user data,
+  so it appears in a bastion plan only as an upstream address, and it must plan `no-op` there. Any other action on it is
+  refused by both bastion gates. So the per-merge apply runs first, and the bastion plan second.
+- **What a beat means.** A 60 s timer beats only while the egress allowlist was loaded within the last 2700 s of uptime.
+  An older stamp sends `/fail` with `reason=egress_refresh_stale`. A missing stamp in the first 2700 s sends nothing.
+  Silence for `period` 60 s plus `grace` 1200 s pages about 21 minutes after the last beat. The stamp is in
+  `/proc/uptime` seconds, so a clock step cannot fake it.
+- **What it cannot tell apart.** `/fail` uses the path it reports on. If DNS is gone, or the frozen address set no longer
+  holds the vendor's address, the beat stops and the page reads the same as a dead host.
+- **The vendor's name is a mandatory allowlist row.** A lookup that fails keeps the previous set, as for every other row.
+  At first boot it stops the boot at `egress_load`, as losing Sentry's name already does. An HTTP outage of the vendor
+  stops nothing: the first beat only warns (`heartbeat_first_beat`).
+- **The egress set is not an exfiltration boundary.** The vendor's and the archive's addresses are shared Cloudflare edges
+  that answer for other sites by SNI (measured 2026-11-29). #12867 must treat bastion egress as Cloudflare-wide.
+- **No log shipper and no kernel marker yet.** The shared ingest token fails ADR-198 leg 3. `logtail_source.token` is not
+  marked sensitive by the provider, and this repository's plan output is public (ADR-218, #8124). The marker is #13157,
+  which must land before step 3 (#12867) gives the bastion a consumer.
+- **Step 3 must revisit `grace`.** 21 minutes is acceptable only while nothing dials the bastion.
