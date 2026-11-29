@@ -13,6 +13,7 @@ import {
   type ApprovalRpcClient,
 } from "@/server/approval/service";
 import { decideApproval } from "@/server/approval/decide";
+import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import { APPROVAL_ID, CONVERSATION_ID, OTHER_CONVERSATION_ID, USER_ID, WORKSPACE_ID } from "./fixtures";
 
 const HASH = "a".repeat(64);
@@ -85,6 +86,12 @@ describe("status machine (mirrors the write-once trigger in migration 180; SQL p
 });
 
 describe("createApprovalRequest", () => {
+  it.each([CREDENTIAL_VEND_TOOL, "mcp__soleur_platform__unknown", ""])("a name that is not a tool-call approval name (%j) is refused before any RPC", async (toolName) => {
+    const { c, calls } = client(() => ({ data: CREATE_OK }));
+    await expect(createApprovalRequest(c, { ...createParams, toolName })).rejects.toMatchObject({ name: "ApprovalServiceError", code: "unsupported_tool" });
+    expect(calls).toHaveLength(0);
+  });
+
   it("passes the bound hash and canonical action and returns the row, created flag and request count", async () => {
     const { c, calls } = client(() => ({ data: CREATE_OK }));
     const r = await createApprovalRequest(c, createParams);
