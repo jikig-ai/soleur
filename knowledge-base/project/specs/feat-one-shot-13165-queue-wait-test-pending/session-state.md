@@ -24,3 +24,18 @@ run_health_dir: .soleur/runs/feat-one-shot-13165-queue-wait-test-pending-2026112
 ## Operator Constraints
 
 - constraint: This edits plugins/soleur/, so the merge can deploy: re-read deploy pins right before arming.
+
+## Review Phase
+- Panel: 9 of 9 seats on 291f8d40fb; fix round: 5 of 5 seats on f7816be05a; one verification pass on a8e97ab4ec, its findings re-read by the same seat on ccb75bbf41. No P1. No scope-outs filed.
+- Local affected gate on ccb75bbf41: rc 6 (budget-deferred): 77 suites passed, 4 killed on budget (exit 143), none failed, host load above 100. Not a pass: CI's ready battery is the authoritative gate.
+
+| raw finding | canonical defect key | reporting seat(s) | fix commit |
+|---|---|---|---|
+| `@(pending-full\|no-run)` inside `$(...)` | bash 3.2 cannot parse the fence | pattern-recognition-specialist | f7816be05a |
+| expiry text and the red-`test` guidance after `no-run` | dequeue guidance did not know the `no-run` expiry | agent-native-reviewer, architecture-strategist, pattern-recognition-specialist | f7816be05a, a8e97ab4ec, ccb75bbf41 |
+| two mutants of the row predicate and `nrun` scope survived | missing V rows | test-design-reviewer | f7816be05a (V14, V15, V16) |
+| V16 sampled one state | missing V rows | test-design-reviewer | a8e97ab4ec |
+| row set not pinned | missing V rows | test-design-reviewer | f7816be05a |
+| 11th-tick, expiry-sync and ADR-270 sentences | prose broader than the fence | code-quality-analyst, pattern-recognition-specialist, agent-native-reviewer, architecture-strategist | f7816be05a, a8e97ab4ec |
+| triage recovery line and file list | half-swept sentence | code-quality-analyst (verifier) | ccb75bbf41 |
+| resolver reads without retry or time limit | not fixed: predates this PR, V6 pins the fail direction | performance-oracle | none |
