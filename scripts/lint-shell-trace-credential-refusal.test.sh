@@ -287,6 +287,10 @@ print(m.excluded(sys.argv[1]))" "$1"; }
   && pass "unreadable gate path falls back to EXCLUDED (fail-closed carve-out)" \
   || fail "an unreadable gate path must not be carved in"
 
+[ "$(_pred apps/web-platform/infra/ci-deploy-test-07-relay-hostkey-footer.sh)" = "True" ] \
+  && pass "ci-deploy sourced fragments stay excluded as test-suite bytes (ADR-324)" \
+  || fail "a ci-deploy fragment must inherit the monolith's test-suite exclusion"
+
 # --- --write-baseline must never write a TRUNCATED population ----------------
 _bl="$REPO_ROOT/scripts/lint-shell-trace-credential-refusal.baseline.txt"
 _before="$(md5sum "$_bl" | cut -d" " -f1)"

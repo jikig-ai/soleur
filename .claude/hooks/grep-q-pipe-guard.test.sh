@@ -2315,8 +2315,10 @@ BEGIN {
   nw = split("timeout env command nice stdbuf exec builtin", wl, " "); for (i = 1; i <= nw; i++) WRAP[wl[i]] = 1
   JOINCAP = 50   # a logical line joins at most this many further lines...
   JOINBYTES = 8192   # ...and stops growing once it is this long: the first JOINBYTES bytes and what is joined after them (the text joined since the last squeeze, up to JOINBYTES, then only the newest line) are read, the text between is not (squeeze)
-  # #13099: one suite split over sourced fragments. A fragment is not an owner of its own: its tokens, stubs, sourced names and pipefail token are the tokens of the driver that sources it
-  FRAGRE = "^tests/scripts/argv-bearer-sweep/[^/]*\\.sh$"; FRAGOWN = "tests/scripts/test-argv-bearer-sweep.sh"
+  # #13099: a suite split over sourced fragments. A fragment is not an owner of its own: its tokens, stubs, sourced names and pipefail token are the tokens of the driver that sources it
+  ARGV_FRAGRE = "^tests/scripts/argv-bearer-sweep/[^/]*\\.sh$"; ARGV_FRAGOWN = "tests/scripts/test-argv-bearer-sweep.sh"
+  # Same layout for the ci-deploy battery, except the fragments live beside the driver outside a test-shaped directory.
+  CIDEP_FRAGRE = "^apps/web-platform/infra/ci-deploy-test-[0-9][^/]*\\.sh$"; CIDEP_FRAGOWN = "apps/web-platform/infra/ci-deploy.test.sh"
   UNWRAPCAP = 200   # the characters after a bar that unwrap reads: a wrapper chain longer than this names no verb
 }
 function base(p) { sub(/^.*\//, "", p); return p }
@@ -2477,10 +2479,14 @@ function stubbed(t, w,   r, b, c) {
 }
 NR == FNR { b = base($0); bc[b]++; bp[b] = $0; next }
 FNR == 1 {
-  flush(); fin(); file = FILENAME; own = (file ~ FRAGRE) ? FRAGOWN : file
-  isnt = (file ~ NTEXT && file !~ TESTISH)
+  flush(); fin(); file = FILENAME
+  isfrag = (file ~ ARGV_FRAGRE || file ~ CIDEP_FRAGRE)
+  own = file
+  if (file ~ ARGV_FRAGRE) own = ARGV_FRAGOWN
+  else if (file ~ CIDEP_FRAGRE) own = CIDEP_FRAGOWN
+  isnt = (file ~ NTEXT && file !~ TESTISH && !isfrag)
   iss = (file ~ /\.sh$/)
-  ist = (iss && file ~ TESTSHAPE && file !~ /^knowledge-base\// && file !~ /\/fixtures\//)
+  ist = (iss && (file ~ TESTSHAPE || isfrag) && file !~ /^knowledge-base\// && file !~ /\/fixtures\//)
   isy = (file ~ /\.(yml|yaml)$/)
   pf = 0; nc = 0; nlp = 0; lact = 0
   if (ist && own == file) tl[++nt] = file
@@ -3093,6 +3099,17 @@ pj_frag_on="$(pj_frag fxprod.sh tests/scripts/test-argv-bearer-sweep.sh tests/sc
 pj_frag_off="$(pj_frag fxprod.sh tests/scripts/test-argv-bearer-sweep.sh tests/scripts/other-sweep/01-a.sh tests/scripts/other-sweep/02-b.sh)"
 [[ "$pj_frag_on" == $'tests/scripts/test-argv-bearer-sweep.sh\tcurl\tfxprod.sh' && -z "$pj_frag_off" ]] \
   || sweep_probe_fail+=("derivation-fragment-alias: the split suite derived [${pj_frag_on:-nothing}] (want the one driver-owned curl triple) and a directory outside the alias derived [${pj_frag_off:-nothing}] (want nothing)")
+# ci-deploy's fragments are the second layout: beside the driver in apps/web-platform/infra, where the basename alone is not test-shaped.
+mkdir -p "$probe/pjfrag/apps/web-platform/infra" "$probe/pjfrag/apps/web-platform/infra-other"
+printf 'source apps/web-platform/infra/ci-deploy-test-01-a.sh\nsource apps/web-platform/infra/ci-deploy-test-02-b.sh\n' > "$probe/pjfrag/apps/web-platform/infra/ci-deploy.test.sh"
+for _d in infra infra-other; do
+  printf '. fxprod.sh\n' > "$probe/pjfrag/apps/web-platform/$_d/ci-deploy-test-01-a.sh"
+  printf 'set -o pipefail\ncurl() { :; }\n' > "$probe/pjfrag/apps/web-platform/$_d/ci-deploy-test-02-b.sh"
+done
+pj_cidep_on="$(pj_frag fxprod.sh apps/web-platform/infra/ci-deploy.test.sh apps/web-platform/infra/ci-deploy-test-01-a.sh apps/web-platform/infra/ci-deploy-test-02-b.sh)"
+pj_cidep_off="$(pj_frag fxprod.sh apps/web-platform/infra/ci-deploy.test.sh apps/web-platform/infra-other/ci-deploy-test-01-a.sh apps/web-platform/infra-other/ci-deploy-test-02-b.sh)"
+[[ "$pj_cidep_on" == $'apps/web-platform/infra/ci-deploy.test.sh\tcurl\tfxprod.sh' && -z "$pj_cidep_off" ]] \
+  || sweep_probe_fail+=("derivation-cideploy-fragment-alias: the split suite derived [${pj_cidep_on:-nothing}] (want the one driver-owned curl triple) and a directory outside the alias derived [${pj_cidep_off:-nothing}] (want nothing)")
 [[ -z "$pj_dfail" ]] \
   || sweep_probe_fail+=("derivation-fixtures: ${#PJ_CASES[@]} cases through pj_derive; failed: $pj_dfail")
 # GUARD 3, the row checks and the triple pin driven with fixtures that must make each verdict print (a verdict neutered to a no-op, or a loop
@@ -3480,7 +3497,7 @@ ps_priv=no; [[ "$ps_lin" == *PATTERN* ]] && ps_priv=yes
 # of checks (the pin's own line included); comment lines are excluded, so rewording a comment can neither hide a deletion nor trip the pin,
 # and the append is counted only where an `||` or `&&` operator immediately precedes it, so a bare tail with no operator cannot stand in for
 # a deleted check (a decoy that fabricates a whole `|| sweep_probe_fail+=(` line is an edit of the probe itself, which review reads).
-SWEEP_PROBE_CHECKS=82
+SWEEP_PROBE_CHECKS=83
 probe_checks=$(grep -cE '(\|\||&&)[[:space:]]+sweep_probe_fail\+=\(' <<<"$_code" || true)
 [[ "$probe_checks" == "$SWEEP_PROBE_CHECKS" ]] \
   || sweep_probe_fail+=("probe-count: this probe carries ${probe_checks:-<err>} checks, pinned at $SWEEP_PROBE_CHECKS — a deleted check cannot fail, so restore it or, if you ADDED one, raise SWEEP_PROBE_CHECKS")
