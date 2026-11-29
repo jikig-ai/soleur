@@ -200,6 +200,7 @@ any load-balancing object already exists on the new account is unverified until 
 - **Cost.** The Cost Impacts line "Load Balancing (about $5/mo base) is deferred" is superseded: it is bought, 5.00 a month in
   the ledger, plus $0.50 per 500k DNS queries over the included 500k.
 - **Consequences line above ("loses load-balancer steering while LB is gated off").** It holds until `ga-overlay` runs, and
-  after it too while web-2 is drained: web-1 takes every request until the serve arm (#12986).
+  after it too while web-2 is drained: weight 0 is documented as no pool traffic, with the undocumented paths named in the
+  ADR-068 addendum of this date. Serving web-2 is #12986.
 
 The sequence is in `cf-lb-a-record-gaplessness-verify.md`, "Fresh create on the Soleur account".

@@ -117,7 +117,7 @@ con() { # con <expr> [terraform -var args...] -> stdout of console (JSON-encoded
 }
 con 'jsonencode(local.web_lb_weights)';                  eq "console: default pool weights (web-1 1, web-2 0 = drained by default)" "$CON_OUT" '"{\"web-1\":1,\"web-2\":0}"'
 con 'jsonencode(local.web_lb_weights)' -var web2_lb_weight=1; eq "console: an explicit 1 serves web-2 (the serve arm's value)" "$CON_OUT" '"{\"web-1\":1,\"web-2\":1}"'
-con 'jsonencode(local.web_lb_weights)' -var web2_lb_weight=0; eq "console: the drain act still lands on web-2" "$CON_OUT" '"{\"web-1\":1,\"web-2\":0}"'
+con 'jsonencode(local.web_lb_weights)' -var web2_lb_weight=0; eq "console: an explicit 0 drains web-2 (the row above shows the input is read)" "$CON_OUT" '"{\"web-1\":1,\"web-2\":0}"'
 con 'local.derived_ips';                       eq "console: derived web IP list" "$CON_OUT" '"10.0.1.10,10.0.1.11"'
 DERIVED_IPS="$(printf '%s' "$CON_OUT" | tr -d '"')"
 con 'local.jump_ip';                           eq "console: the jump host is web-1 (unchanged)" "$CON_OUT" '"10.0.1.10"'

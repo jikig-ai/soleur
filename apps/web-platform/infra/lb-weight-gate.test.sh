@@ -689,11 +689,11 @@ rm -rf "$C3_TMP"
 # cloudflare-lb.tf feeds web-2's origin weight from var.web2_lb_weight so the cf-lb-overlay.yml
 # `ga-pool-update mode=serve` arm CAN succeed (a hard-coded 0 made the arm structurally unable to
 # flip). The invariants that keep this exactly as safe as the literal 0 was:
-#   V   the variable's DEFAULT is 0 (drained: live after the fresh create on the Soleur account, #12983) and it admits only {0,1};
+#   V   the variable's DEFAULT is 0 (drained: the shape the fresh create on the Soleur account lands, #12983) and it admits only {0,1};
 #   F   the only feeders in the whole tree are the two plan steps of cf-lb-overlay.yml: ga_pool_update
 #       (1 only when mode=serve, else an explicit 0) and ga_overlay (an explicit literal 0, so a fresh
 #       GA3 create stays drained); every other path (routine apply, drift plan, laptop plan) rides the
-#       default, which equals live (0 until a serve; a serve ends with a PR that sets it to 1);
+#       default (0 until a serve; a serve ends with a PR that sets it to 1);
 #   O   the serve value can only be planned AFTER the §(c) gate chain step passed (fail-closed
 #       step, `if: serve`, no continue-on-error), and the gate is evaluated on the SAME number
 #       that is planned (SOLEUR_WEB2_SERVING_WEIGHT=$WEB2_LB_WEIGHT);
@@ -769,7 +769,7 @@ c4_assert "C.4-F5: the plan step passes -var=web2_lb_weight from WEB2_LB_WEIGHT,
 f6_guard() { [[ "$(c4_nocomment "$1" | grep -o 'web2_lb_weight' | wc -l)" -eq 2 ]]; }
 c4_assert "C.4-F6: web2_lb_weight appears TWICE in the non-comment text of cf-lb-overlay.yml: the ga_pool_update plan step (\${WEB2_LB_WEIGHT}) and the ga_overlay plan step (literal 0); no other arm / job feeds it" \
   "$(f6_guard "$WF" && echo 1 || echo 0)"
-c4_assert "C.4-F7: no other workflow names web2_lb_weight (routine apply, drift and validation plans ride the default, 0 = drained = live)" \
+c4_assert "C.4-F7: no other workflow names web2_lb_weight (routine apply, drift and validation plans ride the default, 0 = drained)" \
   "$([[ -z "$(cd "$REPO_ROOT" && grep -lE 'web2_lb_weight|WEB2_LB_WEIGHT' .github/workflows/*.yml | grep -v 'cf-lb-overlay.yml')" ]] && echo 1 || echo 0)"
 
 # --- F8: ga_overlay (GA3 fresh create) passes an EXPLICIT web2_lb_weight=0 (#12363) ---------------------

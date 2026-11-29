@@ -6,7 +6,8 @@
 # cf-lb-a-record-gaplessness-verify.md (Verdict conditions 1-4, HARD BLOCKERS B1-B3).
 #
 # HARD BLOCKERS:
-#   B1 fallback_pool_id = web-1 pool (so a disabled LB degrades to web-1, not NXDOMAIN).
+#   B1 fallback_pool_id = this same pool (an unhealthy or unknown pool is still tried). A DISABLED LB falls
+#      back to the A record instead; a disabled pool does not.
 #   B2 web-2 is a gated pool member (weight = var.web2_lb_weight, default 0 = drained, #12983): a fresh
 #      GA3 create lands it drained by default AND by ga-overlay's explicit -var=web2_lb_weight=0. The 0→1
 #      flip is the ga-pool-update serve arm only, behind the §(c) gate chain + runtime-bind probe, and
@@ -16,6 +17,7 @@
 #
 # Zone plan is Free Website; Load Balancing is a separately-billed add-on (bought 2026-11-29 on the
 # Soleur account, 2 endpoints; expenses.md). Never add a third endpoint without a money decision.
+# All four resources are on since #12983 and counted, so every plan address carries [0] (cf-lb-overlay-gate.sh).
 # Applied via cf-lb-overlay.yml `ga-overlay` arm (R2 backend serializer; the parent
 # apply's -target allow-list deliberately excludes this trio) — never laptop-local apply.
 # UPDATE semantics ride the `ga-monitor-fix` / `ga-pool-update` arms (same gating).
@@ -47,10 +49,9 @@
 # SNI, so the handshake does not depend on it.
 #
 # Rollback is a revert PR plus the `ga-monitor-fix` arm (http/:80, graded by cf_lb_gate_ga_monitor_update).
-# Traffic is not at risk either way: web-1 serves (web-2 is drained at weight 0). If every origin reads down the B1 fallback is this same
-# pool; what Cloudflare does there with a weight-0 origin is not documented (ADR-068 addendum 2026-11-29).
+# web-2 is drained at weight 0. What that does not promise (in-pool retries, an all-unhealthy or cold pool) is in the
+# ADR-068 addendum 2026-11-29.
 resource "cloudflare_load_balancer_monitor" "web" {
-  # On since #12983 (bought 2026-11-29). Counted, so every plan address carries [0] (cf-lb-overlay-gate.sh).
   count = var.cf_load_balancing_enabled ? 1 : 0
 
   account_id       = var.cf_account_id
@@ -94,13 +95,12 @@ locals {
 }
 
 resource "cloudflare_load_balancer_pool" "web_1" {
-  # On since #12983 (bought 2026-11-29). Counted, so every plan address carries [0] (cf-lb-overlay-gate.sh).
   count = var.cf_load_balancing_enabled ? 1 : 0
 
   account_id    = var.cf_account_id
   name          = "web-1"
   check_regions = ["WEU"]
-  # Fallback to itself so a disabled LB degrades to web-1, never NXDOMAIN (B1).
+  # B1: the LB names this pool as its own fallback. A disabled LB falls back to the A record (dns.tf).
   # (fallback_pool_id is set on the LB resource below.)
 
   # B2: gated member — weight 0 means health is still checked but no traffic is routed
@@ -150,7 +150,6 @@ resource "cloudflare_load_balancer_pool" "web_1" {
 # `load_balancing_health_alert` IS in the account's available_alerts (unlike the
 # http_alert_* Enterprise types documented at uptime-alerts.tf).
 resource "cloudflare_notification_policy" "web_lb_health" {
-  # On since #12983 (bought 2026-11-29). Counted, so every plan address carries [0] (cf-lb-overlay-gate.sh).
   count = var.cf_load_balancing_enabled ? 1 : 0
 
   account_id  = var.cf_account_id
@@ -179,7 +178,6 @@ resource "cloudflare_notification_policy" "web_lb_health" {
 # The Load Balancer itself, overlaid on app.soleur.ai. The retained A record
 # (cloudflare_record.app in dns.tf) stays as the automatic fallback for a disabled LB.
 resource "cloudflare_load_balancer" "app" {
-  # On since #12983 (bought 2026-11-29). Counted, so every plan address carries [0] (cf-lb-overlay-gate.sh).
   count = var.cf_load_balancing_enabled ? 1 : 0
 
   zone_id = var.cf_zone_id
@@ -192,9 +190,9 @@ resource "cloudflare_load_balancer" "app" {
 
   session_affinity = "none"
 
-  # NOTE: this description is true for the fresh drained create (#12983) and becomes stale at a serve. Editing
-  # an attribute value plans a standing in-place LB update, so it changes together with an intended
-  # `ga-pool-update` apply (#12437).
+  # NOTE: the weight statement is true for the fresh drained create (#12983); the issue number in the value is
+  # stale (#12986 owns the serve). Editing an attribute value plans a standing in-place LB update, so it changes
+  # together with an intended `ga-pool-update` apply (#12437).
   description = "ADR-068 §(b) multi-host GA overlay (web-2 drained at weight 0 until the #6027 window flip)"
 }
 

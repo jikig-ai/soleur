@@ -53,8 +53,8 @@ auto-merge until epic #12931 step 6 is done or session soleur-5b (its owner) pos
 - **(B)** soleur-5b posts on #12931 that the timing is fine. soleur-5b answered on 2026-11-29 (#12931 comment
   7261294277): "Please hold #13169 until step 6 is green and the freeze has lifted". So (A) is the live condition. A later
   (B) post counts only if it states: the four LB creates it adds to every full-root plan (8/1/6 reads 12/1/6), the
-  release and deploy, the registry wake, and that this PR touches two step-6 invariant paths
-  (`apps/web-platform/infra`, `tests/scripts/lib`), so a merge before the step-6 dispatch restarts the reviewed drift run
+  release and deploy, the registry wake, and that this PR touches three step-6 invariant paths
+  (`apps/web-platform/infra`, `tests/scripts/lib`, `.github/workflows/apply-web-platform-infra.yml`), so a merge before the step-6 dispatch restarts the reviewed drift run
   and the owner's review.
 
 Mechanics, all required:
@@ -62,15 +62,20 @@ Mechanics, all required:
 1. PR #13169 stays a **draft**. `gh pr ready`, `gh pr merge` and `--auto` are not run by this pipeline. The ship phase
    stops at "draft, reviewed, green".
 2. The PR body's first line is `HOLD (#12931 step 6): do not mark ready, do not merge, do not arm auto-merge.`
-3. The squash body carries `[skip-web-platform-apply]` alone on its line (CTO F7). The routine apply has nothing to
-   apply for this PR, and an unskipped run would execute other pending items of the root.
+3. One branch commit carries `[skip-web-platform-apply]` alone on its line in its **body** (CTO F7, D10): the repository
+   squash setting is `COMMIT_MESSAGES`, so the PR body does not reach main. Check the commits, not the PR body:
+   `gh pr view 13169 --json commits --jq '.commits[].messageBody' | grep -cx '\[skip-web-platform-apply\]'` prints at least 1.
+   The routine apply has nothing to apply for this PR, and an unskipped run would execute other pending items of the root.
+   The PR also carries the `parked` label, and the required `secret-guards` check reds while it is there.
 4. Just before merge, re-read #12931's newest comments and the merge-freeze paragraph of
-   `cloudflare-account-migration.md`; a changed hold wins over this text.
+   `cloudflare-account-migration.md`; a changed hold wins over this text. Only after this re-read is `parked` removed.
 5. Pre-merge, read-only (CTO R7): the registry dispatcher's watermark (head of its last successful run on main) is a
    40-hex ancestor of main; its three render inputs (`cloud-init-registry.yml`, `zot-registry.tf`, `variables.tf`) do not
    differ between that watermark and main; this PR leaves `registry_server_type`, `registry_location` and
    `registry_volume_size` unchanged; no run is queued or active in `terraform-apply-web-platform-host`. After the merge
    the dispatcher run must log `deliver=false`. Read at plan time: `19bd251d05` to `8f894f3e10` no diff.
+
+Early-merge recovery: a revert PR before any dispatch is safe, because nothing was created (CTO D10).
 
 No `cf-lb-overlay.yml` dispatch happens before the hold lifts either: it applies the same root, and step 6's invariant
 is "no apply of this root".
@@ -151,20 +156,28 @@ monitor makes `app.soleur.ai` answer 5xx for every user, or places a chat turn o
 (#12910).
 
 **If this leaks, the user's data is exposed via:** no new exposure. Traffic already terminates at Cloudflare and dials the
-same origin over `strict` TLS. The one new reachability is a request placed on web-2, which holds no workspace data
-today; the failure is a stopped turn, not a disclosure.
+same origin over `strict` TLS. The one new reachability is a request placed on web-2. It holds no workspace data today, so
+the failure is not a disclosure, but it is more than a stopped turn: `provisionWorkspace` (the auth callback and
+`/api/workspace`) and `POST /api/repo/setup` write a workspace on the host that answers, with no host guard, so web-2 can end
+up holding a sole-copy tree while `repo_status` reads `ready` for every host.
 
 **Brand-survival threshold:** single-user incident
 
 Controls: web-2 weight 0 in the default, the dispatch `-var` and the grader; B1 fallback to the same pool; the retained
 A record; the 90-sample continuity check; the reviewer-gated environment; the
-abort lever is a disable of the LB (seconds, A record serves).
+abort lever is a disable of the LB (seconds, A record serves); and the `new-sessions-paused` window of the runbook, which
+gates chat, repo setup and repo create, but not the auth callback, `/api/workspace`, live sessions or a fail-open flag read
+(CTO D8).
 
 Residuals, stated (CPO):
 
 - **Cold or all-unhealthy pool.** Every fresh create starts with unknown health, and B1 then uses the fallback pool, which
   holds both origins. What Cloudflare does with a weight-0 endpoint there, or when it is the only healthy one, is not
-  documented. A turn could reach web-2 and self-stop.
+  documented. A request could reach web-2.
+- **In-pool retries (CTO D1).** Cloudflare's zero-downtime failover retries one request on 521, 522, 523, 525 or 526 to
+  another healthy endpoint of the pool without mentioning weight (unverified), so a web-1 release may send requests to web-2.
+  The runbook samples one release before the quiet window is lifted. One release is weak evidence; a sustained web-1 outage
+  stays a residual, and that page means disable the LB.
 - **False green.** The 90 samples and `/health` do not identify the host; web-2 can answer 200. Step 5 therefore includes
   a completed authenticated chat turn shown to have run on web-1.
 - **Live streams.** Continuity samples short GETs. Step 4 holds one stream or WebSocket open across the dispatch.
@@ -256,7 +269,7 @@ Tests first in each phase (`cq-write-failing-tests-before`).
    absent or unparseable rc 3.
 2. `ga-lb-pool-soak-6027.sh`: after the LB gate and before the first network call, NOT YET (2) unless `CF_ACCOUNT_ID`
    equals `66d4f93f7397f196544e9fe84c3557c2`, and NOT YET when the derived deploy anchor is earlier than
-   2026-11-29T00:00:00Z, compared with `10#` so a leading zero cannot fall through. After the pool read, project
+   2026-11-29T00:00:00Z, and the anchor is refused unless it matches `^(0|[1-9][0-9]{0,9})$`, so a leading zero cannot fall through. After the pool read, project
    `created_on` with the id: later than the anchor is NOT YET (2), absent or unparseable is TRANSIENT (3) (CTO R4; the
    field on the new account is unverified). Header and RETIREMENT comments updated. Keep the early gates' order (under
    `env -i` it still exits TRANSIENT first: `argv-bearer-sweep/01-controls-*` pins that).
@@ -457,7 +470,7 @@ Must-PASS: each of the four GA arms, including `ga-monitor-fix`.
 | 6a | drained pool update without an LB create | RED |
 | 6b | hot pool update beside an LB create | RED |
 | 6c | LB `session_affinity` cookie; pool `enabled` false; monitor `allow_insecure` true | RED (one row each) |
-| 6d | foreign `default_pool_ids` or `fallback_pool_id`; a known id while the pool is a create; an id absent without `after_unknown` | RED (one row each) |
+| 6d | foreign `default_pool_ids` or `fallback_pool_id`; a known id while the pool is a create; an id absent without `after_unknown`. Note: the provider (4.52.7) emits the whole `default_pool_ids` list as unknown when one element is, so the plan cannot show a foreign literal beside the pool id; the configuration references and the exact HCL pin cover it (CTO D2) | RED (one row each) |
 | 7 | `web2_lb_weight` default back to 1 | RED (C.4-V2 and the tftest default row) |
 
 Must-PASS: LB-only create beside a drained no-op pool (the partial-apply re-dispatch); LB create beside a drained pool update after a web-2 IP change, including a `1 -> 0` update.
@@ -479,7 +492,7 @@ Must-PASS: LB-only create beside a drained no-op pool (the partial-apply re-disp
 | 5 | harness: the stub `curl` never recorded | RED (the compliant row asserts a URL holding the new account id) |
 | 6 | `created_on` comparison deleted, or absent treated as old | RED |
 | 7 | harness: the `date` shim removed or bypassed | RED (the row asserts the shim recorded its call; not dependent on today's date) |
-| 8 | `10#` dropped from the floor comparison | RED (leading-zero row) |
+| 8 | the no-leading-zero regex `^(0\|[1-9][0-9]{0,9})$` loosened to plain digits | RED (leading-zero row) |
 
 ## Architecture Decision (ADR/C4)
 
@@ -630,13 +643,13 @@ None. (200 open `code-review` issues searched for each code path above. Related 
 7. `git grep -nE 'cloudflare_load_balancer|web_lb_health' .github/workflows` hits only `cf-lb-overlay.yml`; `terraform-target-parity.test.ts` is green and its `OPERATOR_APPLIED_EXCLUSIONS` still lists the four addresses.
 8. `git diff origin/main -- apps/web-platform/infra/cloudflare-lb.tf` changes comment lines only.
 9. `bash scripts/regenerate-c4-model.sh` leaves no diff after the commit; the C4 tests and `c4-count-parity.test.sh` are green; `bash scripts/expenses-verify-by-check.sh` does not name the Load Balancing row.
-10. PR #13169 is a draft with no auto-merge (`gh pr view 13169 --json isDraft,autoMergeRequest`), body first line is the HOLD line, body says `Ref #12983`, `Ref #12931`, and no closing keyword; the intended squash body in the PR text carries `[skip-web-platform-apply]` alone on its line.
+10. PR #13169 is a draft with no auto-merge (`gh pr view 13169 --json isDraft,autoMergeRequest`), body first line is the HOLD line, body says `Ref #12983`, `Ref #12931`, and no closing keyword; one branch commit's body carries `[skip-web-platform-apply]` alone on its line (read from the commits, Merge hold mechanic 3; the PR body does not reach main), and the PR has the `parked` label.
 11. The R7 registry and concurrency checks (Merge hold, mechanic 5) are recorded on PR #13169 before it leaves draft. No workflow dispatch, secret, Doppler or Cloudflare write was made by the run.
 12. The text says the LB state on the new account is unverified and the charged amount unconfirmed wherever either is mentioned.
 
 ### Post-merge (each on its own typed go)
 
-13. Post-merge steps 1 to 7 above, results posted on #12983. #12983 closes only after step 5 passes.
+13. Post-merge steps 1 to 7 above, results posted on #12983. #12983 closes by hand, only after step 5 passes and the P5-GH-SECRET rotation of step 6 has landed.
 
 ## Test Scenarios
 

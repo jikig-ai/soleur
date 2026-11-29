@@ -482,7 +482,7 @@ resource "hcloud_server" "web" {
     # coupling concern was about the connector following the A record — it does not have
     # to, once ingress is origin-relative. (No load balancer exists yet — ADR-068 §(c)'s
     # LB weight is future-tense, so it is NOT part of this coupling today. Fold it in
-    # when the LB actually lands.)
+    # when the LB actually lands. 2026-11-29, #12983: in the configuration now, created by dispatch only.)
     #
     # `tunnel_token` above stays in this map unconditionally and is NOT ternary'd to "":
     # templatefile pre-checks expr.Variables() across BOTH branches of the `if` directive, so

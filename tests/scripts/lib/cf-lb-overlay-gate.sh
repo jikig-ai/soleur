@@ -201,6 +201,75 @@ cf_lb_gate_teardown() {
 _CF_LB_MON_PROJ='{type: (.type // ""), port: (.port // 0), path: (.path // ""), expected_codes: (.expected_codes // ""), allow_insecure: (.allow_insecure // false), header: ((.header // []) | map({header: .header, values: (.values // [])}))}'
 _CF_LB_MON_HTTPS='{"type":"https","port":443,"path":"/health","expected_codes":"200","allow_insecure":false,"header":[{"header":"Host","values":["app.soleur.ai"]}]}'
 
+# The Soleur account and the soleur.ai zone (CTO D4, #12983): cf_account_id and cf_zone_id come from Doppler, and
+# variables.tf rejects only the old ids. Parity rows in test-cf-lb-overlay-gate.sh tie both to their siblings.
+_CF_LB_ACCOUNT_ID="66d4f93f7397f196544e9fe84c3557c2"
+_CF_LB_ZONE_ID="951ce525552201ec6c696b24251abed7"
+
+# The closed after-states of ga-overlay (CTO D2), as `terraform show -json` prints them for provider 4.52.7 with empty
+# values stripped. Not here: description, the computed ids and times, the references (graded by WIRING) and the
+# origins (graded against the plan-resolved addresses). An attribute that is not here must be empty, so a new one
+# (a header, load shedding, a second region) refuses until it is added on purpose. The no-op shape of a monitor or pool
+# is the create shape plus follow_redirects=false, which is what a read stores; no live no-op plan was read.
+_CF_LB_GA_WANT='{
+  "monitor": {"type":"https","port":443,"method":"GET","path":"/health","expected_codes":"200","allow_insecure":false,
+    "header":[{"header":"Host","values":["app.soleur.ai"]}],"interval":60,"retries":2,"timeout":5,
+    "consecutive_down":2,"consecutive_up":1},
+  "pool": {"name":"web-1","enabled":true,"minimum_origins":1,"check_regions":["WEU"],"latitude":0,"longitude":0,
+    "origin_steering":[{"policy":"random"}]},
+  "lb": {"name":"app.soleur.ai","enabled":true,"proxied":true,"session_affinity":"none","steering_policy":"off"}
+}'
+
+# The LB block of cloudflare-lb.tf, comments and description stripped, and the pool's one monitor line. The plan JSON
+# cannot prove these on a fresh create: provider 4.52.7 marks the WHOLE default_pool_ids list unknown, so a foreign
+# literal beside the pool id reads exactly like the pool id alone (measured 2026-11-29).
+# shellcheck disable=SC2016
+_CF_LB_HCL_APP='resource "cloudflare_load_balancer" "app" {
+count = var.cf_load_balancing_enabled ? 1 : 0
+zone_id = var.cf_zone_id
+name = "app.soleur.ai"
+default_pool_ids = [cloudflare_load_balancer_pool.web_1[0].id]
+fallback_pool_id = cloudflare_load_balancer_pool.web_1[0].id
+steering_policy = "off"
+proxied = true
+session_affinity = "none"
+}'
+_CF_LB_HCL_MONITOR='monitor = cloudflare_load_balancer_monitor.web[0].id'
+
+# _cf_lb_hcl_block <tf> <type> <name>: that resource's text, one attribute per line, no comments, no description.
+_cf_lb_hcl_block() {
+  awk -v head="resource \"$2\" \"$3\" {" '
+    $0 == head { f = 1 }
+    f {
+      line = $0
+      if (line !~ /^[[:space:]]*#/ && line !~ /^[[:space:]]*description[[:space:]]*=[[:space:]]*"[^"]*"[[:space:]]*$/) {
+        sub(/[[:space:]]+#.*$/, "", line); gsub(/[[:space:]]+/, " ", line); sub(/^ /, "", line); sub(/ $/, "", line)
+        if (line != "") print line
+      }
+      if ($0 == "}") f = 0
+    }' "$1"
+}
+
+# _cf_lb_gate_ga_hcl <cloudflare-lb.tf>: the source text ga-overlay plans from. An override file or a .tf.json beside it
+# could replace an attribute without touching the block, so either one refuses.
+_cf_lb_gate_ga_hcl() {
+  local tf="$1" dir f mon
+  dir="$(dirname "$tf")"
+  if [[ ! -f "$tf" || ! -r "$tf" ]]; then
+    echo "cannot read ${tf}"; return 1
+  fi
+  for f in "$dir"/override.tf "$dir"/*_override.tf "$dir"/*.tf.json; do
+    if [[ -e "$f" ]]; then echo "${f} could override the load balancer"; return 1; fi
+  done
+  if [[ "$(_cf_lb_hcl_block "$tf" cloudflare_load_balancer app)" != "$_CF_LB_HCL_APP" ]]; then
+    echo "the load balancer block in ${tf} is not the reviewed text"; return 1
+  fi
+  mon="$(_cf_lb_hcl_block "$tf" cloudflare_load_balancer_pool web_1 | grep -E '^monitor\b' || true)"
+  if [[ "$mon" != "$_CF_LB_HCL_MONITOR" ]]; then
+    echo "the pool's monitor line in ${tf} is not the reviewed text"; return 1
+  fi
+}
+
 # ga-overlay (PARENT root): the plan must leave behind the reviewed shape and nothing else (Guard 3, #12983).
 #   CHANGE SET  creates of GA3, plus ONE exception: a plain update of the pool beside an LB create. That is the
 #               partial-apply re-dispatch after web-2 came back on a new address: the pool landed earlier, the LB
@@ -217,12 +286,48 @@ _CF_LB_MON_HTTPS='{"type":"https","port":443,"path":"/health","expected_codes":"
 #               target is a create in this plan, or equal to the target's existing id. A literal id while the target
 #               is still being created is a foreign id by construction. country/pop/region pools and rules must be
 #               empty: each routes around the one graded pool.
+#   CLOSED      each after-state equals _CF_LB_GA_WANT plus the account or zone constant, and only computed ids, times
+#               and references to a create may be unknown.
+#   CONFIG      .configuration: the default provider, no provisioner, the count and every reference exactly as reviewed;
+#               and the HCL text itself (_cf_lb_gate_ga_hcl), which is what rules out a literal beside the pool id.
 # Values are read with has()/== on the raw value, never `//` on a boolean (it turns false into the default).
 cf_lb_gate_ga() {
-  local plan_json="$1" out
+  local plan_json="$1" tf="${2:-}" out
   plan_gate_assert_readable "cf_lb_gate_ga" "$plan_json" || return 1
   plan_gate_assert_classifiable "cf_lb_gate_ga" "$plan_json" || return 1
-  out=$(jq -r --argjson mon_shape "$_CF_LB_MON_HTTPS" '
+  [[ -n "$tf" ]] || tf="$(dirname "${BASH_SOURCE[0]}")/../../../apps/web-platform/infra/cloudflare-lb.tf"
+  out="$(_cf_lb_gate_ga_hcl "$tf" 2>&1)" || {
+    echo "::error::ga-overlay gate: ${out:-the HCL check failed without a reason}. NOTHING applied."
+    return 1
+  }
+  out=$(jq -r --argjson mon_shape "$_CF_LB_MON_HTTPS" --argjson want "$_CF_LB_GA_WANT" --arg acct "$_CF_LB_ACCOUNT_ID" --arg zone "$_CF_LB_ZONE_ID" '
+    def stripped: with_entries(select(.value != null and .value != "" and .value != [] and .value != {}));
+    # one after-state against its closed shape: a violation line naming the first keys that differ, or nothing
+    def closed($name; $c; $drop; $w):
+      (($c.after // {}) | stripped | del(.description, .id, .created_on, .modified_on) | with_entries(select(.key | IN($drop[]) | not))
+        | if $c.actions != ["create"] and .follow_redirects == false then del(.follow_redirects) else . end) as $got
+      | select($got != $w)
+      | [($got + $w | keys[]) as $k | select($got[$k] != $w[$k]) | "\($k)=\($got[$k] | tojson)"] as $d
+      | "\($name) is not the reviewed shape: \($d | join(", "))";
+    # every true leaf of after_unknown must be a key this verb may leave open
+    def unknowns($name; $c; $refs):
+      (["created_on", "modified_on"] + (if $c.actions == ["create"] then ["id"] + $refs else [] end)) as $ok
+      | ($c.after_unknown // {}) as $u
+      | [$u | paths(. == true) | select((. | length) == 1 or (. == ["default_pool_ids", 0])) | .[0] | tostring] as $top
+      | [$u | paths(. == true) | select(((. | length) == 1 or . == ["default_pool_ids", 0]) | not) | map(tostring) | join(".")] as $deep
+      | (($top | map(select(IN($ok[]) | not))) + $deep) | select(length > 0)
+      | "\($name) leaves \(join(", ")) unknown";
+    # one resource block of .configuration: the default provider, no provisioner, the count, and the listed references
+    def config($cfg; $addr; $refs):
+      [$cfg[] | select(.address == $addr)] as $r
+      | if ($r | length) != 1 then "configuration holds \($r | length) blocks for \($addr), want 1"
+        elif $r[0].provider_config_key != "cloudflare" then "\($addr) uses provider \($r[0].provider_config_key | tojson)"
+        elif $r[0] | has("provisioners") then "\($addr) carries a provisioner"
+        elif ($r[0].count_expression != {"references": ["var.cf_load_balancing_enabled"]}) or ($r[0] | has("for_each_expression"))
+          then "\($addr) is not counted on cf_load_balancing_enabled alone"
+        else ($refs | to_entries[] | select($r[0].expressions[.key] != {"references": .value})
+          | "\($addr).\(.key) is not the reviewed reference (\($r[0].expressions[.key] | tojson))") end;
+    def refs_to($a): ["\($a)[0].id", "\($a)[0]", $a];
     def plain: (has("previous_address") or has("deposed") or (.change | has("importing"))) | not;
     def off: . != null and (tostring == "false");
     # an LB/pool reference: one violation line, or nothing
@@ -238,6 +343,7 @@ cf_lb_gate_ga() {
         elif ([$a[$key]] | flatten) == [$id] then empty
         else "\($name): not the plan-resolved id \($id) (\($a[$key] | tojson))" end;
     (.resource_changes) as $all
+    | (.configuration.root_module.resources // []) as $cfg_all
     | "cloudflare_load_balancer_monitor.web[0]" as $mon_a
     | "cloudflare_load_balancer_pool.web_1[0]" as $pool_a
     | "cloudflare_load_balancer.app[0]" as $lb_a
@@ -282,7 +388,19 @@ cf_lb_gate_ga() {
             ref("default_pool_ids"; $l; "default_pool_ids"; $pools[0]),
             ref("fallback_pool_id"; $l; "fallback_pool_id"; $pools[0]),
             ("country_pools", "pop_pools", "region_pools", "rules"
-              | select(($la[.] // []) != [] or (($l.after_unknown // {})[.] // []) != []) | "the LB routes outside the pool (\(.))")
+              | select(($la[.] // []) != [] or (($l.after_unknown // {})[.] // []) != []) | "the LB routes outside the pool (\(.))"),
+            closed("monitor"; $m; []; $want.monitor + {account_id: $acct}),
+            closed("pool"; $p; ["monitor", "origins"]; $want.pool + {account_id: $acct}),
+            closed("load balancer"; $l; ["default_pool_ids", "fallback_pool_id"]; $want.lb + {zone_id: $zone}),
+            ($o | map(stripped | del(.name, .address, .weight)) | map(select(. != {"enabled": true})) | select(length > 0)
+              | "an origin carries more than its name, address, weight and enabled=true: \(tojson)"),
+            unknowns("monitor"; $m; []),
+            unknowns("pool"; $p; ["monitor"]),
+            unknowns("load balancer"; $l; ["default_pool_ids", "fallback_pool_id"]),
+            ($cfg_all as $cfg
+              | config($cfg; "cloudflare_load_balancer_monitor.web"; {account_id: ["var.cf_account_id"]}),
+                config($cfg; "cloudflare_load_balancer_pool.web_1"; {account_id: ["var.cf_account_id"], monitor: refs_to("cloudflare_load_balancer_monitor.web")}),
+                config($cfg; "cloudflare_load_balancer.app"; {zone_id: ["var.cf_zone_id"], default_pool_ids: refs_to("cloudflare_load_balancer_pool.web_1"), fallback_pool_id: refs_to("cloudflare_load_balancer_pool.web_1")}))
           ]
         | if length > 0 then join("; ")
           else "PASS \($creates | length) create(s), name=app.soleur.ai, pool \($p.actions | join("+")) at {web-1:\($ip1),web-2:\($ip2)} drained {1,0}" end
@@ -299,9 +417,8 @@ cf_lb_gate_ga() {
 
 # ga-monitor-fix (PARENT root): exactly ONE change — update of
 # cloudflare_load_balancer_monitor.web[0], and its after-state must be exactly
-# {type:"http", port:80, path:"/health", expected_codes:"200"} — the Flexible-SSL
-# edge path's real listener (the https/:443 create shape probes a port nothing
-# listens on and reports every origin permanently down). A create/delete/replace,
+# {type:"http", port:80, path:"/health", expected_codes:"200"}: the rollback of the
+# https/:443 probe (ADR-321 R7), after a revert PR. A create/delete/replace,
 # a second member smuggled beside it, or any drift in the pinned fields → refuse.
 cf_lb_gate_ga_monitor_update() {
   local plan_json="$1"
@@ -324,7 +441,7 @@ cf_lb_gate_ga_monitor_update() {
   m_path=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_monitor.web[0]" and .change.actions == ["update"]) | .change.after.path // ""] | .[0] // ""' "$plan_json")
   m_codes=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_monitor.web[0]" and .change.actions == ["update"]) | .change.after.expected_codes // ""] | .[0] // ""' "$plan_json")
   if [[ "$m_type" != "http" || "$m_port" != "80" || "$m_path" != "/health" || "$m_codes" != "200" ]]; then
-    echo "::error::ga-monitor-fix gate: monitor after={type:${m_type},port:${m_port},path:${m_path},expected_codes:${m_codes}} is not {type:http,port:80,path:/health,expected_codes:200} — the fix exists because :443 has no listener; any other shape re-breaks or widens the probe. NOTHING applied."
+    echo "::error::ga-monitor-fix gate: monitor after={type:${m_type},port:${m_port},path:${m_path},expected_codes:${m_codes}} is not {type:http,port:80,path:/health,expected_codes:200} — this arm is the http/:80 rollback and grades no other shape. NOTHING applied."
     return 1
   fi
   echo "cf-lb-overlay gate[ga-monitor-fix]: monitor update pinned to {http,:80,/health,200} — pass"
@@ -616,6 +733,24 @@ _cf_lb_gate_ga_pool_update_graded() {
     echo "::error::ga-pool-update gate: cloudflare_load_balancer.app[0] fallback_pool_id='${lb_fallback}' does not equal the plan-resolved web_1 pool id ('${pool_id:-unresolvable}') — the degrade path must fall back to web-1's pool, not a foreign or empty id. NOTHING applied."
     return 1
   fi
+  # An LB UPDATE writes the whole LB, so it must leave the reviewed routing and nothing the repoint pins above cannot see
+  # (CTO D3, #12983). A no-op LB keeps only those pins: refusing drift there would wedge the drain.
+  local lb_upd_bad
+  lb_upd_bad=$(jq -r --arg pid "$pool_id" '[.resource_changes[] | select(.address == "cloudflare_load_balancer.app[0]" and .change.actions == ["update"])
+    | (.change.after // {}) as $a | (.change.after_unknown // {}) as $u
+    | (if $a.name != "app.soleur.ai" then "name" else empty end),
+      (if $a.enabled != true then "enabled" else empty end),
+      (if $a.proxied != true then "proxied" else empty end),
+      (if $a.session_affinity != "none" then "session_affinity" else empty end),
+      (if $a.steering_policy != "off" then "steering_policy" else empty end),
+      (if $pid == "" or $a.default_pool_ids != [$pid] then "default_pool_ids" else empty end),
+      (if $pid == "" or $a.fallback_pool_id != $pid then "fallback_pool_id" else empty end),
+      (("country_pools", "pop_pools", "region_pools", "rules") | select(($a[.] // []) != [] or ($u[.] // []) != []))
+    ] | join(", ")' "$plan_json") || lb_upd_bad="ungradable"
+  if [[ -n "$lb_upd_bad" ]]; then
+    echo "::error::ga-pool-update gate: the cloudflare_load_balancer.app[0] update does not leave the reviewed shape (${lb_upd_bad}). NOTHING applied."
+    return 1
+  fi
   pool_enabled=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1[0]" and .change.actions == ["update"]) | (.change.after | if has("enabled") then (.enabled | tostring) else "absent" end)] | .[0] // "absent"' "$plan_json")
   if [[ "$pool_enabled" == "false" ]]; then
     echo "::error::ga-pool-update gate: pool after.enabled=false — a disabled pool serves nothing. NOTHING applied."
@@ -624,6 +759,17 @@ _cf_lb_gate_ga_pool_update_graded() {
   pool_monitor=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1[0]" and .change.actions == ["update"]) | .change.after | if has("monitor") then (.monitor // "null") else "absent" end] | .[0] // "absent"' "$plan_json")
   if [[ "$pool_monitor" == "null" ]]; then
     echo "::error::ga-pool-update gate: pool after.monitor=null — unbinding the monitor re-blinds the very health signal the monitor-fix arm repairs. NOTHING applied."
+    return 1
+  fi
+  # A bound monitor must be THE monitor of this plan, and never one only known after the write (CTO D3).
+  local pool_monitor_bad
+  pool_monitor_bad=$(jq -r '([.resource_changes[] | select(.address == "cloudflare_load_balancer_monitor.web[0]") | (.change.before.id // .change.after.id // "")] | .[0] // "") as $mid
+    | [.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1[0]" and .change.actions == ["update"]) | .change
+       | if (.after_unknown // {}).monitor == true then "unknown"
+         elif (.after | has("monitor")) and ($mid == "" or .after.monitor != $mid) then "\(.after.monitor | tojson), the plan resolves \($mid | tojson)"
+         else empty end] | .[0] // ""' "$plan_json") || pool_monitor_bad="ungradable"
+  if [[ -n "$pool_monitor_bad" ]]; then
+    echo "::error::ga-pool-update gate: pool after.monitor is not this plan's monitor (${pool_monitor_bad}). NOTHING applied."
     return 1
   fi
   pol_enabled=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_notification_policy.web_lb_health[0]" and (.change.actions == ["create"] or .change.actions == ["update"])) | (.change.after | if has("enabled") then (.enabled | tostring) else "absent" end)] | .[0] // "absent"' "$plan_json")

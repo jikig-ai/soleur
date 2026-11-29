@@ -38,10 +38,14 @@ A_MON='cloudflare_load_balancer_monitor.web[0]'
 A_POOL='cloudflare_load_balancer_pool.web_1[0]'
 A_LB='cloudflare_load_balancer.app[0]'
 A_POL='cloudflare_notification_policy.web_lb_health[0]'
-HTTPS_OK='{"type":"https","port":443,"path":"/health","expected_codes":"200","allow_insecure":false,"header":[{"header":"Host","values":["app.soleur.ai"]}]}'
-GA_LB='{"address":"cloudflare_load_balancer.app[0]","change":{"actions":["create"],"before":null,"after":{"name":"app.soleur.ai","enabled":true,"proxied":true,"session_affinity":"none","steering_policy":"off","country_pools":[],"pop_pools":[],"region_pools":[],"rules":[]},"after_unknown":{"id":true,"default_pool_ids":true,"fallback_pool_id":true,"country_pools":[],"pop_pools":[],"region_pools":[],"rules":[]}}}'
-GA_POOL='{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["create"],"before":null,"after":{"name":"web-1","enabled":true,"origins":[{"name":"web-1","address":"203.0.113.10","weight":1,"enabled":true},{"name":"web-2","address":"203.0.113.20","weight":0,"enabled":true}]},"after_unknown":{"id":true,"monitor":true}}}'
-GA_MON="{\"address\":\"${A_MON}\",\"change\":{\"actions\":[\"create\"],\"before\":null,\"after\":${HTTPS_OK},\"after_unknown\":{\"id\":true}}}"
+HTTPS_OK='{"account_id":"66d4f93f7397f196544e9fe84c3557c2","allow_insecure":false,"consecutive_down":2,"consecutive_up":1,"description":"d","expected_body":null,"expected_codes":"200","follow_redirects":null,"header":[{"header":"Host","values":["app.soleur.ai"]}],"interval":60,"method":"GET","path":"/health","port":443,"probe_zone":null,"retries":2,"timeout":5,"type":"https"}'
+GA_LB='{"address":"cloudflare_load_balancer.app[0]","change":{"actions":["create"],"before":null,"after":{"adaptive_routing":[],"country_pools":[],"description":"d","enabled":true,"location_strategy":[],"name":"app.soleur.ai","pop_pools":[],"proxied":true,"random_steering":[],"region_pools":[],"rules":[],"session_affinity":"none","session_affinity_attributes":[],"session_affinity_ttl":null,"steering_policy":"off","ttl":null,"zone_id":"951ce525552201ec6c696b24251abed7"},"after_unknown":{"adaptive_routing":[],"country_pools":[],"created_on":true,"default_pool_ids":true,"fallback_pool_id":true,"id":true,"location_strategy":[],"modified_on":true,"pop_pools":[],"random_steering":[],"region_pools":[],"rules":[],"session_affinity_attributes":[]}}}'
+GA_POOL='{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["create"],"before":null,"after":{"account_id":"66d4f93f7397f196544e9fe84c3557c2","check_regions":["WEU"],"description":null,"enabled":true,"latitude":0,"load_shedding":[],"longitude":0,"minimum_origins":1,"name":"web-1","notification_email":null,"origin_steering":[{"policy":"random"}],"origins":[{"address":"203.0.113.10","enabled":true,"header":[],"name":"web-1","virtual_network_id":"","weight":1},{"address":"203.0.113.20","enabled":true,"header":[],"name":"web-2","virtual_network_id":"","weight":0}]},"after_unknown":{"check_regions":[false],"created_on":true,"id":true,"load_shedding":[],"modified_on":true,"monitor":true,"origin_steering":[{}],"origins":[{"header":[]},{"header":[]}]}}}'
+GA_MON="{\"address\":\"${A_MON}\",\"change\":{\"actions\":[\"create\"],\"before\":null,\"after\":${HTTPS_OK},\"after_unknown\":{\"created_on\":true,\"header\":[{\"values\":[false]}],\"id\":true,\"modified_on\":true}}}"
+# .configuration of the same plan, trimmed to what the grader reads (a configuration address carries no index).
+ga_ref() { printf '{"references":["%s[0].id","%s[0]","%s"]}' "$1" "$1" "$1"; }
+GA_CFG="$(printf '{"root_module":{"resources":[{"address":"%s","provider_config_key":"cloudflare","count_expression":{"references":["var.cf_load_balancing_enabled"]},"expressions":{"account_id":{"references":["var.cf_account_id"]}}},{"address":"%s","provider_config_key":"cloudflare","count_expression":{"references":["var.cf_load_balancing_enabled"]},"expressions":{"account_id":{"references":["var.cf_account_id"]},"monitor":%s}},{"address":"%s","provider_config_key":"cloudflare","count_expression":{"references":["var.cf_load_balancing_enabled"]},"expressions":{"zone_id":{"references":["var.cf_zone_id"]},"default_pool_ids":%s,"fallback_pool_id":%s}}]}}' \
+  "${A_MON%\[0\]}" "${A_POOL%\[0\]}" "$(ga_ref "${A_MON%\[0\]}")" "${A_LB%\[0\]}" "$(ga_ref "${A_POOL%\[0\]}")" "$(ga_ref "${A_POOL%\[0\]}")")"
 
 # --- record arm ---
 mk r1 "{\"resource_changes\":[${REC_CREATE}]}"
@@ -103,13 +107,14 @@ run cf_lb_gate_teardown "$TMP/t5.json"; ok "teardown: create refused" $? 1
 GA_BASE="$TMP/ga-base.json"   # fresh create: monitor + pool + LB
 GA_PART="$TMP/ga-part.json"   # partial-apply re-dispatch: monitor and pool landed, the LB create did not
 GA_PUPD="$TMP/ga-pupd.json"   # the same, after web-2 came back on a new address: the pool plans an update
-printf '{"resource_changes":[%s,%s,%s,%s,%s]}' "$WEB1" "$WEB2" "$GA_MON" "$GA_POOL" "$GA_LB" > "$GA_BASE"
+printf '{"configuration":%s,"resource_changes":[%s,%s,%s,%s,%s]}' "$GA_CFG" "$WEB1" "$WEB2" "$GA_MON" "$GA_POOL" "$GA_LB" > "$GA_BASE"
 GA_JQ='def M: .resource_changes[] | select(.address | startswith("cloudflare_load_balancer_monitor."));
 def P: .resource_changes[] | select(.address | startswith("cloudflare_load_balancer_pool."));
 def L: .resource_changes[] | select(.address | startswith("cloudflare_load_balancer.app[0]"));
 def H2: .resource_changes[] | select(.address | startswith("hcloud_server.web[\"web-2"));
 def O1: (P).change.after.origins[0]; def O2: (P).change.after.origins[1];
 def add($e): .resource_changes += [$e];
+def CM: .configuration.root_module.resources[0]; def CP: .configuration.root_module.resources[1]; def CL: .configuration.root_module.resources[2];
 '
 jq "$GA_JQ"'(M).change |= (.actions=["no-op"] | .after.id="aa11" | .before=.after | .after_unknown={})
   | (P).change |= (.actions=["no-op"] | .after.id="bb22" | .after.monitor="aa11" | .before=.after | .after_unknown={})
@@ -147,7 +152,7 @@ checks=$st_checks
 # must-pass shapes
 ga_row "fresh create passes (trio creates, unknown ids)" "$GA_BASE" . 0 "$G_PASS 3 create(s)"
 ga_row "origins listed web-2 first pass" "$GA_BASE" '(P).change.after.origins |= reverse' 0 "$G_PASS"
-ga_row "origins without an enabled key pass (provider default true)" "$GA_BASE" '(P).change.after.origins |= map(del(.enabled))' 0 "$G_PASS"
+ga_row "a no-op monitor that stores follow_redirects=false passes (the provider's read value)" "$GA_PART" '(M).change.after.follow_redirects=false' 0 "$G_PASS"
 ga_row "default_pool_ids unknown per element passes" "$GA_BASE" '(L).change |= (.after.default_pool_ids=[null] | .after_unknown.default_pool_ids=[true])' 0 "$G_PASS"
 ga_row "a deferred data read is not a change" "$GA_BASE" 'add({address:"data.hcloud_server.x",mode:"data",change:{actions:["read"]}})' 0 "$G_PASS"
 ga_row "partial apply: LB create beside a drained no-op pool passes" "$GA_PART" . 0 "$G_PASS 1 create(s)"
@@ -247,6 +252,66 @@ ga_row "disabled LB refused" "$GA_BASE" '(L).change.after.enabled=false' 1 "is n
 ga_row "unproxied LB refused" "$GA_BASE" '(L).change.after.proxied=false' 1 "is not {name:app.soleur.ai"
 ga_row "string \"false\" LB enabled refused" "$GA_BASE" '(L).change.after.enabled="false"' 1 "is not {name:app.soleur.ai"
 ga_row "absent session_affinity refused (the create must state none)" "$GA_BASE" 'del((L).change.after.session_affinity)' 1 "session_affinity"
+# CLOSED: one row per shape measured to pass before the after-states were closed (#12983 review), plus the constants
+ga_row "origin without an enabled key refused" "$GA_BASE" 'del(O2.enabled)' 1 "an origin carries more than"
+ga_row "origin Host header refused" "$GA_BASE" 'O1.header=[{"header":"Host","values":["x"]}]' 1 "an origin carries more than"
+ga_row "origin virtual_network_id refused" "$GA_BASE" 'O1.virtual_network_id="v"' 1 "an origin carries more than"
+ga_row "origin_steering hash refused" "$GA_BASE" '(P).change.after.origin_steering=[{"policy":"hash"}]' 1 "pool is not the reviewed shape: origin_steering="
+ga_row "load_shedding refused" "$GA_BASE" '(P).change.after.load_shedding=[{"default_percent":100,"default_policy":"random"}]' 1 "pool is not the reviewed shape: load_shedding="
+ga_row "minimum_origins 2 refused" "$GA_BASE" '(P).change.after.minimum_origins=2' 1 "pool is not the reviewed shape: minimum_origins="
+ga_row "a second check region refused (1 bought)" "$GA_BASE" '(P).change.after.check_regions=["EEU","WEU"]' 1 "pool is not the reviewed shape: check_regions="
+ga_row "pool name refused" "$GA_BASE" '(P).change.after.name="other"' 1 "pool is not the reviewed shape: name="
+ga_row "pool of another account refused" "$GA_BASE" '(P).change.after.account_id="4d5ba6f096b2686fbdd404167dd4e125"' 1 "pool is not the reviewed shape: account_id="
+ga_row "pool without an enabled key refused" "$GA_BASE" 'del((P).change.after.enabled)' 1 "pool is not the reviewed shape: enabled=null"
+ga_row "monitor of another account refused" "$GA_BASE" '(M).change.after.account_id="4d5ba6f096b2686fbdd404167dd4e125"' 1 "monitor is not the reviewed shape: account_id="
+ga_row "monitor interval refused" "$GA_BASE" '(M).change.after.interval=5' 1 "monitor is not the reviewed shape: interval="
+ga_row "monitor expected_body refused" "$GA_BASE" '(M).change.after.expected_body="x"' 1 "monitor is not the reviewed shape: expected_body="
+ga_row "monitor follow_redirects refused" "$GA_PART" '(M).change.after.follow_redirects=true' 1 "monitor is not the reviewed shape: follow_redirects="
+ga_row "monitor create with allow_insecure absent refused" "$GA_BASE" 'del((M).change.after.allow_insecure)' 1 "monitor is not the reviewed shape: allow_insecure=null"
+ga_row "LB of another zone refused" "$GA_BASE" '(L).change.after.zone_id="ffffffffffffffffffffffffffffffff"' 1 "load balancer is not the reviewed shape: zone_id="
+ga_row "LB steering refused" "$GA_BASE" '(L).change.after.steering_policy="dynamic_latency"' 1 "load balancer is not the reviewed shape: steering_policy="
+ga_row "LB adaptive_routing refused" "$GA_BASE" '(L).change.after.adaptive_routing=[{"failover_across_pools":true}]' 1 "load balancer is not the reviewed shape: adaptive_routing="
+ga_row "absent LB enabled refused" "$GA_BASE" 'del((L).change.after.enabled)' 1 "is not {name:app.soleur.ai"
+ga_row "absent LB proxied refused" "$GA_BASE" 'del((L).change.after.proxied)' 1 "is not {name:app.soleur.ai"
+# UNKNOWN: only computed ids, times and references to a create may stay open
+ga_row "unknown pool enabled refused" "$GA_BASE" '(P).change |= (del(.after.enabled) | .after_unknown.enabled=true)' 1 "pool leaves enabled unknown"
+ga_row "unknown origin weight refused" "$GA_BASE" '(P).change.after_unknown.origins[1].weight=true' 1 "pool leaves origins.1.weight unknown"
+ga_row "unknown monitor allow_insecure refused" "$GA_BASE" '(M).change |= (del(.after.allow_insecure) | .after_unknown.allow_insecure=true)' 1 "monitor leaves allow_insecure unknown"
+ga_row "unknown LB zone refused" "$GA_BASE" '(L).change.after_unknown.zone_id=true' 1 "load balancer leaves zone_id unknown"
+ga_row "an unknown id on a no-op pool refused" "$GA_PART" '(P).change.after_unknown.id=true' 1 "pool leaves id unknown"
+# CONFIG
+ga_row "no configuration at all refused" "$GA_BASE" 'del(.configuration)' 1 "configuration holds 0 blocks"
+ga_row "a provider alias refused" "$GA_BASE" '(CP).provider_config_key="cloudflare.old"' 1 'uses provider "cloudflare.old"'
+ga_row "a provisioner refused" "$GA_BASE" '(CL).provisioners=[{"type":"local-exec"}]' 1 "carries a provisioner"
+ga_row "a different count refused" "$GA_BASE" '(CM).count_expression={"constant_value":1}' 1 "is not counted on cf_load_balancing_enabled alone"
+ga_row "for_each beside the count refused" "$GA_BASE" '(CM).for_each_expression={}' 1 "is not counted on cf_load_balancing_enabled alone"
+for ga_c in "CM account_id" "CP account_id" "CP monitor" "CL zone_id" "CL default_pool_ids" "CL fallback_pool_id"; do
+  ga_row "configuration ${ga_c} from elsewhere refused" "$GA_BASE" "(${ga_c% *}).expressions.${ga_c#* }.references += [\"data.x.y\"]" 1 ".${ga_c#* } is not the reviewed reference"
+done
+# HCL: the text ga-overlay plans from
+ga_hcl_row() { # <label> <old> <new> <want rc> <needle>; one edit of cloudflare-lb.tf in its own directory
+  local d="$TMP/ga-hcl" out rc=0
+  rm -rf "$d"; mkdir "$d"
+  if ! python3 -c 'import sys; s=open(sys.argv[1]).read(); assert s.count(sys.argv[2])==1; open(sys.argv[4],"w").write(s.replace(sys.argv[2],sys.argv[3]))' "$GA_TF" "$2" "$3" "$d/cloudflare-lb.tf" 2>/dev/null || cmp -s "$GA_TF" "$d/cloudflare-lb.tf"; then ok "ga hcl: $1 (the edit did not land)" 1 0; return; fi
+  [[ -z "${6:-}" ]] || : > "$d/$6"
+  out="$(cf_lb_gate_ga "$GA_BASE" "$d/cloudflare-lb.tf" 2>&1)" || rc=$?
+  if [[ "$rc" -eq "$4" && "$out" == *"$5"* ]]; then ok "ga hcl: $1" 0 0; else echo "  rc=$rc out=$out"; ok "ga hcl: $1 (want rc $4 and '$5')" 1 0; fi
+}
+GA_TF="$HERE/../../apps/web-platform/infra/cloudflare-lb.tf"
+GA_DPI='  default_pool_ids = [cloudflare_load_balancer_pool.web_1[0].id]'
+G_HCL="is not the reviewed text"
+ga_hcl_row "an added comment inside the LB block passes" "$GA_DPI" "  # a note
+$GA_DPI # trailing" 0 "$G_PASS"
+ga_hcl_row "a foreign literal beside the pool id refused" "$GA_DPI" '  default_pool_ids = [cloudflare_load_balancer_pool.web_1[0].id, "17b5962d775c646f3f9725cbc7a53df4"]' 1 "$G_HCL"
+ga_hcl_row "an added LB attribute refused" "$GA_DPI" "$GA_DPI
+  ttl = 30" 1 "$G_HCL"
+ga_hcl_row "the LB block renamed away refused" 'resource "cloudflare_load_balancer" "app" {' 'resource "cloudflare_load_balancer" "app2" {' 1 "$G_HCL"
+ga_hcl_row "a computed pool monitor refused" '  monitor = cloudflare_load_balancer_monitor.web[0].id' '  monitor = split(",", "ffff,${cloudflare_load_balancer_monitor.web[0].id}")[0]' 1 "the pool's monitor line"
+for ga_f in override.tf lb_override.tf x.tf.json; do
+  ga_hcl_row "$ga_f beside the file refused" "$GA_DPI" "$GA_DPI # x" 1 "could override the load balancer" "$ga_f"
+done
+out="$(cf_lb_gate_ga "$GA_BASE" "$TMP/absent.tf" 2>&1)"; rc=$?
+if [[ "$rc" -eq 1 && "$out" == *"cannot read"* ]]; then ok "ga hcl: an unreadable file refused" 0 0; else echo "  rc=$rc $out"; ok "ga hcl: an unreadable file refused" 1 0; fi
 ga_row "null after on the LB refused" "$GA_BASE" '(L).change.after=null' 1 "::error::"
 # one-index rows for the other graders (the pair of each is that arm's first passing row)
 A_MON1="${A_MON%\[0\]}"; A_POL1="${A_POL%\[0\]}"; A_LB1="${A_LB%\[0\]}"; A_POOL1="${A_POOL%\[0\]}"
@@ -317,7 +382,7 @@ run cf_lb_gate_ga_monitor_update "$TMP/nonexistent.json"; ok "monitor-fix: unrea
 POOL_DRAIN='{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"before":{"id":"0123abcd"},"after":{"id":"0123abcd","origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0}]}}}'
 POOL_SERVE='{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"before":{"id":"0123abcd"},"after":{"id":"0123abcd","origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":1}]}}}'
 POOL_NOOP='{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["no-op"],"before":{"id":"0123abcd"},"after":{"id":"0123abcd","origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0}]}}}'
-GA_LB_UPD='{"address":"cloudflare_load_balancer.app[0]","change":{"actions":["update"],"after":{"name":"app.soleur.ai","enabled":true,"proxied":true,"session_affinity":"none","default_pool_ids":["0123abcd"],"fallback_pool_id":"0123abcd"}}}'
+GA_LB_UPD='{"address":"cloudflare_load_balancer.app[0]","change":{"actions":["update"],"after":{"name":"app.soleur.ai","enabled":true,"proxied":true,"session_affinity":"none","steering_policy":"off","default_pool_ids":["0123abcd"],"fallback_pool_id":"0123abcd"}}}'
 POLICY_CREATE='{"address":"cloudflare_notification_policy.web_lb_health[0]","change":{"actions":["create"],"after":{"enabled":true,"alert_type":"load_balancing_health_alert"}}}'
 POLICY_UPD='{"address":"cloudflare_notification_policy.web_lb_health[0]","change":{"actions":["update"],"after":{"enabled":true,"alert_type":"load_balancing_health_alert"}}}'
 mk pu1 "{\"resource_changes\":[${WEB1},${WEB2},${POOL_DRAIN},${GA_LB_UPD},${POLICY_CREATE}]}"
@@ -584,6 +649,36 @@ else
   ok "pool-update: nothing in the tree but the lib mentions the graded inner function (the wrapper is the only chokepoint; the lib still defines it)" 1 0
 fi
 
+# --- pool-update: an LB update leaves the reviewed routing, a bound pool monitor is this plan's monitor (CTO D3) ---
+PU_MON='{"address":"cloudflare_load_balancer_monitor.web[0]","change":{"actions":["no-op"],"before":{"id":"aa11"},"after":{"id":"aa11"}}}'
+printf '{"resource_changes":[%s,%s,%s,%s,%s,%s]}' "$WEB1" "$WEB2" "$PU_MON" "$POOL_DRAIN" "$GA_LB_UPD" "$POLICY_CREATE" | jq '(.resource_changes[] | select(.address | startswith("cloudflare_load_balancer_pool."))).change.after.monitor="aa11"' > "$TMP/pud3.json"
+pu_row() { # <label> <mode> <jq edit, or .> <want rc> <needle>
+  local f="$TMP/pu-row.json" b="$TMP/pud3.json" out rc=0
+  [[ "$2" == drain ]] || { b="$TMP/pud3s.json"; jq "${GA_JQ}O2.weight=1" "$TMP/pud3.json" > "$b"; }
+  if ! jq "$GA_JQ$3" "$b" > "$f" 2>/dev/null || { [[ "$3" != "." ]] && cmp -s <(jq -S . "$b") <(jq -S . "$f"); }; then ok "pool-update[$2]: $1 (the edit did not land)" 1 0; return; fi
+  out="$(cf_lb_gate_ga_pool_update "$f" "$2" 2>&1)" || rc=$?
+  if [[ "$rc" -eq "$4" && "$out" == *"$5"* ]]; then ok "pool-update[$2]: $1" 0 0; else echo "  rc=$rc out=$out"; ok "pool-update[$2]: $1 (want rc $4 and '$5')" 1 0; fi
+}
+PU_BAD="update does not leave the reviewed shape ("
+PU_MBAD="pool after.monitor is not this plan's monitor"
+for pu_m in drain serve; do
+  pu_row "the reviewed LB update passes" "$pu_m" . 0 "3 change(s) within"
+  for pu_e in 'name="x.soleur.ai"|name' 'proxied=false|proxied' 'steering_policy="random"|steering_policy' 'default_pool_ids=["0123abcd","0123abcd"]|default_pool_ids' \
+    'country_pools=[{"x":1}]|country_pools' 'pop_pools=[{"x":1}]|pop_pools' 'region_pools=[{"x":1}]|region_pools' 'rules=[{"x":1}]|rules'; do
+    pu_row "LB update with ${pu_e%|*} refused" "$pu_m" "(L).change.after.${pu_e%|*}" 1 "${PU_BAD}${pu_e#*|})"
+  done
+  for pu_e in enabled session_affinity default_pool_ids fallback_pool_id; do
+    pu_row "LB update without $pu_e refused" "$pu_m" "del((L).change.after.$pu_e)" 1 "${PU_BAD}$pu_e)"
+  done
+  pu_row "LB update with unknown rules refused" "$pu_m" '(L).change.after_unknown.rules=true' 1 "${PU_BAD}rules)"
+  pu_row "LB update with unknown default_pool_ids refused" "$pu_m" '(L).change |= (del(.after.default_pool_ids) | .after_unknown.default_pool_ids=true)' 1 "${PU_BAD}default_pool_ids)"
+  pu_row "a no-op LB with the same drift is left alone (drain must not wedge)" "$pu_m" '(L).change |= (.actions=["no-op"] | .after.steering_policy="random")' 0 "2 change(s) within"
+  pu_row "a foreign pool monitor refused" "$pu_m" '(P).change.after.monitor="ffff"' 1 "$PU_MBAD"
+  pu_row "an unknown pool monitor refused" "$pu_m" '(P).change |= (del(.after.monitor) | .after_unknown.monitor=true)' 1 "$PU_MBAD (unknown)"
+  pu_row "a bound pool monitor with no monitor entry refused" "$pu_m" 'del(M)' 1 "$PU_MBAD"
+done
+pu_row "a no-op pool on a foreign monitor refused" serve '(P).change |= (.actions=["no-op"] | .after.monitor="ffff")' 1 "$PU_MBAD"
+
 # --- address rows: every GA grader refuses its own passing plan once one address loses the [0] or becomes [1] ---
 P_MU="{\"resource_changes\":[${MON_UPD}]}"
 P_MH="{\"resource_changes\":[$(mon_https "$HTTPS_OK")]}"
@@ -611,6 +706,13 @@ if [[ $rc -eq 1 && "$out" == *"web_1[0]: ambiguous,"* ]]; then ok "pool-update[s
 # graded. ONE bare use is exempt by its exact text: the serve wrapper's contains() prefilter (a prefix, not an address).
 # With a third argument the same census runs over the test file, whose bare uses must be on the allow-list below.
 REPO_ROOT_LB="$(cd "$HERE/../.." && pwd)"
+# account and zone constants: one value here, in the soak and in the tunnel predelete script (CTO D4)
+d4_row() { # <label> <lib value> <file> <sed expression printing the sibling value>
+  local v; v="$(sed -nE "$4" "$REPO_ROOT_LB/$3" | sort -u)"
+  if [[ "$2" =~ ^[0-9a-f]{32}$ && "$v" == "$2" ]]; then ok "constants: $1" 0 0; else echo "  lib=$2 sibling=$v"; ok "constants: $1" 1 0; fi
+}
+d4_row "the account equals the soak's" "$_CF_LB_ACCOUNT_ID" scripts/followthroughs/ga-lb-pool-soak-6027.sh 's/^[A-Z_]*(ACCOUNT|ACCT)[A-Z_]*=.?([0-9a-f]{32}).*/\2/p'
+d4_row "the zone equals cf-tunnel-host-predelete.sh's" "$_CF_LB_ZONE_ID" apps/web-platform/infra/scripts/cf-tunnel-host-predelete.sh 's/^readonly ZONE_ID="([0-9a-f]{32})"$/\1/p'
 TF_LB="$REPO_ROOT_LB/apps/web-platform/infra/cloudflare-lb.tf"
 addr_parity() {
   python3 - "$@" <<'PY'
@@ -627,6 +729,12 @@ code = "\n".join(l for l in lib.splitlines() if not re.match(r'\s*#', l))
 if code.count(PREFILTER) != 1:
     print(f"the serve prefilter appears {code.count(PREFILTER)} times, want 1")
 code = code.replace(PREFILTER, "")
+# two more bare uses are not plan addresses: the three .configuration blocks (no index there) and the pinned HCL text.
+cfg = re.compile(r'(?:config\(\$cfg; |refs_to\()"cloudflare_\w+\.\w+"')
+n_cfg = len(cfg.findall(code))
+if n_cfg != 6:
+    print(f"the lib names {n_cfg} configuration addresses, want 6")
+code = cfg.sub("", code)
 for base, idx in want.items():
     uses = [m.group(1) for m in re.finditer(re.escape(base) + r'(?!\w)((?:\[\d+\])?)', code)]
     if not uses:
@@ -671,6 +779,8 @@ ap_mut "a fixture back to bare" "$HERE/test-cf-lb-overlay-gate.sh" "GA_LB='{\"ad
 # --- malformed ---
 mk m1 'not json'
 run cf_lb_gate_record "$TMP/m1.json"; ok "malformed json refused" $? 1
+printf '%s\n%s\n' "$(<"$GA_BASE")" "$(<"$GA_BASE")" > "$TMP/m3.json"
+run cf_lb_gate_ga "$TMP/m3.json"; ok "two plan documents in one file refused" $? 1
 mk m2 '{"resource_changes":[{"address":"x.y","change":{"actions":42}}]}'
 run cf_lb_gate_ga "$TMP/m2.json"; ok "unclassifiable actions refused" $? 1
 
@@ -750,6 +860,8 @@ esac
 #     gate, the arm gate); each run equals its reviewed literal byte for byte; the arm gate's env is
 #     exactly {ARM: "${{ inputs.arm }}"}.
 #   - workflow env INFRA_DIR == apps/web-platform/infra (the file the gate reads).
+#   - the four GA jobs (CTO D7, #12983): exact job keys and environment, the exact ordered step list with each step's
+#     keys and `if`, and byte-exact Plan-gate and write runs, so a graded plan is the only thing the write step can use.
 #   - every other job is an arm: if == "github.event_name == 'workflow_dispatch' &&
 #     inputs.arm == '<arm>'" for an arm in the dispatch options, each option exactly once (no
 #     status function can appear), and needs == lb_enabled_gate exactly.
@@ -829,6 +941,75 @@ for name, j in jobs.items():
         seen.append(arm)
     if j.get("needs") not in ("lb_enabled_gate", ["lb_enabled_gate"]):
         v(f"job {name} needs is {j.get('needs')!r}, not lb_enabled_gate")
+CO, TF, CR = "actions/checkout", "hashicorp/setup-terraform", "./.github/actions/infra-credentials"
+HEAD = [(CO, "uses", None), (TF, "uses with", None), ("Load infra credentials (tiered)", "name uses with", None)]
+CRED = ("Extract backend credentials", "env name run", None)
+INIT = ("Terraform init (parent root)", "name run working-directory", None)
+WRITE = ("Terraform apply (the graded tfplan)", "env name run working-directory", None)
+def mid(guard, pre, plan, gate, post, post_keys):
+    return HEAD + [(guard, "env name run", None)] + pre + [
+        (plan, "env name run working-directory", None), (gate, "name run working-directory", None), WRITE] + [(n, post_keys, None) for n in post[:1]] + [(n, "env name run", None) for n in post[1:]]
+CONT = "Post-apply continuity check on app.soleur.ai"
+GA = {
+  "ga_overlay": ("ga-overlay", "cf_lb_gate_ga", "", mid("Typo-guard", [CRED, INIT], "Terraform plan (GA LB trio only)",
+    "Plan gate (exactly the GA trio, zero destructive)", [CONT, "Post-create pool-health assertion (BOTH origins healthy)"], "name run")),
+  "ga_monitor_fix": ("ga-monitor-fix", "cf_lb_gate_ga_monitor_update", "", mid("Typo-guard", [CRED, INIT], "Terraform plan (GA monitor only)",
+    "Plan gate (exactly the monitor update, pinned after-shape)", ["Post-apply pool-health assertion (the monitor now reports truth)"], "env name run")),
+  "ga_monitor_https": ("ga-monitor-https", "cf_lb_gate_ga_monitor_https", "", mid("Typo-guard",
+    [CRED, ("Pre-gate - both pool origins healthy under the CURRENT probe (fail-closed)", "env name run", None), INIT],
+    "Terraform plan (GA monitor only, https shape)", "Plan gate (exactly the monitor update, pinned https after-shape)",
+    ["Post-apply pool-health assertion (BOTH origins healthy under https/:443)"], "env name run")),
+  "ga_pool_update": ("ga-pool-update", "cf_lb_gate_ga_pool_update", ' "${POOL_UPDATE_MODE}"', mid("Typo-guard + mode pin",
+    [("\u00a7(c) gate chain (serve mode only \u2014 fail-closed BEFORE plan)", "env if name run", "inputs.mode == 'serve'"),
+     ("per-instance soak grader (serve only)", "env if name run", "inputs.mode == 'serve'"),
+     ("web-2 health precondition (serve mode only)", "env if name run", "inputs.mode == 'serve'"), CRED, INIT,
+     ("relay bind probe (serve only)", "env if name run working-directory", "inputs.mode == 'serve'")],
+    "Terraform plan (GA pool + LB + health policy)", "Plan gate (updates confined to the pool/LB/policy set, origins plan-resolved)", [CONT], "name run")),
+}
+def step_id(st):
+    u = str(st.get("uses", ""))
+    return st.get("name") or (u.split("@")[0] if re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", u) else u)
+for name, (slug, grader, arg, want) in GA.items():
+    j = jobs.get(name)
+    if not isinstance(j, dict):
+        v(f"no {name} job"); continue
+    keys(name, j, {"environment", "if", "needs", "runs-on", "steps", "timeout-minutes"})
+    if j.get("environment") != "web-platform-infra-apply":
+        v(f"{name} environment is {j.get('environment')!r}")
+    if j.get("runs-on") != "ubuntu-24.04":
+        v(f"{name} runs-on is {j.get('runs-on')!r}")
+    sts = [st if isinstance(st, dict) else {} for st in j.get("steps") or []]
+    got = [(step_id(st), " ".join(sorted(st)), st.get("if")) for st in sts]
+    if got != want:
+        d = [(g, w) for g, w in zip(got + [None] * len(want), want + [None] * len(got)) if g != w][0]
+        v(f"{name} steps differ from the reviewed list, first at {d[0]!r}, want {d[1]!r}")
+    runs = {
+      want[[w[0].startswith("Plan gate") for w in want].index(True)][0]: f"""set -euo pipefail
+terraform show -json tfplan > "$RUNNER_TEMP/{slug}-plan.json"
+source "${{GITHUB_WORKSPACE}}/tests/scripts/lib/cf-lb-overlay-gate.sh"
+{grader} "$RUNNER_TEMP/{slug}-plan.json"{arg} || {{
+  terraform show -no-color tfplan | grep -E 'will be|Plan:' | head -30 >&2 || true
+  exit 1
+}}
+""",
+      WRITE[0]: """set -euo pipefail
+# shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
+source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \\
+  terraform apply -no-color -input=false -auto-approve tfplan 2>&1 | tf_redact_random_ids
+"""}
+    for st in sts:
+        n = st.get("name")
+        if n in runs:
+            if st.get("run") != runs[n]:
+                v(f"{name} step '{n}' run differs from the reviewed literal")
+            if st.get("working-directory") != "${{ env.INFRA_DIR }}":
+                v(f"{name} step '{n}' working-directory is {st.get('working-directory')!r}")
+            if n == WRITE[0] and st.get("env") != {"DOPPLER_TOKEN": "${{ secrets.DOPPLER_TOKEN }}"}:
+                v(f"{name} step '{n}' env is {st.get('env')!r}")
+        if "with" in st and st["with"] not in ({"terraform_version": "${{ env.TERRAFORM_VERSION }}", "terraform_wrapper": False},
+            {"doppler-token-infra-privileged": "${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}", "doppler-token-legacy": "${{ secrets.DOPPLER_TOKEN }}"}):
+            v(f"{name} step '{step_id(st)}' with is {st['with']!r}")
 if sorted(seen) != sorted(arms) or len(arms) != 7:
     v(f"arm jobs {sorted(seen)} do not cover the 7 dispatch options {sorted(arms)} exactly once")
 print("\n".join(out))
@@ -956,8 +1137,80 @@ lb_mut_row "L17 checkout on a tag" "$LB_TO" "    timeout-minutes: 5
       - uses: actions/checkout@v4
 " "not a SHA-pinned actions/checkout"
 lb_mut_row "L18 the flag gate call replaced by true" '          cf_lb_gate_lb_enabled "${INFRA_DIR}/variables.tf"' '          true' "gate step run differs"
+# D7 rows, per GA job: every old text is taken inside that job's own block, so one row cannot land in a sibling.
+ga_job_row() { # <label> <job> <python expression over b, the job's text> <needle>
+  local m="$TMP/lbw-ga.yml" out rc
+  if ! python3 - "$WF_LB" "$m" "$2" "$3" <<'PY'
+import re, sys
+src, dst, job, expr = sys.argv[1:5]
+s = open(src).read()
+a = s.index(f"\n  {job}:\n") + 1
+nx = re.search(r"\n  \w+:\n", s[a + 3:])
+z = a + 3 + nx.start() if nx else len(s)
+b = s[a:z]
+c = eval(expr)
+assert c != b
+open(dst, "w").write(s[:a] + c + s[z:])
+PY
+  then ok "ga wiring $2: $1 did not land" 1 0; return; fi
+  out="$(lb_wiring_violations "$m")"; rc=$?
+  if [[ "$rc" -eq 0 && "$out" == *"$4"* ]]; then ok "ga wiring $2: $1 is caught" 0 0; else echo "$out"; ok "ga wiring $2: $1 is caught (want '$4')" 1 0; fi
+}
+for gj in ga_overlay ga_monitor_fix ga_monitor_https ga_pool_update; do
+  ga_job_row "the grader call masked" "$gj" 'b.replace("-plan.json\" || {", "-plan.json\" || true || {").replace("MODE}\" || {", "MODE}\" || true || {")' "run differs from the reviewed literal"
+  ga_job_row "the gate handler exits 0" "$gj" 're.sub(r"(head -30 >&2 \|\| true\n\s+)exit 1", r"\1exit 0", b)' "run differs from the reviewed literal"
+  ga_job_row "the write step uses no saved plan" "$gj" 'b.replace("-auto-approve tfplan", "-auto-approve")' "run differs from the reviewed literal"
+  ga_job_row "if: false on the gate" "$gj" 're.sub(r"(      - name: Plan gate[^\n]*\n)", r"\1        if: false\n", b)' "steps differ from the reviewed list"
+  ga_job_row "continue-on-error on the gate" "$gj" 're.sub(r"(      - name: Plan gate[^\n]*\n)", r"\1        continue-on-error: true\n", b)' "steps differ from the reviewed list"
+  ga_job_row "shell on the write step" "$gj" 'b.replace("(the graded tfplan)\n", "(the graded tfplan)\n        shell: bash\n")' "steps differ from the reviewed list"
+  ga_job_row "a step between the gate and the write" "$gj" 'b.replace("      - name: Terraform apply (the graded", "      - name: x\n        run: true\n      - name: Terraform apply (the graded")' "steps differ from the reviewed list"
+  ga_job_row "the gate step deleted" "$gj" 're.sub(r"      - name: Plan gate.*?(?=      - name: Terraform apply)", "", b, flags=re.S)' "steps differ from the reviewed list"
+  ga_job_row "the gate re-pointed at another directory" "$gj" 're.sub(r"(      - name: Plan gate[^\n]*\n        working-directory: )[^\n]*", r"\1/tmp", b)' "working-directory is '/tmp'"
+  ga_job_row "environment removed" "$gj" 'b.replace("    environment: web-platform-infra-apply\n", "")' "environment is None"
+  ga_job_row "another environment" "$gj" 'b.replace("environment: web-platform-infra-apply", "environment: dev")' "environment is 'dev'"
+  ga_job_row "job defaults" "$gj" 'b.replace("    steps:\n", "    defaults:\n      run:\n        shell: bash\n    steps:\n", 1)' "$gj keys are"
+  ga_job_row "job env" "$gj" 'b.replace("    steps:\n", "    env:\n      BASH_ENV: /tmp/x\n    steps:\n", 1)' "$gj keys are"
+  ga_job_row "job continue-on-error" "$gj" 'b.replace("    steps:\n", "    continue-on-error: true\n    steps:\n", 1)' "$gj keys are"
+  ga_job_row "checkout on a tag" "$gj" 're.sub(r"actions/checkout@[0-9a-f]{40} # v4.3.1", "actions/checkout@v4", b)' "steps differ from the reviewed list"
+  ga_job_row "the write step's env extended" "$gj" 're.sub(r"(\(the graded tfplan\)\n.*?secrets.DOPPLER_TOKEN }}\n)", r"\1          BASH_ENV: /tmp/x\n", b, flags=re.S)' "env is {"
+done
+ga_job_row "the post-create health step deleted" ga_overlay 'b[:b.index("      - name: Post-create pool-health")]' "steps differ from the reviewed list"
+ga_job_row "the soak grader no longer serve-only" ga_pool_update 'b.replace("(serve only)\n        if: inputs.mode == '"'serve'"'\n", "(serve only)\n        if: false\n", 1)' "steps differ from the reviewed list"
+
+# The post-create poll and the serve health precondition count DISTINCT origins, so web-1 seen from two PoPs is 1.
+# Both filters are read out of the workflow and driven; the fixed-record count is the pair that must differ.
+pop_json() { printf '{"result":{"pop_health":{"A":{"origins":%s},"B":{"origins":%s}}}}' "$1" "$1"; }
+PH2='[{"203.0.113.10":{"healthy":true}},{"203.0.113.20":{"healthy":true}}]'; PH1='[{"203.0.113.10":{"healthy":true}}]'
+wf_run() { python3 -c 'import sys,yaml; print([s["run"] for s in yaml.safe_load(open(sys.argv[1]))["jobs"][sys.argv[2]]["steps"] if s.get("name","").startswith(sys.argv[3])][0])' "$WF_LB" "$1" "$2"; }
+ph_filter="$(wf_run ga_overlay "Post-create pool-health" | sed -nE "s/^ *ORIGINS=.*jq -r '([^']*)'.*/\1/p")"
+# shellcheck disable=SC2016
+ph_serve="$(wf_run ga_pool_update "web-2 health precondition" | grep -oE 'jq -r "\(\[\.result\.pop_health.* end\)"')"
+ph_row() { # <label> <want> <got>
+  if [[ -n "$3" && "$3" == "$2" ]]; then ok "pool health: $1" 0 0; else echo "  got '$3' want '$2'"; ok "pool health: $1" 1 0; fi
+}
+ph_row "post-create counts 2 for two origins in two PoPs" 2 "$(pop_json "$PH2" | jq -r "${ph_filter:-.}")"
+ph_row "post-create counts 1 for one origin in two PoPs" 1 "$(pop_json "$PH1" | jq -r "${ph_filter:-.}")"
+ph_row "serve counts 2 for two origins in two PoPs" "n=2 h=true" "$(pop_json "$PH2" | bash -c "${ph_serve:-false}")"
+ph_row "serve counts 1 for one origin in two PoPs" "n=1 h=true" "$(pop_json "$PH1" | bash -c "${ph_serve:-false}")"
+ph_row "serve counts 0 for no origin" "n=0 h=empty" "$(pop_json "[]" | bash -c "${ph_serve:-false}")"
+ph_row "serve shows an unhealthy origin" "n=2 h=false,true" "$(pop_json "${PH2/true/false}" | bash -c "${ph_serve:-false}")"
+# The post-create step itself, under shims: it must fail on one origin or a red one and say what to do instead.
+PC_DIR="$TMP/pc"; mkdir "$PC_DIR"
+: > "$PC_DIR/doppler"; printf '#!/bin/bash\n:\n' > "$PC_DIR/sleep"; chmod +x "$PC_DIR/doppler" "$PC_DIR/sleep"
+pc_row() { # <label> <pool health json> <want rc> <needle>
+  local out rc=0
+  # the first doppler call is the pool id read, the rest the health read
+  printf '#!/bin/bash\nif [[ ! -e "%s/first" ]]; then : > "%s/first"; echo 0123abcd; else cat "%s/reply"; fi\n' "$PC_DIR" "$PC_DIR" "$PC_DIR" > "$PC_DIR/doppler"
+  rm -f "$PC_DIR/first"; printf '%s' "$2" > "$PC_DIR/reply"
+  out="$(PATH="$PC_DIR:$PATH" GITHUB_STEP_SUMMARY="$PC_DIR/sum" timeout 60 bash -c "$(wf_run ga_overlay "Post-create pool-health")" 2>&1)" || rc=$?
+  if [[ "$rc" -eq "$3" && "$out" == *"$4"* ]]; then ok "post-create health: $1" 0 0; else echo "  rc=$rc out=$out"; ok "post-create health: $1 (want rc $3 and '$4')" 1 0; fi
+}
+pc_row "both origins healthy passes" "$(pop_json "$PH2")" 0 "BOTH origins healthy"
+pc_row "one origin in two PoPs is red and says not to re-dispatch" "$(pop_json "$PH1")" 1 "carried 1 distinct origin(s)"
+pc_row "a red origin is red and says not to re-dispatch" "$(pop_json "${PH2/true/false}")" 1 "Do NOT re-dispatch ga-overlay"
+pc_row "an empty read is red" "" 1 "carried 0 distinct origin(s)"
 
 # anti-vacuity floor: the suite must have exercised a real battery, not a stubbed one.
-if [[ "$checks" -lt 307 ]]; then echo "FAIL: anti-vacuity — only $checks assertions ran"; fail=1; fi
+if [[ "$checks" -lt 470 ]]; then echo "FAIL: anti-vacuity — only $checks assertions ran"; fail=1; fi
 
 if [[ $fail -eq 0 ]]; then echo "ALL TESTS PASSED ($checks assertions)"; else echo "FAILURES PRESENT"; exit 1; fi

@@ -32,3 +32,17 @@ Plan: `knowledge-base/project/plans/2026-11-29-infra-re-enable-cloudflare-load-b
 | P5-GH-SECRET rotation | operator (production-mutating) | Needs the owner's typed go. |
 | web-2 serve (#12986) | operator (production-mutating) | Out of this plan; waits on #13159 and its own go. |
 | One PR although the split threshold (5 subsystem roots) is crossed | operator (scope) | The brief says "one reviewed PR"; default: one PR. |
+| D1: web-2 as a weight-0 origin | technical | Ruled by CTO agent, 2026-11-29: keep it in the pool, with a disable-the-LB rule and one release sampled at 1/s before the quiet window is lifted - weight 0 is documented as no traffic, but in-pool retries and an all-unhealthy or cold pool are not. |
+| D2: closed `ga-overlay` grader | technical | Ruled by CTO agent, 2026-11-29: closed after-state equality plus configuration references plus an exact HCL pin - the plan JSON cannot show a foreign literal beside the pool id. |
+| D3: load balancer update entries | technical | Ruled by CTO agent, 2026-11-29: pin the routing fields on update entries in this PR - an update carrying rules or a foreign monitor passed. |
+| D4: account and zone | technical | Ruled by CTO agent, 2026-11-29: pin both as constants with parity rows - the plan value under test cannot also be the expectation. |
+| D5: pool health after the create | technical | Ruled by CTO agent, 2026-11-29: a post-create health poll in the `ga_overlay` job, and the runbook read stays - 90 `/health` samples cannot see an unhealthy pool. |
+| D6: what the soak proves | technical | Ruled by CTO agent, 2026-11-29: read `pools/<id>/references` and require `app.soleur.ai` - it proves the reference, not that the LB is enabled, so a disable re-anchors `earliest=`. |
+| D7: Plan-gate steps | technical | Ruled by CTO agent, 2026-11-29: byte-pin them on all four GA jobs - an unpinned handler let a refusing gate pass. |
+| D8: quiet window | technical | Ruled by CTO agent, 2026-11-29: require the owner-only `new-sessions-paused` window from before step 4 until the D1 check - a request on web-2 can create a sole-copy workspace there. |
+| D9: F4 re-read | technical | Ruled by CTO agent, 2026-11-29: F4 upheld, no validation - no unattended path destroys the LB. |
+| D10: skip token and hold | technical | Ruled by CTO agent, 2026-11-29: put `[skip-web-platform-apply]` in a commit body and add the `parked` label - the squash takes commit messages, not the PR body (this corrects F7's "squash body"). |
+| D11: full-apply abort wording | technical | Ruled by CTO agent, 2026-11-29: add an abort clause for the four addresses to every sanctioned human full apply - they now carry four creates. |
+| Dissent on F4/D9 (history seat) | technical | Recorded, not taken: a Doppler `CF_LOAD_BALANCING_ENABLED=false` makes a human untargeted plan destroy the four LB objects; the seat asked for a validation refusing false. |
+| Legal edits in this PR | technical | Ruled by CLO agent, 2026-11-29: no legal-file edit in this PR; legal hold and superseding marker in the runbook. The November 2026 serving history the register omits is #13173, which the dispatch waits on. |
+| 6459 pool trigger | technical | Ruled by CLO agent, 2026-11-29: the 6459 pool trigger fires at a successful create, weight 0 included. |

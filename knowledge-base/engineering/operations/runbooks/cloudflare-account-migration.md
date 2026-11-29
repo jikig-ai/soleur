@@ -976,7 +976,7 @@ never restore from the backup.
 The off-by-default flags `cf_zone_plan_pro` and `cf_zone_dnssec_enabled` are locked to `false` by `variables.tf`
 validations (CTO ruling D9). `cf_load_balancing_enabled` is true by default since #12983, which deleted its validation by
 that procedure; its objects are created by dispatch only (`cf-lb-a-record-gaplessness-verify.md`, "Fresh create on the
-Soleur account"). PR2 deleted the `cf_migration_import_app` validation the same way; only the tunnel phase's plan passes `-var=cf_migration_import_app=true`, and `cf_r2_account_id`
+Soleur account"), and the drift issue's "run terraform apply locally" advice does not apply to its four addresses. PR2 deleted the `cf_migration_import_app` validation the same way; only the tunnel phase's plan passes `-var=cf_migration_import_app=true`, and `cf_r2_account_id`
 is pinned to the legacy account. Never fix a red by overriding one: turning a flag on is a reviewed PR that deletes its
 validation (DNSSEC #12982).
 

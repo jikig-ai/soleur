@@ -360,4 +360,4 @@ The `soleur.ai` zone moved to the Soleur Cloudflare account on 2026-11-18 (ADR-3
 The last bullet above (monitor wording does not apply while LB is gated off) holds until the owner's `ga-overlay` dispatch
 creates the monitor, which is the https/:443 shape of item 8 from its first apply. Two statements above are superseded, bodies
 unchanged: the canary note and the F3 note both say web-2 serves at LB weight 1 with a `web2_lb_weight` default of 1. The
-default is 0, and no pool exists on the Soleur account until that dispatch.
+default is 0, and Terraform creates no pool on the Soleur account before that dispatch (live state unverified).

@@ -3151,17 +3151,6 @@
 "id": "4v59hychoe17",
 "title": "Writes spec.c4 / model.c4 / views.c4 cwd-relative — same directory sync generates into (ADR-171 two-writer precedence)"
 },
-"5jxrw75fnarf": {
-"technology": "HTTPS via Cloudflare (app.soleur.ai/api/inngest)",
-"source": {
-"model": "platform.infra.inngest"
-},
-"target": {
-"model": "platform.webapp.api"
-},
-"id": "5jxrw75fnarf",
-"title": "Invokes function steps at the registered serve URL (Cloudflare-proxied; responses stream — 201 + 3 s heartbeat, ADR-243). The app.soleur.ai load balancer is enabled in the configuration since #12983; it serves once the `ga-overlay` dispatch has run, the proxied A record before that. Every step call lands on web-1 through the A record, and through the load balancer while web-2 is drained; once web-2 serves, the load balancer steers each call to any serving web host. Either way, the app-side exec-placement forwarder (#9137, ADR-033 amendment) routes it by the placement class each served function carries in server/inngest/execution-placement.ts (portable, host-affine, volume-bound): a portable step executes on whichever web host answered; a host-affine, volume-bound or unclassifiable step call is forwarded app-side, verbatim, over pinned TLS to the exec host's dedicated private listener — the ADR-119 LUKS volume holder, web-1 today (10.0.1.10). That web-host-to-web-host hop is internal to the api/hetzner elements, so it is stated here rather than drawn as an edge. The dedicated host's --sdk-url (http://10.0.1.10:3000/api/inngest) is the registration poll only, not the step path"
-},
 "75gt0qtt240x": {
 "technology": "HTTPS (Web Push / VAPID)",
 "source": {
@@ -3537,6 +3526,17 @@
 },
 "id": "sbh0j17zkbip",
 "title": "Guards, annotates, and rewrites tool input before execution. SINCE ADR-227 (#8323) THERE IS A SECOND CONSUMER: the `PreCompact` arm emits plain prose read by the COMPACTION SUMMARIZER -- a different model invocation with a different job, which the hook is instructing rather than guarding, and which the phrase before execution does not describe. That is the arm whose misfire is the ADR-227 worst case (a stranger summarizer told to preserve PR numbers and operator holds it does not have), which is why it is gated on the same two-conjunct scope guard as the directive"
+},
+"stkm25vgtj51": {
+"technology": "HTTPS via Cloudflare (app.soleur.ai/api/inngest)",
+"source": {
+"model": "platform.infra.inngest"
+},
+"target": {
+"model": "platform.webapp.api"
+},
+"id": "stkm25vgtj51",
+"title": "Invokes function steps at the registered serve URL (Cloudflare-proxied; responses stream — 201 + 3 s heartbeat, ADR-243). The app.soleur.ai load balancer is enabled in the configuration since #12983; it serves once the `ga-overlay` dispatch has run, the proxied A record before that. Step calls land on web-1 through the A record, and through the load balancer while web-2 is drained (weight 0; the failover paths Cloudflare does not document for a weight-0 origin are excepted, ADR-068 addendum 2026-11-29); once web-2 serves, the load balancer steers each call to any serving web host. Either way, the app-side exec-placement forwarder (#9137, ADR-033 amendment) routes it by the placement class each served function carries in server/inngest/execution-placement.ts (portable, host-affine, volume-bound): a portable step executes on whichever web host answered; a host-affine, volume-bound or unclassifiable step call is forwarded app-side, verbatim, over pinned TLS to the exec host's dedicated private listener — the ADR-119 LUKS volume holder, web-1 today (10.0.1.10). That web-host-to-web-host hop is internal to the api/hetzner elements, so it is stated here rather than drawn as an edge. The dedicated host's --sdk-url (http://10.0.1.10:3000/api/inngest) is the registration poll only, not the step path"
 },
 "t0fnv29j13ql": {
 "source": {
@@ -21932,7 +21932,7 @@
 },
 "parent": null,
 "relations": [
-"5jxrw75fnarf"
+"stkm25vgtj51"
 ],
 "color": "gray",
 "line": "dashed",

@@ -19,8 +19,7 @@
 #   staging-teardown  whole-root destroy of the four staging addresses
 #   ga-overlay        create the GA LB trio on app.soleur.ai (parent root, reviewer env), web-2 drained; also
 #                     the re-dispatch that finishes a partial apply (cf_lb_gate_ga)
-#   ga-monitor-fix    update the GA monitor to http/:80 — the https create shape
-#                     probes a port nothing listens on and reports every origin down
+#   ga-monitor-fix    update the GA monitor to http/:80: the rollback of the https probe, after a revert PR
 #   ga-monitor-https  move the GA monitor to https/:443, Host app.soleur.ai, certificate validated (ADR-321 R7, #10479):
 #                     baseline both-origins-healthy gate before the plan, both-origins-healthy gate after the apply.
 #                     ga-monitor-fix stays the rollback lever (the code must be http/:80 again first)
@@ -481,7 +480,9 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.arm == 'ga-overlay'
     needs: lb_enabled_gate
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # Worst case ~30 min: setup + init/plan/write ~8, continuity 90 x (5 s curl + 1 s) = 9, pool health 20 x (10 s + 15 s) = 9.
+    # The cap must not cut either check off after the load balancer exists.
+    timeout-minutes: 35
     # REVIEWER-GATED — same environment the rung2 dispatch and vector-redeliver ride:
     # creating the live LB on app.soleur.ai is the GA act, not a rehearsal.
     # CAVEAT (vector_redeliver precedent, apply-web-platform-infra.yml): an approval
@@ -592,6 +593,59 @@ jobs:
             exit 1
           fi
           echo "app.soleur.ai served 200 throughout the overlay apply — gapless observed."
+      - name: Post-create pool-health assertion (BOTH origins healthy)
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          DOPPLER_PROJECT: soleur
+          DOPPLER_CONFIG: prd_terraform
+        run: |
+          set -euo pipefail
+          # The monitor needs one 60s interval + consecutive_up to republish. Poll the
+          # pool-health endpoint every 15s against a ~5min deadline (well inside this
+          # job's timeout-minutes:20) rather than a fixed sleep 70 that grades whatever
+          # the edge happens to report at second 70.
+          # The bearer rides curl's stdin --config channel, never argv (Rule E); the
+          # double-quoted `bash -c` script escapes the CF_* expansions so they resolve
+          # inside the doppler-run child, while ${POOL_ID} expands here.
+          POOL_ID=$(doppler run --preserve-env -p soleur -c prd_terraform -- bash -c "
+            curl --disable --noproxy '*' -s --max-time 10 \
+              \"https://api.cloudflare.com/client/v4/accounts/\${CF_ACCOUNT_ID}/load_balancers/pools\" \
+              --config - < <(printf 'header = \"Authorization: Bearer %s\"\n' \"\${CF_API_TOKEN}\") \
+              | jq -r '.result[] | select(.name==\"web-1\") | .id'")
+          # Re-interpolated into the health URL below — pin the id shape first.
+          [[ "$POOL_ID" =~ ^[0-9a-f]+$ ]] || { echo "::error::web-1 pool id unresolvable or off-shape ('${POOL_ID}') — refusing to re-interpolate it into the health URL."; exit 1; }
+          HEALTH_JSON=""; ORIGINS=0; HEALTH=""
+          for i in $(seq 1 20); do
+            HEALTH_JSON=$(doppler run --preserve-env -p soleur -c prd_terraform -- bash -c "
+              curl --disable --noproxy '*' -s --max-time 10 \
+                \"https://api.cloudflare.com/client/v4/accounts/\${CF_ACCOUNT_ID}/load_balancers/pools/${POOL_ID}/health\" \
+                --config - < <(printf 'header = \"Authorization: Bearer %s\"\n' \"\${CF_API_TOKEN}\")" || true)
+            ORIGINS=$(printf '%s' "$HEALTH_JSON" | jq -r '[.result.pop_health[].origins[] | keys[]] | unique | length' 2>/dev/null || printf '0')
+            HEALTH=$(printf '%s' "$HEALTH_JSON" | jq -r '[.result.pop_health[].origins[][] | .healthy] | unique | join(",")' 2>/dev/null || true)
+            [[ "$ORIGINS" =~ ^[0-9]+$ ]] || ORIGINS=0
+            if [[ "$ORIGINS" -ge 2 && "$HEALTH" == "true" ]]; then
+              echo "pool-health green after ~$((i * 15))s (${ORIGINS} distinct origin(s))"
+              break
+            fi
+            sleep 15
+          done
+          {
+            echo "### GA overlay post-create pool health"
+            echo "- Pool: ${POOL_ID}"
+            echo "- Distinct origins seen: ${ORIGINS}"
+            echo "- Origin health verdicts: ${HEALTH:-none}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          # An EMPTY or one-origin pop_health is not a verdict - grade it as an instrument failure, never as healthy.
+          # The load balancer exists by now, so every red text says what to do instead of a re-dispatch.
+          if [[ "$ORIGINS" -lt 2 ]]; then
+            echo "::error::pop_health carried ${ORIGINS} distinct origin(s) across the ~5min poll, fewer than the 2 required (web-1 and web-2). The load balancer IS live and its health is ungraded. Do NOT re-dispatch ga-overlay: the owner disables the load balancer (runbook cf-lb-a-record-gaplessness-verify.md), or ga-pool-update mode=drain creates the health policy while the read is investigated."
+            exit 1
+          fi
+          if [[ "$HEALTH" != "true" ]]; then
+            echo "::error::pool-health reports unhealthy origin(s) (${HEALTH}) across the ~5min poll. The load balancer IS live. Do NOT re-dispatch ga-overlay: the owner disables the load balancer (runbook cf-lb-a-record-gaplessness-verify.md), or ga-pool-update mode=drain creates the health policy if only the drained web-2 is down."
+            exit 1
+          fi
+          echo "Pool reports BOTH origins healthy after the create."
 
   ga_monitor_fix:
     if: github.event_name == 'workflow_dispatch' && inputs.arm == 'ga-monitor-fix'
@@ -599,8 +653,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # REVIEWER-GATED like ga-overlay: an update on the LIVE monitor is a prod write.
-    # Deployable immediately — it needs no flip authorization (the monitor's
-    # https/:443 probe is dead-on-arrival: every origin reports permanently down).
+    # The rollback of the https/:443 probe (ADR-321 R7): it runs only after a revert PR made the code http/:80 again.
     environment: web-platform-infra-apply
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -911,7 +964,7 @@ jobs:
             exit 1
           fi
           if [[ "$HEALTH" != "true" ]]; then
-            echo "::error::pool-health reports unhealthy origin(s) (${HEALTH}) across the ~5min poll under https/:443 - the listener or Cloudflare's certificate trust did not hold. The monitor IS already https/:443 (traffic is unaffected: web-2 is weight 0, B1 fallback serves web-1). Roll back: revert PR, then the ga-monitor-fix arm (http/:80). Do NOT set allow_insecure=true as a reflex: ADR-321 R7 needs the trust shown."
+            echo "::error::pool-health reports unhealthy origin(s) (${HEALTH}) across the ~5min poll under https/:443 - the listener or Cloudflare's certificate trust did not hold. The monitor IS already https/:443 (with every origin read down the pool falls back to itself, and what Cloudflare does with a weight-0 web-2 there is undocumented: ADR-068 addendum 2026-11-29). Roll back: revert PR, then the ga-monitor-fix arm (http/:80). Do NOT set allow_insecure=true as a reflex: ADR-321 R7 needs the trust shown."
             exit 1
           fi
           echo "Pool reports BOTH origins healthy under the https/:443 probe with certificate validation on."
@@ -1091,9 +1144,9 @@ jobs:
           # flip that adds an unhealthy web-2 routes ~half of app.soleur.ai traffic to a
           # dead origin under origin_steering random. Require web-2 healthy:true in the
           # CF pool-health read BEFORE any plan exists (same read the monitor-fix arm does).
-          # MEMBERSHIP FLOOR: the pooled set is {web-1, web-2} — a read carrying ONE
-          # record (or zero) is missing web-2's own record, and an absent record must
-          # never grade as healthy:true. Require n>=2 AND every record healthy.
+          # MEMBERSHIP FLOOR: the pooled set is {web-1, web-2}. Count DISTINCT origins, not
+          # PoP-by-origin records: web-1 seen from two PoPs is two records and no web-2, and an
+          # absent origin must never grade as healthy:true. Require n>=2 AND every record healthy.
           # env -u BASH_ENV ... -u PS4: a prd_terraform secret of a bash startup name must not run before the script (R4).
           W2_HEALTH=$(doppler run --preserve-env -p soleur -c prd_terraform -- env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 bash -c '
             POOL_ID=$(curl --disable --noproxy "*" -s --max-time 10 \
@@ -1104,7 +1157,7 @@ jobs:
             curl --disable --noproxy "*" -s --max-time 10 \
               "https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/load_balancers/pools/${POOL_ID}/health" \
               --config - < <(printf "header = \"Authorization: Bearer %s\"\n" "${CF_API_TOKEN}") \
-              | jq -r "[.result.pop_health[].origins[][] | .healthy] | \"n=\" + (length | tostring) + \" h=\" + (if length == 0 then \"empty\" else (unique | join(\",\")) end)"') || {
+              | jq -r "([.result.pop_health[].origins[] | keys[]] | unique | length) as \$n | [.result.pop_health[].origins[][] | .healthy] | \"n=\" + (\$n | tostring) + \" h=\" + (if length == 0 then \"empty\" else (unique | join(\",\")) end)"') || {
             echo "::error::pool-health read failed — refusing to flip with health truth unprovable."
             exit 1
           }
@@ -1115,14 +1168,14 @@ jobs:
             exit 1
           fi
           if [[ "$W2_N" -lt 2 ]]; then
-            echo "::error::pool-health carried ${W2_N} origin record(s) — the pooled set is {web-1, web-2}; web-2's own record is absent, and an absent record is not a healthy:true. NOTHING planned, NOTHING applied."
+            echo "::error::pool-health carried ${W2_N} distinct origin(s) — the pooled set is {web-1, web-2}; an origin's own record is absent, and an absent record is not a healthy:true. NOTHING planned, NOTHING applied."
             exit 1
           fi
           if [[ "$W2_H" != "true" ]]; then
             echo "::error::an origin reports healthy:${W2_H} — web-2 must be healthy:true before the serve flip routes traffic to it. NOTHING planned, NOTHING applied."
             exit 1
           fi
-          echo "- web-2 origin health: true across ${W2_N} pooled origin records (serve precondition met)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- web-2 origin health: true across ${W2_N} distinct pooled origins (serve precondition met)" >> "$GITHUB_STEP_SUMMARY"
       - name: Extract backend credentials
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}

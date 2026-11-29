@@ -28,14 +28,14 @@ plan: knowledge-base/project/plans/2026-11-29-infra-re-enable-cloudflare-load-ba
 ## 4. Soak probe
 
 - [x] 4.1 `ga-lb-pool-soak-6027.test.sh` (copied tree, `curl` and `date` shims), registered in `scripts/test-all.sh`
-- [x] 4.2 Account pin, anchor floor (`10#`), pool `created_on` check; header text
+- [x] 4.2 Account pin, anchor floor (no-leading-zero regex), pool `created_on` check; header text
 - [x] 4.3 Sweeper comment
 
 ## 5. Records
 
 - [x] 5.1 ADR-329, ADR-068, ADR-321, ADR-143, ADR-100 amendments
 - [x] 5.2 Runbooks and post-mortem row per plan Phase 5.2, with the fresh-create section
-- [ ] 5.3 `model.c4`, regenerate `model.likec4.json`, C4 tests
+- [x] 5.3 `model.c4`, regenerate `model.likec4.json`, C4 tests
 - [x] 5.4 `expenses.md` rows, `verify_by` marker, `last_updated`; cost-model threshold computed
 
 ## 6. Verify

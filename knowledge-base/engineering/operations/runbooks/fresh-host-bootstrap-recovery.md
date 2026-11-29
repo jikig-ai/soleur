@@ -53,6 +53,9 @@ There is **no SSH remediation**. The fresh-host path runs only cloud-init.
 3. **`terraform apply` to RECREATE the fresh host** (re-runs cloud-init from scratch).
    For a `verify` (hash-mismatch) failure specifically: ensure the applied Terraform
    commit == the image build commit, else the boot aborts again **by design**.
+   Read the plan first; abort if it creates, changes or deletes `cloudflare_load_balancer_monitor.web`, `cloudflare_load_balancer_pool.web_1`, `cloudflare_load_balancer.app` or
+   `cloudflare_notification_policy.web_lb_health`
+   (only `cf-lb-overlay.yml` creates or changes them), except a pool origin-address update after a web-2 replace.
    When the recreated host is `hcloud_server.web["web-2"]` (or the apply also replaces the GA pool),
    pass `-var=web2_lb_weight=0`. The variable defaults to 0 since #12983 and to 1 after a serve, when an
    empty replacement host would otherwise enter the LB pool at weight 1 before the serve gate chain has
