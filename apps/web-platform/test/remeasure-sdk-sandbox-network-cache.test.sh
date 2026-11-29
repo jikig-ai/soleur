@@ -894,8 +894,9 @@ eq "marker-not-83: a containment marker with an exit other than 83 is harness-cr
 mkfix; mkdir -p "$F/sib/tmp"
 ROW_TMPDIR="$F/sib/tmp" run_row scratch-in-worktree "$CAND_V"
 eq "scratch-in-worktree: a TMPDIR inside a worktree is exit 3 scratch-inside-protected-path" "3 scratch-inside-protected-path" "$RC $(reason)"
-mkfix; mkdir -p "$T/elsewhere"
-ROW_HOME="$F" ROW_TMPDIR="$T/elsewhere" run_row app-under-home "$CAND_V"
+# The harness tools sit outside the masked HOME (here $F, stub dir included), so the checkout is the only thing under it.
+mkfix; mkdir -p "$T/elsewhere" "$T/tools"; cp -L "$F/bin/"{node,ip,bwrap,curl,socat} "$T/tools/"
+ROW_HOME="$F" ROW_TMPDIR="$T/elsewhere" ROW_SYSPATH="$T/tools:/usr/bin:/bin" run_row app-under-home "$CAND_V"
 eq "app-under-home: an app checkout under HOME is exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
 check "app-under-home: it names the reason" grep -q 'next=the app checkout lives under \$HOME' "$F/out"
 mkfix; : >"$F/cfg/git-common-missing"
