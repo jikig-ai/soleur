@@ -2303,7 +2303,7 @@ mapfile -t REQUIRED_CHECKS < <(gh api 'repos/{owner}/{repo}/rules/branches/main'
 # with no queue leaves QUEUE_RULE=0. Only with auto-sync
 # usable (sync_ok and a snapshot): without SYNC_SNAP neither the dequeue read nor the enqueue report can run, and
 # today's behaviour there is the named behind_no_sync stop.
-QUEUE_RULE=0; QUEUE_GRACE_TICKS=5; queue_waits=0; qidle=0; qwait_expired=0; queued_reported=0
+QUEUE_RULE=0; QUEUE_GRACE_TICKS=5; queue_waits=0; qidle=0; nrun=0; qwait_expired=0; queued_reported=0
 if [[ "$sync_ok" -eq 1 && -n "$SYNC_SNAP" ]]; then
   [[ "$(gh api 'repos/{owner}/{repo}/rules/branches/main' \
     --jq '[.[] | select(.type == "merge_queue")] | length' 2>/dev/null || true)" =~ ^[1-9][0-9]*$ ]] && QUEUE_RULE=1
@@ -2339,12 +2339,12 @@ while true; do
   # yet registered) — only bucket="fail" produces an intersection match.
   # Same fail-open rationale as the once-fetch above: transient `gh pr
   # checks` 5xx → empty failure set → no-op for this tick.
+  vstate=""
   if (( ${#REQUIRED_CHECKS[@]} > 0 )); then
     mapfile -t failed_names < <(gh pr checks "$PR" --json name,bucket \
       --jq '.[] | select(.bucket == "fail") | .name' 2>/dev/null || true)
     if (( ${#failed_names[@]} > 0 )); then
       # ADR-276 S3: a ready PR's red `test` may be the DRAFT run's row; ask the resolver.
-      vstate=""
       for n in "${failed_names[@]}"; do
         [[ "$n" == test && "$VERDICT_OK" -eq 1 ]] || continue
         vout="$(bash "$SYNC_ROOT/scripts/ci-head-verdict.sh" verdict "$PR" 2>/dev/null)" || vout=""
@@ -2426,21 +2426,22 @@ while true; do
   fi
 
   # Queue mode (#9710): GitHub reports BEHIND, auto-merge is armed and main has a merge queue: wait for
-  # GitHub to enqueue the PR instead of pushing (a push restarts CI and dequeues a queued PR). While waiting, only a
-  # positive count of pending REQUIRED checks (a required check not yet created counts while any check runs) resets the
-  # idle count (a pending advisory check must not hold the wait);
-  # zero, "no checks" or an unreadable answer all count as idle, so a broken read walks toward the fallback (a sync),
-  # never toward waiting forever. Any tick that is not a wait tick restarts the count below.
+  # GitHub to enqueue the PR instead of pushing. While waiting, only a
+  # positive count of pending REQUIRED checks resets the idle count (a pending advisory check must not hold the wait);
+  # zero or an unreadable answer counts as idle, so a broken read walks toward the fallback (a sync), never toward waiting forever.
   qwait=0
   if (( real_behind == 1 && QUEUE_RULE == 1 && qwait_expired == 0 )) \
      && [[ "$(gh pr view "$PR" --json autoMergeRequest --jq '.autoMergeRequest != null' 2>/dev/null || true)" == true ]]; then
     qwait=1
     pend=0; anypend=0; seen=$'\n'
+    # #13165: the scan's draft-run red `test` is pending; a no-run for at most QUEUE_GRACE_TICKS ticks per poll.
+    [[ "$vstate" == no-run ]] && (( ++nrun > QUEUE_GRACE_TICKS )) && vstate=""
     mapfile -t chk_rows < <(gh pr checks "$PR" --json name,bucket \
       --jq '.[] | "\(.bucket)\t\(.name)"' 2>/dev/null || true)
     if (( ${#chk_rows[@]} > 0 )); then
       for row in "${chk_rows[@]}"; do
         n="${row#*$'\t'}"; seen+="$n"$'\n'
+        [[ "$row" == $'fail\ttest' && "$vstate" == @(pending-full|no-run) ]] && row=$'pending\ttest'
         [[ "${row%%$'\t'*}" == pending ]] || continue
         anypend=$((anypend+1))
         for r in "${REQUIRED_CHECKS[@]}"; do
@@ -2455,8 +2456,7 @@ while true; do
     fi
     if (( pend > 0 )); then qidle=0; else qidle=$((qidle+1)); fi
     if (( qidle > QUEUE_GRACE_TICKS )); then
-      # Expiry needs no queue read: the sync arm below runs `--step`, whose own queue gate skips a PR that IS in the
-      # queue (kind=queued, exit 11, nothing pushed) and stops on a dequeue (exit 13), so falling back is safe.
+      # No queue read needed: the sync arm's `--step` skips a queued PR (exit 11, nothing pushed) and stops on a dequeue (exit 13).
       qwait=0; qwait_expired=1
       echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.queue_wait_expired] PR $PR has been BEHIND with auto-merge armed and no required check pending for ${qidle} ticks and this poll's last queue read did not show it queued. Falling back to the BEHIND auto-sync for the rest of this poll (a PR already in the merge queue is skipped by it, never pushed to). Before changing the ruleset, diagnose: ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/merge-queue-dequeue.md (the strict policy was measured once not to block enqueue)."
     fi

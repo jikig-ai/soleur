@@ -1769,7 +1769,9 @@ fi
 #   pr view autoMergeRequest  $MOCK_ARMED   true | false | error   (serves the JSON the real call asks for and runs
 #                                      the handed --jq through real jq, like the other two arms;
 #                                      MOCK_ARMED_FALSE_AT=N reads disarmed on tick N only)
-#   pr checks  $MOCK_CHECKS   pending | pending_optional | mixed | absent_pending | absent_settled | green | none | required_fail | error
+#   pr checks  $MOCK_CHECKS   pending | pending_optional | mixed | absent_pending | absent_settled | green | none | required_fail |
+#                                      draft_red | draft_red_scan_err (#13165: a red required `test` beside a green one; from tick 4 the second's failure-scan
+#                                      read errors while the queue wait's own read still answers) | error
 #                                      (the handed --jq runs through real jq, because the same arm also feeds the
 #                                      required-check failure scan; `mixed` (three members) and `pending_optional` (two) carry several members
 #                                      so a first-element-only reader or a count over non-required checks is visible;
@@ -1831,6 +1833,10 @@ gh() {
         green)            data='[{"name":"test","bucket":"pass"}]' ;;
         none)             data='[]' ;;
         required_fail)    data='[{"name":"test","bucket":"fail"}]' ;;
+        draft_red)        data='[{"name":"test","bucket":"fail"},{"name":"e2e","bucket":"pass"}]' ;;
+        draft_red_scan_err)
+          data='[{"name":"test","bucket":"fail"},{"name":"e2e","bucket":"pass"}]'
+          if (( i >= 4 )) && [[ "$*" == *'bucket == "fail"'* ]]; then echo "gh: HTTP 502 from fixture (pr checks, failure scan)" >&2; return 1; fi ;;
         test_e2e_fail)    data='[{"name":"test","bucket":"fail"},{"name":"e2e","bucket":"fail"}]' ;;
         *) echo "gh: HTTP 502 from fixture (pr checks)" >&2; return 1 ;;
       esac
@@ -2131,7 +2137,9 @@ cp -R "$PLUGIN_COPY/." "$VROOT/" || { printf 'FATAL: could not copy the plugin c
 cat > "$VROOT/scripts/ci-head-verdict.sh" <<'VSTUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$MOCK_STATE/vcalls"
-st="$(cat "$MOCK_STATE/vstate" 2>/dev/null)"
+# vseq (optional, comma list, the LAST entry repeats) answers per CALL, as in RVSTUB below; otherwise vstate answers every call alike.
+if [[ -f "$MOCK_STATE/vseq" ]]; then IFS=, read -ra vm < "$MOCK_STATE/vseq"; vn="$(grep -c '' "$MOCK_STATE/vcalls")"; st="${vm[$((vn-1))]:-${vm[${#vm[@]}-1]}}"
+else st="$(cat "$MOCK_STATE/vstate" 2>/dev/null)"; fi
 # The REAL error shape: a state=error marker (outside the six-state set) AND exit 3, as ci-head-verdict.sh prints it.
 [[ -n "$st" ]] || { printf 'SOLEUR_CI_HEAD_VERDICT state=error pr=%s sha=x run=none reason=api-error\n' "$2"; exit 3; }
 printf 'SOLEUR_CI_HEAD_VERDICT state=%s pr=%s sha=x run=none reason=stub\n' "$st" "$2"
@@ -2181,6 +2189,40 @@ q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=pending 'echo stalled > "$M
 run_scenario_both "V8-no-test-failure-no-resolver-call" "$QF" \
   "\[1/90\]" \
   "ready_unarmed|required_failed"
+rm -f "$QF"
+# V12, V12b, V12c, V13 — the QUEUE WAIT asks the same verdict (#13165). Every other required check is green and `test` is the draft
+# run's red row: not pending and not absent, so the wait used to expire on tick 6 and push a sync that cancelled the battery deciding
+# `test`. A row that reads red while the verdict is pending-full is pending, as long as that lasts; no-run counts for at most
+# QUEUE_GRACE_TICKS ticks per poll (a cancelled newest run is a terminal no-run, and the fallback sync is what starts a fresh one).
+q_mocks MOCK_RULES=queue2 MOCK_ARMED=true MOCK_CHECKS=draft_red MOCK_MERGED_AT=14 'echo pending-full > "$MOCK_STATE/vstate"'
+ONCE='\[ship\.phase7\.queue_wait\]' X_V_CALLS=13 run_scenario_both "V12-pending-full-holds-the-queue-wait" "$QF" \
+  "\[1/90\] \[ship\.phase7\.queue_wait\] PR 4387
+MERGED CLEAN
+\[scenario exit rc=0\]" \
+  "queue_wait_expired|BEHIND detected|auto-sync|required_failed|ready_unarmed|$V_FORBID"
+rm -f "$QF"
+# V12b — a no-run that never becomes a run: 5 held ticks, then 6 idle ones; the wait expires on tick 11 and syncs. Errexit host.
+q_mocks MOCK_RULES=queue2 MOCK_ARMED=true MOCK_CHECKS=draft_red 'echo no-run > "$MOCK_STATE/vstate"'
+ONCE='queue_wait_expired\]' SCENARIO_SET_E=1 run_scenario_both "V12b-a-permanent-no-run-expires-at-tick-11" "$QF" \
+  "\[11/90\] \[ship\.phase7\.queue_wait_expired\] PR 4387
+\[11/90\] $Q_SYNCED" \
+  "required_failed|ready_unarmed|$V_FORBID"
+rm -f "$QF"
+# V12c — the allowance is spent per poll, not per streak: three no-run ticks, one pending-full, then no-run for good expires on tick 12
+# (an allowance the pending-full tick refilled would expire on tick 15).
+q_mocks MOCK_RULES=queue2 MOCK_ARMED=true MOCK_CHECKS=draft_red 'echo no-run,no-run,no-run,pending-full,no-run > "$MOCK_STATE/vseq"'
+ONCE='queue_wait_expired\]' run_scenario_both "V12c-the-no-run-allowance-is-per-poll" "$QF" \
+  "\[12/90\] \[ship\.phase7\.queue_wait_expired\] PR 4387
+\[12/90\] $Q_SYNCED" \
+  "required_failed|ready_unarmed|$V_FORBID"
+rm -f "$QF"
+# V13 — a verdict never outlives its tick: from tick 4 the failure-scan read errors (no verdict this tick) while the wait's own read
+# still shows the red row, so ticks 4 to 9 are idle and the wait expires on tick 9, as with no resolver.
+q_mocks MOCK_RULES=queue2 MOCK_ARMED=true MOCK_CHECKS=draft_red_scan_err 'echo pending-full > "$MOCK_STATE/vstate"'
+ONCE='queue_wait_expired\]' X_V_CALLS=3 run_scenario_both "V13-a-stale-verdict-never-holds" "$QF" \
+  "\[9/90\] \[ship\.phase7\.queue_wait_expired\] PR 4387
+\[9/90\] $Q_SYNCED" \
+  "required_failed|ready_unarmed|$V_FORBID"
 rm -f "$QF"
 # V9-V11 — the resolver does not depend on BEHIND auto-sync (#9728 follow-up). With sync disabled (not inside a worktree)
 # the poll has no SYNC_SNAP; the verdict read used to be keyed on it, so a ready PR's draft-run `test` row read as a required
@@ -3170,7 +3212,7 @@ echo "ship-phase-7 fixture: $PASS pass, $FAIL fail"
 # run_scenario, a deleted call) must not read as green. Reported directly —
 # never through pass/fail, which is the machinery it backstops. Ratchet the
 # literal up when rows are added; never down.
-MIN_VERDICTS=2261
+MIN_VERDICTS=2331
 if (( PASS + FAIL < MIN_VERDICTS )); then
   printf '  FATAL: anti-vacuity: only %s verdicts; the floor is %s (fix the dispatch, do not lower it).\n' "$((PASS + FAIL))" "$MIN_VERDICTS" >&2
   exit 1
