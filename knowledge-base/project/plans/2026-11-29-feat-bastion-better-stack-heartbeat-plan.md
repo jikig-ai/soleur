@@ -160,7 +160,8 @@ vendor-returned value would otherwise become root cloud-config (the DSN precondi
 - `curl --disable --noproxy '*' --proto =https --tlsv1.2 -g -sS --connect-timeout 5 -m 10 -o /dev/null 2>/dev/null -w '%{http_code}'
   --config - < <(printf ...)` (the `web-bash-synthetic.sh` form), so the URL is never in argv. `-f` does not fail a 3xx: any
   code not matching `^2[0-9][0-9]$` is a failed beat (so `-f` is dropped and the code decides). A failed request prints one line without the URL and exits with curl's rc,
-  or 103/104/105 for a 3xx/4xx/5xx answer, all above curl's own range so one number names one cause. xtrace stays 78.
+  or 103/104/105 for a 3xx/4xx/5xx answer and 107 for any other answer with rc 0 (CTO, work phase), all outside the codes this curl call
+  can return so one number names one cause. xtrace stays 78.
 
 2700 s is "45 minutes", not "three misses": refresh runs every 15 minutes with systemd's default 1-minute accuracy, so
 it can trip after two failed runs. Uptime seconds, not wall clock, so a clock step cannot fake staleness; `/run` and
@@ -356,7 +357,7 @@ The rehearsal suite (read it before editing; it rejects unknown traffic by desig
 - `--add-host uptime.betterstack.com:$PFX.22` joins `ah` for EVERY row. The CA's `nameConstraints`
   (`permitted;DNS:$INGEST,permitted;DNS:decoy.example`) must also permit the name, and `.22` gets its own leaf. A SAN outside
   the constraint fails the chain (`error 47`), the Sentry name included.
-- B1 waits at most 75 s for a second beat at least 45 s after the first (the explicit `systemctl start` makes the first, so only
+- B1 waits at most 110 s (75 s planned; the `OnBootSec=60` elapse can land under 45 s after the explicit beat, so the pair can need the next one) for a second beat at least 45 s after the first (the explicit `systemctl start` makes the first, so only
   the second proves the timer), requires the exact GET path and zero `/fail`.
 - A 404 row: the render differs only in the env line (a distinct URL path the stub answers 404). It asserts exactly one
   `heartbeat_first_beat` warning naming 104, still followed by `fresh_boot_ready`; `pred.py` allows `warning` for that stage only
@@ -486,7 +487,7 @@ failure_modes:
     detection: "in-surface: fresh_boot_not_ready_heartbeat_timer in Sentry; boot-verify powers the host off"
     alert_route: "Sentry, the replace run, and its comment on #9421"
   - mode: "first beat fails at boot"
-    detection: "in-surface: Sentry warning heartbeat_first_beat with Result and ExecMainStatus (curl rc; 101 env, 102 shape, 103-105 HTTP class, 106 skipped)"
+    detection: "in-surface: Sentry warning heartbeat_first_beat with Result and ExecMainStatus (curl rc; 101 env, 102 shape, 103-105 HTTP class, 106 skipped, 107 any other answer)"
     alert_route: "Sentry; read at D4"
   - mode: "per-merge apply cancelled, so the monitor was never created"
     detection: "heartbeat-live-reconcile absent-live (arming_pending does not exempt it), and D1"

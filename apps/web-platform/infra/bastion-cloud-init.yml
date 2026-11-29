@@ -173,6 +173,58 @@ write_files:
       WantedBy=timers.target
     owner: root:root
     permissions: '0644'
+  # The beat (#13113). The URL is a credential for one monitor, so base64 (a raw newline in a
+  # vendor-returned value would be root cloud-config) and 0600.
+  - path: /etc/soleur/bastion-heartbeat.env
+    encoding: b64
+    content: ${bastion_heartbeat_env_b64}
+    owner: root:root
+    permissions: '0600'
+  - path: /usr/local/sbin/bastion-heartbeat.sh
+    encoding: b64
+    content: ${bastion_heartbeat_b64}
+    owner: root:root
+    permissions: '0755'
+  # Root with no capability: the nft accept admits only root and _apt. Never ProcSubset=pid, which
+  # hides /proc/uptime.
+  - path: /etc/systemd/system/bastion-heartbeat.service
+    content: |
+      [Unit]
+      Description=soleur-bastion Better Stack heartbeat (#13113)
+      After=bastion-egress.service network-online.target
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/sbin/bastion-heartbeat.sh
+      TimeoutStartSec=30
+      NoNewPrivileges=yes
+      ProtectSystem=strict
+      ProtectHome=yes
+      PrivateTmp=yes
+      PrivateDevices=yes
+      ProtectKernelTunables=yes
+      ProtectKernelModules=yes
+      ProtectControlGroups=yes
+      RestrictNamespaces=yes
+      RestrictSUIDSGID=yes
+      LockPersonality=yes
+      CapabilityBoundingSet=
+      SystemCallFilter=@system-service
+      RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+      InaccessiblePaths=-/etc/ssh -/var/lib/cloud -/run/cloud-init
+    owner: root:root
+    permissions: '0644'
+  - path: /etc/systemd/system/bastion-heartbeat.timer
+    content: |
+      [Unit]
+      Description=soleur-bastion Better Stack heartbeat
+      [Timer]
+      OnBootSec=60
+      OnUnitActiveSec=60
+      AccuracySec=1s
+      [Install]
+      WantedBy=timers.target
+    owner: root:root
+    permissions: '0644'
 
 runcmd:
   # One shell for the whole runcmd (cloud-init joins the items), so _emit, on_err and the trap
@@ -278,6 +330,17 @@ runcmd:
     i=0; until ip -4 -o addr show | grep -wF -- '${private_ip}' >/dev/null; do i=$((i+1)); [ "$i" -lt 60 ] || { printf 'ip=absent waited=%ss' $((i*2)) > $D; exit 1; }; sleep 2; done
     STAGE=ssh_masked
     [ "$(systemctl is-enabled ssh.service 2>/dev/null || true)" = masked ]
+    STAGE=heartbeat_timer
+    systemctl enable --now bastion-heartbeat.timer || {
+      timeout 10 systemctl show -p LoadState -p Result bastion-heartbeat.timer 2>&1 | tr '\n' ' ' > $D || :; exit 1; }
+    # One first beat, a warning when it fails and never fatal (a vendor outage must not waste a replace).
+    # Without it a failed arm cannot be diagnosed: no shipper, no inbound path. The detail is the unit's
+    # Result and ExecMainStatus (bastion-heartbeat.sh's exit codes).
+    timeout 45 systemctl start bastion-heartbeat.service || {
+      timeout 10 systemctl show -p Result -p ExecMainStatus bastion-heartbeat.service 2>&1 | tr '\n' ' ' > $D || :
+      _emit "soleur-cloud-init boot stage" heartbeat_first_beat warning
+      rm -f $D
+    }
     _emit "soleur-cloud-init boot stage" cloud_init_complete info
     _emit "soleur-cloud-init boot stage" fresh_boot_ready info
     trap - EXIT
