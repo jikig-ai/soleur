@@ -24,7 +24,7 @@ soleur:plan, soleur:deepen-plan, soleur:engineering:cto, learnings-researcher, t
 
 ## Merge hold (2026-11-29)
 
-- The #12931 merge freeze (cloudflare-account-migration.md, CTO D5): do NOT mark ready, arm auto-merge or queue PR #13155 until the freeze no longer covers it, or the owner's written acceptance is on #12931. Re-read #12931 before any merge step. A peer session (soleur-5b) runs that epic and confirmed the hold; a CTO ruling is pending there.
+- The #12931 merge freeze (cloudflare-account-migration.md, CTO D5): do NOT mark ready, arm auto-merge or queue PR #13155 until the freeze no longer covers it, or the owner's written acceptance is on #12931. Re-read #12931 before any merge step. Ruling recorded 2026-11-29 (comment 7254443759): may merge if the final diff triggers no apply; re-check all four conditions on the final diff, then tell soleur-5b when merged.
 
 ## Operator Constraints
 

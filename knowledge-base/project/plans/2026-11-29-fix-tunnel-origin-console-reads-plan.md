@@ -272,6 +272,12 @@ Pre-merge:
 
 Post-merge (read-only):
 
+> **Superseded 2026-11-29 (#12931 merge freeze):** the CTO ruling in issue comment 7254443759 lets this PR merge only if it
+> triggers no apply (`Ref #12931`, `[skip-web-platform-apply]` alone on its line in the squash body, no `.tf`, no
+> apply-deploy-pipeline-fix path). AC8 below is replaced by AC8b; the skipped SSH stage is delivered by the #12931 step 6
+> reopen, not by this merge.
+
+- [ ] AC8b: the push-triggered apply run for the merge SHA shows preflight only, every apply job skipped by the token. The live pass of the fixed script is the #12931 step 5 gate (run from main by that epic's session).
 - [ ] AC8: the push-triggered apply run for the merge SHA is found with `gh run list --workflow apply-web-platform-infra.yml --event push --commit <merge-sha>` and read with `gh run view <id> --log`: the verify step concludes success with its three `ok: live ...` lines, and the SSH-provisioned apply step ran (or its skip cause is named). A failure at a later check of the same script (for example `SOLEUR_TUNNEL_VERIFY cause=...`) is a different defect: file it and report it. A repeat of "could not resolve" reopens #13149. No dispatch, no SSH, no secret read.
 
 ## Domain Review
