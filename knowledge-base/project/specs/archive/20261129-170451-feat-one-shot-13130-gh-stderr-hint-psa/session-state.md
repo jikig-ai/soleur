@@ -1,7 +1,7 @@
 # Session State
 
 ## Plan Phase
-- Plan file: knowledge-base/project/plans/2026-11-29-content-gh-stderr-hint-psa-thread-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261129-170451-2026-11-29-content-gh-stderr-hint-psa-thread-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-13130-gh-stderr-hint-psa-20261129
 - cto_spawns=1

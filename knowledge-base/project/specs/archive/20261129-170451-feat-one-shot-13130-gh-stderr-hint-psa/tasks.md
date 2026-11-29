@@ -1,7 +1,7 @@
 ---
 lane: cross-domain
 issue: 13130
-plan: knowledge-base/project/plans/2026-11-29-content-gh-stderr-hint-psa-thread-plan.md
+plan: knowledge-base/project/plans/archive/20261129-170451-2026-11-29-content-gh-stderr-hint-psa-thread-plan.md
 ---
 
 # Tasks: #13130 PSA thread draft
