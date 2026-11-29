@@ -66,8 +66,9 @@ A shorter `pend=1` after the loop (code-simplicity reviewer): it skips the requi
 - The fixture suite is green on this head: 2261 verdicts, 3m34s; `MIN_VERDICTS=2261`, ratchets up only.
 
 **Prototype (scratch copy, not in this branch).** The edit below plus the rows below: all V and Q rows pass on both
-fences; without the fence edit the new rows fail (issue reproduced at tick 6). Every mutation in the Guard Contract was
-run and went red. Measured sizes: ship within the limit after the three trims, merge-pr +297.
+fences; without the fence edit the new rows fail (issue reproduced at tick 6). Guard
+Contract mutations 1 to 6 were run and went red (7 and 8 were not run). The full suite passed on the prototype (2343
+verdicts, which include one extra errexit row since dropped). Measured sizes: ship 273893 bytes, merge-pr +297.
 
 **Learnings applied.**
 `knowledge-base/project/learnings/workflow-patterns/2026-11-29-an-outage-is-not-a-hold-re-read-the-deploy-pin-before-arming-a-merge.md`
