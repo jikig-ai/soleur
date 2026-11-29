@@ -70,7 +70,7 @@ fences; without the fence edit the new rows fail (issue reproduced at tick 6). G
 Contract mutations 1 to 6 were run and went red (7 and 8 were not run). The full suite passed on the prototype (2343
 verdicts, which include one extra errexit row since dropped). Measured sizes: ship 273893 bytes, merge-pr +297.
 **Shipped (after review):** rows V14, V15, V16 and a V row-set pin were added, the `@(...)` pattern became the scan's `||` spelling
-(bash 3.2 cannot parse it), the expiry line prints the `no-run` tick count; ship 273878 bytes, 2386 verdicts.
+(bash 3.2 cannot parse it), the expiry line prints the `no-run` tick count; ship 273878 bytes, 2404 verdicts.
 
 **Learnings applied.**
 `knowledge-base/project/learnings/workflow-patterns/2026-11-29-an-outage-is-not-a-hold-re-read-the-deploy-pin-before-arming-a-merge.md`
@@ -214,7 +214,7 @@ None (open `code-review` issues searched for the four paths).
 
 ## Guard Contract
 
-### Guard 1 — the queue-wait verdict rows (V12, V12b, V12c, V13)
+### Guard 1 — the queue-wait verdict rows (V12, V12b, V12c, V13; V14 to V16 added at review)
 
 **Property.** The queue wait holds on a red required `test` row exactly while the current tick's resolver answer is
 `pending-full`, or `no-run` within a per-poll allowance of `QUEUE_GRACE_TICKS` ticks.
@@ -235,7 +235,12 @@ allowance (nothing later in the tick reads it); `nrun` has one writer.
 | 5 | leave the `vstate` reset where it is (stale answer on a failed read) | V13 |
 | 6 | reset `nrun` on a `pending-full` tick | V12c |
 | 7 | edit only one fence | the unedited fence's `:ship` or `:merge-pr` label |
-| 8 | harness: the `V12*` calls stop running | `MIN_VERDICTS` floor |
+| 8 | harness: the `V12*` calls stop running | `MIN_VERDICTS` floor, `[V-rows]` pin |
+| 9 | hold on the verdict alone, without reading the row | V14 |
+| 10 | reset `nrun` on a tick that is not a wait tick | V15 |
+| 11 | count `nrun` on a tick that is not a wait tick | V15 |
+| 12 | hold on any non-empty verdict | V16 |
+| 13 | drop the printed `no-run` tick count | V15, V16 |
 
 **Harness rows.** Row 8 is the suite-side mutation. Must-pass inputs that are not the canonical: Q6f (advisory pending,
 still expires on tick 6), Q12 and V1/V2 (existing rows) stay green, so a guard that always holds or never holds fails.
@@ -265,7 +270,7 @@ No cross-domain implications detected: an engineering tooling change. CTO ruled 
 | Plan item | User words cited (verbatim quote) | Verdict |
 |-----------|-----------------------------------|---------|
 | Phase 2 edits in both fences | asks 1–2 | asked |
-| Fixture rows V12, V12b, V12c, V13 | "add the fixture row"; "the wait must still be bounded (a no-run that never becomes a run)" | asked |
+| Fixture rows V12, V12b, V12c, V13 (V14 to V16 from review) | "add the fixture row"; "the wait must still be bounded (a no-run that never becomes a run)" | asked |
 | `no-run` bound (`nrun`) | "the wait must still be bounded (a no-run that never becomes a run)" | asked |
 | `vstate` reset moved to the top of the tick | — | inferred — justification: without it a failed check read reuses an old answer, breaking "resolver-absent or unknown/error answer must keep today's behaviour" |
 | Four comment trims in ship/SKILL.md | — | inferred — justification: the merge-base byte ceiling leaves 16 usable bytes |
@@ -281,13 +286,13 @@ No cross-domain implications detected: an engineering tooling change. CTO ruled 
 
 ## Acceptance Criteria
 
-- [ ] V12 passes on both fences: red `test` row, verdict `pending-full`, all else green, 13 ticks, no `queue_wait_expired`.
-- [ ] V12b passes on both fences: a permanent `no-run` expires at tick 11 and syncs.
-- [ ] V12c and V13 pass on both fences; V1 to V11 and every Q, R, F and H row still pass; the suite exits 0 with
+- [x] V12 passes on both fences: red `test` row, verdict `pending-full`, all else green, 13 ticks, no `queue_wait_expired`.
+- [x] V12b passes on both fences: a permanent `no-run` expires at tick 11 and syncs.
+- [x] V12c and V13 pass on both fences; V1 to V11 and every Q, R, F and H row still pass; the suite exits 0 with
   `MIN_VERDICTS` raised to its printed total.
 - [ ] Phase 1's rows were red before Phase 2 (record the failing output in the PR).
 - [ ] `wc -c < plugins/soleur/skills/ship/SKILL.md` is at most 273905 and `lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"` exits 0 on the readied head.
-- [ ] `queue-mode.md` states the new rule and no longer lists the closed shape as an open gap.
+- [x] `queue-mode.md` states the new rule and no longer lists the closed shape as an open gap.
 - [ ] The PR carries the four deploy-pin facts with a UTC time, read in the step that armed auto-merge.
 - [ ] PR body says `Closes #13165`.
 

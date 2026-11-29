@@ -4,23 +4,23 @@ Plan: `knowledge-base/project/plans/2026-11-29-fix-queue-wait-test-pending-plan.
 
 ## 1. Failing rows first
 
-- [ ] 1.1 Add `pr checks` modes `draft_red` and `draft_red_scan_err`, and `vseq` support in `VSTUB`
-- [ ] 1.2 Add rows V12, V12b, V12c, V13 through `run_scenario_both` (between V8 and V9)
-- [ ] 1.3 Run the suite; record the red output
+- [x] 1.1 Add `pr checks` modes `draft_red` and `draft_red_scan_err`, and `vseq` support in `VSTUB`
+- [x] 1.2 Add rows V12, V12b, V12c, V13 through `run_scenario_both` (between V8 and V9)
+- [x] 1.3 Run the suite; record the red output
 
 ## 2. Fences (identical in ship/SKILL.md and merge-pr/SKILL.md)
 
-- [ ] 2.1 Move `vstate=""` above the failure scan
-- [ ] 2.2 Add `nrun=0`, the `no-run` allowance line and the row rewrite line
+- [x] 2.1 Move `vstate=""` above the failure scan
+- [x] 2.2 Add `nrun=0`, the `no-run` allowance line and the row rewrite line
 
 ## 3. Budget and prose
 
-- [ ] 3.1 Four comment trims in the ship fence; `wc -c` at most 273905
-- [ ] 3.2 `queue-mode.md`: one sentence, and the Known gap paragraph
+- [x] 3.1 Four comment trims in the ship fence; `wc -c` at most 273905
+- [x] 3.2 `queue-mode.md`: one sentence, and the Known gap paragraph
 
 ## 4. Verify
 
-- [ ] 4.1 Fixture suite green; raise `MIN_VERDICTS` to the printed total
+- [x] 4.1 Fixture suite green; raise `MIN_VERDICTS` to the printed total
 - [ ] 4.2 `lint-skill-body-budget.py --base`, `grep-q-pipe-guard.test.sh`, `ci-head-verdict.test.sh`, the `ready-run-wait.md` guards
 
 ## 5. Ship

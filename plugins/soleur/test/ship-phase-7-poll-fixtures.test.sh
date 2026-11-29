@@ -2242,14 +2242,16 @@ ONCE='queue_wait_expired\]' v_both "V15-a-non-wait-tick-neither-refills-nor-spen
 \[12/90\] $Q_SYNCED" \
   "required_failed|ready_unarmed|$V_FORBID"
 rm -f "$QF"
-# V16 — the hold names its states: `test` not required, so full-decided does not exit the scan; its red row is not pending, and the
-# absent required e2e does not borrow it, so the wait expires on tick 6.
-q_mocks MOCK_RULES=queue_e2e MOCK_ARMED=true MOCK_CHECKS=required_fail 'echo full-decided > "$MOCK_STATE/vstate"'
-ONCE='queue_wait_expired\]' X_V_CALLS=6 v_both "V16-only-the-two-pending-states-hold" "$QF" \
-  "\[6/90\] \[ship\.phase7\.queue_wait_expired\] PR 4387 .* \(no-run ticks: 0\)
+# V16 — the hold names its states: `test` is not required, so a decided verdict does not exit the scan; its red row is not pending,
+# and the absent required e2e does not borrow it, so the wait expires on tick 6.
+for vs in full-decided n/a; do
+  q_mocks MOCK_RULES=queue_e2e MOCK_ARMED=true MOCK_CHECKS=required_fail "echo $vs > \"\$MOCK_STATE/vstate\""
+  ONCE='queue_wait_expired\]' X_V_CALLS=6 v_both "V16-$vs-does-not-hold" "$QF" \
+    "\[6/90\] \[ship\.phase7\.queue_wait_expired\] PR 4387 .* \(no-run ticks: 0\)
 \[6/90\] $Q_SYNCED" \
-  "required_failed|ready_unarmed|$V_FORBID"
-rm -f "$QF"
+    "required_failed|ready_unarmed|$V_FORBID"
+  rm -f "$QF"
+done
 # V9-V11 — the resolver does not depend on BEHIND auto-sync (#9728 follow-up). With sync disabled (not inside a worktree)
 # the poll has no SYNC_SNAP; the verdict read used to be keyed on it, so a ready PR's draft-run `test` row read as a required
 # failure there. An identity-verified root alone enables the resolver; an unverifiable root keeps the raw reading.
@@ -2278,7 +2280,7 @@ rm -f "$QF"
 Q_TAIL=""
 SCEN_ROOT=""
 
-WANTV="V1-pending-full-ignores-the-draft-red-test V2-no-run-keeps-polling-never-required_failed V3-stalled-stops-with-the-recovery-command V4-awaiting-approval-stops-and-names-it V5-full-decided-keeps-required_failed V5-n/a-keeps-required_failed V6-an-unanswered-resolver-keeps-required_failed V7-pending-full-softens-only-test-another-required-failure-still-exits V8-no-test-failure-no-resolver-call V12-pending-full-holds-the-queue-wait V12b-a-permanent-no-run-expires-at-tick-11 V12c-the-no-run-allowance-is-per-poll V13-a-stale-verdict-never-holds V14-a-failed-wait-read-is-idle V15-a-non-wait-tick-neither-refills-nor-spends V16-only-the-two-pending-states-hold V9-sync-disabled-pending-full-still-ignores-the-draft-red-test V10-sync-disabled-stalled-stops-with-the-recovery-command V11-unset-root-keeps-the-raw-required_failed"
+WANTV="V1-pending-full-ignores-the-draft-red-test V2-no-run-keeps-polling-never-required_failed V3-stalled-stops-with-the-recovery-command V4-awaiting-approval-stops-and-names-it V5-full-decided-keeps-required_failed V5-n/a-keeps-required_failed V6-an-unanswered-resolver-keeps-required_failed V7-pending-full-softens-only-test-another-required-failure-still-exits V8-no-test-failure-no-resolver-call V12-pending-full-holds-the-queue-wait V12b-a-permanent-no-run-expires-at-tick-11 V12c-the-no-run-allowance-is-per-poll V13-a-stale-verdict-never-holds V14-a-failed-wait-read-is-idle V15-a-non-wait-tick-neither-refills-nor-spends V16-full-decided-does-not-hold V16-n/a-does-not-hold V9-sync-disabled-pending-full-still-ignores-the-draft-red-test V10-sync-disabled-stalled-stops-with-the-recovery-command V11-unset-root-keeps-the-raw-required_failed"
 if [[ "${RANV[*]}" == "$WANTV" ]]; then
   pass "[V-rows] verdict row set is exactly: ${#RANV[@]} rows"
 else
@@ -3244,7 +3246,7 @@ echo "ship-phase-7 fixture: $PASS pass, $FAIL fail"
 # run_scenario, a deleted call) must not read as green. Reported directly —
 # never through pass/fail, which is the machinery it backstops. Ratchet the
 # literal up when rows are added; never down.
-MIN_VERDICTS=2386
+MIN_VERDICTS=2404
 if (( PASS + FAIL < MIN_VERDICTS )); then
   printf '  FATAL: anti-vacuity: only %s verdicts; the floor is %s (fix the dispatch, do not lower it).\n' "$((PASS + FAIL))" "$MIN_VERDICTS" >&2
   exit 1
