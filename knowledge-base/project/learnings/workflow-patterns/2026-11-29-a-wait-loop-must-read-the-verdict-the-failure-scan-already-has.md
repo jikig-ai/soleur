@@ -38,10 +38,12 @@ Grep the row's other readers in the same loop before closing the first fix.
 2. **Three rounds of wording on the same prose.** Each corrected sentence made a new, slightly wider claim (11th tick, "did
    not exist", "retry the read"). Recovery: cut the passage to what the fence prints and link the rest.
    **Prevention:** when a round's findings land on prose again, shorten it instead of qualifying it.
-3. **A gate was started before the verification pass returned and killed 78 suites in.** Recovery: fresh gate on the final
+3. **A gate was started before the verification pass returned and killed 80 suites in.** Recovery: fresh gate on the final
    head. **Prevention:** the bullet added to `risk-tier-and-fix-rounds.md`.
 4. **The review completion floor failed with every trailer present.** It reads HEAD's message only, and the fix-round commit
    sat on top. Recovery: re-emitted the two empty unpushed commits in the other order. **Prevention:** same bullet.
+   The re-emitted fix-round trailer then claimed five seats through commits only the verifier had read. Recovery: a second
+   fix round by the same five seats over those commits.
 5. **An extracted fence failed `bash -n`.** The `sed` range also matched prose that names the marker. Recovery: the fixture
    suite executes the real fence. **Prevention:** stop at the first end marker.
 6. **A commit was blocked because a shell read its script from stdin in the same call.** Recovery: one call for the commit.
