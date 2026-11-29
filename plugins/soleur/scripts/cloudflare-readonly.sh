@@ -38,8 +38,7 @@
 # CF_API_TOKEN_ZONE_SETTINGS and CF_API_TOKEN_RULESETS are Terraform-scoped and write-capable (no read-only equivalent exists
 # yet); that exception is removable when read-only equivalents are minted, which is a credential change and the owner's.
 # CF_API_TOKEN_PAGERULES_READ is the read-only token minted for check C (#10479), so C is no longer part of that exception.
-# CF_API_TOKEN_AUDIT is read-only but is documented under the Doppler dev config, so change-history is expected to record
-# `no-credential` or `other: refused-source` until the owner relocates it (where it lives is an open question). This wrapper's
+# CF_API_TOKEN_AUDIT is read-only and held in the Doppler prd_terraform and dev configs (measured 2026-11-28, #12931). This wrapper's
 # safety is structural: one GET call site plus ONE read-only-POST call site (cf_graphql), absolute curl path, fixed URLs, an EMPTY
 # environment for curl AND for every jq and date child (`/usr/bin/env -i`; an empty HOME means a planted ~/.jq is not
 # loaded and `$ENV` is empty, verified on jq 1.8.2), the credential on curl's stdin config only, and the xtrace refusal. See standing-delegation.md
@@ -110,7 +109,13 @@
 # The 401 / 403 reasons (token-invalid / token-lacks-scope) are keyed on the HTTP status alone: the cause is NOT distinguished
 # from an IP or WAF block.
 #
-# Exit codes: 0 ok | 10 no-credential | 11 token-invalid / token-lacks-scope (401, 403) | 14 not-found, api-error, no-zone-access,
+# account-owned-unsupported (GET reads only, ruling D of #13137): HTTP 400 with a numeric errors[0].code of 1011. Measured 2026-11-28 on the
+# Page Rules endpoint with an account-owned token; that 1011 means the same on the other GET endpoints is unverified, and a 1011 on a
+# user-owned token reopens ruling D. What to do (any GET read): never re-mint with more groups on it. C: with a token that verifies at
+# `/accounts/<id>/tokens/verify`: an owner change, stop for a CTO ruling (CTO B), then re-mint user-owned per
+# cloudflare-old-login-token-remint.md. Any other check, or a user-owned token: stop, CTO ruling (CTO D).
+#
+# Exit codes: 0 ok | 10 no-credential | 11 token-invalid / token-lacks-scope (401, 403), account-owned-unsupported (400) | 14 not-found, api-error, no-zone-access,
 #   upstream-error (429, 5xx, other non-2xx, curl failure), bad-response or no-tool | 64 usage or refused source / token
 #   shape / id shape / date failure (nothing was sent) | 78 refused to run under shell tracing with a live credential.
 #
@@ -365,6 +370,13 @@ load_credential() { # $1 = zone | account ; needs TOKVAR ; sets TOK (never expor
 preflight() { # the tools every read needs, checked before any request is made
   [ -x /usr/bin/jq ] || unverified "no-tool (jq)" 14
 }
+get_400() { # a GET answered 400 (ruling D): only a numeric errors[0].code of 1011 is account-owned-unsupported
+  local kind jrc
+  kind=$(/usr/bin/env -i /usr/bin/jq -r 'if (.errors | type) == "array" and .errors[0].code == 1011 then "unsupported" else "other" end' < <(printf '%s' "$BODY") 2>&1)
+  jrc=$?
+  if [ "$jrc" -eq 0 ] && [ "$kind" = unsupported ]; then unverified account-owned-unsupported 11; fi
+  unverified upstream-error 14
+}
 cf_get() { # $1 = full URL ; sets BODY, or exits with the mapped verdict
   local url="$1" out rc
   preflight
@@ -381,6 +393,7 @@ cf_get() { # $1 = full URL ; sets BODY, or exits with the mapped verdict
     401) unverified token-invalid 11 ;;
     403) unverified token-lacks-scope 11 ;;
     404) unverified not-found 14 ;;
+    400) get_400 ;;
     *) unverified upstream-error 14 ;;
   esac
 }
