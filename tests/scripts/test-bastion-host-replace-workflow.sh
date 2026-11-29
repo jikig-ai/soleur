@@ -114,6 +114,17 @@ BASH_BIN="$(command -v bash)"
 WORK="$(mktemp -d "${TMPDIR}/bhr-workflow.XXXXXXXX")"
 trap 'rm -rf -- "$WORK"' EXIT
 NAME=test-bastion-host-replace-workflow
+# Canonical assert_fixture_dir: byte-identical copy (fixture-scan.py requires the verbatim body).
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
 die() { printf '%s: FAIL (%s)\n' "$NAME" "$1" >&2; exit 1; }
 
 passes=0 fails=0 cases=0
@@ -683,6 +694,7 @@ chmod +x "$STUB/terraform" "$STUB/doppler" "$STUB/gh" "$STUB/ssh-keygen" "$STUB/
 
 mkws() { # <dir> <real|stubbv|broken>: a fake GITHUB_WORKSPACE
   local ws="$1"
+  assert_fixture_dir "$ws"
   mkdir -p "$ws/scripts/lib" "$ws/tests/scripts/lib" "$ws/apps/web-platform/infra"
   ln -s "$REPO/scripts/lib/bearer-curl.sh" "$ws/scripts/lib/bearer-curl.sh"
   ln -s "$REPO/scripts/lib/bastion-birth-readiness.sh" "$ws/scripts/lib/bastion-birth-readiness.sh"
