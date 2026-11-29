@@ -282,6 +282,7 @@
 2	apps/web-platform/scripts/lib/in-image-copy-src.test.sh
 1	apps/web-platform/scripts/lint-migration-immutability.sh
 1	apps/web-platform/scripts/postgrest-reload-schema.test.sh
+17	apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh
 4	apps/web-platform/scripts/run-migrations-schema-probe.test.sh
 1	apps/web-platform/scripts/run-migrations.sh
 1	apps/web-platform/scripts/sentry-monitors-audit.sh
@@ -293,6 +294,7 @@
 13	apps/web-platform/test/infra/egress-injector-spike/lib/bringup.sh
 16	apps/web-platform/test/infra/egress-injector-spike/lib/harness.sh
 11	apps/web-platform/test/infra/egress-injector-spike/probes/session-up.sh
+125	apps/web-platform/test/remeasure-sdk-sandbox-network-cache.test.sh
 1	.claude/hooks/agent-token-tee.sh
 21	.claude/hooks/agent-token-tee.test.sh
 1	.claude/hooks/brand-hex-commit-gate.test.sh

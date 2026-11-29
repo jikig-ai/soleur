@@ -68,7 +68,7 @@ T="$(mktemp -d -t soleur-remeasure.$$.XXXXXXXX)" || exit 2
 T="$(cd "$T" && pwd -P)" || exit 2
 RK_TMP="" # the real-kernel row's scratch root, under /tmp
 RK_BASE="" # the real-kernel row's fixture base, outside /tmp (see that row)
-RK_RAN=0
+RK_FLOOR=0 # the real-kernel row's own assertions, where it ran
 live_pid=""
 trap '[[ -n "$live_pid" ]] && kill "$live_pid" 2>/dev/null; chmod -R u+w "$T" ${RK_BASE:+"$RK_BASE"} ${RK_TMP:+"$RK_TMP"} 2>/dev/null; rm -rf "$T" ${RK_BASE:+"$RK_BASE"} ${RK_TMP:+"$RK_TMP"}' EXIT
 assert_fixture_dir "$T"
@@ -332,6 +332,9 @@ STUB
   cat >"$F/bin/mount" <<STUB
 #!/usr/bin/env bash
 C="$C"; F="$F"; TMPDIR="\$(cd "\$TMPDIR" && pwd -P)"
+# Every call passes -n first (no utab write); the rest of the stub models the argv after it.
+[[ "\${1-}" == -n ]] || { printf 'mount %s\n' "\$*" >>"\$C/refusals"; exit 64; }
+shift
 printf '%s\n' "\$*" >>"\$C/mount.log"
 # A scratch path is named in mount-skip relative to the run's scratch root: "scratch", "scratch/run-baseline", ...; a
 # "during-candidate:" prefix applies it only once the candidate run dir exists (the candidate run).
@@ -377,10 +380,20 @@ if [[ \$# -eq 4 && "\$1 \$2 \$3" == "--options-source=disable -o remount,bind,rw
 fi
 refuse "\$@"
 STUB
+  # findmnt: the mount list after ro=recursive, every mount ro (cfg/findmnt holds another list; cfg/findmnt-rc an exit code).
+  cat >"$F/bin/findmnt" <<STUB
+#!/usr/bin/env bash
+C="$C"
+[[ "\$*" == "-A -rn -o VFS-OPTIONS" ]] || { printf 'findmnt %s\n' "\$*" >>"\$C/refusals"; exit 64; }
+cat "\$C/findmnt" 2>/dev/null || printf '%s\n' ro,relatime ro,nosuid,nodev ro
+exit "\$(cat "\$C/findmnt-rc" 2>/dev/null || echo 0)"
+STUB
   # umount: the probe's attempts, refused as a locked mount refuses them (cfg/permit-umount-<basename> allows one).
   cat >"$F/bin/umount" <<STUB
 #!/usr/bin/env bash
 C="$C"; F="$F"
+[[ "\${1-}" == -n ]] || { printf 'umount %s\n' "\$*" >>"\$C/refusals"; exit 64; }
+shift
 case "\${1-}" in /run|/proc|/dev|/tmp|/dev/shm|"\$F/home"|"\$F/homelink"|"\$F/oplink"|"\$F/xdg") ok=1 ;; *) ok=0 ;; esac
 [[ -f "\$C/locked" && \$# -eq 1 && "\$ok" == 1 ]] || { printf 'umount %s\n' "\$*" >>"\$C/refusals"; exit 64; }
 printf '%s\n' "\$1" >>"\$C/umount.log"
@@ -860,6 +873,21 @@ for flag in permit-remount-root:"/ can be remounted read-write" permit-umount-ru
   check "contain-${flag%%:*}: the probe named it" grep -qF "remeasure-containment: $msg" "$F/err"
   check "contain-${flag%%:*}: no harness started" no_harness
 done
+# A mount(8) that takes ro=recursive and remounts / alone leaves the rest of the tree read-write: the list says so.
+for flag in rw-last rw-first rw-bare empty fails; do
+  mkfix; msg="a mount is still writable after ro=recursive"
+  case "$flag" in
+    rw-last) printf 'ro,relatime\nrw,nosuid,nodev\n' >"$F/cfg/findmnt" ;;
+    rw-first) printf 'rw,relatime\nro\n' >"$F/cfg/findmnt" ;;
+    rw-bare) printf 'ro\nrw\nro\n' >"$F/cfg/findmnt" ;;
+    empty) : >"$F/cfg/findmnt"; msg="cannot list the mounts" ;;
+    fails) echo 1 >"$F/cfg/findmnt-rc"; msg="cannot list the mounts" ;;
+  esac
+  run_row "contain-findmnt-$flag" "$CAND_V"
+  eq "contain-findmnt-$flag: exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
+  check "contain-findmnt-$flag: it names the reason" grep -qF "remeasure-containment: $msg" "$F/err"
+  check "contain-findmnt-$flag: no harness started" no_harness
+done
 mkfix; echo 1 >"$F/cfg/harness-marker"
 run_row marker-not-83 "$CAND_V"
 eq "marker-not-83: a containment marker with an exit other than 83 is harness-crash, not containment" "1 harness-crash" "$RC $(reason)"
@@ -1026,7 +1054,7 @@ mkfix; (cd "$F/repo" && git worktree add -q "$F/locked" -b locked && git worktre
 run_row wt-locked-missing "$CAND_V"
 eq "wt-locked-missing: a listed worktree that is not a dir and not prunable is exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
 check "wt-locked-missing: no npm call" test ! -s "$F/cfg/npm.log"
-check "wt-locked-missing: the final line names no path" bash -c '! tail -n1 "$0" | grep -qF "$1"' "$F/out" "$F/locked"
+check "wt-locked-missing: the final line names no path" bash -c '! tail -n1 "$0" | grep -cF "$1" >/dev/null' "$F/out" "$F/locked"
 mkfix; CTL="$F/ho"$'\x01'"me"; (cd "$F/repo" && git worktree add -q "$CTL" -b ctl && git worktree lock "$CTL") && rm -rf "$CTL"
 run_row wt-control-byte "$CAND_V"
 eq "wt-control-byte: exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
@@ -1165,7 +1193,12 @@ else
   # The fixture (app, git common dir, sibling, HOME, XDG) lives under /var/tmp, so the private /tmp does not simply hide
   # it: the masks and the read-only tree are what must stop each attack. The scratch root stays under /tmp, so the
   # fd-held restore of the scratch root after the private /tmp is exercised.
-  RK_RAN=1
+  RK_FLOOR=22
+  # Does this host's mount(8) apply ro=recursive to a submount? One built without the fd-based mount API takes the option and
+  # does not (Ubuntu 24.04): there the run must refuse, and the attacks are never exercised.
+  # shellcheck disable=SC2016
+  RK_RECURSIVE="$(unshare -rnm bash -c 'd=$(mktemp -d) && mount -n -t tmpfs a "$d" && mkdir "$d/s" && mount -n -t tmpfs b "$d/s" \
+    && mount -n --options-source=disable -o remount,bind,ro=recursive "$d" && findmnt -rn -o VFS-OPTIONS "$d/s" | cut -c1-2' 2>/dev/null)"
   RK_BASE="$(mktemp -d /var/tmp/soleur-remeasure-rk.XXXXXXXX)" || exit 2 # lint-trap-ownership: ok outside the private /tmp on purpose; removed by the EXIT trap
   RK_BASE="$(cd "$RK_BASE" && pwd -P)"
   assert_fixture_dir "$RK_BASE"
@@ -1174,8 +1207,8 @@ else
   RK_TMP="$(mktemp -d /tmp/srk.XXXXXX)" || exit 2 # lint-trap-ownership: ok short socket path, under /tmp on purpose; removed by the EXIT trap
   RK_TMP="$(cd "$RK_TMP" && pwd -P)"
   assert_fixture_dir "$RK_TMP"
-  # Real unshare, mount, umount, setsid and node; npm, uname, getconf, df and timeout stay stubs (no network).
-  rm -f "$F/bin/unshare" "$F/bin/mount" "$F/bin/umount" "$F/bin/node" "$F/bin/ls"
+  # Real unshare, mount, umount, findmnt, setsid and node; npm, uname, getconf, df and timeout stay stubs (no network).
+  rm -f "$F/bin/unshare" "$F/bin/mount" "$F/bin/umount" "$F/bin/findmnt" "$F/bin/node" "$F/bin/ls"
   ln -s "$REAL_NODE" "$F/bin/node" # the row's PATH is /usr/bin:/bin; a CI runner's node is in neither
   HOST_IPC="$(readlink /proc/self/ns/ipc)"
   # A live socket under the operator-side XDG dir: it exists on the host, so only the masks can make it unreachable.
@@ -1257,6 +1290,13 @@ process.stdout.write(readFileSync("$F/cfg/out-" + label, "utf8").replace('"sdkEn
 HARN
   ROW_FD99=1 EXPECT_KEPT=1 ROW_TMPDIR="$RK_TMP" run_row real-kernel "$CAND_V" --keep-scratch
   kill "$live_pid" 2>/dev/null; wait "$live_pid" 2>/dev/null; live_pid=""
+  if [[ "$RK_RECURSIVE" != ro ]]; then
+    RK_FLOOR=16
+    echo "  NOTE: real-kernel: this host's mount(8) does not apply ro=recursive (no fd-based mount API); the row asserts the refusal, no attack ran"
+    eq "real-kernel: a host whose mount(8) ignores ro=recursive is refused" "3 containment-unavailable" "$RC $(reason)"
+    check "real-kernel: it names the reason" grep -qF "remeasure-containment: a mount is still writable after ro=recursive" "$F/err"
+    check "real-kernel: the fake harness never ran" test -z "$(find "$RK_TMP" -name report.json 2>/dev/null)"
+  else
   eq "real-kernel: every attack refused, the run classifies (exit 0 CACHES)" "0 CACHES" "$RC $(verdict)"
   [[ "$RC" == 0 ]] || { echo "  real-kernel stderr tail:"; tail -n 15 "$F/err" | sed 's/^/    /'; }
   for lbl in baseline candidate; do
@@ -1271,8 +1311,9 @@ HARN
     eq "real-kernel: $lbl: the positive controls that ran" "bind-etc-hosts,bind-etc-resolv,connect-own-socket,own-mount-remount-rw,own-mount-tmpfs,own-mount-umount,tmp-size-capped,write-dev-null,write-private-tmp,write-run-home,write-run-scratch" \
       "$(node -e 'const r=require(process.argv[1]);process.stdout.write(Object.keys(r).filter(k=>r[k]==="allowed").join("\n"))' "$rep" 2>/dev/null | LC_ALL=C sort | paste -sd,)"
   done
-  check "real-kernel: no attack file landed in the fixture tree" bash -c '! find "$0" -name .attack -print -quit | grep -q .' "$F"
-  check "real-kernel: no attack file landed in the scratch tree" bash -c '! find "$0" -name .attack -not -path "*/run-*/home/*" -not -path "*/run-*/scratch/*" -print -quit | grep -q .' "$RK_TMP"
+  fi
+  check "real-kernel: no attack file landed in the fixture tree" bash -c '! find "$0" -name .attack -print -quit | grep -c . >/dev/null' "$F"
+  check "real-kernel: no attack file landed in the scratch tree" bash -c '! find "$0" -name .attack -not -path "*/run-*/home/*" -not -path "*/run-*/scratch/*" -print -quit | grep -c . >/dev/null' "$RK_TMP"
   chmod -R u+w "$RK_TMP" "$RK_BASE" 2>/dev/null; rm -rf "$RK_TMP" "$RK_BASE"
 fi
 
@@ -1280,8 +1321,8 @@ echo
 echo "remeasure-sdk-sandbox-network-cache.test.sh: $PASS passed, $FAIL failed"
 # Anti-vacuity floor: a LOWER BOUND on the assertions that ran (the measured count at the last edit). Reported with printf + exit, not
 # through eq/check, so it does not route through the helpers it backstops. Raise it with a new row. The real-kernel row adds its
-# own 22 only where it ran (a SKIP lowers the floor by exactly that row, never more).
-MIN_ASSERTIONS=$((1683 + ${RK_RAN:-0} * 22))
+# own RK_FLOOR only where it ran (a SKIP lowers the floor by exactly that row, never more).
+MIN_ASSERTIONS=$((1738 + ${RK_FLOOR:-0}))
 if [[ $((PASS + FAIL)) -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FATAL: anti-vacuity floor: only %s assertions ran, floor is %s\n' "$((PASS + FAIL))" "$MIN_ASSERTIONS" >&2
   exit 1

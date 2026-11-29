@@ -22,8 +22,9 @@
 # Containment (per harness run, in its own user + mount + net + pid + IPC namespace, before tsx starts; stdin is
 # /dev/null and every inherited fd above 2 is closed): read-only tmpfs over $HOME (and $XDG_RUNTIME_DIR when set); a
 # minimal /dev (null, zero, full, random, urandom and tty bound from the host, a private devpts instance, the
-# /proc/self/fd links); the whole mount tree remounted read-only (ro=recursive /) except /proc, kept read-write so the
-# nested `unshare -r` can write its uid_map; a tmpfs over /run (and /var/run when it is not a symlink), read-only once
+# /proc/self/fd links); the whole mount tree remounted read-only (ro=recursive /, then every mount in the list must read
+# ro: a mount(8) without the fd-based mount API, as on Ubuntu 24.04, remounts / alone, and such a host is refused) except
+# /proc, kept read-write so the nested `unshare -r` can write its uid_map; a tmpfs over /run (and /var/run when it is not a symlink), read-only once
 # the /etc mountpoints the harness binds are made; a private, size-capped tmpfs over /tmp and /dev/shm; exactly two
 # dirs bound back read-write (the run's home and scratch); files capped at 1 GiB (ulimit -f). It then locks that tree
 # in a nested user + mount + net namespace (a dry run of the same unshare first, so a host that cannot build it is
@@ -199,7 +200,7 @@ CMD_LINE="bash apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh 
 
 # ---- 1. setup preflight -------------------------------------------------------------------------------------------
 step 1 "setup preflight"
-if [[ "$(uname -s 2>/dev/null)" != Linux || "$(uname -m 2>/dev/null)" != x86_64 ]] || ! getconf GNU_LIBC_VERSION 2>/dev/null | grep -q '^glibc '; then
+if [[ "$(uname -s 2>/dev/null)" != Linux || "$(uname -m 2>/dev/null)" != x86_64 ]] || ! getconf GNU_LIBC_VERSION 2>/dev/null | grep -c '^glibc ' >/dev/null; then
   finish UNVERIFIED 3 unsupported-arch "run on a Linux x86_64 glibc host (the CLI lookup mirrors the SDK's linux-x64 path)"
 fi
 missing=() missing_tools=() masked_tools=()
@@ -207,7 +208,7 @@ under() { [[ "$1" == "$2" || "$1" == "$2"/* ]]; }
 real_home="$(cd "$HOME" 2>/dev/null && pwd -P || printf '%s' "$HOME")"
 # PATH for the harness: the caller's absolute entries, minus anything under the masked $HOME (no shims from a hidden dir).
 HPATH="$(printf '%s\n' "$PATH" | tr ':' '\n' | while IFS= read -r e; do [[ "$e" == /* ]] && ! under "$e" "$real_home" && ! under "$e" "$HOME" && printf '%s\n' "$e"; done | paste -sd: -)"
-for t in node npm unshare setsid mount umount timeout git sha256sum df realpath readlink stat awk ip bwrap curl socat; do
+for t in node npm unshare setsid mount umount findmnt timeout git sha256sum df realpath readlink stat awk ip bwrap curl socat; do
   command -v "$t" >/dev/null 2>&1 || missing_tools+=("$t")
 done
 # node, ip, bwrap, curl and socat are the harness's and the SDK sandbox's, so they must be on the harness's own PATH:
@@ -505,14 +506,16 @@ say "versions: baseline sdk=$BASE_V cli=$BASE_CLI; candidate sdk=$EXACT cli=$CAN
 # + net namespace: mounts inherited into a less-privileged namespace are locked (no umount, no read-write remount), so
 # the probe checks the tree the harness will see, then execs the harness. Every remount passes
 # --options-source=disable: mount(8) would otherwise look the target up in fstab and resolve its source (a UUID needs
-# the host /dev/disk, which the minimal /dev no longer has).
+# the host /dev/disk, which the minimal /dev no longer has). `-n` on every mount and umount: util-linux 2.39 (Ubuntu
+# 24.04) records a moved mount in /run/mount/utab, which a mapped root may not write, and exits 16 after the mount worked;
+# in PROBE that exit would read a remount or an unmount that worked as refused.
 # shellcheck disable=SC2016
 INNER='
 set -u
 for p in /proc/$$/fd/*; do fd=${p##*/}; case $fd in 0|1|2) ;; *) eval "exec $fd>&-" 2>/dev/null ;; esac; done
 label=$1 home=$2 xdg=$3 scratch=$4 plist=$5 hpath=$6 rundir=$7 entry=$8 tsx=$9 app=${10} harness=${11} common=${12} uid=${13}
 fail() { echo "remeasure-containment: $*" >&2; exit 83; }
-m() { mount "$@" || fail "mount $* failed"; }
+m() { mount -n "$@" || fail "mount $* failed"; }
 rm_() { m --options-source=disable -o "remount,bind,$1" "$2"; } # remount <flags> <path>
 # Hold the scratch root and the app open: the private /tmp below may cover them (they are bound back from the fd).
 exec 8<"$scratch" || fail "cannot open the scratch root"
@@ -535,6 +538,11 @@ for l in ptmx:pts/ptmx fd:/proc/self/fd stdin:/proc/self/fd/0 stdout:/proc/self/
 done
 m --move "$dev" /dev
 rm_ ro=recursive /
+# A mount(8) built without the fd-based mount API takes ro=recursive, exits 0 and remounts / alone (seen on Ubuntu 24.04),
+# so every mount must read ro here (-A: without it findmnt filters its list).
+vfs=$(findmnt -A -rn -o VFS-OPTIONS) && [ -n "$vfs" ] || fail "cannot list the mounts"
+[ "$(printf "%s\n" "$vfs" | grep -cvE "^ro(,|$)")" = 0 ] \
+  || fail "a mount is still writable after ro=recursive (mount(8) here may lack the fd-based mount API)"
 rm_ rw /proc
 m -t tmpfs -o rw,nosuid,nodev,size=1m,mode=0755 remeasure-run /run
 if [ -d /var/run ] && [ ! -L /var/run ]; then m -t tmpfs -o ro,size=64k,mode=0555 remeasure-varrun /var/run; fi
@@ -569,15 +577,15 @@ writable() { f="$1/.remeasure-write-probe.$$"; if ( : >"$f" ) 2>/dev/null; then 
 fds=""; for p in /proc/self/fd/*; do fds="$fds ${p##*/}"; done
 # 3 is the directory handle the glob above reads /proc/self/fd through.
 [ "$fds" = " 0 1 2 3" ] || fail "fds other than 0-2 are open:$fds"
-if mount --options-source=disable -o remount,bind,rw / 2>/dev/null; then fail "/ can be remounted read-write"; fi
+if mount -n --options-source=disable -o remount,bind,rw / 2>/dev/null; then fail "/ can be remounted read-write"; fi
 # A bind onto itself first, so the remount below is refused for the lock, not because the path is no mount point. (A
 # common dir under /tmp or /dev/shm is not visible here at all; the private tmpfs covers it.)
 if [ -d "$common" ]; then
-  mount --bind "$common" "$common" 2>/dev/null || fail "probe: cannot bind the git common dir onto itself"
-  if mount --options-source=disable -o remount,bind,rw "$common" 2>/dev/null; then fail "the git common dir can be remounted read-write"; fi
+  mount -n --bind "$common" "$common" 2>/dev/null || fail "probe: cannot bind the git common dir onto itself"
+  if mount -n --options-source=disable -o remount,bind,rw "$common" 2>/dev/null; then fail "the git common dir can be remounted read-write"; fi
 fi
 for u in /run /proc /dev /tmp /dev/shm "$home" ${xdg:+"$xdg"}; do
-  if umount "$u" 2>/dev/null; then fail "$u can be unmounted"; fi
+  if umount -n "$u" 2>/dev/null; then fail "$u can be unmounted"; fi
 done
 [ "$(LC_ALL=C ls -A /dev | tr "\n" " ")" = "fd full null ptmx pts random shm stderr stdin stdout tty urandom zero " ] \
   || fail "/dev lists more than the minimal set"

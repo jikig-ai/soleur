@@ -339,7 +339,7 @@ A `differs` row is read before this record is posted: an adversarial candidate c
 
 - A read-only tmpfs over `$HOME` and `$XDG_RUNTIME_DIR`.
 - A minimal `/dev`, built on a tmpfs and moved over the host's: `null`, `zero`, `full`, `random`, `urandom` and `tty` bound from the host, a private devpts instance (no host pty is reachable), and the `/proc/self/fd` links.
-- The whole mount tree remounted read-only (`ro=recursive /`), except `/proc` (the run's own pid-namespace proc), which stays read-write so the nested `unshare -r` can write its uid map.
+- The whole mount tree remounted read-only (`ro=recursive /`, then every mount in the list had to read `ro`), except `/proc` (the run's own pid-namespace proc), which stays read-write so the nested `unshare -r` can write its uid map.
 - A tmpfs over `/run`, read-only once the `/etc` mountpoints the harness binds were made (`/var/run` is a symlink to `/run` on this host).
 - A private tmpfs over `/tmp` (512 MiB) and `/dev/shm` (64 MiB), and files capped at 1 GiB.
 - Only the run's home and scratch directories bound back read-write.
@@ -353,5 +353,6 @@ Accepted residual. The containment protects the host, not the reading: a malicio
 - `request_key(2)` upcalls and the kernel surface of nested user namespaces stay reachable.
 - The run directories share the host filesystem: each file is capped at 1 GiB; their number and the size of each directory are not, and the run has no memory or pid limit.
 - The runtime suite itself still runs uncontained (#12969).
+- The attack rows of the suite run only where mount(8) has the fd-based mount API. Elsewhere (GitHub's Ubuntu 24.04 runner) mount(8) takes `ro=recursive`, exits 0 and remounts `/` alone; the script refuses such a host and the suite asserts only that refusal (#13162). Before that check the script could have started a run with writable submounts on such a host; no record was taken on one.
 
 The app's package files and installed SDK hashed the same before and after each run.
