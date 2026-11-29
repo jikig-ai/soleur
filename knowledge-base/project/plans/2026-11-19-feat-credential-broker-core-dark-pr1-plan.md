@@ -566,31 +566,31 @@ ADR-325 stays `adopting`; it becomes `accepted` at PR-4 per the CTO order.
 
 ### CLO legal gates
 
-- [ ] **A-1** `test/credential-broker/a1-env-parity.test.ts` passes on four paths (broker flag off, flag read throws, flag fell-back, unentitled with the flag on): the six proxy variables equal the pinned golden on entitled paths and are absent on the unentitled path; no extra child process and no CA/cert file is created.
-- [ ] **A-2** `test/credential-broker/flag.test.ts` passes: feature absent, Flagsmith error, no client with mirror `1`, fell-back with mirror `1`, and null workspace all resolve off; only a live Flagsmith `true` is on. `.env.example` has `FLAG_CREDENTIAL_BROKER=0`. Operator ACTION 1 is tracked on #11637 as due before any flip.
-- [ ] **A-3** `vend-decision.test.ts` passes the flag-off table with approval-queue on and off and a live approved matching row present: every case refused `flag-off` with zero list and zero consume calls; a missing row is refused `no-approval` with zero consume calls and no create capability in deps. The 189 shape test and its down test pass.
-- [ ] **A-4** `git diff --name-only origin/main...HEAD` lists no path under `docs/legal/`, `plugins/soleur/docs/pages/legal/`, nor `components/settings/web-egress-toggle.tsx`, `lib/web-egress-disclosure.ts`, the DPA template, GDPR Policy or the Article 30 register.
-- [ ] **A-5 (scope guard)** `git grep -nE "iron-proxy|ironproxy" -- apps/web-platform/server apps/web-platform/lib apps/web-platform/supabase` returns nothing new from this PR (no image reference; spike files under `test/infra/` are unchanged).
-- [ ] **A-6** At ship, `gh pr view 12897 --json state` and `gh pr view 12900 --json state` both report `"MERGED"` before auto-merge is armed; the memo on `origin/main` carries the A-6 addendum marker `Superseded 2026-11-29 (#12897, merged 2026-11-19)` exactly once (CLO L6, PR #13158); the branch is rebased after both and CI is green.
-- [ ] **B-3/B-4** `vend-audit.test.ts` passes: key sets are subsets of the allowlist; no `user`/`request` on Sentry events; canaries for path, query, header and body are absent from every captured payload; consumed lines carry no `action_sha256`.
-- [ ] **B-5** `canonical-vend.test.ts` passes: git-push and REST actions hold exactly the memo section 2 fields with `body_sha256` and no body key; extra keys, host mismatch and non-write methods throw.
+- [x] **A-1** `test/credential-broker/a1-env-parity.test.ts` passes on four paths (broker flag off, flag read throws, flag fell-back, unentitled with the flag on): the six proxy variables equal the pinned golden on entitled paths and are absent on the unentitled path; no extra child process and no CA/cert file is created.
+- [x] **A-2** `test/credential-broker/flag.test.ts` passes: feature absent, Flagsmith error, no client with mirror `1`, fell-back with mirror `1`, and null workspace all resolve off; only a live Flagsmith `true` is on. `.env.example` has `FLAG_CREDENTIAL_BROKER=0`. Operator ACTION 1 is tracked on #11637 as due before any flip.
+- [x] **A-3** `vend-decision.test.ts` passes the flag-off table with approval-queue on and off and a live approved matching row present: every case refused `flag-off` with zero list and zero consume calls; a missing row is refused `no-approval` with zero consume calls and no create capability in deps. The 189 shape test and its down test pass.
+- [x] **A-4** `git diff --name-only origin/main...HEAD` lists no path under `docs/legal/`, `plugins/soleur/docs/pages/legal/`, nor `components/settings/web-egress-toggle.tsx`, `lib/web-egress-disclosure.ts`, the DPA template, GDPR Policy or the Article 30 register.
+- [x] **A-5 (scope guard)** `git grep -nE "iron-proxy|ironproxy" -- apps/web-platform/server apps/web-platform/lib apps/web-platform/supabase` returns nothing new from this PR (no image reference; spike files under `test/infra/` are unchanged).
+- [x] **A-6** At ship, `gh pr view 12897 --json state` and `gh pr view 12900 --json state` both report `"MERGED"` before auto-merge is armed; the memo on `origin/main` carries the A-6 addendum marker `Superseded 2026-11-29 (#12897, merged 2026-11-19)` exactly once (CLO L6, PR #13158); the branch is rebased after both and CI is green.
+- [x] **B-3/B-4** `vend-audit.test.ts` passes: key sets are subsets of the allowlist; no `user`/`request` on Sentry events; canaries for path, query, header and body are absent from every captured payload; consumed lines carry no `action_sha256`.
+- [x] **B-5** `canonical-vend.test.ts` passes: git-push and REST actions hold exactly the memo section 2 fields with `body_sha256` and no body key; extra keys, host mismatch and non-write methods throw.
 
 ### Functional
 
-- [ ] `CC_MCP_ALLOWLIST=credential_vend` throws the static approval-required message (tools-census).
-- [ ] The cc sweep reports the vend as `unexpectedRequired` if registered; no runner or builder source names it (runner-census).
-- [ ] A tool call naming the vend is denied on both runners with approval-queue on and off, with zero approval RPC calls and no card (cc-approval-fail-closed).
-- [ ] An approved matching row is consumed once and allows once; the second identical call is refused.
-- [ ] A live vend row does not stop `reemitLiveApprovals` from re-sending a later push card.
-- [ ] The inject-host consistency test passes with per-extractor floors.
-- [ ] `dark-boundary.test.ts` passes: nothing outside `server/credential-broker/` imports it.
-- [ ] `bash plugins/soleur/test/flip-flag-map-parity.test.sh` passes.
-- [ ] `bash apps/web-platform/test/approval-guard1-mutation.test.sh` passes with G1-7a re-anchored and G1-7g added.
-- [ ] `cd apps/web-platform && npx tsc --noEmit` is clean; the full `vitest` suite is green.
-- [ ] `bash plugins/soleur/test/c4-count-parity.test.sh` is green.
-- [ ] ADR-309 and ADR-311 addenda are present, dated 2026-11-19, worded "fires on the merge of PR #12967", silent on hook placement and key custody.
-- [ ] `soleur:gdpr-gate` has run on the diff (CLO L4).
-- [ ] The PR body contains `Closes #11635` and `Ref #11637`.
+- [x] `CC_MCP_ALLOWLIST=credential_vend` throws the static approval-required message (tools-census).
+- [x] The cc sweep reports the vend as `unexpectedRequired` if registered; no runner or builder source names it (runner-census).
+- [x] A tool call naming the vend is denied on both runners with approval-queue on and off, with zero approval RPC calls and no card (cc-approval-fail-closed).
+- [x] An approved matching row is consumed once and allows once; the second identical call is refused.
+- [x] A live vend row does not stop `reemitLiveApprovals` from re-sending a later push card.
+- [x] The inject-host consistency test passes with per-extractor floors.
+- [x] `dark-boundary.test.ts` passes: nothing outside `server/credential-broker/` imports it.
+- [x] `bash plugins/soleur/test/flip-flag-map-parity.test.sh` passes.
+- [x] `bash apps/web-platform/test/approval-guard1-mutation.test.sh` passes with G1-7a re-anchored and G1-7g added.
+- [x] `cd apps/web-platform && npx tsc --noEmit` is clean; the full `vitest` suite is green.
+- [x] `bash plugins/soleur/test/c4-count-parity.test.sh` is green.
+- [x] ADR-309 and ADR-311 addenda are present, dated 2026-11-19, worded "fires on the merge of PR #12967", silent on hook placement and key custody.
+- [x] `soleur:gdpr-gate` has run on the diff (CLO L4).
+- [x] The PR body contains `Closes #11635` and `Ref #11637`.
 
 ## Test Scenarios
 
