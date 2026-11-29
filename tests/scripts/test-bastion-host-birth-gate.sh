@@ -21,6 +21,8 @@ export TMPDIR="${TMPDIR:-/var/tmp}"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "${DIR}/../.." && pwd)"
 GATE="${ROOT}/tests/scripts/lib/bastion-host-birth-gate.sh"
+# The create-side checks the gate sources from its own directory (R3, #12879).
+COMMON="${ROOT}/tests/scripts/lib/bastion-gate-common.sh"
 # The reusable body of apply-web-platform-infra.yml's bastion_host_create caller job (size gate, #8361).
 WORKFLOW="${ROOT}/.github/workflows/bastion-host-create.yml"
 
@@ -89,11 +91,14 @@ cat > "$WORK/base.json" <<'JSON'
 JSON
 jq -e '.resource_changes | length == 5' "$WORK/base.json" >/dev/null || harness "base fixture is not valid JSON"
 
-N=0
+# mk runs inside $(...), so a shell counter would never persist: every fixture gets its own mktemp name,
+# or a stored path (ROW4_DELETE, INLINE_CFG, ATT_KNOWN_OTHER, ATT_TWO_IDS, reused by the gate-mutation
+# rows below) would be overwritten by the next mk and those rows would grade the wrong plan.
 mk() { # <jq-edit> -> path of the mutated plan
-  N=$((N + 1))
-  jq "$1" "$WORK/base.json" > "$WORK/p$N.json" || harness "fixture edit failed: $1"
-  printf '%s' "$WORK/p$N.json"
+  local f
+  f="$(mktemp "$WORK/p.XXXXXXXX")" || harness "mktemp failed"
+  jq "$1" "$WORK/base.json" > "$f" || harness "fixture edit failed: $1"
+  printf '%s' "$f"
 }
 SET='def set($a; f): .resource_changes |= map(if .address == $a then f else . end);'
 DROP='def drop($a): .resource_changes |= map(select(.address != $a));'
@@ -127,8 +132,32 @@ ROW4_DELETE="$(mk "$ADD add({address: \"hcloud_volume.workspaces[\\\"web-2\\\"]\
 row "4: the plan deletes an unrelated resource" RED "$ROW4_DELETE" "destroy"
 row "5: partial-birth retry (key and firewall no-op, server and NIC create) passes" PASS \
   "$(mk "$SET"' set("tls_private_key.bastion_host_ssh"; .change.actions = ["no-op"] | .change.before = .change.after) | set("hcloud_firewall.bastion"; .change.actions = ["no-op"] | .change.before = .change.after | .change.after_unknown = {})')"
-row "5 (re-birth): the firewall attachment UPDATES to the new server, and passes" PASS \
-  "$(mk "$SET"' set("tls_private_key.bastion_host_ssh"; .change.actions = ["no-op"]) | set("hcloud_firewall.bastion"; .change.actions = ["no-op"] | .change.after_unknown = {}) | set("hcloud_firewall_attachment.bastion"; .change.actions = ["update"] | .change.before = {server_ids: []})')"
+# The re-birth as provider hcloud 1.63.0 plans it (the server is gone, the firewall binds nothing live, and
+# the attachment's before keeps the dead id): a no-op key and firewall, the attachment an update.
+REBIRTH="$(mk "$SET"' set("tls_private_key.bastion_host_ssh"; .change.actions = ["no-op"])
+  | set("hcloud_firewall.bastion"; .change.actions = ["no-op"] | .change.after.id = "9001" | .change.before = .change.after | .change.after_unknown = {})
+  | set("hcloud_firewall_attachment.bastion"; .change.actions = ["update"]
+      | .change.before = {id: "9001", firewall_id: 9001, label_selectors: [], server_ids: [61234567]}
+      | .change.after = {id: "9001", firewall_id: 9001, label_selectors: []} | .change.after_unknown = {label_selectors: [], server_ids: true})')"
+# rb <jq-edit>: one edit of the re-birth plan.
+rb() { local f; f="$(mktemp "$WORK/p.XXXXXXXX")" || harness "mktemp failed"; jq "$SET$1" "$REBIRTH" > "$f" || harness "fixture edit failed: $1"; printf '%s' "$f"; }
+BATT='"hcloud_firewall_attachment.bastion"'; BFW='"hcloud_firewall.bastion"'
+row "5 (re-birth): the firewall attachment UPDATES to the new server from a stale before id, and passes" PASS "$REBIRTH"
+row "5 (re-birth): an update from before.server_ids [] passes" PASS "$(rb 'set('"$BATT"'; .change.before.server_ids = [])')"
+# A firewall wrongly bound to another server is never an apply_to [] plan: the provider's Read writes the
+# live binding into apply_to, so the realistic plan carries both, and refuses.
+REBIRTH_BOUND="$(rb 'set('"$BATT"'; .change.before.server_ids = [70000000]) | set('"$BFW"'; .change.before.apply_to = [{label_selector: "", server: 70000000}] | .change.after.apply_to = [{label_selector: "", server: 70000000}])')"
+row "5 (re-birth): the firewall still bound to another server (live apply_to names it) refuses" RED "$REBIRTH_BOUND" "LABEL BINDING: hcloud_firewall.bastion sets apply_to"
+row "5 (re-birth): the firewall still bound by a label selector (live apply_to) refuses" RED \
+  "$(rb 'set('"$BATT"'; .change.before.label_selectors = ["role=web"]) | set('"$BFW"'; .change.before.apply_to = [{label_selector: "role=web", server: 0}] | .change.after.apply_to = [{label_selector: "role=web", server: 0}])')" "LABEL BINDING"
+REBIRTH_LABELS="$(rb 'set('"$BATT"'; .change.before.label_selectors = ["role=web"])')"
+row "5 (re-birth): before.label_selectors non-empty refuses" RED "$REBIRTH_LABELS" "ATTACHMENT BEFORE LABEL BINDING"
+REBIRTH_FW="$(rb 'set('"$BATT"'; .change.before.firewall_id = 999)')"
+row "5 (re-birth): before.firewall_id another firewall refuses" RED "$REBIRTH_FW" "ATTACHMENT BEFORE FIREWALL"
+REBIRTH_NOBEFORE="$(rb 'set('"$BATT"'; .change.before = null)')"
+row "5 (re-birth): an update with no before object refuses" RED "$REBIRTH_NOBEFORE" "ATTACHMENT BEFORE UNREADABLE"
+row "5 (re-birth): an update whose before lacks label_selectors refuses" RED "$(rb 'set('"$BATT"'; .change.before |= del(.label_selectors))')" "ATTACHMENT BEFORE UNREADABLE"
+row "5 (re-birth): a string id in before.server_ids refuses" RED "$(rb 'set('"$BATT"'; .change.before.server_ids = ["61234567"])')" "ATTACHMENT BEFORE UNREADABLE"
 row "5a: the host key is updated" RED "$(mk "$SET"' set("tls_private_key.bastion_host_ssh"; .change.actions = ["update"])')" "host key"
 row "5a: the host key is deleted" RED "$(mk "$SET"' set("tls_private_key.bastion_host_ssh"; .change.actions = ["delete"])')"
 row "5a: the host key is replaced (delete, create)" RED "$(mk "$SET"' set("tls_private_key.bastion_host_ssh"; .change.actions = ["delete","create"])')"
@@ -198,10 +227,12 @@ row "H2: reordered entries plus data-source reads and unrelated no-ops pass" PAS
 
 # The allow-set file the gate reads (one list, shared with the -target parity test). The gate takes no
 # override, so a bad list is tested through a copy of the gate sourced from a scratch directory.
-# scratch_gate <dir> [gate-file]: copies the gate (or a mutant of it) and its preamble into <dir>.
+# scratch_gate <dir> [gate-file] [common-file]: copies the gate (or a mutant of it), the shared
+# create-side checks it sources from its own directory (or a mutant of them), and its preamble into <dir>.
 scratch_gate() {
   mkdir -p "$1"
   cp "${2:-$GATE}" "$1/bastion-host-birth-gate.sh"
+  cp "${3:-$COMMON}" "$1/bastion-gate-common.sh"
   cp "$ROOT/tests/scripts/lib/plan-gate-preamble.sh" "$1/"
 }
 # scratch_run <dir> <plan>: sources <dir>'s gate in a subshell and runs it -> out, rc
@@ -231,24 +262,47 @@ else
 fi
 
 # ── Gate mutations: each arm's row, re-driven through row() against a one-edit mutant ──────────
-# gmrow <label> <from> <to> <plan> <msg>: the mutant (one exact replacement in the gate, sourced from a
-# scratch copy) must make that RED row FAIL through row() itself, while the mutant still passes the
-# compliant baseline (so the edit weakened one arm rather than breaking the gate wholesale).
-GMUT=0
-gmut_fn() { (source "$GMUT_DIR/bastion-host-birth-gate.sh" && bastion_host_birth_gate "$1"); }
-gmrow() {
-  local label="$1" from="$2" to="$3" plan="$4" msg="$5" d r
-  GMUT=$((GMUT + 1)); d="$WORK/gmut$GMUT"
-  cases=$((cases + 1))
-  if [[ "$GATE_PRESENT" != 1 ]] || ! python3 - "$GATE" "$WORK/gmut$GMUT.sh" "$from" "$to" <<'PY'
+# gmrow <label> <from> <to> <plan> <msg>: the mutant (one exact replacement in the gate, or in the
+# create-side checks it sources, sourced from a scratch copy) must make that RED row FAIL through row()
+# itself, while the mutant still passes the compliant baseline (so the edit weakened one arm rather
+# than breaking the gate wholesale).
+# gmut_target <from>: the ONE file (the gate or bastion-gate-common.sh) holding <from> exactly once,
+# the other holding it zero times; anything else prints nothing, and the row reports "did not land".
+gmut_target() {
+  python3 - "$GATE" "$COMMON" "$1" <<'PY'
+import sys
+g, c, a = sys.argv[1:]
+n = [open(f).read().count(a) for f in (g, c)]
+if n == [1, 0]: print(g)
+elif n == [0, 1]: print(c)
+PY
+}
+# gmut_apply <target-file> <out-file> <from> <to>: writes the one-replacement mutant of <target-file>.
+gmut_apply() {
+  python3 - "$1" "$2" "$3" "$4" <<'PY'
 import sys
 s, d, a, b = sys.argv[1:]
 t = open(s).read()
 if t.count(a) != 1: sys.exit(1)
 open(d, "w").write(t.replace(a, b))
 PY
-  then fail "gate mutation did not land: $label"; return; fi
-  scratch_gate "$d" "$WORK/gmut$GMUT.sh"
+}
+GMUT=0
+gmut_fn() { (source "$GMUT_DIR/bastion-host-birth-gate.sh" && bastion_host_birth_gate "$1"); }
+gmrow() {
+  local label="$1" from="$2" to="$3" plan="$4" msg="$5" d r target
+  GMUT=$((GMUT + 1)); d="$WORK/gmut$GMUT"
+  cases=$((cases + 1))
+  target=""
+  [[ "$GATE_PRESENT" == 1 ]] && target="$(gmut_target "$from")"
+  if [[ -z "$target" ]] || ! gmut_apply "$target" "$WORK/gmut$GMUT.sh" "$from" "$to"; then
+    fail "gate mutation did not land: $label"; return
+  fi
+  if [[ "$target" == "$GATE" ]]; then
+    scratch_gate "$d" "$WORK/gmut$GMUT.sh"
+  else
+    scratch_gate "$d" "$GATE" "$WORK/gmut$GMUT.sh"
+  fi
   cp "$ROOT/tests/scripts/lib/bastion-resources.txt" "$d/"
   r="$(GATE_FN=gmut_fn; GMUT_DIR="$d"; passes=0; fails=0; row "$label" RED "$plan" "$msg" >/dev/null; printf '%s %s' "$passes" "$fails")"
   scratch_run "$d" "$WORK/base.json"
@@ -290,6 +344,11 @@ gmrow "the attachment's label_selectors check dropped" \
 gmrow "the firewall's apply_to check dropped" \
   'if [[ "$fw_apply_to" -ne 0 ]]; then' 'if false; then' \
   "$(mk "$SET"' set("hcloud_firewall.bastion"; .change.after.apply_to = [{label_selector: "role=web", server: null}])')" "LABEL BINDING"
+gmrow "a live binding of another server passes a re-birth (the apply_to check dropped)" \
+  'if [[ "$fw_apply_to" -ne 0 ]]; then' 'if false; then' "$REBIRTH_BOUND" "LABEL BINDING"
+gmrow "the attachment before arm dropped (label selector)" 'if [[ "$BGC_ATT_BEFORE_BAD" -ne 0 ]]; then' 'if false; then' "$REBIRTH_LABELS" "ATTACHMENT BEFORE LABEL BINDING"
+gmrow "the before.firewall_id leg dropped" ' and (.change.before.firewall_id as $b | $b == null or ($fw != null and ($b | tostring) == $fw))' '' "$REBIRTH_FW" "ATTACHMENT BEFORE FIREWALL"
+gmrow "the create-side judge call deleted" '  bastion_gate_create_side_judge "$g" "$plan_json" || return 1' '  :' "$REBIRTH_NOBEFORE" "ATTACHMENT BEFORE UNREADABLE"
 
 # ── Row 6: the apply consumes the gated plan file ───────────────────────────────────────────
 echo "Row 6 (workflow structure)"
@@ -329,14 +388,14 @@ h1="$(
   printf '%s %s' "$passes" "$fails"
 )"
 cases=$((cases + 1))
-if [[ "${#RED_ROWS[@]}" -ge 45 && "$h1" == "0 ${#RED_ROWS[@]}" ]]; then
+if [[ "${#RED_ROWS[@]}" -ge 52 && "$h1" == "0 ${#RED_ROWS[@]}" ]]; then
   pass "H1: all ${#RED_ROWS[@]} RED rows fail against a neutered gate"
 else
   fail "H1: RED rows=${#RED_ROWS[@]}, neutered-gate passes/fails=${h1}"
 fi
 
 echo
-MIN_CASES=68
+MIN_CASES=80  # measured 2026-11-28 (round 3: 68 -> 80, the realistic re-birth rows and the attachment before)
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'test-bastion-host-birth-gate: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1
