@@ -29,9 +29,10 @@
 // ports, every list is capped, step0 is reduced to booleans, and the whole record is size-capped. A candidate arm is
 // recorded only as same-as-baseline or differs plus sorted sets (the F and F2 asks stay ordered in a measured verdict). The
 // candidate SDK and CLI are untrusted code, so nothing they emit reaches verdict.json or the drafts verbatim. Residual: an
-// adversarial candidate can still encode up to about 150 bits (an estimate) per recorded run, in which sets it fills and in
-// how long it runs, so a record with a differing arm is read before it is posted. identityLeak stays as a second layer. None of this makes the READING
-// trustworthy against a malicious candidate, which can forge any verdict.
+// adversarial candidate can still encode up to about 150 bits (an estimate) per recorded run, about 9 of them in how long it
+// runs. A record with a `differs` arm is read before it is posted; that reading does not cover the duration, which a record
+// with every arm `same-as-baseline` also carries (accepted residual). identityLeak stays as a second layer. None of this
+// makes the READING trustworthy against a malicious candidate, which can forge any verdict.
 
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";

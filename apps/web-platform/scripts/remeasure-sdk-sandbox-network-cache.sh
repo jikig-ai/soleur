@@ -48,8 +48,8 @@
 #
 # The containment protects the host, not the reading: the candidate runs in the process that reports, so a malicious
 # candidate can forge any verdict, including hiding a LEAK. It can also encode up to about 150 bits (an estimate) per
-# recorded run, in which recorded sets it fills and in how long it runs, so a record with a differing candidate arm is read
-# before it is posted.
+# recorded run, about 9 of them in how long it runs. A record with a `differs` arm is read before it is posted; that reading
+# does not cover the duration, which a record with every arm `same-as-baseline` also carries (accepted residual).
 #
 # Every exit except --help ends with one stdout line:   REMEASURE verdict=<word> exit=<n> reason=<token> next=<action>
 # verdict matches [A-Z-]+, reason matches [A-Za-z0-9:,-]+, and next is the rest of the line. Progress goes to stderr.
@@ -77,6 +77,8 @@
 # enforced, never overridden.
 
 set -uo pipefail
+# An inherited git location would make every git call below read another repository (and record its commit).
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 APP="$(cd "$SCRIPT_DIR/.." && pwd -P)"
@@ -179,7 +181,9 @@ for p in "${MDS[@]}"; do
   rm -f -- "$p/addendum.md" "$p/issue-comment.md" || arg_err "an earlier draft in --markdown could not be deleted"
   MD="$p"
 done
-[[ -z "$OUT" || -z "$MD" || ( "$OUT" != "$MD/addendum.md" && "$OUT" != "$MD/issue-comment.md" ) ]] || arg_err "--out names a draft that --markdown writes"
+# Compared as the physical file it names: OUT is logical (a symlink AT it is replaced), MD is physical.
+OUT_PHYS=""; [[ -n "$OUT" ]] && OUT_PHYS="$(realpath -m -- "$(dirname -- "$OUT")")/$(basename -- "$OUT")"
+[[ -z "$OUT" || -z "$MD" || ( "$OUT_PHYS" != "$MD/addendum.md" && "$OUT_PHYS" != "$MD/issue-comment.md" ) ]] || arg_err "--out names a draft that --markdown writes"
 [[ -z "$ARG_ERR" ]] || finish ERROR 1 bad-args "$ARG_ERR"
 [[ -n "$REQ" ]] || finish ERROR 1 bad-args "pass the candidate version or dist-tag; see --help"
 SEMVER_RE='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
@@ -319,7 +323,7 @@ PRE_HASH="$(app_hash)"
 # The commit and the dirty flag are read here AND at step 11: a commit made during the run must not be recorded as the
 # measured one. The pathspec is the whole app (the harness imports from scripts, test/helpers, server, lib and infra).
 git_head() { git -C "$APP" rev-parse HEAD 2>/dev/null | grep -xE '[0-9a-f]{40}'; }
-git_clean() { local s; s="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git --no-optional-locks -C "$APP" status --porcelain --untracked-files=all -- . 2>&1)" && [[ -z "$s" ]]; }
+git_clean() { local s; s="$(git --no-optional-locks -C "$APP" status --porcelain --untracked-files=all -- . 2>&1)" && [[ -z "$s" ]]; }
 PRE_COMMIT="$(git_head)"
 PRE_DIRTY=true; if git_clean; then PRE_DIRTY=false; fi
 

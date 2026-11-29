@@ -463,6 +463,7 @@ run_row() {
   local xdg=(XDG_RUNTIME_DIR="$F/xdg"); [[ -n "${ROW_NO_XDG:-}" ]] && xdg=()
   local who=(USER=zzfixtureuser); [[ -n "${ROW_LOGNAME:-}" ]] && who+=(LOGNAME="$ROW_LOGNAME"); [[ -n "${ROW_NO_USER:-}" ]] && who=()
   [[ -n "${ROW_NODE_OPTIONS:-}" ]] && who+=(NODE_OPTIONS="$ROW_NODE_OPTIONS")
+  [[ -n "${ROW_GIT_FROM:-}" ]] && who+=(GIT_DIR="$ROW_GIT_FROM/.git" GIT_WORK_TREE="$ROW_GIT_FROM")
   # stdin is a regular file, so the harness's /dev/null is the script's doing and not the caller's.
   (if [[ -n "${ROW_FD99:-}" ]]; then exec 99<"$F/cfg/now"; fi
    cd "${ROW_CWD:-$F}" && env -i PATH="${ROW_PATH_EXTRA:+$ROW_PATH_EXTRA:}$F/bin:${ROW_SYSPATH:-/usr/bin:/bin}" HOME="${ROW_HOME:-$F/home}" \
@@ -574,6 +575,9 @@ run_row record-clean "$CAND_V" --out "$F/verdict.json"
 rec() { node -p 'const e=require(process.argv[1]).env; e.scriptDirty+" "+(e.scriptCommit===process.argv[2])' "$F/verdict.json" "$1"; }
 eq "record-clean: a committed app is recorded clean at its commit" "false true" "$(rec "$(git -C "$F/repo" rev-parse HEAD)")"
 H1="$(node -p 'require(process.argv[1]).env.appHash' "$F/verdict.json")"
+mkfix; (cd "$F/repo" && git add . && git commit -q -m clean); git clone -q "$F/repo" "$F/foreign"; git -C "$F/foreign" commit -q --allow-empty -m foreign
+ROW_GIT_FROM="$F/foreign" run_row record-foreign-git "$CAND_V" --out "$F/verdict.json"
+eq "record-foreign-git: an inherited GIT_DIR and GIT_WORK_TREE do not change the recorded commit" "0 false true" "$RC $(rec "$(git -C "$F/repo" rev-parse HEAD)")"
 mkfix; (cd "$F/repo" && git add . && git commit -q -m clean); mkdir "$A/infra"; echo x >"$A/infra/x"
 run_row record-dirty-infra "$CAND_V" --out "$F/verdict.json"
 eq "record-dirty-infra: an uncommitted file anywhere in the app (the harness reads infra/ and lib/ too) is recorded dirty" "true true" "$(rec "$(git -C "$F/repo" rev-parse HEAD)")"
@@ -698,6 +702,9 @@ eq "args-out-symlink: a symlink at --out is replaced by the record and its targe
 mkfix; mkdir "$F/md"
 run_row args-out-is-draft "$CAND_V" --out "$F/md/addendum.md" --markdown "$F/md"
 eq "args-out-is-draft: --out at a draft's own path is exit 1 bad-args" "1 bad-args" "$RC $(reason)"
+mkfix; mkdir "$F/md"; ln -s "$F/md" "$F/link"
+run_row args-out-is-draft-link "$CAND_V" --out "$F/link/addendum.md" --markdown "$F/link"
+eq "args-out-is-draft-link: the same through a symlinked parent" "1 bad-args" "$RC $(reason)"
 mkfix; mkdir -p "$F/romd"; echo stale >"$F/romd/addendum.md"; chmod a-w "$F/romd"
 run_row args-undeletable-md "$CAND_V" --markdown "$F/romd"
 chmod u+w "$F/romd"
@@ -1019,6 +1026,10 @@ run_row wt-locked-missing "$CAND_V"
 eq "wt-locked-missing: a listed worktree that is not a dir and not prunable is exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
 check "wt-locked-missing: no npm call" test ! -s "$F/cfg/npm.log"
 check "wt-locked-missing: the final line names no path" bash -c '! tail -n1 "$0" | grep -qF "$1"' "$F/out" "$F/locked"
+mkfix; CTL="$F/ho"$'\x01'"me"; (cd "$F/repo" && git worktree add -q "$CTL" -b ctl && git worktree lock "$CTL") && rm -rf "$CTL"
+run_row wt-control-byte "$CAND_V"
+eq "wt-control-byte: exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
+check "wt-control-byte: the worktree line is stripped before it is redacted, so a control byte cannot hide a path" grep -qF "worktree: <home>" "$F/err"
 mkfix; (cd "$F/repo" && git worktree add -q "$F/shut" -b shut && git worktree lock "$F/shut") && mkdir -p "$F/home/tmp" && chmod 000 "$F/shut"
 ROW_TMPDIR="$F/home/tmp" run_row wt-unenterable "$CAND_V"
 chmod 700 "$F/shut"
@@ -1154,11 +1165,13 @@ else
   # it: the masks and the read-only tree are what must stop each attack. The scratch root stays under /tmp, so the
   # fd-held restore of the scratch root after the private /tmp is exercised.
   RK_RAN=1
-  RK_BASE="$(mktemp -d /var/tmp/soleur-remeasure-rk.XXXXXXXX)"; RK_BASE="$(cd "$RK_BASE" && pwd -P)"
+  RK_BASE="$(mktemp -d /var/tmp/soleur-remeasure-rk.XXXXXXXX)" # lint-trap-ownership: ok outside the private /tmp on purpose; removed by the EXIT trap
+  RK_BASE="$(cd "$RK_BASE" && pwd -P)"
   assert_fixture_dir "$RK_BASE"
   mkfix "$RK_BASE"
   # Short and under /tmp whatever TMPDIR is: a unix socket path holds 107 bytes, and test-all.sh's TMPDIR is under /var/tmp.
-  RK_TMP="$(mktemp -d /tmp/srk.XXXXXX)"; RK_TMP="$(cd "$RK_TMP" && pwd -P)"
+  RK_TMP="$(mktemp -d /tmp/srk.XXXXXX)" # lint-trap-ownership: ok short socket path, under /tmp on purpose; removed by the EXIT trap
+  RK_TMP="$(cd "$RK_TMP" && pwd -P)"
   assert_fixture_dir "$RK_TMP"
   # Real unshare, mount, umount, setsid and node; npm, uname, getconf, df and timeout stay stubs (no network).
   rm -f "$F/bin/unshare" "$F/bin/mount" "$F/bin/umount" "$F/bin/node" "$F/bin/ls"
@@ -1267,7 +1280,7 @@ echo "remeasure-sdk-sandbox-network-cache.test.sh: $PASS passed, $FAIL failed"
 # Anti-vacuity floor: a LOWER BOUND on the assertions that ran (the measured count at the last edit). Reported with printf + exit, not
 # through eq/check, so it does not route through the helpers it backstops. Raise it with a new row. The real-kernel row adds its
 # own 22 only where it ran (a SKIP lowers the floor by exactly that row, never more).
-MIN_ASSERTIONS=$((1655 + ${RK_RAN:-0} * 22))
+MIN_ASSERTIONS=$((1683 + ${RK_RAN:-0} * 22))
 if [[ $((PASS + FAIL)) -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FATAL: anti-vacuity floor: only %s assertions ran, floor is %s\n' "$((PASS + FAIL))" "$MIN_ASSERTIONS" >&2
   exit 1
