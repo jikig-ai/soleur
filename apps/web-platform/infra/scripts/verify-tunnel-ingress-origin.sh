@@ -50,18 +50,16 @@ cd "$INFRA_DIR"
 DOPPLER_ARGS=(--project soleur --config prd_terraform)
 
 # --- Expected origins: canonical sources, never a hardcoded private IP literal ------
-# ONE console session, two expressions, one answer per line: web-1's private IP (deploy./ssh.)
-# and the zot endpoint (registry., zot-registry.tf local.registry_endpoint).
+# Piped `terraform console` prints only the LAST result (1.10.5 and 1.17.2, #13149), so both values ride ONE expression:
+# web-1's private IP (deploy./ssh.) and the zot endpoint (registry., zot-registry.tf local.registry_endpoint). The answer
+# is a JSON string holding a JSON array, so `fromjson` decodes it. `|| VAR=""`, not `|| true` inside the substitution: jq
+# prints the first document before failing on trailing junk, and an unguarded failure would exit before the annotation.
 CONSOLE_OUT=$(doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
-  terraform console <<<$'var.web_hosts["web-1"].private_ip\nlocal.registry_endpoint' 2>/dev/null || true)
-WEB1_IP=$(sed -n 1p <<<"$CONSOLE_OUT" | tr -d '"' | tr -d '[:space:]')
-REGISTRY_ENDPOINT=$(sed -n 2p <<<"$CONSOLE_OUT" | tr -d '"' | tr -d '[:space:]')
-if [[ ! "$WEB1_IP" =~ ^10\.0\.1\.[0-9]{1,3}$ ]]; then
-  echo "::error::could not resolve var.web_hosts[\"web-1\"].private_ip via terraform console (got '${WEB1_IP}'). Refusing to verify against an unknown origin — a blind check is worse than none."
-  exit 1
-fi
-if [[ ! "$REGISTRY_ENDPOINT" =~ ^10\.0\.1\.[0-9]{1,3}:[0-9]{1,5}$ ]]; then
-  echo "::error::could not resolve local.registry_endpoint via terraform console (got '${REGISTRY_ENDPOINT}'). Refusing to verify the registry. route against an unknown origin."
+  terraform console <<<'jsonencode([var.web_hosts["web-1"].private_ip, local.registry_endpoint])' 2>/dev/null) || CONSOLE_OUT=""
+WEB1_IP=$(jq -r 'fromjson[0]' <<<"$CONSOLE_OUT" 2>/dev/null) || WEB1_IP=""
+REGISTRY_ENDPOINT=$(jq -r 'fromjson[1]' <<<"$CONSOLE_OUT" 2>/dev/null) || REGISTRY_ENDPOINT=""
+if [[ ! "$WEB1_IP" =~ ^10\.0\.1\.[0-9]{1,3}$ || ! "$REGISTRY_ENDPOINT" =~ ^10\.0\.1\.[0-9]{1,3}:[0-9]{1,5}$ ]]; then
+  echo "::error::could not resolve var.web_hosts[\"web-1\"].private_ip (got '${WEB1_IP}') and local.registry_endpoint (got '${REGISTRY_ENDPOINT}') via terraform console; one expression reads both, so either one can be the fault. Refusing to verify against an unknown origin — a blind check is worse than none."
   exit 1
 fi
 

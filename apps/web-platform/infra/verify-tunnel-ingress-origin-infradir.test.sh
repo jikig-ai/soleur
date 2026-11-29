@@ -95,6 +95,8 @@ fi
 # every curl URL so a row can assert WHICH account and tunnel the script read (behavior, not a source grep).
 # The stubs read their answers with `printenv`, never a bash name indirection: test-trio-baseline-census.sh
 # treats an indirection as a credential READ SHAPE, and this file only sets the deploy trio for the script.
+# Resolved before any stub is on PATH; empty when absent.
+REAL_TF="$(type -P terraform || true)"
 G3="$(mktemp -d)"
 trap 'rm -rf "$STUB_DIR" "$G3"' EXIT
 mkdir -p "$G3/bin"
@@ -109,7 +111,25 @@ STUB
 cat >"$G3/bin/terraform" <<'STUB'
 #!/usr/bin/env bash
 case "$1" in
-  console) cat >/dev/null; printf '"%s"\n"%s"\n' "$STUB_WEB1_IP" "$STUB_REG_EP" ;;
+  console)
+    # STUB_REAL_TF: the real binary answers instead, on a synthesized root (STUB_TFROOT), with no inherited credential.
+    if [[ -n "${STUB_REAL_TF:-}" ]]; then
+      exec env -i PATH="$PATH" HOME="$HOME" CHECKPOINT_DISABLE=1 "$STUB_REAL_TF" -chdir="$STUB_TFROOT" console
+    fi
+    # As the real binary does (#13149): evaluate every stdin line, print only the LAST result, and answer nothing with
+    # rc 1 on any line it does not know. The quoted patterns keep ["web-1"] literal.
+    ans=""
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      case "$line" in
+        'var.web_hosts["web-1"].private_ip') ans="\"$STUB_WEB1_IP\"" ;;
+        'local.registry_endpoint') ans="\"$STUB_REG_EP\"" ;;
+        'jsonencode([var.web_hosts["web-1"].private_ip, local.registry_endpoint])') ans="\"[\\\"$STUB_WEB1_IP\\\",\\\"$STUB_REG_EP\\\"]\"" ;;
+        *) exit 1 ;;
+      esac
+    done
+    # STUB_CONSOLE_RAW, when SET (an empty value counts), replaces the answer.
+    printf '%s\n' "${STUB_CONSOLE_RAW-$ans}"
+    exit "${STUB_CONSOLE_RC:-0}" ;;
   output) val="$(printenv "STUB_TFOUT_$3")" && [[ -n "$val" ]] || exit 1; printf '%s' "$val" ;;
   state) printf '  id = "%s"\n' "$STUB_STATE_TUNNEL_ID" ;;
   *) exit 1 ;;
@@ -141,11 +161,11 @@ chmod +x "$G3/bin/"*
 
 NEW_ACCT="66d4f93f7397f196544e9fe84c3557c2"; OLD_ACCT="0123456789abcdef0123456789abcdef"
 NEW_TUN="11111111-2222-4333-8444-555555555555"; OLD_TUN="99999999-8888-4777-8666-555555555555"
-# cfg <registry-service> [extra-rule-json] -> a synthesized /configurations body
+# cfg <registry-service> [extra-rule-json] [deploy/ssh IP] -> a synthesized /configurations body
 cfg() {
-  jq -nc --arg reg "$1" --argjson extra "${2:-[]}" '{success: true, result: {config: {ingress: ([
-    {hostname: "deploy.soleur.ai", service: "http://10.0.1.12:9000"},
-    {hostname: "ssh.soleur.ai", service: "ssh://10.0.1.12:22"},
+  jq -nc --arg reg "$1" --argjson extra "${2:-[]}" --arg ip "${3:-10.0.1.12}" '{success: true, result: {config: {ingress: ([
+    {hostname: "deploy.soleur.ai", service: "http://\($ip):9000"},
+    {hostname: "ssh.soleur.ai", service: "ssh://\($ip):22"},
     {hostname: "registry.soleur.ai", service: $reg}] + $extra + [{service: "http_status:404"}])}}}' >"$G3/cfg.json"
 }
 conns() { jq -nc --argjson n "$1" '{success: true, result: ([range($n)] | map({id: "c\(.)aaaaaaaa", conns: [{colo_name: "hel01", client_version: "2026.10.4"}]}))}' >"$G3/conns.json"; }
@@ -156,6 +176,8 @@ g3run() {
   ( cd "$INFRA_ABS" && env PATH="$G3/bin:$PATH" STUB_CURL_LOG="$G3/curl.log" STUB_REFUSED_LOG="$G3/refused.log" STUB_CONN_PATH="$CONN_URL" STUB_CFG_FILE="$G3/cfg.json" \
       STUB_CONN_FILE="$G3/conns.json" STUB_CONN_CODE="${G3_CONN_CODE:-200}" STUB_DEPLOY_CODE="${G3_DEPLOY_CODE:-200}" \
       STUB_DEPLOY_HDR="${G3_DEPLOY_HDR:-}" STUB_DEPLOY_BODY="${G3_DEPLOY_BODY:-}" \
+      ${G3_CONSOLE_RAW+"STUB_CONSOLE_RAW=$G3_CONSOLE_RAW"} STUB_CONSOLE_RC="${G3_CONSOLE_RC:-0}" \
+      STUB_REAL_TF="${G3_REAL_TF:-}" STUB_TFROOT="$G3/tfroot" \
       STUB_WEB1_IP="10.0.1.12" STUB_REG_EP="10.0.1.30:5000" STUB_STATE_TUNNEL_ID="$OLD_TUN" \
       STUB_TFOUT_cf_tunnel_id="${G3_TFOUT_TUN-$NEW_TUN}" STUB_TFOUT_cf_tunnel_account_id="${G3_TFOUT_ACCT-$NEW_ACCT}" \
       STUB_DOPPLER_CF_API_TOKEN="stubtoken123" STUB_DOPPLER_CF_ACCOUNT_ID="$OLD_ACCT" STUB_DOPPLER_APP_DOMAIN_BASE="soleur.ai" \
@@ -193,6 +215,33 @@ G3_TFOUT_TUN="" g3run
 g3row "G3 harness: an EMPTY terraform output for cf_tunnel_id reds (never a skip)" '[[ "$G3RC" -ne 0 ]] && grep -qF "terraform output cf_tunnel_id" "$G3/out" && ! grep -q . "$G3/curl.log"'
 G3_TFOUT_ACCT="" g3run
 g3row "G3 harness: an EMPTY terraform output for cf_tunnel_account_id reds (never a skip)" '[[ "$G3RC" -ne 0 ]] && grep -qF "terraform output cf_tunnel_account_id" "$G3/out"'
+
+# #13149: the origin read. Piped `terraform console` prints only the last result, so one tuple expression carries both
+# values and every answer that is not exactly that tuple stops before the first network call.
+# p_joint_stop: red, the joint annotation printed, and curl never ran.
+p_joint_stop() {
+  if [[ "$G3RC" -ne 0 ]] && grep -qF "via terraform console; one expression reads both" "$G3/out" && ! grep -q . "$G3/curl.log"; then return 0; fi
+  return 1
+}
+cfg "tcp://10.0.1.30:5000"
+RAW_TWO=$'"10.0.1.12"\n"10.0.1.30:5000"'
+RAW_JUNK=$'"[\\"10.0.1.12\\",\\"10.0.1.30:5000\\"]"\njunk'
+RAW_BAD_IP='"[\"10.0.1.30:5000\",\"10.0.1.30:5000\"]"'
+RAW_BAD_EP='"[\"10.0.1.12\",\"10.0.1.30\"]"'
+G3_CONSOLE_RAW="" g3run
+g3row "F1: an empty console answer stops before any network call" p_joint_stop
+G3_CONSOLE_RAW='"10.0.1.30:5000"' g3run
+g3row "F2: one bare string (what the pre-#13149 read got) stops before any network call" p_joint_stop
+G3_CONSOLE_RAW="$RAW_TWO" g3run
+g3row "F3: two answers, one per line (what the real binary never prints) stop before any network call" p_joint_stop
+G3_CONSOLE_RAW="$RAW_JUNK" g3run
+g3row "F4: the valid tuple followed by a junk line stops before any network call" p_joint_stop
+G3_CONSOLE_RAW="$RAW_BAD_IP" g3run
+g3row "F5: a bad IP with a good endpoint stops, and the annotation names the bad value" 'p_joint_stop && grep -qF "private_ip (got '"'"'10.0.1.30:5000'"'"')" "$G3/out"'
+G3_CONSOLE_RAW="$RAW_BAD_EP" g3run
+g3row "F6: a good IP with a bad endpoint stops, and the annotation names the bad value" 'p_joint_stop && grep -qF "registry_endpoint (got '"'"'10.0.1.30'"'"')" "$G3/out"'
+G3_CONSOLE_RC=1 g3run
+g3row "F7: a failing console (rc 1) stops with the annotation, even when it printed the tuple" p_joint_stop
 
 # 1.9: the data plane fails -> SOLEUR_TUNNEL_VERIFY names the measured cause, and the script STILL exits non-zero.
 # T1's must-hold predicate (reused by MG3-T1c): red, the no-connector line, and the census read went to the TF-output account + tunnel.
@@ -280,8 +329,69 @@ G3_DEPLOY_CODE=502 g3run "$G3/fv/apps/web-platform/infra/scripts/v.sh"
 g3row "T5: an unknown census verdict -> cause=connections-unreadable connections=unknown (never origin-not-serving)" \
   '[[ "$G3RC" -ne 0 ]] && grep -qxF "SOLEUR_TUNNEL_VERIFY cause=connections-unreadable tunnel=${NEW_TUN} connections=unknown" "$G3/out"'
 
+# #13149 mutants: each asserts its own observable, never only a non-zero exit (rc 127 or a broken -chdir must not count).
+OLD_READ='s = s.replace("<<<\x27jsonencode([var.web_hosts[\"web-1\"].private_ip, local.registry_endpoint])\x27", "<<<$\x27var.web_hosts[\"web-1\"].private_ip\\nlocal.registry_endpoint\x27", 1)
+for i in (0, 1):
+    old_s = s; s = s.replace("jq -r \x27fromjson[%d]\x27 <<<\"$CONSOLE_OUT\" 2>/dev/null" % i, "sed -n %dp <<<\"$CONSOLE_OUT\" | tr -d \x27\"\x27" % (i + 1), 1); assert s != old_s'
+g3mut m_two "$OLD_READ" || fails=1
+cfg "tcp://10.0.1.30:5000"; g3run "$MUT/m_two.sh"
+g3row "M1: the pre-#13149 two-expression read gets the endpoint as the IP (got '10.0.1.30:5000') and stops before curl" \
+  'p_joint_stop && grep -qF "private_ip (got '"'"'10.0.1.30:5000'"'"')" "$G3/out"'
+g3mut m_swap 's = s.replace("fromjson[0]", "fromjson[9]").replace("fromjson[1]", "fromjson[0]").replace("fromjson[9]", "fromjson[1]")' || fails=1
+g3run "$MUT/m_swap.sh"
+g3row "M2: swapped decode indices fail both shape checks, naming both values" \
+  'p_joint_stop && grep -qF "private_ip (got '"'"'10.0.1.30:5000'"'"') and local.registry_endpoint (got '"'"'10.0.1.12'"'"')" "$G3/out"'
+g3mut m_noip 's = s.replace("! \"$WEB1_IP\" =~ ^10\\.0\\.1\\.[0-9]{1,3}$ || ", "", 1)' || fails=1
+G3_CONSOLE_RAW="$RAW_BAD_IP" g3run "$MUT/m_noip.sh"
+g3row "M3: without the IP half, F5's bad IP reaches the network" '! p_joint_stop && grep -qF "$CFG_URL" "$G3/curl.log"'
+g3mut m_noep 's = s.replace(" || ! \"$REGISTRY_ENDPOINT\" =~ ^10\\.0\\.1\\.[0-9]{1,3}:[0-9]{1,5}$", "", 1)' || fails=1
+G3_CONSOLE_RAW="$RAW_BAD_EP" g3run "$MUT/m_noep.sh"
+g3row "M4: without the endpoint half, F6's bad endpoint reaches the network" '! p_joint_stop && grep -qF "$CFG_URL" "$G3/curl.log"'
+g3mut m_exit0 's = s.replace("a blind check is worse than none.\"\n  exit 1", "a blind check is worse than none.\"\n  exit 0", 1)' || fails=1
+G3_CONSOLE_RAW="" g3run "$MUT/m_exit0.sh"
+g3row "M5: exit 0 after the annotation turns F1 green" '[[ "$G3RC" -eq 0 ]] && grep -qF "via terraform console; one expression reads both" "$G3/out"'
+g3mut m_ortrue 's = s.replace("|| WEB1_IP=\"\"", "|| true", 1).replace("|| REGISTRY_ENDPOINT=\"\"", "|| true", 1)' || fails=1
+G3_CONSOLE_RAW="$RAW_JUNK" g3run "$MUT/m_ortrue.sh"
+g3row "M6: '|| true' decode guards accept F4's tuple-plus-junk (it reaches the network)" '! p_joint_stop && grep -qF "$CFG_URL" "$G3/curl.log"'
+g3mut m_noguard 's = s.replace(" || CONSOLE_OUT=\"\"", "", 1)' || fails=1
+G3_CONSOLE_RC=1 g3run "$MUT/m_noguard.sh"
+g3row "M7: without the read guard, F7 dies before the annotation" '[[ "$G3RC" -ne 0 ]] && ! grep -qF "via terraform console" "$G3/out" && ! grep -q . "$G3/curl.log"'
+
+# The real binary, on a synthesized provider-free root whose values all differ from the stub's, so a row whose real arm
+# is not wired cannot stay green. Absent terraform is a FAIL under CI (the job pins it), a printed skip elsewhere.
+REAL_ROWS=0
+if [[ -n "$REAL_TF" ]]; then
+  REAL_ROWS=3
+  mkdir -p "$G3/tfroot"
+  cat >"$G3/tfroot/main.tf" <<'TF'
+variable "web_hosts" {
+  default = { "web-1" = { private_ip = "10.0.1.77" }, "web-2" = { private_ip = "10.0.1.78" } }
+}
+locals {
+  registry_endpoint = "10.0.1.88:5999"
+}
+TF
+  cfg "tcp://10.0.1.88:5999" "[]" "10.0.1.77"
+  G3_REAL_TF="$REAL_TF" g3run
+  g3row "R1: the script's expression through the REAL terraform console resolves both values and verifies green" \
+    'p_reads_soleur_tunnel && grep -qxF "ok: live deploy. ingress service == http://10.0.1.77:9000" "$G3/out" && grep -qxF "ok: live registry. ingress service == tcp://10.0.1.88:5999" "$G3/out"'
+  G3_REAL_TF="$REAL_TF" g3run "$MUT/m_two.sh"
+  g3row "R2: the pre-#13149 two-expression read through the REAL binary gets only the last answer (got '10.0.1.88:5999')" \
+    'p_joint_stop && grep -qF "private_ip (got '"'"'10.0.1.88:5999'"'"')" "$G3/out"'
+  g3mut m_web2 's = s.replace("jsonencode([var.web_hosts[\"web-1\"]", "jsonencode([var.web_hosts[\"web-2\"]", 1)' || fails=1
+  G3_REAL_TF="$REAL_TF" g3run "$MUT/m_web2.sh"
+  g3row "R3: an expression reading web-2 fails the ingress comparison with web-2's address" \
+    '[[ "$G3RC" -ne 0 ]] && grep -qF "live deploy. ingress service is '"'"'http://10.0.1.77:9000'"'"', expected '"'"'http://10.0.1.78:9000'"'"'" "$G3/out"'
+elif [[ -n "${CI:-}" ]]; then
+  echo "FAIL: terraform is absent under CI, so the real-console rows did not run (the leg pins it with setup-terraform)"
+  fails=1
+else
+  echo "SKIP: terraform is not installed; the real-console rows R1-R3 did not run"
+fi
+
 # Floor, exiting directly (not through g3fail): rows that silently stop running must not read as green.
-G3_FLOOR=28
+# 42 unconditional rows, plus the real-binary rows whenever terraform resolved.
+G3_FLOOR=$((42 + REAL_ROWS))
 [[ "$g3rows" -ge "$G3_FLOOR" ]] || { printf 'FAIL: only %s Guard 3 rows ran (floor %s)\n' "$g3rows" "$G3_FLOOR"; exit 1; }
 [[ "$fails" -eq 0 ]] || exit 1
 echo "OK"

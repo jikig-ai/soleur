@@ -7,15 +7,15 @@ plan: knowledge-base/project/plans/2026-11-29-fix-tunnel-origin-console-reads-pl
 
 ## 1. RED
 
-- [ ] 1.1 Infradir suite: make the `terraform` stub's `console` arm last-result-only (known lines, quoted patterns, exit 1 on unknown, `STUB_CONSOLE_RAW`); run it, the must-PASS row reds on the unfixed script.
-- [ ] 1.2 Sweep suite: make `VT_DOPPLER` `run)` answer only the tuple, one line, builtins only.
+- [x] 1.1 Infradir suite: make the `terraform` stub's `console` arm last-result-only (known lines, quoted patterns, exit 1 on unknown, `STUB_CONSOLE_RAW`); run it, the must-PASS row reds on the unfixed script.
+- [x] 1.2 Sweep suite: make `VT_DOPPLER` `run)` answer only the tuple, one line, builtins only.
 
 ## 2. GREEN
 
-- [ ] 2.1 Edit the "Expected origins" block of `verify-tunnel-ingress-origin.sh` per the plan (tuple, `|| VAR=""`, joint annotation). No other hunk.
-- [ ] 2.2 Add fail-closed rows (empty, plain string, two lines, tuple plus junk, bad IP, bad endpoint): non-zero, joint annotation, empty curl log.
-- [ ] 2.3 Add the real-binary rows (non-canonical values, `env -i`, `STUB_TFROOT`; FAIL if absent under CI, skip and continue locally).
-- [ ] 2.4 Add mutants M1-M5, each asserting its named observable; raise `G3_FLOOR` (unconditional rows, plus real-binary rows when terraform resolved).
+- [x] 2.1 Edit the "Expected origins" block of `verify-tunnel-ingress-origin.sh` per the plan (tuple, `|| VAR=""`, joint annotation). No other hunk.
+- [x] 2.2 Add fail-closed rows (empty, plain string, two lines, tuple plus junk, bad IP, bad endpoint): non-zero, joint annotation, empty curl log.
+- [x] 2.3 Add the real-binary rows (non-canonical values, `env -i`, `STUB_TFROOT`; FAIL if absent under CI, skip and continue locally).
+- [x] 2.4 Add mutants M1-M5, each asserting its named observable; raise `G3_FLOOR` (unconditional rows, plus real-binary rows when terraform resolved).
 
 ## 3. Verify
 

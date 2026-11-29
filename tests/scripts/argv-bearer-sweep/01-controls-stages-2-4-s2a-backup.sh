@@ -671,8 +671,11 @@ cat > "$VT_STUBS/doppler" <<'VT_DOPPLER'
 #!/usr/bin/env bash
 set -u
 case "${1:-}" in
-  # The console session answers two expressions, one per line: web-1's private IP, then local.registry_endpoint.
-  run) printf '"10.0.1.12"\n"10.0.1.30:5000"\n' ;;
+  # Piped `terraform console` prints one result, so the script sends ONE tuple expression (#13149); any other stdin gets no answer.
+  run)
+    expr=""; IFS= read -r -d '' expr || true
+    [[ "$expr" == 'jsonencode([var.web_hosts["'+([a-z0-9-])'"].private_ip, local.registry_endpoint])'$'\n' ]] || exit 1
+    printf '%s\n' '"[\"10.0.1.12\",\"10.0.1.30:5000\"]"' ;;
   secrets)
     case "${3:-}" in
       CF_API_TOKEN) printf '%s' "${VT_CF_API_TOKEN:-}" ;;
