@@ -327,7 +327,8 @@ jobs:
           exit "$rc"
 
       # A cancel (operator, or the job timeout) skips the verify step's power-off. A server that
-      # landed and was not proven ready must not sit running with no heartbeat (#13113).
+      # landed and was not proven ready must not sit running: its heartbeat (#13113) pages nobody while it is
+      # not armed until D4 (the arm step of the runbook bastion-host.md).
       - name: Power off on cancel (unverified bastion)
         id: cancel_poweroff
         if: ${{ cancelled() && steps.apply.outcome != 'skipped' && steps.verify.outcome != 'success' && inputs.plan_only != true }}
@@ -385,7 +386,8 @@ jobs:
           CANCEL_POWEROFF: ${{ steps.cancel_poweroff.outputs.result }}
         run: |
           # The power-off line states what the library REPORTED, never what it was meant to do:
-          # a failed power-off leaves an unverified bastion running with no heartbeat (#13113).
+          # a failed power-off leaves an unverified bastion running, and its heartbeat (#13113) is not armed
+          # until D4 (the arm step of the runbook bastion-host.md).
           case "${POWEROFF_RESULT}" in
             powered_off) po="Not ready: soleur-bastion was powered off (disk kept)." ;;
             absent) po="Not ready: no soleur-bastion server exists, so there was nothing to power off." ;;
@@ -419,7 +421,7 @@ jobs:
             echo "- outcome: ${JOB_STATUS} (plan_only: ${PLAN_ONLY}; apply outcome: ${APPLY_OUTCOME:-none}; boot-verify outcome: ${VERIFY_OUTCOME:-none})"
             echo "- reason: ${REASON:-n/a}"
             echo ""
-            echo "A green run means: the gated plan applied AND soleur-bastion reported fresh_boot_ready after this run's anchor. It does NOT mean monitoring: the bastion has no heartbeat until #13113, and nothing dials it until #12880."
+            echo "A green run means: the gated plan applied AND soleur-bastion reported fresh_boot_ready after this run's anchor. It does NOT mean monitoring: the bastion's Better Stack heartbeat exists but is not armed until D4 (the arm step of the runbook bastion-host.md), and nothing dials it until #12880."
             [[ "${PLAN_ONLY}" == true ]] || echo "${po}"
             [[ -z "${cm}" ]] || echo "${cm}"
             echo ""
