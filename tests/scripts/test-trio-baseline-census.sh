@@ -322,6 +322,9 @@ ORJOIN = re.compile(r"\|\|[ \t]*\n[ \t]*")      # a line ending in `||` continue
 # unparseable form fails closed — counted. Mutating `secrets set|delete|update|upload|notes` forms are outside this
 # census's read-shape property.
 _DOP_WORD = re.compile(r"(?<![A-Za-z0-9_])doppler\b")
+# HCL provider syntax, not CLI syntax: an exact whole-line `mock_provider "doppler"` block opener or empty block.
+# Anything extra outside a trailing HCL line comment fails closed through the ordinary invocation parser.
+_HCL_MOCK_PROVIDER = re.compile(r'^\s*mock_provider\s+"doppler"\s*\{\s*(?:\}\s*)?(?:(?:#|//).*)?$')
 _DOP_BADTOK = re.compile(r"""[$'"(){}\[\]#\\`]""")
 _DOP_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 # The value-taking GLOBAL flags of the real CLI (doppler --help, verified 2026-11-27): each swallows
@@ -641,7 +644,10 @@ def _dop_read_counted(txt):
         # stays counted: `["doppler", "run", ...]` argv lists are real invocations.
         tokens, stops = _dop_line_tokens(ln)
         ends = [tok[1] for tok in tokens]
+        hcl_mock_provider = _HCL_MOCK_PROVIDER.match(ln) is not None
         for m in _DOP_WORD.finditer(ln):
+            if hcl_mock_provider:
+                continue  # a Terraform mock_provider label is provider syntax, never a Doppler CLI invocation
             nxt = ln[m.end()] if m.end() < len(ln) else ""
             prv = ln[m.start() - 1] if m.start() > 0 else ""
             if nxt in "-." or (prv in "/.-" and nxt and not nxt.isspace()):
@@ -2335,7 +2341,8 @@ landed_dir; mutant m28f T5c "B3: a \${!var} indirection of a family name is a re
 prep c28
 printf 'for v in INTERVAL TIMEOUT; do echo "${!v}"; done\n' >> "$D/fx/scripts/host-user.sh"
 printf '#!/usr/bin/env bash\ndoppler secrets get SENTRY_DSN --plain\n' > "$D/fx/scripts/dop-only.sh"
-landed_dir; green c28 "B3: an indirection over non-family names, and a doppler call in a file that names no family name, stay green"
+printf 'run "x" {\n  variables = { secret = "cf_access_client_secret" }\n}\nmock_provider "doppler" {}\n' > "$D/fx/apps/web-platform/infra/z.tftest.hcl"
+landed_dir; green c28 "B3: an indirection over non-family names, a doppler call in a file that names no family name, and a Terraform mock_provider label in a family-naming tftest fixture stay green"
 
 # ── R10 (F-B): renames ────────────────────────────────────────────────────────────────────────────
 prep c30
@@ -3202,6 +3209,17 @@ printf 'echo "$WEBHOOK_\\\nDEPLOY_SECRET"\n' > "$PT/scripts/tn4.sh"
 pcase TN4 scripts/tn4.sh WEBHOOK_DEPLOY_SECRET sink "a name split by a backslash continuation"
 printf 'cf_access_client_id=1\n' > "$PT/scripts/tn5.sh"
 pcase TN5 scripts/tn5.sh CF_ACCESS_CLIENT_ID sink "lower-case spelling"
+# HCL mock_provider labels (the main/PR-B merge interaction): provider syntax, never a Doppler CLI invocation.
+printf 'cf_access_client_secret = "synthetic"\nmock_provider "doppler" {}\n' > "$PT/scripts/hcl-mock-inline.hcl"
+pcase HCLM1 scripts/hcl-mock-inline.hcl CF_ACCESS_CLIENT_SECRET sink "HCL: an inline empty mock_provider label is provider syntax"
+printf 'cf_access_client_secret = "synthetic"\nmock_provider "doppler" {\n}\n' > "$PT/scripts/hcl-mock-block.hcl"
+pcase HCLM2 scripts/hcl-mock-block.hcl CF_ACCESS_CLIENT_SECRET sink "HCL: a multiline mock_provider opener is provider syntax"
+printf 'cf_access_client_secret = "synthetic"\nmock_provider "doppler" {} # doppler run -- x\n' > "$PT/scripts/hcl-mock-comment.hcl"
+pcase HCLM3 scripts/hcl-mock-comment.hcl CF_ACCESS_CLIENT_SECRET sink "HCL: a trailing comment on the exact mock_provider line is inert"
+printf 'cf_access_client_secret = "synthetic"\nmock_provider "doppler" {} extra\n' > "$PT/scripts/hcl-mock-extra.hcl"
+pcase HCLM4 scripts/hcl-mock-extra.hcl CF_ACCESS_CLIENT_SECRET tier-a "twin: trailing non-comment text is not the exact provider syntax"
+printf 'cf_access_client_secret = "synthetic"\nmock_provider "doppler" {}\ndoppler run -- x\n' > "$PT/scripts/hcl-mock-plus-run.hcl"
+pcase HCLM5 scripts/hcl-mock-plus-run.hcl CF_ACCESS_CLIENT_SECRET tier-a "twin: the provider-label exception does not hide a later doppler run"
 # ALIAS (B5)
 printf 'terraform output -raw ci_ssh_access_service_token_client_id\n' > "$PT/scripts/a1.sh"
 pcase A1 scripts/a1.sh ALIAS:ACCESS_SERVICE_TOKEN_CLIENT_ID ABSENT "the ci_ssh spelling is another credential"
@@ -3453,6 +3471,7 @@ cmut cm24 "the shebang sniff under the doc prefixes is dropped" '            ret
 cmut cm25 "the Makefile basename is dropped from the code names under the doc prefixes" 'KB_CODE_NAMES = {"Makefile"}' 'KB_CODE_NAMES = set()' "$KBN/x/Makefile" WEBHOOK_DEPLOY_SECRET sink ABSENT
 cmut cm26 "a comment line holding an expansion is kept WHOLE (its inert text counts as code again)" 'keep.append(" ".join(frags))' 'keep.append(ln)' scripts/k16.sh WEBHOOK_DEPLOY_SECRET sink tier-a
 cmut cm27 "the option flags before the doppler subcommand are no longer recognised" $'            return True\n        if t.startswith("-") and t != "-":\n            flag = t.split("=", 1)[0]' $'            return True\n        if False and t.startswith("-") and t != "-":\n            flag = t.split("=", 1)[0]' scripts/n9.sh WEBHOOK_DEPLOY_SECRET tier-a sink
+cmut cm28 "the Terraform mock_provider label exclusion is dropped" '        hcl_mock_provider = _HCL_MOCK_PROVIDER.match(ln) is not None' '        hcl_mock_provider = False' scripts/hcl-mock-inline.hcl CF_ACCESS_CLIENT_SECRET sink tier-a
 flush_pending
 eval_live
 
@@ -3613,7 +3632,7 @@ if [ ! -e "$T/PWNED" ] && [ ! -e "$T/sp ace;touch PWNED/PWNED" ] && [ ! -e "$T/s
 if ! awk '/[\001-\010\013-\037\177]/ {bad = 1} END {exit bad ? 0 : 1}' "$T/mut/m82/out" 2>/dev/null; then pass "E6c: the T1 line for a file name with ESC and CR carries no control character"; else fail "E6c: the T1 line for a file name with ESC and CR carries no control character" "a control character reached the row output"; fi
 
 # Floors. MUTANT_FLOOR is exact.
-MUTANT_FLOOR=208
+MUTANT_FLOOR=209
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s -- a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1
@@ -3624,7 +3643,7 @@ if [ "$MUTANTS_RUN" -gt "$MUTANT_FLOOR" ]; then
 fi
 # Assertion FLOOR (exact), equal to the number of assertions this suite makes.
 _ran=$((passes + fails))
-FLOOR=643
+FLOOR=650
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s -- cases were deleted or the suite exited early.\n' "$_ran" "$FLOOR" >&2
   exit 1
