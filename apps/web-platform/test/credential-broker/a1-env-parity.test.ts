@@ -215,7 +215,7 @@ vi.mock("@/server/workspace-resolver", async () => {
     ...actual,
     resolveActiveWorkspacePath: mockResolveActiveWorkspacePath,
     // ADR-044 PR-1: factory resolves this directly before the Promise.all.
-    resolveActiveWorkspace: async (userId: string) => ({
+    resolveActiveWorkspace: async (_userId: string) => ({
       ok: true as const,
       workspaceId: "22222222-2222-4222-8222-222222222222",
     }),

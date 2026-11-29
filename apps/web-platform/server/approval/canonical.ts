@@ -258,8 +258,8 @@ const vendSha = z.string().regex(COMMIT_SHA_RE);
 const vendRepository = z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,38})\/(?!\.{1,2}$)[a-z0-9._-]{1,100}$/);
 const printable = (max: number) => z.string().regex(/^[\x21-\x7e]*$/).max(max);
 const PATH_SEGMENT = /^[A-Za-z0-9._~!$&'()*+,;=:@%-]+$/;
-/** `.` or `..`, also with a matrix parameter (`..;`). */
-const DOT_SEGMENT = /^\.{1,2}(?:;|$)/;
+/** An empty segment, `.` or `..`, also with a matrix parameter (`;x`, `..;x`): a server that strips it would see another path. */
+const DOT_SEGMENT = /^\.{0,2}(?:;|$)/;
 /** A malformed escape, or one that decodes to a control byte, `%`, `.`, `/` or `\`. */
 const BANNED_ESCAPE = /%(?![0-9A-Fa-f]{2})|%(?:[01][0-9A-Fa-f]|25|2[EFef]|5[Cc]|7[Ff])/;
 

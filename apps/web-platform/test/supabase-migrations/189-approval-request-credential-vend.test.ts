@@ -150,7 +150,7 @@ describe("parity: the newest migration that declares the tool_name CHECK admits 
     const declaring = readdirSync(MIG)
       .filter((f) => /^\d+_.*\.sql$/.test(f) && !f.endsWith(".down.sql"))
       .filter((f) => Number.parseInt(f, 10) >= 189)
-      // Any spelling (case, unnamed, another constraint name): the file names the table and lists tool names.
+      // Any case or constraint name, named or unnamed, of an unquoted `tool_name IN` list in a file that names the table.
       .filter((f) => /\bapproval_request\b/i.test(flat(read(MIG, f))) && toolNameInLists(read(MIG, f)).length > 0)
       .sort((a, b) => Number.parseInt(a, 10) - Number.parseInt(b, 10));
     const newest = declaring.at(-1) ?? "";
