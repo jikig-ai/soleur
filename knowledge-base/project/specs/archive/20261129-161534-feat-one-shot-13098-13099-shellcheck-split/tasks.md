@@ -1,6 +1,6 @@
 # Tasks — fix ShellCheck scan bound and argv-bearer split (#13098, #13099)
 
-Plan: `knowledge-base/project/plans/2026-11-27-fix-shellcheck-timeout-argv-sweep-split-plan.md`
+Plan: `knowledge-base/project/plans/archive/20261129-161534-2026-11-27-fix-shellcheck-timeout-argv-sweep-split-plan.md`
 Branch: `feat-one-shot-13098-13099-shellcheck-split`
 
 Ordering note: write failing contracts first. Keep the scan-gate change and the mechanical suite split in separable commits inside this one PR. Rebase onto current `origin/main` before implementation; the extraction line ranges are coordinates to re-verify, not immutable anchors.
