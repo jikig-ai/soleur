@@ -516,7 +516,7 @@ which must equal that key's `P5-MINTED` `id8=` and `owner=` (CTO D5, D9); a key 
 - Hold: Operator-authorizes: `doppler secrets delete CF_API_TOKEN_AUDIT_PREV -p soleur -c prd_terraform --yes > /dev/null` (same condition, for that key)
 - Hold: Operator-authorizes: `doppler secrets delete CF_API_TOKEN_ANALYTICS_READ_PREV -p soleur -c prd_terraform --yes > /dev/null` (same condition, for that key)
 - Hold: Operator-authorizes: revoke `CF_API_TOKEN_PURGE_PREV` (`9e4ce00e`) with the migration runbook revoke recipe on prd_terraform `CF_API_TOKEN_PURGE_PREV`, at its Phase 3 step 5 only (after a share revoke through v0.415.4 or later answered `200` and that is posted on #12931), then `doppler secrets delete CF_API_TOKEN_PURGE_PREV -p soleur -c prd_terraform --yes > /dev/null` on a `success=false` read-back
-- Hold: Operator-authorizes: revoke `CF_API_TOKEN_ORIGIN_CA_PREV` (`34acd675`) with the migration runbook revoke recipe step 3 and the section 9 pins, signed in as the old-account-owner login, only after a same-sitting section 9 census printed `SOLEUR_OCA_CENSUS verdict=ok` with `prev=34acd675:active`; then `doppler secrets delete CF_API_TOKEN_ORIGIN_CA_PREV -p soleur-infra-privileged -c prd --yes > /dev/null`, only after that revoke's posted `status=200 success=true` and a re-run census that printed `verdict=ok prev=denied`
+- Hold: Operator-authorizes: revoke `CF_API_TOKEN_ORIGIN_CA_PREV` (`34acd675`) with the migration runbook revoke recipe step 3 and the section 9 pins, signed in as the old-account-owner login, only after a same-sitting section 9 census printed `SOLEUR_OCA_CENSUS verdict=ok` with `prev=34acd675:active`; then `doppler secrets delete CF_API_TOKEN_ORIGIN_CA_PREV -p soleur-infra-privileged -c prd --yes > /dev/null`, only after the operator's unedited `OCA-REVOKED id8=34acd675 status=200 success=true` line on #12931 and a same-sitting re-run census that printed `verdict=ok prev=denied`
 
 Not holds (`Agent:`, read-only or GitHub record): every `inventory` and `verify` run, the plan run of each write
 stage, the policy and permission-group reads in the signed-in session, the drift checks, and the #12931 and #12983
@@ -602,20 +602,23 @@ answers `200`. The hold is the PURGE line of section 6. After it, a PR removes t
 - **Origin CA** (`34acd675`, named `soleur-origin-ca`): superseded on 2026-11-28 by the account-owned `433ca7e7`, which
   `CF_API_TOKEN_ORIGIN_CA` in `soleur-infra-privileged/prd` now holds. The old value is staged as
   `CF_API_TOKEN_ORIGIN_CA_PREV`. `p5-revoke.js` does not manage this key. The revoke (CTO ruling 2026-11-29), in one
-  sitting:
+  sitting, after section 5 "Before the sitting" (its restart and checks; `mcp__playwright__` only; no snapshot, console
+  or network call). Section 5's committed-body and run-file rules do not apply: step 2's one body is the only permitted
+  `browser_run_code_unsafe` call:
   1. `Agent:` run the census block below. Only `SOLEUR_OCA_CENSUS verdict=ok prev=34acd675:active` continues. Post its
      rows on #12931: they hold names and 8-character ids only. `denied` at both endpoints is recorded, not a stop.
   2. `Operator-authorizes:` the section 6 hold: the migration runbook's `## Revoke recipe` step 3 only, with prefix
      `34acd675`. The list must hold exactly one such token, named `soleur-origin-ca`; otherwise return
-     `{matches: <n>, named: false}` and stop. The section 5 browser rules apply (`mcp__playwright__` only, its restart and
-     checks, no snapshot, console or network call). Post its `{status, success}` on #12931 at once. Refuse any id that starts `bb4a334a` (R2, kept, a user token in the same config) or
-     `433ca7e7`. The recipe's steps 1, 2 and 4 do not apply here: they name project `soleur`, and their inventory cannot
-     see this project.
-  3. `Agent:` re-run the census. Only `verdict=ok prev=denied` (a JSON refusal at both endpoints; a 429, a 5xx or no
-     answer is `unreadable`) together with step 2's `{status: 200, success: true}`, posted on #12931 before this census, lets `Operator-authorizes:` delete the key, as that hold spells it.
+     `{matches: <n>, named: false}` and stop. Refuse any id that starts `bb4a334a` (R2, kept, a user token in the same
+     config) or `433ca7e7`. The recipe's steps 1, 2 and 4 do not apply here: they name project `soleur`, and their
+     inventory cannot see this project. Only on `{status: 200, success: true}`, post at once a #12931 comment whose first
+     line is `OCA-REVOKED id8=34acd675 status=200 success=true`.
+  3. `Agent:` re-run the census. Step 3, the section 6 key delete and any resume require that exact line, unedited, by
+     the operator's login, posted before this census, plus a same-sitting `verdict=ok prev=denied` (a JSON refusal at
+     both endpoints; a 429, a 5xx or no answer is `unreadable`); otherwise stop for a CTO ruling. Then
+     `Operator-authorizes:` delete the key, as that hold spells it.
   4. `Agent:` re-run the census. Expected: `verdict=ok prev=absent origin_ca=433ca7e7:active r2=bb4a334a:active`.
-     Anything else is a stop: post it. Post the results. Resume after an interrupted sitting:
-     `prev=denied` plus that unedited post by the operator's login; otherwise stop for a CTO ruling. `34acd675` stays in `refuse_ids` until a PR after this removes
+     Anything else is a stop: post it. Post the results. `34acd675` stays in `refuse_ids` until a PR after this removes
      it. `Agent:` comment on #13085 that `433ca7e7` also expires 2027-02-20.
 
   ```bash

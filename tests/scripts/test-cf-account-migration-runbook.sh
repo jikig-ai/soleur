@@ -30,7 +30,8 @@
 #   M2 move the manual-rerun dispatch above the git-log line   -> R2
 #   M3 the review expectation allows an action on the cache ruleset; M3b the dispatch expectation
 #      does; M3c the stop is dropped; M3d the withdrawn create is back; M3e an update is accepted after
-#      the stop; M3f the dispatch carves one out; M3g a mention outside the step; M3h not-in-phase; M3i the freeze bullet's live claim -> R3
+#      the stop; M3f the dispatch carves one out; M3g a mention outside the step; M3h not-in-phase; M3i the freeze bullet's live claim;
+#      M3j two fence commands joined on one line; M3k a plan already missing (b) passes -> R3
 #   M4 rename one runbook mention of branch-copies-tokens      -> R4
 #   M5 reintroduce `verdict=authorized`                        -> R5
 #   M6-M7 an undeclared stage -> R4; M8 the B line's stop no longer fails -> R7;
@@ -94,17 +95,23 @@ R3_BLOCK="$(cat <<'R3EOF'
    git fetch origin main
    git log --oneline <PR1-merge-sha>..origin/main -- apps/web-platform/infra
    gh run list --workflow scheduled-terraform-drift.yml --limit 1 --json databaseId,headSha,status,conclusion,createdAt
-   git log --oneline <headSha>..origin/main -- apps/web-platform/infra .github/workflows/apply-web-platform-infra.yml
+   git log --oneline <headSha>..origin/main -- apps/web-platform/infra .github/workflows/apply-web-platform-infra.yml tests/scripts/lib/destroy-guard-filter-web-platform.jq
+   gh run list --workflow apply-web-platform-infra.yml --created '>=2026-11-29T09:43:36Z' --limit 100 --json databaseId,event,status,conclusion,headSha,createdAt
+   gh run view <id> --json jobs --jq '.jobs[]|select(.name=="apply")|.conclusion'
+   gh run list --workflow apply-deploy-pipeline-fix.yml --limit 3 --json databaseId,status,conclusion,headSha,createdAt
    gh issue view 10835 --json comments --jq '.comments[-1]|.createdAt,.body' \
      | grep -E '^20[0-9]{2}-|^ *# [a-z][a-z0-9_]*\.|^Plan: '
    ```
 
    Expected: the log lists only #12931 commits (anything else is a merge-freeze exception the owner must review), and
    a full drift plan, started after the step 5 `apply-deploy-pipeline-fix` run and any later one, with no later main
-   change under `apps/web-platform/infra/**` or to `apply-web-platform-infra.yml` (the second `git log` prints nothing;
-   otherwise re-run the drift plan), read from the full plan on the #10835 comment.
+   change under `apps/web-platform/infra/**`, to `apply-web-platform-infra.yml` or to the destroy-guard filter (the second
+   `git log` prints nothing; otherwise re-run the drift plan), read from the full plan on the #10835 comment.
+   Run the `gh run view` for every id the first run list prints. Each run is `completed` and prints exactly `skipped`; a
+   dispatch that ran any other job than `preflight`, empty output, or 100 rows is a stop. A pipeline-fix run later than
+   the drift plan makes it stale.
    The comment must be that run's own (its time, after the run started) and must show the `Plan:` line: the workflow
-   cuts the body at 60000 bytes, so a missing `Plan:` line is a stop. Allowed, at most:
+   cuts the body at 60000 bytes, so a missing `Plan:` line is a stop. Exactly:
 
    - (a) standing, never executed here: replace `hcloud_server` and `hcloud_server_network` `.git_data` and `.inngest`,
      `hcloud_volume_attachment.git_data_luks` and `.inngest_redis_luks`; update
@@ -114,13 +121,16 @@ R3_BLOCK="$(cat <<'R3EOF'
      `luks_monitor_install`, `zot_consumer_probe_install` (web-1), `egress_gateway_web2`, `nonlocal_bind_sysctl_web2`
      (web-2).
 
-   Fewer is fine; any other address or verb, or any `hcloud_server.web` action, is a stop.
+   A missing (a) or (b) item is a stop and needs a CTO ruling; any other address or verb, or any `hcloud_server.web` action, is a stop.
    It carries no `cloudflare_ruleset.cache_shared_binaries` action (created by run 46215948868).
    Any action on it is a stop. #13149's fix is merged first, with `[skip-web-platform-apply]` alone on its line in the
-   squash body; so is every other #12931 merge before step 6 is green that touches a push path of
-   `apply-web-platform-infra.yml`. The share-revoke `200` of step 5 is posted. The SSH stage applies without a pause, so this review is its only gate, and the owner's comment names the (b) list (CTO
-   ruling 2026-11-29). The owner then reviews every output and comments on #12931;
-   `Agent:` reads that comment (`gh issue view 12931 --comments`) before the dispatch. `Operator-authorizes:`
+   squash body (Phase 1's rule and check); so is every other #12931 merge before step 6 is green that touches a push path
+   of `apply-web-platform-infra.yml`. The share-revoke `200` of step 5 is posted. The SSH stage applies without a pause,
+   so this review is its only gate, and the owner's comment names the (b) list (CTO ruling 2026-11-29). The owner then reviews every output and comments on #12931;
+   `Agent:` reads that comment (`gh issue view 12931 --comments`) before the dispatch. Just before the dispatch, re-run
+   `git fetch origin main`, the second `git log` and the run lists. Any log output or new unskipped run is a stop and a
+   re-review. Merges touching none of these paths are admitted. The dispatched run's `headSha` must equal the checked
+   `origin/main`; otherwise post it. `Operator-authorizes:`
 
    ```bash
    gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=manual-rerun -f reason='#12931 reopen'
@@ -841,6 +851,16 @@ s{(`cloudflare_ruleset\.cache_shared_binaries`) is live}{$1 is created by the st
 PERL
   expect_red "M3i (the freeze bullet says step 6 creates it)" row_r3 "$SB/m3i.md"
 fi
+if mutate M3j "$SB/m3j.md" <<'PERL'; then
+s{(   git fetch origin main)\n   (git log --oneline <PR1)}{$1 $2}
+PERL
+  expect_red "M3j (two fence commands joined on one line)" row_r3 "$SB/m3j.md"
+fi
+if mutate M3k "$SB/m3k.md" <<'PERL'; then
+s{A missing \(a\) or \(b\) item is a stop and needs a CTO ruling}{Fewer is fine}
+PERL
+  expect_red "M3k (a plan already missing (b) passes)" row_r3 "$SB/m3k.md"
+fi
 if mutate M4 "$SB/m4.md" <<'PERL'; then
 s{`branch-copies-tokens`}{`branch-copy-tokens`}g
 PERL
@@ -1144,7 +1164,7 @@ for k in "${R18_NEEDLES[@]}"; do
   expect_red "T$i (the R18 sentence is removed: ${k:0:40})" row_r18 "$f"
 done
 
-TOTAL=$((PASS + FAIL)); FLOOR=181
+TOTAL=$((PASS + FAIL)); FLOOR=185
 if [[ "$TOTAL" -lt "$FLOOR" ]]; then
   printf '  [FAIL] anti-vacuity floor: only %s assertions ran, floor is %s\n' "$TOTAL" "$FLOOR" >&2
   echo "Total: ${TOTAL} assertions, $((FAIL + 1)) failed"; exit 1

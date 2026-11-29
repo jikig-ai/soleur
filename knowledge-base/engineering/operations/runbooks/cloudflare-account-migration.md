@@ -839,17 +839,23 @@ on their `_PREV` keys.
    git fetch origin main
    git log --oneline <PR1-merge-sha>..origin/main -- apps/web-platform/infra
    gh run list --workflow scheduled-terraform-drift.yml --limit 1 --json databaseId,headSha,status,conclusion,createdAt
-   git log --oneline <headSha>..origin/main -- apps/web-platform/infra .github/workflows/apply-web-platform-infra.yml
+   git log --oneline <headSha>..origin/main -- apps/web-platform/infra .github/workflows/apply-web-platform-infra.yml tests/scripts/lib/destroy-guard-filter-web-platform.jq
+   gh run list --workflow apply-web-platform-infra.yml --created '>=2026-11-29T09:43:36Z' --limit 100 --json databaseId,event,status,conclusion,headSha,createdAt
+   gh run view <id> --json jobs --jq '.jobs[]|select(.name=="apply")|.conclusion'
+   gh run list --workflow apply-deploy-pipeline-fix.yml --limit 3 --json databaseId,status,conclusion,headSha,createdAt
    gh issue view 10835 --json comments --jq '.comments[-1]|.createdAt,.body' \
      | grep -E '^20[0-9]{2}-|^ *# [a-z][a-z0-9_]*\.|^Plan: '
    ```
 
    Expected: the log lists only #12931 commits (anything else is a merge-freeze exception the owner must review), and
    a full drift plan, started after the step 5 `apply-deploy-pipeline-fix` run and any later one, with no later main
-   change under `apps/web-platform/infra/**` or to `apply-web-platform-infra.yml` (the second `git log` prints nothing;
-   otherwise re-run the drift plan), read from the full plan on the #10835 comment.
+   change under `apps/web-platform/infra/**`, to `apply-web-platform-infra.yml` or to the destroy-guard filter (the second
+   `git log` prints nothing; otherwise re-run the drift plan), read from the full plan on the #10835 comment.
+   Run the `gh run view` for every id the first run list prints. Each run is `completed` and prints exactly `skipped`; a
+   dispatch that ran any other job than `preflight`, empty output, or 100 rows is a stop. A pipeline-fix run later than
+   the drift plan makes it stale.
    The comment must be that run's own (its time, after the run started) and must show the `Plan:` line: the workflow
-   cuts the body at 60000 bytes, so a missing `Plan:` line is a stop. Allowed, at most:
+   cuts the body at 60000 bytes, so a missing `Plan:` line is a stop. Exactly:
 
    - (a) standing, never executed here: replace `hcloud_server` and `hcloud_server_network` `.git_data` and `.inngest`,
      `hcloud_volume_attachment.git_data_luks` and `.inngest_redis_luks`; update
@@ -859,13 +865,16 @@ on their `_PREV` keys.
      `luks_monitor_install`, `zot_consumer_probe_install` (web-1), `egress_gateway_web2`, `nonlocal_bind_sysctl_web2`
      (web-2).
 
-   Fewer is fine; any other address or verb, or any `hcloud_server.web` action, is a stop.
+   A missing (a) or (b) item is a stop and needs a CTO ruling; any other address or verb, or any `hcloud_server.web` action, is a stop.
    It carries no `cloudflare_ruleset.cache_shared_binaries` action (created by run 46215948868).
    Any action on it is a stop. #13149's fix is merged first, with `[skip-web-platform-apply]` alone on its line in the
-   squash body; so is every other #12931 merge before step 6 is green that touches a push path of
-   `apply-web-platform-infra.yml`. The share-revoke `200` of step 5 is posted. The SSH stage applies without a pause, so this review is its only gate, and the owner's comment names the (b) list (CTO
-   ruling 2026-11-29). The owner then reviews every output and comments on #12931;
-   `Agent:` reads that comment (`gh issue view 12931 --comments`) before the dispatch. `Operator-authorizes:`
+   squash body (Phase 1's rule and check); so is every other #12931 merge before step 6 is green that touches a push path
+   of `apply-web-platform-infra.yml`. The share-revoke `200` of step 5 is posted. The SSH stage applies without a pause,
+   so this review is its only gate, and the owner's comment names the (b) list (CTO ruling 2026-11-29). The owner then reviews every output and comments on #12931;
+   `Agent:` reads that comment (`gh issue view 12931 --comments`) before the dispatch. Just before the dispatch, re-run
+   `git fetch origin main`, the second `git log` and the run lists. Any log output or new unskipped run is a stop and a
+   re-review. Merges touching none of these paths are admitted. The dispatched run's `headSha` must equal the checked
+   `origin/main`; otherwise post it. `Operator-authorizes:`
 
    ```bash
    gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=manual-rerun -f reason='#12931 reopen'
@@ -1221,7 +1230,7 @@ validation (Load Balancing #12983, DNSSEC #12982).
      `origin-tls-strict-flip.md` §"After any 525/526 window" (GitHub never retries them). The window runs from the
      apply job's start (rules land mid-apply) to the first passing local Verify after the edit. `Agent:` list the
      non-2xx deliveries inside it; `Operator-authorizes:` the redelivery (`POST …/attempts` replays events into the app).
-  3. A fix-forward PR under #12931 (the merge freeze allows it; its push-apply red is expected). It carries the
+  3. A fix-forward PR under #12931 (the merge freeze allows it). It carries `[skip-web-platform-apply]` (Phase 1) and the
      edited value in code (for the ssl rule, the edits `origin-tls-strict-flip.md` §Rollback lists for a forward PR).
      The phase to rehearse and re-dispatch is `redirects-dns` when step 1 edited a rule (every address step 1 can edit
      is in its spec, whichever phase's verify failed), else the phase whose code the PR fixed.
