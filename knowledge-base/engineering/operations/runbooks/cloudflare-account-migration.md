@@ -70,15 +70,14 @@ Incident: `knowledge-base/engineering/operations/post-mortems/soleur-ai-cloudfla
   `apps/web-platform/infra/**` merges unless it belongs to #12931. An exception is the operator's priority call,
   recorded on #12931. Until the tunnel apply, its push apply fails closed at the predicate, and Phase 3 step 6 would
   then apply it unreviewed inside the reopen. The predicate turns true when the tunnel apply lands, not at the reopen.
-  So from the tunnel apply until the Phase 3 step 5 release redeploy, nothing that triggers an apply of
-  `apps/web-platform/infra` merges, with no exception: a routine apply would create
-  `cloudflare_ruleset.cache_shared_binaries` while the running containers still fail their purge (CTO ruling D3). If
-  one must, the owner first accepts in writing on #12931 that a revoked share can then be served from the edge for up
-  to the 60 s `s-maxage` cap (`cache.tf`).
-  As run: the routine apply 46215948868 created it on 2026-11-29, after the v0.415.1 redeploy and before the step 5
-  proof (deviation 3b, #12931 comment 7254443759). CTO ruling 2026-11-29: this no-exception window ends when one share
-  revoke through v0.415.4 or later answers `200` and that is posted on #12931; the merge freeze holds until step 6 is
-  green.
+  So from the tunnel apply until one share revoke through v0.415.4 or later answers `200` and that is posted on #12931
+  (CTO ruling 2026-11-29), nothing that triggers an apply of `apps/web-platform/infra` merges, with no exception.
+  `cloudflare_ruleset.cache_shared_binaries` is live (run 46215948868, started by the #13111 merge; deviation 3b,
+  #12931 comment 7254443759), and until that `200` the purge is unproven: a revoked share may be served from the edge
+  for up to the 60 s `s-maxage` cap (`cache.tf`). A `502` keeps the window open, is posted on #12931, and needs a new
+  CTO ruling before any further merge, infra apply or step 6. Any other answer, or none, proves nothing and keeps it
+  open. If one must merge, the owner first accepts that exposure in writing on #12931. After the `200`, the freeze
+  holds until step 6 is green.
 
 Placeholders: `<PR1>` is #12932 (this runbook's PR); `<PR2>` is the #12931 follow-up that re-pins `RULESET_ID` and
 adds the tunnel phase; `<phase>` is one of `redirects-dns`, `zone-rest`, `tunnel` (PR2); `<utc>` is `date -u +%Y%m%dT%H%M%SZ`;
@@ -144,10 +143,10 @@ Every tunnel refusal after the pre-delete carries `predelete=done`: the six A re
 | Red | Window | Why |
 |---|---|---|
 | Every gated job fails at the predicate, the last step of `infra-credentials`, with `verdict=cf-account-migration-in-progress` and an `::error::` naming this runbook, before any terraform runs. Gated means every workflow that loads `infra-credentials` and is not on the exempt list: `apply-web-platform-infra.yml`, `apply-deploy-pipeline-fix.yml`, `cf-lb-overlay.yml`, `key-rotate.yml`, `inngest-key-rotate.yml` and any new caller | PR1 merge → the PR2 tunnel phase apply | The predicate is false from merge: the tunnel is still on the legacy account and the phase addresses (`doppler_secret.cf_zone_id_prd` and the rest) are not in state. Exception: `web_host_replace` with `web_host_key=web-2` once the tunnel is in state on the new account. |
-| `scheduled-terraform-drift.yml` red | PR1 merge → Phase 3 step 6 `manual-rerun` green | Exempt (plan only). Until the flip its plan fails on the old-id validations; after the flip the plan shows the forgotten and not-yet-adopted addresses. |
+| `scheduled-terraform-drift.yml` red | PR1 merge → Phase 3 step 6 `manual-rerun` green | Exempt (plan only). Until the flip its plan fails on the old-id validations; after the flip the plan shows the forgotten and not-yet-adopted addresses. After the reopen the plan still shows the standing items (a) of Phase 3 step 6, so it does not read "No changes". |
 | `infra-validation.yml` plan red on a PR touching `apps/web-platform/infra/**` | PR1 merge → Phase 2 flip | Exempt (plan only); Doppler still holds the old ids and the validations fail closed. The merge freeze holds such PRs anyway. |
 | `deploy-docs.yml` red (probe A/B mismatch) | PR1 merge → `zone-rest` apply | The merge itself triggers it (this PR edits `deploy-docs.yml` and `plugins/soleur/skills/**`). It publishes with the old-account `CLOUDFLARE_*_PAGES` secrets to the old project, while probe A now reads the new project. Cleared by `gh workflow run deploy-docs.yml --ref main` after `zone-rest` (Phase 2 step 3 verify). Hold a legal-copy docs change until then, or re-run it after. |
-| Share revoke answers `502 purge-failed` (Sentry `feature:kb-share op:revoke-purge`) | Now → Phase 3 step 5 release redeploy | The running containers' env was frozen at `docker run` and still holds the old `CF_ZONE_ID` and `CF_API_TOKEN_PURGE`. The revoke itself is recorded; only the edge purge fails. Until 2026-11-29 02:29:46Z no edge copy existed to purge (CTO ruling D3); `cache_shared_binaries` exists since then (run 46215948868), so a `502` after that time can leave an edge copy for up to 60 s: the no-exception window stays open and the CTO rules again. |
+| Share revoke answers `502 purge-failed` (Sentry `feature:kb-share op:revoke-purge`) | Now → one share revoke through v0.415.4 or later answers `200`, posted on #12931 | The containers' env is frozen at `docker run` and held the old `CF_ZONE_ID` and `CF_API_TOKEN_PURGE` until the v0.415.1 swap (2026-11-29, about 00:21Z; inferred until that `200`). The revoke itself is recorded; only the edge purge fails. A `502` through v0.415.4 or later is not an expected red: post it on #12931 and stop, the no-exception window stays open and the CTO rules again. |
 | `cron-gh-pages-cert-reissue` reports `precondition_blocked` | Old DNS-edit token revoke → Phase 3 step 5 release redeploy | Its frozen container env still holds the revoked token. Fails closed by design. |
 | Token-drift `DEAD credential` issue for a key this runbook just revoked | Revoke → the same act's key delete | A revoked value still sits in a scanned `CF_API_TOKEN*` key. The fix is the revoke recipe's step 4 (delete that key), never a rotation. |
 | `inngest-public-sdk-url-preflight.sh` refuses `[ruleset-id]` (the public `sdk_url` replace dispatch) | Phase 2 flip → PR2 re-pin of `RULESET_ID` | It pins the legacy zone's config entrypoint id; after the flip it reads the new zone, whose entrypoint `redirects-dns` creates with a new id. Fails closed. Do not dispatch that replace in this window. |
@@ -806,9 +805,9 @@ on their `_PREV` keys.
    go.
 
    **Then re-mint the Origin CA certificate from the new zone**, before the release redeploy, with
-   `CF_API_TOKEN_ORIGIN_CA` on the account-owned replacement token for the new zone (the old login's token could not be
-   re-scoped: its login is not a member of the new account, #12931 comment 7247665496). prd still holds a valid pair, so the plan needs
-   `-f replace=true` (without it the plan refuses `already_minted_not_expiring`):
+   `CF_API_TOKEN_ORIGIN_CA` on the account-owned replacement token for the new zone. Done 2026-11-28 (run 46203019564,
+   #12931 comment 7247665496, which also records why the old token was not re-scoped); do not repeat it here. As run:
+   prd still held a valid pair, so the plan needed `-f replace=true` (without it the plan refuses `already_minted_not_expiring`):
    `gh workflow run mint-origin-ca-cert.yml --ref main -f mode=plan -f replace=true`, then `Operator-authorizes:` the
    deliberate-rotation apply in `origin-tls-mint.md` §3.
 5. **Verify:**
@@ -830,30 +829,51 @@ on their `_PREV` keys.
      loads the new runtime `CF_ZONE_ID`, `CF_API_TOKEN_PURGE`, `CF_API_TOKEN_DNS_EDIT` and the new certificate;
      `curl -sS -o /dev/null -w '%{http_code} %{redirect_url}\n' https://app.soleur.ai/health` returns `200` under
      `ssl=strict`;
-   - a share revoke now answers `200` (the 502 expected red clears). Then revoke the old `CF_API_TOKEN_PURGE` with the
+   - a share revoke through v0.415.4 or later answers `200` (the 502 expected red clears): post it on #12931 before the
+     next act. On `502`: post it and stop; do not revoke `CF_API_TOKEN_PURGE_PREV`, the no-exception window stays open,
+     and the CTO rules again. After the posted `200`, revoke the old `CF_API_TOKEN_PURGE` with the
      revoke recipe on `prd_terraform` `CF_API_TOKEN_PURGE_PREV`.
-6. **Reopen the routine path** (CTO ruling D5). `Agent:` first, in this order, and post all three on #12931:
+6. **Reopen the routine path** (CTO ruling D5). `Agent:` first, in this order, and post every output on #12931:
 
    ```bash
    git fetch origin main
    git log --oneline <PR1-merge-sha>..origin/main -- apps/web-platform/infra
    gh run list --workflow scheduled-terraform-drift.yml --limit 1 --json databaseId,conclusion,createdAt
    gh run view <drift-run-id> --log | grep -E 'apps/web-platform/infra|Plan: |No changes'
+   gh issue view 10835 --json comments --jq '.comments[-1]|.createdAt,.body' \
+     | grep -E '^20[0-9]{2}-|^ *# [a-z][a-z0-9_]*\.|^Plan: '
    ```
 
    Expected: the log lists only #12931 commits (anything else is a merge-freeze exception the owner must review), and
-   the latest drift plan of the web-platform root shows only the migration remainder, read from the full plan on the
-   #10835 comment (the drift email truncates it). It carries no `cloudflare_ruleset.cache_shared_binaries` action: run
-   46215948868 created it on 2026-11-29 (CTO ruling 2026-11-29). Any action on it is a stop. The owner then reviews both outputs and comments on #12931;
+   a full drift plan, started after the step 5 `apply-deploy-pipeline-fix` run, with no later main change under
+   `apps/web-platform/infra/**` or to `apply-web-platform-infra.yml`, read from the full plan on the #10835 comment.
+   The comment must be that run's own (its time, after the run started) and must show the `Plan:` line: the workflow
+   cuts the body at 60000 bytes, so a missing `Plan:` line is a stop. Allowed, at most:
+
+   - (a) standing, never executed here: replace `hcloud_server` and `hcloud_server_network` `.git_data` and `.inngest`,
+     `hcloud_volume_attachment.git_data_luks` and `.inngest_redis_luks`; update
+     `hcloud_firewall_attachment.git_data`; create `terraform_data.host_kernel_marker_install` and `_web2` (held,
+     #12386);
+   - (b) executed by the dispatch's SSH stage on live web hosts: replace `terraform_data.cron_egress_firewall`,
+     `luks_monitor_install`, `zot_consumer_probe_install` (web-1), `egress_gateway_web2`, `nonlocal_bind_sysctl_web2`
+     (web-2).
+
+   Fewer is fine; any other address or verb, or any `hcloud_server.web` action, is a stop.
+   It carries no `cloudflare_ruleset.cache_shared_binaries` action (created by run 46215948868).
+   Any action on it is a stop. #13149's fix is merged first, and the share-revoke `200` of step 5 is posted. The SSH
+   stage applies without a pause, so this review is its only gate, and the owner's comment names the (b) list (CTO
+   ruling 2026-11-29). The owner then reviews every output and comments on #12931;
    `Agent:` reads that comment (`gh issue view 12931 --comments`) before the dispatch. `Operator-authorizes:`
 
    ```bash
    gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=manual-rerun -f reason='#12931 reopen'
    ```
 
-   The predicate has been true since the tunnel apply. Expected: green end to end, and the plan in its log carries no
-   `cloudflare_ruleset.cache_shared_binaries` action (it already exists, CTO ruling 2026-11-29). The `scheduled-terraform-drift.yml` red clears on its next
-   run.
+   The predicate has been true since the tunnel apply. Expected: green end to end, SSH stage run, not skipped;
+   the plan in its log carries no `cloudflare_ruleset.cache_shared_binaries` action; stage 1 carries no destroy and no
+   `hcloud_*` action; stage 2 carries only (b). A stage 1 violation seen before apply: cancel. Any violation seen after:
+   stop, post, no re-dispatch. The next drift plan shows only (a), 8 to add, 1 to change, 6 to destroy; it does not read
+   "No changes" (CTO ruling 2026-11-29).
 7. Before 2026-12-26, record on #12931 that the `api.soleur.ai` `_acme-challenge` renewal works from the new zone.
 
 ## Phase 4 — close the incident
@@ -879,16 +899,10 @@ the PR thread, and its comment is the read-back.
   `.github/workflows/cf-account-migrate-alert.yml`, the gate and the bootstrap with its suite).
   Keep `cf-access-deploy-token-mint.sh` and the `cf-token-scope.sh` profiles.
 - Revoke `CF_API_TOKEN_SOLEUR_ACCT` (if not already) and any superseded old-zone token with the revoke recipe.
-  Six tokens remain on the old-account-owner login, measured 2026-11-26. #12931 comment 7205049710 lists them by id
-  prefix with the holders a search found. These are inputs for the cleanup PR, not a procedure. That PR writes the
-  replacement steps, under its own review, before any of these is revoked.
-  - Holders found in `soleur`: `CF_API_TOKEN_AUDIT` (`dev`, `dev_personal`, `dev_scheduled`, `prd_terraform`),
-    and `CF_API_TOKEN_ANALYTICS_READ`, `CF_API_TOKEN_PAGERULES_READ` and `CF_API_TOKEN_PURGE_PREV` (all
-    `prd_terraform`).
-  - Not yet located on 2026-11-26: the search covered only `CF_*TOKEN*` keys in project `soleur`. So it could not find
-    the Origin CA token's holder in `soleur-infra-privileged/prd`, or an R2 token's S3 key pair. Both are located now:
-    `cloudflare-old-login-token-remint.md` sections 2 and 9 carry their holders and their dispositions.
-  - Not yet read: each token's zone and account scope.
+  Six tokens were on the old-account-owner login on 2026-11-26 (#12931 comment 7205049710); three were revoked on
+  2026-11-28. `cloudflare-old-login-token-remint.md` section 2 lists each one's holder and state, section 8 governs
+  `CF_API_TOKEN_PURGE_PREV` and section 9 governs the Origin CA token (`34acd675`) and R2. Not searched for: a copy
+  under another key name, such as an R2 token's S3 key pair. These constraints were written before that runbook.
 
   Constraints the cleanup PR's procedure must meet:
   - Stage the old value as `<KEY>_PREV` before overwriting `<KEY>`, so the revoke recipe reads the old id.

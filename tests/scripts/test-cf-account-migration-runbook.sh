@@ -7,10 +7,10 @@
 #      evidence only; and a `## Halt` section exists;
 #   R2 (D5) in the Phase 3 reopen step the `git log … -- apps/web-platform/infra` line and the
 #      scheduled-terraform-drift read both come BEFORE the `apply_target=manual-rerun` dispatch;
-#   R3 (D3, as ruled 2026-11-29) both reopen-step expectations (the owner's plan review and the
-#      dispatch) say there is no `cloudflare_ruleset.cache_shared_binaries` action, any action on it
-#      is a stop, no create is expected, and the redirects-dns expectation says the cache rule is
-#      not in that phase;
+#   R3 (D3, as ruled 2026-11-29) the reopen step is exactly the reviewed text (R3_BLOCK: no
+#      `cloudflare_ruleset.cache_shared_binaries` action, any action on it is a stop), no other line
+#      of the runbook names that ruleset anew, and the redirects-dns expectation says the cache rule
+#      is not in that phase;
 #   R4 (D11) every stage bootstrap.sh declares is named in the runbook, and every
 #      `--stage <name>` the runbook issues is a declared stage;
 #   R5 the probe verdict the runbook expects is the one cf-token-scope.sh prints
@@ -29,7 +29,8 @@
 #   M1 append a `terraform state push -force` line            -> R1
 #   M2 move the manual-rerun dispatch above the git-log line   -> R2
 #   M3 the review expectation allows an action on the cache ruleset; M3b the dispatch expectation
-#      does; M3c the stop is dropped; M3d the withdrawn create is back -> R3
+#      does; M3c the stop is dropped; M3d the withdrawn create is back; M3e an update is accepted after
+#      the stop; M3f the dispatch carves one out; M3g a mention outside the step; M3h not-in-phase -> R3
 #   M4 rename one runbook mention of branch-copies-tokens      -> R4
 #   M5 reintroduce `verdict=authorized`                        -> R5
 #   M6-M7 an undeclared stage -> R4; M8 the B line's stop no longer fails -> R7;
@@ -84,12 +85,55 @@ row_r2() {
   mr="$(grep -nF 'apply_target=manual-rerun' <<<"$b" | head -1 | cut -d: -f1)"
   [[ -n "$gl" && -n "$dr" && -n "$mr" && "$gl" -lt "$mr" && "$dr" -lt "$mr" ]]
 }
+# The reviewed text of the whole reopen step. Sentence needles let a contradicting sentence stand beside
+# them (an "accept one update" after the stop passed), so the step is compared whole, whitespace aside.
+R3_BLOCK="$(cat <<'R3EOF'
+6. **Reopen the routine path** (CTO ruling D5). `Agent:` first, in this order, and post every output on #12931:
+
+   ```bash
+   git fetch origin main
+   git log --oneline <PR1-merge-sha>..origin/main -- apps/web-platform/infra
+   gh run list --workflow scheduled-terraform-drift.yml --limit 1 --json databaseId,conclusion,createdAt
+   gh run view <drift-run-id> --log | grep -E 'apps/web-platform/infra|Plan: |No changes'
+   gh issue view 10835 --json comments --jq '.comments[-1]|.createdAt,.body' \
+     | grep -E '^20[0-9]{2}-|^ *# [a-z][a-z0-9_]*\.|^Plan: '
+   ```
+
+   Expected: the log lists only #12931 commits (anything else is a merge-freeze exception the owner must review), and
+   a full drift plan, started after the step 5 `apply-deploy-pipeline-fix` run, with no later main change under
+   `apps/web-platform/infra/**` or to `apply-web-platform-infra.yml`, read from the full plan on the #10835 comment.
+   The comment must be that run's own (its time, after the run started) and must show the `Plan:` line: the workflow
+   cuts the body at 60000 bytes, so a missing `Plan:` line is a stop. Allowed, at most:
+
+   - (a) standing, never executed here: replace `hcloud_server` and `hcloud_server_network` `.git_data` and `.inngest`,
+     `hcloud_volume_attachment.git_data_luks` and `.inngest_redis_luks`; update
+     `hcloud_firewall_attachment.git_data`; create `terraform_data.host_kernel_marker_install` and `_web2` (held,
+     #12386);
+   - (b) executed by the dispatch's SSH stage on live web hosts: replace `terraform_data.cron_egress_firewall`,
+     `luks_monitor_install`, `zot_consumer_probe_install` (web-1), `egress_gateway_web2`, `nonlocal_bind_sysctl_web2`
+     (web-2).
+
+   Fewer is fine; any other address or verb, or any `hcloud_server.web` action, is a stop.
+   It carries no `cloudflare_ruleset.cache_shared_binaries` action (created by run 46215948868).
+   Any action on it is a stop. #13149's fix is merged first, and the share-revoke `200` of step 5 is posted. The SSH
+   stage applies without a pause, so this review is its only gate, and the owner's comment names the (b) list (CTO
+   ruling 2026-11-29). The owner then reviews every output and comments on #12931;
+   `Agent:` reads that comment (`gh issue view 12931 --comments`) before the dispatch. `Operator-authorizes:`
+
+   ```bash
+   gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=manual-rerun -f reason='#12931 reopen'
+   ```
+
+   The predicate has been true since the tunnel apply. Expected: green end to end, SSH stage run, not skipped;
+   the plan in its log carries no `cloudflare_ruleset.cache_shared_binaries` action; stage 1 carries no destroy and no
+   `hcloud_*` action; stage 2 carries only (b). A stage 1 violation seen before apply: cancel. Any violation seen after:
+   stop, post, no re-dispatch. The next drift plan shows only (a), 8 to add, 1 to change, 6 to destroy; it does not read
+   "No changes" (CTO ruling 2026-11-29).
+R3EOF
+)"
 row_r3() {
-  local b; b="$(reopen_block "$1" | tr -s '[:space:]' ' ')"
-  grep -qF 'It carries no `cloudflare_ruleset.cache_shared_binaries` action' <<<"$b" \
-    && grep -qF 'the plan in its log carries no `cloudflare_ruleset.cache_shared_binaries` action' <<<"$b" \
-    && grep -qF 'Any action on it is a stop.' <<<"$b" \
-    && ! grep -qF '`cloudflare_ruleset.cache_shared_binaries` create' <<<"$b" \
+  [[ "$(reopen_block "$1" | tr -s '[:space:]' ' ')" == "$(printf '%s\n' "$R3_BLOCK" | tr -s '[:space:]' ' ')" ]] \
+    && [[ "$(grep -o 'cache_shared_binaries' "$1" | wc -l)" -eq 4 ]] \
     && grep -qF '`cache_shared_binaries` is not in this phase (CTO ruling D3)' "$1"
 }
 declared_stages() { grep -a '^# SOLEUR-STAGE ' "$BOOTSTRAP" | sed 's/^# SOLEUR-STAGE //' | cut -d'|' -f1; }
@@ -766,6 +810,26 @@ s{(Any action on it is a stop\.)}{$1 Expect one `cloudflare_ruleset.cache_shared
 PERL
   expect_red "M3d (the withdrawn create expectation is back)" row_r3 "$SB/m3d.md"
 fi
+if mutate M3e "$SB/m3e.md" <<'PERL'; then
+s{(Any action on it is a stop\.)}{$1 An in-place update of it is expected; accept it.}
+PERL
+  expect_red "M3e (an update is accepted after the stop)" row_r3 "$SB/m3e.md"
+fi
+if mutate M3f "$SB/m3f.md" <<'PERL'; then
+s{(the plan in its log carries no `cloudflare_ruleset\.cache_shared_binaries` action)}{$1 other than one update}
+PERL
+  expect_red "M3f (the dispatch expectation carves out an update)" row_r3 "$SB/m3f.md"
+fi
+if mutate M3g "$SB/m3g.md" <<'PERL'; then
+s{(7\. Before 2026-12-26)}{Step 6 creates `cache_shared_binaries` once.\n\n$1}
+PERL
+  expect_red "M3g (a new mention outside the step)" row_r3 "$SB/m3g.md"
+fi
+if mutate M3h "$SB/m3h.md" <<'PERL'; then
+s{is not in this phase \(CTO ruling D3\)}{is created in this phase}
+PERL
+  expect_red "M3h (redirects-dns no longer excludes the cache rule)" row_r3 "$SB/m3h.md"
+fi
 if mutate M4 "$SB/m4.md" <<'PERL'; then
 s{`branch-copies-tokens`}{`branch-copy-tokens`}g
 PERL
@@ -1069,7 +1133,7 @@ for k in "${R18_NEEDLES[@]}"; do
   expect_red "T$i (the R18 sentence is removed: ${k:0:40})" row_r18 "$f"
 done
 
-TOTAL=$((PASS + FAIL)); FLOOR=171
+TOTAL=$((PASS + FAIL)); FLOOR=179
 if [[ "$TOTAL" -lt "$FLOOR" ]]; then
   printf '  [FAIL] anti-vacuity floor: only %s assertions ran, floor is %s\n' "$TOTAL" "$FLOOR" >&2
   echo "Total: ${TOTAL} assertions, $((FAIL + 1)) failed"; exit 1
