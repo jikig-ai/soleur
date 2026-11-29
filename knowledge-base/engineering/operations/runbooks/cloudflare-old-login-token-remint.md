@@ -126,7 +126,8 @@ Start here in a fresh session.
 ## 2. Facts
 
 Six user tokens remained on the old-account-owner login when measured; the first three were revoked on 2026-11-28
-(section 11). Sources: #12931 comment 7205049710 (a fresh
+(section 11). Since that measurement, `9e4ce00e` and `34acd675` were revoked on 2026-11-29 and their `_PREV` Doppler keys
+were deleted; `bb4a334a` is the only row still live on that login. Sources: #12931 comment 7205049710 (a fresh
 `/profile/api-tokens` load, 2026-11-26) and the plan's reads of 2026-11-27. Each holder was matched by verify id. No
 value was printed. Ids here are non-secret 8-character prefixes.
 
@@ -135,8 +136,8 @@ value was printed. Ids here are non-secret 8-character prefixes.
 | `dd6d1427` | soleur-security-audit | `CF_API_TOKEN_AUDIT` in `soleur/dev`, `soleur/dev_personal`, `soleur/dev_scheduled`, `soleur/prd_terraform` | `change-history` -> `unverified - token-lacks-scope` | Re-mint. After it, held only in prd_terraform and dev; the dev_personal and dev_scheduled copies are deleted (CTO F20). |
 | `5993721f` | soleur-analytics-read-p90 | `CF_API_TOKEN_ANALYTICS_READ` in `soleur/prd_terraform` | `analytics-health 1` -> `unverified - api-error` | Re-mint (owner mint). |
 | `86aa993e` | soleur-pagerules-read | `CF_API_TOKEN_PAGERULES_READ` in `soleur/prd_terraform` | `pagerules-ssl` -> `unverified - token-lacks-scope` (reads as unknown, not as "no page rules") | Re-mint, then the post-swap fate read (`P5-PAGERULES-FATE`). |
-| `9e4ce00e` | soleur-purge-shared-tokens | `CF_API_TOKEN_PURGE_PREV` in `soleur/prd_terraform` | Not read in this slice. The 0b `CF_API_TOKEN_PURGE` replaced it; v0.415.1 and later load the new value (inferred until a share revoke answers `200`). | Revoke at migration runbook Phase 3 step 5 (section 8). |
-| `34acd675` | soleur-origin-ca | `CF_API_TOKEN_ORIGIN_CA_PREV` in `soleur-infra-privileged/prd` (user token, `status=active expires=none`, read 2026-11-29) | `GET /zones/<new zone>` is refused (9109) and `GET /certificates/<id>` is refused (1101) for the old and the new certificate; the certificate list is not a scope instrument. | Superseded 2026-11-28 by the account-owned `433ca7e7` (expires 2027-02-20, #12931 comment 7254443759), not re-scoped (comment 7247665496). Revoke: section 9, never from this row alone. |
+| `9e4ce00e` | soleur-purge-shared-tokens | `CF_API_TOKEN_PURGE_PREV` in `soleur/prd_terraform` | Not read in this slice. The 0b `CF_API_TOKEN_PURGE` replaced it; v0.415.1 and later load the new value (inferred until a share revoke answers `200`). | Revoked 2026-11-29 after the share-revoke proof; `_PREV` key deleted. Historical procedure: section 8. |
+| `34acd675` | soleur-origin-ca | `CF_API_TOKEN_ORIGIN_CA_PREV` in `soleur-infra-privileged/prd` (user token, `status=active expires=none`, read 2026-11-29) | `GET /zones/<new zone>` is refused (9109) and `GET /certificates/<id>` is refused (1101) for the old and the new certificate; the certificate list is not a scope instrument. | Revoked 2026-11-29 after the section 9 census and `OCA-REVOKED` record; `_PREV` key deleted. Superseded 2026-11-28 by the account-owned `433ca7e7` (expires 2027-02-20, #12931 comment 7254443759), not re-scoped (comment 7247665496). Historical procedure: section 9. |
 | `bb4a334a` | soleur-workspaces-luks-header-r2 | `CF_API_TOKEN_R2` in `soleur-infra-privileged/prd` (a user token, `status=active expires=none`) | Not applicable: R2 stays on the old account (ADR-329). | Keep. |
 
 Holder search scope: a names-only census of all nine Doppler projects the agent's identity lists. `CF_API_TOKEN*` names
@@ -502,7 +503,7 @@ comment. The swap go quotes, per key, the `new_id=` and `owner=` on the plan's `
 which must equal that key's `P5-MINTED` `id8=` and `owner=` (CTO D5, D9); a key whose plan has no
 `copy-staged-token` line (an interrupted swap that only deletes `_NEXT`) has nothing to quote. In order:
 
-- Hold: Operator-authorizes: user-owned mint of `CF_API_TOKEN_PAGERULES_READ`, signed in as the owning login: `p5-mint.js` (sha256=41e4d678d15314e3742d2b4ddd20c29cd07d4f54e6c3c0660b200b8aeb0d4b40) with `{"owner":"user","account_id":"66d4f93f7397f196544e9fe84c3557c2","zone_id":"951ce525552201ec6c696b24251abed7","name":"cf_api_token_pagerules_read-soleur-<YYYYMMDD>","zone_groups":<zone groups>,"account_groups":[],"expires_on":"<expiry>","refuse_ids":["bb4a334a","34acd675","9e4ce00e"],"sink_url":"<sink>"}`, then `[ -s "<scratchpad>/cf_api_token_pagerules_read.tok" ] && LC_ALL=C awk 'NR>1{printf "\n"} {printf "%s",$0}' < "<scratchpad>/cf_api_token_pagerules_read.tok" | doppler secrets set CF_API_TOKEN_PAGERULES_READ_NEXT -p soleur -c prd_terraform --silent > /dev/null`
+- Hold: Operator-authorizes: user-owned mint of `CF_API_TOKEN_PAGERULES_READ`, signed in as the owning login: `p5-mint.js` (sha256=41e4d678d15314e3742d2b4ddd20c29cd07d4f54e6c3c0660b200b8aeb0d4b40) with `{"owner":"user","account_id":"66d4f93f7397f196544e9fe84c3557c2","zone_id":"951ce525552201ec6c696b24251abed7","name":"cf_api_token_pagerules_read-soleur-<YYYYMMDD>","zone_groups":<zone groups>,"account_groups":[],"expires_on":"<expiry>","refuse_ids":["bb4a334a"],"sink_url":"<sink>"}`, then `[ -s "<scratchpad>/cf_api_token_pagerules_read.tok" ] && LC_ALL=C awk 'NR>1{printf "\n"} {printf "%s",$0}' < "<scratchpad>/cf_api_token_pagerules_read.tok" | doppler secrets set CF_API_TOKEN_PAGERULES_READ_NEXT -p soleur -c prd_terraform --silent > /dev/null`
 - Hold: Operator-authorizes: account-owned mint of `CF_API_TOKEN_AUDIT`: `p5-mint.js` (same sha256) with `{"owner":"account","account_id":"66d4f93f7397f196544e9fe84c3557c2","zone_id":"951ce525552201ec6c696b24251abed7","name":"cf_api_token_audit-soleur-<YYYYMMDD>","zone_groups":<zone groups>,"account_groups":<account groups>,"expires_on":"<expiry>","sink_url":"<sink>"}`, then `[ -s "<scratchpad>/cf_api_token_audit.tok" ] && LC_ALL=C awk 'NR>1{printf "\n"} {printf "%s",$0}' < "<scratchpad>/cf_api_token_audit.tok" | doppler secrets set CF_API_TOKEN_AUDIT_NEXT -p soleur -c prd_terraform --silent > /dev/null`
 - Hold: Operator-authorizes: owner mint of `CF_API_TOKEN_ANALYTICS_READ` (account-owned): `p5-mint.js` (same sha256) with `{"owner":"account","account_id":"66d4f93f7397f196544e9fe84c3557c2","zone_id":"951ce525552201ec6c696b24251abed7","name":"cf_api_token_analytics_read-soleur-<YYYYMMDD>","zone_groups":<zone groups>,"account_groups":[],"expires_on":"<expiry>","sink_url":"<sink>"}`, then `[ -s "<scratchpad>/cf_api_token_analytics_read.tok" ] && LC_ALL=C awk 'NR>1{printf "\n"} {printf "%s",$0}' < "<scratchpad>/cf_api_token_analytics_read.tok" | doppler secrets set CF_API_TOKEN_ANALYTICS_READ_NEXT -p soleur -c prd_terraform --silent > /dev/null`
 - Hold: Operator-authorizes: `doppler secrets delete CF_API_TOKEN_AUDIT -p soleur -c dev_personal --yes > /dev/null` (CTO F20), only after a `bash <B> --stage inventory` run in this sitting printed `SOLEUR_P5_HOLDER project=soleur config=dev_personal key=CF_API_TOKEN_AUDIT value=old`. Rollback (that row proved the deleted value is the old token), with `<src>` = `CF_API_TOKEN_AUDIT_PREV` when that inventory printed `SOLEUR_P5_REFERENCE key=CF_API_TOKEN_AUDIT source=PREV`, else `CF_API_TOKEN_AUDIT`: `set -o pipefail; doppler secrets get <src> -p soleur -c prd_terraform --plain | LC_ALL=C awk 'NR>1{printf "\n"} {printf "%s",$0}' | doppler secrets set CF_API_TOKEN_AUDIT -p soleur -c dev_personal --silent > /dev/null`, then a same-sitting inventory that must print that config's row `value=old`
@@ -591,6 +592,10 @@ needs one: stop.
 
 ## 8. `CF_API_TOKEN_PURGE_PREV`
 
+**Completed 2026-11-29.** The token was revoked after the production share-revoke proof, the read-back returned
+`success=false`, and `CF_API_TOKEN_PURGE_PREV` was deleted. The remainder of this section is the historical procedure,
+not pending work.
+
 Revoke `9e4ce00e` only at migration runbook Phase 3 step 5, after a share revoke through v0.415.4 or later answers `200`
 and that is posted on #12931. Use that runbook's
 `## Revoke recipe`. Its step 1 inventory is the archived #12931 bootstrap, which covers PURGE. This bootstrap does not
@@ -598,6 +603,10 @@ handle PURGE (CTO F15). v0.415.1 and later load the new purge token; that stays 
 answers `200`. The hold is the PURGE line of section 6. After it, a PR removes the id from `refuse_ids`.
 
 ## 9. Origin CA and R2
+
+**Completed 2026-11-29.** The token was revoked, `OCA-REVOKED id8=34acd675 status=200 success=true` was posted,
+`CF_API_TOKEN_ORIGIN_CA_PREV` was deleted, and the final census printed `verdict=ok prev=absent origin_ca=433ca7e7:active
+r2=bb4a334a:active`. The procedure below is the historical record, not pending work.
 
 - **Origin CA** (`34acd675`, named `soleur-origin-ca`): superseded on 2026-11-28 by the account-owned `433ca7e7`, which
   `CF_API_TOKEN_ORIGIN_CA` in `soleur-infra-privileged/prd` now holds. The old value is staged as
