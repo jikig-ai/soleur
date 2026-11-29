@@ -224,9 +224,9 @@ bash apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh 0.3.328 --
 
 **Host.**
 
-- startedAt: `2026-11-29T12:49:55Z`
-- harnessEndedAt: `2026-11-29T12:51:01Z`
-- scriptCommit: `e3b13ab4a41cd3838457c98b4b43d55129a47f7f`
+- startedAt: `2026-11-29T13:16:08Z`
+- harnessEndedAt: `2026-11-29T13:17:07Z`
+- scriptCommit: `fc6ab2a4e777fef5df5e2b110891527157556ce6`
 - scriptDirty: `false`
 - appHash: `3c3ac2bafdb1b5c13e5c970d87aeda10d9f55e2290bbcd55005119c14eef678b`
 - requested: `0.3.328`
@@ -285,9 +285,9 @@ bash apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh 0.3.332 --
 
 **Host.**
 
-- startedAt: `2026-11-29T12:51:03Z`
-- harnessEndedAt: `2026-11-29T12:52:15Z`
-- scriptCommit: `e3b13ab4a41cd3838457c98b4b43d55129a47f7f`
+- startedAt: `2026-11-29T13:17:08Z`
+- harnessEndedAt: `2026-11-29T13:18:08Z`
+- scriptCommit: `fc6ab2a4e777fef5df5e2b110891527157556ce6`
 - scriptDirty: `false`
 - appHash: `3c3ac2bafdb1b5c13e5c970d87aeda10d9f55e2290bbcd55005119c14eef678b`
 - requested: `0.3.332`
@@ -329,7 +329,7 @@ A `differs` row is read before this record is posted: an adversarial candidate c
 
 **What it means.** 0.3.328 and 0.3.332 read the same as the pin: within one session, F asked once for three requests to the same host, and F2 asked the allowed host once across two commands, then asked only for the new host. In both records the baseline and candidate passed every precondition: versions, SDK entry, all arms present, the control arm's decoys, teardown, the post-teardown requests and asks recorded. The SDK still caches a per-host allow for the whole session, so a later deny for the same host would never be asked. #12906 stays blocked, and the next run happens on the next SDK bump (`sdk-bump-sandbox-gate.sh` prints the command). #12977 (re-measure 0.3.328) was closed at 2026-11-26T10:44:59Z on the superseded run; the later run reads the same.
 
-**Earlier runs superseded.** This addendum replaces, in place, the one dated 2026-11-26: its two 0.3.328 runs (10:41Z and 11:42Z that day, both `CACHES`) are superseded, not contradicted: the first ran before the fixes of CTO rulings 28 to 39, the second before those of rulings 29 to 39 (the last of them: the loaded SDK's own version is checked, a candidate arm is recorded only against the baseline plus sorted sets, and the commit and dirty flag cover the whole run). A trial run on 0.3.332 earlier the same day (2026-11-29T10:35:26Z to 10:38:55Z, commit `8870b336e8`, `scriptDirty: false`) read `REMEASURE verdict=INCONCLUSIVE exit=2 reason=baseline:teardown`: the pinned baseline's F2 arm recorded no gateway line before teardown, while the candidate passed its preconditions in the same run. The cause is unverified (noted on #12914 as a hypothesis). It ran on an earlier version of the script. An INCONCLUSIVE run is not evidence for either reading, and the 12:51Z record supersedes it. The interim record of 2026-11-19 on Agent SDK 0.3.325 (also `CACHES`; #12906 comment of 2026-11-19T20:17:50Z) is not cited as evidence: it ran under the first containment, which review found could be undone from inside the namespace and which left repos outside `$HOME` and outside `git worktree list` writable (CTO rulings 22 to 25 in the PR's `decision-challenges.md`).
+**Earlier runs superseded.** This addendum replaces, in place, the one dated 2026-11-26: its two 0.3.328 runs (10:41Z and 11:42Z that day, both `CACHES`) are superseded, not contradicted: the first ran before the fixes of CTO rulings 28 to 39, the second before those of rulings 29 to 39 (the last of them: the loaded SDK's own version is checked, a candidate arm is recorded only against the baseline plus sorted sets, and the commit and dirty flag cover the whole run). A trial run on 0.3.332 earlier the same day (2026-11-29T10:35:26Z to 10:38:55Z, commit `8870b336e8`, `scriptDirty: false`) read `REMEASURE verdict=INCONCLUSIVE exit=2 reason=baseline:teardown`: the pinned baseline's F2 arm recorded no gateway line before teardown, while the candidate passed its preconditions in the same run. The cause is unverified (noted on #12914 as a hypothesis). It ran on an earlier version of the script. An INCONCLUSIVE run is not evidence for either reading, and the 0.3.332 record above supersedes it. The pair at commit `e3b13ab4a4` the same day (0.3.328 from 12:49:55Z, 0.3.332 from 12:51:03Z, both `CACHES`, clean) is superseded by the records above, which ran after the fixes of ruling 42; every arm reads the same. The interim record of 2026-11-19 on Agent SDK 0.3.325 (also `CACHES`; #12906 comment of 2026-11-19T20:17:50Z) is not cited as evidence: it ran under the first containment, which review found could be undone from inside the namespace and which left repos outside `$HOME` and outside `git worktree list` writable (CTO rulings 22 to 25 in the PR's `decision-challenges.md`).
 
 **Newer versions.** npm's `latest` and `next` tags both pointed at 0.3.332, and no later version was in npm's publish times, when they were read on 2026-11-29 after the runs. 0.3.329 to 0.3.331 were not measured.
 
