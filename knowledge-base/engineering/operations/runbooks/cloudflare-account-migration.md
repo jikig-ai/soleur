@@ -838,7 +838,7 @@ on their `_PREV` keys.
 6. **Reopen the routine path** (CTO ruling D5). `Agent:` first, in this order, and post every output on #12931:
 
    ```bash
-   git fetch origin main
+   git fetch --no-tags origin main
    git log --oneline <PR1-merge-sha>..origin/main -- apps/web-platform/infra
    gh run list --workflow scheduled-terraform-drift.yml --branch main --limit 1 --json databaseId,createdAt   # <drift-id>
    D='<drift-id>'

@@ -94,7 +94,7 @@ R3_BLOCK="$(cat <<'R3EOF'
 6. **Reopen the routine path** (CTO ruling D5). `Agent:` first, in this order, and post every output on #12931:
 
    ```bash
-   git fetch origin main
+   git fetch --no-tags origin main
    git log --oneline <PR1-merge-sha>..origin/main -- apps/web-platform/infra
    gh run list --workflow scheduled-terraform-drift.yml --branch main --limit 1 --json databaseId,createdAt   # <drift-id>
    D='<drift-id>'
@@ -822,7 +822,7 @@ PERL
   expect_red "M1 (state push line added)" row_r1 "$SB/m1.md"
 fi
 if mutate M2 "$SB/m2.md" <<'PERL'; then
-s{(   git[ ]fetch origin main\n)}{   gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=manual-rerun -f reason='#12931 reopen'\n$1}
+s{(   git[ ]fetch --no-tags origin main\n)}{   gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=manual-rerun -f reason='#12931 reopen'\n$1}
 PERL
   expect_red "M2 (manual-rerun moved above the reads)" row_r2 "$SB/m2.md"
 fi
@@ -872,7 +872,7 @@ PERL
   expect_red "M3i (the freeze bullet says step 6 creates it)" row_r3 "$SB/m3i.md"
 fi
 if mutate M3j "$SB/m3j.md" <<'PERL'; then
-s{(   git fetch origin main)\n   (git log --oneline <PR1)}{$1 $2}
+s{(   git fetch --no-tags origin main)\n   (git log --oneline <PR1)}{$1 $2}
 PERL
   expect_red "M3j (two fence commands joined on one line)" row_r3 "$SB/m3j.md"
 fi
