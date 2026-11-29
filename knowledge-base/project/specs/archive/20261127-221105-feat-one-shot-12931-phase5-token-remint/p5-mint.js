@@ -12,9 +12,9 @@
 // calls it with the current tab's page. The tool echoes the code it ran, so ARGS carries no secret.
 //
 // ARGS (any missing, malformed or unknown field refuses before any request):
-//   owner           required: "account" -> list/POST/GET/DELETE at /accounts/<account_id>/tokens[...]
-//                             "user"    -> list/POST/GET/DELETE at /user/tokens[...] (the D7 user-owned fallback)
-//   account_id      required: 32-hex account id; its permission groups are read, and (owner account) it owns
+//   owner           required: "account" -> groups/list/POST/GET/DELETE at /accounts/<account_id>/tokens[...]
+//                             "user"    -> groups/list/POST/GET/DELETE at /user/tokens[...]
+//   account_id      required: 32-hex account id; account groups are granted on it, and (owner account) it owns
 //   zone_id         required: 32-hex zone id; zone groups are granted on exactly this zone
 //   name            required: token name, /^cf_api_token_[a-z0-9_]+-soleur-\d{8}$/ (<key>-soleur-<YYYYMMDD>)
 //   zone_groups     required: array of 1..20 exact permission-group names (the P5-SCOPE set), each ending " Read"
@@ -23,17 +23,18 @@
 //   sink_url        required: "http://127.0.0.1:<port>/<nonce>#<answer>" exactly as p5-sink.py printed it. The
 //                   fragment is never sent (it is stripped before the POST); the hand-off counts only when the
 //                   sink answers exactly <answer> (CTO R3: a process that rebound the port cannot know it)
-//   refuse_ids      owner "user": REQUIRED array of 1..20 8-hex old-token pins; if any token the signed-in login
-//                   lists starts with one, the body refuses (it never mints under the old owner's login).
-//                   owner "account": must be absent.
+//   refuse_ids      owner "user": REQUIRED array of 1..20 8-hex id prefixes of live old-owner tokens (#13137
+//                   ruling C); if any token the signed-in login lists starts with one, the body refuses (it
+//                   never mints under the old owner's login). owner "account": must be absent.
 //
 // FLOW. goto https://dash.cloudflare.com/profile/api-tokens (a fresh window.bootstrap.atok), then wait up to 15 s
-// for window.bootstrap.atok, which the dashboard sets after DOMContentLoaded (measured 2026-11-28); in-page GET
-// /api/v4/accounts/<acct>/tokens/permission_groups and resolve each name to exactly ONE selectable group whose
+// for window.bootstrap.atok, which the dashboard sets after DOMContentLoaded (measured 2026-11-28); in-page GET of
+// the owner's own permission_groups list and resolve each name to exactly ONE selectable group whose
 // `scopes` holds the expected scope; in-page list of every page of the owner's token list (a page shorter than
 // per_page ends it, unless result_info.total_count says more; 20 pages without an end refuses `listing`); refuse
-// an old-owner pin (owner user) and a same-name token (one token per exact name); the token POST, Node-side
-// (page.request.post, the atok read from the page just before it, no redirect followed); in-page GET of
+// (owner user) an empty list or a row without an id (`listing`) and a refuse_ids token, and a same-name token (one
+// token per exact name); the token POST, Node-side (page.request.post, the atok read from the page just before
+// it, no redirect followed); in-page GET of
 // the new token and the read-back (every resource key exactly com.cloudflare.api.account.zone.<zone> or, for
 // account groups only, com.cloudflare.api.account.<acct>; value "*"; no "*" in a key; effect allow; group set ==
 // the resolved set; name, expires_on and status active as asked); only then a Node-side `page.request.post` of
@@ -61,6 +62,7 @@
 //   POST   /accounts/{account_id}/tokens                    developers.cloudflare.com/api/resources/accounts/subresources/tokens/methods/create/
 //   GET    /accounts/{account_id}/tokens/{token_id}         developers.cloudflare.com/api/resources/accounts/subresources/tokens/methods/get/
 //   DELETE /accounts/{account_id}/tokens/{token_id}         developers.cloudflare.com/api/resources/accounts/subresources/tokens/methods/delete/
+//   GET    /user/tokens/permission_groups                   developers.cloudflare.com/api/resources/user/subresources/tokens/subresources/permission_groups/methods/list/
 //   GET    /user/tokens                                     developers.cloudflare.com/api/resources/user/subresources/tokens/methods/list/
 //   POST   /user/tokens                                     developers.cloudflare.com/api/resources/user/subresources/tokens/methods/create/
 //   GET    /user/tokens/{token_id}                          developers.cloudflare.com/api/resources/user/subresources/tokens/methods/get/
@@ -73,8 +75,11 @@
 //   {refused:"args:<field>"}                   a bad argument (field object, unknown, or the field's name)
 //   {refused:"origin"}                         the page is not on https://dash.cloudflare.com
 //   {refused:"groups", matches:<n>}            only n of the asked names resolved to exactly one group
-//   {refused:"listing"}                        the token list did not end within 20 pages
-//   {refused:"old-owner-login", matches:<n>}   owner user: n listed tokens start with a refuse_ids pin
+//   {refused:"tampered"}                       page.request is not the context's own, or carries an own post, delete,
+//                                              fetch or _innerFetch; no request sent
+//   {refused:"listing"}                        the token list did not end within 20 pages, or (owner user) it is
+//                                              empty or has a row without an id
+//   {refused:"old-owner-login", matches:<n>}   owner user: n listed tokens start with a refuse_ids prefix
 //   {refused:"name-exists", matches:<n>}       n tokens already carry this exact name
 //   {status, contentType, success:false}       the group read or the list answered no usable result
 //   AFTER THE POST (a token MAY have been stored; the cleanup ran):
@@ -90,7 +95,7 @@
 //     success: the cleanup verdict (true = every DELETE answered JSON success and the re-list shows none).
 //     matches: tokens with that name (or id) the re-list still shows (absent when the re-list could not run).
 //     del_status/del_contentType: the first DELETE that did not answer JSON success (absent if none).
-//     success:false: a token with this name (or id) MAY still exist; read the list before any re-mint.
+//     success:false: a token with this name (or id) MAY still exist; stop, CTO ruling before any re-mint.
 //   {error:<e.name>}                           a thrown error before the POST was sent
 //   {error:<e.name>, [id8, status, contentType], success, [matches, del_status, del_contentType]}
 //                                              a thrown error after the POST was sent; the cleanup as above
@@ -316,19 +321,21 @@
   try {
     // 0. the session itself (CTO R2, 2026-11-28): an earlier run_code call shares this `page`. Stop any trace it
     //    started (a trace records request and response bodies), and refuse, before any request, a page.request
-    //    that is not the context's own or that carries an own post/delete (a monkey-patch). `page.request` is an
-    //    own property by design (playwright-core 0.0.78 sets it in the Page constructor); a patched PROTOTYPE is
-    //    invisible from here, so the runbook restarts the MCP server before the sitting.
+    //    that is not the context's own or that carries an own post, delete, fetch or _innerFetch (a monkey-patch:
+    //    post and delete call fetch, which calls _innerFetch). `page.request` is an own property by design
+    //    (playwright-core 0.0.78 sets it in the Page constructor); a patched PROTOTYPE is invisible from here, so
+    //    the runbook restarts the MCP server before the sitting.
     await page.context().tracing.stop().catch(() => {});
     const rq = page.request;
-    if (rq !== page.context().request || Object.hasOwn(rq, 'post') || Object.hasOwn(rq, 'delete')) {
+    if (rq !== page.context().request
+      || ['post', 'delete', 'fetch', '_innerFetch'].some((k) => Object.hasOwn(rq, k))) {
       return safe({ refused: 'tampered' });
     }
     await page.goto(`${DASH}/profile/api-tokens`, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => !!(window.bootstrap && window.bootstrap.atok), null, { timeout: 15000, polling: 100 }).catch(() => {});
 
     // 1. permission groups: each asked name -> exactly one selectable group carrying the expected scope.
-    const pg = await call('GET', `/api/v4/accounts/${acct}/tokens/permission_groups`);
+    const pg = await call('GET', `${base}/permission_groups`);
     if (pg.origin === false) return safe({ refused: 'origin' });
     if (pg.atok === false) return safe({ atok: false });
     if (notOk(pg) || !Array.isArray(pg.json.result)) return safe(statusOf(pg));
@@ -350,6 +357,7 @@
     const listed = await listAll();
     if (!listed.tokens) return safe(listed.stop);
     if (a.owner === 'user') {
+      if (listed.tokens.length === 0 || !listed.tokens.every((t) => t && typeof t.id === 'string')) return safe({ refused: 'listing' });
       const old = listed.tokens.filter((t) => t && typeof t.id === 'string'
         && a.refuse_ids.some((p) => t.id.startsWith(p))).length;
       if (old !== 0) return safe({ refused: 'old-owner-login', matches: old });
