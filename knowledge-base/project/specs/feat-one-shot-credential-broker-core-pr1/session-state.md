@@ -33,3 +33,8 @@
 - constraint: A-4 no edit to docs/legal, the published legal mirror, web-egress-toggle.tsx copy, DPA Schedule 4 or GDPR Policy section 9.
 - constraint: NOT in scope no session CA, router, iron-proxy, mTLS hook, NO_PROXY change or SandboxNetworkAccess allow, and no reference to any iron-proxy image.
 - constraint: Use Closes 11635 and Ref 11637 in the PR body.
+
+### Work phase (2026-11-29, main thread)
+- Main merged; migration ordinal 189 is still the next free number (highest on `origin/main` is 188).
+- `soleur:gdpr-gate` on `origin/main...HEAD`: 51 files examined, 3 matched (the 189 up, down and verify SQL). No finding: no column, table, foreign key, erasure RPC or vendor is added, and no column name matches the Art. 9 list. The diff touches none of the A-4 legal files.
+- Tasks 1.1 to 8.1 are done.

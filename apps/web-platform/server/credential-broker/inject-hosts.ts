@@ -1,6 +1,6 @@
 /**
  * The one source of truth for the four GitHub hosts the credential broker may inject a credential for (#11637,
- * ADR-311, ADR-325). Every other list that names them (the spike harness router, policy, iron-proxy config and the
+ * ADR-311, ADR-325). Every other list that names them (the spike harness router, policy, egress-proxy config and the
  * session-CA name constraints) is checked against this tuple by
  * test/credential-broker/inject-hosts-consistency.test.ts.
  *
