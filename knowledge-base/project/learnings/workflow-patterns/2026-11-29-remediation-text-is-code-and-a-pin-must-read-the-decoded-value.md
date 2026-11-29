@@ -13,7 +13,8 @@ related:
 ## Problem
 
 PR #13143 added a required CI check (`kb-archive`) whose exit code was right from the first review panel on. Four review
-passes still found a P2 in it, each in text the gate prints or in the suite around it, never in the verdict:
+passes still found a P2 in the steps it prints, never in the verdict (a verification pass between rows 2 and 3 is left
+out: its fix, `0ce3f642b2`, added the `archive/` exclusion that row 4 reports):
 
 | Pass | P2 |
 |---|---|
@@ -22,9 +23,10 @@ passes still found a P2 in it, each in text the gate prints or in the suite arou
 | panel on the fix diff | a renamed sibling file had no correct step, and `git rm` then went green with the old name deleted |
 | verification of that fix | an `archive/` exclusion in the printed list hid deletions, so the steps could drop archived files with the gate green |
 
-Each fix closed the instance. The last one closed the class: print one command that lists every change with its status,
-and one rule per status (`A`: `git rm`; `M`, `T`, `D`: restore from the merge base). The suite then extracts those
-commands from the gate's output and runs them on a fixture holding every status.
+The first fixes closed the instance. Row 3's fix (`80ea84ee1c`) closed the class: print one command that lists every
+change with its status, and one rule per status (`A`: `git rm`; `M`, `T`, `D`: restore from the merge base). The suite
+then extracts those commands from the gate's output and runs them on a fixture holding every status. Row 4's fix
+(`4b29419ace`) removed the leftover exclusion and added the fixtures that would have caught it.
 
 ## Solution
 
