@@ -604,7 +604,8 @@ answers `200`. The hold is the PURGE line of section 6. After it, a PR removes t
   `CF_API_TOKEN_ORIGIN_CA_PREV`. `p5-revoke.js` does not manage this key. The revoke (CTO ruling 2026-11-29), in one
   sitting, after section 5 "Before the sitting" (its restart and checks; `mcp__playwright__` only; no snapshot, console
   or network call). Section 5's committed-body and run-file rules do not apply: step 2's one body is the only permitted
-  `browser_run_code_unsafe` call:
+  `browser_run_code_unsafe` call, and that body may be re-run, under the same go, only after `{atok: false}`, which sent
+  no delete:
   1. `Agent:` run the census block below. Only `SOLEUR_OCA_CENSUS verdict=ok prev=34acd675:active` continues. Post its
      rows on #12931: they hold names and 8-character ids only. `denied` at both endpoints is recorded, not a stop.
   2. `Operator-authorizes:` the section 6 hold: the migration runbook's `## Revoke recipe` step 3 only, with prefix

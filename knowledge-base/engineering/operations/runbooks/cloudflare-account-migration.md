@@ -840,9 +840,11 @@ on their `_PREV` keys.
    git log --oneline <PR1-merge-sha>..origin/main -- apps/web-platform/infra
    gh run list --workflow scheduled-terraform-drift.yml --limit 1 --json databaseId,headSha,status,conclusion,createdAt
    git log --oneline <headSha>..origin/main -- apps/web-platform/infra .github/workflows/apply-web-platform-infra.yml tests/scripts/lib/destroy-guard-filter-web-platform.jq
-   gh run list --workflow apply-web-platform-infra.yml --created '>=2026-11-29T09:43:36Z' --limit 100 --json databaseId,event,status,conclusion,headSha,createdAt
-   gh run view <id> --json jobs --jq '.jobs[]|select(.name=="apply")|.conclusion'
-   gh run list --workflow apply-deploy-pipeline-fix.yml --limit 3 --json databaseId,status,conclusion,headSha,createdAt
+   for w in apply-web-platform-infra.yml apply-deploy-pipeline-fix.yml; do
+     gh run list --workflow "$w" --created '>=2026-10-30' --limit 1000 --json databaseId,attempt,event,status,conclusion,headSha,createdAt,updatedAt \
+       --jq '"\(length) rows", (.[]|select(.updatedAt>="2026-11-29T09:43:36Z"))'
+   done
+   gh run view <id> --json jobs --jq '[.jobs[]|select(.conclusion!="skipped")|.name]'
    gh issue view 10835 --json comments --jq '.comments[-1]|.createdAt,.body' \
      | grep -E '^20[0-9]{2}-|^ *# [a-z][a-z0-9_]*\.|^Plan: '
    ```
@@ -851,9 +853,10 @@ on their `_PREV` keys.
    a full drift plan, started after the step 5 `apply-deploy-pipeline-fix` run and any later one, with no later main
    change under `apps/web-platform/infra/**`, to `apply-web-platform-infra.yml` or to the destroy-guard filter (the second
    `git log` prints nothing; otherwise re-run the drift plan), read from the full plan on the #10835 comment.
-   Run the `gh run view` for every id the first run list prints. Each run is `completed` and prints exactly `skipped`; a
-   dispatch that ran any other job than `preflight`, empty output, or 100 rows is a stop. A pipeline-fix run later than
-   the drift plan makes it stale.
+   Run the `gh run view` for every `apply-web-platform-infra.yml` row. Each is `attempt` 1, `completed`, `success`, and
+   prints exactly `["preflight"]`. Any pipeline-fix row other than 46248816359 at `attempt` 1 whose `updatedAt` is later
+   than the drift run's `createdAt` makes the plan stale. Anything else, an error, empty output, or `0` or `1000 rows` is
+   a stop.
    The comment must be that run's own (its time, after the run started) and must show the `Plan:` line: the workflow
    cuts the body at 60000 bytes, so a missing `Plan:` line is a stop. Exactly:
 
@@ -868,11 +871,12 @@ on their `_PREV` keys.
    A missing (a) or (b) item is a stop and needs a CTO ruling; any other address or verb, or any `hcloud_server.web` action, is a stop.
    It carries no `cloudflare_ruleset.cache_shared_binaries` action (created by run 46215948868).
    Any action on it is a stop. #13149's fix is merged first, with `[skip-web-platform-apply]` alone on its line in the
-   squash body (Phase 1's rule and check); so is every other #12931 merge before step 6 is green that touches a push path
+   squash body (Phase 1's rule and body check; an unskipped `apply` may have written); so is every other #12931 merge before step 6 is green that touches a push path
    of `apply-web-platform-infra.yml`. The share-revoke `200` of step 5 is posted. The SSH stage applies without a pause,
    so this review is its only gate, and the owner's comment names the (b) list (CTO ruling 2026-11-29). The owner then reviews every output and comments on #12931;
    `Agent:` reads that comment (`gh issue view 12931 --comments`) before the dispatch. Just before the dispatch, re-run
-   `git fetch origin main`, the second `git log` and the run lists. Any log output or new unskipped run is a stop and a
+   `git fetch origin main`, the second `git log` and the run lists with their `gh run view` reads. `<headSha>` is the
+   reviewed drift run's; a newer drift run is a re-review. Any log output or run failing that rule is a stop and a
    re-review. Merges touching none of these paths are admitted. The dispatched run's `headSha` must equal the checked
    `origin/main`; otherwise post it. `Operator-authorizes:`
 
