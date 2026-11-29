@@ -1623,6 +1623,8 @@ _suite_budget_ms() {
     # the baseline/vacuity/landing/instrument control (the 23-mutant table is reviewer-only
     # behind HOME_CENSUS_MUTATIONS=1). 15 min is a generous bound for that arm.
     apps/web-platform/test/home-census-mutations) printf '900000\n' ;;
+    # #12906 — serial, 232 s locally at 1217 assertions (1553 now); a later doubling should be a stated fact.
+    apps/web-platform/test/remeasure-sdk-sandbox-network-cache) printf '900000\n' ;;
     *) return 0 ;;
   esac
 }

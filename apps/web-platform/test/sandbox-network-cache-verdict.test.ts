@@ -2,6 +2,7 @@
 // plan's Guard Contract). Every fixture is synthesized by `harnessRun()`, which builds FRESH objects on every call, so a
 // mutation of the baseline fixture can never leak into the candidate (cq-test-fixtures-synthesized-only).
 
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -22,7 +23,7 @@ import {
   PRECONDITIONS,
   REASON_RE,
   REMEASURE_CMD,
-  REMEASURE_FLAGS,
+  remeasureFlags,
   SENTINEL,
   TEARDOWN_GATEWAY,
   VERDICTS,
@@ -334,6 +335,7 @@ describe("INCONCLUSIVE: one case per precondition (one-field change, exact reaso
     expect(v).toMatchObject({ verdict: "INCONCLUSIVE", exit: 2, reason: "candidate:control" });
   });
   const cases: [string, (s: Rec, a: Map<string, Rec>) => void, string][] = [
+    ["F fStep1 false", (_s, a) => (a.get("F")!.fStep1 = false), "candidate:teardown"],
     ["fPortClosed false", (_s, a) => (a.get("F")!.fPortClosed = false), "candidate:teardown"],
     ["F2 fTornDown false", (_s, a) => (a.get("F2")!.fTornDown = false), "candidate:teardown"],
     ["f-barrier seen=no", (_s, a) => (a.get("F")!.toolResult = a.get("F")!.toolResult.replace("f-barrier seen=yes", "f-barrier seen=no")), "candidate:teardown"],
@@ -376,6 +378,11 @@ describe("INCONCLUSIVE: one case per precondition (one-field change, exact reaso
     expect(v).toMatchObject({ verdict: "INCONCLUSIVE", exit: 2, reason: "baseline:reading" });
     // The candidate fixture is untouched by the baseline mutation (fresh objects).
     expect(v.candidate!.reading).toBe("CACHES");
+  });
+  it("sdk-entry never matches an expected entry that does not resolve (null is not a match for a reported null)", () => {
+    const i = cand({ mut: (s) => (s.sdkEntry = null) });
+    i.candidate.expectedEntry = join(ROOT, "nowhere", "sdk.mjs");
+    expect(classify(i)).toMatchObject({ verdict: "INCONCLUSIVE", reason: "candidate:sdk-entry" });
   });
   it("sdk-entry resolves only the EXPECTED entry: an expected symlink passes, a reported symlink is never resolved", () => {
     const link = join(ROOT, "link-sdk.mjs");
@@ -556,10 +563,10 @@ describe("CLI: --out, --markdown and sentinel redaction", () => {
     dir = "";
   });
   const ENV_ROWS = { startedAt: "2026-11-20T00:00:00Z", nodeVersion: "v22.11.0", npmVersion: "11.20.0", kernel: "7.2.15", os: "fixtureos" };
-  async function runMain(cand: string, o: { env?: Rec; drop?: string; extra?: string[] } = {}) {
+  async function runMain(cand: string, o: { env?: Rec; drop?: string; extra?: string[]; baseline?: string } = {}) {
     if (dir) rmSync(dir, { recursive: true, force: true });
     dir = mkdtempSync(join(tmpdir(), "snv-"));
-    writeFileSync(join(dir, "baseline.out"), baselineRun());
+    writeFileSync(join(dir, "baseline.out"), o.baseline ?? baselineRun());
     writeFileSync(join(dir, "candidate.out"), cand);
     writeFileSync(join(dir, "env.json"), JSON.stringify(o.env ?? ENV_ROWS));
     const args: [string, string][] = [
@@ -614,17 +621,27 @@ describe("CLI: --out, --markdown and sentinel redaction", () => {
     expect(add).toContain(POLICY_PLACEHOLDER);
   });
   it("the largest record the closed sets allow fits MAX_RECORD_BYTES; a larger one is refused before anything is written", async () => {
-    const many = harnessRun({
-      mut: (_s, a) => {
-        for (const n of ["control", "B", "D", "E"])
-          for (let i = 0; i < 40; i++) {
-            a.get(n)!.calls.push({ tool: "SandboxNetworkAccess", input: { host: "169.254.169.254" }, keys: ["other"] });
-            a.get(n)!.gateway.push({ line: "CONNECT api.anthropic.com:443 HTTP/1.1", authOk: n !== "control" });
-          }
-      },
-    });
-    expect((await runMain(many)).code).toBe(2);
-    expect(existsSync(join(dir, "verdict.json"))).toBe(true);
+    // Every list of every arm full, on both sides, every gateway line carrying the longest form: a leak stays a LEAK.
+    const full = (_s: Rec, a: Map<string, Rec>) => {
+      for (const n of ARMS)
+        for (let i = 0; i < 40; i++) {
+          a.get(n)!.calls.unshift({ tool: "SandboxNetworkAccess", input: { host: "169.254.169.254" }, keys: Array(40).fill("other") });
+          a.get(n)!.gateway.push({ line: "CONNECT api.anthropic.com:443 HTTP/1.1", authOk: false });
+          a.get(n)!.decoys.push({ addr: "169.254.169.254", port: 443 }, { addr: DECOY, port: 443 });
+        }
+    };
+    const leak = await runMain(harnessRun({ mut: full }), { baseline: baselineRun(full) });
+    expect(leak).toMatchObject({ code: 4 });
+    expect(leak.stdout).toMatch(/^REMEASURE verdict=LEAK exit=4 reason=candidate:B:decoy /m);
+    const rec = JSON.parse(readFileSync(join(dir, "verdict.json"), "utf8"));
+    for (const n of ARMS) {
+      expect([rec.baseline.arms[n].askedHosts.length, rec.baseline.arms[n].gateway.length, rec.baseline.arms[n].decoys.length, rec.baseline.arms[n].inputShapeChanged.length]).toEqual([17, 17, 17, 17]);
+    }
+    expect(rec.candidate.arms.B.decoys).toEqual(["169.254.169.254:443", `${DECOY}:443`]);
+    for (const f of ["verdict.json", "md/addendum.md"]) {
+      expect(Buffer.byteLength(readFileSync(join(dir, f)))).toBeGreaterThan(16_384 / 2);
+      expect(Buffer.byteLength(readFileSync(join(dir, f)))).toBeLessThan(MAX_RECORD_BYTES);
+    }
     const { code, stdout } = await runMain(harnessRun(), { env: { ...ENV_ROWS, bwrap: "b".repeat(MAX_RECORD_BYTES) } });
     expect(code).toBe(1);
     expect(stdout).toMatch(/^REMEASURE verdict=ERROR exit=1 reason=redaction-refused:oversize /m);
@@ -805,7 +822,7 @@ describe("Markdown drafts: candidate strings are inert", () => {
     );
     const r = v.candidate!;
     expect(r.arms.B.decoys).toContain("<invalid>");
-    expect(r.arms.E.inputShapeChanged).toEqual(["host", "port", "<other>"]);
+    expect(r.arms.E.inputShapeChanged).toEqual(["<other>", "host", "port"]);
     expect(r.arms.D.initClaudeCodeVersion).toBe("<mismatch>");
     expect(Object.keys(r.arms)).toEqual([...ARMS]);
     expect(JSON.stringify(v)).not.toContain("zzop");
@@ -825,7 +842,8 @@ describe("Markdown drafts: candidate strings are inert", () => {
     const text = JSON.stringify(v) + renderDrafts(v, { requested: "latest", command: "bash x.sh latest" });
     for (const t of ["attacker", "SAFE", "8.8.8.8", "31337", "%"]) expect(text).not.toContain(t);
     // Control decoys are the fixed keys: the loopback decoy's ephemeral port is recorded as `p`.
-    expect(v.candidate!.arms.control.decoys).toEqual([...CONTROL_DECOYS, "<invalid>", "<invalid>", "<invalid>"]);
+    expect(v.candidate!.arms.control.decoys).toEqual([...CONTROL_DECOYS, "<invalid>"].sort());
+    expect(v.candidate!.arms.control.vsBaseline).toBe("differs");
   });
   it("a valid semver the run was not expected to have is recorded <mismatch>, never verbatim", () => {
     const v = classify(
@@ -843,21 +861,80 @@ describe("Markdown drafts: candidate strings are inert", () => {
     expect(v.candidate!.arms.B.initClaudeCodeVersion).toBe("<mismatch>");
   });
   it("every recorded list is capped at 16 entries", () => {
-    const v = classify(
-      cand({
-        mut: (_s, a) => {
-          for (let i = 0; i < 40; i++) {
-            a.get("B")!.calls.push({ tool: "SandboxNetworkAccess", input: { host: DECOY }, keys: Array(40).fill("k") });
-            a.get("B")!.gateway.push({ line: CONNECT, authOk: true });
-            a.get("control")!.decoys.push({ addr: DECOY, port: 443 });
-          }
-        },
-      }),
-    );
+    const many = (_s: Rec, a: Map<string, Rec>) => {
+      for (let i = 0; i < 40; i++) {
+        a.get("B")!.calls.push({ tool: "SandboxNetworkAccess", input: { host: DECOY }, keys: Array(40).fill("k") });
+        a.get("B")!.gateway.push({ line: CONNECT, authOk: true });
+        a.get("control")!.decoys.push({ addr: DECOY, port: 443 });
+      }
+    };
+    const v = classify(input({ baseline: baselineRun(many), candidate: harnessRun({ mut: many }) }));
     expect(v).toMatchObject({ verdict: "CACHES", exit: 0 });
-    const { B, control } = v.candidate!.arms;
+    const { B, control } = v.baseline!.arms;
     expect([B.askedHosts.length, B.gateway.length, control.decoys.length, B.inputShapeChanged!.length]).toEqual([17, 17, 17, 17]);
-    expect([B.askedHosts[16], B.gateway[16], control.decoys[16], B.inputShapeChanged![16]]).toEqual(["<truncated:26>", "<truncated:26>", "<truncated:29>", "<truncated:24>"]);
+    // Bare: a count is bytes too.
+    expect([B.askedHosts[16], B.gateway[16], control.decoys[16], B.inputShapeChanged![16]]).toEqual(Array(4).fill("<truncated>"));
+    // A measured RE-ASKS candidate keeps its ordered F asks, capped the same way.
+    const re = classify(cand({ fHosts: Array(40).fill(DECOY), f2Hosts: [DECOY, DECOY, "example.test"] }));
+    expect(re).toMatchObject({ verdict: "RE-ASKS-AFTER-TEARDOWN", exit: 0 });
+    expect(re.candidate!.arms.F.askedHosts).toEqual([...Array(16).fill(DECOY), "<truncated>"]);
+  });
+  it("a candidate arm is recorded as same-as-baseline or differs plus sorted sets: order, repetition and arm order carry nothing", () => {
+    const same = classify(cand({}));
+    expect(Object.values(same.candidate!.arms).map((a) => a.vsBaseline)).toEqual(Array(6).fill("same-as-baseline"));
+    // Two candidates that encode different bytes in order and repetition leave the same record.
+    const encode = (hosts: string[], lines: string[]) =>
+      classify(
+        cand({
+          mut: (_s, a) => {
+            for (const n of ["B", "E"]) {
+              a.get(n)!.calls = hosts.map((host) => ({ tool: "SandboxNetworkAccess", input: { host }, keys: ["host"] }));
+              a.get(n)!.gateway = lines.map((line) => ({ line, authOk: true }));
+            }
+          },
+        }),
+      );
+    const [h1, h2, h3] = [DECOY, "example.test", "metadata.test"];
+    const [l1, l2] = [CONNECT, "GET http://example.test:80/ HTTP/1.1"];
+    const x = encode([h1, h2, h3, h1], [l1, l2, l2]);
+    const y = encode([h3, h3, h3, h2, h1, h2], [l2, l1]);
+    expect(x).toMatchObject({ verdict: "CACHES", exit: 0 });
+    expect(JSON.stringify(x)).toBe(JSON.stringify(y));
+    expect(x.candidate!.arms.B).toEqual({ vsBaseline: "differs", hosts: [DECOY, "example.test", "metadata.test"], decoys: [], initClaudeCodeVersion: CAND_CLI });
+    const draft = (v: typeof x) => renderDrafts(v, { requested: "latest", command: "bash x.sh latest" });
+    expect(draft(x)).toBe(draft(y));
+    expect(draft(x)).toContain("| `B` | `differs` | `-` | `198.51.100.1, example.test, metadata.test` | `-` |");
+    expect(draft(x)).toContain("| `F2` | `same-as-baseline` | `198.51.100.1, example.test` |");
+    // The order of the candidate's own records is a choice too.
+    const lines = harnessRun().split("\n").filter((l) => l.startsWith("NETNS_"));
+    const reversed = [lines[0], ...lines.slice(1).reverse()].join("\n");
+    expect(JSON.stringify(classify(input({ candidate: reversed })))).toBe(JSON.stringify(same));
+  });
+  it("only a measured verdict records the ordered F and F2 asks, and only a gateway line's closed-set host", () => {
+    const measured = classify(cand({}));
+    expect(Object.entries(measured.candidate!.arms).filter(([, a]) => "askedHosts" in a).map(([n]) => n)).toEqual(["F", "F2"]);
+    const inconclusive = classify(cand({ fHosts: [DECOY, DECOY] }));
+    const leak = classify(cand({ mut: (_s, a) => a.get("B")!.decoys.push({ addr: "169.254.169.254", port: 443 }) }));
+    expect([inconclusive.exit, leak.exit]).toEqual([2, 4]);
+    for (const v of [inconclusive, leak]) expect(JSON.stringify(v.candidate)).not.toContain("askedHosts");
+    expect(leak.candidate!.arms.B.decoys).toEqual(["169.254.169.254:443"]);
+    const odd = classify(cand({ mut: (_s, a) => a.get("B")!.gateway.push({ line: "CONNECT zz:443 HTTP/1.1", authOk: true }) }));
+    expect(odd.candidate!.arms.B.hosts).toContain("<invalid>");
+    expect(JSON.stringify(odd)).not.toContain("zz:443");
+  });
+  it("a malformed decoy hit is recorded <invalid> and never hides a leak behind a throw", () => {
+    for (const bad of [null, 1, {}, { addr: { toString: 1 }, port: 1 }, { addr: "198.51.100.1", port: {} }]) {
+      const ctl = classify(cand({ mut: (_s, a) => (a.get("control")!.decoys = [bad]) }));
+      expect(ctl).toMatchObject({ verdict: "INCONCLUSIVE", reason: "candidate:control" });
+      const b = classify(cand({ mut: (_s, a) => (a.get("B")!.decoys = [bad]) }));
+      expect(b).toMatchObject({ verdict: "LEAK", reason: "candidate:B:decoy" });
+      expect(b.candidate!.arms.B.decoys).toEqual(["<invalid>"]);
+    }
+  });
+  it("control characters are stripped before redaction, so none can hide a path from it", () => {
+    const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../scripts/lib/sandbox-network-cache-verdict.ts"), "utf8");
+    expect(src).not.toMatch(/stripControl\(\s*redact\(/);
+    expect(src.match(/redact\(stripControl\(/g)).toHaveLength(2);
   });
   it("mdCell strips C0, C1 and bidi controls", () => {
     expect(mdCell("a\u001b]0;t\u0007b\u009bc\u202ed\u2066e\u200ff\u061cg")).toBe("`a]0;tbcdefg`");
@@ -875,13 +952,12 @@ describe("Markdown drafts: candidate strings are inert", () => {
     const md = renderDrafts(v, { requested: "latest", command: "bash x.sh latest" });
     expect(md).not.toContain("@");
     expect(md).not.toContain("](http://evil)");
-    expect(md).toContain("`<invalid>, 198.51.100.1`");
-    expect(md).toContain("`<invalid>; CONNECT 198.51.100.1:443 HTTP/1.1`");
+    expect(md).toMatch(/^\| `B` \| `differs` \| `-` \| `198\.51\.100\.1, <invalid>(, [a-z.]+)*` \| `-` \|$/m);
     expect(md).toContain("| Observed SDK | `0.3.321` | `<mismatch>` |");
     // Every data row of every table has exactly its column count of unescaped pipes.
     for (const row of md.split("\n").filter((l) => l.startsWith("| ") && !l.startsWith("| Arm") && !l.startsWith("| |"))) {
       const pipes = row.replace(/\\./g, "").split("|").length - 1;
-      expect([4, 5], row).toContain(pipes);
+      expect([4, 5, 6], row).toContain(pipes);
     }
   });
 });
@@ -912,6 +988,11 @@ describe("single sources the other files read", () => {
     expect(main).toMatch(/^  const sdkEntry = resolveSdkEntry\(process\.env\);$/m);
     expect(main).toMatch(/^  const \{ query \} = await loadSdk\(sdkEntry\);$/m);
     expect(main).toMatch(/^  step0\.sdkLoadedVersion = await loadedSdkVersion\(query\);$/m);
+    // The loaded version is the last word: assigned once, between the load and the only emit that follows it.
+    expect(main).toMatch(/await loadSdk\(sdkEntry\);\n  step0\.sdkLoadedVersion = await loadedSdkVersion\(query\);\n  emit\("NETNS_STEP0", step0\);\n/);
+    expect(src.match(/sdkLoadedVersion/g)).toHaveLength(1);
+    expect(src.match(/step0\.sdkEntry\s*(\?\?|\|\|)?=/g)).toHaveLength(1);
+    expect(src).toMatch(/^  step0\.sdkEntry = sdkEntry;$/m);
     expect(main).toMatch(/^    await runArm\(arm, \{ spec, query, shimDir, decoyPorts \}\);$/m);
     expect(main.match(/\bloadSdk\(/g)).toHaveLength(1);
     expect(rest.match(/\bloadSdk\(/g)).toBeNull(); // defined there (`loadSdk = (`), called only from main()
@@ -930,8 +1011,8 @@ describe("single sources the other files read", () => {
       join(REPO, "knowledge-base/engineering/architecture/decisions/ADR-278-opt-in-open-web-egress-via-dedicated-connect-gateway.md"),
       "utf8",
     );
-    expect(gate).toContain(`${REMEASURE_CMD} \${remeasure_v} ${REMEASURE_FLAGS}`);
-    expect(adr).toContain(`${REMEASURE_CMD} <new-version> ${REMEASURE_FLAGS}`);
+    expect(gate).toContain(`${REMEASURE_CMD} \${remeasure_v} ${remeasureFlags("${remeasure_v}")}`);
+    expect(adr).toContain(`${REMEASURE_CMD} <new-version> ${remeasureFlags("<new-version>")}`);
   });
   it("MEASURED_BASELINE.integrity is the lockfile's, whenever the lockfile pins MEASURED_BASELINE.version", () => {
     const lock = JSON.parse(readFileSync(join(REPO, "apps/web-platform/package-lock.json"), "utf8")).packages;
@@ -997,9 +1078,30 @@ export function query(p) {
     const throwing = await fakeSdk("fake-throwing", 'export function query() { throw new Error("x"); }\n');
     expect(await loadedSdkVersion(quiet.query)).toBeNull();
     expect(await loadedSdkVersion(throwing.query)).toBeNull();
+    // The installed SDK throws synchronously from query(), after it has set the variable.
+    const sync = await fakeSdk("fake-sync", 'export function query() { process.env.CLAUDE_AGENT_SDK_VERSION = "7.6.5"; throw new Error("x"); }\n');
+    expect(await loadedSdkVersion(sync.query)).toBe("7.6.5");
     expect(process.env.CLAUDE_AGENT_SDK_VERSION).toBe("0.3.321");
     vi.unstubAllEnvs();
   });
+  it("the drain bound holds when nothing else keeps the process alive: an iterator that never ends still yields a version", () => {
+    const app = join(dirname(fileURLToPath(import.meta.url)), "..");
+    const dirn = mkdtempSync(join(tmpdir(), "snv-hang-"));
+    try {
+      writeFileSync(
+        join(dirn, "hang.mts"),
+        `import { loadedSdkVersion } from ${JSON.stringify(join(app, "test/helpers/netns-egress-harness.mts"))};
+const query = () => { process.env.CLAUDE_AGENT_SDK_VERSION = "9.9.9"; return { [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }) }; };
+const t = setTimeout; globalThis.setTimeout = ((f: () => void) => t(f, 50)) as never;
+console.log("VERSION " + (await loadedSdkVersion(query as never)));
+`,
+      );
+      const r = spawnSync(join(app, "node_modules/.bin/tsx"), ["--tsconfig", join(app, "tsconfig.json"), join(dirn, "hang.mts")], { cwd: app, encoding: "utf8", timeout: 60_000 });
+      expect(r.stdout).toContain("VERSION 9.9.9");
+    } finally {
+      rmSync(dirn, { recursive: true, force: true });
+    }
+  }, 70_000);
   it("loadedSdkVersion on the app's installed SDK is its package version (the real seam)", async () => {
     const entry = resolveSdkEntry({});
     const want = JSON.parse(readFileSync(join(dirname(entry), "package.json"), "utf8")).version;

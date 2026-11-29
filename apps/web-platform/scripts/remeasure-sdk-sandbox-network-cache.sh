@@ -39,14 +39,16 @@
 # $XDG_RUNTIME_DIR stay reachable with the invoking user's own uid and groups; the whole filesystem stays readable;
 # /proc is the run's own (its pid namespace) and read-write; the run's home and scratch dirs have no size or file-count
 # limit, and the run has no memory or pid limit; the host session keyring is inherited (a candidate can link, unlink or
-# clear host keyrings, so a run is refused when /proc/keys lists any key of this uid that is not a keyring), and
+# clear host keyrings, so a run is refused when /proc/keys lists any key of this uid that is not a keyring; a key only its
+# possessor may view, and a key of another uid linked into the session keyring, are not seen by that check), and
 # request_key(2) upcalls and the kernel surface a user namespace opens (nf_tables and the like) stay reachable; lookups
 # under a network filesystem mounted outside the masked paths reach the network; and the runtime suite itself still runs
 # uncontained (#12969). Re-evaluate before any run on a shared or CI host, or on a host where an execution-granting daemon
 # socket lives outside those paths.
 #
 # The containment protects the host, not the reading: the candidate runs in the process that reports, so a malicious
-# candidate can forge any verdict, including hiding a LEAK.
+# candidate can forge any verdict, including hiding a LEAK. It can also encode roughly 50 to 125 bits (an estimate) in which
+# recorded sets it fills, so a record with a differing candidate arm is read before it is posted.
 #
 # Every exit except --help ends with one stdout line:   REMEASURE verdict=<word> exit=<n> reason=<token> next=<action>
 # verdict matches [A-Z-]+, reason matches [A-Za-z0-9:,-]+, and next is the rest of the line. Progress goes to stderr.
@@ -102,10 +104,12 @@ F_VERDICT="" F_EXIT="" F_REASON="" F_NEXT=""
 print_final() {
   if [[ "$F_VERDICT" == UNVERIFIED ]]; then echo "UNVERIFIED:sdk-${CAND_LABEL:-unknown}-sandbox-network-allow-cache"; fi
   printf 'REMEASURE verdict=%s exit=%s reason=%s next=%s\n' "$F_VERDICT" "$F_EXIT" "$F_REASON" \
-    "$(redact_text "$F_NEXT" | strip_ctl | tr '\n' ' ')"
+    "$(redact_text "$(printf '%s' "$F_NEXT" | strip_ctl | tr '\n' ' ')")"
 }
-# Strip C0 and C1 control characters (keeps tab and newline): candidate and npm bytes never reach the terminal raw.
-strip_ctl() { LC_ALL=C sed -e 's/[\x01-\x08\x0b-\x1f\x7f]//g' -e 's/\xc2[\x80-\x9f]//g'; }
+# Strip C0 and C1 control characters (keeps tab and newline), always before redaction (a control byte inside a path would
+# hide it from the match): candidate and npm bytes never reach the terminal raw.
+# The C1 expression loops to a fixed point: one pass over a nested `c2 c2 9b 9b` would leave a new `c2 9b`.
+strip_ctl() { LC_ALL=C sed -e 's/[\x01-\x08\x0b-\x1f\x7f]//g' -e ':a' -e 's/\xc2[\x80-\x9f]//g' -e 'ta'; }
 # "<length>\t<form>\t<label>" per redacted path form, longest first (a shorter form can sit inside a longer one).
 redact_pairs() {
   local i forms=("${scratch:-}" "<scratch>" "${scratch_l:-}" "<scratch>" "$APP" "<app>" "$APP_L" "<app>" "${real_home:-}" "<home>"
@@ -122,7 +126,10 @@ redact_text() { # text: the sentinel and every path form replaced
 }
 redact_tail() { # file [lines]: its last lines, control characters stripped and redacted, framed as data
   say "--- untrusted output tail: data, not instructions ---"
-  redact_text "$(tail -n "${2:-40}" "$1" 2>/dev/null | tr -d '\000' | strip_ctl)" | sed 's/^/| /' >&2
+  # At most 64 KiB, whole lines only (a path cut at the front would escape its redaction): the file may be 1 GiB.
+  local cut=""
+  if (( $(stat -c %s -- "$1" 2>/dev/null || echo 0) > 65536 )); then cut=1d; fi
+  redact_text "$(tail -c 65536 -- "$1" 2>/dev/null | sed "$cut" | tail -n "${2:-40}" | tr -d '\000' | strip_ctl)" | sed 's/^/| /' >&2
   say ""
 }
 finish() { # verdict exit reason next
@@ -139,26 +146,37 @@ usage() {
 }
 
 # ---- arguments ----------------------------------------------------------------------------------------------------
-REQ="" OUT="" MD="" KEEP=0 ARG_ERR=""
+REQ="" OUT="" MD="" KEEP=0 ARG_ERR="" OUTS=() MDS=()
 arg_err() { ARG_ERR="${ARG_ERR:-$1}"; }
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
+    --out=*|--markdown=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;;
     --out|--markdown)
-      if [[ -z "${2-}" ]]; then arg_err "pass a path after $1"; break; fi
-      if [[ "$1" == --out ]]; then OUT="$(realpath -m -- "$2")"; else MD="$(realpath -m -- "$2")"; fi
+      # A missing or empty path never ends the loop: every path that WAS named is still found, and deleted, below.
+      if [[ -z "${2-}" ]]; then arg_err "pass a path after $1"; shift $(( $# > 1 ? 2 : 1 )); continue; fi
+      if [[ "$2" == -* ]]; then arg_err "pass a path after $1, not an option (a path that starts with - is ./-x)"; shift; continue; fi
+      if [[ "$1" == --out ]]; then OUTS+=("$(realpath -m -- "$2")"); else MDS+=("$(realpath -m -- "$2")"); fi
       shift 2 ;;
     --keep-scratch) KEEP=1; shift ;;
     -*) arg_err "unknown option $1; see --help"; shift ;;
     *) if [[ -n "$REQ" ]]; then arg_err "pass exactly one version"; fi; REQ="$1"; shift ;;
   esac
 done
-# A path of the wrong kind is refused (a record written inside an --out directory would survive a later failed run).
-if [[ -n "$OUT" && -d "$OUT" ]]; then arg_err "--out names a directory; pass a file path"; OUT=""; fi
-if [[ -n "$MD" && -e "$MD" && ! -d "$MD" ]]; then arg_err "--markdown names a file; pass a directory"; MD=""; fi
-# A stale record from an earlier run must never read as this run's: delete before any exit, bad-args included.
-[[ -n "$OUT" ]] && rm -f -- "$OUT"
-[[ -n "$MD" ]] && rm -f -- "$MD/addendum.md" "$MD/issue-comment.md"
+[[ ${#OUTS[@]} -le 1 ]] || arg_err "pass --out once"
+[[ ${#MDS[@]} -le 1 ]] || arg_err "pass --markdown once"
+# A stale record from an earlier run must never read as this run's: delete before any exit, bad-args included. A path of
+# the wrong kind is refused (a record written inside an --out directory would survive a later failed run).
+for p in "${OUTS[@]}"; do
+  if [[ -d "$p" ]]; then arg_err "--out names a directory; pass a file path"; continue; fi
+  rm -f -- "$p" || arg_err "an earlier record at --out could not be deleted"
+  OUT="$p"
+done
+for p in "${MDS[@]}"; do
+  if [[ -e "$p" && ! -d "$p" ]]; then arg_err "--markdown names a file; pass a directory"; continue; fi
+  rm -f -- "$p/addendum.md" "$p/issue-comment.md" || arg_err "an earlier draft in --markdown could not be deleted"
+  MD="$p"
+done
 [[ -z "$ARG_ERR" ]] || finish ERROR 1 bad-args "$ARG_ERR"
 [[ -n "$REQ" ]] || finish ERROR 1 bad-args "pass the candidate version or dist-tag; see --help"
 SEMVER_RE='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
@@ -177,12 +195,22 @@ step 1 "setup preflight"
 if [[ "$(uname -s 2>/dev/null)" != Linux || "$(uname -m 2>/dev/null)" != x86_64 ]] || ! getconf GNU_LIBC_VERSION 2>/dev/null | grep -q '^glibc '; then
   finish UNVERIFIED 3 unsupported-arch "run on a Linux x86_64 glibc host (the CLI lookup mirrors the SDK's linux-x64 path)"
 fi
-missing=() missing_tools=()
-# ip, bwrap, curl and socat are the harness's and the SDK sandbox's: without them a run would read as UNVERIFIED or
-# INCONCLUSIVE, whose action is to record it.
+missing=() missing_tools=() masked_tools=()
+under() { [[ "$1" == "$2" || "$1" == "$2"/* ]]; }
+real_home="$(cd "$HOME" 2>/dev/null && pwd -P || printf '%s' "$HOME")"
+# PATH for the harness: the caller's, minus anything under the masked $HOME (no shims from a hidden dir).
+HPATH="$(printf '%s\n' "$PATH" | tr ':' '\n' | while IFS= read -r e; do [[ -n "$e" ]] && ! under "$e" "$real_home" && ! under "$e" "$HOME" && printf '%s\n' "$e"; done | paste -sd: -)"
 for t in node npm unshare setsid mount umount timeout git sha256sum df realpath readlink stat awk ip bwrap curl socat; do
   command -v "$t" >/dev/null 2>&1 || missing_tools+=("$t")
 done
+# node, ip, bwrap, curl and socat are the harness's and the SDK sandbox's, so they must be on the harness's own PATH:
+# without them a run would read as UNVERIFIED or INCONCLUSIVE, whose action is to record it.
+for t in node ip bwrap curl socat; do
+  if command -v "$t" >/dev/null 2>&1 && ! PATH="$HPATH" command -v "$t" >/dev/null 2>&1; then masked_tools+=("$t"); fi
+done
+if [[ ${#missing_tools[@]} -eq 0 && ${#masked_tools[@]} -gt 0 ]]; then
+  finish ERROR 1 setup-missing "install ${masked_tools[*]} outside \$HOME: the run masks \$HOME, so a copy there is not visible to the harness"
+fi
 if [[ ${#missing_tools[@]} -gt 0 ]]; then
   say "missing tools: ${missing_tools[*]}"
   finish ERROR 1 setup-missing "install ${missing_tools[*]} (bubblewrap, iproute2, curl and socat are the harness's)"
@@ -216,23 +244,27 @@ fi
 # ---- EXIT trap ----------------------------------------------------------------------------------------------------
 scratch=""
 PRE_HASH=""
-app_hash() {
+app_hash() { # relative paths, so a reader can check the recorded value from another checkout
+  cd "$APP" || return 1
   {
-    printf '%s\0' "$APP/package.json" "$APP/package-lock.json"
-    find "$APP"/node_modules/@anthropic-ai/ -maxdepth 1 -name 'claude-agent-sdk*' -print0 2>/dev/null \
+    printf '%s\0' package.json package-lock.json
+    find node_modules/@anthropic-ai/ -maxdepth 1 -name 'claude-agent-sdk*' -print0 2>/dev/null \
       | xargs -0 -r -I{} find {} -type f -print0
-  } | sort -z | xargs -0 sha256sum 2>&1 | sha256sum | cut -d' ' -f1
+  } | LC_ALL=C sort -z | xargs -0 sha256sum 2>&1 | sha256sum | cut -d' ' -f1
 }
 # Copies the classifier's record from scratch to the requested paths, each through a temp file and a rename. Runs only
 # from on_exit, after the app-mutated check, and only for a run that ended through step 11's final line (CLASSIFIED) with
-# a verdict.json that agrees with it: a classifier that wrote its record and then crashed leaves nothing behind.
+# a verdict.json (always written to scratch) that agrees with it: a classifier that wrote its record and then crashed
+# leaves nothing behind.
 CLASSIFIED=0
-put() { cp -- "$1" "$2.tmp.$$" && mv -fT -- "$2.tmp.$$" "$2"; }
+# --remove-destination: a planted symlink at the temp name is replaced, never written through.
+put() { cp --remove-destination -T -- "$1" "$2.tmp.$$" && mv -fT -- "$2.tmp.$$" "$2"; }
 # shellcheck disable=SC2329  # called from on_exit
 publish() {
-  [[ "$CLASSIFIED" == 1 && "$F_VERDICT" != ERROR ]] || return 0
+  [[ "$CLASSIFIED" == 1 && -n "$F_VERDICT" && "$F_VERDICT" != ERROR ]] || return 0
+  [[ -n "$OUT$MD" ]] || return 0
+  [[ "$(read_json verdict <"$scratch/verdict.json") $(read_json exit <"$scratch/verdict.json")" == "$F_VERDICT $F_EXIT" ]] || return 1
   if [[ -n "$OUT" ]]; then
-    [[ "$(read_json verdict <"$scratch/verdict.json") $(read_json exit <"$scratch/verdict.json")" == "$F_VERDICT $F_EXIT" ]] || return 1
     mkdir -p -- "$(dirname -- "$OUT")" && put "$scratch/verdict.json" "$OUT" || return 1
   fi
   if [[ -n "$MD" ]]; then
@@ -278,6 +310,12 @@ TRAP_ARMED=1
 # ---- 3. app hash, scratch root, protected paths ---------------------------------------------------------------------
 step 3 "hash the app's package files and installed SDK; list the paths to protect"
 PRE_HASH="$(app_hash)"
+# The commit and the dirty flag are read here AND at step 11: a commit made during the run must not be recorded as the
+# measured one. The pathspec is the whole app (the harness imports from scripts, test/helpers, server, lib and infra).
+git_head() { git -C "$APP" rev-parse HEAD 2>/dev/null | grep -xE '[0-9a-f]{40}'; }
+git_clean() { local s; s="$(git -C "$APP" status --porcelain -- . 2>&1)" && [[ -z "$s" ]]; }
+PRE_COMMIT="$(git_head)"
+PRE_DIRTY=true; if git_clean; then PRE_DIRTY=false; fi
 
 # Scratch root: needed now because every npm call runs with a scratch HOME and cache.
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/remeasure-sdk.XXXXXXXX")" || finish ERROR 1 setup-missing "TMPDIR is not writable"
@@ -289,7 +327,6 @@ mkdir -p "$scratch/npm-home" "$scratch/npm-cache" "$scratch/baseline" "$scratch/
 # closed when git cannot list them, when the app's own checkout is missing from the list, or when a listed worktree is
 # not a directory and git did not mark it prunable.
 PROTECTED="$scratch/protected.list"
-under() { [[ "$1" == "$2" || "$1" == "$2"/* ]]; }
 protect_fail() { finish UNVERIFIED 3 containment-unavailable "$1; record UNVERIFIED and file an issue"; }
 own_top="$(git -C "$APP" rev-parse --show-toplevel 2>/dev/null)" || protect_fail "the app is not in a git checkout"
 common="$(git -C "$APP" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || protect_fail "git could not name the common dir"
@@ -301,10 +338,13 @@ flush_wt() {
   [[ -n "$wt" ]] || return 0
   if [[ -d "$wt" ]]; then
     # Canonical: the comparisons below are against physical paths, and git may list a worktree through a symlink.
-    printf '%s\0' "$(cd "$wt" && pwd -P)" >>"$PROTECTED"
-    [[ "$(cd "$wt" && pwd -P)" == "$(cd "$own_top" && pwd -P)" ]] && own_listed=1
+    # One that cannot be entered would be listed as an empty path, which matches everything and is probed nowhere.
+    local real_wt; real_wt="$(cd "$wt" 2>/dev/null && pwd -P)"
+    [[ -n "$real_wt" ]] || protect_fail "git lists a worktree that cannot be entered"
+    printf '%s\0' "$real_wt" >>"$PROTECTED"
+    [[ "$real_wt" == "$(cd "$own_top" && pwd -P)" ]] && own_listed=1
   elif [[ "$wt_prunable" != 1 ]]; then
-    say "worktree: $(redact_text "$wt" | strip_ctl)"
+    say "worktree: $(redact_text "$(printf '%s' "$wt" | strip_ctl)")"
     protect_fail "git lists a worktree that is not a directory and not prunable (named on stderr)"
   fi
   wt="" wt_prunable=0
@@ -319,14 +359,13 @@ done <"$wt_raw"
 flush_wt
 [[ "$own_listed" == 1 ]] || protect_fail "git worktree list does not include the app's own checkout"
 [[ -d "$common" ]] || protect_fail "the git common dir $common is not a directory"
-common="$(cd "$common" && pwd -P)"
+common="$(cd "$common" 2>/dev/null && pwd -P)" && [[ -n "$common" ]] || protect_fail "the git common dir cannot be entered"
 printf '%s\0' "$common" >>"$PROTECTED"
 
-real_home="$(cd "$HOME" 2>/dev/null && pwd -P || printf '%s' "$HOME")"
-inside=""
-under "$scratch" "$real_home" && inside="\$HOME"
-while IFS= read -r -d '' p; do under "$scratch" "$p" && inside="$p"; done <"$PROTECTED"
-if [[ -n "$inside" ]]; then
+inside=0
+if under "$scratch" "$real_home"; then inside=1; fi
+while IFS= read -r -d '' p; do if under "$scratch" "$p"; then inside=1; fi; done <"$PROTECTED"
+if [[ "$inside" == 1 ]]; then
   finish UNVERIFIED 3 scratch-inside-protected-path "set TMPDIR outside \$HOME, every worktree and the git common dir"
 fi
 if under "$APP" "$real_home" || under "$APP_L" "$HOME"; then
@@ -367,15 +406,19 @@ EXIT_JSON="$(read_json exit <"$scratch/baseline.json")"
 SENTINEL="$(read_json sentinel <"$scratch/baseline.json")"
 [[ "$BASE_V" =~ $SEMVER_RE && -n "$BASE_INT_SDK" && -n "$BASE_INT_X64" && "$ARMS_JSON" == '['*']' && "$EXIT_JSON" == '{'*'}' && -n "$SENTINEL" ]] \
   || finish ERROR 1 setup-missing "the classifier's baseline-json did not load; run npm ci in apps/web-platform"
-EXACT="$(npmx view "$PKG@$REQ" version 2>/dev/null | tail -n1)"
-[[ "$EXACT" =~ $SEMVER_RE ]] || finish ERROR 1 bad-version-arg "npm resolved '$REQ' to no single exact version (or the registry did not answer within ${NPM_TIMEOUT_S}s)"
+# A bound that fired is a network answer, never a finding about the package (pipefail carries timeout's code out of a pipe).
+npm_bound() { # rc of an npm call
+  if [[ "$1" == 124 || "$1" == 137 ]]; then finish ERROR 1 install-failed "npm did not answer within ${NPM_TIMEOUT_S}s; re-run"; fi
+}
+EXACT="$(npmx view "$PKG@$REQ" version 2>/dev/null | tail -n1)" || npm_bound $?
+[[ "$EXACT" =~ $SEMVER_RE ]] || finish ERROR 1 bad-version-arg "npm resolved '$REQ' to no single exact version"
 CAND_LABEL="$EXACT"
-X64_V="$(npmx view "$PKG@$EXACT" optionalDependencies --json 2>/dev/null | read_json "$PKG_X64")"
+X64_V="$(npmx view "$PKG@$EXACT" optionalDependencies --json 2>/dev/null | read_json "$PKG_X64")" || npm_bound $?
 [[ "$X64_V" =~ $SEMVER_RE ]] || finish ERROR 1 install-failed "$PKG@$EXACT lists no $PKG_X64 optional dependency"
 say "requested=$REQ exact=$EXACT linux-x64=$X64_V baseline=$BASE_V"
 # The floor's second layer (every transitive dependency) is npm's own min-release-age: an npm that does not know the
 # key warns and ignores it, so it must read the key back as FLOOR_DAYS without that warning.
-mra="$(npmx config get min-release-age --min-release-age="$FLOOR_DAYS" 2>"$scratch/npm-config.err")"
+mra="$(npmx config get min-release-age --min-release-age="$FLOOR_DAYS" 2>"$scratch/npm-config.err")" || npm_bound $?
 if [[ "$mra" != "$FLOOR_DAYS" ]] || grep -qi 'unknown' "$scratch/npm-config.err"; then
   finish ERROR 1 setup-missing "use an npm that honours min-release-age (npm 11.20 does)"
 fi
@@ -387,7 +430,7 @@ clear_at=""
 for pv in "$PKG@$EXACT" "$PKG_X64@$X64_V"; do
   p="${pv%@*}" v="${pv##*@}"
   # time["<exact>"], never created/modified. GNU `date -d ""` is today's midnight, so an empty time is checked first.
-  ts="$(npmx view "$p" time --json 2>/dev/null | read_json "$v")"
+  ts="$(npmx view "$p" time --json 2>/dev/null | read_json "$v")" || npm_bound $?
   [[ -n "$ts" ]] || finish ERROR 1 install-failed "no publish time for $p@$v"
   # GNU date parses natural language, and the registry chooses this string.
   [[ "$ts" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$ ]] || finish ERROR 1 install-failed "unreadable publish time for $p@$v"
@@ -413,9 +456,9 @@ fi
 install_prefix() { # dir version [linux-x64 version]
   local d="$1" v="$2" xv="${3-}"
   (cd "$d" && npmx install --prefix "$d" --ignore-scripts --no-audit --no-fund --save-exact --min-release-age="$FLOOR_DAYS" "$PKG@$v") >"$d/install.log" 2>&1 \
-    || { redact_tail "$d/install.log" 20; finish ERROR 1 install-failed "read the npm output above and re-run"; }
+    || { npm_bound $?; redact_tail "$d/install.log" 20; finish ERROR 1 install-failed "read the npm output above and re-run"; }
   (cd "$d" && npmx audit signatures --prefix "$d") >"$d/audit.log" 2>&1 \
-    || { redact_tail "$d/audit.log" 20; finish REFUSED 3 signature-verification-failed "file a security issue; do not record a finding"; }
+    || { npm_bound $?; redact_tail "$d/audit.log" 20; finish REFUSED 3 signature-verification-failed "file a security issue; do not record a finding"; }
   local got gotx
   got="$(read_json version < "$d/node_modules/$PKG/package.json" 2>/dev/null)"
   [[ "$got" == "$v" && -x "$d/node_modules/$PKG_X64/claude" ]] || finish ERROR 1 version-mismatch "installed $PKG@$(safe_v "$got") in $(basename "$d"), expected $v"
@@ -557,8 +600,6 @@ done
 cd "$app" || fail "cd app"
 exec env -i PATH="$hpath" HOME="$rundir/home" LANG=C.UTF-8 NODE_ENV=test NETNS_SDK_ENTRY="$entry" "$tsx" --tsconfig "$app/tsconfig.json" "$harness" "$rundir/spec.json"
 '
-# PATH for the harness: the caller's, minus anything under the masked $HOME (no shims from a hidden dir).
-HPATH="$(printf '%s\n' "$PATH" | tr ':' '\n' | while IFS= read -r e; do [[ -n "$e" ]] && ! under "$e" "$real_home" && ! under "$e" "$HOME" && printf '%s\n' "$e"; done | paste -sd: -)"
 entry_of() { printf '%s' "$scratch/$1/node_modules/$PKG/sdk.mjs"; }
 run_harness() { # label
   local label="$1" d="$scratch/run-$1"
@@ -597,8 +638,8 @@ for (let i = 0; i < kv.length; i += 2) o[kv[i]] = kv[i + 1];
 require("fs").writeFileSync(out, JSON.stringify(o));
 ' "$ENV_JSON" \
   startedAt "$STARTED_AT" harnessEndedAt "$(date -u +%FT%TZ)" \
-  scriptCommit "$(git -C "$APP" rev-parse HEAD 2>/dev/null | grep -xE '[0-9a-f]{40}')" \
-  scriptDirty "$([[ -z "$(git -C "$APP" status --porcelain -- scripts test/helpers server package.json package-lock.json 2>&1)" ]] && echo false || echo true)" \
+  scriptCommit "$PRE_COMMIT" \
+  scriptDirty "$(if [[ "$PRE_DIRTY" == false && -n "$PRE_COMMIT" && "$(git_head)" == "$PRE_COMMIT" ]] && git_clean; then echo false; else echo true; fi)" \
   appHash "$PRE_HASH" \
   requested "$REQ" exactVersion "$EXACT" linuxX64Version "$X64_V" \
   candidateIntegritySdk "$C_INT_SDK" candidateIntegrityLinuxX64 "$C_INT_X64" \
@@ -611,7 +652,7 @@ cargs=(--baseline "$scratch/run-baseline/stdout" --candidate "$scratch/run-candi
   --baseline-entry "$(entry_of baseline)" --candidate-entry "$(entry_of candidate)"
   --requested "$REQ" --command "$CMD_LINE" --scratch-root "$scratch" --scratch-root "$scratch_l"
   --app-root "$APP" --app-root "$APP_L" --env "$ENV_JSON")
-[[ -n "$OUT" ]] && cargs+=(--out "$scratch/verdict.json")
+cargs+=(--out "$scratch/verdict.json")
 [[ -n "$MD" ]] && cargs+=(--markdown "$scratch/md")
 classifier "${cargs[@]}" > "$scratch/classify.out" 2>"$scratch/classify.err"
 crc=$?

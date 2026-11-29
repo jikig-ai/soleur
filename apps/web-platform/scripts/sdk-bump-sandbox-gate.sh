@@ -134,7 +134,7 @@ if [[ -n "$BASE_TMP" ]]; then
     # present. ADR-278 records why. The version comes from the PR's lockfile: anything but a semver prints as a placeholder.
     remeasure_v="<new-version>"
     if [[ "$agent_sdk_new" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then remeasure_v="$agent_sdk_new"; fi
-    echo "sdk-bump-gate: re-measure the SandboxNetworkAccess allow cache on the new SDK before adopting it: bash apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh ${remeasure_v} --out /var/tmp/remeasure-sdk/verdict.json --markdown /var/tmp/remeasure-sdk (ADR-278, #12906)"
+    echo "sdk-bump-gate: re-measure the SandboxNetworkAccess allow cache on the new SDK before adopting it (ADR-278, #12906): bash apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh ${remeasure_v} --out /var/tmp/remeasure-sdk-${remeasure_v}/verdict.json --markdown /var/tmp/remeasure-sdk-${remeasure_v}"
   fi
   rm -f "$BASE_TMP"
 else

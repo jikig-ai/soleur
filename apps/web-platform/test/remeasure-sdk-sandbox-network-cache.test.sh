@@ -65,10 +65,11 @@ assert_fixture_dir() {
 
 T="$(mktemp -d -t soleur-remeasure.$$.XXXXXXXX)"
 T="$(cd "$T" && pwd -P)"
+RK_TMP="" # the real-kernel row's scratch root, under /tmp
 RK_BASE="" # the real-kernel row's fixture base, outside /tmp (see that row)
 RK_RAN=0
 live_pid=""
-trap '[[ -n "$live_pid" ]] && kill "$live_pid" 2>/dev/null; chmod -R u+w "$T" ${RK_BASE:+"$RK_BASE"} 2>/dev/null; rm -rf "$T" ${RK_BASE:+"$RK_BASE"}' EXIT
+trap '[[ -n "$live_pid" ]] && kill "$live_pid" 2>/dev/null; chmod -R u+w "$T" ${RK_BASE:+"$RK_BASE"} ${RK_TMP:+"$RK_TMP"} 2>/dev/null; rm -rf "$T" ${RK_BASE:+"$RK_BASE"} ${RK_TMP:+"$RK_TMP"}' EXIT
 assert_fixture_dir "$T"
 
 # The stub mount models a read-only mount as chmod a-w, which root ignores: every containment row would then red for that.
@@ -187,6 +188,7 @@ const label = entry.includes("/baseline/") ? "baseline" : entry.includes("/candi
 writeFileSync("$F/cfg/env-" + label + ".json", JSON.stringify({ keys: Object.keys(process.env).sort(), env: process.env, argv: process.argv.slice(2), cwd: process.cwd(), fd99: existsSync("/proc/self/fd/99"), stdin: readlinkSync("/proc/self/fd/0"), fsize: spawnSync("bash", ["-c", "ulimit -f"], { encoding: "utf8" }).stdout.trim() }));
 const spec = JSON.parse(readFileSync(process.argv[2], "utf8"));
 writeFileSync("$F/cfg/spec-" + label + ".json", JSON.stringify(spec));
+process.stderr.write(Buffer.from([0xc2, 0xc2, 0x9b, 0x9b, 0x0a])); // nested C1: one strip pass would leave a new c2 9b
 process.stderr.write("harness stderr ${SENTINEL} \u001b]52;c;zzctl\u0007 \u009b31m home=$F/home\nroots " + spec.scratch + " " + process.cwd() + " " + (existsSync("$F/cfg/extra-stderr") ? readFileSync("$F/cfg/extra-stderr", "utf8").replace("SCRATCH_L", "$F/tmplink" + spec.scratch.slice("$F/tmp".length)) : "") + "\n");
 if (existsSync("$F/cfg/harness-marker")) { process.stderr.write("remeasure-containment: forged by the harness\n"); process.exit(1); }
 if (label === "candidate" && existsSync("$F/cfg/tamper-baseline")) appendFileSync(join(spec.scratch, "../../run-baseline/stdout"), "NETNS_TAMPER\\n");
@@ -259,8 +261,9 @@ case "\$*" in
     printf '{"name":"%s","version":"%s"}\n' "\$X" "\$xv" >"\$t/node_modules/\$X/package.json"
     if [[ "\$v" == "$BASE_V" ]]; then
       is="\$BI_SDK"; ix="\$BI_X64"; [[ -f "\$C/bad-baseline-integrity" ]] && is="sha512-tampered=="; [[ -f "\$C/bad-baseline-integrity-x64" ]] && ix="sha512-tampered=="
-    else is="$CAND_INT_SDK"; ix="$CAND_INT_X64"; [[ -f "\$C/bad-candidate-integrity" ]] && ix="sha512-/home/zz"; fi
+    else is="$CAND_INT_SDK"; ix="$CAND_INT_X64"; [[ -f "\$C/bad-candidate-integrity" ]] && ix="sha512-/home/zz"; [[ -f "\$C/bad-candidate-integrity-sdk" ]] && is="sha512-/home/zz"; fi
     printf '{"packages":{"node_modules/%s":{"integrity":"%s"},"node_modules/%s":{"integrity":"%s"}}}\n' "\$P" "\$is" "\$X" "\$ix" >"\$t/package-lock.json"
+    [[ "\$v" != "$BASE_V" && -f "\$C/commit-midrun" ]] && "$REAL_GIT" -C "$F/repo" -c user.name=f -c user.email=f@example.invalid commit -q --allow-empty -m midrun
     [[ "\$v" != "$BASE_V" && -f "\$C/mutate-lock" ]] && echo " " >>"\$A/package-lock.json"
     [[ "\$v" != "$BASE_V" && -f "\$C/mutate-sdk" ]] && echo "# changed" >>"\$A/node_modules/\$X/claude"
     exit 0 ;;
@@ -291,7 +294,7 @@ STUB
 C="$C"
 case "\$1 \$2 \$3 \$4" in
   "-k 10 600 unshare") [[ -f "\$C/timeout-124" ]] && { shift 3; "\$@"; exit 124; } ;;
-  "-k 10 300 npm") printf 'npm\n' >>"\$C/timeout.log" ;;
+  "-k 10 300 npm") printf 'npm\n' >>"\$C/timeout.log"; [[ -f "\$C/npm-rc-\$5" ]] && exit "\$(cat "\$C/npm-rc-\$5")" ;;
   *) printf 'timeout %s\n' "\$*" >>"\$C/refusals"; exit 64 ;;
 esac
 shift 3
@@ -375,7 +378,7 @@ STUB
   cat >"$F/bin/umount" <<STUB
 #!/usr/bin/env bash
 C="$C"; F="$F"
-case "\${1-}" in /run|/proc|/dev|/tmp|/dev/shm|"\$F/home"|"\$F/homelink"|"\$F/xdg") ok=1 ;; *) ok=0 ;; esac
+case "\${1-}" in /run|/proc|/dev|/tmp|/dev/shm|"\$F/home"|"\$F/homelink"|"\$F/oplink"|"\$F/xdg") ok=1 ;; *) ok=0 ;; esac
 [[ -f "\$C/locked" && \$# -eq 1 && "\$ok" == 1 ]] || { printf 'umount %s\n' "\$*" >>"\$C/refusals"; exit 64; }
 printf '%s\n' "\$1" >>"\$C/umount.log"
 [[ -f "\$C/permit-umount-\${1##*/}" ]] && exit 0
@@ -434,6 +437,14 @@ STUB
   # id: \`id -un\` is the suite's operator; every other form is the real id.
   cat >"$F/bin/id" <<STUB
 #!/usr/bin/env bash
+# With cfg/plant-link, a symlink is planted at the publish temp path, for each ancestor pid (one of them is the script).
+if [[ "\$*" == -un && -f "$C/plant-link" ]]; then
+  p=\$PPID
+  for _ in 1 2 3 4; do
+    ln -sfn "$C/victim" "\$(cat "$C/plant-link").tmp.\$p"; printf '%s\n' "\$(cat "$C/plant-link").tmp.\$p" >>"$C/planted"
+    p="\$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/\$p/status")"
+  done
+fi
 if [[ "\$*" == -un ]]; then echo zzfixtureid; exit 0; fi
 exec "$REAL_ID" "\$@"
 STUB
@@ -450,10 +461,12 @@ run_row() {
   local xdg=(XDG_RUNTIME_DIR="$F/xdg"); [[ -n "${ROW_NO_XDG:-}" ]] && xdg=()
   local who=(USER=zzfixtureuser); [[ -n "${ROW_LOGNAME:-}" ]] && who+=(LOGNAME="$ROW_LOGNAME"); [[ -n "${ROW_NO_USER:-}" ]] && who=()
   [[ -n "${ROW_NODE_OPTIONS:-}" ]] && who+=(NODE_OPTIONS="$ROW_NODE_OPTIONS")
+  # stdin is a regular file, so the harness's /dev/null is the script's doing and not the caller's.
   (if [[ -n "${ROW_FD99:-}" ]]; then exec 99<"$F/cfg/now"; fi
    cd "${ROW_CWD:-$F}" && env -i PATH="${ROW_PATH_EXTRA:+$ROW_PATH_EXTRA:}$F/bin:${ROW_SYSPATH:-/usr/bin:/bin}" HOME="${ROW_HOME:-$F/home}" \
-    TMPDIR="${ROW_TMPDIR:-$F/tmp}" "${xdg[@]}" "${who[@]}" LANG=C.UTF-8 "$REAL_TIMEOUT" -k 5 180 bash "${ROW_SUT:-$sut}" "$@") >"$F/out" 2>"$F/err"
+    TMPDIR="${ROW_TMPDIR:-$F/tmp}" "${xdg[@]}" "${who[@]}" LANG=C.UTF-8 "$REAL_TIMEOUT" -k 5 300 bash "${ROW_SUT:-$sut}" "$@") <"$F/cfg/now" >"$F/out" 2>"$F/err"
   RC=$?
+  if [[ "$RC" == 124 || "$RC" == 137 ]]; then bad "$ROW: TIMEOUT: the row hit its 300 s bound (a wedged run or an overloaded host); no other result of this row means anything"; fi
   local last; last="$(tail -n1 "$F/out")"
   check "$ROW: last stdout line is the REMEASURE line" grep -qE '^REMEASURE verdict=[A-Z-]+ exit=[0-9] reason=[A-Za-z0-9:,-]+ next=.' <<<"$last"
   eq "$ROW: exactly one REMEASURE line" 1 "$(grep -c '^REMEASURE ' "$F/out")"
@@ -554,6 +567,27 @@ eq "caches: JSON env keys (nodeVersion, npmVersion, numeric kernel, os-release I
   "$(node -p 'const e=require(process.argv[1]).env; ["nodeVersion","npmVersion"].filter(k=>e[k]).join(",")+",kernel="+e.kernel+",os="+e.os' "$F/verdict.json")"
 check "caches: the host rows render as code spans" grep -qF -- '- kernel: `6.0.0`' "$F/md/addendum.md"
 
+mkfix; (cd "$F/repo" && git add . && git commit -q -m clean)
+run_row record-clean "$CAND_V" --out "$F/verdict.json"
+rec() { node -p 'const e=require(process.argv[1]).env; e.scriptDirty+" "+(e.scriptCommit===process.argv[2])' "$F/verdict.json" "$1"; }
+eq "record-clean: a committed app is recorded clean at its commit" "false true" "$(rec "$(git -C "$F/repo" rev-parse HEAD)")"
+H1="$(node -p 'require(process.argv[1]).env.appHash' "$F/verdict.json")"
+mkfix; (cd "$F/repo" && git add . && git commit -q -m clean); mkdir "$A/infra"; echo x >"$A/infra/x"
+run_row record-dirty-infra "$CAND_V" --out "$F/verdict.json"
+eq "record-dirty-infra: an uncommitted file anywhere in the app (the harness reads infra/ and lib/ too) is recorded dirty" "true true" "$(rec "$(git -C "$F/repo" rev-parse HEAD)")"
+eq "record-dirty-infra: appHash does not depend on the checkout path" "$H1" "$(node -p 'require(process.argv[1]).env.appHash' "$F/verdict.json")"
+mkfix; (cd "$F/repo" && git add . && git commit -q -m clean); : >"$F/cfg/commit-midrun"; PRE="$(git -C "$F/repo" rev-parse HEAD)"
+run_row record-commit-midrun "$CAND_V" --out "$F/verdict.json"
+eq "record-commit-midrun: a commit made during the run is recorded dirty, at the commit the run started from" "true true" "$(rec "$PRE")"
+check "record-commit-midrun: the commit was made" test "$(git -C "$F/repo" rev-parse HEAD)" != "$PRE"
+mkfix; echo untouched >"$F/cfg/victim"; echo "$F/verdict.json" >"$F/cfg/plant-link"
+run_row planted-temp "$CAND_V" --out "$F/verdict.json"
+eq "planted-temp: exit 0" 0 "$RC"
+eq "planted-temp: the symlink planted at the temp name was replaced, not written through" "untouched regular gone" \
+  "$(cat "$F/cfg/victim") $([[ -f "$F/verdict.json" && ! -L "$F/verdict.json" ]] && echo regular) $(while IFS= read -r l; do [[ -L "$l" ]] || { echo gone; break; }; done <"$F/cfg/planted")"
+mkfix
+run_row record-none "$CAND_V"
+eq "record-none: a run without --out or --markdown publishes nothing and is exit 0" "0 measured" "$RC $(reason)"
 echo "--- classifier wiring: exit 2 and exit 4 pass through with the classifier's reason"
 mkfix; cp "$T/outs/cand-inconclusive" "$F/cfg/out-candidate"
 run_row inconclusive "$CAND_V"
@@ -572,15 +606,16 @@ run_row forged-arm "$CAND_V" --out "$F/verdict.json" --markdown "$F/md"
 eq "forged-arm: an arm name outside ARMS is exit 1 candidate:unknown-arm" "1 ERROR candidate:unknown-arm" "$RC $(verdict) $(reason)"
 check "forged-arm: none of the forged text reached stdout or a record" bash -c '! grep -q "adopt-it" "$0" && [[ ! -e "$1" && ! -e "$2/addendum.md" ]]' "$F/out" "$F/verdict.json" "$F/md"
 # fake_classifier <snippet>: the real module keeps serving baseline-json and table; a classify run executes the snippet
-# with the real argv (`write` is the stdout writer, `out` the --out path).
+# with the real argv (`write` is the stdout writer, `out` and `md` the --out and --markdown paths).
 fake_classifier() {
   local C="$A/scripts/lib/sandbox-network-cache-verdict.ts"
   mv "$C" "$A/scripts/lib/real-verdict.ts"
   cat >"$C" <<FAKE
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { main } from "./real-verdict";
 const argv = process.argv.slice(2);
 const out = argv[argv.indexOf("--out") + 1];
+const md = argv[argv.indexOf("--markdown") + 1];
 const write = (s: string) => process.stdout.write(s);
 if (argv[0]?.startsWith("--")) { $1 }
 else main(argv).then((c) => process.exit(c));
@@ -603,16 +638,55 @@ control-next|write("REMEASURE verdict=CACHES exit=0 reason=measured next=o\\u001
 no-line|process.exit(0);|no REMEASURE line
 crash-after-write|write("REMEASURE verdict=ERROR exit=1 reason=classifier-crash next=x\\n"); process.exit(1);|a crash after the record was written
 ROWS
+mkfix; fake_classifier "writeFileSync(out, JSON.stringify({ verdict: \"ERROR\", exit: 1 })); mkdirSync(md, { recursive: true }); for (const f of [\"addendum.md\", \"issue-comment.md\"]) writeFileSync(md + \"/\" + f, \"x\"); process.exit(1);"
+run_row cls-error-record "$CAND_V" --out "$F/verdict.json" --markdown "$F/md"
+eq "cls-error-record: a record that agrees with the crash is not published either (ERROR: record nothing)" "1 ERROR classifier-crash" "$RC $(verdict) $(reason)"
+check "cls-error-record: nothing was written" test ! -e "$F/verdict.json" -a ! -e "$F/md/addendum.md"
 mkfix; fake_classifier "writeFileSync(out, JSON.stringify({ verdict: \"MIXED\", exit: 0 })); write(\"$GOOD\\n\"); process.exit(0);"
 run_row cls-record-disagrees "$CAND_V" --out "$F/verdict.json"
 eq "cls-record-disagrees: a verdict.json that disagrees with the final line is not published" "1 ERROR publish-failed" "$RC $(verdict) $(reason)"
 check "cls-record-disagrees: nothing was written" test ! -e "$F/verdict.json"
+mkfix; fake_classifier "writeFileSync(out, JSON.stringify({ verdict: \"MIXED\", exit: 0 })); mkdirSync(md, { recursive: true }); for (const f of [\"addendum.md\", \"issue-comment.md\"]) writeFileSync(md + \"/\" + f, \"x\"); write(\"$GOOD\\n\"); process.exit(0);"
+run_row cls-md-disagrees "$CAND_V" --markdown "$F/md"
+eq "cls-md-disagrees: with --markdown alone the drafts of a disagreeing record are not published" "1 ERROR publish-failed" "$RC $(verdict) $(reason)"
+check "cls-md-disagrees: nothing was written" test ! -e "$F/md/addendum.md"
 
 echo "--- arguments"
 mkfix; echo stale >"$F/verdict.json"; mkdir -p "$F/md"; echo stale >"$F/md/addendum.md"
 run_row bad-args-two "$CAND_V" 0.3.326 --out "$F/verdict.json" --markdown "$F/md"
 eq "bad-args-two: exit 1 bad-args" "1 bad-args" "$RC $(reason)"
 check "bad-args-two: the stale record is deleted even though the arguments did not parse" test ! -e "$F/verdict.json" -a ! -e "$F/md/addendum.md"
+# Every named record is deleted whatever is wrong with the arguments, in either order.
+while IFS='|' read -r name args; do
+  mkfix; echo stale >"$F/verdict.json"; echo stale >"$F/b.json"; mkdir -p "$F/md"; echo stale >"$F/md/addendum.md"
+  eval "set -- $args"
+  run_row "args-$name" "$@"
+  eq "args-$name: exit 1 bad-args, no npm call" "1 bad-args 0" "$RC $(reason) $(wc -c <"$F/cfg/npm.log")"
+  for f in verdict.json b.json md/addendum.md; do
+    [[ "$args" == *"/${f%/addendum.md}\""* ]] || continue
+    check "args-$name: the named $f is deleted" test ! -e "$F/$f"
+  done
+done <<'ROWS'
+empty-out-first|"$CAND_V" --out "" --markdown "$F/md"
+empty-md-first|"$CAND_V" --markdown "" --out "$F/verdict.json"
+out-eats-option|"$CAND_V" --out --markdown "$F/md"
+md-eats-option|"$CAND_V" --markdown --out "$F/verdict.json"
+repeated-out|"$CAND_V" --out "$F/verdict.json" --out "$F/b.json"
+repeated-md|"$CAND_V" --markdown "$F/other" --markdown "$F/md"
+equals-form|"$CAND_V" 0.3.326 --out="$F/verdict.json" --markdown="$F/md"
+equals-empty|"$CAND_V" --out= --markdown="$F/md"
+ROWS
+mkfix
+run_row args-equals-ok "$CAND_V" --out="$F/verdict.json"
+eq "args-equals-ok: --out=<path> is the same as --out <path>" "0 $CAND_V" "$RC $(node -p 'require(process.argv[1]).requested' "$F/verdict.json")"
+mkfix; mkdir "$F/rodir"; echo stale >"$F/rodir/v.json"; chmod a-w "$F/rodir"
+run_row args-undeletable "$CAND_V" --out "$F/rodir/v.json"
+chmod u+w "$F/rodir"
+eq "args-undeletable: an earlier record that cannot be deleted is exit 1 bad-args" "1 bad-args" "$RC $(reason)"
+mkfix
+run_row args-control-byte "--${F}/ho"$'\x01'"me/x"
+eq "args-control-byte: control bytes are stripped before redaction, so none can hide a path" "1 bad-args" "$RC $(reason)"
+check "args-control-byte: the home is <home>" grep -q 'next=unknown option --<home>/x' "$F/out"
 mkfix; mkdir -p "$F/outdir"; echo keep >"$F/outdir/verdict.json"
 run_row out-is-dir "$CAND_V" --out "$F/outdir"
 eq "out-is-dir: an --out that is a directory is exit 1 bad-args" "1 bad-args" "$RC $(reason)"
@@ -637,10 +711,17 @@ for tool in ip bwrap curl socat; do
   eq "no-$tool: a missing harness tool is exit 1 setup-missing, never UNVERIFIED" "1 ERROR setup-missing" "$RC $(verdict) $(reason)"
   check "no-$tool: the action is to install it" grep -q "next=install $tool " "$F/out"
 done
+for tool in ip bwrap curl socat; do
+  mkfix; mkdir -p "$F/home/bin"; mv "$F/bin/$tool" "$F/home/bin/$tool"; mv "$SYS/$tool" "$T/held-$tool" 2>/dev/null
+  ROW_PATH_EXTRA="$F/home/bin" ROW_SYSPATH="$SYS" run_row "home-only-$tool" "$CAND_V"
+  mv "$T/held-$tool" "$SYS/$tool" 2>/dev/null
+  eq "home-only-$tool: a harness tool only under the masked HOME is exit 1 setup-missing" "1 ERROR setup-missing" "$RC $(verdict) $(reason)"
+  check "home-only-$tool: the action says where" grep -qF "next=install $tool outside \$HOME" "$F/out"
+done
 mkfix
 ROW_SYSPATH="$SYS" run_row tools-control "$CAND_V"
 eq "tools-control: the same restricted PATH with every tool is exit 0" 0 "$RC"
-mkfix; printf '2cb5233e I--Q---     8 perm 3f030000 %5d %5d user      zzsecret: 24\n' "$(id -u)" "$(id -u)" >>"$F/cfg/proc-keys"
+mkfix; printf '2cb5233e I--Q---     8 perm 3f030000 %5d %5d user      zzsecret: 24\n' "$(id -u)" 65534 >>"$F/cfg/proc-keys"
 run_row keys-held "$CAND_V"
 eq "keys-held: a key of this uid that is not a keyring is exit 3 containment-unavailable" "3 UNVERIFIED containment-unavailable" "$RC $(verdict) $(reason)"
 check "keys-held: no npm call, and the key is not named" bash -c '[[ ! -s "$0" ]] && ! grep -q zzsecret "$1" "$2"' "$F/cfg/npm.log" "$F/out" "$F/err"
@@ -777,8 +858,9 @@ eq "leak-user: the operator's USER in a recorded host row is exit 1 redaction-re
 mkfix; ln -s "$F/home" "$F/homelink"; echo " $F/home/zz" >"$F/cfg/bwrap-suffix"
 ROW_HOME="$F/homelink" run_row leak-home-real "$CAND_V"
 eq "leak-home-real: the physical home is refused when HOME is a symlink to it" "1 redaction-refused:home" "$RC $(reason)"
-mkfix; ln -s "$F/home" "$F/homelink"; echo " $F/homelink/zz" >"$F/cfg/bwrap-suffix"
-ROW_HOME="$F/homelink" run_row leak-home-logical "$CAND_V"
+# The link's name must not start with the physical home's path, or the physical form would match it as a substring.
+mkfix; ln -s "$F/home" "$F/oplink"; echo " $F/oplink/zz" >"$F/cfg/bwrap-suffix"
+ROW_HOME="$F/oplink" run_row leak-home-logical "$CAND_V"
 eq "leak-home-logical: the logical home (a symlink) is refused too" "1 redaction-refused:home" "$RC $(reason)"
 mkfix; echo " zzfixturelogin" >"$F/cfg/bwrap-suffix"
 ROW_LOGNAME=zzfixturelogin run_row leak-logname "$CAND_V"
@@ -800,11 +882,17 @@ mkfix; echo " $A/x" >"$F/cfg/bwrap-suffix"
 run_row app-path-in-record "$CAND_V" --out "$F/verdict.json"
 eq "app-path-in-record: exit 0" 0 "$RC"
 check "app-path-in-record: the app path in a recorded host row is <app>" bash -c 'grep -qF "<app>/x" "$1" && ! grep -qF "$0" "$1"' "$A" "$F/verdict.json"
+mkfix; ln -s "$F/repo" "$F/repolink"; echo " $F/repolink/apps/web-platform/x" >"$F/cfg/bwrap-suffix"
+ROW_SUT="$F/repolink/apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh" run_row app-link-in-record "$CAND_V" --out "$F/verdict.json"
+check "app-link-in-record: the app's logical path in a recorded host row is <app>" bash -c 'grep -qF "<app>/x" "$1" && ! grep -qF "$0" "$1"' "$F/repolink" "$F/verdict.json"
 echo "--- npm floor and the linux-x64 install"
 mkfix; echo 0 >"$F/cfg/npm-mra-value"
 run_row npm-mra-value "$CAND_V"
 eq "npm-mra-value: an npm that reads min-release-age back as another value is exit 1 setup-missing" "1 setup-missing" "$RC $(reason)"
 check "npm-mra-value: no install" no_install
+mkfix; : >"$F/cfg/bad-candidate-integrity-sdk"
+run_row bad-candidate-integrity-sdk "$CAND_V" --out "$F/verdict.json"
+eq "bad-candidate-integrity-sdk: the SDK package's integrity is checked too" "1 install-failed" "$RC $(reason)"
 mkfix; : >"$F/cfg/bad-candidate-integrity"
 run_row bad-candidate-integrity "$CAND_V" --out "$F/verdict.json"
 eq "bad-candidate-integrity: a candidate integrity that is not a sha512 is exit 1 install-failed" "1 install-failed" "$RC $(reason)"
@@ -814,6 +902,19 @@ for ts in "3 years ago" "2020-01-01" "yesterday; x"; do
   run_row "odd-time $ts" "$CAND_V"
   eq "odd-time $ts: a publish time that is not ISO 8601 UTC is exit 1 install-failed" "1 install-failed" "$RC $(reason)"
 done
+for sub in view config install audit; do
+  for rc in 124 137; do
+    mkfix; echo "$rc" >"$F/cfg/npm-rc-$sub"
+    run_row "npm-$rc-$sub" "$CAND_V"
+    eq "npm-$rc-$sub: an npm call that hit its bound is exit 1 install-failed, never a signature verdict" "1 ERROR install-failed" "$RC $(verdict) $(reason)"
+    check "npm-$rc-$sub: the action is to re-run" grep -qF "next=npm did not answer within 300s; re-run" "$F/out"
+  done
+done
+mkfix; : >"$F/cfg/timeout-124"
+"$REAL_NODE" -e 'process.stdout.write("zzbig".repeat(20000)+process.argv[1]+"/zz\ntail-end")' "$F/home" >"$F/cfg/extra-stderr"
+run_row tail-cap "$CAND_V"
+eq "tail-cap: exit 1 harness-crash" "1 harness-crash" "$RC $(reason)"
+check "tail-cap: at most 64 KiB of whole lines is shown: the over-long line is dropped, the rest kept" bash -c 'grep -q "^| tail-end" "$0" && ! grep -q zzbig "$0"' "$F/err"
 mkfix; : >"$F/cfg/install-fail"
 run_row install-fail "$CAND_V"
 eq "install-fail: exit 1 install-failed" "1 install-failed" "$RC $(reason)"
@@ -866,6 +967,7 @@ done
 mkfix; : >"$F/cfg/sock-probe-crash"
 run_row contain-sock-crash "$CAND_V"
 eq "contain-sock-crash: a socket probe whose node crashes (exit 1) is exit 3 containment-unavailable, not refused" "3 containment-unavailable" "$RC $(reason)"
+check "contain-sock-crash: the probe named it" grep -qF "remeasure-containment: the socket probe could not run for " "$F/err"
 check "contain-sock-crash: no harness started" no_harness
 mkfix
 ROW_NODE_OPTIONS="--max-old-space-size=512" run_row contain-sock-env "$CAND_V"
@@ -887,6 +989,11 @@ run_row wt-locked-missing "$CAND_V"
 eq "wt-locked-missing: a listed worktree that is not a dir and not prunable is exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
 check "wt-locked-missing: no npm call" test ! -s "$F/cfg/npm.log"
 check "wt-locked-missing: the final line names no path" bash -c '! tail -n1 "$0" | grep -qF "$1"' "$F/out" "$F/locked"
+mkfix; (cd "$F/repo" && git worktree add -q "$F/shut" -b shut && git worktree lock "$F/shut") && mkdir -p "$F/home/tmp" && chmod 000 "$F/shut"
+ROW_TMPDIR="$F/home/tmp" run_row wt-unenterable "$CAND_V"
+chmod 700 "$F/shut"
+eq "wt-unenterable: a listed worktree that cannot be entered is exit 3 containment-unavailable (never an empty protected path)" "3 containment-unavailable" "$RC $(reason)"
+check "wt-unenterable: it names the reason" grep -q "next=git lists a worktree that cannot be entered" "$F/out"
 mkfix; mkdir "$F/lnk"; (cd "$F/repo" && git worktree add -q "$F/wt-a" -b wta) && mv "$F/wt-a" "$F/lnk/real" && ln -s "$F/lnk/real" "$F/wt-a" && mkdir -p "$F/lnk/real/tmp"
 ROW_TMPDIR="$F/lnk/real/tmp" run_row scratch-in-linked-worktree "$CAND_V"
 eq "scratch-in-linked-worktree: a worktree listed through a symlink still refuses a scratch inside it" "3 scratch-inside-protected-path" "$RC $(reason)"
@@ -1020,7 +1127,9 @@ else
   RK_BASE="$(mktemp -d /var/tmp/soleur-remeasure-rk.XXXXXXXX)"; RK_BASE="$(cd "$RK_BASE" && pwd -P)"
   assert_fixture_dir "$RK_BASE"
   mkfix "$RK_BASE"
-  RK_TMP="$T/rk-tmp"; mkdir -p "$RK_TMP"
+  # Short and under /tmp whatever TMPDIR is: a unix socket path holds 107 bytes, and test-all.sh's TMPDIR is under /var/tmp.
+  RK_TMP="$(mktemp -d /tmp/srk.XXXXXX)"; RK_TMP="$(cd "$RK_TMP" && pwd -P)"
+  assert_fixture_dir "$RK_TMP"
   # Real unshare, mount, umount, setsid and node; npm, uname, getconf, df and timeout stay stubs (no network).
   rm -f "$F/bin/unshare" "$F/bin/mount" "$F/bin/umount" "$F/bin/node" "$F/bin/ls"
   HOST_IPC="$(readlink /proc/self/ns/ipc)"
@@ -1127,7 +1236,7 @@ echo "remeasure-sdk-sandbox-network-cache.test.sh: $PASS passed, $FAIL failed"
 # Anti-vacuity floor: a LOWER BOUND on the assertions that ran (the measured count at the last edit). Reported with printf + exit, not
 # through eq/check, so it does not route through the helpers it backstops. Raise it with a new row. The real-kernel row adds its
 # own 22 only where it ran (a SKIP lowers the floor by exactly that row, never more).
-MIN_ASSERTIONS=$((1195 + ${RK_RAN:-0} * 22))
+MIN_ASSERTIONS=$((1531 + ${RK_RAN:-0} * 22))
 if [[ $((PASS + FAIL)) -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FATAL: anti-vacuity floor: only %s assertions ran, floor is %s\n' "$((PASS + FAIL))" "$MIN_ASSERTIONS" >&2
   exit 1

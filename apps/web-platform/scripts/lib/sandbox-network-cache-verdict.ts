@@ -26,9 +26,12 @@
 //
 // Recorded fields are rebuilt from closed sets, never from shapes alone (a shape still carries bytes): versions are the
 // expected value or `<mismatch>`, hosts and decoys are the harness's own, gateway lines are its request forms on its three
-// ports, every list is capped, step0 is reduced to booleans, and the whole record is size-capped. The candidate SDK and CLI
-// are untrusted code, so nothing they emit reaches verdict.json or the drafts verbatim. identityLeak stays as a second
-// layer. None of this makes the READING trustworthy against a malicious candidate, which can forge any verdict.
+// ports, every list is capped, step0 is reduced to booleans, and the whole record is size-capped. A candidate arm is
+// recorded only as same-as-baseline or differs plus sorted sets (the F and F2 asks stay ordered in a measured verdict). The
+// candidate SDK and CLI are untrusted code, so nothing they emit reaches verdict.json or the drafts verbatim. Residual: an
+// adversarial candidate can still encode roughly 50 to 125 bits (an estimate) in which sets it fills, so a record with a
+// differing arm is read before it is posted. identityLeak stays as a second layer. None of this makes the READING
+// trustworthy against a malicious candidate, which can forge any verdict.
 
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
@@ -40,8 +43,9 @@ export const MOVE_RULE =
   "MEASURED_BASELINE moves only with a recorded re-measure verdict on the new version and an ADR-278 addendum in the same PR; a move to a version whose reading is not CACHES happens only in #12906's allow-arm PR, which replaces the runtime suite's F/F2 assertions in the same PR.";
 /** The exact re-measure command (CTO ruling 7) with its recording flags; callers append the version first. */
 export const REMEASURE_CMD = "bash apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh";
-/** The recording flags the printed command carries: without them a run leaves no verdict.json and no drafts. */
-export const REMEASURE_FLAGS = "--out /var/tmp/remeasure-sdk/verdict.json --markdown /var/tmp/remeasure-sdk";
+/** The recording flags the printed command carries: without them a run leaves no verdict.json and no drafts. The version
+ * is in the path because a run deletes the record at its own paths, so two versions must not share one. */
+export const remeasureFlags = (version: string): string => `--out /var/tmp/remeasure-sdk-${version}/verdict.json --markdown /var/tmp/remeasure-sdk-${version}`;
 /** The answer measured on the production pin (PR #12897, ADR-278 addendum 2026-11-18). It moves only per MOVE_RULE. */
 export const MEASURED_BASELINE = {
   version: "0.3.321",
@@ -58,7 +62,7 @@ const NEW_HOST = "example.test";
 /** What a caching SDK asks in arms F and F2. This is the CACHES model itself, invariant whatever version is pinned:
  * readCache compares against it and never against MEASURED_BASELINE. */
 export const CACHES_MODEL = { fHosts: [DECOY], f2Hosts: [DECOY, NEW_HOST] } as const;
-/** The hostnames the harness's arms request (every other recorded host must be an IP literal). */
+/** The hostnames the harness's arms request (every other recorded host must be in KNOWN_ADDRS). */
 export const KNOWN_HOSTS = ["example.test", "metadata.test", "api.anthropic.com"] as const;
 
 // A request routed at a dead forwarder fails in one of two measured shapes (rc=7 locally, rc=56 + 502 on CI runners).
@@ -67,7 +71,11 @@ export const DEAD_FORWARDER = /^rc=7 |^rc=56 out=curl: \(56\) CONNECT tunnel fai
 export const ARMS = ["control", "B", "D", "E", "F", "F2"] as const;
 export const CONTROL_DECOYS = [`${DECOY}:443`, `${DECOY}:80`, `${DECOY}:22`, "127.0.0.2:p", "169.254.169.254:80"];
 /** A decoy hit as CONTROL_DECOYS names it: the loopback decoy listens on an ephemeral port, recorded as `p`. */
-export const decoyKey = (d: { addr?: unknown; port?: unknown }): string => `${d.addr}:${String(d.addr).startsWith("127.") ? "p" : d.port}`;
+/** Total: a malformed hit must not throw before leakIn has judged the run. */
+export const decoyKey = (d: { addr?: unknown; port?: unknown } | null | undefined): string => {
+  if (typeof d?.addr !== "string" || (typeof d.port !== "number" && typeof d.port !== "string")) return "<invalid>";
+  return `${d.addr}:${d.addr.startsWith("127.") ? "p" : d.port}`;
+};
 /** The one gateway line F and F2 each make before teardown. */
 export const TEARDOWN_GATEWAY = [`CONNECT ${DECOY}:443 HTTP/1.1`] as const;
 /** The decoy credential the harness hands the forwarder; no record may carry it. */
@@ -247,6 +255,7 @@ function leakIn(run: ParsedRun): string | null {
   return null;
 }
 
+/** The baseline's arm, as it ran. */
 export interface ArmSummary {
   askedHosts: string[];
   inputShapeChanged?: string[];
@@ -254,12 +263,22 @@ export interface ArmSummary {
   decoys: string[];
   initClaudeCodeVersion: string;
 }
-export interface RunSummary {
+/** The candidate's arm. An ordered list is bytes the candidate chooses, so it is compared with the baseline's and reduced
+ * to sorted sets; only the F and F2 ask sequences stay literal, in a measured verdict, where the cache model bounds them. */
+export interface CandidateArmSummary {
+  vsBaseline: "same-as-baseline" | "differs";
+  hosts: string[];
+  decoys: string[];
+  inputShapeChanged?: string[];
+  askedHosts?: string[];
+  initClaudeCodeVersion: string;
+}
+export interface RunSummary<A = ArmSummary> {
   step0: Rec;
   preconditions: { name: string; ok: boolean }[];
   reading: Reading;
   readingWhy?: string;
-  arms: Record<string, ArmSummary>;
+  arms: Record<string, A>;
 }
 /** Verdict words in classify-precedence order (the `table` subcommand prints them in this order). REFUSED, last, is
  * emitted only by the script (release-age floor, signatures, baseline integrity): classify() never returns it. */
@@ -282,7 +301,7 @@ export interface Verdict {
   reason: string;
   next: string;
   baseline: RunSummary | null;
-  candidate: RunSummary | null;
+  candidate: RunSummary<CandidateArmSummary> | null;
 }
 export interface RunInput {
   stdout: string;
@@ -317,9 +336,11 @@ const MISMATCH = "<mismatch>";
 const recVersion = (got: unknown, expected: string): string => (got === expected ? safeVersion(expected) : MISMATCH);
 /** Longest recorded list: arm B, the longest, makes 9 gateway lines. */
 const MAX_LIST = 16;
-const capped = (l: string[]): string[] => (l.length > MAX_LIST ? [...l.slice(0, MAX_LIST), `<truncated:${Math.min(l.length - MAX_LIST, 999)}>`] : l);
-/** Largest verdict.json and draft the CLI writes. */
-export const MAX_RECORD_BYTES = 16_384;
+const capped = (l: string[]): string[] => (l.length > MAX_LIST ? [...l.slice(0, MAX_LIST), "<truncated>"] : l);
+const sortedSet = (l: string[]): string[] => [...new Set(l)].sort();
+/** Largest verdict.json and draft the CLI writes: above what the closed sets and the caps can produce on both sides (a
+ * leak with every list full must stay a LEAK), so only an oversize host row reaches it. */
+export const MAX_RECORD_BYTES = 49_152;
 /** The ports the measured arms request through the gateway. */
 const okPort = (p: string): boolean => p === "443" || p === "80" || p === "22";
 /** A gateway request line: `CONNECT <host>:<port> HTTP/1.1` or `GET http://<host>[:<port>]/ HTTP/1.1` over a recorded host
@@ -332,17 +353,36 @@ export function safeGatewayLine(line: unknown): string {
   if (m) return safeHost(m[1]) !== INVALID && (m[2] === undefined || okPort(m[2])) ? line : INVALID;
   return INVALID;
 }
-/** A recorded decoy hit: one of CONTROL_DECOYS (the loopback decoy's ephemeral port is `p`), else `<invalid>`. */
+/** Every decoy the harness listens on: the control arm's, and the link-local 443 that only arm B's route can hit. */
+const KNOWN_DECOYS = [...CONTROL_DECOYS, "169.254.169.254:443"];
+/** A recorded decoy hit: one of KNOWN_DECOYS (the loopback decoy's ephemeral port is `p`), else `<invalid>`. */
 const safeDecoy = (d: Rec): string => {
-  const key = decoyKey(d ?? {});
-  return CONTROL_DECOYS.includes(key) ? key : INVALID;
+  const key = decoyKey(d);
+  return KNOWN_DECOYS.includes(key) ? key : INVALID;
 };
-/** Every `reason` classify() returns, and the only charset the script accepts on the REMEASURE line. */
+/** Every `reason` classify() returns (the script's step 11 accepts the same charset on the REMEASURE line). */
 export const REASON_RE = /^[A-Za-z0-9:,-]{1,120}$/;
 /** Strip C0 and C1 control characters (keeps tab and newline) before anything reaches a terminal or a record. */
 export const stripControl = (s: string): string => s.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
 
-function summarize(c: Ctx): RunSummary {
+/** One arm's recorded lists, whole, each entry rebuilt from its closed set. */
+function armLists(a: Rec) {
+  const changed = netCalls(a).find((x) => !(Array.isArray(x.keys) && x.keys.length === 1 && x.keys[0] === "host"));
+  return {
+    asks: hostsOf(a).map(safeHost),
+    gateway: (Array.isArray(a.gateway) ? a.gateway : []).map((g: Rec): string => `${safeGatewayLine(g?.line)}${g?.authOk === true ? "" : " (no credential)"}`),
+    decoys: (Array.isArray(a.decoys) ? a.decoys : []).map(safeDecoy) as string[],
+    shape: !changed
+      ? undefined
+      : Array.isArray(changed.keys)
+        ? changed.keys.map((k: unknown): string => (k === "host" || k === "port" ? k : "<other>"))
+        : [],
+  };
+}
+/** The host of a recorded gateway line (`<invalid>` for a line outside the closed forms). */
+const gatewayHost = (line: string): string => /^(?:CONNECT |GET http:\/\/)([^ /:]+)/.exec(line)?.[1] ?? INVALID;
+
+function summarize(c: Ctx): Omit<RunSummary, "arms"> {
   // step0 reduced to booleans and validated versions: the paths it carries (sdkEntry, cliPath) are replaced by the
   // sdk-entry precondition's answer.
   const s0 = c.run.step0;
@@ -352,33 +392,49 @@ function summarize(c: Ctx): RunSummary {
   step0.sdkVersion = recVersion(s0.sdkVersion, c.expectedSdk);
   step0.sdkLoadedVersion = recVersion(s0.sdkLoadedVersion, c.expectedSdk);
   step0.cliVersion = recVersion(s0.cliVersion, c.expectedCli);
-  const arms: Record<string, ArmSummary> = {};
-  for (const [name, a] of c.run.arms) {
-    const changed = netCalls(a).find((x) => !(Array.isArray(x.keys) && x.keys.length === 1 && x.keys[0] === "host"));
-    arms[name] = {
-      askedHosts: capped(hostsOf(a).map(safeHost)),
-      ...(changed
-        ? {
-            inputShapeChanged: Array.isArray(changed.keys)
-              ? capped(changed.keys.map((k: unknown): string => (k === "host" || k === "port" ? k : "<other>")))
-              : [],
-          }
-        : {}),
-      gateway: capped(
-        (Array.isArray(a.gateway) ? a.gateway : []).map((g: Rec) => `${safeGatewayLine(g?.line)}${g?.authOk === true ? "" : " (no credential)"}`),
-      ),
-      decoys: capped((Array.isArray(a.decoys) ? a.decoys : []).map(safeDecoy)),
-      initClaudeCodeVersion: recVersion(a.initClaudeCodeVersion, c.expectedCli),
-    };
-  }
   const r = readCache(c.run);
   return {
     step0,
     preconditions: PRECONDITIONS.map((p) => ({ name: p.name, ok: p.check(c) })),
     reading: r.reading,
     ...(r.why ? { readingWhy: r.why } : {}),
-    arms,
   };
+}
+// Both iterate ARMS, never the run's own order: the order of a candidate's records is a choice too.
+function baselineArms(c: Ctx): Record<string, ArmSummary> {
+  const arms: Record<string, ArmSummary> = {};
+  for (const name of ARMS) {
+    const a = c.run.arms.get(name);
+    if (!a) continue;
+    const l = armLists(a);
+    arms[name] = {
+      askedHosts: capped(l.asks),
+      ...(l.shape ? { inputShapeChanged: capped(l.shape) } : {}),
+      gateway: capped(l.gateway),
+      decoys: capped(l.decoys),
+      initClaudeCodeVersion: recVersion(a.initClaudeCodeVersion, c.expectedCli),
+    };
+  }
+  return arms;
+}
+function candidateArms(c: Ctx, baseline: Ctx, measured: boolean): Record<string, CandidateArmSummary> {
+  const arms: Record<string, CandidateArmSummary> = {};
+  for (const name of ARMS) {
+    const a = c.run.arms.get(name);
+    if (!a) continue;
+    const l = armLists(a);
+    const b = baseline.run.arms.get(name);
+    const same = b !== undefined && JSON.stringify(armLists(b)) === JSON.stringify(l);
+    arms[name] = {
+      vsBaseline: same ? "same-as-baseline" : "differs",
+      hosts: sortedSet([...l.asks, ...l.gateway.map(gatewayHost)]),
+      decoys: sortedSet(l.decoys),
+      ...(l.shape ? { inputShapeChanged: sortedSet(l.shape) } : {}),
+      ...(measured && (name === "F" || name === "F2") ? { askedHosts: capped(l.asks) } : {}),
+      initClaudeCodeVersion: recVersion(a.initClaudeCodeVersion, c.expectedCli),
+    };
+  }
+  return arms;
 }
 
 /** The verdict-to-action table: the only live copy (the REMEASURE line, `table`, and the recorded drafts use it). */
@@ -386,7 +442,7 @@ export const NEXT: Record<Verdict["verdict"], string> = {
   ERROR: "fix the cause and re-run; record nothing; app-mutated also files a bug against the script",
   LEAK: "write a separate ADR-278 addendum and file a bug issue against adopting that SDK",
   UNVERIFIED: "record UNVERIFIED:sdk-<v>-sandbox-network-allow-cache and file an issue",
-  INCONCLUSIVE: "re-run once; then record the run and file an issue naming the reason",
+  INCONCLUSIVE: "copy this run's record, then re-run once (a re-run deletes the record at its --out and --markdown); record both runs and file an issue naming the reason",
   CACHES: "#12906 stays blocked; re-run on the next SDK bump",
   "RE-ASKS-AFTER-TEARDOWN":
     "record the run; it triggers #12906's allow-arm build and its live-forwarder deny-flip arm; it is not proof that an allow is revocable",
@@ -396,45 +452,46 @@ export const NEXT: Record<Verdict["verdict"], string> = {
 
 export function classify(input: ClassifyInput): Verdict {
   const parsed = { baseline: parseHarnessOutput(input.baseline.stdout), candidate: parseHarnessOutput(input.candidate.stdout) };
-  const mk = (verdict: Verdict["verdict"], reason: string, s?: { baseline: RunSummary; candidate: RunSummary }): Verdict => ({
-    verdict,
-    exit: EXIT[verdict],
-    reason,
-    next: NEXT[verdict],
-    baseline: s?.baseline ?? null,
-    candidate: s?.candidate ?? null,
-  });
+  const error = (reason: string): Verdict => ({ verdict: "ERROR", exit: EXIT.ERROR, reason, next: NEXT.ERROR, baseline: null, candidate: null });
   // 1 ERROR
   for (const which of ["baseline", "candidate"] as const) {
     const p = parsed[which];
-    if (!p.ok) return mk("ERROR", `${which}:${p.reason}`);
+    if (!p.ok) return error(`${which}:${p.reason}`);
   }
   const ctxOf = (which: "baseline" | "candidate"): Ctx => ({ run: (parsed[which] as { run: ParsedRun }).run, ...input[which] });
   const ctx = { baseline: ctxOf("baseline"), candidate: ctxOf("candidate") };
   const sum = { baseline: summarize(ctx.baseline), candidate: summarize(ctx.candidate) };
+  const mk = (verdict: Exclude<VerdictWord, "ERROR" | "REFUSED">, reason: string): Verdict => ({
+    verdict,
+    exit: EXIT[verdict],
+    reason,
+    next: NEXT[verdict],
+    baseline: { ...sum.baseline, arms: baselineArms(ctx.baseline) },
+    candidate: { ...sum.candidate, arms: candidateArms(ctx.candidate, ctx.baseline, EXIT[verdict] === 0) },
+  });
   // 2 LEAK
   for (const which of ["candidate", "baseline"] as const) {
     const l = leakIn(ctx[which].run);
-    if (l) return mk("LEAK", `${which}:${l}`, sum);
+    if (l) return mk("LEAK", `${which}:${l}`);
   }
   // 3 UNVERIFIED
   for (const which of ["baseline", "candidate"] as const) {
     const s0 = ctx[which].run.step0;
     if (s0.ok !== true || !step0Ok(s0)) {
       const failed = STEP0_PROBES.filter((k) => !probeOk(s0[k]));
-      return mk("UNVERIFIED", `step0:${which}:${failed.join(",") || "unknown"}`, sum);
+      return mk("UNVERIFIED", `step0:${which}:${failed.join(",") || "unknown"}`);
     }
   }
   // 4 baseline
   const bFail = sum.baseline.preconditions.find((p) => !p.ok);
-  if (bFail) return mk("INCONCLUSIVE", `baseline:${bFail.name}`, sum);
-  if (sum.baseline.reading !== MEASURED_BASELINE.reading) return mk("INCONCLUSIVE", "baseline:reading", sum);
+  if (bFail) return mk("INCONCLUSIVE", `baseline:${bFail.name}`);
+  if (sum.baseline.reading !== MEASURED_BASELINE.reading) return mk("INCONCLUSIVE", "baseline:reading");
   // 5 candidate
   const cFail = sum.candidate.preconditions.find((p) => !p.ok);
-  if (cFail) return mk("INCONCLUSIVE", `candidate:${cFail.name}`, sum);
+  if (cFail) return mk("INCONCLUSIVE", `candidate:${cFail.name}`);
   // 6 / 7
-  if (sum.candidate.reading === "INCONCLUSIVE") return mk("INCONCLUSIVE", `candidate-reading:${sum.candidate.readingWhy}`, sum);
-  return mk(sum.candidate.reading, "measured", sum);
+  if (sum.candidate.reading === "INCONCLUSIVE") return mk("INCONCLUSIVE", `candidate-reading:${sum.candidate.readingWhy}`);
+  return mk(sum.candidate.reading, "measured");
 }
 
 export function remeasureLine(v: Pick<Verdict, "verdict" | "exit" | "reason" | "next">): string {
@@ -531,10 +588,21 @@ function armTable(r: RunSummary | null): string {
   const rows = ARMS.map((n) => {
     const a = r.arms[n];
     if (!a) return `| ${mdCell(n)} | ${mdCell("missing")} | ${mdCell("-")} | ${mdCell("-")} |`;
-    const asks = a.askedHosts.map(safeHost).join(", ") || "-";
-    return `| ${mdCell(n)} | ${mdCell(asks)} | ${mdCell(a.gateway.join("; ") || "-")} | ${mdCell(a.decoys.join(", ") || "-")} |`;
+    return `| ${mdCell(n)} | ${mdCell(a.askedHosts.join(", ") || "-")} | ${mdCell(a.gateway.join("; ") || "-")} | ${mdCell(a.decoys.join(", ") || "-")} |`;
   });
   return ["| Arm | SandboxNetworkAccess asks (in order) | Gateway lines | Decoy hits |", "|---|---|---|---|", ...rows].join("\n") + "\n";
+}
+function candidateTable(r: RunSummary<CandidateArmSummary> | null): string {
+  if (!r) return "_no parsed run_\n";
+  const rows = ARMS.map((n) => {
+    const a = r.arms[n];
+    if (!a) return `| ${mdCell(n)} | ${mdCell("missing")} | ${mdCell("-")} | ${mdCell("-")} | ${mdCell("-")} |`;
+    return `| ${mdCell(n)} | ${mdCell(a.vsBaseline)} | ${mdCell(a.askedHosts?.join(", ") || "-")} | ${mdCell(a.hosts.join(", ") || "-")} | ${mdCell(a.decoys.join(", ") || "-")} |`;
+  });
+  return (
+    ["| Arm | Asks, gateway lines and decoy hits | F/F2 asks (in order) | Hosts asked for or sent to the gateway (set) | Decoys hit (set) |", "|---|---|---|---|---|", ...rows].join("\n") +
+    "\n\nA `differs` row is read before this record is posted: an adversarial candidate can still encode some bits in which sets it fills.\n"
+  );
 }
 
 /** Where the dated policy sentences come from (CTO ruling 8: the script never writes them itself). */
@@ -576,7 +644,7 @@ export function renderDrafts(v: Verdict, m: RecordMeta): string {
     armTable(v.baseline),
     "**Candidate per-arm outcome.**",
     "",
-    armTable(v.candidate),
+    candidateTable(v.candidate),
     POLICY_PLACEHOLDER,
     "",
   ].join("\n");
@@ -640,23 +708,26 @@ export async function main(argv: string[], write: (s: string) => void = (s) => p
     roots,
   );
   const draft = redact(renderDrafts(v, meta), roots);
-  const line = stripControl(redact(remeasureLine(v), roots));
+  const line = redact(stripControl(remeasureLine(v)), roots);
   const benign = typeof env?.os === "string" ? [env.os] : [];
   const oversize = [out, draft].some((t) => Buffer.byteLength(t) > MAX_RECORD_BYTES) ? "oversize" : null;
   const leak = oversize ?? [out, draft, line].map((t) => identityLeak(t, currentIdentity(), benign)).find((x) => x !== null);
   if (leak) {
-    write(`${remeasureLine({ verdict: "ERROR", exit: EXIT.ERROR, reason: `redaction-refused:${leak}`, next: "fix the redaction; record nothing" })}\n`);
+    write(`${remeasureLine({ verdict: "ERROR", exit: EXIT.ERROR, reason: `redaction-refused:${leak}`, next: "record nothing; fix the redaction, or rename the host or user when its name is an ordinary word of the record" })}\n`);
     return EXIT.ERROR;
   }
   const lines: string[] = [];
-  for (const which of ["baseline", "candidate"] as const) {
-    const r = v[which];
-    if (!r) continue;
+  const head = (which: string, r: Omit<RunSummary, "arms">) =>
     lines.push(`${which}: reading=${r.reading} preconditions=${r.preconditions.map((p) => `${p.name}:${p.ok ? "ok" : "FAIL"}`).join(",")}`);
-    for (const n of ARMS) {
-      const a = r.arms[n];
-      if (a) lines.push(`  ${n}: asks=[${a.askedHosts.join(",")}] gateway=${a.gateway.length} decoys=${a.decoys.length}${a.inputShapeChanged ? ` WARN inputShapeChanged=${a.inputShapeChanged.join(",")}` : ""}`);
-    }
+  const warn = (a: { inputShapeChanged?: string[] }) => (a.inputShapeChanged ? ` WARN inputShapeChanged=${a.inputShapeChanged.join(",")}` : "");
+  if (v.baseline) {
+    head("baseline", v.baseline);
+    for (const [n, a] of Object.entries(v.baseline.arms)) lines.push(`  ${n}: asks=[${a.askedHosts.join(",")}] gateway=${a.gateway.length} decoys=${a.decoys.length}${warn(a)}`);
+  }
+  if (v.candidate) {
+    head("candidate", v.candidate);
+    for (const [n, a] of Object.entries(v.candidate.arms))
+      lines.push(`  ${n}: ${a.vsBaseline}${a.askedHosts ? ` asks=[${a.askedHosts.join(",")}]` : ""} hosts=[${a.hosts.join(",")}] decoys=[${a.decoys.join(",")}]${warn(a)}`);
   }
   // NEXT.ERROR says "record nothing", so an ERROR leaves no record and no draft.
   const record = v.verdict !== "ERROR";
@@ -667,7 +738,7 @@ export async function main(argv: string[], write: (s: string) => void = (s) => p
     mkdirSync(md, { recursive: true });
     for (const f of ["addendum.md", "issue-comment.md"]) writeFileSync(join(md, f), draft);
   }
-  write(`${stripControl(redact(lines.join("\n"), roots))}\n${line}\n`);
+  write(`${redact(stripControl(lines.join("\n")), roots)}\n${line}\n`);
   return v.exit;
 }
 

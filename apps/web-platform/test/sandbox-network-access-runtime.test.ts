@@ -32,7 +32,7 @@ import {
   MEASURED_BASELINE,
   MOVE_RULE,
   REMEASURE_CMD,
-  REMEASURE_FLAGS,
+  remeasureFlags,
   TEARDOWN_GATEWAY,
   parseHarnessOutput,
   result,
@@ -142,7 +142,7 @@ describe("installed SDK matches the measured one (CTO T16)", () => {
     const pkg = JSON.parse(readFileSync(join(APP_ROOT, "node_modules", "@anthropic-ai", "claude-agent-sdk", "package.json"), "utf8"));
     expect(
       pkg.version,
-      `The SDK changed: installed ${pkg.version}, measured ${MEASURED_ON_SDK}. Run \`${REMEASURE_CMD} ${pkg.version} ${REMEASURE_FLAGS}\` ` +
+      `The SDK changed: installed ${pkg.version}, measured ${MEASURED_ON_SDK}. Run \`${REMEASURE_CMD} ${pkg.version} ${remeasureFlags(pkg.version)}\` ` +
         "(it installs both into scratch dirs and measures them side by side) and record the result in ADR-278. " +
         "MEASURED_BASELINE is in scripts/lib/sandbox-network-cache-verdict.ts: version, reading and integrity move together " +
         "(integrity is verdict.json's env.candidateIntegritySdk and env.candidateIntegrityLinuxX64, or the bumped package-lock.json). " +

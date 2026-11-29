@@ -78,12 +78,18 @@ export async function loadedSdkVersion(query: Query): Promise<string | null> {
     });
     const v = process.env[KEY] ?? null;
     // Drain the failed query so its rejection is handled; bounded, because an SDK could return an iterator that never ends.
+    // The timer stays referenced: nothing else keeps the event loop alive here, and an unreferenced one would end the
+    // process with no STEP0 in exactly the case it bounds.
+    let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
       (async () => {
         for await (const _ of q as AsyncIterable<unknown>);
       })().catch(() => undefined),
-      new Promise((r) => setTimeout(r, 5_000).unref()),
+      new Promise((r) => {
+        timer = setTimeout(r, 5_000);
+      }),
     ]);
+    clearTimeout(timer);
     return v;
   } catch {
     return process.env[KEY] ?? null;
