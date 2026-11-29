@@ -291,7 +291,7 @@ Pre-merge:
 - [x] AC4: `bash .claude/hooks/grep-q-pipe-guard.test.sh` passes (row-count pin included), `bash -n` is clean on the three files, and `shellcheck` reports no new finding on the script.
 - [x] AC5: `git grep -nE "console[^|]*<<<\\$'[^']*\\\\n" -- ':!knowledge-base' ':!apps/web-platform/infra/verify-tunnel-ingress-origin-infradir.test.sh'` returns nothing (one hit before the edit: the bug; the suite is excluded because its M1 mutant restores that text), and the sweep list in Research Insights still holds at HEAD.
 - [x] AC6: the diff outside `knowledge-base/` is exactly the three files above, and the script's hunk is confined to the "Expected origins" block.
-- [x] AC7: PR #13155 body carries `Closes #13149`, `Ref #9421`, `Ref #12008`, the plan link, a `## Changelog` section and a statement that the merge can cut an app release and deploy (D7). Red Infra Validation from the inngest pin date ratchet (#12787) is pre-existing and not folded in. The #12931 merge hold in `session-state.md` is re-read before marking ready, arming auto-merge or queueing.
+- [x] AC7: PR #13155 body carries `Closes #13149`, `Ref #9421`, `Ref #12008`, the plan link, a `## Changelog` section and a statement that the merge can cut an app release and deploy (D7). Red Infra Validation from the inngest pin date ratchet (#12787) is pre-existing and not folded in. The #12931 merge hold in `session-state.md` was re-read on 2026-11-29 when the body was written; the re-read before arming is AC7b.
 
 Post-merge (read-only):
 
@@ -300,6 +300,7 @@ Post-merge (read-only):
 > apply-deploy-pipeline-fix path). AC8 below is replaced by AC8b; the skipped SSH stage is delivered by the #12931 step 6
 > reopen, not by this merge.
 
+- [ ] AC7b: the #12931 merge hold is re-read before arming auto-merge or queueing.
 - [ ] AC8b: the push-triggered apply run for the merge SHA shows preflight only, every apply job skipped by the token. The live pass of the fixed script is the #12931 step 5 gate (run from main by that epic's session).
 - [ ] AC8: the push-triggered apply run for the merge SHA is found with `gh run list --workflow apply-web-platform-infra.yml --event push --commit <merge-sha>` and read with `gh run view <id> --log`: the verify step concludes success with its three `ok: live ...` lines, and the SSH-provisioned apply step ran (or its skip cause is named). A failure at a later check of the same script (for example `SOLEUR_TUNNEL_VERIFY cause=...`) is a different defect: file it and report it. A repeat of "could not resolve" reopens #13149. No dispatch, no SSH, no secret read.
 

@@ -15,7 +15,7 @@ pr: 13155
 `verify-tunnel-ingress-origin.sh` piped two expressions to one `terraform console`, which prints only the last result, so the
 check could not pass. The doubles printed both answers, so the suites were green. The fix (one `jsonencode` tuple) went through
 thirteen seats with no P1. The fix round then added mutant M12, whose python snippet contained the literal
-`doppler run --preserve-env …`. `test-trio-baseline-census.sh` reads every tracked file and counts that text as a credential
+`doppler run --preserve-env …`. `test-trio-baseline-census.sh` reads the code files in the tree and counts that text as a credential
 read, so the infradir suite became an unbaselined reader of three credentials. The changed suite was green; the census, run
 one commit earlier, was green; only the affected gate saw it.
 
@@ -30,8 +30,8 @@ one commit earlier, was green; only the affected gate saw it.
 
 A text added to prove a guard is input to every other guard that reads the tree. Before a fix commit is pushed, run the cheap
 name-keyed whole-tree guards over the files it changed: trio census, the `"web-1"` and `10.0.1.10` literal ceilings
-(`web-hosts-generic.test.sh`), `grep-q-pipe-guard.test.sh`, `guard-vacuity-floor.test.sh`, argv sweep. Draft CI does not run
-them. Two smaller ones: terraform prints its warnings on **stdout**, so a whole-answer equality check must say so (R4 pins it);
+(`web-hosts-generic.test.sh`), `grep-q-pipe-guard.test.sh`, `guard-vacuity-floor.test.sh`, argv sweep. Draft CI
+skips them, except `web-hosts-generic.test.sh`, which Infra Validation runs. Two smaller ones: terraform prints its warnings on **stdout**, so a whole-answer equality check must say so (R4 pins it);
 and `HOME` pointed at a scratch directory breaks a mise-shimmed terraform.
 
 ## Session Errors
