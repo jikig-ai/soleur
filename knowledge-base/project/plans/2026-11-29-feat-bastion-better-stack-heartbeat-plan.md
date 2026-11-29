@@ -294,6 +294,11 @@ Agents post under the same login, so a comment alone is not that. Keep #13154 **
 ready-PR rule arms auto-merge. Pre-queue: merge main, re-run CI, confirm no bastion plan is in flight, and re-date
 `arming_pending.expires` if the merge has slipped past early February 2027.
 
+## Operator Holds
+
+- Hold: no change under `apps/web-platform/infra/**` merges until the #12931 Phase 3 step 6 reopen, or the owner's typed
+  lift naming #13154 (evaluated by hand with H1 and H2 of "Merge Hold" above; no gate kind covers it)
+
 ## Delivery after merge (not part of this PR)
 
 | # | Act | Class |
