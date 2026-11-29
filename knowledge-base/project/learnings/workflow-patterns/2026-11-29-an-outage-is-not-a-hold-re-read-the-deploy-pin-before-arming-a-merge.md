@@ -23,8 +23,8 @@ behind the push run in the per-sha concurrency group and then proceeded:
 | 1 | 2026-11-28T23:43:14Z | cancelled. `migrate` had succeeded (23:51:50Z, migrations 187 and 188, additive against the schema before 187; 188 recreates the function 187 adds); `verify-migrations`, `deploy`, `live-verify` and `verify-peer-deploy` were cancelled (23:51:50Z to 23:51:51Z) |
 | 2 | 2026-11-29T00:19:09Z | re-run by the operator account; `deploy` succeeded at 00:21:03Z, run concluded success at 00:22:27Z |
 
-Run and job values read from the GitHub API at 2026-11-29T00:54Z (the API does not name who cancelled attempt 1). `app.soleur.ai/health` at the same time: `7d736b7e59`,
-v0.415.1, `status: ok`. An earlier reading that night, between the two attempts, still showed `43234154a2`, v0.415.0.
+Run and job values read from the GitHub API at 2026-11-29T00:54Z (the API does not name who cancelled attempt 1).
+`app.soleur.ai/health` at the same time: `7d736b7e59`, v0.415.1, `status: ok`. An earlier reading that night, between the two attempts, still showed `43234154a2`, v0.415.0.
 So a brief written between the attempts ("the deploy never ran") was true when written and false an hour later.
 
 ## Why the premise was stale
