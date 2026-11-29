@@ -30,6 +30,7 @@ soleur:plan, soleur:deepen-plan, soleur:engineering:cto, learnings-researcher, t
 
 - Phase: review, held before any seat. Remaining: land #13101 in its own session, then rebase, scan, review panel, QA, compound, ship.
 - review-scan-gate.sh: two full-list runs SIGKILL (137), no receipt; one run under a 500 s timeout of mine, `refuse`. Consistent with #13098. Ruling D4 in decision-challenges.md. #13121 is merged; #13101 is an open draft.
+- 2026-11-29 18:28Z+1: #13101 merged as c30d64e345; rebased, stub hunk ported to argv-bearer-sweep/01-controls-stages-2-4-s2a-backup.sh (driver unchanged, EXPECTED_TESTS 833); hold spent, pending an ok receipt on this head.
 - Until a full-list `ok` receipt: draft only, no seats, no review trailer, no ready, no merge. Void if the owner types a go naming the exemption, or #13101 closes or changes its semantics.
 - The trio census reds on expiring tier-a rows from 2026-12-01 (#13102); a miss needs a ruled `Re-date:` first.
 - Affected gate: no verdict on either run (first: 148 suites unaccounted, kills; second: stopped by me at 20 min, superseded by the rebase). Owed on the rebased head.
