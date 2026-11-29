@@ -66,6 +66,11 @@ still the latest release. Stale: the silencing claim and the version scope (belo
 | F10 | `gh pr view` prints nothing for merged or closed PRs | source; merged measured |
 | F9 | Not GitHub Enterprise Server or tenancy hosts | `SupportedHost` in `pkg/cmd/event/client/client.go`; source only, optional in copy |
 
+> **Corrected at work time, 2026-11-29 (fact-checker):** F1's "before stdout" holds for `pr view`, `run view` and
+> `run watch` only; `gh api` and `pr create` print the hint after the output. F8's "three of four branches" counts a
+> four-row table, not the poll: every branch matching on OPEN stopped, and the merged/closed exit kept working.
+> F2 is wider than agent shells (`REPL_ID`, `TERM_PROGRAM=kiro` and others also trigger it).
+
 ### File format contract
 
 - Publisher headings are exact: `## X/Twitter Thread`, `## Bluesky`, `## Discord`.
@@ -187,21 +192,21 @@ None for the new file or the two edited rows. #10240 and #3649 mention these pat
 
 ## Acceptance Criteria
 
-- [ ] AC1 Frontmatter has exactly `status: draft`, `publish_date: ""`, a bare `channels:`,
+- [x] AC1 Frontmatter has exactly `status: draft`, `publish_date: ""`, a bare `channels:`,
   `issue_reference: "#13130"`, and no `pr_reference`.
-- [ ] AC2 On the real file, `isReadyDraft` returns false and `planPromotions` returns no entry for it
+- [x] AC2 On the real file, `isReadyDraft` returns false and `planPromotions` returns no entry for it
   (one scratch run of `content-promotion.ts`).
-- [ ] AC3 Three labelled X posts, `## Bluesky`, `## Bluesky Reply`, `## Discord`; the armed scratch copy
+- [x] AC3 Three labelled X posts, `## Bluesky`, `## Bluesky Reply`, `## Discord`; the armed scratch copy
   passes the bun format test and `validate-tweet-draft.sh`; both Bluesky sections are 300 characters
   or fewer and Discord 2000 or fewer, measured with the publisher's `extract_section` in a UTF-8 locale;
   `https://github.com/jikig-ai/soleur/pull/13112` is in X post 3 and in no earlier X post.
-- [ ] AC4 The fact-checker confirmed the version claim, the command list and the agent-only scope; its
+- [x] AC4 The fact-checker confirmed the version claim, the command list and the agent-only scope; its
   verdict is in the PR body.
-- [ ] AC5 In the posted sections: "we found none" occurs; "there is none", `@`-handles, `soleur:`, `.sh`
+- [x] AC5 In the posted sections: "we found none" occurs; "there is none", `@`-handles, `soleur:`, `.sh`
   and internal skill or script names, and advisory identifiers do not (grep count 0, read once by eye).
-- [ ] AC6 The top comment carries the hold, publish, reply, 48h and 2026-12-12 notes, and sits above the
+- [x] AC6 The top comment carries the hold, publish, reply, 48h and 2026-12-12 notes, and sits above the
   first `##`.
-- [ ] AC7 `git diff origin/main...HEAD -- knowledge-base/marketing/content-strategy.md` shows only the
+- [x] AC7 `git diff origin/main...HEAD -- knowledge-base/marketing/content-strategy.md` shows only the
   two rows naming Issue #13130 rewritten.
 - [ ] AC8 `git diff --name-only origin/main...HEAD` lists only the two files above plus pipeline
   artifacts under `knowledge-base/project/` (and a regenerated `knowledge-base/INDEX.md` if the
