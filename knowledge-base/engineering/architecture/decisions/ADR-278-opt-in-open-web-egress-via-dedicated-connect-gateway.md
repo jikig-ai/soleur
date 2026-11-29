@@ -201,7 +201,7 @@ Measurement 4 above records that `NO_PROXY` is not honored by the SDK's API path
 
 ## Addendum — 2026-11-29 (#12906): per-host allow cache re-measured on Agent SDK 0.3.328 and 0.3.332
 
-Both versions read `CACHES`, the same as the pin. Both records come from the same clean commit (`scriptCommit` below, `scriptDirty: false`), one after the other, each the first run at that commit. `MEASURED_BASELINE` does not move.
+Both versions read `CACHES`, the same as the pin. Both records come from the same clean commit (`scriptCommit` below, `scriptDirty: false`), one after the other, each the first run at that commit. `MEASURED_BASELINE` does not move. They replace the pair taken at `fc6ab2a4e7`, superseded when the containment gained its recursive read-only check; both readings were the same.
 
 ### Record: Agent SDK 0.3.328
 
@@ -224,9 +224,9 @@ bash apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh 0.3.328 --
 
 **Host.**
 
-- startedAt: `2026-11-29T13:16:08Z`
-- harnessEndedAt: `2026-11-29T13:17:07Z`
-- scriptCommit: `fc6ab2a4e777fef5df5e2b110891527157556ce6`
+- startedAt: `2026-11-29T16:24:37Z`
+- harnessEndedAt: `2026-11-29T16:26:18Z`
+- scriptCommit: `6fe299946272689eab4c521df0c42076ca552b12`
 - scriptDirty: `false`
 - appHash: `3c3ac2bafdb1b5c13e5c970d87aeda10d9f55e2290bbcd55005119c14eef678b`
 - requested: `0.3.328`
@@ -285,9 +285,9 @@ bash apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh 0.3.332 --
 
 **Host.**
 
-- startedAt: `2026-11-29T13:17:08Z`
-- harnessEndedAt: `2026-11-29T13:18:08Z`
-- scriptCommit: `fc6ab2a4e777fef5df5e2b110891527157556ce6`
+- startedAt: `2026-11-29T16:26:20Z`
+- harnessEndedAt: `2026-11-29T16:27:53Z`
+- scriptCommit: `6fe299946272689eab4c521df0c42076ca552b12`
 - scriptDirty: `false`
 - appHash: `3c3ac2bafdb1b5c13e5c970d87aeda10d9f55e2290bbcd55005119c14eef678b`
 - requested: `0.3.332`
