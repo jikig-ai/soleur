@@ -134,7 +134,7 @@ vendor-returned value would otherwise become root cloud-config (the DSN precondi
 
 - New ALLOW row, appended last (egress 13 pins three consecutive addresses): `uptime.betterstack.com
   soleur-egress: bastion-heartbeat.service`. It is mandatory like the others: on a refresh a soft-failed lookup would
-  swap out the last good address (the header's rule 2). An HTTP outage of the vendor never wastes a replace; losing
+  swap out the last good address (the header's rule 2). A vendor HTTP failure never wastes a replace; losing
   that name's DNS at FIRST boot would (stage `egress_load`), as losing Sentry's already does. A failed lookup on a later
   reboot is retried by the refresh timer at 2 minutes and kills nothing (CTO (i)).
 - After the successful `nft -f`, write the integer seconds of `/proc/uptime` to

@@ -77,8 +77,10 @@ the fake prints, so copy the real command's output (line count per answer, numbe
 7. **An empty log read looked like a missing verdict.** `gh run view --log` refuses while the run is in progress, and
    `gh api .../logs` refuses terminal escapes (gh 2.106). Recovery: `--allow-escape-sequences` to a file, control
    bytes stripped. **Prevention:** check `rc` and byte count before reading absence from a log.
-8. **Merging main after the review trailers turned `completion-floor --phase review` red** (it reads the last commit
-   only). Recovery: re-emit the trailer on the final head. **Prevention:** merge main before the trailers.
+8. **`completion-floor --phase review` stays red although the branch carries the trailer.** It reads only the last
+   commit, while `emit-review-trailer.sh` is branch-scoped and refuses to emit twice, so any later commit (a fix-round
+   trailer, a main sync, a learning) reds it. Recovery: none; the branch-wide read (`Reviewed-Coverage: full 10/10
+   agents`) is the evidence. **Prevention:** the floor should read `origin/main..HEAD`; until then read the branch.
 9. **A cleanup `rm -rf "$D"` after `cd` was blocked by a hook.** Recovery: kept the scratch directory.
    **Prevention:** hook-enforced already.
 10. **`deploy-script-tests (3/4)` is red on main** (inngest pin analysis 61 days old). Recovery: none here.
