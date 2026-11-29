@@ -1,0 +1,25 @@
+---
+lane: single-domain
+plan: knowledge-base/project/plans/2026-11-29-chore-bastion-not-ready-alert-target-plan.md
+---
+
+# Tasks: feat-one-shot-13127-bastion-alert-target
+
+## Phase 1: Tests first
+
+- [ ] 1.1 `tests/scripts/test-bastion-boot-verify.sh`: derive the title, new `gh` stub, re-anchored rows, mutations 1 to 3, `MIN_CASES`
+- [ ] 1.2 `tests/scripts/test-bastion-host-replace-workflow.sh`: stub, audit key, `STEP_ENV`, `BASE_CTX`, summary rows, structure row, mutations 4 to 7, harness rows
+- [ ] 1.3 Confirm RED on both suites
+
+## Phase 2: Implementation
+
+- [ ] 2.1 `scripts/lib/bastion-boot-verify.sh`: constant, two-line `_bbv_record_comment`, `gh issue create`, messages, header
+- [ ] 2.2 Both bastion workflows: `COMMENT_TARGET`, `cm=` arms, permission comment
+- [ ] 2.3 Runbook (three lines) and the ADR-327 parenthetical
+
+## Phase 3: Verification and ship
+
+- [ ] 3.1 Run the suites and greps in the Acceptance Criteria
+- [ ] 3.2 Read-only merge-tree check against the head of PR 13154
+- [ ] 3.3 PR body: `Closes #13127`, `Ref #9421`, the `test-affected-paths.sh` note
+- [ ] 3.4 After merge, an agent ticks the 13127 line in the 9421 body (9421 stays open)
