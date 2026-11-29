@@ -53,7 +53,10 @@ import {
   readFileSync,
   readdirSync,
   existsSync,
-  lstatSync,
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -199,8 +202,15 @@ function localReader(root: string): (rel: string) => string {
   const base = realpathSync(root);
   return (rel) => {
     const abs = resolve(base, rel);
-    if (!lstatSync(abs).isFile() || realpathSync(abs) !== abs) throw new Error(`not a plain file: ${rel}`);
-    return readFileSync(abs, "utf8");
+    if (realpathSync(abs) !== abs) throw new Error(`not a plain file: ${rel}`);
+    // One descriptor for the check and the read; O_NOFOLLOW refuses a symlink swapped in after realpath.
+    const fd = openSync(abs, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      if (!fstatSync(fd).isFile()) throw new Error(`not a plain file: ${rel}`);
+      return readFileSync(fd, "utf8");
+    } finally {
+      closeSync(fd);
+    }
   };
 }
 const readRepoFile = localReader(REPO_ROOT);

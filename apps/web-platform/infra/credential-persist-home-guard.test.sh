@@ -618,11 +618,15 @@ def classify(u):
         return 'redis-daemon'           # `doppler run` token read moved into the ExecStartPre acl
                                         # writer (aclfile instead of argv injection); the daemon
                                         # itself persists no credential to any home
+    if '/usr/local/sbin/bastion-heartbeat.sh' in e:  # #13113: sends one HTTP request; its script is mapped
+        return 'bastion-heartbeat'      # below, so a credential write added to it later is scanned
     return 'unknown'                    # fail-closed: new unit must be classified
 
 def map_scripts(u, root):
     if classify(u) == 'webhook':
         return [os.path.join(root, 'ci-deploy.sh'), os.path.join(root, 'ci-deploy-wrapper.sh')]
+    if classify(u) == 'bastion-heartbeat':
+        return [os.path.join(root, 'bastion-heartbeat.sh')]
     return []
 
 def main():
