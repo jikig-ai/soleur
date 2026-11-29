@@ -518,6 +518,7 @@ AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS=(
   ".github/workflows/test-pretooluse-hooks.yml"  # claude-pin-lockstep.test.ts › EXPECTED_CARRIERS
   "plugins/soleur/skills/operator-digest/assets/operator-digest.workflow.yml"  # claude-pin-lockstep.test.ts › DIGEST_ASSET
   "plugins/soleur/skills/constraint-scaffold/references/fix-constraints-stage-a.template"  # claude-pin-lockstep.test.ts › TEMPLATE
+  ".github/workflows/cla-evidence.yml"  # cla-evidence/concurrency-group.test.ts › source
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
@@ -587,6 +588,7 @@ AFFECTED_PLUGINS_SOLEUR_TEST_CI_HEAD_VERDICT_TEST_SH_PATHS=(
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_CLOUDFLARE_READONLY_TEST_SH_PATHS=(
   "apps/web-platform/infra/seo-config-rules.tf"  # real read: snapshot pin counts rules{}/ssl= against the SUT header (#10479 drift pin)
+  "knowledge-base/engineering/operations/runbooks/origin-tls-strict-flip.md"  # real read: the wrapper-to-recipe link row extracts the R2 recipe (#12846)
   "plugins/soleur/scripts/cloudflare-readonly.sh"  # SUT
   "plugins/soleur/test/cloudflare-readonly.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
@@ -630,6 +632,12 @@ AFFECTED_PLUGINS_SOLEUR_TEST_DESTRUCTIVE_COMMAND_GUARD_MUTATION_TEST_SH_PATHS=(
 AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_RULES_TEST_SH_PATHS=(
   ".gitleaks.toml"  # plugins/soleur/test/gitleaks-rules.test.sh:2
   "plugins/soleur/test/gitleaks-rules.test.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+AFFECTED_PLUGINS_SOLEUR_TEST_HEALTH_COLO_FALSIFICATION_TEST_SH_PATHS=(
+  "knowledge-base/engineering/operations/runbooks/origin-tls-strict-flip.md"  # real read: the recipe and recorded-outputs marker blocks (CTO D3, #12846)
+  "plugins/soleur/test/fixtures/health-colo-falsification/"  # the synthetic base fixture every case patches
+  "plugins/soleur/test/health-colo-falsification.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_HOLD_GATE_EVAL_TEST_SH_PATHS=(
@@ -1529,6 +1537,7 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   "tests/scripts/lib/git-data-host-birth-gate.sh"
   "tests/scripts/lib/git-data-host-replace-gate.sh"
   "tests/scripts/lib/inngest-host-shape-gate.sh"
+  "tests/scripts/lib/inngest-public-sdk-url-preflight.sh"  # plugins/soleur/test/terraform-target-parity.test.ts B10 runs it (#12742)
   "tests/scripts/lib/tf-redact-random-ids.sh"
   "tests/scripts/lib/web-host-birth-gate.sh"
   "tests/scripts/lib/web-host-replace-gate.sh"
@@ -1614,10 +1623,13 @@ AFFECTED_TESTS_SCRIPTS_DESTROY_GUARD_REGEX_PARITY_PATHS=(
   ".github/workflows/apply-github-infra.yml"
   ".github/workflows/apply-sentry-infra.yml"
   ".github/workflows/apply-web-platform-infra.yml"
+  ".github/workflows/apply-rundevoo-infra.yml"
   "tests/scripts/test-destroy-guard-counter.sh"
   "tests/scripts/test-destroy-guard-counter-sentry.sh"
   "tests/scripts/test-destroy-guard-counter-web-platform.sh"
+  "tests/scripts/test-destroy-guard-counter-rundevoo.sh"
   "scripts/sentry-squash-ack-detect.sh"
+  "scripts/rundevoo-squash-ack-detect.sh"
   "tests/scripts/test-destroy-guard-regex-parity.sh"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
 )
@@ -1726,6 +1738,63 @@ AFFECTED_TESTS_SCRIPTS_GIT_DATA_BOOT_SIGNAL_POLL_PATHS=(
   "scripts/lib/git-data-boot-signal-poll.sh"
   "scripts/lib/test-affected-paths.sh"
   "tests/scripts/test-git-data-boot-signal-poll.sh"
+)
+
+# tests/scripts/bastion-boot-verify (#12866) — derived edges could not reach its subject (the suite
+# runs the library under `env -i` with a stubbed reader); declared from the repo paths it names, plus
+# the reader the library calls by default and the reusable workflow that sources it. #12879: the suite
+# also drives the birth-readiness interlock library (scripts/lib/bastion-birth-readiness.sh).
+AFFECTED_TESTS_SCRIPTS_BASTION_BOOT_VERIFY_PATHS=(
+  ".github/workflows/bastion-host-create.yml"
+  "apps/web-platform/infra/scripts/fresh-host-boot-trail.sh"
+  "scripts/lib/bastion-birth-readiness.sh"
+  "scripts/lib/bastion-boot-verify.sh"
+  "scripts/lib/bearer-curl.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-bastion-boot-verify.sh"
+)
+
+# tests/scripts/bastion-host-replace-gate (#12879) — derived edges could not reach the shared create-side
+# checks the gate sources from its own directory, nor the dispatch-line template bastion_replace_next_dispatch
+# sources lazily through a variable (_BHRG_BBV -> scripts/lib/bastion-boot-verify.sh, which sources
+# bearer-curl.sh); declared from the repo paths the suite and the gate name. (The workflow wiring is the
+# bastion-host-replace-workflow suite's; the workflow path stays as harmless over-selection.)
+AFFECTED_TESTS_SCRIPTS_BASTION_HOST_REPLACE_GATE_PATHS=(
+  ".github/workflows/bastion-host-replace.yml"
+  "scripts/lib/bastion-boot-verify.sh"
+  "scripts/lib/bearer-curl.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/lib/bastion-gate-common.sh"
+  "tests/scripts/lib/bastion-host-replace-gate.sh"
+  "tests/scripts/lib/bastion-resources.txt"
+  "tests/scripts/lib/plan-gate-preamble.sh"
+  "tests/scripts/test-bastion-host-replace-gate.sh"
+)
+
+# tests/scripts/bastion-host-birth-gate (#12866; #12879 review) — derivation reaches the birth gate but
+# not the create-side checks it sources from its own directory (bastion-gate-common.sh) nor the address
+# list it reads (bastion-resources.txt).
+AFFECTED_TESTS_SCRIPTS_BASTION_HOST_BIRTH_GATE_PATHS=(
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/lib/bastion-gate-common.sh"
+  "tests/scripts/lib/bastion-resources.txt"
+  "tests/scripts/test-bastion-host-birth-gate.sh"
+)
+
+# tests/scripts/bastion-host-replace-workflow (#12879, CTO ruling Q-R4) — the suite reads and EXECUTES the
+# two reusable bastion workflows' step bodies against the real boot-verify, bearer-curl and
+# birth-readiness libraries and the real bastion-cloud-init.yml (symlinked into each fake workspace), and
+# reads the credential loader's declared outputs; none of those is an argv literal or a source edge.
+AFFECTED_TESTS_SCRIPTS_BASTION_HOST_REPLACE_WORKFLOW_PATHS=(
+  ".github/actions/infra-credentials/action.yml"
+  ".github/workflows/bastion-host-create.yml"
+  ".github/workflows/bastion-host-replace.yml"
+  "apps/web-platform/infra/bastion-cloud-init.yml"
+  "scripts/lib/bastion-birth-readiness.sh"
+  "scripts/lib/bastion-boot-verify.sh"
+  "scripts/lib/bearer-curl.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-bastion-host-replace-workflow.sh"
 )
 
 # tests/scripts/git-data-rung2-evidence-capture — derived edges could not reach its subject; declared from the
@@ -1946,10 +2015,55 @@ AFFECTED_TESTS_SCRIPTS_DESTROY_GUARD_COUNTER_SENTRY_PATHS=(
   "tests/scripts/test-destroy-guard-counter-sentry.sh"
 )
 
+# tests/scripts/destroy-guard-counter-rundevoo (#12971) — the counter suite's
+# subjects are the jq filter, the shipped counts script, and the apply
+# workflow whose gate pipeline it mirrors.
+AFFECTED_TESTS_SCRIPTS_DESTROY_GUARD_COUNTER_RUNDEVOO_PATHS=(
+  ".github/workflows/apply-rundevoo-infra.yml"
+  "scripts/rundevoo-destroy-counts.sh"
+  "tests/scripts/lib/destroy-guard-filter-rundevoo.jq"
+  "tests/scripts/test-destroy-guard-counter-rundevoo.sh"
+  "scripts/lib/test-affected-paths.sh"               # THIS FILE
+)
+
+# tests/scripts/rundevoo-destroy-gate-verdict — subjects are the verdict
+# script and the aggregator job that calls it.
+AFFECTED_TESTS_SCRIPTS_RUNDEVOO_DESTROY_GATE_VERDICT_PATHS=(
+  ".github/workflows/apply-rundevoo-infra.yml"
+  "scripts/rundevoo-destroy-gate-verdict.sh"
+  "tests/scripts/test-rundevoo-destroy-gate-verdict.sh"
+  "scripts/lib/test-affected-paths.sh"               # THIS FILE
+)
+
+# tests/scripts/rundevoo-squash-ack-detect — subjects are the squash-body
+# emulator and the workflow gate that calls it.
+AFFECTED_TESTS_SCRIPTS_RUNDEVOO_SQUASH_ACK_DETECT_PATHS=(
+  ".github/workflows/apply-rundevoo-infra.yml"
+  "scripts/rundevoo-squash-ack-detect.sh"
+  "tests/scripts/test-rundevoo-squash-ack-detect.sh"
+  "scripts/lib/test-affected-paths.sh"               # THIS FILE
+)
+
+# tests/scripts/rundevoo-dns-set-equality — subjects are the probe script,
+# the drift leg that invokes it, the zone.tf import block the zone id is
+# derived from, and the shared bearer helper it sources.
+AFFECTED_TESTS_SCRIPTS_RUNDEVOO_DNS_SET_EQUALITY_PATHS=(
+  ".github/workflows/apply-rundevoo-infra.yml"
+  ".github/workflows/scheduled-terraform-drift.yml"
+  "apps/cla-evidence/scripts/_cf-admin-token.sh"
+  "infra/rundevoo-run/"
+  "scripts/rundevoo-dns-set-equality.sh"
+  "tests/scripts/test-rundevoo-dns-set-equality.sh"
+  "scripts/lib/test-affected-paths.sh"               # THIS FILE
+)
+
 # tests/scripts/host-image-coherence-preflight — derived edges could not reach its subject; declared from the
 # repo paths its suite file names.
 AFFECTED_TESTS_SCRIPTS_HOST_IMAGE_COHERENCE_PREFLIGHT_PATHS=(
+  ".github/workflows/apply-web-platform-infra.yml"
+  "apps/web-platform/infra/cloud-init.yml"
   "apps/web-platform/infra/scripts/host-image-coherence-preflight.sh"
+  "apps/web-platform/infra/server.tf"
   "scripts/lib/test-affected-paths.sh"
   "tests/scripts/test-host-image-coherence-preflight.sh"
 )
@@ -2561,6 +2675,32 @@ AFFECTED_PLUGINS_SOLEUR_TEST_REUSABLE_RELEASE_ZOT_MIRROR_RETRY_TEST_SH_PATHS=(
   "scripts/betterstack-query.sh"
   "scripts/lib/test-affected-paths.sh"
   "scripts/zot-mirror-diagnosis.test.sh"
+  "knowledge-base/engineering/operations/runbooks/zot-registry-revert.md"  # one hop: scripts/zot-mirror-diagnosis.test.sh pins the marker's runbook= pointer (#12937)
+)
+
+# plugins/soleur/test/zot-bridge-marker-emission.test.sh — derived edges reach only the suite and plugins/soleur/
+# (its subjects are named through $REPO_ROOT/... variables); declared from the repo paths its suite file names (#12937).
+AFFECTED_PLUGINS_SOLEUR_TEST_ZOT_BRIDGE_MARKER_EMISSION_TEST_SH_PATHS=(
+  ".github/actions/cf-tunnel-registry-bridge/action.yml"
+  ".github/workflows/reusable-release.yml"
+  "plugins/soleur/test/zot-bridge-marker-emission.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "scripts/zot-mirror-diagnosis.sh"
+  "knowledge-base/engineering/operations/runbooks/zot-registry-revert.md"  # the marker's runbook= pointer (plugins/soleur/test/zot-bridge-marker-emission.test.sh RUNBOOK=)
+  # The dir ref is the oracle's tracked-prefix trim of the validator regex's `zot-registry-revert\.md` spelling in
+  # scripts/zot-mirror-diagnosis.sh (one hop); only the dir prefix covers it. Cost: a ~2 s suite on runbook diffs.
+  "knowledge-base/engineering/operations/runbooks/"
+)
+
+# scripts/zot-mirror-diagnosis — the derive reaches the lib and its suite; declared to add the runbook the marker
+# points at (scripts/zot-mirror-diagnosis.test.sh RUNBOOK_SUFFIX= pins the runbook= pointer, #12937). The dir entry
+# covers the oracle's tracked-prefix trim of the lib's validator regex (`zot-registry-revert\.md`); a ~0.5 s suite.
+AFFECTED_SCRIPTS_ZOT_MIRROR_DIAGNOSIS_PATHS=(
+  "scripts/lib/test-affected-paths.sh"
+  "scripts/zot-mirror-diagnosis.sh"
+  "scripts/zot-mirror-diagnosis.test.sh"
+  "knowledge-base/engineering/operations/runbooks/zot-registry-revert.md"
+  "knowledge-base/engineering/operations/runbooks/"
 )
 
 # plugins/soleur/test/inngest-config-bundle-mirror.test.sh — executes the mirror step body extracted from the bundle
@@ -5131,6 +5271,16 @@ AFFECTED_APPS_WEB_PLATFORM_INFRA_INNGEST_LUKS_SOLE_COPY_PATHS=(
 
 
 
+# scripts/health-colo-capture-12846 (#12846): the probe names the runbook it sends the operator to, so a runbook edit
+# re-runs the suite; the suite also drives the real trusted-verdict lib.
+AFFECTED_SCRIPTS_HEALTH_COLO_CAPTURE_12846_PATHS=(
+  "knowledge-base/engineering/operations/runbooks/origin-tls-strict-flip.md"  # the probe cites its Deadline paragraph
+  "scripts/followthroughs/health-colo-capture-12846.sh"  # SUT
+  "scripts/followthroughs/health-colo-capture-12846.test.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+  "scripts/lib/trusted-verdict.sh"  # the suite drives the REAL lib through a gh shim
+)
+
 # scripts/host-tcp-exposure (#12008): reads every Terraform file in the infra directory as TEXT (no host, no
 # network); a change to any of them can move the declared-design verdict, which the argv self-edge and the
 # name-stem convention cannot reach.
@@ -5167,4 +5317,56 @@ AFFECTED_TESTS_SCRIPTS_RELAY_INNGEST_WRITE_TOKEN_12158_PATHS=(
   "scripts/cutover-inngest.sh"
   "tests/scripts/test-relay-inngest-write-token-12158.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+
+# tests/scripts/cf-account-migration-bootstrap — the #12931 Doppler bootstrap suite, which finds bootstrap.sh
+# by glob (CTO ruling D11); the glob also matches the spec directory after archive-kb moves it.
+AFFECTED_TESTS_SCRIPTS_CF_ACCOUNT_MIGRATION_BOOTSTRAP_PATHS=(
+  "glob:knowledge-base/project/specs/*feat-one-shot-12931-cf-account-migration/bootstrap.sh"  # real read: the script under test
+  "plugins/soleur/scripts/lib/operator-script.sh"
+  "plugins/soleur/hooks/operator-stage-approval.sh"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-cf-account-migration-bootstrap.sh"
+)
+# tests/scripts/cf-old-login-token-remint-bootstrap — the #12931 Phase 5 token-slice bootstrap suite, which finds
+# bootstrap.sh by glob (CTO ruling F11); the glob also matches the spec directory after archive-kb moves it.
+AFFECTED_TESTS_SCRIPTS_CF_OLD_LOGIN_TOKEN_REMINT_BOOTSTRAP_PATHS=(
+  "glob:knowledge-base/project/specs/*feat-one-shot-12931-phase5-token-remint/bootstrap.sh"  # real read: the script under test
+  "plugins/soleur/scripts/lib/operator-script.sh"
+  "plugins/soleur/hooks/operator-stage-approval.sh"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
+  "plugins/soleur/scripts/cloudflare-readonly.sh"  # real read: its first-line message format and subcommand names
+  "apps/web-platform/infra/doppler-config-inventory.txt"  # real read: the D2 census floor (B load_targets; S INV_CFGS)
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-cf-old-login-token-remint-bootstrap.sh"
+)
+# tests/scripts/cf-old-login-token-remint-browser — the #12931 Phase 5 dashboard browser bodies and sink beside
+# that bootstrap (CTO ruling D1), found by glob; the glob also matches the spec directory after archive-kb.
+AFFECTED_TESTS_SCRIPTS_CF_OLD_LOGIN_TOKEN_REMINT_BROWSER_PATHS=(
+  "glob:knowledge-base/project/specs/*feat-one-shot-12931-phase5-token-remint/p5-*"  # real read: the bodies, the sink, the sha256 manifest
+  "knowledge-base/engineering/operations/runbooks/cloudflare-old-login-token-remint.md"  # real read: its `<file> sha256=` citations and section 6 mint holds
+  "glob:knowledge-base/project/specs/*feat-one-shot-12931-phase5-token-remint/bootstrap.sh"  # real read: its # P5-MANIFEST pins
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-cf-old-login-token-remint-browser.sh"
+)
+# tests/scripts/cf-account-migration-runbook — runbook-content assertions for #12931 (CTO rulings D4, D5).
+AFFECTED_TESTS_SCRIPTS_CF_ACCOUNT_MIGRATION_RUNBOOK_PATHS=(
+  "knowledge-base/engineering/operations/runbooks/cloudflare-account-migration.md"  # real read: the runbook text
+  "glob:knowledge-base/project/specs/*feat-one-shot-12931-cf-account-migration/bootstrap.sh"  # real read: the stage table
+  "plugins/soleur/skills/cf-token-scope/scripts/cf-token-scope.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-cf-account-migration-runbook.sh"
+)
+
+# plugins/soleur/test/seat-liveness.test.sh (#12524) — carries "liveness" in its label, so the
+# live-scanner census requires an explicit declared edge set covering its SUTs and helpers.
+AFFECTED_PLUGINS_SOLEUR_TEST_SEAT_LIVENESS_TEST_SH_PATHS=(
+  "plugins/soleur/scripts/seat-liveness.sh"
+  "plugins/soleur/scripts/run-health-emit.sh"
+  "plugins/soleur/test/seat-liveness.test.sh"
+  "plugins/soleur/test/test-helpers.sh"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
+  "scripts/lib/scratch-root.sh"
+  "scripts/lib/test-affected-paths.sh"
 )
