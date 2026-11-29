@@ -8,12 +8,12 @@ ADR-327 steps 2a (#12866) and 2b (#12879). The design and its residuals are in t
 - **Approval:** the `web-platform-infra-apply` environment reviewer. The `confirm` token is a typo-guard only.
 - **Resource list:** `tests/scripts/lib/bastion-resources.txt`. The job `-target`s exactly this list, and the birth gate admits nothing else.
 - **Cost:** EUR 5.99 per month (cx23 plus its primary IPv4). The owner's go on the real birth accepts it.
-- **State in 2a:** declared, not born. The host exists only after a `bastion-host-create` run reports ready.
+- **State:** born 2026-11-28 (run 46196464336, verdict=ready). Never dispatch a second birth while it exists. If a plan wants to create it again, stop and take it to the owner ("Per-merge `host_creates` HALT" below).
 - **Once born:** no role. sshd is masked and nothing dials it. Egress is DNS to the Hetzner resolvers, DHCP requests for `systemd-network`, NTP for `systemd-timesync`, the metadata endpoint for root, and tcp/443 to the apt mirrors and Sentry ingest for root and `_apt`. Nothing else leaves the host, and no private address is reachable. The sshd drop-in (for step 3) refuses root login and every forwarding but TCP. It has no heartbeat until #13113.
 
 ## Birth
 
-The agent runs both dispatches below. Each needs the owner's typed go naming the exact command.
+The birth is done (2026-11-28); this section is kept as the record. The agent runs both dispatches below. Each needs the owner's typed go naming the exact command.
 
 **Pre-birth boot evidence.** `apps/web-platform/infra/bastion-runcmd-rehearsal.test.sh` boots the rendered template under real cloud-init in the pinned `ubuntu:24.04` image. CI runs it as the `bastion-boot-rehearsal` job of `infra-validation.yml`; locally, `bash apps/web-platform/infra/bastion-runcmd-rehearsal.test.sh` (needs Docker with `--privileged`, and terraform). The job is advisory on pull requests, so a red run can merge. #12942 will run the rehearsal inside the birth run and refuse the birth unless it succeeds; the suite exits 1 on a SKIP for `workflow_dispatch` (CTO Q28), so that job's `success` is enough there. Until it lands, the agent runs this check after the rehearsal (step 1 below) and before the real birth:
 
@@ -143,6 +143,8 @@ The host key does not rotate on a replace (ADR-327 addendum). Rotate it only for
 Both routes refuse any change to the key: the birth gate, and the replace gate, which requires `tls_private_key.bastion_host_ssh` to be exactly `no-op`. Rotation cannot ride either route. It lives at #13116; until that lands, a rotation trigger is an owner escalation. From step 3 on, every dialer's pin moves in the same change as the key. Record the trigger on #13116.
 
 ## Per-merge `host_creates` HALT
+
+**Since the birth (2026-11-28), a per-merge HALT on `hcloud_server.bastion` means Terraform lost its state, the server was removed, or an edit plans a replace (the HALT counts replaces too).** Stop and take it to the owner; do not dispatch the birth route (the birth gate grades only the plan, so it would admit a create against empty state; see "Lost state" above). Never run a full apply. The paragraph below is the pre-birth record.
 
 If the per-merge apply ever HALTs on `hcloud_server.bastion`, the remediation is this page's birth route (`apply_target=bastion-host-create`, `confirm=BIRTH-bastion`, `plan_only=true` first), never a full apply. Its gate admits only the `bastion-resources.txt` addresses. If the bastion already exists and is not ready, the recovery is `bastion-host-replace`, never a second create.
 
