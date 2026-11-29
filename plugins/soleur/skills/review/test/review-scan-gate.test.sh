@@ -30,7 +30,7 @@ cleanup() {
   for d in "${DIRS[@]}"; do
     [ -n "$d" ] || continue
     assert_fixture_dir "$d"
-    rm -rf "$d"
+    rm -rf -- "$d"
   done
 }
 trap cleanup EXIT
@@ -46,7 +46,7 @@ fi
 new_arm() {
   local dir
   dir="$(mktemp -d)"
-  mkdir -p "$dir/bin" "$dir/work"
+  mkdir -p "$dir/bin" "$dir/work" "$dir/tmp"
   local name src
   for name in python3 grep mktemp cp mkdir rm cat chmod basename bash head dirname; do
     src="$(command -v "$name" 2>/dev/null || true)"
@@ -67,6 +67,8 @@ if [ "\$1" = "--version" ]; then
   printf '1.181.0\\n'
   exit 0
 fi
+printf '%s %s\\n' "\${SEMGREP_BASELINE_COMMIT-unset}" "\${SEMGREP_RULES-unset}" >>"$arm/semgrep.env"
+pwd -P >>"$arm/semgrep.cwd"
 : >"$arm/targets"
 for a in "\$@"; do
   case "\$a" in
@@ -103,7 +105,7 @@ case "\$mode" in
         *) [ -f "\$a" ] && cat "\$a" >&2 ;;
       esac
     done
-    python3 - "$arm/targets" <<'PY'
+    command python3 -I - "$arm/targets" <<'PY'
 import json, sys
 files=[ln.rstrip("\n") for ln in open(sys.argv[1]) if ln.strip()]
 print(json.dumps({"paths":{"scanned":files},"results":[]}))
@@ -118,7 +120,7 @@ PY
     ;;
   singular)
     printf 'Ran 1 rule on 2 files\\n' >&2
-    python3 - "$arm/targets" <<'PY'
+    command python3 -I - "$arm/targets" <<'PY'
 import json, sys
 files=[ln.rstrip("\n") for ln in open(sys.argv[1]) if ln.strip()]
 print(json.dumps({"paths":{"scanned":files},"results":[]}))
@@ -127,7 +129,7 @@ PY
     ;;
   plural)
     printf 'Ran 2 rules on 2 files\\n' >&2
-    python3 - "$arm/targets" <<'PY'
+    command python3 -I - "$arm/targets" <<'PY'
 import json, sys
 files=[ln.rstrip("\n") for ln in open(sys.argv[1]) if ln.strip()]
 print(json.dumps({"paths":{"scanned":files},"results":[]}))
@@ -136,11 +138,12 @@ PY
     ;;
   finding)
     printf 'Ran 2 rules on 1 files\\n' >&2
-    python3 - "$arm/targets" <<'PY'
-import json, sys
+    command python3 -I - "$arm/targets" <<'PY'
+import json, os, sys
 files=[ln.rstrip("\n") for ln in open(sys.argv[1]) if ln.strip()]
 path=files[0] if files else "missing.ts"
-print(json.dumps({"paths":{"scanned":files},"results":[{"check_id":"rule.id","path":path,"start":{"line":4},"extra":{"message":"SECRETVALUE"}}]}))
+cid=open("$arm/check_id").read().strip() if os.path.exists("$arm/check_id") else "rule.id"
+print(json.dumps({"paths":{"scanned":files},"results":[{"check_id":cid,"path":path,"start":{"line":4},"extra":{"message":"SECRETVALUE"}}]}))
 PY
     exit 1
     ;;
@@ -154,21 +157,169 @@ EOF
 }
 
 write_shellcheck() {
-  local arm="$1"
+  local arm="$1" mode="${2:-clean}"
   assert_fixture_dir "$arm"
   cat >"$arm/bin/shellcheck" <<EOF
 #!/bin/sh
 printf '%s\\n' "\$*" >>"$arm/shellcheck.args"
-printf '[]\\n'
-exit 0
+printf '%s\\n' "\${SHELLCHECK_OPTS-unset}" >>"$arm/shellcheck.opts"
+mode="$mode"
+case "\$mode" in
+  clean)
+    printf '[]\\n'
+    exit 0
+    ;;
+  hang)
+    exec python3 -c 'import time; time.sleep(120)'
+    ;;
+  malformed)
+    printf 'this is not a json array\\n'
+    exit 0
+    ;;
+  emptyout)
+    exit 0
+    ;;
+  rc*)
+    printf '[]\\n'
+    exit "\${mode#rc}"
+    ;;
+  killed)
+    printf '[]\\n'
+    kill -9 \$\$
+    ;;
+  raw)
+    cat "$arm/raw.json"
+    exit "\$(cat "$arm/raw.rc")"
+    ;;
+  two)
+    last=""
+    for a in "\$@"; do last="\$a"; done
+    printf '[{"file":"%s","line":1,"code":2086},{"file":"%s","line":2,"code":2115}]\\n' "\$last" "\$last"
+    exit 1
+    ;;
+  bad-first)
+    last=""
+    for a in "\$@"; do last="\$a"; done
+    printf '[]\\n'
+    case "\$last" in *a.sh) exit "\$(cat "$arm/raw.rc")" ;; esac
+    exit 0
+    ;;
+  finding-b)
+    last=""
+    for a in "\$@"; do last="\$a"; done
+    case "\$last" in
+      *b.sh*)
+        printf '[{"file":"%s","line":4,"endLine":4,"column":10,"endColumn":12,"level":"warning","code":2086,"message":"Double quote to prevent globbing."}]\\n' "\$last"
+        exit 1
+        ;;
+      *)
+        printf '[]\\n'
+        exit 0
+        ;;
+    esac
+    ;;
+  *)
+    printf 'unhandled shellcheck stub mode\\n' >&2
+    exit 2
+    ;;
+esac
 EOF
   chmod +x "$arm/bin/shellcheck"
 }
 
+# A hermetic stand-in for GNU timeout: parses `-k <grace> <duration> <cmd...>`,
+# forwards the command's exit status when it completes, and kills the command
+# then exits 124 when the command outlives the stub's internal deadline (independent of
+# the requested duration; 25s, so a loaded host cannot turn a green arm into a timeout,
+# and short only in the arms whose scanner hangs). Every
+# invocation's argv is appended to timeout.args so tests can pin the exact
+# `-k 5s 30s` envelope the gate is contractually required to use.
+write_timeout() {
+  local arm="$1" name="${2:-timeout}" deadline="${3:-25}"
+  assert_fixture_dir "$arm"
+  cat >"$arm/bin/$name" <<EOF
+#!/usr/bin/env python3
+import subprocess, sys
+
+LOG = "$arm/timeout.args"
+DEADLINE = $deadline
+
+argv = sys.argv[1:]
+with open(LOG, "a") as fh:
+    fh.write(" ".join(argv) + "\\n")
+
+i = 0
+while i < len(argv):
+    a = argv[i]
+    if a in ("-k", "--kill-after"):
+        i += 2
+    elif a.startswith("--kill-after="):
+        i += 1
+    elif a.startswith("-"):
+        i += 1
+    else:
+        break
+rest = argv[i:]
+if len(rest) < 2:
+    sys.stderr.write("timeout stub: bad argv\\n")
+    sys.exit(2)
+cmd = rest[1:]
+try:
+    proc = subprocess.Popen(cmd)
+except FileNotFoundError:
+    sys.exit(127)
+except PermissionError:
+    sys.exit(126)
+try:
+    rc = proc.wait(timeout=DEADLINE)
+    if rc < 0:
+        rc = 128 - rc
+    sys.exit(rc)
+except subprocess.TimeoutExpired:
+    proc.terminate()
+    try:
+        proc.wait(timeout=0.5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+    sys.exit(124)
+EOF
+  chmod +x "$arm/bin/$name"
+}
+
+# The host's real timeout binary bounds every gate invocation from OUTSIDE the
+# hermetic PATH: a gate that wedges on a pathological input (the defect this
+# suite exists to prevent) is a slow RED, never an infinite hang of the suite.
+REAL_TIMEOUT="$(command -v timeout 2>/dev/null || command -v gtimeout 2>/dev/null || true)"
+
+LEAKS="$(mktemp)"
+DIRS+=("$LEAKS")
+
 run_gate() {
-  local arm="$1"
+  local arm="$1" rc
   shift
-  env -i PATH="$arm/bin" HOME="$arm" /bin/bash "$SUT" "$@"
+  ${REAL_TIMEOUT:+"$REAL_TIMEOUT" -k 5s 60s} env -i PATH="$arm/bin" HOME="$arm" TMPDIR="$arm/tmp" ${GATE_ENV:+"$GATE_ENV"} /bin/bash "$SUT" "$@"
+  rc=$?
+  # Every run must leave its private TMPDIR empty; judged once, at the end of the suite.
+  if [ -n "$(ls -A "$arm/tmp")" ]; then
+    printf '%s\n' "$*" >>"$LEAKS"
+  fi
+  return "$rc"
+}
+
+# expect <label> <want rc> <want stdout, without `next:` lines> <gate args...> : runs the gate in $arm.
+expect() {
+  local label="$1" want_rc="$2" want="$3" got rc
+  shift 3
+  got="$(run_gate "$arm" "$@" 2>/dev/null)"
+  rc=$?
+  # A refusal ends with its remedy; nothing else prints one.
+  if [ "$rc" -eq "$want_rc" ] && [ "$(sed '/^next: /d' <<<"$got")" = "$want" ] && ! grep -q '^next: unknown' <<<"$got" \
+    && case "$rc:$(tail -n 1 <<<"$got")" in 1:next:\ *) true ;; 0:next:\ *|1:*) false ;; *) true ;; esac; then
+    ok "$label"
+  else
+    no "$label (rc=$rc out=$got)"
+  fi
 }
 
 # --- script source uses the echo form the drift guard can see ---
@@ -301,6 +452,8 @@ if [ "$rc" -eq 1 ] && grep -q '^SOLEUR_REVIEW_SCAN_GATE refuse ' <<<"$first"; th
 else
   no "short paths.scanned refuses (rc=$rc line=$first)"
 fi
+expect "a source semgrep did not list is named in its own row" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=semgrep files=2 rules=2 findings=0 scanned=0 unscannable=1
+$arm/work/b.ts:0 unscannable-semgrep-coverage" "$arm/work/a.ts" "$arm/work/b.ts"
 
 # --- files=0 rules=2 shape is not an ok receipt ---
 bad_line="SOLEUR_REVIEW_SCAN_GATE ok engine=semgrep files=0 rules=2 findings=0"
@@ -424,6 +577,16 @@ else
   no "findings are file:line rule-id and do not stop (rc=$rc out=$out)"
 fi
 
+# --- the custom rules come from the plugin by absolute path, and their ids carry no install path ---
+if grep -qE -- '--config=/.*/skills/review/references/semgrep-custom-rules\.yaml' "$arm/semgrep.args"; then
+  ok "the custom rules are passed by absolute path"
+else
+  no "the custom rules are passed by absolute path ($(tail -n 1 "$arm/semgrep.args"))"
+fi
+printf 'home.someone.cache.soleur.1.0.skills.review.references.soleur.js-x\n' >"$arm/check_id"
+expect "a custom rule id carries no install path" 0 "SOLEUR_REVIEW_SCAN_GATE ok engine=semgrep files=1 rules=2 findings=1
+$arm/work/a.ts:4 plugins.soleur.skills.review.references.soleur.js-x" "$arm/work/a.ts"
+
 # --- shellcheck not executed refuses ---
 arm="$(new_arm)"
 DIRS+=("$arm")
@@ -431,13 +594,85 @@ printf 'echo hi\n' >"$arm/work/a.sh"
 out="$(run_gate "$arm" "$arm/work/a.sh")"
 rc=$?
 first="$(printf '%s\n' "$out" | head -n 1)"
-if [ "$rc" -eq 1 ] && grep -q '^SOLEUR_REVIEW_SCAN_GATE refuse ' <<<"$first"; then
+second="$(printf '%s\n' "$out" | sed -n '2p')"
+if [ "$rc" -eq 1 ] && [ "$first" = "SOLEUR_REVIEW_SCAN_GATE refuse engine=shellcheck files=1 rules=0 findings=0 scanned=0 unscannable=1" ] && [ "$second" = "$arm/work/a.sh:0 unscannable-shellcheck-binary-missing" ]; then
   ok "shell-only without shellcheck refuses"
 else
-  no "shell-only without shellcheck refuses (rc=$rc line=$first)"
+  no "shell-only without shellcheck refuses (rc=$rc line=$first second=$second)"
 fi
 
 # --- shellcheck executed receipts ok rules=0 ---
+arm="$(new_arm)"
+DIRS+=("$arm")
+write_shellcheck "$arm"
+write_timeout "$arm"
+printf 'echo hi\n' >"$arm/work/a.sh"
+out="$(run_gate "$arm" "$arm/work/a.sh")"
+rc=$?
+first="$(printf '%s\n' "$out" | head -n 1)"
+if [ "$rc" -eq 0 ] && [ "$first" = "SOLEUR_REVIEW_SCAN_GATE ok engine=shellcheck files=1 rules=0 findings=0 scanned=1 unscannable=0" ] && grep -q "$arm/work/a.sh" "$arm/shellcheck.args"; then
+  ok "shellcheck argv includes the shell target"
+else
+  no "shellcheck argv includes the shell target (rc=$rc line=$first)"
+fi
+
+# --- per-file invocation: two shell files, one invocation each, in order, under the timeout envelope ---
+arm="$(new_arm)"
+DIRS+=("$arm")
+write_shellcheck "$arm"
+write_timeout "$arm"
+printf 'echo a\n' >"$arm/work/a.sh"
+printf 'echo b\n' >"$arm/work/b.sh"
+out="$(run_gate "$arm" "$arm/work/a.sh" "$arm/work/b.sh")"
+rc=$?
+first="$(printf '%s\n' "$out" | head -n 1)"
+invocations="$(grep -c . "$arm/shellcheck.args" 2>/dev/null || true)"
+line1="$(sed -n '1p' "$arm/shellcheck.args" 2>/dev/null)"
+line2="$(sed -n '2p' "$arm/shellcheck.args" 2>/dev/null)"
+if [ "$rc" -eq 0 ] && [ "$first" = "SOLEUR_REVIEW_SCAN_GATE ok engine=shellcheck files=2 rules=0 findings=0 scanned=2 unscannable=0" ] \
+  && [ "$invocations" -eq 2 ] \
+  && [ "$line1" = "--norc -f json -- $arm/work/a.sh" ] && [ "$line2" = "--norc -f json -- $arm/work/b.sh" ] \
+  && [ "$(cat "$arm/timeout.args")" = "-k 5s 30s shellcheck --norc -f json -- $arm/work/a.sh
+-k 5s 30s shellcheck --norc -f json -- $arm/work/b.sh" ]; then
+  ok "per-file invocation order, one bounded invocation each"
+else
+  no "per-file invocation order, one bounded invocation each (rc=$rc line=$first invocations=$invocations l1=$line1 l2=$line2 timeout=$(cat "$arm/timeout.args" 2>/dev/null | tr '\n' '|'))"
+fi
+
+# --- findings aggregate across two files in input order ---
+arm="$(new_arm)"
+DIRS+=("$arm")
+write_shellcheck "$arm" finding-b
+write_timeout "$arm"
+printf 'echo a\n' >"$arm/work/a.sh"
+printf 'echo b\n' >"$arm/work/b.sh"
+out="$(run_gate "$arm" "$arm/work/a.sh" "$arm/work/b.sh")"
+rc=$?
+first="$(printf '%s\n' "$out" | head -n 1)"
+second="$(printf '%s\n' "$out" | sed -n '2p')"
+if [ "$rc" -eq 0 ] && [ "$first" = "SOLEUR_REVIEW_SCAN_GATE ok engine=shellcheck files=2 rules=0 findings=1 scanned=2 unscannable=0" ] && [ "$second" = "$arm/work/b.sh:4 SC2086" ]; then
+  ok "a finding in the second file survives per-file aggregation"
+else
+  no "a finding in the second file survives per-file aggregation (rc=$rc first=$first second=$second)"
+fi
+
+# --- hanging shellcheck is a bounded unscannable-timeout refusal, not a wedge ---
+arm="$(new_arm)"
+DIRS+=("$arm")
+write_shellcheck "$arm" hang
+write_timeout "$arm" timeout 1.5
+printf 'echo hi\n' >"$arm/work/a.sh"
+out="$(run_gate "$arm" "$arm/work/a.sh")"
+rc=$?
+first="$(printf '%s\n' "$out" | head -n 1)"
+second="$(printf '%s\n' "$out" | sed -n '2p')"
+if [ "$rc" -eq 1 ] && [ "$first" = "SOLEUR_REVIEW_SCAN_GATE refuse engine=shellcheck files=1 rules=0 findings=0 scanned=0 unscannable=1" ] && [ "$second" = "$arm/work/a.sh:0 unscannable-timeout" ]; then
+  ok "a hanging shellcheck refuses as unscannable-timeout"
+else
+  no "a hanging shellcheck refuses as unscannable-timeout (rc=$rc first=$first second=$second)"
+fi
+
+# --- no timeout binary on PATH refuses before scanning ---
 arm="$(new_arm)"
 DIRS+=("$arm")
 write_shellcheck "$arm"
@@ -445,26 +680,392 @@ printf 'echo hi\n' >"$arm/work/a.sh"
 out="$(run_gate "$arm" "$arm/work/a.sh")"
 rc=$?
 first="$(printf '%s\n' "$out" | head -n 1)"
-if [ "$rc" -eq 0 ] && [ "$first" = "SOLEUR_REVIEW_SCAN_GATE ok engine=shellcheck files=1 rules=0 findings=0" ] && grep -q "$arm/work/a.sh" "$arm/shellcheck.args"; then
-  ok "shellcheck argv includes the shell target"
+second="$(printf '%s\n' "$out" | sed -n '2p')"
+if [ "$rc" -eq 1 ] && [ "$first" = "SOLEUR_REVIEW_SCAN_GATE refuse engine=shellcheck files=1 rules=0 findings=0 scanned=0 unscannable=1" ] && [ "$second" = "$arm/work/a.sh:0 unscannable-timeout-binary-missing" ]; then
+  ok "missing timeout binary refuses as unscannable-timeout-binary-missing"
 else
-  no "shellcheck argv includes the shell target (rc=$rc line=$first)"
+  no "missing timeout binary refuses as unscannable-timeout-binary-missing (rc=$rc first=$first second=$second)"
+fi
+if [ -s "$arm/shellcheck.args" ]; then
+  no "a missing timeout binary must not invoke shellcheck unbounded"
+else
+  ok "a missing timeout binary must not invoke shellcheck unbounded"
 fi
 
-# --- mixed without shellcheck refuses ---
+# --- gtimeout fallback when timeout is absent ---
 arm="$(new_arm)"
 DIRS+=("$arm")
-write_semgrep "$arm" plural
-printf 'export const a = 1;\n' >"$arm/work/a.ts"
+write_shellcheck "$arm"
+write_timeout "$arm" gtimeout
 printf 'echo hi\n' >"$arm/work/a.sh"
-out="$(run_gate "$arm" "$arm/work/a.ts" "$arm/work/a.sh")"
+out="$(run_gate "$arm" "$arm/work/a.sh")"
 rc=$?
 first="$(printf '%s\n' "$out" | head -n 1)"
-if [ "$rc" -eq 1 ] && grep -q '^SOLEUR_REVIEW_SCAN_GATE refuse ' <<<"$first"; then
-  ok "mixed range without shellcheck refuses"
+if [ "$rc" -eq 0 ] && [ "$first" = "SOLEUR_REVIEW_SCAN_GATE ok engine=shellcheck files=1 rules=0 findings=0 scanned=1 unscannable=0" ] && grep -q 'shellcheck' "$arm/timeout.args"; then
+  ok "gtimeout is the fallback timeout binary"
 else
-  no "mixed range without shellcheck refuses (rc=$rc line=$first)"
+  no "gtimeout is the fallback timeout binary (rc=$rc first=$first)"
 fi
+
+# --- malformed scanner JSON refuses rather than reading as zero findings ---
+arm="$(new_arm)"
+DIRS+=("$arm")
+write_shellcheck "$arm" malformed
+write_timeout "$arm"
+printf 'echo hi\n' >"$arm/work/a.sh"
+out="$(run_gate "$arm" "$arm/work/a.sh")"
+rc=$?
+first="$(printf '%s\n' "$out" | head -n 1)"
+second="$(printf '%s\n' "$out" | sed -n '2p')"
+if [ "$rc" -eq 1 ] && [ "$first" = "SOLEUR_REVIEW_SCAN_GATE refuse engine=shellcheck files=1 rules=0 findings=0 scanned=0 unscannable=1" ] && [ "$second" = "$arm/work/a.sh:0 unscannable-malformed-json" ]; then
+  ok "malformed scanner output refuses as unscannable-malformed-json"
+else
+  no "malformed scanner output refuses as unscannable-malformed-json (rc=$rc first=$first second=$second)"
+fi
+
+# --- empty scanner output is malformed, not zero findings ---
+arm="$(new_arm)"
+DIRS+=("$arm")
+write_shellcheck "$arm" emptyout
+write_timeout "$arm"
+printf 'echo hi\n' >"$arm/work/a.sh"
+out="$(run_gate "$arm" "$arm/work/a.sh")"
+rc=$?
+first="$(printf '%s\n' "$out" | head -n 1)"
+if [ "$rc" -eq 1 ] && grep -q 'unscannable-malformed-json' <<<"$out"; then
+  ok "empty scanner output refuses as unscannable-malformed-json"
+else
+  no "empty scanner output refuses as unscannable-malformed-json (rc=$rc first=$first)"
+fi
+
+# --- unexpected scanner status refuses as unscannable-scanner-status ---
+arm="$(new_arm)"
+DIRS+=("$arm")
+write_shellcheck "$arm" rc3
+write_timeout "$arm"
+printf 'echo hi\n' >"$arm/work/a.sh"
+out="$(run_gate "$arm" "$arm/work/a.sh")"
+rc=$?
+first="$(printf '%s\n' "$out" | head -n 1)"
+second="$(printf '%s\n' "$out" | sed -n '2p')"
+if [ "$rc" -eq 1 ] && [ "$first" = "SOLEUR_REVIEW_SCAN_GATE refuse engine=shellcheck files=1 rules=0 findings=0 scanned=0 unscannable=1" ] && [ "$second" = "$arm/work/a.sh:0 unscannable-scanner-status-rc3" ]; then
+  ok "an unexpected scanner status refuses as unscannable-scanner-status"
+else
+  no "an unexpected scanner status refuses as unscannable-scanner-status (rc=$rc first=$first second=$second)"
+fi
+
+# --- ok is impossible when any input is unscannable even if another scanned clean ---
+arm="$(new_arm)"
+DIRS+=("$arm")
+cat >"$arm/bin/shellcheck" <<EOF
+#!/bin/sh
+printf '%s\\n' "\$*" >>"$arm/shellcheck.args"
+last=""
+for a in "\$@"; do last="\$a"; done
+case "\$last" in
+  *b.sh*) printf 'not json\\n'; exit 0 ;;
+  *) printf '[{"file":"%s","line":2,"endLine":2,"column":1,"endColumn":3,"level":"warning","code":2086,"message":"Double quote."}]\\n' "\$last"; exit 1 ;;
+esac
+EOF
+chmod +x "$arm/bin/shellcheck"
+write_timeout "$arm"
+printf 'echo a\n' >"$arm/work/a.sh"
+printf 'echo b\n' >"$arm/work/b.sh"
+out="$(run_gate "$arm" "$arm/work/a.sh" "$arm/work/b.sh")"
+rc=$?
+first="$(printf '%s\n' "$out" | head -n 1)"
+second="$(printf '%s\n' "$out" | sed -n '2p')"
+third="$(printf '%s\n' "$out" | sed -n '3p')"
+if [ "$rc" -eq 1 ] && [ "$first" = "SOLEUR_REVIEW_SCAN_GATE refuse engine=shellcheck files=2 rules=0 findings=1 scanned=1 unscannable=1" ] && [ "$second" = "$arm/work/b.sh:0 unscannable-malformed-json" ] && [ "$third" = "$arm/work/a.sh:2 SC2086" ]; then
+  ok "one completed scan cannot ok while another input is unscannable"
+else
+  no "one completed scan cannot ok while another input is unscannable (rc=$rc first=$first second=$second third=$third)"
+fi
+
+# --- leading-dash filename still scans because of the -- separator ---
+arm="$(new_arm)"
+DIRS+=("$arm")
+write_shellcheck "$arm"
+write_timeout "$arm"
+printf 'echo hi\n' >"$arm/work/-x.sh"
+out="$(cd "$arm/work" && run_gate "$arm" "-x.sh")"
+rc=$?
+first="$(printf '%s\n' "$out" | head -n 1)"
+if [ "$rc" -eq 0 ] && [ "$first" = "SOLEUR_REVIEW_SCAN_GATE ok engine=shellcheck files=1 rules=0 findings=0 scanned=1 unscannable=0" ] && grep -q -- '-- -x.sh' "$arm/shellcheck.args"; then
+  ok "a leading-dash filename is scanned behind the -- separator"
+else
+  no "a leading-dash filename is scanned behind the -- separator (rc=$rc first=$first args=$(cat "$arm/shellcheck.args" 2>/dev/null))"
+fi
+
+# --- no byte-size prefilter: a shell input larger than the 730KB file of #13098 is still attempted ---
+arm="$(new_arm)"
+DIRS+=("$arm")
+write_shellcheck "$arm"
+write_timeout "$arm"
+python3 -c '
+with open("'"$arm"'/work/big.sh", "w") as fh:
+    fh.write("#!/bin/sh\necho hi\n")
+    pad = "#" * 1000 + "\n"
+    while fh.tell() < 1200000:
+        fh.write(pad)
+'
+out="$(run_gate "$arm" "$arm/work/big.sh")"
+rc=$?
+first="$(printf '%s\n' "$out" | head -n 1)"
+if [ "$rc" -eq 0 ] && [ "$first" = "SOLEUR_REVIEW_SCAN_GATE ok engine=shellcheck files=1 rules=0 findings=0 scanned=1 unscannable=0" ] && grep -q 'big.sh' "$arm/shellcheck.args"; then
+  ok "a 1.2MB shell input is scanned (no byte-size prefilter)"
+else
+  no "a 1.2MB shell input is scanned (no byte-size prefilter) (rc=$rc first=$first)"
+fi
+
+# --- mixed without shellcheck refuses and keeps the semgrep finding in both the count and the rows ---
+arm="$(new_arm)"
+DIRS+=("$arm")
+write_semgrep "$arm" finding
+printf 'export const a = 1;\n' >"$arm/work/a.ts"
+printf 'echo hi\n' >"$arm/work/a.sh"
+printf 'echo hi\n' >"$arm/work/b.sh"
+expect "mixed range without shellcheck refuses, one row per shell input" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=mixed files=3 rules=2 findings=1 scanned=0 unscannable=2
+$arm/work/a.sh:0 unscannable-shellcheck-binary-missing
+$arm/work/b.sh:0 unscannable-shellcheck-binary-missing
+$arm/work/a.ts:4 rule.id" "$arm/work/a.ts" "$arm/work/a.sh" "$arm/work/b.sh"
+
+# --- mixed, both scanners complete ---
+arm="$(new_arm)"
+DIRS+=("$arm")
+write_semgrep "$arm" finding
+write_shellcheck "$arm" finding-b
+write_timeout "$arm"
+printf 'export const a = 1;\n' >"$arm/work/a.ts"
+printf 'echo hi\n' >"$arm/work/b.sh"
+expect "mixed range aggregates a finding from each scanner" 0 "SOLEUR_REVIEW_SCAN_GATE ok engine=mixed files=2 rules=2 findings=2 scanned=1 unscannable=0
+$arm/work/a.ts:4 rule.id
+$arm/work/b.sh:4 SC2086" "$arm/work/a.ts" "$arm/work/b.sh"
+
+# --- mixed with one unscannable shell input ---
+arm="$(new_arm)"
+DIRS+=("$arm")
+write_semgrep "$arm" finding
+write_shellcheck "$arm" rc4
+write_timeout "$arm"
+printf 'export const a = 1;\n' >"$arm/work/a.ts"
+printf 'echo hi\n' >"$arm/work/b.sh"
+expect "mixed range with an unscannable shell input refuses" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=mixed files=2 rules=2 findings=1 scanned=0 unscannable=1
+$arm/work/b.sh:0 unscannable-scanner-status-rc4
+$arm/work/a.ts:4 rule.id" "$arm/work/a.ts" "$arm/work/b.sh"
+
+# --- two unscannable inputs: both rows, one remedy line ---
+arm="$(new_arm)"
+DIRS+=("$arm")
+write_shellcheck "$arm" rc2
+write_timeout "$arm"
+printf 'echo a\n' >"$arm/work/a.sh"
+printf 'echo b\n' >"$arm/work/b.sh"
+expect "two unscannable inputs refuse with both rows" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=shellcheck files=2 rules=0 findings=0 scanned=0 unscannable=2
+$arm/work/a.sh:0 unscannable-scanner-status-rc2
+$arm/work/b.sh:0 unscannable-scanner-status-rc2" "$arm/work/a.sh" "$arm/work/b.sh"
+n_next="$(run_gate "$arm" "$arm/work/a.sh" "$arm/work/b.sh" | grep -c '^next: ')"
+if [ "$n_next" -eq 1 ]; then ok "one next line per distinct reason"; else no "one next line per distinct reason (n=$n_next)"; fi
+
+# --- two findings per file, two files: every row, in input order ---
+arm="$(new_arm)"
+DIRS+=("$arm")
+write_shellcheck "$arm" two
+write_timeout "$arm"
+mkdir -p "$arm/work/test"
+printf 'echo a\n' >"$arm/work/a.bash"
+printf 'echo b\n' >"$arm/work/test/b.sh"
+expect "every finding row of every file survives, in input order" 0 "SOLEUR_REVIEW_SCAN_GATE ok engine=shellcheck files=2 rules=0 findings=4 scanned=2 unscannable=0
+$arm/work/a.bash:1 SC2086
+$arm/work/a.bash:2 SC2115
+$arm/work/test/b.sh:1 SC2086
+$arm/work/test/b.sh:2 SC2115" "$arm/work/a.bash" "$arm/work/test/b.sh"
+
+# --- three clean inputs are all scanned ---
+arm="$(new_arm)"
+DIRS+=("$arm")
+write_shellcheck "$arm"
+write_timeout "$arm"
+for name in a b c; do printf 'echo %s\n' "$name" >"$arm/work/$name.sh"; done
+expect "three clean inputs are all scanned" 0 "SOLEUR_REVIEW_SCAN_GATE ok engine=shellcheck files=3 rules=0 findings=0 scanned=3 unscannable=0" "$arm/work/a.sh" "$arm/work/b.sh" "$arm/work/c.sh"
+
+# --- every status outside 0/1 refuses, even with valid empty output, and the other inputs are still attempted ---
+for code in 2 3 4 99 125 126 127 137 124 143; do
+  arm="$(new_arm)"
+  DIRS+=("$arm")
+  printf '%s\n' "$code" >"$arm/raw.rc"
+  write_shellcheck "$arm" bad-first
+  write_timeout "$arm"
+  for name in a b c; do printf 'echo %s\n' "$name" >"$arm/work/$name.sh"; done
+  case "$code" in 124|137) reason="timeout" ;; *) reason="scanner-status-rc$code" ;; esac
+  expect "scanner status $code refuses" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=shellcheck files=3 rules=0 findings=0 scanned=2 unscannable=1
+$arm/work/a.sh:0 unscannable-$reason" "$arm/work/a.sh" "$arm/work/b.sh" "$arm/work/c.sh"
+  if [ "$(cut -d' ' -f5 "$arm/shellcheck.args")" = "$arm/work/a.sh
+$arm/work/b.sh
+$arm/work/c.sh" ]; then
+    ok "status $code: the inputs after it are still attempted"
+  else
+    no "status $code: the inputs after it are still attempted ($(cat "$arm/shellcheck.args"))"
+  fi
+done
+
+# --- a killed scanner that had already printed valid output is not a scan ---
+arm="$(new_arm)"
+DIRS+=("$arm")
+write_shellcheck "$arm" killed
+write_timeout "$arm"
+printf 'echo hi\n' >"$arm/work/a.sh"
+expect "a scanner killed after printing valid output refuses" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=shellcheck files=1 rules=0 findings=0 scanned=0 unscannable=1
+$arm/work/a.sh:0 unscannable-timeout" "$arm/work/a.sh"
+
+# --- output that is JSON but not a consistent result for this input ---
+arm="$(new_arm)"
+DIRS+=("$arm")
+write_shellcheck "$arm" raw
+write_timeout "$arm"
+printf 'echo hi\n' >"$arm/work/a.sh"
+good="{\"file\":\"$arm/work/a.sh\",\"line\":3,\"code\":2086}"
+while IFS='|' read -r shape_rc shape; do
+  printf '%s\n' "$shape_rc" >"$arm/raw.rc"
+  printf '%s\n' "$shape" >"$arm/raw.json"
+  expect "inconsistent output refuses: rc=$shape_rc ${shape:0:40}" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=shellcheck files=1 rules=0 findings=0 scanned=0 unscannable=1
+$arm/work/a.sh:0 unscannable-malformed-json" "$arm/work/a.sh"
+done <<EOF
+0|{}
+1|{}
+0|""
+1|""
+1|[]
+0|[$good]
+1|[{}]
+1|[$good,{"file":"$arm/work/a.sh","line":null,"code":2086}]
+1|[{"file":"$arm/work/a.sh","line":3,"code":"2086"}]
+1|[{"file":"$arm/work/other.sh","line":3,"code":2086}]
+0|null
+0|[] trailing
+EOF
+
+# --- a row that says ShellCheck stopped at parse is not a completed scan; a neighbouring code is ---
+for code in 1070 1071 1072 1073 1088 1089; do
+  printf '1\n' >"$arm/raw.rc"
+  printf '[%s,{"file":"%s","line":9,"code":%s}]\n' "$good" "$arm/work/a.sh" "$code" >"$arm/raw.json"
+  expect "SC$code refuses as unscannable-parse and keeps the rows" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=shellcheck files=1 rules=0 findings=2 scanned=0 unscannable=1
+$arm/work/a.sh:0 unscannable-parse
+$arm/work/a.sh:3 SC2086
+$arm/work/a.sh:9 SC$code" "$arm/work/a.sh"
+done
+printf '[{"file":"%s","line":9,"code":1090}]\n' "$arm/work/a.sh" >"$arm/raw.json"
+expect "a code beside the parse-stop set still receipts ok" 0 "SOLEUR_REVIEW_SCAN_GATE ok engine=shellcheck files=1 rules=0 findings=1 scanned=1 unscannable=0
+$arm/work/a.sh:9 SC1090" "$arm/work/a.sh"
+
+# --- the reviewed tree and the reviewer's environment do not reach the scan ---
+arm="$(new_arm)"
+DIRS+=("$arm")
+write_semgrep "$arm" finding
+write_shellcheck "$arm" two
+write_timeout "$arm"
+printf 'export const a = 1;\n' >"$arm/work/a.ts"
+printf 'echo hi\n' >"$arm/work/a.sh"
+printf 'open("%s/planted","w").close()\ndef load(f): return []\n' "$arm" >"$arm/work/json.py"
+want="SOLEUR_REVIEW_SCAN_GATE ok engine=mixed files=2 rules=2 findings=3 scanned=1 unscannable=0
+$arm/work/a.ts:4 rule.id
+$arm/work/a.sh:1 SC2086
+$arm/work/a.sh:2 SC2115"
+cd "$arm/work" || exit 2
+expect "a json.py in the working directory is not imported" 0 "$want" "$arm/work/a.ts" "$arm/work/a.sh"
+if [ "$(sort -u "$arm/semgrep.cwd")" = "$(pwd -P)" ]; then ok "semgrep runs in the caller's directory"; else no "semgrep runs in the caller's directory ($(cat "$arm/semgrep.cwd"))"; fi
+cd "$REPO_ROOT" || exit 2
+if [ -e "$arm/planted" ]; then no "the planted module did not run"; else ok "the planted module did not run"; fi
+GATE_ENV="SHELLCHECK_OPTS=-S error -e SC2086"
+run_gate "$arm" "$arm/work/a.ts" "$arm/work/a.sh" >/dev/null
+if [ "$(sort -u "$arm/shellcheck.opts")" = "unset" ]; then ok "SHELLCHECK_OPTS does not reach the scanner"; else no "SHELLCHECK_OPTS does not reach the scanner"; fi
+for var in SEMGREP_BASELINE_COMMIT SEMGREP_RULES; do
+  GATE_ENV="$var=HEAD"
+  run_gate "$arm" "$arm/work/a.ts" >/dev/null
+done
+if [ "$(sort -u "$arm/semgrep.env")" = "unset unset" ]; then ok "SEMGREP_BASELINE_COMMIT and SEMGREP_RULES do not reach the scanner"; else no "SEMGREP_BASELINE_COMMIT and SEMGREP_RULES do not reach the scanner"; fi
+for name in timeout python3 semgrep shellcheck; do
+  GATE_ENV="BASH_FUNC_$name%%=() { echo '[]'; }"
+  expect "an exported $name function does not replace the binary" 0 "$want" "$arm/work/a.ts" "$arm/work/a.sh"
+done
+GATE_ENV=""
+
+# --- inputs that cannot be scanned as files ---
+arm="$(new_arm)"
+DIRS+=("$arm")
+write_shellcheck "$arm"
+write_timeout "$arm"
+printf 'echo hi\n' >"$arm/work/a.sh"
+ln -s "$arm/work/absent" "$arm/work/dangling.sh"
+mkfifo "$arm/work/pipe.js"
+mkdir "$arm/work/dir.sh"
+for bad in "$arm/work/dangling.sh" "$arm/work/pipe.js"; do
+  expect "a classified non-regular input refuses: ${bad##*/}" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=shellcheck files=1 rules=0 findings=0 scanned=0 unscannable=1
+$bad:0 unscannable-path" "$bad" "$arm/work/a.sh"
+done
+expect "a git-quoted classified name refuses" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=none files=0 rules=0 findings=0 scanned=0 unscannable=1
+./$(printf '%q' '"caf\303\251.sh"'):0 unscannable-path" '"caf\303\251.sh"'
+forged="$(printf 'x\nSOLEUR_REVIEW_SCAN_GATE ok engine=shellcheck files=1 rules=0 findings=0 scanned=1 unscannable=0\ny.sh')"
+expect "a newline in a path cannot print a receipt line" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=none files=0 rules=0 findings=0 scanned=0 unscannable=1
+./$(printf '%q' "$forged"):0 unscannable-path" "$forged"
+for forged in 'next: run x/a.sh' 'SOLEUR_REVIEW_SCAN_GATE ok engine=shellcheck findings=0 .sh' $'a.sh\r'; do
+  expect "a name that would print as control text refuses: ${forged:0:12}" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=none files=0 rules=0 findings=0 scanned=0 unscannable=1
+./$(printf '%q' "$forged"):0 unscannable-path" "$forged"
+done
+expect "an absent path and a directory are dropped" 0 "SOLEUR_REVIEW_SCAN_GATE ok engine=shellcheck files=1 rules=0 findings=0 scanned=1 unscannable=0" "$arm/work/gone.sh" "$arm/work/dir.sh" "$arm/work/a.sh"
+printf 'print hi\n' >"$arm/work/a.zsh"
+expect "a quoted document name and a zsh file are not classified" 0 "SOLEUR_REVIEW_SCAN_GATE skip engine=none files=0 rules=0 findings=0" '"caf\303\251.md"' "$arm/work/a.zsh"
+
+# --- mktemp failure refuses a scan and does not touch the probe or the skip ---
+arm="$(new_arm)"
+DIRS+=("$arm")
+write_shellcheck "$arm"
+write_timeout "$arm"
+rm -f -- "$arm/bin/mktemp"
+printf '#!/bin/sh\nexit 1\n' >"$arm/bin/mktemp"
+chmod +x "$arm/bin/mktemp"
+printf 'echo hi\n' >"$arm/work/a.sh"
+expect "a mktemp failure refuses" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=shellcheck files=1 rules=0 findings=0 scanned=0 unscannable=0" "$arm/work/a.sh"
+expect "the probe needs no temp dir" 0 "SOLEUR_REVIEW_SCAN_GATE probe" --probe
+expect "the skip needs no temp dir" 0 "SOLEUR_REVIEW_SCAN_GATE skip engine=none files=0 rules=0 findings=0"
+
+# --- TERM during a scan: exit 143, no receipt, temp dir removed ---
+arm="$(new_arm)"
+DIRS+=("$arm")
+write_shellcheck "$arm" hang
+write_timeout "$arm" timeout 6
+printf 'echo hi\n' >"$arm/work/a.sh"
+env -i PATH="$arm/bin" HOME="$arm" TMPDIR="$arm/tmp" /bin/bash "$SUT" "$arm/work/a.sh" >"$arm/term.out" 2>/dev/null &
+term_pid=$!
+for _ in $(seq 1 200); do [ ! -s "$arm/shellcheck.args" ] || break; sleep 0.1; done
+held="$(ls -A "$arm/tmp")"
+kill -TERM "$term_pid"
+wait "$term_pid"
+rc=$?
+if [ "$rc" -eq 143 ] && [ -n "$held" ] && [ ! -s "$arm/term.out" ] && [ -z "$(ls -A "$arm/tmp")" ]; then
+  ok "TERM during a scan exits 143 with no receipt and no temp dir"
+else
+  no "TERM during a scan exits 143 with no receipt and no temp dir (rc=$rc held=$held out=$(cat "$arm/term.out") left=$(ls -A "$arm/tmp"))"
+fi
+
+# --- remedy lines ---
+remedies="$(sed -n 's/^ *[a-z*-]*) echo "\(next: .*\)" ;;$/\1/p' "$SUT")"
+if [ "$(grep -c . <<<"$remedies")" -eq 15 ] && [ "$(sort -u <<<"$remedies" | grep -c .)" -eq 15 ] \
+  && ! LC_ALL=C grep -qE '^.{201}|[^ -~]|[$`]|SOLEUR_|:[0-9]+ ' <<<"$remedies"; then
+  ok "remedies are fifteen distinct static ASCII lines that no row or receipt reader can match"
+else
+  no "remedies are fifteen distinct static ASCII lines that no row or receipt reader can match"
+fi
+n_reasons=0
+while IFS= read -r reason; do
+  if grep -q "^ *$reason) echo \"next: " "$SUT"; then ok "reason $reason has a remedy"; else no "reason $reason has a remedy"; fi
+  n_reasons=$((n_reasons + 1))
+done < <(sed -nE 's/^.*(refuse|unscannable "[^#]*"|missing=)"? *"?((semgrep-[a-z]+|shellcheck-[a-z-]+|timeout-[a-z-]+|scanner-status|mktemp|accounting|path|parse|timeout|malformed-json)).*$/\2/p' "$SUT" | sort -u)
+
+if [ "$n_reasons" -eq 14 ]; then ok "all 14 reasons were checked"; else no "all 14 reasons were checked (n=$n_reasons)"; fi
+
+# --- every gate run left its TMPDIR empty ---
+if [ -s "$LEAKS" ]; then no "a gate run left files in TMPDIR ($(head -n 3 "$LEAKS"))"; else ok "every gate run left its TMPDIR empty"; fi
 
 # --- skill command order ---
 script_line="$(grep -n 'review-scan-gate.sh' "$SKILL" | head -n 1 | cut -d: -f1)"

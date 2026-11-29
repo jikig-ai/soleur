@@ -1,0 +1,119 @@
+// #11637, CTO Q9 + security P2-3/P3-4: the broker is dark. Nothing in production imports it except two leaves
+// (decision-challenges W1, W3), and no code outside the approval set passes the vend name to anything.
+//
+// A guard against accidental wiring, not against an adversary (who can delete it). It does not see a path that is computed:
+// concatenated or joined from parts, written with an escape (`\x2d`), or built in a template literal.
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
+import { describe, expect, it } from "vitest";
+
+import { stripComments } from "../approval/source-scan";
+
+const ROOT = join(__dirname, "..", "..");
+const TREES = ["server", "lib", "app", "components", "hooks", "scripts"];
+const FILES = ["middleware.ts", "instrumentation.ts", "sentry.server.config.ts", "sentry.edge.config.ts", "sentry.client.config.ts"];
+const CODE = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
+const TEST_FILE = /(\.test\.|\.spec\.|__tests__|(^|\/)test\/)/;
+
+/**
+ * Every quoted string that contains `credential-broker/`: the specifier of an import, export-from, require, import(),
+ * import.meta or jest/vi-style call, whatever the alias or relative prefix. A path fragment is the signal, not the call form.
+ */
+function brokerSpecifiers(src: string, file?: string): string[] {
+  if (!src.includes("credential-broker")) return []; // the parse below is the slow part
+  return [...stripComments(src, file).matchAll(/["'`]([^"'`\n]*credential-broker[^"'`\n]*)["'`]/g)].map((m) => m[1]).filter((s) => s.includes("/"));
+}
+
+const VEND = /CREDENTIAL_VEND_TOOL|credential_vend/;
+
+function walk(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).flatMap((n) => {
+    const p = join(dir, n);
+    if (n === "node_modules" || n.startsWith(".")) return [];
+    return statSync(p).isDirectory() ? walk(p) : [p];
+  });
+}
+
+const sources = new Map(
+  [...TREES.flatMap((t) => walk(join(ROOT, t))), ...FILES.map((f) => join(ROOT, f)).filter((f) => existsSync(f))]
+    .filter((f) => CODE.test(f))
+    .map((f) => [relative(ROOT, f), readFileSync(f, "utf8")] as const)
+    .filter(([f]) => !TEST_FILE.test(f)),
+);
+const outside = [...sources].filter(([f]) => !f.startsWith("server/credential-broker/"));
+
+/** file -> the one specifier it may use. */
+const SANCTIONED: Record<string, string> = {
+  "server/approval/canonical.ts": "@/server/credential-broker/inject-hosts",
+  "server/sentry-scrub.ts": "./credential-broker/vend-audit-keys",
+};
+
+describe("dark boundary", () => {
+  it("the scan read the production tree", () => {
+    expect(outside.length).toBeGreaterThan(400);
+    for (const t of TREES) expect([...sources.keys()].some((f) => f.startsWith(`${t}/`))).toBe(true);
+    for (const f of ["server/cc-dispatcher.ts", "server/agent-runner.ts", "server/agent-env.ts", "server/permission-callback.ts"]) {
+      expect(sources.has(f)).toBe(true);
+    }
+  });
+
+  it("nothing outside server/credential-broker/ imports it, except the two constant leaves", () => {
+    const found = outside.flatMap(([f, src]) => brokerSpecifiers(src, f).map((s) => [f, s]));
+    expect(found.sort()).toEqual(Object.entries(SANCTIONED).sort());
+  });
+
+  it("the leaves import only import-free modules, so they cannot carry the decision module in (W3, F10)", () => {
+    const imports = (file: string) => {
+      const src = stripComments(sources.get(file) ?? "", file);
+      expect(src.length).toBeGreaterThan(100);
+      expect(src).not.toMatch(/\brequire\b|\bimport\s*\(/);
+      return [...src.matchAll(/\bfrom\s*["'`]([^"'`]*)["'`]|\bimport\s*["'`]([^"'`]*)["'`]/g)].map((m) => m[1] ?? m[2]).sort();
+    };
+    expect(imports("server/credential-broker/vend-audit-keys.ts")).toEqual(["./inject-hosts", "@/lib/is-uuid"]);
+    expect(imports("server/credential-broker/inject-hosts.ts")).toEqual([]);
+    expect(imports("lib/is-uuid.ts")).toEqual([]);
+  });
+
+  it("the flag is named only by flag.ts, through its one reader (the bulk flag snapshot names no flag)", () => {
+    const FLAG = /readCredentialBrokerFlagDetailed|["'`]credential-broker["'`]/;
+    const readers = [...sources].filter(([f, src]) => f !== "lib/feature-flags/server.ts" && FLAG.test(src) && FLAG.test(stripComments(src, f))).map(([f]) => f);
+    expect(readers).toEqual(["server/credential-broker/flag.ts"]);
+  });
+
+  it("the vend name is in the approval set, its canonical builder, the re-emit skip, the tier map and the broker only", () => {
+    const named = [...sources].filter(([f, src]) => VEND.test(src) && VEND.test(stripComments(src, f))).map(([f]) => f).sort();
+    expect(named).toEqual([
+      "server/approval/canonical.ts",
+      "server/approval/reattach.ts",
+      "server/approval/tools.ts",
+      "server/credential-broker/vend-decision.ts",
+      "server/tool-tiers.ts",
+    ]);
+  });
+});
+
+describe("the scanner reds on what it must", () => {
+  it.each([
+    'import { decideVend } from "@/server/credential-broker/vend-decision";',
+    "import x from '../credential-broker/flag';",
+    'export * from "./credential-broker/vend-decision";',
+    'const m = await import("@/server/credential-broker/vend-decision");',
+    "const m = require(`@/server/credential-broker/flag`);",
+    'import { a } from "./ok"; // fine\nimport { b } from "./credential-broker/vend-audit";',
+    'const url = "http://x"; import("./credential-broker/flag");',
+    'const r = /[/*]/; import("@/server/credential-broker/vend-decision"); /* x */',
+    'const u = /^https?:\\/\\//; import("@/server/credential-broker/vend-decision");',
+  ])("%s", (src) => {
+    expect(brokerSpecifiers(src)).toHaveLength(1);
+  });
+  it("a comment is not an import, and a string that looks like a comment does not hide one", () => {
+    expect(brokerSpecifiers('// import "@/server/credential-broker/flag"')).toEqual([]);
+    expect(brokerSpecifiers('/* import "@/server/credential-broker/flag" */')).toEqual([]);
+    expect(brokerSpecifiers('const a = "/*"; import "@/server/credential-broker/flag"; const b = "*/";')).toHaveLength(1);
+  });
+  it("the vend-name pattern sees the identifier and the literal", () => {
+    expect(VEND.test('create({ tool: "mcp__soleur_platform__credential_vend" })')).toBe(true);
+    expect(VEND.test("create({ tool: CREDENTIAL_VEND_TOOL })")).toBe(true);
+  });
+});
