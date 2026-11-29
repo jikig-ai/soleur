@@ -9,7 +9,7 @@ ADR-327 addenda of 2026-11-18, 2026-11-28 and 2026-11-29; this page holds only t
 - **Resource list:** `tests/scripts/lib/bastion-resources.txt`. The job `-target`s exactly this list, and the birth gate admits nothing else.
 - **Cost:** EUR 5.99 per month (cx23 plus its primary IPv4). The owner's go on the real birth accepts it.
 - **State:** born 2026-11-28 (run 46196464336, verdict=ready). Never dispatch a second birth while it exists. If a plan wants to create it again, stop and take it to the owner ("Per-merge `host_creates` HALT" below). The one exception is the replace route's recovery arm, after a replace whose destroy landed ("Recovering a failed replace" below).
-- **Once born:** no role. sshd is masked and nothing dials it. Egress is DNS to the Hetzner resolvers, DHCP requests for `systemd-network`, NTP for `systemd-timesync`, the metadata endpoint for root, and tcp/443 to the apt mirrors, Sentry ingest and `uptime.betterstack.com` for root and `_apt`. Nothing else leaves the host, and no private address is reachable. The sshd drop-in (for step 3) refuses root login and every forwarding but TCP. Its heartbeat is not armed until D4 ("Heartbeat" below).
+- **Once born:** no role. sshd is masked and nothing dials it. Egress is DNS to the Hetzner resolvers, DHCP requests for `systemd-network`, NTP for `systemd-timesync`, the metadata endpoint for root, tcp/443 to the apt mirrors and Sentry ingest for root and `_apt`, and tcp/443 to `uptime.betterstack.com` for root only. The baseline drops everything else and no private address is reachable; the allowed Better Stack addresses are shared edges (ADR-327 addendum 2026-11-29), so this is not an exfiltration boundary. The sshd drop-in (for step 3) refuses root login and every forwarding but TCP. Whether its heartbeat (#13113) pages is live state ("Heartbeat" below).
 
 ## Birth
 
@@ -137,47 +137,95 @@ After a failure, the run summary prints a `next dispatch` line. It is computed f
 
 | Step | Act |
 | --- | --- |
-| D1 | Agent, read-only: the status form below prints exactly one match with `paused=true`. Judge by this, not by the apply run's colour. Two matches: stop, the owner decides. |
-| D1a | Only if D1 printed none: `gh workflow run apply-web-platform-infra.yml -f apply_target=manual-rerun -f reason='create soleur-bastion-prd (#13113)'`, then D1 again. |
-| D1b | Agent, read-only: the boot evidence of "Pre-birth boot evidence" above, at D2's commit. Redo D1b and D2 if main moves before D3. |
+| D1 | Agent, read-only: the status form below prints exactly one match with `paused=true`. Judge by this, not by the apply run's colour. Two matches: stop, the owner decides. A read that fails for any other reason is no reading: repeat it. |
+| D1a | Only if D1 printed the literal `no heartbeat is named 'soleur-bastion-prd'`: `gh workflow run apply-web-platform-infra.yml -f apply_target=manual-rerun -f reason='create soleur-bastion-prd (#13113)'`, then D1 again. |
 | D2 | `gh workflow run apply-web-platform-infra.yml -f apply_target=bastion-host-replace -f confirm=REPLACE-bastion -f expected_bastion_server_id=<live id> -f plan_only=true -f reason='bastion heartbeat rehearsal (#13113)'` |
-| D3 | The same command with `-f plan_only=false`, at D2's commit, quoting D2's run id in `reason`. Not READY: no D4; follow "Recovering a failed replace". |
+| D1b | Agent, read-only: the boot evidence of "Pre-birth boot evidence" above, at D2's commit. Redo D2 and this if main moves before D3. |
+| D3 | The same command as D2 with `-f plan_only=false`, at D2's commit, quoting D2's run id in `reason`. Not READY: no D4; follow "Recovering a failed replace". |
 | D4 | After READY: the status form again for the id, then the arm form. `outcome=armed` and then `status=up` are the ping proof. Warn the owner first: a `/fail` during the 150 s poll emails before the rollback. |
 | D5 | Agent: the record PR. It drops `arming_pending`, updates the state lines and closes #13113. |
 
 **No bastion dispatch before D1 reads one match.** Between the merge and D1, a bastion plan shows the heartbeat as a create and the gate refuses it; nothing is destroyed. #12879's AC13 rehearsal belongs to its own session: it is safe before the merge or after D1, and is refused harmlessly in between.
 
-Run both forms from a clean detached worktree at D2's commit, in a clean shell, with no apply in flight. Give the arm form a 300 s timeout.
+Run both forms from a clean detached worktree at D2's commit, in a clean shell, with no apply in flight. The status form writes nothing:
 
 ```bash
 doppler run --no-fallback --only-secrets BETTERSTACK_API_TOKEN_READONLY -p soleur -c prd_terraform -- \
   env -u SHELLOPTS -u BASH_ENV -u BASHOPTS bash --noprofile --norc -c \
   'BS_TOKEN="$BETTERSTACK_API_TOKEN_READONLY" exec bash apps/web-platform/infra/arm-heartbeats.sh --status soleur-bastion-prd'
+```
+
+The arm form unpauses a paging monitor and needs the owner's typed go. Give it a 300 s timeout:
+
+```bash
 doppler run --no-fallback --only-secrets BETTERSTACK_API_TOKEN -p soleur -c prd_terraform -- \
   env -u SHELLOPTS -u BASH_ENV -u BASHOPTS bash --noprofile --norc -c \
   'ARMED_UNCONFIRMED="$HOME/.arm-one-books" BS_TOKEN="$BETTERSTACK_API_TOKEN" exec bash apps/web-platform/infra/arm-heartbeats.sh --arm-one soleur-bastion-prd --id <id from status>'
 ```
 
-**D4 outcomes.**
+**D4 outcomes.** The nine outcomes, their exit codes and the recovery are the table under "Read the OUTCOME" in `git-data-luks-cutover-5274.md`; read `soleur-bastion-prd` and #13113 for its monitor and issue. What differs here:
 
-- `armed`: done.
-- `rolled-back`: no beat arrived. The monitor is paused again and nothing pages. Read the cause: `doppler run -p soleur -c prd -- scripts/sentry-issue.sh --host-events soleur-bastion --stage heartbeat_first_beat --start <D3 start> --end <now>` (UTC, `YYYY-MM-DDTHH:MM:SS`). The detail's `ExecMainStatus` names it: 101 the env file is unreadable, 102 the URL has the wrong shape, 103/104/105 a 3xx/4xx/5xx answer, 106 no egress stamp yet, 107 any other answer, 200 to 243 a systemd sandbox fault, anything else curl's own exit code. Zero rows means the first beat passed, or the event was not delivered, or the beat failed after boot.
-- `live-not-up`, `unpause-unknown`, `rollback-failed`: the monitor may be live. Run the status form first, then follow the recovery text in `git-data-luks-cutover-5274.md`.
+- `armed`, then `status=up`: done. `already-up` alone is not proof of this step: it counts only if the pre-arm read said `paused=true` and the books file was empty.
+- An interruption (timeout, Ctrl-C, closed terminal) after the `arm-one books:` line is `unpause-unknown`, whatever exit code the harness reports. Run the status form before anything else.
+- `rolled-back`: no successful beat arrived in 150 s; the monitor is paused again and nothing pages. Read the first beat of D3's boot: `doppler run -p soleur -c prd -- scripts/sentry-issue.sh --host-events soleur-bastion --stage heartbeat_first_beat --start <D3 start> --end <now>` (UTC, `YYYY-MM-DDTHH:MM:SS`). D3's run log prints the same stage in its trail. Zero rows means one of: the first beat passed; the event was not delivered; the beat failed after boot; or the host delivered a `/fail`, which exits 0 and warns nothing. A `/fail` incident during the poll (the incident read below) is the evidence for the last one.
 
-**A plan refused on the heartbeat.** Both gates require `betteruptime_heartbeat.bastion` to be exactly `no-op`. The remedy: run the per-merge apply until this address plans no-op, then re-dispatch. With `betterstack_paid_tier` true, a pending change on `betteruptime_policy.inngest` refuses bastion plans the same way. A bastion plan now reads the Better Stack API, so an outage of that API stops the plan (nothing is destroyed).
+**Decoding a beat detail** (`Result=<r> ExecMainStatus=<n>`). Read `Result` first.
 
-**A replace of an armed bastion pages after 21 minutes** if the new host is not beating by then. A persisting incident means boot-verify powered the host off.
+| Result | Meaning of `ExecMainStatus` |
+| --- | --- |
+| `exit-code` | 101 env file unreadable; 102 the URL has the wrong shape; 103, 104, 105 a 3xx, 4xx, 5xx answer; 106 no egress stamp yet; 107 an answer outside 2xx-5xx; 78 refused under xtrace; 126, 127 a missing or non-executable binary; 128+n a child killed by signal n; 200 to 243 a systemd sandbox fault; anything else is curl's own exit code (28 timeout, 60 certificate) |
+| `timeout`, `signal`, `core-dump` | the signal number (31 is SIGSYS: `SystemCallFilter=` refused a call) |
 
-**Triage of an absence page (no SSH; the host has no inbound path).**
+**A plan refused on the heartbeat.** Both gates refuse any planned change to `betteruptime_heartbeat.bastion` (a create, update, delete or replace). The remedy: run the per-merge apply until this address plans no-op, then re-dispatch. With `betterstack_paid_tier` true, a pending change on `betteruptime_policy.inngest` refuses bastion plans the same way. A bastion plan now reads the Better Stack API, so an outage of that API stops the plan (nothing is destroyed).
 
-1. Hetzner `GET /v1/servers?name=soleur-bastion`: its status, then its network metrics. `off` means boot-verify or a person stopped it.
-2. Sentry boot events for `soleur-bastion` (`scripts/sentry-issue.sh --host-events soleur-bastion`): an unplanned reboot shows a new boot trail.
-3. Running, with traffic, no new events: the beat or its path failed (timer, DNS, or an address the frozen set no longer holds). These look the same from outside.
-4. The exit in every case is the replace route.
+**A replace of an armed bastion pages after 21 minutes** if the new host is not beating by then. If that incident persists, either boot-verify powered the host off, or the host is READY and its beat fails (the first beat is never fatal): the replace run's log prints the trail and its verdict.
 
-A `/fail` incident with `reason=egress_refresh_stale` means the host is up and its allowlist refresh has failed for 45 minutes; a persisting one also ends in a replace.
+### Triage of a page (no SSH; the host has no inbound path)
 
-**Recreate the monitor if its URL appears in a log.** The URL is a credential: whoever holds it can send false beats. On the host it is in a root-only 0600 file and in `user_data`.
+Three read-only reads. None of them can write, and none falls back to a write token.
+
+1. **The incident.** `cause` separates silence from `/fail`. The mirror workflow (`scheduled-betterstack-incident-mirror.yml`) also files it as a `[ci/betterstack-incident]` P1 issue.
+
+   ```bash
+   doppler run --no-fallback --only-secrets BETTERSTACK_API_TOKEN_READONLY -p soleur -c prd_terraform -- bash -c '
+     curl --disable --noproxy "*" -sS --config - "https://uptime.betterstack.com/api/v2/incidents?per_page=50" \
+       < <(printf "header = \"Authorization: Bearer %s\"\n" "$BETTERSTACK_API_TOKEN_READONLY")
+   ' | jq '[.data[] | select(.attributes.name == "soleur-bastion-prd") | {id, cause: .attributes.cause, started_at: .attributes.started_at, resolved_at: .attributes.resolved_at}]'
+   ```
+
+2. **The server.** Its status, its actions (who powered it off, and when) and its network metrics:
+
+   ```bash
+   doppler run --no-fallback --only-secrets HCLOUD_TOKEN_READONLY -p soleur -c prd_terraform -- bash -c '
+     : "${HCLOUD_TOKEN_READONLY:?HCLOUD_TOKEN_READONLY is absent from prd_terraform: stop; never fall back to HCLOUD_TOKEN}"
+     get() { curl --disable --noproxy "*" -sS --config - "https://api.hetzner.cloud/v1/$1" < <(printf "header = \"Authorization: Bearer %s\"\n" "$HCLOUD_TOKEN_READONLY"); }
+     s="$(get "servers?name=soleur-bastion")"
+     jq "[.servers[] | {id, status, created}]" <<<"$s"
+     id="$(jq -er ".servers | if length == 1 then .[0].id else error(\"not exactly one server\") end" <<<"$s")" || exit 1
+     get "servers/$id/actions?sort=started:desc&per_page=10" | jq "[.actions[] | {command, status, started}]"
+     get "servers/$id/metrics?type=network&start=$(date -u -d "-1 hour" +%FT%TZ)&end=$(date -u +%FT%TZ)&step=60" | jq "[.metrics.time_series | to_entries[] | {name: .key, max: ([.value.values[][1] | tonumber] | max)}]"
+   '
+   ```
+
+3. **The boot trail.** `doppler run -p soleur -c prd -- scripts/sentry-issue.sh --host-events soleur-bastion --stage <stage> --start <ISO> --end <ISO>`. Without `--stage` the reader returns fatal events only. `_emit` runs from cloud-init's first boot, so a later reboot leaves no event: no new row is not evidence that the host did not reboot (the actions and metrics above are).
+
+**`off`.** Boot-verify or a person stopped it. The action list says which and when; go to "Recovering a failed replace", or read the trail of the run that stopped it.
+
+**Running.** Before any replace, check that the fault is the host's own. A new host resolves the same four names at `egress_load`, so replacing during an upstream fault destroys a working bastion and the new one dies at that stage.
+
+1. Resolve `archive.ubuntu.com`, `security.ubuntu.com`, the ingest host of `SENTRY_DSN` and `uptime.betterstack.com` through a public resolver. Each must answer with public IPv4. A private or link-local answer is itself a cause: the egress script refuses it.
+2. Read the status pages of Better Stack, Sentry and Hetzner.
+3. Read a sibling Hetzner host's live beat (`arm-heartbeats.sh --status soleur-git-data-host-prd`). It supports only the Hetzner resolver path.
+4. **Any check fails:** do not replace. Wait, and read again.
+5. **All checks pass:** wait for two more refreshes (30 minutes). If it persists, the cause is local: replace, `plan_only=true` first, then the owner's typed go.
+
+A `/fail` incident (`reason=egress_refresh_stale age_s=<n|unknown>`) means the host is up and the beat could not prove a refresh in the last 2700 s: the refresh fails (a name does not resolve, nft refuses the batch), or the stamp could not be written or read (`unknown`). A host whose traffic continues with no beat and no `/fail` has lost the path to Better Stack itself: timer, DNS, or an address the frozen set no longer holds. These look the same from outside.
+
+### Recreating the monitor
+
+Do this when its URL appears in a log (whoever holds it can send false beats or a false `/fail`). The URL is frozen into `user_data`, so a new monitor needs a new host. On the host the URL is in a root-only 0600 file and in `user_data`; it is also in Terraform state.
+
+The owner authorizes the delete. Then D1a, D1, D2, D1b, D3, D4, in that order, each with its own go. Between the delete and D3 the host beats a dead URL (exit 104, in a journal nobody can read) and nothing pages, because the new monitor is born paused. An out-of-band delete in Better Stack has the same effect and no gate sees it: the per-merge apply plans a plain create, and the reconcile matches by name. If D5 has already removed `arming_pending` from `plugins/soleur/lib/heartbeat-manifest.ts`, put it back for the window. Never unpause the new monitor to clear a `fed-but-paused` report before D3: nothing beats it.
 
 ## First-boot window
 
@@ -201,3 +249,5 @@ If the per-merge apply ever HALTs on `hcloud_server.bastion`, the remediation is
 ## Break-glass full apply
 
 If the operator-local full apply is ever used, abort it if the plan creates, replaces or deletes any address in `bastion-resources.txt`, `tls_private_key.bastion_host_ssh` included. The per-merge `host_creates` HALT message carries the same clause.
+
+From the merge of #13154 until D3, every untargeted plan replaces the bastion (the heartbeat changed its `user_data`), so the break-glass full apply always meets that abort. Run D3 first, or use the `-target` form for what must change.

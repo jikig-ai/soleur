@@ -39,7 +39,9 @@
 //      external probe, never a dedicated-host reprovision) — recorded with an exempt_reason.
 //
 // Residuals of `hasReplaceRoute`: an `echo` of the literal in a `run:` string still counts, and a step's
-// or a callee job's `if:` is not inspected. This is a parity check, not a supply-chain control.
+// or a callee job's `if:` is not inspected. Nor are a matrix, a step's `shell:`, a dead job, or an `exit 0`
+// before the args array. For the bastion route only, tests/scripts/test-bastion-host-replace-workflow.sh and
+// terraform-target-parity.test.ts pin those. This is a parity check, not a supply-chain control.
 //
 // Run today the guard PASSES: only registry_disk_prd is dedicated-host-boot + non-paused, and
 // registry-host-replace exists. It is the mechanical gate that would have caught #6238 (a new
@@ -272,6 +274,8 @@ function hasReplaceRoute(
   return Object.values(jobs).some((j) => {
     const job = asMap(j);
     if (!job || !dispatchesChoice(job.if, choice)) return false;
+    // A `needs:` on a job a dispatch skips (`apply`) skips this one too. No declared route has one.
+    if ("needs" in job) return false;
     if (!("uses" in job)) return hasReplaceLine(jobRunText(job), server);
     if (typeof job.uses !== "string" || !/^\.\/\.github\/workflows\/[\w.-]+\.yml$/.test(job.uses)) return false;
     let text: string;
@@ -596,6 +600,44 @@ describe("feeder manifest — every arming claim is executable (#6537)", () => {
     });
     // A dedicated-host-boot row must NOT carry an exempt_reason — it is not exempt.
     expect(e.exempt_reason).toBeUndefined();
+  });
+
+  // The bastion row (#13113). `arming_pending` may be absent (the record PR after arming deletes it); a present
+  // one must be exactly this, so its expiry cannot be pushed out of reach.
+  const bastionRowProblems = (e: ManifestEntry): string[] => {
+    const v: string[] = [];
+    if (e.arming !== "dedicated-host-boot") v.push("arming");
+    if (JSON.stringify(e.feeder) !== '{"kind":"timer","evidence":{"file":"apps/web-platform/infra/bastion-cloud-init.yml","pattern":"systemctl enable --now bastion-heartbeat.timer"}}') v.push("feeder");
+    if (e.replace_target?.choice !== "bastion-host-replace" || e.replace_target.server !== "hcloud_server.bastion") v.push("replace_target");
+    if (e.exempt_reason !== undefined) v.push("exempt_reason");
+    const p = e.arming_pending;
+    if (p !== undefined && (p.tracking_issue !== 13113 || p.expires !== "2027-02-15")) v.push("arming_pending");
+    return v;
+  };
+
+  test("bastion is FED by the on-host timer and is dedicated-host-boot, its pending window fixed (#13113)", () => {
+    const rows = MANIFEST.filter((m) => m.name === "bastion");
+    expect(rows.length).toBe(1);
+    expect(bastionRowProblems(rows[0])).toEqual([]);
+    // Controls, on a synthetic copy so they outlive the record PR: the pin accepts an absent pending window
+    // and names each drift.
+    const pending = { tracking_issue: 13113, expires: "2027-02-15" };
+    const row: ManifestEntry = { ...rows[0], arming_pending: pending };
+    expect(bastionRowProblems(row)).toEqual([]);
+    expect(bastionRowProblems({ ...row, arming_pending: undefined })).toEqual([]);
+    const bad: Array<[string, Partial<ManifestEntry>]> = [
+      ["arming", { arming: "external-probe" }],
+      ["feeder", { feeder: { kind: "none", url_secret: null, tracking_issue: 13113 } }],
+      ["replace_target", { replace_target: { choice: "registry-host-replace", server: "hcloud_server.bastion" } }],
+      ["replace_target", { replace_target: { choice: "bastion-host-replace", server: "hcloud_server.registry" } }],
+      ["replace_target", { replace_target: undefined }],
+      ["exempt_reason", { exempt_reason: "x" }],
+      ["arming_pending", { arming_pending: { ...pending, expires: "2099-01-01" } }],
+      ["arming_pending", { arming_pending: { tracking_issue: 13113 } }],
+      ["arming_pending", { arming_pending: { ...pending, tracking_issue: 1 } }],
+    ];
+    expect(bad.length).toBe(9);
+    for (const [want, edit] of bad) expect([edit, bastionRowProblems({ ...row, ...edit })]).toEqual([edit, [want]]);
   });
 
   test("git_data_prd is now FED by the web-host probe timer — the tripwire fired and was reconciled (#6548)", () => {
@@ -1012,6 +1054,17 @@ describe("hasReplaceRoute resolves a choice to the job it dispatches (Guard 1, #
       null,
     ];
     for (const b of bad) expectRed(inline(b), unread, String(b));
+  });
+
+  test("row 12: a dispatch job that `needs:` a job the dispatch skips is RED, calling or inline", () => {
+    const apply = job("apply", "github.event_name == 'push'", step("true"));
+    for (const needs of ["    needs: [apply]\n", "    needs: apply\n"]) {
+      expectRed(caller(apply, job("x_replace", ON_EQ, needs + uses(LOCAL))), files({ [CALLEE]: GOOD }), `calling ${needs}`);
+      expectRed(caller(apply, job("x_replace", ON_EQ, needs + step(LIVE))), unread, `inline ${needs}`);
+    }
+    // The same two with the needs line gone pass.
+    expectPass(caller(apply, job("x_replace", ON_EQ, uses(LOCAL))), files({ [CALLEE]: GOOD }), "calling");
+    expectPass(caller(apply, job("x_replace", ON_EQ, step(LIVE))), unread, "inline");
   });
 
   test("row 8: a second manifest row with no route is RED by name after a compliant first", () => {

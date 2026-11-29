@@ -185,8 +185,9 @@ write_files:
     content: ${bastion_heartbeat_b64}
     owner: root:root
     permissions: '0755'
-  # Root with no capability: the nft accept admits only root and _apt. Never ProcSubset=pid, which
-  # hides /proc/uptime.
+  # Root with no capability: the nft accept admits only root. Never ProcSubset=pid, which hides
+  # /proc/uptime. IPAddressDeny= is defence in depth: the metadata endpoint serves the user_data
+  # that InaccessiblePaths= hides.
   - path: /etc/systemd/system/bastion-heartbeat.service
     content: |
       [Unit]
@@ -210,6 +211,7 @@ write_files:
       CapabilityBoundingSet=
       SystemCallFilter=@system-service
       RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+      IPAddressDeny=169.254.169.254/32
       InaccessiblePaths=-/etc/ssh -/var/lib/cloud -/run/cloud-init
     owner: root:root
     permissions: '0644'

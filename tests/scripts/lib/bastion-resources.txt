@@ -7,7 +7,7 @@
 #     bastion_host_replace jobs' -target lines equal this list and that every entry is in
 #     OPERATOR_APPLIED_EXCLUSIONS
 # NOT listed: betteruptime_heartbeat.bastion, a referenced upstream address (#13113: the server's user_data
-#   carries its URL; the per-merge apply owns it). It must plan no-op; a listed address could change here.
+#   carries its URL; the per-merge apply owns it). A planned change to it is refused; a listed address could change here.
 # One address per line; '#' comments and blank lines are ignored. #12879 and steps 3-4 add to it.
 tls_private_key.bastion_host_ssh
 hcloud_firewall.bastion

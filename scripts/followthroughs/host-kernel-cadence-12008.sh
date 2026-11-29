@@ -16,7 +16,7 @@
 #
 # Rows. The five REQUIRED_ROLES must each appear once. IGNORED_ROLES are rows the reader prints for hosts that have
 # no emitter and no cadence: the default-off dogfood host, and the bastion, whose kernel marker is tracked in #13157
-# (gated on #12867, before the bastion has a consumer). They are skipped, never graded. The bastion is ignored exactly
+# (#13157 must land before #12867, which gives the bastion a consumer). They are skipped, never graded. The bastion is ignored exactly
 # while the reader suite's km_census holds its exemption: #13157 flips that arm and moves bastion to REQUIRED_ROLES with
 # an owner-set cadence in one change, and the suite's tie case fails if either moves alone. Any other role is a problem
 # (fail closed), and the suite pins the reader's role table against these two lists, so a role the reader adds or

@@ -11,7 +11,7 @@
 # WHAT A GREEN RUN PROVES: bootcmd, write_files, cc_ssh, apt_configure and every runcmd item ran on
 # the rendered bytes; the apt stage completes with the baseline already written; the https sources
 # survive apt_configure; egress_load loads the allowlist and the allowlisted paths work for root and
-# _apt only; a stage failure reaches the stub with a detail naming the reason; the kernel-settle
+# _apt only (the heartbeat's for root only); a stage failure reaches the stub with a detail naming the reason; the kernel-settle
 # reboot branch re-runs runcmd once and ends ready. WHAT IT DOES NOT PROVE (divergences, CTO Q8):
 #
 #   divergence                                          leaves untested
@@ -117,7 +117,7 @@ declare -A ROW_BOOTS=([B1]=1 [B2]=2 [M1]=1 [M2]=1 [F1]=1 [F1-M]=1 [FA]=1 [B1-C]=
 declare -A ROW_MODE=([B1]=settled [B2]=reboot [M1]=settled [M2]=settled [F1]=settled [F1-M]=settled [FA]=settled [B1-C]=settled [HB404]=settled)
 declare -A ROW_IMG=([B1]=min [B2]=min [M1]=min [M2]=min [F1]=min [F1-M]=min [FA]=min [B1-C]=cloud [HB404]=min)
 # Assertions each row makes (its assert_* function); a row that makes a different number is a FAIL.
-declare -A ROW_CASES=([B1]=23 [B2]=7 [M1]=4 [M2]=4 [F1]=3 [F1-M]=5 [FA]=2 [B1-C]=11 [HB404]=5)
+declare -A ROW_CASES=([B1]=24 [B2]=7 [M1]=4 [M2]=4 [F1]=3 [F1-M]=5 [FA]=2 [B1-C]=11 [HB404]=5)
 STATIC_CASES=94
 
 # IMAGE_ASSUMED — the declared contract with the Hetzner image (ADR-327 amendment) AND the minimal
@@ -1582,8 +1582,10 @@ gather() { # <row>: boots the row and copies its evidence out; never a verdict (
       X timeout 5 sh /var/lib/brh/p7.sh >/dev/null 2>&1; echo "$?" > "$RD/f/p7.absent.rc"
       X ip addr add 10.0.1.70/32 dev lo 2>/dev/null
     fi
-    # B1-E: one probe command for all five paths; OPEN = curl rc 0 and a stub line, CLOSED = rc 28.
+    # B1-E: one probe command for all six paths; OPEN = curl rc 0 and a stub line, CLOSED = rc 28. Root's
+    # OPEN to the heartbeat stub is the beats themselves.
     fact set 'nft list set inet soleur_bastion soleur_egress_allow'
+    fact setbeat 'nft list set inet soleur_bastion soleur_egress_beat'
     probe() { # <name> <user> <url>
       local -a as=()
       [ "$2" = root ] || as=(setpriv --reuid="$2" --regid=nogroup --clear-groups)
@@ -1594,6 +1596,7 @@ gather() { # <row>: boots the row and copies its evidence out; never a verdict (
     probe nobody443 nobody "https://$INGEST/brh-probe/nobody443"
     probe root80 root "http://$INGEST:80/brh-probe/root80"
     probe decoy443 root "https://decoy.example/brh-probe/decoy443"
+    probe apthb443 _apt "https://$HB_HOST/brh-probe/apthb443"
     # B1-P: a restart of nftables.service re-runs bastion-egress (PartOf=) and the set comes back.
     local inv0 inv1="" i got=0
     inv0="$(X systemctl show -p InvocationID --value bastion-egress.service 2>/dev/null)"
@@ -1693,13 +1696,14 @@ assert_B1() {
     "$(grep -qxE 'live80 [1-5][0-9][0-9]' "$RD/f/selftest.out" && grep -qxE 'livedecoy [1-5][0-9][0-9]' "$RD/f/selftest.out"; echo $?)" "$(rf selftest.out)"
   local out; out="$(pred beats "$RD/hb-second.log" "$SRC" "$HB_PATH" 2 45)"
   rk "the timer beats on its own: two GETs of $HB_PATH at least 45 s apart, no /fail" $? "$out waited=$(rf beat2.wait)"
-  rk "B1-E: soleur_egress_allow holds the pinned archive and security addresses and both stubs" \
-    "$(grep -qF "$ARCHIVE_IP" "$RD/f/set.out" && grep -qF "$SECURITY_IP" "$RD/f/set.out" && grep -qF "${SRC%.10}.20" "$RD/f/set.out" && grep -qF "${SRC%.10}.22" "$RD/f/set.out"; echo $?)" "$(rf set.out)"
+  rk "B1-E: soleur_egress_allow holds archive, security and the Sentry stub; soleur_egress_beat alone holds the heartbeat stub" \
+    "$(grep -qF "$ARCHIVE_IP" "$RD/f/set.out" && grep -qF "$SECURITY_IP" "$RD/f/set.out" && grep -qF "${SRC%.10}.20" "$RD/f/set.out" && ! grep -qF "${SRC%.10}.22" "$RD/f/set.out" && grep -qF "${SRC%.10}.22" "$RD/f/setbeat.out" && ! grep -qF "${SRC%.10}.20" "$RD/f/setbeat.out"; echo $?)" "$(rf set.out) $(rf setbeat.out)"
   rk "B1-E OPEN: root -> stub:443 (curl rc 0 and the stub logged it)" "$(rc_is probe-root443.rc 0 && pred probe "$RD/out/capture.log" "$SRC" /brh-probe/root443 >/dev/null; echo $?)" "rc=$(rf probe-root443.rc) $(rf probe-root443.err)"
   rk "B1-E OPEN: _apt -> stub:443 (curl rc 0 and the stub logged it)" "$(rc_is probe-apt443.rc 0 && pred probe "$RD/out/capture.log" "$SRC" /brh-probe/apt443 >/dev/null; echo $?)" "rc=$(rf probe-apt443.rc) $(rf probe-apt443.err)"
   rk "B1-E CLOSED: nobody -> stub:443 dropped (curl rc 28, nothing logged)" "$(closed nobody443 "$RD/out/capture.log"; echo $?)" "rc=$(rf probe-nobody443.rc) $(rf probe-nobody443.err)"
   rk "B1-E CLOSED: root -> stub:80 dropped (curl rc 28, nothing logged)" "$(closed root80 "$RD/out/capture.log"; echo $?)" "rc=$(rf probe-root80.rc) $(rf probe-root80.err)"
   rk "B1-E CLOSED: root -> decoy:443 dropped (curl rc 28, nothing logged)" "$(closed decoy443 "$RD/decoy/capture.log"; echo $?)" "rc=$(rf probe-decoy443.rc) $(rf probe-decoy443.err)"
+  rk "B1-E CLOSED: _apt -> the heartbeat stub:443 dropped (curl rc 28, nothing logged)" "$(closed apthb443 "$RD/hb/capture.log"; echo $?)" "rc=$(rf probe-apthb443.rc) $(rf probe-apthb443.err)"
   rk "B1-P: an nftables.service restart re-runs bastion-egress (new InvocationID) and the set is back within 10 s" "$(grep -q 'set_back=1' "$RD/f/partof.out" 2>/dev/null; echo $?)" "$(rf partof.out) $(rf restart.out)"
   rk "B1-P: bastion-egress-refresh.service exits 0" "$(rc_is refresh.rc 0; echo $?)" "rc=$(rf refresh.rc) $(rf refresh.out)"
 }
@@ -1789,9 +1793,9 @@ fi
 if [ -n "$PARTIAL" ]; then
   BRH_PARTIAL_MIN=$STATIC_CASES; for r in "${SELECTED[@]}"; do BRH_PARTIAL_MIN=$((BRH_PARTIAL_MIN + ROW_CASES[$r])); done
 fi
-# 94 static assertions + 64 row assertions (B1 23, B2 7, M1 4, M2 4, F1 3, F1-M 5, FA 2, B1-C 11, HB404 5); a
+# 94 static assertions + 65 row assertions (B1 24, B2 7, M1 4, M2 4, F1 3, F1-M 5, FA 2, B1-C 11, HB404 5); a
 # subset run (PARTIAL only) floors at BRH_PARTIAL_MIN, folded into the condition so the literal stays adjacent.
-MIN_CASES=158
+MIN_CASES=159
 if [ $(( ${passes:-0} + ${fails:-0} + ${SKIPPED_ASSERTIONS:-0} )) -lt "${BRH_PARTIAL_MIN:-$MIN_CASES}" ]; then
   VERDICT_REASON="floor: too few assertions ran"
   printf 'bastion-runcmd-rehearsal: FAIL (only %d assertions ran or were skipped; floor %d)\n' "$(( ${passes:-0} + ${fails:-0} + ${SKIPPED_ASSERTIONS:-0} ))" "${BRH_PARTIAL_MIN:-$MIN_CASES}" >&2; exit 1

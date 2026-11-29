@@ -215,9 +215,19 @@ is armed (runbook D4). It is built in one PR and delivered in owner-gated steps 
 - **The vendor's name is a mandatory allowlist row.** A lookup that fails keeps the previous set, as for every other row.
   At first boot it stops the boot at `egress_load`, as losing Sentry's name already does. An HTTP outage of the vendor
   stops nothing: the first beat only warns (`heartbeat_first_beat`).
-- **The egress set is not an exfiltration boundary.** The vendor's and the archive's addresses are shared Cloudflare edges
-  that answer for other sites by SNI (measured 2026-11-29). #12867 must treat bastion egress as Cloudflare-wide.
+- **The egress sets are not an exfiltration boundary.** Better Stack's addresses are shared Cloudflare edges (AS13335) that
+  answer for other sites by SNI; the archive's are Canonical's own (both measured 2026-11-29). This PR adds that
+  exposure, so the vendor's addresses sit in a second set that only root can reach (`soleur_egress_beat`); `_apt` keeps the
+  apt and Sentry set. An address both sets hold is reachable by both users. #12867 must treat root's egress as
+  Cloudflare-wide.
+- **A green monitor means refreshed, not enforced.** The stamp records that a load succeeded. The beat holds no
+  capability and does not read nftables.
+- **The URL is frozen into the host.** Every other heartbeat host here reads its URL at run time. Recreating this
+  monitor therefore needs a replace, and until it lands the new monitor, born paused, watches nothing (runbook
+  "Recreating the monitor").
 - **No log shipper and no kernel marker yet.** The shared ingest token fails ADR-198 leg 3. `logtail_source.token` is not
   marked sensitive by the provider, and this repository's plan output is public (ADR-218, #8124). The marker is #13157,
   which must land before step 3 (#12867) gives the bastion a consumer.
+- **Step 3 starts from a live monitor, not from this merge.** #12867 requires the status read to say `paused=false
+  status=up` (D4) and `arming_pending` gone from the manifest (D5).
 - **Step 3 must revisit `grace`.** 21 minutes is acceptable only while nothing dials the bastion.

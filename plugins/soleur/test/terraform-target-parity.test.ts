@@ -11772,7 +11772,22 @@ describe("bastion: one resource list, pinned to the birth job and the exclusions
 
 // #13113, Guard 3: the bastion heartbeat's delivery shape. The per-merge apply creates it paused, no bastion dispatch
 // targets it (it must plan no-op there), and hcloud_server.bastion's user_data bakes its URL exactly once.
+// Residuals: it reads literal -target text in this one workflow, so it does not see a target arriving through
+// `${{ vars.* }}` or TF_CLI_ARGS, one in any other workflow (in MAIN_ROOT_TF_WORKFLOWS or not), one pulled in by another target's
+// closure, or a second bake outside bastion.tf. The host_creates HALT is the runtime backstop for the host.
 const BASTION_HB = "betteruptime_heartbeat.bastion";
+/** Exact values of the monitor block; an attribute missing or written twice is RED too. */
+const BASTION_HB_PINS: Record<string, string> = {
+  name: '"soleur-bastion-prd"',
+  period: "60",
+  grace: "1200",
+  call: "false",
+  sms: "false",
+  email: "true",
+  push: "false",
+  team_wait: "0",
+  policy_id: "var.betterstack_paid_tier ? betteruptime_policy.inngest[0].id : null",
+};
 interface BastionHbTree {
   wf: string;
   callees: string[];
@@ -11780,6 +11795,7 @@ interface BastionHbTree {
   alerts: string;
   bastion: string;
   arm: string;
+  exclusions: ReadonlySet<string>;
 }
 
 /** Delivery-shape problems, [] when clean. Pure over the texts, so the mutants below run the same code as the tree. */
@@ -11792,7 +11808,9 @@ function bastionHeartbeatViolations(t: BastionHbTree): string[] {
   const saved = extractTargetsWithKeys(commandIn(stripComments(extractJobBlock(t.wf, "apply")), /^\s*terraform plan\b.*-out=tfplan/));
   const n = saved.filter((a) => a === BASTION_HB).length;
   if (n !== 1) v.push(`saved plan targets it ${n} times, want 1`);
-  if (OPERATOR_APPLIED_EXCLUSIONS.has(BASTION_HB)) v.push("it is an OPERATOR_APPLIED_EXCLUSION");
+  const everywhere = (shellCode(t.wf).match(/-target[= ]['"]?betteruptime_heartbeat\.bastion(?![A-Za-z0-9_-])/g) ?? []).length;
+  if (everywhere !== 1) v.push(`the workflow targets it ${everywhere} times, want 1`);
+  if (t.exclusions.has(BASTION_HB)) v.push("it is an OPERATOR_APPLIED_EXCLUSION");
   const list = t.list.split("\n").map((l) => l.replace(/#.*/, "").trim()).filter(Boolean);
   if (list.includes(BASTION_HB)) v.push("bastion-resources.txt lists it");
   for (const [i, text] of [...t.callees, ...BASTION_ROUTES.map((r) => extractJobBlock(t.wf, r.job))].entries()) {
@@ -11809,6 +11827,10 @@ function bastionHeartbeatViolations(t: BastionHbTree): string[] {
     const split = g2eSplit(hb.body);
     const paused = [...(split?.top ?? "").matchAll(/^\s*paused\s*=\s*(\S+)\s*$/gm)].map((m) => m[1]);
     if (JSON.stringify(paused) !== '["true"]') v.push(`heartbeat paused reads ${JSON.stringify(paused)}`);
+    for (const [k, want] of Object.entries(BASTION_HB_PINS)) {
+      const got = g2eAttr(split?.top ?? "", k);
+      if (JSON.stringify(got) !== JSON.stringify([want])) v.push(`heartbeat ${k} reads ${JSON.stringify(got)}, want ${want}`);
+    }
     const lc = (split?.nested ?? []).filter((x) => x.name === "lifecycle");
     if (lc.length !== 1 || !/^\s*ignore_changes\s*=\s*\[\s*paused\s*\]\s*$/m.test(lc[0].body)) v.push("heartbeat does not ignore [paused]");
     const refs = [...hb.body.matchAll(/\b(?:(?:hcloud|tls)_[a-z0-9_]+|local)\.[A-Za-z0-9_]+/g)].map((m) => m[0]);
@@ -11824,6 +11846,16 @@ function bastionHeartbeatViolations(t: BastionHbTree): string[] {
   const baked = [...map.matchAll(/^\s*bastion_heartbeat_env_b64\s*=\s*base64encode\("HEARTBEAT_URL=\$\{betteruptime_heartbeat\.bastion\.url\}\\n"\)\s*$/gm)].length;
   if (baked !== 1) v.push(`user_data bakes the URL ${baked} times, want 1`);
   if (naming(src) !== 1) v.push(`bastion.tf references it ${naming(src)} times in code, want 1`);
+
+  // The script beside it: one key, and that key is the heartbeat script.
+  const keys = (map.match(/\bbastion_heartbeat_b64\b/g) ?? []).length;
+  const script = [...map.matchAll(/^\s*bastion_heartbeat_b64\s*=\s*base64encode\(file\("\$\{path\.module\}\/bastion-heartbeat\.sh"\)\)\s*$/gm)].length;
+  if (keys !== 1 || script !== 1) v.push(`user_data ships bastion-heartbeat.sh ${script} times over ${keys} keys, want 1 over 1`);
+
+  // user_data must stay replace-forcing: an ignored user_data would never deliver a changed beat.
+  const slc = (g2eSplit(server.body)?.nested ?? []).filter((x) => x.name === "lifecycle");
+  const ignores = slc.flatMap((x) => x.body.split("\n").filter((l) => /\bignore_changes\b/.test(l)).map((l) => l.trim()));
+  if (JSON.stringify(ignores) !== '["ignore_changes = [ssh_keys]"]') v.push(`server ignore_changes reads ${JSON.stringify(ignores)}`);
   return v;
 }
 
@@ -11836,6 +11868,7 @@ describe("bastion heartbeat: created per merge, baked once, targeted by no basti
     alerts: readFileSync(resolve(INFRA_DIR, "uptime-alerts.tf"), "utf8"),
     bastion: readFileSync(resolve(INFRA_DIR, "bastion.tf"), "utf8"),
     arm: readFileSync(resolve(INFRA_DIR, "arm-heartbeats.sh"), "utf8"),
+    exclusions: OPERATOR_APPLIED_EXCLUSIONS,
   };
   /** One edit that must land. */
   const sub = (text: string, from: string, to: string): string => {
@@ -11853,6 +11886,8 @@ describe("bastion heartbeat: created per merge, baked once, targeted by no basti
   const TARGET = "              -target=betteruptime_heartbeat.bastion \\\n";
   const ENV_VALUE = String.raw`base64encode("HEARTBEAT_URL=${"$"}{betteruptime_heartbeat.bastion.url}\n")`;
   const URL_REF = "betteruptime_heartbeat.bastion.url";
+  const SCRIPT_VALUE = String.raw`base64encode(file("${"$"}{path.module}/bastion-heartbeat.sh"))`;
+  const SSH_STAGE = "            terraform apply -auto-approve -input=false \\\n";
   const CALLEE_TARGET = /^( *)(-target=['"]?hcloud_server\.bastion['"]?)( \\)?$/m;
 
   test("the live tree holds every property", () => {
@@ -11866,7 +11901,7 @@ describe("bastion heartbeat: created per merge, baked once, targeted by no basti
     expect([...c].filter((a) => /^(hcloud|tls)_/.test(a))).toEqual([]);
   });
 
-  test("every mutation of the delivery shape is RED for its own reason (rows 1-8)", () => {
+  test("every mutation of the delivery shape is RED for its own reason (rows 1-12)", () => {
     const planted = tree.callees.map((c, i) => {
       expect([i, CALLEE_TARGET.test(c)]).toEqual([i, true]);
       return c.replace(CALLEE_TARGET, (_l, ind) => `${_l}\n${ind}-target=${BASTION_HB} \\`);
@@ -11896,8 +11931,28 @@ describe("bastion heartbeat: created per merge, baked once, targeted by no basti
       ["8 the reference only in a plain string", { bastion: env(`base64encode("${URL_REF}")`) }, /bakes the URL 0/],
       ["8 the reference only in an escaped interpolation", { bastion: env(`base64encode("HEARTBEAT_URL=$$` + `{${URL_REF}}\\n")`) }, /bakes the URL 0/],
       ["8 the reference only in a heredoc", { bastion: env(`base64encode("")\n    note = <<-EOT\n    bastion_heartbeat_env_b64 = ${ENV_VALUE}\n    EOT`) }, /bakes the URL 0/],
+      ["9 the script key ships bastion-egress.sh", { bastion: sub(tree.bastion, SCRIPT_VALUE, SCRIPT_VALUE.replace("heartbeat", "egress")) }, /ships bastion-heartbeat\.sh 0 times/],
+      ["9 the script key ships nothing", { bastion: sub(tree.bastion, SCRIPT_VALUE, 'base64encode("")') }, /ships bastion-heartbeat\.sh 0 times/],
+      ["9 a second script key after the real one", { bastion: sub(tree.bastion, SCRIPT_VALUE, `${SCRIPT_VALUE}\n    bastion_heartbeat_b64 = base64encode("")`) }, /1 times over 2 keys/],
+      ["10 another name", { alerts: inHb('"soleur-bastion-prd"', '"soleur-bastion-dev"') }, /heartbeat name reads/],
+      ["10 period 86400", { alerts: inHb("= 60\n", "= 86400\n") }, /heartbeat period reads \["86400"\]/],
+      ["10 grace 86400", { alerts: inHb("= 1200\n", "= 86400\n") }, /heartbeat grace reads \["86400"\]/],
+      ["10 grace 30", { alerts: inHb("= 1200\n", "= 30\n") }, /heartbeat grace reads \["30"\]/],
+      ["10 call = true", { alerts: inHb("  call      = false\n", "  call      = true\n") }, /heartbeat call reads \["true"\]/],
+      ["10 sms = true", { alerts: inHb("  sms       = false\n", "  sms       = true\n") }, /heartbeat sms reads \["true"\]/],
+      ["10 push = true", { alerts: inHb("  push      = false\n", "  push      = true\n") }, /heartbeat push reads \["true"\]/],
+      ["10 email = false", { alerts: inHb("  email     = true\n", "  email     = false\n") }, /heartbeat email reads \["false"\]/],
+      ["10 team_wait 86400", { alerts: inHb("  team_wait = 0\n", "  team_wait = 86400\n") }, /heartbeat team_wait reads \["86400"\]/],
+      ["10 policy_id = null", { alerts: inHb("var.betterstack_paid_tier ? betteruptime_policy.inngest[0].id : null", "null") }, /heartbeat policy_id reads \["null"\]/],
+      ["11 the server ignores user_data", { bastion: sub(tree.bastion, "ignore_changes = [ssh_keys]", "ignore_changes = [ssh_keys, user_data]") }, /server ignore_changes reads .*user_data/],
+      ["11 the server's ignore_changes commented out", { bastion: sub(tree.bastion, "ignore_changes = [ssh_keys]", "# ignore_changes = [ssh_keys]") }, /server ignore_changes reads \[\]/],
+      ["12 a second -target in the SSH stage", { wf: sub(tree.wf, SSH_STAGE, SSH_STAGE + TARGET) }, /the workflow targets it 2 times/],
+      ["12 an operator-applied exclusion", { exclusions: new Set([...tree.exclusions, BASTION_HB]) }, /it is an OPERATOR_APPLIED_EXCLUSION/],
+      ["5 an arm line by monitor name only", { arm: `${tree.arm}\narm_one 'soleur-bastion-prd' 200 || rc=1\n` }, /arm-heartbeats\.sh arms it/],
+      ["6 the block references the host key", { alerts: inHb('= "soleur-bastion-prd"', "= tls_private_key.bastion_host_ssh.id") }, /closure: heartbeat references tls_private_key\.bastion_host_ssh/],
+      ["8 the map of another template", { bastion: sub(tree.bastion, 'templatefile("${path.module}/bastion-cloud-init.yml"', 'templatefile("${path.module}/cloud-init.yml"') }, /user_data template map not found/],
     ];
-    expectNonEmptyDispatch(rows.length, 20);
+    expect(rows.length).toBe(43);
     for (const [label, edit, want] of rows) {
       for (const [k, val] of Object.entries(edit)) expect([label, val === tree[k as keyof BastionHbTree]]).toEqual([label, false]);
       const v = bastionHeartbeatViolations({ ...tree, ...edit });

@@ -24,7 +24,8 @@
 # (`keepers = { ... }`) closes at 4 spaces there and must not end the range early (CTO ruling 2026-11-03, option A:
 # two disjoint ranges; the plan range excludes an address ending in `:`). The address, the surrounding text and the
 # line count are kept; other resources' ids
-# (hetzner `[id=12345]`) are untouched. Input is `-no-color` output; CSI colour sequences are stripped first.
+# (hetzner `[id=12345]`) are untouched. On EVERY line, the token of a Better Stack heartbeat URL is blanked (#13113: it is a
+# credential the provider does not mark sensitive, so a plan or state dump prints it); the rest of the URL is kept. Input is `-no-color` output; CSI colour sequences are stripped first.
 # FAIL-SAFE DIRECTION: a block that never closes (closer at another indent, truncated log) stays open to the end
 # of input, so a LATER `id = "..."` line is redacted too (over-redaction), never the other way round.
 #
@@ -44,6 +45,7 @@ tf_redact_random_ids() {
   local esc=$'\033'
   sed -E \
     -e "s/${esc}\[[0-9;?]*[A-Za-z]//g" \
+    -e 's#(https://uptime\.better(stack|uptime)\.com/api/v1/heartbeat/)[A-Za-z0-9_-]+#\1<redacted>#g' \
     -e '/(^|[^[:alnum:]_])random_(id|password|string|uuid|bytes)\./{
       s/\[id=[^]]*\]/[id=<redacted>]/g
       s/(\<id[[:space:]]+=[[:space:]]+)"[^"]*"/\1"<redacted>"/g

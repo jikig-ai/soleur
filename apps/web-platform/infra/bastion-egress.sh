@@ -2,10 +2,11 @@
 # bastion-egress.sh — the bastion's egress allowlist (#12866, ADR-327 step 2a; CTO ruling F2).
 #
 # Resolves the hostnames below and loads, in ONE `nft -f` transaction, the baseline ruleset
-# (/etc/soleur/bastion-nftables.conf: input and output policy drop) plus a set of the resolved IPv4
-# addresses that the output chain may reach on tcp/443, for root (cloud-init's _emit) and _apt (apt's
-# download sandbox) only. Run by bastion-egress.service at boot and by
-# bastion-egress.timer to follow address changes.
+# (/etc/soleur/bastion-nftables.conf: input and output policy drop) plus two sets of resolved IPv4
+# addresses the output chain may reach on tcp/443: the heartbeat row's, for root only
+# (bastion-heartbeat.service), and every other row's, for root (cloud-init's _emit) and _apt (apt's
+# download sandbox). Run by bastion-egress.service at boot and by bastion-egress.timer to follow
+# address changes.
 #
 # TWO RULES TAKEN FROM cron-egress-resolve.sh, NOT ITS 1,024 LINES:
 #   1. one atomic swap: the baseline and the set load together, so the host is never between them;
@@ -16,8 +17,9 @@
 # EVERY HOSTNAME CITES ITS CONSUMER ON THE BASTION (`soleur-egress: <unit or file>`); bastion.test.sh
 # rejects an uncited row and a citation the render does not install.
 #
-# NOT an exfiltration boundary: the archive's and Better Stack's addresses are shared Cloudflare edges that
-# answer for other sites by SNI (ADR-327 addendum 2026-11-29).
+# NOT an exfiltration boundary: Better Stack's addresses are shared Cloudflare edges that answer for other
+# sites by SNI (ADR-327 addendum 2026-11-29), so root can reach any of those sites. _apt can too if an apt
+# or Sentry name ever answers with the same address.
 set -euo pipefail
 
 ENV_FILE="${BASTION_EGRESS_ENV:-/etc/soleur/bastion-egress.env}"
@@ -45,6 +47,7 @@ SENTRY_INGEST_HOST="$(sed -n 's/^SENTRY_INGEST_HOST=//p' "$ENV_FILE" | head -1)"
 [[ "$SENTRY_INGEST_HOST" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || die "SENTRY_INGEST_HOST='${SENTRY_INGEST_HOST}' is not a hostname"
 
 ips=""
+beat_ips=""
 while read -r host cite consumer; do
   [[ -z "${host:-}" ]] && continue
   [[ "$cite" == "soleur-egress:" && -n "${consumer:-}" ]] || die "allowlist row '${host}' carries no soleur-egress citation"
@@ -59,19 +62,23 @@ while read -r host cite consumer; do
       10.*|127.*|169.254.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|0.*)
         die "lookup for ${host} returned ${ip}, a private, loopback or link-local address" ;;
     esac
-    ips="${ips:+$ips, }$ip"
+    if [[ "$consumer" == bastion-heartbeat.service ]]; then beat_ips="${beat_ips:+$beat_ips, }$ip"
+    else ips="${ips:+$ips, }$ip"; fi
   done <<<"$got"
 done <<<"$ALLOW"
-[[ -n "$ips" ]] || die "the allowlist resolved to nothing"
+[[ -n "$ips" && -n "$beat_ips" ]] || die "an allowlist set resolved to nothing"
 
 BATCH="include \"${BASELINE}\"
 add set inet soleur_bastion soleur_egress_allow { type ipv4_addr; }
 add element inet soleur_bastion soleur_egress_allow { ${ips} }
+add set inet soleur_bastion soleur_egress_beat { type ipv4_addr; }
+add element inet soleur_bastion soleur_egress_beat { ${beat_ips} }
 add rule inet soleur_bastion output ip daddr @soleur_egress_allow tcp dport 443 meta skuid { root, _apt } accept comment \"soleur-egress: bastion-egress.service\"
+add rule inet soleur_bastion output ip daddr @soleur_egress_beat tcp dport 443 meta skuid root accept comment \"soleur-egress: bastion-heartbeat.service\"
 "
 printf '%s' "$BATCH" | nft -c -f - || die "the batch failed nft -c"
 printf '%s' "$BATCH" | nft -f - || die "nft -f failed"
-# A stamp that cannot be written never fails the refresh: the beat then reports stale. Written beside (by
+# A stamp that cannot be written never fails the refresh: the beat ages out on the old one. Written beside (by
 # pid, because the boot and refresh units can overlap; /run is root's) and moved.
 write_stamp() {
   local up
@@ -80,5 +87,5 @@ write_stamp() {
   rm -f "${STAMP}.$$"
   return 1
 }
-write_stamp || log "the egress stamp ${STAMP} was not written; the heartbeat will report stale"
-log "OK: baseline plus ${ips} on tcp/443"
+write_stamp || log "the egress stamp ${STAMP} was not written; the heartbeat has no fresh stamp"
+log "OK: baseline plus ${ips} and, for root only, ${beat_ips} on tcp/443"

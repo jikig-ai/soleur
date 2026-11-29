@@ -27,8 +27,8 @@
 # blip must not, by itself, waste a birth.
 #
 # EVERYTHING ELSE POWERS THE HOST OFF: not_ready, skipped, a missing or doubled verdict, a failed
-# apply that still created the server. The bastion's heartbeat (#13113) is not armed until D4, the arm step
-# of the runbook bastion-host.md, so a host that did not prove ready must not sit running on the private
+# apply that still created the server. Whether the bastion's heartbeat (#13113) pages is live state (runbook
+# bastion-host.md, Heartbeat), so a host that did not prove ready must not sit running on the private
 # network. Power-off (not delete) keeps the disk
 # for the post-mortem; the recovery is bastion-host-replace (the printed line pins the powered-off id),
 # except on the birth label with no server (re-dispatch the birth) or with only a server that predates it

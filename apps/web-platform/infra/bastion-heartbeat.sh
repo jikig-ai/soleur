@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bastion-heartbeat.sh — the bastion's Better Stack beat (#13113, ADR-327 addendum). Run as root every
-# 60 s by bastion-heartbeat.timer; root because bastion-egress.sh's accept row admits only root and _apt.
+# 60 s by bastion-heartbeat.timer; root because bastion-egress.sh admits only root to this URL's addresses.
 #
 #   fresh egress stamp (<= 2700 s of uptime old)  -> beat
 #   no stamp and uptime <= 2700 s                 -> no request, exit 106 (a boot whose first refresh has
@@ -41,11 +41,15 @@ fi
 
 # whole_seconds <value>: a canonical non-negative integer, or nothing.
 whole_seconds() { local LC_ALL=C; [[ "$1" =~ ^(0|[1-9][0-9]{0,9})$ ]] && printf '%s' "$1"; }
+# The stamp is read BEFORE the uptime: read after it, a refresh landing in between reads as a future stamp
+# and sends a false /fail.
+age=unknown
+have_stamp=0
+at=""
+if [[ -e "$STAMP" ]]; then have_stamp=1; at="$(whole_seconds "$(cat "$STAMP" 2>/dev/null)")"; fi
 now="$(head -n 1 "$UPTIME_FILE" 2>/dev/null)"
 now="$(whole_seconds "${now%%.*}")"
-age=unknown
-if [[ -e "$STAMP" ]]; then
-  at="$(whole_seconds "$(cat "$STAMP" 2>/dev/null)")"
+if [[ "$have_stamp" -eq 1 ]]; then
   if [[ -n "$now" && -n "$at" && "$at" -le "$now" ]]; then age=$((now - at)); fi
 elif [[ -n "$now" && "$now" -le "$MAX_AGE_S" ]]; then
   log "no egress stamp yet (uptime ${now}s); no beat sent"

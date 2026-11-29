@@ -32,7 +32,7 @@ consult and the full sharp-edges pass. The remaining catalogue seats were not ru
 
 ### New Considerations Discovered
 
-- Egress at the vendor and archive addresses is effectively Cloudflare-wide by SNI (pre-existing; for #12867).
+- Egress at the vendor's addresses is effectively Cloudflare-wide by SNI (added by this PR's row, root only after review ruling F1; the archive's addresses are Canonical's own; for #12867).
 - A frozen set that loses the vendor's address, or lost DNS, looks like host death.
 - The plan itself raises `BASELINE_DECLARED_PROBES`, so that suite is red on this branch until work edits it.
 
@@ -176,7 +176,7 @@ its `/fail` at 45 minutes only adds the reason.
 `RestrictSUIDSGID`, `LockPersonality`, `SystemCallFilter=@system-service`, `RestrictAddressFamilies=AF_INET AF_UNIX
 AF_NETLINK`, `InaccessiblePaths=-/etc/ssh -/var/lib/cloud -/run/cloud-init`. Never `ProcSubset=pid` (it hides
 `/proc/uptime`). B1 proves the beat under these; a directive B1 shows breaks it is dropped with a one-line reason. It runs as root: the nft
-accept admits only root and `_apt`. `bastion-heartbeat.timer`: `OnBootSec=60`, `OnUnitActiveSec=60`,
+accept for this address admits only root (review ruling F1). `bastion-heartbeat.timer`: `OnBootSec=60`, `OnUnitActiveSec=60`,
 `AccuracySec=1s`, `WantedBy=timers.target`.
 
 In the post-settle runcmd item, after the `ssh_masked` check and before `cloud_init_complete`:
@@ -304,7 +304,7 @@ ready-PR rule arms auto-merge. Pre-queue: merge main, re-run CI, confirm no bast
 | D2 | `gh workflow run apply-web-platform-infra.yml -f apply_target=bastion-host-replace -f confirm=REPLACE-bastion -f expected_bastion_server_id=<live id> -f plan_only=true -f reason='bastion heartbeat rehearsal (#13113)'` | owner's typed go naming the command, plus the environment approval; it holds the shared apply group meanwhile |
 | D3 | The same with `-f plan_only=false`, same commit as D2, quoting D2's run id. Not READY: no D4; follow the runbook's "Recovering a failed replace" (the heartbeat must still plan `no-op` on the recovery arm) | as D2 |
 | D4 | Only after a READY verdict: the status form again (the id), then the arm form. `outcome=armed` and a following `status=up` are the ping proof. The owner is warned first: a `/fail` during the 150 s poll emails before the rollback | owner's typed go naming the command |
-| D5 | Record PR: drop `arming_pending`, runbook state line, the "not armed until D4" text in both bastion workflows and the `bastion-boot-verify.sh` header, the C4 TARGET wording and ADR-327 "adopting", 18 active heartbeats in expenses.md and cost-model.md; closes #13113 | agent |
+| D5 | Record PR: drop `arming_pending`, runbook state line, the C4 TARGET wording and ADR-327 "adopting", 18 active heartbeats in expenses.md and cost-model.md; closes #13113 | agent |
 
 ```bash
 # Run from a clean detached worktree at D2's commit. Status (read scope). Arm (write scope; run with a 300 s tool timeout). Clean shell, no apply in flight.
@@ -387,7 +387,7 @@ encryption ledger, `component-map.md`, stale "no heartbeat" comments. (expenses.
 - `apps/web-platform/infra/bastion-runcmd-rehearsal.test.sh`
 - `apps/web-platform/infra/lib/bastion-lint.py` (`BASTION_FILES` gains `bastion-heartbeat.sh`)
 - `plugins/soleur/test/preflight-discoverability-test.test.ts` (`BASELINE_DECLARED_PROBES` 102 to 103, with its PLACEMENT/TRUTH/NO SUBSTITUTE comment: this plan's declared probe; already red on this branch)
-- `.github/workflows/bastion-host-create.yml`, `.github/workflows/bastion-host-replace.yml` (stale "no heartbeat until #13113" text, including both summaries; write "not armed until D4")
+- `.github/workflows/bastion-host-create.yml`, `.github/workflows/bastion-host-replace.yml` (stale "no heartbeat until #13113" text, including both summaries; write the state-independent wording of CTO ruling F7)
 - `.claude/hooks/grep-q-pipe-guard.test.sh` (`PJ_TRIPLES`, only if the derive count moves)
 - `apps/web-platform/infra/soleur-host-bootstrap-observability.test.sh` (stale comment "running with no heartbeat (#12879)")
 - `.github/workflows/apply-web-platform-infra.yml` (one `-target` line)
@@ -506,7 +506,7 @@ discoverability_test:
 
 Layers (`hr-observability-layer-citation`): layers 1-5 do not reach this host (no Sentry SDK, no Vector; CTO Q6/Q7). Beat, `/fail` and
 absence are the Better Stack dead-man class (`inngest-heartbeat`); boot-verify and the reconcile are layer 6 (workflow run log);
-the baked-DSN boot event sits outside 1-5. The discoverability probe proves existence until D5, which changes its
+the baked-DSN boot event (`heartbeat_first_beat`) sits outside 1-5 and is also printed in the replace run's trail (layer 6). The discoverability probe proves existence until D5, which changes its
 expected output to `paused=false status=up`.
 
 No soak criterion: closure is event-gated (D4), so no follow-through probe is enrolled. `arming_pending.expires` is the backstop.
@@ -570,8 +570,8 @@ tasks:
 ### ADR
 
 Amend ADR-327 with an addendum dated at implementation: monitor home and apply order; why the list is not widened; the
-`/fail` semantics and numbers; the mandatory DNS row; that the egress set is not an exfiltration boundary (the vendor's and the
-archive's addresses are shared Cloudflare edges that answer for arbitrary sites by SNI, measured 2026-11-29; #12867 must treat egress
+`/fail` semantics and numbers; the mandatory DNS row; that the egress set is not an exfiltration boundary (the vendor's
+addresses are shared Cloudflare edges that answer for arbitrary sites by SNI, measured 2026-11-29; #12867 must treat egress
 as Cloudflare-wide; same note in the `bastion-egress.sh` header); no log shipper and no kernel marker on the bastion, with the
 ADR-198 leg 3 and ADR-218 reasons; step 3 must revisit grace and needs the marker issue first. No new ordinal. ADR-103 gains a short addendum: its `-replace` line may live in a local callee,
 and is recognised only in the choice's own job.
@@ -751,7 +751,7 @@ Rows 2, 6 and 7 may rest on existing tests, but only after a scratch mutation sh
 - [ ] AC8 The URL is never in argv, logs or the world-readable script (HEARTBEAT rows; the render's base64 decodes to one `HEARTBEAT_URL=` line in a 0600 file).
 - [ ] AC9 `git diff --numstat origin/main...HEAD -- .github/workflows/apply-web-platform-infra.yml` has first field 1 and second field 0, and `plugins/soleur/test/workflow-file-size.test.ts` passes after merging main.
 - [ ] AC10 `python3 scripts/lint-encryption-posture.py --repo-sweep`, `bun test plugins/soleur/test/preflight-discoverability-test.test.ts`, `bash tests/scripts/test-argv-bearer-sweep.sh`, `bash tests/scripts/test-bastion-host-replace-workflow.sh`, `bash .claude/hooks/grep-q-pipe-guard.test.sh`, the C4 suites and `c4-count-parity.test.sh` pass.
-- [ ] AC11 The runbook carries: no-SSH triage for an absence page (Hetzner `GET /v1/servers?name=soleur-bastion` status and network metrics, then Sentry boot events, then replace), no bastion dispatch before D1, the Better Stack API dependency, the arm section, "a replace of an armed bastion pages after 21 minutes", the D1-D4 command forms and outcomes, "recreate the monitor if its URL appears in a log", the no-op remedy sentence, the egress list, and the AC13 ordering note. `git grep -nE 'no heartbeat until #13113|no heartbeat \(#(13113|12879)\)' -- .github scripts apps/web-platform/infra plugins/soleur/skills/cve-exposure knowledge-base/engineering/operations/runbooks` prints nothing, `git grep -c 'not armed until D4' -- .github/workflows/bastion-host-create.yml .github/workflows/bastion-host-replace.yml` is non-zero for both, and `host-state.test.sh`'s bastion exemption comment no longer cites #13113.
+- [ ] AC11 The runbook carries: no-SSH triage for an absence page (Hetzner `GET /v1/servers?name=soleur-bastion` status and network metrics, then Sentry boot events, then replace), no bastion dispatch before D1, the Better Stack API dependency, the arm section, "a replace of an armed bastion pages after 21 minutes", the D1-D4 command forms and outcomes, "recreate the monitor if its URL appears in a log", the no-op remedy sentence, the egress list, and the AC13 ordering note. `git grep -nE 'no heartbeat until #13113|no heartbeat \(#(13113|12879)\)' -- .github scripts apps/web-platform/infra plugins/soleur/skills/cve-exposure knowledge-base/engineering/operations/runbooks` prints nothing, `git grep -n 'not armed until D4' -- .github scripts apps/web-platform/infra` prints nothing and `git grep -c 'arm-heartbeats.sh --status soleur-bastion-prd' -- .github/workflows/bastion-host-create.yml .github/workflows/bastion-host-replace.yml` is non-zero for both (amended by CTO ruling F7, 2026-11-29: the wording is state-independent), and `host-state.test.sh`'s bastion exemption comment no longer cites #13113.
 - [ ] AC12 The marker issue exists, is cited by number in `km_census` and the cadence header, and names #12867 as its gate.
 - [ ] AC13 PR body: first line says merging creates one paused Better Stack heartbeat and triggers the routine release deploy and plugin release; then `Ref #13113`, the D1-D5 table, and the Merge Hold reads. No `Closes`. The PR is draft while the Merge Hold reads held.
 

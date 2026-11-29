@@ -1086,6 +1086,10 @@ UNITEOF
 expect_red "M16 cred action past a line continuation (line-anchored-regex fail-open)" \
   "reason=config dir resolves under home" m16
 
+# M17 (#13113): the bastion-heartbeat unit maps to its script; a mapping that returns [] leaves this GREEN, which fails the row.
+m17() { printf '\ndocker login ghcr.io -u x --password-stdin\n' >> "$1/bastion-heartbeat.sh"; }
+expect_red "M17 credential write appended to bastion-heartbeat.sh (mapped script is scanned)" "site=bastion-heartbeat.sh family=docker" m17
+
 # ---------------------------------------------------------------------------------------------
 # AC4 + GREEN pins — boot-immune sites and legitimate relocations must NOT be flagged.
 # ---------------------------------------------------------------------------------------------
@@ -1182,7 +1186,7 @@ fi
 # A FLOOR, not equality: the count is developer-incremented, so `-eq` would turn every legitimate
 # new assertion into a spurious failure. Bump it deliberately when adding assertions; NEVER lower
 # it to make a run pass — a drop means assertions stopped executing.
-MIN_ASSERTIONS=35
+MIN_ASSERTIONS=41
 [[ "$PASS" -ge "$MIN_ASSERTIONS" ]] || \
   fail "assertion count $PASS < floor $MIN_ASSERTIONS — the battery silently stopped running" \
     "an assertion was deleted or an early return skipped a block; this is not a count to lower"

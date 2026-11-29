@@ -32,7 +32,8 @@
 # On BOTH arms: the host key and the firewall are exactly no-op (a key rotation is #13116), every other
 # bastion-resources.txt member is exactly no-op (so an address step 3 adds is never destroy-eligible by
 # default), nothing outside the list changes (betteruptime_heartbeat.bastion, which user_data references, is
-# upstream and off the list: it plans no-op or this gate refuses, naming it), the replacement is cx23 /
+# upstream and off the list: any planned change to it is refused by name; that the render still references
+# it is terraform-target-parity.test.ts's, not this gate's), the replacement is cx23 /
 # soleur-bastion / role=bastion, and the create-side checks shared with the birth gate hold
 # (bastion-gate-common.sh: NIC IP pin, inline firewall_ids, zero-rule firewall, no label binding, the
 # attachment binding read from configuration references).
