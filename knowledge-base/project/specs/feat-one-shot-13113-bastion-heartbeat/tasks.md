@@ -54,7 +54,7 @@ Derived from the plan; the plan is the source of truth. `Ref #13113`, never a cl
 
 ## 7. Verify
 
-- [ ] 7.1 AC1-AC13
+- [x] 7.1 AC1-AC13
 - [ ] 7.2 Leave unqueued and draft until Merge Hold H1 and H2 print
 
 ## After merge (owner-gated, not this PR)
