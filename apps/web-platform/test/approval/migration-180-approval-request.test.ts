@@ -2,12 +2,11 @@ import { describe, expect, it } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { APPROVAL_TRANSITIONS } from "@/server/approval/service";
-import { APPROVAL_TOOL_CALL_TOOLS } from "@/server/approval/tools";
 
 /**
  * Migration 180 is immutable, so its CHECK is pinned to a FROZEN literal of the eight tool-call names it shipped with (the
- * live set grew to nine with the credential vend name, #11637, which a later migration adds). The literal is also checked
- * against the live tool-call list, so a renamed tool-call tool still reds here.
+ * live set grew to nine with the credential vend name, #11637, which a later migration adds). The parity of the newest CHECK
+ * with the live set is in test/supabase-migrations/189-approval-request-credential-vend.test.ts.
  */
 const MIGRATION_180_TOOL_NAMES = Object.freeze([
   "mcp__soleur_platform__email_send",
@@ -299,7 +298,6 @@ describe("table, constraints, indexes", () => {
     expect(code).toMatch(/CREATE TABLE IF NOT EXISTS public\.approval_request/);
     expect(code).toMatch(/ALTER TABLE public\.approval_request ENABLE ROW LEVEL SECURITY/);
     expect(MIGRATION_180_TOOL_NAMES).toHaveLength(8);
-    expect([...MIGRATION_180_TOOL_NAMES]).toEqual([...APPROVAL_TOOL_CALL_TOOLS]);
     for (const t of MIGRATION_180_TOOL_NAMES) expect(code).toContain(`'${t}'`);
     expect(code).not.toContain("credential_vend");
     expect(code).toMatch(/status\s+text\s+NOT NULL DEFAULT 'pending'/);

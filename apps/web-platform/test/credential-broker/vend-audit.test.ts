@@ -23,26 +23,24 @@ vi.mock("@/server/logger", () => ({ default: { info: h.info, warn: h.warn }, cre
 
 import {
   VEND_REFUSAL_REPORT_TTL_MS,
-  VEND_VENDED_MESSAGE,
-  type VendAuditFields,
   emitCredentialVendLine,
   reportVendRefusal,
   resetVendRefusalReports,
 } from "@/server/credential-broker/vend-audit";
-import { VEND_AUDIT_KEYS, VEND_REFUSED_MESSAGE } from "@/server/credential-broker/vend-audit-keys";
-import { VEND_REASONS } from "@/server/credential-broker/vend-decision";
+import { VEND_AUDIT_KEYS, VEND_AUDIT_TAGS, VEND_REASONS, VEND_REFUSED_MESSAGE, VEND_RPC_CODES, VEND_VENDED_MESSAGE, type VendAuditFields, type VendReason } from "@/server/credential-broker/vend-audit-keys";
+import { stripComments } from "../approval/source-scan";
 
 const HASH = "ab".repeat(32);
 const UUID = "00000000-0000-4000-8000-000000000009";
 const FULL: Record<(typeof VEND_AUDIT_KEYS)[number], string> = {
   session: UUID, request_id: UUID, source: "decision", host: "github.com", method: "POST", class: "git-push",
-  reason: "pending", subreason: "x", outcome: "refused", approval_id: UUID, action_sha256: HASH,
+  reason: "pending", subreason: "expired", outcome: "refused", approval_id: UUID, action_sha256: HASH,
 };
 const CANARIES = {
   path: "/repos/canary-path", query: "?canary-query=1", header: "Bearer canary-header", body: "canary-body {}",
   workspace_id: "canary-workspace", user_id: "canary-user", err: "canary-err", feature: "canary-feature",
 };
-const withCanaries = (f: object) => ({ ...f, ...CANARIES }) as unknown as VendAuditFields & { reason: string };
+const withCanaries = (f: object) => ({ ...f, ...CANARIES }) as unknown as VendAuditFields & { reason: VendReason };
 const emitted = () => JSON.stringify([h.info.mock.calls, h.warn.mock.calls, h.captureMessage.mock.calls]);
 
 beforeEach(() => {
@@ -72,7 +70,8 @@ describe("the allowlist", () => {
     expect(m).toBe(VEND_REFUSED_MESSAGE);
     expect(Object.keys(ctx).sort()).toEqual(["extra", "level", "tags"]);
     expect(ctx.level).toBe("warning");
-    expect(ctx.tags).toEqual({ reason, subreason: "x" });
+    expect(ctx.tags).toEqual({ reason, subreason: "expired" });
+    expect(Object.keys(ctx.tags as object).sort()).toEqual([...VEND_AUDIT_TAGS].sort());
     expect(Object.keys(ctx.extra as object).sort()).toEqual([...VEND_AUDIT_KEYS].sort());
     expect(emitted()).not.toContain("canary");
     expect(emitted()).not.toContain(HASH);
@@ -94,10 +93,30 @@ describe("the allowlist", () => {
 
   it("an allowlisted key cannot carry a path, a query, a header or free text; a foreign host is `other`", () => {
     for (const bad of ["/repos/canary", "a?canary=1", "Bearer canary", "canary\nline", "canary@example.test", `canary${"x".repeat(64)}`]) {
-      reportVendRefusal({ ...FULL, session: bad, method: bad, class: bad, reason: bad, subreason: bad, approval_id: bad, action_sha256: bad, host: bad });
+      reportVendRefusal(Object.fromEntries(VEND_AUDIT_KEYS.map((k) => [k, bad])) as never);
+      emitCredentialVendLine(Object.fromEntries(VEND_AUDIT_KEYS.map((k) => [k, bad])));
     }
     expect(emitted()).not.toContain("canary");
     expect(emitted()).toContain('"host":"other"');
+  });
+
+  it.each([`ghs_${"a".repeat(36)}`, `ghp_${"A1".repeat(18)}`, "github_pat_11AAAA_bbbb", "eyJhbGciOi.eyJzdWIi.c2ln", "a".repeat(64), `x${UUID}`, `${UUID}x`])(
+    "a credential-shaped value (%s) reaches no line and no event, in any key",
+    (token) => {
+      const all = Object.fromEntries(VEND_AUDIT_KEYS.filter((k) => k !== "action_sha256").map((k) => [k, token]));
+      reportVendRefusal(all as never);
+      emitCredentialVendLine(all);
+      expect(h.warn).toHaveBeenCalledTimes(1);
+      expect(h.info).toHaveBeenCalledTimes(1);
+      expect(emitted()).not.toContain(token);
+      expect((h.warn.mock.calls[0] as [object])[0]).toEqual({ reason: "internal", subreason: "unknown", host: "other", method: "other", class: "unknown", outcome: "refused" });
+    },
+  );
+
+  it("a subreason outside the closed set is `unknown`; a listed RPC code is kept", () => {
+    reportVendRefusal({ reason: "consume-failed", subreason: "rpc_error:XX000" });
+    for (const c of VEND_RPC_CODES) reportVendRefusal({ reason: "consume-failed", subreason: `rpc_error:${c}` });
+    expect(h.warn.mock.calls.map(([l]) => (l as { subreason: string }).subreason)).toEqual(["unknown", ...VEND_RPC_CODES.map((c) => `rpc_error:${c}`)]);
   });
 
   it("a getter or a non-string value is dropped", () => {
@@ -109,14 +128,14 @@ describe("the allowlist", () => {
 
 describe("the Sentry capture", () => {
   it("runs in its own scope, cleared before the capture", () => {
-    reportVendRefusal(FULL);
+    reportVendRefusal({ ...FULL, reason: "pending" });
     expect(h.withScope).toHaveBeenCalledTimes(1);
     expect(h.order).toEqual(["clear", "capture"]);
   });
 
   it("is debounced per (reason, subreason); the pino line never is; a window later it reports again", () => {
     vi.useFakeTimers();
-    const at = (reason: string, subreason?: string) => reportVendRefusal({ reason, ...(subreason ? { subreason } : {}) });
+    const at = (reason: VendReason, subreason?: string) => reportVendRefusal({ reason, ...(subreason ? { subreason } : {}) });
     at("flag-off", "off");
     at("flag-off", "off");
     expect(h.captureMessage).toHaveBeenCalledTimes(1);
@@ -133,10 +152,18 @@ describe("the Sentry capture", () => {
   });
 });
 
+describe("a capture that fails is tried again, not counted as reported", () => {
+  it("the next refusal of the same kind captures", () => {
+    h.captureMessage.mockImplementationOnce(() => { throw new Error("sentry down"); });
+    expect(() => reportVendRefusal({ reason: "pending" })).toThrow();
+    reportVendRefusal({ reason: "pending" });
+    expect(h.captureMessage).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("one emitter", () => {
   const DIR = join(__dirname, "..", "..", "server", "credential-broker");
-  const strip = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
-  const emits = (src: string) => /\blogger\b|\bSentry\b|@sentry\/|console\.|observability/.test(strip(src));
+  const emits = (src: string) => /\blogger\b|\bSentry\b|@sentry\/|console\.|observability/.test(stripComments(src));
   it("no other file in server/credential-broker/ logs or captures", () => {
     const files = readdirSync(DIR, { recursive: true }).map(String).filter((f) => f.endsWith(".ts"));
     expect(files.sort()).toEqual(["flag.ts", "inject-hosts.ts", "vend-audit-keys.ts", "vend-audit.ts", "vend-decision.ts"]);
@@ -144,8 +171,8 @@ describe("one emitter", () => {
     expect(emits('import logger from "@/server/logger";')).toBe(true);
     expect(emits("// logger is not used here")).toBe(false);
   });
-  it("the refusal marker is declared once", () => {
+  it("each marker is declared once", () => {
     const all = readdirSync(DIR).map((f) => readFileSync(join(DIR, f), "utf8")).join("\n");
-    expect(all.split(`"${VEND_REFUSED_MESSAGE}"`)).toHaveLength(2);
+    for (const m of [VEND_REFUSED_MESSAGE, VEND_VENDED_MESSAGE]) expect(all.split(`"${m}"`)).toHaveLength(2);
   });
 });

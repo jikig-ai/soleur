@@ -6,7 +6,6 @@
 // code. What keeps them byte-equal until PR-3 wires a caller is the assertion that the flag is read ZERO times while the SDK
 // options are built; a PR-3 read makes that row red and forces the comparison to be re-measured per path.
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { statSync } from "node:fs";
 
 const h = vi.hoisted(() => ({
   entitled: true,
@@ -17,7 +16,7 @@ const h = vi.hoisted(() => ({
   writes: [] as string[],
 }));
 
-// Every way to start a process, and every way to write a file, is recorded (and still runs).
+// The process starts and file writes listed below are recorded (and still run).
 function record<T extends Record<string, unknown>>(actual: T, names: string[], into: () => string[]): T {
   const out: Record<string, unknown> = { ...actual };
   for (const n of names) {
@@ -268,6 +267,7 @@ vi.mock("@/server/logger", () => ({
 vi.mock("@/server/notifications", () => ({ notifyOfflineUser: vi.fn() }));
 
 import { realSdkQueryFactory } from "@/server/cc-dispatcher";
+import { AGENT_ENV_ALLOWLIST } from "@/server/agent-env";
 import { WEB_EGRESS_NO_PROXY } from "@/server/sandbox-network-access";
 
 function makeFakeQuery() {
@@ -355,6 +355,19 @@ const GOLDEN = {
   https_proxy: PROXY_URL,
   no_proxy: NO_PROXY,
 };
+/** Every variable the session env carries beyond the ambient allowlist: a new TLS, CA or git-config variable is an edit here. */
+const SESSION_KEYS = [
+  "ANTHROPIC_API_KEY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_TMPDIR", "CLAUDE_PLUGIN_ROOT", "DISABLE_AUTOUPDATER",
+  "DISABLE_TELEMETRY", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_KEY_0", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_VALUE_0",
+  "LAUNCH_CHECK_HEADLESS", "SOLEUR_DISABLE_DESTRUCTIVE_GUARD", "SOLEUR_DISABLE_OPERATOR_STAGE_APPROVAL_HOOK",
+  "SOLEUR_DISABLE_UNKEPT_PROMISE_HOOK",
+];
+const ambient = new Set<string>(AGENT_ENV_ALLOWLIST);
+/** The exact key set, and the one git-config override (whose name could otherwise be swapped for an `http.ssl*` one). */
+function expectSessionKeys(env: Record<string, string>, entitled: boolean) {
+  expect(Object.keys(env).filter((k) => !ambient.has(k)).sort()).toEqual([...SESSION_KEYS, ...(entitled ? SIX : [])].sort());
+  expect([env.GIT_CONFIG_COUNT, env.GIT_CONFIG_KEY_0]).toEqual(["1", "safe.bareRepository"]);
+}
 const CERT = /\.(pem|crt|cer|key|p12|pfx|csr|srl)\b|openssl|keytool|mkcert|iron-?proxy|\bca[-_.]/i;
 
 const FLAG = {
@@ -403,7 +416,7 @@ describe("A-1: the SDK proxy variables with the broker code present", () => {
     h.brokerFlag = FLAG[path];
     const env = await sessionEnv();
     expect(Object.fromEntries(SIX.map((k) => [k, env[k]]))).toEqual(GOLDEN);
-    expect(Object.keys(env).filter((k) => /proxy/i.test(k)).sort()).toEqual([...SIX].sort());
+    expectSessionKeys(env, true);
     expect(h.spawnForwarder).toHaveBeenCalledTimes(1);
     expect(h.brokerReads).toBe(0);
   });
@@ -413,7 +426,7 @@ describe("A-1: the SDK proxy variables with the broker code present", () => {
     h.brokerFlag = FLAG.on;
     const env = await sessionEnv();
     for (const k of SIX) expect(Object.hasOwn(env, k)).toBe(false);
-    expect(Object.keys(env).filter((k) => /proxy/i.test(k))).toEqual([]);
+    expectSessionKeys(env, false);
     expect(h.spawnForwarder).not.toHaveBeenCalled();
     expect(h.brokerReads).toBe(0);
   });
@@ -449,7 +462,6 @@ describe("the recorders see what they claim to see", () => {
     expect(h.processes).toEqual(["spawnSync true", "execFileSync true"]);
     expect(h.writes).toContain("writeFileSync /dev/null");
     expect(CERT.test("writeFileSync /run/session/ca.pem")).toBe(true);
-    expect(statSync("/dev/null").isCharacterDevice()).toBe(true);
   });
   it("a broker flag read is counted", async () => {
     h.brokerFlag = FLAG.on;

@@ -36,6 +36,7 @@ import { readStoredApproval, type StoredApprovalRow } from "@/server/approval/vi
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import type { ApprovalRpcClient } from "@/server/approval/service";
 import type { WSMessage } from "@/lib/types";
+import { stripComments } from "./source-scan";
 import { CONVERSATION_ID, SHA40, TOOLS, USER_ID, WORKSPACE_ID } from "./fixtures";
 
 type ApprovalFrame = Extract<WSMessage, { type: "approval_request" }>;
@@ -153,13 +154,11 @@ describe("renderApprovalView has no vend card in PR-1", () => {
     } catch (err) {
       thrown = err;
     }
-    expect(thrown).toBeInstanceOf(Error);
-    expect((thrown as Error).message).not.toContain("example-repo");
-    expect((thrown as Error).message).not.toContain("feature-x");
+    expect((thrown as Error).message).toBe("approval card: no card exists for this action");
   });
 });
 
-describe("no founder-facing reader shows a vend row's action (CPO, W2)", () => {
+describe("no founder-facing reader shows a vend row's action text (CPO, W2)", () => {
   const item = (approvalId: string, title: string) => ({ id: `item-${approvalId}`, source: "approval_required", source_ref: { approvalId }, title }) as never;
   const clientOf = (rows: unknown[]) => ({ from: () => ({ select: () => ({ in: async () => ({ data: rows, error: null }) }) }) });
 
@@ -173,6 +172,11 @@ describe("no founder-facing reader shows a vend row's action (CPO, W2)", () => {
     expect(JSON.stringify(out[0])).not.toMatch(/example-org|feature-x/);
   });
 
+  const READER = /\breadStoredApproval\(|\blistLiveApprovals\(|\bfrom\(\s*["'`]approval_request["'`]|["'`]list_live_approvals["'`]/;
+  it.each(["from('approval_request')", 'from("approval_request")', "from(`approval_request`)", 'from(\n  "approval_request")', 'rpc("list_live_approvals")'])(
+    "the reader pattern sees %j",
+    (call) => expect(READER.test(call)).toBe(true),
+  );
   it("the readers of stored approval rows are exactly the three covered here", () => {
     const root = join(__dirname, "..", "..");
     const walk = (d: string): string[] =>
@@ -181,10 +185,12 @@ describe("no founder-facing reader shows a vend row's action (CPO, W2)", () => {
       );
     const readers = ["server", "app", "lib", "components"]
       .flatMap((d) => walk(join(root, d)))
-      .filter((f) => /\.tsx?$/.test(f))
+      .filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f))
       .filter((f) => {
-        const src = readFileSync(f, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/.*$/gm, "");
-        return /\breadStoredApproval\(|\blistLiveApprovals\(|from\("approval_request"\)/.test(src) && !/export (async )?function (readStoredApproval|listLiveApprovals)\b/.test(src);
+        const raw = readFileSync(f, "utf8");
+        if (!READER.test(raw)) return false; // the parse below is the slow part
+        const src = stripComments(raw, f);
+        return READER.test(src) && !/export (async )?function (readStoredApproval|listLiveApprovals)\b/.test(src);
       })
       .map((f) => relative(root, f))
       .sort();

@@ -31,7 +31,7 @@
 import { SENSITIVE_LOWER, SENSITIVE_KEY_NAMES } from "./sensitive-keys";
 import { hashUserIdValue } from "./userid-pseudonymize";
 import { redactEmailAddresses } from "./pii-redact";
-import { VEND_AUDIT_KEYS, VEND_AUDIT_TAGS, VEND_REFUSED_MESSAGE } from "./credential-broker/vend-audit-keys";
+import { safeVendFields, VEND_AUDIT_TAGS, VEND_REFUSED_MESSAGE, VEND_VENDED_MESSAGE } from "./credential-broker/vend-audit-keys";
 
 // Canonical inventory of helper-migration sites bound to `Sentry.setUser` via
 // `Sentry.withIsolationScope`. Single source of truth for the Article 30
@@ -187,15 +187,16 @@ function pick(source: unknown, keys: readonly string[]): Record<string, unknown>
 
 /**
  * A credential-vend refusal (#11637, CLO B-4) is REBUILT from an allowlist, not scrubbed: the ambient scope (user, request,
- * contexts, breadcrumbs, other tags) of whatever turn the refusal happened in must not travel with it.
+ * contexts, breadcrumbs, other tags) of whatever turn the refusal happened in must not travel with it. Values pass the same
+ * validator as the emitter's.
  */
 function rebuildVendRefusal<T>(event: T): T {
   const e = event as { tags?: unknown; extra?: unknown };
   return {
     ...pick(event, VEND_EVENT_KEYS),
     message: VEND_REFUSED_MESSAGE,
-    tags: pick(e.tags, VEND_AUDIT_TAGS),
-    extra: pick(e.extra, VEND_AUDIT_KEYS),
+    tags: pick(safeVendFields(e.tags), VEND_AUDIT_TAGS),
+    extra: safeVendFields(e.extra),
   } as T;
 }
 
@@ -204,6 +205,12 @@ export function scrubSentryEvent<T>(event: T): T {
   return sanitizeRequestForSentry(scrubRecursive(event, new Map()) as T);
 }
 
-export function scrubSentryBreadcrumb<T>(breadcrumb: T): T {
+/**
+ * A credential-vend line is never a breadcrumb (#11637, CLO L7): on a later event it would sit beside that event's user and
+ * workspace. The message is matched exactly, at whatever level `SENTRY_BREADCRUMB_LEVEL` admits.
+ */
+export function scrubSentryBreadcrumb<T>(breadcrumb: T): T | null {
+  const message = (breadcrumb as { message?: unknown } | null)?.message;
+  if (message === VEND_REFUSED_MESSAGE || message === VEND_VENDED_MESSAGE) return null;
   return scrubRecursive(breadcrumb, new Map()) as T;
 }

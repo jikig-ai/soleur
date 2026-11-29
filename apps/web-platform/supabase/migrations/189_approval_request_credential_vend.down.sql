@@ -7,9 +7,11 @@
 --
 -- Lock, count, refuse, drop and re-add are ONE DO block, so a hand-run of this file without the runner's transaction
 -- still holds the ACCESS EXCLUSIVE lock from before the count until the CHECK is restored: a vend row inserted between
--- the count and the re-add would otherwise make the VALIDATE fail or, worse, land after a check that said zero.
-
-SET LOCAL lock_timeout = '5s';
+-- the count and the re-add would otherwise make the VALIDATE fail. The 5 s lock_timeout is set inside the block, so a
+-- hand-run keeps it too.
+--
+-- After a production down: verify/189 fails the next release while 189's _schema_migrations row is kept, and the next
+-- release re-applies 189 if that row is deleted. A revert of the code goes with it.
 
 DO $$
 DECLARE
@@ -17,6 +19,8 @@ DECLARE
   v_vend integer;
   v_dropped integer := 0;
 BEGIN
+  PERFORM set_config('lock_timeout', '5s', true);
+
   LOCK TABLE public.approval_request IN ACCESS EXCLUSIVE MODE;
 
   SELECT count(*) INTO v_vend

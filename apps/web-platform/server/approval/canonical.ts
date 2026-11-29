@@ -29,8 +29,9 @@
  * live approvals fail closed as `hash_mismatch` ("needs a new approval").
  *
  * The credential broker's vend name (#11637) is not a tool call: `canonicalizeAction` and `handlerArgsKey` refuse it, and
- * its action is built only by `canonicalizeVendAction` (strict per-kind schemas, below). Hash outputs of the eight
- * tool-call names are unchanged.
+ * its action is built only by `canonicalizeVendAction` (strict per-kind schemas, below), and hashed only in that shape. It
+ * has no tool schema, so its caps and shapes live here; they refuse, never truncate. Hash outputs of the eight tool-call
+ * names are unchanged.
  */
 
 import { createHmac, hkdfSync } from "node:crypto";
@@ -51,8 +52,7 @@ export interface CanonicalAction {
 }
 
 /** The two vend kinds that have a canonical schema (#11637). graphql and reads are refused upstream and have none. */
-export const VEND_KINDS = ["git-push", "rest"] as const;
-export type VendKind = (typeof VEND_KINDS)[number];
+export type VendKind = "git-push" | "rest";
 
 /**
  * The credential broker's vend action (#11637, CLO B-5): built ONLY by `canonicalizeVendAction`. Never rendered as a card in
@@ -254,32 +254,50 @@ export function handlerArgsKey(tool: string, input: unknown): string {
 /** A ref update sha: a full commit sha (COMMIT_SHA_RE), which includes the all-zero sha of a create or a delete. */
 const vendSha = z.string().regex(COMMIT_SHA_RE);
 
+/** Lowercase `owner/repo` (the shapes of the spike policy, test/infra/egress-injector-spike/policy.mjs). The repository is never `.` or `..`. */
+const vendRepository = z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,38})\/(?!\.{1,2}$)[a-z0-9._-]{1,100}$/);
+const printable = (max: number) => z.string().regex(/^[\x21-\x7e]*$/).max(max);
+const PATH_SEGMENT = /^(?!\.{1,2}$)[A-Za-z0-9._~!$&'()*+,;=:@%-]+$/;
+/** A malformed escape, or one that decodes to a control byte, `%`, `.`, `/` or `\`. */
+const BANNED_ESCAPE = /%(?![0-9A-Fa-f]{2})|%(?:[01][0-9A-Fa-f]|25|2[EFef]|5[Cc]|7[Ff])/;
+
+/** The path names something under the repository the card shows: never another repository, the bare repository, or `/graphql`. */
+function pathInRepository(path: string, repository: string): boolean {
+  const prefix = `/repos/${repository}/`;
+  if (!path.startsWith(prefix) || BANNED_ESCAPE.test(path)) return false;
+  return path.slice(prefix.length).split("/").every((s) => PATH_SEGMENT.test(s));
+}
+
 const VEND_SCHEMA = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("git-push"),
-    host: z.string(),
-    repository: nonEmpty,
-    updates: z.array(z.strictObject({ ref: nonEmpty, old: vendSha, new: vendSha })).min(1),
-    capabilities: z.array(z.string()),
-    push_options: z.array(z.string()),
+    host: z.literal("github.com"),
+    repository: vendRepository,
+    updates: z.array(z.strictObject({ ref: printable(255).startsWith("refs/"), old: vendSha, new: vendSha })).min(1).max(100),
+    capabilities: z.array(printable(256)).max(64),
+    push_options: z.array(printable(256)).max(16),
   }),
-  z.strictObject({
-    kind: z.literal("rest"),
-    method: z.enum(["POST", "PUT", "PATCH", "DELETE"]),
-    host: z.string(),
-    repository: nonEmpty,
-    path: nonEmpty,
-    query: z.string(),
-    body_sha256: z.string().regex(/^[0-9a-f]{64}$/),
-  }),
+  z
+    .strictObject({
+      kind: z.literal("rest"),
+      method: z.enum(["POST", "PUT", "PATCH", "DELETE"]),
+      host: z.enum(["api.github.com", "uploads.github.com"]),
+      repository: vendRepository,
+      path: z.string().max(2048),
+      query: printable(2048).refine((q) => !q.includes("#")),
+      body_sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    })
+    .refine((f) => pathInRepository(f.path, f.repository)),
 ]);
+
+const VEND_ACTION = z.strictObject({ v: z.literal(CANONICAL_VERSION), tool: z.literal(CREDENTIAL_VEND_TOOL), fields: VEND_SCHEMA });
 
 const isVendKind = (k: unknown): k is VendKind => k === "git-push" || k === "rest";
 
 /**
  * The only vend builder. Throws only `ApprovalCanonicalError` with a static message (`safeParse`, never a ZodError that
  * could echo a path or a query): `unsupported_tool` for any kind but the two, `invalid_server_derived` for a host outside
- * `GITHUB_INJECT_HOSTS` (exact match), `invalid_input` for anything else.
+ * `GITHUB_INJECT_HOSTS` (exact match), `invalid_input` for anything else (a host the kind never writes to included).
  */
 export function canonicalizeVendAction(kind: string, host: string, fields: unknown): VendCanonicalAction {
   if (!isVendKind(kind)) throw new ApprovalCanonicalError("unsupported_tool");
@@ -292,17 +310,9 @@ export function canonicalizeVendAction(kind: string, host: string, fields: unkno
   return { v: CANONICAL_VERSION, tool: CREDENTIAL_VEND_TOOL, fields: sorted };
 }
 
-/** A hashable action: a tool-call action, or a vend action whose kind is one of the two vend kinds. */
+/** A hashable action: a tool-call action, or a vend action in exactly the shape `canonicalizeVendAction` builds (Q2). */
 function isHashableAction(action: CanonicalAction | VendCanonicalAction): boolean {
-  if (isToolCallApprovalTool(action.tool)) return true;
-  const fields = action.fields as unknown;
-  return (
-    action.tool === CREDENTIAL_VEND_TOOL &&
-    typeof fields === "object" &&
-    fields !== null &&
-    !Array.isArray(fields) &&
-    isVendKind((fields as Record<string, unknown>).kind)
-  );
+  return isToolCallApprovalTool(action.tool) || VEND_ACTION.safeParse(action).success;
 }
 
 const HASH_KEY_INFO = "soleur:approval-request:action-sha256:v1";

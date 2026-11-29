@@ -25,7 +25,8 @@ const extract = {
     (transforms(t).find((x) => x.name === "secrets")?.config.secrets ?? []).flatMap((s) => s.rules.map((r) => r.host)),
   sessionCa: (t = read("lib/harness.sh")) =>
     // Code only: a commented-out constraint is not one.
-    [...t.replace(/^\s*#.*$/gm, "").matchAll(/permitted;DNS:([a-z0-9.-]+)/g)].map((m) => m[1]),
+    // Every `permitted;` constraint, whatever its form: a wildcard, a variable or another name type is an entry too.
+    [...t.replace(/^\s*#.*$/gm, "").matchAll(/permitted;([^,"'\s]*)/g)].map((m) => m[1].replace(/^DNS:/, "")),
 };
 
 /** Exact set equality with the source, four entries, no duplicate. */
@@ -59,7 +60,11 @@ describe("GITHUB_INJECT_HOSTS", () => {
     const tmpl = read("iron-proxy.config.tmpl.yaml");
     expect(agrees(extract.secrets(tmpl.replace('- host: "codeload.github.com"', '- host: "gist.github.com"')))).toBe(false);
     expect(agrees(extract.allowlist(tmpl.replace('- "codeload.github.com"', '- "gist.github.com"')))).toBe(false);
-    expect(agrees(extract.sessionCa(read("lib/harness.sh").replace("permitted;DNS:codeload.github.com", "permitted;DNS:gist.github.com")))).toBe(false);
+    const ca = read("lib/harness.sh");
+    for (const other of ["DNS:gist.github.com", "DNS:*.githubusercontent.com", "DNS:${EXTRA_HOST}", "IP:10.0.0.0/255.0.0.0"]) {
+      expect(agrees(extract.sessionCa(ca.replace("permitted;DNS:codeload.github.com", `permitted;${other}`)))).toBe(false);
+      expect(agrees(extract.sessionCa(ca.replace("permitted;DNS:codeload.github.com", `permitted;DNS:codeload.github.com,permitted;${other}`)))).toBe(false);
+    }
   });
 
   it("membership is exact and case-sensitive", () => {

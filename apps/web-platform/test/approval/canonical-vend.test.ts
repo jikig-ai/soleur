@@ -4,7 +4,7 @@
  * its own argument (the only source of `fields.host`) and checked against the one inject-host tuple. It throws only
  * `ApprovalCanonicalError` (never a ZodError that could echo a path or a query). The tool-call entry points
  * (`canonicalizeAction`, `handlerArgsKey`) refuse the vend name, and `computeActionHash` hashes a vend action only when
- * its `fields.kind` is one of the two vend kinds.
+ * it has exactly the shape this builder returns.
  *
  * Synthesized data only (reserved example names, UUID-shaped ids).
  */
@@ -73,11 +73,25 @@ describe("canonicalizeVendAction: the two vend kinds", () => {
     expect(Object.keys(a.fields)).not.toContain("body");
   });
 
-  it("every inject host is accepted, for both kinds", () => {
-    for (const host of ["github.com", "api.github.com", "uploads.github.com", "codeload.github.com"]) {
-      expect(canonicalizeVendAction("git-push", host, gitPush()).fields.host).toBe(host);
-      expect(canonicalizeVendAction("rest", host, rest()).fields.host).toBe(host);
+  it.each([
+    ["github.com", true, false],
+    ["api.github.com", false, true],
+    ["uploads.github.com", false, true],
+    ["codeload.github.com", false, false],
+  ])("%s: git-push %s, rest %s (each kind only on the hosts it writes to)", (host, push, restOk) => {
+    for (const [kind, fields, ok] of [["git-push", gitPush(), push], ["rest", rest(), restOk]] as const) {
+      if (ok) expect(canonicalizeVendAction(kind, host, fields).fields.host).toBe(host);
+      else expectCode(() => canonicalizeVendAction(kind, host, fields), "invalid_input");
     }
+  });
+
+  it("the largest accepted sizes are accepted", () => {
+    const u = { ref: `refs/${"r".repeat(250)}`, old: ZERO40, new: SHA40 };
+    const f = { ...gitPush(), updates: Array(100).fill(u), capabilities: Array(64).fill("c".repeat(256)), push_options: Array(16).fill("p".repeat(256)) };
+    expect(canonicalizeVendAction("git-push", "github.com", f).fields.updates).toHaveLength(100);
+    const prefix = "/repos/example-org/example-repo/";
+    const path = prefix + "p".repeat(2048 - prefix.length);
+    expect(canonicalizeVendAction("rest", "api.github.com", { ...rest(), path, query: "q".repeat(2048) }).fields.path).toBe(path);
   });
 
   it("an all-zero old or new sha (create / delete) and a 64-hex sha are accepted", () => {
@@ -109,7 +123,6 @@ describe("canonicalizeVendAction: every field mutation flips the hash", () => {
   const restBase = hashOf(canonicalizeVendAction("rest", "api.github.com", rest()));
 
   const gitMutations: Array<[string, () => VendCanonicalAction]> = [
-    ["host", () => canonicalizeVendAction("git-push", "codeload.github.com", gitPush())],
     ["repository", () => canonicalizeVendAction("git-push", "github.com", { ...gitPush(), repository: "example-org/other-repo" })],
     ["updates[0].ref", () => canonicalizeVendAction("git-push", "github.com", { ...gitPush(), updates: [{ ...gitPush().updates[0], ref: "refs/heads/main" }] })],
     ["updates[0].old", () => canonicalizeVendAction("git-push", "github.com", { ...gitPush(), updates: [{ ...gitPush().updates[0], old: SHA40_B }] })],
@@ -125,7 +138,7 @@ describe("canonicalizeVendAction: every field mutation flips the hash", () => {
   const restMutations: Array<[string, () => VendCanonicalAction]> = [
     ["method", () => canonicalizeVendAction("rest", "api.github.com", { ...rest(), method: "PUT" })],
     ["host", () => canonicalizeVendAction("rest", "uploads.github.com", rest())],
-    ["repository", () => canonicalizeVendAction("rest", "api.github.com", { ...rest(), repository: "example-org/other-repo" })],
+    ["repository", () => canonicalizeVendAction("rest", "api.github.com", { ...rest(), repository: "example-org/other-repo", path: "/repos/example-org/other-repo/issues" })],
     ["path", () => canonicalizeVendAction("rest", "api.github.com", { ...rest(), path: "/repos/example-org/example-repo/pulls" })],
     ["query", () => canonicalizeVendAction("rest", "api.github.com", { ...rest(), query: "per_page=1" })],
     ["body_sha256", () => canonicalizeVendAction("rest", "api.github.com", { ...rest(), body_sha256: "4a".repeat(32) })],
@@ -193,6 +206,67 @@ describe("canonicalizeVendAction: refusals (ApprovalCanonicalError only)", () =>
     }
   });
 
+  it.each([
+    ["another repository", "/repos/evil/other/pulls"],
+    ["a repository that starts the same", "/repos/example-org/example-repo-evil/pulls"],
+    ["the bare repository (a repository delete)", "/repos/example-org/example-repo"],
+    ["the bare repository with a slash", "/repos/example-org/example-repo/"],
+    ["graphql", "/graphql"],
+    ["another case", "/repos/Example-Org/example-repo/pulls"],
+    ["a dot-dot segment", "/repos/example-org/example-repo/../other/pulls"],
+    ["a dot segment", "/repos/example-org/example-repo/./pulls"],
+    ["an encoded dot-dot", "/repos/example-org/example-repo/%2e%2e/other"],
+    ["an encoded slash", "/repos/example-org/example-repo/a%2Fb"],
+    ["a doubly encoded slash", "/repos/example-org/example-repo/a%252Fb"],
+    ["an encoded backslash", "/repos/example-org/example-repo/a%5cb"],
+    ["an encoded control byte", "/repos/example-org/example-repo/a%0d%0ab"],
+    ["a malformed escape", "/repos/example-org/example-repo/a%zz"],
+    ["an empty segment", "/repos/example-org/example-repo//pulls"],
+    ["a control byte", "/repos/example-org/example-repo/pulls\r\nx: y"],
+    ["a query in the path", "/repos/example-org/example-repo/pulls?x=1"],
+    ["a fragment in the path", "/repos/example-org/example-repo/pulls#x"],
+    ["no leading slash", "repos/example-org/example-repo/pulls"],
+    ["over 2048", `/repos/example-org/example-repo/${"p".repeat(2048)}`],
+    ["empty", ""],
+  ])("rest: a path that is %s throws", (_n, path) => {
+    expectCode(() => canonicalizeVendAction("rest", "api.github.com", { ...rest(), path }), "invalid_input");
+  });
+
+  it.each(["/repos/example-org/example-repo/pulls", "/repos/example-org/example-repo/contents/caf%C3%A9.md", "/repos/example-org/example-repo/contents/..a/.b", "/repos/example-org/example-repo/git/refs/heads/a@b"])(
+    "rest: must-pass path %s",
+    (path) => {
+      expect(canonicalizeVendAction("rest", "api.github.com", { ...rest(), path }).fields.path).toBe(path);
+    },
+  );
+
+  it.each(["Example-Org/example-repo", "example-org", "example-org/", "/example-repo", "example-org/..", "example-org/.", "example-org/a/b", "-org/repo", "example-org/a b", `example-org/${"r".repeat(101)}`])(
+    "a repository %j throws in both kinds",
+    (repository) => {
+      expectCode(() => canonicalizeVendAction("git-push", "github.com", { ...gitPush(), repository }), "invalid_input");
+      expectCode(() => canonicalizeVendAction("rest", "api.github.com", { ...rest(), repository, path: `/repos/${repository}/pulls` }), "invalid_input");
+    },
+  );
+
+  it.each([
+    ["a query with a fragment", "rest", { query: "a=1#x" }],
+    ["a query with a space", "rest", { query: "a b" }],
+    ["a query with a control byte", "rest", { query: "a\nb" }],
+    ["a query over 2048", "rest", { query: "q".repeat(2049) }],
+    ["a ref outside refs/", "git-push", { updates: [{ ref: "heads/x", old: ZERO40, new: SHA40 }] }],
+    ["a ref with a space", "git-push", { updates: [{ ref: "refs/heads/a b", old: ZERO40, new: SHA40 }] }],
+    ["a ref with an invisible character", "git-push", { updates: [{ ref: "refs/heads/a\u202eb", old: ZERO40, new: SHA40 }] }],
+    ["a ref over 255", "git-push", { updates: [{ ref: `refs/${"r".repeat(251)}`, old: ZERO40, new: SHA40 }] }],
+    ["101 updates", "git-push", { updates: Array(101).fill({ ref: "refs/heads/x", old: ZERO40, new: SHA40 }) }],
+    ["65 capabilities", "git-push", { capabilities: Array(65).fill("c") }],
+    ["a capability over 256", "git-push", { capabilities: ["c".repeat(257)] }],
+    ["a capability with a control byte", "git-push", { capabilities: ["a\nb"] }],
+    ["17 push options", "git-push", { push_options: Array(17).fill("p") }],
+    ["a push option over 256", "git-push", { push_options: ["p".repeat(257)] }],
+  ])("%s throws", (_n, kind, over) => {
+    const [host, base] = kind === "rest" ? ["api.github.com", rest()] : ["github.com", gitPush()];
+    expectCode(() => canonicalizeVendAction(kind, host, { ...base, ...over }), "invalid_input");
+  });
+
   it("the thrown message is static: it never echoes a path, a query or a field value", () => {
     const canary = "Zq7canaryPathValue";
     const err = expectCode(
@@ -228,6 +302,20 @@ describe("computeActionHash over a vend action", () => {
       const k = { v: 1, tool: CREDENTIAL_VEND_TOOL, fields: { ...rest(), host: "api.github.com", kind } } as unknown as VendCanonicalAction;
       expectCode(() => hashOf(k), "bad_hash_input");
     }
+  });
+
+  it("an action the builder would refuse is not hashable (Q2), whatever its kind says", () => {
+    const good = canonicalizeVendAction("rest", "api.github.com", rest());
+    for (const bad of [
+      { ...good, fields: { ...good.fields, body: "raw" } },
+      { ...good, fields: { ...good.fields, host: "evil.test" } },
+      { ...good, fields: { ...good.fields, path: "/repos/evil/other/pulls" } },
+      { ...good, v: 2 },
+      { ...good, extra: 1 },
+    ]) {
+      expectCode(() => hashOf(bad as unknown as VendCanonicalAction), "bad_hash_input");
+    }
+    expect(hashOf(good)).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it("the tool name must be the action's tool, in both directions", () => {

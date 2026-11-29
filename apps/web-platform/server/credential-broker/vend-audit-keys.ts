@@ -1,10 +1,51 @@
 /**
- * The vend audit's constants (#11637, CLO B-4). Import-free on purpose: `server/sentry-scrub.ts` (the `beforeSend`
- * chokepoint) reads them to rebuild a vend-refused event from this allowlist.
+ * The vend audit's constants and its one value validator (#11637, CLO B-3/B-4, L10). A leaf on purpose: `server/sentry-scrub.ts`
+ * (the `beforeSend` and `beforeBreadcrumb` chokepoint) imports it to rebuild a vend refusal with the same rules the emitter
+ * uses. It may import only `./inject-hosts` and `@/lib/is-uuid`, both import-free (decision-challenges W3, F10).
  */
+import { isUuid } from "@/lib/is-uuid";
+import { isGithubInjectHost } from "./inject-hosts";
 
 /** The marker of a refusal: the pino message and the Sentry message. Declared once, here. */
 export const VEND_REFUSED_MESSAGE = "credential-vend refused";
+/** The pino message of a vend. Declared once, here. */
+export const VEND_VENDED_MESSAGE = "credential-vend vended";
+
+export const VEND_REASONS = [
+  "flag-off",
+  "binding-invalid",
+  "not-allowlisted",
+  "graphql-refused",
+  "read-not-supported",
+  "unclassified",
+  "invalid-action",
+  "approval-unavailable",
+  "no-approval",
+  "ambiguous-approval",
+  "pending",
+  "consume-failed",
+  "internal",
+] as const;
+export type VendReason = (typeof VEND_REASONS)[number];
+
+/** Flag answers that mean off. */
+export const VEND_FLAG_SUBREASONS = ["off", "read-failed", "fell-back", "no-workspace"] as const;
+/** The consume rejections. vend-decision.ts checks at compile time that they are exactly service.ts's. */
+export const VEND_CONSUME_SUBREASONS = [
+  "not_found",
+  "hash_mismatch",
+  "wrong_conversation",
+  "expired",
+  "decider_not_owner",
+  "requester_not_member",
+  "not_approved",
+  "already_consumed",
+  "rpc_error",
+  "bad_request",
+  "unknown",
+] as const;
+/** The RPC fault codes that may follow `list-failed:` and `rpc_error:`. Closed: any other code is dropped (CTO F4, CLO L2). */
+export const VEND_RPC_CODES = ["57014", "42501", "42883", "40001", "40P01", "53300", "55P03", "PGRST202", "PGRST301", "bad_payload"] as const;
 
 /** The only keys a vend line or event may carry. Never workspace_id, a user id, a path, a query, a header or a body. */
 export const VEND_AUDIT_KEYS = Object.freeze([
@@ -21,6 +62,51 @@ export const VEND_AUDIT_KEYS = Object.freeze([
   "action_sha256",
 ] as const);
 export type VendAuditKey = (typeof VEND_AUDIT_KEYS)[number];
+export type VendAuditFields = Partial<Record<VendAuditKey, string>>;
 
 /** The only Sentry tags of a refusal. */
 export const VEND_AUDIT_TAGS = Object.freeze(["reason", "subreason"] as const);
+
+const REASONS = new Set<string>(VEND_REASONS);
+const SUBREASONS = new Set<string>([
+  ...VEND_FLAG_SUBREASONS,
+  ...VEND_CONSUME_SUBREASONS,
+  "key-unavailable",
+  "list-failed",
+  ...VEND_RPC_CODES.flatMap((c) => [`list-failed:${c}`, `rpc_error:${c}`]),
+]);
+const CLASSES = new Set(["git-push", "rest", "graphql", "read", "unknown"]);
+const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "other"]);
+/** The full hash, or the 12-hex form an emitted line already carries. */
+const HASH = /^(?:[0-9a-f]{64}|[0-9a-f]{12})$/;
+
+const id = (v: string): string | undefined => (isUuid(v) ? v : undefined);
+const oneOf = (set: ReadonlySet<string>, otherwise: string) => (v: string) => (set.has(v) ? v : otherwise);
+/** Each key's rule: the value to emit, or undefined to drop it. An id or a hash of another shape is dropped, so no credential-shaped value passes. */
+const RULE: Record<VendAuditKey, (v: string) => string | undefined> = {
+  session: id,
+  request_id: id,
+  approval_id: id,
+  source: (v) => (v === "decision" ? v : undefined),
+  host: (v) => (isGithubInjectHost(v) ? v : "other"),
+  method: oneOf(METHODS, "other"),
+  class: oneOf(CLASSES, "unknown"),
+  reason: oneOf(REASONS, "internal"),
+  subreason: oneOf(SUBREASONS, "unknown"),
+  outcome: (v) => (v === "vended" || v === "refused" ? v : undefined),
+  action_sha256: (v) => (HASH.test(v) ? v.slice(0, 12) : undefined),
+};
+
+/** Rebuilds the fields through the allowlist: an unknown key is dropped, and so is every value outside its key's rule. */
+export function safeVendFields(fields: unknown): VendAuditFields {
+  const out: VendAuditFields = {};
+  if (typeof fields !== "object" || fields === null) return out;
+  for (const key of VEND_AUDIT_KEYS) {
+    if (!Object.hasOwn(fields, key)) continue;
+    const value = (fields as Record<string, unknown>)[key];
+    if (value === undefined) continue;
+    const safe = RULE[key](typeof value === "string" ? value : "");
+    if (safe !== undefined) out[key] = safe;
+  }
+  return out;
+}

@@ -128,10 +128,11 @@ const RUNTIME_FLAGS = {
   // FLAG_APPROVAL_QUEUE=0 mirror; absent means OFF. Creating and flipping it is an operator step (flag-create).
   "approval-queue": "FLAG_APPROVAL_QUEUE",
   // #11637 / ADR-311 — credential broker (vend a scoped GitHub credential after a consumed approval). Dark: nothing
-  // in PR-1 calls the vend. Read ONLY through server/credential-broker/flag.ts (`resolveCredentialBrokerFlag`, over
-  // `readCredentialBrokerFlagDetailed`), with a per-workspace identity. Fail-closed: only a live Flagsmith `true` turns
-  // it on; an env-mirror answer (Flagsmith failed) or a missing Flagsmith client never does, so
-  // FLAG_CREDENTIAL_BROKER=0 is a placeholder the broker ignores. Creating the Flagsmith feature is an operator action.
+  // in PR-1 calls the vend. Read to authorize a vend ONLY through server/credential-broker/flag.ts
+  // (`resolveCredentialBrokerFlag`, over `readCredentialBrokerFlagDetailed`), with a per-workspace identity; the bulk
+  // snapshot of `getFeatureFlags` also carries its value. Fail-closed: only a Flagsmith `true` (read or cached within
+  // CACHE_TTL_MS) turns it on; an env-mirror answer (Flagsmith failed) or a missing Flagsmith client never does, so the
+  // broker ignores FLAG_CREDENTIAL_BROKER whatever it holds. Creating the Flagsmith feature is an operator action.
   "credential-broker": "FLAG_CREDENTIAL_BROKER",
 } as const;
 
@@ -388,7 +389,7 @@ export async function readAgentSandboxUnixDenyDetailed(
 /**
  * #11637 — the credential-broker flag read, plus whether Flagsmith ANSWERED. Same shape as
  * `readAgentSandboxUnixDenyDetailed`: `fellBack` is also true when no Flagsmith client is configured, because the env
- * mirror is never an authority for the broker. Read ONLY through server/credential-broker/flag.ts, which treats any
+ * mirror is never an authority for the broker. Called ONLY by server/credential-broker/flag.ts, which treats any
  * `fellBack: true` answer as off.
  */
 export async function readCredentialBrokerFlagDetailed(

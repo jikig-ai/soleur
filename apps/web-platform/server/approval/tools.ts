@@ -1,8 +1,9 @@
 /**
  * Slice-1 approval tool set (#4672) and the Guard 2 census.
  *
- * `APPROVAL_REQUIRED_TOOLS` are the gated platform tools whose gate becomes a durable, action-bound approval
- * request (when the `approval-queue` flag is on). Every OTHER gated tool in `TOOL_TIER_MAP` must be listed in
+ * `APPROVAL_REQUIRED_TOOLS` are the eight gated platform tools whose gate becomes a durable, action-bound approval
+ * request (when the `approval-queue` flag is on), plus one `blocked` name that is not a tool, the credential vend
+ * (`CREDENTIAL_VEND_TOOL`, below). Every OTHER gated tool in `TOOL_TIER_MAP` must be listed in
  * `APPROVAL_EXEMPT_TOOLS` with a one-line reason, so a newly added gated tool cannot silently stay on the old
  * in-memory path: the census test (test/approval/tools-census.test.ts) fails until it is classified.
  *

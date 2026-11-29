@@ -1,35 +1,20 @@
-import { ApprovalCanonicalError, type VendCanonicalAction, canonicalizeVendAction, computeActionHash } from "@/server/approval/canonical";
-import { type ConsumeResult, type LiveApproval } from "@/server/approval/service";
+import { ApprovalCanonicalError, canonicalizeVendAction, computeActionHash, type VendCanonicalAction } from "@/server/approval/canonical";
+import { ApprovalServiceError, type ConsumeRejectReason, type ConsumeResult, type LiveApproval } from "@/server/approval/service";
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
+import { isUuid } from "@/lib/is-uuid";
 import type { BrokerFlag } from "./flag";
 import { isGithubInjectHost } from "./inject-hosts";
-import type { VendAuditFields } from "./vend-audit";
+import { safeVendFields, VEND_CONSUME_SUBREASONS, VEND_RPC_CODES, type VendAuditFields, type VendReason } from "./vend-audit-keys";
 
 /**
  * The vend decision (#11637, ADR-311 D4/D5): may the broker vend one GitHub credential for exactly this request? Pure apart
  * from its injected deps, and dark: no production module calls it (test/credential-broker/dark-boundary.test.ts).
  *
  * The only allow is a consumed approval: one approved, unexpired, action-bound row, consumed atomically by its action hash.
- * Everything else, including anything unexpected, refuses. Each refusal emits exactly one audit refusal. `consumed` means
- * "approval spent", not "write delivered". It never creates a row (the proposal path and the card are PR-3).
+ * Everything else, including anything unexpected, refuses. Each refusal calls the audit's `refused` exactly once; a failing
+ * audit sink changes neither the answer nor its reason. `consumed` means "approval spent", not "write delivered", and after
+ * `rpc_error` the approval may or may not be spent. It never creates a row (the proposal path and the card are PR-3).
  */
-
-export const VEND_REASONS = [
-  "flag-off",
-  "binding-invalid",
-  "not-allowlisted",
-  "graphql-refused",
-  "read-not-supported",
-  "unclassified",
-  "invalid-action",
-  "approval-unavailable",
-  "no-approval",
-  "ambiguous-approval",
-  "pending",
-  "consume-failed",
-  "internal",
-] as const;
-export type VendReason = (typeof VEND_REASONS)[number];
 
 /** From the server-side session registry only, never from request fields (CLO B-7). */
 export interface VendBinding {
@@ -53,7 +38,7 @@ export interface VendDeps {
   consume(p: { id: string; hash: string; conversationId: string }): Promise<ConsumeResult>;
   audit: {
     vended(fields: VendAuditFields): void;
-    refused(fields: VendAuditFields & { reason: string }): void;
+    refused(fields: VendAuditFields & { reason: VendReason }): void;
   };
   randomId(): string;
 }
@@ -62,111 +47,119 @@ export type VendDecision =
   | { allow: true; approvalId: string }
   | { allow: false; reason: VendReason; subreason?: string; approvalId?: string };
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
-const KINDS = new Set(["git-push", "rest", "graphql", "read"]);
-const CONSUME_REASONS = new Set([
-  "not_found",
-  "hash_mismatch",
-  "wrong_conversation",
-  "expired",
-  "decider_not_owner",
-  "requester_not_member",
-  "not_approved",
-  "already_consumed",
-  "rpc_error",
-  "bad_request",
-]);
+// Both directions: a reason added to or removed from either list is a compile error here.
+const _consumeReasons: [ConsumeRejectReason] extends [(typeof VEND_CONSUME_SUBREASONS)[number]]
+  ? [(typeof VEND_CONSUME_SUBREASONS)[number]] extends [ConsumeRejectReason]
+    ? true
+    : never
+  : never = true;
+void _consumeReasons;
 
-const bindingValid = (b: VendBinding): boolean =>
-  [b.sessionId, b.workspaceId, b.conversationId, b.requesterUserId].every((v) => typeof v === "string" && UUID.test(v));
+const CONSUME = new Set<string>(VEND_CONSUME_SUBREASONS);
+const RPC_CODES = new Set<string>(VEND_RPC_CODES);
+/** `list-failed` / `rpc_error`, with the fault code when it is one of the closed set (never database text). */
+const withCode = (token: string, code: unknown) => (typeof code === "string" && RPC_CODES.has(code) ? `${token}:${code}` : token);
+
+const bindingValid = (b: VendBinding): boolean => [b.sessionId, b.workspaceId, b.conversationId, b.requesterUserId].every(isUuid);
+
+/** The request line must be the approved action's: the REST method it names, and POST for a push. */
+function methodBound(action: VendCanonicalAction, method: string): boolean {
+  return method === (action.fields.kind === "rest" ? action.fields.method : "POST");
+}
 
 export async function decideVend(deps: VendDeps, binding: VendBinding, request: VendRequest): Promise<VendDecision> {
   let base: VendAuditFields = {};
   const refuse = (reason: VendReason, subreason?: string, ids?: { approvalId: string; hash: string }): VendDecision => {
-    deps.audit.refused({
-      ...base,
-      reason,
-      ...(subreason ? { subreason } : {}),
-      ...(ids ? { approval_id: ids.approvalId, action_sha256: ids.hash } : {}),
-    });
+    try {
+      deps.audit.refused({
+        ...base,
+        reason,
+        ...(subreason ? { subreason } : {}),
+        ...(ids ? { approval_id: ids.approvalId, action_sha256: ids.hash } : {}),
+      });
+    } catch {
+      // A failing sink must not change the answer.
+    }
     return { allow: false, reason, ...(subreason ? { subreason } : {}), ...(ids ? { approvalId: ids.approvalId } : {}) };
   };
-  let vended: { approvalId: string; hash: string } | null = null;
+  let approvalId: string;
   try {
-    base = {
-      session: binding.sessionId,
-      request_id: deps.randomId(),
-      source: "decision",
-      host: request.host,
-      method: METHODS.has(request.method) ? request.method : "other",
-      class: KINDS.has(request.kind) ? request.kind : "unknown",
+    // Read the arguments once: a caller that mutates them across an await cannot mix two requests or two workspaces.
+    const b: VendBinding = {
+      sessionId: binding.sessionId,
+      workspaceId: binding.workspaceId,
+      conversationId: binding.conversationId,
+      requesterUserId: binding.requesterUserId,
     };
+    const { host, method, kind, fields } = request;
+    base = safeVendFields({ session: b.sessionId, request_id: deps.randomId(), source: "decision", host, method, class: kind });
     // 0. The flag. Off means nothing below runs: no host check, no approval read.
-    const flag = await deps.readFlag({ workspaceId: binding.workspaceId });
+    let flag: BrokerFlag;
+    try {
+      flag = await deps.readFlag({ workspaceId: b.workspaceId });
+    } catch {
+      return refuse("flag-off", "read-failed");
+    }
     if (flag.on !== true) return refuse("flag-off", flag.subreason);
     // 1-3. Binding, host, kind.
-    if (!bindingValid(binding)) return refuse("binding-invalid");
-    if (!isGithubInjectHost(request.host)) return refuse("not-allowlisted");
-    if (request.kind === "graphql") return refuse("graphql-refused");
-    if (request.kind === "read") return refuse("read-not-supported");
-    if (request.kind !== "git-push" && request.kind !== "rest") return refuse("unclassified");
+    if (!bindingValid(b)) return refuse("binding-invalid");
+    if (!isGithubInjectHost(host)) return refuse("not-allowlisted");
+    if (kind === "graphql") return refuse("graphql-refused");
+    if (kind === "read") return refuse("read-not-supported");
+    if (kind !== "git-push" && kind !== "rest") return refuse("unclassified");
     // 4-5. The action and its hash.
-    let action: VendCanonicalAction;
     let hash: string;
     try {
-      action = canonicalizeVendAction(request.kind, request.host, request.fields);
-      hash = computeActionHash({
-        toolName: CREDENTIAL_VEND_TOOL,
-        workspaceId: binding.workspaceId,
-        conversationId: binding.conversationId,
-        action,
-      });
+      const action = canonicalizeVendAction(kind, host, fields);
+      if (!methodBound(action, method)) return refuse("invalid-action");
+      hash = computeActionHash({ toolName: CREDENTIAL_VEND_TOOL, workspaceId: b.workspaceId, conversationId: b.conversationId, action });
     } catch (e) {
       return e instanceof ApprovalCanonicalError && e.code === "key_unavailable"
         ? refuse("approval-unavailable", "key-unavailable")
         : refuse("invalid-action");
     }
     // 6. Exactly one live row bound to this action, workspace and requester.
-    let live: LiveApproval[];
+    let rows: LiveApproval["approval"][];
     try {
-      live = await deps.listLive(binding.conversationId);
-    } catch {
-      return refuse("approval-unavailable", "list-failed");
+      rows = (await deps.listLive(b.conversationId))
+        .map((l) => l.approval)
+        .filter(
+          (r) =>
+            r.tool_name === CREDENTIAL_VEND_TOOL &&
+            r.action_sha256 === hash &&
+            r.workspace_id === b.workspaceId &&
+            r.conversation_id === b.conversationId &&
+            r.requested_by_user_id === b.requesterUserId,
+        );
+    } catch (e) {
+      return refuse("approval-unavailable", withCode("list-failed", e instanceof ApprovalServiceError ? e.code : undefined));
     }
-    const rows = live
-      .map((l) => l.approval)
-      .filter(
-        (r) =>
-          r.tool_name === CREDENTIAL_VEND_TOOL &&
-          r.action_sha256 === hash &&
-          r.workspace_id === binding.workspaceId &&
-          r.conversation_id === binding.conversationId &&
-          r.requested_by_user_id === binding.requesterUserId,
-      );
     if (rows.length > 1) return refuse("ambiguous-approval");
     const row = rows[0];
     if (!row) return refuse("no-approval");
-    if (row.status === "pending") return refuse("pending", undefined, { approvalId: row.id, hash });
+    const ids = { approvalId: row.id, hash };
+    if (row.status === "pending") return refuse("pending", undefined, ids);
     if (row.status !== "approved") return refuse("no-approval");
-    // 7. Spend it. Only the database's own `consumed: true` is an allow.
-    const c = await deps.consume({ id: row.id, hash, conversationId: binding.conversationId });
-    if (c.consumed !== true) {
-      return refuse("consume-failed", CONSUME_REASONS.has(c.reason) ? c.reason : "unknown", { approvalId: row.id, hash });
-    }
-    vended = { approvalId: row.id, hash };
-  } catch {
-    // Never passes the error on: its text could carry a path, a query or database text.
+    // 7. Spend it, once. Only the database's own `consumed: true` is an allow.
+    let c: ConsumeResult;
     try {
-      return refuse("internal");
+      c = await deps.consume({ id: row.id, hash, conversationId: b.conversationId });
     } catch {
-      return { allow: false, reason: "internal" };
+      return refuse("consume-failed", "rpc_error", ids);
     }
+    if (c?.consumed !== true) {
+      const reason = typeof c?.reason === "string" && CONSUME.has(c.reason) ? c.reason : "unknown";
+      return refuse("consume-failed", reason === "rpc_error" ? withCode(reason, c.code) : reason, ids);
+    }
+    approvalId = row.id;
+  } catch {
+    // A null argument or a failed id source. Never passes the error on: its text could carry a path, a query or database text.
+    return refuse("internal");
   }
   try {
-    deps.audit.vended({ ...base, approval_id: vended.approvalId });
+    deps.audit.vended({ ...base, approval_id: approvalId });
   } catch {
     // The approval is already spent; a failed log line does not change the answer.
   }
-  return { allow: true, approvalId: vended.approvalId };
+  return { allow: true, approvalId };
 }

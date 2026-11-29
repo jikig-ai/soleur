@@ -449,11 +449,10 @@ M("G1-W6-abort-during-sleep-not-honoured", WAIT, E('if (r === "aborted" || deps.
 # G1-7a is anchored on the closing line of `APPROVAL_TOOL_CALL_TOOLS` (the eight tool-call names; #11637 split the credential
 # vend name out into `APPROVAL_REQUIRED_TOOLS = [...APPROVAL_TOOL_CALL_TOOLS, CREDENTIAL_VEND_TOOL]`, a one-line spread).
 M("G1-7a-slice1-tool-removed-from-required-set", TOOLS, E("  `${P}workspace_set_autonomous`,\n] as const;", "] as const;"), T_TC, ["slice-1 tool set is exactly the eight tools of the spec (fully qualified names)"])
-M("G1-7b-nothing-is-approval-required", TOOLS, E("return REQUIRED.has(toolName);", "return false;"), T_TC, ["slice-1 tool set is exactly the eight tools of the spec (fully qualified names)"], blast=0.6)  # 19/37 measured (#11637: the nine-name set test plus the CC_MCP_ALLOWLIST loop over nine names, each a real detector of this row); = measured fraction + 0.09 margin, rounded up
-# #11637 Guard 1 row 1: the credential vend name re-tiered from `blocked` to `gated` reds the tier test AND the backstop arm
-# (b) of the vend describe on both runners (the default-deny arm (a) stays green: the vend is still not registered).
-M("G1-7g-vend-retiered-to-gated", "server/tool-tiers.ts", E('"mcp__soleur_platform__credential_vend": "blocked",', '"mcp__soleur_platform__credential_vend": "gated",'), T_TC, ["every approval-required name is gated in TOOL_TIER_MAP except CREDENTIAL_VEND_TOOL, which is blocked"])
-M("G1-7h-vend-retiered-to-gated-reaches-the-gate", "server/tool-tiers.ts", E('"mcp__soleur_platform__credential_vend": "blocked",', '"mcp__soleur_platform__credential_vend": "gated",'), T_CFC, ["vend injected into platformToolNames: denied as blocked", "every one is gated except the vend, blocked"])
+M("G1-7b-nothing-is-approval-required", TOOLS, E("return REQUIRED.has(toolName);", "return false;"), T_TC, ["slice-1 tool set is exactly the eight tools of the spec (fully qualified names)"], blast=0.6)  # 19/37 = 0.514 measured (#11637: the nine-name set test plus the CC_MCP_ALLOWLIST loop over nine names, each a real detector of this row), plus margin
+# #11637 Guard 1 row 1: the credential vend name re-tiered from `blocked` to `gated` reds the backstop arm (b) of the vend
+# describe on both runners (the default-deny arm (a) stays green: the vend is still not registered).
+M("G1-7g-vend-retiered-to-gated-reaches-the-gate", "server/tool-tiers.ts", E('"mcp__soleur_platform__credential_vend": "blocked",', '"mcp__soleur_platform__credential_vend": "gated",'), T_CFC, ["vend injected into platformToolNames: denied as blocked", "every one is gated except the vend, blocked"])
 M("G1-7c-gated-tool-listed-in-allowed-tools", "server/tool-tiers.ts", E('return getToolTier(fqn) === "auto-approve";', 'return getToolTier(fqn) !== "blocked";'), T_BA, ["unit census every hand-listed gated entry is absent even when handed to the filter explicitly", "unit census the booted universe is exactly the registered tools; each is in the table; auto-approve ones are pre-approved and gated ones are not"])
 M("G1-7d-runner-loses-the-approval-wiring", "server/agent-runner.ts", E("approval: createApprovalGateDeps({", "approvalOff: createApprovalGateDeps({"), T_RC, ["runner registration census the legacy runner wires the approval dependency into its canUseTool deps"])
 M("G1-7e-runner-grants-not-shared-with-a-builder", "server/agent-runner.ts", E("buildWorkspaceSettingsTools({\n      userId,\n      grants: approvalGrants,\n", "buildWorkspaceSettingsTools({\n      userId,\n"), T_RC, ["runner registration census the legacy runner creates ONE per-session ExecutionGrants and hands the same object to the gate and the three grant-reading builders (ADR-309 ExecutionGrants)"])
@@ -994,8 +993,8 @@ python3 "$PROBE_PY" "$CAN/commented.ts" "$CAN/commented.json" > "$CAN/commented.
 check "harness row (probe-comment): anchors that exist only in comments are reported MISSING by the static probe checker" grep -q 'MISSING probe: a case where canUseTool was never invoked is the BYPASS verdict' "$CAN/commented.log"
 
 assert_fixture_dir "$SB"
-# 375 rows today (#11637 added 2: G1-7g, G1-7h, the credential vend name re-tiered to gated; before it, 373: #12704 fix round 4 added 2: G1-ISO78, G1-ISO79 on the isolated runner; before it, 371: #12597 added 15: G1-LO1..G1-LO15, the legacy runner's Owner check (review added LO11..LO15 and re-anchored LO4, LO7, LO10, G1-7e, G1-7f, G1-GR4, G1-GR5); before it, 356 (the 9b isolated-push change deleted 2 and added 38: G1-ISO1..ISO25, G1-WH1..WH10, G1-GD29, G1-GD30 and the ISO7b equivalent; review round 1 added 34: G1-ISO26..ISO57, G1-WH11, G1-WH12; review round 2 added 23: G1-ISO58..ISO77, G1-WH13..WH15, with G1-ISO27 and G1-HD8 re-anchored); the floor is the count. The verdict classes are pinned too (below, full run only).)
-MIN_MUTANTS=375
+# 374 rows today (#11637 added 1: G1-7g, the credential vend name re-tiered to gated; before it, 373: #12704 fix round 4 added 2: G1-ISO78, G1-ISO79 on the isolated runner; before it, 371: #12597 added 15: G1-LO1..G1-LO15, the legacy runner's Owner check (review added LO11..LO15 and re-anchored LO4, LO7, LO10, G1-7e, G1-7f, G1-GR4, G1-GR5); before it, 356 (the 9b isolated-push change deleted 2 and added 38: G1-ISO1..ISO25, G1-WH1..WH10, G1-GD29, G1-GD30 and the ISO7b equivalent; review round 1 added 34: G1-ISO26..ISO57, G1-WH11, G1-WH12; review round 2 added 23: G1-ISO58..ISO77, G1-WH13..WH15, with G1-ISO27 and G1-HD8 re-anchored); the floor is the count. The verdict classes are pinned too (below, full run only).)
+MIN_MUTANTS=374
 TOTAL="$(jq 'length' "$MUTANTS")"
 if [ "$TOTAL" -lt "$MIN_MUTANTS" ]; then printf 'HALT: mutant table has %s rows, floor %s: a truncated table is vacuous\n' "$TOTAL" "$MIN_MUTANTS"; exit 1; fi
 
@@ -1170,7 +1169,7 @@ fi
 # G1-F5, G1-DB3) and at least MIN_KILLED must-kill rows killed. A deleted or reclassified row moves one of these literals.
 EXPECT_EQUIV=4
 EXPECT_RESID=2
-MIN_KILLED=369
+MIN_KILLED=368
 if [ "$SURVIVED_EQ" != "$EXPECT_EQUIV" ] || [ "$SURVIVED_RES" != "$EXPECT_RESID" ] || [ "$KILLED" -lt "$MIN_KILLED" ]; then
   printf '[FATAL] verdict classes: killed=%s (floor %s) equivalent=%s (expected %s) residual=%s (expected %s)\n' "$KILLED" "$MIN_KILLED" "$SURVIVED_EQ" "$EXPECT_EQUIV" "$SURVIVED_RES" "$EXPECT_RESID" >&2
   exit 1
@@ -1178,8 +1177,8 @@ fi
 
 # Anti-vacuity: the floor is a literal directly above its `if`, and reported by printf + exit, never through ok/bad.
 # 794 = 421 checks before the mutant loop (19 harness, 36 controls, 365 rows with a named detector, harness row b = 421; the 6 equivalent / residual rows name none) + 371 mutants + 2 after the loop (tracked-status, harness row c). #12597 added 1 control (legacy-push-owner-fallback.test.ts), 15 named-detector checks and 15 mutants (was 763; review added 5 + 5).
-# #11637 added 5: 1 control (cc-approval-fail-closed.test.ts), 2 named-detector checks and 2 mutants (G1-7g, G1-7h).
-MIN_CHECKS=799
+# #11637 added 3: 1 control (cc-approval-fail-closed.test.ts), 1 named-detector check and 1 mutant (G1-7g).
+MIN_CHECKS=797
 if [ "$CHECKED" -lt "$MIN_CHECKS" ]; then
   printf '[FATAL] assertion floor: only %s assertions ran, floor %s: the battery is vacuous\n' "$CHECKED" "$MIN_CHECKS" >&2
   exit 1

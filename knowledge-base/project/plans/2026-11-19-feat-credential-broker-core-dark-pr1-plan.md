@@ -30,12 +30,12 @@ PR body must carry `Closes #11635` and `Ref #11637` (body, not title).
 2. **`reemitLiveApprovals`**: a vend row is skipped with an explicit `tool_name === CREDENTIAL_VEND_TOOL` `continue` before `asCanonical`, so it never fires a `reattachFailed` op.
 3. **Guard 1 is the default deny, `blocked` is the backstop (security P1-1).** The tier lookup in `permission-callback.ts` runs only for names in `platformToolNames`; the vend is never registered, so the primary control is the default deny (`canUseTool-deny-default`). The `cc-approval-fail-closed` vend describe has TWO arms on both runners: (a) the real setup (vend absent from `platformToolNames`) → denied; (b) the backstop (vend injected into `platformToolNames`) → denied as `blocked`, zero submit/consume/readStatus calls, no card. Guard 1 row 1 (re-tier to `gated`) must red on arm (b). `test/approval/permission-callback-gated-branch.test.ts` and `test/approval/cc-allow-source-pin.test.ts` spread `APPROVAL_REQUIRED_TOOLS` into fixtures; they iterate `APPROVAL_TOOL_CALL_TOOLS` instead (added to Files to Edit).
 4. **Sentry scope leak (security P1-2).** `scrubSentryEvent` (`server/sentry-scrub.ts`, the `beforeSend` chokepoint) gains one branch: an event whose `message` equals the exported `VEND_REFUSED_MESSAGE` constant is REBUILT from an allowlist (`event_id`, `timestamp`, `platform`, `level`, `environment`, `release`, `message`, `tags` restricted to `reason`/`subreason`, `extra` restricted to the B-4 keys), dropping `user`, `request`, `breadcrumbs`, `contexts` and every other tag. The capture itself runs inside `Sentry.withScope` with `scope.clear()`. A test feeds `scrubSentryEvent` an event seeded with a user, a `workspace_id` tag, a request, contexts and a breadcrumb carrying a canary path and asserts none survive.
-5. **No second emitter (security P2-1, simplicity).** `server/credential-broker/flag.ts` does NOT report read failures itself and does not call `reportApprovalOp`. A read failure surfaces only as the refusal `flag-off`/`read-failed` through `vend-audit.ts`, with no error text. The flag identity is `role: "prd"`, `orgId: workspaceId`, and the constant `userId: "credential-broker"`, so no person id reaches Flagsmith.
+5. **No second emitter (security P2-1, simplicity).** `server/credential-broker/flag.ts` does NOT report read failures itself and does not call `reportApprovalOp`. The decision surfaces a read failure as the refusal `flag-off`/`read-failed` through `vend-audit.ts`, with no error text; the shared Flagsmith reader also reports a Flagsmith failure, as for every runtime flag (CLO L8). The flag identity is `role: "prd"`, `orgId: workspaceId`, and the constant `userId: "credential-broker"`, so no person id reaches Flagsmith.
 6. **Audit line names (contradictions 1, 9; security P3-3).** The brief's action name is `credential-vend`. No `event` key and no `feature` tag (not on the B-4 list): the pino message string is the marker, `"credential-vend refused"` (warn) or `"credential-vend vended"` (info), and the Sentry message is the same `VEND_REFUSED_MESSAGE` constant. Sentry tags: `reason`, `subreason` only. The discoverability test becomes `grep -c '"credential-vend refused"' apps/web-platform/server/credential-broker/vend-audit-keys.ts` (the constant's import-free leaf; decision-challenges W3) with expected output `1` (the constant is declared once).
 7. **Reason set, one canonical list (contradictions 2, 3).** Top-level `reason` ∈ `flag-off`, `binding-invalid`, `not-allowlisted`, `graphql-refused`, `read-not-supported`, `unclassified`, `invalid-action`, `approval-unavailable`, `no-approval`, `ambiguous-approval`, `pending`, `consume-failed`, `internal`. `expired` is a `consume-failed` subreason, never a top-level reason. A canonical throw with code `key_unavailable` → `approval-unavailable`/`key-unavailable`; any other canonicalize or hash throw → `invalid-action`. Host mismatch is not a canonicalize case: the request host is passed into `canonicalizeVendAction` as the only source of `fields.host` (contradiction 4).
 8. **Fail closed on the unexpected (security P2-4).** `decideVend` wraps its body in an outer try/catch that refuses `internal` with no error passed to the audit; it allows only on `consumed === true` (strict). `canonicalizeVendAction` uses `safeParse` and throws only `ApprovalCanonicalError` (never a ZodError that could echo a path or query).
 9. **Binding (security P3-1).** `consume_approval` re-checks id, status, expiry, hash and conversation atomically; tool and workspace are inside the HMAC input, so the list filter is a belt. The filter also requires `requested_by_user_id === binding.requesterUserId`, and more than one match refuses `ambiguous-approval`. No app-side expiry comparison and no `deps.now` (expiry is enforced in `list_live_approvals` and `consume_approval`).
-10. **Migration 189 (security P2-2).** The up guard counts only `contype = 'c'` constraints. The down puts lock, count, RAISE, drop and re-add in ONE `DO` block (so a hand-run down without the runner's transaction still holds the lock), and the shape test pins that. The plan notes that `NOT VALID` + `VALIDATE` in one transaction gives no lock benefit on this small table, and a 5 s `lock_timeout` hit fails the deploy and is retried. Test Scenario 8's "and by the verify sentinel after apply" is struck (contradiction 6).
+10. **Migration 189 (security P2-2).** The up guard counts only `contype = 'c'` constraints. The down puts lock, count, RAISE, drop and re-add in ONE `DO` block (so a hand-run down without the runner's transaction still holds the lock), and the shape test pins that. The plan notes that `NOT VALID` + `VALIDATE` in one transaction gives no lock benefit on this small table, and a 5 s `lock_timeout` hit fails the deploy, which someone re-runs (readers queue for at most 5 s). Up and down are each ONE `DO` block that starts with `set_config('lock_timeout', '5s', true)`, and the verify sentinel asserts that all nine names are admitted (CTO F9, 2026-11-29). Test Scenario 8's "and by the verify sentinel after apply" is struck (contradiction 6).
 11. **Dark boundary (security P2-3).** The scan covers `server/`, `lib/`, `app/`, `components/`, `hooks/`, `scripts/`, `middleware.ts` and `instrumentation.ts`, and refuses ANY import/require/dynamic-import specifier containing `credential-broker` outside `server/credential-broker/` and `test/` (so relative specifiers are caught). It also pins that the `CREDENTIAL_VEND_TOOL` identifier and the `credential_vend` literal appear in non-test code only in `server/approval/tools.ts`, `server/approval/canonical.ts`, `server/approval/reattach.ts`, `server/approval/view-model.ts`, `server/tool-tiers.ts` and `server/credential-broker/` (so no code passes the vend to `create_approval_request`, security P3-4).
 12. **Logger (security P3-6).** `vend-audit.ts` imports the root `logger` and never accepts a child logger from a caller.
 13. **Simplifications adopted.** `isGithubInjectHost` is an exact, case-sensitive match (no case-folding or trailing-dot stripping; PR-1 has no raw input). `canonicalizeVendAction` is a two-member discriminated union (no explicit graphql branch). The runtime key allowlist drops unknown keys (no counting). Guard 5 row 3 ("sixth list") is replaced by "the iron-proxy `secrets` extractor returns a host outside the four → RED". The 189 vitest keeps one in-suite mutation row (the commented-out tenth name stays green).
@@ -160,7 +160,7 @@ TDD order (`cq-write-failing-tests-before`): each phase writes its tests first, 
    - `test/approval/legacy-push-owner-fallback.test.ts`, `test/approval/gate-flow.test.ts`: per-tool `test.each` and the `SAMPLES` presence check iterate `APPROVAL_TOOL_CALL_TOOLS`.
    - `test/build-allowed-tools-census.test.ts` + `test/helpers/expected-tool-tiers.ts`: add `EXPECTED_BLOCKED = ["credential_vend"]`, include it in `EXPECTED_TOOL_TIERS` and the key-count sum, keep it out of `expectedRegistered`; assert the vend is in no booted `platformToolNames` (legacy or cc) (CTO F2).
    - `test/cc-dispatcher-real-factory.test.ts`: the `toHaveLength(8)` literal near the "registered x crm-lead x c4 on" case becomes 9 (and its comment); the not-in-`allowedTools` loops already cover the vend.
-   - `test/approval-guard1-mutation.test.sh`: re-anchor G1-7a on the `APPROVAL_TOOL_CALL_TOOLS` closing line; update test titles that say "eight"; add a row G1-7f: "vend name re-tiered to `gated`" must red the tier test.
+   - `test/approval-guard1-mutation.test.sh`: re-anchor G1-7a on the `APPROVAL_TOOL_CALL_TOOLS` closing line; update test titles that say "eight"; add a row G1-7g: "vend name re-tiered to `gated`" must red arm (b) of the vend describe (amendment 3).
 
 ### Phase 2 — Canonical action for the vend (CLO B-5)
 
@@ -204,9 +204,9 @@ TDD order (`cq-write-failing-tests-before`): each phase writes its tests first, 
 
 1. `server/credential-broker/vend-audit.ts`: `emitCredentialVendLine(fields)` and `reportVendRefusal(fields)`.
    - Allowed keys only (a frozen allowlist enforced at runtime, unknown keys dropped and counted in a test): `session`, `request_id`, `source`, `host`, `method`, `class`, `reason`, `subreason`, `outcome`, `approval_id`, `action_sha256` (12 hex). Never `workspace_id`, a user id, path, query, header or body (B-4; CLO L2).
-   - `host` goes through `isGithubInjectHost`; a non-member is logged as the fixed token `other`. `subreason` is from a closed union (consume reasons from `ConsumeRejectReason`, SQLSTATE class codes, static codes); never a Postgres message, details or hint (CLO L2(1)).
+   - `host` goes through `isGithubInjectHost`; a non-member is logged as the fixed token `other`. `subreason` is from a closed union (consume reasons from `ConsumeRejectReason`, static codes, and `list-failed:` / `rpc_error:` with a code from the closed `VEND_RPC_CODES`, CTO F4); never a Postgres message, details or hint (CLO L2(1)).
    - Consumed: one pino `info` line `{ event: "credential_vend", ... outcome: "vended" }` carrying `approval_id`, no `action_sha256` (journal only).
-   - Refused: one pino `warn` line `{ event: "credential_vend", outcome: "refused", ... }` (ships to Better Stack; Sentry breadcrumb) plus one `Sentry.captureMessage("credential-vend refused", { level: "warning", tags: { feature: "credential-broker", reason }, extra: <allowlisted fields> })`, no `user`, no `request` context, debounced per `(reason, subreason)` with a TTL like `FLAG_READ_FAILURE_REPORT_TTL_MS`. Not `reportSilentFallback` (CTO Q8).
+   - Refused: one pino `warn` line `{ event: "credential_vend", outcome: "refused", ... }` (ships to Better Stack; never a Sentry breadcrumb, CLO L7) plus one `Sentry.captureMessage("credential-vend refused", { level: "warning", tags: { feature: "credential-broker", reason }, extra: <allowlisted fields> })`, no `user`, no `request` context, debounced per `(reason, subreason)` with a TTL like `FLAG_READ_FAILURE_REPORT_TTL_MS`. Not `reportSilentFallback` (CTO Q8).
 2. `server/credential-broker/vend-decision.ts`: `decideVend(deps, binding, request)`; pure apart from injected `deps` = `{ readFlag, listLive, consume, hashKey?, audit, now, randomId }`. `binding = { sessionId, workspaceId, conversationId, requesterUserId }` comes from the server-side session registry only, never from request fields (B-7). `request = { host, method, kind: "git-push" | "rest" | "graphql" | "unknown" | "read", fields }`, already classified. `request_id` is generated server-side by `deps.randomId()`.
    Order (CTO F3), each refusal emitting one audit refusal and returning `{ allow: false, reason, subreason? }`:
    0. Flag → `flag-off` (subreasons from Phase 4). Nothing else runs: no host check, no RPC.
@@ -294,7 +294,7 @@ Ran `gh issue list --label code-review --state open -L 200` and filtered bodies 
 ## Merge Preconditions (CLO A-6, L3)
 
 - `gh pr view 12897 --json state` and `gh pr view 12900 --json state` both report `MERGED` before ship arms auto-merge. If either is OPEN, ship waits on it with `Monitor` (a bounded `until` loop over `gh pr view <N> --json state`), never a background poll loop.
-- PR #12900 carries the CLO's A-6 addendum (conditional on #12897's merge, with the `Superseded 2026-11-19 (#12897; holds on its merge)` marker under A-6's "allows the others" sentence) when it merges. Ship checks `git show origin/main:knowledge-base/legal/audits/2026-11-18-dpia-rescreen-egress-credential-injector.md` for that marker; if it is absent, ship posts one comment on #12900 quoting the CLO L3 ruling and holds.
+- (CLO L6, 2026-11-29, supersedes L3's vehicle and marker) #12900 merged without the addendum, so it lands through the separate docs PR #13158, merged before this PR. Ship checks that `git show origin/main:knowledge-base/legal/audits/2026-11-18-dpia-rescreen-egress-credential-injector.md | grep -cF 'Superseded 2026-11-29 (#12897, merged 2026-11-19)'` prints 1. No comment on #12900 is needed.
 - This branch is rebased on `main` after both merge, and CI is green with the arm present (the A-1 golden is regenerated against post-#12897 `main`).
 - Migration 189's ordinal is re-checked against `origin/main` (next free number) before merge.
 
@@ -327,14 +327,14 @@ error_reporting:
   fail_loud: "pino warn 'credential-vend refused' {outcome: refused, reason, subreason} and a Sentry warning 'credential-vend refused' tagged reason/subreason"
 
 failure_modes:
-  - mode: "vend refused (any reason: flag-off, binding-invalid, not-allowlisted, graphql-refused, read-not-supported, unclassified, invalid-action, approval-unavailable, no-approval, pending, consume-failed, expired)"
+  - mode: "vend refused (any reason: flag-off, binding-invalid, not-allowlisted, graphql-refused, read-not-supported, unclassified, invalid-action, approval-unavailable, no-approval, ambiguous-approval, pending, consume-failed, internal)"
     detection: "Sentry warning event (layer: Sentry) debounced per (reason, subreason); pino warn line (layer: pino -> Vector -> Better Stack)"
     alert_route: "Sentry issue 'credential-vend refused'; Better Stack log search for the message credential-vend refused"
   - mode: "broker flag read failed or answered from the env mirror"
-    detection: "refusal flag-off with subreason read-failed / fell-back on the Sentry event (layer: Sentry, debounced per reason and subreason) and the pino warn line (layer: pino -> Vector -> Better Stack); no separate flag-read report (deepen amendment 5)"
+    detection: "refusal flag-off with subreason read-failed / fell-back on the Sentry event (layer: Sentry, debounced per reason and subreason) and the pino warn line (layer: pino -> Vector -> Better Stack); a Flagsmith failure is also reported by the shared flag reader, as for every runtime flag (CLO L8)"
     alert_route: "Sentry issue 'credential-vend refused' with the subreason tag"
   - mode: "approval RPC failure during list or consume"
-    detection: "refusal approval-unavailable with a closed-set subreason (SQLSTATE class), never DB text (layer: Sentry + pino warn)"
+    detection: "list: refusal approval-unavailable, subreason list-failed[:code]; consume: refusal consume-failed, subreason rpc_error[:code] with the approval id (the approval may or may not be spent); codes from the closed VEND_RPC_CODES, never DB text (layer: Sentry + pino warn)"
     alert_route: "Sentry issue 'credential-vend refused' with the subreason tag"
   - mode: "vended (approval consumed)"
     detection: "pino info line 'credential-vend vended' outcome=vended (layer: pino, host journal only, by design per CTO Q8 / CLO L2); durable record is the consumed approval_request row (consumed_at)"
@@ -431,16 +431,16 @@ in_transit:
 
 **Property.** Migration 189 replaces exactly one CHECK and admits exactly the nine names; its down restores exactly the eight without deleting rows.
 
-**Assembly.** The two SQL files, tokenized with comments stripped.
+**Assembly.** The three SQL files (up, down, verify), comments stripped and whitespace collapsed outside literals, each EQUAL to a frozen literal in the test (CTO F8, 2026-11-29). Rows 1-4 are RED by that equality; the newest migration that declares the CHECK is compared with `APPROVAL_REQUIRED_TOOLS`.
 
 **Mutation matrix:**
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | Add a tenth name to the up CHECK | RED (set equality with `APPROVAL_REQUIRED_TOOLS`) |
+| 1 | Add a tenth name to the up CHECK | RED |
 | 2 | Remove the exactly-one RAISE | RED |
 | 3 | Down drops the lock or adds a DELETE | RED |
-| 4 | Up adds a GRANT or a function | RED (token ban) |
+| 4 | Up adds a GRANT or a function | RED |
 
 **Harness rows:** the checker run against the raw file with a commented-out tenth name stays green (comments stripped), proving the tokenizer is what is tested.
 
@@ -569,7 +569,7 @@ ADR-325 stays `adopting`; it becomes `accepted` at PR-4 per the CTO order.
 - [ ] **A-3** `vend-decision.test.ts` passes the flag-off table with approval-queue on and off and a live approved matching row present: every case refused `flag-off` with zero list and zero consume calls; a missing row is refused `no-approval` with zero consume calls and no create capability in deps. The 189 shape test and its down test pass.
 - [ ] **A-4** `git diff --name-only origin/main...HEAD` lists no path under `docs/legal/`, `plugins/soleur/docs/pages/legal/`, nor `components/settings/web-egress-toggle.tsx`, `lib/web-egress-disclosure.ts`, the DPA template, GDPR Policy or the Article 30 register.
 - [ ] **A-5 (scope guard)** `git grep -nE "iron-proxy|ironproxy" -- apps/web-platform/server apps/web-platform/lib apps/web-platform/supabase` returns nothing new from this PR (no image reference; spike files under `test/infra/` are unchanged).
-- [ ] **A-6** At ship, `gh pr view 12897 --json state` and `gh pr view 12900 --json state` both report `"MERGED"` before auto-merge is armed; the memo on `origin/main` carries the A-6 addendum marker; the branch is rebased after both and CI is green.
+- [ ] **A-6** At ship, `gh pr view 12897 --json state` and `gh pr view 12900 --json state` both report `"MERGED"` before auto-merge is armed; the memo on `origin/main` carries the A-6 addendum marker `Superseded 2026-11-29 (#12897, merged 2026-11-19)` exactly once (CLO L6, PR #13158); the branch is rebased after both and CI is green.
 - [ ] **B-3/B-4** `vend-audit.test.ts` passes: key sets are subsets of the allowlist; no `user`/`request` on Sentry events; canaries for path, query, header and body are absent from every captured payload; consumed lines carry no `action_sha256`.
 - [ ] **B-5** `canonical-vend.test.ts` passes: git-push and REST actions hold exactly the memo section 2 fields with `body_sha256` and no body key; extra keys, host mismatch and non-write methods throw.
 
@@ -583,7 +583,7 @@ ADR-325 stays `adopting`; it becomes `accepted` at PR-4 per the CTO order.
 - [ ] The inject-host consistency test passes with per-extractor floors.
 - [ ] `dark-boundary.test.ts` passes: nothing outside `server/credential-broker/` imports it.
 - [ ] `bash plugins/soleur/test/flip-flag-map-parity.test.sh` passes.
-- [ ] `bash apps/web-platform/test/approval-guard1-mutation.test.sh` passes with G1-7a re-anchored and G1-7f added.
+- [ ] `bash apps/web-platform/test/approval-guard1-mutation.test.sh` passes with G1-7a re-anchored and G1-7g added.
 - [ ] `cd apps/web-platform && npx tsc --noEmit` is clean; the full `vitest` suite is green.
 - [ ] `bash plugins/soleur/test/c4-count-parity.test.sh` is green.
 - [ ] ADR-309 and ADR-311 addenda are present, dated 2026-11-19, worded "fires on the merge of PR #12967", silent on hook placement and key custody.

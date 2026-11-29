@@ -12,7 +12,8 @@ import { canonicalizeVendAction, computeActionHash } from "@/server/approval/can
 import { ApprovalServiceError, type ApprovalRow, type ConsumeResult, type LiveApproval } from "@/server/approval/service";
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import type { BrokerFlag } from "@/server/credential-broker/flag";
-import { VEND_REASONS, type VendBinding, type VendDeps, type VendRequest, decideVend } from "@/server/credential-broker/vend-decision";
+import { VEND_CONSUME_SUBREASONS, VEND_REASONS, VEND_RPC_CODES, type VendReason } from "@/server/credential-broker/vend-audit-keys";
+import { type VendBinding, type VendDeps, type VendRequest, decideVend } from "@/server/credential-broker/vend-decision";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const BINDING: VendBinding = { sessionId: id(1), workspaceId: id(2), conversationId: id(3), requesterUserId: id(4) };
@@ -72,15 +73,25 @@ function harness(rows: ApprovalRow[], flag: BrokerFlag = { on: true }) {
   return deps;
 }
 
-/** Every refusal emits exactly one audit refusal, never an allow line, and no approval read when `rpcs` is false. */
-function expectRefused(d: ReturnType<typeof harness>, reason: string, opts: { rpcs: boolean }) {
+/**
+ * Decides, and asserts the refusal AND its audit: exactly one audit refusal carrying the same reason, subreason and ids as the
+ * decision, never an allow line, `consumes` spend attempts, and no approval read when `rpcs` is false.
+ */
+async function expectRefused(
+  d: ReturnType<typeof harness>,
+  binding: VendBinding,
+  request: VendRequest,
+  want: { reason: VendReason; subreason?: string; approvalId?: string },
+  opts: { rpcs?: boolean; consumes?: number } = {},
+) {
+  await expect(decideVend(d, binding, request)).resolves.toEqual({ allow: false, ...want });
   expect(d.audit.refused).toHaveBeenCalledTimes(1);
-  expect(d.audit.refused.mock.calls[0]?.[0].reason).toBe(reason);
+  const a = d.audit.refused.mock.calls[0]?.[0];
+  expect([a?.reason, a?.subreason, a?.approval_id]).toEqual([want.reason, want.subreason, want.approvalId]);
+  expect(Boolean(a?.action_sha256)).toBe(want.approvalId !== undefined);
   expect(d.audit.vended).not.toHaveBeenCalled();
-  if (!opts.rpcs) {
-    expect(d.listLive).toHaveBeenCalledTimes(0);
-    expect(d.consume).toHaveBeenCalledTimes(0);
-  }
+  expect(d.consume).toHaveBeenCalledTimes(opts.consumes ?? 0);
+  if (opts.rpcs !== true) expect(d.listLive).not.toHaveBeenCalled();
 }
 
 beforeEach(() => {
@@ -100,20 +111,20 @@ describe("A-3: with the flag not live-on, nothing is read and nothing is vended"
   });
   it.each(table)("flag %s, store: %s", async (subreason, store) => {
     const d = harness(STORES[store](), { on: false, subreason });
-    await expect(decideVend(d, BINDING, REQUEST)).resolves.toEqual({ allow: false, reason: "flag-off", subreason });
-    expectRefused(d, "flag-off", { rpcs: false });
+    await expectRefused(d, BINDING, REQUEST, { reason: "flag-off", subreason });
     expect(d.readFlag).toHaveBeenCalledTimes(1);
     expect(d.readFlag).toHaveBeenCalledWith({ workspaceId: BINDING.workspaceId });
   });
   it("flag off is answered before the binding, host and kind are judged", async () => {
     const d = harness([], { on: false, subreason: "off" });
-    const r = await decideVend(d, { ...BINDING, sessionId: "x" }, { host: "evil.test", method: "GET", kind: "graphql", fields: null });
-    expect(r).toMatchObject({ reason: "flag-off" });
+    const token = `ghs_${"a".repeat(36)}`;
+    await expectRefused(d, { ...BINDING, sessionId: token }, { host: "evil.test", method: token, kind: "graphql", fields: null }, { reason: "flag-off", subreason: "off" });
+    // A credential-shaped session is never emitted, on the one path that reports before the binding is judged (CLO L10).
+    expect(d.audit.refused.mock.calls[0]?.[0]).toEqual({ request_id: id(77), source: "decision", host: "other", method: "other", class: "graphql", reason: "flag-off", subreason: "off" });
   });
   it("an odd flag answer is off", async () => {
     const d = harness([row()], { on: "yes", subreason: undefined } as unknown as BrokerFlag);
-    await expect(decideVend(d, BINDING, REQUEST)).resolves.toMatchObject({ allow: false, reason: "flag-off" });
-    expectRefused(d, "flag-off", { rpcs: false });
+    await expectRefused(d, BINDING, REQUEST, { reason: "flag-off" });
   });
 });
 
@@ -131,6 +142,7 @@ describe("the one allow", () => {
     expect(d.audit.vended.mock.calls[0]?.[0]).toEqual({
       session: id(1), request_id: id(77), source: "decision", host: req.host, method: "POST", class: req.kind, approval_id: id(9),
     });
+    expect(d.consume.mock.calls).toHaveLength(1);
     await expect(decideVend(d, BINDING, req)).resolves.toMatchObject({ allow: false, reason: "consume-failed", subreason: "already_consumed" });
     expect(d.audit.vended).toHaveBeenCalledTimes(1);
   });
@@ -143,9 +155,10 @@ describe("the one allow", () => {
     const d = harness([row()]);
     d.audit.vended.mockImplementation(() => { throw new Error("sink down"); });
     await expect(decideVend(d, BINDING, REQUEST)).resolves.toEqual({ allow: true, approvalId: id(9) });
-    const e = harness([]);
+    const e = harness([row()]);
     e.audit.refused.mockImplementation(() => { throw new Error("sink down"); });
-    await expect(decideVend(e, BINDING, REQUEST)).resolves.toEqual({ allow: false, reason: "internal" });
+    e.consume.mockResolvedValue({ consumed: false, reason: "expired" });
+    await expectRefused(e, BINDING, REQUEST, { reason: "consume-failed", subreason: "expired", approvalId: id(9) }, { rpcs: true, consumes: 1 });
   });
 });
 
@@ -160,14 +173,11 @@ describe("a row that is not this action's does not allow", () => {
     ["push_options", { push_options: ["ci.skip"] }],
   ];
   it.each(mutations)("%s changed after approval: no-approval", async (_n, over) => {
-    const d = harness([row()]);
-    await expect(decideVend(d, BINDING, { ...REQUEST, fields: { ...PUSH, ...over } })).resolves.toEqual({ allow: false, reason: "no-approval" });
-    expectRefused(d, "no-approval", { rpcs: true });
-    expect(d.consume).not.toHaveBeenCalled();
+    await expectRefused(harness([row()]), BINDING, { ...REQUEST, fields: { ...PUSH, ...over } }, { reason: "no-approval" }, { rpcs: true });
   });
-  it("another host with the same fields: no-approval", async () => {
-    const d = harness([row()]);
-    await expect(decideVend(d, BINDING, { ...REQUEST, host: "codeload.github.com" })).resolves.toMatchObject({ reason: "no-approval" });
+  it("another host with the same fields: rest no-approval; a push host GitHub never takes a push on, invalid-action", async () => {
+    await expectRefused(harness([row({ action_sha256: hashOf(REST) })]), BINDING, { ...REST, host: "uploads.github.com" }, { reason: "no-approval" }, { rpcs: true });
+    await expectRefused(harness([row()]), BINDING, { ...REQUEST, host: "codeload.github.com" }, { reason: "invalid-action" });
   });
   it.each([
     ["no row", []],
@@ -180,21 +190,15 @@ describe("a row that is not this action's does not allow", () => {
     ["expired", [row({ status: "expired" })]],
     ["already consumed", [row({ status: "consumed" })]],
   ] as [string, ApprovalRow[]][])("%s: no-approval, zero consumes", async (_n, rows) => {
-    const d = harness(rows);
-    await expect(decideVend(d, BINDING, REQUEST)).resolves.toEqual({ allow: false, reason: "no-approval" });
-    expectRefused(d, "no-approval", { rpcs: true });
-    expect(d.consume).not.toHaveBeenCalled();
+    await expectRefused(harness(rows), BINDING, REQUEST, { reason: "no-approval" }, { rpcs: true });
   });
   it("more than one match: ambiguous-approval, zero consumes", async () => {
-    const d = harness([row(), row({ id: id(10) })]);
-    await expect(decideVend(d, BINDING, REQUEST)).resolves.toEqual({ allow: false, reason: "ambiguous-approval" });
-    expect(d.consume).not.toHaveBeenCalled();
+    await expectRefused(harness([row(), row({ id: id(10) })]), BINDING, REQUEST, { reason: "ambiguous-approval" }, { rpcs: true });
   });
   it("pending: carries the approval id; the audit line carries the id and the hash, the decision no hash", async () => {
     const d = harness([row({ status: "pending" })]);
-    await expect(decideVend(d, BINDING, REQUEST)).resolves.toEqual({ allow: false, reason: "pending", approvalId: id(9) });
+    await expectRefused(d, BINDING, REQUEST, { reason: "pending", approvalId: id(9) }, { rpcs: true });
     expect(d.audit.refused.mock.calls[0]?.[0]).toMatchObject({ approval_id: id(9), action_sha256: hashOf(REQUEST) });
-    expect(d.consume).not.toHaveBeenCalled();
   });
 });
 
@@ -205,9 +209,21 @@ describe("refused before any approval read", () => {
     ["conversationId", { conversationId: undefined }],
     ["requesterUserId", { requesterUserId: null }],
   ])("binding %s invalid", async (_n, over) => {
-    const d = harness([row()]);
-    await expect(decideVend(d, { ...BINDING, ...over } as VendBinding, REQUEST)).resolves.toEqual({ allow: false, reason: "binding-invalid" });
-    expectRefused(d, "binding-invalid", { rpcs: false });
+    await expectRefused(harness([row()]), { ...BINDING, ...over } as VendBinding, REQUEST, { reason: "binding-invalid" });
+  });
+  it("a binding id is matched whole", async () => {
+    await expectRefused(harness([row()]), { ...BINDING, sessionId: `${id(1)}x` }, REQUEST, { reason: "binding-invalid" });
+  });
+  it.each([
+    ["flag before binding", { sessionId: "x" }, {}, "flag-off"],
+    ["binding before host", { sessionId: "x" }, { host: "evil.test" }, "binding-invalid"],
+    ["binding before kind", { sessionId: "x" }, { kind: "graphql" }, "binding-invalid"],
+    ["host before kind", {}, { host: "evil.test", kind: "graphql" }, "not-allowlisted"],
+    ["kind before action", {}, { kind: "read", fields: null }, "read-not-supported"],
+  ] as const)("the order is fixed (F3): %s", async (_n, b, r, reason) => {
+    const off = reason === "flag-off";
+    const d = harness([row()], off ? { on: false, subreason: "off" } : { on: true });
+    await expectRefused(d, { ...BINDING, ...b }, { ...REQUEST, ...r } as VendRequest, { reason, ...(off ? { subreason: "off" } : {}) });
   });
   it.each([
     ["not-allowlisted", { host: "gist.github.com" }],
@@ -218,68 +234,118 @@ describe("refused before any approval read", () => {
     ["unclassified", { kind: "constructor" }],
     ["invalid-action", { fields: { ...PUSH, body: "x" } }],
     ["invalid-action", { fields: null }],
-    ["invalid-action", { kind: "rest", fields: { ...(REST.fields as object), method: "GET" } }],
-  ])("%s: %j", async (reason, over) => {
-    const d = harness([row()]);
-    await expect(decideVend(d, BINDING, { ...REQUEST, ...over } as VendRequest)).resolves.toEqual({ allow: false, reason });
-    expectRefused(d, reason, { rpcs: false });
+    ["invalid-action", { ...REST, fields: { ...(REST.fields as object), method: "GET" } }],
+    // The request line must be the approved action's (CLO L10): an approval of a POST is not spent on a DELETE.
+    ["invalid-action", { ...REST, method: "DELETE" }],
+    ["invalid-action", { ...REST, method: "post" }],
+    ["invalid-action", { method: "GET" }],
+    ["invalid-action", { ...REST, fields: { ...(REST.fields as object), path: "/repos/evil/other/pulls" } }],
+  ] as [VendReason, object][])("%s: %j", async (reason, over) => {
+    await expectRefused(harness([row(), row({ id: id(10), action_sha256: hashOf(REST) })]), BINDING, { ...REQUEST, ...over } as VendRequest, { reason });
   });
   it("no hash key: approval-unavailable/key-unavailable", async () => {
     const d = harness([]);
     delete process.env.SENTRY_USERID_PEPPER;
-    await expect(decideVend(d, BINDING, REQUEST)).resolves.toEqual({ allow: false, reason: "approval-unavailable", subreason: "key-unavailable" });
-    expectRefused(d, "approval-unavailable", { rpcs: false });
+    await expectRefused(d, BINDING, REQUEST, { reason: "approval-unavailable", subreason: "key-unavailable" });
   });
 });
 
 describe("failures refuse, with no error text", () => {
   const CANARY = "canary-path-/repos/acme?token=x";
-  it("the list RPC throws", async () => {
-    const d = harness([row()]);
-    d.listLive.mockRejectedValue(new ApprovalServiceError("list_live_approvals", "57014"));
-    await expect(decideVend(d, BINDING, REQUEST)).resolves.toEqual({ allow: false, reason: "approval-unavailable", subreason: "list-failed" });
-    expect(d.consume).not.toHaveBeenCalled();
-  });
-  it.each(["not_found", "hash_mismatch", "wrong_conversation", "expired", "decider_not_owner", "requester_not_member", "not_approved", "already_consumed", "rpc_error", "bad_request"])(
-    "consume says %s: consume-failed with that subreason",
-    async (reason) => {
-      const d = harness([row()]);
-      d.consume.mockResolvedValue({ consumed: false, reason });
-      await expect(decideVend(d, BINDING, REQUEST)).resolves.toEqual({ allow: false, reason: "consume-failed", subreason: reason, approvalId: id(9) });
-    },
-  );
   it.each([
-    [{ consumed: false, reason: CANARY }, "unknown"],
-    [{ consumed: "true" }, "unknown"],
-    [{ consumed: 1 }, "unknown"],
-    [{}, "unknown"],
-  ])("consume answers %j: refused, never an allow", async (answer, subreason) => {
+    ["57014", "list-failed:57014"],
+    ["bad_payload", "list-failed:bad_payload"],
+    ["XX000", "list-failed"],
+    [CANARY, "list-failed"],
+    [undefined, "list-failed"],
+  ])("the list RPC throws with code %j: %s", async (code, subreason) => {
     const d = harness([row()]);
-    d.consume.mockResolvedValue(answer as unknown as ConsumeResult);
-    await expect(decideVend(d, BINDING, REQUEST)).resolves.toMatchObject({ allow: false, reason: "consume-failed", subreason });
-    expect(JSON.stringify(d.audit.refused.mock.calls)).not.toContain(CANARY);
-  });
-  it.each([
-    ["the flag read throws", (d: ReturnType<typeof harness>) => d.readFlag.mockRejectedValue(new Error(CANARY))],
-    ["consume throws", (d: ReturnType<typeof harness>) => d.consume.mockRejectedValue(new Error(CANARY))],
-    ["the id source throws", (d: ReturnType<typeof harness>) => d.randomId.mockImplementation(() => { throw new Error(CANARY); })],
-    ["the list holds a null row", (d: ReturnType<typeof harness>) => d.listLive.mockResolvedValue([{ approval: null, requestCount: 1 }] as unknown as LiveApproval[])],
-  ])("%s: internal", async (_n, arm) => {
-    const d = harness([row()]);
-    arm(d);
-    await expect(decideVend(d, BINDING, REQUEST)).resolves.toEqual({ allow: false, reason: "internal" });
+    d.listLive.mockRejectedValue(new ApprovalServiceError("list_live_approvals", code));
+    await expectRefused(d, BINDING, REQUEST, { reason: "approval-unavailable", subreason }, { rpcs: true });
     expect(JSON.stringify(d.audit.refused.mock.calls)).not.toContain("canary");
   });
-  it("a null request or binding refuses internal", async () => {
-    await expect(decideVend(harness([]), null as unknown as VendBinding, REQUEST)).resolves.toEqual({ allow: false, reason: "internal" });
-    await expect(decideVend(harness([]), BINDING, null as unknown as VendRequest)).resolves.toEqual({ allow: false, reason: "internal" });
+  it.each([
+    ["a foreign error", (d: ReturnType<typeof harness>) => d.listLive.mockRejectedValue(Object.assign(new Error(CANARY), { code: "57014" }))],
+    ["a null row", (d: ReturnType<typeof harness>) => d.listLive.mockResolvedValue([{ approval: null, requestCount: 1 }] as unknown as LiveApproval[])],
+    ["no array", (d: ReturnType<typeof harness>) => d.listLive.mockResolvedValue(null as unknown as LiveApproval[])],
+  ])("the list gives %s: list-failed", async (_n, arm) => {
+    const d = harness([row()]);
+    arm(d);
+    await expectRefused(d, BINDING, REQUEST, { reason: "approval-unavailable", subreason: "list-failed" }, { rpcs: true });
+    expect(JSON.stringify(d.audit.refused.mock.calls)).not.toContain("canary");
+  });
+  it.each([...VEND_CONSUME_SUBREASONS])("consume says %s: consume-failed with that subreason, one spend attempt", async (reason) => {
+    const d = harness([row()]);
+    d.consume.mockResolvedValue({ consumed: false, reason });
+    await expectRefused(d, BINDING, REQUEST, { reason: "consume-failed", subreason: reason, approvalId: id(9) }, { rpcs: true, consumes: 1 });
+  });
+  it.each([
+    ["40001", "rpc_error:40001"],
+    ["PGRST202", "rpc_error:PGRST202"],
+    ["TypeError", "rpc_error"],
+    [CANARY, "rpc_error"],
+  ])("consume says rpc_error with code %j: %s", async (code, subreason) => {
+    const d = harness([row()]);
+    d.consume.mockResolvedValue({ consumed: false, reason: "rpc_error", code });
+    await expectRefused(d, BINDING, REQUEST, { reason: "consume-failed", subreason, approvalId: id(9) }, { rpcs: true, consumes: 1 });
+  });
+  it.each([
+    [{ consumed: false, reason: CANARY }],
+    [{ consumed: false, reason: "expired:57014" }],
+    [{ consumed: "true" }],
+    [{ consumed: 1 }],
+    [{}],
+    [null],
+  ])("consume answers %j: refused as unknown, never an allow", async (answer) => {
+    const d = harness([row()]);
+    d.consume.mockResolvedValue(answer as unknown as ConsumeResult);
+    await expectRefused(d, BINDING, REQUEST, { reason: "consume-failed", subreason: "unknown", approvalId: id(9) }, { rpcs: true, consumes: 1 });
+    expect(JSON.stringify(d.audit.refused.mock.calls)).not.toContain("canary");
+  });
+  it("consume throws: consume-failed/rpc_error with the ids, and it is not tried again", async () => {
+    const d = harness([row()]);
+    d.consume.mockRejectedValue(new Error(CANARY));
+    await expectRefused(d, BINDING, REQUEST, { reason: "consume-failed", subreason: "rpc_error", approvalId: id(9) }, { rpcs: true, consumes: 1 });
+    expect(JSON.stringify(d.audit.refused.mock.calls)).not.toContain("canary");
+  });
+  it("the flag read throws: flag-off/read-failed (resolution failure means off)", async () => {
+    const d = harness([row()]);
+    d.readFlag.mockRejectedValue(new Error(CANARY));
+    await expectRefused(d, BINDING, REQUEST, { reason: "flag-off", subreason: "read-failed" });
+    expect(JSON.stringify(d.audit.refused.mock.calls)).not.toContain("canary");
+  });
+  it("the id source throws, or an argument is null: internal", async () => {
+    const d = harness([row()]);
+    d.randomId.mockImplementation(() => { throw new Error(CANARY); });
+    await expectRefused(d, BINDING, REQUEST, { reason: "internal" });
+    expect(JSON.stringify(d.audit.refused.mock.calls)).not.toContain("canary");
+    await expectRefused(harness([row()]), null as unknown as VendBinding, REQUEST, { reason: "internal" });
+    await expectRefused(harness([row()]), BINDING, null as unknown as VendRequest, { reason: "internal" });
+  });
+});
+
+describe("the arguments are read once, at entry", () => {
+  it("a binding and a request mutated while the flag is read do not change what is decided", async () => {
+    const d = harness([row()]);
+    const b = { ...BINDING };
+    const r = { ...REQUEST };
+    d.readFlag.mockImplementation(async () => {
+      Object.assign(b, { workspaceId: id(50), conversationId: id(51), requesterUserId: id(52) });
+      Object.assign(r, { host: "evil.test", method: "DELETE", kind: "graphql", fields: null });
+      return { on: true };
+    });
+    await expect(decideVend(d, b, r)).resolves.toEqual({ allow: true, approvalId: id(9) });
+    expect(d.listLive).toHaveBeenCalledWith(BINDING.conversationId);
+    expect(d.consume).toHaveBeenCalledWith({ id: id(9), hash: hashOf(REQUEST), conversationId: BINDING.conversationId });
   });
 });
 
 describe("shape", () => {
-  it("the reason set is closed, and `expired` is a consume-failed subreason only", () => {
+  it("the reason, consume-subreason and RPC-code sets are closed, and `expired` is a consume-failed subreason only", () => {
     expect(VEND_REASONS).toHaveLength(13);
     expect(VEND_REASONS).not.toContain("expired");
+    expect(VEND_CONSUME_SUBREASONS).toHaveLength(11);
+    expect(VEND_RPC_CODES).toHaveLength(10);
   });
   it("no request field can reach the audit: only ids, the host, the method and the class", async () => {
     const d = harness([]);

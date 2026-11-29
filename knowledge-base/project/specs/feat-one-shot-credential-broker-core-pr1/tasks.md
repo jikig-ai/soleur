@@ -8,7 +8,7 @@ Plan: `knowledge-base/project/plans/2026-11-19-feat-credential-broker-core-dark-
 - [x] 1.2 `server/tool-tiers.ts`: vend = `blocked`.
 - [x] 1.3 Census tests: tools-census (nine, tier "gated except the vend", env allowlist throws on `credential_vend`), runner-census (no runner names it, nine SHORT names), build-allowed-tools-census + expected-tool-tiers (`EXPECTED_BLOCKED`).
 - [x] 1.4 cc-approval-fail-closed: loops over `APPROVAL_TOOL_CALL_TOOLS`; vend describe on both runners, queue on and off, arm (a) unregistered → default deny, arm (b) injected into `platformToolNames` → `blocked`, zero RPCs, no card.
-- [x] 1.5 Sweep the other fixtures that spread the set: legacy-push-owner-fallback, gate-flow, permission-callback-gated-branch, cc-allow-source-pin, cc-dispatcher-real-factory (`toHaveLength(9)`), approval-guard1-mutation.test.sh (re-anchor G1-7a, add G1-7f).
+- [x] 1.5 Sweep the other fixtures that spread the set: legacy-push-owner-fallback, gate-flow, permission-callback-gated-branch, cc-dispatcher-real-factory (`toHaveLength(9)`), approval-guard1-mutation.test.sh (re-anchor G1-7a, add G1-7g). `cc-allow-source-pin` needed no edit: it reads the stricter nine-name set.
 
 ## Phase 2: canonical vend action (B-5)
 
