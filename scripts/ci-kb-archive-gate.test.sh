@@ -582,7 +582,7 @@ for how in fail exempt; do
   ! grep -qE '^[[:space:]]*::[a-z]+::pwn' <<<"$OUT"; verdict $? "E $how: no injected command at line start"
   [[ "$OUT" != *'##['* ]]; verdict $? "E $how: no ##[ sequence survives" "$OUT"
   ! grep -q '%' <<<"$OUT"; verdict $? "E $how: no percent survives" "$OUT"
-  ! grep -E '^::' <<<"$OUT" | grep -qE 'plans/|pwn'; verdict $? "E $how: no path text in an annotation" "$OUT"
+  ! grep -qE '^::.*(plans/|pwn)' <<<"$OUT"; verdict $? "E $how: no path text in an annotation" "$OUT"
   [ "$(awk '{ if (length($0) > m) m = length($0) } END { print m }' <<<"$(grep '^kb-archive row: ' <<<"$OUT")")" -eq 96 ]; verdict $? "E $how: the longest row is cut at 80 characters"
   grep -qE '^kb-archive row: \.\.\.x+-end\.md$' <<<"$OUT"; verdict $? "E $how: a long path keeps its end" "$OUT"
 done

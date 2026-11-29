@@ -49,8 +49,8 @@ Right before arming a merge (not at plan time, not from the session's notes), re
 
 1. The state of the issue that names the pin, if there is one (`gh issue view <N> --json state,closedAt`).
 2. The conclusion of the newest push release run, and the state of any release run still in flight, including its attempt
-   number (`gh run list --workflow web-platform-release.yml --json databaseId,event,attempt,status,conclusion,headSha,createdAt`;
-   the list mixes the `push` and `workflow_run` arms).
+   number. Read each arm by name: `gh run list --workflow web-platform-release.yml --event push --json databaseId,attempt,status,conclusion,headSha,createdAt`,
+   then the same with `--event workflow_run`. An unfiltered list mixes the two.
 3. The live `build_sha` from `https://app.soleur.ai/health`.
 4. Whether the diff matches `RELEASE_PATH_FILTER`.
 
