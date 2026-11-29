@@ -14,7 +14,7 @@
 //   Every non-paused betteruptime_heartbeat whose arming/remediation depends on a dedicated
 //   Hetzner host's boot-time provisioning MUST have that host's `<host>-host-replace` dispatch
 //   path (a choice option in apply-web-platform-infra.yml + a `-replace='hcloud_server.<host>'`
-//   line in its job).
+//   line in its job, or in the local workflow that job calls).
 //
 // This is a STATIC-ANALYSIS test — zero live infra, no secrets. It parses every
 // `betteruptime_heartbeat` block in apps/web-platform/infra/*.tf, reads each block's DECLARED
@@ -29,7 +29,8 @@
 //      a dedicated-host-boot heartbeat in .tf without reconciling the manifest FAILS.
 //   3. for arming == "dedicated-host-boot" — regardless of the declared `paused` value — the
 //      declared replace_target MUST resolve to a real choice option + `-replace='hcloud_server.
-//      <host>'` line. The path requirement is deliberately paused-INDEPENDENT for this arming
+//      <host>'` in the job that choice dispatches (inline, or in the one local workflow it calls;
+//      `hasReplaceRoute`, #13113). The path requirement is deliberately paused-INDEPENDENT for this arming
 //      class: 4 of 6 heartbeats carry `lifecycle { ignore_changes = [paused] }`, which decouples
 //      the .tf `paused` value from the live Better Stack state (boot-armed heartbeats ship
 //      paused=true and are UI-unpaused after first deploy; Terraform never reconciles it), so
@@ -37,15 +38,31 @@
 //      external-probe} are exempt (their remediation is a web-host/container ci-deploy or an
 //      external probe, never a dedicated-host reprovision) — recorded with an exempt_reason.
 //
+// Residuals of `hasReplaceRoute`: an `echo` of the literal in a `run:` string still counts, and a step's
+// or a callee job's `if:` is not inspected. This is a parity check, not a supply-chain control.
+//
 // Run today the guard PASSES: only registry_disk_prd is dedicated-host-boot + non-paused, and
 // registry-host-replace exists. It is the mechanical gate that would have caught #6238 (a new
 // non-paused dedicated-host-boot heartbeat with no path turns it RED — proven by the non-vacuity
 // fixtures at the bottom).
 
 import { describe, test, expect } from "bun:test";
-import { resolve } from "path";
-import { readFileSync, readdirSync, existsSync } from "fs";
+import { join, resolve } from "path";
+import { tmpdir } from "os";
+import {
+  readFileSync,
+  readdirSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "fs";
 import { execFileSync } from "child_process";
+import { parse as parseYaml } from "yaml";
 import {
   MANIFEST,
   feederDeliveryProbes,
@@ -175,6 +192,91 @@ function hasReplaceLine(workflow: string, server: string): boolean {
   const esc = server.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const code = workflow.split("\n").map(stripShellComment).join("\n");
   return new RegExp(`-replace=['"]${esc}['"]`).test(code);
+}
+
+/** Reads one repo-relative file under `root`; throws on a symlink anywhere in the path, or anything not a file. */
+function localReader(root: string): (rel: string) => string {
+  const base = realpathSync(root);
+  return (rel) => {
+    const abs = resolve(base, rel);
+    if (!lstatSync(abs).isFile() || realpathSync(abs) !== abs) throw new Error(`not a plain file: ${rel}`);
+    return readFileSync(abs, "utf8");
+  };
+}
+const readRepoFile = localReader(REPO_ROOT);
+
+type YamlMap = Record<string, unknown>;
+const asMap = (v: unknown): YamlMap | null =>
+  typeof v === "object" && v !== null && !Array.isArray(v) ? (v as YamlMap) : null;
+
+/** Parsed workflow, or null when it does not parse to a mapping. */
+function parseWorkflow(text: string): YamlMap | null {
+  try {
+    return asMap(parseYaml(text));
+  } catch {
+    return null;
+  }
+}
+
+/** The `run:` strings of one job's own steps, as one shell text. */
+function jobRunText(job: YamlMap): string {
+  const steps = Array.isArray(job.steps) ? job.steps : [];
+  return steps
+    .map((s) => asMap(s)?.run)
+    .filter((r): r is string => typeof r === "string")
+    .join("\n");
+}
+
+// The only two job-level `if` forms a dispatch job uses: one choice, or a parenthesised OR of choices.
+// Anchored over the whole expression, so `!=`, `!(...)`, `&& false`, an extra conjunct or a bare `<eq>`
+// never matches (CTO R7).
+const EQ_RE = "inputs\\.apply_target == '[A-Za-z0-9_-]+'";
+const DISPATCH_IF_RE = new RegExp(
+  `^github\\.event_name == 'workflow_dispatch' && (?:${EQ_RE}|\\(${EQ_RE}(?: \\|\\| ${EQ_RE})+\\))$`,
+);
+
+function dispatchesChoice(ifExpr: unknown, choice: string): boolean {
+  if (typeof ifExpr !== "string") return false;
+  const norm = ifExpr.replace(/\s+/g, " ").trim();
+  return DISPATCH_IF_RE.test(norm) && norm.includes(`inputs.apply_target == '${choice}'`);
+}
+
+function declaresWorkflowCall(on: unknown): boolean {
+  if (Array.isArray(on)) return on.includes("workflow_call");
+  return on === "workflow_call" || (asMap(on) !== null && "workflow_call" in asMap(on)!);
+}
+
+/**
+ * Does the job that `choice` dispatches, inline or in the one local workflow it calls, run a live
+ * `-replace='<server>'` (#13113, Guard 1)? Only the `run:` strings of steps are read, so YAML comments,
+ * `name:` and `description:` text never count. One hop: a callee job that itself `uses:` is not followed.
+ */
+function hasReplaceRoute(
+  workflow: string,
+  choice: string,
+  server: string,
+  readLocal: (rel: string) => string = readRepoFile,
+): boolean {
+  const jobs = asMap(parseWorkflow(workflow)?.jobs);
+  if (!jobs) return false;
+  return Object.values(jobs).some((j) => {
+    const job = asMap(j);
+    if (!job || !dispatchesChoice(job.if, choice)) return false;
+    if (!("uses" in job)) return hasReplaceLine(jobRunText(job), server);
+    if (typeof job.uses !== "string" || !/^\.\/\.github\/workflows\/[\w.-]+\.yml$/.test(job.uses)) return false;
+    let text: string;
+    try {
+      text = readLocal(job.uses.slice(2));
+    } catch {
+      return false;
+    }
+    const callee = parseWorkflow(text);
+    if (!callee || !declaresWorkflowCall(callee.on)) return false;
+    return Object.values(asMap(callee.jobs) ?? {}).some((cj) => {
+      const calleeJob = asMap(cj);
+      return calleeJob !== null && hasReplaceLine(jobRunText(calleeJob), server);
+    });
+  });
 }
 
 /**
@@ -333,6 +435,7 @@ function checkHeartbeatParity(
   discovered: DiscoveredHeartbeat[],
   manifest: ManifestEntry[],
   workflow: string,
+  readLocal: (rel: string) => string = readRepoFile,
 ): string[] {
   const violations: string[] = [];
   const manifestByName = new Map(manifest.map((e) => [e.name, e]));
@@ -390,9 +493,9 @@ function checkHeartbeatParity(
             `heartbeat "${e.name}": replace_target choice "${e.replace_target.choice}" is not an apply_target option in the workflow.`,
           );
         }
-        if (!hasReplaceLine(workflow, e.replace_target.server)) {
+        if (!hasReplaceRoute(workflow, e.replace_target.choice, e.replace_target.server, readLocal)) {
           violations.push(
-            `heartbeat "${e.name}": no \`-replace='${e.replace_target.server}'\` line found in the workflow for choice "${e.replace_target.choice}".`,
+            `heartbeat "${e.name}": no live \`-replace='${e.replace_target.server}'\` in the job that choice "${e.replace_target.choice}" dispatches (inline, or in the local workflow it calls).`,
           );
         }
       }
@@ -751,11 +854,256 @@ describe("hasReplaceLine reads code, never comments (Guard 3, #12879)", () => {
   test("an empty workflow text matches nothing", () => {
     expect(hasReplaceLine("", x)).toBe(false);
   });
-  test("row 4: the real apply workflow's registry and inngest replace lines still count", () => {
+  test("row 4: every declared dedicated-host row resolves to a live -replace in the job its choice dispatches", () => {
     const wf = readFileSync(WEB_PLATFORM_WORKFLOW, "utf8");
-    const servers = MANIFEST.filter((e) => e.arming === "dedicated-host-boot" && e.replace_target).map((e) => e.replace_target!.server);
-    expect(servers.length).toBeGreaterThan(0);
-    for (const s of servers) expect([s, hasReplaceLine(wf, s)]).toEqual([s, true]);
+    const targets = MANIFEST.filter((e) => e.arming === "dedicated-host-boot" && e.replace_target).map((e) => e.replace_target!);
+    expect(targets.length).toBeGreaterThan(0);
+    for (const t of targets) expect([t, hasReplaceRoute(wf, t.choice, t.server)]).toEqual([t, true]);
+  });
+});
+
+// Guard 1 (#13113): a heartbeat's replace route is read from the job its own choice dispatches. Every
+// fixture goes through hasReplaceRoute AND checkHeartbeatParity, so a guard that stops calling the resolver
+// reds here too (row 9).
+describe("hasReplaceRoute resolves a choice to the job it dispatches (Guard 1, #13113)", () => {
+  const CHOICE = "x-host-replace";
+  const SERVER = "hcloud_server.x";
+  const LIVE = "terraform plan -replace='hcloud_server.x' -out=tfplan";
+  const CALLEE = ".github/workflows/x-host-replace.yml";
+  const EQ = `inputs.apply_target == '${CHOICE}'`;
+  const ON_EQ = `github.event_name == 'workflow_dispatch' && ${EQ}`;
+
+  type Reader = (rel: string) => string;
+  const unread: Reader = (rel) => {
+    throw new Error(`unexpected read of ${rel}`);
+  };
+  const files = (m: Record<string, string>): Reader => (rel) => {
+    if (!(rel in m)) throw new Error(`no such file: ${rel}`);
+    return m[rel];
+  };
+  const step = (run: string) => `    steps:\n      - name: plan\n        run: |\n          set -e\n          ${run}\n`;
+  const job = (id: string, ifExpr: string | null, body: string) =>
+    `  ${id}:\n${ifExpr === null ? "" : `    if: ${JSON.stringify(ifExpr)}\n`}${body}`;
+  const caller = (...jobs: string[]) =>
+    `on:\n  workflow_dispatch:\n    inputs:\n      apply_target:\n        type: choice\n        options:\n          - ${CHOICE}\n          - y-host-replace\njobs:\n${jobs.join("")}`;
+  const uses = (ref: string, note = "") => `    # caller note ${note}\n    uses: ${ref}\n`;
+  const callee = (jobs: string, on = "on:\n  workflow_call:\n    inputs: {}\n") => `${on}jobs:\n${jobs}`;
+  const LOCAL = `./${CALLEE}`;
+  const calls = caller(job("x_replace", ON_EQ, uses(LOCAL)));
+  const GOOD = callee(job("x_replace", null, step(LIVE)));
+
+  const parity = (wf: string, read: Reader, server = SERVER) =>
+    checkHeartbeatParity(
+      [{ name: "x_prd", paused: true, file: "synthetic.tf" }],
+      [
+        {
+          name: "x_prd",
+          arming: "dedicated-host-boot",
+          paused: true,
+          feeder: { kind: "none", url_secret: null, tracking_issue: 13113 },
+          replace_target: { choice: CHOICE, server },
+        },
+      ],
+      wf,
+      read,
+    );
+  const expectPass = (wf: string, read: Reader, label = "") => {
+    expect([label, hasReplaceRoute(wf, CHOICE, SERVER, read)]).toEqual([label, true]);
+    expect([label, parity(wf, read)]).toEqual([label, []]);
+  };
+  const expectRed = (wf: string, read: Reader, label = "") => {
+    expect([label, hasReplaceRoute(wf, CHOICE, SERVER, read)]).toEqual([label, false]);
+    const v = parity(wf, read);
+    expect([label, v.length]).toEqual([label, 1]);
+    expect(v[0]).toContain(`no live \`-replace='${SERVER}'\``);
+  };
+
+  test("row 1: the literal on a real callee run line passes", () => {
+    expectPass(calls, files({ [CALLEE]: GOOD }));
+  });
+
+  test("row 2: the literal only in a caller comment is RED", () => {
+    expectRed(
+      caller(job("x_replace", ON_EQ, uses(LOCAL, LIVE))),
+      files({ [CALLEE]: callee(job("x_replace", null, step("terraform plan"))) }),
+    );
+  });
+
+  test("row 3: the literal only in a callee comment is RED, as YAML and as shell", () => {
+    expectRed(calls, files({ [CALLEE]: `# ${LIVE}\n${callee(job("x_replace", null, `    # ${LIVE}\n${step("terraform plan")}`))}` }), "yaml");
+    expectRed(calls, files({ [CALLEE]: callee(job("x_replace", null, step(`# ${LIVE}`))) }), "shell line");
+    expectRed(calls, files({ [CALLEE]: callee(job("x_replace", null, step(`terraform plan # ${LIVE}`))) }), "shell trailing");
+  });
+
+  test("row 4: a remote callee is RED and is never read", () => {
+    const refs = [
+      `org/repo/${CALLEE}@0123456789abcdef0123456789abcdef01234567`,
+      `${LOCAL}@main`,
+      `./other/../${CALLEE}`,
+      "./.github/workflows/sub/x-host-replace.yml",
+      CALLEE,
+    ];
+    for (const ref of refs) {
+      let reads = 0;
+      const spy: Reader = () => {
+        reads++;
+        return GOOD;
+      };
+      expectRed(caller(job("x_replace", ON_EQ, uses(ref))), spy, ref);
+      expect([ref, reads]).toEqual([ref, 0]);
+    }
+  });
+
+  test("row 5: the literal only in a different choice's callee is RED", () => {
+    const other = ".github/workflows/y-host-replace.yml";
+    expectRed(
+      caller(
+        job("x_replace", ON_EQ, uses(LOCAL)),
+        job("y_replace", ON_EQ.replace(CHOICE, "y-host-replace"), uses(`./${other}`)),
+      ),
+      files({ [CALLEE]: callee(job("x_replace", null, step("terraform plan"))), [other]: GOOD }),
+    );
+  });
+
+  test("row 6: the literal only in a different choice's inline job is RED", () => {
+    expectRed(
+      caller(
+        job("x_replace", ON_EQ, step("terraform plan")),
+        job("y_replace", ON_EQ.replace(CHOICE, "y-host-replace"), step(LIVE)),
+      ),
+      unread,
+    );
+    // No job for the choice at all: zero candidates is RED.
+    expectRed(caller(job("y_replace", ON_EQ.replace(CHOICE, "y-host-replace"), step(LIVE))), unread, "zero candidates");
+  });
+
+  const inline = (ifExpr: string | null) => caller(job("x_replace", ifExpr, step(LIVE)));
+  test("row 7: an `if` outside the two dispatch forms is RED; only the `if` differs from the PASS twin", () => {
+    expectPass(inline(ON_EQ), unread, "PASS twin");
+    const bad: Array<string | null> = [
+      ON_EQ.replace("inputs.apply_target ==", "inputs.apply_target !="),
+      `github.event_name == 'workflow_dispatch' && !(${EQ})`,
+      `!(${ON_EQ})`,
+      EQ,
+      `(${EQ})`,
+      `github.event_name == 'workflow_dispatch' && (${EQ})`,
+      `${ON_EQ} && false`,
+      `false && ${ON_EQ}`,
+      `${ON_EQ} && inputs.plan_only == false`,
+      `${ON_EQ} || ${EQ}`,
+      `github.event_name == 'workflow_dispatch' && (${EQ} || inputs.apply_target == 'y') && false`,
+      `github.event_name == 'workflow_dispatch' && (${EQ} || true)`,
+      `github.event_name == 'workflow_dispatch' && (${EQ} && inputs.apply_target == 'y')`,
+      `github.event_name != 'workflow_dispatch' && ${EQ}`,
+      `github.event_name == 'push' && ${EQ}`,
+      `\${{ ${ON_EQ} }}`,
+      ON_EQ.replace(CHOICE, `${CHOICE}-2`),
+      ON_EQ.replace(CHOICE, `not-${CHOICE}`),
+      null,
+    ];
+    for (const b of bad) expectRed(inline(b), unread, String(b));
+  });
+
+  test("row 8: a second manifest row with no route is RED by name after a compliant first", () => {
+    const wf = caller(
+      job("x_replace", ON_EQ, step(LIVE)),
+      job("y_replace", ON_EQ.replace(CHOICE, "y-host-replace"), step("terraform plan")),
+    );
+    const row = (name: string, choice: string, server: string): ManifestEntry => ({
+      name,
+      arming: "dedicated-host-boot",
+      paused: true,
+      feeder: { kind: "none", url_secret: null, tracking_issue: 13113 },
+      replace_target: { choice, server },
+    });
+    const v = checkHeartbeatParity(
+      [
+        { name: "x_prd", paused: true, file: "synthetic.tf" },
+        { name: "y_prd", paused: true, file: "synthetic.tf" },
+      ],
+      [row("x_prd", CHOICE, SERVER), row("y_prd", "y-host-replace", "hcloud_server.y")],
+      wf,
+      unread,
+    );
+    expect(v.length).toBe(1);
+    expect(v[0]).toContain('"y_prd"');
+  });
+
+  test("row 10: a callee that cannot be trusted or does not itself run the literal is RED", () => {
+    expectRed(calls, files({}), "unreadable");
+    expectRed(calls, files({ [CALLEE]: `${GOOD}\n  bad: [unclosed\n` }), "unparseable");
+    expectRed(calls, files({ [CALLEE]: "" }), "empty");
+    expectRed(calls, files({ [CALLEE]: callee(job("x_replace", null, step(LIVE)), "on:\n  workflow_dispatch: {}\n") }), "no workflow_call");
+    expectRed(calls, files({ [CALLEE]: callee(job("x_replace", null, step(LIVE)), "") }), "no on");
+    // Two hops: the callee's own callee holds the literal and must not be read.
+    const hop = ".github/workflows/hop.yml";
+    const seen: string[] = [];
+    const read = files({ [CALLEE]: callee(job("x_replace", null, uses(`./${hop}`))), [hop]: GOOD });
+    expectRed(calls, (rel) => {
+      seen.push(rel);
+      return read(rel);
+    }, "two hops");
+    expect(new Set(seen)).toEqual(new Set([CALLEE]));
+    // Prose keys.
+    const quoted = JSON.stringify(LIVE);
+    expectRed(
+      calls,
+      files({ [CALLEE]: callee(`  x_replace:\n    name: ${quoted}\n    steps:\n      - name: ${quoted}\n        run: terraform plan\n`) }),
+      "name",
+    );
+    expectRed(
+      calls,
+      files({ [CALLEE]: callee(job("x_replace", null, step("terraform plan")), `on:\n  workflow_call:\n    inputs:\n      a:\n        description: ${quoted}\n        type: string\n`) }),
+      "description",
+    );
+    // An unparseable caller.
+    expect(hasReplaceRoute(`${inline(ON_EQ)}\n  bad: [unclosed\n`, CHOICE, SERVER, unread)).toBe(false);
+    expect(hasReplaceRoute("", CHOICE, SERVER, unread)).toBe(false);
+  });
+
+  test("row 10: the default reader refuses a symlink (file or directory) and reads the same bytes as a plain file", () => {
+    const root = mkdtempSync(join(tmpdir(), "hb-route-"));
+    try {
+      const at = (rel: string) => join(root, rel);
+      mkdirSync(at(".github/workflows"), { recursive: true });
+      writeFileSync(at(CALLEE), GOOD);
+      expectPass(calls, localReader(root), "plain file");
+      writeFileSync(at("real.yml"), GOOD);
+      rmSync(at(CALLEE));
+      symlinkSync(at("real.yml"), at(CALLEE));
+      expect(readFileSync(at(CALLEE), "utf8")).toBe(GOOD); // the link does resolve to live text
+      expectRed(calls, localReader(root), "symlink");
+      rmSync(at(".github"), { recursive: true });
+      mkdirSync(at("elsewhere/workflows"), { recursive: true });
+      writeFileSync(at("elsewhere/workflows/x-host-replace.yml"), GOOD);
+      symlinkSync(at("elsewhere"), at(".github"));
+      expect(readFileSync(at(CALLEE), "utf8")).toBe(GOOD);
+      expectRed(calls, localReader(root), "symlinked directory");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("row 11: a literal naming a server that the row's only prefixes is RED", () => {
+    expectRed(caller(job("x_replace", ON_EQ, step(LIVE.replace(SERVER, `${SERVER}2`)))), unread, "inline");
+    expectRed(calls, files({ [CALLEE]: callee(job("x_replace", null, step(LIVE.replace(SERVER, `${SERVER}2`)))) }), "callee");
+  });
+
+  test("must-PASS: the two-disjunct `if` (git-data's shape), choice first or second, folded or spaced", () => {
+    const two = (a: string, b: string) =>
+      `github.event_name == 'workflow_dispatch' && (inputs.apply_target == '${a}' || inputs.apply_target == '${b}')`;
+    expectPass(inline(two(CHOICE, "x-rotate")), unread, "first");
+    expectPass(inline(two("x-rotate", CHOICE)), unread, "second");
+    expectPass(inline(`  ${ON_EQ.replace(" && ", "\n   &&  ")}\n`), unread, "whitespace");
+    // A second job of the choice that holds no literal does not hide the one that does.
+    expectPass(caller(job("x_pre", ON_EQ, step("true")), job("x_replace", ON_EQ, step(LIVE))), unread, "second candidate");
+    for (const on of ["on: workflow_call\n", "on: [workflow_call]\n", "on:\n  workflow_call:\n"]) {
+      expectPass(calls, files({ [CALLEE]: callee(job("x_replace", null, step(LIVE)), on) }), on);
+    }
+  });
+
+  test("harness: a reader that hands back the caller's own text reds the row-1 fixture", () => {
+    expectRed(calls, () => calls);
   });
 });
 

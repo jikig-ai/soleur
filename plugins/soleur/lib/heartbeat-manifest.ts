@@ -327,6 +327,23 @@ export const MANIFEST: ManifestEntry[] = [
     // from this file. `paused: true` above stays: it is the source `.tf` state (born paused).
   },
   {
+    name: "bastion",
+    // #13113 (ADR-327): the dedicated bastion's own beat. Armed by the host's cloud-init, so the feeder
+    // reaches it only on a fresh boot, through the owner-authorized bastion-host-replace.
+    arming: "dedicated-host-boot",
+    paused: true,
+    feeder: {
+      kind: "timer",
+      evidence: {
+        file: "apps/web-platform/infra/bastion-cloud-init.yml",
+        pattern: "systemctl enable --now bastion-heartbeat.timer",
+      },
+    },
+    replace_target: { choice: "bastion-host-replace", server: "hcloud_server.bastion" },
+    // Paused until the replace delivers the feeder and the owner arms it; drop this field then.
+    arming_pending: { tracking_issue: 13113, expires: "2027-02-15" },
+  },
+  {
     name: "registry_disk_prd",
     arming: "dedicated-host-boot",
     paused: false,
