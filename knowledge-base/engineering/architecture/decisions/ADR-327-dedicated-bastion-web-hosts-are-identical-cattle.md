@@ -224,7 +224,7 @@ is armed (runbook D4). It is built in one PR and delivered in owner-gated steps 
   capability and does not read nftables.
 - **The URL is frozen into the host**, as on the registry host, and unlike the hosts that read theirs at run time.
   Recreating this monitor therefore needs a replace, and until it lands the new monitor, born paused, watches nothing (runbook
-  "Recreating the monitor").
+  "Recreating the monitor", #13116).
 - **No log shipper and no kernel marker yet.** The shared ingest token fails ADR-198 leg 3. `logtail_source.token` is not
   marked sensitive by the provider, and this repository's plan output is public (ADR-218, #8124). The marker is #13157,
   which must land before step 3 (#12867) gives the bastion a consumer.
