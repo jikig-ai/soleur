@@ -148,7 +148,8 @@ run_hook() {
 }
 
 # ─── fixtures ────────────────────────────────────────────────────────────────────────────────────
-KB="knowledge-base/project"
+KB_ROOT="knowledge-base"
+KB="$KB_ROOT/project"
 g() { # g <dir> <git args...>
   local d="$1"; shift
   assert_fixture_dir "$d"
@@ -200,7 +201,7 @@ r_renamein()  { git_mv "$1" code.txt "$KB/plans/moved-in.md"; }
 r_nested()    { put "$1" "$KB/specs/feat-x/archive/x.md" s; }
 r_gitkeep()   { put "$1" "$KB/specs/.gitkeep" ""; }
 r_delete()    { g "$1" rm -q "$KB/plans/live-old.md"; }
-r_other()     { put "$1" "$KB/learnings/x.md" l; put "$1" "knowledge-base/engineering/x.md" e; }
+r_other()     { put "$1" "$KB/learnings/x.md" l; put "$1" "$KB_ROOT/engineering/x.md" e; }
 r_arconly()   { put "$1" "$KB/specs/archive/1-x/spec.md" s; put "$1" "$KB/plans/archive/1-x.md" p; put "$1" "$KB/brainstorms/archive/1-x.md" b; }
 r_nllive()    { put "$1" "$KB/plans/a
 b.md" p; }
