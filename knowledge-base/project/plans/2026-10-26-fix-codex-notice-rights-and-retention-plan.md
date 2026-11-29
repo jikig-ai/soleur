@@ -1003,6 +1003,9 @@ rulings preserve all six asks and keep #9051 draft with auto-merge off.
    - [x] Give parallel builds of the same job private, distinct local files.
      Verify that failed assembly removes its partial file and that the
      application poller drains one active claim before restarting.
+   - [x] Run the application's snapshot claim poller through PostgREST.
+     Verify that it hands archive authority the verified projection and
+     session binding, and waits for the active handoff to finish on stop.
    - [ ] Prove fenced archive publication, the read and deletion lifecycle,
      and startup/shutdown under the November 28 ADR-028 ruling before
      enabling the worker.
@@ -1085,7 +1088,7 @@ failure_modes:
     detection: "Layer 2 Pino-to-Sentry mirror and job's persisted failed status; no partial archive is published"
     alert_route: "Web Platform engineering on-call and the DSAR request status"
   - mode: "DSAR worker tick fails or local archive removal fails"
-    detection: "Layer 2 Pino-to-Sentry mirror records legacy-worker-tick or local-archive-cleanup without archive paths, subject IDs or provider error payloads"
+    detection: "Layer 2 Pino-to-Sentry mirror records notice-worker-tick, legacy-worker-tick or local-archive-cleanup without archive paths, subject IDs or provider error payloads. A failed snapshot tick leaves recovery under the database lease."
     alert_route: "Web Platform engineering on-call"
   - mode: "Database outage prevents cleanup"
     detection: "Sentry monitor reports stale cron completion and rising oldest-expired age; Layer 5 release context binds remediation to the deployed source"

@@ -360,6 +360,10 @@ interface DsarNoticeClaim {
   claimId: string;
 }
 
+interface DsarNoticeWorkerClaim extends DsarNoticeClaim {
+  ownerSessionId: string;
+}
+
 function isSnapshotTimestamp(value: unknown): value is string {
   return typeof value === "string" && Number.isFinite(Date.parse(value));
 }
@@ -2452,6 +2456,51 @@ async function runExport(job: {
 // previous Node lifetime is reset to `pending` so the next tick claims
 // it. Replaces TR12's pg_cron stuck-job sweep.
 // ---------------------------------------------------------------------------
+
+/** Takes a claim to the archive authority only after its scoped snapshot is available. */
+export function startDsarNoticeExportWorker(
+  processClaim: (
+    scope: Readonly<DsarNoticeWorkerClaim>,
+    projection: TableExportResult,
+    signal: AbortSignal,
+  ) => Promise<void>,
+): { stop: () => Promise<void> } {
+  return startDsarExportPoller(
+    POLLER_INTERVAL_MS,
+    async () => {
+      const claimId = randomUUID();
+      const signal = AbortSignal.timeout(JOB_HARD_TIMEOUT_MS);
+      const { data, error } = await createServiceClient()
+        .rpc("claim_next_dsar_export_job", { p_claim_id: claimId })
+        .abortSignal(signal);
+      if (error) throw new Error("DSAR snapshot claim failed");
+      if (!Array.isArray(data) || data.length > 1) {
+        throw new Error("DSAR snapshot claim response invalid");
+      }
+      if (data.length === 0) return;
+      const row: unknown = data[0];
+      if (!isPlainObject(row) || !isUuid(row.id) || !isUuid(row.user_id) || !isUuid(row.owner_session_id)) {
+        throw new Error("DSAR snapshot claim row invalid");
+      }
+      const scope = {
+        jobId: row.id,
+        userId: row.user_id,
+        // Account export proof and admission use the subject's personal workspace.
+        workspaceId: row.user_id,
+        claimId,
+        ownerSessionId: row.owner_session_id,
+      };
+      const projection = await readDsarNoticeSnapshot(scope, signal);
+      signal.throwIfAborted();
+      await processClaim(scope, projection, signal);
+    },
+    () => reportSilentFallback(null, {
+      feature: "dsar-export",
+      op: "notice-worker-tick",
+      message: "DSAR notice export worker tick failed",
+    }),
+  );
+}
 
 let activeReaper: symbol | undefined;
 

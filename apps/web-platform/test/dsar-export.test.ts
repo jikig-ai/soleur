@@ -39,7 +39,69 @@ import {
   buildArchiveToDisk,
   readDsarNoticeSnapshot,
   startDsarExportReaper,
+  startDsarNoticeExportWorker,
 } from "../server/dsar-export";
+
+describe("DSAR notice export worker", () => {
+  const claim = { id: randomUUID(), user_id: randomUUID(), owner_session_id: randomUUID() };
+
+  it.each([
+    { scenario: "no claimed job", data: [], calls: 1 },
+    { scenario: "multiple returned claims", data: [claim, claim], calls: 1 },
+    { scenario: "a missing session binding", data: [{ ...claim, owner_session_id: null }], calls: 1 },
+    { scenario: "a missing snapshot", data: [claim], calls: 2 },
+  ])("does not reach archive authority with $scenario", async ({ data, calls }) => {
+    vi.useFakeTimers();
+    readSnapshot.mockReset()
+      .mockReturnValueOnce({ abortSignal: async () => ({ data, error: null }) })
+      .mockReturnValueOnce({ abortSignal: async () => ({ data: null, error: null }) });
+    const publish = vi.fn();
+    const worker = startDsarNoticeExportWorker(publish);
+    try {
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(readSnapshot).toHaveBeenCalledTimes(calls);
+      expect(readSnapshot).toHaveBeenNthCalledWith(1, "claim_next_dsar_export_job", {
+        p_claim_id: expect.any(String),
+      });
+      expect(publish).not.toHaveBeenCalled();
+    } finally {
+      await worker.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])("honors the claim deadline after reading an empty projection (aborted %s)", async (aborted) => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(controller.signal);
+    readSnapshot.mockReset()
+      .mockReturnValueOnce({ abortSignal: async () => ({ data: [claim], error: null }) })
+      .mockReturnValueOnce({
+        abortSignal: async () => {
+          if (aborted) controller.abort();
+          return { data: [], error: null };
+        },
+      });
+    const publish = vi.fn();
+    const worker = startDsarNoticeExportWorker(publish);
+    try {
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(timeout).toHaveBeenCalledExactlyOnceWith(30 * 60 * 1_000);
+      expect(publish).toHaveBeenCalledTimes(aborted ? 0 : 1);
+      if (!aborted) {
+        expect(publish).toHaveBeenCalledWith(
+          expect.objectContaining({ jobId: claim.id }),
+          expect.objectContaining({ rows: [] }),
+          controller.signal,
+        );
+      }
+    } finally {
+      await worker.stop();
+      timeout.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe("legacy DSAR export reaper", () => {
   it("stops claiming, drains the active call, and protects the replacement reaper", async () => {

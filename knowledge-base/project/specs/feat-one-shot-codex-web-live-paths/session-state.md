@@ -5384,3 +5384,28 @@
   and original mailbox receipt with preserved projection remain open.
   GitHub main at `8f894f3e1013` ends at ordinal 189. The companion
   migrations 190–194 and shared ledger were outside this change.
+
+### Recovery continuation — 2026-11-29, application snapshot claim and handoff
+
+- The application worker now polls the snapshot-only claim RPC using a
+  fresh claim ID per tick. It checks the returned job, subject and
+  session, then reads the admission snapshot through the existing
+  job/subject/workspace/claim boundary. It hands the verified projection
+  to a supplied archive handler within the worker deadline. The legacy
+  route and worker remain fenced from this path.
+- A missing snapshot, malformed claim, multiple returned claims or
+  deadline reached during the read prevents handoff. An explicit empty
+  projection can proceed. Failures emit an aggregate worker event and
+  leave the database lease responsible for claim recovery.
+- The disposable PostgreSQL and PostgREST replay now starts the
+  application worker instead of manually calling the claim RPC. It
+  verified the authenticated request replay, exact bigint projection,
+  refusal under the wrong claim, and stop waiting for a paused handoff.
+  Both replay cases passed and their containers were removed. The
+  supplied handler was synthetic and performed no storage writes. The
+  broader DSAR suite passed 153 tests, with 25 fixture-dependent skips.
+  Full web-platform TypeScript and ESLint on the changed code passed.
+- The scoped privacy check found no new schema, grant, recipient or
+  retention rule. Hosted archive authority, custom-server wiring and
+  activation remain pending. GitHub main at `8f894f3e1013` still ends at
+  189. No shared ledger or hosted target was used.

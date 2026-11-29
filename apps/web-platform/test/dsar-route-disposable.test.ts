@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { createClient as createSupabaseClient } from "@supabase/supabase-js";
 import { describe, expect, it, vi } from "vitest";
 
 // Run through scripts/spike/dsar_route_replay.py. Only the authenticated
@@ -36,7 +35,7 @@ vi.mock("@/lib/supabase/server", async () => {
 import { POST as admit } from "../app/api/account/export/route";
 import { GET as download } from "../app/api/account/export/[jobId]/download/route";
 import { GET as status, POST as reissue } from "../app/api/account/export/[jobId]/route";
-import { readDsarNoticeSnapshot } from "../server/dsar-export";
+import { readDsarNoticeSnapshot, startDsarNoticeExportWorker } from "../server/dsar-export";
 
 function required(name: string): string {
   const value = process.env[name];
@@ -68,26 +67,44 @@ describe.skipIf(!fixture.url)("account export through disposable PostgREST", () 
     expect(retry.status).toBe(202);
     expect(await retry.json()).toEqual(receipt);
 
-    const service = createSupabaseClient(fixture.url!, required("SUPABASE_SERVICE_ROLE_KEY"), {
-      auth: { persistSession: false, autoRefreshToken: false },
+    const active = Promise.withResolvers<void>();
+    const handleClaim = vi.fn<Parameters<typeof startDsarNoticeExportWorker>[0]>()
+      .mockReturnValue(active.promise);
+    const worker = startDsarNoticeExportWorker(handleClaim);
+    try {
+      await vi.waitFor(() => expect(handleClaim).toHaveBeenCalledTimes(1), { timeout: 9_000 });
+      const drained = vi.fn();
+      const stopped = worker.stop().then(drained);
+      await Promise.resolve();
+      expect(drained).not.toHaveBeenCalled();
+      active.resolve();
+      await stopped;
+      expect(drained).toHaveBeenCalledTimes(1);
+    } finally {
+      active.resolve();
+      await worker.stop();
+    }
+    const [scope, projection] = handleClaim.mock.calls[0];
+    const { sub: userId, session_id: ownerSessionId } = JSON.parse(
+      Buffer.from(fixture.accessToken.split(".")[1], "base64url").toString(),
+    );
+    expect(scope).toEqual({
+      jobId: receipt.job_id,
+      userId,
+      workspaceId: userId,
+      ownerSessionId,
+      claimId: expect.any(String),
     });
-    const claim = randomUUID();
-    const claimed = await service.rpc("claim_next_dsar_export_job", { p_claim_id: claim });
-    expect(claimed.error).toBeNull();
-    expect(claimed.data).toEqual([expect.objectContaining({ id: receipt.job_id })]);
-    const userId = claimed.data[0].user_id;
-    const scope = { jobId: receipt.job_id, userId, workspaceId: userId, claimId: claim };
-    const signal = AbortSignal.timeout(5_000);
-    const read = await readDsarNoticeSnapshot(scope, signal);
-    expect(read.rows).toEqual([expect.objectContaining({
+    expect(projection.rows).toEqual([expect.objectContaining({
       member_user_id: userId,
       auth_mode_generation: "9223372036854775807",
     })]);
-    expect(read.rows[0]).not.toHaveProperty("nonce_hash");
-    expect(read.rows[0]).not.toHaveProperty("nonce");
-    await expect(readDsarNoticeSnapshot({ ...scope, claimId: randomUUID() }, signal))
-      .rejects.toThrow("DSAR notice snapshot unavailable");
-  });
+    expect(projection.rows[0]).not.toHaveProperty("nonce_hash");
+    expect(projection.rows[0]).not.toHaveProperty("nonce");
+    await expect(readDsarNoticeSnapshot(
+      { ...scope, claimId: randomUUID() }, AbortSignal.timeout(5_000),
+    )).rejects.toThrow("DSAR notice snapshot unavailable");
+  }, 15_000);
 
   it("shows the snapshot job only to its owner and keeps it out of the legacy handlers", async () => {
     const job = required("DSAR_ROUTE_FIXTURE_SNAPSHOT");
