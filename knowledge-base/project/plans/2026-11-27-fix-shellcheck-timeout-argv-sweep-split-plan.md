@@ -399,30 +399,30 @@ None. The deepen pass re-ran the prescribed two-stage open `code-review` issue q
 
 ### Functional Requirements
 
-- [ ] FR-1. `review-scan-gate.sh` invokes ShellCheck at most once per shell input, with a 30-second timeout and 5-second kill grace via `timeout` or `gtimeout`; no single input can prevent receipt emission.
-- [ ] FR-2. Every classified shell input is attempted under the per-file timeout with no byte-size prefilter; a timeout, malformed scanner output, missing timeout binary, or unexpected scanner status is classified as unscannable and yields a `refuse` receipt carrying `scanned=` and `unscannable=` plus an evidence row naming the file.
-- [ ] FR-3. A shell-involving `ok` receipt carries `scanned=` and `unscannable=`, and is emitted only when every classified shell input completed ShellCheck and `unscannable=0`; completed rc=0/rc=1 results still aggregate findings as `file:line rule-id` rows.
-- [ ] FR-4. `tests/scripts/test-argv-bearer-sweep.sh` remains the registered suite entry point and sources exactly ten fragments in original dependency order; fragments share the same `pass`, `fail`, `CASES`, `row`, scratch, shim, and helper state in one shell process.
-- [ ] FR-5. The split is mechanically faithful: apart from driver source statements and fragment header comments, extracted fragment content matches the pre-split contiguous ranges; no assertion body is rewritten intentionally.
-- [ ] FR-6. `EXPECTED_TESTS` remains exact for the measured post-split row count (currently 832 unless implementation evidence proves a harness-only count change), and the floor-history comment gains this PR's measured entry.
-- [ ] FR-7. `shellcheck` completes under a bounded timeout on the driver and every fragment; completion is required even when pre-existing warning/style findings remain disclosed.
-- [ ] FR-8. The driver-embedded structural preamble derives the tracked fragment population and verifies exact contiguous set/order of the canonical physical source block before the first fragment executes; exact runtime row-count equality is the anti-skip control.
-- [ ] FR-9. ADR-324 is amended in the same PR and no C4 model edit is made unless implementation discovers a modeled external actor/system relationship that planning missed.
-- [ ] FR-10. `plugins/soleur/skills/review/SKILL.md`, `plugins/soleur/agents/engineering/review/semgrep-sast.md`, and `plugins/soleur/agents/engineering/review/security-sentinel.md` document unscannable semantics, and zero-finding SAST claims require an `ok` receipt with both `findings=0` and `unscannable=0`.
+- [x] FR-1. `review-scan-gate.sh` invokes ShellCheck at most once per shell input, with a 30-second timeout and 5-second kill grace via `timeout` or `gtimeout`; no single input can prevent receipt emission.
+- [x] FR-2. Every classified shell input is attempted under the per-file timeout with no byte-size prefilter; a timeout, malformed scanner output, missing timeout binary, or unexpected scanner status is classified as unscannable and yields a `refuse` receipt carrying `scanned=` and `unscannable=` plus an evidence row naming the file.
+- [x] FR-3. A shell-involving `ok` receipt carries `scanned=` and `unscannable=`, and is emitted only when every classified shell input completed ShellCheck and `unscannable=0`; completed rc=0/rc=1 results still aggregate findings as `file:line rule-id` rows.
+- [x] FR-4. `tests/scripts/test-argv-bearer-sweep.sh` remains the registered suite entry point and sources exactly ten fragments in original dependency order; fragments share the same `pass`, `fail`, `CASES`, `row`, scratch, shim, and helper state in one shell process.
+- [x] FR-5. The split is mechanically faithful: apart from driver source statements and fragment header comments, extracted fragment content matches the pre-split contiguous ranges; no assertion body is rewritten intentionally.
+- [x] FR-6. `EXPECTED_TESTS` remains exact for the measured post-split row count (currently 832 unless implementation evidence proves a harness-only count change), and the floor-history comment gains this PR's measured entry. (Shipped: 833.)
+- [x] FR-7. `shellcheck` completes under a bounded timeout on the driver and every fragment; completion is required even when pre-existing warning/style findings remain disclosed.
+- [x] FR-8. The driver-embedded structural preamble derives the tracked fragment population and verifies exact contiguous set/order of the canonical physical source block before the first fragment executes; exact runtime row-count equality is the anti-skip control.
+- [x] FR-9. ADR-324 is amended in the same PR and no C4 model edit is made unless implementation discovers a modeled external actor/system relationship that planning missed.
+- [x] FR-10. `plugins/soleur/skills/review/SKILL.md`, `plugins/soleur/agents/engineering/review/semgrep-sast.md`, and `plugins/soleur/agents/engineering/review/security-sentinel.md` document unscannable semantics, and zero-finding SAST claims require an `ok` receipt with both `findings=0` and `unscannable=0`.
 
 ### Non-Functional Requirements
 
-- [ ] NFR-011 automated functional testability: focused hermetic suites cover the new contract without network or credentials.
-- [ ] NFR-007 resilience: pathological scanner input degrades to a bounded refusal instead of a pipeline wedge.
-- [ ] NFR-015 documentation of internal services: review-skill prose and ADR-324 agree with implementation.
-- [ ] NFR register assessment: no latency, throughput, scaling, data-retention, encryption, or external-service NFR is materially affected.
+- [x] NFR-011 automated functional testability: focused hermetic suites cover the new contract without network or credentials.
+- [x] NFR-007 resilience: pathological scanner input degrades to a bounded refusal instead of a pipeline wedge.
+- [x] NFR-015 documentation of internal services: review-skill prose and ADR-324 agree with implementation.
+- [x] NFR register assessment: no latency, throughput, scaling, data-retention, encryption, or external-service NFR is materially affected.
 
 ### Quality Gates
 
 - [ ] New scan-gate tests were written and observed RED before implementation.
-- [ ] New structure-suite tests were written and observed RED before the split.
-- [ ] Focused suites green: scan-gate contract, argv-bearer structure, argv-bearer conversion battery.
-- [ ] ShellCheck completion evidence is recorded for driver plus all ten fragments.
+- [ ] New structure-suite tests were written and observed RED before the split. (Superseded: no separate structure suite shipped; the driver's doctored-input controls replace it.)
+- [x] Focused suites green: scan-gate contract, argv-bearer structure, argv-bearer conversion battery.
+- [x] ShellCheck completion evidence is recorded for driver plus all ten fragments.
 - [ ] `markdownlint`/relevant shell lints on edited docs/scripts as prescribed by `work`.
 
 ## Test Scenarios
