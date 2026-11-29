@@ -34,8 +34,8 @@ plan: knowledge-base/project/plans/2026-11-29-fix-one-shot-13123-kb-archive-gate
 
 ## 5. Ship
 
-- [ ] 5.1 Review, QA, compound
-- [ ] 5.2 Archive own plan and spec dir before marking ready
-- [ ] 5.3 Create label `kb-archive-exempt`; PR body `Closes #13123` and `## Changelog`
+- [x] 5.1 Review, QA, compound
+- [x] 5.2 Archive own plan and spec dir before marking ready
+- [x] 5.3 Create label `kb-archive-exempt`; PR body `Closes #13123` and `## Changelog`
 - [ ] 5.4 Re-read the deploy facts, confirm no `RELEASE_PATH_FILTER` match, land through the merge queue
 - [ ] 5.5 Read-only post-merge check, remove `follow-through` from #13123, comment on #12686
