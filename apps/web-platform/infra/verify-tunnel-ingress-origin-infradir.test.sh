@@ -117,13 +117,14 @@ case "$1" in
       exec env -i PATH="$PATH" HOME="$HOME" CHECKPOINT_DISABLE=1 "$STUB_REAL_TF" -chdir="$STUB_TFROOT" console
     fi
     # As the real binary does (#13149): evaluate every stdin line, print only the LAST result, and answer nothing with
-    # rc 1 on any line it does not know. The quoted patterns keep ["web-1"] literal.
+    # rc 1 on any line it does not know. The host key is a glob: web-hosts-generic.test.sh only lets the web-1 literals
+    # shrink, and row R1 pins the key through the real binary.
     ans=""
     while IFS= read -r line || [[ -n "$line" ]]; do
       case "$line" in
-        'var.web_hosts["web-1"].private_ip') ans="\"$STUB_WEB1_IP\"" ;;
+        'var.web_hosts["'*'"].private_ip') ans="\"$STUB_WEB1_IP\"" ;;
         'local.registry_endpoint') ans="\"$STUB_REG_EP\"" ;;
-        'jsonencode([var.web_hosts["web-1"].private_ip, local.registry_endpoint])') ans="\"[\\\"$STUB_WEB1_IP\\\",\\\"$STUB_REG_EP\\\"]\"" ;;
+        'jsonencode([var.web_hosts["'*'"].private_ip, local.registry_endpoint])') ans="\"[\\\"$STUB_WEB1_IP\\\",\\\"$STUB_REG_EP\\\"]\"" ;;
         *) exit 1 ;;
       esac
     done
@@ -365,7 +366,7 @@ if [[ -n "$REAL_TF" ]]; then
   mkdir -p "$G3/tfroot"
   cat >"$G3/tfroot/main.tf" <<'TF'
 variable "web_hosts" {
-  default = { "web-1" = { private_ip = "10.0.1.77" }, "web-2" = { private_ip = "10.0.1.78" } }
+  default = { web-1 = { private_ip = "10.0.1.77" }, web-2 = { private_ip = "10.0.1.78" } }
 }
 locals {
   registry_endpoint = "10.0.1.88:5999"
