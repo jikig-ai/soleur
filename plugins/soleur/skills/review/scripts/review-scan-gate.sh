@@ -280,6 +280,10 @@ for row in data.get("results") or []:
     start = row.get("start") or {}
     line = start.get("line", 0)
     rule = row.get("check_id") or "unknown"
+    # semgrep builds a custom rule's id from the path of its file: keep the part below the plugin root.
+    own = rule.find("skills.review.references.")
+    if own > 0:
+        rule = "plugins.soleur." + rule[own:]
     print(f"{path}:{line} {rule}")
 PY
   then

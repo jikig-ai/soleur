@@ -680,6 +680,20 @@ else
   fail "fragment-only branch: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
 fi
 ASSERTED=$((ASSERTED + 1))
+# (ii-c) a knowledge-base read added in such a fragment fires the conditional member, as it did in the driver.
+printf 'cat knowledge-base/x.md\n' >> "$F/tests/scripts/argv-bearer-sweep/01-a.sh"
+g "$F" commit -qam fragment-kb-read
+stub "$FD/cond.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+stub-cond|conditional|bash $FD/cond.sh
+EOF
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 0 ]] && has 'kb-reading-suite:tests/scripts/argv-bearer-sweep/01-a.sh'; then
+  pass "a knowledge-base read added in a fragment fires the conditional tier"
+else
+  fail "fragment kb read: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
 # (iii) the runner and lib files are NOT suites: a branch touching
 # scripts/test-all.sh or a lib-side test-*.sh must not see either dispatched as
 # a branch member (the dogfood caught test-all's rc=4 refusal reading as RED).
@@ -1295,7 +1309,7 @@ printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 # ANTI-VACUITY FLOOR — raise in lockstep when adding assertions. The floor
 # counts ASSERTED (call-site increments), not pass/fail, so a verdict-helper
 # mutation cannot satisfy it.
-MIN_ASSERTED=82
+MIN_ASSERTED=83
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \
     "$ASSERTED" "$MIN_ASSERTED" >&2

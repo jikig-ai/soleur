@@ -406,7 +406,8 @@ conditional_reason() {
   # greps (rc 141), so an early match on a large diff reads as no-match —
   # the F2 trigger would silently miss on exactly the diffs it exists to catch.
   while IFS= read -r bf; do
-    is_suite_file "$bf" || continue
+    # a sourced fragment of a split suite (#13099) is suite text too
+    [[ "$bf" == tests/scripts/argv-bearer-sweep/*.sh ]] || is_suite_file "$bf" || continue
     [[ -f "$SCRATCH/$bf" ]] || continue
     if ! git -C "$REPO_ROOT" diff -U0 "$BASE" HEAD -- "$bf" > "$PARENT/bdiff.txt"; then
       printf 'kb-diff-error:%s' "$bf"; return 0

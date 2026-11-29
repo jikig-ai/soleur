@@ -139,10 +139,11 @@ PY
   finding)
     printf 'Ran 2 rules on 1 files\\n' >&2
     command python3 -I - "$arm/targets" <<'PY'
-import json, sys
+import json, os, sys
 files=[ln.rstrip("\n") for ln in open(sys.argv[1]) if ln.strip()]
 path=files[0] if files else "missing.ts"
-print(json.dumps({"paths":{"scanned":files},"results":[{"check_id":"rule.id","path":path,"start":{"line":4},"extra":{"message":"SECRETVALUE"}}]}))
+cid=open("$arm/check_id").read().strip() if os.path.exists("$arm/check_id") else "rule.id"
+print(json.dumps({"paths":{"scanned":files},"results":[{"check_id":cid,"path":path,"start":{"line":4},"extra":{"message":"SECRETVALUE"}}]}))
 PY
     exit 1
     ;;
@@ -560,6 +561,16 @@ if [ "$rc" -eq 0 ] && [ "$first" = "SOLEUR_REVIEW_SCAN_GATE ok engine=semgrep fi
 else
   no "findings are file:line rule-id and do not stop (rc=$rc out=$out)"
 fi
+
+# --- the custom rules come from the plugin by absolute path, and their ids carry no install path ---
+if grep -qE -- '--config=/.*/skills/review/references/semgrep-custom-rules\.yaml' "$arm/semgrep.args"; then
+  ok "the custom rules are passed by absolute path"
+else
+  no "the custom rules are passed by absolute path ($(tail -n 1 "$arm/semgrep.args"))"
+fi
+printf 'home.someone.cache.soleur.1.0.skills.review.references.soleur.js-x\n' >"$arm/check_id"
+expect "a custom rule id carries no install path" 0 "SOLEUR_REVIEW_SCAN_GATE ok engine=semgrep files=1 rules=2 findings=1
+$arm/work/a.ts:4 plugins.soleur.skills.review.references.soleur.js-x" "$arm/work/a.ts"
 
 # --- shellcheck not executed refuses ---
 arm="$(new_arm)"
