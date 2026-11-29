@@ -162,7 +162,7 @@ fi
 
 printf '::error::kb-archive: %d knowledge-base artifact(s) would land at live paths; archive them before merging\n' "$count"
 print_rows
-echo "Full paths: git diff --no-renames --name-only --diff-filter=AMT \"\$(git merge-base origin/main HEAD)\" HEAD -- knowledge-base/project/{specs,plans,brainstorms}"
+echo "Full paths: git diff --no-renames --name-only --diff-filter=AMT \"\$(git merge-base origin/main HEAD)\" HEAD -- knowledge-base/project/{specs,plans,brainstorms} ':(exclude,glob)knowledge-base/project/*/archive/**'"
 echo "Fix, on the PR branch, in this order, committing after each step (archive-kb reads the branch's commits):"
 echo "1. A sibling feature's file is not yours to archive. Restore it: git checkout \"\$(git merge-base origin/main HEAD)\" -- PATH"
 echo "   A file you added to a sibling's directory: git rm PATH"

@@ -1238,12 +1238,12 @@ rejected: the set of spellings is open. The required umbrella `guards-ruleset` n
   9. The hook has no `--ignore-submodules=none` and resolves the short `origin/main` ref, so a gitlink under
      `ignore = all` or a tag named `origin/main` blinds it, and it skips a root that itself becomes a symlink, a file or
      a gitlink. Its code is unchanged by the ruling; the member covers all three.
- 10. The census reads literal tracked paths. A symlink in place of `knowledge-base` or `knowledge-base/project` is not
-     under the three pathspecs (the sibling member `cve-safe-status` fails the umbrella on both shapes), a path that
-     differs only in case is a different path, and `specs/.gitkeep` is exempt by name whatever it contains.
- 11. On `pull_request` a criss-cross history can give a merge base that already holds a live path the merge would
-     re-add. The `merge_group` run judges the exact landing diff. The queue squashes, but nothing enforces a
-     linear main: a bypass merge can add a merge commit (#12670 did).
+  10. The census reads literal tracked paths. A symlink in place of `knowledge-base` or `knowledge-base/project` is not
+      under the three pathspecs (the sibling member `cve-safe-status` fails the umbrella on both shapes), a path that
+      differs only in case is a different path, and `specs/.gitkeep` is exempt by name whatever it contains.
+  11. On `pull_request` a criss-cross history can give a merge base that already holds a live path the merge would
+      re-add. The `merge_group` run judges the exact landing diff. The queue squashes, but nothing enforces a
+      linear main: a bypass merge can add a merge commit (#12670 did).
 - **Landing.** A pull request with live rows that is open when this lands keeps its earlier green until a new (not re-run)
   run; the queue build judges it with main's workflow and ejects it unless it is labelled, and an admin merge on the old green does not. #13006 and #12888 were the two
   non-draft ones measured on 2026-11-29.

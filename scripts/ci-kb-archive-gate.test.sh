@@ -485,7 +485,7 @@ no_label; run_gate "$SCRIPT" "$SW" $(pr_env "$MANY")
 [[ "$OUT" == *'re-run the failed job'* && "$OUT" != *'re-queue the PR'* ]]; verdict $? "E pull_request text says re-run" "$OUT"
 grep -qxF "kb-archive row: $KB/plans/z01.md" <<<"$OUT"; verdict $? "E a row prints its path" "$OUT"
 grep -qx '::error::kb-archive: 12 .*' <<<"$OUT"; verdict $? "E the verdict is an annotation at line start" "$OUT"
-for t in 'plugins/soleur/skills/archive-kb/scripts/archive-kb.sh' 'git mv' 'kb-archive-exempt' 'sibling'; do
+for t in 'plugins/soleur/skills/archive-kb/scripts/archive-kb.sh' 'git mv' 'kb-archive-exempt' 'sibling' 'committing after each step' 'git rm PATH'; do
   [[ "$OUT" == *"$t"* ]]; verdict $? "E failure text names '$t'"
 done
 no_label; run_gate "$SCRIPT" "$SW" $(mg_env "$MANY" "$BASE")
@@ -500,11 +500,13 @@ no_label; run_gate "$SCRIPT" "$SW" $(pr_env "$MANY") "TMPDIR=$WORK/tmp"
 # The printed sibling remedy must clear the check on a branch whose sibling file main has since edited.
 g "$MW" checkout -q -f -b feat-remedy feat-moved
 r_sibling "$MW"; put "$MW" "$KB/plans/live-old.md" "edited by another feature"; put "$MW" "$KB/plans/2026-01-01-own-plan.md" mine
+put "$MW" "$KB/specs/live-sib/added.md" "added by another feature"
 commit_all "$MW" "own plan, plus edits to a sibling's live spec and plan"
 no_label; run_gate "$SCRIPT" "$MW" $(pr_env "$(g "$MW" rev-parse HEAD)"); expect_rc "E remedy: red before" 1 "$KB/specs/live-sib/spec.md"
 REMEDY="$(sed -n 's/^1\. .*Restore it: \(git checkout .*\) PATH$/\1/p' <<<"$OUT")"
 [ -n "$REMEDY" ]; verdict $? "E remedy: the text carries one command" "$OUT"
 (cd "$MW" && eval "$REMEDY '$KB/specs/live-sib/spec.md' '$KB/plans/live-old.md'") >/dev/null 2>&1; verdict $? "E remedy: the command runs" "$REMEDY"
+(cd "$MW" && git rm -q "$KB/specs/live-sib/added.md"); verdict $? "E remedy: the added sibling file is removed"
 commit_all "$MW" "apply step 1"
 (cd "$MW" && bash "$ROOT/plugins/soleur/skills/archive-kb/scripts/archive-kb.sh") >"$WORK/akb.log" 2>&1; verdict $? "E remedy: archive-kb runs" "$(tail -3 "$WORK/akb.log")"
 commit_all "$MW" "apply step 2"
@@ -513,7 +515,9 @@ verdict $? "E remedy: only the own plan moved" "$(g "$MW" diff --name-status fea
 FULL="$(sed -n 's/^Full paths: //p' <<<"$OUT")"
 [ "$(cd "$MW" && git checkout -q feat-remedy~2 && eval "$FULL"; git checkout -q feat-remedy)" = "$KB/plans/2026-01-01-own-plan.md
 $KB/plans/live-old.md
+$KB/specs/live-sib/added.md
 $KB/specs/live-sib/spec.md" ]; verdict $? "E the printed full-path command lists the rows" "$FULL"
+[ -n "$FULL" ] && [ -z "$(cd "$MW" && eval "$FULL")" ]; verdict $? "E the printed full-path command is empty once archived" "$(cd "$MW" && eval "$FULL")"
 no_label; run_gate "$SCRIPT" "$MW" $(pr_env "$(g "$MW" rev-parse HEAD)"); expect_rc "E remedy: green after" 0 "$CLEAN_MSG"
 g "$MW" checkout -q -f feat-moved
 
@@ -611,8 +615,8 @@ else:
 others = [[s for s in steps if s.get("id") != "kb-archive"], {k: v for k, v in job.items() if k not in ("steps", "permissions")},
           doc.get("env"), doc.get("defaults")]
 text = json.dumps(others)
-exprs = " ".join(re.findall(r"\$\{\{(.*?)\}\}", text))
-# Expression contexts and functions are case-insensitive.
+exprs = " ".join(re.findall(r"\$\{\{((?:'[^']*'|.)*?)\}\}", text))
+# Expression contexts and functions are case-insensitive; a quoted string may hold "}}".
 if re.search(r"\bgithub\s*\.\s*(token|\*)|\bgithub\s*\[|\(\s*github\s*[,)]|\bsecrets\b", exprs, re.I) \
         or re.search(r"GH_TOKEN|GITHUB_TOKEN|ci-kb-archive-gate\.sh", text):
     errs.append("token-elsewhere")
@@ -663,6 +667,7 @@ wmut 4-narrow-scope member-row "s.replace(\"member kb-archive 'pull_request,merg
 wmut 4-narrow-if step-if "re.sub(r\"(- id: kb-archive\n        if: \\\$\{\{ !cancelled\(\) && )\([^)]*\)\", r\"\1github.event_name == 'pull_request'\", s)"
 wmut 5-second-run token-elsewhere "s.replace('      - id: adr-ordinals\n', '      - id: kb-archive-2\n        if: \${{ !cancelled() }}\n        name: again\n        env:\n          GH_TOKEN: \${{ github.token }}\n        run: bash scripts/ci-kb-archive-gate.sh\n\n      - id: adr-ordinals\n', 1)"
 wmut 5-token-other-name token-elsewhere "s.replace('      - id: adr-ordinals\n', '      - id: adr-ordinals\n        env:\n          API_TOKEN: \${{ github.token }}\n', 1)"
+wmut 5-token-quoted token-elsewhere "s.replace('      - id: adr-ordinals\n', '      - id: adr-ordinals\n        env:\n          API_TOKEN: \${{ format(\'}}{0}\', github.token) }}\n', 1)"
 wmut 5-token-case token-elsewhere "s.replace('      - id: adr-ordinals\n', '      - id: adr-ordinals\n        env:\n          API_TOKEN: \${{ GitHub.Token }}\n', 1)"
 wmut 5-all-secrets token-elsewhere "s.replace('      - id: adr-ordinals\n', '      - id: adr-ordinals\n        env:\n          ALL: \${{ toJSON(secrets) }}\n', 1)"
 wmut 5-persist-credentials checkout-credentials "(lambda p: p[0] + p[1] + p[2].replace('          persist-credentials: false', '          persist-credentials: true', 1))(s.partition('\n  guards-ruleset:\n'))"
@@ -818,8 +823,8 @@ g "$SW" checkout -q -f main
 
 # ─── accounting, floor, verdict ──────────────────────────────────────────────────────────────────
 if [ "$((PASS + FAIL))" -ne "$TOTAL" ]; then printf 'kb-archive selftest FAILED: PASS %d + FAIL %d != TOTAL %d\n' "$PASS" "$FAIL" "$TOTAL" >&2; exit 1; fi
-# The actual row count (336) minus two; it stays on the line directly above the `if` (guard-vacuity-floor.test.sh binds it).
-MIN_ROWS=334
+# The actual row count (341) minus two; it stays on the line directly above the `if` (guard-vacuity-floor.test.sh binds it).
+MIN_ROWS=339
 if [ "$TOTAL" -lt "$MIN_ROWS" ]; then
   printf 'kb-archive selftest FAILED: anti-vacuity floor: only %d rows ran (minimum %d)\n' "$TOTAL" "$MIN_ROWS" >&2
   exit 1
