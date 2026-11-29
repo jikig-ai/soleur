@@ -28,7 +28,7 @@ Two stages: Build starts when #12897 has merged. Measure starts at the later of 
 
 ## Phase 3 — Re-run script (tests first)
 
-- [x] 3.1 RED: `apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.test.sh`:
+- [x] 3.1 RED: `apps/web-platform/test/remeasure-sdk-sandbox-network-cache.test.sh`:
   - argv-exact stubs on PATH (`npm`, `unshare`, `uname`, `df`, `timeout`, the glibc probe) with an empty refusal log;
   - a copied fixture tree with the real `tsx` and the real classifier;
   - no env seams;

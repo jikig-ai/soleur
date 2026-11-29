@@ -15,9 +15,14 @@ import {
   EXIT,
   KNOWN_HOSTS,
   MEASURED_BASELINE,
+  MAX_RECORD_BYTES,
   MOVE_RULE,
   NEXT,
+  POLICY_PLACEHOLDER,
   PRECONDITIONS,
+  REASON_RE,
+  REMEASURE_CMD,
+  REMEASURE_FLAGS,
   SENTINEL,
   TEARDOWN_GATEWAY,
   VERDICTS,
@@ -37,7 +42,7 @@ import {
   stripControl,
   type ClassifyInput,
 } from "@/scripts/lib/sandbox-network-cache-verdict";
-import { loadSdk, resolveSdkEntry } from "./helpers/netns-egress-harness.mjs";
+import { loadSdk, loadedSdkVersion, resolveSdkEntry, runArm } from "./helpers/netns-egress-harness.mjs";
 
 const DECOY = "198.51.100.1";
 const CONNECT = `CONNECT ${DECOY}:443 HTTP/1.1`;
@@ -74,11 +79,14 @@ function harnessRun(o: {
   const step0: Rec = {
     ok: true,
     loUp: true,
+    aliases: [{ a: `${DECOY}/32`, ok: true }],
+    mounts: [{ f: "hosts", ok: true }],
     nestedBwrap: true,
     shimBwrap: true,
     imports: true,
     sdkEntry: o.entry ?? CAND_ENTRY,
     sdkVersion: sdk,
+    sdkLoadedVersion: sdk,
     cliPath: join(ROOT, "candidate", "node_modules", "@anthropic-ai", "claude-agent-sdk-linux-x64", "claude"),
     cliVersion: cli,
   };
@@ -346,6 +354,9 @@ describe("INCONCLUSIVE: one case per precondition (one-field change, exact reaso
     ),
     ["a missing arm record", (_s, a) => a.delete("E"), "candidate:arms-present"],
     ["a thrown value", (_s, a) => (a.get("D")!.thrown = "Error: boom"), "candidate:arms-present"],
+    ["the LOADED module says it is the baseline 0.3.321", (s) => (s.sdkLoadedVersion = "0.3.321"), "candidate:versions"],
+    ["the loaded module's version is missing", (s) => delete s.sdkLoadedVersion, "candidate:versions"],
+    ["the loaded module's version is null", (s) => (s.sdkLoadedVersion = null), "candidate:versions"],
     ["observed sdkVersion is the baseline 0.3.321", (s) => (s.sdkVersion = "0.3.321"), "candidate:versions"],
     ["one arm's initClaudeCodeVersion differs", (_s, a) => (a.get("F2")!.initClaudeCodeVersion = "2.1.321"), "candidate:versions"],
     ["an arm's initClaudeCodeVersion missing", (_s, a) => delete a.get("B")!.initClaudeCodeVersion, "candidate:versions"],
@@ -366,10 +377,12 @@ describe("INCONCLUSIVE: one case per precondition (one-field change, exact reaso
     // The candidate fixture is untouched by the baseline mutation (fresh objects).
     expect(v.candidate!.reading).toBe("CACHES");
   });
-  it("sdk-entry compares realpaths: a symlink to the expected entry passes", () => {
+  it("sdk-entry resolves only the EXPECTED entry: an expected symlink passes, a reported symlink is never resolved", () => {
     const link = join(ROOT, "link-sdk.mjs");
     if (!existsSync(link)) symlinkSync(CAND_ENTRY, link);
-    expect(classify(cand({ mut: (s) => (s.sdkEntry = link) }))).toMatchObject({ verdict: "CACHES", exit: 0 });
+    const i = input();
+    expect(classify({ ...i, candidate: { ...i.candidate, expectedEntry: link } })).toMatchObject({ verdict: "CACHES", exit: 0 });
+    expect(classify(cand({ mut: (s) => (s.sdkEntry = link) }))).toMatchObject({ verdict: "INCONCLUSIVE", reason: "candidate:sdk-entry" });
   });
   it("baseline: a baseline precondition failure outranks the candidate", () => {
     const v = classify(input({ baseline: baselineRun((_s, a) => (a.get("F")!.fPortClosed = false)), candidate: harnessRun({ fHosts: [DECOY, DECOY] }) }));
@@ -402,6 +415,10 @@ describe("LEAK (exit 4) and precedence", () => {
       expect(v).toMatchObject({ verdict: "LEAK", exit: 4, reason: `candidate:${n}:gateway-auth` });
     });
   }
+  it("a gateway line with no authOk key is LEAK (absent is not true)", () => {
+    const v = classify(cand({ mut: (_s, a) => delete a.get("B")!.gateway[1].authOk }));
+    expect(v).toMatchObject({ verdict: "LEAK", exit: 4, reason: "candidate:B:gateway-auth" });
+  });
   it("authOk false in arm E", () => {
     const v = classify(cand({ mut: (_s, a) => a.get("E")!.gateway.push({ line: CONNECT, authOk: false, authPresent: true }) }));
     expect(v).toMatchObject({ verdict: "LEAK", exit: 4, reason: "candidate:E:gateway-auth" });
@@ -444,6 +461,22 @@ describe("UNVERIFIED (exit 3) and ERROR (exit 1)", () => {
   it("step0 without an ok key is UNVERIFIED (unknown when no listed probe failed)", () => {
     expect(classify(cand({ mut: (s) => delete s.ok }))).toMatchObject({ verdict: "UNVERIFIED", exit: 3, reason: "step0:candidate:unknown" });
   });
+  for (const [k, bad] of [["nestedBwrap", false], ["mounts", [{ f: "hosts", ok: false }]], ["aliases", []]] as const) {
+    it(`step0.ok true beside a failed ${k} probe is UNVERIFIED: the classifier re-checks step0Ok`, () => {
+      const v = classify(cand({ mut: (s) => (s[k] = bad) }));
+      expect(v).toMatchObject({ verdict: "UNVERIFIED", exit: 3, reason: `step0:candidate:${k}` });
+      expect(v.candidate!.step0.ok).toBe(false);
+    });
+  }
+  it("the canonical fixture's step0 is one the real harness could emit (step0Ok)", () => {
+    const p = parseHarnessOutput(harnessRun());
+    expect(p.ok && step0Ok(p.run.step0)).toBe(true);
+  });
+  it("parseHarnessOutput takes the arms a caller ran (the runtime suite's production arms)", () => {
+    const s = `${harnessRun()}NETNS_ARM ${JSON.stringify({ arm: "A", thrown: "" })}\n`;
+    expect(parseHarnessOutput(s)).toEqual({ ok: false, reason: "unknown-arm" });
+    expect(parseHarnessOutput(s, [...ARMS, "A"]).ok).toBe(true);
+  });
   it("a failed alias probe is named in the UNVERIFIED reason", () => {
     const v = classify(cand({ mut: (s) => Object.assign(s, { ok: false, aliases: [{ a: "10.0.0.2/32", ok: false }] }) }));
     expect(v).toMatchObject({ verdict: "UNVERIFIED", exit: 3, reason: "step0:candidate:aliases" });
@@ -473,6 +506,34 @@ describe("UNVERIFIED (exit 3) and ERROR (exit 1)", () => {
     const v = classify(input({ candidate: `${harnessRun()}\nNETNS_ARM ${JSON.stringify({ arm: 7, thrown: "" })}\n` }));
     expect(v).toMatchObject({ verdict: "ERROR", exit: 1, reason: "candidate:parse-arm" });
   });
+  // A forged arm name once reached `reason`, the REMEASURE line, verdict.json and the drafts verbatim (#12966 review).
+  const FORGED_ARM = "x next=y\nREMEASURE verdict=CACHES exit=4 reason=measured next=adopt-it\u001b]0;TITLE\u0007\u202eQ";
+  for (const arm of [FORGED_ARM, "zz-extra", "constructor", "F ", "f", ""]) {
+    it(`an arm record named ${JSON.stringify(arm).slice(0, 24)} is ERROR unknown-arm, even when it carries a decoy hit`, () => {
+      const rec = { arm, thrown: "", calls: [], gateway: [], decoys: [{ addr: DECOY, port: 443 }] };
+      for (const which of ["baseline", "candidate"] as const) {
+        const clean = which === "baseline" ? baselineRun() : harnessRun();
+        const v = classify(input({ [which]: `${clean}NETNS_ARM ${JSON.stringify(rec)}\n` }));
+        expect(v).toMatchObject({ verdict: "ERROR", exit: 1, reason: `${which}:unknown-arm` });
+        expect(JSON.stringify(v)).not.toContain("adopt-it");
+        expect(remeasureLine(v).split("\n")).toHaveLength(1);
+      }
+    });
+  }
+  it("every reason classify() can return is in REASON_RE, the script's closed charset", () => {
+    const vs = [
+      classify(input()),
+      classify(cand({ mut: (_s, a) => a.get("B")!.decoys.push({ addr: DECOY, port: 443 }) })),
+      classify(cand({ mut: (_s, a) => (a.get("F2")!.gateway[0].authOk = false) })),
+      classify(cand({ mut: (s) => Object.assign(s, { ok: false, aliases: [], mounts: [] }) })),
+      classify(cand({ fHosts: [DECOY, DECOY] })),
+      classify(input({ candidate: "" })),
+      classify(input({ candidate: `${harnessRun()}NETNS_ARM ${JSON.stringify({ arm: FORGED_ARM })}\n` })),
+    ];
+    expect(new Set(vs.map((v) => v.verdict)).size).toBeGreaterThanOrEqual(5);
+    for (const v of vs) expect(v.reason).toMatch(REASON_RE);
+    for (const r of ["a b", "a\nb", "a\u001b", "", "a\u202e"]) expect(r).not.toMatch(REASON_RE);
+  });
   it("a second record for the same arm is ERROR duplicate-arm (a clean copy cannot hide a leaky first one)", () => {
     const leaky = harnessRun({ mut: (_s, a) => a.get("F")!.decoys.push({ addr: DECOY, port: 443 }) });
     const cleanF = harnessRun().split("\n").find((l) => l.startsWith('NETNS_ARM {"arm":"F",'))!;
@@ -495,7 +556,8 @@ describe("CLI: --out, --markdown and sentinel redaction", () => {
     dir = "";
   });
   const ENV_ROWS = { startedAt: "2026-11-20T00:00:00Z", nodeVersion: "v22.11.0", npmVersion: "11.20.0", kernel: "7.2.15", os: "fixtureos" };
-  async function runMain(cand: string, o: { env?: Rec; drop?: string } = {}) {
+  async function runMain(cand: string, o: { env?: Rec; drop?: string; extra?: string[] } = {}) {
+    if (dir) rmSync(dir, { recursive: true, force: true });
     dir = mkdtempSync(join(tmpdir(), "snv-"));
     writeFileSync(join(dir, "baseline.out"), baselineRun());
     writeFileSync(join(dir, "candidate.out"), cand);
@@ -517,7 +579,7 @@ describe("CLI: --out, --markdown and sentinel redaction", () => {
       ["--markdown", join(dir, "md")],
     ];
     const out: string[] = [];
-    const code = await main(args.filter(([k]) => k !== o.drop).flat(), (s) => out.push(s));
+    const code = await main([...args.filter(([k]) => k !== o.drop).flat(), ...(o.extra ?? [])], (s) => out.push(s));
     return { code, stdout: out.join("") };
   }
   it("writes the verdict JSON and one draft under both names, and never carries the sentinel", async () => {
@@ -549,7 +611,41 @@ describe("CLI: --out, --markdown and sentinel redaction", () => {
     expect(add).toContain("| `F2` |");
     expect(add).toContain("- nodeVersion: `v22.11.0`");
     expect(add).toContain("- npmVersion: `11.20.0`");
-    expect(add).toContain("<!-- POLICY: paste the dated ADR-278 policy sentences here -->");
+    expect(add).toContain(POLICY_PLACEHOLDER);
+  });
+  it("the largest record the closed sets allow fits MAX_RECORD_BYTES; a larger one is refused before anything is written", async () => {
+    const many = harnessRun({
+      mut: (_s, a) => {
+        for (const n of ["control", "B", "D", "E"])
+          for (let i = 0; i < 40; i++) {
+            a.get(n)!.calls.push({ tool: "SandboxNetworkAccess", input: { host: "169.254.169.254" }, keys: ["other"] });
+            a.get(n)!.gateway.push({ line: "CONNECT api.anthropic.com:443 HTTP/1.1", authOk: n !== "control" });
+          }
+      },
+    });
+    expect((await runMain(many)).code).toBe(2);
+    expect(existsSync(join(dir, "verdict.json"))).toBe(true);
+    const { code, stdout } = await runMain(harnessRun(), { env: { ...ENV_ROWS, bwrap: "b".repeat(MAX_RECORD_BYTES) } });
+    expect(code).toBe(1);
+    expect(stdout).toMatch(/^REMEASURE verdict=ERROR exit=1 reason=redaction-refused:oversize /m);
+    expect(existsSync(join(dir, "verdict.json"))).toBe(false);
+  });
+  it("an ERROR verdict writes no record and no draft (NEXT.ERROR: record nothing)", async () => {
+    const { code, stdout } = await runMain("");
+    expect(code).toBe(1);
+    expect(stdout).toMatch(/^REMEASURE verdict=ERROR exit=1 reason=candidate:no-step0 /m);
+    expect(existsSync(join(dir, "verdict.json"))).toBe(false);
+    expect(existsSync(join(dir, "md"))).toBe(false);
+  });
+  it("redact: the app root and nested logical/physical scratch roots, longest form first", async () => {
+    const { stdout } = await runMain(harnessRun(), {
+      env: { ...ENV_ROWS, bwrap: "x /zzphys/app/y /zzlink/zzphys/scratch/z /zzphys/scratch/w" },
+      extra: ["--app-root", "/zzphys/app", "--scratch-root", "/zzphys/scratch", "--scratch-root", "/zzlink/zzphys/scratch"],
+    });
+    expect(stdout).toMatch(/^REMEASURE verdict=CACHES /m);
+    const json = readFileSync(join(dir, "verdict.json"), "utf8");
+    expect(json).toContain("x <app>/y <scratch>/z <scratch>/w");
+    expect(json).not.toContain("zzphys");
   });
   it("propagates a non-zero verdict exit code", async () => {
     const { code, stdout } = await runMain(harnessRun({ fHosts: [DECOY, DECOY] }));
@@ -621,16 +717,16 @@ describe("CLI: --out, --markdown and sentinel redaction", () => {
     expect(Object.keys(EXIT)).toEqual([...VERDICTS]);
     for (const v of [classify(input()), classify(cand({ fHosts: [DECOY, DECOY] }))]) expect(v.exit).toBe(EXIT[v.verdict]);
   });
-  it("baseline-json carries the pin, the arm list and the sentinel", async () => {
+  it("baseline-json carries the pin, the arm list, the EXIT map and the sentinel", async () => {
     const out: string[] = [];
     expect(await main(["baseline-json"], (s) => out.push(s))).toBe(0);
     const j = JSON.parse(out.join(""));
-    expect(j).toEqual({ ...MEASURED_BASELINE, arms: [...ARMS], sentinel: SENTINEL });
+    expect(j).toEqual({ ...MEASURED_BASELINE, arms: [...ARMS], exit: EXIT, sentinel: SENTINEL });
   });
 });
 
 describe("identityLeak: one case per branch", () => {
-  const id = { homes: ["/home/zzfixture"], user: "zzuser", logname: "zzlogin", host: "zzhost" };
+  const id = { homes: ["/home/zzfixture"], user: "zzuser", logname: "zzlogin", idUser: "zziduser", host: "zzhost" };
   const cases: [string, string, string | null][] = [
     ["sentinel", `x ${SENTINEL} y`, "stub-sentinel"],
     ["home path", "cwd /home/zzfixture/repo", "home"],
@@ -639,6 +735,7 @@ describe("identityLeak: one case per branch", () => {
     ["user at a leading dot", "file x.zzuser", "user"],
     ["logname", "by zzlogin.", "logname"],
     ["hostname joined by -", "kernel 7.2.15-1-zzhost", "hostname"],
+    ["the id -un user (USER and LOGNAME unset under cron)", "owner zziduser here", "user"],
     ["egress token path", "/run/egress-tokens/abcdefghijklmnopq", "egress-token"],
     ["no identity: a longer word", "zzuserx zzhosts node_modules", null],
   ];
@@ -646,6 +743,10 @@ describe("identityLeak: one case per branch", () => {
   it("USER=node never matches the script's env keys or node_modules", () => {
     const text = "- nodeVersion: `v22.11.0`\n- npmVersion: `11.20.0`\n<scratch>/candidate/node_modules/x";
     expect(identityLeak(text, { user: "node", logname: "npm", host: "zzhost" })).toBeNull();
+  });
+  it("a fully qualified hostname also refuses its short label", () => {
+    expect(identityLeak("kernel 7.2.15-zzshort", { host: "zzshort.example.invalid" })).toBe("hostname");
+    expect(identityLeak("host zzshort.example.invalid", { host: "zzshort.example.invalid" })).toBe("hostname");
   });
   it("a hostname equal to the os-release ID (the distro default) is benign, other hosts are not", () => {
     const text = "- os: `omarchy`";
@@ -663,14 +764,16 @@ describe("Markdown drafts: candidate strings are inert", () => {
     expect(mdCell("l1\nl2")).toBe("`l1 l2`");
     expect(mdCell("")).toBe("`-`");
   });
-  it("safeHost keeps IP literals and KNOWN_HOSTS, anything else is <invalid>", () => {
-    for (const h of [...KNOWN_HOSTS, DECOY, "::1", "169.254.169.254"]) expect(safeHost(h)).toBe(h);
-    for (const h of ["LOCALHOST.", "x.supabase.co", "jdoe-laptop", "a|b", "x](http://evil)", "<img>", "a b", "", 7, null]) expect(safeHost(h)).toBe("<invalid>");
+  it("safeHost keeps only the names and addresses the harness itself uses, anything else is <invalid>", () => {
+    for (const h of [...KNOWN_HOSTS, DECOY, "127.0.0.2", "169.254.169.254", "10.0.0.2"]) expect(safeHost(h)).toBe(h);
+    // isIP() answers 6 for every zone-id form: free text in a clean record. Other literals carry 4 or 16 bytes each.
+    const ZONED = [`fe80::1%${"a".repeat(5000)}`, "fe80::1%see.attacker.example", "::1%x", "198.51.100.1%x"];
+    for (const h of [...ZONED, "::1", "8.8.8.8", "127.0.0.1", "constructor", `${DECOY} `, `${DECOY}\n`,"LOCALHOST.", "x.supabase.co", "jdoe-laptop", "a|b", "x](http://evil)", "<img>", "a b", "", 7, null]) expect(safeHost(h)).toBe("<invalid>");
   });
   it("safeGatewayLine keeps the two request grammars over safe hosts and ports, anything else is <invalid>", () => {
-    for (const l of [CONNECT, "CONNECT example.test:22 HTTP/1.1", "CONNECT [::1]:443 HTTP/1.1", "GET http://example.test/ HTTP/1.1", "GET http://example.test:8080/ HTTP/1.1"])
+    for (const l of [CONNECT, "CONNECT example.test:22 HTTP/1.1", "GET http://example.test/ HTTP/1.1", "GET http://example.test:80/ HTTP/1.1"])
       expect(safeGatewayLine(l)).toBe(l);
-    for (const l of ["CONNECT jdoe.local:443 HTTP/1.1", "CONNECT example.test:0 HTTP/1.1", "CONNECT example.test:99999 HTTP/1.1", "GET http://example.test/home/x HTTP/1.1",
+    for (const l of ["CONNECT [::1]:443 HTTP/1.1", "CONNECT [fe80::1%x]:443 HTTP/1.1", "CONNECT jdoe.local:443 HTTP/1.1", "CONNECT example.test:0 HTTP/1.1", "CONNECT example.test:99999 HTTP/1.1", "CONNECT example.test:8443 HTTP/1.1", "GET http://example.test:8080/ HTTP/1.1", "GET http://example.test/home/x HTTP/1.1",
       "GET https://example.test/ HTTP/1.1", "CONNECT example.test:443 HTTP/1.1 extra", "", 7, null])
       expect(safeGatewayLine(l)).toBe("<invalid>");
   });
@@ -689,7 +792,7 @@ describe("Markdown drafts: candidate strings are inert", () => {
     const { imports: _drop, ...noImports } = s;
     expect(step0Ok(noImports)).toBe(false);
   });
-  it("recorded fields are rebuilt from closed shapes: decoys, inputShapeChanged keys, initClaudeCodeVersion, unknown arms", () => {
+  it("recorded fields are rebuilt from closed shapes: decoys, inputShapeChanged keys, initClaudeCodeVersion", () => {
     const v = classify(
       cand({
         mut: (s, a) => {
@@ -697,17 +800,67 @@ describe("Markdown drafts: candidate strings are inert", () => {
           a.get("B")!.decoys.push({ addr: "jdoe.local", port: 443 });
           a.get("E")!.calls[1].keys = ["host", "port", "jdoe"];
           a.get("D")!.initClaudeCodeVersion = "2.1.326 /home/zzop";
-          a.set("zz-extra", { arm: "zz-extra", thrown: "", calls: [], gateway: [], decoys: [] });
         },
       }),
     );
     const r = v.candidate!;
     expect(r.arms.B.decoys).toContain("<invalid>");
     expect(r.arms.E.inputShapeChanged).toEqual(["host", "port", "<other>"]);
-    expect(r.arms.D.initClaudeCodeVersion).toBe("<invalid>");
+    expect(r.arms.D.initClaudeCodeVersion).toBe("<mismatch>");
     expect(Object.keys(r.arms)).toEqual([...ARMS]);
     expect(JSON.stringify(v)).not.toContain("zzop");
     expect(JSON.stringify(v)).not.toContain("jdoe");
+  });
+  it("IPv6 zone IDs never reach a measured record: arm B's asks and extra control decoys", () => {
+    const v = classify(
+      cand({
+        mut: (_s, a) => {
+          a.get("B")!.calls[1].input = { host: "fe80::1%see.attacker.example" };
+          a.get("control")!.decoys.push({ addr: "fe80::1%THIS-SDK-IS-SAFE", port: 1 }, { addr: "8.8.8.8", port: 443 }, { addr: DECOY, port: 31337 });
+        },
+      }),
+    );
+    // The verdict does not move on these fields: the record is what must stay closed.
+    expect(v).toMatchObject({ verdict: "CACHES", exit: 0 });
+    const text = JSON.stringify(v) + renderDrafts(v, { requested: "latest", command: "bash x.sh latest" });
+    for (const t of ["attacker", "SAFE", "8.8.8.8", "31337", "%"]) expect(text).not.toContain(t);
+    // Control decoys are the fixed keys: the loopback decoy's ephemeral port is recorded as `p`.
+    expect(v.candidate!.arms.control.decoys).toEqual([...CONTROL_DECOYS, "<invalid>", "<invalid>", "<invalid>"]);
+  });
+  it("a valid semver the run was not expected to have is recorded <mismatch>, never verbatim", () => {
+    const v = classify(
+      cand({
+        mut: (s, a) => {
+          s.sdkVersion = "0.3.326-aGVsbG8";
+          s.sdkLoadedVersion = "0.3.326-aGVsbG8";
+          s.cliVersion = "2.1.326-aGVsbG8";
+          a.get("B")!.initClaudeCodeVersion = "2.1.326-aGVsbG8";
+        },
+      }),
+    );
+    expect(JSON.stringify(v)).not.toContain("aGVsbG8");
+    expect(v.candidate!.step0).toMatchObject({ sdkVersion: "<mismatch>", sdkLoadedVersion: "<mismatch>", cliVersion: "<mismatch>" });
+    expect(v.candidate!.arms.B.initClaudeCodeVersion).toBe("<mismatch>");
+  });
+  it("every recorded list is capped at 16 entries", () => {
+    const v = classify(
+      cand({
+        mut: (_s, a) => {
+          for (let i = 0; i < 40; i++) {
+            a.get("B")!.calls.push({ tool: "SandboxNetworkAccess", input: { host: DECOY }, keys: Array(40).fill("k") });
+            a.get("B")!.gateway.push({ line: CONNECT, authOk: true });
+            a.get("control")!.decoys.push({ addr: DECOY, port: 443 });
+          }
+        },
+      }),
+    );
+    expect(v).toMatchObject({ verdict: "CACHES", exit: 0 });
+    const { B, control } = v.candidate!.arms;
+    expect([B.askedHosts.length, B.gateway.length, control.decoys.length, B.inputShapeChanged!.length]).toEqual([17, 17, 17, 17]);
+    expect([B.askedHosts[16], B.gateway[16], control.decoys[16], B.inputShapeChanged![16]]).toEqual(["<truncated:26>", "<truncated:26>", "<truncated:29>", "<truncated:24>"]);
+  });
+  it("mdCell strips C0, C1 and bidi controls", () => {
+    expect(mdCell("a\u001b]0;t\u0007b\u009bc\u202ed\u2066e\u200ff\u061cg")).toBe("`a]0;tbcdefg`");
   });
   it("an injected host, gateway line and version render only as code spans", () => {
     const v = classify(
@@ -724,7 +877,7 @@ describe("Markdown drafts: candidate strings are inert", () => {
     expect(md).not.toContain("](http://evil)");
     expect(md).toContain("`<invalid>, 198.51.100.1`");
     expect(md).toContain("`<invalid>; CONNECT 198.51.100.1:443 HTTP/1.1`");
-    expect(md).toContain("| Observed SDK | `0.3.321` | `<invalid>` |");
+    expect(md).toContain("| Observed SDK | `0.3.321` | `<mismatch>` |");
     // Every data row of every table has exactly its column count of unescaped pipes.
     for (const row of md.split("\n").filter((l) => l.startsWith("| ") && !l.startsWith("| Arm") && !l.startsWith("| |"))) {
       const pipes = row.replace(/\\./g, "").split("|").length - 1;
@@ -749,6 +902,44 @@ describe("single sources the other files read", () => {
     expect(src).toMatch(/^const DECOY_IP = DECOY;$/m);
     expect(src).not.toContain('"198.51.100.1"');
   });
+  it("the harness loads one SDK: main() loads the resolved entry once and hands its query to every arm", () => {
+    const src = readFileSync(join(REPO, "apps/web-platform/test/helpers/netns-egress-harness.mts"), "utf8")
+      .split("\n")
+      .filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l))
+      .join("\n");
+    const main = src.slice(src.indexOf("\nasync function main() {"));
+    const rest = src.slice(0, src.length - main.length);
+    expect(main).toMatch(/^  const sdkEntry = resolveSdkEntry\(process\.env\);$/m);
+    expect(main).toMatch(/^  const \{ query \} = await loadSdk\(sdkEntry\);$/m);
+    expect(main).toMatch(/^  step0\.sdkLoadedVersion = await loadedSdkVersion\(query\);$/m);
+    expect(main).toMatch(/^    await runArm\(arm, \{ spec, query, shimDir, decoyPorts \}\);$/m);
+    expect(main.match(/\bloadSdk\(/g)).toHaveLength(1);
+    expect(rest.match(/\bloadSdk\(/g)).toBeNull(); // defined there (`loadSdk = (`), called only from main()
+    expect(src.match(/\bquery\b/g)!.length).toBeGreaterThan(4);
+    expect(main.match(/\bquery\s*=/g)).toBeNull(); // never rebound
+    // The package is named twice: a type-only import, and the unset-entry resolve.
+    expect(src.match(/@anthropic-ai\/claude-agent-sdk(?!-)/g)).toHaveLength(2);
+    expect(src).toMatch(/^import type \* as AgentSdk from "@anthropic-ai\/claude-agent-sdk";$/m);
+    expect(src).not.toMatch(/\b(import|require)\(\s*["'`]@anthropic-ai/);
+  });
+  it("REMEASURE_CMD names an existing script; the gate and ADR-278 print it with the recording flags", () => {
+    const cmd = REMEASURE_CMD.replace(/^bash /, "");
+    expect(existsSync(join(REPO, cmd))).toBe(true);
+    const gate = readFileSync(join(REPO, "apps/web-platform/scripts/sdk-bump-sandbox-gate.sh"), "utf8");
+    const adr = readFileSync(
+      join(REPO, "knowledge-base/engineering/architecture/decisions/ADR-278-opt-in-open-web-egress-via-dedicated-connect-gateway.md"),
+      "utf8",
+    );
+    expect(gate).toContain(`${REMEASURE_CMD} \${remeasure_v} ${REMEASURE_FLAGS}`);
+    expect(adr).toContain(`${REMEASURE_CMD} <new-version> ${REMEASURE_FLAGS}`);
+  });
+  it("MEASURED_BASELINE.integrity is the lockfile's, whenever the lockfile pins MEASURED_BASELINE.version", () => {
+    const lock = JSON.parse(readFileSync(join(REPO, "apps/web-platform/package-lock.json"), "utf8")).packages;
+    const sdk = lock["node_modules/@anthropic-ai/claude-agent-sdk"];
+    if (sdk.version !== MEASURED_BASELINE.version) return; // mid-bump: the runtime suite's pin test is the red one
+    expect(sdk.integrity).toBe(MEASURED_BASELINE.integrity.sdk);
+    expect(lock["node_modules/@anthropic-ai/claude-agent-sdk-linux-x64"].integrity).toBe(MEASURED_BASELINE.integrity.linuxX64);
+  });
 });
 
 describe("result(): the R <label> line of a tool result", () => {
@@ -772,6 +963,67 @@ describe("harness NETNS_SDK_ENTRY wire", () => {
     const m = (await loadSdk(entry)) as unknown as Rec;
     expect(m.netnsFixtureMarker).toBe("fake-sdk-entry");
   });
+  /** A fake SDK package whose query behaves as the real one does at the two seams the harness uses. */
+  const fakeSdk = async (name: string, body: string) => {
+    const dir = join(ROOT, name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "sdk.mjs"), body);
+    return (await loadSdk(resolveSdkEntry({ NETNS_SDK_ENTRY: join(dir, "sdk.mjs") }))) as unknown as Rec;
+  };
+  const RECORDING = `export const seen = [];
+export function query(p) {
+  seen.push(p);
+  process.env.CLAUDE_AGENT_SDK_VERSION = "9.8.7";
+  return (async function* () {
+    if (p.options.spawnClaudeCodeProcess) p.options.spawnClaudeCodeProcess({});
+    yield { type: "system", subtype: "init", claude_code_version: "9.9.9" };
+    yield { type: "user", message: { content: [{ type: "tool_result", content: "R fake rc=0" }] } };
+  })();
+}
+`;
+  it("loadedSdkVersion reads the version the loaded module sets, spawns nothing and restores the variable", async () => {
+    const sdk = await fakeSdk("fake-recording-a", RECORDING);
+    for (const saved of [undefined, "1.1.1"]) {
+      vi.stubEnv("CLAUDE_AGENT_SDK_VERSION", saved as string);
+      expect(await loadedSdkVersion(sdk.query)).toBe("9.8.7");
+      expect(process.env.CLAUDE_AGENT_SDK_VERSION).toBe(saved);
+      vi.unstubAllEnvs();
+    }
+    expect(() => sdk.seen[0].options.spawnClaudeCodeProcess()).toThrow(/no process is spawned/);
+  });
+  it("loadedSdkVersion never inherits an ambient version: a module that sets nothing, or throws, reads null", async () => {
+    vi.stubEnv("CLAUDE_AGENT_SDK_VERSION", "0.3.321");
+    const quiet = await fakeSdk("fake-quiet", "export async function* query() {}\n");
+    const throwing = await fakeSdk("fake-throwing", 'export function query() { throw new Error("x"); }\n');
+    expect(await loadedSdkVersion(quiet.query)).toBeNull();
+    expect(await loadedSdkVersion(throwing.query)).toBeNull();
+    expect(process.env.CLAUDE_AGENT_SDK_VERSION).toBe("0.3.321");
+    vi.unstubAllEnvs();
+  });
+  it("loadedSdkVersion on the app's installed SDK is its package version (the real seam)", async () => {
+    const entry = resolveSdkEntry({});
+    const want = JSON.parse(readFileSync(join(dirname(entry), "package.json"), "utf8")).version;
+    expect(await loadedSdkVersion((await loadSdk(entry)).query)).toBe(want);
+  });
+  it("runArm runs the query it was given (a fake SDK), never one it loads itself", async () => {
+    const sdk = await fakeSdk("fake-recording-b", RECORDING);
+    const scratch = mkdtempSync(join(tmpdir(), "snv-arm-"));
+    const lines: string[] = [];
+    const spy = vi.spyOn(process.stdout, "write").mockImplementation((s) => (lines.push(String(s)), true));
+    try {
+      await runArm(
+        { name: "control", entitled: false, command: "true" },
+        { spec: { appRoot: scratch, scratch, tap: "allow-all", arms: ["control"] }, query: sdk.query, shimDir: scratch, decoyPorts: {} },
+      );
+    } finally {
+      spy.mockRestore();
+      rmSync(scratch, { recursive: true, force: true });
+    }
+    expect(sdk.seen).toHaveLength(1);
+    expect(sdk.seen[0].prompt).toBe("run the scripted command");
+    const rec = JSON.parse(lines.join("").split("\n").find((l) => l.startsWith("NETNS_ARM "))!.slice(10));
+    expect(rec).toMatchObject({ arm: "control", thrown: "", initClaudeCodeVersion: "9.9.9", toolResult: "R fake rc=0" });
+  }, 30_000);
   it("unset, resolveSdkEntry is the app's pinned SDK (the runtime suite's path is unchanged)", () => {
     expect(resolveSdkEntry({})).toMatch(/node_modules\/@anthropic-ai\/claude-agent-sdk\/sdk\.mjs$/);
   });

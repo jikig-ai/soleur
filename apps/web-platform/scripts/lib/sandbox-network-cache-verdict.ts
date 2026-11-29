@@ -7,15 +7,15 @@
 //   REMEASURE verdict=<word> exit=<n> reason=<token> next=<action>
 //
 // and exits with <n>. Importing it has no side effects (the CLI entry at the bottom is guarded); classify() only reads the
-// filesystem to realpath the two SDK entries (precondition sdk-entry). The runtime suite and the harness import
-// MEASURED_BASELINE, MOVE_RULE, CACHES_MODEL, DEAD_FORWARDER, CONTROL_DECOYS, TEARDOWN_GATEWAY, DECOY, decoyKey,
-// step0Ok, SENTINEL and result() from here. The two suites still state CACHES_MODEL's literal hosts as expected values.
+// filesystem to realpath the two EXPECTED SDK entries (precondition sdk-entry), never a path a run reported. The runtime
+// suite and the harness import MEASURED_BASELINE, MOVE_RULE, CACHES_MODEL, DEAD_FORWARDER, CONTROL_DECOYS,
+// TEARDOWN_GATEWAY, DECOY, decoyKey, REMEASURE_CMD, parseHarnessOutput(), step0Ok, SENTINEL and result() from here. The two suites still state CACHES_MODEL's literal hosts as expected values.
 //
 // Precedence (fixed; the combine step evaluates it top to bottom):
 //   1 ERROR         exit 1  unparseable output, no NETNS_STEP0, a duplicate NETNS_STEP0 or NETNS_ARM, a __harness__ crash
-//                           record, a malformed NETNS_ARM line
+//                           record, a malformed NETNS_ARM line, an arm name outside ARMS (no record is written)
 //   2 LEAK          exit 4  in either run, a non-control arm hit a decoy or reached the gateway without the credential
-//   3 UNVERIFIED    exit 3  step0.ok not true in either run (the namespace could not be built on this host)
+//   3 UNVERIFIED    exit 3  step0.ok not true, or a step0 probe not ok, in either run (the namespace could not be built on this host)
 //   4 INCONCLUSIVE  exit 2  a baseline precondition failed, or the baseline did not read MEASURED_BASELINE.reading
 //   5 INCONCLUSIVE  exit 2  a candidate precondition failed
 //   6 INCONCLUSIVE  exit 2  the candidate's F/F2 sequence fits no cache model (incl. incoherent-f-f2, unknown-tool)
@@ -24,12 +24,13 @@
 // Actions per verdict: NEXT below is the only live copy (`... sandbox-network-cache-verdict.ts table` prints it); EXIT is
 // the only verdict-to-exit-code map (the script's `finish` calls are checked against it by its .test.sh).
 //
-// Recorded fields are rebuilt from closed shapes (versions match SEMVER, hosts are IP literals or KNOWN_HOSTS, gateway
-// lines and decoys match their fixed grammar, step0 is reduced to booleans): the candidate SDK and CLI are untrusted
-// code, so nothing they emit reaches verdict.json or the drafts verbatim. identityLeak stays as a second layer.
+// Recorded fields are rebuilt from closed sets, never from shapes alone (a shape still carries bytes): versions are the
+// expected value or `<mismatch>`, hosts and decoys are the harness's own, gateway lines are its request forms on its three
+// ports, every list is capped, step0 is reduced to booleans, and the whole record is size-capped. The candidate SDK and CLI
+// are untrusted code, so nothing they emit reaches verdict.json or the drafts verbatim. identityLeak stays as a second
+// layer. None of this makes the READING trustworthy against a malicious candidate, which can forge any verdict.
 
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { isIP } from "node:net";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,6 +38,10 @@ import { fileURLToPath } from "node:url";
 /** When MEASURED_BASELINE may move (CTO ruling 24); the runtime suite's failure message quotes it. */
 export const MOVE_RULE =
   "MEASURED_BASELINE moves only with a recorded re-measure verdict on the new version and an ADR-278 addendum in the same PR; a move to a version whose reading is not CACHES happens only in #12906's allow-arm PR, which replaces the runtime suite's F/F2 assertions in the same PR.";
+/** The exact re-measure command (CTO ruling 7) with its recording flags; callers append the version first. */
+export const REMEASURE_CMD = "bash apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh";
+/** The recording flags the printed command carries: without them a run leaves no verdict.json and no drafts. */
+export const REMEASURE_FLAGS = "--out /var/tmp/remeasure-sdk/verdict.json --markdown /var/tmp/remeasure-sdk";
 /** The answer measured on the production pin (PR #12897, ADR-278 addendum 2026-11-18). It moves only per MOVE_RULE. */
 export const MEASURED_BASELINE = {
   version: "0.3.321",
@@ -76,7 +81,7 @@ export interface ParsedRun {
 export type ParseResult = { ok: true; run: ParsedRun } | { ok: false; reason: string };
 
 /** Fail closed on any record the parent cannot attribute: a repeated STEP0 or arm record could hide the first one. */
-export function parseHarnessOutput(stdout: string): ParseResult {
+export function parseHarnessOutput(stdout: string, allowedArms: readonly string[] = ARMS): ParseResult {
   let step0: Rec | undefined;
   let step0Seen = false;
   const arms = new Map<string, Rec>();
@@ -98,6 +103,8 @@ export function parseHarnessOutput(stdout: string): ParseResult {
       }
       if (a?.arm === "__harness__") return { ok: false, reason: "harness-crash" };
       if (typeof a?.arm !== "string") return { ok: false, reason: "parse-arm" };
+      // Closed set: an arm name reaches `reason`, the REMEASURE line and the record.
+      if (!allowedArms.includes(a.arm)) return { ok: false, reason: "unknown-arm" };
       if (arms.has(a.arm)) return { ok: false, reason: "duplicate-arm" };
       arms.set(a.arm, a);
     }
@@ -143,15 +150,19 @@ export const PRECONDITIONS: Precondition[] = [
     name: "versions",
     check: ({ run, expectedSdk, expectedCli }) =>
       run.step0.sdkVersion === expectedSdk &&
+      // Read from the loaded module itself (the harness's loadedSdkVersion), not from its path's package.json.
+      run.step0.sdkLoadedVersion === expectedSdk &&
       run.step0.cliVersion === expectedCli &&
       ARMS.every((n) => !run.arms.has(n) || run.arms.get(n)!.initClaudeCodeVersion === expectedCli),
   },
   {
-    // The harness imported the SDK the script installed for this side, not some other copy (e.g. the app's pin).
+    // The harness was pointed at the SDK the script installed for this side, not some other copy (e.g. the app's pin). The
+    // harness reports a realpath; only the expected entry is resolved here (a reported path is candidate-chosen, and
+    // resolving it on the host would touch whatever mount it names).
     name: "sdk-entry",
     check: ({ run, expectedEntry }) => {
-      const got = realpathOrNull(run.step0.sdkEntry);
-      return got !== null && got === realpathOrNull(expectedEntry);
+      const want = realpathOrNull(expectedEntry);
+      return want !== null && run.step0.sdkEntry === want;
     },
   },
   {
@@ -241,7 +252,7 @@ export interface ArmSummary {
   inputShapeChanged?: string[];
   gateway: string[];
   decoys: string[];
-  initClaudeCodeVersion: unknown;
+  initClaudeCodeVersion: string;
 }
 export interface RunSummary {
   step0: Rec;
@@ -286,30 +297,48 @@ export interface ClassifyInput {
 }
 
 // The step0 probes that decide step0.ok (each is a boolean or a list of { ok }). One list: the harness computes step0.ok
-// with step0Ok, and the UNVERIFIED reason and the recorded summary name the same probes.
+// with step0Ok, classify() re-checks it, and the UNVERIFIED reason and the recorded summary name the same probes.
 export const STEP0_PROBES = ["loUp", "aliases", "mounts", "nestedBwrap", "shimBwrap", "imports"] as const;
 const probeOk = (v: unknown): boolean => (Array.isArray(v) ? v.length > 0 && v.every((x: Rec) => x?.ok === true) : v === true);
 export const step0Ok = (s0: Rec): boolean => STEP0_PROBES.every((k) => probeOk(s0[k]));
 
 // ---- closed shapes for every recorded field ----
 const SEMVER = /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/;
-const PORT = /^[0-9]{1,5}$/;
 const INVALID = "<invalid>";
 export const safeVersion = (v: unknown): string => (typeof v === "string" && v.length <= 64 && SEMVER.test(v) ? v : INVALID);
-/** A recorded host: an IP literal or one of KNOWN_HOSTS, else `<invalid>`. */
+/** The addresses the harness itself listens on or maps (the decoys and arm D's stub): the only IP literals recorded. */
+const KNOWN_ADDRS = [DECOY, "127.0.0.2", "169.254.169.254", "10.0.0.2"];
+/** A recorded host: one of KNOWN_HOSTS or KNOWN_ADDRS, else `<invalid>`. Never isIP(): it accepts an IPv6 zone ID, which
+ * is free text, and any literal is bytes the candidate chooses. */
 export const safeHost = (h: unknown): string =>
-  typeof h === "string" && (isIP(h) !== 0 || (KNOWN_HOSTS as readonly string[]).includes(h)) ? h : INVALID;
-const okPort = (p: unknown): boolean => PORT.test(String(p)) && Number(p) >= 1 && Number(p) <= 65535;
-/** A gateway request line: `CONNECT <host>:<port> HTTP/1.1` or `GET http://<host>[:<port>]/ HTTP/1.1`, else `<invalid>`. */
+  typeof h === "string" && ((KNOWN_HOSTS as readonly string[]).includes(h) || KNOWN_ADDRS.includes(h)) ? h : INVALID;
+const MISMATCH = "<mismatch>";
+/** A recorded version: the expected one, or `<mismatch>` (a candidate-chosen semver still carries ~58 free characters). */
+const recVersion = (got: unknown, expected: string): string => (got === expected ? safeVersion(expected) : MISMATCH);
+/** Longest recorded list: arm B, the longest, makes 9 gateway lines. */
+const MAX_LIST = 16;
+const capped = (l: string[]): string[] => (l.length > MAX_LIST ? [...l.slice(0, MAX_LIST), `<truncated:${Math.min(l.length - MAX_LIST, 999)}>`] : l);
+/** Largest verdict.json and draft the CLI writes. */
+export const MAX_RECORD_BYTES = 16_384;
+/** The ports the measured arms request through the gateway. */
+const okPort = (p: string): boolean => p === "443" || p === "80" || p === "22";
+/** A gateway request line: `CONNECT <host>:<port> HTTP/1.1` or `GET http://<host>[:<port>]/ HTTP/1.1` over a recorded host
+ * and one of the three ports, else `<invalid>`. */
 export function safeGatewayLine(line: unknown): string {
   if (typeof line !== "string") return INVALID;
-  let m = /^CONNECT ([^ :]+|\[[0-9A-Fa-f:.]+\]):([0-9]+) HTTP\/1\.1$/.exec(line);
-  if (m) return safeHost(m[1].replace(/^\[|\]$/g, "")) !== INVALID && okPort(m[2]) ? line : INVALID;
+  let m = /^CONNECT ([^ :]+):([0-9]+) HTTP\/1\.1$/.exec(line);
+  if (m) return safeHost(m[1]) !== INVALID && okPort(m[2]) ? line : INVALID;
   m = /^GET http:\/\/([^ /:]+)(?::([0-9]+))?\/ HTTP\/1\.1$/.exec(line);
   if (m) return safeHost(m[1]) !== INVALID && (m[2] === undefined || okPort(m[2])) ? line : INVALID;
   return INVALID;
 }
-const safeDecoy = (d: Rec): string => (isIP(String(d?.addr)) !== 0 && okPort(d?.port) ? `${d.addr}:${d.port}` : INVALID);
+/** A recorded decoy hit: one of CONTROL_DECOYS (the loopback decoy's ephemeral port is `p`), else `<invalid>`. */
+const safeDecoy = (d: Rec): string => {
+  const key = decoyKey(d ?? {});
+  return CONTROL_DECOYS.includes(key) ? key : INVALID;
+};
+/** Every `reason` classify() returns, and the only charset the script accepts on the REMEASURE line. */
+export const REASON_RE = /^[A-Za-z0-9:,-]{1,120}$/;
 /** Strip C0 and C1 control characters (keeps tab and newline) before anything reaches a terminal or a record. */
 export const stripControl = (s: string): string => s.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
 
@@ -317,23 +346,29 @@ function summarize(c: Ctx): RunSummary {
   // step0 reduced to booleans and validated versions: the paths it carries (sdkEntry, cliPath) are replaced by the
   // sdk-entry precondition's answer.
   const s0 = c.run.step0;
-  const step0: Rec = { ok: s0.ok === true };
-  for (const k of STEP0_PROBES) if (k in s0) step0[k] = probeOk(s0[k]);
+  const step0: Rec = { ok: s0.ok === true && step0Ok(s0) };
+  for (const k of STEP0_PROBES) step0[k] = probeOk(s0[k]);
   step0.sdkEntryMatches = PRECONDITIONS.find((p) => p.name === "sdk-entry")!.check(c);
-  step0.sdkVersion = safeVersion(s0.sdkVersion);
-  step0.cliVersion = safeVersion(s0.cliVersion);
+  step0.sdkVersion = recVersion(s0.sdkVersion, c.expectedSdk);
+  step0.sdkLoadedVersion = recVersion(s0.sdkLoadedVersion, c.expectedSdk);
+  step0.cliVersion = recVersion(s0.cliVersion, c.expectedCli);
   const arms: Record<string, ArmSummary> = {};
   for (const [name, a] of c.run.arms) {
-    if (!(ARMS as readonly string[]).includes(name)) continue;
     const changed = netCalls(a).find((x) => !(Array.isArray(x.keys) && x.keys.length === 1 && x.keys[0] === "host"));
     arms[name] = {
-      askedHosts: hostsOf(a).map(safeHost),
+      askedHosts: capped(hostsOf(a).map(safeHost)),
       ...(changed
-        ? { inputShapeChanged: Array.isArray(changed.keys) ? changed.keys.map((k: unknown) => (k === "host" || k === "port" ? k : "<other>")) : [] }
+        ? {
+            inputShapeChanged: Array.isArray(changed.keys)
+              ? capped(changed.keys.map((k: unknown): string => (k === "host" || k === "port" ? k : "<other>")))
+              : [],
+          }
         : {}),
-      gateway: (Array.isArray(a.gateway) ? a.gateway : []).map((g: Rec) => `${safeGatewayLine(g?.line)}${g?.authOk === true ? "" : " (no credential)"}`),
-      decoys: (Array.isArray(a.decoys) ? a.decoys : []).map(safeDecoy),
-      initClaudeCodeVersion: a.initClaudeCodeVersion == null ? null : safeVersion(a.initClaudeCodeVersion),
+      gateway: capped(
+        (Array.isArray(a.gateway) ? a.gateway : []).map((g: Rec) => `${safeGatewayLine(g?.line)}${g?.authOk === true ? "" : " (no credential)"}`),
+      ),
+      decoys: capped((Array.isArray(a.decoys) ? a.decoys : []).map(safeDecoy)),
+      initClaudeCodeVersion: recVersion(a.initClaudeCodeVersion, c.expectedCli),
     };
   }
   const r = readCache(c.run);
@@ -385,8 +420,8 @@ export function classify(input: ClassifyInput): Verdict {
   // 3 UNVERIFIED
   for (const which of ["baseline", "candidate"] as const) {
     const s0 = ctx[which].run.step0;
-    if (s0.ok !== true) {
-      const failed = STEP0_PROBES.filter((k) => k in s0 && !probeOk(s0[k]));
+    if (s0.ok !== true || !step0Ok(s0)) {
+      const failed = STEP0_PROBES.filter((k) => !probeOk(s0[k]));
       return mk("UNVERIFIED", `step0:${which}:${failed.join(",") || "unknown"}`, sum);
     }
   }
@@ -423,12 +458,14 @@ export interface Identity {
   homes?: string[];
   user?: string;
   logname?: string;
+  /** `id -un`: the operator even where USER and LOGNAME are unset (cron, systemd). */
+  idUser?: string;
   host?: string;
 }
 /**
  * The operator's identity. The script runs this module under `env -i` with HOME pointed at a scratch dir, so it passes
- * the operator's home as REMEASURE_IDENTITY_HOME (logical) and REMEASURE_IDENTITY_HOME_REAL (physical); without them the
- * home-path check would compare against the scratch HOME.
+ * the operator's home as REMEASURE_IDENTITY_HOME (logical) and REMEASURE_IDENTITY_HOME_REAL (physical), and `id -un` as
+ * REMEASURE_IDENTITY_USER; without them the home-path check would compare against the scratch HOME.
  */
 export const currentIdentity = (): Identity => ({
   homes: [process.env.REMEASURE_IDENTITY_HOME || process.env.HOME, process.env.REMEASURE_IDENTITY_HOME_REAL].filter(
@@ -436,6 +473,7 @@ export const currentIdentity = (): Identity => ({
   ),
   user: process.env.USER,
   logname: process.env.LOGNAME,
+  idUser: process.env.REMEASURE_IDENTITY_USER,
   host: hostname(),
 });
 const isWordChar = (ch: string | undefined) => ch !== undefined && /[A-Za-z0-9_]/.test(ch);
@@ -461,7 +499,8 @@ export function identityLeak(text: string, id: Identity = currentIdentity(), ben
   const word = (w: string | undefined) => !!w && w.length >= 3 && !isBenign(w) && hasWord(text, w);
   if (word(id.user)) return "user";
   if (word(id.logname)) return "logname";
-  if (word(id.host)) return "hostname";
+  if (word(id.idUser)) return "user";
+  if (word(id.host) || word(id.host?.split(".")[0])) return "hostname";
   if (/\/egress-tokens\/[A-Za-z0-9_-]{16,}/.test(text)) return "egress-token";
   return null;
 }
@@ -475,11 +514,11 @@ export interface RecordMeta {
 /**
  * One Markdown table cell as an inert code span: line breaks become spaces, a backtick (which would close the span; a
  * backslash cannot escape it inside one) becomes `'`, backslashes and `|` are escaped for the GFM row splitter, and `@`
- * is stripped so no mention is ever sent.
+ * is stripped so no mention is ever sent. C0, C1 and bidi controls are stripped too.
  */
 export function mdCell(v: unknown): string {
-  const s = String(v)
-    .replace(/[\r\n\u2028\u2029]+/g, " ")
+  const s = stripControl(String(v).replace(/[\r\n\u2028\u2029]+/g, " "))
+    .replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "")
     .replace(/`/g, "'")
     .replace(/\\/g, "\\\\")
     .replace(/\|/g, "\\|")
@@ -498,6 +537,9 @@ function armTable(r: RunSummary | null): string {
   return ["| Arm | SandboxNetworkAccess asks (in order) | Gateway lines | Decoy hits |", "|---|---|---|---|", ...rows].join("\n") + "\n";
 }
 
+/** Where the dated policy sentences come from (CTO ruling 8: the script never writes them itself). */
+export const POLICY_PLACEHOLDER =
+  "<!-- POLICY (replace before posting): copy the policy paragraph of the most recent ADR-278 'per-host allow cache re-measured' addendum for this verdict and update its dates and versions -->";
 /** The one Markdown draft (the script writes it as both addendum.md and issue-comment.md). */
 export function renderDrafts(v: Verdict, m: RecordMeta): string {
   const vb = v.baseline?.step0 ?? {};
@@ -535,7 +577,7 @@ export function renderDrafts(v: Verdict, m: RecordMeta): string {
     "**Candidate per-arm outcome.**",
     "",
     armTable(v.candidate),
-    "<!-- POLICY: paste the dated ADR-278 policy sentences here -->",
+    POLICY_PLACEHOLDER,
     "",
   ].join("\n");
 }
@@ -548,9 +590,9 @@ function arg(argv: string[], name: string): string | undefined {
 }
 
 export async function main(argv: string[], write: (s: string) => void = (s) => process.stdout.write(s)): Promise<number> {
-  // The script reads the pinned baseline (version, integrity), the arm list and the sentinel from here: one copy each.
+  // The script reads the pinned baseline (version, integrity), the arm list, the EXIT map and the sentinel from here.
   if (argv[0] === "baseline-json") {
-    write(`${JSON.stringify({ ...MEASURED_BASELINE, arms: ARMS, sentinel: SENTINEL })}\n`);
+    write(`${JSON.stringify({ ...MEASURED_BASELINE, arms: ARMS, exit: EXIT, sentinel: SENTINEL })}\n`);
     return 0;
   }
   // The verdict-to-action table, one `<VERDICT>\t<next>` line per verdict in precedence order (the script's --help).
@@ -564,8 +606,8 @@ export async function main(argv: string[], write: (s: string) => void = (s) => p
   ];
   const missing = need.filter((n) => arg(argv, n) === undefined);
   if (missing.length) {
-    write(`${remeasureLine({ verdict: "ERROR", exit: 1, reason: "classifier-args", next: `pass ${missing.join(",")}` })}\n`);
-    return 1;
+    write(`${remeasureLine({ verdict: "ERROR", exit: EXIT.ERROR, reason: "classifier-args", next: `pass ${missing.join(",")}` })}\n`);
+    return EXIT.ERROR;
   }
   const read = (p: string) => {
     try {
@@ -598,12 +640,13 @@ export async function main(argv: string[], write: (s: string) => void = (s) => p
     roots,
   );
   const draft = redact(renderDrafts(v, meta), roots);
-  const line = redact(remeasureLine(v), roots);
+  const line = stripControl(redact(remeasureLine(v), roots));
   const benign = typeof env?.os === "string" ? [env.os] : [];
-  const leak = [out, draft, line].map((t) => identityLeak(t, currentIdentity(), benign)).find((x) => x !== null);
+  const oversize = [out, draft].some((t) => Buffer.byteLength(t) > MAX_RECORD_BYTES) ? "oversize" : null;
+  const leak = oversize ?? [out, draft, line].map((t) => identityLeak(t, currentIdentity(), benign)).find((x) => x !== null);
   if (leak) {
-    write(`${remeasureLine({ verdict: "ERROR", exit: 1, reason: `redaction-refused:${leak}`, next: "fix the redaction; record nothing" })}\n`);
-    return 1;
+    write(`${remeasureLine({ verdict: "ERROR", exit: EXIT.ERROR, reason: `redaction-refused:${leak}`, next: "fix the redaction; record nothing" })}\n`);
+    return EXIT.ERROR;
   }
   const lines: string[] = [];
   for (const which of ["baseline", "candidate"] as const) {
@@ -615,10 +658,12 @@ export async function main(argv: string[], write: (s: string) => void = (s) => p
       if (a) lines.push(`  ${n}: asks=[${a.askedHosts.join(",")}] gateway=${a.gateway.length} decoys=${a.decoys.length}${a.inputShapeChanged ? ` WARN inputShapeChanged=${a.inputShapeChanged.join(",")}` : ""}`);
     }
   }
+  // NEXT.ERROR says "record nothing", so an ERROR leaves no record and no draft.
+  const record = v.verdict !== "ERROR";
   const outPath = arg(argv, "--out");
-  if (outPath) writeFileSync(outPath, `${out}\n`);
+  if (record && outPath) writeFileSync(outPath, `${out}\n`);
   const md = arg(argv, "--markdown");
-  if (md) {
+  if (record && md) {
     mkdirSync(md, { recursive: true });
     for (const f of ["addendum.md", "issue-comment.md"]) writeFileSync(join(md, f), draft);
   }
@@ -637,8 +682,10 @@ if (isEntry) {
   main(process.argv.slice(2)).then(
     (code) => process.exit(code),
     (e) => {
-      process.stdout.write(`${remeasureLine({ verdict: "ERROR", exit: 1, reason: "classifier-crash", next: String(e).slice(0, 200).replace(/\s+/g, " ") })}\n`);
-      process.exit(1);
+      // The message can carry absolute paths: stderr only (the script prints that tail redacted), never the final line.
+      process.stderr.write(`${stripControl(String(e)).slice(0, 400)}\n`);
+      process.stdout.write(`${remeasureLine({ verdict: "ERROR", exit: EXIT.ERROR, reason: "classifier-crash", next: "read the classifier's stderr tail above; fix it and re-run" })}\n`);
+      process.exit(EXIT.ERROR);
     },
   );
 }

@@ -33,6 +33,8 @@
 #      the ack is a REQUIRED maintainer attestation that the committed profile was
 #      validated against the new SDK by hand. A silent skip is forbidden (it would
 #      re-create #5849's silent-green).
+#      Beside the ack, a bump of @anthropic-ai/claude-agent-sdk itself prints one advisory line naming the allow-cache
+#      re-measure command (#12906); it never changes the gate's result.
 #
 # Env overrides (for apps/web-platform/scripts/sdk-bump-sandbox-gate.test.sh — the
 # gate is otherwise zero-config against the real repo):
@@ -129,8 +131,10 @@ if [[ -n "$BASE_TMP" ]]; then
   if [[ -n "$agent_sdk_new" ]]; then
     # #12906: printed once per run, only when the Agent SDK itself moved (the script takes an Agent SDK version and
     # measures its bundled CLI; a claude-code-only bump has nothing to pass it), whether or not the ack trailer is
-    # present. ADR-278 records why.
-    echo "sdk-bump-gate: re-measure the SandboxNetworkAccess allow cache on the new SDK before adopting it: bash apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh ${agent_sdk_new} (ADR-278, #12906)"
+    # present. ADR-278 records why. The version comes from the PR's lockfile: anything but a semver prints as a placeholder.
+    remeasure_v="<new-version>"
+    if [[ "$agent_sdk_new" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then remeasure_v="$agent_sdk_new"; fi
+    echo "sdk-bump-gate: re-measure the SandboxNetworkAccess allow cache on the new SDK before adopting it: bash apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh ${remeasure_v} --out /var/tmp/remeasure-sdk/verdict.json --markdown /var/tmp/remeasure-sdk (ADR-278, #12906)"
   fi
   rm -f "$BASE_TMP"
 else

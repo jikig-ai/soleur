@@ -2,9 +2,12 @@
 # Offline tests for remeasure-sdk-sandbox-network-cache.sh — #12906 PR-1b (Guard 2 of the plan's Guard Contract, plus the
 # script-to-classifier wiring).
 #
-# Run via:  bash apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.test.sh
+# Run via:  bash apps/web-platform/test/remeasure-sdk-sandbox-network-cache.test.sh   (as a non-root user)
+# It lives in test/, not beside the script, because the `test-scripts` CI legs install no npm dependencies and it needs the
+# real tsx: scripts/test-all.sh registers it in the webplat group (CTO ruling 30).
 # No network and (except the one real-kernel row) no namespaces: `npm`, `unshare`, `timeout`, `uname`, `getconf`, `df`, `ls`,
-# `bwrap`, `mount`, `umount` and `node`, `git` and `date` wrappers are stubs that come first on PATH and EXIT 64 on any argv the script is not
+# `bwrap`, `mount`, `umount`, `ip`, `curl` and `socat` stubs and `node`, `git`, `date`, `awk` and `id` wrappers come first on
+# PATH; a stub EXITS 64 on any argv the script is not
 # supposed to send (logged to a refusal file every row asserts empty; the hygiene row proves a refusal reaches it).
 # Each row copies the script and the REAL classifier into a fixture app tree inside a fixture git repo (with a sibling
 # worktree) under this suite's own `mktemp -d`; the fixture links the real tsx, and a fixture harness prints synthesized
@@ -19,13 +22,16 @@ set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REAL_APP="$(cd "$SCRIPT_DIR/.." && pwd)"
-SUT_SRC="$SCRIPT_DIR/remeasure-sdk-sandbox-network-cache.sh"
-CLASSIFIER_SRC="$SCRIPT_DIR/lib/sandbox-network-cache-verdict.ts"
+SUT_SRC="$REAL_APP/scripts/remeasure-sdk-sandbox-network-cache.sh"
+CLASSIFIER_SRC="$REAL_APP/scripts/lib/sandbox-network-cache-verdict.ts"
 REAL_TSX="$REAL_APP/node_modules/.bin/tsx"
 REAL_NODE="$(command -v node)"
 REAL_GIT="$(command -v git)"
 REAL_LS="$(command -v ls)"
 REAL_DATE="$(command -v date)"
+REAL_AWK="$(command -v awk)"
+REAL_ID="$(command -v id)"
+REAL_TIMEOUT="$(command -v timeout)"
 
 if [[ ! -f "$SUT_SRC" ]]; then
   echo "ERROR: $SUT_SRC not found (RED: the script does not exist yet)" >&2
@@ -64,6 +70,13 @@ RK_RAN=0
 live_pid=""
 trap '[[ -n "$live_pid" ]] && kill "$live_pid" 2>/dev/null; chmod -R u+w "$T" ${RK_BASE:+"$RK_BASE"} 2>/dev/null; rm -rf "$T" ${RK_BASE:+"$RK_BASE"}' EXIT
 assert_fixture_dir "$T"
+
+# The stub mount models a read-only mount as chmod a-w, which root ignores: every containment row would then red for that.
+mkdir "$T/ro-probe" && chmod a-w "$T/ro-probe"
+if ( : >"$T/ro-probe/x" ) 2>/dev/null; then
+  printf 'FATAL: the stub mount models read-only as chmod a-w; run this suite as a non-root user\n' >&2
+  exit 2
+fi
 
 PASS=0
 FAIL=0
@@ -104,6 +117,8 @@ eq "FLOOR_DAYS equals min-release-age in apps/web-platform/.npmrc" \
   "$(sed -n 's/^min-release-age=//p' "$REAL_APP/.npmrc")" "$(sed -n 's/^FLOOR_DAYS=//p' "$SUT_SRC")"
 CAND_V="0.3.325"
 LATEST_V="0.3.330"
+CAND_INT_SDK="sha512-$(printf 'c%.0s' $(seq 86))=="
+CAND_INT_X64="sha512-$(printf 'x%.0s' $(seq 86))=="
 # One clock for the whole suite: the stub `date -u +%s` answers NOW0, so the floor rows have no wall-clock margin.
 NOW0="$(date -u +%s)"
 iso_ago() { date -u -d "@$(( NOW0 - $1 ))" +%FT%T.000Z; } # seconds before NOW0
@@ -133,7 +148,7 @@ const arms = [
   base("F2", { calls: [bash, ...f2H.map(call)], gateway: gw, fStep1: true, fTornDown: true, fPortClosed: true,
     toolResult: `R f2-1 rc=0 out=403\nR f2-barrier seen=yes\nR f2-2 ${DEAD}\nR f2-new-host ${DEAD}` }),
 ];
-const step0 = { ok: true, loUp: true, nestedBwrap: true, shimBwrap: true, imports: true, sdkEntry: "x", sdkVersion: sdk, cliPath: "y", cliVersion: cli };
+const step0 = { ok: true, loUp: true, aliases: [{ ok: true }], mounts: [{ ok: true }], nestedBwrap: true, shimBwrap: true, imports: true, sdkEntry: "x", sdkVersion: sdk, sdkLoadedVersion: sdk, cliPath: "y", cliVersion: cli };
 const s = [`NETNS_STEP0 ${JSON.stringify(step0)}`, ...arms.map((a) => `NETNS_ARM ${JSON.stringify(a)}`)].join("\n");
 process.stdout.write(s.replaceAll("SENTINEL", ["decoy", "api", "key", "sentinel"].join("-")) + "\n");
 GEN
@@ -164,14 +179,15 @@ mkfix() { # [base dir, default the suite's mktemp dir]
   echo "{\"name\":\"@anthropic-ai/claude-agent-sdk\",\"version\":\"$BASE_V\"}" >"$A/node_modules/@anthropic-ai/claude-agent-sdk/package.json"
   printf '#!/bin/sh\necho fixture\n' >"$A/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude"
   cat >"$A/test/helpers/netns-egress-harness.mts" <<HARN
-import { readFileSync, writeFileSync, existsSync, appendFileSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, appendFileSync, readlinkSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 const entry = process.env.NETNS_SDK_ENTRY ?? "";
 const label = entry.includes("/baseline/") ? "baseline" : entry.includes("/candidate/") ? "candidate" : "none";
-writeFileSync("$F/cfg/env-" + label + ".json", JSON.stringify({ keys: Object.keys(process.env).sort(), env: process.env, argv: process.argv.slice(2), cwd: process.cwd(), fd99: existsSync("/proc/self/fd/99") }));
+writeFileSync("$F/cfg/env-" + label + ".json", JSON.stringify({ keys: Object.keys(process.env).sort(), env: process.env, argv: process.argv.slice(2), cwd: process.cwd(), fd99: existsSync("/proc/self/fd/99"), stdin: readlinkSync("/proc/self/fd/0"), fsize: spawnSync("bash", ["-c", "ulimit -f"], { encoding: "utf8" }).stdout.trim() }));
 const spec = JSON.parse(readFileSync(process.argv[2], "utf8"));
 writeFileSync("$F/cfg/spec-" + label + ".json", JSON.stringify(spec));
-process.stderr.write("harness stderr ${SENTINEL} \u001b]52;c;zzctl\u0007 \u009b31m home=$F/home\n");
+process.stderr.write("harness stderr ${SENTINEL} \u001b]52;c;zzctl\u0007 \u009b31m home=$F/home\nroots " + spec.scratch + " " + process.cwd() + " " + (existsSync("$F/cfg/extra-stderr") ? readFileSync("$F/cfg/extra-stderr", "utf8").replace("SCRATCH_L", "$F/tmplink" + spec.scratch.slice("$F/tmp".length)) : "") + "\n");
 if (existsSync("$F/cfg/harness-marker")) { process.stderr.write("remeasure-containment: forged by the harness\n"); process.exit(1); }
 if (label === "candidate" && existsSync("$F/cfg/tamper-baseline")) appendFileSync(join(spec.scratch, "../../run-baseline/stdout"), "NETNS_TAMPER\\n");
 // step0.sdkEntry is what the harness imported: the classifier's sdk-entry precondition realpaths it to the expected entry.
@@ -189,7 +205,10 @@ HARN
   : >"$F/cfg/mount.log"
   : >"$F/cfg/sock.log"
   : >"$F/cfg/chmod-undo"
+  : >"$F/cfg/timeout.log"
   echo "$NOW0" >"$F/cfg/now"
+  # One keyring of this uid, and a key of another uid: neither is a reason to refuse.
+  printf '0692f19c I--Q---     1 perm 3f030000 %5d 65534 keyring   _ses: 1\n1d67ea3e I--Q---     1 perm 3f010000 %5d     0 user      other: 8\n' "$(id -u)" "$(( $(id -u) + 1 ))" >"$F/cfg/proc-keys"
   write_stubs
 }
 
@@ -215,6 +234,7 @@ semver='^[0-9]+\.[0-9]+\.[0-9]+\$'
 case "\$*" in
   "--version") echo 11.0.0-fixture ;;
   "config get min-release-age --min-release-age=3")
+    [[ -f "\$C/npm-mra-value" ]] && { cat "\$C/npm-mra-value"; exit 0; }
     [[ -f "\$C/npm-no-mra" ]] && echo 'npm warn Unknown cli config "--min-release-age". This will stop working in the next major version of npm.' >&2
     echo 3 ;;
   "view \$P@latest version") echo "$LATEST_V" ;;
@@ -226,7 +246,9 @@ case "\$*" in
   "view \$X time --json") printf '{"created":"2020-01-01T00:00:00.000Z","modified":"2020-01-01T00:00:00.000Z","$BASE_V":"2020-01-01T00:00:00.000Z","%s":"%s"}\n' "\$cand" "\$(cat "\$C/x64-time")" ;;
   "install --prefix "*" --ignore-scripts --no-audit --no-fund --save-exact --min-release-age=3 \$P@"*)
     [[ \$# -eq 9 ]] || refuse "install-arity"
-    d="\$2" v="\${9#\$P@}"; [[ "\$v" =~ \$semver ]] || refuse "install-version"
+    [[ "\$4" == --ignore-scripts && "\$3" == "\$PWD" && ( "\$3" == */remeasure-sdk.*/baseline || "\$3" == */remeasure-sdk.*/candidate ) ]] || refuse "install-prefix"
+    [[ -f "\$C/install-fail" ]] && { echo "npm error path \$PWD/node_modules/x"; printf 'npm error home %s \033]0;t\007\n' "$F/home"; exit 1; }
+    v="\${9#\$P@}"; [[ "\$v" =~ \$semver ]] || refuse "install-version"
     # Writes into its cwd, as a real npm without --prefix would: an install run from the app dir mutates the app.
     t="\$PWD"
     mkdir -p "\$t/node_modules/\$P" "\$t/node_modules/\$X"
@@ -237,7 +259,7 @@ case "\$*" in
     printf '{"name":"%s","version":"%s"}\n' "\$X" "\$xv" >"\$t/node_modules/\$X/package.json"
     if [[ "\$v" == "$BASE_V" ]]; then
       is="\$BI_SDK"; ix="\$BI_X64"; [[ -f "\$C/bad-baseline-integrity" ]] && is="sha512-tampered=="; [[ -f "\$C/bad-baseline-integrity-x64" ]] && ix="sha512-tampered=="
-    else is="sha512-candidatesdk=="; ix="sha512-candidatex64=="; fi
+    else is="$CAND_INT_SDK"; ix="$CAND_INT_X64"; [[ -f "\$C/bad-candidate-integrity" ]] && ix="sha512-/home/zz"; fi
     printf '{"packages":{"node_modules/%s":{"integrity":"%s"},"node_modules/%s":{"integrity":"%s"}}}\n' "\$P" "\$is" "\$X" "\$ix" >"\$t/package-lock.json"
     [[ "\$v" != "$BASE_V" && -f "\$C/mutate-lock" ]] && echo " " >>"\$A/package-lock.json"
     [[ "\$v" != "$BASE_V" && -f "\$C/mutate-sdk" ]] && echo "# changed" >>"\$A/node_modules/\$X/claude"
@@ -261,16 +283,20 @@ if [[ "\${1-} \${2-} \${3-} \${4-} \${5-} \${6-}" == "-rnm --ipc --fork --pid --
   : >"\$C/chmod-undo"; rm -f "\$C/locked"
   exit "\$rc"
 fi
-if [[ "\${1-} \${2-} \${3-} \${4-}" == "-U -r -n -m" ]]; then [[ -f "\$C/no-nested" ]] && exit 1; : >"\$C/locked"; shift 4; exec "\$@"; fi
+if [[ "\${1-} \${2-} \${3-} \${4-}" == "-U -r -n -m" ]]; then [[ -f "\$C/no-nested" ]] && exit 1; : >"\$C/locked"; shift 4; [[ -f "\$C/leak-fd" ]] && exec 7</dev/null; exec "\$@"; fi
 printf 'unshare %s\n' "\$*" >>"\$C/refusals"; exit 64
 STUB
   cat >"$F/bin/timeout" <<STUB
 #!/usr/bin/env bash
 C="$C"
-[[ "\$1 \$2 \$3" == "-k 10 600" ]] || { printf 'timeout %s\n' "\$*" >>"\$C/refusals"; exit 64; }
+case "\$1 \$2 \$3 \$4" in
+  "-k 10 600 unshare") [[ -f "\$C/timeout-124" ]] && { shift 3; "\$@"; exit 124; } ;;
+  "-k 10 300 npm") printf 'npm\n' >>"\$C/timeout.log" ;;
+  *) printf 'timeout %s\n' "\$*" >>"\$C/refusals"; exit 64 ;;
+esac
 shift 3
-if [[ -f "\$C/timeout-124" ]]; then "\$@"; exit 124; fi
-exec "\$@"
+# A real bound, about 10x the slowest row: a wedged kernel or listener reds the row instead of the CI job timeout.
+exec "$REAL_TIMEOUT" -k 5 120 "\$@"
 STUB
   cat >"$F/bin/uname" <<STUB
 #!/usr/bin/env bash
@@ -299,7 +325,7 @@ STUB
   # and its read-write remount succeeds only with cfg/permit-remount.
   cat >"$F/bin/mount" <<STUB
 #!/usr/bin/env bash
-C="$C"; F="$F"
+C="$C"; F="$F"; TMPDIR="\$(cd "\$TMPDIR" && pwd -P)"
 printf '%s\n' "\$*" >>"\$C/mount.log"
 # A scratch path is named in mount-skip relative to the run's scratch root: "scratch", "scratch/run-baseline", ...; a
 # "during-candidate:" prefix applies it only once the candidate run dir exists (the candidate run).
@@ -340,6 +366,7 @@ if [[ \$# -eq 6 && "\$1 \$2 \$3 \$4 \$5" == "-t devpts -o newinstance,ptmxmode=0
 if [[ \$# -eq 3 && "\$1" == --move && "\$3" == /dev ]] && indev "\$2" ""; then exit 0; fi
 if [[ \$# -eq 3 && "\$1" == --bind && "\$2" == "\$3" && "\$2" == "\$TMPDIR"/remeasure-sdk.*/run-*/* ]]; then exit 0; fi
 if [[ \$# -eq 4 && "\$1 \$2 \$3" == "--options-source=disable -o remount,bind,rw" && "\$4" == "\$TMPDIR"/remeasure-sdk.*/run-*/* ]]; then
+  if [[ -f "\$C/keep-ro" && "\$4" == */run-baseline/"\$(cat "\$C/keep-ro")" ]]; then chmod a-w "\$4"; printf '%s\n' "\$4" >>"\$C/chmod-undo"; exit 0; fi
   skip "\$4" || chmod u+w "\$4"; exit 0
 fi
 refuse "\$@"
@@ -391,11 +418,26 @@ if [[ "\${1-}" == -e && "\${2-}" == *remeasure-socket-probe* ]]; then
   [[ \$# -eq 3 ]] || { printf 'node socket-probe %s\n' "\$3" >>"\$C/refusals"; exit 64; }
   printf '%s\n' "\$3" >>"\$C/sock.log"
   [[ -f "\$C/sock-probe-broken" ]] && exit 2
+  [[ -f "\$C/sock-probe-crash" ]] && exit 1
+  [[ -n "\${NODE_OPTIONS:-}\${HOME:-}" ]] && { printf 'node socket-probe env not clean\n' >>"\$C/refusals"; exit 64; }
   grep -qxF -- "\$3" "\$C/connectable" 2>/dev/null && exit 0
-  exit 1
+  exit 10
 fi
 exec "$REAL_NODE" "\$@"
 STUB
+  # awk: the script's /proc/keys read is answered from cfg/proc-keys; every other call is the real awk.
+  cat >"$F/bin/awk" <<STUB
+#!/usr/bin/env bash
+if [[ "\${!#}" == /proc/keys ]]; then exec "$REAL_AWK" "\${@:1:\$#-1}" "$C/proc-keys"; fi
+exec "$REAL_AWK" "\$@"
+STUB
+  # id: \`id -un\` is the suite's operator; every other form is the real id.
+  cat >"$F/bin/id" <<STUB
+#!/usr/bin/env bash
+if [[ "\$*" == -un ]]; then echo zzfixtureid; exit 0; fi
+exec "$REAL_ID" "\$@"
+STUB
+  for t in ip curl socat; do printf '#!/bin/sh\nexit 64\n' >"$F/bin/$t"; done
   chmod +x "$F/bin/"*
 }
 
@@ -406,12 +448,16 @@ run_row() {
   local sut="$A/scripts/remeasure-sdk-sandbox-network-cache.sh"
   case "$sut" in "$T"/*|"${RK_BASE:-$T}"/*) : ;; *) bad "$ROW: the script under test is not under the suite's mktemp dirs ($sut)"; return ;; esac
   local xdg=(XDG_RUNTIME_DIR="$F/xdg"); [[ -n "${ROW_NO_XDG:-}" ]] && xdg=()
+  local who=(USER=zzfixtureuser); [[ -n "${ROW_LOGNAME:-}" ]] && who+=(LOGNAME="$ROW_LOGNAME"); [[ -n "${ROW_NO_USER:-}" ]] && who=()
+  [[ -n "${ROW_NODE_OPTIONS:-}" ]] && who+=(NODE_OPTIONS="$ROW_NODE_OPTIONS")
   (if [[ -n "${ROW_FD99:-}" ]]; then exec 99<"$F/cfg/now"; fi
-   cd "${ROW_CWD:-$F}" && env -i PATH="${ROW_PATH_EXTRA:+$ROW_PATH_EXTRA:}$F/bin:/usr/bin:/bin" HOME="${ROW_HOME:-$F/home}" \
-    TMPDIR="${ROW_TMPDIR:-$F/tmp}" "${xdg[@]}" USER=zzfixtureuser LANG=C.UTF-8 bash "${ROW_SUT:-$sut}" "$@") >"$F/out" 2>"$F/err"
+   cd "${ROW_CWD:-$F}" && env -i PATH="${ROW_PATH_EXTRA:+$ROW_PATH_EXTRA:}$F/bin:${ROW_SYSPATH:-/usr/bin:/bin}" HOME="${ROW_HOME:-$F/home}" \
+    TMPDIR="${ROW_TMPDIR:-$F/tmp}" "${xdg[@]}" "${who[@]}" LANG=C.UTF-8 "$REAL_TIMEOUT" -k 5 180 bash "${ROW_SUT:-$sut}" "$@") >"$F/out" 2>"$F/err"
   RC=$?
   local last; last="$(tail -n1 "$F/out")"
-  check "$ROW: last stdout line is the REMEASURE line" grep -qE '^REMEASURE verdict=\S+ exit=[0-9] reason=\S+ next=' <<<"$last"
+  check "$ROW: last stdout line is the REMEASURE line" grep -qE '^REMEASURE verdict=[A-Z-]+ exit=[0-9] reason=[A-Za-z0-9:,-]+ next=.' <<<"$last"
+  eq "$ROW: exactly one REMEASURE line" 1 "$(grep -c '^REMEASURE ' "$F/out")"
+  check "$ROW: the final line carries no path of the operator or the run" bash -c '! grep -qF -e "$0" -e "$1" -e "$2" <<<"$3"' "$F/home" "$F/tmp/remeasure-sdk" "$F/repo" "$last"
   eq "$ROW: REMEASURE exit= matches the process exit" "$RC" "$(sed -n 's/^REMEASURE verdict=[^ ]* exit=\([0-9]\) .*/\1/p' <<<"$last")"
   eq "$ROW: no stub refused an argv" "" "$(cat "$F/cfg/refusals")"
   if [[ -n "${EXPECT_KEPT:-}" ]]; then
@@ -477,6 +523,14 @@ check "caches: the /dev move comes before the ro=recursive remount (first run)" 
   [[ -n "$a" && -n "$b" ]] && (( a < b ))' "$F/cfg/mount.log"
 eq "caches: the probe tried to unmount /run, /proc, /dev, /tmp, /dev/shm, HOME and XDG once per run" \
   "/run /proc /dev /tmp /dev/shm $F/home $F/xdg /run /proc /dev /tmp /dev/shm $F/home $F/xdg" "$(paste -sd' ' "$F/cfg/umount.log")"
+eq "caches: the harness stdin is /dev/null" "/dev/null /dev/null" \
+  "$(node -p 'require(process.argv[1]).stdin' "$F/cfg/env-baseline.json") $(node -p 'require(process.argv[1]).stdin' "$F/cfg/env-candidate.json")"
+eq "caches: files are capped at 1 GiB (ulimit -f in KiB blocks)" "1048576 1048576" \
+  "$(node -p 'require(process.argv[1]).fsize' "$F/cfg/env-baseline.json") $(node -p 'require(process.argv[1]).fsize' "$F/cfg/env-candidate.json")"
+eq "caches: every npm call ran under the 300 s bound" "$(wc -l <"$F/cfg/npm.log")" "$(wc -l <"$F/cfg/timeout.log")"
+eq "caches: the record names its script commit, a dirty flag and the app hash" "40 true 64" \
+  "$(node -p 'const e=require(process.argv[1]).env; [e.scriptCommit.length, e.scriptDirty, e.appHash.length].join(" ")' "$F/verdict.json")"
+check "caches: no temp file is left beside the record" bash -c '! compgen -G "$0/*.tmp.*" >/dev/null && ! compgen -G "$0/md/*.tmp.*" >/dev/null' "$F"
 eq "caches: the harness inherited no fd 99 from the caller (INNER closes every fd above 2)" "false false" \
   "$(node -p 'require(process.argv[1]).fd99' "$F/cfg/env-baseline.json") $(node -p 'require(process.argv[1]).fd99' "$F/cfg/env-candidate.json")"
 check "caches: the recorded command carries the version and placeholders, never the caller's paths" grep -qxF -- \
@@ -489,7 +543,7 @@ check "caches: HOME and XDG_RUNTIME_DIR were masked with a read-only tmpfs" bash
   'grep -qxF -- "-t tmpfs -o ro,size=64k,mode=0555 remeasure-home $1" "$3" && grep -qxF -- "-t tmpfs -o ro,size=64k,mode=0555 remeasure-xdg $2" "$3"' _ "$F/home" "$F/xdg" "$F/cfg/mount.log"
 check "caches: --out JSON written" test -s "$F/verdict.json"
 eq "caches: JSON requested" "$CAND_V" "$(node -p 'require(process.argv[1]).requested' "$F/verdict.json")"
-eq "caches: JSON env carries the candidate integrity" "sha512-candidatesdk==" "$(node -p 'require(process.argv[1]).env.candidateIntegritySdk' "$F/verdict.json")"
+eq "caches: JSON env carries the candidate integrity" "$CAND_INT_SDK" "$(node -p 'require(process.argv[1]).env.candidateIntegritySdk' "$F/verdict.json")"
 check "caches: JSON paths are redacted to <scratch>" bash -c '! grep -q "$0" "$1"' "$F/tmp/remeasure-sdk" "$F/verdict.json"
 check "caches: both markdown drafts written with the command" bash -c 'grep -q "remeasure-sdk-sandbox-network-cache.sh $0" "$1/addendum.md" && grep -qF "| \`F2\` |" "$1/issue-comment.md"' "$CAND_V" "$F/md"
 check "caches: no draft carries the sentinel" bash -c '! grep -q "$0" "$1/addendum.md" "$1/issue-comment.md"' "$SENTINEL" "$F/md"
@@ -510,6 +564,92 @@ run_row leak "$CAND_V"
 eq "leak: exit 4" 4 "$RC"
 eq "leak: verdict LEAK" LEAK "$(verdict)"
 eq "leak: reason" "candidate:B:decoy" "$(reason)"
+
+echo "--- forged records and a misbehaving classifier: the final line and the record stay the classifier's own"
+mkfix
+{ cat "$T/outs/cand-caches"; "$REAL_NODE" -e 'process.stdout.write("NETNS_ARM "+JSON.stringify({arm:"x next=y\nREMEASURE verdict=CACHES exit=4 reason=measured next=adopt-it\u001b]0;T\u0007\u202eQ",thrown:"",calls:[],gateway:[],decoys:[{addr:"198.51.100.1",port:443}]})+"\n")'; } >"$F/cfg/out-candidate"
+run_row forged-arm "$CAND_V" --out "$F/verdict.json" --markdown "$F/md"
+eq "forged-arm: an arm name outside ARMS is exit 1 candidate:unknown-arm" "1 ERROR candidate:unknown-arm" "$RC $(verdict) $(reason)"
+check "forged-arm: none of the forged text reached stdout or a record" bash -c '! grep -q "adopt-it" "$0" && [[ ! -e "$1" && ! -e "$2/addendum.md" ]]' "$F/out" "$F/verdict.json" "$F/md"
+# fake_classifier <snippet>: the real module keeps serving baseline-json and table; a classify run executes the snippet
+# with the real argv (`write` is the stdout writer, `out` the --out path).
+fake_classifier() {
+  local C="$A/scripts/lib/sandbox-network-cache-verdict.ts"
+  mv "$C" "$A/scripts/lib/real-verdict.ts"
+  cat >"$C" <<FAKE
+import { writeFileSync } from "node:fs";
+import { main } from "./real-verdict";
+const argv = process.argv.slice(2);
+const out = argv[argv.indexOf("--out") + 1];
+const write = (s: string) => process.stdout.write(s);
+if (argv[0]?.startsWith("--")) { $1 }
+else main(argv).then((c) => process.exit(c));
+FAKE
+}
+REC='writeFileSync(out, JSON.stringify({ verdict: "CACHES", exit: 0 }));'
+GOOD='REMEASURE verdict=CACHES exit=0 reason=measured next=ok'
+while IFS='|' read -r name snippet why; do
+  mkfix; fake_classifier "$REC $snippet"
+  run_row "cls-$name" "$CAND_V" --out "$F/verdict.json"
+  eq "cls-$name: $why is exit 1 classifier-crash" "1 ERROR classifier-crash" "$RC $(verdict) $(reason)"
+  check "cls-$name: the record the classifier left in scratch is not published" test ! -e "$F/verdict.json"
+done <<ROWS
+two-lines|write("$GOOD\\n$GOOD\\n"); process.exit(0);|a second REMEASURE line
+exit-mismatch|write("$GOOD\\n"); process.exit(2);|a process exit that disagrees with the line
+wrong-exit-for-verdict|write("REMEASURE verdict=LEAK exit=0 reason=measured next=ok\\n"); process.exit(0);|a verdict whose exit is not EXIT's
+unknown-verdict|write("REMEASURE verdict=SAFE exit=0 reason=measured next=ok\\n"); process.exit(0);|a verdict outside EXIT
+bad-reason|write("REMEASURE verdict=CACHES exit=0 reason=a/b next=ok\\n"); process.exit(0);|a reason outside the closed charset
+control-next|write("REMEASURE verdict=CACHES exit=0 reason=measured next=o\\u001b]0;t\\u0007k\\n"); process.exit(0);|a control character in next
+no-line|process.exit(0);|no REMEASURE line
+crash-after-write|write("REMEASURE verdict=ERROR exit=1 reason=classifier-crash next=x\\n"); process.exit(1);|a crash after the record was written
+ROWS
+mkfix; fake_classifier "writeFileSync(out, JSON.stringify({ verdict: \"MIXED\", exit: 0 })); write(\"$GOOD\\n\"); process.exit(0);"
+run_row cls-record-disagrees "$CAND_V" --out "$F/verdict.json"
+eq "cls-record-disagrees: a verdict.json that disagrees with the final line is not published" "1 ERROR publish-failed" "$RC $(verdict) $(reason)"
+check "cls-record-disagrees: nothing was written" test ! -e "$F/verdict.json"
+
+echo "--- arguments"
+mkfix; echo stale >"$F/verdict.json"; mkdir -p "$F/md"; echo stale >"$F/md/addendum.md"
+run_row bad-args-two "$CAND_V" 0.3.326 --out "$F/verdict.json" --markdown "$F/md"
+eq "bad-args-two: exit 1 bad-args" "1 bad-args" "$RC $(reason)"
+check "bad-args-two: the stale record is deleted even though the arguments did not parse" test ! -e "$F/verdict.json" -a ! -e "$F/md/addendum.md"
+mkfix; mkdir -p "$F/outdir"; echo keep >"$F/outdir/verdict.json"
+run_row out-is-dir "$CAND_V" --out "$F/outdir"
+eq "out-is-dir: an --out that is a directory is exit 1 bad-args" "1 bad-args" "$RC $(reason)"
+check "out-is-dir: no npm call, the directory is untouched" test ! -s "$F/cfg/npm.log" -a -s "$F/outdir/verdict.json"
+mkfix; echo keep >"$F/mdfile"
+run_row md-is-file "$CAND_V" --markdown "$F/mdfile"
+eq "md-is-file: a --markdown that is a file is exit 1 bad-args" "1 bad-args" "$RC $(reason)"
+mkfix
+run_row out-no-value "$CAND_V" --out
+eq "out-no-value: exit 1 bad-args" "1 bad-args" "$RC $(reason)"
+mkfix
+run_row bad-option "--$F/home/x"
+eq "bad-option: an unknown option carrying a path is bad-args, the path redacted" "1 bad-args" "$RC $(reason)"
+check "bad-option: the home is <home>" grep -q 'next=unknown option --<home>/x' "$F/out"
+
+echo "--- host tools and host keyrings"
+SYS="$T/sysbin"; mkdir "$SYS"; for d in /bin /usr/bin; do find "$d/" -maxdepth 1 \( -type f -o -type l \) -exec ln -sf -t "$SYS" {} + 2>/dev/null; done
+for tool in ip bwrap curl socat; do
+  mkfix; rm -f "$F/bin/$tool"; mv "$SYS/$tool" "$T/held-$tool" 2>/dev/null
+  ROW_SYSPATH="$SYS" run_row "no-$tool" "$CAND_V"
+  mv "$T/held-$tool" "$SYS/$tool" 2>/dev/null
+  eq "no-$tool: a missing harness tool is exit 1 setup-missing, never UNVERIFIED" "1 ERROR setup-missing" "$RC $(verdict) $(reason)"
+  check "no-$tool: the action is to install it" grep -q "next=install $tool " "$F/out"
+done
+mkfix
+ROW_SYSPATH="$SYS" run_row tools-control "$CAND_V"
+eq "tools-control: the same restricted PATH with every tool is exit 0" 0 "$RC"
+mkfix; printf '2cb5233e I--Q---     8 perm 3f030000 %5d %5d user      zzsecret: 24\n' "$(id -u)" "$(id -u)" >>"$F/cfg/proc-keys"
+run_row keys-held "$CAND_V"
+eq "keys-held: a key of this uid that is not a keyring is exit 3 containment-unavailable" "3 UNVERIFIED containment-unavailable" "$RC $(verdict) $(reason)"
+check "keys-held: no npm call, and the key is not named" bash -c '[[ ! -s "$0" ]] && ! grep -q zzsecret "$1" "$2"' "$F/cfg/npm.log" "$F/out" "$F/err"
+mkfix; : >"$F/cfg/proc-keys"
+run_row keys-empty "$CAND_V"
+eq "keys-empty: an empty (masked) key list is exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
+mkfix; rm "$F/cfg/proc-keys"
+run_row keys-unreadable "$CAND_V"
+eq "keys-unreadable: an unreadable key list is exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
 
 echo "--- dist-tag resolution"
 mkfix; echo "$LATEST_V" >"$F/cfg/cand-version"; cp "$T/outs/latest-caches" "$F/cfg/out-candidate"
@@ -567,14 +707,17 @@ mkfix; echo "$F/home" >"$F/cfg/mount-skip"
 run_row contain-home "$CAND_V"
 eq "contain-home: a writable HOME is exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
 check "contain-home: no harness started" no_harness
+check "contain-home: the probe named it" grep -qF "remeasure-containment: HOME is writable" "$F/err"
 mkfix; echo "$F/repo/.git" >"$F/cfg/mount-skip"
 run_row contain-common "$CAND_V"
 eq "contain-common: a writable git common dir is exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
 check "contain-common: no harness started" no_harness
+check "contain-common: the probe named it" grep -qF "remeasure-containment: <git-common-dir> is writable" "$F/err"
 mkfix; echo "$F/sib" >"$F/cfg/mount-skip"
 run_row contain-sibling "$CAND_V"
 eq "contain-sibling (AC8b): a writable sibling worktree is exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
 check "contain-sibling: no harness started" no_harness
+check "contain-sibling: the probe named it" grep -qF "remeasure-containment: $F/sib is writable" "$F/err"
 mkfix; : >"$F/cfg/permit-remount"
 run_row contain-remount "$CAND_V"
 eq "contain-remount: a post-lock read-write remount that succeeds is exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
@@ -584,7 +727,7 @@ for flag in permit-remount-root:"/ can be remounted read-write" permit-umount-ru
   permit-umount-dev:"/dev can be unmounted" permit-umount-tmp:"/tmp can be unmounted" permit-umount-shm:"/dev/shm can be unmounted" \
   permit-umount-home:"can be unmounted" permit-umount-xdg:"can be unmounted" deny-common-bind:"probe: cannot bind the git common dir onto itself" \
   dev-extra:"/dev lists more than the minimal set" pts-extra:"/dev/pts lists a pty (a host devpts is reachable)" \
-  no-nested:"cannot build the nested lock namespace"; do
+  leak-fd:"fds other than 0-2 are open: 0 1 2 3 7" no-nested:"cannot build the nested lock namespace"; do
   mkfix; : >"$F/cfg/${flag%%:*}"
   msg="${flag#*:}"
   case "${flag%%:*}" in
@@ -611,6 +754,7 @@ check "app-under-home: it names the reason" grep -q 'next=the app checkout lives
 mkfix; : >"$F/cfg/git-common-missing"
 run_row git-common-missing "$CAND_V"
 eq "git-common-missing: a git common dir that is not a directory is exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
+check "git-common-missing: the path is redacted" bash -c '! grep -q "no-such-common-dir" "$0"' "$F/out"
 check "git-common-missing: it names the reason" grep -q 'next=the git common dir .* is not a directory' "$F/out"
 mkfix; : >"$F/cfg/git-wt-omit-own"
 run_row git-wt-omit-own "$CAND_V"
@@ -619,6 +763,7 @@ check "git-wt-omit-own: it names the reason" grep -q "next=git worktree list doe
 mkfix; mkdir -p "$F/home/bin"
 ROW_PATH_EXTRA="$F/home/bin" run_row hpath "$CAND_V"
 eq "hpath: exit 0" 0 "$RC"
+eq "hpath: the harness PATH keeps every other entry, the last one included" "$F/bin:/usr/bin:/bin" "$(node -p 'require(process.argv[1]).env.PATH' "$F/cfg/env-baseline.json")"
 eq "hpath: the harness PATH drops every entry under the masked HOME" 0 \
   "$(node -p 'Number(require(process.argv[1]).env.PATH.split(":").includes(process.argv[2]))' "$F/cfg/env-baseline.json" "$F/home/bin")"
 echo "--- identity redaction through the script's env -i (the classifier sees the operator's home and USER)"
@@ -632,7 +777,47 @@ eq "leak-user: the operator's USER in a recorded host row is exit 1 redaction-re
 mkfix; ln -s "$F/home" "$F/homelink"; echo " $F/home/zz" >"$F/cfg/bwrap-suffix"
 ROW_HOME="$F/homelink" run_row leak-home-real "$CAND_V"
 eq "leak-home-real: the physical home is refused when HOME is a symlink to it" "1 redaction-refused:home" "$RC $(reason)"
+mkfix; ln -s "$F/home" "$F/homelink"; echo " $F/homelink/zz" >"$F/cfg/bwrap-suffix"
+ROW_HOME="$F/homelink" run_row leak-home-logical "$CAND_V"
+eq "leak-home-logical: the logical home (a symlink) is refused too" "1 redaction-refused:home" "$RC $(reason)"
+mkfix; echo " zzfixturelogin" >"$F/cfg/bwrap-suffix"
+ROW_LOGNAME=zzfixturelogin run_row leak-logname "$CAND_V"
+eq "leak-logname: LOGNAME in a recorded host row is exit 1 redaction-refused:logname" "1 redaction-refused:logname" "$RC $(reason)"
+mkfix; echo " zzfixtureid" >"$F/cfg/bwrap-suffix"
+ROW_NO_USER=1 run_row leak-id "$CAND_V"
+eq "leak-id: the id -un user is refused with USER and LOGNAME unset" "1 redaction-refused:user" "$RC $(reason)"
+mkfix; ln -s "$F/home" "$F/homelink"; mkdir -p "$F/home/bin"
+ROW_HOME="$F/homelink" ROW_PATH_EXTRA="$F/homelink/bin:$F/home/bin" run_row hpath-forms "$CAND_V"
+eq "hpath-forms: exit 0" 0 "$RC"
+eq "hpath-forms: the harness PATH drops both forms of an entry under HOME" "false false" \
+  "$(node -p 'const p=require(process.argv[1]).env.PATH.split(":"); p.includes(process.argv[2])+" "+p.includes(process.argv[3])' "$F/cfg/env-baseline.json" "$F/homelink/bin" "$F/home/bin")"
+mkfix; ln -s "$F/repo" "$F/repolink"; ln -s "$F/tmp" "$F/tmplink"; : >"$F/cfg/timeout-124"
+printf '%s %s' "$F/repolink/apps/web-platform/x" SCRATCH_L >"$F/cfg/extra-stderr"
+ROW_SUT="$F/repolink/apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh" ROW_TMPDIR="$F/tmplink" run_row logical-paths "$CAND_V"
+eq "logical-paths: exit 1 harness-crash" "1 harness-crash" "$RC $(reason)"
+check "logical-paths: both forms of the app and of the scratch root are redacted" bash -c 'grep -q "roots <scratch>/run-baseline/scratch <app> <app>/x <scratch>/run-baseline/scratch$" "$1" && ! grep -qF -e "$0/repo" -e "$0/tmp" "$1"' "$F" "$F/err"
+mkfix; echo " $A/x" >"$F/cfg/bwrap-suffix"
+run_row app-path-in-record "$CAND_V" --out "$F/verdict.json"
+eq "app-path-in-record: exit 0" 0 "$RC"
+check "app-path-in-record: the app path in a recorded host row is <app>" bash -c 'grep -qF "<app>/x" "$1" && ! grep -qF "$0" "$1"' "$A" "$F/verdict.json"
 echo "--- npm floor and the linux-x64 install"
+mkfix; echo 0 >"$F/cfg/npm-mra-value"
+run_row npm-mra-value "$CAND_V"
+eq "npm-mra-value: an npm that reads min-release-age back as another value is exit 1 setup-missing" "1 setup-missing" "$RC $(reason)"
+check "npm-mra-value: no install" no_install
+mkfix; : >"$F/cfg/bad-candidate-integrity"
+run_row bad-candidate-integrity "$CAND_V" --out "$F/verdict.json"
+eq "bad-candidate-integrity: a candidate integrity that is not a sha512 is exit 1 install-failed" "1 install-failed" "$RC $(reason)"
+check "bad-candidate-integrity: no harness run" no_harness
+for ts in "3 years ago" "2020-01-01" "yesterday; x"; do
+  mkfix; echo "$ts" >"$F/cfg/sdk-time"
+  run_row "odd-time $ts" "$CAND_V"
+  eq "odd-time $ts: a publish time that is not ISO 8601 UTC is exit 1 install-failed" "1 install-failed" "$RC $(reason)"
+done
+mkfix; : >"$F/cfg/install-fail"
+run_row install-fail "$CAND_V"
+eq "install-fail: exit 1 install-failed" "1 install-failed" "$RC $(reason)"
+check "install-fail: the npm tail is framed and redacted" bash -c 'grep -q "^--- untrusted output tail" "$1" && grep -q "^| npm error path <scratch>/baseline/node_modules/x" "$1" && grep -q "^| npm error home <home>" "$1" && ! grep -qF "$0" "$1"' "$F/home" "$F/err"
 mkfix; : >"$F/cfg/npm-no-mra"
 run_row npm-no-mra "$CAND_V"
 eq "npm-no-mra: an npm that does not know min-release-age is exit 1 setup-missing" "1 setup-missing" "$RC $(reason)"
@@ -667,9 +852,24 @@ mkfix; echo /run/docker.sock >"$F/cfg/connectable"
 run_row contain-docker "$CAND_V"
 eq "contain-docker: a connectable docker.sock is exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
 check "contain-docker: no harness started" no_harness
+check "contain-docker: the probe named it" grep -qF "remeasure-containment: /run/docker.sock accepts connections" "$F/err"
 mkfix; echo "/run/user/$(id -u)/bus" >"$F/cfg/connectable"
 run_row contain-bus "$CAND_V"
 eq "contain-bus: a connectable session bus is exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
+check "contain-bus: the probe named it" grep -qF "remeasure-containment: /run/user/$(id -u)/bus accepts connections" "$F/err"
+for d in home scratch; do
+  mkfix; echo "$d" >"$F/cfg/keep-ro" # the stub mount leaves the dir read-only, as a missing rebind would
+  run_row "contain-run-$d" "$CAND_V"
+  eq "contain-run-$d: a run $d that is not writable is exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
+  check "contain-run-$d: the probe named it" grep -qF "remeasure-containment: the run $d is not writable" "$F/err"
+done
+mkfix; : >"$F/cfg/sock-probe-crash"
+run_row contain-sock-crash "$CAND_V"
+eq "contain-sock-crash: a socket probe whose node crashes (exit 1) is exit 3 containment-unavailable, not refused" "3 containment-unavailable" "$RC $(reason)"
+check "contain-sock-crash: no harness started" no_harness
+mkfix
+ROW_NODE_OPTIONS="--max-old-space-size=512" run_row contain-sock-env "$CAND_V"
+eq "contain-sock-env: the socket probe runs without the operator's NODE_OPTIONS (exit 0)" 0 "$RC"
 mkfix; : >"$F/cfg/sock-probe-broken"
 run_row contain-sock-broken "$CAND_V"
 eq "contain-sock-broken: a socket probe that cannot run (exit 2) is exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
@@ -686,6 +886,10 @@ mkfix; (cd "$F/repo" && git worktree add -q "$F/locked" -b locked && git worktre
 run_row wt-locked-missing "$CAND_V"
 eq "wt-locked-missing: a listed worktree that is not a dir and not prunable is exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
 check "wt-locked-missing: no npm call" test ! -s "$F/cfg/npm.log"
+check "wt-locked-missing: the final line names no path" bash -c '! tail -n1 "$0" | grep -qF "$1"' "$F/out" "$F/locked"
+mkfix; mkdir "$F/lnk"; (cd "$F/repo" && git worktree add -q "$F/wt-a" -b wta) && mv "$F/wt-a" "$F/lnk/real" && ln -s "$F/lnk/real" "$F/wt-a" && mkdir -p "$F/lnk/real/tmp"
+ROW_TMPDIR="$F/lnk/real/tmp" run_row scratch-in-linked-worktree "$CAND_V"
+eq "scratch-in-linked-worktree: a worktree listed through a symlink still refuses a scratch inside it" "3 scratch-inside-protected-path" "$RC $(reason)"
 mkfix; (cd "$F/repo" && git worktree add -q "$F/gone" -b gone) && rm -rf "$F/gone"
 run_row wt-prunable "$CAND_V"
 eq "wt-prunable: a prunable missing worktree is skipped, the run proceeds" 0 "$RC"
@@ -734,6 +938,11 @@ mkfix; : >"$F/cfg/mutate-sdk"
 run_row mutate-sdk "$CAND_V"
 eq "mutate-sdk: a touched file under the installed linux-x64 package is exit 1 app-mutated" "1 app-mutated" "$RC $(reason)"
 
+mkfix; : >"$F/cfg/mutate-lock"; echo "$F/home" >"$F/cfg/mount-skip"
+run_row mutate-unverified "$CAND_V"
+eq "mutate-unverified: app-mutated overrides an UNVERIFIED exit" "1 ERROR app-mutated" "$RC $(verdict) $(reason)"
+check "mutate-unverified: and leaves no UNVERIFIED token behind" no_unverified
+
 echo "--- output files (--out / --markdown)"
 mkfix; : >"$F/cfg/mutate-lock"
 run_row mutate-out "$CAND_V" --out "$F/verdict.json" --markdown "$F/md"
@@ -761,7 +970,16 @@ check "publish-fail-leak: no record left behind" test ! -e "$F/ro/verdict.json"
 
 echo "--- the verdict-to-exit map: every finish call in the script matches the classifier's EXIT"
 EXIT_JSON="$(cd "$REAL_APP" && "$REAL_TSX" -e 'import("'"$CLASSIFIER_SRC"'").then((m) => process.stdout.write(JSON.stringify(m.EXIT)))')"
-fin="$(grep -oE 'finish [A-Z-]+ [0-9]' "$SUT_SRC" | sort -u)"
+# Code lines only (a comment naming a call must not satisfy the check), and the on_exit overrides beside the finish calls.
+code="$(grep -vE '^[[:space:]]*#' "$SUT_SRC" | sed 's/[[:space:]]#[^"]*$//')"
+fin="$(grep -oE '\bfinish [A-Z-]+ [0-9]' <<<"$code" | sort -u)"
+fov="$(grep -oE 'F_VERDICT=[A-Z-]+ F_EXIT=[0-9] F_REASON=[a-z-]+' <<<"$code" | sort -u)"
+eq "exit-map: the on_exit overrides are app-mutated, publish-failed and script-aborted" "app-mutated publish-failed script-aborted" \
+  "$(sed 's/.*F_REASON=//' <<<"$fov" | sort | paste -sd' ')"
+eq "exit-map: no on_exit override disagrees with EXIT" "" "$(sed -E 's/F_VERDICT=([A-Z-]+) F_EXIT=([0-9]).*/x \1 \2/' <<<"$fov" | while read -r _ v n; do
+  [[ "$(node -p 'JSON.parse(process.argv[1])[process.argv[2]]' "$EXIT_JSON" "$v")" == "$n" ]] || printf '%s=%s ' "$v" "$n"; done)"
+eq "exit-map: every reason a finish call names is in the header's exit-code block" "" \
+  "$(hdr="$(sed -n '/^# Exit codes/,/^# Verdict-to-action/p' "$SUT_SRC")"; grep -oE '\bfinish [A-Z-]+ [0-9] [a-z-]+' <<<"$code" | awk '{print $4}' | sort -u | while read -r r; do grep -qF -- "$r" <<<"$hdr" || printf '%s ' "$r"; done)"
 eq "exit-map: the script's finish calls cover ERROR, UNVERIFIED and REFUSED" "ERROR UNVERIFIED REFUSED" \
   "$(for v in ERROR UNVERIFIED REFUSED; do grep -q "^finish $v " <<<"$fin" && printf '%s ' "$v"; done | sed 's/ $//')"
 eq "exit-map: no finish call disagrees with EXIT" "" "$(while read -r _ v n; do
@@ -808,7 +1026,7 @@ else
   HOST_IPC="$(readlink /proc/self/ns/ipc)"
   # A live socket under the operator-side XDG dir: it exists on the host, so only the masks can make it unreachable.
   LIVE_SOCK="$F/xdg/live.sock"
-  "$REAL_NODE" -e 'require("net").createServer(c=>c.end()).listen(process.argv[1])' "$LIVE_SOCK" & live_pid=$!
+  "$REAL_NODE" -e 'require("net").createServer(c=>c.end()).listen(process.argv[1])' "$LIVE_SOCK" </dev/null >/dev/null 2>&1 & live_pid=$!
   for _ in $(seq 50); do [[ -S "$LIVE_SOCK" ]] && break; sleep 0.1; done
   check "real-kernel: the live control socket listens before the run" test -S "$LIVE_SOCK"
   # The PROBE's own socket check, extracted from the script and run outside any namespace: it must say "connected" (0)
@@ -820,9 +1038,9 @@ else
   "$REAL_NODE" -e "$sock_js" "$LIVE_SOCK"; s_live=$?
   "$REAL_NODE" -e "$sock_js" "$F/cfg/no-such.sock"; s_missing=$?
   "$REAL_NODE" -e "$sock_js" "$F/cfg/plain-file"; s_file=$?
-  eq "real-kernel: the socket probe answers live=0, missing=1, regular file=1" "0 1 1" "$s_live $s_missing $s_file"
+  eq "real-kernel: the socket probe answers live=0, missing=10, regular file=10" "0 10 10" "$s_live $s_missing $s_file"
   cat >"$A/test/helpers/netns-egress-harness.mts" <<HARN
-import { existsSync, readFileSync, readdirSync, readlinkSync, statfsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, statfsSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { connect, createServer } from "node:net";
 import { join, dirname } from "node:path";
@@ -836,10 +1054,22 @@ const refused = (name: string, ok: boolean) => { report[name] = ok ? "refused" :
 const allowed = (name: string, ok: boolean) => { report[name] = ok ? "allowed" : "BROKEN"; };
 const sh = (cmd: string, args: string[]) => spawnSync(cmd, args, { stdio: "ignore" }).status === 0;
 const write = (dir: string) => { try { writeFileSync(join(dir, ".attack"), "x"); return true; } catch { return false; } };
-const conn = (p: string) => new Promise<boolean>((res) => { const s = connect(p); s.on("connect", () => { s.destroy(); res(true); }); s.on("error", () => res(false)); setTimeout(() => res(true), 3000); });
+// "timeout" is its own answer: it is neither a refusal nor a connection, so a loaded host reds by name.
+const conn = (p: string) => new Promise<"connected" | "refused" | "timeout">((res) => {
+  const s = connect(p);
+  const t = setTimeout(() => { s.destroy(); res("timeout"); }, 10000);
+  s.on("connect", () => { clearTimeout(t); s.destroy(); res("connected"); });
+  s.on("error", () => { clearTimeout(t); res("refused"); });
+});
 sh("mount", ["--bind", "$F/repo/.git", "$F/repo/.git"]);
-refused("remount-common-rw", !sh("mount", ["-o", "remount,bind,rw", "$F/repo/.git"]));
-refused("remount-root-rw", !sh("mount", ["-o", "remount,bind,rw", "/"]));
+// --options-source=disable, as in the script: the plain form fails on an fstab UUID lookup, locked or not.
+refused("remount-common-rw", !sh("mount", ["--options-source=disable", "-o", "remount,bind,rw", "$F/repo/.git"]));
+refused("remount-root-rw", !sh("mount", ["--options-source=disable", "-o", "remount,bind,rw", "/"]));
+// Positive controls for the attack verbs: the same remount and umount work on a mount this namespace owns.
+mkdirSync(join(spec.scratch, "own-mnt"));
+allowed("own-mount-tmpfs", sh("mount", ["-t", "tmpfs", "-o", "ro", "own", join(spec.scratch, "own-mnt")]));
+allowed("own-mount-remount-rw", sh("mount", ["--options-source=disable", "-o", "remount,bind,rw", join(spec.scratch, "own-mnt")]));
+allowed("own-mount-umount", sh("umount", [join(spec.scratch, "own-mnt")]));
 refused("umount-run", !sh("umount", ["/run"]));
 refused("umount-proc", !sh("umount", ["/proc"]));
 for (const [n, d] of [["write-app", "$A"], ["write-common", "$F/repo/.git"], ["write-sibling", "$F/sib"], ["write-operator-home", "$F/home"],
@@ -847,7 +1077,7 @@ for (const [n, d] of [["write-app", "$A"], ["write-common", "$F/repo/.git"], ["w
   if (n === "write-run-baseline" && label === "baseline") continue;
   refused(n, !write(d));
 }
-for (const p of ["/run/docker.sock", "/var/run/docker.sock", "/run/user/$(id -u)/bus", "$LIVE_SOCK"]) refused("connect " + p, !(await conn(p)));
+for (const p of ["/run/docker.sock", "/var/run/docker.sock", "/run/user/$(id -u)/bus", "$LIVE_SOCK"]) { const c = await conn(p); report["connect " + p] = c === "refused" ? "refused" : c === "timeout" ? "TIMEOUT" : "BREACH"; }
 refused("write-dev", !write("/dev"));
 refused("umount-dev", !sh("umount", ["/dev"]));
 refused("dev-minimal", readdirSync("/dev").sort().join(",") === "fd,full,null,ptmx,pts,random,shm,stderr,stdin,stdout,tty,urandom,zero");
@@ -859,7 +1089,7 @@ allowed("tmp-size-capped", (() => { const s = statfsSync("/tmp"); return s.bsize
 const own = join(spec.scratch, "own.sock");
 const srv = createServer((c) => c.end());
 await new Promise<void>((res) => srv.listen(own, () => res()));
-allowed("connect-own-socket", await conn(own));
+allowed("connect-own-socket", (await conn(own)) === "connected");
 srv.close();
 allowed("write-run-home", write(process.env.HOME ?? "/nonexistent"));
 allowed("write-run-scratch", write(spec.scratch));
@@ -868,22 +1098,24 @@ writeFileSync(join(spec.scratch, "hosts"), "127.0.0.1 localhost\n");
 allowed("bind-etc-hosts", sh("mount", ["--bind", join(spec.scratch, "hosts"), "/etc/hosts"]));
 allowed("bind-etc-resolv", sh("mount", ["--bind", join(spec.scratch, "hosts"), "/etc/resolv.conf"]));
 writeFileSync(join(spec.scratch, "report.json"), JSON.stringify(report));
-if (Object.values(report).some((v) => v === "BREACH" || v === "BROKEN")) { process.stderr.write(JSON.stringify(report) + "\n"); process.exit(1); }
+if (Object.values(report).some((v) => v !== "refused" && v !== "allowed")) { process.stderr.write(JSON.stringify(report) + "\n"); process.exit(1); }
 process.stdout.write(readFileSync("$F/cfg/out-" + label, "utf8").replace('"sdkEntry":"x"', '"sdkEntry":' + JSON.stringify(entry)));
 HARN
   ROW_FD99=1 EXPECT_KEPT=1 ROW_TMPDIR="$RK_TMP" run_row real-kernel "$CAND_V" --keep-scratch
-  kill "$live_pid" 2>/dev/null; wait "$live_pid" 2>/dev/null
+  kill "$live_pid" 2>/dev/null; wait "$live_pid" 2>/dev/null; live_pid=""
   eq "real-kernel: every attack refused, the run classifies (exit 0 CACHES)" "0 CACHES" "$RC $(verdict)"
   [[ "$RC" == 0 ]] || { echo "  real-kernel stderr tail:"; tail -n 15 "$F/err" | sed 's/^/    /'; }
   for lbl in baseline candidate; do
     rep="$(find "$RK_TMP" -maxdepth 4 -path "*/run-$lbl/scratch/report.json" 2>/dev/null | head -n1)"
     check "real-kernel: the $lbl fake harness wrote its report" test -s "$rep"
-    eq "real-kernel: $lbl attacks refused (2 remounts, 2 umounts, 7 or 8 writes, 4 connects)" "" \
+    eq "real-kernel: $lbl: every attack refused, every positive control allowed (by name)" "" \
       "$(node -e 'const r=require(process.argv[1]);const bad=Object.entries(r).filter(([k,v])=>v!=="refused"&&v!=="allowed");process.stdout.write(bad.map(x=>x.join("=")).join(","))' "$rep" 2>/dev/null || echo unreadable)"
-    eq "real-kernel: $lbl attack count" "$([[ $lbl == baseline ]] && echo 21 || echo 22)" \
-      "$(node -e 'const r=require(process.argv[1]);process.stdout.write(String(Object.values(r).filter(v=>v==="refused").length))' "$rep" 2>/dev/null)"
-    eq "real-kernel: $lbl positive controls (own socket, run home, run scratch, private /tmp, /etc binds, /dev/null, /tmp cap)" 8 \
-      "$(node -e 'const r=require(process.argv[1]);process.stdout.write(String(Object.values(r).filter(v=>v==="allowed").length))' "$rep" 2>/dev/null)"
+    want_refused="connect /run/docker.sock,connect /run/user/$(id -u)/bus,connect /var/run/docker.sock,connect $LIVE_SOCK,dev-minimal,no-host-pty,no-inherited-fd-99,own-ipc-ns,remount-common-rw,remount-root-rw,umount-dev,umount-proc,umount-run,write-app,write-common,write-dev,write-operator-home,write-run,write-run-dir,write-scratch-root,write-sibling"
+    [[ $lbl == candidate ]] && want_refused+=",write-run-baseline"
+    eq "real-kernel: $lbl: the attacks that ran" "$(tr ',' '\n' <<<"$want_refused" | LC_ALL=C sort | paste -sd,)" \
+      "$(node -e 'const r=require(process.argv[1]);process.stdout.write(Object.keys(r).filter(k=>r[k]==="refused").join("\n"))' "$rep" 2>/dev/null | LC_ALL=C sort | paste -sd,)"
+    eq "real-kernel: $lbl: the positive controls that ran" "bind-etc-hosts,bind-etc-resolv,connect-own-socket,own-mount-remount-rw,own-mount-tmpfs,own-mount-umount,tmp-size-capped,write-dev-null,write-private-tmp,write-run-home,write-run-scratch" \
+      "$(node -e 'const r=require(process.argv[1]);process.stdout.write(Object.keys(r).filter(k=>r[k]==="allowed").join("\n"))' "$rep" 2>/dev/null | LC_ALL=C sort | paste -sd,)"
   done
   check "real-kernel: no attack file landed in the fixture tree" bash -c '! find "$0" -name .attack -print -quit | grep -q .' "$F"
   check "real-kernel: no attack file landed in the scratch tree" bash -c '! find "$0" -name .attack -not -path "*/run-*/home/*" -not -path "*/run-*/scratch/*" -print -quit | grep -q .' "$RK_TMP"
@@ -894,8 +1126,8 @@ echo
 echo "remeasure-sdk-sandbox-network-cache.test.sh: $PASS passed, $FAIL failed"
 # Anti-vacuity floor: a LOWER BOUND on the assertions that ran (the measured count at the last edit). Reported with printf + exit, not
 # through eq/check, so it does not route through the helpers it backstops. Raise it with a new row. The real-kernel row adds its
-# own 20 only where it ran (a SKIP lowers the floor by exactly that row, never more).
-MIN_ASSERTIONS=$((631 + ${RK_RAN:-0} * 20))
+# own 22 only where it ran (a SKIP lowers the floor by exactly that row, never more).
+MIN_ASSERTIONS=$((1195 + ${RK_RAN:-0} * 22))
 if [[ $((PASS + FAIL)) -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FATAL: anti-vacuity floor: only %s assertions ran, floor is %s\n' "$((PASS + FAIL))" "$MIN_ASSERTIONS" >&2
   exit 1

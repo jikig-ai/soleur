@@ -53,7 +53,7 @@ The work splits into two stages with different start conditions (CTO items 1 and
 
 CTO item 21 replaced the earlier "stay draft and end with a resume prompt" rule: this PR merges with an interim measurement, labelled as such, and the 0.3.328 run is tracked in a follow-up issue filed before merge. No UNVERIFIED token is recorded for the floor, because the harness can run here.
 
-**Status, 2026-11-26.** Superseded for the Measure stage: the interim 0.3.325 run is not cited (CTO item 25), and this PR now records the 0.3.328 run itself, made after the floor passed; #12977 is closed by it. See the note after item 26 in `knowledge-base/project/specs/feat-one-shot-12906-sdk-allow-cache-remeasure/decision-challenges.md`. The table above and AC8 below are kept as planned.
+**Status, 2026-11-26.** Superseded for the Measure stage: the interim 0.3.325 run is not cited (CTO item 25), and this PR now records the 0.3.328 run itself, made after the floor passed; #12977 is closed by it. *(2026-11-29: the records are the 0.3.328 and 0.3.332 runs of that day, CTO item 33; the offline suite moved to `apps/web-platform/test/`, CTO item 30.)* See the note after the Decision Classes table (after item 35) in `knowledge-base/project/specs/feat-one-shot-12906-sdk-allow-cache-remeasure/decision-challenges.md`. The table above and AC8 below are kept as planned.
 
 ## Research Insights
 
@@ -355,9 +355,9 @@ Write the failing tests first in each phase (`cq-write-failing-tests-before`).
 
 **Phase 5 — Measure (CTO item 21).**
 
-5a (this PR, after #12897 merges and the branch is rebased): run the script once against the newest version past the floor, 0.3.326 if the run starts at or after 2026-11-19T18:44:37Z, otherwise 0.3.325. The script's own floor check decides; there is no override. The addendum and #12906 comment label it "interim version, not 0.3.328" and say: "0.3.328 measurement pending the ADR-191 release-age floor, not before 2026-11-21T23:14Z, tracked in #<follow-up>". An interim RE-ASKS-AFTER-TEARDOWN or MIXED verdict is already a #12906 trigger; an interim LEAK takes the LEAK path. In the steps below read `0.3.328` as the interim version for 5a.
+5a *(superseded 2026-11-26; see the status note)* (this PR, after #12897 merges and the branch is rebased): run the script once against the newest version past the floor, 0.3.326 if the run starts at or after 2026-11-19T18:44:37Z, otherwise 0.3.325. The script's own floor check decides; there is no override. The addendum and #12906 comment label it "interim version, not 0.3.328" and say: "0.3.328 measurement pending the ADR-191 release-age floor, not before 2026-11-21T23:14Z, tracked in #<follow-up>". An interim RE-ASKS-AFTER-TEARDOWN or MIXED verdict is already a #12906 trigger; an interim LEAK takes the LEAK path. In the steps below read `0.3.328` as the interim version for 5a.
 
-5b (follow-up issue, filed before merge with `Ref #12906`): the 0.3.328 run, not before 2026-11-21T23:14Z, with the exact command, the 0.3.328 AC8 and the record steps below.
+5b *(superseded 2026-11-26; see the status note)* (follow-up issue, filed before merge with `Ref #12906`): the 0.3.328 run, not before 2026-11-21T23:14Z, with the exact command, the 0.3.328 AC8 and the record steps below.
 
 1. Run `bash apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh <version> --out <scratchpad>/verdict-<version>.json`. Use Monitor with an until-loop, or a run_in_background launch with its notification. Never poll with sleep (`hr-monitor-not-run-in-background-for-polling`).
 2. Branch on the `verdict=` word of the final `REMEASURE` line. The exit code only cross-checks it, because exit 0 covers three findings. Write the drafts with `--markdown <scratchpad>/records`, then paste the ADR-278 policy sentences into their placeholders:

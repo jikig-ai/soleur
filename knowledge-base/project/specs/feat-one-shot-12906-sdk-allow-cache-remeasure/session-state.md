@@ -25,7 +25,7 @@
 
 - constraint: This is evidence-only, do NOT bump the production SDK pin in this PR, and run the measurement against 0.3.328 installed in an isolated harness directory.
 - constraint: Commit the harness invocation as a reusable script so the next SDK bump can re-run it in one command.
-cto_spawns=1
+cto_spawns=2
 
 ## Measure Phase (resumed 2026-11-26)
 - 0.3.328 measured: `REMEASURE verdict=CACHES exit=0 reason=measured`; ADR-278 Addendum 2026-11-26 written; #12906 commented; #12977 closed.

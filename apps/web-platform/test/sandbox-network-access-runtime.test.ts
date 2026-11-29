@@ -31,7 +31,10 @@ import {
   decoyKey,
   MEASURED_BASELINE,
   MOVE_RULE,
+  REMEASURE_CMD,
+  REMEASURE_FLAGS,
   TEARDOWN_GATEWAY,
+  parseHarnessOutput,
   result,
 } from "@/scripts/lib/sandbox-network-cache-verdict";
 
@@ -44,7 +47,6 @@ const TSX = join(APP_ROOT, "node_modules", ".bin", "tsx");
 // The F/F2 host assertions read CACHES_MODEL (the classifier's invariant CACHES model), guarded by the pinned reading.
 const MEASURED_ON_SDK = MEASURED_BASELINE.version;
 const SEMVER = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
-const REMEASURE_CMD = "bash apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh";
 
 const has = (cmd: string) => spawnSync("sh", ["-c", `command -v ${cmd}`], { stdio: "ignore" }).status === 0;
 const UNSHARE_OK =
@@ -99,13 +101,13 @@ function runHarness(tap: "allow-all" | "production", arms: string[]): { step0: R
       maxBuffer: 64 * 1024 * 1024,
       env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: scratch, LANG: "C.UTF-8", NODE_ENV: "test" },
     });
-    const lines = (r.stdout ?? "").split("\n");
-    const step0Line = lines.find((l) => l.startsWith("NETNS_STEP0 "));
-    if (!step0Line) throw new Error(`harness printed no step-0 record (status ${r.status}):\n${(r.stderr ?? "").slice(-2000)}`);
-    const records = lines.filter((l) => l.startsWith("NETNS_ARM ")).map((l) => JSON.parse(l.slice(10)) as ArmRecord);
-    const crash = records.find((a) => a.arm === "__harness__");
-    if (crash) throw new Error(`harness crashed: ${crash.thrown}`);
-    return { step0: JSON.parse(step0Line.slice(12)), arms: new Map(records.map((a) => [a.arm, a])) };
+    // The classifier's parser (#12906): a duplicate, malformed or unrequested record fails here instead of hiding another.
+    const p = parseHarnessOutput(r.stdout ?? "", arms);
+    if (!p.ok) {
+      const crash = (r.stdout ?? "").split("\n").find((l) => l.startsWith('NETNS_ARM {"arm":"__harness__"'));
+      throw new Error(`harness output: ${p.reason} (status ${r.status})\n${crash ?? ""}\n${(r.stderr ?? "").slice(-2000)}`);
+    }
+    return { step0: p.run.step0, arms: p.run.arms as Map<string, ArmRecord> };
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -140,9 +142,11 @@ describe("installed SDK matches the measured one (CTO T16)", () => {
     const pkg = JSON.parse(readFileSync(join(APP_ROOT, "node_modules", "@anthropic-ai", "claude-agent-sdk", "package.json"), "utf8"));
     expect(
       pkg.version,
-      `The SDK changed: installed ${pkg.version}, measured ${MEASURED_ON_SDK}. Run \`${REMEASURE_CMD} ${pkg.version}\` ` +
+      `The SDK changed: installed ${pkg.version}, measured ${MEASURED_ON_SDK}. Run \`${REMEASURE_CMD} ${pkg.version} ${REMEASURE_FLAGS}\` ` +
         "(it installs both into scratch dirs and measures them side by side) and record the result in ADR-278. " +
-        `MEASURED_BASELINE is in scripts/lib/sandbox-network-cache-verdict.ts. ${MOVE_RULE}`,
+        "MEASURED_BASELINE is in scripts/lib/sandbox-network-cache-verdict.ts: version, reading and integrity move together " +
+        "(integrity is verdict.json's env.candidateIntegritySdk and env.candidateIntegrityLinuxX64, or the bumped package-lock.json). " +
+        MOVE_RULE,
     ).toBe(MEASURED_ON_SDK);
   });
   it("the classifier's CACHES model is the F/F2 sequence measured on 0.3.321 (one literal copy, PR #12897)", () => {
@@ -169,6 +173,7 @@ describe.skipIf(!UNSHARE_OK)("MEASUREMENT: the SDK's routing after an allow (all
     expect(String(run.step0.sdkVersion)).toMatch(SEMVER);
     expect(String(run.step0.cliVersion)).toMatch(SEMVER);
     expect(run.step0.sdkVersion).toBe(MEASURED_ON_SDK);
+    expect(run.step0.sdkLoadedVersion, "the module the harness loaded is not the pinned SDK").toBe(MEASURED_ON_SDK);
     for (const a of run.arms.values()) {
       expect(String(a.initClaudeCodeVersion), `${a.arm}: no system/init claude_code_version`).toMatch(SEMVER);
       expect(a.initClaudeCodeVersion, `${a.arm}: the CLI the SDK spawned is not the one step 0 probed`).toBe(run.step0.cliVersion);
