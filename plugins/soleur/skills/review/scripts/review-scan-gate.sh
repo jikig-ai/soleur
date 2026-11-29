@@ -40,7 +40,7 @@ kind_of() {
     *.sh|*.bash|*.zsh) printf 'shell\n'; return ;;
   esac
   case "$base" in
-    *.py|*.js|*.jsx|*.ts|*.tsx|*.mjs|*.cjs|*.rb|*.go|*.java|*.rs|*.swift|*.kt|*.kts|*.c|*.cc|*.cpp|*.h|*.hpp|*.cs|*.php|*.scala)
+    *.py|*.js|*.jsx|*.ts|*.tsx|*.mjs|*.cjs|*.mts|*.cts|*.rb|*.go|*.java|*.rs|*.swift|*.kt|*.kts|*.c|*.cc|*.cpp|*.h|*.hpp|*.cs|*.php|*.scala)
       printf 'source\n'
       return
       ;;

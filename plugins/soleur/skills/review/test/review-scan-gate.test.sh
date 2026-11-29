@@ -226,6 +226,21 @@ else
   no "lockfile does not increment files (rc=$rc line=$first)"
 fi
 
+# --- TypeScript module extensions (.mts, .cts) are source files ---
+arm="$(new_arm)"
+DIRS+=("$arm")
+write_semgrep "$arm" plural
+printf 'export const n = 1;\n' >"$arm/work/a.mts"
+printf 'export const n = 1;\n' >"$arm/work/b.cts"
+out="$(run_gate "$arm" "$arm/work/a.mts" "$arm/work/b.cts")"
+rc=$?
+first="$(printf '%s\n' "$out" | head -n 1)"
+if [ "$rc" -eq 0 ] && [ "$first" = "SOLEUR_REVIEW_SCAN_GATE ok engine=semgrep files=2 rules=2 findings=0" ]; then
+  ok "mts and cts count as source"
+else
+  no "mts and cts count as source (rc=$rc line=$first)"
+fi
+
 # --- singular summary ---
 arm="$(new_arm)"
 DIRS+=("$arm")
