@@ -1320,6 +1320,7 @@ row('H5 a user-owned mint hold refuses the live old-owner tokens: refuse_ids non
     must(ids.length > 0, `${h.key}: refuse_ids empty`);
     must(!ids.some((i) => pins.includes(i)), `${h.key}: refuse_ids holds a manifest pin`);
     must(ids.every((i) => s2.includes(i)), `${h.key}: refuse_ids holds an id outside section 2`);
+    must(!ids.includes('34acd675') && !ids.includes('9e4ce00e'), `${h.key}: refuse_ids holds a revoked old-owner token`);
   }
 });
 
@@ -1871,6 +1872,7 @@ hold_mut XH2 "refuse_ids removed" 's/,"refuse_ids":\[[^\]]*\]//' H4 'CF_API_TOKE
 hold_mut XH3 "refuse_ids set to the manifest pins" 's/("refuse_ids":)\[[^\]]*\]/$1\[$ENV{HOLD_PINS}\]/' H5 'refuse_ids holds a manifest pin'
 hold_mut XH4 "refuse_ids carries an id outside section 2" 's/("refuse_ids":\[)/$1"0badf00d",/' H5 'refuse_ids holds an id outside section 2'
 hold_mut XH5 "refuse_ids empty" 's/("refuse_ids":)\[[^\]]*\]/$1\[\]/' H5 'refuse_ids empty'
+hold_mut XH43 "refuse_ids carries a revoked old-owner token" 's/("refuse_ids":\[)/$1"34acd675",/' H5 'refuse_ids holds a revoked old-owner token'
 hold_mut XH6 "a mint hold deleted" '$_ = "" if /mint of `CF_API_TOKEN_AUDIT`/' H2 'got 2 lines and 2 objects'
 hold_mut XH7 "a fourth mint hold added" '$_ .= $_ if /mint of `CF_API_TOKEN_AUDIT`/' H2 'got 4 lines and 4 objects'
 hold_mut XH8 "no mint object extracted" 's/p5-mint\.js/p5-other.js/' H2 'got 0 lines and 0 objects'
@@ -1929,8 +1931,8 @@ sink_mut XS2 "sink keeps a partial file on a failed fsync" 'os.unlink(out)' 'pas
 # --- anti-vacuity floor: EXACT counts (reported directly, never through fail()) -----------------
 TOTAL=$((PASS + FAIL))
 SELFTEST_PASSES=1
-EXPECT_FULL=514
-EXPECT_MUTANTS=301
+EXPECT_FULL=516
+EXPECT_MUTANTS=303
 case "$MODE" in full) want_n="$EXPECT_FULL" ;; *) want_n="$EXPECT_MUTANTS" ;; esac
 if [[ $((TOTAL - SELFTEST_PASSES)) -ne "$want_n" ]]; then
   printf '  [FAIL] anti-vacuity floor: %s assertions ran in %s mode, the exact floor is %s\n' "$((TOTAL - SELFTEST_PASSES))" "$MODE" "$want_n" >&2
