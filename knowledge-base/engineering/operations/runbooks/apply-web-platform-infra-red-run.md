@@ -89,7 +89,7 @@ outlasted that budget — re-running once Cloudflare settles is the documented r
 | Symptom | Meaning | What to do instead |
 |---|---|---|
 | The email says the sweep FAILED | A monitor is switched on with nothing feeding it | Pause it in Better Stack **first**. `manual-rerun` cannot re-pause it — `arm_one` no-ops any monitor that is not `paused`. |
-| Until #12931 Phase 3 step 6 is green, any red here | The account migration's [step 6](cloudflare-account-migration.md) is the only dispatch, behind an owner review | Do not press Re-run failed jobs, dispatch `manual-rerun`, or follow the failure email or a delivery-gap alert. Post the run on #12931. |
+| Until #12931 Phase 3 step 6 is green, any red here | The account migration's [step 6](cloudflare-account-migration.md) is the only dispatch, behind an owner review | Do not press Re-run failed jobs, dispatch `manual-rerun`, or follow a delivery-gap alert or the failure email's re-run instructions (still pause heartbeats). Post the run on #12931. |
 | `preflight failure` | The kill switch or the pre-flight check refused | Read the `preflight` job. A re-run repeats the refusal. |
 | Only a `vector.toml` / `journald-soleur.conf` change needs to land | The whole-plan apply is blocked by unrelated drift | [`vector-redeliver`](vector-redeliver.md) |
 | A host needs replacing | Out of scope for the per-merge apply | The dedicated `*-host-replace` target and its own runbook |

@@ -63,10 +63,10 @@ Incident: `knowledge-base/engineering/operations/post-mortems/soleur-ai-cloudfla
   gh run watch <run-id> --exit-status
   ```
 
-- **Before every dispatch**, dispatch the rehearsal first: it writes nothing, needs no reviewer, and refuses with
+- **Before every `cf-account-migrate.yml` dispatch**, dispatch the rehearsal first: it writes nothing, needs no reviewer, and refuses with
   `reason=run-in-flight`, naming the workflow, while any gated workflow (CTO ruling D1) has a run queued, waiting or
   in progress, because a queued run still executes later.
-- **Merge freeze** (CTO ruling D5). From the PR1 merge until the Phase 3 step 6 reopen, no change under
+- **Merge freeze** (CTO ruling D5). From the PR1 merge until Phase 3 step 6 is green, no change under
   `apps/web-platform/infra/**` merges unless it belongs to #12931. An exception is the operator's priority call,
   recorded on #12931. Until the tunnel apply, its push apply fails closed at the predicate, and Phase 3 step 6 would
   then apply it unreviewed inside the reopen. The predicate turns true when the tunnel apply lands, not at the reopen.
@@ -79,6 +79,7 @@ Incident: `knowledge-base/engineering/operations/post-mortems/soleur-ai-cloudfla
   open. If one must merge, the owner first accepts that exposure in writing on #12931. After the `200`, the freeze
   holds until step 6 is green. Until step 6 is green, every merge touching a push path of `apply-web-platform-infra.yml`,
   exceptions included, carries `[skip-web-platform-apply]` alone on its line in the squash body.
+  No `manual-rerun` dispatch before step 6's, whatever another runbook says; an urgent need is a CTO ruling.
 
 Placeholders: `<PR1>` is #12932 (this runbook's PR); `<PR2>` is the #12931 follow-up that re-pins `RULESET_ID` and
 adds the tunnel phase; `<phase>` is one of `redirects-dns`, `zone-rest`, `tunnel` (PR2); `<utc>` is `date -u +%Y%m%dT%H%M%SZ`;
@@ -144,7 +145,7 @@ Every tunnel refusal after the pre-delete carries `predelete=done`: the six A re
 | Red | Window | Why |
 |---|---|---|
 | Every gated job fails at the predicate, the last step of `infra-credentials`, with `verdict=cf-account-migration-in-progress` and an `::error::` naming this runbook, before any terraform runs. Gated means every workflow that loads `infra-credentials` and is not on the exempt list: `apply-web-platform-infra.yml`, `apply-deploy-pipeline-fix.yml`, `cf-lb-overlay.yml`, `key-rotate.yml`, `inngest-key-rotate.yml` and any new caller | PR1 merge → the PR2 tunnel phase apply | The predicate is false from merge: the tunnel is still on the legacy account and the phase addresses (`doppler_secret.cf_zone_id_prd` and the rest) are not in state. Exception: `web_host_replace` with `web_host_key=web-2` once the tunnel is in state on the new account. |
-| `scheduled-terraform-drift.yml` red | PR1 merge → Phase 3 step 6 green (then still red on its standing items) | Exempt (plan only). Until the flip its plan fails on the old-id validations; after the flip the plan shows the forgotten and not-yet-adopted addresses. After the reopen the plan still shows the standing items (a) of Phase 3 step 6, so it does not read "No changes". |
+| `scheduled-terraform-drift.yml` red | PR1 merge → 2026-11-29 06:00Z (run 46231511162, first success) | Exempt (plan only). Until the flip its plan fails on the old-id validations; after the flip the plan shows the forgotten and not-yet-adopted addresses. A plan with changes ends `success` with a warning and a #10835 comment. Any later red is a step 6 stop: post it. |
 | `infra-validation.yml` plan red on a PR touching `apps/web-platform/infra/**` | PR1 merge → Phase 2 flip | Exempt (plan only); Doppler still holds the old ids and the validations fail closed. The merge freeze holds such PRs anyway. |
 | `deploy-docs.yml` red (probe A/B mismatch) | PR1 merge → `zone-rest` apply | The merge itself triggers it (this PR edits `deploy-docs.yml` and `plugins/soleur/skills/**`). It publishes with the old-account `CLOUDFLARE_*_PAGES` secrets to the old project, while probe A now reads the new project. Cleared by `gh workflow run deploy-docs.yml --ref main` after `zone-rest` (Phase 2 step 3 verify). Hold a legal-copy docs change until then, or re-run it after. |
 | Share revoke answers `502 purge-failed` (Sentry `feature:kb-share op:revoke-purge`) | Now → one share revoke through v0.415.4 or later answers `200`, posted on #12931 | The containers' env is frozen at `docker run` and held the old `CF_ZONE_ID` and `CF_API_TOKEN_PURGE` until the v0.415.1 swap (2026-11-29, about 00:21Z; inferred until that `200`). The revoke itself is recorded; only the edge purge fails. A `502` through v0.415.4 or later is not an expected red: post it on #12931 and stop, the no-exception window stays open and the CTO rules again. |
@@ -839,23 +840,29 @@ on their `_PREV` keys.
    ```bash
    git fetch origin main
    git log --oneline <PR1-merge-sha>..origin/main -- apps/web-platform/infra
-   gh run list --workflow scheduled-terraform-drift.yml --limit 1 --json databaseId,createdAt   # the drift run: <drift-id>
-   gh run view <drift-id> --json attempt,status,conclusion,headSha,createdAt,updatedAt   # S, T, U
-   git log --oneline <S>..origin/main -- apps/web-platform/infra .github/workflows/apply-web-platform-infra.yml tests/scripts/lib/destroy-guard-filter-web-platform.jq
+   gh run list --workflow scheduled-terraform-drift.yml --branch main --limit 1 --json databaseId,createdAt   # <drift-id>
+   D='<drift-id>'
+   gh run view "$D" --json attempt,status,conclusion
+   read -r S T U < <(gh run view "$D" --json headSha,createdAt,updatedAt --jq '"\(.headSha) \(.createdAt) \(.updatedAt)"')
+   : "${S:?}" "${T:?}" "${U:?}"
+   git log --oneline "${S:?}..origin/main" -- apps/web-platform/infra .github/workflows/apply-web-platform-infra.yml .github/actions tests/scripts/lib scripts/lib scripts/check-cloudflare-token-drift.sh scripts/tunnel-connector-census.sh
    git grep -l terraform-apply-web-platform-host origin/main -- .github/workflows | sed 's|.*/||' | while read -r w; do
      echo "$w"; gh run list --workflow "$w" --created ">=$(date -u -d '35 days ago' +%F)" --limit 1000 --json databaseId,event,status,updatedAt \
-       --jq '"\(length) rows", (.[]|select(.status!="completed" or .updatedAt>="<T>"))' </dev/null || echo STOP
+       --jq '"\(length) rows", (.[]|select(.status!="completed" or .updatedAt>="'"$T"'"))' </dev/null || echo STOP
    done
-   gh api 'repos/jikig-ai/soleur/issues/10835/comments?since=<T>&per_page=100' --jq '.[]|select(.user.login=="github-actions[bot]" and .created_at==.updated_at and .created_at>="<T>" and .created_at<="<U>")|.id,(.body|split("\n")[]|select(test("^ *# [a-z][a-z0-9_]*\\.|^Plan: ")))'
+   gh api 'repos/jikig-ai/soleur/issues/10835/comments?since='"$T"'&per_page=100' --jq '.[]|select(.user.login=="github-actions[bot]" and .created_at==.updated_at and .created_at>="'"$T"'" and .created_at<="'"$U"'")|.id,(.body|split("\n")[]|select(test("^ *# [a-z][a-z0-9_]*\\.|^Plan: ")))'
    ```
 
    Expected: the log lists only #12931 commits (anything else is a merge-freeze exception the owner must review).
-   **Invariant: from the reviewed drift run's creation to the dispatch, no apply of this root and no merge on its push
-   paths.** The drift run is `attempt` 1, `completed`, `success`; the second `git log` prints nothing; every workflow
-   prints a row count below 1000 and no row; the comment read prints one id and a `Plan:` line. Anything else, or an
-   error, is a stop: start over with a new drift run and review. Not covered: an apply outside Actions, a workflow
-   outside this concurrency group, the gap between re-check and start; an operator-login filter does not prove a person
-   typed. The drift run is a scheduled one (06:00 or 18:00 UTC), or a dispatch on its own typed go. The plan is exactly:
+   **Invariant: from the reviewed drift run's creation to the dispatch, no apply of this root, no merge on the second
+   `git log`'s paths, and no Doppler or provider change that feeds this root, the remint runbook's section 9 key delete
+   included.** The drift run is `attempt` 1, `completed`, `success`; the drift run list still prints `<drift-id>`, and a
+   newer drift run is a re-review; the second `git log` prints nothing; every workflow prints a row count below 1000 and
+   no row; the comment read prints one id, the plan's `#` address lines and one `Plan:` line. Anything else, or an error,
+   is a stop: start over with a new drift run and review. Not covered: an apply outside Actions, a workflow outside this
+   concurrency group, the gap between re-check and start, a Doppler or provider change nobody reported (no read checks
+   it; stage 2 has no guard); an operator-login filter does not prove a person typed. The drift run is an
+   Inngest-dispatched one (06:00 or 18:00 UTC), or a dispatch on its own typed go. The plan is exactly:
 
    - (a) standing, never executed here: replace `hcloud_server` and `hcloud_server_network` `.git_data` and `.inngest`,
      `hcloud_volume_attachment.git_data_luks` and `.inngest_redis_luks`; update
@@ -868,12 +875,18 @@ on their `_PREV` keys.
    A missing (a) or (b) item is a stop and needs a CTO ruling; any other address or verb, or any `hcloud_server.web` action, is a stop.
    It carries no `cloudflare_ruleset.cache_shared_binaries` action (created by run 46215948868).
    Any action on it is a stop. #13149's fix is merged first, with `[skip-web-platform-apply]` alone on its line in the
-   squash body (Phase 1's rule and body check; an unskipped `apply` may have written); so is every other merge before
-   step 6 is green that touches a push path of `apply-web-platform-infra.yml`. The share-revoke `200` of step 5 is posted. The SSH stage applies without a pause,
-   so this review is its only gate, and the owner's comment names the (b) list (CTO ruling 2026-11-29). The owner
-   reviews every output in one new, unedited #12931 comment by the operator's login that names the drift run id and the
-   (b) list. Just before the dispatch, `Agent:` reads it, re-runs `git fetch` and every read with the same id. The
-   dispatched run's `headSha` must equal the checked `origin/main`; otherwise stop and post. `Operator-authorizes:`
+   squash body (Phase 1's rule and body check; an unskipped `apply` may have written); every other push-path merge before
+   step 6 is green: Merge freeze. The share-revoke `200` of step 5 is posted. The SSH stage applies without a pause, so
+   this review is its only gate (CTO ruling 2026-11-29). The owner reviews every output in one new, unedited #12931
+   comment whose first line is `D5-REOPEN-REVIEW drift=<drift-id>` and which names the (b) list; the agent may draft it
+   but never posts it. The read prints exactly one; otherwise stop:
+
+   ```bash
+   gh api 'repos/jikig-ai/soleur/issues/12931/comments?since='"$U"'&per_page=100' --jq '.[]|select(.user.login=="deruelle" and .created_at==.updated_at and .created_at>"'"$U"'")|select(.body|startswith("D5-REOPEN-REVIEW drift='"$D"'"))|.html_url,.body'
+   ```
+
+   Just before the dispatch, `Agent:` reads it, re-runs `git fetch` and every read with the same id. The dispatched run's
+   `headSha` must equal the checked `origin/main`; otherwise stop and post. `Operator-authorizes:`
 
    ```bash
    gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=manual-rerun -f reason='#12931 reopen'
@@ -885,7 +898,13 @@ on their `_PREV` keys.
    guards halt stage 1 on a destroy and their other listed cases, and do not cover stage 2; any other violation is found
    afterwards: stop, post, no re-dispatch. Step 6 is green, and the freeze ends, only when the dispatched run
    is green and the first drift run created after it completes shows exactly (a), 8 to add, 1 to change, 6 to destroy,
-   read as above. Anything else is posted and needs a CTO ruling.
+   read as above. That run is the one this prints (`null` means wait):
+
+   ```bash
+   gh run list --workflow scheduled-terraform-drift.yml --branch main --limit 20 --json databaseId,createdAt --jq '[.[]|select(.createdAt>"<dispatched run updatedAt>")]|last'
+   ```
+
+   Anything else is posted and needs a CTO ruling.
 7. Before 2026-12-26, record on #12931 that the `api.soleur.ai` `_acme-challenge` renewal works from the new zone.
 
 ## Phase 4 — close the incident

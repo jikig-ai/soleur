@@ -32,7 +32,8 @@
 #      does; M3c the stop is dropped; M3d the withdrawn create is back; M3e an update is accepted after
 #      the stop; M3f the dispatch carves one out; M3g a mention outside the step; M3h not-in-phase; M3i the freeze bullet's live claim;
 #      M3j two fence commands joined on one line; M3k a plan already missing (b) passes;
-#      M3l the plan's author pin drops; M3m the invariant's zero-row rule drops -> R3
+#      M3l the plan's author pin drops; M3m the invariant's zero-row rule drops;
+#      M3n a newer drift plan passes -> R3
 #   M4 rename one runbook mention of branch-copies-tokens      -> R4
 #   M5 reintroduce `verdict=authorized`                        -> R5
 #   M6-M7 an undeclared stage -> R4; M8 the B line's stop no longer fails -> R7;
@@ -95,23 +96,29 @@ R3_BLOCK="$(cat <<'R3EOF'
    ```bash
    git fetch origin main
    git log --oneline <PR1-merge-sha>..origin/main -- apps/web-platform/infra
-   gh run list --workflow scheduled-terraform-drift.yml --limit 1 --json databaseId,createdAt   # the drift run: <drift-id>
-   gh run view <drift-id> --json attempt,status,conclusion,headSha,createdAt,updatedAt   # S, T, U
-   git log --oneline <S>..origin/main -- apps/web-platform/infra .github/workflows/apply-web-platform-infra.yml tests/scripts/lib/destroy-guard-filter-web-platform.jq
+   gh run list --workflow scheduled-terraform-drift.yml --branch main --limit 1 --json databaseId,createdAt   # <drift-id>
+   D='<drift-id>'
+   gh run view "$D" --json attempt,status,conclusion
+   read -r S T U < <(gh run view "$D" --json headSha,createdAt,updatedAt --jq '"\(.headSha) \(.createdAt) \(.updatedAt)"')
+   : "${S:?}" "${T:?}" "${U:?}"
+   git log --oneline "${S:?}..origin/main" -- apps/web-platform/infra .github/workflows/apply-web-platform-infra.yml .github/actions tests/scripts/lib scripts/lib scripts/check-cloudflare-token-drift.sh scripts/tunnel-connector-census.sh
    git grep -l terraform-apply-web-platform-host origin/main -- .github/workflows | sed 's|.*/||' | while read -r w; do
      echo "$w"; gh run list --workflow "$w" --created ">=$(date -u -d '35 days ago' +%F)" --limit 1000 --json databaseId,event,status,updatedAt \
-       --jq '"\(length) rows", (.[]|select(.status!="completed" or .updatedAt>="<T>"))' </dev/null || echo STOP
+       --jq '"\(length) rows", (.[]|select(.status!="completed" or .updatedAt>="'"$T"'"))' </dev/null || echo STOP
    done
-   gh api 'repos/jikig-ai/soleur/issues/10835/comments?since=<T>&per_page=100' --jq '.[]|select(.user.login=="github-actions[bot]" and .created_at==.updated_at and .created_at>="<T>" and .created_at<="<U>")|.id,(.body|split("\n")[]|select(test("^ *# [a-z][a-z0-9_]*\\.|^Plan: ")))'
+   gh api 'repos/jikig-ai/soleur/issues/10835/comments?since='"$T"'&per_page=100' --jq '.[]|select(.user.login=="github-actions[bot]" and .created_at==.updated_at and .created_at>="'"$T"'" and .created_at<="'"$U"'")|.id,(.body|split("\n")[]|select(test("^ *# [a-z][a-z0-9_]*\\.|^Plan: ")))'
    ```
 
    Expected: the log lists only #12931 commits (anything else is a merge-freeze exception the owner must review).
-   **Invariant: from the reviewed drift run's creation to the dispatch, no apply of this root and no merge on its push
-   paths.** The drift run is `attempt` 1, `completed`, `success`; the second `git log` prints nothing; every workflow
-   prints a row count below 1000 and no row; the comment read prints one id and a `Plan:` line. Anything else, or an
-   error, is a stop: start over with a new drift run and review. Not covered: an apply outside Actions, a workflow
-   outside this concurrency group, the gap between re-check and start; an operator-login filter does not prove a person
-   typed. The drift run is a scheduled one (06:00 or 18:00 UTC), or a dispatch on its own typed go. The plan is exactly:
+   **Invariant: from the reviewed drift run's creation to the dispatch, no apply of this root, no merge on the second
+   `git log`'s paths, and no Doppler or provider change that feeds this root, the remint runbook's section 9 key delete
+   included.** The drift run is `attempt` 1, `completed`, `success`; the drift run list still prints `<drift-id>`, and a
+   newer drift run is a re-review; the second `git log` prints nothing; every workflow prints a row count below 1000 and
+   no row; the comment read prints one id, the plan's `#` address lines and one `Plan:` line. Anything else, or an error,
+   is a stop: start over with a new drift run and review. Not covered: an apply outside Actions, a workflow outside this
+   concurrency group, the gap between re-check and start, a Doppler or provider change nobody reported (no read checks
+   it; stage 2 has no guard); an operator-login filter does not prove a person typed. The drift run is an
+   Inngest-dispatched one (06:00 or 18:00 UTC), or a dispatch on its own typed go. The plan is exactly:
 
    - (a) standing, never executed here: replace `hcloud_server` and `hcloud_server_network` `.git_data` and `.inngest`,
      `hcloud_volume_attachment.git_data_luks` and `.inngest_redis_luks`; update
@@ -124,12 +131,18 @@ R3_BLOCK="$(cat <<'R3EOF'
    A missing (a) or (b) item is a stop and needs a CTO ruling; any other address or verb, or any `hcloud_server.web` action, is a stop.
    It carries no `cloudflare_ruleset.cache_shared_binaries` action (created by run 46215948868).
    Any action on it is a stop. #13149's fix is merged first, with `[skip-web-platform-apply]` alone on its line in the
-   squash body (Phase 1's rule and body check; an unskipped `apply` may have written); so is every other merge before
-   step 6 is green that touches a push path of `apply-web-platform-infra.yml`. The share-revoke `200` of step 5 is posted. The SSH stage applies without a pause,
-   so this review is its only gate, and the owner's comment names the (b) list (CTO ruling 2026-11-29). The owner
-   reviews every output in one new, unedited #12931 comment by the operator's login that names the drift run id and the
-   (b) list. Just before the dispatch, `Agent:` reads it, re-runs `git fetch` and every read with the same id. The
-   dispatched run's `headSha` must equal the checked `origin/main`; otherwise stop and post. `Operator-authorizes:`
+   squash body (Phase 1's rule and body check; an unskipped `apply` may have written); every other push-path merge before
+   step 6 is green: Merge freeze. The share-revoke `200` of step 5 is posted. The SSH stage applies without a pause, so
+   this review is its only gate (CTO ruling 2026-11-29). The owner reviews every output in one new, unedited #12931
+   comment whose first line is `D5-REOPEN-REVIEW drift=<drift-id>` and which names the (b) list; the agent may draft it
+   but never posts it. The read prints exactly one; otherwise stop:
+
+   ```bash
+   gh api 'repos/jikig-ai/soleur/issues/12931/comments?since='"$U"'&per_page=100' --jq '.[]|select(.user.login=="deruelle" and .created_at==.updated_at and .created_at>"'"$U"'")|select(.body|startswith("D5-REOPEN-REVIEW drift='"$D"'"))|.html_url,.body'
+   ```
+
+   Just before the dispatch, `Agent:` reads it, re-runs `git fetch` and every read with the same id. The dispatched run's
+   `headSha` must equal the checked `origin/main`; otherwise stop and post. `Operator-authorizes:`
 
    ```bash
    gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=manual-rerun -f reason='#12931 reopen'
@@ -141,7 +154,13 @@ R3_BLOCK="$(cat <<'R3EOF'
    guards halt stage 1 on a destroy and their other listed cases, and do not cover stage 2; any other violation is found
    afterwards: stop, post, no re-dispatch. Step 6 is green, and the freeze ends, only when the dispatched run
    is green and the first drift run created after it completes shows exactly (a), 8 to add, 1 to change, 6 to destroy,
-   read as above. Anything else is posted and needs a CTO ruling.
+   read as above. That run is the one this prints (`null` means wait):
+
+   ```bash
+   gh run list --workflow scheduled-terraform-drift.yml --branch main --limit 20 --json databaseId,createdAt --jq '[.[]|select(.createdAt>"<dispatched run updatedAt>")]|last'
+   ```
+
+   Anything else is posted and needs a CTO ruling.
 R3EOF
 )"
 row_r3() {
@@ -866,9 +885,14 @@ PERL
   expect_red "M3l (any account's comment can be the plan)" row_r3 "$SB/m3l.md"
 fi
 if mutate M3m "$SB/m3m.md" <<'PERL'; then
-s{prints a row count below 1000 and no row;}{prints a row count below 1000;}
+s{prints a row count below 1000 and\n   no row;}{prints a row count below 1000;}
 PERL
   expect_red "M3m (an apply after the plan is accepted)" row_r3 "$SB/m3m.md"
+fi
+if mutate M3n "$SB/m3n.md" <<'PERL'; then
+s{; the drift run list still prints `<drift-id>`, and a\n   newer drift run is a re-review}{}
+PERL
+  expect_red "M3n (a newer drift plan no longer forces a re-review)" row_r3 "$SB/m3n.md"
 fi
 if mutate M4 "$SB/m4.md" <<'PERL'; then
 s{`branch-copies-tokens`}{`branch-copy-tokens`}g
@@ -1173,7 +1197,7 @@ for k in "${R18_NEEDLES[@]}"; do
   expect_red "T$i (the R18 sentence is removed: ${k:0:40})" row_r18 "$f"
 done
 
-TOTAL=$((PASS + FAIL)); FLOOR=189
+TOTAL=$((PASS + FAIL)); FLOOR=191
 if [[ "$TOTAL" -lt "$FLOOR" ]]; then
   printf '  [FAIL] anti-vacuity floor: only %s assertions ran, floor is %s\n' "$TOTAL" "$FLOOR" >&2
   echo "Total: ${TOTAL} assertions, $((FAIL + 1)) failed"; exit 1
