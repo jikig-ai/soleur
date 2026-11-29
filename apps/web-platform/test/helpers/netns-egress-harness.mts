@@ -77,7 +77,8 @@ export async function loadedSdkVersion(query: Query): Promise<string | null> {
       },
     });
     const v = process.env[KEY] ?? null;
-    // Drain the failed query so its rejection is handled; bounded, because an SDK could return an iterator that never ends.
+    // Drain the failed query so its rejection is handled; bounded, because an SDK could return an iterator whose next() never
+    // settles (one that yields forever is stopped by the run's own time bound).
     // The timer stays referenced: nothing else keeps the event loop alive here, and an unreferenced one would end the
     // process with no STEP0 in exactly the case it bounds.
     let timer: ReturnType<typeof setTimeout> | undefined;

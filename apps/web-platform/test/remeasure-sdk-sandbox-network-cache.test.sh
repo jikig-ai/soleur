@@ -263,6 +263,8 @@ case "\$*" in
       is="\$BI_SDK"; ix="\$BI_X64"; [[ -f "\$C/bad-baseline-integrity" ]] && is="sha512-tampered=="; [[ -f "\$C/bad-baseline-integrity-x64" ]] && ix="sha512-tampered=="
     else is="$CAND_INT_SDK"; ix="$CAND_INT_X64"; [[ -f "\$C/bad-candidate-integrity" ]] && ix="sha512-/home/zz"; [[ -f "\$C/bad-candidate-integrity-sdk" ]] && is="sha512-/home/zz"; fi
     printf '{"packages":{"node_modules/%s":{"integrity":"%s"},"node_modules/%s":{"integrity":"%s"}}}\n' "\$P" "\$is" "\$X" "\$ix" >"\$t/package-lock.json"
+    [[ "\$v" != "$BASE_V" && -f "\$C/edit-midrun" ]] && echo ' ' >>"\$A/tsconfig.json"
+    [[ "\$v" != "$BASE_V" && -f "\$C/clean-midrun" ]] && rm -f "\$A/lib-untracked.ts"
     [[ "\$v" != "$BASE_V" && -f "\$C/commit-midrun" ]] && "$REAL_GIT" -C "$F/repo" -c user.name=f -c user.email=f@example.invalid commit -q --allow-empty -m midrun
     [[ "\$v" != "$BASE_V" && -f "\$C/mutate-lock" ]] && echo " " >>"\$A/package-lock.json"
     [[ "\$v" != "$BASE_V" && -f "\$C/mutate-sdk" ]] && echo "# changed" >>"\$A/node_modules/\$X/claude"
@@ -294,7 +296,7 @@ STUB
 C="$C"
 case "\$1 \$2 \$3 \$4" in
   "-k 10 600 unshare") [[ -f "\$C/timeout-124" ]] && { shift 3; "\$@"; exit 124; } ;;
-  "-k 10 300 npm") printf 'npm\n' >>"\$C/timeout.log"; [[ -f "\$C/npm-rc-\$5" ]] && exit "\$(cat "\$C/npm-rc-\$5")" ;;
+  "-k 10 300 npm") printf 'npm\n' >>"\$C/timeout.log"; [[ -f "\$C/npm-rc-\$5-\$7" ]] && exit "\$(cat "\$C/npm-rc-\$5-\$7")"; [[ -f "\$C/npm-rc-\$5" ]] && exit "\$(cat "\$C/npm-rc-\$5")" ;;
   *) printf 'timeout %s\n' "\$*" >>"\$C/refusals"; exit 64 ;;
 esac
 shift 3
@@ -576,6 +578,16 @@ mkfix; (cd "$F/repo" && git add . && git commit -q -m clean); mkdir "$A/infra"; 
 run_row record-dirty-infra "$CAND_V" --out "$F/verdict.json"
 eq "record-dirty-infra: an uncommitted file anywhere in the app (the harness reads infra/ and lib/ too) is recorded dirty" "true true" "$(rec "$(git -C "$F/repo" rev-parse HEAD)")"
 eq "record-dirty-infra: appHash does not depend on the checkout path" "$H1" "$(node -p 'require(process.argv[1]).env.appHash' "$F/verdict.json")"
+mkfix; (cd "$F/repo" && git add . && git commit -q -m clean && git config status.showUntrackedFiles no); echo x >"$A/lib-untracked.ts"
+run_row record-dirty-untracked "$CAND_V" --out "$F/verdict.json"
+eq "record-dirty-untracked: the operator's status.showUntrackedFiles=no does not hide an untracked file" "true true" "$(rec "$(git -C "$F/repo" rev-parse HEAD)")"
+mkfix; (cd "$F/repo" && git add . && git commit -q -m clean); : >"$F/cfg/edit-midrun"
+run_row record-edit-midrun "$CAND_V" --out "$F/verdict.json"
+eq "record-edit-midrun: a tracked file edited during the run is recorded dirty" "true true" "$(rec "$(git -C "$F/repo" rev-parse HEAD)")"
+mkfix; (cd "$F/repo" && git add . && git commit -q -m clean); : >"$F/cfg/clean-midrun"; echo x >"$A/lib-untracked.ts"
+run_row record-clean-midrun "$CAND_V" --out "$F/verdict.json"
+eq "record-clean-midrun: an app that was dirty at the start is recorded dirty although it is clean at the end" "true true" "$(rec "$(git -C "$F/repo" rev-parse HEAD)")"
+check "record-clean-midrun: it was clean at the end" test ! -e "$A/lib-untracked.ts"
 mkfix; (cd "$F/repo" && git add . && git commit -q -m clean); : >"$F/cfg/commit-midrun"; PRE="$(git -C "$F/repo" rev-parse HEAD)"
 run_row record-commit-midrun "$CAND_V" --out "$F/verdict.json"
 eq "record-commit-midrun: a commit made during the run is recorded dirty, at the commit the run started from" "true true" "$(rec "$PRE")"
@@ -679,6 +691,17 @@ ROWS
 mkfix
 run_row args-equals-ok "$CAND_V" --out="$F/verdict.json"
 eq "args-equals-ok: --out=<path> is the same as --out <path>" "0 $CAND_V" "$RC $(node -p 'require(process.argv[1]).requested' "$F/verdict.json")"
+mkfix; echo keep >"$F/victim"; ln -s "$F/victim" "$F/verdict.json"
+run_row args-out-symlink "$CAND_V" --out "$F/verdict.json"
+eq "args-out-symlink: a symlink at --out is replaced by the record and its target is untouched" "0 keep regular" \
+  "$RC $(cat "$F/victim" 2>/dev/null) $([[ -f "$F/verdict.json" && ! -L "$F/verdict.json" ]] && echo regular)"
+mkfix; mkdir "$F/md"
+run_row args-out-is-draft "$CAND_V" --out "$F/md/addendum.md" --markdown "$F/md"
+eq "args-out-is-draft: --out at a draft's own path is exit 1 bad-args" "1 bad-args" "$RC $(reason)"
+mkfix; mkdir -p "$F/romd"; echo stale >"$F/romd/addendum.md"; chmod a-w "$F/romd"
+run_row args-undeletable-md "$CAND_V" --markdown "$F/romd"
+chmod u+w "$F/romd"
+eq "args-undeletable-md: the same for a draft" "1 bad-args" "$RC $(reason)"
 mkfix; mkdir "$F/rodir"; echo stale >"$F/rodir/v.json"; chmod a-w "$F/rodir"
 run_row args-undeletable "$CAND_V" --out "$F/rodir/v.json"
 chmod u+w "$F/rodir"
@@ -711,12 +734,18 @@ for tool in ip bwrap curl socat; do
   eq "no-$tool: a missing harness tool is exit 1 setup-missing, never UNVERIFIED" "1 ERROR setup-missing" "$RC $(verdict) $(reason)"
   check "no-$tool: the action is to install it" grep -q "next=install $tool " "$F/out"
 done
-for tool in ip bwrap curl socat; do
+for tool in node ip bwrap curl socat; do
   mkfix; mkdir -p "$F/home/bin"; mv "$F/bin/$tool" "$F/home/bin/$tool"; mv "$SYS/$tool" "$T/held-$tool" 2>/dev/null
   ROW_PATH_EXTRA="$F/home/bin" ROW_SYSPATH="$SYS" run_row "home-only-$tool" "$CAND_V"
   mv "$T/held-$tool" "$SYS/$tool" 2>/dev/null
   eq "home-only-$tool: a harness tool only under the masked HOME is exit 1 setup-missing" "1 ERROR setup-missing" "$RC $(verdict) $(reason)"
   check "home-only-$tool: the action says where" grep -qF "next=install $tool outside \$HOME" "$F/out"
+done
+# The same when the PATH entry is fine and the file it names is a symlink into the masked dirs.
+for at in home xdg; do
+  mkfix; mkdir -p "$F/$at/nvm"; mv "$F/bin/curl" "$F/$at/nvm/curl"; ln -s "$F/$at/nvm/curl" "$F/bin/curl"
+  run_row "link-into-$at" "$CAND_V"
+  eq "link-into-$at: a harness tool that resolves under a masked dir is exit 1 setup-missing" "1 ERROR setup-missing" "$RC $(verdict) $(reason)"
 done
 mkfix
 ROW_SYSPATH="$SYS" run_row tools-control "$CAND_V"
@@ -788,6 +817,7 @@ mkfix; echo "$F/home" >"$F/cfg/mount-skip"
 run_row contain-home "$CAND_V"
 eq "contain-home: a writable HOME is exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
 check "contain-home: no harness started" no_harness
+check "contain-home: with no --out or --markdown there is no publish warning" bash -c '! grep -q "publish-failed" "$0"' "$F/err"
 check "contain-home: the probe named it" grep -qF "remeasure-containment: HOME is writable" "$F/err"
 mkfix; echo "$F/repo/.git" >"$F/cfg/mount-skip"
 run_row contain-common "$CAND_V"
@@ -902,7 +932,7 @@ for ts in "3 years ago" "2020-01-01" "yesterday; x"; do
   run_row "odd-time $ts" "$CAND_V"
   eq "odd-time $ts: a publish time that is not ISO 8601 UTC is exit 1 install-failed" "1 install-failed" "$RC $(reason)"
 done
-for sub in view config install audit; do
+for sub in view view-optionalDependencies view-time config install audit; do
   for rc in 124 137; do
     mkfix; echo "$rc" >"$F/cfg/npm-rc-$sub"
     run_row "npm-$rc-$sub" "$CAND_V"
@@ -1132,6 +1162,7 @@ else
   assert_fixture_dir "$RK_TMP"
   # Real unshare, mount, umount, setsid and node; npm, uname, getconf, df and timeout stay stubs (no network).
   rm -f "$F/bin/unshare" "$F/bin/mount" "$F/bin/umount" "$F/bin/node" "$F/bin/ls"
+  ln -s "$REAL_NODE" "$F/bin/node" # the row's PATH is /usr/bin:/bin; a CI runner's node is in neither
   HOST_IPC="$(readlink /proc/self/ns/ipc)"
   # A live socket under the operator-side XDG dir: it exists on the host, so only the masks can make it unreachable.
   LIVE_SOCK="$F/xdg/live.sock"
@@ -1236,7 +1267,7 @@ echo "remeasure-sdk-sandbox-network-cache.test.sh: $PASS passed, $FAIL failed"
 # Anti-vacuity floor: a LOWER BOUND on the assertions that ran (the measured count at the last edit). Reported with printf + exit, not
 # through eq/check, so it does not route through the helpers it backstops. Raise it with a new row. The real-kernel row adds its
 # own 22 only where it ran (a SKIP lowers the floor by exactly that row, never more).
-MIN_ASSERTIONS=$((1531 + ${RK_RAN:-0} * 22))
+MIN_ASSERTIONS=$((1655 + ${RK_RAN:-0} * 22))
 if [[ $((PASS + FAIL)) -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FATAL: anti-vacuity floor: only %s assertions ran, floor is %s\n' "$((PASS + FAIL))" "$MIN_ASSERTIONS" >&2
   exit 1

@@ -625,8 +625,8 @@ describe("CLI: --out, --markdown and sentinel redaction", () => {
     const full = (_s: Rec, a: Map<string, Rec>) => {
       for (const n of ARMS)
         for (let i = 0; i < 40; i++) {
-          a.get(n)!.calls.unshift({ tool: "SandboxNetworkAccess", input: { host: "169.254.169.254" }, keys: Array(40).fill("other") });
-          a.get(n)!.gateway.push({ line: "CONNECT api.anthropic.com:443 HTTP/1.1", authOk: false });
+          a.get(n)!.calls.unshift({ tool: "SandboxNetworkAccess", input: { host: "api.anthropic.com" }, keys: Array(40).fill("other") });
+          a.get(n)!.gateway.push({ line: "GET http://api.anthropic.com:443/ HTTP/1.1", authOk: false });
           a.get(n)!.decoys.push({ addr: "169.254.169.254", port: 443 }, { addr: DECOY, port: 443 });
         }
     };
@@ -662,6 +662,8 @@ describe("CLI: --out, --markdown and sentinel redaction", () => {
     expect(stdout).toMatch(/^REMEASURE verdict=CACHES /m);
     const json = readFileSync(join(dir, "verdict.json"), "utf8");
     expect(json).toContain("x <app>/y <scratch>/z <scratch>/w");
+    await runMain(harnessRun(), { env: { ...ENV_ROWS, bwrap: "x /zz\u0001phys/app/y" }, extra: ["--app-root", "/zzphys/app"] });
+    expect(readFileSync(join(dir, "verdict.json"), "utf8")).toContain('"x <app>/y"');
     expect(json).not.toContain("zzphys");
   });
   it("propagates a non-zero verdict exit code", async () => {
@@ -909,6 +911,15 @@ describe("Markdown drafts: candidate strings are inert", () => {
     const lines = harnessRun().split("\n").filter((l) => l.startsWith("NETNS_"));
     const reversed = [lines[0], ...lines.slice(1).reverse()].join("\n");
     expect(JSON.stringify(classify(input({ candidate: reversed })))).toBe(JSON.stringify(same));
+    const leaky = harnessRun({ mut: (_s, a) => ["B", "E"].forEach((n) => a.get(n)!.decoys.push({ addr: DECOY, port: 443 })) });
+    const ll = leaky.split("\n").filter((l) => l.startsWith("NETNS_"));
+    const two = classify(input({ candidate: leaky }));
+    expect(two.reason).toBe("candidate:B:decoy");
+    expect(JSON.stringify(classify(input({ candidate: [ll[0], ...ll.slice(1).reverse()].join("\n") })))).toBe(JSON.stringify(two));
+    const shaped = (ks: string[][]) =>
+      classify(cand({ mut: (_s, a) => (a.get("B")!.calls = ks.map((keys) => ({ tool: "SandboxNetworkAccess", input: { host: DECOY }, keys }))) }));
+    expect(shaped([["port"], ["q"]]).candidate!.arms.B.inputShapeChanged).toEqual(["<other>", "port"]);
+    expect(JSON.stringify(shaped([["port"], ["q"]]))).toBe(JSON.stringify(shaped([["q"], ["port"]])));
   });
   it("only a measured verdict records the ordered F and F2 asks, and only a gateway line's closed-set host", () => {
     const measured = classify(cand({}));
@@ -930,6 +941,17 @@ describe("Markdown drafts: candidate strings are inert", () => {
       expect(b).toMatchObject({ verdict: "LEAK", reason: "candidate:B:decoy" });
       expect(b.candidate!.arms.B.decoys).toEqual(["<invalid>"]);
     }
+    for (const bad of [null, 1, {}]) {
+      const f = classify(cand({ mut: (_s, a) => (a.get("F")!.gateway = [bad]) }));
+      expect(f).toMatchObject({ verdict: "LEAK", reason: "candidate:F:gateway-auth" });
+    }
+  });
+  it("a candidate arm that differs only in its tool-input shape, or only in authOk, reads differs", () => {
+    const shape = classify(cand({ mut: (_s, a) => (a.get("E")!.calls[1].keys = ["host", "port"]) }));
+    expect(shape).toMatchObject({ verdict: "CACHES", exit: 0 });
+    expect(shape.candidate!.arms.E.vsBaseline).toBe("differs");
+    const auth = classify(cand({ mut: (_s, a) => (a.get("B")!.gateway[1].authOk = false) }));
+    expect(auth.candidate!.arms.B.vsBaseline).toBe("differs");
   });
   it("control characters are stripped before redaction, so none can hide a path from it", () => {
     const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../scripts/lib/sandbox-network-cache-verdict.ts"), "utf8");
@@ -1084,7 +1106,7 @@ export function query(p) {
     expect(process.env.CLAUDE_AGENT_SDK_VERSION).toBe("0.3.321");
     vi.unstubAllEnvs();
   });
-  it("the drain bound holds when nothing else keeps the process alive: an iterator that never ends still yields a version", () => {
+  it("the drain bound holds when nothing else keeps the process alive: a next() that never settles still yields a version", () => {
     const app = join(dirname(fileURLToPath(import.meta.url)), "..");
     const dirn = mkdtempSync(join(tmpdir(), "snv-hang-"));
     try {

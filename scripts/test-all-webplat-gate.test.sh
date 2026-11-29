@@ -321,6 +321,7 @@ echo "A7: the re-measure suite runs on the first vitest shard and with no shard,
 A7_BLOCK="$(awk '/if \[\[ -z "\$\{VITEST_SHARD:-\}" \|\| /{p=1} p{print} p && /^  fi$/{exit}' <<<"$BLOCK")"
 a7() { (
   run_suite() { echo "run $1"; }; skip_suite() { echo "skip $1 $2"; }
+# shellcheck disable=SC2034  # read by the evaluated block
   if [[ -n "$1" ]]; then VITEST_SHARD="$1"; else unset VITEST_SHARD; fi
   eval "$2"
 ); }

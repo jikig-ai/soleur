@@ -47,8 +47,9 @@
 # socket lives outside those paths.
 #
 # The containment protects the host, not the reading: the candidate runs in the process that reports, so a malicious
-# candidate can forge any verdict, including hiding a LEAK. It can also encode roughly 50 to 125 bits (an estimate) in which
-# recorded sets it fills, so a record with a differing candidate arm is read before it is posted.
+# candidate can forge any verdict, including hiding a LEAK. It can also encode up to about 150 bits (an estimate) per
+# recorded run, in which recorded sets it fills and in how long it runs, so a record with a differing candidate arm is read
+# before it is posted.
 #
 # Every exit except --help ends with one stdout line:   REMEASURE verdict=<word> exit=<n> reason=<token> next=<action>
 # verdict matches [A-Z-]+, reason matches [A-Za-z0-9:,-]+, and next is the rest of the line. Progress goes to stderr.
@@ -108,8 +109,8 @@ print_final() {
 }
 # Strip C0 and C1 control characters (keeps tab and newline), always before redaction (a control byte inside a path would
 # hide it from the match): candidate and npm bytes never reach the terminal raw.
-# The C1 expression loops to a fixed point: one pass over a nested `c2 c2 9b 9b` would leave a new `c2 9b`.
-strip_ctl() { LC_ALL=C sed -e 's/[\x01-\x08\x0b-\x1f\x7f]//g' -e ':a' -e 's/\xc2[\x80-\x9f]//g' -e 'ta'; }
+# C1 is replaced, not deleted: deleting it from a nested `c2 c2 9b 9b` would leave a new `c2 9b`.
+strip_ctl() { LC_ALL=C sed -e 's/[\x01-\x08\x0b-\x1f\x7f]//g' -e 's/\xc2[\x80-\x9f]/?/g'; }
 # "<length>\t<form>\t<label>" per redacted path form, longest first (a shorter form can sit inside a longer one).
 redact_pairs() {
   local i forms=("${scratch:-}" "<scratch>" "${scratch_l:-}" "<scratch>" "$APP" "<app>" "$APP_L" "<app>" "${real_home:-}" "<home>"
@@ -156,7 +157,8 @@ while [[ $# -gt 0 ]]; do
       # A missing or empty path never ends the loop: every path that WAS named is still found, and deleted, below.
       if [[ -z "${2-}" ]]; then arg_err "pass a path after $1"; shift $(( $# > 1 ? 2 : 1 )); continue; fi
       if [[ "$2" == -* ]]; then arg_err "pass a path after $1, not an option (a path that starts with - is ./-x)"; shift; continue; fi
-      if [[ "$1" == --out ]]; then OUTS+=("$(realpath -m -- "$2")"); else MDS+=("$(realpath -m -- "$2")"); fi
+      # -s for --out: a symlink there is deleted and replaced, its target is never touched.
+      if [[ "$1" == --out ]]; then OUTS+=("$(realpath -ms -- "$2")"); else MDS+=("$(realpath -m -- "$2")"); fi
       shift 2 ;;
     --keep-scratch) KEEP=1; shift ;;
     -*) arg_err "unknown option $1; see --help"; shift ;;
@@ -177,6 +179,7 @@ for p in "${MDS[@]}"; do
   rm -f -- "$p/addendum.md" "$p/issue-comment.md" || arg_err "an earlier draft in --markdown could not be deleted"
   MD="$p"
 done
+[[ -z "$OUT" || -z "$MD" || ( "$OUT" != "$MD/addendum.md" && "$OUT" != "$MD/issue-comment.md" ) ]] || arg_err "--out names a draft that --markdown writes"
 [[ -z "$ARG_ERR" ]] || finish ERROR 1 bad-args "$ARG_ERR"
 [[ -n "$REQ" ]] || finish ERROR 1 bad-args "pass the candidate version or dist-tag; see --help"
 SEMVER_RE='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
@@ -198,15 +201,18 @@ fi
 missing=() missing_tools=() masked_tools=()
 under() { [[ "$1" == "$2" || "$1" == "$2"/* ]]; }
 real_home="$(cd "$HOME" 2>/dev/null && pwd -P || printf '%s' "$HOME")"
-# PATH for the harness: the caller's, minus anything under the masked $HOME (no shims from a hidden dir).
-HPATH="$(printf '%s\n' "$PATH" | tr ':' '\n' | while IFS= read -r e; do [[ -n "$e" ]] && ! under "$e" "$real_home" && ! under "$e" "$HOME" && printf '%s\n' "$e"; done | paste -sd: -)"
+# PATH for the harness: the caller's absolute entries, minus anything under the masked $HOME (no shims from a hidden dir).
+HPATH="$(printf '%s\n' "$PATH" | tr ':' '\n' | while IFS= read -r e; do [[ "$e" == /* ]] && ! under "$e" "$real_home" && ! under "$e" "$HOME" && printf '%s\n' "$e"; done | paste -sd: -)"
 for t in node npm unshare setsid mount umount timeout git sha256sum df realpath readlink stat awk ip bwrap curl socat; do
   command -v "$t" >/dev/null 2>&1 || missing_tools+=("$t")
 done
 # node, ip, bwrap, curl and socat are the harness's and the SDK sandbox's, so they must be on the harness's own PATH:
-# without them a run would read as UNVERIFIED or INCONCLUSIVE, whose action is to record it.
+# without them a run would read as UNVERIFIED or INCONCLUSIVE, whose action is to record it. The file they resolve to must
+# be outside the masked dirs too (a symlink into ~/.nvm is on the PATH and missing in the run).
 for t in node ip bwrap curl socat; do
-  if command -v "$t" >/dev/null 2>&1 && ! PATH="$HPATH" command -v "$t" >/dev/null 2>&1; then masked_tools+=("$t"); fi
+  command -v "$t" >/dev/null 2>&1 || continue
+  t_at="$(PATH="$HPATH" command -v "$t" 2>/dev/null)" && t_at="$(realpath -- "$t_at" 2>/dev/null)" || t_at=""
+  if [[ -z "$t_at" ]] || under "$t_at" "$real_home" || { [[ -n "${XDG_RUNTIME_DIR:-}" ]] && under "$t_at" "$(realpath -m -- "$XDG_RUNTIME_DIR")"; }; then masked_tools+=("$t"); fi
 done
 if [[ ${#missing_tools[@]} -eq 0 && ${#masked_tools[@]} -gt 0 ]]; then
   finish ERROR 1 setup-missing "install ${masked_tools[*]} outside \$HOME: the run masks \$HOME, so a copy there is not visible to the harness"
@@ -313,7 +319,7 @@ PRE_HASH="$(app_hash)"
 # The commit and the dirty flag are read here AND at step 11: a commit made during the run must not be recorded as the
 # measured one. The pathspec is the whole app (the harness imports from scripts, test/helpers, server, lib and infra).
 git_head() { git -C "$APP" rev-parse HEAD 2>/dev/null | grep -xE '[0-9a-f]{40}'; }
-git_clean() { local s; s="$(git -C "$APP" status --porcelain -- . 2>&1)" && [[ -z "$s" ]]; }
+git_clean() { local s; s="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git --no-optional-locks -C "$APP" status --porcelain --untracked-files=all -- . 2>&1)" && [[ -z "$s" ]]; }
 PRE_COMMIT="$(git_head)"
 PRE_DIRTY=true; if git_clean; then PRE_DIRTY=false; fi
 

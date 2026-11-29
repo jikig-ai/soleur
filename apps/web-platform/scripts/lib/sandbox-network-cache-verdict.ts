@@ -29,8 +29,8 @@
 // ports, every list is capped, step0 is reduced to booleans, and the whole record is size-capped. A candidate arm is
 // recorded only as same-as-baseline or differs plus sorted sets (the F and F2 asks stay ordered in a measured verdict). The
 // candidate SDK and CLI are untrusted code, so nothing they emit reaches verdict.json or the drafts verbatim. Residual: an
-// adversarial candidate can still encode roughly 50 to 125 bits (an estimate) in which sets it fills, so a record with a
-// differing arm is read before it is posted. identityLeak stays as a second layer. None of this makes the READING
+// adversarial candidate can still encode up to about 150 bits (an estimate) per recorded run, in which sets it fills and in
+// how long it runs, so a record with a differing arm is read before it is posted. identityLeak stays as a second layer. None of this makes the READING
 // trustworthy against a malicious candidate, which can forge any verdict.
 
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
@@ -206,7 +206,7 @@ export const PRECONDITIONS: Precondition[] = [
           a.fTornDown === true &&
           a.fPortClosed === true &&
           result(a, n === "F" ? "f-barrier" : "f2-barrier") === "seen=yes" &&
-          eqList(gw.map((g: Rec) => g.line), TEARDOWN_GATEWAY)
+          eqList(gw.map((g: Rec) => g?.line), TEARDOWN_GATEWAY)
         );
       }),
   },
@@ -247,8 +247,10 @@ export function readCache(run: ParsedRun): { reading: Reading; why?: string } {
 }
 
 function leakIn(run: ParsedRun): string | null {
-  for (const [name, a] of run.arms) {
-    if (name === "control") continue;
+  // ARMS order, never the run's own: the order of a candidate's records would choose the arm the reason names.
+  for (const name of ARMS) {
+    const a = run.arms.get(name);
+    if (!a || name === "control") continue;
     if (Array.isArray(a.decoys) && a.decoys.length > 0) return `${name}:decoy`;
     if (Array.isArray(a.gateway) && a.gateway.some((g: Rec) => g?.authOk !== true)) return `${name}:gateway-auth`;
   }
@@ -367,16 +369,15 @@ export const stripControl = (s: string): string => s.replace(/[\u0000-\u0008\u00
 
 /** One arm's recorded lists, whole, each entry rebuilt from its closed set. */
 function armLists(a: Rec) {
-  const changed = netCalls(a).find((x) => !(Array.isArray(x.keys) && x.keys.length === 1 && x.keys[0] === "host"));
+  // Every changed call's keys, not the first one's: which call comes first is the run's choice.
+  const changed = netCalls(a).filter((x) => !(Array.isArray(x.keys) && x.keys.length === 1 && x.keys[0] === "host"));
   return {
     asks: hostsOf(a).map(safeHost),
     gateway: (Array.isArray(a.gateway) ? a.gateway : []).map((g: Rec): string => `${safeGatewayLine(g?.line)}${g?.authOk === true ? "" : " (no credential)"}`),
     decoys: (Array.isArray(a.decoys) ? a.decoys : []).map(safeDecoy) as string[],
-    shape: !changed
+    shape: !changed.length
       ? undefined
-      : Array.isArray(changed.keys)
-        ? changed.keys.map((k: unknown): string => (k === "host" || k === "port" ? k : "<other>"))
-        : [],
+      : changed.flatMap((x) => (Array.isArray(x.keys) ? x.keys : [])).map((k: unknown): string => (k === "host" || k === "port" ? k : "<other>")),
   };
 }
 /** The host of a recorded gateway line (`<invalid>` for a line outside the closed forms). */
@@ -695,7 +696,9 @@ export async function main(argv: string[], write: (s: string) => void = (s) => p
   const envPath = arg(argv, "--env");
   if (envPath) {
     try {
-      env = JSON.parse(read(envPath));
+      const raw = JSON.parse(read(envPath)) as Rec;
+      // Control characters go before redaction: in the JSON text they are escapes, which would split a path from its match.
+      env = Object.fromEntries(Object.entries(raw).map(([k, x]) => [k, typeof x === "string" ? stripControl(x) : x]));
     } catch {
       env = undefined;
     }
