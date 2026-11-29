@@ -3074,7 +3074,7 @@ fi
 # durability sentinel; the parsers use a substring match but this test + the #5560
 # drift-guard anchor on the flag being first). Conservative fixed values safe for any
 # per-subsystem pool count P ≤ 4 (worst-case total 4×5 = 20 < pool_size 30). NOTE the
-# unit trap (#6258, verified against inngest v1.45.1 cmd/start): --postgres-conn-max-idle-time
+# unit trap (#6258, verified against inngest v1.53.0 cmd/start): --postgres-conn-max-idle-time
 # is an IntFlag in MINUTES (default 5), NOT seconds — so `1` = drain idle conns after 1 min
 # (fast release of the pinned Supavisor session), NOT the plan's mis-labelled "30s".
 DURABLE_FLAGS_FULL=$(grep -E "^[[:space:]]*BACKEND_FLAGS='--postgres-max-open-conns" "$BOOTSTRAP_SH" | sed -n '1p' || true)
@@ -3161,8 +3161,8 @@ assert "server unit write is OUTSIDE the SKIP_BINARY_INSTALL guard (reconcile-al
 assert "bootstrap restarts inngest-server.service (new ExecStart loads on redeploy)" \
   "grep -qE '^if ! systemctl restart inngest-server\.service; then$' '$BOOTSTRAP_SH'"
 # #9219: the bootstrap must not invoke inngest-cli verbs that do not exist on the pinned binary.
-# `pause`/`resume` were measured ABSENT on v1.19.4 and v1.45.1 ("No help topic",
-# knowledge-base/project/specs/feat-one-shot-7463-inngest-cli-pin-bump/phase0-respike-evidence.md)
+# `pause`/`resume` were measured ABSENT on v1.19.4, v1.45.1 and v1.53.0 ("No help topic",
+# knowledge-base/engineering/operations/references/inngest-cli-respike.md)
 # and were removed. Both checks read inngest-bootstrap.sh's NON-COMMENT lines only; helper scripts
 # it installs are out of scope (none invokes the CLI today).
 #   (1) No `pause`/`resume` word in any spelling — catches the forms the extractor cannot see

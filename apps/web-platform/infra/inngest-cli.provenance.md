@@ -13,22 +13,22 @@ never runs it. Treat every row below as load-bearing.
 
 | Field | Value |
 |---|---|
-| Pinned version | **v1.45.1** |
-| Upstream release date | 2026-09-17T20:51:40Z |
-| Capture date (UTC) | **2026-09-29** |
-| Superseded | v1.19.4 (2026-05-15) — 29 stable releases behind at time of bump (#7463) |
+| Pinned version | **v1.53.0** |
+| Upstream release date | 2026-11-12T23:02:00Z |
+| Capture date (UTC) | **2026-11-29** |
+| Superseded | v1.45.1 (2026-09-17) — 8 stable releases behind at time of bump (#12787) |
 
 ## Current pin
 
 | Arch | sha256 (`inngest_<ver>_linux_<arch>.tar.gz`) |
 |---|---|
-| amd64 | `52c07d837088a6712acd15b8edd4191f961b69884541f468a3c1b9bb4348a4e5` |
-| arm64 | `58db59dbe39afd7472c7c59bd7cc9f82f5da5810dabdac40b2bde3a8338aa7b5` |
+| amd64 | `9d65fd6968d077ac7350da6260bd7e866b01fe11a5b5493f86d0a28aa79ab0f8` |
+| arm64 | `71107537849881dc460d526f0850c6fdc63505f4df71006e9c063cbccf97f4b6` |
 
 Both rows come from ONE release-shipped checksums manifest (a plain sha256sum file —
 release-shipped, not GPG-signed):
 
-`https://github.com/inngest/inngest/releases/download/v1.45.1/checksums.txt`
+`https://github.com/inngest/inngest/releases/download/v1.53.0/checksums.txt`
 
 Each row was re-verified by downloading the tarball and re-hashing it against the
 embedded value — command + output recorded in
@@ -43,8 +43,8 @@ Asserted by staleness check 8; rotate it on every bump.
 
 | Arch | sha256 | Superseded |
 |---|---|---|
-| amd64 | `d023b26659275fdbe9348b6518077ce1ea9906a449898e49ddced91bfc6fd757` (v1.19.4) | 2026-09-29 |
-| arm64 | `30a3f01474cb2266c24545cdc83930baeae14232d629c87aeeb8f21118948199` (v1.19.4) | 2026-09-29 |
+| amd64 | `52c07d837088a6712acd15b8edd4191f961b69884541f468a3c1b9bb4348a4e5` (v1.45.1) | 2026-11-29 |
+| arm64 | `58db59dbe39afd7472c7c59bd7cc9f82f5da5810dabdac40b2bde3a8338aa7b5` (v1.45.1) | 2026-11-29 |
 
 Recovery procedure: see `## Rollback` in
 `knowledge-base/project/plans/2026-09-29-infra-inngest-cli-pin-bump-freshness-plan.md`.

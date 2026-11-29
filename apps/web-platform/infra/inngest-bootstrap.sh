@@ -130,7 +130,7 @@ fi
 if [[ -z "$SKIP_BINARY_INSTALL" ]]; then
 
 # Detect in-place version upgrade (existing service running an older version).
-# No pause/resume verb exists (measured absent on v1.19.4 and v1.45.1, #7463/#9219);
+# No pause/resume verb exists (measured absent on v1.19.4, v1.45.1 and v1.53.0, #7463/#9219/#12787);
 # the sleep is a settle delay, not a drain — nothing is quiesced before the restart,
 # and a host replace never enters this block.
 UPGRADE_FROM=""
@@ -1774,7 +1774,7 @@ fi
 #   --postgres-conn-max-idle-time 1  close idle conns after 1 MINUTE so they RELEASE their
 #                                 Supavisor session (this is the release lever). ⚠ UNIT TRAP:
 #                                 this IntFlag is MINUTES (default 5), NOT seconds — verified
-#                                 against inngest v1.45.1 cmd/start; the plan's "SECS=30" was
+#                                 against inngest v1.53.0 cmd/start; the plan's "SECS=30" was
 #                                 mis-labelled (30 would mean 30 MINUTES — worse than default).
 # default_pool_size stays 30 (the #5562 30→15 revert is SUPERSEDED — its premise "cap holds
 # total under 15" is falsified by the per-pool model; a 15-slot upstream while inngest bursts
