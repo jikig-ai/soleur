@@ -221,7 +221,7 @@ r_u8arc()     { put "$1" "$KB/plans/archive/é.md" p; }
 r_mixed()     { put "$1" "$KB/plans/archive/a" a; put "$1" "$KB/plans/z.md" z; }
 r_clean()     { put "$1" other.txt o; }
 r_near()      { put "$1" "$KB/$NEAR" n; }
-r_rootlink()  { g "$1" rm -rq "$KB/plans"; ln -s specs "$1/$KB/plans"; }
+r_rootlink()  { g "$1" rm -q "$KB/plans/live-old.md"; ln -s specs "$1/$KB/plans"; }
 
 build() { # build <name>: a pushed branch feat-<name> whose tree is r_<name> over main; sets HEAD_SHA
   g "$SW" checkout -q -f -B "feat-$1" main
