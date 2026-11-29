@@ -152,6 +152,12 @@ if ! git -C "$WORK_DIR" fetch --no-tags origin "$CURRENT_BRANCH" >/dev/null 2>&1
   exit 0
 fi
 
+# Count unpushed commits. --count returns a single integer; empty range
+# returns 0, no error.
+UNPUSHED_COUNT=$(git -C "$WORK_DIR" rev-list "origin/${CURRENT_BRANCH}..HEAD" --count 2>/dev/null || echo 0)
+UNPUSHED_COUNT=${UNPUSHED_COUNT:-0}
+
+if [[ "$UNPUSHED_COUNT" -le 0 ]]; then
 # Orchestrated-child scope gate: when this worktree is a feature-orchestrator
 # child, recompute the merge diff at the exact merge boundary. The verifier
 # reads only .soleur/orchestrated-child.json plus git; missing metadata was
@@ -161,6 +167,30 @@ ORCHESTRATED_METADATA="$WORK_DIR/.soleur/orchestrated-child.json"
 SCOPE_VERIFIER="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)/plugins/soleur/skills/feature-orchestrator/scripts/verify-orchestrated-scope.mjs"
 if [[ -f "$ORCHESTRATED_METADATA" ]]; then
   SCOPE_OUT="$WORK_DIR/.soleur/orchestrated-scope-verification.json"
+  PR_NUMBER=$(printf '%s
+' "$SCAN" | sed -nE 's/.*gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+([0-9]+).*/\1/p' | head -1)
+  PR_VIEW=""
+  PR_HEAD=""
+  PR_BRANCH=""
+  if [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
+    PR_VIEW=$(cd "$WORK_DIR" 2>/dev/null && gh pr view "$PR_NUMBER" --json headRefName,headRefOid,baseRefName 2>/dev/null || true)
+    if [[ -n "$PR_VIEW" ]]; then
+      PR_HEAD=$(printf '%s' "$PR_VIEW" | jq -r '.headRefOid // ""' 2>/dev/null || echo "")
+      PR_BRANCH=$(printf '%s' "$PR_VIEW" | jq -r '.headRefName // ""' 2>/dev/null || echo "")
+    fi
+  fi
+  LOCAL_HEAD=$(git -C "$WORK_DIR" rev-parse HEAD 2>/dev/null || echo "")
+  if [[ -z "$PR_NUMBER" || -z "$PR_VIEW" || "$PR_HEAD" != "$LOCAL_HEAD" || "$PR_BRANCH" != "$CURRENT_BRANCH" ]]; then
+    emit_incident "wg-ship-push-before-merge" deny       "Orchestrated child PR/head binding MUST verify" "$CMD"
+    jq -n '{
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: "BLOCKED: orchestrated-child merge target could not be bound to this exact branch and pushed head through gh pr view. Do not merge; reconcile the PR correlation before retrying."
+      }
+    }'
+    exit 0
+  fi
   if ! (cd "$WORK_DIR" 2>/dev/null && node "$SCOPE_VERIFIER" --metadata-file "$ORCHESTRATED_METADATA" --from-git --out "$SCOPE_OUT" >/dev/null 2>&1); then
     emit_incident "wg-ship-push-before-merge" deny       "Orchestrated child scope verification MUST pass" "$CMD"
     jq -n '{
@@ -174,12 +204,6 @@ if [[ -f "$ORCHESTRATED_METADATA" ]]; then
   fi
 fi
 
-# Count unpushed commits. --count returns a single integer; empty range
-# returns 0, no error.
-UNPUSHED_COUNT=$(git -C "$WORK_DIR" rev-list "origin/${CURRENT_BRANCH}..HEAD" --count 2>/dev/null || echo 0)
-UNPUSHED_COUNT=${UNPUSHED_COUNT:-0}
-
-if [[ "$UNPUSHED_COUNT" -le 0 ]]; then
   # Sibling-convention silent exit on pass — additionalContext on every
   # gh pr merge is noise, not signal.
   exit 0

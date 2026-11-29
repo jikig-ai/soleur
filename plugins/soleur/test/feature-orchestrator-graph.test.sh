@@ -57,7 +57,7 @@ if [[ "$1" == "pr" && "$2" == "view" ]]; then
     graph_hash=$(sha256sum "${FEATURE_ORCHESTRATOR_STATE_ROOT}/${run_id}/approved-graph.json" | awk '{print $1}')
   fi
   body="feature-orchestrator run: ${run_id}\\nnode: ${node_id}\\ngraph sha256: ${graph_hash}"
-  printf '{"number":%s,"url":"https://github.com/example/repo/pull/%s","state":"%s","mergedAt":%s,"mergeCommit":%s,"headRefName":"%s","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","body":"%s","changedFiles":%s,"closingIssuesReferences":[],"isCrossRepository":false,"files":%s}
+  printf '{"number":%s,"url":"https://github.com/example/repo/pull/%s","state":"%s","mergedAt":%s,"mergeCommit":%s,"headRefName":"%s","baseRefName":"main","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","body":"%s","changedFiles":%s,"closingIssuesReferences":[],"isCrossRepository":false,"files":%s}
 ' "$num" "$num" "$state" "$merged_json" "$merge_json" "$branch" "$body" "$count" "$files"
   exit 0
 fi
@@ -332,7 +332,7 @@ JS
 node "$SCRIPT_DIR/../skills/feature-orchestrator/scripts/mock-harness-prototype.mjs" --controller-output "$SUITE_TMP/t8run.out" --mode parallel --barrier-dir "$SUITE_TMP/t8-barrier" --child "$SUITE_TMP/mock-child.mjs" --summary "$SUITE_TMP/t8-summary.json" >"$SUITE_TMP/t8proto.out" 2>&1
 assert_eq "0" "$?" "mock harness prototype exits zero"
 assert_contains "$(cat "$SUITE_TMP/t8-summary.json")" '"parallel_observed":true' "prototype proves two concurrent mock children"
-assert_contains "$(cat "$SUITE_TMP/t8-summary.json")" '"harness_adapter_execution":true' "envelopes execute through the explicit harness adapter prototype"
+assert_contains "$(cat "$SUITE_TMP/t8-summary.json")" '"mock_child_execution":true' "prototype executes trivial mock children from envelope-shaped inputs"
 assert_file_exists "$STATE/run-t8/x-receipt.json" "mock child x wrote terminal receipt"
 assert_file_exists "$STATE/run-t8/y-postmerge.json" "mock child y wrote postmerge evidence"
 node "$SCRIPT_DIR/../skills/feature-orchestrator/scripts/mock-harness-prototype.mjs" --controller-output "$SUITE_TMP/t8run.out" --mode sequential --child "$SUITE_TMP/mock-child.mjs" --summary "$SUITE_TMP/t8-sequential-summary.json" >"$SUITE_TMP/t8seq.out" 2>&1
@@ -369,6 +369,7 @@ assert_contains "$(cat "$SUITE_TMP/t9s.out")" 'run --graph' "resume command name
 run_cli "$SUITE_TMP/t9j.out" "$SUITE_TMP/t9j.rc" status --run run-t9 --json
 assert_contains "$(cat "$SUITE_TMP/t9j.out")" '"next_action"' "machine status carries next_action"
 assert_contains "$(cat "$SUITE_TMP/t9j.out")" '"next_action_kind"' "machine status carries machine-actionable next-action kind"
+assert_contains "$(cat "$SUITE_TMP/t9j.out")" '"next_action_spec"' "machine status carries a closed executable action object"
 assert_contains "$(cat "$SUITE_TMP/t9j.out")" '"links"' "machine status carries issue/PR links"
 
 echo "=== T10: stall heartbeat/deadline policy produces unaccounted state and a partial final report ==="
@@ -441,8 +442,9 @@ node "$CLI" preview --graph "$SUITE_TMP/independent.json" --run run-t12 >"$SUITE
 python3 - <<'PY12' "$SUITE_TMP/t12-preview.json" "$SUITE_TMP/reconcile.json"
 import json,sys
 preview=json.load(open(sys.argv[1]))
-body=next(item['body'] for item in preview['public_writes'] if item['node_id']=='x')
-payload={"schema_version":1,"issues":[{"url":"https://github.com/example/repo/issues/601","title":"adopted x","body":body,"state":"OPEN"}],"pull_requests":[{"number":701,"branch":"feat-orc-run-t12-y","run_id":"foreign-run","node_id":"y","graph_hash":"foreign","state":"OPEN","url":"https://github.com/example/repo/pull/701"}],"worktrees":[]}
+write=next(item for item in preview['public_writes'] if item['node_id']=='x')
+body=write['body']
+payload={"schema_version":1,"issues":[{"url":"https://github.com/example/repo/issues/601","title":write["title"],"body":body,"state":"OPEN"}],"pull_requests":[{"number":701,"branch":"feat-orc-run-t12-y","run_id":"foreign-run","node_id":"y","graph_hash":"foreign","state":"OPEN","url":"https://github.com/example/repo/pull/701"}],"worktrees":[]}
 json.dump(payload,open(sys.argv[2],'w'))
 PY12
 run_cli "$SUITE_TMP/t12r.out" "$SUITE_TMP/t12r.rc" run --offline-mock --graph "$SUITE_TMP/independent.json" --run run-t12 --reconcile-fixture "$SUITE_TMP/reconcile.json"
@@ -450,6 +452,9 @@ assert_eq "0" "$(cat "$SUITE_TMP/t12r.rc")" "reconciled resume succeeds"
 assert_contains "$(cat "$STATE/run-t12/journal.json")" 'https://github.com/example/repo/issues/601' "exact-key crashed issue is adopted"
 assert_contains "$(cat "$STATE/run-t12/journal.json")" '"foreign_collision":true' "foreign branch/PR collision is journaled"
 assert_contains "$(cat "$STATE/run-t12/journal.json")" '"state":"unaccounted"' "foreign collision stops affected node as unaccounted"
+run_cli "$SUITE_TMP/t12q.out" "$SUITE_TMP/t12q.rc" quarantine-node --run run-t12 --node y --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t12q.rc")" "explicit foreign-collision quarantine succeeds after triage"
+assert_contains "$(cat "$STATE/run-t12/journal.json")" '"state":"skipped-blocked"' "foreign-collision quarantine has a terminal outcome"
 Y_DISPATCHED=$(python3 - <<'PY2' "$SUITE_TMP/t12r.out"
 import json,sys
 payload=json.loads(open(sys.argv[1]).read().splitlines()[0])
@@ -652,8 +657,35 @@ envelope_hash=$(sha256sum "$envelope_file" | awk '{print $1}')
 node "$REPO_ROOT/plugins/soleur/skills/feature-orchestrator/scripts/dispatch-envelope-adapter.mjs" --envelope "$envelope_file" --expected-sha256 "$envelope_hash" --controller "$CLI" --harness print-command >"$SUITE_TMP/adapter-plan.out" 2>&1
 assert_eq "0" "$?" "dispatch adapter validates exact envelope bytes in print-command mode"
 assert_contains "$(cat "$SUITE_TMP/adapter-plan.out")" '"kind":"dispatch-adapter-plan"' "dispatch adapter emits machine-readable invocation plan"
-assert_contains "$(cat "$SUITE_TMP/adapter-plan.out")" '--orchestrator-dispatch-id' "dispatch adapter preserves orchestrator dispatch metadata"
+assert_contains "$(cat "$SUITE_TMP/adapter-plan.out")" '--orchestrator-envelope-file' "dispatch adapter passes exact envelope metadata by control file"
+assert_contains "$(cat "$SUITE_TMP/adapter-plan.out")" '"control_file"' "dispatch adapter plan names the byte-exact control file"
 
+
+echo "=== T19b: PATH-stubbed Claude adapter observes session evidence and acks before completion ==="
+run_cli "$SUITE_TMP/t19ba.out" "$SUITE_TMP/t19ba.rc" approve --graph "$FIXTURES/valid.json" --run run-t19b --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t19ba.rc")" "run-t19b approval succeeds"
+run_cli "$SUITE_TMP/t19br.out" "$SUITE_TMP/t19br.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t19b
+assert_eq "0" "$(cat "$SUITE_TMP/t19br.rc")" "run-t19b offer succeeds"
+t19b_dispatch_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["a"]["dispatch_id"])' "$STATE/run-t19b/journal.json")
+t19b_envelope_hash=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["a"]["dispatch_envelope_sha256"])' "$STATE/run-t19b/journal.json")
+t19b_envelope=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["a"]["dispatch_envelope_path"])' "$STATE/run-t19b/journal.json")
+mkdir -p "$SUITE_TMP/t19b-bin"
+cat > "$SUITE_TMP/t19b-bin/claude" <<'SH'
+#!/usr/bin/env bash
+session=""
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == "--session-id" ]]; then session="$2"; shift 2; else shift; fi
+done
+printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$session"
+sleep 0.2
+SH
+chmod +x "$SUITE_TMP/t19b-bin/claude"
+FEATURE_ORCHESTRATOR_ADAPTER_STARTUP_GRACE_MS=10 PATH="$SUITE_TMP/t19b-bin:$PATH" FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$REPO_ROOT/plugins/soleur/skills/feature-orchestrator/scripts/dispatch-envelope-adapter.mjs" --envelope "$t19b_envelope" --expected-sha256 "$t19b_envelope_hash" --controller "$CLI" --harness claude-code >"$SUITE_TMP/t19b-adapter.out" 2>&1
+assert_eq "0" "$?" "PATH-stubbed Claude adapter exits successfully"
+assert_contains "$(cat "$SUITE_TMP/t19b-adapter.out")" '"kind":"dispatch-adapter-acceptance"' "adapter emits machine-readable acceptance"
+assert_contains "$(cat "$STATE/run-t19b/journal.json")" '"state":"active"' "adapter acknowledgement transitions the node active"
+assert_contains "$(cat "$STATE/run-t19b/journal.json")" "$t19b_dispatch_id" "adapter acknowledgement preserves the exact dispatch id"
+assert_contains "$(cat "$t19b_envelope.claude-stream.jsonl")" '"session_id"' "adapter records Claude stream evidence for audit"
 
 echo "=== T20: default state root is shared across invoking working directories ==="
 T20_RUN="run-t20-$$"
@@ -981,6 +1013,28 @@ assert_contains "$(cat "$SUITE_TMP/t29immutable.out")" 'terminal-state-immutable
 run_cli "$SUITE_TMP/t29b.out" "$SUITE_TMP/t29b.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t29
 assert_eq "0" "$(cat "$SUITE_TMP/t29b.rc")" "post-completion scheduling run succeeds"
 assert_contains "$(cat "$SUITE_TMP/t29b.out")" '"node_id":"b"' "retry accounting does not starve dependent node dispatch"
+
+
+echo "=== T30: malformed negative receipts remain unaccounted while exact negative evidence can terminalize ==="
+run_cli "$SUITE_TMP/t30a.out" "$SUITE_TMP/t30a.rc" approve --graph "$FIXTURES/valid.json" --run run-t30 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t30a.rc")" "run-t30 approval succeeds"
+run_cli "$SUITE_TMP/t30r.out" "$SUITE_TMP/t30r.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t30
+assert_eq "0" "$(cat "$SUITE_TMP/t30r.rc")" "run-t30 dispatch succeeds"
+ack_offered run-t30 "$SUITE_TMP/t30r.out" t30
+cat > "$SUITE_TMP/receipt-t30-malformed.json" <<'JSON'
+{"schema_version":1,"run_id":"run-t30","node_id":"a","branch":"feat-orc-run-t30-WRONG","terminal_state":"failed-permanent","finished_at":"2026-11-28T00:00:00Z"}
+JSON
+inject_dispatch_id run-t30 a "$SUITE_TMP/receipt-t30-malformed.json"
+run_cli "$SUITE_TMP/t30bad.out" "$SUITE_TMP/t30bad.rc" record-receipt --run run-t30 --node a --receipt "$SUITE_TMP/receipt-t30-malformed.json"
+assert_eq "0" "$(cat "$SUITE_TMP/t30bad.rc")" "malformed negative receipt is recorded for reconciliation"
+assert_contains "$(cat "$SUITE_TMP/t30bad.out")" '"state":"unaccounted"' "malformed negative receipt cannot terminalize as failure"
+cat > "$SUITE_TMP/receipt-t30-negative.json" <<'JSON'
+{"schema_version":1,"run_id":"run-t30","node_id":"a","branch":"feat-orc-run-t30-a","terminal_state":"failed-permanent","finished_at":"2026-11-28T00:00:00Z"}
+JSON
+inject_dispatch_id run-t30 a "$SUITE_TMP/receipt-t30-negative.json"
+run_cli "$SUITE_TMP/t30neg.out" "$SUITE_TMP/t30neg.rc" record-receipt --run run-t30 --node a --receipt "$SUITE_TMP/receipt-t30-negative.json"
+assert_eq "0" "$(cat "$SUITE_TMP/t30neg.rc")" "exact negative receipt is recorded"
+assert_contains "$(cat "$SUITE_TMP/t30neg.out")" '"state":"failed-permanent"' "exact negative receipt can terminalize"
 
 echo "Passed: $PASS, Failed: $FAIL"
 if [[ "$FAIL" -gt 0 ]]; then

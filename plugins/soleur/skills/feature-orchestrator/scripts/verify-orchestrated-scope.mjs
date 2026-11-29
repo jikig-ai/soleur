@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { verifyScopeContainment } from "../lib/feature-graph.mjs";
 
@@ -45,6 +46,37 @@ function gitStdout(args, failure) {
   return result.stdout;
 }
 
+
+function authoritativeScope(metadata) {
+  if (process.env.FEATURE_ORCHESTRATOR_SCOPE_FIXTURE === "1") {
+    return { file_hints: metadata.orchestrator_file_hints, exclusions: metadata.orchestrator_exclusions, branch: metadata.orchestrator_branch, source: "fixture-metadata" };
+  }
+  const commonDir = gitStdout(["rev-parse", "--path-format=absolute", "--git-common-dir"], "git common-dir resolution failed").trim();
+  const journalFile = path.join(commonDir, "soleur-session-state", "feature-orchestrator", metadata.orchestrator_run_id, "journal.json");
+  let journal;
+  try {
+    journal = JSON.parse(fs.readFileSync(journalFile, "utf8"));
+  } catch {
+    throw new Error(`authoritative orchestrator journal is missing or malformed at ${journalFile}`);
+  }
+  if (journal.graph_hash !== metadata.orchestrator_graph_hash) throw new Error("authoritative journal graph hash does not match orchestrated-child metadata");
+  const journaledNode = journal.nodes?.[metadata.orchestrator_node_id];
+  if (!journaledNode) throw new Error("authoritative journal lacks this orchestrated node");
+  if (journaledNode.branch !== metadata.orchestrator_branch) throw new Error("authoritative journal branch does not match orchestrated-child metadata");
+  let graph;
+  try {
+    graph = JSON.parse(fs.readFileSync(journal.graph_path, "utf8"));
+  } catch {
+    throw new Error("approved graph artifact named by the authoritative journal is missing or malformed");
+  }
+  const graphNode = (graph.nodes ?? []).find((node) => node.id === metadata.orchestrator_node_id);
+  if (!graphNode) throw new Error("approved graph lacks this orchestrated node");
+  for (const [key, metadataKey] of [["file_hints", "orchestrator_file_hints"], ["exclusions", "orchestrator_exclusions"]]) {
+    if (JSON.stringify(graphNode[key] ?? []) !== JSON.stringify(metadata[metadataKey])) throw new Error(`approved graph ${key} do not match orchestrated-child metadata`);
+  }
+  return { file_hints: graphNode.file_hints ?? [], exclusions: graphNode.exclusions ?? [], branch: journaledNode.branch, source: "authoritative-journal" };
+}
+
 function changedPathsFromGit() {
   const raw = gitStdout(["diff", "--name-only", "-z", "origin/main...HEAD"], "changed-path extraction failed");
   return raw.split("\0").filter(Boolean);
@@ -59,11 +91,18 @@ function main() {
   const metadata = readMetadata(args.metadata_file);
   const headSha = gitStdout(["rev-parse", "HEAD"], "head-sha resolution failed").trim();
   if (!/^[a-f0-9]{40}$/.test(headSha)) throw new Error("head-sha resolution returned malformed output");
+  const fixtureMode = process.env.FEATURE_ORCHESTRATOR_SCOPE_FIXTURE === "1";
+  const observedBranch = fixtureMode ? metadata.orchestrator_branch : gitStdout(["branch", "--show-current"], "branch resolution failed").trim();
+  if (!observedBranch) throw new Error("detached HEAD cannot satisfy orchestrated branch binding");
+  if (observedBranch !== metadata.orchestrator_branch) throw new Error(`branch mismatch: metadata expects ${metadata.orchestrator_branch}, observed ${observedBranch}`);
+  const remoteHead = fixtureMode ? headSha : gitStdout(["rev-parse", `origin/${observedBranch}`], "remote branch head resolution failed").trim();
+  if (remoteHead !== headSha) throw new Error(`remote branch head mismatch: origin/${observedBranch} is ${remoteHead}, local HEAD is ${headSha}`);
   const changedPaths = args.from_git
     ? changedPathsFromGit()
     : fs.readFileSync(args.changed_paths_file, "utf8").split("\n").map((line) => line.trim()).filter(Boolean);
   if (changedPaths.length === 0) throw new Error("changed-path extraction produced an empty list; treat helper failure or an empty evidence file as fail-closed, not as a vacuous scope pass");
-  const node = { file_hints: metadata.orchestrator_file_hints, exclusions: metadata.orchestrator_exclusions };
+  const authoritative = authoritativeScope(metadata);
+  const node = { file_hints: authoritative.file_hints, exclusions: authoritative.exclusions };
   const result = verifyScopeContainment(changedPaths, node);
   const payload = {
     ok: result.ok,
@@ -73,10 +112,13 @@ function main() {
     node_id: metadata.orchestrator_node_id,
     graph_hash: metadata.orchestrator_graph_hash,
     branch: metadata.orchestrator_branch,
+    observed_branch: observedBranch,
+    remote_head_sha: remoteHead,
     head_sha: headSha,
     verified_at: new Date().toISOString(),
     violations: result.violations,
-    changed_paths: changedPaths
+    changed_paths: changedPaths,
+    scope_source: authoritative.source
   };
   const serialized = `${JSON.stringify(payload)}\n`;
   if (args.out) {

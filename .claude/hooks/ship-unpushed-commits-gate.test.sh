@@ -92,6 +92,36 @@ make_synced_branch() {
   echo "$work $origin $incidents"
 }
 
+
+write_orchestrated_authority() {
+  local work="$1" branch="$2" hints_json="$3"
+  local state="$work/.git/soleur-session-state/feature-orchestrator/run-test"
+  mkdir -p "$state"
+  cat > "$state/approved-graph.json" <<JSON
+{"schema_version":1,"nodes":[{"id":"x","file_hints":$hints_json,"exclusions":[]}]}
+JSON
+  cat > "$state/journal.json" <<JSON
+{"schema_version":1,"run_id":"run-test","graph_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","graph_path":"$state/approved-graph.json","nodes":{"x":{"branch":"$branch"}}}
+JSON
+}
+
+
+write_mock_gh_pr_view() {
+  local tmp="$1" branch="$2"
+  local head
+  head=$(git -C "$tmp/work" rev-parse HEAD)
+  mkdir -p "$tmp/bin"
+  cat > "$tmp/bin/gh" <<SH
+#!/usr/bin/env bash
+if [[ "\$1" == "pr" && "\$2" == "view" ]]; then
+  printf '%s\n' '{"headRefName":"$branch","headRefOid":"$head","baseRefName":"main"}'
+  exit 0
+fi
+exit 1
+SH
+  chmod +x "$tmp/bin/gh"
+}
+
 make_payload() {
   local cwd="$1" cmd="$2"
   jq -nc --arg c "$cwd" --arg x "$cmd" '{tool_input: {command: $x}, cwd: $c}'
@@ -530,9 +560,11 @@ t16_orchestrated_scope_deny() {
   cat > "$work/.soleur/orchestrated-child.json" <<'JSON'
 {"schema_version":1,"orchestrator_run_id":"run-test","orchestrator_node_id":"x","orchestrator_graph_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","orchestrator_branch":"feat-orchestrated-deny","orchestrator_file_hints":["x/"],"orchestrator_exclusions":[]}
 JSON
+  write_orchestrated_authority "$work" "feat-orchestrated-deny" '["x/"]'
+  write_mock_gh_pr_view "$tmp" "feat-orchestrated-deny"
   local payload out exit_code=0
   payload=$(make_payload "$work" "gh pr merge 133 --squash --auto")
-  out=$(printf '%s' "$payload" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
   exit_code=${exit_code:-0}
   assert_deny "T16 orchestrated out-of-scope diff" "$incidents" "$out" "$exit_code"
   rm -rf "$tmp"
@@ -547,9 +579,11 @@ t17_orchestrated_scope_pass() {
   cat > "$work/.soleur/orchestrated-child.json" <<'JSON'
 {"schema_version":1,"orchestrator_run_id":"run-test","orchestrator_node_id":"x","orchestrator_graph_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","orchestrator_branch":"feat-orchestrated-pass","orchestrator_file_hints":["feat.txt"],"orchestrator_exclusions":[]}
 JSON
+  write_orchestrated_authority "$work" "feat-orchestrated-pass" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orchestrated-pass"
   local payload out exit_code=0
   payload=$(make_payload "$work" "gh pr merge 134 --squash --auto")
-  out=$(printf '%s' "$payload" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
   exit_code=${exit_code:-0}
   assert_pass "T17 orchestrated in-scope diff" "$incidents" "$out" "$exit_code"
   if [[ -f "$work/.soleur/orchestrated-scope-verification.json" ]] && grep -q '"ok":true' "$work/.soleur/orchestrated-scope-verification.json"; then
