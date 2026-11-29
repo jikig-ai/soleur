@@ -236,7 +236,7 @@ the curl log empty.
 **Amended at review (D6).** The answer must also equal the encoding rebuilt from its two decoded values (rows F8, mutant M9; M6
 drops the check too), a nonzero console rc refuses and is reported (F7, F7b, mutants M7 and M8), the block's exit is pinned
 (mutant M10), each anchor has a row (F5, F9, F10, F10b), control characters are replaced in the echoed values (F11, M11), the console rc and byte count are printed (F1, F7, F7c),
-both `doppler run` doubles pin their argv (mutant M12), stderr stays out of the log (mutant M13), N1 ties the two names to the declared Terraform, and the floor is 66 with the
+both `doppler run` doubles pin their argv (M12 covers the infradir one), stderr stays out of the log (mutant M13), N1 ties the two names to the declared Terraform, and the floor is 66 with the
 four real-binary rows counted outside their own block. R4 pins that a terraform warning on stdout stops the read: the
 real root printed none in run 46215948868 (line 1 was the endpoint), so the stop is intended, and the annotation names it.
 
@@ -288,7 +288,7 @@ Pre-merge:
 - [x] AC1: the infradir suite's must-PASS row is RED on the unfixed script once the double is corrected (RED first), and GREEN after the script edit; the real-binary row passes on the local 1.10.5 and 1.17.2 binaries.
 - [x] AC2: every Guard Contract row and fail-closed row behaves as listed; `bash apps/web-platform/infra/verify-tunnel-ingress-origin-infradir.test.sh` ends `OK` with the raised `G3_FLOOR`.
 - [x] AC3: `bash tests/scripts/test-argv-bearer-sweep.sh` reports 0 failed and exactly the driver's `EXPECTED_TESTS` (833 since #13101); `bash tests/scripts/test-trio-baseline-census.sh` reports 0 failed.
-- [ ] AC4: `bash .claude/hooks/grep-q-pipe-guard.test.sh` passes (row-count pin included), `bash -n` is clean on the three files, and `shellcheck` reports no new finding on the script.
+- [x] AC4: `bash .claude/hooks/grep-q-pipe-guard.test.sh` passes (row-count pin included), `bash -n` is clean on the three files, and `shellcheck` reports no new finding on the script.
 - [x] AC5: `git grep -nE "console[^|]*<<<\\$'[^']*\\\\n" -- ':!knowledge-base' ':!apps/web-platform/infra/verify-tunnel-ingress-origin-infradir.test.sh'` returns nothing (one hit before the edit: the bug; the suite is excluded because its M1 mutant restores that text), and the sweep list in Research Insights still holds at HEAD.
 - [x] AC6: the diff outside `knowledge-base/` is exactly the three files above, and the script's hunk is confined to the "Expected origins" block.
 - [ ] AC7: PR #13155 body carries `Closes #13149`, `Ref #9421`, `Ref #12008`, the plan link, a `## Changelog` section and a statement that the merge can cut an app release and deploy (D7). Red Infra Validation from the inngest pin date ratchet (#12787) is pre-existing and not folded in. The #12931 merge hold in `session-state.md` is re-read before marking ready, arming auto-merge or queueing.
