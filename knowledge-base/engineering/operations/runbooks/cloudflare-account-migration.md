@@ -75,6 +75,10 @@ Incident: `knowledge-base/engineering/operations/post-mortems/soleur-ai-cloudfla
   `cloudflare_ruleset.cache_shared_binaries` while the running containers still fail their purge (CTO ruling D3). If
   one must, the owner first accepts in writing on #12931 that a revoked share can then be served from the edge for up
   to the 60 s `s-maxage` cap (`cache.tf`).
+  As run: the routine apply 46215948868 created it on 2026-11-29, after the v0.415.1 redeploy and before the step 5
+  proof (deviation 3b, #12931 comment 7254443759). CTO ruling 2026-11-29: this no-exception window ends when one share
+  revoke through v0.415.4 or later answers `200` and that is posted on #12931; the merge freeze holds until step 6 is
+  green.
 
 Placeholders: `<PR1>` is #12932 (this runbook's PR); `<PR2>` is the #12931 follow-up that re-pins `RULESET_ID` and
 adds the tunnel phase; `<phase>` is one of `redirects-dns`, `zone-rest`, `tunnel` (PR2); `<utc>` is `date -u +%Y%m%dT%H%M%SZ`;
@@ -143,7 +147,7 @@ Every tunnel refusal after the pre-delete carries `predelete=done`: the six A re
 | `scheduled-terraform-drift.yml` red | PR1 merge → Phase 3 step 6 `manual-rerun` green | Exempt (plan only). Until the flip its plan fails on the old-id validations; after the flip the plan shows the forgotten and not-yet-adopted addresses. |
 | `infra-validation.yml` plan red on a PR touching `apps/web-platform/infra/**` | PR1 merge → Phase 2 flip | Exempt (plan only); Doppler still holds the old ids and the validations fail closed. The merge freeze holds such PRs anyway. |
 | `deploy-docs.yml` red (probe A/B mismatch) | PR1 merge → `zone-rest` apply | The merge itself triggers it (this PR edits `deploy-docs.yml` and `plugins/soleur/skills/**`). It publishes with the old-account `CLOUDFLARE_*_PAGES` secrets to the old project, while probe A now reads the new project. Cleared by `gh workflow run deploy-docs.yml --ref main` after `zone-rest` (Phase 2 step 3 verify). Hold a legal-copy docs change until then, or re-run it after. |
-| Share revoke answers `502 purge-failed` (Sentry `feature:kb-share op:revoke-purge`) | Now → Phase 3 step 5 release redeploy | The running containers' env was frozen at `docker run` and still holds the old `CF_ZONE_ID` and `CF_API_TOKEN_PURGE`. The revoke itself is recorded; only the edge purge fails, and no edge copy exists to purge because `cache_shared_binaries` is created only after that redeploy (CTO ruling D3). |
+| Share revoke answers `502 purge-failed` (Sentry `feature:kb-share op:revoke-purge`) | Now → Phase 3 step 5 release redeploy | The running containers' env was frozen at `docker run` and still holds the old `CF_ZONE_ID` and `CF_API_TOKEN_PURGE`. The revoke itself is recorded; only the edge purge fails. Until 2026-11-29 02:29:46Z no edge copy existed to purge (CTO ruling D3); `cache_shared_binaries` exists since then (run 46215948868), so a `502` after that time can leave an edge copy for up to 60 s: the no-exception window stays open and the CTO rules again. |
 | `cron-gh-pages-cert-reissue` reports `precondition_blocked` | Old DNS-edit token revoke → Phase 3 step 5 release redeploy | Its frozen container env still holds the revoked token. Fails closed by design. |
 | Token-drift `DEAD credential` issue for a key this runbook just revoked | Revoke → the same act's key delete | A revoked value still sits in a scanned `CF_API_TOKEN*` key. The fix is the revoke recipe's step 4 (delete that key), never a rotation. |
 | `inngest-public-sdk-url-preflight.sh` refuses `[ruleset-id]` (the public `sdk_url` replace dispatch) | Phase 2 flip → PR2 re-pin of `RULESET_ID` | It pins the legacy zone's config entrypoint id; after the flip it reads the new zone, whose entrypoint `redirects-dns` creates with a new id. Fails closed. Do not dispatch that replace in this window. |
@@ -881,9 +885,9 @@ the PR thread, and its comment is the read-back.
   - Holders found in `soleur`: `CF_API_TOKEN_AUDIT` (`dev`, `dev_personal`, `dev_scheduled`, `prd_terraform`),
     and `CF_API_TOKEN_ANALYTICS_READ`, `CF_API_TOKEN_PAGERULES_READ` and `CF_API_TOKEN_PURGE_PREV` (all
     `prd_terraform`).
-  - Not yet located: the search covered only `CF_*TOKEN*` keys in project `soleur`. So it could not find the Origin
-    CA token's documented holder, `CF_API_TOKEN_ORIGIN_CA` in `soleur-infra-privileged/prd` (Phase 3 step 4,
-    `origin-tls-mint.md`), or an R2 token's S3 key pair.
+  - Not yet located on 2026-11-26: the search covered only `CF_*TOKEN*` keys in project `soleur`. So it could not find
+    the Origin CA token's holder in `soleur-infra-privileged/prd`, or an R2 token's S3 key pair. Both are located now:
+    `cloudflare-old-login-token-remint.md` sections 2 and 9 carry their holders and their dispositions.
   - Not yet read: each token's zone and account scope.
 
   Constraints the cleanup PR's procedure must meet:

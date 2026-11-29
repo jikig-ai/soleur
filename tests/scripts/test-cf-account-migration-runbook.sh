@@ -7,8 +7,10 @@
 #      evidence only; and a `## Halt` section exists;
 #   R2 (D5) in the Phase 3 reopen step the `git log … -- apps/web-platform/infra` line and the
 #      scheduled-terraform-drift read both come BEFORE the `apply_target=manual-rerun` dispatch;
-#   R3 (D3) the reopen step's expected output names a `cloudflare_ruleset.cache_shared_binaries`
-#      create, and the redirects-dns expectation says the cache rule is not in that phase;
+#   R3 (D3, as ruled 2026-11-29) both reopen-step expectations (the owner's plan review and the
+#      dispatch) say there is no `cloudflare_ruleset.cache_shared_binaries` action, any action on it
+#      is a stop, no create is expected, and the redirects-dns expectation says the cache rule is
+#      not in that phase;
 #   R4 (D11) every stage bootstrap.sh declares is named in the runbook, and every
 #      `--stage <name>` the runbook issues is a declared stage;
 #   R5 the probe verdict the runbook expects is the one cf-token-scope.sh prints
@@ -26,7 +28,8 @@
 # MUTATIONS (each proven to land, then must turn its row RED):
 #   M1 append a `terraform state push -force` line            -> R1
 #   M2 move the manual-rerun dispatch above the git-log line   -> R2
-#   M3 delete the reopen step's cache_shared_binaries create   -> R3
+#   M3 the review expectation allows an action on the cache ruleset; M3b the dispatch expectation
+#      does; M3c the stop is dropped; M3d the withdrawn create is back -> R3
 #   M4 rename one runbook mention of branch-copies-tokens      -> R4
 #   M5 reintroduce `verdict=authorized`                        -> R5
 #   M6-M7 an undeclared stage -> R4; M8 the B line's stop no longer fails -> R7;
@@ -82,7 +85,11 @@ row_r2() {
   [[ -n "$gl" && -n "$dr" && -n "$mr" && "$gl" -lt "$mr" && "$dr" -lt "$mr" ]]
 }
 row_r3() {
-  grep -qF '`cloudflare_ruleset.cache_shared_binaries` create' < <(reopen_block "$1") \
+  local b; b="$(reopen_block "$1" | tr -s '[:space:]' ' ')"
+  grep -qF 'It carries no `cloudflare_ruleset.cache_shared_binaries` action' <<<"$b" \
+    && grep -qF 'the plan in its log carries no `cloudflare_ruleset.cache_shared_binaries` action' <<<"$b" \
+    && grep -qF 'Any action on it is a stop.' <<<"$b" \
+    && ! grep -qF '`cloudflare_ruleset.cache_shared_binaries` create' <<<"$b" \
     && grep -qF '`cache_shared_binaries` is not in this phase (CTO ruling D3)' "$1"
 }
 declared_stages() { grep -a '^# SOLEUR-STAGE ' "$BOOTSTRAP" | sed 's/^# SOLEUR-STAGE //' | cut -d'|' -f1; }
@@ -702,7 +709,7 @@ check "cf-token-scope.sh has --staged and the redirects-dns and zone-rest profil
 echo "== the runbook =="
 row_r1 "$RUNBOOK"; check "R1 no terraform state push line; a Halt section exists (D4)" $?
 row_r2 "$RUNBOOK"; check "R2 git-log and drift-plan reads precede the manual-rerun dispatch (D5)" $?
-row_r3 "$RUNBOOK"; check "R3 reopen step names the one cache_shared_binaries create (D3)" $?
+row_r3 "$RUNBOOK"; check "R3 reopen step expects no cache_shared_binaries action (D3, ruled 2026-11-29)" $?
 row_r4 "$RUNBOOK"; check "R4 runbook and bootstrap.sh name the same stages (D11)" $?
 row_r5 "$RUNBOOK"; check "R5 the expected probe verdict is the tool's; withdrawn wording gone" $?
 row_r6 "$RUNBOOK"; check "R6 no self-approval line and the revoke read-back are present" $?
@@ -740,10 +747,24 @@ PERL
   expect_red "M2 (manual-rerun moved above the reads)" row_r2 "$SB/m2.md"
 fi
 if mutate M3 "$SB/m3.md" <<'PERL'; then
-s{(\*\*Reopen the routine path\*\*.*?)`cloudflare_ruleset\.cache_shared_binaries` create}{$1cache rule}s;
-s{(\*\*Reopen the routine path\*\*.*?)`cloudflare_ruleset\.cache_shared_binaries` create}{$1cache rule}s
+s{It carries no (`cloudflare_ruleset\.cache_shared_binaries` action)}{It may carry one $1}
 PERL
-  expect_red "M3 (reopen cache_shared_binaries create dropped)" row_r3 "$SB/m3.md"
+  expect_red "M3 (the review expectation allows a cache ruleset action)" row_r3 "$SB/m3.md"
+fi
+if mutate M3b "$SB/m3b.md" <<'PERL'; then
+s{(the plan in its log carries )no(\s+`cloudflare_ruleset\.cache_shared_binaries` action)}{$1one$2}
+PERL
+  expect_red "M3b (the dispatch expectation allows a cache ruleset action)" row_r3 "$SB/m3b.md"
+fi
+if mutate M3c "$SB/m3c.md" <<'PERL'; then
+s{Any action on it is a stop\. }{}
+PERL
+  expect_red "M3c (the stop on a cache ruleset action is dropped)" row_r3 "$SB/m3c.md"
+fi
+if mutate M3d "$SB/m3d.md" <<'PERL'; then
+s{(Any action on it is a stop\.)}{$1 Expect one `cloudflare_ruleset.cache_shared_binaries` create.}
+PERL
+  expect_red "M3d (the withdrawn create expectation is back)" row_r3 "$SB/m3d.md"
 fi
 if mutate M4 "$SB/m4.md" <<'PERL'; then
 s{`branch-copies-tokens`}{`branch-copy-tokens`}g
@@ -1048,7 +1069,7 @@ for k in "${R18_NEEDLES[@]}"; do
   expect_red "T$i (the R18 sentence is removed: ${k:0:40})" row_r18 "$f"
 done
 
-TOTAL=$((PASS + FAIL)); FLOOR=165
+TOTAL=$((PASS + FAIL)); FLOOR=171
 if [[ "$TOTAL" -lt "$FLOOR" ]]; then
   printf '  [FAIL] anti-vacuity floor: only %s assertions ran, floor is %s\n' "$TOTAL" "$FLOOR" >&2
   echo "Total: ${TOTAL} assertions, $((FAIL + 1)) failed"; exit 1

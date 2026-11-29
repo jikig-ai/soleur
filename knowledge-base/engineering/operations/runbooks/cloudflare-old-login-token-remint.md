@@ -139,7 +139,8 @@ value was printed. Ids here are non-secret 8-character prefixes.
 | `bb4a334a` | soleur-workspaces-luks-header-r2 | `CF_API_TOKEN_R2` in `soleur-infra-privileged/prd` (a user token, `status=active expires=none`) | Not applicable: R2 stays on the old account (ADR-329). | Keep. |
 
 Holder search scope: a names-only census of all nine Doppler projects the agent's identity lists. `CF_API_TOKEN*` names
-exist only in `soleur` (16 configs) and in `soleur-infra-privileged/prd` (`CF_API_TOKEN_ORIGIN_CA`, `CF_API_TOKEN_R2`).
+exist only in `soleur` (16 configs) and in `soleur-infra-privileged/prd` (`CF_API_TOKEN_ORIGIN_CA`, `CF_API_TOKEN_R2`,
+and since 2026-11-28 `CF_API_TOKEN_ORIGIN_CA_PREV`).
 A copy of a value under some other key name was not searched for (CTO F2').
 
 Ids (from the migration runbook's `### Ids (not secrets)` table): new account `66d4f93f7397f196544e9fe84c3557c2`, new
