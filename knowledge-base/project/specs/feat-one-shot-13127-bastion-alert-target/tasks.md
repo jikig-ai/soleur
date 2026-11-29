@@ -7,13 +7,13 @@ plan: knowledge-base/project/plans/2026-11-29-chore-bastion-not-ready-alert-targ
 
 ## Phase 1: Tests first
 
-- [ ] 1.1 `tests/scripts/test-bastion-boot-verify.sh`: derive the title, new `gh` stub, re-anchored rows, mutations 1 to 3, `MIN_CASES`
-- [ ] 1.2 `tests/scripts/test-bastion-host-replace-workflow.sh`: stub, audit key, `STEP_ENV`, `BASE_CTX`, summary rows, structure row, mutations 4 to 7, harness rows
+- [ ] 1.1 `tests/scripts/test-bastion-boot-verify.sh`: derive the title, positional `gh` stub, re-anchored rows with `CR == posted`, mutations 1 to 5, `MIN_CASES`
+- [ ] 1.2 `tests/scripts/test-bastion-host-replace-workflow.sh`: stub, audit keys, `STEP_ENV`, `BASE_CTX`, summary rows, raw-byte `9421` row, mutations 6 to 8, `verify`-step harness rows, `MIN_CHECKS` and `MIN_MUT`
 - [ ] 1.3 Confirm RED on both suites
 
 ## Phase 2: Implementation
 
-- [ ] 2.1 `scripts/lib/bastion-boot-verify.sh`: constant, two-line `_bbv_record_comment`, `gh issue create`, messages, header
+- [ ] 2.1 `scripts/lib/bastion-boot-verify.sh`: constant, two-line `_bbv_record_comment`, `gh issue create`, best-effort milestone edit, by-hand messages, header
 - [ ] 2.2 Both bastion workflows: `COMMENT_TARGET`, `cm=` arms, permission comment
 - [ ] 2.3 Runbook (three lines) and the ADR-327 parenthetical
 
