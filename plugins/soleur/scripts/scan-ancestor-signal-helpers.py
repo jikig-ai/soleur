@@ -16,7 +16,7 @@ USAGE
   scan-ancestor-signal-helpers.py [--root DIR] [--baseline FILE] [--list] [--write-baseline FILE] [PATH ...]
 
   * Population: the tracked files matching the pathspecs in PATHSPECS (`*.test.sh`, `test-*.sh`,
-    `test_*.sh` and the mutation-run names `*-mutation-battery.sh`, `*.mutation.sh`, `*-mutations.sh`),
+    `test_*.sh` and the mutation-run names `*-mutation-battery.sh`, `*.mutation.sh`, `*-mutations.sh`, and the sourced tests/scripts/argv-bearer-sweep fragments),
     read from ONE git listing (NUL separated) made with every GIT_* variable removed from the child
     environment, or the explicit PATHs given (paths are used as given and shown as given).
   * Without --baseline the scan is list-only: rc 0 and the notice `no baseline: listing only`, so a

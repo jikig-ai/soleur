@@ -67,6 +67,8 @@ if [ "\$1" = "--version" ]; then
   printf '1.181.0\\n'
   exit 0
 fi
+printf '%s %s\\n' "\${SEMGREP_BASELINE_COMMIT-unset}" "\${SEMGREP_RULES-unset}" >>"$arm/semgrep.env"
+pwd -P >>"$arm/semgrep.cwd"
 : >"$arm/targets"
 for a in "\$@"; do
   case "\$a" in
@@ -103,7 +105,7 @@ case "\$mode" in
         *) [ -f "\$a" ] && cat "\$a" >&2 ;;
       esac
     done
-    python3 - "$arm/targets" <<'PY'
+    command python3 -I - "$arm/targets" <<'PY'
 import json, sys
 files=[ln.rstrip("\n") for ln in open(sys.argv[1]) if ln.strip()]
 print(json.dumps({"paths":{"scanned":files},"results":[]}))
@@ -118,7 +120,7 @@ PY
     ;;
   singular)
     printf 'Ran 1 rule on 2 files\\n' >&2
-    python3 - "$arm/targets" <<'PY'
+    command python3 -I - "$arm/targets" <<'PY'
 import json, sys
 files=[ln.rstrip("\n") for ln in open(sys.argv[1]) if ln.strip()]
 print(json.dumps({"paths":{"scanned":files},"results":[]}))
@@ -127,7 +129,7 @@ PY
     ;;
   plural)
     printf 'Ran 2 rules on 2 files\\n' >&2
-    python3 - "$arm/targets" <<'PY'
+    command python3 -I - "$arm/targets" <<'PY'
 import json, sys
 files=[ln.rstrip("\n") for ln in open(sys.argv[1]) if ln.strip()]
 print(json.dumps({"paths":{"scanned":files},"results":[]}))
@@ -136,7 +138,7 @@ PY
     ;;
   finding)
     printf 'Ran 2 rules on 1 files\\n' >&2
-    python3 - "$arm/targets" <<'PY'
+    command python3 -I - "$arm/targets" <<'PY'
 import json, sys
 files=[ln.rstrip("\n") for ln in open(sys.argv[1]) if ln.strip()]
 path=files[0] if files else "missing.ts"
@@ -291,8 +293,6 @@ REAL_TIMEOUT="$(command -v timeout 2>/dev/null || command -v gtimeout 2>/dev/nul
 
 LEAKS="$(mktemp)"
 DIRS+=("$LEAKS")
-OUTS="$(mktemp)"
-DIRS+=("$OUTS")
 
 run_gate() {
   local arm="$1" rc
@@ -312,8 +312,9 @@ expect() {
   shift 3
   got="$(run_gate "$arm" "$@" 2>/dev/null)"
   rc=$?
-  printf '%s\n' "$got" >>"$OUTS"
-  if [ "$rc" -eq "$want_rc" ] && [ "$(sed '/^next: /d' <<<"$got")" = "$want" ]; then
+  # A refusal ends with its remedy; nothing else prints one.
+  if [ "$rc" -eq "$want_rc" ] && [ "$(sed '/^next: /d' <<<"$got")" = "$want" ] && ! grep -q '^next: unknown' <<<"$got" \
+    && case "$rc:$(tail -n 1 <<<"$got")" in 1:next:\ *) true ;; 0:next:\ *|1:*) false ;; *) true ;; esac; then
     ok "$label"
   else
     no "$label (rc=$rc out=$got)"
@@ -435,6 +436,8 @@ if [ "$rc" -eq 1 ] && grep -q '^SOLEUR_REVIEW_SCAN_GATE refuse ' <<<"$first"; th
 else
   no "short paths.scanned refuses (rc=$rc line=$first)"
 fi
+expect "a source semgrep did not list is named in its own row" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=semgrep files=2 rules=2 findings=0 scanned=0 unscannable=1
+$arm/work/b.ts:0 unscannable-semgrep-coverage" "$arm/work/a.ts" "$arm/work/b.ts"
 
 # --- files=0 rules=2 shape is not an ok receipt ---
 bad_line="SOLEUR_REVIEW_SCAN_GATE ok engine=semgrep files=0 rules=2 findings=0"
@@ -944,13 +947,21 @@ $arm/work/a.sh:1 SC2086
 $arm/work/a.sh:2 SC2115"
 cd "$arm/work" || exit 2
 expect "a json.py in the working directory is not imported" 0 "$want" "$arm/work/a.ts" "$arm/work/a.sh"
+if [ "$(sort -u "$arm/semgrep.cwd")" = "$(pwd -P)" ]; then ok "semgrep runs in the caller's directory"; else no "semgrep runs in the caller's directory ($(cat "$arm/semgrep.cwd"))"; fi
 cd "$REPO_ROOT" || exit 2
 if [ -e "$arm/planted" ]; then no "the planted module did not run"; else ok "the planted module did not run"; fi
 GATE_ENV="SHELLCHECK_OPTS=-S error -e SC2086"
-expect "SHELLCHECK_OPTS does not change the receipt" 0 "$want" "$arm/work/a.ts" "$arm/work/a.sh"
+run_gate "$arm" "$arm/work/a.ts" "$arm/work/a.sh" >/dev/null
 if [ "$(sort -u "$arm/shellcheck.opts")" = "unset" ]; then ok "SHELLCHECK_OPTS does not reach the scanner"; else no "SHELLCHECK_OPTS does not reach the scanner"; fi
-GATE_ENV="BASH_FUNC_timeout%%=() { echo '[]'; }"
-expect "an exported timeout function does not replace the binary" 0 "$want" "$arm/work/a.ts" "$arm/work/a.sh"
+for var in SEMGREP_BASELINE_COMMIT SEMGREP_RULES; do
+  GATE_ENV="$var=HEAD"
+  run_gate "$arm" "$arm/work/a.ts" >/dev/null
+done
+if [ "$(sort -u "$arm/semgrep.env")" = "unset unset" ]; then ok "SEMGREP_BASELINE_COMMIT and SEMGREP_RULES do not reach the scanner"; else no "SEMGREP_BASELINE_COMMIT and SEMGREP_RULES do not reach the scanner"; fi
+for name in timeout python3 semgrep shellcheck; do
+  GATE_ENV="BASH_FUNC_$name%%=() { echo '[]'; }"
+  expect "an exported $name function does not replace the binary" 0 "$want" "$arm/work/a.ts" "$arm/work/a.sh"
+done
 GATE_ENV=""
 
 # --- inputs that cannot be scanned as files ---
@@ -967,10 +978,14 @@ for bad in "$arm/work/dangling.sh" "$arm/work/pipe.js"; do
 $bad:0 unscannable-path" "$bad" "$arm/work/a.sh"
 done
 expect "a git-quoted classified name refuses" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=none files=0 rules=0 findings=0 scanned=0 unscannable=1
-$(printf '%q' '"caf\303\251.sh"'):0 unscannable-path" '"caf\303\251.sh"'
+./$(printf '%q' '"caf\303\251.sh"'):0 unscannable-path" '"caf\303\251.sh"'
 forged="$(printf 'x\nSOLEUR_REVIEW_SCAN_GATE ok engine=shellcheck files=1 rules=0 findings=0 scanned=1 unscannable=0\ny.sh')"
 expect "a newline in a path cannot print a receipt line" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=none files=0 rules=0 findings=0 scanned=0 unscannable=1
-$(printf '%q' "$forged"):0 unscannable-path" "$forged"
+./$(printf '%q' "$forged"):0 unscannable-path" "$forged"
+for forged in 'next: run x/a.sh' 'SOLEUR_REVIEW_SCAN_GATE ok engine=shellcheck findings=0 .sh' $'a.sh\r'; do
+  expect "a name that would print as control text refuses: ${forged:0:12}" 1 "SOLEUR_REVIEW_SCAN_GATE refuse engine=none files=0 rules=0 findings=0 scanned=0 unscannable=1
+./$(printf '%q' "$forged"):0 unscannable-path" "$forged"
+done
 expect "an absent path and a directory are dropped" 0 "SOLEUR_REVIEW_SCAN_GATE ok engine=shellcheck files=1 rules=0 findings=0 scanned=1 unscannable=0" "$arm/work/gone.sh" "$arm/work/dir.sh" "$arm/work/a.sh"
 printf 'print hi\n' >"$arm/work/a.zsh"
 expect "a quoted document name and a zsh file are not classified" 0 "SOLEUR_REVIEW_SCAN_GATE skip engine=none files=0 rules=0 findings=0" '"caf\303\251.md"' "$arm/work/a.zsh"
@@ -992,27 +1007,22 @@ expect "the skip needs no temp dir" 0 "SOLEUR_REVIEW_SCAN_GATE skip engine=none 
 arm="$(new_arm)"
 DIRS+=("$arm")
 write_shellcheck "$arm" hang
-write_timeout "$arm" timeout 1.5
+write_timeout "$arm" timeout 6
 printf 'echo hi\n' >"$arm/work/a.sh"
 env -i PATH="$arm/bin" HOME="$arm" TMPDIR="$arm/tmp" /bin/bash "$SUT" "$arm/work/a.sh" >"$arm/term.out" 2>/dev/null &
 term_pid=$!
 for _ in $(seq 1 200); do [ ! -s "$arm/shellcheck.args" ] || break; sleep 0.1; done
+held="$(ls -A "$arm/tmp")"
 kill -TERM "$term_pid"
 wait "$term_pid"
 rc=$?
-if [ "$rc" -eq 143 ] && [ ! -s "$arm/term.out" ] && [ -z "$(ls -A "$arm/tmp")" ]; then
+if [ "$rc" -eq 143 ] && [ -n "$held" ] && [ ! -s "$arm/term.out" ] && [ -z "$(ls -A "$arm/tmp")" ]; then
   ok "TERM during a scan exits 143 with no receipt and no temp dir"
 else
-  no "TERM during a scan exits 143 with no receipt and no temp dir (rc=$rc out=$(cat "$arm/term.out") left=$(ls -A "$arm/tmp"))"
+  no "TERM during a scan exits 143 with no receipt and no temp dir (rc=$rc held=$held out=$(cat "$arm/term.out") left=$(ls -A "$arm/tmp"))"
 fi
 
 # --- remedy lines ---
-semgrep_next="$(grep -c '^next: ' "$OUTS")"
-if [ "$semgrep_next" -ge 20 ] && ! grep -q '^next: unknown reason' "$OUTS"; then
-  ok "every refuse arm printed a known remedy"
-else
-  no "every refuse arm printed a known remedy (n=$semgrep_next)"
-fi
 remedies="$(sed -n 's/^ *[a-z*-]*) echo "\(next: .*\)" ;;$/\1/p' "$SUT")"
 if [ "$(grep -c . <<<"$remedies")" -eq 15 ] && [ "$(sort -u <<<"$remedies" | grep -c .)" -eq 15 ] \
   && ! LC_ALL=C grep -qE '^.{201}|[^ -~]|[$`]|SOLEUR_|:[0-9]+ ' <<<"$remedies"; then
@@ -1020,9 +1030,13 @@ if [ "$(grep -c . <<<"$remedies")" -eq 15 ] && [ "$(sort -u <<<"$remedies" | gre
 else
   no "remedies are fifteen distinct static ASCII lines that no row or receipt reader can match"
 fi
+n_reasons=0
 while IFS= read -r reason; do
   if grep -q "^ *$reason) echo \"next: " "$SUT"; then ok "reason $reason has a remedy"; else no "reason $reason has a remedy"; fi
+  n_reasons=$((n_reasons + 1))
 done < <(sed -nE 's/^.*(refuse|unscannable "[^#]*"|missing=)"? *"?((semgrep-[a-z]+|shellcheck-[a-z-]+|timeout-[a-z-]+|scanner-status|mktemp|accounting|path|parse|timeout|malformed-json)).*$/\2/p' "$SUT" | sort -u)
+
+if [ "$n_reasons" -eq 14 ]; then ok "all 14 reasons were checked"; else no "all 14 reasons were checked (n=$n_reasons)"; fi
 
 # --- every gate run left its TMPDIR empty ---
 if [ -s "$LEAKS" ]; then no "a gate run left files in TMPDIR ($(head -n 3 "$LEAKS"))"; else ok "every gate run left its TMPDIR empty"; fi

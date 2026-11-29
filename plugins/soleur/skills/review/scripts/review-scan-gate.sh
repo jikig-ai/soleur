@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Orchestrator scan receipt. Stdout is the status line, then `file:line rule-id` rows. A `refuse`
-# adds `file:0 unscannable-<reason>` rows and, last, one static `next:` line per distinct reason.
+# names the inputs it can name in `file:0 unscannable-<reason>` rows and adds, last, one static `next:` line per distinct reason.
 # The temp dir is created only for a scan and removed on every return.
 
 set -u
-# Analysis options come from this script, never from the reviewer's environment.
-unset SHELLCHECK_OPTS
+# Not the reviewer's environment: these change what a scan reports without changing its receipt.
+unset SHELLCHECK_OPTS SEMGREP_BASELINE_COMMIT SEMGREP_RULES
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(cd "$SCRIPT_DIR/../../../../.." && pwd)"
+RULES="$(cd "$SCRIPT_DIR/../references" && pwd)/semgrep-custom-rules.yaml"
 ENSURE="$SCRIPT_DIR/ensure-semgrep.sh"
 
 sources=()
@@ -50,15 +50,15 @@ next_step() {
     shellcheck-binary-missing) echo "next: install shellcheck (brew install shellcheck, or apt-get install shellcheck), then rerun the gate" ;;
     timeout-binary-missing) echo "next: install GNU timeout (brew install coreutils, or apt-get install coreutils), then rerun the gate" ;;
     timeout) echo "next: rerun once on a quiet host; if it repeats, split the file so its scan ends inside the bound. rc 137 can also be the out-of-memory killer" ;;
-    scanner-status) echo "next: run shellcheck on that file to read its error, fix the cause (rc is in the row), then rerun the gate" ;;
-    malformed-json) echo "next: the scanner output was not a consistent result; check python3 and the shellcheck version, then rerun the gate" ;;
-    parse) echo "next: shellcheck stopped before the end of that file; fix the syntax error, or rename a file that is not sh, bash, dash or ksh, then rerun the gate" ;;
-    path) echo "next: rename the path or restore a regular file, and pass names unquoted (git -c core.quotePath=false), then rerun the gate" ;;
+    scanner-status) echo "next: run shellcheck --norc -f json on that file to read its error, fix the cause (rc is in the row), then rerun the gate" ;;
+    malformed-json) echo "next: the scanner output was not a consistent result; check python3 and the shellcheck version, and rerun in a UTF-8 locale" ;;
+    parse) echo "next: shellcheck stopped before the end of that file; fix the syntax error or the shebang, then rerun the gate" ;;
+    path) echo "next: rename the path or restore a regular file, pass names unquoted (git -c core.quotePath=false) and list only names that exist, then rerun the gate" ;;
     accounting) echo "next: the gate did not account for every shell input; report this as a gate defect" ;;
     mktemp) echo "next: no temp dir could be created; check TMPDIR and free space, then rerun the gate" ;;
     semgrep-missing) echo "next: semgrep is not available; run ensure-semgrep.sh to read its error, then rerun the gate" ;;
-    semgrep-status) echo "next: semgrep failed; run it on the same paths to read its error, then rerun the gate" ;;
-    semgrep-rules) echo "next: semgrep reported no rules; check network access to the rule registry, then rerun the gate" ;;
+    semgrep-status) echo "next: semgrep failed; run it with the same configs on the same paths to read its error, then rerun the gate" ;;
+    semgrep-rules) echo "next: semgrep reported no rules; check network access to the rule registry and that no ignore file drops every input, then rerun the gate" ;;
     semgrep-output) echo "next: the semgrep output could not be read; check python3 and the semgrep version, then rerun the gate" ;;
     semgrep-coverage) echo "next: semgrep did not scan every source input; check ignore files and file sizes, then rerun the gate" ;;
     *) echo "next: unknown reason; report this as a gate defect" ;;
@@ -149,9 +149,10 @@ for path in "$@"; do
   # A name that git C-quoted, or one that carries a control character, cannot be matched to a file or
   # printed as a row. An absent path or a directory is dropped (a range may name a file it later deleted);
   # a classified name that is any other non-regular entry is refused, because it cannot be scanned.
+  # A name that starts like a receipt or a remedy would print as one.
   case "$path" in
-    \"*|*[[:cntrl:]]*)
-      [ "$(kind_of "${path%\"}")" = other ] || unscannable "$(printf '%q' "$path")" path
+    \"*|*[[:cntrl:]]*|next:*|SOLEUR_*)
+      [ "$(kind_of "${path%[\"[:cntrl:]]}")" = other ] || unscannable "./$(printf '%q' "$path")" path
       continue
       ;;
   esac
@@ -226,7 +227,7 @@ if [ "${#sources[@]}" -gt 0 ]; then
     --config=p/javascript
     --config=p/typescript
     --config=p/owasp-top-ten
-    --config=plugins/soleur/skills/review/references/semgrep-custom-rules.yaml
+    --config="$RULES"
     --json
     --error
   )
@@ -240,9 +241,9 @@ if [ "${#sources[@]}" -gt 0 ]; then
   while [ "$attempt" -lt 2 ]; do
     attempt=$((attempt + 1))
     if [ "$attempt" -eq 2 ]; then
-      ( cd "$ROOT" && EIO_BACKEND=posix semgrep -j 1 "${sem_args[@]}" "${scan_args[@]}" >"$out" 2>"$err" )
+      EIO_BACKEND=posix "$(type -P semgrep)" -j 1 "${sem_args[@]}" "${scan_args[@]}" >"$out" 2>"$err"
     else
-      ( cd "$ROOT" && semgrep "${sem_args[@]}" "${scan_args[@]}" >"$out" 2>"$err" )
+      "$(type -P semgrep)" "${sem_args[@]}" "${scan_args[@]}" >"$out" 2>"$err"
     fi
     sem_rc=$?
     if [ "$attempt" -eq 1 ] && grep -q 'io_uring_queue_init: Cannot allocate memory' "$err"; then
@@ -258,7 +259,7 @@ if [ "${#sources[@]}" -gt 0 ]; then
     refuse semgrep-rules
   fi
   parsed="$TMP/parsed.txt"
-  if ! python3 -I - "$out" "$map" >"$parsed" <<'PY'
+  if ! "$(type -P python3)" -I - "$out" "$map" >"$parsed" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1]))
 mapping = {}
@@ -304,10 +305,11 @@ PY
     fi
   done <"$parsed"
   for src in "${sources[@]}"; do
-    if ! grep -Fxq -- "$src" "$scanned_tmp"; then
-      refuse semgrep-coverage
-    fi
+    grep -Fxq -- "$src" "$scanned_tmp" || unscannable "$src" semgrep-coverage
   done
+  if [ "${#unscannable_rows[@]}" -gt 0 ]; then
+    refuse
+  fi
   scanned_n="$(grep -c . "$scanned_tmp" || true)"
   if [ "$scanned_n" -ne "${#sources[@]}" ]; then
     refuse semgrep-coverage
@@ -342,7 +344,7 @@ if [ "${#shells[@]}" -gt 0 ]; then
       124|137) unscannable "$sh_file" timeout; continue ;;
       *) unscannable "$sh_file" "scanner-status-rc$sh_rc"; continue ;;
     esac
-    python3 -I - "$sh_out" "$sh_file" "$sh_rc" >"$sh_parsed" 2>/dev/null <<'PY'
+    "$(type -P python3)" -I - "$sh_out" "$sh_file" "$sh_rc" >"$sh_parsed" 2>/dev/null <<'PY'
 import json, sys
 PARSE_STOP = {1070, 1071, 1072, 1073, 1088, 1089}
 rows = json.load(open(sys.argv[1]))

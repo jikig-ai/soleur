@@ -657,6 +657,29 @@ else
   fail "branch-tier red: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
 fi
 ASSERTED=$((ASSERTED + 1))
+# (ii-b) a branch that touches only sourced fragments of the split sweep runs its driver, once (#13099).
+new_fixture a13frag
+mkdir -p "$F/tests/scripts/argv-bearer-sweep"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$F/tests/scripts/test-argv-bearer-sweep.sh"
+g "$F" add tests/scripts/test-argv-bearer-sweep.sh
+g "$F" commit -qm sweep-driver
+g "$F" push -q origin HEAD:main
+g "$F" fetch -q origin
+printf 'true\n' > "$F/tests/scripts/argv-bearer-sweep/01-a.sh"
+printf 'true\n' > "$F/tests/scripts/argv-bearer-sweep/02-b.sh"
+g "$F" add tests/scripts/argv-bearer-sweep/01-a.sh tests/scripts/argv-bearer-sweep/02-b.sh
+g "$F" commit -qm sweep-fragments
+stub "$FD/pass.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+EOF
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 0 ]] && [[ "$(grep -c 'member=test-argv-bearer-sweep tier=branch verdict=PASS' "$LANE_OUT")" == 1 ]]; then
+  pass "a fragment-only branch runs the split suite's driver once"
+else
+  fail "fragment-only branch: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
 # (iii) the runner and lib files are NOT suites: a branch touching
 # scripts/test-all.sh or a lib-side test-*.sh must not see either dispatched as
 # a branch member (the dogfood caught test-all's rc=4 refusal reading as RED).
@@ -1272,7 +1295,7 @@ printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 # ANTI-VACUITY FLOOR — raise in lockstep when adding assertions. The floor
 # counts ASSERTED (call-site increments), not pass/fail, so a verdict-helper
 # mutation cannot satisfy it.
-MIN_ASSERTED=81
+MIN_ASSERTED=82
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \
     "$ASSERTED" "$MIN_ASSERTED" >&2

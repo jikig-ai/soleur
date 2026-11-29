@@ -597,6 +597,7 @@ fi
 [[ "$MEMBERSHIP_OK" == 1 ]] || say "membership-probe=degraded reason=enumerate-failed skips=disabled"
 
 _br_count=0
+# A sourced fragment of a split suite (#13099) is an edit of its driver: the loop reads the driver, once.
 while IFS= read -r bf; do
   if ! is_suite_file "$bf"; then
     # Suite-shaped but rejected by is_suite_file. The runner (scripts/
@@ -662,7 +663,7 @@ while IFS= read -r bf; do
   fi
   members_run=$((members_run + 1))
   [[ "$mv" == "PASS" ]] || members_red=$((members_red + 1))
-done < "$BRANCH_ALL"
+done < <(sed 's#^tests/scripts/argv-bearer-sweep/.*\.sh$#tests/scripts/test-argv-bearer-sweep.sh#' "$BRANCH_ALL" | awk '!seen[$0]++')
 # __DISPATCH_BLOCK_END__
 
 # Dispatch vacuity: a lane that measured nothing cannot pass — an empty table

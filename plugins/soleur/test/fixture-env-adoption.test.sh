@@ -655,7 +655,7 @@ fi
 # root into scope, which is a conversion PR, not a guard change.
 OUT_SET=""
 for f in $(git ls-files "${OUT_OF_SCOPE_SHELL_ROOTS[@]}" 2>/dev/null \
-           | grep -E '/(([^/]*\.test\.sh)|(test[-_][^/]*\.sh))$|^tests/scripts/argv-bearer-sweep/[^/]*\.sh$'); do
+           | grep -E '/(([^/]*\.test\.sh)|(test[-_][^/]*\.sh))$'); do
   [[ "$(_strip_shell_data "$f" | grep -cE "$SHELL_HELPER_CALL_RE")" != 0 ]] && continue
   while IFS= read -r line; do
     [[ -z "$line" ]] && continue

@@ -633,6 +633,23 @@ else
   fail "hop1: rc=$_rc — $_oh"
 fi
 
+# frag1: a fragment a suite SOURCES from its own companion directory is scanned as the suite (so a script the fragment names is
+#        one hop away); a sourced file of another directory is itself the hop, and what it names is not read.
+cases=$((cases + 1))
+mkdir -p "$SYN/split" "$SYN/elsewhere"
+printf 'bash "%s/reader-b.sh"\n' "$SYN" > "$SYN/split/01.sh"
+cp "$SYN/split/01.sh" "$SYN/elsewhere/01.sh"
+printf 'source %s/split/01.sh\n' "$SYN" > "$SYN/test-split.sh"
+printf 'source %s/elsewhere/01.sh\n' "$SYN" > "$SYN/test-apart.sh"
+printf 'SUITE_COMMAND\tsyn/s\tbash\t%s\nSUITE_COMMAND\tsyn/p\tbash\t%s\n' "$SYN/test-split.sh" "$SYN/test-apart.sh" > "$TESTROOT/cmds-frag.tsv"
+printf 'AFFECTED_SELECTED\tsyn/s\t0\tedge:declared\t^scripts/foo.sh\nAFFECTED_SELECTED\tsyn/p\t0\tedge:declared\t^scripts/foo.sh\n' > "$TESTROOT/rows-frag.tsv"
+_of=$( cd "$REPO_ROOT" && python3 "$ORACLE" check "$TESTROOT/rows-frag.tsv" "$TESTROOT/cmds-frag.tsv" /dev/null 2>&1 ); _rc=$?
+if [[ "$_rc" == "1" ]] && grep -qF $'VIOLATION\tsyn/s\t' <<<"$_of" && ! grep -qF $'VIOLATION\tsyn/p\t' <<<"$_of"; then
+  pass "frag1: a companion-directory fragment is scanned as its suite, a file sourced from elsewhere is not"
+else
+  fail "frag1: rc=$_rc — $_of"
+fi
+
 # r1: a path rooted at the REAL repo root -- `$ROOT`, `$(git rev-parse --show-toplevel)` -- is a
 #     read of the real tree and is flagged; a path rooted at a scratch variable is not.
 cases=$((cases + 1))
@@ -1042,7 +1059,7 @@ if (( PASS + FAIL != cases )); then
   echo "[FATAL] verdict mismatch: PASS($PASS)+FAIL($FAIL) != cases($cases) — a row was skipped" >&2
   exit 2
 fi
-MIN_CASES=31
+MIN_CASES=32
 if (( cases < MIN_CASES )); then
   echo "[FATAL] only $cases cases ran — below the $MIN_CASES floor" >&2
   exit 2

@@ -2251,7 +2251,7 @@ PRODUCER_JOIN=(
   'scripts/watch-registration-narrowing-9564.test.sh | gh | exempt | arm-drain the issue comment arm reads stdin in both branches before exit; keyed on the subcommand'
   'scripts/watch-shard-balance-11564.test.sh | gh | drains | 1 | --body-file -'
   'tests/hooks/test_incidents.sh | jq | exempt | text-only reach probe: suite ran green and no piped call reached the stub (1 non-test producers) (reach T1; t1:rc0/1s; hits 0)'
-  'tests/scripts/test-argv-bearer-sweep.sh | curl | exempt | arm-drain some-arms: 6 shims in the driver and its fragments; two drain `cat > $D/$n.stdin` on `--config -` after the arg parse, three `exit 99` on an unmodelled flag before any read, one execs the real curl (reach T1; t1:rc124/301s; hits 455 (stdin-flag))'
+  'tests/scripts/test-argv-bearer-sweep.sh | curl | exempt | arm-drain some-arms: 7 shims in the driver and its fragments; three drain on `--config -` after the arg parse, three `exit 99` on an unmodelled flag before any read, one execs the real curl (reach T1; t1:rc124/301s; hits 455 (stdin-flag))'
   'tests/scripts/test-argv-bearer-sweep.sh | docker | drains | 1 | *'
   'tests/scripts/test-argv-bearer-sweep.sh | doppler | exempt | unverified reach probe: suite did not finish green here (cap or host), no matching piped call seen (3 non-test producers) (reach T1; t1:rc124/301s; hits 0 (stdin-flag))'
   'tests/scripts/test-argv-bearer-sweep.sh | fatal | exempt | not-a-command a word in a case-pattern alternation (cloud-init-registry:1759), prose (reach T1; t1:rc124/301s; hits 0)'
@@ -3081,13 +3081,13 @@ pj_expect ctl-n n:ctlverb $'\nfxa.test.sh\tctlverb\tfxprod.sh\n'; pj_ex_b="$pj_d
 pj_dfail="$pj_ex_save"; pj_dy=$pj_ex_dy; pj_dn=$pj_ex_dn; pj_ey=$pj_ex_ey; pj_en=$pj_ex_en
 [[ "$pj_ex_a" == '[ctl-y must derive ctlverb]' && "$pj_ex_b" == '[ctl-n must NOT derive ctlverb]' ]] \
   || { printf '%s\n' "FAIL: derivation-fixtures control: an expectation that must fail recorded [${pj_ex_a:-nothing}] for a must-derive on output without the pair and [${pj_ex_b:-nothing}] for a must-NOT-derive on output with it — every case would pass vacuously on that side"; exit 1; }
-# #13099, the fragment alias, over a tree of its own (the cases above are flat): the driver names no producer and stubs nothing, fragment 01 names it, fragment 02 stubs the verb and carries the pipefail token
-# of the sourcing side; the pair must derive once, under the driver, and no fragment may be an owner. The same two files one directory over must derive nothing (the alias is that directory, not any sourced file).
+# #13099, the fragment alias, over a tree of its own (the cases above are flat): the driver names no producer and stubs nothing, fragment 01 names and sources it, fragment 02 stubs the verb and carries the only pipefail
+# token; the pair must derive once, under the driver, and no fragment may be an owner. The same two files one directory over must derive nothing (the alias is that directory, not any sourced file).
 mkdir -p "$probe/pjfrag/tests/scripts/argv-bearer-sweep" "$probe/pjfrag/tests/scripts/other-sweep"
-printf 'set -o pipefail\nprintf x | curl -K -\n' > "$probe/pjfrag/fxprod.sh"
+printf 'printf x | curl -K -\n' > "$probe/pjfrag/fxprod.sh"
 printf 'source tests/scripts/argv-bearer-sweep/01-a.sh\nsource tests/scripts/argv-bearer-sweep/02-b.sh\n' > "$probe/pjfrag/tests/scripts/test-argv-bearer-sweep.sh"
 for _d in argv-bearer-sweep other-sweep; do
-  printf 'bash fxprod.sh\n' > "$probe/pjfrag/tests/scripts/$_d/01-a.sh"; printf 'curl() { :; }\n' > "$probe/pjfrag/tests/scripts/$_d/02-b.sh"
+  printf '. fxprod.sh\n' > "$probe/pjfrag/tests/scripts/$_d/01-a.sh"; printf 'set -o pipefail\ncurl() { :; }\n' > "$probe/pjfrag/tests/scripts/$_d/02-b.sh"
 done
 pj_frag() { ( cd "$probe/pjfrag" && printf '%s\n' "$@" > ../pjfrag.lst && pj_derive ../pjfrag.lst "$@" ); }
 pj_frag_on="$(pj_frag fxprod.sh tests/scripts/test-argv-bearer-sweep.sh tests/scripts/argv-bearer-sweep/01-a.sh tests/scripts/argv-bearer-sweep/02-b.sh)"

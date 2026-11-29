@@ -605,21 +605,23 @@ printf '%s' '{"data":[{"attributes":{"name":"soleur-web-zot-consumer-web-1","sta
 # exactly one `source <path>` line per entry, contiguous and in order, every entry a regular
 # file that parses, or the suite reds before any fragment runs. The exact EXPECTED_TESTS
 # count and the pass+fail/CASES conservation then say that 833 rows ran and that the counters
-# agree; an `exit` inside a fragment is caught by the EXIT trap (no verdict, no rc 0).
+# agree; a plain `exit 0` inside a fragment is caught by the EXIT trap (no verdict, no rc 0).
 # NOT covered, stated so nobody assumes it: a balanced swap (a row removed and another added),
 # a fragment that redefines a helper, assigns a counter or sets VERDICT_REACHED, a `source`
 # spelled another way outside the block (`.`, `./`), and a block moved into shell control flow
-# or a heredoc with the count padded back. The check is embedded here rather than registered as a
+# or a heredoc with the count padded back; a fragment that replaces the EXIT trap and then exits, that
+# `exec`s or that sets noexec; an early exit in the driver above this block, which still runs under the
+# cleanup-only trap. The check is embedded here rather than registered as a
 # separate suite so the manifest check cannot drift from the only supported entry point.
 # =====================================================================================
 VERDICT_REACHED=0
 _sweep_exit() { # <rc>: the EXIT trap. A run that never reached the verdict may not exit 0.
   local rc="$1"
-  rm -rf "$TMPD"
-  if [[ "$rc" -eq 0 && "$VERDICT_REACHED" -ne 1 ]]; then
-    printf 'FATAL: the sweep exited 0 before its verdict -- a fragment or the driver ended the run early\n' >&2
-    exit 2
+  if [[ "$rc" -eq 0 && "${VERDICT_REACHED:-0}" -ne 1 ]]; then
+    rc=2
+    printf 'FATAL: the sweep ended before its verdict (an early exit 0, or a signal)\n' >&2
   fi
+  [[ -z "${TMPD:-}" ]] || rm -rf "$TMPD"
   exit "$rc"
 }
 trap '_sweep_exit "$?"' EXIT
@@ -671,7 +673,8 @@ _structure_dir=tests/scripts/argv-bearer-sweep
 _structure_entries="$({ git ls-files "$_structure_dir/"; find "$_structure_dir" -mindepth 1; } | LC_ALL=C sort -u)"
 _structural_mismatch="$(_structure_lists "$_structure_entries" "$(grep -nE "^source $_structure_dir/" "$REPO_ROOT/tests/scripts/test-argv-bearer-sweep.sh" || true)")"
 while IFS= read -r _sc_f; do
-  _structural_mismatch+="$(_structure_entry "$_sc_f")"
+  _sc_got="$(_structure_entry "$_sc_f")"
+  _structural_mismatch+="${_sc_got:+$_sc_got; }"
 done <<<"$_structure_entries"
 if [[ -n "$_structural_mismatch" ]]; then
   row "structure: the driver physically contains exactly the fragment directory, once each, contiguously and in canonical order" fail "$_structural_mismatch"
