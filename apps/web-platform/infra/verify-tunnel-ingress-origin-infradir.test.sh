@@ -115,7 +115,7 @@ cat >"$G3/bin/terraform" <<'STUB'
 case "$1" in
   console)
     echo "stub console stderr" >&2   # the script must keep stderr out of the answer
-    # STUB_REAL_TF: the real binary answers instead, on a synthesized root (STUB_TFROOT), with no inherited credential.
+    # STUB_REAL_TF: the real binary answers instead, on a synthesized root (STUB_TFROOT), with no inherited credential variable.
     if [[ -n "${STUB_REAL_TF:-}" ]]; then
       exec env -i PATH="$PATH" HOME="$HOME" CHECKPOINT_DISABLE=1 "$STUB_REAL_TF" -chdir="$STUB_TFROOT" console
     fi
@@ -385,12 +385,12 @@ DROP_CANON='n = s.count(" || \"$CONSOLE_OUT\" != \"$CANONICAL\" ]]"); assert n =
 g3mut m_ortrue 's = s.replace("|| WEB1_IP=\"\"", "|| true", 1).replace("|| REGISTRY_ENDPOINT=\"\"", "|| true", 1)'"; $DROP_CANON" || fails=1
 G3_CONSOLE_RAW="$RAW_JUNK" g3run "$MUT/m_ortrue.sh"
 g3row "M6: '|| true' decode guards without the encoding check accept F4's tuple-plus-junk (it reaches the network)" '! p_joint_stop && grep -qF "$CFG_URL" "$G3/curl.log"'
-g3mut m_argv 's = s.replace("doppler run --preserve-env -p soleur", "doppler run -p soleur", 1)' || fails=1
+g3mut m_argv 's = s.replace(" --preserve-env -p soleur -c prd_terraform", " -p soleur -c prd_terraform", 1)' || fails=1
 g3run "$MUT/m_argv.sh"
 g3row "M12: a read that drops --preserve-env is refused by the double (rc 64), so the argv pin is live" 'p_joint_stop && grep -qF "(console rc=64," "$G3/out"'
 g3mut m_stderr 's = s.replace("registry_endpoint])\x27 2>/dev/null)", "registry_endpoint])\x27)", 1)' || fails=1
 g3run "$MUT/m_stderr.sh"
-g3row "M13: without 2>/dev/null the console's stderr reaches the log (control for the must-PASS absence)" 'grep -qF "stub console stderr" "$G3/out"'
+g3row "M13: without 2>/dev/null the console's stderr reaches the log (control for the must-PASS absence)" '! p_reads_soleur_tunnel && grep -qF "stub console stderr" "$G3/out"'
 g3mut m_noguard 's = s.replace(" || CONSOLE_RC=$?", "", 1)' || fails=1
 G3_CONSOLE_RC=1 g3run "$MUT/m_noguard.sh"
 g3row "M7: without the read guard, F7 dies before the annotation" '! p_joint_stop && [[ "$G3RC" -ne 0 ]] && ! grep -qF "via terraform console" "$G3/out" && ! grep -q . "$G3/curl.log"'
