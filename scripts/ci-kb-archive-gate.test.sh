@@ -11,11 +11,13 @@
 #   F  workflow wiring, from a PyYAML parse, with one mutated copy per pinned property
 #   G  the two documentary indirection shapes the hook cannot see
 #   H  script mutants, one targeted probe per Guard Contract matrix row (Guard 1 rows 1 to 13)
+#   I  each verdict helper, driven with an input it must reject (reported without the helpers)
 #
 # Needs bash >= 4.4, git, jq, python3 + PyYAML. SC2046/SC2086 are off file-wide: the env helpers print fixed
 # `KEY=value` words (hex, digits, a queue ref) and the word split is how they hand assignments to `env`.
-# SC2319 is off too: `[ … ]; verdict $?` hands a condition's status on, which is the intent.
-# shellcheck disable=SC2046,SC2086,SC2319
+# SC2319 is off too: `[ … ]; verdict $?` hands a condition's status on, which is the intent. SC2030/SC2031: the disarm
+# controls run in a subshell so the counters stay exact.
+# shellcheck disable=SC2030,SC2031,SC2046,SC2086,SC2319
 set -uo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
@@ -23,6 +25,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT="$ROOT/scripts/ci-kb-archive-gate.sh"
 HOOK="$ROOT/.claude/hooks/ship-kb-archive-gate.sh"
 PARKED="$ROOT/scripts/ci-parked-hold.sh"
+REQUIRED="$ROOT/scripts/required-checks.txt"
+OWNERS="$ROOT/.github/CODEOWNERS"
 WORKFLOW="$ROOT/.github/workflows/ci.yml"
 ORIG_PATH="$PATH"
 
@@ -71,11 +75,11 @@ STUB_DIR="$WORK/state"
 mkdir -p "$STUB" "$SHIM" "$STUB_DIR"
 cat >"$STUB/gh" <<'STUBEOF'
 #!/usr/bin/env bash
-# Accepts EXACTLY `api repos/jikig-ai/soleur/pulls/<N>`; any other argv is refused and logged. Response file: line 1 rc,
+# Accepts EXACTLY `api repos/<owner>/<name>/pulls/<N>`; any other argv is refused and logged. Response file: line 1 rc,
 # line 2 stderr, rest stdout; resp.N for the Nth call, else resp.last.
 : "${STUB_DIR:?}"
 printf '%s\n' "$*" >>"$STUB_DIR/calls.log"
-if [ "$#" -ne 2 ] || [ "$1" != "api" ] || ! [[ "$2" =~ ^repos/jikig-ai/soleur/pulls/[1-9][0-9]*$ ]]; then
+if [ "$#" -ne 2 ] || [ "$1" != "api" ] || ! [[ "$2" =~ ^repos/[a-z-]+/[a-z]+/pulls/[1-9][0-9]*$ ]]; then
   echo "stub gh: unexpected argv" >&2
   exit 64
 fi
@@ -105,12 +109,16 @@ cat >"$SHIM/mktemp" <<'SHIMEOF'
 [ "${SHIM_MODE:-}" = mktemp-fails ] && exit 1
 exec "$REAL_MKTEMP" "$@"
 SHIMEOF
-chmod +x "$STUB/gh" "$SHIM/git" "$SHIM/mktemp"
+cat >"$SHIM/sleep" <<'SHIMEOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$STUB_DIR/sleep.log"
+SHIMEOF
+chmod +x "$STUB/gh" "$SHIM/git" "$SHIM/mktemp" "$SHIM/sleep"
 REAL_GIT="$(command -v git)"
 REAL_MKTEMP="$(command -v mktemp)"
 
 set_resp() { printf '%s\n%s\n%s\n' "$2" "$3" "$4" >"$STUB_DIR/resp.$1"; }
-reset_stub() { rm -f "$STUB_DIR"/resp.* "$STUB_DIR/count" "$STUB_DIR/calls.log"; }
+reset_stub() { rm -f "$STUB_DIR"/resp.* "$STUB_DIR/count" "$STUB_DIR/calls.log" "$STUB_DIR/sleep.log"; }
 body() { # body <number> <label,label>
   local j="[]"
   [ -n "${2:-}" ] && j=$(printf '%s' "$2" | jq -R 'split(",") | map({name: .})')
@@ -120,6 +128,7 @@ no_label() { reset_stub; set_resp last 0 "" "$(body "${1:-7}" 'enhancement')"; }
 calls() { cat "$STUB_DIR/calls.log" 2>/dev/null; }
 
 SHA40="0123456789abcdef0123456789abcdef01234567"
+# Each event leaves the other event's inputs empty, as the workflow does.
 QREF7="refs/heads/gh-readonly-queue/main/pr-7-$SHA40"
 
 # run_gate <script> <cwd> VAR=VAL ... -> OUT, RC
@@ -131,8 +140,8 @@ run_gate() {
     REPO=jikig-ai/soleur GH_TOKEN=stub-token-not-real "$@" bash "$script" 2>&1)
   RC=$?
 }
-pr_env() { printf 'EVENT_NAME=pull_request PR_NUMBER=7 PR_DRAFT=%s PR_HEAD_SHA=%s' "${2:-false}" "$1"; }
-mg_env() { printf 'EVENT_NAME=merge_group MG_HEAD_REF=%s MG_HEAD_SHA=%s MG_BASE_SHA=%s' "$QREF7" "$1" "$2"; }
+pr_env() { printf 'MG_HEAD_REF= MG_HEAD_SHA= MG_BASE_SHA= EVENT_NAME=pull_request PR_NUMBER=7 PR_DRAFT=%s PR_HEAD_SHA=%s' "${2:-false}" "$1"; }
+mg_env() { printf 'PR_NUMBER= PR_DRAFT= PR_HEAD_SHA= EVENT_NAME=merge_group MG_HEAD_REF=%s MG_HEAD_SHA=%s MG_BASE_SHA=%s' "$QREF7" "$1" "$2"; }
 
 # run_hook <cwd> <command> -> HOUT (stdout), HERR, HDEC (decision or empty), HREASON
 run_hook() {
@@ -211,6 +220,8 @@ b.md" p; }
 r_u8arc()     { put "$1" "$KB/plans/archive/é.md" p; }
 r_mixed()     { put "$1" "$KB/plans/archive/a" a; put "$1" "$KB/plans/z.md" z; }
 r_clean()     { put "$1" other.txt o; }
+r_near()      { put "$1" "$KB/$NEAR" n; }
+r_rootlink()  { g "$1" rm -rq "$KB/plans"; ln -s specs "$1/$KB/plans"; }
 
 build() { # build <name>: a pushed branch feat-<name> whose tree is r_<name> over main; sets HEAD_SHA
   g "$SW" checkout -q -f -B "feat-$1" main
@@ -229,6 +240,9 @@ CLEAN_MSG='kb-archive: no live KB rows'
 parity() {
   local label="$1" cwd="$2" want="$3" base="$4" head ci hook
   head="$(g "$cwd" rev-parse HEAD)"
+  # The hook judges the PUSHED head and is silent when it cannot resolve one, which reads the same as a clean verdict.
+  [ "$(g "$cwd" ls-remote origin "refs/heads/$(g "$cwd" branch --show-current)")" = "$head"$'\t'"refs/heads/$(g "$cwd" branch --show-current)" ]
+  verdict $? "A $label: the judged head is the pushed one"
   no_label
   run_gate "$SCRIPT" "$cwd" $(mg_env "$head" "$base")
   ci=odd
@@ -238,9 +252,8 @@ parity() {
   hook=odd
   [ "$HDEC" = deny ] && [[ "$HREASON" == *"$HOOK_MSG"* ]] && hook=fail
   [ -z "$HOUT" ] && [ -z "$HERR" ] && hook=pass
-  [ "$ci" = "$want" ]; verdict $? "A $label: CI $want" "got $ci rc=$RC: $OUT"
-  [ "$hook" = "$want" ]; verdict $? "A $label: hook $want" "got $hook: $HOUT $HERR"
-  [ "$ci" = "$hook" ]; verdict $? "A $label: verdicts agree" "CI $ci, hook $hook"
+  [ "$ci" = "$want" ] && [ "$hook" = "$want" ]
+  verdict $? "A $label: CI and hook both $want" "CI $ci rc=$RC: $OUT; hook $hook: $HOUT $HERR"
 }
 
 # ─── A. census and parity ────────────────────────────────────────────────────────────────────────
@@ -248,6 +261,15 @@ for row in spec:fail plan:fail storm:fail flat:fail sibling:fail type:fail archi
   gitkeep:pass delete:pass other:pass arconly:pass nllive:fail u8live:fail nlarc:pass u8arc:pass mixed:fail clean:pass; do
   build "${row%%:*}"
   parity "${row%%:*}" "$SW" "${row##*:}" "$BASE"
+done
+# Near misses of the exempt set; feat-near<N> keeps each one for the H mutants.
+NEAR=""; N=0
+for NEAR in specs/archive-notes.md plans/archived.md brainstorms/archive.md plans/a/archive/x.md brainstorms/a/archive/x.md \
+  plans/Archive/x.md plans/.gitkeep specs/a/.gitkeep specs/.gitkeep2; do
+  N=$((N + 1))
+  build near
+  g "$SW" branch -q -f "feat-near$N"
+  parity "near miss $NEAR" "$SW" fail "$BASE"
 done
 
 # Rows that move main get their own origin and clone.
@@ -265,6 +287,11 @@ AHEAD_TIP="$(g "$AW" rev-parse main)"
 g "$AW" checkout -q feat-ahead
 parity "behind a main that gained live rows" "$AW" pass "$AHEAD_TIP"
 AHEAD_HEAD="$(g "$AW" rev-parse HEAD)"
+g "$AW" checkout -q -b feat-ahead-live
+r_plan "$AW"; commit_all "$AW" live
+g "$AW" push -q -u origin feat-ahead-live
+parity "positive control in the ahead clone" "$AW" fail "$AHEAD_TIP"
+g "$AW" checkout -q feat-ahead
 
 new_repo "$WORK/moved"
 MW="$WORK/moved/work"
@@ -280,6 +307,11 @@ MOVED_TIP="$(g "$MW" rev-parse main)"
 g "$MW" checkout -q feat-moved
 parity "behind a main that modified and archived live files" "$MW" pass "$MOVED_TIP"
 MOVED_HEAD="$(g "$MW" rev-parse HEAD)"
+g "$MW" checkout -q -b feat-moved-live
+r_plan "$MW"; commit_all "$MW" live
+g "$MW" push -q -u origin feat-moved-live
+parity "positive control in the moved clone" "$MW" fail "$MOVED_TIP"
+g "$MW" checkout -q feat-moved
 
 # ─── A2. CI-only rows ────────────────────────────────────────────────────────────────────────────
 expect_rc() { # expect_rc <label> <rc> [substring]
@@ -306,6 +338,12 @@ TAG_HEAD="$(g "$TW" rev-parse HEAD)"
 g "$TW" tag origin/main
 no_label; run_gate "$SCRIPT" "$TW" $(pr_env "$TAG_HEAD"); expect_rc "A2 a tag named origin/main does not hide live rows" 1 'would land at live paths'
 
+build rootlink
+no_label; run_gate "$SCRIPT" "$SW" $(mg_env "$HEAD_SHA" "$BASE"); expect_rc "A2 a root replaced by a symlink fails" 1 'would land at live paths'
+run_hook "$SW" 'gh pr merge --squash'
+[ -z "$HOUT" ]; verdict $? "A2 the hook does not see that shape (ADR residual 9; update this row if the hook improves)" "$HOUT"
+g "$SW" checkout -q -f main
+
 no_label; run_gate "$SCRIPT" "$AW" $(pr_env "$AHEAD_HEAD"); expect_rc "A2 pull_request behind main (gained) passes" 0 "$CLEAN_MSG"
 no_label; run_gate "$SCRIPT" "$MW" $(pr_env "$MOVED_HEAD"); expect_rc "A2 pull_request behind main (moved) passes" 0 "$CLEAN_MSG"
 
@@ -317,8 +355,13 @@ g "$SW" checkout -q -f main
 no_label; run_gate "$SCRIPT" "$SW" $(pr_env "$LIVE_SHA"); expect_rc "A2 the PR head is judged, not the checkout (pull_request)" 1 'would land at live paths'
 no_label; run_gate "$SCRIPT" "$SW" $(mg_env "$LIVE_SHA" "$BASE"); expect_rc "A2 the queue head is judged, not the checkout (merge_group)" 1 'would land at live paths'
 
+g "$SW" checkout -q -f -B feat-stacked "$LIVE_SHA"
+r_clean "$SW"; commit_all "$SW" stacked
+STACKED="$(g "$SW" rev-parse HEAD)"
+g "$SW" checkout -q -f main
+no_label; run_gate "$SCRIPT" "$SW" $(mg_env "$STACKED" "$LIVE_SHA"); expect_rc "A2 a queue entry is judged from its own base, not from origin/main" 0 "$CLEAN_MSG"
+
 # ─── B. event arms ───────────────────────────────────────────────────────────────────────────────
-no_label; run_gate "$SCRIPT" "$SW" $(pr_env "$LIVE_SHA" false); expect_rc "B non-draft enforces" 1 'would land at live paths'
 no_label; run_gate "$SCRIPT" "$SW" $(pr_env "$LIVE_SHA" true); expect_rc "B draft passes with a counted notice" 0 '::notice::kb-archive: draft: 1 '
 no_call "B draft makes no gh call"
 for d in "" TRUE 1 false True; do
@@ -326,7 +369,8 @@ for d in "" TRUE 1 false True; do
   expect_rc "B PR_DRAFT '$d' enforces" 1 'would land at live paths'
 done
 no_label; run_gate "$SCRIPT" "$SW" $(mg_env "$LIVE_SHA" "$BASE") PR_DRAFT=true; expect_rc "B merge_group ignores draft" 1 'would land at live paths'
-for e in push workflow_dispatch schedule ""; do
+no_label; run_gate "$SCRIPT" "$SW" EVENT_NAME= "PR_HEAD_SHA=$LIVE_SHA"; expect_rc "B an empty EVENT_NAME fails" 1 '::error::kb-archive: EVENT_NAME is empty'
+for e in push workflow_dispatch schedule; do
   no_label; run_gate "$SCRIPT" "$SW" "EVENT_NAME=$e" "PR_HEAD_SHA=$LIVE_SHA"; expect_rc "B event '$e' is a no-op" 0 'nothing to evaluate'
   no_call "B event '$e' makes no gh call"
 done
@@ -340,7 +384,7 @@ no_call "B clean queue head makes no gh call"
 
 # ─── C. fail closed ──────────────────────────────────────────────────────────────────────────────
 UNKNOWN="ffffffffffffffffffffffffffffffffffffffff"
-for s in "" "${LIVE_SHA:0:12}" "${LIVE_SHA^^}" "$UNKNOWN" "HEAD" "--help"; do
+for s in "" "${LIVE_SHA:0:12}" "${LIVE_SHA^^}" "$UNKNOWN" "HEAD" "--help" "$LIVE_SHA^0"; do
   no_label; run_gate "$SCRIPT" "$SW" EVENT_NAME=pull_request PR_NUMBER=7 PR_DRAFT=false "PR_HEAD_SHA=$s"
   expect_rc "C pull_request head '$s' fails" 1 'head sha'
   no_label; run_gate "$SCRIPT" "$SW" EVENT_NAME=merge_group "MG_HEAD_REF=$QREF7" "MG_HEAD_SHA=$s" "MG_BASE_SHA=$BASE"
@@ -350,7 +394,7 @@ for s in "" "${LIVE_SHA:0:12}" "${LIVE_SHA^^}" "$UNKNOWN" "HEAD" "--help"; do
 done
 new_repo "$WORK/noref"
 g "$WORK/noref/work" update-ref -d refs/remotes/origin/main
-no_label; run_gate "$SCRIPT" "$WORK/noref/work" $(pr_env "$(g "$WORK/noref/work" rev-parse main)"); expect_rc "C missing origin/main fails" 1 'refs/remotes/origin/main'
+no_label; run_gate "$SCRIPT" "$WORK/noref/work" $(pr_env "$(g "$WORK/noref/work" rev-parse main)"); expect_rc "C missing origin/main fails" 1 '::error::kb-archive: refs/remotes/origin/main is missing'
 g "$SW" checkout -q -f --orphan unrelated
 r_clean "$SW"; commit_all "$SW" orphan
 ORPHAN="$(g "$SW" rev-parse HEAD)"
@@ -403,6 +447,23 @@ for a in "pr:$(pr_env "$LIVE_SHA")" "mg:$(mg_env "$LIVE_SHA" "$BASE")"; do
 done
 reset_stub; set_resp last 0 "" "$(body 7 kb-archive-exempt)"
 run_gate "$SCRIPT" "$SW" $(pr_env "$LIVE_SHA") PR_NUMBER=0007; expect_rc "D zero-padded PR_NUMBER is normalised" 0 '::warning::kb-archive: '
+# One more value per identifier, so a hardcoded one or an octal read shows.
+reset_stub; set_resp last 0 "" "$(body 10 kb-archive-exempt)"
+run_gate "$SCRIPT" "$SW" $(pr_env "$LIVE_SHA") PR_NUMBER=0010; expect_rc "D PR_NUMBER 0010 is decimal ten" 0 '::warning::kb-archive: '
+[ "$(calls)" = "api repos/jikig-ai/soleur/pulls/10" ]; verdict $? "D PR_NUMBER 0010 reads pulls/10" "$(calls)"
+reset_stub; set_resp last 0 "" "$(body 42 kb-archive-exempt)"
+run_gate "$SCRIPT" "$SW" $(mg_env "$LIVE_SHA" "$BASE") "MG_HEAD_REF=${QREF7/pr-7-/pr-42-}"; expect_rc "D a queue entry for 42" 0 '::warning::kb-archive: '
+[ "$(calls)" = "api repos/jikig-ai/soleur/pulls/42" ]; verdict $? "D a queue entry for 42 reads pulls/42" "$(calls)"
+reset_stub; set_resp last 0 "" "$(body 7 kb-archive-exempt)"
+run_gate "$SCRIPT" "$SW" $(pr_env "$LIVE_SHA") REPO=other-org/elsewhere; expect_rc "D another REPO" 0 '::warning::kb-archive: '
+[ "$(calls)" = "api repos/other-org/elsewhere/pulls/7" ]; verdict $? "D another REPO is the one read" "$(calls)"
+reset_stub; set_resp last 1 "boom" ""
+run_gate "$SCRIPT" "$SW" $(pr_env "$LIVE_SHA"); expect_rc "D a failure without a status is HTTP unknown" 1 'label state unreadable (HTTP unknown)'
+for w in 0:0 5:5 :2 abc:2 -1:2; do
+  reset_stub; set_resp last 1 "gh: (HTTP 502)" ""
+  run_gate "$SCRIPT" "$SW" $(pr_env "$LIVE_SHA") "KB_ARCHIVE_RETRY_SLEEP=${w%%:*}"
+  [ "$(cat "$STUB_DIR/sleep.log" 2>/dev/null)" = "${w##*:}" ]; verdict $? "D retry sleep '${w%%:*}' waits ${w##*:} once" "$(cat "$STUB_DIR/sleep.log" 2>/dev/null)"
+done
 qre() { sed -E -e '/^[[:space:]]*#/d' "$1" | grep -oE '\^refs/heads/gh-readonly-queue/main/pr-[^ ]*\$' ; }
 [ -n "$(qre "$SCRIPT")" ] && [ "$(qre "$SCRIPT")" = "$(qre "$PARKED")" ]; verdict $? "D queue-ref regex equals the one in ci-parked-hold.sh" "$(qre "$SCRIPT")"
 
@@ -416,11 +477,30 @@ no_label; run_gate "$SCRIPT" "$SW" $(pr_env "$MANY")
 [[ "$OUT" == *'+2 more'* ]]; verdict $? "E the remainder is counted" "$OUT"
 [[ "$OUT" == *'::error::kb-archive: 12 '* ]]; verdict $? "E the annotation carries the full count" "$OUT"
 [[ "$OUT" == *'re-run the failed job'* && "$OUT" != *'re-queue the PR'* ]]; verdict $? "E pull_request text says re-run" "$OUT"
+grep -qxF "kb-archive row: $KB/plans/z01.md" <<<"$OUT"; verdict $? "E a row prints its path" "$OUT"
+grep -qx '::error::kb-archive: 12 .*' <<<"$OUT"; verdict $? "E the verdict is an annotation at line start" "$OUT"
 for t in 'plugins/soleur/skills/archive-kb/scripts/archive-kb.sh' 'git mv' 'kb-archive-exempt' 'sibling'; do
   [[ "$OUT" == *"$t"* ]]; verdict $? "E failure text names '$t'"
 done
 no_label; run_gate "$SCRIPT" "$SW" $(mg_env "$MANY" "$BASE")
 [[ "$OUT" == *'re-queue the PR'* && "$OUT" != *'re-run the failed job'* ]]; verdict $? "E merge_group text says re-queue" "$OUT"
+[[ "$OUT" == *'archive-kb.sh'* && "$OUT" == *'sibling'* ]]; verdict $? "E merge_group text carries the fix" "$OUT"
+no_label; run_gate "$SCRIPT" "$SW" $(pr_env "$MANY" true); expect_rc "E the draft notice carries the count" 0 '::notice::kb-archive: draft: 12 '
+assert_fixture_dir "$WORK/tmp"
+mkdir -p "$WORK/tmp"
+no_label; run_gate "$SCRIPT" "$SW" $(pr_env "$MANY") "TMPDIR=$WORK/tmp"
+[ -z "$(ls -A "$WORK/tmp")" ]; verdict $? "E the temporary file is removed" "$(ls -A "$WORK/tmp")"
+
+# The printed sibling remedy must clear the check on a branch whose sibling file main has since edited.
+g "$MW" checkout -q -f -b feat-remedy feat-moved
+r_sibling "$MW"; commit_all "$MW" "edit a sibling's live spec"
+no_label; run_gate "$SCRIPT" "$MW" $(pr_env "$(g "$MW" rev-parse HEAD)"); expect_rc "E remedy: red before" 1 "$KB/specs/live-sib/spec.md"
+REMEDY="$(sed -n 's/^1\. .*Restore it: \(git checkout .*\) PATH$/\1/p' <<<"$OUT")"
+[ -n "$REMEDY" ]; verdict $? "E remedy: the text carries one command" "$OUT"
+(cd "$MW" && eval "$REMEDY '$KB/specs/live-sib/spec.md'") >/dev/null 2>&1; verdict $? "E remedy: the command runs" "$REMEDY"
+commit_all "$MW" "apply the printed remedy"
+no_label; run_gate "$SCRIPT" "$MW" $(pr_env "$(g "$MW" rev-parse HEAD)"); expect_rc "E remedy: green after" 0 "$CLEAN_MSG"
+g "$MW" checkout -q -f feat-moved
 
 g "$SW" checkout -q -f -B feat-nasty main
 put "$SW" "$KB/plans/n1%0A::error::pwn.md" z
@@ -429,25 +509,29 @@ put "$SW" "$KB/plans/n3###[error]pwn.md" z
 put "$SW" "$KB/plans/n4
 ::error::pwn.md" z
 put "$SW" "$KB/plans/n5é$(printf '\033')[31m.md" z
-put "$SW" "$KB/plans/n6$(printf 'x%.0s' {1..150}).md" z
+put "$SW" "$KB/plans/n6$(printf 'x%.0s' {1..150})-end.md" z
+put "$SW" "$KB/plans/n7"$'\r'"::error::pwn.md" z
 commit_all "$SW" nasty
 NASTY="$(g "$SW" rev-parse HEAD)"
 for how in fail exempt; do
   reset_stub
   if [ "$how" = exempt ]; then set_resp last 0 "" "$(body 7 kb-archive-exempt)"; else set_resp last 0 "" "$(body 7 '')"; fi
   run_gate "$SCRIPT" "$SW" $(pr_env "$NASTY")
-  [ "$(grep -c '^kb-archive row: ' <<<"$OUT")" -eq 6 ]; verdict $? "E $how: one line per path" "$OUT"
+  [ "$(grep -c '^kb-archive row: ' <<<"$OUT")" -eq 7 ]; verdict $? "E $how: one line per path" "$OUT"
   ! LC_ALL=C grep -q '[^ -~]' <<<"$OUT"; verdict $? "E $how: output is printable ASCII" "$OUT"
   ! grep -qE '^[[:space:]]*::[a-z]+::pwn' <<<"$OUT"; verdict $? "E $how: no injected command at line start"
   [[ "$OUT" != *'##['* ]]; verdict $? "E $how: no ##[ sequence survives" "$OUT"
   ! grep -q '%' <<<"$OUT"; verdict $? "E $how: no percent survives" "$OUT"
   ! grep -E '^::' <<<"$OUT" | grep -qE 'plans/|pwn'; verdict $? "E $how: no path text in an annotation" "$OUT"
   [ "$(awk '{ if (length($0) > m) m = length($0) } END { print m }' <<<"$(grep '^kb-archive row: ' <<<"$OUT")")" -le 96 ]; verdict $? "E $how: rows are capped at 80 characters"
+  grep -qE '^kb-archive row: \.\.\.x+-end\.md$' <<<"$OUT"; verdict $? "E $how: a long path keeps its end" "$OUT"
 done
-[[ "$OUT" == *'::warning::kb-archive: 6 '* ]]; verdict $? "E exempt annotation carries the count" "$OUT"
+[[ "$OUT" == *'::warning::kb-archive: 7 '* ]]; verdict $? "E exempt annotation carries the count" "$OUT"
 OUT=$(cd "$SW" && env -i HOME="$WORK" PATH="$STUB:$ORIG_PATH" STUB_DIR="$STUB_DIR" GH_TOKEN=zz-live-token EVENT_NAME=push bash -x "$SCRIPT" 2>&1); RC=$?
 [ "$RC" -eq 78 ]; verdict $? "E refuses under set -x with a live GH_TOKEN" "rc $RC"
 [[ "$OUT" != *zz-live-token* ]]; verdict $? "E no token value in the trace" "$OUT"
+OUT=$(cd "$SW" && env -i HOME="$WORK" PATH="$STUB:$ORIG_PATH" STUB_DIR="$STUB_DIR" EVENT_NAME=push bash -x "$SCRIPT" 2>&1); RC=$?
+expect_rc "E a trace without a token is allowed" 0 'nothing to evaluate'
 g "$SW" checkout -q -f main
 
 # ─── G. documentary indirection: the hook emits no deny, the CI script fails ─────────────────────
@@ -464,12 +548,15 @@ g "$SW" checkout -q -f main
 # ─── F. wiring ───────────────────────────────────────────────────────────────────────────────────
 wiring() { # wiring <workflow file>: prints one finding per broken pin, rc 0 iff none
   python3 -I - "$1" <<'PYEOF'
+import json
+import re
 import sys
 
 import yaml
 
 errs = []
-job = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"]["guards-ruleset"]
+doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+job = doc["jobs"]["guards-ruleset"]
 steps = job["steps"]
 ids = [s.get("id") for s in steps]
 COND = "${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}"
@@ -505,9 +592,10 @@ else:
         errs.append("step-env")
     if i == 0 or ids[i - 1] != "cve-safe-status":
         errs.append("step-order")
-others = [s for s in steps if s.get("id") != "kb-archive"]
-if any("GH_TOKEN" in (s.get("env") or {}) or "ci-kb-archive-gate.sh" in str(s.get("run")) for s in others) \
-        or "GH_TOKEN" in (job.get("env") or {}):
+# Everything that reaches another member step: the other steps, and env/defaults of the job and of the workflow.
+others = [[s for s in steps if s.get("id") != "kb-archive"], {k: v for k, v in job.items() if k not in ("steps", "permissions")},
+          doc.get("env"), doc.get("defaults")]
+if re.search(r"github\s*\.\s*token|github\s*\[|toJSON\(\s*github|secrets\s*[.\[]|GH_TOKEN|GITHUB_TOKEN|ci-kb-archive-gate\.sh", json.dumps(others)):
     errs.append("token-elsewhere")
 agg = next((str(s.get("run")) for s in steps if s.get("id") == "aggregate"), "")
 if [l.strip() for l in agg.split("\n")].count(ROW) != 1:
@@ -517,20 +605,31 @@ sys.exit(1 if errs else 0)
 PYEOF
 }
 F_OUT="$(wiring "$WORKFLOW")"; verdict $? "F the workflow wiring holds" "$F_OUT"
-[ "$(sed -n 's/^        run: bash \(scripts\/ci-kb-archive-gate\.sh\)$/\1/p' "$WORKFLOW")" = "${SCRIPT#"$ROOT"/}" ]; verdict $? "F the run line names the file this suite executes"
-wmut() { # wmut <Guard 2 matrix row>-<name> <expected finding> <python expression over s>
-  local f="$WORK/wf-$1.yml" out
-  if ! python3 -I - "$WORKFLOW" "$f" "$3" <<'PYEOF'
+rc_pin() { grep -qE '^#     credential-path-guard, cve-safe-status, kb-archive, lockfile-sync,$' "$1" && grep -qE '^#       - kb-archive \(#13123\): CONTENT-SCOPED, UNREACHABLE' "$1"; }
+rc_pin "$REQUIRED"; verdict $? "F required-checks.txt records the member and its disposition"
+for m in 's/cve-safe-status, kb-archive, /cve-safe-status, /' 's/kb-archive \(#13123\): CONTENT-SCOPED, UNREACHABLE/kb-archive (#13123): REACHABLE/'; do
+  sed -E "$m" "$REQUIRED" >"$WORK/rc-mut.txt"
+  ! cmp -s "$REQUIRED" "$WORK/rc-mut.txt" && ! rc_pin "$WORK/rc-mut.txt"; verdict $? "F required-checks mutant '$m' rejected"
+done
+for f in scripts/ci-kb-archive-gate.sh scripts/ci-kb-archive-gate.test.sh; do
+  grep -qE "^/${f//./\\.}[[:space:]]+@deruelle" "$OWNERS"; verdict $? "F CODEOWNERS row for $f"
+done
+# mutate <src> <dst> <python expression over s>: rc 1 when the source did not change
+mutate() {
+  python3 -I - "$1" "$2" "$3" <<'PYEOF'
 import re
 import sys
 
 s = open(sys.argv[1], encoding="utf-8").read()
 out = eval(sys.argv[3], {"re": re, "s": s})
 if out == s:
-    sys.exit("mutation did not land")
+    sys.exit(1)
 open(sys.argv[2], "w", encoding="utf-8").write(out)
 PYEOF
-  then verdict 1 "F mutant $1" "mutation did not land"; return; fi
+}
+wmut() { # wmut <Guard 2 matrix row>-<name> <expected finding> <python expression over s>
+  local f="$WORK/wf-$1.yml" out
+  if ! mutate "$WORKFLOW" "$f" "$3"; then verdict 1 "F mutant $1" "mutation did not land"; return; fi
   out="$(wiring "$f")"
   [[ " $out " == *" $2 "* ]]; verdict $? "F mutant $1 rejected as $2" "got '$out'"
 }
@@ -541,6 +640,9 @@ wmut 3-drop-member-row member-row "re.sub(r'\n *member kb-archive [^\n]*', '', s
 wmut 4-narrow-scope member-row "s.replace(\"member kb-archive 'pull_request,merge_group'\", \"member kb-archive 'pull_request'\")"
 wmut 4-narrow-if step-if "re.sub(r\"(- id: kb-archive\n        if: \\\$\{\{ !cancelled\(\) && )\([^)]*\)\", r\"\1github.event_name == 'pull_request'\", s)"
 wmut 5-second-run token-elsewhere "s.replace('      - id: adr-ordinals\n', '      - id: kb-archive-2\n        if: \${{ !cancelled() }}\n        name: again\n        env:\n          GH_TOKEN: \${{ github.token }}\n        run: bash scripts/ci-kb-archive-gate.sh\n\n      - id: adr-ordinals\n', 1)"
+wmut 5-token-other-name token-elsewhere "s.replace('      - id: adr-ordinals\n', '      - id: adr-ordinals\n        env:\n          API_TOKEN: \${{ github.token }}\n', 1)"
+wmut 5-token-job-env token-elsewhere "re.sub(r'(\n  guards-ruleset:\n(?:    [^\n]*\n)*?    env:\n)', r'\1      A: \${{ secrets.GITHUB_TOKEN }}\n', s, count=1)"
+wmut 5-token-workflow-env token-elsewhere "s.replace('jobs:\n', 'env:\n  GH_TOKEN: \${{ github.token }}\njobs:\n', 1)"
 wmut 6-reorder step-order "(lambda m: s.replace(m.group(0), '').replace('      - id: cve-safe-status\n', m.group(0) + '      - id: cve-safe-status\n', 1))(re.search(r'      - id: kb-archive\n(?:        [^\n]*\n)+', s))"
 wmut 7-mg-base-remapped step-env "s.replace('MG_BASE_SHA: \${{ github.event.merge_group.base_sha }}', 'MG_BASE_SHA: \${{ github.event.merge_group.head_sha }}')"
 wmut 7-pr-head-remapped step-env "s.replace('PR_HEAD_SHA: \${{ github.event.pull_request.head.sha }}', 'PR_HEAD_SHA: \${{ github.sha }}')"
@@ -548,30 +650,16 @@ wmut 7-draft-remapped step-env "s.replace('PR_DRAFT: \${{ github.event.pull_requ
 wmut job-if job-if "s.replace('  guards-ruleset:\n', '  guards-ruleset:\n    if: \${{ false }}\n', 1)"
 wmut permissions-widened permissions "re.sub(r'(  guards-ruleset:\n(?:    [^\n]*\n)*?      pull-requests: )read', r'\1write', s)"
 # must-PASS: an unrelated extra member step does not trip the checker
-python3 -I - "$WORKFLOW" "$WORK/wf-extra.yml" <<'PYEOF'
-import sys
-
-s = open(sys.argv[1], encoding="utf-8").read()
-open(sys.argv[2], "w", encoding="utf-8").write(s.replace("      - id: adr-ordinals\n", "      - id: extra\n        if: ${{ !cancelled() }}\n        name: extra\n        run: 'true'\n\n      - id: adr-ordinals\n", 1))
-PYEOF
+mutate "$WORKFLOW" "$WORK/wf-extra.yml" "s.replace('      - id: adr-ordinals\n', '      - id: extra\n        if: \${{ !cancelled() }}\n        name: extra\n        run: \'true\'\n\n      - id: adr-ordinals\n', 1)"
+verdict $? "F must-pass mutation landed"
 F_OUT="$(wiring "$WORK/wf-extra.yml")"; verdict $? "F must-pass: an unrelated extra step" "$F_OUT"
 
 # ─── H. script mutants ───────────────────────────────────────────────────────────────────────────
 # One targeted probe per mutant: 0 iff the script behaves correctly. The probe must hold on the pristine script.
-probe_row() { # probe_row <script> <branch> <want rc>
-  local h; h="$(g "$SW" rev-parse "feat-$2")"
-  no_label; run_gate "$1" "$SW" $(mg_env "$h" "$BASE"); [ "$RC" -eq "$3" ]
+probe_row() { # probe_row <branch> <want rc> <script>
+  local h; h="$(g "$SW" rev-parse "feat-$1")"
+  no_label; run_gate "$3" "$SW" $(mg_env "$h" "$BASE"); [ "$RC" -eq "$2" ]
 }
-p_spec() { probe_row "$1" spec 1; }
-p_plan() { probe_row "$1" plan 1; }
-p_storm() { probe_row "$1" storm 1; }
-p_nested() { probe_row "$1" nested 1; }
-p_unarch() { probe_row "$1" unarchive 1; }
-p_sibling() { probe_row "$1" sibling 1; }
-p_type() { probe_row "$1" type 1; }
-p_mixed() { probe_row "$1" mixed 1; }
-p_nlarc() { probe_row "$1" nlarc 0; }
-p_gitkeep() { probe_row "$1" gitkeep 0; }
 p_prtip() { no_label; run_gate "$1" "$MW" $(pr_env "$MOVED_HEAD"); [ "$RC" -eq 0 ]; }
 p_mgtip() { no_label; run_gate "$1" "$MW" $(mg_env "$MOVED_HEAD" "$MOVED_TIP"); [ "$RC" -eq 0 ]; }
 p_diffrc() { no_label; run_gate "$1" "$SW" $(pr_env "$CLEAN_SHA") SHIM_MODE=diff-fails; [ "$RC" -eq 1 ]; }
@@ -588,45 +676,49 @@ p_nocall() { no_label; run_gate "$1" "$SW" $(pr_env "$CLEAN_SHA"); [ "$RC" -eq 0
 p_tag() { no_label; run_gate "$1" "$TW" $(pr_env "$TAG_HEAD"); [ "$RC" -eq 1 ]; }
 # The submodule config comes from the checkout's .gitmodules, so this probe checks the gitlink head out (as CI does).
 p_link() { g "$SW" checkout -q -f feat-gitlink; no_label; run_gate "$1" "$SW" $(mg_env "$LINK_HEAD" "$BASE"); g "$SW" checkout -q -f main; [ "$RC" -eq 1 ]; }
+p_stacked() { no_label; run_gate "$1" "$SW" $(mg_env "$STACKED" "$LIVE_SHA"); [ "$RC" -eq 0 ]; }
 p_self() { no_label; run_gate "$1" "$SW" $(mg_env "$BASE" "$BASE"); [ "$RC" -eq 1 ]; }
 
-mutant() { # mutant <matrix row> <name> <probe> <python expression over s>
-  local f="$WORK/mutant-$2.sh"
-  if ! python3 -I - "$SCRIPT" "$f" "$4" <<'PYEOF'
-import re
-import sys
-
-s = open(sys.argv[1], encoding="utf-8").read()
-out = eval(sys.argv[3], {"re": re, "s": s})
-if out == s:
-    sys.exit(1)
-open(sys.argv[2], "w", encoding="utf-8").write(out)
-PYEOF
-  then verdict 1 "H$1 mutant $2" "anchor drifted: the script did not change"; return; fi
+mutant() { # mutant <matrix row> <name> <probe, a command taking the script last> <python expression over s>
+  local f="$WORK/mutant-$2.sh" red=0
+  if ! mutate "$SCRIPT" "$f" "$4"; then verdict 1 "H$1 mutant $2" "anchor drifted: the script did not change"; return; fi
   if ! bash -n "$f"; then verdict 1 "H$1 mutant $2" "the mutant does not parse"; return; fi
-  if ! "$3" "$SCRIPT"; then verdict 1 "H$1 mutant $2" "the probe fails on the pristine script: $OUT"; return; fi
-  if "$3" "$f"; then verdict 1 "H$1 mutant $2" "survived"; else verdict 0 "H$1 mutant $2 driven RED"; fi
+  if ! $3 "$SCRIPT"; then verdict 1 "H$1 mutant $2" "the probe fails on the pristine script: $OUT"; return; fi
+  $3 "$f" || red=1
+  # The script's own verdicts are 0 and 1; any other rc is a crash, which is not a kill.
+  if [ "$RC" -gt 1 ]; then verdict 1 "H$1 mutant $2" "crashed rc $RC: $OUT"; return; fi
+  [ "$red" -eq 1 ]; verdict $? "H$1 mutant $2 driven RED" "survived"
 }
-mutant 1 drop-specs-root p_spec "s.replace('knowledge-base/project/specs \\\\\n', '', 1)"
-mutant 1 drop-plans-root p_plan "s.replace('knowledge-base/project/plans \\\\\n', '', 1)"
-mutant 1 drop-brainstorms-root p_storm "re.sub(r'(plans) \\\\\n *knowledge-base/project/brainstorms', r'\1', s, count=1)"
-mutant 2 widen-exemption p_nested "s.replace('knowledge-base/project/specs/archive/*', '*/archive/*', 1)"
-mutant 2 drop-gitkeep p_gitkeep "re.sub(r' *\| *knowledge-base/project/specs/\.gitkeep', '', s)"
-mutant 3 rename-detection p_unarch "s.replace('--no-renames', '--find-renames')"
-mutant 4 drop-M p_sibling "s.replace('--diff-filter=AMT', '--diff-filter=AT')"
-mutant 4 drop-T p_type "s.replace('--diff-filter=AMT', '--diff-filter=AM')"
-mutant 5 first-path-only p_mixed "s.replace('mapfile -d', 'mapfile -n 1 -d')"
+mutant 1 drop-specs-root "probe_row spec 1" "s.replace('knowledge-base/project/specs \\\\\n', '', 1)"
+mutant 1 drop-plans-root "probe_row plan 1" "s.replace('knowledge-base/project/plans \\\\\n', '', 1)"
+mutant 1 drop-brainstorms-root "probe_row storm 1" "re.sub(r'(plans) \\\\\n *knowledge-base/project/brainstorms', r'\1', s, count=1)"
+mutant 2 widen-exemption "probe_row nested 1" "s.replace('knowledge-base/project/specs/archive/*', '*/archive/*', 1)"
+mutant 2 widen-specs-archive "probe_row near1 1" "s.replace('project/specs/archive/*', 'project/specs/archive*', 1)"
+mutant 2 widen-plans-archive "probe_row near2 1" "s.replace('project/plans/archive/*', 'project/plans/archive*', 1)"
+mutant 2 widen-brainstorms-archive "probe_row near3 1" "s.replace('project/brainstorms/archive/*', 'project/brainstorms/archive*', 1)"
+mutant 2 nested-plans-archive "probe_row near4 1" "s.replace('project/plans/archive/*', 'project/plans/*archive/*', 1)"
+mutant 2 nested-brainstorms-archive "probe_row near5 1" "s.replace('project/brainstorms/archive/*', 'project/brainstorms/*archive/*', 1)"
+mutant 2 casefold-archive "probe_row near6 1" "s.replace('project/plans/archive/*', 'project/plans/[aA]rchive/*', 1)"
+mutant 2 gitkeep-any-root "probe_row near7 1" "s.replace('project/specs/.gitkeep)', 'project/*/.gitkeep)', 1)"
+mutant 2 gitkeep-nested "probe_row near8 1" "s.replace('project/specs/.gitkeep)', 'project/specs/*.gitkeep)', 1)"
+mutant 2 gitkeep-suffix "probe_row near9 1" "s.replace('project/specs/.gitkeep)', 'project/specs/.gitkeep*)', 1)"
+mutant 2 drop-gitkeep "probe_row gitkeep 0" "re.sub(r' *\| *knowledge-base/project/specs/\.gitkeep', '', s)"
+mutant 3 rename-detection "probe_row unarchive 1" "s.replace('--no-renames', '--find-renames')"
+mutant 4 drop-M "probe_row sibling 1" "s.replace('--diff-filter=AMT', '--diff-filter=AT')"
+mutant 4 drop-T "probe_row type 1" "s.replace('--diff-filter=AMT', '--diff-filter=AM')"
+mutant 5 first-path-only "probe_row mixed 1" "s.replace('mapfile -d', 'mapfile -n 1 -d')"
 mutant 6 pr-main-tip p_prtip "s.replace('base=\"\$(git merge-base \"\$against\" \"\$head\")\"', 'base=\"\$(git rev-parse \"\$against\")\"')"
 mutant 6 mg-base-direct p_mgtip "s.replace('base=\"\$(git merge-base \"\$against\" \"\$head\")\"', 'base=\"\$(git rev-parse \"\$against\")\"')"
-mutant 7 drop-z p_nlarc "s.replace('git diff -z ', 'git diff ').replace(\"mapfile -d '' \", 'mapfile ')"
-mutant 7 read-by-line p_mixed "s.replace(\"mapfile -d '' \", 'mapfile ')"
+mutant 6 mg-base-ignored p_stacked "s.replace('against=\"\${MG_BASE_SHA:-}\"', 'against=refs/remotes/origin/main', 1)"
+mutant 7 drop-z "probe_row nlarc 0" "s.replace('git diff -z ', 'git diff ').replace(\"mapfile -d '' \", 'mapfile ')"
+mutant 7 read-by-line "probe_row mixed 1" "s.replace(\"mapfile -d '' \", 'mapfile ')"
 mutant 8 ignore-diff-rc p_diffrc "s.replace('|| fail \"the census diff failed', '|| : \"the census diff failed')"
 mutant 8 ignore-mktemp-rc p_mktemp "s.replace('|| fail \"could not create a temporary file', '|| : \"could not create a temporary file')"
 mutant 8 ignore-read-rc p_readrc "s.replace('|| fail \"the census file could not be read', '|| : \"the census file could not be read')"
 mutant 9 any-draft p_draft1 "s.replace('[ \"\${PR_DRAFT:-}\" = true ]', '[ -n \"\${PR_DRAFT:-}\" ]')"
 mutant 9 draft-on-merge-group p_mgdraft "s.replace('[ \"\$EVENT_NAME\" = pull_request ] && [ \"\${PR_DRAFT:-}\"', '[ \"\${PR_DRAFT:-}\"')"
-mutant 10 unconditional-exit p_spec "s.replace('root=\"\$(git', 'exit 0\nroot=\"\$(git', 1)"
-mutant 10 merge-group-noop p_spec "s.replace('pull_request | merge_group) ;;', 'pull_request) ;;')"
+mutant 10 unconditional-exit "probe_row spec 1" "s.replace('root=\"\$(git', 'exit 0\nroot=\"\$(git', 1)"
+mutant 10 merge-group-noop "probe_row spec 1" "s.replace('pull_request | merge_group) ;;', 'pull_request) ;;')"
 mutant 10 pull-request-noop p_prspec "s.replace('pull_request | merge_group) ;;', 'merge_group) ;;')"
 mutant 11 substring-label p_sub "s.replace('any(. == \"kb-archive-exempt\")', 'any(startswith(\"kb-archive-exempt\"))')"
 mutant 11 casefold-label p_casefold "s.replace('any(. == \"kb-archive-exempt\")', 'any(ascii_downcase == \"kb-archive-exempt\")')"
@@ -637,10 +729,50 @@ mutant 13 short-main-ref p_tag "s.replace('against=refs/remotes/origin/main', 'a
 mutant 13 no-ignore-submodules p_link "s.replace('--ignore-submodules=none ', '')"
 mutant 13 no-self-compare-arm p_self "re.sub(r'\[ \"\\\$EVENT_NAME\" = merge_group \] && \[ \"\\\$base\" = \"\\\$head\" \]', 'false', s)"
 
+# ─── I. disarm controls: each helper must record a failure on an input it must reject ───────────────
+must_red() { # must_red <label> <command...>, in a subshell so the counters stay exact
+  if ! ( PASS=0; FAIL=0; TOTAL=0; "${@:2}" >/dev/null 2>&1; [ "$FAIL" -gt 0 ] ); then
+    printf 'kb-archive selftest FAILED: disarmed helper: %s\n' "$1" >&2
+    exit 1
+  fi
+}
+printf '#!/usr/bin/env bash\necho "%s"\n' "$CLEAN_MSG" >"$WORK/always-clean.sh"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$WORK/silent-hook.sh"
+printf '#!/usr/bin/env bash\necho garbage\nexit 1\n' >"$WORK/odd.sh"
+c_rc() { RC=0; OUT=abc; expect_rc x 1; }
+c_text() { RC=0; OUT=abc; expect_rc x 0 zzz; }
+c_call() { reset_stub; echo seeded >"$STUB_DIR/calls.log"; no_call x; }
+c_ci() { SCRIPT="$WORK/always-clean.sh"; parity x "$SW" fail "$BASE"; }
+c_hook() { HOOK="$WORK/silent-hook.sh"; parity x "$SW" fail "$BASE"; }
+c_ciodd() { SCRIPT="$WORK/odd.sh"; parity x "$SW" fail "$BASE"; }
+c_hookodd() { HOOK="$WORK/odd.sh"; parity x "$SW" fail "$BASE"; }
+c_pushed() { g "$SW" checkout -q -B feat-unpushed feat-clean; commit_all "$SW" unpushed; parity x "$SW" pass "$BASE"; g "$SW" checkout -q -f feat-spec; }
+c_wmut() { wmut ctl no-such-finding "s.replace('      - id: kb-archive\n', '      - id: kb-archive\n        continue-on-error: true\n')"; }
+c_wland() { wmut ctl step-keys "s"; }
+c_noop() { mutant 0 noop "probe_row spec 1" "s + '# no-op\n'"; }
+c_crash() { mutant 0 crash "probe_row spec 1" "s.replace('root=\"\$(git', 'exit 99\nroot=\"\$(git', 1)"; }
+c_land() { mutant 0 nothing "probe_row spec 1" "s"; }
+g "$SW" checkout -q -f feat-spec
+must_red "verdict" verdict 1 x
+must_red "expect_rc: rc" c_rc
+must_red "expect_rc: text" c_text
+must_red "no_call" c_call
+must_red "parity: CI arm" c_ci
+must_red "parity: hook arm" c_hook
+must_red "parity: CI arm, neither verdict" c_ciodd
+must_red "parity: hook arm, neither verdict" c_hookodd
+must_red "parity: unpushed head" c_pushed
+must_red "wmut: wrong finding" c_wmut
+must_red "wmut: no change" c_wland
+must_red "mutant: survivor" c_noop
+must_red "mutant: crash" c_crash
+must_red "mutant: no change" c_land
+g "$SW" checkout -q -f main
+
 # ─── accounting, floor, verdict ──────────────────────────────────────────────────────────────────
 if [ "$((PASS + FAIL))" -ne "$TOTAL" ]; then printf 'kb-archive selftest FAILED: PASS %d + FAIL %d != TOTAL %d\n' "$PASS" "$FAIL" "$TOTAL" >&2; exit 1; fi
-# The actual row count (272) minus two; it stays on the line directly above the `if` (guard-vacuity-floor.test.sh binds it).
-MIN_ROWS=270
+# The actual row count (318) minus two; it stays on the line directly above the `if` (guard-vacuity-floor.test.sh binds it).
+MIN_ROWS=316
 if [ "$TOTAL" -lt "$MIN_ROWS" ]; then
   printf 'kb-archive selftest FAILED: anti-vacuity floor: only %d rows ran (minimum %d)\n' "$TOTAL" "$MIN_ROWS" >&2
   exit 1

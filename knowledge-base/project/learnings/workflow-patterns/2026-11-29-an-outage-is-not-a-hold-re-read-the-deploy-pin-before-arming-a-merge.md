@@ -14,21 +14,24 @@ related:
 ## Problem
 
 PR #13136 (`7d736b7e59`) merged at 2026-11-28T23:40:48Z on the premise "prod is pinned, so this merge cannot deploy".
-It deployed. The push release run 46202756114 (23:40:50Z) succeeded and started Web Platform Release run 46202944974:
+It deployed. Its push release run 46202756114 (23:40:50Z) succeeded at 23:47:45Z. The deploy arm is a second run of the
+same workflow, 46202944974, fired by `workflow_run` when CI push run 46202756080 completed (23:43:10Z); its jobs queued
+behind the push run in the per-sha concurrency group and then proceeded:
 
 | Attempt | Started | Result |
 |---|---|---|
-| 1 | 2026-11-28T23:43:14Z | cancelled by hand. `migrate` had succeeded (23:51:50Z, migrations 187 and 188, both additive); `verify-migrations`, `deploy`, `live-verify` and `verify-peer-deploy` were cancelled (23:51:50Z to 23:51:51Z) |
+| 1 | 2026-11-28T23:43:14Z | cancelled. `migrate` had succeeded (23:51:50Z, migrations 187 and 188, additive against the schema before 187; 188 recreates the function 187 adds); `verify-migrations`, `deploy`, `live-verify` and `verify-peer-deploy` were cancelled (23:51:50Z to 23:51:51Z) |
 | 2 | 2026-11-29T00:19:09Z | re-run by the operator account; `deploy` succeeded at 00:21:03Z, run concluded success at 00:22:27Z |
 
-All values read from the GitHub API at 2026-11-29T00:54Z. `app.soleur.ai/health` at the same time: `7d736b7e59`,
+Run and job values read from the GitHub API at 2026-11-29T00:54Z (the API does not name who cancelled attempt 1). `app.soleur.ai/health` at the same time: `7d736b7e59`,
 v0.415.1, `status: ok`. An earlier reading that night, between the two attempts, still showed `43234154a2`, v0.415.0.
 So a brief written between the attempts ("the deploy never ran") was true when written and false an hour later.
 
 ## Why the premise was stale
 
-The "pin" was never a hold. It was an outage: the zot mirror bridge (#12937) made every push release fail, and a failing
-release cannot start a deploy. Nothing in the repository enforced it, so nothing announced that it had ended.
+The "pin" was never a hold. It was an outage: the zot mirror bridge (#12937) made every push release fail, and the
+deploy arm of a failed release stops at `resolve-target` (run 46195047881 for `852b086502`: started, `resolve-target`
+failed, `migrate` and `deploy` skipped). Nothing in the repository enforced it, so nothing announced that it had ended.
 
 - #12937 closed at 2026-11-28T22:05:28Z, through the closing keyword of PR #13132 (merged 22:05:26Z).
 - That closure was not the recovery. The release run created in the same second (46194870075) still failed (22:11:09Z).
@@ -46,11 +49,12 @@ Right before arming a merge (not at plan time, not from the session's notes), re
 
 1. The state of the issue that names the pin, if there is one (`gh issue view <N> --json state,closedAt`).
 2. The conclusion of the newest push release run, and the state of any release run still in flight, including its attempt
-   number (`gh run list --workflow web-platform-release.yml`).
+   number (`gh run list --workflow web-platform-release.yml --json databaseId,event,attempt,status,conclusion,headSha,createdAt`;
+   the list mixes the `push` and `workflow_run` arms).
 3. The live `build_sha` from `https://app.soleur.ai/health`.
 4. Whether the diff matches `RELEASE_PATH_FILTER`.
 
-Fact 4 decides whether the merge can deploy. Facts 1 to 3 only say what would happen if it does.
+Fact 4 decides whether the merge can start a web-platform deploy. Facts 1 to 3 only say what would happen if it does.
 
 ## Key Insight
 

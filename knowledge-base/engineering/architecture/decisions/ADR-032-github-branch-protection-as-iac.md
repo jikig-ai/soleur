@@ -1206,8 +1206,8 @@ rejected: the set of spellings is open. The required umbrella `guards-ruleset` n
   uses the PR head against `refs/remotes/origin/main`; `merge_group` uses the queue head against its base.
   `merge_group` always enforces; `pull_request` enforces unless the payload says `draft: true`, which prints a notice.
   An unreadable input fails and is never read as clean.
-- **The one hatch** is the PR label `kb-archive-exempt`, read live with the job token (`pull-requests: read`, this step
-  only). The hook's `SOLEUR_SKIP_KB_ARCHIVE_GATE=1` does not bypass CI.
+- **The one hatch** is the PR label `kb-archive-exempt`, read live with the job token (a job-level
+  `pull-requests: read`; no other member `run:` step is given the token). The hook's `SOLEUR_SKIP_KB_ARCHIVE_GATE=1` does not bypass CI.
 - **Hosting.** `guards-ruleset` is already required and pinned to the Actions app, runs on both events, and checks out
   full history. No ruleset, Terraform, canonical-JSON, synthetic-check or context-name change; the #6049 disposition
   (CONTENT-SCOPED, UNREACHABLE) is in `scripts/required-checks.txt`. It is the umbrella's first event-conditional
@@ -1218,19 +1218,31 @@ rejected: the set of spellings is open. The required umbrella `guards-ruleset` n
 - **Residuals.**
   1. A ruleset bypass actor using raw `--admin` or the UI is not bound.
   2. A PR that edits the check, the program of an earlier step, or `scripts/lib/umbrella-member.sh` is judged by its own
-     copy. CODEOWNERS routes review and does not enforce it; `admin-merge-ready.sh` refuses edits under
+     copy, and a new workflow file whose job is named `guards-ruleset` posts a second context of that name (the umbrella
+     lint does not look for one). CODEOWNERS routes review and does not enforce it; `admin-merge-ready.sh` refuses edits under
      `.github/workflows/` and `.github/actions/`, not under `scripts/`.
   3. A label added after the `merge_group` build ran is not seen (dequeue and requeue), nor is one removed after an
      exempt build. The label is not bound to a sha: live rows pushed after labelling stay exempt.
   4. Whether a later entry's base excludes an exempt earlier entry is unverified if `max_entries_to_build` is raised
      above 1. Re-check this when that value changes.
-  5. A draft run's green persists for the seconds between "ready" and the `ready_for_review` run, and a re-run of a
-     draft run replays `draft: true`. The `merge_group` build enforces in both cases; an admin merge inside that window
-     does not.
+  5. A draft run's green persists until a newer non-draft run reports, and a re-run of a draft run replays `draft: true`
+     as the newest check run on that head. A check run belongs to a sha, so a second PR on the same head can reuse a
+     draft or exempt PR's green. The `merge_group` build enforces in each case; an admin merge on that green does not.
   6. A pull request whose base is not `main` is compared with `origin/main`, so it inherits its parent branch's live
      rows (fails closed, as the hook does).
   7. Any identity with triage access can apply `kb-archive-exempt`. The exempt pass prints a warning and the rows.
-  8. A `workflow_dispatch` run on the PR head posts a newer `guards-ruleset` whose `kb-archive` member is out of scope,
-     and `admin-merge-ready.sh` reads the newest check run. The queue still enforces.
+  8. A run of `ci.yml` on an event outside the member's scope (today `workflow_dispatch`) posts a `guards-ruleset` whose
+     `kb-archive` member is out of scope. On the PR head it is the newest check run, which `admin-merge-ready.sh` reads,
+     and the queue still enforces. On the queue ref itself the per-sha concurrency group runs it after the `merge_group`
+     run; which of the two the queue would count is unverified.
   9. The hook has no `--ignore-submodules=none` and resolves the short `origin/main` ref, so a gitlink under
-     `ignore = all` or a tag named `origin/main` blinds it. Its code is unchanged by the ruling; the member covers both.
+     `ignore = all` or a tag named `origin/main` blinds it, and it skips a root that itself becomes a symlink, a file or
+     a gitlink. Its code is unchanged by the ruling; the member covers all three.
+ 10. The census reads literal tracked paths. A symlink in place of `knowledge-base` or `knowledge-base/project` is not
+     under the three pathspecs (the sibling member `cve-safe-status` fails the umbrella on both shapes), a path that
+     differs only in case is a different path, and `specs/.gitkeep` is exempt by name whatever it contains.
+ 11. On `pull_request` a criss-cross history can give a merge base that already holds a live path the merge would
+     re-add. The `merge_group` run judges the exact landing diff; the queue squashes, so main stays linear.
+- **Landing.** A pull request open when this lands keeps its earlier green until its next run; the queue build judges it
+  with main's workflow and ejects it, and an admin merge on the old green does not. #13006 and #12888 were the two
+  non-draft ones measured on 2026-11-29.

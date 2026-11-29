@@ -174,8 +174,10 @@ SCAN=$(strip_command_bodies "$CMD")
 # does NOT bypass that check; its only hatch is the live PR label
 # `kb-archive-exempt`. Residuals of both arms (a bypass actor's raw
 # `--admin`, a PR that edits the check itself, a label added after the
-# queue build, this hook's missing `--ignore-submodules=none` and its
-# short `origin/main` ref): ADR-032 addendum 2026-11-29. The census reads
+# queue build and not bound to a sha, a raised `max_entries_to_build`, a
+# dispatch run that skips the member, this hook's missing
+# `--ignore-submodules=none` and its short `origin/main` ref) and the rest
+# of the list: ADR-032 addendum 2026-11-29. The census reads
 # the head at invoke time but `--auto` merges the queue-time head — a
 # post-arm push of live-path artifacts slips every gate in this family,
 # and the `merge_group` run judges it. The census is always against

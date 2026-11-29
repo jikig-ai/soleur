@@ -797,7 +797,8 @@ jobs:
   # pull_request and merge_group and whose aggregate row carries that scope).
   guards-ruleset:
     name: guards-ruleset
-    # `pull-requests: read` is for the kb-archive member's live label read only (#13123); no other member step gets a token.
+    # `pull-requests: read` is for the kb-archive member's live label read (#13123). No other member `run:` step is given
+    # the token; the two setup actions and checkout take it as their default input, read-only.
     permissions:
       contents: read
       pull-requests: read
@@ -849,7 +850,7 @@ jobs:
       # matter how the merge command was spelled. The one event-gated member
       # here: a push or dispatch run has no pull request to judge. No fetch:
       # the depth-0 checkout already holds origin/main, the PR head and the
-      # queue base. Early in the job so no later member's program runs first.
+      # queue base. Only cve-safe-status runs before it.
       # Pinned by scripts/ci-kb-archive-gate.test.sh. ──
       - id: kb-archive
         if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}

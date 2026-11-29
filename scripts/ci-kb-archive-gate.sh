@@ -10,7 +10,7 @@
 #
 # merge_group always enforces. pull_request enforces unless the payload says draft == true, which prints a notice.
 # The one hatch is the label `kb-archive-exempt`, read LIVE (a re-run reuses its original payload) and only when there
-# are live rows. An unreadable input fails; it is never read as clean. Residuals: the ADR addendum.
+# are live rows. An unreadable input fails; it is never read as clean. Residuals: the ADR addendum. Needs bash >= 4.4.
 #
 # Inputs (ALL from the step's env:, never interpolated into the run: block):
 #   EVENT_NAME, REPO, GH_TOKEN                      github.event_name, github.repository, github.token
@@ -39,6 +39,7 @@ fail() { # fail <fixed message>
 
 case "${EVENT_NAME:-}" in
   pull_request | merge_group) ;;
+  "") fail "EVENT_NAME is empty" ;;
   *)
     echo "kb-archive: no pull request on this event; nothing to evaluate"
     exit 0
@@ -77,11 +78,12 @@ git diff -z --no-renames --ignore-submodules=none --name-only --diff-filter=AMT 
   knowledge-base/project/specs \
   knowledge-base/project/plans \
   knowledge-base/project/brainstorms >"$census" || fail "the census diff failed"
-paths=()
 mapfile -d '' -t paths <"$census" || fail "the census file could not be read"
+# mapfile returns 0 on a read error, so a non-empty census must have produced paths.
+[ ! -s "$census" ] || [ "${#paths[@]}" -gt 0 ] || fail "the census file could not be read"
 
 rows=()
-for path in ${paths[@]+"${paths[@]}"}; do
+for path in "${paths[@]}"; do
   case "$path" in
     knowledge-base/project/specs/archive/* | knowledge-base/project/plans/archive/* | knowledge-base/project/brainstorms/archive/* | knowledge-base/project/specs/.gitkeep) ;;
     *) rows+=("$path") ;;
@@ -114,7 +116,8 @@ pr=$((10#$pr)) # normalise leading zeros so the numeric compare below is exact
 sleep_s="${KB_ARCHIVE_RETRY_SLEEP:-2}"
 [[ "$sleep_s" =~ ^[0-9]+$ ]] || sleep_s=2
 
-# ONE bounded retry (2 attempts) so a single transient API 5xx does not block the queue.
+# ONE bounded retry (2 attempts) so a single transient API 5xx does not block the queue. The census is already in rows,
+# so its file is reused for gh's stderr.
 fetched=0
 code=""
 payload=""
@@ -135,7 +138,7 @@ jq -e '[.labels[] | .name] | any(. == "kb-archive-exempt")' <<<"$payload" >/dev/
 exempt=$?
 [ "$exempt" -le 1 ] || fail "label state unreadable (label list could not be evaluated); re-run the failed job"
 
-print_rows() { # sanitized, at most 10 rows of 80 characters, never at line start
+print_rows() { # sanitized, at most 10 rows of 80 characters (a longer path keeps its end), never at line start
   local p n=0
   for p in "${rows[@]}"; do
     n=$((n + 1))
@@ -146,7 +149,8 @@ print_rows() { # sanitized, at most 10 rows of 80 characters, never at line star
     p="$(printf '%s' "$p" | LC_ALL=C tr -c ' -~' '?')"
     p="${p//%/?}"
     while [[ "$p" == *'##['* ]]; do p="${p//'##['/'#-['}"; done
-    printf 'kb-archive row: %s\n' "${p:0:80}"
+    [ "${#p}" -le 80 ] || p="...${p: -77}"
+    printf 'kb-archive row: %s\n' "$p"
   done
 }
 
@@ -158,9 +162,11 @@ fi
 
 printf '::error::kb-archive: %d knowledge-base artifact(s) would land at live paths; archive them before merging\n' "$count"
 print_rows
-echo "Fix, on the PR branch: bash plugins/soleur/skills/archive-kb/scripts/archive-kb.sh, then commit and push."
-echo "For a name the branch slug does not match: git mv it into its own root's archive/ directory."
-echo "For an edit to a sibling feature's live spec: revert it (git checkout origin/main -- the path), then commit and push."
+echo "Fix, on the PR branch, in this order:"
+echo "1. A sibling feature's live spec, plan or brainstorm is not yours to archive (archive-kb would move an edited one). Restore it: git checkout \"\$(git merge-base origin/main HEAD)\" -- PATH"
+echo "2. Archive your own artifacts: bash plugins/soleur/skills/archive-kb/scripts/archive-kb.sh"
+echo "3. A row still listed after that: git mv it into its own root's archive/ directory."
+echo "Then commit and push."
 if [ "$EVENT_NAME" = pull_request ]; then
   echo "If the artifact must land live: add the label kb-archive-exempt, then re-run the failed job (adding a label does not re-trigger it)."
 else
