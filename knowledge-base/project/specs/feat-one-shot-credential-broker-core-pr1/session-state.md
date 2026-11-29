@@ -42,5 +42,5 @@
 
 ### Review phase (2026-11-29, main thread)
 - Panel 13 of 13 at b6c002c330; fix round 1 (3 seat agents) at 21759d3e5c; fix round 2 (9 resolved seats) at 9b2d504c2d; one verifier and one coverage consult at 595fd9b39d: P1 0, P2 0.
-- Fix round 2 seats: security, performance, data-integrity, data-migration, deployment-verification, test-design ran as agents; semgrep-sast quoted the scan receipt; anti-slop had no UI path to scan; `soleur:gdpr-gate` re-read the migration diff since its first run: 189's up is the blob the first gate run did not see edited, the down and verify changes are comments, no column, table, key, vendor or data flow is added. No finding.
+- Fix round 2 seats: security, performance, data-integrity, data-migration, deployment-verification, test-design ran as agents; semgrep-sast quoted the scan receipt; anti-slop had no UI path to scan; `soleur:gdpr-gate` re-read the migration diff since its first run: the up is the blob dev applied, the down and verify changes are comments, no column, table, key, vendor or data flow is added. No finding.
 - Rulings F17 to F33 are the dispositions. Recorded P3s are on #11637.
