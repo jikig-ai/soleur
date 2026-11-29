@@ -838,6 +838,7 @@ AFFECTED_CLAUDE_HOOKS_HOOK_SUITE_DEP_UNRESOLVED_TEST_SH_PATHS=(
   "glob:scripts/*.test.sh"
   "glob:scripts/followthroughs/*.test.sh"
   "glob:tests/scripts/*.sh"
+  "glob:tests/scripts/argv-bearer-sweep/*.sh"
   "scripts/context-reviewed-gate-discoverability.sh"
   "scripts/hook-input-fault-discoverability-probe.sh"
   "scripts/resend-alert-path-discoverability.sh"

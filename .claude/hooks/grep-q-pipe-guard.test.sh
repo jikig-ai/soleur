@@ -2251,7 +2251,7 @@ PRODUCER_JOIN=(
   'scripts/watch-registration-narrowing-9564.test.sh | gh | exempt | arm-drain the issue comment arm reads stdin in both branches before exit; keyed on the subcommand'
   'scripts/watch-shard-balance-11564.test.sh | gh | drains | 1 | --body-file -'
   'tests/hooks/test_incidents.sh | jq | exempt | text-only reach probe: suite ran green and no piped call reached the stub (1 non-test producers) (reach T1; t1:rc0/1s; hits 0)'
-  'tests/scripts/test-argv-bearer-sweep.sh | curl | exempt | arm-drain some-arms: 6 shims; 1523/3279 drain `cat > $D/$n.stdin` on `--config -` after the arg parse; 126/2484/3713 exit 99 on an unmodelled flag before any read; 3793 execs the real curl (reach T1; t1:rc124/301s; hits 455 (stdin-flag))'
+  'tests/scripts/test-argv-bearer-sweep.sh | curl | exempt | arm-drain some-arms: 6 shims in the driver and its fragments; two drain `cat > $D/$n.stdin` on `--config -` after the arg parse, three `exit 99` on an unmodelled flag before any read, one execs the real curl (reach T1; t1:rc124/301s; hits 455 (stdin-flag))'
   'tests/scripts/test-argv-bearer-sweep.sh | docker | drains | 1 | *'
   'tests/scripts/test-argv-bearer-sweep.sh | doppler | exempt | unverified reach probe: suite did not finish green here (cap or host), no matching piped call seen (3 non-test producers) (reach T1; t1:rc124/301s; hits 0 (stdin-flag))'
   'tests/scripts/test-argv-bearer-sweep.sh | fatal | exempt | not-a-command a word in a case-pattern alternation (cloud-init-registry:1759), prose (reach T1; t1:rc124/301s; hits 0)'
@@ -2316,6 +2316,8 @@ BEGIN {
   nw = split("timeout env command nice stdbuf exec builtin", wl, " "); for (i = 1; i <= nw; i++) WRAP[wl[i]] = 1
   JOINCAP = 50   # a logical line joins at most this many further lines...
   JOINBYTES = 8192   # ...and stops growing once it is this long: the first JOINBYTES bytes and what is joined after them (the text joined since the last squeeze, up to JOINBYTES, then only the newest line) are read, the text between is not (squeeze)
+  # #13099: one suite split over sourced fragments. A fragment is not an owner of its own: its tokens, stubs, sourced names and pipefail token are the tokens of the driver that sources it
+  FRAGRE = "^tests/scripts/argv-bearer-sweep/[^/]*\\.sh$"; FRAGOWN = "tests/scripts/test-argv-bearer-sweep.sh"
   UNWRAPCAP = 200   # the characters after a bar that unwrap reads: a wrapper chain longer than this names no verb
 }
 function base(p) { sub(/^.*\//, "", p); return p }
@@ -2400,7 +2402,7 @@ function loopwords(k,   i, nw2, wa, w) {   # every bare lowercase word of the li
   nw2 = split(lw[k], wa, /[ \t]+/)
   for (i = 1; i <= nw2; i++) {
     w = wa[i]; sub(STRIPL, "", w); sub(STRIPR, "", w)
-    if (w ~ /^[a-z][a-z0-9_.-]*$/) hs[file, w] = 1
+    if (w ~ /^[a-z][a-z0-9_.-]*$/) hs[own, w] = 1
   }
 }
 function loopchk(line,   k) {
@@ -2458,7 +2460,7 @@ function libpf(b,   i) {
 }
 function fin(   i, k) {
   if (file == "") return
-  fpf[file] = pf
+  if (pf || !(own in fpf)) fpf[own] = pf   # a fragment can give its driver the token, never take it away
   if (isnt) for (i = 1; i <= nc; i++) if (cobs[i]) {
     k = file SUBSEP cw[i]
     if (!(k in sit)) { sit[k] = 1; nsw[file]++; sw[file, nsw[file]] = cw[i] }
@@ -2476,13 +2478,13 @@ function stubbed(t, w,   r, b, c) {
 }
 NR == FNR { b = base($0); bc[b]++; bp[b] = $0; next }
 FNR == 1 {
-  flush(); fin(); file = FILENAME
+  flush(); fin(); file = FILENAME; own = (file ~ FRAGRE) ? FRAGOWN : file
   isnt = (file ~ NTEXT && file !~ TESTISH)
   iss = (file ~ /\.sh$/)
   ist = (iss && file ~ TESTSHAPE && file !~ /^knowledge-base\// && file !~ /\/fixtures\//)
   isy = (file ~ /\.(yml|yaml)$/)
   pf = 0; nc = 0; nlp = 0; lact = 0
-  if (ist) tl[++nt] = file
+  if (ist && own == file) tl[++nt] = file
 }
 {
   # a line with none of these can change nothing in the site scan, so only these (and the continuation of a joined line) reach it
@@ -2494,13 +2496,13 @@ FNR == 1 {
   if (index(l, "::")) sub(/::(error|warning|notice)::.*$/, "", l)   # physical lines: the pipefail token of a test file (the sourcer of a library may be one), and the stubs below
   if (!isnt && index(l, "pipefail")) pf = 1
   if (iss && index(l, "()")) {
-    if (l ~ FNRE) { m = l; sub(/^[ \t]*(function[ \t]+)?/, "", m); sub(/[ \t]*\(\).*$/, "", m); addfp(file, m) }
+    if (l ~ FNRE) { m = l; sub(/^[ \t]*(function[ \t]+)?/, "", m); sub(/[ \t]*\(\).*$/, "", m); addfp(own, m) }
   }
   if (iss && index(l, ">") && (index(l, "cat") || index(l, "printf"))) {
     s = l
     while (match(s, PATHRE)) {
       m = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
-      sub(/["; \t]+$/, "", m); sub(/^.*\//, "", m); addfp(file, m)   # the name, without the quote, the semicolon or the blank that ended the match (R7: a stub file written to a jq path and followed by a semicolon was recorded as jq with the quote and the semicolon kept)
+      sub(/["; \t]+$/, "", m); sub(/^.*\//, "", m); addfp(own, m)   # the name, without the quote, the semicolon or the blank that ended the match (R7: a stub file written to a jq path and followed by a semicolon was recorded as jq with the quote and the semicolon kept)
     }
   }
   if (ist && c == "f" && match(l, FORRE)) {   # R5b: remember the loop; its next lines are read by loopchk
@@ -2520,14 +2522,14 @@ FNR == 1 {
       s = l
       while (match(s, TOKRE)) {
         m = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
-        sub(/[^A-Za-z0-9_.-]$/, "", m); tok[file, m] = 1
+        sub(/[^A-Za-z0-9_.-]$/, "", m); tok[own, m] = 1
       }
     }
     if (index(l, "stub")) {
       s = l
       while (match(s, HELPRE)) {
         m = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
-        sub(/^(make_stub|write_stub|stub_cmd|mkstub|stub)[ \t]+"?/, "", m); hs[file, m] = 1
+        sub(/^(make_stub|write_stub|stub_cmd|mkstub|stub)[ \t]+"?/, "", m); hs[own, m] = 1
       }
       if (match(l, HELPCALL)) {   # R5a: the verb is not always the first argument (mkstub DIR VERB)
         m = substr(l, RSTART, RLENGTH)
@@ -2536,15 +2538,15 @@ FNR == 1 {
         for (k = 1; k <= na; k++) {
           w = ag[k]
           if (w ~ /^"[a-z][a-z0-9_.-]*"$/) w = substr(w, 2, length(w) - 2)
-          if (w ~ /^[a-z][a-z0-9_.-]*$/) hs[file, w] = 1
+          if (w ~ /^[a-z][a-z0-9_.-]*$/) hs[own, w] = 1
         }
       }
     }
   }
   if ((c == "." || c == "s") && l ~ /^[ \t]*(\.|source)[ \t]/ && match(l, SRCRE)) {
     m = substr(l, RSTART, RLENGTH); sub(/^[ \t]*(\.|source)[ \t]+"?/, "", m); sub(/"$/, "", m); m = base(m)
-    nsb[m]++; sb[m, nsb[m]] = file
-    if (ist) { nref[file]++; ref[file, nref[file]] = m }
+    nsb[m]++; sb[m, nsb[m]] = own
+    if (ist) { nref[own]++; ref[own, nref[own]] = m }
   }
 }
 END {
@@ -3079,6 +3081,19 @@ pj_expect ctl-n n:ctlverb $'\nfxa.test.sh\tctlverb\tfxprod.sh\n'; pj_ex_b="$pj_d
 pj_dfail="$pj_ex_save"; pj_dy=$pj_ex_dy; pj_dn=$pj_ex_dn; pj_ey=$pj_ex_ey; pj_en=$pj_ex_en
 [[ "$pj_ex_a" == '[ctl-y must derive ctlverb]' && "$pj_ex_b" == '[ctl-n must NOT derive ctlverb]' ]] \
   || { printf '%s\n' "FAIL: derivation-fixtures control: an expectation that must fail recorded [${pj_ex_a:-nothing}] for a must-derive on output without the pair and [${pj_ex_b:-nothing}] for a must-NOT-derive on output with it — every case would pass vacuously on that side"; exit 1; }
+# #13099, the fragment alias, over a tree of its own (the cases above are flat): the driver names no producer and stubs nothing, fragment 01 names it, fragment 02 stubs the verb and carries the pipefail token
+# of the sourcing side; the pair must derive once, under the driver, and no fragment may be an owner. The same two files one directory over must derive nothing (the alias is that directory, not any sourced file).
+mkdir -p "$probe/pjfrag/tests/scripts/argv-bearer-sweep" "$probe/pjfrag/tests/scripts/other-sweep"
+printf 'set -o pipefail\nprintf x | curl -K -\n' > "$probe/pjfrag/fxprod.sh"
+printf 'source tests/scripts/argv-bearer-sweep/01-a.sh\nsource tests/scripts/argv-bearer-sweep/02-b.sh\n' > "$probe/pjfrag/tests/scripts/test-argv-bearer-sweep.sh"
+for _d in argv-bearer-sweep other-sweep; do
+  printf 'bash fxprod.sh\n' > "$probe/pjfrag/tests/scripts/$_d/01-a.sh"; printf 'curl() { :; }\n' > "$probe/pjfrag/tests/scripts/$_d/02-b.sh"
+done
+pj_frag() { ( cd "$probe/pjfrag" && printf '%s\n' "$@" > ../pjfrag.lst && pj_derive ../pjfrag.lst "$@" ); }
+pj_frag_on="$(pj_frag fxprod.sh tests/scripts/test-argv-bearer-sweep.sh tests/scripts/argv-bearer-sweep/01-a.sh tests/scripts/argv-bearer-sweep/02-b.sh)"
+pj_frag_off="$(pj_frag fxprod.sh tests/scripts/test-argv-bearer-sweep.sh tests/scripts/other-sweep/01-a.sh tests/scripts/other-sweep/02-b.sh)"
+[[ "$pj_frag_on" == $'tests/scripts/test-argv-bearer-sweep.sh\tcurl\tfxprod.sh' && -z "$pj_frag_off" ]] \
+  || sweep_probe_fail+=("derivation-fragment-alias: the split suite derived [${pj_frag_on:-nothing}] (want the one driver-owned curl triple) and a directory outside the alias derived [${pj_frag_off:-nothing}] (want nothing)")
 [[ -z "$pj_dfail" ]] \
   || sweep_probe_fail+=("derivation-fixtures: ${#PJ_CASES[@]} cases through pj_derive; failed: $pj_dfail")
 # GUARD 3, the row checks and the triple pin driven with fixtures that must make each verdict print (a verdict neutered to a no-op, or a loop
@@ -3466,7 +3481,7 @@ ps_priv=no; [[ "$ps_lin" == *PATTERN* ]] && ps_priv=yes
 # of checks (the pin's own line included); comment lines are excluded, so rewording a comment can neither hide a deletion nor trip the pin,
 # and the append is counted only where an `||` or `&&` operator immediately precedes it, so a bare tail with no operator cannot stand in for
 # a deleted check (a decoy that fabricates a whole `|| sweep_probe_fail+=(` line is an edit of the probe itself, which review reads).
-SWEEP_PROBE_CHECKS=81
+SWEEP_PROBE_CHECKS=82
 probe_checks=$(grep -cE '(\|\||&&)[[:space:]]+sweep_probe_fail\+=\(' <<<"$_code" || true)
 [[ "$probe_checks" == "$SWEEP_PROBE_CHECKS" ]] \
   || sweep_probe_fail+=("probe-count: this probe carries ${probe_checks:-<err>} checks, pinned at $SWEEP_PROBE_CHECKS — a deleted check cannot fail, so restore it or, if you ADDED one, raise SWEEP_PROBE_CHECKS")

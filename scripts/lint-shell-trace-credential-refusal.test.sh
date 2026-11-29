@@ -2880,7 +2880,7 @@ fi
 # drifting apart: every definition, including the prefixed variants of sourced libs, must carry the
 # one canonical body, and the population must not silently collapse.
 _CANON_BODY='{ local LC_ALL=C; case "${1:-}" in '"''"'|*[!A-Za-z0-9._~+/=-]*) return 1 ;; esac; }'
-_copies="$(git -C "$REPO_ROOT" grep -hE '_bearer_ok\(\) *\{' -- '*.sh' ':!*.test.sh' ':!tests/scripts/test-*' ':!scripts/fixtures' | sed -E 's/^[[:space:]]*[A-Za-z0-9_]*_bearer_ok\(\) *//')"
+_copies="$(git -C "$REPO_ROOT" grep -hE '_bearer_ok\(\) *\{' -- '*.sh' ':!*.test.sh' ':!tests/scripts/test-*' ':!tests/scripts/argv-bearer-sweep' ':!scripts/fixtures' | sed -E 's/^[[:space:]]*[A-Za-z0-9_]*_bearer_ok\(\) *//')"
 _n_copies="$(printf '%s\n' "$_copies" | grep -c . || true)"
 _n_off="$(printf '%s\n' "$_copies" | grep -vcxF -- "$_CANON_BODY" || true)"
 if [ "$_n_copies" -ge 63 ] && [ "$_n_off" = "0" ]; then

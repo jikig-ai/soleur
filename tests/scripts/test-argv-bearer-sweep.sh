@@ -600,51 +600,86 @@ printf '%s' '{"data":[{"attributes":{"name":"soleur-web-zot-consumer-web-1","sta
 # STRUCTURAL PREAMBLE (#13099): the split-driver invariant. The fragments under
 # tests/scripts/argv-bearer-sweep/ are SOURCED by this driver and share this process's
 # counters, scratch root, shim and helpers; they are NOT independently runnable. The
-# population is DERIVED (git ls-files), never counted by hand: the canonical physical
-# block below must contain exactly that fragment set, once each, contiguously and in
-# order, or the suite reds before any fragment runs. The static guard proves inventory,
-# spelling, adjacency and order of that block; it deliberately does NOT claim a lexical
-# proof of unconditional shell execution, because a flush-left line can still sit inside
-# shell control flow. This execution is instead pinned by the exact EXPECTED_TESTS
-# equality and pass+fail/CASES conservation below: a skipped, duplicated or truncated
-# fragment moves the measured row count. The check is embedded here rather than registered
-# as a separate suite so the manifest check cannot drift from the only supported entry
-# point and no second runner surface can be omitted, misregistered or bypassed.
-_structural_fragments=()
-while IFS= read -r _structural_f; do
-  _structural_fragments+=("$_structural_f")
-done < <(git ls-files 'tests/scripts/argv-bearer-sweep/*.sh')
-_structural_sources=()
-_structural_source_lines=()
-while IFS=$'\t' read -r _structural_line_no _structural_f; do
-  _structural_source_lines+=("$_structural_line_no")
-  _structural_sources+=("$_structural_f")
-done < <(awk '$0 ~ /^source / && NF == 2 && $2 ~ /^tests\/scripts\/argv-bearer-sweep\/[^[:space:]]+\.sh$/ { print NR "\t" $2 }' "${BASH_SOURCE[0]}")
-_structural_mismatch=""
-if [[ "${#_structural_fragments[@]}" -eq 0 ]]; then
-  _structural_mismatch="the tracked fragment population is empty"
-elif [[ "${#_structural_fragments[@]}" -ne "${#_structural_sources[@]}" ]]; then
-  _structural_mismatch="${#_structural_sources[@]} canonical sources for ${#_structural_fragments[@]} tracked fragments"
-else
-  for (( _structural_i = 0; _structural_i < ${#_structural_fragments[@]}; _structural_i++ )); do
-    if [[ "${_structural_sources[$_structural_i]}" != "${_structural_fragments[$_structural_i]}" ]]; then
-      _structural_mismatch="position $((_structural_i + 1)): source '${_structural_sources[$_structural_i]}' != tracked '${_structural_fragments[$_structural_i]}'"
-      break
-    fi
-    _structural_expected_line=$(( _structural_source_lines[0] + _structural_i ))
-    if [[ "${_structural_source_lines[$_structural_i]}" -ne "$_structural_expected_line" ]]; then
-      _structural_mismatch="position $((_structural_i + 1)): canonical source line ${_structural_source_lines[$_structural_i]} is not contiguous with first line ${_structural_source_lines[0]}"
-      break
-    fi
-  done
+# population is DERIVED (every entry of the directory, any suffix, tracked or not, united
+# with git ls-files), never counted by hand: the canonical physical block below must be
+# exactly one `source <path>` line per entry, contiguous and in order, every entry a regular
+# file that parses, or the suite reds before any fragment runs. The exact EXPECTED_TESTS
+# count and the pass+fail/CASES conservation then say that 833 rows ran and that the counters
+# agree; an `exit` inside a fragment is caught by the EXIT trap (no verdict, no rc 0).
+# NOT covered, stated so nobody assumes it: a balanced swap (a row removed and another added),
+# a fragment that redefines a helper, assigns a counter or sets VERDICT_REACHED, a `source`
+# spelled another way outside the block (`.`, `./`), and a block moved into shell control flow
+# or a heredoc with the count padded back. The check is embedded here rather than registered as a
+# separate suite so the manifest check cannot drift from the only supported entry point.
+# =====================================================================================
+VERDICT_REACHED=0
+_sweep_exit() { # <rc>: the EXIT trap. A run that never reached the verdict may not exit 0.
+  local rc="$1"
+  rm -rf "$TMPD"
+  if [[ "$rc" -eq 0 && "$VERDICT_REACHED" -ne 1 ]]; then
+    printf 'FATAL: the sweep exited 0 before its verdict -- a fragment or the driver ended the run early\n' >&2
+    exit 2
+  fi
+  exit "$rc"
+}
+trap '_sweep_exit "$?"' EXIT
+_structure_lists() { # <entries> <`N:source path` lines>: prints why the block is not exactly the entries, or nothing
+  local want have first last n
+  n="$(grep -c . <<<"$1" || true)"
+  want="$(sed 's/^/source /' <<<"$1")"
+  have="$(cut -d: -f2- <<<"$2")"
+  if [[ "$n" -eq 0 ]]; then echo "the fragment population is empty"; return; fi
+  if [[ "$have" != "$want" ]]; then echo "the source block is not the directory listing: $(diff <(printf '%s\n' "$want") <(printf '%s\n' "$have") | grep '^[<>]' | head -n 3 | tr '\n' ' ' || true)"; return; fi
+  first="$(head -n 1 <<<"$2" | cut -d: -f1)"; last="$(tail -n 1 <<<"$2" | cut -d: -f1)"
+  if [[ "$((last - first + 1))" -ne "$n" ]]; then echo "the source block is not contiguous (lines $first to $last for $n fragments)"; fi
+}
+_structure_entry() { # <path>: prints why the entry cannot be a fragment, or nothing
+  if [[ -L "$1" || ! -f "$1" ]]; then echo "$1 is not a regular file"
+  elif ! bash -n "$1" 2>/dev/null; then echo "$1 does not parse"; fi
+}
+# Controls, reported with printf + exit, never through `row`: each check must refuse its doctored input and accept the good one.
+_sc_bad=""
+_sc() { # <want: refuse|accept> <name> <output>
+  if [[ "$1" == refuse && -z "$3" ]] || [[ "$1" == accept && -n "$3" ]]; then _sc_bad+=" $2"; fi
+}
+_sc_two=$'a.sh\nb.sh'
+_sc accept good "$(_structure_lists "$_sc_two" $'7:source a.sh\n8:source b.sh')"
+_sc refuse empty "$(_structure_lists '' '')"
+_sc refuse unsourced "$(_structure_lists "$_sc_two" '7:source a.sh')"
+_sc refuse extra "$(_structure_lists a.sh $'7:source a.sh\n8:source b.sh')"
+_sc refuse order "$(_structure_lists "$_sc_two" $'7:source b.sh\n8:source a.sh')"
+_sc refuse twice "$(_structure_lists a.sh $'7:source a.sh\n8:source a.sh')"
+_sc refuse gap "$(_structure_lists "$_sc_two" $'7:source a.sh\n9:source b.sh')"
+_sc refuse trailing "$(_structure_lists "$_sc_two" $'7:source a.sh || true\n8:source b.sh')"
+mkdir -p "$TMPD/structure/dir.sh"
+printf 'echo hi\n' > "$TMPD/structure/good.sh"
+printf 'echo hi\nif then\n' > "$TMPD/structure/tail.sh"
+ln -s good.sh "$TMPD/structure/link.sh"
+_sc accept regular "$(_structure_entry "$TMPD/structure/good.sh")"
+for _sc_f in tail link dir absent; do _sc refuse "$_sc_f" "$(_structure_entry "$TMPD/structure/$_sc_f.sh")"; done
+for _sc_f in '0 0 2' '0 1 0' '3 0 3' '3 1 3'; do
+  read -r _sc_rc _sc_v _sc_want <<<"$_sc_f"
+  _sc_got=0
+  ( TMPD="$TMPD/structure/dir.sh"; VERDICT_REACHED="$_sc_v"; trap '_sweep_exit "$?"' EXIT; exit "$_sc_rc" ) 2>/dev/null || _sc_got=$?
+  if [[ "$_sc_got" -ne "$_sc_want" ]]; then _sc_bad+=" exit-$_sc_rc-verdict-$_sc_v=$_sc_got"; fi
+done
+if [[ -n "$_sc_bad" ]]; then
+  printf 'FATAL: a structural check misread its control:%s\n' "$_sc_bad" >&2
+  exit 2
 fi
+_structure_dir=tests/scripts/argv-bearer-sweep
+_structure_entries="$({ git ls-files "$_structure_dir/"; find "$_structure_dir" -mindepth 1; } | LC_ALL=C sort -u)"
+_structural_mismatch="$(_structure_lists "$_structure_entries" "$(grep -nE "^source $_structure_dir/" "$REPO_ROOT/tests/scripts/test-argv-bearer-sweep.sh" || true)")"
+while IFS= read -r _sc_f; do
+  _structural_mismatch+="$(_structure_entry "$_sc_f")"
+done <<<"$_structure_entries"
 if [[ -n "$_structural_mismatch" ]]; then
-  row "structure: the driver physically contains exactly the tracked fragment set, once each, contiguously and in canonical order" fail "$_structural_mismatch"
+  row "structure: the driver physically contains exactly the fragment directory, once each, contiguously and in canonical order" fail "$_structural_mismatch"
   printf 'FATAL: structural fragment mismatch: %s\n' "$_structural_mismatch" >&2
   exit 2
 fi
-row "structure: the driver physically contains exactly the tracked fragment set, once each, contiguously and in canonical order" ok
-unset _structural_fragments _structural_sources _structural_source_lines _structural_mismatch _structural_f _structural_i _structural_line_no _structural_expected_line
+row "structure: the driver physically contains exactly the fragment directory, once each, contiguously and in canonical order" ok
+unset _structure_dir _structure_entries _structural_mismatch _sc_bad _sc_two _sc_f _sc_rc _sc_v _sc_want _sc_got
 
 source tests/scripts/argv-bearer-sweep/01-controls-stages-2-4-s2a-backup.sh
 source tests/scripts/argv-bearer-sweep/02-s2a-hmac.sh
@@ -707,8 +742,9 @@ SELFTEST_PASSES=0
 # 830 -> 837 at the #11572 review rounds (2026-10-30): the pin is "first statement after set -uo pipefail" (1 row), plus the run-time fd 0 row, the canonical-layout control, four refused-layout controls (late, nested, conditional, a quoted `set` above the real one) and one altered-exec-line control: measured (837 passed, 0 failed).
 # 837 -> 831 at #9927 item 8 (this PR): lead (b), the op=arm mask battery (the G2/G3 control, hostile and empty drives, the G3.5 control, hostile and empty drives, and the
 #   mutants row: seven rows), left with op=arm; the tree measured 838 rows before (floor 837, one row of slack) and 831 after (831 passed, 0 failed), so the floor is now the exact measured count.
-# 832 -> 833 at #13099 (the split): one structural row (the driver physically contains exactly the tracked fragment set, once each,
-#   contiguously and in canonical order). The 832 pre-split rows moved byte-for-byte into the ten sourced fragments; the split itself adds no assertion rows. Measured post-split (833 passed, 0 failed).
+# 831 -> 832: the measured total at #13099's base (832 passed, 0 failed); the row arrived without a history line.
+# 832 -> 833 at #13099 (the split): the one structural row. The other 832 rows are unchanged: the rows of the prefix (self-test, stdin pin) stay in the
+#   driver, the rest moved byte-for-byte into the ten sourced fragments. Measured post-split (833 passed, 0 failed).
 EXPECTED_TESTS=833
 REAL=$((pass + fail - SELFTEST_PASSES))
 if [[ "$REAL" -lt "$EXPECTED_TESTS" ]]; then
@@ -719,4 +755,9 @@ elif [[ "$REAL" -ne "$EXPECTED_TESTS" ]]; then
   exit 1
 fi
 
+if [[ "$(trap -p EXIT)" != *_sweep_exit* ]]; then
+  printf '[FAIL] harness: the EXIT trap was replaced during the run\n' >&2
+  exit 1
+fi
+VERDICT_REACHED=1
 [[ "$fail" -eq 0 ]]

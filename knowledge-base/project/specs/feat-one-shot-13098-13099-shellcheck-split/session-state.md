@@ -11,7 +11,7 @@ None blocking. During review-fix validation an attempted source-override executi
 ### Decisions
 - CTO ruling addendum: static contiguous set/order plus exact runtime count is sufficient; no source override, parser, or sentinel machinery.
 - Keep full default ShellCheck analysis; do not silently use `--extended-analysis=false`.
-- Provisionally retain the 30s/5s timeout and 512 KiB prefilter pending CTO ruling because of the measured false-positive cost.
+- Retain the 30s/5s timeout. The 512 KiB prefilter was dropped by the CTO ruling of 2026-11-28 and did not ship.
 - Use a stable argv-bearer driver plus ten sourced fragments, with a driver-embedded structural set/order guard and directory-prefix affected-test edge.
 - Expand receipt-contract propagation to `SKILL.md`, `semgrep-sast.md`, and `security-sentinel.md`, and make shell-involving `ok` receipts explicitly carry `scanned=`/`unscannable=`.
 - Fold in the adjacent double-`mktemp`/`TMP` repair because the scan-loop rewrite owns that tempdir lifecycle.

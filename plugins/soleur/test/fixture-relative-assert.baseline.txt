@@ -170,6 +170,11 @@
 # $GITHUB_ENV, $GITHUB_PATH. Their shape is identical to a fixture write and no chain analysis
 # separates them; flagging them is how a guard stops being read.
 #
+# 2026-11-29 (#13099): the ten tests/scripts/argv-bearer-sweep fragments enter with 109 rows where the
+# one file they were cut from had 5 (+104 in the total). Moved bytes, same roots: the bindings and the
+# assert_fixture_dir calls of $TMPD, $REALBIN, $SHIMDIR, $SYN, $BODIES and $ROWS sit in the driver, which
+# this per-file scanner cannot see from a fragment. Revisit only if it learns cross-file bindings.
+#
 # Format: <count>\t<path>
 1	apps/cla-evidence/scripts/ccla-add.sh
 1	apps/cla-evidence/scripts/sentinel-pr.sh

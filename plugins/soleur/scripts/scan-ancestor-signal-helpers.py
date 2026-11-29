@@ -106,6 +106,7 @@ GATED = ("W", "P", "G")
 PATHSPECS = [
     "*.test.sh", ":(glob)**/test-*.sh", ":(glob)**/test_*.sh",
     ":(glob)**/*-mutation-battery.sh", ":(glob)**/*.mutation.sh", ":(glob)**/*-mutations.sh",
+    ":(glob)tests/scripts/argv-bearer-sweep/*.sh",   # #13099: sourced fragments of test-argv-bearer-sweep.sh
 ]
 
 # A signal verb at command position (the text is quote-masked first).

@@ -222,6 +222,16 @@ def argv_code_refs(argv):
     files = set(code_files(argv))
     if any(os.path.basename(f) == OWN for f in files):
         return set()
+    # A suite split over fragments it SOURCES from its own companion directory (tests/scripts/test-X.sh sourcing
+    # tests/scripts/X/NN.sh, #13099) is one suite: the fragments are scanned as the suite, so the hop below starts from them too.
+    for f in list(files):
+        stem = re.sub(r'^test-|(?:\.test)?\.sh$', '', os.path.basename(f))
+        home = os.path.join(os.path.dirname(f), stem) + "/"
+        try:
+            text = open(f, errors="replace").read()
+        except OSError:
+            continue
+        files |= {t for t in re.findall(r'(?m)^source (\S+\.sh)$', text) if t.startswith(home) and os.path.isfile(t)}
     first = list(files)
     for f in first:                     # one hop: scripts the suite names
         try:
