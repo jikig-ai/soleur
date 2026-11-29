@@ -189,6 +189,7 @@ new_repo() { # new_repo <dir>: <dir>/origin.git and <dir>/work on main with the 
   put "$1/work" "$KB/specs/live-sib/tasks.md" "a sibling feature's live tasks, long enough to be a rename source"
   put "$1/work" "$KB/plans/live-old.md" "a live plan that was already on main, long enough to be a rename source"
   put "$1/work" "$KB/specs/archive/old/spec.md" "an archived spec, long enough to be a rename source for a git mv"
+  put "$1/work" "$KB/plans/archive/0-old.md" "an archived plan"
   put "$1/work" "code.txt" "not knowledge base content, long enough to be a rename source for a git mv"
   commit_all "$1/work" base
   g "$1/work" remote add origin "$1/origin.git"
@@ -223,7 +224,7 @@ r_u8arc()     { put "$1" "$KB/plans/archive/é.md" p; }
 r_mixed()     { put "$1" "$KB/plans/archive/a" a; put "$1" "$KB/plans/z.md" z; }
 r_clean()     { put "$1" other.txt o; }
 r_near()      { put "$1" "$KB/$NEAR" n; }
-r_rootlink()  { g "$1" rm -q "$KB/plans/live-old.md"; ln -s specs "$1/$KB/plans"; }
+r_rootlink()  { g "$1" rm -q "$KB/plans/live-old.md" "$KB/plans/archive/0-old.md"; ln -s specs "$1/$KB/plans"; }
 
 build() { # build <name>: a pushed branch feat-<name> whose tree is r_<name> over main; sets HEAD_SHA
   g "$SW" checkout -q -f -B "feat-$1" main
@@ -495,7 +496,7 @@ no_label; run_gate "$SCRIPT" "$SW" $(pr_env "$MANY")
 [[ "$OUT" == *'re-run the failed job'* && "$OUT" != *'re-queue the PR'* ]]; verdict $? "E pull_request text says re-run" "$OUT"
 grep -qxF "kb-archive row: $KB/plans/z01.md" <<<"$OUT"; verdict $? "E a row prints its path" "$OUT"
 grep -qx '::error::kb-archive: 12 .*' <<<"$OUT"; verdict $? "E the verdict is an annotation at line start" "$OUT"
-for t in 'plugins/soleur/skills/archive-kb/scripts/archive-kb.sh' 'git mv' 'kb-archive-exempt' 'sibling' 'commit after each step' 'git rm PATH' 'git fetch origin main' 'from the repository root'; do
+for t in 'plugins/soleur/skills/archive-kb/scripts/archive-kb.sh' 'git mv' 'kb-archive-exempt' 'sibling' 'commit after each step' 'git rm PATH' 'git fetch origin main' 'from the repository root' 'added under a sibling' "outside its root's archive/"; do
   [[ "$OUT" == *"$t"* ]]; verdict $? "E failure text names '$t'"
 done
 no_label; run_gate "$SCRIPT" "$SW" $(mg_env "$MANY" "$BASE")
@@ -511,10 +512,11 @@ no_label; run_gate "$SCRIPT" "$SW" $(pr_env "$MANY") "TMPDIR=$WORK/tmp"
 g "$MW" checkout -q -f -b feat-remedy feat-moved
 r_sibling "$MW"; r_type "$MW"; put "$MW" "$KB/specs/live-sib/added.md" "added by another feature"
 git_mv "$MW" "$KB/specs/live-sib/tasks.md" "$KB/specs/live-sib/tasks2.md"
+r_unarchive "$MW"
 put "$MW" "$KB/plans/2026-01-01-own-plan.md" mine; put "$MW" "$KB/brainstorms/2026-01-01-own.md" mine
 put "$MW" "$KB/plans/a/archive/own.md" mine; put "$MW" "$KB/plans/own-é.md" mine; r_gitkeep "$MW"
-commit_all "$MW" "own artifacts, plus four kinds of sibling change"
-no_label; run_gate "$SCRIPT" "$MW" $(pr_env "$(g "$MW" rev-parse HEAD)"); expect_rc "E remedy: red before" 1 '::error::kb-archive: 8 '
+commit_all "$MW" "own artifacts, plus five kinds of sibling change"
+no_label; run_gate "$SCRIPT" "$MW" $(pr_env "$(g "$MW" rev-parse HEAD)"); expect_rc "E remedy: red before" 1 '::error::kb-archive: 9 '
 LIST="$(sed -n 's/^  \(git -c .*\)$/\1/p' <<<"$OUT")"
 RM_CMD="$(sed -n 's/^1\. .* A rows: \(git rm\) PATH; .*$/\1/p' <<<"$OUT")"
 RESTORE="$(sed -n 's/^1\. .* M, T and D rows: \(git checkout .*\) PATH$/\1/p' <<<"$OUT")"
@@ -525,30 +527,40 @@ A	$KB/plans/2026-01-01-own-plan.md
 A	$KB/plans/a/archive/own.md
 T	$KB/plans/live-old.md
 A	$KB/plans/own-é.md
+D	$KB/specs/archive/old/spec.md
+A	$KB/specs/back/spec.md
 A	$KB/specs/live-sib/added.md
 M	$KB/specs/live-sib/spec.md
 D	$KB/specs/live-sib/tasks.md
 A	$KB/specs/live-sib/tasks2.md" ]; verdict $? "E remedy: the list is the census plus the deletions" "$(cd "$MW" && eval "$LIST")"
-STEPS=0
-while IFS=$'\t' read -r st path; do
-  case "$st:$path" in
-    *own*) continue ;;
-    A:*) (cd "$MW" && eval "$RM_CMD -q '$path'") || STEPS=1 ;;
-    *) (cd "$MW" && eval "$RESTORE '$path'") 2>/dev/null || STEPS=1 ;;
-  esac
-done < <(cd "$MW" && eval "$LIST")
-verdict "$STEPS" "E remedy: step 1 runs on every row"
+step1() { # step1 <work>: the printed step 1 on every listed row whose path does not say "own"; rc 1 if a command fails
+  local st path rc=0
+  while IFS=$'\t' read -r st path; do
+    case "$st:$path" in
+      *own*) continue ;;
+      A:*) (cd "$1" && eval "$RM_CMD -q '$path'") || rc=1 ;;
+      *) (cd "$1" && eval "$RESTORE '$path'") 2>/dev/null || rc=1 ;;
+    esac
+  done < <(cd "$1" && eval "$LIST")
+  return "$rc"
+}
+step1 "$MW"; verdict $? "E remedy: step 1 runs on every row"
 commit_all "$MW" "step 1"
 (cd "$MW" && bash "$ROOT/${ARCHIVE#bash }") >"$WORK/akb.log" 2>&1; verdict $? "E remedy: step 2 runs" "$(tail -3 "$WORK/akb.log")"
 commit_all "$MW" "step 2"
-while IFS=$'\t' read -r _ path; do git_mv "$MW" "$path" "$KB/plans/archive/${path##*/}"; done < <(cd "$MW" && eval "$LIST")
+live_rows() { (cd "$MW" && eval "$LIST") | grep -vE "	$KB/(specs|plans|brainstorms)/archive/"; }
+while IFS=$'\t' read -r _ path; do git_mv "$MW" "$path" "$KB/plans/archive/${path##*/}"; done < <(live_rows)
 commit_all "$MW" "step 3"
-[ -z "$(cd "$MW" && eval "$LIST")" ]; verdict $? "E remedy: the list is empty at the end" "$(cd "$MW" && eval "$LIST")"
+[ -z "$(live_rows)" ]; verdict $? "E remedy: the list holds only archived rows at the end" "$(live_rows)"
 REST="$(g "$MW" -c core.quotePath=false diff --no-renames --name-status feat-moved HEAD -- "$KB_ROOT")"
 [ "$(grep -c . <<<"$REST")" -eq 5 ] && ! grep -vE "^A	$KB/(specs/\.gitkeep|plans/archive/[^/]+|brainstorms/archive/[^/]+)\$" <<<"$REST"
 verdict $? "E remedy: only the feature's own files differ, all archived" "$REST"
 no_label; run_gate "$SCRIPT" "$MW" $(pr_env "$(g "$MW" rev-parse HEAD)"); expect_rc "E remedy: green after" 0 "$CLEAN_MSG"
 g "$MW" checkout -q -f feat-moved
+g "$SW" checkout -q -f -B feat-remedy-root feat-rootlink
+step1 "$SW"; verdict $? "E remedy: step 1 runs on a replaced root"
+commit_all "$SW" "step 1"
+g "$SW" diff --quiet main HEAD; verdict $? "E remedy: a replaced root is back as the base has it" "$(g "$SW" diff --name-status main HEAD)"
 
 g "$SW" checkout -q -f -B feat-nasty main
 put "$SW" "$KB/plans/n1%0A::error::pwn.md" z
@@ -678,8 +690,10 @@ done
 for f in scripts/ci-kb-archive-gate.sh scripts/ci-kb-archive-gate.test.sh; do
   grep -qE "^/${f//./\\.}[[:space:]]+@deruelle([[:space:]]|$)" "$OWNERS"; verdict $? "F CODEOWNERS row for $f"
 done
-# The near-miss rows are samples; the exempt arms themselves are pinned in both copies, so no widening goes unseen.
+# The near-miss rows are samples; the exempt arms themselves are pinned in both copies. The gate's pin starts at the
+# census command and runs to the end of the loop; an edit outside those lines is the rows' job.
 KBP="knowledge-base/project"
+census() { sed -n '/^git diff -z /,/^done$/p' "$1" | grep -v '^ *#' | sed 's/^ *//'; }
 arms() { awk -v v="case \"\$$2\" in" 'index($0, v) { f = 1 } f && $1 !~ /^#/ { $1 = $1; gsub(/ \| /, "|"); print } f && $1 == "esac" { exit }' "$1"; }
 GATE_ARMS="case \"\$path\" in
 $KBP/specs/archive/*|$KBP/plans/archive/*|$KBP/brainstorms/archive/*|$KBP/specs/.gitkeep) ;;
@@ -693,6 +707,7 @@ $KBP/specs/*|$KBP/plans/*|$KBP/brainstorms/*) ;;
 esac"
 [ "$(arms "$SCRIPT" path)" = "$GATE_ARMS" ]; verdict $? "F the gate's arms are exactly these" "$(arms "$SCRIPT" path)"
 [ "$(arms "$HOOK" _path)" = "$HOOK_ARMS" ]; verdict $? "F the hook's arms are exactly these" "$(arms "$HOOK" _path)"
+[ "$(census "$SCRIPT" | sha256sum | cut -c1-16)" = 10e5da5a51afcf2c ]; verdict $? "F the gate's census block is the reviewed one (update the hash with a reviewed change)" "$(census "$SCRIPT")"
 for f in "$SCRIPT:path" "$HOOK:_path"; do
   sed 's|knowledge-base/project/plans/archive/\*|&\|knowledge-base/project/specs/archive*/*|' "${f%:*}" >"$WORK/arms-mut.sh"
   ! cmp -s "${f%:*}" "$WORK/arms-mut.sh" && [ "$(arms "$WORK/arms-mut.sh" "${f##*:}")" != "$(arms "${f%:*}" "${f##*:}")" ]; verdict $? "F a widened arm in ${f##*/} is seen"
@@ -886,8 +901,8 @@ g "$SW" checkout -q -f main
 
 # ─── accounting, floor, verdict ──────────────────────────────────────────────────────────────────
 if [ "$((PASS + FAIL))" -ne "$TOTAL" ]; then printf 'kb-archive selftest FAILED: PASS %d + FAIL %d != TOTAL %d\n' "$PASS" "$FAIL" "$TOTAL" >&2; exit 1; fi
-# The actual row count (375) minus two; it stays on the line directly above the `if` (guard-vacuity-floor.test.sh binds it).
-MIN_ROWS=373
+# The actual row count (380) minus two; it stays on the line directly above the `if` (guard-vacuity-floor.test.sh binds it).
+MIN_ROWS=378
 if [ "$TOTAL" -lt "$MIN_ROWS" ]; then
   printf 'kb-archive selftest FAILED: anti-vacuity floor: only %d rows ran (minimum %d)\n' "$TOTAL" "$MIN_ROWS" >&2
   exit 1

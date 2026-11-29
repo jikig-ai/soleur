@@ -165,10 +165,10 @@ fi
 printf '::error::kb-archive: %d knowledge-base artifact(s) would land at live paths; archive them before merging\n' "$count"
 print_rows
 echo "Fix, from the repository root of the PR branch after git fetch origin main, and commit after each step (archive-kb reads commits). List the changes with:"
-echo "  git -c core.quotePath=false diff --no-renames --ignore-submodules=none --name-status \"\$(git merge-base origin/main HEAD)\" HEAD -- knowledge-base/project/{specs,plans,brainstorms} ':(exclude,glob)knowledge-base/project/*/archive/**' ':(exclude)knowledge-base/project/specs/.gitkeep'"
-echo "1. Undo what is not this feature's own (a sibling feature's file, a replaced root directory). A rows: git rm PATH; M, T and D rows: git checkout \"\$(git merge-base origin/main HEAD)\" -- PATH"
+echo "  git -c core.quotePath=false diff --no-renames --ignore-submodules=none --name-status \"\$(git merge-base origin/main HEAD)\" HEAD -- knowledge-base/project/{specs,plans,brainstorms} ':(exclude)knowledge-base/project/specs/.gitkeep'"
+echo "1. Undo what is not this feature's own (a sibling feature's file, a file you added under a sibling's directory, a file taken out of archive/, a replaced root directory). A rows: git rm PATH; M, T and D rows: git checkout \"\$(git merge-base origin/main HEAD)\" -- PATH"
 echo "2. Archive your own artifacts: bash plugins/soleur/skills/archive-kb/scripts/archive-kb.sh"
-echo "3. An A, M or T row still listed after that: git mv it into its own root's archive/ directory."
+echo "3. An A, M or T row still listed outside its root's archive/ after that: git mv it into its own root's archive/ directory."
 echo "Then push."
 if [ "$EVENT_NAME" = pull_request ]; then
   echo "If the artifact must land live: add the label kb-archive-exempt, then re-run the failed job (adding a label does not re-trigger it)."
