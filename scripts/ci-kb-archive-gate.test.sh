@@ -98,6 +98,7 @@ cat >"$SHIM/git" <<'SHIMEOF'
 #!/usr/bin/env bash
 case "${SHIM_MODE:-}:$1" in
   diff-fails:diff) exit 129 ;;
+  diff-becomes-dir:diff) f="$(readlink "/proc/$$/fd/1")"; rm -f "${f:?}"; mkdir "$f"; : >"$f/x"; exit 0 ;;
   diff-loses-file:diff) "$REAL_GIT" "$@"; rc=$?; rm -f "$(readlink "/proc/$$/fd/1")"; exit "$rc" ;;
   toplevel-fails:rev-parse) exit 128 ;;
   toplevel-gone:rev-parse) echo /nonexistent-kb-archive-selftest; exit 0 ;;
@@ -128,7 +129,6 @@ no_label() { reset_stub; set_resp last 0 "" "$(body "${1:-7}" 'enhancement')"; }
 calls() { cat "$STUB_DIR/calls.log" 2>/dev/null; }
 
 SHA40="0123456789abcdef0123456789abcdef01234567"
-# Each event leaves the other event's inputs empty, as the workflow does.
 QREF7="refs/heads/gh-readonly-queue/main/pr-7-$SHA40"
 
 # run_gate <script> <cwd> VAR=VAL ... -> OUT, RC
@@ -140,6 +140,7 @@ run_gate() {
     REPO=jikig-ai/soleur GH_TOKEN=stub-token-not-real "$@" bash "$script" 2>&1)
   RC=$?
 }
+# Each event leaves the other event's inputs empty, as the workflow does.
 pr_env() { printf 'MG_HEAD_REF= MG_HEAD_SHA= MG_BASE_SHA= EVENT_NAME=pull_request PR_NUMBER=7 PR_DRAFT=%s PR_HEAD_SHA=%s' "${2:-false}" "$1"; }
 mg_env() { printf 'PR_NUMBER= PR_DRAFT= PR_HEAD_SHA= EVENT_NAME=merge_group MG_HEAD_REF=%s MG_HEAD_SHA=%s MG_BASE_SHA=%s' "$QREF7" "$1" "$2"; }
 
@@ -238,10 +239,11 @@ CLEAN_MSG='kb-archive: no live KB rows'
 
 # parity <label> <cwd> <fail|pass> <mg base>: CI first, then the hook, over the checked-out branch head of <cwd>
 parity() {
-  local label="$1" cwd="$2" want="$3" base="$4" head ci hook
+  local label="$1" cwd="$2" want="$3" base="$4" head ci hook br
+  br="$(g "$cwd" branch --show-current)"
   head="$(g "$cwd" rev-parse HEAD)"
   # The hook judges the PUSHED head and is silent when it cannot resolve one, which reads the same as a clean verdict.
-  [ "$(g "$cwd" ls-remote origin "refs/heads/$(g "$cwd" branch --show-current)")" = "$head"$'\t'"refs/heads/$(g "$cwd" branch --show-current)" ]
+  [ "$(g "$cwd" ls-remote origin "refs/heads/$br")" = "$head"$'\t'"refs/heads/$br" ]
   verdict $? "A $label: the judged head is the pushed one"
   no_label
   run_gate "$SCRIPT" "$cwd" $(mg_env "$head" "$base")
@@ -265,7 +267,7 @@ done
 # Near misses of the exempt set; feat-near<N> keeps each one for the H mutants.
 NEAR=""; N=0
 for NEAR in specs/archive-notes.md plans/archived.md brainstorms/archive.md plans/a/archive/x.md brainstorms/a/archive/x.md \
-  plans/Archive/x.md plans/.gitkeep specs/a/.gitkeep specs/.gitkeep2; do
+  plans/Archive/x.md plans/.gitkeep specs/a/.gitkeep specs/.gitkeep2 specs/Archive/x.md brainstorms/Archive/x.md brainstorms/.gitkeep; do
   N=$((N + 1))
   build near
   g "$SW" branch -q -f "feat-near$N"
@@ -341,7 +343,8 @@ no_label; run_gate "$SCRIPT" "$TW" $(pr_env "$TAG_HEAD"); expect_rc "A2 a tag na
 build rootlink
 no_label; run_gate "$SCRIPT" "$SW" $(mg_env "$HEAD_SHA" "$BASE"); expect_rc "A2 a root replaced by a symlink fails" 1 'would land at live paths'
 run_hook "$SW" 'gh pr merge --squash'
-[ -z "$HOUT" ]; verdict $? "A2 the hook does not see that shape (ADR residual 9; update this row if the hook improves)" "$HOUT"
+[ "$(g "$SW" ls-remote origin refs/heads/feat-rootlink | cut -f1)" = "$HEAD_SHA" ]; verdict $? "A2 the hook judged the pushed symlink head"
+[ -z "$HOUT" ] && [ -z "$HERR" ]; verdict $? "A2 the hook does not see that shape (ADR residual 9; update this row if the hook improves)" "$HOUT"
 g "$SW" checkout -q -f main
 
 no_label; run_gate "$SCRIPT" "$AW" $(pr_env "$AHEAD_HEAD"); expect_rc "A2 pull_request behind main (gained) passes" 0 "$CLEAN_MSG"
@@ -403,6 +406,9 @@ no_label; run_gate "$SCRIPT" "$SW" $(pr_env "$ORPHAN"); expect_rc "C no merge ba
 no_label; run_gate "$SCRIPT" "$SW" $(mg_env "$ORPHAN" "$BASE"); expect_rc "C no merge base fails (merge_group)" 1 'no merge base'
 no_label; run_gate "$SCRIPT" "$SW" $(pr_env "$CLEAN_SHA") SHIM_MODE=diff-fails; expect_rc "C git diff failure fails" 1 'census diff failed'
 no_label; run_gate "$SCRIPT" "$SW" $(pr_env "$CLEAN_SHA") SHIM_MODE=diff-loses-file; expect_rc "C unreadable census file fails" 1 'census file could not be read'
+assert_fixture_dir "$WORK/dirtmp"
+mkdir -p "$WORK/dirtmp"
+no_label; run_gate "$SCRIPT" "$SW" $(pr_env "$CLEAN_SHA") SHIM_MODE=diff-becomes-dir "TMPDIR=$WORK/dirtmp"; expect_rc "C a census that cannot be read back fails" 1 'census file could not be read'
 no_label; run_gate "$SCRIPT" "$SW" $(pr_env "$CLEAN_SHA") SHIM_MODE=mktemp-fails; expect_rc "C mktemp failure fails" 1 'temporary file'
 no_label; run_gate "$SCRIPT" "$SW" $(pr_env "$CLEAN_SHA") SHIM_MODE=toplevel-fails; expect_rc "C rev-parse failure fails" 1 'repository root'
 no_label; run_gate "$SCRIPT" "$SW" $(pr_env "$CLEAN_SHA") SHIM_MODE=toplevel-gone; expect_rc "C cd failure fails" 1 'repository root'
@@ -493,12 +499,21 @@ no_label; run_gate "$SCRIPT" "$SW" $(pr_env "$MANY") "TMPDIR=$WORK/tmp"
 
 # The printed sibling remedy must clear the check on a branch whose sibling file main has since edited.
 g "$MW" checkout -q -f -b feat-remedy feat-moved
-r_sibling "$MW"; commit_all "$MW" "edit a sibling's live spec"
+r_sibling "$MW"; put "$MW" "$KB/plans/live-old.md" "edited by another feature"; put "$MW" "$KB/plans/2026-01-01-own-plan.md" mine
+commit_all "$MW" "own plan, plus edits to a sibling's live spec and plan"
 no_label; run_gate "$SCRIPT" "$MW" $(pr_env "$(g "$MW" rev-parse HEAD)"); expect_rc "E remedy: red before" 1 "$KB/specs/live-sib/spec.md"
 REMEDY="$(sed -n 's/^1\. .*Restore it: \(git checkout .*\) PATH$/\1/p' <<<"$OUT")"
 [ -n "$REMEDY" ]; verdict $? "E remedy: the text carries one command" "$OUT"
-(cd "$MW" && eval "$REMEDY '$KB/specs/live-sib/spec.md'") >/dev/null 2>&1; verdict $? "E remedy: the command runs" "$REMEDY"
-commit_all "$MW" "apply the printed remedy"
+(cd "$MW" && eval "$REMEDY '$KB/specs/live-sib/spec.md' '$KB/plans/live-old.md'") >/dev/null 2>&1; verdict $? "E remedy: the command runs" "$REMEDY"
+commit_all "$MW" "apply step 1"
+(cd "$MW" && bash "$ROOT/plugins/soleur/skills/archive-kb/scripts/archive-kb.sh") >"$WORK/akb.log" 2>&1; verdict $? "E remedy: archive-kb runs" "$(tail -3 "$WORK/akb.log")"
+commit_all "$MW" "apply step 2"
+[ "$(g "$MW" diff --name-status feat-moved HEAD -- "$KB_ROOT" | grep -c .)" -eq 1 ] && g "$MW" diff --name-only feat-moved HEAD -- "$KB_ROOT" | grep -qE '^knowledge-base/project/plans/archive/[^/]*2026-01-01-own-plan\.md$'
+verdict $? "E remedy: only the own plan moved" "$(g "$MW" diff --name-status feat-moved HEAD)"
+FULL="$(sed -n 's/^Full paths: //p' <<<"$OUT")"
+[ "$(cd "$MW" && git checkout -q feat-remedy~2 && eval "$FULL"; git checkout -q feat-remedy)" = "$KB/plans/2026-01-01-own-plan.md
+$KB/plans/live-old.md
+$KB/specs/live-sib/spec.md" ]; verdict $? "E the printed full-path command lists the rows" "$FULL"
 no_label; run_gate "$SCRIPT" "$MW" $(pr_env "$(g "$MW" rev-parse HEAD)"); expect_rc "E remedy: green after" 0 "$CLEAN_MSG"
 g "$MW" checkout -q -f feat-moved
 
@@ -523,7 +538,7 @@ for how in fail exempt; do
   [[ "$OUT" != *'##['* ]]; verdict $? "E $how: no ##[ sequence survives" "$OUT"
   ! grep -q '%' <<<"$OUT"; verdict $? "E $how: no percent survives" "$OUT"
   ! grep -E '^::' <<<"$OUT" | grep -qE 'plans/|pwn'; verdict $? "E $how: no path text in an annotation" "$OUT"
-  [ "$(awk '{ if (length($0) > m) m = length($0) } END { print m }' <<<"$(grep '^kb-archive row: ' <<<"$OUT")")" -le 96 ]; verdict $? "E $how: rows are capped at 80 characters"
+  [ "$(awk '{ if (length($0) > m) m = length($0) } END { print m }' <<<"$(grep '^kb-archive row: ' <<<"$OUT")")" -eq 96 ]; verdict $? "E $how: the longest row is cut at 80 characters"
   grep -qE '^kb-archive row: \.\.\.x+-end\.md$' <<<"$OUT"; verdict $? "E $how: a long path keeps its end" "$OUT"
 done
 [[ "$OUT" == *'::warning::kb-archive: 7 '* ]]; verdict $? "E exempt annotation carries the count" "$OUT"
@@ -595,8 +610,15 @@ else:
 # Everything that reaches another member step: the other steps, and env/defaults of the job and of the workflow.
 others = [[s for s in steps if s.get("id") != "kb-archive"], {k: v for k, v in job.items() if k not in ("steps", "permissions")},
           doc.get("env"), doc.get("defaults")]
-if re.search(r"github\s*\.\s*token|github\s*\[|toJSON\(\s*github|secrets\s*[.\[]|GH_TOKEN|GITHUB_TOKEN|ci-kb-archive-gate\.sh", json.dumps(others)):
+text = json.dumps(others)
+exprs = " ".join(re.findall(r"\$\{\{(.*?)\}\}", text))
+# Expression contexts and functions are case-insensitive.
+if re.search(r"\bgithub\s*\.\s*(token|\*)|\bgithub\s*\[|\(\s*github\s*[,)]|\bsecrets\b", exprs, re.I) \
+        or re.search(r"GH_TOKEN|GITHUB_TOKEN|ci-kb-archive-gate\.sh", text):
     errs.append("token-elsewhere")
+checkout = [s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@")]
+if len(checkout) != 1 or checkout[0].get("with", {}).get("persist-credentials") is not False:
+    errs.append("checkout-credentials")
 agg = next((str(s.get("run")) for s in steps if s.get("id") == "aggregate"), "")
 if [l.strip() for l in agg.split("\n")].count(ROW) != 1:
     errs.append("member-row")
@@ -612,7 +634,7 @@ for m in 's/cve-safe-status, kb-archive, /cve-safe-status, /' 's/kb-archive \(#1
   ! cmp -s "$REQUIRED" "$WORK/rc-mut.txt" && ! rc_pin "$WORK/rc-mut.txt"; verdict $? "F required-checks mutant '$m' rejected"
 done
 for f in scripts/ci-kb-archive-gate.sh scripts/ci-kb-archive-gate.test.sh; do
-  grep -qE "^/${f//./\\.}[[:space:]]+@deruelle" "$OWNERS"; verdict $? "F CODEOWNERS row for $f"
+  grep -qE "^/${f//./\\.}[[:space:]]+@deruelle([[:space:]]|$)" "$OWNERS"; verdict $? "F CODEOWNERS row for $f"
 done
 # mutate <src> <dst> <python expression over s>: rc 1 when the source did not change
 mutate() {
@@ -641,6 +663,9 @@ wmut 4-narrow-scope member-row "s.replace(\"member kb-archive 'pull_request,merg
 wmut 4-narrow-if step-if "re.sub(r\"(- id: kb-archive\n        if: \\\$\{\{ !cancelled\(\) && )\([^)]*\)\", r\"\1github.event_name == 'pull_request'\", s)"
 wmut 5-second-run token-elsewhere "s.replace('      - id: adr-ordinals\n', '      - id: kb-archive-2\n        if: \${{ !cancelled() }}\n        name: again\n        env:\n          GH_TOKEN: \${{ github.token }}\n        run: bash scripts/ci-kb-archive-gate.sh\n\n      - id: adr-ordinals\n', 1)"
 wmut 5-token-other-name token-elsewhere "s.replace('      - id: adr-ordinals\n', '      - id: adr-ordinals\n        env:\n          API_TOKEN: \${{ github.token }}\n', 1)"
+wmut 5-token-case token-elsewhere "s.replace('      - id: adr-ordinals\n', '      - id: adr-ordinals\n        env:\n          API_TOKEN: \${{ GitHub.Token }}\n', 1)"
+wmut 5-all-secrets token-elsewhere "s.replace('      - id: adr-ordinals\n', '      - id: adr-ordinals\n        env:\n          ALL: \${{ toJSON(secrets) }}\n', 1)"
+wmut 5-persist-credentials checkout-credentials "(lambda p: p[0] + p[1] + p[2].replace('          persist-credentials: false', '          persist-credentials: true', 1))(s.partition('\n  guards-ruleset:\n'))"
 wmut 5-token-job-env token-elsewhere "re.sub(r'(\n  guards-ruleset:\n(?:    [^\n]*\n)*?    env:\n)', r'\1      A: \${{ secrets.GITHUB_TOKEN }}\n', s, count=1)"
 wmut 5-token-workflow-env token-elsewhere "s.replace('jobs:\n', 'env:\n  GH_TOKEN: \${{ github.token }}\njobs:\n', 1)"
 wmut 6-reorder step-order "(lambda m: s.replace(m.group(0), '').replace('      - id: cve-safe-status\n', m.group(0) + '      - id: cve-safe-status\n', 1))(re.search(r'      - id: kb-archive\n(?:        [^\n]*\n)+', s))"
@@ -650,7 +675,7 @@ wmut 7-draft-remapped step-env "s.replace('PR_DRAFT: \${{ github.event.pull_requ
 wmut job-if job-if "s.replace('  guards-ruleset:\n', '  guards-ruleset:\n    if: \${{ false }}\n', 1)"
 wmut permissions-widened permissions "re.sub(r'(  guards-ruleset:\n(?:    [^\n]*\n)*?      pull-requests: )read', r'\1write', s)"
 # must-PASS: an unrelated extra member step does not trip the checker
-mutate "$WORKFLOW" "$WORK/wf-extra.yml" "s.replace('      - id: adr-ordinals\n', '      - id: extra\n        if: \${{ !cancelled() }}\n        name: extra\n        run: \'true\'\n\n      - id: adr-ordinals\n', 1)"
+mutate "$WORKFLOW" "$WORK/wf-extra.yml" "s.replace('      - id: adr-ordinals\n', '      - id: extra\n        if: \${{ !cancelled() }}\n        name: extra\n        run: bash scripts/lint-secrets.sh\n\n      - id: adr-ordinals\n', 1)"
 verdict $? "F must-pass mutation landed"
 F_OUT="$(wiring "$WORK/wf-extra.yml")"; verdict $? "F must-pass: an unrelated extra step" "$F_OUT"
 
@@ -665,6 +690,7 @@ p_mgtip() { no_label; run_gate "$1" "$MW" $(mg_env "$MOVED_HEAD" "$MOVED_TIP"); 
 p_diffrc() { no_label; run_gate "$1" "$SW" $(pr_env "$CLEAN_SHA") SHIM_MODE=diff-fails; [ "$RC" -eq 1 ]; }
 p_mktemp() { no_label; run_gate "$1" "$SW" $(pr_env "$CLEAN_SHA") SHIM_MODE=mktemp-fails; [ "$RC" -eq 1 ] && [[ "$OUT" == *'temporary file'* ]]; }
 p_readrc() { no_label; run_gate "$1" "$SW" $(pr_env "$CLEAN_SHA") SHIM_MODE=diff-loses-file; [ "$RC" -eq 1 ]; }
+p_readback() { rm -rf "$WORK/dirtmp2"; mkdir -p "$WORK/dirtmp2"; no_label; run_gate "$1" "$SW" $(pr_env "$CLEAN_SHA") SHIM_MODE=diff-becomes-dir "TMPDIR=$WORK/dirtmp2"; [ "$RC" -eq 1 ]; }
 p_draft1() { no_label; run_gate "$1" "$SW" $(pr_env "$LIVE_SHA" 1); [ "$RC" -eq 1 ]; }
 p_mgdraft() { no_label; run_gate "$1" "$SW" $(mg_env "$LIVE_SHA" "$BASE") PR_DRAFT=true; [ "$RC" -eq 1 ]; }
 p_prspec() { no_label; run_gate "$1" "$SW" $(pr_env "$LIVE_SHA"); [ "$RC" -eq 1 ]; }
@@ -702,6 +728,9 @@ mutant 2 casefold-archive "probe_row near6 1" "s.replace('project/plans/archive/
 mutant 2 gitkeep-any-root "probe_row near7 1" "s.replace('project/specs/.gitkeep)', 'project/*/.gitkeep)', 1)"
 mutant 2 gitkeep-nested "probe_row near8 1" "s.replace('project/specs/.gitkeep)', 'project/specs/*.gitkeep)', 1)"
 mutant 2 gitkeep-suffix "probe_row near9 1" "s.replace('project/specs/.gitkeep)', 'project/specs/.gitkeep*)', 1)"
+mutant 2 casefold-specs-archive "probe_row near10 1" "s.replace('project/specs/archive/*', 'project/specs/[aA]rchive/*', 1)"
+mutant 2 casefold-brainstorms-archive "probe_row near11 1" "s.replace('project/brainstorms/archive/*', 'project/brainstorms/[aA]rchive/*', 1)"
+mutant 2 gitkeep-brainstorms "probe_row near12 1" "s.replace('project/specs/.gitkeep)', 'project/specs/.gitkeep | knowledge-base/project/brainstorms/.gitkeep)', 1)"
 mutant 2 drop-gitkeep "probe_row gitkeep 0" "re.sub(r' *\| *knowledge-base/project/specs/\.gitkeep', '', s)"
 mutant 3 rename-detection "probe_row unarchive 1" "s.replace('--no-renames', '--find-renames')"
 mutant 4 drop-M "probe_row sibling 1" "s.replace('--diff-filter=AMT', '--diff-filter=AT')"
@@ -715,6 +744,7 @@ mutant 7 read-by-line "probe_row mixed 1" "s.replace(\"mapfile -d '' \", 'mapfil
 mutant 8 ignore-diff-rc p_diffrc "s.replace('|| fail \"the census diff failed', '|| : \"the census diff failed')"
 mutant 8 ignore-mktemp-rc p_mktemp "s.replace('|| fail \"could not create a temporary file', '|| : \"could not create a temporary file')"
 mutant 8 ignore-read-rc p_readrc "s.replace('|| fail \"the census file could not be read', '|| : \"the census file could not be read')"
+mutant 8 ignore-empty-read p_readback "re.sub(r'\[ ! -s \"\\\$census\" \][^\n]*\n', '', s)"
 mutant 9 any-draft p_draft1 "s.replace('[ \"\${PR_DRAFT:-}\" = true ]', '[ -n \"\${PR_DRAFT:-}\" ]')"
 mutant 9 draft-on-merge-group p_mgdraft "s.replace('[ \"\$EVENT_NAME\" = pull_request ] && [ \"\${PR_DRAFT:-}\"', '[ \"\${PR_DRAFT:-}\"')"
 mutant 10 unconditional-exit "probe_row spec 1" "s.replace('root=\"\$(git', 'exit 0\nroot=\"\$(git', 1)"
@@ -739,6 +769,8 @@ must_red() { # must_red <label> <command...>, in a subshell so the counters stay
 printf '#!/usr/bin/env bash\necho "%s"\n' "$CLEAN_MSG" >"$WORK/always-clean.sh"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$WORK/silent-hook.sh"
 printf '#!/usr/bin/env bash\necho garbage\nexit 1\n' >"$WORK/odd.sh"
+printf '#!/usr/bin/env bash\necho warned >&2\nexit 0\n' >"$WORK/stderr-hook.sh"
+printf '#!/usr/bin/env bash\nprintf '"'"'{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"unrelated"}}'"'"'\n' >"$WORK/other-deny.sh"
 c_rc() { RC=0; OUT=abc; expect_rc x 1; }
 c_text() { RC=0; OUT=abc; expect_rc x 0 zzz; }
 c_call() { reset_stub; echo seeded >"$STUB_DIR/calls.log"; no_call x; }
@@ -746,13 +778,20 @@ c_ci() { SCRIPT="$WORK/always-clean.sh"; parity x "$SW" fail "$BASE"; }
 c_hook() { HOOK="$WORK/silent-hook.sh"; parity x "$SW" fail "$BASE"; }
 c_ciodd() { SCRIPT="$WORK/odd.sh"; parity x "$SW" fail "$BASE"; }
 c_hookodd() { HOOK="$WORK/odd.sh"; parity x "$SW" fail "$BASE"; }
+c_denyother() { HOOK="$WORK/other-deny.sh"; parity x "$SW" fail "$BASE"; }
+c_cipass() { SCRIPT="$WORK/odd.sh"; parity x "$SW" pass "$BASE"; }
+c_hookpass() { HOOK="$WORK/odd.sh"; parity x "$SW" pass "$BASE"; }
+c_silentci() { SCRIPT="$WORK/silent-hook.sh"; parity x "$SW" pass "$BASE"; }
+c_stderr() { HOOK="$WORK/stderr-hook.sh"; parity x "$SW" pass "$BASE"; }
 c_pushed() { g "$SW" checkout -q -B feat-unpushed feat-clean; commit_all "$SW" unpushed; parity x "$SW" pass "$BASE"; g "$SW" checkout -q -f feat-spec; }
 c_wmut() { wmut ctl no-such-finding "s.replace('      - id: kb-archive\n', '      - id: kb-archive\n        continue-on-error: true\n')"; }
 c_wland() { wmut ctl step-keys "s"; }
 c_noop() { mutant 0 noop "probe_row spec 1" "s + '# no-op\n'"; }
+c_pristine() { mutant 0 pristine "probe_row spec 0" "s + '# no-op\n'"; }
 c_crash() { mutant 0 crash "probe_row spec 1" "s.replace('root=\"\$(git', 'exit 99\nroot=\"\$(git', 1)"; }
 c_land() { mutant 0 nothing "probe_row spec 1" "s"; }
 g "$SW" checkout -q -f feat-spec
+if ( must_red self true ) 2>/dev/null; then printf 'kb-archive selftest FAILED: must_red accepts a helper that records nothing\n' >&2; exit 1; fi
 must_red "verdict" verdict 1 x
 must_red "expect_rc: rc" c_rc
 must_red "expect_rc: text" c_text
@@ -761,18 +800,26 @@ must_red "parity: CI arm" c_ci
 must_red "parity: hook arm" c_hook
 must_red "parity: CI arm, neither verdict" c_ciodd
 must_red "parity: hook arm, neither verdict" c_hookodd
+must_red "parity: an unrelated deny" c_denyother
 must_red "parity: unpushed head" c_pushed
+g "$SW" checkout -q -f feat-clean
+must_red "parity: pass side, CI odd" c_cipass
+must_red "parity: pass side, hook odd" c_hookpass
+must_red "parity: pass side, CI silent" c_silentci
+must_red "parity: pass side, hook stderr" c_stderr
+g "$SW" checkout -q -f feat-spec
 must_red "wmut: wrong finding" c_wmut
 must_red "wmut: no change" c_wland
 must_red "mutant: survivor" c_noop
+must_red "mutant: probe red on the pristine script" c_pristine
 must_red "mutant: crash" c_crash
 must_red "mutant: no change" c_land
 g "$SW" checkout -q -f main
 
 # ─── accounting, floor, verdict ──────────────────────────────────────────────────────────────────
 if [ "$((PASS + FAIL))" -ne "$TOTAL" ]; then printf 'kb-archive selftest FAILED: PASS %d + FAIL %d != TOTAL %d\n' "$PASS" "$FAIL" "$TOTAL" >&2; exit 1; fi
-# The actual row count (318) minus two; it stays on the line directly above the `if` (guard-vacuity-floor.test.sh binds it).
-MIN_ROWS=316
+# The actual row count (336) minus two; it stays on the line directly above the `if` (guard-vacuity-floor.test.sh binds it).
+MIN_ROWS=334
 if [ "$TOTAL" -lt "$MIN_ROWS" ]; then
   printf 'kb-archive selftest FAILED: anti-vacuity floor: only %d rows ran (minimum %d)\n' "$TOTAL" "$MIN_ROWS" >&2
   exit 1

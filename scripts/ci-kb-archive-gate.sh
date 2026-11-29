@@ -162,11 +162,13 @@ fi
 
 printf '::error::kb-archive: %d knowledge-base artifact(s) would land at live paths; archive them before merging\n' "$count"
 print_rows
-echo "Fix, on the PR branch, in this order:"
-echo "1. A sibling feature's live spec, plan or brainstorm is not yours to archive (archive-kb would move an edited one). Restore it: git checkout \"\$(git merge-base origin/main HEAD)\" -- PATH"
+echo "Full paths: git diff --no-renames --name-only --diff-filter=AMT \"\$(git merge-base origin/main HEAD)\" HEAD -- knowledge-base/project/{specs,plans,brainstorms}"
+echo "Fix, on the PR branch, in this order, committing after each step (archive-kb reads the branch's commits):"
+echo "1. A sibling feature's file is not yours to archive. Restore it: git checkout \"\$(git merge-base origin/main HEAD)\" -- PATH"
+echo "   A file you added to a sibling's directory: git rm PATH"
 echo "2. Archive your own artifacts: bash plugins/soleur/skills/archive-kb/scripts/archive-kb.sh"
 echo "3. A row still listed after that: git mv it into its own root's archive/ directory."
-echo "Then commit and push."
+echo "Then push."
 if [ "$EVENT_NAME" = pull_request ]; then
   echo "If the artifact must land live: add the label kb-archive-exempt, then re-run the failed job (adding a label does not re-trigger it)."
 else

@@ -850,7 +850,8 @@ jobs:
       # matter how the merge command was spelled. The one event-gated member
       # here: a push or dispatch run has no pull request to judge. No fetch:
       # the depth-0 checkout already holds origin/main, the PR head and the
-      # queue base. Only cve-safe-status runs before it.
+      # queue base. Only the checkout and
+      # cve-safe-status run before it.
       # Pinned by scripts/ci-kb-archive-gate.test.sh. ──
       - id: kb-archive
         if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
