@@ -33,7 +33,7 @@
 #      the stop; M3f the dispatch carves one out; M3g a mention outside the step; M3h not-in-phase; M3i the freeze bullet's live claim;
 #      M3j two fence commands joined on one line; M3k a plan already missing (b) passes;
 #      M3l the plan's author pin drops; M3m the invariant's zero-row rule drops;
-#      M3n a newer drift plan passes -> R3
+#      M3n a newer drift plan passes; M3o an empty drift id passes -> R3
 #   M4 rename one runbook mention of branch-copies-tokens      -> R4
 #   M5 reintroduce `verdict=authorized`                        -> R5
 #   M6-M7 an undeclared stage -> R4; M8 the B line's stop no longer fails -> R7;
@@ -113,8 +113,8 @@ R3_BLOCK="$(cat <<'R3EOF'
    **Invariant: from the reviewed drift run's creation to the dispatch, no apply of this root, no merge on the second
    `git log`'s paths, and no Doppler or provider change that feeds this root, the remint runbook's section 9 key delete
    included.** The drift run is `attempt` 1, `completed`, `success`; the drift run list still prints `<drift-id>`, and a
-   newer drift run is a re-review; the second `git log` prints nothing; every workflow prints a row count below 1000 and
-   no row; the comment read prints one id, the plan's `#` address lines and one `Plan:` line. Anything else, or an error,
+   newer drift run is a re-review; the second `git log` prints nothing; the workflow list names
+   `apply-web-platform-infra.yml`, and every workflow prints a row count below 1000 and no row; the comment read prints one id, the plan's `#` address lines and one `Plan:` line. Anything else, or an error,
    is a stop: start over with a new drift run and review. Not covered: an apply outside Actions, a workflow outside this
    concurrency group, the gap between re-check and start, a Doppler or provider change nobody reported (no read checks
    it; stage 2 has no guard); an operator-login filter does not prove a person typed. The drift run is an
@@ -138,7 +138,9 @@ R3_BLOCK="$(cat <<'R3EOF'
    but never posts it. The read prints exactly one; otherwise stop:
 
    ```bash
-   gh api 'repos/jikig-ai/soleur/issues/12931/comments?since='"$U"'&per_page=100' --jq '.[]|select(.user.login=="deruelle" and .created_at==.updated_at and .created_at>"'"$U"'")|select(.body|startswith("D5-REOPEN-REVIEW drift='"$D"'"))|.html_url,.body'
+   D='<drift-id>'
+   U="$(gh run view "$D" --json updatedAt --jq .updatedAt)"
+   gh api 'repos/jikig-ai/soleur/issues/12931/comments?since='"${U:?}"'&per_page=100' --jq '.[]|select(.user.login=="deruelle" and .created_at==.updated_at and .created_at>"'"${U:?}"'")|select((.body|split("\n")[0]|rtrimstr("\r"))=="D5-REOPEN-REVIEW drift='"${D:?}"'")|.html_url,.body'
    ```
 
    Just before the dispatch, `Agent:` reads it, re-runs `git fetch` and every read with the same id. The dispatched run's
@@ -885,7 +887,7 @@ PERL
   expect_red "M3l (any account's comment can be the plan)" row_r3 "$SB/m3l.md"
 fi
 if mutate M3m "$SB/m3m.md" <<'PERL'; then
-s{prints a row count below 1000 and\n   no row;}{prints a row count below 1000;}
+s{prints a row count below 1000 and no row;}{prints a row count below 1000;}
 PERL
   expect_red "M3m (an apply after the plan is accepted)" row_r3 "$SB/m3m.md"
 fi
@@ -893,6 +895,11 @@ if mutate M3n "$SB/m3n.md" <<'PERL'; then
 s{; the drift run list still prints `<drift-id>`, and a\n   newer drift run is a re-review}{}
 PERL
   expect_red "M3n (a newer drift plan no longer forces a re-review)" row_r3 "$SB/m3n.md"
+fi
+if mutate M3o "$SB/m3o.md" <<'PERL'; then
+s{"\$\{D:\?\}"}{"\$D"}g
+PERL
+  expect_red "M3o (the owner-review read can run with an empty drift id)" row_r3 "$SB/m3o.md"
 fi
 if mutate M4 "$SB/m4.md" <<'PERL'; then
 s{`branch-copies-tokens`}{`branch-copy-tokens`}g
@@ -1197,7 +1204,7 @@ for k in "${R18_NEEDLES[@]}"; do
   expect_red "T$i (the R18 sentence is removed: ${k:0:40})" row_r18 "$f"
 done
 
-TOTAL=$((PASS + FAIL)); FLOOR=191
+TOTAL=$((PASS + FAIL)); FLOOR=193
 if [[ "$TOTAL" -lt "$FLOOR" ]]; then
   printf '  [FAIL] anti-vacuity floor: only %s assertions ran, floor is %s\n' "$TOTAL" "$FLOOR" >&2
   echo "Total: ${TOTAL} assertions, $((FAIL + 1)) failed"; exit 1

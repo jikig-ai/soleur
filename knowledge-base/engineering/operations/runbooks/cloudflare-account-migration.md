@@ -857,8 +857,8 @@ on their `_PREV` keys.
    **Invariant: from the reviewed drift run's creation to the dispatch, no apply of this root, no merge on the second
    `git log`'s paths, and no Doppler or provider change that feeds this root, the remint runbook's section 9 key delete
    included.** The drift run is `attempt` 1, `completed`, `success`; the drift run list still prints `<drift-id>`, and a
-   newer drift run is a re-review; the second `git log` prints nothing; every workflow prints a row count below 1000 and
-   no row; the comment read prints one id, the plan's `#` address lines and one `Plan:` line. Anything else, or an error,
+   newer drift run is a re-review; the second `git log` prints nothing; the workflow list names
+   `apply-web-platform-infra.yml`, and every workflow prints a row count below 1000 and no row; the comment read prints one id, the plan's `#` address lines and one `Plan:` line. Anything else, or an error,
    is a stop: start over with a new drift run and review. Not covered: an apply outside Actions, a workflow outside this
    concurrency group, the gap between re-check and start, a Doppler or provider change nobody reported (no read checks
    it; stage 2 has no guard); an operator-login filter does not prove a person typed. The drift run is an
@@ -882,7 +882,9 @@ on their `_PREV` keys.
    but never posts it. The read prints exactly one; otherwise stop:
 
    ```bash
-   gh api 'repos/jikig-ai/soleur/issues/12931/comments?since='"$U"'&per_page=100' --jq '.[]|select(.user.login=="deruelle" and .created_at==.updated_at and .created_at>"'"$U"'")|select(.body|startswith("D5-REOPEN-REVIEW drift='"$D"'"))|.html_url,.body'
+   D='<drift-id>'
+   U="$(gh run view "$D" --json updatedAt --jq .updatedAt)"
+   gh api 'repos/jikig-ai/soleur/issues/12931/comments?since='"${U:?}"'&per_page=100' --jq '.[]|select(.user.login=="deruelle" and .created_at==.updated_at and .created_at>"'"${U:?}"'")|select((.body|split("\n")[0]|rtrimstr("\r"))=="D5-REOPEN-REVIEW drift='"${D:?}"'")|.html_url,.body'
    ```
 
    Just before the dispatch, `Agent:` reads it, re-runs `git fetch` and every read with the same id. The dispatched run's
