@@ -8,7 +8,7 @@
  * decide sits behind its own import.
  *
  * Errors: an RPC failure throws `ApprovalServiceError` with a STATIC message (never database text, which can
- * echo row content) and the SQLSTATE in `code`. `consumeApproval` is the exception: it NEVER throws and NEVER
+ * echo row content) and the SQLSTATE (or a static code) in `code`. `consumeApproval` is the exception: it NEVER throws and NEVER
  * reports `consumed: true` unless the database said so, because its caller turns "consumed" into an allow.
  * Callers own the Sentry ops (each with its own static message); this module reports nothing.
  */

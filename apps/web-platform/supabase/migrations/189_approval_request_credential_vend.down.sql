@@ -10,8 +10,12 @@
 -- the count and the re-add would otherwise make the VALIDATE fail. The 5 s lock_timeout is set inside the block, so a
 -- hand-run keeps it too.
 --
--- After a production down: verify/189 fails the next release while 189's _schema_migrations row is kept, and the next
--- release re-applies 189 if that row is deleted. A revert of the code goes with it.
+-- After a production down: keep 189_*.sql and its _schema_migrations row (a migration on main cannot be deleted, and
+-- deleting the row re-applies 189 on the next release). In one PR, remove verify/189 and revert the rest of the code;
+-- merge that PR first, then run this file (the other order makes the next release fail verify/189).
+--
+-- dev: the word-boundary pattern below contains a backslash, which dev-ledger-reconcile refuses. If this PR is closed
+-- unmerged, dev keeps the nine-name CHECK and its ledger row until a hand repair.
 
 DO $$
 DECLARE

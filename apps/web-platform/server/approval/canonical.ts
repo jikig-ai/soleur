@@ -257,7 +257,9 @@ const vendSha = z.string().regex(COMMIT_SHA_RE);
 /** Lowercase `owner/repo` (the shapes of the spike policy, test/infra/egress-injector-spike/policy.mjs). The repository is never `.` or `..`. */
 const vendRepository = z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,38})\/(?!\.{1,2}$)[a-z0-9._-]{1,100}$/);
 const printable = (max: number) => z.string().regex(/^[\x21-\x7e]*$/).max(max);
-const PATH_SEGMENT = /^(?!\.{1,2}$)[A-Za-z0-9._~!$&'()*+,;=:@%-]+$/;
+const PATH_SEGMENT = /^[A-Za-z0-9._~!$&'()*+,;=:@%-]+$/;
+/** `.` or `..`, also with a matrix parameter (`..;`). */
+const DOT_SEGMENT = /^\.{1,2}(?:;|$)/;
 /** A malformed escape, or one that decodes to a control byte, `%`, `.`, `/` or `\`. */
 const BANNED_ESCAPE = /%(?![0-9A-Fa-f]{2})|%(?:[01][0-9A-Fa-f]|25|2[EFef]|5[Cc]|7[Ff])/;
 
@@ -265,7 +267,14 @@ const BANNED_ESCAPE = /%(?![0-9A-Fa-f]{2})|%(?:[01][0-9A-Fa-f]|25|2[EFef]|5[Cc]|
 function pathInRepository(path: string, repository: string): boolean {
   const prefix = `/repos/${repository}/`;
   if (!path.startsWith(prefix) || BANNED_ESCAPE.test(path)) return false;
-  return path.slice(prefix.length).split("/").every((s) => PATH_SEGMENT.test(s));
+  const rest = path.slice(prefix.length);
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rest); // Throws on every overlong or otherwise invalid UTF-8 escape.
+  } catch {
+    return false;
+  }
+  return rest.split("/").every((s) => PATH_SEGMENT.test(s)) && !decoded.split("/").some((s) => DOT_SEGMENT.test(s));
 }
 
 const VEND_SCHEMA = z.discriminatedUnion("kind", [
@@ -284,7 +293,8 @@ const VEND_SCHEMA = z.discriminatedUnion("kind", [
       host: z.enum(["api.github.com", "uploads.github.com"]),
       repository: vendRepository,
       path: z.string().max(2048),
-      query: printable(2048).refine((q) => !q.includes("#")),
+      // No fragment, and no Rack-style method override: the approved method is the method.
+      query: printable(2048).refine((q) => !q.includes("#") && !new URLSearchParams(q.replaceAll(";", "&")).has("_method")),
       body_sha256: z.string().regex(/^[0-9a-f]{64}$/),
     })
     .refine((f) => pathInRepository(f.path, f.repository)),
@@ -310,9 +320,15 @@ export function canonicalizeVendAction(kind: string, host: string, fields: unkno
   return { v: CANONICAL_VERSION, tool: CREDENTIAL_VEND_TOOL, fields: sorted };
 }
 
-/** A hashable action: a tool-call action, or a vend action in exactly the shape `canonicalizeVendAction` builds (Q2). */
+/**
+ * A hashable action: a tool-call action, or a vend action in exactly the shape `canonicalizeVendAction` builds (Q2). The text
+ * hashed is the parsed one: zod reads inherited properties, `canonicalJson` only own ones, so the two must agree. (An accessor
+ * whose value changes between reads is out of scope; the only caller passes the builder's plain object.)
+ */
 function isHashableAction(action: CanonicalAction | VendCanonicalAction): boolean {
-  return isToolCallApprovalTool(action.tool) || VEND_ACTION.safeParse(action).success;
+  if (isToolCallApprovalTool(action.tool)) return true;
+  const parsed = VEND_ACTION.safeParse(action);
+  return parsed.success && canonicalJson(parsed.data) === canonicalJson(action);
 }
 
 const HASH_KEY_INFO = "soleur:approval-request:action-sha256:v1";

@@ -84,7 +84,8 @@ export async function decideVend(deps: VendDeps, binding: VendBinding, request: 
   };
   let approvalId: string;
   try {
-    // Read the arguments once: a caller that mutates them across an await cannot mix two requests or two workspaces.
+    // Read the arguments once, so a caller that replaces them across an await cannot mix two requests or two workspaces. The
+    // contents of `fields` are read once too, when the action is built after the flag read: the caller must not mutate them.
     const b: VendBinding = {
       sessionId: binding.sessionId,
       workspaceId: binding.workspaceId,
@@ -92,7 +93,9 @@ export async function decideVend(deps: VendDeps, binding: VendBinding, request: 
       requesterUserId: binding.requesterUserId,
     };
     const { host, method, kind, fields } = request;
-    base = safeVendFields({ session: b.sessionId, request_id: deps.randomId(), source: "decision", host, method, class: kind });
+    const line = { session: b.sessionId, source: "decision", host, method, class: kind };
+    base = safeVendFields(line);
+    base = safeVendFields({ ...line, request_id: deps.randomId() });
     // 0. The flag. Off means nothing below runs: no host check, no approval read.
     let flag: BrokerFlag;
     try {
@@ -111,7 +114,7 @@ export async function decideVend(deps: VendDeps, binding: VendBinding, request: 
     let hash: string;
     try {
       const action = canonicalizeVendAction(kind, host, fields);
-      if (!methodBound(action, method)) return refuse("invalid-action");
+      if (!methodBound(action, method)) return refuse("invalid-action", "method-mismatch");
       hash = computeActionHash({ toolName: CREDENTIAL_VEND_TOOL, workspaceId: b.workspaceId, conversationId: b.conversationId, action });
     } catch (e) {
       return e instanceof ApprovalCanonicalError && e.code === "key_unavailable"
@@ -153,7 +156,7 @@ export async function decideVend(deps: VendDeps, binding: VendBinding, request: 
     }
     approvalId = row.id;
   } catch {
-    // A null argument or a failed id source. Never passes the error on: its text could carry a path, a query or database text.
+    // A null argument, a failed id source, or a dependency answering null. Never passes the error on: its text could carry a path, a query or database text.
     return refuse("internal");
   }
   try {

@@ -45,7 +45,10 @@ export const VEND_CONSUME_SUBREASONS = [
   "unknown",
 ] as const;
 /** The RPC fault codes that may follow `list-failed:` and `rpc_error:`. Closed: any other code is dropped (CTO F4, CLO L2). */
-export const VEND_RPC_CODES = ["57014", "42501", "42883", "40001", "40P01", "53300", "55P03", "PGRST202", "PGRST301", "bad_payload"] as const;
+export const VEND_RPC_CODES = [
+  "57014", "57P01", "57P03", "08006", "42501", "42883", "40001", "40P01", "53300", "55P03",
+  "PGRST000", "PGRST001", "PGRST002", "PGRST003", "PGRST202", "PGRST301", "PGRST303", "bad_payload",
+] as const;
 
 /** The only keys a vend line or event may carry. Never workspace_id, a user id, a path, a query, a header or a body. */
 export const VEND_AUDIT_KEYS = Object.freeze([
@@ -72,6 +75,7 @@ const SUBREASONS = new Set<string>([
   ...VEND_FLAG_SUBREASONS,
   ...VEND_CONSUME_SUBREASONS,
   "key-unavailable",
+  "method-mismatch",
   "list-failed",
   ...VEND_RPC_CODES.flatMap((c) => [`list-failed:${c}`, `rpc_error:${c}`]),
 ]);
@@ -82,7 +86,7 @@ const HASH = /^(?:[0-9a-f]{64}|[0-9a-f]{12})$/;
 
 const id = (v: string): string | undefined => (isUuid(v) ? v : undefined);
 const oneOf = (set: ReadonlySet<string>, otherwise: string) => (v: string) => (set.has(v) ? v : otherwise);
-/** Each key's rule: the value to emit, or undefined to drop it. An id or a hash of another shape is dropped, so no credential-shaped value passes. */
+/** Each key's rule: the value to emit, or undefined to drop it. An id or a hash of another shape is dropped. A UUID or a hex string in the right key passes as is: the caller must put the right id in the key. */
 const RULE: Record<VendAuditKey, (v: string) => string | undefined> = {
   session: id,
   request_id: id,

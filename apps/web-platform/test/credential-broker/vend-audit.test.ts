@@ -101,7 +101,7 @@ describe("the allowlist", () => {
   });
 
   it.each([`ghs_${"a".repeat(36)}`, `ghp_${"A1".repeat(18)}`, "github_pat_11AAAA_bbbb", "eyJhbGciOi.eyJzdWIi.c2ln", "a".repeat(64), `x${UUID}`, `${UUID}x`])(
-    "a credential-shaped value (%s) reaches no line and no event, in any key",
+    "a credential-shaped value (%s) reaches no line and no event, in any key but action_sha256",
     (token) => {
       const all = Object.fromEntries(VEND_AUDIT_KEYS.filter((k) => k !== "action_sha256").map((k) => [k, token]));
       reportVendRefusal(all as never);
@@ -113,13 +113,23 @@ describe("the allowlist", () => {
     },
   );
 
+  it("every class and method of the closed sets is kept", () => {
+    const classes = ["git-push", "rest", "graphql", "read", "unknown"];
+    const methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "other"];
+    for (const c of classes) reportVendRefusal({ reason: "pending", class: c });
+    for (const m of methods) reportVendRefusal({ reason: "pending", method: m });
+    const lines = h.warn.mock.calls.map(([l]) => l as { class?: string; method?: string });
+    expect(lines.flatMap((l) => l.class ?? [])).toEqual(classes);
+    expect(lines.flatMap((l) => l.method ?? [])).toEqual(methods);
+  });
+
   it("a subreason outside the closed set is `unknown`; a listed RPC code is kept", () => {
     reportVendRefusal({ reason: "consume-failed", subreason: "rpc_error:XX000" });
     for (const c of VEND_RPC_CODES) reportVendRefusal({ reason: "consume-failed", subreason: `rpc_error:${c}` });
     expect(h.warn.mock.calls.map(([l]) => (l as { subreason: string }).subreason)).toEqual(["unknown", ...VEND_RPC_CODES.map((c) => `rpc_error:${c}`)]);
   });
 
-  it("a getter or a non-string value is dropped", () => {
+  it("a non-string id is dropped; a non-string value of a closed set reads as its fallback", () => {
     reportVendRefusal({ reason: "internal", session: { toString: () => "canary" } as unknown as string, host: 1 as unknown as string });
     expect(emitted()).not.toContain("canary");
     expect((h.warn.mock.calls[0] as [object])[0]).toEqual({ reason: "internal", host: "other", outcome: "refused" });

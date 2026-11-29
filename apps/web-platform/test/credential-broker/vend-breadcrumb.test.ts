@@ -50,7 +50,8 @@ describe("a later, unrelated error after a vend line", () => {
   ])("%s: carries no vend id and no vend breadcrumb; a neighbouring line's breadcrumb is kept", async (_n, emit) => {
     Sentry.getIsolationScope().setUser({ id: "user-synthesized" });
     emit();
-    logger.warn({ note: "neighbour" }, "an ordinary warning");
+    // Info level, like the vended line: the neighbour's breadcrumb proves this level is admitted.
+    logger.info({ note: "neighbour" }, "an ordinary warning");
     events.length = 0;
     Sentry.captureException(new Error("later"));
     await Sentry.flush(1000);
@@ -61,7 +62,7 @@ describe("a later, unrelated error after a vend line", () => {
     expect(text).not.toContain(VEND);
   });
 
-  it("control: without the rule the refusal line IS a breadcrumb", () => {
+  it("the rule drops exactly the two messages, and keeps a near miss", () => {
     for (const message of [VEND_REFUSED_MESSAGE, VEND_VENDED_MESSAGE]) {
       expect(scrubSentryBreadcrumb({ category: "pino", message, data: FIELDS })).toBeNull();
       expect(scrubSentryBreadcrumb({ category: "pino", message: `${message}!`, data: { note: "kept" } })).toEqual({ category: "pino", message: `${message}!`, data: { note: "kept" } });

@@ -5,7 +5,7 @@ import { safeVendFields, VEND_REFUSED_MESSAGE, VEND_VENDED_MESSAGE, type VendAud
 /**
  * The credential broker's action line `credential-vend` (#11637, CLO B-3/B-4): ids and closed-set tokens only. Every field is
  * rebuilt by `safeVendFields` (vend-audit-keys.ts): an id is a UUID, a hash is hex, every other value is from a closed set, so
- * no path, query, header value, body, credential, workspace id, user id or database text can reach it.
+ * no path, query, header value, body, credential or database text can reach it, and a workspace or user id has no key (a UUID in the wrong key would pass).
  *
  * The only emitter in this directory. It uses the root logger (a child logger can carry bindings, so none is accepted) and
  * one constant-message Sentry capture in a cleared scope, never reportSilentFallback (which adds feature, op, err and a

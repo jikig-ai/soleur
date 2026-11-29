@@ -50,10 +50,10 @@ const EIGHT = [
 const NINE = [...EIGHT, "mcp__soleur_platform__credential_vend"];
 
 const UP = [
+  String.raw`SET LOCAL lock_timeout = '5s';`,
   String.raw`DO $$ DECLARE c record;`,
   String.raw`v_dropped integer := 0;`,
   String.raw`BEGIN`,
-  String.raw`PERFORM set_config('lock_timeout', '5s', true);`,
   String.raw`FOR c IN SELECT conname FROM pg_constraint`,
   String.raw`WHERE conrelid = 'public.approval_request'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) ~ '\ytool_name\y' LOOP`,
   String.raw`EXECUTE format('ALTER TABLE public.approval_request DROP CONSTRAINT %I', c.conname);`,
@@ -62,11 +62,11 @@ const UP = [
   String.raw`IF v_dropped <> 1 THEN`,
   String.raw`RAISE EXCEPTION '189: expected exactly one CHECK on public.approval_request referencing tool_name, found %', v_dropped;`,
   String.raw`END IF;`,
+  String.raw`END $$;`,
   String.raw`ALTER TABLE public.approval_request`,
   String.raw`ADD CONSTRAINT approval_request_tool_name_check`,
   String.raw`CHECK (tool_name IN ( 'mcp__soleur_platform__email_send', 'mcp__soleur_platform__email_reply', 'mcp__soleur_platform__email_suppress', 'mcp__soleur_platform__github_push_branch', 'mcp__soleur_platform__create_pull_request', 'mcp__soleur_platform__github_trigger_workflow', 'mcp__soleur_platform__kb_share_create', 'mcp__soleur_platform__workspace_set_autonomous', 'mcp__soleur_platform__credential_vend' )) NOT VALID;`,
   String.raw`ALTER TABLE public.approval_request VALIDATE CONSTRAINT approval_request_tool_name_check;`,
-  String.raw`END $$;`,
 ].join(" ");
 
 const DOWN = [
@@ -121,6 +121,10 @@ describe("189: the executable text is exactly the reviewed text", () => {
     expect(flat(sql)).toBe(frozen);
   });
 
+  it("no file carries a carriage return: Postgres ends a line comment at one, the lexer does not", () => {
+    for (const sql of [up, down, verify]) expect(sql).not.toContain("\r");
+  });
+
   it("the up admits exactly the nine names; the down restores exactly the eight", () => {
     expect(toolNameInLists(UP)).toEqual([NINE]);
     expect(toolNameInLists(DOWN)).toEqual([EIGHT]);
@@ -145,7 +149,9 @@ describe("parity: the newest migration that declares the tool_name CHECK admits 
   it("one IN list, equal as a set to APPROVAL_REQUIRED_TOOLS", () => {
     const declaring = readdirSync(MIG)
       .filter((f) => /^\d+_.*\.sql$/.test(f) && !f.endsWith(".down.sql"))
-      .filter((f) => flat(read(MIG, f)).includes("ADD CONSTRAINT approval_request_tool_name_check"))
+      .filter((f) => Number.parseInt(f, 10) >= 189)
+      // Any spelling (case, unnamed, another constraint name): the file names the table and lists tool names.
+      .filter((f) => /\bapproval_request\b/i.test(flat(read(MIG, f))) && toolNameInLists(read(MIG, f)).length > 0)
       .sort((a, b) => Number.parseInt(a, 10) - Number.parseInt(b, 10));
     const newest = declaring.at(-1) ?? "";
     expect(Number.parseInt(newest, 10)).toBeGreaterThanOrEqual(189);

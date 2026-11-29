@@ -15,23 +15,23 @@
 -- then sit beside an unknown constraint), two or more means a second tool_name CHECK exists that would keep refusing
 -- the new name or silently narrow it.
 --
--- Locking: lookup, drop, add and validate are ONE DO block, so they are one statement under any runner and the ACCESS
--- EXCLUSIVE lock from the DROP is held through the VALIDATE scan; NOT VALID + VALIDATE gives no lock benefit here
--- (approval_request is small), it keeps the validation an explicit step. The 5 s lock_timeout bounds the wait: readers
--- queue behind it for at most 5 s, then this file fails, the deploy fails with it, and someone re-runs the deploy.
+-- Locking: the whole file runs in ONE transaction (run-migrations.sh), so the ACCESS EXCLUSIVE lock from the DROP /
+-- ADD is held through the VALIDATE scan; NOT VALID + VALIDATE gives no lock benefit here (approval_request is small),
+-- it keeps the validation an explicit step. A 5 s lock_timeout hit fails the deploy instead of queueing readers, and
+-- the deploy is retried.
 --
 -- Rollback: the broker's rollback is the credential-broker flag off. 189_approval_request_credential_vend.down.sql
 -- restores the eight-name CHECK and refuses while any vend row exists (it never deletes rows).
 --
 -- Transaction wrapping: NO top-level BEGIN/COMMIT (run-migrations.sh wraps body + the _schema_migrations INSERT).
 
+SET LOCAL lock_timeout = '5s';
+
 DO $$
 DECLARE
   c record;
   v_dropped integer := 0;
 BEGIN
-  PERFORM set_config('lock_timeout', '5s', true);
-
   FOR c IN
     SELECT conname
       FROM pg_constraint
@@ -45,20 +45,20 @@ BEGIN
   IF v_dropped <> 1 THEN
     RAISE EXCEPTION '189: expected exactly one CHECK on public.approval_request referencing tool_name, found %', v_dropped;
   END IF;
-
-  ALTER TABLE public.approval_request
-    ADD CONSTRAINT approval_request_tool_name_check
-    CHECK (tool_name IN (
-      'mcp__soleur_platform__email_send',
-      'mcp__soleur_platform__email_reply',
-      'mcp__soleur_platform__email_suppress',
-      'mcp__soleur_platform__github_push_branch',
-      'mcp__soleur_platform__create_pull_request',
-      'mcp__soleur_platform__github_trigger_workflow',
-      'mcp__soleur_platform__kb_share_create',
-      'mcp__soleur_platform__workspace_set_autonomous',
-      'mcp__soleur_platform__credential_vend'
-    ))
-    NOT VALID;
-  ALTER TABLE public.approval_request VALIDATE CONSTRAINT approval_request_tool_name_check;
 END $$;
+
+ALTER TABLE public.approval_request
+  ADD CONSTRAINT approval_request_tool_name_check
+  CHECK (tool_name IN (
+    'mcp__soleur_platform__email_send',
+    'mcp__soleur_platform__email_reply',
+    'mcp__soleur_platform__email_suppress',
+    'mcp__soleur_platform__github_push_branch',
+    'mcp__soleur_platform__create_pull_request',
+    'mcp__soleur_platform__github_trigger_workflow',
+    'mcp__soleur_platform__kb_share_create',
+    'mcp__soleur_platform__workspace_set_autonomous',
+    'mcp__soleur_platform__credential_vend'
+  ))
+  NOT VALID;
+ALTER TABLE public.approval_request VALIDATE CONSTRAINT approval_request_tool_name_check;

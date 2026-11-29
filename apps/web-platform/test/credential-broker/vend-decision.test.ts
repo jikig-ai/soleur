@@ -12,7 +12,7 @@ import { canonicalizeVendAction, computeActionHash } from "@/server/approval/can
 import { ApprovalServiceError, type ApprovalRow, type ConsumeResult, type LiveApproval } from "@/server/approval/service";
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import type { BrokerFlag } from "@/server/credential-broker/flag";
-import { VEND_CONSUME_SUBREASONS, VEND_REASONS, VEND_RPC_CODES, type VendReason } from "@/server/credential-broker/vend-audit-keys";
+import { safeVendFields, VEND_CONSUME_SUBREASONS, VEND_REASONS, VEND_RPC_CODES, type VendReason } from "@/server/credential-broker/vend-audit-keys";
 import { type VendBinding, type VendDeps, type VendRequest, decideVend } from "@/server/credential-broker/vend-decision";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -89,6 +89,8 @@ async function expectRefused(
   const a = d.audit.refused.mock.calls[0]?.[0];
   expect([a?.reason, a?.subreason, a?.approval_id]).toEqual([want.reason, want.subreason, want.approvalId]);
   expect(Boolean(a?.action_sha256)).toBe(want.approvalId !== undefined);
+  // What the decision emits survives the validator unchanged (the hash is cut): no reason or subreason is logged as `unknown`.
+  expect(safeVendFields(a)).toEqual({ ...a, ...(a?.action_sha256 ? { action_sha256: a.action_sha256.slice(0, 12) } : {}) });
   expect(d.audit.vended).not.toHaveBeenCalled();
   expect(d.consume).toHaveBeenCalledTimes(opts.consumes ?? 0);
   if (opts.rpcs !== true) expect(d.listLive).not.toHaveBeenCalled();
@@ -235,14 +237,18 @@ describe("refused before any approval read", () => {
     ["invalid-action", { fields: { ...PUSH, body: "x" } }],
     ["invalid-action", { fields: null }],
     ["invalid-action", { ...REST, fields: { ...(REST.fields as object), method: "GET" } }],
-    // The request line must be the approved action's (CLO L10): an approval of a POST is not spent on a DELETE.
-    ["invalid-action", { ...REST, method: "DELETE" }],
-    ["invalid-action", { ...REST, method: "post" }],
-    ["invalid-action", { method: "GET" }],
     ["invalid-action", { ...REST, fields: { ...(REST.fields as object), path: "/repos/evil/other/pulls" } }],
+    ["invalid-action", { ...REST, fields: { ...(REST.fields as object), query: "_method=DELETE" } }],
+    ["invalid-action", { ...REST, fields: { ...(REST.fields as object), query: "a=1;%5fmethod=DELETE" } }],
   ] as [VendReason, object][])("%s: %j", async (reason, over) => {
     await expectRefused(harness([row(), row({ id: id(10), action_sha256: hashOf(REST) })]), BINDING, { ...REQUEST, ...over } as VendRequest, { reason });
   });
+  it.each([{ ...REST, method: "DELETE" }, { ...REST, method: "post" }, { method: "GET" }] as object[])(
+    "invalid-action/method-mismatch: %j (CLO L10: an approval of a POST is not spent on a DELETE)",
+    async (over) => {
+      await expectRefused(harness([row(), row({ id: id(10), action_sha256: hashOf(REST) })]), BINDING, { ...REQUEST, ...over } as VendRequest, { reason: "invalid-action", subreason: "method-mismatch" });
+    },
+  );
   it("no hash key: approval-unavailable/key-unavailable", async () => {
     const d = harness([]);
     delete process.env.SENTRY_USERID_PEPPER;
@@ -318,6 +324,8 @@ describe("failures refuse, with no error text", () => {
     const d = harness([row()]);
     d.randomId.mockImplementation(() => { throw new Error(CANARY); });
     await expectRefused(d, BINDING, REQUEST, { reason: "internal" });
+    // What was already known still reaches the line.
+    expect(Object.keys(d.audit.refused.mock.calls[0]?.[0] ?? {}).sort()).toEqual(["class", "host", "method", "reason", "session", "source"]);
     expect(JSON.stringify(d.audit.refused.mock.calls)).not.toContain("canary");
     await expectRefused(harness([row()]), null as unknown as VendBinding, REQUEST, { reason: "internal" });
     await expectRefused(harness([row()]), BINDING, null as unknown as VendRequest, { reason: "internal" });
@@ -345,7 +353,7 @@ describe("shape", () => {
     expect(VEND_REASONS).toHaveLength(13);
     expect(VEND_REASONS).not.toContain("expired");
     expect(VEND_CONSUME_SUBREASONS).toHaveLength(11);
-    expect(VEND_RPC_CODES).toHaveLength(10);
+    expect(VEND_RPC_CODES).toHaveLength(18);
   });
   it("no request field can reach the audit: only ids, the host, the method and the class", async () => {
     const d = harness([]);

@@ -6,7 +6,7 @@
 --
 -- Invariants: exactly one CHECK on approval_request references tool_name (a second one would keep refusing the vend
 -- name or narrow the set); it is the named approval_request_tool_name_check; it is validated (not left NOT VALID);
--- its definition admits all nine names. That last row is a superset check on purpose: this file runs on every release, so
+-- its definition mentions all nine names. That last row is a superset check on purpose: this file runs on every release, so
 -- pinning exactly nine would block the release that adds a tenth name. Exactly nine is the up file's own text.
 
 SELECT 'approval_request_exactly_one_tool_name_check' AS check_name,

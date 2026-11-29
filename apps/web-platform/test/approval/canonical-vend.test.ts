@@ -215,6 +215,11 @@ describe("canonicalizeVendAction: refusals (ApprovalCanonicalError only)", () =>
     ["another case", "/repos/Example-Org/example-repo/pulls"],
     ["a dot-dot segment", "/repos/example-org/example-repo/../other/pulls"],
     ["a dot segment", "/repos/example-org/example-repo/./pulls"],
+    ["a dot-dot segment with a matrix parameter", "/repos/example-org/example-repo/..;x=1/other"],
+    ["a dot segment with a matrix parameter", "/repos/example-org/example-repo/.;/pulls"],
+    ["a dot-dot segment with an encoded matrix parameter", "/repos/example-org/example-repo/..%3Bx/other"],
+    ["an overlong dot (invalid UTF-8)", "/repos/example-org/example-repo/%C0%AE%C0%AE/other"],
+    ["a lone continuation byte", "/repos/example-org/example-repo/a%80b"],
     ["an encoded dot-dot", "/repos/example-org/example-repo/%2e%2e/other"],
     ["an encoded slash", "/repos/example-org/example-repo/a%2Fb"],
     ["a doubly encoded slash", "/repos/example-org/example-repo/a%252Fb"],
@@ -312,6 +317,9 @@ describe("computeActionHash over a vend action", () => {
       { ...good, fields: { ...good.fields, path: "/repos/evil/other/pulls" } },
       { ...good, v: 2 },
       { ...good, extra: 1 },
+      // zod reads inherited properties; the hashed text does not. Two such actions would share one hash.
+      { ...good, fields: Object.create(good.fields) },
+      { v: 1, tool: CREDENTIAL_VEND_TOOL, fields: Object.create({ ...good.fields, path: "/repos/acme/widgets/issues" }) },
     ]) {
       expectCode(() => hashOf(bad as unknown as VendCanonicalAction), "bad_hash_input");
     }
