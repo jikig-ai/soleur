@@ -7304,6 +7304,9 @@ if want_scripts; then
   # #12396: the parked-hold member step of secret-guards, EXECUTED under a stubbed gh (live label read, fail-closed rows,
   # the workflow run: block under the runner shell, mutation rows). Declared edge set, not always-on.
   run_suite "scripts/ci-parked-hold" bash scripts/ci-parked-hold.test.sh
+  # #13123: the kb-archive member step of guards-ruleset, EXECUTED over synthesized repositories and compared with the real
+  # hook (census parity, fail-closed and label arms, wiring pins, mutation rows). Declared edge set, not always-on.
+  run_suite "scripts/ci-kb-archive-gate" bash scripts/ci-kb-archive-gate.test.sh
   # #12429: the credential-free pre-flag counts helper, EXECUTED against a stubbed fetch (key validation, jq -e parse,
   # fail-closed rows, mutants). Declared edge set, not always-on.
   run_suite "scripts/legal-acceptance-counts" bash scripts/legal-acceptance-counts.test.sh

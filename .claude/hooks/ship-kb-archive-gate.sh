@@ -80,8 +80,9 @@
 #     <sha>:<pr-branch> && H=<sha> && gh pr merge 7 --squash
 #     --match-head-commit "$H"` is admitted while it merges a head the census
 #     never saw. It is the window `gh pr merge <N> --squash --auto` already
-#     has (and --auto merges a later head anyway); postmerge Phase 5.8 is the
-#     backstop that catches the landed result. No deny is added for it;
+#     has (and --auto merges a later head anyway); the `kb-archive` member
+#     step of the required `guards-ruleset` check judges the head that is
+#     actually queued (#13123). No deny is added for it;
 #   - admin hatch: settle-then-admin-merge.md's `gh pr merge <N> --squash
 #     --admin --match-head-commit "$SHA"` is admitted by rule (i). Its
 #     `--admin` reach is gated by admin-merge-ready.sh exiting 0 immediately
@@ -167,10 +168,17 @@ SCAN=$(strip_command_bodies "$CMD")
 # — the body now fires and denies; only a definition's `f` invocation
 # slips, unprovable without executing the shell), UI merges, and the
 # Monitor matcher (the whole merge-gate family is unbound there) — none
-# fire; postmerge Phase 5.8 is the net. The census reads the head at
-# invoke time but `--auto` merges the queue-time head — a post-arm push
-# of live-path artifacts slips every gate in this family; Phase 5.8
-# catches the landed result. The census is always against
+# fire; the server-side control is the `kb-archive` member step of the
+# required `guards-ruleset` check (scripts/ci-kb-archive-gate.sh, #13123),
+# which reads the diff and not the command. SOLEUR_SKIP_KB_ARCHIVE_GATE=1
+# does NOT bypass that check; its only hatch is the live PR label
+# `kb-archive-exempt`. Residuals of both arms (a bypass actor's raw
+# `--admin`, a PR that edits the check itself, a label added after the
+# queue build, this hook's missing `--ignore-submodules=none` and its
+# short `origin/main` ref): ADR-032 addendum 2026-11-29. The census reads
+# the head at invoke time but `--auto` merges the queue-time head — a
+# post-arm push of live-path artifacts slips every gate in this family,
+# and the `merge_group` run judges it. The census is always against
 # `merge-base(origin/main, head)`: a `gh pr merge <N>` whose PR targets
 # a stacked feature branch rather than main inherits the parent branch's
 # live-path rows into the deny — fail-closed (the hatch covers), because

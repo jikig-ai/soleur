@@ -2,7 +2,7 @@
 # group=light
 # generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
 # default-weight-ms=1539
-# generated-at=2026-11-28T16:33:17Z
+# generated-at=2026-11-29T00:54:23Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=d8179c4f4c389f9b127336b4cfec95e3c6ae7c68bd15595190cb508650edfd52
 .claude/hooks/agent-token-tee.test.sh	6648	measured
@@ -402,6 +402,7 @@ scripts/check-web-host-escrow-config	182668	measured
 scripts/ci-demand-census	19764	measured
 scripts/ci-deploy-sentry-post-fail-6475	129	measured
 scripts/ci-draft-light	111420	measured
+scripts/ci-kb-archive-gate	1539	floor
 scripts/ci-leg-balance-9232	4479	measured
 scripts/ci-oracle-lane	28977	measured
 scripts/ci-oracle-review	806	measured

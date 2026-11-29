@@ -3,7 +3,7 @@
 # generated-from-run=incremental
 # generated-from-runs=incremental
 # default-weight-ms=1539
-# generated-at=2026-11-28T22:36:20Z
+# generated-at=2026-11-29T00:54:23Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
 # runner: scripts/test-all.sh `_shard_selects` (untabled labels hash-fallback)
@@ -404,6 +404,7 @@ scripts/check-web-host-escrow-config	5
 scripts/ci-demand-census	9
 scripts/ci-deploy-sentry-post-fail-6475	6
 scripts/ci-draft-light	6
+scripts/ci-kb-archive-gate	12
 scripts/ci-leg-balance-9232	8
 scripts/ci-oracle-lane	4
 scripts/ci-oracle-review	5
