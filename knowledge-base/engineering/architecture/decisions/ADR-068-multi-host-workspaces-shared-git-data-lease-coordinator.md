@@ -1672,12 +1672,12 @@ This addendum supersedes the default in the 2026-11-08 addendum and the gating i
   pool on the Soleur account (live state unverified until the pre-dispatch listing), and the first one is created drained,
   so the default that follows live is 0. This is not the option rejected on 2026-11-08 (default 0 against a live weight of
   1): after the create, tree and pool agree at 0, and an untargeted apply fails safe as to web-2's weight. It is not safe
-  otherwise: before the dispatch it would create the four addresses outside every grader, so a break-glass full apply aborts
-  on them. A serve ends with a PR that sets the default back to 1; until that PR lands, drift proposes `1 -> 0`.
-- **Weight 0 is not a wall (CTO ruling D1, 2026-11-29).** Cloudflare documents weight 0 as no pool traffic. Two paths are
-  not documented for it, both unverified: zero-downtime failover retries one request on 521, 522, 523, 525 or 526 to "another
-  healthy endpoint in the pool" without mentioning weight, and an all-unhealthy or cold pool falls back (B1) to this same
-  pool. So no record claims that every request lands on web-1; a request on web-2 can leave a sole-copy workspace there.
+  otherwise: before the dispatch it would create the four addresses outside every grader, so the rule for any
+  local full-root run is to read its plan first and stop on them (runbook "Pre-step for any local full-root run"). A serve ends with a PR that sets the default back to 1; until that PR lands, drift proposes `1 -> 0`.
+- **Weight 0 is not a wall (CTO ruling D1, 2026-11-29).** Cloudflare documents weight 0 as no pool traffic. Three paths are
+  not documented for it, all unverified: zero-downtime failover retries one request on 521, 522, 523, 525 or 526 to "another
+  healthy endpoint in the pool" without mentioning weight; a pool whose only healthy origin is the weight-0 one (web-1 down,
+  web-2 healthy); and an all-unhealthy or cold pool, which falls back (B1) to this same pool. So no record claims that every request lands on web-1; a request on web-2 can leave a sole-copy workspace there.
   web-2 stays a weight-0 origin. Exposure starts at the dispatch, not at the merge. The controls are a `new-sessions-paused`
   window from before the create until one web-1 release has been sampled with no web-2 answer, and a disable of the load
   balancer otherwise. One release is weak evidence, and a sustained web-1 outage stays a residual: that page means disable

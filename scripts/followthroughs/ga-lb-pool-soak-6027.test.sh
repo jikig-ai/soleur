@@ -249,6 +249,8 @@ edit pools '.result += [.result[1] | .id = "def456"]'
 row "two pools named web-1 are TRANSIENT, naming that cause" 3 "2 pools are named web-1" 1
 edit pools '.result = [.result[0]]'
 row "no pool named web-1 is TRANSIENT, naming that cause" 3 "0 pools are named web-1" 1
+edit pools '.result += [.result[1] | .name = "web-10" | .id = "def456"]'
+row "a pool whose name only starts with the selected one is not a second pool" 0 "[PASS]" 5
 edit pools '.result[1].id = "abc/../x"'
 row "an off-shape pool id is TRANSIENT, not interpolated" 3 "pool id unresolvable" 1
 
@@ -282,8 +284,13 @@ row "an empty pop_health is TRANSIENT" 3 "0 distinct origin" 3
 edit health '.result.pop_health.P2.origins[1]["192.0.2.2"].healthy = false'
 row "one unhealthy record in one PoP is FAIL" 1 "[FAIL] 1 origin record(s) unhealthy" 5
 
+edit health 'del(.result.pop_health.P2.origins[1]["192.0.2.2"].healthy)'
+row "a record with no healthy key is FAIL, not healthy" 1 "[FAIL] 1 origin record(s) unhealthy" 5
+
 # the edge
 good
+row "edge 302 is FAIL" 1 "[FAIL] app.soleur.ai/health -> 302" 5 EDGE_CODE=302
+row "edge 404 is FAIL" 1 "[FAIL] app.soleur.ai/health -> 404" 5 EDGE_CODE=404
 row "edge 500 is FAIL" 1 "[FAIL] app.soleur.ai/health -> 500" 5 EDGE_CODE=500
 row "edge 000 (transport) is TRANSIENT" 3 "curl code 000" 4 EDGE_CODE=000
 
@@ -305,6 +312,19 @@ row "an unparseable started_at is TRANSIENT" 3 "incident window unparseable" 5
 edit incidents '.pagination.next = "https://uptime.betterstack.com/api/v2/incidents?per_page=50&page=2"'
 put incidents2 '{data:[{attributes:{started_at:"2026-12-01T10:00:00Z",resolved_at:null}}],pagination:{next:null}}'
 row "an incident on the second page is FAIL" 1 "[FAIL] 1 Better Stack incident" 6
+incident '{started_at:"2026-12-01T10:00:00Z",resolved_at:null}'
+out="$(jq '.pagination.next = "https://uptime.betterstack.com/api/v2/incidents?per_page=50&page=2"' "$R/incidents.json")" && printf '%s\n' "$out" > "$R/incidents.json"
+put incidents2 '{data:[],pagination:{next:null}}'
+row "an incident on the first page survives an empty second page" 1 "[FAIL] 1 Better Stack incident" 6
+edit incidents '.pagination.next = "https://uptime.betterstack.com/api/v2/incidents?per_page=50&page=2"'
+put incidents2 '{data:[],pagination:{next:"https://uptime.betterstack.com/api/v2/incidents?per_page=50&page=2"}}'
+row "a page loop stops at 20 pages, TRANSIENT" 3 "exceeded 20 pages" 24
+incident '{started_at:"2026-11-29T00:00:00Z",resolved_at:"2026-11-29T00:00:00Z"}'
+row "an incident at the window's first second is FAIL" 1 "[FAIL] 1 Better Stack incident" 5
+incident '{started_at:"2026-12-06T00:00:00+00:00",resolved_at:null}'
+row "an incident at the window's last second (+00:00 form) is FAIL" 1 "[FAIL] 1 Better Stack incident" 5
+incident '{started_at:"2026-11-28T23:00:00Z",resolved_at:"2026-11-29T00:00:00Z"}'
+row "an earlier incident resolved at the window's first second passes" 0 "[PASS]" 5
 edit incidents '.pagination.next = "https://uptime.betterstack.com.example/api/v2/incidents?page=2"'
 row "an off-host pagination link is TRANSIENT, not followed" 3 "refusing off-host" 5
 edit incidents '.pagination = "x"'
@@ -322,6 +342,14 @@ row "edge 500, then unreadable incidents, is FAIL" 1 "incidents read did not ans
 row "unreadable incidents alone are TRANSIENT" 3 "incidents read did not answer" 5
 good
 
+# the credentials
+good
+row "an unset Better Stack token is TRANSIENT, no call" 3 "BETTERSTACK_API_TOKEN unset/bad shape" 0 BETTERSTACK_API_TOKEN=
+row "a Better Stack token with a quote is TRANSIENT, no call" 3 "BETTERSTACK_API_TOKEN unset/bad shape" 0 'BETTERSTACK_API_TOKEN=a"b'
+row "an unset Cloudflare token is TRANSIENT, no call" 3 "CF_API_TOKEN" 0 CF_API_TOKEN=
+row "a Cloudflare token with a quote is TRANSIENT, no call" 3 "CF_API_TOKEN" 0 'CF_API_TOKEN=a"b'
+row "xtrace with a live credential is refused" 78 "refusing to run under xtrace" 0 SHELLOPTS=xtrace
+
 # the flag gate is still first among the call-free gates
 flag false
 row "Load Balancing gated off is NOT YET, no call" 2 "gated off" 0
@@ -329,7 +357,7 @@ flag true
 row "the compliant row still passes after every mutation above was restored" 0 "[PASS]" 5
 
 # ── anti-vacuity: the floor and the identity are reported here, not through pass()/fail() ──
-MIN_CASES=66
+MIN_CASES=80
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'ga-lb-pool-soak-6027: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1

@@ -75,7 +75,9 @@ Mechanics, all required:
    `registry_volume_size` unchanged; no run is queued or active in `terraform-apply-web-platform-host`. After the merge
    the dispatcher run must log `deliver=false`. Read at plan time: `19bd251d05` to `8f894f3e10` no diff.
 
-Early-merge recovery: a revert PR before any dispatch is safe, because nothing was created (CTO D10).
+Early-merge recovery: before any dispatch nothing was created, so a revert PR destroys nothing (CTO D10). It touches the same
+root, so one of its commits needs `[skip-web-platform-apply]` alone on a body line too, it starts another release, and the
+owner of #12931 is told first.
 
 No `cf-lb-overlay.yml` dispatch happens before the hold lifts either: it applies the same root, and step 6's invariant
 is "no apply of this root".
@@ -156,18 +158,21 @@ monitor makes `app.soleur.ai` answer 5xx for every user, or places a chat turn o
 (#12910).
 
 **If this leaks, the user's data is exposed via:** no new exposure. Traffic already terminates at Cloudflare and dials the
-same origin over `strict` TLS. The one new reachability is a request placed on web-2. It holds no workspace data today, so
-the failure is not a disclosure, but it is more than a stopped turn: `provisionWorkspace` (the auth callback and
-`/api/workspace`) and `POST /api/repo/setup` write a workspace on the host that answers, with no host guard, so web-2 can end
-up holding a sole-copy tree while `repo_status` reads `ready` for every host.
+same origin over `strict` TLS. The one new reachability is a request placed on web-2. What its
+volume holds is unmeasured (it served in November, #13173; the LUKS check is #13159), so a stale tree is possible, and the
+failure is more than a stopped turn. `provisionWorkspace` (the auth callback and `/api/workspace`) and `POST /api/repo/setup`
+write a workspace on the host that answers, with no host guard, so web-2 can end up holding a sole-copy tree while
+`workspace_status` (and, after setup, `repo_status`) reads `ready` for every host. `POST /api/account/delete` and
+`POST /api/repo/disconnect` delete on the host that answers and read an absent tree as done, so on web-2 they can report success
+while web-1 keeps the tree.
 
 **Brand-survival threshold:** single-user incident
 
 Controls: web-2 weight 0 in the default, the dispatch `-var` and the grader; B1 fallback to the same pool; the retained
 A record; the 90-sample continuity check; the reviewer-gated environment; the
 abort lever is a disable of the LB (seconds, A record serves); and the `new-sessions-paused` window of the runbook, which
-gates chat, repo setup and repo create, but not the auth callback, `/api/workspace`, live sessions or a fail-open flag read
-(CTO D8).
+gates chat, repo setup and repo create, but not the auth callback, `/api/workspace`, account deletion, repo disconnect, live
+sessions or a fail-open flag read (CTO D8). A message refused in the window is not persisted.
 
 Residuals, stated (CPO):
 
@@ -305,6 +310,9 @@ Tests first in each phase (`cq-write-failing-tests-before`).
 
 Recorded here so the runbook section can carry it. Nothing below is executed by this pipeline.
 
+Where this list and the runbook section differ, the runbook wins: it adds the #13173 legal hold, the four readback checks, the
+quiet window, the release check and the re-dispatch rule.
+
 1. Agent, read-only: hold lifted and both run ids cited; the main-branch `cf-lb-overlay.yml` and `variables.tf` carry the
    merged form.
 2. `Operator-authorizes:` widen `CF_API_TOKEN` (new account) with Zone `Load Balancers: Edit` and Account
@@ -314,8 +322,9 @@ Recorded here so the runbook section can carry it. Nothing below is executed by 
    show `Edit` on the token id that `tokens/verify` reports for the Doppler value. No write probe. If the readback is not
    available, do not dispatch. The default token is kept over an aliased one (CTO R5); ADR-329 records the exception to
    ADR-130 and the account-level escalation. The scope ledger and ADR-130 note follow the actual widen.
-3. Agent, read-only: list monitors, pools and load balancers on the new account and zone. Any existing one is a stop.
-   Repeat this listing before every re-dispatch; a tainted or orphaned object is a stop and a CTO ruling. Both hosts logged `origin-tls: listening` since their last start (web-2 was replaced 2026-11-29). #13159 is not a
+3. Agent, read-only: list monitors, pools and load balancers on the new account and zone. Any existing one is a stop
+   on the first run; before a re-dispatch the runbook's rule applies (objects held in state are expected; a tainted or orphaned
+   one is a stop and a CTO ruling). Both hosts logged `origin-tls: listening` since their last start (web-2 was replaced 2026-11-29). #13159 is not a
    condition for the drained create; it is one for serving.
 4. `Operator-authorizes:`
    `gh workflow run cf-lb-overlay.yml --ref main -f arm=ga-overlay -f confirm=APPLY-GA-LB-OVERLAY -f reason='#12983 create the drained GA LB'`,
@@ -344,7 +353,7 @@ resource type, provider or variable. Four existing resources go from `count = 0`
 
 ### Apply path
 
-Dispatch-only, create-only: `cf-lb-overlay.yml` `ga-overlay` then `ga-pool-update mode=drain`, both on the
+Dispatch-only: `cf-lb-overlay.yml` `ga-overlay` then `ga-pool-update mode=drain`, both on the
 reviewer-gated `web-platform-infra-apply` environment. Expected downtime none (overlay add, A record retained). Blast
 radius: ingress for `app.soleur.ai`. Never the routine apply, never a laptop apply.
 

@@ -575,6 +575,7 @@ jobs:
           doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -no-color -input=false -auto-approve tfplan 2>&1 | tf_redact_random_ids
       - name: Post-apply continuity check on app.soleur.ai
+        id: continuity
         run: |
           set -euo pipefail
           bad=0
@@ -594,55 +595,62 @@ jobs:
           fi
           echo "app.soleur.ai served 200 throughout the overlay apply — gapless observed."
       - name: Post-create pool-health assertion (BOTH origins healthy)
+        # Also after a red continuity check: that is when the pool's health matters most. The job stays red either way.
+        if: success() || (failure() && steps.continuity.outcome == 'failure')
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
           DOPPLER_PROJECT: soleur
           DOPPLER_CONFIG: prd_terraform
         run: |
           set -euo pipefail
-          # The monitor needs one 60s interval + consecutive_up to republish. Poll the
-          # pool-health endpoint every 15s against a ~5min deadline (well inside this
-          # job's timeout-minutes:20) rather than a fixed sleep 70 that grades whatever
-          # the edge happens to report at second 70.
-          # The bearer rides curl's stdin --config channel, never argv (Rule E); the
-          # double-quoted `bash -c` script escapes the CF_* expansions so they resolve
-          # inside the doppler-run child, while ${POOL_ID} expands here.
-          POOL_ID=$(doppler run --preserve-env -p soleur -c prd_terraform -- bash -c "
-            curl --disable --noproxy '*' -s --max-time 10 \
-              \"https://api.cloudflare.com/client/v4/accounts/\${CF_ACCOUNT_ID}/load_balancers/pools\" \
-              --config - < <(printf 'header = \"Authorization: Bearer %s\"\n' \"\${CF_API_TOKEN}\") \
-              | jq -r '.result[] | select(.name==\"web-1\") | .id'")
-          # Re-interpolated into the health URL below — pin the id shape first.
-          [[ "$POOL_ID" =~ ^[0-9a-f]+$ ]] || { echo "::error::web-1 pool id unresolvable or off-shape ('${POOL_ID}') — refusing to re-interpolate it into the health URL."; exit 1; }
-          HEALTH_JSON=""; ORIGINS=0; HEALTH=""
+          # A cold pool is normal: the monitor needs one 60s interval + consecutive_up to report, so poll every 15s, 20
+          # times. The load balancer exists by now, so a failed read is retried, never fatal, and every red text says what
+          # to do instead of a re-dispatch. The bearer rides curl's stdin --config channel, never argv (Rule E); the CF_*
+          # expansions resolve inside the doppler-run child, ${POOL_ID} expands here. env -u: a secret of a bash startup
+          # name must not run before the script.
+          POOL_ID=""; HEALTH_JSON=""; ORIGINS=0; HEALTH=""
           for i in $(seq 1 20); do
-            HEALTH_JSON=$(doppler run --preserve-env -p soleur -c prd_terraform -- bash -c "
-              curl --disable --noproxy '*' -s --max-time 10 \
-                \"https://api.cloudflare.com/client/v4/accounts/\${CF_ACCOUNT_ID}/load_balancers/pools/${POOL_ID}/health\" \
-                --config - < <(printf 'header = \"Authorization: Bearer %s\"\n' \"\${CF_API_TOKEN}\")" || true)
-            ORIGINS=$(printf '%s' "$HEALTH_JSON" | jq -r '[.result.pop_health[].origins[] | keys[]] | unique | length' 2>/dev/null || printf '0')
-            HEALTH=$(printf '%s' "$HEALTH_JSON" | jq -r '[.result.pop_health[].origins[][] | .healthy] | unique | join(",")' 2>/dev/null || true)
-            [[ "$ORIGINS" =~ ^[0-9]+$ ]] || ORIGINS=0
-            if [[ "$ORIGINS" -ge 2 && "$HEALTH" == "true" ]]; then
-              echo "pool-health green after ~$((i * 15))s (${ORIGINS} distinct origin(s))"
-              break
+            if [[ ! "$POOL_ID" =~ ^[0-9a-f]+$ ]]; then
+              POOL_ID=$(doppler run --preserve-env -p soleur -c prd_terraform -- env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 bash -c "
+                curl --disable --noproxy '*' -s --max-time 10 \
+                  \"https://api.cloudflare.com/client/v4/accounts/\${CF_ACCOUNT_ID}/load_balancers/pools\" \
+                  --config - < <(printf 'header = \"Authorization: Bearer %s\"\n' \"\${CF_API_TOKEN}\") \
+                  | jq -r '.result[] | select(.name==\"web-1\") | .id'" || true)
+            fi
+            # Re-interpolated into the health URL below, so the id shape is pinned first.
+            if [[ "$POOL_ID" =~ ^[0-9a-f]+$ ]]; then
+              HEALTH_JSON=$(doppler run --preserve-env -p soleur -c prd_terraform -- env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 bash -c "
+                curl --disable --noproxy '*' -s --max-time 10 \
+                  \"https://api.cloudflare.com/client/v4/accounts/\${CF_ACCOUNT_ID}/load_balancers/pools/${POOL_ID}/health\" \
+                  --config - < <(printf 'header = \"Authorization: Bearer %s\"\n' \"\${CF_API_TOKEN}\")" || true)
+              ORIGINS=$(printf '%s' "$HEALTH_JSON" | jq -r '[.result.pop_health[].origins[] | keys[]] | unique | length' 2>/dev/null || printf '0')
+              HEALTH=$(printf '%s' "$HEALTH_JSON" | jq -r '[.result.pop_health[].origins[][] | .healthy] | unique | join(",")' 2>/dev/null || true)
+              [[ "$ORIGINS" =~ ^[0-9]+$ ]] || ORIGINS=0
+              if [[ "$ORIGINS" -ge 2 && "$HEALTH" == "true" ]]; then
+                echo "pool-health green on poll ${i} (${ORIGINS} distinct origin(s))"
+                break
+              fi
             fi
             sleep 15
           done
           {
             echo "### GA overlay post-create pool health"
-            echo "- Pool: ${POOL_ID}"
+            echo "- Pool: ${POOL_ID:-unread}"
             echo "- Distinct origins seen: ${ORIGINS}"
             echo "- Origin health verdicts: ${HEALTH:-none}"
           } >> "$GITHUB_STEP_SUMMARY"
+          NEXT="The load balancer IS live. Do NOT re-dispatch ga-overlay: the owner disables the load balancer (runbook cf-lb-a-record-gaplessness-verify.md), or ga-pool-update mode=drain creates the health policy"
+          if [[ ! "$POOL_ID" =~ ^[0-9a-f]+$ ]]; then
+            echo "::error::the id of the one pool named web-1 could not be read in 20 polls, so its health is ungraded. ${NEXT} while the read is investigated."
+            exit 1
+          fi
           # An EMPTY or one-origin pop_health is not a verdict - grade it as an instrument failure, never as healthy.
-          # The load balancer exists by now, so every red text says what to do instead of a re-dispatch.
           if [[ "$ORIGINS" -lt 2 ]]; then
-            echo "::error::pop_health carried ${ORIGINS} distinct origin(s) across the ~5min poll, fewer than the 2 required (web-1 and web-2). The load balancer IS live and its health is ungraded. Do NOT re-dispatch ga-overlay: the owner disables the load balancer (runbook cf-lb-a-record-gaplessness-verify.md), or ga-pool-update mode=drain creates the health policy while the read is investigated."
+            echo "::error::pop_health carried ${ORIGINS} distinct origin(s) in the last poll, fewer than the 2 required (web-1 and web-2), so the health is ungraded. ${NEXT} while the read is investigated."
             exit 1
           fi
           if [[ "$HEALTH" != "true" ]]; then
-            echo "::error::pool-health reports unhealthy origin(s) (${HEALTH}) across the ~5min poll. The load balancer IS live. Do NOT re-dispatch ga-overlay: the owner disables the load balancer (runbook cf-lb-a-record-gaplessness-verify.md), or ga-pool-update mode=drain creates the health policy if only the drained web-2 is down."
+            echo "::error::pool-health reports unhealthy origin(s) (${HEALTH}) after 20 polls. ${NEXT} if only the drained web-2 is down."
             exit 1
           fi
           echo "Pool reports BOTH origins healthy after the create."

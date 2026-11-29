@@ -223,7 +223,7 @@ page=0
 : > "$WORK/incidents.ndjson"
 while [[ -n "$url" ]]; do
   page=$((page + 1))
-  [[ "$page" -le 50 ]] || transient "incidents pagination exceeded 50 pages"
+  [[ "$page" -le 20 ]] || transient "incidents pagination exceeded 20 pages"   # keeps the worst case under the sweeper's 300 s cap
   case "$url" in
     "https://${UPTIME_HOST}/"*) ;;
     *) transient "refusing off-host pagination.next" ;;

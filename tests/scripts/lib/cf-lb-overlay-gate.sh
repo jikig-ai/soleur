@@ -250,13 +250,18 @@ _cf_lb_hcl_block() {
     }' "$1"
 }
 
-# _cf_lb_gate_ga_hcl <cloudflare-lb.tf>: the source text ga-overlay plans from. An override file or a .tf.json beside it
-# could replace an attribute without touching the block, so either one refuses.
+# _cf_lb_gate_ga_hcl <cloudflare-lb.tf>: the source text ga-overlay plans from. A block comment or a heredoc could hold a
+# copy of the reviewed block that Terraform never reads, so the file may contain neither; with the block live, a second
+# declaration anywhere is a Terraform error. An override file or a .tf.json beside it could replace an attribute without
+# touching the block, so either one refuses.
 _cf_lb_gate_ga_hcl() {
   local tf="$1" dir f mon
   dir="$(dirname "$tf")"
   if [[ ! -f "$tf" || ! -r "$tf" ]]; then
     echo "cannot read ${tf}"; return 1
+  fi
+  if grep -qE '/\*|<<' "$tf"; then
+    echo "${tf} holds a block comment or a heredoc, so its text cannot be pinned"; return 1
   fi
   for f in "$dir"/override.tf "$dir"/*_override.tf "$dir"/*.tf.json; do
     if [[ -e "$f" ]]; then echo "${f} could override the load balancer"; return 1; fi
@@ -290,7 +295,8 @@ _cf_lb_gate_ga_hcl() {
 #               and references to a create may be unknown.
 #   CONFIG      .configuration: the default provider, no provisioner, the count and every reference exactly as reviewed;
 #               and the HCL text itself (_cf_lb_gate_ga_hcl), which is what rules out a literal beside the pool id.
-# Values are read with has()/== on the raw value, never `//` on a boolean (it turns false into the default).
+# The CLOSED comparison reads raw values. _CF_LB_MON_PROJ, shared with ga-monitor-https, does use `// false`, so an absent
+# allow_insecure is refused by CLOSED, not by it.
 cf_lb_gate_ga() {
   local plan_json="$1" tf="${2:-}" out
   plan_gate_assert_readable "cf_lb_gate_ga" "$plan_json" || return 1
@@ -302,7 +308,7 @@ cf_lb_gate_ga() {
   }
   out=$(jq -r --argjson mon_shape "$_CF_LB_MON_HTTPS" --argjson want "$_CF_LB_GA_WANT" --arg acct "$_CF_LB_ACCOUNT_ID" --arg zone "$_CF_LB_ZONE_ID" '
     def stripped: with_entries(select(.value != null and .value != "" and .value != [] and .value != {}));
-    # one after-state against its closed shape: a violation line naming the first keys that differ, or nothing
+    # one after-state against its closed shape: a violation line naming the keys that differ, or nothing
     def closed($name; $c; $drop; $w):
       (($c.after // {}) | stripped | del(.description, .id, .created_on, .modified_on) | with_entries(select(.key | IN($drop[]) | not))
         | if $c.actions != ["create"] and .follow_redirects == false then del(.follow_redirects) else . end) as $got
@@ -363,7 +369,7 @@ cf_lb_gate_ga() {
       elif ($creates | length) == 0 then "zero GA creates - a plan that grades nothing approves nothing"
       elif ($mons | map(.address)) != [$mon_a] or ($pools | map(.address)) != [$pool_a] or ($lbs | map(.address)) != [$lb_a]
         then "the plan must hold exactly 1 entry each at \($mon_a), \($pool_a) and \($lb_a), got \([$mons[], $pools[], $lbs[]] | map(.address) | join(", "))"
-      elif any($mons[0], $pools[0], $lbs[0]; plain | not) then "an LB entry carries a state move, import or deposed marker"
+      elif any($all[]; plain | not) then "an entry carries a state move, import or deposed marker (\([$all[] | select(plain | not) | .address // "<no address>"] | join(", ")))"
       elif ($lbs[0].change.actions != ["create"]) or any($mons[0], $pools[0]; .change.actions | IN(["create"], ["no-op"], ["update"]) | not)
         then "the LB is not a create, or the monitor or pool is neither a create nor a plain no-op"
       elif $ip1 == "" or $ip2 == "" then "cannot read both web hosts ipv4_address from the plan no-op server entries (web-1=\($ip1) web-2=\($ip2)) - the origins are unprovable"
@@ -531,7 +537,8 @@ cf_lb_gate_ga_monitor_https() {
 # a clear message marks the degraded grade.
 #
 # Resource after-state pins refuse only EXPLICIT bad values (absent/unknown keys
-# are OK): lb.app enabled==false / session_affinity!="none" (ADR-068 correction
+# are OK, except on an LB update, the pool's monitor and the pool attributes of
+# _CF_LB_GA_WANT, below): lb.app enabled==false / session_affinity!="none" (ADR-068 correction
 # (b.3): an affinity cookie overrides weight 0) / default_pool_ids present-empty
 # or carrying any id != the plan-resolved web_1 pool id / fallback_pool_id
 # present-and-!= that same id (a literal foreign pool id is a repoint the address
@@ -687,7 +694,7 @@ _cf_lb_gate_ga_pool_update_graded() {
       fi
     fi
   fi
-  # Attribute pins — refuse only on EXPLICIT bad values (absent/unknown keys OK).
+  # Attribute pins — refuse only on EXPLICIT bad values (absent/unknown keys OK, with the exceptions named above).
   # lb.app's after is graded from whichever plan entry carries it (update OR
   # converged no-op): a drifted LB shape fails the arm even when the plan does not
   # touch the LB.
@@ -770,6 +777,23 @@ _cf_lb_gate_ga_pool_update_graded() {
          else empty end] | .[0] // ""' "$plan_json") || pool_monitor_bad="ungradable"
   if [[ -n "$pool_monitor_bad" ]]; then
     echo "::error::ga-pool-update gate: pool after.monitor is not this plan's monitor (${pool_monitor_bad}). NOTHING applied."
+    return 1
+  fi
+  # A pool UPDATE writes the whole pool. Its after-state is the configuration's (every attribute graded here is set in
+  # cloudflare-lb.tf or is not computed), so a present value that differs from the reviewed one, an unknown one, or an
+  # attribute the reviewed shape does not have is refused. An absent key stays OK.
+  local pool_attr_bad
+  pool_attr_bad=$(jq -r --argjson want "$_CF_LB_GA_WANT" --arg acct "$_CF_LB_ACCOUNT_ID" '($want.pool + {account_id: $acct}) as $w
+    | [.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1[0]" and .change.actions == ["update"]) | .change
+       | ((.after // {}) | to_entries[] | select(.value != null and .value != "" and .value != [])
+          | select(.key | IN("id", "created_on", "modified_on", "description", "monitor", "origins", "enabled") | not)
+          | select(.value != $w[.key]) | .key),
+         ((.after.origins // [])[] | to_entries[] | select(.value != null and .value != "" and .value != [])
+          | select(.key | IN("name", "address", "weight", "enabled") | not) | "origins.\(.key)"),
+         ((.after_unknown // {}) | paths(. == true) | select(.[0] | IN("id", "created_on", "modified_on", "monitor") | not) | map(tostring) | join(".") | "unknown \(.)")]
+    | unique | join(", ")' "$plan_json") || pool_attr_bad="ungradable"
+  if [[ -n "$pool_attr_bad" ]]; then
+    echo "::error::ga-pool-update gate: the pool update does not leave the reviewed shape (${pool_attr_bad}). NOTHING applied."
     return 1
   fi
   pol_enabled=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_notification_policy.web_lb_health[0]" and (.change.actions == ["create"] or .change.actions == ["update"])) | (.change.after | if has("enabled") then (.enabled | tostring) else "absent" end)] | .[0] // "absent"' "$plan_json")

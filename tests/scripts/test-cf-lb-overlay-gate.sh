@@ -23,6 +23,16 @@ checks=0
 
 source "$LIB"
 
+# must_fail <helper...>: a row helper given a false expectation must set fail; a neutered one aborts the suite.
+must_fail() {
+  local mf_checks=$checks mf_prior=$fail
+  fail=0
+  "$@" >/dev/null 2>&1
+  if [[ "$fail" -ne 1 ]]; then printf '[FATAL] INSTRUMENT BROKEN: %s did not fail on a false expectation\n' "$1"; exit 1; fi
+  fail=$mf_prior
+  checks=$mf_checks
+}
+
 mk() { printf '%s' "$2" > "$TMP/$1.json"; }
 
 REC_NOOP='{"address":"cloudflare_record.lb_staging","change":{"actions":["no-op"]}}'
@@ -180,6 +190,10 @@ ga_row "unindexed LB create refused" "$GA_BASE" '(L).address |= sub("\\[0\\]$";"
 ga_row "unindexed no-op pool refused" "$GA_PART" '(P).address |= sub("\\[0\\]$";"")' 1 "$G_ONE"
 ga_row "a second pool create at [1] refused" "$GA_BASE" 'add((P) | .address="cloudflare_load_balancer_pool.web_1[1]")' 1 "$G_SET"
 ga_row "a second pool no-op at [1] refused" "$GA_PART" 'add((P) | .address="cloudflare_load_balancer_pool.web_1[1]")' 1 "$G_ONE"
+for ga_e in '.change.importing={id:"x"}' '.previous_address="a.b"' '.deposed="abc"'; do
+  ga_row "a no-op server entry with ${ga_e%%=*} refused (its address binds the origins)" "$GA_BASE" "(H2)${ga_e}" 1 "state move, import or deposed"
+  ga_row "a no-op record with ${ga_e%%=*} refused" "$GA_BASE" "add({address:\"cloudflare_record.app\",change:{actions:[\"no-op\"]}} | ${ga_e})" 1 "state move, import or deposed marker (cloudflare_record.app)"
+done
 ga_row "a foreign no-op pool refused" "$GA_BASE" 'add({address:"cloudflare_load_balancer_pool.other",change:{actions:["no-op"],after:{}}})' 1 "$G_ONE"
 ga_row "no pool entry at all refused" "$GA_PART" 'del(P)' 1 "$G_ONE"
 ga_row "no monitor entry at all refused" "$GA_PART" 'del(M)' 1 "$G_ONE"
@@ -288,6 +302,8 @@ ga_row "for_each beside the count refused" "$GA_BASE" '(CM).for_each_expression=
 for ga_c in "CM account_id" "CP account_id" "CP monitor" "CL zone_id" "CL default_pool_ids" "CL fallback_pool_id"; do
   ga_row "configuration ${ga_c} from elsewhere refused" "$GA_BASE" "(${ga_c% *}).expressions.${ga_c#* }.references += [\"data.x.y\"]" 1 ".${ga_c#* } is not the reviewed reference"
 done
+ga_row "a constant in place of a reference refused" "$GA_BASE" '(CL).expressions.fallback_pool_id={constant_value:"ffff"}' 1 ".fallback_pool_id is not the reviewed reference"
+ga_row "a missing reference refused" "$GA_BASE" 'del((CP).expressions.monitor)' 1 ".monitor is not the reviewed reference"
 # HCL: the text ga-overlay plans from
 ga_hcl_row() { # <label> <old> <new> <want rc> <needle>; one edit of cloudflare-lb.tf in its own directory
   local d="$TMP/ga-hcl" out rc=0
@@ -307,6 +323,13 @@ ga_hcl_row "an added LB attribute refused" "$GA_DPI" "$GA_DPI
   ttl = 30" 1 "$G_HCL"
 ga_hcl_row "the LB block renamed away refused" 'resource "cloudflare_load_balancer" "app" {' 'resource "cloudflare_load_balancer" "app2" {' 1 "$G_HCL"
 ga_hcl_row "a computed pool monitor refused" '  monitor = cloudflare_load_balancer_monitor.web[0].id' '  monitor = split(",", "ffff,${cloudflare_load_balancer_monitor.web[0].id}")[0]' 1 "the pool's monitor line"
+G_DECOY="holds a block comment or a heredoc"
+GA_LBH='resource "cloudflare_load_balancer" "app" {'
+ga_hcl_row "the reviewed block inside a block comment refused" "$GA_LBH" "/*
+$GA_LBH" 1 "$G_DECOY"
+ga_hcl_row "the reviewed block inside a heredoc refused" "$GA_LBH" "locals { x = <<E
+$GA_LBH" 1 "$G_DECOY"
+must_fail ga_hcl_row "self-test" "$GA_DPI" "$GA_DPI # x" 1 "no such message"
 for ga_f in override.tf lb_override.tf x.tf.json; do
   ga_hcl_row "$ga_f beside the file refused" "$GA_DPI" "$GA_DPI # x" 1 "could override the load balancer" "$ga_f"
 done
@@ -661,7 +684,18 @@ pu_row() { # <label> <mode> <jq edit, or .> <want rc> <needle>
 }
 PU_BAD="update does not leave the reviewed shape ("
 PU_MBAD="pool after.monitor is not this plan's monitor"
+must_fail pu_row "self-test" drain . 1 "no such message"
 for pu_m in drain serve; do
+  for pu_e in 'minimum_origins=2' 'check_regions=["EEU","WEU"]' 'load_shedding=[{"default_percent":100}]' 'origin_steering=[{"policy":"hash"}]' 'name="other"' 'account_id="4d5ba6f096b2686fbdd404167dd4e125"' 'notification_email="x"' \
+    'origins[0].header=[{"header":"Host","values":["x"]}]' 'origins[0].virtual_network_id="v"'; do
+    pu_row "pool update with ${pu_e%%=*} refused" "$pu_m" "(P).change.after.${pu_e}" 1 "the pool update does not leave the reviewed shape ($(sed -E 's/=.*//; s/\[0\]//' <<<"$pu_e"))"
+  done
+  pu_row "pool update with enabled unknown refused" "$pu_m" '(P).change.after_unknown.enabled=true' 1 "reviewed shape (unknown enabled)"
+  pu_row "pool update with an origin weight unknown refused" "$pu_m" '(P).change.after_unknown.origins=[{"weight":true}]' 1 "reviewed shape (unknown origins.0.weight)"
+  pu_row "pool update carrying the whole reviewed shape passes" "$pu_m" '(P).change.after += {account_id:"66d4f93f7397f196544e9fe84c3557c2",name:(O1.name),minimum_origins:1,check_regions:["WEU"],latitude:0,longitude:0,load_shedding:[],origin_steering:[{"policy":"random"}],description:"d",created_on:"t",modified_on:"t"}' 0 "3 change(s) within"
+  for pu_e in name proxied steering_policy; do
+    pu_row "LB update without $pu_e refused" "$pu_m" "del((L).change.after.$pu_e)" 1 "${PU_BAD}$pu_e)"
+  done
   pu_row "the reviewed LB update passes" "$pu_m" . 0 "3 change(s) within"
   for pu_e in 'name="x.soleur.ai"|name' 'proxied=false|proxied' 'steering_policy="random"|steering_policy' 'default_pool_ids=["0123abcd","0123abcd"]|default_pool_ids' \
     'country_pools=[{"x":1}]|country_pools' 'pop_pools=[{"x":1}]|pop_pools' 'region_pools=[{"x":1}]|region_pools' 'rules=[{"x":1}]|rules'; do
@@ -711,6 +745,7 @@ d4_row() { # <label> <lib value> <file> <sed expression printing the sibling val
   local v; v="$(sed -nE "$4" "$REPO_ROOT_LB/$3" | sort -u)"
   if [[ "$2" =~ ^[0-9a-f]{32}$ && "$v" == "$2" ]]; then ok "constants: $1" 0 0; else echo "  lib=$2 sibling=$v"; ok "constants: $1" 1 0; fi
 }
+must_fail d4_row "self-test" "$_CF_LB_ZONE_ID" scripts/followthroughs/ga-lb-pool-soak-6027.sh 's/^SOLEUR_CF_ACCOUNT_ID="([0-9a-f]{32})"$/\1/p'
 d4_row "the account equals the soak's" "$_CF_LB_ACCOUNT_ID" scripts/followthroughs/ga-lb-pool-soak-6027.sh 's/^[A-Z_]*(ACCOUNT|ACCT)[A-Z_]*=.?([0-9a-f]{32}).*/\2/p'
 d4_row "the zone equals cf-tunnel-host-predelete.sh's" "$_CF_LB_ZONE_ID" apps/web-platform/infra/scripts/cf-tunnel-host-predelete.sh 's/^readonly ZONE_ID="([0-9a-f]{32})"$/\1/p'
 TF_LB="$REPO_ROOT_LB/apps/web-platform/infra/cloudflare-lb.tf"
@@ -861,7 +896,8 @@ esac
 #     exactly {ARM: "${{ inputs.arm }}"}.
 #   - workflow env INFRA_DIR == apps/web-platform/infra (the file the gate reads).
 #   - the four GA jobs (CTO D7, #12983): exact job keys and environment, the exact ordered step list with each step's
-#     keys and `if`, and byte-exact Plan-gate and write runs, so a graded plan is the only thing the write step can use.
+#     keys and `if`, byte-exact Plan-gate and write runs, and the job time caps. The other steps' bodies are not pinned: an
+#     edit of the plan, init or typo-guard run is left to review.
 #   - every other job is an arm: if == "github.event_name == 'workflow_dispatch' &&
 #     inputs.arm == '<arm>'" for an arm in the dispatch options, each option exactly once (no
 #     status function can appear), and needs == lb_enabled_gate exactly.
@@ -883,7 +919,7 @@ lb_wiring_violations() { # <workflow-file>; exit 0 even with violations, 3 if un
 import os, re, sys
 try:
     import yaml
-    wf = yaml.safe_load(open(sys.argv[1]))
+    wf = yaml.load(open(sys.argv[1]), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
 except Exception as e:  # unparseable is a violation, never a pass
     print(f"unparseable workflow: {e}"); sys.exit(3)
 out = []
@@ -946,34 +982,37 @@ HEAD = [(CO, "uses", None), (TF, "uses with", None), ("Load infra credentials (t
 CRED = ("Extract backend credentials", "env name run", None)
 INIT = ("Terraform init (parent root)", "name run working-directory", None)
 WRITE = ("Terraform apply (the graded tfplan)", "env name run working-directory", None)
-def mid(guard, pre, plan, gate, post, post_keys):
+def mid(guard, pre, plan, gate, post):
     return HEAD + [(guard, "env name run", None)] + pre + [
-        (plan, "env name run working-directory", None), (gate, "name run working-directory", None), WRITE] + [(n, post_keys, None) for n in post[:1]] + [(n, "env name run", None) for n in post[1:]]
+        (plan, "env name run working-directory", None), (gate, "name run working-directory", None), WRITE] + post
 CONT = "Post-apply continuity check on app.soleur.ai"
 GA = {
   "ga_overlay": ("ga-overlay", "cf_lb_gate_ga", "", mid("Typo-guard", [CRED, INIT], "Terraform plan (GA LB trio only)",
-    "Plan gate (exactly the GA trio, zero destructive)", [CONT, "Post-create pool-health assertion (BOTH origins healthy)"], "name run")),
+    "Plan gate (exactly the GA trio, zero destructive)", [(CONT, "id name run", None),
+     ("Post-create pool-health assertion (BOTH origins healthy)", "env if name run", "success() || (failure() && steps.continuity.outcome == 'failure')")]), 35),
   "ga_monitor_fix": ("ga-monitor-fix", "cf_lb_gate_ga_monitor_update", "", mid("Typo-guard", [CRED, INIT], "Terraform plan (GA monitor only)",
-    "Plan gate (exactly the monitor update, pinned after-shape)", ["Post-apply pool-health assertion (the monitor now reports truth)"], "env name run")),
+    "Plan gate (exactly the monitor update, pinned after-shape)", [("Post-apply pool-health assertion (the monitor now reports truth)", "env name run", None)]), 20),
   "ga_monitor_https": ("ga-monitor-https", "cf_lb_gate_ga_monitor_https", "", mid("Typo-guard",
     [CRED, ("Pre-gate - both pool origins healthy under the CURRENT probe (fail-closed)", "env name run", None), INIT],
     "Terraform plan (GA monitor only, https shape)", "Plan gate (exactly the monitor update, pinned https after-shape)",
-    ["Post-apply pool-health assertion (BOTH origins healthy under https/:443)"], "env name run")),
+    [("Post-apply pool-health assertion (BOTH origins healthy under https/:443)", "env name run", None)]), 20),
   "ga_pool_update": ("ga-pool-update", "cf_lb_gate_ga_pool_update", ' "${POOL_UPDATE_MODE}"', mid("Typo-guard + mode pin",
     [("\u00a7(c) gate chain (serve mode only \u2014 fail-closed BEFORE plan)", "env if name run", "inputs.mode == 'serve'"),
      ("per-instance soak grader (serve only)", "env if name run", "inputs.mode == 'serve'"),
      ("web-2 health precondition (serve mode only)", "env if name run", "inputs.mode == 'serve'"), CRED, INIT,
      ("relay bind probe (serve only)", "env if name run working-directory", "inputs.mode == 'serve'")],
-    "Terraform plan (GA pool + LB + health policy)", "Plan gate (updates confined to the pool/LB/policy set, origins plan-resolved)", [CONT], "name run")),
+    "Terraform plan (GA pool + LB + health policy)", "Plan gate (updates confined to the pool/LB/policy set, origins plan-resolved)", [(CONT, "name run", None)]), 35),
 }
 def step_id(st):
     u = str(st.get("uses", ""))
     return st.get("name") or (u.split("@")[0] if re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", u) else u)
-for name, (slug, grader, arg, want) in GA.items():
+for name, (slug, grader, arg, want, cap) in GA.items():
     j = jobs.get(name)
     if not isinstance(j, dict):
         v(f"no {name} job"); continue
     keys(name, j, {"environment", "if", "needs", "runs-on", "steps", "timeout-minutes"})
+    if j.get("timeout-minutes") != cap:
+        v(f"{name} timeout-minutes is {j.get('timeout-minutes')!r}, want {cap}")
     if j.get("environment") != "web-platform-infra-apply":
         v(f"{name} environment is {j.get('environment')!r}")
     if j.get("runs-on") != "ubuntu-24.04":
@@ -1156,6 +1195,7 @@ PY
   out="$(lb_wiring_violations "$m")"; rc=$?
   if [[ "$rc" -eq 0 && "$out" == *"$4"* ]]; then ok "ga wiring $2: $1 is caught" 0 0; else echo "$out"; ok "ga wiring $2: $1 is caught (want '$4')" 1 0; fi
 }
+must_fail ga_job_row "self-test" ga_overlay 'b.replace("environment: web-platform-infra-apply", "environment: dev")' "no such message"
 for gj in ga_overlay ga_monitor_fix ga_monitor_https ga_pool_update; do
   ga_job_row "the grader call masked" "$gj" 'b.replace("-plan.json\" || {", "-plan.json\" || true || {").replace("MODE}\" || {", "MODE}\" || true || {")' "run differs from the reviewed literal"
   ga_job_row "the gate handler exits 0" "$gj" 're.sub(r"(head -30 >&2 \|\| true\n\s+)exit 1", r"\1exit 0", b)' "run differs from the reviewed literal"
@@ -1166,6 +1206,7 @@ for gj in ga_overlay ga_monitor_fix ga_monitor_https ga_pool_update; do
   ga_job_row "a step between the gate and the write" "$gj" 'b.replace("      - name: Terraform apply (the graded", "      - name: x\n        run: true\n      - name: Terraform apply (the graded")' "steps differ from the reviewed list"
   ga_job_row "the gate step deleted" "$gj" 're.sub(r"      - name: Plan gate.*?(?=      - name: Terraform apply)", "", b, flags=re.S)' "steps differ from the reviewed list"
   ga_job_row "the gate re-pointed at another directory" "$gj" 're.sub(r"(      - name: Plan gate[^\n]*\n        working-directory: )[^\n]*", r"\1/tmp", b)' "working-directory is '/tmp'"
+  ga_job_row "a shorter time cap" "$gj" 're.sub(r"timeout-minutes: \d+", "timeout-minutes: 5", b)' "timeout-minutes is 5"
   ga_job_row "environment removed" "$gj" 'b.replace("    environment: web-platform-infra-apply\n", "")' "environment is None"
   ga_job_row "another environment" "$gj" 'b.replace("environment: web-platform-infra-apply", "environment: dev")' "environment is 'dev'"
   ga_job_row "job defaults" "$gj" 'b.replace("    steps:\n", "    defaults:\n      run:\n        shell: bash\n    steps:\n", 1)' "$gj keys are"
@@ -1175,6 +1216,7 @@ for gj in ga_overlay ga_monitor_fix ga_monitor_https ga_pool_update; do
   ga_job_row "the write step's env extended" "$gj" 're.sub(r"(\(the graded tfplan\)\n.*?secrets.DOPPLER_TOKEN }}\n)", r"\1          BASH_ENV: /tmp/x\n", b, flags=re.S)' "env is {"
 done
 ga_job_row "the post-create health step deleted" ga_overlay 'b[:b.index("      - name: Post-create pool-health")]' "steps differ from the reviewed list"
+ga_job_row "the post-create health step skipped after a red continuity check" ga_overlay "b.replace(\"        if: success() || (failure() && steps.continuity.outcome == 'failure')\\n\", \"\")" "steps differ from the reviewed list"
 ga_job_row "the soak grader no longer serve-only" ga_pool_update 'b.replace("(serve only)\n        if: inputs.mode == '"'serve'"'\n", "(serve only)\n        if: false\n", 1)' "steps differ from the reviewed list"
 
 # The post-create poll and the serve health precondition count DISTINCT origins, so web-1 seen from two PoPs is 1.
@@ -1188,29 +1230,79 @@ ph_serve="$(wf_run ga_pool_update "web-2 health precondition" | grep -oE 'jq -r 
 ph_row() { # <label> <want> <got>
   if [[ -n "$3" && "$3" == "$2" ]]; then ok "pool health: $1" 0 0; else echo "  got '$3' want '$2'"; ok "pool health: $1" 1 0; fi
 }
+must_fail ph_row "self-test" 1 2
 ph_row "post-create counts 2 for two origins in two PoPs" 2 "$(pop_json "$PH2" | jq -r "${ph_filter:-.}")"
 ph_row "post-create counts 1 for one origin in two PoPs" 1 "$(pop_json "$PH1" | jq -r "${ph_filter:-.}")"
 ph_row "serve counts 2 for two origins in two PoPs" "n=2 h=true" "$(pop_json "$PH2" | bash -c "${ph_serve:-false}")"
 ph_row "serve counts 1 for one origin in two PoPs" "n=1 h=true" "$(pop_json "$PH1" | bash -c "${ph_serve:-false}")"
 ph_row "serve counts 0 for no origin" "n=0 h=empty" "$(pop_json "[]" | bash -c "${ph_serve:-false}")"
 ph_row "serve shows an unhealthy origin" "n=2 h=false,true" "$(pop_json "${PH2/true/false}" | bash -c "${ph_serve:-false}")"
-# The post-create step itself, under shims: it must fail on one origin or a red one and say what to do instead.
-PC_DIR="$TMP/pc"; mkdir "$PC_DIR"
-: > "$PC_DIR/doppler"; printf '#!/bin/bash\n:\n' > "$PC_DIR/sleep"; chmod +x "$PC_DIR/doppler" "$PC_DIR/sleep"
-pc_row() { # <label> <pool health json> <want rc> <needle>
-  local out rc=0
-  # the first doppler call is the pool id read, the rest the health read
-  printf '#!/bin/bash\nif [[ ! -e "%s/first" ]]; then : > "%s/first"; echo 0123abcd; else cat "%s/reply"; fi\n' "$PC_DIR" "$PC_DIR" "$PC_DIR" > "$PC_DIR/doppler"
-  rm -f "$PC_DIR/first"; printf '%s' "$2" > "$PC_DIR/reply"
-  out="$(PATH="$PC_DIR:$PATH" GITHUB_STEP_SUMMARY="$PC_DIR/sum" timeout 60 bash -c "$(wf_run ga_overlay "Post-create pool-health")" 2>&1)" || rc=$?
-  if [[ "$rc" -eq "$3" && "$out" == *"$4"* ]]; then ok "post-create health: $1" 0 0; else echo "  rc=$rc out=$out"; ok "post-create health: $1 (want rc $3 and '$4')" 1 0; fi
+# The post-create step and the serve precondition themselves, under fakes. `doppler` refuses any argv but the modelled
+# prefix and then RUNS the script it was given, with the account id and a synthetic token in its environment; `curl`
+# refuses any URL but the two modelled ones, a token in argv, or another stdin, and answers pools.N / health.N (the last
+# one repeats). So a wrong config, account, pool name, URL or a bearer in argv is a refusal, recorded in `bad`.
+PC="$TMP/pc"; mkdir "$PC"
+PC_ACCT="$_CF_LB_ACCOUNT_ID"; PC_TOK="tok-synthetic"
+cat > "$PC/doppler" <<'SHIM'
+#!/bin/bash
+[[ ! -e "$PC/doppler-down" ]] || exit 1
+[[ "${*:1:20}" == "run --preserve-env -p soleur -c prd_terraform -- env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 bash -c" ]] || { echo "doppler argv" >> "$PC/bad"; exit 97; }
+CF_ACCOUNT_ID="$PC_ACCT" CF_API_TOKEN="$PC_TOK" "${@:8}"
+SHIM
+cat > "$PC/curl" <<'SHIM'
+#!/bin/bash
+[[ "$*" != *"$PC_TOK"* ]] || { echo "token in argv" >> "$PC/bad"; exit 98; }
+[[ "$(cat)" == "header = \"Authorization: Bearer $PC_TOK\"" ]] || { echo "stdin" >> "$PC/bad"; exit 98; }
+url=""; for a in "$@"; do case "$a" in https://*) url="$a" ;; esac; done
+base="https://api.cloudflare.com/client/v4/accounts/$PC_ACCT/load_balancers/pools"
+case "$url" in "$base") k=pools ;; "$base/0123abcd/health") k=health ;; *) echo "url $url" >> "$PC/bad"; exit 98 ;; esac
+echo "$k" >> "$PC/calls"
+n="$(grep -cx "$k" "$PC/calls")"
+while [[ "$n" -gt 1 && ! -e "$PC/$k.$n" ]]; do n=$((n-1)); done
+[[ "$(cat "$PC/$k.$n")" != FAIL ]] || exit 28
+cat "$PC/$k.$n"
+SHIM
+printf '#!/bin/bash\necho x >> "$PC/sleeps"\n' > "$PC/sleep"
+chmod +x "$PC/doppler" "$PC/curl" "$PC/sleep"
+PC_W1=web-1
+pl() { jq -cn --arg n "$PC_W1" '{success:true, result:([{name:"other",id:"ffff"}] + ($ARGS.positional | map({name:$n, id:.})))}' --args "$@"; }
+PL_OK="$(pl 0123abcd)"
+step_row() { # <label> <step run> <want rc> <needle> <want sleeps> <pools replies, |-separated> <health replies, |-separated>
+  local out rc=0 k v n i
+  rm -f "$PC"/pools.* "$PC"/health.* "$PC/bad"; : > "$PC/calls"; : > "$PC/sleeps"; : > "$PC/sum"
+  for k in pools health; do
+    n=0; [[ "$k" == pools ]] && v="$6" || v="$7"
+    while IFS= read -r -d '|' i; do n=$((n+1)); printf '%s' "$i" > "$PC/$k.$n"; done <<<"$v|"
+  done
+  out="$(PATH="$PC:$PATH" PC="$PC" PC_ACCT="$PC_ACCT" PC_TOK="$PC_TOK" GITHUB_STEP_SUMMARY="$PC/sum" timeout 100 bash -c "$2" 2>&1)" || rc=$?
+  n="$(wc -l < "$PC/sleeps")"
+  if [[ "$rc" -eq "$3" && "$out" == *"$4"* && "$n" -eq "$5" && ! -e "$PC/bad" ]]; then ok "$1" 0 0
+  else echo "  rc=$rc sleeps=$n bad=$(cat "$PC/bad" 2>/dev/null) out=$out"; ok "$1 (want rc $3, $5 sleeps and '$4')" 1 0; fi
 }
-pc_row "both origins healthy passes" "$(pop_json "$PH2")" 0 "BOTH origins healthy"
-pc_row "one origin in two PoPs is red and says not to re-dispatch" "$(pop_json "$PH1")" 1 "carried 1 distinct origin(s)"
-pc_row "a red origin is red and says not to re-dispatch" "$(pop_json "${PH2/true/false}")" 1 "Do NOT re-dispatch ga-overlay"
-pc_row "an empty read is red" "" 1 "carried 0 distinct origin(s)"
+PC_RUN="$(wf_run ga_overlay "Post-create pool-health")"; H2="$(pop_json "$PH2")"; H1="$(pop_json "$PH1")"; HR="$(pop_json "${PH2/true/false}")"
+PC_DO="Do NOT re-dispatch ga-overlay: the owner disables the load balancer"
+must_fail step_row "self-test" "$PC_RUN" 0 "no such message" 0 "$PL_OK" "$H2"
+must_fail step_row "self-test sleeps" "$PC_RUN" 0 "" 3 "$PL_OK" "$H2"
+step_row "post-create: both healthy on the first poll passes" "$PC_RUN" 0 "BOTH origins healthy" 0 "$PL_OK" "$H2"
+step_row "post-create: a cold pool that turns green passes" "$PC_RUN" 0 "BOTH origins healthy" 3 "$PL_OK" "{}|$HR|$H1|$H2"
+step_row "post-create: a failed pool-id read is retried" "$PC_RUN" 0 "BOTH origins healthy" 3 "FAIL|{\"result\":null}||$PL_OK" "$H2"
+step_row "post-create: a failed health read is retried" "$PC_RUN" 0 "BOTH origins healthy" 1 "$PL_OK" "FAIL|$H2"
+step_row "post-create: one origin in two PoPs stays red" "$PC_RUN" 1 "carried 1 distinct origin(s)" 20 "$PL_OK" "$H1"
+step_row "post-create: one red origin stays red" "$PC_RUN" 1 "unhealthy origin(s) (false,true)" 20 "$PL_OK" "$HR"
+step_row "post-create: an empty health read stays red" "$PC_RUN" 1 "carried 0 distinct origin(s)" 20 "$PL_OK" ""
+for pc_h in "$H1" "$HR" ""; do step_row "post-create: the red text says what to do instead of a re-dispatch" "$PC_RUN" 1 "$PC_DO" 20 "$PL_OK" "$pc_h"; done
+for pc_p in "FAIL" "$(pl)" "$(pl x/../y)" "$(pl 0123abcd 0123abce)"; do
+  step_row "post-create: no usable pool id is red and says what to do ($pc_p)" "$PC_RUN" 1 "could not be read in 20 polls, so its health is ungraded. The load balancer IS live. $PC_DO" 20 "$pc_p" "$H2"
+done
+: > "$PC/doppler-down"; step_row "post-create: doppler down throughout is red and says what to do" "$PC_RUN" 1 "$PC_DO" 20 "$PL_OK" "$H2"; rm -f "$PC/doppler-down"
+SV_RUN="$(wf_run ga_pool_update "web-2 health precondition")"
+step_row "serve precondition: both healthy passes" "$SV_RUN" 0 "" 0 "$PL_OK" "$H2"
+step_row "serve precondition: one origin in two PoPs refuses" "$SV_RUN" 1 "carried 1 distinct origin(s)" 0 "$PL_OK" "$H1"
+step_row "serve precondition: a red origin refuses" "$SV_RUN" 1 "an origin reports healthy:false,true" 0 "$PL_OK" "$HR"
+step_row "serve precondition: a failed read refuses" "$SV_RUN" 1 "" 0 "FAIL" "$H2"
+step_row "serve precondition: an unreadable health answer refuses" "$SV_RUN" 1 "" 0 "$PL_OK" "FAIL"
 
 # anti-vacuity floor: the suite must have exercised a real battery, not a stubbed one.
-if [[ "$checks" -lt 470 ]]; then echo "FAIL: anti-vacuity — only $checks assertions ran"; fail=1; fi
+if [[ "$checks" -lt 531 ]]; then echo "FAIL: anti-vacuity — only $checks assertions ran"; fail=1; fi
 
 if [[ $fail -eq 0 ]]; then echo "ALL TESTS PASSED ($checks assertions)"; else echo "FAILURES PRESENT"; exit 1; fi

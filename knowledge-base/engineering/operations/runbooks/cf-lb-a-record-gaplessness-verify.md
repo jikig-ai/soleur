@@ -469,7 +469,8 @@ disabled. Terraform has created no load-balancing object on the Soleur account. 
 until step 3. Every step marked `Operator-authorizes:` needs the owner's typed go for that one command. Exposure starts at
 the step 4 dispatch, not at the merge.
 
-The reads below use one prelude. It sends GETs, keeps the token on curl's stdin, and prints no token and no origin address:
+The reads below use one prelude. It sends GETs, keeps the token on curl's stdin, and prints no token and no origin address.
+Agent shells keep no functions between calls, so send the prelude and the block in one call:
 
 ```bash
 LB_PRE='set -euo pipefail
@@ -519,26 +520,33 @@ $1"; }
    - Before a re-dispatch of `ga-overlay`: objects that are in state with the same id are expected. A stop and a CTO ruling: an
      object missing from state, a tainted entry, or a load balancer.
    - Any `STOP`, an error, or no `state resources=` line is unread, and unread is a stop.
-   - Both hosts logged `origin-tls: listening` since their last start (the read is in the next section, precondition 1). Note
-     the two start times for the step 6 release check. The web-2 LUKS check (#13159) is a condition for serving, not for this.
+   - Both hosts logged `origin-tls: listening` since their last start (the read is in the next section, precondition 1; widen its
+     `--since` until it covers each host's last start, because an older host returns no row). The web-2 LUKS check (#13159) is a condition for serving, not for this.
    - Legal hold: no dispatch until a PR has merged that corrects web-2's 2026-11 serving history in the Article 30 register and compliance posture and files the CLO re-evaluation of the 2026-07-counsel-review-6459.md pool trigger. The work is #13173.
 
 **Before step 4, all of these:**
 
 - "No external users" (#12910) is re-read and still true. If it is false, stop: the plan goes back to the CPO.
-- The abort lever ("Disable the load balancer" below) is confirmed usable and the owner is reachable for the whole window.
+- The abort lever is confirmed usable: the owner has the enabled toggle open in the dashboard, or the step 2 readback shows
+  `Load Balancers: Edit` for the API call ("Disable the load balancer" below). The owner is reachable for the whole window.
 - `Operator-reserved:` the quiet window. The owner turns `new-sessions-paused` on before step 4 and off only after the release
   check of step 6. The commands, what it refuses and the read-back are in `git-data-luks-cutover-5274.md`, "Quiet window
-  before the flip"; an agent never flips it, and create it first if it is missing. If a git-data window is open, that
-  runbook's rules on `off` win. An agent reads it back: two reporter rows per host, at least 90 s apart, read
+  before the flip". Creating the flag (if it is missing) and flipping it are owner acts; an agent does neither. First read
+  `git_data_store` on both hosts: if it is enabled, stop for a CTO ruling, because that runbook then forbids `off`. The cost: a
+  refused message is not persisted, and every user is refused until `off`. A release inside the window bakes the mirror value 1
+  into both hosts, so after `off` the mirror must read 0, and a host that cannot reach Flagsmith may refuse new sessions until
+  its next deploy. An agent reads it back: two reporter rows per host, at least 90 s apart, read
   `new_sessions_paused=1`, and web-2 reads `agent_sessions_live=0`. A host with no row is unread, not quiet.
 - What the window does not gate: the auth callback and `/api/workspace` (both provision a workspace on the host that
-  answers), sessions that are already live, and a host whose flag read fails (it fails open). It does gate new agent sessions,
+  answers), `POST /api/account/delete` and `POST /api/repo/disconnect` (both delete the tree on the host that answers and read an
+  absent tree as done, so no account is deleted and no repo disconnected while the window is on), sessions that are already
+  live, and a host whose flag read fails with no held or baked value (it fails open). It does gate new agent sessions,
   `POST /api/repo/setup` and `POST /api/repo/create`.
-- One authenticated tab holds a stream or WebSocket open across the dispatch. Note whether it drops.
+- Owner: one authenticated tab holds a stream or WebSocket open across the dispatch. Note whether it drops.
 - The residuals are accepted as written: a cold pool has unknown health, and B1 then uses this same two-origin pool; weight 0 is
-  documented as no pool traffic, but in-pool retries and an all-unhealthy pool are not documented for it (ADR-068). It takes
-  about 2.5 minutes to mark web-1 down, and while web-2 is drained there is no failover target.
+  documented as no pool traffic, but in-pool retries, a pool whose only healthy origin is web-2 and an all-unhealthy pool are
+  not documented for it (ADR-068). It takes about 2.5 minutes to mark web-1 down, and while web-2 is drained there is no
+  documented failover target.
 - The mail policy of step 5 also watches origins, so it can mail when a drained web-2 is released or replaced.
 - `/health` is liveness, not readiness: an empty web-2, or a web-1 with unmounted workspaces, reads healthy.
 
@@ -551,7 +559,7 @@ $1"; }
    The job waits for the required reviewer of `web-platform-infra-apply`. The owner approves the waiting run; the agent never
    does. Cancel an abandoned run: while it waits it holds the shared group `terraform-apply-web-platform-host`.
 
-   When it is green, read the pool before step 5. Expected: `enabled=true`, origins `web-1:1,web-2:0`, `origins=2 healthy=true`
+   When it is done, green or red after its write step, read the pool before step 5. Expected: `enabled=true`, origins `web-1:1,web-2:0`, `origins=2 healthy=true`
    and `app.soleur.ai enabled=true`:
 
    ```bash
@@ -571,29 +579,35 @@ $1"; }
 6. Verify, in this order, and post the results on #12983:
    - Agent: `https://app.soleur.ai/health` is 200, the step 4 pool read still holds and the step 3 listing shows the policy. The
      next drift run (06:00 or 18:00 UTC; the quiet window does not wait for it) shows no load-balancer address.
-   - Release check (decides the quiet window). Sample once a second across one web-1 release:
+   - Release check (decides the quiet window). A release restarts web-1 and then web-2 (the fan-out of `ci-deploy.sh`), so both
+     clocks of step 3 reset during it. Agent: read both hosts' newest `origin-tls: listening` time just before the release and
+     again after its peer deploy has ended (the step 3 read), and sample in the background across all of it:
 
      ```bash
-     while sleep 1; do printf '%s ' "$(date -u +%T)"; curl -s --max-time 5 https://app.soleur.ai/health | jq -c '{uptime,build_sha}' || echo READ_FAIL; done | tee "${TMPDIR:-/var/tmp}/lb-12983-release.log"
+     timeout 2400 bash -c 'set -o pipefail; while sleep 1; do printf "%s " "$(date -u +%s)"; curl -sf --max-time 5 https://app.soleur.ai/health | jq -ce "{uptime,build_sha}" || echo READ_FAIL; done' > "${TMPDIR:-/var/tmp}/lb-12983-release.log"
      ```
 
-     `uptime` counts from each host's own start (step 3 noted both), so an answer on web-2's clock is a web-2 answer. The
-     release itself is an `Operator-authorizes:` dispatch unless one happens anyway. No web-2 answer: the owner turns the quiet
-     window off. Any web-2 answer, or no such measurement: the owner disables the load balancer first, then turns the window
-     off. One release is weak evidence; it does not cover a sustained web-1 outage.
+     The release is an `Operator-authorizes:` dispatch (`gh workflow run web-platform-release.yml --ref main -f bump_type=patch`)
+     unless one happens anyway. Grade each sample by its own start, `sample time - uptime`, against the four start times (two per
+     host, a few seconds of slack). It is a measurement only if there are good samples on both web-1 starts and every sample that
+     is not READ_FAIL matches exactly one start. READ_FAIL samples are counted and posted; they show no host. Every good sample
+     on a web-1 start: the owner turns the quiet window off. Any sample on a web-2 start, a sample that matches no start or a
+     start of both hosts, or no such measurement: the load balancer is disabled first, then the owner turns the window off. One
+     release is weak evidence; it does not cover a sustained web-1 outage.
    - A completed authenticated chat turn on web-1. Inside the window only the exempt account can place it, and the exemption
-     loads at a redeploy; otherwise the owner places it right after `off`. Show it with the reporter read-back of the quiet
+     loads at a redeploy; otherwise the owner places it right after `off`. The agent shows it with the reporter read-back of the quiet
      window runbook: during the turn `soleur-web-platform` reads `cc_queries` of at least 1, and every `soleur-web-2` row of
      the same minutes reads `agent_sessions_live=0`. The rows come once a minute, so keep the turn open for two.
-   - Then open a PR that marks every "no DNS or load-balancer route" placement (grep the register and compliance posture; 7 on 2026-11-29): "[Superseded <date> (#12983), as to 'no DNS or load-balancer route': since <UTC> (run <id>) web-2 is a member of the app.soleur.ai Cloudflare pool at weight 0. It receives health checks; with web-1 healthy, weight 0 routes it no user traffic. If every origin reads unhealthy, Cloudflare's handling of a weight-0 origin is undocumented. No A record for app.soleur.ai names web-2. No new recipient, sub-processor, location or transfer.]"
+   - Agent: then open a PR that marks every "no DNS or load-balancer route" placement (grep the register and compliance posture; 7 on 2026-11-29): "[Superseded <date> (#12983), as to 'web-2 is not routed any personal data (serving weight 0, no DNS or load-balancer route': since <UTC> (run <id>) web-2 is a member of the app.soleur.ai Cloudflare pool at weight 0. It receives health checks. Cloudflare documents weight 0 as no pool traffic. How it handles a weight-0 origin on in-pool retries, or when the pool is cold or all-unhealthy, is not documented and not verified (ADR-068 addendum 2026-11-29), so this record does not say web-2 receives no personal data. No A record for app.soleur.ai names web-2. No new recipient, sub-processor, location or transfer.]"
 7. `Operator-authorizes:` the P5-GH-SECRET rotation (#12983, comment of 2026-11-27). What to mint is
    `cloudflare-old-login-token-remint.md` section 10: an account-owned token on the Soleur account with
-   `Load Balancing: Monitors and Pools: Read` only. Never a copy of the infra token. The account id is not a secret; the token
-   is typed at the prompt or piped, never put in argv:
+   `Load Balancing: Monitors and Pools: Read` only. Never a copy of the infra token. The owner runs the first
+   line in a terminal and types the token at its prompt (an agent has no terminal there, and an empty stdin would store an empty
+   token). The account id is not a secret; an agent may set it, second:
 
    ```bash
-   gh secret set CF_ACCOUNT_ID -R jikig-ai/soleur --body 66d4f93f7397f196544e9fe84c3557c2
    gh secret set CF_API_TOKEN -R jikig-ai/soleur
+   gh secret set CF_ACCOUNT_ID -R jikig-ai/soleur --body 66d4f93f7397f196544e9fe84c3557c2
    ```
 
    The same go covers the edit of #11942: set `earliest=` to the step 5 run's end plus 7 days, as `YYYY-MM-DDTHH:MM:SSZ`
@@ -604,7 +618,8 @@ $1"; }
 
 ### Disable the load balancer (owner)
 
-`Operator-authorizes:` one call, a production write. Only disabling the load balancer falls back to the A record. Disabling the
+`Operator-authorizes:` one call, a production write: the owner uses the dashboard toggle, or an agent runs the call on the
+owner's typed go. Only disabling the load balancer falls back to the A record. Disabling the
 pool does not: the fallback pool is that same pool.
 
 ```bash
