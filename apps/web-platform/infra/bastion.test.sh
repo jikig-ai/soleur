@@ -808,7 +808,8 @@ timeout 45 systemctl start bastion-heartbeat.service || {
 live = "\n".join(l for l in "\n".join(doc["runcmd"]).splitlines() if not l.lstrip().startswith("#")) + "\n"
 assert live.count("\n" + BOOT) == 1, "the heartbeat boot stage"
 assert live.count("bastion-heartbeat") == BOOT.count("bastion-heartbeat"), "another runcmd line names a heartbeat unit"
-# The only boot lines that touch nft or the soleur files; a rule or a mode change anywhere else in the runcmd is red.
+# The only runcmd lines that name nft or the soleur files. Reads literal runcmd text only: a line that spells
+# neither `nft <lowercase word>` nor `/etc/soleur`, and every bootcmd line, is not seen.
 assert [l.strip() for l in live.splitlines() if re.search(r"\bnft\s+[a-z-]|/etc/soleur", l)] == [
     'if [ "$STAGE" = egress_load ]; then nft flush ruleset 2>/dev/null || :; fi',
     "install -m 0644 /etc/soleur/bastion-nftables.conf /etc/nftables.conf",
@@ -876,6 +877,9 @@ runcmd" "      WantedBy=timers.target
     permissions: '0666'
 
 runcmd" "bastion-heartbeat.timer mode"
+hbr_mut "the beat script not executable" "    permissions: '0755'
+  # Root with no capability" "    permissions: '0644'
+  # Root with no capability" "bastion-heartbeat.sh mode"
 hbr_mut "a runcmd line adds a rule" '    STAGE=heartbeat_timer
 ' '    nft insert rule inet soleur_bastion output meta skuid 0 accept
     STAGE=heartbeat_timer
@@ -1114,11 +1118,11 @@ cases=$((cases + 1))
 if ( wc() { echo 0; }; ! budget_ok "$WORK/real.yml" ); then pass "budget H1: a measurement that returns 0 is RED, never a pass"; else fail "budget H1: a zero measurement passed"; fi
 
 echo
-# 218 unconditional rows, plus row 7's two where an nft checker could prove it discriminates (a leg
+# 219 unconditional rows, plus row 7's two where an nft checker could prove it discriminates (a leg
 # without nft skips them loudly; a CI leg WITH an undiscriminating nft fails row 7 instead).
 # NFT_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 NFT_RAN="${NFT_RAN:-0}"
-MIN_CASES=$((218 + 2 * NFT_RAN))
+MIN_CASES=$((219 + 2 * NFT_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi
