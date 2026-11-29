@@ -33,9 +33,9 @@ acts after merge. The PR is built, reviewed and left unqueued while the #12931 m
 |---|---|---|
 | A cloud-init edit plans a bastion replace | True: `hcloud_server.bastion` has `ignore_changes = [ssh_keys]` only | Delivered only by `bastion-host-replace` |
 | The per-merge apply might replace or HALT on it | It cannot: the apply plans an explicit `-target` list, no listed address depends on a bastion address (grep of `*.tf`), and `-target` pulls upstream only. `host_creates` stays 0 | The heartbeat joins that list; nothing else of the bastion's does |
-| `bastion-resources.txt` and both gates must be widened if the address can appear in a bastion plan | It can appear: `user_data` references its `.url`, so `-target=hcloud_server.bastion` includes it. It appears as `no-op`, because the per-merge apply created it first. `out_of_scope` in both gates already refuses any other action. A list member may not be per-merge targeted, so listing it would forbid that order | No list change; fixtures pin both directions, and both ABORT lines gain a hint (CTO Q2) |
-| #13149 may block delivery | It does not block creation: the failing check runs after the main `Terraform apply` step. PR #13155 (another session) fixes it, and the #12931 reopen must be green end to end, so the hold also clears it | Nothing here touches either |
-| The kernel marker ships here and both census exemptions go | No compliant transport exists in this PR: the shared ingest token (source 2457081) fails ADR-198 leg 3 (single-purpose to the host), and a Terraform-managed source is declined by ADR-218 (#8124, `logtail_source.token` is not Sensitive) | Role row ships; its exemption goes. The marker and its exemption move to a tracked issue (CTO Q6). This narrows the brief, so it is also a scope row in `decision-challenges.md` |
+| `bastion-resources.txt` and both gates must be widened if the address can appear in a bastion plan | It can appear: `user_data` references its `.url`, so `-target=hcloud_server.bastion` includes it. It appears as `no-op`, because the per-merge apply created it first. `out_of_scope` in both gates already refuses any other action and prints the address. A list member may not be per-merge targeted, so listing it would forbid that order | No list change and no gate code change; fixtures pin both directions (CTO Q2, R1) |
+| #13149 may block delivery | It does not block creation: the failing check runs after the main `Terraform apply` step. PR #13155 (another session) is intended to fix it (its file list was still empty on 2026-11-29), and the #12931 reopen must be green end to end, so the hold also clears it | Nothing here touches either |
+| The kernel marker ships here and both census exemptions go | No transport can be adopted inside this PR. The shared ingest token fails ADR-198 leg 3. `logtail_source` exists in the locked provider (11.2.0) but its `token` is not Sensitive: the drift cron's redaction masks only the first quoted value and the repo is public (ADR-218, #8124). git-data's out-of-band mint is compliant, but needs an owner go and a Doppler value before merge (a no-default variable fails every root plan) | Role row ships; its exemption goes. The marker and its exemption move to a tracked issue (CTO Q6). This narrows the brief, so it is also a scope row in `decision-challenges.md` |
 | `host-kernel-cadence-12008.sh` not mentioned | Any ROLE_TABLE role in neither `REQUIRED_ROLES` nor `IGNORED_ROLES` is a problem row, and its suite compares the sets | `IGNORED_ROLES` gains `bastion`, tied to the ratchet by a test (CTO Q12) |
 | Cost | 17 active heartbeats of 20 billed (expenses.md, 2026-11-14 invoice). Paused ones are unbilled; arming makes 18 | EUR/USD 0 incremental; a note in expenses.md and cost-model.md |
 
@@ -76,6 +76,12 @@ they must plan `no-op`. `web-bash-synthetic.sh`: `/fail`.
 `uptime.betterstack.com` resolved to the same two addresses on three reads. `apply-web-platform-infra.yml` is
 487,032 bytes; the ceiling this repo holds is 488,000, so the new `-target` line stays bare.
 
+**Vendor facts.** `/fail` and an output body sent with `curl -d` are documented (https://betterstack.com/docs/uptime/cron-and-heartbeat-monitor/,
+read 2026-11-29). The page does not say how an incident resolves after a later beat, and its examples use
+`incidents.betterstack.com`; this account's URLs are `uptime.betterstack.com` (`git-data-liveness.sh` accepts only that shape
+and its monitor is armed and up). If the provider ever returns another host, the script refuses it and the first beat
+reports. D4 records what an incident shows; nothing depends on the body being displayed.
+
 Functional-overlap and community discovery were skipped: the work is this repo's own infrastructure, so a
 community registry has nothing to match.
 
@@ -98,19 +104,20 @@ The page lands about 21 minutes after the last beat. #12867 must revisit it when
 
 `bastion.tf`'s `templatefile` map gains `bastion_heartbeat_url = betteruptime_heartbeat.bastion.url` and
 `bastion_heartbeat_b64 = base64encode(file("${path.module}/bastion-heartbeat.sh"))`. The render writes
-`/etc/soleur/bastion-heartbeat.env` (`HEARTBEAT_URL=...`, root, `0600`). A precondition on `hcloud_server.bastion`
-refuses a URL that is not `https://uptime.betterstack.com/api/v1/heartbeat/[A-Za-z0-9_-]+`. Under
-`mock_provider "betteruptime" {}` with `command = plan` the URL is unknown, so the precondition defers; confirm by
-running `tests/web-hosts-eu-pin.tftest.hcl`, and add an `override_resource` only if it does not.
+`/etc/soleur/bastion-heartbeat.env` (`HEARTBEAT_URL=...`, root, `0600`). The script refuses a URL of the wrong shape
+(§4); there is no Terraform precondition, as on every other heartbeat in this root (CTO R2).
 
 ### 3. The egress stamp and row (`bastion-egress.sh`)
 
-- New ALLOW row: `uptime.betterstack.com  soleur-egress: bastion-heartbeat.service`. It is mandatory like the others:
-  an optional row would break the header's rule 2. Consequence, recorded: an HTTP outage of the vendor never wastes
-  a replace, but losing that name's DNS at boot would (stage `egress_load`).
+- New ALLOW row, appended last (egress 13 pins three consecutive addresses): `uptime.betterstack.com
+  soleur-egress: bastion-heartbeat.service`. It is mandatory like the others: on a refresh a soft-failed lookup would
+  swap out the last good address (the header's rule 2). An HTTP outage of the vendor never wastes a replace; losing
+  that name's DNS at FIRST boot would (stage `egress_load`), as losing Sentry's already does. A failed lookup on a later
+  reboot is retried by the refresh timer at 2 minutes and kills nothing (CTO (i)).
 - After the successful `nft -f`, write the integer seconds of `/proc/uptime` to
-  `${BASTION_EGRESS_STAMP:-/run/soleur/bastion-egress.ok}` (temp file, then `mv`). A stamp write that fails is logged
-  and does not fail the refresh; the beat then reports stale, which is visible.
+  `${BASTION_EGRESS_STAMP:-/run/bastion-egress.ok}`, via `mktemp` beside it (the boot and refresh units can overlap)
+  and `mv`, guarded (`|| log`) because the script is `set -euo pipefail`. The path is directly under `/run`: nothing on the
+  bastion creates `/run/soleur`, and `RuntimeDirectory=` would delete the stamp after each oneshot refresh (CTO R8).
 
 ### 4. The beat (`bastion-heartbeat.sh`, `.service`, `.timer`)
 
@@ -121,14 +128,18 @@ running `tests/web-hosts-eu-pin.tftest.hcl`, and add an `override_resource` only
 - Read `HEARTBEAT_URL` with `sed`, never `source`; refuse a shape other than §2's (one journal line, exit 1, no request).
 - Read the stamp and the uptime; only `^(0|[1-9][0-9]{0,9})$` counts.
 - Fresh (`0 <= now - stamp <= 2700`): a plain request to the URL.
-- Otherwise: `POST <url>/fail` with body `reason=egress_refresh_stale age_s=<n>` or, for a missing, malformed or
-  future stamp, `reason=egress_stamp_unreadable`.
-- `curl --disable --noproxy '*' --proto =https --tlsv1.2 -g -fsS --connect-timeout 5 -m 10 -o /dev/null`, URL on a stdin
-  config, so it is never in argv. A failed request prints one line without the URL and exits 1.
+- Missing stamp while uptime is at most 2700 s: no request, one journal line, exit 75. `After=` covers a normal reboot
+  only; after a failed boot lookup a beat could otherwise send a false `/fail` the moment the refresh loads the set.
+- Otherwise: `POST <url>/fail` with body `reason=egress_refresh_stale age_s=<n|unknown>` (`unknown` for a malformed or
+  future stamp, at once, and for a missing one past 2700 s). One reason (CTO R3).
+- `curl --disable --noproxy '*' --proto =https --tlsv1.2 -g -fsS --connect-timeout 5 -m 10 -o /dev/null -w '%{http_code}'
+  --config - < <(printf ...)` (the `web-bash-synthetic.sh` form), so the URL is never in argv. `-f` does not fail a 3xx: any
+  code not matching `^2[0-9][0-9]$` is a failed beat (exit 22 when curl's own rc is 0). A failed request prints one line without the URL and exits with curl's rc.
 
 2700 s is "45 minutes", not "three misses": refresh runs every 15 minutes with systemd's default 1-minute accuracy, so
 it can trip after two failed runs. Uptime seconds, not wall clock, so a clock step cannot fake staleness; `/run` and
 uptime both reset on reboot. If egress never loaded, tcp/443 is closed and absence pages.
+A total loss of DNS also stops the beat, so it pages by absence at 21 minutes, before the 45-minute threshold.
 
 `bastion-heartbeat.service`: oneshot, `After=bastion-egress.service network-online.target`, `TimeoutStartSec=30`,
 `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`. It runs as root: the nft
@@ -140,11 +151,20 @@ In the post-settle runcmd item, after the `ssh_masked` check and before `cloud_i
 ```sh
 STAGE=heartbeat_timer
 systemctl enable --now bastion-heartbeat.timer
+# One non-fatal first beat: without it a failed arm (D4) cannot be diagnosed off-host.
+D=/run/soleur-stage-detail
+timeout 45 systemctl start bastion-heartbeat.service || {
+  timeout 10 systemctl show -p ExecMainStatus bastion-heartbeat.service > "$D" 2>&1 || true
+  _emit "soleur-cloud-init boot stage" heartbeat_first_beat warning
+  rm -f "$D"
+}
 ```
 
-Enabling is under `set -e` (a config bug is fatal, named `fresh_boot_not_ready_heartbeat_timer`). The ping itself is
-not a readiness check, so it emits no stage and `HEALTHY_TRAIL` is unchanged. Neither `host-kernel-marker` nor
-`SOLEUR_HOST_KERNEL` may appear in the template, comments included: the ratchet reads the file.
+Enabling is under `set -e`: it fails on a template or systemd fault, not a vendor one, the same class as the already
+fatal `bastion-egress.timer` enable (CTO (ii)); the boot dies named `fresh_boot_not_ready_heartbeat_timer`. The first beat is
+warning level, sets no `STAGE=`, and emits only on failure, so `HEALTHY_TRAIL` and boot-verify are unchanged (CTO R6).
+`journalctl` is refused by the lint outside `_egress_why`, so the detail is `ExecMainStatus` only. Neither
+`host-kernel-marker` nor `SOLEUR_HOST_KERNEL` may appear in the template, comments included: the ratchet reads the file.
 
 ### 5. Manifest row
 
@@ -164,12 +184,16 @@ not a readiness check, so it emits no stage and `HEALTHY_TRAIL` is unchanged. Ne
 
 ### 6. Replace-route resolution in the parity test
 
-Keep `hasReplaceLine(text, server)` as the text primitive (its fixtures stand). Add
+Keep `hasReplaceLine(text, server)` as the text primitive. Its existing "row 4" maps every dedicated-host server through it
+on the apply workflow and would red on the bastion (its `-replace` is only in the callee): move row 4 to the new resolver,
+keeping its non-vacuity check. Add
 `hasReplaceRoute(workflow, choice, server, readLocal)`, used by `checkHeartbeatParity`:
 
 1. Parse the workflow YAML (`yaml`, as `terraform-target-parity.test.ts` does). An unparseable text is `false`.
-2. The candidate jobs are those whose `if` contains the exact token `inputs.apply_target == '<choice>'`, where the
-   choice is one `||` disjunct (git-data's `if` has two). A `!=` never matches. Zero candidates is `false`.
+2. The candidate jobs are those whose whole `if`, whitespace-normalised and anchored, is one of the two forms all four
+   rows use: `github.event_name == 'workflow_dispatch' && <eq>` or `... && (<eq> || <eq>...)` (git-data). `<eq>` is
+   `inputs.apply_target == '<choice>'`. A bare `<eq>`, `!(...)`, `!=`, `&& false` or an extra conjunct never matches. Zero
+   candidates is `false` (CTO R7).
 3. A candidate with `uses:`: only `^\./\.github/workflows/[\w.-]+\.yml$` is followed, read through
    `readLocal` (default: the repo tree). Remote, unreadable, or unparseable is `false`. Check the `run:` strings of
    that callee's steps. One hop only: a callee job that itself `uses:` is not followed.
@@ -178,28 +202,33 @@ Keep `hasReplaceLine(text, server)` as the text primitive (its fixtures stand). 
    and shell comments are stripped. Any candidate satisfying it passes.
 
 This tightens the inline rows (registry, inngest, git-data) from "anywhere in the file" to "in the choice's own job".
-Residual, recorded in the header: an `echo` of the literal in a `run:` string still counts.
+Residuals, recorded in the header: an `echo` of the literal in a `run:` string still counts, and a step or callee `if:`
+is not inspected.
 
 ### 7. Gates
 
-`bastion-resources.txt` is unchanged, with one added comment naming `betteruptime_heartbeat.bastion` as a referenced
-upstream address that must plan `no-op`. In both gates the `out_of_scope` ABORT gains one clause, printed only when
-the offenders include that address: the per-merge apply creates it, so confirm `--status soleur-bastion-prd` and
-re-dispatch. No verdict changes. Both suites' canonical PASS fixtures carry the heartbeat as `no-op`.
+`bastion-resources.txt` is unchanged except one comment naming `betteruptime_heartbeat.bastion` as a referenced upstream
+address that must plan `no-op`. No gate code changes: both ABORTs already print the offending address (CTO R1). The
+runbook carries the remedy: "run the per-merge apply until this address plans no-op, then re-dispatch". `policy_id` also
+pulls `betteruptime_policy.inngest` upstream when `betterstack_paid_tier` is true, so a pending change there refuses bastion
+plans too; the runbook says so.
 
 ### 8. Exposure reader
 
-`ROLE_TABLE` gains `bastion|-` before `grok-dogfood|...` (the test's awk stops there). The decode treats
-`bastion` as it treats `git-data`: `unknown`, `source-not-read`. The role-row exemption in `host-state.test.sh` is
-removed and `bastion:bastion` joins its block-to-role loop. The `km_census` arm stays, re-worded as a tracked
-exemption citing the new issue, with the `STALE-BASTION-EXEMPTION` ratchet kept; `cen_fresh` copies
-`bastion-cloud-init.yml`, and a mutation row proves the ratchet plus a `NO-BASTION-CLOUD-INIT` arm (as the registry has).
+`ROLE_TABLE` gains `bastion|-` before `grok-dogfood|...` (the test's awk stops there). No decode branch: `roleof` skips a
+`-` host and no marker rule returns `bastion`, so it reads `unknown` / `none`, and a forged row stays `unmapped` (CTO R5).
+The role-row exemption in `host-state.test.sh` is removed and `bastion:bastion` joins its block-to-role loop. The
+`km_census` arm stays, re-worded as a tracked exemption citing the new issue, with the `STALE-BASTION-EXEMPTION` ratchet kept;
+`cen_fresh` copies `bastion-cloud-init.yml`, and a mutation row proves the ratchet plus a `NO-BASTION-CLOUD-INIT` arm.
+Pinned literals that move: "role table lists the six roles", `hosts=6`/`hosts=7`, `unknown=` counts, `"6/0"`.
 
 ### 9. New issue (filed in Phase 0)
 
 "feat(infra): SOLEUR_HOST_KERNEL marker for the bastion (its own Logs source)". Blocked on #8124 or an owner-authorized
 source like git-data's; tied to #12385 (second-source reader). A bastion-own emitter with the shared grammar pinned by a
-parity test (CTO Q7). It must land before #12867 gives the bastion a consumer; it then flips the `km_census` exemption
+parity test (CTO Q7). The body carries `Mandated-By: wg-when-deferring-a-capability-create-a` (the filing hook requires an exit). Phase 0 also
+comments on #8124 that its "third source" trigger fired and lists the marker on #12867; it should ride #12867's replace if that
+edits the template. It must land before #12867 gives the bastion a consumer; it then flips the `km_census` exemption
 and moves `bastion` from `IGNORED_ROLES` to `REQUIRED_ROLES` with an owner-set cadence.
 
 ## Merge Hold (#12931, CTO ruling D5)
@@ -210,57 +239,92 @@ also wakes the push apply, so dropping the infra files would not avoid the hold.
 **left unqueued**: no merge queue, no auto-merge. The hold is read, not asked:
 
 ```bash
-# H1: a manual-rerun whose `apply` job succeeded (every other dispatch target skips that job). Needs >= 1.
-for id in $(gh run list --workflow apply-web-platform-infra.yml --event workflow_dispatch --branch main \
-    --created '>=2026-11-29' -L 50 --json databaseId,conclusion -q '.[]|select(.conclusion=="success")|.databaseId'); do
-  gh run view "$id" --json jobs -q ".jobs[]|select(.name==\"apply\" and .conclusion==\"success\")|\"$id\""
+# H1: a green manual-rerun whose `apply` job succeeded AND whose reason is the runbook's reopen. Prints run ids.
+gh run list --workflow apply-web-platform-infra.yml --event workflow_dispatch --branch main \
+  --created '>=2026-11-29' -L 1000 --json databaseId,conclusion -q '.[]|select(.conclusion=="success")|.databaseId' |
+while read -r id; do
+  [ "$(gh run view "$id" --json jobs -q '[.jobs[]|select(.name=="apply")|.conclusion]|join(",")')" = success ] || continue
+  gh run view "$id" --log | grep -q 'REASON: #12931 reopen' && echo "$id"
 done
-# H2: #12931 names that run as the reopen. Needs >= 1 (substitute H1's id).
-gh api repos/jikig-ai/soleur/issues/12931/comments --paginate --jq '.[]|select(.body|contains("<H1 id>"))|.html_url'
+# H2: #12931 carries a report naming that run. An id that is not all digits is a hold (an empty one matches everything).
+ID=<H1 id>; printf '%s' "$ID" | grep -Eqx '[0-9]+' && gh api repos/jikig-ai/soleur/issues/12931/comments --paginate \
+  --jq ".[]|select((.body|contains(\"$ID\")) and (.body|test(\"reopen\";\"i\")))|.html_url"
 ```
 
-H1 printed nothing on 2026-11-29, so the hold is on. Lifted only when H1 and H2 both print. An exception is the owner's
-own typed words on #12931 naming #13154; agents post under the same login, so a comment alone is not that.
-A read that errors is a hold. Once lifted: merge main, re-run CI, confirm no bastion plan is in flight, then queue.
+H1 printed nothing on 2026-11-29, so the hold is on. Lifted only when H1 and H2 both print AND the comment H2 prints reports
+the run green (read it: a comment may say the run was not the reopen). The owner's review comment that Phase 3 step 6
+asks for must precede it. A read that errors is a hold. H1 demands a fully green run, so a reopen that is red only from
+#13149 reads as held; that is the safe direction. **Fallback if the reopen is altered or skipped** (#13149's run 46215948868
+already created the ruleset the reopen plan expects): the owner's own typed lift or exception on #12931 naming #13154.
+Agents post under the same login, so a comment alone is not that. Keep #13154 **draft** until lifted, because the
+ready-PR rule arms auto-merge. Pre-queue: merge main, re-run CI, confirm no bastion plan is in flight, and re-date
+`arming_pending.expires` if the merge has slipped past early February 2027.
 
 ## Delivery after merge (not part of this PR)
 
 | # | Act | Class |
 |---|---|---|
-| D1 | Confirm the push apply created the heartbeat: `arm-heartbeats.sh --status soleur-bastion-prd` reads `paused=true` and exactly one match. If the run was cancelled in the shared group (it happened on 2026-11-28, run 46194870154), the heartbeat is absent: do not dispatch any bastion route; re-run the apply per its runbook | agent, read-only |
-| D2 | `gh workflow run apply-web-platform-infra.yml -f apply_target=bastion-host-replace -f confirm=REPLACE-bastion -f expected_bastion_server_id=<live id> -f plan_only=true -f reason='bastion heartbeat rehearsal (#13113)'` | owner's typed go naming the command |
-| D3 | The same with `-f plan_only=false`, same commit as D2, quoting D2's run id | owner's typed go naming the command |
-| D4 | `--status` again (the id), then `arm-heartbeats.sh --arm-one soleur-bastion-prd --id <id>` with the runbook's `doppler run` form. `outcome=armed` and a following `status=up` are the ping proof | owner's typed go naming the command |
-| D5 | Record PR: drop `arming_pending`, runbook state line, 18 active heartbeats in expenses.md; closes #13113 | agent |
+| D1 | Judge by live state, not run colour (a red run may have applied; a green one may have skipped `apply`): the status form below prints exactly one match with `paused=true`. Zero: no bastion dispatch; go to D1a. Two (a cancelled apply that created before the state write): stop; deleting the one not in state is an owner act | agent, read-only |
+| D1a | Only if D1 read zero: `gh workflow run apply-web-platform-infra.yml -f apply_target=manual-rerun -f reason='create soleur-bastion-prd (#13113)'`, then D1 again | owner's typed go naming the command |
+| D1b | Boot evidence: the `bastion-boot-rehearsal` job of main's `infra-validation.yml` run at D2's commit is `success` and its log has `bastion-runcmd-rehearsal: PASS (`. If main moves before D3, redo D1b and D2 | agent, read-only |
+| D2 | `gh workflow run apply-web-platform-infra.yml -f apply_target=bastion-host-replace -f confirm=REPLACE-bastion -f expected_bastion_server_id=<live id> -f plan_only=true -f reason='bastion heartbeat rehearsal (#13113)'` | owner's typed go naming the command, plus the environment approval; it holds the shared apply group meanwhile |
+| D3 | The same with `-f plan_only=false`, same commit as D2, quoting D2's run id. Not READY: no D4; follow the runbook's "Recovering a failed replace" (the heartbeat must still plan `no-op` on the recovery arm) | as D2 |
+| D4 | Only after a READY verdict: the status form again (the id), then the arm form. `outcome=armed` and a following `status=up` are the ping proof. The owner is warned first: a `/fail` during the 150 s poll emails before the rollback | owner's typed go naming the command |
+| D5 | Record PR: drop `arming_pending`, runbook state line, 18 active heartbeats in expenses.md and cost-model.md; closes #13113 | agent |
+
+```bash
+# Status (read scope). Arm (write scope; run with a 300 s tool timeout). From the repo root, clean shell, no apply in flight.
+doppler run --only-secrets BETTERSTACK_API_TOKEN_READONLY -p soleur -c prd_terraform -- \
+  env -u SHELLOPTS -u BASH_ENV -u BASHOPTS bash --noprofile --norc -c \
+  'BS_TOKEN="$BETTERSTACK_API_TOKEN_READONLY" exec bash apps/web-platform/infra/arm-heartbeats.sh --status soleur-bastion-prd'
+doppler run --only-secrets BETTERSTACK_API_TOKEN -p soleur -c prd_terraform -- \
+  env -u SHELLOPTS -u BASH_ENV -u BASHOPTS bash --noprofile --norc -c \
+  'ARMED_UNCONFIRMED="$HOME/.arm-one-books" BS_TOKEN="$BETTERSTACK_API_TOKEN" exec bash apps/web-platform/infra/arm-heartbeats.sh --arm-one soleur-bastion-prd --id <id from status>'
+```
+
+D4 outcomes other than `armed`: `rolled-back` (no beat: read Sentry for `heartbeat_first_beat`, its detail is the curl rc;
+monitor is paused, nothing pages), `live-not-up`, `unpause-unknown` and `rollback-failed` (the monitor may be live: follow the
+recovery text in `git-data-luks-cutover-5274.md`, status first). A replace of an armed bastion emails the owner after 21
+minutes; a persisting incident means boot-verify powered the host off.
 
 #12879's AC13 rehearsal belongs to another session. It is safe before this merge or after D1. In between, a bastion plan
 shows the heartbeat as a create and the gate refuses it harmlessly. This is written to the runbook, not acted on.
 
 ## Implementation Phases
 
-**Phase 0 — setup.** File the §9 issue (label `domain/engineering`, milestone `Post-MVP / Later`, `--add-blocked-by 8124`
-if the flag is supported). Re-check `gh pr view 13155` so line anchors near the apply job are current.
+**Phase 0 — setup.** File the §9 issue (label `domain/engineering`, milestone `Post-MVP / Later`, the `Mandated-By:` line in
+the body), then `gh issue edit <N> --add-blocked-by 8124`; post the #8124 and #12867 comments of §9. Re-check `gh pr view 13155` so line anchors near the apply job are current.
 
-**Phase 1 — Guard 1, test first.** Write the `hasReplaceRoute` fixtures (RED), then the resolver. All four existing
-dedicated-host rows stay green.
+**Phase 1 — Guard 1, test first.** Write the `hasReplaceRoute` fixtures (RED), then the resolver. All existing
+dedicated-host rows stay green; row 4 moves to the resolver.
 
 **Phase 2 — the script, test first.** `bastion.test.sh` section HEARTBEAT (fake `curl` on PATH recording argv and stdin):
-fresh beat, boundary 2700/2701, missing, malformed, future stamp, bad URL, xtrace, curl failure, URL never in argv or output.
-Then `bastion-heartbeat.sh`. Extend the egress fixture resolver with `uptime.betterstack.com` and assert the stamp:
-written on success, absent on a failed lookup, unchanged on a failed `nft`.
+fresh beat, boundary 2700/2701, missing at uptime 2700 (exit 75, no request) and 2701 (`/fail`), malformed, future stamp, bad URL, xtrace, curl failure, URL never in argv or output.
+Then `bastion-heartbeat.sh`. Add real-curl rows against a local TLS server: 200, 302, 429, stall. The stdin-config form avoids
+a new `| verb` producer, but re-read `PJ_TRIPLES` in `.claude/hooks/grep-q-pipe-guard.test.sh` and run that suite from a clean
+tree. Extend the egress fixture resolver with `uptime.betterstack.com` and assert the stamp:
+written on success, absent on a failed lookup, unchanged on a failed `nft`, and the refresh still succeeds with an unwritable
+parent. `run_egress` uses `env -i`, so it must pass `BASTION_EGRESS_STAMP`. `MIN_CASES` (105) rises by the rows added.
 
 **Phase 3 — render.** `bastion.tf`, `bastion-cloud-init.yml`, `bastion-egress.sh`, `uptime-alerts.tf`, the `-target` line,
 the manifest row. `bastion.test.sh` `render()` gains the new map keys; EGRESS row for the new citation; BUDGET re-measured.
-The rehearsal suite: new map keys in `render()`, an `--add-host uptime.betterstack.com:<stub>`, its name in the
-stub certificate's SANs, and B1 assertions that the first beat reached the stub, that a forced-old stamp yields one
-`/fail` with the reason, and that the timer is active. Update `ROW_CASES`/`STATIC_CASES` from the measured counts.
+The rehearsal suite (read it before editing; it rejects unknown traffic by design):
 
-**Phase 4 — parity and gates.** `terraform-target-parity.test.ts` rows (Guard 3) and `TEST_FLOOR`; both gate suites (Guard 2).
+- `render()` gains the new map keys; `--add-host uptime.betterstack.com:<stub>` joins `ah` for EVERY row.
+- The CA's `nameConstraints` (`permitted;DNS:$INGEST,permitted;DNS:decoy.example`) must also permit the new name. A SAN without
+  it fails the whole chain (`error 47 permitted subtree violation`), the Sentry name included.
+- `stub.py` gains GET-beat and POST-`/fail` routes (200, own verdict); `pred.py events()` partitions them out of the
+  Sentry trail (a beat may land before `capture-boot.log` is copied); self-tests prove an unknown path is still rejected.
+- B1 asserts that the timer is active and the first beat reached the stub. No forced-stale case: containers share the
+  host's uptime, so it cannot be forced on a young runner (CTO R9). Update `ROW_CASES`/`STATIC_CASES` from measured counts.
+
+**Phase 4 — parity and gates.** Generate the heartbeat's `no-op` entry from the LOCKED provider against a fake local API (replace,
+failed-midway and recovery shapes, plus a live-unpaused monitor with `paused` ignored), not by hand; a schema is not a plan. `terraform-target-parity.test.ts` rows (Guard 3) and `TEST_FLOOR`; both gate suites (Guard 2).
 
 **Phase 5 — exposure reader and cadence probe** (Guard 4).
 
 **Phase 6 — docs.** ADR-327 addendum, `model.c4` (+ `scripts/regenerate-c4-model.sh`), runbook `bastion-host.md`,
-encryption ledger, expenses.md, cost-model.md, `component-map.md`, stale "no heartbeat" comments.
+encryption ledger, `component-map.md`, stale "no heartbeat" comments. (expenses.md and cost-model.md move in D5: the billed count changes on arming.)
 
 **Phase 7 — verify.** The suites named in the ACs, `terraform fmt -check`, `terraform validate`, full registered infra suites in CI.
 
@@ -272,14 +336,16 @@ encryption ledger, expenses.md, cost-model.md, `component-map.md`, stale "no hea
 - `apps/web-platform/infra/bastion-egress.sh`
 - `apps/web-platform/infra/bastion.test.sh`
 - `apps/web-platform/infra/bastion-runcmd-rehearsal.test.sh`
-- `apps/web-platform/infra/lib/bastion-lint.py` (only if a HEARTBEAT structural row belongs there)
+- `apps/web-platform/infra/lib/bastion-lint.py` (`BASTION_FILES` gains `bastion-heartbeat.sh`)
+- `plugins/soleur/test/preflight-discoverability-test.test.ts` (`BASELINE_DECLARED_PROBES` 102 to 103, with its PLACEMENT/TRUTH/NO SUBSTITUTE comment: this plan's declared probe; already red on this branch)
+- `.github/workflows/bastion-host-create.yml`, `.github/workflows/bastion-host-replace.yml` (stale "no heartbeat until #13113" text, including both summaries; write "not armed until D4")
+- `.claude/hooks/grep-q-pipe-guard.test.sh` (`PJ_TRIPLES`, only if the derive count moves)
 - `apps/web-platform/infra/soleur-host-bootstrap-observability.test.sh` (stale comment "running with no heartbeat (#12879)")
 - `.github/workflows/apply-web-platform-infra.yml` (one `-target` line)
 - `plugins/soleur/lib/heartbeat-manifest.ts`
 - `plugins/soleur/test/heartbeat-reprovision-parity.test.ts`
 - `plugins/soleur/test/terraform-target-parity.test.ts`
 - `tests/scripts/lib/bastion-resources.txt` (comment only)
-- `tests/scripts/lib/bastion-host-birth-gate.sh`, `tests/scripts/lib/bastion-host-replace-gate.sh` (ABORT hint)
 - `tests/scripts/test-bastion-host-birth-gate.sh`, `tests/scripts/test-bastion-host-replace-gate.sh`
 - `plugins/soleur/skills/cve-exposure/scripts/host-state.sh`, `plugins/soleur/skills/cve-exposure/test/host-state.test.sh`
 - `plugins/soleur/skills/cve-exposure/references/component-map.md`
@@ -289,7 +355,6 @@ encryption ledger, expenses.md, cost-model.md, `component-map.md`, stale "no hea
 - `knowledge-base/engineering/architecture/decisions/ADR-327-dedicated-bastion-web-hosts-are-identical-cattle.md`
 - `knowledge-base/engineering/architecture/diagrams/model.c4`, `knowledge-base/engineering/architecture/diagrams/model.likec4.json` (generated)
 - `knowledge-base/engineering/operations/runbooks/bastion-host.md`
-- `knowledge-base/operations/expenses.md`, `knowledge-base/finance/cost-model.md`
 
 ## Files to Create
 
@@ -307,7 +372,7 @@ encryption ledger, expenses.md, cost-model.md, `component-map.md`, stale "no hea
 - **If this leaks, the user's data is exposed via:** no route. The URL can only spoof a beat for one monitor; the host
   holds no user data.
 - **Brand-survival threshold:** none
-- threshold: none, reason: the change touches only the consumer-less bastion and one paused monitor, and cannot reach user data, money or a serving path.
+- threshold: none, reason: the change touches only the consumer-less bastion and one paused monitor; no serving-path code changes, though the merge redeploys the container as any `apps/web-platform/**` merge does.
 - **Threshold decision (challengeable):** `none` and not `single-user incident`, because step 3 (#12867), the first
   consumer, is gated on this work and carries its own threshold.
 
@@ -316,13 +381,19 @@ encryption ledger, expenses.md, cost-model.md, `component-map.md`, stale "no hea
 ### Terraform changes
 
 Root `apps/web-platform/infra` (existing R2 backend). New: `betteruptime_heartbeat.bastion`. Changed: `hcloud_server.bastion`
-`user_data` and one precondition. No new provider, variable or secret. `provider "betteruptime"` reads
+`user_data`. No new provider, variable or secret. `provider "betteruptime"` reads
 `var.betterstack_api_token` through the `doppler run --name-transformer tf-var` both bastion jobs already use.
 
 ### Apply path
 
 (b) replace, for the host: `bastion-host-replace` (D2, D3), destroy then create, about 10-20 minutes with no bastion, no
 consumer affected. The monitor rides the per-merge apply. A bastion plan now needs the Better Stack API at refresh time.
+
+### What the merge triggers
+
+Derived from `on.push.paths`: `apply-web-platform-infra.yml` (creates the paused heartbeat), `web-platform-release.yml`
+(`apps/web-platform/**` and `plugins/soleur/**`: the routine release deploy), `deploy-docs.yml` (`plugins/soleur/skills/**`),
+`infra-validation.yml`. None touches the bastion.
 
 ### Distinctness / drift safeguards
 
@@ -348,25 +419,31 @@ failure_modes:
   - mode: "bastion down, wedged, or cut off from the internet"
     detection: "absence of the beat (the host emits nothing)"
     alert_route: "Better Stack email"
-  - mode: "egress allowlist refresh failing for 45 minutes"
+  - mode: "egress allowlist refresh failing for 45 minutes while the vendor name still resolves"
     detection: "in-surface: bastion-heartbeat.sh reads bastion-egress.sh's stamp and posts /fail reason=egress_refresh_stale age_s=N"
     alert_route: "Better Stack email"
-  - mode: "stamp missing, malformed or from the future"
-    detection: "in-surface: /fail reason=egress_stamp_unreadable"
+  - mode: "stamp malformed or from the future, or missing past 2700 s of uptime"
+    detection: "in-surface: /fail reason=egress_refresh_stale age_s=unknown"
     alert_route: "Better Stack email"
   - mode: "the heartbeat timer cannot be enabled at boot"
     detection: "in-surface: fresh_boot_not_ready_heartbeat_timer in Sentry; boot-verify powers the host off"
     alert_route: "Sentry, the replace run, and its comment on #9421"
+  - mode: "first beat fails at boot"
+    detection: "in-surface: Sentry warning heartbeat_first_beat with ExecMainStatus (curl rc, or 75 for a skipped beat)"
+    alert_route: "Sentry; read at D4"
+  - mode: "per-merge apply cancelled, so the monitor was never created"
+    detection: "heartbeat-live-reconcile absent-live (arming_pending does not exempt it), and D1"
+    alert_route: "the nightly reconcile"
   - mode: "monitor left paused after delivery"
-    detection: "heartbeat-live-reconcile fed-but-paused once arming_pending expires on 2027-02-15"
+    detection: "heartbeat-live-reconcile fed-but-paused once arming_pending expires on 2027-02-15; check D3 ran before unpausing on it"
     alert_route: "the nightly reconcile"
 logs:
   where: "journald on the host (bastion-heartbeat.service, bastion-egress*.service); no shipper"
   retention: "the host's journald; not read off-box, so every alertable state is also a beat, a /fail or a Sentry event"
 discoverability_test:
-  command: "bash apps/web-platform/infra/arm-heartbeats.sh --status soleur-bastion-prd"
+  command: "bash -c 'BS_TOKEN=$BETTERSTACK_API_TOKEN_READONLY exec bash apps/web-platform/infra/arm-heartbeats.sh --status soleur-bastion-prd'"
   expected_output: "name=soleur-bastion-prd"
-  credentials_required: "Better Stack read-scope API token in BS_TOKEN - a heartbeat's live state has no unauthenticated read"
+  credentials_required: "BETTERSTACK_API_TOKEN_READONLY (Doppler soleur/prd_terraform, via the doppler run form under Delivery) - a heartbeat's live state has no unauthenticated read"
 ```
 
 No soak criterion: closure is event-gated (D4), so no follow-through probe is enrolled. `arming_pending.expires` is the backstop.
@@ -448,12 +525,12 @@ The addendum says "adopting" until D4; the record PR flips the state line.
 | 4 | remote `uses: org/repo/.github/workflows/x.yml@sha` whose text holds the literal | RED |
 | 5 | literal only in a different choice's callee | RED |
 | 6 | literal only in a different choice's inline job of the same file | RED |
-| 7 | `if: inputs.apply_target != '<choice>'` on the only job | RED |
+| 7 | the only job's `if` is `!=`, `!(<eq>)`, a bare `<eq>`, `... && false`, or has an extra conjunct | RED each |
 | 8 | second manifest row with no route after a compliant first | RED naming the second |
 | 9 | dispatch: `checkHeartbeatParity` ignores the resolver (always true) | the RED fixtures 2-7 driven through it fail |
 | 10 | callee unreadable, unparseable, or the literal only in `name:`/`description:` | RED |
 
-**Harness rows.** Must-PASS, not canonical: a two-disjunct `if` (git-data's shape) and a two-candidate choice where the second job carries the literal. Suite edit that must red: replacing `readLocal` with one that returns the caller's text.
+**Harness rows.** Must-PASS, not canonical: a two-disjunct `if` (git-data's shape). Suite edit that must red: replacing `readLocal` with one that returns the caller's text.
 
 **Anchor.** The real tree test resolves all declared rows; the choice option check stays independent.
 
@@ -467,15 +544,14 @@ The addendum says "adopting" until D4; the record PR flips the state line.
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | heartbeat `no-op` in the canonical birth, replace and recovery plans | PASS |
-| 2 | `["create"]` | RED naming the address and the hint |
-| 3 | `["update"]` | RED |
-| 4 | `["delete"]`, `["delete","create"]`, `["create","delete"]`, `["forget"]` | RED each |
-| 5 | heartbeat `no-op` first, then a second foreign address `update` | RED naming the second, without the hint |
-| 6 | the list gains the heartbeat address (scratch copy) | birth: `create` then PASSES, so the shipped-list row asserting its absence is RED |
-| 7 | gate's `out_of_scope` arm deleted (gate mutant) | rows 2-4 fail |
+| 1 | heartbeat `no-op` beside the canonical birth, replace and recovery plans | PASS |
+| 2 | `["create"]` in each gate | RED naming the address |
+| 3 | `["update"]` in each gate | RED naming the address |
+| 4 | heartbeat `no-op` first, then a second foreign address `update` | RED naming the second (existing replace row 18; add the birth twin) |
+| 5 | the address added to `bastion-resources.txt` | RED (list-absence row) |
+| 6 | dispatch: the `out_of_scope` arm deleted from the gate | rows 2-3 fail (existing replace M13; add a birth mutant if the suite has none; a birth `delete` stays RED via the earlier `destroys` arm) |
 
-**Harness rows.** Must-PASS, not canonical: the heartbeat absent from the plan (the pre-merge shape) still passes; its presence is pinned statically (Guard 3). The suite's row counts are exact.
+**Harness rows.** Must-PASS, not canonical: the heartbeat absent from the plan (the pre-merge shape) still passes; its presence is pinned statically (Guard 3). `delete`/`forget`/replace shapes rest on the suites' existing address-agnostic rows (CTO R4).
 
 ### Guard 3 — delivery shape (`terraform-target-parity.test.ts`)
 
@@ -494,8 +570,11 @@ The addendum says "adopting" until D4; the record PR flips the state line.
 | 5 | an arm line for it added to the per-merge arm list | RED |
 | 6 | the heartbeat block references a bastion address | RED (closure) |
 | 7 | the block renamed, so the extractor finds nothing | RED (non-vacuity) |
+| 8 | the `.url` reference only inside `/* */`, a string or a heredoc | RED each |
 
-**Harness rows.** A compliant block with reordered attributes passes. `TEST_FLOOR` moves by the exact number of tests added.
+Rows 2, 6 and 7 may rest on existing tests, but only after a scratch mutation shows one of them going RED (CTO R4).
+
+**Harness rows.** Must-PASS, not canonical: a heartbeat block with a trailing comment passes. `TEST_FLOOR` becomes the final declared count.
 
 ### Guard 4 — role row, ratchet and cadence agree
 
@@ -529,9 +608,9 @@ The addendum says "adopting" until D4; the record PR flips the state line.
 | 5 | "the ping proof" [issue] | D4 | mapped (after merge, owner go) |
 | 6 | "Teach `hasReplaceLine` ... to resolve the choice's caller job ... and follow its local `uses:` into the callee" [issue] | Solution 6, Guard 1 | mapped |
 | 7 | "Add synthesized fixtures: the literal on a real callee line PASS, the literal only in a caller or callee comment RED, a remote `uses:` RED, and the literal in a different choice's callee RED." [issue] | Guard 1 rows 1-5 | mapped |
-| 8 | "Widen `tests/scripts/lib/bastion-resources.txt` and both bastion gates (birth and replace), with fixtures, if the heartbeat's address can appear in a bastion plan." [issue] | Solution 7, Guard 2 | mapped: fixtures and hint; the list is deliberately not widened (CTO Q2) |
+| 8 | "Widen `tests/scripts/lib/bastion-resources.txt` and both bastion gates (birth and replace), with fixtures, if the heartbeat's address can appear in a bastion plan." [issue] | Solution 7, Guard 2 | mapped: fixtures; the list is deliberately not widened (CTO Q2) |
 | 9 | "The heartbeat carries the bastion's egress-refresh health (for example the time of the last OK `bastion-egress.sh` run)." [comment] | Solutions 3, 4 | mapped |
-| 10 | "Add the bastion's role row (and its kernel marker) to `plugins/soleur/skills/cve-exposure/scripts/host-state.sh` ROLE_TABLE." [comment] | Solution 8 | mapped for the row; marker descoped — justification: no compliant transport in this PR (ADR-198 leg 3, ADR-218/#8124); Solution 9 tracks it |
+| 10 | "Add the bastion's role row (and its kernel marker) to `plugins/soleur/skills/cve-exposure/scripts/host-state.sh` ROLE_TABLE." [comment] | Solution 8 | mapped for the row; marker descoped — justification: no transport adoptable inside this PR (ADR-198 leg 3, ADR-218/#8124; the compliant out-of-band mint needs an owner go first); Solution 9 tracks it |
 | 11 | "Both ratcheted census exemptions ... must then be removed." [comment] | Solution 8 | one removed; the second descoped — justification: it can go only when the marker exists (ask 10) |
 | 12 | "It must land before step 3 (#12867) gives the bastion its first consumer." [issue] | ADR addendum, D1-D5 | mapped |
 | 13 | "must not leave a heartbeat paging for a host that does not ping yet" [brief] | Solution 1 | mapped |
@@ -545,32 +624,32 @@ The addendum says "adopting" until D4; the record PR flips the state line.
 | Solutions 1-8, Guards 1-4, Merge Hold | asks 1-15 | asked |
 | `host-kernel-cadence-12008.sh` and its test | — | inferred — justification: its suite compares role sets and reds on a new ROLE_TABLE role |
 | encryption ledger, ADR-327, C4, runbook | — | inferred — justification: plan phases 2.10/2.11 and the ledger's own `reevaluate_when` |
-| expenses.md, cost-model.md | — | inferred — justification: the heartbeat count those rows state changes on arming |
-| stale-comment edits (`bastion-boot-verify.sh`, observability test) | — | inferred — justification: both say the bastion has no heartbeat |
+| Solution 4 first-beat probe, `bastion-lint.py` | — | inferred — justification: a failed arm is otherwise undiagnosable (CTO R6); the lint's file list must know the new script |
+| stale-text edits (`bastion-boot-verify.sh`, observability test, both bastion workflows), probe baseline | — | inferred — justification: both say the bastion has no heartbeat |
 | Solution 9 issue | — | inferred — justification: wg-when-deferring-a-capability-create-a |
 
 ### Split Assessment
 
 - Subsystems touched: 6 — `apps/web-platform`, `plugins/soleur`, `.github`, `tests`, `scripts`, `knowledge-base`
-- Planned files: 32 | Estimated changed lines: about 900
+- Planned files: 33 | Estimated changed lines: about 850
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR, over threshold by design. The manifest row reds without the resolver, its evidence needs the cloud-init line, and the role row reds without the probe edit (CTO Q10). Most files are tests and records.
 
 ## Acceptance Criteria
 
 - [ ] AC1 `bun test plugins/soleur/test/heartbeat-reprovision-parity.test.ts` passes with the `bastion` row and every Guard 1 row.
-- [ ] AC2 `bun test plugins/soleur/test/terraform-target-parity.test.ts` passes with Guard 3; `TEST_FLOOR` equals the declared count rule.
+- [ ] AC2 `bun test plugins/soleur/test/terraform-target-parity.test.ts` passes with Guard 3; `TEST_FLOOR` equals `grep -cE '^\s*test\(' plugins/soleur/test/terraform-target-parity.test.ts` (416 against a floor of 414 before this PR; the slack is absorbed).
 - [ ] AC3 `bash tests/scripts/test-bastion-host-birth-gate.sh` and `bash tests/scripts/test-bastion-host-replace-gate.sh` pass with Guard 2; `bastion-resources.txt` still lists exactly five addresses.
 - [ ] AC4 `bash apps/web-platform/infra/bastion.test.sh` passes: HEARTBEAT section, EGRESS with the new row, stamp rows, BUDGET under 32,768 bytes (measured number recorded in the PR).
-- [ ] AC5 CI's `bastion-boot-rehearsal` concludes `success` with `bastion-runcmd-rehearsal: PASS (`: the beat reached the stub, a stale stamp gave `/fail`, the healthy trail is unchanged.
+- [ ] AC5 CI's `bastion-boot-rehearsal` concludes `success` with `bastion-runcmd-rehearsal: PASS (`: the timer is active, the first beat reached the stub, the healthy trail is unchanged.
 - [ ] AC6 `bash plugins/soleur/skills/cve-exposure/test/host-state.test.sh` and `bash scripts/followthroughs/host-kernel-cadence-12008.test.sh` pass with Guard 4.
-- [ ] AC7 `terraform validate`, `terraform fmt -check` and the tftest pass; `rg -n 'resource "hcloud_server" "bastion"' -A60` shows no new `ignore_changes`.
+- [ ] AC7 `terraform validate`, `terraform fmt -check` and the tftest pass; in the `hcloud_server.bastion` block (awk to its closing `^}`), `grep -c 'ignore_changes = \[ssh_keys\]'` is 1 and `grep -c ignore_changes` on non-comment lines is 1.
 - [ ] AC8 The URL is never in argv, logs or the world-readable script (HEARTBEAT rows; `/etc/soleur/bastion-heartbeat.env` is 0600 in the render).
-- [ ] AC9 `wc -c .github/workflows/apply-web-platform-infra.yml` is at most 488000.
-- [ ] AC10 `python3 scripts/lint-encryption-posture.py`, the C4 suites and `c4-count-parity.test.sh` pass.
-- [ ] AC11 The runbook carries: no bastion dispatch before D1, the Better Stack API dependency, the arm section, "a replace of an armed bastion pages after 21 minutes", the egress list, and the AC13 ordering note. `rg -n 'no heartbeat until #13113'` over `scripts knowledge-base/engineering/operations/runbooks` prints nothing.
+- [ ] AC9 `git diff --numstat origin/main...HEAD -- .github/workflows/apply-web-platform-infra.yml` prints `1 0`, and `plugins/soleur/test/workflow-file-size.test.ts` passes after merging main.
+- [ ] AC10 `python3 scripts/lint-encryption-posture.py --repo-sweep`, `bun test plugins/soleur/test/preflight-discoverability-test.test.ts`, `bash tests/scripts/test-argv-bearer-sweep.sh`, `bash tests/scripts/test-bastion-host-replace-workflow.sh`, `bash .claude/hooks/grep-q-pipe-guard.test.sh`, the C4 suites and `c4-count-parity.test.sh` pass.
+- [ ] AC11 The runbook carries: no bastion dispatch before D1, the Better Stack API dependency, the arm section, "a replace of an armed bastion pages after 21 minutes", the D1-D4 command forms and outcomes, the no-op remedy sentence, the egress list, and the AC13 ordering note. `git grep -nE 'no heartbeat until #13113|no heartbeat \(#(13113|12879)\)' -- .github scripts apps/web-platform/infra knowledge-base/engineering/operations/runbooks` prints nothing.
 - [ ] AC12 The marker issue exists, is cited by number in `km_census` and the cadence header, and names #12867 as its gate.
-- [ ] AC13 PR body: `Ref #13113`, the D1-D5 table, and the Merge Hold reads. No `Closes`. Auto-merge is off while H1 or H2 prints nothing.
+- [ ] AC13 PR body: first line says merging creates one paused Better Stack heartbeat and triggers the routine release deploy; then `Ref #13113`, the D1-D5 table, and the Merge Hold reads. No `Closes`. The PR is draft while the Merge Hold reads held.
 
 ## Domain Review
 
@@ -579,12 +658,12 @@ The addendum says "adopting" until D4; the record PR flips the state line.
 ### Engineering
 
 **Status:** reviewed
-**Assessment:** CTO rulings Q1-Q13 (2026-11-29), recorded in `decision-challenges.md`. Main corrections to the draft: role row without marker, uptime-based stamp, mandatory DNS row, own boot stage, `arming_pending.expires`, and the AC13/apply ordering.
+**Assessment:** CTO rulings Q1-Q13 (2026-11-29), recorded in `decision-challenges.md`. Main corrections: role row without marker, uptime-based stamp, mandatory DNS row, own boot stage, `arming_pending.expires`, the AC13/apply ordering, and the plan-review re-rulings R1-R9.
 
 ### Finance
 
 **Status:** reviewed (ledger read)
-**Assessment:** 17 to 18 active heartbeats inside the billed pack of 10 extra; no new charge.
+**Assessment:** 17 to 18 active heartbeats inside the billed pack of 10 extra; no new charge. Ledger edits land in D5.
 
 No UI surface, so no Product/UX gate.
 
@@ -601,7 +680,8 @@ No UI surface, so no Product/UX gate.
 
 - **Merge freeze** (#12931): handled by the Merge Hold. Expect a re-sync and fresh CI after the reopen.
 - **Rehearsal flake**: the suite installs from the live archive; a SKIP is not a PASS.
-- **Vendor DNS at boot**: accepted (CTO Q5).
+- **Vendor DNS at boot**: accepted (CTO Q5, (i)).
+- **Main is red in `infra-validation`** at 0263cb8aa (`deploy-script-tests` shards 2/4 and 3/4), not from this branch; the rehearsal job there is green. Re-read before blaming this PR's CI.
 - **Beat interval vs egress swap**: the ruleset loads in one transaction and keeps established flows.
 - **Window between merge and D3**: the live host has no timer, the monitor is paused, nothing pages.
 
