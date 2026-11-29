@@ -712,9 +712,8 @@ locals {
 }
 
 # ── web-2 SSH host-key pin (#9151, ADR-237) ────────────────────────────────────────────────
-# Twin of web_1_ssh_host_key, reading the committed web-2 pin. Only
-# terraform_data.deploy_pipeline_fix_web2's connection block consumes it — the single
-# web-2-dialing resource (#7103-B4's pre-decided shape), reached in CI through the web-1
+# Twin of web_1_ssh_host_key, reading the committed web-2 pin. The running-web-2
+# terraform_data resources consume it as connection.host_key, reached in CI through the web-1
 # bastion forward (ADR-220). web-2 is cattle: a replaced host changes this key legitimately,
 # so the re-capture path (scripts/capture-web-2-host-key.sh + a PR) is the routine flow —
 # the fail-closed shape matters because a wrong pin is a red apply, never a TOFU bypass.
