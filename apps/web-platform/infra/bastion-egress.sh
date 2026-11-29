@@ -24,7 +24,7 @@ ENV_FILE="${BASTION_EGRESS_ENV:-/etc/soleur/bastion-egress.env}"
 BASELINE="${BASTION_EGRESS_BASELINE:-/etc/soleur/bastion-nftables.conf}"
 # The time of the last OK load in /proc/uptime seconds, read by bastion-heartbeat.sh (#13113). Directly
 # under /run: nothing here creates /run/soleur, and RuntimeDirectory= would delete it after each refresh.
-STAMP="${BASTION_EGRESS_STAMP:-/run/bastion-egress.ok}"
+STAMP=/run/bastion-egress.ok
 
 # <hostname> soleur-egress: <consumer>. @SENTRY_INGEST_HOST@ is read from $ENV_FILE (rendered from
 # var.sentry_dsn), so a DSN rotation is a replace input, not a script edit.
@@ -71,13 +71,13 @@ add rule inet soleur_bastion output ip daddr @soleur_egress_allow tcp dport 443 
 "
 printf '%s' "$BATCH" | nft -c -f - || die "the batch failed nft -c"
 printf '%s' "$BATCH" | nft -f - || die "nft -f failed"
-# A stamp that cannot be written never fails the refresh: the beat then reports stale. mktemp because
-# the boot and refresh units can overlap.
+# A stamp that cannot be written never fails the refresh: the beat then reports stale. Written beside (by
+# pid, because the boot and refresh units can overlap; /run is root's) and moved.
 write_stamp() {
-  local up tmp
-  read -r up _ < /proc/uptime && tmp="$(mktemp "${STAMP}.XXXXXXXX" 2>/dev/null)" || return 1
-  if printf '%s\n' "${up%%.*}" > "$tmp" && mv -f "$tmp" "$STAMP"; then return 0; fi
-  rm -f "$tmp"
+  local up
+  read -r up _ < /proc/uptime || return 1
+  if printf '%s\n' "${up%%.*}" > "${STAMP}.$$" && mv -f "${STAMP}.$$" "$STAMP"; then return 0; fi
+  rm -f "${STAMP}.$$"
   return 1
 }
 write_stamp || log "the egress stamp ${STAMP} was not written; the heartbeat will report stale"

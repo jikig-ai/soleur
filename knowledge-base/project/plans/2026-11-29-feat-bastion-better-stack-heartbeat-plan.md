@@ -304,7 +304,7 @@ ready-PR rule arms auto-merge. Pre-queue: merge main, re-run CI, confirm no bast
 | D2 | `gh workflow run apply-web-platform-infra.yml -f apply_target=bastion-host-replace -f confirm=REPLACE-bastion -f expected_bastion_server_id=<live id> -f plan_only=true -f reason='bastion heartbeat rehearsal (#13113)'` | owner's typed go naming the command, plus the environment approval; it holds the shared apply group meanwhile |
 | D3 | The same with `-f plan_only=false`, same commit as D2, quoting D2's run id. Not READY: no D4; follow the runbook's "Recovering a failed replace" (the heartbeat must still plan `no-op` on the recovery arm) | as D2 |
 | D4 | Only after a READY verdict: the status form again (the id), then the arm form. `outcome=armed` and a following `status=up` are the ping proof. The owner is warned first: a `/fail` during the 150 s poll emails before the rollback | owner's typed go naming the command |
-| D5 | Record PR: drop `arming_pending`, runbook state line, 18 active heartbeats in expenses.md and cost-model.md; closes #13113 | agent |
+| D5 | Record PR: drop `arming_pending`, runbook state line, the "not armed until D4" text in both bastion workflows and the `bastion-boot-verify.sh` header, the C4 TARGET wording and ADR-327 "adopting", 18 active heartbeats in expenses.md and cost-model.md; closes #13113 | agent |
 
 ```bash
 # Run from a clean detached worktree at D2's commit. Status (read scope). Arm (write scope; run with a 300 s tool timeout). Clean shell, no apply in flight.

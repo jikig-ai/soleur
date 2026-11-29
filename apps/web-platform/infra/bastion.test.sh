@@ -388,9 +388,12 @@ EG_FAIL_LOAD=""
 run_egress() { # <script> <fail-host> [private-answer-host] -> sets EG_RC and EG_LOG
   : > "$WORK/nft.log"
   EG_RC=0
+  # The script's stamp path is a constant (no env seam on a write); the run uses a copy pointed at $EG_STAMP.
+  sed "s|^STAMP=/run/bastion-egress.ok\$|STAMP=$EG_STAMP|" "$1" > "$WORK/eg-run.sh"
+  grep -qxF "STAMP=$EG_STAMP" "$WORK/eg-run.sh" || { EG_RC=99; EG_LOG="the stamp path did not land"; return; }
   env -i PATH="$WORK/egbin:/usr/bin:/bin" EG_FAIL_HOST="$2" EG_PRIV_HOST="${3:-none}" EG_NFT_LOG="$WORK/nft.log" \
     EG_FAIL_LOAD="$EG_FAIL_LOAD" BASTION_EGRESS_STAMP="$EG_STAMP" BASTION_EGRESS_ENV="$WORK/eg.env" BASTION_EGRESS_BASELINE="$WORK/eg-base.nft" \
-    bash "$1" > "$WORK/eg.out" 2>&1 || EG_RC=$?
+    bash "$WORK/eg-run.sh" > "$WORK/eg.out" 2>&1 || EG_RC=$?
   EG_LOG="$(cat "$WORK/nft.log")"
 }
 run_egress "$EGRESS_SH" none
@@ -461,7 +464,7 @@ mutate "$EGRESS_SH" "$WORK/eg-stamp3.sh" 'uptime.betterstack.com  soleur-egress:
 ' '' > "$WORK/m.out"
 rm -f "$EG_STAMP"; [[ -s "$WORK/eg-stamp3.sh" ]] && run_egress "$WORK/eg-stamp3.sh" none && [[ "$EG_RC" -eq 0 && "$EG_LOG" != *192.0.2.4* ]]
 stamp_case "mutant: without its ALLOW row the heartbeat address never reaches the set (row 13 sees it)" $? "$(cat "$WORK/m.out") rc=$EG_RC"
-d_w="$(sed -n 's/^STAMP="\${BASTION_EGRESS_STAMP:-\(.*\)}"$/\1/p' "$EGRESS_SH")"
+d_w="$(sed -n 's/^STAMP=//p' "$EGRESS_SH")"
 d_r="$(sed -n 's/^STAMP="\${BASTION_EGRESS_STAMP:-\(.*\)}"$/\1/p' "$BEAT_SH")"
 [[ "$d_w" == /run/bastion-egress.ok && "$d_w" == "$d_r" ]]; stamp_case "the writer's and the reader's default stamp paths are equal" $? "w=$d_w r=$d_r"
 
