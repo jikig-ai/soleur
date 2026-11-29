@@ -63,8 +63,9 @@ assert_fixture_dir() {
   esac
 }
 
-T="$(mktemp -d -t soleur-remeasure.$$.XXXXXXXX)"
-T="$(cd "$T" && pwd -P)"
+# `|| exit 2`: on bash 5.2 `cd ""` succeeds, so a failed mktemp would make the next line name the cwd, which the trap removes.
+T="$(mktemp -d -t soleur-remeasure.$$.XXXXXXXX)" || exit 2
+T="$(cd "$T" && pwd -P)" || exit 2
 RK_TMP="" # the real-kernel row's scratch root, under /tmp
 RK_BASE="" # the real-kernel row's fixture base, outside /tmp (see that row)
 RK_RAN=0
@@ -1165,12 +1166,12 @@ else
   # it: the masks and the read-only tree are what must stop each attack. The scratch root stays under /tmp, so the
   # fd-held restore of the scratch root after the private /tmp is exercised.
   RK_RAN=1
-  RK_BASE="$(mktemp -d /var/tmp/soleur-remeasure-rk.XXXXXXXX)" # lint-trap-ownership: ok outside the private /tmp on purpose; removed by the EXIT trap
+  RK_BASE="$(mktemp -d /var/tmp/soleur-remeasure-rk.XXXXXXXX)" || exit 2 # lint-trap-ownership: ok outside the private /tmp on purpose; removed by the EXIT trap
   RK_BASE="$(cd "$RK_BASE" && pwd -P)"
   assert_fixture_dir "$RK_BASE"
   mkfix "$RK_BASE"
   # Short and under /tmp whatever TMPDIR is: a unix socket path holds 107 bytes, and test-all.sh's TMPDIR is under /var/tmp.
-  RK_TMP="$(mktemp -d /tmp/srk.XXXXXX)" # lint-trap-ownership: ok short socket path, under /tmp on purpose; removed by the EXIT trap
+  RK_TMP="$(mktemp -d /tmp/srk.XXXXXX)" || exit 2 # lint-trap-ownership: ok short socket path, under /tmp on purpose; removed by the EXIT trap
   RK_TMP="$(cd "$RK_TMP" && pwd -P)"
   assert_fixture_dir "$RK_TMP"
   # Real unshare, mount, umount, setsid and node; npm, uname, getconf, df and timeout stay stubs (no network).
