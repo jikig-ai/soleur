@@ -27,6 +27,7 @@
 
 ## Operator Constraints
 
+- ci-is-the-gate: shall we rely on CI instead, operator 2026-11-29, answered yes
 - constraint: Production writes (a flag flip, any gh workflow run against prod) need the operator's explicit go-ahead. Do not do them; name each as one plain ACTION.
 - constraint: The merge-triggered migration apply through the normal ship path is in scope, as long as the migration is additive and reversible.
 - constraint: A-6 merge ONLY after PR 12897 and PR 12900 are MERGED on main. Ship must check gh pr view 12897 --json state and gh pr view 12900 --json state before arming, and wait for them with Monitor if they are still open.
