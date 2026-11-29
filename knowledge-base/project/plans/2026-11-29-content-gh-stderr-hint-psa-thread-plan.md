@@ -146,7 +146,7 @@ in the X hook, each Bluesky post stands alone, a handle only when verified (defa
 
 ## Non-Goals
 
-- Two publisher-tooling gaps the review found (pre-existing, not fixed here: the first sits in a tree this PR may not touch, and both have a backstop). (1) `distribution-content-format.test.ts` reads a bare `channels:` line as the next line's text, so a file set to `scheduled` with no channels passes CI; the publisher then skips it and marks it stale. The draft's top comment says to set all three fields in one edit. (2) The Liquid check in `scripts/lint-distribution-content.sh` and `validate_no_liquid_markers` stops at the first `---` in the body; the format test and `isReadyDraft` scan the whole body.
+- Two publisher-tooling gaps the review found (pre-existing, not fixed here: the first sits in a tree this PR may not touch, and neither can post this file). (1) `distribution-content-format.test.ts` reads a bare `channels:` line as the next line's text, so a file set to `scheduled` with no channels passes CI; the publisher then skips it (and, if its date is past, marks it stale). The draft's top comment says to set all three fields in one edit. (2) The Liquid check in `scripts/lint-distribution-content.sh` and `validate_no_liquid_markers` stops at the first `---` in the body; the format test and `isReadyDraft` scan the whole body.
 - Publishing, or choosing the publish date (2026-12-08 and 2026-12-10 are the free Tue/Thu slots before
   2026-12-12): tracked by #13130, which stays open.
 - Editing PR #13112's learning file or any script: the correction goes to #13130 as a comment.
