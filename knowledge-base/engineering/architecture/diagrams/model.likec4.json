@@ -283,7 +283,7 @@
 "external"
 ],
 "description": {
-"txt": "TWO ACCOUNTS, ONE VENDOR, ONE DPA (#12931, ADR-329): DNS, CDN, Pages, the zone and account rulesets, the zero-trust tunnel and Access live on the Soleur account (var.cf_account_id) once the migration completes - TRANSITIONAL until then: the zone, its records and the Pages project are there now, the rulesets and lists arrive with the redirects-dns phase and the tunnel and Access with the PR2 tunnel phase (the legacy-account tunnel lingers until cleanup); R2 (the Terraform state buckets, the LUKS header escrow, CLA evidence) stays on the legacy account (var.cf_r2_account_id). The soleur.ai zone runs on the Free plan, with DNSSEC gated off (cf_zone_dnssec_enabled=false, locked by validation; re-enable tracked by #12982). From #7640/ADR-194 it is also the HOST of the marketing/docs site, a role it did NOT carry before. A direct-upload `cloudflare_pages_project` (soleur-docs, production_branch=main, no `source` block so the Git integration is deliberately NOT used) with soleur.ai and www.soleur.ai attached as `cloudflare_pages_domain` custom domains; deploy-docs.yml publishes `_site` to it with a version-pinned `wrangler pages deploy` AFTER the same six build gates, so the gate chain stays authoritative over what is served. The point is structural, not vendor preference: Cloudflare serving the site means there is NO ORIGIN LEG and no origin certificate, which is the entire failure class the migration deletes (the apex was GitHub-Pages-hosted behind this same proxy, and GitHub refuses to issue a cert for a proxied host). Also owns the rebuilt `www -> apex` 301, as an ACCOUNT-LEVEL Bulk Redirect on the `http_request_redirect` phase with its own Free quota — NOT a rule in `cloudflare_ruleset.seo_page_redirects`, whose 10-rule Free cap and whose Rule 10 (HTTPS upgrade + its inline ACME carve-out clause) are untouched by this work. Cloudflare documents Bulk Redirects as running IN FRONT OF a Pages project, which is what lets www stay attached to the project rather than parked on a black-hole IP. No new vendor, no new bill and no DPA change: already a sub-processor, already the zone owner. From #11181/PR #11766 until #12931 it carried the GA LOAD BALANCER on app.soleur.ai (ADR-068 §(b)). Since #12931 the load balancer, its pool, monitor and health-alert policy are GATED OFF (cf_load_balancing_enabled=false, count 0; the Soleur account has no Load Balancing subscription, the flag is locked to false by validation, the purchase decision is #12983, and cf-lb-overlay.yml refuses while the flag is false): the proxied app A record serves app.soleur.ai from web-1 alone."
+"txt": "TWO ACCOUNTS, ONE VENDOR, ONE DPA (#12931, ADR-329): DNS, CDN, Pages, the zone and account rulesets, the zero-trust tunnel and Access live on the Soleur account (var.cf_account_id) once the migration completes - TRANSITIONAL until then: the zone, its records and the Pages project are there now, the rulesets and lists arrive with the redirects-dns phase and the tunnel and Access with the PR2 tunnel phase (the legacy-account tunnel lingers until cleanup); R2 (the Terraform state buckets, the LUKS header escrow, CLA evidence) stays on the legacy account (var.cf_r2_account_id). The soleur.ai zone runs on the Free plan, with DNSSEC gated off (cf_zone_dnssec_enabled=false, locked by validation; re-enable tracked by #12982). From #7640/ADR-194 it is also the HOST of the marketing/docs site, a role it did NOT carry before. A direct-upload `cloudflare_pages_project` (soleur-docs, production_branch=main, no `source` block so the Git integration is deliberately NOT used) with soleur.ai and www.soleur.ai attached as `cloudflare_pages_domain` custom domains; deploy-docs.yml publishes `_site` to it with a version-pinned `wrangler pages deploy` AFTER the same six build gates, so the gate chain stays authoritative over what is served. The point is structural, not vendor preference: Cloudflare serving the site means there is NO ORIGIN LEG and no origin certificate, which is the entire failure class the migration deletes (the apex was GitHub-Pages-hosted behind this same proxy, and GitHub refuses to issue a cert for a proxied host). Also owns the rebuilt `www -> apex` 301, as an ACCOUNT-LEVEL Bulk Redirect on the `http_request_redirect` phase with its own Free quota — NOT a rule in `cloudflare_ruleset.seo_page_redirects`, whose 10-rule Free cap and whose Rule 10 (HTTPS upgrade + its inline ACME carve-out clause) are untouched by this work. Cloudflare documents Bulk Redirects as running IN FRONT OF a Pages project, which is what lets www stay attached to the project rather than parked on a black-hole IP. No new vendor, no new bill and no DPA change: already a sub-processor, already the zone owner. From #11181/PR #11766 until #12931 it carried the GA LOAD BALANCER on app.soleur.ai (ADR-068 §(b)). The account move dropped it. Load Balancing is bought on the Soleur account (2 endpoints) and the load balancer, its pool, monitor and health-alert policy are enabled in the configuration since #12983 (cf_load_balancing_enabled, dispatch-only through cf-lb-overlay.yml); it serves once the `ga-overlay` dispatch has run, with web-2 drained at weight 0, and the proxied app A record serves app.soleur.ai from web-1 alone before that."
 },
 "title": "Cloudflare",
 "kind": "system",
@@ -2914,6 +2914,17 @@
 "id": "3jdeou1f8ri15",
 "title": "Auth and data; per-call audit_github_token_use write for every GitHub App-token use through the audited createGitHubAppClient factory (reads AND Workstream issue writes, Art. 30 PA-16, ADR-109); platform-owned synthetic traffic on the operator repo writes no audit row by design (the probe/drift-guard clients, cron mintInstallationToken callers, and the #8495 watchdog dispatch clock)"
 },
+"3ku3wazmvnqte": {
+"technology": "HTTPS via CF edge",
+"source": {
+"model": "betterstack"
+},
+"target": {
+"model": "platform.infra.hetzner"
+},
+"id": "3ku3wazmvnqte",
+"title": "Origin uptime probe at the app.soleur.ai surface (LB-fronted once the `ga-overlay` dispatch has run: enabled in the configuration since #12983, the proxied A record before that) (betteruptime_monitor.app/soleur_apex) — covers web-1 (the app A-record → web-1, dns.tf); the #5933 per-host web-<n> probe was RETIRED (CF 521, no per-host origin vhost). web-2 (the fsn1 warm standby) was retired 2026-07-17 (#6538/#6463). var.web_hosts has two keys again: the cattle web-2 (10.0.1.11, #6969) is a serving-weight-0 standby outside the app A record, so this probe does not cover it. SINCE #7884/ADR-222 a THIRD probe on this surface reads database readiness: betteruptime_monitor.app_health ('soleur app database readiness', the adopted hand-made monitor 4226366) is a KEYWORD monitor on https://app.soleur.ai/health requiring the compact-JSON pair supabase:connected, JSON quotes included and no space (180 s checks, 180 s confirmation). /health answers HTTP 200 in every database state, so only the body tells a database outage apart; the keyword is coupled to the /health serialization and pinned by health-keyword-monitor-contract.test.ts. The monitor never calls Supabase itself — it reads the app's own service-role REST check"
+},
 "3l5r1fws1vcau": {
 "technology": "HTTPS GET + sha256 verify",
 "source": {
@@ -3076,17 +3087,6 @@
 "id": "3tn7e992pf5t3",
 "title": "Inbound email webhook (svix-verified) → email-triage ingress"
 },
-"3tozsihj09cpa": {
-"technology": "HTTPS via CF edge",
-"source": {
-"model": "betterstack"
-},
-"target": {
-"model": "platform.infra.hetzner"
-},
-"id": "3tozsihj09cpa",
-"title": "Origin uptime probe at the app.soleur.ai surface (LB-fronted only while cf_load_balancing_enabled; gated off since #12931) (betteruptime_monitor.app/soleur_apex) — covers web-1 (the app A-record → web-1, dns.tf); the #5933 per-host web-<n> probe was RETIRED (CF 521, no per-host origin vhost). web-2 (the fsn1 warm standby) was retired 2026-07-17 (#6538/#6463). var.web_hosts has two keys again: the cattle web-2 (10.0.1.11, #6969) is a serving-weight-0 standby outside the app A record, so this probe does not cover it. SINCE #7884/ADR-222 a THIRD probe on this surface reads database readiness: betteruptime_monitor.app_health ('soleur app database readiness', the adopted hand-made monitor 4226366) is a KEYWORD monitor on https://app.soleur.ai/health requiring the compact-JSON pair supabase:connected, JSON quotes included and no space (180 s checks, 180 s confirmation). /health answers HTTP 200 in every database state, so only the body tells a database outage apart; the keyword is coupled to the /health serialization and pinned by health-keyword-monitor-contract.test.ts. The monitor never calls Supabase itself — it reads the app's own service-role REST check"
-},
 "3uqa0opk3z597": {
 "technology": "HTTPS (GoTrue, PostgREST)",
 "source": {
@@ -3150,6 +3150,17 @@
 },
 "id": "4v59hychoe17",
 "title": "Writes spec.c4 / model.c4 / views.c4 cwd-relative — same directory sync generates into (ADR-171 two-writer precedence)"
+},
+"5jxrw75fnarf": {
+"technology": "HTTPS via Cloudflare (app.soleur.ai/api/inngest)",
+"source": {
+"model": "platform.infra.inngest"
+},
+"target": {
+"model": "platform.webapp.api"
+},
+"id": "5jxrw75fnarf",
+"title": "Invokes function steps at the registered serve URL (Cloudflare-proxied; responses stream — 201 + 3 s heartbeat, ADR-243). The app.soleur.ai load balancer is enabled in the configuration since #12983; it serves once the `ga-overlay` dispatch has run, the proxied A record before that. Every step call lands on web-1 through the A record, and through the load balancer while web-2 is drained; once web-2 serves, the load balancer steers each call to any serving web host. Either way, the app-side exec-placement forwarder (#9137, ADR-033 amendment) routes it by the placement class each served function carries in server/inngest/execution-placement.ts (portable, host-affine, volume-bound): a portable step executes on whichever web host answered; a host-affine, volume-bound or unclassifiable step call is forwarded app-side, verbatim, over pinned TLS to the exec host's dedicated private listener — the ADR-119 LUKS volume holder, web-1 today (10.0.1.10). That web-host-to-web-host hop is internal to the api/hetzner elements, so it is stated here rather than drawn as an edge. The dedicated host's --sdk-url (http://10.0.1.10:3000/api/inngest) is the registration poll only, not the step path"
 },
 "75gt0qtt240x": {
 "technology": "HTTPS (Web Push / VAPID)",
@@ -3440,17 +3451,6 @@
 },
 "id": "mmbildxide7t",
 "title": "Pages the operator INDEPENDENTLY of Sentry — the second source. The apex uptime monitor, the database-readiness keyword monitor on app.soleur.ai/health (#7884/ADR-222: pages when the /health body stops reporting supabase connected, the 2026-09-15 outage shape that paged nobody for ~89 min and the 2026-09-28 shape that detected at +7 min but reached nobody because delivery was email-only) and the inngest + registry-disk heartbeats alert on downtime/missed beats (the git-data heartbeat does NOT — its FEEDER shipped (the web-host reachability probe, #6548) but the monitor itself is absent from live Better Stack and ships paused, so the beat has nowhere to land; #6548 alone owns arming it — #6982 examined and DECLINED to, see the betterstack element description; the registry LIVENESS heartbeat DOES — its #6537 feeder shipped and the monitor reads up/unpaused, re-measured 2026-09-24). DELIVERY since #9168/ADR-260: Slack via the native integration (betterstack -> slack -> founder, primary wake path) + push = true on the app_health monitor, with email to ops@jikigai.com (the org Admin, managed in the vendor UI since 2026-11-16, not Terraform) still on; Responder-tier policy escalation stays gated on var.betterstack_paid_tier, which is unset (a Responder seat is billed per expenses.md; enabling policies is #12817). This is the exit that survives a Sentry-side outage, which is the entire reason the vendor is duplicated"
-},
-"n6vd1c22lbl0": {
-"technology": "HTTPS via Cloudflare (app.soleur.ai/api/inngest)",
-"source": {
-"model": "platform.infra.inngest"
-},
-"target": {
-"model": "platform.webapp.api"
-},
-"id": "n6vd1c22lbl0",
-"title": "Invokes function steps at the registered serve URL (Cloudflare-proxied; responses stream — 201 + 3 s heartbeat, ADR-243). While the app.soleur.ai load balancer is gated off (#12931, cf_load_balancing_enabled=false) every step call lands on web-1 through the app A record; with the LB enabled it steers each call to any serving web host. Either way, the app-side exec-placement forwarder (#9137, ADR-033 amendment) routes it by the placement class each served function carries in server/inngest/execution-placement.ts (portable, host-affine, volume-bound): a portable step executes on whichever web host answered; a host-affine, volume-bound or unclassifiable step call is forwarded app-side, verbatim, over pinned TLS to the exec host's dedicated private listener — the ADR-119 LUKS volume holder, web-1 today (10.0.1.10). That web-host-to-web-host hop is internal to the api/hetzner elements, so it is stated here rather than drawn as an edge. The dedicated host's --sdk-url (http://10.0.1.10:3000/api/inngest) is the registration poll only, not the step path"
 },
 "nph1p3hmvtkx": {
 "technology": "Ephemeral git workspace → GitHub push/PR (safeCommitAndPr)",
@@ -3748,7 +3748,7 @@
 "bounds": {
 "x": 0,
 "y": 0,
-"width": 15372,
+"width": 15396,
 "height": 3348
 },
 "nodes": [
@@ -3777,7 +3777,7 @@
 ],
 "notation": "Person",
 "kind": "actor",
-"x": 12157,
+"x": 12168,
 "y": 0,
 "width": 331,
 "height": 180,
@@ -3815,7 +3815,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 12870,
+"x": 12897,
 "y": 3168,
 "width": 345,
 "height": 180,
@@ -3854,7 +3854,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 12518,
+"x": 12517,
 "y": 2003,
 "width": 325,
 "height": 180,
@@ -4047,7 +4047,7 @@
 "tags": [],
 "notation": "Person",
 "kind": "actor",
-"x": 12142,
+"x": 12153,
 "y": 360,
 "width": 362,
 "height": 180,
@@ -4147,7 +4147,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 9274,
+"x": 9273,
 "y": 1591,
 "width": 353,
 "height": 180,
@@ -4186,7 +4186,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 12954,
+"x": 12953,
 "y": 2003,
 "width": 324,
 "height": 180,
@@ -4225,7 +4225,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 13484,
+"x": 13483,
 "y": 2003,
 "width": 362,
 "height": 180,
@@ -4261,7 +4261,7 @@
 ],
 "notation": "Person",
 "kind": "actor",
-"x": 10456,
+"x": 10455,
 "y": 2003,
 "width": 361,
 "height": 180,
@@ -4297,7 +4297,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 10928,
+"x": 10927,
 "y": 2003,
 "width": 350,
 "height": 180,
@@ -4336,7 +4336,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 12056,
+"x": 12055,
 "y": 2003,
 "width": 352,
 "height": 180,
@@ -4372,7 +4372,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 11388,
+"x": 11387,
 "y": 2002,
 "width": 336,
 "height": 182,
@@ -4408,7 +4408,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 9238,
+"x": 9237,
 "y": 2003,
 "width": 364,
 "height": 180,
@@ -4446,7 +4446,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 9934,
+"x": 9933,
 "y": 2003,
 "width": 411,
 "height": 180,
@@ -4550,7 +4550,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 5502,
+"x": 5489,
 "y": 2003,
 "width": 349,
 "height": 180,
@@ -4618,7 +4618,7 @@
 "size": "md"
 },
 "description": {
-"txt": "TWO ACCOUNTS, ONE VENDOR, ONE DPA (#12931, ADR-329): DNS, CDN, Pages, the zone and account rulesets, the zero-trust tunnel and Access live on the Soleur account (var.cf_account_id) once the migration completes - TRANSITIONAL until then: the zone, its records and the Pages project are there now, the rulesets and lists arrive with the redirects-dns phase and the tunnel and Access with the PR2 tunnel phase (the legacy-account tunnel lingers until cleanup); R2 (the Terraform state buckets, the LUKS header escrow, CLA evidence) stays on the legacy account (var.cf_r2_account_id). The soleur.ai zone runs on the Free plan, with DNSSEC gated off (cf_zone_dnssec_enabled=false, locked by validation; re-enable tracked by #12982). From #7640/ADR-194 it is also the HOST of the marketing/docs site, a role it did NOT carry before. A direct-upload `cloudflare_pages_project` (soleur-docs, production_branch=main, no `source` block so the Git integration is deliberately NOT used) with soleur.ai and www.soleur.ai attached as `cloudflare_pages_domain` custom domains; deploy-docs.yml publishes `_site` to it with a version-pinned `wrangler pages deploy` AFTER the same six build gates, so the gate chain stays authoritative over what is served. The point is structural, not vendor preference: Cloudflare serving the site means there is NO ORIGIN LEG and no origin certificate, which is the entire failure class the migration deletes (the apex was GitHub-Pages-hosted behind this same proxy, and GitHub refuses to issue a cert for a proxied host). Also owns the rebuilt `www -> apex` 301, as an ACCOUNT-LEVEL Bulk Redirect on the `http_request_redirect` phase with its own Free quota — NOT a rule in `cloudflare_ruleset.seo_page_redirects`, whose 10-rule Free cap and whose Rule 10 (HTTPS upgrade + its inline ACME carve-out clause) are untouched by this work. Cloudflare documents Bulk Redirects as running IN FRONT OF a Pages project, which is what lets www stay attached to the project rather than parked on a black-hole IP. No new vendor, no new bill and no DPA change: already a sub-processor, already the zone owner. From #11181/PR #11766 until #12931 it carried the GA LOAD BALANCER on app.soleur.ai (ADR-068 §(b)). Since #12931 the load balancer, its pool, monitor and health-alert policy are GATED OFF (cf_load_balancing_enabled=false, count 0; the Soleur account has no Load Balancing subscription, the flag is locked to false by validation, the purchase decision is #12983, and cf-lb-overlay.yml refuses while the flag is false): the proxied app A record serves app.soleur.ai from web-1 alone."
+"txt": "TWO ACCOUNTS, ONE VENDOR, ONE DPA (#12931, ADR-329): DNS, CDN, Pages, the zone and account rulesets, the zero-trust tunnel and Access live on the Soleur account (var.cf_account_id) once the migration completes - TRANSITIONAL until then: the zone, its records and the Pages project are there now, the rulesets and lists arrive with the redirects-dns phase and the tunnel and Access with the PR2 tunnel phase (the legacy-account tunnel lingers until cleanup); R2 (the Terraform state buckets, the LUKS header escrow, CLA evidence) stays on the legacy account (var.cf_r2_account_id). The soleur.ai zone runs on the Free plan, with DNSSEC gated off (cf_zone_dnssec_enabled=false, locked by validation; re-enable tracked by #12982). From #7640/ADR-194 it is also the HOST of the marketing/docs site, a role it did NOT carry before. A direct-upload `cloudflare_pages_project` (soleur-docs, production_branch=main, no `source` block so the Git integration is deliberately NOT used) with soleur.ai and www.soleur.ai attached as `cloudflare_pages_domain` custom domains; deploy-docs.yml publishes `_site` to it with a version-pinned `wrangler pages deploy` AFTER the same six build gates, so the gate chain stays authoritative over what is served. The point is structural, not vendor preference: Cloudflare serving the site means there is NO ORIGIN LEG and no origin certificate, which is the entire failure class the migration deletes (the apex was GitHub-Pages-hosted behind this same proxy, and GitHub refuses to issue a cert for a proxied host). Also owns the rebuilt `www -> apex` 301, as an ACCOUNT-LEVEL Bulk Redirect on the `http_request_redirect` phase with its own Free quota — NOT a rule in `cloudflare_ruleset.seo_page_redirects`, whose 10-rule Free cap and whose Rule 10 (HTTPS upgrade + its inline ACME carve-out clause) are untouched by this work. Cloudflare documents Bulk Redirects as running IN FRONT OF a Pages project, which is what lets www stay attached to the project rather than parked on a black-hole IP. No new vendor, no new bill and no DPA change: already a sub-processor, already the zone owner. From #11181/PR #11766 until #12931 it carried the GA LOAD BALANCER on app.soleur.ai (ADR-068 §(b)). The account move dropped it. Load Balancing is bought on the Soleur account (2 endpoints) and the load balancer, its pool, monitor and health-alert policy are enabled in the configuration since #12983 (cf_load_balancing_enabled, dispatch-only through cf-lb-overlay.yml); it serves once the `ga-overlay` dispatch has run, with web-2 drained at weight 0, and the proxied app A record serves app.soleur.ai from web-1 alone before that."
 },
 "tags": [
 "external"
@@ -4666,7 +4666,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 6428,
+"x": 6427,
 "y": 2003,
 "width": 345,
 "height": 180,
@@ -4964,7 +4964,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 5962,
+"x": 5957,
 "y": 2003,
 "width": 356,
 "height": 180,
@@ -5001,7 +5001,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 7353,
+"x": 7352,
 "y": 2002,
 "width": 344,
 "height": 182,
@@ -5074,7 +5074,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 11973,
+"x": 11984,
 "y": 1591,
 "width": 346,
 "height": 180,
@@ -5111,7 +5111,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 7808,
+"x": 7807,
 "y": 2003,
 "width": 358,
 "height": 180,
@@ -5188,7 +5188,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 6746,
+"x": 6745,
 "y": 2414,
 "width": 354,
 "height": 180,
@@ -5232,7 +5232,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 10635,
+"x": 10634,
 "y": 2825,
 "width": 388,
 "height": 180,
@@ -5252,63 +5252,63 @@
 "label": "Loads canonical skills, command \nwrappers, agent instructions, MCP \nconnections, and compatible hooks",
 "points": [
 [
-13055,
+13054,
 2003
 ],
 [
-13007,
+13006,
 1935
 ],
 [
-12941,
+12940,
 1851
 ],
 [
-12903,
+12902,
 1831
 ],
 [
-12662,
-1710
+12664,
+1711
 ],
 [
-11937,
-1884
+11946,
+1883
 ],
 [
-11693,
+11704,
 1771
 ],
 [
-11593,
+11604,
 1725
 ],
 [
-11621,
+11632,
 1643
 ],
 [
-11524,
+11535,
 1591
 ],
 [
-11109,
-1371
+11118,
+1370
 ],
 [
-10948,
+10956,
 1463
 ],
 [
-10481,
+10486,
 1421
 ],
 [
-9753,
+9757,
 1355
 ],
 [
-7924,
+7925,
 1388
 ],
 [
@@ -5329,7 +5329,7 @@
 ]
 ],
 "labelBBox": {
-"x": 11694,
+"x": 11705,
 "y": 1654,
 "width": 223,
 "height": 52
@@ -5349,84 +5349,84 @@
 "label": "Invokes Soleur skills and company \nworkflows",
 "points": [
 [
-12504,
+12515,
 520
 ],
 [
-12551,
+12562,
 542
 ],
 [
-12599,
+12611,
 569
 ],
 [
-12641,
+12652,
 600
 ],
 [
-12913,
+12922,
 806
 ],
 [
-12964,
-890
+12967,
+894
 ],
 [
-13145,
+13150,
 1181
 ],
 [
-13295,
-1422
+13304,
+1424
 ],
 [
-13207,
-1554
+13242,
+1541
 ],
 [
-13392,
+13416,
 1771
 ],
 [
-13424,
-1810
+13441,
+1804
 ],
 [
-13463,
-1787
+13469,
+1794
 ],
 [
-13488,
+13487,
 1831
 ],
 [
-13511,
-1874
+13507,
+1876
 ],
 [
-13515,
+13514,
 1901
 ],
 [
-13488,
+13487,
 1942
 ],
 [
-13463,
+13462,
 1978
 ],
 [
-13373,
+13372,
 2015
 ],
 [
-13287,
+13286,
 2043
 ]
 ],
 "labelBBox": {
-"x": 13226,
+"x": 13239,
 "y": 1252,
 "width": 219,
 "height": 35
@@ -5446,72 +5446,72 @@
 "label": "CI installs a pinned CLI (npm \n@openai/codex) and asserts it registers \nthe manifest's declared skill set \n(harness-discovery, ADR-245)",
 "points": [
 [
-9627,
-1696
+9626,
+1695
 ],
 [
 9882,
-1715
+1714
 ],
 [
-10366,
+10372,
 1749
 ],
 [
-10779,
+10790,
 1771
 ],
 [
-11118,
+11126,
 1789
 ],
 [
-11971,
+11973,
 1769
 ],
 [
-12305,
+12304,
 1831
 ],
 [
-12453,
+12452,
 1859
 ],
 [
-12481,
+12480,
 1901
 ],
 [
-12627,
+12626,
 1942
 ],
 [
-12746,
+12745,
 1975
 ],
 [
-12781,
+12780,
 1964
 ],
 [
-12899,
+12898,
 2002
 ],
 [
-12914,
+12913,
 2006
 ],
 [
-12929,
+12928,
 2012
 ],
 [
-12944,
+12943,
 2017
 ]
 ],
 "labelBBox": {
-"x": 12628,
+"x": 12627,
 "y": 1841,
 "width": 251,
 "height": 89
@@ -5532,36 +5532,36 @@
 "label": "Loads skills, AGENTS.md rules, and MCP \nin both substrates; plugin subagents and \nSessionStart/SessionEnd hooks only on \nlocal. Since #8401 all three /soleur:go \nsession gates also resolve the plugin ",
 "points": [
 [
-13646,
+13645,
 2003
 ],
 [
-13629,
+13628,
 1946
 ],
 [
-13600,
+13599,
 1875
 ],
 [
-13549,
+13548,
 1831
 ],
 [
 13031,
-1385
+1386
 ],
 [
-12743,
+12745,
 1517
 ],
 [
-12067,
+12070,
 1421
 ],
 [
-11531,
-1345
+11533,
+1344
 ],
 [
 7735,
@@ -5606,60 +5606,60 @@
 "label": "Runs Soleur sessions locally in the CLI \nor remotely in Devin Cloud",
 "points": [
 [
-12504,
-492
+12515,
+491
 ],
 [
-12594,
+12604,
 516
 ],
 [
-12702,
-552
+12712,
+551
 ],
 [
-12792,
+12802,
 600
 ],
 [
-12934,
-676
+12917,
+663
 ],
 [
-13372,
-1067
+13329,
+1003
 ],
 [
-13474,
+13486,
 1181
 ],
 [
-13622,
-1346
+13630,
+1345
 ],
 [
-13692,
-1379
+13695,
+1382
 ],
 [
-13759,
+13758,
 1591
 ],
 [
-13801,
-1727
+13799,
+1728
 ],
 [
-13753,
+13751,
 1891
 ],
 [
-13711,
+13709,
 1993
 ]
 ],
 "labelBBox": {
-"x": 13640,
+"x": 13646,
 "y": 1252,
 "width": 246,
 "height": 35
@@ -5679,7 +5679,7 @@
 "label": "CI installs a pinned CLI (versioned \nstatic.devin.ai setup script) and \nasserts it registers the manifest's \ndeclared skill set (harness-discovery, \nADR-245)",
 "points": [
 [
-9627,
+9626,
 1696
 ],
 [
@@ -5687,40 +5687,40 @@
 1716
 ],
 [
-10366,
-1752
+10372,
+1751
 ],
 [
-10779,
+10790,
 1771
 ],
 [
-11251,
-1794
+11260,
+1793
 ],
 [
-12441,
+12443,
 1747
 ],
 [
-12907,
+12906,
 1831
 ],
 [
-13106,
+13105,
 1867
 ],
 [
-13323,
+13322,
 1947
 ],
 [
-13474,
+13473,
 2008
 ]
 ],
 "labelBBox": {
-"x": 13287,
+"x": 13286,
 "y": 1832,
 "width": 234,
 "height": 106
@@ -5779,15 +5779,15 @@
 "label": "Runs Soleur from the local Cursor CLI",
 "points": [
 [
-12141,
+12152,
 451
 ],
 [
-11219,
+11229,
 453
 ],
 [
-7067,
+7069,
 467
 ],
 [
@@ -5828,15 +5828,15 @@
 "label": "[...]",
 "points": [
 [
-12142,
+12153,
 452
 ],
 [
-11231,
+11241,
 457
 ],
 [
-7184,
+7185,
 486
 ],
 [
@@ -5892,51 +5892,51 @@
 "label": "[...]",
 "points": [
 [
-12242,
+12253,
 540
 ],
 [
-12225,
+12236,
 559
 ],
 [
-12208,
+12219,
 580
 ],
 [
-12193,
+12204,
 600
 ],
 [
-11892,
-995
+11898,
+996
 ],
 [
 12009,
-1287
+1288
 ],
 [
-11578,
+11572,
 1531
 ],
 [
-11437,
-1611
+11432,
+1609
 ],
 [
-10286,
+10289,
 1577
 ],
 [
-10125,
+10130,
 1591
 ],
 [
-9959,
+9962,
 1606
 ],
 [
-9772,
+9773,
 1631
 ],
 [
@@ -5945,7 +5945,7 @@
 ]
 ],
 "labelBBox": {
-"x": 11977,
+"x": 11982,
 "y": 1053,
 "width": 25,
 "height": 18
@@ -5967,48 +5967,48 @@
 "label": "claude plugin marketplace add \njikig-ai/soleur-marketplace — fetches \nthe manifest only (~39 KB, ~13s)",
 "points": [
 [
-12380,
+12391,
 540
 ],
 [
-12427,
+12438,
 620
 ],
 [
-12485,
+12496,
 743
 ],
 [
-12485,
+12496,
 859
 ],
 [
-12485,
+12496,
 859
 ],
 [
-12485,
+12496,
 859
 ],
 [
-12485,
+12496,
 1477
 ],
 [
-12485,
-1672
+12496,
+1673
 ],
 [
-12375,
-1877
+12381,
+1878
 ],
 [
-12300,
+12302,
 1994
 ]
 ],
 "labelBBox": {
-"x": 12486,
+"x": 12497,
 "y": 1233,
 "width": 231,
 "height": 73
@@ -6029,16 +6029,16 @@
 "label": "Approves, per exact command, an \nagent-run staged operator script's \nDoppler writes (secret copy into a \ncontainer, service-token mint) at the \nharness approval prompt; the agent runs ",
 "points": [
 [
-12142,
+12153,
 456
 ],
 [
-11246,
+11256,
 483
 ],
 [
 7331,
-613
+612
 ],
 [
 7331,
@@ -6061,23 +6061,23 @@
 1548
 ],
 [
-6949,
+6948,
 1899
 ],
 [
-6893,
+6892,
 1942
 ],
 [
-6859,
+6858,
 1967
 ],
 [
-6820,
+6819,
 1990
 ],
 [
-6782,
+6781,
 2010
 ]
 ],
@@ -6103,15 +6103,15 @@
 "label": "Closes the terminal (stopping its \nscope), or runs `systemctl --user stop \nsoleur.slice` as an explicit fallback — \nwhich stops EVERY agent session on the \nmachine (ADR-161)",
 "points": [
 [
-12141,
+12153,
 453
 ],
 [
-11263,
+11273,
 463
 ],
 [
-7480,
+7481,
 510
 ],
 [
@@ -6177,48 +6177,48 @@
 "label": "cve-exposure host-state read: fixed \nread-only ClickHouse SQL through \nscripts/betterstack-query.sh under the \nDoppler prd_terraform credential via the \nupstream-verified reader (byte-identical ",
 "points": [
 [
-12504,
+12515,
 469
 ],
 [
-12996,
+13009,
 520
 ],
 [
-14317,
-675
+14341,
+674
 ],
 [
-14317,
+14341,
 859
 ],
 [
-14317,
+14341,
 859
 ],
 [
-14317,
+14341,
 859
 ],
 [
-14317,
+14341,
 2505
 ],
 [
-14317,
-2838
+14341,
+2840
 ],
 [
-11780,
-2900
+11783,
+2901
 ],
 [
-11033,
+11032,
 2911
 ]
 ],
 "labelBBox": {
-"x": 14318,
+"x": 14342,
 "y": 1627,
 "width": 251,
 "height": 106
@@ -6239,36 +6239,36 @@
 "label": "Production flag and segment writes via \nthe flag-* operator scripts, gated on a \nTTY ack in the founder's own terminal. \nThis is the LEGACY TTY path (ADR-249, \nunchanged by ADR-264): the flag scripts ",
 "points": [
 [
-12284,
+12295,
 540
 ],
 [
-12239,
+12250,
 648
 ],
 [
-12167,
+12178,
 839
 ],
 [
-12140,
+12151,
 1010
 ],
 [
-12108,
+12119,
 1211
 ],
 [
-12122,
+12133,
 1450
 ],
 [
-12135,
+12146,
 1581
 ]
 ],
 "labelBBox": {
-"x": 12141,
+"x": 12152,
 "y": 1011,
 "width": 260,
 "height": 106
@@ -6289,24 +6289,24 @@
 "label": "Conversation PII origin — the operator \ncaptures notes about this third party",
 "points": [
 [
-12323,
+12334,
 180
 ],
 [
-12323,
+12334,
 232
 ],
 [
-12323,
+12334,
 297
 ],
 [
-12323,
+12334,
 350
 ]
 ],
 "labelBBox": {
-"x": 12324,
+"x": 12335,
 "y": 241,
 "width": 241,
 "height": 56
@@ -6327,7 +6327,7 @@
 "label": "GitHub issue notifications — the \ndelivery hop the incident mirror lands \npages on: [ci/betterstack-incident] \nissues filed by \nscheduled-betterstack-incident-mirror.yml ",
 "points": [
 [
-9627,
+9626,
 1653
 ],
 [
@@ -6335,64 +6335,64 @@
 1633
 ],
 [
-9955,
+9958,
 1607
 ],
 [
-10125,
+10130,
 1591
 ],
 [
-10247,
+10253,
 1580
 ],
 [
-11123,
-1588
+11134,
+1589
 ],
 [
-11233,
+11244,
 1531
 ],
 [
-11496,
-1396
+11504,
+1395
 ],
 [
-11446,
-1227
+11450,
+1226
 ],
 [
-11648,
+11650,
 1010
 ],
 [
-11831,
-813
+11834,
+812
 ],
 [
-11880,
+11886,
 765
 ],
 [
-12093,
+12102,
 600
 ],
 [
-12116,
-582
+12126,
+581
 ],
 [
-12143,
+12152,
 563
 ],
 [
-12168,
+12178,
 546
 ]
 ],
 "labelBBox": {
-"x": 11649,
+"x": 11651,
 "y": 1011,
 "width": 261,
 "height": 106
@@ -6413,48 +6413,48 @@
 "label": "Pages the operator INDEPENDENTLY of \nSentry — the second source. The apex \nuptime monitor, the database-readiness \nkeyword monitor on app.soleur.ai/health \n(#7884/ADR-222: pages when the /health ",
 "points": [
 [
-11023,
+11022,
 2914
 ],
 [
-11818,
-2914
+11821,
+2915
 ],
 [
-14790,
-2888
+14814,
+2891
 ],
 [
-14790,
+14814,
 2505
 ],
 [
-14790,
+14814,
 859
 ],
 [
-14790,
+14814,
 859
 ],
 [
-14790,
+14814,
 859
 ],
 [
-14790,
-629
+14814,
+628
 ],
 [
-13093,
-500
+13107,
+499
 ],
 [
-12514,
+12525,
 462
 ]
 ],
 "labelBBox": {
-"x": 14791,
+"x": 14815,
 "y": 1627,
 "width": 262,
 "height": 106
@@ -6475,48 +6475,48 @@
 "label": "Mobile push notification",
 "points": [
 [
-13215,
+13242,
 3248
 ],
 [
-13729,
+13756,
 3219
 ],
 [
-15220,
+15244,
 3118
 ],
 [
-15220,
+15244,
 2916
 ],
 [
-15220,
+15244,
 859
 ],
 [
-15220,
+15244,
 859
 ],
 [
-15220,
+15244,
 859
 ],
 [
-15220,
-585
+15244,
+584
 ],
 [
-13160,
+13173,
 483
 ],
 [
-12514,
+12525,
 458
 ]
 ],
 "labelBBox": {
-"x": 15221,
+"x": 15245,
 "y": 1866,
 "width": 150,
 "height": 39
@@ -6537,60 +6537,60 @@
 "label": "Pages the operator — the LARGER of two \nindependent exits (betterstack is the \nother; a Sentry outage is survivable BY \nDESIGN). Issue alerts route to email → \ntarget_type issue owners with ",
 "points": [
 [
-12843,
+12842,
 2013
 ],
 [
-12869,
+12868,
 1993
 ],
 [
-12892,
+12891,
 1970
 ],
 [
-12907,
+12906,
 1942
 ],
 [
-12930,
+12929,
 1898
 ],
 [
-12913,
+12911,
 1880
 ],
 [
-12907,
+12906,
 1831
 ],
 [
-12837,
-1262
+12841,
+1263
 ],
 [
-12864,
-1058
+12874,
+1057
 ],
 [
-12519,
+12530,
 600
 ],
 [
-12504,
+12515,
 581
 ],
 [
-12486,
+12497,
 563
 ],
 [
-12468,
+12479,
 546
 ]
 ],
 "labelBBox": {
-"x": 12852,
+"x": 12857,
 "y": 1217,
 "width": 265,
 "height": 106
@@ -6685,48 +6685,48 @@
 "label": "Publishes the zot restart-loop alarm \nverdict, and since #8038 the weekly \nissue-flow measurement, which updates \none standing public issue with aggregate \ncounts (find-or-update, never re-filed) ",
 "points": [
 [
-9627,
+9626,
 1685
 ],
 [
-9785,
+9784,
 1695
 ],
 [
-10016,
+10015,
 1728
 ],
 [
-10189,
+10188,
 1831
 ],
 [
-10244,
+10243,
 1864
 ],
 [
-10229,
+10228,
 1904
 ],
 [
-10281,
+10280,
 1942
 ],
 [
-10296,
+10295,
 1953
 ],
 [
-10370,
+10369,
 1985
 ],
 [
-10446,
+10445,
 2016
 ]
 ],
 "labelBBox": {
-"x": 10282,
+"x": 10281,
 "y": 1842,
 "width": 257,
 "height": 86
@@ -6828,23 +6828,23 @@
 1256
 ],
 [
-8639,
+8638,
 1030
 ],
 [
-9271,
+9270,
 1421
 ],
 [
-9332,
+9331,
 1459
 ],
 [
-9377,
+9376,
 1526
 ],
 [
-9407,
+9406,
 1582
 ]
 ],
@@ -6886,27 +6886,27 @@
 1421
 ],
 [
-5428,
+5429,
 1460
 ],
 [
-5420,
-1674
+5421,
+1672
 ],
 [
 5452,
 1771
 ],
 [
-5479,
-1855
+5478,
+1854
 ],
 [
-5536,
+5532,
 1935
 ],
 [
-5586,
+5579,
 1995
 ]
 ],
@@ -7005,28 +7005,28 @@
 1370
 ],
 [
-8781,
+8780,
 1369
 ],
 [
-8972,
+8971,
 1421
 ],
 [
-9096,
+9095,
 1455
 ],
 [
-9224,
+9223,
 1526
 ],
 [
-9317,
+9316,
 1586
 ]
 ],
 "labelBBox": {
-"x": 9218,
+"x": 9217,
 "y": 1463,
 "width": 25,
 "height": 18
@@ -7123,28 +7123,28 @@
 1589
 ],
 [
-6887,
+6886,
 1732
 ],
 [
-6787,
+6786,
 1942
 ],
 [
-6777,
+6776,
 1961
 ],
 [
-6764,
+6763,
 1979
 ],
 [
-6748,
+6747,
 1996
 ]
 ],
 "labelBBox": {
-"x": 6868,
+"x": 6867,
 "y": 1668,
 "width": 25,
 "height": 18
@@ -7570,39 +7570,39 @@
 1771
 ],
 [
-5976,
+5975,
 1806
 ],
 [
-5944,
-1793
+5943,
+1792
 ],
 [
-5926,
+5925,
 1831
 ],
 [
-5904,
+5903,
 1875
 ],
 [
-5903,
+5902,
 1898
 ],
 [
-5926,
+5925,
 1942
 ],
 [
-5936,
+5935,
 1962
 ],
 [
-5951,
+5949,
 1980
 ],
 [
-5968,
+5966,
 1996
 ]
 ],
@@ -7648,28 +7648,28 @@
 1531
 ],
 [
-7463,
+7462,
 1605
 ],
 [
-7548,
+7547,
 1831
 ],
 [
-7567,
+7566,
 1882
 ],
 [
-7563,
+7562,
 1942
 ],
 [
-7554,
+7552,
 1992
 ]
 ],
 "labelBBox": {
-"x": 7524,
+"x": 7523,
 "y": 1627,
 "width": 259,
 "height": 106
@@ -7706,56 +7706,56 @@
 1421
 ],
 [
-7151,
+7150,
 1534
 ],
 [
-7274,
-1563
+7273,
+1564
 ],
 [
-7406,
+7405,
 1831
 ],
 [
-7427,
+7426,
 1875
 ],
 [
-7437,
+7436,
 1904
 ],
 [
-7406,
+7405,
 1942
 ],
 [
-7311,
+7310,
 2055
 ],
 [
-7189,
+7188,
 1904
 ],
 [
-7079,
+7078,
 2002
 ],
 [
-6963,
+6962,
 2104
 ],
 [
-6932,
+6931,
 2290
 ],
 [
-6924,
+6923,
 2404
 ]
 ],
 "labelBBox": {
-"x": 7427,
+"x": 7426,
 "y": 1874,
 "width": 25,
 "height": 18
@@ -7831,92 +7831,92 @@
 1280
 ],
 [
-6154,
+6153,
 1299
 ],
 [
-7063,
+7062,
 1353
 ],
 [
-7362,
+7361,
 1421
 ],
 [
-7570,
+7569,
 1468
 ],
 [
-7690,
+7689,
 1415
 ],
 [
-7812,
+7811,
 1591
 ],
 [
-7857,
+7856,
 1657
 ],
 [
-7853,
+7852,
 1703
 ],
 [
-7812,
+7811,
 1771
 ],
 [
-7725,
+7724,
 1913
 ],
 [
-7634,
+7633,
 1881
 ],
 [
-7480,
+7479,
 1942
 ],
 [
-7390,
+7389,
 1977
 ],
 [
-7329,
+7328,
 1924
 ],
 [
-7271,
+7270,
 2002
 ],
 [
-7222,
+7221,
 2066
 ],
 [
-7220,
+7219,
 2121
 ],
 [
-7271,
+7270,
 2184
 ],
 [
-7701,
+7700,
 2711
 ],
 [
-9933,
+9932,
 2868
 ],
 [
-10624,
+10623,
 2904
 ]
 ],
 "labelBBox": {
-"x": 7272,
+"x": 7271,
 "y": 2080,
 "width": 25,
 "height": 18
@@ -7955,80 +7955,80 @@
 1361
 ],
 [
-8291,
+8292,
 1405
 ],
 [
-8568,
+8569,
 1350
 ],
 [
-9665,
+9666,
 1421
 ],
 [
-10384,
-1467
+10389,
+1468
 ],
 [
-10620,
-1296
+10627,
+1294
 ],
 [
-11277,
+11288,
 1591
 ],
 [
-11385,
+11396,
 1640
 ],
 [
-11365,
+11376,
 1724
 ],
 [
-11474,
+11485,
 1771
 ],
 [
-11812,
-1917
+11818,
+1915
 ],
 [
-11962,
-1685
+11966,
+1687
 ],
 [
-12301,
+12300,
 1831
 ],
 [
-12367,
+12366,
 1860
 ],
 [
-12362,
+12361,
 1899
 ],
 [
-12421,
+12420,
 1942
 ],
 [
-12448,
+12447,
 1962
 ],
 [
-12479,
+12478,
 1982
 ],
 [
-12509,
+12508,
 2000
 ]
 ],
 "labelBBox": {
-"x": 11475,
+"x": 11486,
 "y": 1668,
 "width": 25,
 "height": 18
@@ -8068,32 +8068,32 @@
 1361
 ],
 [
-7668,
+7667,
 1378
 ],
 [
-10995,
-1332
+10989,
+1334
 ],
 [
-11461,
+11455,
 1421
 ],
 [
 11638,
-1454
+1455
 ],
 [
-11828,
-1530
+11836,
+1532
 ],
 [
-11964,
-1591
+11974,
+1593
 ]
 ],
 "labelBBox": {
-"x": 11806,
+"x": 11808,
 "y": 1447,
 "width": 234,
 "height": 56
@@ -8142,27 +8142,27 @@
 1771
 ],
 [
-8057,
-1850
+8056,
+1851
 ],
 [
-7962,
+7961,
 1752
 ],
 [
-7902,
+7901,
 1831
 ],
 [
-7866,
+7865,
 1878
 ],
 [
-7885,
+7884,
 1942
 ],
 [
-7914,
+7913,
 1994
 ]
 ],
@@ -8238,7 +8238,7 @@
 "label": "[...]",
 "points": [
 [
-9274,
+9273,
 1626
 ],
 [
@@ -8246,7 +8246,7 @@
 1564
 ],
 [
-8708,
+8707,
 1467
 ],
 [
@@ -8309,60 +8309,60 @@
 "label": "git-subdir entry resolves plugins/soleur \nout of the monorepo at main; the install \nmaterialises the plugin subtree alone \n(~10 MiB, ~33s, well inside the CLI's \n120s default). Keyless and unpinned, so ",
 "points": [
 [
-12055,
+12054,
 2013
 ],
 [
-12015,
+12014,
 1992
 ],
 [
-11972,
+11971,
 1968
 ],
 [
-11935,
+11934,
 1942
 ],
 [
-11875,
+11874,
 1900
 ],
 [
-11881,
+11880,
 1860
 ],
 [
-11815,
+11814,
 1831
 ],
 [
-11648,
-1759
+11649,
+1760
 ],
 [
-11179,
+11187,
 1796
 ],
 [
-10999,
+11010,
 1771
 ],
 [
-10222,
+10228,
 1664
 ],
 [
-10049,
+10053,
 1510
 ],
 [
-9271,
+9270,
 1421
 ],
 [
 8353,
-1315
+1316
 ],
 [
 8116,
@@ -8386,7 +8386,7 @@
 ]
 ],
 "labelBBox": {
-"x": 11000,
+"x": 11011,
 "y": 1627,
 "width": 253,
 "height": 106
@@ -8481,19 +8481,19 @@
 "label": "[...]",
 "points": [
 [
-6463,
+6462,
 2003
 ],
 [
-6444,
+6443,
 1985
 ],
 [
-6427,
+6426,
 1964
 ],
 [
-6415,
+6414,
 1942
 ],
 [
@@ -8534,7 +8534,7 @@
 ]
 ],
 "labelBBox": {
-"x": 6415,
+"x": 6414,
 "y": 1668,
 "width": 25,
 "height": 18
@@ -8704,14 +8704,14 @@
 "id": "k3qvbf",
 "source": "betterstack",
 "target": "platform",
-"label": "Origin uptime probe at the app.soleur.ai \nsurface (LB-fronted only while \ncf_load_balancing_enabled; gated off \nsince #12931) \n(betteruptime_monitor.app/soleur_apex) — ",
+"label": "Origin uptime probe at the app.soleur.ai \nsurface (LB-fronted once the \n`ga-overlay` dispatch has run: enabled \nin the configuration since #12983, the \nproxied A record before that) ",
 "points": [
 [
-10635,
+10634,
 2910
 ],
 [
-9636,
+9635,
 2891
 ],
 [
@@ -8750,12 +8750,12 @@
 "labelBBox": {
 "x": 5123,
 "y": 2038,
-"width": 269,
+"width": 250,
 "height": 106
 },
 "parent": null,
 "relations": [
-"3tozsihj09cpa"
+"3ku3wazmvnqte"
 ],
 "color": "gray",
 "line": "dashed",
@@ -8819,11 +8819,11 @@
 "label": "CI Claude turns (claude-code-action, \nci.yml real-turn gates) on the \nsoleur-ci-eval workspace key — \nspend-limited, never a prd key \n(ADR-244); the non-blocking real-SDK ask ",
 "points": [
 [
-9274,
+9273,
 1704
 ],
 [
-9105,
+9104,
 1725
 ],
 [
@@ -8839,52 +8839,52 @@
 1795
 ],
 [
-7440,
+7439,
 1766
 ],
 [
-7113,
+7112,
 1831
 ],
 [
-6973,
+6972,
 1859
 ],
 [
-6952,
+6951,
 1912
 ],
 [
-6813,
+6812,
 1942
 ],
 [
-6418,
-2025
+6415,
+2026
 ],
 [
-6301,
-1914
+6298,
+1916
 ],
 [
-5907,
+5902,
 2002
 ],
 [
-5892,
+5884,
 2005
 ],
 [
-5876,
-2009
+5866,
+2010
 ],
 [
-5861,
-2014
+5848,
+2016
 ]
 ],
 "labelBBox": {
-"x": 7114,
+"x": 7113,
 "y": 1832,
 "width": 268,
 "height": 106
@@ -8905,60 +8905,60 @@
 "label": "npm-publish.yml publishes \n@soleur/opencode on every release \n(#10723) via OIDC trusted publishing \n(ADR-310): the job's id-token exchanges \nfor a credential bound to this repo + ",
 "points": [
 [
-9627,
+9626,
 1690
 ],
 [
-9899,
+9898,
 1706
 ],
 [
-10406,
+10405,
 1745
 ],
 [
-10563,
+10562,
 1831
 ],
 [
-10619,
+10618,
 1862
 ],
 [
-10601,
+10600,
 1907
 ],
 [
-10655,
+10654,
 1942
 ],
 [
-10739,
+10738,
 1996
 ],
 [
-10777,
+10776,
 1970
 ],
 [
-10873,
+10872,
 2002
 ],
 [
-10887,
+10886,
 2007
 ],
 [
-10903,
+10902,
 2012
 ],
 [
-10918,
+10917,
 2017
 ]
 ],
 "labelBBox": {
-"x": 10656,
+"x": 10655,
 "y": 1832,
 "width": 256,
 "height": 106
@@ -8979,60 +8979,60 @@
 "label": "Authenticated WRITE from \napply-github-infra.yml as the \nsoleur-infra App (ADR-241 D5 infra mode, \nthrough the loader since #8209 O3; since \n#9360 the post-apply verify mints its ",
 "points": [
 [
-9627,
+9626,
 1694
 ],
 [
-10105,
+10104,
 1725
 ],
 [
-11393,
+11392,
 1811
 ],
 [
-11433,
+11432,
 1831
 ],
 [
-11490,
+11489,
 1860
 ],
 [
-11469,
+11468,
 1911
 ],
 [
-11525,
+11524,
 1942
 ],
 [
-11701,
+11700,
 2039
 ],
 [
-11777,
+11776,
 1955
 ],
 [
-11973,
+11972,
 2002
 ],
 [
-11996,
+11995,
 2007
 ],
 [
-12021,
+12020,
 2014
 ],
 [
-12045,
+12044,
 2022
 ]
 ],
 "labelBBox": {
-"x": 11526,
+"x": 11525,
 "y": 1832,
 "width": 265,
 "height": 106
@@ -9053,11 +9053,11 @@
 "label": "apply-web-platform-infra.yml issues \nREAD-ONLY GETs to the Cloudflare \nrulesets API (ADR-136, #6767): the \npre-apply entrypoint gate (a step AFTER \n`terraform plan` and BEFORE the main ",
 "points": [
 [
-9274,
+9273,
 1705
 ],
 [
-9105,
+9104,
 1726
 ],
 [
@@ -9073,15 +9073,15 @@
 1845
 ],
 [
-7179,
+7178,
 1756
 ],
 [
-6036,
+6035,
 1831
 ],
 [
-5336,
+5335,
 1877
 ],
 [
@@ -9106,7 +9106,7 @@
 ]
 ],
 "labelBBox": {
-"x": 6037,
+"x": 6036,
 "y": 1832,
 "width": 255,
 "height": 106
@@ -9127,60 +9127,60 @@
 "label": "[...]",
 "points": [
 [
-9274,
+9273,
 1701
 ],
 [
-8921,
+8920,
 1738
 ],
 [
-8163,
+8162,
 1818
 ],
 [
-8138,
+8137,
 1831
 ],
 [
-8080,
+8079,
 1861
 ],
 [
-8099,
+8098,
 1913
 ],
 [
-8041,
+8040,
 1942
 ],
 [
-7848,
+7847,
 2036
 ],
 [
-7291,
+7290,
 1975
 ],
 [
-7079,
+7078,
 2002
 ],
 [
-6981,
+6980,
 2014
 ],
 [
-6872,
+6871,
 2034
 ],
 [
-6783,
+6782,
 2052
 ]
 ],
 "labelBBox": {
-"x": 8139,
+"x": 8138,
 "y": 1874,
 "width": 25,
 "height": 18
@@ -9204,11 +9204,11 @@
 "label": "The release-outcome operator email: an \ninline `curl` to the Resend API from the \nrunner (NOT via webapp/api, which carry \nthe statutory-triage edges), one of \nfifteen Resend emitters under .github/ ",
 "points": [
 [
-9274,
+9273,
 1705
 ],
 [
-9105,
+9104,
 1726
 ],
 [
@@ -9224,27 +9224,27 @@
 1787
 ],
 [
-6749,
+6748,
 1771
 ],
 [
-6525,
+6524,
 1831
 ],
 [
-6425,
+6424,
 1858
 ],
 [
-6420,
+6419,
 1914
 ],
 [
-6321,
+6320,
 1942
 ],
 [
-6034,
+6033,
 2021
 ],
 [
@@ -9269,7 +9269,7 @@
 ]
 ],
 "labelBBox": {
-"x": 6526,
+"x": 6525,
 "y": 1832,
 "width": 258,
 "height": 106
@@ -9290,7 +9290,7 @@
 "label": "[...]",
 "points": [
 [
-9274,
+9273,
 1701
 ],
 [
@@ -9314,48 +9314,48 @@
 1783
 ],
 [
-7996,
+7995,
 1831
 ],
 [
-7805,
+7804,
 1865
 ],
 [
-7765,
+7764,
 1912
 ],
 [
-7574,
+7573,
 1942
 ],
 [
-7045,
+7044,
 2023
 ],
 [
 6895,
-1891
+1892
 ],
 [
-6373,
+6372,
 2002
 ],
 [
-6358,
+6356,
 2005
 ],
 [
-6343,
+6339,
 2009
 ],
 [
-6328,
-2013
+6323,
+2014
 ]
 ],
 "labelBBox": {
-"x": 7997,
+"x": 7996,
 "y": 1874,
 "width": 25,
 "height": 18
@@ -9377,60 +9377,60 @@
 "label": "CI reaches upstream releases twice: \nbuild-inngest-bootstrap-image.yml \ndownloads the same pinned tarball (with \nthe checksums-file verify) when the \nbootstrap image is rebuilt, and the ",
 "points": [
 [
-9274,
+9273,
 1701
 ],
 [
-8956,
+8955,
 1735
 ],
 [
-8314,
+8313,
 1807
 ],
 [
-8271,
+8270,
 1831
 ],
 [
-8216,
+8215,
 1862
 ],
 [
-8237,
+8236,
 1911
 ],
 [
-8183,
+8182,
 1942
 ],
 [
-8015,
+8014,
 2037
 ],
 [
-7939,
+7938,
 1952
 ],
 [
-7753,
+7752,
 2002
 ],
 [
-7737,
+7736,
 2006
 ],
 [
-7722,
+7721,
 2010
 ],
 [
-7706,
+7705,
 2015
 ]
 ],
 "labelBBox": {
-"x": 8272,
+"x": 8271,
 "y": 1832,
 "width": 254,
 "height": 106
@@ -9451,60 +9451,60 @@
 "label": "image-cve-scan.yml (W3, epic #9601, \nADVISORY — nothing in the release or \ndeploy path depends on it) downloads the \npinned Grype release tarball \n(SHA256-literal verify) and fetches the ",
 "points": [
 [
-9627,
+9626,
 1683
 ],
 [
-9971,
+9970,
 1688
 ],
 [
-10713,
+10712,
 1713
 ],
 [
-10936,
+10935,
 1831
 ],
 [
-10992,
+10991,
 1861
 ],
 [
-10973,
+10972,
 1909
 ],
 [
-11027,
+11026,
 1942
 ],
 [
-11146,
+11145,
 2012
 ],
 [
-11200,
+11199,
 1962
 ],
 [
-11333,
+11332,
 2002
 ],
 [
-11348,
+11347,
 2006
 ],
 [
-11363,
+11362,
 2011
 ],
 [
-11378,
+11377,
 2016
 ]
 ],
 "labelBBox": {
-"x": 11028,
+"x": 11027,
 "y": 1832,
 "width": 263,
 "height": 106
@@ -9525,48 +9525,48 @@
 "label": "zot-image-mirror.yml builds the boot \nasset from upstream: fetches manifest D \nand every blob anonymously, verifies \neach digest, packages them reproducibly \nand publishes the immutable prerelease ",
 "points": [
 [
-9274,
+9273,
 1696
 ],
 [
-9183,
+9182,
 1713
 ],
 [
-9079,
+9078,
 1751
 ],
 [
-9021,
+9020,
 1831
 ],
 [
-8993,
+8992,
 1871
 ],
 [
-8993,
+8992,
 1901
 ],
 [
-9021,
+9020,
 1942
 ],
 [
-9028,
+9027,
 1951
 ],
 [
-9129,
+9128,
 1989
 ],
 [
-9228,
+9227,
 2025
 ]
 ],
 "labelBBox": {
-"x": 9022,
+"x": 9021,
 "y": 1832,
 "width": 258,
 "height": 106
@@ -9587,48 +9587,48 @@
 "label": "RESTORE path, added 2026-08-05 \n(#7277/ADR-169). After the recut \ndestroys the store, a needs:-chained job \ncopies the required pin set GHCR -> zot \nover the CF Tunnel bridge and verifies ",
 "points": [
 [
-9274,
+9273,
 1712
 ],
 [
-9179,
+9178,
 1734
 ],
 [
-9063,
+9062,
 1771
 ],
 [
-8973,
+8972,
 1831
 ],
 [
-8704,
+8703,
 2011
 ],
 [
-8767,
+8766,
 2232
 ],
 [
-8469,
+8468,
 2354
 ],
 [
-8227,
+8226,
 2453
 ],
 [
-7466,
+7465,
 2487
 ],
 [
-7110,
+7109,
 2498
 ]
 ],
 "labelBBox": {
-"x": 8799,
+"x": 8798,
 "y": 2038,
 "width": 253,
 "height": 106
@@ -9649,48 +9649,48 @@
 "label": "Places the ACME order for the Pages \ncustom-domain cert whenever the cname is \n(re-)set — so every cname toggle \nconsumes a validation attempt against \nlimits that are hourly and COMPOUNDING ",
 "points": [
 [
-9627,
+9626,
 1740
 ],
 [
-9684,
+9683,
 1763
 ],
 [
-9746,
+9745,
 1793
 ],
 [
-9797,
+9796,
 1831
 ],
 [
-9848,
+9847,
 1869
 ],
 [
-9840,
+9839,
 1900
 ],
 [
-9889,
+9888,
 1942
 ],
 [
-9912,
+9911,
 1961
 ],
 [
-9938,
+9937,
 1980
 ],
 [
-9964,
+9963,
 1997
 ]
 ],
 "labelBBox": {
-"x": 9890,
+"x": 9889,
 "y": 1832,
 "width": 275,
 "height": 106
@@ -9711,72 +9711,72 @@
 "label": "[...]",
 "points": [
 [
-9627,
-1710
+9626,
+1709
 ],
 [
 9763,
-1730
-],
-[
-9955,
-1756
-],
-[
-10125,
-1771
-],
-[
-10389,
-1795
-],
-[
-11071,
 1729
 ],
 [
-11316,
+9958,
+1756
+],
+[
+10130,
+1771
+],
+[
+10392,
+1795
+],
+[
+11072,
+1729
+],
+[
+11315,
 1831
 ],
 [
-11382,
+11381,
 1859
 ],
 [
-11371,
+11370,
 1910
 ],
 [
-11436,
+11435,
 1942
 ],
 [
-11574,
+11573,
 2010
 ],
 [
-11679,
+11678,
 1883
 ],
 [
-11779,
+11778,
 2002
 ],
 [
-12060,
+12059,
 2337
 ],
 [
-11389,
+11388,
 2681
 ],
 [
-11032,
+11031,
 2833
 ]
 ],
 "labelBBox": {
-"x": 11833,
+"x": 11832,
 "y": 2286,
 "width": 25,
 "height": 18
@@ -9797,72 +9797,72 @@
 "label": "CI is both an emitter and the applier: \nthe ./.github/actions/sentry-heartbeat \ncomposite posts ok|error check-ins from \n20 workflows, in two groups — 14 \nGHA-`schedule:`-fired (image-cve-scan ",
 "points": [
 [
-9627,
-1695
+9626,
+1694
 ],
 [
-9882,
+9883,
 1712
 ],
 [
-10366,
+10373,
 1745
 ],
 [
-10779,
+10790,
 1771
 ],
 [
-11010,
-1786
+11018,
+1785
 ],
 [
-11596,
-1768
+11597,
+1769
 ],
 [
-11819,
+11818,
 1831
 ],
 [
-11918,
+11917,
 1859
 ],
 [
-11925,
+11924,
 1910
 ],
 [
-12024,
+12023,
 1942
 ],
 [
-12211,
+12210,
 2003
 ],
 [
-12273,
+12272,
 1950
 ],
 [
-12463,
+12462,
 2002
 ],
 [
-12478,
+12477,
 2006
 ],
 [
-12493,
+12492,
 2011
 ],
 [
-12509,
+12508,
 2016
 ]
 ],
 "labelBBox": {
-"x": 12025,
+"x": 12024,
 "y": 1832,
 "width": 252,
 "height": 106
@@ -9883,60 +9883,60 @@
 "label": "[...]",
 "points": [
 [
-9274,
+9273,
 1701
 ],
 [
-9072,
+9071,
 1726
 ],
 [
-8755,
+8754,
 1772
 ],
 [
-8651,
+8650,
 1831
 ],
 [
-8594,
+8593,
 1863
 ],
 [
-8610,
+8609,
 1909
 ],
 [
-8554,
+8553,
 1942
 ],
 [
-8434,
+8433,
 2010
 ],
 [
-8382,
+8381,
 1966
 ],
 [
-8249,
+8248,
 2002
 ],
 [
-8225,
+8224,
 2008
 ],
 [
-8200,
+8199,
 2016
 ],
 [
-8175,
+8174,
 2023
 ]
 ],
 "labelBBox": {
-"x": 8652,
+"x": 8651,
 "y": 1874,
 "width": 25,
 "height": 18
@@ -9957,72 +9957,72 @@
 "label": "Fetches its OWN zot image at first boot \nas the pinned release asset \nzot-image-<version>-<D12> (a prerelease \nof this repo) - NEVER from itself \n(bootstrap paradox) and NEVER from ",
 "points": [
 [
-7100,
+7099,
 2491
 ],
 [
-7361,
+7360,
 2466
 ],
 [
-7858,
+7857,
 2393
 ],
 [
-8221,
+8220,
 2184
 ],
 [
-8318,
+8317,
 2128
 ],
 [
-8297,
+8296,
 2056
 ],
 [
-8396,
+8395,
 2002
 ],
 [
-8515,
+8514,
 1936
 ],
 [
-8574,
+8573,
 2001
 ],
 [
-8696,
+8695,
 1942
 ],
 [
-8764,
+8763,
 1909
 ],
 [
-8757,
+8756,
 1865
 ],
 [
-8825,
+8824,
 1831
 ],
 [
-8963,
+8962,
 1761
 ],
 [
-9135,
+9134,
 1723
 ],
 [
-9264,
+9263,
 1703
 ]
 ],
 "labelBBox": {
-"x": 8397,
+"x": 8396,
 "y": 2038,
 "width": 265,
 "height": 106
@@ -10043,48 +10043,48 @@
 "label": "ACME HTTP-01 validation of the \nsoleur.ai/www Pages custom domain — \nreaches GitHub's origin ONLY while \napex+www are DNS-only (proxied=false)",
 "points": [
 [
-9934,
+9933,
 2024
 ],
 [
-9906,
+9905,
 2016
 ],
 [
-9878,
+9877,
 2008
 ],
 [
-9851,
+9850,
 2002
 ],
 [
-9701,
+9700,
 1965
 ],
 [
-9621,
+9620,
 2048
 ],
 [
-9510,
+9509,
 1942
 ],
 [
-9467,
+9466,
 1901
 ],
 [
-9452,
+9451,
 1836
 ],
 [
-9448,
+9447,
 1781
 ]
 ],
 "labelBBox": {
-"x": 9511,
+"x": 9510,
 "y": 1841,
 "width": 258,
 "height": 89
@@ -10105,60 +10105,60 @@
 "label": "Incident mirror (ADR-298, epic #10390): \nscheduled-betterstack-incident-mirror.yml \nruns every 15 min (watchdog-dispatch \nprimary — it watches the paging \nsubstrate, so it cannot be ",
 "points": [
 [
-10710,
+10709,
 2825
 ],
 [
-10530,
+10529,
 2688
 ],
 [
-10175,
+10174,
 2419
 ],
 [
-9879,
+9878,
 2184
 ],
 [
-9779,
+9778,
 2104
 ],
 [
-9770,
+9769,
 2060
 ],
 [
-9657,
+9656,
 2002
 ],
 [
-9563,
+9562,
 1954
 ],
 [
-9493,
+9492,
 2025
 ],
 [
-9429,
+9428,
 1942
 ],
 [
-9394,
+9393,
 1897
 ],
 [
-9399,
+9398,
 1834
 ],
 [
-9412,
+9411,
 1781
 ]
 ],
 "labelBBox": {
-"x": 10088,
+"x": 10087,
 "y": 2245,
 "width": 261,
 "height": 106
@@ -10179,36 +10179,36 @@
 "label": "Injects the registry-host boot \ncredential (scoped to the isolated \nsoleur-registry project's prd root — the \n4 admitted secrets ZOT_PULL/PUSH_TOKEN + \nBETTERSTACK_LOGS_TOKEN + ",
 "points": [
 [
-6553,
+6552,
 2182
 ],
 [
-6531,
+6530,
 2236
 ],
 [
-6517,
+6516,
 2304
 ],
 [
-6551,
+6550,
 2354
 ],
 [
-6593,
+6592,
 2416
 ],
 [
-6666,
+6665,
 2453
 ],
 [
-6736,
+6735,
 2474
 ]
 ],
 "labelBBox": {
-"x": 6552,
+"x": 6551,
 "y": 2245,
 "width": 304,
 "height": 106
@@ -10229,36 +10229,36 @@
 "label": "Ships disk-state observability — df% of \n/var/lib/zot + resize2fs before/after + \nzot health — as one SOLEUR_ZOT_DISK \nevent, plus a SOLEUR_PRIVATE_NIC \nprivate-NIC convergence event (#6415), ",
 "points": [
 [
-6892,
+6891,
 2594
 ],
 [
-6879,
+6878,
 2650
 ],
 [
-6874,
+6873,
 2720
 ],
 [
-6917,
+6916,
 2765
 ],
 [
-7046,
+7045,
 2899
 ],
 [
-9838,
+9837,
 2912
 ],
 [
-10624,
+10623,
 2913
 ]
 ],
 "labelBBox": {
-"x": 6918,
+"x": 6917,
 "y": 2655,
 "width": 264,
 "height": 106
@@ -10279,24 +10279,24 @@
 "label": "Incident alerts (native integration)",
 "points": [
 [
-11023,
+11022,
 2945
 ],
 [
-11446,
-3011
+11450,
+3010
 ],
 [
-12447,
+12469,
 3165
 ],
 [
-12860,
+12887,
 3229
 ]
 ],
 "labelBBox": {
-"x": 12069,
+"x": 12084,
 "y": 3066,
 "width": 214,
 "height": 38
@@ -11438,7 +11438,7 @@
 "size": "md"
 },
 "description": {
-"txt": "TWO ACCOUNTS, ONE VENDOR, ONE DPA (#12931, ADR-329): DNS, CDN, Pages, the zone and account rulesets, the zero-trust tunnel and Access live on the Soleur account (var.cf_account_id) once the migration completes - TRANSITIONAL until then: the zone, its records and the Pages project are there now, the rulesets and lists arrive with the redirects-dns phase and the tunnel and Access with the PR2 tunnel phase (the legacy-account tunnel lingers until cleanup); R2 (the Terraform state buckets, the LUKS header escrow, CLA evidence) stays on the legacy account (var.cf_r2_account_id). The soleur.ai zone runs on the Free plan, with DNSSEC gated off (cf_zone_dnssec_enabled=false, locked by validation; re-enable tracked by #12982). From #7640/ADR-194 it is also the HOST of the marketing/docs site, a role it did NOT carry before. A direct-upload `cloudflare_pages_project` (soleur-docs, production_branch=main, no `source` block so the Git integration is deliberately NOT used) with soleur.ai and www.soleur.ai attached as `cloudflare_pages_domain` custom domains; deploy-docs.yml publishes `_site` to it with a version-pinned `wrangler pages deploy` AFTER the same six build gates, so the gate chain stays authoritative over what is served. The point is structural, not vendor preference: Cloudflare serving the site means there is NO ORIGIN LEG and no origin certificate, which is the entire failure class the migration deletes (the apex was GitHub-Pages-hosted behind this same proxy, and GitHub refuses to issue a cert for a proxied host). Also owns the rebuilt `www -> apex` 301, as an ACCOUNT-LEVEL Bulk Redirect on the `http_request_redirect` phase with its own Free quota — NOT a rule in `cloudflare_ruleset.seo_page_redirects`, whose 10-rule Free cap and whose Rule 10 (HTTPS upgrade + its inline ACME carve-out clause) are untouched by this work. Cloudflare documents Bulk Redirects as running IN FRONT OF a Pages project, which is what lets www stay attached to the project rather than parked on a black-hole IP. No new vendor, no new bill and no DPA change: already a sub-processor, already the zone owner. From #11181/PR #11766 until #12931 it carried the GA LOAD BALANCER on app.soleur.ai (ADR-068 §(b)). Since #12931 the load balancer, its pool, monitor and health-alert policy are GATED OFF (cf_load_balancing_enabled=false, count 0; the Soleur account has no Load Balancing subscription, the flag is locked to false by validation, the purchase decision is #12983, and cf-lb-overlay.yml refuses while the flag is false): the proxied app A record serves app.soleur.ai from web-1 alone."
+"txt": "TWO ACCOUNTS, ONE VENDOR, ONE DPA (#12931, ADR-329): DNS, CDN, Pages, the zone and account rulesets, the zero-trust tunnel and Access live on the Soleur account (var.cf_account_id) once the migration completes - TRANSITIONAL until then: the zone, its records and the Pages project are there now, the rulesets and lists arrive with the redirects-dns phase and the tunnel and Access with the PR2 tunnel phase (the legacy-account tunnel lingers until cleanup); R2 (the Terraform state buckets, the LUKS header escrow, CLA evidence) stays on the legacy account (var.cf_r2_account_id). The soleur.ai zone runs on the Free plan, with DNSSEC gated off (cf_zone_dnssec_enabled=false, locked by validation; re-enable tracked by #12982). From #7640/ADR-194 it is also the HOST of the marketing/docs site, a role it did NOT carry before. A direct-upload `cloudflare_pages_project` (soleur-docs, production_branch=main, no `source` block so the Git integration is deliberately NOT used) with soleur.ai and www.soleur.ai attached as `cloudflare_pages_domain` custom domains; deploy-docs.yml publishes `_site` to it with a version-pinned `wrangler pages deploy` AFTER the same six build gates, so the gate chain stays authoritative over what is served. The point is structural, not vendor preference: Cloudflare serving the site means there is NO ORIGIN LEG and no origin certificate, which is the entire failure class the migration deletes (the apex was GitHub-Pages-hosted behind this same proxy, and GitHub refuses to issue a cert for a proxied host). Also owns the rebuilt `www -> apex` 301, as an ACCOUNT-LEVEL Bulk Redirect on the `http_request_redirect` phase with its own Free quota — NOT a rule in `cloudflare_ruleset.seo_page_redirects`, whose 10-rule Free cap and whose Rule 10 (HTTPS upgrade + its inline ACME carve-out clause) are untouched by this work. Cloudflare documents Bulk Redirects as running IN FRONT OF a Pages project, which is what lets www stay attached to the project rather than parked on a black-hole IP. No new vendor, no new bill and no DPA change: already a sub-processor, already the zone owner. From #11181/PR #11766 until #12931 it carried the GA LOAD BALANCER on app.soleur.ai (ADR-068 §(b)). The account move dropped it. Load Balancing is bought on the Soleur account (2 endpoints) and the load balancer, its pool, monitor and health-alert policy are enabled in the configuration since #12983 (cf_load_balancing_enabled, dispatch-only through cf-lb-overlay.yml); it serves once the `ga-overlay` dispatch has run, with web-2 drained at weight 0, and the proxied app A record serves app.soleur.ai from web-1 alone before that."
 },
 "tags": [
 "external"
@@ -19281,7 +19281,7 @@
 "size": "md"
 },
 "description": {
-"txt": "TWO ACCOUNTS, ONE VENDOR, ONE DPA (#12931, ADR-329): DNS, CDN, Pages, the zone and account rulesets, the zero-trust tunnel and Access live on the Soleur account (var.cf_account_id) once the migration completes - TRANSITIONAL until then: the zone, its records and the Pages project are there now, the rulesets and lists arrive with the redirects-dns phase and the tunnel and Access with the PR2 tunnel phase (the legacy-account tunnel lingers until cleanup); R2 (the Terraform state buckets, the LUKS header escrow, CLA evidence) stays on the legacy account (var.cf_r2_account_id). The soleur.ai zone runs on the Free plan, with DNSSEC gated off (cf_zone_dnssec_enabled=false, locked by validation; re-enable tracked by #12982). From #7640/ADR-194 it is also the HOST of the marketing/docs site, a role it did NOT carry before. A direct-upload `cloudflare_pages_project` (soleur-docs, production_branch=main, no `source` block so the Git integration is deliberately NOT used) with soleur.ai and www.soleur.ai attached as `cloudflare_pages_domain` custom domains; deploy-docs.yml publishes `_site` to it with a version-pinned `wrangler pages deploy` AFTER the same six build gates, so the gate chain stays authoritative over what is served. The point is structural, not vendor preference: Cloudflare serving the site means there is NO ORIGIN LEG and no origin certificate, which is the entire failure class the migration deletes (the apex was GitHub-Pages-hosted behind this same proxy, and GitHub refuses to issue a cert for a proxied host). Also owns the rebuilt `www -> apex` 301, as an ACCOUNT-LEVEL Bulk Redirect on the `http_request_redirect` phase with its own Free quota — NOT a rule in `cloudflare_ruleset.seo_page_redirects`, whose 10-rule Free cap and whose Rule 10 (HTTPS upgrade + its inline ACME carve-out clause) are untouched by this work. Cloudflare documents Bulk Redirects as running IN FRONT OF a Pages project, which is what lets www stay attached to the project rather than parked on a black-hole IP. No new vendor, no new bill and no DPA change: already a sub-processor, already the zone owner. From #11181/PR #11766 until #12931 it carried the GA LOAD BALANCER on app.soleur.ai (ADR-068 §(b)). Since #12931 the load balancer, its pool, monitor and health-alert policy are GATED OFF (cf_load_balancing_enabled=false, count 0; the Soleur account has no Load Balancing subscription, the flag is locked to false by validation, the purchase decision is #12983, and cf-lb-overlay.yml refuses while the flag is false): the proxied app A record serves app.soleur.ai from web-1 alone."
+"txt": "TWO ACCOUNTS, ONE VENDOR, ONE DPA (#12931, ADR-329): DNS, CDN, Pages, the zone and account rulesets, the zero-trust tunnel and Access live on the Soleur account (var.cf_account_id) once the migration completes - TRANSITIONAL until then: the zone, its records and the Pages project are there now, the rulesets and lists arrive with the redirects-dns phase and the tunnel and Access with the PR2 tunnel phase (the legacy-account tunnel lingers until cleanup); R2 (the Terraform state buckets, the LUKS header escrow, CLA evidence) stays on the legacy account (var.cf_r2_account_id). The soleur.ai zone runs on the Free plan, with DNSSEC gated off (cf_zone_dnssec_enabled=false, locked by validation; re-enable tracked by #12982). From #7640/ADR-194 it is also the HOST of the marketing/docs site, a role it did NOT carry before. A direct-upload `cloudflare_pages_project` (soleur-docs, production_branch=main, no `source` block so the Git integration is deliberately NOT used) with soleur.ai and www.soleur.ai attached as `cloudflare_pages_domain` custom domains; deploy-docs.yml publishes `_site` to it with a version-pinned `wrangler pages deploy` AFTER the same six build gates, so the gate chain stays authoritative over what is served. The point is structural, not vendor preference: Cloudflare serving the site means there is NO ORIGIN LEG and no origin certificate, which is the entire failure class the migration deletes (the apex was GitHub-Pages-hosted behind this same proxy, and GitHub refuses to issue a cert for a proxied host). Also owns the rebuilt `www -> apex` 301, as an ACCOUNT-LEVEL Bulk Redirect on the `http_request_redirect` phase with its own Free quota — NOT a rule in `cloudflare_ruleset.seo_page_redirects`, whose 10-rule Free cap and whose Rule 10 (HTTPS upgrade + its inline ACME carve-out clause) are untouched by this work. Cloudflare documents Bulk Redirects as running IN FRONT OF a Pages project, which is what lets www stay attached to the project rather than parked on a black-hole IP. No new vendor, no new bill and no DPA change: already a sub-processor, already the zone owner. From #11181/PR #11766 until #12931 it carried the GA LOAD BALANCER on app.soleur.ai (ADR-068 §(b)). The account move dropped it. Load Balancing is bought on the Soleur account (2 endpoints) and the load balancer, its pool, monitor and health-alert policy are enabled in the configuration since #12983 (cf_load_balancing_enabled, dispatch-only through cf-lb-overlay.yml); it serves once the `ga-overlay` dispatch has run, with web-2 drained at weight 0, and the proxied app A record serves app.soleur.ai from web-1 alone before that."
 },
 "tags": [
 "external"
@@ -21773,7 +21773,7 @@
 "id": "117s18d",
 "source": "platform.infra.inngest",
 "target": "platform.webapp.api",
-"label": "Invokes function steps at the registered \nserve URL (Cloudflare-proxied; responses \nstream — 201 + 3 s heartbeat, ADR-243). \nWhile the app.soleur.ai load balancer is \ngated off (#12931, ",
+"label": "Invokes function steps at the registered \nserve URL (Cloudflare-proxied; responses \nstream — 201 + 3 s heartbeat, ADR-243). \nThe app.soleur.ai load balancer is \nenabled in the configuration since ",
 "points": [
 [
 3970,
@@ -21932,7 +21932,7 @@
 },
 "parent": null,
 "relations": [
-"n6vd1c22lbl0"
+"5jxrw75fnarf"
 ],
 "color": "gray",
 "line": "dashed",
@@ -26872,39 +26872,39 @@
 "id": "1o6a6df",
 "source": "betterstack",
 "target": "platform.infra.hetzner",
-"label": "Origin uptime probe at the app.soleur.ai \nsurface (LB-fronted only while \ncf_load_balancing_enabled; gated off \nsince #12931) \n(betteruptime_monitor.app/soleur_apex) — ",
+"label": "Origin uptime probe at the app.soleur.ai \nsurface (LB-fronted once the \n`ga-overlay` dispatch has run: enabled \nin the configuration since #12983, the \nproxied A record before that) ",
 "points": [
 [
 10253,
 2660
 ],
 [
-9273,
-2611
+9275,
+2608
 ],
 [
-4895,
-2374
+4917,
+2364
 ],
 [
-4382,
+4401,
 2060
 ],
 [
-4216,
-1957
+4229,
+1958
 ],
 [
-4268,
-1841
+4274,
+1842
 ],
 [
 4145,
 1689
 ],
 [
-4077,
-1605
+4076,
+1606
 ],
 [
 4066,
@@ -26928,14 +26928,14 @@
 ]
 ],
 "labelBBox": {
-"x": 4383,
+"x": 4402,
 "y": 1950,
-"width": 269,
+"width": 250,
 "height": 106
 },
 "parent": null,
 "relations": [
-"3tozsihj09cpa"
+"3ku3wazmvnqte"
 ],
 "color": "gray",
 "line": "dashed",

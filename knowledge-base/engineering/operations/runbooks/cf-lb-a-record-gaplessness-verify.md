@@ -125,6 +125,11 @@ LB.
 > path. Each dispatch needs fresh, named operator authorization plus its `confirm`
 > typo-guard literal (`CONVERT-LB-STAGING` / `TEARDOWN-LB-STAGING` /
 > `APPLY-GA-LB-OVERLAY`).
+>
+> **Refused since 2026-11-29 (#12983):** the three staging arms stop at `lb_enabled_gate`. The purchase
+> is 2 endpoints and the GA pool uses both, and the `lb-staging` state may hold entries of the old zone.
+> Part 2 stays as the record of the 2026-10-30 convert; running it again needs a bought endpoint and a
+> decision on that root.
 
 Docs say the overlay is gapless, but the **Terraform provider's** exact behavior when a
 `cloudflare_load_balancer` is created while a same-name `cloudflare_dns_record` is *retained*
@@ -265,9 +270,7 @@ supports the clean split:
 
 ## Concrete gapless cutover sequence (for the GA PR)
 
-1. **Confirm the Load Balancing subscription** (Verdict condition 1). Recurring spend is
-   operator-approved and recorded (§ Expense); the apply that creates the LB is what provisions
-   the subscription on the Free-plan zone.
+1. **Confirm the Load Balancing subscription** (Verdict condition 1). It is bought before the apply.
 2. **Retain** `cloudflare_record.app` (proxied A → web-1). Do **not** delete it or model it as a
    replace.
 3. Create the **monitor** (Part 3; reachability-only, ideally a bodyless path per Part 1 row E).
@@ -286,11 +289,10 @@ supports the clean split:
 
 **GAPLESS-ONLY-IF** all four Verdict conditions hold; otherwise NO-GO on the naive path:
 
-1. **[approved; confirm at provision] Load Balancing subscription.** A Free-plan zone has no LB
-   subscription until the LB is created; the GA apply provisions it. Recurring spend (~$5/mo)
-   **operator-approved 2026-07-03** and recorded in `knowledge-base/operations/expenses.md`.
-   Positive live billing confirmation needs an authenticated CF read (MCP OAuth / LB-scoped
-   token) — surfaced automatically when the apply creates the LB.
+1. **[bought 2026-11-29, #12983] Load Balancing subscription.** Basic, on the Soleur account: 2
+   endpoints, 60-second checks, 1 region, steering disabled; read back in the dashboard as active,
+   renewing 2026-12-18. It is a purchase of its own: creating a load balancer does not provision it.
+   The charged amount is unconfirmed until the invoice (`knowledge-base/operations/expenses.md`).
 2. **[BLOCKER — model correctly] Overlay, not replace.** Retain `cloudflare_record.app`; add the
    LB. A destructive replace reintroduces the NXDOMAIN gap.
 3. **[BLOCKER — configure] `fallback_pool_id` = web-1 pool** (B1). Without it, the cold-LB
@@ -325,9 +327,8 @@ supports the clean split:
 
 ## Still unverified (do NOT record as verified)
 
-- **LB subscription live billing status** — not yet purchased (expected: a Free-plan zone with no
-  load balancer has no LB subscription). Spend is approved + recorded; positive confirmation is
-  deferred to the provisioning apply (or an authenticated CF billing read).
+- **The charged amount of the LB subscription** — bought 2026-11-29 and read back as active, but no
+  invoice has been read: whether the first period to 2026-12-18 was prorated or taxed is unknown.
 - **Live absence of any existing LB / pool / monitor** at the CF edge — LB endpoints returned
   auth error 10000 (audit token lacked LB read scope). The "greenfield, no LB Terraform" ground
   truth is trusted but not independently confirmed at the edge.
@@ -343,11 +344,9 @@ Verdict condition 4 — is now VERIFIED against `firewall.tf` + CF docs, no chan
 ## Expense
 
 Recorded in `knowledge-base/operations/expenses.md` as **Cloudflare Load Balancing** (~$5/mo
-base: 2 origins web-1+web-2 + 1 pool + 500k DNS queries; +$5/additional origin + query overage),
-status `approved-not-billing`. **Operator pre-approved the recurring spend 2026-07-03** — not
-revenue-gated; the goal is deploy-everything-then-flip-to-GA ASAP. Billing begins when the GA
-apply creates the LB (the ledger row flips `approved-not-billing → active` in that PR), so it is
-excluded from current burn until then.
+base: 2 origins web-1+web-2 + 1 pool + 500k DNS queries; +$5/additional origin, then $0.50 per 500k
+queries with no cap), status `active`: bought 2026-11-29 on the Soleur account (#12983). Billing runs
+from the purchase, not from the create. A third endpoint is a new purchase, and the gates refuse it.
 
 ---
 
@@ -371,11 +370,11 @@ excluded from current burn until then.
 
 ## GA update arms (2026-11-01, #6027 continuation)
 
-Two new purpose-scoped dispatch arms of `cf-lb-overlay.yml` cover UPDATE semantics on the live GA trio — `ga-overlay` keeps create-only semantics.
+Two new purpose-scoped dispatch arms of `cf-lb-overlay.yml` cover UPDATE semantics on the live GA trio — `ga-overlay` creates, and updates the pool only beside the load balancer's own create (a partial apply finished after web-2 came back on a new address).
 
 - `arm=ga-monitor-fix` — confirm `FIX-GA-LB-MONITOR`. Updates `cloudflare_load_balancer_monitor.web` only; grader `cf_lb_gate_ga_monitor_update` pins the after-state to `{type:http, port:80, path:/health, expected_codes:200}` (the https/:443 create shape probed a port nothing listens on and reported every origin permanently down, hidden by the B1 self-fallback). Post-apply asserts every pool origin reports `healthy:true` one monitor interval later. Deployable immediately — needs no flip authorization.
-- `arm=ga-pool-update -f mode=drain` — confirm `UPDATE-GA-LB-POOL`. Updates the GA pool + LB + `cloudflare_notification_policy.web_lb_health`; grader `cf_lb_gate_ga_pool_update` confines changes to that set, resolves every origin address from the plan's `hcloud_server.web[*]` no-op entries (never a literal), and pins web-2's after-weight to `0` (the arm passes an explicit `-var=web2_lb_weight=0`; the variable's default is 1).
-- `arm=ga-pool-update -f mode=serve` — grades web-2 at weight 1 and applies it. The pool counts as graded whether the plan carries it as the 0→1 update or, once web-2 already serves (live {web-1:1, web-2:1}, the default), as a plain no-op: the grader normalises a provably plain no-op pool entry into an update in a private copy beside the plan file and applies the same pins, and it refuses a plan with no pool entry. The job runs `lb-weight-gate-with-marker.sh` (the §(c) gate chain) and the relay evidence step fail-closed BEFORE plan, so a serve dispatch against live {1,1} is a re-proof ending in a no-op apply and the 90-sample continuity check, not a state change. The original 0→1 flip required the window sequence per #6027 (weight flip → drain → `ignore_changes` removal → drained-host reboot).
+- `arm=ga-pool-update -f mode=drain` — confirm `UPDATE-GA-LB-POOL`. Updates the GA pool + LB + `cloudflare_notification_policy.web_lb_health`; grader `cf_lb_gate_ga_pool_update` confines changes to that set, resolves every origin address from the plan's `hcloud_server.web[*]` no-op entries (never a literal), and pins web-2's after-weight to `0` (the arm passes an explicit `-var=web2_lb_weight=0`, so it holds whatever the default says).
+- `arm=ga-pool-update -f mode=serve` — grades web-2 at weight 1 and applies it. The pool counts as graded whether the plan carries it as the 0→1 update or, once web-2 already serves (live {web-1:1, web-2:1}), as a plain no-op: the grader normalises a provably plain no-op pool entry into an update in a private copy beside the plan file and applies the same pins, and it refuses a plan with no pool entry. The job runs `lb-weight-gate-with-marker.sh` (the §(c) gate chain) and the relay evidence step fail-closed BEFORE plan, so a serve dispatch against live {1,1} is a re-proof ending in a no-op apply and the 90-sample continuity check, not a state change. The original 0→1 flip required the window sequence per #6027 (weight flip → drain → `ignore_changes` removal → drained-host reboot).
 
 ### Before dispatching `mode=serve`: the evidence the `relay bind probe (serve only)` step reads (#12167)
 
@@ -393,7 +392,7 @@ Two serve preconditions run before the plan, and both must pass. The §(c) gate 
 gh workflow run cf-lb-overlay.yml --ref main -f arm=ga-pool-update -f mode=drain -f confirm=UPDATE-GA-LB-POOL -f reason="<why, e.g. serve refused FAIL run <id>>"
 ```
 
- Never restore or keep the weight by a full-root apply while a serve refuses: it takes the `web2_lb_weight` default of 1 outside both checks (see "After the serve" below). For a below-floor refusal, deleting the Doppler value (#12933) is the only sanctioned route.
+ Never restore or keep the weight by a full-root apply while a serve refuses: it takes the `web2_lb_weight` default outside both checks (see "The `web2_lb_weight` default follows live" below). For a below-floor refusal, deleting the Doppler value (#12933) is the only sanctioned route.
 
 **Drain during a running serve.** The job holds the `terraform-apply-web-platform-host` concurrency group (`cancel-in-progress: false`), and GitHub keeps one pending run per group. To drain fast, cancel the in-flight serve first, then dispatch the drain, and dispatch nothing else to the group until the drain has run (a later dispatch replaces the queued one).
 
@@ -439,20 +438,65 @@ Class: WAIT = retry later, no action; HOLD = an Operator-authorizes hold (an age
 | `CANNOT_ESTABLISH` with an exit code and grade_text that disagree, rc 126, 127 or another code | DEFECT | Do not re-dispatch. |
 | Anti-vacuity ("soak evidence ... missing or malformed", "malformed soak evidence line") | DEFECT | Do not re-dispatch. |
 
-### After the serve: the tree and live agree on web-2 = 1 (#12363)
+### The `web2_lb_weight` default follows live: drained now, 1 after a serve (#12983)
 
-The rule, in one sentence: **the `web2_lb_weight` default is 1 (live web-2 serves); drain is an explicit `-var=web2_lb_weight=0`.** The serve flip applied on 2026-11-08 (run 42488889045) and #12363 moved the default to 1 with the pins that encoded 0, so Terraform state, the live pool and the configuration agree. What that means in practice:
+The rule, in one sentence: **the `web2_lb_weight` default is 0 (a fresh pool is drained); a serve ends with a PR that sets it to 1.** Between 2026-11-08 (#12363) and 2026-11-29 it was 1, because live web-2 served; the pool that served went with the account move, and the one created on the Soleur account starts drained (ADR-068 addendum 2026-11-29). What that means in practice:
 
-- The scheduled full-root drift plan (`scheduled-terraform-drift.yml`, untargeted, detect-only, no `-var`) is clean for the pool. A full-root plan that proposes `cloudflare_load_balancer_pool.web_1` changing web-2 `1 -> 0` means someone drained web-2 on purpose (see below) or the tree regressed; treat it as a signal, never as noise.
+- The scheduled full-root drift plan (`scheduled-terraform-drift.yml`, untargeted, detect-only, no `-var`) shows 4 load-balancer creates until the dispatches of "Fresh create on the Soleur account" have run, and no load-balancer address after them.
 - The per-merge `apply-web-platform-infra.yml` plans hard `-target` lists that name no `cloudflare_load_balancer*` address, and no targeted resource references the pool, so it cannot touch the pool either way.
-- `arm=ga-pool-update -f mode=drain` applies web-2 = 0 (its purpose, behind the `UPDATE-GA-LB-POOL` confirm, with an explicit `-var=web2_lb_weight=0`). **A drain is not durable until the default is changed back:** the next unrelated full-root apply restores weight 1, and a full-root plan after an intentional drain proposes `0 -> 1` (the standing drift signal until a PR returns the default to 0 or `mode=serve` is re-run). To make a drain persist, drain with the arm, then merge a PR that sets the default to 0 together with the pins that encode 1.
-- `arm=ga-overlay` (a fresh GA3 create) passes an explicit `-var=web2_lb_weight=0`, so its create shape stays the drained two-member pool its grader pins. It still cannot drain a live pool: `cf_lb_gate_ga` accepts creates only, so a pool plan that is an UPDATE is refused ("change(s) outside the GA3 create set"). `arm=ga-monitor-fix` and `arm=ga-monitor-https` plan the monitor only.
-- **Pre-step for any local full-root run (outside CI):** read the plan first. It must show no web-2 WEIGHT change (the only expected pool change is an origin-address update right after a web-2 replace). If it shows web-2 `0 -> 1`, someone drained web-2 and this run would re-serve it outside the gate chain: stop, and pass `-var=web2_lb_weight=0` if the drain is intended, or re-run `ga-pool-update mode=serve` if the drain was accidental. The same hazard exists after a pool re-create (an out-of-band delete or lost state): the re-created pool takes the default. The structural guarantee that only the serve arm can set weight 1 ended with the default change: it is vacuous while live is 1 and gone at the first drain. A standing `0 -> 1` drift issue after a drain is that same signal; the drift workflow's generic "run terraform apply locally" advice does not apply to it.
-- **MUST:** any untargeted apply that CREATES or REPLACES `hcloud_server.web["web-2"]` (or the pool) passes `-var=web2_lb_weight=0`. At the default, an empty replacement host would enter the pool at weight 1 before the serve gate chain (health precondition, relay evidence, bind probe) runs. After the host is rebuilt and proven, re-serve with `mode=serve`.
-
-Done in #12363.
+- `arm=ga-pool-update -f mode=drain` applies web-2 = 0 with an explicit `-var=web2_lb_weight=0`. At default 0 a drain is durable. It also writes the load balancer as committed, so it re-enables one that was disabled in the dashboard.
+- `arm=ga-pool-update -f mode=serve` applies weight 1 behind its gate chain. **Finish it with a PR that sets the default to 1** together with the pins that encode 0. Until that PR merges, a full-root plan proposes `1 -> 0`: it fails safe (it drains), so read it as the reminder to land the PR. After it merges, the 2026-11-08 rules apply again: a drain is not durable until the default returns to 0, and any untargeted apply that creates or replaces `hcloud_server.web["web-2"]` or the pool passes `-var=web2_lb_weight=0`.
+- `arm=ga-overlay` passes an explicit `-var=web2_lb_weight=0` whatever the default says, and `cf_lb_gate_ga` refuses any other shape. It cannot drain a live pool: it accepts a pool update only beside the load balancer's own create. `arm=ga-monitor-fix` and `arm=ga-monitor-https` plan the monitor only.
+- **Pre-step for any local full-root run (outside CI):** read the plan first. It must show no load-balancer create and no web-2 weight change (the only expected pool change is an origin-address update right after a web-2 replace). Anything else is an act that belongs to a dispatch arm: stop.
 
 **ForceNew caveat:** a `cloudflare_load_balancer_monitor.type` change may plan `["delete","create"]` (replace) on some provider versions — every arm's grader fails closed on replace verbs by design, so verify with a `terraform plan` dry-run at window time before dispatching.
+
+## Fresh create on the Soleur account (2026-11-29, #12983)
+
+The load balancer does not exist on the Soleur account until steps 4 and 5 have run. The proxied A record serves
+`app.soleur.ai` before that, and whenever the load balancer is disabled. Whether the new account already holds any
+load-balancing object is unverified until step 3. Every step marked `Operator-authorizes:` needs the owner's typed go for
+that one command.
+
+1. Agent, read-only: the merge hold on PR #13169 is lifted, and `cf-lb-overlay.yml` and `variables.tf` on `main` carry the
+   merged form.
+2. `Operator-authorizes:` widen `CF_API_TOKEN` (new account) with Zone `Load Balancers: Edit` and Account
+   `Load Balancing: Monitors and Pools: Edit`, appended, per the `cf-token-scope` skill's `references/widen-playbook.md`.
+   Take the baseline first (`--profile default-token`). Two checks must hold before any dispatch: `--profile default-token
+   --expect-lb-scopes` exits 0 (it attests Read), and the saved token's permission rows, read back inside the widen, both show
+   `Edit` on the token id that `tokens/verify` reports for the Doppler value. There is no write probe. No readback, no
+   dispatch. Then update the scope ledger and ADR-130.
+3. Agent, read-only: list monitors, pools and load balancers on the new account and zone. Any existing one is a stop.
+   Repeat this before every re-dispatch: a tainted or orphaned object is a stop and a CTO ruling. Both hosts have logged
+   `origin-tls: listening` since their last start. The web-2 LUKS check (#13159) is a condition for serving, not for this.
+4. `Operator-authorizes:`
+
+```bash
+gh workflow run cf-lb-overlay.yml --ref main -f arm=ga-overlay -f confirm=APPLY-GA-LB-OVERLAY -f reason='#12983 create the drained GA LB'
+```
+
+5. `Operator-authorizes:`, directly after step 4 is green. The load balancer is not done until its health policy exists:
+
+```bash
+gh workflow run cf-lb-overlay.yml --ref main -f arm=ga-pool-update -f mode=drain -f confirm=UPDATE-GA-LB-POOL -f reason='#12983 create the LB health policy'
+```
+
+6. Agent: `https://app.soleur.ai/health` is 200; the pool reads `{web-1:1, web-2:0}` with 2 origin records, both healthy; a
+   completed authenticated chat turn is shown on web-1; the next drift run shows no load-balancer address. Post the results
+   on #12983.
+7. `Operator-authorizes:` the P5-GH-SECRET rotation (#12983, comment of 2026-11-27). Then re-anchor #11942 with
+   `earliest=<policy apply + 7d>`: the soak refuses a window that opens before the pool existed.
+
+| What you see | Do this |
+|---|---|
+| `ga-overlay` red before the load balancer create landed | Repeat step 3, then re-dispatch `ga-overlay`. The grader accepts a partial apply, including a web-2 that came back on a new address |
+| `ga-overlay` red after its apply step | Do not re-dispatch it: it refuses on zero creates. Disable the load balancer (owner), or dispatch step 5 |
+| web-1, or both hosts, unhealthy after the create | Disable the load balancer (owner), or land a PR that changes only `monitor.web` to http/:80 and dispatch `ga-monitor-fix` |
+| web-2 only unhealthy | Keep the load balancer and hold serving. Repair or replace web-2, then dispatch step 5 to refresh its address |
+| `lb_enabled_gate` refuses because the flag is false | The flag was reverted. Every arm stops, the drain included. Re-land it, never revert it while a load-balancer address is in state |
+
+A drain dispatch re-enables a load balancer that was disabled in the dashboard. Serving web-2 stays with #12986, #13159 and
+#12910 AC13.
 
 ## Moving the GA monitor to https/:443 (ADR-321 R7, #10479)
 

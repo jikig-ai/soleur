@@ -973,11 +973,12 @@ still matches, a record the apply never reached plans the admitted `import-norma
 the remainder. An apply that fails after the forget says the same in its refusal line: fix forward and re-dispatch,
 never restore from the backup.
 
-The off-by-default flags `cf_load_balancing_enabled`, `cf_zone_plan_pro` and `cf_zone_dnssec_enabled` are locked to
-`false` by `variables.tf` validations (CTO ruling D9). PR2 deleted the `cf_migration_import_app` validation by that same
-procedure; only the tunnel phase's plan passes `-var=cf_migration_import_app=true`, and `cf_r2_account_id`
+The off-by-default flags `cf_zone_plan_pro` and `cf_zone_dnssec_enabled` are locked to `false` by `variables.tf`
+validations (CTO ruling D9). `cf_load_balancing_enabled` is true by default since #12983, which deleted its validation by
+that procedure; its objects are created by dispatch only (`cf-lb-a-record-gaplessness-verify.md`, "Fresh create on the
+Soleur account"). PR2 deleted the `cf_migration_import_app` validation the same way; only the tunnel phase's plan passes `-var=cf_migration_import_app=true`, and `cf_r2_account_id`
 is pinned to the legacy account. Never fix a red by overriding one: turning a flag on is a reviewed PR that deletes its
-validation (Load Balancing #12983, DNSSEC #12982).
+validation (DNSSEC #12982).
 
 - **Is the forget committed?** It is a fact of the whole migration, never of one run's log: a re-dispatch after a
   committed forget prints `removed=0` and no `backup=uploaded`, so this run's log alone never answers it. The forget is

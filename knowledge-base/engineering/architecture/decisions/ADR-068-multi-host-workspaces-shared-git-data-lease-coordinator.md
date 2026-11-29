@@ -1659,3 +1659,23 @@ Rejected options are recorded in
 ## Addendum — 2026-11-19 (#12931): the GA load balancer is gated off on the new Cloudflare account
 
 The 2026-11-08 addendum above records web-2 serving at pool weight 1 behind `cloudflare_load_balancer.app`. That state does not survive the 2026-11-18 move of the `soleur.ai` zone to the Soleur Cloudflare account (ADR-329): the new account has no Load Balancing subscription, so the load balancer, its pool, its monitor and `cloudflare_notification_policy.web_lb_health` are count-gated by `var.cf_load_balancing_enabled` (default `false`), their old-account state entries are forgotten by the migration, and `cf-lb-overlay.yml` refuses while the flag is false. `app.soleur.ai` is served from its plain proxied A record, so every request and every Inngest step call lands on web-1; web-2 serves no public traffic and holds only the tunnel connector (ADR-304). `var.web2_lb_weight` and the serve/drain arms are dormant, not deleted. Re-enabling is an operator money decision, tracked by #12983. The flag is locked to `false` by a `variables.tf` validation, so turning it on is a reviewed PR that deletes that validation; when it happens the pool is re-created in the new account and the §(c) gate chain and the 2026-11-08 operational rules apply again from a fresh create.
+
+## Addendum — 2026-11-29 (#12983): the GA load balancer is back in the configuration, drained
+
+This addendum supersedes the default in the 2026-11-08 addendum and the gating in the 2026-11-19 one; neither body is changed.
+
+- **Flag.** `cf_load_balancing_enabled` defaults to true and its validation is deleted. The pool, monitor, policy and load
+  balancer are counted, so their plan addresses end in `[0]`; the graders name those, and parity rows in
+  `test-cf-lb-overlay-gate.sh` derive that from the `count` lines of `cloudflare-lb.tf`. Creation is by dispatch only
+  (`ga-overlay`, then `ga-pool-update mode=drain` for the policy).
+- **`web2_lb_weight` defaults to 0.** The 2026-11-08 rule is "the Terraform default follows live". No pool exists on the
+  Soleur account, and the first one is created drained, so the default that follows live is 0. This is not the option
+  rejected on 2026-11-08 (default 0 against a live weight of 1): after the create, tree and pool agree at 0, and any
+  untargeted apply fails safe. A serve ends with a PR that sets the default back to 1; until that PR lands, drift proposes
+  `1 -> 0`.
+- **Create shape.** `cf_lb_gate_ga` grades the whole shape the plan leaves behind, whichever verb carries it: exactly one
+  monitor, one pool and one load balancer; exactly 2 origins bound by name to the plan-resolved addresses at weights
+  `{web-1:1, web-2:0}`; the reviewed https monitor; session affinity `none`; both pool references resolving to the one
+  graded pool. A partial apply can be re-dispatched, including a pool update beside the load balancer create when web-2 came
+  back on a new address. An update of a pool that already serves stays with `ga-pool-update`.
+- **Two endpoints.** The purchase covers 2. A third origin or a second pool is refused, and so are the three staging arms.

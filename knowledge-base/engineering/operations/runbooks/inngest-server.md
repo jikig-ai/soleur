@@ -2821,8 +2821,8 @@ third risks are readable in the `SOLEUR_INNGEST_SERVER_PROBE` row (below), once 
   `SELECT count()` of those rows falls to 0 after the replace.
 - Watch the #7228 double-fire probe after the replace: the sync checksum includes the URL, so the first sync is not
   deduplicated.
-- Mixed-build residual (ADR-100 Decision 1 amendment): web-2 serves at LB weight 1 (#12414), so each 60 s sync may land
-  on either host; during a rolling deploy with mixed builds, consecutive syncs can alternate between two function/cron sets.
+- Mixed-build residual (ADR-100 Decision 1 amendment): while web-2 serves (it is drained since #12983, and every sync lands
+  on web-1 until a serve), each 60 s sync may land on either host; during a rolling deploy with mixed builds, consecutive syncs can alternate between two function/cron sets.
   Bounded by the deploy window (same last-writer shape as the app's boot `PUT`); read `registry_fns` again after the deploy
   finishes, not during it.
 

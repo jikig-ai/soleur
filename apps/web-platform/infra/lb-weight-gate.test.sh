@@ -647,7 +647,7 @@ c3_fixture nested_hot 'resource "cloudflare_load_balancer_pool" "web_1" {
 }'
 assert_c3 "C.3-fixture: nested block + hot web-2 member still → red" "1 1 0"
 # Gated-variable weight term (serve-arm prep): web-2's weight may be the literal 0 OR exactly
-# var.web2_lb_weight (whose default is 1 = live and whose explicit-0 feeders are the drain arm and ga-overlay — C.4 below).
+# var.web2_lb_weight (whose default is 0 = drained and whose explicit-0 feeders are the drain arm and ga-overlay — C.4 below).
 # Any other expression is not a drained member.
 c3_fixture varok 'resource "cloudflare_load_balancer_pool" "web_1" {
   origins {

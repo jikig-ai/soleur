@@ -13,6 +13,14 @@ checks=0
 ok() { checks=$((checks+1)); if [[ "$2" -eq "$3" ]]; then echo "ok: $1"; else echo "FAIL: $1 (want rc $3, got $2)"; fail=1; fi; }
 run() { local rc=0; "$@" >/dev/null 2>&1 || rc=$?; return $rc; }
 
+# instrument self-test: both outcomes of ok() must move their own state before any verdict is read. Reported with
+# printf + exit, never through ok().
+ok "instrument self-test (a match)" 0 0 >/dev/null; st_pass=$fail
+ok "instrument self-test (a mismatch)" 1 0 >/dev/null; st_fail=$fail
+if [[ "$st_pass" -ne 0 || "$st_fail" -ne 1 || "$checks" -ne 2 ]]; then printf '[FATAL] INSTRUMENT BROKEN: ok() left fail=%s/%s checks=%s\n' "$st_pass" "$st_fail" "$checks"; exit 1; fi
+fail=0
+checks=0
+
 source "$LIB"
 
 mk() { printf '%s' "$2" > "$TMP/$1.json"; }
@@ -120,6 +128,22 @@ G_ONE="exactly 1 entry"
 G_N2="exactly 2 origins"
 G_BIND="name-to-IP binding"
 G_W="weights are not {web-1:1, web-2:0}"
+# ga_row self-test: a refused plan under a must-pass row, a passing plan under a must-refuse row, the right verdict
+# with the wrong message, and an edit that does not land must each set fail.
+st_checks=$checks
+st_prior=$fail
+for st in 1 2 3 4; do
+  fail=0
+  case "$st" in
+    1) ga_row "self-test $st EXPECTED FAIL" "$GA_BASE" 'O2.weight=1' 0 "" ;;
+    2) ga_row "self-test $st EXPECTED FAIL" "$GA_BASE" . 1 "" ;;
+    3) ga_row "self-test $st EXPECTED FAIL" "$GA_BASE" 'O2.weight=1' 1 "no such message" ;;
+    4) ga_row "self-test $st EXPECTED FAIL" "$GA_BASE" 'O2.weight=0' 0 "" ;;
+  esac >/dev/null
+  if [[ "$fail" -ne 1 ]]; then printf '[FATAL] INSTRUMENT BROKEN: ga_row self-test %s did not fail\n' "$st"; exit 1; fi
+done
+fail=$st_prior
+checks=$st_checks
 # must-pass shapes
 ga_row "fresh create passes (trio creates, unknown ids)" "$GA_BASE" . 0 "$G_PASS 3 create(s)"
 ga_row "origins listed web-2 first pass" "$GA_BASE" '(P).change.after.origins |= reverse' 0 "$G_PASS"
@@ -138,6 +162,7 @@ ga_row "an entry with no address that is a change refused" "$GA_BASE" 'add({chan
 ga_row "pool replace verb refused" "$GA_BASE" '(P).change.actions=["delete","create"]' 1 "$G_SET"
 ga_row "monitor update beside the creates refused" "$GA_PART" '(M).change.actions=["update"]' 1 "$G_SET"
 ga_row "LB update refused" "$GA_PART" '(L).change.actions=["update"]' 1 "$G_SET"
+ga_row "pool and monitor creates beside an existing LB refused" "$GA_BASE" '(L).change.actions=["no-op"]' 1 "the LB is not a create"
 ga_row "a host change refused" "$GA_BASE" '(H2).change.actions=["update"]' 1 "$G_SET"
 ga_row "drained pool update without an LB create refused" "$GA_PUPD" '(L).change.actions=["no-op"]' 1 "$G_SET"
 ga_row "empty plan refused" "$GA_BASE" '.resource_changes=[]' 1 "zero GA creates"
@@ -176,6 +201,7 @@ for ga_shape in "$GA_BASE" "$GA_PART" "$GA_PUPD"; do
   ga_row "$ga_s: monitor allow_insecure refused" "$ga_shape" '(M).change.after.allow_insecure=true' 1 "monitor after="
 done
 ga_row "single origin refused" "$GA_BASE" '(P).change.after.origins |= .[0:1]' 1 "$G_N2"
+ga_row "origins that are not objects refused (jq error)" "$GA_BASE" '(P).change.after.origins=["a","b"]' 1 "could not be graded"
 ga_row "zero origins refused" "$GA_BASE" '(P).change.after.origins=[]' 1 "$G_N2"
 ga_row "absent origins refused" "$GA_BASE" 'del((P).change.after.origins)' 1 "$G_N2"
 ga_row "non-array origins refused" "$GA_BASE" '(P).change.after.origins="xx"' 1 "$G_N2"
@@ -435,7 +461,7 @@ out=$(cf_lb_gate_ga_pool_update "$TMP/pc2.json" serve 2>/dev/null); rc=$?
 [[ $rc -eq 0 && "$out" == *"ga-pool-update:serve"*"pass"* && "$out" != *"web-2 weight=0"* && "$out" != *"}serve"* ]]; ok "pool-update: serve pass message carries NO drain suffix and no }serve garble" $? 0
 
 # --- serve against live {web-1:1, web-2:1} (#12363): the pool is a NO-OP, not a 0->1 update ---
-# After the serve flip applied, web-2's weight variable defaults to 1 and a re-dispatched serve
+# Once web-2 serves (its weight default is then 1), a re-dispatched serve
 # plans the pool as ["no-op"]. The wrapper grades it (normalised to an update in a temp
 # copy) on the SAME pins as a 0->1 flip, and refuses every shape it cannot prove. Every
 # defect fixture carries POLICY_CREATE so the pre-wrapper lib (which skipped the origins
@@ -932,6 +958,6 @@ lb_mut_row "L17 checkout on a tag" "$LB_TO" "    timeout-minutes: 5
 lb_mut_row "L18 the flag gate call replaced by true" '          cf_lb_gate_lb_enabled "${INFRA_DIR}/variables.tf"' '          true' "gate step run differs"
 
 # anti-vacuity floor: the suite must have exercised a real battery, not a stubbed one.
-if [[ "$checks" -lt 305 ]]; then echo "FAIL: anti-vacuity — only $checks assertions ran"; fail=1; fi
+if [[ "$checks" -lt 307 ]]; then echo "FAIL: anti-vacuity — only $checks assertions ran"; fail=1; fi
 
 if [[ $fail -eq 0 ]]; then echo "ALL TESTS PASSED ($checks assertions)"; else echo "FAILURES PRESENT"; exit 1; fi

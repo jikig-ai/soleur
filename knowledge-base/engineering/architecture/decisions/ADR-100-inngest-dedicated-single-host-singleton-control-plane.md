@@ -160,6 +160,8 @@ from web cloud-init.** The following sub-decisions are fixed by this ADR:
    60 s sync may land on either host. During a rolling deploy with mixed builds, consecutive syncs
    can alternate between two function/cron sets; the window is bounded by the deploy and has the
    same last-writer shape as the app's own boot `PUT`. Accepted; no mitigation in this change.
+   > **Amended 2026-11-29 (#12983):** the default is 0 and no pool exists on the Soleur account until `ga-overlay` runs, so
+   > every sync lands on web-1 until a serve; this residual returns with the serve.
 2. **Hooks stay web-host-resident.** The dedicated host has no app (`rearm` posts to the local
    app's `/api/internal/schedule-reminder`) and no public ingress (the GH runner reaches only
    `deploy.soleur.ai`). Capture/rearm/inventory hooks run on the web host and reach the inngest
