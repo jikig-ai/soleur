@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import { spawnSync } from "node:child_process";
 import { verifyScopeContainment } from "../lib/feature-graph.mjs";
 
 function parseArgs(argv) {
@@ -20,28 +21,72 @@ function parseArgs(argv) {
   return args;
 }
 
-function parseJsonArray(raw, flag) {
+function readMetadata(file) {
+  let value;
   try {
-    const value = JSON.parse(raw);
-    if (!Array.isArray(value) || value.some((item) => typeof item !== "string" || item.length === 0)) throw new Error("bad entries");
-    return value;
+    value = JSON.parse(fs.readFileSync(file, "utf8"));
   } catch {
-    throw new Error(`${flag} must be a JSON array of non-empty strings`);
+    throw new Error("orchestrated-child metadata is missing or malformed");
   }
+  if (!value || value.schema_version !== 1) throw new Error("orchestrated-child metadata must be schema_version 1");
+  for (const key of ["orchestrator_run_id", "orchestrator_node_id", "orchestrator_graph_hash", "orchestrator_branch", "orchestrator_file_hints", "orchestrator_exclusions"]) {
+    if (value[key] === undefined || value[key] === null) throw new Error(`orchestrated-child metadata missing ${key}`);
+  }
+  if (!/^[a-f0-9]{64}$/.test(value.orchestrator_graph_hash)) throw new Error("orchestrated-child graph hash is malformed");
+  for (const key of ["orchestrator_file_hints", "orchestrator_exclusions"]) {
+    if (!Array.isArray(value[key]) || value[key].some((item) => typeof item !== "string" || item.length === 0)) throw new Error(`${key} must be an array of non-empty strings`);
+  }
+  return value;
+}
+
+function gitStdout(args, failure) {
+  const result = spawnSync("git", args, { encoding: "utf8", timeout: 10000 });
+  if (result.status !== 0) throw new Error(`${failure}: ${(result.stderr || result.stdout || "git failed").trim()}`);
+  return result.stdout;
+}
+
+function changedPathsFromGit() {
+  const raw = gitStdout(["diff", "--name-only", "-z", "origin/main...HEAD"], "changed-path extraction failed");
+  return raw.split("\0").filter(Boolean);
 }
 
 function main() {
   const args = parseArgs(process.argv.slice(2));
-  if (!args.file_hints_json || !args.exclusions_json || !args.changed_paths_file) {
-    throw new Error("requires --file-hints-json, --exclusions-json, and --changed-paths-file");
+  if (!args.metadata_file) throw new Error("requires --metadata-file <.soleur/orchestrated-child.json>");
+  if (!args.from_git && !(args.changed_paths_file && process.env.FEATURE_ORCHESTRATOR_SCOPE_FIXTURE === "1")) {
+    throw new Error("requires --from-git for production verification; --changed-paths-file is fixture-only and requires FEATURE_ORCHESTRATOR_SCOPE_FIXTURE=1");
   }
-  const node = {
-    file_hints: parseJsonArray(args.file_hints_json, "--file-hints-json"),
-    exclusions: parseJsonArray(args.exclusions_json, "--exclusions-json")
-  };
-  const changedPaths = fs.readFileSync(args.changed_paths_file, "utf8").split("\n").map((line) => line.trim()).filter(Boolean);
+  const metadata = readMetadata(args.metadata_file);
+  const headSha = gitStdout(["rev-parse", "HEAD"], "head-sha resolution failed").trim();
+  if (!/^[a-f0-9]{40}$/.test(headSha)) throw new Error("head-sha resolution returned malformed output");
+  const changedPaths = args.from_git
+    ? changedPathsFromGit()
+    : fs.readFileSync(args.changed_paths_file, "utf8").split("\n").map((line) => line.trim()).filter(Boolean);
+  if (changedPaths.length === 0) throw new Error("changed-path extraction produced an empty list; treat helper failure or an empty evidence file as fail-closed, not as a vacuous scope pass");
+  const node = { file_hints: metadata.orchestrator_file_hints, exclusions: metadata.orchestrator_exclusions };
   const result = verifyScopeContainment(changedPaths, node);
-  process.stdout.write(`${JSON.stringify({ ok: result.ok, schema_version: 1, kind: "orchestrated-scope-verification", violations: result.violations, changed_paths: changedPaths })}\n`);
+  const payload = {
+    ok: result.ok,
+    schema_version: 1,
+    kind: "orchestrated-scope-verification",
+    run_id: metadata.orchestrator_run_id,
+    node_id: metadata.orchestrator_node_id,
+    graph_hash: metadata.orchestrator_graph_hash,
+    branch: metadata.orchestrator_branch,
+    head_sha: headSha,
+    verified_at: new Date().toISOString(),
+    violations: result.violations,
+    changed_paths: changedPaths
+  };
+  const serialized = `${JSON.stringify(payload)}\n`;
+  if (args.out) {
+    const outDir = args.out.split("/").slice(0, -1).join("/") || ".";
+    fs.mkdirSync(outDir, { recursive: true });
+    const tmp = `${args.out}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, serialized);
+    fs.renameSync(tmp, args.out);
+  }
+  process.stdout.write(serialized);
   if (!result.ok) process.exit(1);
 }
 

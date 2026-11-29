@@ -16,6 +16,7 @@ trap 'rm -rf "$SUITE_TMP"' EXIT
 # Inline per-call `INCIDENTS_REPO_ROOT=… bash "$HOOK"` is what leaked here:
 # it was set on some invocations and missed on others, which greps identically
 # to full isolation. See the helper header.
+# shellcheck disable=SC1091
 . "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/lib/test-incident-sandbox.sh"
 
 # Refuse before writing, rather than let an empty operand retarget a git write at whatever
@@ -519,6 +520,49 @@ t15_commit_body_fp_pass() {
   rm -rf "$tmp"
 }
 
+
+# --- T16: orchestrated-child out-of-scope diff → DENY --------------------
+t16_orchestrated_scope_deny() {
+  local tmp; tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-deny")
+  assert_fixture_dir "$work"
+  mkdir -p "$work/.soleur"
+  cat > "$work/.soleur/orchestrated-child.json" <<'JSON'
+{"schema_version":1,"orchestrator_run_id":"run-test","orchestrator_node_id":"x","orchestrator_graph_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","orchestrator_branch":"feat-orchestrated-deny","orchestrator_file_hints":["x/"],"orchestrator_exclusions":[]}
+JSON
+  local payload out exit_code=0
+  payload=$(make_payload "$work" "gh pr merge 133 --squash --auto")
+  out=$(printf '%s' "$payload" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T16 orchestrated out-of-scope diff" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
+# --- T17: orchestrated-child in-scope diff → PASS + artifact --------------
+t17_orchestrated_scope_pass() {
+  local tmp; tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-pass")
+  assert_fixture_dir "$work"
+  mkdir -p "$work/.soleur"
+  cat > "$work/.soleur/orchestrated-child.json" <<'JSON'
+{"schema_version":1,"orchestrator_run_id":"run-test","orchestrator_node_id":"x","orchestrator_graph_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","orchestrator_branch":"feat-orchestrated-pass","orchestrator_file_hints":["feat.txt"],"orchestrator_exclusions":[]}
+JSON
+  local payload out exit_code=0
+  payload=$(make_payload "$work" "gh pr merge 134 --squash --auto")
+  out=$(printf '%s' "$payload" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_pass "T17 orchestrated in-scope diff" "$incidents" "$out" "$exit_code"
+  if [[ -f "$work/.soleur/orchestrated-scope-verification.json" ]] && grep -q '"ok":true' "$work/.soleur/orchestrated-scope-verification.json"; then
+    echo "PASS: T17 scope verification artifact"
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL: T17 scope verification artifact missing/not ok"
+    FAIL=$((FAIL + 1))
+  fi
+  TOTAL=$((TOTAL + 1))
+  rm -rf "$tmp"
+}
+
 t1_unpushed_commits_deny
 t2_clean_state_pass
 t3_on_main_pass
@@ -535,6 +579,8 @@ t12_emit_incident_prefix_length
 t13_incidents_redirect
 t14_stdout_json_clean
 t15_commit_body_fp_pass
+t16_orchestrated_scope_deny
+t17_orchestrated_scope_pass
 
 echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"

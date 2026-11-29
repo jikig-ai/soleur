@@ -181,6 +181,9 @@ describe("evidence and terminal classification", () => {
     expect(classifyEvidence({ ...base, transportOk: false }).class).toBe("transport-failure");
     expect(classifyEvidence({ ...base, prMerged: false }).class).toBe("negative-state");
     expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, status: "fail" } }).class).toBe("negative-state");
+    expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, live_verification: "unverified" } }).class).toBe("negative-state");
+    expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, production_health: "cant-run" } }).class).toBe("negative-state");
+    expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, ci_on_main: "skipped" } }).class).toBe("negative-state");
     expect(classifyEvidence({ ...base, postmergeArtifact: "bad" }).class).toBe("malformed-evidence");
     expect(classifyEvidence({ ...base, receipt: { ...base.receipt, schema_version: 2 } }).class).toBe("malformed-evidence");
     expect(classifyEvidence({ ...base, receipt: { ...base.receipt, pr: 13 } }).class).toBe("malformed-evidence");
@@ -215,6 +218,7 @@ describe("scope containment", () => {
     const bad = verifyScopeContainment(["plugins/soleur/skills/other/SKILL.md", "plugins/soleur/skills/x/generated/out.txt"], child);
     expect(bad.ok).toBe(false);
     expect(bad.violations).toContain("plugins/soleur/skills/other/SKILL.md");
+    expect(bad.violations).toContain("plugins/soleur/skills/x/generated/out.txt");
   });
 });
 
@@ -227,11 +231,14 @@ describe("one-shot and postmerge integration contract", () => {
       "--orchestrated-child",
       "--orchestrator-run-id",
       "--orchestrator-node-id",
+      "--orchestrator-dispatch-id",
       "--orchestrator-graph-hash",
       "--orchestrator-branch",
       "--orchestrator-receipt-path",
       "--orchestrator-postmerge-path",
       "--orchestrator-issue",
+      "--orchestrator-approved-sibling-set",
+      "--metadata-file .soleur/orchestrated-child.json --from-git",
       "terminal_state",
     ]) expect(raw).toContain(token);
     expect(raw).toContain("In orchestrated-child mode the branch is exactly `--orchestrator-branch`");

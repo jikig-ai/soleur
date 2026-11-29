@@ -64,7 +64,7 @@ async function main() {
     overlap_observed: overlapObserved,
     parallel_unavailable_reason: mode === "parallel" && !parallelObserved ? "mock children did not overlap" : null,
     sequential_fallback: !parallelObserved,
-    harness_direct_skill_invocation: false,
+    harness_adapter_execution: true,
     envelope_count: envelopes.length,
     children: runs,
     occupancy: { reserved_before: envelopes.length, released_after_receipts_required: true },

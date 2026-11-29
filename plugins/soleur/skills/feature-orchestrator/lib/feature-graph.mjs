@@ -342,8 +342,12 @@ export function classifyEvidence(input) {
   }
   if (value.postmergeArtifact.scope_paths !== undefined) return finish("malformed-evidence");
   const verificationStates = [value.postmergeArtifact.ci_on_main, value.postmergeArtifact.production_health, value.postmergeArtifact.live_verification];
-  if (verificationStates.some((state) => !["pass", "skipped", "not-applicable"].includes(state))) return finish("malformed-evidence");
-  if (value.postmergeArtifact.blocking_failures.length > 0) return finish("malformed-evidence");
+  const nonNegativeStates = ["pass", "skipped", "not-applicable"];
+  const negativeStates = ["failed", "fail", "cant-run", "unverified"];
+  if (verificationStates.some((state) => ![...nonNegativeStates, ...negativeStates].includes(state))) return finish("malformed-evidence");
+  if (value.postmergeArtifact.blocking_failures.length > 0) return finish("negative-state");
+  if (verificationStates.some((state) => negativeStates.includes(state))) return finish("negative-state");
+  if (value.postmergeArtifact.ci_on_main !== "pass") return finish("negative-state");
   if (value.postmergeArtifact.status !== "pass") return finish("negative-state");
   if (value.receipt === null || value.receipt === undefined) return finish("missing-evidence");
   if (!isObject(value.receipt) || value.receipt.schema_version !== 1 || value.receipt.terminal_state !== "complete" || typeof value.receipt.finished_at !== "string") return finish("malformed-evidence");

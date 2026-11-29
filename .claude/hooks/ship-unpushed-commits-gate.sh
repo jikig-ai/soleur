@@ -37,6 +37,7 @@ set -eo pipefail
 # -u (nounset) omitted: hook failure paths must return JSON, not crash silently.
 
 # shellcheck source=lib/incidents.sh
+# shellcheck disable=SC1091
 source "$(dirname "${BASH_SOURCE[0]}")/lib/incidents.sh"
 
 # shellcheck source=lib/hook-input.sh
@@ -44,6 +45,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/incidents.sh"
 # undefined, the hook dies at the call under `set -e`, prints nothing, exits
 # non-zero, and the tool proceeds — defect 2 of #7164, reintroduced one line
 # above where every test points.
+# shellcheck disable=SC1091
 source "$(dirname "${BASH_SOURCE[0]}")/lib/hook-input.sh"
 
 # The source above is fail-hard, but 12 of the 20 hooks run `set -uo pipefail`
@@ -148,6 +150,28 @@ if ! git -C "$WORK_DIR" fetch --no-tags origin "$CURRENT_BRANCH" >/dev/null 2>&1
     }
   }'
   exit 0
+fi
+
+# Orchestrated-child scope gate: when this worktree is a feature-orchestrator
+# child, recompute the merge diff at the exact merge boundary. The verifier
+# reads only .soleur/orchestrated-child.json plus git; missing metadata was
+# already impossible for a well-formed child, and verifier failure is a hard
+# merge stop rather than a warning.
+ORCHESTRATED_METADATA="$WORK_DIR/.soleur/orchestrated-child.json"
+SCOPE_VERIFIER="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)/plugins/soleur/skills/feature-orchestrator/scripts/verify-orchestrated-scope.mjs"
+if [[ -f "$ORCHESTRATED_METADATA" ]]; then
+  SCOPE_OUT="$WORK_DIR/.soleur/orchestrated-scope-verification.json"
+  if ! (cd "$WORK_DIR" 2>/dev/null && node "$SCOPE_VERIFIER" --metadata-file "$ORCHESTRATED_METADATA" --from-git --out "$SCOPE_OUT" >/dev/null 2>&1); then
+    emit_incident "wg-ship-push-before-merge" deny       "Orchestrated child scope verification MUST pass" "$CMD"
+    jq -n '{
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: "BLOCKED: orchestrated-child scope verification failed or could not be computed at the merge boundary. Do not merge; write a failed-permanent orchestrator receipt naming scope-containment-violation and reconcile the child diff."
+      }
+    }'
+    exit 0
+  fi
 fi
 
 # Count unpushed commits. --count returns a single integer; empty range
