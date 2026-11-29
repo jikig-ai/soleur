@@ -23,17 +23,17 @@ Derived from the plan; the plan is the source of truth. `Ref #13113`, never a cl
 
 ## 2. Beat script (RED first)
 
-- [ ] 2.1 HEARTBEAT section in `bastion.test.sh` (fake curl, real-curl rows, stamp classes, boundaries)
+- [ ] 2.1 HEARTBEAT section in `bastion.test.sh` (fake curl, real-curl rows, stamp classes, boundaries, Guard 5 mutations, strict argv model)
 - [ ] 2.2 `bastion-heartbeat.sh`
 - [ ] 2.3 Egress stamp at `/run/bastion-egress.ok` and its rows; ALLOW row appended last
 
 ## 3. Render and delivery shape
 
 - [ ] 3.1 `uptime-alerts.tf` resource, `bastion.tf` map keys, bare `-target` line
-- [ ] 3.2 `bastion-cloud-init.yml`: files, units, `heartbeat_timer` stage, non-fatal first beat
+- [ ] 3.2 `bastion-cloud-init.yml`: b64 files, sandboxed units, `heartbeat_timer` stage, non-fatal first beat
 - [ ] 3.3 Manifest row
 - [ ] 3.4 `bastion-lint.py` `BASTION_FILES`; `MIN_CASES`; BUDGET re-measured
-- [ ] 3.5 Rehearsal harness: `nameConstraints`, stub routes, `events()` partition, `--add-host` for every row, case counts
+- [ ] 3.5 Rehearsal harness: `nameConstraints`, own heartbeat stub at `$PFX.22` and leaf, `--add-host` for every row, second-beat wait, 404 row in wave 3, all count literals
 
 ## 4. Parity and gates (Guards 2, 3)
 
@@ -47,9 +47,9 @@ Derived from the plan; the plan is the source of truth. `Ref #13113`, never a cl
 
 ## 6. Docs and records
 
-- [ ] 6.1 ADR-327 addendum, C4 model and regenerate
+- [ ] 6.1 ADR-327 and ADR-103 addenda, C4 model and regenerate
 - [ ] 6.2 Runbook, encryption ledger, `component-map.md`
-- [ ] 6.3 Stale text (both bastion workflows, boot-verify, observability test)
+- [ ] 6.3 Stale text (both bastion workflows, replace-gate header, boot-verify, observability test)
 - [ ] 6.4 `BASELINE_DECLARED_PROBES` 102 to 103
 
 ## 7. Verify
