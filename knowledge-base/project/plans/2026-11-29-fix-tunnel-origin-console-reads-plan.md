@@ -92,7 +92,7 @@ The word "SSH" in the brief names a stage that never ran; this is not a connecti
 cause is reproduced offline (table above). Layer status: L3 firewall allow-list, L3 DNS/routing, L7
 TLS/proxy: not verified, and not needed, since the script exits before its first HTTP request
 (run 46215948868 log: `got '10.0.1.30:5000'`). L7 application: the failing read is local `terraform
-console`. The skipped stage's own connectivity is measured by the post-merge run, whose log names its
+console`. The skipped stage's own connectivity is measured by the first non-skipped apply (D3), whose log names its
 layer if it fails; no firewall, sshd or fail2ban change is proposed here.
 
 ## Files to Edit
@@ -137,7 +137,7 @@ layer if it fails; no firewall, sshd or fail2ban change is proposed here.
    - Rows and mutants per the Guard Contract. `G3_FLOOR` rises by the number of NEW unconditional rows;
      when terraform resolved, the real-binary row count is added on top, so deleting those rows reds in CI.
 
-3. `tests/scripts/test-argv-bearer-sweep.sh` - the `VT_DOPPLER` stub's `run)` arm: read stdin with
+3. `tests/scripts/argv-bearer-sweep/01-controls-stages-2-4-s2a-backup.sh` (the monolith was split by #13101 after this plan was written) - the `VT_DOPPLER` stub's `run)` arm: read stdin with
    builtins, exit 1 unless it equals the tuple expression, print the one double-encoded line; drop the
    "one per line" comment. No other row changes.
 
@@ -150,6 +150,10 @@ None.
 - **If this lands broken, the user experiences:** SSH-provisioned host configuration (fail2ban rules,
   hook and credential files) keeps not reaching the hosts serving app.soleur.ai; or, if the check were
   weakened, a wrong tunnel origin applies green and the deploy channel goes dark.
+- **What passing this check re-enables:** the SSH stage runs `-auto-approve` with no saved plan, so the first
+  non-skipped apply executes five replaces on live web hosts: `cron_egress_firewall`, `luks_monitor_install`,
+  `zot_consumer_probe_install`, `egress_gateway_web2` and `nonlocal_bind_sysctl_web2`. The only gate is the #12931 step 6
+  owner review; a missing `[skip-web-platform-apply]` token would make this merge that apply.
 - **If this leaks, the user's data is exposed via:** no new path; the two values are private-network
   addresses already printed in the run log, and no credential read changes.
 - **Brand-survival threshold:** `aggregate pattern`
@@ -220,10 +224,18 @@ in this diff can make it print two answers.
 good endpoint; good IP with bad endpoint: each exits non-zero, prints the joint annotation, and leaves
 the curl log empty.
 
+**Amended at review (D5, D6).** The answer must also equal the encoding rebuilt from its two decoded values (rows F8, mutants
+M8-M10), control characters are replaced in the echoed values (F11, M11), the console rc and byte count are printed (F1, F7),
+both `doppler run` doubles pin their argv, N1 ties the two names to the declared Terraform, and the floor is 60 with the
+three real-binary rows counted outside their own block.
+
 ## Infrastructure (IaC)
 
 No Terraform resource, variable, secret or host changes. Apply path: the merge triggers the existing
 per-merge apply (`apps/web-platform/infra/**`), which re-runs the previously skipped stage.
+
+> **Superseded 2026-11-29 (D3):** this merge carries `[skip-web-platform-apply]`, so no apply runs; the skipped stage is
+> delivered by the #12931 step 6 reopen. The merge may still cut a routine app release and deploy (D7).
 
 ## Open Code-Review Overlap
 
@@ -264,7 +276,7 @@ Pre-merge:
 
 - [x] AC1: the infradir suite's must-PASS row is RED on the unfixed script once the double is corrected (RED first), and GREEN after the script edit; the real-binary row passes on the local 1.10.5 and 1.17.2 binaries.
 - [x] AC2: every Guard Contract row and fail-closed row behaves as listed; `bash apps/web-platform/infra/verify-tunnel-ingress-origin-infradir.test.sh` ends `OK` with the raised `G3_FLOOR`.
-- [x] AC3: `bash tests/scripts/test-argv-bearer-sweep.sh` reports 0 failed and no fewer rows than the 832 baseline; `bash tests/scripts/test-trio-baseline-census.sh` reports 0 failed.
+- [x] AC3: `bash tests/scripts/test-argv-bearer-sweep.sh` reports 0 failed and exactly the driver's `EXPECTED_TESTS` (833 since #13101); `bash tests/scripts/test-trio-baseline-census.sh` reports 0 failed.
 - [ ] AC4: `bash .claude/hooks/grep-q-pipe-guard.test.sh` passes (row-count pin included), `bash -n` is clean on the three files, and `shellcheck` reports no new finding on the script.
 - [x] AC5: `git grep -nE "console[^|]*<<<\\$'[^']*\\\\n" -- ':!knowledge-base' ':!apps/web-platform/infra/verify-tunnel-ingress-origin-infradir.test.sh'` returns nothing (one hit before the edit: the bug; the suite is excluded because its M1 mutant restores that text), and the sweep list in Research Insights still holds at HEAD.
 - [x] AC6: the diff outside `knowledge-base/` is exactly the three files above, and the script's hunk is confined to the "Expected origins" block.
@@ -292,6 +304,6 @@ Post-merge (read-only):
 ## Risks and Sharp Edges
 
 - `set -e` with a failing `jq` inside `$(...)` would exit before the annotation; the `|| VAR=""` on the read and each decode is load-bearing.
-- The tuple has not been evaluated against the real root from here (no live state read); both members resolved individually before 19bd251d05 and in run 46215948868, and neither is sensitive.
-- `trio-baseline.tsv` carries this script's rows with the date 2026-11-30; if the census reds on that date it is the #9294 ratchet, not this change.
+- The tuple has not been evaluated against the real root from here (no live state read); run 46215948868 resolved the endpoint only, and neither value is sensitive.
+- `trio-baseline.tsv` carries this script's rows with the date 2026-11-30; a PR that touches the script reds from 2026-12-01 (the date is inclusive); that is the #9294 ratchet, not this change.
 - A plan whose `## User-Brand Impact` section is empty or omits the threshold fails deepen-plan Phase 4.6.

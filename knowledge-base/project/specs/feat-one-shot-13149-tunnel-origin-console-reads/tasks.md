@@ -19,7 +19,7 @@ plan: knowledge-base/project/plans/2026-11-29-fix-tunnel-origin-console-reads-pl
 
 ## 3. Verify
 
-- [x] 3.1 Infradir suite (with 1.10.5 and 1.17.2), argv-bearer sweep (832 baseline), trio census, grep-q pipe guard, `bash -n`, shellcheck on the script.
+- [x] 3.1 Infradir suite (with 1.10.5 and 1.17.2), argv-bearer sweep (`EXPECTED_TESTS`, 833 since #13101), trio census, grep-q pipe guard, `bash -n`, shellcheck on the script.
 - [x] 3.2 AC5 sweep grep and AC6 diff scope; hand-run H1 and record it in the PR.
 - [ ] 3.3 PR #13155 body per AC7. Re-read the #12931 merge hold before any merge step.
 

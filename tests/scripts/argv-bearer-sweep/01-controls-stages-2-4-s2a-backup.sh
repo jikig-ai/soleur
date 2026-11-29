@@ -671,8 +671,9 @@ cat > "$VT_STUBS/doppler" <<'VT_DOPPLER'
 #!/usr/bin/env bash
 set -u
 case "${1:-}" in
-  # Piped `terraform console` prints one result, so the script sends ONE tuple expression (#13149); any other stdin gets no answer.
+  # Piped `terraform console` prints one result, so the script sends ONE tuple expression (#13149); any other argv or stdin gets no answer.
   run)
+    [[ "$*" == "run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- terraform console" ]] || exit 64
     expr=""; IFS= read -r -d '' expr || true
     [[ "$expr" == 'jsonencode([var.web_hosts["'+([a-z0-9-])'"].private_ip, local.registry_endpoint])'$'\n' ]] || exit 1
     printf '%s\n' '"[\"10.0.1.12\",\"10.0.1.30:5000\"]"' ;;

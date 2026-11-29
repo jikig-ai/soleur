@@ -103,7 +103,9 @@ mkdir -p "$G3/bin"
 cat >"$G3/bin/doppler" <<'STUB'
 #!/usr/bin/env bash
 case "$1" in
-  run) while [[ $# -gt 0 && "$1" != "--" ]]; do shift; done; shift; exec "$@" ;;
+  # The flags carry the credentials into console (TF_VAR_*), so any other argv is refused.
+  run) [[ "$*" == "run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- "* ]] || exit 64
+    while [[ $# -gt 0 && "$1" != "--" ]]; do shift; done; shift; exec "$@" ;;
   secrets) val="$(printenv "STUB_DOPPLER_$3")" && [[ -n "$val" ]] || exit 1; printf '%s' "$val" ;;
   *) exit 1 ;;
 esac
@@ -112,9 +114,10 @@ cat >"$G3/bin/terraform" <<'STUB'
 #!/usr/bin/env bash
 case "$1" in
   console)
+    echo "stub console stderr" >&2   # the script must keep stderr out of the answer
     # STUB_REAL_TF: the real binary answers instead, on a synthesized root (STUB_TFROOT), with no inherited credential.
     if [[ -n "${STUB_REAL_TF:-}" ]]; then
-      exec env -i PATH="$PATH" HOME="$HOME" CHECKPOINT_DISABLE=1 "$STUB_REAL_TF" -chdir="$STUB_TFROOT" console
+      exec env -i PATH="$PATH" HOME="$STUB_TFROOT" CHECKPOINT_DISABLE=1 "$STUB_REAL_TF" -chdir="$STUB_TFROOT" console
     fi
     # As the real binary does (#13149): evaluate every stdin line, print only the LAST result, and answer nothing with
     # rc 1 on any line it does not know. The host key is a glob: web-hosts-generic.test.sh only lets the web-1 literals
@@ -184,7 +187,7 @@ g3run() {
       STUB_DOPPLER_CF_API_TOKEN="stubtoken123" STUB_DOPPLER_CF_ACCOUNT_ID="$OLD_ACCT" STUB_DOPPLER_APP_DOMAIN_BASE="soleur.ai" \
       WEBHOOK_DEPLOY_SECRET="whsec" CF_ACCESS_CLIENT_ID="id.access" CF_ACCESS_CLIENT_SECRET="sec" \
       GITHUB_OUTPUT="$G3/gh_output" GITHUB_STEP_SUMMARY="$G3/gh_summary" \
-      bash "${1:-$TARGET}" >"$G3/out" 2>&1 )
+      bash "${1:-$TARGET}" </dev/null >"$G3/out" 2>&1 )
   G3RC=$?
   set -e
 }
@@ -218,31 +221,52 @@ G3_TFOUT_ACCT="" g3run
 g3row "G3 harness: an EMPTY terraform output for cf_tunnel_account_id reds (never a skip)" '[[ "$G3RC" -ne 0 ]] && grep -qF "terraform output cf_tunnel_account_id" "$G3/out"'
 
 # #13149: the origin read. Piped `terraform console` prints only the last result, so one tuple expression carries both
-# values and every answer that is not exactly that tuple stops before the first network call.
+# values and every answer that is not that tuple's canonical encoding stops before the first network call.
 # p_joint_stop: red, the joint annotation printed, and curl never ran.
 p_joint_stop() {
   if [[ "$G3RC" -ne 0 ]] && grep -qF "via terraform console; one expression reads both" "$G3/out" && ! grep -q . "$G3/curl.log"; then return 0; fi
   return 1
 }
 cfg "tcp://10.0.1.30:5000"
+RAW_OK='"[\"10.0.1.12\",\"10.0.1.30:5000\"]"'
 RAW_TWO=$'"10.0.1.12"\n"10.0.1.30:5000"'
 RAW_JUNK=$'"[\\"10.0.1.12\\",\\"10.0.1.30:5000\\"]"\njunk'
 RAW_BAD_IP='"[\"10.0.1.30:5000\",\"10.0.1.30:5000\"]"'
 RAW_BAD_EP='"[\"10.0.1.12\",\"10.0.1.30\"]"'
 G3_CONSOLE_RAW="" g3run
-g3row "F1: an empty console answer stops before any network call" p_joint_stop
+g3row "F1: an empty console answer stops before any network call, reported as rc 0 and 0 bytes" 'p_joint_stop && grep -qF "(console rc=0, from doppler or terraform; 0 bytes)" "$G3/out"'
 G3_CONSOLE_RAW='"10.0.1.30:5000"' g3run
 g3row "F2: one bare string (what the pre-#13149 read got) stops before any network call" p_joint_stop
 G3_CONSOLE_RAW="$RAW_TWO" g3run
 g3row "F3: two answers, one per line (what the real binary never prints) stop before any network call" p_joint_stop
 G3_CONSOLE_RAW="$RAW_JUNK" g3run
-g3row "F4: the valid tuple followed by a junk line stops before any network call" p_joint_stop
+g3row "F4: the valid tuple followed by a junk line stops before any network call, and neither value is blamed" \
+  'p_joint_stop && grep -qF "private_ip (got '"'"''"'"') and local.registry_endpoint (got '"'"''"'"')" "$G3/out"'
 G3_CONSOLE_RAW="$RAW_BAD_IP" g3run
 g3row "F5: a bad IP with a good endpoint stops, and the annotation names the bad value" 'p_joint_stop && grep -qF "private_ip (got '"'"'10.0.1.30:5000'"'"')" "$G3/out"'
 G3_CONSOLE_RAW="$RAW_BAD_EP" g3run
 g3row "F6: a good IP with a bad endpoint stops, and the annotation names the bad value" 'p_joint_stop && grep -qF "registry_endpoint (got '"'"'10.0.1.30'"'"')" "$G3/out"'
 G3_CONSOLE_RC=1 g3run
-g3row "F7: a failing console (rc 1) stops with the annotation, even when it printed the tuple" p_joint_stop
+g3row "F7: a failing console (rc 1) stops with the annotation, even when it printed the tuple, and the rc and size are reported" \
+  'p_joint_stop && grep -qF "(console rc=1, from doppler or terraform; ${#RAW_OK} bytes)" "$G3/out"'
+# F8: answers whose two decoded values are good but which are not the tuple's encoding. jq alone accepts each of these.
+RAW_LOOSE=('"[\"10.0.1.12\",\"10.0.1.30:5000\",\"x\"]"' "$RAW_OK"$'\n''"[\"\",\"\"]"' $'null\n'"$RAW_OK" '"[\"10.0.1.12\\n\",\"10.0.1.30:5000\"]"')
+RAW_LOOSE_NAME=("a third element" "a second document of empty strings" "a leading null document" "an element ending in a newline")
+for i in "${!RAW_LOOSE[@]}"; do
+  G3_CONSOLE_RAW="${RAW_LOOSE[$i]}" g3run
+  g3row "F8.$i: ${RAW_LOOSE_NAME[$i]} stops before any network call" p_joint_stop
+done
+G3_CONSOLE_RAW='"[\"x10.0.1.12\",\"10.0.1.30:5000\"]"' g3run
+g3row "F9: a prefixed IP stops (the IP shape is anchored)" p_joint_stop
+G3_CONSOLE_RAW='"[\"10.0.1.12\",\"10.0.1.30:5000x\"]"' g3run
+g3row "F10: a suffixed endpoint stops (the endpoint shape is anchored)" p_joint_stop
+RAW_INJECT='"[\"10.0.1.12\\n::warning::INJECTED\",\"10.0.1.30:5000\\n::warning::INJECTED2\"]"'
+G3_CONSOLE_RAW="$RAW_INJECT" g3run
+g3row "F11: a newline inside a value cannot start a workflow command in the annotation" \
+  'p_joint_stop && grep -qF "(got '"'"'10.0.1.12?::warning::INJECTED'"'"')" "$G3/out" && grep -qF "(got '"'"'10.0.1.30:5000?::warning::INJECTED2'"'"')" "$G3/out" && ! grep -q "^::warning::" "$G3/out"'
+# The doubles and the real-binary root synthesize the two names, so tie them to the declared Terraform.
+g3row "N1: zot-registry.tf declares registry_endpoint, and variables.tf declares a non-sensitive web_hosts with private_ip" \
+  'grep -qE "^[[:space:]]+registry_endpoint[[:space:]]*=" "$INFRA_ABS/zot-registry.tf" && awk "/^variable \"web_hosts\"/{f=1} f{print} f&&/^}/{exit}" "$INFRA_ABS/variables.tf" >"$G3/wh.tf" && grep -qE "^[[:space:]]+private_ip[[:space:]]*=" "$G3/wh.tf" && ! grep -qE "^[[:space:]]+sensitive[[:space:]]*=" "$G3/wh.tf"'
 
 # 1.9: the data plane fails -> SOLEUR_TUNNEL_VERIFY names the measured cause, and the script STILL exits non-zero.
 # T1's must-hold predicate (reused by MG3-T1c): red, the no-connector line, and the census read went to the TF-output account + tunnel.
@@ -350,19 +374,33 @@ G3_CONSOLE_RAW="$RAW_BAD_EP" g3run "$MUT/m_noep.sh"
 g3row "M4: without the endpoint half, F6's bad endpoint reaches the network" '! p_joint_stop && grep -qF "$CFG_URL" "$G3/curl.log"'
 g3mut m_exit0 's = s.replace("a blind check is worse than none.\"\n  exit 1", "a blind check is worse than none.\"\n  exit 0", 1)' || fails=1
 G3_CONSOLE_RAW="" g3run "$MUT/m_exit0.sh"
-g3row "M5: exit 0 after the annotation turns F1 green" '[[ "$G3RC" -eq 0 ]] && grep -qF "via terraform console; one expression reads both" "$G3/out"'
-g3mut m_ortrue 's = s.replace("|| WEB1_IP=\"\"", "|| true", 1).replace("|| REGISTRY_ENDPOINT=\"\"", "|| true", 1)' || fails=1
+g3row "M5: exit 0 after the annotation turns F1 green" '! p_joint_stop && [[ "$G3RC" -eq 0 ]] && grep -qF "via terraform console; one expression reads both" "$G3/out"'
+DROP_CANON='n = s.count(" || \"$CONSOLE_OUT\" != \"$CANONICAL\" ]]"); assert n == 1; s = s.replace(" || \"$CONSOLE_OUT\" != \"$CANONICAL\" ]]", " ]]")'
+g3mut m_ortrue 's = s.replace("|| WEB1_IP=\"\"", "|| true", 1).replace("|| REGISTRY_ENDPOINT=\"\"", "|| true", 1)'"; $DROP_CANON" || fails=1
 G3_CONSOLE_RAW="$RAW_JUNK" g3run "$MUT/m_ortrue.sh"
-g3row "M6: '|| true' decode guards accept F4's tuple-plus-junk (it reaches the network)" '! p_joint_stop && grep -qF "$CFG_URL" "$G3/curl.log"'
-g3mut m_noguard 's = s.replace(" || CONSOLE_OUT=\"\"", "", 1)' || fails=1
+g3row "M6: '|| true' decode guards without the encoding check accept F4's tuple-plus-junk (it reaches the network)" '! p_joint_stop && grep -qF "$CFG_URL" "$G3/curl.log"'
+g3mut m_noguard 's = s.replace(" || CONSOLE_RC=$?", "", 1)' || fails=1
 G3_CONSOLE_RC=1 g3run "$MUT/m_noguard.sh"
-g3row "M7: without the read guard, F7 dies before the annotation" '[[ "$G3RC" -ne 0 ]] && ! grep -qF "via terraform console" "$G3/out" && ! grep -q . "$G3/curl.log"'
+g3row "M7: without the read guard, F7 dies before the annotation" '! p_joint_stop && [[ "$G3RC" -ne 0 ]] && ! grep -qF "via terraform console" "$G3/out" && ! grep -q . "$G3/curl.log"'
+g3mut m_rcpass 's = s.replace("[[ \"$CONSOLE_RC\" -eq 0 ]] || CONSOLE_OUT=\"\"\n", "", 1)' || fails=1
+G3_CONSOLE_RC=1 g3run "$MUT/m_rcpass.sh"
+g3row "M8: without the rc refusal, F7's rc 1 tuple reaches the network" '! p_joint_stop && grep -qF "$CFG_URL" "$G3/curl.log"'
+g3mut m_nocanon "$DROP_CANON" || fails=1
+for i in "${!RAW_LOOSE[@]}"; do
+  G3_CONSOLE_RAW="${RAW_LOOSE[$i]}" g3run "$MUT/m_nocanon.sh"
+  g3row "M9.$i: without the encoding check, ${RAW_LOOSE_NAME[$i]} reaches the network" '! p_joint_stop && grep -qF "$CFG_URL" "$G3/curl.log"'
+done
+g3mut m_noexit 's = s.replace("a blind check is worse than none.\"\n  exit 1\n", "a blind check is worse than none.\"\n", 1)' || fails=1
+G3_CONSOLE_RAW="$RAW_BAD_EP" g3run "$MUT/m_noexit.sh"
+g3row "M10: without the block's exit, F6 prints the annotation, stays red and still reaches the network" \
+  '! p_joint_stop && [[ "$G3RC" -ne 0 ]] && grep -qF "via terraform console; one expression reads both" "$G3/out" && grep -qF "$CFG_URL" "$G3/curl.log"'
+g3mut m_rawecho 's = s.replace("${WEB1_IP//[[:cntrl:]]/?}", "${WEB1_IP}", 1)' || fails=1
+G3_CONSOLE_RAW="$RAW_INJECT" g3run "$MUT/m_rawecho.sh"
+g3row "M11: an unsanitized echo lets F11's value start a workflow command" 'grep -q "^::warning::INJECTED" "$G3/out"'
 
 # The real binary, on a synthesized provider-free root whose values all differ from the stub's, so a row whose real arm
 # is not wired cannot stay green. Absent terraform is a FAIL under CI (the job pins it), a printed skip elsewhere.
-REAL_ROWS=0
 if [[ -n "$REAL_TF" ]]; then
-  REAL_ROWS=3
   mkdir -p "$G3/tfroot"
   cat >"$G3/tfroot/main.tf" <<'TF'
 variable "web_hosts" {
@@ -391,8 +429,10 @@ else
 fi
 
 # Floor, exiting directly (not through g3fail): rows that silently stop running must not read as green.
-# 42 unconditional rows, plus the real-binary rows whenever terraform resolved.
-G3_FLOOR=$((42 + REAL_ROWS))
+# 3 of these are the real-binary rows, waived only on a local run without terraform. Decided here, outside the block that
+# holds them, so deleting that block cannot lower the floor too.
+G3_FLOOR=60
+[[ -z "$REAL_TF" && -z "${CI:-}" ]] && G3_FLOOR=$((G3_FLOOR - 3))
 [[ "$g3rows" -ge "$G3_FLOOR" ]] || { printf 'FAIL: only %s Guard 3 rows ran (floor %s)\n' "$g3rows" "$G3_FLOOR"; exit 1; }
 [[ "$fails" -eq 0 ]] || exit 1
 echo "OK"
