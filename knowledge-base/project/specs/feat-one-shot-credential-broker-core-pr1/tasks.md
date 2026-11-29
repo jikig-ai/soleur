@@ -48,4 +48,4 @@ Plan: `knowledge-base/project/plans/2026-11-19-feat-credential-broker-core-dark-
 ## Phase 8: ADR addenda and close-out
 
 - [x] 8.1 ADR-309 and ADR-311 addenda ("fires on the merge of PR #12967"; silent on hook placement and key custody).
-- [ ] 8.2 `tsc --noEmit`, the touched vitest suites, flip-flag-map-parity, approval-guard1-mutation, c4-count-parity; `soleur:gdpr-gate` on the diff.
+- [x] 8.2 `tsc --noEmit`, the touched vitest suites, flip-flag-map-parity, approval-guard1-mutation, c4-count-parity; `soleur:gdpr-gate` on the diff. (approval-guard1-mutation: local runs stopped under host load with every mutant so far killed; its receipt is CI `test-webplat-mutations`, operator ci-is-the-gate.)
