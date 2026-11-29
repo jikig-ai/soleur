@@ -147,7 +147,7 @@ Every tunnel refusal after the pre-delete carries `predelete=done`: the six A re
 | `infra-validation.yml` plan red on a PR touching `apps/web-platform/infra/**` | PR1 merge → Phase 2 flip | Exempt (plan only); Doppler still holds the old ids and the validations fail closed. The merge freeze holds such PRs anyway. |
 | `deploy-docs.yml` red (probe A/B mismatch) | PR1 merge → `zone-rest` apply | The merge itself triggers it (this PR edits `deploy-docs.yml` and `plugins/soleur/skills/**`). It publishes with the old-account `CLOUDFLARE_*_PAGES` secrets to the old project, while probe A now reads the new project. Cleared by `gh workflow run deploy-docs.yml --ref main` after `zone-rest` (Phase 2 step 3 verify). Hold a legal-copy docs change until then, or re-run it after. |
 | Share revoke answers `502 purge-failed` (Sentry `feature:kb-share op:revoke-purge`) | Now → one share revoke through v0.415.4 or later answers `200`, posted on #12931 | The containers' env is frozen at `docker run` and held the old `CF_ZONE_ID` and `CF_API_TOKEN_PURGE` until the v0.415.1 swap (2026-11-29, about 00:21Z; inferred until that `200`). The revoke itself is recorded; only the edge purge fails. A `502` through v0.415.4 or later is not an expected red: post it on #12931 and stop, the no-exception window stays open and the CTO rules again. |
-| `cron-gh-pages-cert-reissue` reports `precondition_blocked` | Old DNS-edit token revoke → Phase 3 step 5 release redeploy | Its frozen container env still holds the revoked token. Fails closed by design. |
+| `cron-gh-pages-cert-reissue` reports `precondition_blocked` | Old DNS-edit token revoke → Phase 3 step 5 release redeploy | Its frozen container env held the revoked token until the v0.415.1 swap (inferred). Fails closed by design. |
 | Token-drift `DEAD credential` issue for a key this runbook just revoked | Revoke → the same act's key delete | A revoked value still sits in a scanned `CF_API_TOKEN*` key. The fix is the revoke recipe's step 4 (delete that key), never a rotation. |
 | `inngest-public-sdk-url-preflight.sh` refuses `[ruleset-id]` (the public `sdk_url` replace dispatch) | Phase 2 flip → PR2 re-pin of `RULESET_ID` | It pins the legacy zone's config entrypoint id; after the flip it reads the new zone, whose entrypoint `redirects-dns` creates with a new id. Fails closed. Do not dispatch that replace in this window. |
 | Connector census in `scheduled-inngest-health.yml` red (no tunnel, then 0 connectors) | PR2 merge → web-2 replace | The census looks the tunnel up by name on the Soleur account, a literal in `scripts/tunnel-connector-census.sh` (`CF_TUNNEL_ACCOUNT_ID`), not Doppler's `CF_ACCOUNT_ID`. |
@@ -838,15 +838,16 @@ on their `_PREV` keys.
    ```bash
    git fetch origin main
    git log --oneline <PR1-merge-sha>..origin/main -- apps/web-platform/infra
-   gh run list --workflow scheduled-terraform-drift.yml --limit 1 --json databaseId,conclusion,createdAt
-   gh run view <drift-run-id> --log | grep -E 'apps/web-platform/infra|Plan: |No changes'
+   gh run list --workflow scheduled-terraform-drift.yml --limit 1 --json databaseId,headSha,status,conclusion,createdAt
+   git log --oneline <headSha>..origin/main -- apps/web-platform/infra .github/workflows/apply-web-platform-infra.yml
    gh issue view 10835 --json comments --jq '.comments[-1]|.createdAt,.body' \
      | grep -E '^20[0-9]{2}-|^ *# [a-z][a-z0-9_]*\.|^Plan: '
    ```
 
    Expected: the log lists only #12931 commits (anything else is a merge-freeze exception the owner must review), and
-   a full drift plan, started after the step 5 `apply-deploy-pipeline-fix` run, with no later main change under
-   `apps/web-platform/infra/**` or to `apply-web-platform-infra.yml`, read from the full plan on the #10835 comment.
+   a full drift plan, started after the step 5 `apply-deploy-pipeline-fix` run and any later one, with no later main
+   change under `apps/web-platform/infra/**` or to `apply-web-platform-infra.yml` (the second `git log` prints nothing;
+   otherwise re-run the drift plan), read from the full plan on the #10835 comment.
    The comment must be that run's own (its time, after the run started) and must show the `Plan:` line: the workflow
    cuts the body at 60000 bytes, so a missing `Plan:` line is a stop. Allowed, at most:
 
@@ -860,8 +861,9 @@ on their `_PREV` keys.
 
    Fewer is fine; any other address or verb, or any `hcloud_server.web` action, is a stop.
    It carries no `cloudflare_ruleset.cache_shared_binaries` action (created by run 46215948868).
-   Any action on it is a stop. #13149's fix is merged first, and the share-revoke `200` of step 5 is posted. The SSH
-   stage applies without a pause, so this review is its only gate, and the owner's comment names the (b) list (CTO
+   Any action on it is a stop. #13149's fix is merged first, with `[skip-web-platform-apply]` alone on its line in the
+   squash body; so is every other #12931 merge before step 6 is green that touches a push path of
+   `apply-web-platform-infra.yml`. The share-revoke `200` of step 5 is posted. The SSH stage applies without a pause, so this review is its only gate, and the owner's comment names the (b) list (CTO
    ruling 2026-11-29). The owner then reviews every output and comments on #12931;
    `Agent:` reads that comment (`gh issue view 12931 --comments`) before the dispatch. `Operator-authorizes:`
 
@@ -870,10 +872,12 @@ on their `_PREV` keys.
    ```
 
    The predicate has been true since the tunnel apply. Expected: green end to end, SSH stage run, not skipped;
-   the plan in its log carries no `cloudflare_ruleset.cache_shared_binaries` action; stage 1 carries no destroy and no
-   `hcloud_*` action; stage 2 carries only (b). A stage 1 violation seen before apply: cancel. Any violation seen after:
-   stop, post, no re-dispatch. The next drift plan shows only (a), 8 to add, 1 to change, 6 to destroy; it does not read
-   "No changes" (CTO ruling 2026-11-29).
+   the plan in its log carries no `cloudflare_ruleset.cache_shared_binaries` action; stage 1 (the first
+   apply) plans no resource change; stage 2 (the SSH stage) carries only (b). The job cannot be stopped on its plan. Its
+   guards halt stage 1 on a destroy and their other listed cases, and do not cover stage 2; any other violation is found
+   afterwards: stop, post, no re-dispatch. The next drift plan is expected to show only (a), 8 to add, 1 to change, 6 to
+   destroy; anything else is posted on #12931 and needs a CTO ruling. It does not read "No changes" (CTO ruling
+   2026-11-29).
 7. Before 2026-12-26, record on #12931 that the `api.soleur.ai` `_acme-challenge` renewal works from the new zone.
 
 ## Phase 4 — close the incident
@@ -918,7 +922,8 @@ the PR thread, and its comment is the read-back.
 - `Operator-authorizes:` delete, one go each and by name, the legacy-account objects the forget left behind, listed from
   the pre-migration backup filtered to old-account non-R2 entries (LB monitor and pool, `ci_ssh` and `registry_push`
   service tokens, Access apps and policies, lists, the account ruleset, notification policies), plus the old deploy
-  service token (`d9204def…`) and the old-zone Origin CA certificate. Old-ZONE objects are never touched. Read-back per
+  service token (`d9204def…`) and the old-zone Origin CA certificate (in a session signed in to the old account; no
+  stored token reads it). Old-ZONE objects are never touched. Read-back per
   object: a `GET` of its id answers `404` (or the list no longer names it); post each on #12931.
 - Delete every `web-platform/backups/pre-cf-account-migration-*` object, every version (check bucket versioning
   first), and log the deletion and an empty re-list of that prefix on #12931.
