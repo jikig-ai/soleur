@@ -149,7 +149,7 @@ Both `.github/workflows/bastion-host-create.yml` and `bastion-host-replace.yml`:
 
 - Summary `env:` gains `COMMENT_TARGET: ${{ steps.verify.outputs.comment_target }}`.
 - In the create workflow, the comment that lists the library's outputs gains `comment_target`.
-- The permission comment becomes `issues: write  # bastion-boot-verify comments: files the not-ready alert issue`.
+- The permission comment becomes `issues: write  # bastion-boot-verify files the not-ready alert issue` (the `PERM` mutation row moves with it).
 - The `cm=` arms (identical in both):
 
 ```bash
@@ -296,12 +296,12 @@ check that 9421 is gone is a literal absence, independent of the constant.
 
 ## Acceptance Criteria
 
-- [ ] `git grep -nE '\b9421\b' -- .github/workflows/bastion-host-create.yml .github/workflows/bastion-host-replace.yml scripts/lib/bastion-boot-verify.sh knowledge-base/engineering/operations/runbooks/bastion-host.md` prints nothing.
-- [ ] `grep -c '^BASTION_ALERT_TITLE=' scripts/lib/bastion-boot-verify.sh` prints 1, and `git grep -nF 'soleur-bastion did not reach ready' -- .github scripts tests` prints only that line.
-- [ ] `bash tests/scripts/test-bastion-boot-verify.sh` and `bash tests/scripts/test-bastion-host-replace-workflow.sh` pass, with rows for matrix 1 to 8 and the harness rows.
-- [ ] `bash scripts/lint-workflow-issue-write-scope.test.sh` passes.
-- [ ] `grep -cF 'BASTION_ALERT_TITLE' knowledge-base/engineering/architecture/decisions/ADR-327-dedicated-bastion-web-hosts-are-identical-cattle.md` prints 1.
-- [ ] `git diff --name-only origin/main...HEAD` lists only `## Files to Edit` plus this feature's plan/spec files; nothing under `apps/web-platform/infra/`, not `apply-web-platform-infra.yml`, not the destroy-guard jq.
+- [x] `git grep -nE '\b9421\b' -- .github/workflows/bastion-host-create.yml .github/workflows/bastion-host-replace.yml scripts/lib/bastion-boot-verify.sh knowledge-base/engineering/operations/runbooks/bastion-host.md` prints nothing.
+- [x] `grep -c '^BASTION_ALERT_TITLE=' scripts/lib/bastion-boot-verify.sh` prints 1, and `git grep -nF 'soleur-bastion did not reach ready' -- .github scripts tests` prints only that line.
+- [x] `bash tests/scripts/test-bastion-boot-verify.sh` and `bash tests/scripts/test-bastion-host-replace-workflow.sh` pass, with rows for matrix 1 to 8 and the harness rows.
+- [x] `bash scripts/lint-workflow-issue-write-scope.test.sh` passes.
+- [x] `grep -cF 'BASTION_ALERT_TITLE' knowledge-base/engineering/architecture/decisions/ADR-327-dedicated-bastion-web-hosts-are-identical-cattle.md` prints 1.
+- [x] `git diff --name-only origin/main...HEAD` lists only `## Files to Edit` plus this feature's plan/spec files; nothing under `apps/web-platform/infra/`, not `apply-web-platform-infra.yml`, not the destroy-guard jq.
 - [ ] PR body has `Closes #13127` and `Ref #9421`; after merge 9421 is still open and its 13127 line is ticked by an agent.
 
 ## Domain Review
@@ -324,7 +324,7 @@ check that 9421 is gone is a literal absence, independent of the constant.
 ## Sharp Edges
 
 - `written()` reads one key per line: keep the two `printf` lines separate, `comment_target` first.
-- Keep the `issues: write  # bastion-boot-verify comments` prefix; two mutation rows match it.
+- The `issues: write  # bastion-boot-verify files` prefix is matched by the `PERM` rows.
 - The harness S9 tripwires read workflow text: avoid the bare words in `INDIRECT` and `SITE` (for example
   `gh`, `find`, `type`) in the new sentences.
 - `git merge-tree` of the plan commit with the held PR 13154 head was clean (2026-11-29). The only near hunk is the

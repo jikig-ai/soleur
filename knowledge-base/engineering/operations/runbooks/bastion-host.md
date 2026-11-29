@@ -54,7 +54,7 @@ Boot-verify runs after a green or a failed apply. It is ready only on exactly on
 
 - powers the server off through the Hetzner API (the disk is kept for the post-mortem);
 - prints the stage that died;
-- comments the run URL on #9421 (the summary says whether the comment posted).
+- files a new `action-required` issue with the run URL, titled by `BASTION_ALERT_TITLE` in `scripts/lib/bastion-boot-verify.sh` (the summary says whether it was filed).
 
 It never powers off a server that existed before the apply (the pre-apply id set). If the only `soleur-bastion` is such a server, the summary says it was left untouched.
 
@@ -62,7 +62,7 @@ On a birth that created no server, boot-verify's recovery line re-dispatches the
 
 The exit from a powered-off bastion is the replace route. Read the trail first. If the stage points at `bastion-cloud-init.yml`, the template fix ships in a PR before the replace. Boot-verify's own recovery line prints the exact `bastion-host-replace` dispatch with the server's id.
 
-If boot-verify could not power the server off (its `::error::` line says so), the agent powers it off through the Hetzner API, using the same lookup by name and the same `poweroff` action as `scripts/lib/bastion-boot-verify.sh`. If no token is reachable, the owner uses the console. Either way, record it on #9421.
+If boot-verify could not power the server off (its `::error::` line says so), the agent powers it off through the Hetzner API, using the same lookup by name and the same `poweroff` action as `scripts/lib/bastion-boot-verify.sh`. If no token is reachable, the owner uses the console. Either way, record it on that issue, or file one if none was filed. Close it when handled.
 
 **DNS.** The baseline output chain admits DNS only to the Hetzner resolvers (185.12.64.1 and 185.12.64.2). If the host is handed other resolvers, the egress script's lookups fail and the boot dies at stage `egress_load`. The error trap flushes the ruleset before it reports, so `fresh_boot_not_ready_egress_load` reaches Sentry carrying the failing reason line as its `detail` tag (the `[bastion-egress] FAIL:` line or a line containing nft's `: Error:`, or `why=no_reason_line nft=<Result> egress=<Result> st=<status> last=<line>` when there is none, with `unread` for a read that timed out), and boot-verify powers the host off. A lookup that answers with a private or link-local address fails the same way. The fix is a `bastion-cloud-init.yml` edit, then the replace.
 
@@ -121,7 +121,7 @@ After a failure, the run summary prints a `next dispatch` line. It is computed f
 - **The apply failed before the destroy.** The pre-apply server is still the live one. The next dispatch is the same pin. Boot-verify leaves that server untouched (`old_untouched`).
 - **The destroy landed, the create did not.** The API shows no `soleur-bastion`. The next dispatch is the recovery arm, `expected_bastion_server_id=none`. Its gate admits a bare create only when the API lists zero servers, the state no longer holds the server, and the plan's `hcloud_firewall.bastion` `apply_to` (the firewall's live binding) is empty. The attachment plans as an update whose `before.server_ids` still names the dead server: the provider never shrinks that list on refresh and never removes by it, so the gate does not read its values.
 - **The new server landed, but the attachment was not re-bound.** The apply was cut off after the create and before the attachment update (a cancel, or an apply error). The API shows only the new server, and the plan shows `hcloud_firewall.bastion` with `apply_to` empty and the attachment as an update whose `before.server_ids` still names the old, dead server (or as a bare create). The replace gate admits both shapes on the replace arm: it grades the live binding, not those stale ids. The next dispatch is the normal replace, pinning the id the summary prints. If boot-verify powered the new server off, the same replace also destroys its kept disk.
-- **The new server landed but was not ready.** Boot-verify powered it off (disk kept) and commented on #9421. Read the trail. If the stage points at `bastion-cloud-init.yml`, ship the template fix in a PR first. Then the next dispatch pins the new server's id. That replace destroys the kept disk.
+- **The new server landed but was not ready.** Boot-verify powered it off (disk kept) and filed an `action-required` issue. Read the trail. If the stage points at `bastion-cloud-init.yml`, ship the template fix in a PR first. Then the next dispatch pins the new server's id. That replace destroys the kept disk.
 - **The gate aborts with `LIVE BINDING`.** The bastion firewall is bound to a server other than the pin, to a second server, or by a label selector (on the recovery arm, to anything at all). Applying would strip the deny-all firewall from whatever it binds. Nothing is applied. Stop and take it to the owner.
 - **State holds the server but the API shows none.** The summary says `none applies` and prints no command. Stop and take it to the owner.
 - **Two or more `soleur-bastion` servers exist.** Every route refuses to guess. Stop and inspect the Hetzner project with the owner.

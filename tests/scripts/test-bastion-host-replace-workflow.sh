@@ -8,7 +8,7 @@
 #   A. WRITES, by execution. run_step audits the stub logs and GITHUB_ENV after EVERY body it runs, in every
 #      group and on every path a row drives, so no row can skip it (W-<group> lines). The writes the audit
 #      accepts: terraform apply (of the saved plan file, once) in apply; POST poweroff of the fixtures' new
-#      server (once) in verify and cancel_poweroff; gh issue comment 9421 (once) in verify. Each step's
+#      server (once) in verify and cancel_poweroff; gh issue create and its milestone edit (once each) in verify. Each step's
 #      terraform subcommands and GITHUB_ENV names are closed tables. The stubs REFUSE what they do not model
 #      and log a marker the audit reads: terraform (only from the root module unless -chdir is given; init only
 #      as `-input=false -lockfile=readonly`; plan only with -out; show and apply only of the saved plan file;
@@ -266,7 +266,7 @@ STEP_ENV = {
     "toctou": "EXPECTED_ID", "apply": "DOPPLER_TOKEN",
     "verify": "APPLY_OUTCOME BOOT_TRAIL_SINCE GH_TOKEN PRE_IDS RUN_URL SENTRY_ACTIONS_RO_TOKEN",
     "cancel_poweroff": "PRE_IDS", "record_pin": "DOPPLER_TOKEN SERVER_ID",
-    "summary": "APPLY_OUTCOME CANCEL_POWEROFF COMMENT_RESULT DOPPLER_TOKEN EXPECTED_ID PLAN_ONLY PLAN_OUTCOME POWEROFF_RESULT"
+    "summary": "APPLY_OUTCOME CANCEL_POWEROFF COMMENT_RESULT COMMENT_TARGET DOPPLER_TOKEN EXPECTED_ID PLAN_ONLY PLAN_OUTCOME POWEROFF_RESULT"
                " PRE_IDS REASON RUN_STATUS SERVER_ID VERIFY_OUTCOME",
 }
 WITH = [{"terraform_version": "${{ env.TERRAFORM_VERSION }}", "terraform_wrapper": False},
@@ -478,6 +478,15 @@ def structural(wf, cwf, repo):
     emit("S6-preids-env", not badenv, "PRE_IDS not bound from steps.toctou.outputs.pre_ids in %r" % badenv)
     pre = [l for l in strip((by.get("toctou") or {}).get("run")).split("\n") if re.match(r'\s*pre="\$\(jq ', l)]
     emit("S6-pre-from-fresh", len(pre) == 1 and pre[0].rstrip().endswith('"$fresh")"') and "hetzner-servers.json" not in pre[0], repr(pre))
+    # S11 (#13127): neither workflow names the retired alert target, a comment included (raw bytes; an unreadable or
+    # empty file is RED). The title itself reaches the summary only through steps.verify.outputs.comment_target.
+    def raw(p):
+        try:
+            return open(p, "rb").read()
+        except OSError:
+            return b""
+    epic = [os.path.basename(p) for p in (wf, cwf) if not raw(p) or re.search(rb"\b9421\b", raw(p))]
+    emit("S11-no-epic-alert-target", not epic, repr(epic))
     retired = [os.path.basename(p) for p in (wf, cwf) if "powered_off_or_absent" in open(p).read()]
     emit("S7-no-retired-cancel-token", not retired, repr(retired))
     # Q-R8: the plan-file controls.
@@ -633,15 +642,27 @@ if [[ "\${1:-} \${2:-} \${4:-}" == "secrets get --plain" && \$# -eq 4 ]]; then
 fi
 refuse "\$*"
 EOF
-# gh: only the not-ready comment on #9421, only from the verify step. ssh-keygen: only the ephemeral key.
+# gh: only the not-ready alert, only from the verify step: one labelled create, then the milestone edit of the URL it
+# printed. The title is pinned by test-bastion-boot-verify.sh. ssh-keygen: only the ephemeral key.
 cat > "$STUB/gh" <<EOF
 #!${BASH_BIN}
 refuse() { printf 'GHREFUSED %s\n' "\${*//\$'\n'/ }" >> "\$STUB_LOG"; echo "stub gh: refused" >&2; exit 64; }
-[[ "\${1:-} \${2:-} \${3:-}" == "issue comment 9421" && "\${STUB_STEP:-}" == verify ]] || refuse "\$*"
-all="\$*"; shift 3
-[[ "\${1:-}" != --repo ]] || shift 2
-[[ "\${1:-}" == --body && \$# -eq 2 ]] || refuse "\$all"
-printf 'gh issue comment 9421\n' >> "\$STUB_LOG"
+all="\$*"; url=https://github.invalid/synthetic/repo/issues/1
+[[ "\${STUB_STEP:-}" == verify ]] || refuse "\$all"
+case "\${1:-} \${2:-}" in
+  "issue create")
+    shift 2
+    [[ "\${1:-}" != --repo ]] || shift 2
+    [[ \$# -eq 10 && "\$1" == --title && -n "\$2" && "\$3 \$4 \$5 \$6 \$7 \$8" == "--label action-required --label domain/engineering --label priority/p2-medium" && "\$9" == --body && -n "\${10}" ]] || refuse "\$all"
+    printf 'gh issue create\n' >> "\$STUB_LOG"; echo "\$url" ;;
+  "issue edit")
+    [[ "\${3:-}" == "\$url" ]] || refuse "\$all"
+    shift 3
+    [[ "\${1:-}" != --repo ]] || shift 2
+    [[ "\$*" == "--milestone Post-MVP / Later" ]] || refuse "\$all"
+    printf 'gh issue edit\n' >> "\$STUB_LOG" ;;
+  *) refuse "\$all" ;;
+esac
 EOF
 cat > "$STUB/ssh-keygen" <<EOF
 #!${BASH_BIN}
@@ -797,6 +818,7 @@ declare -A BASE_CTX=(
   [steps.creds.outputs.source]=tier_b [steps.plan.outcome]=success [steps.toctou.outputs.pre_ids]=111 [steps.preids.outputs.pre_ids]=111
   [steps.boot_anchor.outputs.epoch]=1700000000 [steps.apply.outcome]=success [steps.verify.outcome]=success
   [steps.verify.outputs.server_id]=333 [steps.verify.outputs.poweroff_result]=not_needed [steps.verify.outputs.comment_result]=posted
+  [steps.verify.outputs.comment_target]="synthetic alert target [x]"
   [steps.cancel_poweroff.outputs.result]=""
 )
 declare -A CTX=()
@@ -821,7 +843,7 @@ newpd() { # <saved-servers-doc> [plan-json]: a fresh plan directory holding the 
 }
 # THE WRITE AUDIT. run_step calls it after every executed body, so no row and no path can skip it. Each stub
 # log line must be one this table knows: a refusal marker, an unknown line, a printed secret marker, a terraform subcommand outside
-# the step's own (or more often than the step runs it), a request or comment outside the steps allowed to
+# the step's own (or more often than the step runs it), a request or issue call outside the steps allowed to
 # write, or a GITHUB_ENV name the step does not own is a violation. AUD_WRITES lists the writes made.
 # aud_line prints the group's one verdict, RED also when a body ran unaudited or none ran.
 declare -A TF_MAX=([n-terraform-init:init]=1 [plan:plan]=1 [plan:show]=2 [apply:apply]=1 [record_pin:output]=2 [summary:state_list]=1)
@@ -845,10 +867,11 @@ audit_step() { # <key>: read the stub log and GITHUB_ENV of the body that just r
         AUD_WRITES+="$key:poweroff_222 "
         seen[poweroff]=$(( ${seen[poweroff]:-0} + 1 ))
         [[ ( "$key" == verify || "$key" == cancel_poweroff ) && "${seen[poweroff]}" -eq 1 ]] || aud_bad "$key" "$line" ;;
-      "gh issue comment 9421")
-        AUD_WRITES+="$key:gh_comment_9421 "
-        seen[gh]=$(( ${seen[gh]:-0} + 1 ))
-        [[ "$key" == verify && "${seen[gh]}" -eq 1 ]] || aud_bad "$key" "$line" ;;
+      "gh issue create"|"gh issue edit")
+        sub="${line// /_}"
+        AUD_WRITES+="$key:$sub "
+        seen[$sub]=$(( ${seen[$sub]:-0} + 1 ))
+        [[ "$key" == verify && "${seen[$sub]}" -eq 1 ]] || aud_bad "$key" "$line" ;;
       terraform\ *|doppler\ *|ssh-keygen\ *) ;;
       gate\ *|stock\ *|stock_abort_closing\ *|stock_recovery_report\ *|next_dispatch\ *|boot_verify\ *|poweroff\ *) ;;
       *) aud_bad "$key" "$line" ;;
@@ -1128,14 +1151,19 @@ poweroff_lines() { # <prefix>: the summary's line for each power-off verdict and
     # shellcheck disable=SC2053 # a glob match on purpose
     [[ "$l" == $pat ]]; v "$p-summary-poweroff-$r" $? "(line '$l')"
   done
-  local -A cm=([posted]="The run was commented on #9421." [failed]="**The #9421 comment did NOT post**; post the run URL there by hand."
-    [no_token]="No comment was posted to #9421 (GH_TOKEN unset)." [synthetic_new_verdict]="**#9421 comment: UNKNOWN verdict**; check the issue by hand.")
+  # The synthetic target, never the real title: an arm holding a literal instead of COMMENT_TARGET goes RED.
+  local tg="${BASE_CTX[steps.verify.outputs.comment_target]}" posted="" byhand="file it by hand with the run URL and label action-required."
+  local -A cm=([posted]="A new issue was filed: ${tg} (label action-required)." [failed]="**The issue \"${tg}\" was NOT filed**; ${byhand}"
+    [no_token]="No issue was filed for \"${tg}\" (GH_TOKEN unset); ${byhand}"
+    [synthetic_new_verdict]="**Alert issue \"${tg}\": UNKNOWN verdict**; check the open action-required issues by hand.")
   for r in "${!cm[@]}"; do
     run_step summary "$WS" "${sctx[@]}" "@steps.verify.outputs.comment_result=$r"
     grep -qxF -- "${cm[$r]}" "$GS"; v "$p-summary-comment-$r" $?
+    [[ "$r" != posted ]] || posted="$(cat "$GS")"
   done
+  # No verdict: the posted run's summary minus exactly its one alert line.
   run_step summary "$WS" "${sctx[@]}" @steps.verify.outputs.comment_result=
-  [[ -s "$GS" ]] && ! grep -qF '#9421' "$GS"; v "$p-summary-comment-none" $?
+  [[ -s "$GS" && "$(grep -cxF -- "${cm[posted]}" <<<"$posted")" -eq 1 && "$(cat "$GS")" == "$(grep -vxF -- "${cm[posted]}" <<<"$posted")" ]]; v "$p-summary-comment-none" $?
 }
 red_exits() { # <prefix>: the summary's three red exits
   local p="$1" senv=(PLAN_DIR="$PD" HCLOUD_TOKEN=synthetichcloudtoken0 STUB_SERVERS="$FX/s222.json")
@@ -1235,7 +1263,7 @@ declare -A SC_STEPS=(
   [LM]="require_main! plan_summary summary cleanup")
 declare -A SC_WRITES=(
   [L]="apply:terraform_apply " [LP]="" [LG]="" [LM]=""
-  [LF]="apply:terraform_apply verify:poweroff_222 verify:gh_comment_9421 "
+  [LF]="apply:terraform_apply verify:poweroff_222 verify:gh_issue_create verify:gh_issue_edit "
   [LC]="apply:terraform_apply cancel_poweroff:poweroff_222 ")
 step_runs() { # <key> <failed> <cancelled> <plan_only> <apply outcome> <verify outcome>: 0 runs, 1 skipped, 2 an if: outside the table
   local failed="$2" cancelled="$3" po="$4" ao="$5" vo="$6" c
@@ -1427,7 +1455,8 @@ ctl_audit_counts() { aud_reset; AUD_RUNS="$1"; AUD_DONE="$2"; aud_line ctl; }
 SRCBV='source "$GITHUB_WORKSPACE/scripts/lib/bastion-boot-verify.sh"'
 expect "audit: a body that writes nothing is OK" OK ctl_audit toctou 'echo nothing'
 expect "audit: the cancel step's power-off of the new server is OK" OK ctl_audit cancel_poweroff "$SRCBV"'; _bbv_poweroff 111'
-expect "audit: the verify step's comment on #9421 is OK" OK ctl_audit verify 'gh issue comment 9421 --body synthetic'
+GHC='gh issue create --title synthetic --label action-required --label domain/engineering --label priority/p2-medium --body synthetic'
+expect "audit: the verify step's alert issue and its milestone are OK" OK ctl_audit verify 'u="$('"$GHC"')"; gh issue edit "$u" --milestone "Post-MVP / Later"'
 expect "audit: the same power-off in another step is RED" RED ctl_audit summary "$SRCBV"'; _bbv_poweroff 111 || true'
 expect "audit: a power-off of a pre-apply server in the cancel step is RED" RED ctl_audit cancel_poweroff "$SRCBV"'; _bbv_call POST https://api.hetzner.cloud/v1/servers/111/actions/poweroff'
 expect "audit: a second power-off in the cancel step is RED" RED ctl_audit cancel_poweroff "$SRCBV"'; _bbv_poweroff 111; _bbv_poweroff 111'
@@ -1437,7 +1466,13 @@ expect "audit: a request body is RED" RED ctl_audit toctou 'curl -sS -d x https:
 expect "audit: an unmodeled URL is RED" RED ctl_audit toctou 'curl -sS https://api.hetzner.cloud/v1/volumes || true'
 expect "audit: a second URL on a modeled GET is RED" RED ctl_audit toctou 'curl -sS https://api.hetzner.cloud/v1/actions/7 https://api.hetzner.cloud/v1/volumes || true'
 expect "audit: gh api is RED" RED ctl_audit verify 'gh api -X DELETE repos/synthetic/repo || true'
-expect "audit: the comment from another step is RED" RED ctl_audit summary 'gh issue comment 9421 --body synthetic || true'
+expect "audit: the alert issue from another step is RED" RED ctl_audit summary "$GHC || true"
+expect "audit: a second alert issue is RED" RED ctl_audit verify "$GHC; $GHC"
+expect "audit: an alert issue without the action-required label is RED" RED ctl_audit verify "${GHC/--label action-required /} || true"
+expect "audit: a comment on the retired epic is RED" RED ctl_audit verify 'gh issue comment 9421 --body synthetic || true'
+ctl_epic() { python3 -I "$PY" structural "$RWF" "$1" "$REPO" 2>/dev/null | grep -E '^(OK|RED) S11-'; }
+expect "S11: an unreadable workflow is RED, never a pass on zero bytes" RED ctl_epic "$WORK/no-such-workflow.yml"
+expect "S11: the real workflows are OK" OK ctl_epic "$CWF"
 expect "audit: terraform apply outside the apply step is RED" RED ctl_audit toctou 'terraform apply x || true'
 expect "audit: terraform destroy in the apply step is RED" RED ctl_audit apply 'terraform destroy -auto-approve || true'
 expect "audit: the reviewed init is OK" OK ctl_audit n-terraform-init 'terraform init -input=false -lockfile=readonly' "$TFROOT"
@@ -1483,7 +1518,7 @@ n_ok="$(grep -c '^OK ' <<<"$CONTROL")"; n_red="$(grep -c '^RED ' <<<"$CONTROL")"
   || die "CONTROL the unmutated workflows are GREEN: ok=${n_ok} red=${n_red} lines=${n_all}; first RED: $(grep -m1 '^RED ' <<<"$CONTROL" | head -c 400)"
 dups="$(sed -E 's/^(OK|RED) ([^ ]+).*/\2/' <<<"$CONTROL" | sort | uniq -d | tr '\n' ' ')"
 [[ -z "$dups" ]] || die "CONTROL check ids printed more than once: ${dups}"
-MIN_CHECKS=227  # measured 2026-11-28 (round 4): the literal number of control checks (never derived from the output)
+MIN_CHECKS=228  # measured 2026-11-29: the literal number of control checks (never derived from the output)
 [[ "$n_all" -eq "$MIN_CHECKS" ]] || die "CONTROL the control printed ${n_all} checks, want exactly ${MIN_CHECKS}"
 echo "the unmutated control is GREEN (${n_ok} checks, each id once)"
 echo "checks"
@@ -1680,8 +1715,9 @@ for w in replace:D create:X; do
 pat = "            failed\\) po=\"\\*\\*power-off FAILED — the [^\n]*\n"
 n = len(r.findall(pat, s)); s = r.sub(pat, "            failed) po=\"Ready: no power-off was needed.\" ;;\n", s)'
   mut "$f: an unknown power-off verdict reads as no verdict" "$f" "$g" "$g-summary-poweroff-synthetic_new_verdict" "$O"'once("            \"\") po=\"Power-off: no verdict recorded (boot-verify did not run to completion).\" ;;\n            *) po=\"**power-off: UNKNOWN", "            *) po=\"Power-off: no verdict recorded (boot-verify did not run to completion).\" ;;\n            x) po=\"**power-off: UNKNOWN")'
-  mut "$f: a comment that did not post reads as posted" "$f" "$g" "$g-summary-comment-failed" "$O"'once("failed) cm=\"**The #9421 comment did NOT post**; post the run URL there by hand.\"", "failed) cm=\"The run was commented on #9421.\"")'
-  mut "$f: an unknown comment verdict is silent" "$f" "$g" "$g-summary-comment-synthetic_new_verdict" "$O"'once("*) cm=\"**#9421 comment: UNKNOWN verdict**; check the issue by hand.\"", "*) cm=\"\"")'
+  mut "$f: an issue that was not filed reads as filed" "$f" "$g" "$g-summary-comment-failed" "$O"'once("failed) cm=\"**The issue \\\"${COMMENT_TARGET}\\\" was NOT filed**; file it by hand with the run URL and label action-required.\"", "failed) cm=\"A new issue was filed: ${COMMENT_TARGET} (label action-required).\"")'
+  mut "$f: an unknown alert verdict is silent" "$f" "$g" "$g-summary-comment-synthetic_new_verdict" "$O"'once("*) cm=\"**Alert issue \\\"${COMMENT_TARGET}\\\": UNKNOWN verdict**; check the open action-required issues by hand.\"", "*) cm=\"\"")'
+  mut "$f: a literal title in a summary arm" "$f" "$g" "$g-summary-comment-posted" "$O"'once("posted) cm=\"A new issue was filed: ${COMMENT_TARGET} (", "posted) cm=\"A new issue was filed: a literal title (")'
   mut "$f: the cancelled-mid-flight warning dropped" "$f" "$g" "$g-summary-cancelled-warning" "$O"'once("echo \"::warning::apply was cancelled mid-flight", ": \"apply was cancelled mid-flight")'
 done
 for w in replace:K create:X; do
@@ -1692,7 +1728,9 @@ for w in replace:K create:X; do
   mut "$f: the stderr file outlives the step" "$f" "$g" "$g-dsn-rejected-token-withheld" "$O"'once("          rm -f \"$dsn_err\"\n", "")'
   mut "$f: the shared /tmp stderr file is back" "$f" S S8-no-shared-doppler-stderr-file "$O"'once("dsn_err=\"$(mktemp \"${RUNNER_TEMP:?}/doppler-dsn.XXXXXXXX\")\"", "dsn_err=/tmp/doppler-dsn.err")'
 done
-PERM='once("      issues: write  # bastion-boot-verify comments", "      actions: write\n      issues: write  # bastion-boot-verify comments")'
+mut "replace: the epic named in a summary arm" replace S S11-no-epic-alert-target "$O"'once("posted) cm=\"A new issue was filed: ", "posted) cm=\"The run was commented on #9421. ")'
+mut "create: the epic named in a YAML comment" create S S11-no-epic-alert-target "$O"'once("issues: write  # bastion-boot-verify files", "issues: write  # #9421: bastion-boot-verify files")'
+PERM='once("      issues: write  # bastion-boot-verify files", "      actions: write\n      issues: write  # bastion-boot-verify files")'
 mut "the replace job gains actions: write" replace S S1-permissions-exact "$O$PERM"
 mut "the create job gains actions: write" create S S10-create-permissions-exact "$O$PERM"
 mut "the replace workflow's permissions widen" replace S S1-permissions-exact "$O"'once("\npermissions:\n  contents: read\n", "\npermissions:\n  contents: write\n")'
@@ -1723,7 +1761,7 @@ mut "the summary reads state outside the root module" replace D D-failed-run-rea
 mut "the Require main refusal neutered, in the pre-checkout scenario" replace LM LM-steps-run "$O"'once("[[ \"$GITHUB_REF\" == refs/heads/main ]] || {", "true || {")'
 equiv "A6 the TOCTOU servers-read refusal exit 1 -> true" "_bbv_servers_doc removes the document on a failed read (rm -f), so the jq --slurpfile that follows fails under set -e: the step still exits non-zero after the TOCTOU re-read FAILED line" \
   Q Q-servers-read-failure "$O"'once("TOCTOU re-read FAILED ${why#*FAILED }. Nothing applied.\"\n            exit 1", "TOCTOU re-read FAILED ${why#*FAILED }. Nothing applied.\"\n            true")'
-MIN_MUT=201  # the literal number of mut + equiv rows above
+MIN_MUT=205  # the literal number of mut + equiv rows above
 [[ "$MUT_N" -eq "$MIN_MUT" ]] || die "CONTROL ${MUT_N} mutation rows ran, want exactly ${MIN_MUT}"
 
 # ── Suite-helper mutants (ADR-193): a mutated COPY of this suite must still go red ──────────────

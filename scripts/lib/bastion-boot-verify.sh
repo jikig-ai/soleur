@@ -32,8 +32,8 @@
 # for the post-mortem; the recovery is bastion-host-replace (the printed line pins the powered-off id),
 # except on the birth label with no server (re-dispatch the birth) or with only a server that predates it
 # (lost state: no command, take it to the owner), as the bastion-host runbook says.
-# The run URL is commented on #9421, the open web-1 retirement epic (#12879 R4; that target must move
-# again before #9421 closes).
+# A not-ready run is filed as a new action-required issue titled BASTION_ALERT_TITLE (#13127), the one name
+# of that alert; the workflow summaries read it from the comment_target output.
 #
 # The reader's output is STREAMED: each line is written to the job's stdout as the reader prints it
 # and kept in a copy for the verdict check, so a run cancelled or killed by its timeout mid-poll still
@@ -41,7 +41,7 @@
 #
 # Outputs, when the runner provides them:
 #   $GITHUB_OUTPUT        poweroff_result=not_needed|powered_off|absent|old_untouched|refused_no_preids|failed
-#                         comment_result=posted|failed|no_token
+#                         comment_target=<BASTION_ALERT_TITLE>, then comment_result=posted|failed|no_token
 #   $GITHUB_STEP_SUMMARY  one line stating what actually happened to the host (never a claim the
 #                         power-off arm did not achieve)
 #
@@ -60,11 +60,12 @@
 # the replace gate's next-dispatch line prints it too.
 #
 # Inputs (environment): HCLOUD_TOKEN (Hetzner API, sent on curl's stdin config via bc_curl),
-# GH_TOKEN (the issue comment; skipped by name when absent), RUN_URL, SENTRY_ACTIONS_RO_TOKEN (read by
+# GH_TOKEN (the alert issue; skipped by name when absent), RUN_URL, SENTRY_ACTIONS_RO_TOKEN (read by
 # the reader). BASTION_BOOT_TRAIL overrides the reader path for the SUITE ONLY: set while
 # GITHUB_ACTIONS=true it is refused as HELD (Q-R10), the trail is not read and the host is powered off.
 
 _BBV_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BASTION_ALERT_TITLE="[alert] soleur-bastion did not reach ready"
 # shellcheck source=scripts/lib/bearer-curl.sh
 source "${_BBV_DIR}/bearer-curl.sh" || { echo "::error::bastion-boot-verify: cannot load bearer-curl.sh"; return 1 2>/dev/null || exit 1; }
 
@@ -179,6 +180,7 @@ _bbv_record() {  # <poweroff_result> <summary line>
   [[ -z "${GITHUB_STEP_SUMMARY:-}" ]] || printf '%s\n' "$2" >> "$GITHUB_STEP_SUMMARY"
 }
 _bbv_record_comment() {  # <comment_result> <summary line>
+  [[ -z "${GITHUB_OUTPUT:-}" ]] || printf 'comment_target=%s\n' "$BASTION_ALERT_TITLE" >> "$GITHUB_OUTPUT"
   [[ -z "${GITHUB_OUTPUT:-}" ]] || printf 'comment_result=%s\n' "$1" >> "$GITHUB_OUTPUT"
   [[ -z "${GITHUB_STEP_SUMMARY:-}" ]] || printf '%s\n' "$2" >> "$GITHUB_STEP_SUMMARY"
 }
@@ -306,21 +308,23 @@ bastion_boot_verify() {
   esac
   echo "$recovery"
   if [[ -n "${GH_TOKEN:-}" ]]; then
-    local repo=()
+    local repo=() url
     [[ -n "${GITHUB_REPOSITORY:-}" ]] && repo=(--repo "$GITHUB_REPOSITORY")
-    if gh issue comment 9421 "${repo[@]}" --body "${label} did not reach ready (${poweroff_note}). Run: ${RUN_URL:-unknown}. ${route}" >/dev/null 2>&1; then
-      _bbv_record_comment posted "- boot-verify: the run URL was commented on #9421."
+    # A new issue per run, never a reopened one: the action-required SLA ages from created_at (#13127 R1).
+    if url="$(gh issue create "${repo[@]}" --title "$BASTION_ALERT_TITLE" --label action-required --label domain/engineering --label priority/p2-medium \
+      --body "${label} did not reach ready (${poweroff_note}). Run: ${RUN_URL:-unknown}. ${route} Close when handled." 2>/dev/null)"; then
+      gh issue edit "$url" "${repo[@]}" --milestone "Post-MVP / Later" >/dev/null 2>&1 \
+        || echo "::warning::bastion-boot-verify: the alert issue was filed but its milestone was not set."
+      _bbv_record_comment posted "- boot-verify: a new issue was filed: ${BASTION_ALERT_TITLE} (label action-required): ${url}"
     else
-      if [[ "$label" == bastion-host-replace ]]; then
-        echo "::error::bastion-boot-verify: the comment on #9421 FAILED; post the run URL there by hand."
-      else
-        echo "::warning::bastion-boot-verify: the comment on #9421 FAILED; post the run URL there by hand."
-      fi
-      _bbv_record_comment failed "- boot-verify: the #9421 comment did NOT post; post the run URL there by hand."
+      local lvl=warning
+      [[ "$label" != bastion-host-replace ]] || lvl=error
+      echo "::${lvl}::bastion-boot-verify: the issue '${BASTION_ALERT_TITLE}' was NOT filed. File it by hand with the run URL and label action-required."
+      _bbv_record_comment failed "- boot-verify: the issue '${BASTION_ALERT_TITLE}' was NOT filed; file it by hand with the run URL and label action-required."
     fi
   else
-    echo "::warning::bastion-boot-verify: GH_TOKEN is not set; the run URL was not commented on #9421."
-    _bbv_record_comment no_token "- boot-verify: GH_TOKEN was not set, so no comment was posted to #9421."
+    echo "::warning::bastion-boot-verify: GH_TOKEN is not set; the issue '${BASTION_ALERT_TITLE}' was not filed. File it by hand with the run URL and label action-required."
+    _bbv_record_comment no_token "- boot-verify: GH_TOKEN was not set, so the issue '${BASTION_ALERT_TITLE}' was not filed; file it by hand with the run URL and label action-required."
   fi
   return 1
 }

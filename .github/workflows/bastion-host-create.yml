@@ -71,7 +71,7 @@ jobs:
     environment: web-platform-infra-apply
     permissions:
       contents: read
-      issues: write  # bastion-boot-verify comments a not-ready run on #9421
+      issues: write  # bastion-boot-verify files the not-ready alert issue
     # Budget: the kernel-currency suite's bastion row (pre-poll + strict reader worst case + power-off).
     timeout-minutes: 60
     steps:
@@ -322,7 +322,7 @@ jobs:
           }
           rc=0
           # Arg 3 is the dispatch label, arg 4 the pre-apply id set; the library writes poweroff_result,
-          # comment_result and (when ready) server_id to $GITHUB_OUTPUT.
+          # comment_target, comment_result and (when ready) server_id to $GITHUB_OUTPUT.
           bastion_boot_verify "${BOOT_TRAIL_SINCE:-}" "${APPLY_OUTCOME:-}" bastion-host-create "${PRE_IDS:-}" || rc=$?
           exit "$rc"
 
@@ -381,6 +381,7 @@ jobs:
           APPLY_OUTCOME: ${{ steps.apply.outcome }}
           VERIFY_OUTCOME: ${{ steps.verify.outcome }}
           POWEROFF_RESULT: ${{ steps.verify.outputs.poweroff_result }}
+          COMMENT_TARGET: ${{ steps.verify.outputs.comment_target }}
           COMMENT_RESULT: ${{ steps.verify.outputs.comment_result }}
           CANCEL_POWEROFF: ${{ steps.cancel_poweroff.outputs.result }}
         run: |
@@ -407,11 +408,11 @@ jobs:
             *) po="**power-off after a cancel: UNKNOWN verdict (the cancel step recorded a result this summary does not map) — the bastion may be running.** Power it off in the Hetzner console now." ;;
           esac
           case "${COMMENT_RESULT}" in
-            posted) cm="The run was commented on #9421." ;;
-            failed) cm="**The #9421 comment did NOT post**; post the run URL there by hand." ;;
-            no_token) cm="No comment was posted to #9421 (GH_TOKEN unset)." ;;
+            posted) cm="A new issue was filed: ${COMMENT_TARGET} (label action-required)." ;;
+            failed) cm="**The issue \"${COMMENT_TARGET}\" was NOT filed**; file it by hand with the run URL and label action-required." ;;
+            no_token) cm="No issue was filed for \"${COMMENT_TARGET}\" (GH_TOKEN unset); file it by hand with the run URL and label action-required." ;;
             "") cm="" ;;
-            *) cm="**#9421 comment: UNKNOWN verdict**; check the issue by hand." ;;
+            *) cm="**Alert issue \"${COMMENT_TARGET}\": UNKNOWN verdict**; check the open action-required issues by hand." ;;
           esac
           {
             echo "## bastion-host-create"
