@@ -13,21 +13,22 @@ tags: [runbook, state-machine, mutation-testing, cloudflare, review]
 ## Problem
 
 Cloudflare answers 400 with code 1011 when a Page Rules endpoint is called with an account-owned token. The Phase 5
-tooling minted account-owned tokens for every consumer, so a swap would have put a refused token in production. The fix
+tooling minted account-owned tokens for every consumer, so on 2026-11-28 a swap put a token its consumer refuses on a
+live key, and it was rolled back. The fix
 proves the staged token against its consumer endpoint before the swap and ties a retire to the live old token.
 
 Nine seats, two fix rounds and one verifier found no P1. Most findings had one of three shapes.
 
 ## Solution
 
-- **Every stop writes a durable record.** A multi-session runbook routes a fresh session from posted records only. A
+- **A stop that must hold across sessions writes a durable record.** A multi-session runbook routes a fresh session from posted records only. A
   refusal that posts nothing routes as if it never happened, and a later mint on another day passes. The records are
-  `P5-REFUSED` (the owner was refused) and `P5-UNHELD` (a token may exist that nothing holds). Each stops the next mint
-  until a later ruling, and a `P5-UNHELD` whose ruling names an id also needs that retire's `success:true` post.
+  `P5-REFUSED` (the owner was refused) and `P5-UNHELD` (a token may exist that nothing holds). `P5-REFUSED` stops the next
+  same-owner mint and `P5-UNHELD` any mint until a later ruling, and a `P5-UNHELD` whose ruling names an id also needs that retire's `success:true` post.
 - **A read-back belongs to one mode.** The returns table sent a retire to the revoke's read-back, which reads the old
   token. After a retire it confirmed or denied a deletion nobody observed. A row that serves two modes is split by mode.
 - **A rule lives where the route lands.** The `http=000` exception and the `verdict=none` bound sat in the marker table
-  while section 1 sent the agent to section 12. Five seats reported the same gap. A route that skips a table skips the
+  while section 1 sent the agent to section 12. Six seats reported the same gap. A route that skips a table skips the
   limits in it.
 
 ## Key Insight
