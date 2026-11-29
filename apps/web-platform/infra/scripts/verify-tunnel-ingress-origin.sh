@@ -50,18 +50,23 @@ cd "$INFRA_DIR"
 DOPPLER_ARGS=(--project soleur --config prd_terraform)
 
 # --- Expected origins: canonical sources, never a hardcoded private IP literal ------
-# ONE console session, two expressions, one answer per line: web-1's private IP (deploy./ssh.)
-# and the zot endpoint (registry., zot-registry.tf local.registry_endpoint).
+# Piped `terraform console` prints only the LAST result (1.10.5 and 1.17.2, #13149), so both values ride ONE expression:
+# web-1's private IP (deploy./ssh.) and the zot endpoint (registry., zot-registry.tf local.registry_endpoint). The answer
+# is a JSON string holding a JSON array, so `fromjson` decodes it. `|| VAR=""`, not `|| true` inside the substitution: jq
+# prints the first document before failing on trailing junk, and an unguarded failure would exit before the annotation.
+# jq alone also accepts an extra element, a second document or an element ending in a newline, so the answer must equal
+# the encoding rebuilt from the two values. CONSOLE_OUT is never printed; the annotation carries its rc and size instead.
+CONSOLE_RC=0
 CONSOLE_OUT=$(doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
-  terraform console <<<$'var.web_hosts["web-1"].private_ip\nlocal.registry_endpoint' 2>/dev/null || true)
-WEB1_IP=$(sed -n 1p <<<"$CONSOLE_OUT" | tr -d '"' | tr -d '[:space:]')
-REGISTRY_ENDPOINT=$(sed -n 2p <<<"$CONSOLE_OUT" | tr -d '"' | tr -d '[:space:]')
-if [[ ! "$WEB1_IP" =~ ^10\.0\.1\.[0-9]{1,3}$ ]]; then
-  echo "::error::could not resolve var.web_hosts[\"web-1\"].private_ip via terraform console (got '${WEB1_IP}'). Refusing to verify against an unknown origin — a blind check is worse than none."
-  exit 1
-fi
-if [[ ! "$REGISTRY_ENDPOINT" =~ ^10\.0\.1\.[0-9]{1,3}:[0-9]{1,5}$ ]]; then
-  echo "::error::could not resolve local.registry_endpoint via terraform console (got '${REGISTRY_ENDPOINT}'). Refusing to verify the registry. route against an unknown origin."
+  terraform console <<<'jsonencode([var.web_hosts["web-1"].private_ip, local.registry_endpoint])' 2>/dev/null) || CONSOLE_RC=$?
+CONSOLE_BYTES=$(LC_ALL=C; printf '%s' "${#CONSOLE_OUT}")
+[[ "$CONSOLE_RC" -eq 0 ]] || CONSOLE_OUT=""
+WEB1_IP=$(jq -r 'fromjson[0]' <<<"$CONSOLE_OUT" 2>/dev/null) || WEB1_IP=""
+REGISTRY_ENDPOINT=$(jq -r 'fromjson[1]' <<<"$CONSOLE_OUT" 2>/dev/null) || REGISTRY_ENDPOINT=""
+CANONICAL=$(jq -nc --arg a "$WEB1_IP" --arg b "$REGISTRY_ENDPOINT" '[$a, $b] | tojson' 2>/dev/null) || CANONICAL=""
+if [[ ! "$WEB1_IP" =~ ^10\.0\.1\.[0-9]{1,3}$ || ! "$REGISTRY_ENDPOINT" =~ ^10\.0\.1\.[0-9]{1,3}:[0-9]{1,5}$ || "$CONSOLE_OUT" != "$CANONICAL" ]]; then
+  # jq -r decodes \n, so control characters are replaced here: a raw newline could start a workflow command.
+  echo "::error::could not resolve var.web_hosts[\"web-1\"].private_ip (got '${WEB1_IP//[[:cntrl:]]/?}') and local.registry_endpoint (got '${REGISTRY_ENDPOINT//[[:cntrl:]]/?}') via terraform console; one expression reads both, so either one can be the fault. Both empty means the read or its decode failed, not a value; both well formed means the answer was not exactly that two-value encoding (console rc=${CONSOLE_RC}, from doppler or terraform; ${CONSOLE_BYTES} bytes; terraform prints warnings on stdout, and one alone stops this read). Refusing to verify against an unknown origin — a blind check is worse than none."
   exit 1
 fi
 
