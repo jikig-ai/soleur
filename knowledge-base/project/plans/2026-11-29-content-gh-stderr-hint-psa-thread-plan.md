@@ -21,6 +21,19 @@ the two existing `content-strategy.md` rows at it. Nothing is published by this 
 
 Spec lacks valid lane: defaulted to cross-domain (TR2 fail-closed).
 
+## Enhancement Summary
+
+**Deepened on:** 2026-11-29. **Agents used:** `soleur:engineering:cto` (one batched ruling, two items);
+the rest was inline measurement and tagged source reading, per the brief's 0-3 agent cap. The
+plan-review panel and the all-agents deepen fan-out were not run (one-file content plan).
+
+1. The command list is five, not three (F5), read from source at both tags.
+2. The hint needs an agent environment (F2), so every re-check runs both ways.
+3. Halt gates pass: user-brand impact, scope check, PAT, infra-prose and guard-contract lints;
+   observability, UI, encryption and task-design do not apply (all paths under `knowledge-base/`).
+
+## Why the brief changes
+
 Two findings from planning change the brief, both measured on 2026-11-29:
 
 1. **`status: draft` alone is not inert.** The daily publisher (14:00 UTC) auto-promotes a draft that
@@ -46,10 +59,11 @@ still the latest release. Stale: the silencing claim and the version scope (belo
 | F2 | Printed only when gh detects an AI agent by environment variables | cli/cli v2.106.0 `internal/agents/detect.go`, `pkg/cmd/pr/view/view.go` `InvokingAgent`; measured: clean env 0 lines, `CLAUDECODE=1` 8 lines, `AI_AGENT=x` 8 lines, `CI=true GITHUB_ACTIONS=true` alone 0 lines |
 | F3 | The hint file is absent from 2.104.0 and present in 2.105.0 and 2.106.0 | `pkg/cmd/event/shared/hint.go` at each tag; runtime measured on 2.106.0 only |
 | F4 | Also `gh api repos/O/R/pulls/N` and sub-paths (GET, after a successful read, any PR state) | `pkg/cmd/api/hint.go`; measured on merged #13112 and open #13164 `/files` |
-| F5 | Also `gh run view` of an unfinished PR run, and more callers (`gh pr create`; `gh run watch` named in commit messages) | source only; fact-checker enumerates every caller of `PrintListenHint` and `PrintChecksListenHint` |
+| F5 | Exactly five commands carry a hint call in 2.105.0 and 2.106.0: `gh pr view` (open PR), `gh pr create` (after creating), `gh run view` (unfinished PR run), `gh run watch` (PR run), `gh api` on a PR path. The issue lists three. The two `run` commands print a checks-flavoured text, so quote no hint wording for them | source: every non-test caller of `PrintListenHint` / `PrintChecksListenHint` at both tags; `pr create` and `run watch` not measured at run time |
 | F6 | No hint: merged `gh pr view`, `gh pr checks`, `gh pr list`, `gh issue view`, `gh run list`, non-PR `gh api` | measured |
 | F7 | Off switch: 8 environment variables and 5 config keys tried, we found none documented; hiding the agent variables from that one call does stop it | learning file of PR #13112; measured today |
 | F8 | Our merge poll: three of four branches stopped firing, the poll-ending one still worked, heartbeats continued | learning file table |
+| F10 | `gh pr view` prints nothing for merged or closed PRs | source; merged measured |
 | F9 | Not GitHub Enterprise Server or tenancy hosts | `SupportedHost` in `pkg/cmd/event/client/client.go`; source only, optional in copy |
 
 ### File format contract

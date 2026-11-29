@@ -17,7 +17,7 @@ plan: knowledge-base/project/plans/2026-11-29-content-gh-stderr-hint-psa-thread-
 ## Phase 2: Draft and check
 
 - [ ] 2.1 Write the distribution-content file from the plan outline (bare `channels:`, `publish_date: ""`, top comment)
-- [ ] 2.2 Run `soleur:marketing:fact-checker` on version, command list, agent-only scope; cut what it cannot confirm
+- [ ] 2.2 Run `soleur:marketing:fact-checker` on version (2.105.0 onward), command list (five, plan F5), agent-only scope (plan F2); cut what it cannot confirm
 - [ ] 2.3 Armed scratch copy: bun format test and `validate-tweet-draft.sh`; section lengths with `extract_section`
 - [ ] 2.4 Real file: `lint-distribution-content.sh`, in-repo bun format test, `isReadyDraft` false, `planPromotions` empty
 - [ ] 2.5 Wording greps (AC5)
