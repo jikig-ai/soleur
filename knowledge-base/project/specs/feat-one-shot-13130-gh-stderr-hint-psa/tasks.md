@@ -6,9 +6,9 @@ plan: knowledge-base/project/plans/2026-11-29-content-gh-stderr-hint-psa-thread-
 
 # Tasks: #13130 PSA thread draft
 
-## Operator constraints (verbatim)
+## Operator constraints
 
-- no production writes; do not touch the approval-queue flag; no edits under docs/ or legal docs; do not move the main ref (checked out in another worktree: no cleanup-merged, no `git fetch origin main:main`, no update-ref); a private security advisory's content stays private and is never named; no edits under plugins/soleur/, apps/web-platform/ or infra/ (they would start a deploy); re-read deploy pins right before arming a merge and check that deploy's state first. PR body says `Ref #13130` (not Closes): publishing is still owed; the issue stays open.
+- no production writes; do not touch the approval-queue flag; no edits under docs/ or legal docs; do not move the main ref (checked out in another worktree: no cleanup-merged, no `git fetch origin main:main`, no update-ref); no edits under plugins/soleur/, apps/web-platform/ or infra/ (they would start a deploy); re-read deploy pins right before arming a merge and check that deploy's state first. PR body says `Ref #13130` (not Closes): publishing is still owed; the issue stays open.
 
 ## Phase 1: Re-check
 

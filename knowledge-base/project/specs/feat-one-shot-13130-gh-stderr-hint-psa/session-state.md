@@ -20,5 +20,4 @@ soleur:plan, soleur:deepen-plan, soleur:engineering:cto
 ## Operator Constraints
 - no production writes; do not touch the approval-queue flag; no edits under docs/ or legal docs
 - do not move the main ref (checked out in another worktree)
-- a private security advisory's content stays private
 - nothing published
