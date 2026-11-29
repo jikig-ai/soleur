@@ -31,6 +31,7 @@
 import { SENSITIVE_LOWER, SENSITIVE_KEY_NAMES } from "./sensitive-keys";
 import { hashUserIdValue } from "./userid-pseudonymize";
 import { redactEmailAddresses } from "./pii-redact";
+import { VEND_AUDIT_KEYS, VEND_AUDIT_TAGS, VEND_REFUSED_MESSAGE } from "./credential-broker/vend-audit-keys";
 
 // Canonical inventory of helper-migration sites bound to `Sentry.setUser` via
 // `Sentry.withIsolationScope`. Single source of truth for the Article 30
@@ -175,7 +176,31 @@ function sanitizeRequestForSentry<T>(event: T): T {
   return event;
 }
 
+const VEND_EVENT_KEYS = ["event_id", "timestamp", "platform", "level", "environment", "release"] as const;
+
+function pick(source: unknown, keys: readonly string[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (typeof source !== "object" || source === null) return out;
+  for (const k of keys) if (Object.hasOwn(source, k)) out[k] = (source as Record<string, unknown>)[k];
+  return out;
+}
+
+/**
+ * A credential-vend refusal (#11637, CLO B-4) is REBUILT from an allowlist, not scrubbed: the ambient scope (user, request,
+ * contexts, breadcrumbs, other tags) of whatever turn the refusal happened in must not travel with it.
+ */
+function rebuildVendRefusal<T>(event: T): T {
+  const e = event as { tags?: unknown; extra?: unknown };
+  return {
+    ...pick(event, VEND_EVENT_KEYS),
+    message: VEND_REFUSED_MESSAGE,
+    tags: pick(e.tags, VEND_AUDIT_TAGS),
+    extra: pick(e.extra, VEND_AUDIT_KEYS),
+  } as T;
+}
+
 export function scrubSentryEvent<T>(event: T): T {
+  if ((event as { message?: unknown } | null)?.message === VEND_REFUSED_MESSAGE) event = rebuildVendRefusal(event);
   return sanitizeRequestForSentry(scrubRecursive(event, new Map()) as T);
 }
 

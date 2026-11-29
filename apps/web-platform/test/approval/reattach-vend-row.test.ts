@@ -8,6 +8,8 @@
  * Drives the REAL `reemitLiveApprovals`, `readStoredApproval` and canonical/hash code; only the DB client, the role read,
  * the flag and `send` are injected. Synthesized data only.
  */
+import { readFileSync, readdirSync } from "node:fs";
+import { join, relative } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({ report: vi.fn(), render: vi.fn() }));
@@ -27,6 +29,7 @@ vi.mock("@/server/approval/render", async (orig) => {
 });
 
 import { canonicalizeAction, canonicalizeVendAction, computeActionHash } from "@/server/approval/canonical";
+import { enrichApprovalInboxRows } from "@/server/approval/inbox-enrich";
 import { reemitLiveApprovals } from "@/server/approval/reattach";
 import { renderApprovalView } from "@/server/approval/render";
 import { readStoredApproval, type StoredApprovalRow } from "@/server/approval/view-model";
@@ -153,5 +156,38 @@ describe("renderApprovalView has no vend card in PR-1", () => {
     expect(thrown).toBeInstanceOf(Error);
     expect((thrown as Error).message).not.toContain("example-repo");
     expect((thrown as Error).message).not.toContain("feature-x");
+  });
+});
+
+describe("no founder-facing reader shows a vend row's action (CPO, W2)", () => {
+  const item = (approvalId: string, title: string) => ({ id: `item-${approvalId}`, source: "approval_required", source_ref: { approvalId }, title }) as never;
+  const clientOf = (rows: unknown[]) => ({ from: () => ({ select: () => ({ in: async () => ({ data: rows, error: null }) }) }) });
+
+  it("the inbox leaves a vend row on its static title; a push row is named", async () => {
+    const out = (await enrichApprovalInboxRows(
+      clientOf([row(VEND_ROW_ID, CREDENTIAL_VEND_TOOL, vendAction()), row(PUSH_ROW_ID, TOOLS.pushBranch, pushAction())]) as never,
+      [item(VEND_ROW_ID, "static-vend"), item(PUSH_ROW_ID, "static-push")],
+    )) as unknown as { title: string }[];
+    expect(out[0].title).toBe("static-vend");
+    expect(out[1].title).not.toBe("static-push");
+    expect(JSON.stringify(out[0])).not.toMatch(/example-org|feature-x/);
+  });
+
+  it("the readers of stored approval rows are exactly the three covered here", () => {
+    const root = join(__dirname, "..", "..");
+    const walk = (d: string): string[] =>
+      readdirSync(d, { withFileTypes: true }).flatMap((e) =>
+        e.name === "node_modules" || e.name.startsWith(".") ? [] : e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)],
+      );
+    const readers = ["server", "app", "lib", "components"]
+      .flatMap((d) => walk(join(root, d)))
+      .filter((f) => /\.tsx?$/.test(f))
+      .filter((f) => {
+        const src = readFileSync(f, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/.*$/gm, "");
+        return /\breadStoredApproval\(|\blistLiveApprovals\(|from\("approval_request"\)/.test(src) && !/export (async )?function (readStoredApproval|listLiveApprovals)\b/.test(src);
+      })
+      .map((f) => relative(root, f))
+      .sort();
+    expect(readers).toEqual(["app/(dashboard)/dashboard/approvals/[id]/page.tsx", "server/approval/inbox-enrich.ts", "server/approval/reattach.ts"]);
   });
 });
