@@ -12,10 +12,10 @@ plan: knowledge-base/project/plans/2026-11-29-fix-tunnel-origin-console-reads-pl
 
 ## 2. GREEN
 
-- [x] 2.1 Edit the "Expected origins" block of `verify-tunnel-ingress-origin.sh` per the plan (tuple, `|| VAR=""`, joint annotation). No other hunk.
+- [x] 2.1 Edit the "Expected origins" block of `verify-tunnel-ingress-origin.sh` per the plan (tuple, guards, joint annotation; D6 added the rc and encoding checks). No other hunk.
 - [x] 2.2 Add fail-closed rows (empty, plain string, two lines, tuple plus junk, bad IP, bad endpoint): non-zero, joint annotation, empty curl log.
 - [x] 2.3 Add the real-binary rows (non-canonical values, `env -i`, `STUB_TFROOT`; FAIL if absent under CI, skip and continue locally).
-- [x] 2.4 Add mutants M1-M5, each asserting its named observable; raise `G3_FLOOR` (unconditional rows, plus real-binary rows when terraform resolved).
+- [x] 2.4 Add mutants M1-M5 (review added M6-M13), each asserting its named observable; raise `G3_FLOOR` (unconditional rows, plus real-binary rows when terraform resolved).
 
 ## 3. Verify
 

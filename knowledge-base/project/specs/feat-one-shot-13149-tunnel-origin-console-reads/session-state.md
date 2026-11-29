@@ -14,7 +14,7 @@ None (plan-review panel, functional-discovery and repo-research agents skipped, 
 
 ### Decisions
 
-- One tuple expression decoded with jq fromjson; guards are `|| VAR=""`; both regexes unchanged (CTO ruling).
+- One tuple expression decoded with jq fromjson; guards are `|| VAR=""` on the decodes and `|| CONSOLE_RC=$?` on the read; both regexes unchanged (CTO ruling).
 - Both doubles print only the last result; real-binary rows added (CTO ruling).
 - Sweep found no other piped multi-expression reader.
 
@@ -30,7 +30,7 @@ soleur:plan, soleur:deepen-plan, soleur:engineering:cto, learnings-researcher, t
 
 - Phase: review, held before any seat. Remaining: land #13101 in its own session, then rebase, scan, review panel, QA, compound, ship.
 - review-scan-gate.sh: two full-list runs SIGKILL (137), no receipt; one run under a 500 s timeout of mine, `refuse`. Consistent with #13098. Ruling D4 in decision-challenges.md. #13121 is merged. (Superseded below: #13101 has merged.)
-- 2026-11-29 17:28Z: #13101 merged as c30d64e345; rebased, stub hunk ported to argv-bearer-sweep/01-controls-stages-2-4-s2a-backup.sh (driver unchanged, EXPECTED_TESTS 833); hold spent, pending an ok receipt on this head.
+- 2026-11-29 #13101 merged 16:51:39Z as c30d64e345; rebased by 17:28Z, stub hunk ported to argv-bearer-sweep/01-controls-stages-2-4-s2a-backup.sh (driver unchanged, EXPECTED_TESTS 833); hold spent, pending an ok receipt on this head.
 - Until a full-list `ok` receipt: draft only, no seats, no review trailer, no ready, no merge. Void if the owner types a go naming the exemption, or #13101 closes or changes its semantics.
 - The trio census reds on expiring tier-a rows from 2026-12-01 (#13102); a miss needs a ruled `Re-date:` first.
 - Affected gate: no verdict on either run (first: 148 suites unaccounted, kills; second: stopped by me at 20 min, superseded by the rebase). Owed on the rebased head.
@@ -47,7 +47,7 @@ Before arming, on the final head:
 - No release or host-group run in flight; `/health` `build_sha` equals the last released SHA and its `verify-peer-deploy` succeeded; `apply-deploy-pipeline-fix` still green.
 - The PR body says the merge can cut a release and deploy.
 
-After merge: `apply-web-platform-infra` runs `preflight` only; no `apply-deploy-pipeline-fix` run; release, `deploy`, `live-verify`, `verify-peer-deploy` and `release-outcome` green and `/health` `200` at the merge SHA if `deploy` ran; no Sentry `host_identity source=key-absent`; post SHA and times on #12931; message soleur-5b. Any red or any apply: stop, post, CTO ruling. Never `manual-rerun`.
+After merge: `apply-web-platform-infra` runs `preflight` only; no `apply-deploy-pipeline-fix` run; release, `deploy`, `live-verify`, `verify-peer-deploy` and `release-outcome` green and `/health` `200` at the merge SHA if `deploy` ran; no Sentry `host_identity source=key-absent`; post SHA and times on #12931; message soleur-5b and ask it to check that every queued infra PR carries the skip token, since this merge removes the accidental block on the SSH stage. Any red or any apply: stop, post, CTO ruling. Never `manual-rerun`.
 
 ## Operator Constraints
 

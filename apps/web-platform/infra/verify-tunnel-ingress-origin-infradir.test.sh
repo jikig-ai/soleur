@@ -256,7 +256,8 @@ RAW_LOOSE=('"[\"10.0.1.12\",\"10.0.1.30:5000\",\"x\"]"' "$RAW_OK"$'\n''"[\"\",\"
 RAW_LOOSE_NAME=("a third element" "a second document of empty strings" "a leading null document" "an element ending in a newline")
 for i in "${!RAW_LOOSE[@]}"; do
   G3_CONSOLE_RAW="${RAW_LOOSE[$i]}" g3run
-  g3row "F8.$i: ${RAW_LOOSE_NAME[$i]} stops before any network call" p_decode_stop
+  g3row "F8.$i: ${RAW_LOOSE_NAME[$i]} stops before any network call, and the annotation names the encoding" \
+    'p_decode_stop && grep -qF "both well formed means the answer was not exactly that two-value encoding" "$G3/out"'
 done
 G3_CONSOLE_RAW='"[\"x10.0.1.12\",\"10.0.1.30:5000\"]"' g3run
 g3row "F9: a prefixed IP stops (the IP shape is anchored)" 'p_decode_stop && grep -qF "(got '"'"'x10.0.1.12'"'"')" "$G3/out"'
@@ -264,6 +265,8 @@ G3_CONSOLE_RAW='"[\"10.0.1.12\",\"10.0.1.30:5000x\"]"' g3run
 g3row "F10: a suffixed endpoint stops (the endpoint shape is anchored)" 'p_decode_stop && grep -qF "(got '"'"'10.0.1.30:5000x'"'"')" "$G3/out"'
 G3_CONSOLE_RAW='"[\"10.0.1.12\",\"x10.0.1.30:5000\"]"' g3run
 g3row "F10b: a prefixed endpoint stops" 'p_decode_stop && grep -qF "(got '"'"'x10.0.1.30:5000'"'"')" "$G3/out"'
+LC_ALL=C.UTF-8 G3_CONSOLE_RAW="│││" g3run
+g3row "F7c: the size is bytes, not characters (a warning draws boxes)" 'p_decode_stop && grep -qF "; 9 bytes;" "$G3/out"'
 G3_CONSOLE_RC=137 g3run
 g3row "F7b: the annotation reports the console's own rc, not a constant" 'p_joint_stop && grep -qF "(console rc=137, from doppler or terraform;" "$G3/out"'
 RAW_INJECT='"[\"10.0.1.12\\n::warning::INJECTED\\r::warning::CR\",\"10.0.1.30:5000\\n::warning::INJECTED2\"]"'
@@ -436,7 +439,7 @@ TF
   printf 'nope = 1\n' >"$G3/tfroot/terraform.tfvars"
   G3_REAL_TF="$REAL_TF" g3run
   g3row "R4: a warning the REAL binary prints on stdout stops the read (rc 0) and is never echoed" \
-    'p_decode_stop && grep -qF "private_ip (got '"'"''"'"')" "$G3/out" && ! grep -qF "undeclared variable" "$G3/out"'
+    'p_decode_stop && grep -qF "private_ip (got '"'"''"'"')" "$G3/out" && ! grep -qF "undeclared variable" "$G3/out" && grep -qF "terraform prints warnings on stdout" "$G3/out"'
   rm -f "$G3/tfroot/terraform.tfvars"
 elif [[ -n "${CI:-}" ]]; then
   echo "FAIL: terraform is absent under CI, so the real-console rows did not run (the leg pins it with setup-terraform)"
@@ -448,7 +451,7 @@ fi
 # Floor, exiting directly (not through g3fail): rows that silently stop running must not read as green.
 # 4 of these are the real-binary rows, waived only on a local run without terraform. Decided here, outside the block that
 # holds them, so deleting that block cannot lower the floor too.
-G3_FLOOR=65
+G3_FLOOR=66
 [[ -z "$REAL_TF" && -z "${CI:-}" ]] && G3_FLOOR=$((G3_FLOOR - 4))
 [[ "$g3rows" -ge "$G3_FLOOR" ]] || { printf 'FAIL: only %s Guard 3 rows ran (floor %s)\n' "$g3rows" "$G3_FLOOR"; exit 1; }
 [[ "$fails" -eq 0 ]] || exit 1

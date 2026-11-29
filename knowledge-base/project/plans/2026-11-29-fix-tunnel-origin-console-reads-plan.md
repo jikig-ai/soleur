@@ -25,7 +25,8 @@ prototyped on a scratch copy against both real binaries.
    the floor counts those rows whenever terraform resolves.
 3. Mutants must fail for their own reason (joint annotation, empty curl log), not merely non-zero.
 
-Declined: a length check on the decoded tuple (the fixed two-member expression cannot yield three).
+Declined: a length check on the decoded tuple (the fixed two-member expression cannot yield three). Superseded by D6: the
+encoding check refuses a third element (F8.0).
 
 ## Overview
 
@@ -115,6 +116,9 @@ layer if it fails; no firewall, sshd or fail2ban change is proposed here.
    fi
    ```
 
+   (Superseded by D6: the read now captures its rc, a nonzero rc blanks the answer, the answer must equal the encoding rebuilt
+   from the two values, and the annotation grew. The amendment under the Guard Contract lists what is pinned.)
+
    Both regexes are byte-identical to today's. Never print `CONSOLE_OUT` itself. `|| VAR=""` (not `|| true`
    inside the substitution) is deliberate: jq prints the first document before failing on trailing junk, so
    `|| true` would accept a valid tuple followed by garbage (measured on a scratch copy; the `||` form
@@ -135,7 +139,7 @@ layer if it fails; no firewall, sshd or fail2ban change is proposed here.
      values; the config body is `cfg` output with the IP made a parameter (it hardcodes 10.0.1.12).
      Absent terraform: FAIL under `CI`; locally print a skip and CONTINUE with the other rows.
    - Rows and mutants per the Guard Contract. `G3_FLOOR` rises by the number of NEW unconditional rows;
-     when terraform resolved, the real-binary row count is added on top, so deleting those rows reds in CI.
+     when terraform resolved, the real-binary row count is added on top, so deleting those rows reds in CI. (Built stricter: decided outside the block that holds them, and under CI.)
 
 3. `tests/scripts/argv-bearer-sweep/01-controls-stages-2-4-s2a-backup.sh` (the monolith was split by #13101 after this plan was written) - the `VT_DOPPLER` stub's `run)` arm: read stdin with
    builtins, exit 1 unless it equals the tuple expression, print the one double-encoded line; drop the
@@ -151,9 +155,14 @@ None.
   hook and credential files) keeps not reaching the hosts serving app.soleur.ai; or, if the check were
   weakened, a wrong tunnel origin applies green and the deploy channel goes dark.
 - **What passing this check re-enables:** the SSH stage runs `-auto-approve` with no saved plan, so the first
-  non-skipped apply executes five replaces on live web hosts: `cron_egress_firewall`, `luks_monitor_install`,
-  `zot_consumer_probe_install`, `egress_gateway_web2` and `nonlocal_bind_sysctl_web2`. The only gate is the #12931 step 6
-  owner review; a missing `[skip-web-platform-apply]` token would make this merge that apply.
+  non-skipped apply is expected to execute five replaces on live web hosts (a static read in #12931 comment 7255353832, not
+  measured; a firewall or gateway that fails to reload would deny agent and cron egress): `cron_egress_firewall`, `luks_monitor_install`,
+  `zot_consumer_probe_install`, `egress_gateway_web2` and `nonlocal_bind_sysctl_web2`. The broken check blocked that
+  stage by accident, and this merge removes that block. On a push the only gate is the skip token, which every infra merge must
+  carry until step 6 is green (comment 7256217726); the step 6 owner review gates only the manual rerun. A missing
+  `[skip-web-platform-apply]` token here would make this merge that apply.
+- **What the merge itself can do to a user:** it may cut a routine app release and deploy; a session open during the container
+  swap can drop. The D7 checks in `session-state.md` run before and after.
 - **If this leaks, the user's data is exposed via:** no new path; the two values are private-network
   addresses already printed in the run log, and no credential read changes.
 - **Brand-survival threshold:** `aggregate pattern`
@@ -174,7 +183,7 @@ error_reporting:
   fail_loud: "the joint 'could not resolve ... via terraform console' annotation, exit 1"
 failure_modes:
   - mode: "console answer missing, malformed or only one value"
-    detection: "both anchored regexes fail, exit 1 before any HTTP request"
+    detection: "either anchored regex or the encoding check fails, or the console rc is nonzero; exit 1 before any HTTP request"
     alert_route: "apply job red, notify-apply-failure email"
   - mode: "a double drifts from the real binary again"
     detection: "real-binary row in verify-tunnel-ingress-origin-infradir.test.sh (infra-validation leg)"
@@ -195,7 +204,7 @@ discoverability_test:
 produced that exact value for that exact expression.
 
 **Assembly.** One chokepoint: `CONSOLE_OUT` is the only source of `WEB1_IP` and `REGISTRY_ENDPOINT`, and
-the single regex condition after it is the only exit to the rest of the script. On the test side the
+the single condition after it (two regexes and the encoding check, D6) is the only exit to the rest of the script. On the test side the
 chokepoints are the `console` arm of the infradir suite's `terraform` stub and the `run)` arm of the
 sweep's `doppler` stub; every row reaches the read through one of them, and the real-binary row
 replaces the first.
@@ -224,9 +233,10 @@ in this diff can make it print two answers.
 good endpoint; good IP with bad endpoint: each exits non-zero, prints the joint annotation, and leaves
 the curl log empty.
 
-**Amended at review (D5, D6).** The answer must also equal the encoding rebuilt from its two decoded values (rows F8, mutants
-M8-M10), control characters are replaced in the echoed values (F11, M11), the console rc and byte count are printed (F1, F7),
-both `doppler run` doubles pin their argv, N1 ties the two names to the declared Terraform, and the floor is 65 with the
+**Amended at review (D6).** The answer must also equal the encoding rebuilt from its two decoded values (rows F8, mutant M9; M6
+drops the check too), a nonzero console rc refuses and is reported (F7, F7b, mutants M7 and M8), the block's exit is pinned
+(mutant M10), each anchor has a row (F5, F9, F10, F10b), control characters are replaced in the echoed values (F11, M11), the console rc and byte count are printed (F1, F7, F7c),
+both `doppler run` doubles pin their argv (mutant M12), stderr stays out of the log (mutant M13), N1 ties the two names to the declared Terraform, and the floor is 66 with the
 four real-binary rows counted outside their own block. R4 pins that a terraform warning on stdout stops the read: the
 real root printed none in run 46215948868 (line 1 was the endpoint), so the stop is intended, and the annotation names it.
 
@@ -281,7 +291,7 @@ Pre-merge:
 - [ ] AC4: `bash .claude/hooks/grep-q-pipe-guard.test.sh` passes (row-count pin included), `bash -n` is clean on the three files, and `shellcheck` reports no new finding on the script.
 - [x] AC5: `git grep -nE "console[^|]*<<<\\$'[^']*\\\\n" -- ':!knowledge-base' ':!apps/web-platform/infra/verify-tunnel-ingress-origin-infradir.test.sh'` returns nothing (one hit before the edit: the bug; the suite is excluded because its M1 mutant restores that text), and the sweep list in Research Insights still holds at HEAD.
 - [x] AC6: the diff outside `knowledge-base/` is exactly the three files above, and the script's hunk is confined to the "Expected origins" block.
-- [ ] AC7: PR #13155 body carries `Closes #13149`, `Ref #9421`, `Ref #12008`, the plan link and a `## Changelog` section. Red Infra Validation from the inngest pin date ratchet (#12787) is pre-existing and not folded in. The #12931 merge hold in `session-state.md` is re-read before marking ready, arming auto-merge or queueing.
+- [ ] AC7: PR #13155 body carries `Closes #13149`, `Ref #9421`, `Ref #12008`, the plan link, a `## Changelog` section and a statement that the merge can cut an app release and deploy (D7). Red Infra Validation from the inngest pin date ratchet (#12787) is pre-existing and not folded in. The #12931 merge hold in `session-state.md` is re-read before marking ready, arming auto-merge or queueing.
 
 Post-merge (read-only):
 
@@ -304,7 +314,7 @@ Post-merge (read-only):
 
 ## Risks and Sharp Edges
 
-- `set -e` with a failing `jq` inside `$(...)` would exit before the annotation; the `|| VAR=""` on the read and each decode is load-bearing.
+- `set -e` with a failing `jq` inside `$(...)` would exit before the annotation; the `|| CONSOLE_RC=$?` on the read and the `|| VAR=""` on each decode are load-bearing.
 - The tuple has not been evaluated against the real root from here (no live state read); run 46215948868 resolved the endpoint only, and neither value is sensitive.
 - `trio-baseline.tsv` carries this script's rows with the date 2026-11-30; a PR that touches the script reds from 2026-12-01 (the date is inclusive); that is the #9294 ratchet, not this change.
 - A plan whose `## User-Brand Impact` section is empty or omits the threshold fails deepen-plan Phase 4.6.
