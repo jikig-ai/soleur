@@ -2332,6 +2332,24 @@ AFFECTED_SCRIPTS_CI_PARKED_HOLD_PATHS=(
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
+# scripts/ci-kb-archive-gate (#13123) — the suite runs scripts/ci-kb-archive-gate.sh under a stubbed gh, runs the real
+# PreToolUse hook (which sources .claude/hooks/lib/, and through it _CLOSURE_LEAF_INCIDENTS_LIBS) over the same commits,
+# parses .github/workflows/ci.yml for the wiring pins, and reads scripts/ci-parked-hold.sh (queue-ref parity),
+# .github/CODEOWNERS and scripts/required-checks.txt, and runs archive-kb.sh as the printed remedy. Edge set = the files it opens.
+AFFECTED_SCRIPTS_CI_KB_ARCHIVE_GATE_PATHS=(
+  "${_CLOSURE_LEAF_INCIDENTS_LIBS[@]}"
+  ".claude/hooks/lib/"
+  ".claude/hooks/ship-kb-archive-gate.sh"
+  ".github/CODEOWNERS"
+  ".github/workflows/ci.yml"
+  "plugins/soleur/skills/archive-kb/scripts/archive-kb.sh"
+  "scripts/ci-kb-archive-gate.sh"
+  "scripts/ci-kb-archive-gate.test.sh"
+  "scripts/ci-parked-hold.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+  "scripts/required-checks.txt"
+)
+
 # scripts/legal-acceptance-counts (#12429) — the suite runs scripts/legal-acceptance-counts.sh against a stubbed
 # fetch and sources plugins/soleur/scripts/lib/bearer-fetch.sh through it. Edge set = the files it opens.
 AFFECTED_SCRIPTS_LEGAL_ACCEPTANCE_COUNTS_PATHS=(
