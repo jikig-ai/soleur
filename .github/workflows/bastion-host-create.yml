@@ -386,8 +386,8 @@ jobs:
           CANCEL_POWEROFF: ${{ steps.cancel_poweroff.outputs.result }}
         run: |
           # The power-off line states what the library REPORTED, never what it was meant to do:
-          # a failed power-off leaves an unverified bastion running, and its heartbeat (#13113) is not armed
-          # until D4 (the arm step of the runbook bastion-host.md).
+          # a failed power-off leaves an unverified bastion running, and whether its heartbeat (#13113)
+          # pages is live state (runbook bastion-host.md, Heartbeat).
           case "${POWEROFF_RESULT}" in
             powered_off) po="Not ready: soleur-bastion was powered off (disk kept)." ;;
             absent) po="Not ready: no soleur-bastion server exists, so there was nothing to power off." ;;
@@ -421,7 +421,7 @@ jobs:
             echo "- outcome: ${JOB_STATUS} (plan_only: ${PLAN_ONLY}; apply outcome: ${APPLY_OUTCOME:-none}; boot-verify outcome: ${VERIFY_OUTCOME:-none})"
             echo "- reason: ${REASON:-n/a}"
             echo ""
-            echo "A green run means: the gated plan applied AND soleur-bastion reported fresh_boot_ready after this run's anchor. It does NOT mean monitored: read the live state with apps/web-platform/infra/arm-heartbeats.sh --status soleur-bastion-prd (runbook bastion-host.md, Heartbeat). The bastion has no role until step 3 (#12867)."
+            echo "A green run means: the gated plan applied AND soleur-bastion reported fresh_boot_ready after this run's anchor. It does NOT mean monitored: read the live state with the status form of the runbook bastion-host.md, Heartbeat (it wraps apps/web-platform/infra/arm-heartbeats.sh --status soleur-bastion-prd). The bastion has no role until step 3 (#12867)."
             [[ "${PLAN_ONLY}" == true ]] || echo "${po}"
             [[ -z "${cm}" ]] || echo "${cm}"
             echo ""

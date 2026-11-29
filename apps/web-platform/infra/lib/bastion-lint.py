@@ -49,7 +49,7 @@ INPUT_OPEN = {"udp sport 67 udp dport 68"}
 # Output accepts must name WHERE (ip daddr) or WHO (meta skuid); these shapes widen a row past what
 # its qualifier says and are refused outright.
 WIDENERS = [(re.compile(r"\b\d+\s*-\s*\d+\b"), "a port range"), (re.compile(r"!="), "a negation"),
-            (re.compile(r"\b[sd]port\s+\{"), "a port set"),
+            (re.compile(r"\b[sd]port\s*\{"), "a port set"),
             (re.compile(r"\bth\b"), "a transport-header (th) match"),
             (re.compile(r"\bnfproto\b|\bip6\b"), "an IPv6 match"), (re.compile(r"\bl4proto\b"), "an l4proto match")]
 PRIVATE = [ipaddress.ip_network(n) for n in

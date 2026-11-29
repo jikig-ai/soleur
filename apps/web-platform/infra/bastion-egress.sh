@@ -78,8 +78,8 @@ add rule inet soleur_bastion output ip daddr @soleur_egress_beat tcp dport 443 m
 "
 printf '%s' "$BATCH" | nft -c -f - || die "the batch failed nft -c"
 printf '%s' "$BATCH" | nft -f - || die "nft -f failed"
-# A stamp that cannot be written never fails the refresh: the beat ages out on the old one. Written beside (by
-# pid, because the boot and refresh units can overlap; /run is root's) and moved.
+# A stamp that cannot be written never fails the refresh: the beat keeps the old one, if any, until it
+# ages out. Written beside (by pid, because the boot and refresh units can overlap; /run is root's) and moved.
 write_stamp() {
   local up
   read -r up _ < /proc/uptime || return 1
@@ -87,5 +87,5 @@ write_stamp() {
   rm -f "${STAMP}.$$"
   return 1
 }
-write_stamp || log "the egress stamp ${STAMP} was not written; the heartbeat has no fresh stamp"
+write_stamp || log "the egress stamp ${STAMP} was not written; the heartbeat keeps the previous stamp, if any"
 log "OK: baseline plus ${ips} and, for root only, ${beat_ips} on tcp/443"

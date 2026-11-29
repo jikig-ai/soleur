@@ -11786,6 +11786,8 @@ const BASTION_HB_PINS: Record<string, string> = {
   email: "true",
   push: "false",
   team_wait: "0",
+  team_name: '"Your team"',
+  sort_index: "0",
   policy_id: "var.betterstack_paid_tier ? betteruptime_policy.inngest[0].id : null",
 };
 interface BastionHbTree {
@@ -11831,6 +11833,11 @@ function bastionHeartbeatViolations(t: BastionHbTree): string[] {
       const got = g2eAttr(split?.top ?? "", k);
       if (JSON.stringify(got) !== JSON.stringify([want])) v.push(`heartbeat ${k} reads ${JSON.stringify(got)}, want ${want}`);
     }
+    // The closed attribute set: a maintenance window or another team mutes the monitor without touching a pin.
+    const attrs = [...(split?.top ?? "").matchAll(/^\s*([a-z_]+)\s*=/gm)].map((m) => m[1]).sort();
+    const wantAttrs = [...Object.keys(BASTION_HB_PINS), "paused"].sort();
+    if (JSON.stringify(attrs) !== JSON.stringify(wantAttrs)) v.push(`heartbeat attributes read ${attrs.join(",")}`);
+    if ((split?.nested ?? []).length !== 1) v.push("heartbeat has a nested block other than lifecycle");
     const lc = (split?.nested ?? []).filter((x) => x.name === "lifecycle");
     if (lc.length !== 1 || !/^\s*ignore_changes\s*=\s*\[\s*paused\s*\]\s*$/m.test(lc[0].body)) v.push("heartbeat does not ignore [paused]");
     const refs = [...hb.body.matchAll(/\b(?:(?:hcloud|tls)_[a-z0-9_]+|local)\.[A-Za-z0-9_]+/g)].map((m) => m[0]);
@@ -11848,9 +11855,12 @@ function bastionHeartbeatViolations(t: BastionHbTree): string[] {
   if (naming(src) !== 1) v.push(`bastion.tf references it ${naming(src)} times in code, want 1`);
 
   // The script beside it: one key, and that key is the heartbeat script.
-  const keys = (map.match(/\bbastion_heartbeat_b64\b/g) ?? []).length;
-  const script = [...map.matchAll(/^\s*bastion_heartbeat_b64\s*=\s*base64encode\(file\("\$\{path\.module\}\/bastion-heartbeat\.sh"\)\)\s*$/gm)].length;
-  if (keys !== 1 || script !== 1) v.push(`user_data ships bastion-heartbeat.sh ${script} times over ${keys} keys, want 1 over 1`);
+  // The egress script that writes its stamp is pinned the same way: bastion.test.sh builds its own map.
+  for (const s of ["heartbeat", "egress"]) {
+    const keys = (map.match(new RegExp(`\\bbastion_${s}_b64\\b`, "g")) ?? []).length;
+    const script = [...map.matchAll(new RegExp(`^\\s*bastion_${s}_b64\\s*=\\s*base64encode\\(file\\("\\$\\{path\\.module\\}/bastion-${s}\\.sh"\\)\\)\\s*$`, "gm"))].length;
+    if (keys !== 1 || script !== 1) v.push(`user_data ships bastion-${s}.sh ${script} times over ${keys} keys, want 1 over 1`);
+  }
 
   // user_data must stay replace-forcing: an ignored user_data would never deliver a changed beat.
   const slc = (g2eSplit(server.body)?.nested ?? []).filter((x) => x.name === "lifecycle");
@@ -11934,6 +11944,9 @@ describe("bastion heartbeat: created per merge, baked once, targeted by no basti
       ["9 the script key ships bastion-egress.sh", { bastion: sub(tree.bastion, SCRIPT_VALUE, SCRIPT_VALUE.replace("heartbeat", "egress")) }, /ships bastion-heartbeat\.sh 0 times/],
       ["9 the script key ships nothing", { bastion: sub(tree.bastion, SCRIPT_VALUE, 'base64encode("")') }, /ships bastion-heartbeat\.sh 0 times/],
       ["9 a second script key after the real one", { bastion: sub(tree.bastion, SCRIPT_VALUE, `${SCRIPT_VALUE}\n    bastion_heartbeat_b64 = base64encode("")`) }, /1 times over 2 keys/],
+      ["9 the egress key ships another script", { bastion: sub(tree.bastion, SCRIPT_VALUE.replace("heartbeat", "egress"), SCRIPT_VALUE.replace("bastion-heartbeat", "host-kernel-marker")) }, /ships bastion-egress\.sh 0 times/],
+      ["10 a maintenance window", { alerts: inHb("  sort_index = 0\n", '  sort_index = 0\n  maintenance_from = "00:00:00"\n') }, /heartbeat attributes read .*maintenance_from/],
+      ["10 another team", { alerts: inHb('"Your team"', '"Other team"') }, /heartbeat team_name reads/],
       ["10 another name", { alerts: inHb('"soleur-bastion-prd"', '"soleur-bastion-dev"') }, /heartbeat name reads/],
       ["10 period 86400", { alerts: inHb("= 60\n", "= 86400\n") }, /heartbeat period reads \["86400"\]/],
       ["10 grace 86400", { alerts: inHb("= 1200\n", "= 86400\n") }, /heartbeat grace reads \["86400"\]/],
@@ -11952,7 +11965,7 @@ describe("bastion heartbeat: created per merge, baked once, targeted by no basti
       ["6 the block references the host key", { alerts: inHb('= "soleur-bastion-prd"', "= tls_private_key.bastion_host_ssh.id") }, /closure: heartbeat references tls_private_key\.bastion_host_ssh/],
       ["8 the map of another template", { bastion: sub(tree.bastion, 'templatefile("${path.module}/bastion-cloud-init.yml"', 'templatefile("${path.module}/cloud-init.yml"') }, /user_data template map not found/],
     ];
-    expect(rows.length).toBe(43);
+    expect(rows.length).toBe(46);
     for (const [label, edit, want] of rows) {
       for (const [k, val] of Object.entries(edit)) expect([label, val === tree[k as keyof BastionHbTree]]).toEqual([label, false]);
       const v = bastionHeartbeatViolations({ ...tree, ...edit });

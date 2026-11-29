@@ -143,11 +143,11 @@ After a failure, the run summary prints a `next dispatch` line. It is computed f
 | D1b | Agent, read-only: the boot evidence of "Pre-birth boot evidence" above, at D2's commit. Redo D2 and this if main moves before D3. |
 | D3 | The same command as D2 with `-f plan_only=false`, at D2's commit, quoting D2's run id in `reason`. Not READY: no D4; follow "Recovering a failed replace". |
 | D4 | After READY: the status form again for the id, then the arm form. `outcome=armed` and then `status=up` are the ping proof. Warn the owner first: a `/fail` during the 150 s poll emails before the rollback. |
-| D5 | Agent: the record PR. It drops `arming_pending`, updates the state lines and closes #13113. |
+| D5 | Agent: the record PR. It drops `arming_pending`, updates the state line above, the C4 TARGET wording and ADR-327's "adopting", sets 18 active heartbeats in expenses.md and cost-model.md, and closes #13113. |
 
 **No bastion dispatch before D1 reads one match.** Between the merge and D1, a bastion plan shows the heartbeat as a create and the gate refuses it; nothing is destroyed. #12879's AC13 rehearsal belongs to its own session: it is safe before the merge or after D1, and is refused harmlessly in between.
 
-Run both forms from a clean detached worktree at D2's commit, in a clean shell, with no apply in flight. The status form writes nothing:
+Run both forms from a clean detached worktree, in a clean shell, with no apply in flight: at the merge commit for D1, at D2's commit for D4. The status form writes nothing:
 
 ```bash
 doppler run --no-fallback --only-secrets BETTERSTACK_API_TOKEN_READONLY -p soleur -c prd_terraform -- \
@@ -167,7 +167,7 @@ doppler run --no-fallback --only-secrets BETTERSTACK_API_TOKEN -p soleur -c prd_
 
 - `armed`, then `status=up`: done. `already-up` alone is not proof of this step: it counts only if the pre-arm read said `paused=true` and the books file was empty.
 - An interruption (timeout, Ctrl-C, closed terminal) after the `arm-one books:` line is `unpause-unknown`, whatever exit code the harness reports. Run the status form before anything else.
-- `rolled-back`: no successful beat arrived in 150 s; the monitor is paused again and nothing pages. Read the first beat of D3's boot: `doppler run -p soleur -c prd -- scripts/sentry-issue.sh --host-events soleur-bastion --stage heartbeat_first_beat --start <D3 start> --end <now>` (UTC, `YYYY-MM-DDTHH:MM:SS`). D3's run log prints the same stage in its trail. Zero rows means one of: the first beat passed; the event was not delivered; the beat failed after boot; or the host delivered a `/fail`, which exits 0 and warns nothing. A `/fail` incident during the poll (the incident read below) is the evidence for the last one.
+- `rolled-back`: no successful beat arrived in 150 s; the monitor is paused again and nothing pages. Read the first beat of D3's boot: `doppler run --no-fallback --only-secrets SENTRY_ISSUE_RO_TOKEN -p soleur -c prd -- scripts/sentry-issue.sh --host-events soleur-bastion --stage heartbeat_first_beat --start <D3 start> --end <now>` (UTC, `YYYY-MM-DDTHH:MM:SS`). D3's run log prints the same stage in its trail. Zero rows means one of: the first beat passed; the event was not delivered; the beat failed after boot; or the host delivered a `/fail`, which exits 0 and warns nothing. A `/fail` incident during the poll (the incident read below) is the evidence for the last one.
 
 **Decoding a beat detail** (`Result=<r> ExecMainStatus=<n>`). Read `Result` first.
 
@@ -182,50 +182,76 @@ doppler run --no-fallback --only-secrets BETTERSTACK_API_TOKEN -p soleur -c prd_
 
 ### Triage of a page (no SSH; the host has no inbound path)
 
-Three read-only reads. None of them can write, and none falls back to a write token.
+Three read-only reads. Each runs with only its read-only token; a missing token stops the read. A read that errors, or prints nothing, is no reading: repeat it.
 
-1. **The incident.** `cause` separates silence from `/fail`. The mirror workflow (`scheduled-betterstack-incident-mirror.yml`) also files it as a `[ci/betterstack-incident]` P1 issue.
+1. **The incident.** Open incidents first; for a past window (a D4 poll) replace `resolved=false` with `from=YYYY-MM-DD&to=YYYY-MM-DD`. `rows: []` with `paged: true` is no reading: add `&page=2` and go on. Silence reads `Missed heartbeat`. No `/fail` cause has been recorded yet, so copy the first one seen into this line; `response_content` is where the posted `reason=egress_refresh_stale age_s=…` would show. The mirror workflow (`scheduled-betterstack-incident-mirror.yml`) also files each open incident as a `[ci/betterstack-incident]` P1 issue.
 
    ```bash
-   doppler run --no-fallback --only-secrets BETTERSTACK_API_TOKEN_READONLY -p soleur -c prd_terraform -- bash -c '
-     curl --disable --noproxy "*" -sS --config - "https://uptime.betterstack.com/api/v2/incidents?per_page=50" \
-       < <(printf "header = \"Authorization: Bearer %s\"\n" "$BETTERSTACK_API_TOKEN_READONLY")
-   ' | jq '[.data[] | select(.attributes.name == "soleur-bastion-prd") | {id, cause: .attributes.cause, started_at: .attributes.started_at, resolved_at: .attributes.resolved_at}]'
+   doppler run --no-fallback --only-secrets BETTERSTACK_API_TOKEN_READONLY -p soleur -c prd_terraform -- \
+     env -u SHELLOPTS -u BASH_ENV -u BASHOPTS bash --noprofile --norc -c 'set -o pipefail
+     : "${BETTERSTACK_API_TOKEN_READONLY:?absent from prd_terraform: stop}"
+     curl --disable --noproxy "*" -sS --fail --config - "https://uptime.betterstack.com/api/v2/incidents?resolved=false&per_page=50" \
+       < <(printf "header = \"Authorization: Bearer %s\"\n" "$BETTERSTACK_API_TOKEN_READONLY") \
+       | jq -e "{read: (.data | length), paged: (.pagination.next != null), rows: [.data[] | select(.attributes.name == \"soleur-bastion-prd\") | .attributes | {cause, response_content, started_at, resolved_at}]}"'
    ```
 
-2. **The server.** Its status, its actions (who powered it off, and when) and its network metrics:
+2. **The server.** Its status, its last actions and the largest network rate of the last hour:
 
    ```bash
-   doppler run --no-fallback --only-secrets HCLOUD_TOKEN_READONLY -p soleur -c prd_terraform -- bash -c '
-     : "${HCLOUD_TOKEN_READONLY:?HCLOUD_TOKEN_READONLY is absent from prd_terraform: stop; never fall back to HCLOUD_TOKEN}"
-     get() { curl --disable --noproxy "*" -sS --config - "https://api.hetzner.cloud/v1/$1" < <(printf "header = \"Authorization: Bearer %s\"\n" "$HCLOUD_TOKEN_READONLY"); }
-     s="$(get "servers?name=soleur-bastion")"
+   doppler run --no-fallback --only-secrets HCLOUD_TOKEN_READONLY -p soleur -c prd_terraform -- \
+     env -u SHELLOPTS -u BASH_ENV -u BASHOPTS bash --noprofile --norc -c 'set -o pipefail
+     : "${HCLOUD_TOKEN_READONLY:?absent from prd_terraform: stop; never fall back to HCLOUD_TOKEN}"
+     get() { curl --disable --noproxy "*" -sS --fail --config - "https://api.hetzner.cloud/v1/$1" < <(printf "header = \"Authorization: Bearer %s\"\n" "$HCLOUD_TOKEN_READONLY"); }
+     s="$(get "servers?name=soleur-bastion")" || { echo "read failed"; exit 1; }
      jq "[.servers[] | {id, status, created}]" <<<"$s"
-     id="$(jq -er ".servers | if length == 1 then .[0].id else error(\"not exactly one server\") end" <<<"$s")" || exit 1
-     get "servers/$id/actions?sort=started:desc&per_page=10" | jq "[.actions[] | {command, status, started}]"
-     get "servers/$id/metrics?type=network&start=$(date -u -d "-1 hour" +%FT%TZ)&end=$(date -u +%FT%TZ)&step=60" | jq "[.metrics.time_series | to_entries[] | {name: .key, max: ([.value.values[][1] | tonumber] | max)}]"
+     [ "$(jq ".servers | length" <<<"$s")" = 1 ] || exit 0
+     id="$(jq -r ".servers[0].id" <<<"$s")"
+     get "servers/$id/actions?sort=started:desc&per_page=10" | jq -c "[.actions[] | {command, status, started}]"
+     get "servers/$id/metrics?type=network&start=$(date -u -d "-1 hour" +%FT%TZ)&end=$(date -u +%FT%TZ)&step=60" | jq -c "[.metrics.time_series | to_entries[] | {name: .key, max: ([.value.values[][1] | tonumber] | max)}]"
    '
    ```
 
-3. **The boot trail.** `doppler run -p soleur -c prd -- scripts/sentry-issue.sh --host-events soleur-bastion --stage <stage> --start <ISO> --end <ISO>`. Without `--stage` the reader returns fatal events only. `_emit` runs from cloud-init's first boot, so a later reboot leaves no event: no new row is not evidence that the host did not reboot (the actions and metrics above are).
+3. **The boot trail.** `doppler run --no-fallback --only-secrets SENTRY_ISSUE_RO_TOKEN -p soleur -c prd -- scripts/sentry-issue.sh --host-events soleur-bastion --stage <stage> --start <ISO> --end <ISO>`. Stages: `runcmd_start`, `kernel_reboot`, `egress_load`, `heartbeat_first_beat`, `cloud_init_complete`, `fresh_boot_ready`, `fresh_boot_not_ready_<stage>`. Without `--stage` the reader returns fatal events only. The stages run on cloud-init's first boot, so a later reboot leaves no event: no new row is not evidence that the host did not reboot (the actions and metrics above are).
 
-**`off`.** Boot-verify or a person stopped it. The action list says which and when; go to "Recovering a failed replace", or read the trail of the run that stopped it.
+**No server, or two.** None: a replace whose destroy landed, or a removed server; go to "Recovering a failed replace". Two: stop and take it to the owner.
+
+**`off`.** An action names no actor. Match its `started` time to a workflow run: a `bastion-host-*` run at that minute is boot-verify or the cancel step, and that run's log holds the trail; then "Recovering a failed replace". No matching run means a person, or the guest shut itself down.
 
 **Running.** Before any replace, check that the fault is the host's own. A new host resolves the same four names at `egress_load`, so replacing during an upstream fault destroys a working bastion and the new one dies at that stage.
 
-1. Resolve `archive.ubuntu.com`, `security.ubuntu.com`, the ingest host of `SENTRY_DSN` and `uptime.betterstack.com` through a public resolver. Each must answer with public IPv4. A private or link-local answer is itself a cause: the egress script refuses it.
-2. Read the status pages of Better Stack, Sentry and Hetzner.
-3. Read a sibling Hetzner host's live beat (`arm-heartbeats.sh --status soleur-git-data-host-prd`). It supports only the Hetzner resolver path.
-4. **Any check fails:** do not replace. Wait, and read again.
-5. **All checks pass:** wait for two more refreshes (30 minutes). If it persists, the cause is local: replace, `plan_only=true` first, then the owner's typed go.
+1. Resolve the four names through a public resolver. Each must answer with public IPv4. A private or link-local answer is itself a cause: the egress script refuses it.
 
-A `/fail` incident (`reason=egress_refresh_stale age_s=<n|unknown>`) means the host is up and the beat could not prove a refresh in the last 2700 s: the refresh fails (a name does not resolve, nft refuses the batch), or the stamp could not be written or read (`unknown`). A host whose traffic continues with no beat and no `/fail` has lost the path to Better Stack itself: timer, DNS, or an address the frozen set no longer holds. These look the same from outside.
+   ```bash
+   ingest="$(doppler run --no-fallback --only-secrets SENTRY_DSN -p soleur -c prd_terraform -- env -u SHELLOPTS -u BASH_ENV -u BASHOPTS bash --noprofile --norc -c 'h="${SENTRY_DSN#*@}"; printf "%s" "${h%%/*}"')"
+   for n in archive.ubuntu.com security.ubuntu.com "$ingest" uptime.betterstack.com; do
+     curl -sS --fail -H 'accept: application/dns-json' "https://cloudflare-dns.com/dns-query?name=$n&type=A" | jq -c --arg n "$n" '{name: $n, a: [.Answer[]? | select(.type == 1) | .data]}'
+   done
+   ```
+
+2. Read `https://status.betterstack.com`, `https://status.sentry.io` and `https://status.hetzner.com`.
+3. Read a sibling Hetzner host's live beat: the status form above with `soleur-git-data-host-prd`. `paused=false status=up` passes. It supports only the Hetzner resolver path.
+4. **Any check fails:** do not replace. Wait, and read again.
+5. **All checks pass:** wait for two more refreshes (30 minutes). If it persists, the cause is local: replace by "Replacing the bastion" (`plan_only=true` first). Each of the two dispatches needs the owner's typed go.
+
+A `/fail` (`reason=egress_refresh_stale age_s=<n|unknown>`) means the host is up and the beat could not prove a refresh in the last 2700 s. A number is the age of the last stamp: the refresh fails (a name does not resolve, nft refuses the batch) or can no longer write the stamp. `unknown` is a missing stamp after 2700 s of uptime, an unreadable or future stamp, or an unreadable uptime. A host whose traffic continues with no beat and no `/fail` has lost the path to Better Stack itself: timer, DNS, or an address the frozen set no longer holds. These look the same from outside.
 
 ### Recreating the monitor
 
 Do this when its URL appears in a log (whoever holds it can send false beats or a false `/fail`). The URL is frozen into `user_data`, so a new monitor needs a new host. On the host the URL is in a root-only 0600 file and in `user_data`; it is also in Terraform state.
 
-The owner authorizes the delete. Then D1a, D1, D2, D1b, D3, D4, in that order, each with its own go. Between the delete and D3 the host beats a dead URL (exit 104, in a journal nobody can read) and nothing pages, because the new monitor is born paused. An out-of-band delete in Better Stack has the same effect and no gate sees it: the per-merge apply plans a plain create, and the reconcile matches by name. If D5 has already removed `arming_pending` from `plugins/soleur/lib/heartbeat-manifest.ts`, put it back for the window. Never unpause the new monitor to clear a `fed-but-paused` report before D3: nothing beats it.
+1. The status form above, for the monitor's id.
+2. **Owner's typed go naming this command.** The delete, with the write token:
+
+   ```bash
+   doppler run --no-fallback --only-secrets BETTERSTACK_API_TOKEN -p soleur -c prd_terraform -- \
+     env -u SHELLOPTS -u BASH_ENV -u BASHOPTS bash --noprofile --norc -c '
+     curl --disable --noproxy "*" -sS --fail -X DELETE -o /dev/null -w "%{http_code}\n" --config - "https://uptime.betterstack.com/api/v2/heartbeats/<id>" \
+       < <(printf "header = \"Authorization: Bearer %s\"\n" "$BETTERSTACK_API_TOKEN")'
+   ```
+
+3. D1 (it must print the literal of D1a), D1a, D1, D2, D1b, D3, D4. D1a, D2, D3 and D4 each need their own go, as in the table.
+
+Between the delete and D3 the host beats a dead URL (exit 104, in a journal nobody can read) and nothing pages, because the new monitor is born paused. An out-of-band delete in Better Stack has the same effect and no gate sees it: the per-merge apply plans a plain create, and the reconcile matches by name. If `arming_pending` is gone from the bastion row of `plugins/soleur/lib/heartbeat-manifest.ts` (D5), or its date has passed, open an issue for the window and put it back with that issue and a fresh date, in a PR that also edits its pin (`bastionRowProblems` in `heartbeat-reprovision-parity.test.ts`). Never unpause the new monitor to clear a `fed-but-paused` report before D3: nothing beats it.
 
 ## First-boot window
 

@@ -39,7 +39,7 @@
 //      external probe, never a dedicated-host reprovision) — recorded with an exempt_reason.
 //
 // Residuals of `hasReplaceRoute`: an `echo` of the literal in a `run:` string still counts, and a step's
-// or a callee job's `if:` is not inspected. Nor are a matrix, a step's `shell:`, a dead job, or an `exit 0`
+// or a callee job's `if:` or `needs:` is not inspected. Nor are a matrix, a step's `shell:`, a dead job, or an `exit 0`
 // before the args array. For the bastion route only, tests/scripts/test-bastion-host-replace-workflow.sh and
 // terraform-target-parity.test.ts pin those. This is a parity check, not a supply-chain control.
 //

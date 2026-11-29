@@ -222,12 +222,12 @@ is armed (runbook D4). It is built in one PR and delivered in owner-gated steps 
   Cloudflare-wide.
 - **A green monitor means refreshed, not enforced.** The stamp records that a load succeeded. The beat holds no
   capability and does not read nftables.
-- **The URL is frozen into the host.** Every other heartbeat host here reads its URL at run time. Recreating this
-  monitor therefore needs a replace, and until it lands the new monitor, born paused, watches nothing (runbook
+- **The URL is frozen into the host**, as on the registry host, and unlike the hosts that read theirs at run time.
+  Recreating this monitor therefore needs a replace, and until it lands the new monitor, born paused, watches nothing (runbook
   "Recreating the monitor").
 - **No log shipper and no kernel marker yet.** The shared ingest token fails ADR-198 leg 3. `logtail_source.token` is not
   marked sensitive by the provider, and this repository's plan output is public (ADR-218, #8124). The marker is #13157,
   which must land before step 3 (#12867) gives the bastion a consumer.
-- **Step 3 starts from a live monitor, not from this merge.** #12867 requires the status read to say `paused=false
+- **Step 3 starts from a live monitor, not from this merge.** #12867 must require the status read to say `paused=false
   status=up` (D4) and `arming_pending` gone from the manifest (D5).
 - **Step 3 must revisit `grace`.** 21 minutes is acceptable only while nothing dials the bastion.
