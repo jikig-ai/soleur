@@ -11,7 +11,9 @@
 #   0 = PASS       (all origins healthy + edge 200 + zero incidents in-window)
 #   1 = FAIL       (any probe red — leave the tracker open, investigate)
 #   2 = NOT YET    (deploy anchor absent/unparseable, or the window has not elapsed
-#                   — the mirror of post-deploy-incident-soak.sh's anchor arm)
+#                   — the mirror of post-deploy-incident-soak.sh's anchor arm; or the
+#                   account is not the Soleur one, or the window opens before Load
+#                   Balancing was bought or before the pool existed, #12983)
 #   3 = TRANSIENT  (API/auth/parse failure — CANNOT ESTABLISH; retry next sweep)
 #
 # DEPLOY ANCHOR. The sweeper execs probes argv-free under `env -i`; the ONLY
@@ -25,9 +27,14 @@
 #   BETTERSTACK_API_TOKEN — the incident leg is REQUIRED (absent => TRANSIENT,
 #   never a silent skip of a finding leg).
 #
+# ACCOUNT. CF_ACCOUNT_ID must be the Soleur account: the two GitHub secrets hold
+# pre-move values until P5-GH-SECRET rotates them (#12983), and the old account's pools
+# would grade the wrong load balancer. The rotated CF_API_TOKEN is an account token with
+# `Load Balancing: Monitors and Pools: Read` and nothing else, never the infra token.
+#
 # RETIREMENT: retires when the #6027 tracker closes — nothing else consumes this
-# probe. Also RETIRED (NOT YET) while cf_load_balancing_enabled is false (#12931 LB
-# gate, below). `gh issue list --label follow-through` first; a closed-within-lookback
+# probe. Also NOT YET while cf_load_balancing_enabled is false (the LB gate below is a
+# revert guard since #12983 turned the flag on). `gh issue list --label follow-through` first; a closed-within-lookback
 # tracker still runs it.
 set -uo pipefail
 
@@ -75,13 +82,11 @@ _bearer_ok "${CF_API_TOKEN:-}" || transient "CF_API_TOKEN fails shape guard"
 # closed tracker on a read fault).
 _bearer_ok "${BETTERSTACK_API_TOKEN:-}" || transient "BETTERSTACK_API_TOKEN unset/bad shape — the incident leg cannot be established"
 
-# ── LB gate (#12931) ──────────────────────────────────────────────────────────
-# Since the Soleur-account move the GA pool, monitor and LB are count = 0
-# (cf_load_balancing_enabled defaults false) and Load Balancing is deferred on the
-# new account, so leg (a) would read pools that no longer exist and red the tracker
-# every sweep. While the committed switch is off this soak is RETIRED: NOT YET (2),
-# never PASS (the soak never completed) and never FAIL (nothing regressed). It sits
-# after the secret gates so an env -i run still exits TRANSIENT first, and before
+# ── LB gate (#12931, on since #12983) ─────────────────────────────────────────
+# While the committed cf_load_balancing_enabled default is anything but true, the GA
+# pool, monitor and LB are count = 0 and leg (a) would red the tracker every sweep. The
+# verdict is then NOT YET (2), never PASS (the soak never completed) and never FAIL
+# (nothing regressed). It sits after the secret gates so an env -i run still exits TRANSIENT first, and before
 # any network call. Same parser as cf-lb-overlay.yml's lb_enabled_gate job.
 _SOAK_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)" || transient "cannot resolve the repository root"
 _SOAK_VARS="${_SOAK_ROOT}/apps/web-platform/infra/variables.tf"
@@ -89,7 +94,16 @@ _SOAK_VARS="${_SOAK_ROOT}/apps/web-platform/infra/variables.tf"
 # shellcheck source=tests/scripts/lib/cf-lb-overlay-gate.sh
 source "${_SOAK_ROOT}/tests/scripts/lib/cf-lb-overlay-gate.sh" 2>/dev/null || transient "cannot source the LB gate lib"
 if ! cf_lb_gate_lb_enabled "$_SOAK_VARS" >/dev/null 2>&1; then
-  notyet "Load Balancing is gated off (cf_load_balancing_enabled defaults false, #12931) — the GA pool this soak reads does not exist; retired until Load Balancing returns"
+  notyet "Load Balancing is gated off (cf_load_balancing_enabled defaults false) — the GA pool this soak reads does not exist; NOT YET until the flag is re-landed"
+fi
+
+# ── Account pin and window floor (#12983) ─────────────────────────────────────
+# Both are literals on purpose: the secret is the value under test, so it cannot also be
+# the expectation. The floor is the day Load Balancing was bought on the Soleur account.
+SOLEUR_CF_ACCOUNT_ID="66d4f93f7397f196544e9fe84c3557c2"
+LB_BOUGHT_EPOCH=1795910400   # 2026-11-29T00:00:00Z
+if [[ "$CF_ACCOUNT_ID" != "$SOLEUR_CF_ACCOUNT_ID" ]]; then
+  notyet "CF_ACCOUNT_ID is not the Soleur account — the repository secrets still hold pre-move values (P5-GH-SECRET, #12983); no call made"
 fi
 
 # ── Deploy anchor ─────────────────────────────────────────────────────────────
@@ -102,7 +116,11 @@ if [[ -z "$DEPLOY_TS_EPOCH" ]]; then
   [[ -n "${earliest_epoch:-}" ]] || notyet "SOLEUR_FT_EARLIEST '${earliest}' is not a parseable ISO timestamp"
   DEPLOY_TS_EPOCH=$(( earliest_epoch - 604800 ))
 fi
-case "$DEPLOY_TS_EPOCH" in ''|*[!0-9]*) transient "DEPLOY_TS_EPOCH '${DEPLOY_TS_EPOCH}' not epoch digits" ;; esac
+# No leading zero (bash arithmetic would read octal) and at most 10 digits (no overflow).
+[[ "$DEPLOY_TS_EPOCH" =~ ^(0|[1-9][0-9]{0,9})$ ]] || transient "DEPLOY_TS_EPOCH '${DEPLOY_TS_EPOCH}' not epoch digits"
+if (( DEPLOY_TS_EPOCH < LB_BOUGHT_EPOCH )); then
+  notyet "soak window opens before Load Balancing was bought on the Soleur account (anchor ${DEPLOY_TS_EPOCH} < ${LB_BOUGHT_EPOCH}) — the tracker's earliest= predates the rebuild"
+fi
 END=$(( DEPLOY_TS_EPOCH + 604800 ))
 NOW=$(date -u +%s)
 if (( NOW < END )); then
@@ -129,8 +147,19 @@ cf_get() { # <url> -> body
 #     TRANSIENT, not FAIL: membership truth unreadable is CANNOT ESTABLISH — the
 #     same convention the empty-set case below already followed (a read failure
 #     retries next sweep rather than permanently reddening the tracker).
-POOL_ID=$(cf_get "${CF}/load_balancers/pools" | jq -r '.result[] | select(.name=="web-1") | .id') || POOL_ID=""
+POOL_ROW=$(cf_get "${CF}/load_balancers/pools" | jq -r '.result[] | select(.name=="web-1") | "\(.id) \(.created_on // "")"') || POOL_ROW=""
+POOL_ID="${POOL_ROW%% *}"
+POOL_CREATED="${POOL_ROW#* }"
 [[ "$POOL_ID" =~ ^[0-9a-f]+$ ]] || transient "web-1 pool id unresolvable or off-shape ('${POOL_ID}') — refusing to re-interpolate it"
+# The window must not open before the pool existed (CTO R4, #12983). Whether the new account's API
+# returns created_on is unverified, so an absent or off-shape value is CANNOT ESTABLISH.
+[[ "$POOL_CREATED" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?Z$ ]] \
+  || transient "web-1 pool created_on absent or off-shape ('${POOL_CREATED}')"
+POOL_CREATED_EPOCH="$(iso_epoch "${BASH_REMATCH[1]}Z" || true)"
+[[ "$POOL_CREATED_EPOCH" =~ ^[0-9]+$ ]] || transient "web-1 pool created_on '${POOL_CREATED}' does not parse"
+if (( POOL_CREATED_EPOCH > DEPLOY_TS_EPOCH )); then
+  notyet "pool ${POOL_ID} was created after the soak window opens (${POOL_CREATED} vs anchor ${DEPLOY_TS_EPOCH}) — the tracker's earliest= must be at least 7 days after the pool's creation"
+fi
 POOL_HEALTH=$(cf_get "${CF}/load_balancers/pools/${POOL_ID}/health") || transient "pool-health read failed"
 ORIGINS=$(printf '%s' "$POOL_HEALTH" | jq -r '[.result.pop_health[].origins[][]] | length' 2>/dev/null || true)
 case "$ORIGINS" in ''|*[!0-9]*) transient "pool-health payload unparseable" ;; esac

@@ -716,9 +716,13 @@ esac
 # Workflow wiring, by EXACT EQUALITY against the reviewed literals (#12931 review L1-L4: a
 # substring grep plus a `needs:` count let `|| true`, step- or job-level continue-on-error and an
 # `always()` arm all pass). lb_wiring_violations prints one line per violation; empty = wired.
-#   - lb_enabled_gate: if == the dispatch literal; no continue-on-error, env, needs, environment
-#     or secrets; exactly two steps (checkout, then the gate step); the gate step's run equals
-#     LB_GATE_RUN byte for byte, with no if/continue-on-error/env on either step.
+#   - KEY ALLOWLISTS, not denylists (CTO R3, #12983): a denylist was measured blind to
+#     defaults.run.shell, a workflow BASH_ENV and a checkout `with: ref:`. Workflow top level is exactly
+#     its 6 keys, workflow env exactly its 5 names, the gate job only if/runs-on/timeout-minutes/steps,
+#     its steps only {uses}, {name, run} and {name, run, env}.
+#   - lb_enabled_gate: if == the dispatch literal; exactly three steps (SHA-pinned checkout, the flag
+#     gate, the arm gate); each run equals its reviewed literal byte for byte; the arm gate's env is
+#     exactly {ARM: "${{ inputs.arm }}"}.
 #   - workflow env INFRA_DIR == apps/web-platform/infra (the file the gate reads).
 #   - every other job is an arm: if == "github.event_name == 'workflow_dispatch' &&
 #     inputs.arm == '<arm>'" for an arm in the dispatch options, each option exactly once (no
@@ -730,9 +734,15 @@ LB_GATE_RUN='set -euo pipefail
 source "${GITHUB_WORKSPACE}/tests/scripts/lib/cf-lb-overlay-gate.sh"
 cf_lb_gate_lb_enabled "${INFRA_DIR}/variables.tf"
 '
+# shellcheck disable=SC2016
+LB_ARM_RUN='set -euo pipefail
+# shellcheck source=tests/scripts/lib/cf-lb-overlay-gate.sh
+source "${GITHUB_WORKSPACE}/tests/scripts/lib/cf-lb-overlay-gate.sh"
+cf_lb_gate_arm_allowed "$ARM"
+'
 lb_wiring_violations() { # <workflow-file>; exit 0 even with violations, 3 if unparseable
-  LB_GATE_RUN="$LB_GATE_RUN" python3 - "$1" <<'PY'
-import os, sys
+  LB_GATE_RUN="$LB_GATE_RUN" LB_ARM_RUN="$LB_ARM_RUN" python3 - "$1" <<'PY'
+import os, re, sys
 try:
     import yaml
     wf = yaml.safe_load(open(sys.argv[1]))
@@ -746,29 +756,39 @@ try:
     arms = list(on["workflow_dispatch"]["inputs"]["arm"]["options"])
 except Exception:
     arms = []; v("no workflow_dispatch arm options")
-if (wf.get("env") or {}).get("INFRA_DIR") != "apps/web-platform/infra":
-    v(f"workflow env INFRA_DIR is {(wf.get('env') or {}).get('INFRA_DIR')!r}, not 'apps/web-platform/infra'")
+def keys(what, got, want):
+    got = {"on" if k is True else k for k in got} if isinstance(got, dict) else None
+    if got != want:
+        v(f"{what} keys are {sorted(got) if got is not None else got!r}, want {sorted(want)}")
+keys("workflow", wf, {"name", "on", "concurrency", "permissions", "env", "jobs"})
+env = wf.get("env") or {}
+keys("workflow env", env, {"TERRAFORM_VERSION", "TF_VAR_terraform_version", "INFRA_DIR", "REHEARSAL_DIR", "PROBE_LOG"})
+if env.get("INFRA_DIR") != "apps/web-platform/infra":
+    v(f"workflow env INFRA_DIR is {env.get('INFRA_DIR')!r}, not 'apps/web-platform/infra'")
 jobs = wf.get("jobs") or {}
 g = jobs.get("lb_enabled_gate")
 if not isinstance(g, dict):
     v("no lb_enabled_gate job")
     g = {}
+keys("lb_enabled_gate", g, {"if", "runs-on", "timeout-minutes", "steps"})
 if g.get("if") != DISPATCH:
     v(f"lb_enabled_gate if is {g.get('if')!r}")
-for k in ("continue-on-error", "env", "needs", "environment", "secrets", "strategy", "uses"):
-    if k in g:
-        v(f"lb_enabled_gate carries {k}")
+if g.get("runs-on") != "ubuntu-24.04":
+    v(f"lb_enabled_gate runs-on is {g.get('runs-on')!r}")
 steps = g.get("steps") or []
-if len(steps) != 2:
-    v(f"lb_enabled_gate has {len(steps)} steps, want 2 (checkout, gate)")
-for i, st in enumerate(steps):
-    for k in ("if", "continue-on-error", "env", "working-directory", "shell"):
-        if isinstance(st, dict) and k in st:
-            v(f"lb_enabled_gate step {i} carries {k}")
-if len(steps) >= 1 and not str((steps[0] or {}).get("uses", "")).startswith("actions/checkout@"):
-    v("lb_enabled_gate step 0 is not actions/checkout")
-if len(steps) >= 2 and (steps[1] or {}).get("run") != os.environ["LB_GATE_RUN"]:
-    v(f"lb_enabled_gate gate step run differs from the reviewed literal: {(steps[1] or {}).get('run')!r}")
+if len(steps) != 3:
+    v(f"lb_enabled_gate has {len(steps)} steps, want 3 (checkout, flag gate, arm gate)")
+for i, want in enumerate(({"uses"}, {"name", "run"}, {"name", "run", "env"})):
+    st = steps[i] if i < len(steps) and isinstance(steps[i], dict) else {}
+    keys(f"lb_enabled_gate step {i}", st, want)
+    if i == 0 and not re.fullmatch(r"actions/checkout@[0-9a-f]{40}", str(st.get("uses", ""))):
+        v("lb_enabled_gate step 0 is not a SHA-pinned actions/checkout")
+    if i == 1 and st.get("run") != os.environ["LB_GATE_RUN"]:
+        v(f"lb_enabled_gate gate step run differs from the reviewed literal: {st.get('run')!r}")
+    if i == 2 and st.get("run") != os.environ["LB_ARM_RUN"]:
+        v(f"lb_enabled_gate arm step run differs from the reviewed literal: {st.get('run')!r}")
+    if i == 2 and st.get("env") != {"ARM": "${{ inputs.arm }}"}:
+        v(f"lb_enabled_gate arm step env is {st.get('env')!r}")
 seen = []
 for name, j in jobs.items():
     if name == "lb_enabled_gate":
@@ -821,7 +841,7 @@ lb_mut_row "L2 step-level continue-on-error" \
   '      - name: Refuse while Load Balancing is gated off (cf_load_balancing_enabled)
 ' '      - name: Refuse while Load Balancing is gated off (cf_load_balancing_enabled)
         continue-on-error: true
-' "lb_enabled_gate step 1 carries continue-on-error"
+' "lb_enabled_gate step 1 keys are"
 lb_mut_row "L3 always() on an arm" \
   "    if: github.event_name == 'workflow_dispatch' && inputs.arm == 'ga-overlay'" \
   "    if: always() && github.event_name == 'workflow_dispatch' && inputs.arm == 'ga-overlay'" "job ga_overlay if is not an exact arm literal"
@@ -831,7 +851,7 @@ lb_mut_row "L4 job-level continue-on-error" \
 ' '  lb_enabled_gate:
     if: github.event_name == '"'workflow_dispatch'"'
     continue-on-error: true
-' "lb_enabled_gate carries continue-on-error"
+' "lb_enabled_gate keys are"
 lb_mut_row "L5 an arm drops needs" \
   "    if: github.event_name == 'workflow_dispatch' && inputs.arm == 'ga-pool-update'
     needs: lb_enabled_gate
@@ -844,8 +864,74 @@ lb_mut_row "L6 INFRA_DIR re-pointed" \
 lb_mut_row "L7 an arm OR-ed open" \
   "inputs.arm == 'staging-record'" \
   "inputs.arm == 'staging-record' || always()" "job staging_record if is not an exact arm literal"
+# The arm gate (#12983 Guard 2) and the key allowlists. STEP3 is the third step's exact text.
+# shellcheck disable=SC2016
+STEP3='      - name: Refuse arms the purchase does not cover
+        env:
+          ARM: ${{ inputs.arm }}
+        run: |
+          set -euo pipefail
+          # shellcheck source=tests/scripts/lib/cf-lb-overlay-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/cf-lb-overlay-gate.sh"
+          cf_lb_gate_arm_allowed "$ARM"
+'
+LB_JOB_HEAD="  lb_enabled_gate:
+    if: github.event_name == 'workflow_dispatch'
+"
+lb_mut_row "L8 the arm step deleted" "$STEP3" "" "lb_enabled_gate has 2 steps, want 3"
+# shellcheck disable=SC2016
+lb_mut_row "L9 masked arm call (|| true)" '          cf_lb_gate_arm_allowed "$ARM"' '          cf_lb_gate_arm_allowed "$ARM" || true' "arm step run differs"
+# shellcheck disable=SC2016
+lb_mut_row "L10 ARM set to a constant" '          ARM: ${{ inputs.arm }}
+        run: |
+          set -euo pipefail
+          # shellcheck source=tests/scripts/lib/cf-lb-overlay-gate.sh' '          ARM: ga-overlay
+        run: |
+          set -euo pipefail
+          # shellcheck source=tests/scripts/lib/cf-lb-overlay-gate.sh' "arm step env is"
+for lb_k in "if: false" "shell: 'true {0}'" "working-directory: /tmp" "continue-on-error: true"; do
+  lb_mut_row "L11 ${lb_k%%:*} on the arm step" '      - name: Refuse arms the purchase does not cover
+' "      - name: Refuse arms the purchase does not cover
+        ${lb_k}
+" "lb_enabled_gate step 2 keys are"
+done
+lb_mut_row "L12 workflow defaults.run.shell" '
+permissions:
+  contents: read
+' "
+defaults:
+  run:
+    shell: 'true {0}'
+
+permissions:
+  contents: read
+" "workflow keys are"
+lb_mut_row "L13 job defaults.run.shell" "$LB_JOB_HEAD" "${LB_JOB_HEAD}    defaults:
+      run:
+        shell: 'true {0}'
+" "lb_enabled_gate keys are"
+lb_mut_row "L14 workflow env BASH_ENV" '  INFRA_DIR: apps/web-platform/infra
+' '  INFRA_DIR: apps/web-platform/infra
+  BASH_ENV: /tmp/x
+' "workflow env keys are"
+lb_mut_row "L15 job env" "$LB_JOB_HEAD" "${LB_JOB_HEAD}    env:
+      BASH_ENV: /tmp/x
+" "lb_enabled_gate keys are"
+LB_CO="$(awk '/^  lb_enabled_gate:/{j=1} j && /uses: actions\/checkout@/{print; exit}' "$WF_LB")"
+LB_TO="    timeout-minutes: 5
+    steps:
+$LB_CO
+"
+lb_mut_row "L16 checkout with another ref" "$LB_TO" "${LB_TO}        with:
+          ref: some-branch
+" "lb_enabled_gate step 0 keys are"
+lb_mut_row "L17 checkout on a tag" "$LB_TO" "    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+" "not a SHA-pinned actions/checkout"
+lb_mut_row "L18 the flag gate call replaced by true" '          cf_lb_gate_lb_enabled "${INFRA_DIR}/variables.tf"' '          true' "gate step run differs"
 
 # anti-vacuity floor: the suite must have exercised a real battery, not a stubbed one.
-if [[ "$checks" -lt 157 ]]; then echo "FAIL: anti-vacuity — only $checks assertions ran"; fail=1; fi
+if [[ "$checks" -lt 305 ]]; then echo "FAIL: anti-vacuity — only $checks assertions ran"; fail=1; fi
 
 if [[ $fail -eq 0 ]]; then echo "ALL TESTS PASSED ($checks assertions)"; else echo "FAILURES PRESENT"; exit 1; fi

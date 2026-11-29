@@ -11,11 +11,14 @@
 # lb-staging/ root shares no state with prod, so reaching a prod address is a
 # structural impossibility; teardown is a whole-root destroy that cannot name one.
 #
-# THE SEVEN ARMS (exactly one runs per dispatch — each job's `if:` gates on inputs.arm):
+# THE SEVEN ARMS (exactly one runs per dispatch — each job's `if:` gates on inputs.arm).
+# The three staging arms are REFUSED by lb_enabled_gate since #12983: the purchase is 2 endpoints and the
+# GA pool uses both. They stay listed so a dispatch fails with that reason instead of an unknown option.
 #   staging-record    create the throwaway lb-staging.soleur.ai proxied A record
 #   staging-overlay   create monitor+pool+LB on lb-staging + continuity probe + verdict
 #   staging-teardown  whole-root destroy of the four staging addresses
-#   ga-overlay        create the GA LB trio on app.soleur.ai (parent root, reviewer env)
+#   ga-overlay        create the GA LB trio on app.soleur.ai (parent root, reviewer env), web-2 drained; also
+#                     the re-dispatch that finishes a partial apply (cf_lb_gate_ga)
 #   ga-monitor-fix    update the GA monitor to http/:80 — the https create shape
 #                     probes a port nothing listens on and reports every origin down
 #   ga-monitor-https  move the GA monitor to https/:443, Host app.soleur.ai, certificate validated (ADR-321 R7, #10479):
@@ -26,11 +29,11 @@
 #                     weight 1 (the 0→1 flip, or a no-op re-proof against live {1,1}) and
 #                     runs the §(c) gate chain fail-closed BEFORE plan
 #
-# LB GATE (#12931). Every arm `needs: lb_enabled_gate`, which refuses with ::error:: —
-# before any credential, terraform or Cloudflare call — while cf_load_balancing_enabled
-# defaults to false in apps/web-platform/infra/variables.tf (cf_lb_gate_lb_enabled in
-# tests/scripts/lib/cf-lb-overlay-gate.sh). Since the Soleur-account move the GA addresses
-# are count = 0 and Load Balancing is deferred on that account.
+# LB GATE (#12931, #12983). Every arm `needs: lb_enabled_gate`, which refuses with ::error:: —
+# before any credential, terraform or Cloudflare call — when cf_load_balancing_enabled
+# defaults to anything but true in apps/web-platform/infra/variables.tf (a revert guard since
+# Load Balancing was bought, cf_lb_gate_lb_enabled), or when the arm is one the purchase does
+# not cover (cf_lb_gate_arm_allowed). Both live in tests/scripts/lib/cf-lb-overlay-gate.sh.
 #
 # Authorization model: per-command operator go-ahead at dispatch (the epic's fresh
 # named authorization), plus per-arm confirm literals (typo-guards, NOT the
@@ -91,8 +94,8 @@ env:
   PROBE_LOG: /tmp/lb-staging-continuity.log
 
 jobs:
-  # LB GATE (#12931): runs first on every dispatch and refuses while Load Balancing is gated
-  # off. No secrets, no environment, no terraform: the refusal costs nothing and needs no
+  # LB GATE (#12931, #12983): runs first on every dispatch; refuses while Load Balancing is gated
+  # off and refuses the staging arms. No secrets, no environment, no terraform: the refusal costs nothing and needs no
   # approval, and a refused dispatch never reaches an arm's environment gate.
   lb_enabled_gate:
     if: github.event_name == 'workflow_dispatch'
@@ -106,6 +109,14 @@ jobs:
           # shellcheck source=tests/scripts/lib/cf-lb-overlay-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/cf-lb-overlay-gate.sh"
           cf_lb_gate_lb_enabled "${INFRA_DIR}/variables.tf"
+      - name: Refuse arms the purchase does not cover
+        env:
+          ARM: ${{ inputs.arm }}
+        run: |
+          set -euo pipefail
+          # shellcheck source=tests/scripts/lib/cf-lb-overlay-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/cf-lb-overlay-gate.sh"
+          cf_lb_gate_arm_allowed "$ARM"
 
   # Staging arms after #10479 get HTTP 526 on lb-staging.soleur.ai: see "EDGE TLS FOR THIS HOST" in apps/web-platform/infra/lb-staging/main.tf.
   staging_record:
@@ -527,8 +538,8 @@ jobs:
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
           set +e
           ssh-keygen -t ed25519 -f /tmp/ci_ssh_key -N "" -q  # hcloud_ssh_key default file() never consumed by these targets
-          # The web-2 weight variable defaults to 1 (live). A fresh GA3 create must stay the drained
-          # two-member shape cf_lb_gate_ga pins, so it passes an EXPLICIT 0 (lb-weight-gate.test.sh C.4-F8).
+          # A fresh GA3 create must stay the drained two-member shape cf_lb_gate_ga pins, so it passes an
+          # EXPLICIT 0: the variable defaults to 0 today and to 1 after a serve (lb-weight-gate.test.sh C.4-F8).
           doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform plan -no-color -input=false -out=tfplan \
               -var="ssh_key_path=/tmp/ci_ssh_key.pub" \
@@ -735,8 +746,9 @@ jobs:
     # fails closed at both ends: BEFORE the plan, both pool origins must read healthy under the current probe (so a
     # red result afterwards is attributable to the switch, and a pool already down is not made to look like a
     # TLS failure); AFTER the apply, BOTH origins must read healthy under the https probe within ~5 min or the job
-    # fails red. Rollback: a revert PR, then the `ga-monitor-fix` arm (http/:80). Traffic is never at risk: both
-    # origins serve (web-2 is weight 1) and the B1 fallback serves web-1 even if every origin reads down.
+    # fails red. Rollback: a revert PR, then the `ga-monitor-fix` arm (http/:80). web-1 serves
+    # throughout (web-2 is drained); with every origin read down the B1 fallback is the same pool, and what
+    # Cloudflare does there with a weight-0 origin is not documented.
     environment: web-platform-infra-apply
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -913,7 +925,7 @@ jobs:
     # The cap must not cut the continuity check off after the weight is applied.
     timeout-minutes: 35
     # REVIEWER-GATED like ga-overlay. mode=drain lands the drained shape (web-2 at
-    # weight 0, health-monitored; an explicit -var, the variable's default is 1).
+    # weight 0, health-monitored; an explicit -var, so it holds whatever the default says).
     # mode=serve grades web-2 at weight 1 (the 0→1 flip, or a no-op re-proof against live)
     # and runs the §(c) gate chain (lb-weight-gate-with-marker.sh) fail-closed
     # BEFORE plan, so an unauthorized flip never reaches a grader. Right after it, the
@@ -955,8 +967,8 @@ jobs:
           [[ -n "${REASON_RAW//[[:space:]]/}" ]] || { echo "::error::reason is required."; exit 1; }
           echo "- Reason: ${REASON_RAW} (arm=ga-pool-update, mode=${MODE_RAW}, run ${GITHUB_RUN_ID})" >> "$GITHUB_STEP_SUMMARY"
           echo "POOL_UPDATE_MODE=${MODE_RAW}" >> "$GITHUB_ENV"
-          # web-2's LB weight for THIS dispatch: 1 only for mode=serve, else 0 (an explicit pass;
-          # the variable's default is 1). One number feeds both the gate (SOLEUR_WEB2_SERVING_WEIGHT) and the plan
+          # web-2's LB weight for THIS dispatch: 1 only for mode=serve, else 0 (an explicit pass,
+          # never the variable's default). One number feeds both the gate (SOLEUR_WEB2_SERVING_WEIGHT) and the plan
           # (-var), so the gate always evaluates exactly the weight that is planned. Serve still
           # cannot plan before the gate-chain step below passes (it is an earlier, fail-closed step).
           if [[ "$MODE_RAW" == "serve" ]]; then WEB2_LB_WEIGHT=1; else WEB2_LB_WEIGHT=0; fi
