@@ -802,7 +802,8 @@ on their `_PREV` keys.
    go.
 
    **Then re-mint the Origin CA certificate from the new zone**, before the release redeploy, with
-   `CF_API_TOKEN_ORIGIN_CA` re-scoped to the new zone. prd still holds a valid pair, so the plan needs
+   `CF_API_TOKEN_ORIGIN_CA` on the account-owned replacement token for the new zone (the old login's token could not be
+   re-scoped: its login is not a member of the new account, #12931 comment 7247665496). prd still holds a valid pair, so the plan needs
    `-f replace=true` (without it the plan refuses `already_minted_not_expiring`):
    `gh workflow run mint-origin-ca-cert.yml --ref main -f mode=plan -f replace=true`, then `Operator-authorizes:` the
    deliberate-rotation apply in `origin-tls-mint.md` §3.
@@ -837,17 +838,17 @@ on their `_PREV` keys.
    ```
 
    Expected: the log lists only #12931 commits (anything else is a merge-freeze exception the owner must review), and
-   the latest drift plan of the web-platform root shows only the migration remainder plus one
-   `cloudflare_ruleset.cache_shared_binaries` create. The owner then reviews both outputs and comments on #12931;
+   the latest drift plan of the web-platform root shows only the migration remainder, read from the full plan on the
+   #10835 comment (the drift email truncates it). It carries no `cloudflare_ruleset.cache_shared_binaries` action: run
+   46215948868 created it on 2026-11-29 (CTO ruling 2026-11-29). Any action on it is a stop. The owner then reviews both outputs and comments on #12931;
    `Agent:` reads that comment (`gh issue view 12931 --comments`) before the dispatch. `Operator-authorizes:`
 
    ```bash
    gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=manual-rerun -f reason='#12931 reopen'
    ```
 
-   The predicate has been true since the tunnel apply. Expected: green end to end, and the plan in its log carries exactly one
-   `cloudflare_ruleset.cache_shared_binaries` create (the routine apply's existing `-target`, created now that the
-   containers purge with the new token, CTO ruling D3). The `scheduled-terraform-drift.yml` red clears on its next
+   The predicate has been true since the tunnel apply. Expected: green end to end, and the plan in its log carries no
+   `cloudflare_ruleset.cache_shared_binaries` action (it already exists, CTO ruling 2026-11-29). The `scheduled-terraform-drift.yml` red clears on its next
    run.
 7. Before 2026-12-26, record on #12931 that the `api.soleur.ai` `_acme-challenge` renewal works from the new zone.
 

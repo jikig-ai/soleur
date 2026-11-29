@@ -135,7 +135,7 @@ value was printed. Ids here are non-secret 8-character prefixes.
 | `5993721f` | soleur-analytics-read-p90 | `CF_API_TOKEN_ANALYTICS_READ` in `soleur/prd_terraform` | `analytics-health 1` -> `unverified - api-error` | Re-mint (owner mint). |
 | `86aa993e` | soleur-pagerules-read | `CF_API_TOKEN_PAGERULES_READ` in `soleur/prd_terraform` | `pagerules-ssl` -> `unverified - token-lacks-scope` (reads as unknown, not as "no page rules") | Re-mint, then the post-swap fate read (`P5-PAGERULES-FATE`). |
 | `9e4ce00e` | soleur-purge-shared-tokens | `CF_API_TOKEN_PURGE_PREV` in `soleur/prd_terraform` | Not read in this slice. The 0b `CF_API_TOKEN_PURGE` replaced it; the running containers still hold it until the release redeploy. | Revoke at migration runbook Phase 3 step 5 (section 8). |
-| `34acd675` | soleur-origin-ca | `CF_API_TOKEN_ORIGIN_CA` in `soleur-infra-privileged/prd` (verify `status=active expires=none`) | Scope unread. `GET /certificates?zone_id=` answers `success=true count=0` for the new zone, the old zone and an all-zero zone id, so it is not a scope instrument. | Re-scope at migration runbook Phase 3 step 4 (#12958). |
+| `34acd675` | soleur-origin-ca | `CF_API_TOKEN_ORIGIN_CA_PREV` in `soleur-infra-privileged/prd` (user token, `status=active expires=none`, read 2026-11-29) | `GET /zones/<new zone>` is refused (9109) and `GET /certificates/<id>` is refused (1101) for the old and the new certificate; the certificate list is not a scope instrument. | Superseded 2026-11-28 by the account-owned `433ca7e7` (expires 2027-02-20), not re-scoped (#12931 comment 7247665496). Revoke with the migration runbook's Revoke recipe, signed in as the old-account-owner login, then delete the key (section 9). |
 | `bb4a334a` | soleur-workspaces-luks-header-r2 | `CF_API_TOKEN_R2` in `soleur-infra-privileged/prd` (a user token, `status=active expires=none`) | Not applicable: R2 stays on the old account (ADR-329). | Keep. |
 
 Holder search scope: a names-only census of all nine Doppler projects the agent's identity lists. `CF_API_TOKEN*` names
@@ -595,8 +595,12 @@ blocks that redeploy. The hold is the last line of section 6. After it, a PR rem
 
 ## 9. Origin CA and R2
 
-- **Origin CA** (`34acd675`): held in `soleur-infra-privileged/prd` as `CF_API_TOKEN_ORIGIN_CA`. Its re-scope to the
-  new zone is migration runbook Phase 3 step 4, owned by #12958 (CTO F7). Nothing here touches it.
+- **Origin CA** (`34acd675`): superseded on 2026-11-28 by the account-owned `433ca7e7`, which `CF_API_TOKEN_ORIGIN_CA` in
+  `soleur-infra-privileged/prd` now holds. The old value is staged as `CF_API_TOKEN_ORIGIN_CA_PREV`. `Operator-authorizes:`
+  revoke it with the migration runbook's `## Revoke recipe` (`-p soleur-infra-privileged -c prd`), signed in as the
+  old-account-owner login, after a same-sitting `CF_API_TOKEN*` verify-id census across the Doppler projects (the recipe's
+  step 1 inventory does not cover this project; CTO ruling 2026-11-29). `p5-revoke.js` does not manage this key. Never
+  delete the key before the read-back says `success=false`.
 - **R2** (`bb4a334a`): held in `soleur-infra-privileged/prd` as `CF_API_TOKEN_R2`. It stays: the old account keeps R2
   (ADR-329).
 
