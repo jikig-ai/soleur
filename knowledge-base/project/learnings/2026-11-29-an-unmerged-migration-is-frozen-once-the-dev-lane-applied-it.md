@@ -31,8 +31,8 @@ the frozen header is corrected in the ADR, not in place.
 - Before a fix round edits a migration, read the ledger side: `gh pr checks` for the tenant-integration job, and the blob
   recorded for that name. If it ran, the up file is not a fix target.
 - A test that replaces the audit sink with a stub proves what the decision emits, not what the real validator keeps. One line
-  in the shared refusal helper (`expect(safeVendFields(a)).toEqual(...)`) ties the two, and it found no defect only because it
-  was added: five edits to the closed sets passed the whole suite before it.
+  in the shared refusal helper (`expect(safeVendFields(a)).toEqual(...)`) ties the two. Before it,
+  five edits that shrank the closed sets passed the whole suite.
 - A schema parse reads inherited properties and a canonical serializer reads own ones. When a hash covers the serializer's text
   and the check covers the parser's view, compare the two texts before hashing.
 
