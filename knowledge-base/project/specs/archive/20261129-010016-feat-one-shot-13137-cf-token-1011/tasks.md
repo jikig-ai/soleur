@@ -41,4 +41,4 @@ The plan is the contract; each task points at its phase. Write the failing rows 
 - [x] 5.2 `scripts/lib/test-affected-paths.sh` and the kb-consumers baseline row
 - [x] 5.3 `S/decision-challenges.md` rows; `infra-security.md` sentence
 - [x] 5.4 Full test sweep and the sha sweep (AC1 to AC7)
-- [ ] 5.5 At ship: the #13085 comment before merge; PR body per AC8
+- [x] 5.5 At ship: the #13085 comment before merge; PR body per AC8
