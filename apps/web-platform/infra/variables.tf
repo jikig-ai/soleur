@@ -191,8 +191,8 @@ variable "web_hosts" {
   # Resize to a serving shape at the GA flip only if web-2's OWN metrics warrant (a
   # server_type change is a reboot-forcing in-place update — reboot_updates guard). It reuses
   # the freed 10.0.1.11 address. web-2 was OUT-OF-BAND (serving-weight 0, ADR-143 D2) until the
-  # 2026-11-08 serve flip (#12167): it now serves from the GA LB pool at weight 1 (web2_lb_weight
-  # below, default 1 = live). The dns.tf app record stays web-1-only and the single tunnel connector
+  # 2026-11-08 serve flip (#12167) and drained again when the pool left the configuration (#12931): a
+  # fresh GA LB pool holds it at weight 0 (web2_lb_weight below, default 0). The dns.tf app record stays web-1-only and the single tunnel connector
   # stays web-1-gated (the flip changed the pool weight, nothing else). A request to web-2
   # pre-flip hit the empty /workspaces (the sole copy is web-1's volume) = workspace-gone.
   # Keys are IMMUTABLE (moved-block for_each; never rename web-1 — 29 refs / 6 files, ADR-143 D4).
@@ -537,23 +537,22 @@ variable "cf_r2_account_id" {
   }
 }
 
-# Plan-tier gates (#12931). The new zone runs on the Free plan and the Soleur account has
-# no Load Balancing subscription; both are operator money decisions recorded in
+# Plan-tier gates (#12931). The new zone runs on the Free plan; that and the other plan-tier choices
+# are operator money decisions recorded in
 # knowledge-base/project/specs/archive/20261120-013510-feat-one-shot-12931-cf-account-migration/decision-challenges.md.
+# Load Balancing was bought on 2026-11-29 (#12983, ADR-329 addendum), so its gate below is on.
 #
-# LOCKED OFF (CTO ruling D9). Every root job runs `doppler run --name-transformer tf-var`, so a
+# STILL LOCKED OFF (CTO ruling D9): cf_zone_plan_pro and cf_zone_dnssec_enabled. Every root job runs `doppler run --name-transformer tf-var`, so a
 # stray Doppler key (CF_LOAD_BALANCING_ENABLED=true, ...) would otherwise override the committed
-# default on the next routine apply with no reviewed change. Each gate below carries a
-# validation that refuses `true`: turning one on is a reviewed PR that deletes its validation.
+# default on the next routine apply with no reviewed change. Those two each carry a validation that
+# refuses `true`: turning one on is a reviewed PR that deletes its validation. The Load Balancing gate
+# carries none (CTO F4, #12983): no unattended path applies an LB address, so an override that planned
+# it away would be refused at the dispatch graders. Never revert it to false while an LB address is in
+# state: every cf-lb-overlay.yml arm, drain included, refuses while it is off.
 variable "cf_load_balancing_enabled" {
-  description = "Create the app.soleur.ai load balancer, pool, monitor and health notification (cloudflare-lb.tf). Needs a Load Balancing subscription on cf_account_id. Off since #12931: app.soleur.ai serves from the proxied A record. Purchase decision: #12983."
+  description = "Create the app.soleur.ai load balancer, pool, monitor and health notification (cloudflare-lb.tf). Needs a Load Balancing subscription on cf_account_id (bought 2026-11-29, 2 endpoints, #12983). Applied only by cf-lb-overlay.yml dispatches; until ga-overlay has run, app.soleur.ai serves from the proxied A record."
   type        = bool
-  default     = false
-
-  validation {
-    condition     = var.cf_load_balancing_enabled == false
-    error_message = "cf_load_balancing_enabled is locked off (#12931, decision #12983). Turning it on is a reviewed PR that deletes this validation; a Doppler TF_VAR cannot."
-  }
+  default     = true
 }
 
 variable "cf_zone_plan_pro" {
@@ -641,26 +640,23 @@ variable "terraform_version" {
   default     = ""
 }
 
-# web-2's serving weight in the GA LB pool (cloudflare-lb.tf, ADR-068 §(c)). DEFAULT 1 = the live
-# serving shape since the 2026-11-08 serve flip (#12167, #12363): every plan that does not name this
-# variable (routine apply, scheduled drift plan, laptop plan) plans web-2 at weight 1, which equals
-# live, so those plans are clean. A drain is an explicit act: cf-lb-overlay `ga-pool-update mode=drain`
-# passes `-var=web2_lb_weight=0`, and `ga-overlay` passes the same 0 so a FRESH GA3 create stays the
-# drained shape (its grader is create-only, so it cannot drain a live pool). The gated 0-to-1 act is
-# `ga-pool-update mode=serve` (1 solely there, after its fail-closed §(c) gate-chain step passed).
-# lb-weight-gate.test.sh C.4 pins the feeder census, the ordering and the default. The structural
-# "only the serve arm can set weight 1" guarantee that held while the default was 0 is vacuous while
-# live is 1 and is gone at the first drain: after an intentional drain, any later full-root plan or
-# apply that omits the variable restores weight 1 outside the gate chain (as does a pool re-create), so
-# a drain is not durable until this default is changed back.
+# web-2's serving weight in the GA LB pool (cloudflare-lb.tf, ADR-068 §(c)). DEFAULT 0 = drained, by the
+# rule "the Terraform default follows live" (ADR-068 addendum 2026-11-29, #12983): the pool on the Soleur
+# account is created drained, so a plan that does not name this variable (scheduled drift plan, laptop
+# plan, pool re-create) holds web-2 at weight 0 and cannot put it in service. Both dispatch feeders still
+# pass an explicit value: `ga-overlay` and `ga-pool-update mode=drain` pass `-var=web2_lb_weight=0`, and
+# the gated 0-to-1 act is `ga-pool-update mode=serve` (1 solely there, after its fail-closed §(c)
+# gate-chain step passed). lb-weight-gate.test.sh C.4 pins the feeder census, the ordering and the default.
+# A serve ENDS with a PR that sets this default to 1. Until that PR lands, the drift plan proposes 1 -> 0,
+# which fails safe (it drains). After it lands, a drain is durable only once the default is back to 0, and
+# an untargeted apply that CREATES or REPLACES hcloud_server.web["web-2"] (or the pool) must pass
+# `-var=web2_lb_weight=0`: at default 1 an empty replacement host would enter the pool serving.
 # Never set this in Doppler / tfvars: a TF_VAR_ route would bypass the gate chain. Only 0 and 1 are
-# admitted. An untargeted apply that CREATES or REPLACES hcloud_server.web["web-2"] (or the pool) MUST
-# pass `-var=web2_lb_weight=0`: at the default an empty replacement host would enter the pool at weight 1
-# before the serve gate chain runs.
+# admitted.
 variable "web2_lb_weight" {
-  description = "web-2 origin weight in the GA LB pool (0 = drained, 1 = serving). Default 1 = the live serving shape after the #12167 serve flip; drain is explicit via cf-lb-overlay ga-pool-update mode=drain (passes 0); ga-overlay passes 0 for a fresh create only. Do not set via Doppler or tfvars."
+  description = "web-2 origin weight in the GA LB pool (0 = drained, 1 = serving). Default 0 = drained, the shape a fresh create lands (#12983); serving is cf-lb-overlay ga-pool-update mode=serve only, and ends with a PR that sets this default to 1. Do not set via Doppler or tfvars."
   type        = number
-  default     = 1
+  default     = 0
 
   validation {
     condition     = var.web2_lb_weight == 0 || var.web2_lb_weight == 1

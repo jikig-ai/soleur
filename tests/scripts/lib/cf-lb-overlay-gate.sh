@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# cf-lb-overlay-gate.sh — plan grader for cf-lb-overlay.yml's six arms (#11181 F3,
+# cf-lb-overlay-gate.sh — plan grader for cf-lb-overlay.yml's seven arms (#11181 F3,
 # #6027 continuation PR #11766).
 # Sourced, never executed directly. One function per arm; each reads the SAVED plan
 # JSON (terraform show -json tfplan) and asserts the change set is EXACTLY what the
@@ -9,19 +9,21 @@
 # derivation in test-plan-gate-preamble.sh scans `*gate*.sh` for it).
 #
 # Allow-sets (exact addresses — the staging root holds nothing else; the GA sets
-# live in the parent root):
+# live in the parent root and are counted, so every GA address carries [0]: the parity
+# rows in test-cf-lb-overlay-gate.sh derive that from cloudflare-lb.tf):
 #   RECORD    = cloudflare_record.lb_staging
 #   LB3       = cloudflare_load_balancer_monitor.lb_staging,
 #               cloudflare_load_balancer_pool.lb_staging,
 #               cloudflare_load_balancer.lb_staging
-#   GA3       = cloudflare_load_balancer_monitor.web,
-#               cloudflare_load_balancer_pool.web_1,
-#               cloudflare_load_balancer.app   (parent root, ga-overlay arm, create-only)
-#   UPDATE    = cloudflare_load_balancer_monitor.web   (ga-monitor-fix, update-only)
-#               cloudflare_load_balancer_monitor.web   (ga-monitor-https, update-only, ADR-321 R7)
-#   POOL-UPD  = cloudflare_load_balancer_pool.web_1 +
-#               cloudflare_load_balancer.app           (update-only)
-#               + cloudflare_notification_policy.web_lb_health (create|update —
+#   GA3       = cloudflare_load_balancer_monitor.web[0],
+#               cloudflare_load_balancer_pool.web_1[0],
+#               cloudflare_load_balancer.app[0]   (parent root, ga-overlay arm, creates; the pool also
+#               as a plain update beside an LB create)
+#   UPDATE    = cloudflare_load_balancer_monitor.web[0]   (ga-monitor-fix, update-only)
+#               cloudflare_load_balancer_monitor.web[0]   (ga-monitor-https, update-only, ADR-321 R7)
+#   POOL-UPD  = cloudflare_load_balancer_pool.web_1[0] +
+#               cloudflare_load_balancer.app[0]           (update-only)
+#               + cloudflare_notification_policy.web_lb_health[0] (create|update —
 #               a NEW resource on first dispatch, OPERATOR_APPLIED_EXCLUSIONS-listed,
 #               so the ga-pool-update arm is its only apply path)
 #
@@ -45,18 +47,14 @@ if ! declare -F plan_gate_assert_readable >/dev/null 2>&1; then
   unset _CFLB_DIR
 fi
 
-# LB-ENABLED GATE (#12931, the Cloudflare account migration). cloudflare-lb.tf counts the
-# four GA addresses (monitor, pool, notification policy, load balancer) on
-# var.cf_load_balancing_enabled, default false since the move to the Soleur account: Load
-# Balancing is deferred there (no subscription bought, COO) and app.soleur.ai serves from
-# the proxied A record. Every arm of cf-lb-overlay.yml creates, updates, grades or tears down an LB, so
-# while the switch is off each one would plan against addresses that do not exist (count =
-# 0), or create a staging LB on an account where Load Balancing is deferred.
+# LB-ENABLED GATE (#12931, on since #12983). cloudflare-lb.tf counts the four GA addresses (monitor, pool,
+# notification policy, load balancer) on var.cf_load_balancing_enabled, true since Load Balancing was bought on the
+# Soleur account. This gate is now a guard against a REVERT: with the flag false the addresses are count = 0, so an
+# arm would plan against nothing, or plan to destroy a live LB. Never revert the flag while an LB address is in
+# state: every arm stops here, the drain included. Re-land it instead. To take the LB out of service without a code
+# change, disable it in Cloudflare (the proxied A record then serves).
 #
-# The signal is the COMMITTED default in variables.tf, because turning Load Balancing back
-# on is a reviewed code change (the default, the CF_API_TOKEN LB scopes, and the GA
-# allow-sets above, which still name the un-indexed addresses: with count the plan JSON
-# says cloudflare_load_balancer.app[0]). A Doppler TF_VAR cannot unlock this gate: a false
+# The signal is the COMMITTED default in variables.tf: a Doppler TF_VAR cannot unlock this gate, because a false
 # default refuses whatever Doppler holds. Anything but a literal `true` refuses.
 cf_lb_gate_lb_enabled() {
   local vars_tf="$1" val
@@ -82,10 +80,30 @@ cf_lb_gate_lb_enabled() {
       echo "cf-lb-overlay LB gate: cf_load_balancing_enabled defaults to true in ${vars_tf}; the arm may proceed."
       return 0 ;;
     false)
-      echo "::error::cf-lb-overlay LB gate: Load Balancing is gated off (cf_load_balancing_enabled defaults to false in ${vars_tf}, #12931). Every arm refuses while it is off: the GA LB addresses are count = 0 and Load Balancing is deferred on the Soleur account. To turn it on (decision #12983), land a reviewed PR that deletes the variable's lock-off validation, sets the default to true, widens CF_API_TOKEN with the Load Balancing scopes, and moves the GA allow-sets in tests/scripts/lib/cf-lb-overlay-gate.sh to the indexed [0] addresses. NOTHING planned or applied."
+      echo "::error::cf-lb-overlay LB gate: Load Balancing is gated off (cf_load_balancing_enabled defaults to false in ${vars_tf}). Every arm refuses while it is off, drain included: the GA LB addresses are count = 0, so a plan would hold no LB or destroy a live one. Never revert the flag while an LB address is in state. Re-land it (#12983); to stop traffic through the LB meanwhile, disable it in Cloudflare. NOTHING planned or applied."
       return 1 ;;
     *)
       echo "::error::cf-lb-overlay LB gate: no literal true/false default for cf_load_balancing_enabled in ${vars_tf} (got '${val}'). Refusing. NOTHING planned or applied."
+      return 1 ;;
+  esac
+}
+
+# ARM ALLOW-LIST (#12983, CTO F2). The purchase is Basic Load Balancing with 2 endpoints, both used by the GA pool.
+# The staging pool is a third endpoint, and the lb-staging state may still hold entries of the pre-move zone and
+# account, so all three staging arms refuse, teardown included. A new dispatch option refuses until it is added here
+# on purpose. Called by lb_enabled_gate, which every arm needs, so a refused arm reaches no credential, environment
+# or Terraform call.
+cf_lb_gate_arm_allowed() {
+  local arm="${1:-}"
+  case "$arm" in
+    ga-overlay | ga-monitor-fix | ga-monitor-https | ga-pool-update)
+      echo "cf-lb-overlay arm gate: ${arm} may run."
+      return 0 ;;
+    staging-record | staging-overlay | staging-teardown)
+      echo "::error::cf-lb-overlay arm gate: ${arm} refuses: the purchase is 2 endpoints and the GA pool uses both (a staging pool is a third), and the lb-staging state may hold entries of the old zone. Buying an endpoint or retiring that root is a separate decision; see #12983. NOTHING planned or applied."
+      return 1 ;;
+    *)
+      echo "::error::cf-lb-overlay arm gate: $(printf '%q' "$arm") is not an arm this gate knows. NOTHING planned or applied."
       return 1 ;;
   esac
 }
@@ -178,86 +196,109 @@ cf_lb_gate_teardown() {
   echo "cf-lb-overlay gate[staging-teardown]: deletes confined to the staging allow-set — pass"
 }
 
-# ga-overlay (PARENT root): changes ⊆ creates of GA3. Identity pins carry the same
-# weight as the staging pins: the LB must name app.soleur.ai and stay enabled+proxied,
-# and the pool's origins must resolve to declared web hosts' addresses (read off the
-# no-op server entries -target transitivity pulls into the plan — absent/unreadable
-# → refuse). The origins set widened to {web-1, web-2} when the drained member landed
-# (2026-11-01): the pin is still the plan-resolved IP set, never a literal — AND the
-# drained {1,0} shape itself: >=1 origin at each resolved IP, every web-1-IP origin
-# at weight 1, every web-2-IP origin at weight 0, none enabled=false (a create that
-# lands web-2 hot bypasses the serve-window gate chain).
+# The reviewed monitor shape (ADR-321 R7), shared by ga-monitor-https (an update) and ga-overlay (a create, or the
+# no-op a partial apply left): one projection, one literal, so the two arms cannot drift apart.
+_CF_LB_MON_PROJ='{type: (.type // ""), port: (.port // 0), path: (.path // ""), expected_codes: (.expected_codes // ""), allow_insecure: (.allow_insecure // false), header: ((.header // []) | map({header: .header, values: (.values // [])}))}'
+_CF_LB_MON_HTTPS='{"type":"https","port":443,"path":"/health","expected_codes":"200","allow_insecure":false,"header":[{"header":"Host","values":["app.soleur.ai"]}]}'
+
+# ga-overlay (PARENT root): the plan must leave behind the reviewed shape and nothing else (Guard 3, #12983).
+#   CHANGE SET  creates of GA3, plus ONE exception: a plain update of the pool beside an LB create. That is the
+#               partial-apply re-dispatch after web-2 came back on a new address: the pool landed earlier, the LB
+#               never did, so no traffic can reach it yet and refusing would strand the half-created overlay. A pool
+#               update on a pool an LB already serves is ga-pool-update's job.
+#   ONE ENTRY   exactly one monitor, one pool and one LB in the whole plan, each at [0] and plain (no state move,
+#               import or deposed marker). The LB must be a create; the monitor a create or a plain no-op; the pool
+#               either of those or the update above. A second pool of any kind is a third billed endpoint.
+#   AFTER-STATE the pool is graded by ONE rule set whichever verb carries it, so a no-op pool that drifted hot is
+#               refused exactly like a hot create: 2 origins, name-to-IP bound to the plan-resolved server addresses
+#               (no-op hcloud_server entries that -target transitivity pulls in, never a literal), weights exactly
+#               {web-1:1, web-2:0} as numbers, nothing disabled.
+#   WIRING      pool -> monitor and LB -> pool (default and fallback), each reference either unknown because its
+#               target is a create in this plan, or equal to the target's existing id. A literal id while the target
+#               is still being created is a foreign id by construction. country/pop/region pools and rules must be
+#               empty: each routes around the one graded pool.
+# Values are read with has()/== on the raw value, never `//` on a boolean (it turns false into the default).
 cf_lb_gate_ga() {
-  local plan_json="$1"
+  local plan_json="$1" out
   plan_gate_assert_readable "cf_lb_gate_ga" "$plan_json" || return 1
   plan_gate_assert_classifiable "cf_lb_gate_ga" "$plan_json" || return 1
-  local bad offenders lb_name lb_enabled lb_proxied web1_ip web2_ip bad_origins ga_creates
-  bad=$(jq -r "${_CF_LB_CHANGES} | map(select(.change.actions != [\"create\"] or (.address | IN(\"cloudflare_load_balancer_monitor.web\",\"cloudflare_load_balancer_pool.web_1\",\"cloudflare_load_balancer.app\") | not))) | length" "$plan_json")
-  offenders=$(jq -r "${_CF_LB_CHANGES} | map(select(.change.actions != [\"create\"] or (.address | IN(\"cloudflare_load_balancer_monitor.web\",\"cloudflare_load_balancer_pool.web_1\",\"cloudflare_load_balancer.app\") | not)) | .address) | join(\", \")" "$plan_json")
-  ga_creates=$(jq -r "${_CF_LB_CHANGES} | map(select(.change.actions == [\"create\"] and (.address | IN(\"cloudflare_load_balancer_monitor.web\",\"cloudflare_load_balancer_pool.web_1\",\"cloudflare_load_balancer.app\")))) | length" "$plan_json")
-  lb_name=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer.app") | .change.after.name // ""] | .[0] // ""' "$plan_json")
-  lb_enabled=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer.app") | (.change.after | if has("enabled") then .enabled else true end)] | .[0]' "$plan_json")
-  lb_proxied=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer.app") | (.change.after | if has("proxied") then .proxied else true end)] | .[0]' "$plan_json")
-  web1_ip=$(jq -r '[.resource_changes[] | select(.address == "hcloud_server.web[\"web-1\"]") | .change.after.ipv4_address // empty] | .[0] // ""' "$plan_json")
-  web2_ip=$(jq -r '[.resource_changes[] | select(.address == "hcloud_server.web[\"web-2\"]") | .change.after.ipv4_address // empty] | .[0] // ""' "$plan_json")
-  bad_origins=$(jq -r --arg ip1 "$web1_ip" --arg ip2 "$web2_ip" '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1" and .change.actions == ["create"]) | .change.after.origins[]?.address // ""] | map(select(. != $ip1 and . != $ip2)) | length' "$plan_json")
-  if [[ "$bad" != "0" ]]; then
-    echo "::error::ga-overlay gate: $bad change(s) outside the GA3 create set (${offenders}). NOTHING applied."
+  out=$(jq -r --argjson mon_shape "$_CF_LB_MON_HTTPS" '
+    def plain: (has("previous_address") or has("deposed") or (.change | has("importing"))) | not;
+    def off: . != null and (tostring == "false");
+    # an LB/pool reference: one violation line, or nothing
+    def ref($name; $c; $key; $target):
+      ($c.after // {}) as $a | ($c.after_unknown // {}) as $u
+      | ($target.change.actions == ["create"]) as $new
+      | ($target.change.before.id // $target.change.after.id // "") as $id
+      | if $u[$key] == true or $u[$key] == [true]
+        then (if $new then empty else "\($name): unknown although its target already exists" end)
+        elif $a[$key] == null then "\($name): absent or null, and not unknown"
+        elif $new then "\($name): a known id while its target is still a create (\($a[$key] | tojson))"
+        elif $id == "" then "\($name): the target has no id in the plan"
+        elif ([$a[$key]] | flatten) == [$id] then empty
+        else "\($name): not the plan-resolved id \($id) (\($a[$key] | tojson))" end;
+    (.resource_changes) as $all
+    | "cloudflare_load_balancer_monitor.web[0]" as $mon_a
+    | "cloudflare_load_balancer_pool.web_1[0]" as $pool_a
+    | "cloudflare_load_balancer.app[0]" as $lb_a
+    | '"${_CF_LB_CHANGES}"' as $chg
+    | ([$all[] | select((.address // "") | contains("cloudflare_load_balancer_monitor."))]) as $mons
+    | ([$all[] | select((.address // "") | contains("cloudflare_load_balancer_pool."))]) as $pools
+    | ([$all[] | select((.address // "") | contains("cloudflare_load_balancer."))]) as $lbs
+    | any($lbs[]; .address == $lb_a and .change.actions == ["create"]) as $lb_create
+    | [$chg[] | select(
+        ((.change.actions == ["create"]) and ((.address // "") | IN($mon_a, $pool_a, $lb_a)))
+        or ($lb_create and .address == $pool_a and .change.actions == ["update"])
+        | not) | (.address // "<no address>") + "(" + (.change.actions | join("+")) + ")"] as $bad
+    | [$chg[] | select(.change.actions == ["create"])] as $creates
+    | def ip($k): [$all[] | select(.address == "hcloud_server.web[\"\($k)\"]") | .change.after.ipv4_address // empty] | .[0] // "";
+      ip("web-1") as $ip1 | ip("web-2") as $ip2
+    | if ($bad | length) > 0 then "\($bad | length) change(s) outside the GA create set (\($bad | join(", ")))"
+      elif ($creates | length) == 0 then "zero GA creates - a plan that grades nothing approves nothing"
+      elif ($mons | map(.address)) != [$mon_a] or ($pools | map(.address)) != [$pool_a] or ($lbs | map(.address)) != [$lb_a]
+        then "the plan must hold exactly 1 entry each at \($mon_a), \($pool_a) and \($lb_a), got \([$mons[], $pools[], $lbs[]] | map(.address) | join(", "))"
+      elif any($mons[0], $pools[0], $lbs[0]; plain | not) then "an LB entry carries a state move, import or deposed marker"
+      elif ($lbs[0].change.actions != ["create"]) or any($mons[0], $pools[0]; .change.actions | IN(["create"], ["no-op"], ["update"]) | not)
+        then "the LB is not a create, or the monitor or pool is neither a create nor a plain no-op"
+      elif $ip1 == "" or $ip2 == "" then "cannot read both web hosts ipv4_address from the plan no-op server entries (web-1=\($ip1) web-2=\($ip2)) - the origins are unprovable"
+      elif $ip1 == $ip2 then "both web hosts share one address (\($ip1)) - the origins are unprovable"
+      else
+        ($pools[0].change) as $p | ($lbs[0].change) as $l | ($mons[0].change) as $m
+        | ($p.after // {}) as $pa | ($l.after // {}) as $la
+        | ($pa.origins | if type == "array" then . else [] end) as $o
+        | [ (if ($o | length) != 2 then "the pool must hold exactly 2 origins (2 endpoints are bought, #12983), got \($o | length)"
+             elif ($o | map([.name, .address]) | sort) != [["web-1", $ip1], ["web-2", $ip2]]
+               then "name-to-IP binding: the origins must be web-1 at \($ip1) and web-2 at \($ip2), got \($o | map([.name, .address]) | tojson)"
+             elif ($o | sort_by(.name) | map(.weight)) != [1, 0]
+               then "weights are not {web-1:1, web-2:0}, got \($o | sort_by(.name) | map(.weight) | tojson) - web-2 is served only by mode=serve behind its gate chain"
+             else empty end),
+            (($o | map(select(.enabled | off)) | length) | select(. > 0) | "\(.) origin(s) with enabled=false - a disabled member is not a drained member"),
+            (if $pa.enabled | off then "pool enabled is false" else empty end),
+            ref("pool monitor"; $p; "monitor"; $mons[0]),
+            (($m.after // {} | '"${_CF_LB_MON_PROJ}"') | select(. != $mon_shape) | "monitor after=\(tojson) is not the reviewed https/:443 shape"),
+            (if $la.name != "app.soleur.ai" or $la.enabled != true or $la.proxied != true
+               then "\($lb_a) after={name:\($la.name),enabled:\($la.enabled),proxied:\($la.proxied)} is not {name:app.soleur.ai,enabled:true,proxied:true}" else empty end),
+            (if $la.session_affinity != "none" then "session_affinity is \($la.session_affinity | tojson), not none - an affinity cookie overrides weight 0 (ADR-068 b.3)" else empty end),
+            ref("default_pool_ids"; $l; "default_pool_ids"; $pools[0]),
+            ref("fallback_pool_id"; $l; "fallback_pool_id"; $pools[0]),
+            ("country_pools", "pop_pools", "region_pools", "rules"
+              | select(($la[.] // []) != [] or (($l.after_unknown // {})[.] // []) != []) | "the LB routes outside the pool (\(.))")
+          ]
+        | if length > 0 then join("; ")
+          else "PASS \($creates | length) create(s), name=app.soleur.ai, pool \($p.actions | join("+")) at {web-1:\($ip1),web-2:\($ip2)} drained {1,0}" end
+      end' "$plan_json") || {
+    echo "::error::ga-overlay gate: the plan could not be graded (jq failed). Refusing. NOTHING applied."
+    return 1
+  }
+  if [[ "$out" != "PASS "* || "$out" == *$'\n'* ]]; then
+    echo "::error::ga-overlay gate: ${out:-empty verdict}. NOTHING applied."
     return 1
   fi
-  if [[ "$ga_creates" == "0" ]]; then
-    echo "::error::ga-overlay gate: zero GA-trio creates — a plan that grades nothing approves nothing. Refusing."
-    return 1
-  fi
-  if [[ "$lb_name" != "app.soleur.ai" || "$lb_enabled" != "true" || "$lb_proxied" != "true" ]]; then
-    echo "::error::ga-overlay gate: cloudflare_load_balancer.app after={name:${lb_name},enabled:${lb_enabled},proxied:${lb_proxied}} is not {name:app.soleur.ai,enabled:true,proxied:true}. NOTHING applied."
-    return 1
-  fi
-  if [[ -z "$web1_ip" || -z "$web2_ip" ]]; then
-    echo "::error::ga-overlay gate: cannot read both web hosts' ipv4_address from the plan's no-op server entries (web-1='${web1_ip}' web-2='${web2_ip}') — cannot verify pool origins. Refusing."
-    return 1
-  fi
-  if [[ "$bad_origins" != "0" ]]; then
-    echo "::error::ga-overlay gate: $bad_origins pool origin(s) are outside the plan-resolved set {web-1:${web1_ip},web-2:${web2_ip}} — a repointed origin would send app.soleur.ai traffic elsewhere. NOTHING applied."
-    return 1
-  fi
-  # DRAINED-SHAPE pins on create, mirroring the drain-mode discipline of
-  # cf_lb_gate_ga_pool_update: the GA3 (re)create shape is the drained two-member
-  # pool {web-1@web1_ip:1, web-2@web2_ip:0}. A create plan carrying web-2's IP at
-  # weight > 0 — or no web-2 origin at all — is the un-drained shape the serve
-  # window reaches only THROUGH the §(c) gate chain, never by creation. Presence
-  # AND weight bind by resolved IP so a renamed origin cannot dodge them.
-  local w1ip_n w2ip_n w1ip_bad w2ip_bad ga_disabled
-  w1ip_n=$(jq -r --arg ip1 "$web1_ip" '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1" and .change.actions == ["create"]) | .change.after.origins[]? | select(.address == $ip1)] | length' "$plan_json")
-  w2ip_n=$(jq -r --arg ip2 "$web2_ip" '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1" and .change.actions == ["create"]) | .change.after.origins[]? | select(.address == $ip2)] | length' "$plan_json")
-  w1ip_bad=$(jq -r --arg ip1 "$web1_ip" '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1" and .change.actions == ["create"]) | .change.after.origins[]? | select(.address == $ip1 and ((.weight | type) != "number" or .weight != 1))] | length' "$plan_json")
-  w2ip_bad=$(jq -r --arg ip2 "$web2_ip" '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1" and .change.actions == ["create"]) | .change.after.origins[]? | select(.address == $ip2 and ((.weight // -1) != 0))] | length' "$plan_json")
-  ga_disabled=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1" and .change.actions == ["create"]) | .change.after.origins[]? | select((.enabled | if . == null then true else . end | tostring) == "false")] | length' "$plan_json")
-  if [[ "$w1ip_n" == "0" ]]; then
-    echo "::error::ga-overlay gate: no origin resolves to web-1's plan IP (${web1_ip}) — the create shape must land the serving member; a pool with no web-1 origin serves nothing. NOTHING applied."
-    return 1
-  fi
-  if [[ "$w2ip_n" == "0" ]]; then
-    echo "::error::ga-overlay gate: no origin resolves to web-2's plan IP (${web2_ip}) — the create shape must land web-2 as the DRAINED member; a create without it is the un-drained shape the serve window reaches only through the §(c) gate chain. NOTHING applied."
-    return 1
-  fi
-  if [[ "$ga_disabled" != "0" ]]; then
-    echo "::error::ga-overlay gate: $ga_disabled origin(s) with enabled=false — a disabled member is not a drained member (drain = weight 0 + health-checked). NOTHING applied."
-    return 1
-  fi
-  if [[ "$w1ip_bad" != "0" ]]; then
-    echo "::error::ga-overlay gate: $w1ip_bad origin(s) at web-1's resolved IP (${web1_ip}) carry weight != 1 — the create shape is {web-1:1, web-2:0}. NOTHING applied."
-    return 1
-  fi
-  if [[ "$w2ip_bad" != "0" ]]; then
-    echo "::error::ga-overlay gate: $w2ip_bad origin(s) at web-2's resolved IP (${web2_ip}) carry weight != 0 — creating web-2 hot bypasses the serve-window gate chain; the drained member lands at weight 0 only. NOTHING applied."
-    return 1
-  fi
-  echo "cf-lb-overlay gate[ga-overlay]: $ga_creates GA-trio create(s), name=app.soleur.ai, origins ⊆ {web-1:${web1_ip},web-2:${web2_ip}} drained {1,0} — pass"
+  echo "cf-lb-overlay gate[ga-overlay]: ${out#PASS } - pass"
 }
 
 # ga-monitor-fix (PARENT root): exactly ONE change — update of
-# cloudflare_load_balancer_monitor.web, and its after-state must be exactly
+# cloudflare_load_balancer_monitor.web[0], and its after-state must be exactly
 # {type:"http", port:80, path:"/health", expected_codes:"200"} — the Flexible-SSL
 # edge path's real listener (the https/:443 create shape probes a port nothing
 # listens on and reports every origin permanently down). A create/delete/replace,
@@ -267,21 +308,21 @@ cf_lb_gate_ga_monitor_update() {
   plan_gate_assert_readable "cf_lb_gate_ga_monitor_update" "$plan_json" || return 1
   plan_gate_assert_classifiable "cf_lb_gate_ga_monitor_update" "$plan_json" || return 1
   local bad offenders updates m_type m_port m_path m_codes
-  bad=$(jq -r "${_CF_LB_CHANGES} | map(select(.change.actions != [\"update\"] or .address != \"cloudflare_load_balancer_monitor.web\")) | length" "$plan_json")
-  offenders=$(jq -r "${_CF_LB_CHANGES} | map(select(.change.actions != [\"update\"] or .address != \"cloudflare_load_balancer_monitor.web\") | .address) | join(\", \")" "$plan_json")
-  updates=$(jq -r "${_CF_LB_CHANGES} | map(select(.change.actions == [\"update\"] and .address == \"cloudflare_load_balancer_monitor.web\")) | length" "$plan_json")
+  bad=$(jq -r "${_CF_LB_CHANGES} | map(select(.change.actions != [\"update\"] or .address != \"cloudflare_load_balancer_monitor.web[0]\")) | length" "$plan_json")
+  offenders=$(jq -r "${_CF_LB_CHANGES} | map(select(.change.actions != [\"update\"] or .address != \"cloudflare_load_balancer_monitor.web[0]\") | .address) | join(\", \")" "$plan_json")
+  updates=$(jq -r "${_CF_LB_CHANGES} | map(select(.change.actions == [\"update\"] and .address == \"cloudflare_load_balancer_monitor.web[0]\")) | length" "$plan_json")
   if [[ "$bad" != "0" ]]; then
-    echo "::error::ga-monitor-fix gate: $bad change(s) that are not 'update cloudflare_load_balancer_monitor.web' (${offenders}) — a non-update verb or a second member beside it would launder an ungraded change. NOTHING applied."
+    echo "::error::ga-monitor-fix gate: $bad change(s) that are not 'update cloudflare_load_balancer_monitor.web[0]' (${offenders}) — a non-update verb or a second member beside it would launder an ungraded change. NOTHING applied."
     return 1
   fi
   if [[ "$updates" != "1" ]]; then
     echo "::error::ga-monitor-fix gate: expected exactly 1 monitor update, got $updates — a plan that grades nothing approves nothing. Refusing."
     return 1
   fi
-  m_type=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_monitor.web" and .change.actions == ["update"]) | .change.after.type // ""] | .[0] // ""' "$plan_json")
-  m_port=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_monitor.web" and .change.actions == ["update"]) | .change.after.port // 0] | .[0] // 0' "$plan_json")
-  m_path=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_monitor.web" and .change.actions == ["update"]) | .change.after.path // ""] | .[0] // ""' "$plan_json")
-  m_codes=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_monitor.web" and .change.actions == ["update"]) | .change.after.expected_codes // ""] | .[0] // ""' "$plan_json")
+  m_type=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_monitor.web[0]" and .change.actions == ["update"]) | .change.after.type // ""] | .[0] // ""' "$plan_json")
+  m_port=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_monitor.web[0]" and .change.actions == ["update"]) | .change.after.port // 0] | .[0] // 0' "$plan_json")
+  m_path=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_monitor.web[0]" and .change.actions == ["update"]) | .change.after.path // ""] | .[0] // ""' "$plan_json")
+  m_codes=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_monitor.web[0]" and .change.actions == ["update"]) | .change.after.expected_codes // ""] | .[0] // ""' "$plan_json")
   if [[ "$m_type" != "http" || "$m_port" != "80" || "$m_path" != "/health" || "$m_codes" != "200" ]]; then
     echo "::error::ga-monitor-fix gate: monitor after={type:${m_type},port:${m_port},path:${m_path},expected_codes:${m_codes}} is not {type:http,port:80,path:/health,expected_codes:200} — the fix exists because :443 has no listener; any other shape re-breaks or widens the probe. NOTHING applied."
     return 1
@@ -290,7 +331,7 @@ cf_lb_gate_ga_monitor_update() {
 }
 
 # ga-monitor-https (PARENT root; ADR-321 R7, #10479): exactly ONE change - an update of
-# cloudflare_load_balancer_monitor.web - whose after-state is exactly
+# cloudflare_load_balancer_monitor.web[0] - whose after-state is exactly
 # {type:"https", port:443, path:"/health", expected_codes:"200", allow_insecure:false,
 #  header:[{header:"Host", values:["app.soleur.ai"]}]}. The certificate is VALIDATED
 # (allow_insecure=false): an unvalidated probe would report the listener healthy while
@@ -303,19 +344,19 @@ cf_lb_gate_ga_monitor_https() {
   plan_gate_assert_readable "cf_lb_gate_ga_monitor_https" "$plan_json" || return 1
   plan_gate_assert_classifiable "cf_lb_gate_ga_monitor_https" "$plan_json" || return 1
   local bad offenders updates shape
-  bad=$(jq -r "${_CF_LB_CHANGES} | map(select(.change.actions != [\"update\"] or .address != \"cloudflare_load_balancer_monitor.web\")) | length" "$plan_json")
-  offenders=$(jq -r "${_CF_LB_CHANGES} | map(select(.change.actions != [\"update\"] or .address != \"cloudflare_load_balancer_monitor.web\") | .address) | join(\", \")" "$plan_json")
-  updates=$(jq -r "${_CF_LB_CHANGES} | map(select(.change.actions == [\"update\"] and .address == \"cloudflare_load_balancer_monitor.web\")) | length" "$plan_json")
+  bad=$(jq -r "${_CF_LB_CHANGES} | map(select(.change.actions != [\"update\"] or .address != \"cloudflare_load_balancer_monitor.web[0]\")) | length" "$plan_json")
+  offenders=$(jq -r "${_CF_LB_CHANGES} | map(select(.change.actions != [\"update\"] or .address != \"cloudflare_load_balancer_monitor.web[0]\") | .address) | join(\", \")" "$plan_json")
+  updates=$(jq -r "${_CF_LB_CHANGES} | map(select(.change.actions == [\"update\"] and .address == \"cloudflare_load_balancer_monitor.web[0]\")) | length" "$plan_json")
   if [[ "$bad" != "0" ]]; then
-    echo "::error::ga-monitor-https gate: $bad change(s) that are not 'update cloudflare_load_balancer_monitor.web' (${offenders}) - a non-update verb or a second member beside it would launder an ungraded change. Refusing."
+    echo "::error::ga-monitor-https gate: $bad change(s) that are not 'update cloudflare_load_balancer_monitor.web[0]' (${offenders}) - a non-update verb or a second member beside it would launder an ungraded change. Refusing."
     return 1
   fi
   if [[ "$updates" != "1" ]]; then
     echo "::error::ga-monitor-https gate: expected exactly 1 monitor update, got $updates - a plan that grades nothing approves nothing. Refusing."
     return 1
   fi
-  shape=$(jq -c '[.resource_changes[] | select(.address == "cloudflare_load_balancer_monitor.web" and .change.actions == ["update"]) | .change.after | {type: (.type // ""), port: (.port // 0), path: (.path // ""), expected_codes: (.expected_codes // ""), allow_insecure: (.allow_insecure // false), header: ((.header // []) | map({header: .header, values: (.values // [])}))}] | .[0]' "$plan_json")
-  if [[ "$shape" != '{"type":"https","port":443,"path":"/health","expected_codes":"200","allow_insecure":false,"header":[{"header":"Host","values":["app.soleur.ai"]}]}' ]]; then
+  shape=$(jq -c '[.resource_changes[] | select(.address == "cloudflare_load_balancer_monitor.web[0]" and .change.actions == ["update"]) | .change.after | '"${_CF_LB_MON_PROJ}"'] | .[0]' "$plan_json")
+  if [[ "$shape" != "$_CF_LB_MON_HTTPS" ]]; then
     echo "::error::ga-monitor-https gate: monitor after=${shape} is not {type:https,port:443,path:/health,expected_codes:200,allow_insecure:false,header:[Host=app.soleur.ai]} - refusing to apply an unpinned probe shape to the live pool."
     return 1
   fi
@@ -397,19 +438,19 @@ _cf_lb_gate_ga_pool_update_graded() {
   # (["delete","create"]), a delete, forget/import, an empty-[] verb list the
   # negative filter already counts as a change, or an out-of-set address — refuses.
   bad=$(jq -r "${_CF_LB_CHANGES} | map(select(
-      (.address == \"cloudflare_load_balancer_pool.web_1\" and .change.actions != [\"update\"])
-      or (.address == \"cloudflare_load_balancer.app\" and .change.actions != [\"update\"])
-      or (.address == \"cloudflare_notification_policy.web_lb_health\" and .change.actions != [\"create\"] and .change.actions != [\"update\"])
-      or (.address | IN(\"cloudflare_load_balancer_pool.web_1\",\"cloudflare_load_balancer.app\",\"cloudflare_notification_policy.web_lb_health\") | not)
+      (.address == \"cloudflare_load_balancer_pool.web_1[0]\" and .change.actions != [\"update\"])
+      or (.address == \"cloudflare_load_balancer.app[0]\" and .change.actions != [\"update\"])
+      or (.address == \"cloudflare_notification_policy.web_lb_health[0]\" and .change.actions != [\"create\"] and .change.actions != [\"update\"])
+      or (.address | IN(\"cloudflare_load_balancer_pool.web_1[0]\",\"cloudflare_load_balancer.app[0]\",\"cloudflare_notification_policy.web_lb_health[0]\") | not)
     )) | length" "$plan_json")
   offenders=$(jq -r "${_CF_LB_CHANGES} | map(select(
-      (.address == \"cloudflare_load_balancer_pool.web_1\" and .change.actions != [\"update\"])
-      or (.address == \"cloudflare_load_balancer.app\" and .change.actions != [\"update\"])
-      or (.address == \"cloudflare_notification_policy.web_lb_health\" and .change.actions != [\"create\"] and .change.actions != [\"update\"])
-      or (.address | IN(\"cloudflare_load_balancer_pool.web_1\",\"cloudflare_load_balancer.app\",\"cloudflare_notification_policy.web_lb_health\") | not)
+      (.address == \"cloudflare_load_balancer_pool.web_1[0]\" and .change.actions != [\"update\"])
+      or (.address == \"cloudflare_load_balancer.app[0]\" and .change.actions != [\"update\"])
+      or (.address == \"cloudflare_notification_policy.web_lb_health[0]\" and .change.actions != [\"create\"] and .change.actions != [\"update\"])
+      or (.address | IN(\"cloudflare_load_balancer_pool.web_1[0]\",\"cloudflare_load_balancer.app[0]\",\"cloudflare_notification_policy.web_lb_health[0]\") | not)
     ) | .address + \"(\" + (.change.actions | join(\"+\")) + \")\") | join(\", \")" "$plan_json")
   updates=$(jq -r "${_CF_LB_CHANGES} | length" "$plan_json")
-  pool_updates=$(jq -r "${_CF_LB_CHANGES} | map(select(.address == \"cloudflare_load_balancer_pool.web_1\" and .change.actions == [\"update\"])) | length" "$plan_json")
+  pool_updates=$(jq -r "${_CF_LB_CHANGES} | map(select(.address == \"cloudflare_load_balancer_pool.web_1[0]\" and .change.actions == [\"update\"])) | length" "$plan_json")
   web1_ip=$(jq -r '[.resource_changes[] | select(.address == "hcloud_server.web[\"web-1\"]") | .change.after.ipv4_address // empty] | .[0] // ""' "$plan_json")
   web2_ip=$(jq -r '[.resource_changes[] | select(.address == "hcloud_server.web[\"web-2\"]") | .change.after.ipv4_address // empty] | .[0] // ""' "$plan_json")
   if [[ "$bad" != "0" ]]; then
@@ -428,7 +469,7 @@ _cf_lb_gate_ga_pool_update_graded() {
     # a {lb.app update enabled:false}-only plan still refuses. The origins pins
     # are skipped only because there is no pool after-state to grade them
     # against; the repair path stays graded, never the ungraded manual apply.
-    echo "cf-lb-overlay gate[ga-pool-update:${mode}]: no cloudflare_load_balancer_pool.web_1 change — grading the remaining change(s) only (LB/policy attribute pins still apply)"
+    echo "cf-lb-overlay gate[ga-pool-update:${mode}]: no cloudflare_load_balancer_pool.web_1[0] change — grading the remaining change(s) only (LB/policy attribute pins still apply)"
   else
     # ORIGINS grading — presence-and-pin, SYMMETRIC BY RESOLVED IP in both modes:
     # the name pins below declare the planned shape {web-1@ip1, web-2@ip2}; the
@@ -440,25 +481,25 @@ _cf_lb_gate_ga_pool_update_graded() {
       echo "::error::ga-pool-update gate: cannot resolve both web hosts' ipv4_address from the plan's no-op entries (web-1='${web1_ip}' web-2='${web2_ip}') — the origins set is unprovable. Refusing."
       return 1
     fi
-    origins_n=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1" and .change.actions == ["update"]) | .change.after.origins[]?] | length' "$plan_json")
+    origins_n=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1[0]" and .change.actions == ["update"]) | .change.after.origins[]?] | length' "$plan_json")
     if [[ "$origins_n" == "0" ]]; then
       echo "::error::ga-pool-update gate: no origins in pool after-state — a pool with zero origins serves nothing, and an absent/null origins list is unprovable. NOTHING applied."
       return 1
     fi
-    bad_origins=$(jq -r --arg ip1 "$web1_ip" --arg ip2 "$web2_ip" '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1" and .change.actions == ["update"]) | .change.after.origins[]? | (.address // "")] | map(select(. != $ip1 and . != $ip2)) | length' "$plan_json")
+    bad_origins=$(jq -r --arg ip1 "$web1_ip" --arg ip2 "$web2_ip" '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1[0]" and .change.actions == ["update"]) | .change.after.origins[]? | (.address // "")] | map(select(. != $ip1 and . != $ip2)) | length' "$plan_json")
     # enabled via tostring — a STRING "false" must not sail past a boolean-typed
     # comparison (uniform with the pool/LB/policy coercion below).
-    disabled_n=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1" and .change.actions == ["update"]) | .change.after.origins[]? | select((.enabled | if . == null then true else . end | tostring) == "false")] | length' "$plan_json")
-    dup_names=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1" and .change.actions == ["update"]) | .change.after.origins[]? | (.name // "")] | group_by(.) | map(select(length > 1)) | length' "$plan_json")
+    disabled_n=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1[0]" and .change.actions == ["update"]) | .change.after.origins[]? | select((.enabled | if . == null then true else . end | tostring) == "false")] | length' "$plan_json")
+    dup_names=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1[0]" and .change.actions == ["update"]) | .change.after.origins[]? | (.name // "")] | group_by(.) | map(select(length > 1)) | length' "$plan_json")
     # A shadow member at a pinned address hides just as well as a shadow name —
     # {web-1@ip1, extra@ip1} splits weight off the declared member invisibly.
-    dup_addrs=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1" and .change.actions == ["update"]) | .change.after.origins[]? | (.address // "")] | group_by(.) | map(select(length > 1)) | length' "$plan_json")
+    dup_addrs=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1[0]" and .change.actions == ["update"]) | .change.after.origins[]? | (.address // "")] | group_by(.) | map(select(length > 1)) | length' "$plan_json")
     # Name↔IP binding: a canonical name parked on the OTHER host's IP is the
     # name/IP swap — the declared shape is {web-1@web1_ip, web-2@web2_ip}.
-    misbound=$(jq -r --arg ip1 "$web1_ip" --arg ip2 "$web2_ip" '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1" and .change.actions == ["update"]) | .change.after.origins[]? | select((.name == "web-1" and .address != $ip1) or (.name == "web-2" and .address != $ip2))] | length' "$plan_json")
-    w1_ok=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1" and .change.actions == ["update"]) | .change.after.origins[]? | select(.name == "web-1" and ((.enabled | if . == null then true else . end | tostring) != "false") and ((.weight // 0) > 0))] | length' "$plan_json")
-    w1ip_n=$(jq -r --arg ip1 "$web1_ip" '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1" and .change.actions == ["update"]) | .change.after.origins[]? | select(.address == $ip1)] | length' "$plan_json")
-    w2ip_n=$(jq -r --arg ip2 "$web2_ip" '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1" and .change.actions == ["update"]) | .change.after.origins[]? | select(.address == $ip2)] | length' "$plan_json")
+    misbound=$(jq -r --arg ip1 "$web1_ip" --arg ip2 "$web2_ip" '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1[0]" and .change.actions == ["update"]) | .change.after.origins[]? | select((.name == "web-1" and .address != $ip1) or (.name == "web-2" and .address != $ip2))] | length' "$plan_json")
+    w1_ok=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1[0]" and .change.actions == ["update"]) | .change.after.origins[]? | select(.name == "web-1" and ((.enabled | if . == null then true else . end | tostring) != "false") and ((.weight // 0) > 0))] | length' "$plan_json")
+    w1ip_n=$(jq -r --arg ip1 "$web1_ip" '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1[0]" and .change.actions == ["update"]) | .change.after.origins[]? | select(.address == $ip1)] | length' "$plan_json")
+    w2ip_n=$(jq -r --arg ip2 "$web2_ip" '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1[0]" and .change.actions == ["update"]) | .change.after.origins[]? | select(.address == $ip2)] | length' "$plan_json")
     if [[ "$bad_origins" != "0" ]]; then
       echo "::error::ga-pool-update gate: $bad_origins pool origin(s) outside the plan-resolved set {web-1:${web1_ip},web-2:${web2_ip}} — a repointed origin would send app.soleur.ai traffic elsewhere. NOTHING applied."
       return 1
@@ -495,8 +536,8 @@ _cf_lb_gate_ga_pool_update_graded() {
     # the declared shape — the bash != "1" comparison it escaped is gone).
     if [[ "$mode" == "drain" ]]; then
       local w1ip_bad w2_bad
-      w1ip_bad=$(jq -r --arg ip1 "$web1_ip" '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1" and .change.actions == ["update"]) | .change.after.origins[]? | select(.address == $ip1 and ((.weight | type) != "number" or .weight != 1))] | length' "$plan_json")
-      w2_bad=$(jq -r --arg ip2 "$web2_ip" '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1" and .change.actions == ["update"]) | .change.after.origins[]? | select(.address == $ip2 and ((.weight // -1) != 0))] | length' "$plan_json")
+      w1ip_bad=$(jq -r --arg ip1 "$web1_ip" '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1[0]" and .change.actions == ["update"]) | .change.after.origins[]? | select(.address == $ip1 and ((.weight | type) != "number" or .weight != 1))] | length' "$plan_json")
+      w2_bad=$(jq -r --arg ip2 "$web2_ip" '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1[0]" and .change.actions == ["update"]) | .change.after.origins[]? | select(.address == $ip2 and ((.weight // -1) != 0))] | length' "$plan_json")
       if [[ "$w1ip_bad" != "0" ]]; then
         echo "::error::ga-pool-update gate[drain]: $w1ip_bad origin(s) at web-1's resolved IP (${web1_ip}) carry weight != 1 — the drained shape is {web-1:1, web-2:0}; a partial web-1 weight splits traffic invisibly. NOTHING applied."
         return 1
@@ -507,10 +548,10 @@ _cf_lb_gate_ga_pool_update_graded() {
       fi
     else
       local w1_w w2named_w w1ip_bad w2ip_bad
-      w1_w=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1" and .change.actions == ["update"]) | .change.after.origins[]? | select(.name == "web-1") | .weight // -1] | .[0] // -1' "$plan_json")
-      w2named_w=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1" and .change.actions == ["update"]) | .change.after.origins[]? | select(.name == "web-2") | .weight // -1] | .[0] // -1' "$plan_json")
-      w1ip_bad=$(jq -r --arg ip1 "$web1_ip" '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1" and .change.actions == ["update"]) | .change.after.origins[]? | select(.address == $ip1 and ((.weight | type) != "number" or .weight != 1))] | length' "$plan_json")
-      w2ip_bad=$(jq -r --arg ip2 "$web2_ip" '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1" and .change.actions == ["update"]) | .change.after.origins[]? | select(.address == $ip2 and ((.weight | type) != "number" or .weight != 1))] | length' "$plan_json")
+      w1_w=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1[0]" and .change.actions == ["update"]) | .change.after.origins[]? | select(.name == "web-1") | .weight // -1] | .[0] // -1' "$plan_json")
+      w2named_w=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1[0]" and .change.actions == ["update"]) | .change.after.origins[]? | select(.name == "web-2") | .weight // -1] | .[0] // -1' "$plan_json")
+      w1ip_bad=$(jq -r --arg ip1 "$web1_ip" '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1[0]" and .change.actions == ["update"]) | .change.after.origins[]? | select(.address == $ip1 and ((.weight | type) != "number" or .weight != 1))] | length' "$plan_json")
+      w2ip_bad=$(jq -r --arg ip2 "$web2_ip" '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1[0]" and .change.actions == ["update"]) | .change.after.origins[]? | select(.address == $ip2 and ((.weight | type) != "number" or .weight != 1))] | length' "$plan_json")
       if [[ "$w1_w" != "1" ]]; then
         echo "::error::ga-pool-update gate[serve]: the web-1-named origin weight is '${w1_w}', not 1 — the declared post-flip shape is {web-1:1, web-2:1}. NOTHING applied."
         return 1
@@ -534,14 +575,14 @@ _cf_lb_gate_ga_pool_update_graded() {
   # converged no-op): a drifted LB shape fails the arm even when the plan does not
   # touch the LB.
   local lb_enabled lb_affinity lb_pools pool_id lb_pools_foreign lb_fallback pool_enabled pool_monitor pol_enabled pol_alert
-  lb_enabled=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer.app") | (.change.after | if has("enabled") then (.enabled | tostring) else "absent" end)] | .[0] // "absent"' "$plan_json")
+  lb_enabled=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer.app[0]") | (.change.after | if has("enabled") then (.enabled | tostring) else "absent" end)] | .[0] // "absent"' "$plan_json")
   if [[ "$lb_enabled" == "false" ]]; then
-    echo "::error::ga-pool-update gate: cloudflare_load_balancer.app after.enabled=false — a disabled LB falls back to the bare A record and strands this update. NOTHING applied."
+    echo "::error::ga-pool-update gate: cloudflare_load_balancer.app[0] after.enabled=false — a disabled LB falls back to the bare A record and strands this update. NOTHING applied."
     return 1
   fi
-  lb_affinity=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer.app") | .change.after.session_affinity // "absent"] | .[0] // "absent"' "$plan_json")
+  lb_affinity=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer.app[0]") | .change.after.session_affinity // "absent"] | .[0] // "absent"' "$plan_json")
   if [[ "$lb_affinity" != "absent" && "$lb_affinity" != "none" ]]; then
-    echo "::error::ga-pool-update gate: cloudflare_load_balancer.app session_affinity='${lb_affinity}', not \"none\" — ADR-068 correction (b.3): an affinity cookie overrides weight 0 and would route users to the drained host. NOTHING applied."
+    echo "::error::ga-pool-update gate: cloudflare_load_balancer.app[0] session_affinity='${lb_affinity}', not \"none\" — ADR-068 correction (b.3): an affinity cookie overrides weight 0 and would route users to the drained host. NOTHING applied."
     return 1
   fi
   # Pool-identity pin (the repoint bound): the LB's pool references are UUIDs —
@@ -551,41 +592,41 @@ _cf_lb_gate_ga_pool_update_graded() {
   # existing pool; after.id as fallback). Present-empty stays refused; absent is
   # allowed; present-with-values pins EVERY element, and an unresolvable pool id
   # with values present fails closed.
-  pool_id=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1") | (.change.before.id // .change.after.id // "")] | map(select(. != "")) | .[0] // ""' "$plan_json")
-  lb_pools=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer.app") | (.change.after.default_pool_ids // "absent") | if type == "array" then (length | tostring) else "absent" end] | .[0] // "absent"' "$plan_json")
+  pool_id=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1[0]") | (.change.before.id // .change.after.id // "")] | map(select(. != "")) | .[0] // ""' "$plan_json")
+  lb_pools=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer.app[0]") | (.change.after.default_pool_ids // "absent") | if type == "array" then (length | tostring) else "absent" end] | .[0] // "absent"' "$plan_json")
   if [[ "$lb_pools" == "0" ]]; then
-    echo "::error::ga-pool-update gate: cloudflare_load_balancer.app default_pool_ids is present-and-empty — an LB with no default pool serves nothing. NOTHING applied."
+    echo "::error::ga-pool-update gate: cloudflare_load_balancer.app[0] default_pool_ids is present-and-empty — an LB with no default pool serves nothing. NOTHING applied."
     return 1
   fi
   if [[ "$lb_pools" != "absent" && "$lb_pools" != "0" ]]; then
     if [[ -z "$pool_id" ]]; then
-      echo "::error::ga-pool-update gate: cloudflare_load_balancer.app default_pool_ids carries ${lb_pools} id(s) but the web_1 pool id cannot be resolved from the plan's own entries — an unprovable pool identity fails closed. NOTHING applied."
+      echo "::error::ga-pool-update gate: cloudflare_load_balancer.app[0] default_pool_ids carries ${lb_pools} id(s) but the web_1 pool id cannot be resolved from the plan's own entries — an unprovable pool identity fails closed. NOTHING applied."
       return 1
     fi
-    lb_pools_foreign=$(jq -r --arg pid "$pool_id" '[.resource_changes[] | select(.address == "cloudflare_load_balancer.app") | (.change.after.default_pool_ids // [])] | .[0] | map(select(. != $pid)) | length' "$plan_json")
+    lb_pools_foreign=$(jq -r --arg pid "$pool_id" '[.resource_changes[] | select(.address == "cloudflare_load_balancer.app[0]") | (.change.after.default_pool_ids // [])] | .[0] | map(select(. != $pid)) | length' "$plan_json")
     if [[ "$lb_pools_foreign" != "0" ]]; then
-      echo "::error::ga-pool-update gate: cloudflare_load_balancer.app default_pool_ids carries ${lb_pools_foreign} id(s) != the plan-resolved web_1 pool (${pool_id}) — a literal foreign pool id repoints app.soleur.ai past every shape pin. NOTHING applied."
+      echo "::error::ga-pool-update gate: cloudflare_load_balancer.app[0] default_pool_ids carries ${lb_pools_foreign} id(s) != the plan-resolved web_1 pool (${pool_id}) — a literal foreign pool id repoints app.soleur.ai past every shape pin. NOTHING applied."
       return 1
     fi
   fi
   # fallback_pool_id: the same pin — when present it must BE the resolved web_1
   # pool id (absent allowed; present-empty/absent-id/foreign all refuse).
-  lb_fallback=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer.app") | (.change.after | if has("fallback_pool_id") then (.fallback_pool_id // "null") else "absent" end)] | .[0] // "absent"' "$plan_json")
+  lb_fallback=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer.app[0]") | (.change.after | if has("fallback_pool_id") then (.fallback_pool_id // "null") else "absent" end)] | .[0] // "absent"' "$plan_json")
   if [[ "$lb_fallback" != "absent" && ( "$lb_fallback" == "null" || -z "$pool_id" || "$lb_fallback" != "$pool_id" ) ]]; then
-    echo "::error::ga-pool-update gate: cloudflare_load_balancer.app fallback_pool_id='${lb_fallback}' does not equal the plan-resolved web_1 pool id ('${pool_id:-unresolvable}') — the degrade path must fall back to web-1's pool, not a foreign or empty id. NOTHING applied."
+    echo "::error::ga-pool-update gate: cloudflare_load_balancer.app[0] fallback_pool_id='${lb_fallback}' does not equal the plan-resolved web_1 pool id ('${pool_id:-unresolvable}') — the degrade path must fall back to web-1's pool, not a foreign or empty id. NOTHING applied."
     return 1
   fi
-  pool_enabled=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1" and .change.actions == ["update"]) | (.change.after | if has("enabled") then (.enabled | tostring) else "absent" end)] | .[0] // "absent"' "$plan_json")
+  pool_enabled=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1[0]" and .change.actions == ["update"]) | (.change.after | if has("enabled") then (.enabled | tostring) else "absent" end)] | .[0] // "absent"' "$plan_json")
   if [[ "$pool_enabled" == "false" ]]; then
     echo "::error::ga-pool-update gate: pool after.enabled=false — a disabled pool serves nothing. NOTHING applied."
     return 1
   fi
-  pool_monitor=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1" and .change.actions == ["update"]) | .change.after | if has("monitor") then (.monitor // "null") else "absent" end] | .[0] // "absent"' "$plan_json")
+  pool_monitor=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_load_balancer_pool.web_1[0]" and .change.actions == ["update"]) | .change.after | if has("monitor") then (.monitor // "null") else "absent" end] | .[0] // "absent"' "$plan_json")
   if [[ "$pool_monitor" == "null" ]]; then
     echo "::error::ga-pool-update gate: pool after.monitor=null — unbinding the monitor re-blinds the very health signal the monitor-fix arm repairs. NOTHING applied."
     return 1
   fi
-  pol_enabled=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_notification_policy.web_lb_health" and (.change.actions == ["create"] or .change.actions == ["update"])) | (.change.after | if has("enabled") then (.enabled | tostring) else "absent" end)] | .[0] // "absent"' "$plan_json")
+  pol_enabled=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_notification_policy.web_lb_health[0]" and (.change.actions == ["create"] or .change.actions == ["update"])) | (.change.after | if has("enabled") then (.enabled | tostring) else "absent" end)] | .[0] // "absent"' "$plan_json")
   if [[ "$pol_enabled" == "false" ]]; then
     echo "::error::ga-pool-update gate: notification policy after.enabled=false — a disabled health alert re-creates the silent origin-down incident class this resource exists to page on. NOTHING applied."
     return 1
@@ -593,7 +634,7 @@ _cf_lb_gate_ga_pool_update_graded() {
   # alert_type pins on BOTH verbs: if CF treats alert_type as ForceNew an update
   # carrying one can never arrive — the pin costs nothing and the grader does not
   # rely on uncited provider mutability.
-  pol_alert=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_notification_policy.web_lb_health" and (.change.actions == ["create"] or .change.actions == ["update"])) | .change.after.alert_type // "absent"] | .[0] // "absent"' "$plan_json")
+  pol_alert=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_notification_policy.web_lb_health[0]" and (.change.actions == ["create"] or .change.actions == ["update"])) | .change.after.alert_type // "absent"] | .[0] // "absent"' "$plan_json")
   if [[ "$pol_alert" != "absent" && "$pol_alert" != "load_balancing_health_alert" ]]; then
     echo "::error::ga-pool-update gate: policy create/update carries alert_type='${pol_alert}', not load_balancing_health_alert — a wrong-type policy would page on nothing this arm is about. NOTHING applied."
     return 1
@@ -649,7 +690,7 @@ cf_lb_gate_ga_pool_update() {
       elif ($p | length) > 1 then "ambiguous"
       elif $p[0].change.actions == ["update"] then "update"
       elif $p[0].change.actions == ["no-op"] then
-        (if $p[0].address == "cloudflare_load_balancer_pool.web_1"
+        (if $p[0].address == "cloudflare_load_balancer_pool.web_1[0]"
             and ($p[0] | has("previous_address") | not)
             and ($p[0] | has("deposed") | not)
             and ($p[0].change | has("importing") | not)
@@ -666,7 +707,7 @@ cf_lb_gate_ga_pool_update() {
       # mktemp: a sourced lib must not own the caller's EXIT trap, and the census of trap-less tempfile owners only
       # ratchets down.
       tmp="${plan_json}.serve-norm.$$"
-      ( set -o pipefail; umask 077; jq '{resource_changes: [.resource_changes[] | if .address == "cloudflare_load_balancer_pool.web_1" then (.change.actions = ["update"]) else . end]}' "$plan_json" | dd of="$tmp" conv=excl status=none ) || {
+      ( set -o pipefail; umask 077; jq '{resource_changes: [.resource_changes[] | if .address == "cloudflare_load_balancer_pool.web_1[0]" then (.change.actions = ["update"]) else . end]}' "$plan_json" | dd of="$tmp" conv=excl status=none ) || {
         echo "::error::ga-pool-update gate[serve]: cannot write the normalised plan copy (${tmp} already exists, or the plan directory is not writable). NOTHING applied."
         return 1
       }
@@ -678,7 +719,7 @@ cf_lb_gate_ga_pool_update() {
       return "$rc"
       ;;
     absent | ambiguous)
-      echo "::error::ga-pool-update gate[serve]: pool absent from, or ambiguous in, the plan (cloudflare_load_balancer_pool.web_1: ${verdict}, exactly 1 entry required) — serve grades the pool and a plan that carries none (or several) approves nothing about it. NOTHING applied."
+      echo "::error::ga-pool-update gate[serve]: pool absent from, or ambiguous in, the plan (cloudflare_load_balancer_pool.web_1[0]: ${verdict}, exactly 1 entry required) — serve grades the pool and a plan that carries none (or several) approves nothing about it. NOTHING applied."
       return 1
       ;;
     unplain-noop)

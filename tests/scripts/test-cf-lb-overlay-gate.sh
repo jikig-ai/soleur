@@ -24,9 +24,16 @@ POOL='{"address":"cloudflare_load_balancer_pool.lb_staging","change":{"actions":
 LB='{"address":"cloudflare_load_balancer.lb_staging","change":{"actions":["create"],"after":{"name":"lb-staging.soleur.ai"}}}'
 WEB1='{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}}'
 WEB2='{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}}'
-GA_LB='{"address":"cloudflare_load_balancer.app","change":{"actions":["create"],"after":{"name":"app.soleur.ai","enabled":true,"proxied":true}}}'
-GA_POOL='{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["create"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1,"enabled":true},{"name":"web-2","address":"203.0.113.20","weight":0,"enabled":true}]}}}'
-GA_MON='{"address":"cloudflare_load_balancer_monitor.web","change":{"actions":["create"],"after":{"path":"/health"}}}'
+# The GA fixtures are trimmed from `terraform show -json` of cloudflare-lb.tf itself (Terraform 1.10.5, provider
+# 4.52.7): a fresh create carries every cross-reference in after_unknown, never as a value.
+A_MON='cloudflare_load_balancer_monitor.web[0]'
+A_POOL='cloudflare_load_balancer_pool.web_1[0]'
+A_LB='cloudflare_load_balancer.app[0]'
+A_POL='cloudflare_notification_policy.web_lb_health[0]'
+HTTPS_OK='{"type":"https","port":443,"path":"/health","expected_codes":"200","allow_insecure":false,"header":[{"header":"Host","values":["app.soleur.ai"]}]}'
+GA_LB='{"address":"cloudflare_load_balancer.app[0]","change":{"actions":["create"],"before":null,"after":{"name":"app.soleur.ai","enabled":true,"proxied":true,"session_affinity":"none","steering_policy":"off","country_pools":[],"pop_pools":[],"region_pools":[],"rules":[]},"after_unknown":{"id":true,"default_pool_ids":true,"fallback_pool_id":true,"country_pools":[],"pop_pools":[],"region_pools":[],"rules":[]}}}'
+GA_POOL='{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["create"],"before":null,"after":{"name":"web-1","enabled":true,"origins":[{"name":"web-1","address":"203.0.113.10","weight":1,"enabled":true},{"name":"web-2","address":"203.0.113.20","weight":0,"enabled":true}]},"after_unknown":{"id":true,"monitor":true}}}'
+GA_MON="{\"address\":\"${A_MON}\",\"change\":{\"actions\":[\"create\"],\"before\":null,\"after\":${HTTPS_OK},\"after_unknown\":{\"id\":true}}}"
 
 # --- record arm ---
 mk r1 "{\"resource_changes\":[${REC_CREATE}]}"
@@ -83,66 +90,173 @@ mk t5 '{"resource_changes":[{"address":"cloudflare_record.lb_staging","change":{
 run cf_lb_gate_teardown "$TMP/t5.json"; ok "teardown: create refused" $? 1
 
 # --- ga arm ---
-mk g1 "{\"resource_changes\":[${WEB1},${WEB2},${GA_MON},${GA_POOL},${GA_LB}]}"
-run cf_lb_gate_ga "$TMP/g1.json"; ok "ga: trio creates + no-op deps + pinned attrs pass" $? 0
-mk g2 "{\"resource_changes\":[${WEB1},${GA_LB},{\"address\":\"cloudflare_record.app\",\"change\":{\"actions\":[\"delete\"]}}]}"
-run cf_lb_gate_ga "$TMP/g2.json"; ok "ga: record delete refused" $? 1
-mk g3 "{\"resource_changes\":[${WEB1},${GA_LB},{\"address\":\"doppler_secret.x\",\"change\":{\"actions\":[\"forget\"]}}]}"
-run cf_lb_gate_ga "$TMP/g3.json"; ok "ga: forget verb refused" $? 1
-mk g4 "{\"resource_changes\":[${WEB1},${GA_LB},{\"address\":\"hcloud_server.web[\\\"web-1\\\"]\",\"change\":{\"actions\":[]}}]}"
-run cf_lb_gate_ga "$TMP/g4.json"; ok "ga: empty-actions entry refused" $? 1
-mk g5 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"cloudflare_load_balancer.app","change":{"actions":["create"],"after":{"name":"evil.soleur.ai"}}}}]}'
-run cf_lb_gate_ga "$TMP/g5.json"; ok "ga: wrong LB hostname refused" $? 1
-mk g6 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["create"],"after":{"origins":[{"address":"6.6.6.6"}]}}},{"address":"cloudflare_load_balancer.app","change":{"actions":["create"],"after":{"name":"app.soleur.ai"}}}}]}'
-run cf_lb_gate_ga "$TMP/g6.json"; ok "ga: repointed pool origin refused" $? 1
-mk g7 '{"resource_changes":[]}'
-run cf_lb_gate_ga "$TMP/g7.json"; ok "ga: empty plan refused" $? 1
-mk g8 "{\"resource_changes\":[${GA_LB},${GA_POOL}]}"
-run cf_lb_gate_ga "$TMP/g8.json"; ok "ga: missing web-1 no-op (origins unverifiable) refused" $? 1
-mk g9 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"cloudflare_load_balancer.app","change":{"actions":["create"],"after":{"name":"app.soleur.ai","enabled":false}}}]}'
-run cf_lb_gate_ga "$TMP/g9.json"; ok "ga: disabled LB refused" $? 1
-# widened origins pin: web-2's resolved IP is a member of the create-arm allow-set.
-mk g10 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["create"],"after":{"origins":[{"address":"203.0.113.10","weight":1},{"address":"203.0.113.20","weight":0}]}}},{"address":"cloudflare_load_balancer.app","change":{"actions":["create"],"after":{"name":"app.soleur.ai"}}}]}'
-run cf_lb_gate_ga "$TMP/g10.json"; ok "ga: {web-1,web-2} origins ⊆ plan-resolved set pass" $? 0
-mk g11 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["create"],"after":{"origins":[{"address":"203.0.113.10"},{"address":"6.6.6.6"}]}}},{"address":"cloudflare_load_balancer.app","change":{"actions":["create"],"after":{"name":"app.soleur.ai"}}}]}'
-run cf_lb_gate_ga "$TMP/g11.json"; ok "ga: third-IP origin beside resolved set refused" $? 1
-# web-2's resolved IP is load-bearing since the drained member landed: a plan
-# missing web-2's no-op entry cannot prove the origins set even when every
-# origin happens to be web-1.
-mk g12 "{\"resource_changes\":[${WEB1},${GA_MON},${GA_POOL},${GA_LB}]}"
-run cf_lb_gate_ga "$TMP/g12.json"; ok "ga: missing web-2 no-op (origins unverifiable) refused" $? 1
-# Drained-shape pin on create (mirrors the drain arm's IP-bound discipline): a
-# create that lands web-2 HOT bypasses the serve-window gate chain, and a create
-# without web-2's member is the un-drained shape.
-mk g13 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["create"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":1}]}}},{"address":"cloudflare_load_balancer.app","change":{"actions":["create"],"after":{"name":"app.soleur.ai"}}}]}'
-run cf_lb_gate_ga "$TMP/g13.json"; ok "ga: web-2 origin created at weight 1 (not drained) refused" $? 1
-mk g14 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["create"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1}]}}},{"address":"cloudflare_load_balancer.app","change":{"actions":["create"],"after":{"name":"app.soleur.ai"}}}]}'
-run cf_lb_gate_ga "$TMP/g14.json"; ok "ga: create without web-2 member refused" $? 1
+# Every row is ONE jq edit of a plan that passes, and asserts the MESSAGE, so a refusal for another reason is red.
+# A row whose edit changes nothing is red too (the mutation must land).
+GA_BASE="$TMP/ga-base.json"   # fresh create: monitor + pool + LB
+GA_PART="$TMP/ga-part.json"   # partial-apply re-dispatch: monitor and pool landed, the LB create did not
+GA_PUPD="$TMP/ga-pupd.json"   # the same, after web-2 came back on a new address: the pool plans an update
+printf '{"resource_changes":[%s,%s,%s,%s,%s]}' "$WEB1" "$WEB2" "$GA_MON" "$GA_POOL" "$GA_LB" > "$GA_BASE"
+GA_JQ='def M: .resource_changes[] | select(.address | startswith("cloudflare_load_balancer_monitor."));
+def P: .resource_changes[] | select(.address | startswith("cloudflare_load_balancer_pool."));
+def L: .resource_changes[] | select(.address | startswith("cloudflare_load_balancer.app[0]"));
+def H2: .resource_changes[] | select(.address | startswith("hcloud_server.web[\"web-2"));
+def O1: (P).change.after.origins[0]; def O2: (P).change.after.origins[1];
+def add($e): .resource_changes += [$e];
+'
+jq "$GA_JQ"'(M).change |= (.actions=["no-op"] | .after.id="aa11" | .before=.after | .after_unknown={})
+  | (P).change |= (.actions=["no-op"] | .after.id="bb22" | .after.monitor="aa11" | .before=.after | .after_unknown={})
+  | (L).change |= (.after.default_pool_ids=["bb22"] | .after.fallback_pool_id="bb22" | .after_unknown={"id":true,"default_pool_ids":[false]})' "$GA_BASE" > "$GA_PART"
+jq "$GA_JQ"'(H2).change.after.ipv4_address="203.0.113.99" | (P).change.actions=["update"] | O2.address="203.0.113.99"' "$GA_PART" > "$GA_PUPD"
+ga_row() { # <label> <base> <jq edit, or . for the base itself> <want rc> <output must contain>
+  local f="$TMP/ga-row.json" out rc=0
+  if ! jq "$GA_JQ$3" "$2" > "$f" 2>"$TMP/ga-row.err"; then cat "$TMP/ga-row.err"; ok "ga: $1 (the fixture edit failed)" 1 0; return; fi
+  if [[ "$3" != "." ]] && cmp -s <(jq -S . "$2") <(jq -S . "$f"); then ok "ga: $1 (the fixture edit did not land)" 1 0; return; fi
+  out="$(cf_lb_gate_ga "$f" 2>&1)" || rc=$?
+  if [[ "$rc" -eq "$4" && "$out" == *"$5"* ]]; then ok "ga: $1" 0 0; else echo "  rc=$rc out=$out"; ok "ga: $1 (want rc $4 and '$5')" 1 0; fi
+}
+G_PASS="cf-lb-overlay gate[ga-overlay]:"
+G_SET="outside the GA create set"
+G_ONE="exactly 1 entry"
+G_N2="exactly 2 origins"
+G_BIND="name-to-IP binding"
+G_W="weights are not {web-1:1, web-2:0}"
+# must-pass shapes
+ga_row "fresh create passes (trio creates, unknown ids)" "$GA_BASE" . 0 "$G_PASS 3 create(s)"
+ga_row "origins listed web-2 first pass" "$GA_BASE" '(P).change.after.origins |= reverse' 0 "$G_PASS"
+ga_row "origins without an enabled key pass (provider default true)" "$GA_BASE" '(P).change.after.origins |= map(del(.enabled))' 0 "$G_PASS"
+ga_row "default_pool_ids unknown per element passes" "$GA_BASE" '(L).change |= (.after.default_pool_ids=[null] | .after_unknown.default_pool_ids=[true])' 0 "$G_PASS"
+ga_row "a deferred data read is not a change" "$GA_BASE" 'add({address:"data.hcloud_server.x",mode:"data",change:{actions:["read"]}})' 0 "$G_PASS"
+ga_row "partial apply: LB create beside a drained no-op pool passes" "$GA_PART" . 0 "$G_PASS 1 create(s)"
+ga_row "partial apply: pool and LB creates beside a no-op monitor pass" "$GA_BASE" '(M).change |= (.actions=["no-op"] | .after.id="aa11" | .after_unknown={}) | (P).change |= (.after.monitor="aa11" | del(.after_unknown.monitor))' 0 "$G_PASS 2 create(s)"
+ga_row "partial apply: LB create beside a drained pool update (web-2 new IP) passes" "$GA_PUPD" . 0 "$G_PASS"
+ga_row "partial apply: LB create beside a pool update that drains web-2 1 -> 0 passes" "$GA_PART" '(P).change |= (.actions=["update"] | .before.origins[1].weight=1)' 0 "$G_PASS"
+# the change set
+ga_row "record delete refused" "$GA_BASE" 'add({address:"cloudflare_record.app",change:{actions:["delete"]}})' 1 "$G_SET"
+ga_row "forget verb refused" "$GA_BASE" 'add({address:"doppler_secret.x",change:{actions:["forget"]}})' 1 "$G_SET"
+ga_row "empty-actions entry refused" "$GA_BASE" '(H2).change.actions=[]' 1 "ABORT"
+ga_row "an entry with no address that is a change refused" "$GA_BASE" 'add({change:{actions:["create"]}})' 1 "$G_SET"
+ga_row "pool replace verb refused" "$GA_BASE" '(P).change.actions=["delete","create"]' 1 "$G_SET"
+ga_row "monitor update beside the creates refused" "$GA_PART" '(M).change.actions=["update"]' 1 "$G_SET"
+ga_row "LB update refused" "$GA_PART" '(L).change.actions=["update"]' 1 "$G_SET"
+ga_row "a host change refused" "$GA_BASE" '(H2).change.actions=["update"]' 1 "$G_SET"
+ga_row "drained pool update without an LB create refused" "$GA_PUPD" '(L).change.actions=["no-op"]' 1 "$G_SET"
+ga_row "empty plan refused" "$GA_BASE" '.resource_changes=[]' 1 "zero GA creates"
+ga_row "an all-no-op plan refused" "$GA_PART" '(L).change.actions=["no-op"]' 1 "zero GA creates"
+ga_row "policy create refused (the drain arm creates it)" "$GA_BASE" 'add({address:"cloudflare_notification_policy.web_lb_health[0]",change:{actions:["create"],after:{}}})' 1 "$G_SET"
+# addresses: one entry each, at exactly [0]
+ga_row "unindexed pool create refused" "$GA_BASE" '(P).address |= sub("\\[0\\]$";"")' 1 "$G_SET"
+ga_row "unindexed monitor create refused" "$GA_BASE" '(M).address |= sub("\\[0\\]$";"")' 1 "$G_SET"
+ga_row "unindexed LB create refused" "$GA_BASE" '(L).address |= sub("\\[0\\]$";"")' 1 "$G_SET"
+ga_row "unindexed no-op pool refused" "$GA_PART" '(P).address |= sub("\\[0\\]$";"")' 1 "$G_ONE"
+ga_row "a second pool create at [1] refused" "$GA_BASE" 'add((P) | .address="cloudflare_load_balancer_pool.web_1[1]")' 1 "$G_SET"
+ga_row "a second pool no-op at [1] refused" "$GA_PART" 'add((P) | .address="cloudflare_load_balancer_pool.web_1[1]")' 1 "$G_ONE"
+ga_row "a foreign no-op pool refused" "$GA_BASE" 'add({address:"cloudflare_load_balancer_pool.other",change:{actions:["no-op"],after:{}}})' 1 "$G_ONE"
+ga_row "no pool entry at all refused" "$GA_PART" 'del(P)' 1 "$G_ONE"
+ga_row "no monitor entry at all refused" "$GA_PART" 'del(M)' 1 "$G_ONE"
+ga_row "no LB entry refused" "$GA_BASE" 'del(L)' 1 "$G_ONE"
+ga_row "a read-verb pool refused" "$GA_PART" '(P).change.actions=["read"]' 1 "neither a create nor a plain no-op"
+ga_row "an importing no-op pool refused" "$GA_PART" '(P).change.importing={id:"x"}' 1 "state move, import or deposed"
+ga_row "a deposed no-op pool refused" "$GA_PART" '(P).deposed="abc"' 1 "state move, import or deposed"
+ga_row "a moved no-op pool refused" "$GA_PART" '(P).previous_address="cloudflare_load_balancer_pool.old"' 1 "state move, import or deposed"
+ga_row "an importing pool update refused" "$GA_PUPD" '(P).change.importing={id:"x"}' 1 "state move, import or deposed"
+ga_row "a moved no-op monitor refused" "$GA_PART" '(M).previous_address="cloudflare_load_balancer_monitor.old"' 1 "state move, import or deposed"
+ga_row "an importing LB create refused" "$GA_PART" '(L).change.importing={id:"x"}' 1 "state move, import or deposed"
+# hosts
+ga_row "missing web-1 server entry (origins unverifiable) refused" "$GA_BASE" 'del(.resource_changes[0])' 1 "cannot read both web hosts"
+ga_row "missing web-2 server entry refused" "$GA_BASE" 'del(H2)' 1 "cannot read both web hosts"
+ga_row "both hosts at one address refused" "$GA_BASE" '(H2).change.after.ipv4_address="203.0.113.10" | O2.address="203.0.113.10"' 1 "share one address"
+# the pool
+for ga_shape in "$GA_BASE" "$GA_PART" "$GA_PUPD"; do
+  ga_s="$(basename "$ga_shape" .json)"
+  ga_row "$ga_s: a third origin at a pinned IP refused" "$ga_shape" '(P).change.after.origins += [O1 | .name="extra"]' 1 "$G_N2"
+  ga_row "$ga_s: web-2 at weight 1 refused" "$ga_shape" 'O2.weight=1' 1 "$G_W"
+  ga_row "$ga_s: names swapped across the two IPs refused" "$ga_shape" 'O1.address as $a | O1.address=O2.address | O2.address=$a' 1 "$G_BIND"
+  ga_row "$ga_s: pool enabled=false refused" "$ga_shape" '(P).change.after.enabled=false' 1 "pool enabled is false"
+  ga_row "$ga_s: session affinity cookie refused" "$ga_shape" '(L).change.after.session_affinity="cookie"' 1 "session_affinity"
+  ga_row "$ga_s: monitor allow_insecure refused" "$ga_shape" '(M).change.after.allow_insecure=true' 1 "monitor after="
+done
+ga_row "single origin refused" "$GA_BASE" '(P).change.after.origins |= .[0:1]' 1 "$G_N2"
+ga_row "zero origins refused" "$GA_BASE" '(P).change.after.origins=[]' 1 "$G_N2"
+ga_row "absent origins refused" "$GA_BASE" 'del((P).change.after.origins)' 1 "$G_N2"
+ga_row "non-array origins refused" "$GA_BASE" '(P).change.after.origins="xx"' 1 "$G_N2"
+ga_row "repointed origin refused" "$GA_BASE" 'O1.address="6.6.6.6"' 1 "$G_BIND"
+ga_row "duplicate IP (web-2 at web-1's address) refused" "$GA_BASE" 'O2.address=O1.address' 1 "$G_BIND"
+ga_row "renamed origin refused" "$GA_BASE" 'O2.name="standby"' 1 "$G_BIND"
+ga_row "web-1 at weight 0 refused" "$GA_BASE" 'O1.weight=0' 1 "$G_W"
+ga_row "web-1 at weight 0.5 refused" "$GA_BASE" 'O1.weight=0.5' 1 "$G_W"
+ga_row "string weight refused" "$GA_BASE" 'O2.weight="0"' 1 "$G_W"
+ga_row "absent web-2 weight refused" "$GA_BASE" 'del(O2.weight)' 1 "$G_W"
+ga_row "boolean enabled:false origin refused" "$GA_BASE" 'O2.enabled=false' 1 "origin(s) with enabled=false"
+ga_row "string \"false\" origin enabled refused" "$GA_BASE" 'O1.enabled="false"' 1 "origin(s) with enabled=false"
+ga_row "string \"false\" pool enabled refused" "$GA_BASE" '(P).change.after.enabled="false"' 1 "pool enabled is false"
+# the monitor
+ga_row "http monitor refused" "$GA_BASE" '(M).change.after |= (.type="http" | .port=80)' 1 "monitor after="
+ga_row "monitor without the Host header refused" "$GA_BASE" '(M).change.after.header=[]' 1 "monitor after="
+ga_row "a different path refused" "$GA_PART" '(M).change.after.path="/"' 1 "monitor after="
+# the wiring: pool -> monitor, LB -> pool (default and fallback)
+ga_row "pool monitor explicit null refused" "$GA_BASE" 'del((P).change.after_unknown.monitor) | (P).change.after.monitor=null' 1 "pool monitor: absent or null"
+ga_row "pool monitor absent and not unknown refused" "$GA_BASE" 'del((P).change.after_unknown.monitor)' 1 "pool monitor: absent or null"
+ga_row "pool monitor literal id while the monitor is a create refused" "$GA_BASE" 'del((P).change.after_unknown.monitor) | (P).change.after.monitor="ffff"' 1 "pool monitor: a known id"
+ga_row "pool monitor foreign id refused" "$GA_PART" '(P).change.after.monitor="ffff"' 1 "pool monitor: not the plan-resolved id"
+ga_row "pool monitor unknown while the monitor exists refused" "$GA_PART" '(P).change.after_unknown.monitor=true' 1 "pool monitor: unknown"
+ga_row "default_pool_ids literal id while the pool is a create refused" "$GA_BASE" '(L).change |= (.after.default_pool_ids=["ffff"] | del(.after_unknown.default_pool_ids))' 1 "default_pool_ids: a known id"
+ga_row "default_pool_ids absent and not unknown refused" "$GA_BASE" 'del((L).change.after_unknown.default_pool_ids)' 1 "default_pool_ids: absent or null"
+ga_row "default_pool_ids foreign id refused" "$GA_PART" '(L).change.after.default_pool_ids=["ffff"]' 1 "default_pool_ids: not the plan-resolved id"
+ga_row "default_pool_ids with a second id refused" "$GA_PART" '(L).change.after.default_pool_ids += ["ffff"]' 1 "default_pool_ids: not the plan-resolved id"
+ga_row "default_pool_ids with a second unknown id refused" "$GA_BASE" '(L).change |= (.after.default_pool_ids=[null,null] | .after_unknown.default_pool_ids=[true,true])' 1 "default_pool_ids: "
+ga_row "default_pool_ids with one literal beside one unknown id refused" "$GA_BASE" '(L).change |= (.after.default_pool_ids=["ffff",null] | .after_unknown.default_pool_ids=[false,true])' 1 "default_pool_ids: a known id"
+ga_row "default_pool_ids empty refused" "$GA_PART" '(L).change.after.default_pool_ids=[]' 1 "default_pool_ids: not the plan-resolved id"
+ga_row "default_pool_ids unknown while the pool exists refused" "$GA_PART" '(L).change.after_unknown.default_pool_ids=true' 1 "default_pool_ids: unknown"
+ga_row "fallback_pool_id literal id while the pool is a create refused" "$GA_BASE" '(L).change |= (.after.fallback_pool_id="ffff" | del(.after_unknown.fallback_pool_id))' 1 "fallback_pool_id: a known id"
+ga_row "fallback_pool_id absent and not unknown refused" "$GA_BASE" 'del((L).change.after_unknown.fallback_pool_id)' 1 "fallback_pool_id: absent or null"
+ga_row "fallback_pool_id foreign id refused" "$GA_PART" '(L).change.after.fallback_pool_id="ffff"' 1 "fallback_pool_id: not the plan-resolved id"
+ga_row "an existing pool with no id refused" "$GA_PART" '(P).change |= (del(.after.id) | del(.before.id))' 1 "default_pool_ids: the target has no id"
+for ga_k in country_pools pop_pools region_pools rules; do
+  ga_row "LB $ga_k routing around the pool refused" "$GA_BASE" "(L).change.after.${ga_k}=[{\"x\":1}]" 1 "routes outside the pool ($ga_k)"
+  ga_row "LB $ga_k unknown refused" "$GA_BASE" "(L).change.after_unknown.${ga_k}=true" 1 "routes outside the pool ($ga_k)"
+done
+# the LB
+ga_row "wrong LB hostname refused" "$GA_BASE" '(L).change.after.name="evil.soleur.ai"' 1 "is not {name:app.soleur.ai"
+ga_row "disabled LB refused" "$GA_BASE" '(L).change.after.enabled=false' 1 "is not {name:app.soleur.ai"
+ga_row "unproxied LB refused" "$GA_BASE" '(L).change.after.proxied=false' 1 "is not {name:app.soleur.ai"
+ga_row "string \"false\" LB enabled refused" "$GA_BASE" '(L).change.after.enabled="false"' 1 "is not {name:app.soleur.ai"
+ga_row "absent session_affinity refused (the create must state none)" "$GA_BASE" 'del((L).change.after.session_affinity)' 1 "session_affinity"
+ga_row "null after on the LB refused" "$GA_BASE" '(L).change.after=null' 1 "::error::"
+# one-index rows for the other graders (the pair of each is that arm's first passing row)
+A_MON1="${A_MON%\[0\]}"; A_POL1="${A_POL%\[0\]}"; A_LB1="${A_LB%\[0\]}"; A_POOL1="${A_POOL%\[0\]}"
+idx_row() { # <label> <grader> <mode or ""> <passing plan json> <from address> <to address> <message>
+  local out rc=0 f="$TMP/idx-row.json" g="$TMP/idx-good.json"
+  printf '%s' "$4" > "$g"
+  jq --arg a "$5" --arg b "$6" '(.resource_changes[] | select(.address == $a)).address = $b' "$g" > "$f"
+  if cmp -s <(jq -S . "$g") <(jq -S . "$f"); then ok "$1 (the address edit did not land)" 1 0; return; fi
+  if ! "$2" "$g" ${3:+"$3"} >/dev/null 2>&1; then ok "$1 (its passing pair does not pass)" 1 0; return; fi
+  out="$("$2" "$f" ${3:+"$3"} 2>&1)" || rc=$?
+  if [[ "$rc" -eq 1 && "$out" == *"$7"* ]]; then ok "$1" 0 0; else echo "  rc=$rc out=$out"; ok "$1 (want '$7')" 1 0; fi
+}
 
 # --- ga-monitor-fix arm ---
-MON_UPD='{"address":"cloudflare_load_balancer_monitor.web","change":{"actions":["update"],"after":{"type":"http","port":80,"path":"/health","expected_codes":"200"}}}'
+MON_UPD='{"address":"cloudflare_load_balancer_monitor.web[0]","change":{"actions":["update"],"after":{"type":"http","port":80,"path":"/health","expected_codes":"200"}}}'
 mk mu1 "{\"resource_changes\":[${MON_UPD}]}"
 run cf_lb_gate_ga_monitor_update "$TMP/mu1.json"; ok "monitor-fix: pinned http/:80 update passes" $? 0
-mk mu2 '{"resource_changes":[{"address":"cloudflare_load_balancer_monitor.web","change":{"actions":["update"],"after":{"type":"https","port":443,"path":"/health","expected_codes":"200"}}}]}'
+mk mu2 '{"resource_changes":[{"address":"cloudflare_load_balancer_monitor.web[0]","change":{"actions":["update"],"after":{"type":"https","port":443,"path":"/health","expected_codes":"200"}}}]}'
 run cf_lb_gate_ga_monitor_update "$TMP/mu2.json"; ok "monitor-fix: https/:443 retained refused" $? 1
 mk mu3 '{"resource_changes":[]}'
 run cf_lb_gate_ga_monitor_update "$TMP/mu3.json"; ok "monitor-fix: empty plan refused" $? 1
-mk mu4 "{\"resource_changes\":[${MON_UPD},{\"address\":\"cloudflare_load_balancer_pool.web_1\",\"change\":{\"actions\":[\"update\"]}}]}"
+mk mu4 "{\"resource_changes\":[${MON_UPD},{\"address\":\"cloudflare_load_balancer_pool.web_1[0]\",\"change\":{\"actions\":[\"update\"]}}]}"
 run cf_lb_gate_ga_monitor_update "$TMP/mu4.json"; ok "monitor-fix: second member smuggled beside refused" $? 1
-mk mu5 '{"resource_changes":[{"address":"cloudflare_load_balancer_monitor.web","change":{"actions":["delete","create"]}}]}'
+mk mu5 '{"resource_changes":[{"address":"cloudflare_load_balancer_monitor.web[0]","change":{"actions":["delete","create"]}}]}'
 run cf_lb_gate_ga_monitor_update "$TMP/mu5.json"; ok "monitor-fix: delete+create (replace) refused" $? 1
-mk mu6 '{"resource_changes":[{"address":"cloudflare_load_balancer_monitor.web","change":{"actions":["update"],"after":{"type":"http","port":443,"path":"/health","expected_codes":"200"}}}]}'
+mk mu6 '{"resource_changes":[{"address":"cloudflare_load_balancer_monitor.web[0]","change":{"actions":["update"],"after":{"type":"http","port":443,"path":"/health","expected_codes":"200"}}}]}'
 run cf_lb_gate_ga_monitor_update "$TMP/mu6.json"; ok "monitor-fix: right type wrong port refused" $? 1
 mk mu7 "{\"resource_changes\":[${MON_UPD},{\"address\":\"data.hcloud_server.web_1\",\"mode\":\"data\",\"change\":{\"actions\":[\"read\"]}}]}"
 run cf_lb_gate_ga_monitor_update "$TMP/mu7.json"; ok "monitor-fix: deferred data read tolerated" $? 0
-mk mu8 '{"resource_changes":[{"address":"cloudflare_load_balancer_monitor.web","change":{"actions":["update"],"after":{"type":"http","port":80,"path":"/healthz","expected_codes":"200"}}}]}'
+mk mu8 '{"resource_changes":[{"address":"cloudflare_load_balancer_monitor.web[0]","change":{"actions":["update"],"after":{"type":"http","port":80,"path":"/healthz","expected_codes":"200"}}}]}'
 run cf_lb_gate_ga_monitor_update "$TMP/mu8.json"; ok "monitor-fix: wrong path refused" $? 1
-mk mu9 '{"resource_changes":[{"address":"cloudflare_load_balancer_monitor.web","change":{"actions":["update"],"after":{"type":"http","port":80,"path":"/health","expected_codes":"2xx"}}}]}'
+mk mu9 '{"resource_changes":[{"address":"cloudflare_load_balancer_monitor.web[0]","change":{"actions":["update"],"after":{"type":"http","port":80,"path":"/health","expected_codes":"2xx"}}}]}'
 run cf_lb_gate_ga_monitor_update "$TMP/mu9.json"; ok "monitor-fix: expected_codes drift refused" $? 1
 
 # --- ga-monitor-https arm (ADR-321 R7) ---
-HTTPS_OK='{"type":"https","port":443,"path":"/health","expected_codes":"200","allow_insecure":false,"header":[{"header":"Host","values":["app.soleur.ai"]}]}'
-mon_https() { printf '{"address":"cloudflare_load_balancer_monitor.web","change":{"actions":["update"],"after":%s}}' "$1"; }
+mon_https() { printf '{"address":"cloudflare_load_balancer_monitor.web[0]","change":{"actions":["update"],"after":%s}}' "$1"; }
 mk mh1 "{\"resource_changes\":[$(mon_https "$HTTPS_OK")]}"
 run cf_lb_gate_ga_monitor_https "$TMP/mh1.json"; ok "monitor-https: pinned https/:443 validate-cert Host=app.soleur.ai update passes" $? 0
 mk mh2 "{\"resource_changes\":[$(mon_https '{"type":"http","port":80,"path":"/health","expected_codes":"200","allow_insecure":false,"header":[{"header":"Host","values":["app.soleur.ai"]}]}')]}"
@@ -157,9 +271,9 @@ mk mh6 "{\"resource_changes\":[$(mon_https '{"type":"https","port":8443,"path":"
 run cf_lb_gate_ga_monitor_https "$TMP/mh6.json"; ok "monitor-https: right type wrong port refused" $? 1
 mk mh7 "{\"resource_changes\":[$(mon_https '{"type":"https","port":443,"path":"/health","expected_codes":"200","allow_insecure":false,"header":[{"header":"Host","values":["app.soleur.ai"]},{"header":"X-Extra","values":["1"]}]}')]}"
 run cf_lb_gate_ga_monitor_https "$TMP/mh7.json"; ok "monitor-https: extra header beside Host refused" $? 1
-mk mh8 '{"resource_changes":[{"address":"cloudflare_load_balancer_monitor.web","change":{"actions":["delete","create"]}}]}'
+mk mh8 '{"resource_changes":[{"address":"cloudflare_load_balancer_monitor.web[0]","change":{"actions":["delete","create"]}}]}'
 run cf_lb_gate_ga_monitor_https "$TMP/mh8.json"; ok "monitor-https: delete+create (replace) refused" $? 1
-mk mh9 "{\"resource_changes\":[$(mon_https "$HTTPS_OK"),{\"address\":\"cloudflare_load_balancer_pool.web_1\",\"change\":{\"actions\":[\"update\"]}}]}"
+mk mh9 "{\"resource_changes\":[$(mon_https "$HTTPS_OK"),{\"address\":\"cloudflare_load_balancer_pool.web_1[0]\",\"change\":{\"actions\":[\"update\"]}}]}"
 run cf_lb_gate_ga_monitor_https "$TMP/mh9.json"; ok "monitor-https: second member smuggled beside refused" $? 1
 mk mh10 '{"resource_changes":[]}'
 run cf_lb_gate_ga_monitor_https "$TMP/mh10.json"; ok "monitor-https: empty plan refused" $? 1
@@ -174,12 +288,12 @@ run cf_lb_gate_ga_monitor_update "$TMP/nonexistent.json"; ok "monitor-fix: unrea
 # and the gate must admit it (pool/LB stay update-only).
 # The pool entries carry before.id so the repoint pin can resolve the web_1
 # pool's identity ("0123abcd" — the same literal GA_LB_UPD's pool references use).
-POOL_DRAIN='{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["update"],"before":{"id":"0123abcd"},"after":{"id":"0123abcd","origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0}]}}}'
-POOL_SERVE='{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["update"],"before":{"id":"0123abcd"},"after":{"id":"0123abcd","origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":1}]}}}'
-POOL_NOOP='{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["no-op"],"before":{"id":"0123abcd"},"after":{"id":"0123abcd","origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0}]}}}'
-GA_LB_UPD='{"address":"cloudflare_load_balancer.app","change":{"actions":["update"],"after":{"name":"app.soleur.ai","enabled":true,"proxied":true,"session_affinity":"none","default_pool_ids":["0123abcd"],"fallback_pool_id":"0123abcd"}}}'
-POLICY_CREATE='{"address":"cloudflare_notification_policy.web_lb_health","change":{"actions":["create"],"after":{"enabled":true,"alert_type":"load_balancing_health_alert"}}}'
-POLICY_UPD='{"address":"cloudflare_notification_policy.web_lb_health","change":{"actions":["update"],"after":{"enabled":true,"alert_type":"load_balancing_health_alert"}}}'
+POOL_DRAIN='{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"before":{"id":"0123abcd"},"after":{"id":"0123abcd","origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0}]}}}'
+POOL_SERVE='{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"before":{"id":"0123abcd"},"after":{"id":"0123abcd","origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":1}]}}}'
+POOL_NOOP='{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["no-op"],"before":{"id":"0123abcd"},"after":{"id":"0123abcd","origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0}]}}}'
+GA_LB_UPD='{"address":"cloudflare_load_balancer.app[0]","change":{"actions":["update"],"after":{"name":"app.soleur.ai","enabled":true,"proxied":true,"session_affinity":"none","default_pool_ids":["0123abcd"],"fallback_pool_id":"0123abcd"}}}'
+POLICY_CREATE='{"address":"cloudflare_notification_policy.web_lb_health[0]","change":{"actions":["create"],"after":{"enabled":true,"alert_type":"load_balancing_health_alert"}}}'
+POLICY_UPD='{"address":"cloudflare_notification_policy.web_lb_health[0]","change":{"actions":["update"],"after":{"enabled":true,"alert_type":"load_balancing_health_alert"}}}'
 mk pu1 "{\"resource_changes\":[${WEB1},${WEB2},${POOL_DRAIN},${GA_LB_UPD},${POLICY_CREATE}]}"
 run cf_lb_gate_ga_pool_update "$TMP/pu1.json" drain; ok "pool-update: drain {pool=update,lb=update,policy=create} first-dispatch passes" $? 0
 mk pu1b "{\"resource_changes\":[${WEB1},${WEB2},${POOL_DRAIN},${POLICY_UPD}]}"
@@ -188,7 +302,7 @@ mk pu2 "{\"resource_changes\":[${WEB1},${WEB2},${POOL_SERVE}]}"
 run cf_lb_gate_ga_pool_update "$TMP/pu2.json" drain; ok "pool-update: drain-mode web-2 weight=1 (smuggled flip) refused" $? 1
 mk pu3 "{\"resource_changes\":[${WEB1},${POOL_DRAIN}]}"
 run cf_lb_gate_ga_pool_update "$TMP/pu3.json" drain; ok "pool-update: web-2 IP unresolvable refused" $? 1
-mk pu4 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"6.6.6.6","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0}]}}}]}'
+mk pu4 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"6.6.6.6","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0}]}}}]}'
 run cf_lb_gate_ga_pool_update "$TMP/pu4.json" drain; ok "pool-update: repointed web-1 origin refused" $? 1
 mk pu5 "{\"resource_changes\":[${WEB1},${WEB2},${POOL_DRAIN},{\"address\":\"cloudflare_record.app\",\"change\":{\"actions\":[\"update\"]}}]}"
 run cf_lb_gate_ga_pool_update "$TMP/pu5.json" drain; ok "pool-update: out-of-set address (record.app) refused" $? 1
@@ -198,7 +312,7 @@ mk pu7 "{\"resource_changes\":[${WEB1},${WEB2},${POOL_DRAIN}]}"
 run cf_lb_gate_ga_pool_update "$TMP/pu7.json" bogus; ok "pool-update: invalid mode refused" $? 1
 mk pu8 "{\"resource_changes\":[${WEB1},${WEB2},${POOL_SERVE},${GA_LB_UPD},${POLICY_CREATE}]}"
 run cf_lb_gate_ga_pool_update "$TMP/pu8.json" serve; ok "pool-update: serve-mode 0→1 flip passes (gate chain runs in the job)" $? 0
-mk pu9 "{\"resource_changes\":[${WEB1},${WEB2},{\"address\":\"cloudflare_load_balancer_pool.web_1\",\"change\":{\"actions\":[\"create\"],\"after\":{\"origins\":[{\"name\":\"web-1\",\"address\":\"203.0.113.10\",\"weight\":1}]}}}]}"
+mk pu9 "{\"resource_changes\":[${WEB1},${WEB2},{\"address\":\"cloudflare_load_balancer_pool.web_1[0]\",\"change\":{\"actions\":[\"create\"],\"after\":{\"origins\":[{\"name\":\"web-1\",\"address\":\"203.0.113.10\",\"weight\":1}]}}}]}"
 run cf_lb_gate_ga_pool_update "$TMP/pu9.json" drain; ok "pool-update: create verb on the pool refused" $? 1
 mk pu9b "{\"resource_changes\":[${WEB1},${WEB2},${POOL_DRAIN},${GA_LB}]}"
 run cf_lb_gate_ga_pool_update "$TMP/pu9b.json" drain; ok "pool-update: create verb on the LB refused" $? 1
@@ -206,20 +320,20 @@ mk pu10 "{\"resource_changes\":[${WEB1},${WEB2},${POOL_DRAIN},{\"address\":\"hcl
 run cf_lb_gate_ga_pool_update "$TMP/pu10.json" drain; ok "pool-update: destructive host change refused" $? 1
 # Per-IP drain pin: a renamed origin block still resolving web-2's IP is bound by
 # the pin regardless of name.
-mk pu11 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"standby","address":"203.0.113.20","weight":1}]}}}]}'
+mk pu11 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"standby","address":"203.0.113.20","weight":1}]}}}]}'
 run cf_lb_gate_ga_pool_update "$TMP/pu11.json" drain; ok "pool-update: renamed origin at web-2 IP @1 (drain) refused" $? 1
 # Duplicate names: a second name=="web-2" @1 must not hide behind the pinned @0.
-mk pu12 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0},{"name":"web-2","address":"203.0.113.20","weight":1}]}}}]}'
+mk pu12 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0},{"name":"web-2","address":"203.0.113.20","weight":1}]}}}]}'
 run cf_lb_gate_ga_pool_update "$TMP/pu12.json" drain; ok "pool-update: duplicate web-2 origins (@0 hides @1) refused" $? 1
 # Origins ⊆ is never enough alone: a pool whose after-state dropped web-1 serves
 # nothing at all.
-mk pu13 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["update"],"after":{"origins":[{"name":"web-2","address":"203.0.113.20","weight":0}]}}}]}'
+mk pu13 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"after":{"origins":[{"name":"web-2","address":"203.0.113.20","weight":0}]}}}]}'
 run cf_lb_gate_ga_pool_update "$TMP/pu13.json" drain; ok "pool-update: dropped web-1 (no serving member) refused" $? 1
-mk pu14 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["update"],"after":{"origins":[]}}}]}'
+mk pu14 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"after":{"origins":[]}}}]}'
 run cf_lb_gate_ga_pool_update "$TMP/pu14.json" drain; ok "pool-update: empty origins list refused" $? 1
 out=$(cf_lb_gate_ga_pool_update "$TMP/pu14.json" drain 2>&1); rc=$?
 [[ $rc -eq 1 && "$out" == *"no origins in pool after-state"* ]]; ok "pool-update: empty origins gets the distinct refusal (not a weight verdict)" $? 0
-mk pu14b '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["update"],"after":{}}}]}'
+mk pu14b '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"after":{}}}]}'
 run cf_lb_gate_ga_pool_update "$TMP/pu14b.json" drain; ok "pool-update: absent origins key refused" $? 1
 # REMNANT-ONLY plans (partial-apply re-dispatch): no pool.web_1 update in the
 # graded set is ADMITTED iff the allow-set + attr pins pass on the entries that
@@ -228,12 +342,12 @@ run cf_lb_gate_ga_pool_update "$TMP/pu14b.json" drain; ok "pool-update: absent o
 mk pu15 "{\"resource_changes\":[${WEB1},${WEB2},${POOL_NOOP},${POLICY_CREATE}]}"
 run cf_lb_gate_ga_pool_update "$TMP/pu15.json" drain; ok "pool-update: remnant {policy:create}-only plan admitted" $? 0
 out=$(cf_lb_gate_ga_pool_update "$TMP/pu15.json" drain 2>&1); rc=$?
-[[ $rc -eq 0 && "$out" == *"no cloudflare_load_balancer_pool.web_1 change — grading the remaining change(s) only"* ]]; ok "pool-update: remnant admission prints the distinct degraded-grade notice" $? 0
+[[ $rc -eq 0 && "$out" == *"no cloudflare_load_balancer_pool.web_1[0] change — grading the remaining change(s) only"* ]]; ok "pool-update: remnant admission prints the distinct degraded-grade notice" $? 0
 mk pu15b "{\"resource_changes\":[${WEB1},${WEB2},${POOL_NOOP},${GA_LB_UPD},${POLICY_CREATE}]}"
 run cf_lb_gate_ga_pool_update "$TMP/pu15b.json" drain; ok "pool-update: remnant {lb=update,policy=create} with pool-id-matching LB admitted" $? 0
 # ...but a remnant carrying a drifted LB still refuses — admission grades
 # whatever entries exist, it does not skip grading.
-mk pu15c "{\"resource_changes\":[${WEB1},${WEB2},${POOL_NOOP},{\"address\":\"cloudflare_load_balancer.app\",\"change\":{\"actions\":[\"update\"],\"after\":{\"enabled\":false}}}]}"
+mk pu15c "{\"resource_changes\":[${WEB1},${WEB2},${POOL_NOOP},{\"address\":\"cloudflare_load_balancer.app[0]\",\"change\":{\"actions\":[\"update\"],\"after\":{\"enabled\":false}}}]}"
 run cf_lb_gate_ga_pool_update "$TMP/pu15c.json" drain; ok "pool-update: remnant {lb.app update enabled:false} refused" $? 1
 # An LB naming pool ids when the pool itself is not in the plan AT ALL is
 # unprovable — fail closed (no no-op row to read the id off).
@@ -246,69 +360,67 @@ out=$(cf_lb_gate_ga_pool_update "$TMP/pu15d.json" drain 2>&1); rc=$?
 mk pu16 "{\"resource_changes\":[${WEB1},${WEB2},${POOL_DRAIN},${GA_LB_UPD},${POLICY_CREATE}]}"
 run cf_lb_gate_ga_pool_update "$TMP/pu16.json" serve; ok "pool-update: serve-mode drained web-2 (no flip) refused" $? 1
 # Resource after-state pins refuse EXPLICIT bad values.
-mk pu17 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0}]}}},{"address":"cloudflare_load_balancer.app","change":{"actions":["update"],"after":{"name":"app.soleur.ai","enabled":false}}}]}'
+mk pu17 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0}]}}},{"address":"cloudflare_load_balancer.app[0]","change":{"actions":["update"],"after":{"name":"app.soleur.ai","enabled":false}}}]}'
 run cf_lb_gate_ga_pool_update "$TMP/pu17.json" drain; ok "pool-update: lb.app enabled=false refused" $? 1
-mk pu18 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0}]}}},{"address":"cloudflare_load_balancer.app","change":{"actions":["update"],"after":{"name":"app.soleur.ai","session_affinity":"cookie"}}}]}'
+mk pu18 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0}]}}},{"address":"cloudflare_load_balancer.app[0]","change":{"actions":["update"],"after":{"name":"app.soleur.ai","session_affinity":"cookie"}}}]}'
 run cf_lb_gate_ga_pool_update "$TMP/pu18.json" drain; ok "pool-update: lb.app session_affinity!=none refused (ADR-068 b.3)" $? 1
-mk pu19 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0}]}}},{"address":"cloudflare_notification_policy.web_lb_health","change":{"actions":["create"],"after":{"enabled":false,"alert_type":"load_balancing_health_alert"}}}]}'
+mk pu19 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0}]}}},{"address":"cloudflare_notification_policy.web_lb_health[0]","change":{"actions":["create"],"after":{"enabled":false,"alert_type":"load_balancing_health_alert"}}}]}'
 run cf_lb_gate_ga_pool_update "$TMP/pu19.json" drain; ok "pool-update: policy enabled=false refused" $? 1
-mk pu20 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"","weight":0}]}}}]}'
+mk pu20 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"","weight":0}]}}}]}'
 run cf_lb_gate_ga_pool_update "$TMP/pu20.json" drain; ok "pool-update: empty-address origin refused" $? 1
 
 # --- SYMMETRIC-BY-IP escapes (fix-round 2, all verified green pre-fix) ---
 # serve: web-1's IP fully dropped — every origin sits at web-2's IP.
-mk pu21 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.20","weight":1},{"name":"web-2","address":"203.0.113.20","weight":1}]}}}]}'
+mk pu21 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.20","weight":1},{"name":"web-2","address":"203.0.113.20","weight":1}]}}}]}'
 run cf_lb_gate_ga_pool_update "$TMP/pu21.json" serve; ok "pool-update[serve]: web-1 IP fully dropped refused" $? 1
 # serve: a third member shadowing at web-1's IP.
-mk pu22 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":1},{"name":"extra","address":"203.0.113.10","weight":1}]}}}]}'
+mk pu22 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":1},{"name":"extra","address":"203.0.113.10","weight":1}]}}}]}'
 run cf_lb_gate_ga_pool_update "$TMP/pu22.json" serve; ok "pool-update[serve]: third member shadowing web-1 IP refused" $? 1
 # drain: web-1 under full weight — the drained shape is {1,0}, not {>0,0}.
-mk pu23 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":0.5},{"name":"web-2","address":"203.0.113.20","weight":0}]}}}]}'
+mk pu23 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":0.5},{"name":"web-2","address":"203.0.113.20","weight":0}]}}}]}'
 run cf_lb_gate_ga_pool_update "$TMP/pu23.json" drain; ok "pool-update[drain]: web-1 at weight 0.5 refused" $? 1
 # drain: a shadow member at web-1's IP carrying hot weight.
-mk pu24 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0},{"name":"extra","address":"203.0.113.10","weight":9}]}}}]}'
+mk pu24 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0},{"name":"extra","address":"203.0.113.10","weight":9}]}}}]}'
 run cf_lb_gate_ga_pool_update "$TMP/pu24.json" drain; ok "pool-update[drain]: shadow member at web-1 IP @9 refused" $? 1
 # serve: name/IP swap — canonical names parked on the wrong hosts' IPs.
-mk pu25 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.20","weight":1},{"name":"web-2","address":"203.0.113.10","weight":1}]}}}]}'
+mk pu25 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.20","weight":1},{"name":"web-2","address":"203.0.113.10","weight":1}]}}}]}'
 run cf_lb_gate_ga_pool_update "$TMP/pu25.json" serve; ok "pool-update[serve]: name/IP swap refused" $? 1
 # drain: dup-address shadow member at web-2's IP (two records, same address).
-mk pu26 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0},{"name":"shadow","address":"203.0.113.20","weight":0}]}}}]}'
+mk pu26 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0},{"name":"shadow","address":"203.0.113.20","weight":0}]}}}]}'
 run cf_lb_gate_ga_pool_update "$TMP/pu26.json" drain; ok "pool-update[drain]: dup-address shadow member refused" $? 1
 
 # --- pin isolators (each isolates ONE pin from the others) ---
 # dup name="web-2" parked at web-1's IP @1: every address is in the allow-set,
 # so only the name-dup pin (not the IP pins) can refuse it.
-mk pu27 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0},{"name":"web-2","address":"203.0.113.10","weight":1}]}}}]}'
+mk pu27 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0},{"name":"web-2","address":"203.0.113.10","weight":1}]}}}]}'
 run cf_lb_gate_ga_pool_update "$TMP/pu27.json" drain; ok "pool-update: dup name=web-2 at web-1 IP isolates the name-dup pin" $? 1
 # serve with the web-2-IP origin RENAMED: the named-web-2 weight pin is what
 # refuses (the IP pins alone would pass the renamed member).
-mk pu28 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"standby","address":"203.0.113.20","weight":1}]}}}]}'
+mk pu28 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"standby","address":"203.0.113.20","weight":1}]}}}]}'
 run cf_lb_gate_ga_pool_update "$TMP/pu28.json" serve; ok "pool-update[serve]: renamed web-2-IP origin isolates the named-web-2 weight pin" $? 1
 # serve with web-1 under 1: isolates the web-1 weight pin.
-mk pu29 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":0.5},{"name":"web-2","address":"203.0.113.20","weight":1}]}}}]}'
+mk pu29 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":0.5},{"name":"web-2","address":"203.0.113.20","weight":1}]}}}]}'
 run cf_lb_gate_ga_pool_update "$TMP/pu29.json" serve; ok "pool-update[serve]: web-1 weight != 1 isolates the web-1 weight pin" $? 1
 
 # --- repoint pins (lb.app pool identity) ---
-mk pu30 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["update"],"before":{"id":"0123abcd"},"after":{"id":"0123abcd","origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0}]}}},{"address":"cloudflare_load_balancer.app","change":{"actions":["update"],"after":{"name":"app.soleur.ai","default_pool_ids":["deadbeef00"]}}}]}'
+mk pu30 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"before":{"id":"0123abcd"},"after":{"id":"0123abcd","origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0}]}}},{"address":"cloudflare_load_balancer.app[0]","change":{"actions":["update"],"after":{"name":"app.soleur.ai","default_pool_ids":["deadbeef00"]}}}]}'
 run cf_lb_gate_ga_pool_update "$TMP/pu30.json" drain; ok "pool-update: lb.app default_pool_ids repointed to a foreign pool refused" $? 1
-mk pu31 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["update"],"before":{"id":"0123abcd"},"after":{"id":"0123abcd","origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0}]}}},{"address":"cloudflare_load_balancer.app","change":{"actions":["update"],"after":{"name":"app.soleur.ai","default_pool_ids":[]}}}]}'
+mk pu31 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"before":{"id":"0123abcd"},"after":{"id":"0123abcd","origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0}]}}},{"address":"cloudflare_load_balancer.app[0]","change":{"actions":["update"],"after":{"name":"app.soleur.ai","default_pool_ids":[]}}}]}'
 run cf_lb_gate_ga_pool_update "$TMP/pu31.json" drain; ok "pool-update: lb.app default_pool_ids present-empty refused" $? 1
-mk pu32 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["update"],"before":{"id":"0123abcd"},"after":{"id":"0123abcd","origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0}]}}},{"address":"cloudflare_load_balancer.app","change":{"actions":["update"],"after":{"name":"app.soleur.ai","default_pool_ids":["0123abcd"],"fallback_pool_id":"deadbeef00"}}}]}'
+mk pu32 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"before":{"id":"0123abcd"},"after":{"id":"0123abcd","origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0}]}}},{"address":"cloudflare_load_balancer.app[0]","change":{"actions":["update"],"after":{"name":"app.soleur.ai","default_pool_ids":["0123abcd"],"fallback_pool_id":"deadbeef00"}}}]}'
 run cf_lb_gate_ga_pool_update "$TMP/pu32.json" drain; ok "pool-update: lb.app fallback_pool_id repointed refused" $? 1
 # coercion: a STRING "false" origin enabled pin must not escape tostring.
-mk pu33 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0,"enabled":"false"}]}}}]}'
+mk pu33 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0,"enabled":"false"}]}}}]}'
 run cf_lb_gate_ga_pool_update "$TMP/pu33.json" drain; ok "pool-update: string \"false\" origin enabled refused (tostring coercion)" $? 1
 # alert_type pins on update too, not just create.
-mk pu34 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0}]}}},{"address":"cloudflare_notification_policy.web_lb_health","change":{"actions":["update"],"after":{"enabled":true,"alert_type":"ssl_recommendation"}}}]}'
+mk pu34 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0}]}}},{"address":"cloudflare_notification_policy.web_lb_health[0]","change":{"actions":["update"],"after":{"enabled":true,"alert_type":"ssl_recommendation"}}}]}'
 run cf_lb_gate_ga_pool_update "$TMP/pu34.json" drain; ok "pool-update: policy UPDATE alert_type drift refused" $? 1
 # boolean enabled:false must refuse too — `.enabled // true` maps false→true in jq
 # (the // operator treats boolean false as empty); the pins use the null-only default.
-mk pu35 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0,"enabled":false}]}}}]}'
+mk pu35 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0,"enabled":false}]}}}]}'
 run cf_lb_gate_ga_pool_update "$TMP/pu35.json" drain; ok "pool-update: boolean enabled:false origin refused (drain)" $? 1
-mk pu36 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1,"enabled":false},{"name":"web-2","address":"203.0.113.20","weight":1}]}}}]}'
+mk pu36 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"after":{"origins":[{"name":"web-1","address":"203.0.113.10","weight":1,"enabled":false},{"name":"web-2","address":"203.0.113.20","weight":1}]}}}]}'
 run cf_lb_gate_ga_pool_update "$TMP/pu36.json" serve; ok "pool-update: boolean enabled:false web-1 refused (serve w1_ok)" $? 1
-mk g15 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["create"],"after":{"name":"web-1","origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":0,"enabled":false}]}}}]}'
-run cf_lb_gate_ga "$TMP/g15.json"; ok "ga-overlay: boolean enabled:false origin refused (create)" $? 1
 # Output-capturing assertions: the pass-message suffix is mode-accurate (the old
 # ${mode/drain/...} printed a literal "serve" in serve mode).
 mk pc1 "{\"resource_changes\":[${WEB1},${WEB2},${POOL_DRAIN},${GA_LB_UPD},${POLICY_CREATE}]}"
@@ -329,12 +441,12 @@ out=$(cf_lb_gate_ga_pool_update "$TMP/pc2.json" serve 2>/dev/null); rc=$?
 # defect fixture carries POLICY_CREATE so the pre-wrapper lib (which skipped the origins
 # pins for a pool-less change set) passed it vacuously: these rows are RED before the
 # wrapper exists, not merely green after.
-POOL_NOOP_SERVE='{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["no-op"],"before":{"id":"0123abcd"},"after":{"id":"0123abcd","origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":1}]}}}'
-POOL_NOOP_W1ZERO='{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["no-op"],"before":{"id":"0123abcd"},"after":{"id":"0123abcd","origins":[{"name":"web-1","address":"203.0.113.10","weight":0},{"name":"web-2","address":"203.0.113.20","weight":1}]}}}'
-POOL_NOOP_MOVED='{"address":"cloudflare_load_balancer_pool.web_1","previous_address":"cloudflare_load_balancer_pool.old","change":{"actions":["no-op"],"before":{"id":"0123abcd"},"after":{"id":"0123abcd","origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":1}]}}}'
-POOL_REPLACE='{"address":"cloudflare_load_balancer_pool.web_1","change":{"actions":["delete","create"],"before":{"id":"0123abcd"},"after":{"id":"0123abcd","origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":1}]}}}'
-LB_NOOP='{"address":"cloudflare_load_balancer.app","change":{"actions":["no-op"],"after":{"name":"app.soleur.ai","enabled":true,"proxied":true,"session_affinity":"none","default_pool_ids":["0123abcd"],"fallback_pool_id":"0123abcd"}}}'
-POLICY_NOOP='{"address":"cloudflare_notification_policy.web_lb_health","change":{"actions":["no-op"],"after":{"enabled":true,"alert_type":"load_balancing_health_alert"}}}'
+POOL_NOOP_SERVE='{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["no-op"],"before":{"id":"0123abcd"},"after":{"id":"0123abcd","origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":1}]}}}'
+POOL_NOOP_W1ZERO='{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["no-op"],"before":{"id":"0123abcd"},"after":{"id":"0123abcd","origins":[{"name":"web-1","address":"203.0.113.10","weight":0},{"name":"web-2","address":"203.0.113.20","weight":1}]}}}'
+POOL_NOOP_MOVED='{"address":"cloudflare_load_balancer_pool.web_1[0]","previous_address":"cloudflare_load_balancer_pool.old","change":{"actions":["no-op"],"before":{"id":"0123abcd"},"after":{"id":"0123abcd","origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":1}]}}}'
+POOL_REPLACE='{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["delete","create"],"before":{"id":"0123abcd"},"after":{"id":"0123abcd","origins":[{"name":"web-1","address":"203.0.113.10","weight":1},{"name":"web-2","address":"203.0.113.20","weight":1}]}}}'
+LB_NOOP='{"address":"cloudflare_load_balancer.app[0]","change":{"actions":["no-op"],"after":{"name":"app.soleur.ai","enabled":true,"proxied":true,"session_affinity":"none","default_pool_ids":["0123abcd"],"fallback_pool_id":"0123abcd"}}}'
+POLICY_NOOP='{"address":"cloudflare_notification_policy.web_lb_health[0]","change":{"actions":["no-op"],"after":{"enabled":true,"alert_type":"load_balancing_health_alert"}}}'
 mk pn1 "{\"resource_changes\":[${WEB1},${WEB2},${POOL_NOOP_SERVE},${LB_NOOP},${POLICY_NOOP}]}"
 run cf_lb_gate_ga_pool_update "$TMP/pn1.json" serve; ok "pool-update: serve with everything no-op against live {1,1} passes" $? 0
 out=$(cf_lb_gate_ga_pool_update "$TMP/pn1.json" serve 2>&1); rc=$?
@@ -403,17 +515,17 @@ run cf_lb_gate_ga_pool_update "$TMP/pn16c.json" serve; ok "pool-update: an origi
 mk pn10 "{\"resource_changes\":[${WEB1},${WEB2},${POOL_NOOP_MOVED},${POLICY_CREATE}]}"
 run cf_lb_gate_ga_pool_update "$TMP/pn10.json" serve; ok "pool-update: serve no-op pool entry carrying previous_address refused (exact normalisation predicate)" $? 1
 # Each term of the plain-no-op predicate is pinned at the SERVING shape {1,1}, where the entry would otherwise be admitted.
-PN_MODADDR="${POOL_NOOP_SERVE/cloudflare_load_balancer_pool.web_1/module.m.cloudflare_load_balancer_pool.web_1}"
+PN_MODADDR="${POOL_NOOP_SERVE/"$A_POOL"/module.m.$A_POOL}"
 mk pn11 "{\"resource_changes\":[${WEB1},${WEB2},${PN_MODADDR},${POLICY_CREATE}]}"
 run cf_lb_gate_ga_pool_update "$TMP/pn11.json" serve; ok "pool-update: a module-addressed no-op pool at the serving shape refused (exact-address term)" $? 1
-PN_IDX="${POOL_NOOP_SERVE/cloudflare_load_balancer_pool.web_1/cloudflare_load_balancer_pool.web_1[0]}"
+PN_IDX="${POOL_NOOP_SERVE/"$A_POOL"/${A_POOL%\[0\]}[1]}"
 mk pn11b "{\"resource_changes\":[${WEB1},${WEB2},${PN_IDX},${POLICY_CREATE}]}"
-run cf_lb_gate_ga_pool_update "$TMP/pn11b.json" serve; ok "pool-update: a single count-indexed no-op pool at the serving shape refused (exact-address term, suffix form)" $? 1
-PN_SECOND="${POOL_NOOP_SERVE/cloudflare_load_balancer_pool.web_1/cloudflare_load_balancer_pool.web_1[0]}"
+run cf_lb_gate_ga_pool_update "$TMP/pn11b.json" serve; ok "pool-update: a single no-op pool at index [1] at the serving shape refused (exact-address term, suffix form)" $? 1
+PN_SECOND="${POOL_NOOP_SERVE/"$A_POOL"/${A_POOL%\[0\]}[1]}"
 mk pn12 "{\"resource_changes\":[${WEB1},${WEB2},${POOL_SERVE},${PN_SECOND},${POLICY_CREATE}]}"
-run cf_lb_gate_ga_pool_update "$TMP/pn12.json" serve; ok "pool-update: two pool entries (update plus an indexed no-op) refused" $? 1
+run cf_lb_gate_ga_pool_update "$TMP/pn12.json" serve; ok "pool-update: two pool entries (update plus a no-op at index [1]) refused" $? 1
 out=$(cf_lb_gate_ga_pool_update "$TMP/pn12.json" serve 2>&1); rc=$?
-if [[ $rc -eq 1 && "$out" == *"web_1: ambiguous,"* ]]; then ok "pool-update: two pool entries get the ambiguous verdict, not the absent one" 0 0; else ok "pool-update: two pool entries get the ambiguous verdict, not the absent one" 1 0; fi
+if [[ $rc -eq 1 && "$out" == *"web_1[0]: ambiguous,"* ]]; then ok "pool-update: two pool entries get the ambiguous verdict, not the absent one" 0 0; else ok "pool-update: two pool entries get the ambiguous verdict, not the absent one" 1 0; fi
 out=$(cf_lb_gate_ga_pool_update "$TMP/pn10.json" serve 2>&1); rc=$?
 if [[ $rc -eq 1 && "$out" == *"::error::ga-pool-update gate[serve]: the pool no-op entry carries a state move"* ]]; then ok "pool-update: the unplain-noop arm prints its own ::error:: line" 0 0; else ok "pool-update: the unplain-noop arm prints its own ::error:: line" 1 0; fi
 PN_READ="${POOL_NOOP/\[\"no-op\"\]/[\"read\"]}"
@@ -446,11 +558,117 @@ else
   ok "pool-update: nothing in the tree but the lib mentions the graded inner function (the wrapper is the only chokepoint; the lib still defines it)" 1 0
 fi
 
+# --- address rows: every GA grader refuses its own passing plan once one address loses the [0] or becomes [1] ---
+P_MU="{\"resource_changes\":[${MON_UPD}]}"
+P_MH="{\"resource_changes\":[$(mon_https "$HTTPS_OK")]}"
+P_PD="{\"resource_changes\":[${WEB1},${WEB2},${POOL_DRAIN},${GA_LB_UPD},${POLICY_CREATE}]}"
+P_PS="{\"resource_changes\":[${WEB1},${WEB2},${POOL_SERVE},${GA_LB_UPD},${POLICY_CREATE}]}"
+P_PN="{\"resource_changes\":[${WEB1},${WEB2},${POOL_NOOP_SERVE},${LB_NOOP},${POLICY_NOOP}]}"
+for ix in "" "[1]"; do
+  il="${ix:-unindexed}"
+  idx_row "monitor-fix: the monitor at $il refused" cf_lb_gate_ga_monitor_update "" "$P_MU" "$A_MON" "$A_MON1$ix" "not 'update cloudflare_load_balancer_monitor.web[0]'"
+  idx_row "monitor-https: the monitor at $il refused" cf_lb_gate_ga_monitor_https "" "$P_MH" "$A_MON" "$A_MON1$ix" "not 'update cloudflare_load_balancer_monitor.web[0]'"
+  idx_row "pool-update[drain]: the pool at $il refused" cf_lb_gate_ga_pool_update drain "$P_PD" "$A_POOL" "$A_POOL1$ix" "outside the per-verb allow-set"
+  idx_row "pool-update[drain]: the LB at $il refused" cf_lb_gate_ga_pool_update drain "$P_PD" "$A_LB" "$A_LB1$ix" "outside the per-verb allow-set"
+  idx_row "pool-update[drain]: the policy at $il refused" cf_lb_gate_ga_pool_update drain "$P_PD" "$A_POL" "$A_POL1$ix" "outside the per-verb allow-set"
+  idx_row "pool-update[serve]: a pool update at $il refused" cf_lb_gate_ga_pool_update serve "$P_PS" "$A_POOL" "$A_POOL1$ix" "outside the per-verb allow-set"
+  idx_row "pool-update[serve]: a no-op pool at $il refused" cf_lb_gate_ga_pool_update serve "$P_PN" "$A_POOL" "$A_POOL1$ix" "non-exact address"
+done
+# serve's prefilter stays the BARE prefix on purpose: narrowed to [0] it would not see a second no-op at [1].
+mk pn17 "{\"resource_changes\":[${WEB1},${WEB2},${POOL_NOOP_SERVE},${PN_IDX},${LB_NOOP},${POLICY_NOOP}]}"
+out=$(cf_lb_gate_ga_pool_update "$TMP/pn17.json" serve 2>&1); rc=$?
+if [[ $rc -eq 1 && "$out" == *"web_1[0]: ambiguous,"* ]]; then ok "pool-update[serve]: a no-op at [0] beside a no-op at [1] is ambiguous" 0 0; else echo "  rc=$rc $out"; ok "pool-update[serve]: a no-op at [0] beside a no-op at [1] is ambiguous" 1 0; fi
+
+# --- address parity: what the graders name is what cloudflare-lb.tf plans ---
+# addr_parity <lib> <tf> [test-file]: one line per violation. The outside anchor is the `count =` line of each resource
+# in cloudflare-lb.tf (counted -> [0], uncounted -> bare), never a list copied here. Comment lines of the lib are not
+# graded. ONE bare use is exempt by its exact text: the serve wrapper's contains() prefilter (a prefix, not an address).
+# With a third argument the same census runs over the test file, whose bare uses must be on the allow-list below.
+REPO_ROOT_LB="$(cd "$HERE/../.." && pwd)"
+TF_LB="$REPO_ROOT_LB/apps/web-platform/infra/cloudflare-lb.tf"
+addr_parity() {
+  python3 - "$@" <<'PY'
+import re, sys
+lib, tf = open(sys.argv[1]).read(), open(sys.argv[2]).read()
+want = {}
+for m in re.finditer(r'^resource "(cloudflare_\w+)" "(\w+)" \{\n(.*?)^\}', tf, re.M | re.S):
+    body = re.sub(r'(?m)#.*$', '', m.group(3))
+    want[f"{m.group(1)}.{m.group(2)}"] = "[0]" if re.search(r'(?m)^  count\s*=', body) else ""
+if len(want) != 4:
+    print(f"expected 4 resources in {sys.argv[2]}, found {len(want)}")
+PREFILTER = 'contains("cloudflare_load_balancer_pool.web_1")'
+code = "\n".join(l for l in lib.splitlines() if not re.match(r'\s*#', l))
+if code.count(PREFILTER) != 1:
+    print(f"the serve prefilter appears {code.count(PREFILTER)} times, want 1")
+code = code.replace(PREFILTER, "")
+for base, idx in want.items():
+    uses = [m.group(1) for m in re.finditer(re.escape(base) + r'(?!\w)((?:\[\d+\])?)', code)]
+    if not uses:
+        print(f"the lib never names {base}{idx}")
+    for u in sorted(set(u for u in uses if u != idx)):
+        print(f"the lib names {base}{u}, the plan says {base}{idx}")
+if len(sys.argv) > 3:
+    # non-plan uses this file needs: the jq edits that CREATE a second pool at [1], the prefilter's own text, comments.
+    ok_lines = re.compile(r'\.address="cloudflare_[^"]*\[1\]"|contains\("cloudflare_|^\s*#')
+    n = 0
+    for i, l in enumerate(open(sys.argv[3]).read().splitlines(), 1):
+        for base, idx in want.items():
+            for m in re.finditer(re.escape(base) + r'(?!\w)((?:\[\d+\])?)', l):
+                if m.group(1) == idx: n += 1
+                elif not ok_lines.search(l): print(f"test line {i}: {base}{m.group(1)} is not a plan address: {l[:80]}")
+    if n < 20: print(f"census saw only {n} plan addresses in the test file")
+PY
+}
+ap="$(addr_parity "$LIB" "$TF_LB" "$HERE/test-cf-lb-overlay-gate.sh" 2>&1)"
+if [[ -z "$ap" ]]; then ok "address parity: the lib and this file's fixtures name the addresses cloudflare-lb.tf plans" 0 0; else echo "$ap"; ok "address parity: the lib and this file's fixtures name the addresses cloudflare-lb.tf plans" 1 0; fi
+ap_mut() { # <label> <src> <old> <new> <needle> <lib|tf|test>; first occurrence replaced
+  local m="$TMP/ap-mut" out
+  if ! python3 -c 'import sys; s=open(sys.argv[1]).read(); assert sys.argv[2] in s; open(sys.argv[4],"w").write(s.replace(sys.argv[2],sys.argv[3],int(sys.argv[5])))' "$2" "$3" "$4" "$m" "${7:-1}" 2>/dev/null || cmp -s "$m" "$2"; then ok "address parity mutation: $1 did not land" 1 0; return; fi
+  case "$6" in
+    lib) out="$(addr_parity "$m" "$TF_LB" 2>&1)" ;;
+    tf)  out="$(addr_parity "$LIB" "$m" 2>&1)" ;;
+    test) out="$(addr_parity "$LIB" "$TF_LB" "$m" 2>&1)" ;;
+  esac
+  if [[ "$out" == *"$5"* ]]; then ok "address parity mutation: $1 is caught" 0 0; else echo "  out=$out"; ok "address parity mutation: $1 is caught (want '$5')" 1 0; fi
+}
+for ap_a in "$A_MON" "$A_POOL" "$A_LB" "$A_POL"; do
+  ap_mut "a lib literal back to bare (${ap_a%\[0\]})" "$LIB" "\"$ap_a\\\"" "\"${ap_a%\[0\]}\\\"" "the lib names ${ap_a%\[0\]}, the plan says" lib
+done
+for ap_t in 'resource "cloudflare_load_balancer_monitor" "web"' 'resource "cloudflare_load_balancer_pool" "web_1"' 'resource "cloudflare_notification_policy" "web_lb_health"' 'resource "cloudflare_load_balancer" "app"'; do
+  ap_f="$(python3 -c 'import sys,re; s=open(sys.argv[1]).read(); i=s.index(sys.argv[2]); print(s[i:s.index("count =",i)+7])' "$TF_LB" "$ap_t")"
+  ap_mut "count removed from $ap_t" "$TF_LB" "$ap_f" "${ap_f%count =}xcount =" "the lib names" tf
+done
+ap_mut "the extractor finds no resource" "$TF_LB" 'resource "cloudflare' 'resource "xcloudflare' "expected 4 resources" tf -1
+ap_mut "the serve prefilter narrowed to [0]" "$LIB" 'contains("cloudflare_load_balancer_pool.web_1")' 'contains("cloudflare_load_balancer_pool.web_1[0]")' "serve prefilter appears 0 times" lib
+ap_mut "a fixture back to bare" "$HERE/test-cf-lb-overlay-gate.sh" "GA_LB='{\"address\":\"${A_LB}\"" "GA_LB='{\"address\":\"${A_LB1}\"" "is not a plan address" test
+
 # --- malformed ---
 mk m1 'not json'
 run cf_lb_gate_record "$TMP/m1.json"; ok "malformed json refused" $? 1
 mk m2 '{"resource_changes":[{"address":"x.y","change":{"actions":42}}]}'
 run cf_lb_gate_ga "$TMP/m2.json"; ok "unclassifiable actions refused" $? 1
+
+# --- arm allow-list (#12983): the purchase is 2 endpoints, so the staging arms (a third endpoint) refuse ---
+# The arm list is read from the workflow's own dispatch options, so a new arm is refused until it is added on purpose.
+ARM_OPTS="$(python3 -c 'import sys,yaml; w=yaml.safe_load(open(sys.argv[1])); print("\n".join((w.get("on") or w.get(True))["workflow_dispatch"]["inputs"]["arm"]["options"]))' "$REPO_ROOT_LB/.github/workflows/cf-lb-overlay.yml")"
+arm_n=0
+while IFS= read -r arm; do
+  arm_n=$((arm_n+1)); arm_rc=0; arm_out="$(cf_lb_gate_arm_allowed "$arm" 2>&1)" || arm_rc=$?
+  case "$arm" in
+    ga-overlay | ga-monitor-fix | ga-monitor-https | ga-pool-update)
+      if [[ "$arm_rc" -eq 0 && "$arm_out" == *"$arm"* ]]; then ok "arm gate: $arm may run" 0 0; else ok "arm gate: $arm may run (rc $arm_rc: $arm_out)" 1 0; fi ;;
+    staging-record | staging-overlay | staging-teardown)
+      if [[ "$arm_rc" -eq 1 && "$arm_out" == "::error::"*"2 endpoints"*"#12983"*"NOTHING planned or applied." ]]; then ok "arm gate: $arm refuses, naming the purchase" 0 0; else ok "arm gate: $arm refuses, naming the purchase (rc $arm_rc: $arm_out)" 1 0; fi ;;
+    *) ok "arm gate: dispatch option '$arm' has no reviewed verdict here" 1 0 ;;
+  esac
+done <<<"$ARM_OPTS"
+if [[ "$arm_n" -eq 7 ]]; then ok "arm gate: all 7 dispatch options were graded" 0 0; else ok "arm gate: graded $arm_n dispatch options, want 7" 1 0; fi
+for arm in "" "ga-overlay " "GA-OVERLAY" "ga-overlay2" "bogus" $'ga-overlay\nstaging-record'; do
+  arm_rc=0; arm_out="$(cf_lb_gate_arm_allowed "$arm" 2>&1)" || arm_rc=$?
+  if [[ "$arm_rc" -eq 1 && "$arm_out" == "::error::"*"not an arm this gate knows"* ]]; then ok "arm gate: $(printf '%q' "$arm") refuses as unknown" 0 0; else ok "arm gate: $(printf '%q' "$arm") refuses as unknown (rc $arm_rc: $arm_out)" 1 0; fi
+done
+arm_rc=0; (set +u; cf_lb_gate_arm_allowed) >/dev/null 2>&1 || arm_rc=$?
+ok "arm gate: no argument at all refuses" "$arm_rc" 1
 
 # --- LB-enabled gate (#12931): every arm refuses while cf_load_balancing_enabled defaults false ---
 mkv() { printf '%s\n' "$2" > "$TMP/$1.tf"; }
@@ -479,7 +697,7 @@ mkv lv_nonliteral 'variable "cf_load_balancing_enabled" {
 }'
 run cf_lb_gate_lb_enabled "$TMP/lv_false.tf"; ok "lb gate: default false refuses" $? 1
 lb_out="$(cf_lb_gate_lb_enabled "$TMP/lv_false.tf" 2>&1 || true)"
-if [[ "$lb_out" == "::error::"*"gated off"*"NOTHING planned or applied." ]]; then ok "lb gate: the refusal is a loud ::error:: naming the gate" 0 0; else ok "lb gate: the refusal is a loud ::error:: naming the gate" 1 0; fi
+if [[ "$lb_out" == "::error::"*"gated off"*"Re-land it"*"NOTHING planned or applied." ]]; then ok "lb gate: the refusal is a loud ::error:: naming the gate and the way back (re-land)" 0 0; else ok "lb gate: the refusal is a loud ::error:: naming the gate and the way back (re-land)" 1 0; fi
 run cf_lb_gate_lb_enabled "$TMP/lv_true.tf"; ok "lb gate: default true (with a trailing comment) proceeds" $? 0
 run cf_lb_gate_lb_enabled "$TMP/lv_absent.tf"; ok "lb gate: variable absent refuses (fail closed)" $? 1
 run cf_lb_gate_lb_enabled "$TMP/lv_other_true.tf"; ok "lb gate: another variable's true and a commented true do not unlock it" $? 1
@@ -487,7 +705,6 @@ run cf_lb_gate_lb_enabled "$TMP/lv_nonliteral.tf"; ok "lb gate: a non-literal de
 run cf_lb_gate_lb_enabled "$TMP/does-not-exist.tf"; ok "lb gate: an unreadable variables.tf refuses" $? 1
 # The committed variables.tf must parse to a literal (whichever way it is set today), and the
 # gate's verdict must agree with that literal — never the "unknown" arm.
-REPO_ROOT_LB="$(cd "$HERE/../.." && pwd)"
 REAL_VARS="$REPO_ROOT_LB/apps/web-platform/infra/variables.tf"
 real_default="$(awk '/^variable "cf_load_balancing_enabled"[[:space:]]*\{/ {f=1; next} f && /^\}/ {exit} f && /^[[:space:]]*default[[:space:]]*=/ {gsub(/[[:space:]]|default|=/, ""); print; exit}' "$REAL_VARS")"
 real_rc=0; cf_lb_gate_lb_enabled "$REAL_VARS" >/dev/null 2>&1 || real_rc=$?

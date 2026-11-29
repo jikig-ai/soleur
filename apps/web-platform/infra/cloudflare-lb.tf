@@ -7,14 +7,15 @@
 #
 # HARD BLOCKERS:
 #   B1 fallback_pool_id = web-1 pool (so a disabled LB degrades to web-1, not NXDOMAIN).
-#   B2 web-2 is a gated pool member (weight = var.web2_lb_weight, default 1 = serving, live
-#      since the 2026-11-08 serve flip, #12167): the 0→1 flip rode the ga-pool-update serve arm
-#      behind the §(c) gate chain + runtime-bind probe. DRAIN is an explicit act: ga-pool-update
-#      mode=drain passes -var=web2_lb_weight=0, and ga-overlay passes the same 0 so a fresh GA3 create
-#      stays drained (ga-overlay is create-only: it cannot drain a live pool).
+#   B2 web-2 is a gated pool member (weight = var.web2_lb_weight, default 0 = drained, #12983): a fresh
+#      GA3 create lands it drained by default AND by ga-overlay's explicit -var=web2_lb_weight=0. The 0→1
+#      flip is the ga-pool-update serve arm only, behind the §(c) gate chain + runtime-bind probe, and
+#      ends with a PR that sets the default to 1. ga-pool-update mode=drain passes an explicit 0
+#      (ga-overlay cannot drain a live pool: it admits a pool update only beside an LB create).
 #   B3 relay-is-safety: LB weight must not be flipped to web-2 before owner-side relay active.
 #
-# Zone plan is Free Website; Load Balancing is a separately-billed add-on (~$5/mo, approved).
+# Zone plan is Free Website; Load Balancing is a separately-billed add-on (bought 2026-11-29 on the
+# Soleur account, 2 endpoints; expenses.md). Never add a third endpoint without a money decision.
 # Applied via cf-lb-overlay.yml `ga-overlay` arm (R2 backend serializer; the parent
 # apply's -target allow-list deliberately excludes this trio) — never laptop-local apply.
 # UPDATE semantics ride the `ga-monitor-fix` / `ga-pool-update` arms (same gating).
@@ -46,9 +47,10 @@
 # SNI, so the handshake does not depend on it.
 #
 # Rollback is a revert PR plus the `ga-monitor-fix` arm (http/:80, graded by cf_lb_gate_ga_monitor_update).
-# Traffic is not at risk either way: both origins serve (web-2 is weight 1) and the B1 fallback serves web-1 if every origin reads down.
+# Traffic is not at risk either way: web-1 serves (web-2 is drained at weight 0). If every origin reads down the B1 fallback is this same
+# pool; what Cloudflare does there with a weight-0 origin is not documented (ADR-068 addendum 2026-11-29).
 resource "cloudflare_load_balancer_monitor" "web" {
-  # Gated off since #12931: the Soleur account has no Load Balancing subscription (purchase decision: #12983).
+  # On since #12983 (bought 2026-11-29). Counted, so every plan address carries [0] (cf-lb-overlay-gate.sh).
   count = var.cf_load_balancing_enabled ? 1 : 0
 
   account_id       = var.cf_account_id
@@ -92,7 +94,7 @@ locals {
 }
 
 resource "cloudflare_load_balancer_pool" "web_1" {
-  # Gated off since #12931: the Soleur account has no Load Balancing subscription (purchase decision: #12983).
+  # On since #12983 (bought 2026-11-29). Counted, so every plan address carries [0] (cf-lb-overlay-gate.sh).
   count = var.cf_load_balancing_enabled ? 1 : 0
 
   account_id    = var.cf_account_id
@@ -102,10 +104,10 @@ resource "cloudflare_load_balancer_pool" "web_1" {
   # (fallback_pool_id is set on the LB resource below.)
 
   # B2: gated member — weight 0 means health is still checked but no traffic is routed
-  # (provider drained semantic); weight 1 serves. var.web2_lb_weight DEFAULTS to 1
-  # (variables.tf) = live, so plans that do not name it are clean; DRAIN is an explicit
-  # -var=web2_lb_weight=0 (cf-lb-overlay `ga-pool-update mode=drain`; `ga-overlay` passes it for a fresh create), and the
-  # 0→1 flip rode `mode=serve` behind the §(c) gate chain + lb-weight-gate-with-marker.sh.
+  # (provider drained semantic); weight 1 serves. var.web2_lb_weight DEFAULTS to 0
+  # (variables.tf) = the shape a fresh create lands, so a plan that does not name it never serves web-2;
+  # cf-lb-overlay `ga-pool-update mode=drain` and `ga-overlay` pass the same 0 explicitly, and the
+  # 0→1 flip rides `mode=serve` behind the §(c) gate chain + lb-weight-gate-with-marker.sh.
   # lb-weight-gate.test.sh C.3/C.4 pin all of this (through local.web_lb_gate above).
   dynamic "origins" {
     for_each = var.web_hosts
@@ -148,7 +150,7 @@ resource "cloudflare_load_balancer_pool" "web_1" {
 # `load_balancing_health_alert` IS in the account's available_alerts (unlike the
 # http_alert_* Enterprise types documented at uptime-alerts.tf).
 resource "cloudflare_notification_policy" "web_lb_health" {
-  # Gated off since #12931: the Soleur account has no Load Balancing subscription (purchase decision: #12983).
+  # On since #12983 (bought 2026-11-29). Counted, so every plan address carries [0] (cf-lb-overlay-gate.sh).
   count = var.cf_load_balancing_enabled ? 1 : 0
 
   account_id  = var.cf_account_id
@@ -177,7 +179,7 @@ resource "cloudflare_notification_policy" "web_lb_health" {
 # The Load Balancer itself, overlaid on app.soleur.ai. The retained A record
 # (cloudflare_record.app in dns.tf) stays as the automatic fallback for a disabled LB.
 resource "cloudflare_load_balancer" "app" {
-  # Gated off since #12931: the Soleur account has no Load Balancing subscription (purchase decision: #12983).
+  # On since #12983 (bought 2026-11-29). Counted, so every plan address carries [0] (cf-lb-overlay-gate.sh).
   count = var.cf_load_balancing_enabled ? 1 : 0
 
   zone_id = var.cf_zone_id
@@ -190,9 +192,9 @@ resource "cloudflare_load_balancer" "app" {
 
   session_affinity = "none"
 
-  # NOTE: this description is deliberately stale (web-2 has served at weight 1 since the 2026-11-08 serve flip):
-  # editing an attribute value plans a standing in-place LB update, so it changes together with an intended
-  # `ga-pool-update` apply (follow-up issue: stale web-2 weight-0 wording).
+  # NOTE: this description is true for the fresh drained create (#12983) and becomes stale at a serve. Editing
+  # an attribute value plans a standing in-place LB update, so it changes together with an intended
+  # `ga-pool-update` apply (#12437).
   description = "ADR-068 §(b) multi-host GA overlay (web-2 drained at weight 0 until the #6027 window flip)"
 }
 
