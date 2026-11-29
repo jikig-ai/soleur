@@ -1,5 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
-import { unlink } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, unlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { DSAR_TABLE_ALLOWLIST } from "../server/dsar-export-allowlist";
 
@@ -13,6 +15,7 @@ vi.mock("@/lib/supabase/service", () => ({
   createServiceClient: () => ({
     storage: { from: () => ({ list: listAttachments }) },
     rpc: readSnapshot,
+    from: () => ({ update: () => ({ eq: () => ({ eq: async () => ({ error: null }) }) }) }),
   }),
   serverUrl: () => "https://supabase.test.local",
 }));
@@ -35,7 +38,37 @@ import {
   dsarStringify,
   buildArchiveToDisk,
   readDsarNoticeSnapshot,
+  startDsarExportReaper,
 } from "../server/dsar-export";
+
+describe("legacy DSAR export reaper", () => {
+  it("stops claiming, drains the active call, and protects the replacement reaper", async () => {
+    vi.useFakeTimers();
+    const activeClaim = Promise.withResolvers<{ data: []; error: null }>();
+    readSnapshot.mockReset().mockReturnValueOnce(activeClaim.promise);
+    const worker = await startDsarExportReaper();
+    try {
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(readSnapshot).toHaveBeenCalledExactlyOnceWith("claim_next_dsar_export_job");
+      const stopped = worker.stop();
+      await expect(startDsarExportReaper()).rejects.toThrow("dsar reaper already started");
+      activeClaim.resolve({ data: [], error: null });
+      await stopped;
+
+      const replacement = await startDsarExportReaper();
+      try {
+        await worker.stop();
+        await expect(startDsarExportReaper()).rejects.toThrow("dsar reaper already started");
+      } finally {
+        await replacement.stop();
+      }
+    } finally {
+      activeClaim.resolve({ data: [], error: null });
+      await worker.stop();
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe("Codex history acknowledgment portability", () => {
   it("labels the subject's acknowledgment as portable in the generated archive manifest", async () => {
@@ -75,6 +108,41 @@ describe("request-time Codex notice snapshot", () => {
     delivered_at: null,
     expires_at: "2026-11-27T10:40:00Z",
   };
+
+  it("isolates concurrent local archives for the same job", async () => {
+    const build = () => buildArchiveToDisk(
+      claim.jobId, claim.userId, [], null, Buffer.alloc(32), signal,
+    );
+    const [first, second] = await Promise.all([build(), build()]);
+    try {
+      expect(first.localPath).not.toBe(second.localPath);
+      expect((await stat(first.localPath)).mode & 0o777).toBe(0o600);
+      expect((await stat(second.localPath)).mode & 0o777).toBe(0o600);
+      await unlink(first.localPath);
+      expect((await readFile(second.localPath)).length).toBe(second.bytes);
+    } finally {
+      await Promise.all([first, second].map(({ localPath }) => rm(localPath, { force: true })));
+    }
+  });
+
+  it("removes the partial file when archive assembly fails", async () => {
+    const root = await mkdtemp(join(tmpdir(), "dsar-assembly-"));
+    const archiveDir = join(root, "dsar-exports");
+    vi.stubEnv("TMPDIR", root);
+    enumerateCoUploaderAttachments.mockImplementationOnce(async () => {
+      await vi.waitFor(async () => expect(await readdir(archiveDir)).toHaveLength(1));
+      throw new Error("Synthetic assembly failure");
+    });
+    try {
+      await expect(buildArchiveToDisk(
+        claim.jobId, claim.userId, [], null, Buffer.alloc(32), signal,
+      )).rejects.toThrow("Synthetic assembly failure");
+      expect(await readdir(archiveDir)).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 
   function respond(data: unknown) {
     readSnapshot.mockReset();

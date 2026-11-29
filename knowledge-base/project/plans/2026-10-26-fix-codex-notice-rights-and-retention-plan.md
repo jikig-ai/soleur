@@ -1000,6 +1000,9 @@ rulings preserve all six asks and keep #9051 draft with auto-merge off.
    - [x] Erase the account after staging an archive and before publishing.
      Verify that the old claim cannot publish, the snapshot and sealed file
      are removed, and an unrelated account remains intact.
+   - [x] Give parallel builds of the same job private, distinct local files.
+     Verify that failed assembly removes its partial file and that the
+     application poller drains one active claim before restarting.
    - [ ] Prove fenced archive publication, the read and deletion lifecycle,
      and startup/shutdown under the November 28 ADR-028 ruling before
      enabling the worker.
@@ -1081,6 +1084,9 @@ failure_modes:
   - mode: "DSAR admission snapshot fails or a worker reads another job/subject's snapshot"
     detection: "Layer 2 Pino-to-Sentry mirror and job's persisted failed status; no partial archive is published"
     alert_route: "Web Platform engineering on-call and the DSAR request status"
+  - mode: "DSAR worker tick fails or local archive removal fails"
+    detection: "Layer 2 Pino-to-Sentry mirror records legacy-worker-tick or local-archive-cleanup without archive paths, subject IDs or provider error payloads"
+    alert_route: "Web Platform engineering on-call"
   - mode: "Database outage prevents cleanup"
     detection: "Sentry monitor reports stale cron completion and rising oldest-expired age; Layer 5 release context binds remediation to the deployed source"
     alert_route: "Web Platform engineering on-call"
@@ -1380,3 +1386,26 @@ it must not be treated as available until added and tested.
   event alone leave those facts open.
   [Workspace schema](../../../apps/web-platform/supabase/migrations/053_organizations_and_workspace_members.sql),
   [Terms §3b](../../../docs/legal/terms-and-conditions.md#3b-workspace-members).
+
+### Source qualification follow-up — 2026-11-29 (#11170)
+
+- Invite acceptance binds the verified invitee to a workspace and an
+  attestation. The recorded acceptance describes the invitation and
+  grants the invited role. It supplies no contracting capacity for the
+  invitee or controller instruction for the notice. The eligibility hold
+  also applies when this attestation is present.
+  [Attestation schema](../../../apps/web-platform/supabase/migrations/058_workspace_member_attestations.sql),
+  [Invite acceptance](../../../apps/web-platform/supabase/migrations/090_fix_accept_invitation_attestation_overwrite.sql).
+- Proton Mail Bridge can sync the original receiving mailbox through a
+  local IMAP connection. It is a possible way to retrieve original
+  headers for the direct and forwarded controls. Retrieval happens
+  separately from SMTP receipt, so that route needs an independently
+  verified way to preserve the subject's projection at receipt time.
+  [Proton Mail Bridge IMAP setup](https://proton.me/support/imap-smtp-and-pop3-setup).
+- R2 documents replicated or erasure-coded copies of stored objects.
+  Terminal upload state and a subsequent missing-object response can
+  verify the application-visible outcome. The exact hosted target still
+  requires evidence of a bound for accepted writes and removal of
+  provider-held copies.
+  [R2 durability](https://developers.cloudflare.com/r2/reference/durability/),
+  [R2 ambiguous completion](https://developers.cloudflare.com/r2/api/s3/conditional-operations/#reconcile-an-ambiguous-completion).

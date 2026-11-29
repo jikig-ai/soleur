@@ -35,10 +35,10 @@ import {
   closeSync,
   constants as fsConstants,
 } from "node:fs";
-import { mkdir, rm, stat, readdir } from "node:fs/promises";
+import { mkdir, open, rm, stat, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, posix as posixPath } from "node:path";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 import { Readable, PassThrough } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -56,13 +56,11 @@ type ZipArchiveCtor = new (opts: { zlib?: { level?: number } }) => Archiver;
 const ZipArchive = (
   ArchiverRuntime as unknown as { ZipArchive: ZipArchiveCtor }
 ).ZipArchive;
-import { createWriteStream } from "node:fs";
-
 import { isUuid } from "@/lib/is-uuid";
 import { createServiceClient, serverUrl } from "@/lib/supabase/service";
 import { describeDbError } from "@/server/dsar-db-error";
 import { DsarAdmissionRateLimited, ReauthEventInvalid } from "./dsar-reauth";
-import { mirrorCrossTenantViolation, hashUserId } from "./observability";
+import { mirrorCrossTenantViolation, hashUserId, reportSilentFallback } from "./observability";
 import {
   sendDsarExportReadyEmail,
   sendDsarExportFailedEmail,
@@ -75,6 +73,7 @@ import {
   type DsarTableSpec,
 } from "./dsar-export-allowlist";
 import { enumerateCoUploaderAttachments } from "./dsar-export-co-uploader";
+import { startDsarExportPoller } from "./dsar-export-poller";
 import { workspacePathForWorkspaceId } from "./workspace-resolver";
 
 const log = createChildLogger("dsar-export");
@@ -1992,6 +1991,16 @@ interface BuildArchiveResult {
   manifest: ManifestRoot;
 }
 
+async function removeLocalArchive(localPath: string): Promise<void> {
+  await rm(localPath, { force: true }).catch(() => {
+    reportSilentFallback(null, {
+      feature: "dsar-export",
+      op: "local-archive-cleanup",
+      message: "Could not remove local DSAR archive",
+    });
+  });
+}
+
 /**
  * Exported (#4319 Phase 7 integration test). Not part of the public
  * worker API — callers should go through `runExport`.
@@ -2005,29 +2014,47 @@ export async function buildArchiveToDisk(
   signal: AbortSignal,
 ): Promise<BuildArchiveResult> {
   const tmpRoot = join(tmpdir(), "dsar-exports");
-  await mkdir(tmpRoot, { recursive: true });
-  const localPath = join(tmpRoot, `${jobId}.zip`);
+  signal.throwIfAborted();
+  await mkdir(tmpRoot, { recursive: true, mode: 0o700 });
+  const localPath = join(tmpRoot, `${randomUUID()}.zip`);
+  const archive = new ZipArchive({ zlib: { level: 6 } });
+  const file = await open(localPath, "wx", 0o600);
+  const out = file.createWriteStream();
+  const archiveDone = pipeline(archive, out);
+  // The stream can fail while the builder is fetching its next input.
+  void archiveDone.catch(() => {});
+  try {
+    return await writeArchiveToDisk(
+      archive, archiveDone, localPath, jobId, userId, tables, workspacePath, pseudonymSalt, signal,
+    );
+  } catch (err) {
+    archive.abort();
+    out.destroy();
+    await archiveDone.catch(() => {});
+    await removeLocalArchive(localPath);
+    throw err;
+  }
+}
 
+async function writeArchiveToDisk(
+  archive: Archiver,
+  archiveDone: Promise<void>,
+  localPath: string,
+  jobId: string,
+  userId: string,
+  tables: TableExportResult[],
+  workspacePath: string | null,
+  pseudonymSalt: Buffer,
+  signal: AbortSignal,
+): Promise<BuildArchiveResult> {
   const files: ManifestFileEntry[] = [];
   const excluded: ManifestFileEntry[] = [];
-
-  const out = createWriteStream(localPath);
-  const archive = new ZipArchive({ zlib: { level: 6 } });
-  const archiveDone = new Promise<void>((resolve, reject) => {
-    out.on("close", () => resolve());
-    out.on("error", reject);
-    archive.on("error", reject);
-  });
-  archive.pipe(out);
 
   // Per AC18: per-file SHA-256 computed at the same point the bytes
   // are handed to the archiver. For in-memory JSON tables this is a
   // single buffer hash before append — no re-open, no fd-cross.
   for (const t of tables) {
-    if (signal.aborted) {
-      archive.abort();
-      throw new Error("aborted");
-    }
+    signal.throwIfAborted();
     const json = dsarStringify({
       table: t.table,
       article: t.spec.article,
@@ -2054,10 +2081,7 @@ export async function buildArchiveToDisk(
   // fail-job-loud per AC26 is inside `enumerateChatAttachments`.
   const attachments = await enumerateChatAttachments(userId, signal);
   for (const a of attachments) {
-    if (signal.aborted) {
-      archive.abort();
-      throw new Error("aborted");
-    }
+    signal.throwIfAborted();
     archive.append(a.buffer, { name: a.archivePath });
     files.push({
       path: a.archivePath,
@@ -2161,12 +2185,11 @@ export async function buildArchiveToDisk(
     name: "manifest.json",
   });
 
-  await archive.finalize();
-  await archiveDone;
+  signal.throwIfAborted();
+  await Promise.all([archive.finalize(), archiveDone]);
 
   const fileStat = await stat(localPath);
   if (fileStat.size > SIZE_CAP_BYTES) {
-    await rm(localPath, { force: true });
     // Distinct error class so runExport can map to a
     // `bundle_too_large` failure_reason (vs the generic
     // `archive_error` which tells the user to retry — retry won't
@@ -2417,7 +2440,7 @@ async function runExport(job: {
   } finally {
     clearTimeout(timeoutHandle);
     if (localPath) {
-      await rm(localPath, { force: true }).catch(() => {});
+      await removeLocalArchive(localPath);
     }
   }
 }
@@ -2430,13 +2453,14 @@ async function runExport(job: {
 // it. Replaces TR12's pg_cron stuck-job sweep.
 // ---------------------------------------------------------------------------
 
-let pollerStarted = false;
+let activeReaper: symbol | undefined;
 
-export async function startDsarExportReaper(): Promise<NodeJS.Timeout> {
-  if (pollerStarted) {
+export async function startDsarExportReaper(): Promise<{ stop: () => Promise<void> }> {
+  if (activeReaper) {
     throw new Error("dsar reaper already started");
   }
-  pollerStarted = true;
+  const reaper = Symbol();
+  activeReaper = reaper;
 
   // On-startup orphan reset per S3.
   try {
@@ -2460,8 +2484,9 @@ export async function startDsarExportReaper(): Promise<NodeJS.Timeout> {
     log.error({ err }, "DSAR orphan reset threw at startup");
   }
 
-  const timer = setInterval(async () => {
-    try {
+  const poller = startDsarExportPoller(
+    POLLER_INTERVAL_MS,
+    async () => {
       const service = createServiceClient();
       const { data, error, status, statusText } = await service.rpc(
         "claim_next_dsar_export_job",
@@ -2471,7 +2496,7 @@ export async function startDsarExportReaper(): Promise<NodeJS.Timeout> {
           { err: describeDbError(error, status, statusText) },
           "claim_next_dsar_export_job error",
         );
-        return;
+        throw new Error("DSAR legacy claim failed");
       }
       const rows = (data ?? []) as Array<{
         id: string;
@@ -2479,17 +2504,20 @@ export async function startDsarExportReaper(): Promise<NodeJS.Timeout> {
         owner_session_id: string;
       }>;
       if (rows.length === 0) return;
-      // One job per tick keeps memory/IO bounded. The next tick will
-      // claim the next queued job.
       await runExport(rows[0]);
-    } catch (err) {
-      log.error({ err }, "DSAR reaper tick threw");
-    }
-  }, POLLER_INTERVAL_MS);
-
-  // Allow process to exit cleanly in tests.
-  timer.unref?.();
-  return timer;
+    },
+    () => reportSilentFallback(null, {
+      feature: "dsar-export",
+      op: "legacy-worker-tick",
+      message: "DSAR legacy worker tick failed",
+    }),
+  );
+  return {
+    async stop() {
+      await poller.stop();
+      if (activeReaper === reaper) activeReaper = undefined;
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -2497,5 +2525,5 @@ export async function startDsarExportReaper(): Promise<NodeJS.Timeout> {
 // ---------------------------------------------------------------------------
 
 export function __resetDsarReaperForTests(): void {
-  pollerStarted = false;
+  activeReaper = undefined;
 }

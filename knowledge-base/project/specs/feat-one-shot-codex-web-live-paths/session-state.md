@@ -5354,3 +5354,33 @@
   resend reconciliation remain open. GitHub main now ends at ordinal 189
   (`189_approval_request_credential_vend.sql`). The companion's 190–194 SQL
   is unchanged and PR #9051 remains draft at `2cb8c6d98325`.
+
+### Recovery continuation — 2026-11-29, local archive staging and poller drain
+
+- Concurrent builds of the same job reproduced a shared local ZIP path.
+  A separate failed-assembly control confirmed a partially created file
+  remained after rejection. The application builder now opens a unique
+  archive per attempt with exclusive creation and owner-only permissions.
+  It closes the output before removing it on failure. Deleting one
+  successful attempt preserves the other. Cleanup failure emits a
+  bounded event without the local path or archive content.
+- The application's legacy reaper now permits one active claim at a time.
+  Stop prevents new claims and awaits the active call. A repeated stop
+  on a retired reaper cannot clear the replacement's startup guard.
+  Failed ticks report a bounded event and polling can resume. The wider
+  suite caught a regression in the legacy claim diagnostic, so the
+  existing bounded PostgREST log is preserved.
+- On Node 22.23.4, 147 DSAR Vitest cases passed, 25 fixture-dependent
+  cases were skipped by that invocation, and all eight disposable
+  PostgreSQL and loopback HTTP lifecycle cases passed separately. Full
+  web-platform TypeScript and ESLint on the changed TypeScript files
+  passed. The advisory privacy check found no new
+  persisted fields, permissions, processor, or provider calls. The
+  snapshot worker still needs binding to qualified archive authority
+  and the custom server's startup and shutdown path.
+- The plan records the coverage limits of invite acceptance, Proton Mail
+  Bridge, and R2's application-visible terminal state. The provider
+  bounds, approved hosted targets, verified contracting-subject source,
+  and original mailbox receipt with preserved projection remain open.
+  GitHub main at `8f894f3e1013` ends at ordinal 189. The companion
+  migrations 190–194 and shared ledger were outside this change.
