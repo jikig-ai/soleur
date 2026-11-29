@@ -26,5 +26,5 @@ plan: knowledge-base/project/plans/2026-11-29-content-gh-stderr-hint-psa-thread-
 
 - [x] 3.1 Edit the two content-strategy.md rows naming Issue #13130 (path plus corrected hook)
 - [x] 3.2 Diff-scope check (AC7, AC8)
-- [ ] 3.3 PR body: `Ref #13130`, fact-check verdict, the corrected claim; comment the correction on #13130
-- [ ] 3.4 Ship archives the plan and spec directory before PR-ready (`kb-archive` required check)
+- [x] 3.3 PR body: `Ref #13130`, fact-check verdict, the corrected claim; comment the correction on #13130
+- [x] 3.4 Ship archives the plan and spec directory before PR-ready (`kb-archive` required check)
