@@ -14,7 +14,8 @@
 #
 # Needs bash >= 4.4, git, jq, python3 + PyYAML. SC2046/SC2086 are off file-wide: the env helpers print fixed
 # `KEY=value` words (hex, digits, a queue ref) and the word split is how they hand assignments to `env`.
-# shellcheck disable=SC2046,SC2086
+# SC2319 is off too: `[ … ]; verdict $?` hands a condition's status on, which is the intent.
+# shellcheck disable=SC2046,SC2086,SC2319
 set -uo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
@@ -154,10 +155,15 @@ g() { # g <dir> <git args...>
   git -C "$d" "$@"
 }
 put() { # put <work> <rel path> <content>
-  assert_fixture_dir "$1"
   local f="$1/$2"
+  assert_fixture_dir "$f"
   mkdir -p "$(dirname "$f")"
   printf '%s\n' "$3" >"$f"
+}
+git_mv() { # git_mv <work> <rel src> <rel dst>
+  local d="$1"
+  assert_fixture_dir "$d"
+  git -C "$d" mv "$d/$2" "$d/$3"
 }
 commit_all() { g "$1" add -A && g "$1" commit -q --allow-empty -m "$2"; }
 new_repo() { # new_repo <dir>: <dir>/origin.git and <dir>/work on main with the shared base commit
@@ -188,9 +194,9 @@ r_storm()     { put "$1" "$KB/brainstorms/2026-01-01-x.md" b; }
 r_flat()      { put "$1" "$KB/specs/x.md" s; }
 r_sibling()   { put "$1" "$KB/specs/live-sib/spec.md" "edited by another feature"; }
 r_type()      { rm -f "$1/$KB/plans/live-old.md"; ln -s ../../../code.txt "$1/$KB/plans/live-old.md"; }
-r_archive()   { mkdir -p "$1/$KB/plans/archive"; g "$1" mv "$KB/plans/live-old.md" "$KB/plans/archive/1-live-old.md"; }
-r_unarchive() { mkdir -p "$1/$KB/specs/back"; g "$1" mv "$KB/specs/archive/old/spec.md" "$KB/specs/back/spec.md"; }
-r_renamein()  { g "$1" mv code.txt "$KB/plans/moved-in.md"; }
+r_archive()   { mkdir -p "$1/$KB/plans/archive"; git_mv "$1" "$KB/plans/live-old.md" "$KB/plans/archive/1-live-old.md"; }
+r_unarchive() { mkdir -p "$1/$KB/specs/back"; git_mv "$1" "$KB/specs/archive/old/spec.md" "$KB/specs/back/spec.md"; }
+r_renamein()  { git_mv "$1" code.txt "$KB/plans/moved-in.md"; }
 r_nested()    { put "$1" "$KB/specs/feat-x/archive/x.md" s; }
 r_gitkeep()   { put "$1" "$KB/specs/.gitkeep" ""; }
 r_delete()    { g "$1" rm -q "$KB/plans/live-old.md"; }
@@ -278,7 +284,7 @@ MOVED_HEAD="$(g "$MW" rev-parse HEAD)"
 expect_rc() { # expect_rc <label> <rc> [substring]
   local r=1
   if [ "$RC" -eq "$2" ] && { [ -z "${3:-}" ] || [[ "$OUT" == *"$3"* ]]; }; then r=0; fi
-  verdict "$r" "$1" "want rc $2${3:+ and '$3'}, got rc $RC: $OUT"
+  verdict "$r" "$1" "want rc $2 and text [${3:-}], got rc $RC: $OUT"
 }
 no_call() { local r=0; [ -s "$STUB_DIR/calls.log" ] && r=1; verdict "$r" "$1" "calls: $(calls)"; }
 
@@ -513,7 +519,7 @@ F_OUT="$(wiring "$WORKFLOW")"; verdict $? "F the workflow wiring holds" "$F_OUT"
 [ "$(sed -n 's/^        run: bash \(scripts\/ci-kb-archive-gate\.sh\)$/\1/p' "$WORKFLOW")" = "${SCRIPT#"$ROOT"/}" ]; verdict $? "F the run line names the file this suite executes"
 wmut() { # wmut <Guard 2 matrix row>-<name> <expected finding> <python expression over s>
   local f="$WORK/wf-$1.yml" out
-  python3 -I - "$WORKFLOW" "$f" "$3" <<'PYEOF'
+  if ! python3 -I - "$WORKFLOW" "$f" "$3" <<'PYEOF'
 import re
 import sys
 
@@ -523,7 +529,7 @@ if out == s:
     sys.exit("mutation did not land")
 open(sys.argv[2], "w", encoding="utf-8").write(out)
 PYEOF
-  if [ $? -ne 0 ]; then verdict 1 "F mutant $1" "mutation did not land"; return; fi
+  then verdict 1 "F mutant $1" "mutation did not land"; return; fi
   out="$(wiring "$f")"
   [[ " $out " == *" $2 "* ]]; verdict $? "F mutant $1 rejected as $2" "got '$out'"
 }
@@ -634,7 +640,10 @@ mutant 13 no-self-compare-arm p_self "re.sub(r'\[ \"\\\$EVENT_NAME\" = merge_gro
 if [ "$((PASS + FAIL))" -ne "$TOTAL" ]; then printf 'kb-archive selftest FAILED: PASS %d + FAIL %d != TOTAL %d\n' "$PASS" "$FAIL" "$TOTAL" >&2; exit 1; fi
 # The actual row count (272) minus two; it stays on the line directly above the `if` (guard-vacuity-floor.test.sh binds it).
 MIN_ROWS=270
-if [ "$TOTAL" -lt "$MIN_ROWS" ]; then printf 'kb-archive selftest FAILED: anti-vacuity floor: only %d rows ran (minimum %d)\n' "$TOTAL" "$MIN_ROWS" >&2; exit 1; fi
+if [ "$TOTAL" -lt "$MIN_ROWS" ]; then
+  printf 'kb-archive selftest FAILED: anti-vacuity floor: only %d rows ran (minimum %d)\n' "$TOTAL" "$MIN_ROWS" >&2
+  exit 1
+fi
 printf '%d rows, %d failed\n' "$TOTAL" "$FAIL"
 [ "$FAIL" -eq 0 ] || { echo "kb-archive selftest FAILED" >&2; exit 1; }
 echo "kb-archive selftest ok"
