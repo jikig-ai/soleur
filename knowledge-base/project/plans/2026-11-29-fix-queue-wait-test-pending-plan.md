@@ -203,6 +203,8 @@ a red release train stops the arm; otherwise treat the merge as a deploy and ver
 - `plugins/soleur/skills/merge-pr/SKILL.md`
 - `plugins/soleur/test/ship-phase-7-poll-fixtures.test.sh`
 - `plugins/soleur/skills/ship/references/queue-mode.md`
+- added at review: `ship/references/merge-queue-dequeue.md`, `ship/references/ready-run-wait.md`, `drain-prs/SKILL.md`,
+  `drain-prs/scripts/triage-prs.sh` (the matching sentences) and the ADR-270 addendum
 
 ## Files to Create
 
@@ -298,7 +300,7 @@ No cross-domain implications detected: an engineering tooling change. CTO ruled 
 
 ## Test Scenarios
 
-Covered by the four V rows above; existing rows V5 and V6 pin that `full-decided`, `n/a` and an unanswered resolver keep
+Covered by the V rows above (V12 to V16); existing rows V5 and V6 pin that `full-decided`, `n/a` and an unanswered resolver keep
 `required_failed`, V11 the unset root, V3 and V4 the `ready_unarmed` exits.
 
 ## Context
