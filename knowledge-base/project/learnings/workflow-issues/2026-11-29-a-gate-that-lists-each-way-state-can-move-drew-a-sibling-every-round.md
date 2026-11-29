@@ -12,7 +12,7 @@ pr: 13156
 ## Problem
 
 PR #13156 rewrote step 6 of the Cloudflare account-migration runbook: the reopen dispatch that runs five
-replaces on live web hosts with no pause and no destroy guard. The owner's plan review is its only gate. Each
+replaces on live web hosts (its stage 2) with no pause and no destroy guard on that stage. The owner's plan review is its only gate. Each
 review round found another way for something to change between the reviewed plan and the dispatch: a merge whose
 skip token missed, `main` moving, a dispatch that ran a job other than `apply`, a re-run that keeps `createdAt`,
 a second apply workflow, a forged plan comment, a Doppler edit.
@@ -35,11 +35,11 @@ and agree the stopping rule before the next round.
 Two companions from the same PR:
 
 - **A runbook fence is a new shell.** The owner-review fence used `$D` and `$U` from an earlier fence. Empty, its
-  filter became `startswith("D5-REOPEN-REVIEW drift=")` and matched a review of an older plan, rc 0. Each fence
-  derives its own variables, and a gate reads them as `"${D:?}"`. An unreplaced `<T>` placeholder also failed open:
+  filter became `startswith("D5-REOPEN-REVIEW drift=")` and matched a review of an older plan, rc 0. Each gate
+  fence now derives its own variables and reads them as `"${D:?}"`. An unreplaced `<T>` placeholder also failed open:
   `updatedAt>="<T>"` is false for every row (digits sort before `<`), so the loop printed no row, which is the pass.
 - **An expected-red row is a claim about a run.** "Still red on its standing items" was written from the plan's
-  contents. A plan with changes ends that workflow green (exit 2 is a warning); five seats read one run and refuted
+  contents. A plan with changes ends that workflow green (exit 2 is a warning); several seats read one run and refuted
   it. The row would have excused a red that the gate must stop on.
 
 ## Session Errors
@@ -55,7 +55,7 @@ Two companions from the same PR:
 9. Section 9 cited browser rules that forbid the step they governed. **Prevention:** read the cited rules against the step being written. [one-off]
 10. Step 6's first read covered one job of a run while its rule named all jobs. **Prevention:** run the command on a run that should fail it. [recurring, fixed here]
 11. The expected-reds row was asserted without reading a run's conclusion. **Prevention:** cite the run id for every claim about a workflow's colour. [recurring, fixed here]
-12. The invariant rewrite dropped "a newer drift run is a re-review" and the drift run list; seats and row R2 caught them. **Prevention:** diff a rewritten gate against the old one rule by rule. [recurring, fixed here]
+12. The invariant rewrite dropped "a newer drift run is a re-review" (seats caught it), and its uncommitted draft dropped the drift run list (row R2 caught it). **Prevention:** diff a rewritten gate against the old one rule by rule. [recurring, fixed here]
 13. The owner-review fence failed open with empty variables. **Prevention:** see Key Insight. [recurring, fixed here and routed]
 14. A process search by full command line was blocked by the hook (twice, once as quoted prose in a heredoc), and `list_runs` was called without its pattern. **Prevention:** hook-enforced already; write such prose with the Write tool. [one-off]
 15. A baseline clone checked out a stale local `main` (363 assertions, not 557), so it proved nothing. **Prevention:** resolve the baseline from a fetched remote ref and print its sha. [one-off]
