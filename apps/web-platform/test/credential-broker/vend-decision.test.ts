@@ -239,6 +239,7 @@ describe("refused before any approval read", () => {
     ["invalid-action", { ...REST, fields: { ...(REST.fields as object), method: "GET" } }],
     ["invalid-action", { ...REST, fields: { ...(REST.fields as object), path: "/repos/evil/other/pulls" } }],
     ["invalid-action", { ...REST, fields: { ...(REST.fields as object), query: "_method=DELETE" } }],
+    ["invalid-action", { ...REST, fields: { ...(REST.fields as object), query: "a=1&_method=DELETE" } }],
     ["invalid-action", { ...REST, fields: { ...(REST.fields as object), query: "a=1;%5fmethod=DELETE" } }],
   ] as [VendReason, object][])("%s: %j", async (reason, over) => {
     await expectRefused(harness([row(), row({ id: id(10), action_sha256: hashOf(REST) })]), BINDING, { ...REQUEST, ...over } as VendRequest, { reason });
