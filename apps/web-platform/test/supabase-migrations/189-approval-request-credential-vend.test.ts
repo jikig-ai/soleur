@@ -83,7 +83,7 @@ const DOWN = [
   String.raw`the credential broker rollback is the credential-broker flag off, not this down', v_vend;`,
   String.raw`END IF;`,
   String.raw`FOR c IN SELECT conname FROM pg_constraint`,
-  String.raw`WHERE conrelid = 'public.approval_request'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) ~ '\ytool_name\y' LOOP`,
+  String.raw`WHERE conrelid = 'public.approval_request'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) ~ '[[:<:]]tool_name[[:>:]]' LOOP`,
   String.raw`EXECUTE format('ALTER TABLE public.approval_request DROP CONSTRAINT %I', c.conname);`,
   String.raw`v_dropped := v_dropped + 1;`,
   String.raw`END LOOP;`,

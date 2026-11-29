@@ -13,9 +13,6 @@
 -- After a production down: keep 189_*.sql and its _schema_migrations row (a migration on main cannot be deleted, and
 -- deleting the row re-applies 189 on the next release). In one PR, remove verify/189 and revert the rest of the code;
 -- merge that PR first, then run this file (the other order makes the next release fail verify/189).
---
--- dev: the word-boundary pattern below contains a backslash, which dev-ledger-reconcile refuses. If this PR is closed
--- unmerged, dev keeps the nine-name CHECK and its ledger row until a hand repair.
 
 DO $$
 DECLARE
@@ -39,7 +36,7 @@ BEGIN
       FROM pg_constraint
      WHERE conrelid = 'public.approval_request'::regclass
        AND contype = 'c'
-       AND pg_get_constraintdef(oid) ~ '\ytool_name\y'
+       AND pg_get_constraintdef(oid) ~ '[[:<:]]tool_name[[:>:]]'
   LOOP
     EXECUTE format('ALTER TABLE public.approval_request DROP CONSTRAINT %I', c.conname);
     v_dropped := v_dropped + 1;
