@@ -33,3 +33,4 @@ Plan: `knowledge-base/project/plans/2026-11-29-feat-bastion-better-stack-heartbe
 | R7. Job `if` forms accepted by the resolver | technical | Ruled by CTO agent, 2026-11-29: the two real forms, whole-`if` anchored - token matching accepts `!(...)` and `&& false` |
 | R8. Stamp path | technical | Ruled by CTO agent, 2026-11-29: `/run/bastion-egress.ok` - nothing creates `/run/soleur` |
 | R9. Forced-stale case in the boot rehearsal | technical | Ruled by CTO agent, 2026-11-29: removed - containers share host uptime; the fake-curl suite covers it |
+| Deepen: exit codes differ from R6 and the missing-stamp ruling (75 and bare curl rc became 101-106 above curl's range), and the unit gains sandbox directives | technical | pending - assumed: the codes and directives as planned (observability F3, security L2). Same behaviour as ruled, only the numbers and hardening differ; not re-ruled by the CTO. Confirm at work start |
