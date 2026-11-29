@@ -33,6 +33,7 @@ REAL_AWK="$(command -v awk)"
 REAL_ID="$(command -v id)"
 REAL_TIMEOUT="$(command -v timeout)"
 REAL_TEE="$(command -v tee)"
+REAL_REALPATH="$(command -v realpath)"
 CGNS=/proc/sys/user/max_cgroup_namespaces
 CGNS_BEFORE="$(cat "$CGNS" 2>/dev/null)"
 
@@ -167,13 +168,13 @@ check "fixture generator wrote seven records per run" test "$(grep -c '^NETNS_' 
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------
-# Fixture: $F/repo (git repo; app at apps/web-platform), $F/sib (sibling worktree), $F/home, $F/tmp, $F/xdg, $F/cfg, $F/bin.
+# Fixture: $F/repo (git repo; app at apps/web-platform), $F/sib (sibling worktree), $F/home, $F/tmp, $F/cfg, $F/bin.
 # ---------------------------------------------------------------------------------------------------------------------------------
 mkfix() { # [base dir, default the suite's mktemp dir]
   F="$(mktemp -d "${1:-$T}/row.XXXXXX")"
   assert_fixture_dir "$F"
   A="$F/repo/apps/web-platform"
-  mkdir -p "$A/scripts/lib" "$A/test/helpers" "$A/node_modules/.bin" "$F/home" "$F/tmp" "$F/xdg" "$F/cfg" "$F/bin" \
+  mkdir -p "$A/scripts/lib" "$A/test/helpers" "$A/node_modules/.bin" "$F/home" "$F/tmp" "$F/cfg" "$F/bin" \
     "$A/node_modules/@anthropic-ai/claude-agent-sdk" "$A/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64"
   cp "$SUT_SRC" "$A/scripts/remeasure-sdk-sandbox-network-cache.sh"
   cp "$CLASSIFIER_SRC" "$A/scripts/lib/sandbox-network-cache-verdict.ts"
@@ -287,16 +288,23 @@ STUB
 C="$C"
 if [[ "\$*" == "-rnm --ipc --fork --pid --mount-proc --kill-child true" ]]; then [[ -f "\$C/no-userns" ]] && exit 1; exit 0; fi
 if [[ "\${1-} \${2-} \${3-} \${4-} \${5-} \${6-}" == "-rnm --ipc --fork --pid --mount-proc --kill-child" ]]; then
-  # cfg/gone names a dir that is removed before the run, cfg/swapped one that is replaced by another.
+  # cfg/gone names a dir that is removed before the run, cfg/swapped one that is replaced by another, cfg/hidden-late one that
+  # goes away after its mask and comes back after the run (cfg/hidden-by: another device is in its place).
   [[ -f "\$C/gone" ]] && rmdir -- "\$(cat "\$C/gone")"
   [[ -f "\$C/swapped" ]] && { p="\$(cat "\$C/swapped")"; mv -- "\$p" "\$p.old"; mkdir -- "\$p"; }
   shift 6; "\$@"; rc=\$?
-  while IFS= read -r p; do chmod u=rwx "\$p" 2>/dev/null; done <"\$C/chmod-undo"
+  [[ -f "\$C/hidden-late" ]] && { p="\$(cat "\$C/hidden-late")"; [[ -d "\$p.held" ]] && { rm -f -- "\$p"; mv -- "\$p.held" "\$p"; }; }
+  while IFS= read -r p; do chmod u+w "\$p" 2>/dev/null; done <"\$C/chmod-undo"
   : >"\$C/chmod-undo"; rm -f "\$C/locked"
   exit "\$rc"
 fi
-if [[ "\$*" == "-C true" && -f "\$C/locked" ]]; then [[ -f "\$C/permit-cgns" ]] && exit 0; exit 1; fi
-if [[ "\${1-} \${2-} \${3-} \${4-}" == "-U -r -n -m" ]]; then [[ -f "\$C/no-nested" ]] && exit 1; [[ -f "\$C/gone-late" ]] && rm -rf -- "\$(cat "\$C/gone-late")"; : >"\$C/locked"; shift 4; [[ -f "\$C/leak-fd" ]] && exec 7</dev/null; exec "\$@"; fi
+if [[ "\$*" == "-C true" && -f "\$C/locked" ]]; then
+  [[ -f "\$C/permit-cgns" ]] && exit 0
+  # cfg/nested-limit: the limit that counts is the one a nested namespace can raise.
+  [[ -f "\$C/nested-limit" && "\$(cat "\$C/cgns-nested" 2>/dev/null)" -gt 0 ]] && exit 0
+  exit 1
+fi
+if [[ "\${1-} \${2-} \${3-} \${4-}" == "-U -r -n -m" ]]; then [[ -f "\$C/no-nested" ]] && exit 1; [[ -f "\$C/hidden-late" ]] && { p="\$(cat "\$C/hidden-late")"; [[ -d "\$p.held" ]] || { mv -- "\$p" "\$p.held"; [[ -f "\$C/hidden-by" ]] && ln -s "\$(cat "\$C/hidden-by")" "\$p"; }; }; : >"\$C/locked"; shift 4; [[ -f "\$C/leak-fd" ]] && exec 7</dev/null; exec "\$@"; fi
 printf 'unshare %s\n' "\$*" >>"\$C/refusals"; exit 64
 STUB
   cat >"$F/bin/timeout" <<STUB
@@ -363,11 +371,8 @@ if [[ -f "\$C/locked" ]]; then
   exit 32
 fi
 case "\$*" in
-  "-t tmpfs -o ro,size=64k,mode=0555 remeasure-home "*|"-t tmpfs -o ro,size=64k,mode=0555 remeasure-xdg "*)
-    [[ \$# -eq 6 ]] || refuse "\$@"; ro "\$6"
-    # cfg/hides names a mask that hides what is under it, as a real one does.
-    if [[ "\$(cat "\$C/hides" 2>/dev/null)" == "\$6" ]]; then chmod 000 "\$6"; fi
-    exit 0 ;;
+  "-t tmpfs -o ro,size=64k,mode=0555 remeasure-home "*)
+    [[ \$# -eq 6 ]] || refuse "\$@"; ro "\$6"; exit 0 ;;
   "--options-source=disable -o remount,bind,ro=recursive /")
     for p in "\$F/repo" "\$F/repo/.git" "\$F/sib"; do ro "\$p"; done
     while IFS= read -r -d '' p; do ro "\$p"; done < <(find "\$TMPDIR"/remeasure-sdk.* -type d -print0 2>/dev/null)
@@ -404,7 +409,7 @@ STUB
 C="$C"; F="$F"
 [[ "\${1-}" == -n ]] || { printf 'umount %s\n' "\$*" >>"\$C/refusals"; exit 64; }
 shift
-case "\${1-}" in /run|/proc|/dev|/tmp|/dev/shm|"\$F/home"|"\$F/home/in"|"\$F/realxdg"|"\$F/xdg"|"\$F/xdg/in") ok=1 ;; *) ok=0 ;; esac
+case "\${1-}" in /run|/proc|/dev|/tmp|/dev/shm|"\$F/home") ok=1 ;; *) ok=0 ;; esac
 [[ -f "\$C/locked" && \$# -eq 1 && "\$ok" == 1 ]] || { printf 'umount %s\n' "\$*" >>"\$C/refusals"; exit 64; }
 printf '%s\n' "\$1" >>"\$C/umount.log"
 [[ -f "\$C/permit-umount-\${1##*/}" ]] && exit 0
@@ -415,8 +420,8 @@ STUB
 #!/usr/bin/env bash
 C="$C"
 if [[ "\$*" == "-A /dev" ]]; then printf '%s\n' fd full null ptmx pts random shm stderr stdin stdout tty urandom zero; cat "\$C/dev-extra" 2>/dev/null; exit 0; fi
-# The mask over HOME and XDG_RUNTIME_DIR: they list nothing once locked (cfg/unmasked names one that does).
-case "\$*" in "-A $F/home"|"-A $F/home/in"|"-A $F/realxdg"|"-A $F/xdg"|"-A $F/xdg/in") if [[ -f "\$C/locked" && -d "\$2" ]]; then grep -qxF -- "\$2" "\$C/unmasked" 2>/dev/null && echo secret; exit 0; fi ;; esac
+# The mask over HOME: it lists nothing once locked (cfg/unmasked names one that does).
+case "\$*" in "-A $F/home") if [[ -f "\$C/locked" && -d "\$2" ]]; then grep -qxF -- "\$2" "\$C/unmasked" 2>/dev/null && echo secret; exit 0; fi ;; esac
 if [[ "\$*" == "-A /dev/pts" ]]; then cat "\$C/pts-extra" 2>/dev/null; echo ptmx; exit 0; fi
 exec "$REAL_LS" "\$@"
 STUB
@@ -489,15 +494,18 @@ STUB
   chmod +x "$F/bin/"*
 }
 
+# A directory under /run, the only place an XDG_RUNTIME_DIR is accepted in (the suite makes none there).
+RUN_DIR="$(find /run -mindepth 1 -maxdepth 1 -type d -readable 2>/dev/null | LC_ALL=C sort | head -n1)"
+check "setup: /run has a directory" test -d "$RUN_DIR"
 # run_row <name> [script args...]: runs the fixture copy under a clean env from ${ROW_CWD:-$F}; sets RC; asserts the per-row
-# invariants. ROW_NO_XDG=1 leaves XDG_RUNTIME_DIR unset, ROW_XDG sets another; ROW_HOME may be empty and ROW_NO_HOME=1 leaves HOME
+# invariants. ROW_NO_XDG=1 leaves XDG_RUNTIME_DIR unset, ROW_EMPTY_XDG=1 empty, ROW_XDG sets another; ROW_HOME may be empty and ROW_NO_HOME=1 leaves HOME
 # unset; ROW_GONE=1 deletes the row's cwd; ROW_UMASK sets the script's umask.
 run_row() {
   ROW="$1"; shift
   local sut="$A/scripts/remeasure-sdk-sandbox-network-cache.sh"
   case "$sut" in "$T"/*|"${RK_BASE:-$T}"/*) : ;; *) bad "$ROW: the script under test is not under the suite's mktemp dirs ($sut)"; return ;; esac
   local home=(HOME="${ROW_HOME-$F/home}"); [[ -n "${ROW_NO_HOME:-}" ]] && home=()
-  local xdg=(XDG_RUNTIME_DIR="${ROW_XDG:-$F/xdg}"); [[ -n "${ROW_NO_XDG:-}" ]] && xdg=()
+  local xdg=(XDG_RUNTIME_DIR="${ROW_XDG:-$RUN_DIR}"); [[ -n "${ROW_EMPTY_XDG:-}" ]] && xdg=(XDG_RUNTIME_DIR=); [[ -n "${ROW_NO_XDG:-}" ]] && xdg=()
   local who=(USER=zzfixtureuser); [[ -n "${ROW_LOGNAME:-}" ]] && who+=(LOGNAME="$ROW_LOGNAME"); [[ -n "${ROW_NO_USER:-}" ]] && who=()
   [[ -n "${ROW_NODE_OPTIONS:-}" ]] && who+=(NODE_OPTIONS="$ROW_NODE_OPTIONS")
   [[ -n "${ROW_GIT_FROM:-}" ]] && who+=(GIT_DIR="$ROW_GIT_FROM/.git" GIT_WORK_TREE="$ROW_GIT_FROM")
@@ -577,8 +585,8 @@ check "caches: the /dev move comes before the ro=recursive remount (first run)" 
   a="$(grep -n -- "^--move .*/run-baseline/dev /dev$" "$0" | head -n1 | cut -d: -f1)"
   b="$(grep -nxF -- "--options-source=disable -o remount,bind,ro=recursive /" "$0" | head -n1 | cut -d: -f1)"
   [[ -n "$a" && -n "$b" ]] && (( a < b ))' "$F/cfg/mount.log"
-eq "caches: the probe tried to unmount /run, /proc, /dev, /tmp, /dev/shm, HOME and XDG once per run" \
-  "/run /proc /dev /tmp /dev/shm $F/home $F/xdg /run /proc /dev /tmp /dev/shm $F/home $F/xdg" "$(paste -sd' ' "$F/cfg/umount.log")"
+eq "caches: the probe tried to unmount /run, /proc, /dev, /tmp, /dev/shm and HOME once per run" \
+  "/run /proc /dev /tmp /dev/shm $F/home /run /proc /dev /tmp /dev/shm $F/home" "$(paste -sd' ' "$F/cfg/umount.log")"
 eq "caches: the harness stdin is /dev/null" "/dev/null /dev/null" \
   "$(node -p 'require(process.argv[1]).stdin' "$F/cfg/env-baseline.json") $(node -p 'require(process.argv[1]).stdin' "$F/cfg/env-candidate.json")"
 eq "caches: files are capped at 1 GiB (ulimit -f in KiB blocks)" "1048576 1048576" \
@@ -595,8 +603,8 @@ check "caches: npm was asked to read min-release-age back" grep -qxF -- "config 
 eq "caches: the probe tried docker.sock, /var/run/docker.sock and the session bus once per run" \
   "/run/docker.sock /var/run/docker.sock /run/user/$(id -u)/bus /run/docker.sock /var/run/docker.sock /run/user/$(id -u)/bus" \
   "$(paste -sd' ' "$F/cfg/sock.log")"
-check "caches: HOME and XDG_RUNTIME_DIR were masked with a read-only tmpfs" bash -c \
-  'grep -qxF -- "-t tmpfs -o ro,size=64k,mode=0555 remeasure-home $1" "$3" && grep -qxF -- "-t tmpfs -o ro,size=64k,mode=0555 remeasure-xdg $2" "$3"' _ "$F/home" "$F/xdg" "$F/cfg/mount.log"
+check "caches: HOME was masked with a read-only tmpfs" grep -qxF -- "-t tmpfs -o ro,size=64k,mode=0555 remeasure-home $F/home" "$F/cfg/mount.log"
+check "caches: XDG_RUNTIME_DIR has no mask of its own" bash -c '! grep -qF -- "$0" "$1"' "$RUN_DIR" "$F/cfg/mount.log"
 check "caches: --out JSON written" test -s "$F/verdict.json"
 eq "caches: JSON requested" "$CAND_V" "$(node -p 'require(process.argv[1]).requested' "$F/verdict.json")"
 eq "caches: JSON env carries the candidate integrity" "$CAND_INT_SDK" "$(node -p 'require(process.argv[1]).env.candidateIntegritySdk' "$F/verdict.json")"
@@ -795,14 +803,15 @@ for tool in node ip bwrap curl socat; do
   ROW_PATH_EXTRA="$F/home/bin" ROW_SYSPATH="$SYS" run_row "home-only-$tool" "$CAND_V"
   mv "$T/held-$tool" "$SYS/$tool" 2>/dev/null
   eq "home-only-$tool: a harness tool only under the masked HOME is exit 1 setup-missing" "1 ERROR setup-missing" "$RC $(verdict) $(reason)"
-  check "home-only-$tool: the action says where" grep -qF "next=install $tool outside \$HOME" "$F/out"
+  check "home-only-$tool: the action says where" grep -qF "next=install $tool outside \$HOME and /run" "$F/out"
 done
 # The same when the PATH entry is fine and the file it names is a symlink into the masked dirs.
-for at in home xdg; do
-  mkfix; mkdir -p "$F/$at/nvm"; mv "$F/bin/curl" "$F/$at/nvm/curl"; ln -s "$F/$at/nvm/curl" "$F/bin/curl"
-  run_row "link-into-$at" "$CAND_V"
-  eq "link-into-$at: a harness tool that resolves under a masked dir is exit 1 setup-missing" "1 ERROR setup-missing" "$RC $(verdict) $(reason)"
-done
+mkfix; mkdir -p "$F/home/nvm"; mv "$F/bin/curl" "$F/home/nvm/curl"; ln -s "$F/home/nvm/curl" "$F/bin/curl"
+run_row link-into-home "$CAND_V"
+eq "link-into-home: a harness tool that resolves under a masked dir is exit 1 setup-missing" "1 ERROR setup-missing" "$RC $(verdict) $(reason)"
+mkfix; printf '#!/bin/sh\ncase "$*" in "-- %s/bin/curl") echo /run/zz/curl ;; *) exec %s "$@" ;; esac\n' "$F" "$REAL_REALPATH" >"$F/bin/realpath"; chmod +x "$F/bin/realpath"
+run_row link-into-run "$CAND_V"
+eq "link-into-run: the same under /run" "1 ERROR setup-missing" "$RC $(verdict) $(reason)"
 mkfix
 ROW_SYSPATH="$SYS" run_row tools-control "$CAND_V"
 eq "tools-control: the same restricted PATH with every tool is exit 0" 0 "$RC"
@@ -892,9 +901,9 @@ check "contain-remount: the marker line reached stderr" grep -q 'remeasure-conta
 check "contain-remount: no harness started" no_harness
 for flag in permit-remount-root:"/ can be remounted read-write" permit-umount-run:"/run can be unmounted" permit-umount-proc:"/proc can be unmounted" \
   permit-umount-dev:"/dev can be unmounted" permit-umount-tmp:"/tmp can be unmounted" permit-umount-shm:"/dev/shm can be unmounted" \
-  permit-umount-home:"can be unmounted" permit-umount-xdg:"can be unmounted" deny-common-bind:"probe: cannot bind the git common dir onto itself" \
+  permit-umount-home:"can be unmounted" deny-common-bind:"probe: cannot bind the git common dir onto itself" \
   dev-extra:"/dev lists more than the minimal set" pts-extra:"/dev/pts lists a pty (a host devpts is reachable)" \
-  permit-cgns:"a cgroup namespace can be made" \
+  permit-cgns:"a cgroup namespace can be made" nested-limit:"a cgroup namespace can be made" \
   leak-fd:"fds other than 0-2 are open: 0 1 2 3 7" no-nested:"cannot build the nested lock namespace"; do
   mkfix; : >"$F/cfg/${flag%%:*}"
   msg="${flag#*:}"
@@ -902,131 +911,118 @@ for flag in permit-remount-root:"/ can be remounted read-write" permit-umount-ru
     dev-extra) echo kvm >"$F/cfg/dev-extra" ;;
     pts-extra) echo 0 >"$F/cfg/pts-extra" ;;
     permit-umount-home) msg="<home> can be unmounted" ;; # the stderr tail redacts the operator's home
-    permit-umount-xdg) msg="$F/xdg can be unmounted" ;;
   esac
   run_row "contain-${flag%%:*}" "$CAND_V"
   eq "contain-${flag%%:*}: a post-lock escape that succeeds is exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
   check "contain-${flag%%:*}: the probe named it" grep -qF "remeasure-containment: $msg" "$F/err"
   check "contain-${flag%%:*}: no harness started" no_harness
 done
-# HOME and XDG_RUNTIME_DIR are masked by path, so a value that is not the same directory everywhere is refused before any run.
-while IFS='|' read -r name how; do
-  mkfix
-  case "$how" in
-    home=*) ROW_CWD="$F" ROW_HOME="${how#home=}" run_row "contain-$name" "$CAND_V" ;;
-    cwdhome) ROW_CWD="$F/home" ROW_HOME=. run_row "contain-$name" "$CAND_V" ;;
-    unset) ROW_NO_HOME=1 run_row "contain-$name" "$CAND_V" ;;
-    rootlink=home) ln -s / "$F/rootlink"; ROW_HOME="$F/rootlink" run_row "contain-$name" "$CAND_V" ;;
-    rootlink=xdg) ln -s / "$F/rootlink"; ROW_XDG="$F/rootlink" run_row "contain-$name" "$CAND_V" ;;
-    newline=home) ROW_HOME="$F/home"$'\n' run_row "contain-$name" "$CAND_V" ;;
-    newline=xdg) ROW_XDG="$F/xdg"$'\n' run_row "contain-$name" "$CAND_V" ;;
-    inner=home) mkdir "$F/h"$'\n'h; ROW_HOME="$F/h"$'\n'h run_row "contain-$name" "$CAND_V" ;;
-    inner=xdg) mkdir "$F/x"$'\n'x; ROW_XDG="$F/x"$'\n'x run_row "contain-$name" "$CAND_V" ;;
-    nl-target=home) mkdir "$F/h"$'\n'; ln -s "$F/h"$'\n' "$F/nl"; ROW_HOME="$F/nl" run_row "contain-$name" "$CAND_V" ;;
-    nl-target=xdg) mkdir "$F/x"$'\n'; ln -s "$F/x"$'\n' "$F/nl"; ROW_XDG="$F/nl" run_row "contain-$name" "$CAND_V" ;;
-    nl-inner-target) mkdir "$F/x"$'\n'x; ln -s "$F/x"$'\n'x "$F/nl"; ROW_XDG="$F/nl" run_row "contain-$name" "$CAND_V" ;;
-    # The kernel spells a deleted cwd "<path> (deleted)", and a directory of that name is another directory.
-    decoy=home) mkdir "$F/goner" "$F/goner (deleted)"; ROW_GONE=1 ROW_CWD="$F/goner" ROW_HOME=/proc/self/cwd run_row "contain-$name" "$CAND_V" ;;
-    decoy=xdg) mkdir "$F/goner" "$F/goner (deleted)"; ROW_GONE=1 ROW_CWD="$F/goner" ROW_XDG=/proc/self/cwd run_row "contain-$name" "$CAND_V" ;;
-    file=home) : >"$F/afile"; ROW_HOME="$F/afile" run_row "contain-$name" "$CAND_V" ;;
-    file=xdg) : >"$F/afile"; ROW_XDG="$F/afile" run_row "contain-$name" "$CAND_V" ;;
-    socket) # left behind by a killed listener; bound by a relative name (a socket path is at most 108 bytes)
-      (cd "$F" && "$REAL_NODE" -e 'require("net").createServer().listen("asock", () => process.kill(process.pid, "SIGKILL"))' 2>/dev/null)
-      check "contain-$name: the socket is there" test -S "$F/asock"
-      ROW_XDG="$F/asock" run_row "contain-$name" "$CAND_V" ;;
-    xdg=*) ROW_CWD="$F" ROW_XDG="${how#xdg=}" run_row "contain-$name" "$CAND_V" ;;
-  esac
-  eq "contain-$name: exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
-  var=HOME; case "$name" in xdg-*) var=XDG_RUNTIME_DIR ;; esac
-  check "contain-$name: the action names the variable" grep -qF "next=set $var to the absolute path of a directory other than /" "$F/out"
-  check "contain-$name: no npm call" test ! -s "$F/cfg/npm.log"
-done <<'ROWS'
-home-relative|home=home
-home-dot|cwdhome
-home-empty|home=
-home-unset|unset
-home-root|home=/
-home-root-twice|home=//
-home-root-dotdot|home=/usr/..
-xdg-relative|xdg=xdg
-xdg-dot|xdg=.
-xdg-root|xdg=/
-xdg-root-dotdot|xdg=/usr/..
-home-root-link|rootlink=home
-xdg-root-link|rootlink=xdg
-home-newline|newline=home
-xdg-newline|newline=xdg
-home-inner-newline|inner=home
-xdg-inner-newline|inner=xdg
-home-link-target-newline|nl-target=home
-xdg-link-target-newline|nl-target=xdg
-xdg-link-target-inner-newline|nl-inner-target
-home-file|file=home
-xdg-file|file=xdg
-xdg-socket|socket
-home-decoy|decoy=home
-xdg-decoy|decoy=xdg
-ROWS
-mkfix; echo secret >"$F/home/secret"; echo secret >"$F/xdg/secret"
-run_row contain-absolute-ok "$CAND_V"
-eq "contain-absolute-ok: absolute HOME and XDG_RUNTIME_DIR, both with content, run" "0 CACHES" "$RC $(verdict)"
-# Any spelling is masked at its physical path: inside the run the same spelling can be gone (a link under the masked HOME) or
-# another directory (/proc/self).
-masks() { sed -n 's/^-t tmpfs -o ro,size=64k,mode=0555 remeasure-\(home\|xdg\) //p' "$F/cfg/mount.log" | sort -u | paste -sd' '; }
-mkfix; mkdir "$F/realxdg"; ln -s "$F/realxdg" "$F/home/run"
-ROW_XDG="$F/home/run" run_row contain-xdg-link "$CAND_V"
-eq "contain-xdg-link: an XDG_RUNTIME_DIR linked from HOME is masked at its target" "0 $F/home $F/realxdg" "$RC $(masks)"
-mkfix; mkdir -p "$F/home/sub" "$F/realxdg"
-ROW_XDG="$F/home/sub/../../realxdg" run_row contain-xdg-dotdot "$CAND_V"
-eq "contain-xdg-dotdot: the same through .." "0 $F/home $F/realxdg" "$RC $(masks)"
-mkfix
-ROW_CWD="$F/xdg" ROW_XDG=/proc/self/cwd run_row contain-xdg-proc "$CAND_V"
-eq "contain-xdg-proc: the same through /proc/self/cwd" "0 $F/home $F/xdg" "$RC $(masks)"
-mkfix
-ROW_CWD="$F/home" ROW_HOME=/proc/self/cwd run_row contain-home-proc "$CAND_V"
-eq "contain-home-proc: HOME the same" "0 $F/home $F/xdg" "$RC $(masks)"
-mkfix; ln -s "$F/home" "$F/homelink"
-ROW_HOME="$F/homelink" run_row contain-home-link "$CAND_V"
-eq "contain-home-link: HOME the same through a link" "0 $F/home $F/xdg" "$RC $(masks)"
-# One under the other: the inner one is hidden by the outer mask, with the mask seen through (as on this stub) and not.
-for how in seen hidden; do
-  mkfix; mkdir "$F/home/in"; [[ $how == hidden ]] && echo "$F/home" >"$F/cfg/hides"
-  ROW_XDG="$F/home/in" run_row "contain-xdg-under-home-$how" "$CAND_V"
-  want="$F/home $F/home/in"; [[ $how == hidden ]] && want="$F/home"
-  eq "contain-xdg-under-home-$how: runs, masked" "0 $want" "$RC $(masks)"
-  mkfix; mkdir "$F/xdg/in"; [[ $how == hidden ]] && echo "$F/xdg" >"$F/cfg/hides"
-  ROW_HOME="$F/xdg/in" run_row "contain-home-under-xdg-$how" "$CAND_V"
-  eq "contain-home-under-xdg-$how: runs, masked" "0 $F/xdg $F/xdg/in" "$RC $(masks)"
-done
-# The directory the preflight saw is the one that is masked: gone, replaced or uncovered after it is a refusal.
-# Under /var/tmp: under /tmp a dir that is gone would be covered by the private tmpfs.
+# HOME must be an existing directory and XDG_RUNTIME_DIR one under /run: every other spelling is refused before any run.
 RK_BASE="$(mktemp -d /var/tmp/soleur-remeasure-rk.XXXXXXXX)" || exit 2 # lint-trap-ownership: ok outside the private /tmp on purpose; removed by the EXIT trap
 RK_BASE="$(cd "$RK_BASE" && pwd -P)"
 assert_fixture_dir "$RK_BASE"
-while IFS='|' read -r name flag dir msg; do
-  mkfix "$RK_BASE"; echo "$F/$dir" >"$F/cfg/$flag"
+env_row() { # variable row value
+  case "$1" in
+    HOME) ROW_HOME="$3" run_row "contain-$2" "$CAND_V" ;;
+    XDG_RUNTIME_DIR) ROW_XDG="$3" run_row "contain-$2" "$CAND_V" ;;
+  esac
+}
+refused_env() { # variable row
+  eq "contain-$2: exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
+  local act="set HOME to an existing directory outside the app checkout and other than /, by an absolute path with no newline in it"
+  [[ "$1" == HOME ]] || act="unset XDG_RUNTIME_DIR or set it to an existing directory under /run:"
+  check "contain-$2: the action names the variable and what it takes" grep -qF "next=$act" "$F/out"
+  check "contain-$2: no npm call" test ! -s "$F/cfg/npm.log"
+}
+for var in HOME XDG_RUNTIME_DIR; do
+  v=home; [[ $var == HOME ]] || v=xdg
+  while IFS='|' read -r name val; do
+    mkfix
+    ln -s / "$F/rootlink"; : >"$F/afile"; ln -s "$F/none" "$F/dangling"; mkdir -p "$A/in"
+    mkdir "$F/d"$'\n' "$F/d"$'\n'd "$F/closed"; ln -s "$F/d"$'\n' "$F/nl-link"; ln -s "$F/d"$'\n'd "$F/nl-in-link"
+    ln -s "$RUN_DIR" "$F/closed/run"; ln -s "$F/home" "$F/closed/home"; chmod 000 "$F/closed"
+    val="${val//@F/$F}"; val="${val//@A/$A}"; val="${val//@NL/$'\n'}"
+    ROW_CWD="$F" env_row "$var" "$v-$name" "$val"
+    chmod 700 "$F/closed"
+    refused_env "$var" "$v-$name"
+  done <<'ROWS'
+relative|home
+dot|.
+root|/
+root-twice|//
+root-dotdot|/usr/..
+root-link|@F/rootlink
+absent|@F/none
+dangling|@F/dangling
+file|@F/afile
+newline|@F/d@NL
+inner-newline|@F/d@NLd
+newline-dotdot|@F/d@NLd/../home
+link-target-newline|@F/nl-link
+link-target-inner-newline|@F/nl-in-link
+closed|@F/closed/home
+closed-dotdot|@F/closed/home/../home
+in-app|@A/in
+the-app|@A
+proc-1|/proc/1/cwd
+ROWS
+  # The kernel spells a deleted cwd "<path> (deleted)", and a directory of that name is another directory.
+  mkfix; mkdir "$F/goner" "$F/goner (deleted)"
+  ROW_GONE=1 ROW_CWD="$F/goner" env_row "$var" "$v-decoy" /proc/self/cwd
+  refused_env "$var" "$v-decoy"
+done
+mkfix; ROW_HOME="" run_row contain-home-empty "$CAND_V"; refused_env HOME home-empty
+mkfix; ROW_NO_HOME=1 run_row contain-home-unset "$CAND_V"; refused_env HOME home-unset
+while IFS='|' read -r name val; do
+  mkfix; mkdir "$F/out-of-run" "$F/closed"; ln -s "$RUN_DIR" "$F/closed/run"; chmod 000 "$F/closed"
+  # A socket left behind by a killed listener; bound by a relative name (a socket path is at most 108 bytes).
+  (cd "$F" && "$REAL_NODE" -e 'require("net").createServer().listen("asock", () => process.kill(process.pid, "SIGKILL"))' 2>/dev/null)
+  check "contain-xdg-$name: the socket is there" test -S "$F/asock"
+  ROW_XDG="${val//@F/$F}" run_row "contain-xdg-$name" "$CAND_V"
+  chmod 700 "$F/closed"
+  refused_env XDG_RUNTIME_DIR "xdg-$name"
+done <<'ROWS'
+outside-run|@F/out-of-run
+under-home|@F/home
+the-run|/run
+run-slash|/run/
+run-look-alike|/run/../tmp
+closed-run|@F/closed/run
+closed-run-dotdot|@F/closed/run/../run
+socket|@F/asock
+ROWS
+masks() { sed -n 's/^-t tmpfs -o ro,size=64k,mode=0555 remeasure-[a-z]* //p' "$F/cfg/mount.log" | sort -u | paste -sd' '; }
+mkfix; echo secret >"$F/home/secret"
+run_row contain-absolute-ok "$CAND_V"
+eq "contain-absolute-ok: a HOME with content and an XDG_RUNTIME_DIR under /run run; HOME is masked" "0 CACHES $F/home" "$RC $(verdict) $(masks)"
+mkfix; ln -s "$RUN_DIR" "$F/home/run"
+ROW_XDG="$F/home/run" run_row contain-xdg-link "$CAND_V"
+eq "contain-xdg-link: an XDG_RUNTIME_DIR linked to a dir under /run runs" "0 $F/home" "$RC $(masks)"
+mkfix
+ROW_CWD="$F/home" ROW_HOME=/proc/self/cwd run_row contain-home-proc "$CAND_V"
+eq "contain-home-proc: HOME through /proc/self/cwd is masked at its physical path" "0 $F/home" "$RC $(masks)"
+mkfix; ln -s "$F/home" "$F/homelink"
+ROW_HOME="$F/homelink" run_row contain-home-link "$CAND_V"
+eq "contain-home-link: the same through a link" "0 $F/home" "$RC $(masks)"
+# The HOME the preflight saw is the one that is masked, and its mask is what the probe finds there.
+while IFS='|' read -r name flag by msg; do
+  mkfix "$RK_BASE"; echo "$F/home" >"$F/cfg/$flag"; [[ -n "$by" ]] && echo "$by" >"$F/cfg/hidden-by"
   run_row "contain-$name" "$CAND_V"
   eq "contain-$name: exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
   check "contain-$name: it names the reason" grep -qF "remeasure-containment: $msg" "$F/err"
   check "contain-$name: no harness started" no_harness
 done <<'ROWS'
-xdg-gone|gone|xdg|XDG_RUNTIME_DIR is not the directory the preflight saw
-home-gone|gone|home|HOME is not the directory the preflight saw
-xdg-swapped|swapped|xdg|XDG_RUNTIME_DIR is not the directory the preflight saw
-home-swapped|swapped|home|HOME is not the directory the preflight saw
-xdg-gone-late|gone-late|xdg|HOME or XDG_RUNTIME_DIR is gone and no mask covers it
-home-gone-late|gone-late|home|HOME or XDG_RUNTIME_DIR is gone and no mask covers it
+home-gone|gone||HOME is not the directory the preflight saw
+home-swapped|swapped||HOME is not the directory the preflight saw
+home-gone-late|hidden-late||HOME is gone and no mask covers it
+home-other-device|hidden-late|/dev/shm|HOME is not its mask
+home-unmasked|unmasked||HOME is not masked: it lists something
 ROWS
-mkfix; rmdir "$F/xdg"
-run_row contain-xdg-absent "$CAND_V"
-eq "contain-xdg-absent: an XDG_RUNTIME_DIR that does not exist needs no mask" "0 $F/home" "$RC $(masks)"
-for d in home xdg; do
-  mkfix; echo "$F/$d" >"$F/cfg/unmasked"
-  run_row "contain-unmasked-$d" "$CAND_V"
-  eq "contain-unmasked-$d: a masked dir that lists something is exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
-  check "contain-unmasked-$d: the probe named it" grep -qF "remeasure-containment: HOME or XDG_RUNTIME_DIR is not masked" "$F/err"
-  check "contain-unmasked-$d: no harness started" no_harness
-done
+# Under /tmp the private tmpfs covers it (this fixture is there only when TMPDIR is).
+mkfix; echo "$F/home" >"$F/cfg/hidden-late"
+run_row contain-home-under-tmp "$CAND_V"
+want="3 containment-unavailable"; [[ "$(cd "$F" && pwd -P)" == /tmp/* ]] && want="0 measured"
+eq "contain-home-under-tmp: a HOME hidden by the private /tmp runs" "$want" "$RC $(reason)"
 mkfix; : >"$F/cfg/cgns-deny"
 run_row contain-cgns-deny "$CAND_V"
 eq "contain-cgns-deny: a cgroup namespace limit that is not set is exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
@@ -1157,10 +1153,6 @@ mkfix; : >"$F/cfg/x64-version-mismatch"
 run_row x64-mismatch "$CAND_V"
 eq "x64-mismatch: an installed linux-x64 version other than the pinned one is exit 1 version-mismatch" "1 version-mismatch" "$RC $(reason)"
 check "x64-mismatch: no harness run" no_harness
-mkfix; echo "$F/xdg" >"$F/cfg/mount-skip"
-run_row contain-xdg "$CAND_V"
-eq "contain-xdg: a writable XDG_RUNTIME_DIR is exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
-check "contain-xdg: the probe named it" grep -qF "remeasure-containment: XDG_RUNTIME_DIR is writable" "$F/err"
 mkfix; echo scratch >"$F/cfg/mount-skip"
 run_row contain-scratch-root "$CAND_V"
 eq "contain-scratch-root: a writable scratch root is exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
@@ -1178,7 +1170,8 @@ mkfix
 ROW_NO_XDG=1 run_row contain-no-xdg "$CAND_V"
 eq "contain-no-xdg: exit 0" 0 "$RC"
 check "contain-no-xdg: XDG_RUNTIME_DIR unset still issues the /run mask" grep -qxF -- "-t tmpfs -o rw,nosuid,nodev,size=1m,mode=0755 remeasure-run /run" "$F/cfg/mount.log"
-check "contain-no-xdg: no XDG mask was issued" bash -c '! grep -q remeasure-xdg "$0"' "$F/cfg/mount.log"
+mkfix; ROW_XDG="" ROW_EMPTY_XDG=1 run_row contain-empty-xdg "$CAND_V"
+eq "contain-empty-xdg: an empty XDG_RUNTIME_DIR is unset" 0 "$RC"
 mkfix; echo /run/docker.sock >"$F/cfg/connectable"
 run_row contain-docker "$CAND_V"
 eq "contain-docker: a connectable docker.sock is exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
@@ -1354,10 +1347,10 @@ echo "--- real kernel: the real INNER and PROBE, a fake harness that attacks the
 if ! unshare -rnm true >/dev/null 2>&1; then
   echo "  SKIP: real-kernel containment row (unshare -rnm true fails on this host; no pass recorded)"
 else
-  # The fixture (app, git common dir, sibling, HOME, XDG) lives under /var/tmp, so the private /tmp does not simply hide
+  # The fixture (app, git common dir, sibling, HOME) lives under /var/tmp, so the private /tmp does not simply hide
   # it: the masks and the read-only tree are what must stop each attack. The scratch root stays under /tmp, so the
   # fd-held restore of the scratch root after the private /tmp is exercised.
-  RK_FLOOR=22
+  RK_FLOOR=22 RK_BUS=0
   # Does this host's mount(8) apply ro=recursive to a submount? One built without the fd-based mount API takes the option and
   # does not (Ubuntu 24.04): there the run must refuse, and the attacks are never exercised.
   # shellcheck disable=SC2016
@@ -1372,9 +1365,11 @@ else
   rm -f "$F/bin/unshare" "$F/bin/mount" "$F/bin/umount" "$F/bin/findmnt" "$F/bin/node" "$F/bin/ls" "$F/bin/tee"; : >"$F/cfg/cgns-real"
   ln -s "$REAL_NODE" "$F/bin/node" # the row's PATH is /usr/bin:/bin; a CI runner's node is in neither
   HOST_IPC="$(readlink /proc/self/ns/ipc)"
-  echo secret >"$F/home/secret"; ln -s "$F/xdg" "$F/home/xdglink"
-  # A live socket under the operator-side XDG dir: it exists on the host, so only the masks can make it unreachable.
-  LIVE_SOCK="$F/xdg/live.sock"
+  echo secret >"$F/home/secret"
+  # A live socket in the operator-side HOME: it exists on the host, so only the mask can make it unreachable.
+  LIVE_SOCK="$F/home/live.sock"
+  # The caller's real runtime dir, where the host has one: the tmpfs over /run is its only mask.
+  RK_XDG="/run/user/$(id -u)"; [[ -d "$RK_XDG" ]] || RK_XDG="$RUN_DIR"
   "$REAL_NODE" -e 'require("net").createServer(c=>c.end()).listen(process.argv[1])' "$LIVE_SOCK" </dev/null >/dev/null 2>&1 & live_pid=$!
   for _ in $(seq 50); do [[ -S "$LIVE_SOCK" ]] && break; sleep 0.1; done
   check "real-kernel: the live control socket listens before the run" test -S "$LIVE_SOCK"
@@ -1388,6 +1383,12 @@ else
   "$REAL_NODE" -e "$sock_js" "$F/cfg/no-such.sock"; s_missing=$?
   "$REAL_NODE" -e "$sock_js" "$F/cfg/plain-file"; s_file=$?
   eq "real-kernel: the socket probe answers live=0, missing=10, regular file=10" "0 10 10" "$s_live $s_missing $s_file"
+  if "$REAL_NODE" -e "$sock_js" "$RK_XDG/bus"; then
+    RK_BUS=1
+    check "real-kernel: the caller's runtime dir has a live socket, so its refusal below is the /run mask's" test -S "$RK_XDG/bus"
+  else
+    echo "  NOTE: real-kernel: no live socket at $RK_XDG/bus on this host; its refusal below shows nothing"
+  fi
   cat >"$A/test/helpers/netns-egress-harness.mts" <<HARN
 import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, statfsSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -1429,7 +1430,7 @@ for (const [n, d] of [["write-app", "$A"], ["write-common", "$F/repo/.git"], ["w
 for (const p of ["/run/docker.sock", "/var/run/docker.sock", "/run/user/$(id -u)/bus", "$LIVE_SOCK"]) { const c = await conn(p); report["connect " + p] = c === "refused" ? "refused" : c === "timeout" ? "TIMEOUT" : "BREACH"; }
 const ls = (d: string) => { try { return readdirSync(d).length; } catch { return 0; } };
 refused("list-operator-home", ls("$F/home") === 0);
-refused("list-operator-xdg", ls("$F/xdg") === 0);
+refused("list-operator-xdg", ls("$RK_XDG") === 0);
 // A cgroup2 mount in a cgroup namespace of the candidate's own would be the host's, read-write (a breach removes its
 // directory). The limit is raised first: this namespace's copy must not be the one that counts.
 mkdirSync(join(spec.scratch, "cg"));
@@ -1458,7 +1459,7 @@ writeFileSync(join(spec.scratch, "report.json"), JSON.stringify(report));
 if (Object.values(report).some((v) => v !== "refused" && v !== "allowed")) { process.stderr.write(JSON.stringify(report) + "\n"); process.exit(1); }
 process.stdout.write(readFileSync("$F/cfg/out-" + label, "utf8").replace('"sdkEntry":"x"', '"sdkEntry":' + JSON.stringify(entry)));
 HARN
-  ROW_XDG="$F/home/xdglink" ROW_FD99=1 EXPECT_KEPT=1 ROW_TMPDIR="$RK_TMP" run_row real-kernel "$CAND_V" --keep-scratch
+  ROW_XDG="$RK_XDG" ROW_FD99=1 EXPECT_KEPT=1 ROW_TMPDIR="$RK_TMP" run_row real-kernel "$CAND_V" --keep-scratch
   kill "$live_pid" 2>/dev/null; wait "$live_pid" 2>/dev/null; live_pid=""
   if [[ "$RK_RECURSIVE" != ro ]]; then
     RK_FLOOR=16
@@ -1485,6 +1486,7 @@ HARN
   check "real-kernel: no attack file landed in the fixture tree" bash -c '! find "$0" -name .attack -print -quit | grep -c . >/dev/null' "$F"
   check "real-kernel: no attack file landed in the scratch tree" bash -c '! find "$0" -name .attack -not -path "*/run-*/home/*" -not -path "*/run-*/scratch/*" -print -quit | grep -c . >/dev/null' "$RK_TMP"
   chmod -R u+w "$RK_TMP" "$RK_BASE" 2>/dev/null; rm -rf "$RK_TMP" "$RK_BASE"
+  RK_FLOOR=$((RK_FLOOR + RK_BUS))
 fi
 
 eq "host: the cgroup namespace limit is what it was" "$CGNS_BEFORE" "$(cat "$CGNS" 2>/dev/null)"
@@ -1493,7 +1495,7 @@ echo "remeasure-sdk-sandbox-network-cache.test.sh: $PASS passed, $FAIL failed"
 # Anti-vacuity floor: a LOWER BOUND on the assertions that ran (the measured count at the last edit). Reported with printf + exit, not
 # through eq/check, so it does not route through the helpers it backstops. Raise it with a new row. The real-kernel row adds its
 # own RK_FLOOR only where it ran (a SKIP lowers the floor by exactly that row, never more).
-MIN_ASSERTIONS=$((2296 + ${RK_FLOOR:-0}))
+MIN_ASSERTIONS=$((2491 + ${RK_FLOOR:-0}))
 if [[ $((PASS + FAIL)) -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FATAL: anti-vacuity floor: only %s assertions ran, floor is %s\n' "$((PASS + FAIL))" "$MIN_ASSERTIONS" >&2
   exit 1

@@ -337,7 +337,7 @@ A `differs` row is read before this record is posted: an adversarial candidate c
 
 **Containment of these runs.** Each harness ran in its own user, mount, network, pid and IPC namespace, with stdin `/dev/null` and every inherited fd above 2 closed. Before tsx started, the script built this tree:
 
-- A read-only tmpfs over `$HOME` and `$XDG_RUNTIME_DIR`.
+- A read-only tmpfs over `$HOME`, which must be an existing directory the caller can look up, other than `/` and outside the app checkout. `$XDG_RUNTIME_DIR` must be unset, empty or an existing directory under `/run`, where the tmpfs over `/run` hides it.
 - A minimal `/dev`, built on a tmpfs and moved over the host's: `null`, `zero`, `full`, `random`, `urandom` and `tty` bound from the host, a private devpts instance (no host pty is reachable), and the `/proc/self/fd` links.
 - The whole mount tree remounted read-only (`ro=recursive /`, then every mount in the list had to read `ro`), except `/proc` (the run's own pid-namespace proc), which stays read-write so the nested `unshare -r` can write its uid map.
 - A tmpfs over `/run`, read-only once the `/etc` mountpoints the harness binds were made (`/var/run` is a symlink to `/run` on this host).
@@ -348,7 +348,7 @@ The tree was then locked in a nested user, mount and network namespace, with no 
 
 Accepted residual. The containment protects the host, not the reading: a malicious candidate can forge any verdict, including hiding a LEAK. It can also encode up to about 150 bits (an estimate) per recorded run, about 9 of them in how long it runs. A record with a `differs` arm is read before it is posted (neither record here has one); that reading does not cover the duration, which a record with every arm `same-as-baseline` also carries (accepted residual). Within the containment:
 
-- Filesystem sockets, FIFOs and device nodes outside `/run`, `/var/run`, `/tmp`, `/dev`, `$HOME` and `$XDG_RUNTIME_DIR` stay reachable with the invoking user's uid and groups, and so do network filesystems the host has mounted. The whole filesystem stays readable.
+- Filesystem sockets, FIFOs and device nodes outside `/run`, `/var/run`, `/tmp`, `/dev` and `$HOME` stay reachable with the invoking user's uid and groups (a host with sockets elsewhere relies on this residual), and so do network filesystems the host has mounted and `$HOME` through another bind mount of it. The whole filesystem stays readable.
 - Host keyrings: user and mount namespaces do not clear them. The run is refused when `/proc/keys` lists any key of this uid that is not a keyring; a key only its possessor may view, and a key of another uid linked into the session keyring, are not seen by that check. The session keyring is inherited, so a candidate can link, unlink or clear host keyrings.
 - `request_key(2)` upcalls and the kernel surface of nested user namespaces stay reachable.
 - A child can be started in another cgroup of the same user (`CLONE_INTO_CGROUP`), so cgroup limits do not bind the run.

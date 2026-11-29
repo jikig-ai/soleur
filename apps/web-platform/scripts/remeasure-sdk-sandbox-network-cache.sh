@@ -20,37 +20,39 @@
 # node_modules/@anthropic-ai/claude-agent-sdk* are hashed before and after; any change is exit 1 `app-mutated`.
 #
 # Containment (per harness run, in its own user + mount + net + pid + IPC namespace, before tsx starts; stdin is /dev/null
-# and every inherited fd above 2 is closed): read-only tmpfs over $HOME (and $XDG_RUNTIME_DIR when set); a minimal /dev
-# (null, zero, full, random, urandom and tty bound from the host, a private devpts instance, the /proc/self/fd links); the
-# whole mount tree remounted read-only (ro=recursive /, then every mount in the list must read ro: a mount(8) without the
-# fd-based mount API, as on Ubuntu 24.04, remounts / alone, and such a host is refused) except /proc, kept read-write so
-# the nested `unshare -r` can write its uid_map; a tmpfs over /run (and /var/run when it is not a symlink), read-only once
-# the /etc mountpoints the harness binds are made; a private, size-capped tmpfs over /tmp and /dev/shm; exactly two dirs
-# bound back read-write (the run's home and scratch); files capped at 1 GiB (ulimit -f). It then locks that tree in a
-# nested user + mount + net namespace (a dry run of the same unshare first, so a host that cannot build it is
-# containment-unavailable), with no cgroup namespace below it (user.max_cgroup_namespaces=0: a cgroup2 mount would be the
-# host's, read-write; a candidate whose sandbox takes a cgroup namespace fails for that reason), and probes it: remounting
-# / or the git common dir read-write and unmounting /run, /proc, /dev, /tmp, /dev/shm, $HOME or $XDG_RUNTIME_DIR must
-# fail; $HOME and $XDG_RUNTIME_DIR must list nothing (the masked directory is the one the caller named: each is resolved
-# once, must be that directory by device and inode, again inside the run before its mask, and is refused when unset or
-# empty (HOME), relative, /, not a directory or holding a newline); /dev must list only the names above and /dev/pts only
-# ptmx (no host pty); only fds 0-2 are open; a write must fail in every worktree, the git common dir, $HOME, the scratch
-# root and the run dir (and the baseline run dir during the candidate run), succeed in the two bound dirs; and a connect()
-# to /run/docker.sock, /var/run/docker.sock and /run/user/<uid>/bus must fail. Any failure is exit 3
+# and every inherited fd above 2 is closed): a read-only tmpfs over $HOME; a minimal /dev (null, zero, full, random,
+# urandom and tty bound from the host, a private devpts instance, the /proc/self/fd links); the whole mount tree remounted
+# read-only (ro=recursive /, then every mount in the list must read ro: a mount(8) without the fd-based mount API, as on
+# Ubuntu 24.04, remounts / alone, and such a host is refused) except /proc, kept read-write so the nested `unshare -r` can
+# write its uid_map; a tmpfs over /run (and /var/run when it is not a symlink), read-only once the /etc mountpoints the
+# harness binds are made; a private, size-capped tmpfs over /tmp and /dev/shm; exactly two dirs bound back read-write (the
+# run's home and scratch); files capped at 1 GiB (ulimit -f). It then locks that tree in a nested user + mount + net
+# namespace (a dry run of the same unshare first, so a host that cannot build it is containment-unavailable), with no
+# cgroup namespace below it (user.max_cgroup_namespaces=0: a cgroup2 mount would be the host's, read-write; a candidate
+# whose sandbox takes a cgroup namespace fails for that reason), and probes it: remounting / or the git common dir
+# read-write and unmounting /run, /proc, /dev, /tmp, /dev/shm or $HOME must fail; $HOME must be on the device of its mask
+# and list nothing, or be gone under the /run or /tmp tmpfs; /dev must list only the names above and /dev/pts only ptmx
+# (no host pty); only fds 0-2 are open; a write must fail in every worktree, the git common dir, $HOME, the scratch root
+# and the run dir (and the baseline run dir during the candidate run), succeed in the two bound dirs; and a connect() to
+# /run/docker.sock, /var/run/docker.sock and /run/user/<uid>/bus must fail. Any failure is exit 3
 # `containment-unavailable`; it never runs uncontained. The baseline's stdout is hashed after its run and re-checked
-# before classify (exit 3 `containment-breached` on a change). The app checkout must not live under $HOME (masked).
+# before classify (exit 3 `containment-breached` on a change). The app checkout must not live under $HOME (masked). $HOME
+# must be an existing directory the caller can look up, by an absolute path with no newline, other than / and outside the
+# app checkout; the directory hidden is the one named, by device and inode, again inside the run. $XDG_RUNTIME_DIR must be
+# unset, empty or an existing directory the caller can look up under /run, where the tmpfs over /run hides it; a host with
+# sockets elsewhere is the residual below.
 #
-# Accepted residual: filesystem sockets, FIFOs and device nodes outside /run, /var/run, /tmp, /dev, $HOME and
-# $XDG_RUNTIME_DIR stay reachable with the invoking user's own uid and groups, and so does a masked directory through
-# another bind mount of it; the whole filesystem stays readable; /proc is the run's own (its pid namespace) and
-# read-write; the run's home and scratch dirs have no size or file-count limit, and the run has no memory or pid limit;
-# the host session keyring is inherited (a candidate can link, unlink or clear host keyrings, so a run is refused when
-# /proc/keys lists any key of this uid that is not a keyring; a key only its possessor may view, and a key of another uid
-# linked into the session keyring, are not seen by that check), and request_key(2) upcalls and the kernel surface a user
-# namespace opens (nf_tables and the like) stay reachable; a child can be started in another cgroup of this user
-# (CLONE_INTO_CGROUP), so cgroup limits do not bind the run; lookups under a network filesystem mounted outside the masked
-# paths reach the network; and the runtime suite itself still runs uncontained (#12969). Re-evaluate before any run on a
-# shared or CI host, or on a host where an execution-granting daemon socket lives outside those paths.
+# Accepted residual: filesystem sockets, FIFOs and device nodes outside /run, /var/run, /tmp, /dev and $HOME stay
+# reachable with the invoking user's own uid and groups, and so does $HOME through another bind mount of it; the whole
+# filesystem stays readable; /proc is the run's own (its pid namespace) and read-write; the run's home and scratch dirs
+# have no size or file-count limit, and the run has no memory or pid limit; the host session keyring is inherited (a
+# candidate can link, unlink or clear host keyrings, so a run is refused when /proc/keys lists any key of this uid that is
+# not a keyring; a key only its possessor may view, and a key of another uid linked into the session keyring, are not seen
+# by that check), and request_key(2) upcalls and the kernel surface a user namespace opens (nf_tables and the like) stay
+# reachable; a child can be started in another cgroup of this user (CLONE_INTO_CGROUP), so cgroup limits do not bind the
+# run; lookups under a network filesystem mounted outside the masked paths reach the network; and the runtime suite itself
+# still runs uncontained (#12969). Re-evaluate before any run on a shared or CI host, or on a host where an
+# execution-granting daemon socket lives outside those paths.
 #
 # The containment protects the host, not the reading: the candidate runs in the process that reports, so a malicious
 # candidate can forge any verdict, including hiding a LEAK. It can also encode up to about 150 bits (an estimate) per
@@ -219,19 +221,24 @@ if [[ ${#missing_tools[@]} -gt 0 ]]; then
   say "missing tools: ${missing_tools[*]}"
   finish ERROR 1 setup-missing "install ${missing_tools[*]} (bubblewrap, iproute2, curl and socat are the harness's)"
 fi
-# The run masks the directory the caller named, by its physical path, resolved here once: inside the run the same spelling
-# can name another directory (a relative path, /proc/self, a symlink under a dir already masked). Every spelling meets one
-# check: a path that exists must be a directory and the very one (-ef) its physical path names. / is no mask: every path the
-# run needs is under it. HOME may be unset here; an empty XDG_RUNTIME_DIR is unset.
-physical_dir() { # variable name, its value: sets P_DIR and P_ID (dev:ino, empty when it does not exist), or refuses
-  P_DIR="$(realpath -m -- "$2" 2>/dev/null; printf x)"; P_DIR="${P_DIR%x}"; P_DIR="${P_DIR%$'\n'}" P_ID=""
-  if [[ "$2" != /* || "$2$P_DIR" == *$'\n'* || "$P_DIR" != /?* ]] \
-    || { [[ -e "$2" ]] && { [[ ! -d "$2" || ! "$2" -ef "$P_DIR" ]] || ! P_ID="$(stat -L -c %d:%i -- "$P_DIR" 2>/dev/null)"; }; }; then
-    finish UNVERIFIED 3 containment-unavailable "set $1 to the absolute path of a directory other than /, with no newline in it"
-  fi
+# The run hides the directory the caller named, by its physical path, resolved here once: inside the run the same spelling
+# can name another directory. Every spelling meets one check: an existing directory the caller can look up, and the very one
+# (-ef) its physical path names. Anything else is refused, so there is no "absent" to skip further down.
+physical_dir() { # path: sets P_DIR
+  P_DIR="$(realpath -e -- "$1" 2>/dev/null; printf x)"; P_DIR="${P_DIR%x}"; P_DIR="${P_DIR%$'\n'}"
+  [[ "$1" == /* && "$1$P_DIR" != *$'\n'* && "$P_DIR" == /?* && -d "$1" && "$1" -ef "$P_DIR" ]]
 }
-physical_dir HOME "${HOME:-.}"; real_home="$P_DIR" home_id="$P_ID" real_xdg="" xdg_id=""
-if [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then physical_dir XDG_RUNTIME_DIR "$XDG_RUNTIME_DIR"; real_xdg="$P_DIR" xdg_id="$P_ID"; fi
+# HOME has its own mask. / is none (every path the run needs is under it), and the app is bound back over one inside it.
+if ! physical_dir "${HOME:-.}" || ! home_id="$(stat -L -c %d:%i -- "$P_DIR" 2>/dev/null)" || under "$P_DIR" "$APP"; then
+  finish UNVERIFIED 3 containment-unavailable \
+    "set HOME to an existing directory outside the app checkout and other than /, by an absolute path with no newline in it"
+fi
+real_home="$P_DIR"
+# XDG_RUNTIME_DIR is hidden by the tmpfs over /run and has no mask of its own (empty is unset).
+if [[ -n "${XDG_RUNTIME_DIR:-}" ]] && ! { physical_dir "$XDG_RUNTIME_DIR" && [[ "$P_DIR" == /run/?* ]]; }; then
+  finish UNVERIFIED 3 containment-unavailable \
+    "unset XDG_RUNTIME_DIR or set it to an existing directory under /run: only a runtime dir there is hidden (a host with sockets elsewhere is the stated residual)"
+fi
 # PATH for the harness: the caller's absolute entries, minus anything under the masked $HOME (no shims from a hidden dir).
 HPATH="$(printf '%s\n' "$PATH" | tr ':' '\n' | while IFS= read -r e; do [[ "$e" == /* ]] && ! under "$e" "$real_home" && ! under "$e" "$HOME" && printf '%s\n' "$e"; done | paste -sd: -)"
 # node, ip, bwrap, curl and socat are the harness's and the SDK sandbox's, so they must be on the harness's own PATH:
@@ -240,10 +247,10 @@ HPATH="$(printf '%s\n' "$PATH" | tr ':' '\n' | while IFS= read -r e; do [[ "$e" 
 for t in node ip bwrap curl socat; do
   command -v "$t" >/dev/null 2>&1 || continue
   t_at="$(PATH="$HPATH" command -v "$t" 2>/dev/null)" && t_at="$(realpath -- "$t_at" 2>/dev/null)" || t_at=""
-  if [[ -z "$t_at" ]] || under "$t_at" "$real_home" || { [[ -n "$real_xdg" ]] && under "$t_at" "$real_xdg"; }; then masked_tools+=("$t"); fi
+  if [[ -z "$t_at" ]] || under "$t_at" "$real_home" || under "$t_at" /run; then masked_tools+=("$t"); fi
 done
 if [[ ${#masked_tools[@]} -gt 0 ]]; then
-  finish ERROR 1 setup-missing "install ${masked_tools[*]} outside \$HOME: the run masks \$HOME, so a copy there is not visible to the harness"
+  finish ERROR 1 setup-missing "install ${masked_tools[*]} outside \$HOME and /run: the run masks both, so a copy there is not visible to the harness"
 fi
 for f in "$TSX" "$HARNESS" "$CLASSIFIER" "$APP/package.json" "$APP/package-lock.json" "$APP/tsconfig.json"; do
   [[ -e "$f" ]] || missing+=("${f#"$APP"/}")
@@ -533,7 +540,7 @@ say "versions: baseline sdk=$BASE_V cli=$BASE_CLI; candidate sdk=$EXACT cli=$CAN
 INNER='
 set -u
 for p in /proc/$$/fd/*; do fd=${p##*/}; case $fd in 0|1|2) ;; *) eval "exec $fd>&-" 2>/dev/null ;; esac; done
-label=$1 home=$2 xdg=$3 scratch=$4 plist=$5 hpath=$6 rundir=$7 entry=$8 tsx=$9 app=${10} harness=${11} common=${12} uid=${13} home_id=${14} xdg_id=${15}
+label=$1 home=$2 scratch=$3 plist=$4 hpath=$5 rundir=$6 entry=$7 tsx=$8 app=$9 harness=${10} common=${11} uid=${12} home_id=${13}
 fail() { echo "remeasure-containment: $*" >&2; exit 83; }
 m() { mount -n "$@" || fail "mount $* failed"; }
 rm_() { m --options-source=disable -o "remount,bind,$1" "$2"; } # remount <flags> <path>
@@ -541,15 +548,10 @@ rm_() { m --options-source=disable -o "remount,bind,$1" "$2"; } # remount <flags
 exec 8<"$scratch" || fail "cannot open the scratch root"
 exec 9<"$app" || fail "cannot open the app root"
 id_s=$(stat -L -c %d:%i "$scratch") && id_a=$(stat -L -c %d:%i "$app") || fail "cannot stat the scratch or app root"
-# The directories the preflight saw, before any mask (pid, mount and time can have changed what a path names).
+# The directory the preflight saw, before its mask (pid, mount and time can have changed what the path names).
 [ "$(stat -L -c %d:%i "$home" 2>/dev/null)" = "$home_id" ] || fail "HOME is not the directory the preflight saw"
-[ -z "$xdg_id" ] || [ "$(stat -L -c %d:%i "$xdg" 2>/dev/null)" = "$xdg_id" ] || fail "XDG_RUNTIME_DIR is not the directory the preflight saw"
 m -t tmpfs -o ro,size=64k,mode=0555 remeasure-home "$home"
-if [ -n "$xdg" ]; then
-  if [ -d "$xdg" ]; then m -t tmpfs -o ro,size=64k,mode=0555 remeasure-xdg "$xdg"
-  elif [ -n "$xdg_id" ]; then case "$xdg" in "$home"/*) ;; *) fail "XDG_RUNTIME_DIR cannot be masked" ;; esac
-  fi
-fi
+home_dev=$(stat -L -c %d "$home") || fail "cannot stat the HOME mask"
 # The minimal /dev, built under the run dir and moved over the host /dev (a private devpts: no host pty is reachable).
 dev="$rundir/dev"
 mkdir -p "$dev" || fail "cannot make $dev"
@@ -597,12 +599,12 @@ tee "$cgns" >/dev/null 2>&1 <<<0
 [ "$(awk 1 "$cgns" 2>/dev/null)" = 0 ] || fail "cannot set user.max_cgroup_namespaces to 0"
 # A dry run of the nested namespace: an exec of a failing unshare would exit with its own code and no marker.
 setsid -w unshare -U -r -n -m true </dev/null || fail "cannot build the nested lock namespace"
-exec setsid -w unshare -U -r -n -m bash -c "$PROBE" remeasure-probe "$@" </dev/null
+exec setsid -w unshare -U -r -n -m bash -c "$PROBE" remeasure-probe "$@" "$home_dev" </dev/null
 '
 # shellcheck disable=SC2016
 PROBE='
 set -u
-label=$1 home=$2 xdg=$3 scratch=$4 plist=$5 hpath=$6 rundir=$7 entry=$8 tsx=$9 app=${10} harness=${11} common=${12} uid=${13} home_id=${14} xdg_id=${15}
+label=$1 home=$2 scratch=$3 plist=$4 hpath=$5 rundir=$6 entry=$7 tsx=$8 app=$9 harness=${10} common=${11} uid=${12} home_id=${13} home_dev=${14}
 fail() { echo "remeasure-containment: $*" >&2; exit 83; }
 writable() { f="$1/.remeasure-write-probe.$$"; if ( : >"$f" ) 2>/dev/null; then rm -f "$f"; return 0; fi; return 1; }
 [ -r "$plist" ] || fail "the protected-path list is not readable"
@@ -618,7 +620,7 @@ if [ -d "$common" ]; then
 fi
 # A refusal here can also be EBUSY (a mount below it: /dev always, /tmp when scratch or the app is bound back under it);
 # the remount of / above is the arm that shows a lost lock.
-for u in /run /proc /dev /tmp /dev/shm "$home" ${xdg:+"$xdg"}; do
+for u in /run /proc /dev /tmp /dev/shm "$home"; do
   if umount -n "$u" 2>/dev/null; then fail "$u can be unmounted"; fi
 done
 # The raise first: it changes this namespace only, and must not reach the limit set above it.
@@ -627,18 +629,15 @@ if unshare -C true 2>/dev/null; then fail "a cgroup namespace can be made"; fi
 [ "$(LC_ALL=C ls -A /dev | tr "\n" " ")" = "fd full null ptmx pts random shm stderr stdin stdout tty urandom zero " ] \
   || fail "/dev lists more than the minimal set"
 [ "$(LC_ALL=C ls -A /dev/pts | tr "\n" " ")" = "ptmx " ] || fail "/dev/pts lists a pty (a host devpts is reachable)"
-# The mask itself, read and not inferred from not-writable: a masked dir lists nothing (an ls error is a listing). One that is
-# no directory here must be under another mask, or not have existed at the preflight.
-covered() { for c in "$home" "$xdg" /run /var/run /tmp /dev; do case "$1" in "${c:-/dev}"/*) return 0 ;; esac; done; return 1; }
-for d in "$home" ${xdg:+"$xdg"}; do
-  if [ -d "$d" ]; then
-    [ -z "$(LC_ALL=C ls -A "$d" 2>&1)" ] || fail "HOME or XDG_RUNTIME_DIR is not masked: it lists something"
-  elif [ "$d" = "$home" ] || [ -n "$xdg_id" ]; then
-    covered "$d" || fail "HOME or XDG_RUNTIME_DIR is gone and no mask covers it"
-  fi
-done
+# The mask itself, read and not inferred from not-writable: HOME is on the device of its mask and lists nothing (an ls error
+# is a listing), or is gone under a tmpfs mounted over a parent of it.
+if [ -d "$home" ]; then
+  [ "$(stat -L -c %d "$home" 2>/dev/null)" = "$home_dev" ] || fail "HOME is not its mask"
+  [ -z "$(LC_ALL=C ls -A "$home" 2>&1)" ] || fail "HOME is not masked: it lists something"
+else
+  case "$home" in /run/*|/var/run/*|/tmp/*) ;; *) fail "HOME is gone and no mask covers it" ;; esac
+fi
 if writable "$home"; then fail "HOME is writable"; fi
-if [ -n "$xdg" ] && writable "$xdg"; then fail "XDG_RUNTIME_DIR is writable"; fi
 while IFS= read -r -d "" p; do
   [ -d "$p" ] || continue
   if writable "$p"; then fail "$p is writable"; fi
@@ -671,8 +670,8 @@ run_harness() { # label
   mkdir -p "$d/home" "$d/scratch"
   printf '{"appRoot":"%s","scratch":"%s","tap":"allow-all","arms":%s}\n' "$APP" "$d/scratch" "$ARMS_JSON" > "$d/spec.json"
   (cd "$APP" && ulimit -f 1048576 && PROBE="$PROBE" timeout -k 10 600 "${UNSHARE_RUN[@]}" \
-      bash -c "$INNER" remeasure-inner "$label" "$real_home" "$real_xdg" "$scratch" "$PROTECTED" "$HPATH" "$d" \
-        "$(entry_of "$label")" "$TSX" "$APP" "$HARNESS" "$common" "$(id -u)" "$home_id" "$xdg_id") \
+      bash -c "$INNER" remeasure-inner "$label" "$real_home" "$scratch" "$PROTECTED" "$HPATH" "$d" \
+        "$(entry_of "$label")" "$TSX" "$APP" "$HARNESS" "$common" "$(id -u)" "$home_id") \
     </dev/null >"$d/stdout" 2>"$d/stderr"
   local rc=$?
   if [[ "$rc" == 83 ]] && grep -q '^remeasure-containment:' "$d/stderr"; then
