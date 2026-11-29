@@ -215,7 +215,7 @@ describe("canonicalizeVendAction: refusals (ApprovalCanonicalError only)", () =>
     ["another case", "/repos/Example-Org/example-repo/pulls"],
     ["a dot-dot segment", "/repos/example-org/example-repo/../other/pulls"],
     ["a dot segment", "/repos/example-org/example-repo/./pulls"],
-    ["a dot-dot segment after another segment", "/repos/example-org/example-repo/contents/../../../evil/other/pulls"],
+    ["a dot-dot segment after another segment", `/repos/example-org/example-repo/contents/${"../".repeat(3)}evil/other/pulls`],
     ["a dot-dot segment with a matrix parameter", "/repos/example-org/example-repo/..;x=1/other"],
     ["a dot segment with a matrix parameter", "/repos/example-org/example-repo/.;/pulls"],
     ["a dot-dot segment with an encoded matrix parameter", "/repos/example-org/example-repo/..%3Bx/other"],
