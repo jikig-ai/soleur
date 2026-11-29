@@ -322,7 +322,7 @@ scripts/sentry-issue.sh --host-events soleur-bastion --stage heartbeat_first_bea
 recovery text in `git-data-luks-cutover-5274.md`, status first). A replace of an armed bastion emails the owner after 21
 minutes; a persisting incident means boot-verify powered the host off.
 
-#12879's AC13 rehearsal belongs to another session. It is safe before this merge or after D1. In between, a bastion plan
+#12879's AC13 rehearsal belongs to another session. It is safe before this merge or after D1. In between, an untargeted or bastion plan replaces the server (its user_data changed) and
 shows the heartbeat as a create and the gate refuses it harmlessly. This is written to the runbook, not acted on.
 
 ## Implementation Phases

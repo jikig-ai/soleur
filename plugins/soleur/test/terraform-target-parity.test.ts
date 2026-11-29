@@ -11772,8 +11772,8 @@ describe("bastion: one resource list, pinned to the birth job and the exclusions
 
 // #13113, Guard 3: the bastion heartbeat's delivery shape. The per-merge apply creates it paused, no bastion dispatch
 // targets it (it must plan no-op there), and hcloud_server.bastion's user_data bakes its URL exactly once.
-// Residuals: it reads literal -target text in this one workflow, so it does not see a target arriving through
-// `${{ vars.* }}` or TF_CLI_ARGS, one in any other workflow (in MAIN_ROOT_TF_WORKFLOWS or not), one pulled in by another target's
+// Residuals: it reads literal -target text in this workflow and the two bastion callees, so it does not see a target
+// arriving through `${{ vars.* }}` or TF_CLI_ARGS, one in any other workflow (in MAIN_ROOT_TF_WORKFLOWS or not), one pulled in by another target's
 // closure, or a second bake outside bastion.tf. The host_creates HALT is the runtime backstop for the host.
 const BASTION_HB = "betteruptime_heartbeat.bastion";
 /** Exact values of the monitor block; an attribute missing or written twice is RED too. */
@@ -11833,7 +11833,7 @@ function bastionHeartbeatViolations(t: BastionHbTree): string[] {
       const got = g2eAttr(split?.top ?? "", k);
       if (JSON.stringify(got) !== JSON.stringify([want])) v.push(`heartbeat ${k} reads ${JSON.stringify(got)}, want ${want}`);
     }
-    // The closed attribute set: a maintenance window or another team mutes the monitor without touching a pin.
+    // The closed attribute set: an added one (a maintenance window) mutes the monitor without touching a pin.
     const attrs = [...(split?.top ?? "").matchAll(/^\s*([a-z_]+)\s*=/gm)].map((m) => m[1]).sort();
     const wantAttrs = [...Object.keys(BASTION_HB_PINS), "paused"].sort();
     if (JSON.stringify(attrs) !== JSON.stringify(wantAttrs)) v.push(`heartbeat attributes read ${attrs.join(",")}`);

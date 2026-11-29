@@ -373,7 +373,7 @@ case "$2" in
   security.ubuntu.com) echo "192.0.2.2 STREAM security.ubuntu.com" ;;
   o1.ingest.de.sentry.io) echo "192.0.2.3 STREAM o1.ingest.de.sentry.io" ;;
   o2.ingest.us.sentry.io) echo "192.0.2.9 STREAM o2.ingest.us.sentry.io" ;;
-  uptime.betterstack.com) echo "192.0.2.4 STREAM uptime.betterstack.com" ;;
+  uptime.betterstack.com) for a in 192.0.2.4 192.0.2.5; do printf '%s STREAM %s\n%s DGRAM\n%s RAW\n' "$a" "$2" "$a" "$a"; done ;;  # getent's real shape
   *) exit 2 ;;
 esac
 STUB
@@ -409,7 +409,7 @@ eg_want() { # <allow addresses>
 add set inet soleur_bastion soleur_egress_allow { type ipv4_addr; }
 add element inet soleur_bastion soleur_egress_allow { $1 }
 add set inet soleur_bastion soleur_egress_beat { type ipv4_addr; }
-add element inet soleur_bastion soleur_egress_beat { 192.0.2.4 }
+add element inet soleur_bastion soleur_egress_beat { 192.0.2.4, 192.0.2.5 }
 add rule inet soleur_bastion output ip daddr @soleur_egress_allow tcp dport 443 meta skuid { root, _apt } accept comment \"soleur-egress: bastion-egress.service\"
 add rule inet soleur_bastion output ip daddr @soleur_egress_beat tcp dport 443 meta skuid root accept comment \"soleur-egress: bastion-heartbeat.service\""
   printf 'ARGV -c -f - STAMP=\n%s\n\nARGV -f - STAMP=\n%s' "$b" "$b"
@@ -436,6 +436,10 @@ eg13_mut() { # <label> <from> <to>: the mutant still loads, and its batch is not
 eg13_mut "a port set on the batch rule" '@soleur_egress_allow tcp dport 443 ' '@soleur_egress_allow tcp dport { 22, 443 } '
 eg13_mut "an extra user on the batch rule" 'meta skuid { root, _apt }' 'meta skuid { root, _apt, systemd-network }'
 eg13_mut "_apt admitted to the heartbeat set" '@soleur_egress_beat tcp dport 443 meta skuid root ' '@soleur_egress_beat tcp dport 443 meta skuid { root, _apt } '
+eg13_mut "only the first answer of a host" "| sort -u || true" "| sort -u | sed -n 1p || true"
+eg13_mut "only the last heartbeat answer" 'beat_ips="${beat_ips:+$beat_ips, }$ip"' 'beat_ips="$ip"'
+eg13_mut "answers loaded once per socket type" "| sort -u || true" "|| true"
+eg13_mut "a second heartbeat answer also in the shared set" 'beat_ips="${beat_ips:+$beat_ips, }$ip"' '{ [[ -z "$beat_ips" ]] || ips="$ips, $ip"; beat_ips="${beat_ips:+$beat_ips, }$ip"; }'
 eg13_mut "the heartbeat address also in the shared set" 'beat_ips="${beat_ips:+$beat_ips, }$ip"' '{ beat_ips="${beat_ips:+$beat_ips, }$ip"; ips="${ips:+$ips, }$ip"; }'
 egress13() { # <label> <script> -> RED when nft ran after a failed lookup
   run_egress "$2" security.ubuntu.com
@@ -1118,11 +1122,11 @@ cases=$((cases + 1))
 if ( wc() { echo 0; }; ! budget_ok "$WORK/real.yml" ); then pass "budget H1: a measurement that returns 0 is RED, never a pass"; else fail "budget H1: a zero measurement passed"; fi
 
 echo
-# 219 unconditional rows, plus row 7's two where an nft checker could prove it discriminates (a leg
+# 223 unconditional rows, plus row 7's two where an nft checker could prove it discriminates (a leg
 # without nft skips them loudly; a CI leg WITH an undiscriminating nft fails row 7 instead).
 # NFT_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 NFT_RAN="${NFT_RAN:-0}"
-MIN_CASES=$((219 + 2 * NFT_RAN))
+MIN_CASES=$((223 + 2 * NFT_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi

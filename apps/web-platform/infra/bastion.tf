@@ -16,7 +16,7 @@
 # locked hcloud provider stores hcloud_server.bastion.user_data as a hash, userDataHashSum), in the
 # runner-local plan file of a birth run, and the Hetzner metadata endpoint serves user_data to root
 # on the host. A leaked copy stays valid until a deliberate rotation (runbook bastion-host.md). The
-# heartbeat URL (#13113) sits in the same places; a leaked one is replaced with its monitor (same runbook).
+# heartbeat URL (#13113) sits in the same places; a leaked one is an owner escalation (same runbook).
 resource "tls_private_key" "bastion_host_ssh" {
   algorithm = "ED25519"
 }
