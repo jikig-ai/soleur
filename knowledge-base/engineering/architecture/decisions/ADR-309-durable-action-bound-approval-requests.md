@@ -707,7 +707,7 @@ D14-D21) and by the review lead (fix-round 2, D22-D24), in the #12600 decision r
 
 ## Addendum — 2026-11-19 (Closes #11635, Ref #11637): the credential vend name; fires on the merge of PR #12967
 
-Appended; no earlier text is edited. Ruled by CTO agent (2026-11-19 comment on #11637, rulings Q1-Q12 and F1-F3), recorded in `knowledge-base/project/specs/feat-one-shot-credential-broker-core-pr1/decision-challenges.md`.
+Appended; no earlier text is edited. Ruled by CTO agent (2026-11-19 comment on #11637, rulings Q1-Q12 and F1-F3), recorded in `knowledge-base/project/specs/archive/20261129-152754-feat-one-shot-credential-broker-core-pr1/decision-challenges.md`.
 
 - **A ninth approval name that is not a tool.** `mcp__soleur_platform__credential_vend` (`CREDENTIAL_VEND_TOOL` in `server/approval/tools.ts`) joins `APPROVAL_REQUIRED_TOOLS`. The eight tool-call names are now `APPROVAL_TOOL_CALL_TOOLS`; `SPECS`, `PHRASES` and `CanonicalAction.tool` stay typed over the eight (`isToolCallApprovalTool`), and `isApprovalRequiredTool` covers all nine.
 - **It is the one `blocked`-tier member.** It is never registered as a platform tool, so a model call naming it is refused (the SDK knows no such tool, and our default deny answers if it asks); `TOOL_TIER_MAP` marks it `blocked` as the backstop, which denies before any approval or card code on both runners. The `CC_MCP_ALLOWLIST` throw in `server/cc-dispatcher.ts` and the runner census refuse it like the other eight. The census reads "gated except the vend, which is blocked".
