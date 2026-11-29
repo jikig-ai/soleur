@@ -19,22 +19,25 @@
 # namespaces described below, and classifies the two runs side by side. The app's package.json, package-lock.json and installed
 # node_modules/@anthropic-ai/claude-agent-sdk* are hashed before and after; any change is exit 1 `app-mutated`.
 #
-# Containment (per harness run, in its own user + mount + net + pid + IPC namespace, before tsx starts; stdin is
-# /dev/null and every inherited fd above 2 is closed): read-only tmpfs over $HOME (and $XDG_RUNTIME_DIR when set); a
-# minimal /dev (null, zero, full, random, urandom and tty bound from the host, a private devpts instance, the
-# /proc/self/fd links); the whole mount tree remounted read-only (ro=recursive /, then every mount in the list must read
-# ro: a mount(8) without the fd-based mount API, as on Ubuntu 24.04, remounts / alone, and such a host is refused) except
-# /proc, kept read-write so the nested `unshare -r` can write its uid_map; a tmpfs over /run (and /var/run when it is not a symlink), read-only once
-# the /etc mountpoints the harness binds are made; a private, size-capped tmpfs over /tmp and /dev/shm; exactly two
-# dirs bound back read-write (the run's home and scratch); files capped at 1 GiB (ulimit -f). It then locks that tree
-# in a nested user + mount + net namespace (a dry run of the same unshare first, so a host that cannot build it is
-# containment-unavailable) and probes it: remounting / or the git common dir read-write and unmounting /run, /proc,
-# /dev, /tmp, /dev/shm, $HOME or $XDG_RUNTIME_DIR must fail; /dev must list only the names above and /dev/pts only
-# ptmx (no host pty); only fds 0-2 are open; a write must fail in every worktree, the git common dir, $HOME, the
-# scratch root and the run dir (and the baseline run dir during the candidate run), succeed in the two bound dirs; and
-# a connect() to /run/docker.sock, /var/run/docker.sock and /run/user/<uid>/bus must fail. Any failure is exit 3
-# `containment-unavailable`; it never runs uncontained. The baseline's stdout is hashed after its run and re-checked
-# before classify (exit 3 `containment-breached` on a change). The app checkout must not live under $HOME (masked).
+# Containment (per harness run, in its own user + mount + net + pid + IPC namespace, before tsx starts; stdin is /dev/null
+# and every inherited fd above 2 is closed): read-only tmpfs over $HOME (and $XDG_RUNTIME_DIR when set); a minimal /dev
+# (null, zero, full, random, urandom and tty bound from the host, a private devpts instance, the /proc/self/fd links); the
+# whole mount tree remounted read-only (ro=recursive /, then every mount in the list must read ro: a mount(8) without the
+# fd-based mount API, as on Ubuntu 24.04, remounts / alone, and such a host is refused) except /proc, kept read-write so
+# the nested `unshare -r` can write its uid_map; a tmpfs over /run (and /var/run when it is not a symlink), read-only once
+# the /etc mountpoints the harness binds are made; a private, size-capped tmpfs over /tmp and /dev/shm; exactly two dirs
+# bound back read-write (the run's home and scratch); files capped at 1 GiB (ulimit -f). It then locks that tree in a
+# nested user + mount + net namespace (a dry run of the same unshare first, so a host that cannot build it is
+# containment-unavailable), with no cgroup namespace below it (user.max_cgroup_namespaces=0: a cgroup2 mount would be the
+# host's, read-write; a candidate whose sandbox takes a cgroup namespace fails for that reason), and probes it: remounting
+# / or the git common dir read-write and unmounting /run, /proc, /dev, /tmp, /dev/shm, $HOME or $XDG_RUNTIME_DIR must
+# fail; $HOME and $XDG_RUNTIME_DIR must list nothing (an empty, relative or / value of either is refused first); /dev must
+# list only the names above and /dev/pts only ptmx (no host pty); only fds 0-2 are open; a write must fail in every
+# worktree, the git common dir, $HOME, the scratch root and the run dir (and the baseline run dir during the candidate
+# run), succeed in the two bound dirs; and a connect() to /run/docker.sock, /var/run/docker.sock and /run/user/<uid>/bus
+# must fail. Any failure is exit 3 `containment-unavailable`; it never runs uncontained. The baseline's stdout is hashed
+# after its run and re-checked before classify (exit 3 `containment-breached` on a change). The app checkout must not live
+# under $HOME (masked).
 #
 # Accepted residual: filesystem sockets, FIFOs and device nodes outside /run, /var/run, /tmp, /dev, $HOME and
 # $XDG_RUNTIME_DIR stay reachable with the invoking user's own uid and groups; the whole filesystem stays readable;
@@ -161,7 +164,9 @@ while [[ $# -gt 0 ]]; do
       if [[ -z "${2-}" ]]; then arg_err "pass a path after $1"; shift $(( $# > 1 ? 2 : 1 )); continue; fi
       if [[ "$2" == -* ]]; then arg_err "pass a path after $1, not an option (a path that starts with - is ./-x)"; shift; continue; fi
       # -s for --out: a symlink there is deleted and replaced, its target is never touched.
-      if [[ "$1" == --out ]]; then OUTS+=("$(realpath -ms -- "$2")"); else MDS+=("$(realpath -m -- "$2")"); fi
+      # A path that does not resolve (a deleted cwd) names nothing: an empty entry would delete at /.
+      if [[ "$1" == --out ]]; then p="$(realpath -ms -- "$2" 2>/dev/null)"; else p="$(realpath -m -- "$2" 2>/dev/null)"; fi
+      if [[ "$p" != /* ]]; then arg_err "a path after $1 does not resolve"; elif [[ "$1" == --out ]]; then OUTS+=("$p"); else MDS+=("$p"); fi
       shift 2 ;;
     --keep-scratch) KEEP=1; shift ;;
     -*) arg_err "unknown option $1; see --help"; shift ;;
@@ -203,12 +208,19 @@ step 1 "setup preflight"
 if [[ "$(uname -s 2>/dev/null)" != Linux || "$(uname -m 2>/dev/null)" != x86_64 ]] || ! getconf GNU_LIBC_VERSION 2>/dev/null | grep -c '^glibc ' >/dev/null; then
   finish UNVERIFIED 3 unsupported-arch "run on a Linux x86_64 glibc host (the CLI lookup mirrors the SDK's linux-x64 path)"
 fi
+# Both are masked where INNER resolves them (its cwd is the app, not the caller's), so only an absolute path is the same
+# directory there; / is no mask (every path the run needs is under it). HOME may be unset here.
+for p in "${HOME:-.}" ${XDG_RUNTIME_DIR:+"$XDG_RUNTIME_DIR"}; do
+  if [[ "$p" != /* || "$(realpath -m -- "$p" 2>/dev/null || echo /)" == / ]]; then
+    finish UNVERIFIED 3 containment-unavailable "set HOME and XDG_RUNTIME_DIR to absolute paths other than /"
+  fi
+done
 missing=() missing_tools=() masked_tools=()
 under() { [[ "$1" == "$2" || "$1" == "$2"/* ]]; }
 real_home="$(cd "$HOME" 2>/dev/null && pwd -P || printf '%s' "$HOME")"
 # PATH for the harness: the caller's absolute entries, minus anything under the masked $HOME (no shims from a hidden dir).
 HPATH="$(printf '%s\n' "$PATH" | tr ':' '\n' | while IFS= read -r e; do [[ "$e" == /* ]] && ! under "$e" "$real_home" && ! under "$e" "$HOME" && printf '%s\n' "$e"; done | paste -sd: -)"
-for t in node npm unshare setsid mount umount findmnt timeout git sha256sum df realpath readlink stat awk ip bwrap curl socat; do
+for t in node npm unshare setsid mount umount findmnt tee timeout git sha256sum df realpath readlink stat awk ip bwrap curl socat; do
   command -v "$t" >/dev/null 2>&1 || missing_tools+=("$t")
 done
 # node, ip, bwrap, curl and socat are the harness's and the SDK sandbox's, so they must be on the harness's own PATH:
@@ -331,7 +343,8 @@ PRE_DIRTY=true; if git_clean; then PRE_DIRTY=false; fi
 # Scratch root: needed now because every npm call runs with a scratch HOME and cache.
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/remeasure-sdk.XXXXXXXX")" || finish ERROR 1 setup-missing "TMPDIR is not writable"
 scratch_l="$scratch" # the logical form, redacted like scratch
-scratch="$(cd "$scratch" && pwd -P)"
+scratch_p="$(cd "$scratch" && pwd -P)" || finish ERROR 1 setup-missing "the scratch dir under TMPDIR cannot be entered (umask?)"
+scratch="$scratch_p"
 mkdir -p "$scratch/npm-home" "$scratch/npm-cache" "$scratch/baseline" "$scratch/candidate"
 
 # Protected paths (the post-lock write probe's list; NUL-separated): every worktree and the git common dir. Fails
@@ -563,6 +576,11 @@ restore "$scratch" 8 "$id_s"
 restore "$app" 9 "$id_a"
 exec 8<&- 9<&-
 for d in "$rundir/home" "$rundir/scratch"; do m --bind "$d" "$d"; rm_ rw "$d"; done
+# No cgroup namespace below this one: its root could mount the host cgroup2 tree read-write (a directory made there outlives
+# the run). The limit is per user namespace and a nested one cannot raise it. An external command, so the suite intercepts it.
+cgns=/proc/sys/user/max_cgroup_namespaces
+tee "$cgns" >/dev/null 2>&1 <<<0
+[ "$(awk 1 "$cgns" 2>/dev/null)" = 0 ] || fail "cannot set user.max_cgroup_namespaces to 0"
 # A dry run of the nested namespace: an exec of a failing unshare would exit with its own code and no marker.
 setsid -w unshare -U -r -n -m true </dev/null || fail "cannot build the nested lock namespace"
 exec setsid -w unshare -U -r -n -m bash -c "$PROBE" remeasure-probe "$@" </dev/null
@@ -584,12 +602,19 @@ if [ -d "$common" ]; then
   mount -n --bind "$common" "$common" 2>/dev/null || fail "probe: cannot bind the git common dir onto itself"
   if mount -n --options-source=disable -o remount,bind,rw "$common" 2>/dev/null; then fail "the git common dir can be remounted read-write"; fi
 fi
+# A refusal here can also be EBUSY (a mount below it: /dev always, /tmp when scratch or the app is bound back under it);
+# the remount of / above is the arm that shows a lost lock.
 for u in /run /proc /dev /tmp /dev/shm "$home" ${xdg:+"$xdg"}; do
   if umount -n "$u" 2>/dev/null; then fail "$u can be unmounted"; fi
 done
+if unshare -C true 2>/dev/null; then fail "a cgroup namespace can be made"; fi
 [ "$(LC_ALL=C ls -A /dev | tr "\n" " ")" = "fd full null ptmx pts random shm stderr stdin stdout tty urandom zero " ] \
   || fail "/dev lists more than the minimal set"
 [ "$(LC_ALL=C ls -A /dev/pts | tr "\n" " ")" = "ptmx " ] || fail "/dev/pts lists a pty (a host devpts is reachable)"
+# The mask itself, read and not inferred from not-writable: a masked dir lists nothing (an ls error is a listing).
+for d in "$home" ${xdg:+"$xdg"}; do
+  if [ -d "$d" ] && [ -n "$(LC_ALL=C ls -A "$d" 2>&1)" ]; then fail "HOME or XDG_RUNTIME_DIR is not masked: it lists something"; fi
+done
 if writable "$home"; then fail "HOME is writable"; fi
 if [ -n "$xdg" ] && writable "$xdg"; then fail "XDG_RUNTIME_DIR is writable"; fi
 while IFS= read -r -d "" p; do

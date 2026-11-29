@@ -41,7 +41,8 @@ measure, and fix the stop rule (which severity re-opens the code) before the run
 
 ## Session Errors
 
-1. **The record was measured before the fix rounds ended, several times** (10:41Z, 11:42Z, 10:35Z, 12:49Z). Recovery:
+1. **The record was measured before the fix rounds ended, several times**: each pair before the one ADR-278 now
+   quotes was voided by a later code fix. Recovery:
    re-run at each clean commit. **Prevention:** measure last; a ruling fixes the stop rule before the run.
 2. **`.mts`/`.cts` files were not counted as source** by the scan gate, seat selector and classifier. Recovery: fixed in
    this PR with rows. **Prevention:** the parity rows this PR adds.
@@ -60,6 +61,19 @@ measure, and fix the stop rule (which severity re-opens the code) before the run
    **Prevention:** `ci-is-the-gate` in `session-state.md`.
 9. **The plan-phase subagent could not read one oversized reference and used a wrong script path.** Recovery: paged read,
    right path. **Prevention:** one-off.
+
+10. **An exit code stood in for the kernel's state.** Ubuntu 24.04's mount(8) takes `ro=recursive`, exits 0 and remounts `/`
+    alone; on that host every submount stayed writable and no probe looked. `mount --move` there exits 16 after it worked,
+    and a relative `HOME` made "not writable" read as "masked". Recovery: read the mount list, list the masked dirs, require
+    absolute paths. **Prevention:** after a containment step, read the state it was for; run the suite on the CI image's
+    distribution, not only on this host (the attack rows cannot run there: #13162).
+11. **Auto-merge was armed before CI had run, and repo-wide guards then went red one round at a time** (eslint baseline,
+    grep-q pipe guard, fixture-relative baseline, a row that assumed installed tools). Recovery: one ruling per round.
+    **Prevention:** before arming, run the guards that read the changed files and read every failing row of a red job, not
+    the first.
+12. **A review seat cleaned up with `rm -rf /var/tmp/gh*`** and removed two temp dirs of another suite. Recovery: told the
+    operator; both were mutation copies a run recreates. **Prevention:** a seat removes only paths it created, by exact name;
+    the brief says so.
 
 ## Tags
 

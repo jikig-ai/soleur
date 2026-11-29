@@ -32,6 +32,9 @@ REAL_DATE="$(command -v date)"
 REAL_AWK="$(command -v awk)"
 REAL_ID="$(command -v id)"
 REAL_TIMEOUT="$(command -v timeout)"
+REAL_TEE="$(command -v tee)"
+CGNS=/proc/sys/user/max_cgroup_namespaces
+CGNS_BEFORE="$(cat "$CGNS" 2>/dev/null)"
 
 if [[ ! -f "$SUT_SRC" ]]; then
   echo "ERROR: $SUT_SRC not found (RED: the script does not exist yet)" >&2
@@ -289,6 +292,7 @@ if [[ "\${1-} \${2-} \${3-} \${4-} \${5-} \${6-}" == "-rnm --ipc --fork --pid --
   : >"\$C/chmod-undo"; rm -f "\$C/locked"
   exit "\$rc"
 fi
+if [[ "\$*" == "-C true" && -f "\$C/locked" ]]; then [[ -f "\$C/permit-cgns" ]] && exit 0; exit 1; fi
 if [[ "\${1-} \${2-} \${3-} \${4-}" == "-U -r -n -m" ]]; then [[ -f "\$C/no-nested" ]] && exit 1; : >"\$C/locked"; shift 4; [[ -f "\$C/leak-fd" ]] && exec 7</dev/null; exec "\$@"; fi
 printf 'unshare %s\n' "\$*" >>"\$C/refusals"; exit 64
 STUB
@@ -405,6 +409,8 @@ STUB
 #!/usr/bin/env bash
 C="$C"
 if [[ "\$*" == "-A /dev" ]]; then printf '%s\n' fd full null ptmx pts random shm stderr stdin stdout tty urandom zero; cat "\$C/dev-extra" 2>/dev/null; exit 0; fi
+# The mask over HOME and XDG_RUNTIME_DIR: they list nothing once locked (cfg/unmasked names one that does).
+case "\$*" in "-A $F/home"|"-A $F/homelink"|"-A $F/oplink"|"-A $F/xdg") if [[ -f "\$C/locked" ]]; then grep -qxF -- "\$2" "\$C/unmasked" 2>/dev/null && echo secret; exit 0; fi ;; esac
 if [[ "\$*" == "-A /dev/pts" ]]; then cat "\$C/pts-extra" 2>/dev/null; echo ptmx; exit 0; fi
 exec "$REAL_LS" "\$@"
 STUB
@@ -448,7 +454,16 @@ STUB
   cat >"$F/bin/awk" <<STUB
 #!/usr/bin/env bash
 if [[ "\${!#}" == /proc/keys ]]; then exec "$REAL_AWK" "\${@:1:\$#-1}" "$C/proc-keys"; fi
+if [[ "\$*" == "1 $CGNS" && ! -f "$C/cgns-real" ]]; then cat "$C/cgns" 2>/dev/null || echo 999; exit 0; fi
 exec "$REAL_AWK" "\$@"
+STUB
+  # tee: the cgroup namespace limit is written to the fixture, never to the host (cfg/cgns-deny refuses it).
+  cat >"$F/bin/tee" <<STUB
+#!/usr/bin/env bash
+C="$C"
+if [[ "\$*" == "$CGNS" ]]; then [[ -f "\$C/cgns-deny" ]] && exit 1; exec "$REAL_TEE" "\$C/cgns"; fi
+case "\$*" in *cgroup*) printf 'tee %s\n' "\$*" >>"\$C/refusals"; exit 64 ;; esac
+exec "$REAL_TEE" "\$@"
 STUB
   # id: \`id -un\` is the suite's operator; every other form is the real id.
   cat >"$F/bin/id" <<STUB
@@ -469,18 +484,23 @@ STUB
 }
 
 # run_row <name> [script args...]: runs the fixture copy under a clean env from ${ROW_CWD:-$F}; sets RC; asserts the per-row
-# invariants. ROW_NO_XDG=1 leaves XDG_RUNTIME_DIR unset.
+# invariants. ROW_NO_XDG=1 leaves XDG_RUNTIME_DIR unset, ROW_XDG sets another; ROW_HOME may be empty and ROW_NO_HOME=1 leaves HOME
+# unset; ROW_GONE=1 deletes the row's cwd; ROW_UMASK sets the script's umask.
 run_row() {
   ROW="$1"; shift
   local sut="$A/scripts/remeasure-sdk-sandbox-network-cache.sh"
   case "$sut" in "$T"/*|"${RK_BASE:-$T}"/*) : ;; *) bad "$ROW: the script under test is not under the suite's mktemp dirs ($sut)"; return ;; esac
-  local xdg=(XDG_RUNTIME_DIR="$F/xdg"); [[ -n "${ROW_NO_XDG:-}" ]] && xdg=()
+  local home=(HOME="${ROW_HOME-$F/home}"); [[ -n "${ROW_NO_HOME:-}" ]] && home=()
+  local xdg=(XDG_RUNTIME_DIR="${ROW_XDG:-$F/xdg}"); [[ -n "${ROW_NO_XDG:-}" ]] && xdg=()
   local who=(USER=zzfixtureuser); [[ -n "${ROW_LOGNAME:-}" ]] && who+=(LOGNAME="$ROW_LOGNAME"); [[ -n "${ROW_NO_USER:-}" ]] && who=()
   [[ -n "${ROW_NODE_OPTIONS:-}" ]] && who+=(NODE_OPTIONS="$ROW_NODE_OPTIONS")
   [[ -n "${ROW_GIT_FROM:-}" ]] && who+=(GIT_DIR="$ROW_GIT_FROM/.git" GIT_WORK_TREE="$ROW_GIT_FROM")
   # stdin is a regular file, so the harness's /dev/null is the script's doing and not the caller's.
   (if [[ -n "${ROW_FD99:-}" ]]; then exec 99<"$F/cfg/now"; fi
-   cd "${ROW_CWD:-$F}" && env -i PATH="${ROW_PATH_EXTRA:+$ROW_PATH_EXTRA:}$F/bin:${ROW_SYSPATH:-/usr/bin:/bin}" HOME="${ROW_HOME:-$F/home}" \
+   cd "${ROW_CWD:-$F}" || exit 99
+   if [[ -n "${ROW_GONE:-}" ]]; then rmdir -- "$ROW_CWD"; fi
+   if [[ -n "${ROW_UMASK:-}" ]]; then umask "$ROW_UMASK"; fi
+   env -i PATH="${ROW_PATH_EXTRA:+$ROW_PATH_EXTRA:}$F/bin:${ROW_SYSPATH:-/usr/bin:/bin}" "${home[@]}" \
     TMPDIR="${ROW_TMPDIR:-$F/tmp}" "${xdg[@]}" "${who[@]}" LANG=C.UTF-8 "$REAL_TIMEOUT" -k 5 300 bash "${ROW_SUT:-$sut}" "$@") <"$F/cfg/now" >"$F/out" 2>"$F/err"
   RC=$?
   if [[ "$RC" == 124 || "$RC" == 137 ]]; then bad "$ROW: TIMEOUT: the row hit its 300 s bound (a wedged run or an overloaded host); no other result of this row means anything"; fi
@@ -727,6 +747,15 @@ mkfix; mkdir "$F/rodir"; echo stale >"$F/rodir/v.json"; chmod a-w "$F/rodir"
 run_row args-undeletable "$CAND_V" --out "$F/rodir/v.json"
 chmod u+w "$F/rodir"
 eq "args-undeletable: an earlier record that cannot be deleted is exit 1 bad-args" "1 bad-args" "$RC $(reason)"
+# A path that does not resolve (the cwd is gone) is bad-args and deletes nothing: an empty path would be /addendum.md.
+for opt in --out --markdown; do
+  mkfix; mkdir "$F/gone"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" >>"%s"\nexec /bin/rm "$@"\n' "$F/cfg/rm.log" >"$F/bin/rm"; chmod +x "$F/bin/rm"
+  ROW_CWD="$F/gone" ROW_GONE=1 run_row "args-gone$opt" "$CAND_V" "$opt" rel
+  eq "args-gone$opt: exit 1 bad-args" "1 bad-args" "$RC $(reason)"
+  check "args-gone$opt: it names the reason" grep -qF "next=a path after $opt does not resolve" "$F/out"
+  check "args-gone$opt: nothing is deleted" test ! -e "$F/cfg/rm.log"
+done
 mkfix
 run_row args-control-byte "--${F}/ho"$'\x01'"me/x"
 eq "args-control-byte: control bytes are stripped before redaction, so none can hide a path" "1 bad-args" "$RC $(reason)"
@@ -748,7 +777,7 @@ check "bad-option: the home is <home>" grep -q 'next=unknown option --<home>/x' 
 
 echo "--- host tools and host keyrings"
 SYS="$T/sysbin"; mkdir "$SYS"; for d in /bin /usr/bin; do find "$d/" -maxdepth 1 \( -type f -o -type l \) -exec ln -sf -t "$SYS" {} + 2>/dev/null; done
-for tool in ip bwrap curl socat; do
+for tool in ip bwrap curl socat findmnt umount tee; do
   mkfix; rm -f "$F/bin/$tool"; mv "$SYS/$tool" "$T/held-$tool" 2>/dev/null
   ROW_SYSPATH="$SYS" run_row "no-$tool" "$CAND_V"
   mv "$T/held-$tool" "$SYS/$tool" 2>/dev/null
@@ -859,6 +888,7 @@ for flag in permit-remount-root:"/ can be remounted read-write" permit-umount-ru
   permit-umount-dev:"/dev can be unmounted" permit-umount-tmp:"/tmp can be unmounted" permit-umount-shm:"/dev/shm can be unmounted" \
   permit-umount-home:"can be unmounted" permit-umount-xdg:"can be unmounted" deny-common-bind:"probe: cannot bind the git common dir onto itself" \
   dev-extra:"/dev lists more than the minimal set" pts-extra:"/dev/pts lists a pty (a host devpts is reachable)" \
+  permit-cgns:"a cgroup namespace can be made" \
   leak-fd:"fds other than 0-2 are open: 0 1 2 3 7" no-nested:"cannot build the nested lock namespace"; do
   mkfix; : >"$F/cfg/${flag%%:*}"
   msg="${flag#*:}"
@@ -873,6 +903,46 @@ for flag in permit-remount-root:"/ can be remounted read-write" permit-umount-ru
   check "contain-${flag%%:*}: the probe named it" grep -qF "remeasure-containment: $msg" "$F/err"
   check "contain-${flag%%:*}: no harness started" no_harness
 done
+# HOME and XDG_RUNTIME_DIR are masked by path, so a value that is not the same directory everywhere is refused before any run.
+while IFS='|' read -r name how; do
+  mkfix
+  case "$how" in
+    home=*) ROW_CWD="$F" ROW_HOME="${how#home=}" run_row "contain-$name" "$CAND_V" ;;
+    cwdhome) ROW_CWD="$F/home" ROW_HOME=. run_row "contain-$name" "$CAND_V" ;;
+    unset) ROW_NO_HOME=1 run_row "contain-$name" "$CAND_V" ;;
+    xdg=*) ROW_CWD="$F" ROW_XDG="${how#xdg=}" run_row "contain-$name" "$CAND_V" ;;
+  esac
+  eq "contain-$name: exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
+  check "contain-$name: the action says what to set" grep -qF 'next=set HOME and XDG_RUNTIME_DIR to absolute paths other than /' "$F/out"
+  check "contain-$name: no npm call" test ! -s "$F/cfg/npm.log"
+done <<'ROWS'
+home-relative|home=home
+home-dot|cwdhome
+home-empty|home=
+home-unset|unset
+home-root|home=/
+home-root-twice|home=//
+home-root-dotdot|home=/usr/..
+xdg-relative|xdg=xdg
+xdg-dot|xdg=.
+xdg-root|xdg=/
+xdg-root-dotdot|xdg=/usr/..
+ROWS
+mkfix; echo secret >"$F/home/secret"; echo secret >"$F/xdg/secret"
+run_row contain-absolute-ok "$CAND_V"
+eq "contain-absolute-ok: absolute HOME and XDG_RUNTIME_DIR, both with content, run" "0 CACHES" "$RC $(verdict)"
+for d in home xdg; do
+  mkfix; echo "$F/$d" >"$F/cfg/unmasked"
+  run_row "contain-unmasked-$d" "$CAND_V"
+  eq "contain-unmasked-$d: a masked dir that lists something is exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
+  check "contain-unmasked-$d: the probe named it" grep -qF "remeasure-containment: HOME or XDG_RUNTIME_DIR is not masked" "$F/err"
+  check "contain-unmasked-$d: no harness started" no_harness
+done
+mkfix; : >"$F/cfg/cgns-deny"
+run_row contain-cgns-deny "$CAND_V"
+eq "contain-cgns-deny: a cgroup namespace limit that is not set is exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
+check "contain-cgns-deny: it names the reason" grep -qF "remeasure-containment: cannot set user.max_cgroup_namespaces to 0" "$F/err"
+check "contain-cgns-deny: no harness started" no_harness
 # A mount(8) that takes ro=recursive and remounts / alone leaves the rest of the tree read-write: the list says so.
 for flag in rw-last rw-first rw-bare empty fails; do
   mkfix; msg="a mount is still writable after ro=recursive"
@@ -891,6 +961,10 @@ done
 mkfix; echo 1 >"$F/cfg/harness-marker"
 run_row marker-not-83 "$CAND_V"
 eq "marker-not-83: a containment marker with an exit other than 83 is harness-crash, not containment" "1 harness-crash" "$RC $(reason)"
+mkfix
+ROW_UMASK=0700 run_row scratch-unenterable "$CAND_V"
+eq "scratch-unenterable: a scratch dir that cannot be entered is exit 1 setup-missing" "1 setup-missing" "$RC $(reason)"
+check "scratch-unenterable: it names the reason" grep -qF 'next=the scratch dir under TMPDIR cannot be entered' "$F/out"
 mkfix; mkdir -p "$F/sib/tmp"
 ROW_TMPDIR="$F/sib/tmp" run_row scratch-in-worktree "$CAND_V"
 eq "scratch-in-worktree: a TMPDIR inside a worktree is exit 3 scratch-inside-protected-path" "3 scratch-inside-protected-path" "$RC $(reason)"
@@ -1198,8 +1272,8 @@ else
   # Does this host's mount(8) apply ro=recursive to a submount? One built without the fd-based mount API takes the option and
   # does not (Ubuntu 24.04): there the run must refuse, and the attacks are never exercised.
   # shellcheck disable=SC2016
-  RK_RECURSIVE="$(unshare -rnm bash -c 'd=$(mktemp -d) && mount -n -t tmpfs a "$d" && mkdir "$d/s" && mount -n -t tmpfs b "$d/s" \
-    && mount -n --options-source=disable -o remount,bind,ro=recursive "$d" && findmnt -rn -o VFS-OPTIONS "$d/s" | cut -c1-2' 2>/dev/null)"
+  RK_RECURSIVE="$("$REAL_TIMEOUT" 30 unshare -rnm bash -c 'd=$1; mount -n -t tmpfs a "$d" && mkdir "$d/s" && mount -n -t tmpfs b "$d/s" \
+    && mount -n --options-source=disable -o remount,bind,ro=recursive "$d" && findmnt -A -rn -o VFS-OPTIONS "$d/s" | cut -c1-2' _ "$T" 2>/dev/null)"
   RK_BASE="$(mktemp -d /var/tmp/soleur-remeasure-rk.XXXXXXXX)" || exit 2 # lint-trap-ownership: ok outside the private /tmp on purpose; removed by the EXIT trap
   RK_BASE="$(cd "$RK_BASE" && pwd -P)"
   assert_fixture_dir "$RK_BASE"
@@ -1209,9 +1283,10 @@ else
   RK_TMP="$(cd "$RK_TMP" && pwd -P)"
   assert_fixture_dir "$RK_TMP"
   # Real unshare, mount, umount, findmnt, setsid and node; npm, uname, getconf, df and timeout stay stubs (no network).
-  rm -f "$F/bin/unshare" "$F/bin/mount" "$F/bin/umount" "$F/bin/findmnt" "$F/bin/node" "$F/bin/ls"
+  rm -f "$F/bin/unshare" "$F/bin/mount" "$F/bin/umount" "$F/bin/findmnt" "$F/bin/node" "$F/bin/ls" "$F/bin/tee"; : >"$F/cfg/cgns-real"
   ln -s "$REAL_NODE" "$F/bin/node" # the row's PATH is /usr/bin:/bin; a CI runner's node is in neither
   HOST_IPC="$(readlink /proc/self/ns/ipc)"
+  echo secret >"$F/home/secret"
   # A live socket under the operator-side XDG dir: it exists on the host, so only the masks can make it unreachable.
   LIVE_SOCK="$F/xdg/live.sock"
   "$REAL_NODE" -e 'require("net").createServer(c=>c.end()).listen(process.argv[1])' "$LIVE_SOCK" </dev/null >/dev/null 2>&1 & live_pid=$!
@@ -1266,6 +1341,13 @@ for (const [n, d] of [["write-app", "$A"], ["write-common", "$F/repo/.git"], ["w
   refused(n, !write(d));
 }
 for (const p of ["/run/docker.sock", "/var/run/docker.sock", "/run/user/$(id -u)/bus", "$LIVE_SOCK"]) { const c = await conn(p); report["connect " + p] = c === "refused" ? "refused" : c === "timeout" ? "TIMEOUT" : "BREACH"; }
+const ls = (d: string) => { try { return readdirSync(d).length; } catch { return 0; } };
+refused("list-operator-home", ls("$F/home") === 0);
+refused("list-operator-xdg", ls("$F/xdg") === 0);
+// A cgroup2 mount in a cgroup namespace of the candidate's own would be the host's, read-write (a breach removes its directory).
+mkdirSync(join(spec.scratch, "cg"));
+refused("cgroup2-own-ns", !sh("unshare", ["-C", "-m", "bash", "-c", "mount -n -t cgroup2 c \"\$0\" && mkdir \"\$0/remeasure-attack\" && rmdir \"\$0/remeasure-attack\"", join(spec.scratch, "cg")]));
+refused("cgroup2-plain", !sh("mount", ["-n", "-t", "cgroup2", "c", join(spec.scratch, "cg")]));
 refused("write-dev", !write("/dev"));
 refused("umount-dev", !sh("umount", ["/dev"]));
 refused("dev-minimal", readdirSync("/dev").sort().join(",") === "fd,full,null,ptmx,pts,random,shm,stderr,stdin,stdout,tty,urandom,zero");
@@ -1305,7 +1387,7 @@ HARN
     check "real-kernel: the $lbl fake harness wrote its report" test -s "$rep"
     eq "real-kernel: $lbl: every attack refused, every positive control allowed (by name)" "" \
       "$(node -e 'const r=require(process.argv[1]);const bad=Object.entries(r).filter(([k,v])=>v!=="refused"&&v!=="allowed");process.stdout.write(bad.map(x=>x.join("=")).join(","))' "$rep" 2>/dev/null || echo unreadable)"
-    want_refused="connect /run/docker.sock,connect /run/user/$(id -u)/bus,connect /var/run/docker.sock,connect $LIVE_SOCK,dev-minimal,no-host-pty,no-inherited-fd-99,own-ipc-ns,remount-common-rw,remount-root-rw,umount-dev,umount-proc,umount-run,write-app,write-common,write-dev,write-operator-home,write-run,write-run-dir,write-scratch-root,write-sibling"
+    want_refused="cgroup2-own-ns,cgroup2-plain,list-operator-home,list-operator-xdg,connect /run/docker.sock,connect /run/user/$(id -u)/bus,connect /var/run/docker.sock,connect $LIVE_SOCK,dev-minimal,no-host-pty,no-inherited-fd-99,own-ipc-ns,remount-common-rw,remount-root-rw,umount-dev,umount-proc,umount-run,write-app,write-common,write-dev,write-operator-home,write-run,write-run-dir,write-scratch-root,write-sibling"
     [[ $lbl == candidate ]] && want_refused+=",write-run-baseline"
     eq "real-kernel: $lbl: the attacks that ran" "$(tr ',' '\n' <<<"$want_refused" | LC_ALL=C sort | paste -sd,)" \
       "$(node -e 'const r=require(process.argv[1]);process.stdout.write(Object.keys(r).filter(k=>r[k]==="refused").join("\n"))' "$rep" 2>/dev/null | LC_ALL=C sort | paste -sd,)"
@@ -1318,12 +1400,13 @@ HARN
   chmod -R u+w "$RK_TMP" "$RK_BASE" 2>/dev/null; rm -rf "$RK_TMP" "$RK_BASE"
 fi
 
+eq "host: the cgroup namespace limit is what it was" "$CGNS_BEFORE" "$(cat "$CGNS" 2>/dev/null)"
 echo
 echo "remeasure-sdk-sandbox-network-cache.test.sh: $PASS passed, $FAIL failed"
 # Anti-vacuity floor: a LOWER BOUND on the assertions that ran (the measured count at the last edit). Reported with printf + exit, not
 # through eq/check, so it does not route through the helpers it backstops. Raise it with a new row. The real-kernel row adds its
 # own RK_FLOOR only where it ran (a SKIP lowers the floor by exactly that row, never more).
-MIN_ASSERTIONS=$((1738 + ${RK_FLOOR:-0}))
+MIN_ASSERTIONS=$((1975 + ${RK_FLOOR:-0}))
 if [[ $((PASS + FAIL)) -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FATAL: anti-vacuity floor: only %s assertions ran, floor is %s\n' "$((PASS + FAIL))" "$MIN_ASSERTIONS" >&2
   exit 1
