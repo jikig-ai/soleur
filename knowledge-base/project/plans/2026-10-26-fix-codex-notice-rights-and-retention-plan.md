@@ -1029,6 +1029,9 @@ rulings preserve all six asks and keep #9051 draft with auto-merge off.
      including a failure committed while issuance waits on the notice lock.
    - [x] Disable issuance in the disposable sweep rehearsal and verify that
      the scheduled role still deletes the remaining expired notices.
+   - [x] Suppress an in-flight acknowledgment reply when a newer notice
+     supersedes it on the same socket and generation. Verify that either
+     notice presentation or acknowledgment produces no provider dispatch.
    - [ ] Integrate the clock and sweep in a forward migration after the
      trusted contracting-subject rule, explicit renewal, cleanup-health
      admission fence and rollback behavior are reviewed together.

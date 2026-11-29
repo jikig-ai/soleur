@@ -5328,3 +5328,29 @@
   contracting-subject source still need qualification. GitHub main ends at
   188, and PR #9051 remains draft at `2cb8c6d98325`. No migration or shared
   ledger changed.
+
+### Recovery continuation — 2026-11-29, superseded WebSocket acknowledgment
+
+- The WebSocket regression reproduced an old acknowledgment completing
+  after a newer notice was presented on the same socket and generation.
+  The old reply used only the conversation and generation, so the browser
+  could interpret it as approval of the replacement. The handler now
+  verifies that its captured notice state is current after asynchronous
+  work. It keeps the state object's identity after clearing the delivery
+  data, so a delayed reply also stays suppressed after the newer notice
+  has been acknowledged. Both controls recorded zero provider launches
+  and zero turn-claim requests.
+- The browser suite initially had 24 failures behind the unconditional
+  resend hold. It now uses the real hold in refusal and held-cache cases
+  and injects qualified behavior inside Vitest for downstream cases. The
+  legacy notice test asserts the current copy and billing guidance.
+  All 91 focused server, browser WebSocket and chat tests passed. ESLint
+  reported zero errors and six warnings on unchanged lines. The full
+  web-platform TypeScript check passed on pinned Node 22.23.4 with the
+  4 GiB heap and a copy of the verified incremental cache.
+- The scoped privacy check found no new persisted fields, grants, wire
+  fields, or recipients. The production holds remain unconditional.
+  The new renewal action, provider qualification and durable cross-socket
+  resend reconciliation remain open. GitHub main now ends at ordinal 189
+  (`189_approval_request_credential_vend.sql`). The companion's 190–194 SQL
+  is unchanged and PR #9051 remains draft at `2cb8c6d98325`.

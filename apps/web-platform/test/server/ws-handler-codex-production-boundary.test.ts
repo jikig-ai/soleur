@@ -369,6 +369,52 @@ describe("Codex real production handler boundary", () => {
     expect(fixture.spawn).not.toHaveBeenCalled();
   });
 
+  it.each(["presented", "acknowledged"])("suppresses an old acknowledgment after a newer same-generation notice is %s", async (latestState) => {
+    fixture.generation = 1;
+    const client = noticeSession();
+    let releaseAcknowledgment!: () => void;
+    const pendingAcknowledgment = new Promise<void>((resolve) => { releaseAcknowledgment = resolve; });
+    let acknowledgmentWrites = 0;
+    fixture.rpc.mockImplementation(async (name: string) => {
+      if (name === "record_codex_history_transfer_acknowledgment") {
+        acknowledgmentWrites += 1;
+        if (acknowledgmentWrites === 1) await pendingAcknowledgment;
+      }
+      return { data: name !== "codex_history_transfer_acknowledged", error: null };
+    });
+
+    await noticeChat();
+    const firstNonce = client.frames()[0].noticeNonce;
+    const oldAcknowledgment = acknowledgeNotice(firstNonce);
+    try {
+      await vi.waitFor(() => expect(fixture.rpc)
+        .toHaveBeenCalledWith("record_codex_history_transfer_acknowledgment", expect.anything()));
+      await handleMessage(fixture.userId, JSON.stringify({
+        type: "chat", content: "Synthetic second held turn", clientTurnId: "synthetic-second-notice-turn",
+      }));
+      const latestNotice = client.frames()[1];
+      expect(latestNotice).toMatchObject({ type: "codex_history_transfer_required", authModeGeneration: 1 });
+      expect(latestNotice.noticeNonce).not.toBe(firstNonce);
+      if (latestState === "acknowledged") await acknowledgeNotice(latestNotice.noticeNonce);
+      const beforeOldResponse = client.frames();
+      releaseAcknowledgment();
+      await oldAcknowledgment;
+      expect(client.frames()).toEqual(beforeOldResponse);
+
+      if (latestState === "presented") await acknowledgeNotice(latestNotice.noticeNonce);
+      expect(client.frames().map((frame) => frame.type)).toEqual([
+        "codex_history_transfer_required", "codex_history_transfer_required", "codex_history_transfer_acknowledged",
+      ]);
+      expect(acknowledgmentWrites).toBe(2);
+      expect(fixture.rpc).not.toHaveBeenCalledWith("start_agent_engine_attempt", expect.anything());
+      expect(fixture.spawn).not.toHaveBeenCalled();
+      expect(fixture.sendUserMessage).not.toHaveBeenCalled();
+    } finally {
+      releaseAcknowledgment();
+      await oldAcknowledgment;
+    }
+  });
+
   it("retains a delivered notice through persistent marker failure and recovers on explicit acknowledgment retry", async () => {
     fixture.generation = 1;
     const client = noticeSession();

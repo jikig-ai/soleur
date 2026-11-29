@@ -39,13 +39,9 @@ import { CC_ROUTER_LEADER_ID } from "@/lib/cc-router-id";
 import type { CredentialScheme } from "@/lib/auth-scheme";
 import { C4_DIAGRAM_SAVED_EVENT } from "@/lib/c4-constants";
 import { codexHeldTurnCache, type HeldCodexTurn } from "@/lib/codex-held-turn-cache";
+import { codexResendQualified } from "@/lib/codex-resend-qualification";
 
 export { STUCK_TIMEOUT_MS } from "@/lib/ws-constants";
-
-function codexResendQualified(): boolean {
-  // Re-enable only with durable, scope-bound claim/status and cross-socket fencing.
-  return false;
-}
 
 type ConnectionStatus = "connecting" | "connected" | "reconnecting" | "disconnected";
 

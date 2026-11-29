@@ -3,11 +3,18 @@ import { renderHook, act, waitFor } from "@testing-library/react";
 
 // --- Mocks ---
 
-const { mockReportSilentFallback } = vi.hoisted(() => ({ mockReportSilentFallback: vi.fn() }));
+const { mockReportSilentFallback, qualification } = vi.hoisted(() => ({
+  mockReportSilentFallback: vi.fn(),
+  qualification: { useRealHold: false },
+}));
 vi.mock("@/lib/client-observability", () => ({
   reportSilentFallback: mockReportSilentFallback,
   warnSilentFallback: vi.fn(),
 }));
+vi.mock("@/lib/codex-resend-qualification", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/codex-resend-qualification")>();
+  return { codexResendQualified: () => qualification.useRealHold ? actual.codexResendQualified() : true };
+});
 
 const mockGetSession = vi.fn().mockResolvedValue({
   data: { session: { access_token: "test-token" } },
@@ -76,6 +83,7 @@ describe("useWebSocket — resume history fetch (AC1, AC3, AC4)", () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    qualification.useRealHold = false;
     mockGetSession.mockResolvedValue({ data: { session: { access_token: "test-token" } } });
     const { codexHeldTurnCache } = await import("@/lib/codex-held-turn-cache");
     codexHeldTurnCache.clear();
@@ -173,6 +181,7 @@ describe("useWebSocket — resume history fetch (AC1, AC3, AC4)", () => {
   }
 
   it("refuses a direct resend callback and retains its copyable draft while the hold is active", async () => {
+    qualification.useRealHold = true;
     const { useWebSocket } = await import("@/lib/ws-client");
     const { result } = renderHook(() => useWebSocket("new"));
     await connectAndAuth(result);
@@ -189,6 +198,7 @@ describe("useWebSocket — resume history fetch (AC1, AC3, AC4)", () => {
   });
 
   it("marks only the matching held-off Codex turn unresolved", async () => {
+    qualification.useRealHold = true;
     const { useWebSocket } = await import("@/lib/ws-client");
     const { result } = renderHook(() => useWebSocket("new"));
     await connectAndAuth(result);
@@ -256,6 +266,7 @@ describe("useWebSocket — resume history fetch (AC1, AC3, AC4)", () => {
   });
 
   it("restores a cached draft as unresolved while the hold is active", async () => {
+    qualification.useRealHold = true;
     const token = syntheticScopeToken();
     mockGetSession.mockResolvedValue({ data: { session: { access_token: token } } });
     const { codexHeldTurnCache } = await import("@/lib/codex-held-turn-cache");
@@ -270,6 +281,7 @@ describe("useWebSocket — resume history fetch (AC1, AC3, AC4)", () => {
   });
 
   it("does not restore an old snapshot after scope invalidation during restore", async () => {
+    qualification.useRealHold = true;
     const token = syntheticScopeToken();
     mockGetSession.mockResolvedValue({ data: { session: { access_token: token } } });
     const { codexHeldTurnCache } = await import("@/lib/codex-held-turn-cache");
@@ -289,6 +301,7 @@ describe("useWebSocket — resume history fetch (AC1, AC3, AC4)", () => {
   });
 
   it("does not restore a snapshot that expires while its delivery is marked", async () => {
+    qualification.useRealHold = true;
     const token = syntheticScopeToken();
     mockGetSession.mockResolvedValue({ data: { session: { access_token: token } } });
     const { codexHeldTurnCache } = await import("@/lib/codex-held-turn-cache");
@@ -313,6 +326,7 @@ describe("useWebSocket — resume history fetch (AC1, AC3, AC4)", () => {
   });
 
   it("keeps a visible expired draft unresolved and warns that its recovery copy expired", async () => {
+    qualification.useRealHold = true;
     const token = syntheticScopeToken();
     mockGetSession.mockResolvedValue({ data: { session: { access_token: token } } });
     const { codexHeldTurnCache } = await import("@/lib/codex-held-turn-cache");
@@ -341,6 +355,7 @@ describe("useWebSocket — resume history fetch (AC1, AC3, AC4)", () => {
   });
 
   it("marks expiry during credential teardown without replacing the credential error", async () => {
+    qualification.useRealHold = true;
     const token = syntheticScopeToken();
     mockGetSession.mockResolvedValue({ data: { session: { access_token: token } } });
     const { codexHeldTurnCache } = await import("@/lib/codex-held-turn-cache");
@@ -365,6 +380,7 @@ describe("useWebSocket — resume history fetch (AC1, AC3, AC4)", () => {
   });
 
   it("tracks a visible held draft through conversation changes until scope invalidation", async () => {
+    qualification.useRealHold = true;
     const token = syntheticScopeToken();
     mockGetSession.mockResolvedValue({ data: { session: { access_token: token } } });
     const { codexHeldTurnCache } = await import("@/lib/codex-held-turn-cache");
@@ -387,6 +403,7 @@ describe("useWebSocket — resume history fetch (AC1, AC3, AC4)", () => {
   });
 
   it("keeps a full-cache draft unresolved across repeated remounts and delayed frames", async () => {
+    qualification.useRealHold = true;
     const token = syntheticScopeToken();
     mockGetSession.mockResolvedValue({ data: { session: { access_token: token } } });
     const { codexHeldTurnCache } = await import("@/lib/codex-held-turn-cache");
@@ -404,8 +421,10 @@ describe("useWebSocket — resume history fetch (AC1, AC3, AC4)", () => {
       serverSend({ type: "codex_history_transfer_required", conversationId: held.conversationId, authModeGeneration: 2, authMode: "api-key", clientTurnId });
       serverSend({ type: "codex_history_transfer_acknowledged", conversationId: held.conversationId, authModeGeneration: 2 });
       const recovered = mounted.result.current.messages[0];
-      expect(recovered).toEqual(expect.objectContaining({ delivery: "unresolved", content: held.message.content }));
       if (recovered.type !== "text") throw new Error("expected recovered draft");
+      expect(recovered.delivery).toBe("unresolved");
+      expect(recovered.content.length).toBe(held.message.content.length);
+      expect(recovered.content === held.message.content).toBe(true);
       wsInstance!.send.mockClear();
       act(() => mounted.result.current.resendMessage({ ...recovered, delivery: "retryable" }));
       expect(wsInstance!.send).not.toHaveBeenCalled();
@@ -810,7 +829,8 @@ describe("useWebSocket — resume history fetch (AC1, AC3, AC4)", () => {
     act(() => result.current.sendMessage("Older server turn"));
     serverSend({ type: "codex_history_transfer_required", conversationId: "conv-history-ack", authModeGeneration: 2 });
     expect(result.current.lastError?.message).toContain("OpenAI");
-    expect(result.current.lastError?.message).toContain("then resend");
+    expect(result.current.lastError?.message).toContain("Check the selected credential and billing mode");
+    expect(result.current.lastError?.message).toContain("Resending is temporarily unavailable");
     expect(result.current.messages[0]).not.toHaveProperty("delivery");
   });
 

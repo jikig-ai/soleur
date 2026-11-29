@@ -414,9 +414,10 @@ type CodexNoticeDelivery = {
   nonceHash: string;
   completion: Promise<boolean>;
 };
-// One latest notice per socket session. A replaced/disconnected session can be
-// collected; retain no plaintext nonce or unbounded per-turn collection.
-const codexNoticeDeliveries = new WeakMap<ClientSession, CodexNoticeDelivery>();
+type CodexNoticeState = { delivery: CodexNoticeDelivery | undefined };
+// Each issuance replaces the socket's state object. Keep its identity after
+// clearing the delivery so a delayed acknowledgment can detect supersession.
+const codexNoticeStates = new WeakMap<ClientSession, CodexNoticeState>();
 const codexNoticeDeliveryRecoveries = new Map<string, Promise<boolean>>();
 const CODEX_NOTICE_RECOVERY_CACHE_LIMIT = 256;
 
@@ -1467,7 +1468,8 @@ async function dispatchCodexChatTurn(
         };
         // Register before sending: the client can acknowledge while the marker
         // write is pending. That acknowledgment must await this exact nonce.
-        codexNoticeDeliveries.set(sourceSession, notice);
+        const noticeState: CodexNoticeState = { delivery: notice };
+        codexNoticeStates.set(sourceSession, noticeState);
         let delivered = false;
         try {
           delivered = sendToClient(userId, {
@@ -1485,10 +1487,9 @@ async function dispatchCodexChatTurn(
           // Persistent marker failure leaves the notice actionable. The next
           // explicit acknowledgment retries persistence before consuming it.
           completeDelivery(false);
-          if (!delivered && codexNoticeDeliveries.get(sourceSession) === notice) {
-            codexNoticeDeliveries.delete(sourceSession);
-          }
           if (!delivered) {
+            const currentState = codexNoticeStates.get(sourceSession);
+            if (currentState === noticeState) currentState.delivery = undefined;
             await discardCodexNoticeIssuance(userId, notice);
           }
         }
@@ -3366,7 +3367,13 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
         break;
       }
 
+      const noticeState = codexNoticeStates.get(session);
+      const notice = noticeState?.delivery;
+      const isCurrentAcknowledgment = () => sessions.get(userId) === session
+        && session.conversationId === msg.conversationId
+        && codexNoticeStates.get(session) === noticeState;
       const tenant = await tenantFor(userId, "handleMessage.codex-history-transfer-ack");
+      if (!isCurrentAcknowledgment()) break;
       if (!tenant) {
         sendToClient(userId, {
           type: "error",
@@ -3377,9 +3384,7 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
       }
 
       try {
-        if (sessions.get(userId) !== session || session.conversationId !== msg.conversationId) break;
         const nonceHash = createHash("sha256").update(msg.noticeNonce).digest("hex");
-        const notice = codexNoticeDeliveries.get(session);
         if (notice && (notice.conversationId !== msg.conversationId
           || notice.authModeGeneration !== msg.authModeGeneration
           || notice.nonceHash !== nonceHash)) {
@@ -3411,29 +3416,28 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
         const delivered = notice
           ? await notice.completion
           : await persistCodexNoticeDelivery(userId, delivery);
-        if (sessions.get(userId) !== session || session.conversationId !== msg.conversationId) break;
+        if (!isCurrentAcknowledgment()) break;
         let acknowledgmentRecorded = false;
         if (!delivered && notice) {
           // Share a retry with acknowledgments that arrived together.
           const pending = notice.completion;
           const priorDeliveryFailed = !await pending;
-          if (sessions.get(userId) !== session || session.conversationId !== msg.conversationId) break;
+          if (!isCurrentAcknowledgment()) break;
           if (priorDeliveryFailed && notice.completion === pending) {
             notice.completion = persistCodexNoticeDelivery(userId, notice);
           }
           const retryDelivered = await notice.completion;
-          if (sessions.get(userId) !== session || session.conversationId !== msg.conversationId) break;
+          if (!isCurrentAcknowledgment()) break;
           if (!retryDelivered) {
             acknowledgmentRecorded = await readAcknowledgment();
-            if (sessions.get(userId) !== session || session.conversationId !== msg.conversationId) break;
+            if (!isCurrentAcknowledgment()) break;
             if (!acknowledgmentRecorded) throw new Error("Codex notice delivery is not yet recorded; retry acknowledgment");
           }
         } else if (!delivered) {
           acknowledgmentRecorded = await readAcknowledgment();
-          if (sessions.get(userId) !== session || session.conversationId !== msg.conversationId) break;
+          if (!isCurrentAcknowledgment()) break;
           if (!acknowledgmentRecorded) throw new Error("Codex notice delivery is not yet recorded; retry acknowledgment");
         }
-        if (sessions.get(userId) !== session || session.conversationId !== msg.conversationId) break;
         let recordError: unknown;
         let recorded = acknowledgmentRecorded;
         if (!recorded) {
@@ -3449,10 +3453,10 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
             recordError = error;
           }
         }
-        if (sessions.get(userId) !== session || session.conversationId !== msg.conversationId) break;
+        if (!isCurrentAcknowledgment()) break;
         if (!recorded) {
           const alreadyAcknowledged = await readAcknowledgment();
-          if (sessions.get(userId) !== session || session.conversationId !== msg.conversationId) break;
+          if (!isCurrentAcknowledgment()) break;
           if (alreadyAcknowledged) {
             if (recordError) {
               reportSilentFallback(recordError, {
@@ -3472,8 +3476,7 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
           });
           break;
         }
-        if (codexNoticeDeliveries.get(session) === notice) codexNoticeDeliveries.delete(session);
-        if (sessions.get(userId) !== session || session.conversationId !== msg.conversationId) break;
+        if (noticeState) noticeState.delivery = undefined;
         sendToClient(userId, {
           type: "codex_history_transfer_acknowledged",
           conversationId: msg.conversationId,
@@ -3484,7 +3487,7 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
           feature: "codex-history-transfer",
           op: "record-member-acknowledgment",
         });
-        if (sessions.get(userId) !== session || session.conversationId !== msg.conversationId) break;
+        if (!isCurrentAcknowledgment()) break;
         sendToClient(userId, {
           type: "error",
           message: "The Codex history acknowledgment could not be recorded. Please reconnect and try again.",
