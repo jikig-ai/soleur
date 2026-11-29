@@ -22,13 +22,13 @@ Detail level: MINIMAL. Spec lacks valid `lane:`, defaulted to cross-domain (TR2 
 **Deepened on:** 2026-11-29. **Agents:** CTO (ruling), kieran-rails-reviewer, code-simplicity-reviewer. Fan-out kept small by size; the per-section research, skill and all-agent sweeps of deepen-plan, and the full sharp-edges read, were not run.
 
 1. The `no-run` hold is bounded (CTO), reproduced in a scratch prototype on both fences.
-2. Byte budget: 16 usable bytes in ship/SKILL.md; three measured comment trims make the edit fit.
+2. Byte budget: 16 usable bytes in ship/SKILL.md; four measured comment trims make the edit fit.
 3. Review: no blocking defect; three statements corrected, the parity tokens cut (both fences are executed by every row).
 
 ## Overview
 
 With draft-light CI, a readied PR's head keeps the draft run's completed red `test` row until the ready run's `test`
-aggregate exists (30 to 50 minutes). The queue-wait block of the poll fence counts a required check as pending only when
+aggregate exists (38 to 51 minutes). The queue-wait block of the poll fence counts a required check as pending only when
 its row is pending or no row of that name exists. The red row is neither, so once the other required checks finish the
 wait expires after 6 idle ticks, the fallback sync pushes, and the push cancels the battery that was deciding `test`
 (PR #13164: run 46282079452 cancelled, then a second battery lost). The failure scan in the same tick already has the
@@ -56,9 +56,9 @@ A shorter `pend=1` after the loop (code-simplicity reviewer): it skips the requi
 - `verdict` speaks only for `test` and returns six states plus `error`. `stalled` and `awaiting-approval` already exit the
   poll; `full-decided`, `n/a`, `error` and an unusable root (`VERDICT_OK=0`) leave the row a real required failure, which
   exits before the queue block. So the queue block only ever sees a red required `test` with `pending-full`, `no-run`, or
-  an empty `vstate` (failed read).
+  an empty `vstate` (failed read, or a row that turned red between the scan's read and the wait's).
 - Bound: `MAX_POLL_MIN=90` is shorter than the resolver's 120-minute `stalled` clock, so inside one poll `stalled` may
-  never be reached. A cancelled, skipped or `startup_failure` newest run is a terminal `no-run`: today's 6-tick expiry
+  never be reached. A cancelled, skipped or `startup_failure` newest run stays `no-run` and starts no run by itself: today's 6-tick expiry
   plus sync push starts a fresh run. An unbounded `no-run` hold would turn that self-heal into a 90-minute wait.
 - Byte budget: `ship/SKILL.md` is 273889 bytes against a 273955 ceiling anchored at the merge base
   (`plugins/soleur/test/skill-body-budget.json`, ratchets down only), and `ready-run-wait.md` requires at least 50 bytes
@@ -69,6 +69,8 @@ A shorter `pend=1` after the loop (code-simplicity reviewer): it skips the requi
 fences; without the fence edit the new rows fail (issue reproduced at tick 6). Guard
 Contract mutations 1 to 6 were run and went red (7 and 8 were not run). The full suite passed on the prototype (2343
 verdicts, which include one extra errexit row since dropped). Measured sizes: ship 273893 bytes, merge-pr +297.
+**Shipped (after review):** rows V14, V15, V16 and a V row-set pin were added, the `@(...)` pattern became the scan's `||` spelling
+(bash 3.2 cannot parse it), the expiry line prints the `no-run` tick count; ship 273878 bytes, 2386 verdicts.
 
 **Learnings applied.**
 `knowledge-base/project/learnings/workflow-patterns/2026-11-29-an-outage-is-not-a-hold-re-read-the-deploy-pin-before-arming-a-merge.md`
@@ -81,7 +83,7 @@ research. The technical fork went to the CTO (see `decision-challenges.md`).
 ## User-Brand Impact
 
 - **If this lands broken, the user experiences:** a Soleur session whose merge poll either waits too long for a run that
-  will not come (bounded at 11 ticks) or restarts CI on a readied PR (today's behaviour).
+  will not come (a permanent `no-run` is bounded at 11 ticks) or restarts CI on a readied PR (today's behaviour).
 - **If this leaks, the user's data is exposed via:** nothing; the change reads one CI state already read in the same tick.
 - **Brand-survival threshold:** none
 - **Threshold decision (challengeable):** `none`: an agent-side polling delay, no data, money or production surface.
@@ -110,7 +112,7 @@ logs:
   retention: "the transcript's own"
 discoverability_test:
   command: "grep -c 13165 plugins/soleur/skills/ship/SKILL.md plugins/soleur/skills/merge-pr/SKILL.md"
-  expected_output: "plugins/soleur/skills/ship/SKILL.md:1 or plugins/soleur/skills/merge-pr/SKILL.md:1"
+  expected_output: "plugins/soleur/skills/ship/SKILL.md:1 and plugins/soleur/skills/merge-pr/SKILL.md:1"
 ```
 
 ## Implementation
@@ -150,7 +152,7 @@ discoverability_test:
 4. First line after the `n=…; seen+=…` line of the `chk_rows` loop:
 
    ```bash
-           [[ "$row" == $'fail\ttest' && "$vstate" == @(pending-full|no-run) ]] && row=$'pending\ttest'
+           [[ "$row" == $'fail\ttest' && ( "$vstate" == pending-full || "$vstate" == no-run ) ]] && row=$'pending\ttest'
    ```
 
    The required-set filter below it still decides whether `test` itself counts. The rewritten row also raises `anypend`, so
@@ -159,8 +161,9 @@ discoverability_test:
 
 ### Phase 3: byte budget and prose
 
-1. `ship/SKILL.md` only, three comment trims in the same fence (meaning kept; the detail lives in `queue-mode.md`): the
-   queue-mode comment's "positive count" parenthetical about a not-yet-created check (restated ten lines below), its
+1. `ship/SKILL.md` only, four comment trims in the same fence (meaning kept; the detail lives in `queue-mode.md`): the
+   queue-mode comment's "a push restarts CI and dequeues a queued PR" (kept in the `queue_wait` echo), its
+   "positive count" parenthetical about a not-yet-created check (restated in the same block), its
    "zero, no checks" sentence shortened with the trailing "Any tick that is not a wait tick…" dropped (restated on the
    `(( qwait == 1 )) || qidle=0` line), and the "Expiry needs no queue read" comment reduced to one line. Target: at most
    273905 bytes after Phases 2 and 3 (`wc -c`), preferably at or under 273895.
@@ -265,7 +268,7 @@ No cross-domain implications detected: an engineering tooling change. CTO ruled 
 | Fixture rows V12, V12b, V12c, V13 | "add the fixture row"; "the wait must still be bounded (a no-run that never becomes a run)" | asked |
 | `no-run` bound (`nrun`) | "the wait must still be bounded (a no-run that never becomes a run)" | asked |
 | `vstate` reset moved to the top of the tick | — | inferred — justification: without it a failed check read reuses an old answer, breaking "resolver-absent or unknown/error answer must keep today's behaviour" |
-| Three comment trims in ship/SKILL.md | — | inferred — justification: the merge-base byte ceiling leaves 16 usable bytes |
+| Four comment trims in ship/SKILL.md | — | inferred — justification: the merge-base byte ceiling leaves 16 usable bytes |
 | queue-mode.md sentence | "prose that describes the queue wait and needs one matching sentence" | asked |
 | Phase 5 | ask 4 | asked |
 

@@ -15,7 +15,7 @@ Plan: `knowledge-base/project/plans/2026-11-29-fix-queue-wait-test-pending-plan.
 
 ## 3. Budget and prose
 
-- [ ] 3.1 Three comment trims in the ship fence; `wc -c` at most 273905
+- [ ] 3.1 Four comment trims in the ship fence; `wc -c` at most 273905
 - [ ] 3.2 `queue-mode.md`: one sentence, and the Known gap paragraph
 
 ## 4. Verify

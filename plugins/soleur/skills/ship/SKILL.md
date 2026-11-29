@@ -2426,9 +2426,9 @@ while true; do
   fi
 
   # Queue mode (#9710): GitHub reports BEHIND, auto-merge is armed and main has a merge queue: wait for
-  # GitHub to enqueue the PR instead of pushing. While waiting, only a
-  # positive count of pending REQUIRED checks resets the idle count (a pending advisory check must not hold the wait);
-  # zero or an unreadable answer counts as idle, so a broken read walks toward the fallback (a sync), never toward waiting forever.
+  # GitHub to enqueue the PR instead of pushing. While waiting, only a positive count of pending REQUIRED checks resets the
+  # idle count (a pending advisory check must not hold the wait); zero or an unreadable answer counts as idle, so a broken
+  # read walks toward the fallback (a sync), never toward waiting forever.
   qwait=0
   if (( real_behind == 1 && QUEUE_RULE == 1 && qwait_expired == 0 )) \
      && [[ "$(gh pr view "$PR" --json autoMergeRequest --jq '.autoMergeRequest != null' 2>/dev/null || true)" == true ]]; then
@@ -2441,7 +2441,7 @@ while true; do
     if (( ${#chk_rows[@]} > 0 )); then
       for row in "${chk_rows[@]}"; do
         n="${row#*$'\t'}"; seen+="$n"$'\n'
-        [[ "$row" == $'fail\ttest' && "$vstate" == @(pending-full|no-run) ]] && row=$'pending\ttest'
+        [[ "$row" == $'fail\ttest' && ( "$vstate" == pending-full || "$vstate" == no-run ) ]] && row=$'pending\ttest'
         [[ "${row%%$'\t'*}" == pending ]] || continue
         anypend=$((anypend+1))
         for r in "${REQUIRED_CHECKS[@]}"; do
@@ -2458,7 +2458,7 @@ while true; do
     if (( qidle > QUEUE_GRACE_TICKS )); then
       # No queue read needed: the sync arm's `--step` skips a queued PR (exit 11, nothing pushed) and stops on a dequeue (exit 13).
       qwait=0; qwait_expired=1
-      echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.queue_wait_expired] PR $PR has been BEHIND with auto-merge armed and no required check pending for ${qidle} ticks and this poll's last queue read did not show it queued. Falling back to the BEHIND auto-sync for the rest of this poll (a PR already in the merge queue is skipped by it, never pushed to). Before changing the ruleset, diagnose: ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/merge-queue-dequeue.md (the strict policy was measured once not to block enqueue)."
+      echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.queue_wait_expired] PR $PR has been BEHIND with auto-merge armed and no required check pending for ${qidle} ticks (no-run ticks: ${nrun}) and this poll's last queue read did not show it queued. Falling back to the BEHIND auto-sync for the rest of this poll (a PR already in the merge queue is skipped by it, never pushed to). Before changing the ruleset, diagnose: ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/merge-queue-dequeue.md"
     fi
   fi
   (( qwait == 1 )) || qidle=0   # CONSECUTIVE: any tick that is not a wait tick restarts the idle count

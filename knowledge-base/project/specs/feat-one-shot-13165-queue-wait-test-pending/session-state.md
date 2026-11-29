@@ -12,7 +12,7 @@ None blocking. Plan research fan-out, community/functional-overlap agents and fu
 ### Decisions
 - Queue wait reuses the scan's vstate; reset moved to the top of each tick; absent/error answers keep today's behaviour.
 - no-run hold bounded to QUEUE_GRACE_TICKS ticks per poll (CTO).
-- Byte budget: 16 usable bytes in ship/SKILL.md, three comment trims; never raise the ceiling.
+- Byte budget: 16 usable bytes in ship/SKILL.md, four comment trims; never raise the ceiling.
 - Rows V12, V12b, V12c, V13 on both fences.
 - Deploy pins: four facts re-read in the arming step (plan Phase 5).
 
