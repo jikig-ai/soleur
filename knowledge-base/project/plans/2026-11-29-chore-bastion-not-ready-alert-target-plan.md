@@ -19,7 +19,7 @@ The full deepen-plan fan-out was not run: this is a p3 chore with no new surface
 
 1. The design flipped from a standing issue to one new issue per run (the SLA cron ages from `created_at`).
 2. Two mutation rows that the harness could not execute were moved or replaced; one scan guard was cut.
-3. A best-effort milestone edit follows the create (constitution: scripts that create issues set a milestone).
+3. Three independent best-effort edits (priority, domain, milestone) follow the create (constitution: scripts that create issues set a milestone).
 
 ## Overview
 
@@ -48,7 +48,7 @@ PR 13168 is this branch's own WIP PR. No foreign collision.
 **Cut List.**
 
 - Standing issue with `gh issue reopen` (first CTO ruling): the action-required SLA cron ages from
-  `created_at` (`sla-issue-process.ts`, tiers 14/30/60 days), so reopening an old issue would falsely
+  `created_at` (`sla-issue-process.ts`; tiers 14/30/60 days in `action-required-sla-policy.ts`), so reopening an old issue would falsely
   escalate it to p0. A new issue per run gets a true clock.
 - Find-or-comment dedupe, `gh issue list`, a new `ci/*` label: dispatches are rare and owner-run.
 - Repo variable, workflow env constant, re-sourcing the library in the summary: an unreviewed second source,
@@ -59,7 +59,7 @@ PR 13168 is this branch's own WIP PR. No foreign collision.
 - The three permanent hard-coded comment targets checked are all closed: 7339, 6767, 4804.
 - GitHub-token filing of `action-required` issues works on this repo today (13159, 13145 by
   `github-actions`). Both workflows and both callers already hold `issues: write`.
-- Labels `action-required`, `domain/engineering`, `priority/p2-medium` all exist (measured).
+- Labels `action-required`, `domain/engineering`, `priority/p1-high` all exist (measured).
 - `written()` in `tests/scripts/test-bastion-host-replace-workflow.sh` reads ONE key per
   `GITHUB_OUTPUT` line, by `printf '<key>=`. So `comment_target` needs its own `printf` line.
 - The `PERM` mutation row matches the prefix `issues: write  # bastion-boot-verify comments`.
@@ -92,8 +92,8 @@ library has no community analogue.
      (`^BASTION_ALERT_TITLE="..."$`); abort unless exactly one line matches and it contains no `9421`. Pass it to
      the stub through `run()`'s `env -i` list.
    - The `gh` stub compares positional `"$@"` (not `"$*"`) and accepts exactly `issue create` (optional `--repo`,
-     that title, the three labels, `--body`; prints a URL) and `issue edit <that URL>` (optional `--repo`,
-     `--milestone "Post-MVP / Later"`). A refusal exits 9.
+     that title, `--label action-required`, `--body`; prints a URL) and `issue edit <that URL>` (optional `--repo`,
+     exactly one of the three edit flags). A refusal exits 9.
    - The stub logs argv BEFORE it refuses, so every re-anchored "filed" predicate also requires `CR == posted`;
      a create that should fail is checked by its own arm. Quote the title in `[[ ]]` and use `grep -F`:
      `[alert]` is a glob class.
@@ -101,10 +101,10 @@ library has no community analogue.
      (`did NOT post`) and the negative `SUM != *"commented on #9421"*`, which turns vacuous unless it names the new
      posted text. Keep the run-URL-in-body row.
    - Add: `comment_target` equals the title and precedes `comment_result` in `posted`, `failed` and `no_token`;
-     a failed milestone edit stays `posted` and prints a `::warning::`.
+     failed edits stay `posted` and print one `::warning::` each.
    - `MIN_CASES` at the new measured count.
 2. `tests/scripts/test-bastion-host-replace-workflow.sh` (WF):
-   - Stub, audit and scenario `LF`: one `gh issue create` and one `gh issue edit --milestone`, from `verify` only;
+   - Stub, audit and scenario `LF`: one `gh issue create` and three `gh issue edit` calls, from `verify` only;
      keys `gh_issue_create`, `gh_issue_edit`.
    - `STEP_ENV["summary"]` gains `COMMENT_TARGET`; `BASE_CTX` gains `steps.verify.outputs.comment_target` with a
      synthetic value that differs from the real title.
@@ -128,15 +128,18 @@ library has no community analogue.
 ```bash
 local url
 if url="$(gh issue create "${repo[@]}" --title "$BASTION_ALERT_TITLE" \
-  --label action-required --label domain/engineering --label priority/p2-medium \
-  --body "${label} did not reach ready (${poweroff_note}). Run: ${RUN_URL:-unknown}. ${route} Close when handled." 2>/dev/null)"; then
-  gh issue edit "$url" "${repo[@]}" --milestone "Post-MVP / Later" >/dev/null 2>&1 \
-    || echo "::warning::bastion-boot-verify: the alert issue was filed but its milestone was not set."
+  --label action-required \
+  --body "${label} did not reach ready (${poweroff_note}). Run: ${RUN_URL:-unknown}. ${route} Close when handled.")"; then
+  _bbv_record_comment posted "..."   # recorded before the best-effort edits
+  for meta in "--add-label=priority/p1-high" "--add-label=domain/engineering" "--milestone=Post-MVP / Later"; do
+    gh issue edit "$url" "${repo[@]}" "$meta" >/dev/null \
+      || echo "::warning::bastion-boot-verify: the alert issue was filed but ${meta#--} was not set."
+  done
   _bbv_record_comment posted "..."
 ```
 
 - The `::error::`/`::warning::` split, the `posted|failed|no_token` enum and the control flow stay.
-  `failed` means the create returned non-zero; the milestone edit never changes it. Every message uses the constant.
+  `failed` means the create returned non-zero; the edits never change it. Every message uses the constant.
   The failed and no-token messages (annotation and step-summary line) say to file it by hand with the run URL and
   label action-required.
 - Header: the two "commented on #9421" lines become "filed as a new action-required issue titled
@@ -255,7 +258,7 @@ and the raw bytes of both files hold no `\b9421\b`.
 | 2 | `--label action-required` dropped | BV `mrow`, same predicate |
 | 3 | A failed create recorded as `posted` | BV, existing row re-anchored |
 | 4 | The `comment_target` write dropped (and, separately, written after `comment_result`) | BV `mrow`, value and order |
-| 5 | A milestone-edit failure recorded as `failed` | BV `mrow` |
+| 5 | A failed edit recorded as `failed` | BV `mrow` |
 | 6 | A literal put back in a `cm=` arm, one row per YAML | WF `D-`/`X-summary-comment-posted` |
 | 7 | `#9421` put back in a YAML, second file's inside a YAML comment (first file compliant) | WF raw-byte row |
 | 8 | Own dispatch: the raw-byte row given a path that does not exist | WF row fails, never passes on zero bytes |

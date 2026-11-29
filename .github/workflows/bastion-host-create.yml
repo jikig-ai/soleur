@@ -322,7 +322,7 @@ jobs:
           }
           rc=0
           # Arg 3 is the dispatch label, arg 4 the pre-apply id set; the library writes poweroff_result,
-          # comment_target, comment_result and (when ready) server_id to $GITHUB_OUTPUT.
+          # then (not ready) comment_target and comment_result or (ready) server_id to $GITHUB_OUTPUT.
           bastion_boot_verify "${BOOT_TRAIL_SINCE:-}" "${APPLY_OUTCOME:-}" bastion-host-create "${PRE_IDS:-}" || rc=$?
           exit "$rc"
 

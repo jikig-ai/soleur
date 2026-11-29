@@ -41,7 +41,7 @@
 #
 # Outputs, when the runner provides them:
 #   $GITHUB_OUTPUT        poweroff_result=not_needed|powered_off|absent|old_untouched|refused_no_preids|failed
-#                         comment_target=<BASTION_ALERT_TITLE>, then comment_result=posted|failed|no_token
+#                         not ready only: comment_target=<BASTION_ALERT_TITLE>, then comment_result=posted|failed|no_token
 #   $GITHUB_STEP_SUMMARY  one line stating what actually happened to the host (never a claim the
 #                         power-off arm did not achieve)
 #
@@ -307,24 +307,28 @@ bastion_boot_verify() {
       [[ "$label" == bastion-host-create ]] && recovery="${recovery} Do not re-run bastion-host-create: the server exists, so its gate refuses." ;;
   esac
   echo "$recovery"
+  local repo=() url meta lvl=warning
+  local not_filed="the issue '${BASTION_ALERT_TITLE}' was NOT filed. File it by hand with the run URL and label action-required."
   if [[ -n "${GH_TOKEN:-}" ]]; then
-    local repo=() url
     [[ -n "${GITHUB_REPOSITORY:-}" ]] && repo=(--repo "$GITHUB_REPOSITORY")
-    # A new issue per run, never a reopened one: the action-required SLA ages from created_at (#13127 R1).
-    if url="$(gh issue create "${repo[@]}" --title "$BASTION_ALERT_TITLE" --label action-required --label domain/engineering --label priority/p2-medium \
-      --body "${label} did not reach ready (${poweroff_note}). Run: ${RUN_URL:-unknown}. ${route} Close when handled." 2>/dev/null)"; then
-      gh issue edit "$url" "${repo[@]}" --milestone "Post-MVP / Later" >/dev/null 2>&1 \
-        || echo "::warning::bastion-boot-verify: the alert issue was filed but its milestone was not set."
+    # A new issue per run, never a reopened one: the action-required SLA ages from created_at (#13127).
+    if url="$(gh issue create "${repo[@]}" --title "$BASTION_ALERT_TITLE" --label action-required \
+      --body "${label} did not reach ready (${poweroff_note}). Run: ${RUN_URL:-unknown}. ${route} Close when handled.")"; then
       _bbv_record_comment posted "- boot-verify: a new issue was filed: ${BASTION_ALERT_TITLE} (label action-required): ${url}"
+      # Only the load-bearing label is on the create, and the filing is already recorded. Each edit stands alone, so
+      # a renamed label or milestone costs only itself.
+      for meta in "--add-label=priority/p1-high" "--add-label=domain/engineering" "--milestone=Post-MVP / Later"; do
+        gh issue edit "$url" "${repo[@]}" "$meta" >/dev/null \
+          || echo "::warning::bastion-boot-verify: the alert issue was filed but ${meta#--} was not set."
+      done
     else
-      local lvl=warning
       [[ "$label" != bastion-host-replace ]] || lvl=error
-      echo "::${lvl}::bastion-boot-verify: the issue '${BASTION_ALERT_TITLE}' was NOT filed. File it by hand with the run URL and label action-required."
-      _bbv_record_comment failed "- boot-verify: the issue '${BASTION_ALERT_TITLE}' was NOT filed; file it by hand with the run URL and label action-required."
+      echo "::${lvl}::bastion-boot-verify: ${not_filed}"
+      _bbv_record_comment failed "- boot-verify: ${not_filed}"
     fi
   else
-    echo "::warning::bastion-boot-verify: GH_TOKEN is not set; the issue '${BASTION_ALERT_TITLE}' was not filed. File it by hand with the run URL and label action-required."
-    _bbv_record_comment no_token "- boot-verify: GH_TOKEN was not set, so the issue '${BASTION_ALERT_TITLE}' was not filed; file it by hand with the run URL and label action-required."
+    echo "::warning::bastion-boot-verify: GH_TOKEN is not set; ${not_filed}"
+    _bbv_record_comment no_token "- boot-verify: GH_TOKEN is not set; ${not_filed}"
   fi
   return 1
 }
