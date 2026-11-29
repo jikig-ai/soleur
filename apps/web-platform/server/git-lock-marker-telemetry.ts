@@ -187,9 +187,11 @@ const log = createChildLogger("git-lock-marker-telemetry");
 // own tool result. A hosted run of `issues --create` is a non-goal and stays dark (it needs an
 // executed Art. 28(3) instrument first), so no entry here, no WEDGE_RE change and no exempt-set
 // change. The suite in launch-check/test/issues-guards.test.sh asserts no scripts/*.sh file emits them.
-// MIRRORED-NOT-PAGED: SOLEUR_REVIEW_SCAN_GATE <ok|skip|refuse|probe> engine=<e> files=<n> rules=<n> findings=<n>.
+// MIRRORED-NOT-PAGED: SOLEUR_REVIEW_SCAN_GATE <ok|skip|refuse|probe> engine=<e> files=<n> rules=<n> findings=<n>
+// [scanned=<n> unscannable=<n>].
 // Emitted by plugins/soleur/skills/review/scripts/review-scan-gate.sh. The line carries a status
-// token and counts. Later lines, when findings exist, are file:line and a rule id. The only
+// token and counts. Later lines are file:line and a rule id, on refuse also
+// file:0 unscannable-<reason> and static `next:` remedies. The only
 // extractor is the agent PostToolUse hook (createGitLockMarkerHook on Bash in
 // agent-runner-query-options.ts), not a hosted cron. ok and skip must not page. refuse shares
 // the token, so the token stays out of WEDGE_RE.

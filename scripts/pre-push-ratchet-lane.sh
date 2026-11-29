@@ -406,7 +406,8 @@ conditional_reason() {
   # greps (rc 141), so an early match on a large diff reads as no-match —
   # the F2 trigger would silently miss on exactly the diffs it exists to catch.
   while IFS= read -r bf; do
-    is_suite_file "$bf" || continue
+    # a sourced fragment of a split suite (#13099) is suite text too
+    [[ "$bf" == tests/scripts/argv-bearer-sweep/*.sh ]] || is_suite_file "$bf" || continue
     [[ -f "$SCRATCH/$bf" ]] || continue
     if ! git -C "$REPO_ROOT" diff -U0 "$BASE" HEAD -- "$bf" > "$PARENT/bdiff.txt"; then
       printf 'kb-diff-error:%s' "$bf"; return 0
@@ -597,6 +598,7 @@ fi
 [[ "$MEMBERSHIP_OK" == 1 ]] || say "membership-probe=degraded reason=enumerate-failed skips=disabled"
 
 _br_count=0
+# A sourced fragment of a split suite (#13099) is an edit of its driver: the loop reads the driver, once.
 while IFS= read -r bf; do
   if ! is_suite_file "$bf"; then
     # Suite-shaped but rejected by is_suite_file. The runner (scripts/
@@ -662,7 +664,7 @@ while IFS= read -r bf; do
   fi
   members_run=$((members_run + 1))
   [[ "$mv" == "PASS" ]] || members_red=$((members_red + 1))
-done < "$BRANCH_ALL"
+done < <(sed 's#^tests/scripts/argv-bearer-sweep/.*\.sh$#tests/scripts/test-argv-bearer-sweep.sh#' "$BRANCH_ALL" | awk '!seen[$0]++')
 # __DISPATCH_BLOCK_END__
 
 # Dispatch vacuity: a lane that measured nothing cannot pass — an empty table

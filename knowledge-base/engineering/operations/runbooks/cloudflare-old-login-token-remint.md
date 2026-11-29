@@ -23,7 +23,8 @@ Epic: #12931 (Ref only; this runbook never closes it). Plan: the file matching
 This is the token slice of `## Phase 5 — cleanup PR (after Phase 3 verification)` in
 `cloudflare-account-migration.md` (the migration runbook). It replaced three read tokens of the old-account-owner
 login on 2026-11-28 (section 11 has their successors) and rotates them. It also records where the other three old-login tokens live and when each one goes. The rest of
-Phase 5 waits for Phase 3 (tunnel re-home, #12958) and the release redeploy that #12937 blocks.
+Phase 5 waits for the rest of Phase 3 (its step 5 share-revoke `200` and its step 6). Exception: the section 9 Origin CA
+revoke waits for neither (CTO ruling 2026-11-29).
 
 The bootstrap the migration runbook's Phase 5 deletes is the archived cf-account-migration bootstrap; this runbook's
 `bootstrap.sh` is the standing rotation tool (CTO F18) and is never deleted by that cleanup (CTO D4).
@@ -125,7 +126,8 @@ Start here in a fresh session.
 ## 2. Facts
 
 Six user tokens remained on the old-account-owner login when measured; the first three were revoked on 2026-11-28
-(section 11). Sources: #12931 comment 7205049710 (a fresh
+(section 11). Since that measurement, `9e4ce00e` and `34acd675` were revoked on 2026-11-29 and their `_PREV` Doppler keys
+were deleted; `bb4a334a` is the only row still live on that login. Sources: #12931 comment 7205049710 (a fresh
 `/profile/api-tokens` load, 2026-11-26) and the plan's reads of 2026-11-27. Each holder was matched by verify id. No
 value was printed. Ids here are non-secret 8-character prefixes.
 
@@ -134,12 +136,13 @@ value was printed. Ids here are non-secret 8-character prefixes.
 | `dd6d1427` | soleur-security-audit | `CF_API_TOKEN_AUDIT` in `soleur/dev`, `soleur/dev_personal`, `soleur/dev_scheduled`, `soleur/prd_terraform` | `change-history` -> `unverified - token-lacks-scope` | Re-mint. After it, held only in prd_terraform and dev; the dev_personal and dev_scheduled copies are deleted (CTO F20). |
 | `5993721f` | soleur-analytics-read-p90 | `CF_API_TOKEN_ANALYTICS_READ` in `soleur/prd_terraform` | `analytics-health 1` -> `unverified - api-error` | Re-mint (owner mint). |
 | `86aa993e` | soleur-pagerules-read | `CF_API_TOKEN_PAGERULES_READ` in `soleur/prd_terraform` | `pagerules-ssl` -> `unverified - token-lacks-scope` (reads as unknown, not as "no page rules") | Re-mint, then the post-swap fate read (`P5-PAGERULES-FATE`). |
-| `9e4ce00e` | soleur-purge-shared-tokens | `CF_API_TOKEN_PURGE_PREV` in `soleur/prd_terraform` | Not read in this slice. The 0b `CF_API_TOKEN_PURGE` replaced it; the running containers still hold it until the release redeploy. | Revoke at migration runbook Phase 3 step 5 (section 8). |
-| `34acd675` | soleur-origin-ca | `CF_API_TOKEN_ORIGIN_CA` in `soleur-infra-privileged/prd` (verify `status=active expires=none`) | Scope unread. `GET /certificates?zone_id=` answers `success=true count=0` for the new zone, the old zone and an all-zero zone id, so it is not a scope instrument. | Re-scope at migration runbook Phase 3 step 4 (#12958). |
+| `9e4ce00e` | soleur-purge-shared-tokens | `CF_API_TOKEN_PURGE_PREV` in `soleur/prd_terraform` | Not read in this slice. The 0b `CF_API_TOKEN_PURGE` replaced it; v0.415.1 and later load the new value (inferred until a share revoke answers `200`). | Revoked 2026-11-29 after the share-revoke proof; `_PREV` key deleted. Historical procedure: section 8. |
+| `34acd675` | soleur-origin-ca | `CF_API_TOKEN_ORIGIN_CA_PREV` in `soleur-infra-privileged/prd` (user token, `status=active expires=none`, read 2026-11-29) | `GET /zones/<new zone>` is refused (9109) and `GET /certificates/<id>` is refused (1101) for the old and the new certificate; the certificate list is not a scope instrument. | Revoked 2026-11-29 after the section 9 census and `OCA-REVOKED` record; `_PREV` key deleted. Superseded 2026-11-28 by the account-owned `433ca7e7` (expires 2027-02-20, #12931 comment 7254443759), not re-scoped (comment 7247665496). Historical procedure: section 9. |
 | `bb4a334a` | soleur-workspaces-luks-header-r2 | `CF_API_TOKEN_R2` in `soleur-infra-privileged/prd` (a user token, `status=active expires=none`) | Not applicable: R2 stays on the old account (ADR-329). | Keep. |
 
 Holder search scope: a names-only census of all nine Doppler projects the agent's identity lists. `CF_API_TOKEN*` names
-exist only in `soleur` (16 configs) and in `soleur-infra-privileged/prd` (`CF_API_TOKEN_ORIGIN_CA`, `CF_API_TOKEN_R2`).
+exist only in `soleur` (16 configs) and in `soleur-infra-privileged/prd` (`CF_API_TOKEN_ORIGIN_CA`, `CF_API_TOKEN_R2`,
+and since 2026-11-28 `CF_API_TOKEN_ORIGIN_CA_PREV`).
 A copy of a value under some other key name was not searched for (CTO F2').
 
 Ids (from the migration runbook's `### Ids (not secrets)` table): new account `66d4f93f7397f196544e9fe84c3557c2`, new
@@ -460,7 +463,7 @@ Names, 8-character ids, classes and exit codes only; never a value or a digest.
 | `SOLEUR_P5_HOLDER_NOT_NEW key= holder= value=` | verify | a manifest holder does not hold the new value |
 | `SOLEUR_P5_OLD_HOLDER key= holder=` | verify | a config other than prd_terraform `_PREV` still holds the old value |
 | `SOLEUR_P5_VERIFY key= verdict=ok\|fail\|revoked reason=` | verify | per-key verdict (`revoked`: the old token is gone, the `_PREV` delete is next); a final `SOLEUR_P5_VERIFY verdict=` line covers all keys |
-| `SOLEUR_P5_REVOKE_READY key= old_id= new_id= owner= old_owner=` | verify | the only line that admits a revoke, in the same sitting; the revoke's `scope` is `old_owner` |
+| `SOLEUR_P5_REVOKE_READY key= old_id= new_id= owner= old_owner=` | verify | the only line that admits a revoke of these three keys, in the same sitting; the revoke's `scope` is `old_owner` |
 | `SOLEUR_P5_STAGED_READ key= new_id= verdict=pass\|refuse\|none http= code= [errors=]` | swap | the consumer endpoint read with the staged `<KEY>_NEXT`, before any write. Only `pass` goes on; `none` is a 408, 429, 5xx, transport or unreadable answer, or a 4xx that is not a JSON object: re-run after 10 minutes, and post a repeated one on #12931 and stop; `refuse` (`code=1011`: the endpoint refuses account-owned tokens): section 12 "Refused staged token". `verdict=refuse http=000`: no answer was read (no request is sent for a malformed value or an undefined key): stop, no `P5-REFUSED` |
 | `SOLEUR_P5_SWAPPED key= staging=deleted verified=digest` | swap | the key holds the new token and `_NEXT` is gone |
 | `SOLEUR_P5_PREV_NOT_PINNED`, `SOLEUR_P5_PREV_LIVE`, `SOLEUR_P5_KEY_UNEXPECTED`, `SOLEUR_P5_NEXT_NOT_DISTINCT`, `SOLEUR_P5_SWAP_MISMATCH`, `SOLEUR_P5_DELETE_NOT_CONFIRMED` | swap | refusals: `_PREV` not the old token; `_PREV` holds a live non-pinned token; `<KEY>` neither old nor staged; `_NEXT` equals another `CF_API_TOKEN*` key; a copy did not read back; a delete did not take |
@@ -500,7 +503,7 @@ comment. The swap go quotes, per key, the `new_id=` and `owner=` on the plan's `
 which must equal that key's `P5-MINTED` `id8=` and `owner=` (CTO D5, D9); a key whose plan has no
 `copy-staged-token` line (an interrupted swap that only deletes `_NEXT`) has nothing to quote. In order:
 
-- Hold: Operator-authorizes: user-owned mint of `CF_API_TOKEN_PAGERULES_READ`, signed in as the owning login: `p5-mint.js` (sha256=41e4d678d15314e3742d2b4ddd20c29cd07d4f54e6c3c0660b200b8aeb0d4b40) with `{"owner":"user","account_id":"66d4f93f7397f196544e9fe84c3557c2","zone_id":"951ce525552201ec6c696b24251abed7","name":"cf_api_token_pagerules_read-soleur-<YYYYMMDD>","zone_groups":<zone groups>,"account_groups":[],"expires_on":"<expiry>","refuse_ids":["bb4a334a","34acd675","9e4ce00e"],"sink_url":"<sink>"}`, then `[ -s "<scratchpad>/cf_api_token_pagerules_read.tok" ] && LC_ALL=C awk 'NR>1{printf "\n"} {printf "%s",$0}' < "<scratchpad>/cf_api_token_pagerules_read.tok" | doppler secrets set CF_API_TOKEN_PAGERULES_READ_NEXT -p soleur -c prd_terraform --silent > /dev/null`
+- Hold: Operator-authorizes: user-owned mint of `CF_API_TOKEN_PAGERULES_READ`, signed in as the owning login: `p5-mint.js` (sha256=41e4d678d15314e3742d2b4ddd20c29cd07d4f54e6c3c0660b200b8aeb0d4b40) with `{"owner":"user","account_id":"66d4f93f7397f196544e9fe84c3557c2","zone_id":"951ce525552201ec6c696b24251abed7","name":"cf_api_token_pagerules_read-soleur-<YYYYMMDD>","zone_groups":<zone groups>,"account_groups":[],"expires_on":"<expiry>","refuse_ids":["bb4a334a"],"sink_url":"<sink>"}`, then `[ -s "<scratchpad>/cf_api_token_pagerules_read.tok" ] && LC_ALL=C awk 'NR>1{printf "\n"} {printf "%s",$0}' < "<scratchpad>/cf_api_token_pagerules_read.tok" | doppler secrets set CF_API_TOKEN_PAGERULES_READ_NEXT -p soleur -c prd_terraform --silent > /dev/null`
 - Hold: Operator-authorizes: account-owned mint of `CF_API_TOKEN_AUDIT`: `p5-mint.js` (same sha256) with `{"owner":"account","account_id":"66d4f93f7397f196544e9fe84c3557c2","zone_id":"951ce525552201ec6c696b24251abed7","name":"cf_api_token_audit-soleur-<YYYYMMDD>","zone_groups":<zone groups>,"account_groups":<account groups>,"expires_on":"<expiry>","sink_url":"<sink>"}`, then `[ -s "<scratchpad>/cf_api_token_audit.tok" ] && LC_ALL=C awk 'NR>1{printf "\n"} {printf "%s",$0}' < "<scratchpad>/cf_api_token_audit.tok" | doppler secrets set CF_API_TOKEN_AUDIT_NEXT -p soleur -c prd_terraform --silent > /dev/null`
 - Hold: Operator-authorizes: owner mint of `CF_API_TOKEN_ANALYTICS_READ` (account-owned): `p5-mint.js` (same sha256) with `{"owner":"account","account_id":"66d4f93f7397f196544e9fe84c3557c2","zone_id":"951ce525552201ec6c696b24251abed7","name":"cf_api_token_analytics_read-soleur-<YYYYMMDD>","zone_groups":<zone groups>,"account_groups":[],"expires_on":"<expiry>","sink_url":"<sink>"}`, then `[ -s "<scratchpad>/cf_api_token_analytics_read.tok" ] && LC_ALL=C awk 'NR>1{printf "\n"} {printf "%s",$0}' < "<scratchpad>/cf_api_token_analytics_read.tok" | doppler secrets set CF_API_TOKEN_ANALYTICS_READ_NEXT -p soleur -c prd_terraform --silent > /dev/null`
 - Hold: Operator-authorizes: `doppler secrets delete CF_API_TOKEN_AUDIT -p soleur -c dev_personal --yes > /dev/null` (CTO F20), only after a `bash <B> --stage inventory` run in this sitting printed `SOLEUR_P5_HOLDER project=soleur config=dev_personal key=CF_API_TOKEN_AUDIT value=old`. Rollback (that row proved the deleted value is the old token), with `<src>` = `CF_API_TOKEN_AUDIT_PREV` when that inventory printed `SOLEUR_P5_REFERENCE key=CF_API_TOKEN_AUDIT source=PREV`, else `CF_API_TOKEN_AUDIT`: `set -o pipefail; doppler secrets get <src> -p soleur -c prd_terraform --plain | LC_ALL=C awk 'NR>1{printf "\n"} {printf "%s",$0}' | doppler secrets set CF_API_TOKEN_AUDIT -p soleur -c dev_personal --silent > /dev/null`, then a same-sitting inventory that must print that config's row `value=old`
@@ -513,7 +516,8 @@ which must equal that key's `P5-MINTED` `id8=` and `owner=` (CTO D5, D9); a key 
 - Hold: Operator-authorizes: `doppler secrets delete CF_API_TOKEN_PAGERULES_READ_PREV -p soleur -c prd_terraform --yes > /dev/null`, only after a same-sitting inventory printed `SOLEUR_P5_PREV key=CF_API_TOKEN_PAGERULES_READ state=denied` and that key's `P5-REVOKED` record is posted (section 7)
 - Hold: Operator-authorizes: `doppler secrets delete CF_API_TOKEN_AUDIT_PREV -p soleur -c prd_terraform --yes > /dev/null` (same condition, for that key)
 - Hold: Operator-authorizes: `doppler secrets delete CF_API_TOKEN_ANALYTICS_READ_PREV -p soleur -c prd_terraform --yes > /dev/null` (same condition, for that key)
-- Hold: Operator-authorizes: revoke `CF_API_TOKEN_PURGE_PREV` (`9e4ce00e`) with the migration runbook revoke recipe on prd_terraform `CF_API_TOKEN_PURGE_PREV`, at its Phase 3 step 5 only (after the release redeploy that #12937 blocks and a share revoke answering `200`), then `doppler secrets delete CF_API_TOKEN_PURGE_PREV -p soleur -c prd_terraform --yes > /dev/null` on a `success=false` read-back
+- Hold: Operator-authorizes: revoke `CF_API_TOKEN_PURGE_PREV` (`9e4ce00e`) with the migration runbook revoke recipe on prd_terraform `CF_API_TOKEN_PURGE_PREV`, at its Phase 3 step 5 only (after a share revoke through v0.415.4 or later answered `200` and that is posted on #12931), then `doppler secrets delete CF_API_TOKEN_PURGE_PREV -p soleur -c prd_terraform --yes > /dev/null` on a `success=false` read-back
+- Hold: Operator-authorizes: revoke `CF_API_TOKEN_ORIGIN_CA_PREV` (`34acd675`) with the migration runbook revoke recipe step 3 and the section 9 pins, signed in as the old-account-owner login, only after a same-sitting section 9 census printed `SOLEUR_OCA_CENSUS verdict=ok` with `prev=34acd675:active`; then `doppler secrets delete CF_API_TOKEN_ORIGIN_CA_PREV -p soleur-infra-privileged -c prd --yes > /dev/null`, only after the operator's unedited `OCA-REVOKED id8=34acd675 status=200 success=true` line on #12931 and a same-sitting re-run census that printed `verdict=ok prev=denied`
 
 Not holds (`Agent:`, read-only or GitHub record): every `inventory` and `verify` run, the plan run of each write
 stage, the policy and permission-group reads in the signed-in session, the drift checks, and the #12931 and #12983
@@ -588,15 +592,101 @@ needs one: stop.
 
 ## 8. `CF_API_TOKEN_PURGE_PREV`
 
-Revoke `9e4ce00e` only at migration runbook Phase 3 step 5, after a share revoke answers `200`. Use that runbook's
+**Completed 2026-11-29.** The token was revoked after the production share-revoke proof, the read-back returned
+`success=false`, and `CF_API_TOKEN_PURGE_PREV` was deleted. The remainder of this section is the historical procedure,
+not pending work.
+
+Revoke `9e4ce00e` only at migration runbook Phase 3 step 5, after a share revoke through v0.415.4 or later answers `200`
+and that is posted on #12931. Use that runbook's
 `## Revoke recipe`. Its step 1 inventory is the archived #12931 bootstrap, which covers PURGE. This bootstrap does not
-handle PURGE (CTO F15). The running containers still hold the old purge token until the release redeploy, and #12937
-blocks that redeploy. The hold is the last line of section 6. After it, a PR removes the id from `refuse_ids`.
+handle PURGE (CTO F15). v0.415.1 and later load the new purge token; that stays inferred until the share revoke
+answers `200`. The hold is the PURGE line of section 6. After it, a PR removes the id from `refuse_ids`.
 
 ## 9. Origin CA and R2
 
-- **Origin CA** (`34acd675`): held in `soleur-infra-privileged/prd` as `CF_API_TOKEN_ORIGIN_CA`. Its re-scope to the
-  new zone is migration runbook Phase 3 step 4, owned by #12958 (CTO F7). Nothing here touches it.
+**Completed 2026-11-29.** The token was revoked, `OCA-REVOKED id8=34acd675 status=200 success=true` was posted,
+`CF_API_TOKEN_ORIGIN_CA_PREV` was deleted, and the final census printed `verdict=ok prev=absent origin_ca=433ca7e7:active
+r2=bb4a334a:active`. The procedure below is the historical record, not pending work.
+
+- **Origin CA** (`34acd675`, named `soleur-origin-ca`): superseded on 2026-11-28 by the account-owned `433ca7e7`, which
+  `CF_API_TOKEN_ORIGIN_CA` in `soleur-infra-privileged/prd` now holds. The old value is staged as
+  `CF_API_TOKEN_ORIGIN_CA_PREV`. `p5-revoke.js` does not manage this key. The revoke (CTO ruling 2026-11-29), in one
+  sitting, after section 5 "Before the sitting" (its restart and checks; `mcp__playwright__` only; no snapshot, console
+  or network call). Section 5's committed-body and run-file rules do not apply: step 2's one body is the only permitted
+  `browser_run_code_unsafe` call, and that body may be re-run, under the same go, only after `{atok: false}`, which sent
+  no delete:
+  1. `Agent:` run the census block below. Only `SOLEUR_OCA_CENSUS verdict=ok prev=34acd675:active` continues. Post its
+     rows on #12931: they hold names and 8-character ids only. `denied` at both endpoints is recorded, not a stop.
+  2. `Operator-authorizes:` the section 6 hold: the migration runbook's `## Revoke recipe` step 3 only, with prefix
+     `34acd675`. The list must hold exactly one such token, named `soleur-origin-ca`; otherwise return
+     `{matches: <n>, named: false}` and stop. Refuse any id that starts `bb4a334a` (R2, kept, a user token in the same
+     config) or `433ca7e7`. The recipe's steps 1, 2 and 4 do not apply here: they name project `soleur`, and their
+     inventory cannot see this project. Only on `{status: 200, success: true}`, post at once a #12931 comment whose first
+     line is `OCA-REVOKED id8=34acd675 status=200 success=true`.
+  3. `Agent:` re-run the census. Step 3, the section 6 key delete and any resume require that exact line, unedited, by
+     the operator's login, posted before this census, plus a same-sitting `verdict=ok prev=denied` (a JSON refusal at
+     both endpoints; a 429, a 5xx or no answer is `unreadable`); otherwise stop for a CTO ruling. Then
+     `Operator-authorizes:` delete the key, as that hold spells it.
+  4. `Agent:` re-run the census. Expected: `verdict=ok prev=absent origin_ca=433ca7e7:active r2=bb4a334a:active`.
+     Anything else is a stop: post it. Post the results. `34acd675` stays in `refuse_ids` until a PR after this removes
+     it. `Agent:` comment on #13085 that `433ca7e7` also expires 2027-02-20.
+
+  ```bash
+  ( set -uo pipefail; export LC_ALL=C
+  api=https://api.cloudflare.com/client/v4
+  acct="$api/accounts/66d4f93f7397f196544e9fe84c3557c2/tokens/verify"; user="$api/user/tokens/verify"
+  inner='v="${!1-}"; v="${v%[[:space:]]}"; case "$v" in ""|*[!A-Za-z0-9._-]*) exit 9 ;; esac
+    printf "Authorization: Bearer %s\n" "$v" | curl --disable --noproxy "*" -sS --max-time 30 --max-redirs 0 \
+      --header @- -w "\n%{http_code}" "$2"'
+  ask() { # <project> <config> <key> <url>: <id8>:<status>, denied or unreadable
+    local out code body
+    out="$(doppler run --no-fallback --only-secrets "$3" -p "$1" -c "$2" -- bash -c "$inner" _ "$3" "$4" </dev/null 2>/dev/null)" || { echo unreadable; return; }
+    code="${out##*$'\n'}"; body="${out%$'\n'*}"
+    case "$code" in
+      200) jq -er 'if .success == true and (.result.id|test("^[0-9a-f]{32}$")) and (.result.status|test("^[a-z_]+$")) then "\(.result.id[0:8]):\(.result.status)" else error("no") end' <<<"$body" 2>/dev/null || echo unreadable ;;
+      400|401|403|404) if jq -e '.success == false' >/dev/null 2>&1 <<<"$body"; then echo denied; else echo unreadable; fi ;;
+      *) echo unreadable ;;
+    esac
+  }
+  bad=0 keys=0 seen=" " prev=absent ca=absent r2=absent
+  stop() { bad=1; echo "SOLEUR_OCA_STOP $*"; }
+  cd "$(git rev-parse --show-toplevel)" || exit 1
+  b="$(git ls-files '*feat-one-shot-12931-phase5-token-remint/bootstrap.sh')"; floor=""
+  [ ! -f "$b" ] || floor="$(sed -n 's/^# P5-PROJECT-FLOOR //p' "$b")"
+  inv="$(grep -E '^[a-z0-9_]+$' apps/web-platform/infra/doppler-config-inventory.txt)" || inv=""
+  { [ -n "$floor" ] && [ -n "$inv" ]; } || stop "committed floor unreadable"
+  projects="$(doppler projects --json </dev/null 2>/dev/null | jq -er '.[].name')" || { projects=""; stop "projects unreadable"; }
+  for p in $projects; do
+    configs="$(doppler configs -p "$p" --json </dev/null 2>/dev/null | jq -er '.[].name')" || { stop "configs unreadable $p"; continue; }
+    for c in $configs; do
+      names="$(doppler secrets --only-names --json -p "$p" -c "$c" </dev/null 2>/dev/null | jq -er 'if type == "object" and length > 0 then keys[] else error("no") end')" || { stop "names unreadable $p/$c"; continue; }
+      seen="$seen$p/$c "
+      for k in $(grep -E '^CF_API_TOKEN' <<<"$names"); do
+        keys=$((keys + 1)); at="$p/$c/$k"; u="$(ask "$p" "$c" "$k" "$user")"; a="$(ask "$p" "$c" "$k" "$acct")"
+        echo "SOLEUR_OCA_KEY $at user=$u account=$a"
+        case "$u $a" in *unreadable*) stop "unreadable $at" ;; esac
+        case "$at" in
+          soleur-infra-privileged/prd/CF_API_TOKEN_ORIGIN_CA_PREV) prev="$u"; [ "$a" = denied ] || stop "PREV answers at the account endpoint" ;;
+          *) case "$u $a" in *34acd675*) stop "34acd675 also at $at" ;; esac ;;
+        esac
+        case "$at" in
+          soleur-infra-privileged/prd/CF_API_TOKEN_ORIGIN_CA) ca="$a" ;;
+          soleur-infra-privileged/prd/CF_API_TOKEN_R2) r2="$u" ;;
+        esac
+      done
+    done
+  done
+  for p in $floor; do case "$seen" in *" $p/"*) ;; *) stop "project not listed $p" ;; esac; done
+  case "$seen" in *" soleur-infra-privileged/prd "*) ;; *) stop "config not listed soleur-infra-privileged/prd" ;; esac
+  for c in $inv; do case "$seen" in *" soleur/$c "*) ;; *) stop "config not listed soleur/$c" ;; esac; done
+  [ "$ca" = 433ca7e7:active ] || stop "CF_API_TOKEN_ORIGIN_CA is $ca"
+  [ "$r2" = bb4a334a:active ] || stop "CF_API_TOKEN_R2 is $r2"
+  case "$prev" in 34acd675:active|denied|absent) ;; *) stop "PREV is $prev" ;; esac
+  v=ok; [ "$bad" = 0 ] || v=stop
+  echo "SOLEUR_OCA_CENSUS verdict=$v prev=$prev origin_ca=$ca r2=$r2 configs=$(wc -w <<<"$seen" | tr -d ' ') keys=$keys" )
+  ```
+
+  A copy of the value under another key name is not searched for (CTO F2').
 - **R2** (`bb4a334a`): held in `soleur-infra-privileged/prd` as `CF_API_TOKEN_R2`. It stays: the old account keeps R2
   (ADR-329).
 
@@ -630,6 +720,8 @@ Inputs of that PR:
 All three tokens share the 0a/0b expiry, so rotate 0a/0b first (migration runbook) and read the new expiry from
 `CF_API_TOKEN_PURGE` at whichever verify endpoint answers for its owner; `p5-mint.js` refuses an expiry less than 30
 days away. Reminder: #13085 (rotate before the ~2027-02-20 expiry). The drift-script expiry warning is #13086.
+The Origin CA token `433ca7e7` (section 9) also expires 2027-02-20. Sections 4 to 7 do not cover it: rotating it needs its
+own reviewed procedure.
 
 A rotation mints each key with its current owner. `p5-revoke.js` needs the old and the new token in one list, so an
 owner change in either direction refuses `new-token`: stop, CTO ruling (CTO B).
@@ -638,7 +730,8 @@ owner change in either direction refuses `new-token`: stop, CTO ruling (CTO B).
 
 - Fix forward. Stop at the last verified step, fix in a reviewed PR, re-run.
 - A copy that does not read back equal stops the stage. Later keys stay untouched and `<KEY>_NEXT` is kept.
-- Never revoke without a `SOLEUR_P5_REVOKE_READY` line from the same sitting.
+- Never revoke without a `SOLEUR_P5_REVOKE_READY` line from the same sitting. Exempt: the section 8 act and the section 9
+  `CF_API_TOKEN_ORIGIN_CA_PREV` act, which this bootstrap does not handle and which carry their own gates.
 - A partial swap has no rollback: re-run `swap`, which resumes every partial state unless a staged token is refused;
   that stops the stage for every key (CTO D8; "Refused staged token" below).
 - A completed swap whose new token is bad (for example `verify` `reason=consumer-read`), before the old token is
