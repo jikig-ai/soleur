@@ -400,7 +400,7 @@ None. The deepen pass re-ran the prescribed two-stage open `code-review` issue q
 ### Functional Requirements
 
 - [x] FR-1. `review-scan-gate.sh` invokes ShellCheck at most once per shell input, with a 30-second timeout and 5-second kill grace via `timeout` or `gtimeout`; no single input can prevent receipt emission.
-- [x] FR-2. Every classified shell input is attempted under the per-file timeout with no byte-size prefilter; a timeout, malformed scanner output, missing timeout binary, or unexpected scanner status is classified as unscannable and yields a `refuse` receipt carrying `scanned=` and `unscannable=` plus an evidence row naming the file.
+- [x] FR-2. Every classified shell input is attempted under the per-file timeout with no byte-size prefilter; a timeout, malformed scanner output, missing timeout binary, or unexpected scanner status is classified as unscannable and yields a `refuse` receipt carrying `scanned=` and `unscannable=` plus an evidence row naming the file. (Shipped: a refusal before the shell arm, on a path row or a semgrep failure, prints `scanned=0` with no row for the shell inputs it never attempted; see ADR-324.)
 - [x] FR-3. A shell-involving `ok` receipt carries `scanned=` and `unscannable=`, and is emitted only when every classified shell input completed ShellCheck and `unscannable=0`; completed rc=0/rc=1 results still aggregate findings as `file:line rule-id` rows.
 - [x] FR-4. `tests/scripts/test-argv-bearer-sweep.sh` remains the registered suite entry point and sources exactly ten fragments in original dependency order; fragments share the same `pass`, `fail`, `CASES`, `row`, scratch, shim, and helper state in one shell process.
 - [x] FR-5. The split is mechanically faithful: apart from driver source statements and fragment header comments, extracted fragment content matches the pre-split contiguous ranges; no assertion body is rewritten intentionally.
@@ -421,7 +421,7 @@ None. The deepen pass re-ran the prescribed two-stage open `code-review` issue q
 
 - [ ] New scan-gate tests were written and observed RED before implementation.
 - [ ] New structure-suite tests were written and observed RED before the split. (Superseded: no separate structure suite shipped; the driver's doctored-input controls replace it.)
-- [x] Focused suites green: scan-gate contract, argv-bearer structure, argv-bearer conversion battery.
+- [x] Focused suites green: scan-gate contract, argv-bearer structure, argv-bearer conversion battery. (Shipped: the structure check is one row inside the conversion battery.)
 - [x] ShellCheck completion evidence is recorded for driver plus all ten fragments.
 - [ ] `markdownlint`/relevant shell lints on edited docs/scripts as prescribed by `work`.
 

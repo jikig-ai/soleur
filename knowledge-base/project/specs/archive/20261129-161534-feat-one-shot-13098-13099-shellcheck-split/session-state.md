@@ -1,7 +1,7 @@
 # Session State
 
 ## Plan Phase
-- Plan file: /data/git-repositories/jikig-ai/soleur/.worktrees/feat-one-shot-13098-13099-shellcheck-split/knowledge-base/project/plans/2026-11-27-fix-shellcheck-timeout-argv-sweep-split-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261129-161534-2026-11-27-fix-shellcheck-timeout-argv-sweep-split-plan.md
 - Status: complete
 - cto_spawns=1
 
@@ -26,7 +26,7 @@ None blocking. During review-fix validation an attempted source-override executi
 
 ## Review ledger (2026-11-29)
 
-- Panel at 8707325f29 (tier none, 9 seats): git-history, pattern-recognition, architecture, security, code-quality, agent-native, test-design, code-simplicity, structural-enumeration. Three P1 (two red guards and the kb-consumers baseline; parse stop certified as scanned); all fixed.
-- Fix round at ff7919bc08 (10 seats; data-integrity stalled and was respawned), verifier at 4803365e62 and again on the last fix commit: no unresolved P1 or P2.
+- Panel at 8707325f29 (pre-rebase; 6ef468a4ec in this history) (tier none, 9 seats): git-history, pattern-recognition, architecture, security, code-quality, agent-native, test-design, code-simplicity, structural-enumeration. Four P1 (two red guards, the kb-consumers baseline, and a parse stop certified as scanned); all fixed.
+- Fix round at ff7919bc08 (pre-rebase; 4dca7de104 in this history) (10 seats; data-integrity stalled and was respawned), verifier at 4803365e62 and again on the last fix commit: no unresolved P1 or P2.
 - Scan at 4803365e62: `SOLEUR_REVIEW_SCAN_GATE ok engine=mixed files=25 rules=491 findings=771 scanned=23 unscannable=0`.
 - #13006 interaction: its content after the split needs tier-a rows in fragment 01 that hold no `@allow`; whichever lands second de-shapes the `doppler run --preserve-env` literal there or adds the reservation.

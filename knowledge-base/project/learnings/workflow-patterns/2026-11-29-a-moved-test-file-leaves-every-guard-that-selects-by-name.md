@@ -11,7 +11,7 @@ tags: [file-split, whole-tree-guard, draft-light-ci, review-scan-gate]
 ## Problem
 
 PR #13101 cut `tests/scripts/test-argv-bearer-sweep.sh` into a driver and ten sourced fragments. The bytes were
-conserved, the suite was green at the same rows, and the PR's own list of suites was green. Three registered suites
+conserved, the suite was green at the same 832 rows plus one new structure row, and the PR's own list of suites was green. Three registered suites
 were red all the same: `.claude/hooks/grep-q-pipe-guard.test.sh` (393 triples against a pin of 433),
 `scripts/lint-shell-trace-credential-refusal.test.sh` (a `:!tests/scripts/test-*` exclusion no longer matched the
 bodies) and `scripts/test-affected-kb-consumers.test.sh` (three baseline rows went one hop too far). Five more guards
