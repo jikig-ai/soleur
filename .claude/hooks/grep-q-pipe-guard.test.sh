@@ -2046,10 +2046,16 @@ eqv_sh="$(_eqv "$EQV_SH")"
 # the port drifting, and only a person who runs it will see one.
 PJ_DRAIN_WINDOW=4
 PJ_ALL="$(git ls-files)"
-PJ_TRIPLES=421   # recomputed (+3 at #13084: the #12931 Phase 5 token bootstrap suite stubs doppler and gh and names three producers only by basename or as its sourced library, two text-only exempt rows) (was 418; +2 at #13076: cf-token-scope.test.sh's M5h reads the archived #12931 bootstrap.sh as text to replay the swap-0b wrapper's filter, and that basename also matches two non-test bootstrap.sh producers of its doppler pair, one text-only exempt row) (was 416; +4 at #13019: the #12931 runbook suite gained curl and doppler stand-ins for its restore-block rows and names four producers only as text, two text-only exempt rows) (was 412; +4 at #13019: the #12931 job suite gained a grep shim for one count-failure row and names four workflows only as gated-workflow text, one deliberate-fault exempt row) (was 408; +1 at the #12932 merge of #12971: infra/rundevoo-run/bootstrap.sh also matches the #12931 bootstrap suite's doppler pair by basename, already exempt as text-only) (was 407; +11 at #12971: infra/rundevoo-run/bootstrap.sh became a producer of seven already-listed doppler pairs and four already-listed jq pairs — the operator-lint suites enumerate it as census text, never execute it under a stub; every fed pair's exempt row already covers it) (was 396; +1 at #12932: the bootstrap suite gained a gh stand-in for its run-in-flight rows, paired by name with operator-script.sh's gh secret set pipe it never calls, one text-only exempt row) (was 395; +4 at #12932: the #12931 cf-account-migration suites define curl and doppler stand-ins and name three producer files only as text (gated-workflow list entries, a workflow_ref argument, a basename-only bootstrap.sh match), four text-only exempt rows) (was 391; +2 at #12910: ci-deploy.test.sh gained a third docker stub definition (the sticky-check stub, drains --password-stdin) and ci-deploy.sh's jq program names the builtin last, which the derivation pairs with inngest-link-resolver.test.sh's last() stub, one not-a-command row) (was 389; +1 at #12866: bastion.test.sh stubs nft for its egress-script rows and that stub drains stdin (cat), one drains row) (was 388; +1 at #12876: inngest-bootstrap.sh became a producer of the bearer-sweep suite's jq pair, already exempt as a pass-through shim on every path) (was 387; +41 at #12809: the changed-path readers suite stubs grep and tr for deliberate-fault rows against its path-list helper, 41 new (test, verb, producer) triples whose producers it names only as census text, two deliberate-fault exempt rows; +1 at #12008: kernel-currency.test.sh names apply-web-platform-infra.yml as source text, one text-only exempt row) (was 345; +1 at #12494: the changed-path readers suite stubs git for its step-exec rows and names the overlap preflight script only as a PINNED_Z text pin, one text-only exempt row; +18 at #12561: the parity suite's Test 11 stubs base64, grep, sha256sum and tr and names 18 producer files, four new pairs, all exempt) (was 326; -2 at #9729: the retired preactivation suite's two sed-pipe triples leave with the deleted file) (was 328; (-1 at #12480: the retired ci-draft-light-soak-9728 suite's tr shim triple leaves with the deleted file, undoing its half of the +2 at #12332; the ci-push-dedupe-soak-9512 half stays) (+1 at #12007: host-state.test.sh names the feeder as source text, one text-only exempt row; +2 at #12332: ci.yml gained a pipe into the CR/NUL translator, one new producer file for each of the two soak suites; the 9728 pair gets an exempt row mirroring the 9512 one)
+# +8 at #12931: the deploy-token mint, ingress-verify, tunnel-zone-drift and bearer-sweep producer triples are classified by the five rows below (four draining stubs and one text-only bearer-sweep exemption).
+PJ_TRIPLES=433   # recomputed (+1 at #12879: the bastion replace wiring suite stubs openssl as a refusal and names one producer only by its action.yml basename, one text-only exempt row; +3 at #13137: the Phase 5 token bootstrap suite also shims jq, three producers, one pass-through row) (was 429) (+8 at #12931: the deploy-token mint, ingress-verify, tunnel-zone-drift and bearer-sweep producer triples are classified by the five rows below; +3 at #13084: the #12931 Phase 5 token bootstrap suite stubs doppler and gh and names three producers only by basename or as its sourced library, two text-only exempt rows) (was 418; +2 at #13076: cf-token-scope.test.sh's M5h reads the archived #12931 bootstrap.sh as text to replay the swap-0b wrapper's filter, and that basename also matches two non-test bootstrap.sh producers of its doppler pair, one text-only exempt row) (was 416; +4 at #13019: the #12931 runbook suite gained curl and doppler stand-ins for its restore-block rows and names four producers only as text, two text-only exempt rows) (was 412; +4 at #13019: the #12931 job suite gained a grep shim for one count-failure row and names four workflows only as gated-workflow text, one deliberate-fault exempt row) (was 408; +1 at the #12932 merge of #12971: infra/rundevoo-run/bootstrap.sh also matches the #12931 bootstrap suite's doppler pair by basename, already exempt as text-only) (was 407; +11 at #12971: infra/rundevoo-run/bootstrap.sh became a producer of seven already-listed doppler pairs and four already-listed jq pairs — the operator-lint suites enumerate it as census text, never execute it under a stub; every fed pair's exempt row already covers it) (was 396; +1 at #12932: the bootstrap suite gained a gh stand-in for its run-in-flight rows, paired by name with operator-script.sh's gh secret set pipe it never calls, one text-only exempt row) (was 395; +4 at #12932: the #12931 cf-account-migration suites define curl and doppler stand-ins and name three producer files only as text (gated-workflow list entries, a workflow_ref argument, a basename-only bootstrap.sh match), four text-only exempt rows) (was 391; +2 at #12910: ci-deploy.test.sh gained a third docker stub definition (the sticky-check stub, drains --password-stdin) and ci-deploy.sh's jq program names the builtin last, which the derivation pairs with inngest-link-resolver.test.sh's last() stub, one not-a-command row) (was 389; +1 at #12866: bastion.test.sh stubs nft for its egress-script rows and that stub drains stdin (cat), one drains row) (was 388; +1 at #12876: inngest-bootstrap.sh became a producer of the bearer-sweep suite's jq pair, already exempt as a pass-through shim on every path) (was 387; +41 at #12809: the changed-path readers suite stubs grep and tr for deliberate-fault rows against its path-list helper, 41 new (test, verb, producer) triples whose producers it names only as census text, two deliberate-fault exempt rows; +1 at #12008: kernel-currency.test.sh names apply-web-platform-infra.yml as source text, one text-only exempt row) (was 345; +1 at #12494: the changed-path readers suite stubs git for its step-exec rows and names the overlap preflight script only as a PINNED_Z text pin, one text-only exempt row; +18 at #12561: the parity suite's Test 11 stubs base64, grep, sha256sum and tr and names 18 producer files, four new pairs, all exempt) (was 326; -2 at #9729: the retired preactivation suite's two sed-pipe triples leave with the deleted file) (was 328; (-1 at #12480: the retired ci-draft-light-soak-9728 suite's tr shim triple leaves with the deleted file, undoing its half of the +2 at #12332; the ci-push-dedupe-soak-9512 half stays) (+1 at #12007: host-state.test.sh names the feeder as source text, one text-only exempt row; +2 at #12332: ci.yml gained a pipe into the CR/NUL translator, one new producer file for each of the two soak suites; the 9728 pair gets an exempt row mirroring the 9512 one)
 PJ_VOCAB=' not-a-command text-only unverified helper-built-stub variable-named-verb pass-through deliberate-fault arm-drain fenced '
 PJ_FENCED_RE='^fenced[[:space:]]+#[0-9]+[[:space:]]+[^[:space:]]'   # the one word that carries a tracker link (pj_judge)
 PRODUCER_JOIN=(
+  'apps/web-platform/infra/cf-access-deploy-token-mint.test.sh | doppler | drains | 1 | secrets set'
+  'apps/web-platform/infra/cf-access-deploy-token-mint.test.sh | gh | drains | 1 | secret set'
+  'apps/web-platform/infra/verify-tunnel-ingress-origin-infradir.test.sh | curl | drains | 1 | *'
+  'plugins/soleur/test/terraform-drift-tunnel-zone-authority.test.sh | curl | drains | 1 | --config -'
+  'tests/scripts/test-argv-bearer-sweep.sh | gh | exempt | text-only the suite reads cf-access-deploy-token-mint.sh as census/replay text and replays only its extracted bc_curl statements; it never executes the producer script under the fail-closed gh shim, so no piped gh call reaches it'
   'apps/web-platform/infra/cf-account-migrate-job.test.sh | curl | exempt | text-only the derived producer (the scheduled drift workflow) is named only as a gated-workflow list entry the suite greps for; the job script pipes nothing into curl'
   'plugins/soleur/test/cf-token-scope.test.sh | doppler | exempt | text-only the derived producers match only by the bootstrap.sh basename; M5h reads the archived #12931 bootstrap.sh with sed to extract the wrapper filter and never runs any bootstrap.sh under the doppler stub'
   'tests/scripts/test-cf-account-migration-runbook.sh | curl | exempt | text-only the derived producer (the scheduled drift workflow) is named only in a grep needle over the runbook; the suite runs only blocks extracted from the runbook, whose curl reads its config from a process substitution'
@@ -2060,6 +2066,7 @@ PRODUCER_JOIN=(
   'plugins/soleur/test/changed-path-readers.test.sh | git | exempt | text-only the suite stubs git only for the workflow step-exec rows and names the overlap preflight script only as a PINNED_Z text pin (its -z reader line); the preflight script is never run under the stub, so no piped call reaches it'
   'plugins/soleur/test/changed-path-readers.test.sh | grep | exempt | deliberate-fault never reads: the shim-grep1 grep exits 1 as its first statement and is put on PATH only for one --match run of the path-list helper over a >64 KiB list (the row asserts the failed writer is unknown, rc 2, never none-match 42); every named producer file is read as text by the census, never executed under the shim'
   'plugins/soleur/test/changed-path-readers.test.sh | tr | exempt | deliberate-fault some-arms: shim-tr-all exits 1, shim-tr-conv fails every call but `tr -dc`, shim-tr-count fails only `tr -dc`; each is put on PATH only for runs of the path-list helper (the rows assert a failed read of the list is rc 2, never 42); every named producer file is read as text by the census, never executed under a shim'
+  'tests/scripts/test-bastion-host-replace-workflow.sh | openssl | exempt | text-only the derived producer (the mint-infra-app-token action) matches only by the action.yml basename; the suite parses the actions the route uses as YAML and runs only run blocks of the bastion-host-replace workflow, none of which calls openssl; its openssl stub is a refusal that logs and exits 64'
   'plugins/soleur/skills/cve-exposure/test/host-state.test.sh | curl | exempt | text-only the suite stubs curl for the helper upstream download and names deadman-heartbeat-feeder.sh only to grep-pin its predicates and messages as source text; the feeder is never run, so no piped call reaches the stub'
   'plugins/soleur/skills/launch-check/test/identity.test.sh | lc_credential_paths | exempt | pass-through the suite sources the real lc_credential_paths from safe-walk.sh and runs it unstubbed; the git ls-files pipe in checks.sh feeds the real function, which reads its whole stdin'
   'plugins/soleur/skills/launch-check/test/issues-common.sh | awk | exempt | pass-through the awk shim (defined in the shared setup, used by both issues suites) execs the real awk for every call except the one whose argv holds AWK_DIE, which exits 2 before reading stdin (a deliberate death of the validator); every other piped call reaches the real awk unstubbed'
@@ -2243,7 +2250,7 @@ PRODUCER_JOIN=(
   'scripts/watch-registration-narrowing-9564.test.sh | gh | exempt | arm-drain the issue comment arm reads stdin in both branches before exit; keyed on the subcommand'
   'scripts/watch-shard-balance-11564.test.sh | gh | drains | 1 | --body-file -'
   'tests/hooks/test_incidents.sh | jq | exempt | text-only reach probe: suite ran green and no piped call reached the stub (1 non-test producers) (reach T1; t1:rc0/1s; hits 0)'
-  'tests/scripts/test-argv-bearer-sweep.sh | curl | exempt | arm-drain some-arms: 6 shims; 1523/3279 drain `cat > $D/$n.stdin` on `--config -` after the arg parse; 126/2484/3713 exit 99 on an unmodelled flag before any read; 3793 execs the real curl (reach T1; t1:rc124/301s; hits 455 (stdin-flag))'
+  'tests/scripts/test-argv-bearer-sweep.sh | curl | exempt | arm-drain some-arms: 7 shims in the driver and its fragments; three drain on `--config -` after the arg parse, three `exit 99` on an unmodelled flag before any read, one execs the real curl (reach T1; t1:rc124/301s; hits 455 (stdin-flag))'
   'tests/scripts/test-argv-bearer-sweep.sh | docker | drains | 1 | *'
   'tests/scripts/test-argv-bearer-sweep.sh | doppler | exempt | unverified reach probe: suite did not finish green here (cap or host), no matching piped call seen (3 non-test producers) (reach T1; t1:rc124/301s; hits 0 (stdin-flag))'
   'tests/scripts/test-argv-bearer-sweep.sh | fatal | exempt | not-a-command a word in a case-pattern alternation (cloud-init-registry:1759), prose (reach T1; t1:rc124/301s; hits 0)'
@@ -2253,6 +2260,7 @@ PRODUCER_JOIN=(
   'tests/scripts/test-cf-account-migration-bootstrap.sh | gh | exempt | text-only the derived producer (the gh secret set pipe in plugins/soleur/scripts/lib/operator-script.sh) is never called by the #12931 bootstrap, which runs only gh run list; the stand-in answers only that argv and exits 64 on any other'
   'tests/scripts/test-cf-account-migration-bootstrap.sh | doppler | exempt | text-only the derived producers (the cla-evidence and rundevoo-run host bootstraps) match by basename only; the suite runs the #12931 spec bootstrap, whose two piped secrets set calls reach the set arm of that stand-in, which drains stdin with cat'
   'tests/scripts/test-cf-old-login-token-remint-bootstrap.sh | gh | exempt | text-only the derived producer (the gh secret set pipe in plugins/soleur/scripts/lib/operator-script.sh) is never called: the Phase 5 token bootstrap runs no gh command, and the stand-in records any call and exits 64'
+  'tests/scripts/test-cf-old-login-token-remint-bootstrap.sh | jq | exempt | pass-through the shim answers only the no-input audit-window call (argv holds todate) and execs the real jq for every other call, so a piped call is read by the real jq'
   'tests/scripts/test-cf-old-login-token-remint-bootstrap.sh | doppler | exempt | text-only the derived producers (the cla-evidence and rundevoo-run host bootstraps) match by basename only; the suite runs the archived #12931 Phase 5 bootstrap, whose one piped secrets set call site always passes --silent and so reaches the set arm of that stand-in that drains stdin with cat'
   'tests/scripts/test-destroy-guard-counter-web-platform.sh | doppler | exempt | text-only reach probe: suite ran green and no piped call reached the stub (1 non-test producers) (reach T1; t1:rc0/41s; hits 0 (stdin-flag))'
   'tests/scripts/test-git-data-birth-readiness-gate.sh | curl | exempt | unverified reach probe: suite did not finish green here (cap or host), no matching piped call seen (2 non-test producers) (reach T1; t1:rc124/300s; hits 0 (stdin-flag))'
@@ -2307,6 +2315,8 @@ BEGIN {
   nw = split("timeout env command nice stdbuf exec builtin", wl, " "); for (i = 1; i <= nw; i++) WRAP[wl[i]] = 1
   JOINCAP = 50   # a logical line joins at most this many further lines...
   JOINBYTES = 8192   # ...and stops growing once it is this long: the first JOINBYTES bytes and what is joined after them (the text joined since the last squeeze, up to JOINBYTES, then only the newest line) are read, the text between is not (squeeze)
+  # #13099: one suite split over sourced fragments. A fragment is not an owner of its own: its tokens, stubs, sourced names and pipefail token are the tokens of the driver that sources it
+  FRAGRE = "^tests/scripts/argv-bearer-sweep/[^/]*\\.sh$"; FRAGOWN = "tests/scripts/test-argv-bearer-sweep.sh"
   UNWRAPCAP = 200   # the characters after a bar that unwrap reads: a wrapper chain longer than this names no verb
 }
 function base(p) { sub(/^.*\//, "", p); return p }
@@ -2391,7 +2401,7 @@ function loopwords(k,   i, nw2, wa, w) {   # every bare lowercase word of the li
   nw2 = split(lw[k], wa, /[ \t]+/)
   for (i = 1; i <= nw2; i++) {
     w = wa[i]; sub(STRIPL, "", w); sub(STRIPR, "", w)
-    if (w ~ /^[a-z][a-z0-9_.-]*$/) hs[file, w] = 1
+    if (w ~ /^[a-z][a-z0-9_.-]*$/) hs[own, w] = 1
   }
 }
 function loopchk(line,   k) {
@@ -2449,7 +2459,7 @@ function libpf(b,   i) {
 }
 function fin(   i, k) {
   if (file == "") return
-  fpf[file] = pf
+  if (pf || !(own in fpf)) fpf[own] = pf   # a fragment can give its driver the token, never take it away
   if (isnt) for (i = 1; i <= nc; i++) if (cobs[i]) {
     k = file SUBSEP cw[i]
     if (!(k in sit)) { sit[k] = 1; nsw[file]++; sw[file, nsw[file]] = cw[i] }
@@ -2467,13 +2477,13 @@ function stubbed(t, w,   r, b, c) {
 }
 NR == FNR { b = base($0); bc[b]++; bp[b] = $0; next }
 FNR == 1 {
-  flush(); fin(); file = FILENAME
+  flush(); fin(); file = FILENAME; own = (file ~ FRAGRE) ? FRAGOWN : file
   isnt = (file ~ NTEXT && file !~ TESTISH)
   iss = (file ~ /\.sh$/)
   ist = (iss && file ~ TESTSHAPE && file !~ /^knowledge-base\// && file !~ /\/fixtures\//)
   isy = (file ~ /\.(yml|yaml)$/)
   pf = 0; nc = 0; nlp = 0; lact = 0
-  if (ist) tl[++nt] = file
+  if (ist && own == file) tl[++nt] = file
 }
 {
   # a line with none of these can change nothing in the site scan, so only these (and the continuation of a joined line) reach it
@@ -2485,13 +2495,13 @@ FNR == 1 {
   if (index(l, "::")) sub(/::(error|warning|notice)::.*$/, "", l)   # physical lines: the pipefail token of a test file (the sourcer of a library may be one), and the stubs below
   if (!isnt && index(l, "pipefail")) pf = 1
   if (iss && index(l, "()")) {
-    if (l ~ FNRE) { m = l; sub(/^[ \t]*(function[ \t]+)?/, "", m); sub(/[ \t]*\(\).*$/, "", m); addfp(file, m) }
+    if (l ~ FNRE) { m = l; sub(/^[ \t]*(function[ \t]+)?/, "", m); sub(/[ \t]*\(\).*$/, "", m); addfp(own, m) }
   }
   if (iss && index(l, ">") && (index(l, "cat") || index(l, "printf"))) {
     s = l
     while (match(s, PATHRE)) {
       m = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
-      sub(/["; \t]+$/, "", m); sub(/^.*\//, "", m); addfp(file, m)   # the name, without the quote, the semicolon or the blank that ended the match (R7: a stub file written to a jq path and followed by a semicolon was recorded as jq with the quote and the semicolon kept)
+      sub(/["; \t]+$/, "", m); sub(/^.*\//, "", m); addfp(own, m)   # the name, without the quote, the semicolon or the blank that ended the match (R7: a stub file written to a jq path and followed by a semicolon was recorded as jq with the quote and the semicolon kept)
     }
   }
   if (ist && c == "f" && match(l, FORRE)) {   # R5b: remember the loop; its next lines are read by loopchk
@@ -2511,14 +2521,14 @@ FNR == 1 {
       s = l
       while (match(s, TOKRE)) {
         m = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
-        sub(/[^A-Za-z0-9_.-]$/, "", m); tok[file, m] = 1
+        sub(/[^A-Za-z0-9_.-]$/, "", m); tok[own, m] = 1
       }
     }
     if (index(l, "stub")) {
       s = l
       while (match(s, HELPRE)) {
         m = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
-        sub(/^(make_stub|write_stub|stub_cmd|mkstub|stub)[ \t]+"?/, "", m); hs[file, m] = 1
+        sub(/^(make_stub|write_stub|stub_cmd|mkstub|stub)[ \t]+"?/, "", m); hs[own, m] = 1
       }
       if (match(l, HELPCALL)) {   # R5a: the verb is not always the first argument (mkstub DIR VERB)
         m = substr(l, RSTART, RLENGTH)
@@ -2527,15 +2537,15 @@ FNR == 1 {
         for (k = 1; k <= na; k++) {
           w = ag[k]
           if (w ~ /^"[a-z][a-z0-9_.-]*"$/) w = substr(w, 2, length(w) - 2)
-          if (w ~ /^[a-z][a-z0-9_.-]*$/) hs[file, w] = 1
+          if (w ~ /^[a-z][a-z0-9_.-]*$/) hs[own, w] = 1
         }
       }
     }
   }
   if ((c == "." || c == "s") && l ~ /^[ \t]*(\.|source)[ \t]/ && match(l, SRCRE)) {
     m = substr(l, RSTART, RLENGTH); sub(/^[ \t]*(\.|source)[ \t]+"?/, "", m); sub(/"$/, "", m); m = base(m)
-    nsb[m]++; sb[m, nsb[m]] = file
-    if (ist) { nref[file]++; ref[file, nref[file]] = m }
+    nsb[m]++; sb[m, nsb[m]] = own
+    if (ist) { nref[own]++; ref[own, nref[own]] = m }
   }
 }
 END {
@@ -3070,6 +3080,19 @@ pj_expect ctl-n n:ctlverb $'\nfxa.test.sh\tctlverb\tfxprod.sh\n'; pj_ex_b="$pj_d
 pj_dfail="$pj_ex_save"; pj_dy=$pj_ex_dy; pj_dn=$pj_ex_dn; pj_ey=$pj_ex_ey; pj_en=$pj_ex_en
 [[ "$pj_ex_a" == '[ctl-y must derive ctlverb]' && "$pj_ex_b" == '[ctl-n must NOT derive ctlverb]' ]] \
   || { printf '%s\n' "FAIL: derivation-fixtures control: an expectation that must fail recorded [${pj_ex_a:-nothing}] for a must-derive on output without the pair and [${pj_ex_b:-nothing}] for a must-NOT-derive on output with it — every case would pass vacuously on that side"; exit 1; }
+# #13099, the fragment alias, over a tree of its own (the cases above are flat): the driver names no producer and stubs nothing, fragment 01 names and sources it, fragment 02 stubs the verb and carries the only pipefail
+# token; the pair must derive once, under the driver, and no fragment may be an owner. The same two files one directory over must derive nothing (the alias is that directory, not any sourced file).
+mkdir -p "$probe/pjfrag/tests/scripts/argv-bearer-sweep" "$probe/pjfrag/tests/scripts/other-sweep"
+printf 'printf x | curl -K -\n' > "$probe/pjfrag/fxprod.sh"
+printf 'source tests/scripts/argv-bearer-sweep/01-a.sh\nsource tests/scripts/argv-bearer-sweep/02-b.sh\n' > "$probe/pjfrag/tests/scripts/test-argv-bearer-sweep.sh"
+for _d in argv-bearer-sweep other-sweep; do
+  printf '. fxprod.sh\n' > "$probe/pjfrag/tests/scripts/$_d/01-a.sh"; printf 'set -o pipefail\ncurl() { :; }\n' > "$probe/pjfrag/tests/scripts/$_d/02-b.sh"
+done
+pj_frag() { ( cd "$probe/pjfrag" && printf '%s\n' "$@" > ../pjfrag.lst && pj_derive ../pjfrag.lst "$@" ); }
+pj_frag_on="$(pj_frag fxprod.sh tests/scripts/test-argv-bearer-sweep.sh tests/scripts/argv-bearer-sweep/01-a.sh tests/scripts/argv-bearer-sweep/02-b.sh)"
+pj_frag_off="$(pj_frag fxprod.sh tests/scripts/test-argv-bearer-sweep.sh tests/scripts/other-sweep/01-a.sh tests/scripts/other-sweep/02-b.sh)"
+[[ "$pj_frag_on" == $'tests/scripts/test-argv-bearer-sweep.sh\tcurl\tfxprod.sh' && -z "$pj_frag_off" ]] \
+  || sweep_probe_fail+=("derivation-fragment-alias: the split suite derived [${pj_frag_on:-nothing}] (want the one driver-owned curl triple) and a directory outside the alias derived [${pj_frag_off:-nothing}] (want nothing)")
 [[ -z "$pj_dfail" ]] \
   || sweep_probe_fail+=("derivation-fixtures: ${#PJ_CASES[@]} cases through pj_derive; failed: $pj_dfail")
 # GUARD 3, the row checks and the triple pin driven with fixtures that must make each verdict print (a verdict neutered to a no-op, or a loop
@@ -3457,7 +3480,7 @@ ps_priv=no; [[ "$ps_lin" == *PATTERN* ]] && ps_priv=yes
 # of checks (the pin's own line included); comment lines are excluded, so rewording a comment can neither hide a deletion nor trip the pin,
 # and the append is counted only where an `||` or `&&` operator immediately precedes it, so a bare tail with no operator cannot stand in for
 # a deleted check (a decoy that fabricates a whole `|| sweep_probe_fail+=(` line is an edit of the probe itself, which review reads).
-SWEEP_PROBE_CHECKS=81
+SWEEP_PROBE_CHECKS=82
 probe_checks=$(grep -cE '(\|\||&&)[[:space:]]+sweep_probe_fail\+=\(' <<<"$_code" || true)
 [[ "$probe_checks" == "$SWEEP_PROBE_CHECKS" ]] \
   || sweep_probe_fail+=("probe-count: this probe carries ${probe_checks:-<err>} checks, pinned at $SWEEP_PROBE_CHECKS — a deleted check cannot fail, so restore it or, if you ADDED one, raise SWEEP_PROBE_CHECKS")

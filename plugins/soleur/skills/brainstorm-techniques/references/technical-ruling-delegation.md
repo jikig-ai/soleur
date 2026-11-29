@@ -102,6 +102,9 @@ Write `Ruled by CTO agent, <date>: <decision> - <rationale>.` (CLO for legal) in
 `Dissent: <line>` when the agent returned one. A ruling or dissent that names user-data loss, an irreversible act,
 money or legal exposure adds an operator row that names the ACTION and cites the technical row's item id.
 
+The Ruling of a row about an unfixed security exposure in a public repository is only
+`Ruled by CTO agent, <date>: recorded privately as <GHSA id>`, from its first commit.
+
 ## 5. Override clause
 
 A brief or an operator message that says "surface it / do not decide it", "ask the operator", "ask the operator once,

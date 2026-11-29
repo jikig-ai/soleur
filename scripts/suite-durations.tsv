@@ -2,7 +2,7 @@
 # group=light
 # generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
 # default-weight-ms=1539
-# generated-at=2026-11-28T15:41:31Z
+# generated-at=2026-11-29T00:54:23Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=d8179c4f4c389f9b127336b4cfec95e3c6ae7c68bd15595190cb508650edfd52
 .claude/hooks/agent-token-tee.test.sh	6648	measured
@@ -338,6 +338,7 @@ plugins/soleur/test/technical-ruling-gate.test.sh	43719	measured
 plugins/soleur/test/technical-ruling-owner-list.test.sh	3974	measured
 plugins/soleur/test/terraform-drift-sentry-leg.test.sh	684	measured
 plugins/soleur/test/terraform-drift-step-order.test.sh	65	measured
+plugins/soleur/test/terraform-drift-tunnel-zone-authority.test.sh	1539	floor
 plugins/soleur/test/test-pyramid-fixtures.test.sh	142	measured
 plugins/soleur/test/ticket-triage-clauses.test.sh	22	measured
 plugins/soleur/test/token-drift-workflow-causes.test.sh	20626	measured
@@ -363,6 +364,7 @@ plugins/soleur/test/worktree-manager-porcelain-sigpipe.test.sh	1066	measured
 plugins/soleur/test/worktree-manager-safe-branch-sanitization.test.sh	2461	measured
 plugins/soleur/test/worktree-manager-sandbox-tmp-sweep.test.sh	93	measured
 plugins/soleur/test/worktree-manager-stale-lock-diag.test.sh	1496	measured
+plugins/soleur/test/zot-bridge-marker-emission.test.sh	1539	floor
 plugins/soleur/test/zot-http-deadlines-required.test.sh	174	measured
 plugins/soleur/test/zot-image-mirror-publish.test.sh	290	measured
 scripts/actions-queue-health	2593	measured
@@ -400,6 +402,7 @@ scripts/check-web-host-escrow-config	182668	measured
 scripts/ci-demand-census	19764	measured
 scripts/ci-deploy-sentry-post-fail-6475	129	measured
 scripts/ci-draft-light	111420	measured
+scripts/ci-kb-archive-gate	1539	floor
 scripts/ci-leg-balance-9232	4479	measured
 scripts/ci-oracle-lane	28977	measured
 scripts/ci-oracle-review	806	measured
@@ -577,6 +580,7 @@ scripts/lint-workflow-local-action-checkout-live	4273	measured
 scripts/lint-workflow-run-body-syntax	4560	measured
 scripts/lint-workflow-step-env-refs	3858	measured
 scripts/lint-workflow-step-env-refs-live	2975	measured
+scripts/machinery-drain-actor-gate-13122	1539	floor
 scripts/marketplace-drift-check	1672	measured
 scripts/marketplace-manifest-validate	825	measured
 scripts/md-to-mrkdwn	142	measured
@@ -680,6 +684,8 @@ tests/scripts/audit-bot-codeql-coverage	816	measured
 tests/scripts/audit-ruleset-bypass	4049	measured
 tests/scripts/bastion-boot-verify	1530	measured
 tests/scripts/bastion-host-birth-gate	5196	measured
+tests/scripts/bastion-host-replace-gate	27000	estimate
+tests/scripts/bastion-host-replace-workflow	234924	estimate
 tests/scripts/betterstack-absence-classifier	54	measured
 tests/scripts/betterstack-ingest-probe	89	measured
 tests/scripts/betterstack-query-archive	135	measured

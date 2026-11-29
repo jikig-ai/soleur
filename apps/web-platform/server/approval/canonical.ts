@@ -27,12 +27,19 @@
  * (not anonymous) while the secret exists. An unset or empty pepper FAILS CLOSED (`key_unavailable`): there is never
  * a fallback to an unkeyed hash. The pepper must be stable for the life of a live row (at most 48 h); a rotation makes
  * live approvals fail closed as `hash_mismatch` ("needs a new approval").
+ *
+ * The credential broker's vend name (#11637) is not a tool call: `canonicalizeAction` and `handlerArgsKey` refuse it, and
+ * its action is built only by `canonicalizeVendAction` (strict per-kind schemas, below), and hashed only in that shape. It
+ * has no tool schema, so its caps and shapes live here; they refuse, never truncate. Hash outputs of the eight tool-call
+ * names are unchanged.
  */
 
 import { createHmac, hkdfSync } from "node:crypto";
 import { z } from "zod/v4";
 import { isUuid } from "@/lib/is-uuid";
-import { APPROVAL_REQUIRED_TOOLS, type ApprovalToolName, isApprovalRequiredTool } from "./tools";
+// The one sanctioned import of the credential broker from server/approval/ (#11637): the import-free inject-host tuple.
+import { isGithubInjectHost } from "@/server/credential-broker/inject-hosts";
+import { CREDENTIAL_VEND_TOOL, type ApprovalToolName, isToolCallApprovalTool } from "./tools";
 
 export const CANONICAL_VERSION = 1 as const;
 
@@ -42,6 +49,19 @@ export interface CanonicalAction {
   v: typeof CANONICAL_VERSION;
   tool: ApprovalToolName;
   fields: { [k: string]: CanonicalValue };
+}
+
+/** The two vend kinds that have a canonical schema (#11637). graphql and reads are refused upstream and have none. */
+export type VendKind = "git-push" | "rest";
+
+/**
+ * The credential broker's vend action (#11637, CLO B-5): built ONLY by `canonicalizeVendAction`. Never rendered as a card in
+ * PR-1 and never produced by the tool-call entry points.
+ */
+export interface VendCanonicalAction {
+  v: typeof CANONICAL_VERSION;
+  tool: typeof CREDENTIAL_VEND_TOOL;
+  fields: { kind: VendKind; [k: string]: CanonicalValue };
 }
 
 export type ApprovalCanonicalCode =
@@ -193,7 +213,8 @@ function dropUndefined(o: Record<string, unknown>): { [k: string]: CanonicalValu
 }
 
 export function canonicalizeAction(tool: string, input: unknown, serverDerived?: unknown): CanonicalAction {
-  if (!isApprovalRequiredTool(tool)) throw new ApprovalCanonicalError("unsupported_tool");
+  // The eight tool-call names only: the vend name is never canonicalized from a tool input (`canonicalizeVendAction`).
+  if (!isToolCallApprovalTool(tool)) throw new ApprovalCanonicalError("unsupported_tool");
   const spec = SPECS[tool];
 
   const parsedInput = spec.input.safeParse(input);
@@ -218,10 +239,96 @@ export function canonicalizeAction(tool: string, input: unknown, serverDerived?:
  * execution-grant side channel (#4672, ADR-309); contains no server-derived field.
  */
 export function handlerArgsKey(tool: string, input: unknown): string {
-  if (!isApprovalRequiredTool(tool)) throw new ApprovalCanonicalError("unsupported_tool");
+  if (!isToolCallApprovalTool(tool)) throw new ApprovalCanonicalError("unsupported_tool");
   const parsed = SPECS[tool].input.safeParse(input);
   if (!parsed.success) throw new ApprovalCanonicalError("invalid_input");
   return canonicalJson(dropUndefined(parsed.data as Record<string, unknown>));
+}
+
+// ---------------------------------------------------------------------------
+// The vend action (#11637, CLO B-5). Strict per-kind schemas: an unknown key is an error, never stripped. No body field
+// exists in either kind (`body_sha256` binds a REST body; a push binds its ref updates). `kind` and `host` come from their
+// own arguments and are refused inside `fields`, so the request host is the ONLY source of `fields.host`.
+// ---------------------------------------------------------------------------
+
+/** A ref update sha: a full commit sha (COMMIT_SHA_RE), which includes the all-zero sha of a create or a delete. */
+const vendSha = z.string().regex(COMMIT_SHA_RE);
+
+/** Lowercase `owner/repo` (the shapes of the spike policy, test/infra/egress-injector-spike/policy.mjs). The repository is never `.` or `..`. */
+const vendRepository = z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,38})\/(?!\.{1,2}$)[a-z0-9._-]{1,100}$/);
+const printable = (max: number) => z.string().regex(/^[\x21-\x7e]*$/).max(max);
+const PATH_SEGMENT = /^[A-Za-z0-9._~!$&'()*+,;=:@%-]+$/;
+/** An empty segment, `.` or `..`, also with a matrix parameter (`;x`, `..;x`): a server that strips it would see another path. */
+const DOT_SEGMENT = /^\.{0,2}(?:;|$)/;
+/** A malformed escape, or one that decodes to a control byte, `%`, `.`, `/` or `\`. */
+const BANNED_ESCAPE = /%(?![0-9A-Fa-f]{2})|%(?:[01][0-9A-Fa-f]|25|2[EFef]|5[Cc]|7[Ff])/;
+
+/** The path names something under the repository the card shows: never another repository, the bare repository, or `/graphql`. */
+function pathInRepository(path: string, repository: string): boolean {
+  const prefix = `/repos/${repository}/`;
+  if (!path.startsWith(prefix) || BANNED_ESCAPE.test(path)) return false;
+  const rest = path.slice(prefix.length);
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rest); // Throws on every overlong or otherwise invalid UTF-8 escape.
+  } catch {
+    return false;
+  }
+  return rest.split("/").every((s) => PATH_SEGMENT.test(s)) && !decoded.split("/").some((s) => DOT_SEGMENT.test(s));
+}
+
+const VEND_SCHEMA = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("git-push"),
+    host: z.literal("github.com"),
+    repository: vendRepository,
+    updates: z.array(z.strictObject({ ref: printable(255).startsWith("refs/"), old: vendSha, new: vendSha })).min(1).max(100),
+    capabilities: z.array(printable(256)).max(64),
+    push_options: z.array(printable(256)).max(16),
+  }),
+  z
+    .strictObject({
+      kind: z.literal("rest"),
+      method: z.enum(["POST", "PUT", "PATCH", "DELETE"]),
+      host: z.enum(["api.github.com", "uploads.github.com"]),
+      repository: vendRepository,
+      path: z.string().max(2048),
+      // No fragment, and no Rack-style method override: the approved method is the method.
+      query: printable(2048).refine((q) => !q.includes("#") && !new URLSearchParams(q.replaceAll(";", "&")).has("_method")),
+      body_sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    })
+    .refine((f) => pathInRepository(f.path, f.repository)),
+]);
+
+const VEND_ACTION = z.strictObject({ v: z.literal(CANONICAL_VERSION), tool: z.literal(CREDENTIAL_VEND_TOOL), fields: VEND_SCHEMA });
+
+const isVendKind = (k: unknown): k is VendKind => k === "git-push" || k === "rest";
+
+/**
+ * The only vend builder. Throws only `ApprovalCanonicalError` with a static message (`safeParse`, never a ZodError that
+ * could echo a path or a query): `unsupported_tool` for any kind but the two, `invalid_server_derived` for a host outside
+ * `GITHUB_INJECT_HOSTS` (exact match), `invalid_input` for anything else (a host the kind never writes to included).
+ */
+export function canonicalizeVendAction(kind: string, host: string, fields: unknown): VendCanonicalAction {
+  if (!isVendKind(kind)) throw new ApprovalCanonicalError("unsupported_tool");
+  if (typeof host !== "string" || !isGithubInjectHost(host)) throw new ApprovalCanonicalError("invalid_server_derived");
+  if (typeof fields !== "object" || fields === null || Array.isArray(fields)) throw new ApprovalCanonicalError("invalid_input");
+  if (Object.hasOwn(fields, "kind") || Object.hasOwn(fields, "host")) throw new ApprovalCanonicalError("invalid_input");
+  const parsed = VEND_SCHEMA.safeParse({ ...(fields as Record<string, unknown>), kind, host });
+  if (!parsed.success) throw new ApprovalCanonicalError("invalid_input");
+  const sorted = sortValue(parsed.data) as VendCanonicalAction["fields"];
+  return { v: CANONICAL_VERSION, tool: CREDENTIAL_VEND_TOOL, fields: sorted };
+}
+
+/**
+ * A hashable action: a tool-call action, or a vend action in exactly the shape `canonicalizeVendAction` builds (Q2). The text
+ * hashed is the parsed one: zod reads inherited properties, `canonicalJson` only own ones, so the two must agree. (An accessor
+ * whose value changes between reads is out of scope; the only caller passes the builder's plain object.)
+ */
+function isHashableAction(action: CanonicalAction | VendCanonicalAction): boolean {
+  if (isToolCallApprovalTool(action.tool)) return true;
+  const parsed = VEND_ACTION.safeParse(action);
+  return parsed.success && canonicalJson(parsed.data) === canonicalJson(action);
 }
 
 const HASH_KEY_INFO = "soleur:approval-request:action-sha256:v1";
@@ -241,14 +348,14 @@ export interface ActionHashInput {
   toolName: string;
   workspaceId: string;
   conversationId: string;
-  action: CanonicalAction;
+  action: CanonicalAction | VendCanonicalAction;
 }
 
 export function computeActionHash(input: ActionHashInput): string {
   if (!isUuid(input.workspaceId) || !isUuid(input.conversationId)) {
     throw new ApprovalCanonicalError("bad_hash_input");
   }
-  if (input.toolName !== input.action.tool || !APPROVAL_REQUIRED_TOOLS.includes(input.toolName as ApprovalToolName)) {
+  if (input.toolName !== input.action.tool || !isHashableAction(input.action)) {
     throw new ApprovalCanonicalError("bad_hash_input");
   }
   const text = canonicalJson({
