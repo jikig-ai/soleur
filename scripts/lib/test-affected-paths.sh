@@ -518,6 +518,7 @@ AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS=(
   ".github/workflows/test-pretooluse-hooks.yml"  # claude-pin-lockstep.test.ts › EXPECTED_CARRIERS
   "plugins/soleur/skills/operator-digest/assets/operator-digest.workflow.yml"  # claude-pin-lockstep.test.ts › DIGEST_ASSET
   "plugins/soleur/skills/constraint-scaffold/references/fix-constraints-stage-a.template"  # claude-pin-lockstep.test.ts › TEMPLATE
+  ".github/workflows/cla-evidence.yml"  # cla-evidence/concurrency-group.test.ts › source
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
@@ -2014,7 +2015,10 @@ AFFECTED_TESTS_SCRIPTS_RUNDEVOO_DNS_SET_EQUALITY_PATHS=(
 # tests/scripts/host-image-coherence-preflight — derived edges could not reach its subject; declared from the
 # repo paths its suite file names.
 AFFECTED_TESTS_SCRIPTS_HOST_IMAGE_COHERENCE_PREFLIGHT_PATHS=(
+  ".github/workflows/apply-web-platform-infra.yml"
+  "apps/web-platform/infra/cloud-init.yml"
   "apps/web-platform/infra/scripts/host-image-coherence-preflight.sh"
+  "apps/web-platform/infra/server.tf"
   "scripts/lib/test-affected-paths.sh"
   "tests/scripts/test-host-image-coherence-preflight.sh"
 )
@@ -2626,6 +2630,32 @@ AFFECTED_PLUGINS_SOLEUR_TEST_REUSABLE_RELEASE_ZOT_MIRROR_RETRY_TEST_SH_PATHS=(
   "scripts/betterstack-query.sh"
   "scripts/lib/test-affected-paths.sh"
   "scripts/zot-mirror-diagnosis.test.sh"
+  "knowledge-base/engineering/operations/runbooks/zot-registry-revert.md"  # one hop: scripts/zot-mirror-diagnosis.test.sh pins the marker's runbook= pointer (#12937)
+)
+
+# plugins/soleur/test/zot-bridge-marker-emission.test.sh — derived edges reach only the suite and plugins/soleur/
+# (its subjects are named through $REPO_ROOT/... variables); declared from the repo paths its suite file names (#12937).
+AFFECTED_PLUGINS_SOLEUR_TEST_ZOT_BRIDGE_MARKER_EMISSION_TEST_SH_PATHS=(
+  ".github/actions/cf-tunnel-registry-bridge/action.yml"
+  ".github/workflows/reusable-release.yml"
+  "plugins/soleur/test/zot-bridge-marker-emission.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "scripts/zot-mirror-diagnosis.sh"
+  "knowledge-base/engineering/operations/runbooks/zot-registry-revert.md"  # the marker's runbook= pointer (plugins/soleur/test/zot-bridge-marker-emission.test.sh RUNBOOK=)
+  # The dir ref is the oracle's tracked-prefix trim of the validator regex's `zot-registry-revert\.md` spelling in
+  # scripts/zot-mirror-diagnosis.sh (one hop); only the dir prefix covers it. Cost: a ~2 s suite on runbook diffs.
+  "knowledge-base/engineering/operations/runbooks/"
+)
+
+# scripts/zot-mirror-diagnosis — the derive reaches the lib and its suite; declared to add the runbook the marker
+# points at (scripts/zot-mirror-diagnosis.test.sh RUNBOOK_SUFFIX= pins the runbook= pointer, #12937). The dir entry
+# covers the oracle's tracked-prefix trim of the lib's validator regex (`zot-registry-revert\.md`); a ~0.5 s suite.
+AFFECTED_SCRIPTS_ZOT_MIRROR_DIAGNOSIS_PATHS=(
+  "scripts/lib/test-affected-paths.sh"
+  "scripts/zot-mirror-diagnosis.sh"
+  "scripts/zot-mirror-diagnosis.test.sh"
+  "knowledge-base/engineering/operations/runbooks/zot-registry-revert.md"
+  "knowledge-base/engineering/operations/runbooks/"
 )
 
 # plugins/soleur/test/inngest-config-bundle-mirror.test.sh — executes the mirror step body extracted from the bundle
