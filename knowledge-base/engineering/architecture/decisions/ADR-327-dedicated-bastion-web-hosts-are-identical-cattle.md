@@ -130,3 +130,69 @@ containers on the pinned `ubuntu:24.04` image. It runs in the `bastion-boot-rehe
     st=<ExecMainStatus> last=<the unit's last output line>`, at most 180 bytes. Every journal and
     systemctl read in `_egress_why` is bounded by `timeout 10`, so a stalled journald cannot stop the
     fatal. The bastion ships no journal, so this tag is the only remote signal.
+
+## Addendum — 2026-11-28 (#12879, step 2b)
+
+This PR adds the bastion replace route. Until a post-birth `plan_only` run of it passes against the
+real bastion, the PR and its commits say `Ref #12879`, not a closing keyword. The plan is
+`knowledge-base/project/plans/archive/20261129-003616-2026-11-28-feat-bastion-host-replace-route-plan.md`; the operator acts are in
+`knowledge-base/engineering/operations/runbooks/bastion-host.md` ("Replacing the bastion").
+
+- **The route.** `bastion-host-replace` is an `apply_target` choice. It takes `confirm=REPLACE-bastion` and
+  `expected_bastion_server_id`, and it pins one server id three ways: the dispatch input, the Hetzner API
+  read, and the plan's `before.id` for `hcloud_server.bastion`. All three must agree, compared as
+  strings, before anything is applied. A TOCTOU step re-reads the API just before the apply and aborts if
+  the server's id, name, role label, status or private network changed since the plan, or if the bastion
+  firewall's live `applied_to` holds a label selector or any server other than the pin (review Q-R3).
+- **The recovery arm (a named departure).** `expected_bastion_server_id=none` admits a bare create of the
+  server, but only when the API lists zero `soleur-bastion` servers, the prior state does NOT hold
+  `hcloud_server.bastion` (`prior_has == 0`), and the plan's server carries no `before` (`before.id` reads
+  `none`). Lost state with a live server is the opposite case and is refused (#13117).
+  `web-host-replace-gate.sh` refuses a bare create and sends it to the birth route. The bastion
+  admits it because the issue requires an in-repo exit for a lost server, and because only this gate
+  checks the API for zero servers first.
+- **The firewall's live binding is graded on both arms (review Q-R1, Q-R2, amended on measurement).** An
+  update of `hcloud_firewall_attachment.bastion` removes whatever the zero-rule firewall binds and the new
+  set does not. On the locked provider (hcloud 1.63.0, measured with real plans against a fake API) that is
+  the LIVE binding: the provider's Update diffs the desired set against the firewall it reads from the API.
+  `before.server_ids` is state plus live and never shrinks on refresh, so it keeps dead ids and proves
+  nothing; the first form of this rule, which pinned it, refused every recovery. The live binding is in the
+  plan, as the no-op `hcloud_firewall.bastion`'s `after.apply_to`. The replace arm requires it to be `[]` or
+  exactly one entry, the pinned server with no label selector. The recovery arm requires `[]`; the birth
+  refuses a non-empty or unknown one (null or absent passes there, since no server exists to be bound).
+  On the replace route a missing, unknown or malformed `apply_to`, or a firewall configuration that sets
+  it literally (a `dynamic` block is not seen; the live value still grades it), refuses. A run cut off after the create and before the re-binding therefore passes as a normal
+  replace pinning the new id.
+- **The attachment's before must still be readable.** On both routes an update needs `before.server_ids`
+  (null or an array of canonical integers, values not graded) and `before.label_selectors` (empty), and a
+  `before.firewall_id` that is present must be `hcloud_firewall.bastion`'s id: an update of another
+  firewall's attachment is refused, because the live binding this gate reads is not that firewall's. A
+  create must carry no `before`.
+- **A separate reusable callee.** This amends 2a's "2b's replace job joins it there". The body lives in
+  `bastion-host-replace.yml`, not inside `bastion-host-create.yml`. The reason is that
+  `calledApplyingSteps` in `stock-preflight-coverage.test.ts` reads exactly one applying job per called
+  file, so a second applying job in the birth file would make both callers read as ungated.
+- **The heartbeat moved to #13113.** This amends 2a's "#12879 (2b) adds the replace route and heartbeat".
+  The bastion has no heartbeat until #13113. Not-ready runs are commented on #9421, not #12879.
+- **Two cases are refused, not handled.** Rotating the host key is refused by both routes (#13116). Lost
+  Terraform state with a live server is refused (#13117), because a replace would destroy a server the
+  state does not hold.
+- **Shared libraries.** The birth-readiness interlock now lives in `scripts/lib/bastion-birth-readiness.sh`,
+  which both routes call (F1). The birth gate's create-side checks live in
+  `tests/scripts/lib/bastion-gate-common.sh`, which both gates source (R3).
+- **The pre-apply id set.** Both routes read every `soleur-bastion` id before the apply and pass that set
+  to boot-verify and to the cancel power-off. Neither powers off a server in that set; the summary names
+  it as `old_untouched`. A missing or malformed set refuses the power-off (`refused_no_preids`). The set is
+  required on every label and by `_bbv_poweroff` itself: there is no no-argument form (review Q-R8).
+- **The reviewer gate is the owner's own approval.** `web-platform-infra-apply` requires one reviewer, user
+  54279, which is the owner and not a second person. The same is true of the birth.
+- **"Its own replace route bounds that risk" holds only once the route has run.** The bastion was born on
+  2026-11-28 (run 46196464336), before this route merged and before #12942. The route is built and tested on
+  synthesized plans; its first run against the live bastion is the `plan_only` rehearsal, which is an owner act.
+- **Step 3 (#12867) must revisit replace downtime.** The replace destroys before it creates, so the
+  bastion is gone for the length of the run. That is acceptable while nothing dials it. Once step 3 gives it
+  consumers, step 3 must choose either a blue-green design (a second name and IP) or a drain-then-replace
+  with a bounded window.
+- **Step 3 is gated on #13113 (the heartbeat).** Giving the bastion a consumer is blocked until #13113
+  ships its heartbeat. A bastion that something dials but that nothing monitors would fail silently, so the
+  heartbeat comes before the first consumer, not after.
