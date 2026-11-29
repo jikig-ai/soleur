@@ -262,12 +262,12 @@ None.
 
 Pre-merge:
 
-- [ ] AC1: the infradir suite's must-PASS row is RED on the unfixed script once the double is corrected (RED first), and GREEN after the script edit; the real-binary row passes on the local 1.10.5 and 1.17.2 binaries.
-- [ ] AC2: every Guard Contract row and fail-closed row behaves as listed; `bash apps/web-platform/infra/verify-tunnel-ingress-origin-infradir.test.sh` ends `OK` with the raised `G3_FLOOR`.
-- [ ] AC3: `bash tests/scripts/test-argv-bearer-sweep.sh` reports 0 failed and no fewer rows than the 832 baseline; `bash tests/scripts/test-trio-baseline-census.sh` reports 0 failed.
+- [x] AC1: the infradir suite's must-PASS row is RED on the unfixed script once the double is corrected (RED first), and GREEN after the script edit; the real-binary row passes on the local 1.10.5 and 1.17.2 binaries.
+- [x] AC2: every Guard Contract row and fail-closed row behaves as listed; `bash apps/web-platform/infra/verify-tunnel-ingress-origin-infradir.test.sh` ends `OK` with the raised `G3_FLOOR`.
+- [x] AC3: `bash tests/scripts/test-argv-bearer-sweep.sh` reports 0 failed and no fewer rows than the 832 baseline; `bash tests/scripts/test-trio-baseline-census.sh` reports 0 failed.
 - [ ] AC4: `bash .claude/hooks/grep-q-pipe-guard.test.sh` passes (row-count pin included), `bash -n` is clean on the three files, and `shellcheck` reports no new finding on the script.
-- [ ] AC5: `git grep -nE "console[^|]*<<<\\$'[^']*\\\\n" -- ':!knowledge-base' ':!apps/web-platform/infra/verify-tunnel-ingress-origin-infradir.test.sh'` returns nothing (one hit before the edit: the bug; the suite is excluded because its M1 mutant restores that text), and the sweep list in Research Insights still holds at HEAD.
-- [ ] AC6: the diff outside `knowledge-base/` is exactly the three files above, and the script's hunk is confined to the "Expected origins" block.
+- [x] AC5: `git grep -nE "console[^|]*<<<\\$'[^']*\\\\n" -- ':!knowledge-base' ':!apps/web-platform/infra/verify-tunnel-ingress-origin-infradir.test.sh'` returns nothing (one hit before the edit: the bug; the suite is excluded because its M1 mutant restores that text), and the sweep list in Research Insights still holds at HEAD.
+- [x] AC6: the diff outside `knowledge-base/` is exactly the three files above, and the script's hunk is confined to the "Expected origins" block.
 - [ ] AC7: PR #13155 body carries `Closes #13149`, `Ref #9421`, `Ref #12008`, the plan link and a `## Changelog` section. Red Infra Validation from the inngest pin date ratchet (#12787) is pre-existing and not folded in. The #12931 merge hold in `session-state.md` is re-read before marking ready, arming auto-merge or queueing.
 
 Post-merge (read-only):

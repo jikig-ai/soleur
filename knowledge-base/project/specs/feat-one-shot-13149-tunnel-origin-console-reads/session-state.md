@@ -26,6 +26,16 @@ soleur:plan, soleur:deepen-plan, soleur:engineering:cto, learnings-researcher, t
 
 - The #12931 merge freeze (cloudflare-account-migration.md, CTO D5): do NOT mark ready, arm auto-merge or queue PR #13155 until the freeze no longer covers it, or the owner's written acceptance is on #12931. Re-read #12931 before any merge step. Ruling recorded 2026-11-29 (comment 7254443759): may merge if the final diff triggers no apply; re-check all four conditions on the final diff, then tell soleur-5b when merged.
 
+## Review hold (2026-11-29)
+
+- Phase: review, held before any seat. Remaining: land #13101 in its own session, then rebase, scan, review panel, QA, compound, ship.
+- review-scan-gate.sh: two full-list runs SIGKILL (137), no receipt; one run under a 500 s timeout of mine, `refuse`. Consistent with #13098. Ruling D4 in decision-challenges.md. #13121 is merged; #13101 is an open draft.
+- Until a full-list `ok` receipt: draft only, no seats, no review trailer, no ready, no merge. Void if the owner types a go naming the exemption, or #13101 closes or changes its semantics.
+- The trio census reds on expiring tier-a rows from 2026-12-01 (#13102); a miss needs a ruled `Re-date:` first.
+- Affected gate: no verdict on either run (first: 148 suites unaccounted, kills; second: stopped by me at 20 min, superseded by the rebase). Owed on the rebased head.
+- CI on 5a5b8241a5 at last read: red only on leg 3/4 (#12787) and `test` (draft: full battery owed at ready), 2 pending.
+- Infra comment 7255353832: this fix must merge before the #12931 reopen, with the skip-apply token.
+
 ## Operator Constraints
 
 - constraint: never SSH
