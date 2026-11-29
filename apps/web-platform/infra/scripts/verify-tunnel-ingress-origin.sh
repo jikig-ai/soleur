@@ -66,7 +66,7 @@ REGISTRY_ENDPOINT=$(jq -r 'fromjson[1]' <<<"$CONSOLE_OUT" 2>/dev/null) || REGIST
 CANONICAL=$(jq -nc --arg a "$WEB1_IP" --arg b "$REGISTRY_ENDPOINT" '[$a, $b] | tojson' 2>/dev/null) || CANONICAL=""
 if [[ ! "$WEB1_IP" =~ ^10\.0\.1\.[0-9]{1,3}$ || ! "$REGISTRY_ENDPOINT" =~ ^10\.0\.1\.[0-9]{1,3}:[0-9]{1,5}$ || "$CONSOLE_OUT" != "$CANONICAL" ]]; then
   # jq -r decodes \n, so control characters are replaced here: a raw newline could start a workflow command.
-  echo "::error::could not resolve var.web_hosts[\"web-1\"].private_ip (got '${WEB1_IP//[[:cntrl:]]/?}') and local.registry_endpoint (got '${REGISTRY_ENDPOINT//[[:cntrl:]]/?}') via terraform console; one expression reads both, so either one can be the fault. Both empty means the read or its decode failed, not a value (console rc=${CONSOLE_RC}, from doppler or terraform; ${CONSOLE_BYTES} bytes). Refusing to verify against an unknown origin — a blind check is worse than none."
+  echo "::error::could not resolve var.web_hosts[\"web-1\"].private_ip (got '${WEB1_IP//[[:cntrl:]]/?}') and local.registry_endpoint (got '${REGISTRY_ENDPOINT//[[:cntrl:]]/?}') via terraform console; one expression reads both, so either one can be the fault. Both empty means the read or its decode failed, not a value (console rc=${CONSOLE_RC}, from doppler or terraform; ${CONSOLE_BYTES} bytes; terraform prints warnings on stdout, and one alone stops this read). Refusing to verify against an unknown origin — a blind check is worse than none."
   exit 1
 fi
 

@@ -226,8 +226,9 @@ the curl log empty.
 
 **Amended at review (D5, D6).** The answer must also equal the encoding rebuilt from its two decoded values (rows F8, mutants
 M8-M10), control characters are replaced in the echoed values (F11, M11), the console rc and byte count are printed (F1, F7),
-both `doppler run` doubles pin their argv, N1 ties the two names to the declared Terraform, and the floor is 60 with the
-three real-binary rows counted outside their own block.
+both `doppler run` doubles pin their argv, N1 ties the two names to the declared Terraform, and the floor is 65 with the
+four real-binary rows counted outside their own block. R4 pins that a terraform warning on stdout stops the read: the
+real root printed none in run 46215948868 (line 1 was the endpoint), so the stop is intended, and the annotation names it.
 
 ## Infrastructure (IaC)
 
