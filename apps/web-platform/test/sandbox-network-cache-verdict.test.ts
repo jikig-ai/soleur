@@ -996,7 +996,7 @@ describe("single sources the other files read", () => {
   it("the harness computes step0.ok with step0Ok and its decoy is DECOY (no restated probe list or address)", () => {
     const src = readFileSync(join(REPO, "apps/web-platform/test/helpers/netns-egress-harness.mts"), "utf8");
     expect(src).toMatch(/^import \{ DECOY, SENTINEL, step0Ok \} from "@\/scripts\/lib\/sandbox-network-cache-verdict";$/m);
-    expect(src).toMatch(/^  step0\.ok = step0Ok\(step0\);$/m);
+    expect(src).toMatch(/^ {2}step0\.ok = step0Ok\(step0\);$/m);
     expect(src).toMatch(/^const DECOY_IP = DECOY;$/m);
     expect(src).not.toContain('"198.51.100.1"');
   });
@@ -1007,15 +1007,15 @@ describe("single sources the other files read", () => {
       .join("\n");
     const main = src.slice(src.indexOf("\nasync function main() {"));
     const rest = src.slice(0, src.length - main.length);
-    expect(main).toMatch(/^  const sdkEntry = resolveSdkEntry\(process\.env\);$/m);
-    expect(main).toMatch(/^  const \{ query \} = await loadSdk\(sdkEntry\);$/m);
-    expect(main).toMatch(/^  step0\.sdkLoadedVersion = await loadedSdkVersion\(query\);$/m);
+    expect(main).toMatch(/^ {2}const sdkEntry = resolveSdkEntry\(process\.env\);$/m);
+    expect(main).toMatch(/^ {2}const \{ query \} = await loadSdk\(sdkEntry\);$/m);
+    expect(main).toMatch(/^ {2}step0\.sdkLoadedVersion = await loadedSdkVersion\(query\);$/m);
     // The loaded version is the last word: assigned once, between the load and the only emit that follows it.
-    expect(main).toMatch(/await loadSdk\(sdkEntry\);\n  step0\.sdkLoadedVersion = await loadedSdkVersion\(query\);\n  emit\("NETNS_STEP0", step0\);\n/);
+    expect(main).toMatch(/await loadSdk\(sdkEntry\);\n {2}step0\.sdkLoadedVersion = await loadedSdkVersion\(query\);\n {2}emit\("NETNS_STEP0", step0\);\n/);
     expect(src.match(/sdkLoadedVersion/g)).toHaveLength(1);
     expect(src.match(/step0\.sdkEntry\s*(\?\?|\|\|)?=/g)).toHaveLength(1);
-    expect(src).toMatch(/^  step0\.sdkEntry = sdkEntry;$/m);
-    expect(main).toMatch(/^    await runArm\(arm, \{ spec, query, shimDir, decoyPorts \}\);$/m);
+    expect(src).toMatch(/^ {2}step0\.sdkEntry = sdkEntry;$/m);
+    expect(main).toMatch(/^ {4}await runArm\(arm, \{ spec, query, shimDir, decoyPorts \}\);$/m);
     expect(main.match(/\bloadSdk\(/g)).toHaveLength(1);
     expect(rest.match(/\bloadSdk\(/g)).toBeNull(); // defined there (`loadSdk = (`), called only from main()
     expect(src.match(/\bquery\b/g)!.length).toBeGreaterThan(4);

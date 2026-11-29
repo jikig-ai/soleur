@@ -366,6 +366,7 @@ const safeDecoy = (d: Rec): string => {
 /** Every `reason` classify() returns (the script's step 11 accepts the same charset on the REMEASURE line). */
 export const REASON_RE = /^[A-Za-z0-9:,-]{1,120}$/;
 /** Strip C0 and C1 control characters (keeps tab and newline) before anything reaches a terminal or a record. */
+// eslint-disable-next-line no-control-regex -- intentional: the control characters are what this strips
 export const stripControl = (s: string): string => s.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
 
 /** One arm's recorded lists, whole, each entry rebuilt from its closed set. */
