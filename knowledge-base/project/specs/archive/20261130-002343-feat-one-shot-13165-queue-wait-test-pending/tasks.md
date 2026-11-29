@@ -25,6 +25,6 @@ Plan: `knowledge-base/project/plans/2026-11-29-fix-queue-wait-test-pending-plan.
 
 ## 5. Ship
 
-- [ ] 5.1 PR body: `Closes #13165`, red-before-green output
+- [x] 5.1 PR body: `Closes #13165`, red-before-green output
 - [ ] 5.2 Right before arming auto-merge: re-read the four deploy-pin facts (plan Phase 5) and write them with a UTC time
 - [ ] 5.3 After merge: verify the deploy (`soleur:postmerge`)

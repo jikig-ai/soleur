@@ -292,11 +292,11 @@ No cross-domain implications detected: an engineering tooling change. CTO ruled 
 - [x] V12b passes on both fences: a permanent `no-run` expires at tick 11 and syncs.
 - [x] V12c and V13 pass on both fences; V1 to V11 and every Q, R, F and H row still pass; the suite exits 0 with
   `MIN_VERDICTS` raised to its printed total.
-- [ ] Phase 1's rows were red before Phase 2 (record the failing output in the PR).
-- [ ] `wc -c < plugins/soleur/skills/ship/SKILL.md` is at most 273905 and `lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"` exits 0 on the readied head.
+- [x] Phase 1's rows were red before Phase 2 (record the failing output in the PR).
+- [x] `wc -c < plugins/soleur/skills/ship/SKILL.md` is at most 273905 and `lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"` exits 0 on the readied head.
 - [x] `queue-mode.md` states the new rule and no longer lists the closed shape as an open gap.
 - [ ] The PR carries the four deploy-pin facts with a UTC time, read in the step that armed auto-merge.
-- [ ] PR body says `Closes #13165`.
+- [x] PR body says `Closes #13165`.
 
 ## Test Scenarios
 
