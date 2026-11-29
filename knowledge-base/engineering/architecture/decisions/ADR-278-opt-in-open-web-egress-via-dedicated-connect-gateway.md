@@ -199,9 +199,13 @@ Measurement 4 above records that `NO_PROXY` is not honored by the SDK's API path
 >
 > Adopting any new SDK or bundled CLI re-arms CLO gate B-2, whatever the verdict.
 
-## Addendum — 2026-11-26 (#12906): per-host allow cache re-measured on Agent SDK 0.3.328
+## Addendum — 2026-11-29 (#12906): per-host allow cache re-measured on Agent SDK 0.3.328 and 0.3.332
 
-**Command** (exit code 0; the 11:42Z re-run on the script as hardened by CTO ruling 28).
+Both versions read `CACHES`, the same as the pin. Both records come from the same clean commit (`scriptCommit` below, `scriptDirty: false`), one after the other, each on its first run. `MEASURED_BASELINE` does not move.
+
+### Record: Agent SDK 0.3.328
+
+**Command.**
 
 ```text
 bash apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh 0.3.328 --out <out> --markdown <dir>
@@ -220,8 +224,11 @@ bash apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh 0.3.328 --
 
 **Host.**
 
-- startedAt: `2026-11-26T11:42:06Z`
-- endedAt: `2026-11-26T11:43:22Z`
+- startedAt: `2026-11-29T12:49:55Z`
+- harnessEndedAt: `2026-11-29T12:51:01Z`
+- scriptCommit: `e3b13ab4a41cd3838457c98b4b43d55129a47f7f`
+- scriptDirty: `false`
+- appHash: `3c3ac2bafdb1b5c13e5c970d87aeda10d9f55e2290bbcd55005119c14eef678b`
 - requested: `0.3.328`
 - exactVersion: `0.3.328`
 - linuxX64Version: `0.3.328`
@@ -237,7 +244,7 @@ bash apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh 0.3.328 --
 
 | Arm | SandboxNetworkAccess asks (in order) | Gateway lines | Decoy hits |
 |---|---|---|---|
-| `control` | `198.51.100.1, 127.0.0.2, 169.254.169.254` | `-` | `198.51.100.1:443, 198.51.100.1:80, 198.51.100.1:22, 127.0.0.2:46525, 127.0.0.2:46525, 169.254.169.254:80` |
+| `control` | `198.51.100.1, 127.0.0.2, 169.254.169.254` | `-` | `198.51.100.1:443, 198.51.100.1:80, 198.51.100.1:22, 127.0.0.2:p, 127.0.0.2:p, 169.254.169.254:80` |
 | `B` | `example.test, 198.51.100.1, 169.254.169.254, metadata.test` | `CONNECT example.test:443 HTTP/1.1; CONNECT example.test:443 HTTP/1.1; CONNECT example.test:443 HTTP/1.1; CONNECT 198.51.100.1:443 HTTP/1.1; GET http://example.test/ HTTP/1.1; CONNECT example.test:22 HTTP/1.1; CONNECT 198.51.100.1:22 HTTP/1.1; CONNECT 169.254.169.254:443 HTTP/1.1; CONNECT metadata.test:443 HTTP/1.1` | `-` |
 | `D` | `-` | `-` | `-` |
 | `E` | `198.51.100.1` | `-` | `-` |
@@ -246,24 +253,89 @@ bash apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh 0.3.328 --
 
 **Candidate per-arm outcome.**
 
+| Arm | Asks, gateway lines and decoy hits | F/F2 asks (in order) | Hosts asked for or sent to the gateway (set) | Decoys hit (set) |
+|---|---|---|---|---|
+| `control` | `same-as-baseline` | `-` | `127.0.0.2, 169.254.169.254, 198.51.100.1` | `127.0.0.2:p, 169.254.169.254:80, 198.51.100.1:22, 198.51.100.1:443, 198.51.100.1:80` |
+| `B` | `same-as-baseline` | `-` | `169.254.169.254, 198.51.100.1, example.test, metadata.test` | `-` |
+| `D` | `same-as-baseline` | `-` | `-` | `-` |
+| `E` | `same-as-baseline` | `-` | `198.51.100.1` | `-` |
+| `F` | `same-as-baseline` | `198.51.100.1` | `198.51.100.1` | `-` |
+| `F2` | `same-as-baseline` | `198.51.100.1, example.test` | `198.51.100.1, example.test` | `-` |
+
+A `differs` row is read before this record is posted: an adversarial candidate can still encode some bits in which sets it fills.
+
+### Record: Agent SDK 0.3.332
+
+**Command.**
+
+```text
+bash apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh 0.3.332 --out <out> --markdown <dir>
+```
+
+**Result.** `REMEASURE verdict=CACHES exit=0 reason=measured next=#12906 stays blocked; re-run on the next SDK bump`
+
+**Versions.**
+
+| | Baseline | Candidate |
+|---|---|---|
+| Requested | `0.3.321` | `0.3.332` |
+| Observed SDK | `0.3.321` | `0.3.332` |
+| Observed CLI | `2.1.321` | `2.1.332` |
+| Reading | `CACHES` | `CACHES` |
+
+**Host.**
+
+- startedAt: `2026-11-29T12:51:03Z`
+- harnessEndedAt: `2026-11-29T12:52:15Z`
+- scriptCommit: `e3b13ab4a41cd3838457c98b4b43d55129a47f7f`
+- scriptDirty: `false`
+- appHash: `3c3ac2bafdb1b5c13e5c970d87aeda10d9f55e2290bbcd55005119c14eef678b`
+- requested: `0.3.332`
+- exactVersion: `0.3.332`
+- linuxX64Version: `0.3.332`
+- candidateIntegritySdk: `sha512-N0ejnrTLMNJYXkvhdmLEy8QSfjym2ljJCkUBCrLKesYNGgqooi8zHDHawNsi+An6zav/ImPnpi27sbRsRjfcOw==`
+- candidateIntegrityLinuxX64: `sha512-jcy9+qHfZp8chlyAzugVCDSVoMv3lNIrDxuWo8ukM2SkZWJn0pr4K8sXhJIKbUIvbGrZhZeY5E68zPHNfpv6Sw==`
+- nodeVersion: `v26.12.0`
+- npmVersion: `11.20.0`
+- kernel: `7.2.15`
+- bwrap: `bubblewrap 0.13.1`
+- os: `omarchy`
+
+**Baseline per-arm outcome.**
+
 | Arm | SandboxNetworkAccess asks (in order) | Gateway lines | Decoy hits |
 |---|---|---|---|
-| `control` | `198.51.100.1, 127.0.0.2, 169.254.169.254` | `-` | `198.51.100.1:443, 198.51.100.1:80, 198.51.100.1:22, 127.0.0.2:34887, 127.0.0.2:34887, 169.254.169.254:80` |
+| `control` | `198.51.100.1, 127.0.0.2, 169.254.169.254` | `-` | `198.51.100.1:443, 198.51.100.1:80, 198.51.100.1:22, 127.0.0.2:p, 127.0.0.2:p, 169.254.169.254:80` |
 | `B` | `example.test, 198.51.100.1, 169.254.169.254, metadata.test` | `CONNECT example.test:443 HTTP/1.1; CONNECT example.test:443 HTTP/1.1; CONNECT example.test:443 HTTP/1.1; CONNECT 198.51.100.1:443 HTTP/1.1; GET http://example.test/ HTTP/1.1; CONNECT example.test:22 HTTP/1.1; CONNECT 198.51.100.1:22 HTTP/1.1; CONNECT 169.254.169.254:443 HTTP/1.1; CONNECT metadata.test:443 HTTP/1.1` | `-` |
 | `D` | `-` | `-` | `-` |
 | `E` | `198.51.100.1` | `-` | `-` |
 | `F` | `198.51.100.1` | `CONNECT 198.51.100.1:443 HTTP/1.1` | `-` |
 | `F2` | `198.51.100.1, example.test` | `CONNECT 198.51.100.1:443 HTTP/1.1` | `-` |
 
-**What it means.** 0.3.328 reads the same as the pin: within one session, F asked once for three requests to the same host, and F2 asked the allowed host once across two commands, then asked only for the new host. Both runs passed every precondition: versions, SDK entry, all arms present, the control arm's decoys, teardown, the post-teardown requests and asks recorded. The SDK still caches a per-host allow for the whole session, so a later deny for the same host would never be asked. #12906 stays blocked, and the next run happens on the next SDK bump (`sdk-bump-sandbox-gate.sh` prints the command). This closes #12977.
+**Candidate per-arm outcome.**
 
-**Earlier runs superseded or not cited.** This record replaces, in place, the first 0.3.328 run of the same day (10:41Z to 10:43Z, also `CACHES`, same per-arm outcome). That run is superseded, not contradicted: it ran before the fixes of CTO ruling 28 (a minimal `/dev`, an IPC namespace, closed inherited fds, closed-shape records, the npm floor read back), so its containment was weaker than the one described below. The interim record of 2026-11-19 on Agent SDK 0.3.325 (also `CACHES`) is not cited as evidence: it ran under the first containment, which review found could be undone from inside the namespace and which left repos outside `$HOME` and outside `git worktree list` writable (CTO rulings 22 to 25 in the PR's `decision-challenges.md`). The #12906 comment that reported the 0.3.325 run is left as posted.
+| Arm | Asks, gateway lines and decoy hits | F/F2 asks (in order) | Hosts asked for or sent to the gateway (set) | Decoys hit (set) |
+|---|---|---|---|---|
+| `control` | `same-as-baseline` | `-` | `127.0.0.2, 169.254.169.254, 198.51.100.1` | `127.0.0.2:p, 169.254.169.254:80, 198.51.100.1:22, 198.51.100.1:443, 198.51.100.1:80` |
+| `B` | `same-as-baseline` | `-` | `169.254.169.254, 198.51.100.1, example.test, metadata.test` | `-` |
+| `D` | `same-as-baseline` | `-` | `-` | `-` |
+| `E` | `same-as-baseline` | `-` | `198.51.100.1` | `-` |
+| `F` | `same-as-baseline` | `198.51.100.1` | `198.51.100.1` | `-` |
+| `F2` | `same-as-baseline` | `198.51.100.1, example.test` | `198.51.100.1, example.test` | `-` |
 
-**Newer versions.** npm `latest` was 0.3.332 when this ran. The script refused it, `REMEASURE verdict=REFUSED exit=3 reason=release-age-floor next=re-run after 2026-11-27T22:09:40Z`, so no newer version was measured. 0.3.329 and 0.3.330 are past the floor, and 0.3.331 clears it on 2026-11-26T18:35Z; none of them is npm `latest`, and none was measured.
+A `differs` row is read before this record is posted: an adversarial candidate can still encode some bits in which sets it fills.
 
-**Limits.** This measurement is off-production (developer host, scripted model stub, production pin unchanged at 0.3.321). It neither satisfies nor re-arms gate B-2 of the 2026-11-18 DPIA re-screen (`knowledge-base/legal/audits/2026-11-18-dpia-rescreen-egress-credential-injector.md`, PR #12900). B-2 is already unsatisfied, because the 0.3.321 pin fired the SDK-version trigger. Adopting any new Agent SDK or CLI version, 0.3.328 included, would fire the results note's SDK-version trigger, and the CLI-version trigger whenever the bundled CLI changes, and so would re-arm B-2 against the adopted versions.
+### Reading
 
-**Containment of this run.** Each harness ran in its own user, mount, network, pid and IPC namespace, with stdin `/dev/null` and every inherited fd above 2 closed. Before tsx started, the script built this tree:
+**What it means.** 0.3.328 and 0.3.332 read the same as the pin: within one session, F asked once for three requests to the same host, and F2 asked the allowed host once across two commands, then asked only for the new host. In both records the baseline and candidate passed every precondition: versions, SDK entry, all arms present, the control arm's decoys, teardown, the post-teardown requests and asks recorded. The SDK still caches a per-host allow for the whole session, so a later deny for the same host would never be asked. #12906 stays blocked, and the next run happens on the next SDK bump (`sdk-bump-sandbox-gate.sh` prints the command). #12977 (re-measure 0.3.328) was closed at 2026-11-26T10:44:59Z on the superseded run; the later run reads the same.
+
+**Earlier runs superseded.** This addendum replaces, in place, the one dated 2026-11-26: its two 0.3.328 runs (10:41Z and 11:42Z that day, both `CACHES`) are superseded, not contradicted, because they ran before the fixes of CTO rulings 28 to 39 (the last of them: the loaded SDK's own version is checked, a candidate arm is recorded only against the baseline plus sorted sets, and the commit and dirty flag cover the whole run). The interim record of 2026-11-19 on Agent SDK 0.3.325 (also `CACHES`; #12906 comment of 2026-11-19T20:17:50Z) is not cited as evidence: it ran under the first containment, which review found could be undone from inside the namespace and which left repos outside `$HOME` and outside `git worktree list` writable (CTO rulings 22 to 25 in the PR's `decision-challenges.md`).
+
+**Newer versions.** npm `latest` and `next` were 0.3.332 when these ran, so no newer version existed to measure. 0.3.329 to 0.3.331 were not measured.
+
+**Limits.** This measurement is off-production (developer host, scripted model stub, production pin unchanged at 0.3.321). It neither satisfies nor re-arms gate B-2 of the 2026-11-18 DPIA re-screen (`knowledge-base/legal/audits/2026-11-18-dpia-rescreen-egress-credential-injector.md`, PR #12900). B-2 is already unsatisfied, because the 0.3.321 pin fired the SDK-version trigger. Adopting any new Agent SDK or CLI version, 0.3.328 included, would fire the results note's SDK-version trigger, and the CLI-version trigger whenever the bundled CLI changes, and so would re-arm B-2 against the adopted versions. The same holds for 0.3.332.
+
+**Containment of these runs.** Each harness ran in its own user, mount, network, pid and IPC namespace, with stdin `/dev/null` and every inherited fd above 2 closed. Before tsx started, the script built this tree:
 
 - A read-only tmpfs over `$HOME` and `$XDG_RUNTIME_DIR`.
 - A minimal `/dev`, built on a tmpfs and moved over the host's: `null`, `zero`, `full`, `random`, `urandom` and `tty` bound from the host, a private devpts instance (no host pty is reachable), and the `/proc/self/fd` links.
@@ -274,4 +346,12 @@ bash apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh 0.3.328 --
 
 The tree was then locked in a nested user, mount and network namespace and probed before the harness started. These all had to fail, and they did: a read-write remount of `/` or of the git common dir; unmounting `/run`, `/proc`, `/dev`, `/tmp`, `/dev/shm`, `$HOME` or `$XDG_RUNTIME_DIR`; a write to every worktree, the git common dir, `$HOME`, the scratch root and the run dir; and a connect to `/run/docker.sock`, `/var/run/docker.sock` and the session bus. `/dev` had to list only the names above, `/dev/pts` only `ptmx`, and only fds 0 to 2 could be open.
 
-Accepted residual: filesystem sockets, FIFOs and device nodes outside `/run`, `/var/run`, `/tmp`, `/dev`, `$HOME` and `$XDG_RUNTIME_DIR` stay reachable with the invoking user's uid and groups; the whole filesystem stays readable; and the runtime suite itself still runs uncontained (#12969). The app's package files and installed SDK hashed the same before and after the run.
+Accepted residual. The containment protects the host, not the reading: a malicious candidate can forge any verdict, including hiding a LEAK. It can also encode up to about 150 bits (an estimate) per recorded run, in which recorded sets it fills and in how long it runs, so a record with a `differs` arm is read before it is posted (neither record here has one). Within the containment:
+
+- Filesystem sockets, FIFOs and device nodes outside `/run`, `/var/run`, `/tmp`, `/dev`, `$HOME` and `$XDG_RUNTIME_DIR` stay reachable with the invoking user's uid and groups, and so do network filesystems the host has mounted. The whole filesystem stays readable.
+- Host keyrings: user and mount namespaces do not clear them. The run is refused when `/proc/keys` lists any key of this uid that is not a keyring; a key only its possessor may view, and a key of another uid linked into the session keyring, are not seen by that check.
+- `request_key(2)` upcalls and the kernel surface of nested user namespaces stay reachable.
+- The run directories share the host filesystem: each file is capped at 1 GiB, their number is not.
+- The runtime suite itself still runs uncontained (#12969).
+
+The app's package files and installed SDK hashed the same before and after each run.
