@@ -351,6 +351,7 @@ Accepted residual. The containment protects the host, not the reading: a malicio
 - Filesystem sockets, FIFOs and device nodes outside `/run`, `/var/run`, `/tmp`, `/dev`, `$HOME` and `$XDG_RUNTIME_DIR` stay reachable with the invoking user's uid and groups, and so do network filesystems the host has mounted. The whole filesystem stays readable.
 - Host keyrings: user and mount namespaces do not clear them. The run is refused when `/proc/keys` lists any key of this uid that is not a keyring; a key only its possessor may view, and a key of another uid linked into the session keyring, are not seen by that check. The session keyring is inherited, so a candidate can link, unlink or clear host keyrings.
 - `request_key(2)` upcalls and the kernel surface of nested user namespaces stay reachable.
+- A child can be started in another cgroup of the same user (`CLONE_INTO_CGROUP`), so cgroup limits do not bind the run.
 - The run directories share the host filesystem: each file is capped at 1 GiB; their number and the size of each directory are not, and the run has no memory or pid limit.
 - The runtime suite itself still runs uncontained (#12969).
 - The attack rows of the suite run only where mount(8) has the fd-based mount API. Elsewhere (GitHub's Ubuntu 24.04 runner) mount(8) takes `ro=recursive`, exits 0 and remounts `/` alone; the script refuses such a host and the suite asserts only that refusal (#13162). Before that check the script could have started a run with writable submounts on such a host; no record was taken on one.

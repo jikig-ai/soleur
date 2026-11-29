@@ -31,24 +31,26 @@
 # containment-unavailable), with no cgroup namespace below it (user.max_cgroup_namespaces=0: a cgroup2 mount would be the
 # host's, read-write; a candidate whose sandbox takes a cgroup namespace fails for that reason), and probes it: remounting
 # / or the git common dir read-write and unmounting /run, /proc, /dev, /tmp, /dev/shm, $HOME or $XDG_RUNTIME_DIR must
-# fail; $HOME and $XDG_RUNTIME_DIR must list nothing (an empty, relative or / value of either is refused first); /dev must
-# list only the names above and /dev/pts only ptmx (no host pty); only fds 0-2 are open; a write must fail in every
-# worktree, the git common dir, $HOME, the scratch root and the run dir (and the baseline run dir during the candidate
-# run), succeed in the two bound dirs; and a connect() to /run/docker.sock, /var/run/docker.sock and /run/user/<uid>/bus
-# must fail. Any failure is exit 3 `containment-unavailable`; it never runs uncontained. The baseline's stdout is hashed
-# after its run and re-checked before classify (exit 3 `containment-breached` on a change). The app checkout must not live
-# under $HOME (masked).
+# fail; $HOME and $XDG_RUNTIME_DIR must list nothing (the masked directory is the one the caller named: each is resolved
+# once, must be that directory by device and inode, again inside the run before its mask, and is refused when unset or
+# empty (HOME), relative, /, not a directory or holding a newline); /dev must list only the names above and /dev/pts only
+# ptmx (no host pty); only fds 0-2 are open; a write must fail in every worktree, the git common dir, $HOME, the scratch
+# root and the run dir (and the baseline run dir during the candidate run), succeed in the two bound dirs; and a connect()
+# to /run/docker.sock, /var/run/docker.sock and /run/user/<uid>/bus must fail. Any failure is exit 3
+# `containment-unavailable`; it never runs uncontained. The baseline's stdout is hashed after its run and re-checked
+# before classify (exit 3 `containment-breached` on a change). The app checkout must not live under $HOME (masked).
 #
 # Accepted residual: filesystem sockets, FIFOs and device nodes outside /run, /var/run, /tmp, /dev, $HOME and
-# $XDG_RUNTIME_DIR stay reachable with the invoking user's own uid and groups; the whole filesystem stays readable;
-# /proc is the run's own (its pid namespace) and read-write; the run's home and scratch dirs have no size or file-count
-# limit, and the run has no memory or pid limit; the host session keyring is inherited (a candidate can link, unlink or
-# clear host keyrings, so a run is refused when /proc/keys lists any key of this uid that is not a keyring; a key only its
-# possessor may view, and a key of another uid linked into the session keyring, are not seen by that check), and
-# request_key(2) upcalls and the kernel surface a user namespace opens (nf_tables and the like) stay reachable; lookups
-# under a network filesystem mounted outside the masked paths reach the network; and the runtime suite itself still runs
-# uncontained (#12969). Re-evaluate before any run on a shared or CI host, or on a host where an execution-granting daemon
-# socket lives outside those paths.
+# $XDG_RUNTIME_DIR stay reachable with the invoking user's own uid and groups, and so does a masked directory through
+# another bind mount of it; the whole filesystem stays readable; /proc is the run's own (its pid namespace) and
+# read-write; the run's home and scratch dirs have no size or file-count limit, and the run has no memory or pid limit;
+# the host session keyring is inherited (a candidate can link, unlink or clear host keyrings, so a run is refused when
+# /proc/keys lists any key of this uid that is not a keyring; a key only its possessor may view, and a key of another uid
+# linked into the session keyring, are not seen by that check), and request_key(2) upcalls and the kernel surface a user
+# namespace opens (nf_tables and the like) stay reachable; a child can be started in another cgroup of this user
+# (CLONE_INTO_CGROUP), so cgroup limits do not bind the run; lookups under a network filesystem mounted outside the masked
+# paths reach the network; and the runtime suite itself still runs uncontained (#12969). Re-evaluate before any run on a
+# shared or CI host, or on a host where an execution-granting daemon socket lives outside those paths.
 #
 # The containment protects the host, not the reading: the candidate runs in the process that reports, so a malicious
 # candidate can forge any verdict, including hiding a LEAK. It can also encode up to about 150 bits (an estimate) per
@@ -208,35 +210,40 @@ step 1 "setup preflight"
 if [[ "$(uname -s 2>/dev/null)" != Linux || "$(uname -m 2>/dev/null)" != x86_64 ]] || ! getconf GNU_LIBC_VERSION 2>/dev/null | grep -c '^glibc ' >/dev/null; then
   finish UNVERIFIED 3 unsupported-arch "run on a Linux x86_64 glibc host (the CLI lookup mirrors the SDK's linux-x64 path)"
 fi
-# Both are masked where INNER resolves them (its cwd is the app, not the caller's), so only an absolute path is the same
-# directory there; / is no mask (every path the run needs is under it). HOME may be unset here.
-for p in "${HOME:-.}" ${XDG_RUNTIME_DIR:+"$XDG_RUNTIME_DIR"}; do
-  if [[ "$p" != /* || "$(realpath -m -- "$p" 2>/dev/null || echo /)" == / ]]; then
-    finish UNVERIFIED 3 containment-unavailable "set HOME and XDG_RUNTIME_DIR to absolute paths other than /"
-  fi
-done
 missing=() missing_tools=() masked_tools=()
 under() { [[ "$1" == "$2" || "$1" == "$2"/* ]]; }
-real_home="$(cd "$HOME" 2>/dev/null && pwd -P || printf '%s' "$HOME")"
-# PATH for the harness: the caller's absolute entries, minus anything under the masked $HOME (no shims from a hidden dir).
-HPATH="$(printf '%s\n' "$PATH" | tr ':' '\n' | while IFS= read -r e; do [[ "$e" == /* ]] && ! under "$e" "$real_home" && ! under "$e" "$HOME" && printf '%s\n' "$e"; done | paste -sd: -)"
 for t in node npm unshare setsid mount umount findmnt tee timeout git sha256sum df realpath readlink stat awk ip bwrap curl socat; do
   command -v "$t" >/dev/null 2>&1 || missing_tools+=("$t")
 done
+if [[ ${#missing_tools[@]} -gt 0 ]]; then
+  say "missing tools: ${missing_tools[*]}"
+  finish ERROR 1 setup-missing "install ${missing_tools[*]} (bubblewrap, iproute2, curl and socat are the harness's)"
+fi
+# The run masks the directory the caller named, by its physical path, resolved here once: inside the run the same spelling
+# can name another directory (a relative path, /proc/self, a symlink under a dir already masked). Every spelling meets one
+# check: a path that exists must be a directory and the very one (-ef) its physical path names. / is no mask: every path the
+# run needs is under it. HOME may be unset here; an empty XDG_RUNTIME_DIR is unset.
+physical_dir() { # variable name, its value: sets P_DIR and P_ID (dev:ino, empty when it does not exist), or refuses
+  P_DIR="$(realpath -m -- "$2" 2>/dev/null; printf x)"; P_DIR="${P_DIR%x}"; P_DIR="${P_DIR%$'\n'}" P_ID=""
+  if [[ "$2" != /* || "$2$P_DIR" == *$'\n'* || "$P_DIR" != /?* ]] \
+    || { [[ -e "$2" ]] && { [[ ! -d "$2" || ! "$2" -ef "$P_DIR" ]] || ! P_ID="$(stat -L -c %d:%i -- "$P_DIR" 2>/dev/null)"; }; }; then
+    finish UNVERIFIED 3 containment-unavailable "set $1 to the absolute path of a directory other than /, with no newline in it"
+  fi
+}
+physical_dir HOME "${HOME:-.}"; real_home="$P_DIR" home_id="$P_ID" real_xdg="" xdg_id=""
+if [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then physical_dir XDG_RUNTIME_DIR "$XDG_RUNTIME_DIR"; real_xdg="$P_DIR" xdg_id="$P_ID"; fi
+# PATH for the harness: the caller's absolute entries, minus anything under the masked $HOME (no shims from a hidden dir).
+HPATH="$(printf '%s\n' "$PATH" | tr ':' '\n' | while IFS= read -r e; do [[ "$e" == /* ]] && ! under "$e" "$real_home" && ! under "$e" "$HOME" && printf '%s\n' "$e"; done | paste -sd: -)"
 # node, ip, bwrap, curl and socat are the harness's and the SDK sandbox's, so they must be on the harness's own PATH:
 # without them a run would read as UNVERIFIED or INCONCLUSIVE, whose action is to record it. The file they resolve to must
 # be outside the masked dirs too (a symlink into ~/.nvm is on the PATH and missing in the run).
 for t in node ip bwrap curl socat; do
   command -v "$t" >/dev/null 2>&1 || continue
   t_at="$(PATH="$HPATH" command -v "$t" 2>/dev/null)" && t_at="$(realpath -- "$t_at" 2>/dev/null)" || t_at=""
-  if [[ -z "$t_at" ]] || under "$t_at" "$real_home" || { [[ -n "${XDG_RUNTIME_DIR:-}" ]] && under "$t_at" "$(realpath -m -- "$XDG_RUNTIME_DIR")"; }; then masked_tools+=("$t"); fi
+  if [[ -z "$t_at" ]] || under "$t_at" "$real_home" || { [[ -n "$real_xdg" ]] && under "$t_at" "$real_xdg"; }; then masked_tools+=("$t"); fi
 done
-if [[ ${#missing_tools[@]} -eq 0 && ${#masked_tools[@]} -gt 0 ]]; then
+if [[ ${#masked_tools[@]} -gt 0 ]]; then
   finish ERROR 1 setup-missing "install ${masked_tools[*]} outside \$HOME: the run masks \$HOME, so a copy there is not visible to the harness"
-fi
-if [[ ${#missing_tools[@]} -gt 0 ]]; then
-  say "missing tools: ${missing_tools[*]}"
-  finish ERROR 1 setup-missing "install ${missing_tools[*]} (bubblewrap, iproute2, curl and socat are the harness's)"
 fi
 for f in "$TSX" "$HARNESS" "$CLASSIFIER" "$APP/package.json" "$APP/package-lock.json" "$APP/tsconfig.json"; do
   [[ -e "$f" ]] || missing+=("${f#"$APP"/}")
@@ -526,7 +533,7 @@ say "versions: baseline sdk=$BASE_V cli=$BASE_CLI; candidate sdk=$EXACT cli=$CAN
 INNER='
 set -u
 for p in /proc/$$/fd/*; do fd=${p##*/}; case $fd in 0|1|2) ;; *) eval "exec $fd>&-" 2>/dev/null ;; esac; done
-label=$1 home=$2 xdg=$3 scratch=$4 plist=$5 hpath=$6 rundir=$7 entry=$8 tsx=$9 app=${10} harness=${11} common=${12} uid=${13}
+label=$1 home=$2 xdg=$3 scratch=$4 plist=$5 hpath=$6 rundir=$7 entry=$8 tsx=$9 app=${10} harness=${11} common=${12} uid=${13} home_id=${14} xdg_id=${15}
 fail() { echo "remeasure-containment: $*" >&2; exit 83; }
 m() { mount -n "$@" || fail "mount $* failed"; }
 rm_() { m --options-source=disable -o "remount,bind,$1" "$2"; } # remount <flags> <path>
@@ -534,8 +541,15 @@ rm_() { m --options-source=disable -o "remount,bind,$1" "$2"; } # remount <flags
 exec 8<"$scratch" || fail "cannot open the scratch root"
 exec 9<"$app" || fail "cannot open the app root"
 id_s=$(stat -L -c %d:%i "$scratch") && id_a=$(stat -L -c %d:%i "$app") || fail "cannot stat the scratch or app root"
+# The directories the preflight saw, before any mask (pid, mount and time can have changed what a path names).
+[ "$(stat -L -c %d:%i "$home" 2>/dev/null)" = "$home_id" ] || fail "HOME is not the directory the preflight saw"
+[ -z "$xdg_id" ] || [ "$(stat -L -c %d:%i "$xdg" 2>/dev/null)" = "$xdg_id" ] || fail "XDG_RUNTIME_DIR is not the directory the preflight saw"
 m -t tmpfs -o ro,size=64k,mode=0555 remeasure-home "$home"
-if [ -n "$xdg" ] && [ -d "$xdg" ]; then m -t tmpfs -o ro,size=64k,mode=0555 remeasure-xdg "$xdg"; fi
+if [ -n "$xdg" ]; then
+  if [ -d "$xdg" ]; then m -t tmpfs -o ro,size=64k,mode=0555 remeasure-xdg "$xdg"
+  elif [ -n "$xdg_id" ]; then case "$xdg" in "$home"/*) ;; *) fail "XDG_RUNTIME_DIR cannot be masked" ;; esac
+  fi
+fi
 # The minimal /dev, built under the run dir and moved over the host /dev (a private devpts: no host pty is reachable).
 dev="$rundir/dev"
 mkdir -p "$dev" || fail "cannot make $dev"
@@ -588,7 +602,7 @@ exec setsid -w unshare -U -r -n -m bash -c "$PROBE" remeasure-probe "$@" </dev/n
 # shellcheck disable=SC2016
 PROBE='
 set -u
-label=$1 home=$2 xdg=$3 scratch=$4 plist=$5 hpath=$6 rundir=$7 entry=$8 tsx=$9 app=${10} harness=${11} common=${12} uid=${13}
+label=$1 home=$2 xdg=$3 scratch=$4 plist=$5 hpath=$6 rundir=$7 entry=$8 tsx=$9 app=${10} harness=${11} common=${12} uid=${13} home_id=${14} xdg_id=${15}
 fail() { echo "remeasure-containment: $*" >&2; exit 83; }
 writable() { f="$1/.remeasure-write-probe.$$"; if ( : >"$f" ) 2>/dev/null; then rm -f "$f"; return 0; fi; return 1; }
 [ -r "$plist" ] || fail "the protected-path list is not readable"
@@ -607,13 +621,21 @@ fi
 for u in /run /proc /dev /tmp /dev/shm "$home" ${xdg:+"$xdg"}; do
   if umount -n "$u" 2>/dev/null; then fail "$u can be unmounted"; fi
 done
+# The raise first: it changes this namespace only, and must not reach the limit set above it.
+tee /proc/sys/user/max_cgroup_namespaces >/dev/null 2>&1 <<<1000
 if unshare -C true 2>/dev/null; then fail "a cgroup namespace can be made"; fi
 [ "$(LC_ALL=C ls -A /dev | tr "\n" " ")" = "fd full null ptmx pts random shm stderr stdin stdout tty urandom zero " ] \
   || fail "/dev lists more than the minimal set"
 [ "$(LC_ALL=C ls -A /dev/pts | tr "\n" " ")" = "ptmx " ] || fail "/dev/pts lists a pty (a host devpts is reachable)"
-# The mask itself, read and not inferred from not-writable: a masked dir lists nothing (an ls error is a listing).
+# The mask itself, read and not inferred from not-writable: a masked dir lists nothing (an ls error is a listing). One that is
+# no directory here must be under another mask, or not have existed at the preflight.
+covered() { for c in "$home" "$xdg" /run /var/run /tmp /dev; do case "$1" in "${c:-/dev}"/*) return 0 ;; esac; done; return 1; }
 for d in "$home" ${xdg:+"$xdg"}; do
-  if [ -d "$d" ] && [ -n "$(LC_ALL=C ls -A "$d" 2>&1)" ]; then fail "HOME or XDG_RUNTIME_DIR is not masked: it lists something"; fi
+  if [ -d "$d" ]; then
+    [ -z "$(LC_ALL=C ls -A "$d" 2>&1)" ] || fail "HOME or XDG_RUNTIME_DIR is not masked: it lists something"
+  elif [ "$d" = "$home" ] || [ -n "$xdg_id" ]; then
+    covered "$d" || fail "HOME or XDG_RUNTIME_DIR is gone and no mask covers it"
+  fi
 done
 if writable "$home"; then fail "HOME is writable"; fi
 if [ -n "$xdg" ] && writable "$xdg"; then fail "XDG_RUNTIME_DIR is writable"; fi
@@ -649,8 +671,8 @@ run_harness() { # label
   mkdir -p "$d/home" "$d/scratch"
   printf '{"appRoot":"%s","scratch":"%s","tap":"allow-all","arms":%s}\n' "$APP" "$d/scratch" "$ARMS_JSON" > "$d/spec.json"
   (cd "$APP" && ulimit -f 1048576 && PROBE="$PROBE" timeout -k 10 600 "${UNSHARE_RUN[@]}" \
-      bash -c "$INNER" remeasure-inner "$label" "$HOME" "${XDG_RUNTIME_DIR:-}" "$scratch" "$PROTECTED" "$HPATH" "$d" \
-        "$(entry_of "$label")" "$TSX" "$APP" "$HARNESS" "$common" "$(id -u)") \
+      bash -c "$INNER" remeasure-inner "$label" "$real_home" "$real_xdg" "$scratch" "$PROTECTED" "$HPATH" "$d" \
+        "$(entry_of "$label")" "$TSX" "$APP" "$HARNESS" "$common" "$(id -u)" "$home_id" "$xdg_id") \
     </dev/null >"$d/stdout" 2>"$d/stderr"
   local rc=$?
   if [[ "$rc" == 83 ]] && grep -q '^remeasure-containment:' "$d/stderr"; then
