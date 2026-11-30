@@ -528,18 +528,18 @@ Marketing, sales, finance, legal, support, operations: no implication (no spend,
 
 ### Pre-merge
 
-- [ ] AC1 `bash apps/web-platform/infra/inngest-cli-staleness.test.sh` exits 0 with at least 19 passed and 0 failed.
-- [ ] AC2 `bash apps/web-platform/infra/inngest-cli-staleness-mutation.test.sh` exits 0.
-- [ ] AC3 `sha256sum -c` output for both v1.53.0 tarballs is pasted in the reference document, and the embedded values match it at full 64-hex length.
-- [ ] AC4 `git grep -nF 52c07d837088a6712acd15b8edd4191f961b69884541f468a3c1b9bb4348a4e5 -- apps scripts .github tests` returns one line, in the sidecar's previous-pin section; same for the arm64 sha `58db59dbe39afd7472c7c59bd7cc9f82f5da5810dabdac40b2bde3a8338aa7b5`. This is the only check of FR-1: gate check 8 fails only when previous equals current, so an unrotated v1.19.4 section stays green.
-- [ ] AC5 Every line of `git grep -nE '(^|[^0-9.])v?1\.45\.1([^0-9]|$)' -- apps/web-platform/infra apps/web-platform/lib apps/web-platform/server apps/web-platform/test scripts .github knowledge-base/engineering` is listed in the reference document as `history`, `fixture` or `rollback`; no unclassified survivor. Pre-listed `history`: the gate header and `rule-audit.yml` release-span comments.
-- [ ] AC6 Every H and R row in the reference document has a verdict and a command for **each** binary (R1 is cross-version by nature; R8 may read `not run`); all H rows are "not worse".
-- [ ] AC7 `git diff origin/main --stat -- apps/web-platform/infra/inngest-cli-staleness.test.sh apps/web-platform/infra/inngest-cli-staleness-mutation.test.sh` is empty (the gate is not edited to pass).
-- [ ] AC8 `bash apps/web-platform/infra/inngest-trace-retention.test.sh`, `inngest-provision-rehearsal.test.sh`, `inngest.test.sh`, `inngest-host.test.sh` and the five follower suites exit 0; `terraform fmt -check` clean; `rule-audit-inngest-pin-workflow-guard.test.sh` green.
-- [ ] AC9 `bash .github/scripts/mint-inngest-bootstrap-tag.sh --dry-run` prints `result=would-mint` and names `inngest_cli_version` in `changed=`.
+- [x] AC1 `bash apps/web-platform/infra/inngest-cli-staleness.test.sh` exits 0 with at least 19 passed and 0 failed.
+- [x] AC2 `bash apps/web-platform/infra/inngest-cli-staleness-mutation.test.sh` exits 0.
+- [x] AC3 `sha256sum -c` output for both v1.53.0 tarballs is pasted in the reference document, and the embedded values match it at full 64-hex length.
+- [x] AC4 `git grep -nF 52c07d837088a6712acd15b8edd4191f961b69884541f468a3c1b9bb4348a4e5 -- apps scripts .github tests` returns one line, in the sidecar's previous-pin section; same for the arm64 sha `58db59dbe39afd7472c7c59bd7cc9f82f5da5810dabdac40b2bde3a8338aa7b5`. This is the only check of FR-1: gate check 8 fails only when previous equals current, so an unrotated v1.19.4 section stays green.
+- [x] AC5 Every line of `git grep -nE '(^|[^0-9.])v?1\.45\.1([^0-9]|$)' -- apps/web-platform/infra apps/web-platform/lib apps/web-platform/server apps/web-platform/test scripts .github knowledge-base/engineering` is listed in the reference document as `history`, `fixture` or `rollback`; no unclassified survivor. Pre-listed `history`: the gate header and `rule-audit.yml` release-span comments.
+- [x] AC6 Every H and R row in the reference document has a verdict and a command for **each** binary (R1 is cross-version by nature; R8 may read `not run`); all H rows are "not worse".
+- [x] AC7 `git diff origin/main --stat -- apps/web-platform/infra/inngest-cli-staleness.test.sh apps/web-platform/infra/inngest-cli-staleness-mutation.test.sh` is empty (the gate is not edited to pass).
+- [x] AC8 `bash apps/web-platform/infra/inngest-trace-retention.test.sh`, `inngest-provision-rehearsal.test.sh`, `inngest.test.sh`, `inngest-host.test.sh` and the five follower suites exit 0; `terraform fmt -check` clean; `rule-audit-inngest-pin-workflow-guard.test.sh` green.
+- [x] AC9 `bash .github/scripts/mint-inngest-bootstrap-tag.sh --dry-run` prints `result=would-mint` and names `inngest_cli_version` in `changed=`.
 - [ ] AC10 (PR 2) `scripts/followthroughs/inngest-cli-live-version-12787.test.sh` exits 0; `git ls-files '*inngest-cli-apply-window-7463*'` is empty, `git grep -n inngest-cli-apply-window-7463 -- scripts .github` is empty, and `lint-orphan-test-suites.sh` is green with the new suite registered.
 - [ ] AC11 (PR 2) `grep -c 'tracked in #9224' .github/workflows/rule-audit.yml` prints 0.
-- [ ] AC12 Every repo-rooted path the sidecar cites (starting `apps/`, `knowledge-base/`, `scripts/`, `tests/` or `.github/`) resolves with `test -e`; none points at an unarchived `specs/feat-` directory.
+- [x] AC12 Every repo-rooted path the sidecar cites (starting `apps/`, `knowledge-base/`, `scripts/`, `tests/` or `.github/`) resolves with `test -e`; none points at an unarchived `specs/feat-` directory.
 - [ ] AC13 The tracker and interlock issues exist, the tracker carries the checklist, and the zot warning is on #12742; the skew notice, directive and label follow at and after merge; the PR body links all of them and says `Closes #12787`.
 - [ ] AC14 Reds in `deploy-script-tests` are limited to GuardA and GuardA2 in `cloud-init-inngest-bootstrap.test.sh`; any other red is a defect.
 - [ ] AC15 `gh run list --workflow apply-web-platform-infra.yml --event workflow_dispatch` and `--workflow cutover-inngest.yml` show no run started by this work. No step of this PR dispatched `apply-web-platform-infra.yml`, `cutover-inngest.yml` or any replace.

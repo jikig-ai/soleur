@@ -161,3 +161,4 @@ The sweep is `git grep -nE '(^|[^0-9.])v?1\.45\.1([^0-9]|$)'` over
 | `scripts/followthroughs/inngest-cli-apply-window-7463.sh` (retired; PR 2 deletes it) | history |
 | `ADR-078`, `ADR-100`, `ADR-243`, `ADR-251`, `ADR-294` (dated findings and amendments) | history |
 | `knowledge-base/engineering/operations/runbooks/inngest-server.md` (version format example; poll semantics on both) | fixture, history |
+| `knowledge-base/engineering/operations/runbooks/cloud-scheduled-tasks.md` (cron health check on both) | history |
