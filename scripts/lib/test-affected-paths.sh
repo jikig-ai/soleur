@@ -1121,6 +1121,16 @@ AFFECTED_SCRIPTS_WEB2_LUKS_LIVE_6931_PATHS=(
   "scripts/betterstack-query.sh"
   "scripts/lib/test-affected-paths.sh"
 )
+# #12787: the version-probe suite reads the producer's marker line and the committed pin, and runs the shared selector.
+AFFECTED_SCRIPTS_FOLLOWTHROUGHS_INNGEST_CLI_LIVE_VERSION_12787_PATHS=(
+  "scripts/followthroughs/inngest-cli-live-version-12787.sh"
+  "scripts/followthroughs/inngest-cli-live-version-12787.test.sh"
+  "scripts/lib/inngest-probe-row.sh"
+  "scripts/betterstack-query.sh"
+  "apps/web-platform/infra/inngest.tf"
+  "apps/web-platform/infra/inngest-bootstrap.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
 # #11211: the dispatch-recovery probe suite pins the send route's op tags and the replay cap constant
 # by reading their source, so an edit to either file must run it.
 AFFECTED_SCRIPTS_FOLLOWTHROUGHS_DISPATCH_RECOVERY_SWEEPER_11211_PATHS=(
