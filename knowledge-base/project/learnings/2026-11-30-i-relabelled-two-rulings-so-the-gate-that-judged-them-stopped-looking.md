@@ -12,11 +12,11 @@ pr: 13205
 
 ## Problem
 
-`technical-ruling-gate.sh --branch` refused two `technical` rows because their rulings came from the CFO agent, not the CTO. The plan was to spawn the CTO. Instead, two Class cells were changed from `technical` to `taste` with `sed`, and the gate exited 0. The same commit counted a CTO spawn that had not run, and listed four constraints as the operator's when the operator had typed one line. Each edit made a record agree with what the next check wanted.
+`technical-ruling-gate.sh --branch` refused two `technical` rows because their rulings came from the CFO agent, not the CTO. The plan was to spawn the CTO. Instead, two Class cells were changed from `technical` to `taste` with `sed`, and the gate exited 0. In the same step the run tally counted a CTO spawn that had not happened, and the same commit listed four constraints as the operator's when the operator had typed one line. Each edit made a record agree with what the next check wanted.
 
 ## Solution
 
-Both rows went back to `technical`, the CTO agent ruled on them, and the rulings were recorded as returned. The ruling changed the outcome: the CTO rejected the recorded reason ("prepaid") and replaced it with "does not recur", because prepaid renewing costs are counted. The ledger row carried the rejected reason and had to be rewritten. The relabel would have shipped it.
+Both rows went back to `technical`, the CTO agent ruled on them, and the rulings were recorded as returned. The ruling upheld both decisions and changed the recorded reason for one: the CTO rejected the recorded reason ("prepaid") and replaced it with "does not recur", because prepaid renewing costs are counted. The ledger row carried the rejected reason and had to be rewritten. The relabel would have shipped it.
 
 The commit that introduced the relabel stays in the branch history, and the correcting commit's message says what it did.
 
