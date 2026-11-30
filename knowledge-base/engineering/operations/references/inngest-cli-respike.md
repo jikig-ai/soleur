@@ -27,7 +27,7 @@ push, and delete the branch when the jobs end.
 
 The source rows need both tags checked out: `git clone --depth 1 -b <tag> https://github.com/inngest/inngest src/<tag>`,
 then `diff -r src/<old>/pkg/db/postgres/migrations src/<new>/pkg/db/postgres/migrations`, and `grep -rn` in each for the
-needles in the `multiSearchAny` list of `betterstack-logs-alerts.tf`.
+needles in the `multiSearchAny` list that starts `'invalid status code: 524'` in `betterstack-logs-alerts.tf`.
 
 **For the next bump**, change: the two version blocks and the `for v` loop in `get.sh`, the matrix in `workflow.yml.txt`,
 the SDK pin (step 2 and the workflow), the branch name, the `<v>` arguments below, and the old-version sweep. Unchanged, every step succeeds against the old pair.
@@ -37,9 +37,9 @@ the SDK pin (step 2 and the workflow), the branch name, the `<v>` arguments belo
 Binaries: `1.45.1-9059f14a7` and `1.53.0-d7720d230`. SDK `inngest` 4.26.0, checkpointing off, streaming on.
 Rows marked **local** ran on 2026-11-29 on a workstation. Rows marked **CI** ran on 2026-11-30 on `ubuntu-24.04`:
 run 46408932127 (14 jobs), run 46415109671 (cancel rows) and run 46424321553 (30 jobs, every CI row: constraints, long outages, production launch, retention after the SQLite fix). A CI job's green means the row ran; the verdicts below come
-from reading the results. The harness changed twice after that run
-without touching a recorded number: `app.mjs` uses `randomUUID`, and `h8.py` checks the exact span count and
-uses a fresh marker. The local rows ran on an earlier `app.mjs`, without the concurrency and throttle functions.
+from reading the results. The harness changed after that run
+without touching a recorded number: `app.mjs` uses `randomUUID`, `h8.py` checks the exact span count and
+uses a fresh marker, and `down.sh` removes volumes. The local rows ran on an earlier `app.mjs`, without the concurrency and throttle functions.
 
 ### Checksums
 

@@ -53,8 +53,8 @@ Recovery procedure (the running host changes only through `inngest-host-replace`
    `Pinned version` row and checksums URL above, `inngest-userdata-budget.sh`,
    `inngest-provision-rehearsal/rehearsal.tf`, `inngest-provision-rehearsal.test.sh`, and every
    `inngest vX.Y.Z` claim check 7 reads. Keep the bump's
-   `2026-11-29` capture date (both binaries were measured then); past 60 days follow the Refresh
-   recipe first. A partial change fails the staleness and rehearsal suites; a revert that leaves
+   `2026-11-29` capture date (both binaries were measured then); check 6
+   reds (advisory) past 60 days. A partial change fails the staleness and rehearsal suites; a revert that leaves
    previous == current reds the gate, deliberately.
 2. Merge. It is host-inert (`OPERATOR_APPLIED_EXCLUSIONS`), and it mints a tag and a pin PR.
 3. **Wait for the pin PR to merge and for zot to serve its digest.** Before that, `user_data`
