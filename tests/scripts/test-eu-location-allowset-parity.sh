@@ -31,40 +31,46 @@ fails=0
 pass() { passes=$((passes + 1)); }
 fail() { fails=$((fails + 1)); echo "FAIL: $1" >&2; }
 
+# INSTRUMENT SELF-TEST (#12659): drive both verdict helpers once; refuse to continue unless both counters moved.
+{ pass; fail "self-test"; } 2>/dev/null
+if [[ "$passes" -ne 1 || "$fails" -ne 1 ]]; then
+  printf '[FATAL] INSTRUMENT BROKEN: self-test left passes=%d fails=%d, expected 1/1.\n' "$passes" "$fails" >&2
+  exit 2
+fi
+passes=0
+fails=0
+
 # Canonical, sorted+normalised. Changing this line is a GDPR-residency decision, not a
 # refactor — it must move in lockstep with all four sites.
 CANONICAL="fsn1 hel1 nbg1"
 
-# Both extractors read stdin and only lines that START with `condition =` (a commented-out condition is not a
-# site). Anchored on the `condition` + `contains(` CONSTRUCT, never a bare `nbg1` token: the same file names
-# nbg1/fsn1/hel1 in `error_message` prose AND in two long `description` strings, so a bare-token grep matches its
-# own documentation and reports sites that do not exist. Spacing is `[[:space:]]*` throughout because
-# `terraform fmt` re-aligns `=` when a block gains an attribute. Limit: a condition split over several lines is
-# not read (a listed site split that way reds the multiset row).
-#
-# A LISTED site is the WHOLE condition: the second argument is one of the three location variables and nothing
-# follows it, so `... || var.location == "ash"` is not a listed site and reds the multiset row (#12659). A
-# non-location `contains()` is not read at all.
+# Both extractors read stdin. A LISTED site is a line that is the WHOLE condition: it starts with `condition =` (so a
+# commented-out condition is not a site), the second argument is one of the three location variables, and nothing but a
+# trailing comment follows, so `... || var.location == "ash"` is not a listed site and reds the multiset row (#12659).
+# Anchored on the `condition` + `contains(` CONSTRUCT, never a bare `nbg1` token: the same file names nbg1/fsn1/hel1 in
+# `error_message` prose AND in two long `description` strings, so a bare-token grep matches its own documentation.
+# `=` takes `[[:space:]]*` because `terraform fmt` re-aligns it; inside the call the spacing is fmt's own.
 COND='^[[:space:]]*condition[[:space:]]*=[[:space:]]*'
 SET='contains\([[:space:]]*\[[^]]*\],[[:space:]]*'
-LISTED="${COND}(${SET}var\.(registry_)?location\)|alltrue\(\[for h in values\(var\.web_hosts\) : ${SET}h\.location\)\]\))[[:space:]]*\$"
+LISTED="${COND}(${SET}var\.(registry_)?location\)|alltrue\(\[for h in values\(var\.web_hosts\) : ${SET}h\.location\)\]\))[[:space:]]*(#.*)?\$"
 
 # tf_allowsets: one `<second-arg> <sorted set>` line per listed site.
 tf_allowsets() {
   local call set arg
   grep -E "$LISTED" | grep -oE 'contains\([[:space:]]*\[[^]]*\],[[:space:]]*[a-z_.]+\)' | while read -r call; do
     set="${call#*[}"; arg="${set#*],}"; set="${set%%]*}"; arg="${arg%)}"
-    # shellcheck disable=SC2086 # word splitting is the normalisation
-    printf '%s %s\n' "${arg// /}" "$(printf '%s\n' ${set//[\",]/ } | sort | paste -sd' ' -)"
+    # Quotes and spaces go first, then commas split: `"nbg1 fsn1"` is one wrong member, never two right ones.
+    printf '%s %s\n' "${arg// /}" "$(printf '%s\n' "$set" | tr -d '" ' | tr ',' '\n' | sort | paste -sd' ' -)"
   done
 }
 
-# tf_unlisted: every contains() on an unlisted `condition =` line that still looks like a location allow-set: its
-# second argument is named like one, or its list holds a Hetzner location code. A fourth site must be added to the
-# multiset below, never skipped.
+# tf_unlisted: every other contains( on a line that is not a whole-line comment and not a listed site, when the rest of
+# that line names a location or quotes a Hetzner location or datacenter code. A fourth site must be added to LISTED and
+# EXPECTED_SITES, never skipped. A call left open at the end of its line cannot be read, so it is reported too. Limits: an
+# oddly named variable with an unknown code, and a list held in a local.
 tf_unlisted() {
-  grep -E "$COND" | grep -vE "$LISTED" | grep -oE 'contains\([[:space:]]*(\[[^]]*\]|[^],[]*),[^)]*\)' \
-    | grep -iE ',[^],]*(location|region|datacenter)[^],]*\)$|"(fsn1|hel1|nbg1|ash|hil|sin)"'
+  grep -vE '^[[:space:]]*(#|//)' | grep -vE "$LISTED" | grep -oE 'contains[[:space:]]*\(.*' \
+    | grep -iE 'location|region|datacenter|zone|"(fsn1|hel1|nbg1|ash|hil|sin)(-dc[0-9]+)?"|^contains[[:space:]]*\([^)]*$'
 }
 
 mapfile -t TF_SITES < <(tf_allowsets < "$TF")
@@ -95,10 +101,34 @@ unlisted="$(tf_unlisted < "$TF")"
 if [[ -z "$unlisted" ]]; then
   pass
 else
-  fail "variables.tf has a location-like contains() outside the listed EU sites: ${unlisted}"
+  fail "variables.tf has a location-like contains() outside the listed EU sites (a new EU site is added to LISTED and EXPECTED_SITES, with the canonical set): ${unlisted}"
 fi
 
-# 2c. The two extractors against synthesized conditions appended to the real file.
+# 2b-bis. A block comment could hide a listed site from Terraform and not from a line scan, so the file carries none.
+block_comments() { grep -vE '^[[:space:]]*(#|//)' | grep -F '/*'; }
+if [[ -z "$(block_comments < "$TF")" ]]; then
+  pass
+else
+  fail "variables.tf has a block comment; use # so this suite reads what Terraform reads"
+fi
+
+# 2b-ter. Each listed condition is the first line of a `validation` block (Terraform refuses the plan; a `check` block's
+# assert only warns), and no override file replaces the block this suite reads.
+validated_sites() { awk 'prev ~ /^[[:space:]]*validation[[:space:]]*\{[[:space:]]*$/ { print } { prev = $0 }' | tf_allowsets | wc -l | tr -d ' '; }
+if [[ "$(validated_sites < "$TF")" == 3 ]]; then
+  pass
+else
+  fail "a listed EU condition does not directly follow \`validation {\` (it must refuse the plan, not warn)"
+fi
+tracked="$(git -C "$REPO_ROOT" ls-files -- apps/web-platform/infra)"
+overrides() { grep -E '(^|/)([^/]*_)?override\.tf(\.json)?$'; }
+if [[ "$tracked" == *apps/web-platform/infra/variables.tf* && -z "$(overrides <<<"$tracked")" ]]; then
+  pass
+else
+  fail "a Terraform override file in apps/web-platform/infra can replace a validation this suite reads (or the file list is empty)"
+fi
+
+# 2c. The extractors against the real file with one synthesized edit.
 REAL_TF="$(< "$TF")"
 fixture() { # <name> <want sites> <want unlisted: 0|1> <variables.tf text>
   local got_sites got_un=0
@@ -108,12 +138,53 @@ fixture() { # <name> <want sites> <want unlisted: 0|1> <variables.tf text>
   elif [[ "$got_sites" == "$2" && "$got_un" == "$3" ]]; then pass
   else fail "fixture '$1': sites '${got_sites}' unlisted=${got_un}, expected '$2' unlisted=$3"; fi
 }
+# fixture owns its verdict, so it is driven with inputs that must fail: each wrong operand, and no edit at all.
+ST="$passes $fails"
+{
+  fixture "self-test sites" "wrong" 0 "$REAL_TF"$'\n'
+  fixture "self-test unlisted" "$EXPECTED_SITES" 1 "$REAL_TF"$'\n'
+  fixture "self-test no edit" "$EXPECTED_SITES" 0 "$REAL_TF"
+} 2>/dev/null
+if [[ "$passes $((fails - 3))" != "$ST" ]]; then
+  printf '[FATAL] INSTRUMENT BROKEN: fixture passed an input it must fail (passes fails: %s, then %s).\n' "$ST" "$passes $fails" >&2
+  exit 2
+fi
+passes="${ST% *}"; fails="${ST#* }"
+after() { printf '%s\n    %s\n' "$REAL_TF" "$1"; }
 fixture "a non-location contains() is not a site" "$EXPECTED_SITES" 0 \
-  "$REAL_TF"$'\n    condition     = alltrue([for h in values(var.web_hosts) : contains(["primary", "standby"], h.luks_monitor_profile)])'
-fixture "a fourth location site is seen as unlisted" "$EXPECTED_SITES" 1 \
-  "$REAL_TF"$'\n    condition     = contains(["ash"], var.backup_location)'
+  "$(after 'condition     = alltrue([for h in values(var.web_hosts) : contains(["primary", "standby"], h.luks_monitor_profile)])')"
+fixture "a fourth site is seen by its name alone" "$EXPECTED_SITES" 1 "$(after 'condition     = contains(["xyz"], var.backup_location)')"
+fixture "a fourth site is seen by its location code alone" "$EXPECTED_SITES" 1 "$(after 'condition     = contains(["hil"], var.spare)')"
+fixture "a fourth site is seen by its datacenter code alone" "$EXPECTED_SITES" 1 "$(after 'condition     = contains(["ash-dc1"], var.spare)')"
+fixture "an indexed location argument is seen" "$EXPECTED_SITES" 1 "$(after 'condition     = contains(["us-east"], var.p["location"])')"
+fixture "a wrapped location argument is seen" "$EXPECTED_SITES" 1 "$(after 'condition     = contains(["us-east"], coalesce(var.location_x, "y"))')"
+fixture "an indexed list argument is seen" "$EXPECTED_SITES" 1 "$(after 'condition     = contains(["us-east"], var.backup_regions[0])')"
+fixture "a zone argument is seen" "$EXPECTED_SITES" 1 "$(after 'condition     = contains(["eu-central", "us-east"], var.network_zone)')"
+fixture "a space before the parenthesis is seen" "$EXPECTED_SITES" 1 "$(after 'condition     = contains (["ash"], var.spare)')"
+fixture "a call left open at the end of its line is seen" "$EXPECTED_SITES" 1 "$(after $'condition     = contains([\n      "x"], var.spare)')"
+fixture "a wrapped set is seen" "$EXPECTED_SITES" 1 "$(after 'condition     = contains(tolist(["ash"]), var.spare)')"
+fixture "a contains() on a continuation line is seen" "$EXPECTED_SITES" 1 "$(after $'condition     = var.x == "y" ||\n      contains(["ash"], var.spare)')"
+fixture "a weakened listed site leaves the multiset" "h.location var.registry_location" 1 \
+  "$(sed -E 's/(condition[[:space:]]*=.*, var\.location\))$/\1 || var.location == "ash"/' "$TF")"
 fixture "a commented-out listed site leaves the multiset" "h.location var.location" 0 \
   "$(sed -E 's/^([[:space:]]*)(condition[[:space:]]*=.*var\.registry_location\))/\1# \2/' "$TF")"
+fixture "a trailing comment on a listed site changes nothing" "$EXPECTED_SITES" 0 \
+  "$(sed -E 's/(condition[[:space:]]*=.*, var\.location\))$/\1 # EU only/' "$TF")"
+if [[ "$(validated_sites <<<"${REAL_TF/validation \{/check \"x\" \{}")" == 2 && "$(printf '%s\n' a/override.tf a/x_override.tf.json a/overrides.tf a/no-override.md | overrides | wc -l | tr -d ' ')" == 2 ]]; then
+  pass
+else
+  fail "validated_sites or overrides does not see its own violation"
+fi
+if [[ -n "$(block_comments <<<"$(after '/* x */')")" && -z "$(block_comments <<<"$(after '# apps/*/infra')")" ]]; then
+  pass
+else
+  fail "block_comments does not separate a block comment from a glob in a line comment"
+fi
+if [[ "$(tf_allowsets <<<'    condition = contains(["nbg1 fsn1", "hel1"], var.location)')" == "var.location hel1 nbg1fsn1" ]]; then
+  pass
+else
+  fail "tf_allowsets reads a space-joined member as two members"
+fi
 
 # 3. The gate's default matches. Read the DEFAULT out of the `${VAR:-...}` expansion rather
 #    than sourcing the file: the suite that sources it overrides the value, so sourcing here
@@ -133,5 +204,11 @@ else
   fail "stock-preflight-gate.sh's EU allow-set is '${gate_norm}', expected '${CANONICAL}' — the gate's 'orderable in EU' suggestion has drifted from the terraform residency validation"
 fi
 
+# Exact count, reported outside fail() (ADR-193): a deleted row or a neutered helper changes the total.
+EXPECTED_ASSERTIONS=28
+if [[ $((passes + fails)) -ne "$EXPECTED_ASSERTIONS" ]]; then
+  printf 'eu-location-allowset-parity: FAIL (only %d assertions ran, expected exactly %d)\n' "$((passes + fails))" "$EXPECTED_ASSERTIONS" >&2
+  exit 1
+fi
 echo "eu-location-allowset-parity: $passes passed, $fails failed"
 [ "$fails" -eq 0 ] || exit 1

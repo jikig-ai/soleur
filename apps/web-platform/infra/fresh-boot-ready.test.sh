@@ -307,6 +307,14 @@ verdict() {
   if [ "${FBR_QUIET:-0}" = 1 ]; then [ "$2" = ok ]; return; fi
   if [ "$2" = ok ]; then ok "B: $1"; else no "B: $1 — $3"; fi
 }
+# Self-test of verdict (#12659): it owns the ok/no choice, so the ok()/no() self-test above cannot see it inverted.
+st_p=$pass; st_f=$fail
+{ verdict "self-test" ok ""; verdict "self-test" no "x"; } > /dev/null 2>&1
+if [ "$pass" -ne $((st_p + 1)) ] || [ "$fail" -ne $((st_f + 1)) ]; then
+  printf '[FATAL] INSTRUMENT BROKEN: the verdict self-test moved pass by %d and fail by %d, expected 1 and 1.\n' "$((pass - st_p))" "$((fail - st_f))" >&2
+  exit 2
+fi
+pass=$st_p; fail=$st_f
 
 # run_case <label> <row-substring> <expected-emit-sequence>
 run_case() {
@@ -447,6 +455,14 @@ mut_row() { # <name> <case-fn> <from-literal> <to-literal>
   if [ "$mutated" = "$HELPER" ]; then no "M: $name — the mutation did not land (text not found)"; return; fi
   if FBR_HELPER="$mutated" FBR_QUIET=1 "$fn"; then no "M: $name — the mutant SURVIVED $fn"; else ok "M: $name is caught by $fn"; fi
 }
+# Self-test of mut_row (#12659): a survivor, a mutation that does not land and a red control must each count as a fail.
+st_p=$pass; st_f=$fail; st_m=$MUTATION_ROWS
+{ mut_row "self-test survivor" true "${HELPER:0:1}" "${HELPER:0:1} "; mut_row "self-test no-land" true '@@absent@@' x; mut_row "self-test red control" false x y; } > /dev/null 2>&1
+if [ "$pass" -ne "$st_p" ] || [ "$fail" -ne $((st_f + 3)) ]; then
+  printf '[FATAL] INSTRUMENT BROKEN: the mut_row self-test moved pass by %d and fail by %d, expected 0 and 3.\n' "$((pass - st_p))" "$((fail - st_f))" >&2
+  exit 2
+fi
+pass=$st_p; fail=$st_f; MUTATION_ROWS=$st_m
 mut_row "not-ready Sentry emit removed" case_luks '  soleur-boot-emit "fresh_boot_not_ready_$REASON" fatal' '  :'
 mut_row "not-ready severity fatal -> info" case_luks 'soleur-boot-emit "fresh_boot_not_ready_$REASON" fatal' 'soleur-boot-emit "fresh_boot_not_ready_$REASON" info'
 mut_row "not-ready stage loses the reason" case_luks 'soleur-boot-emit "fresh_boot_not_ready_$REASON" fatal' 'soleur-boot-emit fresh_boot_not_ready fatal'
@@ -490,11 +506,11 @@ if FBR_HELPER="${HELPER/'READY=0; REASON=none'/'READY=0; REASON=none # harmless'
 EXPECTED_ASSERTIONS=75
 total=$((pass + fail))
 if [ "$total" -ne "$EXPECTED_ASSERTIONS" ]; then
-  printf 'fresh-boot-ready: FAIL (floor: ran %d assertions, expected exactly %d - a group of cases was deleted or added without moving the floor)\n' "$total" "$EXPECTED_ASSERTIONS" >&2
+  printf 'fresh-boot-ready: FAIL (only %d assertions ran, expected exactly %d - a group of cases was deleted or added without moving the floor)\n' "$total" "$EXPECTED_ASSERTIONS" >&2
   exit 1
 fi
 if [ "$MUTATION_ROWS" -ne 26 ]; then
-  printf 'fresh-boot-ready: FAIL (count: %d mutation rows ran, expected exactly 26)\n' "$MUTATION_ROWS" >&2
+  printf 'fresh-boot-ready: FAIL (only %d mutation rows ran, expected exactly 26)\n' "$MUTATION_ROWS" >&2
   exit 1
 fi
 

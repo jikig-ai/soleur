@@ -164,14 +164,14 @@ eq "ungated: the GA pool's precondition is the ungated-host condition" \
 # ── STRUCTURE: the GA pool's origins (#12659) ─────────────────────────────────────────────────
 # origins_shape < cloudflare-lb.tf: every `origins` / `dynamic "origins"` block of the GA pool, whole-line comments
 # dropped, whitespace squeezed. One exact-equality row pins the target, name, enabled state and weight of each origin;
-# a second block or an added attribute is a deliberate edit here. A block comment in the file is reported, not parsed.
+# a second block or an added attribute is a deliberate edit here. A block comment or an ambiguous brace is reported, not parsed.
 origins_shape() {
   python3 -I -c '
 import re, sys
 t = sys.stdin.read()
+t = "\n".join(l for l in t.split("\n") if not re.match(r"\s*(#|//)", l))
 if "/*" in t:
     print("BLOCK-COMMENT"); sys.exit(0)
-t = "\n".join(l for l in t.split("\n") if not re.match(r"\s*(#|//)", l))
 def balanced(s, i):
     d = 0
     for j in range(s.index("{", i), len(s)):
@@ -183,7 +183,12 @@ heads = list(re.finditer(r"(?m)^resource\s+\"cloudflare_load_balancer_pool\"\s+\
 if len(heads) != 1:
     print("POOLS=%d" % len(heads)); sys.exit(0)
 h = heads[0].start()
-pool, at, out = t[h:balanced(t, h)], 0, []
+# Refuse, rather than lex, what would make the brace count or the label match lie: a brace in a string or after a
+# trailing comment, an escaped label, and ignore_changes (which would unpin the block from what Terraform applies).
+end = re.compile(r"(?m)^\}").search(t, h)
+pool, at, out = t[h:end.end()] if end else "", 0, []
+if not end or re.search(r"\"[^\"\n]*[{}][^\"\n]*\"|(#|//)[^\n]*[{}]|\\u|ignore_changes", pool, re.I):
+    print("UNREADABLE-POOL"); sys.exit(0)
 while True:
     m = re.search(r"(dynamic\s+\"?origins\"?|\borigins)\s*\{", pool[at:])
     if not m:
@@ -198,10 +203,12 @@ ORIGINS_WANT='dynamic "origins" { for_each = var.web_hosts content { name = orig
 eq "origins: the GA pool has one origins block with the reviewed name, address, enabled and weight" "$(origins_shape < "$LB")" "$ORIGINS_WANT"
 # Runs of spaces squeezed first, so a `terraform fmt` re-alignment of the real file cannot stop a mutant landing.
 LB_TEXT="$(tr -s ' ' < "$LB")"; LB_PRE="${LB_TEXT%%dynamic \"origins\"*}"; LB_POST="${LB_TEXT#"$LB_PRE"}"
-origins_mut() { # origins_mut <name> <want: same|differs> <from> <to>: mutate the first hit at or after the origins block
-  local post="${LB_POST/"$3"/"$4"}" got=differs
+origins_mut() { # origins_mut <name> <want> <from> <to>: mutate the first hit at or after the origins block.
+  # <want>: same | differs (another shape was read) | refused (a marker: the pool cannot be read). An empty shape is none.
+  local post="${LB_POST/"$3"/"$4"}" got=crashed shape
   cases=$((cases + 1))
-  [[ "$(origins_shape <<<"$LB_PRE$post")" == "$ORIGINS_WANT" ]] && got=same
+  shape="$(origins_shape <<<"$LB_PRE$post")"
+  case "$shape" in "$ORIGINS_WANT") got=same ;; UNREADABLE-POOL|BLOCK-COMMENT) got=refused ;; *'origins" {'*) got=differs ;; esac
   if [[ "$post" == "$LB_POST" ]]; then fail "origins mutant: $1 did not land"
   elif [[ "$got" == "$2" ]]; then pass "origins mutant: $1 -> shape $2"
   else fail "origins mutant: $1 -> shape $got, want $2"; fi
@@ -210,6 +217,12 @@ origins_mut "the name is a literal" differs 'name = origins.key' 'name = "x"'
 origins_mut "the address is another host's" differs 'hcloud_server.web[origins.key].ipv4_address' 'hcloud_server.web["web-1"].ipv4_address'
 origins_mut "the origin is disabled" differs 'enabled = true' 'enabled = false'
 origins_mut "an attribute is added" differs 'enabled = true' $'enabled = true\n      port    = 8443'
+origins_mut "a brace in a trailing comment hides a second block" refused 'latitude = 0' $'latitude = 0 # }\n  dynamic origins {\n  }'
+origins_mut "a brace in a string hides a second block" refused 'latitude = 0' $'description = "}"\n  dynamic origins {\n  }'
+origins_mut "an escaped label" refused 'latitude = 0' $'dynamic "\\u006frigins" {\n  }'
+origins_mut "ignore_changes on the origins" refused 'lifecycle {' $'lifecycle {\n    ignore_changes = [origins]'
+origins_mut "a block comment" refused 'latitude = 0' $'/* x */\n  latitude = 0'
+origins_mut "a path glob in a comment changes nothing (must pass)" same 'latitude = 0' $'# apps/*/infra/**\n  latitude = 0'
 origins_mut "re-aligned whitespace and a comment line change nothing (must pass)" same 'enabled = true' $'# a note\n      enabled   =   true'
 
 refuse() { # refuse <name> <web_hosts HCL> <message fragment>
@@ -366,8 +379,8 @@ ok "census: the doc names all eight rows" "$([[ "$(grep -cE '^\| C[1-8] \|' "$CE
 
 # ── Anti-vacuity floor ────────────────────────────────────────────────────────────────────────
 # #12910: +16 (C8: name shape, extraction, key floor, every-line census, round-trip, special-key negative, five-regex parity, lifecycle, and their siblings); floor re-measured 42 -> 58
-# #12659: +6 (the GA pool's origins shape and its five mutants); re-measured 58 -> 64
-MIN_CASES=64
+# #12659: +12 (the GA pool's origins shape and its eleven mutants); re-measured 58 -> 70
+MIN_CASES=70
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'web-hosts-generic: FAIL (only %d assertions ran; floor %d - the suite may have been truncated)\n' "$cases" "$MIN_CASES" >&2
   exit 1
