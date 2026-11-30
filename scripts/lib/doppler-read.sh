@@ -36,6 +36,12 @@
 #                                  secret set in env — the generic bulk-read
 #                                  form, for steps whose target needs prd env.
 set -u -o pipefail
+case "$-" in
+  *x*) printf '[FATAL] refusing to run under xtrace: this script handles live credentials and -x would print them (see #7797)\n' >&2; exit 78 ;;
+esac
+if [[ "${SHELLOPTS:-}" == *xtrace* ]]; then
+  printf '[FATAL] refusing to run with SHELLOPTS=xtrace: this script handles live credentials (see #7797)\n' >&2; exit 78
+fi
 _mode="${1:-}"
 case "$_mode" in
   hash|get)
@@ -106,6 +112,13 @@ case "$_mode" in
     _libd="$(cd "$(dirname "$0")" && pwd)"
     cd "$_libd/../../apps/web-platform/infra" || {
       printf 'doppler-read.sh: web-platform infra root is missing\n' >&2; exit 1; }
+    # tfapply is the canonical state-writing lever, not a generic Terraform shell: every
+    # input must come from the two loaders or from this wrapper's explicit pins. Drop
+    # inherited TF_VAR_* first; otherwise a stale operator value silently wins under both
+    # --preserve-env layers. The tf mode deliberately does not do this because key-rotate
+    # uses an exported TF_VAR_egress_audit_ingest_token_previous shadow as part of its
+    # rotation contract.
+    while IFS= read -r _tfv; do unset "$_tfv"; done < <(compgen -v TF_VAR_)
     TF_VAR_app_domain_base="$(bash "$_libd/../derive-app-domain-base.sh")" || {
       printf 'doppler-read.sh: app-domain-base derivation failed\n' >&2; exit 1; }
     export TF_VAR_app_domain_base
@@ -143,6 +156,6 @@ case "$_mode" in
   run)
     shift
     _p="$1"; _c="$2"; shift 2
-    exec doppler run --preserve-env -p "$_p" -c "$_c" -- "$@"
+    exec doppler run -p "$_p" -c "$_c" -- "$@"
     ;;
 esac

@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+set -euo pipefail
 echo "--- ADR-027 pre-run single-replica assertion ---"
 
 assert_adr027_pre_run_assertion() {
@@ -636,14 +637,13 @@ row_verdict "quiesce fails closed when the capture fails (quiesce_capture_failed
   "reason=$ROW_REASON exit=$ROW_EXIT rc=$ROW_RC unit_verbs=$ROW_UNITV logger=$(grep -F INNGEST_QUIESCE_CAPTURE "$ROW_DIR/logger" 2>/dev/null | sed -n '1p')"
 
 # Capture stderr carrying a connection string is logged SCRUBBED (URI, user:pass@, password=).
-run_inngest_row "quiesce inngest _ _" "$QC_ENV MOCK_REARM_CAPTURE_FAIL=1 MOCK_REARM_CAPTURE_FAIL_TEXT='ERROR: capture: db down postgresql://u:Secret@h/db password=Hunter2x'"
+run_inngest_row "quiesce inngest _ _" "$QC_ENV MOCK_REARM_CAPTURE_FAIL=1 MOCK_REARM_CAPTURE_FAIL_TEXT='ERROR: capture: db down postgresql://u:Secret@h/db password=Hunter2x'" # gitleaks:allow # issue:#9294 synthesized test fixture moved from ci-deploy.test.sh
 QC_LINE=$(grep -F 'INNGEST_QUIESCE_CAPTURE_FAILED' "$ROW_DIR/logger" 2>/dev/null | sed -n '1p' || true)
 ok=0
 if [[ "$ROW_REASON" == "quiesce_capture_failed" && -n "$QC_LINE" && "$QC_LINE" == *"db down"* && "$QC_LINE" == *"redacted"* \
       && "$QC_LINE" != *Secret* && "$QC_LINE" != *postgresql://* && "$QC_LINE" != *Hunter2x* ]] \
       && ! grep -qF 'Secret' "$ROW_DIR/logger"; then ok=1; fi
-row_verdict "quiesce capture stderr with postgresql://u:Secret@h/db is scrubbed before journald" "$ok" \
-  "reason=$ROW_REASON line=$QC_LINE"
+row_verdict "quiesce capture stderr with postgresql://u:Secret@h/db is scrubbed before journald" "$ok" "reason=$ROW_REASON line=$QC_LINE" # gitleaks:allow # issue:#9294 synthesized test fixture moved from ci-deploy.test.sh
 
 # Guard 5 #5b: the capture is bounded. The mock blocks 8 s against a 1 s bound; asserted as
 # non-zero (not exactly 124 — dev boxes may carry uutils timeout) and nothing stopped.
@@ -1342,7 +1342,8 @@ fi
 #                is a change detector, not a writer classifier).
 #   Inventory B: variable-unit forms `systemctl[_cmd] [flags] start|restart [flags] "$…` — a unit
 #                list that could come to include inngest-server.
-# Scope: apps/web-platform/infra, scripts, .github. Excluded: *.test.sh, *.md, comment lines,
+# Scope: apps/web-platform/infra, scripts, .github. Excluded: *.test.sh, the sourced
+# ci-deploy-test-*.sh fragments (test bytes by construction), *.md, comment lines,
 # sudoers grants (Cmnd_Alias lines, *sudoers* files) — permissions, not writers.
 # How each pinned writer is gated (and where its behavioural row lives):
 #   ci-deploy.sh             restart → inngest_quiesce_state refusal (rows above); enable/start →
@@ -1399,7 +1400,7 @@ qi_inventory() {
   while IFS= read -r h; do
     [[ -n "$h" ]] || continue
     qf="${h%%:*}"
-    case "$qf" in *.test.sh|*.md|*sudoers*) continue ;; esac
+    case "$qf" in *.test.sh|apps/web-platform/infra/ci-deploy-test-*.sh|*.md|*sudoers*) continue ;; esac
     local text="${h#*:}"; text="${text#*:}"
     if [[ "$text" =~ ^[[:space:]]*# ]] || [[ "$text" == *Cmnd_Alias* ]]; then continue; fi
     got[$qf]=$(( ${got[$qf]:-0} + 1 ))

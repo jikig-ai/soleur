@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+set -euo pipefail
 echo "--- #6525 T-6525-6 (GAP-7): transient→manifest tail → 2 pulls, manifest_unknown, empty recovery_stage ---"
 T6525=$(mktemp -d)
 echo 1 > "$T6525/transient-count"
@@ -35,7 +36,7 @@ TOTAL=$((TOTAL + 1))
 # is defined exactly once; (b) pull_failure_event's body CALLS it; (c) pull_failure_event's body no
 # longer carries the pre-#6525 inline network regex `timeout|timed out|temporary failure|...` — so
 # the classification was REWIRED to the shared predicate, not duplicated (single source of truth).
-TRANSIENT_DEF_COUNT=$(grep -cE '^_pull_result_is_transient\(\) \{' "$DEPLOY_SCRIPT")
+TRANSIENT_DEF_COUNT=$(grep -cE '^_pull_result_is_transient\(\) \{' "$DEPLOY_SCRIPT" || true)
 PFE_BODY="$(awk '/^pull_failure_event\(\) \{/,/^\}/' "$DEPLOY_SCRIPT")"
 if [[ "$TRANSIENT_DEF_COUNT" -eq 1 ]] \
    && printf '%s' "$PFE_BODY" | grep -cE '_pull_result_is_transient "\$detail_raw"' >/dev/null \
@@ -394,9 +395,9 @@ run_deploy_zot_login_stderr "$T10D/s_a.txt" 'zqxjv totally unrecognized failure 
 run_deploy_zot_login_stderr "$T10D/s_b.txt" '' "$T10D/l_b.txt" 'zqxjv the error went to stdout instead'
 # (c) H-B-nowhere: a SILENT failure — no stderr, no stdout, only an rc
 run_deploy_zot_login_stderr "$T10D/s_c.txt" '' "$T10D/l_c.txt" '' 'MOCK_ZOT_LOGIN_FAIL_RC=1'
-T10_A="$(grep -o 'class=unclassified.*' "$T10D/l_a.txt" 2>/dev/null | sed -n '1p')"
-T10_B="$(grep -o 'class=unclassified.*' "$T10D/l_b.txt" 2>/dev/null | sed -n '1p')"
-T10_C="$(grep -o 'class=unclassified.*' "$T10D/l_c.txt" 2>/dev/null | sed -n '1p')"
+T10_A="$(grep -o 'class=unclassified.*' "$T10D/l_a.txt" 2>/dev/null | sed -n '1p' || true)"
+T10_B="$(grep -o 'class=unclassified.*' "$T10D/l_b.txt" 2>/dev/null | sed -n '1p' || true)"
+T10_C="$(grep -o 'class=unclassified.*' "$T10D/l_c.txt" 2>/dev/null | sed -n '1p' || true)"
 if [[ -n "$T10_A" && -n "$T10_B" && -n "$T10_C" ]] \
    && printf '%s' "$T10_A" | grep -cE 'stderr_chars=[1-9][0-9]*' >/dev/null \
    && printf '%s' "$T10_B" | grep -c 'stderr_chars=0' >/dev/null \
@@ -423,7 +424,7 @@ TOTAL=$((TOTAL + 1))
 T11D=$(mktemp -d)
 T11_LONG="zqxjv$(printf 'a%.0s' $(seq 1 600))"   # 605 chars, matches no arm, first token is the lot
 run_deploy_zot_login_stderr "$T11D/s.txt" "$T11_LONG" "$T11D/l.txt"
-T11_N="$(grep -o 'stderr_chars=[0-9]*' "$T11D/l.txt" 2>/dev/null | sed -n '1p' | cut -d= -f2)"
+T11_N="$(grep -o 'stderr_chars=[0-9]*' "$T11D/l.txt" 2>/dev/null | sed -n '1p' | cut -d= -f2 || true)"
 if [[ -n "$T11_N" && "$T11_N" -gt 400 ]]; then
   PASS=$((PASS + 1)); echo "  PASS: stderr_chars=$T11_N — the true length, past the 400 truncation edge"
 else
@@ -442,7 +443,7 @@ TOTAL=$((TOTAL + 1))
 T11BD=$(mktemp -d)
 T11B_LONG="zqxjv$(printf 'b%.0s' $(seq 1 600))"   # 605 chars on STDOUT, nothing on stderr
 run_deploy_zot_login_stderr "$T11BD/s.txt" '' "$T11BD/l.txt" "$T11B_LONG"
-T11B_N="$(grep -o 'stdout_chars=[0-9]*' "$T11BD/l.txt" 2>/dev/null | sed -n '1p' | cut -d= -f2)"
+T11B_N="$(grep -o 'stdout_chars=[0-9]*' "$T11BD/l.txt" 2>/dev/null | sed -n '1p' | cut -d= -f2 || true)"
 if [[ -n "$T11B_N" && "$T11B_N" -gt 400 ]]; then
   PASS=$((PASS + 1)); echo "  PASS: stdout_chars=$T11B_N — a real length; a boolean or a truncation would be <=1 or 400"
 else
@@ -624,8 +625,8 @@ else
   # the lease basename from both sources rather than restating it.
   # Anchored on the printf CALL FORM inside a case arm, not a bare token, so a comment in the
   # body cannot inject a member (`cq-assert-anchor-not-bare-token`).
-  T16_CLOSED="$(printf '%s\n' "$TOK_BODY" | grep -oE "printf '[a-zA-Z]+'" | grep -oE "'[a-zA-Z]+'" | tr -d "'" | sort -u)"
-  T16_CLOSED_N="$(printf '%s\n' "$T16_CLOSED" | grep -c .)"
+  T16_CLOSED="$(printf '%s\n' "$TOK_BODY" | grep -oE "printf '[a-zA-Z]+'" | grep -oE "'[a-zA-Z]+'" | tr -d "'" | sort -u || true)"
+  T16_CLOSED_N="$(printf '%s\n' "$T16_CLOSED" | grep -c . || true)"
   _t16_tok_closed() {
     printf '%s\n' "$T16_CLOSED" | grep -cxF "$1" >/dev/null
   }
@@ -733,7 +734,7 @@ rm -f "$T16_LIB"
 # an assertion that otherwise looks correctly anchored. Non-comment lines only.
 echo "--- #6497 T-5B-19: every hatch call site is wrapped in the containment subshell ---"
 TOTAL=$((TOTAL + 1))
-HATCH_NC="$(grep -vE '^[[:space:]]*#' "$DEPLOY_SCRIPT")"
+HATCH_NC="$(grep -vE '^[[:space:]]*#' "$DEPLOY_SCRIPT" || true)"
 # ARGUMENT-AGNOSTIC by necessity. This counted `_login_hatch[[:space:]]+"` — requiring the first
 # argument to START WITH A DOUBLE QUOTE — and review proved that makes the equality claim below
 # FALSE for the likeliest shapes a hurried 4th call site would take: `_login_hatch $E 0 1`,
@@ -742,8 +743,8 @@ HATCH_NC="$(grep -vE '^[[:space:]]*#' "$DEPLOY_SCRIPT")"
 # `_login_hatch` NOT followed by `(` counts every invocation regardless of argument form while
 # still excluding the definition (`_login_hatch() {`). Let the wrapped-regex carry the shape
 # check; the counter's only job is to see the call at all.
-HATCH_CALLS="$(printf '%s\n' "$HATCH_NC" | grep -cE '_login_hatch([^(]|$)')"
-HATCH_WRAPPED="$(printf '%s\n' "$HATCH_NC" | grep -cE '\$\([[:space:]]*\([[:space:]]*_login_hatch[[:space:]].*\)[[:space:]]*\|\|[[:space:]]*true[[:space:]]*\)')"
+HATCH_CALLS="$(printf '%s\n' "$HATCH_NC" | grep -cE '_login_hatch([^(]|$)' || true)"
+HATCH_WRAPPED="$(printf '%s\n' "$HATCH_NC" | grep -cE '\$\([[:space:]]*\([[:space:]]*_login_hatch[[:space:]].*\)[[:space:]]*\|\|[[:space:]]*true[[:space:]]*\)' || true)"
 # #8036 1c: DERIVED, not the literal 3 it used to be. Two of the three call sites were the GHCR
 # prelude's baked-cred and post-refetch failure arms, both deleted with the login; the zot gate's
 # is the survivor. The literal is replaced by the EQUALITY (every call site is wrapped) plus a
@@ -850,7 +851,7 @@ else
   # below that so adding an arm does not false-FAIL"): correct there, wrong here. For the errno
   # family a new un-fixtured arm MUST false-FAIL — an unfixtured probe is a silent dead probe.
   T20_ARM_N="$(printf '%s\n' "$KW_BODY" | awk '/--- INFERRED/{f=1;next} /--- FALSIFIED/{f=0} f' \
-    | sed 's/#.*$//' | grep -cE "printf '[a-z]+,'")"
+    | sed 's/#.*$//' | grep -cE "printf '[a-z]+,'" || true)"
   if [[ "$T20_ARM_N" -ne "${#T20_PAIRS[@]}" ]]; then
     T20_BAD="${T20_BAD}\n    ERRNO ARM/FIXTURE PARITY: ${T20_ARM_N} errno arm(s) in _login_kw but ${#T20_PAIRS[@]} hand-written fixture(s) here. A new arm needs a HAND-WRITTEN (literal, token) pair — do NOT derive it from KW_BODY (see the DO-NOT-FIX note): a derived fixture feeds the arm's own typo back into its oracle and passes green WITH the bug."
   fi
@@ -879,8 +880,8 @@ else
   #
   # Anchored on the `case` MATCH FORM (`*'…'*`), never a bare token, so prose in a comment cannot
   # inject a member (`cq-assert-anchor-not-bare-token`).
-  T20_LITERALS="$(printf '%s\n' "$KW_BODY" | grep -vE '^[[:space:]]*#' | sed 's/#.*$//' | grep -oE "\*'[^']+'\*" | sed "s/^\*'//; s/'\*$//")"
-  T20_LIT_N="$(printf '%s\n' "$T20_LITERALS" | grep -c .)"
+  T20_LITERALS="$(printf '%s\n' "$KW_BODY" | grep -vE '^[[:space:]]*#' | sed 's/#.*$//' | grep -oE "\*'[^']+'\*" | sed "s/^\*'//; s/'\*$//" || true)"
+  T20_LIT_N="$(printf '%s\n' "$T20_LITERALS" | grep -c . || true)"
   # Minimum-cardinality guard: an extraction that silently returned zero would make every
   # invariant below VACUOUS — the empty-source trap this file's own bash gates warn about. 16 =
   # 7 measured + 6 inferred errno + 3 falsified.
@@ -898,8 +899,8 @@ else
   # (ii) The emitted TOKEN vocabulary stays closed-form: comma-terminated lowercase. A future arm
   # emitting `Enomem,` or `enomem:` breaks the `^([a-z]+,)*$` oracle that T-5B-16's fuzz and this
   # test both rely on. Derived for the same arm-#17 reason.
-  T20_VOCAB="$(printf '%s\n' "$KW_BODY" | grep -vE '^[[:space:]]*#' | sed 's/#.*$//' | grep -oE "printf '[a-zA-Z]+,'" | grep -oE "'[a-zA-Z]+,'" | tr -d "',")"
-  T20_VOCAB_N="$(printf '%s\n' "$T20_VOCAB" | grep -c .)"
+  T20_VOCAB="$(printf '%s\n' "$KW_BODY" | grep -vE '^[[:space:]]*#' | sed 's/#.*$//' | grep -oE "printf '[a-zA-Z]+,'" | grep -oE "'[a-zA-Z]+,'" | tr -d "'," || true)"
+  T20_VOCAB_N="$(printf '%s\n' "$T20_VOCAB" | grep -c . || true)"
   if [[ "$T20_VOCAB_N" -lt 16 ]]; then
     T20_BAD="${T20_BAD}\n    kw token extraction returned ${T20_VOCAB_N} members (expected >=16)"
   fi
@@ -916,8 +917,8 @@ else
   # probe, exactly the "confidently-wrong arm" the hatch's header says `kw` exists to expose.
   # Derived from the block, not from T20_PAIRS, so it spans the SEVENTH errno arm too.
   T20_ERRNO_LITS="$(printf '%s\n' "$KW_BODY" | awk '/--- INFERRED/{f=1;next} /--- FALSIFIED/{f=0} f' \
-    | grep -vE '^[[:space:]]*#' | sed 's/#.*$//' | grep -oE "\*'[^']+'\*" | sed "s/^\*'//; s/'\*$//")"
-  T20_ERRNO_N="$(printf '%s\n' "$T20_ERRNO_LITS" | grep -c .)"
+    | grep -vE '^[[:space:]]*#' | sed 's/#.*$//' | grep -oE "\*'[^']+'\*" | sed "s/^\*'//; s/'\*$//" || true)"
+  T20_ERRNO_N="$(printf '%s\n' "$T20_ERRNO_LITS" | grep -c . || true)"
   if [[ "$T20_ERRNO_N" -lt 6 ]]; then
     T20_BAD="${T20_BAD}\n    INFERRED-block extraction returned ${T20_ERRNO_N} errno literal(s) (expected >=6) — the lowercase invariant below would be vacuous; did the '--- INFERRED' / '--- FALSIFIED' markers move?"
   fi
@@ -1144,8 +1145,8 @@ assert_cred_fail_shape() {
   d=$(mktemp -d); f="$d/logger.txt"; : > "$f"
   run_deploy_cred_capture "$f" "$fixture" || true
   local cred_line gate_line
-  cred_line="$(grep -F 'SOLEUR_DEPLOY_CRED_FAIL' "$f" 2>/dev/null | grep -F 'secret=ZOT_REGISTRY_URL' | sed -n '1p')"
-  gate_line="$(grep -F 'ZOT_GATE: doppler read FAILED' "$f" 2>/dev/null | sed -n '1p')"
+  cred_line="$(grep -F 'SOLEUR_DEPLOY_CRED_FAIL' "$f" 2>/dev/null | grep -F 'secret=ZOT_REGISTRY_URL' | sed -n '1p' || true)"
+  gate_line="$(grep -F 'ZOT_GATE: doppler read FAILED' "$f" 2>/dev/null | sed -n '1p' || true)"
   # POSITIVE 1 — the observation marker exists and carries BOTH measured fields.
   [[ -n "$cred_line" ]] || bad="${bad}\n    no SOLEUR_DEPLOY_CRED_FAIL line for secret=ZOT_REGISTRY_URL"
   case "$cred_line" in
@@ -1204,7 +1205,7 @@ F16_D=$(mktemp -d)
 # Extract verbatim, then rewrite ONLY the two path literals to the fixture.
 sed -n '/^if \[ -r \/etc\/default\/soleur-doppler-token \]; then$/,/^fi$/p' "$DEPLOY_SCRIPT" \
   > "$F16_D/block.sh"
-F16_LINES=$(grep -c . "$F16_D/block.sh" || echo 0)
+F16_LINES=$(grep -c . "$F16_D/block.sh" || true)
 if [[ "$F16_LINES" -lt 8 ]]; then
   FAIL=$((FAIL + 1))
   echo "  FAIL: F16 could not extract the credential parse block from ci-deploy.sh (got $F16_LINES lines) — this test would be vacuous"
@@ -1392,9 +1393,7 @@ _assert_cet_env_value "PRESERVES a short value like NODE_ENV=production" \
 # secret, listed FIRST in the env file. Substituting in file order rewrites the composite so
 # it no longer matches and the password ships in clear beside a `<redacted:DB_HOST>` marker
 # certifying that redaction ran. Longest-first consumes the composite before its parts.
-_assert_cet_env_value "consumes a composite secret before a shorter public substring of it" \
-  $'DB_HOST=db.example.com\nDATABASE_URL=postgres://u:S3CR3TPASSW0RD@db.example.com/x' \
-  'connect failed: postgres://u:S3CR3TPASSW0RD@db.example.com/x' yes 'S3CR3TPASSW0RD'
+_assert_cet_env_value "consumes a composite secret before a shorter public substring of it" $'DB_HOST=db.example.com\nDATABASE_URL=postgres://u:S3CR3TPASSW0RD@db.example.com/x' 'connect failed: postgres://u:S3CR3TPASSW0RD@db.example.com/x' yes 'S3CR3TPASSW0RD' # gitleaks:allow # issue:#9294 synthesized test fixture moved from ci-deploy.test.sh
 # FILE SHAPE: the last line of the env file has no trailing newline. `read` returns non-zero
 # on it while still filling the variables; without the `|| [[ -n "$_k" ]]` guard that last
 # secret is silently skipped and nothing reds.
@@ -1512,7 +1511,7 @@ T3_STDERR="Doppler Error: ${T3_FILLER}${T3_CANARY}"$'\t'$'\a'" TAILSENTINEL7095"
 T3_D=$(mktemp -d); T3_F="$T3_D/logger.txt"; : > "$T3_F"
 run_deploy_cred_capture "$T3_F" \
   "export MOCK_DOPPLER_GET_FAIL=rc; export MOCK_DOPPLER_GET_FAIL_STDERR=\"\$T3_STDERR\"" || true
-T3_LINE="$(grep -F 'SOLEUR_DEPLOY_CRED_FAIL' "$T3_F" 2>/dev/null | grep -F 'secret=ZOT_REGISTRY_URL' | head -1)"
+T3_LINE="$(grep -F 'SOLEUR_DEPLOY_CRED_FAIL' "$T3_F" 2>/dev/null | grep -F 'secret=ZOT_REGISTRY_URL' | head -1 || true)"
 # `err="…"` is the LAST field on the line precisely so the payload is extractable without a parser.
 T3_PAY="${T3_LINE#*err=\"}"; T3_PAY="${T3_PAY%\"}"
 T3_BAD=""
@@ -1691,8 +1690,8 @@ run_deploy_cred_capture "$T7_F" \
 # and the control would measure nothing.
 run_deploy_cred_capture "$T7_F" \
   "export MOCK_ZOT_CONFIGURED=1; export MOCK_DOPPLER_GET_LOG=\"\$T7_D/ok.log\"" || true
-T7_FAIL_N=$(grep -cx 'ZOT_REGISTRY_URL' "$T7_D/fail.log" 2>/dev/null); T7_FAIL_N="${T7_FAIL_N:-0}"
-T7_OK_N=$(grep -cx 'ZOT_REGISTRY_URL' "$T7_D/ok.log" 2>/dev/null); T7_OK_N="${T7_OK_N:-0}"
+T7_FAIL_N=$(grep -cx 'ZOT_REGISTRY_URL' "$T7_D/fail.log" 2>/dev/null || true); T7_FAIL_N="${T7_FAIL_N:-0}"
+T7_OK_N=$(grep -cx 'ZOT_REGISTRY_URL' "$T7_D/ok.log" 2>/dev/null || true); T7_OK_N="${T7_OK_N:-0}"
 # #7095 R3 (F12) — `-eq 2`, NOT `-ge 2`. The lower bound proves a retry HAPPENS; nothing proved
 # it STOPS. Mutating the helper's `_tries` default from 2 to 8 passed while printing
 # "retried (8 attempts)" — an outage-waiting loop on the deploy path, which the helper's own
@@ -1706,7 +1705,7 @@ T7_OK_N=$(grep -cx 'ZOT_REGISTRY_URL' "$T7_D/ok.log" 2>/dev/null); T7_OK_N="${T7
 : > "$T7_D/empty.log"
 run_deploy_cred_capture "$T7_F" \
   "export MOCK_DOPPLER_GET_FAIL=empty; export MOCK_DOPPLER_GET_LOG=\"\$T7_D/empty.log\"" || true
-T7_EMPTY_N=$(grep -cx 'ZOT_REGISTRY_URL' "$T7_D/empty.log" 2>/dev/null); T7_EMPTY_N="${T7_EMPTY_N:-0}"
+T7_EMPTY_N=$(grep -cx 'ZOT_REGISTRY_URL' "$T7_D/empty.log" 2>/dev/null || true); T7_EMPTY_N="${T7_EMPTY_N:-0}"
 if [[ "$T7_FAIL_N" -eq 2 && "$T7_OK_N" -eq 1 && "$T7_EMPTY_N" -eq 1 ]]; then
   PASS=$((PASS + 1)); echo "  PASS: transient (rc!=0) retried exactly twice (${T7_FAIL_N}); healthy read once (${T7_OK_N}); rc=0-empty NOT retried (${T7_EMPTY_N})"
 else
@@ -1781,7 +1780,7 @@ assert_marker_field() {
   # [a-z0-9_] silently truncates it to `deploy` — which is the OTHER hook's id, so the
   # assertion compares a real value against a real value and can false-pass. Measured: this
   # exact omission reported `expected deploy-peer, got deploy` against a correct marker.
-  actual=$(printf '%s' "$line" | grep -oE "${field}=[a-z0-9_-]+" | head -1 | cut -d= -f2)
+  actual=$(printf '%s' "$line" | grep -oE "${field}=[a-z0-9_-]+" | head -1 | cut -d= -f2 || true)
   if [[ "$actual" == "$expected" ]]; then
     PASS=$((PASS + 1)); echo "  PASS: $label ($field=$expected)"
   else
@@ -1826,7 +1825,7 @@ unset _purity_line
 
 # script_sha must be a 12-char truncated hex digest, never empty and never the full 64.
 TOTAL=$((TOTAL + 1))
-_sha_field=$(_marker_run absent "" | grep -oE 'script_sha=[a-z0-9]+' | cut -d= -f2)
+_sha_field=$(_marker_run absent "" | grep -oE 'script_sha=[a-z0-9]+' | cut -d= -f2 || true)
 if [[ "$_sha_field" =~ ^[0-9a-f]{12}$ ]]; then
   PASS=$((PASS + 1)); echo "  PASS: script_sha is a 12-char truncated digest"
 else
@@ -1850,7 +1849,7 @@ rm -f "$_cred"
   DEPLOY_SCRIPT="$_script"
   run_deploy_doppler "deploy web-platform ghcr.io/jikig-ai/soleur-web-platform v1.0.0" >/dev/null 2>&1 || true
 )
-_got=$(grep -h 'DEPLOY_SCRIPT_SHA' "$_cap" 2>/dev/null | grep -oE 'sha256=[0-9a-f]{64}' | head -1 | cut -d= -f2)
+_got=$(grep -h 'DEPLOY_SCRIPT_SHA' "$_cap" 2>/dev/null | grep -oE 'sha256=[0-9a-f]{64}' | head -1 | cut -d= -f2 || true)
 if [[ "$_got" == "$_want" && -n "$_want" ]]; then
   PASS=$((PASS + 1)); echo "  PASS: DEPLOY_SCRIPT_SHA is the sha256 of the executed script bytes"
 else
@@ -1883,8 +1882,8 @@ _GD_BASE_RC=$_GD_RC
 _ok=0
 if [[ "$(_gd_count '^-t ci-deploy DEPLOY_SCRIPT_SHA ')" == 1 && "$(_gd_count 'GHCR_DENY')" == 1 \
   && "$(_gd_count '^-t ci-deploy GHCR_DENY ghcr_blocked=1$')" == 1 ]]; then
-  _sha_ln=$(grep -nE 'DEPLOY_SCRIPT_SHA ' <<<"$_GD_CAP" | cut -d: -f1)
-  _gd_ln=$(grep -nE 'GHCR_DENY ' <<<"$_GD_CAP" | cut -d: -f1)
+  _sha_ln=$(grep -nE 'DEPLOY_SCRIPT_SHA ' <<<"$_GD_CAP" | cut -d: -f1 || true)
+  _gd_ln=$(grep -nE 'GHCR_DENY ' <<<"$_GD_CAP" | cut -d: -f1 || true)
   [[ "$_gd_ln" -eq $((_sha_ln + 1)) ]] && _ok=1
 fi
 _gd_row "$_ok" "GHCR_DENY: sinkhole-only -> exactly one 'GHCR_DENY ghcr_blocked=1', right after the one DEPLOY_SCRIPT_SHA"
@@ -1905,10 +1904,10 @@ unset -f _gd_run _gd_row _gd_count; unset _GD_RC _GD_CAP _GD_SECS _GD_BASE_RC _o
 # failure this whole marker exists to prevent.
 TOTAL=$((TOTAL + 1))
 _tmpl="$(dirname "${BASH_SOURCE[0]}")/hooks.json.tmpl"
-_ids=$(grep -A3 '"envname": "SOLEUR_DEPLOY_HOOK_ID"' "$_tmpl" 2>/dev/null | grep -oE '"name": "[a-z-]+"' | cut -d'"' -f4 | sort)
-_ids_alt=$(grep -B3 '"envname": "SOLEUR_DEPLOY_HOOK_ID"' "$_tmpl" 2>/dev/null | grep -oE '"name": "[a-z-]+"' | cut -d'"' -f4 | sort)
-_ids="$(printf '%s\n%s\n' "$_ids" "$_ids_alt" | grep -E '^(deploy|deploy-peer)$' | sort -u)"
-_n=$(printf '%s\n' "$_ids" | grep -c .)
+_ids=$(grep -A3 '"envname": "SOLEUR_DEPLOY_HOOK_ID"' "$_tmpl" 2>/dev/null | grep -oE '"name": "[a-z-]+"' | cut -d'"' -f4 | sort || true)
+_ids_alt=$(grep -B3 '"envname": "SOLEUR_DEPLOY_HOOK_ID"' "$_tmpl" 2>/dev/null | grep -oE '"name": "[a-z-]+"' | cut -d'"' -f4 | sort || true)
+_ids="$(printf '%s\n%s\n' "$_ids" "$_ids_alt" | grep -E '^(deploy|deploy-peer)$' | sort -u || true)"
+_n=$(printf '%s\n' "$_ids" | grep -c . || true)
 if [[ "$_n" -eq 2 ]] && printf '%s\n' "$_ids" | grep -cx 'deploy' >/dev/null && printf '%s\n' "$_ids" | grep -cx 'deploy-peer' >/dev/null; then
   PASS=$((PASS + 1)); echo "  PASS: deploy and deploy-peer carry distinct SOLEUR_DEPLOY_HOOK_ID values"
 else

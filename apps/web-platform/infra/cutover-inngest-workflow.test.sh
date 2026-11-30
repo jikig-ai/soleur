@@ -804,7 +804,7 @@ SH
     # Serialize the fixture rows and row-builder functions as data. This is deliberately explicit:
     # the external query stub cannot see the test shell's unexported functions or variables.
     local _vnames
-    _vnames="$(compgen -v | grep -E '^(FIX_|FLV_)' | sort | tr '\n' ' ')"
+    _vnames="$(compgen -v | grep -E '^(FIX_|FLV_)' | sort | tr '\n' ' ' || true)"
     # shellcheck disable=SC2086 # the generated name list is controlled above
     declare -p $_vnames LV_MODE LV_SET 2>/dev/null
     declare -f lv_emit lv_rows fix_row

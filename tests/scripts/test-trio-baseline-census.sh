@@ -514,6 +514,7 @@ def _dop_get_counts(toks, i):
 
 _DOP_STOP_CHARS = set(";|&`)")
 _DOP_REDIR_CHARS = set("<>")
+_DOP_TAIL_TOKEN_CAP = 128
 
 
 def _dop_skip_redir(ln, i):
@@ -625,13 +626,19 @@ def _dop_tail_tokens(tokens, ends, seg, pos, first):
     """Yield the exact whitespace-split tokens the old `_DOP_STOP.split(ln[pos:], 1)[0].split()` produced,
     without copying the suffix string. `first` is the first token whose end is strictly after `pos`."""
     ti = first
+    emitted = 0
     if ti < len(tokens):
         start, end, text, tok_seg = tokens[ti]
         if tok_seg == seg and start < pos < end:
             yield text[pos - start:]
+            emitted += 1
             ti += 1
     while ti < len(tokens) and tokens[ti][3] == seg:
+        if emitted >= _DOP_TAIL_TOKEN_CAP:
+            yield '"'
+            return
         yield tokens[ti][2]
+        emitted += 1
         ti += 1
 
 
@@ -774,7 +781,7 @@ def keys_of(rel, an, exempt):
     if not exempt:
         return {(rel, n) for n in an["names"]} | {(rel, n) for n in an["fallbacks"]} | {(rel, n) for n in an["aliases"]}
     if has_read(an):
-        return {(rel, n) for n in an["names"]} | {(rel, n) for n in an["alias_reads"]}
+        return {(rel, n) for n in an["names"]} | {(rel, n) for n in an["alias_reads"]} | {(rel, n) for n in an["fallbacks"]}
     return set()
 
 # ── the Tier-B environment set ───────────────────────────────────────────────────────────
@@ -1827,7 +1834,7 @@ GITQ_ISO=1 GITQ init -q -b main "$PERF" || { printf 'FAIL SETUP: perf fixture gi
 py3 - "$PERF/scripts/perf.sh" <<'PYPERFGEN'
 import sys
 occ = 6000
-line = ("doppler --silent " * occ) + ("x" * 120) + " WEBHOOK_DEPLOY_SECRET"
+line = ("doppler secrets get --raw NAME " * occ) + ("x" * 120) + " WEBHOOK_DEPLOY_SECRET"
 with open(sys.argv[1], "w", encoding="utf-8") as fh:
     fh.write("#!/usr/bin/env bash\n" + line + "\n")
 PYPERFGEN
@@ -3244,6 +3251,9 @@ printf '#!/usr/bin/env bash\nx=$(doppler secrets get CF_ACCESS_CLIENT_ID --plain
 pcase F2 scripts/f2.sh FALLBACK:SOME_OTHER_CRED tier-a "a backslash continuation joins the next line"
 printf '#!/usr/bin/env bash\nx=$(doppler secrets get CF_ACCESS_CLIENT_ID --plain || echo none)\n' > "$PT/scripts/f3.sh"
 pcase F3 scripts/f3.sh FALLBACK:NONE ABSENT "|| echo is not a credential fallback"
+printf '#!/usr/bin/env bash\nx=$(doppler secrets get CF_ACCESS_CLIENT_ID --plain ||\n  doppler secrets get SOME_OTHER_CRED --plain)\n' > "$PT/scripts/f4.test.sh"
+pcase F4 scripts/f4.test.sh CF_ACCESS_CLIENT_ID tier-a "a read-active exempt test file still keys its fallback pair"
+pcase F4b scripts/f4.test.sh FALLBACK:SOME_OTHER_CRED tier-a "twin: the fallback key is not dropped merely because the path is exempt"
 # workflows (C2): every branch of the Tier-B environment proof
 pr_mk .github/workflows/w.yml
 wf() { # <file> <body>
@@ -3356,13 +3366,13 @@ pcase N29 scripts/n29.sh WEBHOOK_DEPLOY_SECRET tier-a "a modeled boolean before 
 printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler --silent run -p soleur -c prd_terraform -- x\n' > "$PT/scripts/n30.sh"
 pcase N30 scripts/n30.sh WEBHOOK_DEPLOY_SECRET tier-a "a modeled boolean over a pinned pair still counts"
 printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler run -p soleur -c prd_workspaces_luks_marker -- x\n' > "$PT/scripts/n31.sh"
-pcase N31 scripts/n31.sh WEBHOOK_DEPLOY_SECRET tier-a "a soleur/prd_* branch config inherits soleur/prd, so it is trio-carrying even when absent from TRIO_PAIRS"
+pcase N31 scripts/n31.sh WEBHOOK_DEPLOY_SECRET tier-a "a soleur/prd_* bulk run counts regardless of pair; branch inheritance independently makes that conservative outcome necessary"
 printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler secrets download -p soleur -c prd_cla --no-file\n' > "$PT/scripts/n32.sh"
-pcase N32 scripts/n32.sh WEBHOOK_DEPLOY_SECRET tier-a "the same branch-inheritance rule covers secrets download over another soleur/prd_* config"
+pcase N32 scripts/n32.sh WEBHOOK_DEPLOY_SECRET tier-a "a soleur/prd_* secrets download counts regardless of pair; branch inheritance independently makes that conservative outcome necessary"
 printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler run -p soleur-deploy-channel -c prd_some_branch -- x\n' > "$PT/scripts/n33.sh"
-pcase N33 scripts/n33.sh WEBHOOK_DEPLOY_SECRET tier-a "a deploy-channel prd_* branch config inherits its trio-carrying prd root"
+pcase N33 scripts/n33.sh WEBHOOK_DEPLOY_SECRET tier-a "a deploy-channel prd_* bulk run counts regardless of pair; branch inheritance independently makes that conservative outcome necessary"
 printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler run -p soleur-infra-privileged -c prd_some_branch -- x\n' > "$PT/scripts/n34.sh"
-pcase N34 scripts/n34.sh WEBHOOK_DEPLOY_SECRET tier-a "an infra-privileged prd_* branch config inherits its trio-carrying prd root"
+pcase N34 scripts/n34.sh WEBHOOK_DEPLOY_SECRET tier-a "an infra-privileged prd_* bulk run counts regardless of pair; branch inheritance independently makes that conservative outcome necessary"
 printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler secrets get SENTRY_DSN --plain --raw\n' > "$PT/scripts/n35.sh"
 pcase N35 scripts/n35.sh WEBHOOK_DEPLOY_SECRET sink "a raw literal non-trio get is the narrow documented exemption"
 printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler secrets get WEBHOOK_DEPLOY_SECRET --plain --raw\n' > "$PT/scripts/n36.sh"
@@ -3643,7 +3653,7 @@ if [ "$MUTANTS_RUN" -gt "$MUTANT_FLOOR" ]; then
 fi
 # Assertion FLOOR (exact), equal to the number of assertions this suite makes.
 _ran=$((passes + fails))
-FLOOR=650
+FLOOR=652
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s -- cases were deleted or the suite exited early.\n' "$_ran" "$FLOOR" >&2
   exit 1

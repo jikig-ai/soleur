@@ -1326,8 +1326,8 @@ CTO rulings: `knowledge-base/project/plans/2026-11-20-feat-deploy-trio-consumer-
   wrapper's call sites plus the environment-gating of every job that runs one.
 - **D-2 scanner refinement, corrected after fix-round review.** `test-trio-baseline-census.sh` counts bulk
   Doppler exposure shapes inside files that already name the trio without exempting literal non-carrier pairs:
-  service-token precedence can override `-p`/`-c`, and Doppler cross-project secret references make a non-carrier
-  project/config data-dependent rather than a static proof that the trio cannot be read. `doppler run`,
+  branch-config inheritance can make a non-root `prd_*` config carry the root trio values, and Doppler cross-project
+  secret references make a non-carrier project/config data-dependent rather than a static proof that the trio cannot be read. `doppler run`,
   `doppler secrets download`, value-bearing bare `doppler secrets` forms and `doppler secrets substitute` therefore
   count regardless of pair flags; `doppler secrets --only-names` is not counted because it omits values. A targeted
   `doppler secrets get` counts unless it uses `--raw` (suppressing recursive `${...}` reference resolution) and every

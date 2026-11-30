@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+set -euo pipefail
 echo "--- #10453: deploy-time SDK Bash smoke (report-only dark-launch, canary container only) ---"
 
 # run_sbs_deploy [extra_env]: one web-platform deploy with every observation channel pinned under a fresh mktemp dir created

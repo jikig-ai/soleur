@@ -287,6 +287,14 @@ print(m.excluded(sys.argv[1]))" "$1"; }
   && pass "unreadable gate path falls back to EXCLUDED (fail-closed carve-out)" \
   || fail "an unreadable gate path must not be carved in"
 
+[ "$(_pred scripts/lib/doppler-read.sh)" = "False" ] \
+  && pass "executed non-test scripts/lib credential helper is IN scope (shebang + exec bit)" \
+  || fail "executed scripts/lib credential helper must not stay excluded"
+
+[ "$(_pred scripts/lib/bearer-curl.sh)" = "True" ] \
+  && pass "non-executable scripts/lib sourced library stays excluded (runs under the caller's \$-)" \
+  || fail "a non-executable scripts/lib library should stay excluded"
+
 [ "$(_pred apps/web-platform/infra/ci-deploy-test-07-relay-hostkey-footer.sh)" = "True" ] \
   && pass "ci-deploy sourced fragments stay excluded as test-suite bytes (ADR-324)" \
   || fail "a ci-deploy fragment must inherit the monolith's test-suite exclusion"

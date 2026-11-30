@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+set -euo pipefail
 echo "--- Happy path ---"
 assert_exit "web-platform deploy succeeds" 0 \
   "deploy web-platform ghcr.io/jikig-ai/soleur-web-platform v1.0.0"

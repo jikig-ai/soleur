@@ -232,10 +232,10 @@ SUMMARY
       echo "::error::Tunnel verify (connections-unreadable): deploy.${APP_DOMAIN_BASE}/hooks/deploy-status returned HTTP ${HTTP_CODE} and the tunnel's connection count could not be read, so neither the connector nor the origin was measured. Re-read the census: gh workflow run scheduled-inngest-health.yml"
       ;;
     access-refused)
-      echo "::error::Tunnel verify (access-refused): deploy-status answered HTTP ${HTTP_CODE} with Cloudflare Access's stamp (a cf-access-* header or a redirect to its login) and ${CONNS} live connector(s); the origin was not reached. Probe each Access pair: ${DOPPLER_RUN_PRD_TF} bash scripts/check-cloudflare-token-drift.sh"
+      echo "::error::Tunnel verify (access-refused): deploy-status answered HTTP ${HTTP_CODE} with Cloudflare Access's stamp (a cf-access-* header or a redirect to its login) and ${CONNS} live connector(s); the origin was not reached. Probe each Access pair: ${DOPPLER_RUN_PRD_TF} bash scripts/check-cloudflare-token-drift.sh (run from the repository root)"
       ;;
     origin-refused)
-      echo "::error::Tunnel verify (origin-refused): deploy-status answered HTTP 403 with no Cloudflare Access stamp and ${CONNS} live connector(s), so Access admitted the request and web-1's webhook refused its X-Signature-256 (hooks.json answers 403 on an HMAC mismatch). Check WEBHOOK_DEPLOY_SECRET parity: ${DOPPLER_RUN_PRD_TF} bash scripts/check-deploy-script-parity.sh --status-only"
+      echo "::error::Tunnel verify (origin-refused): deploy-status answered HTTP 403 with no Cloudflare Access stamp and ${CONNS} live connector(s), so Access admitted the request and web-1's webhook refused its X-Signature-256 (hooks.json answers 403 on an HMAC mismatch). Check WEBHOOK_DEPLOY_SECRET parity: ${DOPPLER_RUN_PRD_TF} bash scripts/check-deploy-script-parity.sh --status-only (run from the repository root)"
       ;;
     *)
       cat >&2 <<EOF

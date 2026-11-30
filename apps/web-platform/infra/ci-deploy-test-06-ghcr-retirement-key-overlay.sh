@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+set -euo pipefail
 echo "--- #8036 1c: host-side GHCR read retirement ---"
 
 # _1c_count <extended-regexp> <file>...: total matching lines across the named files, 0 when none.
@@ -694,7 +695,7 @@ GAK_REAL_MV="$(command -v mv)"
 _gak_pem() {
   local pem
   pem="$(openssl genrsa 2048 2>/dev/null || true)"
-  [[ -n "$pem" ]] || pem="$(printf -- '-----BEGIN RSA PRIVATE KEY-----\n%s\n-----END RSA PRIVATE KEY-----' "synthesized-$1")"
+  [[ -n "$pem" ]] || pem="$(printf -- '-----BEGIN RSA PRIVATE KEY-----\n%s\n-----END RSA PRIVATE KEY-----' "synthesized-$1")" # gitleaks:allow # issue:#9294 synthesized test fixture moved from ci-deploy.test.sh
   printf '%s' "$pem" | awk 'BEGIN{ORS=""} NR>1{print "\\n"} {print}'
 }
 GAK_PRD_KEY="$(_gak_pem prd)"; GAK_ISO_KEY="$(_gak_pem iso)"; GAK_RETIRED_KEY="$(_gak_pem retired)"

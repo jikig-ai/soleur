@@ -205,6 +205,8 @@ def is_executed_unit(rel: str) -> bool:
 def excluded(rel: str) -> bool:
     if PRODUCTION_GATE.search(rel) and is_executed_unit(rel):
         return False
+    if rel.startswith("scripts/lib/") and not rel.endswith(".test.sh") and is_executed_unit(rel):
+        return False
     return any(p.search(rel) for p in EXCLUDE_PATTERNS)
 
 

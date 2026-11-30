@@ -1117,6 +1117,7 @@ install_e2e_gh() {
   local root="$1" page="$2"
   cat > "$root/bin/gh" <<EOF
 #!/usr/bin/env bash
+case " \$* " in *" --body-file - "*) [ -t 0 ] || timeout 2 cat >/dev/null ;; esac
 for a in "\$@"; do
   case "\$a" in
     list)
@@ -1126,7 +1127,6 @@ PAGE
       exit 0 ;;
   esac
 done
-case " \$* " in *" --body-file - "*) [ -t 0 ] || timeout 2 cat >/dev/null ;; esac
 printf '[]\n'
 exit 0
 EOF

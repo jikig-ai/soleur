@@ -14,12 +14,16 @@
 #            outside the loader) and AC7b (the state-bucket writers are Tier B, their backend
 #            credentials come from `TF_STATE_AWS_*` first, and every local `.sh` state-writer
 #            sources its ambient `AWS_*` pair from a Tier-B name too — limb 3, G1k, #10990).
-#   Guard 2  every `doppler run` reachable from a Tier-B job carries `--preserve-env`, so a value
+#   Guard 2  every `doppler run` reachable from a Tier-B job carries `--preserve-env` when it
+#            reads a branch-writable config or must preserve loader-exported pins, so a value
 #            the loader exported is never replaced by a same-named value from a Tier-A-writable
 #            Doppler config (ADR-241 D6). `DOPPLER_TOKEN_WRITE` has read/write on `prd_terraform`
 #            until operator step O11, so until then a branch actor can still plant a value there;
 #            `--preserve-env` makes a planted value inert BY CONSTRUCTION rather than by trusting
-#            that nobody plants one.
+#            that nobody plants one. The single carved-out invocation is the generic bulk-read
+#            mode inside scripts/lib/doppler-read.sh: it exists to inject the canonical root
+#            config (soleur/prd in practice), where a stale caller value must NOT win, and its
+#            direct behavioral suite pins the no-preserve contract.
 #   Guard 4  THE HIGHEST-SEVERITY GUARD IN THIS FILE. Every `removed { from = … }` block in
 #            `apps/web-platform/infra/*.tf`, `.../git-data-root-key/*.tf` and `.../lb-staging/*.tf`
 #            carries `lifecycle { destroy = false }` and is reached by the apply that owns its
@@ -1259,6 +1263,14 @@ def script_targets(body):
             continue
         yield raw, p
 
+def generic_root_bulk_read(inv, script_path):
+    """The one intentional no-preserve invocation: scripts/lib/doppler-read.sh's generic
+    run mode. It injects canonical root config (soleur/prd at its production call sites),
+    where Doppler values must override stale caller env. All prd_terraform/loader-pin uses
+    still require --preserve-env; the mode's behavioral suite pins this exception."""
+    return (script_path == "scripts/lib/doppler-read.sh"
+            and re.match(r"^doppler\s+run\s+-p\s+\"\$_p\"\s+-c\s+\"\$_c\"\s*$", inv.strip()))
+
 missing_flag, unresolved, n_runs, n_scripts = [], [], 0, 0
 for j in tierb:
     for s in j.steps:
@@ -1282,10 +1294,12 @@ for j in tierb:
             sbody = open(full, encoding="utf-8", errors="replace").read()
             for inv in invocations(sbody):
                 n_runs += 1
-                if "--preserve-env" not in inv:
+                if "--preserve-env" not in inv and not generic_root_bulk_read(inv, p):
                     missing_flag.append("%s via %s: %s" % (j.id, p, inv.strip()[:60]))
-check("G2a: every `doppler run` reachable from a Tier-B job carries --preserve-env, inline or through "
-      "one level of `bash <repo-path>` [%d invocations, %d scripts resolved]" % (n_runs, n_scripts),
+check("G2a: every `doppler run` reachable from a Tier-B job carries --preserve-env when it reads a "
+      "branch-writable config or protects loader pins (the canonical-root generic bulk-read mode is "
+      "the single pinned exception), inline or through one level of `bash <repo-path>` "
+      "[%d invocations, %d scripts resolved]" % (n_runs, n_scripts),
       not missing_flag, sorted(set(missing_flag))[:8])
 check("G2b: every `bash <repo-path>` a Tier-B job invokes resolves to a tracked script (fail closed)",
       not unresolved, sorted(set(unresolved))[:8])

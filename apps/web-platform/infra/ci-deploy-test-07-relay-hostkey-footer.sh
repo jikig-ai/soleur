@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+set -euo pipefail
 echo "--- #12167 PR-E: relay publish, anchored resolver, peer probe ---"
 
 PE_DIR="$(mktemp -d)"
@@ -218,7 +219,7 @@ SRVEOF
   PE_PORT_BASE=$((20000 + RANDOM % 20000))
   PE_PIDS=()
   for PE_M in ok:0 deny:1 nonws:2 blackhole:3; do
-    node "$PE_DIR/srv.js" "$PE_DIR" "${PE_M%%:*}" "$((PE_PORT_BASE + ${PE_M##*:}))" >/dev/null 2>&1 &
+    timeout 120 node "$PE_DIR/srv.js" "$PE_DIR" "${PE_M%%:*}" "$((PE_PORT_BASE + ${PE_M##*:}))" >/dev/null 2>&1 &
     PE_PIDS+=("$!")
   done
   for PE_W in $(seq 1 50); do
@@ -237,8 +238,13 @@ SRVEOF
   for PE_X in "ok|$PE_PORT_BASE|$PE_CA" "ok|$PE_PORT_BASE|$PE_CA_COLLAPSED" "ok|$PE_PORT_BASE|$PE_CA_COLLAPSED_CRLF" "tls|$PE_PORT_BASE|${PE_CA2//$'\n'/\\n}" "denied|$((PE_PORT_BASE + 1))|$PE_CA" "refused|$((PE_PORT_BASE + 2))|$PE_CA" "refused|$((PE_PORT_BASE + 9))|$PE_CA" \
               "tls|$PE_PORT_BASE|$PE_CA2" "tls|$PE_PORT_BASE|" "timeout|$((PE_PORT_BASE + 3))|$PE_CA"; do
     PE_WANT="${PE_X%%|*}"; PE_REST="${PE_X#*|}"; PE_P="${PE_REST%%|*}"; PE_PEM="${PE_REST#*|}"
-    PE_GOT="$(pe_js "$PE_P" "$PE_PEM")"
-    [[ "$PE_GOT" == "$PE_WANT" ]] || { PE_OK=0; PE_MSG+=" [want $PE_WANT got '$PE_GOT' (port +$((PE_P - PE_PORT_BASE)))]"; }
+    PE_GOT=""; PE_JS_RC=0
+    PE_GOT="$(pe_js "$PE_P" "$PE_PEM")" || PE_JS_RC=$?
+    if [[ "$PE_JS_RC" -ne 0 ]]; then
+      PE_OK=0; PE_MSG+=" [want $PE_WANT probe rc=$PE_JS_RC got '$PE_GOT' (port +$((PE_P - PE_PORT_BASE)))]"
+    else
+      [[ "$PE_GOT" == "$PE_WANT" ]] || { PE_OK=0; PE_MSG+=" [want $PE_WANT got '$PE_GOT' (port +$((PE_P - PE_PORT_BASE)))]"; }
+    fi
   done
   kill "${PE_PIDS[@]}" 2>/dev/null || true
   wait "${PE_PIDS[@]}" 2>/dev/null || true
