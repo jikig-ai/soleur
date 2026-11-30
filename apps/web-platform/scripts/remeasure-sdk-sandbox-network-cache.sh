@@ -10,9 +10,9 @@
 # the worst case is about 75 minutes: agents launch it in the background (or with a tool timeout of at least that) and
 # read the last stdout line. --out and --markdown are resolved against the caller's cwd (the directory must exist: mkdir
 # it first); any earlier copy of them (verdict.json, <dir>/addendum.md, <dir>/issue-comment.md) is deleted before any exit
-# but --help. New ones are written only when step 11 (classify) ended the run with a verdict other than ERROR and the app
-# is unchanged; every other exit (REFUSED, setup, containment, install and harness failures) leaves them absent, and the
-# final stdout line is the record.
+# but --help (a path argument that is refused deletes nothing). New ones are written only when step 11 (classify) ended
+# the run with a verdict other than ERROR and the app is unchanged; every other exit (REFUSED, setup, containment, install
+# and harness failures) leaves them absent, and the final stdout line is the record.
 #
 # SCOPE: evidence only. It never moves the app's SDK pin. It installs the pinned baseline (MEASURED_BASELINE in
 # scripts/lib/sandbox-network-cache-verdict.ts) and the candidate into two scratch prefixes under $TMPDIR, runs
@@ -38,12 +38,13 @@
 # must be the files the preflight resolved (device and inode; bwrap is /usr/bin/bwrap); a write must fail in every
 # worktree, the git common dir, $HOME, the scratch root and the run dir (and the baseline run dir during the candidate
 # run), succeed in the two bound dirs; and a connect() to /run/docker.sock, /var/run/docker.sock and /run/user/<uid>/bus
-# must fail. Any failure is exit 3 `containment-unavailable`; it never runs uncontained. The baseline's stdout is hashed
-# after its run and re-checked before classify (exit 3 `containment-breached` on a change). The app checkout must not live
-# under $HOME (masked). $HOME must be an existing directory the caller can look up, by an absolute path with no newline,
-# other than / and outside apps/web-platform; the directory hidden is the one named, by device and inode, again inside the
-# run. $XDG_RUNTIME_DIR must be unset, empty or an existing directory the caller can look up under /run, where the tmpfs
-# over /run hides it; a host with sockets elsewhere is the residual below.
+# must fail. Any failure is exit 3 `containment-unavailable` (a PATH whose first bwrap is another one is exit 1
+# `setup-missing` before that); it never runs uncontained. The baseline's stdout is hashed after its run and re-checked
+# before classify (exit 3 `containment-breached` on a change). The app checkout must not live under $HOME (masked). $HOME
+# must be an existing directory the caller can look up, by an absolute path with no newline, other than / and outside
+# apps/web-platform; the directory hidden is the one named, by device and inode, again inside the run. $XDG_RUNTIME_DIR
+# must be unset, empty or an existing directory the caller can look up under /run, where the tmpfs over /run hides it; a
+# host with sockets elsewhere is the residual below.
 #
 # Accepted residual: filesystem sockets, FIFOs and device nodes outside /run, /var/run, /tmp, /dev and $HOME stay
 # reachable with the invoking user's own uid and groups, and so does $HOME through another mount of it; on a host without
