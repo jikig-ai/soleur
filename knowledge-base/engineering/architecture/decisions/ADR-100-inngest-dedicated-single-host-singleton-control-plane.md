@@ -2021,5 +2021,5 @@ Evidence and the full row list: `knowledge-base/engineering/operations/reference
 | Epoch `Time!` bound | The "rejected" finding in the v1.45.1 provenance sidecar did not reproduce: both versions accept an RFC3339 epoch and reject a numeric one |
 | Postgres migrations | None between the tags, so the pre-flip backup protects against operator error rather than a schema change |
 | Event batch with one invalid event | v1.53.0 accepts the valid rest; v1.45.1 stops at the first invalid event |
-| Throttle and retries | From v1.53.0 a retry of a throttled run's first step takes a throttle slot (#5026); on v1.45.1 only a retry more than 5 minutes after the attempt does. Later-step retries, including `claude-eval`, take none on either version. Nothing is dropped |
+| Throttle and retries | From v1.53.0 a retry of a throttled run's first step takes a throttle slot (#5026); on v1.45.1 only a retry more than 5 minutes after the attempt's lease does. Later-step retries, including `claude-eval`, take none on either version. Nothing is dropped in steady state |
 | Hard kill during a step | The executing step runs again after the boot, on every version pair including v1.45.1 to itself. `inngest-host-replace` destroys the host, so its window must be quiet |

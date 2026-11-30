@@ -52,16 +52,19 @@ Recovery procedure (the running host changes only through `inngest-host-replace`
    being rolled back from. The copies are: the three `inngest.tf` locals, `## Current pin`, the
    `Pinned version` row and checksums URL above, `inngest-userdata-budget.sh`,
    `inngest-provision-rehearsal/rehearsal.tf`, `inngest-provision-rehearsal.test.sh`, and every
-   `inngest vX.Y.Z` claim check 7 reads. Stamp today's date as the capture date, or check 6 reds at
-   60 days. A partial change fails the staleness and rehearsal suites; a revert that leaves previous == current reds the gate, deliberately.
+   `inngest vX.Y.Z` claim check 7 reads. Keep the bump's
+   `2026-11-29` capture date: both binaries were measured then. A partial change fails the staleness and rehearsal suites; a revert that leaves previous == current reds the gate, deliberately.
 2. Merge. It is host-inert (`OPERATOR_APPLIED_EXCLUSIONS`), and it mints a tag and a pin PR.
 3. **Wait for the pin PR to merge and for zot to serve its digest.** Before that, `user_data`
    carries the old sha while the pinned image bakes the new version, and the host boots dark.
    If the mirror is degraded the pin PR is not auto-merged: dispatch the image build with
    `mirror_only=true` and `ref=<the vinngest-v* tag>`, then merge the pin PR by hand.
-4. Read `INNGEST_CUTOVER_FLIP`. Only `done` has a recovery after a replace. `aborted` (a failed
-   verify after `op=resume` writes it), `flushed`, `armed`, `flipping` or an unset flag: stop and
-   escalate to the CTO (the state matrix in the runbook). Then run `inngest-host-replace` in its
+4. Read the flag: the `noop-*` row in the runbook's "First replace, in order" step 3 names it.
+   `done` continues to step 5. `flushed` self-heals on the new host (expected, not verified on a
+   live replace): decide with the owner (runbook step 6) and do not dispatch `op=resume`. Any other
+   value (`aborted`, which a failed verify after `op=resume` writes, `armed`, `flipping`,
+   `rolled-back`, unset) has no dispatch: stop and escalate to the CTO ("`done` is not the only
+   stranding value"). Then run `inngest-host-replace` in its
    own owner-authorized window.
 5. **The scheduler does not start on its own.** The new host inherits
    `INNGEST_CUTOVER_FLIP=done` and refuses to start. Recover with
@@ -73,8 +76,9 @@ Recovery procedure (the running host changes only through `inngest-host-replace`
 **The old binary boots on the new binary's state.** Measured for v1.53.0 → v1.45.1, and for
 v1.45.1 → v1.53.0 → v1.45.1 with 75 s down at each cut: the Postgres migrations are identical at
 both tags, and after a graceful stop or a hard kill every sleeper, reminder and limit-1 queued
-step completed, with 8 s steps and no overlap on the account-wide limit (H3, H9 in the reference document). A step
-that outlives the outage can overlap its own re-run; that was not measured on either version.
+step completed, with 8 s steps and no overlap on the account-wide limit (H3, H9 in the reference document). A 6 s
+step that outlived a short restart did not overlap its re-run either: the re-send came about 32 s
+after the first start. A longer step under a concurrency limit was not measured on either version.
 A step that is executing at a hard kill runs again after the boot, on every version pair including
 v1.45.1 to itself, and a step longer than the unit's 180 s stop budget ends that way too, so use a
 quiet window. The harness kept Redis alive; production Redis fsyncs every second, so a host destroy
@@ -125,10 +129,10 @@ says so; commands and results are in
 | `scheduled_tick` absent; `eventName` null on crons; `cronSchedule` populated | **HOLDS** |
 | Epoch `Time!` bound | **CORRECTED** — an RFC3339 epoch string is ACCEPTED by both binaries; a numeric `0` is rejected ("time should be RFC3339Nano formatted string"), literal or variable. The earlier "rejected" row did not reproduce |
 | `GET /v1/functions` → 404 | **HOLDS** |
-| `/v1` auth | **HOLDS** — raw and hashed bearer 200, wrong or missing 401 (`GET /v1/runs/<id>`); `/v2/envs` and `/api/v2/account` need it too. `/v2/operations` (a static catalog), `/v0/gql` and `/mcp` sit outside that middleware at both tags (source); nftables scopes the port to the web hosts, including the app containers on them. `/mcp` lists 47 generated tools against 21; the added ones call `/v2` without a key and get 401 (source) |
+| `/v1` auth | **HOLDS** — raw and hashed bearer 200, wrong or missing 401 (`GET /v1/runs/<id>`); `/v2/envs` and `/api/v2/account` need it too. `/v2/operations` (a static catalog), `/v0/gql`, `/mcp`, `/metrics`, `/debug` and `POST /dev/traces` sit outside that middleware at both tags (source); nftables scopes the port to the web hosts, including the app containers on them. `/mcp` lists 47 generated tools against 21; the added ones call `/v2` without a key and get 401 (source) |
 | New `inngest api` verbs | 21 on v1.53.0, including `create-replay` and `create-cancellation`; the `/v2` handler they call is behind the signing-key middleware (source). A replay repeats external writes; a cancellation persists in Redis without expiry (source) and v1.45.1 does not check it |
-| Queue constraints (`concurrency` fn and account keys) across outage, upgrade and rollback | **HOLDS** — no overlap at limit 1 with steps shorter than the outage, nothing lost or stuck; 20 short runs behind one slot drain in 13.6 s and 13.7 s |
-| Throttle and retries | **CHANGED** — from v1.53.0 a retry of a throttled run's first step takes a throttle slot (#5026); on v1.45.1 only a retry more than 5 minutes after the attempt does (source). Measured with a function that has no steps: 180 s against 91 s to finish six failing starts at 3 per minute. Later-step retries, including `claude-eval`, take none on either version (source). Nothing is dropped in steady state; throttled runs were not in the outage rows |
+| Queue constraints (`concurrency` fn and account keys) across outage, upgrade and rollback | **HOLDS** — no overlap at limit 1 with steps of 8 s and less, nothing lost or stuck; 20 short runs behind one slot drain in 13.6 s and 13.7 s |
+| Throttle and retries | **CHANGED** — from v1.53.0 a retry of a throttled run's first step takes a throttle slot (#5026); on v1.45.1 only a retry more than 5 minutes after the attempt's lease does (source). Measured with a function that has no steps: 180 s against 91 s to finish six failing starts at 3 per minute. Later-step retries, including `claude-eval`, take none on either version (source). Nothing is dropped in steady state; throttled runs were not in the outage rows |
 | Launch shape | **HOLDS** — keys by environment, `--host 0.0.0.0`, 20 crons re-armed after a wiped Redis; peak RSS 130 and 136 MiB and 2 Postgres backends under harness load |
 | Backend drivers, pools, file writes (source) | **HOLDS** — pgx 5.9.2 and rueidis 1.0.68 at both tags, pool setup identical, and the only new file writes are in the DuckDB code, off by default. Not measured: the Supavisor pooler and the systemd sandbox |
 | Span attributes | v1.53.0 stores each custom concurrency key's value in spans (source, #4915): `founderId` and `installationId` reach the trace store, under the same 7-day retention, subject to #11856 |

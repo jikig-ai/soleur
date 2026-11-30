@@ -364,8 +364,8 @@ its cron scheduler state on each sync. Two failure sub-modes exist:
 **H9a — Function deregistered (full desync).** A transient loopback HTTP
 failure during the Next.js container restart causes the sync response to
 be empty or incomplete. The Inngest server drops the affected function(s)
-from its registry entirely. Result: cron trigger never fires — until the next
-poll (≤60s) re-syncs the function from the SDK manifest.
+from its registry entirely. Result: cron trigger never fires — until an
+app registration (boot `PUT`, deploy) restores the function.
 
 **H9b — Cron scheduler re-planning failure (partial desync).** The function
 IS registered (appears in `/v1/functions`) but the cron trigger was not
@@ -444,8 +444,8 @@ gh run rerun "$(gh run list --workflow=web-platform-release.yml --event workflow
 **Secondary (automatic, H9b only) — the server's cron health check.** The poll
 re-pings only rows with a stored error. A lost schedule of a stored function (H9b) is
 re-synced by the server's one-minute cron health check. A function missing from the store
-(H9a) returns only by an app registration (boot `PUT`, deploy), so use the primary step;
-waiting does not recover it (#12787). **To confirm recovery WITHOUT host access
+(H9a) returns only by an app registration (boot `PUT`, deploy), and the two cannot be told
+apart without host access, so use the primary step by default (#12787). **To confirm recovery WITHOUT host access
 (`hr-no-dashboard-eyeball`/no-SSH):** watch the affected `scheduled-*` Sentry
 cron monitor flip back to `ok` (query the Sentry Crons monitor-list API). The
 on-host loopback re-query
@@ -457,11 +457,11 @@ on-host loopback re-query
 > cron-plan check is **advisory** (#5159) — it polls `/v1/functions` best-effort
 > and reports success even if no cron is re-armed yet, because a standalone
 > restart cannot re-arm crons. Use it to recover a *dead* `inngest-server`
-> process, NOT to recover de-planned crons (redeploy or wait-for-poll, above).
+> process, NOT to recover de-planned crons (redeploy, above).
 
 **Manual fallback (SSH required — only if the no-SSH paths above are themselves unavailable):**
 
-1. Restart `inngest-server.service`: `sudo systemctl restart inngest-server.service` (NOTE: this de-plans crons; it only recovers a wedged process — crons re-arm via the redeploy or poll below, NOT via this restart)
+1. Restart `inngest-server.service`: `sudo systemctl restart inngest-server.service` (NOTE: this de-plans crons; it only recovers a wedged process — crons re-arm via the redeploy above, NOT via this restart)
 2. Wait 30s for SQLite reinitialisation, then restart the web-platform container (`docker restart soleur-web-platform`, or the redeploy above) — the app's reconnect makes the inngest-server re-discover it and re-arm crons. A loopback `PUT /api/inngest` against the still-running app will NOT (it returns `modified:false`, #5159)
 3. Verify function registry: `curl -s http://127.0.0.1:8288/v1/functions | jq '[.[] | .slug] | sort | length'` (expect 41)
 4. Manual trigger to confirm end-to-end: `curl -X POST http://127.0.0.1:8288/e/<event-name> -H "Content-Type: application/json" -d '{"name":"<event-name>","data":{}}' -H "Authorization: Bearer ${INNGEST_EVENT_KEY}"`

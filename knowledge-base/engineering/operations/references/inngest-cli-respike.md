@@ -61,7 +61,7 @@ The shas are the ones under `## Current pin` and `## Previous known-good pin` in
 | H1 launch shape, listeners (CI) | `rows5.mjs <v>` | keys by environment, host `0.0.0.0`: new binds 50052, 50053, 8288, 8289; 34 functions | identical | not worse |
 | H1 Postgres swap, FLUSHALL (local) | `rows2.mjs <v>` | 28 retained keys; stale sleeper completed, crons fired; 0 keys after flush | identical (cron counts 2 and 1 in an unaligned window; `idemKeys` 8 and 6) | not worse |
 | H2 lifecycle (local) | `rows1.mjs <v>`; `rows5.mjs <v>` times a cancel (CI) | fail: `onFailure` 1, settle 0; timeout and cancel: settle 1, `onFailure` 0. The cancel settled before its GraphQL reply, about 18 s before the finish timeout | identical | not worse |
-| H3 upgrade on shared state (local and CI) | `trans2.mjs v1.45.1 v1.53.0 <sig>`, `trans3.mjs v1.45.1,v1.53.0 <sig>` (the local rows used a since-removed `trans.mjs`) | control `v1.45.1 v1.45.1` | each sleeper and reminder once, 1 cron per minute, SIGTERM and SIGKILL | not worse |
+| H3 upgrade on shared state (local and CI) | `trans2.mjs v1.45.1 v1.53.0 <sig>`, `trans3.mjs v1.45.1,v1.53.0 <sig>` (the local rows used a since-removed `trans.mjs`) | control `v1.45.1 v1.45.1` | each sleeper and reminder once, 1 cron per minute (`trans2`; see below for `trans3`), SIGTERM and SIGKILL | not worse |
 | H4 http to https on retained rows (local) | `rows2.mjs <v>` | row moves to the https URL; events and crons once | identical | not worse |
 | H5 wiped Redis (local and CI) | `rows2.mjs <v>`, `rows4.mjs <v>` | ticks 1, 1, 1 per minute; checksum unchanged; 1 PUT; 20 crons all tick in each of 3 minutes (`rows5.mjs`) | same ticks; checksum unchanged; 2 PUTs; same 20 crons | not worse |
 | H6 app late, app down over a restart (local and CI) | `rows2.mjs <v>`, `rows4.mjs <v>` | registers 3.2 s after start; pinged 5.0 s after it returns | 3.2 s; 5.0 s (poll 5 s here, 60 s in production). The named row also reads `unreachable` while down, then clears | not worse |
@@ -89,8 +89,9 @@ always gets one. It ages Postgres rows and SQLite runs by 10 days; SQLite finish
 | v1.53.0 | v1.53.0 | SIGKILL | 1 | 1 | 1 | **2, 2** | 1 | 1 |
 
 `trans3.mjs` on CI, 75 s down at each cut, a limit-1 step running at the cut. Every sleeper, reminder and queued step
-completed in all 12 runs, and no two steps overlapped on the account-wide limit. The steps are 8 s long and end during the outage,
-so a step that outlives a restart (it can overlap its own re-run) was not measured. Post-boot catch-up ticks can put two
+completed in all 12 runs, and no two steps overlapped on the account-wide limit. The steps are 8 s long and end during the outage.
+In `trans2` a 6 s step outlived the restart and did not overlap its re-run: the re-send came about 32 s after the first
+start. A longer step under a concurrency limit was not measured. Post-boot catch-up ticks can put two
 cron runs in one minute (5 of the 12 runs, both versions).
 
 | Path | Signal | Sleepers, reminders | Queued steps | Begin count of the running step | Max overlap |
@@ -113,7 +114,7 @@ cron runs in one minute (5 of the 12 runs, both versions).
 | R5 `/v1` bearer auth | `rows1.mjs <v>` | raw and hashed 200; wrong and none 401 | same; `pkg/authn/signing_key_strategy.go` is identical |
 | R6 native TLS flag | `rows1.mjs <v>` | none | none |
 | R7 `inngest api` verbs | `inngest api --help` | no function pause | 21 more, among them `pause-function(s)`, `resume-function(s)`, `create-cancellation`, `create-replay` |
-| R9 throttle with a failing first attempt (CI) | `rows5.mjs <v>`, limit 3 per minute, 6 events | retries within 5 minutes take no slot (source): the last attempt runs at 91 s | a first-step retry takes a slot: the last at 180 s. The function has no steps, so "first step" is read from source. Nothing dropped; accepted (CTO, 2026-11-30) |
+| R9 throttle with a failing first attempt (CI) | `rows5.mjs <v>`, limit 3 per minute, 6 events | retries within 5 minutes of the attempt's lease take no slot (source): the last attempt runs at 91 s | a first-step retry takes a slot: the last at 180 s. The function has no steps, so "first step" is read from source. Nothing dropped in steady state; accepted (CTO, 2026-11-30) |
 | R10 `/v2` access (CI) | `rows5.mjs <v>` | `/v2/envs`, `/api/v2/account` 401 without a key; `/v2/operations` 200 | same |
 | R8 checkpointing arm | not run | not run | not run |
 | ADR-251 `DELETE /v1/runs/<id>` (CI) | `rows3.mjs <v> pg` | 404, 61 tries in 60 s; its finish timeout fired at 17 s | same |
@@ -130,7 +131,7 @@ R3 has one caller in this repository, `cron-weekly-analytics.ts`, whose batch us
    blob, so the join matched nothing. `inngest-trace-retention.sh` now defines `ulid_text`, and the main test fixture uses the
    real types. The fix reaches spans that still have an anchor; spans orphaned before it stay (#11856). Postgres was not affected.
 3. **`DELETE /v1/runs/<id>` is 404** on a running run while `GET` on a completed run is 200. Cause not established.
-4. **Retention never deletes `traces` rows whose run id is zero**, one per ingested event and per cron tick, on both
+4. **Retention never deletes `traces` rows whose run id is zero**, at least one per ingested event and per cron tick, on both
    stores: they have no `trace_runs` row. Event rows carry `{}`; cron rows carry schedule metadata (cron expression, times,
    event and function ids). Tracked in #11856.
 

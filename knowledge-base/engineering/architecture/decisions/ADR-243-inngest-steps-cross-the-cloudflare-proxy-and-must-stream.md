@@ -242,4 +242,4 @@ re-ran with them). Phase 6 of the plan closes the edge difference on production.
 
 ## Amendment (2026-11-30, Ref #12787) — throttle and retries on CLI v1.53.0
 
-From v1.53.0 a retry of a throttled run's first step takes a throttle slot (#5026); on v1.45.1 only a retry more than 5 minutes after the attempt does. Later-step retries, including `claude-eval`, take none on either version. Nothing is dropped. The bound in this ADR gets tighter, so it stands. Evidence: `knowledge-base/engineering/operations/references/inngest-cli-respike.md`.
+From v1.53.0 a retry of a throttled run's first step takes a throttle slot (#5026); on v1.45.1 only a retry more than 5 minutes after the attempt's lease does. Later-step retries, including `claude-eval`, take none on either version. Nothing is dropped in steady state. The bound in this ADR gets tighter, so it stands. Evidence: `knowledge-base/engineering/operations/references/inngest-cli-respike.md`.
