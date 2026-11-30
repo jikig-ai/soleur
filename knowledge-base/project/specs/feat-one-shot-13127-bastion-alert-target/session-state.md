@@ -28,3 +28,4 @@ run_health_dir: .soleur/runs/feat-one-shot-13127-bastion-alert-target-20261129T1
 - constraint: do not touch 12937, or 12879 and its AC13 rehearsal
 - constraint: 12866 stays open until 12879 lands
 - constraint: 12867 only after the D4 of 13113
+- ci-is-the-gate: rely on CI
