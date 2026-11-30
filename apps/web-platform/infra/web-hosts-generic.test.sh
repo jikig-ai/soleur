@@ -183,11 +183,13 @@ heads = list(re.finditer(r"(?m)^resource\s+\"cloudflare_load_balancer_pool\"\s+\
 if len(heads) != 1:
     print("POOLS=%d" % len(heads)); sys.exit(0)
 h = heads[0].start()
-# Refuse, rather than lex, what would make the brace count or the label match lie: a brace in a string or after a
-# trailing comment, an escaped label, and ignore_changes (which would unpin the block from what Terraform applies).
+# Refuse, rather than lex, what would make the brace count or the label match lie: a brace in a string (a plain ${...}
+# excepted) or a trailing comment, a heredoc, an escaped label, and ignore_changes over the origins (which would unpin
+# the block from what Terraform applies).
 end = re.compile(r"(?m)^\}").search(t, h)
 pool, at, out = t[h:end.end()] if end else "", 0, []
-if not end or re.search(r"\"[^\"\n]*[{}][^\"\n]*\"|(#|//)[^\n]*[{}]|\\u|ignore_changes", pool, re.I):
+pool = re.sub(r"\$\{[^{}\"\n]*\}", "$", pool)
+if not end or re.search(r"\"[^\"\n]*[{}][^\"\n]*\"|(#|//)[^\n]*[{}]|<<|\\u|ignore_changes\s*=\s*(\[[^\]]*\borigins\b|all\b)", pool, re.I):
     print("UNREADABLE-POOL"); sys.exit(0)
 while True:
     m = re.search(r"(dynamic\s+\"?origins\"?|\borigins)\s*\{", pool[at:])
@@ -217,12 +219,14 @@ origins_mut "the name is a literal" differs 'name = origins.key' 'name = "x"'
 origins_mut "the address is another host's" differs 'hcloud_server.web[origins.key].ipv4_address' 'hcloud_server.web["web-1"].ipv4_address'
 origins_mut "the origin is disabled" differs 'enabled = true' 'enabled = false'
 origins_mut "an attribute is added" differs 'enabled = true' $'enabled = true\n      port    = 8443'
-origins_mut "a brace in a trailing comment hides a second block" refused 'latitude = 0' $'latitude = 0 # }\n  dynamic origins {\n  }'
-origins_mut "a brace in a string hides a second block" refused 'latitude = 0' $'description = "}"\n  dynamic origins {\n  }'
-origins_mut "an escaped label" refused 'latitude = 0' $'dynamic "\\u006frigins" {\n  }'
-origins_mut "ignore_changes on the origins" refused 'lifecycle {' $'lifecycle {\n    ignore_changes = [origins]'
-origins_mut "a block comment" refused 'latitude = 0' $'/* x */\n  latitude = 0'
-origins_mut "a path glob in a comment changes nothing (must pass)" same 'latitude = 0' $'# apps/*/infra/**\n  latitude = 0'
+origins_mut "a brace in a trailing comment hides a second block" refused $'\n}' $'\n  x = 0 # }\n  dynamic origins {\n  }\n}'
+origins_mut "a brace in a string hides a second block" refused $'\n}' $'\n  description = "}"\n  dynamic origins {\n  }\n}'
+origins_mut "an escaped label" refused $'\n}' $'\n  dynamic "\\u006frigins" {\n  }\n}'
+origins_mut "ignore_changes on the origins" refused $'\n}' $'\n  lifecycle {\n    ignore_changes = [origins]\n  }\n}'
+origins_mut "a block comment" refused $'\n}' $'\n  /* x */\n}'
+origins_mut "a path glob in a comment changes nothing (must pass)" same $'\n}' $'\n  # apps/*/infra/**\n}'
+origins_mut "a heredoc" refused $'\n}' $'\n  description = <<EOT\n}\nEOT\n}'
+origins_mut "an interpolated string and an unrelated ignore_changes change nothing (must pass)" same $'\n}' $'\n  description = "web ${var.x}"\n  lifecycle {\n    ignore_changes = [check_regions]\n  }\n}'
 origins_mut "re-aligned whitespace and a comment line change nothing (must pass)" same 'enabled = true' $'# a note\n      enabled   =   true'
 
 refuse() { # refuse <name> <web_hosts HCL> <message fragment>
@@ -379,8 +383,8 @@ ok "census: the doc names all eight rows" "$([[ "$(grep -cE '^\| C[1-8] \|' "$CE
 
 # ── Anti-vacuity floor ────────────────────────────────────────────────────────────────────────
 # #12910: +16 (C8: name shape, extraction, key floor, every-line census, round-trip, special-key negative, five-regex parity, lifecycle, and their siblings); floor re-measured 42 -> 58
-# #12659: +12 (the GA pool's origins shape and its eleven mutants); re-measured 58 -> 70
-MIN_CASES=70
+# #12659: +14 (the GA pool's origins shape and its thirteen mutants); re-measured 58 -> 72
+MIN_CASES=72
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'web-hosts-generic: FAIL (only %d assertions ran; floor %d - the suite may have been truncated)\n' "$cases" "$MIN_CASES" >&2
   exit 1

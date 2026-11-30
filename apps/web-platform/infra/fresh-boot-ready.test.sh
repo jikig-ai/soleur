@@ -309,9 +309,10 @@ verdict() {
 }
 # Self-test of verdict (#12659): it owns the ok/no choice, so the ok()/no() self-test above cannot see it inverted.
 st_p=$pass; st_f=$fail
-{ verdict "self-test" ok ""; verdict "self-test" no "x"; } > /dev/null 2>&1
-if [ "$pass" -ne $((st_p + 1)) ] || [ "$fail" -ne $((st_f + 1)) ]; then
-  printf '[FATAL] INSTRUMENT BROKEN: the verdict self-test moved pass by %d and fail by %d, expected 1 and 1.\n' "$((pass - st_p))" "$((fail - st_f))" >&2
+verdict "self-test" ok "" > /dev/null 2>&1; st_ok="$((pass - st_p)) $((fail - st_f))"
+verdict "self-test" no "x" > /dev/null 2>&1
+if [ "$st_ok" != "1 0" ] || [ "$pass" -ne $((st_p + 1)) ] || [ "$fail" -ne $((st_f + 1)) ]; then
+  printf '[FATAL] INSTRUMENT BROKEN: the verdict self-test moved pass/fail by [%s] on ok and [%d %d] in all, expected [1 0] and [1 1].\n' "$st_ok" "$((pass - st_p))" "$((fail - st_f))" >&2
   exit 2
 fi
 pass=$st_p; fail=$st_f
@@ -506,11 +507,11 @@ if FBR_HELPER="${HELPER/'READY=0; REASON=none'/'READY=0; REASON=none # harmless'
 EXPECTED_ASSERTIONS=75
 total=$((pass + fail))
 if [ "$total" -ne "$EXPECTED_ASSERTIONS" ]; then
-  printf 'fresh-boot-ready: FAIL (only %d assertions ran, expected exactly %d - a group of cases was deleted or added without moving the floor)\n' "$total" "$EXPECTED_ASSERTIONS" >&2
+  printf 'fresh-boot-ready: FAIL (%d assertions ran, expected exactly %d - a group of cases was deleted or added without moving the floor)\n' "$total" "$EXPECTED_ASSERTIONS" >&2
   exit 1
 fi
 if [ "$MUTATION_ROWS" -ne 26 ]; then
-  printf 'fresh-boot-ready: FAIL (only %d mutation rows ran, expected exactly 26)\n' "$MUTATION_ROWS" >&2
+  printf 'fresh-boot-ready: FAIL (%d mutation rows ran, expected exactly 26)\n' "$MUTATION_ROWS" >&2
   exit 1
 fi
 

@@ -64,13 +64,13 @@ tf_allowsets() {
   done
 }
 
-# tf_unlisted: every other contains( on a line that is not a whole-line comment and not a listed site, when the rest of
-# that line names a location or quotes a Hetzner location or datacenter code. A fourth site must be added to LISTED and
-# EXPECTED_SITES, never skipped. A call left open at the end of its line cannot be read, so it is reported too. Limits: an
-# oddly named variable with an unknown code, and a list held in a local.
+# tf_unlisted: every other line with a contains( call that names a location or quotes a Hetzner location or datacenter
+# code anywhere on the line. Comment, description and error_message lines are prose. A fourth site must be added to
+# LISTED and EXPECTED_SITES, never skipped. A call with fewer ) than ( on its line continues on the next one and cannot
+# be read, so it is reported too. Limits: an oddly named variable with an unknown code, and a list held in a local.
 tf_unlisted() {
-  grep -vE '^[[:space:]]*(#|//)' | grep -vE "$LISTED" | grep -oE 'contains[[:space:]]*\(.*' \
-    | grep -iE 'location|region|datacenter|zone|"(fsn1|hel1|nbg1|ash|hil|sin)(-dc[0-9]+)?"|^contains[[:space:]]*\([^)]*$'
+  grep -vE '^[[:space:]]*(#|//|(description|error_message)[[:space:]]*=)' | grep -vE "$LISTED" | grep -E 'contains[[:space:]]*\(' \
+    | awk '{ c = substr($0, match($0, /contains[[:space:]]*\(/)); o = gsub(/\(/, "", c); if (o > gsub(/\)/, "", c) || tolower($0) ~ /location|region|datacenter|zone|"(fsn1|hel1|nbg1|ash|hil|sin)(-dc[0-9]+)?"/) print }'
 }
 
 mapfile -t TF_SITES < <(tf_allowsets < "$TF")
@@ -105,7 +105,7 @@ else
 fi
 
 # 2b-bis. A block comment could hide a listed site from Terraform and not from a line scan, so the file carries none.
-block_comments() { grep -vE '^[[:space:]]*(#|//)' | grep -F '/*'; }
+block_comments() { sed -E 's/"[^"]*"//g; s/(#|\/\/).*//' | grep -F '/*'; }
 if [[ -z "$(block_comments < "$TF")" ]]; then
   pass
 else
@@ -114,14 +114,16 @@ fi
 
 # 2b-ter. Each listed condition is the first line of a `validation` block (Terraform refuses the plan; a `check` block's
 # assert only warns), and no override file replaces the block this suite reads.
-validated_sites() { awk 'prev ~ /^[[:space:]]*validation[[:space:]]*\{[[:space:]]*$/ { print } { prev = $0 }' | tf_allowsets | wc -l | tr -d ' '; }
-if [[ "$(validated_sites < "$TF")" == 3 ]]; then
+validated_sites() {
+  grep -vE '^[[:space:]]*(#|//)' | awk 'prev ~ /^[[:space:]]*validation[[:space:]]*\{[[:space:]]*$/ { print } { prev = $0 }' | tf_allowsets | grep -c .
+}
+if [[ "$(validated_sites < "$TF")" == "${#TF_SITES[@]}" ]]; then
   pass
 else
   fail "a listed EU condition does not directly follow \`validation {\` (it must refuse the plan, not warn)"
 fi
 tracked="$(git -C "$REPO_ROOT" ls-files -- apps/web-platform/infra)"
-overrides() { grep -E '(^|/)([^/]*_)?override\.tf(\.json)?$'; }
+overrides() { grep -E '^apps/web-platform/infra/([^/]*_)?override\.tf(\.json)?$'; }
 if [[ "$tracked" == *apps/web-platform/infra/variables.tf* && -z "$(overrides <<<"$tracked")" ]]; then
   pass
 else
@@ -138,12 +140,13 @@ fixture() { # <name> <want sites> <want unlisted: 0|1> <variables.tf text>
   elif [[ "$got_sites" == "$2" && "$got_un" == "$3" ]]; then pass
   else fail "fixture '$1': sites '${got_sites}' unlisted=${got_un}, expected '$2' unlisted=$3"; fi
 }
-# fixture owns its verdict, so it is driven with inputs that must fail: each wrong operand, and no edit at all.
+# fixture owns its verdict, so it is driven with inputs that must fail whatever the product file says: an operand no
+# extractor returns, twice, and no edit at all.
 ST="$passes $fails"
 {
-  fixture "self-test sites" "wrong" 0 "$REAL_TF"$'\n'
-  fixture "self-test unlisted" "$EXPECTED_SITES" 1 "$REAL_TF"$'\n'
-  fixture "self-test no edit" "$EXPECTED_SITES" 0 "$REAL_TF"
+  fixture "self-test sites" "wrong" "$([[ -z "$unlisted" ]]; echo $?)" "$REAL_TF"$'\n'
+  fixture "self-test unlisted" "$sites" 2 "$REAL_TF"$'\n'
+  fixture "self-test no edit" "$sites" "$([[ -z "$unlisted" ]]; echo $?)" "$REAL_TF"
 } 2>/dev/null
 if [[ "$passes $((fails - 3))" != "$ST" ]]; then
   printf '[FATAL] INSTRUMENT BROKEN: fixture passed an input it must fail (passes fails: %s, then %s).\n' "$ST" "$passes $fails" >&2
@@ -153,29 +156,44 @@ passes="${ST% *}"; fails="${ST#* }"
 after() { printf '%s\n    %s\n' "$REAL_TF" "$1"; }
 fixture "a non-location contains() is not a site" "$EXPECTED_SITES" 0 \
   "$(after 'condition     = alltrue([for h in values(var.web_hosts) : contains(["primary", "standby"], h.luks_monitor_profile)])')"
-fixture "a fourth site is seen by its name alone" "$EXPECTED_SITES" 1 "$(after 'condition     = contains(["xyz"], var.backup_location)')"
-fixture "a fourth site is seen by its location code alone" "$EXPECTED_SITES" 1 "$(after 'condition     = contains(["hil"], var.spare)')"
+for w in backup_location BACKUP_REGION spare_datacenter network_zone; do
+  fixture "a fourth site is seen by its name alone ($w)" "$EXPECTED_SITES" 1 "$(after "condition     = contains([\"xyz\"], var.$w)")"
+done
+for w in fsn1 hel1 nbg1 ash hil sin; do
+  fixture "a fourth site is seen by its location code alone ($w)" "$EXPECTED_SITES" 1 "$(after "condition     = contains([\"$w\"], var.spare)")"
+done
+fixture "a location named before the call is seen" "$EXPECTED_SITES" 1 "$(after 'condition     = alltrue([for l in var.backup_locations : contains(["us-east"], l)])')"
+fixture "prose and balanced non-location calls change nothing" "$EXPECTED_SITES" 0 "$(after $'description = "contains (per host) the location"\n    condition = contains(concat(["a"], var.more), var.spare)')"
 fixture "a fourth site is seen by its datacenter code alone" "$EXPECTED_SITES" 1 "$(after 'condition     = contains(["ash-dc1"], var.spare)')"
 fixture "an indexed location argument is seen" "$EXPECTED_SITES" 1 "$(after 'condition     = contains(["us-east"], var.p["location"])')"
 fixture "a wrapped location argument is seen" "$EXPECTED_SITES" 1 "$(after 'condition     = contains(["us-east"], coalesce(var.location_x, "y"))')"
 fixture "an indexed list argument is seen" "$EXPECTED_SITES" 1 "$(after 'condition     = contains(["us-east"], var.backup_regions[0])')"
-fixture "a zone argument is seen" "$EXPECTED_SITES" 1 "$(after 'condition     = contains(["eu-central", "us-east"], var.network_zone)')"
 fixture "a space before the parenthesis is seen" "$EXPECTED_SITES" 1 "$(after 'condition     = contains (["ash"], var.spare)')"
 fixture "a call left open at the end of its line is seen" "$EXPECTED_SITES" 1 "$(after $'condition     = contains([\n      "x"], var.spare)')"
+fixture "a call with a closed inner call left open is seen" "$EXPECTED_SITES" 1 "$(after $'condition     = contains(concat(["x"], var.more),\n      var.spare)')"
 fixture "a wrapped set is seen" "$EXPECTED_SITES" 1 "$(after 'condition     = contains(tolist(["ash"]), var.spare)')"
 fixture "a contains() on a continuation line is seen" "$EXPECTED_SITES" 1 "$(after $'condition     = var.x == "y" ||\n      contains(["ash"], var.spare)')"
-fixture "a weakened listed site leaves the multiset" "h.location var.registry_location" 1 \
-  "$(sed -E 's/(condition[[:space:]]*=.*, var\.location\))$/\1 || var.location == "ash"/' "$TF")"
-fixture "a commented-out listed site leaves the multiset" "h.location var.location" 0 \
+without() { tr ' ' '\n' <<<"$EXPECTED_SITES" | grep -vxF "$1" | paste -sd' ' -; }
+fixture "a weakened listed site leaves the multiset" "$(without var.location)" 1 \
+  "$(sed -E 's/(condition[[:space:]]*=.*, var\.location\)).*$/\1 || var.location == "ash"/' "$TF")"
+fixture "a commented-out listed site leaves the multiset" "$(without var.registry_location)" 0 \
   "$(sed -E 's/^([[:space:]]*)(condition[[:space:]]*=.*var\.registry_location\))/\1# \2/' "$TF")"
 fixture "a trailing comment on a listed site changes nothing" "$EXPECTED_SITES" 0 \
-  "$(sed -E 's/(condition[[:space:]]*=.*, var\.location\))$/\1 # EU only/' "$TF")"
-if [[ "$(validated_sites <<<"${REAL_TF/validation \{/check \"x\" \{}")" == 2 && "$(printf '%s\n' a/override.tf a/x_override.tf.json a/overrides.tf a/no-override.md | overrides | wc -l | tr -d ' ')" == 2 ]]; then
+  "$(sed -E 's/(condition[[:space:]]*=.*, var\.location\)).*$/\1 # EU only, fixture/' "$TF")"
+# The block that validates var.location becomes a `check`; a comment line inside the real one changes nothing.
+as_check="$(awk 'NR > 1 { if ($0 ~ /, var\.location\)/) sub(/validation/, "check \"x\"", p); print p } { p = $0 } END { print p }' "$TF")"
+commented="$(awk '/, var\.location\)/ { print "    # note" } { print }' "$TF")"
+if [[ "$(validated_sites <<<"$as_check")" == $((${#TF_SITES[@]} - 1)) && "$(validated_sites <<<"$commented")" == "${#TF_SITES[@]}" ]]; then
   pass
 else
-  fail "validated_sites or overrides does not see its own violation"
+  fail "validated_sites does not separate a check block from a comment line"
 fi
-if [[ -n "$(block_comments <<<"$(after '/* x */')")" && -z "$(block_comments <<<"$(after '# apps/*/infra')")" ]]; then
+if [[ "$(printf 'apps/web-platform/infra/%s\n' override.tf x_override.tf.json overrides.tf no-override.md sentry/override.tf | overrides | wc -l | tr -d ' ')" == 2 ]]; then
+  pass
+else
+  fail "overrides does not see exactly the two override spellings of its own directory"
+fi
+if [[ -n "$(block_comments <<<"$(after '/* x */')")" && -z "$(block_comments <<<"$(after 'x = "a/*" # apps/*/infra')")" ]]; then
   pass
 else
   fail "block_comments does not separate a block comment from a glob in a line comment"
@@ -205,9 +223,9 @@ else
 fi
 
 # Exact count, reported outside fail() (ADR-193): a deleted row or a neutered helper changes the total.
-EXPECTED_ASSERTIONS=28
+EXPECTED_ASSERTIONS=39
 if [[ $((passes + fails)) -ne "$EXPECTED_ASSERTIONS" ]]; then
-  printf 'eu-location-allowset-parity: FAIL (only %d assertions ran, expected exactly %d)\n' "$((passes + fails))" "$EXPECTED_ASSERTIONS" >&2
+  printf 'eu-location-allowset-parity: FAIL (%d assertions ran, expected exactly %d)\n' "$((passes + fails))" "$EXPECTED_ASSERTIONS" >&2
   exit 1
 fi
 echo "eu-location-allowset-parity: $passes passed, $fails failed"

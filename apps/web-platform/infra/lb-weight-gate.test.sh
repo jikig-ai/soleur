@@ -2112,7 +2112,7 @@ sec_close
 # --- Minimum-cardinality guard (an empty loop must not GREEN with zero coverage) ---
 # Accounting identity (#12659, ADR-193 section 4: before the floor). The FAIL test below reads FAIL alone, so a helper
 # that counts a case and drops its verdict would print FAIL and still exit 0. A helper that drops both is caught by the
-# self-test at the top and by the floor, not here: TOTAL moves inside the helpers.
+# self-tests above and by the floor, not here: TOTAL moves inside the helpers.
 if [[ $((PASS + FAIL)) -ne "$TOTAL" ]]; then
   printf 'GUARD FAIL: accounting: PASS + FAIL = %d != TOTAL %d (a verdict helper stopped counting)\n' "$((PASS + FAIL))" "$TOTAL" >&2
   exit 2
