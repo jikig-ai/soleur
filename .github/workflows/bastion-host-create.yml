@@ -444,7 +444,7 @@ jobs:
             echo "## bastion-host-create"
             echo ""
             echo "- outcome: ${JOB_STATUS} (plan_only: ${PLAN_ONLY}; apply outcome: ${APPLY_OUTCOME:-none}; boot-verify outcome: ${VERIFY_OUTCOME:-none})"
-            echo "- reason: $(printf '%s' "${REASON:-n/a}" | tr '\r\n' '  ')"
+            echo "- reason: $(printf '%s' "${REASON:-n/a}" | tr -d '<>`' | tr '\r\n' '  ')"
             echo ""
             echo "A green run means: the gated plan applied AND soleur-bastion reported fresh_boot_ready after this run's anchor. It does NOT mean monitoring: the bastion has no heartbeat until #13113, and nothing dials it until #12880."
             [[ "${PLAN_ONLY}" == true ]] || echo "${po}"
@@ -472,7 +472,7 @@ jobs:
   # means no approval is requested and nothing is planned. It runs on plan_only and on a real run. It equals the
   # canonical job in infra-validation.yml (which explains every line) minus needs:/if:, held by
   # test-infra-suite-registration.sh (text) and test-bastion-host-replace-workflow.sh (parsed). It stays LAST:
-  # a reader that slices the apply job to a header it knows, or to the end of the file, meets only this job.
+  # a slicer that runs past the apply job meets only this job.
   bastion-boot-rehearsal:
     runs-on: ubuntu-24.04
     permissions:

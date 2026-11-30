@@ -231,8 +231,9 @@ bare `confirm` tokens of the 2026-11-18 and 2026-11-28 addenda are now the `plan
   failed, rebuilding needs two green rehearsals (`plan_only`, then real). The replacement boot shares the Ubuntu
   archive with the rehearsal but not Docker Hub, the harness or the fixture's tighter apt budget, so a rehearsal
   can be red while a boot would pass (3 red of 72 `infra-validation.yml` jobs that concluded green or red,
-  2026-11-28 to 2026-11-30 16:00Z, all on one day). Accepted while nothing dials the bastion; #12867 must
-  revisit this together with replace downtime before its first dialer lands.
+  2026-11-28 to 2026-11-30 15:37Z, all on one day: two archive timeouts, one boot cap at `apt_update`). Accepted
+  while nothing dials the bastion; #12867 must measure that rate and revisit this together with replace downtime
+  before its first dialer lands.
 - **Cut.** A second firewall read on the birth (no server exists there), `umask` and plan-file masking on
   the birth (hosted ephemeral runner, no upload step, step list pinned), and a stock-preflight location
   guard (it feeds advisory text only). Moved: the birth gate's attachment `no-op` and the recovery texts to
