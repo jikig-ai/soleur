@@ -5725,3 +5725,17 @@
   is open and PR #9051 remains draft at `2cb8c6d98325` with auto-merge
   off. Source qualification and all shared apply and merge gates
   remain pending.
+
+### Recovery continuation — 2026-11-30, catalog containment and lint comparison
+
+- The repo-wide containment guard named the Codex catalog capture suite
+  as missing. Its source-binding fixture injects a repository root.
+  Registered the suite in the repo-wide project and reran the guard and
+  catalog suite there. All 36 tests passed with the synthetic fixture
+  subprocesses enabled.
+- The combined 19-file baseline run reached its local time limit before
+  producing a JSON report. Separated the full lint census from the other
+  files and compared ESLint on the changed JavaScript and TypeScript paths
+  at the pushed PR and the companion. The two reports both recorded 12
+  findings with identical counts by rule. This check covers the changed
+  paths. The complete lint census still needs a final verdict.
