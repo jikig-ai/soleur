@@ -3,6 +3,8 @@
 # A REUSABLE workflow, called ONLY by the `bastion_host_replace` job of apply-web-platform-infra.yml:
 #   gh workflow run apply-web-platform-infra.yml -f apply_target=bastion-host-replace \
 #     -f confirm=REPLACE-bastion -f expected_bastion_server_id=<id|none> -f plan_only=true -f reason='...'
+# and the real run, at that run's commit (its summary prints the value, #12942):
+#     -f confirm=REPLACE-bastion@<sha> -f expected_bastion_server_id=<id|none> -f plan_only=false -f reason='...'
 # Its own file, not a second job in bastion-host-create.yml: stock-preflight-coverage.test.ts reads ONE
 # terraform-applying job per called file (calledApplyingSteps), and the apply file sits at its byte gate
 # (#8361). The caller-side properties are those bastion-host-create.yml's header records: this job runs
@@ -32,7 +34,7 @@ on:
   workflow_call:
     inputs:
       confirm:
-        description: "Typo-guard token; must be exactly REPLACE-bastion. NOT the authorization."
+        description: "plan_only: exactly REPLACE-bastion. Real run: REPLACE-bastion@<the commit its plan_only run printed>. NOT the authorization."
         required: false
         type: string
         default: ""
@@ -71,6 +73,7 @@ env:
 jobs:
   bastion_host_replace:
     runs-on: ubuntu-24.04
+    needs: [bastion-boot-rehearsal]
     environment: web-platform-infra-apply
     permissions:
       contents: read
@@ -117,11 +120,24 @@ jobs:
         id: validate
         env:
           CONFIRM_RAW: ${{ inputs.confirm }}
+          PLAN_ONLY: ${{ inputs.plan_only }}
+          COMMIT_SHA: ${{ github.sha }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
           EXPECTED_ID_RAW: ${{ inputs.expected_bastion_server_id }}
         run: |
           set -euo pipefail
-          if [[ "$CONFIRM_RAW" != "REPLACE-bastion" ]]; then
-            echo "::error::confirm must be exactly 'REPLACE-bastion' (the value given is not echoed: dispatch text never reaches a workflow command). Typo-guard only: the authorization is the web-platform-infra-apply environment approval. Nothing was planned or destroyed."
+          # The dispatch tie (#12942): plan_only takes the bare token; a real run names the commit its rehearsal
+          # ran on, and only on its first attempt. Any plan_only value but `true` is a real run.
+          if [[ "$PLAN_ONLY" == true ]]; then
+            if [[ "$CONFIRM_RAW" != "REPLACE-bastion" ]]; then
+              echo "::error::confirm must be exactly 'REPLACE-bastion' (the value given is not echoed: dispatch text never reaches a workflow command). Typo-guard only: the authorization is the web-platform-infra-apply environment approval. Nothing was planned or destroyed."
+              exit 1
+            fi
+          elif [[ "$CONFIRM_RAW" != "REPLACE-bastion@${COMMIT_SHA}" ]]; then
+            echo "::error::a real run needs confirm=REPLACE-bastion@<sha> with the commit its plan_only run printed, and that commit must be this run's commit. Either plan_only=true was forgotten or main moved since the rehearsal: rehearse again and copy the value from its summary (the value given is not echoed). Nothing was planned or destroyed."
+            exit 1
+          elif [[ "$RUN_ATTEMPT" != 1 ]]; then
+            echo "::error::a real run is refused on a re-run (its rehearsal result and commit are the first attempt's): rehearse again and dispatch. Nothing was planned or destroyed."
             exit 1
           fi
           if ! (LC_ALL=C; [[ "$EXPECTED_ID_RAW" =~ ^([1-9][0-9]{0,11}|none)$ ]]); then
@@ -301,7 +317,7 @@ jobs:
           {
             echo "## bastion-host-replace — gated plan"
             echo ""
-            echo "**Commit:** \`${COMMIT_SHA}\` (dispatch the plan_only run and the real run at the same commit)"
+            echo "**Commit:** \`${COMMIT_SHA}\` (a real run must name this commit in \`confirm\`)"
             echo "- pin (expected_bastion_server_id): \`$(LC_ALL=C; [[ "${EXPECTED_ID}" =~ ^([1-9][0-9]{0,11}|none)$ ]] && echo "${EXPECTED_ID}" || echo "<malformed>")\`"
             echo "- gate and stock preflight: ${PLAN_OUTCOME:-not run}"
             if [[ "${PLAN_OUTCOME}" == success && -f "${PLAN_DIR:-/nonexistent}/tfplan.json" ]]; then
@@ -315,6 +331,16 @@ jobs:
           if [[ "${PLAN_ONLY}" == true ]]; then
             if [[ "${PLAN_OUTCOME}" == success ]]; then
               echo "::notice title=bastion-host-replace::plan_only: the read, the plan, the replace gate and the stock preflight PASSED; stopping before any re-read, apply or host contact. The summary lists the commit, the pin, the live ids and the planned addresses."
+              {
+                echo "**Real run:** \`confirm=REPLACE-bastion@${COMMIT_SHA}\` with the same pin and \`plan_only=false\`, while main is still at this commit. If main moved, rehearse again."
+                echo ""
+                echo "What the approver is accepting:"
+                echo ""
+                echo "- The old server and its disk are gone before the new one is proven."
+                echo "- The approver is the owner, who also dispatches: the approval is not two-party."
+                echo "- A green run is not monitoring: read knowledge-base/engineering/operations/runbooks/bastion-host.md."
+                echo ""
+              } >> "$GITHUB_STEP_SUMMARY"
             else
               echo "::notice title=bastion-host-replace::plan_only: the rehearsal did NOT pass (plan step ${PLAN_OUTCOME:-not run}); read the ABORT line in the plan step."
             fi
@@ -587,3 +613,37 @@ jobs:
           else
             echo "no plan directory to delete."
           fi
+
+  # The first-boot rehearsal (#12942, CTO Q26): the apply job needs it, so a red, cancelled or skipped rehearsal
+  # means no approval is requested and nothing is planned. It runs on plan_only and on a real run. It equals the
+  # canonical job in infra-validation.yml (which explains every line) minus needs:/if:, held by
+  # test-infra-suite-registration.sh (text) and test-bastion-host-replace-workflow.sh (parsed). It stays LAST:
+  # readers of the job above slice up to the next job header.
+  bastion-boot-rehearsal:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85 # v4.0.0
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Rehearse the bastion first boot (real cloud-init, pinned ubuntu:24.04)
+        run: bash apps/web-platform/infra/bastion-runcmd-rehearsal.test.sh
+
+      - name: Upload kept rehearsal work dir
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: bastion-boot-rehearsal-workdir
+          path: |
+            ${{ runner.temp }}/brh.*
+            /var/tmp/brh.*
+          if-no-files-found: ignore
+          retention-days: 14

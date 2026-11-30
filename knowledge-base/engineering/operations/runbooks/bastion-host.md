@@ -1,11 +1,11 @@
 # Runbook — the dedicated bastion (`soleur-bastion`)
 
 ADR-327 steps 2a (#12866) and 2b (#12879). The design and its residuals are in the ADR-327 addenda of
-2026-11-18 and 2026-11-28; this page holds only the acts.
+2026-11-18, 2026-11-28 and 2026-11-30; this page holds only the acts.
 
-- **Birth route:** `apply-web-platform-infra.yml`, `apply_target=bastion-host-create`, `confirm=BIRTH-bastion`.
-- **Replace route:** `apply-web-platform-infra.yml`, `apply_target=bastion-host-replace`, `confirm=REPLACE-bastion`, `expected_bastion_server_id=<the live id>` (or `none` to recover a lost server). See "Replacing the bastion".
-- **Approval:** the `web-platform-infra-apply` environment reviewer. The `confirm` token is a typo-guard only.
+- **Birth route:** `apply-web-platform-infra.yml`, `apply_target=bastion-host-create`, `confirm=BIRTH-bastion` for `plan_only=true`, `confirm=BIRTH-bastion@<sha>` for a real run.
+- **Replace route:** `apply-web-platform-infra.yml`, `apply_target=bastion-host-replace`, `confirm=REPLACE-bastion` for `plan_only=true`, `confirm=REPLACE-bastion@<sha>` for a real run, `expected_bastion_server_id=<the live id>` (or `none` to recover a lost server). See "Replacing the bastion".
+- **Approval:** the `web-platform-infra-apply` environment reviewer. The `confirm` value is a typo-guard and, on a real run, the tie to its rehearsal's commit (#12942): `<sha>` is the commit the `plan_only` run's summary prints, and the run refuses any other commit and any re-run. It is not the authorization, and the approver is the owner, so the approval is not two-party.
 - **Resource list:** `tests/scripts/lib/bastion-resources.txt`. The job `-target`s exactly this list, and the birth gate admits nothing else.
 - **Cost:** EUR 5.99 per month (cx23 plus its primary IPv4). The owner's go on the real birth accepts it.
 - **State:** born 2026-11-28 (run 46196464336, verdict=ready). Never dispatch a second birth while it exists. If a plan wants to create it again, stop and take it to the owner ("Per-merge `host_creates` HALT" below). The one exception is the replace route's recovery arm, after a replace whose destroy landed ("Recovering a failed replace" below).
@@ -15,26 +15,19 @@ ADR-327 steps 2a (#12866) and 2b (#12879). The design and its residuals are in t
 
 The birth is done (2026-11-28); this section is kept as the record. The agent runs both dispatches below. Each needs the owner's typed go naming the exact command.
 
-**Pre-birth boot evidence.** `apps/web-platform/infra/bastion-runcmd-rehearsal.test.sh` boots the rendered template under real cloud-init in the pinned `ubuntu:24.04` image. CI runs it as the `bastion-boot-rehearsal` job of `infra-validation.yml`; locally, `bash apps/web-platform/infra/bastion-runcmd-rehearsal.test.sh` (needs Docker with `--privileged`, and terraform). The job is advisory on pull requests, so a red run can merge. #12942 will run the rehearsal inside the birth run and refuse the birth unless it succeeds; the suite exits 1 on a SKIP for `workflow_dispatch` (CTO Q28), so that job's `success` is enough there. Until it lands, the agent runs this check after the rehearsal (step 1 below) and before the real birth:
+**First-boot rehearsal, in every dispatch.** Both routes, `plan_only` and real, start with the `bastion-boot-rehearsal` job (#12942): it boots the rendered template under real cloud-init in the pinned `ubuntu:24.04` image (`apps/web-platform/infra/bastion-runcmd-rehearsal.test.sh`; locally it needs Docker with `--privileged`, and terraform). The job that plans and applies needs it, so a red, cancelled or skipped rehearsal means no approval is requested and nothing is planned. The suite exits 1 on a SKIP there (CTO Q28), so a green job is a run, not a skip. The same job in `infra-validation.yml` stays advisory on pull requests; it is not evidence for a dispatch.
 
-- Dispatch the workflow on main: `gh workflow run infra-validation.yml --ref main`. Arm a watch on the run (hr-dispatch-async-must-arm-watch).
-- Pick the `workflow_dispatch` run created after the dispatch whose `headSha` equals the commit the plan_only run reports: `gh run list --workflow infra-validation.yml --event workflow_dispatch --branch main --json databaseId,headSha,createdAt`.
-- Require `gh run view <id> --json jobs --jq '.jobs[]|select(.name=="bastion-boot-rehearsal")|.conclusion'` to print exactly `success`. Read this job's conclusion, never the run's or `deploy-script-tests-done`'s: other legs of the run can fail for unrelated reasons.
-- Read the job id with `gh run view <id> --json jobs --jq '.jobs[]|select(.name=="bastion-boot-rehearsal")|.databaseId'`. Require `gh run view --job <job-id> --log | grep -cF 'bastion-runcmd-rehearsal: PASS ('` to print exactly `1`. A `SKIP (` or `PARTIAL (` verdict is not birth evidence: dispatch again (CTO Q7, Q28).
-- On any other result, diagnose from the evidence the run already holds before dispatching again: `gh run view <id> --log-failed | grep -E 'FAIL: |SKIP \(loud\)|BRH_|bastion-runcmd-rehearsal: |HARNESS: |FATAL: |INSTRUMENT: |unbound variable'` names the failed rows, their stage and the token (or the harness fault); if it prints nothing, read the last 40 lines of `gh run view --job <job-id> --log`. `gh run download <id> -n bastion-boot-rehearsal-workdir` fetches the kept work dir (journals, cloud-init-output logs, stub captures).
-- Do not substitute an existing check-run. Push runs are paths-filtered and duplicate-skipped, so the birth commit usually has none, and the suite installs from the live archive, so only a birth-day run speaks for birth day.
-- If main moves before the real birth run, dispatch again.
+- Diagnose a red rehearsal from the run's own evidence before dispatching again: `gh run view <id> --log-failed | grep -E 'FAIL: |SKIP \(loud\)|BRH_|bastion-runcmd-rehearsal: |HARNESS: |FATAL: |INSTRUMENT: |unbound variable'` names the failed rows, their stage and the token (or the harness fault); if it prints nothing, read the last 40 lines of `gh run view --job <job-id> --log`. `gh run download <id> -n bastion-boot-rehearsal-workdir` fetches the kept work dir (journals, cloud-init-output logs, stub captures).
+- The suite installs from the live archive, so a red one can be an archive fault: read it, then dispatch the same command again (a new run, never a re-run of a real one).
 
-This dispatch writes nothing, so it needs no owner go (unlike the two birth dispatches below).
-
-**Dispatch only when the owner can approve at once.** The run holds the shared `terraform-apply-web-platform-host` group while it waits for the environment reviewer, and GitHub keeps one pending run per group: a later queued run (a merge's apply, an `cf-lb-overlay` drain, a key rotation) cancels the one waiting behind it. Approve it promptly or cancel it.
+**Dispatch only when the owner can approve at once.** The run holds the shared `terraform-apply-web-platform-host` group while it waits for the environment reviewer, and GitHub keeps one pending run per group: a later queued run (a merge's apply, an `cf-lb-overlay` drain, a key rotation) cancels the one waiting behind it. Approve it promptly or cancel it. The rehearsal adds about 2.5 minutes (at most 18) to the time the group is held, and the approval is requested only after it.
 
 1. **Rehearsal.**
    `gh workflow run apply-web-platform-infra.yml -f apply_target=bastion-host-create -f confirm=BIRTH-bastion -f plan_only=true -f reason="bastion birth rehearsal (#12866)"`.
    It runs the readiness interlock, the DSN assert, the plan, the birth gate and the stock gate, then stops.
    Its run summary lists the commit SHA and every planned address with its action. The agent posts the run ID, the SHA and the list on #12866.
 2. **Real birth.**
-   After the owner has read that list, run the same command with `-f plan_only=false`, quoting the rehearsal run ID in `reason`.
+   After the owner has read that list, run the same command with `-f plan_only=false` and the `confirm=BIRTH-bastion@<sha>` value copied from the rehearsal's summary, quoting the rehearsal run ID in `reason`. If `main` moved since, the run refuses: rehearse again.
    - A green run means two things: the gated plan applied, and `soleur-bastion` reported `fresh_boot_ready` after the run's anchor.
    - The summary prints the host key fingerprint and the private IP (10.0.1.70, read from `hcloud_server_network.bastion`). #12880 pins them.
 
@@ -94,7 +87,7 @@ The replace destroys `soleur-bastion` and creates it again from the same templat
 2. **Find and watch the run.**
    `gh run list --workflow apply-web-platform-infra.yml --event workflow_dispatch -L1 --json databaseId,url`, then `gh run watch <id>`. Arm the watch (hr-dispatch-async-must-arm-watch). A status of "waiting" means the run is waiting for the `web-platform-infra-apply` environment reviewer, not that it is stuck.
 3. **Real replace.**
-   After the owner has read the rehearsal's list, run the same command with `-f plan_only=false`, quoting the rehearsal run ID in `reason`.
+   After the owner has read the rehearsal's list, run the same command with `-f plan_only=false` and the `confirm=REPLACE-bastion@<sha>` value copied from the rehearsal's summary, quoting the rehearsal run ID in `reason`. If `main` moved since, the run refuses: rehearse again. Never use GitHub's re-run on a real run.
    - The TOCTOU step re-reads the API and the bastion firewall just before the apply. If the server's id, name, role label, status or private network changed since the plan, or the firewall's live `applied_to` holds a label selector or a server other than the pin, it aborts and nothing is applied.
    - A green run means the gated plan applied and the new server reported `fresh_boot_ready` after the run's anchor. The summary prints the new server id, the host key fingerprint and the private IP.
 
@@ -103,6 +96,9 @@ Nothing is destroyed by any refusal before the apply, but the closing words diff
 | Refusal | How the line ends |
 | --- | --- |
 | Not on `main`, the Tier-B credential check, `confirm`, the pin's shape, an empty `SENTRY_DSN`, the plan-time Hetzner read | `Nothing was planned or destroyed.` |
+| `confirm` on a real run: not the token at this run's commit (`a real run needs confirm=REPLACE-bastion@<sha> ...`) | `Nothing was planned or destroyed.` |
+| A real run that is a re-run (`a real run is refused on a re-run ...`) | `Nothing was planned or destroyed.` |
+| The rehearsal job is red, cancelled or skipped | No `::error::` line of the route's own: the apply job is skipped, no approval is requested and nothing was planned. Read the rehearsal job. |
 | `SENTRY_DSN` could not be READ from Doppler (`could not READ SENTRY_DSN from Doppler prd_terraform (rc=<n>) — fail-closed.`) | `<DOPPLER_TOKEN was rejected, or the secret is absent or unreadable> (the CLI's stderr is withheld). Nothing was planned or destroyed.` |
 | `terraform init` failed | No `::error::` line of the route's own: the step fails on terraform's `Error:` output. It stops before any read or plan. |
 | The birth-readiness interlock (`bastion-host-replace is HELD: ...`) | `Nothing was planned or created.` |
@@ -116,7 +112,7 @@ A missing Doppler or R2 credential ends with no such clause; it also stops befor
 
 ## Recovering a failed replace
 
-After a failure, the run summary prints a `next dispatch` line. It is computed from a fresh API read and `terraform state list`, never guessed. Copy it when it carries a command; it is always a `plan_only=true` rehearsal first. A green run prints `next dispatch: none needed` with the ready server's id and no command (the next replace pins that id). A run that stopped before the plan (a `confirm` typo, for example) reads nothing and says so.
+After a failure, the run summary prints a `next dispatch` line. It is computed from a fresh API read and `terraform state list`, never guessed. Copy it when it carries a command; it is always a `plan_only=true` rehearsal first. Where the line or the stock recovery text says to re-run without `plan_only`, that means the `confirm=REPLACE-bastion@<sha>` form the rehearsal's summary prints (the text itself is #13196). A green run prints `next dispatch: none needed` with the ready server's id and no command (the next replace pins that id). A run that stopped before the plan (a `confirm` typo, for example) reads nothing and says so.
 
 - **The apply failed before the destroy.** The pre-apply server is still the live one. The next dispatch is the same pin. Boot-verify leaves that server untouched (`old_untouched`).
 - **The destroy landed, the create did not.** The API shows no `soleur-bastion`. The next dispatch is the recovery arm, `expected_bastion_server_id=none`. Its gate admits a bare create only when the API lists zero servers, the state no longer holds the server, and the plan's `hcloud_firewall.bastion` `apply_to` (the firewall's live binding) is empty. The attachment plans as an update whose `before.server_ids` still names the dead server: the provider never shrinks that list on refresh and never removes by it, so the gate does not read its values.

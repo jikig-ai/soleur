@@ -1526,18 +1526,17 @@ jobs:
   # rendered bastion user-data under REAL cloud-init with systemd as PID 1 in privileged
   # containers from the pinned ubuntu:24.04 image (9 boots in three waves of up to three, ~5 min),
   # so a matrix leg cannot absorb it: run-registered-suites.sh lists it in DEDICATED_JOB_WHY, never
-  # executes it, sharded or unsharded, and omits it from --enumerate (CTO Q25), and this job is its
-  # only CI invocation (.github/scripts/test/test-infra-suite-registration.sh pins that: the step below
-  # exists, is unmasked, sits in this job on a hosted runner with contents: read and no secret).
+  # executes it, sharded or unsharded, and omits it from --enumerate (CTO Q25). It runs in this job and in
+  # the two dispatch callees that copy it, bastion-host-create.yml and bastion-host-replace.yml
+  # (.github/scripts/test/test-infra-suite-registration.sh pins that: the step below exists, is unmasked,
+  # sits in this job on a hosted runner with contents: read and no secret, and each copy equals this job
+  # minus needs:/if:). A change to this job's lines must be made in both copies.
   #
   # ADVISORY, not a merge gate (CTO Q22): neither this job nor deploy-script-tests-done is a
   # required context in infra/github/ruleset-ci-required.tf (#6480 owns why this paths-filtered
-  # workflow cannot be required), so a red run can merge. #12942 will gate the birth by running
-  # the rehearsal inside the birth run and requiring success (CTO Q26); until it lands, the
-  # runbook's dispatched check is the only gate: the agent dispatches this workflow on main and
-  # requires THIS job's conclusion = success on a run whose head SHA is the birth commit (never
-  # an existing check-run: push runs are paths-filtered and duplicate-skipped, so the birth SHA
-  # usually has none). A red run on main still alerts, through deploy-script-tests-done ->
+  # workflow cannot be required), so a red run can merge. The birth and the replace carry their own gate
+  # (#12942, CTO Q26): the rehearsal runs inside the dispatch, at its commit, and the apply job needs it.
+  # A red run on main still alerts, through deploy-script-tests-done ->
   # notify-main-failure, which names this job's result.
   #
   # NO CREDENTIALS. No Hetzner, Doppler or Sentry secret is bound (the suite's Sentry is a local

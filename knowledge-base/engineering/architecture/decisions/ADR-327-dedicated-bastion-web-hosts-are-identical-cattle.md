@@ -198,3 +198,31 @@ real bastion, the PR and its commits say `Ref #12879`, not a closing keyword. Th
 - **Step 3 is gated on #13113 (the heartbeat).** Giving the bastion a consumer is blocked until #13113
   ships its heartbeat. A bastion that something dials but that nothing monitors would fail silently, so the
   heartbeat comes before the first consumer, not after.
+
+## Addendum — 2026-11-30 (#12942, the dispatch tie)
+
+Technical forks ruled by soleur:engineering:cto on 2026-11-30. Two 2026-11-20 statements no longer hold:
+"#12942 will gate the birth by running the rehearsal inside the birth run" is done, on both routes, and
+"Until it lands, the runbook's dispatched check is the only gate" is retired with that check.
+
+- **Both apply jobs need the rehearsal.** `bastion-host-create.yml` and `bastion-host-replace.yml` each
+  carry a `bastion-boot-rehearsal` job equal to the one in `infra-validation.yml` minus `needs:`/`if:`, and
+  the apply job lists it in `needs:`. This amends Q26 item 2, which asked the apply job to test the result:
+  a plain `needs:` with no `if:` already refuses anything but success, and a job-level `if:` would add a
+  way to override it. It runs on `plan_only` and on a real run. There is no check-run lookup.
+- **The SHA rides in `confirm`.** `plan_only=true` takes the bare token; a real run takes `<TOKEN>@<sha>`,
+  equal to the run's own commit. The caller's byte ceiling leaves no room for a new dispatch input, and no
+  caller edit was needed. A real run is refused on a re-run, because a re-run of failed jobs reuses the
+  first attempt's rehearsal result.
+- **What the tie does not prove.** It proves the value names this commit, not that a `plan_only` run
+  happened, passed or was read. The value is public (it is a commit on `main`). The control against a
+  wrong act stays the owner's approval, which is not two-party.
+- **The `plan_only` summary is the disclosure.** It prints the value to copy and what the approval accepts.
+  A job of its own before the approval was cut: it would show the same text on a run nobody has read yet.
+- **Identity has two readers.** `test-infra-suite-registration.sh` compares the job's text to the canonical
+  one; `test-bastion-host-replace-workflow.sh` compares the parsed jobs and closes the create callee's
+  top level, jobs, step shape and plan line, as it already did for replace.
+- **Cut.** A second firewall read on the birth (no server exists there), `umask` and plan-file masking on
+  the birth (hosted ephemeral runner, no upload step, step list pinned), and a stock-preflight location
+  guard (it feeds advisory text only). Moved: the birth gate's attachment `no-op` and the recovery texts to
+  #13196 (after #12931 step 6), the AWS Doppler stderr to #13197.
