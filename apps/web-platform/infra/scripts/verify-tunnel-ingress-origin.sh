@@ -49,14 +49,14 @@ cd "$INFRA_DIR"
 
 
 # --- Expected origins: canonical sources, never a hardcoded private IP literal ------
-# Piped terraform console prints only the LAST result, so the pre-#13149 two-expression read
-# returned the registry endpoint as web-1's IP. ONE expression now returns BOTH values as one
-# JSON array, decoded with jq; splitting the jsonencode string back into two terraform
-# expressions is what would recreate the bug. The decoded tuple must exactly re-encode to the
-# captured output, so warnings, blank lines, banners and tuple-plus-junk are refused instead of
-# leniently extracted. The tf-var terraform wrapper lives in scripts/lib/doppler-read.sh
-# (#9294 PR-B, D-2): the bulk-inject shape inside a file that names the trio would sit as a
-# permanent tier-a census row; the lib names no trio member.
+# Piped `terraform console` prints only the LAST result (1.10.5 and 1.17.2, #13149), so both values ride ONE expression:
+# web-1's private IP (deploy./ssh.) and the zot endpoint (registry., zot-registry.tf local.registry_endpoint). The answer
+# is a JSON string holding a JSON array, so `fromjson` decodes it. `|| VAR=""`, not `|| true` inside the substitution: jq
+# prints the first document before failing on trailing junk, and an unguarded failure would exit before the annotation.
+# jq alone also accepts an extra element, a second document or an element ending in a newline, so the answer must equal
+# the encoding rebuilt from the two values. CONSOLE_OUT is never printed; the annotation carries its rc and size instead.
+# The tf-var terraform wrapper lives in scripts/lib/doppler-read.sh (#9294 PR-B, D-2): the bulk-inject shape inside a file
+# that names the trio would sit as a permanent tier-a census row; the lib names no trio member.
 CONSOLE_RC=0
 CONSOLE_OUT=$(bash "$INFRA_DIR/../../../scripts/lib/doppler-read.sh" tf \
   console <<<'jsonencode([var.web_hosts["web-1"].private_ip, local.registry_endpoint])' 2>/dev/null) || CONSOLE_RC=$?
@@ -67,7 +67,7 @@ REGISTRY_ENDPOINT="$(jq -r 'fromjson[1]' <<<"$CONSOLE_OUT" 2>/dev/null)" || REGI
 CANONICAL="$(jq -cn --arg a "$WEB1_IP" --arg b "$REGISTRY_ENDPOINT" '[$a, $b] | tojson' 2>/dev/null)" || CANONICAL=""
 if [[ ! "$WEB1_IP" =~ ^10\.0\.1\.[0-9]{1,3}$ || ! "$REGISTRY_ENDPOINT" =~ ^10\.0\.1\.[0-9]{1,3}:[0-9]{1,5}$ || "$CONSOLE_OUT" != "$CANONICAL" ]]; then
   # jq -r decodes \n, so control characters are replaced here: a raw newline could start a workflow command.
-  echo "::error::could not resolve var.web_hosts[\"web-1\"].private_ip (got '${WEB1_IP//[[:cntrl:]]/?}') and local.registry_endpoint (got '${REGISTRY_ENDPOINT//[[:cntrl:]]/?}') via terraform console; one expression reads both, so either one can be the fault. Both empty means the read or its decode failed, not a value (console rc=${CONSOLE_RC}, from doppler or terraform; ${CONSOLE_BYTES} bytes; terraform prints warnings on stdout, and one alone stops this read). Refusing to verify against an unknown origin — a blind check is worse than none."
+  echo "::error::could not resolve var.web_hosts[\"web-1\"].private_ip (got '${WEB1_IP//[[:cntrl:]]/?}') and local.registry_endpoint (got '${REGISTRY_ENDPOINT//[[:cntrl:]]/?}') via terraform console; one expression reads both, so either one can be the fault. Both empty means the read or its decode failed, not a value; both well formed means the answer was not exactly that two-value encoding (console rc=${CONSOLE_RC}, from doppler or terraform; ${CONSOLE_BYTES} bytes; terraform prints warnings on stdout, and one alone stops this read). Refusing to verify against an unknown origin — a blind check is worse than none."
   exit 1
 fi
 
