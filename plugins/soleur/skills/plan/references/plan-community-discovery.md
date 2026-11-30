@@ -6,13 +6,12 @@ Run this part on every plan, before the community check below and regardless of 
 It loads the language skill Soleur ships for the project's stack so the plan, and the `soleur:work`
 run that executes it, follow that stack's conventions.
 
-**Step 0: Detect built-in stack skills** with Glob over the repository (ignore anything under
-`node_modules/`):
+**Step 0: Detect built-in stack skills** — Glob for the file signatures and Grep `package.json` files
+for the dependency key (ignore anything under `node_modules/`):
 
 | Signature (any one) | Stack skill |
 |---------------------|-------------|
 | a `tsconfig.json` or `tsconfig.*.json` anywhere; or a `package.json` whose `dependencies` / `devDependencies` has a `"typescript":` key | `soleur:typescript-node` |
-| `Gemfile` + `config/routes.rb` at the root | `soleur:dhh-rails-style` |
 
 For each matched skill:
 
@@ -27,8 +26,9 @@ For each matched skill:
    - soleur:typescript-node
    ```
 
-   `soleur:work` loads every skill listed there before writing code. Omit the section when no
-   signature matches.
+   `soleur:work` loads every skill listed there before writing code, and passes the list to any
+   subagent it spawns. Only skills named in the Step 0 table belong there; work ignores any other
+   name. Omit the section when no signature matches.
 
 ## Community discovery (conditional)
 
