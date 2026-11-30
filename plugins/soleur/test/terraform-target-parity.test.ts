@@ -635,21 +635,45 @@ describe("bridge-less stage may not target an SSH-provisioned resource (#7539)",
 
 /**
  * #13166: `manual-rerun` runs a second `-auto-approve` apply over SSH on live hosts with no saved
- * plan and no destroy guard, so no ops email may hand the reader a runnable one. Every
- * `notify-ops-email` step of the PARSED workflow is checked, so a third email cannot skip the rule;
- * the exact count stops a renamed composite from emptying the set.
+ * plan and no destroy guard, so the alert text this repo owns sends the reader to the reviewed
+ * route. `apply_target` DEFAULTS to `manual-rerun`, so the absence of a token proves nothing: the
+ * Recovery paragraph and the subject are pinned by EQUALITY, and the rest of each body may not name
+ * a lever at all.
+ *
+ * Not covered (stated, not closed): a paraphrase inside a `cause` arm, step summaries, other jobs'
+ * annotations, the composite action's internals, a raw `curl` mail, runbook prose outside the two
+ * structural pins below, and text outside these files.
  */
+const RECOVERY_TAIL =
+  "ask it to follow <strong>Re-running</strong> in <code>apply-web-platform-infra-red-run.md</code>. " +
+  "It shows you the list of changes first, and applies them only on your typed approval.</p>";
+const RECOVERY_HEAD =
+  "<p><strong>Recovery: do not re-run this yourself.</strong> Do not press any <strong>Re-run</strong> button or " +
+  "<strong>Run workflow</strong>: they change live servers with no review. ";
+const OPS_EMAILS: Record<string, string> = {
+  "Apply web-platform infra: SSH stage SKIPPED — infrastructure not delivered":
+    RECOVERY_HEAD + "Give this email to your agent (if a site is down, say that first) and " + RECOVERY_TAIL,
+  "Apply web-platform infra: run did NOT complete — production infrastructure may be un-applied":
+    RECOVERY_HEAD +
+    "If the uptime line above asks you to check or pause a monitor, do that first. " +
+    "Give this email to your agent (if a site is down, say that first) and " +
+    RECOVERY_TAIL,
+};
+
 function expectReviewedRecoveryRoute(wfText: string): void {
   const jobs = (parseYaml(wfText) as { jobs: Record<string, { steps?: Array<Record<string, unknown>> }> }).jobs;
-  const bodies = Object.values(jobs)
+  const emails = Object.values(jobs)
     .flatMap((j) => j.steps ?? [])
-    .filter((s) => s.uses === "./.github/actions/notify-ops-email")
-    .map((s) => String((s.with as Record<string, string>).body));
-  expect(bodies.length).toBe(2);
-  for (const body of bodies) {
-    for (const banned of ["gh workflow run", "apply_target=", "manual-rerun"]) expect(body).not.toContain(banned);
-    expect(body).toContain("apply-web-platform-infra-red-run.md");
-    expect(body).toContain("do not re-run this yourself");
+    .filter((s) => String(s.uses ?? "").startsWith("./.github/actions/notify-ops-email"))
+    .map((s) => s.with as Record<string, string>);
+  expect(emails.map((e) => e.subject).sort()).toEqual(Object.keys(OPS_EMAILS).sort());
+  for (const email of emails) {
+    const body = email.body.replace(/\s+/g, " ");
+    const recovery = body.match(/<p><strong>Recovery.*?<\/p>/g) ?? [];
+    expect(recovery).toEqual([OPS_EMAILS[email.subject]]);
+    expect(body.replace(recovery[0], "")).not.toMatch(
+      /re-?run|run workflow|<strong>Actions|gh (workflow|run|api)|apply_target|manual-rerun|dispatch|&#/i,
+    );
   }
 }
 
@@ -8767,24 +8791,39 @@ describe("apply-web-platform-infra has a failure channel", () => {
     expect(body).toMatch(/uptime (monitors?|alerting)/i);
     // (4) That the previously-applied infrastructure is still serving.
     expect(body).toMatch(/still serving/i);
-    // …plus the reviewed route (#13166), and the buttons named only to forbid them: both start an
-    // unreviewed apply, and the audience for this email is non-technical.
+    // …plus the reviewed route (#13166).
     expectReviewedRecoveryRoute(wf);
-    expect(body).toMatch(/Do not press\s*<strong>Re-run failed jobs/);
-    expect(body).toMatch(/Actions/);
-    // No arm interpolated into this email may point at a command that is no longer there.
-    const causeRun = String((job!.steps ?? []).find((s) => s.id === "cause")!.run ?? "");
-    const arms = [...causeRun.matchAll(/^\s*(?:sweep|action)_msg=(?:'([^']*)'|"([^"]*)")/gm)].map((m) => m[1] ?? m[2]);
-    expect(arms.length).toBe(13);
-    for (const arm of arms) expect(arm).not.toMatch(/command below/);
+    // Nothing the `cause` step interpolates into this email may name a lever (full-line comments stripped).
+    const causeRun = String((job!.steps ?? []).find((s) => s.id === "cause")!.run ?? "").replace(/^\s*#.*$/gm, "");
+    expect(causeRun).toContain("action_msg=");
+    for (const banned of ["gh workflow run", "gh run rerun", "/dispatches", "apply_target", "manual-rerun", "Run workflow", "command below"]) {
+      expect(causeRun).not.toContain(banned);
+    }
   });
 
-  test("the sync step's error sends the reader to the runbook, not to a dispatch (#13166)", () => {
+  test("the apply job's own log lines send the reader to the runbook, not to a re-run (#13166)", () => {
     const jobs = (parseYaml(wf) as { jobs: Record<string, { steps?: Array<Record<string, unknown>> }> }).jobs;
-    const sync = (jobs.apply.steps ?? []).filter((s) => s.name === "Sync CF Access CI-SSH service token to Doppler");
-    expect(sync.length).toBe(1);
-    expect(String(sync[0].run)).not.toContain("manual-rerun");
-    expect(String(sync[0].run)).toContain("apply-web-platform-infra-red-run.md");
+    const echoes = (jobs.apply.steps ?? []).flatMap((s) => String(s.run ?? "").split("\n")).map((l) => l.trim()).filter((l) => l.startsWith("echo "));
+    const route = "follow Re-running in apply-web-platform-infra-red-run.md.\"";
+    for (const [head, tail] of [
+      ["echo \"::error::ci_ssh outputs are empty", "the new pair would never reach Doppler. Do not re-run; " + route],
+      ["echo \"::warning::DOPPLER_TOKEN_WRITE not yet present", "on the first apply that creates it; if seen again, " + route],
+      ["echo \"::error::DOPPLER_TOKEN_WEB_ARM is not configured", "lands web-arm-write-token.tf. Do not re-run; " + route],
+    ]) {
+      const lines = echoes.filter((l) => l.startsWith(head));
+      expect(lines.length).toBe(1);
+      expect(lines[0].endsWith(tail)).toBe(true);
+    }
+  });
+
+  test("the runbook the alerts name has one Re-running section and one gated dispatch fence (#13166)", () => {
+    const rb = readFileSync(resolve(REPO_ROOT, "knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-red-run.md"), "utf8");
+    expect(rb.match(/^## Re-running$/gm)?.length).toBe(1);
+    const fences = [...rb.matchAll(/^```bash\n([\s\S]*?)^```$/gm)].filter((m) => m[1].includes("gh workflow run apply-web-platform-infra.yml"));
+    expect(fences.length).toBe(1);
+    const above = rb.slice(0, fences[0].index).split("\n").filter((l) => l.trim() !== "");
+    expect(above[above.length - 1]).toBe("Operator-authorizes:");
+    expect(fences[0].index!).toBeGreaterThan(rb.indexOf("\n## Re-running\n"));
   });
 
   test("AC7: EVERY value `sweep_conclusion` can take has its own sentence (#7655 B1)", () => {

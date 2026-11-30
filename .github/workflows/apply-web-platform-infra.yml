@@ -937,7 +937,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "$DOPPLER_TOKEN_WRITE_CHECK" ]]; then
-            echo "::warning::DOPPLER_TOKEN_WRITE not yet present — expected on the first apply that creates it; if seen again, re-fire one apply."
+            echo "::warning::DOPPLER_TOKEN_WRITE not yet present — expected on the first apply that creates it; if seen again, follow Re-running in apply-web-platform-infra-red-run.md."
             echo "skip_sync=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip_sync=false" >> "$GITHUB_OUTPUT"
@@ -1234,20 +1234,20 @@ jobs:
             web-1</strong>. A green run here does not mean the change was delivered.</p>
             <p><strong>Cause (measured, not assumed):</strong>
             <code>${{ steps.ssh_token_gate.outputs.ssh_skip_cause }}</code> —
-            <code>absent</code> means the secret is genuinely missing; <code>empty</code> means it
-            exists but holds no value; <code>unreadable</code> means Doppler itself could not be
-            reached or the workflow's <code>DOPPLER_TOKEN</code> is expired or mis-scoped: another
-            apply would skip again, so fix the token first. In every case the CF
-            Tunnel SSH bridge, the post-bridge terraform apply, and the Better Stack heartbeat ARM
-            gate were all skipped.</p>
+            <code>absent</code> means the secret is missing; <code>empty</code> means it holds no
+            value; <code>unreadable</code> means Doppler could not be reached or the workflow's
+            <code>DOPPLER_TOKEN</code> is expired or mis-scoped. In every case your agent must fix
+            this before anything runs again. The CF Tunnel SSH bridge, the post-bridge terraform
+            apply, and the Better Stack heartbeat ARM gate were all skipped.</p>
             <p><strong>What did NOT land:</strong> every <code>terraform_data.*</code> resource in
-            the post-bridge target set — the host monitors, the probe installs, the journald and
-            Vector delivery.</p>
-            <p><strong>Recovery: do not re-run this yourself.</strong> Do not press
-            <strong>Re-run</strong> or <strong>Run workflow</strong>: both change live servers with
-            no review. Give this email to your agent and ask it to follow
-            <strong>Re-running</strong> in <code>apply-web-platform-infra-red-run.md</code>. It
-            shows you the list of changes first, and acts only on your typed approval.</p>
+            the post-bridge target set — host security settings, monitors, probe installs, journald
+            and Vector delivery.</p>
+            <p><strong>Recovery: do not re-run this yourself.</strong> Do not press any
+            <strong>Re-run</strong> button or <strong>Run workflow</strong>: they change live
+            servers with no review. Give this email to your agent (if a site is down, say that
+            first) and ask it to follow <strong>Re-running</strong> in
+            <code>apply-web-platform-infra-red-run.md</code>. It shows you the list of changes
+            first, and applies them only on your typed approval.</p>
             <p>Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}</p>
 
       # --- #6438/#6548: measured-beat ARM gate (ADR-117 automated) ------------------------------
@@ -1292,7 +1292,7 @@ jobs:
         run: |
           set -uo pipefail
           if [[ -z "${DOPPLER_TOKEN:-}" ]]; then
-            echo "::error::DOPPLER_TOKEN_WEB_ARM is not configured — cannot arm the measured-beat heartbeats. It is minted by doppler_service_token.web_arm_write on the FIRST apply that lands web-arm-write-token.tf; re-run this workflow once that token has synced."
+            echo "::error::DOPPLER_TOKEN_WEB_ARM is not configured — cannot arm the measured-beat heartbeats. It is minted by doppler_service_token.web_arm_write on the FIRST apply that lands web-arm-write-token.tf. Do not re-run; follow Re-running in apply-web-platform-infra-red-run.md."
             exit 1
           fi
           BS_TOKEN=$(timeout 30 doppler secrets get BETTERSTACK_API_TOKEN --plain 2>/dev/null || true)
@@ -1438,9 +1438,7 @@ jobs:
   # `plugins/soleur/test/terraform-target-parity.test.ts`, which EVALUATES the predicate below
   notify-apply-failure:
     needs: [preflight, apply]
-    # NOT `github.event_name == 'push'` alone: `apply` also runs on the `manual-rerun` dispatch,
-    # an owner-approved dispatch — gating on push would
-    # leave it with no channel.
+    # NOT `push` alone: the `manual-rerun` dispatch needs the channel too.
     # NOT `needs.apply.result != 'success'` alone: a failed `preflight` leaves `apply` SKIPPED,
     # which that predicate reads as fine while the run is red. `preflight` is in `needs:` precisely
     # so the negated form below ("not everything is fine") can see it.
@@ -1641,13 +1639,13 @@ jobs:
             <p><strong>What to do:</strong> ${{ steps.cause.outputs.action_msg }}</p>
             <p><strong>Is uptime alerting still watching the servers?</strong>
             ${{ steps.cause.outputs.sweep_msg }}</p>
-            <p><strong>Recovery: do not re-run this yourself.</strong> Do not press
-            <strong>Re-run failed jobs</strong>, and do not start it from the
-            <strong>Actions</strong> tab: both change live servers with no review of what will
-            change. If the uptime line above asks you to pause a monitor, do that first. Then give
-            this email to your agent and ask it to follow <strong>Re-running</strong> in
+            <p><strong>Recovery: do not re-run this yourself.</strong> Do not press any
+            <strong>Re-run</strong> button or <strong>Run workflow</strong>: they change live
+            servers with no review. If the uptime line above asks you to check or pause a monitor,
+            do that first. Give this email to your agent (if a site is down, say that first) and
+            ask it to follow <strong>Re-running</strong> in
             <code>apply-web-platform-infra-red-run.md</code>. It shows you the list of changes
-            first, and acts only on your typed approval.</p>
+            first, and applies them only on your typed approval.</p>
             <p>Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}</p>
 
 

@@ -300,6 +300,7 @@ No production dispatch is needed by this PR.
 
 - **If this lands broken, the user experiences:** an infra failure email that tells the operator to re-run, and five live-host resources replaced unreviewed; `app.soleur.ai` can drop for everyone.
 - **If this leaks, the user's [data / workflow / money] is exposed via:** no new exposure; the bodies keep the existing interpolation allow-list (AC2/AC9 test).
+- **Delay added:** recovery from a red run now waits for a reviewed plan: up to about 12 hours for the next scheduled drift run, or about 3 minutes plus the owner's typed go when a site is down.
 - **Brand-survival threshold:** `aggregate pattern`
 - **Threshold decision (challengeable):** an outage would hit all users at once, but this diff only removes a prescription, so it is not a per-user incident.
 
