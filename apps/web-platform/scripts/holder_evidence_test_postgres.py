@@ -133,7 +133,9 @@ def temporary_postgres():
         deadline = time.monotonic() + 15
         while True:
             try:
-                _docker('exec', identifier, 'pg_isready', '-U', 'postgres', '-d', 'postgres', timeout=2)
+                # The image initializes via a socket-only temporary server.
+                _docker('exec', identifier, 'pg_isready', '-h', '127.0.0.1',
+                        '-U', 'postgres', '-d', 'postgres', timeout=2)
                 break
             except RuntimeError:
                 if time.monotonic() >= deadline:

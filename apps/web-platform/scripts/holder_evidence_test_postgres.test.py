@@ -59,6 +59,9 @@ class DockerFixtureTests(unittest.TestCase):
         run_command = next(command for command in calls if 'run' in command)
         self.assertNotIn('--publish', run_command)
         self.assertEqual(run_command[run_command.index('--network') + 1], 'none')
+        readiness = next(command for command in calls if 'pg_isready' in command)
+        self.assertEqual(readiness[readiness.index('pg_isready') - 1:],
+                         [container, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres', '-d', 'postgres'])
         self.assertTrue(any('rm' in command and container in command for command in calls))
 
     def test_wrong_ownership_never_yields_or_removes_container(self):

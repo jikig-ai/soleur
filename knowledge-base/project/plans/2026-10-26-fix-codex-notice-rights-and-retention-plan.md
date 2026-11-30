@@ -1057,6 +1057,11 @@ rulings preserve all six asks and keep #9051 draft with auto-merge off.
      same-nonce retry, service-only access, and one successful writer when two
      service calls renew the same swept receipt. The production server still
      needs to bind these facts to the authenticated recovery state.
+   - [x] Reopen the disposable claim database from a separate process after
+     the writer exits. Read committed acceptance and definitive non-dispatch
+     through a restricted fixture role. Refuse stale or mismatched subject,
+     scope, generation, membership epoch and payload commitment. Runtime
+     authentication and the provider admission fence still need integration.
    - [ ] Integrate the clock and sweep in a forward migration after the
      trusted contracting-subject rule, explicit renewal, cleanup-health
      admission fence and rollback behavior are reviewed together.

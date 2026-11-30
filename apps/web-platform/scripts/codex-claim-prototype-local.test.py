@@ -38,6 +38,11 @@ class ClaimPrototypeTest(unittest.TestCase):
                                         env=env, text=True, capture_output=True, timeout=40)
                 self.assertEqual(result.returncode, 0, result.stderr[-2000:])
                 self.assertEqual(result.stdout.strip(), 'synthetic claim prototype passed')
+                restarted = subprocess.run(
+                    [node, str(Path(__file__).with_name('codex-claim-prototype-local.test.mjs')), 'verify-status-after-restart'],
+                    env=env, text=True, capture_output=True, timeout=40)
+                self.assertEqual(restarted.returncode, 0, restarted.stderr[-2000:])
+                self.assertEqual(restarted.stdout.strip(), 'synthetic authenticated turn status verified after restart')
             finally:
                 if created:
                     control(f'DROP DATABASE "{NAME}" WITH (FORCE);', db)

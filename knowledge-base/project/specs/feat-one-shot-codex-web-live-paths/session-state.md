@@ -5584,3 +5584,32 @@
 - GitHub main moved to `6a976033d274` and still ends at ordinal 189.
   PR #9051 remains draft at `2cb8c6d98325` with auto-merge off. No
   migration, hosted service or shared ledger was accessed for this change.
+
+### Recovery continuation — 2026-11-30, scoped resend status after process exit
+
+- The disposable claim fixture now reads status through a restricted
+  database role in a read-only transaction. The fixture injects the subject
+  as authenticated request context. The query uses the current ownership
+  and binding row to match workspace, run, generation and membership epoch.
+  It returns only disposition and revision for a matching turn and payload
+  commitment. Direct table read is refused under the restricted role.
+- A distinct Node process reads the original database after the writer exits.
+  It observes the accepted claim whose response the writer intentionally
+  discarded and the separately recorded definitive non-dispatch. Empty or
+  different subject, wrong conversation, changed workspace or run, changed
+  generation, recreated membership, removed scope, absent turn and altered
+  commitment or version all return unknown. A temporary mutation removing
+  the epoch join exposed stale acceptance and failed the regression.
+- The first live rerun briefly reached the image's socket-only initialization
+  server and failed its subsequent loopback TCP connection. The fixture now
+  waits on its actual loopback transport in the owned network-isolated
+  container. A unit regression first failed on the old probe and passes
+  with the corrected probe. The independent-process claim run, all five
+  fixture unit cases and the holder-evidence local database runner passed.
+- The fixture supplies trusted synthetic identity, scope and commitments.
+  Production still needs authenticated WebSocket status, approved commitment
+  custody and lifecycle, and claim integration with the provider admission
+  fence. The checkpoint changes no production schema, grant or call site.
+- GitHub main moved to `e8599556bd6d` and still ends at ordinal 189.
+  PR #9051 remains draft at `2cb8c6d98325` with auto-merge off. No shared
+  ledger, hosted target or provider was accessed.
