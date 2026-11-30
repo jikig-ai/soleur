@@ -190,8 +190,8 @@ run "$TMP/f" INNGEST_PROBE_ROW_LIB="$TMP/absent.sh"; expect "14c: missing lib =>
 printf 'INNGEST_PROBE_MARKER=SOLEUR_INNGEST_SERVER_PROBE\ninngest_probe_row_selftest() { :; }\n' > "$TMP/lib.sh"
 run "$TMP/f" INNGEST_PROBE_ROW_LIB="$TMP/lib.sh" INNGEST_PROBE_ROW_JQ='def inngest_probe_row: true;'
 expect "14d: an inherited selector is not used => 3" 3 "reason=selector_failed"
-mkdir "$TMP/bin"; printf '#!/usr/bin/env bash\ncase " $* " in *" --arg hn "*) exit 5 ;; esac\nexec %q "$@"\n' "$(command -v jq)" > "$TMP/bin/jq"; chmod +x "$TMP/bin/jq"
-run "$TMP/f" PATH="$TMP/bin:$PATH"; expect "14e: jq fails in the selector => 3" 3 "reason=selector_failed jq_rc=5"
+{ cat "$LIB"; echo 'INNGEST_PROBE_ROW_JQ="def inngest_probe_row: error(1);"'; echo 'inngest_probe_row_selftest() { :; }'; } > "$TMP/lib.sh"
+run "$TMP/f" INNGEST_PROBE_ROW_LIB="$TMP/lib.sh"; expect "14e: the selector program fails in jq => 3" 3 "reason=selector_failed jq_rc=5"
 row 600 "$LIVE" | fx;                                  run "$TMP/f" INNGEST_PROBE_ROW_LIB=/dev/null; expect "12: selector lib defines nothing => 3" 3 "reason=selector_unavailable"
 
 run "$TMP/f"
