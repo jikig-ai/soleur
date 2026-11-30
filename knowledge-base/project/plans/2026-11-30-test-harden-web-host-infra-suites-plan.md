@@ -80,6 +80,8 @@ Implementation order is 3, 2, 5, 4, 1 (smallest first). Expected size about 90 t
 
 ## Guard Contract
 
+Superseded where they differ, including the Cut list: the rulings in `decision-challenges.md` (same branch) are normative.
+
 ### Guard 1 — kernel-currency: pre-settle text, conditionals and reboot count
 
 **Property.** Every runcmd item that runs before the settle reboot is exactly the reviewed text in every render of the template, and runcmd holds exactly one reboot call in any accepted spelling.
