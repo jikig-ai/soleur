@@ -5694,9 +5694,11 @@
   the two final summaries, 29,697 tests passed, 73 failed, 593 were
   skipped and one was marked todo. The failures span 24 files, including
   timeout cases and assertion failures in WebSocket and support tests.
-  Baseline comparison and failure triage remain open. This was the Vitest
-  portion of the battery, run with the same application code as the scope
-  regression, which runs separately in disposable PostgreSQL.
+  An isolated rerun of five WebSocket, auto-sync and support files
+  reproduced 34 failures with 75 passing. Baseline comparison and failure
+  triage remain open. This was the Vitest portion of the battery, run
+  with the same application code as the scope regression, which runs
+  separately in disposable PostgreSQL.
 - GitHub main advanced to `4d9d20efb55d` and still ends at migration 189.
   PR #9051 remains draft at `2cb8c6d98325` with auto-merge off. Issue
   #11170 remains open. The companion and its verification are local.
