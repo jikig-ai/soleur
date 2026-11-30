@@ -41,3 +41,24 @@ so its incident stayed open and the mirror posted 1,165 "Still open" comments on
 - A mutant that cannot run scores as the expected allow. Copying a hook into a sandbox without its `lib/` kills it in the
   fail-hard source, and a killed hook prints nothing, which is what "allow" looks like. Row G5-3 of the soak-gate suite
   had passed that way. Pair each sandbox with an unmutated control that must deny.
+- A guard must look for its marker in the same text it judges. The third revision of the override gate found the marker in
+  the raw body and scanned a fence-stripped one, so a quoted marker waived a real soak. The panel's own fix introduced it,
+  and one fresh reader of the fix range found it.
+
+## Session Errors
+
+1. **The post-mortem named the wrong commit for PR #12865 and a cause the record does not support.** I took the pushed head
+   of the apply run for the PR's merge commit. Recovery: `gh pr view 12865 --json mergeCommit`, and the two #12878 comments
+   read again. **Prevention:** read `mergeCommit` from the PR before writing a commit beside its number.
+2. **A widening fix dropped two spellings the old pattern caught** (`_in-session_`, and the stand-alone test's one exact
+   marker form). Recovery: rows for each shape. **Prevention:** run the old and new pattern side by side on one body set.
+3. **A mutant that could not run scored as the expected allow** (row G5-3, and four more rows in review). Recovery:
+   `decision_of` now reports a non-zero exit as a crash. **Prevention:** an allow is a silent exit 0, never silence alone.
+4. **Git hooks were off for the whole repository** (`core.hooksPath = /dev/null` in the shared config; origin not found).
+   Recovery: scans and lints run by hand on every commit. **Prevention:** read `git config core.hooksPath` before relying on
+   a hook; the shared value belongs to whoever set it.
+5. **The scan gate refused on a memory-starved host**, all seven files timing out. Recovery: wait on
+   `/proc/pressure/memory`, rerun. **Prevention:** none beyond that; the gate's own remedy line says it.
+6. **A lint red on the sibling PR was found after its agent had reported green.** Its agent ran the suites, not the
+   whole-repo prose lint. Recovery: reworded two phrases. **Prevention:** include `lint-infra-no-human-steps.py --changed`
+   when a brief touches a runbook.
