@@ -28,7 +28,7 @@
 # THE SWEEPER POSTS THIS OUTPUT PUBLICLY: fixed text, shape-checked values, return codes, variable names and the selector
 # path, and the shell's own diagnostics, never a row. Reader stderr is dropped except its value-free SOLEUR_CREDENTIAL_REFUSED marker.
 #
-# RUN: doppler run -p soleur -c prd_terraform -- bash scripts/followthroughs/inngest-cli-live-version-12787.sh
+# RUN: doppler run -p soleur -c prd_terraform -- bash scripts/followthroughs/inngest-cli-version-12787.sh
 #      (needs BETTERSTACK_QUERY_HOST, BETTERSTACK_QUERY_USERNAME and BETTERSTACK_QUERY_PASSWORD; read-only)
 #
 # RETIREMENT: with the tracker, remove its `follow-through` label and directive, then delete this file, its .test.sh, the

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verdict matrix for inngest-cli-live-version-12787.sh (#12787). Every row is synthetic
+# Verdict matrix for inngest-cli-version-12787.sh (#12787). Every row is synthetic
 # (cq-test-fixtures-synthesized-only); the query is a stub behind INNGEST_SERVING_QUERY_BIN.
 # The probe is notify-only: 5, 2 or 3 (78 under xtrace), never 0 or 1, because 0 would close
 # the live-flip tracker. The second half runs mutated copies and requires each to change a verdict.
@@ -7,7 +7,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
-SUT="$HERE/inngest-cli-live-version-12787.sh"
+SUT="$HERE/inngest-cli-version-12787.sh"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 
 PASS_N=0; FAIL_N=0
@@ -269,7 +269,7 @@ if [[ "$(grep -cE '\btrap\b' <<<"$code")" -eq 1 ]] && ! grep -qE '(^|[^[:alnum:]
 then pass "one exit trap, installed first"; else fail "the exit trap is not single and first"; fi
 if [[ "$LEAKS" -eq 0 ]]; then pass "no run printed the credential, a row or reader stderr"; else fail "$LEAKS runs leaked"; fi
 
-printf '\ninngest-cli-live-version-12787.test.sh: %d passed, %d failed\n' "$PASS_N" "$FAIL_N"
+printf '\ninngest-cli-version-12787.test.sh: %d passed, %d failed\n' "$PASS_N" "$FAIL_N"
 MIN_PASS=130
 if [ "$PASS_N" -lt "$MIN_PASS" ]; then
   printf 'FATAL: pass-count floor: only %d passed, expected >= %d\n' "$PASS_N" "$MIN_PASS" >&2
