@@ -7,7 +7,7 @@
 # next health run succeeded and never read a version.
 #
 # NOTIFY-ONLY (CTO ruling A, 2026-11-29). The tracker closes by its checklist, never by a script, so the EXIT trap turns
-# any exit other than 2, 3, 5 or 78 into 3 (0 would let the sweeper close it; 1 would report a failure):
+# every exit this file did not decide into 3 (0 would let the sweeper close it; 1 would report a failure):
 #   2 = NOT YET           not_live: the newest row is another version (before the flip, or after a rollback).
 #                         not_serving: the target is installed but the row is not http_code=200, server_active=active and
 #                         a positive registry_fns (a new host waits here until `op=resume`).
@@ -26,7 +26,7 @@
 # rows; a host that goes dark right after the flip can read as live for up to 3 h.
 #
 # THE SWEEPER POSTS THIS OUTPUT PUBLICLY: fixed text, shape-checked values, return codes, variable names and the selector
-# path, never a row. Reader stderr is dropped except its value-free SOLEUR_CREDENTIAL_REFUSED marker.
+# path, and the shell's own diagnostics, never a row. Reader stderr is dropped except its value-free SOLEUR_CREDENTIAL_REFUSED marker.
 #
 # RUN: doppler run -p soleur -c prd_terraform -- bash scripts/followthroughs/inngest-cli-live-version-12787.sh
 #      (needs BETTERSTACK_QUERY_HOST, BETTERSTACK_QUERY_USERNAME and BETTERSTACK_QUERY_PASSWORD; read-only)
@@ -47,11 +47,11 @@ case "$-" in
 esac
 
 # Directly after the refusal, and the only trap: see the NOTIFY-ONLY note above.
-WORK=""
+WORK=""; _decided=""
 _on_exit() {
   local rc=$?
   [ -z "$WORK" ] || rm -rf "$WORK"
-  case "$rc" in 2|3|5|78) exit "$rc" ;; esac
+  case "$_decided:$rc" in y:2|y:3|y:5) exit "$rc" ;; esac
   printf 'CANNOT ESTABLISH: reason=unplanned_exit rc=%s\n' "$rc" >&2
   exit 3
 }
@@ -68,8 +68,8 @@ QUERY="${INNGEST_SERVING_QUERY_BIN:-$REPO_ROOT/scripts/betterstack-query.sh}"
 PIN_TF="${INNGEST_PIN_TF:-$REPO_ROOT/apps/web-platform/infra/inngest.tf}"
 NOW="${FOLLOWTHROUGH_NOW:-$(date -u +%s)}"
 
-not_yet() { echo "NOT YET: reason=$1" >&2; exit 2; }
-cannot() { echo "CANNOT ESTABLISH: reason=$1" >&2; exit 3; }
+not_yet() { echo "NOT YET: reason=$1" >&2; _decided=y; exit 2; }
+cannot() { echo "CANNOT ESTABLISH: reason=$1" >&2; _decided=y; exit 3; }
 
 case "$NOW" in ''|*[!0-9]*) cannot "clock_unreadable" ;; esac
 
@@ -96,7 +96,7 @@ fi
 # A mid-stream warehouse error is a 200 with a non-row line and a truncated tail, which is where the newest rows are.
 # A row whose payload does not decode could be the newest one, so it is a fault and never skipped.
 if ! printf '%s\n' "$rows" | jq -R -s -e 'split("\n") | map(select(test("\\S")))
-      | all(.[]; (fromjson? // null) | type == "object" and (.raw | type) == "string"
+      | all(.[]; (fromjson? // null) | type == "object"
                  and ((.raw | fromjson? // null) | type) == "object")' >/dev/null 2>&1; then
   cannot "reader_untrusted (a line is not a decodable row)"
 fi
@@ -106,8 +106,10 @@ newest="$(printf '%s\n' "$rows" | jq -R -s -c --arg h "$HOST" --arg hn "$HOST_NA
       | select(.host == $h and .host_name == $hn)
       | select(inngest_probe_row)
       | select(.message | test(" host_role=dedicated( |$)"))
-      | {t: (.timestamp // "" | tostring), message} ]
-    | if any(.[]; .t | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?Z$") | not) then {fault: "time"}
+      | {t: ((.timestamp // "" | tostring
+              | capture("^(?<s>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})([.](?<f>[0-9]{1,9}))?Z$")
+              | .s + "." + (((.f // "") + "000000000") | .[0:9]) + "Z") // ""), message} ]
+    | if any(.[]; .t == "") then {fault: "time"}
       elif length == 0 then empty
       else (sort_by(.t) | last) as $n
         | if any(.[]; .t == $n.t and .message != $n.message) then {fault: "tie"} else $n end
@@ -128,9 +130,10 @@ row_s="$(date -u -d "$(jq -r .t <<<"$newest")" +%s 2>/dev/null)" || cannot "row_
 age=$((NOW - row_s))
 if [ "$age" -gt "$MAX_AGE_S" ] || [ "$age" -lt -300 ]; then cannot "stale_row age_s=${age} max=${MAX_AGE_S}"; fi   # 5 min of skew
 
-# Every occurrence of a key: a repeated key yields two lines, which no check below accepts.
-field() { printf '%s\n' "$message" | tr ' ' '\n' | sed -n "s/^$1=//p"; }
-shown() { case "$1" in ''|*[!A-Za-z0-9._-]*) echo '?' ;; *) printf '%.40s\n' "$1" ;; esac; }
+# A key must occur exactly once; a missing or repeated key reads as empty, which no check below accepts.
+field() { printf '%s\n' "$message" | tr ' ' '\n' | awk -v k="$1=" 'index($0, k) == 1 { n++; v = substr($0, length(k) + 1) } END { if (n == 1) print v }'; }
+shown() { case "$1" in ''|*[!A-Za-z0-9._/-]*) echo '?' ;; *) printf '%.40s\n' "$1" ;; esac; }
+[ "$(field host_role)" = "dedicated" ] || cannot "role_unreadable"
 live="$(field cli_version)"
 active="$(field server_active)"
 code="$(field http_code)"
@@ -138,8 +141,9 @@ fns="$(field registry_fns)"
 case "$live" in ''|unknown|*[!A-Za-z0-9._+-]*) cannot "version_unreadable" ;; esac
 [ "${#live}" -le 64 ] || cannot "version_unreadable"
 
+[ "$(grep -cE '^[[:space:]]*inngest_cli_version[[:space:]]*=' "$PIN_TF" 2>/dev/null)" = 1 ] || cannot "pin_unreadable (want exactly one active inngest_cli_version)"
 pins="$(sed -nE 's/^[[:space:]]*inngest_cli_version[[:space:]]*=[[:space:]]*"v([0-9][0-9.]{0,30})".*$/\1/p' "$PIN_TF" 2>/dev/null)"
-case "$pins" in ''|*$'\n'*) cannot "pin_unreadable (want exactly one active inngest_cli_version)" ;; esac
+[ -n "$pins" ] || cannot "pin_unreadable (want \"v<digits and dots>\")"
 
 # The release binary prints <version>-<commit>; any other suffix (a pre-release) is not the target.
 target_re="^${TARGET//./\\.}(-[0-9a-f]{7,40})?$"
@@ -151,4 +155,5 @@ fi
 
 echo "ACTION REQUIRED: the dedicated host reports ${live} and serves (row ${age}s old); the committed pin is ${pins}."
 echo "                 Run the #13203 checklist; this probe never closes the tracker."
+_decided=y
 exit 5
