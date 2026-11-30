@@ -119,7 +119,7 @@ concern; it stays open.
   `manual-rerun` path".
 
 `apply-delivery-gap-follower.test.sh`: in S10, after the `s10b` (infra-only) run, its body has no line
-matching `^gh workflow run ` (the intro prose names the words, so a bare substring would fail), `lacks` `manual-rerun` and
+matching `^gh workflow run` (the intro prose names the words, so a bare substring would fail), `lacks` `manual-rerun` and
 `has` `Follow Re-running in`; raise `FLOOR[S10]` to 10. Add one mutant `M25` on
 `render_body` restoring the old `cmd=`, pinned `S10`; `MUTANT_FLOOR` 25 and `FLOOR[M]` 27. S1:live stays
 as it is: its option check still protects the runbook fence and the "dispatch option unchanged" ask. S10b reads the
