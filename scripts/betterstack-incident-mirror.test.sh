@@ -442,15 +442,22 @@ if grep -qF -- '--label ci/betterstack-incident' <<<"$_c" && grep -qF -- '--labe
   pass "row 7: gh issue create carries ci/betterstack-incident + action-required + priority/p1-high"
 else fail "row 7: create argv lacks the label set: $_c"; fi
 
-# Row: rerun of the same open incident -> comment, never a duplicate.
+# Row: rerun of the same open incident -> counted, and NO write at all (#12878: one comment per
+# 15-min run put 1,165 comments on one issue). The open issue carries the state.
 reset_case; C_API="$(inc 900001 soleur-inngest-consumer-prd | api_ok | fx open2)" \
   C_ISSUES="$(mirror_issue 41 900001 soleur-inngest-consumer-prd | issues_json | fx iss1)" \
-  C_COMMENTS=1; C_CREATES=0
-expect "same incident still open: comment on the marker-matched issue" 0 mirrored "commented=1"
+  C_COMMENTS=0; C_CREATES=0
+expect "same incident still open: counted as unchanged, no write" 0 mirrored "unchanged=1"
 cases=$((cases + 1))
-if grep -qE '^gh issue comment 41 ' "$CALLS" && grep -qF 'Still open' "$CALLS"; then
-  pass "dedupe comments the existing issue by number"
-else fail "dedupe did not comment issue 41"; sed 's/^/        | /' "$CALLS" >&2; fi
+if ! grep -qE '^gh issue (create|comment|close|edit) ' "$CALLS"; then
+  pass "an already-mirrored open incident writes nothing to GitHub"
+else fail "an already-mirrored open incident produced a write"; sed 's/^/        | /' "$CALLS" >&2; fi
+
+# Guard 1 row 6 (must-PASS): one matched open incident beside one new incident.
+reset_case; C_API="$( { inc 900001 soleur-inngest-consumer-prd; inc 900007 soleur-inngest-server-prd; } | api_ok | fx mixed)" \
+  C_ISSUES="$(mirror_issue 41 900001 soleur-inngest-consumer-prd | issues_json | fx issmixed)" \
+  C_CREATES=1; C_COMMENTS=0; C_CLOSES=0
+expect "one matched and one new incident: the new one is filed, the matched one is silent" 0 mirrored "created=1 unchanged=1"
 
 # Row: resolved incident -> resolve comment + close on the mirror-filed issue only.
 reset_case; C_API="$(printf '' | api_ok | fx empty1)" \
@@ -484,16 +491,16 @@ if grep -qF 'soleur-inngest-consumer-prd' "$WORK/root/bodies/create_41.md" 2>/de
 else fail "row 2: the two filings did not carry distinct names"; fi
 
 # Guard 1 row 3 (the fixture the reorder mutation must fail): an open incident with a live
-# mirror issue AND a resolved incident's mirror issue — comment the live one, close the stale
+# mirror issue AND a resolved incident's mirror issue — leave the live one alone, close the stale
 # one, create nothing.
 reset_case; C_API="$(inc 900010 soleur-inngest-consumer-prd | api_ok | fx open4)" \
   C_ISSUES="$( { mirror_issue 50 900010 soleur-inngest-consumer-prd; mirror_issue 51 900009 soleur-inngest-server-prd; } | issues_json | fx iss4)" \
-  C_COMMENTS=1; C_CLOSES=1; C_CREATES=0
-expect "row 3 fixture: live incident commented, stale incident resolved, none created" 0 mirrored "resolved=1"
+  C_COMMENTS=0; C_CLOSES=1; C_CREATES=0
+expect "row 3 fixture: live incident unchanged, stale incident resolved, none created" 0 mirrored "unchanged=1 resolved=1"
 cases=$((cases + 1))
-if grep -qE '^gh issue comment 50 ' "$CALLS" && grep -qE '^gh issue close 51 ' "$CALLS" && ! grep -qE '^gh issue close 50 ' "$CALLS"; then
-  pass "row 3: the live issue is commented, the stale issue closed, the live one NOT closed"
-else fail "row 3 ordering: wrong comment/close pattern"; sed 's/^/        | /' "$CALLS" >&2; fi
+if grep -qE '^gh issue close 51 ' "$CALLS" && ! grep -qE '^gh issue close 50 ' "$CALLS"; then
+  pass "row 3: the stale issue is closed, the live one NOT closed"
+else fail "row 3 ordering: wrong close pattern"; sed 's/^/        | /' "$CALLS" >&2; fi
 
 # Guard 1 row 6: pagination.next non-null -> annotation emitted AND page 1 processed AND the
 # degraded class filed (distinct title from incident class).
@@ -518,6 +525,13 @@ cases=$((cases + 1))
 if grep -qF 'issue close 77' "$CALLS" 2>/dev/null || grep -qF '"77"' <(grep 'close' "$CALLS") 2>/dev/null; then
   fail "P1: resolve ran under PAGED=1 and closed a live page-2 mirror issue"; sed 's/^/        | /' "$CALLS" >&2
 else pass "P1: page-2 mirror issue survives a paged run"; fi
+
+# Still paged with the degraded issue already open -> no comment, and the run is NOT no_incidents
+# (page 1 may be empty while later pages hold open incidents).
+reset_case; C_API="$(printf '' | api_paged | fx stillpaged)" \
+  C_ISSUES="$(degraded_issue 44 | issues_json | fx issdeg)" \
+  C_COMMENTS=0; C_CREATES=0; C_CLOSES=0
+expect "still paged, degraded issue already open: no write, not no_incidents" 0 mirrored "degraded=unchanged"
 
 # pagination cleared -> the degraded issue auto-resolves.
 reset_case; C_API="$(printf '' | api_ok | fx clear)" \
@@ -551,7 +565,7 @@ wf_check() { # <name> <cond-description> <exit-status-of-condition>
   cases=$((cases + 1))
   if [[ "$3" == 0 ]]; then pass "$1: $2"; else fail "$1: $2"; sed 's/^/        | /' "$WORK/wf/log.txt" >&2; fi
 }
-wf_run 'printf "betterstack-incident-mirror: verdict=mirrored created=1 commented=0 resolved=0 paged=0 degraded=none\n"; echo "MIRRORED: noise line"; exit 0'
+wf_run 'printf "betterstack-incident-mirror: verdict=mirrored created=1 unchanged=0 resolved=0 paged=0 degraded=none\n"; echo "MIRRORED: noise line"; exit 0'
 wf_check "workflow step, mirrored" "step exits 0 and writes exit_code=0 verdict=mirrored" "$([[ "$WF_RC" == 0 ]] && grep -qx 'exit_code=0' "$WORK/wf/out.txt" && grep -qx 'verdict=mirrored' "$WORK/wf/out.txt"; echo $?)"
 wf_check "workflow step, mirrored" "only the marker line is echoed (the summary line is dropped)" "$(grep -q 'verdict=mirrored created=1' "$WORK/wf/log.txt" && ! grep -q 'noise line' "$WORK/wf/log.txt"; echo $?)"
 wf_run 'printf "::set-output name=x::y\n"; printf "betterstack-incident-mirror: verdict=read_failed reason=api_http http=401\n"; exit 3'
@@ -644,8 +658,8 @@ else
   sed 's/^/        | /' "$CALLS" >&2
 fi
 # Dedupe mutant: the marker requirement dropped from the map build -> every open issue maps an
-# empty id -> a rerun creates a duplicate instead of commenting. Same rc/verdict; the RED
-# evidence is a `gh issue create` where the shipped mirror comments.
+# empty id -> a rerun creates a duplicate. Same rc/verdict; the RED evidence is a
+# `gh issue create` where the shipped mirror writes nothing.
 MAP_LINE="$(line_of_sub "$MIRROR_SRC" 'scan("betterstack-incident id=')"
 cases=$((cases + 1))
 if [[ -n "$MAP_LINE" ]]; then pass "mutation seam located (dedupe map line $MAP_LINE)"
@@ -656,11 +670,11 @@ reset_case; C_MIRROR="$M"; C_API="$(inc 900001 soleur-inngest-consumer-prd | api
   C_ISSUES="$(mirror_issue 41 900001 soleur-inngest-consumer-prd | issues_json | fx mdiss)"
 LAST_RC="$(run_mirror)"
 cases=$((cases + 1))
-if [[ "$LAST_RC" == 0 ]] && grep -qE '^gh issue create ' "$CALLS" && ! grep -qE '^gh issue comment ' "$CALLS"; then
+if [[ "$LAST_RC" == 0 ]] && grep -qE '^gh issue create ' "$CALLS"; then
   printf 'MD\tdedupe marker requirement dropped\t%s\t%s\n' "$(markers_of)" "$LAST_RC" >> "$MUT_TABLE"
-  pass "mutation row MD is RED as predicted: a rerun created a duplicate instead of commenting"
+  pass "mutation row MD is RED as predicted: a rerun created a duplicate"
 else
-  fail "mutation row MD (dedupe-drop) SURVIVED or crashed — rc=$LAST_RC, create/comment pattern wrong"
+  fail "mutation row MD (dedupe-drop) SURVIVED or crashed — rc=$LAST_RC, no duplicate create seen"
   sed 's/^/        | /' "$CALLS" >&2
 fi
 # Pagination mutant (Guard 1 row 6): the pagination.next detection removed -> paged silently
@@ -682,6 +696,49 @@ else
   fail "mutation row MP SURVIVED or misbehaved — rc=$LAST_RC [$(markers_of)]"
   sed 's/^/        | /' "$CALLS" >&2
 fi
+# Silence rows (#12878). MC re-adds the per-run comment: the RED evidence is a logged
+# `gh issue comment`, which is also the positive control for every zero-comment expectation above
+# (a stub that stopped logging comments would turn this row into a survivor).
+MATCH_ISS="$(mirror_issue 41 900001 soleur-inngest-consumer-prd | issues_json | fx silentiss)"
+M="$WORK/mut/mcomment.sh"
+awk '{ print } $0 == "    unchanged=$((unchanged + 1))" { print "    ghw issue comment \"$num\" --body \"Still open\" >/dev/null" }' "$MIRROR_SRC" > "$M"
+UNCH_LINE="$(line_of "$MIRROR_SRC" '    unchanged=$((unchanged + 1))')"
+assert_landed MC "$M" "$UNCH_LINE-$UNCH_LINE"
+reset_case; C_MIRROR="$M"; C_API="$(inc 900001 soleur-inngest-consumer-prd | api_ok | fx mc)"; C_ISSUES="$MATCH_ISS"
+LAST_RC="$(run_mirror)"
+cases=$((cases + 1))
+if [[ "$LAST_RC" == 0 && "$(count_comments)" == 1 ]]; then
+  printf 'MC\tper-run comment re-added\t%s\t%s\n' "$(markers_of)" "$LAST_RC" >> "$MUT_TABLE"
+  pass "mutation row MC is RED as predicted: the comment reaches the argv log"
+else fail "mutation row MC SURVIVED: rc=$LAST_RC comments=$(count_comments)"; sed 's/^/        | /' "$CALLS" >&2; fi
+# MU drops `unchanged` from the verdict sum -> a run with one open incident reads no_incidents.
+M="$WORK/mut/munch.sh"; sed -E 's/created \+ unchanged \+ resolved > 0/created + resolved > 0/' "$MIRROR_SRC" > "$M"
+SUM_LINE="$(line_of_sub "$MIRROR_SRC" 'created + unchanged + resolved > 0')"
+assert_landed MU "$M" "$SUM_LINE-$SUM_LINE"
+reset_case; C_MIRROR="$M"; C_API="$(inc 900001 soleur-inngest-consumer-prd | api_ok | fx mu)"; C_ISSUES="$MATCH_ISS"
+expect_red MU "unchanged dropped from the verdict sum" 0 mirrored 0 no_incidents
+# MT moves the touched append into the create branch -> resolve closes the live, matched issue.
+M="$WORK/mut/mtouch.sh"
+awk 'index($0, ">> \"$WORK/touched\"") { next }
+  { print }
+  $0 == "    created=$((created + 1))" { print "    printf \"%s\\n\" \"$id\" >> \"$WORK/touched\"" }' "$MIRROR_SRC" > "$M"
+cases=$((cases + 1))
+if [[ "$(grep -cF '>> "$WORK/touched"' "$M")" == 1 ]] && grep -qE '^    printf .* >> "\$WORK/touched"$' "$M"; then
+  pass "mutation row MT landed (touched append only in the create branch)"
+else fail "mutation row MT did NOT land"; fi
+reset_case; C_MIRROR="$M"; C_API="$(inc 900001 soleur-inngest-consumer-prd | api_ok | fx mt)"; C_ISSUES="$MATCH_ISS"
+LAST_RC="$(run_mirror)"
+cases=$((cases + 1))
+if [[ "$LAST_RC" == 0 ]] && grep -qE '^gh issue close 41 ' "$CALLS"; then
+  printf 'MT\ttouched append moved into the create branch\t%s\t%s\n' "$(markers_of)" "$LAST_RC" >> "$MUT_TABLE"
+  pass "mutation row MT is RED as predicted: the live matched issue was closed"
+else fail "mutation row MT SURVIVED: rc=$LAST_RC"; sed 's/^/        | /' "$CALLS" >&2; fi
+# MG reports the still-paged degraded issue as `none` -> an empty page 1 reads no_incidents.
+M="$WORK/mut/mdeg.sh"; sed -E 's/degraded_action="unchanged"/degraded_action="none"/' "$MIRROR_SRC" > "$M"
+DEG_LINE="$(line_of_sub "$MIRROR_SRC" 'degraded_action="unchanged"')"
+assert_landed MG "$M" "$DEG_LINE-$DEG_LINE"
+reset_case; C_MIRROR="$M"; C_API="$(printf '' | api_paged | fx mg)"; C_ISSUES="$(degraded_issue 44 | issues_json | fx mgiss)"
+expect_red MG "still-paged degraded issue reported as none" 0 mirrored 0 no_incidents
 # Undecided fall-off: an exit 0 that no verdict produced is remapped to 3, never 0. The
 # mutant short-circuits emit_verdict before DECIDED is set.
 M="$WORK/mut/falloff.sh"; awk '$0 == "emit_verdict() {" { print; print "  DECIDED=0; exit 0"; next } { print }' "$MIRROR_SRC" > "$M"
@@ -755,8 +812,8 @@ if (( passes + fails != cases )); then
   exit 1
 fi
 # A HARD-CODED floor: a runtime-derived one falls when a case is deleted.
-MIN_PASSES=60
-MIN_GH_ASSERTS=14
+MIN_PASSES=87
+MIN_GH_ASSERTS=23
 if (( passes < MIN_PASSES )); then
   printf 'FATAL: only %s passes, below the floor of %s -- the suite was truncated, so a 0-failure tally proves nothing.\n' "$passes" "$MIN_PASSES" >&2
   exit 1

@@ -942,11 +942,15 @@ of `ship-operator-step-gate.sh`. Wired in the PreToolUse(Bash) chain after
 - **Fail-open:** non-merge command, no PR, no soak signal in the corpus, a tracker
   that can't be resolved (gh error), an HTML-comment override
   `<!-- gate-override: soak-followthrough-enrollment -->`, or
-  `SOLEUR_SKIP_SOAK_FOLLOWTHROUGH_GATE=1`.
+  `SOLEUR_SKIP_SOAK_FOLLOWTHROUGH_GATE=1`. A session-held executor is not an
+  override. A human-gated decision is an exit-5 probe. An override paragraph that
+  names one (in-session, session-held, until-loop, Monitor tool/until/loop) is
+  void, and the PR is judged by enrollment (PR #12865).
 - **Fail-closed (deny):** a soak signal is present AND ≥1 referenced **OPEN**
   tracker is definitively unenrolled (missing the `follow-through` label, the
   `<!-- soleur:followthrough … -->` directive, or its on-disk
-  `scripts/followthroughs/*.sh`). Closed trackers are exempt.
+  `scripts/followthroughs/*.sh`). Closed trackers are exempt. Also: the override is
+  void and the PR references no tracker at all.
 - `SOAK_RE` is kept **byte-identical** to the SKILL gate's regex; the parity is
   asserted by `plugins/soleur/test/ship-soak-followthrough-enrollment-gate.test.ts`.
 - **Why:** 2026-06-29 — PR #5671 (#5673) and PR #5675 (#5689) both shipped

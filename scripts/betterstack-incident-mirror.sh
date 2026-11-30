@@ -13,10 +13,11 @@
 #   1. GET one page (?resolved=false&per_page=50), projected to {id,name,cause,started_at,url}.
 #      Raw objects are NEVER printed: the token can read beat-capability ping URLs, so the
 #      projection is the control (public-comment discipline, send-failed-alert-probe-8097.sh).
-#   2. For each open incident: dedupe by BODY MARKER (never title — the #10918 class), comment
-#      on a marker-matched open issue, else create with labels ci/betterstack-incident,
-#      action-required, priority/p1-high. A human-filed same-TITLE issue with no marker is
-#      untouched.
+#   2. For each open incident: dedupe by BODY MARKER (never title — the #10918 class). A
+#      marker-matched open issue is counted (`unchanged`) and NOT written to: its open state says
+#      the incident is open, and the Sentry check-in says this mirror is alive (ADR-298). With no
+#      match, create with labels ci/betterstack-incident, action-required, priority/p1-high. A
+#      human-filed same-TITLE issue with no marker is untouched.
 #   3. `pagination.next` non-null: annotated AND page 1 processed AND a degraded-class issue
 #      filed — `[ci/betterstack-incident-mirror]` is a DISTINCT title from the incident class
 #      so the two classes never collide in dedupe.
@@ -216,10 +217,7 @@ file_one() { # <projected incident object>
   title="$TITLE_PREFIX $name"
   num="$(awk -F'\t' -v id="$id" '$1 == id {print $2}' "$WORK/issue_map" | head -1)"
   if [[ -n "$num" ]]; then
-    ghw issue comment "$num" \
-      --body "Still open at ${NOW} — incident \`${id}\` (\`${name}\`), cause \`${cause}\`. Run: ${RUN_URL}" >/dev/null \
-      || fail_write "issue_comment id=$id" "the dedupe comment on issue #$num failed mid-run."
-    commented=$((commented + 1))
+    unchanged=$((unchanged + 1))
   else
     bodyf="$WORK/body.$id.md"
     {
@@ -239,6 +237,7 @@ file_one() { # <projected incident object>
       || fail_write "issue_create id=$id" "gh issue create failed for incident $id."
     created=$((created + 1))
   fi
+  # BOTH branches: a matched issue left out of the ledger is closed by the resolve pass.
   printf '%s\n' "$id" >> "$WORK/touched"
 }
 
@@ -257,10 +256,9 @@ handle_paged() {
   if [[ "$PAGED" == 1 ]]; then
     printf 'betterstack-incident-mirror: note=paged detail="pagination.next present; page 1 processed, later pages not read"\n'
     if [[ -n "$DEGRADED_NUM" ]]; then
-      ghw issue comment "$DEGRADED_NUM" \
-        --body "Incident list still paged at ${NOW}; the mirror reads page 1 only (per_page=50). Run: ${RUN_URL}" >/dev/null \
-        || fail_write degraded_comment "the degraded-class comment failed."
-      degraded_action="commented"
+      # Not "none": page 1 can be empty while later pages hold open incidents, and that run must
+      # not read as no_incidents.
+      degraded_action="unchanged"
     else
       bodyf="$WORK/body.degraded.md"
       {
@@ -301,9 +299,9 @@ ensure_labels() {
 }
 
 emit_verdict() {
-  if (( created + commented + resolved > 0 )) || [[ "$degraded_action" != "none" ]]; then
-    marker mirrored "created=$created commented=$commented resolved=$resolved paged=$PAGED degraded=$degraded_action"
-    echo "MIRRORED: created=$created commented=$commented resolved=$resolved paged=$PAGED degraded=$degraded_action"
+  if (( created + unchanged + resolved > 0 )) || [[ "$degraded_action" != "none" ]]; then
+    marker mirrored "created=$created unchanged=$unchanged resolved=$resolved paged=$PAGED degraded=$degraded_action"
+    echo "MIRRORED: created=$created unchanged=$unchanged resolved=$resolved paged=$PAGED degraded=$degraded_action"
   else
     marker no_incidents "open=$OPEN_COUNT paged=$PAGED"
     echo "MIRRORED: no open incidents and nothing to resolve."
@@ -314,7 +312,7 @@ emit_verdict() {
 
 # ── MAIN ──────────────────────────────────────────────────────────────────────────────
 projected="[]"; OPEN_COUNT=0; PAGED=0; DEGRADED_NUM=""
-created=0; commented=0; resolved=0; degraded_action="none"
+created=0; unchanged=0; resolved=0; degraded_action="none"
 read_open_incidents
 read_open_issues
 ensure_labels

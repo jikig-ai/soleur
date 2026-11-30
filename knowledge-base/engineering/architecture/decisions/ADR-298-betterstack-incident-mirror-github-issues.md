@@ -63,6 +63,16 @@ watches.
    (the #10918 title-confusion class). An incident leaving the open set gets a
    resolved comment; only mirror-filed issues are ever closed. Read failures
    are fail-loud (error Sentry check-in + `::error::`).
+
+   > **Amended 2026-11-30 (#12878).** A run that finds an incident already
+   > mirrored writes nothing to its issue; it counts it (`unchanged=`). The
+   > same holds for the paged-list (degraded) issue. The open issue carries the
+   > state, and the Sentry check-in of Decision 2 shows the mirror is alive.
+   > Before this, every 15-minute run posted a "Still open" comment: 1,165 of
+   > them on one issue in 12 days, which no reader could use and which hid the
+   > few comments a person wrote. Filing, resolving and fail-loud reads are
+   > unchanged, and a matched issue still enters the touched ledger, or the
+   > resolve pass would close it.
 2. **Self-watched per convention.** `sentry_cron_monitor.scheduled_betterstack_incident_mirror`
    receives the workflow's terminal `sentry-heartbeat` check-in, so a dead
    mirror pages (the 2026-06-12 detector-cron learning). Unrouted at first
