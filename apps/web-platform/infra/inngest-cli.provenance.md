@@ -48,26 +48,44 @@ Asserted by staleness check 8; rotate it on every bump.
 
 Recovery procedure (the running host changes only through `inngest-host-replace`):
 
-1. Set the three `inngest.tf` locals back to the values above, and rotate THIS section to
-   the pin being rolled back from. A naive revert that leaves previous == current reds
-   the gate, deliberately.
+1. `git revert` the bump commit's pin copies and claims, then rotate THIS section to the pin
+   being rolled back from. The copies are: the three `inngest.tf` locals, `## Current pin`, the
+   `Pinned version` row and checksums URL above, `inngest-userdata-budget.sh`,
+   `inngest-provision-rehearsal/rehearsal.tf`, `inngest-provision-rehearsal.test.sh`, and every
+   `inngest vX.Y.Z` claim check 7 reads. Changing only the locals fails six staleness checks and
+   two rehearsal checks; a revert that leaves previous == current reds the gate, deliberately.
 2. Merge. It is host-inert (`OPERATOR_APPLIED_EXCLUSIONS`), and it mints a tag and a pin PR.
-3. **Wait for the pin PR to merge and for zot to serve its digest**, then run the replace
-   in its own owner-authorized window. Before that, `user_data` carries the old sha while
-   the pinned image bakes the new version, and the host boots dark.
+3. **Wait for the pin PR to merge and for zot to serve its digest.** Before that, `user_data`
+   carries the old sha while the pinned image bakes the new version, and the host boots dark.
+   If the mirror is degraded the pin PR is not auto-merged: dispatch the image build with
+   `mirror_only=true` for that tag, then merge the pin PR by hand.
+4. Run `inngest-host-replace` in its own owner-authorized window.
+5. **The scheduler does not start on its own.** The new host inherits
+   `INNGEST_CUTOVER_FLIP=done` and refuses to start. Recover with
+   `gh workflow run cutover-inngest.yml -f op=resume` after `bootstrap-done` for the new host;
+   it holds in `Waiting` until a human approves it. Do not retry the replace. See § Inherited
+   `done` in `knowledge-base/engineering/operations/runbooks/inngest-server.md`. Dark time lasts
+   until that approval, and the replace job's green does not mean the host is serving.
 
-**The old binary boots on the new binary's state.** Measured for v1.53.0 → v1.45.1: the
-Postgres migrations are identical at both tags, and a graceful stop or a hard kill followed
-by the old binary completed every sleeper and reminder exactly once (H9 in the reference
-document). A step that is executing when the server is hard-killed runs again after the
-boot, on every version pair including v1.45.1 to itself, so use a quiet window. The
-Postgres backup does not restore Redis: sleeping runs and pending reminders live there.
+**The old binary boots on the new binary's state.** Measured for v1.53.0 → v1.45.1, and for
+v1.45.1 → v1.53.0 → v1.45.1 with 75 s down at each cut: the Postgres migrations are identical at
+both tags, and after a graceful stop or a hard kill every sleeper, reminder and limit-1 queued
+step completed, with the account-wide limit never exceeded (H3, H9 in the reference document).
+A step that is executing at a hard kill runs again after the boot, on every version pair including
+v1.45.1 to itself, and a step longer than the unit's 180 s stop budget ends that way too, so use a
+quiet window. The harness kept Redis alive; production Redis fsyncs every second, so a host destroy
+can lose about the last second of queue writes. The Postgres backup does not restore Redis:
+sleeping runs and pending reminders live there.
 
-**Emergency arm, when the pin PR is held** (degraded zot mirror): in the same revert, repin
-all four `soleur-inngest-bootstrap` refs in `cloud-init.yml` and `cloud-init-inngest.yml` to
-an image that already bakes the old version, after confirming zot serves its digest
-(v1.1.74 bakes v1.45.1; run 46298906508 put it in zot on 2026-11-29). AC6 reds (advisory),
-the Vector pins must agree, and the revert still mints a new tag and pin PR.
+**Emergency arm, only when step 3's backfill and hand merge cannot work:** in the same revert,
+repin all four `soleur-inngest-bootstrap` refs in `cloud-init.yml` and `cloud-init-inngest.yml` to
+an image that already bakes the old version: v1.1.74,
+`sha256:872dc77ac4e6cbe1f3c57bea1e1465b43b51a516f1d9f664aa7f09171f392a79` (bakes v1.45.1; run
+46298906508 put it in zot on 2026-11-29). First confirm zot still holds that digest: zot keeps the
+five most recently pushed `v*` tags, so five later images evict it; if it is gone, backfill it with
+`mirror_only=true` for v1.1.74. Then diff the files that image bakes against the revert (the image
+carries its own older copies) and check the Vector pins agree. AC6 reds (advisory), and the revert
+still mints a new tag and pin PR.
 
 ## Drift threshold (the poll's trip point — recorded here so the two cannot diverge)
 
@@ -84,36 +102,42 @@ failures, not redundancy.
 
 ## Re-verification table (v1.45.1 → v1.53.0)
 
-Every claim below was re-measured on both binaries at bump time; commands and results are in
-`knowledge-base/engineering/operations/references/inngest-cli-respike.md`. These are
-**measurements**, not inferences. The v1.19.4 → v1.45.1 table is in git history and in
+Every claim below was measured on both binaries, or read from the source at both tags where the row
+says so; commands and results are in
+`knowledge-base/engineering/operations/references/inngest-cli-respike.md`. The v1.19.4 → v1.45.1 table is in git history and in
 `knowledge-base/project/specs/archive/20261013-051752-feat-one-shot-7463-inngest-cli-pin-bump/phase0-respike-evidence.md`.
 
 | Claim | Verdict |
 |---|---|
-| Every flag the repo passes exists | **HOLDS** — `start --help` adds only `--duckdb` and `--duckdb-reads` (neither is passed; no variable of that name is set) |
+| Every flag the repo passes exists | **HOLDS** — `start --help` adds only `--duckdb` and `--duckdb-reads` (neither is passed; no variable of that name is set in the repository) |
 | `--postgres-conn-max-idle-time` unit | **MINUTES — holds** (`* time.Minute` in `pkg/devserver/devserver.go` at both tags) |
 | `--postgres-conn-max-lifetime` unit (not passed; recorded) | **MINUTES** |
 | `--postgres-max-open-conns` validation | **HOLDS** — `1` is rejected (`must be greater than 1`); `5`/`2` pass |
 | `signkey-prod-` strip required | **HOLDS** — prefixed key rejected `must be hex string` |
 | Native TLS flag | **ABSENT** on both |
-| `inngest pause` drain verb | **ABSENT** on both. v1.53.0 adds `inngest api pause-function(s)` and `resume-function(s)`; not evaluated as a drain (#9219) |
+| `inngest pause` drain verb | **ABSENT** on both. v1.53.0 adds `inngest api pause-function(s)` and `resume-function(s)`; not evaluated as a drain (#9219). A pause is held in memory (source) |
 | Route-once fan-out (multi `--sdk-url`, same app id) | **HOLDS** — 4/4 on the app whose URL the stored row holds, 0 on the sibling |
 | `runs(filter: RunsFilterV2!)` + `startedAt`/`queuedAt` | **HOLDS** |
 | `scheduled_tick` absent; `eventName` null on crons; `cronSchedule` populated | **HOLDS** |
-| Epoch `Time!` bound | **CORRECTED** — an RFC3339 epoch string is ACCEPTED by both binaries; a numeric `0` is rejected ("time should be RFC3339Nano formatted string"). The earlier "rejected" row did not reproduce |
+| Epoch `Time!` bound | **CORRECTED** — an RFC3339 epoch string is ACCEPTED by both binaries; a numeric `0` is rejected ("time should be RFC3339Nano formatted string"), literal or variable. The earlier "rejected" row did not reproduce |
 | `GET /v1/functions` → 404 | **HOLDS** |
-| `/v1` auth | **HOLDS** — raw and hashed bearer 200, wrong or missing 401 (`GET /v1/runs/<id>`) |
-| `DELETE /v1/runs/<id>` | **DOES NOT REPRODUCE on either binary** — 404 for 61 tries over 60 s on a running run; the `cancelRun` GraphQL mutation works. Cause not established; nothing in `apps/` or `scripts/` calls it |
+| `/v1` auth | **HOLDS** — raw and hashed bearer 200, wrong or missing 401 (`GET /v1/runs/<id>`); `/v2/envs` and `/api/v2/account` need it too. `/v2/operations` (a static catalog) and `/mcp` sit outside that middleware at both tags (source); nftables scopes the port to the web hosts |
+| New `inngest api` verbs | 21 on v1.53.0, including `create-replay` and `create-cancellation`; the `/v2` handler they call is behind the signing-key middleware (source). A replay repeats external writes; a cancellation persists in Redis without expiry (source) and v1.45.1 does not check it |
+| Queue constraints (`concurrency` fn and account keys) across outage, upgrade and rollback | **HOLDS** — limit 1 never exceeded, nothing lost or stuck; 20 short runs behind one slot drain in 13.6 s and 13.7 s |
+| Throttle and retries | **CHANGED** — from v1.53.0 a retry of a throttled run's first step takes a throttle slot (#5026; 180 s against 91 s to finish six failing starts at 3 per minute); later-step retries, including `claude-eval`, take none on either version (source). Nothing is dropped |
+| Launch shape | **HOLDS** — keys by environment, `--host 0.0.0.0`, 20 crons re-armed after a wiped Redis; peak RSS 130 and 136 MiB, 2 Postgres backends |
+| Backend drivers, pools, file writes (source) | **HOLDS** — pgx 5.9.2 and rueidis 1.0.68 at both tags, pool setup identical, and the only new file writes are in the DuckDB code, off by default. Not measured: the Supavisor pooler and the systemd sandbox |
+| Span attributes | v1.53.0 stores each custom concurrency key's value in spans (source, #4915): `founderId` and `installationId` reach the trace store, under the same 7-day retention |
+| `DELETE /v1/runs/<id>` | **DOES NOT REPRODUCE on either binary** — 404 on 61 tries in 60 s: about 17 s on a running run, then after its finish timeout; the `cancelRun` GraphQL mutation works. Cause not established; nothing in `apps/` or `scripts/` calls it |
 | `eventsV2` envelope (`inngest/scheduled.timer` + nested `runs`) | **HOLDS** |
 | `inngest/function.cancelled` + ULID run ids | **HOLDS** — finish timeout and cancel settle exactly once; failure reaches `onFailure` only |
 | FLUSHALL mandate (Postgres swap, retained Redis) | **HOLDS** — a stale continuation completed and crons fired against the empty Postgres |
 | Alert needles in `betterstack-logs-alerts.tf` | **HOLDS** — the error texts are still in the source |
 | Connect listeners | **UNCHANGED** — `*:50052`, `*:50053`, `*:8289` plus the API port |
-| `--poll-interval` semantics | **NARROWED** — both re-ping only rows with a stored error. v1.53.0 also pings each `--sdk-url` once at boot by an in-memory mark, and no longer rewrites a named row's error to force it (#5003). A healthy steady state sends 0 PUTs on both |
+| `--poll-interval` semantics | **NARROWED** — both re-ping only rows with a stored error. Both write the `unreachable` placeholder at boot. v1.53.0 adds a ping from an in-memory mark (2 PUTs at boot against 1) and keeps the columns of an active named row that upsert hits (#5003). A healthy steady state sends 0 PUTs on both, and a lost schedule of a stored function is re-synced by the server's one-minute cron health check (source at both tags; logged on both). A function missing from the store returns only by an app registration (boot `PUT`, deploy) |
 | Batch with one invalid event | **CHANGED** — v1.53.0 accepts the rest (406/400, positional empty id); v1.45.1 stops at the first invalid one |
-| Upgrade, rollback and restart on shared state | **HOLDS** — all four version pairs, graceful and hard kill |
-| `inngest-trace-retention` SQL | **HOLDS** on Postgres. On SQLite `spans` are never deleted, on both binaries (pre-existing: text vs blob run ids) |
+| Upgrade, rollback and restart on shared state | **HOLDS** — all four version pairs and v1.45.1 → v1.53.0 → v1.45.1, graceful and hard kill, short and 75 s outages; see the rollback section for the hard-kill repeat |
+| `inngest-trace-retention` SQL | **HOLDS** on both stores, after a fix: on SQLite the spans join matched nothing (text against blob run ids), on both binaries. `traces` rows with a zero run id are never deleted (see the reference document) |
 | Goose migrations on `start` | **NONE** — the Postgres migration directories are identical |
 
 ## Version-scoped claim register
@@ -135,7 +159,7 @@ REQUIRED claim locations (each must carry >=1 claim) are `inngest-inventory.sh`,
 
 Outside check 7's regex, re-stamped by hand and covered only by the old-version sweep
 in the reference document: `inngest-trace-retention.{sh,sql,sqlite.sql}`, `inngest-tls.tf`,
-`apps/web-platform/lib/inngest/list-runs.ts`,
+`apps/web-platform/lib/inngest/list-runs.ts` (outside the follower set),
 `apps/web-platform/server/inngest/functions/agent-on-spawn-requested.ts`,
 `apps/web-platform/test/server/inngest/agent-on-spawn-lifecycle.test.ts`,
 `apps/web-platform/server/inngest/client.ts` (checkpointing, still unverified).
@@ -150,13 +174,13 @@ and the on-host version anyway — re-stamp it manually at bump time) and
 - `inngest-userdata-budget.sh` embeds the amd64 sha as a SIZE FIXTURE — not part of
   this gate's assembly, but the bump updates it anyway so the old-sha grep sweep
   returns zero.
-- `inngest_cli_sha256_arm64` is NOT in `mint-inngest-bootstrap-tag.yml`'s watched
+- `inngest_cli_sha256_arm64` is NOT in `.github/scripts/mint-inngest-bootstrap-tag.sh`'s watched
   `PINS` set — an arm64-only drift mints no `vinngest-v*` tag. Harmless today (amd64
   host); recorded so nobody assumes arm64 bumps propagate by image alone.
 - `inngest-provision-rehearsal/rehearsal.tf` and `inngest-provision-rehearsal.test.sh`
-  hold their own copies of the version and the amd64 sha; bump both with the pin.
+  hold their own copies of both arch shas (no version); bump both with the pin.
 - `inngest-trace-retention.{sh,sql,sqlite.sql}` pin the schema by a literal version that
-  `inngest-trace-retention.sh --guard` requires in both SQL files; the three move together,
+  `inngest-trace-retention.sh --guard <dir>` requires in both SQL files; the three move together,
   and only after the retention SQL has run against a store the new binary wrote.
 - `tests/scripts/test-inngest-host-dark-gate.sh` carries `cli_version=v1.19.4` as a
   fixture row — it exercises the parser, not the pin; the fixture is version-agnostic
@@ -187,14 +211,15 @@ the staleness gate's failure message points at. Do all of it, in order:
 3. **Fetch the ONE `checksums.txt`** at the target tag; extract the `linux_amd64` and
    `linux_arm64` rows; download both tarballs and `sha256sum -c` each against its row.
    Update `## Current pin` and the three locals in `inngest.tf` together, plus the
-   stub row in `inngest-userdata-budget.sh`.
+   stub row in `inngest-userdata-budget.sh` and both shas in
+   `inngest-provision-rehearsal/rehearsal.tf` and `inngest-provision-rehearsal.test.sh`.
 4. **Re-verify the flag surface:** `inngest start --help` diff between tags (no flag
    the repo passes may vanish); units against `cmd/start/cmd.go` + `pkg/devserver`
    source at the NEW tag, never docs (the `--postgres-conn-max-idle-time` MINUTES
    precedent, #6258).
 5. **Re-run the re-spike** per the harness in
    `knowledge-base/engineering/operations/references/inngest-cli-respike.md`: route-once, `RunsFilterV2` shape, `/v1/functions` 404, epoch `Time!`
-   bound, `eventsV2` envelope, the Postgres-swap/FLUSHALL experiment, and the
+   bound, `eventsV2` envelope, the Postgres-swap/FLUSHALL experiment, the queue-constraint and long-outage rows, and the
    migration census (`pkg/db/postgres/migrations` diff between tags — every
    destructive/cleanup migration gets a named line here and in the follow-through
    tracker, because that is the irreversible half of the apply window).
@@ -204,7 +229,8 @@ the staleness gate's failure message points at. Do all of it, in order:
    — all rows must behave as expected.
 7. **Merge is pipeline-active:** `mint-inngest-bootstrap-tag.yml` auto-fires on the
    `inngest*` pin change → next `vinngest-v*` tag + bootstrap image + ADR-232
-   auto-authored cloud-init pin PR. The LIVE flip is **`inngest-host-replace` only**
+   auto-authored cloud-init pin PR. The LIVE flip is **`inngest-host-replace` only**, followed by
+   `cutover-inngest.yml -f op=resume` and its approval (Recovery procedure, step 5)
    (`deploy inngest` posts to the web host, where the inngest arm is quiesced and
    refuses — the dedicated host has no in-place deploy path; replace is destroy+
    recreate, minutes of scheduler-dark, and the settle delay in inngest-bootstrap.sh

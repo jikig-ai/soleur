@@ -130,7 +130,8 @@ fi
 if [[ -z "$SKIP_BINARY_INSTALL" ]]; then
 
 # Detect in-place version upgrade (existing service running an older version).
-# No pause/resume verb exists (measured absent on v1.19.4, v1.45.1 and v1.53.0, #7463/#9219/#12787);
+# No `inngest pause`/`resume` verb exists (measured absent on v1.19.4, v1.45.1 and v1.53.0,
+# #7463/#9219/#12787; v1.53.0's `inngest api pause-function` is not evaluated as a drain);
 # the sleep is a settle delay, not a drain — nothing is quiesced before the restart,
 # and a host replace never enters this block.
 UPGRADE_FROM=""
@@ -651,7 +652,8 @@ readonly FUNCTIONS_GQL_QUERY='query RegistryProbe { functions { id slug triggers
 # #12742 probe_schema=10: the SDK-sync probe's own query — column zero for the same reason as
 # FUNCTIONS_GQL_QUERY above (the drift pin greps `^readonly`, an indented copy is invisible).
 # `apps { url error }` reads the server's OWN pollSDKs state: `error` is refreshed by the
-# server's poll loop each interval, so the row reports the LAST sync attempt's verdict, and
+# server's poll loop, which re-pings only errored rows (#12787), so the row reports the verdict
+# of the last attempt made, not of a fresh one, and
 # `url` names what the server actually registered (rationale: the gather block below).
 readonly SDK_SYNC_GQL_QUERY='query SdkSyncProbe { apps { url error } }'
 
@@ -1019,7 +1021,7 @@ dedicated)
   # `registry_fns` proves the host SERVES a non-empty registry; it says nothing about whether
   # the server's 60s pollSDKs loop can still reach the app — which is the question the
   # post-replace measurement (item 4, #10538/#10479) has to answer. `apps[].error` is
-  # refreshed BY that poll each interval, so `ok` certifies the last attempt, and
+  # refreshed BY that poll only while the row is errored, so `ok` certifies the last attempt made, and
   # `sdk_app_url` names the registered URL so a stale private web-host row (still polling the
   # pre-#12737 private address) is legible in the same event rather than a second query.
   #
@@ -1725,8 +1727,10 @@ fi
 #
 # --poll-interval 60 + --sdk-url: the server polls the PUBLIC serve URL
 # (`https://app.soleur.ai/api/inngest` — inngest-host.tf's sdk_url, ADR-100 Decision 1 as
-# amended 2026-11-13, #10538) through the Cloudflare edge every 60s, re-syncing AND
-# re-planning any dropped/de-planned function within one interval — without a restart.
+# amended 2026-11-13, #10538) through the Cloudflare edge every 60s, re-syncing rows that
+# carry a stored error only (0 PUTs on a healthy row, measured on v1.45.1 and v1.53.0, #12787).
+# A lost schedule of a stored function is re-synced by the server's one-minute cron health
+# check. A function missing from the store returns only by an app registration (boot PUT, deploy).
 # /api/inngest is in PUBLIC_PATHS per the #4017 fix so the poll is not 307→/login.
 # This is what lets the #4650 watchdog demote its restart-on-first-tick to a guarded
 # backstop (#4652).

@@ -2381,7 +2381,7 @@ Inngest CLI version is pinned in `apps/web-platform/infra/inngest.tf` `locals` b
    see `apps/web-platform/infra/inngest-cli.provenance.md` § Bump procedure, step 7. Only
    an in-place redeploy of an already-running server enters that block: it waits a
    `DRAIN_SLEEP_SEC` settle delay, replaces the binary and restarts the unit.
-   Nothing pauses, drains or resumes (no such CLI verb exists, #9219); in-flight
+   Nothing pauses, drains or resumes (no `inngest pause`/`resume` verb exists, #9219); in-flight
    step dispatches are interrupted at the restart. The success-path `upgrade …`
    log lines stay on the host, so confirm an upgrade through the release verify
    step, not by searching Better Stack.
@@ -2777,7 +2777,7 @@ measured 2026-11-19 with doppler CLI on `prd_terraform`: both arrive set, exit 0
 
 **Residuals.** The predicate's residuals are in the script header. One belongs to the dispatch, not the script: the
 preflight is a one-time read at dispatch, so a later dashboard flip is caught only by
-`.github/workflows/scheduled-terraform-drift.yml`, and the server keeps polling every 60 s for the life of the host.
+`.github/workflows/scheduled-terraform-drift.yml`, and the server keeps re-pinging errored rows every 60 s for the life of the host.
 
 <!-- lint-infra-ignore start: describes the pre-existing OPERATOR_APPLIED_EXCLUSIONS break-glass (a local untargeted apply the HALT messages print); owner-reserved recovery, not a prescribed agent step -->
 **The ungated path.** A local, untargeted `terraform apply` (the OPERATOR_APPLIED_EXCLUSIONS break-glass) plans a replace of
@@ -2786,7 +2786,7 @@ any refusal; if the plan replaces the Inngest host and you did not mean to, `-ta
 <!-- lint-infra-ignore end -->
 
 **Every public-sdk_url boot carries three risks**: a stale non-zero registry the registry-empty alert cannot see, the #7228
-first-sync double-fire, and a stale private-URL app row that keeps the plaintext poll alive. They apply to an emergency
+first-sync double-fire, and a stale private-URL app row that keeps the plaintext poll alive while it errors. They apply to an emergency
 replace or birth too, not only the owner's planned window: after any such boot, read the first post-boot run of each cron
 function for a duplicate (two runs inside one schedule slot) before declaring recovery. Since probe_schema=10 the first and
 third risks are readable in the `SOLEUR_INNGEST_SERVER_PROBE` row (below), once a schema-10 host serves.
@@ -2800,7 +2800,7 @@ third risks are readable in the `SOLEUR_INNGEST_SERVER_PROBE` row (below), once 
   once `uptime_s` passes 900 (the alert above pages otherwise).
 - If the registry is empty, re-register with the explicit `PUT https://app.soleur.ai/api/inngest` (step 4 above).
 - The stored app `url` rows: Inngest `pollSDKs` walks EVERY stored `app.Url`, not only the `--sdk-url` seed. It re-pings a row
-  only while that row carries an error, plus one boot ping per `--sdk-url` (v1.45.1 and v1.53.0; #12787), so a surviving
+  only while that row carries an error, plus the boot pings per `--sdk-url` (1 PUT on v1.45.1, 2 on v1.53.0; #12787), so a surviving
   private-URL row would send a plaintext poll after the replace whenever it errors. Leg 2 (and item 4) passes only when the
   row shows `sdk_sync=ok` and `sdk_app_url` is exactly one entry, `https://app.soleur.ai/api/inngest!ok`. Any other entry
   means the private row survives. This is read, not paged (deferred, #12742). Truncation residual: `logger` cuts the row's
@@ -2810,7 +2810,7 @@ third risks are readable in the `SOLEUR_INNGEST_SERVER_PROBE` row (below), once 
 
   | Field | Value | Meaning |
   |---|---|---|
-  | `sdk_sync` | `ok` | Every registered app's last poll succeeded. |
+  | `sdk_sync` | `ok` | No registered app row carries an error. A healthy row is not re-polled, so an outage after registration stays `ok` (#12787). |
   | `sdk_sync` | `error` | At least one app's last poll failed; `sdk_app_url` says which. |
   | `sdk_sync` | `no_apps` | The server lists no apps at all (measured). |
   | both | `__UNREADABLE__` | The question applied and could not be answered (not serving, no jq, a non-200 or partial GQL answer, drift). Never a pass. |
@@ -2822,7 +2822,7 @@ third risks are readable in the `SOLEUR_INNGEST_SERVER_PROBE` row (below), once 
   `SELECT count()` of those rows falls to 0 after the replace.
 - Watch the #7228 double-fire probe after the replace: the sync checksum includes the URL, so the first sync is not
   deduplicated.
-- Mixed-build residual (ADR-100 Decision 1 amendment): web-2 serves at LB weight 1 (#12414), so each 60 s sync may land
+- Mixed-build residual (ADR-100 Decision 1 amendment): web-2 serves at LB weight 1 (#12414), so each sync may land
   on either host; during a rolling deploy with mixed builds, consecutive syncs can alternate between two function/cron sets.
   Bounded by the deploy window (same last-writer shape as the app's boot `PUT`); read `registry_fns` again after the deploy
   finishes, not during it.

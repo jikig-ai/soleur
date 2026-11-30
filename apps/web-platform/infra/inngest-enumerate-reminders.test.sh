@@ -177,8 +177,8 @@ test_no_shell_string_interpolation_in_gql() {
 # --- Test 9 (#5492 AC6): the DEFAULT filter.from is a recent instant, NOT epoch ---
 # Sources the script with NO ENUMERATE_FROM override and invokes build_request_body
 # directly (sourcing does not run the network loop — BASH_SOURCE guard). RED before
-# the AC5 clamp (epoch default), GREEN after. The epoch 1970 default is what inngest
-# rejected as an out-of-range Time! bound → the opaque 500 (#5492 root cause).
+# the AC5 clamp (epoch default), GREEN after. The epoch 1970 default was blamed for
+# the opaque 500 of #5492; v1.45.1 and v1.53.0 accept an RFC3339 epoch (#12787).
 test_default_from_is_recent_not_epoch() {
   local from
   # Fresh `bash -c` (NOT in-process `source` — this test file marks NOW_MS readonly,

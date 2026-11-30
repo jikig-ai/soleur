@@ -924,8 +924,9 @@ locals {
       AND multiSearchAny(JSONExtractString(raw, 'message', 'error'), ['invalid status code: 524', 'error parsing stream: error reading response body', 'Your server reset the connection while we were reading the reply'])
     GROUP BY time
   SQL
-  # The two later needles are the inngest v1.53.0 inngest-server `error` texts for a step STREAM that
-  # dropped mid-response, measured in the #8611 spike (streaming-spike.md), strings still in source at v1.53.0 (#12787): S7's network cut and
+  # The two later needles are inngest-server `error` texts for a step STREAM that dropped
+  # mid-response, measured in the #8611 spike (streaming-spike.md); their literals are unchanged
+  # in the inngest v1.53.0 source (#12787): S7's network cut and
   # app kill -> "error parsing stream: error reading response body to check for status code:
   # unexpected end of JSON input"; S3's ~20-min drop -> "Your server reset the connection while we
   # were reading the reply: Unexpected ending response". Under streaming a 524 should not recur,

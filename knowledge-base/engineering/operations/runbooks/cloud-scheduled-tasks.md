@@ -414,7 +414,7 @@ curl -s http://127.0.0.1:8288/v1/functions | \
 > and re-arm the cron schedule (this is reconnection-driven; the SDK sets no
 > `appVersion`, so it is NOT a version bump — it is the fresh app boot the server
 > treats as a new registration, which is why the old `docker restart` step
-> worked), or (b) the server's `--poll-interval` self-heal (~minutes, automatic).
+> worked), or (b) for a function still in the server's store, its one-minute cron health check.
 > So do NOT reach for `restart-inngest-server.yml` to recover de-planned crons —
 > it cannot re-arm them.
 
@@ -439,10 +439,11 @@ latest release (it restarts the container):
 gh run rerun "$(gh run list --workflow=web-platform-release.yml --event workflow_run -L1 --json databaseId -q '.[0].databaseId')"
 ```
 
-**Secondary (automatic, ~minutes) — wait for the `--poll-interval` self-heal.**
-With `--poll-interval 60` the server re-syncs/re-plans a dropped (H9a) or
-de-planned (H9b) function from the app's `/api/inngest` manifest on its next poll
-with no action. **To confirm recovery WITHOUT host access
+**Secondary (automatic, H9b only) — the server's cron health check.** The poll
+re-pings only rows with a stored error. A lost schedule of a stored function (H9b) is
+re-synced by the server's one-minute cron health check. A function missing from the store
+(H9a) returns only by an app registration (boot `PUT`, deploy), so use the primary step;
+waiting does not recover it (#12787). **To confirm recovery WITHOUT host access
 (`hr-no-dashboard-eyeball`/no-SSH):** watch the affected `scheduled-*` Sentry
 cron monitor flip back to `ok` (query the Sentry Crons monitor-list API). The
 on-host loopback re-query
@@ -482,11 +483,10 @@ does).
 
 ### Self-healing (automated — primary path, no SSH)
 
-**The H9 self-heal is now `--poll-interval 60` (#4652), not the watchdog.** The
-self-hosted server polls the co-located app's `/api/inngest` manifest every 60s
-and re-syncs (H9a) AND re-plans (H9b) any dropped/de-planned function within one
-interval, with no restart. This is the automatic, no-operator-action repair for
-both sub-modes.
+**Neither the watchdog nor the 60 s poll is the H9 self-heal (#12787).** The poll
+re-pings only rows with a stored error. A lost schedule of a stored function (H9b) is
+re-synced by the server's one-minute cron health check, with no restart. A function
+missing from the store (H9a) returns only by an app registration (boot `PUT`, deploy).
 
 **Alerting** is the per-function Sentry cron monitors — **of the 24 retained
 after the #6590 PR-B prune** (43 were destroyed; their emitters void-post by

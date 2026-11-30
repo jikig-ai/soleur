@@ -3161,7 +3161,7 @@ assert "server unit write is OUTSIDE the SKIP_BINARY_INSTALL guard (reconcile-al
 assert "bootstrap restarts inngest-server.service (new ExecStart loads on redeploy)" \
   "grep -qE '^if ! systemctl restart inngest-server\.service; then$' '$BOOTSTRAP_SH'"
 # #9219: the bootstrap must not invoke inngest-cli verbs that do not exist on the pinned binary.
-# `pause`/`resume` were measured ABSENT on v1.19.4, v1.45.1 and v1.53.0 ("No help topic",
+# Top-level `pause`/`resume` were measured ABSENT on v1.19.4, v1.45.1 and v1.53.0 ("No help topic",
 # knowledge-base/engineering/operations/references/inngest-cli-respike.md)
 # and were removed. Both checks read inngest-bootstrap.sh's NON-COMMENT lines only; helper scripts
 # it installs are out of scope (none invokes the CLI today).

@@ -390,7 +390,7 @@ locals {
     # throwaway host never resolves the real prd. Mirroring git-data's doppler_config_name.
     inngest_doppler_config = "prd"
     # Single stable --sdk-url = the PUBLIC serve URL (= the route's serveOrigin + servePath), polled
-    # every 60 s through the Cloudflare edge to whichever web host the LB steers it to (ADR-100
+    # (errored rows, every 60 s) through the Cloudflare edge to whichever web host the LB steers it to (ADR-100
     # Decision 1 as amended 2026-11-13, #10538). Live only at the owner's gated inngest-host-replace
     # (not a push-apply target). Pinned by Guard 4 of exec-placement-forward.test.ts.
     sdk_url = "https://app.soleur.ai/api/inngest"

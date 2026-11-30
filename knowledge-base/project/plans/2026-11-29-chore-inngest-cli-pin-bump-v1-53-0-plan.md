@@ -76,7 +76,7 @@ with no published release; it is not a candidate.
 | Widen gate check 7 to app code and bare `vX.Y.Z` | P2 | Separate gate work (CTO item 5); register the locations instead |
 | Build a replace-job interlock for the sha/version skew | P3 | Follow-up issue (CTO item 6); state the hazard in the sidecar here |
 | Retarget the 513-line `inngest-cli-apply-window-7463` probe | P5 | It proves a job succeeded, not which version runs (CTO item 4) |
-| Commit the spike harness as a script | P2 | Commands recorded in the reference document suffice |
+| Commit the spike harness as a script | P2 | Reversed at review: the CI rows need the files, so they are in `references/inngest-cli-respike/` |
 
 ## Research Insights
 
@@ -350,7 +350,7 @@ Stop at a reviewed draft. Resume only on the release condition; run the re-check
 
 ## User-Brand Impact
 
-- **If this lands broken, the user experiences:** scheduled agents and reminders that silently do not run, or a sleeping run that wakes twice and acts twice, once a later replace boots the new pin. A merge alone changes nothing a user sees.
+- **If this lands broken, the user experiences:** scheduled agents and reminders that silently do not run, or a sleeping run that wakes twice and acts twice, once a later replace boots the new pin. A merge alone changes nothing a user sees. Vectors found at review, carried by #13203: a tool call executing at a hard kill posts its GitHub comment or bills the founder's key twice, and only the second comment has an undo handle; the scheduler stays dark until `op=resume` is approved; GitHub deliveries that failed while dark are not retried.
 - **If this leaks, the user's data is exposed via:** a substituted scheduler binary, which holds event payloads, the signing key and the database URI. The control is the committed per-arch sha256 the host verifies before install.
 - **Brand-survival threshold:** `single-user incident`
 - **Threshold decision (challengeable):** one lost reminder or duplicated agent action harms a real user; same tier as the previous bump.
