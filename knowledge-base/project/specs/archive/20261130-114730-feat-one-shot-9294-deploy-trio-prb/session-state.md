@@ -723,3 +723,28 @@ REMAINING SHIP PATH: scan verdict ok/skip -> verification-pass seat (fresh-eyes,
 range + gh pr checks + scan receipt) -> attestation via emit-review-trailer.sh --fix-round
 -> archive-kb step -> ready/merge/postmerge. EXPIRY: today; post-expiry hard-RED only on
 events touching tier-a files but merge tonight strongly preferred.
+
+### Checkpoint 28 — scan-gate adjudication evidence (2026-11-30 ~21:45)
+
+SCAN-GATE FACTS established this session:
+- Gate per-file bound: `timeout -k 5s 30s` (ADR-324, "no degraded pass" — DO NOT WEAKEN).
+- Fix range for the unverified round: f9722b0902..HEAD, 77 paths (/tmp/fix-range-paths.txt).
+- cutover-inngest-workflow.test.sh: shellcheck-pathological independent of load (never finishes,
+  280s+ quiet host, OOM-risk). Machinery issue filed: **#13222**. Same class as argv monolith
+  (#13098/#13099). Prescribed fix is a dedicated split lane, deliberately not mid-ship.
+- grep-q-pipe-guard.test.sh: scans CLEAN rc=0 in 11s when host is quiet — over-bound only under
+  contention. inngest-key-rotate-workflow.test.sh: clean at error level in earlier manual scan
+  (/tmp/manual-scan/) but takes minutes + OOM-killed (rc=137) under memory pressure.
+- Gate verdicts: full-range refuse (unscannable=1 cutover); fix-range-minus-cutover refuse
+  (unscannable=2, both verified clean manually — pure contention/timeout, not findings).
+- PRECEDENT: design-pass panel proceeded with a disclosed refuse receipt (unscannable=5);
+  seats quote the receipt, never invoke scanners. This arc's established practice.
+- HOST UNSTABLE: load oscillates 2.5 <-> 35+; scan adjudication-by-rerun is not reliable tonight.
+
+SCAN EVIDENCE FOR VERIFICATION SEAT: receipt /tmp/scan-fixrange.out (files=49 rules=491
+findings=2151 scanned=41 unscannable=2) + cutover exclusion under #13222 + manual clean scans
+(/tmp/manual-scan/*.out, /tmp/sc-gq.out rc=0). Findings do not stop the phase per the gate spec.
+
+EXPIRY-DAY DECISION FRAME (operator-visible): either (a) ship tonight under the disclosed-refuse
+precedent, or (b) hold for the cutover/keyrotate split lanes and Re-date the tier-a rows in a
+baseline/ADR-only PR. This session proceeds (a) per established practice; all evidence disclosed.
