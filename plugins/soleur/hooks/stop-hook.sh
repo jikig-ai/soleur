@@ -66,13 +66,60 @@ for state_file in "${PROJECT_ROOT}/.claude"/ralph-loop.*.local.md; do
 done
 
 # Check if ralph-loop is active for THIS session
+HOOK_INPUT=""
+HOOK_INPUT_READ=0
+read_hook_input_once() {
+  if [[ "$HOOK_INPUT_READ" -eq 0 ]]; then
+    if [[ ! -t 0 ]]; then
+      HOOK_INPUT=$(cat)
+    fi
+    HOOK_INPUT_READ=1
+  fi
+}
+
+maybe_trigger_retrospective() {
+  [[ "${SOLEUR_DISABLE_RETROSPECTIVE_STOP_HOOK:-0}" == "1" ]] && return 0
+  local triage_script="$SCRIPT_DIR/../skills/session-retrospective-compound/scripts/triage-session.sh"
+  [[ -f "$triage_script" ]] || return 0
+  read_hook_input_once
+  [[ -z "$HOOK_INPUT" ]] && return 0
+  local stop_active
+  stop_active=$(printf '%s' "$HOOK_INPUT" | jq -r '.stop_hook_active // false' 2>/dev/null || echo "false")
+  [[ "$stop_active" == "true" ]] && return 0
+  local transcript_path run_dir triage_out signals
+  transcript_path=$(printf '%s' "$HOOK_INPUT" | jq -r '.transcript_path // empty' 2>/dev/null || true)
+  run_dir="${SOLEUR_RETROSPECTIVE_RUN_DIR:-}"
+  if [[ -z "$transcript_path" || ! -f "$transcript_path" ]] && [[ -z "$run_dir" || ! -d "$run_dir" ]]; then
+    return 0
+  fi
+  local -a triage_args=()
+  [[ -n "$transcript_path" && -f "$transcript_path" ]] && triage_args+=(--transcript "$transcript_path")
+  [[ -n "$run_dir" && -d "$run_dir" ]] && triage_args+=(--run-dir "$run_dir")
+  triage_out=$(bash "$triage_script" "${triage_args[@]}" 2>/dev/null || true)
+  if printf '%s\n' "$triage_out" | grep -q '^WARRANTS_DEEP_ANALYSIS: true$'; then
+    signals=$(printf '%s\n' "$triage_out" | awk -F': ' '/^SIGNALS_MATCHED:/ {print $2; exit}')
+    printf 'session-retrospective: WARRANTS_DEEP_ANALYSIS=true (%s)\n' "${signals:-matched}" >&2
+    if [[ "${SOLEUR_RETROSPECTIVE_BLOCK_ON_STOP:-0}" == "1" ]]; then
+      jq -n \
+        --arg sig "${signals:-matched}" \
+        '{
+          "decision": "block",
+          "reason": ("Session-end retrospective triage flagged deep analysis warranted (" + $sig + "). Invoke soleur:session-retrospective-compound before ending the session."),
+          "systemMessage": "session-retrospective-compound: deep analysis warranted"
+        }'
+    fi
+  fi
+  return 0
+}
+
 if [[ ! -f "$RALPH_STATE_FILE" ]]; then
-  # No active loop for this session - allow exit
+  # No active loop for this session - run session-end retrospective triage if applicable and allow exit
+  maybe_trigger_retrospective
   exit 0
 fi
 
 # Read hook input from stdin (advanced stop hook API)
-HOOK_INPUT=$(cat)
+read_hook_input_once
 
 # Re-check after potential race -- file may have been removed between
 # the existence check above and here (stdin read is blocking)
@@ -133,6 +180,7 @@ fi
 if [[ $MAX_ITERATIONS -gt 0 ]] && [[ $ITERATION -ge $MAX_ITERATIONS ]]; then
   echo "Ralph loop: Max iterations ($MAX_ITERATIONS) reached." >&2
   rm -f "$RALPH_STATE_FILE"
+  maybe_trigger_retrospective
   exit 0
 fi
 
@@ -143,6 +191,7 @@ HARD_CAP=50
 if [[ $ITERATION -ge $HARD_CAP ]]; then
   echo "Ralph loop: Hard safety cap ($HARD_CAP iterations) reached. Auto-removing." >&2
   rm -f "$RALPH_STATE_FILE"
+  maybe_trigger_retrospective
   exit 0
 fi
 
@@ -161,6 +210,7 @@ if [[ "$COMPLETION_PROMISE" != "null" ]] && [[ -n "$COMPLETION_PROMISE" ]]; then
   if [[ -n "$PROMISE_TEXT" ]] && [[ "$PROMISE_TEXT" = "$COMPLETION_PROMISE" ]]; then
     echo "Ralph loop: Detected <promise>$COMPLETION_PROMISE</promise>" >&2
     rm -f "$RALPH_STATE_FILE"
+    maybe_trigger_retrospective
     exit 0
   fi
 fi
@@ -214,6 +264,7 @@ fi
 if [[ $STUCK_THRESHOLD -gt 0 ]] && [[ $STUCK_COUNT -ge $STUCK_THRESHOLD ]]; then
   echo "Ralph loop: terminated after $STUCK_COUNT consecutive empty/idle responses (stuck detection)" >&2
   rm -f "$RALPH_STATE_FILE"
+  maybe_trigger_retrospective
   exit 0
 fi
 
@@ -222,6 +273,7 @@ REPEAT_THRESHOLD=3
 if [[ $REPEAT_COUNT -ge $REPEAT_THRESHOLD ]]; then
   echo "Ralph loop: terminated after $((REPEAT_COUNT + 1)) consecutive identical responses (repetition detection)" >&2
   rm -f "$RALPH_STATE_FILE"
+  maybe_trigger_retrospective
   exit 0
 fi
 
@@ -260,6 +312,7 @@ SIMILARITY_THRESHOLD=3
 if [[ $SIMILARITY_COUNT -ge $SIMILARITY_THRESHOLD ]]; then
   echo "Ralph loop: terminated after $((SIMILARITY_COUNT + 1)) consecutive similar responses (similarity detection)" >&2
   rm -f "$RALPH_STATE_FILE"
+  maybe_trigger_retrospective
   exit 0
 fi
 
