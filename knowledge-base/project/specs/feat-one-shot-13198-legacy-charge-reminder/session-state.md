@@ -21,6 +21,7 @@ None. Research, plan-review panel and spec-flow agents not run; one CTO agent ra
 
 - constraint: Until step 6 is recorded green on 12931 no legacy-account act, no Terraform state bucket, key or backend write, and no merge outside its window.
 - constraint: Every production write, cancellation, revoke or deletion needs the owners typed go naming it.
+- ci-is-the-gate: Yes on CI
 
 ## Hold release
 
