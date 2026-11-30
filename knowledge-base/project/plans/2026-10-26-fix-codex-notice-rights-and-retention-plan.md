@@ -1006,6 +1006,10 @@ rulings preserve all six asks and keep #9051 draft with auto-merge off.
    - [x] Run the application's snapshot claim poller through PostgREST.
      Verify that it hands archive authority the verified projection and
      session binding, and waits for the active handoff to finish on stop.
+   - [x] Carry the application worker's ZIP through the disposable
+     publication pointer and file authority. Verify the Article 15
+     projection, local staging cleanup, first-download deletion, and
+     refusal and deletion when earlier database state and bytes are restored.
    - [ ] Prove fenced archive publication, the read and deletion lifecycle,
      and startup/shutdown under the November 28 ADR-028 ruling before
      enabling the worker.
@@ -1412,3 +1416,20 @@ it must not be treated as available until added and tested.
   provider-held copies.
   [R2 durability](https://developers.cloudflare.com/r2/reference/durability/),
   [R2 ambiguous completion](https://developers.cloudflare.com/r2/api/s3/conditional-operations/#reconcile-an-ambiguous-completion).
+
+### Source qualification follow-up — 2026-11-30 (#11170)
+
+- Cloudflare documents eventual R2 permission changes, with up to a minute
+  for key permissions to propagate. Data Access Logs have best-effort
+  delivery and omit error responses, including the terminal
+  `NoSuchUpload` response. Record the authenticated terminal response and
+  subsequent absence checks directly. Permission propagation and log
+  silence leave accepted-write completion time and all-copy deletion open.
+  [R2 consistency](https://developers.cloudflare.com/r2/reference/consistency/),
+  [R2 Data Access Logs](https://developers.cloudflare.com/r2/buckets/data-access-logs/).
+- The founder legal acceptance ledger records which authenticated identity
+  made a decision on a text, with email reauthentication for acceptance.
+  Its record has no workspace, contracting party or capacity field. Use of
+  this ledger for eligibility would still require a separately verified
+  binding to the specific workspace contract and notice processing role.
+  [Founder legal acceptance schema](../../../apps/web-platform/supabase/migrations/184_legal_acceptance.sql).

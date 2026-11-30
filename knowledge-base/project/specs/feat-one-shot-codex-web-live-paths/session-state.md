@@ -5409,3 +5409,36 @@
   retention rule. Hosted archive authority, custom-server wiring and
   activation remain pending. GitHub main at `8f894f3e1013` still ends at
   189. No shared ledger or hosted target was used.
+
+### Recovery continuation — 2026-11-30, worker archive publication and restore rehearsal
+
+- The disposable PostgREST replay now uses the application poller and ZIP
+  builder together. Stop waits for the paused claim to finish assembly and
+  clean up its private local staging file. The replay verifies the manifest
+  digest, Article 15 scope and exact bigint generation, and checks that the
+  archive projection contains no nonce or hash.
+- After worker drain, the same ZIP enters the existing supervised file
+  authority and PostgreSQL publication fixture under the current claim.
+  Publication removes the job snapshot. A different subject is refused,
+  and the first owner download returns the ZIP and removes its stored
+  bytes. Replaying the pre-download database status and file bytes leaves
+  download refused. The independent retirement ledger removes the
+  restored copy. The application download route remains fenced from
+  snapshot jobs. This rehearsal uses the fixture's publication and
+  download paths.
+- The local handoff assertion first failed without an application ZIP.
+  The cleanup assertion then exposed the test runner's temporary-directory
+  selection. The replay now pins and asserts the private assembly location
+  inside the worker test. The combined replay passed, along with eight
+  coupled lifecycle cases, 19 local attempt and R2 probe cases, 47 focused
+  DSAR Vitest cases, and targeted ESLint. All data was synthetic.
+- Source qualification remains open. The founder legal acceptance ledger
+  establishes text acceptance but carries no workspace contract or
+  capacity binding. R2 permission propagation and best-effort request logs
+  provide no accepted-write or all-copy deletion bound. The original
+  mailbox delivery and receipt-time projection still lack verified evidence.
+- GitHub main at `e93b86b1aecf` ends at ordinal 189. No shared ledger,
+  approved hosted target, or mailbox was accessed. Companion migrations
+  190–194 retain their bytes. PR #9051 remains draft at `2cb8c6d98325`
+  with auto-merge off. Hosted worker wiring, forward retention, renewal,
+  and durable resend reconciliation remain open.

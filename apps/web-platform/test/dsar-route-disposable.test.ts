@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { readFile, unlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
-// Run through scripts/spike/dsar_route_replay.py. Only the authenticated
-// browser session is synthetic. Service and RLS requests use PostgREST.
+// Run through scripts/spike/dsar_route_replay.py. Admission, claims, snapshot
+// reads and job RLS use disposable PostgREST. Sessions and attachment inputs
+// are synthetic.
 const fixture = vi.hoisted(() => {
   const url = process.env.DSAR_ROUTE_FIXTURE_URL;
   if (url && (!/^http:\/\/127\.0\.0\.1:[0-9]+$/.test(url) || process.env.SUPABASE_URL !== url)) {
@@ -35,7 +38,7 @@ vi.mock("@/lib/supabase/server", async () => {
 import { POST as admit } from "../app/api/account/export/route";
 import { GET as download } from "../app/api/account/export/[jobId]/download/route";
 import { GET as status, POST as reissue } from "../app/api/account/export/[jobId]/route";
-import { readDsarNoticeSnapshot, startDsarNoticeExportWorker } from "../server/dsar-export";
+import { buildArchiveToDisk, readDsarNoticeSnapshot, startDsarNoticeExportWorker } from "../server/dsar-export";
 
 function required(name: string): string {
   const value = process.env[name];
@@ -69,7 +72,27 @@ describe.skipIf(!fixture.url)("account export through disposable PostgREST", () 
 
     const active = Promise.withResolvers<void>();
     const handleClaim = vi.fn<Parameters<typeof startDsarNoticeExportWorker>[0]>()
-      .mockReturnValue(active.promise);
+      .mockImplementation(async (scope, projection, signal) => {
+        await active.promise;
+        const bundlePath = required("DSAR_ROUTE_FIXTURE_WORKER_BUNDLE");
+        vi.stubEnv("TMPDIR", dirname(bundlePath));
+        try {
+          const { localPath } = await buildArchiveToDisk(
+            scope.jobId, scope.userId, [projection], null, Buffer.alloc(32), signal,
+          );
+          try {
+            expect(dirname(localPath)).toBe(join(dirname(bundlePath), "dsar-exports"));
+            await writeFile(bundlePath, await readFile(localPath), {
+              flag: "wx",
+              mode: 0o600,
+            });
+          } finally {
+            await unlink(localPath);
+          }
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      });
     const worker = startDsarNoticeExportWorker(handleClaim);
     try {
       await vi.waitFor(() => expect(handleClaim).toHaveBeenCalledTimes(1), { timeout: 9_000 });
@@ -79,6 +102,7 @@ describe.skipIf(!fixture.url)("account export through disposable PostgREST", () 
       expect(drained).not.toHaveBeenCalled();
       active.resolve();
       await stopped;
+      await handleClaim.mock.results[0].value;
       expect(drained).toHaveBeenCalledTimes(1);
     } finally {
       active.resolve();

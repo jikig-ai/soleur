@@ -6,15 +6,18 @@ from hashlib import sha256
 from hmac import digest
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 import json
 import os
 from pathlib import Path
+from shutil import copytree
 import socket
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Thread
 from time import monotonic, sleep, time
 from uuid import uuid4
+from zipfile import ZipFile
 
 from dsar_postgres_http import Lifecycle, OTHER, SESSION, SUBJECT, uid
 
@@ -44,9 +47,20 @@ class UnixHTTPConnection(HTTPConnection):
         self.sock.connect(str(self.path))
 
 
-def gateway(path):
+def gateway(path, app, service_token):
     class Handler(BaseHTTPRequestHandler):
         def forward(self):
+            if self.path.startswith("/storage/v1/") or self.path.startswith("/rest/v1/workspace_members?"):
+                if self.headers.get("Authorization") != f"Bearer {service_token}":
+                    self.send_error(401)
+                    return
+                body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                status, content = app.archive_request(self.command, self.path, body)
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(content).encode())
+                return
             if not self.path.startswith("/rest/v1/"):
                 self.send_error(404)
                 return
@@ -72,6 +86,53 @@ def gateway(path):
             pass
 
     return Handler
+
+
+def verify_worker_archive(app, root):
+    bundle_path = root / "worker-bundle.zip"
+    if not bundle_path.is_file():
+        raise RuntimeError("Application worker did not stage the claim archive")
+    bundle = bundle_path.read_bytes()
+    bundle_path.unlink()
+    if list((root / "dsar-exports").iterdir()):
+        raise RuntimeError("Worker left its local archive after handoff")
+    job, claim = app.query("""
+        SELECT id, claim_id FROM public.dsar_export_jobs
+        WHERE notice_snapshot_required AND status = 'running';
+    """).split("|")
+    with ZipFile(BytesIO(bundle)) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        entry, = manifest["files"]
+        if entry["path"] != "tables/codex_history_transfer_notice_issuances.json":
+            raise RuntimeError("Worker archive did not identify the notice projection")
+        raw_projection = archive.read(entry["path"])
+        if entry["sha256"] != sha256(raw_projection).hexdigest() or entry["row_count"] != 1:
+            raise RuntimeError("Worker archive manifest did not match the projection bytes")
+        projection = json.loads(raw_projection)
+        row, = projection["rows"]
+        if (manifest["job_id"], manifest["user_id"], entry["article"],
+                row["member_user_id"], row["auth_mode_generation"]) != (
+                job, SUBJECT, "15", SUBJECT, "9223372036854775807"):
+            raise RuntimeError("Worker archive projection does not match the claimed snapshot")
+        if {"nonce", "nonce_hash"} & row.keys():
+            raise RuntimeError("Worker archive contains a notice authenticator")
+    attempt = app.stage_claimed_archive(job, claim, bundle)
+    if app.publish(job, claim, attempt, bundle) != attempt or app.has_snapshot(job):
+        raise RuntimeError("Current claim failed to publish and retire its snapshot")
+    backup = root / "archive-backup"
+    copytree(app.volume, backup)
+    path = f"/jobs/{job}/download"
+    if app.dispatch("GET", path, OTHER, SESSION)[0] != 410:
+        raise RuntimeError("Another subject could download the worker archive")
+    if app.dispatch("GET", path, SUBJECT, SESSION) != (200, bundle) or (app.volume / attempt).exists():
+        raise RuntimeError("First download did not return and delete the published archive")
+    copytree(backup, app.volume, dirs_exist_ok=True)
+    app.restore_completed_status(job)
+    if app.dispatch("GET", path, SUBJECT, SESSION)[0] != 410:
+        raise RuntimeError("Restore made a retired worker archive downloadable")
+    app.restore()
+    if (app.volume / attempt).exists():
+        raise RuntimeError("Restore reconciliation left retired worker archive bytes")
 
 
 def run():
@@ -144,7 +205,8 @@ def run():
                 raise RuntimeError("Disposable PostgREST did not become ready")
             sleep(0.1)
 
-        server = ThreadingHTTPServer(("127.0.0.1", 0), gateway(rest_socket))
+        service_token = token("service_role")
+        server = ThreadingHTTPServer(("127.0.0.1", 0), gateway(rest_socket, app, service_token))
         stack.callback(server.server_close)
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -154,15 +216,17 @@ def run():
         subprocess.run([
             "node", "node_modules/vitest/vitest.mjs", "run", "test/dsar-route-disposable.test.ts",
         ], cwd=APP, env={
-            "PATH": os.environ["PATH"], "HOME": str(root),
+            "PATH": os.environ["PATH"], "HOME": str(root), "TMPDIR": str(root),
             "DSAR_ROUTE_FIXTURE_URL": url, "SUPABASE_URL": url,
-            "SUPABASE_SERVICE_ROLE_KEY": token("service_role"),
+            "SUPABASE_SERVICE_ROLE_KEY": service_token,
             "SENTRY_USERID_PEPPER": "dsar-route-replay-synthetic-pepper",
             "DSAR_ROUTE_FIXTURE_OWNER": token("authenticated", sub=SUBJECT, session_id=SESSION),
             "DSAR_ROUTE_FIXTURE_OTHER": token("authenticated", sub=OTHER, session_id=SESSION),
             "DSAR_ROUTE_FIXTURE_PROOF": proof,
             "DSAR_ROUTE_FIXTURE_SNAPSHOT": snapshot, "DSAR_ROUTE_FIXTURE_LEGACY": legacy,
+            "DSAR_ROUTE_FIXTURE_WORKER_BUNDLE": str(root / "worker-bundle.zip"),
         }, check=True, timeout=90)
+        verify_worker_archive(app, root)
         if app.job(snapshot) != held_job or app.has_snapshot(snapshot):
             raise RuntimeError("Shipped legacy handlers mutated the held snapshot job")
         audit_count = app.query(f"""SELECT count(*) FROM public.dsar_export_audit_pii

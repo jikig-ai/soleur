@@ -273,7 +273,7 @@ class Lifecycle:
         row = self.job(job)
         if row is None or row["status"] != "running" or row["claim_id"] != claim:
             raise Refused("worker no longer owns the job claim")
-        subject, workspace, session = (row[key] for key in ("user_id", "workspace_id", "owner_session_id"))
+        subject, workspace = (row[key] for key in ("user_id", "workspace_id"))
         if not row["notice_snapshot_required"]:
             raise Refused("legacy job cannot enter the candidate")
         superseded = self.query(f"""
@@ -300,8 +300,13 @@ class Lifecycle:
         if result.returncode or not result.stdout.startswith(b"PK"):
             raise Refused(f"application archive assembly failed: {result.stderr.decode()}")
         content = result.stdout
+        return self.stage_claimed_archive(job, claim, content), content
 
-        self.store.admit(job, subject, session, lifetime=168 * 3600)
+    def stage_claimed_archive(self, job, claim, content):
+        row = self.job(job)
+        if row is None or not row["notice_snapshot_required"] or row["status"] != "running" or row["claim_id"] != claim:
+            raise Refused("archive staging requires the current snapshot claim")
+        self.store.admit(job, row["user_id"], row["owner_session_id"], lifetime=168 * 3600)
         attempt = self.store.reserve(job, lease=8)
         try:
             reserved = self.query(f"SELECT dsar_pointer_fixture.reserve({uid(job)}, {uid(claim)}, {uid(attempt)});")
@@ -315,7 +320,7 @@ class Lifecycle:
             self.store.revoke(attempt)
             self.store.cleanup(attempt)
             raise
-        return attempt, content
+        return attempt
 
     def publish(self, job, claim, attempt, content):
         with self.lock:
