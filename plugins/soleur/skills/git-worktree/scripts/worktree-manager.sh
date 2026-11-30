@@ -3962,7 +3962,14 @@ cleanup_merged_worktrees() {
 
     # After cleanup, update main checkout so next worktree branches from latest
     # Skip entirely for bare repos -- there is no working tree to update
-    if [[ "$IS_BARE" == "true" ]]; then
+    local _nr_remotes
+    if _nr_remotes=$(git remote 2>/dev/null) && [[ -z "$_nr_remotes" ]]; then
+      # Zero remotes (ship's local merge, ship/references/no-remote-local-merge.md): there is
+      # nothing to pull, and the local default already holds the merge. The reset/checkout/sync
+      # below would then only touch the operator's own tree: a fast-forward keeps their
+      # uncommitted edits in the default checkout, and the stale-index reset would discard them.
+      echo "Skipped main update: no git remote (the local default branch is already current; the main checkout is left as it is)"
+    elif [[ "$IS_BARE" == "true" ]]; then
       # Bare repos have no working tree -- use fetch with refspec to update the
       # local main ref directly (plain "fetch origin main" only updates FETCH_HEAD
       # and origin/main, leaving local main stale for new worktree creation)

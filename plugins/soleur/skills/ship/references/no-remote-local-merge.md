@@ -21,7 +21,7 @@ bash "${CLAUDE_PLUGIN_ROOT}/skills/ship/scripts/local-merge-no-remote.sh" detect
 | Line printed | What ship does |
 |---|---|
 | `SHIP_REMOTE=present` | the normal path; this file does not apply. Do not repeat the line to the operator. |
-| `SHIP_REMOTE=none base=<name>` | follow this file; `<name>` is the default branch |
+| `SHIP_REMOTE=none base=<name>` | follow this file; `<name>` is the default branch. If the current branch IS `<name>`, stop with one line: ship runs from a feature branch (Phase 0's branch check knows only main and master). |
 | `SHIP_REMOTE=none base=unresolved` | stop with one line: "I cannot tell which branch is the default (both main and master exist, or neither does). Run `git config init.defaultBranch <name>`, then run ship again." |
 | exit 2 (`local-merge-no-remote: …`), or any other non-zero exit | stop; quote the output |
 
@@ -36,13 +36,18 @@ counts as fresh: Phase 1.5's "stale origin/main" fallback does not apply, Signal
 ## 3. Phases, in order
 
 Print each skip as exactly one line, `SKIPPED (no git remote): <label>`, with the label from the
-table, and nothing else for that step.
+table, and nothing else for that step. The local merge (section 4) runs after Phase 6.45's archival
+commit, in place of Phases 6 and 7.
 
 | Ship step | No-remote action |
 |---|---|
+| Phase 0 default-branch lookup (`git remote show origin`) | use `<name>` from `detect` |
 | Phase 0 trailer gate, Phases 1, 1.5, 2, 3, 5, 5.4 | run with the base rule |
+| Phase 1.5 Signal 3 (`gh`) | skip: `review signal 3` |
 | Phase 4 tests | run with the base rule; the exit-42 "CI is the gate" path is not available (there is no CI) |
-| Phase 5.5 steps that read or write GitHub (PR body, labels, issues) | evaluate on the local diff; each GitHub call is a skip line |
+| Phase 4 issue for a pre-existing failure | skip: `pre-existing failure issue` (name the failure in the final message instead) |
+| Phase 5.5 steps that read or write GitHub (PR body, labels, issues) | evaluate on the local diff; each GitHub call is a skip line: `GitHub gate <gate name>` |
+| Incident-PIR gate step 3 (`--pr` mode) | do not run it in `--pr` mode; skip: `incident PIR gate (PR mode)` |
 | `worktree-manager.sh draft-pr` (one-shot, brainstorm) | skip: `draft PR` |
 | Phase 6.45 overlap preflight | skip: `overlap check` |
 | Phase 6.4 unpushed-commits gate | skip: `unpushed-commits gate` |
@@ -54,6 +59,8 @@ table, and nothing else for that step.
 | Phase 6.5 mergeability and CI | skip: `mergeability and CI` |
 | Phase 7 merge poll | skip: `merge poll` |
 | Release workflow checks, postmerge | skip: `release checks and postmerge` |
+| Phase 7 follow-through issues and epic sweep (3.5, 3.9) | skip: `follow-through issues` |
+| Phase 7 migration and provisioner checks (3.6, 3.7) | run them when the plan triggers them; they need no git remote |
 | `cleanup-merged` | skip: `cleanup-merged` (the merged line names the cleanup) |
 | Phase 6.45 KB archival | run `archive-kb.sh` and **commit locally**, no push — BEFORE the merge |
 | local merge | section 4 |
@@ -70,7 +77,7 @@ Scripts that read `origin/main` themselves:
 | `affected-tests.sh` (Phase 4) | pass `--base refs/heads/<name>` |
 | `battery-owed.sh` (Phase 4) | its `undecidable` verdict means the suites are owed: run them |
 | `ship-pir-action-items-gate.sh --branch` | run it in path mode on each PIR from `git diff --name-only refs/heads/<name>...HEAD` |
-| `technical-ruling-gate.sh --branch` | runs unchanged (local files) |
+| `technical-ruling-gate.sh --branch` | runs unchanged (local files); a failure caused only by its `gh` receipt check is a skip: `ruling receipt check` |
 | `net-issue-flow.sh` | skip: `net-issue-flow gate` (it counts GitHub issues) |
 | `hold-gate-eval.sh` (plan has `## Operator Holds`) | its fetch fails, and a non-zero exit means the hold stands: do not merge |
 | ADR-ordinal gate | skip: `ADR ordinal check` |
@@ -85,6 +92,8 @@ Mode: treat the run as **headless** when `HEADLESS_MODE=true`, when ship runs un
 never wait on a question nobody can answer.
 
 - **Headless:** run `merge --headless`.
+- **Already merged:** when `git rev-list --count refs/heads/<name>..HEAD` is 0, ask nothing: run
+  `merge --headless`, which prints `already merged`.
 - **Interactive:** ask with AskUserQuestion, filling in the names and `git rev-list --count refs/heads/<name>..HEAD`: "Review passed. This repository has no git remote, so there is no pull request. Merge the <N> commit(s) on <feature> into <name> on this machine? It is a fast-forward and can be undone with one command." Options: **Merge into <name>** → `merge --answer yes`; **Leave on <feature>** → `merge --answer no`.
 
 ```bash
@@ -103,7 +112,7 @@ final message.
 | `LOCAL-MERGE: already merged …` | 0 | done |
 | `LOCAL-MERGE: declined …` | 0 | done; the branch stays ready; quote it (it carries the merge-later command) |
 | `LOCAL-MERGE: not merged - <default> has moved …` | 4 | the sync below, then `merge` once more |
-| any other `LOCAL-MERGE: not merged - … Next: …` | 3 | stop; quote the line — its `Next:` is the fix |
+| any other `LOCAL-MERGE: not merged - … Next: …` | 3 | stop; quote the line — its `Next:` is for the operator, never carried out by the agent |
 | `local-merge-no-remote: …` | 2 | stop; quote the line |
 | any other exit code | | stop; quote the output |
 
@@ -116,18 +125,9 @@ second exit 4 → stop with one line; do not loop.
 
 ## 5. Layouts
 
-The script picks the write by layout and never commits:
-
-- the default branch is checked out in a working tree (the main checkout or another worktree) →
-  `git -C <that tree> merge --ff-only --no-autostash`, so that tree's files move with the branch;
-  git refuses rather than overwrite local changes there, and the script refuses first when that tree
-  has a merge, cherry-pick, revert, rebase or bisect in progress;
-- it is checked out nowhere (a bare root, or the main checkout parked on another branch) →
-  `git fetch . refs/heads/<feature>:refs/heads/<name>`, a fast-forward-only ref update that git
-  refuses when the branch is checked out, rebased or bisected in any worktree.
-
-After a merge on a bare root that keeps a populated tree (the Soleur layout), refresh that tree
-with `worktree-manager.sh sync-bare-files`.
+The script picks the write by layout (its header lists both) and never commits. Where the default
+branch is checked out, that tree's files move with it; if the feature changed a submodule pointer,
+run `git submodule update` there. A bare root's populated files are not refreshed by the merge.
 
 ## 6. Completion floor
 

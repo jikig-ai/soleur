@@ -130,8 +130,17 @@ done < <(discover_artifacts "$SLUG")
 # the slug and untracked results — the three axes (name match, commit
 # provenance, worktree state) cover what any one alone misses.
 discover_branch_diff() {
-  local base st f sub
-  base=$(git merge-base HEAD origin/main 2>/dev/null | head -1) || return 0
+  local base st f sub ref=origin/main nr
+  # Zero git remotes (ship/references/no-remote-local-merge.md): there is no origin/main, so the
+  # branch's commits are found against the local default branch that ship's `detect` resolves.
+  if ! git rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
+    nr=$(bash "$(dirname -- "${BASH_SOURCE[0]}")/../../ship/scripts/local-merge-no-remote.sh" detect 2>/dev/null) || nr=""
+    case "$nr" in
+      "SHIP_REMOTE=none base=unresolved") ;;
+      "SHIP_REMOTE=none base="?*) ref="refs/heads/${nr#SHIP_REMOTE=none base=}" ;;
+    esac
+  fi
+  base=$(git merge-base HEAD "$ref" 2>/dev/null | head -1) || return 0
   [[ -z "$base" ]] && return 0
   while IFS=$'\t' read -r st f; do
     case "$f" in

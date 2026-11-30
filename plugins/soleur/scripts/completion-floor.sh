@@ -41,7 +41,7 @@ if [[ -z "$ROOT" || ! -d "$ROOT" ]]; then
 fi
 
 # Resolved before the cd below, which would otherwise make a relative script path point elsewhere.
-FLOOR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FLOOR_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 NO_REMOTE_SH="${FLOOR_DIR}/../skills/ship/scripts/local-merge-no-remote.sh"
 
 cd "$ROOT" || { echo "SOLEUR_FLOOR_GATE phase=${PHASE} status=fail missing=root-unreadable"; exit 2; }
@@ -50,20 +50,27 @@ BRANCH="$(git branch --show-current 2>/dev/null)" || BRANCH=""
 BASE_REF="origin/main"
 
 # Zero git remotes (ship's no-remote path, ship/references/no-remote-local-merge.md): there is no
-# origin/main, so every phase reads the local default branch that the ship script's `detect`
-# resolves. Undecidable -> fail closed, never a fallback to the nonexistent origin/main.
+# origin/main, so the phases that diff against a base (plan, work, qa, ship) read the local default
+# branch that the ship script's `detect` resolves. Undecidable -> fail closed, never a fallback to
+# the nonexistent origin/main; review and postmerge read no base and are not blocked by it.
 NO_REMOTE=0
 if remotes="$(git remote 2>/dev/null)" && [[ -z "$remotes" ]]; then
   NO_REMOTE=1
   detect_line="$(bash "$NO_REMOTE_SH" detect 2>/dev/null)" || detect_line=""
+  base_missing=""
   case "$detect_line" in
-    "SHIP_REMOTE=none base=unresolved" | "") ;;
-    "SHIP_REMOTE=none base="*) BASE_REF="refs/heads/${detect_line#SHIP_REMOTE=none base=}" ;;
+    "SHIP_REMOTE=none base=unresolved") base_missing="base-unresolved" ;;
+    "SHIP_REMOTE=none base="?*) BASE_REF="refs/heads/${detect_line#SHIP_REMOTE=none base=}" ;;
+    *) base_missing="detect-failed" ;;
   esac
-  if [[ "$BASE_REF" == origin/main ]]; then
-    echo "SOLEUR_FLOOR_GATE phase=${PHASE} status=fail missing=base-unresolved"
-    exit 2
-  fi
+  case "$PHASE" in
+    plan | work | qa | ship)
+      if [[ -n "$base_missing" ]]; then
+        echo "SOLEUR_FLOOR_GATE phase=${PHASE} status=fail missing=${base_missing}"
+        exit 2
+      fi
+      ;;
+  esac
 fi
 
 missing=""
@@ -162,7 +169,10 @@ check_ship() {
   # local-merge (zero remotes): ship finished with a local fast-forward, so the branch must be
   # contained in the local default branch, with nothing left uncommitted, and must not BE it.
   if [[ "$NO_REMOTE" -eq 1 ]]; then
-    if [[ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]]; then
+    local st
+    if ! st="$(git status --porcelain --untracked-files=no 2>/dev/null)"; then
+      add_missing "git-error"
+    elif [[ -n "$st" ]]; then
       add_missing "uncommitted-changes"
     fi
     if [[ -z "$BRANCH" || "refs/heads/$BRANCH" == "$BASE_REF" ]]; then

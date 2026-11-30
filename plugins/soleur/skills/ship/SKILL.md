@@ -52,7 +52,7 @@ When `HEADLESS_MODE=true`:
 
 ## No-Remote Local Merge
 
-First run `bash "${CLAUDE_PLUGIN_ROOT}/skills/ship/scripts/local-merge-no-remote.sh" detect`. On `SHIP_REMOTE=none`, follow [no-remote-local-merge.md](./references/no-remote-local-merge.md) for every phase below: steps needing a remote print one skip line, and review-passed work merges locally. Exit 2: stop.
+First run `bash "${CLAUDE_PLUGIN_ROOT}/skills/ship/scripts/local-merge-no-remote.sh" detect`. `SHIP_REMOTE=present`: continue. `SHIP_REMOTE=none`: follow [no-remote-local-merge.md](./references/no-remote-local-merge.md) for the deploy protocol above and every phase below (remote steps print a skip line; reviewed work merges locally). Anything else: stop and quote it.
 
 ## Phase 0: Context Detection
 

@@ -468,8 +468,39 @@ ADR is authored in this PR, status `active`.
 - `plugins/soleur/test/pr-overlap-preflight.test.sh` — grammar regex accepts ` skipped=no-remote`; a new zero-remote row (exit 0, the skip token, zero `gh` calls, jargon-free human line). **Fixture fix required:** every existing fixture repo (`repo_base()` and `REPO_B`) is built with `git init` + a hand-written `refs/remotes/origin/main` and NO configured remote, so the new zero-remote arm would short-circuit every existing row. Add `git remote add origin https://example.invalid/example-org/example-repo.git` in `repo_base()` and for `REPO_B` so those rows keep testing what they test ("a remote exists; the starting point is or is not fetched"). The script runs no `git fetch`, so the placeholder URL is never contacted.
 - `plugins/soleur/scripts/completion-floor.sh` — `BASE_REF` resolution + `check_ship()` zero-remote arm.
 - `plugins/soleur/lib/completion-floors.ts` — add the `local-merge` check id to the `ship` floor (the file header says the bash verifier mirrors it and check ids must match).
-- `scripts/lib/test-affected-paths.sh` — classify the new suite.
+- ~~`scripts/lib/test-affected-paths.sh` — classify the new suite.~~ Dropped at implementation: a glob-registered suite has no `run_suite` line to bind (INDEX-UNBOUND); the suite is selected through derived edges.
+- Added at review (see Review Reconciliation): `plugins/soleur/skills/review/scripts/emit-review-trailer.sh`, `plugins/soleur/skills/archive-kb/scripts/archive-kb.sh`, `plugins/soleur/skills/one-shot/SKILL.md` (Step 8), `worktree-manager.sh` `cleanup_merged_worktrees`.
 - `knowledge-base/engineering/architecture/decisions/` index/README if the ADR corpus keeps one (verify at work time).
+
+## Review Reconciliation (2026-11-30)
+
+The review panel (11 seats) changed these parts of the contract above; where they disagree, this
+section and the script header win.
+
+- **Zero-commit branch** prints `already merged` (exit 0), not `nothing to merge`: nothing is left
+  unshipped. The already-merged check now runs BEFORE `--answer no`, so a declined answer on a merged
+  branch does not print a false `declined` line.
+- **Write target is the checked SHA** (`git fetch . <sha>:refs/heads/<default>`; `git -C <checkout>
+  merge --ff-only <sha>`), never the branch name re-read later. Feature and bare-HEAD names are read
+  as full refs (`--short` returns `heads/x` when a tag `x` exists).
+- **Checked-out layout** now proves the registered directory is the default's checkout in THIS
+  repository (common dir, toplevel, HEAD) and refuses a prunable entry and a default checked out more
+  than once; the worktree list is read with `--porcelain -z` (git 2.36 floor, refused with a version
+  line below it). Guard 1 row 10 (corrupt ref, rc ≥ 2) has no fixture; it is reached only by a
+  corrupt repository.
+- **Environment:** `git rev-parse --local-env-vars` plus `GIT_NAMESPACE` are unset once at the top.
+- **Printed commands** shell-quote every path and name; the undo checks the state it reverts.
+- **Base resolution:** `init.defaultBranch` also applies when neither main nor master exists (the
+  setting the refusal tells the user to make); a default named `unresolved` is refused (sentinel
+  collision); a legacy `.git/remotes`/`.git/branches` file counts as a remote. Settled decision 4 is
+  amended accordingly (ruled inline by the lead, 2026-11-30: the code was right, the ruling text was
+  incomplete).
+- **Floor:** only plan, work, qa and ship fail closed on an undecidable base; `detect-failed` is a
+  separate token; a failing `git status` is `git-error`.
+- **Out-of-script fixes:** `emit-review-trailer.sh` and `archive-kb.sh` take the zero-remote base from
+  `detect`; `cleanup-merged` skips its main-checkout update with zero remotes; one-shot Step 8 allows
+  DONE on a `LOCAL-MERGE: merged`/`already merged` line plus a passing floor.
+- Portability item 16: git ≥ 2.36 (`--porcelain -z`), ≥ 2.47 for the checked-out-nowhere write.
 
 ## Open Code-Review Overlap
 
@@ -489,7 +520,7 @@ sandbox, so the REST list was used): no open scope-out names any file in Files t
 - [ ] AC1 — `detect` prints exactly `SHIP_REMOTE=none base=<name>` (zero remotes; `base=master` in a master-only repo), `SHIP_REMOTE=none base=unresolved` (main and master, no `init.defaultBranch`), `SHIP_REMOTE=present` (any remote); exit 0; exit 2 outside a repository.
 - [ ] AC2 — `merge --headless` with review evidence fast-forwards the default branch to the feature tip and prints the one merged line (non-bare layout: default checked out in another worktree, files move; bare layout and parked main worktree: default checked out nowhere).
 - [ ] AC3 — `merge --answer yes` behaves as AC2; `merge --answer no` leaves the default branch unchanged and prints the one declined line.
-- [ ] AC4 — Every refusal prints exactly one `LOCAL-MERGE: not merged - … Next: …` line, exits 3 (4 for default-moved), and leaves both tips unchanged: no review evidence, default moved, checkout mid-operation, default rebased or bisected in another worktree, dirty overlapping file (with and without `merge.autoStash`), remote present, detached HEAD, on the default branch, ambiguous default, nothing to merge, own tracked changes.
+- [ ] AC4 — Every refusal prints exactly one `LOCAL-MERGE: not merged - … Next: …` line, exits 3 (4 for default-moved), and leaves both tips unchanged: no review evidence, default moved, checkout mid-operation, default rebased or bisected in another worktree, dirty overlapping file (with and without `merge.autoStash`), remote present, detached HEAD, on the default branch, ambiguous default, own tracked changes (a zero-commit branch is `already merged`, see Review Reconciliation).
 - [ ] AC5 — A re-run after a merge prints `LOCAL-MERGE: already merged - …` and exits 0.
 - [ ] AC6 — `worktree-manager.sh draft-pr` in a zero-remote repo prints exactly `SKIPPED (no git remote): draft PR`, makes no commit, makes no `gh` call, exits 0.
 - [ ] AC7 — `pr-overlap-preflight.sh` in a zero-remote repo prints the one plain line + `SOLEUR_OVERLAP exit=0 prs=none vehicle=none skipped=no-remote`, exits 0, makes no `gh` call; the existing overlap suite stays green with its fixtures carrying a configured `origin`.
@@ -512,7 +543,7 @@ All `unit`/`integration` (shell, temp repositories, no network, a recording `gh`
 - No review evidence: exit 3, unchanged. Evidence only as `review(scope):` on a middle commit: merged. Review regex parity with `.claude/hooks/pre-merge-rebase.sh`.
 - `MERGE_HEAD` in the main checkout: refused. Dirty but untouched tracked file there: merged, file kept. Dirty tracked file the fast-forward would change: refused, file untouched; same with `merge.autoStash=true`.
 - Main under rebase / under bisect in another worktree: refused (git's check).
-- Remote present: refused. Detached HEAD: refused. On main: refused. Zero-commit branch: refused (nothing to merge). Own uncommitted tracked change: refused.
+- Remote present: refused. Detached HEAD: refused. On main: refused. Zero-commit branch: `already merged`, exit 0. Own uncommitted tracked change: refused.
 - Re-run after merge: `already merged`, exit 0.
 - `draft-pr` zero remotes: exactly the skip line, no commit, zero `gh` calls.
 - Overlap zero remotes: the two lines, exit 0, zero `gh` calls (also as a row in the overlap suite).
