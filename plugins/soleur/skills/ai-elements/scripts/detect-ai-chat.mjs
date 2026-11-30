@@ -16,8 +16,18 @@
 // Fail-closed by construction: an unreadable or malformed input answers yes (over-route), and a
 // caller that gets no token line at all applies the check anyway. Callers branch on the token,
 // never on the exit code.
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  statSync,
+} from "node:fs";
+import { isAbsolute, join, normalize, resolve, sep } from "node:path";
 
 const USAGE =
   "usage: detect-ai-chat.mjs --dir <root> | --files-from <list> [--dir <root>]";
@@ -28,8 +38,17 @@ function usage(msg) {
   process.exit(2);
 }
 
+// Reasons can carry a path from the change list, which a PR controls. Percent-encode anything
+// outside a plain path alphabet so a file name cannot plant a second token or instruction text
+// in the one line the caller reads.
+function safeReason(reason) {
+  return reason.replace(/[^A-Za-z0-9._/:@+-]/g, (c) =>
+    [...Buffer.from(c, "utf8")].map((b) => `%${b.toString(16).toUpperCase().padStart(2, "0")}`).join(""),
+  );
+}
+
 function answer(yes, reason) {
-  process.stdout.write(`AI_CHAT_SCREEN=${yes ? "yes" : "no"} reason=${reason}\n`);
+  process.stdout.write(`AI_CHAT_SCREEN=${yes ? "yes" : "no"} reason=${safeReason(reason)}\n`);
   process.exit(0);
 }
 
@@ -54,6 +73,14 @@ for (let i = 0; i < argv.length; i++) {
 }
 if (dir === null && filesFrom === null) usage("no mode given");
 const root = resolve(dir ?? ".");
+
+// A repo-relative path that stays inside root: not absolute, no `..` segment after normalizing.
+function insideRoot(rel) {
+  if (isAbsolute(rel)) return false;
+  const n = normalize(rel);
+  if (n === ".." || n.startsWith(`..${sep}`) || n.startsWith("../")) return false;
+  return resolve(root, n).startsWith(root + sep);
+}
 
 // ---- manifests (--dir) ----------------------------------------------------------------------
 const DEP_KEYS = ["dependencies", "devDependencies", "peerDependencies"];
@@ -119,6 +146,8 @@ function workspaceDirs(rootPkg) {
   const out = [];
   for (const raw of patterns) {
     if (typeof raw !== "string" || raw.startsWith("!")) continue;
+    // A workspace pattern that leaves the repository is ignored, never followed.
+    if (!insideRoot(raw.replace(/\*/g, "x"))) continue;
     const pattern = raw.replace(/\*\*/g, "*").replace(/\/+$/, "");
     const star = pattern.indexOf("*");
     if (star === -1) {
@@ -178,6 +207,40 @@ const STREAM_UI = [
   /\bnew\s+WebSocket\s*\(/,
 ];
 
+// Read a changed file without following a symlink and without reading more than MAX_BYTES:
+// open with O_NOFOLLOW|O_NONBLOCK, then fstat the open descriptor (no stat-then-read window).
+// Returns { body } for a regular file, { skip: true } for a path that is gone or a directory
+// (nothing to review there), and { unreadable: true } for anything else (a symlink, a device or
+// FIFO, an oversized file, a permission error), which the caller answers yes for.
+const MAX_BYTES = 1024 * 1024;
+const OPEN_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+
+function readChanged(abs) {
+  let fd;
+  try {
+    fd = openSync(abs, OPEN_FLAGS);
+  } catch (e) {
+    return e?.code === "ENOENT" || e?.code === "ENOTDIR" ? { skip: true } : { unreadable: true };
+  }
+  try {
+    const st = fstatSync(fd);
+    if (st.isDirectory()) return { skip: true };
+    if (!st.isFile() || st.size > MAX_BYTES) return { unreadable: true };
+    const buf = Buffer.alloc(st.size);
+    let off = 0;
+    while (off < st.size) {
+      const n = readSync(fd, buf, off, st.size - off, off);
+      if (n === 0) break;
+      off += n;
+    }
+    return { body: buf.subarray(0, off).toString("utf8") };
+  } catch {
+    return { unreadable: true };
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function fileVerdict(listPath, project) {
   let text;
   try {
@@ -189,15 +252,11 @@ function fileVerdict(listPath, project) {
   let projectUi = null;
   for (const rel of paths) {
     if (!CODE_EXT.test(rel)) continue;
-    const abs = join(root, rel);
-    let body;
-    try {
-      // One read, no stat-then-read window: a directory throws EISDIR and a deleted path
-      // throws ENOENT, both of which mean there is nothing to review there.
-      body = readFileSync(abs, "utf8");
-    } catch {
-      continue;
-    }
+    if (!insideRoot(rel)) return { verdict: "yes", reason: `unreadable:${rel}` };
+    const got = readChanged(join(root, normalize(rel)));
+    if (got.skip) continue;
+    if (got.unreadable) return { verdict: "yes", reason: `unreadable:${rel}` };
+    const body = got.body;
     // A path under any `ai-elements/` directory counts, which includes this skill's own folder
     // in the Soleur repo: such a review answers yes and the reference's N/A exit handles it.
     if (/(^|\/)ai-elements\//.test(rel) || AI_SDK_UI.some((re) => re.test(body))) {

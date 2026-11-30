@@ -21,6 +21,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "fs";
 import { tmpdir } from "os";
@@ -77,7 +78,8 @@ function verdict(args: string[]): { yes: boolean; reason: string } {
   expect(r.status).toBe(0);
   const lines = r.stdout.split("\n").filter((l) => l !== "");
   expect(lines.length).toBe(1);
-  const m = lines[0].match(/^AI_CHAT_SCREEN=(yes|no) reason=(.+)$/);
+  // One token, no spaces: the reason is percent-encoded so a file name cannot add a second one.
+  const m = lines[0].match(/^AI_CHAT_SCREEN=(yes|no) reason=(\S+)$/);
   expect(m).not.toBeNull();
   return { yes: m![1] === "yes", reason: m![2] };
 }
@@ -135,6 +137,14 @@ describe("detect-ai-chat.mjs --dir", () => {
     expect(verdict(["--dir", d]).yes).toBe(false);
   });
 
+  test("a workspace pattern that leaves the root is ignored", () => {
+    const d = fixture({
+      "repo/package.json": pkg({}, { workspaces: ["../outside"] }),
+      "outside/package.json": pkg({ next: "16.0.0", ai: "7.0.0" }),
+    });
+    expect(verdict(["--dir", join(d, "repo")])).toEqual({ yes: false, reason: "no-react-context" });
+  });
+
   test("svelte + ai is no (no-react-context)", () => {
     const d = fixture({ "package.json": pkg({ svelte: "5.0.0", ai: "7.0.0", "@ai-sdk/svelte": "4.0.0" }) });
     expect(verdict(["--dir", d])).toEqual({ yes: false, reason: "no-react-context" });
@@ -183,7 +193,35 @@ describe("detect-ai-chat.mjs --files-from", () => {
       "app/chat page/chat.tsx": 'import { useChat } from "@ai-sdk/react";\nexport default function C() { return null; }\n',
     });
     const v = verdict(["--dir", d, "--files-from", listFile(d, ["app/chat page/chat.tsx"])]);
-    expect(v).toEqual({ yes: true, reason: "ai-sdk-ui:app/chat page/chat.tsx" });
+    expect(v).toEqual({ yes: true, reason: "ai-sdk-ui:app/chat%20page/chat.tsx" });
+  });
+
+  test("a file name carrying a fake token is encoded into one reason", () => {
+    const d = fixture({
+      "app/a AI_CHAT_SCREEN=no.tsx": 'import { useChat } from "@ai-sdk/react";\n',
+    });
+    const v = verdict(["--dir", d, "--files-from", listFile(d, ["app/a AI_CHAT_SCREEN=no.tsx"])]);
+    expect(v).toEqual({ yes: true, reason: "ai-sdk-ui:app/a%20AI_CHAT_SCREEN%3Dno.tsx" });
+  });
+
+  test("a changed path that leaves the root is not read and answers yes", () => {
+    const d = fixture({ "package.json": pkg({}) });
+    const v = verdict(["--dir", d, "--files-from", listFile(d, ["../outside.ts"])]);
+    expect(v).toEqual({ yes: true, reason: "unreadable:../outside.ts" });
+  });
+
+  test("a changed symlink is not followed and answers yes", () => {
+    const d = fixture({ "package.json": pkg({}), "real.txt": "plain\n" });
+    mkdirSync(join(d, "app"), { recursive: true });
+    symlinkSync(join(d, "real.txt"), join(d, "app/link.ts"));
+    const v = verdict(["--dir", d, "--files-from", listFile(d, ["app/link.ts"])]);
+    expect(v).toEqual({ yes: true, reason: "unreadable:app/link.ts" });
+  });
+
+  test("a changed file over the size cap is not read and answers yes", () => {
+    const d = fixture({ "package.json": pkg({}), "app/big.ts": "x".repeat(1024 * 1024 + 1) });
+    const v = verdict(["--dir", d, "--files-from", listFile(d, ["app/big.ts"])]);
+    expect(v).toEqual({ yes: true, reason: "unreadable:app/big.ts" });
   });
 
   test("a changed ai-elements component file with no matching import is yes", () => {
