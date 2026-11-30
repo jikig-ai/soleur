@@ -14,3 +14,4 @@
 | D. Gap between the two outcomes; read date | technical | Ruled by CTO agent, 2026-11-30: cutoff is the last recorded charge (2026-11-21), above $0.00; the read date stays 2026-12-21 (dissent: one seat, 2026-12-22) |
 | E. kb-consumers ratchet: reword or baseline row | technical | Ruled by CTO agent, 2026-11-30: reword to `operations/expenses.md`, no baseline row - nothing here reads the file |
 | F. ADR-329 lead "Neutral to slightly lower." | technical | Ruled by CTO agent, 2026-11-30: leave it; one comment on #13199 for its amendment |
+| overlap vehicle for PR 13211 (preflight exit 12: shared trailer title `review-fix-round: targeted fix-commit round` with 12966, 13006 and 13216) | technical | Ruled by CTO agent, 2026-11-30: vehicle=this, false duplicate; the generic-title fix stays in 13139 |
