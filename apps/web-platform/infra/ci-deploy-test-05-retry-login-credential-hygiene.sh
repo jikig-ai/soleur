@@ -1710,7 +1710,7 @@ if [[ "$T7_FAIL_N" -eq 2 && "$T7_OK_N" -eq 1 && "$T7_EMPTY_N" -eq 1 ]]; then
   PASS=$((PASS + 1)); echo "  PASS: transient (rc!=0) retried exactly twice (${T7_FAIL_N}); healthy read once (${T7_OK_N}); rc=0-empty NOT retried (${T7_EMPTY_N})"
 else
   FAIL=$((FAIL + 1))
-  echo "  FAIL: retry-then-degrade — expected EXACTLY 2 attempts on a transient (rc!=0) failure (bounded, not an outage-waiting loop), exactly 1 when healthy, and exactly 1 on an rc=0 EMPTY read (not transient: retrying it only burns deploy wall-clock)"
+  echo "  FAIL: retry-then-degrade — expected EXACTLY 2 attempts on a transient (rc!=0) failure, exactly 1 when healthy, and exactly 1 on an rc=0 EMPTY read; observed counts differ:"
   echo "        rc=0-empty attempts=${T7_EMPTY_N:-?}"
   echo "        failing-fixture attempts=${T7_FAIL_N}  healthy-fixture attempts=${T7_OK_N}"
 fi
