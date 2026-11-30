@@ -31,28 +31,30 @@
 # cgroup namespace below it (user.max_cgroup_namespaces=0: a cgroup2 mount would be the host's, read-write; a candidate
 # whose sandbox takes a cgroup namespace fails for that reason), and probes it: remounting / or the git common dir
 # read-write and unmounting /run, /proc, /dev, /tmp, /dev/shm or $HOME must fail; $HOME must be on the device of its mask
-# and list nothing, or be gone under the /run or /tmp tmpfs; /dev must list only the names above and /dev/pts only ptmx
-# (no host pty); only fds 0-2 are open; a write must fail in every worktree, the git common dir, $HOME, the scratch root
-# and the run dir (and the baseline run dir during the candidate run), succeed in the two bound dirs; and a connect() to
-# /run/docker.sock, /var/run/docker.sock and /run/user/<uid>/bus must fail. Any failure is exit 3
-# `containment-unavailable`; it never runs uncontained. The baseline's stdout is hashed after its run and re-checked
-# before classify (exit 3 `containment-breached` on a change). The app checkout must not live under $HOME (masked). $HOME
-# must be an existing directory the caller can look up, by an absolute path with no newline, other than / and outside the
-# app checkout; the directory hidden is the one named, by device and inode, again inside the run. $XDG_RUNTIME_DIR must be
-# unset, empty or an existing directory the caller can look up under /run, where the tmpfs over /run hides it; a host with
-# sockets elsewhere is the residual below.
+# and list nothing, or be gone under the /run, /var/run or /tmp tmpfs; AF_VSOCK must be local to the namespace (vsock
+# child_ns_mode=local, set before the lock and read back) where the kernel has that mode; /dev must list only the names
+# above and /dev/pts only ptmx (no host pty); only fds 0-2 are open; a write must fail in every worktree, the git common
+# dir, $HOME, the scratch root and the run dir (and the baseline run dir during the candidate run), succeed in the two
+# bound dirs; and a connect() to /run/docker.sock, /var/run/docker.sock and /run/user/<uid>/bus must fail. Any failure is
+# exit 3 `containment-unavailable`; it never runs uncontained. The baseline's stdout is hashed after its run and
+# re-checked before classify (exit 3 `containment-breached` on a change). The app checkout must not live under $HOME
+# (masked). $HOME must be an existing directory the caller can look up, by an absolute path with no newline, other than /
+# and outside apps/web-platform; the directory hidden is the one named, by device and inode, again inside the run.
+# $XDG_RUNTIME_DIR must be unset, empty or an existing directory the caller can look up under /run, where the tmpfs over
+# /run hides it; a host with sockets elsewhere is the residual below.
 #
 # Accepted residual: filesystem sockets, FIFOs and device nodes outside /run, /var/run, /tmp, /dev and $HOME stay
-# reachable with the invoking user's own uid and groups, and so does $HOME through another bind mount of it; the whole
-# filesystem stays readable; /proc is the run's own (its pid namespace) and read-write; the run's home and scratch dirs
-# have no size or file-count limit, and the run has no memory or pid limit; the host session keyring is inherited (a
-# candidate can link, unlink or clear host keyrings, so a run is refused when /proc/keys lists any key of this uid that is
-# not a keyring; a key only its possessor may view, and a key of another uid linked into the session keyring, are not seen
-# by that check), and request_key(2) upcalls and the kernel surface a user namespace opens (nf_tables and the like) stay
-# reachable; a child can be started in another cgroup of this user (CLONE_INTO_CGROUP), so cgroup limits do not bind the
-# run; lookups under a network filesystem mounted outside the masked paths reach the network; and the runtime suite itself
-# still runs uncontained (#12969). Re-evaluate before any run on a shared or CI host, or on a host where an
-# execution-granting daemon socket lives outside those paths.
+# reachable with the invoking user's own uid and groups, and so does $HOME through another mount of it; on a host without
+# /proc/sys/net/vsock/child_ns_mode (an older kernel, or vsock not loaded when the run starts) AF_VSOCK to the host and
+# the hypervisor stays reachable (the run says so on stderr); the whole filesystem stays readable; /proc is the run's own
+# (its pid namespace) and read-write; the run's home and scratch dirs have no size or file-count limit, and the run has no
+# memory or pid limit; the host session keyring is inherited (a candidate can link, unlink or clear host keyrings, so a
+# run is refused when /proc/keys lists any key of this uid that is not a keyring; a key only its possessor may view, and a
+# key of another uid linked into the session keyring, are not seen by that check), and request_key(2) upcalls and the
+# kernel surface a user namespace opens (nf_tables and the like) stay reachable; a child can be started in another cgroup
+# of this user (CLONE_INTO_CGROUP), so cgroup limits do not bind the run; lookups under a network filesystem mounted
+# outside the masked paths reach the network; and the runtime suite itself still runs uncontained (#12969). Re-evaluate
+# before any run on a shared or CI host, or on a host where an execution-granting daemon socket lives outside those paths.
 #
 # The containment protects the host, not the reading: the candidate runs in the process that reports, so a malicious
 # candidate can forge any verdict, including hiding a LEAK. It can also encode up to about 150 bits (an estimate) per
@@ -167,10 +169,17 @@ while [[ $# -gt 0 ]]; do
       # A missing or empty path never ends the loop: every path that WAS named is still found, and deleted, below.
       if [[ -z "${2-}" ]]; then arg_err "pass a path after $1"; shift $(( $# > 1 ? 2 : 1 )); continue; fi
       if [[ "$2" == -* ]]; then arg_err "pass a path after $1, not an option (a path that starts with - is ./-x)"; shift; continue; fi
-      # -s for --out: a symlink there is deleted and replaced, its target is never touched.
-      # A path that does not resolve (a deleted cwd) names nothing: an empty entry would delete at /.
-      if [[ "$1" == --out ]]; then p="$(realpath -ms -- "$2" 2>/dev/null)"; else p="$(realpath -m -- "$2" 2>/dev/null)"; fi
-      if [[ "$p" != /* ]]; then arg_err "a path after $1 does not resolve"; elif [[ "$1" == --out ]]; then OUTS+=("$p"); else MDS+=("$p"); fi
+      # The physical path, as the kernel would resolve it. For --out that is its directory plus the last component: a symlink
+      # AT --out is deleted and replaced, its target is never touched. A path that does not resolve (a deleted cwd) names
+      # nothing: an empty entry would delete at /. One with a newline is refused, as given and as resolved.
+      d="$2" b=""
+      if [[ "$1" == --out ]]; then
+        b="${2##*/}" d="${2%"${2##*/}"}" d="${d:-.}"
+        case "$b" in ''|.|..) arg_err "--out names a directory; pass a file path"; shift 2; continue ;; esac
+      fi
+      p="$(realpath -m -- "$d" 2>/dev/null; printf x)"; p="${p%x}"; p="${p%$'\n'}"
+      [[ -z "$p" || -z "$b" ]] || p="${p%/}/$b"
+      if [[ "$2$p" == *$'\n'* ]]; then arg_err "a path after $1 holds a newline"; elif [[ "$p" != /* ]]; then arg_err "a path after $1 does not resolve"; elif [[ "$1" == --out ]]; then OUTS+=("$p"); else MDS+=("$p"); fi
       shift 2 ;;
     --keep-scratch) KEEP=1; shift ;;
     -*) arg_err "unknown option $1; see --help"; shift ;;
@@ -191,9 +200,7 @@ for p in "${MDS[@]}"; do
   rm -f -- "$p/addendum.md" "$p/issue-comment.md" || arg_err "an earlier draft in --markdown could not be deleted"
   MD="$p"
 done
-# Compared as the physical file it names: OUT is logical (a symlink AT it is replaced), MD is physical.
-OUT_PHYS=""; [[ -n "$OUT" ]] && OUT_PHYS="$(realpath -m -- "$(dirname -- "$OUT")")/$(basename -- "$OUT")"
-[[ -z "$OUT" || -z "$MD" || ( "$OUT_PHYS" != "$MD/addendum.md" && "$OUT_PHYS" != "$MD/issue-comment.md" ) ]] || arg_err "--out names a draft that --markdown writes"
+[[ -z "$OUT" || -z "$MD" || ( "$OUT" != "$MD/addendum.md" && "$OUT" != "$MD/issue-comment.md" ) ]] || arg_err "--out names a draft that --markdown writes"
 [[ -z "$ARG_ERR" ]] || finish ERROR 1 bad-args "$ARG_ERR"
 [[ -n "$REQ" ]] || finish ERROR 1 bad-args "pass the candidate version or dist-tag; see --help"
 SEMVER_RE='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
@@ -231,7 +238,7 @@ physical_dir() { # path: sets P_DIR
 # HOME has its own mask. / is none (every path the run needs is under it), and the app is bound back over one inside it.
 if ! physical_dir "${HOME:-.}" || ! home_id="$(stat -L -c %d:%i -- "$P_DIR" 2>/dev/null)" || under "$P_DIR" "$APP"; then
   finish UNVERIFIED 3 containment-unavailable \
-    "set HOME to an existing directory outside the app checkout and other than /, by an absolute path with no newline in it"
+    "set HOME to an existing directory outside apps/web-platform and other than /, by an absolute path with no newline in it"
 fi
 real_home="$P_DIR"
 # XDG_RUNTIME_DIR is hidden by the tmpfs over /run and has no mask of its own (empty is unset).
@@ -597,6 +604,12 @@ for d in "$rundir/home" "$rundir/scratch"; do m --bind "$d" "$d"; rm_ rw "$d"; d
 cgns=/proc/sys/user/max_cgroup_namespaces
 tee "$cgns" >/dev/null 2>&1 <<<0
 [ "$(awk 1 "$cgns" 2>/dev/null)" = 0 ] || fail "cannot set user.max_cgroup_namespaces to 0"
+# AF_VSOCK (host and hypervisor sockets) is not in a network namespace unless its parent says so before it is made. External
+# commands again; without the file (an older kernel, or vsock not loaded) it stays reachable: the named residual.
+if ls -d /proc/sys/net/vsock/child_ns_mode >/dev/null 2>&1; then
+  tee /proc/sys/net/vsock/child_ns_mode >/dev/null 2>&1 <<<local
+  [ "$(awk 1 /proc/sys/net/vsock/child_ns_mode 2>/dev/null)" = local ] || fail "cannot set vsock child_ns_mode to local"
+fi
 # A dry run of the nested namespace: an exec of a failing unshare would exit with its own code and no marker.
 setsid -w unshare -U -r -n -m true </dev/null || fail "cannot build the nested lock namespace"
 exec setsid -w unshare -U -r -n -m bash -c "$PROBE" remeasure-probe "$@" "$home_dev" </dev/null
@@ -626,6 +639,10 @@ done
 # The raise first: it changes this namespace only, and must not reach the limit set above it.
 tee /proc/sys/user/max_cgroup_namespaces >/dev/null 2>&1 <<<1000
 if unshare -C true 2>/dev/null; then fail "a cgroup namespace can be made"; fi
+if ls -d /proc/sys/net/vsock/ns_mode >/dev/null 2>&1; then
+  tee /proc/sys/net/vsock/child_ns_mode >/dev/null 2>&1 <<<global
+  [ "$(awk 1 /proc/sys/net/vsock/ns_mode 2>/dev/null)" = local ] || fail "AF_VSOCK is not local to this namespace"
+fi
 [ "$(LC_ALL=C ls -A /dev | tr "\n" " ")" = "fd full null ptmx pts random shm stderr stdin stdout tty urandom zero " ] \
   || fail "/dev lists more than the minimal set"
 [ "$(LC_ALL=C ls -A /dev/pts | tr "\n" " ")" = "ptmx " ] || fail "/dev/pts lists a pty (a host devpts is reachable)"
@@ -684,6 +701,8 @@ run_harness() { # label
     finish ERROR 1 harness-crash "fix the cause and re-run"
   fi
 }
+ls -d /proc/sys/net/vsock/child_ns_mode >/dev/null 2>&1 \
+  || say "this host has no vsock namespace mode: AF_VSOCK to the host and the hypervisor stays reachable in the run"
 step 9 "baseline harness run (up to 10 min)"
 run_harness baseline
 BASE_OUT_SHA="$(sha256sum "$scratch/run-baseline/stdout" | cut -d' ' -f1)"
@@ -707,9 +726,9 @@ require("fs").writeFileSync(out, JSON.stringify(o));
   appHash "$PRE_HASH" \
   requested "$REQ" exactVersion "$EXACT" linuxX64Version "$X64_V" \
   candidateIntegritySdk "$C_INT_SDK" candidateIntegrityLinuxX64 "$C_INT_X64" \
-  nodeVersion "$(node --version 2>/dev/null)" npmVersion "$(npmx --version 2>/dev/null)" \
+  nodeVersion "$(PATH="$HPATH" node --version 2>/dev/null)" npmVersion "$(npmx --version 2>/dev/null)" \
   kernel "$(uname -r 2>/dev/null | grep -oE '^[0-9]+(\.[0-9]+)*')" \
-  bwrap "$(bwrap --version 2>/dev/null | head -n1)" \
+  bwrap "$(PATH="$HPATH" bwrap --version 2>/dev/null | head -n1)" \
   os "$(sed -n 's/^ID=//p' /etc/os-release 2>/dev/null | tr -d '"')"
 cargs=(--baseline "$scratch/run-baseline/stdout" --candidate "$scratch/run-candidate/stdout"
   --baseline-sdk "$BASE_V" --baseline-cli "$BASE_CLI" --candidate-sdk "$EXACT" --candidate-cli "$CAND_CLI"

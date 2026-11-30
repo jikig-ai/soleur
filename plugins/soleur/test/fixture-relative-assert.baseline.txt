@@ -299,7 +299,7 @@
 13	apps/web-platform/test/infra/egress-injector-spike/lib/bringup.sh
 16	apps/web-platform/test/infra/egress-injector-spike/lib/harness.sh
 11	apps/web-platform/test/infra/egress-injector-spike/probes/session-up.sh
-135	apps/web-platform/test/remeasure-sdk-sandbox-network-cache.test.sh
+141	apps/web-platform/test/remeasure-sdk-sandbox-network-cache.test.sh
 1	.claude/hooks/agent-token-tee.sh
 21	.claude/hooks/agent-token-tee.test.sh
 1	.claude/hooks/brand-hex-commit-gate.test.sh

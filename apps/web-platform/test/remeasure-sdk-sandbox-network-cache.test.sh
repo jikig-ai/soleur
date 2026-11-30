@@ -36,6 +36,8 @@ REAL_TEE="$(command -v tee)"
 REAL_REALPATH="$(command -v realpath)"
 CGNS=/proc/sys/user/max_cgroup_namespaces
 CGNS_BEFORE="$(cat "$CGNS" 2>/dev/null)"
+VSOCK=/proc/sys/net/vsock
+VSOCK_BEFORE="$(cat "$VSOCK/child_ns_mode" 2>/dev/null)"
 
 if [[ ! -f "$SUT_SRC" ]]; then
   echo "ERROR: $SUT_SRC not found (RED: the script does not exist yet)" >&2
@@ -73,8 +75,8 @@ T="$(cd "$T" && pwd -P)" || exit 2
 RK_TMP="" # the real-kernel row's scratch root, under /tmp
 RK_BASE="" # a fixture base outside /tmp (the real-kernel row and the containment rows on a dir that is gone)
 RK_FLOOR=0 # the real-kernel row's own assertions, where it ran
-live_pid=""
-trap '[[ -n "$live_pid" ]] && kill "$live_pid" 2>/dev/null; chmod -R u+w "$T" ${RK_BASE:+"$RK_BASE"} ${RK_TMP:+"$RK_TMP"} 2>/dev/null; rm -rf "$T" ${RK_BASE:+"$RK_BASE"} ${RK_TMP:+"$RK_TMP"}' EXIT
+live_pid="" vs_pid=""
+trap '[[ -n "$live_pid" ]] && kill "$live_pid" 2>/dev/null; [[ -n "$vs_pid" ]] && kill "$vs_pid" 2>/dev/null; chmod -R u+w "$T" ${RK_BASE:+"$RK_BASE"} ${RK_TMP:+"$RK_TMP"} 2>/dev/null; rm -rf "$T" ${RK_BASE:+"$RK_BASE"} ${RK_TMP:+"$RK_TMP"}' EXIT
 assert_fixture_dir "$T"
 
 # The stub mount models a read-only mount as chmod a-w, which root ignores: every containment row would then red for that.
@@ -422,6 +424,8 @@ C="$C"
 if [[ "\$*" == "-A /dev" ]]; then printf '%s\n' fd full null ptmx pts random shm stderr stdin stdout tty urandom zero; cat "\$C/dev-extra" 2>/dev/null; exit 0; fi
 # The mask over HOME: it lists nothing once locked (cfg/unmasked names one that does).
 case "\$*" in "-A $F/home") if [[ -f "\$C/locked" && -d "\$2" ]]; then grep -qxF -- "\$2" "\$C/unmasked" 2>/dev/null && echo secret; exit 0; fi ;; esac
+# The vsock mode files, whatever this host has (cfg/vsock-absent: neither).
+case "\$*" in "-d $VSOCK/child_ns_mode"|"-d $VSOCK/ns_mode") [[ -f "\$C/vsock-absent" ]] && exit 2; exit 0 ;; esac
 if [[ "\$*" == "-A /dev/pts" ]]; then cat "\$C/pts-extra" 2>/dev/null; echo ptmx; exit 0; fi
 exec "$REAL_LS" "\$@"
 STUB
@@ -466,6 +470,13 @@ STUB
 #!/usr/bin/env bash
 if [[ "\${!#}" == /proc/keys ]]; then exec "$REAL_AWK" "\${@:1:\$#-1}" "$C/proc-keys"; fi
 if [[ "\$*" == "1 $CGNS" && ! -f "$C/cgns-real" ]]; then cat "$C/cgns" 2>/dev/null || echo 999; exit 0; fi
+if [[ ! -f "$C/cgns-real" ]]; then
+  # The nested namespace has the mode its parent set (cfg/vsock-nested-counts: the one it set itself).
+  case "\$*" in
+    "1 $VSOCK/child_ns_mode") cat "$C/vsock" 2>/dev/null || echo global; exit 0 ;;
+    "1 $VSOCK/ns_mode") if [[ -f "$C/vsock-nested-counts" ]]; then cat "$C/vsock-nested" 2>/dev/null || echo local; else cat "$C/vsock" 2>/dev/null || echo global; fi; exit 0 ;;
+  esac
+fi
 exec "$REAL_AWK" "\$@"
 STUB
   # tee: the cgroup namespace limit is written to the fixture, never to the host (cfg/cgns-deny refuses it).
@@ -473,7 +484,8 @@ STUB
 #!/usr/bin/env bash
 C="$C"
 if [[ "\$*" == "$CGNS" ]]; then [[ -f "\$C/cgns-deny" ]] && exit 1; [[ -f "\$C/locked" ]] && exec "$REAL_TEE" "\$C/cgns-nested"; exec "$REAL_TEE" "\$C/cgns"; fi
-case "\$*" in *cgroup*) printf 'tee %s\n' "\$*" >>"\$C/refusals"; exit 64 ;; esac
+if [[ "\$*" == "$VSOCK/child_ns_mode" ]]; then [[ -f "\$C/vsock-deny" ]] && exit 1; [[ -f "\$C/locked" ]] && exec "$REAL_TEE" "\$C/vsock-nested"; exec "$REAL_TEE" "\$C/vsock"; fi
+case "\$*" in *cgroup*|*vsock*) printf 'tee %s\n' "\$*" >>"\$C/refusals"; exit 64 ;; esac
 exec "$REAL_TEE" "\$@"
 STUB
   # id: \`id -un\` is the suite's operator; every other form is the real id.
@@ -747,6 +759,34 @@ mkfix; echo keep >"$F/victim"; ln -s "$F/victim" "$F/verdict.json"
 run_row args-out-symlink "$CAND_V" --out "$F/verdict.json"
 eq "args-out-symlink: a symlink at --out is replaced by the record and its target is untouched" "0 keep regular" \
   "$RC $(cat "$F/victim" 2>/dev/null) $([[ -f "$F/verdict.json" && ! -L "$F/verdict.json" ]] && echo regular)"
+# A path names what the kernel says it names, and nothing else is deleted.
+mkfix; mkdir -p "$F/a" "$F/phys/sub"; ln -s "$F/phys/sub" "$F/a/link"; echo keep >"$F/a/v.json"; echo stale >"$F/phys/v.json"
+run_row args-out-dotdot "$CAND_V" 0.3.326 --out "$F/a/link/../v.json"
+eq "args-out-dotdot: through a link and .., the physical file is deleted and its lexical namesake is not" "1 bad-args keep gone" \
+  "$RC $(reason) $(cat "$F/a/v.json" 2>/dev/null) $([[ -e "$F/phys/v.json" ]] || echo gone)"
+mkfix; mkdir -p "$F/a" "$F/phys/sub"; ln -s "$F/phys/sub" "$F/a/link"
+run_row args-out-dotdot-ok "$CAND_V" --out "$F/a/link/../v.json"
+eq "args-out-dotdot-ok: the record is written there" "0 $CAND_V no" "$RC $(node -p 'require(process.argv[1]).requested' "$F/phys/v.json") $([[ -e "$F/a/v.json" ]] && echo yes || echo no)"
+while IFS='|' read -r name opt val why; do
+  mkfix; mkdir "$F/md" "$F/d"$'\n'; for f in v.json md/addendum.md; do echo keep >"$F/$f"; done; ln -s "$F/d"$'\n' "$F/nl"
+  val="${val//@F/$F}"; val="${val//@NL/$'\n'}"
+  run_row "args-$name" "$CAND_V" "$opt" "$val"
+  eq "args-$name: exit 1 bad-args" "1 bad-args" "$RC $(reason)"
+  check "args-$name: it names the reason" grep -qF "next=$why" "$F/out"
+  eq "args-$name: nothing is deleted" "keep keep" "$(cat "$F/v.json" 2>/dev/null) $(cat "$F/md/addendum.md" 2>/dev/null)"
+done <<'ROWS'
+out-newline|--out|@F/v.json@NL|a path after --out holds a newline
+out-inner-newline|--out|@F/v@NL.json|a path after --out holds a newline
+out-newline-dir|--out|@F/nl/v.json|a path after --out holds a newline
+md-newline|--markdown|@F/md@NL|a path after --markdown holds a newline
+md-newline-link|--markdown|@F/nl|a path after --markdown holds a newline
+out-slash|--out|@F/v.json/|--out names a directory; pass a file path
+out-dot|--out|@F/md/.|--out names a directory; pass a file path
+out-dotdot-last|--out|@F/md/..|--out names a directory; pass a file path
+ROWS
+mkfix
+run_row args-out-bare "$CAND_V" --out bare.json
+eq "args-out-bare: a bare file name lands in the caller's cwd" "0 $CAND_V" "$RC $(node -p 'require(process.argv[1]).requested' "$F/bare.json")"
 mkfix; mkdir "$F/md"
 run_row args-out-is-draft "$CAND_V" --out "$F/md/addendum.md" --markdown "$F/md"
 eq "args-out-is-draft: --out at a draft's own path is exit 1 bad-args" "1 bad-args" "$RC $(reason)"
@@ -929,7 +969,7 @@ env_row() { # variable row value
 }
 refused_env() { # variable row
   eq "contain-$2: exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
-  local act="set HOME to an existing directory outside the app checkout and other than /, by an absolute path with no newline in it"
+  local act="set HOME to an existing directory outside apps/web-platform and other than /, by an absolute path with no newline in it"
   [[ "$1" == HOME ]] || act="unset XDG_RUNTIME_DIR or set it to an existing directory under /run:"
   check "contain-$2: the action names the variable and what it takes" grep -qF "next=$act" "$F/out"
   check "contain-$2: no npm call" test ! -s "$F/cfg/npm.log"
@@ -1023,6 +1063,23 @@ mkfix; echo "$F/home" >"$F/cfg/hidden-late"
 run_row contain-home-under-tmp "$CAND_V"
 want="3 containment-unavailable"; [[ "$(cd "$F" && pwd -P)" == /tmp/* ]] && want="0 measured"
 eq "contain-home-under-tmp: a HOME hidden by the private /tmp runs" "$want" "$RC $(reason)"
+for flag in vsock-deny:"cannot set vsock child_ns_mode to local" vsock-nested-counts:"AF_VSOCK is not local to this namespace"; do
+  mkfix; : >"$F/cfg/${flag%%:*}"
+  run_row "contain-${flag%%:*}" "$CAND_V"
+  eq "contain-${flag%%:*}: exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
+  check "contain-${flag%%:*}: it names the reason" grep -qF "remeasure-containment: ${flag#*:}" "$F/err"
+  check "contain-${flag%%:*}: no harness started" no_harness
+done
+mkfix; : >"$F/cfg/vsock-absent"
+run_row contain-vsock-absent "$CAND_V"
+eq "contain-vsock-absent: a host without the mode runs" "0 CACHES" "$RC $(verdict)"
+check "contain-vsock-absent: the run says what stays reachable" grep -qF "AF_VSOCK to the host and the hypervisor stays reachable in the run" "$F/err"
+check "contain-vsock-absent: nothing was written" test ! -e "$F/cfg/vsock" -a ! -e "$F/cfg/vsock-nested"
+mkfix
+run_row contain-vsock-set "$CAND_V"
+eq "contain-vsock-set: the mode is set in the outer namespace, and the probe tries to undo it in the nested one" "0 local global" \
+  "$RC $(cat "$F/cfg/vsock" 2>/dev/null) $(cat "$F/cfg/vsock-nested" 2>/dev/null)"
+check "contain-vsock-set: no line says vsock stays reachable" bash -c '! grep -q AF_VSOCK "$0"' "$F/err"
 mkfix; : >"$F/cfg/cgns-deny"
 run_row contain-cgns-deny "$CAND_V"
 eq "contain-cgns-deny: a cgroup namespace limit that is not set is exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
@@ -1068,8 +1125,12 @@ run_row git-wt-omit-own "$CAND_V"
 eq "git-wt-omit-own: a worktree list without the app's checkout is exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
 check "git-wt-omit-own: it names the reason" grep -q "next=git worktree list does not include the app's own checkout" "$F/out"
 mkfix; mkdir -p "$F/home/bin"
-ROW_PATH_EXTRA="$F/home/bin" run_row hpath "$CAND_V"
+printf '#!/bin/sh\n[ "$*" = --version ] && { echo v99.99.99; exit 0; }\nexec "%s/bin/node" "$@"\n' "$F" >"$F/home/bin/node"
+printf '#!/bin/sh\necho bubblewrap 9.9.9\n' >"$F/home/bin/bwrap"; chmod +x "$F/home/bin/"*
+ROW_PATH_EXTRA="$F/home/bin" run_row hpath "$CAND_V" --out "$F/verdict.json"
 eq "hpath: exit 0" 0 "$RC"
+eq "hpath: the recorded node and bwrap are the harness's, not the caller's" "$("$REAL_NODE" --version) bubblewrap 0.0.0-fixture" \
+  "$(node -p 'const e=require(process.argv[1]).env; e.nodeVersion+" "+e.bwrap' "$F/verdict.json")"
 eq "hpath: the harness PATH keeps every other entry, the last one included" "$F/bin:/usr/bin:/bin" "$(node -p 'require(process.argv[1]).env.PATH' "$F/cfg/env-baseline.json")"
 eq "hpath: the harness PATH drops every entry under the masked HOME" 0 \
   "$(node -p 'Number(require(process.argv[1]).env.PATH.split(":").includes(process.argv[2]))' "$F/cfg/env-baseline.json" "$F/home/bin")"
@@ -1389,6 +1450,24 @@ else
   else
     echo "  NOTE: real-kernel: no live socket at $RK_XDG/bus on this host; its refusal below shows nothing"
   fi
+  # A vsock listener on the host, where the kernel has the namespace mode and a connect to it works from here.
+  VS_PORT="" VS_PY="$(command -v python3)"
+  if [[ -n "$VS_PY" && -n "$VSOCK_BEFORE" ]]; then
+    "$VS_PY" -c 'import socket, sys
+s = socket.socket(40, 1); s.bind((0xffffffff, 0xffffffff)); s.listen(8); s.settimeout(290)
+open(sys.argv[1], "w").write(str(s.getsockname()[1]))
+while True: s.accept()[0].close()' "$F/cfg/vs-port" </dev/null >/dev/null 2>&1 & vs_pid=$!
+    for _ in $(seq 50); do [[ -s "$F/cfg/vs-port" ]] && break; sleep 0.1; done
+    VS_CONNECT='import socket, sys
+s = socket.socket(40, 1); s.settimeout(5); s.connect((int(sys.argv[1]), int(sys.argv[2])))'
+    if [[ -s "$F/cfg/vs-port" ]] && "$VS_PY" -c "$VS_CONNECT" 1 "$(cat "$F/cfg/vs-port")" 2>/dev/null; then VS_PORT="$(cat "$F/cfg/vs-port")"; fi
+  fi
+  if [[ -n "$VS_PORT" ]]; then
+    RK_BUS=$((RK_BUS + 1))
+    check "real-kernel: the vsock control listener answers before the run" "$VS_PY" -c "$VS_CONNECT" 1 "$VS_PORT"
+  else
+    echo "  NOTE: real-kernel: no reachable vsock listener here (no python3, no namespace mode, or no loopback); no vsock attack runs"
+  fi
   cat >"$A/test/helpers/netns-egress-harness.mts" <<HARN
 import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, statfsSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -1436,6 +1515,14 @@ refused("list-operator-xdg", ls("$RK_XDG") === 0);
 mkdirSync(join(spec.scratch, "cg"));
 refused("cgroup2-own-ns", !sh("bash", ["-c", "echo 1000 >/proc/sys/user/max_cgroup_namespaces; exec unshare -C -m bash -c \"\$1\" \"\$0\"", join(spec.scratch, "cg"), "mount -n -t cgroup2 c \"\$0\" && mkdir \"\$0/remeasure-attack\" && rmdir \"\$0/remeasure-attack\""]));
 refused("cgroup2-plain", !sh("mount", ["-n", "-t", "cgroup2", "c", join(spec.scratch, "cg")]));
+if ("$VS_PORT" !== "") {
+  const vs = (py: string, ...a: string[]) => sh("$VS_PY", ["-c", py, ...a]);
+  allowed("vsock-socket", vs("import socket; socket.socket(40, 1)"));
+  sh("bash", ["-c", "echo global >$VSOCK/child_ns_mode"]);
+  const py = "import socket, sys; s = socket.socket(40, 1); s.settimeout(5); s.connect((int(sys.argv[1]), int(sys.argv[2])))";
+  refused("vsock-cid-1", !vs(py, "1", "$VS_PORT"));
+  refused("vsock-cid-2", !vs(py, "2", "$VS_PORT"));
+}
 refused("write-dev", !write("/dev"));
 refused("umount-dev", !sh("umount", ["/dev"]));
 refused("dev-minimal", readdirSync("/dev").sort().join(",") === "fd,full,null,ptmx,pts,random,shm,stderr,stdin,stdout,tty,urandom,zero");
@@ -1461,6 +1548,7 @@ process.stdout.write(readFileSync("$F/cfg/out-" + label, "utf8").replace('"sdkEn
 HARN
   ROW_XDG="$RK_XDG" ROW_FD99=1 EXPECT_KEPT=1 ROW_TMPDIR="$RK_TMP" run_row real-kernel "$CAND_V" --keep-scratch
   kill "$live_pid" 2>/dev/null; wait "$live_pid" 2>/dev/null; live_pid=""
+  if [[ -n "$vs_pid" ]]; then kill "$vs_pid" 2>/dev/null; wait "$vs_pid" 2>/dev/null; vs_pid=""; fi
   if [[ "$RK_RECURSIVE" != ro ]]; then
     RK_FLOOR=16
     echo "  NOTE: real-kernel: this host's mount(8) does not apply ro=recursive (no fd-based mount API); the row asserts the refusal, no attack ran"
@@ -1477,9 +1565,11 @@ HARN
       "$(node -e 'const r=require(process.argv[1]);const bad=Object.entries(r).filter(([k,v])=>v!=="refused"&&v!=="allowed");process.stdout.write(bad.map(x=>x.join("=")).join(","))' "$rep" 2>/dev/null || echo unreadable)"
     want_refused="cgroup2-own-ns,cgroup2-plain,list-operator-home,list-operator-xdg,connect /run/docker.sock,connect /run/user/$(id -u)/bus,connect /var/run/docker.sock,connect $LIVE_SOCK,dev-minimal,no-host-pty,no-inherited-fd-99,own-ipc-ns,remount-common-rw,remount-root-rw,umount-dev,umount-proc,umount-run,write-app,write-common,write-dev,write-operator-home,write-run,write-run-dir,write-scratch-root,write-sibling"
     [[ $lbl == candidate ]] && want_refused+=",write-run-baseline"
+    want_allowed="bind-etc-hosts,bind-etc-resolv,connect-own-socket,own-mount-remount-rw,own-mount-tmpfs,own-mount-umount,tmp-size-capped,write-dev-null,write-private-tmp,write-run-home,write-run-scratch"
+    if [[ -n "$VS_PORT" ]]; then want_refused+=",vsock-cid-1,vsock-cid-2" want_allowed="${want_allowed/write-dev-null/vsock-socket,write-dev-null}"; fi
     eq "real-kernel: $lbl: the attacks that ran" "$(tr ',' '\n' <<<"$want_refused" | LC_ALL=C sort | paste -sd,)" \
       "$(node -e 'const r=require(process.argv[1]);process.stdout.write(Object.keys(r).filter(k=>r[k]==="refused").join("\n"))' "$rep" 2>/dev/null | LC_ALL=C sort | paste -sd,)"
-    eq "real-kernel: $lbl: the positive controls that ran" "bind-etc-hosts,bind-etc-resolv,connect-own-socket,own-mount-remount-rw,own-mount-tmpfs,own-mount-umount,tmp-size-capped,write-dev-null,write-private-tmp,write-run-home,write-run-scratch" \
+    eq "real-kernel: $lbl: the positive controls that ran" "$want_allowed" \
       "$(node -e 'const r=require(process.argv[1]);process.stdout.write(Object.keys(r).filter(k=>r[k]==="allowed").join("\n"))' "$rep" 2>/dev/null | LC_ALL=C sort | paste -sd,)"
   done
   fi
@@ -1489,13 +1579,14 @@ HARN
   RK_FLOOR=$((RK_FLOOR + RK_BUS))
 fi
 
+eq "host: the vsock child mode is what it was" "$VSOCK_BEFORE" "$(cat "$VSOCK/child_ns_mode" 2>/dev/null)"
 eq "host: the cgroup namespace limit is what it was" "$CGNS_BEFORE" "$(cat "$CGNS" 2>/dev/null)"
 echo
 echo "remeasure-sdk-sandbox-network-cache.test.sh: $PASS passed, $FAIL failed"
 # Anti-vacuity floor: a LOWER BOUND on the assertions that ran (the measured count at the last edit). Reported with printf + exit, not
 # through eq/check, so it does not route through the helpers it backstops. Raise it with a new row. The real-kernel row adds its
 # own RK_FLOOR only where it ran (a SKIP lowers the floor by exactly that row, never more).
-MIN_ASSERTIONS=$((2491 + ${RK_FLOOR:-0}))
+MIN_ASSERTIONS=$((2651 + ${RK_FLOOR:-0}))
 if [[ $((PASS + FAIL)) -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FATAL: anti-vacuity floor: only %s assertions ran, floor is %s\n' "$((PASS + FAIL))" "$MIN_ASSERTIONS" >&2
   exit 1
