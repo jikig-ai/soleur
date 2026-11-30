@@ -7,6 +7,7 @@ import json, os, re, sqlite3, subprocess, sys, tempfile
 mode, ver, repo, out = sys.argv[1:5]
 SH = f"{repo}/apps/web-platform/infra/inngest-trace-retention.sh"
 env = {**os.environ}
+TMP = tempfile.TemporaryDirectory()  # removed at exit
 if mode == "pg":
     ip = subprocess.check_output(["docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", "rspk12787-pga"], text=True).strip()
     uri = f"postgres://postgres@{ip}:5432/ing?sslmode=disable"
@@ -25,7 +26,7 @@ else:
 def snap(): return {t: int(q(f"select count(*) from {t}")) for t in tables}
 def status(): return q("select status, count(*), count(ended_at), max(ended_at) from trace_runs group by status order by status").splitlines()
 def go(tag, *args):
-    e = {**env, "INNGEST_TRACE_RETENTION_MARKER": tempfile.mkdtemp() + "/marker"}
+    e = {**env, "INNGEST_TRACE_RETENTION_MARKER": f"{TMP.name}/{tag}"}
     p = subprocess.run(["bash", SH, *args], env=e, capture_output=True, text=True)
     return {"rc": p.returncode, "out": (p.stdout + p.stderr).strip().splitlines()}
 r = {"row": f"H8-{mode}", "v": ver, "status_codes": status(), "created_at_sample": q("select created_at from function_finishes limit 1"), "before": snap()}
