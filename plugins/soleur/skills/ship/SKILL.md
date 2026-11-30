@@ -1063,7 +1063,7 @@ The PR's diff will produce drift on `terraform_data.deploy_pipeline_fix` by desi
 if [[ -z "${CI:-}" && -z "${GITHUB_ACTIONS:-}" ]] && ssh-add -l >/dev/null 2>&1; then
   # Bridge target only (NOT deploy_pipeline_fix): this fallback lands a handler/helper/
   # sudoers change now; the webhook push is covered by the CI auto-apply. Never widen it.
-  bash scripts/lib/doppler-read.sh tfapply apply -target=terraform_data.infra_config_handler_bootstrap -input=true
+  bash "$(git rev-parse --show-toplevel)/scripts/lib/doppler-read.sh" tfapply apply -target=terraform_data.infra_config_handler_bootstrap -input=true
   # The Terraform "yes" prompt is the load-bearing authorization
   # (hr-menu-option-ack-not-prod-write-auth). Do NOT pass -auto-approve.
 fi
@@ -1072,12 +1072,12 @@ fi
 Verify via the no-host-login status hook (`hr-no-ssh-fallback-in-runbooks`; `files_written == files_total` at `/hooks/infra-config-status`, never an SSH hash compare):
 
 ```bash
-WEBHOOK_SECRET=$(bash scripts/lib/doppler-read.sh get soleur-deploy-channel prd WEBHOOK_DEPLOY_SECRET)
-CF_ACCESS_ID=$(bash scripts/lib/doppler-read.sh get soleur-deploy-channel prd CF_ACCESS_CLIENT_ID)
-CF_ACCESS_SECRET=$(bash scripts/lib/doppler-read.sh get soleur-deploy-channel prd CF_ACCESS_CLIENT_SECRET)
+WEBHOOK_SECRET=$(bash "$(git rev-parse --show-toplevel)/scripts/lib/doppler-read.sh" get soleur-deploy-channel prd WEBHOOK_DEPLOY_SECRET)
+CF_ACCESS_ID=$(bash "$(git rev-parse --show-toplevel)/scripts/lib/doppler-read.sh" get soleur-deploy-channel prd CF_ACCESS_CLIENT_ID)
+CF_ACCESS_SECRET=$(bash "$(git rev-parse --show-toplevel)/scripts/lib/doppler-read.sh" get soleur-deploy-channel prd CF_ACCESS_CLIENT_SECRET)
 HMAC=$(printf '' | HMAC_KEY="$WEBHOOK_SECRET" python3 -I -c 'import hashlib,hmac,os,sys;k=os.environb.get(b"HMAC_KEY");k or sys.exit(1);sys.stdout.write(hmac.new(k,sys.stdin.buffer.read(),hashlib.sha256).hexdigest())')
 # headers ride curl's stdin config, not argv
-APP_DOMAIN_BASE="$(bash scripts/derive-app-domain-base.sh)"  # committed variables.tf derivation — never a runtime store, a planted value would redirect the signed request below
+APP_DOMAIN_BASE="$(bash "$(git rev-parse --show-toplevel)/scripts/derive-app-domain-base.sh")"  # committed variables.tf derivation — never a runtime store, a planted value would redirect the signed request below
 (LC_ALL=C; for n in HMAC CF_ACCESS_ID CF_ACCESS_SECRET APP_DOMAIN_BASE; do case "${!n}" in ''|*[!A-Za-z0-9._~+/=-]*) echo "$n unset or not [A-Za-z0-9._~+/=-] (refused, not sent)" >&2; exit 1;; esac; done) || exit 1
 curl --disable --proto '=https' -m 30 -fsS --config - \
   "https://deploy.${APP_DOMAIN_BASE}/hooks/infra-config-status" \
@@ -1096,7 +1096,7 @@ This PR edits `terraform_data.deploy_pipeline_fix` trigger files. Drift will be
 detected on the next 12h cron tick. To prevent the drift-issue cycle, run the
 apply as part of the merge ritual:
 
-  bash scripts/lib/doppler-read.sh tfapply apply -target=terraform_data.deploy_pipeline_fix -input=true
+  bash "$(git rev-parse --show-toplevel)/scripts/lib/doppler-read.sh" tfapply apply -target=terraform_data.deploy_pipeline_fix -input=true
 
 You will be prompted for "yes" by Terraform — that prompt is the load-bearing
 authorization per `hr-menu-option-ack-not-prod-write-auth`. Do NOT pass
