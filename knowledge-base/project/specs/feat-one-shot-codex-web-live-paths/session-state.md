@@ -5442,3 +5442,34 @@
   190–194 retain their bytes. PR #9051 remains draft at `2cb8c6d98325`
   with auto-merge off. Hosted worker wiring, forward retention, renewal,
   and durable resend reconciliation remain open.
+
+### Recovery continuation — 2026-11-30, definite non-dispatch retry rehearsal
+
+- The disposable PostgreSQL claim prototype now records a definitive
+  pre-admission refusal under the same logical turn and payload
+  commitment. An explicit retry must match the stored scope and revision
+  before atomically changing the disposition to accepted. Two connections
+  competing for the same revision produced one acceptance. Requests with
+  no row, the wrong revision, a changed payload, or altered scope could
+  not claim the retry. A fresh connection read the accepted result,
+  and a late refusal could not overwrite it.
+- The new test first failed without the transition. The initial
+  implementation run reused an intentionally closed fixture connection;
+  using the restarted connection corrected the test. Removing the SQL
+  revision predicate reproduced an acceptance for the wrong revision.
+  The restored predicate passed the disposable suite. This checks the
+  database transition using synthetic caller assertions. Runtime status
+  authentication, provider admission, and the client resend hold remain
+  outside this fixture.
+- Full web-platform TypeScript again exited 137 with the previous
+  incremental cache and a 3 GiB Node heap. A scoped check extended the
+  app's strict TypeScript configuration with the changed archive replay
+  test as its root and checked its full import graph. That check passed
+  with pinned Node 22.23.4 and used about 740 MiB of compiler memory.
+  The full-project check remains pending.
+- GitHub main still ended at ordinal 189 at `e93b86b1aecf`. PR #9051
+  remains open and draft at `2cb8c6d98325` with auto-merge off. Searches of
+  public project Slack messages returned no matching approval evidence.
+  The approved hosted targets and provider bounds, contracting-subject
+  eligibility, and original mailbox receipt with its projection remain
+  open. No shared ledger or hosted system was used.

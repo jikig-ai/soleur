@@ -17,27 +17,58 @@ async function installSyntheticClaims(db) {
     run_id text NOT NULL, turn_id text NOT NULL, subject_id text NOT NULL,
     workspace_id text NOT NULL, conversation_id text NOT NULL, generation bigint NOT NULL,
     commitment text NOT NULL, version integer NOT NULL,
+    disposition text NOT NULL CHECK (disposition IN ('accepted', 'not_dispatched')),
+    revision integer NOT NULL DEFAULT 1,
     PRIMARY KEY (run_id, turn_id)
   )`;
 }
 
+async function insertSyntheticDisposition(db, value, disposition) {
+  const inserted = await db`INSERT INTO public.synthetic_codex_claims
+    (run_id, turn_id, subject_id, workspace_id, conversation_id, generation, commitment, version, disposition)
+    VALUES (${value.run}, ${value.turn}, ${value.subject}, ${value.workspace}, ${value.conversation},
+      ${value.generation}, ${value.commitment}, ${value.version}, ${disposition})
+    ON CONFLICT (run_id, turn_id) DO NOTHING RETURNING run_id`;
+  return inserted.length === 1;
+}
+
 async function claimSyntheticTurn(db, value) {
   if (!valid(value)) return 'unknown';
-  const inserted = await db`INSERT INTO public.synthetic_codex_claims
-    (run_id, turn_id, subject_id, workspace_id, conversation_id, generation, commitment, version)
-    VALUES (${value.run}, ${value.turn}, ${value.subject}, ${value.workspace}, ${value.conversation},
-      ${value.generation}, ${value.commitment}, ${value.version})
-    ON CONFLICT (run_id, turn_id) DO NOTHING RETURNING run_id`;
-  if (inserted.length === 1) return 'inserted_in_transaction';
+  if (await insertSyntheticDisposition(db, value, 'accepted')) return 'inserted_in_transaction';
   return await readSyntheticTurn(db, value) === 'accepted' ? 'existing_row' : 'unknown';
 }
 
+function matchesSyntheticTurn(db, value) {
+  return db`run_id = ${value.run} AND turn_id = ${value.turn} AND subject_id = ${value.subject}
+    AND workspace_id = ${value.workspace} AND conversation_id = ${value.conversation}
+    AND generation = ${value.generation} AND commitment = ${value.commitment} AND version = ${value.version}`;
+}
+
+async function readSyntheticDisposition(db, value) {
+  if (!valid(value)) return { outcome: 'unknown' };
+  const [row] = await db`SELECT disposition AS outcome, revision FROM public.synthetic_codex_claims
+    WHERE ${matchesSyntheticTurn(db, value)}`;
+  return row ?? { outcome: 'unknown' };
+}
+
 async function readSyntheticTurn(db, value) {
+  const { outcome } = await readSyntheticDisposition(db, value);
+  return outcome === 'accepted' ? 'accepted' : 'unknown';
+}
+
+// Only the synthetic pre-admission authority records a definitive refusal.
+// An unresolved or absent claim never grants retry authority.
+async function recordSyntheticNonDispatch(db, value) {
   if (!valid(value)) return 'unknown';
-  const rows = await db`SELECT 1 FROM public.synthetic_codex_claims
-    WHERE run_id = ${value.run} AND turn_id = ${value.turn} AND subject_id = ${value.subject}
-      AND workspace_id = ${value.workspace} AND conversation_id = ${value.conversation}
-      AND generation = ${value.generation} AND commitment = ${value.commitment} AND version = ${value.version}`;
+  return await insertSyntheticDisposition(db, value, 'not_dispatched') ? 'not_dispatched' : 'unknown';
+}
+
+async function retrySyntheticTurn(db, value, revision) {
+  if (!valid(value) || !Number.isInteger(revision) || revision < 1 || revision >= 2 ** 31) return 'unknown';
+  const rows = await db`UPDATE public.synthetic_codex_claims
+    SET disposition = 'accepted', revision = revision + 1
+    WHERE ${matchesSyntheticTurn(db, value)} AND disposition = 'not_dispatched' AND revision = ${revision}
+    RETURNING revision`;
   return rows.length === 1 ? 'accepted' : 'unknown';
 }
 
@@ -142,6 +173,33 @@ try {
     assert.equal(await readSyntheticTurn(fresh, discarded), 'accepted');
     assert.equal(await claimSyntheticTurn(fresh, discarded), 'existing_row');
   } finally { await fresh.end({ timeout: 2 }); }
+  const refused = { ...turn, turn: 'refused-synthetic' };
+  assert.equal(await retrySyntheticTurn(second, refused, 1), 'unknown');
+  assert.equal(await recordSyntheticNonDispatch(second, refused), 'not_dispatched');
+  assert.deepEqual(await readSyntheticDisposition(restarted, refused), {
+    outcome: 'not_dispatched', revision: 1,
+  });
+  assert.equal(await claimSyntheticTurn(restarted, refused), 'unknown');
+  for (const field of ['subject', 'workspace', 'conversation', 'commitment', 'generation', 'version']) {
+    const replacement = typeof turn[field] === 'number' ? 2 : field === 'commitment' ? 'b'.repeat(64) : `other-${turn[field]}`;
+    const changed = { ...refused, [field]: replacement };
+    assert.equal(await retrySyntheticTurn(second, changed, 1), 'unknown');
+    assert.deepEqual(await readSyntheticDisposition(second, changed), { outcome: 'unknown' });
+  }
+  assert.equal(await retrySyntheticTurn(second, refused, 2), 'unknown');
+  const retries = await Promise.all([
+    retrySyntheticTurn(second, refused, 1),
+    retrySyntheticTurn(restarted, refused, 1),
+  ]);
+  assert.deepEqual(retries.sort(), ['accepted', 'unknown']);
+  assert.equal(await retrySyntheticTurn(restarted, refused, 1), 'unknown');
+  assert.equal(await recordSyntheticNonDispatch(second, refused), 'unknown');
+  const afterRetry = connect();
+  try {
+    assert.deepEqual(await readSyntheticDisposition(afterRetry, refused), {
+      outcome: 'accepted', revision: 2,
+    });
+  } finally { await afterRetry.end({ timeout: 2 }); }
   console.log('synthetic claim prototype passed');
 } finally {
   await first.end({ timeout: 2 });
