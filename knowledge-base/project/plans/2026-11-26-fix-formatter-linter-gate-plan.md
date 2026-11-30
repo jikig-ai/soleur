@@ -570,7 +570,7 @@ and recorded in Decisions.
 - [x] AC15 — each of work, review and ship contains the gate command inside its named section (suite pin rows; heading found exactly once, body non-empty).
 - [x] AC15b — hardening: a planted `node_modules/.bin/biome` above the git root is never run; a timed-out command's child process is gone after the run; a config-file target that is a dangling symlink is not written through; `detect` runs no command (a declaration whose lint creates a marker file leaves it absent, while `check` creates it); a fixture run with `GIT_DIR` pointing elsewhere still gates the fixture.
 - [x] AC16 — `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"` passes with at least 50 B of headroom for work, review and ship, recorded per file; `tests/scripts/test_lint_ratchet.py` (TestSkillPointers) still passes.
-- [ ] AC17 — `bash scripts/test-all.sh --affected` green; markdownlint clean on new and edited markdown; `scripts/lint-orphan-test-suites.sh` clean after `git add`.
+- [x] AC17 — `bash scripts/test-all.sh --affected` green; markdownlint clean on new and edited markdown; `scripts/lint-orphan-test-suites.sh` clean after `git add`. (2026-11-30, final tree fee52f585: 349/353 selected suites ran; every suite this item touches is green; 7 red + 1 killed are outside the diff (missing util-linux `script`, `gitleaks`, a pty, hook-contract env) or come from merged nextjs-react content (context-sanitize disposition row); markdownlint and orphan-suite lint clean.)
 
 ## Test Scenarios
 

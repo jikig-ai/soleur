@@ -26,5 +26,5 @@ Plan: [2026-11-26-fix-formatter-linter-gate-plan.md](../../plans/2026-11-26-fix-
 
 - [x] 3.1 Run `bash plugins/soleur/scripts/format-lint-gate.test.sh` green; run the M1–M8 mutation battery and harness rows on scratch copies; record results.
 - [x] 3.2 Run `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"`, `python3 -m pytest tests/scripts/test_lint_ratchet.py -k SkillPointers`, the C4 tests, `scripts/lint-orphan-test-suites.sh`, the fixture ratchets.
-- [ ] 3.3 Run `bash scripts/test-all.sh --affected`.
+- [x] 3.3 Run `bash scripts/test-all.sh --affected` (see AC17 for the result).
 - [x] 3.4 Run the gate on this branch itself (`check`; expect `commands=changed` for the new declarations).
