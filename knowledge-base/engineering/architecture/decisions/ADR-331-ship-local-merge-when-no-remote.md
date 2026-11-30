@@ -14,7 +14,7 @@ remote-only steps (the one-shot draft PR, the overlap check, push, PR polling) f
 another, and several earlier gates that diff against `origin/main` passed vacuously. The default
 branch may be checked out in the main working tree, in another linked worktree, or nowhere at all
 (a bare root, ADR-099), so "just merge it" is not one operation. Plan:
-`knowledge-base/project/plans/2026-11-26-fix-ship-local-merge-no-remote-plan.md` (its Output
+`knowledge-base/project/plans/archive/20261130-131221-2026-11-26-fix-ship-local-merge-no-remote-plan.md` (its Output
 Contract is the line-level contract; the technical forks were ruled by the CTO agent).
 
 ## Decision

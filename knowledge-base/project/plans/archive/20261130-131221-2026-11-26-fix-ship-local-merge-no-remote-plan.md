@@ -517,18 +517,18 @@ sandbox, so the REST list was used): no open scope-out names any file in Files t
 
 ## Acceptance Criteria
 
-- [ ] AC1 — `detect` prints exactly `SHIP_REMOTE=none base=<name>` (zero remotes; `base=master` in a master-only repo), `SHIP_REMOTE=none base=unresolved` (main and master, no `init.defaultBranch`), `SHIP_REMOTE=present` (any remote); exit 0; exit 2 outside a repository.
-- [ ] AC2 — `merge --headless` with review evidence fast-forwards the default branch to the feature tip and prints the one merged line (non-bare layout: default checked out in another worktree, files move; bare layout and parked main worktree: default checked out nowhere).
-- [ ] AC3 — `merge --answer yes` behaves as AC2; `merge --answer no` leaves the default branch unchanged and prints the one declined line.
-- [ ] AC4 — Every refusal prints exactly one `LOCAL-MERGE: not merged - … Next: …` line, exits 3 (4 for default-moved), and leaves both tips unchanged: no review evidence, default moved, checkout mid-operation, default rebased or bisected in another worktree, dirty overlapping file (with and without `merge.autoStash`), remote present, detached HEAD, on the default branch, ambiguous default, own tracked changes (a zero-commit branch is `already merged`, see Review Reconciliation).
-- [ ] AC5 — A re-run after a merge prints `LOCAL-MERGE: already merged - …` and exits 0.
-- [ ] AC6 — `worktree-manager.sh draft-pr` in a zero-remote repo prints exactly `SKIPPED (no git remote): draft PR`, makes no commit, makes no `gh` call, exits 0.
-- [ ] AC7 — `pr-overlap-preflight.sh` in a zero-remote repo prints the one plain line + `SOLEUR_OVERLAP exit=0 prs=none vehicle=none skipped=no-remote`, exits 0, makes no `gh` call; the existing overlap suite stays green with its fixtures carrying a configured `origin`.
-- [ ] AC8 — `completion-floor.sh --phase ship` with zero remotes: pass after a merge; `missing=local-merge` before a merge, after a decline, and on the default branch itself; `missing=uncommitted-changes` with tracked changes; `missing=base-unresolved` (exit 2) when the base is undecidable; the work phase reads `refs/heads/<name>` as its base.
-- [ ] AC9 — ship SKILL.md has exactly one `## No-Remote Local Merge` heading whose body runs `local-merge-no-remote.sh" detect` and links `./references/no-remote-local-merge.md`; the file stays within its `skill-body-budget.json` ceiling (net growth ≤ 0 bytes, measured).
-- [ ] AC10 — The reference carries the interactive question, the headless rule, the outcome table with each next step, the one-round sync rule, a skip row for draft PR, overlap check, push, pull request and merge poll, and the script rows.
+- [x] AC1 — `detect` prints exactly `SHIP_REMOTE=none base=<name>` (zero remotes; `base=master` in a master-only repo), `SHIP_REMOTE=none base=unresolved` (main and master, no `init.defaultBranch`), `SHIP_REMOTE=present` (any remote); exit 0; exit 2 outside a repository.
+- [x] AC2 — `merge --headless` with review evidence fast-forwards the default branch to the feature tip and prints the one merged line (non-bare layout: default checked out in another worktree, files move; bare layout and parked main worktree: default checked out nowhere).
+- [x] AC3 — `merge --answer yes` behaves as AC2; `merge --answer no` leaves the default branch unchanged and prints the one declined line.
+- [x] AC4 — Every refusal prints exactly one `LOCAL-MERGE: not merged - … Next: …` line, exits 3 (4 for default-moved), and leaves both tips unchanged: no review evidence, default moved, checkout mid-operation, default rebased or bisected in another worktree, dirty overlapping file (with and without `merge.autoStash`), remote present, detached HEAD, on the default branch, ambiguous default, own tracked changes (a zero-commit branch is `already merged`, see Review Reconciliation).
+- [x] AC5 — A re-run after a merge prints `LOCAL-MERGE: already merged - …` and exits 0.
+- [x] AC6 — `worktree-manager.sh draft-pr` in a zero-remote repo prints exactly `SKIPPED (no git remote): draft PR`, makes no commit, makes no `gh` call, exits 0.
+- [x] AC7 — `pr-overlap-preflight.sh` in a zero-remote repo prints the one plain line + `SOLEUR_OVERLAP exit=0 prs=none vehicle=none skipped=no-remote`, exits 0, makes no `gh` call; the existing overlap suite stays green with its fixtures carrying a configured `origin`.
+- [x] AC8 — `completion-floor.sh --phase ship` with zero remotes: pass after a merge; `missing=local-merge` before a merge, after a decline, and on the default branch itself; `missing=uncommitted-changes` with tracked changes; `missing=base-unresolved` (exit 2) when the base is undecidable; the work phase reads `refs/heads/<name>` as its base.
+- [x] AC9 — ship SKILL.md has exactly one `## No-Remote Local Merge` heading whose body runs `local-merge-no-remote.sh" detect` and links `./references/no-remote-local-merge.md`; the file stays within its `skill-body-budget.json` ceiling (net growth ≤ 0 bytes, measured).
+- [x] AC10 — The reference carries the interactive question, the headless rule, the outcome table with each next step, the one-round sync rule, a skip row for draft PR, overlap check, push, pull request and merge poll, and the script rows.
 - [ ] AC11 — `bash plugins/soleur/test/ship-local-merge-no-remote.test.sh` passes with an anti-vacuity floor; `bash plugins/soleur/test/pr-overlap-preflight.test.sh` passes; `bash plugins/soleur/scripts/completion-floor.test.sh` passes; the default affected gate (`bash scripts/test-all.sh`) is green or each failure is proven pre-existing on `main`.
-- [ ] AC12 — ADR created; `bash plugins/soleur/test/c4-count-parity.test.sh` green.
+- [x] AC12 — ADR created; `bash plugins/soleur/test/c4-count-parity.test.sh` green.
 
 ## Test Scenarios
 
