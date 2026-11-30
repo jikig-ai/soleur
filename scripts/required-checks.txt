@@ -171,11 +171,17 @@ skill-security-scan PR gate
 #   guards-ruleset (.github/workflows/ci.yml job `guards-ruleset`)
 #     members: adr-ordinals, rule-body-lint, tc-document-sha-guard,
 #     marketplace-manifest-guard, service-role-allowlist-gate,
-#     credential-path-guard, cve-safe-status, lockfile-sync, grok-fidelity.
+#     credential-path-guard, cve-safe-status, kb-archive, lockfile-sync,
+#     grok-fidelity.
 #       - cve-safe-status (#12348, ADR-322): REACHABLE — full scan of every
 #         tracked knowledge-base/ file, which includes weakness-digest.md. The
 #         action earns this green by running `lint-cve-safe-status.py --paths`
 #         over its staged paths before opening the PR (parity Test 11).
+#       - kb-archive (#13123): CONTENT-SCOPED, UNREACHABLE — its census covers
+#         knowledge-base/project/{specs,plans,brainstorms}, disjoint from
+#         ALLOWED_PATHS = {weakness-digest.md} (∅). Re-derive (#6049) if
+#         ALLOWED_PATHS ever gains a path under one of those three roots: that
+#         change must reproduce the census over the staged paths first.
 #       - credential-path-guard: REACHABLE — and this is the member that breaks
 #         the unreachability pattern. Its SCAN_DIRS = (plugins, knowledge-base)
 #         over tracked *.md INCLUDES knowledge-base/project/weakness-digest.md,

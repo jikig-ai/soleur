@@ -838,6 +838,7 @@ AFFECTED_CLAUDE_HOOKS_HOOK_SUITE_DEP_UNRESOLVED_TEST_SH_PATHS=(
   "glob:scripts/*.test.sh"
   "glob:scripts/followthroughs/*.test.sh"
   "glob:tests/scripts/*.sh"
+  "glob:tests/scripts/argv-bearer-sweep/*.sh"
   "scripts/context-reviewed-gate-discoverability.sh"
   "scripts/hook-input-fault-discoverability-probe.sh"
   "scripts/resend-alert-path-discoverability.sh"
@@ -1888,6 +1889,10 @@ AFFECTED_TESTS_SCRIPTS_ARGV_BEARER_SWEEP_PATHS=(
   # S5 Guard 1: the census ceiling table is read for the row-identity comparison.
   "scripts/fixtures/shell-trace-refusal/rule-e-census-ceiling.tsv"
   "scripts/followthroughs/"
+  # The suite is a split driver (#13099): the assertions live in the sourced fragments, so an edit to
+  # any fragment must select the suite. The edge is the directory prefix, never a member list, because
+  # the fragment population is derived by the driver's structural preamble, not fixed.
+  "tests/scripts/argv-bearer-sweep/"
   # G1 PR-4a (#10937): the parity script is the one HMAC surface this suite still EXECUTES directly under the shim
   # (live status arm, hostile-credential, xtrace, big-secret and mutant rows); it used to be reached only through the retired probes.
   "scripts/check-deploy-script-parity.sh"
@@ -1945,11 +1950,12 @@ AFFECTED_TESTS_SCRIPTS_ARGV_BEARER_SWEEP_PATHS=(
   "apps/web-platform/infra/seccomp-bwrap.json"
   "scripts/inngest-liveness-classify.sh"
   "scripts/inngest-restart-poll-classify.sh"
-  # S4 manifest member (test-argv-bearer-sweep.sh:4336,5466): the stage names the script in S4_SCRIPT_MANIFEST /
+  # S4 manifest member (the S4_SCRIPT_MANIFEST assignment in tests/scripts/argv-bearer-sweep/05-s4-through-guard2-row12.sh
+  # and the S4_REPLAY_FILES assignment in 06-s4-guard2-rows13-24.sh): the stage names the script in S4_SCRIPT_MANIFEST /
   # S4_REPLAY_FILES and executes/scans its real content under the recording curl.
   "scripts/key-rotate.sh"
   # Real reads: the S4/HMAC census and Rule-E sweep grep the CONTENT of every `git ls-files 'scripts/*.sh'`
-  # member (test-argv-bearer-sweep.sh:3288,4264) — an edit to any of these changes the derived set the census compares.
+  # member (the HM5_HOLDERS census derivation in tests/scripts/argv-bearer-sweep/03-s2b-s2c.sh and the s4_file_has_argv_hmac sweeps in 05-s4-through-guard2-row12.sh) — an edit to any of these changes the derived set the census compares.
   "scripts/betterstack-ingest-probe.sh"
   "scripts/ensure-doppler.sh"
   "scripts/kb-drift-walker.sh"
@@ -2330,6 +2336,24 @@ AFFECTED_SCRIPTS_CI_PARKED_HOLD_PATHS=(
   "scripts/merge-queue-cla-verify.sh"
   "scripts/required-checks.txt"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+
+# scripts/ci-kb-archive-gate (#13123) — the suite runs scripts/ci-kb-archive-gate.sh under a stubbed gh, runs the real
+# PreToolUse hook (which sources .claude/hooks/lib/, and through it _CLOSURE_LEAF_INCIDENTS_LIBS) over the same commits,
+# parses .github/workflows/ci.yml for the wiring pins, and reads scripts/ci-parked-hold.sh (queue-ref parity),
+# .github/CODEOWNERS and scripts/required-checks.txt, and runs archive-kb.sh as the printed remedy. Edge set = the files it opens.
+AFFECTED_SCRIPTS_CI_KB_ARCHIVE_GATE_PATHS=(
+  "${_CLOSURE_LEAF_INCIDENTS_LIBS[@]}"
+  ".claude/hooks/lib/"
+  ".claude/hooks/ship-kb-archive-gate.sh"
+  ".github/CODEOWNERS"
+  ".github/workflows/ci.yml"
+  "plugins/soleur/skills/archive-kb/scripts/archive-kb.sh"
+  "scripts/ci-kb-archive-gate.sh"
+  "scripts/ci-kb-archive-gate.test.sh"
+  "scripts/ci-parked-hold.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+  "scripts/required-checks.txt"
 )
 
 # scripts/legal-acceptance-counts (#12429) — the suite runs scripts/legal-acceptance-counts.sh against a stubbed
