@@ -6725,7 +6725,7 @@ assert_state_contains "restart inngest health failure" \
 # #4650 AC9, reframed #5159: the cron-plan check is now ADVISORY. A server that
 # is /health-healthy but whose cron triggers are de-planned (H9b) no longer FAILS
 # the deploy — a standalone inngest restart de-plans crons until a web-platform
-# redeploy (modified:true sync) or the server's cron health check re-arms them, so
+# redeploy (modified:true sync) or the --poll-interval self-heal re-arms them, so
 # failing the deploy on a de-planned registry would be a false negative. The
 # Sentry cron monitors are the real safety net for persistent de-plans. The
 # default mock returns a cron-triggered function, so the AC1 "restart inngest
