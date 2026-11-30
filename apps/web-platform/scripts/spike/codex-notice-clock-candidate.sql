@@ -1,6 +1,6 @@
 -- Disposable Slice B clock, cleanup-health and notice renewal prototype.
--- Production still needs trusted subject eligibility and server-owned proof of
--- the previous issuance. Fixture proof values are synthetic.
+-- Production still needs trusted subject eligibility and application binding of
+-- issuance facts to authenticated renewal requests.
 -- This is deliberately outside the migration directory.
 CREATE FUNCTION codex_retention_fixture.write_notice(
   p_conversation_id uuid,
@@ -11,7 +11,7 @@ CREATE FUNCTION codex_retention_fixture.write_notice(
   p_previous_nonce_hash text,
   p_previous_issued_at timestamptz,
   p_previous_membership_created_at timestamptz
-) RETURNS boolean
+) RETURNS TABLE (recorded_issued_at timestamptz, recorded_membership_created_at timestamptz)
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
@@ -26,7 +26,7 @@ BEGIN
   IF v_member_user_id IS NULL OR p_auth_mode_generation IS NULL OR p_auth_mode_generation <= 0
      OR p_nonce_hash IS NULL
      OR p_nonce_hash !~ '^[a-f0-9]{64}$' THEN
-    RETURN false;
+    RETURN;
   END IF;
 
   SELECT r.workspace_id INTO v_workspace_id
@@ -43,7 +43,7 @@ BEGIN
    LIMIT 1
    FOR UPDATE OF r, c;
   IF NOT FOUND THEN
-    RETURN false;
+    RETURN;
   END IF;
 
   SELECT m.created_at INTO v_membership_created_at
@@ -52,7 +52,7 @@ BEGIN
      AND m.user_id = v_member_user_id
    FOR UPDATE OF m;
   IF NOT FOUND OR NOT public.is_workspace_member(v_workspace_id, v_member_user_id) THEN
-    RETURN false;
+    RETURN;
   END IF;
 
   -- The sweep can hold an issuance row independently of the conversation.
@@ -62,7 +62,7 @@ BEGIN
    ORDER BY i.auth_mode_generation, i.workspace_member_created_at
    FOR UPDATE OF i;
   IF (SELECT s.healthy FROM codex_retention_fixture.status() AS s) IS DISTINCT FROM true THEN
-    RETURN false;
+    RETURN;
   END IF;
 
   SELECT i.issued_at, i.nonce_hash INTO v_issued_at, v_nonce_hash
@@ -92,10 +92,10 @@ BEGIN
            AND a.auth_mode_generation = p_auth_mode_generation
            AND a.workspace_member_created_at = v_membership_created_at
        ) THEN
-      RETURN false;
+      RETURN;
     END IF;
   ELSIF v_issued_at <= v_checked_at - interval '30 minutes' THEN
-    RETURN false;
+    RETURN;
   END IF;
 
   DELETE FROM public.codex_history_transfer_notice_issuances AS i
@@ -104,7 +104,7 @@ BEGIN
      AND (i.auth_mode_generation <> p_auth_mode_generation
        OR i.workspace_member_created_at <> v_membership_created_at);
 
-  INSERT INTO public.codex_history_transfer_notice_issuances AS issuance (
+  RETURN QUERY INSERT INTO public.codex_history_transfer_notice_issuances AS issuance (
     conversation_id, workspace_id, member_user_id, auth_mode_generation, workspace_member_created_at, nonce_hash, issued_at
   ) VALUES (
     p_conversation_id, v_workspace_id, v_member_user_id, p_auth_mode_generation, v_membership_created_at, p_nonce_hash, v_checked_at
@@ -114,9 +114,8 @@ BEGIN
           issued_at = CASE WHEN issuance.nonce_hash = EXCLUDED.nonce_hash
             THEN issuance.issued_at ELSE EXCLUDED.issued_at END,
           delivered_at = CASE WHEN issuance.nonce_hash = EXCLUDED.nonce_hash
-            THEN issuance.delivered_at END;
-
-  RETURN FOUND;
+            THEN issuance.delivered_at END
+    RETURNING issuance.issued_at, issuance.workspace_member_created_at;
 END;
 $$;
 REVOKE ALL ON FUNCTION codex_retention_fixture.write_notice(
@@ -128,10 +127,24 @@ CREATE OR REPLACE FUNCTION public.issue_codex_history_transfer_notice(
 ) RETURNS boolean
 LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp
 AS $$
-  SELECT codex_retention_fixture.write_notice(
+  SELECT EXISTS (SELECT FROM codex_retention_fixture.write_notice(
     p_conversation_id, p_auth_mode_generation, p_member_user_id, p_nonce_hash, false, NULL, NULL, NULL
-  )
+  ))
 $$;
+
+CREATE FUNCTION codex_retention_fixture.issue_notice(
+  p_conversation_id uuid, p_auth_mode_generation bigint, p_member_user_id uuid, p_nonce_hash text
+) RETURNS TABLE (issued_at timestamptz, workspace_member_created_at timestamptz)
+LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp
+AS $$
+  SELECT f.recorded_issued_at, f.recorded_membership_created_at
+  FROM codex_retention_fixture.write_notice(
+    p_conversation_id, p_auth_mode_generation, p_member_user_id, p_nonce_hash, false, NULL, NULL, NULL
+  ) AS f
+$$;
+REVOKE ALL ON FUNCTION codex_retention_fixture.issue_notice(uuid, bigint, uuid, text) FROM PUBLIC;
+GRANT USAGE ON SCHEMA codex_retention_fixture TO service_role;
+GRANT EXECUTE ON FUNCTION codex_retention_fixture.issue_notice(uuid, bigint, uuid, text) TO service_role;
 
 CREATE FUNCTION codex_retention_fixture.renew_notice(
   p_conversation_id uuid,
@@ -141,18 +154,18 @@ CREATE FUNCTION codex_retention_fixture.renew_notice(
   p_previous_nonce_hash text,
   p_previous_issued_at timestamptz,
   p_previous_membership_created_at timestamptz
-) RETURNS boolean
+) RETURNS TABLE (issued_at timestamptz, workspace_member_created_at timestamptz)
 LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp
 AS $$
-  SELECT codex_retention_fixture.write_notice(
+  SELECT f.recorded_issued_at, f.recorded_membership_created_at
+  FROM codex_retention_fixture.write_notice(
     p_conversation_id, p_auth_mode_generation, p_member_user_id, p_nonce_hash, true,
     p_previous_nonce_hash, p_previous_issued_at, p_previous_membership_created_at
-  )
+  ) AS f
 $$;
 REVOKE ALL ON FUNCTION codex_retention_fixture.renew_notice(
   uuid, bigint, uuid, text, text, timestamptz, timestamptz
 ) FROM PUBLIC;
-GRANT USAGE ON SCHEMA codex_retention_fixture TO service_role;
 GRANT EXECUTE ON FUNCTION codex_retention_fixture.renew_notice(
   uuid, bigint, uuid, text, text, timestamptz, timestamptz
 ) TO service_role;

@@ -1048,6 +1048,11 @@ rulings preserve all six asks and keep #9051 draft with auto-merge off.
      before and after acknowledgment. The fixture supplies synthetic prior
      issuance proof. The application needs a verified server-owned source for
      that proof before integration.
+   - [x] Return the database-recorded issuance time and membership epoch from
+     the disposable issue and renewal writes. Verify exact values on a
+     same-nonce retry, service-only access, and one successful writer when two
+     service calls renew the same swept receipt. The production server still
+     needs to bind these facts to the authenticated recovery state.
    - [ ] Integrate the clock and sweep in a forward migration after the
      trusted contracting-subject rule, explicit renewal, cleanup-health
      admission fence and rollback behavior are reviewed together.

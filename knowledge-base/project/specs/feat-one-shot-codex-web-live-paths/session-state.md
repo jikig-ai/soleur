@@ -5527,3 +5527,28 @@
 - The full web-platform compiler was killed with exit 137 on pinned Node
   22.23.4, a 4 GiB heap and a fresh copy of the archive-handoff cache.
   This checkpoint changes SQL fixtures and documentation only.
+
+### Recovery continuation — 2026-11-30, authoritative issuance facts
+
+- The disposable issue and renewal entry points return the issuance timestamp
+  and membership epoch from the same insert or update. The existing boolean
+  entry point remains compatible in the rehearsal. Responses carry neither
+  the nonce nor its hash, and refusal returns no facts. The service role
+  still cannot read the table directly.
+- The new regression first failed because there was no result-bearing entry
+  point. PostgreSQL confirmed that same-nonce retries preserve the exact
+  values and that the returned renewal values match the fresh receipt after
+  the sweep. A temporary one-microsecond offset failed the precision
+  assertion. The concurrency test initially failed to parse its conditional
+  expected hash. Moving that expression before the assertion allowed the
+  test to run. Two service connections queued on the conversation lock and
+  exactly one received facts for the resulting receipt.
+- The combined admission suite, all five clock checks and the actual
+  one-minute scheduled sweep passed in disposable PostgreSQL. The SQL fixture
+  adds no persisted fields, production permissions or runtime call sites.
+  The authenticated server still needs to bind the exact values to a
+  verified subject and recovery session and preserve their precision.
+- GitHub main still ends at ordinal 189 at `e93b86b1aecf`. PR #9051 remains
+  draft with auto-merge off at `2cb8c6d98325`. Its first page of discussion
+  and reviews yielded no matching hosted, mailbox or contracting-subject
+  qualification records. No shared ledger, hosted target or mailbox was used.

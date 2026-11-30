@@ -162,10 +162,10 @@ SELECT dblink_disconnect('waiting') AS waiting \gset
 CREATE FUNCTION pg_temp.fixture_renew(
   previous public.codex_history_transfer_notice_issuances, generation bigint, nonce text
 ) RETURNS boolean LANGUAGE sql AS $$
-  SELECT codex_retention_fixture.renew_notice(
+  SELECT EXISTS (SELECT FROM codex_retention_fixture.renew_notice(
     previous.conversation_id, generation, previous.member_user_id, nonce,
     previous.nonce_hash, previous.issued_at, previous.workspace_member_created_at
-  )
+  ))
 $$;
 
 DO $$
@@ -248,6 +248,7 @@ DECLARE
   expired public.codex_history_transfer_notice_issuances%ROWTYPE;
   fresh public.codex_history_transfer_notice_issuances%ROWTYPE;
   altered public.codex_history_transfer_notice_issuances%ROWTYPE;
+  renewal_facts jsonb;
   fresh_hash constant text := repeat('f', 64);
 BEGIN
   UPDATE public.codex_history_transfer_notice_issuances AS i
@@ -277,14 +278,19 @@ BEGIN
   IF pg_temp.fixture_renew(expired, 3, expired.nonce_hash) IS DISTINCT FROM false THEN
     RAISE EXCEPTION 'swept renewal reused the expired nonce';
   END IF;
-  IF pg_temp.fixture_renew(expired, 3, fresh_hash)
-     IS DISTINCT FROM true THEN
-    RAISE EXCEPTION 'explicit renewal did not recover a swept receipt';
-  END IF;
+  SELECT to_jsonb(f) INTO STRICT renewal_facts
+  FROM codex_retention_fixture.renew_notice(
+    expired.conversation_id, 3, expired.member_user_id, fresh_hash,
+    expired.nonce_hash, expired.issued_at, expired.workspace_member_created_at
+  ) AS f;
   RESET ROLE;
   SELECT * INTO STRICT fresh FROM public.codex_history_transfer_notice_issuances;
   IF fresh.nonce_hash <> fresh_hash OR fresh.issued_at <= expired.issued_at OR fresh.delivered_at IS NOT NULL THEN
     RAISE EXCEPTION 'renewal after sweep failed to establish a fresh undelivered receipt';
+  END IF;
+  IF renewal_facts IS DISTINCT FROM
+     jsonb_build_object('issued_at', fresh.issued_at, 'workspace_member_created_at', fresh.workspace_member_created_at) THEN
+    RAISE EXCEPTION 'renewal facts differ from the newly issued receipt';
   END IF;
 
   SET LOCAL ROLE service_role;
@@ -315,4 +321,128 @@ BEGIN
   END IF;
 END;
 $$;
+DO $$
+DECLARE
+  new_conversation constant uuid := '00000000-0000-4000-8000-000000000004';
+  owner_id constant uuid := '00000000-0000-4000-8000-000000000001';
+  signature constant text := 'codex_retention_fixture.issue_notice(uuid,bigint,uuid,text)';
+  first_issue jsonb;
+  same_nonce_retry jsonb;
+  expected jsonb;
+BEGIN
+  INSERT INTO public.conversations
+  SELECT new_conversation, m.user_id, m.workspace_id FROM public.workspace_members AS m WHERE m.user_id = owner_id;
+  INSERT INTO public.agent_engine_runs
+  SELECT gen_random_uuid(), c.workspace_id, 'conversation', c.id, 'codex', 3
+  FROM public.conversations AS c WHERE c.id = new_conversation;
+
+  IF has_function_privilege('anon', signature, 'EXECUTE')
+     OR has_function_privilege('authenticated', signature, 'EXECUTE')
+     OR has_table_privilege('service_role', 'public.codex_history_transfer_notice_issuances', 'SELECT') THEN
+    RAISE EXCEPTION 'issuance facts exceeded the service entry point';
+  END IF;
+
+  SET LOCAL ROLE service_role;
+  SELECT to_jsonb(f) INTO STRICT first_issue
+  FROM codex_retention_fixture.issue_notice(new_conversation, 3, owner_id, repeat('a', 64)) AS f;
+  SELECT to_jsonb(f) INTO STRICT same_nonce_retry
+  FROM codex_retention_fixture.issue_notice(new_conversation, 3, owner_id, repeat('a', 64)) AS f;
+  IF EXISTS (SELECT FROM codex_retention_fixture.issue_notice(new_conversation, 2, owner_id, repeat('b', 64))) THEN
+    RAISE EXCEPTION 'stale generation received issuance facts';
+  END IF;
+  RESET ROLE;
+
+  SELECT jsonb_build_object('issued_at', i.issued_at, 'workspace_member_created_at', i.workspace_member_created_at)
+    INTO STRICT expected
+  FROM public.codex_history_transfer_notice_issuances AS i WHERE i.conversation_id = new_conversation;
+  IF first_issue IS DISTINCT FROM expected OR same_nonce_retry IS DISTINCT FROM first_issue THEN
+    RAISE EXCEPTION 'issuance facts differ from the committed receipt or drift on same-nonce retry';
+  END IF;
+END;
+$$;
+-- Both authenticated service calls queue on the conversation after the sweep.
+-- Only the winner can return new issuance facts for the same prior receipt.
+SELECT dblink_connect('holder', 'host=/tmp dbname=postgres') AS holder \gset
+SELECT dblink_connect('first', 'host=/tmp dbname=postgres application_name=codex-renew-first') AS first \gset
+SELECT dblink_connect('second', 'host=/tmp dbname=postgres application_name=codex-renew-second') AS second \gset
+DO $$
+DECLARE
+  conversation constant uuid := '00000000-0000-4000-8000-000000000004';
+  expired public.codex_history_transfer_notice_issuances%ROWTYPE;
+  recorded public.codex_history_transfer_notice_issuances%ROWTYPE;
+  first_call text;
+  second_call text;
+  first_issued_at timestamptz;
+  second_issued_at timestamptz;
+  first_epoch timestamptz;
+  second_epoch timestamptz;
+  winning_hash text;
+  deadline timestamptz;
+BEGIN
+  PERFORM dblink_exec('holder', format(
+    'UPDATE public.codex_history_transfer_notice_issuances SET issued_at = clock_timestamp() - interval ''31 minutes''
+     WHERE conversation_id = %L', conversation
+  ));
+  SELECT * INTO STRICT expired FROM public.codex_history_transfer_notice_issuances AS i
+  WHERE i.conversation_id = conversation;
+  PERFORM dblink_exec('holder', 'SET ROLE codex_fixture_sweeper');
+  IF NOT EXISTS (
+    SELECT FROM dblink('holder', 'SELECT codex_retention_fixture.sweep()') AS r(removed integer)
+    WHERE r.removed = 1
+  ) THEN
+    RAISE EXCEPTION 'concurrent renewal control did not sweep the prior receipt';
+  END IF;
+  PERFORM dblink_exec('holder', 'RESET ROLE');
+  PERFORM dblink_exec('holder', 'BEGIN');
+  PERFORM dblink_exec('holder', format(
+    'UPDATE public.conversations AS c SET user_id = c.user_id WHERE c.id = %L', conversation
+  ));
+  PERFORM dblink_exec('first', 'SET statement_timeout = ''12s''');
+  PERFORM dblink_exec('second', 'SET statement_timeout = ''12s''');
+  PERFORM dblink_exec('first', 'SET ROLE service_role');
+  PERFORM dblink_exec('second', 'SET ROLE service_role');
+  first_call := format('SELECT * FROM codex_retention_fixture.renew_notice(%L, 3, %L, %L, %L, %L, %L)',
+    conversation, expired.member_user_id, repeat('b', 64), expired.nonce_hash,
+    expired.issued_at, expired.workspace_member_created_at);
+  second_call := format('SELECT * FROM codex_retention_fixture.renew_notice(%L, 3, %L, %L, %L, %L, %L)',
+    conversation, expired.member_user_id, repeat('c', 64), expired.nonce_hash,
+    expired.issued_at, expired.workspace_member_created_at);
+  IF dblink_send_query('first', first_call) <> 1 OR dblink_send_query('second', second_call) <> 1 THEN
+    RAISE EXCEPTION 'could not start concurrent renewals';
+  END IF;
+  deadline := clock_timestamp() + interval '5 seconds';
+  LOOP
+    PERFORM pg_stat_clear_snapshot();
+    EXIT WHEN (
+      SELECT count(*) FROM pg_stat_activity AS a
+      WHERE a.application_name IN ('codex-renew-first', 'codex-renew-second') AND a.wait_event_type = 'Lock'
+    ) = 2;
+    IF clock_timestamp() >= deadline THEN
+      RAISE EXCEPTION 'both renewal callers did not wait for the conversation lock';
+    END IF;
+    PERFORM pg_sleep(0.01);
+  END LOOP;
+  PERFORM dblink_exec('holder', 'COMMIT');
+
+  SELECT r.issued_at, r.epoch INTO first_issued_at, first_epoch
+  FROM dblink_get_result('first') AS r(issued_at timestamptz, epoch timestamptz);
+  SELECT r.issued_at, r.epoch INTO second_issued_at, second_epoch
+  FROM dblink_get_result('second') AS r(issued_at timestamptz, epoch timestamptz);
+  IF (first_issued_at IS NULL) = (second_issued_at IS NULL) THEN
+    RAISE EXCEPTION 'concurrent renewal did not yield exactly one successful caller';
+  END IF;
+  winning_hash := CASE WHEN first_issued_at IS NOT NULL THEN repeat('b', 64) ELSE repeat('c', 64) END;
+  SELECT * INTO STRICT recorded FROM public.codex_history_transfer_notice_issuances AS i
+  WHERE i.conversation_id = conversation;
+  IF recorded.issued_at IS DISTINCT FROM coalesce(first_issued_at, second_issued_at)
+     OR recorded.workspace_member_created_at IS DISTINCT FROM coalesce(first_epoch, second_epoch)
+     OR recorded.nonce_hash IS DISTINCT FROM winning_hash
+     OR recorded.delivered_at IS NOT NULL THEN
+    RAISE EXCEPTION 'the concurrent renewal winner did not receive the current issuance facts';
+  END IF;
+END;
+$$;
+SELECT dblink_disconnect('holder') AS holder \gset
+SELECT dblink_disconnect('first') AS first \gset
+SELECT dblink_disconnect('second') AS second \gset
 SELECT 'NOTICE_HEALTH_ADMISSION_FIXTURE_VERIFIED';
