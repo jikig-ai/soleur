@@ -4516,7 +4516,7 @@ verify_inngest_health() {
   local max_attempts="${1:-10}"
   local interval="${2:-3}"
   # Advisory cron-plan probe budget (#5159). Best-effort only: crons re-arm
-  # async (redeploy or --poll-interval), so a few attempts suffice to catch the
+  # async (redeploy or the cron health check), so a few attempts suffice to catch the
   # common fast-resync case. A missing cron after these attempts is NOT a deploy
   # failure — the Sentry cron monitors are the real safety net. Plain constant,
   # NOT a positional default — the call sites must stay arg-less

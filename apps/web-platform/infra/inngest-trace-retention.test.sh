@@ -322,11 +322,11 @@ OLD_TS = ts_days_ago(8)
 RECENT_TS = ts_days_ago(1)
 
 # The server stores run ids as 16-byte blobs everywhere except spans, which holds the
-# ULID text (measured on v1.45.1 and v1.53.0). The first pair is the ULID spec's example.
+# ULID text (v1.45.1 and v1.53.0: measured, event_batches and function_finishes from source). The first pair is the ULID spec's example.
 SPAN_ID = {
     bytes.fromhex("01563e3ab5d3d6764c61efb99302bd5b"): "01ARZ3NDEKTSV4RRFFQ69G5FAV",
-    bytes.fromhex("00" * 16): "0" * 26,
     bytes.fromhex("ff" * 16): "7" + "Z" * 25,
+    bytes.fromhex("00" * 16): "0" * 26,
     bytes.fromhex("00" * 15 + "20"): "0" * 24 + "10",
 }
 RUN_OLD, RUN_50, RUN_RECENT, RUN_LIVE = SPAN_ID
@@ -425,7 +425,7 @@ def seed(path):
             )
             conn.execute(
                 "INSERT INTO event_batches (id, run_id) VALUES (?, ?)",
-                ("eb" + run_id.hex()[:24], run_id),
+                ("eb" + run_id.hex(), run_id),
             )
     run(300, OLD_MS, RUN_OLD, True)
     run(50, OLD_MS, RUN_50, False)

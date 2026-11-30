@@ -352,7 +352,9 @@ function sync via PUT to `/api/inngest`. The self-hosted Inngest server
 (`inngest-server.service`, SQLite storage at `/var/lib/inngest/`) reconciles
 its cron scheduler state on each sync. Two failure sub-modes exist:
 
-> **#4652 update — polling now auto-recovers both sub-modes.** The server
+> **Superseded (#12787):** the poll re-pings only rows with a stored error, so it recovers
+> neither sub-mode on a healthy row. See [Self-healing](#self-healing-automated--primary-path-no-ssh).
+> The #4652 text follows as history. **#4652 update — polling now auto-recovers both sub-modes.** The server
 > ExecStart runs with `--poll-interval 60 --sdk-url http://127.0.0.1:3000/api/inngest`
 > (`inngest-bootstrap.sh`), so it re-syncs AND re-plans functions from the app's
 > serve manifest within **≤60s** automatically — for BOTH H9a and H9b, with no
@@ -370,8 +372,8 @@ IS registered (appears in `/v1/functions`) but the cron trigger was not
 re-planned in the scheduler's plan table. This happens when the function
 registry write succeeds but the scheduler plan write fails silently (e.g.,
 SQLite write lock contention during a rapid sync burst). Result: function
-is registered, but cron never fires — until the next poll (≤60s) re-plans the
-cron trigger from the SDK manifest.
+is registered, but cron never fires — until the server's one-minute cron health
+check re-syncs the schedule.
 
 **Distinguishing H9a from H9b:**
 

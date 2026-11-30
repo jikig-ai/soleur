@@ -333,7 +333,7 @@ pin both equal the target; 2 when the row or the pin differs or the server is no
 zero-row, stale-row, pin-parse or `unknown` faults. Never 0 or 1. Replace the old suite's registration in `test-all.sh`; regenerate the
 manifest with `regenerate-shard-manifest.py --incremental --write`. File the tracker and the interlock follow-up now, without the directive; add the `follow-through` label and the column-0 `<!-- soleur:followthrough ... -->` block with a full ISO `earliest=` only after both PRs merge, because a non-date parses as epoch 0 and the script is not on main before then. The tracker closes by its checklist, never by the probe.
 
-Tracker content: full `user_data` delta sign-off; pre-flip Postgres backup; single-scheduler check;
+Tracker content (the live list is #13203, which supersedes the rollback trigger and duplicate check below after review): full `user_data` delta sign-off; pre-flip Postgres backup; single-scheduler check;
 zot serves the pinned digest; pin PR merged; quiet window; list sleeping and running runs (settle,
 ingress probe, cert reissue must be idle); enumerate pending reminders before and after, each arrives
 exactly once; duplicate-step-effect check in sleeping runs (the double-fire probe buckets cron runs and
@@ -350,7 +350,7 @@ Stop at a reviewed draft. Resume only on the release condition; run the re-check
 
 ## User-Brand Impact
 
-- **If this lands broken, the user experiences:** scheduled agents and reminders that silently do not run, or a sleeping run that wakes twice and acts twice, once a later replace boots the new pin. A merge alone changes nothing a user sees. Vectors found at review, carried by #13203: a tool call executing at a hard kill posts its GitHub comment or bills the founder's key twice, and only the second comment has an undo handle; the scheduler stays dark until `op=resume` is approved; GitHub deliveries that failed while dark are not retried.
+- **If this lands broken, the user experiences:** scheduled agents and reminders that silently do not run, or a sleeping run that wakes twice and acts twice, once a later replace boots the new pin. A merge alone changes nothing a user sees. Vectors found at review, carried by #13203: a step executing at a hard kill runs again (a GitHub write by `turn-N-tool-I`, a billed call by `turn-N-claude`), and the first attempt has no undo handle; if the outage outlasts the run's 10-minute finish timeout the run is cancelled instead, the card reads Failed with no Undo, and a re-send repeats the write; the scheduler stays dark until `op=resume` is approved; GitHub deliveries that failed while dark are not retried.
 - **If this leaks, the user's data is exposed via:** a substituted scheduler binary, which holds event payloads, the signing key and the database URI. The control is the committed per-arch sha256 the host verifies before install.
 - **Brand-survival threshold:** `single-user incident`
 - **Threshold decision (challengeable):** one lost reminder or duplicated agent action harms a real user; same tier as the previous bump.

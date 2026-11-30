@@ -39,6 +39,14 @@ else:
     q("update trace_runs set ended_at = ended_at - 864000000 where ended_at is not null and ended_at > 0")
     q("update function_finishes set created_at = '2026-01-01' || substr(created_at, 11)")
     q("update events set received_at = '2026-01-01' || substr(received_at, 11)")
+# Spans of runs that are not finished; counted before the delete so the check below is exact.
+if mode == "pg":
+    keep = int(q("select count(*) from spans s join trace_runs t on t.run_id = s.run_id where t.status not in (50,300,400,500,600)"))
+else:
+    abc = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+    live = [int.from_bytes(b, "big") for (b,) in con.execute("select run_id from trace_runs where status not in (50,300,400,500,600)")]
+    keep = sum(con.execute("select count(*) from spans where run_id = ?", ("".join(abc[(n >> k) & 31] for k in range(125, -1, -5)),)).fetchone()[0] for n in live)
+r["spans_to_keep"] = keep
 r["aged_run"] = go("aged"); r["after_aged"] = snap(); r["status_after"] = status()
 line = json.dumps(r)
 print(json.dumps(r, indent=1)); open(f"{out}/results.jsonl", "a").write(line + "\n")
@@ -46,5 +54,5 @@ bad = [k for k in ("control_run", "aged_run") if r[k]["rc"] != 0]
 if r["after_control"] != r["before"]: bad.append("control deleted rows")
 # Every finished run's spans go and the in-flight run's spans stay.
 r_spans = r["after_aged"]["spans"]
-if not 0 < r_spans < r["before"]["spans"]: bad.append(f"spans {r['before']['spans']} -> {r_spans}")
+if keep == 0 or r_spans != keep: bad.append(f"spans {r['before']['spans']} -> {r_spans}, expected {keep}")
 if bad: sys.exit("H8 not clean: " + ", ".join(bad))
