@@ -151,8 +151,8 @@ shard balance and other suites; this PR adds one row through the generator.
    posture none, `earliest=` lives only in the directive, RETIREMENT list (both files, the `run_suite` line, both TSV rows, the directive in #13198's body).
    Message content: ACTION REQUIRED; read, in the owner's signed-in session, the legacy account's (`4d5ba6f0`) invoices and subscriptions;
    only a read made on or after 2026-12-21 counts and until then the row stays `active`; if nothing further was charged, set the
-   "Cloudflare Load Balancing (legacy account)" row of `knowledge-base/operations/expenses.md` to `retired` and record the read on #13198; any charge on
-   or after 2026-12-21 reopens the matter (report it on #13198); afterwards close #13198 by hand if its other items are done, and remove the
+   "Cloudflare Load Balancing (legacy account)" row of `knowledge-base/operations/expenses.md` to `retired` and record the read on #13198; any charge above $0.00
+   dated after 2026-11-21 leaves the row as it is and is reported on #13198; afterwards close #13198 by hand if its other items are done, and remove the
    `follow-through` label, which is what stops this daily comment. Amended by the CTO ruling after review (D, E in `decision-challenges.md`): the
    outcome cutoff is the last recorded charge (2026-11-21, above $0.00), the ledger is named as `operations/expenses.md`, and the lines are short.
 3. Register: `run_suite` line, then `python3 scripts/regenerate-shard-manifest.py --incremental --write`.
@@ -251,7 +251,7 @@ Post-merge (agent):
 ## Test Scenarios
 
 Cases: exit 5; output contains `ACTION REQUIRED`, `2026-12-21`, `Cloudflare Load Balancing (legacy account)`, `expenses.md`, `retired`, `#13198`, `follow-through`, and the stay-`active`-until wording;
-same result under `env -i`; exit 78 under `-x` with the message not printed; the code, message literals aside, equals a closed set (so no `curl`, `gh`, `doppler` or `secrets` read); the file runs when executed directly. An instrument self-test (one known-negative)
+same result under `env -i`; exit 78 under `-x` with the message not printed; line 1 and everything from `set -uo pipefail` on equal a pinned text byte for byte (so no `curl`, `gh`, `doppler` or `secrets` read); the file runs when executed directly. An instrument self-test (one known-negative)
 and an assertion-count floor, as in the sibling suite, but short.
 
 Mutants on a scratch copy, each red: `exit 5` to `exit 0`; `exit 5` to `exit 1`; the xtrace refusal removed; the row name dropped from the message.

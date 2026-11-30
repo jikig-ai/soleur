@@ -29,8 +29,9 @@ Three errors around the merge of PR 13205 (a docs-only ledger change), all UTC, 
 3. **The session owning #12931 got an incomplete list of runs.** At 13:47:38 it was told the merge starts "only the
    unfiltered main runs". The list came from `push` triggers and left out `web-platform-release.yml` and
    `post-merge-monitor.yml` (`workflow_run` on CI); it was corrected for those two at 14:31:05. The release run then started
-   `image-cve-verdict` at 14:58:13. The 11 runs the merge started had ended by 15:02:36. Comment 7282686344 on #13198 counts 13 on
-   that commit by 15:14:53: two are `fix-constraints-stage-b`, which follow a `pull_request` workflow and not this merge.
+   `image-cve-verdict` at 14:58:13. The 12 runs the merge started (8 `push`, 1 `dynamic`, 3 `workflow_run`) had ended by
+   15:02:36. Comment 7282686344 on #13198 counts 13 `push` and `workflow_run` runs on that commit by 15:14:53: two are
+   `fix-constraints-stage-b`, which follow `fix-constraints-stage-a`, a workflow with no `push` trigger.
 
 ## Solution
 
@@ -40,7 +41,8 @@ Three errors around the merge of PR 13205 (a docs-only ledger change), all UTC, 
 2. The cause is unknown, so no predicate is claimed as the fix. Print the total and open counts the verdict was taken from
    (total above zero, open zero), and read the listing under the headline before reporting the headline.
 3. Build the list of runs a merge starts from `push` triggers, then `workflow_run` workflows naming any of those, then
-   whatever those start. Say which of the three were read.
+   whatever those start. Say which of the three were read. A `dynamic` run (CodeQL default setup) has no workflow file: read
+   the commit's run list for it.
 
 ## Key Insight
 
