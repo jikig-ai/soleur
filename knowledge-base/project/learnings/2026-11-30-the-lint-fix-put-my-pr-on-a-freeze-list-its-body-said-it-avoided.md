@@ -16,13 +16,13 @@ PR #13216 (the Inngest version probe) was split from #13153 so it could merge ou
 said it touched no file on the freeze lists. The orphan-suite lint then refused the suite: a label with `live` as a
 separate word marks a live-corpus scanner and needs a declared classification. The first fix declared an affected-paths
 edge in `scripts/lib/test-affected-paths.sh`. `scripts/lib` is on the second step 6 list of the migration runbook, and
-#13189 was being held that day for a file in the same directory. The body sentence was now false, and two review rounds
-read the diff without noticing.
+#13189 was being held that day for a file in the same directory. The body sentence was now false, and it was still there
+when the second review round began.
 
 ## Solution
 
-Rename the probe and suite to `inngest-cli-version-12787`. The suite stubs every read, so `live` was the wrong word by the
-lint's own convention; without it the derived edges are enough and no `scripts/lib` edit is needed. The orphan lint
+Rename the probe and suite to `inngest-cli-version-12787`. The suite stubs the warehouse read and scans no live corpus, so
+`live` was the wrong word by the lint's own convention; without it the derived edges are enough and no `scripts/lib` edit is needed. The orphan lint
 passed on the rename.
 
 ## Key Insight
