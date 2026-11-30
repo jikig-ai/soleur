@@ -198,3 +198,43 @@ real bastion, the PR and its commits say `Ref #12879`, not a closing keyword. Th
 - **Step 3 is gated on #13113 (the heartbeat).** Giving the bastion a consumer is blocked until #13113
   ships its heartbeat. A bastion that something dials but that nothing monitors would fail silently, so the
   heartbeat comes before the first consumer, not after.
+
+## Addendum — 2026-11-30 (#12942, the dispatch tie)
+
+Technical forks ruled by soleur:engineering:cto on 2026-11-30. Three 2026-11-20 statements no longer hold:
+"#12942 will gate the birth by running the rehearsal inside the birth run" is done, on both routes, and
+"Until it lands, the runbook's dispatched check is the only gate" is retired with that check, and so is the
+pre-birth check's `bastion-runcmd-rehearsal: PASS (` line (Q28), with the runbook heading that held it. The
+bare `confirm` tokens of the 2026-11-18 and 2026-11-28 addenda are now the `plan_only` form.
+
+- **Both apply jobs need the rehearsal.** `bastion-host-create.yml` and `bastion-host-replace.yml` each
+  carry a `bastion-boot-rehearsal` job equal to the one in `infra-validation.yml` minus `needs:`/`if:`, and
+  the apply job lists it in `needs:`. This amends Q26 item 2, which asked the apply job to test the result:
+  a plain `needs:` with no `if:` already refuses anything but success, and a job-level `if:` would add a
+  way to override it. It runs on `plan_only` and on a real run. There is no check-run lookup.
+- **The SHA rides in `confirm`.** `plan_only=true` takes the bare token; a real run takes `<TOKEN>@<sha>`,
+  equal to the run's own commit. A new dispatch input would spend the caller's last bytes (968 under its
+  ceiling, #8385) on a frozen path; this needed no caller edit. A real run is refused on a re-run, because it
+  keeps the first attempt's commit, and a re-run of failed jobs also keeps its rehearsal result.
+- **What the tie does not prove.** It proves the value names this commit, not that a `plan_only` run
+  happened, passed or was read. It does not bind the pin, and it is checked at the commit the run was dispatched
+  at: a merge after the dispatch does not stop a run that waits for its approval. The value is public (it is a commit on `main`). The control against a
+  wrong act stays the owner's approval, which is not two-party.
+- **The `plan_only` summary is the disclosure.** It prints the value to copy and what the approval accepts.
+  A job of its own before the approval was cut: it would show the same text on a run nobody has read yet.
+- **Identity has two readers.** `test-infra-suite-registration.sh` compares the job's text to the canonical
+  one; `test-bastion-host-replace-workflow.sh` compares the parsed jobs and closes the create callee's
+  top level, jobs, step shape and plan line, as the
+  replace callee's own rows do by name and by execution. It also closes both callees' `on:` and their one caller:
+  a string `plan_only` could pass the confirm check as a rehearsal and not the steps' `if:`.
+- **The recovery arm is gated too, with no bypass.** After a replace whose destroy landed and whose create
+  failed, rebuilding needs two green rehearsals (`plan_only`, then real). The replacement boot shares the Ubuntu
+  archive with the rehearsal but not Docker Hub, the harness or the fixture's tighter apt budget, so a rehearsal
+  can be red while a boot would pass (3 red of 72 `infra-validation.yml` jobs that concluded green or red,
+  2026-11-28 to 2026-11-30 15:37Z, all on one day: two archive timeouts, one boot cap at `apt_update`). Accepted
+  while nothing dials the bastion; #12867 must measure that rate and revisit this together with replace downtime
+  before its first dialer lands.
+- **Cut.** A second firewall read on the birth (no server exists there), `umask` and plan-file masking on
+  the birth (hosted ephemeral runner, no upload step, step list pinned), and a stock-preflight location
+  guard (it feeds advisory text only). Moved: the birth gate's attachment `no-op` and the recovery texts to
+  #13196 (after #12931 step 6), the AWS Doppler stderr to #13197.
