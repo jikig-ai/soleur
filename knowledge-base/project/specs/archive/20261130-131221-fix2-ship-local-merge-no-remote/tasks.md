@@ -6,7 +6,7 @@ Issue: ISSUE_PENDING (item 4). The plan's Output Contract is authoritative.
 ## 1. Setup
 
 - 1.1 Confirm the ship SKILL.md byte ceiling (`plugins/soleur/test/skill-body-budget.json`) and current size.
-- 1.2 Re-probe the next free ADR ordinal across all `origin/*` refs (ADR-331 at plan time).
+- 1.2 Re-probe the next free ADR ordinal across all `origin/*` refs (ADR-335 at plan time).
 
 ## 2. Tests first (RED)
 

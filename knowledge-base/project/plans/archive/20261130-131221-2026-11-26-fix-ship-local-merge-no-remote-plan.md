@@ -135,7 +135,7 @@ Insights rulings, Sharp-Edges or SpecFlow resolutions) differs, the Output Contr
 4. **`worktree-manager.sh` › `create_draft_pr()`** — with zero remotes print `SKIPPED (no git remote): draft PR` and return 0 before `gh pr list` (its first remote touch) and before the empty commit.
 5. **`pr-overlap-preflight.sh`** — after argument parsing, guarded by `command -v git` and a `git remote` call that succeeded with empty output: print one plain line and `SOLEUR_OVERLAP exit=0 prs=none vehicle=none skipped=no-remote` with a dedicated `printf` (not `finish()`, which can add a second line and echoes `--vehicle`), exit 0. `pr-overlap.md` documents the optional token; the overlap suite's grammar regex accepts it, its fixtures gain a configured `origin`, and it gains a zero-remote row.
 6. **`completion-floor.sh`** — with zero remotes, resolve the base once from the ship script's `detect` (path resolved from the floor script's own directory before `cd "$ROOT"`): `base=<name>` → `BASE_REF=refs/heads/<name>` for every phase (so the work-phase commit-count check and the plan/qa/review diffs read the local default instead of a nonexistent `origin/main` — CTO condition 1(i)); `base=unresolved` or exit 2 → `status=fail missing=base-unresolved`, exit 2, never a fallback to `origin/main`. `check_ship()` with zero remotes: current branch == default → `missing=local-merge`; tracked changes uncommitted → `missing=uncommitted-changes` (CTO condition 1(ii)); `git merge-base --is-ancestor HEAD refs/heads/<default>` rc 0 → pass, rc 1 → `missing=local-merge`, other → `missing=git-error`. With remotes: unchanged (`origin/main`, `pr-merged`). `completion-floors.ts` gets the `local-merge` check id.
-7. **ADR** (provisional ordinal ADR-331, re-verified across all `origin/*` refs at ship).
+7. **ADR** (provisional ordinal ADR-335, re-verified across all `origin/*` refs at ship).
 8. **Tests** — `plugins/soleur/test/ship-local-merge-no-remote.test.sh` (new), classified in `scripts/lib/test-affected-paths.sh`; the overlap suite edits in item 5.
 
 ### Output Contract
@@ -206,7 +206,7 @@ five chunks read) found 16 items. Resolutions:
 7. **No CI exists** → in no-remote mode Phase 4 runs the full battery (`--full`), the exit-42 "CI is the gate" path is forbidden, and the pre-push secret scan runs locally with `--base refs/heads/<name>` (not skipped — a remote may be added later). Each script that reads `origin/main` itself gets a reference row (verified at work time).
 8. **Undecidable output** → `detect` exit 2 + one `local-merge-no-remote:` line when git fails, and ship treats that as a stop (never as `present`); `base=unresolved`; floor `missing=base-unresolved` exit 2.
 9. **Undo must be safe in the state it is printed** → bare/parked layout: `git update-ref refs/heads/<d> <old> <new>` (compare-and-swap); checked-out layout: `git -C <checkout> reset --keep <old>`.
-10. **ADR ordinal** → ADR-331 free across all 170 `origin/*` refs at plan time; re-probe all `origin/*` refs at ship.
+10. **ADR ordinal** → ADR-335 free across all 170 `origin/*` refs at plan time; re-probe all `origin/*` refs at ship.
 11. **Byte budget arithmetic** → measured at work time: bytes added by the section (with markdown links) vs bytes trimmed; target net ≤ −50 so a sibling edit keeps headroom.
 12. **Test mechanics** → owning EXIT trap set before `source test-helpers.sh`; SKILL.md pins anchor on the instruction clause (the `detect` invocation line and the reference link), not only the heading.
 13. **Learning paths** → written in full.
@@ -351,7 +351,7 @@ discoverability_test:
 
 ### ADR
 
-Create ADR-331 (provisional — re-verify the next free ordinal against `origin/main` at ship;
+Create ADR-335 (provisional — re-verify the next free ordinal against `origin/main` at ship;
 sweep this plan + tasks for the old number on renumber) via `soleur:architecture`:
 "`soleur:ship` finishes with a local fast-forward merge when the repository has no git remote".
 Records CTO rulings 1-8 and the rejected alternatives (squash, `--no-ff` in the default
@@ -441,7 +441,7 @@ ADR is authored in this PR, status `active`.
 | `completion-floors.ts` `local-merge` id | — | inferred — justification: enforcement contract — the TS file is the declared SSoT the bash verifier mirrors; check ids must match |
 | `detect` `base=` value + reference base rule | — | inferred — justification: without it the earlier phases read a nonexistent `origin/main` and several gates fail open silently (Research Reconciliation), so "review has passed" cannot be checked |
 | ship SKILL.md byte offset (Important Rules bullet trim) | — | inferred — justification: enforcement contract — `lint-skill-body-budget.py` fails any growth past the merge-base ceiling (69 bytes headroom) |
-| ADR-331 | ask 6 ("decide, record why") | asked |
+| ADR-335 | ask 6 ("decide, record why") | asked |
 | `scripts/lib/test-affected-paths.sh` classification | — | inferred — justification: `lint-orphan-test-suites.sh` reds an unclassified suite |
 | `ship-local-merge-no-remote.test.sh` | ask 7 | asked |
 
@@ -457,7 +457,7 @@ ADR is authored in this PR, status `active`.
 - `plugins/soleur/skills/ship/scripts/local-merge-no-remote.sh`
 - `plugins/soleur/skills/ship/references/no-remote-local-merge.md`
 - `plugins/soleur/test/ship-local-merge-no-remote.test.sh`
-- `knowledge-base/engineering/architecture/decisions/ADR-331-ship-local-merge-when-no-remote.md` (ordinal provisional)
+- `knowledge-base/engineering/architecture/decisions/ADR-335-ship-local-merge-when-no-remote.md` (ordinal provisional)
 
 ## Files to Edit
 

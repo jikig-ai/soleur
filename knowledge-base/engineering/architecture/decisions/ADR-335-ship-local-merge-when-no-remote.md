@@ -4,7 +4,7 @@ status: active
 date: 2026-11-27
 ---
 
-# ADR-331: ship finishes with a local fast-forward merge when the repository has no git remote
+# ADR-335: ship finishes with a local fast-forward merge when the repository has no git remote
 
 ## Context
 

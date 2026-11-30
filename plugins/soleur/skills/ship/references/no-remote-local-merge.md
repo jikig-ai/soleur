@@ -3,7 +3,7 @@
 How `soleur:ship` finishes in a repository that has **no git remote at all**. With no remote there
 is no pull request, no CI and no GitHub merge, so once review has passed ship ends with a local
 fast-forward of the default branch to the feature branch. Decision record:
-[ADR-331](../../../../../knowledge-base/engineering/architecture/decisions/ADR-331-ship-local-merge-when-no-remote.md).
+[ADR-335](../../../../../knowledge-base/engineering/architecture/decisions/ADR-335-ship-local-merge-when-no-remote.md).
 Script: [local-merge-no-remote.sh](../scripts/local-merge-no-remote.sh) (its header is the output
 contract). Suite: `plugins/soleur/test/ship-local-merge-no-remote.test.sh`.
 

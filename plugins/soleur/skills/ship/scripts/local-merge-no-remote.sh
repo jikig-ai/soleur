@@ -3,7 +3,7 @@
 #
 # With no remote there is no pull request, no CI and no GitHub merge, so once review has passed
 # ship fast-forwards the default branch to the feature branch locally (headless), or asks first
-# (interactive). Procedure: ../references/no-remote-local-merge.md. Decision record: ADR-331.
+# (interactive). Procedure: ../references/no-remote-local-merge.md. Decision record: ADR-335.
 #
 # Usage:
 #   local-merge-no-remote.sh detect
