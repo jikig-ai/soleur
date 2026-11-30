@@ -29,7 +29,7 @@ are not edited, so `--` keeps its meaning.
 2. A hand-written option scan is wrong in two directions, and each needs its own rows: an option whose
    separate value is not skipped (`--file`, `--label`, `--exclude-dir`, `--group-separator` were missed on
    the first version) and a flag that swallows the argument after it. A fuzz that does not draw the pair
-   reports clean: the 24,000-argv run missed `--file`, which six review seats then found.
+   reports clean: the first fuzz run missed `--file`, which the review panel then found.
 3. Listing only the options whose value can be **any string** is enough, and shorter, because grep rejects a
    filter-like value for the rest. That is a claim per version: GNU grep 2.5.4 accepts any `-X` value.
 
@@ -40,7 +40,7 @@ are not edited, so `--` keeps its meaning.
 2. **The affected gate was killed twice on an overloaded box** (load 60 to 110) and ended
    `budget-deferred`. Recovery: CI is the authoritative gate. **Prevention:** none needed; rc 6 is defined for this.
 3. **A killed suite left `scripts/.h1probe.*.sh` in the worktree.** Recovery: removed after reading it.
-   **Prevention:** tracked by #12340; read `git status --short` after any killed gate, before `git add`.
+   **Prevention:** the fix #12340 prefers (its race) also covers this; read `git status --short` after any killed gate, before `git add`.
 4. **The review floor failed after a fix round**: `completion-floor.sh` reads trailers from the last commit only,
    and the fix-round trailer commit follows the `Reviewed-Coverage` one. Recovery: the next commit carried an
    `Attestation:` line naming both. **Prevention:** tracked by #13202.
