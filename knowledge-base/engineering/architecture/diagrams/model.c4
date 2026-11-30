@@ -26,8 +26,9 @@
 // commands (4) still match. Every earlier DRIFT note was re-measured and still holds (the SSH-provisioner
 // count is unchanged at 32). One new uncovered Terraform root, the parked rundevoo.run Cloudflare zone,
 // is recorded as a comment: search "DRIFT (2026-11-22".
-// 2026-11-26 audit: skills 108 -> 109 and agents 69 -> 70 (soleur:typescript-node skill and
-// soleur:engineering:review:typescript-reviewer agent); comment-only otherwise.
+// 2026-11-26 audit (merged fix2 stack skills): skills 108 -> 111 (soleur:typescript-node,
+// soleur:nextjs-react, soleur:mastra; plugins/soleur/skills/*/SKILL.md, matching README.md) and
+// agents 69 -> 70 (soleur:engineering:review:typescript-reviewer); same-length swaps only.
 model {
 
   codex = system "Codex" {
@@ -206,7 +207,7 @@ model {
 
       skills = container "Skills" {
         technology "Markdown SKILL.md"
-        description "109 workflow skills — brainstorm, plan, work, review, compound, cohort-status, etc."
+        description "111 workflow skills — brainstorm, plan, work, review, compound, cohort-status, etc."
       }
       agents = container "Agents" {
         technology "Markdown Agent Defs"
