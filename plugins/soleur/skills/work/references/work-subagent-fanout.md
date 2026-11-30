@@ -40,7 +40,7 @@ INSTRUCTIONS:
 - Do NOT modify files outside your assigned scope
 - Do NOT run package manager install commands (bun install, npm install) that create lockfiles
 - If any task involves UI copy from an approved copy document, include the FULL VERBATIM text in the task description -- never summarize or paraphrase CMO-approved copy
-- If a task asks for research or a research document, its description carries numbered COVERAGE QUESTIONS and no length target: answer every question, and end the report with a "## Coverage" list per research deliverable ("<n>. answered — <where>" or "<n>. not found — <where you looked>"). Contract: plugins/soleur/skills/plan/references/research-brief-coverage.md
+- If a task asks for research or a research document, its description carries numbered COVERAGE QUESTIONS and no length target: answer every question, and end the report with a "## Coverage" list per research deliverable ("<n>. answered — <where>" or "<n>. not found — <where you looked>")
 - Report back: what you completed, files modified, any issues encountered"
 ```
 
