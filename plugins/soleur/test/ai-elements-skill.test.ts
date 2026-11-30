@@ -402,7 +402,7 @@ describe("no API key or gateway setup in the shipped guidance", () => {
 // ---------------------------------------------------------------------------------------------
 
 const REVIEW_HEADING = "### AI Chat Screen Progress Check";
-// The exact call: rooted at the repo top level (changed-paths.sh lists repo-relative paths) and
+// The exact call: rooted at the repo top level (the review change list holds repo-relative paths) and
 // reading the change list by a path each Bash call can recompute (shell variables do not survive
 // between calls).
 const REVIEW_CALL =
