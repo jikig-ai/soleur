@@ -956,7 +956,7 @@ jobs:
           if [[ -z "$CLIENT_ID" || -z "$CLIENT_SECRET" ]]; then
             minted=$(jq '[.resource_changes[]? | select(.address | startswith("cloudflare_zero_trust_access_service_token.ci_ssh")) | select((.change.actions // []) | index("create"))] | length' tfplan.json 2>/dev/null || echo unreadable)
             if [[ "$minted" != "0" ]]; then
-              echo "::error::ci_ssh outputs are empty but this plan mints a ci_ssh Access token (minted=${minted}); the new pair would never reach Doppler. Re-run with apply_target=manual-rerun."
+              echo "::error::ci_ssh outputs are empty but this plan mints a ci_ssh Access token (minted=${minted}); the new pair would never reach Doppler. Do not re-run; follow Re-running in apply-web-platform-infra-red-run.md."
               exit 1
             fi
             echo "::warning::ci_ssh_access_service_token outputs empty and this plan minted no ci_ssh token (a -target= run); nothing to sync."
@@ -1217,7 +1217,7 @@ jobs:
       # is delivered, no heartbeat arms, and the only artifact was a ::warning:: on a green run.
       # This repo already ruled on that shape in scheduled-terraform-drift.yml: "A named
       # ::error:: alone is not a channel." The operator is non-technical, so the notification
-      # names what did NOT land and the exact recovery command -- a bare "skipped" would
+      # names what did NOT land and the reviewed route -- a bare "skipped" would
       # reproduce the same problem in email form. Mirrors the notify-ops-email idiom used by
       # infra-validation.yml, weakness-miner.yml and reusable-release.yml.
       - name: Notify ops — SSH stage skipped, nothing delivered (#7539)
@@ -1234,20 +1234,20 @@ jobs:
             web-1</strong>. A green run here does not mean the change was delivered.</p>
             <p><strong>Cause (measured, not assumed):</strong>
             <code>${{ steps.ssh_token_gate.outputs.ssh_skip_cause }}</code> —
-            <code>absent</code> means the secret is genuinely missing and the recovery below fixes
-            it; <code>empty</code> means it exists but holds no value; <code>unreadable</code>
-            means Doppler itself could not be reached or the workflow's
-            <code>DOPPLER_TOKEN</code> is expired or mis-scoped, in which case the re-dispatch
-            below will skip again and the token is what needs attention. In every case the CF
+            <code>absent</code> means the secret is genuinely missing; <code>empty</code> means it
+            exists but holds no value; <code>unreadable</code> means Doppler itself could not be
+            reached or the workflow's <code>DOPPLER_TOKEN</code> is expired or mis-scoped: another
+            apply would skip again, so fix the token first. In every case the CF
             Tunnel SSH bridge, the post-bridge terraform apply, and the Better Stack heartbeat ARM
             gate were all skipped.</p>
             <p><strong>What did NOT land:</strong> every <code>terraform_data.*</code> resource in
             the post-bridge target set — the host monitors, the probe installs, the journald and
             Vector delivery.</p>
-            <p><strong>Recovery (re-runs the whole apply, including the SSH stage):</strong></p>
-            <pre>gh workflow run apply-web-platform-infra.yml --ref main \
-              -f apply_target=manual-rerun \
-              -f reason='deliver SSH stage after token sync'</pre>
+            <p><strong>Recovery: do not re-run this yourself.</strong> Do not press
+            <strong>Re-run</strong> or <strong>Run workflow</strong>: both change live servers with
+            no review. Give this email to your agent and ask it to follow
+            <strong>Re-running</strong> in <code>apply-web-platform-infra-red-run.md</code>. It
+            shows you the list of changes first, and acts only on your typed approval.</p>
             <p>Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}</p>
 
       # --- #6438/#6548: measured-beat ARM gate (ADR-117 automated) ------------------------------
@@ -1439,8 +1439,8 @@ jobs:
   notify-apply-failure:
     needs: [preflight, apply]
     # NOT `github.event_name == 'push'` alone: `apply` also runs on the `manual-rerun` dispatch,
-    # which is the exact recovery command this job's own email prescribes — gating on push would
-    # leave the retry with no channel.
+    # an owner-approved dispatch — gating on push would
+    # leave it with no channel.
     # NOT `needs.apply.result != 'success'` alone: a failed `preflight` leaves `apply` SKIPPED,
     # which that predicate reads as fine while the run is red. `preflight` is in `needs:` precisely
     # so the negated form below ("not everything is fine") can see it.
@@ -1543,7 +1543,7 @@ jobs:
             success)
               sweep_msg='The heartbeat re-pause sweep ran and finished. Any monitor this run had switched ON mid-check has been switched back off — and on most red applies there was nothing to switch off in the first place. The exact counts are on the run page, under <strong>Heartbeat re-pause sweep</strong>. Monitors it switched off stay off until a later apply arms them; that is their normal state between applies.' ;;
             failure)
-              sweep_msg='<strong>The heartbeat re-pause sweep FAILED.</strong> One or more uptime monitors are switched ON with nothing reporting to them, so a false alert WILL fire when their grace window expires. The run log names each monitor id. This is the one item here that needs attention before the alert arrives — and the re-run command below will NOT clear it: the arming gate skips any monitor that is already switched on, so a re-run leaves it exactly as it is. Fix it directly: open Better Stack &rarr; Monitors &rarr; Heartbeats, find each id from the run log, and press Pause.' ;;
+              sweep_msg='<strong>The heartbeat re-pause sweep FAILED.</strong> One or more uptime monitors are switched ON with nothing reporting to them, so a false alert WILL fire when their grace window expires. The run log names each monitor id. This is the one item here that needs attention before the alert arrives — and re-running the workflow will NOT clear it: the arming gate skips any monitor that is already switched on, so a re-run leaves it exactly as it is. Fix it directly: open Better Stack &rarr; Monitors &rarr; Heartbeats, find each id from the run log, and press Pause.' ;;
             cancelled)
               sweep_msg='<strong>The heartbeat re-pause sweep was CUT OFF part-way through.</strong> It only does any work when this run had switched monitors on, so this is the most likely state of all for a monitor to be left switched ON with nothing reporting to it. Treat it exactly like a failure: open Better Stack &rarr; Monitors &rarr; Heartbeats and press Pause on any heartbeat that is running. The run log names the ids it reached before it was cut.' ;;
             skipped)
@@ -1559,9 +1559,9 @@ jobs:
           if [[ "${PREFLIGHT_RESULT}" != "success" ]]; then
             action_msg='the run stopped BEFORE it applied anything. The pre-flight check itself did not pass, so no infrastructure change was attempted and there is no failing apply step to read — that is why the line above says <code>unresolved</code>. Nothing was applied, so nothing is half-applied. Open the run and read the <code>preflight</code> job.'
           elif [[ "${APPLY_RESULT}" == "cancelled" ]]; then
-            action_msg='this run was CANCELLED — it ran out of its time budget or was stopped, rather than hitting a specific error. Read the run before re-dispatching: if it was stopped part-way through applying, part of the change is on the servers and part is not, and a plain re-run will not tell you which.'
+            action_msg='this run was CANCELLED — it ran out of its time budget or was stopped, rather than hitting a specific error. Read the run and do not re-run it: if it was stopped part-way through applying, part of the change is on the servers and part is not, and a plain re-run will not tell you which.'
           else
-            action_msg='this run FAILED on the step named above. Read the run first: a re-dispatch will most likely fail in the same place, so the command below is a retry, not a diagnosis.'
+            action_msg='this run FAILED on the step named above. Read the run first and do not re-run it: a re-run will most likely fail in the same place, and it is a retry, not a diagnosis.'
           fi
           # The cause picks a sentence; never interpolated.
           case "${TUNNEL_VERIFY_CAUSE:-}" in
@@ -1641,14 +1641,13 @@ jobs:
             <p><strong>What to do:</strong> ${{ steps.cause.outputs.action_msg }}</p>
             <p><strong>Is uptime alerting still watching the servers?</strong>
             ${{ steps.cause.outputs.sweep_msg }}</p>
-            <p><strong>Recovery (re-runs the whole apply).</strong> Easiest, no tools needed: open
-            the run link below and press <strong>Re-run failed jobs</strong> at the top right. Or
-            go to the repository's <strong>Actions</strong> tab &rarr; <strong>Apply web-platform
-            infra</strong> &rarr; <strong>Run workflow</strong>, which offers the same options as a
-            form. The equivalent command line, if you have the GitHub CLI signed in:</p>
-            <pre>gh workflow run apply-web-platform-infra.yml --ref main \
-              -f apply_target=manual-rerun \
-              -f reason='re-run after a non-green apply'</pre>
+            <p><strong>Recovery: do not re-run this yourself.</strong> Do not press
+            <strong>Re-run failed jobs</strong>, and do not start it from the
+            <strong>Actions</strong> tab: both change live servers with no review of what will
+            change. If the uptime line above asks you to pause a monitor, do that first. Then give
+            this email to your agent and ask it to follow <strong>Re-running</strong> in
+            <code>apply-web-platform-infra-red-run.md</code>. It shows you the list of changes
+            first, and acts only on your typed approval.</p>
             <p>Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}</p>
 
 

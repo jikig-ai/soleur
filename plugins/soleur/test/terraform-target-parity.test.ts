@@ -631,7 +631,28 @@ describe("bridge-less stage may not target an SSH-provisioned resource (#7539)",
 // AND the heartbeat ARM gate all skip — the run goes GREEN having delivered
 // nothing. These assert the notification arm is actually wired, so it cannot be
 // silently un-wired: an arm that exists but references a dead output, or whose
-// body omits the recovery command, reproduces the ::warning:: problem in email.
+// body omits the recovery route, reproduces the ::warning:: problem in email.
+
+/**
+ * #13166: `manual-rerun` runs a second `-auto-approve` apply over SSH on live hosts with no saved
+ * plan and no destroy guard, so no ops email may hand the reader a runnable one. Every
+ * `notify-ops-email` step of the PARSED workflow is checked, so a third email cannot skip the rule;
+ * the exact count stops a renamed composite from emptying the set.
+ */
+function expectReviewedRecoveryRoute(wfText: string): void {
+  const jobs = (parseYaml(wfText) as { jobs: Record<string, { steps?: Array<Record<string, unknown>> }> }).jobs;
+  const bodies = Object.values(jobs)
+    .flatMap((j) => j.steps ?? [])
+    .filter((s) => s.uses === "./.github/actions/notify-ops-email")
+    .map((s) => String((s.with as Record<string, string>).body));
+  expect(bodies.length).toBe(2);
+  for (const body of bodies) {
+    for (const banned of ["gh workflow run", "apply_target=", "manual-rerun"]) expect(body).not.toContain(banned);
+    expect(body).toContain("apply-web-platform-infra-red-run.md");
+    expect(body).toContain("do not re-run this yourself");
+  }
+}
+
 /**
  * One `- name: <title>` step within a job block, bounded at the next same-indent
  * step header (or the end of the job). Returns null when absent.
@@ -712,10 +733,9 @@ describe("the ssh_token_gate green-skip has a channel (#7539)", () => {
     expect(gate!).toContain("SKIP_CAUSE=absent");
   });
 
-  test("the email carries a RUNNABLE recovery command, not a pointer to one", () => {
-    expect(notify!).toContain("gh workflow run apply-web-platform-infra.yml");
-    expect(notify!).toContain("apply_target=manual-rerun");
-    // and it reports the measured cause rather than a hardcoded one
+  test("neither ops email prescribes an unreviewed dispatch; both name the reviewed route (#13166)", () => {
+    expectReviewedRecoveryRoute(wf);
+    // and the skip email reports the measured cause rather than a hardcoded one
     expect(notify!).toContain("ssh_skip_cause");
   });
 
@@ -8431,8 +8451,7 @@ const TRIGGERS: Array<{ name: string; event: string; target: GhVal }> = [
 /**
  * The PROPERTY, written independently of the implementation: every run in which the `apply` job
  * does not reach `success`, and every run in which `apply` is skipped because `preflight` did not
- * succeed, must reach the notification — on the merge path AND on the manual-rerun recovery path
- * the email itself prescribes.
+ * succeed, must reach the notification — on the merge path AND on the `manual-rerun` path.
  */
 function channelShouldFire(preflight: string, apply: string, event: string, target: GhVal): boolean {
   const onACoveredTrigger = event === "push" || target === "manual-rerun";
@@ -8748,14 +8767,24 @@ describe("apply-web-platform-infra has a failure channel", () => {
     expect(body).toMatch(/uptime (monitors?|alerting)/i);
     // (4) That the previously-applied infrastructure is still serving.
     expect(body).toMatch(/still serving/i);
-    // …plus a runnable recovery command, not a pointer to one.
-    expect(body).toContain("gh workflow run apply-web-platform-infra.yml");
-    expect(body).toContain("apply_target=manual-rerun");
-    // …and a lever the TARGET OPERATOR can actually pull (#7655 B7). `gh workflow run` needs the
-    // GitHub CLI installed and authenticated with `workflow` scope; the audience for this email
-    // is non-technical, and one click from the run URL the email already prints does the job.
-    expect(body).toMatch(/Re-run failed jobs/i);
+    // …plus the reviewed route (#13166), and the buttons named only to forbid them: both start an
+    // unreviewed apply, and the audience for this email is non-technical.
+    expectReviewedRecoveryRoute(wf);
+    expect(body).toMatch(/Do not press\s*<strong>Re-run failed jobs/);
     expect(body).toMatch(/Actions/);
+    // No arm interpolated into this email may point at a command that is no longer there.
+    const causeRun = String((job!.steps ?? []).find((s) => s.id === "cause")!.run ?? "");
+    const arms = [...causeRun.matchAll(/^\s*(?:sweep|action)_msg=(?:'([^']*)'|"([^"]*)")/gm)].map((m) => m[1] ?? m[2]);
+    expect(arms.length).toBe(13);
+    for (const arm of arms) expect(arm).not.toMatch(/command below/);
+  });
+
+  test("the sync step's error sends the reader to the runbook, not to a dispatch (#13166)", () => {
+    const jobs = (parseYaml(wf) as { jobs: Record<string, { steps?: Array<Record<string, unknown>> }> }).jobs;
+    const sync = (jobs.apply.steps ?? []).filter((s) => s.name === "Sync CF Access CI-SSH service token to Doppler");
+    expect(sync.length).toBe(1);
+    expect(String(sync[0].run)).not.toContain("manual-rerun");
+    expect(String(sync[0].run)).toContain("apply-web-platform-infra-red-run.md");
   });
 
   test("AC7: EVERY value `sweep_conclusion` can take has its own sentence (#7655 B1)", () => {

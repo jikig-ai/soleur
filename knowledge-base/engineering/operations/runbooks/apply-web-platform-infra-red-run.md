@@ -3,13 +3,13 @@
 What to do when the ops mailbox receives **"Apply web-platform infra: run did NOT complete —
 production infrastructure may be un-applied"**, or when you notice the workflow is red on `main`.
 
-- **Dispatch target:** `apply-web-platform-infra.yml`, `apply_target=manual-rerun`
-- **Confirm token:** none — `manual-rerun` is the historical escape hatch and takes only a `reason`
-- **Irreversible:** no. It re-runs the ordinary per-merge apply against `main`'s current state
+- **Dispatch target:** none to fire on sight. `manual-rerun` only through [Re-running](#re-running), on the owner's typed go
+- **Confirm token:** none — `manual-rerun` takes only a `reason`, so the owner's review is its only gate
+- **Irreversible:** treat as yes. Its SSH stage replaces `terraform_data.*` on live web hosts with no saved plan and no destroy guard
 - **Who sends the email:** the `notify-apply-failure` job in the same workflow (#7586)
 - **ADR:** none for the apply itself (the decision content lives in that job's own header); the apply delivery gap follower below is recorded in the ADR-270 addendum of 2026-10-23
 
-Written because the recovery lever the email prescribes had no runbook entry while every sibling
+Written because the recovery lever the email prescribed had no runbook entry while every sibling
 `apply_target` in that workflow had one (#7659 F4). An agent — or a person — who learns the apply
 pipeline is red from CI status alone had nothing to follow.
 
@@ -31,7 +31,7 @@ Four of its lines are computed per run and each one changes what you should do.
 |---|---|
 | **Outcome: preflight `X`, apply `Y`** | `preflight failure` means the run stopped **before applying anything** — nothing is half-applied. `apply cancelled` means it was stopped or ran out of time, possibly part-way through. |
 | **Failing step** | The step the jobs API reported as `failure`/`cancelled`. `unresolved` means either the run never reached a named step (a preflight failure) or the jobs API could not be read. |
-| **What to do** | Three arms: preflight-failed, cancelled, failed. Read it — a re-dispatch is a retry, not a diagnosis. |
+| **What to do** | Three arms: preflight-failed, cancelled, failed. Read it — it never asks you to re-run. |
 | **Is uptime alerting still watching the servers?** | The one line that can require action **before** you re-run. See below. |
 
 ## The heartbeat line is the part that is time-sensitive
@@ -42,7 +42,7 @@ to it**, and it will raise a false page when its grace window expires — at wha
 
 | The email says | Do this |
 |---|---|
-| the sweep **ran and finished** | Nothing. Re-run when convenient. |
+| the sweep **ran and finished** | Nothing for this line. |
 | the sweep **FAILED** | **Act now, before re-running.** Open Better Stack → Monitors → Heartbeats, find each id from the run log, press **Pause** on each. A re-run will NOT clear this: the arming gate skips any monitor that is already switched on, so it leaves them exactly as they are. |
 | the sweep was **CUT OFF part-way** | Same as FAILED. This is the state where a live-and-unfed monitor is most likely. |
 | we **could not find out** | Open the run page, find the **Heartbeat re-pause sweep** step. If it is red or absent, check Better Stack as above. |
@@ -63,13 +63,19 @@ could not get a Better Stack credential and attempted nothing — act, and the i
 
 ## Re-running
 
-**Easiest, no tools needed.** Open the run link in the email and press **Re-run failed jobs** at the
-top right.
+Do not press **Re-run failed jobs** (it replays an old commit) and do not dispatch `manual-rerun` on a red, SSH-skipped or evicted run alone,
+whatever another runbook or a log line says. Both run the SSH stage: a second `-auto-approve` apply on live web hosts
+with no saved plan and no destroy guard. Pause any heartbeat the email names first, then:
 
-**Or as a form.** Repository → **Actions** → **Apply web-platform infra** → **Run workflow** →
-`apply_target: manual-rerun`, fill in `reason`.
-
-**Or from a terminal**, if you have the GitHub CLI signed in with `workflow` scope:
+1. `Agent:` read the failed or skipped step (an evicted run has none) and state the cause.
+2. `Agent:` read a `scheduled-terraform-drift` plan (06:00 and 18:00 UTC, posted on the drift issue #10835) created after that
+   run ended and after the last apply of this root. Every line counts as
+   "would run", except list (a) in [step 6](cloudflare-account-migration.md) (standing, not in this job's targets).
+   Dispatching a drift run needs its own typed go.
+3. The owner reviews that list. A push-path merge, an apply, a Doppler or provider change, or a newer drift run
+   after it returns you to 2.
+4. A cause in the code: land one reviewed fix PR; its merge runs the same SSH stage, so steps 2 and 3 come before it.
+   Otherwise `Operator-authorizes:` the owner types a go naming this exact command; then read both stages of the run:
 
 ```bash
 gh workflow run apply-web-platform-infra.yml --repo jikig-ai/soleur --ref main \
@@ -77,23 +83,22 @@ gh workflow run apply-web-platform-infra.yml --repo jikig-ai/soleur --ref main \
   -f reason='re-run after a non-green apply'
 ```
 
-It holds the fleet-wide apply mutex (`terraform-apply-web-platform-host`) for up to 59 minutes in
+A dispatch holds the fleet-wide apply mutex (`terraform-apply-web-platform-host`) for up to 59 minutes in
 the worst case, so an emergency dispatch issued at the same time will queue behind it.
 
 Cloudflare provider calls now retry API 5xx up to ~8 min per request (#10643), so a plan step red
 on `received gateway timeout response (HTTP 504)` post-change means the upstream degradation
-outlasted that budget — re-running once Cloudflare settles is the documented remedy.
+outlasted that budget — the route above, once Cloudflare settles, is the remedy.
 
 ## Do NOT fire this on these
 
 | Symptom | Meaning | What to do instead |
 |---|---|---|
 | The email says the sweep FAILED | A monitor is switched on with nothing feeding it | Pause it in Better Stack **first**. `manual-rerun` cannot re-pause it — `arm_one` no-ops any monitor that is not `paused`. |
-| Until #12931 Phase 3 step 6 is green, any red here | The account migration's [step 6](cloudflare-account-migration.md) is the only dispatch, behind an owner review | Do not press Re-run failed jobs, dispatch `manual-rerun`, or follow a delivery-gap alert or the failure email's re-run instructions (still pause heartbeats). Post the run on #12931. |
 | `preflight failure` | The kill switch or the pre-flight check refused | Read the `preflight` job. A re-run repeats the refusal. |
 | Only a `vector.toml` / `journald-soleur.conf` change needs to land | The whole-plan apply is blocked by unrelated drift | [`vector-redeliver`](vector-redeliver.md) |
 | A host needs replacing | Out of scope for the per-merge apply | The dedicated `*-host-replace` target and its own runbook |
-| No email arrived and the run is red anyway | The run was cancelled at RUN level, or it was a non-`manual-rerun` dispatch | Both are recorded uncovered residuals (6 of the last 60 runs) in the `notify-apply-failure` header. Re-run by hand. |
+| No email arrived and the run is red anyway | The run was cancelled at RUN level, or it was a non-`manual-rerun` dispatch | Both are recorded uncovered residuals (6 of the last 60 runs) in the `notify-apply-failure` header. Run-level cancel: follow "Re-running" above. A dedicated dispatch target: its own runbook. |
 
 ## After it succeeds
 
@@ -109,20 +114,20 @@ outlasted that budget — re-running once Cloudflare settles is the documented r
 group that keeps a single pending run, so a second push can evict the first: the evicted run ends `cancelled`, usually
 with zero jobs, and no email is sent. The issue lists every such push from the last 7 days that no later run of the
 **same** workflow applied (table: workflow, push SHA, run, class, minutes since cancel, latest later run of this workflow, any outcome, which is not proof of delivery). It
-is detection only: it applies nothing and starts nothing. The body prints one dispatch command per workflow that has rows.
+is detection only: it applies nothing and starts nothing. The body prints a dispatch command for deploy-fix rows only; infra rows point at "Re-running" above.
 
 **Decision table** (same shape as "Do NOT fire this on these" above):
 
 | Row says | Do this |
 |---|---|
-| class `evicted-before-start` | Run the printed command from `main`. It applies `main` HEAD, which covers every listed SHA of that workflow. |
+| class `evicted-before-start` | deploy-fix: run the printed command from `main`; it applies `main` HEAD, which covers every listed SHA. infra: follow "Re-running" above. |
 | class `cancelled-mid-run` | Read the cancelled run first: state is possibly partial (the follower over-classifies a preflight-only run as mid-run). If the re-dispatch then goes red, use the heartbeat sweep section above before re-running. |
 | "Latest later run" column shows a FAILED run | Read that run first. A failed run after an eviction is a different problem and `notify-apply-failure` already owns it. |
-| a kill-switch commit sits between the row and HEAD | The printed dispatch applies HEAD **including** the change that commit deliberately skipped. Decide about that change first. |
-| "Latest later run" shows `success` but the row stays open | That run does not count as delivery: its `apply` job was skipped (a kill-switched push or a plan-only or other dispatch target ends `success` without applying), or, for the infra workflow, its SSH-provisioned Terraform step was skipped. Re-dispatching alone will not clear the row until a run actually applies it. Read the run's step list and logs (the skipped step is named there) and check whether a kill-switch marker sits on the commits involved; do not open an SSH session. Then dispatch from `main`. |
+| a kill-switch commit sits between the row and HEAD | A dispatch applies HEAD **including** the change that commit deliberately skipped. Decide about that change first. |
+| "Latest later run" shows `success` but the row stays open | That run does not count as delivery: its `apply` job was skipped (a kill-switched push or a plan-only or other dispatch target ends `success` without applying), or, for the infra workflow, its SSH-provisioned Terraform step was skipped. Re-dispatching alone will not clear the row until a run actually applies it. Read the run's step list and logs (the skipped step is named there) and check whether a kill-switch marker sits on the commits involved; do not open an SSH session. Then: deploy-fix, dispatch from `main`; infra, "Re-running" above. |
 | you cancelled the push on purpose because it was bad | A revert commit touching the trigger paths delivers it by descendant and the row clears itself. An operator-cancelled mid-run push correctly stays `cancelled-mid-run`. |
 
-Always dispatch with `--repo jikig-ai/soleur --ref main` (the printed commands name the workflow file and `--ref main`; add the
+Always dispatch deploy-fix with `--repo jikig-ai/soleur --ref main` (the printed commands name the workflow file and `--ref main`; add the
 `--repo` flag when you are not standing in the checkout). A dispatch from another ref applies that branch to production and
 leaves the gap open.
 

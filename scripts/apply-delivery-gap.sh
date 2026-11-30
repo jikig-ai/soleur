@@ -631,13 +631,13 @@ render_body() {
   shown="$(wc -l <"$WORK/rows.shown")"
   {
     printf '## Do this\n\n'
-    printf 'A dispatch from main applies the current head of main, which covers every listed push of that workflow. Run the printed command(s):\n\n```\n'
+    printf 'A dispatch from main applies the current head of main, which covers every listed push of that workflow. Run each `gh workflow run` line below; a line that starts with # is not a command:\n\n```\n'
     for row in "${WATCHED[@]}"; do
       IFS='|' read -r key wf _ <<<"$row"
       sname="$(awk -F'\t' -v k="$key" '$1 == k { print substr($3, 1, 7); exit }' "$WORK/rows.sorted")"
       if [[ -z "$sname" ]]; then continue; fi
       if [[ "$key" == "infra" ]]; then
-        cmd="gh workflow run ${wf} --ref main -f apply_target=manual-rerun -f reason='apply-delivery-gap ${sname}'"
+        cmd="# ${wf} (${sname}): no command printed, a dispatch changes live servers unreviewed. Do not press Re-run failed jobs. Follow Re-running in ${RUNBOOK}"
       elif [[ "${REDRIVE_DEPLOY_FIX:-false}" == true ]]; then
         cmd="# auto-redrive in flight: follower run ${GITHUB_RUN_ID:-?} is dispatching ${wf} on main - do NOT run a manual dispatch (a second one only churns the shared group's pending slot)"
       else
