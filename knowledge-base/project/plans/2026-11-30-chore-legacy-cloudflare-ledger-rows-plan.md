@@ -96,10 +96,10 @@ On main by 2026-11-30T16:30Z with every run the merge starts finished before 18:
 - [x] `git diff origin/main -- knowledge-base/operations/expenses.md` shows 2 changed lines (`last_updated`, soleur.ai) and 2 added rows; `grep -c 'Zone plan: Pro at \$0'` on the ledger returns 0, and `grep -c 'on the Free plan at \$0 (#12931)'` returns 1.
 - [x] `grep -cF '| Cloudflare Pro (legacy account) | Cloudflare | hosting | 25.00 | retired | 2026-11-21 |'` and `grep -cF '| Cloudflare Load Balancing (legacy account) | Cloudflare | hosting | 5.00 | active | 2026-12-21 |'` each return 1; the rows hold `$112.90` and `$8.39`.
 - [x] The line starting `| Cloudflare Load Balancing | Cloudflare |` is byte-identical to `origin/main`, and each new row has 7 cells.
-- [ ] `git diff --name-only origin/main...HEAD` lists only the ledger and this feature's plan and spec files.
+- [x] `git diff --name-only origin/main...HEAD` lists only the ledger and this feature's plan and spec files.
 - [x] `bash scripts/expenses-verify-by-check.sh` prints `candidates=35 parsed_ok=35` and `anomalies=0`, as before the edit. Its exit 1 is pre-existing (30 past markers on 2026-11-30, 31 from 2026-12-01).
 - [x] Pass: `scripts/expenses-verify-by-check.test.sh`, `scripts/watch-lint-ratchet-reeval-10515.test.sh` (reads the real ledger), `plugins/soleur/test/changed-path-readers.test.sh`, `.claude/hooks/grep-q-pipe-guard.test.sh`, and `scripts/markdown-lint.sh` on the changed files. Run before and after the edit. The plan and spec files are outside markdown-lint's scope, so it covers the ledger only.
-- [ ] `git merge-tree --write-tree HEAD origin/feat-one-shot-12983-cf-load-balancing` conflicts only in the ledger; the merged blob holds two `<<<<<<<` lines. Evidence for the PR body, not a gate: that branch may move.
+- [x] `git merge-tree --write-tree HEAD origin/feat-one-shot-12983-cf-load-balancing` conflicts only in the ledger; the merged blob holds two `<<<<<<<` lines. Evidence for the PR body, not a gate: that branch may move.
 - [ ] PR body holds `Ref #13198` and no closing keyword; #13198 is open after merge.
 
 ## Open Code-Review Overlap
