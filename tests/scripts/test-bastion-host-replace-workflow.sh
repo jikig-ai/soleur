@@ -1662,7 +1662,7 @@ expect() { # <label> <first word wanted> <command...>
 }
 counted() { ( passes=0; fails=0; cases=0; MUT_N=0; META_N=0; "$@" >/dev/null 2>&1; printf '%s/%s' "$passes" "$fails" ); }
 ctl_v() { RS_OK="$1"; RS_RC=0; printf 'synthetic\n' > "$OUT"; v ctl "$2"; }
-ctl_refused() { RS_OK=1; RS_RC="$1"; : > "$GS"; printf '%s\n' "$2" > "$OUT"; printf '%s' "$3" > "$GO"; refused ctl "$4"; }
+ctl_refused() { RS_OK=1; RS_RC="$1"; printf '%s' "${5:-}" > "$GS"; printf '%s\n' "$2" > "$OUT"; printf '%s' "$3" > "$GO"; refused ctl "$4"; }
 ctl_rsok() { run_step "$@"; echo "RSOK=$RS_OK"; }
 expect "v: a false condition is RED" RED ctl_v 1 1
 expect "v: a harness-refused run is RED even on a true condition" RED ctl_v 0 0
@@ -1673,13 +1673,15 @@ expect "refused: a zero exit is RED" RED ctl_refused 0 "the named refusal" "" "t
 expect "refused: another message is RED (the message conjunct)" RED ctl_refused 1 "some other refusal" "" "the named refusal"
 expect "refused: a written pre_ids is RED (the pre_ids conjunct)" RED ctl_refused 1 "the named refusal" "pre_ids=111" "the named refusal"
 expect "refused: a printed real-run value is RED" RED ctl_refused 1 "the named refusal T@${BASE_CTX[github.sha]}" "" "the named refusal"
+expect "refused: a real-run value in the summary is RED" RED ctl_refused 1 "the named refusal" "" "the named refusal" "T@${BASE_CTX[github.sha]}"
 expect "refused: the named refusal is OK" OK ctl_refused 1 "the named refusal" "" "the named refusal"
-ctl_not_echoed() { RS_OK=1; RS_RC="$1"; printf '%s\n' "$2" > "$OUT"; printf '%s\n' "$3" > "$GS"; printf '%s\n' "${4:-}" > "$GO"; : > "$GE"; not_echoed ctl; }
+ctl_not_echoed() { RS_OK=1; RS_RC="$1"; printf '%s\n' "$2" > "$OUT"; printf '%s\n' "$3" > "$GS"; printf '%s\n' "${4:-}" > "$GO"; printf '%s\n' "${5:-}" > "$GE"; not_echoed ctl; }
 expect "not_echoed: a zero exit is RED" RED ctl_not_echoed 0 "refused" ""
 expect "not_echoed: a marker in the output is RED" RED ctl_not_echoed 1 "got x SYNTHTOKEN" ""
 expect "not_echoed: a workflow command in the output is RED" RED ctl_not_echoed 1 "::warning::x" ""
 expect "not_echoed: a marker in the summary is RED" RED ctl_not_echoed 1 "refused" "got INJECTED"
 expect "not_echoed: a marker in GITHUB_OUTPUT is RED" RED ctl_not_echoed 1 "refused" "" "got SYNTHTOKEN"
+expect "not_echoed: a marker in GITHUB_ENV is RED" RED ctl_not_echoed 1 "refused" "" "" "got SYNTHTOKEN"
 expect "not_echoed: a silent refusal is OK" OK ctl_not_echoed 1 "refused" ""
 ctl_tie_summary() { RS_OK=1; RS_RC="$1"; printf '%s\n' "## synthetic" "" "**Real run:** \`confirm=T@${BASE_CTX[github.sha]}\` with \`plan_only=$2\`, while main is still at this commit. If main moved, rehearse again." "" "What the approver is accepting:" "" \
   "- The approver is the owner, who also dispatches: the approval is not two-party." "- A green run is not monitoring: read knowledge-base/engineering/operations/runbooks/bastion-host.md." "" > "$GS"; : > "$OUT"; tie_summary ctl T ""; }
@@ -2092,7 +2094,7 @@ if [[ -z "${BHRW_META:-}" ]]; then
   echo "suite-helper mutants"
   smut "H10 fail() counts passes, with the apply if: always() (W1)" "CONTROL positive control" \
     "$O"'once("fail() { cases=$((cases + 1)); fa" + "ils=$((fails + 1));", "fail() { cases=$((cases + 1)); passes=$((passes + 1));")' "$O$W1"
-  smut "the apply if: always() (W1) against the real helpers" "S3-if-apply" \
+  smut "the apply if: always() (W1) against the real helpers" "first RED: RED S3-if-apply" \
     "$O"'once("# Run: bash tests/scripts/test-bastion-host-replace-work" + "flow.sh", "# Run:  bash tests/scripts/test-bastion-host-replace-workflow.sh")' "$O$W1"
   smut "H11 run_step stops calling the write audit" "CONTROL audit: a body that writes nothing is OK" \
     "$O"'once("  audit_step \"$k" + "ey\"\n}", "  :\n}")'

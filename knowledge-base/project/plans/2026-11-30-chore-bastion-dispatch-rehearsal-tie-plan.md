@@ -180,7 +180,7 @@ None (plan, tasks and decision records aside).
   `S9-jobs-closed-top-level` in every row that names it.
 - 1.2 S10 (create), the one closing pass the create callee lacks: the same `TOP_KEYS`, exact `WF_ENV` values, job list,
   `JOB_KEYS` and `needs`; `S10-create-step-shape` (every step minus `name` and `run` equals a literal list of `if`, `env`,
-  `with`, `shell`, `working-directory`); `S10-create-plan-line` (the plan step's one `terraform plan` logical line,
+  `with`, `shell`, `working-directory`); `S10-create-lines-closed` (the plan step's one `terraform plan` logical line,
   whitespace-collapsed, equals the exact expected line).
 - 1.3 Both callees: the parsed rehearsal job equals the parsed canonical job in `infra-validation.yml` minus
   `needs`/`if`.
