@@ -9,7 +9,7 @@
  */
 
 import type { CanonicalAction, CanonicalValue } from "./canonical";
-import type { ApprovalToolName } from "./tools";
+import { isToolCallApprovalTool, type ApprovalToolName } from "./tools";
 import { APPROVAL_COPY, AUTONOMOUS_CARD_COPY_PROVISIONAL as AUTONOMOUS } from "@/lib/approval-copy";
 import { revealInvisible } from "@/lib/approval-card-state";
 
@@ -182,6 +182,8 @@ function fieldRows(action: CanonicalAction): ApprovalViewRow[] {
 }
 
 export function renderApprovalView(action: CanonicalAction): ApprovalView {
+  // No card for the credential vend in PR-1 (#11637; PR-3 owns its copy-deck card, B-6): a static error, no field value.
+  if (!isToolCallApprovalTool(action.tool)) throw new Error("approval card: no card exists for this action");
   const phrase = PHRASES[action.tool];
   const base = `Your agent can ${phrase.verb} once, if you ask it to try again. Valid in this conversation only.`;
   // The autonomy extra only applies to switching ON; switching OFF restores the ask-first behaviour.

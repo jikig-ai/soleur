@@ -44,61 +44,40 @@ on:
       # Rationale: knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-job-rationale.md §confirm and the gate model
       # Rationale: knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-job-rationale.md §plan_only
       plan_only:
-        description: "[web-host-replace, git-data-host-replace, bastion-host-create] Rehearsal: credentials, init, plan and the path's own gate, then STOP before any apply, -replace, SSH or host contact. Operator step O4b."
+        description: "[web-host-replace, git-data-host-replace, bastion-host-create, bastion-host-replace] Rehearsal: credentials, init, plan and the path's own gate, then STOP before any apply, -replace, SSH or host contact. Operator step O4b."
         required: false
         default: false
         type: boolean
       confirm:
-        description: "Typo-guard for destructive/creative targets. NOT the authorization. REVIEWER-gated: web-host-create, web-host-replace, git-data-host-create, bastion-host-create, vector-redeliver (workspaces-luks-recut is RETIRED -- its first step exits 1 on every dispatch). Since #8209 every OTHER target carries environment: infra-privileged -- no reviewer, but main-only, so a branch dispatch is refused; for those the gate chain, destroy-guard and id-pin are the rest of the protection. The exact token is in that target's job header and runbook (inngest-host-replace: REPLACE-INNGEST-HOST; inngest-host takes none). Birth and replace tokens are always distinct, so a token typed for a birth cannot authorize a destroy."
+        description: "Typo-guard for destructive/creative targets. NOT the authorization. REVIEWER-gated: web-host-create, web-host-replace, git-data-host-create, bastion-host-create, bastion-host-replace, vector-redeliver (workspaces-luks-recut is RETIRED -- its first step exits 1 on every dispatch). Since #8209 every OTHER target carries environment: infra-privileged -- no reviewer, but main-only, so a branch dispatch is refused; for those the gate chain, destroy-guard and id-pin are the rest of the protection. The exact token is in that target's job header and runbook (inngest-host-replace: REPLACE-INNGEST-HOST; inngest-host takes none). Birth and replace tokens are always distinct, so a token typed for a birth cannot authorize a destroy."
         required: false
         type: string
       # For apply_target=web-host-create ONLY (#6730). The var.web_hosts key of the host to
-      # birth. Ignored by every other target.
-      #
-      # UNTRUSTED BY POSTURE, not by threat model: only someone who can already dispatch this
-      # workflow can set it, but it is interpolated into `-target=` arguments and a shell
-      # environment, so it is validated against ^web-[0-9]{1,2}$ and routed exclusively through
-      # env: (never `${{ }}` inside a run: body). The regex is the injection guard; the
-      # var.web_hosts membership check downstream is the correctness guard; the sourced birth
-      # gate comparing the PLANNED create address to this key is the guard that actually
-      # protects production. Three layers because a typo here births the wrong host.
+      # Rationale: knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-job-rationale.md §web_host_key
       web_host_key:
         description: "For apply_target=web-host-create and web-host-replace: the var.web_hosts key to birth/replace (e.g. web-2). Must match ^web-[0-9]{1,2}$ and exist in var.web_hosts. web-host-replace REFUSES web-1."
         required: false
         type: string
       # For apply_target=web-host-create ONLY (#6730). Overrides the pin source when web-1's
-      # /health cannot be read — which is BY CONSTRUCTION the case when the host being
-      # birthed IS web-1. Not a safety weakening: the value still passes the strict-semver
-      # guard, still resolves to an immutable digest, and still faces the coherence
-      # preflight. Same env:-routed, shape-validated handling as web_host_key.
+      # Rationale: knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-job-rationale.md §image_tag
       image_tag:
-        description: "For apply_target=web-host-create and web-host-replace: pin the image to this released tag (e.g. v1.2.3) instead of reading web-1's /health. Required for a fresh birth (the default reads the RUNNING version, which will not carry the baked fresh-boot LUKS provisioner; web-1 itself is refused by web-host-create) and when the fleet is down."
+        description: "For apply_target=web-host-create and web-host-replace: pin the image to this released tag (e.g. v1.2.3) instead of reading web-1's /health. During the temporary #12937 zot-bridge recovery, use v0.415.0 for the first web-2 replacement; it is the reviewed zot-resident compatibility image. Required for a fresh birth (the default reads the RUNNING version, which will not carry the baked fresh-boot LUKS provisioner; web-1 itself is refused by web-host-create) and when the fleet is down."
         required: false
         type: string
       # For apply_target=workspaces-luks-recut ONLY. The Hetzner id of the ORPHANED LUKS volume the
-      # operator intends to destroy (read it from the incident / the latest terraform-drift run's
-      # `hcloud_volume.workspaces_luks: Refreshing state... [id=...]` line). The recut gate PINS the
-      # replaced volume's before.id to this value, so a state-corruption that mapped the
-      # workspaces_luks ADDRESS onto the LIVE volume's physical id cannot silently destroy live data
-      # (user-impact-reviewer P2, #6855). Ignored by every other target.
+      # Rationale: knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-job-rationale.md §expected_luks_volume_id
       expected_luks_volume_id:
         description: "[workspaces-luks-recut -- RETIRED, its job exits 1; ignored] the numeric Hetzner id of the orphaned WORKSPACES LUKS volume to destroy (id-pin — the gate refuses to replace a different physical volume)."
         required: false
         type: string
       # For apply_target=registry-luks-recut ONLY (#6929). The Hetzner id of the CURRENT zot store
-      # volume the operator intends to destroy. Distinctly named from expected_luks_volume_id
-      # (which is the WORKSPACES volume) — sharing one id input across two targets would make the
-      # wrong-volume mis-dispatch a typo rather than an impossibility.
-      #
-      # PROVENANCE — read it from the Hetzner API, NOT from a drift run's log:
-      #   printf 'Authorization: Bearer %s' "$HCLOUD_TOKEN" | curl -s -H @- \
-      #     'https://api.hetzner.cloud/v1/volumes?name=soleur-registry-store' | jq -r '.volumes[0].id'
-      # scheduled-terraform-drift.yml captures its plan into a command substitution, so the
-      # `Refreshing state... [id=...]` line NEVER reaches the step log; `gh run view` shows only
-      # the drift verdict. The API read is one bounded command and is independent of the
-      # terraform state the id-pin exists to guard.
+      # Rationale: knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-job-rationale.md §expected_registry_store_volume_id
       expected_registry_store_volume_id:
         description: "[registry-luks-recut] the numeric Hetzner id of the zot store volume to destroy (id-pin — the gate refuses to replace a different physical volume). Read it from the Hetzner API, not from a drift run."
+        required: false
+        type: string
+      expected_bastion_server_id:
+        description: "[bastion-host-replace] the live soleur-bastion's Hetzner id (from a plan_only run's summary), or none to recover a lost server."
         required: false
         type: string
       inngest_link_value:
@@ -106,33 +85,14 @@ on:
         required: false
         type: string
       # `manual-rerun` (default) preserves the historical escape-hatch behavior EXACTLY
-      # — the `apply` job's allow-list re-run. Every other value selects a dedicated,
-      # MUTUALLY-EXCLUSIVE dispatch job (see each job's `if:`), so a dispatch runs
-      # exactly one apply path. Post-merge trigger (menu ack, not a prod-write authored
-      # by a non-technical user — `hr-menu-option-ack-not-prod-write-auth`):
-      #   gh workflow run apply-web-platform-infra.yml -f apply_target=<target> -f reason='...'
-      #
-      # The `warm-standby` and `web-2-recreate` targets were REMOVED 2026-07-20 (#6575)
-      # after web-2 was retired 2026-07-17 (#6538). Both hard-`-target`ed addresses that
-      # no longer exist, so neither could run to completion; the runbook surfaces that told
-      # operators to dispatch them were rewritten or superseded in the same change (the
-      # host_creates HALT below, scheduled-inngest-health.yml, the stock-preflight tine, and
-      # knowledge-base/engineering/operations/runbooks/ -- see web-host-birth.md). The web-host
-      # birth path those targets did NOT provide is `web-host-create` below (#6730, ADR-145):
-      # generic over var.web_hosts keys rather than hardcoded to web-2, and a purely additive
-      # +create rather than a -replace of a host that must already exist.
+      # Rationale: knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-job-rationale.md §manual-rerun
       apply_target:
         # Rendered as the FIELD LABEL above the dropdown — the last thing a non-technical operator
-        # reads before firing a destructive apply. Kept as a short pointer at the runbooks: the
-        # previous form was 1574 characters on ONE physical line, which no one reads and whose
-        # every edit produced an unreviewable whole-line diff. (Evidence that it went unread: its
-        # registry-region-migrate clause carried the "re-fills from GHCR" wording corrected
-        # elsewhere in this very change.) Per-target detail now lives in each job's header
-        # comment and in knowledge-base/engineering/operations/runbooks/.
+        # Rationale: knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-job-rationale.md §apply_target field label
         description: >-
           Which apply path? manual-rerun (default) | inngest-host | inngest-host-replace |
           registry-host-replace | registry-region-migrate | registry-luks-recut |
-          git-data-host-replace | git-data-host-rotate | git-data-host-create | bastion-host-create | workspaces-luks-cutover |
+          git-data-host-replace | git-data-host-rotate | git-data-host-create | bastion-host-create | bastion-host-replace | workspaces-luks-cutover |
           workspaces-luks-recut (RETIRED: exits 1) | web-host-create | web-host-replace |
           ci-ssh-token-replace | vector-redeliver | entrypoint-audit | inngest-link-flag.
           DESTRUCTIVE targets need `confirm` and an id-pin — see the runbook for the
@@ -153,6 +113,8 @@ on:
           needs `confirm=BIRTH-GIT-DATA`. Gated by three interlocks plus the plaintext-id one (rung-2
           while the evidence hash differs, plaintext-id while git_data_volume_id is non-empty;
           job-rationale.md §git_data_host_create). Read git-data-birth.md first.
+          bastion-host-replace DESTROYS AND RECREATES soleur-bastion (host key kept); needs
+          `confirm=REPLACE-bastion` + `expected_bastion_server_id` (`none` to recover a lost server).
         required: false
         default: manual-rerun
         type: choice
@@ -186,6 +148,7 @@ on:
           # #6977 — git-data BIRTH path, counterpart of git-data-host-replace (full text: the job-rationale runbook, `git_data_host_create` section).
           - git-data-host-create
           - bastion-host-create
+          - bastion-host-replace
           # #6767: read-only retrospective drift audit of every declared ruleset's
           # LIVE phase entrypoint (no terraform apply; own concurrency group;
           # issues:write via the job's github.token; posts findings to #6767). See the
@@ -309,6 +272,9 @@ jobs:
     # practice the divergence produced friction without measurable
     # security benefit (a leaked PAT with `contents:write` can also
     # bypass the env gate by submitting a workflow change).
+
+    outputs:
+      tunnel_verify_cause: ${{ steps.tunnel_verify.outputs.cause }}
 
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -466,10 +432,16 @@ jobs:
               -target=cloudflare_zero_trust_access_service_token.ci_ssh \
               -target=cloudflare_zero_trust_access_policy.ci_ssh_service_token \
               -target=cloudflare_notification_policy.service_token_expiry \
+              -target=cloudflare_zero_trust_access_application.registry \
+              -target=cloudflare_zero_trust_access_service_token.registry_push \
+              -target=cloudflare_zero_trust_access_policy.registry_push_service_token \
+              -target=doppler_secret.registry_push_access_token_id \
+              -target=doppler_secret.registry_push_access_token_secret \
               -target=cloudflare_zone_settings_override.soleur_ai \
               -target=cloudflare_record.app \
               -target=cloudflare_record.deploy \
               -target=cloudflare_record.ssh \
+              -target=cloudflare_record.registry \
               -target=cloudflare_record.dkim_resend \
               -target=cloudflare_record.spf_send \
               -target=cloudflare_record.mx_send \
@@ -806,9 +778,9 @@ jobs:
             echo "::error::  • hcloud_server.registry → no dispatch creates it FROM AN EMPTY ROOT, but two dispatches CAN re-create a registry host that is absent from state: 'registry-region-migrate' (a pure create in the new region) and 'registry-luks-recut' (its resume arm, admitted only by a live Hetzner probe). Both are gated by out_of_scope==0 over the registry's own 6-member allow-set, so neither can birth the fleet's other resources. If the registry host is missing ALONGSIDE out-of-scope resources, that is a from-empty root: run the operator-local full apply per the OPERATOR_APPLIED_EXCLUSIONS contract (ADR-096) BEFORE merging."
             echo "::error::  • a legitimate new WEB host (e.g. web-3 added to var.web_hosts) → dispatch web-host-create for that key, as above. Order matters: adding a key to var.web_hosts makes EVERY subsequent merge HALT here until the host is actually born, so dispatch promptly after the merge that introduces the key. For a NON-web new host, no dispatch creates it; note also that the HALT is NOT inherited — it is a separate inline copy per workflow (plus a distinct sourced gate for the luks cutover), living in the apply job whose if: guard is mutually exclusive with every dispatch job. A NEW dispatch job inherits nothing and MUST add its own guard."
             echo "::error::PINNED-IMAGE CHAIN — the BREAK-GLASS fallback only, for when the web-host-create dispatch is itself unavailable (the job automates every step below). A create bakes var.image_name into user_data; the mutable ':latest' can resolve to an image whose baked /opt/soleur/host-scripts disagree with this tree, and the new host then aborts cloud-init at STAGE=verify and never serves (ADR-080). Pin a digest and prove coherence first:"
-            echo "::error::    DIGEST=\$(crane digest ghcr.io/jikig-ai/soleur-web-platform:latest)   # any OCI digest reader works; crane is not preinstalled — go install github.com/google/go-containerregistry/cmd/crane@latest"
+            echo "::error::    DIGEST=\$(crane digest ghcr.io/jikig-ai/soleur-web-platform:v0.415.0)   # TEMPORARY #12937 recovery pin; after the shim is removed this chain again applies to the reviewed current tag. any OCI digest reader works; crane is not preinstalled — go install github.com/google/go-containerregistry/cmd/crane@latest"
             echo "::error::    PINNED=\"ghcr.io/jikig-ai/soleur-web-platform@\${DIGEST}\""
-            echo "::error::    PINNED=\"\$PINNED\" bash apps/web-platform/infra/scripts/host-image-coherence-preflight.sh   # docker-cp the pinned image's baked host-scripts out, recompute their combined sha256 byte-identically to the cloud-init boot check, and compare against 'terraform console local.host_scripts_content_hash'. exit 0 = coherent, non-zero = do NOT apply."
+            echo "::error::    PINNED=\"\$PINNED\" bash apps/web-platform/infra/scripts/host-image-coherence-preflight.sh   # docker-cp the pinned image's baked host-scripts out, recompute their combined sha256 byte-identically to the cloud-init boot check, and compare against 'terraform console -var image_name=\$PINNED local.host_scripts_boot_hash'. exit 0 = coherent, non-zero = do NOT apply."
             echo "::error::    test -n \"\$(doppler secrets get SENTRY_DSN -p soleur -c prd_terraform --plain)\" || { echo 'EMPTY SENTRY_DSN — do NOT create the host'; exit 1; }   # MANDATORY (#6575, ADR-128 R1). The pre-extraction boot stages read ONLY the baked \${sentry_dsn}; doppler is not installed yet, so its fallback is dead. An empty DSN means the host boots DARK: no telemetry, no page, no signal that it died. The web-host-create job asserts this automatically — this line exists for the break-glass path, where nothing does."
             echo "::error::    cd apps/web-platform/infra && doppler run -p soleur -c prd_terraform --name-transformer tf-var -- terraform apply -var image_name=\"\$PINNED\"   # full apply per the OPERATOR_APPLIED_EXCLUSIONS contract (ADR-096); abort if it replaces hcloud_server.inngest (#12742) or births or replaces the bastion (#12866)"
             echo "::error::    Do not substitute 'just run the preflight' for this chain: the preflight REFUSES a mutable tag by design, so it is only actionable once DIGEST is resolved. And do not skip it — an incoherent pin destroys nothing at plan time, it strands you with a booted host that never passes verify."
@@ -852,7 +824,8 @@ jobs:
           ALL_MSGS="$HEAD_MSG"
           more_msgs="$(jq -r 'join("\n")' <<<"${EVENT_MSGS_JSON:-null}" 2>/dev/null || true)"
           [[ -n "$more_msgs" && "$more_msgs" != "null" ]] && ALL_MSGS="${ALL_MSGS}"$'\n'"${more_msgs}"
-          deploy_policy_gate "$counts" "$ALL_MSGS" || exit 1
+          policy_counts="$(deploy_policy_counts tfplan.json "${GITHUB_WORKSPACE}/apps/web-platform/infra/tunnel.tf" "${GITHUB_WORKSPACE}/tests/scripts/lib/destroy-guard-filter-web-platform.jq")" || exit 1
+          deploy_policy_gate "$policy_counts" "$ALL_MSGS" || exit 1
           destroy_count=$((resource_deletes + nested_deletes + reboot_updates))
           # Anchor `[ack-destroy]` to its own line: a mid-line or `>`-quoted
           # token does not fire; a bare fenced line DOES.
@@ -956,6 +929,48 @@ jobs:
           doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -auto-approve -input=false tfplan 2>&1 | tf_redact_random_ids
 
+      # Before the tunnel verify, so its red cannot skip the sync. Bootstrap-cycle guard (#4195): re-fire `apply-web-platform-infra.yml --ref main -f apply_target=manual-rerun`.
+      - name: Verify DOPPLER_TOKEN_WRITE present
+        id: doppler_write_check
+        env:
+          DOPPLER_TOKEN_WRITE_CHECK: ${{ secrets.DOPPLER_TOKEN_WRITE }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$DOPPLER_TOKEN_WRITE_CHECK" ]]; then
+            echo "::warning::DOPPLER_TOKEN_WRITE not yet present — expected on the first apply that creates it; if seen again, re-fire one apply."
+            echo "skip_sync=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip_sync=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Sync CF Access CI-SSH service token to Doppler
+        # Publishes the ci_ssh outputs to Doppler (#4177) with the write token.
+        if: steps.doppler_write_check.outputs.skip_sync != 'true'
+        working-directory: ${{ env.INFRA_DIR }}
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN_WRITE }}
+        run: |
+          set -euo pipefail
+          CLIENT_ID=$(terraform output -raw ci_ssh_access_service_token_client_id 2>/dev/null || true)
+          CLIENT_SECRET=$(terraform output -raw ci_ssh_access_service_token_client_secret 2>/dev/null || true)
+          if [[ -z "$CLIENT_ID" || -z "$CLIENT_SECRET" ]]; then
+            minted=$(jq '[.resource_changes[]? | select(.address | startswith("cloudflare_zero_trust_access_service_token.ci_ssh")) | select((.change.actions // []) | index("create"))] | length' tfplan.json 2>/dev/null || echo unreadable)
+            if [[ "$minted" != "0" ]]; then
+              echo "::error::ci_ssh outputs are empty but this plan mints a ci_ssh Access token (minted=${minted}); the new pair would never reach Doppler. Re-run with apply_target=manual-rerun."
+              exit 1
+            fi
+            echo "::warning::ci_ssh_access_service_token outputs empty and this plan minted no ci_ssh token (a -target= run); nothing to sync."
+            exit 0
+          fi
+          printf '::add-mask::%s\n' "$CLIENT_ID"
+          printf '::add-mask::%s\n' "$CLIENT_SECRET"
+          # 2>&1 too: Doppler prints the config table (#7133); a refusal surfaces as ::error:: (#4195).
+          pub() { doppler secrets set "$1" --silent --no-interactive -p soleur -c prd_terraform >/dev/null 2>&1 || { echo "::error::Doppler refused the $1 write (stderr dropped: it prints the config table)"; exit 1; }; }
+          printf '%s' "$CLIENT_ID" | pub CI_SSH_ACCESS_TOKEN_ID
+          printf '%s' "$CLIENT_SECRET" | pub CI_SSH_ACCESS_TOKEN_SECRET
+          unset CLIENT_ID CLIENT_SECRET
+          echo "Synced CI_SSH_ACCESS_TOKEN_ID/_SECRET to Doppler prd_terraform."
+
       # #9294 PR-2 (Ruled by CTO agent, 2026-10-23): the apply is `-target`ed, and a targeted plan does not prune the
       # two deleted deploy-token root outputs, so their stored values may stay in state. Observe only (boolean, no
       # values, never fails the job): if they persist, the old Access token is treated as exposed and rotated first.
@@ -987,6 +1002,7 @@ jobs:
           esac
 
       - name: Verify tunnel ingress origins are live and origin-relative
+        id: tunnel_verify
         if: success()
         working-directory: ${{ env.INFRA_DIR }}
         env:
@@ -994,72 +1010,6 @@ jobs:
         run: |
           set -euo pipefail
           bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh"
-
-      # Bootstrap-cycle guard (#4195): on the FIRST apply that creates
-      # `github_actions_secret.doppler_token_write`, the runner started
-      # before the secret existed — interpolation returns empty for
-      # that one run because GH Actions resolves secrets at job-start,
-      # not step-start. The warning is non-fatal; the operator re-fires
-      # the workflow once after first merge via `gh workflow run
-      # apply-web-platform-infra.yml --ref main -f apply_target=manual-rerun`
-      # (either form works — `apply_target` declares `default: manual-rerun`, which
-      # already satisfies the job's `inputs.apply_target == 'manual-rerun'` gate.
-      # Passing it explicitly is self-documenting, not required. #7539 briefly
-      # asserted the bare form does not run the job; that was false.)
-      # The local-fallback script
-      # `apps/web-platform/infra/scripts/sync-ci-ssh-access-token.sh`
-      # remains available as backup. Operator follow-through obligation
-      # is tracked separately as a `follow-through` GH issue per
-      # `wg-block-pr-ready-on-undeferred-operator-steps`.
-      - name: Verify DOPPLER_TOKEN_WRITE present
-        id: doppler_write_check
-        env:
-          DOPPLER_TOKEN_WRITE_CHECK: ${{ secrets.DOPPLER_TOKEN_WRITE }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$DOPPLER_TOKEN_WRITE_CHECK" ]]; then
-            echo "::warning::DOPPLER_TOKEN_WRITE not yet present — this is expected on the first apply that creates it. Subsequent applies will use the synced token. If you see this on the second+ run, manually trigger one more apply via gh workflow run."
-            echo "skip_sync=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip_sync=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Sync CF Access CI-SSH service token to Doppler
-        # Reads the new sensitive outputs produced by the
-        # `cloudflare_zero_trust_access_service_token.ci_ssh` resource
-        # and writes them into Doppler prd_terraform so the sibling
-        # `apply-deploy-pipeline-fix.yml` workflow can pull them at run
-        # time without an operator handoff step (closes #4177 P1).
-        # Idempotent — doppler-secrets-set overwrites in place.
-        # Uses the in-band-minted write-capable service token (post-#4195
-        # — see apps/web-platform/infra/doppler-write-token.tf) — every
-        # other step in this workflow consumes the existing read-only
-        # token.
-        if: steps.doppler_write_check.outputs.skip_sync != 'true'
-        working-directory: ${{ env.INFRA_DIR }}
-        env:
-          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN_WRITE }}
-        run: |
-          set -euo pipefail
-          CLIENT_ID=$(terraform output -raw ci_ssh_access_service_token_client_id 2>/dev/null || true)
-          CLIENT_SECRET=$(terraform output -raw ci_ssh_access_service_token_client_secret 2>/dev/null || true)
-          if [[ -z "$CLIENT_ID" || -z "$CLIENT_SECRET" ]]; then
-            echo "::warning::ci_ssh_access_service_token outputs missing or empty — likely a -target= run that skipped the SSH-access resources. Falling back to operator sync."
-            exit 0
-          fi
-          printf '::add-mask::%s\n' "$CLIENT_ID"
-          printf '::add-mask::%s\n' "$CLIENT_SECRET"
-          # `--silent` suppresses doppler's success-path value-echo;
-          # stderr is intentionally NOT redirected so permission-denied
-          # / quota / network errors surface in the GH Actions log (the
-          # original #4195 failure was masked by a `>/dev/null 2>&1`
-          # redirect on these two lines).
-          printf '%s' "$CLIENT_ID" \
-            | doppler secrets set CI_SSH_ACCESS_TOKEN_ID --silent --no-interactive -p soleur -c prd_terraform >/dev/null 2>&1
-          printf '%s' "$CLIENT_SECRET" \
-            | doppler secrets set CI_SSH_ACCESS_TOKEN_SECRET --silent --no-interactive -p soleur -c prd_terraform >/dev/null 2>&1
-          unset CLIENT_ID CLIENT_SECRET
-          echo "Synced CI_SSH_ACCESS_TOKEN_ID/_SECRET to Doppler prd_terraform."
 
       # --- #4844: token-gated SSH apply of the SSH-provisioned server.tf set ---
       # Runs AFTER the post-apply token sync above (shape B) so a from-scratch
@@ -1535,9 +1485,7 @@ jobs:
           # diagnosis, silently unreachable, which is the defect class this job exists to end.
           set +e
 
-          # The `apply` job declares no `outputs:`, and on the CANCELLED path — the path this job
-          # exists for — job outputs would be unreliable even if it did. So everything below comes
-          # from the jobs API under `actions: read`, which is the only channel that works there.
+          # Job outputs are unreliable on the CANCELLED path, so all but the tunnel-cause `case` come from the jobs API.
           resp="$RUNNER_TEMP/apply-jobs.json"
           # --paginate: a first-page-only read would silently drop the `apply`
           # job and degrade the email's step name to "unresolved" (#9245 sweep).
@@ -1615,6 +1563,19 @@ jobs:
           else
             action_msg='this run FAILED on the step named above. Read the run first: a re-dispatch will most likely fail in the same place, so the command below is a retry, not a diagnosis.'
           fi
+          # The cause picks a sentence; never interpolated.
+          case "${TUNNEL_VERIFY_CAUSE:-}" in
+            no-connector)
+              action_msg="${action_msg} <strong>Cause: no-connector.</strong> 0 tunnel connections, so deploy./ssh./registry. are dark; the change applied. Expected on the first apply after the tunnel moved; otherwise the connector is down." ;;
+            origin-not-serving)
+              action_msg="${action_msg} <strong>Cause: origin-not-serving.</strong> The tunnel has a connector, but web-1's webhook (:9000) did not answer 200." ;;
+            connections-unreadable)
+              action_msg="${action_msg} <strong>Cause: connections-unreadable.</strong> deploy-status failed and the connection count could not be read." ;;
+            access-refused)
+              action_msg="${action_msg} <strong>Cause: access-refused.</strong> deploy-status got Access's refusal (stamp or login redirect); origin not reached." ;;
+            origin-refused)
+              action_msg="${action_msg} <strong>Cause: origin-refused.</strong> deploy-status got an unstamped 403: web-1's webhook refused the HMAC; check the webhook secret's parity." ;;
+          esac
 
           # A RANDOM heredoc delimiter: a fixed one is forgeable by a value that contains it.
           delim="cause-$(openssl rand -hex 12 2>/dev/null || printf '%s' "${GITHUB_RUN_ID}${RANDOM}")"
@@ -1635,6 +1596,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PREFLIGHT_RESULT: ${{ needs.preflight.result }}
           APPLY_RESULT: ${{ needs.apply.result }}
+          TUNNEL_VERIFY_CAUSE: ${{ needs.apply.outputs.tunnel_verify_cause }}
 
       - name: Email ops on a non-green apply run
         # `always()`, for the same reason the `cause` step carries it (#7654 A1). Without it this
@@ -4893,7 +4855,7 @@ jobs:
               sleep 10
             done
             if [[ -z "$RUNNING_VERSION" ]]; then
-              echo "::error::could not read a running version from ${HEALTH_URL} after 12 attempts, and no image_tag input was supplied. Refusing to fall back to ':latest' — a birth on an unvetted image is the ADR-080 stale-image trap and the host cannot be repaired by a reboot if it aborts at stage=verify. If the fleet is down, or this host's image must carry files the RUNNING version does not (a fresh web-2 needs the baked workspaces-luks-provision.sh), this read is wrong or CIRCULAR by construction: re-dispatch with -f image_tag=<vX.Y.Z>, naming a released version built from the commit you are applying. It is still digest-pinned and coherence-preflighted. (web-host-create refuses web-1 by name.)"
+              echo "::error::could not read a running version from ${HEALTH_URL} after 12 attempts, and no image_tag input was supplied. Refusing to fall back to ':latest' — a birth on an unvetted image is the ADR-080 stale-image trap and the host cannot be repaired by a reboot if it aborts at stage=verify. If the fleet is down, or this host's image must carry files the RUNNING version does not (a fresh web-2 needs the baked workspaces-luks-provision.sh), this read is wrong or CIRCULAR by construction: re-dispatch with -f image_tag=<vX.Y.Z>, naming the reviewed recovery tag v0.415.0 for the first #12937 zot-bridge web-2 replacement, or otherwise a released version appropriate to the apply. It is still digest-pinned and coherence-preflighted. (web-host-create refuses web-1 by name.)"
               exit 1
             fi
             echo "pin source: web-1 live /health (${HEALTH_URL})"
@@ -4923,7 +4885,7 @@ jobs:
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
         # The pinned digest's baked /opt/soleur/host-scripts MUST recompute to the applied
-        # local.host_scripts_content_hash. If they diverge, the born host aborts cloud-init
+        # local.host_scripts_boot_hash. If they diverge, the born host aborts cloud-init
         # at stage=verify — no cloudflared, no deploy webhook, no monitors — and runcmd is
         # once-per-instance, so nothing repairs it but replacement. Catching it here means
         # the host is never created at all. The WANT hash comes from `terraform console`
@@ -4932,9 +4894,9 @@ jobs:
         run: |
           set -euo pipefail
           WANT=$(doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
-            terraform console -input=false <<<'local.host_scripts_content_hash' | tr -d '"')
+            terraform console -input=false -var "image_name=${PINNED}" <<<'local.host_scripts_boot_hash' | tr -d '"')
           if [[ -z "$WANT" ]]; then
-            echo "::error::terraform console returned an empty local.host_scripts_content_hash — the preflight cannot compare against nothing. Fail-closed: an unknown WANT hash is not a match."
+            echo "::error::terraform console returned an empty local.host_scripts_boot_hash — the preflight cannot compare against nothing. Fail-closed: an unknown WANT hash is not a match."
             exit 1
           fi
           HOST_SCRIPTS_WANT_HASH="$WANT" PINNED="$PINNED" INFRA_DIR="$PWD" \
@@ -5310,7 +5272,7 @@ jobs:
               sleep 10
             done
             if [[ -z "$RUNNING_VERSION" ]]; then
-              echo "::error::could not read a running version from ${HEALTH_URL} after 12 attempts, and no image_tag input was supplied. Refusing to fall back to ':latest' — a replace onto an unvetted image is the ADR-080 stale-image trap, and the host being replaced is destroyed BEFORE the new one is created, so there is nothing to fall back to. Re-dispatch with -f image_tag=<vX.Y.Z> naming the last known-good released version."
+              echo "::error::could not read a running version from ${HEALTH_URL} after 12 attempts, and no image_tag input was supplied. Refusing to fall back to ':latest' — a replace onto an unvetted image is the ADR-080 stale-image trap, and the host being replaced is destroyed BEFORE the new one is created, so there is nothing to fall back to. Re-dispatch with -f image_tag=<vX.Y.Z> naming the last known-good released version; for the first #12937 zot-bridge web-2 replacement that tag is the reviewed recovery tag v0.415.0."
               exit 1
             fi
             echo "pin source: web-1 live /health (${HEALTH_URL})"
@@ -5336,7 +5298,7 @@ jobs:
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
         # The pinned digest's baked /opt/soleur/host-scripts MUST recompute to the applied
-        # local.host_scripts_content_hash. If they diverge the replacement aborts cloud-init
+        # local.host_scripts_boot_hash. If they diverge the replacement aborts cloud-init
         # at stage=verify — no cloudflared, no deploy webhook, no monitors — and runcmd is
         # once-per-instance, so nothing repairs it but another replacement. On a REPLACE that
         # is strictly worse than on a birth: the previous host has already been destroyed, so
@@ -5345,9 +5307,9 @@ jobs:
         run: |
           set -euo pipefail
           WANT=$(doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
-            terraform console -input=false <<<'local.host_scripts_content_hash' | tr -d '"')
+            terraform console -input=false -var "image_name=${PINNED}" <<<'local.host_scripts_boot_hash' | tr -d '"')
           if [[ -z "$WANT" ]]; then
-            echo "::error::terraform console returned an empty local.host_scripts_content_hash — the preflight cannot compare against nothing. Fail-closed: an unknown WANT hash is not a match."
+            echo "::error::terraform console returned an empty local.host_scripts_boot_hash — the preflight cannot compare against nothing. Fail-closed: an unknown WANT hash is not a match."
             exit 1
           fi
           HOST_SCRIPTS_WANT_HASH="$WANT" PINNED="$PINNED" INFRA_DIR="$PWD" \
@@ -6133,6 +6095,22 @@ jobs:
       DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
       SENTRY_ACTIONS_RO_TOKEN: ${{ secrets.SENTRY_ACTIONS_RO_TOKEN }}
 
+  bastion_host_replace:
+    if: github.event_name == 'workflow_dispatch' && inputs.apply_target == 'bastion-host-replace'
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/bastion-host-replace.yml
+    with:
+      confirm: ${{ inputs.confirm }}
+      plan_only: ${{ inputs.plan_only }}
+      reason: ${{ inputs.reason }}
+      expected_bastion_server_id: ${{ inputs.expected_bastion_server_id }}
+    secrets:
+      DOPPLER_TOKEN_INFRA_PRIVILEGED: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
+      DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+      SENTRY_ACTIONS_RO_TOKEN: ${{ secrets.SENTRY_ACTIONS_RO_TOKEN }}
+
   # ── #7095: re-mint the CF Access ci_ssh service token ──────────────────────
   # Rationale: knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-job-rationale.md §ci_ssh_token_replace
   ci_ssh_token_replace:
@@ -6295,20 +6273,12 @@ jobs:
           # Enumerate what the plan will actually CHANGE. `-target` is transitive on
           # dependencies, so the flag list above is a request; this is the proof.
           # A no-op resource carries actions == ["no-op"] and is not a change.
-          # The heredoc body is indented INTO the YAML block scalar on purpose. YAML
-          # strips the block's common indentation before bash ever sees it, so the
-          # `PY` terminator lands at column 0 as an unindented heredoc requires. A
-          # body written flush-left here would instead END the block scalar and break
-          # the workflow's YAML parse — a failure that looks nothing like its cause.
+          # The heredoc body is indented on purpose: YAML strips it, so `PY` lands at column 0.
           python3 - "$RUNNER_TEMP/ci-ssh-plan.json" <<'PY'
           import json, sys
 
           plan = json.load(open(sys.argv[1]))
-          # `["read"]` is a deferred DATA-SOURCE read, not a mutation. Filtering only
-          # no-op would fail this gate on a plan that merely resolves a data source —
-          # bricking the ONE in-band recovery arm at the moment it is needed. The root
-          # has data sources (git-data.tf, zot-registry.tf) that -target prunes today,
-          # so this is one `data` block away from mattering.
+          # `["read"]` is a deferred data-source read, not a mutation; refusing it would brick this arm.
           changes = [
               (c["address"], c["change"]["actions"])
               for c in plan.get("resource_changes", [])
@@ -6316,21 +6286,8 @@ jobs:
           ]
 
           REPLACE_TARGET = "cloudflare_zero_trust_access_service_token.ci_ssh"
-          # A WHITELIST, deliberately — and it is the whole reason the -target set has to
-          # stay fixed. A general -replace input would force this down to a blacklist,
-          # which is the weaker construct: a prefix list misses `module.x.hcloud_server.web`
-          # (it does not start with "hcloud_"), while an allowlist catches every address
-          # it does not name, module-nested or otherwise. The earlier draft carried BOTH
-          # an allowlist and a FORBIDDEN_PREFIXES list; the prefix list was strictly
-          # subsumed — every address it caught, the allowlist caught too — so it bought a
-          # different error string and an illusion of depth. Removed.
-          #
-          # `access_application.ssh` is here because -target is transitive on
-          # DEPENDENCIES: the policy's include references the application's id
-          # (tunnel.tf), so any drift on it (a dashboard edit to session_duration — and
-          # note this credential was itself rotated by hand in that dashboard) puts it in
-          # the plan. Omitting it made the gate fail CLOSED on the remedy, which is the
-          # "a gate that always fails is an outage, not a tripwire" shape.
+          # An allowlist (a prefix blacklist misses module-nested addresses). The ssh app is listed because
+          # -target pulls it in transitively (the policy references it); omitting it fails the remedy closed.
           ALLOWED = {
               REPLACE_TARGET,
               "cloudflare_zero_trust_access_policy.ci_ssh_service_token",
@@ -6352,22 +6309,30 @@ jobs:
                         "ci_ssh token may be replaced.".format(addr, ",".join(actions)))
                   failed = True
 
-          # The token must actually be replaced. A plan with zero replaces means the
-          # -replace silently did nothing — applying it would report success and repair
-          # nothing, which is the failure shape this whole issue is about.
-          token = "cloudflare_zero_trust_access_service_token.ci_ssh"
+          # The token must actually be replaced: zero replaces means -replace did nothing, and the apply would repair nothing.
+          token = REPLACE_TARGET
           token_actions = [a for addr, a in changes if addr == token]
           if not token_actions:
               print("::error::blast-radius gate: {} is absent from the plan — nothing would "
                     "be re-minted. Is it in state?".format(token))
               failed = True
           elif sorted(token_actions[0]) != ["create", "delete"]:
-              # sorted() normalizes both orders: create_before_destroy = true yields
-              # ["create","delete"], a plain replace yields ["delete","create"]. Either is
-              # a replace; anything else (a bare update, a lone create) is not.
+              # sorted(): create_before_destroy and a plain replace order the pair differently; both are a replace.
               print("::error::blast-radius gate: expected the token to be replaced "
                     "(create+delete), got {}.".format(token_actions[0]))
               failed = True
+          # The policy may only re-point its one token (one include, no other key known or unknown); the app may not change.
+          L = lambda v: [x if isinstance(x, dict) else {"?": 1} for x in (v if isinstance(v, list) else [v] if v else [])]
+          for c in plan.get("resource_changes", []):
+              a, b, u = (c["change"].get(k) or {} for k in ("after", "before", "after_unknown"))
+              i, ui = L(a.get("include")), L(u.get("include"))
+              if c["address"] in ALLOWED and (c["type"].endswith("policy") and (a.get("decision") != "non_identity"
+                      or len(i) != 1 or len(ui) > 1 or any(v for x in i + ui for k, v in x.items() if k != "service_token")
+                      or not (len(i[0].get("service_token") or []) == 1 or ui and ui[0].get("service_token") is True))
+                      or c["type"].endswith("application") and any(a.get(k) != b.get(k) or u.get(k) for k in
+                      ("type", "domain", "policies", "options_preflight_bypass", "session_duration"))):
+                  print("::error::blast-radius gate: {} widens past its token.".format(c["address"]))
+                  failed = True
 
           if failed:
               sys.exit(1)
@@ -6387,14 +6352,8 @@ jobs:
             terraform apply -no-color -input=false -auto-approve tfplan 2>&1 | tf_redact_random_ids
 
       - name: Sync the new CI-SSH service token to Doppler
-        # WITHOUT THIS THE ARM IS A NO-OP THAT LOOKS LIKE A FIX: the freshly minted
-        # secret exists only in Cloudflare and in terraform state until it is
-        # published to Doppler, which is where every consumer reads it from. Mirrors
-        # the `apply` job's sync step, but is NOT allowed to `exit 0` on empty output
-        # the way that one does — there the warning covers a legitimate -target run
-        # that skipped these resources; here they are the entire point, so empty
-        # outputs mean the replace did not produce a credential and the operator must
-        # not be told it succeeded.
+        # Without this the arm is a no-op that looks like a fix: the minted secret is only in Cloudflare
+        # and state until published. Unlike the `apply` job's sync, empty outputs always fail here.
         working-directory: ${{ env.INFRA_DIR }}
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN_WRITE }}
@@ -6410,17 +6369,14 @@ jobs:
             echo "::error::ci_ssh_access_service_token outputs are empty after the replace. Cloudflare returns client_secret ONLY at create, so a plain re-apply cannot re-derive it — re-dispatch this arm to mint again."
             exit 1
           fi
-          # RECOVERY NOTE for a failure BELOW this point (the two publish calls): the new
-          # secret is already in Terraform state, so the cheap fix is to re-run the publish
-          # — `apply_target=manual-rerun` re-syncs the same value via the `apply` job's own
-          # sync step. Do NOT re-dispatch this arm: that destroys a working credential to
-          # recover from a failed write. The earlier draft's message said the opposite.
+          # A failure BELOW this point: the new secret is in state, so `apply_target=manual-rerun` re-syncs
+          # it. Do NOT re-dispatch this arm (it destroys a working credential to recover from a failed write).
           printf '::add-mask::%s\n' "$CLIENT_ID"
           printf '::add-mask::%s\n' "$CLIENT_SECRET"
-          printf '%s' "$CLIENT_ID" \
-            | doppler secrets set CI_SSH_ACCESS_TOKEN_ID --silent --no-interactive -p soleur -c prd_terraform >/dev/null 2>&1
-          printf '%s' "$CLIENT_SECRET" \
-            | doppler secrets set CI_SSH_ACCESS_TOKEN_SECRET --silent --no-interactive -p soleur -c prd_terraform >/dev/null 2>&1
+          # 2>&1 too: Doppler prints the config table (#7133); a refusal surfaces as ::error:: (#4195).
+          pub() { doppler secrets set "$1" --silent --no-interactive -p soleur -c prd_terraform >/dev/null 2>&1 || { echo "::error::Doppler refused the $1 write (stderr dropped: it prints the config table)"; exit 1; }; }
+          printf '%s' "$CLIENT_ID" | pub CI_SSH_ACCESS_TOKEN_ID
+          printf '%s' "$CLIENT_SECRET" | pub CI_SSH_ACCESS_TOKEN_SECRET
           unset CLIENT_ID CLIENT_SECRET
           echo "Published CI_SSH_ACCESS_TOKEN_ID/_SECRET to Doppler prd_terraform."
 
