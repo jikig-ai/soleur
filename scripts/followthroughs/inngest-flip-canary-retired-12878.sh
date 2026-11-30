@@ -6,7 +6,7 @@
 # loops. The session ended, nobody retired the canary, and its by-design incident stayed open.
 #
 # Conditions, read from this checkout (the sweeper checks out main) and from open GitHub issues:
-#   1  the canary's name on no non-comment line of apps/web-platform/infra/*.tf (resources and SQL local)
+#   1  the canary's name on no non-comment line of any .tf under apps/web-platform/infra
 #   2  no OPEN ci/betterstack-incident issue whose title names the canary or the production alert
 #   3  neither canary address on a non-comment line of apply-web-platform-infra.yml or the census suite
 #
@@ -24,7 +24,7 @@
 # Stack token: the issue mirror already reads the vendor.
 # RETIREMENT: when #12878 closes and its follow-through label is removed, delete this file,
 # inngest-flip-canary-retired-12878.test.sh, their test-all registration and the generated shard and
-# duration rows; re-census with `git grep inngest-flip-canary-retired-12878`.
+# duration rows, and its mention in followthrough-convention.md; re-census with `git grep inngest-flip-canary-retired-12878`.
 
 set -uo pipefail
 
@@ -68,13 +68,14 @@ expect_line "$CENSUS" 'INTENDED_DESTROYS'
 
 holds_code() { # <file> <extended regex> -> 0 when a non-comment line matches
   local hit
+  [[ -r "$1" ]] || cannot "${1#"$ROOT"/} is not readable"
   hit="$(grep -avE '^[[:space:]]*#' "$1" | grep -acE -- "$2" || true)"
-  [[ "$hit" =~ ^[0-9]+$ ]] || cannot "counting matches in ${1#"$ROOT"/} failed"
   (( hit > 0 ))
 }
 
 open=()
-for f in "${TF%/*}"/*.tf; do
+mapfile -t tf_files < <(find "${TF%/*}" -name '*.tf' -not -path '*/.terraform/*' | sort)
+for f in "${tf_files[@]}"; do
   if holds_code "$f" "$CANARY"; then
     open+=("condition 1: the canary is still named in ${f#"$ROOT"/}")
   fi

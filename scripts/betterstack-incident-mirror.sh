@@ -18,7 +18,7 @@
 #      the incident is open, and the Sentry check-in records that this mirror is alive (unrouted:
 #      a miss emails nobody until it is routed, #10390). With no match, create with labels ci/betterstack-incident, action-required, priority/p1-high. A
 #      human-filed same-TITLE issue with no marker is untouched.
-#   3. `pagination.next` non-null (or pagination not an object): annotated AND page 1 processed AND a degraded-class issue
+#   3. `pagination.next` not proven null: annotated AND page 1 processed AND a degraded-class issue
 #      filed — `[ci/betterstack-incident-mirror]` is a DISTINCT title from the incident class
 #      so the two classes never collide in dedupe.
 #   4. Resolve: close mirror-filed open issues whose incident-id the filing pass did not TOUCH
@@ -31,7 +31,7 @@
 # EXIT CONTRACT. Exit 0 means exactly {mirrored, no_incidents} for every run that reached a
 # verdict. The one other zero is --selftest (no network, no credentials). Every other outcome
 # is non-zero: 3 a read could not be established (token, API, issues list, malformed JSON), 4 a
-# gh write failed mid-run, 64 usage, 78 tracing refused. The EXIT trap rewrites any status
+# gh write failed mid-run or the filing pass missed a listed incident, 64 usage, 78 tracing refused. The EXIT trap rewrites any status
 # outside that set — and a 0 no verdict produced — to 3.
 #
 # CREDENTIALS. BETTERSTACK_API_TOKEN_READONLY (GET only; can read ping URLs, so output is
@@ -175,7 +175,7 @@ read_open_incidents() {
   OPEN_COUNT="$(printf '%s' "$projected" | jq 'length')"
   # Only an object with a null `next` proves this is the whole list.
   PAGED=1
-  if jq -e '(.pagination | type == "object") and .pagination.next == null' "$WORK/api.json" >/dev/null 2>&1; then PAGED=0; fi
+  if jq -e '.pagination | type == "object" and has("next") and .next == null' "$WORK/api.json" >/dev/null 2>&1; then PAGED=0; fi
 }
 
 # ── READ 2: open issues on the label -> dedupe map (incident-id marker -> number) ───────
@@ -258,7 +258,7 @@ handle_paged() {
   degraded_action="none"
   local bodyf
   if [[ "$PAGED" == 1 ]]; then
-    printf 'betterstack-incident-mirror: note=paged detail="pagination.next present; page 1 processed, later pages not read"\n'
+    printf 'betterstack-incident-mirror: note=paged detail="page 1 is not proven to be the whole list; page 1 processed, later pages not read"\n'
     if [[ -n "$DEGRADED_NUM" ]]; then
       # Not "none": page 1 can be empty while later pages hold open incidents, and that run must
       # not read as no_incidents.
@@ -266,7 +266,7 @@ handle_paged() {
     else
       bodyf="$WORK/body.degraded.md"
       {
-        printf '## Better Stack incident list is paged\n\nThe mirror read `pagination.next` on `GET /api/v2/incidents?resolved=false&per_page=50` at %s — open incidents exist beyond page 1 and are NOT mirrored. Fail-safe posture: annotate, process page 1, never silently drop. Raise the page size or follow `pagination.next`.\n\n- **Run log:** %s\n\n<!-- %s -->\n' "$NOW" "$RUN_URL" "$DEGRADED_MARKER"
+        printf '## Better Stack incident list is paged\n\n`GET /api/v2/incidents?resolved=false&per_page=50` at %s did not prove that page 1 is the whole list: `pagination.next` was set, or the pagination field was missing or malformed. Open incidents beyond page 1 are NOT mirrored. Fail-safe posture: annotate, process page 1, never silently drop. Raise the page size or follow `pagination.next`.\n\n- **Run log:** %s\n\n<!-- %s -->\n' "$NOW" "$RUN_URL" "$DEGRADED_MARKER"
       } > "$bodyf"
       ghw issue create --title "$DEGRADED_TITLE" \
         --label "$ISSUE_LABEL" --label action-required --label priority/p2-medium \
@@ -322,9 +322,9 @@ read_open_issues
 ensure_labels
 : > "$WORK/touched"
 file_open_incidents
-handle_paged
 # Resolve reads the ledger, so a ledger that misses a listed incident would close a live issue.
-(( $(wc -l < "$WORK/touched") == OPEN_COUNT )) || fail_read touched_mismatch "the filing pass did not cover every listed incident; nothing was closed."
+(( $(wc -l < "$WORK/touched") == OPEN_COUNT )) || fail_write touched_mismatch "the filing pass did not cover every listed incident; nothing was closed."
+handle_paged
 # PAGED=1 means page 1 is a PROVABLE subset only: an untouched mirror issue may still be
 # live on page 2+. Resolving here would close live incidents' issues with a false
 # "resolved upstream" comment — the silent-page class this file exists to close.

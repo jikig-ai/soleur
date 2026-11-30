@@ -67,6 +67,7 @@ retired_world() { # every condition true: the state after the cleanup PR
   assert_fixture_dir "$ROOT"
   assert_fixture_dir "$FX"
   rm -f -- "$FX/gh_fail" "$FX/unexpected" "${TF%/*}/other.tf"
+  rm -rf -- "${TF%/*}/sub"
   cp "$PROBE" "$COPY"
   cat > "$TF" <<'H'
 # inngest_cutover_flip_silent_canary was retired under #12878.
@@ -125,6 +126,11 @@ expect 'SQL local kept -> 5, condition 1' 5 'condition 1'
 retired_world; printf '%s\n' 'resource "logtail_exploration" inngest_cutover_flip_silent_canary {' > "${TF%/*}/other.tf"
 expect 'canary moved to another .tf file -> 5, condition 1, names the file' 5 'condition 1: the canary is still named in apps/web-platform/infra/other.tf'
 
+retired_world; mkdir -p "${TF%/*}/sub"; printf '%s\n' 'resource "logtail_exploration" "inngest_cutover_flip_silent_canary" {' > "${TF%/*}/sub/x.tf"
+expect 'canary in a subdirectory -> 5, condition 1' 5 'condition 1: the canary is still named in apps/web-platform/infra/sub/x.tf'
+retired_world; ln -s /nonexistent/x "${TF%/*}/other.tf"
+expect 'an unreadable .tf beside the anchor file -> 3, never a pass' 3 'infra/other.tf is not readable'
+
 retired_world; jq -nc --arg t "$TITLE" '[{number:7,title:"x"},{number:12953,title:$t}]' > "$FX/issues.json"
 expect 'mirror issue still open -> 5, condition 2, names the issue' 5 'condition 2: open incident issue(s) #12953'
 retired_world; jq -nc --arg t "$TITLE" '[{number:8,title:($t + " (known)")}]' > "$FX/issues.json"
@@ -175,7 +181,7 @@ else fail "xtrace: rc $rc"; fi
 # No fixture may ever produce exit 1 (the sweeper reads 1 as a regression); a sibling literal would.
 if ! grep -qE '^[^#]*\bexit 1\b' "$PROBE"; then pass 'the probe holds no exit 1'; else fail 'the probe can exit 1'; fi
 
-MIN_PASSES=31
+MIN_PASSES=33
 echo "passes=$passes fails=$fails"
 if (( passes < MIN_PASSES )); then
   printf 'FATAL: only %s passes, below the floor of %s\n' "$passes" "$MIN_PASSES" >&2

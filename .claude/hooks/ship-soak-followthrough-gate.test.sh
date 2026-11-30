@@ -406,6 +406,7 @@ TRACKER_MODE=fenced check "G5-4 control: the FENCED body still DENIES (the widen
 # as enrolled and the gate allows -- i.e. it certifies a tracker the sweeper will never run.
 # That is the defect this change closes, pinned as a mutation rather than asserted in prose.
 # It turns off the strip's drop rule, so directive lines inside a fence survive.
+#
 # Mutation rows. The copy needs the hook's lib/ beside it: without it the fail-hard source kills
 # the mutant, which prints nothing and scores as an allow whatever the mutation did.
 OV_DIR="$(mktemp -d -p "$HIC_TMPROOT")"
@@ -470,13 +471,13 @@ check "OV-M0 control: an UNMUTATED copy in the sandbox still DENIES (the sandbox
 ov_mutant "OV-M1 the bare override restored -> a session executor is waved through" "<none>" ovsession \
   's/^  \[\[ -n "\$VOIDED" \]\] || exit 0$/  exit 0/'
 ov_mutant "OV-M2 the scan stops after the first paragraph -> the second one is not read" "<none>" ovsecond \
-  's@^      if (p !~ /\[\[:alnum:\]\]/) take = 1$@      exit@'
+  's@^\(    index.*{ print;\) take = alone(\$0) }$@\1 exit }@'
 ov_mutant "OV-M3 the phrase list emptied -> matches nothing" "<none>" ovsession \
   "s/^SESSION_EXECUTOR_RE=.*/SESSION_EXECUTOR_RE='\$^'/"
 ov_mutant "OV-M4 the scan widened to the whole body -> an unrelated paragraph denies" "deny" ovelsewhere \
   's/^    BEGIN { RS = "" }$/    { print }/'
 ov_mutant "OV-M5 trailing whitespace kept -> a CRLF blank line never ends the paragraph" "deny" ovcrlf \
-  's@^  _override_paras=\$(sed .* <<<"\$PR_BODY" | awk@  _override_paras=$(cat <<<"$PR_BODY" | awk@'
+  's@^  _override_paras=\$(sed .* <<<"\$_ov_body" | awk@  _override_paras=$(cat <<<"$_ov_body" | awk@'
 ov_mutant "OV-M6 the no-enrolled-tracker arm removed -> a voided override with no ref passes" "<none>" ovnoref \
   's/&& ! voided_without_enrolled_tracker; then/; then/'
 
@@ -501,7 +502,7 @@ ov_body "OV-15 a marker that stands alone takes ONE following paragraph, not two
   "${OV_REF}${OV_MARK}\n\nJustification: a qualitative judgment.\n\nVerified in-session."
 ov_body "OV-16 a marker with text in its own paragraph takes no following one" "<none>" \
   "${OV_REF}${OV_MARK}\nJustification: a qualitative judgment.\n\nVerified in-session."
-for _p in 'in-session' 'in session' 'this session' 'session-held' 'session-bound' 'session-scoped' 'until-loop' \
+for _p in 'in-session' 'in session' 'this session' 'session-held' 'session held' 'Monitor looping' 'session-bound' 'session-scoped' 'until-loop' \
           'until loops' 'Monitor tool' 'Monitor-loop' 'Monitors armed' 'ScheduleWakeup' '/loop'; do
   OVBODY="${OV_REF}${OV_MARK}\nJustification: held by (${_p}) here."
   _ov_reason="$(OVBODY="$OVBODY" raw_of 'gh pr ready' "$REPO" ovbody | jq -r '.hookSpecificOutput.permissionDecisionReason // ""')"
@@ -510,16 +511,27 @@ done
 for _p in 'the signed-in-session cookie copy' 'the admin-session banner copy' 'the Better Stack monitor until the copy review' 'src/loop/x' 'a session of the board'; do
   ov_body "OV-18 '${_p}' does not void the override" "<none>" "${OV_REF}${OV_MARK}\nJustification: a judgment on ${_p}."
 done
+# The marker stands alone in every house shape: the justification below it is read.
+for _m in '<!--gate-override: soak-followthrough-enrollment-->' "<!-- gate-override: net-issue-flow -->\\n${OV_MARK}" \
+          "## Soak override\\n${OV_MARK}" "**Override:** ${OV_MARK}" "1. ${OV_MARK}" "${OV_MARK}\\n\\n---" "${OV_MARK}\\n\\n### Justification"; do
+  ov_body "OV-28 marker shape '${_m}' then a session justification -> DENIES" "deny" "${OV_REF}${_m}\n\nReads armed in-session."
+done
+for _p in '_in-session_' '__session-held__' 'in-\nsession' 'until-\nloops' 'a Monitor\n> loop' '\n- in-session reads'; do
+  ov_body "OV-29 '${_p}' is normalised before matching -> DENIES" "deny" "${OV_REF}${OV_MARK}\nJustification: reads are ${_p}"
+done
+ov_body "OV-30 a fenced example of the marker is not a soak and not a void override" "<none>" \
+  "Docs only.\n\n\x60\x60\x60\n${OV_MARK}\nReads armed in-session.\n\x60\x60\x60"
 OV_VOID="${OV_MARK}\nJustification: the session-held reads cover it."
 ov_body "OV-19 voided, its only tracker CLOSED -> DENIES" "deny" "Ref #8888 tracks the soak.\n\n${OV_VOID}"
 ov_body "OV-20 voided, its only tracker unreadable -> DENIES" "deny" "Ref #7777 tracks the soak.\n\n${OV_VOID}"
 ov_body "OV-21 voided, its only tracker's labels unreadable -> DENIES" "deny" "Ref #6666 tracks the soak.\n\n${OV_VOID}"
 ov_body "OV-22 control: NOT voided, an unreadable tracker still fails open" "<none>" "Ref #7777 tracks the soak."
+ov_body "OV-22b control: NOT voided, a tracker whose labels cannot be read fails open" "<none>" "Ref #6666 tracks the soak."
 TRACKER_MODE=unfenced ov_body "OV-23 voided, one enrolled tracker beside a closed and an unreadable one -> allows" "<none>" \
   "Ref #9999 tracks the soak. Ref #8888. Ref #7777.\n\n${OV_VOID}"
 ov_body "OV-24 a negation beside the marker cannot hide a void override -> DENIES" "deny" \
   "${OV_MARK} not applicable: reads are in-session."
-for _r in 8888:'no OPEN tracker is referenced' 7777:'could not be read' 9999:'are not enrolled'; do
+for _r in 8888:'no OPEN tracker is referenced' 7777:'could not be read' 6666:'could not be read' 9999:'are not enrolled'; do
   OVBODY="Ref #${_r%%:*}\n\n${OV_VOID}"
   _ov_reason="$(OVBODY="$OVBODY" raw_of 'gh pr ready' "$REPO" ovbody | jq -r '.hookSpecificOutput.permissionDecisionReason // ""')"
   check "OV-25 the denial for #${_r%%:*} names its own cause" "named" "$(grep -qF "${_r#*:}" <<<"$_ov_reason" && printf named)"
@@ -528,7 +540,7 @@ done
 NOAWK="$(mktemp -d -p "$HIC_TMPROOT")"
 assert_fixture_dir "$NOAWK"
 printf '#!/bin/sh\nexit 1\n' > "$NOAWK/awk"; chmod +x "$NOAWK/awk"
-EXTRA_PATH="$NOAWK" check "OV-26 with a failing awk the void override still DENIES" "deny" \
+check "OV-26 with a failing awk the void override still DENIES" "deny" \
   "$(EXTRA_PATH="$NOAWK" decision_of 'gh pr ready' "$REPO" ovsession)"
 cp "$HOOK" "$OV_DIR/crash.sh"
 sed -i 's@^if \[\[ \${#UNENROLLED\[\@\]} -eq 0 \]\].*@nosuchcmd_crash; &@' "$OV_DIR/crash.sh"
@@ -554,7 +566,7 @@ if [[ "$PASS" -ne $((_c_pass + 1)) || "$FAIL" -ne $((_c_fail + 1)) ]]; then
 fi
 PASS=$_c_pass FAIL=$_c_fail   # unwind the self-test
 
-MIN_ASSERTIONS=78
+MIN_ASSERTIONS=96
 if [[ "$PASS" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FATAL: only %s assertions passed, floor is %s — the suite is vacuous\n' \
     "$PASS" "$MIN_ASSERTIONS" >&2

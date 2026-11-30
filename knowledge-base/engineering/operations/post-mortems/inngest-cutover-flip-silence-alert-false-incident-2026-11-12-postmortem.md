@@ -19,6 +19,7 @@ art_33_deadline: "n/a — no personal-data breach (alert over operator telemetry
 - `agent` — Claude Code did this autonomously (no operator ack required).
 - `agent-with-ack` — Claude Code did this AFTER operator confirmed via menu option per `hr-menu-option-ack-not-prod-write-auth`.
 - `human` — Operator did this directly.
+- `vendor` — Better Stack's own record; the actor behind it is not measured.
 
 # Incident Overview
 
@@ -46,11 +47,11 @@ Order of events (load-bearing: the redaction sentinel scans this table; the Acto
 | agent | 2026-11-13T00:01:47Z | Re-arm apply (run 43333522781) modified `logtail_exploration_alert.inngest_cutover_flip_silent`; before that the alert was paused. |
 | agent | 2026-11-17T15:47:03Z | PR #12865 opened (draft): inverts the alert to the ADR-218 missing-count form (`higher_than 0`) and adds a throwaway canary. Merge waits for the owner's typed go. |
 | agent | 2026-11-17T15:50:00Z | Read-only diagnosis: object rows 11 to 12 per hour, no hour missing; largest gap 370 s against a 900 s window; the alert's own SQL replayed on four windows returned 3, 2, 2, 3. |
-| vendor (not measured) | 2026-11-19T00:15:00Z | Incident 1051496324 recorded as resolved. Better Stack's stamp is about two and a half minutes before the apply below created the canary alert, so the cause is not measured. The mirror still listed it as open at 00:31Z and as gone at 00:46Z. The canary incident 1054716397 carries a start of 00:14:59Z. |
+| vendor | 2026-11-19T00:15:00Z | Incident 1051496324 recorded as resolved. Both stamps are before 00:17:34Z, when the apply below created the canary alert, so the cause of the resolve is not measured. The mirror still listed it as open at 00:31Z and as gone at 00:46Z. The canary incident 1054716397 carries a start of 00:14:59Z. |
 | agent | 2026-11-19T00:17:34Z | Apply run 44427650696 (push of `52bf12cc5`, `2 added, 2 changed`) created the canary alert 2988798454. The run went red later, at the deploy-status probe. |
-| agent | 2026-11-19T09:56:00Z | Comment on #12878 stated the change would be applied by the first apply after #12931. Run 44427650696 had applied it over nine hours earlier. |
+| agent | 2026-11-19T09:56:00Z | Comment on #12878 stated the change would be applied by the first apply after the migration PR (#12932) merges. Run 44427650696 had applied it over nine hours earlier. |
 | agent | 2026-11-20T00:17:00Z | Retirement of the canary due (apply +24 h). Not done: nothing outside the ended session was scheduled to do it. |
-| agent | 2026-11-30T17:40:40Z | Late read taken (comment on #12878 at 17:43:59Z): production alert unpaused at `higher_than 0`, 2 rows in the trailing 900 s, no production incident since the apply. |
+| agent | 2026-11-30T17:43:59Z | Late read posted on #12878 (values read 17:35Z to 17:41Z): production alert unpaused at `higher_than 0`, 2 rows in the trailing 900 s, no production incident since the apply. |
 
 ## Participants and Systems Involved
 
@@ -148,7 +149,7 @@ Every action item and follow-up so this incident cannot recur (save logs, add te
 
 | Issue | Action | Status |
 |---|---|---|
-| #12878 | Post-apply reads (+25 min, +4 h, +24 h), canary retirement under F2 amended, owner-go resolve of incident 1051496324 | open |
+| #12878 | Post-apply reads (+25 min, +4 h, +24 h), canary retirement under F2 amended, owner-go resolve of incident 1051496324 | superseded by the next row |
 | #12878 | Added 2026-11-30: canary retirement (PR #13218, held on the merge freeze and the owner's go), its cleanup PR, and the scheduled retirement probe. The reads above were missed; one late read is recorded | open |
 | #12190 | Heartbeat poller fallback if the canary shows the inverted shape cannot deliver | open |
 | #12917 | Shared HCL lexer residual (`${ }` depth tracking) that the flip guard confines but does not fix | open |

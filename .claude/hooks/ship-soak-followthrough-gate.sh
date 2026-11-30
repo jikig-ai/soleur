@@ -107,27 +107,33 @@ PR_BODY=$(gh pr view "$PR_NUM" --json body --jq .body 2>/dev/null || true)
 # override either: enroll an exit-5 (ACTION REQUIRED) probe. **Why:** PR #12865 waived enrollment by
 # naming in-session Monitor loops; the session ended and nothing took the reads.
 #
-# Window: the whole paragraph holding the marker, plus the next paragraph when the marker stands
-# alone. Session words elsewhere in the body do not count. Backticks, asterisks and line wraps are
-# removed before matching.
-# Accepted residuals: a paraphrase ("I will check tomorrow"), non-ASCII hyphens and entities, a
-# justification further away, and false voids such as a negated mention (the denial says so).
-SESSION_EXECUTOR_RE='(^|[^[:alnum:]-])(in[- ]session|this session|session-(held|bound|scoped)|until[- ]loops?|monitors?[- ](tool|loops?|armed)|schedulewakeup|/loop)([^[:alnum:]_]|$)'
+# Window: the whole paragraph holding the marker, plus the following one when the marker stands alone
+# (other comments, headings, rules and an "Override:" label do not count as a justification). Fenced
+# text and session words elsewhere in the body do not count. Emphasis, quote marks and line wraps are
+# normalised before matching.
+# Accepted residuals: a paraphrase ("I will check tomorrow", "a Monitor until noon"), non-ASCII hyphens
+# and entities, a justification further away, and false voids such as a negated mention (the denial
+# says so).
+SESSION_EXECUTOR_RE='(^|[^[:alnum:]-])(in[- ]session|this session|session[- ](held|bound|scoped)|until[- ]loops?|monitors?[- ](tool|loops?|looping|armed)|schedulewakeup|/loop)([^[:alnum:]_]|$)'
 VOIDED=""
 if grep -q 'gate-override: soak-followthrough-enrollment' <<<"$PR_BODY"; then
+  _ov_body=$(awk '/^```/ { f = !f; next } !f { print } END { if (f) exit 2 }' <<<"$PR_BODY") || _ov_body=$PR_BODY
   # The sed makes a whitespace-only line (and the CR of a CRLF body) a paragraph break for awk.
   # An awk that cannot run scans the whole body: the gate stays noisy, never blind.
-  _override_paras=$(sed 's/[[:space:]]*$//' <<<"$PR_BODY" | awk -v m='<!-- gate-override: soak-followthrough-enrollment -->' '
-    BEGIN { RS = "" }
-    take { print; take = 0 }
-    index($0, "gate-override: soak-followthrough-enrollment") {
-      print
-      p = $0; i = index(p, m)
-      if (i) p = substr(p, 1, i - 1) substr(p, i + length(m))
-      if (p !~ /[[:alnum:]]/) take = 1
+  _override_paras=$(sed -E 's/^([[:space:]]*>)+//; s/[[:space:]]*$//' <<<"$_ov_body" | awk '
+    function alone(p) {
+      gsub(/<!--[^>]*-->/, "", p)
+      gsub(/gate-override: soak-followthrough-enrollment/, "", p)
+      gsub(/(^|\n)#+ [^\n]*/, "", p)
+      gsub(/[Oo]verride/, "", p)
+      return p !~ /[[:alpha:]]/
     }
+    BEGIN { RS = "" }
+    take { print; take = alone($0) }
+    index($0, "gate-override: soak-followthrough-enrollment") { print; take = alone($0) }
   ' || printf '%s' "$PR_BODY")
-  _override_paras=$(tr -d '`*' <<<"$_override_paras" | tr -s '[:space:]' ' ')
+  # `_` becomes a space; a word split at its hyphen by a line wrap is joined again.
+  _override_paras=$(tr -d '`*' <<<"$_override_paras" | tr '_' ' ' | tr -s '[:space:]' ' ' | sed -E 's/([[:alnum:]])- /\1-/g')
   VOIDED=$(grep -oiE "$SESSION_EXECUTOR_RE" <<<"$_override_paras" | head -1 || true)
   [[ -n "$VOIDED" ]] || exit 0
   # The match carries its boundary characters; the denial quotes only the phrase.
@@ -451,7 +457,7 @@ declare -f emit_incident >/dev/null && \
 if [[ ${#UNENROLLED[@]} -gt 0 ]]; then
   PROBLEM="but referenced tracker(s) $(printf '#%s ' "${UNENROLLED[@]}")are not enrolled in the follow-through sweeper."
 elif [[ ${#UNREADABLE[@]} -gt 0 ]]; then
-  PROBLEM="but referenced tracker(s) $(printf '#%s ' "${UNREADABLE[@]}")could not be read, so nothing proves an executor. Retry once gh can read them."
+  PROBLEM="but referenced tracker(s) $(printf '#%s ' "${UNREADABLE[@]}")could not be read, so nothing proves an executor. Correct the number, or retry once gh can read them."
 else
   PROBLEM="but no OPEN tracker is referenced. Add 'Ref #<tracker>' (or 'Tracks #<tracker>') on an unfenced line of the PR body: a closed issue, or one this PR closes, does not count. Run 'gh pr edit' as its own command, then re-issue."
 fi
@@ -460,7 +466,7 @@ if [[ -n "$VOIDED" ]]; then
   PROBLEM="${PROBLEM}
 
 The soak override in the PR body is void: its justification names a session-held executor ('${VOIDED}'). A session ends and nothing then runs the read."
-  OPTION_C="A human-gated decision is not an exception: enroll a probe that exits 5 (ACTION REQUIRED) until it is made. Any mention in the override paragraph voids it, a negated one included: if '${VOIDED}' is not the executor, remove it and state what does run the read."
+  OPTION_C="A human-gated decision is not an exception: enroll a probe that exits 5 (ACTION REQUIRED) until it is made. Any mention in the override paragraph (or the next one, when the marker stands alone) voids it, a negated one included: if '${VOIDED}' is not the executor, remove it and state what does run the read."
 fi
 REASON="BLOCKED: PR #${PR_NUM} declares a post-deploy soak close-criterion, ${PROBLEM}
 
@@ -468,7 +474,7 @@ Each soak-gated tracker MUST carry: the 'follow-through' label + a '<!-- soleur:
 
 Resolve via one of:
   (a) Enroll now — scaffold from plugins/soleur/skills/ship/references/followthrough-stub-template.sh (Sentry-rate soaks: mirror scripts/followthroughs/reconcile-ff-only-sentry-4977.sh), label + add the directive to each tracker, land the script, then re-issue.
-  (b) Reference an already enrolled OPEN issue as 'Ref #<tracker>' in the PR body.
+  (b) Replace the reference with an already enrolled OPEN issue, as 'Ref #<tracker>' in the PR body.
 ${OPTION_C}
 
 See knowledge-base/engineering/operations/runbooks/followthrough-convention.md and ship/SKILL.md §Soak-Gated Follow-Through Enrollment Gate."

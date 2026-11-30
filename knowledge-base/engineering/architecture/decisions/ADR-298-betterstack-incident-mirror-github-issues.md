@@ -70,15 +70,16 @@ watches.
    > state. The Sentry check-in of Decision 2 records that the mirror is alive;
    > it is unrouted, so a miss emails nobody until it is routed (#10390). On a
    > paged run nothing is resolved, so an issue can stay open after its
-   > incident has closed. A lost issue-write scope shows only at the next filing.
+   > incident has closed. A lost issue-write scope shows only at the next filing
+   > or close. An issue matches while it carries `ci/betterstack-incident`, so
+   > relabelling a real incident leaves it silent.
    > The dedupe marker must be a whole line of the issue body (the last one
    > wins): a quoted marker no longer suppresses a filing. A pagination field
-   > that is not an object with a null `next` is read as paged, and a filing
+   > that is not an object with an explicit null `next` is read as paged, and a filing
    > pass that did not cover the list stops the run before anything is closed.
    > Before this, every 15-minute run posted a "Still open" comment: 1,165 of
-   > them on one issue (counted 2026-11-30), which no reader could use. Filing,
-   > resolving and fail-loud reads are unchanged, and a matched issue still
-   > enters the touched ledger, or the resolve pass would close it.
+   > them on one issue (counted 2026-11-30), which no reader could use. A matched
+   > issue still enters the touched ledger, or the resolve pass would close it.
 2. **Self-watched per convention.** `sentry_cron_monitor.scheduled_betterstack_incident_mirror`
    receives the workflow's terminal `sentry-heartbeat` check-in, so a dead
    mirror pages (the 2026-06-12 detector-cron learning). Unrouted at first

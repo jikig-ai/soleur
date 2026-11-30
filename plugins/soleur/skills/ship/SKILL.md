@@ -1575,7 +1575,7 @@ for n in $REFS; do
 done
 ```
 
-**Rule.** A soak signal fired AND (`${#UNENROLLED[@]} > 0` OR the override is void and no tracker is OPEN and enrolled) → gate triggers. (Closed and enrolled trackers pass.)
+**Rule.** A soak signal fired AND (`${#UNENROLLED[@]} > 0` OR the hook voids the override and no tracker is OPEN and enrolled) → gate triggers.
 
 **If not triggered:** Skip silently.
 

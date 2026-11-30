@@ -483,6 +483,10 @@ reset_case; C_API="$(inc 900003 soleur-inngest-consumer-prd | api_ok | fx open3)
   C_ISSUES="$(issue 43 "[ci/betterstack-incident] soleur-inngest-consumer-prd" "Human notes: investigating the heartbeat page." | issues_json | fx iss3)" \
   C_CREATES=1; C_COMMENTS=0; C_CLOSES=0
 expect "human same-title issue without the marker: untouched, new mirror issue filed" 0 mirrored "created=1"
+cases=$((cases + 1))
+if ! grep -qE '^gh issue (comment|close) 43 ' "$CALLS"; then
+  pass "row 4: the human issue #43 was never commented or closed"
+else fail "row 4: the human issue was touched"; sed 's/^/        | /' "$CALLS" >&2; fi
 # A QUOTED marker is not a marker: with no per-run comment, a mis-match would be silent.
 reset_case; C_API="$(inc 900003 soleur-inngest-consumer-prd | api_ok | fx quote1)" \
   C_ISSUES="$(issue 45 "notes" "The log said betterstack-incident id=900003 and <!-- betterstack-incident id=900003 --> inline." | issues_json | fx issquote1)" \
@@ -491,6 +495,9 @@ expect "an issue that quotes the marker inline does not stand in for the inciden
 reset_case; C_API="$(inc 900003 soleur-inngest-consumer-prd | api_ok | fx quote2)" \
   C_ISSUES="$(issue 46 "x" $'- **Cause:** `<!-- betterstack-incident id=900099 -->`\r\n<!-- betterstack-incident id=900098 -->\r\n\r\n<!-- betterstack-incident id=900003 -->\r\n' | issues_json | fx issquote2)"
 expect "the last whole-line marker keys the issue (CRLF body)" 0 mirrored "created=0 unchanged=1 resolved=0"
+reset_case; C_API="$(inc 900003 soleur-inngest-consumer-prd | api_ok | fx zeros)" \
+  C_ISSUES="$(mirror_issue 49 0900003 soleur-inngest-consumer-prd | issues_json | fx isszeros)" C_CREATES=1 C_CLOSES=1
+expect "ids compare as text, not as numbers" 0 mirrored "created=1 unchanged=0 resolved=1"
 reset_case; C_API="$(printf '' | api_paged | fx quote3)" \
   C_ISSUES="$(issue 47 "notes" "It printed <!-- betterstack-incident-mirror kind=paged --> once." | issues_json | fx issquote3)" \
   C_CREATES=1
@@ -501,10 +508,9 @@ expect "pagination that is not an object: read as paged, nothing closed" 0 mirro
 reset_case; printf '{"data":[]}' > "$WORK/fx/nopage.json"; C_API="$WORK/fx/nopage.json" \
   C_ISSUES="$(mirror_issue 48 900002 soleur-inngest-server-prd | issues_json | fx issnopage)" C_CREATES=1 C_CLOSES=0
 expect "pagination absent: read as paged, nothing closed" 0 mirrored "paged=1"
-cases=$((cases + 1))
-if ! grep -qE '^gh issue (comment|close) 43 ' "$CALLS"; then
-  pass "row 4: the human issue #43 was never commented or closed"
-else fail "row 4: the human issue was touched"; sed 's/^/        | /' "$CALLS" >&2; fi
+reset_case; printf '{"data":[],"pagination":{"next_page":"u"}}' > "$WORK/fx/nonext.json"; C_API="$WORK/fx/nonext.json" \
+  C_ISSUES="$(mirror_issue 48 900002 soleur-inngest-server-prd | issues_json | fx issnonext)" C_CREATES=1 C_CLOSES=0
+expect "pagination without a next key: read as paged, nothing closed" 0 mirrored "paged=1"
 
 # Guard 1 row 2: two open incidents on DIFFERENT heartbeats -> two distinct issues.
 reset_case; C_API="$( { inc 900004 soleur-inngest-consumer-prd; inc 900005 soleur-inngest-server-prd; } | api_ok | fx two)" \
@@ -756,7 +762,7 @@ if [[ "$(grep -cF '>> "$WORK/touched"' "$M")" == 1 ]] && grep -qE '^    printf .
   pass "mutation row MT landed (touched append only in the create branch)"
 else fail "mutation row MT did NOT land"; fi
 reset_case; C_MIRROR="$M"; C_API="$(inc 900001 soleur-inngest-consumer-prd | api_ok | fx mt)"; C_ISSUES="$MATCH_ISS"
-expect_red MT "touched append moved into the create branch" 0 mirrored 3 read_failed
+expect_red MT "touched append moved into the create branch" 0 mirrored 4 write_failed
 cases=$((cases + 1))
 if ! grep -qE '^gh issue close ' "$CALLS"; then pass "row MT: the coverage check closed nothing"
 else fail "row MT: an issue was closed"; fi
@@ -847,8 +853,8 @@ if (( passes + fails != cases )); then
   exit 1
 fi
 # A HARD-CODED floor: a runtime-derived one falls when a case is deleted.
-MIN_PASSES=97
-MIN_GH_ASSERTS=28
+MIN_PASSES=99
+MIN_GH_ASSERTS=30
 if (( passes < MIN_PASSES )); then
   printf 'FATAL: only %s passes, below the floor of %s -- the suite was truncated, so a 0-failure tally proves nothing.\n' "$passes" "$MIN_PASSES" >&2
   exit 1
