@@ -621,3 +621,30 @@ REMAINING known failures:
 - guards-ruleset: KB-archive gate — expected red until ship-time archive step.
 
 STILL MISSING before ship (checkpoint-21 list, carried): scan-gate adjudication (/tmp/review-fix-scan-paths.txt = 64 paths), bash scripts/test-all.sh --affected in this worktree, full argv sweep rerun, verification-pass review seat, attestation, PR-body/QA refresh (tier-a count 7 not 3), ship/merge/postmerge. EXPIRY DAY IS TODAY — if not merged tonight, tier-a rows need ruled Re-date in baseline/ADR-only PR.
+
+### Checkpoint 24 — cf-account-migration-scope FIXED (2026-11-30 ~17:55, expiry evening)
+
+`a4d08d89e8` pushed: broker-mediated terraform detection in the A6 analyzer (capability
+semantics, column-wise line-parallel verification — see commit body for the full design).
+Suite 110/110 locally; live rows green + both key-rotate mutation rows red again as designed.
+
+Repair-round totals this session: 9 fix commits pushed (`626add68c2`..`a4d08d89e8`), every one
+locally verified green before push. Shard inventory resolved: lint-diagnosis-claims, argv-sweep
+HMAC census, plugin-root-anchoring, workflow-step-env-refs, inngest-luks H2 redesign,
+sweep-followthroughs needle, digest-oracle harness, infra-drift wiring, registry-d10 exemption,
+cf-account-migration analyzer.
+
+STILL OPEN when the next CI cycle settles:
+- test-bun: extract_section timeouts — local evidence says host contention (3 sibling worktrees,
+  banner-printed), but CI failure unadjudicated. If CI's test-bun reds again on the new head,
+  pull the log for run/job and compare test names; if same timeouts, treat as flake and rerun;
+  if different tests, triage fresh.
+- deploy-script-tests 2/3/4+done: advisory pin staleness #12787, non-blocking.
+- guards-ruleset: KB-archive — resolves at ship-time archive step.
+- test-scripts shards: fresh cycle will exercise all fixes above on the new head; only NEW
+  failures (not in this list) need triage.
+
+SHIP PATH still owed (unchanged from checkpoint 21/22): scan-gate adjudication on the 64-path
+input, test-all.sh --affected in this worktree, full argv sweep, verification-pass review seat,
+attestation, PR-body/QA refresh (tier-a count is 7 not 3), ship/merge/postmerge. EXPIRY DAY:
+if merge slips past tonight, tier-a rows need a ruled Re-date in a baseline/ADR-only PR first.
