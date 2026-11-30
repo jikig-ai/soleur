@@ -1195,7 +1195,7 @@ rule for measurement loops and agent panels: they contend for one machine, so se
 
 ### Research Briefs: Coverage Questions, Not Word Counts
 
-Research briefs here (Tier B, task loop, Phase 2.5) follow [research-brief-coverage.md](../plan/references/research-brief-coverage.md): questions, no length target. Check each Coverage list before accepting output.
+Research briefs here (any tier, task loop, Phase 2.5) follow [research-brief-coverage.md](../plan/references/research-brief-coverage.md): questions, no length target. Check each Coverage list before accepting output.
 
 ### Phase 2.5: Research Validation Loop (knowledge-base deliverables only)
 

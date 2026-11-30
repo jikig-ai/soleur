@@ -240,6 +240,16 @@ describe("wiring — plan, work, deepen-plan, fan-out", () => {
     const body = sectionBody(work, WORK_HEADING);
     expect(body).toContain("](../plan/references/research-brief-coverage.md)");
     expect(body).toContain("Coverage list");
+    // Every delegate tier (Tier A teammates, Tier B fan-out), not only Tier B.
+    expect(body).toContain("(any tier, task loop, Phase 2.5)");
+  });
+
+  test("deepen-plan §4.5: the network-outage deep-dive reports per layer under the contract", () => {
+    const body = sectionBody(deepen, "### 4.5. Network-Outage Deep-Dive (Conditional)");
+    expect(body.length).toBeGreaterThan(0);
+    expect(body).toContain("](../plan/references/research-brief-coverage.md)");
+    expect(body).toContain("verified (artifact) or not verified (where looked)");
+    expect(body).toContain("no length target");
   });
 
   test("exactly plan and work carry the headed section", () => {
