@@ -25,4 +25,4 @@ None. Research, plan-review panel and spec-flow agents not run; one CTO agent ra
 
 ## Hold release
 
-- Step 6 recorded green on 12931 (comment 7289711259, 2026-11-30T19:38Z); it names 13211 as free to proceed. The typed-go constraint stands.
+- Step 6 recorded green on 12931 (comment 7289711259, 2026-11-30T19:38Z); it lists 13211 among the held PRs that may proceed under their own gates. The typed-go constraint stands.
