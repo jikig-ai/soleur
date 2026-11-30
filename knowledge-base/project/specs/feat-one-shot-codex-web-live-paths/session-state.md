@@ -5498,3 +5498,32 @@
   checkpoint still applies because this change is SQL fixture code
   and documentation only. GitHub main at `e93b86b1aecf` still ends at
   ordinal 189. No shared ledger or hosted system was used.
+
+### Recovery continuation — 2026-11-30, renewal after the retention sweep
+
+- The regression first failed when the restricted sweeper physically removed
+  the expired receipt. The disposable renewal candidate now accepts
+  service-supplied proof scoped to the previous nonce hash, database issuance
+  time and membership epoch. It checks current ownership, generation,
+  membership, prior acknowledgment and cleanup health under the existing
+  locks. The fixture uses a ten-minute proof window measured from expiry.
+  This window is a rehearsal parameter and needs review before runtime use.
+- The rehearsal verified a fresh issue, delivery and acknowledgment after
+  the sweep, with refusal for a prior membership epoch, expired proof, nonce
+  reuse and repeated renewal before and after acknowledgment. Removing the
+  membership-epoch predicate made the stale-epoch control fail. The combined
+  health/admission suite and all five independent clock cases passed.
+- The real issuance RPC currently returns a boolean. Runtime integration
+  still needs a reviewed way to source and bind exact issuance facts, a
+  verified contracting-subject rule and the authenticated renewal protocol.
+  The rehearsal adds no stored renewal record, runtime RPC, migration or
+  provider path. The scoped privacy audit found no new fields, recipients
+  or shared processing. The full-project privacy review remains pending.
+- GitHub main still ends at ordinal 189 at `e93b86b1aecf`, and PR #9051
+  was verified open and draft at `2cb8c6d98325`. The GitHub issue and the
+  available Slack searches provided no qualifying hosted approvals, source
+  of contracting eligibility, or original mailbox receipt and projection.
+  No shared ledger, hosted target or mailbox was accessed.
+- The full web-platform compiler was killed with exit 137 on pinned Node
+  22.23.4, a 4 GiB heap and a fresh copy of the archive-handoff cache.
+  This checkpoint changes SQL fixtures and documentation only.

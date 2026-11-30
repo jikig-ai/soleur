@@ -1,13 +1,16 @@
--- Disposable Slice B clock, cleanup-health and retained-notice renewal prototype.
--- Production still needs trusted subject eligibility and renewal after the sweep
--- has removed the expired receipt.
+-- Disposable Slice B clock, cleanup-health and notice renewal prototype.
+-- Production still needs trusted subject eligibility and server-owned proof of
+-- the previous issuance. Fixture proof values are synthetic.
 -- This is deliberately outside the migration directory.
 CREATE FUNCTION codex_retention_fixture.write_notice(
   p_conversation_id uuid,
   p_auth_mode_generation bigint,
   p_member_user_id uuid,
   p_nonce_hash text,
-  p_renewal boolean
+  p_renewal boolean,
+  p_previous_nonce_hash text,
+  p_previous_issued_at timestamptz,
+  p_previous_membership_created_at timestamptz
 ) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = public, pg_temp
@@ -71,8 +74,24 @@ BEGIN
      AND i.workspace_member_created_at = v_membership_created_at;
   v_checked_at := clock_timestamp();
   IF p_renewal THEN
-    IF v_issued_at IS NULL OR v_issued_at > v_checked_at - interval '30 minutes'
-       OR v_nonce_hash = p_nonce_hash THEN
+    -- The fixture trusts the service caller to supply the exact previous
+    -- issuance values from server-owned state. Its proof expires after ten
+    -- minutes, before any receipt created by this renewal could be swept.
+    IF p_previous_membership_created_at IS DISTINCT FROM v_membership_created_at
+       OR p_previous_issued_at IS NULL
+       OR p_previous_issued_at > v_checked_at - interval '30 minutes'
+       OR p_previous_issued_at <= v_checked_at - interval '40 minutes'
+       OR p_previous_nonce_hash IS NULL OR p_previous_nonce_hash !~ '^[a-f0-9]{64}$'
+       OR p_previous_nonce_hash = p_nonce_hash
+       OR (v_issued_at IS NOT NULL AND
+         (v_issued_at IS DISTINCT FROM p_previous_issued_at OR v_nonce_hash IS DISTINCT FROM p_previous_nonce_hash))
+       OR EXISTS (
+         SELECT FROM public.codex_history_transfer_acknowledgments AS a
+         WHERE a.conversation_id = p_conversation_id
+           AND a.member_user_id = v_member_user_id
+           AND a.auth_mode_generation = p_auth_mode_generation
+           AND a.workspace_member_created_at = v_membership_created_at
+       ) THEN
       RETURN false;
     END IF;
   ELSIF v_issued_at <= v_checked_at - interval '30 minutes' THEN
@@ -100,7 +119,9 @@ BEGIN
   RETURN FOUND;
 END;
 $$;
-REVOKE ALL ON FUNCTION codex_retention_fixture.write_notice(uuid, bigint, uuid, text, boolean) FROM PUBLIC;
+REVOKE ALL ON FUNCTION codex_retention_fixture.write_notice(
+  uuid, bigint, uuid, text, boolean, text, timestamptz, timestamptz
+) FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION public.issue_codex_history_transfer_notice(
   p_conversation_id uuid, p_auth_mode_generation bigint, p_member_user_id uuid, p_nonce_hash text
@@ -108,22 +129,33 @@ CREATE OR REPLACE FUNCTION public.issue_codex_history_transfer_notice(
 LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp
 AS $$
   SELECT codex_retention_fixture.write_notice(
-    p_conversation_id, p_auth_mode_generation, p_member_user_id, p_nonce_hash, false
+    p_conversation_id, p_auth_mode_generation, p_member_user_id, p_nonce_hash, false, NULL, NULL, NULL
   )
 $$;
 
 CREATE FUNCTION codex_retention_fixture.renew_notice(
-  p_conversation_id uuid, p_auth_mode_generation bigint, p_member_user_id uuid, p_nonce_hash text
+  p_conversation_id uuid,
+  p_auth_mode_generation bigint,
+  p_member_user_id uuid,
+  p_nonce_hash text,
+  p_previous_nonce_hash text,
+  p_previous_issued_at timestamptz,
+  p_previous_membership_created_at timestamptz
 ) RETURNS boolean
 LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp
 AS $$
   SELECT codex_retention_fixture.write_notice(
-    p_conversation_id, p_auth_mode_generation, p_member_user_id, p_nonce_hash, true
+    p_conversation_id, p_auth_mode_generation, p_member_user_id, p_nonce_hash, true,
+    p_previous_nonce_hash, p_previous_issued_at, p_previous_membership_created_at
   )
 $$;
-REVOKE ALL ON FUNCTION codex_retention_fixture.renew_notice(uuid, bigint, uuid, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION codex_retention_fixture.renew_notice(
+  uuid, bigint, uuid, text, text, timestamptz, timestamptz
+) FROM PUBLIC;
 GRANT USAGE ON SCHEMA codex_retention_fixture TO service_role;
-GRANT EXECUTE ON FUNCTION codex_retention_fixture.renew_notice(uuid, bigint, uuid, text) TO service_role;
+GRANT EXECUTE ON FUNCTION codex_retention_fixture.renew_notice(
+  uuid, bigint, uuid, text, text, timestamptz, timestamptz
+) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.mark_codex_history_transfer_notice_delivered(
   p_conversation_id uuid, p_auth_mode_generation bigint, p_member_user_id uuid, p_nonce_hash text

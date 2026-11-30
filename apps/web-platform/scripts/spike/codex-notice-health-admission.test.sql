@@ -159,6 +159,15 @@ $$;
 SELECT dblink_disconnect('holder') AS holder \gset
 SELECT dblink_disconnect('waiting') AS waiting \gset
 
+CREATE FUNCTION pg_temp.fixture_renew(
+  previous public.codex_history_transfer_notice_issuances, generation bigint, nonce text
+) RETURNS boolean LANGUAGE sql AS $$
+  SELECT codex_retention_fixture.renew_notice(
+    previous.conversation_id, generation, previous.member_user_id, nonce,
+    previous.nonce_hash, previous.issued_at, previous.workspace_member_created_at
+  )
+$$;
+
 DO $$
 DECLARE
   expired public.codex_history_transfer_notice_issuances%ROWTYPE;
@@ -166,9 +175,9 @@ DECLARE
   renewed public.codex_history_transfer_notice_issuances%ROWTYPE;
   fresh_hash constant text := repeat('d', 64);
 BEGIN
-  IF has_function_privilege('anon', 'codex_retention_fixture.renew_notice(uuid,bigint,uuid,text)', 'EXECUTE')
-     OR has_function_privilege('authenticated', 'codex_retention_fixture.renew_notice(uuid,bigint,uuid,text)', 'EXECUTE')
-     OR has_function_privilege('service_role', 'codex_retention_fixture.write_notice(uuid,bigint,uuid,text,boolean)', 'EXECUTE') THEN
+  IF has_function_privilege('anon', 'codex_retention_fixture.renew_notice(uuid,bigint,uuid,text,text,timestamptz,timestamptz)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'codex_retention_fixture.renew_notice(uuid,bigint,uuid,text,text,timestamptz,timestamptz)', 'EXECUTE')
+     OR has_function_privilege('service_role', 'codex_retention_fixture.write_notice(uuid,bigint,uuid,text,boolean,text,timestamptz,timestamptz)', 'EXECUTE') THEN
     RAISE EXCEPTION 'renewal authority exceeds the service entry point';
   END IF;
   UPDATE cron.job_run_details AS d SET status = 'succeeded', end_time = clock_timestamp();
@@ -188,7 +197,7 @@ BEGIN
 
   UPDATE cron.job_run_details AS d SET status = 'failed';
   SET LOCAL ROLE service_role;
-  IF codex_retention_fixture.renew_notice(expired.conversation_id, 3, expired.member_user_id, fresh_hash)
+  IF pg_temp.fixture_renew(expired, 3, fresh_hash)
      IS DISTINCT FROM false THEN
     RAISE EXCEPTION 'unhealthy cleanup allowed explicit renewal';
   END IF;
@@ -200,15 +209,15 @@ BEGIN
   UPDATE cron.job_run_details AS d SET status = 'succeeded', end_time = clock_timestamp();
 
   SET LOCAL ROLE service_role;
-  IF codex_retention_fixture.renew_notice(expired.conversation_id, 2, expired.member_user_id, fresh_hash)
+  IF pg_temp.fixture_renew(expired, 2, fresh_hash)
      IS DISTINCT FROM false THEN
     RAISE EXCEPTION 'explicit renewal accepted a stale generation';
   END IF;
-  IF codex_retention_fixture.renew_notice(expired.conversation_id, 3, expired.member_user_id, expired.nonce_hash)
+  IF pg_temp.fixture_renew(expired, 3, expired.nonce_hash)
      IS DISTINCT FROM false THEN
     RAISE EXCEPTION 'explicit renewal accepted the old nonce';
   END IF;
-  IF codex_retention_fixture.renew_notice(expired.conversation_id, 3, expired.member_user_id, fresh_hash)
+  IF pg_temp.fixture_renew(expired, 3, fresh_hash)
      IS DISTINCT FROM true THEN
     RAISE EXCEPTION 'explicit renewal did not replace the current expired receipt';
   END IF;
@@ -219,7 +228,7 @@ BEGIN
   END IF;
 
   SET LOCAL ROLE service_role;
-  IF codex_retention_fixture.renew_notice(expired.conversation_id, 3, expired.member_user_id, repeat('e', 64))
+  IF pg_temp.fixture_renew(expired, 3, repeat('e', 64))
      IS DISTINCT FROM false THEN
     RAISE EXCEPTION 'repeated explicit renewal replaced a fresh receipt';
   END IF;
@@ -231,6 +240,78 @@ BEGIN
   SELECT * INTO STRICT observed FROM public.codex_history_transfer_notice_issuances;
   IF observed IS DISTINCT FROM renewed THEN
     RAISE EXCEPTION 'late request mutated the renewed receipt';
+  END IF;
+END;
+$$;
+DO $$
+DECLARE
+  expired public.codex_history_transfer_notice_issuances%ROWTYPE;
+  fresh public.codex_history_transfer_notice_issuances%ROWTYPE;
+  altered public.codex_history_transfer_notice_issuances%ROWTYPE;
+  fresh_hash constant text := repeat('f', 64);
+BEGIN
+  UPDATE public.codex_history_transfer_notice_issuances AS i
+     SET issued_at = clock_timestamp() - interval '31 minutes'
+  RETURNING * INTO STRICT expired;
+
+  SET LOCAL ROLE codex_fixture_sweeper;
+  IF codex_retention_fixture.sweep() <> 1 THEN
+    RAISE EXCEPTION 'renewal control did not sweep the expired receipt';
+  END IF;
+  RESET ROLE;
+  IF EXISTS (SELECT FROM public.codex_history_transfer_notice_issuances) THEN
+    RAISE EXCEPTION 'renewal control still has a retained receipt';
+  END IF;
+
+  altered := expired;
+  altered.workspace_member_created_at := expired.workspace_member_created_at - interval '1 second';
+  SET LOCAL ROLE service_role;
+  IF pg_temp.fixture_renew(altered, 3, fresh_hash) IS DISTINCT FROM false THEN
+    RAISE EXCEPTION 'swept renewal accepted a previous membership epoch';
+  END IF;
+  altered := expired;
+  altered.issued_at := clock_timestamp() - interval '40 minutes';
+  IF pg_temp.fixture_renew(altered, 3, fresh_hash) IS DISTINCT FROM false THEN
+    RAISE EXCEPTION 'swept renewal accepted expired proof';
+  END IF;
+  IF pg_temp.fixture_renew(expired, 3, expired.nonce_hash) IS DISTINCT FROM false THEN
+    RAISE EXCEPTION 'swept renewal reused the expired nonce';
+  END IF;
+  IF pg_temp.fixture_renew(expired, 3, fresh_hash)
+     IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'explicit renewal did not recover a swept receipt';
+  END IF;
+  RESET ROLE;
+  SELECT * INTO STRICT fresh FROM public.codex_history_transfer_notice_issuances;
+  IF fresh.nonce_hash <> fresh_hash OR fresh.issued_at <= expired.issued_at OR fresh.delivered_at IS NOT NULL THEN
+    RAISE EXCEPTION 'renewal after sweep failed to establish a fresh undelivered receipt';
+  END IF;
+
+  SET LOCAL ROLE service_role;
+  IF pg_temp.fixture_renew(expired, 3, repeat('e', 64)) IS DISTINCT FROM false THEN
+    RAISE EXCEPTION 'swept proof replaced a fresh receipt';
+  END IF;
+  IF public.mark_codex_history_transfer_notice_delivered(fresh.conversation_id, 3, fresh.member_user_id, fresh_hash)
+     IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'delivery of notice renewed after sweep failed';
+  END IF;
+  RESET ROLE;
+
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.sub', fresh.member_user_id::text, true);
+  IF public.record_codex_history_transfer_acknowledgment(fresh.conversation_id, 3, fresh_hash)
+     IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'acknowledgment of notice renewed after sweep failed';
+  END IF;
+  RESET ROLE;
+
+  SET LOCAL ROLE service_role;
+  IF pg_temp.fixture_renew(expired, 3, repeat('e', 64)) IS DISTINCT FROM false THEN
+    RAISE EXCEPTION 'swept proof renewed an acknowledged notice';
+  END IF;
+  RESET ROLE;
+  IF EXISTS (SELECT FROM public.codex_history_transfer_notice_issuances) THEN
+    RAISE EXCEPTION 'refused replay created a receipt after acknowledgment';
   END IF;
 END;
 $$;

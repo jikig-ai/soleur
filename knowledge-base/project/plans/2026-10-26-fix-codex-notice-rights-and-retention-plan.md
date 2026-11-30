@@ -1042,6 +1042,12 @@ rulings preserve all six asks and keep #9051 draft with auto-merge off.
    - [x] Suppress an in-flight acknowledgment reply when a newer notice
      supersedes it on the same socket and generation. Verify that either
      notice presentation or acknowledgment produces no provider dispatch.
+   - [x] In disposable PostgreSQL, explicitly renew an expired receipt after
+     the restricted sweep removes it. Verify fresh delivery and acknowledgment,
+     refusal of the old nonce and membership epoch, and replay refusal both
+     before and after acknowledgment. The fixture supplies synthetic prior
+     issuance proof. The application needs a verified server-owned source for
+     that proof before integration.
    - [ ] Integrate the clock and sweep in a forward migration after the
      trusted contracting-subject rule, explicit renewal, cleanup-health
      admission fence and rollback behavior are reviewed together.
