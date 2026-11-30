@@ -163,9 +163,9 @@ linter, keep them. Mastra adds only the following:
   the formatter's and linter's scope.
 
 If `soleur:typescript-node` is not installed, the default it documents is Biome: install with
-`npm i -D -E @biomejs/biome` and `npx @biomejs/biome init`; check formatting with
-`npx @biomejs/biome format .`, write it with `npx @biomejs/biome format --write .`, and lint with
-`npx @biomejs/biome lint .`, followed by `npx tsc --noEmit` and the `mastra lint` line above.
+`npm i -D -E @biomejs/biome` and `npx --no-install biome init`; check formatting with
+`npx --no-install biome format .`, write it with `npx --no-install biome format --write .`, and lint with
+`npx --no-install biome lint .`, followed by `npx tsc --noEmit` and the `mastra lint` line above.
 
 ## Sources and licence
 
