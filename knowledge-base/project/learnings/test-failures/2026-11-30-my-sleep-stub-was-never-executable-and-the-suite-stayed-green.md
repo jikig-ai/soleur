@@ -25,7 +25,7 @@ PR #13168 (#13127) moved the bastion not-ready alert to a new `action-required` 
 
 1. The stub copies the output files when the first edit starts, and the row asserts on that copy. No signal.
 2. `chmod +x` covers the stub, and the harness refuses to run unless `type -P sleep` resolves to it.
-3. Predicates count every line of the call log (4 when filed, 1 when the create fails), so any extra call is red.
+3. The filed-and-edited and failed-create predicates count every line of the call log (4 and 1), so an extra call on the shared filing path is red. `filed()` still counts only creates.
 
 ## Key Insight
 
@@ -34,7 +34,7 @@ A stub that is not reached and a stub that works can produce the same verdict. E
 ## Session Errors
 
 - **The sleep stub was not executable.** Recovery: one word on the `chmod` line. **Prevention:** assert `type -P <name>` equals the stub path before the first run (added to the suite and to the work skill's test-harness reference).
-- **A parent signal in a fake CLI.** Recovery: snapshot the files instead. **Prevention:** existing guardrail (`scan-ancestor-signal-helpers.py`, run in CI); run it after adding a signal to a test file.
+- **A parent signal in a fake CLI.** Recovery: snapshot the files instead. **Prevention:** existing guardrail (`scan-ancestor-signal-helpers.py`, run in CI); run it with `--baseline` after adding a signal to a test file.
 - **Call-log predicates filtered by verb.** Recovery: count all lines. **Prevention:** same reference bullet.
 - **New RED controls placed ahead of the control a suite mutant expects to fire first.** Recovery: moved beside their siblings. **Prevention:** add a control next to the others on the same surface.
 - **A dated ADR sentence was re-worded in place, against ruling R4.** Recovery: restored. **Prevention:** the append-only rule already covers it.
