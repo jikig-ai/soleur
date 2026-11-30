@@ -1521,16 +1521,16 @@ fi
 
 # Census (plan Guard 3): nothing in a bridge container needs GHCR, so no sandbox domain list and no
 # by-name allowlist entry may name ghcr.io, *.pkg.github.com or *.githubusercontent.com, and the
-# server tree carries no such literal outside an explicit exemption list. ADVISORY evidence for P5
+# server tree carries no such literal outside an explicit exemption list and one permitted literal. ADVISORY evidence for P5
 # (a later change that makes a bridge container need GHCR trips a test, not an outage); the
 # runtime probe stays the control. Functions take their input as an argument so the self-tests below
 # can feed synthetic trees (a scanner that scans zero files must RED, not pass vacuously).
 GHCR_HOST_RE='ghcr\.io|pkg\.github\.com|githubusercontent'
 SERVER_CENSUS_RE='githubusercontent|codeload|objects\.github|release-assets|pkg\.github\.com|ghcr\.io'
-# Explicit exemptions (repo-relative to the scanned dir). Empty today (0 hits, 2026-10-01).
+# Explicit whole-file exemptions (relative to the scanned dir). None.
 SERVER_CENSUS_EXEMPT=()
 # One permitted literal (#13170, CTO ruling on #12931): the credential broker's inject list names codeload.github.com,
-# which is the GitHub archive host, not GHCR. In exactly this file exactly the double-quoted, lowercase host is read over;
+# which is the GitHub archive host, not GHCR. In exactly this file the first double-quoted, lowercase spelling of it is read over;
 # any other census host there, and that host anywhere else, is still a HIT. Not a whole-file exemption; the GHCR deny is
 # unchanged.
 SERVER_CENSUS_PERMIT_FILE='credential-broker/inject-hosts.ts'
@@ -1538,9 +1538,10 @@ SERVER_CENSUS_PERMIT_LITERAL='"codeload.github.com"'
 server_census_verdict() {   # server_census_verdict <dir> <file> -> 0 names no census host, 1 names one, >1 could not be read
   local text rc
   if [[ "$2" == "$1/$SERVER_CENSUS_PERMIT_FILE" ]]; then
-    text="$(LC_ALL=C sed "s/${SERVER_CENSUS_PERMIT_LITERAL//./[.]}/\"\"/g" "$2" 2>/dev/null)" || return 2
-    # Matched by the shell itself: a pipe, a temporary file or a grep that fails could read as "no match". Again bytewise:
-    # in a UTF-8 locale regexec can miss a plain host when the text ends in a truncated character.
+    text="$(cat -- "$2" 2>/dev/null)" || return 2
+    text="${text/"$SERVER_CENSUS_PERMIT_LITERAL"/\"\"}" # the first occurrence only: a second use is a HIT
+    # Matched by the shell itself (a pipe or a here-string that fails reads as "no match"), and again bytewise: in a UTF-8
+    # locale regexec can miss a plain host in text that also holds U+017F and a truncated character.
     shopt -s nocasematch
     [[ "$text" =~ $SERVER_CENSUS_RE ]] || { local LC_ALL=C; [[ "$text" =~ $SERVER_CENSUS_RE ]]; }
     rc=$?
@@ -1606,7 +1607,7 @@ SERVER_HITS="$(echo "$SERVER_SCAN" | grep '^HIT ' || true)"
 if [[ -z "$SERVER_HITS" ]]; then
   PASS=$((PASS + 1)); echo "  PASS: census: no GHCR / Packages / githubusercontent literal under apps/web-platform/server (scanned $SERVER_SCANNED files)"
 else
-  FAIL=$((FAIL + 1)); echo "  FAIL: census: server tree names a GHCR/Packages/usercontent host (a bridge container must not need one): $SERVER_HITS"
+  FAIL=$((FAIL + 1)); echo "  FAIL: census: server tree names a census host (a bridge container must not need one), or a file could not be read: $SERVER_HITS"
 fi
 if [[ "${SERVER_SCANNED:-0}" -ge 100 ]]; then
   PASS=$((PASS + 1)); echo "  PASS: census scanned $SERVER_SCANNED server files (floor >= 100)"
@@ -1649,7 +1650,7 @@ census_permit_row() {   # census_permit_row <hit|clean> <repo-relative file> <co
   grep -qxF "HIT $CEN_D/permit/$rel" <<<"$scan" && got=hit
   grep -qx 'SCANNED 1' <<<"$scan" || got=unscanned
   CEN_PERMIT_N=$((CEN_PERMIT_N + 1))
-  [[ "$got" == "$want" ]] || CEN_PERMIT_BAD+="[$want, got $got: $rel: $3] "
+  [[ "$got" == "$want" ]] || CEN_PERMIT_BAD+="[row $CEN_PERMIT_N, $want, got $got: $rel: ${3:0:60}] "
 }
 CEN_PERMIT_N=0; CEN_PERMIT_BAD=""
 CEN_REAL="$(cat -- "$SERVER_DIR/$CEN_PF")"
@@ -1657,6 +1658,8 @@ census_permit_row clean "$CEN_PF" '  "codeload.github.com",'
 census_permit_row clean "$CEN_PF" "$CEN_REAL"
 census_permit_row hit "$CEN_PF" '  "ghcr.io",'
 census_permit_row hit "$CEN_PF" '  "codeload.github.com", "ghcr.io",'
+census_permit_row hit "$CEN_PF" '  "codeload.github.com", fetch("https://" + "codeload.github.com" + "/x")'
+census_permit_row hit "$CEN_PF" $'  "codeload.github.com",\n  "codeload.github.com",'
 census_permit_row hit "$CEN_PF" "$CEN_REAL"$'\n  "ghcr.io",'
 for lit in raw.githubusercontent.com objects.github.com release-assets.github.com maven.pkg.github.com GHCR.IO; do
   census_permit_row hit "$CEN_PF" "  \"codeload.github.com\", \"$lit\","
@@ -1670,15 +1673,15 @@ LC_ALL=C.UTF-8 census_permit_row hit "$CEN_PF" $'// \305\277\nexport const A = [
 for rel in inject-hosts.ts credential-broker/other.ts sub/credential-broker/inject-hosts.ts credential-broker/inject-hosts.ts.bak credential-broker/sub/inject-hosts.ts; do
   census_permit_row hit "$rel" '  "codeload.github.com",'
 done
-if [[ -z "$CEN_PERMIT_BAD" && "$CEN_PERMIT_N" -eq 26 && "$CEN_REAL" == *"$SERVER_CENSUS_PERMIT_LITERAL"* ]]; then
+if [[ -z "$CEN_PERMIT_BAD" && "$CEN_PERMIT_N" -eq 28 && "$CEN_REAL" == *"$SERVER_CENSUS_PERMIT_LITERAL"* ]]; then
   PASS=$((PASS + 1)); echo "  PASS: census self-test: only the exact literal codeload.github.com is read over, only in $CEN_PF; ghcr.io there is a HIT ($CEN_PERMIT_N rows)"
 else
-  FAIL=$((FAIL + 1)); echo "  FAIL: census self-test: permitted literal ($CEN_PERMIT_N rows, expected 26; the real file must name the literal) wrong on: $CEN_PERMIT_BAD"
+  FAIL=$((FAIL + 1)); echo "  FAIL: census self-test: permitted literal ($CEN_PERMIT_N rows, expected 28; the real file must name the literal) wrong on: $CEN_PERMIT_BAD"
 fi
-# A file that cannot be read is not clean (root reads a mode-000 file, so the reader is a stub): the permitted file's sed,
+# A file that cannot be read is not clean (root reads a mode-000 file, so the reader is a stub): the permitted file's cat,
 # then any other file's grep.
 mkdir -p "$CEN_D/unread/credential-broker"; echo ok > "$CEN_D/unread/$CEN_PF"; echo ok > "$CEN_D/unread/a.ts"
-CEN_UNREAD="$(sed() { return 4; }; server_census_verdict "$CEN_D/unread" "$CEN_D/unread/$CEN_PF"; echo "$?")"
+CEN_UNREAD="$(cat() { return 4; }; server_census_verdict "$CEN_D/unread" "$CEN_D/unread/$CEN_PF"; echo "$?")"
 CEN_UNREAD+=" $(grep() { return 2; }; server_census_verdict "$CEN_D/unread" "$CEN_D/unread/a.ts"; echo "$?")"
 CEN_UNREAD+=" $(server_census_verdict "$CEN_D/unread" "$CEN_D/unread/a.ts"; echo "$?")"
 CEN_UNREAD+=" $(server_census_verdict() { return 2; }; server_census_scan "$CEN_D/unread" | awk '/^HIT /{n++} END{print n+0}')"
