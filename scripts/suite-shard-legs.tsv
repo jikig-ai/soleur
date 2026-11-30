@@ -1,12 +1,12 @@
-# default-weight-ms=1802
-# generated-at=2026-11-20T19:19:54Z
+# suite-shard-legs.tsv — duration-aware shard assignment (ADR-240)
+# n=8
 # generated-from-run=incremental
 # generated-from-runs=incremental
+# default-weight-ms=1800
+# generated-at=2026-11-30T12:12:01Z
 # generator=regenerate-shard-manifest.py v3
-# n=8
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
 # runner: scripts/test-all.sh `_shard_selects` (untabled labels hash-fallback)
-# suite-shard-legs.tsv — duration-aware shard assignment (ADR-240)
 .claude/hooks/agent-token-tee.test.sh	3
 .claude/hooks/background-poll-prefer-monitor.test.sh	7
 .claude/hooks/bare-head-self-heal.test.sh	1
@@ -329,6 +329,7 @@ plugins/soleur/test/shell-argv-parity.test.sh	7
 plugins/soleur/test/ship-battery-owed.test.sh	3
 plugins/soleur/test/ship-battery-refusal-wait.test.sh	4
 plugins/soleur/test/ship-followthrough-directive.test.sh	7
+plugins/soleur/test/ship-local-merge-no-remote.test.sh	7
 plugins/soleur/test/ship-phase-7-poll-fixtures.test.sh	3
 plugins/soleur/test/ship-pir-action-items-gate.test.sh	8
 plugins/soleur/test/ship-prepush-secret-scan.test.sh	2

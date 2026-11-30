@@ -1,8 +1,8 @@
 # suite-durations.tsv — aggregated per-suite durations (ADR-240 amd.)
 # group=light
 # generated-from-runs=local:r43138951876,r43185108804,r43278615612,r43286327218,r43308874521
-# default-weight-ms=1802
-# generated-at=2026-11-20T19:19:54Z
+# default-weight-ms=1800
+# generated-at=2026-11-30T12:12:01Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=7d0cd2b5340986989503a52b56d26678f0e677e02dc0e30d7950aea5d95d712f
 .claude/hooks/agent-token-tee.test.sh	7099	measured
@@ -327,6 +327,7 @@ plugins/soleur/test/shell-argv-parity.test.sh	1126	measured
 plugins/soleur/test/ship-battery-owed.test.sh	40230	measured
 plugins/soleur/test/ship-battery-refusal-wait.test.sh	50378	measured
 plugins/soleur/test/ship-followthrough-directive.test.sh	534	measured
+plugins/soleur/test/ship-local-merge-no-remote.test.sh	1800	floor
 plugins/soleur/test/ship-phase-7-poll-fixtures.test.sh	163409	measured
 plugins/soleur/test/ship-pir-action-items-gate.test.sh	2936	measured
 plugins/soleur/test/ship-prepush-secret-scan.test.sh	43481	measured
