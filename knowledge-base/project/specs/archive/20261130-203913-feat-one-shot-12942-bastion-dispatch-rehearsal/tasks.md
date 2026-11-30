@@ -42,4 +42,4 @@ plan: knowledge-base/project/plans/2026-11-30-chore-bastion-dispatch-rehearsal-t
 - [x] 5.2 AC6 linters
 - [x] 5.3 AC4 freeze gate prints only `scripts/lib/test-relevance-paths.sh`; merge held until #12931 step 6 is recorded green (ruling K)
 - [x] 5.4 Rebase, push, re-read #12931 right before arming; no skip token while no push path is touched
-- [ ] 5.5 One line on #12931 naming the PR and files
+- [x] 5.5 One line on #12931 naming the PR and files

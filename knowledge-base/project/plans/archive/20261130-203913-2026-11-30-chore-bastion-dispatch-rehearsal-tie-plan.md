@@ -475,7 +475,7 @@ by an owner-authorized dispatch.
 
 - **A bug in the callee locks the recovery route.** Bounded by `actionlint`, the strict YAML check in
   `pr-quality-guards.yml`, and the executed validate rows. The fix is a normal PR.
-- **The rehearsal depends on the live Ubuntu archive and Docker Hub.** If either is unavailable, a replace cannot proceed. Ruled
+- **The rehearsal depends on the live Ubuntu archive and Docker Hub.** If either is unavailable, a replace now cannot proceed. Ruled
   acceptable: the replace destroys first, and the replacement boot needs the same archive. (Corrected 2026-11-30,
   review: Docker Hub, the harness and the fixture's tighter apt budget are further ways to go red. No bypass: ruling J.)
 - **Anyone can type HEAD without rehearsing.** The owner's typed go and the environment approval cover it (CTO dissent

@@ -13,14 +13,14 @@ pr: 13189
 ## Problem
 
 The dispatch tie for the bastion (#12942) added a confirm check to two reusable workflows and rows that claimed to
-"close" their shape. Eight review seats and one fix round found no bypass of the check itself, but many of the rows
+"close" their shape. Eight review seats and two fix rounds found no bypass of the check itself, but many of the rows
 could not see the thing they named:
 
 - a set of `(step, subcommand)` counts let an `::error::` sentence be traded for a real `apply`;
 - "the validate body reads nothing else" was a denylist that missed `CI`; the harness runs under `env -i`, so an early exit on
   any variable set only on a real run kept every executed row green;
-- rows for SHA, attempt and token each sampled one point of their axis (attempt 2, not 3 or 10; a wrong last character, not a wrong middle);
-- an allowed summary line had no row in the opposite direction (a failed rehearsal was never shown to be refused the value);
+- rows for SHA, attempt and token sampled too few points of their axis (attempt 2, not 3 or 10; a wrong last character, not a wrong middle);
+- the "next dispatch: the real run" line had no row showing that a failed rehearsal does not print it;
 - a caller check matched one YAML spelling of `uses:`.
 
 ## Solution
