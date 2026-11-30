@@ -11,9 +11,9 @@ section.
 tools: Biome
 install: npm i -D -E @biomejs/biome
 config_files: biome.json
-format_check: npx @biomejs/biome format .
-format_write: npx @biomejs/biome format --write .
-lint: npx @biomejs/biome lint .
+format_check: npx --no-install biome format .
+format_write: npx --no-install biome format --write .
+lint: npx --no-install biome lint .
 # package.json script bodies: the package's bin is `biome`, not the npx package spec.
 format_check_script: biome format .
 format_script: biome format --write .

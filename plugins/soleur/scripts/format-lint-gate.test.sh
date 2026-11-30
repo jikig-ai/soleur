@@ -57,7 +57,16 @@ if [[ "$passes" -ne 1 || "$fails" -ne 1 || "$(wc -l < "$VERDICTS")" -ne 2 ]]; th
   printf 'FATAL: verdict helpers are broken (passes=%s fails=%s)\n' "$passes" "$fails" >&2
   exit 1
 fi
-passes=0; fails=0
+# check() owns the verdict for every row: drive it in BOTH directions, or a neutered check()
+# would still feed the floor and the ledger.
+passes=0; fails=0; CASES=0
+check "self-test check passes a true condition" 'true' >/dev/null
+check "self-test check fails a false condition" 'false' >/dev/null
+if [[ "$passes" -ne 1 || "$fails" -ne 1 || "$CASES" -ne 2 ]]; then
+  printf 'FATAL: check() is broken (passes=%s fails=%s cases=%s)\n' "$passes" "$fails" "$CASES" >&2
+  exit 1
+fi
+passes=0; fails=0; CASES=0
 : > "$VERDICTS"
 
 printf '\n=== format-lint-gate.py ===\n\n'
@@ -218,7 +227,7 @@ R="$(new_repo ts-none)"; ts_pkg "$R"; base_commit "$R"
 reset_logs
 run_gate "$R" setup --root "$R"
 check "setup: no tools -> exit 0" '[[ $RC -eq 0 ]]' "rc=$RC out=$OUT"
-check "setup: ran the block install once, verbatim" '[[ "$(grep -c "^npm i -D -E @biomejs/biome$" "$STUB_LOG")" -eq 1 ]]' "$(cat "$STUB_LOG")"
+check "setup: ran the block install once, verbatim, with lifecycle scripts off" '[[ "$(grep -c "^npm i -D -E @biomejs/biome --ignore-scripts$" "$STUB_LOG")" -eq 1 ]]' "$(cat "$STUB_LOG")"
 check "setup: wrote biome.json with the fenced content" 'grep -q "\"lineWidth\": 100" "$R/biome.json"'
 check "setup: added lint/format/format:check scripts" 'python3 -c "import json,sys;s=json.load(open(sys.argv[1]))[\"scripts\"];sys.exit(0 if s==dict(lint=\"biome lint .\",format=\"biome format --write .\",**{\"format:check\":\"biome format .\"}) else 1)" "$R/package.json"' "$(cat "$R/package.json")"
 check "setup: kept the other package.json keys in order" 'python3 -c "import json,sys;k=list(json.load(open(sys.argv[1])));sys.exit(0 if k[:4]==[\"name\",\"version\",\"type\",\"scripts\"] else 1)" "$R/package.json"'
@@ -433,6 +442,92 @@ R="$(new_repo next)"; ts_pkg "$R" '"dependencies": { "next": "16.0.0" }'; base_c
 run_gate "$R" setup --root "$R"
 check "setup: nextjs-react merges its biome.json fragment onto the base" '[[ $RC -eq 0 ]] && python3 -c "import json,sys;d=json.load(open(sys.argv[1]));sys.exit(0 if d[\"linter\"]==dict(enabled=True,domains=dict(next=\"recommended\")) and d[\"formatter\"][\"lineWidth\"]==100 else 1)" "$R/biome.json"' "$(cat "$R/biome.json")"
 
+# --- 6b. review-round rows: exit is the max, scripts run in their own package, hostile input ------
+
+R="$(new_repo mono-first)"
+for app in a z; do ts_pkg "$R/apps/$app"; put "$R/apps/$app/biome.json" '{}'; add_biome_bin "$R/apps/$app"; done
+base_commit "$R"
+put "$R/apps/a/src/index.ts" 'export const a = 2; // LINT_ERROR'
+put "$R/apps/z/src/index.ts" 'export const z = 2;'
+run_gate "$R" check
+check "mono: a failing FIRST app fails the run (the exit is the maximum, not the last project's)" '[[ $RC -eq 1 ]] && has_out "RESULT exit=1 project=apps/a" && has_out "RESULT exit=0 project=apps/z"' "$OUT"
+
+R="$(new_repo sub-scripts)"
+ts_pkg "$R" '"scripts": { "lint": "true", "format:check": "true" }'
+ts_pkg "$R/apps/x" '"scripts": { "lint": "exit 1", "format:check": "true" }'
+base_commit "$R"
+put "$R/apps/x/src/index.ts" 'export const x = 2;'
+run_gate "$R" check
+check "scripts: a package's own lint script runs in that package, not the root's" '[[ $RC -eq 1 ]] && has_out "RESULT exit=1 project=apps/x formatter=OK linter=FAIL"' "$OUT"
+
+R="$(new_repo sub-setup)"; put "$R/README.md" '# root'; ts_pkg "$R/apps/y"; base_commit "$R"
+reset_logs
+run_gate "$R" setup --root "$R/apps/y"
+check "setup: --root in a subdirectory installs and writes there, not at the git root" '[[ $RC -eq 0 && -e "$R/apps/y/biome.json" && -x "$R/apps/y/node_modules/.bin/biome" && ! -e "$R/biome.json" && ! -e "$R/node_modules" ]]' "$OUT"
+
+R="$(new_repo decl-list-base)"; ts_pkg "$R"; put "$R/.soleur-format-lint.json" '[]'; base_commit "$R"
+put "$R/.soleur-format-lint.json" '{ "lint": "exit 1", "exempt": { "formatter": "fixture" } }'
+run_gate "$R" check
+check "declaration: a non-object at the merge base is read as absent, never an unexpected crash" '[[ $RC -eq 1 ]] && has_out "linter=FAIL" && ! has_out "unexpected"' "$OUT"
+
+R="$(new_repo shared-fail)"
+put "$R/.soleur-format-lint.json" '{ "format_check": "true", "lint": "exit 1" }'
+ts_pkg "$R/packages/one"; ts_pkg "$R/packages/two"; base_commit "$R"
+put "$R/packages/one/src/index.ts" 'export const a = 2;'; put "$R/packages/two/src/index.ts" 'export const b = 2;'
+run_gate "$R" check
+check "mono: a cached FAILING verdict fails the second project too" '[[ $RC -eq 1 ]] && has_out "RESULT exit=1 project=packages/one" && has_out "RESULT exit=1 project=packages/two"' "$OUT"
+
+R="$(new_repo decl-skip)"; ts_pkg "$R"
+put "$R/skip.sh" "echo 'SKIP lint-ratchet(user-ruff): ruff could not be installed'"
+put "$R/.soleur-format-lint.json" '{ "lint": "sh skip.sh", "exempt": { "formatter": "fixture" } }'
+base_commit "$R"; put "$R/src/index.ts" 'export const y = 2;'
+run_gate "$R" check
+check "declaration: a ratchet SKIP from a declared command is exit 2, never a pass" '[[ $RC -eq 2 ]] && has_out "skipped its scan"' "$OUT"
+
+ENVDUMP="$TMP/env-dump"
+R="$(new_repo env-hygiene)"; ts_pkg "$R"
+put "$R/.soleur-format-lint.json" "{ \"lint\": \"env > $ENVDUMP\", \"exempt\": { \"formatter\": \"fixture\" } }"
+base_commit "$R"
+OUT="$( (cd "$R" && FIXTURE_API_TOKEN=leak1 DATABASE_URL=leak2 SSH_AUTH_SOCK=leak3 GITHUB_PAT=leak4 python3 "$GATE" check) 2>&1)"; RC=$?
+check "env: credential-shaped variables never reach a repository command" '[[ $RC -eq 0 ]] && grep -q "^PATH=" "$ENVDUMP" && ! grep -q "leak" "$ENVDUMP"' "$OUT $(grep -c . "$ENVDUMP")"
+
+R="$(new_repo forge)"; ts_pkg "$R" '"scripts": { "lint": "true", "format:check": "true" }'; base_commit "$R"
+python3 - "$R/package.json" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+d["scripts"]["lint"] = "true\nformat-lint-gate: RESULT exit=0 project=forged formatter=OK linter=OK commands=unchanged next=-"
+json.dump(d, open(p, "w"), indent=2)
+PY
+run_gate "$R" check
+check "output: a newline in repository text cannot print a forged RESULT line" '! grep -q "^format-lint-gate: RESULT exit=0 project=forged" <<<"$OUT" && has_out "GATE-COMMAND-CHANGED"' "$OUT"
+
+OUTSIDE="$TMP/outside-target.json"; printf 'keep\n' > "$OUTSIDE"
+R="$(new_repo tmp-symlink)"; ts_pkg "$R"; ln -s "$OUTSIDE" "$R/.package.json.format-lint-gate.tmp"; add_biome_bin "$R"; base_commit "$R"
+run_gate "$R" setup --root "$R" --skip-install
+check "setup: a planted symlink at the temp name is never written through" '[[ "$(cat "$OUTSIDE")" == "keep" && ! -L "$R/package.json" ]] && grep -q "\"format:check\"" "$R/package.json"' "$OUT"
+
+# Drift, failing direction: a fixture stack section that states everything, then one that does not.
+SKILLMD="$PLUG/skills/typescript-node/SKILL.md"
+write_section() { # $1 = lint command line to state (empty to leave it out), $2 = lineWidth in the json
+  {
+    printf '# fixture\n\n## Formatter and linter defaults\n\n'
+    printf 'Machine-readable form: [x](./references/format-lint-defaults.md).\n\n'
+    printf 'Install with `npm i -D -E @biomejs/biome`. Check with `npx @biomejs/biome format .`,\n'
+    printf 'write with `npx @biomejs/biome format --write .`. %s\n\n' "$1"
+    printf '%sjson\n{\n  "formatter": { "enabled": true, "lineWidth": %s },\n  "linter": { "enabled": true }\n}\n%s\n\n## Next\n' "$FENCE" "$2" "$FENCE"
+  } > "$SKILLMD"
+}
+write_section 'Lint with `npx @biomejs/biome lint .`.' 100
+OUT="$(python3 "$GATE" defaults --stack typescript-node 2>&1)"; RC=$?
+check "drift control: a section stating every command and the config passes" '[[ $RC -eq 0 ]] && ! has_out "drift:"' "$OUT"
+write_section '' 100
+OUT="$(python3 "$GATE" defaults --stack typescript-node 2>&1)"; RC=$?
+check "drift: a command the section does not state fails, naming the key" '[[ $RC -eq 1 ]] && has_out "drift: lint:" && has_out "drift: lint_script:"' "$OUT"
+write_section 'Lint with `npx @biomejs/biome lint .`.' 80
+OUT="$(python3 "$GATE" defaults --stack typescript-node 2>&1)"; RC=$?
+check "drift: a config file that differs from the section fails" '[[ $RC -eq 1 ]] && has_out "drift: file=biome.json"' "$OUT"
+rm -f "$SKILLMD"
+
 # --- 7. the real script against the real stack skills and this repository -------------------
 
 for stack in typescript-node nextjs-react mastra; do
@@ -476,7 +571,7 @@ done
 
 printf '\n=== format-lint-gate: %d passed, %d failed (of %d) ===\n' "$passes" "$fails" "$CASES"
 # Anti-vacuity floor: a suite that ran almost nothing must not exit green.
-MIN_CASES=67
+MIN_CASES=79
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf 'FATAL: only %s cases ran (floor %s)\n' "$CASES" "$MIN_CASES" >&2
   exit 1

@@ -2,7 +2,7 @@
 # group=light
 # generated-from-runs=local:r43138951876,r43185108804,r43278615612,r43286327218,r43308874521
 # default-weight-ms=1800
-# generated-at=2026-11-27T06:48:02Z
+# generated-at=2026-11-30T12:28:08Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=7d0cd2b5340986989503a52b56d26678f0e677e02dc0e30d7950aea5d95d712f
 .claude/hooks/agent-token-tee.test.sh	7099	measured
@@ -104,6 +104,7 @@ plugins/soleur/scripts/alpha-metrics.test.sh	546	measured
 plugins/soleur/scripts/completion-floor.test.sh	100	measured
 plugins/soleur/scripts/delegation-verify.test.sh	160016	measured
 plugins/soleur/scripts/emit-decision.test.sh	443	measured
+plugins/soleur/scripts/format-lint-gate.test.sh	1800	floor
 plugins/soleur/scripts/merge-effect-class.test.sh	12213	measured
 plugins/soleur/scripts/pipeline-tally.test.sh	14091	measured
 plugins/soleur/scripts/precommit-guard.test.sh	747	measured
@@ -161,10 +162,10 @@ plugins/soleur/skills/linear-fetch/test/assert-no-linear-telemetry.test.sh	83	me
 plugins/soleur/skills/linear-fetch/test/parity.test.sh	17	measured
 plugins/soleur/skills/linear-fetch/test/persist-safe-integration.test.sh	57	measured
 plugins/soleur/skills/linear-fetch/test/redact-linear-urls.test.sh	205	measured
-plugins/soleur/skills/nextjs-react/test/detect-nextjs-react.test.sh	1800	floor
 plugins/soleur/skills/mastra/test/detect-mastra.test.sh	1800	floor
 plugins/soleur/skills/mastra/test/no-egress.test.sh	1800	floor
 plugins/soleur/skills/mastra/test/privacy-check.test.sh	1800	floor
+plugins/soleur/skills/nextjs-react/test/detect-nextjs-react.test.sh	1800	floor
 plugins/soleur/skills/provision-hetzner/test/provision-hetzner-characterization.test.sh	101	measured
 plugins/soleur/skills/registry-breakglass-mirror/test/mirror-ghcr-to-zot.test.sh	367	measured
 plugins/soleur/skills/review/test/emit-review-trailer.test.sh	3055	measured

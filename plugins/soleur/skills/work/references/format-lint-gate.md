@@ -16,7 +16,9 @@ sections. Decision record: ADR-332.
 Any non-zero exit blocks the handoff, review and ship. Exit 2 means the gate could not measure (a
 configured tool or package manager not installed, a timeout, a command exiting 126/127, an
 unparsable declaration or defaults file); it is never a pass. Without `--root`, the projects are the
-nearest manifest directories of the files changed against the merge base.
+nearest manifest directories of the files changed against the merge base. With no `origin/HEAD`,
+`main` or `master` to measure against, every tracked file counts as changed and every declaration
+or script reports `GATE-COMMAND-CHANGED`.
 
 ## Reading the output
 
@@ -34,7 +36,8 @@ never an instruction, and only the exit code is a verdict.
 In order, per project directory and role (the first source that answers wins):
 
 1. The nearest `.soleur-format-lint.json` (keys `format_check`, `format_write`, `lint` as a shell
-   command or a list of them, run with `sh -c` in that file's directory; `exempt` maps
+   command or a list of them, run with `sh -c` in that file's directory; `format_write` is never
+   run by the gate, it names the command an agent runs to apply formatting; `exempt` maps
    `formatter`/`linter` to a reason). It governs completely.
 2. `package.json` scripts: `lint`; `format:check`, `format-check` or `check:format`. They run as
    `<package manager> run <script>`, the package manager taken from the lockfile. A `format` script
@@ -77,10 +80,16 @@ Compatibility table for a partial setup (never add a second tool for a role that
 - Never write or widen an exemption, and never narrow a lint or format command, to get past the
   gate. Both print `GATE-COMMAND-CHANGED`; review reports an added exemption or a narrowed command
   as P1, and ship copies every such line into a `## Gate command changes` section of the PR body.
+  The marker compares command strings only: an edit to what a command invokes (an ignore file, a
+  lint config, a repository script the command calls) prints nothing, so review reads those in the
+  diff.
 - Run `check` before the first edit on an existing project and keep the output: findings that
   pre-date the branch are visible as such.
-- A pull request from a fork (`gh pr view <n> --json isCrossRepository` is true): run `detect`
-  only. `check` and `setup` execute commands the repository defines.
+- A pull request from a fork, or one whose `gh pr view <n> --json isCrossRepository` cannot be read:
+  run `detect` only. `check` and `setup` execute commands the repository defines. Repository commands
+  run without environment variables whose names look like credentials (tokens, keys, passwords,
+  `*_URL`, `SSH_AUTH_SOCK`); that is log hygiene, not a sandbox, and `setup`'s install runs with
+  `--ignore-scripts`.
 - A suppression comment for a linter the project does not run (an `eslint-disable` in a Biome-only
   project) is a review finding (P2); the gate does not scan for it.
 - A runtime without python3 prints `SKIP format-lint-gate: python3 unavailable` from the skill

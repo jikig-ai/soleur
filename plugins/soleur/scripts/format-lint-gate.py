@@ -61,7 +61,7 @@ BLOCK_INFO = "soleur-format-lint-defaults"
 COMMAND_KEYS = ("install", "format_check", "format_write", "lint")
 SCRIPT_KEYS = {"lint": "lint_script", "format": "format_script", "format:check": "format_check_script"}
 BLOCK_KEYS = ("tools", "config_files", "extends") + COMMAND_KEYS + tuple(SCRIPT_KEYS.values())
-REQUIRED_KEYS = ("tools", "config_files") + COMMAND_KEYS
+REQUIRED_KEYS = ("tools", "config_files") + COMMAND_KEYS + tuple(SCRIPT_KEYS.values())
 MANIFESTS = ("package.json", "tsconfig.json", "pyproject.toml", "setup.py", "setup.cfg", "requirements.txt",
              "go.mod", "Cargo.toml", "Gemfile", "deno.json", "deno.jsonc")
 PYTHON_MANIFESTS = ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt")
@@ -78,8 +78,13 @@ BASE_REFS = ("refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remot
              "refs/heads/main", "refs/heads/master")
 GIT_SCRUB = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
              "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX")
-SECRET_NAME = re.compile(r"TOKEN|SECRET|PASSWORD|CREDENTIAL|API_KEY|PRIVATE_KEY", re.I)
-CONTROL = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|[\x00-\x08\x0b-\x1f\x7f  ]")
+# Log hygiene for repository commands, not a sandbox: names that usually carry a credential.
+SECRET_NAME = re.compile(r"TOKEN|SECRET|PASS|PWD|CREDENTIAL|KEY|_PAT$|AUTH|DSN|_URL$|_SK$|DOPPLER|"
+                         r"KUBECONFIG", re.I)
+CONTROL = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]")
+# Characters a single output line must never carry raw: say() escapes them, so repository text
+# (a script body, a declaration command or key, a path) cannot start a forged line.
+UNSAFE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 RUFF_BASELINE = ".lint-ratchet/ruff.baseline.txt"
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 GATE_PATH = Path(__file__).resolve()
@@ -95,8 +100,15 @@ class GateError(Exception):
         self.code = code
 
 
+def escape_unsafe(match: re.Match) -> str:
+    code = ord(match.group())
+    return ("\\x{:02x}" if code < 0x100 else "\\u{:04x}").format(code)
+
+
 def say(message: str) -> None:
-    print(PREFIX + message, flush=True)
+    """One gate line. Raw newlines and control characters are escaped, so text taken from the
+    repository can never print a line of its own (a forged RESULT or PASS line)."""
+    print(PREFIX + UNSAFE.sub(escape_unsafe, message), flush=True)
 
 
 def clean(text: str) -> str:
@@ -291,6 +303,8 @@ def declaration_for(project: Path, top: Path) -> Path | None:
 
 
 def parse_declaration(data: dict, where: str) -> dict:
+    if not isinstance(data, dict):
+        raise GateError(2, "{} must hold a JSON object".format(where))
     unknown = set(data) - set(DECLARATION_KEYS)
     if unknown:
         raise GateError(2, "{}: unknown key(s) {}".format(where, ", ".join(sorted(unknown))))
@@ -466,7 +480,7 @@ def timeout_seconds() -> int:
 def child_env(keep_secrets: bool) -> dict:
     if keep_secrets:
         return dict(os.environ)
-    return {k: v for k, v in os.environ.items() if not SECRET_NAME.search(k)}
+    return {k: v for k, v in os.environ.items() if not SECRET_NAME.search(k) and k not in GIT_SCRUB}
 
 
 def run(argv: list[str], cwd: Path, label: str, keep_secrets: bool = False) -> tuple[int, str]:
@@ -486,7 +500,10 @@ def run(argv: list[str], cwd: Path, label: str, keep_secrets: bool = False) -> t
             os.killpg(proc.pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError) as exc:
             note = "; the process group was already gone ({})".format(exc)
-        proc.communicate()
+        try:
+            proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            note += "; a detached process still held its output"
         return 2, "{}: timed out after {}s (SOLEUR_FORMAT_LINT_TIMEOUT){}".format(label, limit, note)
     output = clean(output or "")
     if proc.returncode == 0:
@@ -496,7 +513,7 @@ def run(argv: list[str], cwd: Path, label: str, keep_secrets: bool = False) -> t
     return 1, output
 
 
-def run_tool(role: str, tool: Tool, top: Path) -> tuple[int, str]:
+def run_tool_raw(role: str, tool: Tool, top: Path) -> tuple[int, str]:
     label = "{} {}".format(role, tool.name)
     if tool.kind == "shell":
         return run(["sh", "-c", tool.command], tool.cwd, "{}: {}".format(label, tool.command))
@@ -518,8 +535,18 @@ def run_tool(role: str, tool: Tool, top: Path) -> tuple[int, str]:
     code, output = run([exe] + tool.command[1:], tool.cwd, label)
     if tool.kind == "gofmt" and code == 0 and output.strip():
         return 1, "gofmt would reformat:\n" + output
-    if tool.kind == "ratchet" and code == 0 and "SKIP lint-ratchet(" in output:
-        return 2, "{}: the ratchet skipped its scan, so nothing was linted\n{}".format(label, output)
+    return code, output
+
+
+def skipped_scan(code: int, output: str) -> bool:
+    """lint-ratchet exits 0 when it could not scan; that is not a pass."""
+    return code == 0 and "SKIP lint-ratchet(" in output
+
+
+def run_tool(role: str, tool: Tool, top: Path) -> tuple[int, str]:
+    code, output = run_tool_raw(role, tool, top)
+    if skipped_scan(code, output):
+        return 2, "{} {}: the ratchet skipped its scan, so nothing was linted\n{}".format(role, tool.name, output)
     return code, output
 
 
@@ -741,22 +768,17 @@ def load_defaults(stack: str, child: str | None = None) -> dict:
         else:
             contents[name] = text
     for name in names:
-        if name.startswith("/") or "\\" in name or "\0" in name or ".." in Path(name).parts:
-            raise GateError(2, "{}: config file name must be relative without '..': {}".format(path, name))
+        if not name or "/" in name or "\\" in name or "\0" in name or name in (".", ".."):
+            raise GateError(2, "{}: config file name must be a plain file name: {}".format(path, name))
         if name not in contents:
             raise GateError(2, "{}: no fenced block tagged file={}".format(path, name))
-    return {"stack": stack, "path": path, "values": resolved, "own": values, "files": contents, "config_files": names}
+    own_files = {name: text for name, (text, _merge) in files.items()}
+    return {"stack": stack, "path": path, "values": resolved, "own": values, "files": contents,
+            "own_files": own_files, "config_files": names}
 
 
 def script_body(values: dict, script: str) -> str:
-    explicit = values.get(SCRIPT_KEYS[script])
-    if explicit:
-        return explicit
-    command = values[{"lint": "lint", "format": "format_write", "format:check": "format_check"}[script]]
-    for runner in ("npx ", "bunx "):
-        if command.startswith(runner):
-            return command[len(runner):]
-    return command
+    return values[SCRIPT_KEYS[script]]
 
 
 def drift(defaults: dict) -> list[str]:
@@ -772,12 +794,19 @@ def drift(defaults: dict) -> list[str]:
         parent_skill = PLUGIN_ROOT / "skills" / defaults["own"]["extends"] / "SKILL.md"
         if parent_skill.is_file():
             prose += "\n" + section_prose(parent_skill)
-    for key in COMMAND_KEYS:
+    # A script body is the command without its runner (npx --no-install biome ... -> biome ...).
+    bare = re.sub(r"npx (--no-install )?(@biomejs/)?", "", prose)
+    for key in COMMAND_KEYS + tuple(SCRIPT_KEYS.values()):
         if key not in defaults["own"]:
             continue
+        haystack = bare if key in SCRIPT_KEYS.values() else prose
         for part in defaults["own"][key].split("&&"):
-            if part.strip() not in prose:
+            if part.strip() not in haystack:
                 problems.append("{}: '{}' is not stated in the '{}' section".format(key, part.strip(), SECTION_HEADING))
+    flat = " ".join(prose.split())
+    for name, text in defaults["own_files"].items():
+        if " ".join(text.split()) not in flat:
+            problems.append("file={}: its content is not stated in the '{}' section".format(name, SECTION_HEADING))
     return problems
 
 
@@ -798,10 +827,6 @@ def safe_write(root: Path, name: str, text: str) -> str:
     target = root / name
     if target.exists() or target.is_symlink():
         return "kept existing {}".format(name)
-    parent = target.parent
-    parent.mkdir(parents=True, exist_ok=True)
-    if parent.resolve() != root.resolve() and root.resolve() not in parent.resolve().parents:
-        raise GateError(2, "{} resolves outside {}".format(parent, root))
     fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
     with os.fdopen(fd, "w") as handle:
         handle.write(text)
@@ -829,8 +854,13 @@ def add_scripts(root: Path, wanted: dict[str, str]) -> list[str]:
     if any(r.startswith("added") for r in report):
         out = json.dumps(data, indent="\t" if "\t" in indent else len(indent), ensure_ascii=False)
         temp = path.with_name(".package.json.format-lint-gate.tmp")
-        temp.write_text(out + ("\n" if text.endswith("\n") else ""))
-        if path.read_text() != text:
+        if temp.is_symlink() or temp.exists():
+            temp.unlink()  # removes a planted link itself, never its target
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(str(temp), flags, path.stat().st_mode & 0o7777)
+        with os.fdopen(fd, "w") as handle:
+            handle.write(out + ("\n" if text.endswith("\n") else ""))
+        if path.is_symlink() or path.read_text() != text:
             temp.unlink()
             raise GateError(2, "{} changed while setup ran; re-run setup".format(path))
         os.replace(temp, path)
@@ -890,7 +920,7 @@ def cmd_setup(args, top: Path | None) -> int:
         exe = shutil.which("npm")
         if exe is None:
             raise GateError(2, "npm is not installed (needed for: {})".format(values["install"]))
-        code, output = run([exe] + argv[1:], root, "install", keep_secrets=True)
+        code, output = run([exe] + argv[1:] + ["--ignore-scripts"], root, "install", keep_secrets=True)
         say("install: {} -> {}".format(values["install"], "ok" if code == 0 else "FAILED"))
         if code:
             print("\n".join("    | " + line for line in output.splitlines()))
