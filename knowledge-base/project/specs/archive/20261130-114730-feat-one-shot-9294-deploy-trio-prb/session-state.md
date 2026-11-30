@@ -604,3 +604,20 @@ STILL MISSING before review/ship (lane's checkpoint-21 list, updated):
 - full argv sweep rerun to completion
 - verification-pass review seat, attestation, PR-body/QA refresh (tier-a count must be 7 not 3)
 - ship/merge/postmerge. EXPIRY: tier-a rows expire TODAY 2026-11-30 — if the PR can't merge today, the rows need a ruled Re-date in a baseline/ADR-only PR.
+
+### Checkpoint 23 — Devin repair round continued (2026-11-30 ~17:30, expiry day)
+
+Since checkpoint 22, fixed and PUSHED (head `6676e93bdf`):
+- `98ee814efb` digest-oracle-guard: harness arms export GITHUB_WORKSPACE=$REPO_ROOT (broker migration put ${GITHUB_WORKSPACE} refs in the rendered_digest step; env -i arms died unbound). 26/26.
+- `88d181eb22` infra-drift-autoclose: wiring gate accepts broker `tf plan` shape (both the structural check and W6 mutation needle went stale on the literal `terraform plan`). 104/104.
+- `6676e93bdf` registry-d10: REMOVED the stale "Resolve known-good image digest off-host:2" allowlist exemption — conversion verified landed (0 dark reads in both steps). Anti-vacuity floor 94->93 with documented rationale. W9v meta-control was collateral. 93/93.
+
+IN FLIGHT (uncommitted in worktree):
+- test-cf-account-migration-scope: the two key-rotate mutation rows exposed a REAL gate hole — the broker migration made terraform invocations invisible to the analyzer. Fix in progress: TF_BROKER regex + plans_root broker detection, capability semantics (any mode-token-visible `doppler-read.sh tf|tfapply` call is a root terraform invocation because the broker cds to root and execs caller argv; wrappers like kr_tf pass verbs through "$@", statically invisible). Raw-scan + mode-token-offset verification against normal_text excludes quoted prose/comments. VERIFYING in /tmp/cf-r6.out — MUST CHECK: whether live-tree exempt workflows (cutover-inngest.yml, inngest-provision-rehearsal.yml et al) newly red A6; if so that's the gate doing its job on the census-invisible-broker class and needs a design decision, not suppression.
+
+REMAINING known failures:
+- test-bun: `extract_section` tests (Discord/Reddit/X/IndieHackers) TIME OUT locally under host contention (banner explicitly warns of 3 sibling worktrees competing). UNADUDICATED whether CI failure is same tests or different — CI logs unavailable while run in progress. Check if flake vs real: rerun isolated, compare CI log when available.
+- deploy-script-tests 2/3/4+done: KNOWN advisory pin staleness #12787, not merge-blocking per checkpoint 21.
+- guards-ruleset: KB-archive gate — expected red until ship-time archive step.
+
+STILL MISSING before ship (checkpoint-21 list, carried): scan-gate adjudication (/tmp/review-fix-scan-paths.txt = 64 paths), bash scripts/test-all.sh --affected in this worktree, full argv sweep rerun, verification-pass review seat, attestation, PR-body/QA refresh (tier-a count 7 not 3), ship/merge/postmerge. EXPIRY DAY IS TODAY — if not merged tonight, tier-a rows need ruled Re-date in baseline/ADR-only PR.
