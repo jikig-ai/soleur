@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { verifyScopeContainment } from "../lib/feature-graph.mjs";
+import { verifyScopeContainment, canonicalGraphBytes, graphHash as graphHashPure } from "../lib/feature-graph.mjs";
 
 function parseArgs(argv) {
   const args = { _: [] };
@@ -30,10 +30,13 @@ function readMetadata(file) {
     throw new Error("orchestrated-child metadata is missing or malformed");
   }
   if (!value || value.schema_version !== 1) throw new Error("orchestrated-child metadata must be schema_version 1");
-  for (const key of ["orchestrator_run_id", "orchestrator_node_id", "orchestrator_graph_hash", "orchestrator_branch", "orchestrator_file_hints", "orchestrator_exclusions"]) {
+  for (const key of ["orchestrator_run_id", "orchestrator_node_id", "orchestrator_dispatch_id", "orchestrator_envelope_sha256", "orchestrator_graph_hash", "orchestrator_branch", "orchestrator_file_hints", "orchestrator_exclusions"]) {
     if (value[key] === undefined || value[key] === null) throw new Error(`orchestrated-child metadata missing ${key}`);
   }
   if (!/^[a-f0-9]{64}$/.test(value.orchestrator_graph_hash)) throw new Error("orchestrated-child graph hash is malformed");
+  if (!/^[a-f0-9]{64}$/.test(value.orchestrator_envelope_sha256)) throw new Error("orchestrated-child envelope hash is malformed");
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(String(value.orchestrator_run_id))) throw new Error("orchestrated-child run id is malformed");
+  if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(String(value.orchestrator_node_id))) throw new Error("orchestrated-child node id is malformed");
   for (const key of ["orchestrator_file_hints", "orchestrator_exclusions"]) {
     if (!Array.isArray(value[key]) || value[key].some((item) => typeof item !== "string" || item.length === 0)) throw new Error(`${key} must be an array of non-empty strings`);
   }
@@ -63,12 +66,19 @@ function authoritativeScope(metadata) {
   const journaledNode = journal.nodes?.[metadata.orchestrator_node_id];
   if (!journaledNode) throw new Error("authoritative journal lacks this orchestrated node");
   if (journaledNode.branch !== metadata.orchestrator_branch) throw new Error("authoritative journal branch does not match orchestrated-child metadata");
+  if (journaledNode.dispatch_id !== metadata.orchestrator_dispatch_id) throw new Error("authoritative journal dispatch generation does not match orchestrated-child metadata");
+  if (journaledNode.dispatch_envelope_sha256 !== metadata.orchestrator_envelope_sha256) throw new Error("authoritative journal envelope generation does not match orchestrated-child metadata");
+  const approvedGraphFile = path.join(commonDir, "soleur-session-state", "feature-orchestrator", metadata.orchestrator_run_id, "approved-graph.json");
+  let approvedGraphBytes;
   let graph;
   try {
-    graph = JSON.parse(fs.readFileSync(journal.graph_path, "utf8"));
+    approvedGraphBytes = fs.readFileSync(approvedGraphFile, "utf8");
+    graph = JSON.parse(approvedGraphBytes);
   } catch {
-    throw new Error("approved graph artifact named by the authoritative journal is missing or malformed");
+    throw new Error(`approved graph artifact is missing or malformed at ${approvedGraphFile}`);
   }
+  if (graphHashPure(graph) !== metadata.orchestrator_graph_hash) throw new Error("approved graph bytes do not hash to the orchestrated-child graph hash");
+  if (canonicalGraphBytes(graph) !== approvedGraphBytes) throw new Error("approved graph artifact is not canonical approved graph bytes");
   const graphNode = (graph.nodes ?? []).find((node) => node.id === metadata.orchestrator_node_id);
   if (!graphNode) throw new Error("approved graph lacks this orchestrated node");
   for (const [key, metadataKey] of [["file_hints", "orchestrator_file_hints"], ["exclusions", "orchestrator_exclusions"]]) {
@@ -111,6 +121,8 @@ function main() {
     run_id: metadata.orchestrator_run_id,
     node_id: metadata.orchestrator_node_id,
     graph_hash: metadata.orchestrator_graph_hash,
+    dispatch_id: metadata.orchestrator_dispatch_id,
+    envelope_sha256: metadata.orchestrator_envelope_sha256,
     branch: metadata.orchestrator_branch,
     observed_branch: observedBranch,
     remote_head_sha: remoteHead,

@@ -26,6 +26,7 @@ export const NODE_STATES = new Set([
   "unaccounted",
   "paused-budget-capped",
   "stalled",
+  "stopped",
 ]);
 
 const REQUIRED_NODE_FIELDS = [

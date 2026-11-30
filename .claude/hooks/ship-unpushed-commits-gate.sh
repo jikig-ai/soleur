@@ -165,6 +165,17 @@ if [[ "$UNPUSHED_COUNT" -le 0 ]]; then
 # merge stop rather than a warning.
 ORCHESTRATED_METADATA="$WORK_DIR/.soleur/orchestrated-child.json"
 SCOPE_VERIFIER="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)/plugins/soleur/skills/feature-orchestrator/scripts/verify-orchestrated-scope.mjs"
+if [[ "$CURRENT_BRANCH" == feat-orc-* ]] && [[ ! -f "$ORCHESTRATED_METADATA" ]]; then
+  emit_incident "wg-ship-push-before-merge" deny     "Orchestrated child metadata MUST be present" "$CMD"
+  jq -n '{
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason: "BLOCKED: deterministic feature-orchestrator branch lacks .soleur/orchestrated-child.json. Missing control-plane metadata is fail-closed; do not merge or reinterpret the branch as un-orchestrated."
+    }
+  }'
+  exit 0
+fi
 if [[ -f "$ORCHESTRATED_METADATA" ]]; then
   SCOPE_OUT="$WORK_DIR/.soleur/orchestrated-scope-verification.json"
   PR_NUMBER=$(printf '%s
@@ -177,16 +188,17 @@ if [[ -f "$ORCHESTRATED_METADATA" ]]; then
     if [[ -n "$PR_VIEW" ]]; then
       PR_HEAD=$(printf '%s' "$PR_VIEW" | jq -r '.headRefOid // ""' 2>/dev/null || echo "")
       PR_BRANCH=$(printf '%s' "$PR_VIEW" | jq -r '.headRefName // ""' 2>/dev/null || echo "")
+      PR_BASE=$(printf '%s' "$PR_VIEW" | jq -r '.baseRefName // ""' 2>/dev/null || echo "")
     fi
   fi
   LOCAL_HEAD=$(git -C "$WORK_DIR" rev-parse HEAD 2>/dev/null || echo "")
-  if [[ -z "$PR_NUMBER" || -z "$PR_VIEW" || "$PR_HEAD" != "$LOCAL_HEAD" || "$PR_BRANCH" != "$CURRENT_BRANCH" ]]; then
+  if [[ -z "$PR_NUMBER" || -z "$PR_VIEW" || "$PR_HEAD" != "$LOCAL_HEAD" || "$PR_BRANCH" != "$CURRENT_BRANCH" || "$PR_BASE" != "main" ]]; then
     emit_incident "wg-ship-push-before-merge" deny       "Orchestrated child PR/head binding MUST verify" "$CMD"
     jq -n '{
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
         permissionDecision: "deny",
-        permissionDecisionReason: "BLOCKED: orchestrated-child merge target could not be bound to this exact branch and pushed head through gh pr view. Do not merge; reconcile the PR correlation before retrying."
+        permissionDecisionReason: "BLOCKED: orchestrated-child merge target could not be bound to this exact branch, pushed head, and main base through gh pr view. Do not merge; reconcile the PR correlation before retrying."
       }
     }'
     exit 0

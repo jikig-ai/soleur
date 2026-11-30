@@ -37,10 +37,13 @@ internal verbs:
   intake --design <file> [--parent-issue <n>]
   canonicalize --graph <file> --out <file>
   record-receipt --run <id> --node <id> --receipt <file> [--postmerge-artifact <file>] [--pr <n>]
+  begin-dispatch-execution --run <id> --node <id> --dispatch-id <uuid> --envelope-sha256 <sha256> --session <id> --adapter-pid <pid>
+  record-dispatch-execution-failure --run <id> --node <id> --dispatch-id <uuid> --session <id> --termination-verified <true|false> --detail <text>
   record-dispatch-ack --run <id> --node <id> --dispatch-id <uuid> --envelope-sha256 <sha256> --session <id>
-  reset-dispatch --run <id> --node <id> --yes
+  reset-dispatch --run <id> --node <id> --yes [--confirm-child-terminated]
   quarantine-node --run <id> --node <id> --yes
-  record-heartbeat --run <id> --node <id> [--at <iso>]
+  release-design-claim --run <id> --yes
+  record-heartbeat --run <id> --node <id> --dispatch-id <uuid> --session <id> [--at <iso>]
   final-report --run <id> [--now <iso>]
   cleanup-issues --run <id> [--node <id>] [--dry-run]
 
@@ -52,7 +55,7 @@ function parseArgs(argv) {
   const args = { _: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
-    if (token === "--yes" || token === "--write-issues" || token === "--offline-mock" || token === "--json" || token === "--dry-run" || token === "--resume") {
+    if (token === "--yes" || token === "--write-issues" || token === "--offline-mock" || token === "--json" || token === "--dry-run" || token === "--resume" || token === "--confirm-child-terminated") {
       args[token.slice(2).replaceAll("-", "_")] = true;
     } else if (token.startsWith("--")) {
       const key = token.slice(2).replaceAll("-", "_");
@@ -278,7 +281,7 @@ function dispatchEnvelope(graph, runId, node, preview, stateDir, caps, dispatchI
     child_caps: caps,
     merge_gate: {
       requires: ["child-pr-merged", "postmerge-verification-pass", "terminal-receipt-correlated"],
-      scope_containment: "required-before-merge"
+      scope_containment: "local-premerge-hook-verification; not server-side-enforced"
     },
     harness_invoke: {
       skill: "soleur:one-shot",
@@ -595,7 +598,7 @@ function reconcileWithLiveState(graph, journal, live, at) {
     }
     const conflictingIssue = issues.find((issue) => {
       const body = issue.body ?? "";
-      return body.includes(`node: ${node.id}`) && (body.includes("feature-orchestrator run:") || body.includes(`branch: ${node.branch}`)) && !exactIssueMatch(issue, journal.run_id, node.id, journal.graph_hash, node.branch, expectedBody);
+      return body.includes(`node: ${node.id}`) && (body.includes("feature-orchestrator run:") || body.includes(`branch: ${node.branch}`)) && !exactIssueMatch(issue, journal.run_id, node.id, journal.graph_hash, node.branch, expectedBody, expectedPreview?.title ?? null);
     });
     const prsForBranch = pullRequests.filter((pr) => pr.branch === node.branch || pr.head_branch === node.branch);
     const explicitlyCorrelated = (pr) => pr.run_id === journal.run_id && pr.node_id === node.id && pr.graph_hash === journal.graph_hash;
@@ -617,11 +620,16 @@ function reconcileWithLiveState(graph, journal, live, at) {
       events.push({ at, node_id: node.id, event: "adopted-pr", pr: node.pr });
     }
     if (journaledIssueInvalid || conflictingIssue || foreignPr || foreignBranch || foreignWorktree) {
-      node.foreign_collision = true;
-      setNodeState(journal, node, "unaccounted", at, "foreign-collision");
-      node.blocker = "foreign-collision";
-      node.next_action = "triage-foreign-artifact; do not retry or duplicate while ownership is unresolved";
-      events.push({ at, node_id: node.id, event: "foreign-collision", issue: conflictingIssue?.url ?? null, pr: foreignPr?.url ?? null, branch: foreignBranch?.name ?? null, worktree: foreignWorktree?.path ?? null });
+      const collision = { at, node_id: node.id, issue: conflictingIssue?.url ?? null, pr: foreignPr?.url ?? null, branch: foreignBranch?.name ?? null, worktree: foreignWorktree?.path ?? null };
+      if (TERMINAL_CLOSE_STATES.has(node.state)) {
+        events.push({ ...collision, event: "post-terminal-foreign-collision-observed", terminal_state: node.state });
+      } else {
+        node.foreign_collision = true;
+        setNodeState(journal, node, "unaccounted", at, "foreign-collision");
+        node.blocker = "foreign-collision";
+        node.next_action = "triage-foreign-artifact; do not retry or duplicate while ownership is unresolved";
+        events.push({ ...collision, event: "foreign-collision" });
+      }
     }
     const worktree = worktrees.find((item) => item.branch === node.branch);
     if (!node.worktree && worktree && !foreignBranch && !foreignWorktree) {
@@ -644,86 +652,130 @@ function repositoryKey() {
 function designRunIsActive(runId) {
   try {
     const claimedJournal = readJson(journalPath(runId));
-    return Object.values(claimedJournal.nodes ?? {}).some((node) => node.attempts > 0 || node.state !== "pending" || node.issue || node.pr || node.worktree)
-      && !Object.values(claimedJournal.nodes ?? {}).every((node) => TERMINAL_CLOSE_STATES.has(node.state));
+    const nodes = Object.values(claimedJournal.nodes ?? {});
+    return nodes.length > 0 && !nodes.every((node) => TERMINAL_CLOSE_STATES.has(node.state));
   } catch {
     return false;
   }
 }
 
-function writeDesignClaim(claimFile, journal) {
-  writeJson(claimFile, { schema_version: 1, run_id: journal.run_id, design_sha256: journal.design_sha256, repository: repositoryKey(), claimed_at: new Date().toISOString() });
+function designClaimKey(journal) {
+  return sha256(`${repositoryKey()}\n${journal.design_sha256}`);
 }
 
-function claimActiveDesignUnlocked(journal) {
-  const key = sha256(`${repositoryKey()}\n${journal.design_sha256}`);
-  const claimDir = path.join(stateRoot(), "design-claims", key);
-  const claimFile = path.join(claimDir, "claim.json");
-  try {
-    fs.mkdirSync(path.dirname(claimDir), { recursive: true });
-    fs.mkdirSync(claimDir, { recursive: false });
-    writeDesignClaim(claimFile, journal);
-    return;
-  } catch (error) {
-    if (error.code !== "EEXIST") throw error;
-  }
-  let claim = null;
-  try { claim = readJson(claimFile); } catch { /* malformed claims are stale crash artifacts */ }
-  if (claim?.run_id === journal.run_id) return;
-  if (!claim?.run_id || !designRunIsActive(claim.run_id)) {
-    writeDesignClaim(claimFile, journal);
-    journal.reconciliation_events.push({ at: new Date().toISOString(), node_id: null, event: "reclaimed-inactive-design-claim", prior_run_id: claim?.run_id ?? null });
-    return;
-  }
-  output({
-    ok: false,
-    error_class: "active-design-run-collision",
-    run_id: journal.run_id,
-    active_run_id: claim.run_id,
-    design_sha256: journal.design_sha256,
-    message: "this repository already has an active feature-orchestrator run for the same canonical design; resume that run id or reconcile it before choosing another run id"
-  });
-  process.exit(1);
-}
-
-function designClaimLock(key) {
-  const lockDir = path.join(stateRoot(), "design-claims", `${key}.lock`);
-  const ownerFile = path.join(lockDir, "owner.json");
-  const deadline = Date.now() + 30000;
-  for (;;) {
-    try {
-      fs.mkdirSync(path.dirname(lockDir), { recursive: true });
-      fs.mkdirSync(lockDir, { recursive: false });
-      fs.writeFileSync(ownerFile, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }), "utf8");
-      break;
-    } catch (error) {
-      if (error.code !== "EEXIST") throw error;
-      try {
-        const ageMs = Date.now() - fs.statSync(ownerFile).mtimeMs;
-        if (ageMs > 5000) {
-          try { fs.unlinkSync(ownerFile); } catch { /* contested or already removed */ }
-          try { fs.rmdirSync(lockDir); } catch { /* contested or already removed */ }
-        }
-      } catch { /* owner file may not yet exist in a fresh mkdir race */ }
-      if (Date.now() >= deadline) throw new Error("timed out waiting for the per-design claim lock");
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
-    }
-  }
-  return () => {
-    try { fs.unlinkSync(ownerFile); } catch { /* lock already contested */ }
-    try { fs.rmdirSync(lockDir); } catch { /* lock already contested */ }
+function designClaimPaths(key) {
+  const dir = path.join(stateRoot(), "design-claims");
+  return {
+    dir,
+    lockFile: path.join(dir, `${key}.flock`),
+    claimFile: path.join(dir, key, "claim.json")
   };
 }
 
-function claimActiveDesign(journal) {
-  const key = sha256(`${repositoryKey()}
-${journal.design_sha256}`);
-  const release = designClaimLock(key);
-  try {
-    claimActiveDesignUnlocked(journal);
-  } finally {
-    release();
+function writeDesignClaim(claimFile, journal) {
+  writeJson(claimFile, { schema_version: 1, run_id: journal.run_id, design_sha256: journal.design_sha256, repository: repositoryKey(), claimed_at: new Date().toISOString(), released: false });
+}
+
+function claimActiveDesignUnlocked(journal) {
+  const key = designClaimKey(journal);
+  const { claimFile } = designClaimPaths(key);
+  const claim = readJsonOrNull(claimFile);
+  if (claim?.run_id === journal.run_id && claim?.released !== true) return { reclaimed: false, prior_run_id: null };
+  if (!claim || claim.released === true || !claim.run_id || !designRunIsActive(claim.run_id)) {
+    writeDesignClaim(claimFile, journal);
+    return { reclaimed: Boolean(claim?.run_id && claim.released !== true), prior_run_id: claim?.run_id ?? null };
   }
+  return {
+    collision: true,
+    run_id: journal.run_id,
+    active_run_id: claim.run_id,
+    design_sha256: journal.design_sha256
+  };
+}
+
+function controllerPath() {
+  return fileURLToPath(import.meta.url);
+}
+
+function runDesignClaimCriticalSection(key, verb, runId, extraArgs = []) {
+  const { dir, lockFile } = designClaimPaths(key);
+  fs.mkdirSync(dir, { recursive: true });
+  const result = spawnSync("bash", ["-c", 'exec 4<>"$1" || exit 65; flock -x 4 || exit 66; shift; exec "$@"', "feature-orchestrator-design-flock", lockFile, process.execPath, controllerPath(), verb, "--run", runId, ...extraArgs], { encoding: "utf8", timeout: 10000 });
+  if (result.error || result.status === null || result.status === 65 || result.status === 66) {
+    throw new Error("flock is required for feature-orchestrator design mutual exclusion");
+  }
+  let payload = null;
+  try { payload = JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1)); } catch { /* classified below */ }
+  if (!payload) throw new Error(`design-claim critical section returned malformed output: ${(result.stderr || result.stdout).trim()}`);
+  return { status: result.status, payload };
+}
+
+function claimActiveDesign(journal) {
+  const key = designClaimKey(journal);
+  const { status, payload } = runDesignClaimCriticalSection(key, "claim-design-internal", journal.run_id);
+  if (status !== 0 || payload.error_class === "active-design-run-collision") {
+    output({
+      ok: false,
+      error_class: "active-design-run-collision",
+      run_id: journal.run_id,
+      active_run_id: payload.active_run_id,
+      design_sha256: journal.design_sha256,
+      message: "this repository already has an active feature-orchestrator run for the same canonical design; resume that run id or explicitly release/reconcile it before choosing another run id"
+    });
+    process.exit(1);
+  }
+  if (!payload.ok) throw new Error(payload.message || "design claim critical section failed");
+  if (payload.reclaimed) journal.reconciliation_events.push({ at: new Date().toISOString(), node_id: null, event: "reclaimed-inactive-design-claim", prior_run_id: payload.prior_run_id ?? null });
+}
+
+function commandClaimDesignInternal(args) {
+  if (!args.run) throw new Error("claim-design-internal requires --run");
+  const journal = loadJournal(args.run);
+  const result = claimActiveDesignUnlocked(journal);
+  if (result.collision) {
+    output({ ok: false, error_class: "active-design-run-collision", run_id: result.run_id, active_run_id: result.active_run_id, design_sha256: result.design_sha256 });
+    process.exit(1);
+  }
+  output({ ok: true, kind: "claim-design-internal", reclaimed: result.reclaimed, prior_run_id: result.prior_run_id, run_id: journal.run_id });
+}
+
+function commandReleaseDesignClaimInternal(args) {
+  if (!args.run) throw new Error("release-design-claim-internal requires --run");
+  const journal = loadJournal(args.run);
+  const key = designClaimKey(journal);
+  const { claimFile } = designClaimPaths(key);
+  const claim = readJsonOrNull(claimFile);
+  if (claim?.run_id !== journal.run_id) {
+    output({ ok: false, error_class: "design-claim-mismatch", run_id: journal.run_id, claim_run_id: claim?.run_id ?? null });
+    process.exit(1);
+  }
+  claim.released = true;
+  claim.released_at = new Date().toISOString();
+  writeJson(claimFile, claim);
+  output({ ok: true, kind: "release-design-claim-internal", run_id: journal.run_id });
+}
+
+function commandReleaseDesignClaim(args) {
+  if (!args.run || !args.yes) throw new Error("release-design-claim requires --run and explicit --yes after reconciling the prior run");
+  return withRunLock(args.run, () => {
+    const journal = loadJournal(args.run);
+    const nodes = Object.values(journal.nodes ?? {});
+    const allTerminal = nodes.every((node) => TERMINAL_CLOSE_STATES.has(node.state));
+    const hasExecutionEvidence = nodes.some((node) => node.attempts > 0 || node.dispatch_id || node.dispatch_ack || node.pr || node.pr_number || node.worktree || node.terminal_receipt || node.postmerge_artifact);
+    if (!allTerminal && hasExecutionEvidence) {
+      output({ ok: false, error_class: "design-release-refused", run_id: args.run, message: "refusing to release a design claim with nonterminal execution evidence; reconcile or terminalize the existing run first" });
+      process.exit(1);
+    }
+    const key = designClaimKey(journal);
+    const { status, payload } = runDesignClaimCriticalSection(key, "release-design-claim-internal", args.run);
+    if (status !== 0 || !payload.ok) {
+      output({ ok: false, error_class: payload.error_class ?? "design-release-failed", run_id: args.run, message: payload.message ?? "design release critical section failed" });
+      process.exit(1);
+    }
+    journal.reconciliation_events.push({ at: nowIso(args), node_id: null, event: "operator-design-claim-release" });
+    writeJson(journalPath(args.run), journal);
+    output({ ok: true, kind: "release-design-claim", schema_version: 1, run_id: args.run });
+  });
 }
 
 function collectLiveState(graph, journal) {
@@ -767,11 +819,13 @@ function collectLiveState(graph, journal) {
     } else live.errors.push(`pr-list:${branch}:${(prSearch.stderr || prSearch.stdout).trim()}`);
   }
   live.branches = [];
-  for (const graphNode of graph.nodes) {
-    const branch = branchName(journal.run_id, graphNode.id);
-    const remote = spawnSync("git", ["ls-remote", "--heads", "origin", branch], { encoding: "utf8", timeout: 10000 });
-    if (remote.status === 0 && remote.stdout.trim()) live.branches.push({ name: branch, remote: true });
-    else if (remote.status !== 0) live.errors.push(`branch-probe:${branch}:${(remote.stderr || remote.stdout).trim()}`);
+  const branchNames = graph.nodes.map((graphNode) => branchName(journal.run_id, graphNode.id));
+  if (branchNames.length) {
+    const remote = spawnSync("git", ["ls-remote", "--heads", "origin", ...branchNames], { encoding: "utf8", timeout: 10000 });
+    if (remote.status === 0) {
+      const found = new Set(remote.stdout.split(/\r?\n/).map((line) => line.match(/refs\/heads\/(.+)$/)?.[1]).filter(Boolean));
+      for (const branch of branchNames) if (found.has(branch)) live.branches.push({ name: branch, remote: true });
+    } else live.errors.push(`branch-probe-batch:${(remote.stderr || remote.stdout).trim()}`);
   }
   const worktrees = spawnSync("git", ["worktree", "list", "--porcelain"], { encoding: "utf8", timeout: 10000 });
   if (worktrees.status === 0) {
@@ -822,6 +876,19 @@ function queryExternalPr(prNumber) {
   }
 }
 
+function queryCommitChecks(mergeSha) {
+  if (!/^[a-f0-9]{40}$/.test(String(mergeSha ?? ""))) return { ok: false, error: "missing-merge-sha-for-check-query", checks: [] };
+  const result = spawnSync(ghBin(), ["api", `repos/:owner/:repo/commits/${mergeSha}/check-runs`, "--jq", ".check_runs"], { encoding: "utf8", timeout: 10000 });
+  if (result.status !== 0) return { ok: false, error: (result.stderr || result.stdout || "gh api check-runs failed").trim(), checks: [] };
+  try {
+    const checks = JSON.parse(result.stdout);
+    if (!Array.isArray(checks)) return { ok: false, error: "check-runs-json-not-array", checks: [] };
+    return { ok: true, checks, error: null };
+  } catch {
+    return { ok: false, error: "check-runs-json", checks: [] };
+  }
+}
+
 function verifyExternalPrEvidence(node, receipt, postmerge, args, journal, prefetchedQuery = null) {
   const prNumber = normalizePrNumber(args.pr ?? receipt?.pr ?? postmerge?.pr ?? node.pr_number ?? node.pr);
   if (!prNumber) return { transportOk: true, prMerged: false, prNumber: null, mergeSha: undefined, changedPaths: undefined, problems: ["missing-pr-number"] };
@@ -843,6 +910,15 @@ function verifyExternalPrEvidence(node, receipt, postmerge, args, journal, prefe
   if (Array.isArray(pr.files) && pr.files.length === 0) problems.push("empty-pr-file-list");
   if (!merged) problems.push("pr-not-merged");
   if (!/^[a-f0-9]{40}$/.test(String(mergeSha ?? ""))) problems.push("missing-merge-commit");
+  if (merged && /^[a-f0-9]{40}$/.test(String(mergeSha ?? ""))) {
+    const checkQuery = queryCommitChecks(mergeSha);
+    if (!checkQuery.ok) problems.push("ci-check-runs-transport-failure");
+    else {
+      if (checkQuery.checks.length === 0) problems.push("ci-check-runs-missing");
+      const failing = checkQuery.checks.filter((check) => check.status !== "completed" || !["success", "neutral", "skipped"].includes(check.conclusion));
+      if (failing.length) problems.push("ci-check-runs-not-passing");
+    }
+  }
   const issueNumber = normalizeIssueNumber(node.issue);
   if (issueNumber) {
     const closing = Array.isArray(pr.closingIssuesReferences) ? pr.closingIssuesReferences : [];
@@ -908,18 +984,24 @@ function shellQuote(value) {
 }
 
 function nextActionSpec(kind, journal, node) {
-  const runArgv = ["run", "--graph", journal.graph_path, "--run", journal.run_id];
-  if (kind === "dispatch") return { kind: "run-controller", argv: runArgv };
-  if (kind === "operator-resume") return { kind: "run-controller", argv: [...runArgv, "--resume"] };
-  if (kind === "wait") return { kind: "wait", reason: "accepted child is inside its heartbeat/deadline window" };
+  const controller = fileURLToPath(import.meta.url);
+  const runArgv = [controller, "run", "--graph", journal.graph_path, "--run", journal.run_id];
+  if (kind === "dispatch") return { kind: "run-controller", executable: process.execPath, argv: [...runArgv, "--write-issues"] };
+  if (kind === "operator-resume") return { kind: "run-controller", executable: process.execPath, argv: [...runArgv, "--resume"] };
+  if (kind === "wait") return { kind: "wait", reason: "accepted child is inside its heartbeat/deadline window", session: node.dispatch_ack?.session ?? null, deadline_at: node.deadline_at };
   if (kind === "none") return { kind: "none" };
+  if (kind === "probe") return { kind: "probe-child", reason: "heartbeat is stale; inspect adapter/session liveness before reconciliation", session: node.dispatch_ack?.session ?? null, dispatch_id: node.dispatch_id, heartbeat_at: node.heartbeat_at, deadline_at: node.deadline_at };
+  if (kind === "resume-child") return { kind: "resume-child-session", reason: "budget-capped child resumes from its own session artifact; parent never silently redispatches", session: node.dispatch_ack?.session ?? null, dispatch_id: node.dispatch_id, branch: node.branch };
   return {
     kind: "operator-hold",
     reason: "automatic advancement is unsafe; inspect the named child artifacts/session before reconciliation",
     run_id: journal.run_id,
     node_id: node.id,
     dispatch_id: node.dispatch_id,
+    session: node.dispatch_ack?.session ?? null,
     envelope_path: node.dispatch_envelope_path,
+    controller,
+    reconcile_argv: [controller, "run", "--graph", journal.graph_path, "--run", journal.run_id],
     receipt_paths: { receipt: node.terminal_receipt, postmerge: node.postmerge_artifact }
   };
 }
@@ -1033,7 +1115,14 @@ function runPreviewLike(args, includeWrites = true) {
 }
 
 function ghBin() {
-  return process.env.FEATURE_ORCHESTRATOR_GH_BIN ?? "gh";
+  const override = process.env.FEATURE_ORCHESTRATOR_GH_BIN;
+  if (override) {
+    if (!process.env.FEATURE_ORCHESTRATOR_STATE_ROOT) {
+      throw new Error("FEATURE_ORCHESTRATOR_GH_BIN is a fixture-only override and requires an isolated FEATURE_ORCHESTRATOR_STATE_ROOT");
+    }
+    return override;
+  }
+  return "gh";
 }
 
 function createGithubIssue(preview) {
@@ -1193,18 +1282,6 @@ function commandRun(args) {
   if (args.offline_mock && args.write_issues) throw new Error("--offline-mock cannot be combined with --write-issues");
   if (args.reconcile_fixture && !args.offline_mock && !process.env.FEATURE_ORCHESTRATOR_STATE_ROOT) throw new Error("--reconcile-fixture requires explicit --offline-mock fixture validation or an isolated FEATURE_ORCHESTRATOR_STATE_ROOT");
   const graph = readGraph(args);
-  let prefetchedLive = null;
-  const prefetchPath = path.join(runDir(args.run), "prefetched-live.json");
-  if (!args.offline_mock && !args.reconcile_fixture && fs.existsSync(journalPath(args.run))) {
-    if (process.env.FEATURE_ORCHESTRATOR_FLOCK_TOKEN && fs.existsSync(prefetchPath)) {
-      prefetchedLive = readJsonOrNull(prefetchPath);
-    } else {
-      const preflightJournal = loadJournal(args.run);
-      claimActiveDesign(preflightJournal);
-      prefetchedLive = collectLiveState(graph, preflightJournal);
-      writeJson(prefetchPath, prefetchedLive);
-    }
-  }
   return withRunLock(args.run, () => {
     const { approval, previews } = ensureApproval(graph, args);
     const journal = loadJournal(args.run);
@@ -1218,7 +1295,7 @@ function commandRun(args) {
     if (!args.offline_mock) claimActiveDesign(journal);
     const at = nowIso(args);
     let live = readReconcileFixture(args);
-    if (!live && !args.offline_mock) live = prefetchedLive;
+    if (!live && !args.offline_mock) live = collectLiveState(graph, journal);
     if (live?.errors?.length) {
       writeJson(journalPath(args.run), journal);
       output({ ok: false, error_class: "reconciliation-transport-failure", errors: live.errors, run_id: args.run });
@@ -1324,8 +1401,9 @@ function commandStatus(args) {
   return withRunLock(args.run, () => {
     const journal = loadJournal(args.run);
     const graph = graphForJournal(journal);
+    const before = JSON.stringify(journal);
     updateStalls(graph, journal, nowIso(args));
-    writeJson(journalPath(args.run), journal);
+    if (JSON.stringify(journal) !== before) writeJson(journalPath(args.run), journal);
     const nodes = statusNodes(graph, journal);
     if (args.json) output({ ok: true, kind: "status", schema_version: 1, run_id: args.run, graph_hash: journal.graph_hash, nodes, ledger: journal.ledger, stop_requested: journal.stop_requested });
     else process.stdout.write(`${statusTree(graph, journal)}\n`);
@@ -1340,6 +1418,77 @@ function commandStop(args) {
     writeJson(journalPath(args.run), journal);
     const active = Object.values(journal.nodes).filter((node) => ["active", "stalled", "unaccounted", "paused-budget-capped"].includes(node.state)).map((node) => ({ id: node.id, state: node.state, branch: node.branch, issue: node.issue, pr: node.pr }));
     output({ ok: true, kind: "stop-scheduling", schema_version: 1, run_id: args.run, active_children: active, cancellation_claimed: false, cancellation_disclosure: "No child cancellation was performed. Active children are disclosed and must finish or be reconciled before their slots are released." });
+  });
+}
+
+function validateSessionId(value) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/.test(String(value ?? ""))) throw new Error("session id is malformed");
+}
+
+function dispatchOfferMatches(node, args) {
+  return node.state === "offered"
+    && node.dispatch_id === args.dispatch_id
+    && node.dispatch_envelope_sha256 === args.envelope_sha256;
+}
+
+function commandBeginDispatchExecution(args) {
+  if (!args.run || !args.node || !args.dispatch_id || !args.session || !args.envelope_sha256 || !args.adapter_pid) {
+    throw new Error("begin-dispatch-execution requires --run, --node, --dispatch-id, --session, --envelope-sha256, and --adapter-pid");
+  }
+  validateSessionId(args.session);
+  return withRunLock(args.run, () => {
+    const journal = loadJournal(args.run);
+    const node = journal.nodes[args.node];
+    if (!node) throw new Error(`unknown node ${args.node}`);
+    const envelopePath = node.dispatch_envelope_path;
+    const fileHash = envelopePath && fs.existsSync(envelopePath) ? sha256(fs.readFileSync(envelopePath, "utf8")) : null;
+    if (!dispatchOfferMatches(node, args) || fileHash !== node.dispatch_envelope_sha256) {
+      output({ ok: false, error_class: "dispatch-execution-lease-refused", run_id: args.run, node_id: args.node, state: node.state, dispatch_id: node.dispatch_id, envelope_sha256: node.dispatch_envelope_sha256, file_sha256: fileHash });
+      process.exit(1);
+    }
+    if (node.dispatch_execution && node.dispatch_execution.session !== args.session) {
+      output({ ok: false, error_class: "dispatch-execution-lease-conflict", run_id: args.run, node_id: args.node, dispatch_id: args.dispatch_id, active_session: node.dispatch_execution.session });
+      process.exit(1);
+    }
+    const at = nowIso(args);
+    if (!node.dispatch_execution) {
+      node.dispatch_execution = {
+        session: args.session,
+        adapter_pid: positiveInt(args.adapter_pid, 0),
+        dispatch_id: args.dispatch_id,
+        envelope_sha256: args.envelope_sha256,
+        lease_started_at: at,
+        state: "starting",
+        failure: null
+      };
+      journal.reconciliation_events.push({ at, node_id: node.id, event: "dispatch-execution-lease-acquired", dispatch_id: args.dispatch_id, session: args.session });
+      writeJson(journalPath(args.run), journal);
+    }
+    output({ ok: true, kind: "begin-dispatch-execution", schema_version: 1, run_id: args.run, node_id: args.node, dispatch_id: args.dispatch_id, session: args.session, lease: node.dispatch_execution });
+  });
+}
+
+function commandRecordDispatchExecutionFailure(args) {
+  if (!args.run || !args.node || !args.dispatch_id || !args.session || args.termination_verified === undefined) {
+    throw new Error("record-dispatch-execution-failure requires --run, --node, --dispatch-id, --session, and --termination-verified");
+  }
+  validateSessionId(args.session);
+  const verified = String(args.termination_verified) === "true";
+  return withRunLock(args.run, () => {
+    const journal = loadJournal(args.run);
+    const node = journal.nodes[args.node];
+    if (!node) throw new Error(`unknown node ${args.node}`);
+    const lease = node.dispatch_execution;
+    if (!lease || lease.dispatch_id !== args.dispatch_id || lease.session !== args.session) {
+      output({ ok: false, error_class: "dispatch-execution-failure-mismatch", run_id: args.run, node_id: args.node, dispatch_id: node.dispatch_id });
+      process.exit(1);
+    }
+    const at = nowIso(args);
+    lease.state = "failed-before-acceptance";
+    lease.failure = { at, termination_verified: verified, detail: String(args.detail ?? "").slice(0, 500) };
+    journal.reconciliation_events.push({ at, node_id: node.id, event: "dispatch-execution-failed-before-acceptance", dispatch_id: args.dispatch_id, session: args.session, termination_verified: verified });
+    writeJson(journalPath(args.run), journal);
+    output({ ok: true, kind: "record-dispatch-execution-failure", schema_version: 1, run_id: args.run, node_id: args.node, dispatch_id: args.dispatch_id, termination_verified: verified });
   });
 }
 
@@ -1360,7 +1509,15 @@ function commandRecordDispatchAck(args) {
       output({ ok: false, error_class: "dispatch-envelope-hash-mismatch", run_id: args.run, node_id: node.id, expected: authoritativeHash, file_sha256: fileHash, actual: args.envelope_sha256 });
       process.exit(1);
     }
+    validateSessionId(args.session);
+    const lease = node.dispatch_execution;
+    if (!lease || lease.dispatch_id !== args.dispatch_id || lease.session !== args.session || lease.envelope_sha256 !== args.envelope_sha256 || lease.state === "failed-before-acceptance") {
+      output({ ok: false, error_class: "dispatch-execution-lease-mismatch", run_id: args.run, node_id: node.id, dispatch_id: args.dispatch_id });
+      process.exit(1);
+    }
     const at = nowIso(args);
+    lease.state = "accepted";
+    lease.accepted_at = at;
     setNodeState(journal, node, "active", at, "harness-dispatch-accepted");
     node.dispatch_ack = { at, session: args.session, dispatch_id: args.dispatch_id, envelope_sha256: args.envelope_sha256 };
     node.started_at = at;
@@ -1384,6 +1541,12 @@ function commandResetDispatch(args) {
       output({ ok: false, error_class: "dispatch-reset-refused", run_id: args.run, node_id: args.node, state: node.state });
       process.exit(1);
     }
+    const lease = node.dispatch_execution;
+    const terminationProven = Boolean(lease?.failure?.termination_verified) || args.confirm_child_terminated === true;
+    if (lease && lease.state !== "accepted" && !terminationProven) {
+      output({ ok: false, error_class: "dispatch-reset-refused-unverified-child-termination", run_id: args.run, node_id: args.node, state: node.state, lease_state: lease.state, message: "reset requires adapter-recorded verified process termination or explicit operator --confirm-child-terminated after independent inspection" });
+      process.exit(1);
+    }
     if (node.dispatch_ack || node.pr || node.pr_number || node.worktree || node.terminal_receipt || node.postmerge_artifact) {
       output({ ok: false, error_class: "dispatch-reset-refused-side-effects", run_id: args.run, node_id: args.node, state: node.state, message: "reset is limited to offers never accepted by the harness with no journaled child artifacts; accepted or externally visible children require reconciliation or a fresh operator approval" });
       process.exit(1);
@@ -1395,6 +1558,7 @@ function commandResetDispatch(args) {
     node.dispatch_ack = null;
     node.dispatch_envelope_path = null;
     node.dispatch_envelope_sha256 = null;
+    node.dispatch_execution = null;
     node.foreign_collision = false;
     node.started_at = null;
     node.heartbeat_at = null;
@@ -1430,11 +1594,16 @@ function commandQuarantineNode(args) {
 }
 
 function commandHeartbeat(args) {
-  if (!args.run || !args.node) throw new Error("record-heartbeat requires --run and --node");
+  if (!args.run || !args.node || !args.dispatch_id || !args.session) throw new Error("record-heartbeat requires --run, --node, --dispatch-id, and --session");
+  validateSessionId(args.session);
   return withRunLock(args.run, () => {
     const journal = loadJournal(args.run);
     const node = journal.nodes[args.node];
     if (!node) throw new Error(`unknown node ${args.node}`);
+    if (!node.dispatch_ack || node.dispatch_ack.dispatch_id !== args.dispatch_id || node.dispatch_ack.session !== args.session) {
+      output({ ok: false, error_class: "heartbeat-correlation-mismatch", run_id: args.run, node_id: args.node });
+      process.exit(1);
+    }
     const at = args.at ? new Date(args.at).toISOString() : new Date().toISOString();
     node.heartbeat_at = at;
     if (node.state === "stalled") {
@@ -1450,23 +1619,6 @@ function commandHeartbeat(args) {
 function commandRecordReceipt(args) {
   if (!args.run || !args.node || !args.receipt) throw new Error("record-receipt requires --run, --node, and --receipt");
   if (args.pr_merged !== undefined) throw new Error("--pr-merged is not authoritative evidence and is no longer accepted; merge state is verified through GitHub");
-  let prefetchedQuery = null;
-  try {
-    const preJournal = loadJournal(args.run);
-    const preNode = preJournal.nodes[args.node];
-    const preReceipt = fs.existsSync(args.receipt) ? readJsonOrNull(args.receipt) : null;
-    const prePostmerge = args.postmerge_artifact && fs.existsSync(args.postmerge_artifact) ? readJsonOrNull(args.postmerge_artifact) : null;
-    const prNumber = normalizePrNumber(args.pr ?? preReceipt?.pr ?? prePostmerge?.pr ?? preNode?.pr_number ?? preNode?.pr);
-    if (prNumber) {
-      const queryCachePath = path.join(runDir(args.run), `prefetched-pr-${prNumber}.json`);
-      if (process.env.FEATURE_ORCHESTRATOR_FLOCK_TOKEN && fs.existsSync(queryCachePath)) {
-        prefetchedQuery = readJsonOrNull(queryCachePath);
-      } else {
-        prefetchedQuery = queryExternalPr(prNumber);
-        writeJson(queryCachePath, prefetchedQuery);
-      }
-    }
-  } catch { /* the locked authoritative path below revalidates and classifies malformed state */ }
   return withRunLock(args.run, () => {
     const journal = loadJournal(args.run);
     const node = journal.nodes[args.node];
@@ -1477,7 +1629,7 @@ function commandRecordReceipt(args) {
     }
     const receipt = fs.existsSync(args.receipt) ? readJsonOrNull(args.receipt) : null;
     const postmerge = args.postmerge_artifact && fs.existsSync(args.postmerge_artifact) ? readJsonOrNull(args.postmerge_artifact) : null;
-    const external = verifyExternalPrEvidence(node, receipt, postmerge, args, journal, prefetchedQuery);
+    const external = verifyExternalPrEvidence(node, receipt, postmerge, args, journal);
     const evidenceSecretFindings = [];
     const dispatchCorrelationMismatch = Boolean(node.dispatch_ack && receipt?.dispatch_id !== node.dispatch_id);
     scanSecret(receipt, "receipt", evidenceSecretFindings);
@@ -1525,7 +1677,8 @@ function commandRecordReceipt(args) {
       && receipt.run_id === args.run
       && receipt.node_id === args.node
       && receipt.branch === node.branch
-      && (!node.dispatch_id || receipt.dispatch_id === node.dispatch_id)
+      && typeof node.dispatch_id === "string"
+      && receipt.dispatch_id === node.dispatch_id
       && (expectedPr === undefined || receipt.pr === expectedPr);
     if (evidence.ok) {
       setNodeState(journal, node, "complete", new Date().toISOString(), "terminal-evidence-success");
@@ -1678,9 +1831,14 @@ function main() {
     if (verb === "status") return commandStatus(args);
     if (verb === "stop-scheduling") return commandStop(args);
     if (verb === "record-receipt") return commandRecordReceipt(args);
+    if (verb === "begin-dispatch-execution") return commandBeginDispatchExecution(args);
+    if (verb === "record-dispatch-execution-failure") return commandRecordDispatchExecutionFailure(args);
     if (verb === "record-dispatch-ack") return commandRecordDispatchAck(args);
     if (verb === "reset-dispatch") return commandResetDispatch(args);
     if (verb === "quarantine-node") return commandQuarantineNode(args);
+    if (verb === "release-design-claim") return commandReleaseDesignClaim(args);
+    if (verb === "claim-design-internal") return commandClaimDesignInternal(args);
+    if (verb === "release-design-claim-internal") return commandReleaseDesignClaimInternal(args);
     if (verb === "record-heartbeat") return commandHeartbeat(args);
     if (verb === "final-report") return commandFinalReport(args);
     if (verb === "cleanup-issues") return commandCleanupIssues(args);

@@ -96,25 +96,31 @@ make_synced_branch() {
 write_orchestrated_authority() {
   local work="$1" branch="$2" hints_json="$3"
   local state="$work/.git/soleur-session-state/feature-orchestrator/run-test"
-  mkdir -p "$state"
-  cat > "$state/approved-graph.json" <<JSON
-{"schema_version":1,"nodes":[{"id":"x","file_hints":$hints_json,"exclusions":[]}]}
+  local graph_hash envelope_hash
+  envelope_hash="abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+  mkdir -p "$state" "$work/.soleur"
+  cat > "$state/candidate-graph.json" <<JSON
+{"schema_version":1,"origin":{"design_path":"test/design.md","design_sha256":"175d5be0fedfc5eda4816b64eafc4607265eef1daae98755e5f4364f55a8ce2f","parent_issue":null},"nodes":[{"id":"x","title":"x","scope":"x","exclusions":[],"depends_on":[],"file_hints":$hints_json,"acceptance":["x"],"shared_resources":[]}]}
 JSON
+  node "$REPO_ROOT/plugins/soleur/skills/feature-orchestrator/scripts/feature-orchestrator.mjs" canonicalize --graph "$state/candidate-graph.json" --out "$state/approved-graph.json" >/dev/null
+  graph_hash=$(sha256sum "$state/approved-graph.json" | awk '{print $1}')
   cat > "$state/journal.json" <<JSON
-{"schema_version":1,"run_id":"run-test","graph_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","graph_path":"$state/approved-graph.json","nodes":{"x":{"branch":"$branch"}}}
+{"schema_version":1,"run_id":"run-test","graph_hash":"$graph_hash","graph_path":"$state/approved-graph.json","nodes":{"x":{"id":"x","state":"active","branch":"$branch","dispatch_id":"fixture-dispatch","dispatch_envelope_sha256":"$envelope_hash"}},"ledger":{"active_slots_reserved":1,"approved_dispatch_count":1},"reconciliation_events":[],"terminal_receipts":[]}
+JSON
+  cat > "$work/.soleur/orchestrated-child.json" <<JSON
+{"schema_version":1,"orchestrator_run_id":"run-test","orchestrator_node_id":"x","orchestrator_dispatch_id":"fixture-dispatch","orchestrator_envelope_sha256":"$envelope_hash","orchestrator_graph_hash":"$graph_hash","orchestrator_branch":"$branch","orchestrator_file_hints":$hints_json,"orchestrator_exclusions":[]}
 JSON
 }
 
-
 write_mock_gh_pr_view() {
-  local tmp="$1" branch="$2"
+  local tmp="$1" branch="$2" base="${3:-main}"
   local head
   head=$(git -C "$tmp/work" rev-parse HEAD)
   mkdir -p "$tmp/bin"
   cat > "$tmp/bin/gh" <<SH
 #!/usr/bin/env bash
 if [[ "\$1" == "pr" && "\$2" == "view" ]]; then
-  printf '%s\n' '{"headRefName":"$branch","headRefOid":"$head","baseRefName":"main"}'
+  printf '%s\n' '{"headRefName":"$branch","headRefOid":"$head","baseRefName":"$base"}'
   exit 0
 fi
 exit 1
@@ -181,6 +187,35 @@ run_hook() {
 }
 
 # --- T1: unpushed commits → DENY -----------------------------------------
+# --- T18: deterministic orchestrated branch without metadata → DENY -------
+t18_orchestrated_missing_metadata_deny() {
+  local tmp; tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-missing-metadata")
+  assert_fixture_dir "$work"
+  write_mock_gh_pr_view "$tmp" "feat-orc-missing-metadata"
+  local payload out exit_code=0
+  payload=$(make_payload "$work" "gh pr merge 135 --squash --auto")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T18 orchestrated branch missing metadata" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
+# --- T19: orchestrated PR with non-main base → DENY ------------------------
+t19_orchestrated_wrong_base_deny() {
+  local tmp; tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-wrong-base")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orc-wrong-base" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orc-wrong-base" "release"
+  local payload out exit_code=0
+  payload=$(make_payload "$work" "gh pr merge 136 --squash --auto")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T19 orchestrated non-main base" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
 t1_unpushed_commits_deny() {
   local tmp; tmp=$(mktemp -d -p "$SUITE_TMP")
   read -r work origin incidents < <(make_synced_branch "$tmp" "feat-unpushed")
@@ -615,6 +650,8 @@ t14_stdout_json_clean
 t15_commit_body_fp_pass
 t16_orchestrated_scope_deny
 t17_orchestrated_scope_pass
+t18_orchestrated_missing_metadata_deny
+t19_orchestrated_wrong_base_deny
 
 echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"

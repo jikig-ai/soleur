@@ -31,6 +31,9 @@ if [[ "$1" == "pr" && "$2" == "view" ]]; then
     23) branch="feat-orc-run-t23-a"; path="plugins/soleur/skills/unrelated/SKILL.md" ;;
     26) branch="feat-orc-run-t26-x"; path="x/mock.txt"; state="OPEN"; merged="" ; merge="" ;;
     29) branch="feat-orc-run-t29-a"; path="plugins/soleur/skills/alpha/SKILL.md" ;;
+    31) branch="feat-orc-run-t32-a"; path="" ;;
+    34) branch="feat-orc-run-t34-a"; path="plugins/soleur/skills/alpha/SKILL.md" ;;
+    37) branch="feat-orc-run-t37-a"; path="plugins/soleur/skills/alpha/SKILL.md" ;;
     101) branch="feat-orc-run-t8-x"; path="x/mock.txt" ;;
     102) branch="feat-orc-run-t8-y"; path="y/mock.txt" ;;
   esac
@@ -59,6 +62,11 @@ if [[ "$1" == "pr" && "$2" == "view" ]]; then
   body="feature-orchestrator run: ${run_id}\\nnode: ${node_id}\\ngraph sha256: ${graph_hash}"
   printf '{"number":%s,"url":"https://github.com/example/repo/pull/%s","state":"%s","mergedAt":%s,"mergeCommit":%s,"headRefName":"%s","baseRefName":"main","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","body":"%s","changedFiles":%s,"closingIssuesReferences":[],"isCrossRepository":false,"files":%s}
 ' "$num" "$num" "$state" "$merged_json" "$merge_json" "$branch" "$body" "$count" "$files"
+  exit 0
+fi
+if [[ "$1" == "api" ]]; then
+  printf '%s
+' '[{"name":"ci","status":"completed","conclusion":"success"}]'
   exit 0
 fi
 if [[ "$1" == "issue" && "$2" == "list" ]]; then printf '[]
@@ -103,6 +111,8 @@ for envelope in payload.get('dispatch_envelopes',[]):
 PYACK
   while IFS=$'	' read -r node_id dispatch_id envelope_sha256; do
     [[ -n "$node_id" ]] || continue
+    run_cli "$SUITE_TMP/begin-$tag-$node_id.out" "$SUITE_TMP/begin-$tag-$node_id.rc" begin-dispatch-execution --run "$run_id" --node "$node_id" --dispatch-id "$dispatch_id" --envelope-sha256 "$envelope_sha256" --session "test-session-$tag-$node_id" --adapter-pid 999999
+    assert_eq "0" "$(cat "$SUITE_TMP/begin-$tag-$node_id.rc")" "dispatch execution lease for $run_id/$node_id is acquired"
     run_cli "$SUITE_TMP/ack-$tag-$node_id.out" "$SUITE_TMP/ack-$tag-$node_id.rc" record-dispatch-ack --run "$run_id" --node "$node_id" --dispatch-id "$dispatch_id" --envelope-sha256 "$envelope_sha256" --session "test-session-$tag-$node_id"
     assert_eq "0" "$(cat "$SUITE_TMP/ack-$tag-$node_id.rc")" "dispatch acknowledgment for $run_id/$node_id succeeds"
   done < "$SUITE_TMP/ack-$tag.tsv"
@@ -164,8 +174,8 @@ echo "=== T5: concurrent first-dispatch invocations serialize and do not duplica
 run_cli "$SUITE_TMP/t5a.out" "$SUITE_TMP/t5a.rc" approve --graph "$FIXTURES/valid.json" --run run-t5 --yes
 assert_eq "0" "$(cat "$SUITE_TMP/t5a.rc")" "run-t5 approval succeeds"
 p1="$SUITE_TMP/p1.out"; p2="$SUITE_TMP/p2.out"
-FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t5 >"$p1" 2>&1 & pid1=$!
-FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t5 >"$p2" 2>&1 & pid2=$!
+( set +e; FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t5 >"$p1" 2>&1; printf '%s' "$?" >"$SUITE_TMP/t5p1.rc" ) & pid1=$!
+( set +e; FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t5 >"$p2" 2>&1; printf '%s' "$?" >"$SUITE_TMP/t5p2.rc" ) & pid2=$!
 wait "$pid1" || true
 wait "$pid2" || true
 count=$(python3 - <<'PYCOUNT' "$p1" "$p2"
@@ -180,11 +190,19 @@ for file in sys.argv[1:]:
 print(count)
 PYCOUNT
 )
-if [[ "$count" -le 1 ]]; then
-  echo "  PASS: concurrent first-dispatch invocations emit node a at most once"
+if [[ "$count" -eq 1 ]]; then
+  echo "  PASS: concurrent first-dispatch invocations emit node a exactly once"
   PASS=$((PASS + 1))
 else
-  echo "  FAIL: concurrent first-dispatch invocations duplicated node a ($count)"
+  echo "  FAIL: concurrent first-dispatch invocations emitted node a $count times (must be exactly one)"
+  FAIL=$((FAIL + 1))
+fi
+rc_sum=$(( $(cat "$SUITE_TMP/t5p1.rc") + $(cat "$SUITE_TMP/t5p2.rc") ))
+if [[ "$rc_sum" -eq 0 || "$rc_sum" -eq 6 ]]; then
+  echo "  PASS: concurrent first-dispatch loser exits cleanly or lock-busy without partial dispatch"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: concurrent first-dispatch exit codes were $(cat "$SUITE_TMP/t5p1.rc")/$(cat "$SUITE_TMP/t5p2.rc")"
   FAIL=$((FAIL + 1))
 fi
 rm -f "$SUITE_TMP/t5-lock-ready"
@@ -387,7 +405,9 @@ PY2
 )
 run_cli "$SUITE_TMP/t10st.out" "$SUITE_TMP/t10st.rc" status --run run-t10 --now "$STALLED_AT" --json
 assert_contains "$(cat "$SUITE_TMP/t10st.out")" '"state":"stalled"' "stale heartbeat marks active child stalled"
-run_cli "$SUITE_TMP/t10h.out" "$SUITE_TMP/t10h.rc" record-heartbeat --run run-t10 --node a --at "$STALLED_AT"
+t10_dispatch_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["a"]["dispatch_id"])' "$STATE/run-t10/journal.json")
+t10_session=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["a"]["dispatch_ack"]["session"])' "$STATE/run-t10/journal.json")
+run_cli "$SUITE_TMP/t10h.out" "$SUITE_TMP/t10h.rc" record-heartbeat --run run-t10 --node a --dispatch-id "$t10_dispatch_id" --session "$t10_session" --at "$STALLED_AT"
 assert_eq "0" "$(cat "$SUITE_TMP/t10h.rc")" "heartbeat recording succeeds"
 DEADLINE_AT=$(python3 - <<'PY2' "$STATE/run-t10/journal.json"
 import json,sys,datetime
@@ -623,7 +643,7 @@ assert_contains "$(cat "$ONESHOT_SKILL")" 'changed_paths' "one-shot requires pos
 assert_contains "$(cat "$ONESHOT_SKILL")" 'orchestrator_postmerge_path' "one-shot names the exact orchestrated-child postmerge metadata key"
 assert_contains "$(cat "$ONESHOT_SKILL")" 'verify-orchestrated-scope.mjs' "one-shot invokes the deterministic pre-merge scope verifier"
 cat > "$SUITE_TMP/orchestrated-child.json" <<'JSON'
-{"schema_version":1,"orchestrator_run_id":"run-test","orchestrator_node_id":"x","orchestrator_graph_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","orchestrator_branch":"feat-test-x","orchestrator_file_hints":["x/"],"orchestrator_exclusions":[]}
+{"schema_version":1,"orchestrator_run_id":"run-test","orchestrator_node_id":"x","orchestrator_dispatch_id":"fixture-dispatch","orchestrator_envelope_sha256":"abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789","orchestrator_graph_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","orchestrator_branch":"feat-test-x","orchestrator_file_hints":["x/"],"orchestrator_exclusions":[]}
 JSON
 printf 'x/mock.txt
 ' > "$SUITE_TMP/scope-pass-paths"
@@ -659,6 +679,9 @@ assert_eq "0" "$?" "dispatch adapter validates exact envelope bytes in print-com
 assert_contains "$(cat "$SUITE_TMP/adapter-plan.out")" '"kind":"dispatch-adapter-plan"' "dispatch adapter emits machine-readable invocation plan"
 assert_contains "$(cat "$SUITE_TMP/adapter-plan.out")" '--orchestrator-envelope-file' "dispatch adapter passes exact envelope metadata by control file"
 assert_contains "$(cat "$SUITE_TMP/adapter-plan.out")" '"control_file"' "dispatch adapter plan names the byte-exact control file"
+assert_contains "$(cat "$SUITE_TMP/adapter-plan.out")" '--verbose' "dispatch adapter uses the stream-json verbose contract"
+assert_contains "$(cat "$SUITE_TMP/adapter-plan.out")" '--orchestrator-envelope-sha256' "dispatch adapter passes the expected envelope hash to the child"
+assert_contains "$(cat "$SUITE_TMP/adapter-plan.out")" '--orchestrator-ingestion-path' "dispatch adapter requires positive one-shot ingestion proof"
 
 
 echo "=== T19b: PATH-stubbed Claude adapter observes session evidence and acks before completion ==="
@@ -673,10 +696,17 @@ mkdir -p "$SUITE_TMP/t19b-bin"
 cat > "$SUITE_TMP/t19b-bin/claude" <<'SH'
 #!/usr/bin/env bash
 session=""
+verbose=0
 while [[ $# -gt 0 ]]; do
-  if [[ "$1" == "--session-id" ]]; then session="$2"; shift 2; else shift; fi
+  if [[ "$1" == "--session-id" ]]; then session="$2"; shift 2;
+  elif [[ "$1" == "--verbose" ]]; then verbose=1; shift;
+  else shift; fi
 done
+[[ "$verbose" == 1 ]] || exit 42
 printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$session"
+if [[ -n "${SOLEUR_ORCHESTRATOR_INGESTION_PATH:-}" ]]; then
+  printf '{"schema_version":1,"kind":"orchestrated-child-ingestion","run_id":"%s","node_id":"%s","dispatch_id":"%s","envelope_sha256":"%s","adapter_session":"%s","started_at":"2026-11-28T00:00:00Z"}\n' "$SOLEUR_ORCHESTRATOR_RUN_ID" "$SOLEUR_ORCHESTRATOR_NODE_ID" "$SOLEUR_ORCHESTRATOR_DISPATCH_ID" "$SOLEUR_ORCHESTRATOR_ENVELOPE_SHA256" "$SOLEUR_ORCHESTRATOR_ADAPTER_SESSION" > "$SOLEUR_ORCHESTRATOR_INGESTION_PATH"
+fi
 sleep 0.2
 SH
 chmod +x "$SUITE_TMP/t19b-bin/claude"
@@ -994,6 +1024,8 @@ retry_envelope_hash=$(python3 -c 'import json,sys; print(json.load(open(sys.argv
 run_cli "$SUITE_TMP/t29badhash.out" "$SUITE_TMP/t29badhash.rc" record-dispatch-ack --run run-t29 --node a --dispatch-id "$retry_dispatch_id" --envelope-sha256 bogus --session test-session-badhash
 assert_eq "1" "$(cat "$SUITE_TMP/t29badhash.rc")" "correct dispatch id with wrong envelope hash fails closed"
 assert_contains "$(cat "$SUITE_TMP/t29badhash.out")" 'dispatch-envelope-hash-mismatch' "wrong envelope hash takes the hash-mismatch path"
+run_cli "$SUITE_TMP/t29begin.out" "$SUITE_TMP/t29begin.rc" begin-dispatch-execution --run run-t29 --node a --dispatch-id "$retry_dispatch_id" --envelope-sha256 "$retry_envelope_hash" --session test-session-t29-retry --adapter-pid 999999
+assert_eq "0" "$(cat "$SUITE_TMP/t29begin.rc")" "valid retry execution lease is acquired"
 run_cli "$SUITE_TMP/t29ack.out" "$SUITE_TMP/t29ack.rc" record-dispatch-ack --run run-t29 --node a --dispatch-id "$retry_dispatch_id" --envelope-sha256 "$retry_envelope_hash" --session test-session-t29-retry
 assert_eq "0" "$(cat "$SUITE_TMP/t29ack.rc")" "valid retry dispatch acknowledgment succeeds"
 assert_contains "$(cat "$STATE/run-t29/journal.json")" '"active_slots_reserved":1' "accepted in-flight dispatch occupies a scheduler slot"
@@ -1035,6 +1067,230 @@ inject_dispatch_id run-t30 a "$SUITE_TMP/receipt-t30-negative.json"
 run_cli "$SUITE_TMP/t30neg.out" "$SUITE_TMP/t30neg.rc" record-receipt --run run-t30 --node a --receipt "$SUITE_TMP/receipt-t30-negative.json"
 assert_eq "0" "$(cat "$SUITE_TMP/t30neg.rc")" "exact negative receipt is recorded"
 assert_contains "$(cat "$SUITE_TMP/t30neg.out")" '"state":"failed-permanent"' "exact negative receipt can terminalize"
+
+echo "=== T31: pre-dispatch negative receipts cannot terminalize through vacuous nonce correlation ==="
+run_cli "$SUITE_TMP/t31a.out" "$SUITE_TMP/t31a.rc" approve --graph "$FIXTURES/valid.json" --run run-t31 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t31a.rc")" "run-t31 approval succeeds"
+cat > "$SUITE_TMP/receipt-t31.json" <<'JSON'
+{"schema_version":1,"run_id":"run-t31","node_id":"a","branch":"feat-orc-run-t31-a","terminal_state":"failed-permanent","finished_at":"2026-11-28T00:00:00Z"}
+JSON
+run_cli "$SUITE_TMP/t31rec.out" "$SUITE_TMP/t31rec.rc" record-receipt --run run-t31 --node a --receipt "$SUITE_TMP/receipt-t31.json"
+assert_eq "0" "$(cat "$SUITE_TMP/t31rec.rc")" "pre-dispatch negative receipt is recorded for reconciliation"
+assert_contains "$(cat "$SUITE_TMP/t31rec.out")" '"state":"unaccounted"' "pre-dispatch negative receipt cannot terminalize"
+if grep -q '"state":"failed-permanent"' "$SUITE_TMP/t31rec.out"; then
+  echo "  FAIL: nonce-less pre-dispatch negative evidence terminalized the node"
+  FAIL=$((FAIL + 1))
+else
+  echo "  PASS: nonce-less pre-dispatch negative evidence remains unaccounted"
+  PASS=$((PASS + 1))
+fi
+
+
+echo "=== T32: zero-file merged PR evidence is malformed rather than a vacuous scope pass ==="
+run_cli "$SUITE_TMP/t32a.out" "$SUITE_TMP/t32a.rc" approve --graph "$FIXTURES/valid.json" --run run-t32 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t32a.rc")" "run-t32 approval succeeds"
+run_cli "$SUITE_TMP/t32r.out" "$SUITE_TMP/t32r.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t32
+assert_eq "0" "$(cat "$SUITE_TMP/t32r.rc")" "run-t32 dispatch succeeds"
+ack_offered run-t32 "$SUITE_TMP/t32r.out" t32
+cat > "$SUITE_TMP/receipt-t32.json" <<'JSON'
+{"schema_version":1,"run_id":"run-t32","node_id":"a","branch":"feat-orc-run-t32-a","pr":31,"merge_sha":"0123456789abcdef0123456789abcdef01234567","terminal_state":"complete","finished_at":"2026-11-28T00:00:00Z"}
+JSON
+cat > "$SUITE_TMP/postmerge-t32.json" <<'JSON'
+{"schema_version":1,"pr":31,"branch":"feat-orc-run-t32-a","merge_commit":"0123456789abcdef0123456789abcdef01234567","status":"pass","ci_on_main":"pass","production_health":"skipped","live_verification":"skipped","verified_at":"2026-11-28T00:00:00Z","blocking_failures":[],"changed_paths":[]}
+JSON
+inject_dispatch_id run-t32 a "$SUITE_TMP/receipt-t32.json"
+run_cli "$SUITE_TMP/t32rec.out" "$SUITE_TMP/t32rec.rc" record-receipt --run run-t32 --node a --receipt "$SUITE_TMP/receipt-t32.json" --postmerge-artifact "$SUITE_TMP/postmerge-t32.json" --pr 31
+assert_eq "0" "$(cat "$SUITE_TMP/t32rec.rc")" "zero-file receipt is recorded for reconciliation"
+assert_contains "$(cat "$SUITE_TMP/t32rec.out")" 'empty-pr-file-list' "zero-file merged PR evidence is explicitly rejected"
+assert_contains "$(cat "$SUITE_TMP/t32rec.out")" '"state":"unaccounted"' "zero-file terminal evidence does not complete"
+
+
+echo "=== T33: wrong-title exact-body child issue collision is foreign, not adoptable ==="
+run_cli "$SUITE_TMP/t33p.out" "$SUITE_TMP/t33p.rc" preview --graph "$SUITE_TMP/independent.json" --run run-t33
+assert_eq "0" "$(cat "$SUITE_TMP/t33p.rc")" "run-t33 preview succeeds"
+python3 - <<'PY33' "$SUITE_TMP/t33p.out" "$SUITE_TMP/reconcile-t33.json"
+import json,sys
+preview=json.loads(open(sys.argv[1]).read().splitlines()[0])
+write=next(item for item in preview['public_writes'] if item['node_id']=='x')
+fixture={"schema_version":1,"issues":[{"number":331,"title":"wrong title","body":write['body'],"url":"https://github.com/example/repo/issues/331","state":"OPEN"}],"pull_requests":[],"branches":[],"worktrees":[]}
+with open(sys.argv[2],'w') as out: json.dump(fixture,out)
+PY33
+run_cli "$SUITE_TMP/t33a.out" "$SUITE_TMP/t33a.rc" approve --graph "$SUITE_TMP/independent.json" --run run-t33 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t33a.rc")" "run-t33 approval succeeds"
+run_cli "$SUITE_TMP/t33r.out" "$SUITE_TMP/t33r.rc" run --offline-mock --graph "$SUITE_TMP/independent.json" --run run-t33 --reconcile-fixture "$SUITE_TMP/reconcile-t33.json"
+assert_eq "0" "$(cat "$SUITE_TMP/t33r.rc")" "run-t33 reconciliation succeeds"
+assert_contains "$(cat "$STATE/run-t33/journal.json")" '"foreign_collision":true' "wrong-title exact-body issue is foreign"
+if python3 - <<'PY33B' "$STATE/run-t33/journal.json"
+import json,sys
+raise SystemExit(0 if json.load(open(sys.argv[1]))['nodes']['x']['issue'] is None else 1)
+PY33B
+then
+  echo "  PASS: wrong-title issue is not adopted"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: wrong-title issue was adopted as the immutable child issue"
+  FAIL=$((FAIL + 1))
+fi
+
+
+echo "=== T34: post-terminal foreign collisions are alarmed without rewriting terminal state ==="
+run_cli "$SUITE_TMP/t34a.out" "$SUITE_TMP/t34a.rc" approve --graph "$FIXTURES/valid.json" --run run-t34 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t34a.rc")" "run-t34 approval succeeds"
+run_cli "$SUITE_TMP/t34r.out" "$SUITE_TMP/t34r.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t34
+assert_eq "0" "$(cat "$SUITE_TMP/t34r.rc")" "run-t34 dispatch succeeds"
+ack_offered run-t34 "$SUITE_TMP/t34r.out" t34
+cat > "$SUITE_TMP/receipt-t34.json" <<'JSON'
+{"schema_version":1,"run_id":"run-t34","node_id":"a","branch":"feat-orc-run-t34-a","pr":34,"merge_sha":"0123456789abcdef0123456789abcdef01234567","terminal_state":"complete","finished_at":"2026-11-28T00:00:00Z"}
+JSON
+cat > "$SUITE_TMP/postmerge-t34.json" <<'JSON'
+{"schema_version":1,"pr":34,"branch":"feat-orc-run-t34-a","merge_commit":"0123456789abcdef0123456789abcdef01234567","status":"pass","ci_on_main":"pass","production_health":"skipped","live_verification":"skipped","verified_at":"2026-11-28T00:00:00Z","blocking_failures":[],"changed_paths":["plugins/soleur/skills/alpha/SKILL.md"]}
+JSON
+inject_dispatch_id run-t34 a "$SUITE_TMP/receipt-t34.json"
+run_cli "$SUITE_TMP/t34rec.out" "$SUITE_TMP/t34rec.rc" record-receipt --run run-t34 --node a --receipt "$SUITE_TMP/receipt-t34.json" --postmerge-artifact "$SUITE_TMP/postmerge-t34.json" --pr 34
+assert_eq "0" "$(cat "$SUITE_TMP/t34rec.rc")" "run-t34 success receipt is recorded"
+assert_contains "$(cat "$SUITE_TMP/t34rec.out")" '"state":"complete"' "run-t34 reaches terminal completion"
+cp "$STATE/run-t34/journal.json" "$SUITE_TMP/journal-t34-before-collision.json"
+cat > "$SUITE_TMP/reconcile-t34.json" <<'JSON'
+{"schema_version":1,"issues":[{"number":341,"title":"foreign","body":"feature-orchestrator run: other\nnode: a\nbranch: feat-orc-run-t34-a","url":"https://github.com/example/repo/issues/341","state":"OPEN"}],"pull_requests":[],"branches":[],"worktrees":[]}
+JSON
+run_cli "$SUITE_TMP/t34foreign.out" "$SUITE_TMP/t34foreign.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t34 --reconcile-fixture "$SUITE_TMP/reconcile-t34.json"
+assert_eq "0" "$(cat "$SUITE_TMP/t34foreign.rc")" "post-terminal collision reconciliation succeeds"
+python3 - <<'PY34' "$SUITE_TMP/journal-t34-before-collision.json" "$STATE/run-t34/journal.json"
+import json,sys
+before=json.load(open(sys.argv[1])); after=json.load(open(sys.argv[2]))
+assert after['nodes']['a']['state']=='complete', after['nodes']['a']['state']
+assert after['nodes']['a']['terminal_receipt']==before['nodes']['a']['terminal_receipt']
+assert any(e.get('event')=='post-terminal-foreign-collision-observed' for e in after['reconciliation_events'])
+PY34
+assert_eq "0" "$?" "post-terminal foreign collision cannot rewrite terminal evidence"
+
+
+echo "=== T35: adapter negative matrix covers hash/input shape and ack-failure termination ==="
+run_cli "$SUITE_TMP/t35a.out" "$SUITE_TMP/t35a.rc" approve --graph "$FIXTURES/valid.json" --run run-t35 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t35a.rc")" "run-t35 approval succeeds"
+run_cli "$SUITE_TMP/t35r.out" "$SUITE_TMP/t35r.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t35
+assert_eq "0" "$(cat "$SUITE_TMP/t35r.rc")" "run-t35 offer succeeds"
+t35_envelope=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["a"]["dispatch_envelope_path"])' "$STATE/run-t35/journal.json")
+t35_hash=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["a"]["dispatch_envelope_sha256"])' "$STATE/run-t35/journal.json")
+set +e
+node "$REPO_ROOT/plugins/soleur/skills/feature-orchestrator/scripts/dispatch-envelope-adapter.mjs" --envelope "$t35_envelope" --expected-sha256 0000000000000000000000000000000000000000000000000000000000000000 --controller "$CLI" --harness print-command >"$SUITE_TMP/t35badhash.out" 2>&1
+t35_badhash_rc=$?
+set -e
+assert_eq "1" "$t35_badhash_rc" "adapter rejects envelope hash mismatch"
+python3 - <<'PY35' "$t35_envelope" "$SUITE_TMP/t35-multi.json"
+import json,sys
+src,dst=sys.argv[1:]
+payload=json.load(open(src))
+payload['harness_invoke']['args'].append('second brief')
+json.dump(payload,open(dst,'w'))
+PY35
+set +e
+node "$REPO_ROOT/plugins/soleur/skills/feature-orchestrator/scripts/dispatch-envelope-adapter.mjs" --envelope "$SUITE_TMP/t35-multi.json" --controller "$CLI" --harness print-command >"$SUITE_TMP/t35multi.out" 2>&1
+t35_multi_rc=$?
+set -e
+assert_eq "1" "$t35_multi_rc" "adapter rejects multi-part brief cardinality"
+assert_contains "$(cat "$SUITE_TMP/t35multi.out")" 'exactly one brief' "adapter brief-cardinality failure is explicit"
+mkdir -p "$SUITE_TMP/t35-bin"
+cat > "$SUITE_TMP/t35-bin/claude" <<'SH'
+#!/usr/bin/env bash
+session=""
+verbose=0
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == "--session-id" ]]; then session="$2"; shift 2;
+  elif [[ "$1" == "--verbose" ]]; then verbose=1; shift;
+  else shift; fi
+done
+[[ "$verbose" == 1 ]] || exit 42
+printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$session"
+if [[ -n "${SOLEUR_ORCHESTRATOR_INGESTION_PATH:-}" ]]; then
+  printf '{"schema_version":1,"kind":"orchestrated-child-ingestion","run_id":"%s","node_id":"%s","dispatch_id":"%s","envelope_sha256":"%s","adapter_session":"%s","started_at":"2026-11-28T00:00:00Z"}\n' "$SOLEUR_ORCHESTRATOR_RUN_ID" "$SOLEUR_ORCHESTRATOR_NODE_ID" "$SOLEUR_ORCHESTRATOR_DISPATCH_ID" "$SOLEUR_ORCHESTRATOR_ENVELOPE_SHA256" "$SOLEUR_ORCHESTRATOR_ADAPTER_SESSION" > "$SOLEUR_ORCHESTRATOR_INGESTION_PATH"
+fi
+sleep 20
+SH
+chmod +x "$SUITE_TMP/t35-bin/claude"
+cat > "$SUITE_TMP/t35-controller-wrapper.mjs" <<'JS'
+import { spawnSync } from "node:child_process";
+const argv = process.argv.slice(2);
+const real = process.env.REAL_ORCHESTRATOR_CONTROLLER;
+if (argv[0] === "record-dispatch-ack") process.exit(1);
+const result = spawnSync(process.execPath, [real, ...argv], { stdio: "inherit" });
+process.exit(result.status ?? 1);
+JS
+set +e
+FEATURE_ORCHESTRATOR_ADAPTER_STARTUP_GRACE_MS=10 REAL_ORCHESTRATOR_CONTROLLER="$CLI" PATH="$SUITE_TMP/t35-bin:$PATH" FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$REPO_ROOT/plugins/soleur/skills/feature-orchestrator/scripts/dispatch-envelope-adapter.mjs" --envelope "$t35_envelope" --expected-sha256 "$t35_hash" --controller "$SUITE_TMP/t35-controller-wrapper.mjs" --harness claude-code >"$SUITE_TMP/t35ackfail.out" 2>&1
+t35_ackfail_rc=$?
+set -e
+assert_eq "1" "$t35_ackfail_rc" "adapter exits nonzero when dispatch acknowledgment fails"
+assert_contains "$(cat "$SUITE_TMP/t35ackfail.out")" 'dispatch-adapter-ack-failure' "ack failure is machine-classified"
+assert_contains "$(cat "$SUITE_TMP/t35ackfail.out")" '"termination_verified":true' "ack failure verifies child process termination"
+assert_contains "$(cat "$STATE/run-t35/journal.json")" 'dispatch-execution-failed-before-acceptance' "controller journals adapter execution failure"
+
+
+echo "=== T36: concurrent first production design claims admit exactly one fan-out ==="
+T36_STATE="$SUITE_TMP/state-t36"
+mkdir -p "$T36_STATE"
+run_cli_state "$T36_STATE" "$SUITE_TMP/t36aa.out" "$SUITE_TMP/t36aa.rc" approve --graph "$SUITE_TMP/independent.json" --run run-t36-a --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t36aa.rc")" "run-t36-a approval succeeds"
+run_cli_state "$T36_STATE" "$SUITE_TMP/t36ab.out" "$SUITE_TMP/t36ab.rc" approve --graph "$SUITE_TMP/independent.json" --run run-t36-b --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t36ab.rc")" "run-t36-b approval succeeds"
+: > "$SUITE_TMP/gh-t36.log"
+(
+  set +e
+  MOCK_GH_LOG="$SUITE_TMP/gh-t36.log" FEATURE_ORCHESTRATOR_GH_BIN="$SUITE_TMP/mock-gh-create" FEATURE_ORCHESTRATOR_STATE_ROOT="$T36_STATE" node "$CLI" run --graph "$SUITE_TMP/independent.json" --run run-t36-a --write-issues --reconcile-fixture "$SUITE_TMP/reconcile-empty.json" >"$SUITE_TMP/t36ra.out" 2>&1
+  printf '%s' "$?" >"$SUITE_TMP/t36ra.rc"
+) & t36pid1=$!
+(
+  set +e
+  MOCK_GH_LOG="$SUITE_TMP/gh-t36.log" FEATURE_ORCHESTRATOR_GH_BIN="$SUITE_TMP/mock-gh-create" FEATURE_ORCHESTRATOR_STATE_ROOT="$T36_STATE" node "$CLI" run --graph "$SUITE_TMP/independent.json" --run run-t36-b --write-issues --reconcile-fixture "$SUITE_TMP/reconcile-empty.json" >"$SUITE_TMP/t36rb.out" 2>&1
+  printf '%s' "$?" >"$SUITE_TMP/t36rb.rc"
+) & t36pid2=$!
+wait "$t36pid1" || true
+wait "$t36pid2" || true
+t36_rcs="$(cat "$SUITE_TMP/t36ra.rc")/$(cat "$SUITE_TMP/t36rb.rc")"
+if [[ "$t36_rcs" == "0/1" || "$t36_rcs" == "1/0" ]]; then
+  echo "  PASS: concurrent same-design production claims admit exactly one run"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: concurrent same-design production claim exit codes were $t36_rcs"
+  FAIL=$((FAIL + 1))
+fi
+if grep -q 'active-design-run-collision' "$SUITE_TMP/t36ra.out" "$SUITE_TMP/t36rb.out"; then
+  echo "  PASS: losing concurrent same-design run is classified"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: losing concurrent same-design run lacks collision classification"
+  FAIL=$((FAIL + 1))
+fi
+T36_CREATE_COUNT=$(grep -c 'issue create' "$SUITE_TMP/gh-t36.log" || true)
+assert_eq "2" "$T36_CREATE_COUNT" "concurrent same-design contenders create only one issue set"
+
+
+echo "=== T37: independently queried failing merge-commit checks block completion ==="
+run_cli "$SUITE_TMP/t37a.out" "$SUITE_TMP/t37a.rc" approve --graph "$FIXTURES/valid.json" --run run-t37 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t37a.rc")" "run-t37 approval succeeds"
+run_cli "$SUITE_TMP/t37r.out" "$SUITE_TMP/t37r.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t37
+assert_eq "0" "$(cat "$SUITE_TMP/t37r.rc")" "run-t37 dispatch succeeds"
+ack_offered run-t37 "$SUITE_TMP/t37r.out" t37
+cat > "$SUITE_TMP/receipt-t37.json" <<'JSON'
+{"schema_version":1,"run_id":"run-t37","node_id":"a","branch":"feat-orc-run-t37-a","pr":37,"merge_sha":"0123456789abcdef0123456789abcdef01234567","terminal_state":"complete","finished_at":"2026-11-28T00:00:00Z"}
+JSON
+cat > "$SUITE_TMP/postmerge-t37.json" <<'JSON'
+{"schema_version":1,"pr":37,"branch":"feat-orc-run-t37-a","merge_commit":"0123456789abcdef0123456789abcdef01234567","status":"pass","ci_on_main":"pass","production_health":"skipped","live_verification":"skipped","verified_at":"2026-11-28T00:00:00Z","blocking_failures":[],"changed_paths":["plugins/soleur/skills/alpha/SKILL.md"]}
+JSON
+inject_dispatch_id run-t37 a "$SUITE_TMP/receipt-t37.json"
+cp "$SUITE_TMP/mock-gh-default" "$SUITE_TMP/mock-gh-failing-ci"
+python3 - <<'PY37' "$SUITE_TMP/mock-gh-failing-ci"
+import sys
+p=sys.argv[1]
+s=open(p).read().replace('"conclusion":"success"', '"conclusion":"failure"')
+open(p,'w').write(s)
+PY37
+chmod +x "$SUITE_TMP/mock-gh-failing-ci"
+FEATURE_ORCHESTRATOR_GH_BIN="$SUITE_TMP/mock-gh-failing-ci" run_cli "$SUITE_TMP/t37rec.out" "$SUITE_TMP/t37rec.rc" record-receipt --run run-t37 --node a --receipt "$SUITE_TMP/receipt-t37.json" --postmerge-artifact "$SUITE_TMP/postmerge-t37.json" --pr 37
+assert_eq "0" "$(cat "$SUITE_TMP/t37rec.rc")" "failing-ci receipt is recorded for reconciliation"
+assert_contains "$(cat "$SUITE_TMP/t37rec.out")" 'ci-check-runs-not-passing' "independently queried failing checks are named"
+assert_contains "$(cat "$SUITE_TMP/t37rec.out")" '"state":"unaccounted"' "child-pass testimony cannot complete when independent checks fail"
+
 
 echo "Passed: $PASS, Failed: $FAIL"
 if [[ "$FAIL" -gt 0 ]]; then
