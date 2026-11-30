@@ -748,3 +748,32 @@ findings=2151 scanned=41 unscannable=2) + cutover exclusion under #13222 + manua
 EXPIRY-DAY DECISION FRAME (operator-visible): either (a) ship tonight under the disclosed-refuse
 precedent, or (b) hold for the cutover/keyrotate split lanes and Re-date the tier-a rows in a
 baseline/ADR-only PR. This session proceeds (a) per established practice; all evidence disclosed.
+
+### Checkpoint 29 — final ship-resume anchor (2026-11-30 ~22:10)
+
+STATE: head 38856ec046 pushed. Worktree clean. Local == remote.
+ALL KNOWN CI FAILURES FIXED: guards-ruleset byte-ratchet member was the last red — ship/SKILL.md
+11 bytes over ceiling from R2-anchored pinned forms; trimmed 43 bytes from an unpinned inline
+comment (terser form already used by workflow files). Ratchet + ship-gate suite both green locally.
+
+IN FLIGHT when this session ended:
+1. VERIFICATION SEAT (subagent c04cdfdb) — fresh-eyes verifier grading f9722b0902..HEAD fix
+   range. Spawned ~21:50. READ ITS VERDICT FIRST: session output or respawn per risk-tier §5.
+2. CI cycling on 38856ec046 — before the ratchet fix: 55 pass / 1 fail (guards-ruleset) /
+   34 pending. ALL test shards green-or-pending; shard 11 kb-consumers fix confirmed in tree.
+3. test-all --affected: TIMED OUT at 2800s on this host (rc=124) with zero suite failures in
+   617 completed rows — host too slow, not a red. RETRY on quiet window, or accept CI as the
+   adjudicator (CI shards run the same suites green).
+
+REMAINING SHIP PATH (in order):
+1. Read verification-seat verdict; resolve any DEFECT-INTRODUCED/VACUOUS rows
+2. Confirm CI green on 38856ec046 (guards-ruleset should heal — byte ratchet fixed)
+3. Attestation: emit-review-trailer.sh --fix-round --since f9722b0902 (trailer keys
+   Reviewed-Fix-Round/Reviewed-Fix-Range — NEVER branch-level keys, main panel's already exist)
+4. archive-kb: artifacts ALREADY archived (verified — no live spec/plan paths for 9294)
+5. Ready/merge/postmerge per ship skill
+SCAN EVIDENCE for attestation: /tmp/scan-fixrange.out (scanned=41 unscannable=2 both manually
+verified clean, contention-only) + cutover excluded under #13222 + manual scans /tmp/manual-scan/.
+
+EXPIRY WARNING: tier-a rows expire tonight. Post-expiry the PR touching trio-baseline.tsv may
+hard-red. If merge slips: ruled Re-date in baseline/ADR-only PR FIRST (operator ruling required).
