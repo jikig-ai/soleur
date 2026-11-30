@@ -74,7 +74,7 @@ jobs:
     environment: web-platform-infra-apply
     permissions:
       contents: read
-      issues: write  # bastion-boot-verify comments a not-ready run on #9421
+      issues: write  # bastion-boot-verify files the not-ready alert issue
     # Budget: the birth's 60 plus one minute for the destroy (kernel-currency suite's bastion rows).
     timeout-minutes: 61
     steps:
@@ -494,6 +494,7 @@ jobs:
           APPLY_OUTCOME: ${{ steps.apply.outcome }}
           VERIFY_OUTCOME: ${{ steps.verify.outcome }}
           POWEROFF_RESULT: ${{ steps.verify.outputs.poweroff_result }}
+          COMMENT_TARGET: ${{ steps.verify.outputs.comment_target }}
           COMMENT_RESULT: ${{ steps.verify.outputs.comment_result }}
           CANCEL_POWEROFF: ${{ steps.cancel_poweroff.outputs.result }}
         run: |
@@ -509,11 +510,11 @@ jobs:
             *) po="**power-off: UNKNOWN verdict (boot-verify recorded a result this summary does not map) — the replacement may be running.** Power it off in the Hetzner console now." ;;
           esac
           case "${COMMENT_RESULT}" in
-            posted) cm="The run was commented on #9421." ;;
-            failed) cm="**The #9421 comment did NOT post**; post the run URL there by hand." ;;
-            no_token) cm="No comment was posted to #9421 (GH_TOKEN unset)." ;;
+            posted) cm="A new issue was filed: ${COMMENT_TARGET} (label action-required)." ;;
+            failed) cm="**The issue \"${COMMENT_TARGET}\" was NOT filed**; file it by hand with the run URL and label action-required." ;;
+            no_token) cm="No issue was filed for \"${COMMENT_TARGET}\" (GH_TOKEN unset); file it by hand with the run URL and label action-required." ;;
             "") cm="" ;;
-            *) cm="**#9421 comment: UNKNOWN verdict**; check the issue by hand." ;;
+            *) cm="**Alert issue \"${COMMENT_TARGET}\": UNKNOWN verdict**; check the open action-required issues by hand." ;;
           esac
           # The cancel step's own verdict, one line each (a REFUSED power-off is not a FAILED one).
           case "${CANCEL_POWEROFF}" in
