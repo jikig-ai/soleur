@@ -40,6 +40,6 @@ plan: knowledge-base/project/plans/2026-11-29-infra-re-enable-cloudflare-load-ba
 
 ## 6. Verify
 
-- [ ] 6.1 Every Guard mutation row applied and seen red; suites green
+- [x] 6.1 Every Guard mutation row applied and seen red; suites green
 - [x] 6.2 `mise x terraform@1.10.5 -- terraform test`
-- [ ] 6.3 AC 1 to 12; R7 read-only checks recorded on the PR; PR stays draft with the HOLD line
+- [x] 6.3 AC 1 to 12; R7 read-only checks recorded on the PR; PR stays draft with the HOLD line

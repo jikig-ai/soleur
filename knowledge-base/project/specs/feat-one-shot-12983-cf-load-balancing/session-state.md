@@ -24,3 +24,7 @@
 - constraint: HOLD THE MERGE: merging infra files can start the routine apply, so do not merge or arm auto-merge until epic 12931 step 6 is done or session soleur-5b, its owner, posts on 12931 that the timing is fine.
 - constraint: No production dispatch, GitHub secret rotation or weight change in this run; each needs the owner's typed go.
 - constraint: Keep the purchase at 2 endpoints.
+
+## Review Phase
+- Status: complete at 98386ff972: 12-seat panel, two fix rounds, one verification pass; 0 P1/P2 open, 4 P3 residue on #12983 (comment 7265069831).
+- CI reds not from this branch: `cron-egress-firewall` (#13170) and `inngest-cli-staleness` (#12787), red on main too. `test` (draft) and `secret-guards` (`parked`) are red by design.
