@@ -23,6 +23,18 @@ option, every `if:`, trigger and command stay as they are. `Closes #13166`; `Ref
 
 Spec lacks valid lane: (no spec.md); `single-domain` set because every ruling is engineering.
 
+## Enhancement Summary
+
+**Deepened on:** 2026-11-30. Agents: CTO (rulings), learnings-researcher, kieran (applied the text in a scratch clone:
+follower suite 707/707 and 25/25 mutants; only the two inverted parity tests red), code-simplicity. The wide fan-out was
+skipped: a text-only change the brief asked to keep minimal. Community and functional-overlap agents were not run, and
+`plan-sharp-edges.md` was read by targeted search, not in full.
+
+1. Corrected one old string, the AC1 command, and a +42 byte overrun against AC4.
+2. The runbook route now fits the green SSH-skipped run and an evicted run, not only a red one.
+3. The S10 assertion uses a line anchor, because the new intro prose names `gh workflow run`.
+4. `components.test.ts` reads `plan-sharp-edges.md`: run it before push (inconclusive under load).
+
 ## Research Insights
 
 **Premise validation.** #13166 OPEN, #12931 OPEN (stays open). Step 6 green: comment 7289711259, 2026-11-30T19:37:21Z
@@ -74,7 +86,7 @@ All by `soleur:engineering:cto`, recorded in `knowledge-base/project/specs/feat-
 
 ## Files to Edit
 
-1. `.github/workflows/apply-web-platform-infra.yml` (net byte change <= 0; no apostrophe inside `sweep_msg`/`action_msg`)
+1. `.github/workflows/apply-web-platform-infra.yml` (net byte change <= 0, measured on the final text; no apostrophe inside `sweep_msg`/`action_msg`)
 2. `scripts/apply-delivery-gap.sh`
 3. `knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-red-run.md`
 4. `plugins/soleur/skills/plan/references/plan-sharp-edges.md`
@@ -96,11 +108,11 @@ concern; it stays open.
 
 `terraform-target-parity.test.ts`:
 
-- "the email carries a RUNNABLE recovery command" and the AC2 recovery assertions are inverted and share one helper:
+- "the email carries a RUNNABLE recovery command" and the recovery assertions of the suite's own AC2 email test are inverted and share one helper:
   every `./.github/actions/notify-ops-email` step of the parsed workflow (floor: exactly 2) has a `with.body` that lacks
   `gh workflow run`, `apply_target=` and `manual-rerun`, and contains `apply-web-platform-infra-red-run.md` and
   `do not re-run this yourself`. `ssh_skip_cause` stays asserted.
-- AC2: `/Do not press\s*<strong>Re-run failed jobs/` matches; `/Actions/` stays.
+- Same test: `/Do not press\s*<strong>Re-run failed jobs/` matches; `/Actions/` stays.
 - No `sweep_msg` or `action_msg` arm matches `/command below/`. AC7b's `will NOT clear it` assertion stays.
 - The sync step's `run` lacks `manual-rerun`.
 - Comment above `channelShouldFire`: "on the manual-rerun recovery path the email itself prescribes" becomes "on the
@@ -109,8 +121,8 @@ concern; it stays open.
 `apply-delivery-gap-follower.test.sh`: in S10, after the `s10b` (infra-only) run, its body has no line
 matching `^gh workflow run ` (the intro prose names the words, so a bare substring would fail), `lacks` `manual-rerun` and
 `has` `Follow Re-running in`; raise `FLOOR[S10]` to 10. Add one mutant `M25` on
-`render_body` restoring the old `cmd=`, pinned `S10`; `MUTANT_FLOOR` 25 and `FLOOR[M]` 27. In S1:live drop the `manual-rerun`
-option check, since nothing prints that option now (its `extra` tuple element becomes unused: remove it). S10b reads the
+`render_body` restoring the old `cmd=`, pinned `S10`; `MUTANT_FLOOR` 25 and `FLOOR[M]` 27. S1:live stays
+as it is: its option check still protects the runbook fence and the "dispatch option unchanged" ask. S10b reads the
 body file the same way S1 does (`body 1`, checked after `mk_case s10b` resets the case dir).
 
 ### Phase 2 - `apply-web-platform-infra.yml` text (GREEN)
@@ -121,16 +133,16 @@ case ..." stays):
 ```text
             <code>absent</code> means the secret is genuinely missing; <code>empty</code> means it
             exists but holds no value; <code>unreadable</code> means Doppler itself could not be
-            reached or the workflow's <code>DOPPLER_TOKEN</code> is expired or mis-scoped, in which
-            case another apply would skip again and the token is what needs attention.
+            reached or the workflow's <code>DOPPLER_TOKEN</code> is expired or mis-scoped: another
+            apply would skip again, so fix the token first.
 ```
 
 and replace its recovery `<p>` and `<pre>`:
 
 ```text
             <p><strong>Recovery: do not re-run this yourself.</strong> Do not press
-            <strong>Re-run</strong> or <strong>Run workflow</strong>: they change live servers with
-            no review of what will change. Give this email to your agent and ask it to follow
+            <strong>Re-run</strong> or <strong>Run workflow</strong>: both change live servers with
+            no review. Give this email to your agent and ask it to follow
             <strong>Re-running</strong> in <code>apply-web-platform-infra-red-run.md</code>. It
             shows you the list of changes first, and acts only on your typed approval.</p>
 ```
@@ -147,7 +159,7 @@ and replace its recovery `<p>` and `<pre>`:
             first, and acts only on your typed approval.</p>
 ```
 
-(iii) One-line edits (each old string occurs exactly once on main):
+(iii) Small edits (each old string occurs exactly once on main):
 
 | Old | New |
 |---|---|
@@ -183,13 +195,13 @@ Header bullets:
 `## Re-running`, from its first line through the code fence:
 
 ````markdown
-Do not press **Re-run failed jobs** (it replays an old commit) and do not dispatch `manual-rerun` on a red run alone,
+Do not press **Re-run failed jobs** (it replays an old commit) and do not dispatch `manual-rerun` on a red, SSH-skipped or evicted run alone,
 whatever another runbook or a log line says. Both run the SSH stage: a second `-auto-approve` apply on live web hosts
 with no saved plan and no destroy guard. Pause any heartbeat the email names first, then:
 
-1. `Agent:` read the failed step and state the cause.
-2. `Agent:` read a `scheduled-terraform-drift` plan (06:00 and 18:00 UTC, posted on the open "infra: drift detected in
-   web-platform" issue) created after the red run ended and after the last apply of this root. Every line counts as
+1. `Agent:` read the failed or skipped step (an evicted run has none) and state the cause.
+2. `Agent:` read a `scheduled-terraform-drift` plan (06:00 and 18:00 UTC, posted on the drift issue #10835) created after that
+   run ended and after the last apply of this root. Every line counts as
    "would run", except list (a) in [step 6](cloudflare-account-migration.md) (standing, not in this job's targets).
    Dispatching a drift run needs its own typed go.
 3. The owner reviews that list. A push-path merge, an apply, a Doppler or provider change, or a newer drift run
@@ -204,17 +216,19 @@ gh workflow run apply-web-platform-infra.yml --repo jikig-ai/soleur --ref main \
 ```
 ````
 
-The mutex paragraph stays; its "It holds" becomes "A dispatch holds". Other edits:
+The CTO's text was adjusted after a scratch-clone test at deepen time: 42 bytes trimmed from the SSH-skipped email, the
+route widened to green SSH-skipped and evicted runs (both send readers here), and #10835 named because two open issues
+share that title. The mutex paragraph stays; its "It holds" becomes "A dispatch holds". Other edits:
 
 - Intro "the recovery lever the email prescribes" becomes "prescribed".
 - `re-running once Cloudflare settles is the documented remedy` becomes `the route above, once Cloudflare settles, is the remedy`.
 - Email table, "What to do" row: `a re-dispatch is a retry, not a diagnosis` becomes `it never asks you to re-run`.
 - Heartbeat row 1: `Nothing. Re-run when convenient.` becomes `Nothing for this line.`
-- "Do NOT fire" table: delete the `Until #12931 Phase 3 step 6 is green` row; last row `Re-run by hand.` becomes `Follow "Re-running" above.`
+- "Do NOT fire" table: delete the `Until #12931 Phase 3 step 6 is green` row; last row `Re-run by hand.` becomes `Run-level cancel: follow "Re-running" above. A dedicated dispatch target: its own runbook.`
 - "What it is": `The body prints one dispatch command per workflow that has rows.` becomes `The body prints a dispatch command for deploy-fix rows only; infra rows point at "Re-running" above.`
 - `evicted-before-start` row: `deploy-fix: run the printed command from main; it applies main HEAD, which covers every listed SHA. infra: follow "Re-running" above.`
 - Kill-switch row: `The printed dispatch applies` becomes `A dispatch applies`.
-- `success` row: final `Then dispatch from main.` becomes `Then: deploy-fix, dispatch from main; infra, "Re-running" above.`
+- `success` row: final ``Then dispatch from `main`.`` becomes `Then: deploy-fix, dispatch from main; infra, "Re-running" above.`
 - `Always dispatch with` becomes `Always dispatch deploy-fix with`.
 
 ### Phase 5 - `plan-sharp-edges.md`: append one bullet
@@ -236,13 +250,15 @@ The mutex paragraph stays; its "It holds" becomes "A dispatch holds". Other edit
    inngest_luks_wrong_volume` command only), `workspaces-luks-cutover-6604.md` (the `#8706` command), `vector-redeliver.md`,
    `origin-tls-canary.md`. Not included: texts already gated on the owner's go (the 6894 delivery route, `postmerge/SKILL.md`,
    `origin-tls-strict-flip.md`).
-4. Before queueing, re-run after the last push (first read `1` or more, queue empty, only `completed` rows, no other
-   push-path PR armed, no host-group run or key rotation in flight; anything else is a stop):
+4. Before queueing, re-run after the last push (first read `1` or more, queue empty, every
+   workflow prints `read` and no run row, no other push-path PR armed, no host-group run or key rotation in flight; anything else is a stop):
 
 ```bash
 gh pr view 13223 --json commits --jq '[.commits[].messageBody | split("\n")[] | select(. == "[skip-web-platform-apply]")] | length'
 gh api graphql -f query='{repository(owner:"jikig-ai",name:"soleur"){mergeQueue(branch:"main"){entries(first:10){nodes{state pullRequest{number}}}}}}'
-for w in apply-web-platform-infra.yml apply-deploy-pipeline-fix.yml; do gh run list --workflow "$w" -L 5 --json databaseId,status,event; done
+git fetch --no-tags origin main
+git grep -lE 'terraform-apply-web-platform-host|deploy-inngest-restart' origin/main -- .github/workflows | sed 's#.*/##' \
+  | while read -r w; do gh run list --workflow "$w" -L 30 --json databaseId,status --jq '.[]|select(.status!="completed")' | sed "s#^#$w #"; echo "$w read"; done
 ```
 
 5. After the merge (expected: `1` or more; `preflight success`, `apply skipped`, `notify-apply-failure skipped`; the push
@@ -264,7 +280,7 @@ No production dispatch is needed by this PR.
 
 **Property.** No ops email body of `apply-web-platform-infra.yml` and no infra row of the delivery-gap issue body prints a runnable dispatch, and each names the runbook.
 
-**Assembly.** Every `notify-ops-email` step of the parsed workflow (the one sink that mails; exactly 2 today) plus the `sweep_msg`/`action_msg` tables interpolated into one of them, and `render_body`'s per-workflow `cmd` (the one printer of the issue's command block). Other printed prescriptions in the workflow are named out of scope in Rulings 3.
+**Assembly.** Every `notify-ops-email` step of the parsed workflow (the one sink that mails; exactly 2 today) plus the `sweep_msg`/`action_msg` tables interpolated into one of them, and `render_body`'s per-workflow `cmd` (the one printer of the issue's command block). Other printed prescriptions in the workflow are out of scope (Ruling 3; listed in Phase 6.3).
 
 **Mutation matrix.**
 
@@ -289,7 +305,29 @@ No production dispatch is needed by this PR.
 
 ## Observability
 
-Skipped: no file under `apps/*/server`, `apps/*/src`, `apps/*/infra` or `plugins/*/scripts`, and no new infrastructure. The email and issue channels keep their predicates. No new persistent store or connection (Encryption Posture), no infrastructure (IaC), no architectural decision (ADR/C4: ADR-318's redrive is unchanged).
+```yaml
+liveness_signal:
+  what: unchanged; the two ops emails and the delivery-gap issue keep their predicates, only their text changes
+  cadence: per red or SSH-skipped apply run, and per follower reconcile
+  alert_target: ops mailbox (Resend) and the apply-delivery-gap issue
+  configured_in: .github/workflows/apply-web-platform-infra.yml and scripts/apply-delivery-gap.sh
+error_reporting:
+  destination: the red GitHub Actions run plus the ops email
+  fail_loud: "unchanged; a missing RESEND_API_KEY fails the notify step"
+failure_modes:
+  - mode: the cause step breaks on the new text (an apostrophe inside a single-quoted message)
+    detection: terraform-target-parity suite and actionlint before merge
+    alert_route: CI red on the PR
+logs:
+  where: GitHub Actions run logs
+  retention: about 90 days
+discoverability_test:
+  command: grep -c "do not re-run this yourself" .github/workflows/apply-web-platform-infra.yml
+  expected_output: "2"
+```
+
+No new persistent store or connection, no new infrastructure, no architectural decision (ADR-318's redrive is unchanged).
+Network-outage gate: the overview names an SSH stage, but nothing here diagnoses a connection; no layer check applies.
 
 ## Scope Check
 
@@ -326,8 +364,8 @@ Skipped: no file under `apps/*/server`, `apps/*/src`, `apps/*/infra` or `plugins
 
 ### Pre-merge
 
-- [ ] AC1 `git grep -c 'apply_target=manual-rerun' -- .github/workflows/apply-web-platform-infra.yml` prints `5` (8 today), and `grep -c 'manual-rerun' scripts/apply-delivery-gap.sh` prints `0`.
-- [ ] AC2 `bun test plugins/soleur/test/terraform-target-parity.test.ts plugins/soleur/test/workflow-file-size.test.ts plugins/soleur/test/stock-preflight-coverage.test.ts`, `bash plugins/soleur/test/apply-delivery-gap-follower.test.sh`, `bash scripts/followthroughs/registry-clientip-alert-7530.test.sh`, `bash tests/scripts/test-cf-account-migration-runbook.sh` all exit 0; `actionlint .github/workflows/apply-web-platform-infra.yml` prints nothing new against `origin/main`.
+- [ ] AC1 `grep -c 'apply_target=manual-rerun' .github/workflows/apply-web-platform-infra.yml` prints `5` (8 today), and `grep -c 'manual-rerun' scripts/apply-delivery-gap.sh` prints `0`.
+- [ ] AC2 `bun test plugins/soleur/test/terraform-target-parity.test.ts plugins/soleur/test/workflow-file-size.test.ts plugins/soleur/test/stock-preflight-coverage.test.ts plugins/soleur/test/components.test.ts`, `bash plugins/soleur/test/apply-delivery-gap-follower.test.sh`, `bash scripts/followthroughs/registry-clientip-alert-7530.test.sh`, `bash tests/scripts/test-cf-account-migration-runbook.sh` all exit 0; `actionlint .github/workflows/apply-web-platform-infra.yml` prints nothing new against `origin/main`.
 - [ ] AC3 Parsed as YAML, `origin/main` and HEAD of the workflow are equal after removing: the two `notify-ops-email` `body` strings, the `cause` step's `run`, and the "Sync CF Access CI-SSH service token to Doppler" step's `run`. In those two `run` strings the diff is only the four table rows of Phase 2 (iii).
 - [ ] AC4 `wc -c < .github/workflows/apply-web-platform-infra.yml` is `487032` or less.
 - [ ] AC5 In the red-run runbook, `grep -c 'Until #12931'` prints `0`, and the only `gh workflow run apply-web-platform-infra.yml` fence sits in `## Re-running` after `Operator-authorizes:`.
@@ -347,12 +385,6 @@ Skipped: no file under `apps/*/server`, `apps/*/src`, `apps/*/infra` or `plugins
 
 **Status:** reviewed
 **Assessment:** rulings 1 to 4 above. No Product/UX surface (the emails go to the operator), no legal, no regulated data.
-
-## Test Scenarios
-
-- Given the SSH stage skipped, when the email renders, then it forbids Re-run and Run workflow, and names the runbook.
-- Given an infra row only, when the follower renders the body, then the block holds a `#` line and no line starting `gh workflow run`.
-- Given a deploy-fix row, when the follower renders the body, then its command or auto-redrive line is unchanged.
 
 ## Sharp Edges
 
