@@ -2663,7 +2663,7 @@ registry query failed), or the field missing. Leg B is the same field row on the
 belongs to the probe heartbeat `betteruptime_heartbeat.inngest_server_probe` ([Arming the probe heartbeat (#9703)](#arming-the-probe-heartbeat-9703)).
 The first probe after a replace is under the uptime floor and stays quiet. `uptime_s=unknown` reads 0 and stays quiet.
 A **stale non-zero** registry does not page: the registry persists in Postgres across a replace, so a broken poll most
-likely still shows the old count. Since probe_schema=10 the same probe row shows it as `sdk_sync=error`, and
+likely still shows the old count. Since probe_schema=10 the same probe row shows it as `sdk_sync=error` after a boot (a healthy row is not re-polled later, #12787), and
 `sdk_app_url` names which poll fails (values: [Post-replace checks](#public-sdk_url-poll-10538-remedy-c)). Paging on it is
 deferred (#12742 ruling 3), so it is read during triage, not alerted.
 
@@ -2811,7 +2811,7 @@ third risks are readable in the `SOLEUR_INNGEST_SERVER_PROBE` row (below), once 
   | Field | Value | Meaning |
   |---|---|---|
   | `sdk_sync` | `ok` | No registered app row carries an error. A healthy row is not re-polled, so an outage after registration stays `ok` (#12787). |
-  | `sdk_sync` | `error` | At least one app's last poll failed; `sdk_app_url` says which. |
+  | `sdk_sync` | `error` | At least one app row carries an error: its last poll failed, or it holds the boot `unreachable` placeholder; `sdk_app_url` says which. |
   | `sdk_sync` | `no_apps` | The server lists no apps at all (measured). |
   | both | `__UNREADABLE__` | The question applied and could not be answered (not serving, no jq, a non-200 or partial GQL answer, drift). Never a pass. |
   | both | `n/a` | The web host's row; the question does not apply there. |

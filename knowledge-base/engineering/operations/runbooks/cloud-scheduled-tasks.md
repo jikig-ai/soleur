@@ -412,13 +412,14 @@ curl -s http://127.0.0.1:8288/v1/functions | \
 > live-confirmed `inngest_register_http:200, inngest_register_modified:false,
 > inngest_crons:{}`). Crons re-arm ONLY via (a) **restarting the web-platform
 > container** (a redeploy, or `docker restart soleur-web-platform`) — the app's
-> disconnect+reconnect makes the inngest-server re-discover it on the next poll
+> disconnect+reconnect makes the inngest-server re-discover it at the app's boot `PUT`
 > and re-arm the cron schedule (this is reconnection-driven; the SDK sets no
 > `appVersion`, so it is NOT a version bump — it is the fresh app boot the server
 > treats as a new registration, which is why the old `docker restart` step
 > worked), or (b) for a function still in the server's store, its one-minute cron health check.
 > So do NOT reach for `restart-inngest-server.yml` to recover de-planned crons —
-> it cannot re-arm them.
+> it does not re-arm them itself (as measured in #5159; on v1.45.1 and v1.53.0 the cron health
+> check re-synced a stored function's schedule after a restart, #12787).
 
 **Primary (immediate) — redeploy / restart web-platform.** Restarting the
 web-platform container makes the freshly-booted app reconnect; the inngest-server

@@ -1732,12 +1732,11 @@ fi
 # A lost schedule of a stored function is re-synced by the server's one-minute cron health
 # check. A function missing from the store returns only by an app registration (boot PUT, deploy).
 # /api/inngest is in PUBLIC_PATHS per the #4017 fix so the poll is not 307→/login.
-# This is what lets the #4650 watchdog demote its restart-on-first-tick to a guarded
-# backstop (#4652).
-# #5159: re-planning via this poll REQUIRES the SDK to register the canonical
+# (#4652 credited this poll with the re-planning; the watchdog has been a heartbeat since #4682.)
+# #5159: re-planning via a registration REQUIRES the SDK to register the canonical
 # PUBLIC serve URL (serveOrigin pinned in app/api/inngest/route.ts) — a
 # 127.0.0.1-host registration is accepted (HTTP 200) but its crons are never
-# planned. Without that pin, neither this poll nor the loopback re-register PUT
+# planned. Without that pin, neither a poll ping nor the loopback re-register PUT
 # re-plans crons after a restart (the 2026-06-11 cron-deplan incident).
 # Durable backend (#5450): the durable backend uses a dedicated Supabase project
 # (Supavisor SESSION pooler :5432 — transaction pooler breaks inngest's sqlc

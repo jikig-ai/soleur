@@ -1,4 +1,4 @@
-# Throwaway: copy to .github/workflows/ on a branch of the name below, push, delete the branch. Never merged.
+# Throwaway: copy to .github/workflows/spike-inngest-respike.yml on a branch of the name below, push, delete the branch. Never merged.
 name: "spike: inngest re-spike (#12787, throwaway)"
 on:
   push:

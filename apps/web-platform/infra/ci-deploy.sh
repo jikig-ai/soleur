@@ -4501,7 +4501,7 @@ inngest_link_canary_check() {
 # reachable (a dead process must fail the deploy).
 # The cron-plan check is ADVISORY: a standalone inngest-server restart DE-PLANS
 # all cron triggers, and they re-arm ONLY asynchronously — via a web-platform
-# redeploy (new appVersion → SDK syncs `modified:true` → immediate re-arm) or
+# redeploy (the fresh app boot re-registers, #5196 → immediate re-arm) or
 # the server's one-minute cron health check, for a function still in its store. A
 # function missing from the store returns only by an app registration (#12787). A loopback
 # `PUT /api/inngest` does NOT re-arm them (it's a `modified:false` no-op,
@@ -4582,7 +4582,7 @@ verify_inngest_health() {
 
   # Cron-plan probe (#4650 / AC9, ADVISORY post-#5159, #5520): /health proves
   # only process liveness. A standalone inngest restart de-plans cron triggers;
-  # they re-arm async (web-platform redeploy → modified:true sync, or the
+  # they re-arm async (web-platform redeploy → re-registration, or the
   # server's cron health check). Best-effort poll /v0/gql for a
   # re-armed cron trigger; if none appears, log an advisory and STILL succeed
   # (the Sentry cron monitors are the real safety net). GET /v1/functions is an
@@ -4602,7 +4602,7 @@ verify_inngest_health() {
     sleep "$interval"
   done
 
-  logger -t "$LOG_TAG" "INNGEST_CRON_PLAN: advisory — no cron trigger re-armed yet; a standalone inngest restart de-plans crons until a web-platform redeploy (modified:true sync) or the server's cron health check re-arms them (#5159). NOT failing the deploy — Sentry cron monitors are the H9b safety net."
+  logger -t "$LOG_TAG" "INNGEST_CRON_PLAN: advisory — no cron trigger re-armed yet; a standalone inngest restart de-plans crons until a web-platform redeploy (re-registration) or the server's cron health check re-arms them (#5159, #12787). NOT failing the deploy — Sentry cron monitors are the H9b safety net."
   return 0
 }
 
@@ -6303,13 +6303,12 @@ case "$COMPONENT" in
     # HARD gate is /health (process liveness) — verify_inngest_health returns 1
     # only when /health is unreachable. The cron-plan probe inside it is ADVISORY:
     # deploying the INNGEST image cannot re-arm web-platform crons (only a
-    # web-platform redeploy mints a new appVersion → modified:true sync that
-    # re-arms; a standalone inngest restart de-plans crons until that or the
-    # server's cron health check does — proven #5159, the loopback PUT is a
-    # modified:false no-op). So a de-planned registry here is NOT a deploy
+    # web-platform redeploy re-registers and re-arms; a standalone inngest restart
+    # de-plans crons until that, or the server's cron health check for a stored
+    # function (#12787). Proven #5159: the loopback PUT is a modified:false no-op). So a de-planned registry here is NOT a deploy
     # failure; persistent de-plans are caught out-of-band by the Sentry cron
     # monitors (apps/web-platform/infra/sentry/cron-monitors.tf, failure_issue
-    # _threshold=1). See the H9 runbook for redeploy/poll recovery.
+    # _threshold=1). See the H9 runbook for recovery.
     set +e
     verify_inngest_health
     VERIFY_RC=$?

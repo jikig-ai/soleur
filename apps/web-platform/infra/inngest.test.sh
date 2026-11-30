@@ -2151,8 +2151,8 @@ assert "#8525 blkid is NEVER invoked on \$data_mount_src under a mapper (the ext
 # ARM 5d — probe_schema=10: sdk_sync / sdk_app_url, the server's own pollSDKs state (#12742)
 # ============================================================================================
 # The post-replace measurement needs host-local evidence that the server's 60s sdk_url poll
-# still reaches the app. `apps[].error` is refreshed BY that poll, so `ok` certifies the LAST
-# attempt and `sdk_app_url` names the registered URL — the legible difference between the
+# still reaches the app. `apps[].error` is refreshed BY that poll only while the row is errored, so
+# `ok` certifies the LAST attempt made and `sdk_app_url` names the registered URL — the legible difference between the
 # stale private URL and https://app.soleur.ai in the same row.
 #
 # The stub discriminates on the query body (why: the comment above s8_curl); params 4-6 are

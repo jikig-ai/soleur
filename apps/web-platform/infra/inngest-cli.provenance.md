@@ -53,23 +53,26 @@ Recovery procedure (the running host changes only through `inngest-host-replace`
    `Pinned version` row and checksums URL above, `inngest-userdata-budget.sh`,
    `inngest-provision-rehearsal/rehearsal.tf`, `inngest-provision-rehearsal.test.sh`, and every
    `inngest vX.Y.Z` claim check 7 reads. Keep the bump's
-   `2026-11-29` capture date: both binaries were measured then. A partial change fails the staleness and rehearsal suites; a revert that leaves previous == current reds the gate, deliberately.
+   `2026-11-29` capture date (both binaries were measured then); past 60 days follow the Refresh
+   recipe first. A partial change fails the staleness and rehearsal suites; a revert that leaves
+   previous == current reds the gate, deliberately.
 2. Merge. It is host-inert (`OPERATOR_APPLIED_EXCLUSIONS`), and it mints a tag and a pin PR.
 3. **Wait for the pin PR to merge and for zot to serve its digest.** Before that, `user_data`
    carries the old sha while the pinned image bakes the new version, and the host boots dark.
    If the mirror is degraded the pin PR is not auto-merged: dispatch the image build with
    `mirror_only=true` and `ref=<the vinngest-v* tag>`, then merge the pin PR by hand.
-4. Read the flag: the `noop-*` row in the runbook's "First replace, in order" step 3 names it.
-   `done` continues to step 5. `flushed` self-heals on the new host (expected, not verified on a
+4. Read `cutover_flag` on the newest dedicated `SOLEUR_INNGEST_SERVER_PROBE` row (`flushed`, `armed`
+   and `flipping` emit no `noop-*` row, so an old `noop-done` proves nothing). `done`: run the replace
+   below. `flushed` self-heals on the new host (expected, not verified on a
    live replace): decide with the owner (runbook step 6) and do not dispatch `op=resume`. Any other
    value (`aborted`, which a failed verify after `op=resume` writes, `armed`, `flipping`,
    `rolled-back`, unset) has no dispatch: stop and escalate to the CTO ("`done` is not the only
-   stranding value"). Then run `inngest-host-replace` in its
-   own owner-authorized window.
+   stranding value"). Run `inngest-host-replace` only in
+   its own owner-authorized window.
 5. **The scheduler does not start on its own.** The new host inherits
    `INNGEST_CUTOVER_FLIP=done` and refuses to start. Recover with
-   `gh workflow run cutover-inngest.yml -f op=resume` after `bootstrap-done` for the new host;
-   it holds in `Waiting` until a human approves it. Do not retry the replace. See § Inherited
+   `gh workflow run cutover-inngest.yml -f op=resume` after `bootstrap-done` and the
+   `noop-done` row of the new host (runbook step 3; without it, do not resume). It holds in `Waiting` until a human approves it. Do not retry the replace. See § Inherited
    `done` in `knowledge-base/engineering/operations/runbooks/inngest-server.md`. Dark time lasts
    until that approval, and the replace job's green does not mean the host is serving.
 

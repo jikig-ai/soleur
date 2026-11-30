@@ -7,7 +7,7 @@
 # that can precede the verify) — drift-guarded by ci-deploy.test.sh (#5145).
 # Verify now gates on /health (process liveness); the cron-plan check is
 # ADVISORY — a standalone inngest restart de-plans crons until they re-arm async
-# via a web-platform redeploy (modified:true sync) or the cron health check
+# via a web-platform redeploy (re-registration) or the cron health check
 # self-heal (#5159).
 name: Restart Inngest Server
 

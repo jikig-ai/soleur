@@ -3,7 +3,7 @@
 Negative control first (nothing is 7 days old, so nothing may go), then age only
 the finished rows by 10 days and run again. The in-flight run must survive both.
 """
-import json, os, re, sqlite3, subprocess, sys
+import json, os, re, sqlite3, subprocess, sys, tempfile
 mode, ver, repo, out = sys.argv[1:5]
 SH = f"{repo}/apps/web-platform/infra/inngest-trace-retention.sh"
 env = {**os.environ}
@@ -25,7 +25,7 @@ else:
 def snap(): return {t: int(q(f"select count(*) from {t}")) for t in tables}
 def status(): return q("select status, count(*), count(ended_at), max(ended_at) from trace_runs group by status order by status").splitlines()
 def go(tag, *args):
-    e = {**env, "INNGEST_TRACE_RETENTION_MARKER": f"/tmp/marker-{mode}-{ver}-{tag}"}
+    e = {**env, "INNGEST_TRACE_RETENTION_MARKER": tempfile.mkdtemp() + "/marker"}
     p = subprocess.run(["bash", SH, *args], env=e, capture_output=True, text=True)
     return {"rc": p.returncode, "out": (p.stdout + p.stderr).strip().splitlines()}
 r = {"row": f"H8-{mode}", "v": ver, "status_codes": status(), "created_at_sample": q("select created_at from function_finishes limit 1"), "before": snap()}
