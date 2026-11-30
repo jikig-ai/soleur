@@ -6,8 +6,8 @@
 # loops. The session ended, nobody retired the canary, and its by-design incident stayed open.
 #
 # Conditions, read from this checkout (the sweeper checks out main) and from open GitHub issues:
-#   1  no canary resource block in apps/web-platform/infra/betterstack-logs-alerts.tf
-#   2  no OPEN ci/betterstack-incident issue titled exactly for the canary
+#   1  the canary's name on no non-comment line of apps/web-platform/infra/*.tf (resources and SQL local)
+#   2  no OPEN ci/betterstack-incident issue whose title names the canary or the production alert
 #   3  neither canary address on a non-comment line of apply-web-platform-infra.yml or the census suite
 #
 # Exit semantics (sweep-followthroughs.sh contract):
@@ -17,8 +17,8 @@
 #  78 REFUSED           xtrace is enabled while GH_TOKEN is live (#7797)
 # Never 1: an unretired canary is not a regression of anything.
 #
-# RESIDUAL: exit 0 does not prove the two vendor objects are gone. Condition 2 proves only that no mirror
-# issue is open. The apply log's `2 destroyed` and the vendor reads recorded on #12878 are that proof.
+# RESIDUAL: exit 0 does not prove the two vendor objects are gone, nor that the production alert is unpaused
+# with rows arriving. Condition 2 proves only that no mirror issue is open now. The apply log's `2 destroyed` and the vendor reads recorded on #12878 are that proof.
 #
 # CREDENTIAL POSTURE: GH_TOKEN with issues:read, declared via the directive's secrets= clause. No Better
 # Stack token: the issue mirror already reads the vendor.
@@ -39,7 +39,7 @@ esac
 
 REPO='jikig-ai/soleur'
 LABEL='ci/betterstack-incident'
-TITLE='[ci/betterstack-incident] soleur-inngest-cutover-flip-silent-canary-prd'
+NAME_PART='soleur-inngest-cutover-flip-silent'
 LIMIT=200
 PROD='inngest_cutover_flip_silent'
 CANARY="${PROD}_canary"
@@ -68,25 +68,27 @@ expect_line "$CENSUS" 'INTENDED_DESTROYS'
 
 holds_code() { # <file> <extended regex> -> 0 when a non-comment line matches
   local hit
-  hit="$(grep -vE '^[[:space:]]*#' "$1" | grep -cE -- "$2" || true)"
+  hit="$(grep -avE '^[[:space:]]*#' "$1" | grep -acE -- "$2" || true)"
   [[ "$hit" =~ ^[0-9]+$ ]] || cannot "counting matches in ${1#"$ROOT"/} failed"
   (( hit > 0 ))
 }
 
 open=()
-if holds_code "$TF" "resource[[:space:]]+\"[a-z_]+\"[[:space:]]+\"${CANARY}\""; then
-  open+=("condition 1: the canary is still declared in betterstack-logs-alerts.tf")
-fi
+for f in "${TF%/*}"/*.tf; do
+  if holds_code "$f" "$CANARY"; then
+    open+=("condition 1: the canary is still named in ${f#"$ROOT"/}")
+  fi
+done
 
 rows="$(timeout 60 gh issue list --repo "$REPO" --label "$LABEL" --state open --limit "$LIMIT" --json number,title 2>/dev/null)" \
   || cannot "listing open ${LABEL} issues failed"
 count="$(jq -e 'if type == "array" and all(.[]; (.number | type == "number") and (.title | type == "string")) then length else error("shape") end' <<<"$rows" 2>/dev/null)" \
   || cannot "the open ${LABEL} issue list has an unexpected shape"
 (( count < LIMIT )) || cannot "the open ${LABEL} issue list reached its limit of ${LIMIT}"
-issue="$(jq -r --arg t "$TITLE" 'first(.[] | select(.title == $t) | .number) // empty' <<<"$rows")" \
+issues="$(jq -r --arg t "$NAME_PART" '[.[] | select(.title | contains($t)) | "#\(.number)"] | join(" ")' <<<"$rows")" \
   || cannot "the open ${LABEL} issue list could not be projected"
-if [[ -n "$issue" ]]; then
-  open+=("condition 2: mirror issue #${issue} for the canary incident is still open")
+if [[ -n "$issues" ]]; then
+  open+=("condition 2: open incident issue(s) ${issues} name ${NAME_PART}")
 fi
 
 for f in "$WF" "$CENSUS"; do
@@ -98,8 +100,8 @@ done
 if (( ${#open[@]} )); then
   echo "ACTION REQUIRED: the inngest cutover-flip canary is not fully retired."
   printf -- '- %s\n' "${open[@]}"
-  echo "Next: merge the retirement PR (#13218, held on the merge freeze and the owner's go), then its cleanup PR. Do not close the mirror issue by hand while its incident is open."
+  echo "Next: the remaining steps are on #12878. Do not close a mirror issue by hand while its incident is open."
   exit 5
 fi
-echo "PASS: no canary resource, no open canary mirror issue, no canary address left in the apply workflow or the census."
+echo "PASS: no canary in the infra .tf files, no open canary or production mirror issue, no canary address left in the apply workflow or the census."
 exit 0

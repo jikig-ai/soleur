@@ -80,6 +80,12 @@ if [[ "$1" == "issue" ]]; then
   # these through `--jq .state` / `--jq '[.labels[].name]|join(",")'`, so a stub
   # answering `{"state":"OPEN"}` yields a $state that never equals OPEN and the
   # tracker is skipped as closed — turning the deny-path control green-by-accident.
+  # Per-number states: 8888 is closed, 7777 cannot be read at all, 6666 loses its labels read.
+  case "$ARGS" in
+    *\ 7777\ *) echo 'gh-stub: injected read failure' >&2; exit 1 ;;
+    *\ 6666\ --json\ labels*) echo 'gh-stub: injected read failure' >&2; exit 1 ;;
+    *\ 8888\ --json\ state*) printf '%s\n' 'CLOSED'; exit 0 ;;
+  esac
   case "$ARGS" in
     *--json\ state*)  printf '%s\n' 'OPEN' ;;
     *--json\ labels*)
@@ -220,6 +226,8 @@ Justification: reads armed as Monitor loops.' ;;
 Justification: a qualitative judgment.
 
 The fix was verified in-session before the push.' ;;
+  # One free body, for the window, phrase and tracker-state rows.
+  ovbody) printf '%b\n' "$OVBODY" ;;
   ovcrlf) printf 'Ref #9999 tracks the soak.\r\n\r\n<!-- gate-override: soak-followthrough-enrollment -->\r\nJustification: a qualitative judgment.\r\n\r\nThe fix was verified in-session before the push.\r\n' ;;
   *)      echo "gh-stub: unknown MODE=${MODE:-}" >&2; exit 64 ;;
 esac
@@ -233,11 +241,13 @@ raw_of() { # <command-string> <repo> <gh-mode> -> the hook's stdout; $HOOK_UT ov
   stub="$(mk_gh_stub "$repo" "$mode")"
   (cd "$repo" && jq -nc --arg c "$cmd" --arg d "$repo" \
           '{tool_name:"Bash", tool_input:{command:$c}, cwd:$d}' \
-        | PATH="$stub:$PATH" MODE="$mode" TRACKER_MODE="${TRACKER_MODE:-}" INCIDENTS_REPO_ROOT="$repo" bash "${HOOK_UT:-$HOOK}" 2>/dev/null)
+        | PATH="${EXTRA_PATH:+$EXTRA_PATH:}$stub:$PATH" MODE="$mode" TRACKER_MODE="${TRACKER_MODE:-}" OVBODY="${OVBODY:-}" INCIDENTS_REPO_ROOT="$repo" bash "${HOOK_UT:-$HOOK}" 2>/dev/null)
 }
 decision_of() { # <command-string> <repo> <gh-mode>
-  local out
-  out="$(raw_of "$@")"
+  local out rc=0
+  out="$(raw_of "$@")" || rc=$?
+  # A hook that died prints nothing too. An allow is a SILENT exit 0.
+  [[ "$rc" -eq 0 ]] || { echo "<crash:$rc>"; return; }
   [[ -z "${out//[[:space:]]/}" ]] && { echo "<none>"; return; }
   echo "$out" | jq -r '.hookSpecificOutput.permissionDecision // "<none>"' 2>/dev/null || echo "<jq-fail>"
 }
@@ -395,26 +405,23 @@ TRACKER_MODE=fenced check "G5-4 control: the FENCED body still DENIES (the widen
 # G5-3 (DISPATCH): with the fence-strip reverted in a copy of the hook, the FENCED tracker reads
 # as enrolled and the gate allows -- i.e. it certifies a tracker the sweeper will never run.
 # That is the defect this change closes, pinned as a mutation rather than asserted in prose.
-# The lib/ link is load-bearing: without it the mutant dies in its fail-hard source, prints
-# nothing, and scores as the expected allow with or without the mutation.
-assert_fixture_dir "$REPO"
-ln -s "$SCRIPT_DIR/lib" "$REPO/lib"
-G5_MUT="$REPO/hook-no-fence-strip.sh"
-# It turns off the strip's drop rule, so directive lines inside a fence survive. (It used to swap
-# only the directive grep to the raw body; the later earliest=/script= reads still used the stripped
-# one, so once the mutant could run at all it denied.)
-sed 's@^    fence { next }$@    0 { next }@' "$HOOK" > "$G5_MUT"
-if diff -q "$HOOK" "$G5_MUT" >/dev/null 2>&1; then
-  FAIL=$((FAIL+1)); echo "FAIL: G5-3 mutation did not land -- the fence-strip is not where this row mutates"
-else
-  _g5_stub="$(mk_gh_stub "$REPO" soakother)"
-  _g5_out="$(cd "$REPO" && jq -nc --arg c 'gh pr ready' --arg d "$REPO" \
-      '{tool_name:"Bash", tool_input:{command:$c}, cwd:$d}' \
-    | PATH="$_g5_stub:$PATH" MODE=soakother TRACKER_MODE=fenced INCIDENTS_REPO_ROOT="$REPO" bash "$G5_MUT" 2>/dev/null)"
-  _g5_dec="$(echo "$_g5_out" | jq -r '.hookSpecificOutput.permissionDecision // "<none>"' 2>/dev/null || echo '<none>')"
-  [[ -z "${_g5_out//[[:space:]]/}" ]] && _g5_dec="<none>"
-  check "G5-3 with the fence-strip reverted, the FENCED tracker reads as enrolled → allows (the strip is the mechanism)" "<none>" "$_g5_dec"
-fi
+# It turns off the strip's drop rule, so directive lines inside a fence survive.
+# Mutation rows. The copy needs the hook's lib/ beside it: without it the fail-hard source kills
+# the mutant, which prints nothing and scores as an allow whatever the mutation did.
+OV_DIR="$(mktemp -d -p "$HIC_TMPROOT")"
+assert_fixture_dir "$OV_DIR"
+ln -s "$SCRIPT_DIR/lib" "$OV_DIR/lib"
+ov_mutant() { # <row> <want> <mode> <sed-program>
+  local m="$OV_DIR/mutant.sh"
+  assert_fixture_dir "$m"
+  sed "$4" "$HOOK" > "$m"
+  if cmp -s "$HOOK" "$m"; then FAIL=$((FAIL+1)); echo "FAIL: $1 mutation did not land"; return; fi
+  # A mutant that cannot parse prints nothing and scores as an allow.
+  bash -n "$m" 2>/dev/null || { FAIL=$((FAIL+1)); echo "FAIL: $1 mutant does not parse"; return; }
+  check "$1" "$2" "$(HOOK_UT="$m" decision_of 'gh pr ready' "$REPO" "$3")"
+}
+TRACKER_MODE=fenced ov_mutant "G5-3 with the fence-strip reverted, the FENCED tracker reads as enrolled → allows (the strip is the mechanism)" "<none>" soakother \
+  's@^    fence { next }$@    0 { next }@'
 
 # --- #7164 envelope contract ------------------------------------------------
 # An ARRAY tool_input.command rendered across lines, matched the trigger regex
@@ -435,7 +442,7 @@ fi
 # --- #12878: a session is not an executor ---------------------------------------
 # The override used to be a bare literal match, so ANY justification waived enrollment, including
 # one naming a Monitor loop that died with its session. A paragraph naming a session-held executor
-# no longer overrides: the PR is then judged by enrollment like any other.
+# no longer overrides: the PR must then reference a tracker that is OPEN and enrolled.
 check "OV-1 override naming in-session Monitor loops, tracker unenrolled -> DENIES" "deny" \
   "$(decision_of 'gh pr ready' "$REPO" ovsession)"
 check "OV-2 the SAME body with the tracker enrolled -> allows (judged by enrollment)" "<none>" \
@@ -457,35 +464,76 @@ _ov_reason="$(raw_of 'gh pr ready' "$REPO" soakother | jq -r '.hookSpecificOutpu
 check "OV-9 an ordinary denial still offers the override" "offered" \
   "$(grep -qF '(c) Override' <<<"$_ov_reason" && printf offered)"
 
-# Mutation rows. The copy needs the hook's lib/ beside it: without it the fail-hard source kills
-# the mutant, which prints nothing and scores as an allow whatever the mutation did.
-OV_DIR="$(mktemp -d -p "$HIC_TMPROOT")"
-assert_fixture_dir "$OV_DIR"
-ln -s "$SCRIPT_DIR/lib" "$OV_DIR/lib"
-ov_mutant() { # <row> <want> <mode> <sed-program>
-  local m="$OV_DIR/mutant.sh"
-  assert_fixture_dir "$m"
-  sed "$4" "$HOOK" > "$m"
-  if cmp -s "$HOOK" "$m"; then FAIL=$((FAIL+1)); echo "FAIL: $1 mutation did not land"; return; fi
-  # A mutant that cannot parse prints nothing and scores as an allow.
-  bash -n "$m" 2>/dev/null || { FAIL=$((FAIL+1)); echo "FAIL: $1 mutant does not parse"; return; }
-  check "$1" "$2" "$(HOOK_UT="$m" decision_of 'gh pr ready' "$REPO" "$3")"
-}
 cp "$HOOK" "$OV_DIR/control.sh"
 check "OV-M0 control: an UNMUTATED copy in the sandbox still DENIES (the sandbox can run the hook)" "deny" \
   "$(HOOK_UT="$OV_DIR/control.sh" decision_of 'gh pr ready' "$REPO" ovsession)"
 ov_mutant "OV-M1 the bare override restored -> a session executor is waved through" "<none>" ovsession \
   's/^  \[\[ -n "\$VOIDED" \]\] || exit 0$/  exit 0/'
 ov_mutant "OV-M2 the scan stops after the first paragraph -> the second one is not read" "<none>" ovsecond \
-  's@{ in_para = 0 }@{ if (in_para) exit }@'
+  's@^      if (p !~ /\[\[:alnum:\]\]/) take = 1$@      exit@'
 ov_mutant "OV-M3 the phrase list emptied -> matches nothing" "<none>" ovsession \
   "s/^SESSION_EXECUTOR_RE=.*/SESSION_EXECUTOR_RE='\$^'/"
 ov_mutant "OV-M4 the scan widened to the whole body -> an unrelated paragraph denies" "deny" ovelsewhere \
-  's/^    in_para$/    1/'
-ov_mutant "OV-M5 a blank line must be empty -> CRLF never ends the paragraph" "deny" ovcrlf \
-  's@/^\[\[:space:\]\]\*\$/ { in_para = 0 }@/^$/ { in_para = 0 }@'
-ov_mutant "OV-M6 the no-tracker arm removed -> a voided override with no ref passes" "<none>" ovnoref \
-  's/&& ! voided_without_tracker; then/; then/'
+  's/^    BEGIN { RS = "" }$/    { print }/'
+ov_mutant "OV-M5 trailing whitespace kept -> a CRLF blank line never ends the paragraph" "deny" ovcrlf \
+  's@^  _override_paras=\$(sed .* <<<"\$PR_BODY" | awk@  _override_paras=$(cat <<<"$PR_BODY" | awk@'
+ov_mutant "OV-M6 the no-enrolled-tracker arm removed -> a voided override with no ref passes" "<none>" ovnoref \
+  's/&& ! voided_without_enrolled_tracker; then/; then/'
+
+# --- the override window, the phrase list and the tracker states (#12878 review) ---
+OV_MARK='<!-- gate-override: soak-followthrough-enrollment -->'
+ov_body() { # <row> <want> <body, printf %b>
+  local OVBODY="$3"
+  check "$1" "$2" "$(decision_of 'gh pr ready' "$REPO" ovbody)"
+}
+OV_REF='Ref #9999 tracks the soak.\n\n'
+ov_body "OV-10 a blank line between the marker and its justification -> DENIES" "deny" \
+  "${OV_REF}${OV_MARK}\n\nReads armed in-session as Monitor loops."
+ov_body "OV-11 the same with CRLF" "deny" \
+  "Ref #9999 tracks the soak.\r\n\r\n${OV_MARK}\r\n\r\nReads armed in-session.\r\n"
+ov_body "OV-12 the justification on the line ABOVE the marker -> DENIES" "deny" \
+  "${OV_REF}Reads were armed in-session.\n${OV_MARK}\nJustification: qualitative."
+ov_body "OV-13 a phrase wrapped across two lines -> DENIES" "deny" \
+  "${OV_REF}${OV_MARK}\nJustification: reads armed as Monitor\nloops."
+ov_body "OV-14 a phrase in backticks, double-spaced -> DENIES" "deny" \
+  "${OV_REF}${OV_MARK}\nJustification: armed with the \x60Monitor\x60  tool."
+ov_body "OV-15 a marker that stands alone takes ONE following paragraph, not two" "<none>" \
+  "${OV_REF}${OV_MARK}\n\nJustification: a qualitative judgment.\n\nVerified in-session."
+ov_body "OV-16 a marker with text in its own paragraph takes no following one" "<none>" \
+  "${OV_REF}${OV_MARK}\nJustification: a qualitative judgment.\n\nVerified in-session."
+for _p in 'in-session' 'in session' 'this session' 'session-held' 'session-bound' 'session-scoped' 'until-loop' \
+          'until loops' 'Monitor tool' 'Monitor-loop' 'Monitors armed' 'ScheduleWakeup' '/loop'; do
+  OVBODY="${OV_REF}${OV_MARK}\nJustification: held by (${_p}) here."
+  _ov_reason="$(OVBODY="$OVBODY" raw_of 'gh pr ready' "$REPO" ovbody | jq -r '.hookSpecificOutput.permissionDecisionReason // ""')"
+  check "OV-17 the phrase '${_p}' voids the override and is quoted bare" "quoted" "$(grep -qF "('${_p}')" <<<"$_ov_reason" && printf quoted)"
+done
+for _p in 'the signed-in-session cookie copy' 'the admin-session banner copy' 'the Better Stack monitor until the copy review' 'src/loop/x' 'a session of the board'; do
+  ov_body "OV-18 '${_p}' does not void the override" "<none>" "${OV_REF}${OV_MARK}\nJustification: a judgment on ${_p}."
+done
+OV_VOID="${OV_MARK}\nJustification: the session-held reads cover it."
+ov_body "OV-19 voided, its only tracker CLOSED -> DENIES" "deny" "Ref #8888 tracks the soak.\n\n${OV_VOID}"
+ov_body "OV-20 voided, its only tracker unreadable -> DENIES" "deny" "Ref #7777 tracks the soak.\n\n${OV_VOID}"
+ov_body "OV-21 voided, its only tracker's labels unreadable -> DENIES" "deny" "Ref #6666 tracks the soak.\n\n${OV_VOID}"
+ov_body "OV-22 control: NOT voided, an unreadable tracker still fails open" "<none>" "Ref #7777 tracks the soak."
+TRACKER_MODE=unfenced ov_body "OV-23 voided, one enrolled tracker beside a closed and an unreadable one -> allows" "<none>" \
+  "Ref #9999 tracks the soak. Ref #8888. Ref #7777.\n\n${OV_VOID}"
+ov_body "OV-24 a negation beside the marker cannot hide a void override -> DENIES" "deny" \
+  "${OV_MARK} not applicable: reads are in-session."
+for _r in 8888:'no OPEN tracker is referenced' 7777:'could not be read' 9999:'are not enrolled'; do
+  OVBODY="Ref #${_r%%:*}\n\n${OV_VOID}"
+  _ov_reason="$(OVBODY="$OVBODY" raw_of 'gh pr ready' "$REPO" ovbody | jq -r '.hookSpecificOutput.permissionDecisionReason // ""')"
+  check "OV-25 the denial for #${_r%%:*} names its own cause" "named" "$(grep -qF "${_r#*:}" <<<"$_ov_reason" && printf named)"
+done
+# An awk that cannot run: the body is scanned whole, never skipped.
+NOAWK="$(mktemp -d -p "$HIC_TMPROOT")"
+assert_fixture_dir "$NOAWK"
+printf '#!/bin/sh\nexit 1\n' > "$NOAWK/awk"; chmod +x "$NOAWK/awk"
+EXTRA_PATH="$NOAWK" check "OV-26 with a failing awk the void override still DENIES" "deny" \
+  "$(EXTRA_PATH="$NOAWK" decision_of 'gh pr ready' "$REPO" ovsession)"
+cp "$HOOK" "$OV_DIR/crash.sh"
+sed -i 's@^if \[\[ \${#UNENROLLED\[\@\]} -eq 0 \]\].*@nosuchcmd_crash; &@' "$OV_DIR/crash.sh"
+check "OV-27 a hook that dies is a crash, not an allow" "<crash:127>" \
+  "$(HOOK_UT="$OV_DIR/crash.sh" TRACKER_MODE=unfenced decision_of 'gh pr ready' "$REPO" ovsession)"
 
 rm -rf "$REPO"
 
@@ -506,7 +554,7 @@ if [[ "$PASS" -ne $((_c_pass + 1)) || "$FAIL" -ne $((_c_fail + 1)) ]]; then
 fi
 PASS=$_c_pass FAIL=$_c_fail   # unwind the self-test
 
-MIN_ASSERTIONS=42
+MIN_ASSERTIONS=78
 if [[ "$PASS" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FATAL: only %s assertions passed, floor is %s — the suite is vacuous\n' \
     "$PASS" "$MIN_ASSERTIONS" >&2

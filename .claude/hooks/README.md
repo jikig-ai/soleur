@@ -942,15 +942,15 @@ of `ship-operator-step-gate.sh`. Wired in the PreToolUse(Bash) chain after
 - **Fail-open:** non-merge command, no PR, no soak signal in the corpus, a tracker
   that can't be resolved (gh error), an HTML-comment override
   `<!-- gate-override: soak-followthrough-enrollment -->`, or
-  `SOLEUR_SKIP_SOAK_FOLLOWTHROUGH_GATE=1`. A session-held executor is not an
-  override. A human-gated decision is an exit-5 probe. An override paragraph that
-  names one (in-session, session-held, until-loop, Monitor tool/until/loop) is
-  void, and the PR is judged by enrollment (PR #12865).
+  `SOLEUR_SKIP_SOAK_FOLLOWTHROUGH_GATE=1`. An override whose paragraph (or, when
+  the marker stands alone, the next paragraph) matches `SESSION_EXECUTOR_RE` is
+  void (PR #12865). A human-gated decision is an exit-5 probe, not an override.
 - **Fail-closed (deny):** a soak signal is present AND ≥1 referenced **OPEN**
   tracker is definitively unenrolled (missing the `follow-through` label, the
   `<!-- soleur:followthrough … -->` directive, or its on-disk
   `scripts/followthroughs/*.sh`). Closed trackers are exempt. Also: the override is
-  void and the PR references no tracker at all.
+  void and no referenced tracker is OPEN and enrolled; a tracker `gh` cannot read
+  proves nothing there. Deleting the void override clears this (accepted residual).
 - `SOAK_RE` is kept **byte-identical** to the SKILL gate's regex; the parity is
   asserted by `plugins/soleur/test/ship-soak-followthrough-enrollment-gate.test.ts`.
 - **Why:** 2026-06-29 — PR #5671 (#5673) and PR #5675 (#5689) both shipped
@@ -996,7 +996,7 @@ The hook header points here for the authoritative map. In lifecycle order:
 | `follow-through-directive-gate.sh` | `gh issue create --label follow-through` | denies **creating** a tracker without a valid sweeper directive |
 | `/ship` Phase 6 | pre-`gh pr create` | blocks any auto-close match whose issue is outside the PR's intended set — **broader** than this hook's prose arm (it flags standalone closes too) |
 | `pr-quality-guards.yml` (`auto-close-scan` job, folded #8902) | `pull_request` events | **observational only** (always exits 0; its header says so) |
-| `ship-soak-followthrough-gate.sh` | `gh pr ready` / `merge --auto` | denies when a referenced tracker is **missing** sweeper enrollment |
+| `ship-soak-followthrough-gate.sh` | `gh pr ready` / `merge --auto` | denies when a referenced tracker is **missing** sweeper enrollment, or an override names a session-held executor and no tracker is enrolled |
 | **this hook** | plain `gh pr merge` | denies when a referenced issue **has** the `follow-through` label |
 
 The last two read the same label with **inverse** intent and can both fire on

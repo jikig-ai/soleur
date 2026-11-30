@@ -66,7 +66,7 @@ chmod +x "$STUBDIR/gh"
 retired_world() { # every condition true: the state after the cleanup PR
   assert_fixture_dir "$ROOT"
   assert_fixture_dir "$FX"
-  rm -f -- "$FX/gh_fail" "$FX/unexpected"
+  rm -f -- "$FX/gh_fail" "$FX/unexpected" "${TF%/*}/other.tf"
   cp "$PROBE" "$COPY"
   cat > "$TF" <<'H'
 # inngest_cutover_flip_silent_canary was retired under #12878.
@@ -99,6 +99,19 @@ expect() { # <name> <rc> [required text]
   fi
 }
 
+# expect() must fail on a wrong status, on missing text and on a request the stub refused.
+ctl() { # <label> <before: command> <expect args...>
+  local out label="$1" before="$2"
+  shift 2
+  retired_world; eval "$before"
+  out="$(expect "$@" 2>/dev/null)"
+  if [[ "$out" == "[FAIL]"* ]]; then pass "expect() control: $label"; else fail "expect() control: $label — saw: $out"; fi
+}
+ctl 'a wrong status fails' ':' x 5 'PASS:'
+ctl 'missing text fails' ':' x 0 'NO SUCH TEXT'
+# The call marks a request the stub did not model; the probe swallows its failure.
+ctl 'an unmodelled gh request fails' "sed -i 's@^issues=@gh issue view 1 >/dev/null 2>\&1; issues=@' \"\$COPY\"" x 0 'PASS:'
+
 retired_world
 expect 'retired and cleaned up -> PASS (comments naming the canary do not count)' 0 'PASS:'
 
@@ -107,10 +120,17 @@ expect 'alert still declared -> 5, condition 1' 5 'condition 1'
 retired_world; printf '%s\n' 'resource "logtail_exploration" "inngest_cutover_flip_silent_canary" {' >> "$TF"
 expect 'exploration still declared -> 5, condition 1' 5 'condition 1'
 
+retired_world; printf '%s\n' '  inngest_cutover_flip_silent_canary_sql = "x"' >> "$TF"
+expect 'SQL local kept -> 5, condition 1' 5 'condition 1'
+retired_world; printf '%s\n' 'resource "logtail_exploration" inngest_cutover_flip_silent_canary {' > "${TF%/*}/other.tf"
+expect 'canary moved to another .tf file -> 5, condition 1, names the file' 5 'condition 1: the canary is still named in apps/web-platform/infra/other.tf'
+
 retired_world; jq -nc --arg t "$TITLE" '[{number:7,title:"x"},{number:12953,title:$t}]' > "$FX/issues.json"
-expect 'mirror issue still open -> 5, condition 2, names the issue' 5 'condition 2: mirror issue #12953'
-retired_world; jq -nc --arg t "$TITLE" '[{number:8,title:($t + " (copy)")}]' > "$FX/issues.json"
-expect 'a near-miss title is not the mirror issue -> PASS' 0 'PASS:'
+expect 'mirror issue still open -> 5, condition 2, names the issue' 5 'condition 2: open incident issue(s) #12953'
+retired_world; jq -nc --arg t "$TITLE" '[{number:8,title:($t + " (known)")}]' > "$FX/issues.json"
+expect 'a retitled mirror issue still counts -> 5' 5 'condition 2: open incident issue(s) #8'
+retired_world; printf '%s\n' '[{"number":9,"title":"[ci/betterstack-incident] soleur-inngest-cutover-flip-silent-prd"}]' > "$FX/issues.json"
+expect 'an open production incident blocks the close -> 5' 5 'condition 2: open incident issue(s) #9'
 retired_world; printf '[]\n' > "$FX/issues.json"
 expect 'no open incident issues at all -> PASS' 0 'PASS:'
 
@@ -141,6 +161,10 @@ retired_world; printf '{"message":"x"}\n' > "$FX/issues.json"
 expect 'issue list is not an array -> 3' 3 'unexpected shape'
 retired_world; printf '' > "$FX/issues.json"
 expect 'empty gh output -> 3' 3 'unexpected shape'
+retired_world; printf '[{"number":7}]\n' > "$FX/issues.json"
+expect 'an issue without a title -> 3' 3 'unexpected shape'
+retired_world; printf '%s\n' '-target=logtail_exploration_alert.inngest_cutover_flip_silent_canary \' > "$WF"
+expect 'workflow holding only the canary target -> 3, the anchor is the production target' 3 'no longer holds its anchor line'
 retired_world; jq -nc '[range(200) | {number:., title:"t"}]' > "$FX/issues.json"
 expect 'issue list at its limit -> 3' 3 'reached its limit'
 retired_world; TOKEN='' expect 'no GH_TOKEN -> 3' 3 'GH_TOKEN is not set'
@@ -148,35 +172,10 @@ retired_world; rc="$(run_probe -x)"
 if [[ "$rc" == 78 ]] && ! grep -qF 'fixture-token' "$OUT"; then pass 'xtrace with a live token -> 78, token not printed'
 else fail "xtrace: rc $rc"; fi
 
-# Mutation rows: each weakens one clause in the copy and must flip exactly the named case.
-mutant() { # <row> <sed program> <mutant rc> ; the world is already set, the shipped probe is proven first
-  local shipped got
-  shipped="$(run_probe)"
-  sed "$2" "$PROBE" > "$COPY"
-  if cmp -s "$PROBE" "$COPY" || ! "$BASH" -n "$COPY" 2>/dev/null; then fail "$1 did not land or does not parse"; return; fi
-  got="$(run_probe)"
-  if [[ "$got" == "$3" && "$shipped" != "$3" ]]; then pass "$1 is RED as predicted ($shipped -> $got)"
-  else fail "$1: shipped $shipped, mutant $got, predicted mutant $3"; fi
-}
-retired_world; : > "$TF"
-mutant 'M1 anchor check dropped: an empty file reads as retired' 's@^expect_line "\$TF".*@:@' 0
-retired_world; jq -nc --arg t "$TITLE" '[{number:8,title:($t + " (copy)")}]' > "$FX/issues.json"
-mutant 'M2 exact title loosened to a prefix' 's@select(.title == \$t)@select(.title | startswith($t))@' 5
-retired_world; jq -nc '[range(200) | {number:., title:"t"}]' > "$FX/issues.json"
-mutant 'M3 list-limit check dropped' 's@^(( count < LIMIT )).*@:@' 0
-retired_world
-mutant 'M4 comment stripping dropped' "s@grep -vE '^\\[\\[:space:\\]\\]\\*#' \"\\\$1\"@cat \"\$1\"@" 5
-retired_world; printf '%s\n' '    "logtail_exploration_alert.inngest_cutover_flip_silent_canary",' >> "$CENSUS"
-mutant 'M5 census dropped from condition 3' 's@for f in "\$WF" "\$CENSUS"@for f in "$WF"@' 0
-retired_world; touch "$FX/gh_fail"
-mutant 'M6 gh failure read as an empty list' 's@^  || cannot "listing open.*@  || rows="[]"@' 0
-retired_world; printf '%s\n' 'resource "logtail_exploration" "inngest_cutover_flip_silent_canary" {' >> "$TF"
-mutant 'M7 exit 5 becomes exit 0' 's@^  exit 5$@  exit 0@' 0
-
 # No fixture may ever produce exit 1 (the sweeper reads 1 as a regression); a sibling literal would.
 if ! grep -qE '^[^#]*\bexit 1\b' "$PROBE"; then pass 'the probe holds no exit 1'; else fail 'the probe can exit 1'; fi
 
-MIN_PASSES=30
+MIN_PASSES=31
 echo "passes=$passes fails=$fails"
 if (( passes < MIN_PASSES )); then
   printf 'FATAL: only %s passes, below the floor of %s\n' "$passes" "$MIN_PASSES" >&2

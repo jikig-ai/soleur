@@ -22,15 +22,15 @@ art_33_deadline: "n/a — no personal-data breach (alert over operator telemetry
 
 # Incident Overview
 
-The Better Stack Logs alert `soleur-inngest-cutover-flip-silent-prd` opened incident 1051496324 on healthy data and has held it open since. Nothing went silent. The vendor evaluator reads `Current value: 0` for this `lower_than 1` row-count alert while 11 to 12 matching rows arrive every hour.
+The Better Stack Logs alert `soleur-inngest-cutover-flip-silent-prd` opened incident 1051496324 on healthy data and has held it open since (written 2026-11-18; it resolved on 2026-11-19, see Status). Nothing went silent. The vendor evaluator reads `Current value: 0` for this `lower_than 1` row-count alert while 11 to 12 matching rows arrive every hour.
 
 ## Status
 
-resolved — one of `resolved` / `unresolved but ended` / `ongoing`. Mirrors the `status:` frontmatter above; do not introduce a second source of truth. The inverted alert (PR #12865) was applied by run 44427650696 and incident 1051496324 resolved at 2026-11-19T00:15:00Z. Who or what resolved it is not measured. The throwaway canary is still live and is the only thing left open (#12878).
+resolved — one of `resolved` / `unresolved but ended` / `ongoing`. Mirrors the `status:` frontmatter above; do not introduce a second source of truth. The inverted alert (PR #12865) was applied by run 44427650696 and incident 1051496324 resolved at 2026-11-19T00:15:00Z. Who or what resolved it is not measured. On tracker #12878, only the throwaway canary's retirement is left; the other follow-ups are in the table at the end.
 
 ## Symptom
 
-Incident 1051496324 has been open since 2026-11-12T23:45:00Z (start time as Better Stack recorded it). Its metadata reads `Current value: 0`, `Operator: lower_than`, `Threshold value: 1`. Its GitHub mirror, #12726, a P1 action-required issue, collected a "Still open" comment every 15 minutes: 563 of them by 2026-11-18T16:46Z.
+Incident 1051496324 has been open since 2026-11-12T23:45:00Z (start time as Better Stack recorded it). Its metadata reads `Current value: 0`, `Operator: lower_than`, `Threshold value: 1`. Its GitHub mirror, #12726, a P1 action-required issue, collected a "Still open" comment every 15 minutes: 563 of them by 2026-11-18T16:46Z. (Written 2026-11-18; the incident resolved on 2026-11-19.)
 
 ## Incident Timeline
 
@@ -46,11 +46,11 @@ Order of events (load-bearing: the redaction sentinel scans this table; the Acto
 | agent | 2026-11-13T00:01:47Z | Re-arm apply (run 43333522781) modified `logtail_exploration_alert.inngest_cutover_flip_silent`; before that the alert was paused. |
 | agent | 2026-11-17T15:47:03Z | PR #12865 opened (draft): inverts the alert to the ADR-218 missing-count form (`higher_than 0`) and adds a throwaway canary. Merge waits for the owner's typed go. |
 | agent | 2026-11-17T15:50:00Z | Read-only diagnosis: object rows 11 to 12 per hour, no hour missing; largest gap 370 s against a 900 s window; the alert's own SQL replayed on four windows returned 3, 2, 2, 3. |
-| agent | 2026-11-19T00:15:00Z | Incident 1051496324 recorded as resolved. The canary incident 1054716397 carries a start of 00:14:59Z. |
+| vendor (not measured) | 2026-11-19T00:15:00Z | Incident 1051496324 recorded as resolved. Better Stack's stamp is about two and a half minutes before the apply below created the canary alert, so the cause is not measured. The mirror still listed it as open at 00:31Z and as gone at 00:46Z. The canary incident 1054716397 carries a start of 00:14:59Z. |
 | agent | 2026-11-19T00:17:34Z | Apply run 44427650696 (push of `52bf12cc5`, `2 added, 2 changed`) created the canary alert 2988798454. The run went red later, at the deploy-status probe. |
-| agent | 2026-11-19T09:56:00Z | Comment on #12878 stated the change was not applied. It had been applied for over nine hours. |
+| agent | 2026-11-19T09:56:00Z | Comment on #12878 stated the change would be applied by the first apply after #12931. Run 44427650696 had applied it over nine hours earlier. |
 | agent | 2026-11-20T00:17:00Z | Retirement of the canary due (apply +24 h). Not done: nothing outside the ended session was scheduled to do it. |
-| agent | 2026-11-30T17:40:40Z | Late read recorded on #12878: production alert unpaused at `higher_than 0`, 2 rows in the trailing 900 s, no production incident since the apply. |
+| agent | 2026-11-30T17:40:40Z | Late read taken (comment on #12878 at 17:43:59Z): production alert unpaused at `higher_than 0`, 2 rows in the trailing 900 s, no production incident since the apply. |
 
 ## Participants and Systems Involved
 
@@ -76,7 +76,7 @@ Triage-time competing hypotheses; the post-resolution final root cause lives in 
 
 ## Resolution
 
-PR #12865 inverts the alert to the ADR-218 missing-count form: value `greatest(toInt64(1) - toInt64(count(DISTINCT host_name)), 0)`, paging on `higher_than 0`, `treat_as_zero` kept. A throwaway canary, identical except for a host that never emits, proves the inverted shape can deliver an incident. The owner then resolves incident 1051496324.
+PR #12865 inverts the alert to the ADR-218 missing-count form: value `greatest(toInt64(1) - toInt64(count(DISTINCT host_name)), 0)`, paging on `higher_than 0`, `treat_as_zero` kept. A throwaway canary, identical except for a host that never emits, proves the inverted shape can deliver an incident. The plan was for the owner to resolve incident 1051496324; it was already resolved when next read (2026-11-30).
 
 ## Recovery verification
 
@@ -97,7 +97,7 @@ Read once, on 2026-11-30 (comment on #12878): alert 2988725419 unpaused at `high
 ## Versions of Components
 
 - **Version(s) that triggered the outage:** `apps/web-platform/infra/betterstack-logs-alerts.tf` as re-armed by PR #12709 (applied 2026-11-13T00:01:47Z).
-- **Version(s) that restored the service:** PR #12865 (`52bf12cc5`), applied by run 44427650696.
+- **Version(s) that restored the service:** PR #12865 (`9577d98f5e`), applied by run 44427650696 (push of `52bf12cc5`, the merge of PR #12704). That this apply is what resolved the incident is not measured.
 
 ## Impact details
 
@@ -122,7 +122,7 @@ Unknown / N/A
 
 ### Team Impact
 
-563 automated "Still open" comments (counted 2026-11-18T16:46Z) on P1 issue #12726, and one diagnosis session. Then 1,165 more on the canary's own mirror issue, 12953, from 2026-11-19 to 2026-11-30, and a second diagnosis session.
+563 automated "Still open" comments (counted 2026-11-18T16:46Z) on P1 issue #12726, and one diagnosis session. Then 1,165 more on the canary's own mirror issue, 12953, from 2026-11-19 to 2026-11-30T17:02Z, and a second diagnosis session.
 
 ## Lessons Learned
 
@@ -138,7 +138,7 @@ The cause was found entirely from read-only Logs and Uptime API reads, with no S
 
 The alert was re-armed in a shape already known to read 0 on this account, with no canary proving it could deliver.
 
-The fix then left its own tail. The post-apply reads and the canary's retirement were held by in-session Monitor loops, and the soak follow-through gate was overridden with that as the justification. The session ended and 11 days passed. The apply itself succeeded inside a run that ended red, so the tracker recorded "not applied".
+The fix then left its own tail. The post-apply reads and the canary's retirement were held by in-session Monitor loops, and the soak follow-through gate was overridden with that as the justification. The session ended and 11 days passed. PR #12865's own apply (run 44367779076) failed at plan, and the tracker said so correctly. A later push, for an unrelated PR, then applied the change inside a run that ended red. Nobody looked for a later apply, so the tracker kept saying the change was waiting.
 
 ## Action Items & Follow-ups
 
@@ -148,6 +148,7 @@ Every action item and follow-up so this incident cannot recur (save logs, add te
 
 | Issue | Action | Status |
 |---|---|---|
-| #12878 | Canary retirement (PR #13218, held on the merge freeze and the owner's go), its cleanup PR, and the scheduled retirement probe. The reads were missed; one late read is recorded | open |
+| #12878 | Post-apply reads (+25 min, +4 h, +24 h), canary retirement under F2 amended, owner-go resolve of incident 1051496324 | open |
+| #12878 | Added 2026-11-30: canary retirement (PR #13218, held on the merge freeze and the owner's go), its cleanup PR, and the scheduled retirement probe. The reads above were missed; one late read is recorded | open |
 | #12190 | Heartbeat poller fallback if the canary shows the inverted shape cannot deliver | open |
 | #12917 | Shared HCL lexer residual (`${ }` depth tracking) that the flip guard confines but does not fix | open |

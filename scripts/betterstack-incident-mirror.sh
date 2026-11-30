@@ -15,16 +15,17 @@
 #      projection is the control (public-comment discipline, send-failed-alert-probe-8097.sh).
 #   2. For each open incident: dedupe by BODY MARKER (never title — the #10918 class). A
 #      marker-matched open issue is counted (`unchanged`) and NOT written to: its open state says
-#      the incident is open, and the Sentry check-in says this mirror is alive (ADR-298). With no
-#      match, create with labels ci/betterstack-incident, action-required, priority/p1-high. A
+#      the incident is open, and the Sentry check-in records that this mirror is alive (unrouted:
+#      a miss emails nobody until it is routed, #10390). With no match, create with labels ci/betterstack-incident, action-required, priority/p1-high. A
 #      human-filed same-TITLE issue with no marker is untouched.
-#   3. `pagination.next` non-null: annotated AND page 1 processed AND a degraded-class issue
+#   3. `pagination.next` non-null (or pagination not an object): annotated AND page 1 processed AND a degraded-class issue
 #      filed — `[ci/betterstack-incident-mirror]` is a DISTINCT title from the incident class
 #      so the two classes never collide in dedupe.
 #   4. Resolve: close mirror-filed open issues whose incident-id the filing pass did not TOUCH
 #      this run. THE ORDER IS LOAD-BEARING (Guard 1 row 3): resolve reads the touched-ledger
 #      the filing pass writes; a resolve that ran first would see it empty and close live
-#      issues. Any gh write failure aborts before resolve, so "untouched" means "absent from
+#      issues, and a ledger that does not cover the list stops the run. Any gh write failure
+#      aborts before resolve, so "untouched" means "absent from
 #      the vendor's open list".
 #
 # EXIT CONTRACT. Exit 0 means exactly {mirrored, no_incidents} for every run that reached a
@@ -39,7 +40,7 @@
 # scripts/betterstack-query.sh. GH_TOKEN/GH_REPO drive the gh CLI (issues: write).
 #
 # Observability: the workflow's terminal sentry-heartbeat step checks in `ok` only on a
-# deciding exit 0; a missed check-in is the dead-mirror page (ADR-248 dispatch table row).
+# deciding exit 0; a missed check-in opens a Sentry issue and is unrouted (ADR-298, #10390).
 # Harness: scripts/betterstack-incident-mirror.test.sh.
 set -uo pipefail
 
@@ -172,8 +173,9 @@ read_open_incidents() {
   projected="$(jq -c '[.data[] | {id: (.id | tostring), name: .attributes.name, cause: .attributes.cause, started_at: .attributes.started_at}]' "$WORK/api.json" 2>/dev/null)" \
     || fail_read api_malformed "the incidents list could not be projected."
   OPEN_COUNT="$(printf '%s' "$projected" | jq 'length')"
-  PAGED=0
-  if [[ -n "$(jq -r '.pagination.next // empty' "$WORK/api.json")" ]]; then PAGED=1; fi
+  # Only an object with a null `next` proves this is the whole list.
+  PAGED=1
+  if jq -e '(.pagination | type == "object") and .pagination.next == null' "$WORK/api.json" >/dev/null 2>&1; then PAGED=0; fi
 }
 
 # ── READ 2: open issues on the label -> dedupe map (incident-id marker -> number) ───────
@@ -190,11 +192,13 @@ read_open_issues() {
   if [[ "$(jq 'length' "$WORK/issues.json")" -ge 200 ]]; then
     fail_read issues_truncated "the open $ISSUE_LABEL issue list hit the --limit 200 bound; a partial dedupe map would double-file, so nothing was filed or closed."
   fi
-  jq -r '.[] | ((.body // "") | [scan("betterstack-incident id=[A-Za-z0-9_-]+")] | first // "") as $m
-       | select($m != "") | "\($m | sub("betterstack-incident id=";""))\t\(.number)"' \
+  # A whole line, and the last one: an issue that only QUOTES a marker (in prose, or in a cause
+  # this file rendered above its own marker) must not stand in for that incident's mirror.
+  jq -r '.[] | ((.body // "") | split("\n") | map(rtrimstr("\r") | capture("^<!-- betterstack-incident id=(?<i>[A-Za-z0-9_-]+) -->$") | .i) | last // "") as $m
+       | select($m != "") | "\($m)\t\(.number)"' \
        "$WORK/issues.json" > "$WORK/issue_map" \
     || fail_read issues_malformed "the dedupe map could not be built."
-  DEGRADED_NUM="$(jq -r --arg m "$DEGRADED_MARKER" '.[] | select((.body // "") | contains($m)) | .number' "$WORK/issues.json" | head -1)"
+  DEGRADED_NUM="$(jq -r --arg m "$DEGRADED_MARKER" '.[] | select((.body // "") | split("\n") | any(rtrimstr("\r") == "<!-- " + $m + " -->")) | .number' "$WORK/issues.json" | head -1)"
 }
 
 # ── FILING PASS: one issue per open incident, keyed on the body marker ─────────────────
@@ -215,7 +219,7 @@ file_one() { # <projected incident object>
     fail_write "id_shape" "incident id failed the [A-Za-z0-9_-] shape the dedupe marker assumes; refusing to file an un-dedupable marker."
   fi
   title="$TITLE_PREFIX $name"
-  num="$(awk -F'\t' -v id="$id" '$1 == id {print $2}' "$WORK/issue_map" | head -1)"
+  num="$(awk -F'\t' -v id="$id" '$1"" == id"" {print $2}' "$WORK/issue_map" | head -1)"
   if [[ -n "$num" ]]; then
     unchanged=$((unchanged + 1))
   else
@@ -319,6 +323,8 @@ ensure_labels
 : > "$WORK/touched"
 file_open_incidents
 handle_paged
+# Resolve reads the ledger, so a ledger that misses a listed incident would close a live issue.
+(( $(wc -l < "$WORK/touched") == OPEN_COUNT )) || fail_read touched_mismatch "the filing pass did not cover every listed incident; nothing was closed."
 # PAGED=1 means page 1 is a PROVABLE subset only: an untouched mirror issue may still be
 # live on page 2+. Resolving here would close live incidents' issues with a false
 # "resolved upstream" comment — the silent-page class this file exists to close.

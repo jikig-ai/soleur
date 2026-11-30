@@ -19,15 +19,17 @@
 #   - command is not `gh pr ready` / `gh pr merge --auto`
 #   - cannot read PR body (no PR yet / gh unauthenticated)
 #   - PR body has no soak signal
-#   - operator-attestation override present AND its paragraph names no
-#     session-held executor (see "A SESSION IS NOT AN EXECUTOR" below)
+#   - operator-attestation override present AND it names no session-held
+#     executor (see "A SESSION IS NOT AN EXECUTOR" below)
 #   - a referenced tracker cannot be resolved (gh error) — the SKILL gate +
-#     agent remain the backstop for the ambiguous case
+#     agent remain the backstop for the ambiguous case. NOT when the override is
+#     void: that PR has already shown it has no executor, so it must prove one.
 #
 # Fail-closed condition (deny + emit_incident):
 #   - a soak signal is present AND >=1 referenced OPEN tracker is definitively
 #     NOT enrolled (missing follow-through label, directive, or on-disk script)
-#   - a soak signal is present, the override is void, and no tracker is referenced
+#   - the override is void AND no referenced tracker is OPEN and enrolled
+# Accepted residual: deleting the void override clears the last condition.
 
 set -eo pipefail
 
@@ -101,22 +103,35 @@ PR_BODY=$(gh pr view "$PR_NUM" --json body --jq .body 2>/dev/null || true)
 # Operator-attestation override in the PR body (soak genuinely non-mechanizable).
 #
 # A SESSION IS NOT AN EXECUTOR (#12878). A justification that names one does not override; the PR
-# is then judged by enrollment like any other. Scope: each override line up to the next blank line,
-# so session words elsewhere in the body do not count. `[[:space:]]` covers the CR of a CRLF body.
-# A human-gated decision is not a reason to override either: enroll an exit-5 (awaiting operator)
-# probe. **Why:** PR #12865 waived enrollment by naming in-session Monitor loops; the session ended,
-# three dated reads were never taken and a throwaway canary outlived its retirement date by 11 days.
-SESSION_EXECUTOR_RE='in-session|session-held|until-loops?|monitor (tool|until|loop)'
+# must then reference a tracker that is OPEN and enrolled. A human-gated decision is not a reason to
+# override either: enroll an exit-5 (ACTION REQUIRED) probe. **Why:** PR #12865 waived enrollment by
+# naming in-session Monitor loops; the session ended and nothing took the reads.
+#
+# Window: the whole paragraph holding the marker, plus the next paragraph when the marker stands
+# alone. Session words elsewhere in the body do not count. Backticks, asterisks and line wraps are
+# removed before matching.
+# Accepted residuals: a paraphrase ("I will check tomorrow"), non-ASCII hyphens and entities, a
+# justification further away, and false voids such as a negated mention (the denial says so).
+SESSION_EXECUTOR_RE='(^|[^[:alnum:]-])(in[- ]session|this session|session-(held|bound|scoped)|until[- ]loops?|monitors?[- ](tool|loops?|armed)|schedulewakeup|/loop)([^[:alnum:]_]|$)'
 VOIDED=""
 if grep -q 'gate-override: soak-followthrough-enrollment' <<<"$PR_BODY"; then
+  # The sed makes a whitespace-only line (and the CR of a CRLF body) a paragraph break for awk.
   # An awk that cannot run scans the whole body: the gate stays noisy, never blind.
-  _override_paras=$(awk '
-    /gate-override: soak-followthrough-enrollment/ { in_para = 1 }
-    /^[[:space:]]*$/ { in_para = 0 }
-    in_para
-  ' <<<"$PR_BODY" || printf '%s' "$PR_BODY")
+  _override_paras=$(sed 's/[[:space:]]*$//' <<<"$PR_BODY" | awk -v m='<!-- gate-override: soak-followthrough-enrollment -->' '
+    BEGIN { RS = "" }
+    take { print; take = 0 }
+    index($0, "gate-override: soak-followthrough-enrollment") {
+      print
+      p = $0; i = index(p, m)
+      if (i) p = substr(p, 1, i - 1) substr(p, i + length(m))
+      if (p !~ /[[:alnum:]]/) take = 1
+    }
+  ' || printf '%s' "$PR_BODY")
+  _override_paras=$(tr -d '`*' <<<"$_override_paras" | tr -s '[:space:]' ' ')
   VOIDED=$(grep -oiE "$SESSION_EXECUTOR_RE" <<<"$_override_paras" | head -1 || true)
   [[ -n "$VOIDED" ]] || exit 0
+  # The match carries its boundary characters; the denial quotes only the phrase.
+  VOIDED=$(sed -E 's@^[^[:alnum:]/]+@@; s@[^[:alnum:]]+$@@' <<<"$VOIDED")
 fi
 
 # Build the scan corpus: PR body (fenced code stripped, fail-closed on unbalanced
@@ -290,7 +305,8 @@ fi
 
 # Soak signal — MUST stay byte-identical to ship/SKILL.md §Detection SOAK_RE.
 SOAK_RE='soak|stays? (at )?(~?0|zero)|[0-9]+[- ]day[s]?( post-deploy| soak)|post-deploy (soak|verif|observ)|adopting[[:space:]]*(→|->|to)[[:space:]]*accepted|status[[:space:]]+flip'
-if ! LC_ALL=C.UTF-8 grep -qiE "$SOAK_RE" "$CORPUS" 2>/dev/null && ! grep -qiE "$SOAK_RE" "$CORPUS" 2>/dev/null; then
+# A void override IS a soak declaration; the negation strip above may have dropped its line.
+if [[ -z "$VOIDED" ]] && ! LC_ALL=C.UTF-8 grep -qiE "$SOAK_RE" "$CORPUS" 2>/dev/null && ! grep -qiE "$SOAK_RE" "$CORPUS" 2>/dev/null; then
   exit 0
 fi
 
@@ -313,8 +329,8 @@ fi
 # **Why:** #7278 / PR #7343 — flagged #7278 (the PR's own `Closes` target) while #7339 and
 # #7340, the actual soak trackers, carried label + directive + committed probe.
 # `|| true` because ZERO refs is a NORMAL answer, not an error: a PR that declares a soak but
-# cites no tracker must reach the loop below (which then finds nothing to check) rather than
-# die here. grep exits 1 on no-match, and under `set -e` that would abort the hook mid-gate —
+# cites no tracker must reach the loop below (which then finds nothing to check; only a void
+# override denies it) rather than die here. grep exits 1 on no-match, and under `set -e` that would abort the hook mid-gate —
 # a gate that crashes is indistinguishable from one that passed. Caught by
 # scripts/lint-shell-capture-exit.py once the edit above moved this line off its baselined entry.
 REFS=$(grep -oiE '(Ref|Tracks)[[:space:]]+#[0-9]+' "$CORPUS" | grep -oE '[0-9]+' | sort -u || true)
@@ -346,13 +362,16 @@ if [[ -n "$CLOSES" ]]; then
 fi
 
 UNENROLLED=()
+ENROLLED_N=0
+UNREADABLE=()
 for n in $REFS; do
-  state=$(gh issue view "$n" --json state --jq .state 2>/dev/null || echo "")
+  state=$(gh issue view "$n" --json state --jq .state 2>/dev/null || echo "__ERR__")
+  [[ "$state" == "__ERR__" ]] && { UNREADABLE+=("$n"); continue; }
   [[ "$state" == "OPEN" ]] || continue   # closed/absent trackers need no enrollment
   labels=$(gh issue view "$n" --json labels --jq '[.labels[].name]|join(",")' 2>/dev/null || echo "__ERR__")
   body=$(gh issue view "$n" --json body --jq .body 2>/dev/null || echo "__ERR__")
   # Fail-open on a gh error for this tracker (cannot prove non-enrollment).
-  [[ "$labels" == "__ERR__" || "$body" == "__ERR__" ]] && continue
+  [[ "$labels" == "__ERR__" || "$body" == "__ERR__" ]] && { UNREADABLE+=("$n"); continue; }
   enrolled=0
   # FENCE-STRIP BEFORE THE ENROLMENT GREP (#7490). The sweeper SKIPS fenced blocks, so a
   # directive inside a code fence enrols nothing — this gate must agree with the consumer or it
@@ -417,11 +436,11 @@ for n in $REFS; do
     spath=$(printf '%s' "$unfenced_body" | grep -oE 'script=scripts/followthroughs/[^[:space:]]+\.sh' | head -1 | sed 's/^script=//' || true)
     [[ -n "$spath" && -f "$spath" ]] && enrolled=1
   fi
-  [[ "$enrolled" == 1 ]] || UNENROLLED+=("$n")
+  if [[ "$enrolled" == 1 ]]; then ENROLLED_N=$((ENROLLED_N + 1)); else UNENROLLED+=("$n"); fi
 done
 
-voided_without_tracker() { [[ -n "$VOIDED" && -z "${REFS//[[:space:]]/}" ]]; }
-if [[ ${#UNENROLLED[@]} -eq 0 ]] && ! voided_without_tracker; then
+voided_without_enrolled_tracker() { [[ -n "$VOIDED" && $ENROLLED_N -eq 0 ]]; }
+if [[ ${#UNENROLLED[@]} -eq 0 ]] && ! voided_without_enrolled_tracker; then
   exit 0
 fi
 
@@ -429,17 +448,19 @@ declare -f emit_incident >/dev/null && \
   emit_incident wg-pm-class-followthrough-for-operator-dogfood deny \
     "PRs adding operator-only routes, cross-origin form-POST, c" "$CMD" 2>/dev/null || true
 
-if voided_without_tracker; then
-  PROBLEM="but it references no tracker issue that the follow-through sweeper could run."
-else
+if [[ ${#UNENROLLED[@]} -gt 0 ]]; then
   PROBLEM="but referenced tracker(s) $(printf '#%s ' "${UNENROLLED[@]}")are not enrolled in the follow-through sweeper."
+elif [[ ${#UNREADABLE[@]} -gt 0 ]]; then
+  PROBLEM="but referenced tracker(s) $(printf '#%s ' "${UNREADABLE[@]}")could not be read, so nothing proves an executor. Retry once gh can read them."
+else
+  PROBLEM="but no OPEN tracker is referenced. Add 'Ref #<tracker>' (or 'Tracks #<tracker>') on an unfenced line of the PR body: a closed issue, or one this PR closes, does not count. Run 'gh pr edit' as its own command, then re-issue."
 fi
 OPTION_C="  (c) Override (non-mechanizable soak): add '<!-- gate-override: soak-followthrough-enrollment -->' + a one-line justification to the PR body, or run with SOLEUR_SKIP_SOAK_FOLLOWTHROUGH_GATE=1. A session-held executor is not an override. A human-gated decision is an exit-5 probe."
 if [[ -n "$VOIDED" ]]; then
   PROBLEM="${PROBLEM}
 
 The soak override in the PR body is void: its justification names a session-held executor ('${VOIDED}'). A session ends and nothing then runs the read."
-  OPTION_C="A human-gated decision is not an exception: enroll a probe that exits 5 (awaiting operator) until it is made. If the phrase does not name the executor, reword the justification."
+  OPTION_C="A human-gated decision is not an exception: enroll a probe that exits 5 (ACTION REQUIRED) until it is made. Any mention in the override paragraph voids it, a negated one included: if '${VOIDED}' is not the executor, remove it and state what does run the read."
 fi
 REASON="BLOCKED: PR #${PR_NUM} declares a post-deploy soak close-criterion, ${PROBLEM}
 
@@ -447,7 +468,7 @@ Each soak-gated tracker MUST carry: the 'follow-through' label + a '<!-- soleur:
 
 Resolve via one of:
   (a) Enroll now — scaffold from plugins/soleur/skills/ship/references/followthrough-stub-template.sh (Sentry-rate soaks: mirror scripts/followthroughs/reconcile-ff-only-sentry-4977.sh), label + add the directive to each tracker, land the script, then re-issue.
-  (b) Cite an existing enrollment PR/issue and add the directive.
+  (b) Reference an already enrolled OPEN issue as 'Ref #<tracker>' in the PR body.
 ${OPTION_C}
 
 See knowledge-base/engineering/operations/runbooks/followthrough-convention.md and ship/SKILL.md §Soak-Gated Follow-Through Enrollment Gate."
