@@ -131,8 +131,11 @@ describe("ship/SKILL.md Deploy Pipeline Fix Drift Gate — structure", () => {
 
 describe("ship/SKILL.md gate — verbatim canonical command + verification", () => {
   test("emits the canonical terraform apply command verbatim", () => {
+    // The canonical form is the R2-anchored invocation — a plain `bash scripts/lib/...`
+    // relative anchor is what the anchoring ratchet reds, so the verbatim pin names the
+    // anchored shape (#13006).
     expect(GATE_SECTION).toContain(
-      "bash scripts/lib/doppler-read.sh tfapply apply -target=terraform_data.deploy_pipeline_fix -input=true",
+      'bash "$(git rev-parse --show-toplevel)/scripts/lib/doppler-read.sh" tfapply apply -target=terraform_data.deploy_pipeline_fix -input=true',
     );
     expect(GATE_SECTION).toContain("knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md");
   });
