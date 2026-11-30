@@ -150,14 +150,14 @@ Machine-readable form, read by the formatter and linter gate (ADR-336): [format-
 (Biome by default; ESLint + Prettier when the project already uses them), the reason for that
 choice, the rule that a project's existing configuration wins, the install steps and config files.
 Next.js and React add only what follows. If `soleur:typescript-node` is not installed, use the
-table below as the whole default (`npx @biomejs/biome init` writes `biome.json`). The commands do
+table below as the whole default (`npx --no-install biome init` writes `biome.json`). The commands do
 not change:
 
 | Role | Biome (default) | ESLint + Prettier |
 |---|---|---|
-| format-check | `npx @biomejs/biome format .` | `npx prettier . --check` |
-| format-write | `npx @biomejs/biome format --write .` | `npx prettier . --write` |
-| lint | `npx @biomejs/biome lint .` | `npx eslint .` |
+| format-check | `npx --no-install biome format .` | `npx prettier . --check` |
+| format-write | `npx --no-install biome format --write .` | `npx prettier . --write` |
+| lint | `npx --no-install biome lint .` | `npx eslint .` |
 
 Run the project's own `package.json` script for a role when it has one.
 

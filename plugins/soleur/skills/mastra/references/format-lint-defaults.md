@@ -10,6 +10,6 @@ it, as that section requires.
 
 ```soleur-format-lint-defaults
 extends: typescript-node
-lint: npx @biomejs/biome lint . && MASTRA_TELEMETRY_DISABLED=1 npx mastra lint
+lint: npx --no-install biome lint . && MASTRA_TELEMETRY_DISABLED=1 npx mastra lint
 lint_script: biome lint . && MASTRA_TELEMETRY_DISABLED=1 mastra lint
 ```
