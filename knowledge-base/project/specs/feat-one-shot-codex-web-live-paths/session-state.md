@@ -5702,3 +5702,26 @@
 - GitHub main advanced to `4d9d20efb55d` and still ends at migration 189.
   PR #9051 remains draft at `2cb8c6d98325` with auto-merge off. Issue
   #11170 remains open. The companion and its verification are local.
+
+### Recovery continuation — 2026-11-30, pushed-head comparison and resume fixture
+
+- Compared the five reproducibly failing suites between pushed head
+  `2cb8c6d98325` and local companion `e5a8f8f634ae`. Both used exports
+  of their tracked application and shared test helpers, the same
+  installed dependencies, and pinned Node 22.23.4 with a clean test
+  environment. The initial app-only export omitted the shared setup and
+  could not start any tests. Including the helper directory resolved
+  setup for both arms. All 109 test verdicts matched by suite and test
+  name, with 75 passes and the same 34 failures in each arm. The other
+  19 files from the full Vitest failure list still need triage.
+- The Codex resume suite now supplies qualification solely for its
+  synthetic dispatch case, along with the current workspace and the
+  repository lookup result expected by the handler. The corrected
+  resume case exercised the synthetic stream and lifecycle write. All
+  55 tests across the resume, context-path and production-boundary
+  suites passed. Targeted ESLint and strict TypeScript for the modified
+  test and its import graph passed.
+- GitHub main at `d5897d4bb1de` still ends at migration 189. Issue #11170
+  is open and PR #9051 remains draft at `2cb8c6d98325` with auto-merge
+  off. Source qualification and all shared apply and merge gates
+  remain pending.

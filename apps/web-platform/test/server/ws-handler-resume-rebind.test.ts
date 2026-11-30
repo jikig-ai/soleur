@@ -27,7 +27,7 @@ const CONV_ID = "conv-resume-1";
 const WORKSPACE_ID = "a1b2c3d4-0000-4000-8000-000000000123";
 const USER_ID = "user-resume-A";
 
-const { rpcSpy, singleSpy, engineRunSpy } = vi.hoisted(() => ({
+const { rpcSpy, singleSpy, engineRunSpy, workspaceStateSpy, qualification } = vi.hoisted(() => ({
   rpcSpy: vi.fn(
     async (name?: string): Promise<{
       data?: { id: string };
@@ -46,6 +46,10 @@ const { rpcSpy, singleSpy, engineRunSpy } = vi.hoisted(() => ({
     error: null,
   })),
   engineRunSpy: vi.fn(async (): Promise<{ data: Record<string, unknown> | null; error: null }> => ({ data: null, error: null })),
+  workspaceStateSpy: vi.fn(async (): Promise<{ data: { current_workspace_id: string } | null; error: null }> => (
+    { data: null, error: null }
+  )),
+  qualification: { syntheticDispatch: false },
 }));
 
 vi.mock("@/lib/supabase/service", () => ({
@@ -80,7 +84,15 @@ vi.mock("@/server/codex-conversation-runtime", () => ({
 
 vi.mock("@/server/current-repo-url", () => ({
   getCurrentRepoUrl: vi.fn(async () => REPO_URL),
+  readCurrentRepoUrlResult: vi.fn(async () => ({ url: REPO_URL, degraded: false })),
 }));
+
+vi.mock("@/server/codex-dispatch-qualification", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/codex-dispatch-qualification")>();
+  return {
+    codexDispatchQualified: () => qualification.syntheticDispatch || actual.codexDispatchQualified(),
+  };
+});
 
 // #5275 — this suite covers the FR1 rebind, not the in-flight restore. Stub the
 // restore helper so no real `git` subprocess runs against a synthetic workspace
@@ -113,7 +125,8 @@ vi.mock("@/lib/supabase/tenant", () => {
       chain[m] = () => chain;
     }
     chain.single = singleSpy;
-    chain.maybeSingle = table === "agent_engine_runs" ? engineRunSpy : singleSpy;
+    chain.maybeSingle = table === "user_session_state" ? workspaceStateSpy
+      : table === "agent_engine_runs" ? engineRunSpy : singleSpy;
     // Thenable so `await tenantClient.from(...).select().eq().neq().gte()`
     // resolves to an empty (no live sibling slot) result.
     chain.then = (resolve: (v: { data: unknown[]; error: null }) => unknown) =>
@@ -157,10 +170,12 @@ describe("ws-handler resume_session — FR1 workspace rebind", () => {
     singleSpy.mockClear();
     engineRunSpy.mockReset();
     engineRunSpy.mockResolvedValue({ data: null, error: null });
+    workspaceStateSpy.mockReset().mockResolvedValue({ data: null, error: null });
     streamReplayBuffer.reset();
   });
 
   afterEach(() => {
+    qualification.syntheticDispatch = false;
     sessions.delete(USER_ID);
     streamReplayBuffer.reset();
   });
@@ -354,7 +369,9 @@ describe("ws-handler resume_session — FR1 workspace rebind", () => {
     expect(frames).not.toContain("session_started");
   });
 
-  it("dispatches a Codex-bound chat turn on an already resumed session", async () => {
+  it("dispatches a qualified synthetic Codex turn on an already resumed session", async () => {
+    qualification.syntheticDispatch = true;
+    workspaceStateSpy.mockResolvedValue({ data: { current_workspace_id: WORKSPACE_ID }, error: null });
     engineRunSpy.mockResolvedValue({
       data: {
         id: "run-codex-1",
