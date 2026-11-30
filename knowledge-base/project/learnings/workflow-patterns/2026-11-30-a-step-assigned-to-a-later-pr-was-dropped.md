@@ -16,8 +16,8 @@ The Cloudflare account migration (#12931) moved the soleur.ai zone, so the `RULE
 `tests/scripts/lib/inngest-public-sdk-url-preflight.sh` had to change. At least four places gave that step to "PR2": the
 runbook, an issue comment, the comment above the pin, and the comment above the B10 test in
 `terraform-target-parity.test.ts`. PR2 (#12958, 73 files) merged on 2026-11-28 without touching the preflight, and its
-body names neither `RULESET_ID` nor the re-pin. The refusal was posted on #12742 on 2026-11-29 and read as
-"PR2 still to come"; that PR2 had already merged without the step was recognised on 2026-11-30, from that same work.
+body names neither `RULESET_ID` nor the re-pin. The refusal was posted on #12742 on 2026-11-29 and listed as
+remaining work, "PR2 of #12931 re-pins `RULESET_ID`"; that PR2 had already merged without the step was recognised on 2026-11-30, from that same work.
 
 After the zone flip, while the credential read the new zone, the miss could only fail closed: an id mismatch refuses
 `[ruleset-id]` before any terraform step. That was seen only in local judge runs. Every manual run of
@@ -68,10 +68,10 @@ comment lists the rest. #12958's body did not cite #12931, so an issue search al
 6. **The overlap preflight reported a duplicate (exit 12) on an auto-generated commit title.** Recovery: CTO agent ruled
    that #13190 carries the re-pin (recorded on #12931). **Prevention:** #13139.
 7. **Local runs hit timeouts or a slow setup hook under host load** (session record only). Recovery: reruns and CI on the
-   pushed head. **Prevention:** one-off; a run that ended on a timeout is not a result.
+   pushed head. **Prevention:** a run that ended on a timeout is not a result.
 
-Triage: item 1 filed (#13206), item 6 already filed (#13139). Items 2 to 5 and 7: one-off, recorded here (no
-earlier instance was looked up).
+Triage: item 1 filed (#13206), item 6 already filed (#13139). Items 2 to 5 and 7 are recorded here; no earlier
+instance was looked up, so neither one-off nor recurring is claimed.
 
 ## Related
 
