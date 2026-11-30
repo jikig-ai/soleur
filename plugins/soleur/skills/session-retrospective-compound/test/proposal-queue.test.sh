@@ -7,7 +7,6 @@ export TMPDIR="${TMPDIR:-/var/tmp}"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKILL_DIR="$(cd "$DIR/.." && pwd)"
 PLUGIN_DIR="$(cd "$SKILL_DIR/../.." && pwd)"
-REPO_ROOT="$(cd "$PLUGIN_DIR/../.." && pwd)"
 
 TRIAGE_SUT="$SKILL_DIR/scripts/triage-session.sh"
 QUEUE_SUT="$SKILL_DIR/scripts/proposal-queue.sh"

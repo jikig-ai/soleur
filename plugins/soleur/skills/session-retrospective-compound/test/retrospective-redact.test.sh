@@ -44,9 +44,9 @@ TOK_SBP="sbp_"$(printf '0123456789abcdefghijklmnopqrst')
 TOK_SBSEC="sb_secret_"$(printf '0123456789abcdefghijklmnopqrst')
 TOK_JWT="eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0."$(printf 'SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c')
 TOK_SLACK="xoxb-"$(printf '123456789012-1234567890123-AbCdEfGhIjKlMnOpQrStUvWx')
-TOK_AWS="AKIA"$(printf 'IOSFODNN7EXAMPLE')
-TOK_PG="postgres://dbadmin:"$(printf 'SuperSecretPw99')"@db.internal:5432/app"
-TOK_BEARER="Authorization: Bearer "$(printf 'BearerSecretTokenValue1234567890')
+TOK_AWS="AKIA$(printf 'IOSFODNN7EXAMPLE')"
+TOK_PG="postgres://dbadmin:$(printf 'SuperSecretPw99')@db.internal:5432/app"
+TOK_BEARER="Authorization: Bearer $(printf 'BearerSecretTokenValue1234567890')"
 TOK_ENV="ANTHROPIC_API_KEY="$(printf 'env_secret_value_987654321')
 TOK_LINEAR="https://uploads.linear.app/11112222/33334444/screenshot-token.png?signature=abcd"
 TOK_EMAIL="jane.roe@example.invalid"
@@ -229,6 +229,7 @@ cat > "$ISS_IN" <<'EOF'
 Ping @octocat and @security-team about `@keep_in_code` and `user@inline` in the spec.
 EOF
 bash "$SUT" --mode issue --input "$ISS_IN" --output "$ISS_OUT" 2>"$TMP/c12.err"; rc=$?
+# shellcheck disable=SC2016 # literal markdown backtick code span
 if [[ "$rc" -eq 0 && -f "$ISS_OUT" ]] \
   && grep -q '@\[redacted-user\]' "$ISS_OUT" \
   && ! grep -q '@octocat' "$ISS_OUT" \
@@ -267,6 +268,7 @@ GLS_BAD="$TMP/glossary-bad.md"
 GLS_GOOD="$TMP/glossary-good.md"
 GLS_OUT="$TMP/glossary-out.md"
 printf 'plain text with no term definition\n' > "$GLS_BAD"
+# shellcheck disable=SC2016 # literal markdown backtick code span
 printf -- '- **Sealed Ledger**: Defined in `plugins/soleur/skills/one-shot/references/run-health-schema.md`.\n' > "$GLS_GOOD"
 bash "$SUT" --mode glossary --input "$GLS_BAD" --output "$GLS_OUT" 2>"$TMP/c14a.err"; rc_bad=$?
 bash "$SUT" --mode glossary --input "$GLS_GOOD" --output "$GLS_OUT" 2>"$TMP/c14b.err"; rc_good=$?

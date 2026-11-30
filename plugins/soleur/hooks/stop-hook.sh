@@ -11,6 +11,7 @@ set -euo pipefail
 
 # Source shared helper for repo root resolution
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../scripts/resolve-git-root.sh disable=SC1091
 source "$SCRIPT_DIR/../scripts/resolve-git-root.sh" || {
   # Not in a git repo -- allow exit
   exit 0
