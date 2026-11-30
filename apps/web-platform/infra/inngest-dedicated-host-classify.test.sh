@@ -529,8 +529,8 @@ run_probe() { # $1 = "secrets"|"nosecrets"; then pairs: <code> <body> ... served
   PROBE_RC=0
   (
     export GITHUB_OUTPUT="$out" GITHUB_WORKSPACE="$PROBE_WS" SEQ_DIR="$seq" PATH="$PROBE_WS/bin:$PATH"
-    if [[ "$mode" == secrets ]]; then export WEBHOOK_SECRET=x CF_ACCESS_CLIENT_ID=x CF_ACCESS_CLIENT_SECRET=x
-    else unset WEBHOOK_SECRET CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET; fi
+    if [[ "$mode" == secrets ]]; then export WEBHOOK_DEPLOY_SECRET=x CF_ACCESS_CLIENT_ID=x CF_ACCESS_CLIENT_SECRET=x
+    else unset WEBHOOK_DEPLOY_SECRET CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET; fi
     bash --noprofile --norc -eo pipefail "$PROBE_BODY"
   ) >/dev/null 2>&1 || PROBE_RC=$?
   PROBE_OUT="$out"; PROBE_CALLS=$(cat "$seq/calls" 2>/dev/null || echo 0)
