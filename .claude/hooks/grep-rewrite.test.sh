@@ -40,9 +40,10 @@ command -v jq >/dev/null 2>&1 || { echo "UNRESOLVED: jq missing — this suite a
 # Floor for the anti-vacuity gate at the bottom of this file. Derived from a
 # green run, and a FLOOR rather than an equality so adding an assertion does not
 # spuriously red. Raise it when the suite grows.
-MIN_ASSERTIONS=142
+MIN_ASSERTIONS=171
 
-PASS=0; FAIL=0
+PASS=0; FAIL=0; SKIPS=0
+unset POSIXLY_CORRECT   # it changes grep's own argument order
 
 # ADR-129 rule (c): ONE owning trap for every tempfile. /tmp is a machine-global
 # tmpfs shared with sibling worktrees, so a case dying mid-assertion must not leak.
@@ -396,7 +397,7 @@ else bad "AC1b control: unprefixed command did not reach the shim — the marker
 if command -v /usr/bin/time >/dev/null 2>&1; then
   peak_kb="$( ( ulimit -v 2000000; /usr/bin/time -f '%M' timeout 20 bash --noprofile --norc "$SCRIPT2" ) 2>&1 >/dev/null | tail -1 )"
   case "$peak_kb" in
-    ''|*[!0-9]*) echo "SKIP: could not read peak RSS (got '${peak_kb:0:40}')" ;;
+    ''|*[!0-9]*) SKIPS=$((SKIPS+1)); echo "SKIP: could not read peak RSS (got '${peak_kb:0:40}')" ;;
     *) if [[ "$peak_kb" -lt 102400 ]]; then ok "AC1b peak RSS ${peak_kb} KB < 100 MB"
        else bad "AC1b peak RSS ${peak_kb} KB >= 100 MB"; fi ;;
   esac
@@ -511,7 +512,6 @@ want "LIMIT 4: only the exact name .env is excluded (.env.local reachable)" "0" 
 # The rule under test is stated in the hook. These rows run the emitted function
 # against the real grep and compare the full sorted -l list (stderr included, so a grep
 # usage error is a visible mismatch rather than an empty list).
-unset POSIXLY_CORRECT   # it changes grep's own argument order (a listed residue)
 twodir="$(mktemp -d -p "$ROOT")"
 printf 'x\n' > "$twodir/a.md"; printf 'x\n' > "$twodir/b.sh"
 listed() { # <dir> <grep command line> [shell...]  -> sorted, space-joined
@@ -532,10 +532,10 @@ printf 'x\n' > "$ROOT/pfile"; printf '*.md\n' > "$ROOT/exf"
 ALL="./a.md ./b.sh ./c.txt ./sub/c.sh"   # every file but .env
 SH="./b.sh ./sub/c.sh"
 row() { want "filter: grep $1" "$2" "$(listed "$fdir" "grep $1")"; }
-# A row must be able to fail: drive it with a wrong list, then unwind.
-_p=$PASS _f=$FAIL; row "-rl x ." "not the list" >/dev/null
+# A row must be able to fail: drive it with a partial list, then unwind.
+_p=$PASS _f=$FAIL; row "-rl x ." "./a.md" >/dev/null
 if [[ $PASS -ne $_p || $FAIL -ne $((_f + 1)) ]]; then
-  printf 'FAIL: row() accepted a wrong file list; every filter row is vacuous\n'; exit 1
+  printf 'FAIL: row() accepted a partial file list; every filter row is vacuous\n'; exit 1
 fi
 FAIL=$_f
 row "-rl x ."                                         "$ALL"
@@ -571,9 +571,25 @@ for o in --label --la --exclude-dir --exclude-d --group-separator --g; do
   row "-rl $o -e --include='*.sh' x ."                "$SH"
 done
 # A flag that takes NO value must not swallow the include directly after it.
-for o in E F P i w x s h H n o c; do
-  row "-rl -$o --include='*.sh' x ." "$SH"
+for o in -E -F -P -G -i -w -x -s -h -H -n -o -c -r -R -a -b -T -U -nE \
+         --ignore-case --no-messages --line-number --count --word-regexp --with-filename; do
+  row "-rl $o --include='*.sh' x ."                   "$SH"
 done
+row "-l -r --include='*.sh' x ."                      "$SH"
+row "-r --files-with-matches --include='*.sh' x ."    "$SH"
+row "-rl -v --include='*.sh' nomatch ."               "$SH"
+row "-r -L --include='*.sh' nomatch ."                "$SH"
+# A long option sharing a first letter with --include is not an include.
+row "-rl --ignore-case x ."                           "$ALL"
+row "-rl --initial-tab x ."                           "$ALL"
+row "-rl --invert-match nomatch ."                    "$ALL"
+# One row per remaining spelling of a value-taking option.
+row "-rl --rege x --include='*.sh' ."                 "$SH"
+row "-rl --rege --include=foo ."                      "$ALL"
+row "-rl --label=L --include='*.sh' x ."              "$SH"
+row "-rlef --include='*.sh' ."                        "$SH"
+row "-rlex --include='*.sh' ."                        "$SH"
+row "-rl --exclude-f ../exf --include='*.sh' x ."     "./b.sh ./c.txt ./sub/c.sh"
 # The scan state does not outlive one call: two calls in one shell.
 row "-rl --include='*.sh' x . >/dev/null; grep -rl x ."                  "$ALL"
 row "-rl --include='*.sh' x . >/dev/null; grep -rl --include='*.sh' x ." "$SH"
@@ -615,12 +631,12 @@ want "argv: --include gets --include=.env --exclude=.env, caller arguments uncha
 # the prefix can meet. `IFS` carrying the injected option's own characters would
 # split an unquoted expansion of it.
 for sh in "bash --noprofile --norc" "bash --noprofile --norc --posix" dash; do
-  command -v "${sh%% *}" >/dev/null 2>&1 || { echo "SKIP: ${sh%% *} not installed"; continue; }
+  command -v "${sh%% *}" >/dev/null 2>&1 || { SKIPS=$((SKIPS+1)); echo "SKIP: ${sh%% *} not installed"; continue; }
   # shellcheck disable=SC2086  # $sh is a command plus its flags
-  [[ "$sh" == *posix* ]] && tag="bash posix" || tag="${sh%% *} default"
+  case "$sh" in *posix*) tag="bash posix" ;; dash) tag="notbash default" ;; *) tag="bash default" ;; esac
   # The tag line proves the row ran in the shell it names.
   want "shell '$sh': include applies under set -eu and a hostile IFS" "$SH $tag" \
-    "$(listed "$fdir" "case \":\${SHELLOPTS-}:\" in *:posix:*) m=posix;; *) m=default;; esac; echo \"\$0 \$m\"; set -eu; IFS='.=-'; grep -rl --include='*.sh' x ." $sh)"
+    "$(listed "$fdir" "case \":\${SHELLOPTS-}:\" in *:posix:*) m=posix;; *) m=default;; esac; b=notbash; [ -z \"\${BASH_VERSION-}\" ] || b=bash; echo \"\$b \$m\"; set -eu; IFS='.=-'; grep -rl --include='*.sh' x ." $sh)"
 done
 
 # ===========================================================================
@@ -700,7 +716,7 @@ echo "=== grep-rewrite: ${PASS} passed, ${FAIL} failed ==="
 # ran ZERO assertions: neutering ok/bad/want to no-ops printed
 # "0 passed, 0 failed" and exited 0 (measured). Nothing above pins that the
 # assertions executed at all, so the floor is the only thing that can.
-if [[ "$PASS" -lt "$MIN_ASSERTIONS" ]]; then
+if [[ "$((PASS + SKIPS))" -lt "$MIN_ASSERTIONS" ]]; then
   echo "FAIL: only ${PASS} assertions ran (floor ${MIN_ASSERTIONS}) — the suite went vacuous."
   echo "      A suite that asserts nothing exits 0 on FAIL-count alone; this floor is what stops that."
   exit 1

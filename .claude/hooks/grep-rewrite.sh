@@ -160,9 +160,9 @@ SGR_SENTINEL='_soleur_grep_rw'
 # seen). The options listed as taking a value are those whose value can be any
 # string, so it can look like a filter: -e, -f, --regexp, --file, --label,
 # --exclude-dir, --group-separator. For the others (-m -A -B -C -d -D -X and their
-# long forms) grep rejects such a value, so there is no file list to get wrong.
-# Accepted residues, one of which (GNU grep 2.12, from 2012) lists .env, are in
-# ADR-162 "Amendment 2026-11-30" and are not repeated here.
+# long forms, --binary-files) current grep rejects such a value, so there is no
+# file list to get wrong. Accepted residues, one of which (GNU grep 2.12, from
+# 2012) lists .env, are in ADR-162 "Amendment 2026-11-30" and are not repeated here.
 SGR_PREFIX='grep(){ local _soleur_grep_rw _sgr_s= _sgr_i=; for _soleur_grep_rw in "$@"; do case "$_soleur_grep_rw" in -*-filter*|-*-pager*|-*-view*|-*-format-open*|-*-config*|---*|-@*|-*-save-config*|-[Zz]*|-[!-]*[Zz]*|--null|--null-data) command grep "$@"; return;; esac; case "$_sgr_s:$_soleur_grep_rw" in e:*) _sgr_s=;; :--|:--exclude|:--exclude=*|:--exclude-f*) _sgr_s=d;; :--inc*) _sgr_i=1;; :--*=*) ;; :--reg*|:--file|:--la*|:--exclude-d*|:--g*) _sgr_s=e;; :--*|:-*[ef]?*) ;; :-*[ef]) _sgr_s=e;; esac; done; command grep -I --exclude-dir=.git --exclude-dir=.svn --exclude-dir=.hg --exclude-dir=.bzr --exclude-dir=.jj --exclude-dir=.sl --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=.next ${_sgr_i:+"--include=.env"} --exclude=.env "$@"; }; '
 
 # --- Lazy telemetry --------------------------------------------------------
