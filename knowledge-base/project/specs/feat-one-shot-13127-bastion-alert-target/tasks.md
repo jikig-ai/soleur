@@ -13,7 +13,7 @@ plan: knowledge-base/project/plans/2026-11-29-chore-bastion-not-ready-alert-targ
 
 ## Phase 2: Implementation
 
-- [x] 2.1 `scripts/lib/bastion-boot-verify.sh`: constant, two-line `_bbv_record_comment`, `gh issue create`, best-effort milestone edit, by-hand messages, header
+- [x] 2.1 `scripts/lib/bastion-boot-verify.sh`: constant, two-line `_bbv_record_comment`, `gh issue create`, three best-effort edits, by-hand messages, header
 - [x] 2.2 Both bastion workflows: `COMMENT_TARGET`, `cm=` arms, permission comment
 - [x] 2.3 Runbook (three lines) and the ADR-327 parenthetical
 

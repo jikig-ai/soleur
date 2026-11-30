@@ -70,7 +70,7 @@ acts are in `knowledge-base/engineering/operations/runbooks/bastion-host.md`.
   planned addresses for the owner's go.
 - **Until 2b merges, the Consequences line "its own replace route bounds that risk" is not yet true.**
   A birth that does not report `fresh_boot_ready` is powered off (disk kept) and commented on #12879;
-  there is no in-repo exit until 2b. (The alert moved twice since; see the 2b addendum below.)
+  there is no in-repo exit until 2b.
 - **git-data admits by private-network membership plus forced commands.** Residual: any member of the
   private network reaches git-data:22. The nftables source allowlist is #12880.
 - **Hetzner firewalls filter only the public interface.** The bastion's own nftables `input` chain
@@ -173,7 +173,7 @@ real bastion, the PR and its commits say `Ref #12879`, not a closing keyword. Th
   `calledApplyingSteps` in `stock-preflight-coverage.test.ts` reads exactly one applying job per called
   file, so a second applying job in the birth file would make both callers read as ungated.
 - **The heartbeat moved to #13113.** This amends 2a's "#12879 (2b) adds the replace route and heartbeat".
-  The bastion has no heartbeat until #13113. Not-ready runs were commented on #9421, not #12879.
+  The bastion has no heartbeat until #13113. Not-ready runs are commented on #9421, not #12879.
   (2026-11-29, #13127: each not-ready run now files its own `action-required` issue, title
   `BASTION_ALERT_TITLE` in `scripts/lib/bastion-boot-verify.sh`.)
 - **Two cases are refused, not handled.** Rotating the host key is refused by both routes (#13116). Lost

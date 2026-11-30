@@ -85,8 +85,8 @@ STUB
 cat > "$BIN/gh" <<'STUB'
 #!/bin/sh
 # `issue create` (the derived title, the one load-bearing label, a body) and the three single-flag edits of the URL
-# that create printed. argv is logged BEFORE a refusal, so a row that claims a filed issue goes through filed()
-# or body_is(). Like real gh: no token is an error, and a warning on stderr does not fail the call.
+# that create printed. argv is logged BEFORE a refusal, so a row that claims a filed issue also
+# requires CR=posted (filed(), body_is(), or its own conjunct). Like real gh: no token is an error, and a warning on stderr does not fail the call.
 printf '%s\n' "$*" >> "$BBV_LOG/gh.log"
 [ -n "${GH_TOKEN:-}" ] || exit 9
 url=https://github.com/o/r/issues/77
@@ -105,7 +105,9 @@ case "$1 $2" in
     [ "$1" != --repo ] || { [ "$2" = "$GITHUB_REPOSITORY" ] || exit 9; shift 2; }
     [ $# -eq 1 ] || exit 9
     case "$1" in "--add-label=priority/p1-high"|"--add-label=domain/engineering"|"--milestone=Post-MVP / Later") ;; *) exit 9 ;; esac
-    [ -z "${BBV_GH_EDIT_KILL:-}" ] || kill -9 "$PPID"
+    # What the run had recorded when the first edit started (no file: no edit ran, or the control rows below).
+    [ -z "${GITHUB_OUTPUT:-}" ] || [ -e "$BBV_LOG/at-edit" ] || cat "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY" > "$BBV_LOG/at-edit"
+    [ "${BBV_GH_EDIT_RC:-0}" -eq 0 ] || echo "stub gh: the edit failed" >&2
     exit "${BBV_GH_EDIT_RC:-0}" ;;
   *) exit 9 ;;
 esac
@@ -132,17 +134,17 @@ run() {
     GITHUB_OUTPUT="$log/out" GITHUB_STEP_SUMMARY="$log/sum" BBV_TITLE="$TITLE" \
     "$@" bash -c 'source "$1" || exit 98; if [[ "$4" == __unset__ ]]; then bastion_boot_verify 1790000000 "$2" "${3:-bastion-host-create}"; else bastion_boot_verify 1790000000 "$2" "${3:-bastion-host-create}" "$4"; fi' _ "$LIB_UNDER_TEST" "$apply" "$LABEL_ARG" "$PRE_ARG" 2>&1)" || RC=$?
   CURL="$(cat "$log/curl.log")"; GH="$(cat "$log/gh.log")"; CFG="$(cat "$log/curl.cfg")"; RENV="$(cat "$log/reader.env" 2>/dev/null)"
-  PO="$(sed -n 's/^poweroff_result=//p' "$log/out")"; SUM="$(cat "$log/sum")"; CR="$(sed -n 's/^comment_result=//p' "$log/out")"; CO="$(grep '^comment_' "$log/out")"; RLIB="$LIB_UNDER_TEST"
+  PO="$(sed -n 's/^poweroff_result=//p' "$log/out")"; SUM="$(cat "$log/sum")"; CR="$(sed -n 's/^comment_result=//p' "$log/out")"; CO="$(grep '^comment_' "$log/out")"; RUN_LIB="$LIB_UNDER_TEST"; ATEDIT="$(cat "$log/at-edit" 2>/dev/null)"
 }
 # filed: the alert issue was created (the stub accepted it, so CR=posted) with the derived title. [[ ]] operands are
 # quoted: the title holds a glob class.
-filed() { [[ "$CR" == posted && "$GH" == *"issue create --title $TITLE --label action-required "* ]]; }
+filed() { [[ "$CR" == posted && "$(grep -c '^issue create ' <<<"$GH")" -eq 1 && "$GH" == *"issue create --title $TITLE --label action-required "* ]]; }
 RUNU="https://github.com/o/r/actions/runs/1"
 # body_is <text>: filed, with exactly this body.
 body_is() { filed && grep -qxF -- "issue create --title $TITLE --label action-required --body $1" <<<"$GH"; }
 EDIT="issue edit https://github.com/o/r/issues/77"
 edits_shape() { [[ "$CR" == posted && "$(grep '^issue edit ' <<<"$GH")" == "$EDIT --add-label=priority/p1-high"$'\n'"$EDIT --add-label=domain/engineering"$'\n'"$EDIT --milestone=Post-MVP / Later" ]]; }
-no_epic_shape() { local rc=0; grep -qE '\b9421\b' "$RLIB" || rc=$?; [[ "$rc" -eq 1 ]]; }  # an unreadable file is rc 2, RED
+no_epic_shape() { local rc=0; grep -qE '\b9421\b' "$RUN_LIB" || rc=$?; [[ "$rc" -eq 1 ]]; }  # an unreadable file is rc 2, RED
 POWEROFF="POST https://api.hetzner.cloud/v1/servers/4242/actions/poweroff"
 t() { cases=$((cases + 1)); if [[ "$2" -eq 0 ]]; then pass "$1"; else fail "$1" "rc=$RC out=$OUT curl=$CURL gh=$GH"; fi; }
 not_ready_shape() { filed && [[ "$RC" -eq 1 && "$CURL" == *"$POWEROFF"* && "$OUT" == *"bastion-host-replace"* ]]; }
@@ -166,11 +168,15 @@ t "the recovery names the live replace route, never 'not yet available'" "$([[ "
 t "the recovery line says a replace destroys the kept disk" "$([[ "$OUT" == *"fix bastion-cloud-init.yml if it is a template fault, then replace (this destroys the kept disk)"* ]]; echo $?)"
 t "the create label keeps its own advice (the birth gate refuses a second create)" "$([[ "$OUT" == *"Do not re-run bastion-host-create"* ]]; echo $?)"
 target_shape() { [[ "$CO" == "comment_target=$TITLE"$'\n'"comment_result=posted" ]]; }
+stderr_shape() { filed && grep -qxF 'stub gh: a warning on stderr' <<<"$OUT"; }
+t "the create's stderr reaches the log and never the URL" "$(stderr_shape; echo $?)"
 t "a filed issue records comment_target (the title), then comment_result=posted" "$(target_shape; echo $?)"
 t "the summary names the issue's title, label and URL" "$([[ "$SUM" == *"$TITLE"*"label action-required"*"https://github.com/o/r/issues/77"* ]]; echo $?)"
 t "the filed issue gets the priority, the domain and the milestone, one edit each" "$(edits_shape; echo $?)"
+no_refusal_shape() { [[ "$OUT" != *"was not set"* ]]; }
+t "no edit is refused on the happy path (the milestone stays one argument)" "$(no_refusal_shape; echo $?)"
 t "the library names no retired epic, a comment included" "$(no_epic_shape; echo $?)"
-t "nothing in either gh call names the retired epic" "$([[ "$GH" != *9421* ]]; echo $?)"
+t "nothing in any gh call names the retired epic" "$([[ "$GH" != *9421* ]]; echo $?)"
 run skipped 'verdict=skipped\n' 2 success
 t "skipped (an unread boot) is not ready: powers off and returns 1" "$(not_ready_shape; echo $?)"
 run noverdict 'boot-trail: something\n' 0 success
@@ -283,6 +289,20 @@ run poweroff500 'verdict=not_ready\n' 1 success BBV_POWEROFF_CODE=500
 t "a failed poweroff call is an error naming the manual step, returns 1" "$([[ "$RC" -eq 1 && "$OUT" == *"::error::"*"poweroff"* && "$PO" == failed ]]; echo $?)"
 poweroff_failed_issue_shape() { body_is "bastion-host-create did not reach ready (the power-off FAILED, soleur-bastion may still be running). Run: $RUNU. Recovery is bastion-host-replace. Close when handled." && [[ "$SUM" == *"power-off FAILED"* ]]; }
 t "a failed poweroff: the issue and the summary say the power-off FAILED" "$(poweroff_failed_issue_shape; echo $?)"
+LABEL_ARG=bastion-host-replace PRE_ARG=4343
+run replacepofail 'verdict=not_ready\n' 1 success BBV_POWEROFF_CODE=500
+LABEL_ARG="" PRE_ARG=none
+t "a failed poweroff on the replace label files the issue too" "$(body_is "bastion-host-replace did not reach ready (the power-off FAILED, soleur-bastion may still be running). Run: $RUNU. Recovery is bastion-host-replace. Close when handled."; echo $?)"
+run badserverid 'verdict=not_ready\n' 1 failure 'BBV_LOOKUP_BODY={"servers":[{"id":"x","name":"soleur-bastion"}]}'
+t "a non-numeric server id is a failed power-off, and the issue is filed" "$(filed && [[ "$RC" -eq 1 && "$CURL" != *POST* && "$PO" == failed ]]; echo $?)"
+PRE_ARG=4343
+run prefilter 'verdict=not_ready\n' 1 failure 'BBV_LOOKUP_BODY={"servers":[1]}'
+PRE_ARG=none
+t "an answer the pre-apply set cannot filter is a failed power-off, and the issue is filed" "$(filed && [[ "$RC" -eq 1 && "$CURL" != *POST* && "$PO" == failed && "$OUT" == *"could not be filtered"* ]]; echo $?)"
+LABEL_ARG='Bad Label'
+run badlabel 'verdict=not_ready\n' 1 success
+LABEL_ARG=""
+t "a malformed dispatch label falls back to the create label and still files" "$(filed && [[ "$RC" -eq 1 && "$GH" == *"--body bastion-host-create did not reach ready"* ]]; echo $?)"
 run actionerror 'verdict=not_ready\n' 1 success BBV_ACTION_STATUS=error
 t "an accepted poweroff whose action ends in error is a failed power-off, never 'powered off'" "$(filed && [[ "$RC" -eq 1 && "$PO" == failed && "$OUT" == *"ended in error"* && "$SUM" == *"power-off FAILED"* ]]; echo $?)"
 run noactionid 'verdict=not_ready\n' 1 success 'BBV_POWEROFF_BODY={}'
@@ -427,7 +447,7 @@ t "the replace label with no 4th argument is refused the same way" "$(refused_to
 
 echo "comment_result"
 NOT_FILED="the issue '$TITLE' was NOT filed. File it by hand with the run URL and label action-required."
-failed_out() { [[ "$CO" == "comment_target=$TITLE"$'\n'"comment_result=failed" && "$GH" != *"issue edit"* ]]; }
+failed_out() { [[ "$RC" -eq 1 && "$CO" == "comment_target=$TITLE"$'\n'"comment_result=failed" && "$GH" != *"issue edit"* ]]; }
 run createfailed 'verdict=not_ready\n' 1 success BBV_GH_RC=1
 t "a failed create on the create label: comment_target, comment_result=failed and a ::warning::" "$(failed_out && [[ "$OUT" == *"::warning::bastion-boot-verify: $NOT_FILED"* ]]; echo $?)"
 LABEL_ARG=bastion-host-replace PRE_ARG=4343
@@ -438,13 +458,14 @@ t "a failed create: the summary never claims the issue was filed" "$([[ "$SUM" !
 run editfailed 'verdict=not_ready\n' 1 success BBV_GH_EDIT_RC=1
 edit_failed_shape() {
   local m; edits_shape || return 1
+  [[ "$(grep -cxF 'stub gh: the edit failed' <<<"$OUT")" -eq 3 ]] || return 1
   for m in "add-label=priority/p1-high" "add-label=domain/engineering" "milestone=Post-MVP / Later"; do
     [[ "$(grep -cxF -- "::warning::bastion-boot-verify: the alert issue was filed but $m was not set." <<<"$OUT")" -eq 1 ]] || return 1
   done
 }
 t "failed edits: still comment_result=posted, all three are tried, one ::warning:: each" "$(edit_failed_shape; echo $?)"
-run editkilled 'verdict=not_ready\n' 1 success BBV_GH_EDIT_KILL=1
-t "a run killed during the first edit has already recorded the filing and its URL" "$(target_shape && [[ "$RC" -ne 0 && "$RC" -ne 1 && "$SUM" == *"https://github.com/o/r/issues/77"* ]]; echo $?)"
+recorded_first_shape() { [[ "$ATEDIT" == *"comment_target=$TITLE"$'\n'"comment_result=posted"* && "$ATEDIT" == *"https://github.com/o/r/issues/77"* ]]; }
+t "the filing and its URL are recorded before the first edit starts" "$(recorded_first_shape; echo $?)"
 run notokengh 'verdict=not_ready\n' 1 success GH_TOKEN=
 t "no GH_TOKEN: comment_target, comment_result=no_token, and both the log and the summary say to file it by hand" \
   "$([[ "$CO" == "comment_target=$TITLE"$'\n'"comment_result=no_token" && "$SUM" != *"a new issue was filed"* && "$OUT" == *"::warning::bastion-boot-verify: GH_TOKEN is not set; $NOT_FILED"* ]] && grep -qxF -- "- boot-verify: GH_TOKEN is not set; $NOT_FILED" <<<"$SUM"; echo $?)"
@@ -456,6 +477,9 @@ gctl 0 "the reviewed create is accepted" issue create --repo o/r --title "$TITLE
 gctl 0 "a reviewed edit is accepted" issue edit "$U" --repo o/r "--milestone=Post-MVP / Later"
 gctl 9 "another label is refused" issue create --title "$TITLE" --label type/bug --body b
 gctl 9 "a second label on the create is refused" issue create --title "$TITLE" --label action-required --label x --body b
+gctl 9 "an argument after the body is refused" issue create --title "$TITLE" --label action-required --body b extra
+gctl 9 "another priority is refused" issue edit "$U" --add-label=priority/p2-medium
+gctl 9 "another repo on the edit is refused" issue edit "$U" --repo o/other "--milestone=Post-MVP / Later"
 gctl 9 "another title is refused" issue create --title other --label action-required --body b
 gctl 9 "an empty body is refused" issue create --title "$TITLE" --label action-required --body ""
 gctl 9 "another repo is refused" issue create --repo o/other --title "$TITLE" --label action-required --body b
@@ -468,7 +492,11 @@ GOODGH="issue create --title $TITLE --label action-required --body b"
 t "filed() rejects a create the fake refused" "$(CR=failed GH="$GOODGH"; ! filed; echo $?)"
 t "filed() rejects a recorded filing with no create" "$(CR=posted GH=""; ! filed; echo $?)"
 t "body_is() rejects a longer body" "$(CR=posted GH="$GOODGH and more"; ! body_is b; echo $?)"
-t "failed_out() rejects an edit after a failed create" "$(CO="comment_target=$TITLE"$'\n'"comment_result=failed" GH="$EDIT x"; ! failed_out; echo $?)"
+t "failed_out() rejects an edit after a failed create" "$(RC=1 CO="comment_target=$TITLE"$'\n'"comment_result=failed" GH="$EDIT x"; ! failed_out; echo $?)"
+t "failed_out() accepts the same without the edit (positive control)" "$(RC=1 CO="comment_target=$TITLE"$'\n'"comment_result=failed" GH=""; failed_out; echo $?)"
+t "body_is() rejects a body whose filing failed" "$(CR=failed GH="$GOODGH"; ! body_is b; echo $?)"
+t "no_epic_shape() rejects an unreadable library" "$(RUN_LIB="$WORK/no-such-lib.sh"; ! no_epic_shape 2>/dev/null; echo $?)"
+t "filed() rejects two creates" "$(CR=posted GH="$GOODGH"$'\n'"$GOODGH"; ! filed; echo $?)"
 
 echo "_bbv_servers_doc <out-file> (the one Hetzner reader of the replace route)"
 run_doc() { # <case> [VAR=value...] -> RC OUT DOC
@@ -609,15 +637,19 @@ mrow "comment_result written before comment_target" "printf 'comment_target=%s\\
 WARN='|| echo "::warning::bastion-boot-verify: the alert issue was filed but ${meta#--} was not set."'
 mrow "a failed edit recorded as a failed create" "$WARN" '|| _bbv_record_comment failed "x"' edit_failed_shape editfailed 'verdict=not_ready\n' 1 success BBV_GH_EDIT_RC=1
 mrow "the edits stop after the first failure" "$WARN" '|| { echo "::warning::x"; break; }' edit_failed_shape editfailed 'verdict=not_ready\n' 1 success BBV_GH_EDIT_RC=1
+mrow "the create's stderr suppressed" 'url="$(gh issue create' 'url="$(gh 2>/dev/null issue create' stderr_shape notready 'verdict=not_ready\n' 1 success
+mrow "an edit's stderr suppressed" '"$meta" >/dev/null' '"$meta" >/dev/null 2>&1' edit_failed_shape editfailed 'verdict=not_ready\n' 1 success BBV_GH_EDIT_RC=1
+mrow "the edit's argument unquoted" '"${repo[@]}" "$meta"' '"${repo[@]}" $meta' no_refusal_shape notready 'verdict=not_ready\n' 1 success
+mrow "the filing recorded after the first edit" '      _bbv_record_comment posted "- boot-verify: a new issue was filed' '      gh issue edit "$url" "${repo[@]}" --add-label=domain/engineering >/dev/null; _bbv_record_comment posted "- boot-verify: a new issue was filed' recorded_first_shape notready 'verdict=not_ready\n' 1 success
 mrow "the priority edit dropped" '"--add-label=priority/p1-high" ' '' edits_shape notready 'verdict=not_ready\n' 1 success
 mrow "gh's stderr merged into the issue URL" 'Close when handled.")"; then' 'Close when handled." 2>&1)"; then' edits_shape notready 'verdict=not_ready\n' 1 success
-mrow "the epic back in the library's text" 'the alert issue was filed but' 'the #9421 alert issue was filed but' no_epic_shape notready 'verdict=not_ready\n' 1 success
+mrow "the epic back in the library's text" 'the alert issue was filed but' 'the issue 9421 alert was filed but' no_epic_shape notready 'verdict=not_ready\n' 1 success
 LABEL_ARG=bastion-host-replace PRE_ARG=""
 mrow "no alert when the power-off is refused" 'if [[ -n "${GH_TOKEN:-}" ]]; then' 'if [[ -n "${GH_TOKEN:-}" && "$_BBV_POWEROFF" != refused_no_preids ]]; then' refused_shape premissing 'verdict=not_ready\n' 1 success
 LABEL_ARG="" PRE_ARG=none
 
 echo
-MIN_CASES=142  # measured 2026-11-29 (#13127: 105 -> 142, the alert issue; #12879: 47 -> 88; round 3: 105, the birth label's recovery lines; review: 88 -> 98, Q-R8 no-arg refusals, Q-R10 seams, the comment-only template)
+MIN_CASES=159  # measured 2026-11-30 (#13127: 105 -> 159, the alert issue; #12879: 47 -> 88; round 3: 105, the birth label's recovery lines; review: 88 -> 98, Q-R8 no-arg refusals, Q-R10 seams, the comment-only template)
 if [[ "$cases" -lt "$MIN_CASES" ]]; then printf 'test-bastion-boot-verify: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1; fi
 if [[ $((passes + fails)) -ne "$cases" ]]; then printf 'test-bastion-boot-verify: FAIL (accounting: passes+fails=%d != cases=%d)\n' "$((passes + fails))" "$cases" >&2; exit 1; fi
 if [[ "$fails" -gt 0 ]]; then printf 'test-bastion-boot-verify: FAIL (%d of %d assertions failed)\n' "$fails" "$cases" >&2; exit 1; fi

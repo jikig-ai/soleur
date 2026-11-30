@@ -39,7 +39,7 @@
 #         nothing else. It is not a shell parser and proves no absence: residual 3.
 #      S10 bastion-host-create.yml: the full step list, the exact permissions maps, no continue-on-error,
 #         preids' if:, PRE_IDS bound from it in verify and cancel, S5 over its own job.
-#      S11 the raw bytes of both workflows hold no `9421` (#13127); an unreadable or empty file is RED.
+#      S11 the raw bytes of both workflows hold no word `9421` (#13127); an unreadable or empty file is RED.
 #   D. REFUSALS and records, by execution: the main-only, tier_b, confirm and pin refusals; the confirm text
 #      never reaches a workflow command; gate ABORT and stock refusal stop the plan; every refusal the TOCTOU
 #      step names, and pre_ids from the FRESH read; the masks, and that they precede the gate; the SENTRY_DSN

@@ -105,7 +105,7 @@ library has no community analogue.
    - `MIN_CASES` at the new measured count.
 2. `tests/scripts/test-bastion-host-replace-workflow.sh` (WF):
    - Stub, audit and scenario `LF`: one `gh issue create` and three `gh issue edit` calls, from `verify` only;
-     keys `gh_issue_create`, `gh_issue_edit`.
+     keys `gh_issue_create`, `gh_issue_edit_priority`, `gh_issue_edit_domain`, `gh_issue_edit_milestone`.
    - `STEP_ENV["summary"]` gains `COMMENT_TARGET`; `BASE_CTX` gains `steps.verify.outputs.comment_target` with a
      synthetic value that differs from the real title.
    - `poweroff_lines` expects the sentences below with the synthetic value, compared by `grep -qxF`, so a literal
@@ -135,7 +135,6 @@ if url="$(gh issue create "${repo[@]}" --title "$BASTION_ALERT_TITLE" \
     gh issue edit "$url" "${repo[@]}" "$meta" >/dev/null \
       || echo "::warning::bastion-boot-verify: the alert issue was filed but ${meta#--} was not set."
   done
-  _bbv_record_comment posted "..."
 ```
 
 - The `::error::`/`::warning::` split, the `posted|failed|no_token` enum and the control flow stay.
@@ -262,6 +261,7 @@ and the raw bytes of both files hold no `\b9421\b`.
 | 6 | A literal put back in a `cm=` arm, one row per YAML | WF `D-`/`X-summary-comment-posted` |
 | 7 | `#9421` put back in a YAML, second file's inside a YAML comment (first file compliant) | WF raw-byte row |
 | 8 | Own dispatch: the raw-byte row given a path that does not exist | WF row fails, never passes on zero bytes |
+| 9 | `#9421` put back in the library's text (ruling C) | BV `mrow`, `no_epic_shape` |
 
 **Harness rows.** In the `verify` step, `gh issue comment 9421` and a create missing a label must be RED (a row in
 another step is RED through the audit key whatever the stub accepts, so it proves nothing about the stub).
@@ -319,7 +319,7 @@ check that 9421 is gone is a literal absence, independent of the constant.
 ## Test Scenarios
 
 - Not ready with a working `gh`: one `issue create`, `posted`, the summary names the title.
-- Milestone edit fails: still `posted`, a `::warning::`.
+- The edits fail: still `posted`, one `::warning::` each.
 - Create returns non-zero: `failed`, "NOT filed" in the summary, `::error::` on replace and `::warning::` on create.
 - `GH_TOKEN` unset: `no_token`, no `gh` call.
 - Ready run, plan_only run, Require-main refusal: no create, no summary line.
