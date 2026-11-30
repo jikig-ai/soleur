@@ -537,6 +537,8 @@ Operator-facing internal CLI/plugin tooling (`plugins/soleur/`). Two-tier trigge
 
 ## Test Plan
 
+## Test Scenarios
+
 ### Acceptance & Unit Tests (ATDD RED → GREEN)
 
 1. **`plugins/soleur/skills/session-retrospective-compound/test/retrospective-redact.test.sh` (`unit`):**
