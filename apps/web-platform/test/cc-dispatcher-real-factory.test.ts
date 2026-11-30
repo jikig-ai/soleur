@@ -1242,9 +1242,9 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       expect(toolNames().map((n) => `mcp__soleur_platform__${n}`)).toEqual([...CC_REGISTERED_PLATFORM_TOOL_NAMES, C4_FQN, PUSH_FQN, ...crm]);
       expect(ccCtx().platformToolNames).toEqual([C4_FQN, PUSH_FQN, ...crm]);
       expect(Object.keys(mockQuery.mock.calls.at(-1)![0].options.mcpServers)).toEqual(["soleur_platform"]);
-      // ADR-305: not one of the 8 approval-required tools (the push tool included) is pre-allowed.
+      // ADR-305: not one of the 9 approval-required names (the push tool and the credential vend name included) is pre-allowed.
       const allowed = mockQuery.mock.calls.at(-1)![0].options.allowedTools as string[];
-      expect([...APPROVAL_REQUIRED_TOOLS]).toHaveLength(8);
+      expect([...APPROVAL_REQUIRED_TOOLS]).toHaveLength(9);
       for (const tool of APPROVAL_REQUIRED_TOOLS) expect(allowed, tool).not.toContain(tool);
       expect(prompt()).toContain(ADDENDUM);
     });

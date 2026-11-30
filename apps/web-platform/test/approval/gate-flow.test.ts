@@ -36,7 +36,7 @@ import {
   type ApprovalRpcClient,
   type RpcResult,
 } from "@/server/approval/service";
-import { APPROVAL_REQUIRED_TOOLS } from "@/server/approval/tools";
+import { APPROVAL_TOOL_CALL_TOOLS } from "@/server/approval/tools";
 import {
   APPROVAL_ABORTED_DENY,
   APPROVAL_ABORTED_SPENT_DENY,
@@ -175,7 +175,7 @@ class FakeDb {
 // ---------------------------------------------------------------------------
 
 const P = "mcp__soleur_platform__";
-const TOOL_NAMES: string[] = [...APPROVAL_REQUIRED_TOOLS];
+const TOOL_NAMES: string[] = [...APPROVAL_TOOL_CALL_TOOLS];
 
 type Frame = Record<string, unknown> & { type: string };
 

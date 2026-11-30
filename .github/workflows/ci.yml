@@ -15,7 +15,7 @@ on:
   # `guards-ruleset` umbrella, whose `name:` IS the required context for the
   # folded member guards: adr-ordinals, rule-body-lint, tc-document-sha-guard,
   # marketplace-manifest-guard, service-role-allowlist-gate, credential-path-guard,
-  # cve-safe-status, lockfile-sync, grok-fidelity) must run on
+  # cve-safe-status, kb-archive, lockfile-sync, grok-fidelity) must run on
   # `merge_group` — do NOT add an `event_name == 'pull_request'` gate to any of
   # them or that required context never reports → the queue entry stalls pending
   # forever. Since ADR-276 S2 (#9512) the heavy jobs, incl. `test` and `e2e`, DO carry an event-aware `if:` whose
@@ -242,7 +242,7 @@ jobs:
           # full battery — eliding the push run here would leave main with no post-merge full-battery run for that SHA, which
           # is the oracle's backstop. Every leg the lane can skip must have concluded `success` in that merge_group run: the
           # six heavy legs PLUS shard-totality-mutations. A `skipped`, absent, running or malformed entry fails closed.
-          # Matrix children are grouped by their base name (`test-scripts (1/8)` -> `test-scripts`), so the set check is over
+          # Matrix children are grouped by their base name (`test-scripts (1/12)` -> `test-scripts`), so the set check is over
           # the SEVEN lane-skippable legs and every one of their child jobs. The leg-name set is pinned bi-directionally with
           # the driver's allowlist and the aggregator's six-name regex by the sentinel: a new skippable leg requires editing
           # all three in the same diff.
@@ -776,14 +776,14 @@ jobs:
         run: python3 scripts/lint-encryption-posture.py --repo-sweep
 
   # ─── guards-ruleset (#12089): ONE required-context umbrella over the small
-  # guard jobs (eight at the fold; cve-safe-status joined in #12348) that each used to burn a runner slot — the
+  # guard jobs (eight at the fold; cve-safe-status joined in #12348, kb-archive in #13123) that each used to burn a runner slot — the
   # `lint-bot-statuses` fold precedent (#8149) applied to the required set. The
   # REQUIRED CONTEXT is this job's `name:` — `guards-ruleset` — pinned in
   # infra/github/ruleset-ci-required.tf +
   # scripts/ci-required-ruleset-canonical-required-status-checks.json +
   # scripts/required-checks.txt (16 → 3 umbrella contexts, ADR-032 amendment
   # 2026-11-06). The folded contexts are gone as check names but live on as
-  # MEMBER step ids: every member step carries `if: ${{ !cancelled() }}` so one
+  # MEMBER step ids: every member step carries a `!cancelled()` `if:` so one
   # red member never hides the rest, and the `aggregate` step at the bottom
   # prints every member's verdict and fails the job iff any member failed —
   # skipped ≠ success: a member that produced no verdict on an event it owes
@@ -791,11 +791,17 @@ jobs:
   #
   # NO job-level event `if:` — a required context that does not report on
   # merge_group pends the queue forever (the header note's INVARIANT; every
-  # member below is always-run by the same argument: the `rule-body-lint` /
-  # `enforce` / `tenant-integration-required` precedent — each member is green
-  # on its own no-op path, so no event gating is needed or allowed here).
+  # member but one is always-run by the same argument: the `rule-body-lint` /
+  # `enforce` / `tenant-integration-required` precedent — each is green on its
+  # own no-op path. The exception is kb-archive, whose STEP-level `if:` names
+  # pull_request and merge_group and whose aggregate row carries that scope).
   guards-ruleset:
     name: guards-ruleset
+    # `pull-requests: read` is for the kb-archive member's live label read (#13123). No other member `run:` step is given
+    # the token; the two setup actions and checkout take it as their default input, read-only.
+    permissions:
+      contents: read
+      pull-requests: read
     # 20m — the eight folded jobs measured ~4m serial over the #8020 sample
     # (max member 1.4m lockfile-sync; the rest <=0.8m) plus ~2m of member
     # installs (npm@11 pin, Bun, the pinned Grok CLI); >=3x headroom.
@@ -837,6 +843,30 @@ jobs:
         if: ${{ !cancelled() }}
         name: Lint advisory-id safe-status pairings in knowledge-base (full scan)
         run: python3 -I scripts/lint-cve-safe-status.py
+
+      # ── member: kb-archive (#13123, ADR-032 addendum 2026-11-29 — live
+      # knowledge-base artifacts). The server-side arm of
+      # .claude/hooks/ship-kb-archive-gate.sh: it reads the diff, so it does not
+      # matter how the merge command was spelled. The one event-gated member
+      # here: a push or dispatch run has no pull request to judge. No fetch:
+      # the depth-0 checkout already holds origin/main, the PR head and the
+      # queue base. Only the checkout and
+      # cve-safe-status run before it.
+      # Pinned by scripts/ci-kb-archive-gate.test.sh. ──
+      - id: kb-archive
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+        name: Refuse unarchived knowledge-base artifacts (live paths)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MG_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD_REF: ${{ github.event.merge_group.head_ref }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci-kb-archive-gate.sh
 
       # ── member: adr-ordinals (PR-B #4379 ADR-040 + ADR-041 sentinel) ──
       - id: adr-ordinals
@@ -1075,7 +1105,8 @@ jobs:
       # required context — is green iff every member guard produced a verdict
       # and none failed. Per member: any failed/cancelled step FAILs the member;
       # all-skipped on an event the member covers (scope `*` = every event this
-      # workflow fires on, and every member here is unconditional) FAILs it too
+      # workflow fires on; kb-archive covers pull_request and merge_group, and
+      # every other member here is unconditional) FAILs it too
       # — a member may never report a skip as a pass. `outcome` is printed where
       # it differs from `conclusion` (continue-on-error honesty; no member here
       # carries it, but the aggregate stays truthful if one is added).
@@ -1095,6 +1126,7 @@ jobs:
           member service-role-allowlist-gate '*' 'service-role-allowlist-gate,service-role-allowlist-gate-selftest' '${{ steps.service-role-allowlist-gate.conclusion }},${{ steps.service-role-allowlist-gate-selftest.conclusion }}' '${{ steps.service-role-allowlist-gate.outcome }},${{ steps.service-role-allowlist-gate-selftest.outcome }}' || failed=1
           member credential-path-guard '*' 'credential-path-guard' '${{ steps.credential-path-guard.conclusion }}' '${{ steps.credential-path-guard.outcome }}' || failed=1
           member cve-safe-status '*' 'cve-safe-status' '${{ steps.cve-safe-status.conclusion }}' '${{ steps.cve-safe-status.outcome }}' || failed=1
+          member kb-archive 'pull_request,merge_group' 'kb-archive' '${{ steps.kb-archive.conclusion }}' '${{ steps.kb-archive.outcome }}' || failed=1
           member lockfile-sync '*' 'lockfile-sync-setup-node,lockfile-sync-npm-pin,lockfile-sync-regen-webplat,lockfile-sync-regen-root,lockfile-sync-regen-pencil,lockfile-sync-regen-spike,lockfile-sync-regen-pencli,lockfile-sync,lockfile-sync-dual-lockfile,lockfile-sync-install-sites,lockfile-sync-sdk-bump' '${{ steps.lockfile-sync-setup-node.conclusion }},${{ steps.lockfile-sync-npm-pin.conclusion }},${{ steps.lockfile-sync-regen-webplat.conclusion }},${{ steps.lockfile-sync-regen-root.conclusion }},${{ steps.lockfile-sync-regen-pencil.conclusion }},${{ steps.lockfile-sync-regen-spike.conclusion }},${{ steps.lockfile-sync-regen-pencli.conclusion }},${{ steps.lockfile-sync.conclusion }},${{ steps.lockfile-sync-dual-lockfile.conclusion }},${{ steps.lockfile-sync-install-sites.conclusion }},${{ steps.lockfile-sync-sdk-bump.conclusion }}' '${{ steps.lockfile-sync-setup-node.outcome }},${{ steps.lockfile-sync-npm-pin.outcome }},${{ steps.lockfile-sync-regen-webplat.outcome }},${{ steps.lockfile-sync-regen-root.outcome }},${{ steps.lockfile-sync-regen-pencil.outcome }},${{ steps.lockfile-sync-regen-spike.outcome }},${{ steps.lockfile-sync-regen-pencli.outcome }},${{ steps.lockfile-sync.outcome }},${{ steps.lockfile-sync-dual-lockfile.outcome }},${{ steps.lockfile-sync-install-sites.outcome }},${{ steps.lockfile-sync-sdk-bump.outcome }}' || failed=1
           member grok-fidelity '*' 'grok-fidelity-setup-bun,grok-fidelity-install,grok-fidelity,grok-fidelity-verify' '${{ steps.grok-fidelity-setup-bun.conclusion }},${{ steps.grok-fidelity-install.conclusion }},${{ steps.grok-fidelity.conclusion }},${{ steps.grok-fidelity-verify.conclusion }}' '${{ steps.grok-fidelity-setup-bun.outcome }},${{ steps.grok-fidelity-install.outcome }},${{ steps.grok-fidelity.outcome }},${{ steps.grok-fidelity-verify.outcome }}' || failed=1
           if [ "$failed" -ne 0 ]; then
@@ -1776,8 +1808,8 @@ jobs:
     needs: [push-dedupe, draft-light, oracle-selection]
     if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name != 'push' || needs.push-dedupe.outputs.elide != 'true') && needs.draft-light.outputs.light != 'true' && !((github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.oracle-selection.outputs.active == 'true' && needs.oracle-selection.outputs.head_sha != '' && needs.oracle-selection.outputs.head_sha == (github.event.pull_request.head.sha || github.event.merge_group.head_sha) && contains(format(',{0},', needs.oracle-selection.outputs.skip_legs), ',test-scripts,')) }}
     runs-on: ubuntu-24.04
-    # MATRIX SHARDED (#7902), K=8 after the heavy carve-out (#8006 phase 2) and
-    # the K=6 -> K=7 -> K=8 rebalances (history and measurements: the runbook
+    # MATRIX SHARDED (#7902), K=12 after the heavy carve-out (#8006 phase 2) and
+    # the K=6 -> K=7 -> K=8 -> K=12 rebalances (history and measurements: the runbook
     # named below). The three cost-heaviest registrations moved to
     # `test-scripts-heavy` below; what is left is the light suite pool — per-leg
     # predicted suite time lives in the committed manifest and the runbook
@@ -1785,7 +1817,7 @@ jobs:
     # the ~9.5-min figure this comment once carried measured 54.9 min on the
     # worst leg by #11562). The atomic mega-suites were split via in-runner
     # --rows arms (#8864, #11562); the duration-aware manifest keeps assignment
-    # balanced as suites drift. Cost of the 8th leg: one more job competing for the runner pool
+    # balanced as suites drift. Cost of the 9th-12th legs: four more jobs competing for the runner pool
     # (see the concurrency note near the top of this file and the runbook).
     #
     # Leg membership is NOT positional: `scripts/suite-shard-legs.tsv` pins each
@@ -1802,7 +1834,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ["1/8", "2/8", "3/8", "4/8", "5/8", "6/8", "7/8", "8/8"]
+        shard: ["1/12", "2/12", "3/12", "4/12", "5/12", "6/12", "7/12", "8/12", "9/12", "10/12", "11/12", "12/12"]
     # A SILENT BOUND MUST NEVER FIRE BEFORE A LOUD ONE (#7902 review).
     #
     # CORRECTED during review. An earlier revision claimed three bounds sit on this leg, "two of
@@ -1828,7 +1860,7 @@ jobs:
     #     5.7x off the worst measured leg). No light suite carries a
     #     declared `_suite_budget_ms` — the only declaration (the battery's 41.67 min)
     #     moved to test-scripts-heavy, whose own derivation sits on that job.
-    #   -> 60 stays as the hang cap; it is ~6x the nominal leg, not a leg estimate.
+    #   -> 60 stays as the hang cap; it is ~3.3x the nominal leg, not a leg estimate.
     #
     # An earlier revision of this file set 30, sized against the leg's NOMINAL value. That
     # was a new silent-kill path: the battery measures 14.3-27.9 min and its own budget
@@ -1980,7 +2012,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           # One artifact per shard, keyed on `strategy.job-index` (0-based) rather
-          # than `matrix.shard`. NOT a normalisation: `matrix.shard` is `1/8` and
+          # than `matrix.shard`. NOT a normalisation: `matrix.shard` is `1/12` and
           # `/` is not permitted in an artifact name, so it is not used at all —
           # an earlier revision of this comment described a `/`->`-` rewrite the
           # code never performed. job-index is also matrix-resize-safe, matching
@@ -2003,7 +2035,7 @@ jobs:
   # (~6 min) from sharing a leg — on the measured order they DID share one,
   # which is where the 31-39 min long pole came from. A dedicated 3-leg
   # matrix over `want_scripts_heavy` gives each its own leg; the light group
-  # fans out to eight legs above.
+  # fans out to twelve legs above.
   #
   # TOOLCHAIN PARITY IS ASSERTED, NOT ASSUMED. scripts-shard-runtime-coverage.test.sh
   # extracts BOTH job blocks and requires every runtime a scripts-group suite
