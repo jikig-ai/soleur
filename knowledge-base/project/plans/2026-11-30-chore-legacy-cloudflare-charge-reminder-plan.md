@@ -73,7 +73,8 @@ affected-set edge is derived from the file names.
   grep wrapper hook, with and without pipefail, did not reproduce it. The replacement counts total and open and needs both.
 - (c) 13:47:38 the message to the session owning #12931 said the merge "starts only the unfiltered main runs". The list came from push
   triggers and omitted `web-platform-release.yml` and `post-merge-monitor.yml` (`workflow_run` on CI). Corrected at 14:31:05.
-  `image-cve-verdict`, started by the release run, surfaced at 14:58. All 13 runs finished by 15:14:53 (comment 7282686344 on #13198).
+  `image-cve-verdict`, started by the release run, surfaced at 14:58. The 12 runs the merge started ended by 15:02:36; comment 7282686344 on
+  #13198 counts 13 `push` and `workflow_run` runs on that commit by 15:14:53, two of them not started by the merge (see the learning).
 
 Existing learnings searched: `workflow-patterns/2026-11-29-a-wait-loop-must-read-the-verdict-the-failure-scan-already-has.md` (the defect behind
 (a), not the stale copy), `2026-09-24-my-own-push-cancelled-the-green-certificate-…`, `2026-06-02-auto-merge-livelock-…`,
@@ -235,14 +236,14 @@ quotes as superseded). "Neutral to slightly lower." stays. No status, title or d
 
 Pre-merge:
 
-- [ ] `bash scripts/followthroughs/legacy-cf-final-charge-13198.sh; echo $?` ends in `5`, and the same under `env -i PATH="$PATH" bash …`.
-- [ ] `bash -x scripts/followthroughs/legacy-cf-final-charge-13198.sh; echo $?` ends in `78`.
-- [ ] `bash scripts/followthroughs/legacy-cf-final-charge-13198.test.sh` exits 0, and the four mutants below each turn it red.
+- [x] `bash scripts/followthroughs/legacy-cf-final-charge-13198.sh; echo $?` ends in `5`, and the same under `env -i PATH="$PATH" bash …`.
+- [x] `bash -x scripts/followthroughs/legacy-cf-final-charge-13198.sh; echo $?` ends in `78`.
+- [x] `bash scripts/followthroughs/legacy-cf-final-charge-13198.test.sh` exits 0, and the four mutants below each turn it red.
 - [ ] The suite label `scripts/legacy-cf-final-charge-13198` is found once in each of `scripts/test-all.sh`, `scripts/suite-shard-legs.tsv` and `scripts/suite-durations.tsv`; `bash scripts/lint-orphan-test-suites.sh` exits 0.
-- [ ] `grep -c 'Pro plan cost \$0' knowledge-base/engineering/architecture/decisions/ADR-329-*.md` prints `0`; `git diff origin/main -- 'knowledge-base/engineering/architecture/decisions/ADR-329*'` removes exactly one line (the one starting `Neutral to slightly lower.`) and leaves the `caps; only Super Bot Fight Mode` line as context.
-- [ ] The new learning states the cause of (a) with both commit times, says the cause of (b) is not established, and names the three omitted workflows of (c); the 2026-11-29 file gains one line.
-- [ ] `git diff --name-only origin/main...HEAD` is a subset of: the files listed above, this plan, the branch spec directory, and generated `knowledge-base/INDEX.md`.
-- [ ] The PR body says `Ref #13198`, has no closing keyword, and the PR is a draft without auto-merge.
+- [x] `grep -c 'Pro plan cost \$0' knowledge-base/engineering/architecture/decisions/ADR-329-*.md` prints `0`; `git diff origin/main -- 'knowledge-base/engineering/architecture/decisions/ADR-329*'` removes exactly one line (the one starting `Neutral to slightly lower.`) and leaves the `caps; only Super Bot Fight Mode` line as context.
+- [x] The new learning states the cause of (a) with both commit times, says the cause of (b) is not established, and names the three omitted workflows of (c); the 2026-11-29 file gains one line.
+- [x] `git diff --name-only origin/main...HEAD` is a subset of: the files listed above, this plan, the branch spec directory, and generated `knowledge-base/INDEX.md`.
+- [x] The PR body says `Ref #13198`, has no closing keyword, and the PR is a draft without auto-merge.
 
 Post-merge (agent):
 
