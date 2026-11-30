@@ -3,7 +3,7 @@
 # generated-from-run=incremental
 # generated-from-runs=incremental
 # default-weight-ms=1539
-# generated-at=2026-11-29T09:19:19Z
+# generated-at=2026-11-30T16:03:47Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
 # runner: scripts/test-all.sh `_shard_selects` (untabled labels hash-fallback)
@@ -443,7 +443,7 @@ scripts/followthroughs/ci-push-dedupe-soak-9512	12
 scripts/followthroughs/discord-blog-webhook-fallback	4
 scripts/followthroughs/dispatch-recovery-sweeper-11211	9
 scripts/followthroughs/inngest-bs-token-restage-7596	3
-scripts/followthroughs/inngest-cli-apply-window-7463	3
+scripts/followthroughs/inngest-cli-live-version-12787	10
 scripts/followthroughs/inngest-hostmetrics-trim-11602	7
 scripts/followthroughs/inngest-luks-keeper-dark-11265	9
 scripts/followthroughs/inngest-provision-rehearsal-capture	8
