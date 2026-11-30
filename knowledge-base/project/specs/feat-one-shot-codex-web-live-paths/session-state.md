@@ -5739,3 +5739,16 @@
   at the pushed PR and the companion. The two reports both recorded 12
   findings with identical counts by rule. This check covers the changed
   paths. The complete lint census still needs a final verdict.
+- The 18-file follow-up exited 124 on both revisions before writing a
+  final report. Smaller runs produced paired reports for 11 files.
+  Each revision recorded 367 passes, 21 failures and 16 skips across
+  those files. Four approval-boundary test verdicts differed by name.
+  Each difference was a timeout in one revision and a pass in the
+  other. The focused confirmation run ended with exit 137 on the pushed
+  head and exit 124 on the companion. No new assertion failure was
+  identified in the paired reports. Seven files still lack paired
+  verdicts, and the full lint census remains pending. Repeated tool-host
+  disconnects affected follow-up inspection.
+- Main at `d5897d4bb1de` still ends at migration 189. Issue #11170 remains
+  open, and PR #9051 remains draft at `2cb8c6d98325` with auto-merge
+  off. Keep the companion local and the shared apply and merge gates held.
