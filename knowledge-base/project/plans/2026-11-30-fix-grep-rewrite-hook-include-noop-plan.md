@@ -299,10 +299,12 @@ regulated-data or infrastructure surface.
 - [ ] `hook-input-contract`, `hook-tool-kind`, `plugins/soleur/test/hook-input-classification-mutation.test.sh`, `hookeventname-coverage`, `grep-q-pipe-guard`, `incident-sandbox-coverage` suites pass on the PR head in CI
       (locally, `incident-sandbox-coverage` and `hook-input-contract` read a ledger that concurrent sessions append to).
 - [x] ADR-162 has the dated amendment; `scripts/check-adr-ordinals.sh` passes.
-- [ ] PR body carries `Closes #13172`.
+- [x] PR body carries `Closes #13172`.
 
 ## Sharp Edges
 
 - A plan whose `## User-Brand Impact` section is empty or omits the threshold fails `deepen-plan` Phase 4.6.
 - Agent Bash calls run through the currently installed hook; use `command grep` while verifying.
 - CI runs an older bash and GNU grep than this host; the suite result in CI is the one that counts.
+
+<!-- no-test-scenarios: hook-only change with no browser or API surface; the suite grep-rewrite.test.sh is the QA. -->
