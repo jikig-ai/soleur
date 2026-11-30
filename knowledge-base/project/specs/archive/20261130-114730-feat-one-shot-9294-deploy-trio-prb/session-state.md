@@ -705,3 +705,21 @@ Recommend scan evidence disclose: environmental refuse + 9/10 manual cleans + cu
 under the existing machinery issues.
 
 test-all.sh --affected still owed (refused earlier on sibling contention).
+
+### Checkpoint 27 — quiet-host convergence (2026-11-30 ~20:30)
+
+Host load dropped 81 -> 2.5. All contention artifacts cleared:
+- kb-consumers: baseline regenerated (one-row drop: argv-bearer-sweep runbook reference
+  legitimately removed by the split — verified absent from tree). Suite verified 32/32 green
+  INCLUDING mutation rows. Committed/pushed b22f9e73c7. SHARD 11 UNBLOCKED.
+- scan gate quiet-host rerun in flight -> /tmp/scan-gate-quiet.out (pid 1895367)
+- test-all --affected re-running clean -> /tmp/test-affected-r2.out (suites passing)
+- machinery issue filed for the scale wall (enumeration superlinear, main at 99% of ceiling)
+
+Required-check adjudication: deploy-script-tests NOT required (ruleset list confirmed);
+test + guards-ruleset ARE required. guards-ruleset resolves at archive step.
+
+REMAINING SHIP PATH: scan verdict ok/skip -> verification-pass seat (fresh-eyes, reads fix
+range + gh pr checks + scan receipt) -> attestation via emit-review-trailer.sh --fix-round
+-> archive-kb step -> ready/merge/postmerge. EXPIRY: today; post-expiry hard-RED only on
+events touching tier-a files but merge tonight strongly preferred.
