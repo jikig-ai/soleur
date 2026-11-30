@@ -1,23 +1,83 @@
 #!/usr/bin/env bash
-# Orchestrator scan receipt. Stdout is the status line, then file:line rule-id.
-# A temp dir, when one is needed, lives under mktemp and is removed on every return.
+# Orchestrator scan receipt. Stdout is the status line, then `file:line rule-id` rows. A `refuse`
+# names the inputs it can name in `file:0 unscannable-<reason>` rows and adds, last, one static `next:` line per distinct reason.
+# The temp dir is created only for a scan and removed on every return.
 
 set -u
+# Not the reviewer's environment: these change what a scan reports without changing its receipt.
+unset SHELLCHECK_OPTS SEMGREP_BASELINE_COMMIT SEMGREP_RULES
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(cd "$SCRIPT_DIR/../../../../.." && pwd)"
+RULES="$(cd "$SCRIPT_DIR/../references" && pwd)/semgrep-custom-rules.yaml"
 ENSURE="$SCRIPT_DIR/ensure-semgrep.sh"
-TMP="$(mktemp -d)"
 
-# The EXIT/INT/TERM trap below is the only caller. Shellcheck does not count a trap as a call.
-# shellcheck disable=SC2329
-cleanup() {
-  rm -rf "$TMP"
+sources=()
+shells=()
+engine="none"
+files=0
+rules=0
+findings=0
+finding_lines=()
+scanned=0
+unscannable_rows=()
+reasons=()
+
+receipt() {
+  local shell_fields=""
+  if [ "${#shells[@]}" -gt 0 ] || [ "${#unscannable_rows[@]}" -gt 0 ]; then
+    shell_fields=" scanned=${scanned} unscannable=${#unscannable_rows[@]}"
+  fi
+  echo "SOLEUR_REVIEW_SCAN_GATE ${1} engine=${engine} files=${files} rules=${rules} findings=${findings}${shell_fields}"
 }
-trap cleanup EXIT INT TERM
+
+add_reason() {
+  local r
+  for r in ${reasons[@]+"${reasons[@]}"}; do
+    [ "$r" != "$1" ] || return 0
+  done
+  reasons+=("$1")
+}
+
+unscannable() {
+  unscannable_rows+=("$1:0 unscannable-$2")
+  add_reason "${2%-rc[0-9]*}"
+}
+
+# One static remedy per reason: ASCII, no path, no scanner text, never a row shape. A remedy never
+# weakens the analysis and never drops an input.
+next_step() {
+  case "$1" in
+    shellcheck-binary-missing) echo "next: install shellcheck (brew install shellcheck, or apt-get install shellcheck), then rerun the gate" ;;
+    timeout-binary-missing) echo "next: install GNU timeout (brew install coreutils, or apt-get install coreutils), then rerun the gate" ;;
+    timeout) echo "next: rerun once on a quiet host; if it repeats, split the file so its scan ends inside the bound. rc 137 can also be the out-of-memory killer" ;;
+    scanner-status) echo "next: run shellcheck --norc -f json on that file to read its error, fix the cause (rc is in the row), then rerun the gate" ;;
+    malformed-json) echo "next: the scanner output was not a consistent result; check python3 and the shellcheck version, and rerun in a UTF-8 locale" ;;
+    parse) echo "next: shellcheck stopped before the end of that file; fix the syntax error or the shebang, then rerun the gate" ;;
+    path) echo "next: rename the path or restore a regular file, pass names unquoted (git -c core.quotePath=false) and list only names that exist, then rerun the gate" ;;
+    accounting) echo "next: the gate did not account for every shell input; report this as a gate defect" ;;
+    mktemp) echo "next: no temp dir could be created; check TMPDIR and free space, then rerun the gate" ;;
+    semgrep-missing) echo "next: semgrep is not available; run ensure-semgrep.sh to read its error, then rerun the gate" ;;
+    semgrep-status) echo "next: semgrep failed; run it with the same configs on the same paths to read its error, then rerun the gate" ;;
+    semgrep-rules) echo "next: semgrep reported no rules; check network access to the rule registry and that no ignore file drops every input, then rerun the gate" ;;
+    semgrep-output) echo "next: the semgrep output could not be read; check python3 and the semgrep version, then rerun the gate" ;;
+    semgrep-coverage) echo "next: semgrep did not scan every source input; check ignore files and file sizes, then rerun the gate" ;;
+    *) echo "next: unknown reason; report this as a gate defect" ;;
+  esac
+}
 
 refuse() {
-  echo "SOLEUR_REVIEW_SCAN_GATE refuse engine=${1:-none} files=${2:-0} rules=${3:-0} findings=${4:-0}"
+  local r
+  [ -z "${1:-}" ] || add_reason "$1"
+  receipt refuse
+  if [ "${#unscannable_rows[@]}" -gt 0 ]; then
+    printf '%s\n' "${unscannable_rows[@]}"
+  fi
+  if [ "${#finding_lines[@]}" -gt 0 ]; then
+    printf '%s\n' "${finding_lines[@]}"
+  fi
+  for r in ${reasons[@]+"${reasons[@]}"}; do
+    next_step "$r"
+  done
   exit 1
 }
 
@@ -37,7 +97,7 @@ kind_of() {
   local base
   base="$(basename -- "$1")"
   case "$base" in
-    *.sh|*.bash|*.zsh) printf 'shell\n'; return ;;
+    *.sh|*.bash) printf 'shell\n'; return ;;
   esac
   case "$base" in
     *.py|*.js|*.jsx|*.ts|*.tsx|*.mjs|*.cjs|*.rb|*.go|*.java|*.rs|*.swift|*.kt|*.kts|*.c|*.cc|*.cpp|*.h|*.hpp|*.cs|*.php|*.scala)
@@ -85,10 +145,23 @@ summary_rules() {
   printf '%s\n' "$rules"
 }
 
-sources=()
-shells=()
 for path in "$@"; do
-  [ -f "$path" ] || continue
+  # A name that git C-quoted, or one that carries a control character, cannot be matched to a file or
+  # printed as a row. An absent path or a directory is dropped (a range may name a file it later deleted);
+  # a classified name that is any other non-regular entry is refused, because it cannot be scanned.
+  # A name that starts like a receipt or a remedy would print as one.
+  case "$path" in
+    \"*|*[[:cntrl:]]*|next:*|SOLEUR_*)
+      [ "$(kind_of "${path%[\"[:cntrl:]]}")" = other ] || unscannable "./$(printf '%q' "$path")" path
+      continue
+      ;;
+  esac
+  if [ ! -f "$path" ]; then
+    if { [ -e "$path" ] || [ -L "$path" ]; } && [ ! -d "$path" ] && [ "$(kind_of "$path")" != other ]; then
+      unscannable "$path" path
+    fi
+    continue
+  fi
   if is_lock "$path"; then
     continue
   fi
@@ -100,28 +173,31 @@ for path in "$@"; do
 done
 
 files=$(( ${#sources[@]} + ${#shells[@]} ))
+if [ "${#sources[@]}" -gt 0 ] && [ "${#shells[@]}" -gt 0 ]; then
+  engine="mixed"
+elif [ "${#sources[@]}" -gt 0 ]; then
+  engine="semgrep"
+elif [ "${#shells[@]}" -gt 0 ]; then
+  engine="shellcheck"
+fi
+
+if [ "${#unscannable_rows[@]}" -gt 0 ]; then
+  refuse
+fi
 
 if [ "$files" -eq 0 ]; then
   echo "SOLEUR_REVIEW_SCAN_GATE skip engine=none files=0 rules=0 findings=0"
   exit 0
 fi
 
-if [ "${#sources[@]}" -gt 0 ] && [ "${#shells[@]}" -gt 0 ]; then
-  engine="mixed"
-elif [ "${#sources[@]}" -gt 0 ]; then
-  engine="semgrep"
-else
-  engine="shellcheck"
-fi
-
-TMP="$(mktemp -d)"
-rules=0
-findings=0
-finding_lines=()
+TMP="$(mktemp -d)" || refuse mktemp
+trap 'rm -rf "$TMP"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 if [ "${#sources[@]}" -gt 0 ]; then
   if ! bash "$ENSURE" >/dev/null 2>&1; then
-    refuse "$engine" "$files" 0 0
+    refuse semgrep-missing
   fi
   map="$TMP/map.tsv"
   : >"$map"
@@ -151,7 +227,7 @@ if [ "${#sources[@]}" -gt 0 ]; then
     --config=p/javascript
     --config=p/typescript
     --config=p/owasp-top-ten
-    --config=plugins/soleur/skills/review/references/semgrep-custom-rules.yaml
+    --config="$RULES"
     --json
     --error
   )
@@ -165,9 +241,9 @@ if [ "${#sources[@]}" -gt 0 ]; then
   while [ "$attempt" -lt 2 ]; do
     attempt=$((attempt + 1))
     if [ "$attempt" -eq 2 ]; then
-      ( cd "$ROOT" && EIO_BACKEND=posix semgrep -j 1 "${sem_args[@]}" "${scan_args[@]}" >"$out" 2>"$err" )
+      EIO_BACKEND=posix "$(type -P semgrep)" -j 1 "${sem_args[@]}" "${scan_args[@]}" >"$out" 2>"$err"
     else
-      ( cd "$ROOT" && semgrep "${sem_args[@]}" "${scan_args[@]}" >"$out" 2>"$err" )
+      "$(type -P semgrep)" "${sem_args[@]}" "${scan_args[@]}" >"$out" 2>"$err"
     fi
     sem_rc=$?
     if [ "$attempt" -eq 1 ] && grep -q 'io_uring_queue_init: Cannot allocate memory' "$err"; then
@@ -176,14 +252,14 @@ if [ "${#sources[@]}" -gt 0 ]; then
     break
   done
   if [ "$sem_rc" -ne 0 ] && [ "$sem_rc" -ne 1 ]; then
-    refuse "$engine" "$files" 0 0
+    refuse semgrep-status
   fi
   rules="$(summary_rules "$err" "${sources[@]}")"
   if [ "$rules" -eq 0 ]; then
-    refuse "$engine" "$files" 0 0
+    refuse semgrep-rules
   fi
   parsed="$TMP/parsed.txt"
-  if ! python3 - "$out" "$map" >"$parsed" <<'PY'
+  if ! "$(type -P python3)" -I - "$out" "$map" >"$parsed" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1]))
 mapping = {}
@@ -204,10 +280,14 @@ for row in data.get("results") or []:
     start = row.get("start") or {}
     line = start.get("line", 0)
     rule = row.get("check_id") or "unknown"
+    # semgrep builds a custom rule's id from the path of its file: keep the part below the plugin root.
+    own = rule.find("skills.review.references.")
+    if own > 0:
+        rule = "plugins.soleur." + rule[own:]
     print(f"{path}:{line} {rule}")
 PY
   then
-    refuse "$engine" "$files" 0 0
+    refuse semgrep-output
   fi
   mode="wait"
   scanned_tmp="$TMP/scanned.list"
@@ -229,47 +309,79 @@ PY
     fi
   done <"$parsed"
   for src in "${sources[@]}"; do
-    if ! grep -Fxq -- "$src" "$scanned_tmp"; then
-      refuse "$engine" "$files" "$rules" 0
-    fi
+    grep -Fxq -- "$src" "$scanned_tmp" || unscannable "$src" semgrep-coverage
   done
+  if [ "${#unscannable_rows[@]}" -gt 0 ]; then
+    refuse
+  fi
   scanned_n="$(grep -c . "$scanned_tmp" || true)"
   if [ "$scanned_n" -ne "${#sources[@]}" ]; then
-    refuse "$engine" "$files" "$rules" 0
+    refuse semgrep-coverage
   fi
 fi
 
 if [ "${#shells[@]}" -gt 0 ]; then
-  if ! command -v shellcheck >/dev/null 2>&1; then
-    refuse "$engine" "$files" "$rules" 0
+  # Per-file bounded scanning (ADR-324 as amended): each classified shell input gets one
+  # `timeout -k 5s 30s` run of full analysis. No byte-size prefilter and no degraded pass. A run counts
+  # as scanned only when its status is 0 or 1, its output is a list of rows for that file that agrees
+  # with the status, and no row says ShellCheck stopped at parse. Anything else is unscannable, and one
+  # unscannable input refuses. In-file directives are a named residual (ADR-324).
+  # `type -P`: an exported shell function must not stand in for a binary.
+  TIMEOUT_BIN="$(type -P timeout || type -P gtimeout || true)"
+  missing=""
+  if ! type -P shellcheck >/dev/null; then
+    missing="shellcheck-binary-missing"
+  elif [ -z "$TIMEOUT_BIN" ]; then
+    missing="timeout-binary-missing"
   fi
-  sh_out="$TMP/sh.json"
-  sh_err="$TMP/sh.err"
-  shellcheck -f json "${shells[@]}" >"$sh_out" 2>"$sh_err"
-  sh_rc=$?
-  if [ "$sh_rc" -ne 0 ] && [ "$sh_rc" -ne 1 ]; then
-    refuse "$engine" "$files" "$rules" 0
-  fi
+  sh_out="$TMP/sh-one.json"
   sh_parsed="$TMP/sh-parsed.txt"
-  if ! python3 - "$sh_out" >"$sh_parsed" <<'PY'
+  for sh_file in "${shells[@]}"; do
+    if [ -n "$missing" ]; then
+      unscannable "$sh_file" "$missing"
+      continue
+    fi
+    "$TIMEOUT_BIN" -k 5s 30s shellcheck --norc -f json -- "$sh_file" >"$sh_out" 2>/dev/null
+    sh_rc=$?
+    case "$sh_rc" in
+      0|1) ;;
+      124|137) unscannable "$sh_file" timeout; continue ;;
+      *) unscannable "$sh_file" "scanner-status-rc$sh_rc"; continue ;;
+    esac
+    "$(type -P python3)" -I - "$sh_out" "$sh_file" "$sh_rc" >"$sh_parsed" 2>/dev/null <<'PY'
 import json, sys
+PARSE_STOP = {1070, 1071, 1072, 1073, 1088, 1089}
 rows = json.load(open(sys.argv[1]))
+if not isinstance(rows, list) or bool(rows) != (sys.argv[3] == "1"):
+    sys.exit(2)
+out, stopped = [], False
 for row in rows:
-    code = row.get("code")
-    rule = f"SC{code}" if isinstance(code, int) else str(code)
-    print(f"{row.get('file')}:{row.get('line')} {rule}")
+    if type(row["code"]) is not int or type(row["line"]) is not int or row["file"] != sys.argv[2]:
+        sys.exit(2)
+    stopped = stopped or row["code"] in PARSE_STOP
+    out.append(f"{row['file']}:{row['line']} SC{row['code']}")
+sys.stdout.write("".join(r + "\n" for r in out))
+sys.exit(3 if stopped else 0)
 PY
-  then
-    refuse "$engine" "$files" "$rules" 0
+    case "$?" in
+      0) scanned=$((scanned + 1)) ;;
+      3) unscannable "$sh_file" parse ;;
+      *) unscannable "$sh_file" malformed-json; continue ;;
+    esac
+    while IFS= read -r row; do
+      finding_lines+=("$row")
+      findings=$((findings + 1))
+    done <"$sh_parsed"
+  done
+  if [ "${#unscannable_rows[@]}" -gt 0 ]; then
+    refuse
   fi
-  while IFS= read -r row || [ -n "$row" ]; do
-    [ -n "$row" ] || continue
-    finding_lines+=("$row")
-    findings=$((findings + 1))
-  done <"$sh_parsed"
+  if [ "$scanned" -ne "${#shells[@]}" ]; then
+    refuse accounting
+  fi
 fi
 
-echo "SOLEUR_REVIEW_SCAN_GATE ok engine=${engine} files=${files} rules=${rules} findings=${findings}"
+receipt ok
 if [ "${#finding_lines[@]}" -gt 0 ]; then
   printf '%s\n' "${finding_lines[@]}"
 fi
