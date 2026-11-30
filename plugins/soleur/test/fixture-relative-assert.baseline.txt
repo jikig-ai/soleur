@@ -170,13 +170,18 @@
 # $GITHUB_ENV, $GITHUB_PATH. Their shape is identical to a fixture write and no chain analysis
 # separates them; flagging them is how a guard stops being read.
 #
+# 2026-11-29 (#13099): the ten tests/scripts/argv-bearer-sweep fragments enter with 109 rows where the
+# one file they were cut from had 5 (+104 in the total). Moved bytes, same roots: the bindings and the
+# assert_fixture_dir calls of $TMPD, $REALBIN, $SHIMDIR, $SYN, $BODIES and $ROWS sit in the driver (or,
+# for $BKDIR and $S4, in an earlier fragment), which this per-file scanner cannot see from a fragment. Revisit only if it learns cross-file bindings.
+#
 # Format: <count>\t<path>
 1	apps/cla-evidence/scripts/ccla-add.sh
 1	apps/cla-evidence/scripts/sentinel-pr.sh
 4	apps/web-platform/infra/arm-heartbeats.sh
 1	apps/web-platform/infra/arm-heartbeats.test.sh
 4	apps/web-platform/infra/canary-bundle-claim-check.test.sh
-127	apps/web-platform/infra/cf-account-migrate-job.test.sh
+130	apps/web-platform/infra/cf-account-migrate-job.test.sh
 17	apps/web-platform/infra/cf-account-migration-complete.test.sh
 11	apps/web-platform/infra/cf-account-state-migrate.test.sh
 21	apps/web-platform/infra/ci-deploy.sh
@@ -456,7 +461,7 @@
 4	plugins/soleur/test/proc.test.sh
 2	plugins/soleur/test/pr-overlap-preflight.test.sh
 1	plugins/soleur/test/ralph-loop.test.sh
-54	plugins/soleur/test/regenerate-shard-manifest.test.sh
+56	plugins/soleur/test/regenerate-shard-manifest.test.sh
 1	plugins/soleur/test/required-checks-canonical-parity.test.sh
 1	plugins/soleur/test/resolve-debt.test.sh
 13	plugins/soleur/test/scripts-shard-totality-mutations.sh
@@ -606,15 +611,26 @@
 2	tests/commands/test-sync-producer-reachability.sh
 2	tests/commands/test-sync-rule-prune.sh
 3	tests/hooks/test_hook_emissions.sh
+27	tests/scripts/argv-bearer-sweep/01-controls-stages-2-4-s2a-backup.sh
+10	tests/scripts/argv-bearer-sweep/02-s2a-hmac.sh
+8	tests/scripts/argv-bearer-sweep/03-s2b-s2c.sh
+17	tests/scripts/argv-bearer-sweep/04-s3-workflow.sh
+8	tests/scripts/argv-bearer-sweep/05-s4-through-guard2-row12.sh
+9	tests/scripts/argv-bearer-sweep/06-s4-guard2-rows13-24.sh
+6	tests/scripts/argv-bearer-sweep/07-s5-apply-registry.sh
+10	tests/scripts/argv-bearer-sweep/08-s6-heartbeat.sh
+7	tests/scripts/argv-bearer-sweep/09-s7-markdown.sh
+7	tests/scripts/argv-bearer-sweep/10-s8-s9.sh
 3	tests/scripts/lib/gate-suite-harness.sh
 2	tests/scripts/lib/inngest-host-dark-gate.sh
-5	tests/scripts/test-argv-bearer-sweep.sh
 5	tests/scripts/test-audit-bot-codeql-coverage.sh
 23	tests/scripts/test-audit-ruleset-bypass.sh
+7	tests/scripts/test-bastion-host-replace-workflow.sh
 4	tests/scripts/test-cf-account-migrate-gate.sh
 1	tests/scripts/test-cf-account-migration-bootstrap.sh
 1	tests/scripts/test-cf-account-migration-runbook.sh
 26	tests/scripts/test-cf-account-migration-scope.sh
+1	tests/scripts/test-cf-old-login-token-remint-browser.sh
 2	tests/scripts/test-git-data-birth-readiness-gate.sh
 1	tests/scripts/test-inngest-host-dark-gate.sh
 20	tests/scripts/test-lint-supabase-deprecated-endpoints.sh
