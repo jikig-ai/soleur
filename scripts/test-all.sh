@@ -6278,8 +6278,8 @@ if want_scripts; then
   # 5, never 0 or 1). Registered explicitly (orphan-suite class above); the arm-token probe watches
   # only the arm token, so the D2-2 replacement needs its own coverage.
   run_suite "scripts/inngest-write-token-revisit-12738" bash scripts/followthroughs/inngest-write-token-revisit-12738.test.sh
-  # (#13198) notify-only probe: the owed read of the legacy Cloudflare account's final charge. Its suite drives the
-  # probe under env -i with an empty PATH and under xtrace, and kills six mutants.
+  # #13198: exit-code and wording harness for the legacy Cloudflare account's final-charge reminder (notify-only;
+  # exits 5, 78 under xtrace, never 0 or 1). Registered explicitly (orphan-suite class above).
   run_suite "scripts/legacy-cf-final-charge-13198" bash scripts/followthroughs/legacy-cf-final-charge-13198.test.sh
   # #12008: exit-code harness for the host kernel cadence probe (notify-only; exits 2, 3 or 5, never 0 or 1).
   # Registered explicitly (orphan-suite class above); an unknown row read as within-cadence would turn the

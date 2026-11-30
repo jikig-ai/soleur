@@ -47,8 +47,7 @@ ADR-329 and `expenses.md`, so this PR registers beside the sibling revisit suite
 | open, labelled, after `earliest` | PASS comment, issue closed | FAIL comment every sweep | one comment EVERY sweep (NOT YET, CANNOT ESTABLISH, ACTION REQUIRED, TRANSIENT) |
 | closed as completed within 14 days, still labelled | silent | reopened | 5 comments every sweep; the rest are silent |
 
-- So an exit-5 comment repeats once a day until the `follow-through` label is removed. Ending it takes both acts: close the
-  issue and remove the label.
+- So an exit-5 comment repeats once a day until the `follow-through` label is removed. Removing the label is enough; closing the issue alone does not end it for 14 days.
 - A directive whose script is not on the default branch only logs an error. Hence the body edit and the label come after the merge.
 - A fenced or indented directive is not parsed. An empty or unreadable `earliest=` becomes epoch 0 and fires at once, so the text
   must stay true when read early.
@@ -100,13 +99,13 @@ spawned; the lookups were inline. One CTO ruling was taken (decision-challenges.
 
 ```yaml
 liveness_signal:
-  what: "one ACTION REQUIRED comment on #13198 per sweep from 2026-12-22 18:00 UTC until the follow-through label is removed"
-  cadence: "daily, scheduled-followthrough-sweeper.yml (0 18 * * *)"
+  what: "one ACTION REQUIRED comment on #13198 per sweep from the first sweep that starts on or after 2026-12-22T00:00Z until the follow-through label is removed"
+  cadence: "daily, scheduled-followthrough-sweeper.yml (0 18 * * *; recent scheduled runs started between 22:32 and 03:34 UTC)"
   alert_target: "comment on #13198"
   configured_in: "the directive in #13198's body, added after the merge"
 error_reporting:
   destination: "the sweeper's run log, plus its missing-directive report"
-  fail_loud: "exit 5 and exit 78 both post a comment on an open, labelled issue"
+  fail_loud: "after earliest=, exit 5 and exit 78 both post a comment on an open, labelled issue"
 failure_modes:
   - mode: "directive fenced, indented or absent"
     detection: "sweeper run log and its missing-directive report; the post-merge dry run"
@@ -154,7 +153,8 @@ shard balance and other suites; this PR adds one row through the generator.
    only a read made on or after 2026-12-21 counts and until then the row stays `active`; if nothing further was charged, set the
    "Cloudflare Load Balancing (legacy account)" row of `knowledge-base/operations/expenses.md` to `retired` and record the read on #13198; any charge on
    or after 2026-12-21 reopens the matter (report it on #13198); afterwards close #13198 by hand if its other items are done, and remove the
-   `follow-through` label, which is what stops this daily comment.
+   `follow-through` label, which is what stops this daily comment. Amended by the CTO ruling after review (D, E in `decision-challenges.md`): the
+   outcome cutoff is the last recorded charge (2026-11-21, above $0.00), the ledger is named as `operations/expenses.md`, and the lines are short.
 3. Register: `run_suite` line, then `python3 scripts/regenerate-shard-manifest.py --incremental --write`.
 
 **Phase 2 — learning.** One new file covering (a)-(c), from the evidence above. (a): a merged fix does not protect a session that runs the copy from before it;
@@ -176,18 +176,27 @@ quotes as superseded). "Neutral to slightly lower." stays. No status, title or d
 
 **Phase 5 — agent post-merge step (only once the script is on main).**
 
-1. `git show origin/main:scripts/followthroughs/legacy-cf-final-charge-13198.sh` exists and is mode 100755.
-2. Read #13198's current body to a scratch file; append, unfenced and at column 0, the block below plus one line saying the issue stays open until the invoice read
-   (closing before 2026-12-08 loses the reminder); `gh issue edit 13198 --body-file`. Read it back: the rest of the body is unchanged.
+1. `git ls-tree origin/main scripts/followthroughs/legacy-cf-final-charge-13198.sh` prints mode 100755.
+2. Read #13198's current body to a scratch file; append a blank line, then the block below at column 0 (the outer fence and the indent are display
+   only: the yaml block stays fenced, the directive stays unfenced); `gh issue edit 13198 --body-file`. Read it back: the rest of the body is unchanged.
+   The `## Verification` block is for `cron-follow-through-monitor`, which watches the same label and would otherwise apply a 5-business-day limit from
+   2026-11-30 and mention the owner about 2026-12-08 (CTO ruling B).
 
-   ```html
-   <!-- soleur:followthrough script=scripts/followthroughs/legacy-cf-final-charge-13198.sh earliest=2026-12-22T00:00:00Z -->
+   ````
+   This issue stays open until the legacy account's invoice read is recorded here; closing it earlier can lose the reminder.
+
+   ## Verification
+
+   ```yaml
+   type: manual
+   sla_business_days: 20
    ```
 
-   (One line, as on #12229. Fenced and indented here only for display.)
+   <!-- soleur:followthrough script=scripts/followthroughs/legacy-cf-final-charge-13198.sh earliest=2026-12-22T00:00:00Z -->
+   ````
 3. `gh issue edit 13198 --add-label follow-through`.
 4. `gh workflow run scheduled-followthrough-sweeper.yml -f dry_run=true` (read-only, posts nothing), arm a watch on the run, and confirm #13198's line says its `earliest` is not
-   yet reached. First real comment: the sweep of 2026-12-22 18:00 UTC.
+   yet reached. First real comment: the first sweep that starts on or after 2026-12-22T00:00Z.
 
 ## Scope Check
 
@@ -242,7 +251,7 @@ Post-merge (agent):
 ## Test Scenarios
 
 Cases: exit 5; output contains `ACTION REQUIRED`, `2026-12-21`, `Cloudflare Load Balancing (legacy account)`, `expenses.md`, `retired`, `#13198`, `follow-through`, and the stay-`active`-until wording;
-same result under `env -i`; exit 78 under `-x` with the message not printed; no `curl`, `gh`, `doppler` or `secrets` read on a non-comment line; the file is executable. An instrument self-test (one known-negative)
+same result under `env -i`; exit 78 under `-x` with the message not printed; the code, message literals aside, equals a closed set (so no `curl`, `gh`, `doppler` or `secrets` read); the file runs when executed directly. An instrument self-test (one known-negative)
 and an assertion-count floor, as in the sibling suite, but short.
 
 Mutants on a scratch copy, each red: `exit 5` to `exit 0`; `exit 5` to `exit 1`; the xtrace refusal removed; the row name dropped from the message.
