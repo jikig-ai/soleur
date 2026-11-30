@@ -56,8 +56,10 @@ at length.
 **Modules and exports**
 
 - Named exports only. Default exports make renames silent and auto-imports inconsistent.
-  Exception: files a framework requires to default-export (Next.js `page.tsx`, `layout.tsx`,
-  `*.config.ts`).
+  Exception: files a framework or tool requires to default-export (Next.js `page`, `layout`,
+  `loading`, `error`, `not-found` and `template` files; `*.config.*` files such as
+  `eslint.config.mjs`). Review enforces this rule; Biome's `noDefaultExport` rule is not in its
+  recommended preset, so turn it on per project if you want it linted.
 - `import type` / `export type` for type-only symbols (enforced by `verbatimModuleSyntax`).
 - Import Node built-ins with the `node:` prefix (`import { readFile } from "node:fs/promises"`).
 - No `require`, no `namespace`, no `/// <reference>` in source files.
@@ -97,27 +99,28 @@ at length.
 - Layout: `src/` for code, tests next to the code (`foo.test.ts`) or in `test/`, generated output in
   `dist/` (git-ignored). Keep `scripts/` for one-off tooling.
 
-A Node package laid out this way:
+A Node service that runs its `.ts` files directly (no build step), laid out this way:
 
 ```json
 {
-  "name": "@acme/widgets",
+  "name": "@acme/worker",
+  "private": true,
   "type": "module",
-  "exports": {
-    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
-    "./package.json": "./package.json"
-  },
   "imports": { "#lib/*": "./src/lib/*" },
-  "engines": { "node": ">=22" },
+  "engines": { "node": ">=22.18" },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "start": "node src/index.ts",
     "typecheck": "tsc --noEmit",
     "lint": "biome lint .",
+    "format:check": "biome format .",
     "format": "biome format --write .",
     "test": "node --test"
   }
 }
 ```
+
+A published library builds to `dist/` instead, and then every path in `"exports"` and
+`"imports"` points into `dist/` (for example `"#lib/*": "./dist/lib/*"`), never into `src/`.
 
 ## Strictness settings
 
@@ -135,7 +138,7 @@ otherwise lets through.
 | `verbatimModuleSyntax` | Imports are kept or dropped exactly as written (`import type` is dropped), so single-file transpilers (Node type stripping, esbuild, SWC, Next.js) emit the same module graph as `tsc`. Implies `isolatedModules`. |
 | `erasableSyntaxOnly` | Rejects enums, runtime namespaces and parameter properties — syntax Node's type stripping cannot remove. Use it for code Node runs directly. |
 | `skipLibCheck` | Skips type-checking `.d.ts` files in `node_modules`; faster, and dependency typing bugs are not yours to fix. |
-| `types: ["node"]` | Names the ambient type packages explicitly. TypeScript 7 defaults `types` to `[]`, so Node globals are missing without it (2026-11). |
+| `types: ["node"]` | Names the ambient type packages explicitly. TypeScript 6.0 and later default `types` to `[]`, so Node globals are missing without it (2026-11). |
 | `noPropertyAccessFromIndexSignature` (optional) | Forces `obj["key"]` for index-signature keys so dynamic lookups stand out. Some teams find it noisy; adopt per project. |
 
 **Module settings by target** (from the TypeScript handbook's
@@ -177,7 +180,7 @@ type stripping, 2026-11-26):
 For a bundled app, swap the module block for `"module": "esnext"`, `"moduleResolution": "bundler"`
 and drop `allowImportingTsExtensions`/`erasableSyntaxOnly` unless the bundler needs them. For an
 emitting library, drop `noEmit`/`allowImportingTsExtensions` and add `"declaration": true`,
-`"outDir": "dist"`; `rewriteRelativeImportExtensions` rewrites relative `./x.ts` imports on emit but
+`"rootDir": "src"`, `"outDir": "dist"` (TypeScript 7 requires an explicit `rootDir` here); `rewriteRelativeImportExtensions` rewrites relative `./x.ts` imports on emit but
 rejects `#imports` that end in `.ts`.
 
 Type-check with `tsc --noEmit` (`tsc -b --noEmit` when the root tsconfig has `references`). As of
@@ -213,7 +216,7 @@ Why Biome (evidence checked 2026-11-26):
 - It needs no `typescript` package, so it works with TypeScript 7 today. typescript-eslint 8.x
   supports only `typescript <6.1`
   ([peer range](https://registry.npmjs.org/typescript-eslint/latest)), so typed ESLint on a
-  TypeScript 7 project needs an npm alias to TypeScript 6.
+  TypeScript 7 project has to stay on TypeScript below 6.1 (see the ESLint path below).
 - Next.js 16 removed `next lint`; its
   [upgrade guide](https://nextjs.org/docs/app/guides/upgrading/version-16) says to use Biome or
   ESLint directly, and `create-next-app` offers both. Biome turns on its Next.js and React rule
@@ -233,18 +236,22 @@ changed file wins, walking up to the repo root):
 | None of these | Biome (default), unless the project needs enforced typed rules: then ESLint + typescript-eslint `strictTypeChecked` + Prettier. |
 
 **Commands.** For each role, run the project's matching `package.json` script if one exists
-(`npm run lint`, `npm run typecheck`, …). Otherwise run the toolchain command below through the
-package manager the lockfile shows (`npx` for npm, `pnpm exec`, `yarn`, `bunx`).
+(`npm run lint`, `npm run typecheck`, …); for the check roles (`format-check`, `lint`, `typecheck`,
+`ci`) a script counts only if it does not write (`--write`, `--fix`). Otherwise run the toolchain
+command below. The `npx --no-install` form runs the locally installed binary and fails instead of
+fetching a package (a bare `npx tsc` with no local TypeScript installs the unrelated `tsc` package);
+with pnpm use `pnpm exec`, with Yarn `yarn`. A review seat runs none of these: it reads CI results
+(see `soleur:engineering:review:typescript-reviewer`).
 
 | Role | Biome (default) | ESLint + Prettier |
 |---|---|---|
-| install | `npm i -D -E @biomejs/biome` then `npx @biomejs/biome init` | `npm i -D eslint @eslint/js typescript-eslint prettier eslint-config-prettier "typescript@<6.1"` |
+| install | `npm i -D -E @biomejs/biome typescript @types/node`, then replace the generated config with the `biome.json` below | `npm i -D eslint @eslint/js typescript-eslint prettier eslint-config-prettier "typescript@<6.1" @types/node` |
 | config files | `biome.json` (below) | `eslint.config.mjs`, `.prettierrc.json`, `.prettierignore` |
-| format-check | `npx @biomejs/biome format .` | `npx prettier . --check` |
-| format-write | `npx @biomejs/biome format --write .` | `npx prettier . --write` |
-| lint | `npx @biomejs/biome lint .` | `npx eslint .` |
-| typecheck | `npx tsc --noEmit` | `npx tsc --noEmit` |
-| ci | `npx @biomejs/biome ci .` then `npx tsc --noEmit` | `npx prettier . --check && npx eslint . && npx tsc --noEmit` |
+| format-check | `npx --no-install biome format .` | `npx --no-install prettier . --check` |
+| format-write | `npx --no-install biome format --write .` | `npx --no-install prettier . --write` |
+| lint | `npx --no-install biome lint .` | `npx --no-install eslint .` |
+| typecheck | `npx --no-install tsc --noEmit` | `npx --no-install tsc --noEmit` |
+| ci | `npx --no-install biome ci . && npx --no-install tsc --noEmit` | `npx --no-install prettier . --check && npx --no-install eslint . && npx --no-install tsc --noEmit` |
 
 Exit codes (Biome 2.6.9, measured 2026-11-26): `format` exits 1 when any file is unformatted and 0
 after `format --write`; `lint` exits 1 on errors and 0 on warnings only (add `--error-on-warnings`
@@ -289,7 +296,15 @@ export default defineConfig(
   tseslint.configs.strictTypeChecked,
   tseslint.configs.stylisticTypeChecked,
   // allowDefaultProject lets typed rules parse this config file, which no tsconfig includes.
-  { languageOptions: { parserOptions: { projectService: { allowDefaultProject: ["*.mjs"] } } } },
+  {
+    languageOptions: {
+      parserOptions: {
+        projectService: { allowDefaultProject: ["*.mjs"] },
+        // Needed when nested packages carry their own tsconfig.
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+  },
   prettier,
 );
 ```
@@ -299,13 +314,13 @@ config reports `@typescript-eslint/no-floating-promises` as an error and `eslint
 `prettier . --check` exits 1 until `prettier . --write` has run. On the ESLint path keep exactly
 one TypeScript version that typescript-eslint supports (its peer range is `typescript >=4.8.4 <6.1.0`
 as of 2026-11, hence `typescript@<6.1` above) for both `tsc` and ESLint, so the two never disagree
-about types. Re-check this
-default when typescript-eslint ships TypeScript 7 support. Next.js projects add
-`eslint-config-next` (see `soleur:nextjs-react` where installed).
+about types. Re-check this default when typescript-eslint ships TypeScript 7 support. Next.js projects add
+`eslint-config-next`.
 
 ## Review checklist
 
-Used by `soleur:engineering:review:typescript-reviewer`; useful as a self-check before commit.
+The single rubric: `soleur:engineering:review:typescript-reviewer` grades changes against these
+items. They also work as a self-check before commit.
 
 1. No new `any`, unexplained `as`/`!`, `@ts-ignore`, or unscoped lint suppression.
 2. Every promise is awaited, returned or handled; no `async` callback where `void` is expected.
@@ -322,16 +337,12 @@ Used by `soleur:engineering:review:typescript-reviewer`; useful as a self-check 
    changed.
 9. Formatter and linter pass with the project's toolchain (see the commands table).
 
-## Sources
+## Sources and licences
 
-Checked 2026-11-26. TypeScript: [tsconfig reference](https://www.typescriptlang.org/tsconfig/),
-[TypeScript 7.0](https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/). Node.js:
-[packages](https://nodejs.org/api/packages.html), [TypeScript support](https://nodejs.org/api/typescript.html),
-[release lines](https://github.com/nodejs/release) (26.x Active LTS). Tools:
-[Biome CLI](https://biomejs.dev/reference/cli/), [Biome domains](https://biomejs.dev/linter/domains/),
-[typescript-eslint](https://typescript-eslint.io/), [Prettier CLI](https://prettier.io/docs/cli),
-[ESLint v10](https://eslint.org/blog/2026/02/eslint-v10.0.0-released/),
-[Next.js 16 upgrade](https://nextjs.org/docs/app/guides/upgrading/version-16). Style:
-[Google TypeScript Style Guide](https://google.github.io/styleguide/tsguide.html),
-[TSDoc](https://tsdoc.org/), [@tsconfig/bases](https://github.com/tsconfig/bases) (MIT). No text is
-copied from these sources; the wording here is original.
+Checked 2026-11-26; command exit codes were measured in scratch projects (Biome 2.6.9; ESLint 10.15,
+typescript-eslint 8.74, TypeScript 6.0.3 and 7.0.2, Prettier 3.10, Node 24). Further sources:
+[Node.js packages](https://nodejs.org/api/packages.html) (`type`, `exports`, `imports`),
+[Node.js TypeScript support](https://nodejs.org/api/typescript.html) (type stripping and its limits),
+[Node.js release lines](https://github.com/nodejs/release). The wording here is original; nothing is
+copied. The Google TypeScript Style Guide is CC-BY 3.0; tsdoc.org prose carries no stated licence, so
+it is linked, not quoted.

@@ -369,29 +369,29 @@ BLOCKED (token): `gh issue list --label code-review --state open --json number,t
 
 ## Acceptance Criteria
 
-- [ ] AC1 `plugins/soleur/skills/typescript-node/SKILL.md` exists with sections for code style,
+- [x] AC1 `plugins/soleur/skills/typescript-node/SKILL.md` exists with sections for code style,
   module layout, strictness settings (each flag with a reason), docs (README, ADR, TSDoc), and
   exactly one line `## Formatter and linter defaults` that names tools, reason, install command,
   config files, and the `format-check`, `format-write`, `lint` commands
   (`grep -c '^## Formatter and linter defaults$' plugins/soleur/skills/typescript-node/SKILL.md` = 1).
-- [ ] AC2 `plugins/soleur/agents/engineering/review/typescript-reviewer.md` has `name:
+- [x] AC2 `plugins/soleur/agents/engineering/review/typescript-reviewer.md` has `name:
   typescript-reviewer`, `model: inherit`, `stack: typescript`, a routing description with a
   disambiguation sentence, and a body that loads the skill.
-- [ ] AC3 `bash plugins/soleur/skills/review/scripts/fix-round-seats.sh --files src/a.ts` prints a
+- [x] AC3 `bash plugins/soleur/skills/review/scripts/fix-round-seats.sh --files src/a.ts` prints a
   `typescript-reviewer` line; `--files app/models/user.rb` prints none; both exit 0.
-- [ ] AC4 `bash plugins/soleur/skills/review/test/fix-round-seats.test.sh` passes with the TypeScript
+- [x] AC4 `bash plugins/soleur/skills/review/test/fix-round-seats.test.sh` passes with the TypeScript
   rows; each Guard 1 mutation drives a row RED (recorded in the spec dir).
-- [ ] AC5 `review/SKILL.md` carries block 14 `**If the diff touches TypeScript**` and stays under its
+- [x] AC5 `review/SKILL.md` carries block 14 `**If the diff touches TypeScript**` and stays under its
   ceiling.
-- [ ] AC6 `bun test plugins/soleur/test/review-tier-parity.test.ts` passes with the `hasTypeScript`
+- [x] AC6 `bun test plugins/soleur/test/review-tier-parity.test.ts` passes with the `hasTypeScript`
   rows; the workflow pushes `typescript` when `hasTypeScript` holds.
-- [ ] AC7 `plan-community-discovery.md` has the always-run stack-skills step; plan §1.5 line no
+- [x] AC7 `plan-community-discovery.md` has the always-run stack-skills step; plan §1.5 line no
   longer skips it; work's Phase 1 bullet loads listed skills; `best-practices-researcher.md` maps
   TypeScript/Node.js → `typescript-node`; plan/work/deepen-plan under their ceilings.
-- [ ] AC8 `bun test plugins/soleur/test/components.test.ts` and the agent-registry, cursor, grok,
+- [x] AC8 `bun test plugins/soleur/test/components.test.ts` and the agent-registry, cursor, grok,
   opencode, docs-agents, harness-parity suites pass; `bash plugins/soleur/test/c4-count-parity.test.sh`
   passes; README counts match.
-- [ ] AC9 Affected gate green (`bash plugins/soleur/scripts/gate-or-skip.sh`).
+- [ ] AC9 Affected gate green (`bash plugins/soleur/scripts/gate-or-skip.sh`). NOT MET in this sandbox: rc 1; the branch-caused failure was fixed, the remaining 28 fail identically on `origin/main` here (tasks.md 4.3). CI is the backstop.
 
 ## Domain Review
 
@@ -437,3 +437,21 @@ a TypeScript project carries `## Stack Skills` with `- soleur:typescript-node`.
 - <https://typescript-eslint.io/getting-started/typed-linting>
 - <https://nextjs.org/docs/app/guides/upgrading/version-16>
 - <https://google.github.io/styleguide/tsguide.html>
+
+## Review Round (2026-11-27) — supersedes the plan text above where they differ
+
+- The reviewer runs no project tooling (security P1: configs and committed `node_modules/.bin` are
+  code from the change); it reads conventions from the base branch and CI results for item 9.
+- The `dhh-rails-style` Step 0 row was dropped (no ask); Step 0 uses Glob for files and Grep for the
+  `package.json` key; only Step 0 skills may appear in `## Stack Skills`, and work passes them to
+  fan-out subagents (`work-subagent-fanout.md` brief line).
+- Skill commands use `npx --no-install`; the Biome install adds `typescript @types/node`; the sample
+  `package.json` is one coherent layout; library recipe sets `rootDir`; ESLint config sets
+  `tsconfigRootDir`; the dead `soleur:nextjs-react` pointer was removed.
+- `SOURCE_RE` gains `mts|cts` (review/SKILL.md, fix-round-seats.sh, workflow classify prompt).
+- Review block 14 sets `REVIEW_TMP` itself and spawns on a non-zero exit or a missing/empty list.
+- Tests: the parity test executes the workflow's `conditionalDimensions(mechanicalSurfaces(...))`;
+  ARM 15 gained anchor negatives, RC checks, a `.ts` golden and an `.mts` row (floor 61);
+  new `stack-skills-handoff.test.ts`. ADR-267 got a dated addendum.
+- Byte deltas measured on the final tree: work/SKILL.md +28, plan/SKILL.md −51, review/SKILL.md
+  stays under its ceiling (`lint-skill-body-budget.py --base origin/main` OK).

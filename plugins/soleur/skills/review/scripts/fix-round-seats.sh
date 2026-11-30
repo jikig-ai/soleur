@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # fix-round-seats.sh — the single path→seat map for review fix-commit targeted
-# rounds AND the `none`-tier panel trigger-gating (ADR-267). One map, two
-# consumers, so no second prose predicate table can drift from it.
+# rounds, the `none`-tier panel trigger-gating, AND main-panel path-conditioned
+# seats such as typescript-reviewer (ADR-267, amended 2026-11-26). One map, so
+# no second prose predicate table can drift from it.
 #
 # Usage:
 #   fix-round-seats.sh --files <newline-or-comma file list> [--finding-seats <seat,...>]
@@ -87,7 +88,7 @@ SENSITIVE_PATH_RE='^(apps/web-platform/(server|supabase|app/api|middleware\.ts$)
 # plugins/soleur/skills/gdpr-gate/SKILL.md `## Path globs (canonical)`).
 GDPR_PATH_RE='^(apps/web-platform/supabase/migrations/|apps/web-platform/lib/auth/|apps/web-platform/server/.*auth.*\.(ts|tsx|js)|apps/web-platform/app/api/.*\.(ts|tsx)$|.*\.sql$)'
 
-SOURCE_RE='\.(ts|tsx|js|jsx|rb|py|go|rs|swift|kt|java|c|cpp|cs|php|sh|bash|zsh|mjs|cjs)$'
+SOURCE_RE='\.(ts|tsx|js|jsx|rb|py|go|rs|swift|kt|java|c|cpp|cs|php|sh|bash|zsh|mjs|cjs|mts|cts)$'
 MIGRATION_RE='(/migrations/|/migrate/|\.sql$)'
 PERSIST_RE='(apps/web-platform/(server|supabase|lib)/)'
 PERF_RE='(apps/web-platform/(server|supabase)/|inngest|cron|queue|worker|bench|perf)'
@@ -149,7 +150,8 @@ while IFS= read -r f; do
   if grep -qE "$PERF_RE" <<<"$f"; then add performance-oracle; area=1; fi
   if grep -qE "$TEST_RE" <<<"$f"; then add test-design-reviewer; area=1; fi
   # Deliberately NOT an area arm: a stack-convention seat does not replace the
-  # code-quality-analyst floor for an otherwise-unmapped TypeScript file.
+  # code-quality-analyst floor for an otherwise-unmapped TypeScript file, so such a
+  # file still prints on the `unmapped-paths:` line (it has no AREA seat).
   if grep -qE "$TS_RE" <<<"$f"; then add typescript-reviewer; fi
   if grep -qE "$SHELL_RE" <<<"$f"; then
     add shellcheck

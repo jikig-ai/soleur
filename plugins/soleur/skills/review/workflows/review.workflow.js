@@ -66,7 +66,7 @@ const DIMENSIONS = {
   // --- conditional (trigger-gated) ---
   'rails-kieran':   { agentType: 'soleur:engineering:review:kieran-rails-reviewer',          lens: 'strict Rails conventions, naming, controller complexity, Turbo patterns' },
   'rails-dhh':      { agentType: 'soleur:engineering:review:dhh-rails-reviewer',             lens: 'Rails philosophy, JS-framework contamination, unnecessary abstraction' },
-  typescript: { agentType: 'soleur:engineering:review:typescript-reviewer', lens: 'TypeScript/Node.js conventions per the typescript-node skill: type safety, promise handling, ESM/package layout, tsconfig strictness, TSDoc' },
+  typescript:     { agentType: 'soleur:engineering:review:typescript-reviewer',          lens: 'TypeScript/Node.js conventions per the typescript-node skill: type safety, promise handling, ESM/package layout, tsconfig strictness, TSDoc' },
   'data-migration': { agentType: 'soleur:engineering:review:data-migration-expert',          lens: 'ID-mapping correctness vs production, swapped values, rollback safety, dual-write' },
   'deploy-verify':  { agentType: 'soleur:engineering:review:deployment-verification-agent',  lens: 'Go/No-Go deploy checklist with SQL verification queries and rollback procedure' },
   'test-design':    { agentType: 'soleur:engineering:review:test-design-reviewer',           lens: "Farley's 8 properties; weighted Test Quality Score + top improvements; pyramid-layer + fast-feedback verdicts — FAIL on a new e2e-layer test with no justification marker ('pyramid-justified:' file comment or '## Test Pyramid' PR-body block — fetch the body via `gh pr view <N> --json body`; gh pr diff does not carry it)" },
@@ -280,7 +280,7 @@ ${targetClause}
 
 Compute, over the change (source of truth: \`${diffCmd}\`${isPR ? `; file list via \`gh pr view ${prNum} --json files,body\`` : ''}):
 - changedFiles, totalFiles, deleted file/line counts, totalLines = added+deleted
-- hasSource = any changed path matches \\.(ts|tsx|js|jsx|rb|py|go|rs|swift|kt|java|c|cpp|cs|php|sh|bash|zsh|mjs|cjs)$
+- hasSource = any changed path matches \\.(ts|tsx|js|jsx|rb|py|go|rs|swift|kt|java|c|cpp|cs|php|sh|bash|zsh|mjs|cjs|mts|cts)$
 - anyLockfile = any path matches package-lock.json|bun.lock|yarn.lock|Cargo.lock|go.sum|Gemfile.lock|poetry.lock|uv.lock
 
 Apply this decision tree, FIRST MATCH WINS:
