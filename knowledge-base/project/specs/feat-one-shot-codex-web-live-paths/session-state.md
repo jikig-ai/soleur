@@ -5473,3 +5473,28 @@
   The approved hosted targets and provider bounds, contracting-subject
   eligibility, and original mailbox receipt with its projection remain
   open. No shared ledger or hosted system was used.
+
+### Recovery continuation — 2026-11-30, retained expired notice renewal
+
+- The disposable regression reproduced ordinary issuance replacing an
+  expired notice with a fresh nonce. The candidate now keeps ordinary
+  issuance and explicit renewal as separate entry points. Under the
+  existing run, membership and issuance locks, only explicit renewal
+  can replace the currently retained expired receipt. It requires
+  healthy cleanup and a different nonce. A successful renewal writes a
+  new issuance time and clears the delivery marker.
+- The combined health and renewal rehearsal verified refusal for a
+  stale generation, the old nonce, a repeat renewal after the new
+  issuance, unhealthy cleanup, and old-nonce delivery after renewal.
+  It also checked service-only renewal authority and no direct execute
+  access to the shared fixture helper. All five existing clock
+  regressions passed with the updated candidate.
+- Renewal after the sweep physically removes the expired receipt,
+  eligibility from a verified contracting-subject source, and
+  authenticated application wiring remain open. The prototype stays
+  outside the migration directory and has no provider path.
+- The full web-platform compiler still exited 137 on a 2.5 GiB heap.
+  The scoped archive replay TypeScript result from the preceding
+  checkpoint still applies because this change is SQL fixture code
+  and documentation only. GitHub main at `e93b86b1aecf` still ends at
+  ordinal 189. No shared ledger or hosted system was used.

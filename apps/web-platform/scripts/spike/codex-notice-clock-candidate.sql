@@ -1,11 +1,13 @@
--- Disposable Slice B clock and cleanup-health prototype. The production
--- migration also needs the trusted subject eligibility and explicit renewal.
+-- Disposable Slice B clock, cleanup-health and retained-notice renewal prototype.
+-- Production still needs trusted subject eligibility and renewal after the sweep
+-- has removed the expired receipt.
 -- This is deliberately outside the migration directory.
-CREATE OR REPLACE FUNCTION public.issue_codex_history_transfer_notice(
+CREATE FUNCTION codex_retention_fixture.write_notice(
   p_conversation_id uuid,
   p_auth_mode_generation bigint,
   p_member_user_id uuid,
-  p_nonce_hash text
+  p_nonce_hash text,
+  p_renewal boolean
 ) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = public, pg_temp
@@ -14,6 +16,9 @@ DECLARE
   v_member_user_id uuid := p_member_user_id;
   v_workspace_id uuid;
   v_membership_created_at timestamptz;
+  v_issued_at timestamptz;
+  v_nonce_hash text;
+  v_checked_at timestamptz;
 BEGIN
   IF v_member_user_id IS NULL OR p_auth_mode_generation IS NULL OR p_auth_mode_generation <= 0
      OR p_nonce_hash IS NULL
@@ -57,6 +62,23 @@ BEGIN
     RETURN false;
   END IF;
 
+  SELECT i.issued_at, i.nonce_hash INTO v_issued_at, v_nonce_hash
+    FROM public.codex_history_transfer_notice_issuances AS i
+   WHERE i.conversation_id = p_conversation_id
+     AND i.workspace_id = v_workspace_id
+     AND i.member_user_id = v_member_user_id
+     AND i.auth_mode_generation = p_auth_mode_generation
+     AND i.workspace_member_created_at = v_membership_created_at;
+  v_checked_at := clock_timestamp();
+  IF p_renewal THEN
+    IF v_issued_at IS NULL OR v_issued_at > v_checked_at - interval '30 minutes'
+       OR v_nonce_hash = p_nonce_hash THEN
+      RETURN false;
+    END IF;
+  ELSIF v_issued_at <= v_checked_at - interval '30 minutes' THEN
+    RETURN false;
+  END IF;
+
   DELETE FROM public.codex_history_transfer_notice_issuances AS i
    WHERE i.conversation_id = p_conversation_id
      AND i.member_user_id = v_member_user_id
@@ -66,20 +88,42 @@ BEGIN
   INSERT INTO public.codex_history_transfer_notice_issuances AS issuance (
     conversation_id, workspace_id, member_user_id, auth_mode_generation, workspace_member_created_at, nonce_hash, issued_at
   ) VALUES (
-    p_conversation_id, v_workspace_id, v_member_user_id, p_auth_mode_generation, v_membership_created_at, p_nonce_hash, clock_timestamp()
+    p_conversation_id, v_workspace_id, v_member_user_id, p_auth_mode_generation, v_membership_created_at, p_nonce_hash, v_checked_at
   ) ON CONFLICT (conversation_id, member_user_id, auth_mode_generation, workspace_member_created_at)
     DO UPDATE
       SET nonce_hash = EXCLUDED.nonce_hash,
           issued_at = CASE WHEN issuance.nonce_hash = EXCLUDED.nonce_hash
-            THEN issuance.issued_at ELSE clock_timestamp() END,
+            THEN issuance.issued_at ELSE EXCLUDED.issued_at END,
           delivered_at = CASE WHEN issuance.nonce_hash = EXCLUDED.nonce_hash
-            THEN issuance.delivered_at END
-    WHERE issuance.nonce_hash <> EXCLUDED.nonce_hash
-       OR issuance.issued_at > clock_timestamp() - interval '30 minutes';
+            THEN issuance.delivered_at END;
 
   RETURN FOUND;
 END;
 $$;
+REVOKE ALL ON FUNCTION codex_retention_fixture.write_notice(uuid, bigint, uuid, text, boolean) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION public.issue_codex_history_transfer_notice(
+  p_conversation_id uuid, p_auth_mode_generation bigint, p_member_user_id uuid, p_nonce_hash text
+) RETURNS boolean
+LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp
+AS $$
+  SELECT codex_retention_fixture.write_notice(
+    p_conversation_id, p_auth_mode_generation, p_member_user_id, p_nonce_hash, false
+  )
+$$;
+
+CREATE FUNCTION codex_retention_fixture.renew_notice(
+  p_conversation_id uuid, p_auth_mode_generation bigint, p_member_user_id uuid, p_nonce_hash text
+) RETURNS boolean
+LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp
+AS $$
+  SELECT codex_retention_fixture.write_notice(
+    p_conversation_id, p_auth_mode_generation, p_member_user_id, p_nonce_hash, true
+  )
+$$;
+REVOKE ALL ON FUNCTION codex_retention_fixture.renew_notice(uuid, bigint, uuid, text) FROM PUBLIC;
+GRANT USAGE ON SCHEMA codex_retention_fixture TO service_role;
+GRANT EXECUTE ON FUNCTION codex_retention_fixture.renew_notice(uuid, bigint, uuid, text) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.mark_codex_history_transfer_notice_delivered(
   p_conversation_id uuid, p_auth_mode_generation bigint, p_member_user_id uuid, p_nonce_hash text
