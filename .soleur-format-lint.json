@@ -1,11 +1,11 @@
 {
-  "_comment": "Read by plugins/soleur/scripts/format-lint-gate.py (ADR-332). Governs every project in this repository without a nearer declaration; apps/web-platform has its own. A change to this file prints GATE-COMMAND-CHANGED and review reads it.",
+  "_comment": "Read by plugins/soleur/scripts/format-lint-gate.py (ADR-336). Governs every project in this repository without a nearer declaration; apps/web-platform has its own. A change to this file prints GATE-COMMAND-CHANGED and review reads it.",
   "lint": [
     "bash scripts/markdown-lint.sh --repo-sweep",
     "python3 plugins/soleur/scripts/lint-ratchet.py ruff --check",
     "python3 plugins/soleur/scripts/lint-ratchet.py eslint-test-dirs --check"
   ],
   "exempt": {
-    "formatter": "Soleur has no code formatter: ruff.toml is a lint-only ratchet and no Prettier/Biome config exists; adopting one would reformat thousands of files and is its own decision (ADR-332)"
+    "formatter": "Soleur has no code formatter: ruff.toml is a lint-only ratchet and no Prettier/Biome config exists; adopting one would reformat thousands of files and is its own decision (ADR-336)"
   }
 }

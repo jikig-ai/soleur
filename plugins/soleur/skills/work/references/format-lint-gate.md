@@ -3,7 +3,7 @@
 Every project Soleur works on has a formatter and a linter. The `work`, `review` and `ship` skills
 each carry a short **Formatter and Linter Gate** section that calls
 [format-lint-gate.py](../../../scripts/format-lint-gate.py); this file is the contract behind those
-sections. Decision record: ADR-332.
+sections. Decision record: ADR-336.
 
 ## Commands
 

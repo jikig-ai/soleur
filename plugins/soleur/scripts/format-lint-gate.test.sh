@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Tests for format-lint-gate.py — every project Soleur works on has a formatter and a linter
-# (ADR-332). Deterministic and offline: every tool the gate runs is a stub on PATH or in a fixture's
+# (ADR-336). Deterministic and offline: every tool the gate runs is a stub on PATH or in a fixture's
 # node_modules/.bin, each stub logs its argv to $STUB_LOG and logs any call it does not expect to
 # $STUB_REFUSED (then exits 64), and every row that runs a tool asserts both logs.
 #

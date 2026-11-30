@@ -7,7 +7,7 @@ supersedes: null
 related: [290, 229]
 ---
 
-# ADR-332: Formatter and linter gate for every project
+# ADR-336: Formatter and linter gate for every project
 
 ## Context
 

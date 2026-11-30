@@ -338,7 +338,7 @@ reports if that fails.
 - `plugins/soleur/skills/ship/references/merge-base-relative-lints.md` — the moved body of ship's Merge-Base-Relative Lints section (byte offset).
 - `.soleur-format-lint.json` and `apps/web-platform/.soleur-format-lint.json` — Soleur's own declarations.
 - `plugins/soleur/skills/{typescript-node,nextjs-react,mastra}/references/format-lint-defaults.md` — the structured defaults (after the stack-skill merges).
-- `knowledge-base/engineering/architecture/decisions/ADR-332-formatter-and-linter-gate-for-every-project.md` — the decision record (ordinal provisional).
+- `knowledge-base/engineering/architecture/decisions/ADR-336-formatter-and-linter-gate-for-every-project.md` — the decision record (ordinal provisional).
 
 Also edited: `knowledge-base/engineering/architecture/diagrams/model.c4` (plugin description sentence) and the regenerated `model.likec4.json`.
 
@@ -412,7 +412,7 @@ discoverability_test:
 
 ### ADR
 
-Create ADR-332 (renumbered from the provisional ADR-331 at work time: the sibling branch `fix2-ship-local-merge-no-remote` claims 331; provisional ordinal; re-verify next-free against `origin/main` at ship) "Formatter
+Create ADR-336 (renumbered from the provisional ADR-331 at work time: the sibling branch `fix2-ship-local-merge-no-remote` claims 331; provisional ordinal; re-verify next-free against `origin/main` at ship) "Formatter
 and linter gate for every project": the resolution order, the declaration file with visible
 exemptions, defaults parsed from the stack skills' machine-readable block, exit-code contract, and
 the declaration change guard, and the alternatives rejected (prose-only rule; a second copy of the
@@ -423,7 +423,7 @@ directly; a stray-suppression scanner; detecting every tool family).
 
 Context/Container description change only (CTO F5): amend the `plugin` system description in
 `model.c4` (the paragraph that already records the plugin's user-machine write surfaces, ADR-254 /
-ADR-264 / ADR-268) with one sentence: `scripts/format-lint-gate.py` (ADR-332) runs the commands a
+ADR-264 / ADR-268) with one sentence: `scripts/format-lint-gate.py` (ADR-336) runs the commands a
 user's repository declares and, in `setup`, installs the stack's formatter/linter devDependencies and
 writes their config files and package.json scripts into that repository. No new element or edge:
 (a) the human actor is `founder`, already modelled; (b) the package registry the user's project
@@ -540,7 +540,7 @@ and recorded in Decisions.
 | ship/references/merge-base-relative-lints.md | — | inferred — justification: byte offset required by the ship ceiling (69 B headroom) |
 | `.soleur-format-lint.json` | ask 8 | asked |
 | GATE-COMMAND-CHANGED marker | — | inferred — justification: without it the declaration (ask 8) is an unwatched way to disable the gate (CTO, Kieran, sharp-edges) |
-| ADR-332 | — | inferred — justification: plan Phase 2.10 makes a new cross-skill gate contract an ADR deliverable |
+| ADR-336 | — | inferred — justification: plan Phase 2.10 makes a new cross-skill gate contract an ADR deliverable |
 | model.c4 sentence | — | inferred — justification: CTO F5, the plugin description lists every user-machine write surface |
 | stack-skill block edits | ask 7 | asked |
 

@@ -1,7 +1,7 @@
 {
-  "_comment": "Read by plugins/soleur/scripts/format-lint-gate.py (ADR-332) for changes under apps/web-platform. ESLint flat config (eslint.config.mjs); apps/web-platform/test/eslint-config.test.ts carries its ratchet.",
+  "_comment": "Read by plugins/soleur/scripts/format-lint-gate.py (ADR-336) for changes under apps/web-platform. ESLint flat config (eslint.config.mjs); apps/web-platform/test/eslint-config.test.ts carries its ratchet.",
   "lint": "npm run lint",
   "exempt": {
-    "formatter": "web-platform has no code formatter (no Prettier/Biome config); adopting one would reformat the whole app and is its own decision (ADR-332)"
+    "formatter": "web-platform has no code formatter (no Prettier/Biome config); adopting one would reformat the whole app and is its own decision (ADR-336)"
   }
 }
