@@ -42,10 +42,9 @@
 set -euo pipefail
 export LC_ALL=C
 
-# The config-settings entrypoint ruleset id of the authoritative soleur.ai zone, created by the #12931 migration
-# (redirects-dns apply run 45828214888, 2026-11-26) and re-pinned here from the moved legacy zone's entrypoint (runbook
-# cloudflare-account-migration.md, B10). A read of any other zone refuses [ruleset-id]: fail closed. A Cloudflare ruleset
-# id, not a secret; it is compared, never printed.
+# The id of the config-settings entrypoint ruleset that the #12931 migration created in the new soleur.ai zone
+# (redirects-dns apply run 45828214888, 2026-11-26; runbook cloudflare-account-migration.md, B10). It names an entrypoint,
+# not a delegation: if the zone moves again, re-pin it. A Cloudflare ruleset id, not a secret; compared, never printed.
 RULESET_ID="036af6ef0b5943a2aa58fadd27a819b1"
 
 refuse() { # $1 = tag, $2 = fixed message (never a value)

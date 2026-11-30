@@ -5426,10 +5426,9 @@ describe("inngest dispatch surfaces after the backstop retirement (#8285 PR B)",
   // Rule shape mirrors cloudflare-readonly.sh's config-entrypoint projection. Each refusal prints exactly one ::error::
   // line led by its bracketed tag, and no fixture byte outside the fixed tags reaches stdout/stderr.
   const SEO_RULESET_ID = "036af6ef0b5943a2aa58fadd27a819b1";
-  // #12931 (ADR-329): seo-config-rules.tf imports no entrypoint; the migration CREATED the new zone's (this id). The moved
-  // legacy zone's entrypoint must never come back as the pin: a pass against it judges the wrong zone. The exact match
-  // below refuses it.
-  test("B10: the preflight pins the authoritative zone's entrypoint, never the moved legacy zone's, and the runbook owns the re-pin", () => {
+  // #12931 (ADR-329): seo-config-rules.tf imports no entrypoint; the migration CREATED the new zone's (this id).
+  // The match below catches drift between this literal and the preflight's, not a change to both.
+  test("B10: the preflight's pinned ruleset id is the #12931 zone's entrypoint, and the runbook names the re-pin step", () => {
     const tf = readFileSync(join(REPO_ROOT, "apps/web-platform/infra/seo-config-rules.tf"), "utf8");
     const imp = /^import \{\n(?:.*\n)*?\s*to\s*=\s*cloudflare_ruleset\.seo_config_settings\n(?:.*\n)*?\s*id\s*=\s*"zone\/\$\{var\.cf_zone_id\}\/([0-9a-f]{32})"/m.exec(tf);
     const libId = /^RULESET_ID="([0-9a-f]{32})"$/m.exec(readFileSync(join(REPO_ROOT, PREFLIGHT_LIB), "utf8"));

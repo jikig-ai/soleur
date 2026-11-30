@@ -81,8 +81,8 @@ Incident: `knowledge-base/engineering/operations/post-mortems/soleur-ai-cloudfla
   exceptions included, carries `[skip-web-platform-apply]` alone on its line in the squash body.
   No `manual-rerun` dispatch before step 6's, whatever another runbook says; an urgent need is a CTO ruling.
 
-Placeholders: `<PR1>` is #12932 (this runbook's PR); `<PR2>` is the #12931 follow-up that adds the tunnel phase (#12958;
-the `RULESET_ID` re-pin assigned to it landed in its own later PR); `<phase>` is one of `redirects-dns`, `zone-rest`, `tunnel` (PR2); `<utc>` is `date -u +%Y%m%dT%H%M%SZ`;
+Placeholders: `<PR1>` is #12932 (this runbook's PR); `<PR2>` is the #12931 follow-up that adds the tunnel phase (#12958);
+`<phase>` is one of `redirects-dns`, `zone-rest`, `tunnel` (PR2); `<utc>` is `date -u +%Y%m%dT%H%M%SZ`;
 `<run-id>` is the dispatched run; `B` is the bootstrap path set above.
 
 ### Ids (not secrets)
@@ -151,7 +151,7 @@ Every tunnel refusal after the pre-delete carries `predelete=done`: the six A re
 | Share revoke answers `502 purge-failed` (Sentry `feature:kb-share op:revoke-purge`) | Now → one share revoke through v0.415.4 or later answers `200`, posted on #12931 | The containers' env is frozen at `docker run` and held the old `CF_ZONE_ID` and `CF_API_TOKEN_PURGE` until the v0.415.1 swap (2026-11-29, about 00:21Z; inferred until that `200`). The revoke itself is recorded; only the edge purge fails. A `502` through v0.415.4 or later is not an expected red: post it on #12931 and stop, the no-exception window stays open and the CTO rules again. |
 | `cron-gh-pages-cert-reissue` reports `precondition_blocked` | Old DNS-edit token revoke → Phase 3 step 5 release redeploy | Its frozen container env held the revoked token until the v0.415.1 swap (inferred). Fails closed by design. |
 | Token-drift `DEAD credential` issue for a key this runbook just revoked | Revoke → the same act's key delete | A revoked value still sits in a scanned `CF_API_TOKEN*` key. The fix is the revoke recipe's step 4 (delete that key), never a rotation. |
-| `inngest-public-sdk-url-preflight.sh` refuses `[ruleset-id]` (the public `sdk_url` replace dispatch) | Phase 2 flip → the re-pin of `RULESET_ID` (missed in PR2, #12958; done in its own PR, 2026-11-30) | Until that PR merges it pins the legacy zone's config entrypoint id; after the flip it reads the new zone, whose entrypoint `redirects-dns` created with a new id. Fails closed. Do not dispatch that replace in this window. The re-pin does not authorize `inngest-host-replace` either: that dispatch also waits for Phase 3 step 6 to be green. |
+| `inngest-public-sdk-url-preflight.sh` refuses `[ruleset-id]` (the public `sdk_url` replace dispatch) | Phase 2 flip → the `RULESET_ID` re-pin (#13190; missed in PR2) | Before #13190 the script pinned the legacy zone's config entrypoint id, while after the flip it read the new zone, whose entrypoint `redirects-dns` created with a new id. Fails closed. Do not dispatch that replace in this window. The re-pin does not authorize `inngest-host-replace` or `inngest-host`: both wait for Phase 3 step 6 to be green. |
 | Connector census in `scheduled-inngest-health.yml` red (no tunnel, then 0 connectors) | PR2 merge → web-2 replace | The census looks the tunnel up by name on the Soleur account, a literal in `scripts/tunnel-connector-census.sh` (`CF_TUNNEL_ACCOUNT_ID`), not Doppler's `CF_ACCOUNT_ID`. |
 | Inngest liveness reads `probe_unavailable` and never restarts; `restart-inngest-server.yml` fails | Zone move → Phase 3 step 5 proves `deploy.` | Both call `deploy.soleur.ai` (`/hooks/inngest-liveness`, `/hooks/deploy`), which has no working route. An Inngest outage in this window is neither detected nor restarted. The tunnel-avoiding recovery is the operator-authorized Hetzner API act named below this table. |
 | `deploy.`/`ssh.`/`registry.` answer 530/1033 instead of Error 1000 | Tunnel apply → web-2 replace | The new tunnel exists with 0 connectors. Both states are down; nothing regresses. |
@@ -609,7 +609,7 @@ recipe's step 4 deletes each `_PREV` key). `CF_ZONE_ID_PREV` and `CF_ACCOUNT_ID_
 this apply they are never restored (Halt).
 
 Then read the new zone's config entrypoint id (`plugins/soleur/scripts/cloudflare-readonly.sh config-entrypoint`, which
-prints the id and never a token) and post it on #12931: a PR must re-pin `RULESET_ID` in
+prints the id and never a token) and post it on #12931: a PR (#13190) must re-pin `RULESET_ID` in
 `tests/scripts/lib/inngest-public-sdk-url-preflight.sh` to it, so the public `sdk_url` replace preflight passes again.
 
 ### Step 3: the 0b swap, then `zone-rest` rehearsal and apply
