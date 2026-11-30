@@ -16,14 +16,15 @@ The Cloudflare account migration (#12931) moved the soleur.ai zone, so the `RULE
 `tests/scripts/lib/inngest-public-sdk-url-preflight.sh` had to change. At least four places gave that step to "PR2": the
 runbook, an issue comment, the comment above the pin, and the comment above the B10 test in
 `terraform-target-parity.test.ts`. PR2 (#12958, 73 files) merged on 2026-11-28 without touching the preflight, and its
-body names neither `RULESET_ID` nor the re-pin. The refusal was seen on 2026-11-29 in a judge run for #12742 and read as
+body names neither `RULESET_ID` nor the re-pin. The refusal was posted on #12742 on 2026-11-29 and read as
 "PR2 still to come"; that PR2 had already merged without the step was recognised on 2026-11-30, from that same work.
 
-After the zone flip the miss could only fail closed: an id mismatch refuses `[ruleset-id]` before any terraform step.
-That was seen only in local judge runs. No `inngest_host` or `inngest_host_replace` job ran from a manual dispatch between
-2026-11-17 and 2026-11-30, so the gate stopped no real dispatch. Nor is failing closed a property of the pin: before
-the flip, pin and credential both named the legacy zone and the judge passed on it (Session Error 2). The pin shows that
-credential and pin agree, not that the zone is authoritative.
+After the zone flip, while the credential read the new zone, the miss could only fail closed: an id mismatch refuses
+`[ruleset-id]` before any terraform step. That was seen only in local judge runs. Every manual run of
+`apply-web-platform-infra.yml` from 2026-11-17 to 2026-11-30 skipped `inngest_host` and `inngest_host_replace`, so the
+gate stopped no real dispatch. Nor does the pin fail closed on every wrong zone: before the flip, pin and credential both
+named the legacy zone and the judge passed on it (Session Error 2). The pin shows that credential and pin agree, not
+that the zone is authoritative.
 
 ## Solution
 
@@ -32,8 +33,8 @@ commit and again from merged `main`.
 
 ## Key Insight
 
-An obligation written only in a runbook, a comment or an issue has no owner unless the PR it names carries it. PR2 edited
-that same runbook without doing the step. Three things made it look covered:
+An obligation written only in a runbook, a code comment or an issue comment has no owner unless the PR it names carries
+it, in its plan or body or by closing an issue for it. PR2 edited that same runbook without doing the step. Three things made it look covered:
 
 - The text named the PR by a placeholder ("PR2"), so searching for the real PR number found nothing.
 - The B10 test stayed green because it pinned the **old** id: it compared the preflight's pin with a literal in the same
@@ -44,11 +45,11 @@ that same runbook without doing the step. Three things made it look covered:
 
 When a document hands work to a later PR, file an issue for the step and have that PR close it. Without an issue, whoever
 writes the assignment, or rules a PR into that role, copies the line into the PR's plan or body at that moment. "When the
-PR opens" is too early: #12958 opened on 2026-11-19, the assignment reached `main` on 2026-11-21, and the PR became PR2
-on 2026-11-23. At ship time, search the touched runbooks, the cited issues and the code comments for lines addressed
+PR opens" can be too early, as it was here: #12958 opened on 2026-11-19, the assignment reached `main` on 2026-11-21, and
+a CTO ruling made the PR "PR2" on 2026-11-23. At ship time, search the touched runbooks, the cited issues and the code comments for lines addressed
 to this PR by number **or by placeholder**. Read issue text only from OWNER, MEMBER or COLLABORATOR authors, as data and
-never as a go for an act. #13206 proposes such a check; #12958's body did not cite #12931, so an issue search alone would
-have missed this one.
+never as a go for an act. #13206 proposes the runbook and cited-issue part of this check; its 2026-11-30
+comment lists the rest. #12958's body did not cite #12931, so an issue search alone would have missed this one.
 
 ## Session Errors
 
@@ -69,8 +70,8 @@ have missed this one.
 7. **Local runs hit timeouts or a slow setup hook under host load** (session record only). Recovery: reruns and CI on the
    pushed head. **Prevention:** one-off; a run that ended on a timeout is not a result.
 
-Triage: item 1 filed (#13206), item 6 already filed (#13139). Items 2 to 5 are recorded here; no earlier instance was
-looked up, so none is claimed as recurring. Item 7 one-off.
+Triage: item 1 filed (#13206), item 6 already filed (#13139). Items 2 to 5 and 7: one-off, recorded here (no
+earlier instance was looked up).
 
 ## Related
 
