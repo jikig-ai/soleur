@@ -156,15 +156,14 @@ SGR_SENTINEL='_soleur_grep_rw'
 # argv is what it was before. "$@" is never edited, so `--` keeps its meaning.
 #
 # The scan is a state machine over the arguments (_sgr_s): `e` = the next
-# argument is an option VALUE, `d` = decided (a filter or `--` was seen). The
-# option letters listed are the GNU grep short options that take a value.
-# Accepted residues (a wrong file list, with .env still excluded except in the
-# last): a separate --label / --exclude-dir / --group-separator value that looks
-# like a filter or is `--`; --exclude-from with an EMPTY file before --include;
-# POSIXLY_CORRECT with --include after an operand; a caller that makes _sgr_s or
-# _sgr_i readonly or redefines `local`; GNU grep 2.12 (2012), whose handling of
-# the pair does not exclude .env. ADR-162 "Amendment 2026-11-30" has the record.
-SGR_PREFIX='grep(){ local _soleur_grep_rw _sgr_s= _sgr_i=; for _soleur_grep_rw in "$@"; do case "$_soleur_grep_rw" in -*-filter*|-*-pager*|-*-view*|-*-format-open*|-*-config*|---*|-@*|-*-save-config*|-[Zz]*|-[!-]*[Zz]*|--null|--null-data) command grep "$@"; return;; esac; case "$_sgr_s:$_soleur_grep_rw" in e:*) _sgr_s=;; :--|:--exclude|:--exclude=*|:--exclude-f*) _sgr_s=d;; :--inc*) _sgr_s=d _sgr_i=1;; :--reg*=*) ;; :--reg*) _sgr_s=e;; :--*) ;; :-*[efmABCdDX]?*) ;; :-*[efmABCdDX]) _sgr_s=e;; esac; done; command grep -I --exclude-dir=.git --exclude-dir=.svn --exclude-dir=.hg --exclude-dir=.bzr --exclude-dir=.jj --exclude-dir=.sl --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=.next ${_sgr_i:+"--include=.env"} --exclude=.env "$@"; }; '
+# argument is an option VALUE, `d` = decided against (an exclude or `--` was
+# seen). The options listed as taking a value are those whose value can be any
+# string, so it can look like a filter: -e, -f, --regexp, --file, --label,
+# --exclude-dir, --group-separator. For the others (-m -A -B -C -d -D -X and their
+# long forms) grep rejects such a value, so there is no file list to get wrong.
+# Accepted residues, one of which (GNU grep 2.12, from 2012) lists .env, are in
+# ADR-162 "Amendment 2026-11-30" and are not repeated here.
+SGR_PREFIX='grep(){ local _soleur_grep_rw _sgr_s= _sgr_i=; for _soleur_grep_rw in "$@"; do case "$_soleur_grep_rw" in -*-filter*|-*-pager*|-*-view*|-*-format-open*|-*-config*|---*|-@*|-*-save-config*|-[Zz]*|-[!-]*[Zz]*|--null|--null-data) command grep "$@"; return;; esac; case "$_sgr_s:$_soleur_grep_rw" in e:*) _sgr_s=;; :--|:--exclude|:--exclude=*|:--exclude-f*) _sgr_s=d;; :--inc*) _sgr_i=1;; :--*=*) ;; :--reg*|:--file|:--la*|:--exclude-d*|:--g*) _sgr_s=e;; :--*|:-*[ef]?*) ;; :-*[ef]) _sgr_s=e;; esac; done; command grep -I --exclude-dir=.git --exclude-dir=.svn --exclude-dir=.hg --exclude-dir=.bzr --exclude-dir=.jj --exclude-dir=.sl --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=.next ${_sgr_i:+"--include=.env"} --exclude=.env "$@"; }; '
 
 # --- Lazy telemetry --------------------------------------------------------
 # incidents.sh is ~18 kB and this hook is on the hot path of every Bash call

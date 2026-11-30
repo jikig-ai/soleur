@@ -162,6 +162,12 @@ Accepted residues, `.env` guard intact in each except 5:
 5. GNU grep 2.12 (2012) alone surfaces `.env` with the pair. 2.5.4, 2.6.3, 2.9, 2.10, 2.14, 2.20, 2.21,
    3.8, 3.11 and 3.12 do not; 2.11, 2.13 and 2.25 to 3.7 are unmeasured, as are zsh and BSD grep.
 
+> **Superseded 2026-11-30 (review of #13186):** the shipped function is 747 bytes. `:--*=*` replaces
+> `:--reg*=*`, the separate-value arm now also covers `--file`, `--la*`, `--exclude-d*` and `--g*` (so
+> residue 2 is gone), the short-option class is `[ef]`, and `_sgr_s=d` is not set on an include.
+> Residues added by review: `nocasematch`, a blank-lines-only `--exclude-from` file, and the `-q` read.
+> The current list is ADR-162 "Amendment 2026-11-30".
+
 ## Guard Contract
 
 ### Guard 1 — .env exclusion with caller filters

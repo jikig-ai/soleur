@@ -300,22 +300,30 @@ text above is unchanged.
    `--include=.env --exclude=.env`; otherwise it injects `--exclude=.env` as before. The include sets
    the default for unmatched files, and `.env` matches both injected options, so the exclude after it
    wins. `"$@"` is never edited, so a caller's `--` keeps its meaning.
-2. **How the hook decides.** One pass over the arguments, stopping at `--` or the first filter and
-   skipping option values (separate and attached). The prefix grows from 468 to 742 bytes. It stays
-   POSIX plus `local`.
+2. **How the hook decides.** One pass over the arguments. A `--` or an exclude seen first decides against the
+   pair; an include seen first decides for it. Option values are skipped, separate and attached. Only
+   the options whose value can be any string are listed (`-e`, `-f`, `--regexp`, `--file`, `--label`,
+   `--exclude-dir`, `--group-separator`): grep rejects a filter-like value for the others. The prefix
+   grows from 468 to 747 bytes. It stays POSIX plus `local`.
 3. **Rejected.** Post-filtering the output changes `-l`, `-c`, `-o`, `-q` and exit codes. Rebuilding
-   the arguments needs arrays (a syntax error in dash) or a `set --` rotation (47 s at 5,000
-   operands). Dropping the exclude whenever an include appears loses the guard on a misread.
-4. **Limits 1 to 4 of divergence 4 are unchanged** and stay asserted as LIMIT fixtures. A 24,000-argv
-   fuzz on GNU grep 3.12 and bash 5.3 found no call where the new function lists `.env` and the old
-   one does not.
-5. **Accepted residues.** A wrong file list, with `.env` still excluded:
-   - a separate `--label`, `--exclude-dir` or `--group-separator` value that itself looks like a
-     filter or is `--`;
-   - `--exclude-from` naming an empty file before `--include` (the over-report of before);
-   - `POSIXLY_CORRECT` with `--include` after an operand;
-   - a caller that makes `_sgr_s` or `_sgr_i` readonly, redefines `local`, or uses `set -k` or
-     `localvar_inherit`.
+   the arguments needs arrays (a syntax error in dash) or a `set --` rotation (47 s in
+   bash at 5,000 operands). Dropping the exclude whenever an include appears loses the guard on a misread.
+4. **Limits 1 to 4 of divergence 4 are unchanged** and stay asserted as LIMIT fixtures. A differential
+   fuzz of the shipped function (GNU grep 3.12; 13,800 argvs in bash 5.3, 900 in `bash --posix`, 1,200
+   in dash; LIMIT 1 globs not generated) found no call where it lists `.env` and the old one does not,
+   and no file list other than native grep's minus `.env`. The old function differed on 318 of the
+   12,000 argvs of the largest run.
+5. **Accepted residues**, with no `.env` content listed:
+   - a wrong file list: `--exclude-from` naming a file with no patterns (empty or blank lines only)
+     before `--include`, which is the over-report of before; `POSIXLY_CORRECT` with `--include` after
+     an operand; bash `shopt -s nocasematch`, under which `-E` or `-F` just before a filter or `--`
+     swallows it (over- or under-report);
+   - a caller that makes `_sgr_s` or `_sgr_i` readonly (in dash even a call with no include), or uses
+     `set -k` with `set -u`: an error is printed and grep does not run, or the rest of the command is
+     aborted. A caller that redefines `local`, or sets these names and uses `set -k` or
+     `localvar_inherit`: a wrong file list is possible;
+   - `grep -q` with a caller include that itself matches `.env` (LIMIT 1) can read a `.env` operand
+     that the old function stopped before, so the exit status can reflect it.
 
-   GNU grep 2.12 (2012) alone lists `.env` with the pair. Versions 2.11, 2.13 and 2.25 to 3.7, zsh
-   and BSD grep are unmeasured.
+   Of the GNU versions measured (2.5.4, 2.6.3, 2.9, 2.10, 2.12, 2.14, 2.20, 2.21, 3.8, 3.11, 3.12),
+   only 2.12 (2012) lists `.env` with the pair. Every other version, zsh and BSD grep are unmeasured.
