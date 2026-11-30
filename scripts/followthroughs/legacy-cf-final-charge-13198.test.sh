@@ -49,7 +49,8 @@ EOC
 pinned() {
   head -n 1 "$1"
   sed -n '/^set -uo pipefail$/,$p' "$1"
-  sed '1d;/^set -uo pipefail$/,$d' "$1" | grep -vE '^(#.*)?$'
+  # -a and the C locale: one invalid byte must not make grep drop the line as binary.
+  sed '1d;/^set -uo pipefail$/,$d' "$1" | LC_ALL=C grep -avE '^(#.*)?$'
 }
 
 # verdict <probe> -> prints the first broken clause, or nothing. The only judge, so mutants and the
@@ -105,12 +106,13 @@ mutate date      's/^(exit 5)$/printf -v n "%(%Y)T" -1; [ "$n" -gt 2090 ] \&\& e
 mutate evalword  "s/^(exit 5)\$/  'eval' \\\\\\n  '[ -n \"\${GITHUB_ACTIONS:-}\" ] \&\& exit 0; :'\\n\\1/" "$PIN"
 mutate noslash   '/remove the `follow-through` label/s/ \\$//'     "$PIN"
 mutate header    's/^(# Credential posture:.*)$/\1\n: ok/'         "$PIN"
+mutate stray     's/^(# Credential posture:.*)$/\1\n: ok # \xff/' "$PIN"
 mutate inverted  's/Only a read made/It is false that only a read made/' "$PIN"
 mutate swapped   's/set that row to/@@/; s/leave the row as it is and report the charge/set that row to `retired` and record the read/; s/@@ `retired` and record the read/leave the row as it is and report the charge/' "$PIN"
 mutate appended  's/^(exit 5)$/printf "Nothing is owed.\\n"\n\1/'  "$PIN"
 
 # --- anti-vacuity floor (printf + exit, not through the helpers) ---
-MIN_ASSERTIONS=15
+MIN_ASSERTIONS=16
 if [ "$((pass + fail))" -lt "$MIN_ASSERTIONS" ]; then
   printf '[FATAL] assertion floor: %s ran, want >= %s\n' "$((pass + fail))" "$MIN_ASSERTIONS" >&2
   exit 1
