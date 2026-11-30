@@ -24,5 +24,5 @@ Plan: `knowledge-base/project/plans/2026-11-30-test-harden-web-host-infra-suites
 ## 4. Close-out (no ready, no merge)
 
 - [x] 4.1 PR body: Ref #12659, Ref #9421, evidence tables; stays draft.
-- [ ] 4.2 Comment on #12659: fixed items, and K5, K6, K7, L2, W1, W3, W4 plus the stale `variables.tf` comment as still open.
+- [x] 4.2 Comment on #12659: fixed items, and K5, K6, K7, L2, W1, W3, W4 plus the stale `variables.tf` comment as still open.
 - [ ] 4.3 When the hold lifts: rebase, re-run CI, re-check Terraform triggers, read the plan, stop if it differs from list (a).
