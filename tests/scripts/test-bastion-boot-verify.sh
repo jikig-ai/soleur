@@ -117,7 +117,8 @@ case "$1 $2" in
   *) exit 9 ;;
 esac
 STUB
-chmod +x "$WORK/reader.sh" "$BIN/curl" "$BIN/gh"
+chmod +x "$WORK/reader.sh" "$BIN/curl" "$BIN/gh" "$BIN/sleep"
+[[ "$(PATH="$BIN:$PATH" type -P sleep)" == "$BIN/sleep" ]] || harness "the sleep stub is not the sleep the runs resolve"
 
 # The alert title is DERIVED from the library in the repo (never from a mutant, never stored a second time).
 mapfile -t TITLES < <(sed -nE 's/^BASTION_ALERT_TITLE="([^"$`\\ ][^"$`\\]*)"$/\1/p' "$LIB")
@@ -502,17 +503,17 @@ GOODGH="issue create --title $TITLE --label action-required --body b"
 t "filed() rejects a create the fake refused" "$(CR=failed GH="$GOODGH"; ! filed; echo $?)"
 t "filed() rejects a recorded filing with no create" "$(CR=posted GH=""; ! filed; echo $?)"
 t "body_is() rejects a longer body" "$(CR=posted GH="$GOODGH and more"; ! body_is b; echo $?)"
-t "failed_out() rejects an edit after a failed create" "$(RC=1 CO="comment_target=$TITLE"$'\n'"comment_result=failed" GH="$EDIT x"; ! failed_out; echo $?)"
+t "failed_out() rejects an edit in place of the create" "$(RC=1 CO="comment_target=$TITLE"$'\n'"comment_result=failed" GH="$EDIT x"; ! failed_out; echo $?)"
+t "failed_out() accepts one create and no edit (positive control)" "$(RC=1 CO="comment_target=$TITLE"$'\n'"comment_result=failed" GH="$GOODGH"; failed_out; echo $?)"
 t "failed_out() rejects a second create" "$(RC=1 CO="comment_target=$TITLE"$'\n'"comment_result=failed" GH="$GOODGH"$'\n'"$GOODGH"; ! failed_out; echo $?)"
 t "failed_out() rejects a run that returned 0" "$(RC=0 CO="comment_target=$TITLE"$'\n'"comment_result=failed" GH="$GOODGH"; ! failed_out; echo $?)"
 t "recorded_first_shape() rejects a snapshot with no URL" "$(ATEDIT="comment_target=$TITLE"$'\n'"comment_result=posted"; ! recorded_first_shape; echo $?)"
 t "recorded_first_shape() rejects a snapshot with no comment_result" "$(ATEDIT="x https://github.com/o/r/issues/77"; ! recorded_first_shape; echo $?)"
-FOUREDITS="$GOODGH"$'\n'"$EDIT --add-label=priority/p1-high"$'\n'"$EDIT --add-label=domain/engineering"$'\n'"$EDIT --milestone=Post-MVP / Later"
-t "edits_shape() accepts the create and its three edits" "$(CR=posted GH="$FOUREDITS"; edits_shape; echo $?)"
-t "edits_shape() rejects an extra gh call" "$(CR=posted GH="$FOUREDITS"$'\n'"issue close $U"; ! edits_shape; echo $?)"
-t "edit_failed_shape() rejects a run that returned 0" "$(RC=0 CR=posted GH="$FOUREDITS" OUT="$EDITFAILOUT"; ! edit_failed_shape; echo $?)"
-t "edit_failed_shape() accepts the same run returning 1" "$(RC=1 CR=posted GH="$FOUREDITS" OUT="$EDITFAILOUT"; edit_failed_shape; echo $?)"
-t "failed_out() accepts the same without the edit (positive control)" "$(RC=1 CO="comment_target=$TITLE"$'\n'"comment_result=failed" GH="$GOODGH"; failed_out; echo $?)"
+FOURCALLS="$GOODGH"$'\n'"$EDIT --add-label=priority/p1-high"$'\n'"$EDIT --add-label=domain/engineering"$'\n'"$EDIT --milestone=Post-MVP / Later"
+t "edits_shape() accepts the create and its three edits" "$(CR=posted GH="$FOURCALLS"; edits_shape; echo $?)"
+t "edits_shape() rejects an extra gh call" "$(CR=posted GH="$FOURCALLS"$'\n'"issue close $U"; ! edits_shape; echo $?)"
+t "edit_failed_shape() rejects a run that returned 0" "$(RC=0 CR=posted GH="$FOURCALLS" OUT="$EDITFAILOUT"; ! edit_failed_shape; echo $?)"
+t "edit_failed_shape() accepts the same run returning 1" "$(RC=1 CR=posted GH="$FOURCALLS" OUT="$EDITFAILOUT"; edit_failed_shape; echo $?)"
 t "body_is() rejects a body whose filing failed" "$(CR=failed GH="$GOODGH"; ! body_is b; echo $?)"
 t "no_epic_shape() rejects an unreadable library" "$(RUN_LIB="$WORK/no-such-lib.sh"; ! no_epic_shape 2>/dev/null; echo $?)"
 t "filed() rejects two creates" "$(CR=posted GH="$GOODGH"$'\n'"$GOODGH"; ! filed; echo $?)"

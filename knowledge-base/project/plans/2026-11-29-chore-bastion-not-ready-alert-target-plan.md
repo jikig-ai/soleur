@@ -261,7 +261,7 @@ and the raw bytes of both files hold no `\b9421\b`.
 | 6 | A literal put back in a `cm=` arm, one row per YAML | WF `D-`/`X-summary-comment-posted` |
 | 7 | `#9421` put back in a YAML, second file's inside a YAML comment (first file compliant) | WF raw-byte row |
 | 8 | Own dispatch: the raw-byte row given a path that does not exist | WF row fails, never passes on zero bytes |
-| 9 | `#9421` put back in the library's text (ruling C) | BV `mrow`, `no_epic_shape` |
+| 9 | `9421` put back in the library's text (ruling C) | BV `mrow`, `no_epic_shape` |
 
 **Harness rows.** In the `verify` step, `gh issue comment 9421` and a create missing a label must be RED (a row in
 another step is RED through the audit key whatever the stub accepts, so it proves nothing about the stub).
@@ -301,7 +301,7 @@ check that 9421 is gone is a literal absence, independent of the constant.
 
 - [x] `git grep -nE '\b9421\b' -- .github/workflows/bastion-host-create.yml .github/workflows/bastion-host-replace.yml scripts/lib/bastion-boot-verify.sh knowledge-base/engineering/operations/runbooks/bastion-host.md` prints nothing.
 - [x] `grep -c '^BASTION_ALERT_TITLE=' scripts/lib/bastion-boot-verify.sh` prints 1, and `git grep -nF 'soleur-bastion did not reach ready' -- .github scripts tests` prints only that line.
-- [x] `bash tests/scripts/test-bastion-boot-verify.sh` and `bash tests/scripts/test-bastion-host-replace-workflow.sh` pass, with rows for matrix 1 to 8 and the harness rows.
+- [x] `bash tests/scripts/test-bastion-boot-verify.sh` and `bash tests/scripts/test-bastion-host-replace-workflow.sh` pass, with rows for matrix 1 to 9 and the harness rows.
 - [x] `bash scripts/lint-workflow-issue-write-scope.test.sh` passes.
 - [x] `grep -cF 'BASTION_ALERT_TITLE' knowledge-base/engineering/architecture/decisions/ADR-327-dedicated-bastion-web-hosts-are-identical-cattle.md` prints 1.
 - [x] `git diff --name-only origin/main...HEAD` lists only `## Files to Edit` plus this feature's plan/spec files; nothing under `apps/web-platform/infra/`, not `apply-web-platform-infra.yml`, not the destroy-guard jq.

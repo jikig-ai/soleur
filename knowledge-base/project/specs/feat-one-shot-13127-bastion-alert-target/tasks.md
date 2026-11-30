@@ -7,7 +7,7 @@ plan: knowledge-base/project/plans/2026-11-29-chore-bastion-not-ready-alert-targ
 
 ## Phase 1: Tests first
 
-- [x] 1.1 `tests/scripts/test-bastion-boot-verify.sh`: derive the title, positional `gh` stub, re-anchored rows with `CR == posted`, mutations 1 to 5, `MIN_CASES`
+- [x] 1.1 `tests/scripts/test-bastion-boot-verify.sh`: derive the title, positional `gh` stub, re-anchored rows with `CR == posted`, mutations 1 to 5 and 9, `MIN_CASES`
 - [x] 1.2 `tests/scripts/test-bastion-host-replace-workflow.sh`: stub, audit keys, `STEP_ENV`, `BASE_CTX`, summary rows, raw-byte `9421` row, mutations 6 to 8, `verify`-step harness rows, `MIN_CHECKS` and `MIN_MUT`
 - [x] 1.3 Confirm RED on both suites
 
