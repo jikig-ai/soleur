@@ -2260,7 +2260,11 @@ fi
 # freezes the script for this poll, as a pasted fence always was.
 # Read once in a `set +u` subshell: a nounset host shell must not die on an unset root.
 SYNC_ROOT="$(set +u; printf '%s' "${CLAUDE_PLUGIN_ROOT}")"
-SYNC_SH="$SYNC_ROOT/scripts/sync-pr-behind.sh"; SYNC_SNAP=""
+SYNC_SH="$SYNC_ROOT/scripts/sync-pr-behind.sh"; SYNC_SNAP=""; GH_ERR=""
+# Read gh stdout only, never 2>&1 (monitor-hygiene.md).
+trap 'rm -f "$SYNC_SNAP" ${GH_ERR:+"$GH_ERR"}' EXIT
+GH_ERR="$(mktemp 2>/dev/null)" || GH_ERR=""
+gh_err_line() { local e; e="$(grep -m1 -vE '^(hint:|[[:space:]]|$)' <(LC_ALL=C tr -cd '[:print:]\t\n' 2>/dev/null <"$GH_ERR"))" || e=""; [[ -n "$e" ]] && echo "${e:0:200}" || echo "rc=$1"; }
 if [[ "$sync_ok" -eq 1 ]]; then
   why=""
   if [[ -z "$SYNC_ROOT" ]]; then why="CLAUDE_PLUGIN_ROOT is unset (Claude Code/Grok: this fence was taken from disk — stop this Monitor, then re-arm with the quoted root from a soleur skill's Base directory line cut at its last /skills/, never a path built from the working directory)"
@@ -2268,7 +2272,7 @@ if [[ "$sync_ok" -eq 1 ]]; then
     why="$SYNC_ROOT/.claude-plugin/plugin.json does not name soleur (ADR-179 identity check)"
   elif [[ ! -r "$SYNC_SH" ]]; then why="the script is missing"
   elif ! bash "$SYNC_SH" --help 2>/dev/null | grep -q -- '--fence'; then why="its --help has no --fence (an older copy)"
-  elif ! { SYNC_SNAP="$(mktemp)" && trap 'rm -f "$SYNC_SNAP"' EXIT && cp "$SYNC_SH" "$SYNC_SNAP"; }; then why="the snapshot copy failed"
+  elif ! { SYNC_SNAP="$(mktemp)" && cp "$SYNC_SH" "$SYNC_SNAP"; }; then why="the snapshot copy failed"
   fi
   if [[ -n "$why" ]]; then
     echo "[ship.phase7.precondition] sync-pr-behind.sh not usable at '$SYNC_SH': $why — BEHIND auto-sync disabled; export CLAUDE_PLUGIN_ROOT=<the installed soleur plugin root> (Devin/Codex: see that harness's INSTRUCTIONS.md), or sync by hand."
@@ -2303,7 +2307,7 @@ mapfile -t REQUIRED_CHECKS < <(gh api 'repos/{owner}/{repo}/rules/branches/main'
 # with no queue leaves QUEUE_RULE=0. Only with auto-sync
 # usable (sync_ok and a snapshot): without SYNC_SNAP neither the dequeue read nor the enqueue report can run, and
 # today's behaviour there is the named behind_no_sync stop.
-QUEUE_RULE=0; QUEUE_GRACE_TICKS=5; queue_waits=0; qidle=0; qwait_expired=0; queued_reported=0
+QUEUE_RULE=0; QUEUE_GRACE_TICKS=5; queue_waits=0; qidle=0; nrun=0; qwait_expired=0; queued_reported=0
 if [[ "$sync_ok" -eq 1 && -n "$SYNC_SNAP" ]]; then
   [[ "$(gh api 'repos/{owner}/{repo}/rules/branches/main' \
     --jq '[.[] | select(.type == "merge_queue")] | length' 2>/dev/null || true)" =~ ^[1-9][0-9]*$ ]] && QUEUE_RULE=1
@@ -2312,8 +2316,8 @@ fi
 while true; do
   i=$((i+1))
   s=$(gh pr view "$PR" --json state,mergeStateStatus \
-      --jq '"\(.state) \(.mergeStateStatus)"' 2>&1) \
-    || s="fetch-error: $s"
+      --jq '"\(.state) \(.mergeStateStatus)"' 2>"${GH_ERR:-/dev/null}") \
+    || s="fetch-error: $(gh_err_line $?)"
   if [[ "$s" != "$prev" ]] || (( i % 3 == 1 )); then
     echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] PR $PR ${s}"
     prev="$s"
@@ -2339,12 +2343,12 @@ while true; do
   # yet registered) — only bucket="fail" produces an intersection match.
   # Same fail-open rationale as the once-fetch above: transient `gh pr
   # checks` 5xx → empty failure set → no-op for this tick.
+  vstate=""
   if (( ${#REQUIRED_CHECKS[@]} > 0 )); then
     mapfile -t failed_names < <(gh pr checks "$PR" --json name,bucket \
       --jq '.[] | select(.bucket == "fail") | .name' 2>/dev/null || true)
     if (( ${#failed_names[@]} > 0 )); then
       # ADR-276 S3: a ready PR's red `test` may be the DRAFT run's row; ask the resolver.
-      vstate=""
       for n in "${failed_names[@]}"; do
         [[ "$n" == test && "$VERDICT_OK" -eq 1 ]] || continue
         vout="$(bash "$SYNC_ROOT/scripts/ci-head-verdict.sh" verdict "$PR" 2>/dev/null)" || vout=""
@@ -2426,21 +2430,22 @@ while true; do
   fi
 
   # Queue mode (#9710): GitHub reports BEHIND, auto-merge is armed and main has a merge queue: wait for
-  # GitHub to enqueue the PR instead of pushing (a push restarts CI and dequeues a queued PR). While waiting, only a
-  # positive count of pending REQUIRED checks (a required check not yet created counts while any check runs) resets the
-  # idle count (a pending advisory check must not hold the wait);
-  # zero, "no checks" or an unreadable answer all count as idle, so a broken read walks toward the fallback (a sync),
-  # never toward waiting forever. Any tick that is not a wait tick restarts the count below.
+  # GitHub to enqueue the PR instead of pushing. While waiting, only a positive count of pending REQUIRED checks resets the
+  # idle count (a pending advisory check must not hold the wait); zero or an unreadable answer counts as idle, so a broken
+  # read walks toward the fallback (a sync), never toward waiting forever.
   qwait=0
   if (( real_behind == 1 && QUEUE_RULE == 1 && qwait_expired == 0 )) \
      && [[ "$(gh pr view "$PR" --json autoMergeRequest --jq '.autoMergeRequest != null' 2>/dev/null || true)" == true ]]; then
     qwait=1
     pend=0; anypend=0; seen=$'\n'
+    # #13165: the scan's draft-run red `test` is pending; a no-run for at most QUEUE_GRACE_TICKS ticks per poll.
+    [[ "$vstate" == no-run ]] && (( ++nrun > QUEUE_GRACE_TICKS )) && vstate=""
     mapfile -t chk_rows < <(gh pr checks "$PR" --json name,bucket \
       --jq '.[] | "\(.bucket)\t\(.name)"' 2>/dev/null || true)
     if (( ${#chk_rows[@]} > 0 )); then
       for row in "${chk_rows[@]}"; do
         n="${row#*$'\t'}"; seen+="$n"$'\n'
+        [[ "$row" == $'fail\ttest' && ( "$vstate" == pending-full || "$vstate" == no-run ) ]] && row=$'pending\ttest'
         [[ "${row%%$'\t'*}" == pending ]] || continue
         anypend=$((anypend+1))
         for r in "${REQUIRED_CHECKS[@]}"; do
@@ -2455,10 +2460,9 @@ while true; do
     fi
     if (( pend > 0 )); then qidle=0; else qidle=$((qidle+1)); fi
     if (( qidle > QUEUE_GRACE_TICKS )); then
-      # Expiry needs no queue read: the sync arm below runs `--step`, whose own queue gate skips a PR that IS in the
-      # queue (kind=queued, exit 11, nothing pushed) and stops on a dequeue (exit 13), so falling back is safe.
+      # No queue read needed: the sync arm's `--step` skips a queued PR (exit 11, nothing pushed) and stops on a dequeue (exit 13).
       qwait=0; qwait_expired=1
-      echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.queue_wait_expired] PR $PR has been BEHIND with auto-merge armed and no required check pending for ${qidle} ticks and this poll's last queue read did not show it queued. Falling back to the BEHIND auto-sync for the rest of this poll (a PR already in the merge queue is skipped by it, never pushed to). Before changing the ruleset, diagnose: ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/merge-queue-dequeue.md (the strict policy was measured once not to block enqueue)."
+      echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.queue_wait_expired] PR $PR has been BEHIND with auto-merge armed and no required check pending for ${qidle} ticks (no-run ticks: ${nrun}) and this poll's last queue read did not show it queued. Falling back to the BEHIND auto-sync for the rest of this poll (a PR already in the merge queue is skipped by it, never pushed to). Before changing the ruleset, diagnose: ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/merge-queue-dequeue.md"
     fi
   fi
   (( qwait == 1 )) || qidle=0   # CONSECUTIVE: any tick that is not a wait tick restarts the idle count
@@ -2490,8 +2494,8 @@ while true; do
          (( behind_pushes == 2 )) && echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.hatch_check] 2 BEHIND syncs pushed — read ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/settle-then-admin-merge.md now; it classifies eligibility (else keep polling)"
          # Re-fetch now: GitHub may already be CLEAN → MERGED after the sync.
          s=$(gh pr view "$PR" --json state,mergeStateStatus \
-             --jq '"\(.state) \(.mergeStateStatus)"' 2>&1) \
-           || s="fetch-error: $s"
+             --jq '"\(.state) \(.mergeStateStatus)"' 2>"${GH_ERR:-/dev/null}") \
+           || s="fetch-error: $(gh_err_line $?)"
          echo "$s" | grep -qE "^(MERGED|CLOSED|fetch-error)" && break ;;
       11) behind_syncs=$((behind_syncs-1))  # no-op: GitHub state lag, not a sync — budget and hatch untouched
           echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.sync_noop] no sync needed (state lag or queued) — not counted, polling on" ;;
@@ -2512,7 +2516,7 @@ while true; do
     if (( fetch_failures == MAX_BEHIND_SYNCS )); then
       echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.behind_exhausted] BEHIND budget exhausted after ${MAX_BEHIND_SYNCS} auto-syncs in ${elapsed}s (fetch_failures=${fetch_failures}/${MAX_BEHIND_SYNCS}). Every attempt failed at git fetch — a network/credential outage, not main moving. Check connectivity and credentials, then re-arm the poll."
     else
-      echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.behind_exhausted] BEHIND budget exhausted after ${MAX_BEHIND_SYNCS} auto-syncs in ${elapsed}s (fetch_failures=${fetch_failures}/${MAX_BEHIND_SYNCS}; attempts that failed at fetch never synced). origin/main is moving faster than this PR's CI cycle. Recommendation: for a zero-conflict-surface change, use the settle-then-admin-merge escape hatch (admin-merge-ready.sh <PR> <sha> must exit 0, then gh pr merge --squash --admin --match-head-commit <sha> — full procedure: ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/settle-then-admin-merge.md); else merge during a quieter window."
+      echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.behind_exhausted] BEHIND budget exhausted after ${MAX_BEHIND_SYNCS} auto-syncs in ${elapsed}s (fetch_failures=${fetch_failures}/${MAX_BEHIND_SYNCS}; attempts that failed at fetch never synced). origin/main is moving faster than this PR's CI cycle. Recommendation: for a zero-conflict-surface change, use the settle-then-admin-merge escape hatch (admin-merge-ready.sh <PR> <sha> must exit 0, then gh pr merge <PR> --squash --admin --match-head-commit <sha> — full procedure: ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/settle-then-admin-merge.md); else merge during a quieter window."
     fi
     behind_warned=1
   fi
@@ -2660,11 +2664,11 @@ Note: The DIRTY (merge conflict) exit is already handled inside the poll block �
    **Step 3:** For each run that is not yet `completed`, use the **Monitor tool** (NEVER Bash `run_in_background` — see Phase 7 HARD GATE; rules: [monitor-hygiene.md](./references/monitor-hygiene.md)) with a state-change + heartbeat loop:
 
    ```bash
-   prev=""; i=0
+   prev=""; i=0; e="$(mktemp 2>/dev/null)" || e=""; trap 'rm -f ${e:+"$e"}' EXIT
    while true; do
      i=$((i+1))
-     r=$(gh run view <id> --json status,conclusion --jq '"\(.status) \(.conclusion // "-")"' 2>&1) \
-       || r="fetch-error: $r"
+     r=$(gh run view <id> --json status,conclusion --jq '"\(.status) \(.conclusion // "-")"' 2>"${e:-/dev/null}") || {
+       rc=$?; m="$(grep -m1 -vE '^(hint:|[[:space:]]|$)' "$e" 2>/dev/null)" || m=""; m="${m:0:200}"; r="fetch-error: ${m:-rc=$rc}"; }
      if [[ "$r" != "$prev" ]] || (( i % 6 == 1 )); then
        echo "$(date +%H:%M:%S) [${i}/40] run=<id> ${r}"
        prev="$r"
@@ -2675,7 +2679,7 @@ Note: The DIRTY (merge conflict) exit is already handled inside the poll block �
    done
    ```
 
-   **Why this pattern:** emit on every state change (so `queued → in_progress → completed` produces three events) plus a heartbeat every 6th poll (~3 min) so the monitor never looks stuck. `.conclusion // "-"` guarantees a non-empty second token even while the run is in progress (null conclusion would otherwise render as a trailing space that looks like silence). `2>&1` on the `gh` call turns transient API errors into visible `fetch-error:` events instead of empty lines. The `grep -qE "^(completed|fetch-error)"` exit clause still breaks on terminal success; chronic `fetch-error` breaks so the caller can surface the API failure rather than polling forever against an outage.
+   **Why this pattern:** [monitor-hygiene.md](./references/monitor-hygiene.md#run-poll-stdout-and-stderr).
 
    Poll until all runs report `completed`. Maximum 40 iterations (20 minutes). If the maximum is reached, report: "Release verification timed out after 20 minutes. N runs still pending: [list workflow names and IDs]." Do NOT silently continue -- investigate the stalled workflows.
 
