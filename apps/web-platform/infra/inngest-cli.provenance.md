@@ -32,7 +32,7 @@ release-shipped, not GPG-signed):
 
 Each row was re-verified by downloading the tarball and re-hashing it against the
 embedded value — command + output recorded in
-`knowledge-base/project/specs/feat-one-shot-7463-inngest-cli-pin-bump/phase0-respike-evidence.md`.
+`knowledge-base/engineering/operations/references/inngest-cli-respike.md`.
 
 ## Previous known-good pin
 
@@ -126,6 +126,11 @@ and the on-host version anyway — re-stamp it manually at bump time) and
 - `inngest_cli_sha256_arm64` is NOT in `mint-inngest-bootstrap-tag.yml`'s watched
   `PINS` set — an arm64-only drift mints no `vinngest-v*` tag. Harmless today (amd64
   host); recorded so nobody assumes arm64 bumps propagate by image alone.
+- `inngest-provision-rehearsal/rehearsal.tf` and `inngest-provision-rehearsal.test.sh`
+  hold their own copies of the version and the amd64 sha; bump both with the pin.
+- `inngest-trace-retention.{sh,sql,sqlite.sql}` pin the schema by a literal version that
+  `inngest-trace-retention.sh --guard` requires in both SQL files; the three move together,
+  and only after the retention SQL has run against a store the new binary wrote.
 - `tests/scripts/test-inngest-host-dark-gate.sh` carries `cli_version=v1.19.4` as a
   fixture row — it exercises the parser, not the pin; the fixture is version-agnostic
   and deliberately not re-stamped.
@@ -160,9 +165,8 @@ the staleness gate's failure message points at. Do all of it, in order:
    the repo passes may vanish); units against `cmd/start/cmd.go` + `pkg/devserver`
    source at the NEW tag, never docs (the `--postgres-conn-max-idle-time` MINUTES
    precedent, #6258).
-5. **Re-run the re-spike** per
-   `knowledge-base/project/specs/feat-one-shot-7463-inngest-cli-pin-bump/phase0-respike-evidence.md`'s
-   harness: route-once, `RunsFilterV2` shape, `/v1/functions` 404, epoch `Time!`
+5. **Re-run the re-spike** per the harness in
+   `knowledge-base/engineering/operations/references/inngest-cli-respike.md`: route-once, `RunsFilterV2` shape, `/v1/functions` 404, epoch `Time!`
    bound, `eventsV2` envelope, the Postgres-swap/FLUSHALL experiment, and the
    migration census (`pkg/db/postgres/migrations` diff between tags — every
    destructive/cleanup migration gets a named line here and in the follow-through
@@ -182,7 +186,12 @@ the staleness gate's failure message points at. Do all of it, in order:
    not just the pin), take a pre-flip Postgres backup, verify the shared-Postgres
    concurrency precondition, then dispatch `inngest-host-replace` in its own window —
    upstream runs goose migrations on `start` and the delta can contain destructive
-   cleanup migrations. Note the gate's own tier: `deploy-script-tests` is an advisory
+   cleanup migrations. **Between the merge and the pin PR
+   the sha and the baked image disagree:** `user_data` carries the new sha while the pinned
+   image still bakes the old version, so a replace in that window fails the sha256 check
+   and the host stays dark. Dispatch no replace until the pin PR has merged and zot serves
+   its digest. The merge also pushes this PR's script edits to the web hosts through
+   `apply-deploy-pipeline-fix.yml`. Note the gate's own tier: `deploy-script-tests` is an advisory
    signal, not a merge-blocking ruleset context — enforcement of last resort is the
    poll's rc→issue path plus the bootstrap's fail-closed sha256 verify.
 
