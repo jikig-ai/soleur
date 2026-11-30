@@ -6440,6 +6440,11 @@ if want_scripts; then
   # (marker text echoed inside a step's run: source) and the per-step exercised proof are driven
   # through a stub gh that exits 64 on any request it does not expect.
   run_suite "scripts/bearer-curl-s4-first-runs-9905" bash scripts/followthroughs/bearer-curl-s4-first-runs-9905.test.sh
+  # #13122: actor-gate verification probe for the post-fix weekly machinery drain. Registered
+  # explicitly (orphan-suite class above). Its load-bearing arm is evidence shape: the Drain
+  # step is continue-on-error, so run/job conclusions are meaningless; the suite drives exact
+  # per-step logs through a strict gh stub and pins the emitted-vs-echoed actor-refusal line.
+  run_suite "scripts/machinery-drain-actor-gate-13122" bash scripts/followthroughs/machinery-drain-actor-gate-13122.test.sh
   # #9995: the mu1 in-leg mint canary. Guard-1 matrix rows drive the real script against a
   # PATH-shim curl that records calls (argv NUL-delimited + the credential library's stdin
   # config) and answers from env — a 401/000/garbage-PEM arm must exit 1 with zero or named
@@ -6760,6 +6765,10 @@ if want_scripts; then
   # registration reason as the three above (tests/scripts/ is outside both auto-globs).
   run_suite "tests/scripts/bastion-host-birth-gate" bash tests/scripts/test-bastion-host-birth-gate.sh
   run_suite "tests/scripts/bastion-boot-verify" bash tests/scripts/test-bastion-boot-verify.sh
+  # #12879 (ADR-327 step 2b): the bastion replace gate (its identity check runs on the saved read) and the
+  # replace/create workflow wiring, executed step by step (CTO ruling Q-R4).
+  run_suite "tests/scripts/bastion-host-replace-gate" bash tests/scripts/test-bastion-host-replace-gate.sh
+  run_suite "tests/scripts/bastion-host-replace-workflow" bash tests/scripts/test-bastion-host-replace-workflow.sh
   # #9340 / ADR-262 (2026-11-12 addendum): --pr-gated — closed
   # GIT_DATA_BIRTH_READINESS_GATE_PATHS edge set; counted [skip] on the else arm.
   if _diff_touches --pr-gated "${GIT_DATA_BIRTH_READINESS_GATE_PATHS[@]}"; then
@@ -7299,6 +7308,9 @@ if want_scripts; then
   # #12396: the parked-hold member step of secret-guards, EXECUTED under a stubbed gh (live label read, fail-closed rows,
   # the workflow run: block under the runner shell, mutation rows). Declared edge set, not always-on.
   run_suite "scripts/ci-parked-hold" bash scripts/ci-parked-hold.test.sh
+  # #13123: the kb-archive member step of guards-ruleset, EXECUTED over synthesized repositories and compared with the real
+  # hook (census parity, fail-closed and label arms, wiring pins, mutation rows). Declared edge set, not always-on.
+  run_suite "scripts/ci-kb-archive-gate" bash scripts/ci-kb-archive-gate.test.sh
   # #12429: the credential-free pre-flag counts helper, EXECUTED against a stubbed fetch (key validation, jq -e parse,
   # fail-closed rows, mutants). Declared edge set, not always-on.
   run_suite "scripts/legal-acceptance-counts" bash scripts/legal-acceptance-counts.test.sh

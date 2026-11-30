@@ -142,6 +142,22 @@ describe("runner registration census", () => {
     expect(cc.match(/\bactiveWorkspaceId\s*=(?!=)/g)).toHaveLength(1);
   });
 
+  test("the approval-required short-name list has nine entries, the credential vend name included (#11637)", () => {
+    expect(SHORT).toHaveLength(9);
+    expect(SHORT).toContain("credential_vend");
+  });
+
+  test("neither runner nor any slice-1 builder names credential_vend in code (the vend is never registered as a tool, #11637)", () => {
+    const files = ["server/agent-runner.ts", "server/cc-dispatcher.ts", ...BUILDERS.map((b) => `server/${b}.ts`)];
+    expect(files).toHaveLength(6);
+    for (const f of files) {
+      const text = src(f);
+      expect(text.length, `${f} was read`).toBeGreaterThan(1000);
+      expect(text, `${f} names the vend`).not.toMatch(/credential_vend/);
+      expect(text, `${f} names the vend constant`).not.toMatch(/\bCREDENTIAL_VEND_TOOL\b/);
+    }
+  });
+
   test("the census is not vacuous: the legacy runner does register the slice-1 builders", () => {
     const runner = src("server/agent-runner.ts");
     const registered = BUILDERS.filter((b) => new RegExp(`/${b}["']`).test(runner));

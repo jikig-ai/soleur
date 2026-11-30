@@ -117,6 +117,7 @@ write_stubs() { # <bin-dir>
 #   corrupt.<p>.<c>.<NAME>                  a set of that name stores a DIFFERENT value
 #   get-fails-after.<p>.<c>.<NAME>          holds N: every get of that name after the N-th (counted from the flag) fails
 #   get-fail-nth.<p>.<c>.<NAME>             holds N: only the N-th get of that name fails
+#   get-bad-nth.<p>.<c>.<NAME>              holds N: only the N-th get of that name answers a malformed value
 #   hide-project.<p> / hide-config.<p>.<c>  the listing silently omits that project / config (a narrowed credential)
 #   configs-fail.<p>                        `doppler configs -p <p>` fails
 #   names-array.<p>.<c>                     the names listing of <p>/<c> answers a JSON ARRAY of names
@@ -167,6 +168,10 @@ case "${1:-} ${2:-}" in
     if [[ -e "$F/get-fail-nth.$proj.$cfg.$n" ]]; then
       printf 'x' >> "$F/get-nth.$proj.$cfg.$n"
       [[ "$(wc -c < "$F/get-nth.$proj.$cfg.$n")" -ne "$(cat "$F/get-fail-nth.$proj.$cfg.$n")" ]] || exit 1
+    fi
+    if [[ -e "$F/get-bad-nth.$proj.$cfg.$n" ]]; then
+      printf 'x' >> "$F/get-nth.$proj.$cfg.$n"
+      if [[ "$(wc -c < "$F/get-nth.$proj.$cfg.$n")" -eq "$(cat "$F/get-bad-nth.$proj.$cfg.$n")" ]]; then printf 'SYNTH bad value\n'; exit 0; fi
     fi
     if [[ -e "$F/get-empty" ]]; then printf '\n'; exit 0; fi
     if [[ -e "$F/get-as-prev" && "$proj" == soleur && "$cfg" != prd_terraform && -f "$STUB_D/soleur/prd_terraform/${n}_PREV" && ! -e "$F/set-seen.$proj.$cfg.$n" ]]; then
@@ -223,6 +228,18 @@ DOPPLER
 # The argv must be EXACTLY the bootstrap's (`--disable` first, no proxy, a time and redirect cap, the status
 # line, the config on stdin); any other argv is `curl-argv-bad`, exit 64, no request.
 # GraphQL: an ANALYTICS token of kind NEW* or ACCT gets the new zone tag and errors:null.
+# The staged reads (ruling A): /zones/<new>/pagerules?status=active and /accounts/<new>/logs/audit?... answer 200 for any
+# recognised kind whatever the key. A flag below refuses, and only for a kind that is not OLD or OLDEXP:
+#   staged-1011 | staged-403 | staged-408 | staged-429 | staged-503 (HTML) | staged-down (exit 7) | staged-killed (exit 137)
+#   staged-401 (JSON) | staged-400-html | staged-522 (HTML) | staged-timeout (exit 28, no output)
+#   staged-partial (a full valid 200 body and the 200 status line, then exit 28)
+#   staged-302 | staged-403-html | staged-404-empty | staged-403-array (a JSON array) | staged-two-codes (400, 1011 then 10000)
+#   staged-400-true, staged-403-true (success:true, an array) | staged-200-false (result []) | staged-200-html | staged-200-empty
+#   staged-200-empty-array (a pass) | staged-200-null (success:true, result null) | staged-code-string | staged-code-long (400)
+#   graphql-403 | graphql-403-html | graphql-429 | graphql-503 | graphql-down | graphql-errors-object (errors {}) | graphql-nozone (no zone, errors
+#   null) | graphql-null-data (data null, one error): the ANALYTICS twin
+#   staged-flags-ignored  HARNESS H4: every staged-* flag above is ignored
+# Every staged body carries the P-leak sentinels ($leak, $smsg).
 set -f
 F="$STUB_D/.flags"
 urls=(); tok=""; extra=0; data=0; ct=0
@@ -252,7 +269,43 @@ kind=""; key=""
 if [[ "$tok" =~ $kre ]]; then kind="${BASH_REMATCH[1]}"; key="${BASH_REMATCH[2]}"; fi
 pin() { local e; for e in ${STUB_PINS:-}; do [[ "${e%%=*}" != "$1" ]] || { echo "${e#*=}"; return; }; done; echo 0000ffff; }
 tid() { if [[ "$kind" == OLD || "$kind" == OLDEXP ]]; then printf '%s000000000000000000000000' "$(pin "$key")"; else printf '%s' "$tok" | sha256sum | cut -c1-32; fi; }
+smsg='SYNTH-VENDOR-TEXT synth-actor@example.invalid 192.0.2.7 0a1b2c3d4e5f60718293a4b5c6d7e8f9'
+leak="{\"id\":\"0a1b2c3d4e5f60718293a4b5c6d7e8f9\",\"message\":\"SYNTH-STAGED-BODY\",\"actor\":{\"email\":\"synth-actor@example.invalid\",\"ip\":\"192.0.2.7\"}}"
+staged() { [[ "$kind" != OLD && "$kind" != OLDEXP && ! -e "$F/staged-flags-ignored" && -e "$F/staged-$1" ]]; }
+html() { reply "$1" "<html><body>$1 ${smsg}</body></html>"; }
+sok() { reply "$1" "{\"success\":true,\"errors\":[],\"messages\":[${leak}],\"result\":$2}"; }
+sbad() { reply "$1" "{\"success\":false,\"errors\":[{\"code\":$2,\"message\":\"${smsg}\"}],\"messages\":[${leak}],\"result\":${3:-null}}"; }
+gql() { reply 200 "{\"data\":{\"viewer\":{\"zones\":[$1]}},\"errors\":$2,\"extensions\":${leak}}"; }
 case "$u" in
+  "$api/zones/951ce525552201ec6c696b24251abed7/pagerules?status=active"|"$api/accounts/66d4f93f7397f196544e9fe84c3557c2/logs/audit?"*)
+    [[ -n "$kind" ]] || sbad 401 1000
+    ! staged down || exit 7
+    ! staged timeout || exit 28
+    ! staged partial || { ( sok 200 "[${leak}]" ); exit 28; }
+    ! staged 401 || sbad 401 10000
+    ! staged 400-html || html 400
+    ! staged 522 || html 522
+    ! staged 1011 || sbad 400 1011
+    ! staged 403 || sbad 403 10000
+    ! staged 429 || sbad 429 971
+    ! staged killed || exit 137
+    ! staged 408 || sbad 408 971
+    ! staged 503 || html 503
+    ! staged 302 || html 302
+    ! staged 403-html || html 403
+    ! staged 404-empty || reply 404 ''
+    ! staged 403-array || reply 403 "[${leak}]"
+    ! staged two-codes || sbad 400 "1011,\"message\":\"${smsg}\"},{\"code\":10000"
+    ! staged 400-true || sok 400 "[${leak}]"
+    ! staged 403-true || sok 403 "[${leak}]"
+    ! staged 200-false || sbad 200 10000 '[]'
+    ! staged 200-html || html 200
+    ! staged 200-empty || reply 200 ''
+    ! staged 200-empty-array || sok 200 '[]'
+    ! staged code-string || sbad 400 '"1011"'
+    ! staged code-long || sbad 400 1234567
+    ! staged 200-null || sok 200 null
+    sok 200 "[${leak}]" ;;
   "$api/accounts/66d4f93f7397f196544e9fe84c3557c2/tokens/verify"|"$api/user/tokens/verify")
     [[ ! -e "$F/curl-429" ]] || reply 429 '{"success":false,"errors":[{"code":971,"message":"Please wait and consider throttling your request speed"}]}'
     [[ ! -e "$F/curl-503" ]] || reply 503 '<html><body>503 Service Unavailable</body></html>'
@@ -269,13 +322,20 @@ case "$u" in
     reply 200 "{\"success\":true,\"result\":{\"id\":\"$(tid)\",\"status\":\"${st}\",\"expires_on\":\"2027-02-20T00:00:00Z\"}}" ;;
   "$api/graphql")
     [[ "$data" -eq 1 && "$ct" -eq 1 ]] || exit 64
-    if [[ "$key" == CF_API_TOKEN_ANALYTICS_READ && "$kind" =~ ^(NEW[0-9]*|ACCT)$ && -e "$F/graphql-errors" ]]; then
-      reply 200 '{"data":{"viewer":{"zones":[{"zoneTag":"951ce525552201ec6c696b24251abed7"}]}},"errors":[{"message":"partial"}]}'
-    fi
+    zt='{"zoneTag":"951ce525552201ec6c696b24251abed7"}'
     if [[ "$key" == CF_API_TOKEN_ANALYTICS_READ && "$kind" =~ ^(NEW[0-9]*|ACCT)$ && ! -e "$F/graphql-mismatch" ]]; then
-      reply 200 '{"data":{"viewer":{"zones":[{"zoneTag":"951ce525552201ec6c696b24251abed7"}]}},"errors":null}'
+      [[ ! -e "$F/graphql-429" ]] || sbad 429 971
+      [[ ! -e "$F/graphql-403" ]] || sbad 403 10000
+      [[ ! -e "$F/graphql-403-html" ]] || html 403
+      [[ ! -e "$F/graphql-503" ]] || html 503
+      [[ ! -e "$F/graphql-down" ]] || exit 7
+      [[ ! -e "$F/graphql-null-data" ]] || reply 200 "{\"data\":null,\"errors\":[{\"message\":\"${smsg}\"}]}"
+      [[ ! -e "$F/graphql-errors" ]] || gql "$zt" "[{\"message\":\"${smsg}\"}]"
+      [[ ! -e "$F/graphql-errors-object" ]] || gql "$zt" '{}'
+      [[ ! -e "$F/graphql-nozone" ]] || gql '' null
+      gql "$zt" null
     fi
-    reply 200 '{"data":{"viewer":{"zones":[]}},"errors":[{"message":"not authorized for that zone"}]}' ;;
+    gql '' "[{\"message\":\"${smsg}\"}]" ;;
 esac
 exit 64
 CURL
@@ -384,9 +444,10 @@ for _v in CLAUDE_PLUGIN_ROOT CLAUDE_CODE_ENTRYPOINT CLAUDECODE OPENCODE SOLEUR_D
   UNSET_ENV+=(-u "$_v")
 done
 # observe — after every child: WHY is the reasons and markers the run printed (killed() names the one a mutant
-# must produce), and a READ stage that made any mutating doppler call is forced red (rc 97, why read-stage-wrote).
+# must produce; a staged read adds `staged key= verdict= http= code=`), and a READ stage that made any mutating doppler call is forced red (rc 97, why read-stage-wrote).
 observe() { # <mutating-calls-before> <read-stage 0|1>
-  WHY="rc=${RC} $(grep -oE '^SOLEUR_[A-Z0-9_]+|reason=[a-z-]+|need=[a-z-]+' <<<"$OUT" | sort -u | tr '\n' ' ')"
+  WHY="rc=${RC} $( { grep -oE '^SOLEUR_[A-Z0-9_]+|reason=[a-z-]+|need=[a-z-]+|verdict=[a-z]+' <<<"$OUT"
+    sed -nE 's/^SOLEUR_P5_STAGED_READ (key=[^ ]+) new_id=[^ ]+ (verdict=[a-z]+ http=[0-9]+ code=[^ ]+).*/staged \1 \2/p' <<<"$OUT"; } | sort -u | tr '\n' ' ')"
   if [[ "$2" -eq 1 && "$(mut)" -gt "$1" ]]; then RC=97; WHY="read-stage-wrote ${WHY}"; OUT="read-stage-wrote: ${OUT}"; fi
   printf '%s\n' "$OUT" >> "$ALL_OUT"
 }
@@ -476,6 +537,9 @@ leak_scan() {
     $0 ~ hex { bad = 1; if (shown++ < 3) printf "    leak: line %d of %s (first word %s)\n", NR, FILENAME, $1 > "/dev/stderr" }
     END { exit bad }' "$1"
 }
+
+# leak_text_free <file> — no synthesized value, consumer body field or injected URL.
+leak_text_free() { ! grep -qE 'SYNTH-|synth-actor|192\.0\.2\.7|injected\.invalid' "$1"; }
 
 # ==================================================================================================
 # Guard 1 rows — verify's census and REVOKE_READY (world: seed_swapped, a compliant post-swap state)
@@ -1247,6 +1311,211 @@ row_g2_17_key_unreadable_on_resume() { # <src> — _PREV pinned (an interrupted 
 }
 
 # ==================================================================================================
+# The staged read (2026-11-28 plan, Guard 1; rulings A, J, T): swap reads each <KEY>_NEXT at its consumer
+# ==================================================================================================
+SR_REFUSE='did not pass for the staged token'
+SR_NONE='gave no verdict on the staged token'
+sr_line() { has_line "SOLEUR_P5_STAGED_READ key=$1 new_id=$(new_id_of "$2" "$1") $3"; }   # <key> <KIND> <rest>
+sr_count() { grep -c "^SOLEUR_P5_STAGED_READ key=${1:-}" <<<"$OUT" || true; }
+only_staged() { local k; for k in "${KEYS[@]}"; do [[ "$k" == "$1" ]] || rmv soleur "$TFC" "${k}_NEXT"; done; }
+swap_refused() { # <text> — the plan is refused with <text>, nothing written
+  [[ "$RC" -eq 1 && -z "$(digest)" && "$(mut)" -eq 0 ]] && has_line 'SOLEUR_BOOTSTRAP_PRECONDITION_FAILED stage=swap need=inventory' && grep -qF -- "$1" <<<"$OUT"
+}
+row_sr_pass() { # <src> [ACCT] — three staged reads pass, then the swap; ACCT: AUDIT's staged token is account-owned
+  local kind="${2:-NEW}" ts='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z'
+  local t0 t1 win
+  world "sr-pass-$kind" "$1"; seed_staged; sv soleur "$TFC" "${KA}_NEXT" "$(tok "$kind" "$KA")"
+  at three-reads
+  : > "$STUB_LOG"; t0="$(date +%s)"; run --stage swap; t1="$(date +%s)"
+  [[ "$RC" -eq 0 && -n "$(digest)" && "$(sr_count)" -eq 3 ]] && sr_line "$KA" "$kind" 'verdict=pass http=200 code=none' \
+    && sr_line "$KN" NEW 'verdict=pass http=200 code=none errors=0' && sr_line "$KP" NEW 'verdict=pass http=200 code=none' || return 1
+  at requests
+  [[ "$(grep -cE "^read	curl https://api\.cloudflare\.com/client/v4/zones/${NZ}/pagerules\?status=active$" "$STUB_LOG")" -eq 1 \
+     && "$(grep -cE "^read	curl https://api\.cloudflare\.com/client/v4/accounts/${NA}/logs/audit\?since=${ts}&before=${ts}&limit=1&direction=desc$" "$STUB_LOG")" -eq 1 \
+     && "$(grep -cE '/pagerules|/logs/audit|/graphql$' "$STUB_LOG")" -eq 3 ]] || return 1
+  at window   # seven days, ending during the run (two seconds of clock slack)
+  win="$(sed -nE "s/^.*[?]since=(${ts})&before=(${ts})&.*$/\1 \2/p" "$STUB_LOG" \
+    | jq -R --argjson t0 "$t0" --argjson t1 "$t1" -r 'split(" ") | map(fromdateiso8601) | "span=\(.[1] - .[0]) end=\(if .[1] >= $t0 - 2 and .[1] <= $t1 + 2 then "now" else "off" end)"')"
+  [[ "$win" == 'span=604800 end=now' ]] || { WHY="audit-window ${win}"; return 1; }
+  at swapped
+  approve swap
+  [[ "$RC" -eq 0 && "$(grep -c '^SOLEUR_P5_SWAPPED ' <<<"$OUT")" -eq 3 && "$(val soleur "$TFC" "$KA")" == "$(tok "$kind" "$KA")" ]]
+}
+row_sr_refused() { # <src> <flag|unreadable|malformed> [<key>] — one key staged, its consumer read is not a pass
+  local k="${3:-$KP}" want text="$SR_REFUSE"
+  [[ "$2" != graphql-* ]] || k="$KN"
+  case "$2" in
+    staged-1011)           want='refuse http=400 code=1011' ;;
+    staged-403)            want='refuse http=403 code=10000' ;;
+    staged-401)            want='refuse http=401 code=10000' ;;
+    staged-400-true)       want='refuse http=400 code=none' ;;
+    staged-403-true)       want='refuse http=403 code=none' ;;
+    staged-two-codes)      want='refuse http=400 code=1011' ;;
+    staged-302)            want='refuse http=302 code=none' ;;
+    staged-200-html)       want='refuse http=200 code=none' ;;
+    staged-200-empty)      want='refuse http=200 code=none' ;;
+    staged-killed)         want='refuse http=000 code=none' ;;
+    malformed)             want='refuse http=000 code=none' ;;
+    staged-403-html)       want='none http=403 code=none'; text="$SR_NONE" ;;
+    staged-404-empty)      want='none http=404 code=none'; text="$SR_NONE" ;;
+    staged-403-array)      want='none http=403 code=none'; text="$SR_NONE" ;;
+    staged-408)            want='none http=408 code=971'; text="$SR_NONE" ;;
+    staged-429)            want='none http=429 code=971'; text="$SR_NONE" ;;
+    staged-503)            want='none http=503 code=none'; text="$SR_NONE" ;;
+    staged-400-html)       want='none http=400 code=none'; text="$SR_NONE" ;;
+    staged-522)            want='none http=522 code=none'; text="$SR_NONE" ;;
+    staged-timeout)        want='none http=000 code=none'; text="$SR_NONE" ;;
+    staged-partial)        want='none http=200 code=none'; text="$SR_NONE" ;;
+    staged-down)           want='none http=000 code=none'; text="$SR_NONE" ;;
+    unreadable)            want='none http=000 code=none'; text="$SR_NONE" ;;
+    staged-200-false)      want='refuse http=200 code=10000' ;;
+    staged-200-null)       want='refuse http=200 code=none' ;;
+    staged-code-string)    want='refuse http=400 code=none' ;;
+    staged-code-long)      want='refuse http=400 code=none' ;;
+    graphql-429)           want='none http=429 code=971 errors=none'; text="$SR_NONE" ;;
+    graphql-403-html)      want='none http=403 code=none errors=none'; text="$SR_NONE" ;;
+    graphql-503)           want='none http=503 code=none errors=none'; text="$SR_NONE" ;;
+    graphql-down)          want='none http=000 code=none errors=none'; text="$SR_NONE" ;;
+    graphql-403)           want='refuse http=403 code=10000 errors=none' ;;
+    graphql-null-data)     want='refuse http=200 code=none errors=1' ;;
+    graphql-errors)        want='refuse http=200 code=none errors=1' ;;
+    graphql-errors-object) want='refuse http=200 code=none errors=none' ;;
+    graphql-nozone)        want='refuse http=200 code=none errors=0' ;;
+  esac
+  world "sr-$2" "$1"; seed_staged; only_staged "$k"
+  # unreadable, malformed: reads 1-5 of PAGERULES_NEXT are the two shape passes, the two verify endpoints and the distinctness digest.
+  case "$2" in
+    unreadable) printf '6' > "$STUB_D/.flags/get-fail-nth.soleur.${TFC}.${KP}_NEXT" ;;
+    malformed)  printf '6' > "$STUB_D/.flags/get-bad-nth.soleur.${TFC}.${KP}_NEXT" ;;
+    *) flag "$2" ;;
+  esac
+  at refuse
+  : > "$STUB_LOG"; run --stage swap
+  swap_refused "$text" && sr_line "$k" NEW "verdict=${want}" && [[ "$(sr_count)" -eq 1 ]] || return 1
+  [[ "$2" != malformed ]] || ! logged '/pagerules'
+}
+row_sr_second_key() { # <src> — AUDIT passes, ANALYTICS (the next key) is refused: the whole stage waits
+  world sr-second "$1"; seed_staged; flag graphql-errors
+  at refuse
+  : > "$STUB_LOG"; run --stage swap
+  swap_refused "$SR_REFUSE" && sr_line "$KA" NEW 'verdict=pass http=200 code=none' && sr_line "$KN" NEW 'verdict=refuse http=200 code=none errors=1'
+}
+row_sr_empty_array() { # <src> — an empty result array is a pass: no page rules, or no audit rows
+  world sr-empty "$1"; seed_staged; flag staged-200-empty-array
+  at pass
+  run --stage swap
+  [[ "$RC" -eq 0 && -n "$(digest)" ]] && sr_line "$KA" NEW 'verdict=pass http=200 code=none' && sr_line "$KP" NEW 'verdict=pass http=200 code=none'
+}
+row_sr_delete_blocked() { # <src> — AUDIT is in delete mode, ANALYTICS is refused: AUDIT's delete waits too
+  world sr-delblock "$1"; seed_staged; sv soleur "$TFC" "${KA}_PREV" "$(tok OLD "$KA")"; sv soleur "$TFC" "$KA" "$(tok NEW "$KA")"
+  flag graphql-errors
+  at refuse
+  : > "$STUB_LOG"; run --stage swap
+  swap_refused "$SR_REFUSE" && sr_line "$KN" NEW 'verdict=refuse http=200 code=none errors=1' && [[ "$(sr_count)" -eq 1 ]] && has soleur "$TFC" "${KA}_NEXT"
+}
+row_sr_delete() { # <src> — AUDIT's <KEY> already holds the staged token (mode delete): it is not read, the others are
+  world sr-delete "$1"; seed_staged; sv soleur "$TFC" "${KA}_PREV" "$(tok OLD "$KA")"; sv soleur "$TFC" "$KA" "$(tok NEW "$KA")"
+  at no-read
+  : > "$STUB_LOG"; run --stage swap
+  [[ "$RC" -eq 0 && -n "$(digest)" && "$(sr_count "$KA ")" -eq 0 && "$(sr_count)" -eq 2 ]] && ! logged '/logs/audit'
+}
+row_sr_interrupted() { # <src> — AUDIT_PREV already copied, <KEY> still old (mode swap), an account-owned _NEXT: read, then planned
+  world sr-intr "$1"; seed_staged; only_staged "$KA"; sv soleur "$TFC" "${KA}_PREV" "$(tok OLD "$KA")"; sv soleur "$TFC" "${KA}_NEXT" "$(tok ACCT "$KA")"
+  at read
+  : > "$STUB_LOG"; run --stage swap
+  sr_line "$KA" ACCT 'verdict=pass http=200 code=none' && logged '/logs/audit' || return 1
+  at applied
+  approve swap
+  [[ "$RC" -eq 0 && "$(val soleur "$TFC" "$KA")" == "$(tok ACCT "$KA")" ]] && ! has soleur "$TFC" "${KA}_NEXT"
+}
+row_sr_digest() { # <src> — the audit window never enters the plan: two runs in different seconds give one digest
+  local d
+  world sr-digest "$1"; seed_staged
+  at equal
+  run --stage swap; d="$(digest)"; sleep 1.1
+  run --stage swap
+  [[ -n "$d" && "$(digest)" == "$d" ]] && sr_line "$KA" NEW 'verdict=pass http=200 code=none'
+}
+row_sr_between() { # <src> — the endpoint starts to refuse between the plan and the apply: the apply refuses
+  local d
+  world sr-between "$1"; seed_staged
+  at setup
+  run --stage swap; d="$(digest)"; [[ -n "$d" ]] || return 1
+  flag staged-1011
+  at refuse
+  : > "$STUB_LOG"; apply_with_receipt swap "$d"
+  swap_refused "$SR_REFUSE" && sr_line "$KA" NEW 'verdict=refuse http=400 code=1011'
+}
+row_sr_stamp() { # <src> <since|before|quote> — the window's jq yields a malformed stamp: no request, verdict=none
+  local real out=''; real="$(command -v jq)"
+  world "sr-stamp-$2" "$1"; seed_staged; only_staged "$KA"
+  case "$2" in
+    since)  out='2026-11-21 2026-11-28T00:00:00Z' ;;
+    before) out='2026-11-21T00:00:00Z 2026-11-28' ;;
+    quote)  out='2026-11-21T00:00:00Z" 2026-11-28T00:00:00Z"' ;;
+  esac
+  # shellcheck disable=SC2016  # the stub's own $* and $@
+  { printf "#!/usr/bin/env bash\ncase \"\$*\" in *todate*) printf '%%s\\\\n' '%s'; exit 0 ;; esac\n" "$out"; printf 'exec %s "$@"\n' "$real"; } > "$W/bin/jq"
+  chmod +x "$W/bin/jq"
+  at no-request
+  : > "$STUB_LOG"; run --stage swap
+  ! logged 'logs/audit|curl-config-extra|NOURL' || { WHY="request-sent ${WHY}"; return 1; }
+  at refuse
+  swap_refused "$SR_NONE" && sr_line "$KA" NEW 'verdict=none http=000 code=none'
+}
+row_sr_unknown_key() { # <src> — a manifest key with no consumer read defined is refused, with no consumer request
+  local b="$SB/unk-$RANDOM.sh" k=CF_API_TOKEN_SYNTH_READ
+  at setup
+  copy_with "$1" "$b" <<'PERL' || return 1
+s{^# P5-MANIFEST CF_API_TOKEN_PAGERULES_READ +\| [0-9a-f]{8}}{# P5-MANIFEST CF_API_TOKEN_SYNTH_READ | 0000ffff}m
+PERL
+  world sr-unknown "$b"; sv soleur "$TFC" "$k" "$(tok OLD "$k")"; sv soleur "$TFC" "${k}_NEXT" "$(tok NEW "$k")"
+  at refuse
+  : > "$STUB_LOG"; run --stage swap
+  swap_refused "$SR_REFUSE" && sr_line "$k" NEW 'verdict=refuse http=000 code=none' && ! logged 'curl .*(/pagerules|/logs/audit|/graphql)'
+}
+row_sr_leak() { # <src> — no staged answer, whatever its verdict, puts a body field or the vendor's text in the output
+  local f all
+  at setup
+  all="$SB/sr-leak-$RANDOM.log"; : > "$all"
+  for f in none staged-1011 staged-403 staged-403-html staged-503 staged-200-false staged-200-html graphql-errors graphql-429; do
+    world "sr-leak-$f" "$1"; seed_staged; flag "$f"
+    run --stage swap; printf '%s\n' "$OUT" >> "$all"
+  done
+  at read
+  [[ "$(grep -c '^SOLEUR_P5_STAGED_READ ' "$all")" -eq 13 ]] || return 1   # 3 for none, 2 for each graphql-*, else 1
+  at leak
+  leak_text_free "$all" || { WHY=leak-text; return 1; }
+  leak_scan "$all" || { WHY=leak-hex; return 1; }
+}
+# sr_queries <file> <line-ere> — each URL with a query on the matching code lines, from its /zones/ or /accounts/ on:
+# the whole path (the zone or account variable reads ID), every parameter name in order, and its value when literal
+# (limit, where the two differ by design, keeps the name only).
+sr_queries() {
+  grep -vE '^[[:space:]]*#' "$1" | grep -E -- "$2" | grep -oE '/(zones|accounts)/[^" ]*[?][^" ]*' \
+    | sed -E 's#/(zones|accounts)/\$\{?[A-Za-z_]+\}?/#/\1/ID/#; s/=\$\{?[A-Za-z_]+\}?/=/g; s/([?&]limit)=[^&]*/\1=/'
+}
+row_sr_url_pin() { # <src> [<wrapper>] — the staged URLs have the same paths and query parameters as the wrapper's cf_get calls
+  local a b
+  at pin
+  a="$(sr_queries "$1" 'CF_API\}?/(zones|accounts)/')"
+  b="$(sr_queries "${2:-${REPO_ROOT}/plugins/soleur/scripts/cloudflare-readonly.sh}" '^[[:space:]]*cf_get "')"
+  WHY="url-pin staged=$(tr '\n' ' ' <<<"$a") wrapper=$(tr '\n' ' ' <<<"$b")"
+  [[ "$(grep -c . <<<"$b")" -eq 2 && "$a" == "$b" ]]
+}
+row_w1_writers() { # <src> — every Doppler value write goes through copy_secret (secrets delete is not counted here): three calls, each from "$TFC", and one secrets-set
+  # Whole-line comments are stripped; a writer named in a trailing comment counts, so the row fails closed.
+  local code calls tfc sets
+  at count
+  code="$(grep -vE '^[[:space:]]*#' "$1")"
+  calls="$(grep -oE 'copy_secret[[:space:]]' <<<"$code" | grep -c .)"
+  tfc="$(grep -oF 'copy_secret "$TFC"' <<<"$code" | grep -c .)"
+  sets="$(grep -oE 'secrets[[:space:]]+set' <<<"$code" | grep -c .)"
+  WHY="writers calls=${calls} tfc=${tfc} sets=${sets}"
+  [[ "$calls" -eq 3 && "$tfc" -eq 3 && "$sets" -eq 1 ]]
+}
+
+# ==================================================================================================
 # The rows on the real script (full mode)
 # ==================================================================================================
 if [[ "$MODE" == full ]]; then
@@ -1266,7 +1535,7 @@ if [[ "$MODE" == full ]]; then
   check "the census floor line names exactly the nine projects measured 2026-11-27 (CTO D2), once" $?
   r=1; awk -F'|' '$1 == "# SOLEUR-STAGE swap" { print NF; print $4 }' "$SCRIPT_SRC" > "$SB/swap-rollback.txt"
   [[ "$(sed -n 1p "$SB/swap-rollback.txt")" == 4 \
-     && "$(sed -n 2p "$SB/swap-rollback.txt")" == "A partial swap has no rollback: re-run swap, which resumes every partial state. A completed swap whose new token is bad: first undo holder-copies, then the runbook's guarded _PREV-over-KEY copy (section 12), then retire the bad token." ]] \
+     && "$(sed -n 2p "$SB/swap-rollback.txt")" == "A partial swap has no rollback: re-run swap, which resumes every partial state unless a staged token is refused; that stops the stage for every key (runbook section 12). A completed swap whose new token is bad: follow the runbook's section 12 rollback (undo holder-copies only for AUDIT, then the guarded _PREV-over-KEY copy, then retire the bad token)." ]] \
     && ! grep -qF 'back to KEY_NEXT' "$SCRIPT_SRC" && r=0
   check "the swap rollback is the CTO D8 text exactly (no |), and the withdrawn 'back to KEY_NEXT' recipe is gone from the script" "$r"
   ! grep -nE '(^|[^*])feat-one-shot-12931-phase5-token-remint/decision-challenges\.md' "$SCRIPT_SRC" \
@@ -1420,8 +1689,49 @@ CONTRACT
   done
   row_v1_revoked "$SCRIPT_SRC"; check "V1 AUDIT revoked (no reference, _PREV denied): verdict=revoked, census value=revoked, no REVOKE_READY, the others still REVOKE_READY, its other checks still run" $?
 
+  echo "== the staged read (2026-11-28 plan, Guard 1) =="
+  row_sr_pass "$SCRIPT_SRC"; check "SR pass: three SOLEUR_P5_STAGED_READ verdict=pass lines, one request each at the exact URLs, then the swap" $?
+  row_sr_pass "$SCRIPT_SRC" ACCT; check "SR must-PASS: an account-owned AUDIT token passes its staged read and swaps" $?
+  row_sr_refused "$SCRIPT_SRC" staged-1011; check "SR 1011 (only PAGERULES staged): verdict=refuse, code=1011 on the marker, zero writes" $?
+  row_sr_refused "$SCRIPT_SRC" staged-1011 "$KA"; check "SR 1011 on the AUDIT endpoint: verdict=refuse, zero writes" $?
+  row_sr_refused "$SCRIPT_SRC" staged-403; check "SR 403: verdict=refuse, zero writes" $?
+  row_sr_refused "$SCRIPT_SRC" staged-200-false; check "SR 200 with success:false: verdict=refuse, zero writes" $?
+  row_sr_refused "$SCRIPT_SRC" staged-200-null; check "SR 200 whose result is not an array: verdict=refuse, zero writes" $?
+  row_sr_refused "$SCRIPT_SRC" staged-code-string; check "SR a string error code prints code=none, verdict=refuse" $?
+  row_sr_refused "$SCRIPT_SRC" staged-code-long; check "SR an error code over five digits prints code=none, verdict=refuse" $?
+  for _m in staged-401 staged-400-true staged-403-true staged-302 staged-200-html staged-200-empty; do
+    row_sr_refused "$SCRIPT_SRC" "$_m"; check "SR ${_m}: verdict=refuse, zero writes" $?
+  done
+  row_sr_refused "$SCRIPT_SRC" staged-two-codes; check "SR two error codes: the marker prints the first" $?
+  row_sr_refused "$SCRIPT_SRC" staged-killed; check "SR an unlisted bearer_get rc: verdict=refuse http=000, zero writes" $?
+  row_sr_refused "$SCRIPT_SRC" malformed; check "SR a value malformed at the staged read: verdict=refuse http=000, no request, zero writes" $?
+  row_sr_empty_array "$SCRIPT_SRC"; check "SR must-PASS: an empty result array passes, the plan is made" $?
+  row_sr_refused "$SCRIPT_SRC" staged-429 "$KA"; check "SR 429 on the AUDIT endpoint: verdict=none, zero writes" $?
+  for _m in staged-403-html staged-404-empty staged-403-array staged-400-html staged-408 staged-429 staged-503 staged-522 staged-down staged-timeout staged-partial unreadable; do
+    row_sr_refused "$SCRIPT_SRC" "$_m"; check "SR ${_m}: verdict=none with its own text, zero writes" $?
+  done
+  for _m in graphql-403-html graphql-429 graphql-503 graphql-down; do
+    row_sr_refused "$SCRIPT_SRC" "$_m"; check "SR ${_m}: verdict=none, zero writes" $?
+  done
+  for _m in graphql-403 graphql-null-data graphql-errors graphql-errors-object graphql-nozone; do
+    row_sr_refused "$SCRIPT_SRC" "$_m"; check "SR ${_m}: verdict=refuse, zero writes" $?
+  done
+  row_sr_second_key "$SCRIPT_SRC"; check "SR the second key refused while the first passes: the stage is refused, zero writes" $?
+  row_sr_delete "$SCRIPT_SRC"; check "SR a delete-mode key is not read (no line for it, no /logs/audit call)" $?
+  row_sr_delete_blocked "$SCRIPT_SRC"; check "SR another key refused while AUDIT is in delete mode: rc 1, no digest, zero writes" $?
+  row_sr_interrupted "$SCRIPT_SRC"; check "SR must-PASS: an interrupted swap (mode swap) with an account-owned token is read, then swapped" $?
+  row_sr_digest "$SCRIPT_SRC"; check "SR two plan runs a second apart give equal digests" $?
+  row_sr_between "$SCRIPT_SRC"; check "SR the endpoint starts to refuse after the plan: the apply refuses, zero writes" $?
+  for _m in since before quote; do
+    row_sr_stamp "$SCRIPT_SRC" "$_m"; check "SR a malformed audit window (${_m}): verdict=none, no audit request, zero writes" $?
+  done
+  row_sr_unknown_key "$SCRIPT_SRC"; check "SR a key with no consumer read defined: verdict=refuse, no consumer request" $?
+  row_sr_leak "$SCRIPT_SRC"; check "SR no staged answer leaks a body field, the vendor text or an id" $?
+  row_sr_url_pin "$SCRIPT_SRC"; check "SR the staged URLs carry the wrapper's own cf_get paths and query parameters" $?
+  row_w1_writers "$SCRIPT_SRC"; check "W1 the script has exactly three copy_secret calls, all from \"\$TFC\", and one secrets set" $?
+
   echo "== P-leak: no synthesized value, digest or full id in any output =="
-  ! grep -qE 'SYNTH-|synth-actor|192\.0\.2\.7|injected\.invalid' "$ALL_OUT"
+  leak_text_free "$ALL_OUT"
   check "no SYNTH-* value, consumer body field or injected URL appears in any stdout/stderr" $?
   leak_scan "$ALL_OUT"
   check "no digest or full id (24+ hex) appears on any line but the exact SOLEUR_BOOTSTRAP_PLAN digest line" $?
@@ -1439,6 +1749,19 @@ r=1; [[ "$(wc -c < "$LEAK_PLANT")" -gt 102400 ]] && ! leak_scan "$LEAK_PLANT" &&
 check "control: a 64-hex line planted FIRST in a >100 KB log turns the leak scan red" "$r"
 leak_scan "$LEAK_CLEAN"
 check "control: the same log whose only 64-hex line is an exact SOLEUR_BOOTSTRAP_PLAN line passes the leak scan" $?
+for _m in SYNTH-VENDOR-TEXT synth-actor 192.0.2.7 injected.invalid; do
+  { cat "$LEAK_CLEAN"; printf 'SOLEUR_P5_STAGED_READ key=CF_API_TOKEN_AUDIT text=%s\n' "$_m"; } > "$LEAK_PLANT"
+  r=1; leak_scan "$LEAK_PLANT" && ! leak_text_free "$LEAK_PLANT" && r=0
+  check "control: a hex-free line with ${_m} turns the text scan red" "$r"
+done
+leak_text_free "$LEAK_CLEAN"
+check "control: the clean log passes the text scan" $?
+r=1; perl -pe 's/^(\s*cf_get "[^"]*direction=desc)/$1&actor=x/' "${REPO_ROOT}/plugins/soleur/scripts/cloudflare-readonly.sh" > "$SB/wrapper-extra.sh"
+! cmp -s "$SB/wrapper-extra.sh" "${REPO_ROOT}/plugins/soleur/scripts/cloudflare-readonly.sh" && ! row_sr_url_pin "$SCRIPT_SRC" "$SB/wrapper-extra.sh" && [[ "$WHY" == *'actor='* ]] && r=0
+check "control: a parameter added to the wrapper's audit URL turns the URL pin red" "$r"
+r=1; perl -pe 's{^(\s*cf_get "[^"]*)/logs/audit}{$1/v2/logs/audit}' "${REPO_ROOT}/plugins/soleur/scripts/cloudflare-readonly.sh" > "$SB/wrapper-path.sh"
+! cmp -s "$SB/wrapper-path.sh" "${REPO_ROOT}/plugins/soleur/scripts/cloudflare-readonly.sh" && ! row_sr_url_pin "$SCRIPT_SRC" "$SB/wrapper-path.sh" && [[ "$WHY" == *'wrapper='*'/accounts/ID/v2/logs/audit?'* ]] && r=0
+check "control: a path segment added to the wrapper's audit URL turns the URL pin red" "$r"
 
 # score <row-fn> <src> <step> <why-ere> [<row-args>...] — rc 0 when the row went red as named (killed()).
 # PRISTINE=1 (the --mutants pre-pass, testdesign S16): score runs the row's pristine arm instead, on the UNMUTATED
@@ -1550,7 +1873,7 @@ PERL
   mkill "G2M4 (the key loop continues after a failed key)" row_g2_4_second_key_fails "$SB/g2m4.sh" no-later-write 'SOLEUR_P5_COPY_MISMATCH '
 fi
 if mutate G2M5 "$SB/g2m5.sh" <<'PERL'; then
-s{(  if \[\[ "\$mode" != delete \]\]; then\n)(.*?)(    copy_secret "\$TFC" "\$\{k\}_NEXT" "\$TFC" "\$k" \|\| return 1\n)}{$1$3$2}s
+s{(\n  if \[\[ "\$mode" != delete \]\]; then\n)(.*?)(    copy_secret "\$TFC" "\$\{k\}_NEXT" "\$TFC" "\$k" \|\| return 1\n)}{$1$3$2}s
 PERL
   mkill "G2M5 (the <KEY> write moved above the _PREV copy and check)" row_g2_5_order_in_window "$SB/g2m5.sh" prev-old 'SOLEUR_P5_PREV_NOT_PINNED '
 fi
@@ -1928,6 +2251,335 @@ PERL
   mkill "KUM (a failed <KEY> read on resume reported as KEY_UNEXPECTED)" row_g2_17_key_unreadable_on_resume "$SB/kum.sh" refuse 'SOLEUR_P5_KEY_UNEXPECTED'
 fi
 
+# The staged read (2026-11-28 plan, Guard 1). SRM1-SRM10 are its matrix rows 1-10; the rest pin the marker and verdict classes.
+SR_KILL() { mkill "$1" row_sr_refused "$SB/srm.sh" refuse "$3" "$2" ${4:+"$4"}; }   # <label> <flag> <why-ere> [<key>]
+PLANNED='SOLEUR_BOOTSTRAP_PLAN '
+if mutate SRM1 "$SB/srm.sh" <<'PERL'; then
+s{(none\) return 3 ;; \*\) return )1 ;;}{${1}0 ;;}
+PERL
+  SR_KILL "SRM1 (staged_read's refusal returns 0)" staged-1011 'SOLEUR_BOOTSTRAP_PLAN '
+fi
+if mutate SRM2 "$SB/srm.sh" <<'PERL'; then
+s{    # A delete resume's <KEY>.*?\n    fi\n(?=    # The plan names)}{}s;
+s{(    copy_secret "\$TFC" "\$\{k\}_NEXT" "\$TFC" "\$k" \|\| return 1\n)}{$1    staged_read "\$k" late || return 1\n}
+PERL
+  SR_KILL "SRM2 (the staged read moved into swap_one, after the <KEY> copy)" staged-1011 'SOLEUR_BOOTSTRAP_PLAN '
+fi
+if mutate SRM3 "$SB/srm.sh" <<'PERL'; then
+s{    if \[\[ "\$mode" != delete \]\]; then\n(      rc=0; staged_read)}{    if [[ "\$mode" != delete && "\$\{#SWAP_KEYS[\@]\}" -eq 0 ]]; then\n$1}
+PERL
+  mkill "SRM3 (only the first staged key is read)" row_sr_second_key "$SB/srm.sh" refuse 'SOLEUR_BOOTSTRAP_PLAN '
+fi
+if mutate SRM4 "$SB/srm.sh" <<'PERL'; then
+s{\.success == true and \(\.result \| type\) == "array"}{(.result | type) == "array"}
+PERL
+  SR_KILL "SRM4 (a 200 with success:false accepted)" staged-200-false 'SOLEUR_BOOTSTRAP_PLAN '
+fi
+if mutate SRM5 "$SB/srm.sh" <<'PERL'; then
+s{    (0:408\|0:429\|0:5)}{    0:429) verdict=pass ;;\n    $1}
+PERL
+  SR_KILL "SRM5 (429 treated as a pass)" staged-429 'SOLEUR_BOOTSTRAP_PLAN '
+  mkill "SRM5 (429 treated as a pass, GraphQL)" row_sr_refused "$SB/srm.sh" refuse 'SOLEUR_BOOTSTRAP_PLAN ' graphql-429
+fi
+if mutate SRM6 "$SB/srm.sh" <<'PERL'; then
+s{      rc=0; staged_read "\$k" "\$nid" \|\| rc=\$\?\n}{      rc=0\n}
+PERL
+  mkill "SRM6 (the staged read never called)" row_sr_pass "$SB/srm.sh" three-reads 'SOLEUR_BOOTSTRAP_PLAN '
+fi
+if mutate SRM7 "$SB/srm.sh" <<'PERL'; then
+s{local k="\$1" n="\$\{1\}_NEXT" verdict}{local k="\$1" n="\$1" verdict}
+PERL
+  SR_KILL "SRM7 (<KEY> read instead of <KEY>_NEXT)" staged-1011 'SOLEUR_BOOTSTRAP_PLAN '
+fi
+if mutate SRM8 "$SB/srm.sh" <<'PERL'; then
+s{    if \[\[ "\$mode" != delete \]\]; then\n(      rc=0; staged_read)}{    if true; then\n$1}
+PERL
+  mkill "SRM8 (a delete resume is read too)" row_sr_delete "$SB/srm.sh" no-read "staged key=${KA} verdict=pass"
+fi
+if mutate SRM9 "$SB/srm.sh" <<'PERL'; then
+s{if \[\[ "\$since" =~ \$STAMP_RE && "\$before" =~ \$STAMP_RE \]\]; then}{if true; then}
+PERL
+  mkill "SRM9 (the stamp check dropped)" row_sr_stamp "$SB/srm.sh" no-request '^request-sent ' quote
+fi
+if mutate SRM9b "$SB/srm.sh" <<'PERL'; then
+s{"\$since" =~ \$STAMP_RE && "\$before" =~ \$STAMP_RE}{"\$since" =~ \$STAMP_RE}
+PERL
+  mkill "SRM9b (only since is checked)" row_sr_stamp "$SB/srm.sh" no-request 'SOLEUR_BOOTSTRAP_PLAN ' before
+fi
+if mutate SRM9c "$SB/srm.sh" <<'PERL'; then
+s{"\$since" =~ \$STAMP_RE && "\$before" =~ \$STAMP_RE}{"\$before" =~ \$STAMP_RE}
+PERL
+  mkill "SRM9c (only before is checked)" row_sr_stamp "$SB/srm.sh" no-request 'SOLEUR_BOOTSTRAP_PLAN ' since
+fi
+if mutate SRM9e "$SB/srm.sh" <<'PERL'; then
+s{else verdict=none; fi}{fi}
+PERL
+  mkill "SRM9e (a malformed window refuses instead of no verdict)" row_sr_stamp "$SB/srm.sh" refuse "staged key=${KA} verdict=refuse http=000" since
+fi
+if mutate SRM10a "$SB/srm.sh" <<'PERL'; then
+s{(  printf 'SOLEUR_P5_STAGED_READ )}{  printf '%s\\n' "\$CA_BODY"\n$1}
+PERL
+  mkill "SRM10a (the response body echoed)" row_sr_leak "$SB/srm.sh" leak '^leak-text$'
+fi
+if mutate SRM10b "$SB/srm.sh" <<'PERL'; then
+s{"\$verdict" "\$CA_HTTP" "\$code" }{"\$verdict" "\$CA_HTTP" "\$code \$(jq -r '.errors[0].message' <<<"\$CA_BODY" 2>/dev/null)" }
+PERL
+  mkill "SRM10b (the vendor message appended to the marker)" row_sr_leak "$SB/srm.sh" leak '^leak-text$'
+fi
+if mutate SRM10c "$SB/srm.sh" <<'PERL'; then
+s{(  printf 'SOLEUR_P5_STAGED_READ )}{  [[ "\$CA_HTTP" != 403 ]] || jq -r '.errors[0].message' <<<"\$CA_BODY" 2>/dev/null\n$1}
+PERL
+  mkill "SRM10c (the vendor message printed on a 403)" row_sr_leak "$SB/srm.sh" leak '^leak-text$'
+fi
+if mutate SRM10d "$SB/srm.sh" <<'PERL'; then
+s{(  printf 'SOLEUR_P5_STAGED_READ )}{  jq -r '.messages[0].id' <<<"\$CA_BODY" 2>/dev/null\n$1}
+PERL
+  mkill "SRM10d (a full id of the answer printed)" row_sr_leak "$SB/srm.sh" leak '^leak-hex$'
+fi
+if mutate SRM11 "$SB/srm.sh" <<'PERL'; then
+s{\.success == true and \(\.result \| type\) == "array"}{.success == true}
+PERL
+  SR_KILL "SRM11 (a result that is not an array accepted)" staged-200-null 'SOLEUR_BOOTSTRAP_PLAN '
+fi
+if mutate SRM12 "$SB/srm.sh" <<'PERL'; then
+s{0:429\|0:5\?\?\|}{0:429|}
+PERL
+  SR_KILL "SRM12 (a 5xx read as a refusal)" staged-503 'verdict=refuse http=503'
+fi
+if mutate SRM13 "$SB/srm.sh" <<'PERL'; then
+s{\|1:\*\|1\?\?:\*\)}{|1:*)}
+PERL
+  SR_KILL "SRM13 (a transport failure read as a refusal)" staged-down 'verdict=refuse http=000'
+fi
+if mutate SRM13b "$SB/srm.sh" <<'PERL'; then
+s{\|1:\*\|1\?\?:\*\)}{|1??:*)}
+PERL
+  SR_KILL "SRM13b (an unreadable value read as a refusal)" unreadable 'verdict=refuse http=000'
+fi
+if mutate SRM14 "$SB/srm.sh" <<'PERL'; then
+s{\[\[ "\$errs" != 0 \|\| "\$\(gql_verdict\)" != "match 0" \]\]}{[[ "\$(gql_verdict)" != match* ]]}
+PERL
+  SR_KILL "SRM14 (a GraphQL error ignored when the zone matches)" graphql-errors 'SOLEUR_BOOTSTRAP_PLAN '
+fi
+if mutate SRM15 "$SB/srm.sh" <<'PERL'; then
+s{elif \(\.errors \| type\) == "array" then \(\.errors \| length\) else "none" end}{else (.errors | length) end}
+PERL
+  SR_KILL "SRM15 (GraphQL errors of any type counted)" graphql-errors-object 'SOLEUR_BOOTSTRAP_PLAN '
+fi
+if mutate SRM16 "$SB/srm.sh" <<'PERL'; then
+s{\[\[ "\$errs" != 0 \|\| "\$\(gql_verdict\)" != "match 0" \]\]}{[[ "\$errs" != 0 ]]}
+PERL
+  SR_KILL "SRM16 (the GraphQL zone tag not checked)" graphql-nozone 'SOLEUR_BOOTSTRAP_PLAN '
+fi
+if mutate SRM17 "$SB/srm.sh" <<'PERL'; then
+s{if \(\.errors\[0\]\.code \| type\) == "number" then \.errors\[0\]\.code else "none" end}{.errors[0].code}
+PERL
+  SR_KILL "SRM17 (a string error code printed)" staged-code-string "staged key=${KP} verdict=refuse http=400 code=1011 "
+fi
+if mutate SRM18 "$SB/srm.sh" <<'PERL'; then
+s{  \[\[ "\$code" =~ [^\n]* \|\| code=none\n}{}
+PERL
+  SR_KILL "SRM18 (the error code length not capped)" staged-code-long "staged key=${KP} verdict=refuse http=400 code=1234567 "
+fi
+if mutate SRM19 "$SB/srm.sh" <<'PERL'; then
+s{verdict=refuse ok=no}{verdict=pass ok=no}
+PERL
+  mkill "SRM19 (a key with no consumer read passes)" row_sr_unknown_key "$SB/srm.sh" refuse 'SOLEUR_BOOTSTRAP_PLAN '
+fi
+if mutate SRM20 "$SB/srm.sh" <<'PERL'; then
+s{new_id=\$\{nid\} owner=\$\{nown\}"}{new_id=\$\{nid\} owner=\$\{nown\} at=\$(date -u +%s)"}
+PERL
+  mkill "SRM20 (a timestamp enters the plan)" row_sr_digest "$SB/srm.sh" equal 'SOLEUR_BOOTSTRAP_PLAN '
+fi
+if mutate SRM21 "$SB/srm.sh" <<'PERL'; then
+s{    if \[\[ "\$mode" != delete \]\]; then\n(      rc=0; staged_read)}{    if [[ "\$mode" != delete && "\$APPLY" -ne 1 ]]; then\n$1}
+PERL
+  mkill "SRM21 (the staged read skipped at apply)" row_sr_between "$SB/srm.sh" refuse 'SOLEUR_P5_SWAPPED '
+fi
+if mutate SRM22 "$SB/srm.sh" <<'PERL'; then
+s{    if \[\[ "\$mode" != delete \]\]; then\n(      rc=0; staged_read)}{    if [[ "\$mode" == prev+swap ]]; then\n$1}
+PERL
+  mkill "SRM22 (an interrupted swap is not read)" row_sr_interrupted "$SB/srm.sh" read 'SOLEUR_BOOTSTRAP_PLAN '
+fi
+if mutate SRM23 "$SB/srm.sh" <<'PERL'; then
+s{&direction=desc"}{&direction=asc"}
+PERL
+  mkill "SRM23 (a staged URL drifts from the wrapper's)" row_sr_url_pin "$SB/srm.sh" pin 'staged=.*direction=asc'
+fi
+if mutate SRM24 "$SB/srm.sh" <<'PERL'; then
+s{(none\) return 3 ;; \*\) return )1 ;;}{none) return 3 ;; *) [[ "\$code" != 1011 ]] || return 1 ;;}
+PERL
+  SR_KILL "SRM24 (only code 1011 refuses)" staged-403 'SOLEUR_BOOTSTRAP_PLAN '
+fi
+if mutate SRM25 "$SB/srm.sh" <<'PERL'; then
+s{0:408\|0:429}{0:429}
+PERL
+  SR_KILL "SRM25 (408 not listed as no verdict)" staged-408 'verdict=refuse http=408'
+fi
+if mutate SRM26 "$SB/srm.sh" <<'PERL'; then
+s{    0:4\?\?\) jq [^\n]*\n}{}
+PERL
+  SR_KILL "SRM26 (the JSON test of a 4xx dropped)" staged-403-html 'verdict=refuse http=403'
+  SR_KILL "SRM26 (the JSON test of a 4xx dropped)" staged-404-empty 'verdict=refuse http=404'
+fi
+if mutate SRM27 "$SB/srm.sh" <<'PERL'; then
+s{jq -e 'type == "object"'}{jq -e 'true'}
+PERL
+  SR_KILL "SRM27 (any JSON 4xx body accepted as an answer)" staged-403-array 'verdict=refuse http=403'
+fi
+if mutate SRM28 "$SB/srm.sh" <<'PERL'; then
+s{0:4\?\?\) jq [^\n]*\n}{0:4??) verdict=none ;;\n}
+PERL
+  SR_KILL "SRM28 (every 4xx is no verdict)" staged-403 'verdict=none http=403'
+  SR_KILL "SRM28 (every 4xx is no verdict)" staged-1011 'verdict=none http=400'
+fi
+if mutate SRM29 "$SB/srm.sh" <<'PERL'; then
+s{0:408\|0:429}{0:3??|0:408|0:429}
+PERL
+  SR_KILL "SRM29 (a redirect is no verdict)" staged-302 'verdict=none http=302'
+fi
+if mutate SRM30 "$SB/srm.sh" <<'PERL'; then
+s{2>/dev/null\)" \|\| ok=no}{2>/dev/null)" || ok=true}
+PERL
+  SR_KILL "SRM30 (a 200 that is not JSON accepted)" staged-200-html "$PLANNED"
+fi
+if mutate SRM31 "$SB/srm.sh" <<'PERL'; then
+s{\[\[ "\$ok" != true \]\] \|\| verdict=pass}{[[ "\$ok" == false || "\$ok" == no ]] || verdict=pass}
+PERL
+  SR_KILL "SRM31 (an empty 200 accepted)" staged-200-empty "$PLANNED"
+fi
+if mutate SRM32 "$SB/srm.sh" <<'PERL'; then
+s{\(\.result \| type\) == "array"}{(.result | type) == "array" and (.result | length) > 0}
+PERL
+  mkill "SRM32 (an empty result array refused)" row_sr_empty_array "$SB/srm.sh" pass "staged key=${KA} verdict=refuse http=200"
+fi
+if mutate SRM33 "$SB/srm.sh" <<'PERL'; then
+s{\|1\?\?:\*\)}{|[12]??:*)}
+PERL
+  SR_KILL "SRM33 (an unlisted rc is no verdict)" staged-killed 'verdict=none http=000'
+fi
+if mutate SRM34 "$SB/srm.sh" <<'PERL'; then
+s{\|1:\*\|}{|[12]:*|}
+PERL
+  SR_KILL "SRM34 (a malformed value is no verdict)" malformed 'verdict=none http=000'
+fi
+if mutate SRM35 "$SB/srm.sh" <<'PERL'; then
+s{    0:200\) }{    0:200|0:400|0:403) }
+PERL
+  SR_KILL "SRM35 (a 400 or 403 judged by its body)" staged-400-true "$PLANNED"
+  SR_KILL "SRM35 (a 400 or 403 judged by its body)" staged-403-true "$PLANNED"
+fi
+if mutate SRM36 "$SB/srm.sh" <<'PERL'; then
+s{\.errors\[0\]\.code}{.errors[-1].code}g
+PERL
+  SR_KILL "SRM36 (the last error code printed)" staged-two-codes 'code=10000 '
+fi
+if mutate SRM37 "$SB/srm.sh" <<'PERL'; then
+s{\. - 604800}{. + 604800}
+PERL
+  mkill "SRM37 (the audit window starts in the future)" row_sr_pass "$SB/srm.sh" window 'audit-window span=-604800 end=now'
+fi
+if mutate SRM38 "$SB/srm.sh" <<'PERL'; then
+s{since="\$\{win%% \*\}"; before="\$\{win#\* \}"}{before="\${win%% *}"; since="\${win#* }"}
+PERL
+  mkill "SRM38 (since and before swapped)" row_sr_pass "$SB/srm.sh" window 'audit-window span=-604800 end=off'
+fi
+if mutate SRM39 "$SB/srm.sh" <<'PERL'; then
+s{'now \| floor}{'now - 864000 | floor}
+PERL
+  mkill "SRM39 (the audit window ends in the past)" row_sr_pass "$SB/srm.sh" window 'audit-window span=604800 end=off'
+fi
+if mutate SRM40 "$SB/srm.sh" <<'PERL'; then
+s{    (0:408\|0:429)}{    0:5??) if [[ -n "\$errs" ]]; then verdict=pass; else verdict=none; fi ;;\n    $1}
+PERL
+  SR_KILL "SRM40 (a GraphQL 5xx passes)" graphql-503 "$PLANNED"
+fi
+if mutate SRM41 "$SB/srm.sh" <<'PERL'; then
+s{    (0:408\|0:429)}{    0:429) if [[ "\$k" == CF_API_TOKEN_AUDIT ]]; then verdict=pass; else verdict=none; fi ;;\n    $1}
+PERL
+  SR_KILL "SRM41 (an AUDIT 429 passes)" staged-429 "$PLANNED" "$KA"
+fi
+if mutate SRM42 "$SB/srm.sh" <<'PERL'; then
+s{    (0:408\|0:429)}{    1??:*) if [[ -n "\$errs" ]]; then verdict=pass; else verdict=none; fi ;;\n    $1}
+PERL
+  SR_KILL "SRM42 (a GraphQL transport failure passes)" graphql-down "$PLANNED"
+fi
+if mutate SRM43 "$SB/srm.sh" <<'PERL'; then
+s{    (0:408\|0:429)}{    0:403) if [[ -n "\$errs" ]]; then verdict=pass; else verdict=refuse; fi ;;\n    $1}
+PERL
+  SR_KILL "SRM43 (a GraphQL 403 passes)" graphql-403 "$PLANNED"
+fi
+if mutate SRM44 "$SB/srm.sh" <<'PERL'; then
+s{("match 0" \]\] \|\| ok=true)}{$1; ! jq -e '.data == null' >/dev/null 2>&1 <<<"\$CA_BODY" || ok=true}
+PERL
+  SR_KILL "SRM44 (a GraphQL answer with null data accepted)" graphql-null-data "$PLANNED"
+fi
+if mutate SRM45 "$SB/srm.sh" <<'PERL'; then
+s{  \[\[ "\$code" =~ [^\n]* \|\| code=none\n}{  code=none\n}
+PERL
+  SR_KILL "SRM45 (the marker never names the code)" staged-1011 'verdict=refuse http=400 code=none '
+fi
+if mutate SRM46 "$SB/srm.sh" <<'PERL'; then
+s{(        \*\) )swap_refuse ("The consumer read of)}{${1}continue; : $2}
+PERL
+  mkill "SRM46 (a refused key is skipped, so another key's delete goes on)" row_sr_delete_blocked "$SB/srm.sh" refuse "$PLANNED"
+fi
+if mutate SRM47 "$SB/srm.sh" <<'PERL'; then
+s{&limit=1&}{&limit=1&actor=x&}
+PERL
+  mkill "SRM47 (a parameter added to the staged audit URL)" row_sr_url_pin "$SB/srm.sh" pin 'staged=.*actor='
+fi
+if mutate SRM48 "$SB/srm.sh" <<'PERL'; then
+s{    0:200\) }{    *:200) }
+PERL
+  SR_KILL "SRM48 (a 200 whose transfer failed is judged by its body)" staged-partial "$PLANNED"
+fi
+if mutate SRM49 "$SB/srm.sh" <<'PERL'; then
+s{0:5\?\?\|}{0:503|}
+PERL
+  SR_KILL "SRM49 (only 503 of the 5xx is no verdict)" staged-522 'verdict=refuse http=522'
+fi
+if mutate SRM50 "$SB/srm.sh" <<'PERL'; then
+s{\|1\?\?:\*\)}{|107:*)}
+PERL
+  SR_KILL "SRM50 (only curl exit 7 is a transport failure)" staged-timeout 'verdict=refuse http=000'
+fi
+if mutate SRM51 "$SB/srm.sh" <<'PERL'; then
+s{0:4\?\?\) jq}{0:403|0:404) jq}
+PERL
+  SR_KILL "SRM51 (the JSON test covers 403 and 404 only)" staged-400-html 'verdict=refuse http=400'
+fi
+if mutate SRM52 "$SB/srm.sh" <<'PERL'; then
+s{(?<=0:4\?\?\) )jq}{[[ -n "\$errs" ]] || jq}
+PERL
+  SR_KILL "SRM52 (the JSON test skipped for GraphQL)" graphql-403-html 'verdict=refuse http=403'
+fi
+if mutate SRM53 "$SB/srm.sh" <<'PERL'; then
+s{0:408\|0:429}{0:401|0:408|0:429}
+PERL
+  SR_KILL "SRM53 (a JSON 401 is no verdict)" staged-401 'verdict=none http=401'
+fi
+if mutate SRM54 "$SB/srm.sh" <<'PERL'; then
+s{/zones/(\$\{NEW_ZONE\}/pagerules)}{/accounts/$1}
+PERL
+  mkill "SRM54 (the staged page-rules path changes scope)" row_sr_url_pin "$SB/srm.sh" pin 'staged=/accounts/ID/pagerules'
+fi
+if mutate W1M1 "$SB/srm.sh" <<'PERL'; then
+s{(    copy_secret "\$TFC" "\$\{k\}_NEXT" "\$TFC" "\$k" \|\| return 1\n)}{$1    copy_secret "\$TFC" "\$k" dev "\$k" || return 1\n}
+PERL
+  mkill "W1M1 (a fourth writer)" row_w1_writers "$SB/srm.sh" count '^writers calls=4 tfc=4 sets=1$'
+fi
+if mutate W1M2 "$SB/srm.sh" <<'PERL'; then
+s{(    copy_secret "\$TFC" "\$\{k\}_NEXT" "\$TFC" "\$k" \|\| return 1\n)}{$1    copy_secret "\${TFC}" "\$k" dev "\$k" || return 1\n}
+PERL
+  mkill "W1M2 (a fourth writer, spelled differently)" row_w1_writers "$SB/srm.sh" count '^writers calls=4 tfc=3 sets=1$'
+fi
+if mutate W1M3 "$SB/srm.sh" <<'PERL'; then
+s{(    copy_secret "\$TFC" "\$\{k\}_NEXT" "\$TFC" "\$k" \|\| return 1\n)}{$1    doppler secrets set "\$k" -p "\$PROJ" -c dev --silent </dev/null >/dev/null 2>&1 || return 1\n}
+PERL
+  mkill "W1M3 (a fourth writer that bypasses copy_secret)" row_w1_writers "$SB/srm.sh" count '^writers calls=3 tfc=3 sets=2$'
+fi
+
 echo "== harness rows (the instrument must be able to go red) =="
 hred() { # <label> <step> <why-ere> <flag> <row-fn> [<row-args>...] — the row on the REAL script under a broken stub
   local label="$1" step="$2" why="$3" fl="$4" fn="$5" r; shift 5
@@ -1945,6 +2597,7 @@ else
   check "H2 (the stub corrupts the <KEY> write, not _PREV) turns g2_3_prev_copy_mismatch RED at step no-key-write" $?
 fi
 hred "H3 (every holder get returns the _PREV value)" only-first 'SOLEUR_P5_COPIED ' get-as-prev row_g3_2_second_already_new
+hred "H4 (the curl stub ignores every staged-* flag)" refuse 'SOLEUR_BOOTSTRAP_PLAN ' staged-flags-ignored row_sr_refused staged-1011
 }   # scored_section
 
 if [[ "$MODE" == mutants ]]; then
@@ -1960,7 +2613,7 @@ scored_section
 # --- anti-vacuity floor (reported directly, never through fail()) -----------------
 # The subtrahend is the instrument self-test's one counted pass; the bound is exact for each mode.
 TOTAL=$((PASS + FAIL)); SELFTEST_PASSES=1
-case "$MODE" in full) MIN_ASSERTIONS=362 ;; *) MIN_ASSERTIONS=228 ;; esac
+case "$MODE" in full) MIN_ASSERTIONS=556 ;; *) MIN_ASSERTIONS=368 ;; esac
 if [[ $((TOTAL - SELFTEST_PASSES)) -lt "$MIN_ASSERTIONS" ]]; then
   printf '  [FAIL] anti-vacuity floor: only %s assertions ran in %s mode, floor is %s\n' "$((TOTAL - SELFTEST_PASSES))" "$MODE" "$MIN_ASSERTIONS" >&2
   printf 'Total: %s assertions, %s failed\n' "$TOTAL" "$((FAIL + 1))"

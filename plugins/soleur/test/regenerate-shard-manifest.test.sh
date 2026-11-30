@@ -1091,7 +1091,8 @@ fi
 [[ -n "$Z3_LABEL" ]] || { echo "FATAL: committed durations has no row to fixture" >&2; exit 2; }
 Z3_MS="$(awk -F'\t' -v l="$Z3_LABEL" '$1==l {print $2; exit}' "$REPO_ROOT/scripts/suite-durations.tsv")"
 [[ -n "$Z3_MS" ]] || { echo "FATAL: committed ms for $Z3_LABEL not found" >&2; exit 2; }
-Z3_FLOORS="$(awk -F'\t' '$3=="floor"' "$REPO_ROOT/scripts/suite-durations.tsv" | wc -l)"
+# FLOOR_UNMEASURED counts floor AND estimate rows (the generator's --drift-report contract).
+Z3_FLOORS="$(awk -F'\t' '$3=="floor"||$3=="estimate"' "$REPO_ROOT/scripts/suite-durations.tsv" | wc -l)"
 case "$Z3_KIND" in
   floor)    Z3_TIME=700000 ;;
   measured) Z3_TIME="$Z3_MS" ;;

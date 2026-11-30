@@ -2,7 +2,7 @@
 # group=light
 # generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
 # default-weight-ms=1539
-# generated-at=2026-11-28T17:25:07Z
+# generated-at=2026-11-29T00:54:23Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=d8179c4f4c389f9b127336b4cfec95e3c6ae7c68bd15595190cb508650edfd52
 .claude/hooks/agent-token-tee.test.sh	6648	measured
@@ -167,8 +167,6 @@ plugins/soleur/skills/review/test/emit-review-trailer.test.sh	2819	measured
 plugins/soleur/skills/review/test/ensure-semgrep.test.sh	148	measured
 plugins/soleur/skills/review/test/fix-round-seats.test.sh	396	measured
 plugins/soleur/skills/review/test/review-scan-gate.test.sh	874	measured
-plugins/soleur/skills/session-retrospective-compound/test/proposal-queue.test.sh	1539	floor
-plugins/soleur/skills/session-retrospective-compound/test/retrospective-redact.test.sh	1539	floor
 plugins/soleur/skills/skill-security-scan/test/argv-ceiling.test.sh	456	measured
 plugins/soleur/skills/skill-security-scan/test/meta-dir-reap.test.sh	3059	measured
 plugins/soleur/skills/skill-security-scan/test/parse-override.test.sh	1775	measured
@@ -404,6 +402,7 @@ scripts/check-web-host-escrow-config	182668	measured
 scripts/ci-demand-census	19764	measured
 scripts/ci-deploy-sentry-post-fail-6475	129	measured
 scripts/ci-draft-light	111420	measured
+scripts/ci-kb-archive-gate	1539	floor
 scripts/ci-leg-balance-9232	4479	measured
 scripts/ci-oracle-lane	28977	measured
 scripts/ci-oracle-review	806	measured
@@ -582,6 +581,7 @@ scripts/lint-workflow-local-action-checkout-live	4273	measured
 scripts/lint-workflow-run-body-syntax	4560	measured
 scripts/lint-workflow-step-env-refs	3858	measured
 scripts/lint-workflow-step-env-refs-live	2975	measured
+scripts/machinery-drain-actor-gate-13122	1539	floor
 scripts/marketplace-drift-check	1672	measured
 scripts/marketplace-manifest-validate	825	measured
 scripts/md-to-mrkdwn	142	measured
@@ -685,6 +685,8 @@ tests/scripts/audit-bot-codeql-coverage	816	measured
 tests/scripts/audit-ruleset-bypass	4049	measured
 tests/scripts/bastion-boot-verify	1530	measured
 tests/scripts/bastion-host-birth-gate	5196	measured
+tests/scripts/bastion-host-replace-gate	27000	estimate
+tests/scripts/bastion-host-replace-workflow	234924	estimate
 tests/scripts/betterstack-absence-classifier	54	measured
 tests/scripts/betterstack-ingest-probe	89	measured
 tests/scripts/betterstack-query-archive	135	measured

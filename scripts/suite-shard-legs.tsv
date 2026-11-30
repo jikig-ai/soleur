@@ -3,7 +3,7 @@
 # generated-from-run=incremental
 # generated-from-runs=incremental
 # default-weight-ms=1539
-# generated-at=2026-11-28T17:25:07Z
+# generated-at=2026-11-29T09:19:19Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
 # runner: scripts/test-all.sh `_shard_selects` (untabled labels hash-fallback)
@@ -169,8 +169,6 @@ plugins/soleur/skills/review/test/emit-review-trailer.test.sh	11
 plugins/soleur/skills/review/test/ensure-semgrep.test.sh	11
 plugins/soleur/skills/review/test/fix-round-seats.test.sh	12
 plugins/soleur/skills/review/test/review-scan-gate.test.sh	2
-plugins/soleur/skills/session-retrospective-compound/test/proposal-queue.test.sh	9
-plugins/soleur/skills/session-retrospective-compound/test/retrospective-redact.test.sh	12
 plugins/soleur/skills/skill-security-scan/test/argv-ceiling.test.sh	10
 plugins/soleur/skills/skill-security-scan/test/meta-dir-reap.test.sh	2
 plugins/soleur/skills/skill-security-scan/test/parse-override.test.sh	6
@@ -406,6 +404,7 @@ scripts/check-web-host-escrow-config	5
 scripts/ci-demand-census	9
 scripts/ci-deploy-sentry-post-fail-6475	6
 scripts/ci-draft-light	6
+scripts/ci-kb-archive-gate	12
 scripts/ci-leg-balance-9232	8
 scripts/ci-oracle-lane	4
 scripts/ci-oracle-review	5
@@ -584,6 +583,7 @@ scripts/lint-workflow-local-action-checkout-live	7
 scripts/lint-workflow-run-body-syntax	7
 scripts/lint-workflow-step-env-refs	7
 scripts/lint-workflow-step-env-refs-live	6
+scripts/machinery-drain-actor-gate-13122	9
 scripts/marketplace-drift-check	12
 scripts/marketplace-manifest-validate	6
 scripts/md-to-mrkdwn	3
@@ -687,6 +687,8 @@ tests/scripts/audit-bot-codeql-coverage	8
 tests/scripts/audit-ruleset-bypass	10
 tests/scripts/bastion-boot-verify	3
 tests/scripts/bastion-host-birth-gate	7
+tests/scripts/bastion-host-replace-gate	9
+tests/scripts/bastion-host-replace-workflow	11
 tests/scripts/betterstack-absence-classifier	8
 tests/scripts/betterstack-ingest-probe	12
 tests/scripts/betterstack-query-archive	2
