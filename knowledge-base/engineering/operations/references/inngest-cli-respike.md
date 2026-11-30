@@ -9,7 +9,8 @@ endpoint, and a container network with no route out.
 The committed copy uses Postgres trust auth; the recorded runs used a throwaway password in the same places.
 
 1. `get.sh` downloads both tags' tarballs and checks them against the recorded shas.
-2. `npm install --ignore-scripts` installs the SDK versions in `package.json`.
+2. `npm install --ignore-scripts --no-save inngest@4.26.0 pg@8.16.3 ioredis@5.8.0`, in a scratch copy of that directory.
+   No manifest is committed: the repository's sweeps read one as a shipped client.
 3. `up.sh` starts two Postgres 16, one Redis 7 and a Node 22 box named `rspk12787-box`.
 4. Each row runs as `docker exec rspk12787-box node /work/<file>.mjs <args>`; results append to `out/results.jsonl`.
 5. `h8.py <pg|sqlite> <version> <repo> <out>` runs the retention script on the store `rows3.mjs` just wrote.
