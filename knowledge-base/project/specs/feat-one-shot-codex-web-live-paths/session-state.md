@@ -5552,3 +5552,35 @@
   draft with auto-merge off at `2cb8c6d98325`. Its first page of discussion
   and reviews yielded no matching hosted, mailbox or contracting-subject
   qualification records. No shared ledger, hosted target or mailbox was used.
+
+### Recovery continuation — 2026-11-30, browser acknowledgment correlation
+
+- With test-only qualification, an already acknowledged draft could send
+  after a replacement notice arrived on the same conversation and generation.
+  The browser now revokes that permission when the notice changes and
+  requires a reply tied to the current socket and acknowledgment request.
+  The randomly generated request ID travels on the existing acknowledgment
+  frames and has no persistence or provider use. The server confirmation
+  does not carry the nonce. The schema still accepts legacy frames, while
+  the current browser requires correlation to unlock resend.
+- A separate test reproduced expiry on the original mount without
+  invalidating a pending acknowledgment. The client now tracks the draft
+  when it is first held as well as after restoration. Pruning clears the
+  pending acknowledgment and the obsolete nonce from the notice. The
+  visible draft remains marked expired and no chat frame goes out.
+- Four neighboring tests initially stopped at the unconditional production
+  hold. Only their downstream cases now use test-local qualification and
+  supply the actual workspace and repository evidence read by the handler.
+  The held case continues to exercise the real predicate. All 120 tests in
+  the five focused suites passed. Targeted ESLint found zero errors and
+  nine warnings on unchanged lines. Strict TypeScript checked the changed
+  WebSocket paths and their import graph successfully. The full-project
+  compiler was killed again with exit 137 on pinned Node 22.23.4, a 4 GiB
+  heap and a fresh copy of the earlier incremental cache.
+- The scoped privacy check found no persisted fields, role changes, new
+  recipients, or logging of the correlation ID. Both production qualification
+  predicates remain unconditional. The renewal action, provider qualification
+  and durable resend acceptance/status protocol remain held.
+- GitHub main moved to `6a976033d274` and still ends at ordinal 189.
+  PR #9051 remains draft at `2cb8c6d98325` with auto-merge off. No
+  migration, hosted service or shared ledger was accessed for this change.

@@ -3481,6 +3481,7 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
           type: "codex_history_transfer_acknowledged",
           conversationId: msg.conversationId,
           authModeGeneration: msg.authModeGeneration,
+          acknowledgmentRequestId: msg.acknowledgmentRequestId,
         });
       } catch (error) {
         reportSilentFallback(error, {

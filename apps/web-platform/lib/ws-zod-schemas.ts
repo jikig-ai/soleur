@@ -231,6 +231,7 @@ const codexHistoryTransferAcknowledgeSchema = z.strictObject({
   conversationId: conversationIdSchema,
   authModeGeneration: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   noticeNonce: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  acknowledgmentRequestId: z.uuid().optional(),
 });
 // feat-stream-since-disconnect (#5273) — client→server transient-reconnect
 // reattach control frame. `ackSeq` is the highest `seq` the client already
@@ -426,6 +427,7 @@ const codexHistoryTransferAcknowledgedSchema = z.strictObject({
   type: z.literal("codex_history_transfer_acknowledged"),
   conversationId: conversationIdSchema,
   authModeGeneration: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  acknowledgmentRequestId: z.uuid().optional(),
 });
 // #4672 — durable approval request card and status (server→client). Not a buffered family: no `seq`.
 const approvalCardViewSchema = z.strictObject({

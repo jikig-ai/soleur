@@ -786,6 +786,15 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
     acknowledged: boolean;
     unresolved?: boolean;
   }>());
+  const activeCodexNoticeRef = useRef<{
+    conversationId: string;
+    authModeGeneration: number;
+    noticeNonce: string;
+  } | null>(null);
+  const pendingCodexAcknowledgmentRef = useRef<{
+    socket: WebSocket;
+    requestId: string;
+  } | null>(null);
   // Keep tracking visible held messages even if the active conversation changes.
   const retainedCodexHeldRef = useRef(new Map<string, string>());
   const issuedClientTurnIdsRef = useRef(new Set<string>());
@@ -797,6 +806,8 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
   useEffect(() => codexHeldTurnCache.subscribe(() => {
     dispatch({ type: "remove_held_messages", clientTurnIds: [...pendingCodexHistoryTurnsRef.current.keys(), ...retainedCodexHeldRef.current.keys()] });
     pendingCodexHistoryTurnsRef.current.clear();
+    activeCodexNoticeRef.current = null;
+    pendingCodexAcknowledgmentRef.current = null;
     retainedCodexHeldRef.current.clear();
     issuedClientTurnIdsRef.current.clear();
     codexDraftScopeRef.current = null;
@@ -811,6 +822,11 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
     if (held && held.conversationId === event.conversationId) {
       held.acknowledged = false;
       held.unresolved = true;
+      const notice = activeCodexNoticeRef.current;
+      if (notice?.conversationId === event.conversationId && notice.authModeGeneration === held.authModeGeneration) {
+        activeCodexNoticeRef.current = null;
+        pendingCodexAcknowledgmentRef.current = null;
+      }
     }
     dispatch({ type: "codex_recovery_expired", clientTurnId: event.clientTurnId });
     const generation = held?.conversationId === event.conversationId ? held.authModeGeneration : undefined;
@@ -885,6 +901,10 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
       const awaitingNotice = restored.filter((turn) => turn.message.delivery !== "unresolved");
       if (awaitingNotice.length > 0) {
         const latest = awaitingNotice.reduce((current, turn) => turn.authModeGeneration > current.authModeGeneration ? turn : current);
+        activeCodexNoticeRef.current = {
+          conversationId: targetConversationId, authModeGeneration: latest.authModeGeneration, noticeNonce: latest.noticeNonce,
+        };
+        pendingCodexAcknowledgmentRef.current = null;
         setLastError(historyTransferNotice(targetConversationId, latest.authModeGeneration, latest.authMode, false, latest.noticeNonce));
       }
     }
@@ -1043,6 +1063,8 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
    *  Mirrors the key_invalid teardown pattern. */
   const teardown = useCallback(() => {
     mountedRef.current = false;
+    activeCodexNoticeRef.current = null;
+    pendingCodexAcknowledgmentRef.current = null;
     // The pending rebind reply (if any) died with the socket. The captured id is
     // KEPT: the key_invalid branch captures it before calling teardown().
     // Defensive: the key_invalid branch also disarms, and onclose is gated off
@@ -1115,6 +1137,7 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
     const { url, token } = await getWsUrlAndToken();
     const ws = new WebSocket(url);
     wsRef.current = ws;
+    pendingCodexAcknowledgmentRef.current = null;
 
     ws.onopen = () => {
       if (!mountedRef.current) return;
@@ -1421,13 +1444,14 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
 
         case "codex_history_transfer_required": {
           if (!codexResendQualified()) break;
-          if (msg.conversationId !== realConversationIdRef.current) break;
+          if (ws !== wsRef.current || msg.conversationId !== realConversationIdRef.current) break;
           let draftRetentionFailed = false;
           if (msg.clientTurnId) {
             const existing = pendingCodexHistoryTurnsRef.current.get(msg.clientTurnId);
             const cached = codexHeldTurnCache.get(codexDraftScopeRef.current, msg.conversationId)
               .find((turn) => turn.clientTurnId === msg.clientTurnId);
             if (existing?.unresolved || cached?.message.delivery === "unresolved") break;
+            retainedCodexHeldRef.current.set(msg.clientTurnId, msg.conversationId);
             pendingCodexHistoryTurnsRef.current.set(msg.clientTurnId, {
               conversationId: msg.conversationId,
               authModeGeneration: msg.authModeGeneration,
@@ -1444,6 +1468,18 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
               reportSilentFallback(new Error("Held Codex draft cache capacity exceeded"), {
                 feature: "codex-history-transfer", op: "draft-cache-capacity",
               });
+            }
+          }
+          const notice = activeCodexNoticeRef.current;
+          if (notice?.conversationId !== msg.conversationId
+            || notice.authModeGeneration !== msg.authModeGeneration || notice.noticeNonce !== msg.noticeNonce) {
+            activeCodexNoticeRef.current = { conversationId: msg.conversationId,
+              authModeGeneration: msg.authModeGeneration, noticeNonce: msg.noticeNonce };
+            pendingCodexAcknowledgmentRef.current = null;
+            for (const [clientTurnId, heldTurn] of pendingCodexHistoryTurnsRef.current) {
+              if (heldTurn.conversationId !== msg.conversationId || !heldTurn.acknowledged) continue;
+              heldTurn.acknowledged = false;
+              dispatch({ type: "set_message_delivery", clientTurnId, delivery: "unsent" });
             }
           }
           codexHeldTurnCache.setNoticeNonce(
@@ -1463,7 +1499,12 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
 
         case "codex_history_transfer_acknowledged": {
           if (!codexResendQualified()) break;
-          if (msg.conversationId !== realConversationIdRef.current) break;
+          const notice = activeCodexNoticeRef.current;
+          const pending = pendingCodexAcknowledgmentRef.current;
+          if (!notice || !pending || ws !== wsRef.current || ws !== pending.socket
+            || msg.conversationId !== realConversationIdRef.current || msg.conversationId !== notice.conversationId
+            || msg.authModeGeneration !== notice.authModeGeneration || msg.acknowledgmentRequestId !== pending.requestId) break;
+          pendingCodexAcknowledgmentRef.current = null;
           for (const [clientTurnId, heldTurn] of pendingCodexHistoryTurnsRef.current) {
             if (heldTurn.conversationId === msg.conversationId
               && heldTurn.authModeGeneration === msg.authModeGeneration && !heldTurn.unresolved) {
@@ -1474,6 +1515,7 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
           setLastError((current) => current?.code === "codex_history_transfer_required"
             && current.conversationId === msg.conversationId
             && current.authModeGeneration === msg.authModeGeneration
+            && current.noticeNonce === notice.noticeNonce
             ? null
             : current);
           break;
@@ -1766,6 +1808,10 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
         case "session_started": {
           explicitCodexResumeRef.current = null;
           if (msg.conversationId) {
+            if (activeCodexNoticeRef.current?.conversationId !== msg.conversationId) {
+              activeCodexNoticeRef.current = null;
+              pendingCodexAcknowledgmentRef.current = null;
+            }
             for (const [clientTurnId, heldTurn] of pendingCodexHistoryTurnsRef.current) {
               if (heldTurn.conversationId !== msg.conversationId) {
                 dispatch({ type: "set_message_delivery", clientTurnId, delivery: heldTurn.unresolved ? "unresolved" : "unsent" });
@@ -1814,6 +1860,10 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
 
         case "session_resumed": {
           explicitCodexResumeRef.current = null;
+          if (activeCodexNoticeRef.current?.conversationId !== msg.conversationId) {
+            activeCodexNoticeRef.current = null;
+            pendingCodexAcknowledgmentRef.current = null;
+          }
           for (const [clientTurnId, heldTurn] of pendingCodexHistoryTurnsRef.current) {
             if (heldTurn.conversationId !== msg.conversationId) {
               dispatch({ type: "set_message_delivery", clientTurnId, delivery: heldTurn.unresolved ? "unresolved" : "unsent" });
@@ -1993,6 +2043,7 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
 
     ws.onclose = (event: CloseEvent) => {
       if (!mountedRef.current) return;
+      if (pendingCodexAcknowledgmentRef.current?.socket === ws) pendingCodexAcknowledgmentRef.current = null;
       // The pending rebind reply died with the socket (the id stays captured).
       rebindArmedRef.current = false;
 
@@ -2410,6 +2461,8 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
 
     return () => {
       mountedRef.current = false;
+      activeCodexNoticeRef.current = null;
+      pendingCodexAcknowledgmentRef.current = null;
       clearTimeout(reconnectTimerRef.current);
       clearAllTimeouts();
       if (wsRef.current) {
@@ -2573,12 +2626,20 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
   const acknowledgeCodexHistoryTransfer = useCallback(
     (targetConversationId: string, authModeGeneration: number, noticeNonce: string) => {
       if (!codexResendQualified()) return;
-      send({
+      const socket = wsRef.current;
+      const notice = activeCodexNoticeRef.current;
+      if (!socket || targetConversationId !== realConversationIdRef.current
+        || notice?.conversationId !== targetConversationId || notice.authModeGeneration !== authModeGeneration
+        || notice.noticeNonce !== noticeNonce) return;
+      const requestId = crypto.randomUUID();
+      if (!send({
         type: "codex_history_transfer_acknowledge",
         conversationId: targetConversationId,
         authModeGeneration,
         noticeNonce,
-      });
+        acknowledgmentRequestId: requestId,
+      })) return;
+      pendingCodexAcknowledgmentRef.current = { socket, requestId };
     },
     [send],
   );

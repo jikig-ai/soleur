@@ -1042,6 +1042,10 @@ rulings preserve all six asks and keep #9051 draft with auto-merge off.
    - [x] Suppress an in-flight acknowledgment reply when a newer notice
      supersedes it on the same socket and generation. Verify that either
      notice presentation or acknowledgment produces no provider dispatch.
+   - [x] Require an acknowledgment reply to match the browser's current
+     notice, socket and request. A replacement notice revokes earlier resend
+     permission. Draft expiry on the first mount invalidates its pending reply
+     and disables the old acknowledgment callback.
    - [x] In disposable PostgreSQL, explicitly renew an expired receipt after
      the restricted sweep removes it. Verify fresh delivery and acknowledgment,
      refusal of the old nonce and membership epoch, and replay refusal both

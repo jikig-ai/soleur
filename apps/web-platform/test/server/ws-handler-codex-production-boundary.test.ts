@@ -700,6 +700,7 @@ describe("Codex real production handler boundary", () => {
   });
 
   it("records the active member's acknowledgment for the exact conversation generation", async () => {
+    const acknowledgmentRequestId = "90000000-0000-4000-8000-000000000001";
     fixture.rpc.mockResolvedValue({ data: true, error: null });
     const send = vi.fn();
     sessions.set(fixture.userId, {
@@ -714,6 +715,7 @@ describe("Codex real production handler boundary", () => {
       conversationId: fixture.conversationId,
       authModeGeneration: 1,
       noticeNonce: "A".repeat(43),
+      acknowledgmentRequestId,
     }));
 
     expect(fixture.rpc).toHaveBeenCalledWith("record_codex_history_transfer_acknowledgment", {
@@ -725,6 +727,7 @@ describe("Codex real production handler boundary", () => {
       type: "codex_history_transfer_acknowledged",
       conversationId: fixture.conversationId,
       authModeGeneration: 1,
+      acknowledgmentRequestId,
     });
     expect(fixture.from).not.toHaveBeenCalledWith("messages");
     expect(fixture.spawn).not.toHaveBeenCalled();

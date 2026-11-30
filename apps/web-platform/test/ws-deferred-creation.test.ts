@@ -1,6 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { WebSocket } from "ws";
 
+const qualification = vi.hoisted(() => ({ enabled: false }));
+vi.mock("@/server/codex-dispatch-qualification", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/codex-dispatch-qualification")>();
+  return { codexDispatchQualified: () => qualification.enabled || actual.codexDispatchQualified() };
+});
+
 // Track Supabase calls
 const mockInsert = vi.fn().mockResolvedValue({ error: null });
 const mockUpdateEq = vi.fn().mockResolvedValue({ error: null });
@@ -167,12 +173,12 @@ vi.mock("@/lib/supabase/tenant", () => ({
         return chain;
       }
       if (table === "user_session_state") {
-        // resolveCurrentWorkspaceId: null claim → solo workspace fallback.
+        // Ordinary fixtures use the solo fallback. Codex admission reads the active row.
         const chain: { select: unknown; eq: unknown; maybeSingle: unknown } = {
           select: vi.fn(() => chain),
           eq: vi.fn(() => chain),
           maybeSingle: vi.fn(async () => ({
-            data: { current_workspace_id: null },
+            data: { current_workspace_id: qualification.enabled ? "ws-mock-workspace-1" : null },
             error: null,
           })),
         };
@@ -325,6 +331,7 @@ function createMockSession(): { session: ClientSession; sent: unknown[] } {
 describe("deferred conversation creation", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    qualification.enabled = false;
     sessions.clear();
     mockStartAttemptError.message = null;
     mockUserRepoUrl = "https://github.com/acme/repo";
@@ -390,6 +397,7 @@ describe("deferred conversation creation", () => {
   });
 
   it("routes a Codex-bound first turn without invoking the Claude runner", async () => {
+    qualification.enabled = true;
     mockEngine.id = "codex";
     const clientTurnId = "c5aefeb4-6362-448c-90eb-7989df852f1a";
     const { session, sent } = createMockSession();
@@ -459,6 +467,7 @@ describe("deferred conversation creation", () => {
   });
 
   it("routes a Codex-bound continuation without invoking the Claude runner", async () => {
+    qualification.enabled = true;
     mockEngine.id = "codex";
     const clientTurnId = "18b2fe21-52aa-4fd3-96ba-7f17b3fc195e";
     const { session, sent } = createMockSession();
@@ -489,6 +498,7 @@ describe("deferred conversation creation", () => {
   });
 
   it("does not stream a Codex turn when the persisted auth generation changed", async () => {
+    qualification.enabled = true;
     mockEngine.id = "codex";
     mockStartAttemptError.message = "auth mode generation changed";
     const clientTurnId = "3e8af712-5aa3-4a68-b741-0758c9e8ee8e";

@@ -1,6 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { WebSocket } from "ws";
 
+const qualification = vi.hoisted(() => ({ enabled: false }));
+vi.mock("@/server/codex-dispatch-qualification", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/codex-dispatch-qualification")>();
+  return { codexDispatchQualified: () => qualification.enabled || actual.codexDispatchQualified() };
+});
+
 const mockInsert = vi.fn().mockResolvedValue({ error: null });
 const mockUpdateEq = vi.fn().mockResolvedValue({ error: null });
 const mockUpdate = vi.fn().mockReturnValue({ eq: mockUpdateEq });
@@ -104,6 +110,14 @@ function makeFromDispatcher(): (table: string) => unknown {
         }),
       };
     }
+    if (table === "user_session_state") {
+      const chain = {
+        select: () => chain,
+        eq: () => chain,
+        maybeSingle: async () => ({ data: { current_workspace_id: "user-1" }, error: null }),
+      };
+      return chain;
+    }
     if (table === "agent_engine_runs") {
       const engineEqChain: Record<string, unknown> = {};
       engineEqChain.eq = vi.fn(() => engineEqChain);
@@ -202,6 +216,7 @@ vi.mock("./context-validation", () => ({
 let mockUserRepoUrl: string | null = "https://github.com/acme/repo";
 vi.mock("@/server/current-repo-url", () => ({
   getCurrentRepoUrl: () => Promise.resolve(mockUserRepoUrl),
+  readCurrentRepoUrlResult: async () => ({ url: mockUserRepoUrl, degraded: false }),
 }));
 
 import { handleMessage, sessions, type ClientSession } from "@/server/ws-handler";
@@ -224,6 +239,7 @@ function createMockSession(): { session: ClientSession; sent: any[] } {
 describe("start_session resumeByContextPath", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    qualification.enabled = false;
     vi.spyOn(getCcStartSessionRateLimiter(), "check").mockReturnValue({ allowed: true });
     sessions.clear();
     conversationLookupResult = { data: null, error: null };
@@ -324,6 +340,7 @@ describe("start_session resumeByContextPath", () => {
   });
 
   it("uses the existing Codex binding after a context-path create collision", async () => {
+    qualification.enabled = true;
     conversationLookupResult = {
       data: {
         id: "existing-conv-123",

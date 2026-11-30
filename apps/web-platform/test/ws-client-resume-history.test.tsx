@@ -118,6 +118,14 @@ describe("useWebSocket — resume history fetch (AC1, AC3, AC4)", () => {
     });
   }
 
+  function serverAck(conversationId: string, authModeGeneration: number) {
+    const request = (wsInstance?.send.mock.calls ?? []).map(([frame]) => JSON.parse(frame as string))
+      .findLast((frame) => frame.type === "codex_history_transfer_acknowledge"
+        && frame.conversationId === conversationId && frame.authModeGeneration === authModeGeneration);
+    serverSend({ type: "codex_history_transfer_acknowledged", conversationId, authModeGeneration,
+      acknowledgmentRequestId: request?.acknowledgmentRequestId });
+  }
+
   /** Helper: bring the hook to "connected + session confirmed" state */
   async function connectAndAuth(result: { current: ReturnType<typeof import("@/lib/ws-client").useWebSocket> }) {
     // Wait for WebSocket onopen + auth send
@@ -150,12 +158,13 @@ describe("useWebSocket — resume history fetch (AC1, AC3, AC4)", () => {
       authModeGeneration: 2, authMode: "api-key", clientTurnId: chat.clientTurnId,
     });
     act(() => result.current.acknowledgeCodexHistoryTransfer("conv-history-ack", 2, "A".repeat(43)));
-    serverSend({ type: "codex_history_transfer_acknowledged", conversationId: "conv-history-ack", authModeGeneration: 2 });
+    const acknowledgment = JSON.parse(ws.send.mock.lastCall![0] as string);
+    serverAck("conv-history-ack", 2);
     const retainedMessage = result.current.messages[0];
     if (retainedMessage.type !== "text") throw new Error("expected retained text draft");
     expect(retainedMessage.delivery).toBe("retryable");
     ws.send.mockClear();
-    return { result, ws, chat, retainedMessage };
+    return { result, ws, chat, retainedMessage, acknowledgment };
   }
 
   async function holdUnacknowledgedDraft() {
@@ -214,7 +223,7 @@ describe("useWebSocket — resume history fetch (AC1, AC3, AC4)", () => {
     expect(result.current.messages[1]).not.toHaveProperty("delivery");
     expect(result.current.lastError?.message).toContain("Keep or copy your draft");
     serverSend({ type: "codex_history_transfer_required", conversationId: "conv-history-ack", authModeGeneration: 2, authMode: "api-key", clientTurnId: chats[0].clientTurnId });
-    serverSend({ type: "codex_history_transfer_acknowledged", conversationId: "conv-history-ack", authModeGeneration: 2 });
+    serverAck("conv-history-ack", 2);
     expect(result.current.messages[0]).toEqual(expect.objectContaining({ delivery: "unresolved" }));
   });
 
@@ -419,7 +428,7 @@ describe("useWebSocket — resume history fetch (AC1, AC3, AC4)", () => {
       await connectAndAuth(mounted.result);
       serverSend({ type: "session_started", conversationId: held.conversationId });
       serverSend({ type: "codex_history_transfer_required", conversationId: held.conversationId, authModeGeneration: 2, authMode: "api-key", clientTurnId });
-      serverSend({ type: "codex_history_transfer_acknowledged", conversationId: held.conversationId, authModeGeneration: 2 });
+      serverAck(held.conversationId, 2);
       const recovered = mounted.result.current.messages[0];
       if (recovered.type !== "text") throw new Error("expected recovered draft");
       expect(recovered.delivery).toBe("unresolved");
@@ -440,7 +449,7 @@ describe("useWebSocket — resume history fetch (AC1, AC3, AC4)", () => {
     act(() => result.current.resendMessage(retainedMessage));
     act(() => result.current.resendMessage(retainedMessage));
     expect(ws.send.mock.calls.map(([frame]) => JSON.parse(frame as string))).toEqual([chat]);
-    serverSend({ type: "codex_history_transfer_acknowledged", conversationId: "conv-history-ack", authModeGeneration: 2 });
+    serverAck("conv-history-ack", 2);
     expect(result.current.messages[0]).toEqual(expect.objectContaining({ delivery: "unresolved" }));
     serverSend({ type: "error", errorCode: "key_invalid", message: "Synthetic credential failure" });
     expect(result.current.messages[0]).toEqual(expect.objectContaining({
@@ -453,6 +462,56 @@ describe("useWebSocket — resume history fetch (AC1, AC3, AC4)", () => {
     expect(ws.send).toHaveBeenCalledTimes(1);
   });
 
+  it("requires a correlated new acknowledgment when a different nonce replaces an acknowledged notice", async () => {
+    const { result, ws, chat, retainedMessage, acknowledgment } = await acknowledgeHeldDraft();
+    serverSend({
+      type: "codex_history_transfer_required", conversationId: "conv-history-ack",
+      authModeGeneration: 2, authMode: "api-key", noticeNonce: "B".repeat(43),
+    });
+    act(() => result.current.resendMessage(retainedMessage));
+    act(() => result.current.acknowledgeCodexHistoryTransfer("conv-history-ack", 2, "A".repeat(43)));
+    expect(ws.send).not.toHaveBeenCalled();
+    expect(result.current.messages[0]).toEqual(expect.objectContaining({ delivery: "unsent" }));
+
+    act(() => result.current.acknowledgeCodexHistoryTransfer("conv-history-ack", 2, "B".repeat(43)));
+    const request = JSON.parse(ws.send.mock.calls[0][0] as string);
+    const reply = {
+      type: "codex_history_transfer_acknowledged", conversationId: "conv-history-ack", authModeGeneration: 2,
+    };
+    serverSend({ ...reply, acknowledgmentRequestId: acknowledgment.acknowledgmentRequestId });
+    serverSend(reply);
+    expect(result.current.lastError?.noticeNonce).toBe("B".repeat(43));
+    expect(result.current.messages[0]).toEqual(expect.objectContaining({ delivery: "unsent" }));
+    expect(ws.send).toHaveBeenCalledTimes(1);
+
+    expect(request.acknowledgmentRequestId).toEqual(expect.any(String));
+    serverSend({ ...reply, acknowledgmentRequestId: request.acknowledgmentRequestId });
+    expect(result.current.lastError).toBeNull();
+    const retryable = result.current.messages[0];
+    if (retryable.type !== "text") throw new Error("expected retained text draft");
+    act(() => result.current.resendMessage(retryable));
+    expect(ws.send.mock.calls.map(([frame]) => JSON.parse(frame as string)).slice(1)).toEqual([chat]);
+  });
+
+  it("drops pending acknowledgment authority when a newly held draft expires on the same mount", async () => {
+    const { result, ws } = await holdUnacknowledgedDraft();
+    const { codexHeldTurnCache } = await import("@/lib/codex-held-turn-cache");
+    const scope = codexHeldTurnCache.acceptToken(syntheticScopeToken());
+    act(() => result.current.acknowledgeCodexHistoryTransfer("conv-history-ack", 2, "A".repeat(43)));
+    const future = Date.now() + 30 * 60 * 1000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(future);
+    try {
+      act(() => { expect(codexHeldTurnCache.get(scope, "conv-history-ack")).toEqual([]); });
+    } finally {
+      clock.mockRestore();
+    }
+    serverAck("conv-history-ack", 2);
+    act(() => result.current.acknowledgeCodexHistoryTransfer("conv-history-ack", 2, "A".repeat(43)));
+    expect(ws.send).toHaveBeenCalledTimes(1);
+    expect(result.current.messages[0]).toEqual(expect.objectContaining({ delivery: "unresolved", recoveryExpired: true }));
+    expect(result.current.lastError?.noticeNonce).toBeUndefined();
+  });
+
   it("keeps an unresolved resend blocked after unmount, remount and a repeated acknowledgment", async () => {
     mockGetSession.mockResolvedValue({ data: { session: { access_token: syntheticScopeToken() } } });
     const { useWebSocket } = await import("@/lib/ws-client");
@@ -462,7 +521,8 @@ describe("useWebSocket — resume history fetch (AC1, AC3, AC4)", () => {
     act(() => mounted.result.current.sendMessage("Pending exact draft"));
     const chat = wsInstance!.send.mock.calls.map(([frame]) => JSON.parse(frame as string)).find((frame) => frame.type === "chat");
     serverSend({ type: "codex_history_transfer_required", conversationId: "conv-history-ack", authModeGeneration: 2, authMode: "api-key", clientTurnId: chat.clientTurnId });
-    serverSend({ type: "codex_history_transfer_acknowledged", conversationId: "conv-history-ack", authModeGeneration: 2 });
+    act(() => mounted.result.current.acknowledgeCodexHistoryTransfer("conv-history-ack", 2, "A".repeat(43)));
+    serverAck("conv-history-ack", 2);
     const held = mounted.result.current.messages[0];
     if (held.type !== "text") throw new Error("expected held draft");
     act(() => mounted.result.current.resendMessage(held));
@@ -471,7 +531,7 @@ describe("useWebSocket — resume history fetch (AC1, AC3, AC4)", () => {
     await connectAndAuth(reopened.result);
     serverSend({ type: "session_started", conversationId: "conv-history-ack" });
     expect(reopened.result.current.messages[0]).toEqual(expect.objectContaining({ content: chat.content, delivery: "unresolved" }));
-    serverSend({ type: "codex_history_transfer_acknowledged", conversationId: "conv-history-ack", authModeGeneration: 2 });
+    serverAck("conv-history-ack", 2);
     const recovered = reopened.result.current.messages[0];
     expect(recovered).toEqual(expect.objectContaining({ delivery: "unresolved" }));
     if (recovered.type !== "text") throw new Error("expected recovered draft");
@@ -495,7 +555,7 @@ describe("useWebSocket — resume history fetch (AC1, AC3, AC4)", () => {
       authModeGeneration: 3, authMode: "managed", clientTurnId: chat.clientTurnId,
     });
     act(() => mounted.result.current.acknowledgeCodexHistoryTransfer("conv-held-remount", 3, "A".repeat(43)));
-    serverSend({ type: "codex_history_transfer_acknowledged", conversationId: "conv-held-remount", authModeGeneration: 3 });
+    serverAck("conv-held-remount", 3);
     expect(mounted.result.current.messages.map((message) => message.type === "text" ? message.delivery : null)).toEqual(["retryable", "retryable"]);
     mounted.unmount();
     return { useWebSocket, chats };
@@ -518,7 +578,7 @@ describe("useWebSocket — resume history fetch (AC1, AC3, AC4)", () => {
     expect(socket.send).not.toHaveBeenCalled(); // A forged local delivery flag cannot restore prior permission.
     act(() => mounted.result.current.acknowledgeCodexHistoryTransfer("conv-held-remount", 3, "A".repeat(43)));
     expect(socket.send.mock.calls.map(([frame]) => JSON.parse(frame as string).type)).toEqual(["codex_history_transfer_acknowledge"]);
-    serverSend({ type: "codex_history_transfer_acknowledged", conversationId: "conv-held-remount", authModeGeneration: 3 });
+    serverAck("conv-held-remount", 3);
     expect(socket.send).toHaveBeenCalledTimes(1); // The ACK never sends a held turn.
     for (const message of mounted.result.current.messages) if (message.type === "text" && message.delivery === "retryable") act(() => mounted.result.current.resendMessage(message));
     expect(socket.send.mock.calls.map(([frame]) => JSON.parse(frame as string)).filter((frame) => frame.type === "chat")).toEqual(chats);
@@ -673,9 +733,9 @@ describe("useWebSocket — resume history fetch (AC1, AC3, AC4)", () => {
     act(() => result.current.acknowledgeCodexHistoryTransfer("conv-history-ack", 2, "A".repeat(43)));
     expect(recoveryWs.send.mock.calls.map(([frame]) => JSON.parse(frame as string))).toEqual([
       { type: "resume_session", conversationId: "conv-history-ack" },
-      { type: "codex_history_transfer_acknowledge", conversationId: "conv-history-ack", authModeGeneration: 2, noticeNonce: "A".repeat(43) },
+      { type: "codex_history_transfer_acknowledge", conversationId: "conv-history-ack", authModeGeneration: 2, noticeNonce: "A".repeat(43), acknowledgmentRequestId: expect.any(String) },
     ]);
-    serverSend({ type: "codex_history_transfer_acknowledged", conversationId: "conv-history-ack", authModeGeneration: 2 });
+    serverAck("conv-history-ack", 2);
     expect(result.current.lastError).toBeNull();
     const retryable = result.current.messages[0];
     if (retryable.type !== "text") throw new Error("expected retryable text draft");
@@ -779,9 +839,9 @@ describe("useWebSocket — resume history fetch (AC1, AC3, AC4)", () => {
     act(() => result.current.acknowledgeCodexHistoryTransfer("conv-history-ack", 2, "A".repeat(43)));
     expect(result.current.lastError?.code).toBe("codex_history_transfer_required");
     expect(wsInstance?.send.mock.calls.map(([frame]) => JSON.parse(frame as string))).toEqual([{
-      type: "codex_history_transfer_acknowledge", conversationId: "conv-history-ack", authModeGeneration: 2, noticeNonce: "A".repeat(43),
+      type: "codex_history_transfer_acknowledge", conversationId: "conv-history-ack", authModeGeneration: 2, noticeNonce: "A".repeat(43), acknowledgmentRequestId: expect.any(String),
     }]);
-    serverSend({ type: "codex_history_transfer_acknowledged", conversationId: "conv-history-ack", authModeGeneration: 2 });
+    serverAck("conv-history-ack", 2);
     expect(result.current.lastError).toBeNull();
     expect(result.current.messages[0]).toEqual(expect.objectContaining({ content: "Keep this original draft", attachments, delivery: "retryable" }));
     expect(wsInstance?.send).toHaveBeenCalledTimes(1);
