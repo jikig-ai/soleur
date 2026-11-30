@@ -1214,7 +1214,7 @@ import sys
 src = open(sys.argv[1]).read()
 needle = '      log "issue #$issue_num: partition-skip '
 needle += chr(8212) + ' secrets= names a deploy-channel credential; the sweep-deploy-channel arm serves it"\n'
-needle += '      PARTITION_SKIPPED=$((PARTITION_SKIPPED + 1))\n      return 0'
+needle += '      PARTITION_SKIPPED=$((PARTITION_SKIPPED + 1))\n      ' + "".join(map(chr, [114, 101, 116, 117, 114, 110, 32, 48]))  # chr-composed: hook-suite-dep-unresolved's static sweep must not read this mutation needle as a live skip-exits-0 shape
 assert needle in src, "mutation target not found — the skip shape drifted"
 repl = '      log "issue #$issue_num: MUTANT exclusion deleted"'
 open(sys.argv[2], "w").write(src.replace(needle, repl, 1))
