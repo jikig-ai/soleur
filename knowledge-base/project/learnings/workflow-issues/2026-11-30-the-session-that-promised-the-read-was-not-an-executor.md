@@ -42,17 +42,17 @@ so its incident stayed open and the mirror posted 1,165 "Still open" comments on
   fail-hard source, and a killed hook prints nothing, which is what "allow" looks like. Row G5-3 of the soak-gate suite
   had passed that way. Pair each sandbox with an unmutated control that must deny.
 - A guard must look for its marker in the same text it judges. The third revision of the override gate found the marker in
-  the raw body and scanned a fence-stripped one, so a quoted marker waived a real soak. The panel's own fix introduced it,
-  and one fresh reader of the fix range found it.
+  the raw body and scanned a fence-stripped one, so a fenced marker naming a session waived a real soak. The panel's own
+  fix introduced that shape, and one fresh reader of the fix range found it.
 
 ## Session Errors
 
 1. **The post-mortem named the wrong commit for PR #12865 and a cause the record does not support.** I took the pushed head
    of the apply run for the PR's merge commit. Recovery: `gh pr view 12865 --json mergeCommit`, and the two #12878 comments
    read again. **Prevention:** read `mergeCommit` from the PR before writing a commit beside its number.
-2. **A widening fix dropped two spellings the old pattern caught** (`_in-session_`, and the stand-alone test's one exact
-   marker form). Recovery: rows for each shape. **Prevention:** run the old and new pattern side by side on one body set.
-3. **A mutant that could not run scored as the expected allow** (row G5-3, and four more rows in review). Recovery:
+2. **A widening fix dropped a spelling the old pattern caught** (`_in-session_`; `monitor until` was dropped on purpose)
+   and caught only one form of a stand-alone marker. Recovery: rows for each shape. **Prevention:** run the old and new pattern side by side on one body set.
+3. **A mutant that could not run scored as the expected allow** (row G5-3). Recovery:
    `decision_of` now reports a non-zero exit as a crash. **Prevention:** an allow is a silent exit 0, never silence alone.
 4. **Git hooks were off for the whole repository** (`core.hooksPath = /dev/null` in the shared config; origin not found).
    Recovery: scans and lints run by hand on every commit. **Prevention:** read `git config core.hooksPath` before relying on
