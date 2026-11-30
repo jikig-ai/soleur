@@ -314,7 +314,16 @@ cat > "$S7_X/scripts/derive-app-domain-base.sh" <<'S7X_STUB'
 [[ -n "${S7X_BADNAME:-}" && "$S7X_BADNAME" == APP_DOMAIN_BASE ]] && { printf 'bad val'; exit 0; }
 printf 'example.invalid'
 S7X_STUB
-chmod +x "$S7_X/bin/curl" "$S7_X/bin/doppler" "$S7_X/bin/jq" "$S7_X/scripts/lib/doppler-read.sh" "$S7_X/scripts/derive-app-domain-base.sh"
+# The R2-anchored blocks resolve repo scripts through `$(git rev-parse --show-toplevel)` (#13006):
+# cwd is the synthetic root, which is no git worktree, so the real git would fail the substitution
+# and every anchored path would collapse to /scripts/... — the stub answers with the synthetic root
+# instead. Anything else git-shaped exits 1: a block needing more of git must be heard here.
+cat > "$S7_X/bin/git" <<S7X_STUB
+#!/usr/bin/env bash
+if [[ "\${1:-}" == rev-parse && "\${2:-}" == --show-toplevel ]]; then printf '%s\n' "$S7_X"; exit 0; fi
+exit 1
+S7X_STUB
+chmod +x "$S7_X/bin/curl" "$S7_X/bin/doppler" "$S7_X/bin/jq" "$S7_X/bin/git" "$S7_X/scripts/lib/doppler-read.sh" "$S7_X/scripts/derive-app-domain-base.sh"
 S7X_GOOD="synthtok0123.ab_c~d+e/f=g-h"; S7X_BAD="bad val"
 S7X_PYDIR="$(dirname "$(type -P python3)")"
 # s7x_block <file> <marker>... -> the ONE fenced block of that file holding `--config -` and every marker (a count other than 1 is a failure, never a pass)
