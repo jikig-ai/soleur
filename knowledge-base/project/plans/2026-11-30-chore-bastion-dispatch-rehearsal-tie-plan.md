@@ -439,12 +439,12 @@ Must-PASS: the live files.
 
 ## Acceptance Criteria
 
-- [ ] AC1 Guards 1 to 3: every row passes and every mutation is RED, on both callees (the suites of AC5).
-- [ ] AC2 A `plan_only` summary prints `<TOKEN>@<sha>` and the limits; executed on the replace `plan_summary` and the create plan-only step.
-- [ ] AC3 `bastion-host.md` no longer tells the reader to dispatch `infra-validation.yml` as birth evidence, and every real-dispatch command or step in it uses the `@sha` form; ADR-327 has the 2026-11-30 addendum; no earlier addendum is edited.
-- [ ] AC4 `git diff --name-only origin/main...HEAD -- apps/web-platform/infra .github/workflows/apply-web-platform-infra.yml .github/actions tests/scripts/lib scripts/lib scripts/check-cloudflare-token-drift.sh scripts/tunnel-connector-census.sh plugins/soleur` prints nothing, before the enqueue.
-- [ ] AC5 These pass, one at a time (never the full suite): `.github/scripts/test/test-infra-suite-registration.sh` and its `-mutations.sh`; `tests/scripts/test-bastion-host-replace-workflow.sh`, `test-bastion-host-birth-gate.sh`, `test-bastion-boot-verify.sh`, `test-infra-privileged-tier-census.sh`, `test-cf-account-migration-scope.sh`; `apps/web-platform/infra/kernel-currency.test.sh`, `soleur-host-bootstrap-observability.test.sh` and `BRH_STATIC_ONLY=1 bash apps/web-platform/infra/bastion-runcmd-rehearsal.test.sh` (its rows grep both callees); `bun test` of `terraform-target-parity`, `stock-preflight-coverage`, `workflow-file-size`; the two `fixture-*-assert` baseline suites; `plugins/soleur/test/c4-count-parity.test.sh`.
-- [ ] AC6 `actionlint` on the two callees, the caller and `infra-validation.yml`; `scripts/lint-workflow-step-env-refs.py` and `.github/scripts/check-workflow-duplicate-keys.py`.
+- [x] AC1 Guards 1 to 3: every row passes and every mutation is RED, on both callees (the suites of AC5).
+- [x] AC2 A `plan_only` summary prints `<TOKEN>@<sha>` and the limits; executed on the replace `plan_summary` and the create plan-only step.
+- [x] AC3 `bastion-host.md` no longer tells the reader to dispatch `infra-validation.yml` as birth evidence, and every real-dispatch command or step in it uses the `@sha` form; ADR-327 has the 2026-11-30 addendum; no earlier addendum is edited.
+- [x] AC4 `git diff --name-only origin/main...HEAD -- apps/web-platform/infra .github/workflows/apply-web-platform-infra.yml .github/actions tests/scripts/lib scripts/lib scripts/check-cloudflare-token-drift.sh scripts/tunnel-connector-census.sh plugins/soleur` prints nothing, before the enqueue.
+- [x] AC5 These pass, one at a time (never the full suite): `.github/scripts/test/test-infra-suite-registration.sh` and its `-mutations.sh`; `tests/scripts/test-bastion-host-replace-workflow.sh`, `test-bastion-host-birth-gate.sh`, `test-bastion-boot-verify.sh`, `test-infra-privileged-tier-census.sh`, `test-cf-account-migration-scope.sh`; `apps/web-platform/infra/kernel-currency.test.sh`, `soleur-host-bootstrap-observability.test.sh` and `BRH_STATIC_ONLY=1 bash apps/web-platform/infra/bastion-runcmd-rehearsal.test.sh` (its rows grep both callees); `bun test` of `terraform-target-parity`, `stock-preflight-coverage`, `workflow-file-size`; the two `fixture-*-assert` baseline suites; `plugins/soleur/test/c4-count-parity.test.sh`.
+- [x] AC6 `actionlint` on the two callees, the caller and `infra-validation.yml`; `scripts/lint-workflow-step-env-refs.py` and `.github/scripts/check-workflow-duplicate-keys.py`.
 - [ ] AC7 No `workflow_dispatch` was issued. The PR body says `Closes #12942`, names #13196 and #13197, and uses `Ref` for #12008 and #9421 if it names them.
 
 ## Follow-ups (filed)
