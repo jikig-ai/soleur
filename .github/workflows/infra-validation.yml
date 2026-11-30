@@ -1524,7 +1524,7 @@ jobs:
 
   # Bastion first-boot rehearsal (#12941; CTO rulings Q6, Q14, Q21, Q22, Q25, Q26). The suite boots the
   # rendered bastion user-data under REAL cloud-init with systemd as PID 1 in privileged
-  # containers from the pinned ubuntu:24.04 image (9 boots in three waves of up to three, ~5 min),
+  # containers from the pinned ubuntu:24.04 image (9 boots in three waves of up to three; green jobs took 2 to 4 min on 2026-11-30),
   # so a matrix leg cannot absorb it: run-registered-suites.sh lists it in DEDICATED_JOB_WHY, never
   # executes it, sharded or unsharded, and omits it from --enumerate (CTO Q25). It runs in this job and in
   # the two dispatch callees that copy it, bastion-host-create.yml and bastion-host-replace.yml

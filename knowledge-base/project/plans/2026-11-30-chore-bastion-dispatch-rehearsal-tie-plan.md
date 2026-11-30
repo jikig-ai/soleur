@@ -242,6 +242,10 @@ Step 6's second `git log` path list (runbook `cloudflare-account-migration.md`, 
 | `tests/scripts/test-bastion-host-replace-workflow.sh` | no (the list names `tests/scripts/lib` only) | no |
 | `knowledge-base/**` | no | no |
 
+> **Superseded 2026-11-30 (ruling K):** CI's orphan-suite lint forces `scripts/lib/test-relevance-paths.sh`, which is on
+> the second step 6 list. The PR carries that one edit and is HELD (draft, unarmed) until step 6 is recorded green on
+> #12931. No skip token: no apply push path is touched.
+
 **Ruled by CTO agent, 2026-11-30:** no HOLD and no skip token; a normal merge. Three conditions:
 
 1. AC4 prints nothing before the enqueue. If any suite forces an edit on a listed path, that edit waits for step 6 green;
@@ -442,7 +446,7 @@ Must-PASS: the live files.
 - [x] AC1 Guards 1 to 3: every row passes and every mutation is RED, on both callees (the suites of AC5).
 - [x] AC2 A `plan_only` summary prints `<TOKEN>@<sha>` and the limits; executed on the replace `plan_summary` and the create plan-only step.
 - [x] AC3 `bastion-host.md` no longer tells the reader to dispatch `infra-validation.yml` as birth evidence, and every real-dispatch command or step in it uses the `@sha` form; ADR-327 has the 2026-11-30 addendum; no earlier addendum is edited.
-- [x] AC4 `git diff --name-only origin/main...HEAD -- apps/web-platform/infra .github/workflows/apply-web-platform-infra.yml .github/actions tests/scripts/lib scripts/lib scripts/check-cloudflare-token-drift.sh scripts/tunnel-connector-census.sh plugins/soleur` prints nothing, before the enqueue.
+- [x] AC4 `git diff --name-only origin/main...HEAD -- apps/web-platform/infra .github/workflows/apply-web-platform-infra.yml .github/actions tests/scripts/lib scripts/lib scripts/check-cloudflare-token-drift.sh scripts/tunnel-connector-census.sh plugins/soleur` prints only `scripts/lib/test-relevance-paths.sh`, and the merge is held until step 6 is recorded green on #12931 (ruling K; was: prints nothing).
 - [x] AC5 These pass, one at a time (never the full suite): `.github/scripts/test/test-infra-suite-registration.sh` and its `-mutations.sh`; `tests/scripts/test-bastion-host-replace-workflow.sh`, `test-bastion-host-birth-gate.sh`, `test-bastion-boot-verify.sh`, `test-infra-privileged-tier-census.sh`, `test-cf-account-migration-scope.sh`; `apps/web-platform/infra/kernel-currency.test.sh`, `soleur-host-bootstrap-observability.test.sh` and `BRH_STATIC_ONLY=1 bash apps/web-platform/infra/bastion-runcmd-rehearsal.test.sh` (its rows grep both callees); `bun test` of `terraform-target-parity`, `stock-preflight-coverage`, `workflow-file-size`; the two `fixture-*-assert` baseline suites; `plugins/soleur/test/c4-count-parity.test.sh`.
 - [x] AC6 `actionlint` on the two callees, the caller and `infra-validation.yml`; `scripts/lint-workflow-step-env-refs.py` and `.github/scripts/check-workflow-duplicate-keys.py`.
 - [ ] AC7 No `workflow_dispatch` was issued. The PR body says `Closes #12942`, names #13196 and #13197, and uses `Ref` for #12008 and #9421 if it names them.
@@ -470,7 +474,8 @@ by an owner-authorized dispatch.
 - **A bug in the callee locks the recovery route.** Bounded by `actionlint`, the strict YAML check in
   `pr-quality-guards.yml`, and the executed validate rows. The fix is a normal PR.
 - **The rehearsal depends on the live Ubuntu archive and Docker Hub.** An outage there now blocks a replace. Ruled
-  acceptable: the replace destroys first, and the replacement boot needs the same archive.
+  acceptable: the replace destroys first, and the replacement boot needs the same archive. (Corrected 2026-11-30,
+  review: Docker Hub, the harness and the fixture's tighter apt budget are further ways to go red. No bypass: ruling J.)
 - **Anyone can type HEAD without rehearsing.** The owner's typed go and the environment approval cover it (CTO dissent
   recorded).
 - **The recovery printers still say "re-run without `plan_only`"** until #13196. The old form is refused before any plan,

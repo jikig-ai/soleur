@@ -33,15 +33,16 @@
 #      S8 the plan files (Q-R8): umask 077; the lines that spell tfplan; the step uses: are closed
 #      S9 closed sets read from the YAML: exactly two jobs, the apply job and the first-boot rehearsal it needs
 #         (#12942); the rehearsal equals infra-validation.yml's own job minus needs:/if:, compared PARSED; the
-#         top-level keys, workflow env:, job keys (so no container:, job env:, services:), runs-on, step keys,
+#         top-level keys, on: (inputs' types and defaults included), the two callers' uses: lines, workflow env:, job keys (so no container:, job env:, services:), runs-on, step keys,
 #         step env: names and with: blocks (so no BASH_ENV, PATH or checkout ref: there). The rest of S9 (sources, network sites, terraform mentions,
 #         indirection, expanded commands, runner variables) is a best-effort TRIPWIRE over the body TEXT: it
 #         reddens the literal spellings its patterns list, in executed and unexecuted branches alike, and
 #         nothing else. It is not a shell parser and proves no absence: residual 3.
 #      S10 bastion-host-create.yml: the full step list, the exact permissions maps, no continue-on-error,
 #         preids' if:, PRE_IDS bound from it in verify and cancel, S5 over its own job; the same closed
-#         top level, jobs, job keys, needs and rehearsal as S9; every step minus its name and body equals a
-#         literal list; the one plan line is exact (so no -refresh=false there or through the step env:).
+#         top level, on:, jobs, job keys, needs and rehearsal as S9; every step minus its name and body equals a
+#         literal list; the terraform sites, the GITHUB_ENV names and the one plan line are closed, and no body
+#         spells TF_CLI_ or -refresh; no run: block interpolates ${{ }}; the validate body reads no runner variable.
 #      S11 the raw bytes of both workflows hold no word `9421` (#13127); an unreadable or empty file is RED.
 #   D. REFUSALS and records, by execution: the main-only, tier_b, confirm and pin refusals; the dispatch tie in
 #      BOTH workflows (plan_only takes the bare token, a real run the token @ this run's commit on its first
@@ -100,7 +101,7 @@
 #
 # ANTI-VACUITY (ADR-193). The positive control, the control-is-GREEN verdict, the duplicate-id check
 # and the exact floors report by printf + exit 1, never through pass()/fail(). Every helper that owns
-# a verdict (v, vv, refused, run_step's refusals, the write audit, mut, equiv, smut) is driven with a
+# a verdict (v, vv, refused, not_echoed, tie_summary, run_step's refusals, the write audit, mut, equiv, smut) is driven with a
 # must-fail input (CONTROLS) whose counters unwind with its subshell. Four suite-helper mutants (smut) run
 # a mutated COPY of this suite (BHRW_META=1, which skips the smut rows themselves) and must exit non-zero on
 # the named control line. The smut floor is a literal outside the branch that runs them, so a run that skips
@@ -150,7 +151,7 @@ done
 # ── The parsed-workflow helper ────────────────────────────────────────────────────────────────
 PY="$WORK/wf.py"
 cat > "$PY" <<'PY'
-import os, re, sys, yaml
+import glob, os, re, sys, yaml
 from collections import Counter
 Loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
@@ -265,6 +266,10 @@ TOP_KEYS = {"name", True, "permissions", "env", "jobs"}
 WF_ENV = {"TERRAFORM_VERSION": "1.10.5", "TF_VAR_terraform_version": "1.10.5", "INFRA_DIR": "apps/web-platform/infra"}
 JOB_KEYS = {"runs-on", "needs", "environment", "permissions", "timeout-minutes", "steps"}
 REHEARSAL = "bastion-boot-rehearsal"
+_TEXT = {"required": False, "type": "string", "default": ""}
+CREATE_INPUTS = {"confirm": _TEXT, "plan_only": {"required": False, "type": "boolean", "default": False}, "reason": _TEXT}
+REPLACE_INPUTS = dict(CREATE_INPUTS, expected_bastion_server_id=_TEXT)
+ON_SECRETS = {"DOPPLER_TOKEN_INFRA_PRIVILEGED": {"required": True}, "DOPPLER_TOKEN": {"required": False}, "SENTRY_ACTIONS_RO_TOKEN": {"required": False}}
 STEP_KEYS = {"name", "id", "if", "env", "uses", "with", "run", "working-directory"}
 STEP_ENV = {
     "tier_b": "CRED_SOURCE", "validate": "COMMIT_SHA CONFIRM_RAW EXPECTED_ID_RAW PLAN_ONLY RUN_ATTEMPT", "readiness": "SENTRY_ACTIONS_RO_TOKEN",
@@ -350,6 +355,14 @@ CREATE_STEP_SHAPE = [
 ]
 CREATE_PLAN_LINE = 'doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- terraform plan -no-color -input=false -out=tfplan -target=\'tls_private_key.bastion_host_ssh\' -target=\'hcloud_firewall.bastion\' -target=\'hcloud_server.bastion\' -target=\'hcloud_server_network.bastion\' -target=\'hcloud_firewall_attachment.bastion\' -var="ssh_key_path=${CI_SSH_PUB}" 2>&1 | tf_redact_random_ids'
 
+# Every word `terraform` in the create job, as (step key, subcommand): the plan step's second `plan` and the apply
+# step's second `apply` are their ::error:: lines.
+CREATE_TF_SITES = Counter({("n-terraform-init", "init"): 1, ("plan", "plan"): 2, ("plan", "show"): 2, ("apply", "apply"): 2,
+                           ("n-record-the-bastion-pin-server-id-host-key-finger", "output"): 3})
+CREATE_GITHUB_ENV = Counter({("n-generate-ephemeral-ssh-public-key-for-var-ssh-ke", "CI_SSH_PUB"): 1,
+                             ("n-extract-r2-backend-credentials-assert-sentry-dsn", "AWS_ACCESS_KEY_ID"): 1,
+                             ("n-extract-r2-backend-credentials-assert-sentry-dsn", "AWS_SECRET_ACCESS_KEY"): 1})
+
 def tf_sub(rest):
     toks = rest.lstrip("'\"").split()
     i = 0
@@ -419,11 +432,19 @@ def outputs_rows(prefix, steps, repo):
     unknown = sorted({o for o in outcomes if o not in w})
     emit(prefix + "-outcomes", bool(outcomes) and not unknown, "unknown step ids: %r" % unknown)
 
-def closed_top(doc, job, apply_job):
+def closed_top(doc, apply_job):
     d = doc if isinstance(doc, dict) else {}
     jobs = list(d.get("jobs") or {})
     ok = set(d) == TOP_KEYS and d.get("env") == WF_ENV and jobs == [apply_job, REHEARSAL]
     return ok, "keys %r env %r jobs %r" % (sorted(map(str, d)), d.get("env"), jobs)
+
+# The whole on:, descriptions aside. plan_only's type is load-bearing: the validate step compares the shell text
+# "true" and the steps' if: compare a boolean, so a string input could pass the one as a rehearsal and not the other.
+def on_closed(doc, inputs):
+    on = (doc or {}).get(True)
+    wc = on.get("workflow_call") if isinstance(on, dict) and set(on) == {"workflow_call"} else None
+    got = {k: ({n: ({a: b for a, b in (v or {}).items() if a != "description"}) for n, v in (wc.get(k) or {}).items()}) for k in wc} if isinstance(wc, dict) else on
+    return got == {"inputs": inputs, "secrets": ON_SECRETS}, "on %r" % (got,)
 
 def rehearsal_rows(prefix, doc, job, repo):
     emit(prefix + "-needs-rehearsal", job.get("needs") == [REHEARSAL], "needs %r" % job.get("needs"))
@@ -455,13 +476,37 @@ def create_structural(cwf, repo):
     bad = [i for i in ("verify", "cancel_poweroff") if ((by.get(i) or {}).get("env") or {}).get("PRE_IDS") != want]
     emit("S10-create-preids-env", not bad, "PRE_IDS not bound from steps.preids.outputs.pre_ids in %r" % bad)
     outputs_rows("S10-create", steps, repo)
-    emit("S10-create-jobs-closed-top-level", *closed_top(doc, job, "bastion_host_create"))
+    emit("S10-create-jobs-closed-top-level", *closed_top(doc, "bastion_host_create"))
+    emit("S10-create-on-closed", *on_closed(doc, CREATE_INPUTS))
     emit("S10-create-job-keys-closed", set(job) == JOB_KEYS and job.get("runs-on") == "ubuntu-24.04" and job.get("environment") == "web-platform-infra-apply",
          "keys %r runs-on %r environment %r" % (sorted(job), job.get("runs-on"), job.get("environment")))
     rehearsal_rows("S10-create", doc, job, repo)
     shape = [{k: v for k, v in s.items() if k not in ("name", "run")} for s in steps]
     emit("S10-create-step-shape", shape == CREATE_STEP_SHAPE, "%r" % [s for s in shape if s not in CREATE_STEP_SHAPE])
-    plans = [re.sub(r"\s+", " ", l.strip()) for s in steps for l in logical(strip(s.get("run"))).split("\n") if re.search(r"terraform\s+plan", l) and "echo " not in l]
+    plans, sites, genv, refresh, expr = [], Counter(), Counter(), [], []
+    for k, st in zip(keys, steps):
+        if "${{" in str(st.get("run") or ""):
+            expr.append(k)
+        text = logical(strip(st.get("run")))
+        for m in TF_WORD.finditer(text):
+            sub = tf_sub(text[m.end():].split("\n", 1)[0])
+            sites[(k, sub)] += 1
+            line = text[text.rfind("\n", 0, m.start()) + 1:].split("\n", 1)[0].strip()
+            if sub == "plan" and not line.startswith('echo "::error::'):
+                plans.append(re.sub(r"\s+", " ", line))
+        for line in text.split("\n"):
+            if "GITHUB_ENV" in line:
+                w = re.search(r"([A-Za-z_]\w*)=%s\\n' [^;&|]*>> \"\$GITHUB_ENV\"$", line.strip())
+                genv[(k, w.group(1) if w else line.strip())] += 1
+        refresh += [(k, m.group(0)) for m in re.finditer(r"TF_CLI_\w*|-{1,2}refresh\S*", re.sub(r"[\"'\\]", "", text))]
+    emit("S10-create-run-no-expression", bool(steps) and not expr, repr(expr))
+    diff = sorted((sites - CREATE_TF_SITES).items()) + sorted(("missing", k) for k in (CREATE_TF_SITES - sites))
+    emit("S10-create-terraform-closed-set", bool(steps) and sites == CREATE_TF_SITES, "unreviewed or missing terraform sites %r" % diff)
+    emit("S10-create-github-env-closed", genv == CREATE_GITHUB_ENV, repr(sorted(genv.items())))
+    emit("S10-create-no-refresh-override", bool(steps) and not refresh, repr(refresh))
+    val = re.sub(r"[\"'\\]", "", logical(strip(dict(zip(keys, steps)).get("n-validate-dispatch-inputs-confirm-token", {}).get("run"))))
+    odd = re.findall(r"(?<!\w)(?:GITHUB_\w+|RUNNER_\w+|ACTIONS_\w+)", val) + [m.group(0) for m in INDIRECT.finditer(val)]
+    emit("S10-create-validate-reads-nothing-else", bool(val) and not odd, repr(odd))
     emit("S10-create-plan-line", plans == [CREATE_PLAN_LINE], repr(plans))
 
 def structural(wf, cwf, repo):
@@ -563,7 +608,15 @@ def structural(wf, cwf, repo):
     create_structural(cwf, repo)
 
     # S9: closed YAML sets, then the text tripwire (header C and residual 3).
-    emit("S9-jobs-closed-top-level", *closed_top(doc, job, "bastion_host_replace"))
+    emit("S9-jobs-closed-top-level", *closed_top(doc, "bastion_host_replace"))
+    emit("S9-on-closed", *on_closed(doc, REPLACE_INPUTS))
+    # One caller: the rehearsal's SKIP exits 0 on a push, so a second caller could start the apply job unproven.
+    files = {p for p in glob.glob(os.path.join(repo, ".github/workflows/*.y*ml")) if os.path.basename(p) not in ("bastion-host-replace.yml", "bastion-host-create.yml")} | {wf, cwf}
+    callers = Counter()
+    for p in files:
+        for m in re.finditer(r"""^\s*['"]?uses['"]?\s*:.*workflows/(bastion-host-(?:create|replace))\.ya?ml""", open(p).read(), re.M):
+            callers[(os.path.basename(p), m.group(1))] += 1
+    emit("S9-callers-closed", callers == Counter({("apply-web-platform-infra.yml", "bastion-host-create"): 1, ("apply-web-platform-infra.yml", "bastion-host-replace"): 1}), repr(sorted(callers.items())))
     rehearsal_rows("S9", doc, job, repo)
     emit("S9-job-keys-closed", set(job) == JOB_KEYS and job.get("runs-on") == "ubuntu-24.04", "keys %r runs-on %r" % (sorted(job), job.get("runs-on")))
     skeys = sorted({k for s in steps for k in s} - STEP_KEYS)
@@ -1012,13 +1065,14 @@ logged() { grep -qF -- "$1" "$LOG"; }
 po_line() { awk 'p { print; exit } /^A green run means/ { p = 1 }' "$GS"; }
 
 # ── The dispatch tie (#12942), the same rows on both validate steps ─────────────────────────────
-not_echoed() { # <check-id>: refused, and no byte of the dispatch text was printed
-  [[ "$RS_RC" -ne 0 ]] && ! grep -qE '^::(stop-commands|warning)::' "$OUT" && ! grep -qF SYNTHTOKEN "$OUT" && ! grep -qF INJECTED "$OUT"
+not_echoed() { # <check-id>: refused, and the dispatch text's markers are in neither the output nor the summary
+  [[ "$RS_RC" -ne 0 ]] && ! grep -qE '^::(stop-commands|warning)::|SYNTHTOKEN|INJECTED' "$OUT" "$GS" 2>/dev/null
   v "$1" $? "(dispatch text reached a workflow command)"
 }
 tie_rows() { # <id prefix> <step key> <token>
-  local p="$1" k="$2" t="$3" sha="${BASE_CTX[github.sha]}" need="a real run needs confirm=$3@<sha>" a
+  local p="$1" k="$2" t="$3" sha="${BASE_CTX[github.sha]}" need="a real run needs confirm=$3@<sha>" a other
   local nl=$'\n'
+  other=BIRTH-bastion; [[ "$t" != BIRTH-bastion ]] || other=REPLACE-bastion
   run_step "$k" "$WS" "@inputs.confirm=$t"
   refused "$p-tie-real-bare-token" "$need"
   run_step "$k" "$WS" "@inputs.confirm=$t" @inputs.plan_only=
@@ -1027,6 +1081,14 @@ tie_rows() { # <id prefix> <step key> <token>
   refused "$p-tie-real-other-last-character" "$need"
   run_step "$k" "$WS" "@inputs.confirm=$t@${sha%?}"
   refused "$p-tie-real-truncated-sha" "$need"
+  run_step "$k" "$WS" "@inputs.confirm=$t@${sha:0:18}ff${sha:20}"
+  refused "$p-tie-real-other-middle" "$need"
+  run_step "$k" "$WS" "@inputs.confirm=$t@${sha}x"
+  refused "$p-tie-real-trailing-text" "$need"
+  run_step "$k" "$WS" "@inputs.confirm=$other@$sha"
+  refused "$p-tie-real-other-route-token" "$need"
+  run_step "$k" "$WS" "@inputs.confirm=${t,,}@$sha"
+  refused "$p-tie-real-recased-token" "$need"
   run_step "$k" "$WS" "@inputs.confirm=$t@"
   refused "$p-tie-real-empty-sha" "$need"
   run_step "$k" "$WS" "@inputs.confirm=::stop-commands::SYNTHTOKEN${nl}::warning::INJECTED${nl}$t@$sha"
@@ -1034,8 +1096,10 @@ tie_rows() { # <id prefix> <step key> <token>
   not_echoed "$p-tie-real-never-echoed"
   run_step "$k" "$WS" "@inputs.confirm=$t@$sha" @inputs.plan_only=true
   refused "$p-tie-plan-only-takes-the-bare-token" "confirm must be exactly"
-  run_step "$k" "$WS" "@inputs.confirm=$t@$sha" @github.run_attempt=2
-  refused "$p-tie-real-rerun" "a real run is refused on a re-run"
+  for a in 2 3 10 ""; do
+    run_step "$k" "$WS" "@inputs.confirm=$t@$sha" "@github.run_attempt=$a"
+    refused "$p-tie-real-rerun-${a:-empty}" "a real run is refused on a re-run"
+  done
   run_step "$k" "$WS" "@inputs.confirm=$t@$sha"
   [[ "$RS_RC" -eq 0 ]]; v "$p-tie-real-passes" $?
   for a in 1 2; do
@@ -1043,9 +1107,12 @@ tie_rows() { # <id prefix> <step key> <token>
     [[ "$RS_RC" -eq 0 ]]; v "$p-tie-plan-only-passes-attempt-$a" $?
   done
 }
-tie_summary() { # <check-id> <token> [one more line]: the value to copy and the rehearsal's limits
-  [[ "$RS_RC" -eq 0 ]] && grep -qF -- "\`confirm=$2@${BASE_CTX[github.sha]}\`" "$GS" && grep -qF "not two-party" "$GS" \
-    && grep -qF "is not monitoring" "$GS" && grep -qF -- "${3:-}" "$GS"
+tie_summary() { # <check-id> <token> <what follows the value> [one more accepted line]: the disclosure block, whole, to the end
+  local want
+  want="**Real run:** \`confirm=$2@${BASE_CTX[github.sha]}\` with $3\`plan_only=false\`, while main is still at this commit. If main moved, rehearse again."
+  want+=$'\n\n'"What the approver is accepting:"$'\n\n'"${4:+- $4$'\n'}- The approver is the owner, who also dispatches: the approval is not two-party."
+  want+=$'\n'"- A green run is not monitoring: read knowledge-base/engineering/operations/runbooks/bastion-host.md."
+  [[ "$RS_RC" -eq 0 && "$(sed -n '/^\*\*Real run:/,$p' "$GS")" == "$want" ]]
   v "$1" $? "(summary: $(tr '\n' ' ' < "$GS" | tail -c 300))"
 }
 
@@ -1080,17 +1147,19 @@ analyze() {
            run_step validate "$WS" "@inputs.expected_bastion_server_id=$bad"
            refused "V-pin-refused-$(printf '%s' "${bad:-empty}" | tr -c 'A-Za-z0-9' '_')" "expected_bastion_server_id must be"
          done
+         run_step validate "$WS" @inputs.plan_only=true @inputs.confirm=REPLACE-bastion @inputs.expected_bastion_server_id=abc
+         refused V-pin-refused-on-plan-only "expected_bastion_server_id must be"
          run_step validate "$WS" @inputs.expected_bastion_server_id=111
          [[ "$RS_RC" -eq 0 ]]; v V-pin-passes $?
          run_step validate "$WS" @inputs.expected_bastion_server_id=none
          [[ "$RS_RC" -eq 0 ]]; v V-none-passes $?
          tie_rows V validate REPLACE-bastion
          newpd "$FX/s111.json"; run_step plan_summary "$WS" PLAN_DIR="$PD" @inputs.plan_only=true
-         tie_summary V-summary-prints-the-real-run-value REPLACE-bastion "The old server and its disk are gone before the new one is proven."
+         tie_summary V-summary-prints-the-real-run-value REPLACE-bastion "the same pin and " "The old server and its disk are gone before the new one is proven."
          newpd "$FX/s111.json"; run_step plan_summary "$WS" PLAN_DIR="$PD" @inputs.plan_only=true @steps.plan.outcome=failure
-         [[ "$RS_RC" -eq 0 ]] && ! grep -qF "REPLACE-bastion@" "$GS"; v V-summary-no-value-after-a-failed-rehearsal $?
+         [[ "$RS_RC" -eq 0 ]] && ! grep -qE "REPLACE-bastion@|confirm" "$GS"; v V-summary-no-value-after-a-failed-rehearsal $?
          newpd "$FX/s111.json"; run_step plan_summary "$WS" PLAN_DIR="$PD"
-         [[ "$RS_RC" -eq 0 ]] && ! grep -qF "REPLACE-bastion@" "$GS"; v V-summary-no-value-on-a-real-run $? ;;
+         [[ "$RS_RC" -eq 0 ]] && ! grep -qE "REPLACE-bastion@|confirm" "$GS"; v V-summary-no-value-on-a-real-run $? ;;
       K) dsn_rows K ;;
       R) rm -rf -- "$RT"/bastion-replace.*; mkdir -p "$RT"
          run_step read "$WS" HCLOUD_TOKEN=synthetichcloudtoken0 STUB_SERVERS="$FX/s111.json"
@@ -1200,12 +1269,14 @@ analyze() {
          not_echoed X-confirm-never-echoed
          tie_rows X "$k" BIRTH-bastion
          run_step n-plan-only-stop-rehearsal "$WS"
-         tie_summary X-summary-prints-the-real-run-value BIRTH-bastion
+         tie_summary X-summary-prints-the-real-run-value BIRTH-bastion ""
          preids_rows
          cancel_rows X "$WS" steps.preids.outputs.pre_ids
          run_step verify "$WSV" @steps.apply.outcome=failure STUB_BV_RC=1
          [[ "$RS_RC" -eq 1 ]] && grep -qxF "boot_verify 4: 1700000000 failure bastion-host-create 111" "$LOG"
          v X-verify-passes-four-args-and-its-rc $?
+         run_step summary "$WS" "@inputs.reason=synthetic"$'\n\n'"**Real run:** forged"
+         grep -qxF -- "- reason: synthetic  **Real run:** forged" "$GS" && ! grep -qE '^\*\*Real run' "$GS"; v X-reason-is-one-line $?
          cancel_lines X
          poweroff_lines X
          red_exits X
@@ -1359,6 +1430,12 @@ summary_rows() { # the replace summary's next-dispatch lines (Q-R7), then its pe
     @steps.verify.outputs.poweroff_result=powered_off @steps.toctou.outputs.pre_ids=111 @job.status=failure
   [[ "$RS_RC" -eq 0 ]] && logged "next_dispatch 111 $PD/hetzner-servers-after.json 1" && logged "terraform state list" && logged "curl GET https://api.hetzner.cloud/v1/servers?name=soleur-bastion"
   v D-failed-run-reads-fresh-for-next-dispatch $?
+  run_step summary "$WS" "${senv[@]}" @inputs.plan_only=true @steps.plan.outcome=success @steps.apply.outcome=skipped @steps.verify.outcome=skipped
+  [[ "$RS_RC" -eq 0 ]] && grep -qxF -- "- next dispatch: the real run, with the confirm value this summary prints above." "$GS" \
+    && ! logged next_dispatch && ! logged "curl " && ! logged terraform && ! grep -qF 'gh workflow run' "$GS"
+  v D-passed-rehearsal-names-the-real-run $?
+  run_step summary "$WS" "${senv[@]}" "@inputs.reason=synthetic"$'\n\n'"**Real run:** forged"
+  [[ "$RS_RC" -eq 0 ]] && grep -qxF -- "- reason: synthetic  **Real run:** forged" "$GS" && ! grep -qE '^\*\*Real run' "$GS"; v D-reason-is-one-line $?
   red_exits D
   poweroff_lines D
   cancel_lines D
@@ -1503,6 +1580,7 @@ smut() { # <label> <expected control line> <suite python> [workflow python]: a m
   mkdir -p "$d/tests/scripts" "$d/.github/workflows"
   ln -s "$REPO/scripts" "$d/scripts"; ln -s "$REPO/tests/scripts/lib" "$d/tests/scripts/lib"; ln -s "$REPO/.github/actions" "$d/.github/actions"; ln -s "$REPO/apps" "$d/apps"
   ln -s "$REPO/.github/workflows/infra-validation.yml" "$d/.github/workflows/infra-validation.yml"
+  ln -s "$REPO/.github/workflows/apply-web-platform-infra.yml" "$d/.github/workflows/apply-web-platform-infra.yml"
   cp "$CWF" "$d/.github/workflows/bastion-host-create.yml"
   python3 -I "$PY" mutate "$SELF" "$d/tests/scripts/$(basename "$SELF")" "$scode" 2>/dev/null || { fail "suite mutation did not land exactly once: $label"; return; }
   if [[ -n "$wcode" ]]; then
@@ -1556,6 +1634,17 @@ expect "refused: a zero exit is RED" RED ctl_refused 0 "the named refusal" "" "t
 expect "refused: another message is RED (the message conjunct)" RED ctl_refused 1 "some other refusal" "" "the named refusal"
 expect "refused: a written pre_ids is RED (the pre_ids conjunct)" RED ctl_refused 1 "the named refusal" "pre_ids=111" "the named refusal"
 expect "refused: the named refusal is OK" OK ctl_refused 1 "the named refusal" "" "the named refusal"
+ctl_not_echoed() { RS_OK=1; RS_RC="$1"; printf '%s\n' "$2" > "$OUT"; printf '%s\n' "$3" > "$GS"; not_echoed ctl; }
+expect "not_echoed: a zero exit is RED" RED ctl_not_echoed 0 "refused" ""
+expect "not_echoed: a marker in the output is RED" RED ctl_not_echoed 1 "got x SYNTHTOKEN" ""
+expect "not_echoed: a workflow command in the output is RED" RED ctl_not_echoed 1 "::warning::x" ""
+expect "not_echoed: a marker in the summary is RED" RED ctl_not_echoed 1 "refused" "got INJECTED"
+expect "not_echoed: a silent refusal is OK" OK ctl_not_echoed 1 "refused" ""
+ctl_tie_summary() { RS_OK=1; RS_RC="$1"; printf '%s\n' "## synthetic" "" "**Real run:** \`confirm=T@${BASE_CTX[github.sha]}\` with \`plan_only=$2\`, while main is still at this commit. If main moved, rehearse again." "" "What the approver is accepting:" "" \
+  "- The approver is the owner, who also dispatches: the approval is not two-party." "- A green run is not monitoring: read knowledge-base/engineering/operations/runbooks/bastion-host.md." "" > "$GS"; : > "$OUT"; tie_summary ctl T ""; }
+expect "tie_summary: the whole block is OK" OK ctl_tie_summary 0 false
+expect "tie_summary: one other word is RED" RED ctl_tie_summary 0 true
+expect "tie_summary: a failed step is RED" RED ctl_tie_summary 1 false
 STEPS="$WORK/ctl-steps"; python3 -I "$PY" extract "$RWF" bastion_host_replace "$STEPS" 2>/dev/null || die "the real workflow did not extract"
 expect "run_step: an expression missing from the table refuses the run" RSOK=0 ctl_rsok tier_b "$WS" '@!steps.creds.outputs.source'
 expect "run_step: a harness value for the step's own env: key refuses the run" RSOK=0 ctl_rsok tier_b "$WS" CRED_SOURCE=tier_b
@@ -1643,7 +1732,7 @@ n_ok="$(grep -c '^OK ' <<<"$CONTROL")"; n_red="$(grep -c '^RED ' <<<"$CONTROL")"
   || die "CONTROL the unmutated workflows are GREEN: ok=${n_ok} red=${n_red} lines=${n_all}; first RED: $(grep -m1 '^RED ' <<<"$CONTROL" | head -c 400)"
 dups="$(sed -E 's/^(OK|RED) ([^ ]+).*/\2/' <<<"$CONTROL" | sort | uniq -d | tr '\n' ' ')"
 [[ -z "$dups" ]] || die "CONTROL check ids printed more than once: ${dups}"
-MIN_CHECKS=267  # measured 2026-11-30 (#12942): the literal number of control checks (never derived from the output)
+MIN_CHECKS=293  # measured 2026-11-30 (#12942): the literal number of control checks (never derived from the output)
 [[ "$n_all" -eq "$MIN_CHECKS" ]] || die "CONTROL the control printed ${n_all} checks, want exactly ${MIN_CHECKS}"
 echo "the unmutated control is GREEN (${n_ok} checks, each id once)"
 echo "checks"
@@ -1904,20 +1993,45 @@ mut "create: the validate step under shell: true" create S S10-create-step-shape
 mut "create: -refresh=false through the plan step env:" create S S10-create-step-shape "$O"'once("          COMMIT_SHA: ${{ github.sha }}\n        run: |\n          set +e\n", "          COMMIT_SHA: ${{ github.sha }}\n          TF_CLI_ARGS_plan: -refresh=false\n        run: |\n          set +e\n")'
 mut "create: -refresh=false on the plan line" create S S10-create-plan-line "$O"'once("terraform plan -no-color -input=false -out=tfplan", "terraform plan -no-color -input=false -refresh=false -out=tfplan")'
 mut "create: the apply step loses its if:" create S S10-create-step-shape "$O"'once("        if: inputs.plan_only != true\n        id: apply\n", "        id: apply\n")'
+mut "create: plan_only typed string" create S S10-create-on-closed "$O"'once("        type: boolean\n", "        type: string\n")'
+mut "replace: plan_only typed string" replace S S9-on-closed "$O"'once("        type: boolean\n", "        type: string\n")'
+mut "create: a workflow_dispatch trigger of its own" create S S10-create-on-closed "$O"'once("on:\n  workflow_call:\n", "on:\n  workflow_dispatch:\n  workflow_call:\n")'
+mut "replace: a third job calls the create callee" replace S S9-callers-closed "$O"'s = s.rstrip("\n") + "\n  third:\n    uses: ./.github/workflows/bastion-host-create.yml\n"; n = s.count("\n  third:\n")'
+mut "create: the reason interpolated into the plan body" create S S10-create-run-no-expression "$O"'once("          rc=${PIPESTATUS[0]}\n", "          echo \"${{ inputs.reason }}\"\n          rc=${PIPESTATUS[0]}\n")'
+mut "create: a second plan on a line that echoes" create S S10-create-plan-line "$O"'ins("          terraform show -no-color tfplan > tfplan.txt", "          terraform plan -refresh=false -out=tfplan || echo x")'
+mut "create: a second plan with a flag before the subcommand" create S S10-create-plan-line "$O"'ins("          terraform show -no-color tfplan > tfplan.txt", "          terraform -chdir=. plan -out=tfplan")'
+mut "create: an untargeted write before the confirm check" create S S10-create-terraform-closed-set "$O"'ins("          echo \"credential source: tier_b (read/write Hetzner token)\"", "          terraform " + "apply -auto-approve")'
+mut "create: TF_CLI_ARGS_plan exported in the plan body" create S S10-create-no-refresh-override "$O"'ins("          doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \\\n            terraform plan", "          export TF_CLI_ARGS_plan=-refresh=false")'
+mut "create: a fourth name in GITHUB_ENV" create S S10-create-github-env-closed "$O"'ins("          printf \x27CI_SSH_PUB=%s\\n\x27 ", "          printf \x27TF_CLI_ARGS_plan=%s\\n\x27 x >> \"$GITHUB_ENV\"")'
+mut "create: the validate step lets one actor through" create S S10-create-validate-reads-nothing-else "$O"'ins("          if [[ \"$PLAN_ONLY\" == true ]]; then\n            if [[ \"$CONFIRM_RAW\"", "          [[ \"${GITHUB_ACTOR:-}\" == x ]] \x26\x26 exit 0")'
+mut "create: the apply job loses its environment" create S S10-create-job-keys-closed "$O"'once("    environment: web-platform-infra-apply\n", "")'
+mut "create: a workflow-level concurrency group" create S S10-create-jobs-closed-top-level "$O"'ins("jobs:\n  bastion_host_create:", "concurrency: x\n")'
+mut "replace: the pin is not checked on plan_only" replace V V-pin-refused-on-plan-only "$O"'once("          if ! (LC_ALL=C; [[ \"$EXPECTED_ID_RAW\"", "          if [[ \"$PLAN_ONLY\" != true ]] \x26\x26 ! (LC_ALL=C; [[ \"$EXPECTED_ID_RAW\"")'
+mut "replace: the value printed after a failed rehearsal" replace V V-summary-no-value-after-a-failed-rehearsal "$O"'once("            if [[ \"${PLAN_OUTCOME}\" == success ]]; then\n", "            if true; then\n")'
+mut "replace: the Commit line says what confirm must hold" replace V V-summary-no-value-on-a-real-run "$O"'once("echo \"**Commit:** \\`${COMMIT_SHA}\\`\"", "echo \"**Commit:** \\`${COMMIT_SHA}\\` (a real run must name it in confirm)\"")'
+mut "replace: a passed rehearsal prints the rehearsal again" replace D D-passed-rehearsal-names-the-real-run "$O"'once("          elif [[ \"${PLAN_ONLY}/${PLAN_OUTCOME}\" == true/success ]]; then", "          elif false; then")'
+for w in replace:D create:X; do
+  mut "${w%%:*}: a reason of several lines" "${w%%:*}" "${w#*:}" "${w#*:}-reason-is-one-line" "$O"'once("$(printf \x27%s\x27 \"${REASON:-n/a}\" | tr \x27\\r\\n\x27 \x27  \x27)", "${REASON:-n/a}")'
+done
 mut "create: INFRA_DIR bound to a secret in the workflow env" create S S10-create-jobs-closed-top-level "$O"'once("  INFRA_DIR: apps/web-platform/infra\n", "  INFRA_DIR: ${{ secrets.DOPPLER_TOKEN }}\n")'
 for w in replace:V:REPLACE create:X:BIRTH; do
   f="${w%%:*}" g="${w#*:}"; t="${g#*:}" g="${g%%:*}"
   ELIF="elif [[ \\\"\$CONFIRM_RAW\\\" != \\\"$t-bastion@\${COMMIT_SHA}\\\" ]]; then"
   mut "$f: the tie compares the @ prefix only" "$f" "$g" "$g-tie-real-other-last-character" "$O"'once("'"$ELIF"'", "elif [[ \"$CONFIRM_RAW\" != \"'"$t"'-bastion@\"* ]]; then")'
   mut "$f: the tie takes the bare token" "$f" "$g" "$g-tie-real-bare-token" "$O"'once("'"$ELIF"'", "elif [[ \"$CONFIRM_RAW\" != \"'"$t"'-bastion\" ]]; then")'
-  mut "$f: the re-run refusal neutered" "$f" "$g" "$g-tie-real-rerun" "$O"'once("elif [[ \"$RUN_ATTEMPT\" != 1 ]]; then", "elif false; then")'
+  mut "$f: the re-run refusal neutered" "$f" "$g" "$g-tie-real-rerun-2" "$O"'once("elif [[ \"$RUN_ATTEMPT\" != 1 ]]; then", "elif false; then")'
   mut "$f: the confirm text echoed into the tie refusal" "$f" "$g" "$g-tie-real-never-echoed" "$O"'once("copy the value from its summary (the value given is not echoed)", "copy the value from its summary (got ${CONFIRM_RAW})")'
   mut "$f: the plan_only arm taken on any run" "$f" "$g" "$g-tie-real-bare-token" "$O"'once("if [[ \"$PLAN_ONLY\" == true ]]; then\n            if [[ \"$CONFIRM_RAW\"", "if true; then\n            if [[ \"$CONFIRM_RAW\"")'
+  mut "$f: the tie takes trailing text" "$f" "$g" "$g-tie-real-trailing-text" "$O"'once("'"$ELIF"'", "elif [[ \"$CONFIRM_RAW\" != \"'"$t"'-bastion@${COMMIT_SHA}\"* ]]; then")'
+  mut "$f: the tie takes any route's token" "$f" "$g" "$g-tie-real-other-route-token" "$O"'once("'"$ELIF"'", "elif [[ \"$CONFIRM_RAW\" != *\"-bastion@${COMMIT_SHA}\" ]]; then")'
+  mut "$f: the tie ignores case" "$f" "$g" "$g-tie-real-recased-token" "$O"'once("'"$ELIF"'", "elif [[ \"${CONFIRM_RAW@U}\" != \"'"$t"'-BASTION@${COMMIT_SHA@U}\" ]]; then")'
+  mut "$f: only the second attempt is refused" "$f" "$g" "$g-tie-real-rerun-3" "$O"'once("elif [[ \"$RUN_ATTEMPT\" != 1 ]]; then", "elif [[ \"$RUN_ATTEMPT\" == 2 ]]; then")'
+  mut "$f: the summary names plan_only=true for the real run" "$f" "$g" "$g-summary-prints-the-real-run-value" "$O"'once("\\`plan_only=false\\`, while", "\\`plan_only=true\\`, while")'
   mut "$f: the summary prints no commit after the token" "$f" "$g" "$g-summary-prints-the-real-run-value" "$O"'once("'"$t"'-bastion@${COMMIT_SHA}\\`", "'"$t"'-bastion\\`")'
 done
 equiv "A6 the TOCTOU servers-read refusal exit 1 -> true" "_bbv_servers_doc removes the document on a failed read (rm -f), so the jq --slurpfile that follows fails under set -e: the step still exits non-zero after the TOCTOU re-read FAILED line" \
   Q Q-servers-read-failure "$O"'once("TOCTOU re-read FAILED ${why#*FAILED }. Nothing applied.\"\n            exit 1", "TOCTOU re-read FAILED ${why#*FAILED }. Nothing applied.\"\n            true")'
-MIN_MUT=232  # the literal number of mut + equiv rows above
+MIN_MUT=261  # the literal number of mut + equiv rows above
 [[ "$MUT_N" -eq "$MIN_MUT" ]] || die "CONTROL ${MUT_N} mutation rows ran, want exactly ${MIN_MUT}"
 
 # ── Suite-helper mutants (ADR-193): a mutated COPY of this suite must still go red ──────────────

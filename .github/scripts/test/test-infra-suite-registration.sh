@@ -598,7 +598,7 @@ WF_ENV_RAW=$(awk '/^env:/ { inenv = 1; print; next } inenv && /^[^[:space:]#]/ {
 # deliberate edit to this file, reviewed as such; nothing else may appear.
 DED_WF_ENV_KEYS=" TERRAFORM_VERSION TF_VAR_terraform_version "
 DED_EXPR_RE='\$\{\{[[:space:]]*(env\.terraform_version|runner\.temp)[[:space:]]*\}\}'   # lowercased text
-# The workflows that carry a COPY of the dedicated job (one member today, so one list). A closed
+# The workflows that carry a COPY of the dedicated job (one dedicated suite today, so one list). A closed
 # literal list: dropping an entry makes that file's mention an unexpected one.
 DED_CALLEES=(.github/workflows/bastion-host-create.yml .github/workflows/bastion-host-replace.yml)
 # The structural allowlist, one violation per output line. Job keys: needs, if, runs-on,
