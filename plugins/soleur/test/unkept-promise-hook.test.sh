@@ -735,7 +735,7 @@ EXPECT_ROWS=$((EXPECT_ROWS + 1))
 [ "$BG_RC" -eq 0 ] && pass "S19 a summary block exits 0 and speaks via stdout JSON" \
   || fail "S19 a summary block exits 0 (got rc=$BG_RC)"
 
-# PARITY (ADR-331): .claude/hooks/monitor-supersede-guard.sh reads the same notification blocks.
+# PARITY (ADR-334): .claude/hooks/monitor-supersede-guard.sh reads the same notification blocks.
 # The two readers are deliberately separate, so the shared definitions are pinned BYTE-EQUAL
 # after whitespace normalization, from comment-stripped source, and the shared selectors are
 # pinned as code forms. Intended differences (NOT compared): the terminal status set (that

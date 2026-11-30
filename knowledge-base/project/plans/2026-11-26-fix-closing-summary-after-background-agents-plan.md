@@ -217,7 +217,7 @@ installed; nothing copied.
   assistant text before it, so "new text" means text written after the LAST finished-agent
   notification. Without it, a pause written before a mid-turn notification passed as a closing:
   the reported defect. The trace prints `SOLEUR_BG_NONEW kind=empty|carried`.]
-- D10 (Ruled by CTO agent, review). Record the precedent as ADR-331 ("a transcript-shape reader may
+- D10 (Ruled by CTO agent, review). Record the precedent as ADR-334 ("a transcript-shape reader may
   block only where a shape change fails open"), with a one-line pointer in
   `monitor-supersede-guard.sh`; no separate off-switch for the arm (the web opt-out already
   covers it, and it blocks at most once per chain). The ordinal is provisional until merge.

@@ -1,4 +1,4 @@
-# ADR-331: A transcript-shape reader may block only where a shape change fails open
+# ADR-334: A transcript-shape reader may block only where a shape change fails open
 
 ## Status
 

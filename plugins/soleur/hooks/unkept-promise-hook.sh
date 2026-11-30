@@ -138,7 +138,7 @@
 #      repetition and similarity detection) prints one stderr line and nothing the operator
 #      reads. stop-hook.sh is left unchanged (its REMINDER is byte-pinned, ADR-084 B3c); a
 #      measured silent end inside a loop reopens that ruling.
-#   9. THE ARM READS AN UNDOCUMENTED FILE FORMAT (ADR-331: a transcript-shape reader may
+#   9. THE ARM READS AN UNDOCUMENTED FILE FORMAT (ADR-334: a transcript-shape reader may
 #      block only where a shape change fails OPEN, which it does here: no L or T reads as
 #      not-woken). Measured on Claude Code 2.1.332; the plugin's engines floor is 2.1.139,
 #      unmeasured. Only the last 4 MiB is read, so an agent launched before that cut never
