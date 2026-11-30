@@ -177,6 +177,10 @@ installed; nothing copied.
   any doubt. Reason: the Stop payload carries no field that says "background work finished";
   the transcript is the only source, and `monitor-supersede-guard.sh` already relies on the same
   shapes. A parity row in the suite keeps the two readers' selector literals in step.
+  [Amended in review, 2026-11-27: only the `<task-notification>` block shapes are shared; the
+  launch, turn-end, prompt and assistant-text shapes are measured in this hook alone. Parity is now
+  byte-equality of the shared `blocks` and `header` defs plus comment-stripped selector code forms
+  (D11).]
 - D3 (Ruled by CTO agent). `stop-hook.sh` is not changed. Reason: inside a ralph loop every Stop is
   blocked and the prompt re-fed; the byte-pinned REMINDER (ADR-084 B3c) has unverified efficacy
   and no in-loop silent end has been measured. The hook header's residual names the in-loop blind
@@ -208,6 +212,20 @@ installed; nothing copied.
   differently from the transcript (fail open). The trace records `nonew=empty|carried`. The CTO's
   second condition, a follow-up that captures a real payload from a live session and pins it as a
   fixture, is listed under Follow-ups for the coordinator to file (the token cannot create issues).
+  [Amended in review, 2026-11-27, Ruled by CTO agent on the test-design seat's dissent: every
+  counted finished-agent notification also resets `newtext` and sets `prev` to the last
+  assistant text before it, so "new text" means text written after the LAST finished-agent
+  notification. Without it, a pause written before a mid-turn notification passed as a closing:
+  the reported defect. The trace prints `SOLEUR_BG_NONEW kind=empty|carried`.]
+- D10 (Ruled by CTO agent, review). Record the precedent as ADR-331 ("a transcript-shape reader may
+  block only where a shape change fails open"), with a one-line pointer in
+  `monitor-supersede-guard.sh`; no separate off-switch for the arm (the web opt-out already
+  covers it, and it blocks at most once per chain). The ordinal is provisional until merge.
+- D11 (Ruled by CTO agent, review). Keep the two transcript readers separate (they differ by
+  design: terminal status set, event bodies, queue-operation records); pin the shared defs
+  byte-equal and list the intended differences in the suite.
+- D12 (review). `hooks.json` gives this Stop hook `"timeout": 10`, like the other guards there;
+  the hook fails open, and after the linear-trim fix the measured worst case is about 1 s.
 - D8. Declined sharp-edges suggestions: a source-text census of every `exit` in the hook, and a
   per-regex "grep exit status is not 2" row. Reason: with one call site placed before every exit
   the census is moot, and a source-text census rots with unrelated edits; each new regex is pinned
@@ -477,6 +495,51 @@ cut (simplicity); `Paused:` offered in the summary reason only for a still-runni
 transcript-reader parity row and the harness version in the header (CTO); `async_launched`
 pre-filter (Kieran); residuals 8-10 and corrected forgery wording (Kieran). DHH's "use the
 transcript alone" was adopted as one of two required signals rather than the only one (D7).
+
+## Code Review (2026-11-27)
+
+Panel at c7ed8f5b5 (tier none, class code; report-only seats): git-history, pattern-recognition,
+architecture, security, code-quality, performance, test-design, structural enumeration; the
+shellcheck receipt came from the scan gate (`ok engine=shellcheck files=2`). All findings were
+pr-introduced and fixed inline in `5d16f81aa`, `a680f0800`, `d7084419f`:
+
+- The conditional-mood arm let gerund announcements through ("Implementing ... now, which would
+  take a minute.", a regression against `main`): now `^<gerund> [^;,:]* (would|could) (take|need|
+  cost|require)` with the `PROMISE_RE` veto pinned by a row (3 seats).
+- Forged notification blocks with a newline in the id injected reduction tokens (wake or hide):
+  every id is held to `[A-Za-z0-9_-]+` (security).
+- The trim regex was quadratic (34 s on one 100k-space run, past the hook timeout): linear trim,
+  pinned by a timed row (security, performance).
+- The carried-pause exemption judged the last LINE with a copied regex and no no-op exclusion, from
+  an 8000-byte tail that could cut a fence: `is_stop_mark` on the final sentence of the whole
+  message (pattern, architecture, code-quality).
+- Parity rows were bare tokens satisfied by comments, and the comments over-claimed shared shapes:
+  byte-equal defs + code forms; wording corrected (pattern, architecture, test-design).
+- The harness accepted two JSON documents (a gate falling through to the promise arm read as one
+  block): one-document check, `kind` asserted, carried-promise row (test-design).
+- Missing fixtures: a woken turn that only ran tools; header-less statuses in `<result>`/`<note>`;
+  compaction summary; legacy string prompt; trimming; old launch before the cut; `scanned=` in the
+  trace (test-design).
+- Stale pause after a mid-turn notification (D7 amended, Ruled by CTO agent); SendMessage resumes
+  count as running again (structural enumeration).
+- Residual 8/9/10 wording; residual intro; test file mode restored to 100755.
+- Declined with reason: extracting a shared jq library (D11); removing the `|| exit 0` before
+  `exit 0` (it is the hook's existing convention); a second pre-filter rewrite beyond the
+  single awk pass.
+
+Mutation battery after the fixes: 32 rows (`mutate2.py`), control green, file restored by hash;
+the one survivor (N3) was a fixture gap, fixed by a new row.
+
+Affected gate (`gate-or-skip.sh`, 284 of 773 selected): 274/792 passed, rc=1. Every red suite
+(`cloudflare-readonly`, `destructive-command-guard-hook`, `destructive-command-guard-mutation`,
+`operator-ack-guard`, `operator-script`, `launch-check/issues-guards`,
+`hook-suite-dep-unresolved`) fails identically on a detached `origin/main` checkout in this
+sandbox; `test-scratch-residue` passes on both when isolated (a contention red); the
+`plugins/soleur` bun suite and `.github/scripts/test/run-all.sh` fail on sandbox-environment
+causes (`hostname` missing, the opencode guard test sharing the destructive-command-guard
+failure). That gate ran before the review commit, which also touched `hooks.json`,
+`monitor-supersede-guard.sh` and the ADR directory (the selection grew from 284 to 327 suites);
+the final-tree gate run at ship covers those.
 
 ## Sharp Edges
 
