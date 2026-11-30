@@ -406,7 +406,7 @@ if grep -q '# guard2-eval-gate-check' "$QUEUE_SUT"; then
   ! cmp -s "$QUEUE_SUT" "$MUT_Q1"
   mut_landed=$?
   bash "$QUEUE_SUT" enqueue --queue-dir "$QDIR" --id "prop-mut1" --category skill --title "Mut1" --target-file "plugins/soleur/commands/go.md" --body-file "$BODY1" 2>/dev/null
-  HEADLESS_MODE=false SOLEUR_RETROSPECTIVE_REDACT_SH="$REDACT_SUT" bash "$MUT_Q1" decide --queue-dir "$QDIR" --id "prop-mut1" --decision approve --rationale "No verdict" 2>/dev/null; mut_rc=$?
+  HEADLESS_MODE=false SOLEUR_GATED_SKILLS_JSON="$PLUGIN_DIR/skills/eval-harness/gated-skills.json" SOLEUR_RETROSPECTIVE_REDACT_SH="$REDACT_SUT" bash "$MUT_Q1" decide --queue-dir "$QDIR" --id "prop-mut1" --decision approve --rationale "No verdict" 2>/dev/null; mut_rc=$?
   if [[ "$mut_landed" -eq 0 && "$mut_rc" -eq 0 ]]; then
     pass "Guard 2 Mutation 1: eval_gate_required bypass mutant is detected (RED)"
   else
@@ -423,7 +423,7 @@ if grep -q '# guard2-headless-check' "$QUEUE_SUT"; then
   chmod +x "$MUT_Q2"
   ! cmp -s "$QUEUE_SUT" "$MUT_Q2"
   mut_landed=$?
-  HEADLESS_MODE=true SOLEUR_RETROSPECTIVE_REDACT_SH="$REDACT_SUT" bash "$MUT_Q2" decide --queue-dir "$QDIR" --id "prop-001" --decision approve --rationale "Headless" 2>/dev/null; mut_rc=$?
+  HEADLESS_MODE=true SOLEUR_GATED_SKILLS_JSON="$PLUGIN_DIR/skills/eval-harness/gated-skills.json" SOLEUR_RETROSPECTIVE_REDACT_SH="$REDACT_SUT" bash "$MUT_Q2" decide --queue-dir "$QDIR" --id "prop-001" --decision approve --rationale "Headless" 2>/dev/null; mut_rc=$?
   if [[ "$mut_landed" -eq 0 && "$mut_rc" -eq 0 ]]; then
     pass "Guard 2 Mutation 2: HEADLESS_MODE refusal bypass mutant is detected (RED)"
   else
