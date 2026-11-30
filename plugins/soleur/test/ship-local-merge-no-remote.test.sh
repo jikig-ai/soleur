@@ -5,7 +5,7 @@
 # both interactive answers, both layouts, every refusal), the zero-remote arms of worktree-manager.sh
 # draft-pr, pr-overlap-preflight.sh and completion-floor.sh, and the SKILL.md / reference wiring.
 # Deterministic: temporary repositories, no network, a gh stub that records every call.
-# Output contract: knowledge-base/project/plans/2026-11-26-fix-ship-local-merge-no-remote-plan.md
+# Output contract: knowledge-base/project/plans/archive/20261130-131221-2026-11-26-fix-ship-local-merge-no-remote-plan.md (and the script header)
 # (### Output Contract).
 #
 # Run: bash plugins/soleur/test/ship-local-merge-no-remote.test.sh
