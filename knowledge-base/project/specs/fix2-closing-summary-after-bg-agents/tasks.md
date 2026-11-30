@@ -33,4 +33,4 @@ lane: single-domain
 - [x] 3.2 `bash scripts/guard-vacuity-floor.test.sh` green.
 - [x] 3.3 Mutation checks from the Guard Contract (M1-M13, N1-N5) each turn a row red.
 - [x] 3.4 Mode `100755` kept; AC6 diff check prints nothing.
-- [x] 3.5 Affected gate: `bash scripts/test-all.sh`.
+- [ ] 3.5 Affected gate: `bash scripts/test-all.sh`.
