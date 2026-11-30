@@ -26,13 +26,14 @@ commit and again from merged `main`.
 
 ## Key Insight
 
-An obligation written in a runbook or an issue comment has no owner once the PR it names starts. The assignment sat in
-two files and the PR could satisfy every gate without opening either. Three things made it look covered:
+An obligation written in a runbook or an issue comment has no owner once the PR it names starts. The assignment sat
+in the runbook and in a comment, and the PR edited that same runbook without doing the step. Three things made it look covered:
 
 - The text named the PR by a placeholder ("PR2"), so searching for the real PR number found nothing.
 - The B10 test stayed green. It asserts that the pin equals a literal in the same test and that the runbook **names** the
   re-pin step. A test that a step is documented is not a test that it was done.
-- The PR was large and its own acceptance criteria came from its plan, which had not absorbed the line.
+- The PR had its own plan, for the tunnel half of the work, and `git grep RULESET_ID` finds nothing in that plan, its
+  tasks or its decision file. What the PR was checked against never contained the step.
 
 When a document hands work to a later PR, copy the line into that PR's plan or body on the day the PR opens, or file an
 issue that the PR closes. At ship time, search the cited issues and touched runbooks for lines addressed to this PR.
@@ -47,7 +48,7 @@ issue that the PR closes. At ship time, search the cited issues and touched runb
 3. **The step 6 wait was attributed to `inngest-host`, although the ruling named only `inngest-host-replace`.**
    Recovery: runbook reworded in `727fbcee84` and the #12742 comment edited with a correction note.
    **Prevention:** quote a ruling's subject verbatim; anything added beyond it is stated as the author's own.
-4. **The first version of the fix widened the parity test beyond the ruled file scope.** Recovery: removed in `3b32cd1865`.
+4. **The first version of the fix widened the parity test beyond the ruled file scope.** Recovery: removed before review ended.
    **Prevention:** diff the change against the ruling's file and assertion list before review.
 5. **Messages to the owner session were held and one expired undelivered.** Recovery: every status went on #12931.
    **Prevention:** across sessions the issue comment is the record; a message is only a pointer to it.
