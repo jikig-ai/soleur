@@ -23,3 +23,17 @@ None
 ## Operator Constraints
 
 - constraint: continue the 12532 issue open children issues (12575 12576 12577 12578)
+
+## Review Dedup Ledger
+
+dedup: 11 raw → 6 unique (`structural-cause roll-up: 6 canonical defect keys`)
+
+| raw finding | canonical defect key | reporting seat(s) | planned fix commit |
+|---|---|---|---|
+| Frontmatter `\r`/Unicode line-separator injection, asymmetric quote escaping (`json.dumps`/`json.loads`), unvalidated `--reviewed-coverage` enum, and unscrubbed `--target-file`/`--run-id` (`proposal-queue.sh:266-358`) | `proposal-queue-frontmatter-and-metadata-integrity` | `security-sentinel,data-integrity-guardian,pattern-recognition-specialist` | `review: harden proposal-queue frontmatter/locking/eval-gate, triage bounds, and redaction patterns (P2/P3)` |
+| `check_gated_target` missing `os.path.normpath` on `--target-file`, fail-open on missing/symlink `gated-skills.json`, and unbound cross-target `--eval-verdict-file` replay (`proposal-queue.sh:233-251,418-435`) | `proposal-queue-eval-gate-normalization-and-binding` | `security-sentinel` | `review: harden proposal-queue frontmatter/locking/eval-gate, triage bounds, and redaction patterns (P2/P3)` |
+| `enqueue` overwriting existing `<id>.md`, `decide` re-deciding non-`pending-operator` proposals, unlocked `append_audit` without `fcntl.flock`/`O_APPEND`, and `eval_accepted` field in `audit.jsonl` (`proposal-queue.sh:253-264,343-359,416-458`) | `proposal-queue-state-and-audit-integrity` | `data-integrity-guardian,performance-oracle` | `review: harden proposal-queue frontmatter/locking/eval-gate, triage bounds, and redaction patterns (P2/P3)` |
+| `triage-session.sh` unbounded transcript read (`RETROSPECTIVE_MAX_TRANSCRIPT_BYTES` tail cap), multiline `^\s*\[FAIL\]` crossing newlines, `PreToolUse.*deny` pattern, `--run-dir` symlink checks, and `stop-hook.sh` single `jq` call + `! -L` guards (`triage-session.sh:74-200`, `stop-hook.sh:88-99`) | `triage-and-stophook-bounds-and-symlinks` | `performance-oracle,security-sentinel` | `review: harden proposal-queue frontmatter/locking/eval-gate, triage bounds, and redaction patterns (P2/P3)` |
+| `retrospective-redact.sh` pre-cap `fh.read(max_bytes + 1)`, Stage-1 JWT regex without leading `\b`, and generic secret-assignment regex (`retrospective-redact.sh:144-191`) | `redact-stage1-bounds-and-patterns` | `data-integrity-guardian,performance-oracle` | `review: harden proposal-queue frontmatter/locking/eval-gate, triage bounds, and redaction patterns (P2/P3)` |
+| `proposal-queue.sh` `-h\|--help` flag support and test-suite granularity assertions (`proposal-queue.sh:18-115`, `retrospective-redact.test.sh`, `proposal-queue.test.sh`) | `cli-help-and-test-granularity-polish` | `pattern-recognition-specialist,test-design-reviewer` | `review: harden proposal-queue frontmatter/locking/eval-gate, triage bounds, and redaction patterns (P2/P3)` |
+

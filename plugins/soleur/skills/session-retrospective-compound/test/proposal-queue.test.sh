@@ -214,13 +214,13 @@ else
   fail "proposal-queue.sh enqueue scrubs secrets, writes pending-operator proposal and audit.jsonl" "rc=$rc err=$(cat "$TMP/t10.err" 2>/dev/null)"
 fi
 
-# Case 11: proposal-queue.sh enqueue detects gated classifier targets from gated-skills.json
+# Case 11: proposal-queue.sh enqueue detects gated classifier targets from gated-skills.json (including unnormalized path)
 bash "$QUEUE_SUT" enqueue \
   --queue-dir "$QDIR" \
   --id "prop-gated-go" \
   --category "skill" \
-  --title "Refine go routing table" \
-  --target-file "plugins/soleur/commands/go.md" \
+  --title "Refine \"go\" routing table" \
+  --target-file "plugins/soleur/commands/../commands/go.md" \
   --body-file "$BODY1" 2>"$TMP/t11a.err"; rc_go=$?
 bash "$QUEUE_SUT" enqueue \
   --queue-dir "$QDIR" \
@@ -232,6 +232,7 @@ bash "$QUEUE_SUT" enqueue \
 if [[ "$rc_go" -eq 0 && "$rc_tr" -eq 0 ]] \
   && grep -q '^eval_gate_required: true$' "$QDIR/prop-gated-go.md" \
   && grep -q '^eval_target: go-routing$' "$QDIR/prop-gated-go.md" \
+  && grep -q '^target_file: plugins/soleur/commands/go.md$' "$QDIR/prop-gated-go.md" \
   && grep -q '^eval_gate_required: true$' "$QDIR/prop-gated-triage.md" \
   && grep -q '^eval_target: ticket-triage$' "$QDIR/prop-gated-triage.md"; then
   pass "proposal-queue.sh enqueue tags proposals targeting gated-skills.json files with eval_gate_required: true"
@@ -239,13 +240,15 @@ else
   fail "proposal-queue.sh enqueue tags proposals targeting gated-skills.json files with eval_gate_required: true" "rc_go=$rc_go rc_tr=$rc_tr"
 fi
 
-# Case 12: proposal-queue.sh enqueue refuses path-traversal --id (exit 2) and refuses --auto-apply (exit 1)
+# Case 12: proposal-queue.sh enqueue refuses path-traversal --id (exit 2), duplicate --id (exit 1), --auto-apply (exit 1), and supports --help (exit 0)
 bash "$QUEUE_SUT" enqueue --queue-dir "$QDIR" --id "../escape" --category skill --title "bad" --body-file "$BODY1" 2>/dev/null; rc_id=$?
+bash "$QUEUE_SUT" enqueue --queue-dir "$QDIR" --id "prop-001" --category skill --title "dup" --body-file "$BODY1" 2>/dev/null; rc_dup=$?
 bash "$QUEUE_SUT" enqueue --queue-dir "$QDIR" --id "prop-auto" --category skill --title "bad" --body-file "$BODY1" --auto-apply 2>/dev/null; rc_auto=$?
-if [[ "$rc_id" -eq 2 && "$rc_auto" -eq 1 && ! -e "$QDIR/prop-auto.md" ]]; then
-  pass "proposal-queue.sh enqueue refuses path-traversal id and --auto-apply fail-closed"
+bash "$QUEUE_SUT" --help >/dev/null 2>&1; rc_help=$?
+if [[ "$rc_id" -eq 2 && "$rc_dup" -eq 1 && "$rc_auto" -eq 1 && "$rc_help" -eq 0 && ! -e "$QDIR/prop-auto.md" ]]; then
+  pass "proposal-queue.sh enqueue refuses path-traversal id, duplicate id, and --auto-apply fail-closed"
 else
-  fail "proposal-queue.sh enqueue refuses path-traversal id and --auto-apply fail-closed" "rc_id=$rc_id rc_auto=$rc_auto"
+  fail "proposal-queue.sh enqueue refuses path-traversal id, duplicate id, and --auto-apply fail-closed" "rc_id=$rc_id rc_dup=$rc_dup rc_auto=$rc_auto rc_help=$rc_help"
 fi
 
 # Case 13: proposal-queue.sh enqueue fails closed (exit 1) when body fails Stage-2 redaction verification
@@ -259,16 +262,16 @@ else
   fail "proposal-queue.sh enqueue aborts fail-closed when redaction gate rejects encoded secret" "rc_b64=$rc_b64"
 fi
 
-# Case 14: proposal-queue.sh show renders heal-skill preview and list --json outputs JSON array
+# Case 14: proposal-queue.sh show renders heal-skill preview and list --json outputs exact expected ID set
 SHOW_OUT="$(bash "$QUEUE_SUT" show --queue-dir "$QDIR" --id "prop-gated-go" 2>"$TMP/t14.err")"; rc_show=$?
 LIST_JSON="$(bash "$QUEUE_SUT" list --queue-dir "$QDIR" --status pending-operator --json 2>"$TMP/t14l.err")"; rc_list=$?
 if [[ "$rc_show" -eq 0 && "$rc_list" -eq 0 ]] \
   && printf '%s\n' "$SHOW_OUT" | grep -q 'heal-skill' \
   && printf '%s\n' "$SHOW_OUT" | grep -q 'eval_gate_required: true' \
-  && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if isinstance(d, list) and len(d)==3 else 1)' "$LIST_JSON"; then
-  pass "proposal-queue.sh show renders heal-skill diff preview and list --json returns 3 pending items"
+  && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if isinstance(d, list) and {x.get("id") for x in d}=={"prop-001","prop-gated-go","prop-gated-triage"} else 1)' "$LIST_JSON"; then
+  pass "proposal-queue.sh show renders heal-skill diff preview and list --json returns expected pending IDs"
 else
-  fail "proposal-queue.sh show renders heal-skill diff preview and list --json returns 3 pending items" "rc_show=$rc_show rc_list=$rc_list"
+  fail "proposal-queue.sh show renders heal-skill diff preview and list --json returns expected pending IDs" "rc_show=$rc_show rc_list=$rc_list"
 fi
 
 # Case 15: proposal-queue.sh decide refuses approval under HEADLESS_MODE=true
@@ -277,35 +280,45 @@ HEADLESS_MODE=true bash "$QUEUE_SUT" decide \
   --id "prop-001" \
   --decision approve \
   --rationale "Unattended approve attempt" 2>"$TMP/t15.err"; rc_hl=$?
-if [[ "$rc_hl" -ne 0 ]] && grep -q '^status: pending-operator$' "$QDIR/prop-001.md"; then
+if [[ "$rc_hl" -eq 1 ]] && grep -q 'approval refused in headless mode' "$TMP/t15.err" && grep -q '^status: pending-operator$' "$QDIR/prop-001.md"; then
   pass "proposal-queue.sh decide refuses approval under HEADLESS_MODE=true fail-closed"
 else
   fail "proposal-queue.sh decide refuses approval under HEADLESS_MODE=true fail-closed" "rc_hl=$rc_hl"
 fi
 
-# Case 16: proposal-queue.sh decide refuses approval on gated proposal without verdict or with accept: false
+# Case 16: proposal-queue.sh decide refuses approval on gated proposal without verdict, with accept: false, or with mismatched target
 VERDICT_FALSE="$TMP/verdict-false.json"
+VERDICT_WRONG_TARGET="$TMP/verdict-wrong-target.json"
 printf '{"accept": false, "reason": "corpus_regressed"}\n' > "$VERDICT_FALSE"
+printf '{"accept": true, "target": "ticket-triage"}\n' > "$VERDICT_WRONG_TARGET"
 HEADLESS_MODE=false bash "$QUEUE_SUT" decide \
   --queue-dir "$QDIR" \
   --id "prop-gated-go" \
   --decision approve \
-  --rationale "Try without verdict" 2>/dev/null; rc_nov=$?
+  --rationale "Try without verdict" 2>"$TMP/t16a.err"; rc_nov=$?
 HEADLESS_MODE=false bash "$QUEUE_SUT" decide \
   --queue-dir "$QDIR" \
   --id "prop-gated-go" \
   --decision approve \
   --rationale "Try with false verdict" \
-  --eval-verdict-file "$VERDICT_FALSE" 2>/dev/null; rc_falsev=$?
-if [[ "$rc_nov" -ne 0 && "$rc_falsev" -ne 0 ]] && grep -q '^status: pending-operator$' "$QDIR/prop-gated-go.md"; then
-  pass "proposal-queue.sh decide refuses approval on eval-gated proposal without accept: true verdict"
+  --eval-verdict-file "$VERDICT_FALSE" 2>"$TMP/t16b.err"; rc_falsev=$?
+HEADLESS_MODE=false bash "$QUEUE_SUT" decide \
+  --queue-dir "$QDIR" \
+  --id "prop-gated-go" \
+  --decision approve \
+  --rationale "Try with wrong target verdict" \
+  --eval-verdict-file "$VERDICT_WRONG_TARGET" 2>"$TMP/t16c.err"; rc_wrongt=$?
+if [[ "$rc_nov" -eq 1 && "$rc_falsev" -eq 1 && "$rc_wrongt" -eq 1 ]] \
+  && grep -q 'eval-harness' "$TMP/t16a.err" \
+  && grep -q '^status: pending-operator$' "$QDIR/prop-gated-go.md"; then
+  pass "proposal-queue.sh decide refuses approval on eval-gated proposal without matching accept: true verdict"
 else
-  fail "proposal-queue.sh decide refuses approval on eval-gated proposal without accept: true verdict" "rc_nov=$rc_nov rc_falsev=$rc_falsev"
+  fail "proposal-queue.sh decide refuses approval on eval-gated proposal without matching accept: true verdict" "rc_nov=$rc_nov rc_falsev=$rc_falsev rc_wrongt=$rc_wrongt"
 fi
 
-# Case 17: proposal-queue.sh decide approves gated proposal when verdict has accept: true and records audit trail
+# Case 17: proposal-queue.sh decide approves gated proposal when verdict has accept: true, preserves quoted title, and records audit trail
 VERDICT_TRUE="$TMP/verdict-true.json"
-printf '{"accept": true, "reason": "non-regression"}\n' > "$VERDICT_TRUE"
+printf '{"accept": true, "target": "go-routing", "reason": "non-regression"}\n' > "$VERDICT_TRUE"
 HEADLESS_MODE=false bash "$QUEUE_SUT" decide \
   --queue-dir "$QDIR" \
   --id "prop-gated-go" \
@@ -314,26 +327,33 @@ HEADLESS_MODE=false bash "$QUEUE_SUT" decide \
   --eval-verdict-file "$VERDICT_TRUE" 2>"$TMP/t17.err"; rc_app=$?
 if [[ "$rc_app" -eq 0 ]] \
   && grep -q '^status: approved$' "$QDIR/prop-gated-go.md" \
+  && grep -q '^title: "Refine \\"go\\" routing table"$' "$QDIR/prop-gated-go.md" \
   && ! grep -qF "$TOK_DOPPLER" "$QDIR/prop-gated-go.md" \
   && ! grep -qF "$TOK_DOPPLER" "$QDIR/audit.jsonl" \
-  && grep -q '"to_status": "approved"' "$QDIR/audit.jsonl"; then
+  && grep -q '"to_status": "approved"' "$QDIR/audit.jsonl" \
+  && grep -q '"eval_accepted": true' "$QDIR/audit.jsonl"; then
   pass "proposal-queue.sh decide approves gated proposal with accept: true verdict and scrubs rationale"
 else
   fail "proposal-queue.sh decide approves gated proposal with accept: true verdict and scrubs rationale" "rc_app=$rc_app err=$(cat "$TMP/t17.err" 2>/dev/null)"
 fi
 
-# Case 18: proposal-queue.sh decide rejects proposal without requiring eval verdict
+# Case 18: proposal-queue.sh decide rejects proposal without requiring eval verdict and refuses re-deciding terminal proposal
 HEADLESS_MODE=false bash "$QUEUE_SUT" decide \
   --queue-dir "$QDIR" \
   --id "prop-gated-triage" \
   --decision reject \
   --rationale "Not needed" 2>"$TMP/t18.err"; rc_rej=$?
-if [[ "$rc_rej" -eq 0 ]] \
+HEADLESS_MODE=false bash "$QUEUE_SUT" decide \
+  --queue-dir "$QDIR" \
+  --id "prop-gated-triage" \
+  --decision approve \
+  --rationale "Try flipping terminal rejected proposal" 2>"$TMP/t18b.err"; rc_redecide=$?
+if [[ "$rc_rej" -eq 0 && "$rc_redecide" -eq 1 ]] \
   && grep -q '^status: rejected$' "$QDIR/prop-gated-triage.md" \
   && grep -q '"to_status": "rejected"' "$QDIR/audit.jsonl"; then
-  pass "proposal-queue.sh decide transitions rejected proposal and records audit trail"
+  pass "proposal-queue.sh decide transitions rejected proposal, refuses terminal re-decision, and records audit trail"
 else
-  fail "proposal-queue.sh decide transitions rejected proposal and records audit trail" "rc_rej=$rc_rej"
+  fail "proposal-queue.sh decide transitions rejected proposal, refuses terminal re-decision, and records audit trail" "rc_rej=$rc_rej rc_redecide=$rc_redecide"
 fi
 
 # Case 19: stop-hook.sh exits 0 silently when no ralph-loop and clean transcript (#12577)

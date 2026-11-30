@@ -94,12 +94,13 @@ Soleur BYOK: $TOK_SOLEUR
 GitHub: $TOK_GHP and $TOK_GHPAT
 Stripe: $TOK_STRIPE $TOK_WHSEC $TOK_ACCT $TOK_CUS
 Supabase: $TOK_SBP and $TOK_SBSEC
-JWT: $TOK_JWT
+JWT: token_$TOK_JWT
 Slack: $TOK_SLACK
 AWS: $TOK_AWS
 Database URL: $TOK_PG
 Header: $TOK_BEARER
 Env: $TOK_ENV
+Generic: api_key: "GenericApiKeySecretValue12345"
 Linear: $TOK_LINEAR
 Contact: $TOK_EMAIL from $TOK_IPV4 (session $TOK_UUID)
 Cloudflare: $TOK_CF
@@ -120,12 +121,18 @@ if [[ "$rc" -eq 0 && "$eng_rc" -eq 0 && -f "$DIRTY_OUT" ]] \
   && ! grep -qF "$TOK_GHP" "$DIRTY_OUT" \
   && ! grep -qF "$TOK_GHPAT" "$DIRTY_OUT" \
   && ! grep -qF "$TOK_STRIPE" "$DIRTY_OUT" \
+  && ! grep -qF "$TOK_WHSEC" "$DIRTY_OUT" \
+  && ! grep -qF "$TOK_ACCT" "$DIRTY_OUT" \
+  && ! grep -qF "$TOK_CUS" "$DIRTY_OUT" \
   && ! grep -qF "$TOK_SBP" "$DIRTY_OUT" \
+  && ! grep -qF "$TOK_SBSEC" "$DIRTY_OUT" \
   && ! grep -qF "$TOK_JWT" "$DIRTY_OUT" \
   && ! grep -qF "$TOK_SLACK" "$DIRTY_OUT" \
   && ! grep -qF "$TOK_AWS" "$DIRTY_OUT" \
   && ! grep -qF "SuperSecretPw99" "$DIRTY_OUT" \
   && ! grep -qF "BearerSecretTokenValue1234567890" "$DIRTY_OUT" \
+  && ! grep -qF "env_secret_value_987654321" "$DIRTY_OUT" \
+  && ! grep -qF "GenericApiKeySecretValue12345" "$DIRTY_OUT" \
   && ! grep -qF "$TOK_EMAIL" "$DIRTY_OUT" \
   && ! grep -qF "$TOK_IPV4" "$DIRTY_OUT" \
   && ! grep -qF "$TOK_UUID" "$DIRTY_OUT" \

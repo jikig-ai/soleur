@@ -84,18 +84,24 @@ maybe_trigger_retrospective() {
   [[ -f "$triage_script" ]] || return 0
   read_hook_input_once
   [[ -z "$HOOK_INPUT" ]] && return 0
-  local stop_active
-  stop_active=$(printf '%s' "$HOOK_INPUT" | jq -r '.stop_hook_active // false' 2>/dev/null || echo "false")
+  local stop_active transcript_path run_dir triage_out signals
+  IFS=$'\t' read -r stop_active transcript_path < <(
+    printf '%s' "$HOOK_INPUT" | jq -r '[(.stop_hook_active // false | tostring), (.transcript_path // "")] | @tsv' 2>/dev/null || printf 'false\t\n'
+  )
   [[ "$stop_active" == "true" ]] && return 0
-  local transcript_path run_dir triage_out signals
-  transcript_path=$(printf '%s' "$HOOK_INPUT" | jq -r '.transcript_path // empty' 2>/dev/null || true)
   run_dir="${SOLEUR_RETROSPECTIVE_RUN_DIR:-}"
-  if [[ -z "$transcript_path" || ! -f "$transcript_path" ]] && [[ -z "$run_dir" || ! -d "$run_dir" ]]; then
+  if [[ -z "$run_dir" && "${SOLEUR_RETROSPECTIVE_ON_STOP:-0}" == "1" && -d "$PROJECT_ROOT/.soleur/runs" && ! -L "$PROJECT_ROOT/.soleur/runs" ]]; then
+    local cand
+    for cand in "$PROJECT_ROOT/.soleur/runs"/*; do
+      [[ -d "$cand" && ! -L "$cand" && -f "$cand/run_health.json" && ! -L "$cand/run_health.json" ]] && run_dir="$cand"
+    done
+  fi
+  if [[ -z "$transcript_path" || ! -f "$transcript_path" || -L "$transcript_path" ]] && [[ -z "$run_dir" || ! -d "$run_dir" || -L "$run_dir" ]]; then
     return 0
   fi
   local -a triage_args=()
-  [[ -n "$transcript_path" && -f "$transcript_path" ]] && triage_args+=(--transcript "$transcript_path")
-  [[ -n "$run_dir" && -d "$run_dir" ]] && triage_args+=(--run-dir "$run_dir")
+  [[ -n "$transcript_path" && -f "$transcript_path" && ! -L "$transcript_path" ]] && triage_args+=(--transcript "$transcript_path")
+  [[ -n "$run_dir" && -d "$run_dir" && ! -L "$run_dir" ]] && triage_args+=(--run-dir "$run_dir")
   triage_out=$(bash "$triage_script" "${triage_args[@]}" 2>/dev/null || true)
   if printf '%s\n' "$triage_out" | grep -q '^WARRANTS_DEEP_ANALYSIS: true$'; then
     signals=$(printf '%s\n' "$triage_out" | awk -F': ' '/^SIGNALS_MATCHED:/ {print $2; exit}')

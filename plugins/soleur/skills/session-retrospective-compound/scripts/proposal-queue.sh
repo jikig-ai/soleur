@@ -20,6 +20,11 @@ if [[ $# -eq 0 ]]; then
   exit 2
 fi
 
+if [[ "$1" == "-h" || "$1" == "--help" ]]; then
+  echo "usage: proposal-queue.sh <enqueue|list|show|decide|--discover> [options]"
+  exit 0
+fi
+
 if [[ "$1" == "--discover" ]]; then
   DISC_TMP="$(mktemp -d -t propqueue-disc.XXXXXXXX)" || { echo "proposal-queue: mktemp failed" >&2; exit 2; }
   trap 'rm -rf "$DISC_TMP"' EXIT
@@ -105,6 +110,9 @@ while [[ $# -gt 0 ]]; do
       EVAL_VERDICT_FILE="$2"; shift 2 ;;
     --headless)
       HEADLESS_FLAG=1; shift ;;
+    -h|--help)
+      echo "usage: proposal-queue.sh <enqueue|list|show|decide|--discover> [options]"
+      exit 0 ;;
     --auto-apply)
       echo "proposal-queue: --auto-apply refused — all proposals are pending-operator only" >&2
       exit 1 ;;
@@ -125,6 +133,7 @@ python3 - "$SUBCMD" "$QUEUE_DIR" "$REDACT_SH" "$GATED_SKILLS_JSON" "$SCRATCH_DIR
   "$PROP_ID" "$CATEGORY" "$TITLE" "$TARGET_FILE" "$RUN_ID" "$REVIEWED_COVERAGE" \
   "$BODY_FILE" "$STATUS_FILTER" "$JSON_OUT" "$DECISION" "$RATIONALE" "$EVAL_VERDICT_FILE" <<'PY'
 import datetime
+import fcntl
 import glob
 import json
 import os
@@ -154,6 +163,7 @@ import sys
 
 json_out = (json_out_s == "1")
 ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+CTRL_RE = re.compile(r"[\x00-\x1f\x7f\x85\u2028\u2029]")
 VALID_CATEGORIES = {
     "workflow",
     "agent",
@@ -165,6 +175,7 @@ VALID_CATEGORIES = {
     "glossary",
     "test",
 }
+VALID_COVERAGES = {"full", "sequential-fallback"}
 
 REDACT_REQUIRED = True  # guard2-redact-body
 ENFORCE_EVAL_GATE = True  # guard2-eval-gate-check
@@ -226,28 +237,42 @@ def scrub_file(in_path: str, mode: str) -> str:
         return fh.read()
 
 def scrub_text(raw_text: str, mode: str = "file") -> str:
+    clean_in = CTRL_RE.sub(" ", raw_text)
     in_path = os.path.join(scratch_dir, "inline-input.md")
-    atomic_write(in_path, raw_text if raw_text.endswith("\n") else raw_text + "\n")
+    atomic_write(in_path, clean_in if clean_in.endswith("\n") else clean_in + "\n")
     return scrub_file(in_path, mode).strip()
+
+def normalize_rel_path(p: str) -> str:
+    if not p or p == "none":
+        return "none"
+    if CTRL_RE.search(p):
+        sys.stderr.write("proposal-queue: control character in --target-file refused\n")
+        sys.exit(2)
+    norm = os.path.normpath(p.replace("\\", "/").strip())
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm.lstrip("/")
 
 def check_gated_target(tfile: str):
     if not tfile or tfile == "none":
         return False, "none"
-    norm_t = tfile.lstrip("./")
-    if os.path.isfile(gated_skills_json) and not os.path.islink(gated_skills_json):
-        try:
-            with open(gated_skills_json, "r", encoding="utf-8") as fh:
-                data = json.load(fh)
-            entries = data if isinstance(data, list) else data.get("skills", [])
-            for entry in entries:
-                if not isinstance(entry, dict):
-                    continue
-                sf = str(entry.get("source_file", "")).lstrip("./")
-                if sf and (norm_t == sf or norm_t.endswith("/" + sf)):
-                    return True, str(entry.get("target", sf))
-        except Exception:
-            sys.stderr.write("proposal-queue: failed to read gated-skills.json\n")
-            sys.exit(2)
+    norm_t = normalize_rel_path(tfile)
+    if not os.path.isfile(gated_skills_json) or os.path.islink(gated_skills_json):
+        sys.stderr.write("proposal-queue: gated-skills.json missing or symlink\n")
+        sys.exit(2)
+    try:
+        with open(gated_skills_json, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        entries = data if isinstance(data, list) else data.get("skills", [])
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            sf = normalize_rel_path(str(entry.get("source_file", "")))
+            if sf and sf != "none" and (norm_t == sf or norm_t.endswith("/" + sf)):
+                return True, str(entry.get("target", sf))
+    except Exception:
+        sys.stderr.write("proposal-queue: failed to read gated-skills.json\n")
+        sys.exit(2)
     return False, "none"
 
 def append_audit(qdir: str, record: dict):
@@ -256,12 +281,25 @@ def append_audit(qdir: str, record: dict):
     if os.path.islink(audit_path):
         sys.stderr.write("proposal-queue: symlink audit.jsonl refused\n")
         sys.exit(2)
-    existing = ""
-    if os.path.isfile(audit_path):
-        with open(audit_path, "r", encoding="utf-8") as fh:
-            existing = fh.read()
-    line = json.dumps(record, sort_keys=True) + "\n"
-    atomic_write(audit_path, existing + line)
+    lock_path = os.path.join(qdir, ".audit.lock")
+    if os.path.islink(lock_path):
+        sys.stderr.write("proposal-queue: symlink .audit.lock refused\n")
+        sys.exit(2)
+    lock_flags = os.O_WRONLY | os.O_CREAT
+    if hasattr(os, "O_NOFOLLOW"):
+        lock_flags |= os.O_NOFOLLOW
+    lock_fd = os.open(lock_path, lock_flags, 0o600)
+    with os.fdopen(lock_fd, "w") as lfh:
+        fcntl.flock(lfh.fileno(), fcntl.LOCK_EX)
+        app_flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+        if hasattr(os, "O_NOFOLLOW"):
+            app_flags |= os.O_NOFOLLOW
+        afd = os.open(audit_path, app_flags, 0o644)
+        line = (json.dumps(record, sort_keys=True) + "\n").encode("utf-8")
+        try:
+            os.write(afd, line)
+        finally:
+            os.close(afd)
 
 def parse_proposal(path: str):
     with open(path, "r", encoding="utf-8") as fh:
@@ -271,10 +309,18 @@ def parse_proposal(path: str):
         return {}, text
     fm_lines, body = m.group(1), m.group(2)
     meta = {}
-    for line in fm_lines.splitlines():
+    for line in fm_lines.split("\n"):
         if ":" in line:
             k, v = line.split(":", 1)
-            meta[k.strip()] = v.strip().strip('"')
+            k_str = k.strip()
+            v_str = v.strip()
+            if v_str.startswith('"') and v_str.endswith('"'):
+                try:
+                    meta[k_str] = str(json.loads(v_str))
+                except Exception:
+                    meta[k_str] = v_str.strip('"')
+            else:
+                meta[k_str] = v_str
     return meta, body
 
 def render_proposal(meta: dict, body: str) -> str:
@@ -295,10 +341,9 @@ def render_proposal(meta: dict, body: str) -> str:
     lines = ["---"]
     for k in keys:
         if k in meta and meta[k] != "":
-            val = str(meta[k]).replace("\n", " ")
+            val = CTRL_RE.sub(" ", str(meta[k]))
             if k in ("title", "decision_rationale"):
-                val_esc = val.replace('"', '\\"')
-                lines.append(f'{k}: "{val_esc}"')
+                lines.append(f"{k}: {json.dumps(val)}")
             else:
                 lines.append(f"{k}: {val}")
     lines.append("---")
@@ -311,6 +356,14 @@ if subcmd == "enqueue":
     if category not in VALID_CATEGORIES:
         sys.stderr.write(f"proposal-queue: invalid --category '{category}'\n")
         sys.exit(2)
+    cov = reviewed_coverage or "full"
+    if cov not in VALID_COVERAGES:
+        sys.stderr.write(f"proposal-queue: invalid --reviewed-coverage '{cov}'\n")
+        sys.exit(2)
+    rid = run_id or "none"
+    if rid != "none" and not ID_RE.match(rid):
+        sys.stderr.write(f"proposal-queue: invalid --run-id '{rid}'\n")
+        sys.exit(2)
     if not title or not body_file:
         sys.stderr.write("proposal-queue: enqueue requires --id, --title, and --body-file\n")
         sys.exit(2)
@@ -318,6 +371,13 @@ if subcmd == "enqueue":
         sys.stderr.write("proposal-queue: --body-file missing or symlink\n")
         sys.exit(2)
     ensure_queue_dir(queue_dir)
+    prop_path = os.path.join(queue_dir, f"{prop_id}.md")
+    if os.path.lexists(prop_path):
+        sys.stderr.write(f"proposal-queue: proposal '{prop_id}' already exists\n")
+        sys.exit(1)
+    norm_target = normalize_rel_path(target_file) if (target_file and target_file != "none") else "none"
+    if norm_target != "none":
+        norm_target = scrub_text(norm_target, "file")
     mode_map = {
         "new-component": "issue",
         "learning": "learning",
@@ -326,21 +386,20 @@ if subcmd == "enqueue":
     rmode = mode_map.get(category, "file")
     scrubbed_body = scrub_file(body_file, rmode)
     scrubbed_title = scrub_text(title, "file")
-    eval_req, eval_target = check_gated_target(target_file)
+    eval_req, eval_target = check_gated_target(norm_target)
     now = utc_now()
     meta = {
         "id": prop_id,
         "status": "pending-operator",
         "category": category,
         "title": scrubbed_title,
-        "target_file": target_file or "none",
-        "run_id": run_id or "none",
+        "target_file": norm_target,
+        "run_id": rid,
         "eval_gate_required": "true" if eval_req else "false",
         "eval_target": eval_target,
-        "reviewed_coverage": reviewed_coverage or "full",
+        "reviewed_coverage": cov,
         "created_at": now,
     }
-    prop_path = os.path.join(queue_dir, f"{prop_id}.md")
     atomic_write(prop_path, render_proposal(meta, scrubbed_body))
     append_audit(
         queue_dir,
@@ -349,10 +408,11 @@ if subcmd == "enqueue":
             "event": "enqueued",
             "id": prop_id,
             "category": category,
-            "target_file": target_file or "none",
+            "target_file": norm_target,
             "from_status": "none",
             "to_status": "pending-operator",
             "eval_gate_required": eval_req,
+            "eval_accepted": None,
             "eval_target": eval_target,
             "rationale": f"Enqueued pending-operator proposal ({scrubbed_title})",
         },
@@ -415,7 +475,15 @@ elif subcmd == "decide":
         sys.exit(2)
     meta, body = parse_proposal(prop_path)
     old_status = meta.get("status", "pending-operator")
-    eval_req = (meta.get("eval_gate_required") == "true")
+    if old_status != "pending-operator":
+        sys.stderr.write(f"proposal-queue: proposal '{prop_id}' is already in terminal status '{old_status}'\n")
+        sys.exit(1)
+    live_req, live_target = check_gated_target(meta.get("target_file", "none"))
+    eval_req = (meta.get("eval_gate_required") == "true") or live_req
+    eff_target = meta.get("eval_target", "none")
+    if eff_target in ("", "none") and live_target != "none":
+        eff_target = live_target
+    eval_accepted = None
 
     if decision == "approve" and eval_req and ENFORCE_EVAL_GATE:
         if not eval_verdict_file or not os.path.isfile(eval_verdict_file) or os.path.islink(eval_verdict_file):
@@ -432,6 +500,13 @@ elif subcmd == "decide":
         if not isinstance(verdict, dict) or verdict.get("accept") is not True:
             sys.stderr.write("proposal-queue: eval-harness verdict did not pass (accept != true)\n")
             sys.exit(1)
+        v_target = verdict.get("target")
+        if v_target and eff_target not in ("", "none") and str(v_target) != eff_target:
+            sys.stderr.write(
+                f"proposal-queue: eval-harness verdict target '{v_target}' does not match proposal target '{eff_target}'\n"
+            )
+            sys.exit(1)
+        eval_accepted = True
 
     scrubbed_rat = scrub_text(rationale, "file")
     new_status = "approved" if decision == "approve" else "rejected"
@@ -451,7 +526,8 @@ elif subcmd == "decide":
             "from_status": old_status,
             "to_status": new_status,
             "eval_gate_required": eval_req,
-            "eval_target": meta.get("eval_target", "none"),
+            "eval_accepted": eval_accepted,
+            "eval_target": eff_target,
             "rationale": scrubbed_rat,
         },
     )

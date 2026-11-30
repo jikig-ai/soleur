@@ -71,11 +71,11 @@ EOF
   exit 1
 fi
 
-if [[ -n "$RUN_DIR" && -z "$RUN_HEALTH" ]]; then
+if [[ -n "$RUN_DIR" && ! -L "$RUN_DIR" && -z "$RUN_HEALTH" ]]; then
   RUN_HEALTH="$RUN_DIR/run_health.json"
 fi
 
-python3 - "$RUN_DIR" "$RUN_HEALTH" "$TRANSCRIPT" "$SESSION_STATE" "$DURATION_THRESHOLD_SEC" "$TOOL_FAILURE_THRESHOLD" <<'PY'
+python3 - "$RUN_DIR" "$RUN_HEALTH" "$TRANSCRIPT" "$SESSION_STATE" "$DURATION_THRESHOLD_SEC" "$TOOL_FAILURE_THRESHOLD" "${RETROSPECTIVE_MAX_TRANSCRIPT_BYTES:-2097152}" <<'PY'
 import datetime
 import glob
 import json
@@ -83,10 +83,11 @@ import os
 import re
 import sys
 
-run_dir, run_health_path, transcript_path, session_state_path, dur_thresh_s, tf_thresh_s = sys.argv[1:7]
+run_dir, run_health_path, transcript_path, session_state_path, dur_thresh_s, tf_thresh_s, max_tr_bytes_s = sys.argv[1:8]
 try:
     dur_thresh = int(dur_thresh_s)
     tf_thresh = int(tf_thresh_s)
+    max_tr_bytes = int(max_tr_bytes_s)
 except ValueError:
     sys.stderr.write("triage-session: thresholds must be integers\n")
     sys.exit(2)
@@ -106,7 +107,12 @@ def parse_iso(ts: str):
 
 # 1. Inspect run_health.json
 rh = None
-if run_health_path and os.path.isfile(run_health_path) and not os.path.islink(run_health_path):
+if (
+    run_health_path
+    and not (run_dir and os.path.islink(run_dir))
+    and os.path.isfile(run_health_path)
+    and not os.path.islink(run_health_path)
+):
     try:
         with open(run_health_path, "r", encoding="utf-8") as fh:
             rh = json.load(fh)
@@ -150,7 +156,7 @@ if isinstance(rh, dict):
 abandoned_reasons = []
 if run_dir and os.path.isdir(run_dir) and not os.path.islink(run_dir):
     prompts_dir = os.path.join(run_dir, "phase_prompts")
-    if os.path.isdir(prompts_dir):
+    if os.path.isdir(prompts_dir) and not os.path.islink(prompts_dir):
         retries = sorted(glob.glob(os.path.join(prompts_dir, "*.attempt-[2-9]*.md")))
         if retries:
             abandoned_reasons.append(f"phase_prompt_retries={len(retries)}")
@@ -165,11 +171,14 @@ if session_state_path and os.path.isfile(session_state_path) and not os.path.isl
     except OSError:
         pass
 
-# 3. Inspect transcript
+# 3. Inspect transcript (bounded to tail max_tr_bytes to keep Stop-hook latency O(1))
 if transcript_path and os.path.isfile(transcript_path) and not os.path.islink(transcript_path):
     try:
-        with open(transcript_path, "r", encoding="utf-8", errors="replace") as fh:
-            tr_text = fh.read()
+        fsize = os.path.getsize(transcript_path)
+        with open(transcript_path, "rb") as fh:
+            if max_tr_bytes > 0 and fsize > max_tr_bytes:
+                fh.seek(fsize - max_tr_bytes)
+            tr_text = fh.read().decode("utf-8", errors="replace")
     except OSError:
         tr_text = ""
 
@@ -185,10 +194,11 @@ if transcript_path and os.path.isfile(transcript_path) and not os.path.islink(tr
             details.append(f"operator_corrections={corr_hits}")
 
         tf_patterns = [
-            r"(?m)^Exit code:\s*[1-9][0-9]*\b",
+            r"(?m)^Exit code:[ \t]*[1-9][0-9]*\b",
             r"\bpermission\.rejected\b",
+            r"(?i)\bPreToolUse\b[^\n]*\bdeny\b",
             r"\bSOLEUR_FLOOR_HALT\b",
-            r"(?m)^\s*\[FAIL\]\s+",
+            r"(?m)^[ \t]*\[FAIL\][ \t]+",
         ]
         tf_hits = sum(len(re.findall(p, tr_text)) for p in tf_patterns)
         if tf_hits >= tf_thresh:

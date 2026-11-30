@@ -141,7 +141,7 @@ except ValueError:
 
 try:
     with open(in_path, "rb") as fh:
-        raw = fh.read()
+        raw = fh.read(max_bytes + 1)
 except OSError:
     sys.stderr.write("retrospective-redact: failed to read input\n")
     sys.exit(2)
@@ -175,7 +175,7 @@ PATTERNS = [
     (re.compile(r"\bacct_[A-Za-z0-9]{16,}\b", F), "[REDACTED]"),
     (re.compile(r"\b(?:cus|pi|seti|sub|in)_[A-Za-z0-9]{14,}\b", F), "[REDACTED]"),
     (re.compile(r"\bsbp_[A-Za-z0-9]{20,}\b|\b(?:sb_secret|sb_publishable)_[A-Za-z0-9]{20,}\b", F), "[REDACTED]"),
-    (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}", F), "[REDACTED]"),
+    (re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}", F), "[REDACTED]"),
     (re.compile(r"\bxox[baprsce]-[A-Za-z0-9-]{10,}", F), "[REDACTED]"),
     (re.compile(r"https://hooks\.slack\.com/services/T[A-Z0-9]+/[A-Z0-9]+/[A-Za-z0-9_-]{24,}", F), "[REDACTED]"),
     (re.compile(r"https://(?:canary\.|ptb\.)?discord(?:app)?\.com/api/webhooks/[0-9]{17,20}/[A-Za-z0-9_-]{60,}", F), "[REDACTED]"),
@@ -185,6 +185,7 @@ PATTERNS = [
     (re.compile(r"(?i)\b(?:postgres(?:ql)?(?:\+[a-z0-9_]+)?|mysql|mongodb(?:\+srv)?|redis(?:s)?|https?|ftp)://[^:/\s]+:[^/\s]+@[A-Za-z0-9.-]+(?::[0-9]+)?(?:/[^\s\"')]*)?", F), "[REDACTED]"),
     (re.compile(r"(?i)(?:Authorization:\s*(?:Bearer|Basic|Token)\s+|Bearer\s+)[A-Za-z0-9._~+/=-]{16,}", F), "[REDACTED]"),
     (re.compile(r"\b(?:DOPPLER|SENTRY|STRIPE|SUPABASE|OPENAI|ANTHROPIC|GITHUB|VERCEL|CLOUDFLARE|HETZNER|FLAGSMITH|RESEND|TAILSCALE)_[A-Z_]+=\S+", F), "[REDACTED]"),
+    (re.compile(r"(?i)\b(?:api[_-]?key|access[_-]?key|secret|token|auth|password|passwd|pwd|cred)[ \t'\"]*[:=][ \t'\"]*[A-Za-z0-9_-]{16,}", F), "[REDACTED]"),
     (re.compile(r"\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,255}\.[A-Za-z]{2,}\b", F), "[REDACTED]"),
     (re.compile(r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b", F), "[REDACTED]"),
     (re.compile(r"\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\b", F), "[REDACTED]"),
