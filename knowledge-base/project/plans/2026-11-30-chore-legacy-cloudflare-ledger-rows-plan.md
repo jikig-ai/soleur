@@ -16,11 +16,10 @@ lane: single-domain
 
 ## Enhancement Summary
 
-**Deepened on:** 2026-11-30, panel scaled to a one-file docs change: CTO (row statuses), CFO (burn), one cold reader checking facts and criteria.
+**Deepened on:** 2026-11-30, panel scaled to a one-file docs change: CTO (rulings), CFO (finance input), one cold reader checking facts and criteria.
 
 - The whole edit was applied to a scratch copy: 2 changed and 2 added lines, 7 cells per row, marker counts unchanged, two conflict hunks with PR 13169.
 - The cold read moved the Load Balancing row to open with "ACTIVE UNTIL 2026-12-21", stated the digest's behaviour in the row, and made the criteria check row values.
-- Kept against the cold read: "Refund not requested", a fact of the brief.
 
 ## Research Insights
 
@@ -29,11 +28,11 @@ lane: single-domain
 - **Arithmetic.** Pro 12.90 + 4 x 25.00 = 112.90. Load Balancing 3.39 + 5.00 = 8.39.
 - **Merge with PR 13169, simulated with `git merge-tree`.** With the new rows directly above the "Cloudflare R2 (cla-evidence)" row, the ledger conflicts in two one-line hunks: `last_updated` and the soleur.ai row. Rows touching the existing Load Balancing row would add a third. `cost-model.md` is not edited, so it does not conflict.
 - **Property list.** The ledger no longer says legacy Pro was $0; each legacy charge is on a row; the Load Balancing row does not read as ended before 2026-12-21; PR 13169 stays a trivial merge. **Cut list:** `verify_by` marker, `cost-model.md` edit, follow-through script (reasons in the rulings).
-- **Skipped for scope and time:** the plan-time research, functional-overlap and reviewer fan-outs. The rulings below come from one CTO and one CFO agent.
+- **Skipped for scope and time:** the plan-time research, functional-overlap and reviewer fan-outs. Rulings: CTO agent; the CFO agent gave finance input.
 
 ## Rulings
 
-The rulings are in [decision-challenges.md](../specs/feat-one-shot-13198-cloudflare-ledger/decision-challenges.md), which is the only copy. Beyond them, from the CFO agent: past burn was understated and dated snapshots are not restated; sunk totals go in the row notes, not in Amount; August and September are labelled as inferred.
+The rulings are in `decision-challenges.md` in this feature's spec directory. Beyond them, from the CFO agent: past burn was understated and dated snapshots are not restated; sunk totals go in the row notes, not in Amount; August and September are labelled as inferred.
 
 ## User-Brand Impact
 
@@ -58,7 +57,7 @@ Not edited: the existing "Cloudflare Load Balancing" row, `cost-model.md`, the L
 
 ```text
 | Cloudflare Pro (legacy account) | Cloudflare | hosting | 25.00 | retired | 2026-11-21 | **RETIRED, end date not read; row added 2026-11-30 (#13198): never booked while it billed.** Pro for `soleur.ai` on the legacy account (`4d5ba6f0`), $25.00/month from 2026-08-05: $12.90 on 2026-08-05 (Aug 5 to Aug 20), then $25.00 on each of 2026-08-21, 2026-09-21, 2026-10-21 (Oct 21 to Nov 20) and 2026-11-21 (Nov 21 to Dec 20, charged after the zone moved on 2026-11-18). Billed in total: $112.90. Line items were read for 2026-08-05, 2026-10-21 and 2026-11-21; the August and September renewals are known by amount only, so calling them Pro is inferred. No Pro subscription is listed on 2026-11-30. No refund request is recorded as of 2026-11-30. Renewal Date is the last charge, not a renewal. Not in current burn. |
-| Cloudflare Load Balancing (legacy account) | Cloudflare | hosting | 5.00 | active | 2026-12-21 | **ACTIVE UNTIL 2026-12-21: cancelled at period end on 2026-11-30 (#13198, `cancel_at_period_end=true` read back). Set it to `retired` only after an invoice read on or after 2026-12-21 shows nothing further was charged.** Basic Load Balancing on the legacy account (`4d5ba6f0`), $5.00/month from 2026-10-31: $3.39 on 2026-10-31 (Oct 31 to Nov 20) and $5.00 on 2026-11-21 (Nov 21 to Dec 20), read from the invoices. Billed in total: $8.39. Separate from the Soleur-account subscription bought 2026-11-29 (#12983; PR 13169 updates its rows). Does not recur (cancelled, cannot renew), so it is excluded from the burn in `cost-model.md`; any legacy-account charge on or after 2026-12-21 reopens this; the weekly digest counts it while it is `active`. |
+| Cloudflare Load Balancing (legacy account) | Cloudflare | hosting | 5.00 | active | 2026-12-21 | **ACTIVE UNTIL 2026-12-21: cancelled at period end on 2026-11-30 (#13198, `cancel_at_period_end=true` read back). Set it to `retired` only after an invoice read on or after 2026-12-21 shows nothing further was charged.** Row added 2026-11-30 (#13198): never booked while it billed. Basic Load Balancing on the legacy account (`4d5ba6f0`), $5.00/month from 2026-10-31: $3.39 on 2026-10-31 (Oct 31 to Nov 20) and $5.00 on 2026-11-21 (Nov 21 to Dec 20), read from the invoices. Billed in total: $8.39. Separate from the Soleur-account subscription bought 2026-11-29 (#12983; PR 13169 updates its rows). Does not recur (cancelled, cannot renew), so it is excluded from the burn in `cost-model.md`; any legacy-account charge on or after 2026-12-21 reopens this; the weekly digest counts it while it is `active`. |
 ```
 
 4. Run the checks below, then ship with `Ref #13198`.
@@ -113,7 +112,7 @@ None. (#6584, the active-row parity gate proposal, is open and unaffected.)
 ### Finance
 
 **Status:** reviewed
-**Assessment:** CFO input is recorded with the CTO rulings in decision-challenges.md.
+**Assessment:** CFO input is recorded with the CTO rulings in `decision-challenges.md`; the rest is under Rulings.
 
 ## Sharp Edges
 
