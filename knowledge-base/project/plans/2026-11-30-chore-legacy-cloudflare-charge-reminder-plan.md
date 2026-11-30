@@ -242,7 +242,7 @@ Pre-merge:
 - [ ] The suite label `scripts/legacy-cf-final-charge-13198` is found once in each of `scripts/test-all.sh`, `scripts/suite-shard-legs.tsv` and `scripts/suite-durations.tsv`; `bash scripts/lint-orphan-test-suites.sh` exits 0.
 - [x] `grep -c 'Pro plan cost \$0' knowledge-base/engineering/architecture/decisions/ADR-329-*.md` prints `0`; `git diff origin/main -- 'knowledge-base/engineering/architecture/decisions/ADR-329*'` removes exactly one line (the one starting `Neutral to slightly lower.`) and leaves the `caps; only Super Bot Fight Mode` line as context.
 - [x] The new learning states the cause of (a) with both commit times, says the cause of (b) is not established, and names the three omitted workflows of (c); the 2026-11-29 file gains one line.
-- [x] `git diff --name-only origin/main...HEAD` is a subset of: the files listed above, this plan, the branch spec directory, and generated `knowledge-base/INDEX.md`.
+- [x] `git diff --name-only origin/main...HEAD` is a subset of: the files listed above, this plan, the branch spec directory, the compound learning of this run (`test-failures/2026-11-30-a-closed-set-with-an-exclusion-is-open-pin-the-constant.md`), and generated `knowledge-base/INDEX.md`.
 - [x] The PR body says `Ref #13198`, has no closing keyword, and the PR is a draft without auto-merge.
 
 Post-merge (agent):
