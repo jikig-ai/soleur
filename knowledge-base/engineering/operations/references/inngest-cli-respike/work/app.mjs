@@ -3,6 +3,7 @@
 import http from "node:http";
 import https from "node:https";
 import fs from "node:fs";
+import { randomUUID } from "node:crypto";
 import { Inngest } from "inngest";
 import { serve } from "inngest/node";
 
@@ -126,7 +127,7 @@ const conc = ["a", "b"].map((which) => inngest.createFunction(
     concurrency: [{ scope: "fn", limit: 1 }, { scope: "account", key: '"cron-platform"', limit: 1 }] },
   async ({ event, runId, step }) => {
     await step.run("work", async () => {
-      const uid = Math.random().toString(36).slice(2);
+      const uid = randomUUID();
       log("conc.begin", { runId, n: event.data.n, uid });
       await new Promise((r) => setTimeout(r, event.data.ms));
       log("conc.end", { runId, n: event.data.n, uid });
