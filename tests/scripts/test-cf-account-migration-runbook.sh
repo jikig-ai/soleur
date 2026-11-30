@@ -7,8 +7,10 @@
 #      evidence only; and a `## Halt` section exists;
 #   R2 (D5) in the Phase 3 reopen step the `git log … -- apps/web-platform/infra` line and the
 #      scheduled-terraform-drift read both come BEFORE the `apply_target=manual-rerun` dispatch;
-#   R3 (D3) the reopen step's expected output names a `cloudflare_ruleset.cache_shared_binaries`
-#      create, and the redirects-dns expectation says the cache rule is not in that phase;
+#   R3 (D3, as ruled 2026-11-29) the reopen step is exactly the reviewed text (R3_BLOCK: no
+#      `cloudflare_ruleset.cache_shared_binaries` action, any action on it is a stop), no other line
+#      names that ruleset by its literal name, the freeze bullet says it is live, and the
+#      redirects-dns expectation says the cache rule is not in that phase;
 #   R4 (D11) every stage bootstrap.sh declares is named in the runbook, and every
 #      `--stage <name>` the runbook issues is a declared stage;
 #   R5 the probe verdict the runbook expects is the one cf-token-scope.sh prints
@@ -26,7 +28,12 @@
 # MUTATIONS (each proven to land, then must turn its row RED):
 #   M1 append a `terraform state push -force` line            -> R1
 #   M2 move the manual-rerun dispatch above the git-log line   -> R2
-#   M3 delete the reopen step's cache_shared_binaries create   -> R3
+#   M3 the review expectation allows an action on the cache ruleset; M3b the dispatch expectation
+#      does; M3c the stop is dropped; M3d the withdrawn create is back; M3e an update is accepted after
+#      the stop; M3f the dispatch carves one out; M3g a mention outside the step; M3h not-in-phase; M3i the freeze bullet's live claim;
+#      M3j two fence commands joined on one line; M3k a plan already missing (b) passes;
+#      M3l the plan's author pin drops; M3m the invariant's zero-row rule drops;
+#      M3n a newer drift plan passes; M3o an empty drift id passes -> R3
 #   M4 rename one runbook mention of branch-copies-tokens      -> R4
 #   M5 reintroduce `verdict=authorized`                        -> R5
 #   M6-M7 an undeclared stage -> R4; M8 the B line's stop no longer fails -> R7;
@@ -81,8 +88,88 @@ row_r2() {
   mr="$(grep -nF 'apply_target=manual-rerun' <<<"$b" | head -1 | cut -d: -f1)"
   [[ -n "$gl" && -n "$dr" && -n "$mr" && "$gl" -lt "$mr" && "$dr" -lt "$mr" ]]
 }
+# The reviewed text of the whole reopen step. Sentence needles let a contradicting sentence stand beside
+# them (an "accept one update" after the stop passed), so the step is compared whole.
+R3_BLOCK="$(cat <<'R3EOF'
+6. **Reopen the routine path** (CTO ruling D5). `Agent:` first, in this order, and post every output on #12931:
+
+   ```bash
+   git fetch --no-tags origin main
+   git log --oneline <PR1-merge-sha>..origin/main -- apps/web-platform/infra
+   gh run list --workflow scheduled-terraform-drift.yml --branch main --limit 1 --json databaseId,createdAt   # <drift-id>
+   D='<drift-id>'
+   gh run view "$D" --json attempt,status,conclusion
+   read -r S T U < <(gh run view "$D" --json headSha,createdAt,updatedAt --jq '"\(.headSha) \(.createdAt) \(.updatedAt)"')
+   : "${S:?}" "${T:?}" "${U:?}"
+   git log --oneline "${S:?}..origin/main" -- apps/web-platform/infra .github/workflows/apply-web-platform-infra.yml .github/actions tests/scripts/lib scripts/lib scripts/check-cloudflare-token-drift.sh scripts/tunnel-connector-census.sh
+   git grep -l terraform-apply-web-platform-host origin/main -- .github/workflows | sed 's|.*/||' | while read -r w; do
+     echo "$w"; gh run list --workflow "$w" --created ">=$(date -u -d '35 days ago' +%F)" --limit 1000 --json databaseId,event,status,updatedAt \
+       --jq '"\(length) rows", (.[]|select(.status!="completed" or .updatedAt>="'"$T"'"))' </dev/null || echo STOP
+   done
+   gh api 'repos/jikig-ai/soleur/issues/10835/comments?since='"$T"'&per_page=100' --jq '.[]|select(.user.login=="github-actions[bot]" and .created_at==.updated_at and .created_at>="'"$T"'" and .created_at<="'"$U"'")|.id,(.body|split("\n")[]|select(test("^ *# [a-z][a-z0-9_]*\\.|^Plan: ")))'
+   ```
+
+   Expected: the log lists only #12931 commits (anything else is a merge-freeze exception the owner must review).
+   **Invariant: from the reviewed drift run's creation to the dispatch, no apply of this root, no merge on the second
+   `git log`'s paths, and no Doppler or provider change that feeds this root, the remint runbook's section 9 key delete
+   included.** The drift run is `attempt` 1, `completed`, `success`; the drift run list still prints `<drift-id>`, and a
+   newer drift run is a re-review; the second `git log` prints nothing; the workflow list names
+   `apply-web-platform-infra.yml`, and every workflow prints a row count below 1000 and no row; the comment read prints one id, the plan's `#` address lines and one `Plan:` line. Anything else, or an error,
+   is a stop: start over with a new drift run and review. Not covered: an apply outside Actions, a workflow outside this
+   concurrency group, the gap between re-check and start, a Doppler or provider change nobody reported (no read checks
+   it; stage 2 has no guard); an operator-login filter does not prove a person typed. The drift run is an
+   Inngest-dispatched one (06:00 or 18:00 UTC), or a dispatch on its own typed go. The plan is exactly:
+
+   - (a) standing, never executed here: replace `hcloud_server` and `hcloud_server_network` `.git_data` and `.inngest`,
+     `hcloud_volume_attachment.git_data_luks` and `.inngest_redis_luks`; update
+     `hcloud_firewall_attachment.git_data`; create `terraform_data.host_kernel_marker_install` and `_web2` (held,
+     #12386);
+   - (b) executed by the dispatch's SSH stage on live web hosts: replace `terraform_data.cron_egress_firewall`,
+     `luks_monitor_install`, `zot_consumer_probe_install` (web-1), `egress_gateway_web2`, `nonlocal_bind_sysctl_web2`
+     (web-2).
+
+   A missing (a) or (b) item is a stop and needs a CTO ruling; any other address or verb, or any `hcloud_server.web` action, is a stop.
+   It carries no `cloudflare_ruleset.cache_shared_binaries` action (created by run 46215948868).
+   Any action on it is a stop. #13149's fix is merged first, with `[skip-web-platform-apply]` alone on its line in the
+   squash body (Phase 1's rule and body check; an unskipped `apply` may have written); every other push-path merge before
+   step 6 is green: Merge freeze. The share-revoke `200` of step 5 is posted. The SSH stage applies without a pause, so
+   this review is its only gate (CTO ruling 2026-11-29). The owner reviews every output in one new, unedited #12931
+   comment whose first line is `D5-REOPEN-REVIEW drift=<drift-id>` and which names the (b) list; the agent may draft it
+   but never posts it. The read prints exactly one; otherwise stop:
+
+   ```bash
+   D='<drift-id>'
+   U="$(gh run view "$D" --json updatedAt --jq .updatedAt)"
+   gh api 'repos/jikig-ai/soleur/issues/12931/comments?since='"${U:?}"'&per_page=100' --jq '.[]|select(.user.login=="deruelle" and .created_at==.updated_at and .created_at>"'"${U:?}"'")|select((.body|split("\n")[0]|rtrimstr("\r"))=="D5-REOPEN-REVIEW drift='"${D:?}"'")|.html_url,.body'
+   ```
+
+   Just before the dispatch, `Agent:` reads it, re-runs `git fetch` and every read with the same id. The dispatched run's
+   `headSha` must equal the checked `origin/main`; otherwise stop and post. `Operator-authorizes:`
+
+   ```bash
+   gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=manual-rerun -f reason='#12931 reopen'
+   ```
+
+   The predicate has been true since the tunnel apply. Expected: green end to end, SSH stage run, not skipped;
+   the plan in its log carries no `cloudflare_ruleset.cache_shared_binaries` action; stage 1 (the first
+   apply) plans no resource change; stage 2 (the SSH stage) carries only (b). The job cannot be stopped on its plan. Its
+   guards halt stage 1 on a destroy and their other listed cases, and do not cover stage 2; any other violation is found
+   afterwards: stop, post, no re-dispatch. Step 6 is green, and the freeze ends, only when the dispatched run
+   is green and the first drift run created after it completes shows exactly (a), 8 to add, 1 to change, 6 to destroy,
+   read as above. That run is the one this prints (`null` means wait):
+
+   ```bash
+   gh run list --workflow scheduled-terraform-drift.yml --branch main --limit 20 --json databaseId,createdAt --jq '[.[]|select(.createdAt>"<dispatched run updatedAt>")]|last'
+   ```
+
+   Anything else is posted and needs a CTO ruling.
+R3EOF
+)"
 row_r3() {
-  grep -qF '`cloudflare_ruleset.cache_shared_binaries` create' < <(reopen_block "$1") \
+  # 4 mentions: the freeze bullet, the redirects-dns expectation, the reopen step twice.
+  [[ "$(reopen_block "$1")" == "$R3_BLOCK" ]] \
+    && [[ "$(grep -o 'cache_shared_binaries' "$1" | wc -l)" -eq 4 ]] \
+    && grep -qF '`cloudflare_ruleset.cache_shared_binaries` is live (run 46215948868' "$1" \
     && grep -qF '`cache_shared_binaries` is not in this phase (CTO ruling D3)' "$1"
 }
 declared_stages() { grep -a '^# SOLEUR-STAGE ' "$BOOTSTRAP" | sed 's/^# SOLEUR-STAGE //' | cut -d'|' -f1; }
@@ -680,7 +767,7 @@ R18_NEEDLES=(
   'Re-rehearse, then re-dispatch the same phase.'
   '`unnormalized <addr>`: rehearse, then re-dispatch the phase whose spec lists `<addr>`.'
   '`cloudflare_record.app` an import that plans the admitted `import-normalize` update'
-  'PR2 must extend all three to the `tunnel` phase'
+  'pinned, read live after the plan and re-read after the apply exactly as the `redirects-dns` records are'
 )
 row_r18() {
   local j k bad=0
@@ -702,7 +789,7 @@ check "cf-token-scope.sh has --staged and the redirects-dns and zone-rest profil
 echo "== the runbook =="
 row_r1 "$RUNBOOK"; check "R1 no terraform state push line; a Halt section exists (D4)" $?
 row_r2 "$RUNBOOK"; check "R2 git-log and drift-plan reads precede the manual-rerun dispatch (D5)" $?
-row_r3 "$RUNBOOK"; check "R3 reopen step names the one cache_shared_binaries create (D3)" $?
+row_r3 "$RUNBOOK"; check "R3 reopen step expects no cache_shared_binaries action (D3, ruled 2026-11-29)" $?
 row_r4 "$RUNBOOK"; check "R4 runbook and bootstrap.sh name the same stages (D11)" $?
 row_r5 "$RUNBOOK"; check "R5 the expected probe verdict is the tool's; withdrawn wording gone" $?
 row_r6 "$RUNBOOK"; check "R6 no self-approval line and the revoke read-back are present" $?
@@ -717,7 +804,7 @@ row_r14 "$RUNBOOK"; check "R14 the first-PATCH read holds on any read failure bu
 row_r15 "$RUNBOOK"; check "R15 the restore block: pin first, one PATCH, eight-field read-back (run verbatim)" $?
 row_r16 "$RUNBOOK"; check "R16 the recreate block: dns.tf fields, pin 404, one POST, read-back (run verbatim)" $?
 row_r17 "$RUNBOOK"; check "R17 the DNS snapshot is 19 rows or incomplete; the baseline is saved once (run verbatim)" $?
-row_r18 "$RUNBOOK"; check "R18 the hold list, wait anchor, precedence, owner labels and PR2 requirement" $?
+row_r18 "$RUNBOOK"; check "R18 the hold list, wait anchor, precedence, owner labels and the tunnel-phase app-record read" $?
 
 echo "== mutations =="
 mutate() { # <label> <dst> — perl program on stdin
@@ -735,15 +822,84 @@ PERL
   expect_red "M1 (state push line added)" row_r1 "$SB/m1.md"
 fi
 if mutate M2 "$SB/m2.md" <<'PERL'; then
-s{(   git[ ]fetch origin main\n)}{   gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=manual-rerun -f reason='#12931 reopen'\n$1}
+s{(   git[ ]fetch --no-tags origin main\n)}{   gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=manual-rerun -f reason='#12931 reopen'\n$1}
 PERL
   expect_red "M2 (manual-rerun moved above the reads)" row_r2 "$SB/m2.md"
 fi
 if mutate M3 "$SB/m3.md" <<'PERL'; then
-s{(\*\*Reopen the routine path\*\*.*?)`cloudflare_ruleset\.cache_shared_binaries` create}{$1cache rule}s;
-s{(\*\*Reopen the routine path\*\*.*?)`cloudflare_ruleset\.cache_shared_binaries` create}{$1cache rule}s
+s{It carries no (`cloudflare_ruleset\.cache_shared_binaries` action)}{It may carry one $1}
 PERL
-  expect_red "M3 (reopen cache_shared_binaries create dropped)" row_r3 "$SB/m3.md"
+  expect_red "M3 (the review expectation allows a cache ruleset action)" row_r3 "$SB/m3.md"
+fi
+if mutate M3b "$SB/m3b.md" <<'PERL'; then
+s{(the plan in its log carries )no(\s+`cloudflare_ruleset\.cache_shared_binaries` action)}{$1one$2}
+PERL
+  expect_red "M3b (the dispatch expectation allows a cache ruleset action)" row_r3 "$SB/m3b.md"
+fi
+if mutate M3c "$SB/m3c.md" <<'PERL'; then
+s{Any action on it is a stop\. }{}
+PERL
+  expect_red "M3c (the stop on a cache ruleset action is dropped)" row_r3 "$SB/m3c.md"
+fi
+if mutate M3d "$SB/m3d.md" <<'PERL'; then
+s{(Any action on it is a stop\.)}{$1 Expect one `cloudflare_ruleset.cache_shared_binaries` create.}
+PERL
+  expect_red "M3d (the withdrawn create expectation is back)" row_r3 "$SB/m3d.md"
+fi
+if mutate M3e "$SB/m3e.md" <<'PERL'; then
+s{(Any action on it is a stop\.)}{$1 An in-place update of it is expected; accept it.}
+PERL
+  expect_red "M3e (an update is accepted after the stop)" row_r3 "$SB/m3e.md"
+fi
+if mutate M3f "$SB/m3f.md" <<'PERL'; then
+s{(the plan in its log carries no `cloudflare_ruleset\.cache_shared_binaries` action)}{$1 other than one update}
+PERL
+  expect_red "M3f (the dispatch expectation carves out an update)" row_r3 "$SB/m3f.md"
+fi
+if mutate M3g "$SB/m3g.md" <<'PERL'; then
+s{\z}{\nStep 6 creates `cache_shared_binaries` once.\n}
+PERL
+  expect_red "M3g (a new mention outside the step)" row_r3 "$SB/m3g.md"
+fi
+if mutate M3h "$SB/m3h.md" <<'PERL'; then
+s{is not in this phase \(CTO ruling D3\)}{is created in this phase}
+PERL
+  expect_red "M3h (redirects-dns no longer excludes the cache rule)" row_r3 "$SB/m3h.md"
+fi
+if mutate M3i "$SB/m3i.md" <<'PERL'; then
+s{(`cloudflare_ruleset\.cache_shared_binaries`) is live}{$1 is created by the step 6 manual-rerun}
+PERL
+  expect_red "M3i (the freeze bullet says step 6 creates it)" row_r3 "$SB/m3i.md"
+fi
+if mutate M3j "$SB/m3j.md" <<'PERL'; then
+s{(   git fetch --no-tags origin main)\n   (git log --oneline <PR1)}{$1 $2}
+PERL
+  expect_red "M3j (two fence commands joined on one line)" row_r3 "$SB/m3j.md"
+fi
+if mutate M3k "$SB/m3k.md" <<'PERL'; then
+s{A missing \(a\) or \(b\) item is a stop and needs a CTO ruling}{Fewer is fine}
+PERL
+  expect_red "M3k (a plan already missing (b) passes)" row_r3 "$SB/m3k.md"
+fi
+if mutate M3l "$SB/m3l.md" <<'PERL'; then
+s{\.user\.login=="github-actions\[bot\]" and }{}
+PERL
+  expect_red "M3l (any account's comment can be the plan)" row_r3 "$SB/m3l.md"
+fi
+if mutate M3m "$SB/m3m.md" <<'PERL'; then
+s{prints a row count below 1000 and no row;}{prints a row count below 1000;}
+PERL
+  expect_red "M3m (an apply after the plan is accepted)" row_r3 "$SB/m3m.md"
+fi
+if mutate M3n "$SB/m3n.md" <<'PERL'; then
+s{; the drift run list still prints `<drift-id>`, and a\n   newer drift run is a re-review}{}
+PERL
+  expect_red "M3n (a newer drift plan no longer forces a re-review)" row_r3 "$SB/m3n.md"
+fi
+if mutate M3o "$SB/m3o.md" <<'PERL'; then
+s{"\$\{D:\?\}"}{"\$D"}g
+PERL
+  expect_red "M3o (the owner-review read can run with an empty drift id)" row_r3 "$SB/m3o.md"
 fi
 if mutate M4 "$SB/m4.md" <<'PERL'; then
 s{`branch-copies-tokens`}{`branch-copy-tokens`}g
@@ -1048,7 +1204,7 @@ for k in "${R18_NEEDLES[@]}"; do
   expect_red "T$i (the R18 sentence is removed: ${k:0:40})" row_r18 "$f"
 done
 
-TOTAL=$((PASS + FAIL)); FLOOR=165
+TOTAL=$((PASS + FAIL)); FLOOR=193
 if [[ "$TOTAL" -lt "$FLOOR" ]]; then
   printf '  [FAIL] anti-vacuity floor: only %s assertions ran, floor is %s\n' "$TOTAL" "$FLOOR" >&2
   echo "Total: ${TOTAL} assertions, $((FAIL + 1)) failed"; exit 1

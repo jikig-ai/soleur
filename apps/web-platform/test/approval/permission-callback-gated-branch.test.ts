@@ -20,7 +20,7 @@ import { APPROVAL_UNAVAILABLE_DENY } from "@/server/approval/gate-flow";
 import type { ApprovalGateDeps } from "@/server/approval/gate-types";
 import { ExecutionGrants } from "@/server/approval/grants";
 import { clearAllWaiters } from "@/server/approval/waiters";
-import { APPROVAL_REQUIRED_TOOLS } from "@/server/approval/tools";
+import { APPROVAL_TOOL_CALL_TOOLS } from "@/server/approval/tools";
 import { CONVERSATION_ID, SAMPLES, TOOLS, USER_ID, WORKSPACE_ID } from "./fixtures";
 
 beforeEach(() => {
@@ -50,7 +50,7 @@ function setup(enabled: boolean) {
     conversationId: CONVERSATION_ID,
     leaderId: "cto",
     workspacePath: "/tmp/ws",
-    platformToolNames: [...APPROVAL_REQUIRED_TOOLS, "mcp__soleur_platform__create_issue"],
+    platformToolNames: [...APPROVAL_TOOL_CALL_TOOLS, "mcp__soleur_platform__create_issue"],
     pluginMcpServerNames: [],
     repoOwner: "example-org",
     repoName: "example-repo",

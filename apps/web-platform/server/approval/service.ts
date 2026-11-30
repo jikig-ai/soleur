@@ -8,10 +8,12 @@
  * decide sits behind its own import.
  *
  * Errors: an RPC failure throws `ApprovalServiceError` with a STATIC message (never database text, which can
- * echo row content) and the SQLSTATE in `code`. `consumeApproval` is the exception: it NEVER throws and NEVER
+ * echo row content) and the SQLSTATE (or a static code) in `code`. `consumeApproval` is the exception: it NEVER throws and NEVER
  * reports `consumed: true` unless the database said so, because its caller turns "consumed" into an allow.
  * Callers own the Sentry ops (each with its own static message); this module reports nothing.
  */
+
+import { isToolCallApprovalTool } from "./tools";
 
 export const APPROVAL_STATUSES = ["pending", "approved", "rejected", "expired", "consumed"] as const;
 export type ApprovalStatus = (typeof APPROVAL_STATUSES)[number];
@@ -131,6 +133,8 @@ export class ApprovalCapReachedError extends ApprovalServiceError {
 }
 
 export async function createApprovalRequest(client: ApprovalRpcClient, p: CreateApprovalParams): Promise<CreateApprovalResult> {
+  // A row is created only for a tool call (#11637): the other approval-required name has no card an Owner could read.
+  if (!isToolCallApprovalTool(p.toolName)) throw new ApprovalServiceError("create_approval_request", "unsupported_tool");
   const args: Record<string, unknown> = {
     p_workspace_id: p.workspaceId,
     p_conversation_id: p.conversationId,

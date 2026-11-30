@@ -199,6 +199,9 @@ export const TOOL_TIER_MAP: Record<string, ToolTier> = {
   // Account: export bundles the user's data and files; delete is destructive and permanent.
   "mcp__soleur_platform__account_export_enqueue": "gated",
   "mcp__soleur_platform__account_delete_initiate": "gated",
+  // Credential broker vend name (#11637, ADR-309 addendum 2026-11-19): a non-tool approval name, never registered.
+  // `blocked` is the backstop behind the default deny: it denies before any approval or card code on both runners.
+  "mcp__soleur_platform__credential_vend": "blocked",
 };
 
 /**
