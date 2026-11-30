@@ -21,5 +21,5 @@ plan: knowledge-base/project/plans/2026-11-29-chore-bastion-not-ready-alert-targ
 
 - [x] 3.1 Run the suites and greps in the Acceptance Criteria
 - [x] 3.2 Read-only merge-tree check against the head of PR 13154
-- [ ] 3.3 PR body: `Closes #13127`, `Ref #9421`, the `test-affected-paths.sh` note
+- [x] 3.3 PR body: `Closes #13127`, `Ref #9421`, the `test-affected-paths.sh` note
 - [ ] 3.4 After merge, an agent ticks the 13127 line in the 9421 body (9421 stays open)

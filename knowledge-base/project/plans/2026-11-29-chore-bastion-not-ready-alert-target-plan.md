@@ -304,7 +304,7 @@ check that 9421 is gone is a literal absence, independent of the constant.
 - [x] `bash tests/scripts/test-bastion-boot-verify.sh` and `bash tests/scripts/test-bastion-host-replace-workflow.sh` pass, with rows for matrix 1 to 9 and the harness rows.
 - [x] `bash scripts/lint-workflow-issue-write-scope.test.sh` passes.
 - [x] `grep -cF 'BASTION_ALERT_TITLE' knowledge-base/engineering/architecture/decisions/ADR-327-dedicated-bastion-web-hosts-are-identical-cattle.md` prints 1.
-- [x] `git diff --name-only origin/main...HEAD` lists only `## Files to Edit` plus this feature's plan/spec files; nothing under `apps/web-platform/infra/`, not `apply-web-platform-infra.yml`, not the destroy-guard jq.
+- [x] `git diff --name-only origin/main...HEAD` lists only `## Files to Edit` plus this feature's plan/spec files and the compound output (one learning, one bullet in `plugins/soleur/skills/work/references/work-test-harness-sharp-edges.md`); nothing under `apps/web-platform/infra/`, not `apply-web-platform-infra.yml`, not the destroy-guard jq.
 - [ ] PR body has `Closes #13127` and `Ref #9421`; after merge 9421 is still open and its 13127 line is ticked by an agent.
 
 ## Domain Review
