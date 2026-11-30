@@ -77,3 +77,17 @@ run_health_dir: .soleur/runs/feat-one-shot-13104-test-wallclock-reseed-20261130T
   `GH_TOKEN="$(gh auth token)"`; unreachable API is blocked, never green
 - cto_spawns=1 — Claude CLI CTO consult completed; all 9 decision rows are
   ruled and the technical-ruling gate passes
+
+## Work Phase
+
+- Status: implementation complete locally; review/QA/ship not started.
+- RED probe before edit: `awk -F'\t' '$1=="test"{print NF, $2, $3, $4}'`
+  printed `4 3300 2820 0.30`; post-edit it prints `4 2220 2100 0.30`.
+- Commit-time probe: exit 0; report refreshed 2026-11-30T12:05:35Z; 14
+  required names, 14 bound rows, 60 sampled runs, 830 qualifying samples,
+  0 failed/empty check-run reads, 0 flagged findings.
+- Commit-time `test` rows: PR n=30 p50=1685 p90=2192 duration_p90=4 bound=2220;
+  merge_group n=30 p50=1702 p90=2091 duration_p90=4 bound=2100.
+- Focused suite: `bash scripts/watch-wallclock-p90-11774.test.sh` exit 0,
+  PASS=45 FAIL=0 TOTAL=45.
+- `lint-ratchet.py auto` exit 0 (user-ruff not adopted; no action taken).
