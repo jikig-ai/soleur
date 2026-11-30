@@ -687,8 +687,8 @@ PU_MBAD="pool after.monitor is not this plan's monitor"
 must_fail pu_row "self-test" drain . 1 "no such message"
 for pu_m in drain serve; do
   for pu_e in 'minimum_origins=2' 'check_regions=["EEU","WEU"]' 'load_shedding=[{"default_percent":100}]' 'origin_steering=[{"policy":"hash"}]' 'name="other"' 'account_id="4d5ba6f096b2686fbdd404167dd4e125"' 'notification_email="x"' \
-    'origins[0].header=[{"header":"Host","values":["x"]}]' 'origins[0].virtual_network_id="v"'; do
-    pu_row "pool update with ${pu_e%%=*} refused" "$pu_m" "(P).change.after.${pu_e}" 1 "the pool update does not leave the reviewed shape ($(sed -E 's/=.*//; s/\[0\]//' <<<"$pu_e"))"
+    'origins[0].header=[{"header":"Host","values":["x"]}]' 'origins[1].header=[{"header":"Host","values":["x"]}]' 'origins[0].virtual_network_id="v"'; do
+    pu_row "pool update with ${pu_e%%=*} refused" "$pu_m" "(P).change.after.${pu_e}" 1 "the pool update does not leave the reviewed shape ($(sed -E 's/=.*//; s/\[[01]\]//' <<<"$pu_e"))"
   done
   pu_row "pool update with enabled unknown refused" "$pu_m" '(P).change.after_unknown.enabled=true' 1 "reviewed shape (unknown enabled)"
   pu_row "pool update with an origin weight unknown refused" "$pu_m" '(P).change.after_unknown.origins=[{"weight":true}]' 1 "reviewed shape (unknown origins.0.weight)"
@@ -989,7 +989,7 @@ CONT = "Post-apply continuity check on app.soleur.ai"
 GA = {
   "ga_overlay": ("ga-overlay", "cf_lb_gate_ga", "", mid("Typo-guard", [CRED, INIT], "Terraform plan (GA LB trio only)",
     "Plan gate (exactly the GA trio, zero destructive)", [(CONT, "id name run", None),
-     ("Post-create pool-health assertion (BOTH origins healthy)", "env if name run", "success() || (failure() && steps.continuity.outcome == 'failure')")]), 35),
+     ("Post-create pool-health assertion (BOTH origins healthy)", "env if name run", "success() || (failure() && steps.continuity.outcome == 'failure')")]), 45),
   "ga_monitor_fix": ("ga-monitor-fix", "cf_lb_gate_ga_monitor_update", "", mid("Typo-guard", [CRED, INIT], "Terraform plan (GA monitor only)",
     "Plan gate (exactly the monitor update, pinned after-shape)", [("Post-apply pool-health assertion (the monitor now reports truth)", "env name run", None)]), 20),
   "ga_monitor_https": ("ga-monitor-https", "cf_lb_gate_ga_monitor_https", "", mid("Typo-guard",
@@ -1019,6 +1019,9 @@ for name, (slug, grader, arg, want, cap) in GA.items():
         v(f"{name} runs-on is {j.get('runs-on')!r}")
     sts = [st if isinstance(st, dict) else {} for st in j.get("steps") or []]
     got = [(step_id(st), " ".join(sorted(st)), st.get("if")) for st in sts]
+    ids = [st["id"] for st in sts if "id" in st]
+    if ids != (["continuity"] if name == "ga_overlay" else []):
+        v(f"{name} step ids are {ids!r}")
     if got != want:
         d = [(g, w) for g, w in zip(got + [None] * len(want), want + [None] * len(got)) if g != w][0]
         v(f"{name} steps differ from the reviewed list, first at {d[0]!r}, want {d[1]!r}")
@@ -1217,6 +1220,7 @@ for gj in ga_overlay ga_monitor_fix ga_monitor_https ga_pool_update; do
 done
 ga_job_row "the post-create health step deleted" ga_overlay 'b[:b.index("      - name: Post-create pool-health")]' "steps differ from the reviewed list"
 ga_job_row "the post-create health step skipped after a red continuity check" ga_overlay "b.replace(\"        if: success() || (failure() && steps.continuity.outcome == 'failure')\\n\", \"\")" "steps differ from the reviewed list"
+ga_job_row "the continuity step's id renamed" ga_overlay 'b.replace("id: continuity", "id: cont")' "ga_overlay step ids are ['cont']"
 ga_job_row "the soak grader no longer serve-only" ga_pool_update 'b.replace("(serve only)\n        if: inputs.mode == '"'serve'"'\n", "(serve only)\n        if: false\n", 1)' "steps differ from the reviewed list"
 
 # The post-create poll and the serve health precondition count DISTINCT origins, so web-1 seen from two PoPs is 1.
@@ -1246,11 +1250,13 @@ PC_ACCT="$_CF_LB_ACCOUNT_ID"; PC_TOK="tok-synthetic"
 cat > "$PC/doppler" <<'SHIM'
 #!/bin/bash
 [[ ! -e "$PC/doppler-down" ]] || exit 1
+[[ -z "${PC_BOUND:-}" || "$(cat "/proc/$PPID/comm")" == timeout ]] || { echo "unbounded" >> "$PC/bad"; exit 97; }
 [[ "${*:1:20}" == "run --preserve-env -p soleur -c prd_terraform -- env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 bash -c" ]] || { echo "doppler argv" >> "$PC/bad"; exit 97; }
 CF_ACCOUNT_ID="$PC_ACCT" CF_API_TOKEN="$PC_TOK" "${@:8}"
 SHIM
 cat > "$PC/curl" <<'SHIM'
 #!/bin/bash
+[[ "$1" == --disable && " $* " == *" --noproxy * "* && " $* " == *" --max-time 10 "* ]] || { echo "flags" >> "$PC/bad"; exit 98; }
 [[ "$*" != *"$PC_TOK"* ]] || { echo "token in argv" >> "$PC/bad"; exit 98; }
 [[ "$(cat)" == "header = \"Authorization: Bearer $PC_TOK\"" ]] || { echo "stdin" >> "$PC/bad"; exit 98; }
 url=""; for a in "$@"; do case "$a" in https://*) url="$a" ;; esac; done
@@ -1265,7 +1271,7 @@ SHIM
 printf '#!/bin/bash\necho x >> "$PC/sleeps"\n' > "$PC/sleep"
 chmod +x "$PC/doppler" "$PC/curl" "$PC/sleep"
 PC_W1=web-1
-pl() { jq -cn --arg n "$PC_W1" '{success:true, result:([{name:"other",id:"ffff"}] + ($ARGS.positional | map({name:$n, id:.})))}' --args "$@"; }
+pl() { jq -cn --arg n "$PC_W1" '{success:true, result:([{name:"other",id:"ffff"},{name:($n + "0"),id:"eeee"}] + ($ARGS.positional | map({name:$n, id:.})))}' --args "$@"; }
 PL_OK="$(pl 0123abcd)"
 step_row() { # <label> <step run> <want rc> <needle> <want sleeps> <pools replies, |-separated> <health replies, |-separated>
   local out rc=0 k v n i
@@ -1279,6 +1285,7 @@ step_row() { # <label> <step run> <want rc> <needle> <want sleeps> <pools replie
   if [[ "$rc" -eq "$3" && "$out" == *"$4"* && "$n" -eq "$5" && ! -e "$PC/bad" ]]; then ok "$1" 0 0
   else echo "  rc=$rc sleeps=$n bad=$(cat "$PC/bad" 2>/dev/null) out=$out"; ok "$1 (want rc $3, $5 sleeps and '$4')" 1 0; fi
 }
+export PC_BOUND=1
 PC_RUN="$(wf_run ga_overlay "Post-create pool-health")"; H2="$(pop_json "$PH2")"; H1="$(pop_json "$PH1")"; HR="$(pop_json "${PH2/true/false}")"
 PC_DO="Do NOT re-dispatch ga-overlay: the owner disables the load balancer"
 must_fail step_row "self-test" "$PC_RUN" 0 "no such message" 0 "$PL_OK" "$H2"
@@ -1289,20 +1296,22 @@ step_row "post-create: a failed pool-id read is retried" "$PC_RUN" 0 "BOTH origi
 step_row "post-create: a failed health read is retried" "$PC_RUN" 0 "BOTH origins healthy" 1 "$PL_OK" "FAIL|$H2"
 step_row "post-create: one origin in two PoPs stays red" "$PC_RUN" 1 "carried 1 distinct origin(s)" 20 "$PL_OK" "$H1"
 step_row "post-create: one red origin stays red" "$PC_RUN" 1 "unhealthy origin(s) (false,true)" 20 "$PL_OK" "$HR"
+step_row "post-create: an origin with no healthy key stays red" "$PC_RUN" 1 "unhealthy origin(s) (" 20 "$PL_OK" "$(pop_json '[{"203.0.113.10":{"healthy":true}},{"203.0.113.20":{}}]')"
 step_row "post-create: an empty health read stays red" "$PC_RUN" 1 "carried 0 distinct origin(s)" 20 "$PL_OK" ""
 for pc_h in "$H1" "$HR" ""; do step_row "post-create: the red text says what to do instead of a re-dispatch" "$PC_RUN" 1 "$PC_DO" 20 "$PL_OK" "$pc_h"; done
 for pc_p in "FAIL" "$(pl)" "$(pl x/../y)" "$(pl 0123abcd 0123abce)"; do
   step_row "post-create: no usable pool id is red and says what to do ($pc_p)" "$PC_RUN" 1 "could not be read in 20 polls, so its health is ungraded. The load balancer IS live. $PC_DO" 20 "$pc_p" "$H2"
 done
 : > "$PC/doppler-down"; step_row "post-create: doppler down throughout is red and says what to do" "$PC_RUN" 1 "$PC_DO" 20 "$PL_OK" "$H2"; rm -f "$PC/doppler-down"
+unset PC_BOUND
 SV_RUN="$(wf_run ga_pool_update "web-2 health precondition")"
 step_row "serve precondition: both healthy passes" "$SV_RUN" 0 "" 0 "$PL_OK" "$H2"
 step_row "serve precondition: one origin in two PoPs refuses" "$SV_RUN" 1 "carried 1 distinct origin(s)" 0 "$PL_OK" "$H1"
 step_row "serve precondition: a red origin refuses" "$SV_RUN" 1 "an origin reports healthy:false,true" 0 "$PL_OK" "$HR"
-step_row "serve precondition: a failed read refuses" "$SV_RUN" 1 "" 0 "FAIL" "$H2"
-step_row "serve precondition: an unreadable health answer refuses" "$SV_RUN" 1 "" 0 "$PL_OK" "FAIL"
+step_row "serve precondition: a failed read refuses" "$SV_RUN" 1 "pool-health read failed" 0 "FAIL" "$H2"
+step_row "serve precondition: an unreadable health answer refuses" "$SV_RUN" 1 "unparseable pool-health verdict" 0 "$PL_OK" "FAIL"
 
 # anti-vacuity floor: the suite must have exercised a real battery, not a stubbed one.
-if [[ "$checks" -lt 531 ]]; then echo "FAIL: anti-vacuity — only $checks assertions ran"; fail=1; fi
+if [[ "$checks" -lt 535 ]]; then echo "FAIL: anti-vacuity — only $checks assertions ran"; fail=1; fi
 
 if [[ $fail -eq 0 ]]; then echo "ALL TESTS PASSED ($checks assertions)"; else echo "FAILURES PRESENT"; exit 1; fi

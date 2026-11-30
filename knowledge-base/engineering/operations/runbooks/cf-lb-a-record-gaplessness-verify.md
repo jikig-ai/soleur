@@ -530,15 +530,17 @@ $1"; }
 - The abort lever is confirmed usable: the owner has the enabled toggle open in the dashboard, or the step 2 readback shows
   `Load Balancers: Edit` for the API call ("Disable the load balancer" below). The owner is reachable for the whole window.
 - `Operator-reserved:` the quiet window. The owner turns `new-sessions-paused` on before step 4 and off only after the release
-  check of step 6. The commands, what it refuses and the read-back are in `git-data-luks-cutover-5274.md`, "Quiet window
-  before the flip". Creating the flag (if it is missing) and flipping it are owner acts; an agent does neither. First read
-  `git_data_store` on both hosts: if it is enabled, stop for a CTO ruling, because that runbook then forbids `off`. The cost: a
+  check of step 6, or once the step 3 listing shows no load balancer if the create is abandoned. The commands, what it refuses and the read-back are in `git-data-luks-cutover-5274.md`, "Quiet window
+  before the flip". Creating the flag (if it is missing) and flipping it are owner acts; an agent does neither. First an agent reads
+  `git_data_store` on both hosts (`scripts/betterstack-query.sh --since 7d --grep 'git_data_store='`, same Doppler wrapper as the
+  step 3 read; the newest row per host; it is logged once per start, so widen `--since` if a host has none, and no row is unread,
+  which is a stop). If it is enabled, stop for a CTO ruling, because that runbook then forbids `off`. The cost: a
   refused message is not persisted, and every user is refused until `off`. A release inside the window bakes the mirror value 1
   into both hosts, so after `off` the mirror must read 0, and a host that cannot reach Flagsmith may refuse new sessions until
   its next deploy. An agent reads it back: two reporter rows per host, at least 90 s apart, read
   `new_sessions_paused=1`, and web-2 reads `agent_sessions_live=0`. A host with no row is unread, not quiet.
 - What the window does not gate: the auth callback and `/api/workspace` (both provision a workspace on the host that
-  answers), `POST /api/account/delete` and `POST /api/repo/disconnect` (both delete the tree on the host that answers and read an
+  answers), `POST /api/vision` (writes its file on the host that answers), `POST /api/account/delete` and `DELETE /api/repo/disconnect` (both delete the tree on the host that answers and read an
   absent tree as done, so no account is deleted and no repo disconnected while the window is on), sessions that are already
   live, and a host whose flag read fails with no held or baked value (it fails open). It does gate new agent sessions,
   `POST /api/repo/setup` and `POST /api/repo/create`.
@@ -569,7 +571,7 @@ $1"; }
    get "$Z" | jq -r ".result[] | \"\(.name) enabled=\(.enabled)\""'
    ```
 
-5. `Operator-authorizes:`, directly after step 4 is green and read. The same reviewer rule applies. The load balancer is not
+5. `Operator-authorizes:`, directly after step 4 is green and read, or red after its write step (by the table below). The same reviewer rule applies. The load balancer is not
    done until its health policy exists:
 
    ```bash
@@ -581,15 +583,17 @@ $1"; }
      next drift run (06:00 or 18:00 UTC; the quiet window does not wait for it) shows no load-balancer address.
    - Release check (decides the quiet window). A release restarts web-1 and then web-2 (the fan-out of `ci-deploy.sh`), so both
      clocks of step 3 reset during it. Agent: read both hosts' newest `origin-tls: listening` time just before the release and
-     again after its peer deploy has ended (the step 3 read), and sample in the background across all of it:
+     again after its peer deploy has ended (the step 3 read), and sample in the background across all of it (stop it after the
+     second read):
 
      ```bash
-     timeout 2400 bash -c 'set -o pipefail; while sleep 1; do printf "%s " "$(date -u +%s)"; curl -sf --max-time 5 https://app.soleur.ai/health | jq -ce "{uptime,build_sha}" || echo READ_FAIL; done' > "${TMPDIR:-/var/tmp}/lb-12983-release.log"
+     timeout 7200 bash -c 'set -o pipefail; while sleep 1; do printf "%s " "$(date -u +%s)"; curl -sf --max-time 5 https://app.soleur.ai/health | jq -ce "{uptime,build_sha}" || echo READ_FAIL; done' > "${TMPDIR:-/var/tmp}/lb-12983-release.log"
      ```
 
      The release is an `Operator-authorizes:` dispatch (`gh workflow run web-platform-release.yml --ref main -f bump_type=patch`)
      unless one happens anyway. Grade each sample by its own start, `sample time - uptime`, against the four start times (two per
-     host, a few seconds of slack). It is a measurement only if there are good samples on both web-1 starts and every sample that
+     host). `uptime` counts from process start and the line is logged only after the boot, so a sample matches a line when its own
+     start lies 0 to 60 s before it (2 s after at most); if two of the four windows overlap, there is no measurement. It is a measurement only if there are good samples on both web-1 starts and every sample that
      is not READ_FAIL matches exactly one start. READ_FAIL samples are counted and posted; they show no host. Every good sample
      on a web-1 start: the owner turns the quiet window off. Any sample on a web-2 start, a sample that matches no start or a
      start of both hosts, or no such measurement: the load balancer is disabled first, then the owner turns the window off. One

@@ -480,9 +480,9 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.arm == 'ga-overlay'
     needs: lb_enabled_gate
     runs-on: ubuntu-24.04
-    # Worst case ~30 min: setup + init/plan/write ~8, continuity 90 x (5 s curl + 1 s) = 9, pool health 20 x (10 s + 15 s) = 9.
-    # The cap must not cut either check off after the load balancer exists.
-    timeout-minutes: 35
+    # Worst case ~31 min: setup + init/plan/write ~8, continuity 90 x (5 s curl + 1 s) = 9, pool health 20 x (25 s read +
+    # 15 s) = 14. The cap must not cut either check off after the load balancer exists.
+    timeout-minutes: 45
     # REVIEWER-GATED — same environment the rung2 dispatch and vector-redeliver ride:
     # creating the live LB on app.soleur.ai is the GA act, not a rehearsal.
     # CAVEAT (vector_redeliver precedent, apply-web-platform-infra.yml): an approval
@@ -611,7 +611,7 @@ jobs:
           POOL_ID=""; HEALTH_JSON=""; ORIGINS=0; HEALTH=""
           for i in $(seq 1 20); do
             if [[ ! "$POOL_ID" =~ ^[0-9a-f]+$ ]]; then
-              POOL_ID=$(doppler run --preserve-env -p soleur -c prd_terraform -- env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 bash -c "
+              POOL_ID=$(timeout 25 doppler run --preserve-env -p soleur -c prd_terraform -- env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 bash -c "
                 curl --disable --noproxy '*' -s --max-time 10 \
                   \"https://api.cloudflare.com/client/v4/accounts/\${CF_ACCOUNT_ID}/load_balancers/pools\" \
                   --config - < <(printf 'header = \"Authorization: Bearer %s\"\n' \"\${CF_API_TOKEN}\") \
@@ -619,7 +619,7 @@ jobs:
             fi
             # Re-interpolated into the health URL below, so the id shape is pinned first.
             if [[ "$POOL_ID" =~ ^[0-9a-f]+$ ]]; then
-              HEALTH_JSON=$(doppler run --preserve-env -p soleur -c prd_terraform -- env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 bash -c "
+              HEALTH_JSON=$(timeout 25 doppler run --preserve-env -p soleur -c prd_terraform -- env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 bash -c "
                 curl --disable --noproxy '*' -s --max-time 10 \
                   \"https://api.cloudflare.com/client/v4/accounts/\${CF_ACCOUNT_ID}/load_balancers/pools/${POOL_ID}/health\" \
                   --config - < <(printf 'header = \"Authorization: Bearer %s\"\n' \"\${CF_API_TOKEN}\")" || true)

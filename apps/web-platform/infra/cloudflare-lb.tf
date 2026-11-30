@@ -49,8 +49,8 @@
 # SNI, so the handshake does not depend on it.
 #
 # Rollback is a revert PR plus the `ga-monitor-fix` arm (http/:80, graded by cf_lb_gate_ga_monitor_update).
-# web-2 is drained at weight 0. What that does not promise (in-pool retries, an all-unhealthy or cold pool) is in the
-# ADR-068 addendum 2026-11-29.
+# web-2 is drained at weight 0. What that does not promise (in-pool retries, a pool with only web-2 healthy, an
+# all-unhealthy or cold pool) is in the ADR-068 addendum 2026-11-29.
 resource "cloudflare_load_balancer_monitor" "web" {
   count = var.cf_load_balancing_enabled ? 1 : 0
 

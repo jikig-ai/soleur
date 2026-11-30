@@ -163,7 +163,7 @@ volume holds is unmeasured (it served in November, #13173; the LUKS check is #13
 failure is more than a stopped turn. `provisionWorkspace` (the auth callback and `/api/workspace`) and `POST /api/repo/setup`
 write a workspace on the host that answers, with no host guard, so web-2 can end up holding a sole-copy tree while
 `workspace_status` (and, after setup, `repo_status`) reads `ready` for every host. `POST /api/account/delete` and
-`POST /api/repo/disconnect` delete on the host that answers and read an absent tree as done, so on web-2 they can report success
+`DELETE /api/repo/disconnect` delete on the host that answers and read an absent tree as done, so on web-2 they can report success
 while web-1 keeps the tree.
 
 **Brand-survival threshold:** single-user incident
@@ -171,7 +171,7 @@ while web-1 keeps the tree.
 Controls: web-2 weight 0 in the default, the dispatch `-var` and the grader; B1 fallback to the same pool; the retained
 A record; the 90-sample continuity check; the reviewer-gated environment; the
 abort lever is a disable of the LB (seconds, A record serves); and the `new-sessions-paused` window of the runbook, which
-gates chat, repo setup and repo create, but not the auth callback, `/api/workspace`, account deletion, repo disconnect, live
+gates chat, repo setup and repo create, but not the auth callback, `/api/workspace`, `/api/vision`, account deletion, repo disconnect, live
 sessions or a fail-open flag read (CTO D8). A message refused in the window is not persisted.
 
 Residuals, stated (CPO):
