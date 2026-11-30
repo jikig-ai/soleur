@@ -648,3 +648,24 @@ SHIP PATH still owed (unchanged from checkpoint 21/22): scan-gate adjudication o
 input, test-all.sh --affected in this worktree, full argv sweep, verification-pass review seat,
 attestation, PR-body/QA refresh (tier-a count is 7 not 3), ship/merge/postmerge. EXPIRY DAY:
 if merge slips past tonight, tier-a rows need a ruled Re-date in a baseline/ADR-only PR first.
+
+### Checkpoint 25 — ship-path attempt (2026-11-30 ~18:20, expiry evening)
+
+DONE: PR body refreshed+pushed — stale seed-mismatch blocker DROPPED (resolved per checkpoint 9f),
+tier-a count corrected 3 -> 7 with current locations (cf-access-deploy-token-mint.test.sh x2,
+scripts/cf-access-deploy-token-mint.sh x2, argv-bearer-sweep/06-s4-guard2-rows13-24.sh x3),
+repair-round suites added to test plan.
+
+IN FLIGHT at checkpoint time (background, READ THESE FIRST):
+- scan gate RELAUNCHED CORRECTLY with paths as POSITIONAL ARGS -> /tmp/scan-gate-ship2.out
+  (SOLEUR_REVIEW_SCAN_PATHS env var does NOT exist; the first attempt scanned 0 files vacuously).
+- full argv sweep -> /tmp/argv-sweep-ship.out (deep in mutation rows when checkpointed).
+- test-all.sh --affected REFUSED rc=4 (sibling full-gate in flight) — NOT a failure, re-run when quiet.
+
+CI at attempt time: 41 pass / 1 fail (guards-ruleset — resolves at archive step) / 45 pending.
+
+REMAINING SHIP PATH in order: (1) adjudicate scan receipt on 64-path input with the
+test-argv-bearer-sweep.sh exclusion disclosed per #13098/#13099; (2) argv sweep green;
+(3) test-all.sh --affected re-run; (4) confirm test-scripts shards green on head 6751f7fd40+;
+(5) verification-pass review seat + attestation; (6) archive-kb step; (7) ship/merge/postmerge.
+TODAY IS EXPIRY DAY — if merge slips, tier-a rows need ruled Re-date in a baseline/ADR-only PR first.
