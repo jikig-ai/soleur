@@ -35,50 +35,85 @@ fail() { fails=$((fails + 1)); echo "FAIL: $1" >&2; }
 # refactor — it must move in lockstep with all four sites.
 CANONICAL="fsn1 hel1 nbg1"
 
-# Extract every EU allow-set from a `contains([...])` inside a terraform `condition =` line.
+# Both extractors read stdin and only lines that START with `condition =` (a commented-out condition is not a
+# site). Anchored on the `condition` + `contains(` CONSTRUCT, never a bare `nbg1` token: the same file names
+# nbg1/fsn1/hel1 in `error_message` prose AND in two long `description` strings, so a bare-token grep matches its
+# own documentation and reports sites that do not exist. Spacing is `[[:space:]]*` throughout because
+# `terraform fmt` re-aligns `=` when a block gains an attribute. Limit: a condition split over several lines is
+# not read (a listed site split that way reds the multiset row).
 #
-# Anchored on the `condition` + `contains(` CONSTRUCT, never a bare `nbg1` token: the same
-# file names nbg1/fsn1/hel1 in `error_message` prose AND in two long `description` strings
-# (":39", ":54"), so a bare-token grep matches its own documentation and reports sites that
-# do not exist. Spacing is `[[:space:]]*` throughout because `terraform fmt` re-aligns `=`
-# when a block gains an attribute — a single-space regex silently stops matching.
-# The final `grep -oE 'contains\(...'` re-match is load-bearing, NOT redundant: var.web_hosts
-# nests the call inside `alltrue([for h in values(var.web_hosts) : contains([...], h.location)])`,
-# so a naive `[^]]*\]` on the whole line captures the OUTER `alltrue([...` bracket and yields
-# garbage (`forhinvalues(var.web_hosts):contains(nbg1 fsn1 hel1`) rather than the set. Re-anchor
-# on `contains(` first, then take its bracket group.
+# A LISTED site is the WHOLE condition: the second argument is one of the three location variables and nothing
+# follows it, so `... || var.location == "ash"` is not a listed site and reds the multiset row (#12659). A
+# non-location `contains()` is not read at all.
+COND='^[[:space:]]*condition[[:space:]]*=[[:space:]]*'
+SET='contains\([[:space:]]*\[[^]]*\],[[:space:]]*'
+LISTED="${COND}(${SET}var\.(registry_)?location\)|alltrue\(\[for h in values\(var\.web_hosts\) : ${SET}h\.location\)\]\))[[:space:]]*\$"
+
+# tf_allowsets: one `<second-arg> <sorted set>` line per listed site.
 tf_allowsets() {
-  grep -oE 'condition[[:space:]]*=[[:space:]]*.*contains\([[:space:]]*\[[^]]*\]' "$TF" \
-    | grep -oE 'contains\([[:space:]]*\[[^]]*\]' \
-    | sed -E 's/^contains\([[:space:]]*\[//; s/\]$//' \
-    | tr -d '" ' \
-    | tr ',' ' ' \
-    | while read -r set; do
-        printf '%s\n' "$(printf '%s\n' $set | sort | tr '\n' ' ' | sed 's/ $//')"
-      done
+  local call set arg
+  grep -E "$LISTED" | grep -oE 'contains\([[:space:]]*\[[^]]*\],[[:space:]]*[a-z_.]+\)' | while read -r call; do
+    set="${call#*[}"; arg="${set#*],}"; set="${set%%]*}"; arg="${arg%)}"
+    # shellcheck disable=SC2086 # word splitting is the normalisation
+    printf '%s %s\n' "${arg// /}" "$(printf '%s\n' ${set//[\",]/ } | sort | paste -sd' ' -)"
+  done
 }
 
-mapfile -t TF_SETS < <(tf_allowsets)
+# tf_unlisted: every contains() on an unlisted `condition =` line that still looks like a location allow-set: its
+# second argument is named like one, or its list holds a Hetzner location code. A fourth site must be added to the
+# multiset below, never skipped.
+tf_unlisted() {
+  grep -E "$COND" | grep -vE "$LISTED" | grep -oE 'contains\([[:space:]]*(\[[^]]*\]|[^],[]*),[^)]*\)' \
+    | grep -iE ',[^],]*(location|region|datacenter)[^],]*\)$|"(fsn1|hel1|nbg1|ash|hil|sin)"'
+}
 
-# 1. Cardinality floor. If the extraction silently collapses to zero (a fmt change, a
-#    refactor to a local, a renamed attribute), every comparison below would vacuously pass.
-EXPECTED_TF_SITES=3
-if [[ "${#TF_SETS[@]}" -eq "$EXPECTED_TF_SITES" ]]; then
+mapfile -t TF_SITES < <(tf_allowsets < "$TF")
+site_args() { tf_allowsets | cut -d' ' -f1 | sort | paste -sd' ' -; }
+EXPECTED_SITES="h.location var.location var.registry_location"
+
+# 1. The exact multiset of sites (no `sort -u`: a duplicated site is a change too). If the extraction silently
+#    collapses to zero (a fmt change, a refactor to a local, a renamed attribute), every comparison below would
+#    vacuously pass.
+sites="$(site_args < "$TF")"
+if [[ "$sites" == "$EXPECTED_SITES" ]]; then
   pass
 else
-  fail "expected ${EXPECTED_TF_SITES} terraform contains() allow-sets in variables.tf, extracted ${#TF_SETS[@]}. Either a site was added/removed (update EXPECTED_TF_SITES + this test) or the extractor stopped matching (fmt drift) — do NOT ignore: a zero-extraction makes this whole suite vacuous."
+  fail "the terraform EU location sites in variables.tf are '${sites}', expected '${EXPECTED_SITES}'. Either a site was added/removed/weakened (update EXPECTED_SITES + this test) or the extractor stopped matching (fmt drift) — do NOT ignore: a zero-extraction makes this whole suite vacuous."
 fi
 
 # 2. Every terraform site equals the canonical set.
-i=0
-for set in "${TF_SETS[@]}"; do
-  i=$((i + 1))
-  if [[ "$set" == "$CANONICAL" ]]; then
+for site in "${TF_SITES[@]}"; do
+  if [[ "${site#* }" == "$CANONICAL" ]]; then
     pass
   else
-    fail "terraform allow-set #${i} is '${set}', expected '${CANONICAL}' — EU residency sets have drifted apart within variables.tf"
+    fail "terraform allow-set for ${site%% *} is '${site#* }', expected '${CANONICAL}' — EU residency sets have drifted apart within variables.tf"
   fi
 done
+
+# 2b. No location-valued contains() escapes the list above.
+unlisted="$(tf_unlisted < "$TF")"
+if [[ -z "$unlisted" ]]; then
+  pass
+else
+  fail "variables.tf has a location-like contains() outside the listed EU sites: ${unlisted}"
+fi
+
+# 2c. The two extractors against synthesized conditions appended to the real file.
+REAL_TF="$(< "$TF")"
+fixture() { # <name> <want sites> <want unlisted: 0|1> <variables.tf text>
+  local got_sites got_un=0
+  got_sites="$(site_args <<<"$4")"
+  [[ -z "$(tf_unlisted <<<"$4")" ]] || got_un=1
+  if [[ "$4" == "$REAL_TF" ]]; then fail "fixture '$1' did not land"
+  elif [[ "$got_sites" == "$2" && "$got_un" == "$3" ]]; then pass
+  else fail "fixture '$1': sites '${got_sites}' unlisted=${got_un}, expected '$2' unlisted=$3"; fi
+}
+fixture "a non-location contains() is not a site" "$EXPECTED_SITES" 0 \
+  "$REAL_TF"$'\n    condition     = alltrue([for h in values(var.web_hosts) : contains(["primary", "standby"], h.luks_monitor_profile)])'
+fixture "a fourth location site is seen as unlisted" "$EXPECTED_SITES" 1 \
+  "$REAL_TF"$'\n    condition     = contains(["ash"], var.backup_location)'
+fixture "a commented-out listed site leaves the multiset" "h.location var.location" 0 \
+  "$(sed -E 's/^([[:space:]]*)(condition[[:space:]]*=.*var\.registry_location\))/\1# \2/' "$TF")"
 
 # 3. The gate's default matches. Read the DEFAULT out of the `${VAR:-...}` expansion rather
 #    than sourcing the file: the suite that sources it overrides the value, so sourcing here

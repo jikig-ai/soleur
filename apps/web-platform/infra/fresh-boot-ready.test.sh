@@ -26,6 +26,14 @@ pass=0; fail=0
 ok() { pass=$((pass + 1)); echo "[ok] $1"; }
 no() { fail=$((fail + 1)); echo "[FAIL] $1" >&2; }
 
+# INSTRUMENT SELF-TEST (#12659): drive both verdict helpers once; refuse to continue unless both counters moved.
+{ ok "instrument self-test (pass)"; no "instrument self-test (fail)"; } > /dev/null 2>&1
+if [ "$pass" -ne 1 ] || [ "$fail" -ne 1 ]; then
+  printf '[FATAL] INSTRUMENT BROKEN: self-test left pass=%d fail=%d, expected 1/1.\n' "$pass" "$fail" >&2
+  exit 2
+fi
+pass=0; fail=0
+
 # Deliberately-nonzero grep in a command substitution must not trip anything: read FILES directly,
 # never `producer | grep -q` (SIGPIPE early-match fail-open under pipefail — 2026-07-18 learning).
 # `line_of <file> <literal>` → first 1-indexed line number of an exact-substring match, or empty.
@@ -477,13 +485,18 @@ MUTATION_ROWS=$((MUTATION_ROWS + 1))
 if FBR_HELPER="${HELPER/'READY=0; REASON=none'/'READY=0; REASON=none # harmless'}" FBR_QUIET=1 case_ready && [ "${HELPER/'READY=0; REASON=none'/'READY=0; REASON=none # harmless'}" != "$HELPER" ]; then ok "M: a comment-only edit stays green (harmless variant)"; else no "M: the harmless variant turned red or did not land"; fi
 
 # Anti-vacuity: an exact floor on the assertions of this file. Deleting a case group, the mutation
-# battery or the structural half leaves a lower count, which reds here.
+# battery or the structural half leaves a lower count, which reds here. Reported by printf + exit 1, never
+# through no(): a neutered no() must not disarm the floor (ADR-193, #12659).
 EXPECTED_ASSERTIONS=75
 total=$((pass + fail))
 if [ "$total" -ne "$EXPECTED_ASSERTIONS" ]; then
-  no "floor: ran $total assertions, expected exactly $EXPECTED_ASSERTIONS (a group of cases was deleted or added without moving the floor)"
+  printf 'fresh-boot-ready: FAIL (floor: ran %d assertions, expected exactly %d - a group of cases was deleted or added without moving the floor)\n' "$total" "$EXPECTED_ASSERTIONS" >&2
+  exit 1
 fi
-if [ "$MUTATION_ROWS" -ne 26 ]; then no "count: $MUTATION_ROWS mutation rows ran, expected exactly 26"; fi
+if [ "$MUTATION_ROWS" -ne 26 ]; then
+  printf 'fresh-boot-ready: FAIL (count: %d mutation rows ran, expected exactly 26)\n' "$MUTATION_ROWS" >&2
+  exit 1
+fi
 
 echo "=== fresh-boot-ready: $pass passed, $fail failed ==="
 [[ "$fail" -eq 0 ]]

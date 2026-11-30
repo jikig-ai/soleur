@@ -2101,6 +2101,12 @@ if [[ "$TOTAL" -lt "$MIN_CASES" ]]; then
   echo "GUARD FAIL: ran ${TOTAL} assertions, expected >= ${MIN_CASES}" >&2
   exit 2
 fi
+# Accounting identity (#12659): every counted case must carry exactly one counted verdict. The FAIL test below reads
+# FAIL alone, so a helper that stops incrementing it would print FAIL and still exit 0.
+if [[ $((PASS + FAIL)) -ne "$TOTAL" ]]; then
+  printf 'GUARD FAIL: accounting: PASS + FAIL = %d != TOTAL %d (a verdict helper stopped counting)\n' "$((PASS + FAIL))" "$TOTAL" >&2
+  exit 2
+fi
 if [[ "$FAIL" -gt 0 ]]; then
   exit 1
 fi

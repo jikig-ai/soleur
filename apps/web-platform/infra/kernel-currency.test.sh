@@ -123,6 +123,32 @@ SEM_PATH=/var/lib/cloud/instance/sem/config_scripts_user
 eq "structural: the scripts_user semaphore path appears exactly once in cloud-init.yml" "$(grep -cF "$SEM_PATH" "$SRC")" 1
 eq "structural: no top-level power_state: key" "$(grep -cE '^power_state:' "$SRC")" 0
 eq "structural: no top-level packages: key (#6090: apt stays in instrumented runcmd)" "$(grep -cE '^(packages|package_update|package_upgrade|package_reboot_if_required):' "$SRC")" 0
+# (#12659) The renders below set web_colocate_inngest and web_tunnel_connector both ways, so those two must be the only
+# conditionals: any other %{...} directive, or a ${...} holding an expression, would go unrendered. The
+# escapes $${ and %%{ are literal text and not counted.
+tmpl_facts() { # < template: one line, "directives=<sorted multiset> expr=<non-identifier interpolations>"
+  python3 -I -c '
+import re, sys
+t = sys.stdin.read()
+d = sorted(" ".join(x.split()) for x in re.findall(r"(?<!%)%\{[^}]*\}", t))
+e = [x for x in re.findall(r"(?<!\$)\$\{([^}]*)\}", t) if not re.fullmatch(r"[a-z_][a-z0-9_]*", x)]
+print("directives=%s expr=%s" % ("|".join(d), "|".join(e)))
+'
+}
+eq "structural: the template's only conditionals are the two rendered both ways, and every interpolation is a bare name" \
+  "$(tmpl_facts < "$SRC")" "directives=%{ endif ~}|%{ endif ~}|%{ if web_colocate_inngest ~}|%{ if web_tunnel_connector ~} expr="
+# (#12659) The settle item (K=) and the readiness verdict (KT=) must resolve the kernel target with one expression.
+k_parity() { # <cloud-init.yml text> <bootstrap text>
+  local k kt
+  k="$(grep -E '(^|[^A-Za-z0-9_])K=' <<<"$1")"; kt="$(grep -E '(^|[^A-Za-z0-9_])KT=' <<<"$2")"
+  printf 'k=%s kt=%s ' "$(grep -c . <<<"$k")" "$(grep -c . <<<"$kt")"
+  k="${k//'$$'/'$'}"; kt="${kt/' 2>/dev/null'/}"
+  if [[ "$k" == *'K=$(dpkg-query '* && "${k#*dpkg-query}" == "${kt#*KT='$(dpkg-query'}" ]]; then printf same; else printf differ; fi
+}
+SRC_TEXT="$(< "$SRC")"; BOOT_TEXT="$(< "$BOOT")"
+eq "structural: the settle target (K=) and the readiness target (KT=) are one expression" "$(k_parity "$SRC_TEXT" "$BOOT_TEXT")" "k=1 kt=1 same"
+eq "mutation: K= resolved with tail -1 is seen" "$(k_parity "${SRC_TEXT/'| head -1 | cut -c13-)'/'| tail -1 | cut -c13-)'}" "$BOOT_TEXT")" "k=1 kt=1 differ"
+eq "mutation: KT= resolved with tail -1 is seen" "$(k_parity "$SRC_TEXT" "${BOOT_TEXT/'| head -1 | cut -c13-)'/'| tail -1 | cut -c13-)'}")" "k=1 kt=1 differ"
 
 # ── Render (terraform templatefile) ───────────────────────────────────────────────────────────
 if ! command -v terraform >/dev/null 2>&1; then
@@ -135,14 +161,21 @@ if ! command -v terraform >/dev/null 2>&1; then
 fi
 mkdir -p "$WORK/tf"
 DSN="https://pubkey123@o1.ingest.de.sentry.io/4242"
-printf 'templatefile("%s", { image_name="ghcr.io/x/y:v0", fail2ban_sshd_local_b64="x", host_scripts_content_hash="h", tunnel_token="tt", webhook_deploy_secret="w", doppler_token="d", sentry_dsn="%s", resend_api_key="r", ci_ssh_public_key_openssh="k", workspaces_volume_id="v", workspaces_luks_fresh_boot_token="lt", registry_endpoint="10.0.1.9:5000", web_colocate_inngest=false, web_tunnel_connector=false, host_name="soleur-web-2", private_ip="10.0.1.3", web_probes_token="t", expected_ip="10.0.1.3", web_host_key="web-2", zot_probe_repo="zr", betterstack_ingest_url="bs", soleur_doppler_token_env_b64="RE9QUExFUl9UT0tFTj1k", zot_pull_user="zot-pull", zot_pull_token="zz" })\n' \
-  "$SRC" "$DSN" | terraform -chdir="$WORK/tf" console > "$WORK/r.raw" 2> "$WORK/r.err" \
-  || harness "terraform render failed: $(head -c 400 "$WORK/r.err")"
+# render <template> <web_colocate_inngest> <web_tunnel_connector>: the console's raw output, on stdout. Bounded: an
+# unbounded console hung for minutes on a loaded machine.
+render() {
+  printf 'templatefile("%s", { image_name="ghcr.io/x/y:v0", fail2ban_sshd_local_b64="x", host_scripts_content_hash="h", tunnel_token="tt", webhook_deploy_secret="w", doppler_token="d", sentry_dsn="%s", resend_api_key="r", ci_ssh_public_key_openssh="k", workspaces_volume_id="v", workspaces_luks_fresh_boot_token="lt", registry_endpoint="10.0.1.9:5000", web_colocate_inngest=%s, web_tunnel_connector=%s, host_name="soleur-web-2", private_ip="10.0.1.3", web_probes_token="t", expected_ip="10.0.1.3", web_host_key="web-2", zot_probe_repo="zr", betterstack_ingest_url="bs", soleur_doppler_token_env_b64="RE9QUExFUl9UT0tFTj1k", zot_pull_user="zot-pull", zot_pull_token="zz" })\n' \
+    "$1" "$DSN" "$2" "$3" | timeout 120 terraform -chdir="$WORK/tf" console
+}
+render "$SRC" false false > "$WORK/r.raw" 2> "$WORK/r.err" || harness "terraform render failed: $(head -c 400 "$WORK/r.err")"
+# (#12659) Both conditionals on, so an item behind either is seen by the rows below.
+render "$SRC" true true > "$WORK/tt.raw" 2> "$WORK/tt.err" || harness "terraform render (true/true) failed: $(head -c 400 "$WORK/tt.err")"
+cmp -s "$WORK/r.raw" "$WORK/tt.raw" && harness "the true/true render equals the false/false render (the flags did not reach the template)"
 
 # extract.py <raw-render> <sandbox> <out-script> <out-report>: validates the render as YAML, writes the
 # joined item1+settle script with host paths rewritten, and a report of structural facts (key=value).
 cat > "$WORK/extract.py" <<'PY'
-import re, sys, yaml
+import hashlib, re, sys, yaml
 L = open(sys.argv[1]).read().splitlines()
 body = "\n".join(L[1:-1]) if (L and L[0].lstrip().startswith("<<")) else "\n".join(L)
 doc = yaml.safe_load(body)
@@ -175,6 +208,12 @@ names = []
 for i in pre:
     m = [n for n, p in ALLOW if p(i)]
     names.append(m[0] if len(m) == 1 else "UNLISTED:" + i.splitlines()[0][:60])
+# The exact text of every pre-settle item (#12659), as a digest: each of them runs twice on a host that settles. A
+# whole-line comment is dropped unless it follows a line continuation, where it would change the command.
+def pin(t):
+    L = t.splitlines()
+    kept = [l for n, l in enumerate(L) if not (l.lstrip().startswith("#") and not (n and L[n - 1].endswith("\\")))]
+    return hashlib.sha256("\n".join(kept).encode()).hexdigest()[:12]
 # Non-idempotent references before the settle item (comments stripped; the arm's on_err cleanup of the
 # seed container runs only on a failure path and is removed exactly). `docker` is matched as a command
 # word, so the hosts deny's docker.pkg.github.com (a name it blocks) is not a docker call.
@@ -192,6 +231,7 @@ def pos(t, s):
 with open(rep, "w") as r:
     r.write("settle_after_apt=%d\n" % (1 if ik == ia + 1 else 0))
     r.write("pre_names=%s\n" % ",".join(names))
+    r.write("pre_pins=%s\n" % ",".join("%s:%s" % (n, pin(i)) for n, i in zip(names, pre)))
     r.write("pre_forbidden=%d\n" % len(bad))
     r.write("apt_install_lines=%d\n" % len(inst))
     r.write("apt_install_has_kernel=%d\n" % (1 if inst and re.search(r"(^|\s)linux-image-generic(\s|$)", inst[0]) else 0))
@@ -202,7 +242,7 @@ with open(rep, "w") as r:
     r.write("marker_root_disk=%d\n" % (1 if re.search(r"\bM=/var/lib/soleur/kernel-settle;", settle) and not re.search(r"\bM=/run/", settle) else 0))
     tr, rm, rb, em = pos(settle, "trap - EXIT"), pos(settle, "rm -f "), pos(settle, "; reboot "), pos(settle, "kernel_reboot info")
     r.write("order_ok=%d\n" % (1 if -1 not in (tr, rm, rb, em) and em < tr < rm < rb else 0))
-    r.write("reboots_in_runcmd=%d\n" % sum(len(re.findall(r"(^|[;&|\s])(reboot|shutdown -r|systemctl reboot)(\s|;|$)", strip_comments(i), re.M)) for i in S))
+    r.write("reboots_in_runcmd=%d\n" % sum(len(re.findall(r"(^|[;&|(\s])(?:/(?:usr/)?s?bin/)?(reboot|shutdown\s+(?:-r|--reboot)|systemctl\s+reboot)(?=[\s;&|)]|$)", strip_comments(i), re.M)) for i in S))
 script = "set -e\n" + S[i1] + "\n" + settle + "\necho __AFTER_SETTLE__\ntrap - EXIT\nexit 0\n"
 for p in ("/var/lib/soleur", "/var/lib/cloud/", "/run/"):
     script = script.replace(p, sb + p)
@@ -213,10 +253,13 @@ open(out, "w").write(script)
 PY
 SB="$WORK/sb"
 python3 "$WORK/extract.py" "$WORK/r.raw" "$SB" "$WORK/settle.sh" "$WORK/report" || harness "extraction failed"
-rv() { sed -n "s/^$1=//p" "$WORK/report"; }
+rv() { sed -n "s/^$1=//p" "${2:-$WORK/report}"; }
+python3 "$WORK/extract.py" "$WORK/tt.raw" "$SB" "$WORK/settle-tt.sh" "$WORK/report-tt" || harness "extraction failed (true/true render)"
 
 eq "structural: the settle item is the runcmd item right after the apt block" "$(rv settle_after_apt)" 1
 eq "structural: every item before the settle item is on the idempotent allowlist, in order" "$(rv pre_names)" "arm,hosts_deny,networkctl_reload,sshd_restart,apt"
+eq "structural: the text of every item before the settle item is the reviewed one (a deliberate edit re-pins; the failure prints the new pins)" "$(rv pre_pins)" "arm:d6eca2290e91,hosts_deny:19160012c17c,networkctl_reload:a1edbaf25762,sshd_restart:4a972c1dbd37,apt:53162562eefe"
+eq "structural: the true/true render reports the same facts as the false/false one" "$(grep -v '^reboots_in_runcmd=' "$WORK/report-tt")" "$(grep -v '^reboots_in_runcmd=' "$WORK/report")"
 eq "structural: no Doppler/docker/mnt-data/LUKS/cloudflared reference before the settle item" "$(rv pre_forbidden)" 0
 eq "structural: the apt block has exactly one apt-get install line" "$(rv apt_install_lines)" 1
 eq "structural: linux-image-generic is on the bounded install line" "$(rv apt_install_has_kernel)" 1
@@ -227,6 +270,32 @@ eq "structural: rendered doc has no packages key" "$(rv top_packages)" 0
 eq "structural: the settle marker lives on the root disk (/var/lib/soleur), never /run" "$(rv marker_root_disk)" 1
 eq "structural: settle order is emit kernel_reboot < trap - EXIT < semaphore removal < reboot" "$(rv order_ok)" 1
 eq "structural: exactly one reboot call in all of runcmd" "$(rv reboots_in_runcmd)" 1
+eq "structural: exactly one reboot call in all of runcmd (true/true render)" "$(rv reboots_in_runcmd "$WORK/report-tt")" 1
+
+# ── Mutation rows over a template copy (#12659): one copy carries every mutation; each must land. ──
+python3 -I - "$SRC" "$WORK/mut.yml" <<'PY' || harness "the template mutations did not all land"
+import sys
+t = open(sys.argv[1]).read()
+def edit(a, b):
+    global t
+    if t.count(a) != 1:
+        print("did not land: %r" % a, file=sys.stderr); sys.exit(1)
+    t = t.replace(a, b)
+edit("    export HOME=/root\n    HOST_ID", "    export HOME=/rooot\n    HOST_ID")
+edit("      for h in ghcr.io pkg-containers", "      for h in ghcr.example pkg-containers")
+edit("  - networkctl reload || { printf 'gate=reload'", "  - networkctl reload || { printf 'gate=other'")
+edit("    n=0; until timeout 240 apt-get update", "    n=0; until timeout 241 apt-get update")
+edit("  - systemctl restart sshd\n", "  - systemctl restart sshd\n%{ if web_tunnel_connector ~}\n  - echo mutant\n%{ endif ~}\n")
+edit("  - systemctl reload fail2ban ||", "  - /sbin/reboot\n  - /usr/sbin/reboot\n  - shutdown --reboot now\n  - /usr/sbin/shutdown -r now\n"
+     "  - test -e /run/reboot-required\n  - systemctl reload fail2ban ||")
+open(sys.argv[2], "w").write(t)
+PY
+render "$WORK/mut.yml" true true > "$WORK/mut.raw" 2> "$WORK/mut.err" || harness "terraform render (mutant) failed: $(head -c 400 "$WORK/mut.err")"
+python3 "$WORK/extract.py" "$WORK/mut.raw" "$SB" "$WORK/settle-mut.sh" "$WORK/report-mut" || harness "extraction failed (mutant render)"
+eq "mutation: four more reboot spellings are counted, /run/reboot-required is not" "$(rv reboots_in_runcmd "$WORK/report-mut")" 5
+eq "mutation: a conditional item before settle is seen in the true/true render" "$(rv pre_names "$WORK/report-mut")" "arm,hosts_deny,networkctl_reload,sshd_restart,UNLISTED:echo mutant,apt"
+eq "mutation: one changed word moves the arm, hosts_deny, networkctl and apt pins, and sshd_restart's alone stays" \
+  "$(grep -Fxf <(rv pre_pins | tr , '\n') <(rv pre_pins "$WORK/report-mut" | tr , '\n') | cut -d: -f1 | paste -sd, -)" "sshd_restart"
 
 # ── Behaviour (stubbed) ────────────────────────────────────────────────────────────────────────
 SH="$(command -v dash || command -v sh)"
@@ -348,7 +417,8 @@ mut_row "semaphore not removed" case_reboot "$W_REBOOT" 'rm -f $S || on_err; ' '
 mut_row "marker not written" case_reboot "$W_REBOOT" ': > $M' ':'
 
 echo
-MIN_CASES=36
+# #12659: +10 (template facts, K=/KT= parity with two mutants, pins, true/true facts and reboot count, three mutants)
+MIN_CASES=50
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'kernel-currency: FAIL (only %d assertions ran; floor %d - the suite may have been truncated)\n' "$cases" "$MIN_CASES" >&2
   exit 1
