@@ -13,7 +13,7 @@
 //      and `mergePrompt()` carrying open questions into the plan.
 //
 // Guard Contract + mutation matrix:
-// knowledge-base/project/plans/2026-11-26-fix-research-briefs-coverage-goals-not-word-counts-plan.md
+// knowledge-base/project/plans/archive/20261130-124850-2026-11-26-fix-research-briefs-coverage-goals-not-word-counts-plan.md
 
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
