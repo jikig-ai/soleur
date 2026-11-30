@@ -1536,17 +1536,15 @@ SERVER_CENSUS_EXEMPT=()
 SERVER_CENSUS_PERMIT_FILE='credential-broker/inject-hosts.ts'
 SERVER_CENSUS_PERMIT_LITERAL='"codeload.github.com"'
 server_census_verdict() {   # server_census_verdict <dir> <file> -> 0 names no census host, 1 names one, >1 could not be read
-  local text n rc
+  local text rc
   if [[ "$2" == "$1/$SERVER_CENSUS_PERMIT_FILE" ]]; then
     text="$(LC_ALL=C sed "s/${SERVER_CENSUS_PERMIT_LITERAL//./[.]}/\"\"/g" "$2" 2>/dev/null)" || return 2
-    # A count, read through a pipe: no temporary file, and no count (grep could not run) is not zero.
-    n="$(grep -ciE "$SERVER_CENSUS_RE" < <(printf '%s\n' "$text"))"
-    [[ "$n" =~ ^[0-9]+$ ]] || return 2
-    [[ "$n" -eq 0 ]]
-    return
+    # Matched by the shell itself: a pipe, a temporary file or a grep that fails could read as "no match".
+    shopt -s nocasematch; [[ "$text" =~ $SERVER_CENSUS_RE ]]; rc=$?; shopt -u nocasematch
+  else
+    grep -qiE "$SERVER_CENSUS_RE" "$2" 2>/dev/null
+    rc=$?
   fi
-  grep -qiE "$SERVER_CENSUS_RE" "$2" 2>/dev/null
-  rc=$?
   case "$rc" in 0) return 1 ;; 1) return 0 ;; *) return "$rc" ;; esac
 }
 sandbox_domains() {   # sandbox_domains <ts-file> -> sorted literal entries under EITHER egress const, one per line
@@ -1672,18 +1670,17 @@ if [[ -z "$CEN_PERMIT_BAD" && "$CEN_PERMIT_N" -eq 25 && "$CEN_REAL" == *"$SERVER
 else
   FAIL=$((FAIL + 1)); echo "  FAIL: census self-test: permitted literal ($CEN_PERMIT_N rows, expected 25; the real file must name the literal) wrong on: $CEN_PERMIT_BAD"
 fi
-# A file that cannot be read is not clean (root reads a mode-000 file, so the reader is a stub): the permitted file's sed and
-# grep, then any other file's grep.
+# A file that cannot be read is not clean (root reads a mode-000 file, so the reader is a stub): the permitted file's sed,
+# then any other file's grep.
 mkdir -p "$CEN_D/unread/credential-broker"; echo ok > "$CEN_D/unread/$CEN_PF"; echo ok > "$CEN_D/unread/a.ts"
 CEN_UNREAD="$(sed() { return 4; }; server_census_verdict "$CEN_D/unread" "$CEN_D/unread/$CEN_PF"; echo "$?")"
-CEN_UNREAD+=" $(grep() { return 2; }; server_census_verdict "$CEN_D/unread" "$CEN_D/unread/$CEN_PF"; echo "$?")"
 CEN_UNREAD+=" $(grep() { return 2; }; server_census_verdict "$CEN_D/unread" "$CEN_D/unread/a.ts"; echo "$?")"
 CEN_UNREAD+=" $(server_census_verdict "$CEN_D/unread" "$CEN_D/unread/a.ts"; echo "$?")"
 CEN_UNREAD+=" $(server_census_verdict() { return 2; }; server_census_scan "$CEN_D/unread" | awk '/^HIT /{n++} END{print n+0}')"
-if [[ "$CEN_UNREAD" == "2 2 2 0 2" ]]; then
+if [[ "$CEN_UNREAD" == "2 2 0 2" ]]; then
   PASS=$((PASS + 1)); echo "  PASS: census self-test: a file that cannot be read is a HIT, not a clean file"
 else
-  FAIL=$((FAIL + 1)); echo "  FAIL: census self-test: an unreadable file was reported clean (got '$CEN_UNREAD', expected '2 2 2 0 2')"
+  FAIL=$((FAIL + 1)); echo "  FAIL: census self-test: an unreadable file was reported clean (got '$CEN_UNREAD', expected '2 2 0 2')"
 fi
 printf 'export const ENTITLED_EGRESS_DOMAINS = Object.freeze([\n  "github.com",\n  "api.github.com",\n  "raw.githubusercontent.com",\n] as const);\n' > "$CEN_D/cfg-widened.ts"
 # The self-test drives the SAME sandbox_domains_ok() the live check uses: a weakened predicate (a
