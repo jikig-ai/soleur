@@ -188,6 +188,15 @@ TF_CMD = re.compile(
     r"(?:^|[;&|(!]|\$\(|\bthen\b|\bdo\b|\belse\b|--)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:timeout\s+\S+\s+)?"
     r"terraform\s+((?:-chdir=\S+\s+)?)(plan|apply|import|state\s+(?:rm|mv|push))\b", re.M)
 CD = re.compile(r"(?:^|[;&|(]|\bthen\b|\bdo\b)\s*cd\s", re.M)
+# Broker-mediated terraform (#9294): `doppler-read.sh tf|tfapply` cds to the web-platform infra
+# root BY CONSTRUCTION and execs terraform with the caller's argv there, so the CAPABILITY is a
+# root terraform invocation regardless of which verb follows — wrappers like kr_tf pass the verb
+# through "$@", invisible statically. The path is quoted in practice (blanked in normal_text),
+# so this regex runs on the RAW text and the match is admitted only when the MODE TOKEN survives
+# at the same offset in normal text — quoted prose (recovery instructions echo the command
+# verbatim) and comments blank it there and exclude themselves.
+TF_BROKER = re.compile(
+    r'doppler-read\.sh"?\s+(tf|tfapply)\b')
 
 def resolve(expr, envs, matrix):
     """-> list of candidate strings, or None when unresolvable."""
@@ -273,6 +282,12 @@ def analyze_workflow(rel, doc, text):
                     hits.append((i, key_root, str(d)))
                 else:
                     hits.append((i, key_root or any(norm(c) == ROOT for c in cands), None))
+            raw_lines, nt_lines = raw.split("\n"), nt.split("\n")
+            for m in TF_BROKER.finditer(raw):
+                ln = raw[:m.start(1)].count("\n")
+                col = m.start(1) - (raw.rfind("\n", 0, m.start(1)) + 1)
+                if ln < len(nt_lines) and nt_lines[ln][col:col + len(m.group(1))] == m.group(1):
+                    hits.append((i, True, None))
         if hits:
             res.append((jid, job, hits))
     return res
@@ -542,8 +557,27 @@ def repo_path(p):
     f = os.path.join(repo_root, p)
     return p if os.path.isfile(f) else None
 
-def plans_root(text, shell_text):
-    return bool(TF_INVOKE.search(shell_text)) and bool(ROOT_BARE.search(code_lines(text)))
+def plans_root(text, shell_text, raw_text=None):
+    if bool(TF_INVOKE.search(shell_text)) and bool(ROOT_BARE.search(code_lines(text))):
+        return True
+    # Broker-mediated terraform needs no ROOT_BARE pairing: doppler-read.sh tf|tfapply cds to
+    # the web-platform infra root BY CONSTRUCTION before exec'ing terraform with the caller's
+    # argv, so a mode-token-visible broker call is a root hit even though the script never names
+    # the root path. The broker path is quoted in practice (blanked in shell_text), so scan
+    # raw_text and admit the match only when the MODE TOKEN survives at the same offset in
+    # shell_text — quoted prose and comments blank it there and exclude themselves.
+    if raw_text is not None:
+        # offsets do NOT map between raw and normal text (heredoc bodies collapse to empty
+        # lines), but LINE layout is preserved and blanking is width-preserving within a line —
+        # so verify column-wise inside the match's own line. A match inside a heredoc body,
+        # quoted string or comment has its mode token blanked on the normal-text line.
+        raw_lines, nt_lines = raw_text.split("\n"), shell_text.split("\n")
+        for m in TF_BROKER.finditer(raw_text):
+            ln = raw_text[:m.start(1)].count("\n")
+            col = m.start(1) - (raw_text.rfind("\n", 0, m.start(1)) + 1)
+            if ln < len(nt_lines) and nt_lines[ln][col:col + len(m.group(1))] == m.group(1):
+                return True
+    return False
 
 bad6, n6, followed = [], 0, 0
 for ex in sorted(EXEMPT - PLAN_ONLY):
@@ -553,7 +587,8 @@ for ex in sorted(EXEMPT - PLAN_ONLY):
     runs = [str(st.get("run") or "") for j in ((doc.get("jobs") or {}).values()) if isinstance(j, dict)
             for st in (j.get("steps") or []) if isinstance(st, dict)]
     run_nt = "\n".join(normal_text(r) for r in runs)
-    if plans_root(texts[ex], run_nt):
+    run_raw = "\n".join(join_continuations(r) for r in runs)
+    if plans_root(texts[ex], run_nt, run_raw):
         bad6.append("%s (inline)" % ex)
     for r in runs:
         for m in BASH_CALL.finditer(join_continuations(r)):
@@ -565,7 +600,8 @@ for ex in sorted(EXEMPT - PLAN_ONLY):
             for sm in SOURCE_CALL.finditer(code_lines(st)):
                 sp = repo_path(sm.group(1))
                 if sp and sp != rp: parts.append((sp, open(os.path.join(repo_root, sp)).read()))
-            if plans_root("\n".join(x[1] for x in parts), "\n".join(normal_text(x[1]) for x in parts)):
+            if plans_root("\n".join(x[1] for x in parts), "\n".join(normal_text(x[1]) for x in parts),
+                          "\n".join(join_continuations(x[1]) for x in parts)):
                 bad6.append("%s via bash %s (+ sourced %s)" % (ex, rp, [x[0] for x in parts[1:]]))
 out("RED" if bad6 else "OK", "A6-exempt-no-root-planner",
     ("exempt workflows that plan the web-platform root: " + "; ".join(bad6[:5])) if bad6

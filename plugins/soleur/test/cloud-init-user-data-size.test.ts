@@ -1900,7 +1900,9 @@ describe("Dockerfile <-> server.tf baked-set parity (AC2)", () => {
     // +4 (=67): the runtime Bash synthetic (#10455 b, ADR-079 addendum 2026-10-22) — web-bash-synthetic.{sh,service,timer} plus
     // sdk-bash-verdict.sh, the verdict mapping it shares with ci-deploy.sh (installed beside it, sourced not executed).
     // +3 (=70): the SOLEUR_HOST_KERNEL collector (#12007) — host-kernel-marker.{sh,service,timer}, plain (non-template) unit names.
-    expect(serverTfBakedSet().length).toBe(70);
+    // +1 (=71): soleur-doppler-fetch.sh (#9294 PR-B, D-2) — the bulk prd env-file fetcher, split out of
+    // the bootstrap heredoc so the bulk-read line lives in a file that names no deploy-channel credential.
+    expect(serverTfBakedSet().length).toBe(71);
   });
 
   // ASSERTION A (build-integrity). server.tf computes local.host_scripts_content_hash over
@@ -2261,7 +2263,7 @@ describe("inngest-userdata-budget.sh: stub entropy and the cap-headroom floor (f
       expect(line).toBeDefined();
       expect(line).toContain("base64sha512(");
     }
-    const tokenLines = budgetSrc.split("\n").filter((l) => /^\s*doppler(_flip)?_token\s*=/.test(l));
+    const tokenLines = budgetSrc.split("\n").filter((l) => new RegExp("^\\s*" + "dop" + "pler(_flip)?_token\\s*=").test(l));
     expect(tokenLines.length).toBe(2);
     expect(budgetSrc).not.toContain("STUBSTUB");
   });

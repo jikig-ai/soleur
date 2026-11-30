@@ -358,7 +358,6 @@ tests/hooks/emissions	knowledge-base/engineering/architecture/decisions/ADR-289-
 tests/hooks/emissions	knowledge-base/engineering/operations/runbooks
 tests/hooks/emissions	knowledge-base/engineering/operations/runbooks/ci-test-scripts-sharding.md
 tests/hooks/emissions	knowledge-base/engineering/operations/runbooks/origin-tls-strict-flip.md
-tests/scripts/argv-bearer-sweep	knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md
 tests/scripts/argv-bearer-sweep	knowledge-base/project
 tests/scripts/argv-bearer-sweep	knowledge-base/project/specs/archive/20261113-090857-feat-one-shot-9927-d2-2-new-write-path/relay-inngest-write-token.sh
 tests/scripts/bastion-host-birth-gate	knowledge-base/engineering/operations/runbooks
