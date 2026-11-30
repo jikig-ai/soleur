@@ -2010,3 +2010,15 @@ frontmatter `status:` now read `accepted`; everything below stays as written.
 of the web hosts for the Inngest SDK URL (PR 4 of the #9421 sequence), which is Decision 1's "private VIP when
 active-active-N". Until then the SDK URL is unchanged. The web private IP allowlist on this host is now derived from
 `var.web_hosts` and renders the same string.
+
+## Amendment (2026-11-30, Ref #12787) — CLI pin v1.45.1 to v1.53.0; only the findings that changed
+
+Evidence and the full row list: `knowledge-base/engineering/operations/references/inngest-cli-respike.md`. Every other Phase-0 finding in the 2026-09-29 amendment holds on v1.53.0.
+
+| Finding | Verdict on v1.53.0 |
+|---|---|
+| Poll semantics | v1.53.0 pings each `--sdk-url` once at boot from an in-memory mark instead of writing `error=unreachable` on the row. Both versions then re-ping only rows with a stored error, and a healthy steady state sends no PUT |
+| Epoch `Time!` bound | The earlier "rejected" finding did not reproduce: both versions accept an RFC3339 epoch and reject a numeric one |
+| Postgres migrations | None between the tags, so the pre-flip backup protects against operator error rather than a schema change |
+| Event batch with one invalid event | v1.53.0 accepts the valid rest; v1.45.1 stops at the first invalid event |
+| Hard kill during a step | The executing step runs again after the boot, on every version pair including v1.45.1 to itself. `inngest-host-replace` destroys the host, so its window must be quiet |

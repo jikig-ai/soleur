@@ -1,0 +1,65 @@
+# Throwaway: the rest of the #12787 re-spike, run off the operator's machine. Never merged.
+name: "spike: inngest re-spike (#12787, throwaway)"
+on:
+  push:
+    branches: [spike-inngest-respike-12787]
+permissions:
+  contents: read
+concurrency:
+  group: spike-inngest-respike-12787
+  cancel-in-progress: true
+jobs:
+  row:
+    name: ${{ matrix.id }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        include:
+          - { id: r4-v1.45.1, cmd: "rows4.mjs v1.45.1" }
+          - { id: r4-v1.53.0, cmd: "rows4.mjs v1.53.0" }
+          - { id: r3pg-v1.45.1, cmd: "rows3.mjs v1.45.1 pg", h8: "pg v1.45.1" }
+          - { id: r3pg-v1.53.0, cmd: "rows3.mjs v1.53.0 pg", h8: "pg v1.53.0" }
+          - { id: r3sq-v1.45.1, cmd: "rows3.mjs v1.45.1 sqlite", h8: "sqlite v1.45.1" }
+          - { id: r3sq-v1.53.0, cmd: "rows3.mjs v1.53.0 sqlite", h8: "sqlite v1.53.0" }
+          - { id: t2-45-45-kill, cmd: "trans2.mjs v1.45.1 v1.45.1 SIGKILL" }
+          - { id: t2-45-53-kill, cmd: "trans2.mjs v1.45.1 v1.53.0 SIGKILL" }
+          - { id: t2-53-45-kill, cmd: "trans2.mjs v1.53.0 v1.45.1 SIGKILL" }
+          - { id: t2-53-53-kill, cmd: "trans2.mjs v1.53.0 v1.53.0 SIGKILL" }
+          - { id: t2-45-45-term, cmd: "trans2.mjs v1.45.1 v1.45.1 SIGTERM" }
+          - { id: t2-45-53-term, cmd: "trans2.mjs v1.45.1 v1.53.0 SIGTERM" }
+          - { id: t2-53-45-term, cmd: "trans2.mjs v1.53.0 v1.45.1 SIGTERM" }
+          - { id: t2-53-53-term, cmd: "trans2.mjs v1.53.0 v1.53.0 SIGTERM" }
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with: { persist-credentials: false }
+      - name: Fetch and checksum both binaries
+        run: bash spike-12787/get.sh
+      - name: Install the SDK
+        run: npm ci --ignore-scripts --prefix spike-12787
+      - name: Start the stack
+        run: bash spike-12787/up.sh
+      - name: Run the row
+        env: { CMD: "${{ matrix.cmd }}" }
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086
+          docker exec rspk12787-box node /work/$CMD
+      - name: Retention SQL (H8)
+        if: matrix.h8
+        env: { H8: "${{ matrix.h8 }}" }
+        run: |
+          set -euo pipefail
+          sudo chown -R "$(id -u)" spike-12787/out
+          # shellcheck disable=SC2086
+          python3 -I spike-12787/h8.py $H8 "$PWD" "$PWD/spike-12787/out"
+      - name: Server error lines
+        if: always()
+        run: |
+          sudo chmod -R a+rX spike-12787/out || true
+          grep -hE '"level":"(error|ERROR)"|panic|FATAL' spike-12787/out/*-v1.*.log | cut -c1-300 | sort | uniq -c | sort -rn | head -15 || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with: { name: "out-${{ matrix.id }}", path: spike-12787/out, retention-days: 14 }

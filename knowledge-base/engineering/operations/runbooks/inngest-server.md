@@ -2799,8 +2799,9 @@ third risks are readable in the `SOLEUR_INNGEST_SERVER_PROBE` row (below), once 
   `sdk_app_url`). `registry_fns` is a positive integer
   once `uptime_s` passes 900 (the alert above pages otherwise).
 - If the registry is empty, re-register with the explicit `PUT https://app.soleur.ai/api/inngest` (step 4 above).
-- The stored app `url` rows: Inngest v1.45.1 `pollSDKs` pings EVERY stored `app.Url`, not only the `--sdk-url` seed, so a
-  surviving private-URL row would keep the plaintext poll alive after the replace. Leg 2 (and item 4) passes only when the
+- The stored app `url` rows: Inngest `pollSDKs` walks EVERY stored `app.Url`, not only the `--sdk-url` seed. It re-pings a row
+  only while that row carries an error, plus one boot ping per `--sdk-url` (v1.45.1 and v1.53.0; #12787), so a surviving
+  private-URL row would send a plaintext poll after the replace whenever it errors. Leg 2 (and item 4) passes only when the
   row shows `sdk_sync=ok` and `sdk_app_url` is exactly one entry, `https://app.soleur.ai/api/inngest!ok`. Any other entry
   means the private row survives. This is read, not paged (deferred, #12742). Truncation residual: `logger` cuts the row's
   tail past 1024 B, and a row whose `redis_key_patterns` is near its 400 B cap can exceed that; a cut at an entry boundary

@@ -46,15 +46,28 @@ Asserted by staleness check 8; rotate it on every bump.
 | amd64 | `52c07d837088a6712acd15b8edd4191f961b69884541f468a3c1b9bb4348a4e5` (v1.45.1) | 2026-11-29 |
 | arm64 | `58db59dbe39afd7472c7c59bd7cc9f82f5da5810dabdac40b2bde3a8338aa7b5` (v1.45.1) | 2026-11-29 |
 
-Recovery procedure: see `## Rollback` in
-`knowledge-base/project/plans/2026-09-29-infra-inngest-cli-pin-bump-freshness-plan.md`.
-In short — revert the `inngest.tf` locals to the above and rotate THIS section to the
-pin being rolled back from (a naive revert that leaves previous==current reds the
-gate, deliberately), merge (host-inert by `OPERATOR_APPLIED_EXCLUSIONS`), then re-run
-the apply-window path. **Verify the rollback candidate boots against the migrated
-schema first** — post-window, Postgres carries migrations the old binary may not
-tolerate (e.g. `000007` dropped `spans.is_deferred`); if unsure, restore the pre-flip
-backup instead of booting v1.19.4 against the new schema.
+Recovery procedure (the running host changes only through `inngest-host-replace`):
+
+1. Set the three `inngest.tf` locals back to the values above, and rotate THIS section to
+   the pin being rolled back from. A naive revert that leaves previous == current reds
+   the gate, deliberately.
+2. Merge. It is host-inert (`OPERATOR_APPLIED_EXCLUSIONS`), and it mints a tag and a pin PR.
+3. **Wait for the pin PR to merge and for zot to serve its digest**, then run the replace
+   in its own owner-authorized window. Before that, `user_data` carries the old sha while
+   the pinned image bakes the new version, and the host boots dark.
+
+**The old binary boots on the new binary's state.** Measured for v1.53.0 → v1.45.1: the
+Postgres migrations are identical at both tags, and a graceful stop or a hard kill followed
+by the old binary completed every sleeper and reminder exactly once (H9 in the reference
+document). A step that is executing when the server is hard-killed runs again after the
+boot, on every version pair including v1.45.1 to itself, so use a quiet window. The
+Postgres backup does not restore Redis: sleeping runs and pending reminders live there.
+
+**Emergency arm, when the pin PR is held** (degraded zot mirror): in the same revert, repin
+all four `soleur-inngest-bootstrap` refs in `cloud-init.yml` and `cloud-init-inngest.yml` to
+an image that already bakes the old version, after confirming zot serves its digest
+(v1.1.74 bakes v1.45.1; run 46298906508 put it in zot on 2026-11-29). AC6 reds (advisory),
+the Vector pins must agree, and the revert still mints a new tag and pin PR.
 
 ## Drift threshold (the poll's trip point — recorded here so the two cannot diverge)
 
@@ -69,32 +82,39 @@ of record. The offline
 is the backstop for the poll's OWN failure — the two mechanisms are different
 failures, not redundancy.
 
-## Re-verification table (v1.19.4 → v1.45.1)
+## Re-verification table (v1.45.1 → v1.53.0)
 
-Every claim below was re-measured against the v1.45.1 binary/source at bump time —
-evidence in `phase0-respike-evidence.md`. These are **measurements**, not inferences.
+Every claim below was re-measured on both binaries at bump time; commands and results are in
+`knowledge-base/engineering/operations/references/inngest-cli-respike.md`. These are
+**measurements**, not inferences. The v1.19.4 → v1.45.1 table is in git history and in
+`knowledge-base/project/specs/archive/20261013-051752-feat-one-shot-7463-inngest-cli-pin-bump/phase0-respike-evidence.md`.
 
 | Claim | Verdict |
 |---|---|
-| Every flag the repo passes exists (`--host --port --sqlite-dir --sdk-url --signing-key --event-key --poll-interval --tick --postgres-uri --redis-uri --postgres-max-open-conns --postgres-max-idle-conns --postgres-conn-max-idle-time`) | **HOLDS** — `start --help` diff is additions-only (four `--connect-*-grpc-*` flags) |
-| `--postgres-conn-max-idle-time` unit | **MINUTES — holds** (`* time.Minute`, `pkg/devserver/devserver.go:202` at tag) |
-| `--postgres-conn-max-lifetime` unit (not passed; recorded) | **MINUTES** (`devserver.go:203`) |
-| `--postgres-max-open-conns` durable-backend sentinel | **HOLDS**; v1.45.1 adds `>1` and `idle<=open` validation — repo's `5`/`2` pass |
-| `signkey-prod-` strip required | **HOLDS** — prefixed key rejected `must be hex string`, bare hex boots |
-| `inngest pause` drain verb | **ABSENT on BOTH endpoints** — was a pre-existing dead call (`inngest-bootstrap.sh` `\|\| warn` path), not an upgrade regression; the calls were removed (#9219) and the in-place path is a settle delay with no drain |
-| Route-once fan-out (multi `--sdk-url`, same app id) | **HOLDS** — 4/4 events on last-writer URL, 0 on sibling |
+| Every flag the repo passes exists | **HOLDS** — `start --help` adds only `--duckdb` and `--duckdb-reads` (neither is passed; no variable of that name is set) |
+| `--postgres-conn-max-idle-time` unit | **MINUTES — holds** (`* time.Minute` in `pkg/devserver/devserver.go` at both tags) |
+| `--postgres-conn-max-lifetime` unit (not passed; recorded) | **MINUTES** |
+| `--postgres-max-open-conns` validation | **HOLDS** — `1` is rejected (`must be greater than 1`); `5`/`2` pass |
+| `signkey-prod-` strip required | **HOLDS** — prefixed key rejected `must be hex string` |
+| Native TLS flag | **ABSENT** on both |
+| `inngest pause` drain verb | **ABSENT** on both. v1.53.0 adds `inngest api pause-function(s)` and `resume-function(s)`; not evaluated as a drain (#9219) |
+| Route-once fan-out (multi `--sdk-url`, same app id) | **HOLDS** — 4/4 on the app whose URL the stored row holds, 0 on the sibling |
 | `runs(filter: RunsFilterV2!)` + `startedAt`/`queuedAt` | **HOLDS** |
-| `scheduled_tick` absent; `eventName` null | **HOLDS** |
-| `cronSchedule` on run nodes | **CHANGED** — now populated (`"* * * * *"`) on v1.45.1; was null on v1.19.4. The doublefire probe buckets on `startedAt` — version-agnostic, no logic change needed |
-| Epoch `Time!` bound rejected | **HOLDS** ("time should be RFC3339Nano formatted string") |
-| `GET /v1/functions` unauthenticated → 404 | **HOLDS** |
+| `scheduled_tick` absent; `eventName` null on crons; `cronSchedule` populated | **HOLDS** |
+| Epoch `Time!` bound | **CORRECTED** — an RFC3339 epoch string is ACCEPTED by both binaries; a numeric `0` is rejected ("time should be RFC3339Nano formatted string"). The earlier "rejected" row did not reproduce |
+| `GET /v1/functions` → 404 | **HOLDS** |
+| `/v1` auth | **HOLDS** — raw and hashed bearer 200, wrong or missing 401 (`GET /v1/runs/<id>`) |
+| `DELETE /v1/runs/<id>` | **DOES NOT REPRODUCE on either binary** — 404 for 61 tries over 60 s on a running run; the `cancelRun` GraphQL mutation works. Cause not established; nothing in `apps/` or `scripts/` calls it |
 | `eventsV2` envelope (`inngest/scheduled.timer` + nested `runs`) | **HOLDS** |
-| `inngest/function.cancelled` + ULID run ids | **HOLDS** |
-| FLUSHALL mandate (PG swap, retained Redis) | **HOLDS** — stale continuation + cron fired against empty PG-B; `{cs}` keys survived |
-| Step-524 alert needles in `betterstack-logs-alerts.tf` | **HOLDS** — all three error texts still in v1.45.1 source |
-| Connect listeners | **UNCHANGED bind set** — v1.19.4 already binds `*:50052`/`*:50053`/`*:8289` wildcard; v1.45.1 only adds the `--connect-*-grpc-ip/-port` ADVERTISE flags (not bind). Exposure note: the host's nftables input chain is `policy accept` with drops only on `:8288`/`:8289` (web-IP-scoped), so the connect ports are reachable intra-subnet on BOTH versions — no new exposure, and no "default-deny" |
-| `--poll-interval` self-heal semantics | **UNCHANGED mechanism** — `cmd/start` never sets `Opts.Poll` on either tag; the loop re-pings only errored apps on both |
-| Goose migrations on `start` | 5 new Postgres migrations — incl. **destructive** `000006_apps_unique_active_name` (force-archive+rename dup app names) `000007_spans_is_deferred` (DROP COLUMN — data-destroying, not rebuildable like the index DROP+recreates in 000008/000009/000010). Pre-flip Postgres backup is a precondition of the apply window (follow-through tracker) |
+| `inngest/function.cancelled` + ULID run ids | **HOLDS** — finish timeout and cancel settle exactly once; failure reaches `onFailure` only |
+| FLUSHALL mandate (Postgres swap, retained Redis) | **HOLDS** — a stale continuation completed and crons fired against the empty Postgres |
+| Alert needles in `betterstack-logs-alerts.tf` | **HOLDS** — the error texts are still in the source |
+| Connect listeners | **UNCHANGED** — `*:50052`, `*:50053`, `*:8289` plus the API port |
+| `--poll-interval` semantics | **NARROWED** — both re-ping only rows with a stored error. v1.53.0 also pings each `--sdk-url` once at boot by an in-memory mark, and no longer rewrites a named row's error to force it (#5003). A healthy steady state sends 0 PUTs on both |
+| Batch with one invalid event | **CHANGED** — v1.53.0 accepts the rest (406/400, positional empty id); v1.45.1 stops at the first invalid one |
+| Upgrade, rollback and restart on shared state | **HOLDS** — all four version pairs, graceful and hard kill |
+| `inngest-trace-retention` SQL | **HOLDS** on Postgres. On SQLite `spans` are never deleted, on both binaries (pre-existing: text vs blob run ids) |
+| Goose migrations on `start` | **NONE** — the Postgres migration directories are identical |
 
 ## Version-scoped claim register
 
@@ -107,11 +127,18 @@ REQUIRED claim locations (each must carry >=1 claim) are `inngest-inventory.sh`,
 
 | Claim | Location | Status |
 |---|---|---|
-| Schema pinned for the GQL probes (functions/runs/eventsV2 shapes) | `inngest-inventory.sh`, `inngest-enumerate-reminders.sh`, `inngest-doublefire-probe.sh`, `inngest-wiped-volume-verify.sh`, `ci-deploy.sh` | Re-verified vs v1.45.1 — see respike doc |
-| Step-524 error-text needles | `betterstack-logs-alerts.tf` | Re-verified vs v1.45.1 source |
-| Idle-time flag is MINUTES | `inngest-bootstrap.sh` | Re-verified vs v1.45.1 `cmd/start` source |
+| Schema pinned for the GQL probes (functions/runs/eventsV2 shapes) | `inngest-inventory.sh`, `inngest-enumerate-reminders.sh`, `inngest-doublefire-probe.sh`, `inngest-wiped-volume-verify.sh`, `ci-deploy.sh` | Re-verified vs v1.53.0 — see the reference document |
+| Step-524 error-text needles | `betterstack-logs-alerts.tf` | Re-verified vs v1.53.0 source |
+| Idle-time flag is MINUTES | `inngest-bootstrap.sh` | Re-verified vs v1.53.0 `pkg/devserver` source |
 | `inngest start` host topology | `inngest-host.tf` | Re-stamped |
 | Companion test-file comments (flag units, GQL shapes, 404 route) | `inngest.test.sh`, `inngest-inventory.test.sh`, `inngest-enumerate-reminders.test.sh`, `inngest-doublefire-probe.test.sh`, `inngest-wiped-volume-verify.test.sh` | Re-stamped — in the follower list |
+
+Outside check 7's regex, re-stamped by hand and covered only by the old-version sweep
+in the reference document: `inngest-trace-retention.{sh,sql,sqlite.sql}`, `inngest-tls.tf`,
+`apps/web-platform/lib/inngest/list-runs.ts`,
+`apps/web-platform/server/inngest/functions/agent-on-spawn-requested.ts`,
+`apps/web-platform/test/server/inngest/agent-on-spawn-lifecycle.test.ts`,
+`apps/web-platform/server/inngest/client.ts` (checkpointing, still unverified).
 
 Known-uncovered claim locations: `scripts/cutover-inngest.sh` (outside `infra/`; its
 version claims are dual-version migration records, and it needs BOTH the current pin

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 7-day status-gated retention for finished Inngest trace and log history.
-# Schema pin: Inngest server v1.45.1. Queue state is not deleted by age.
+# Schema pin: Inngest server v1.53.0. Queue state is not deleted by age.
 case "$-" in
   *x*) printf '[FATAL] refusing to run under xtrace: this script handles a live credential and -x would print it (see #7797)\n' >&2; exit 78 ;;
 esac
@@ -125,8 +125,8 @@ def delete_indexes(bodies, table):
 
 def check_file(fn, text):
     problems = []
-    if "v1.45.1" not in text:
-        problems.append("%s: missing v1.45.1 pin" % fn)
+    if "v1.53.0" not in text:
+        problems.append("%s: missing v1.53.0 pin" % fn)
     if is_sqlite_name(fn):
         for bad in ("make_interval", "ctid", "clock_timestamp"):
             if bad in text:
