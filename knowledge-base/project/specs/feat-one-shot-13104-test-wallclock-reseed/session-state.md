@@ -91,3 +91,5 @@ run_health_dir: .soleur/runs/feat-one-shot-13104-test-wallclock-reseed-20261130T
 - Focused suite: `bash scripts/watch-wallclock-p90-11774.test.sh` exit 0,
   PASS=45 FAIL=0 TOTAL=45.
 - `lint-ratchet.py auto` exit 0 (user-ruff not adopted; no action taken).
+- Diff scope verified: only the bounds TSV, sharding runbook, plan file, and
+  this branch's spec artifacts differ from `origin/main...HEAD`.

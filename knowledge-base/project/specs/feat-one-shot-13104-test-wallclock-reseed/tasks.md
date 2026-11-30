@@ -43,7 +43,7 @@ Disposition: measured post-K12 bound re-seed; calibration only, no CI-topology o
   provenance/AC values were updated consistently.
 - [x] 2.4 Focused fixture suite: `bash scripts/watch-wallclock-p90-11774.test.sh`
   exits 0.
-- [ ] 2.5 Diff scope: `git diff --name-only origin/main...HEAD` is limited to
+- [x] 2.5 Diff scope: `git diff --name-only origin/main...HEAD` is limited to
   the bounds TSV, the sharding runbook, this plan file, and artifacts under
   `knowledge-base/project/specs/feat-one-shot-13104-test-wallclock-reseed/`
   (plus generated index/session-state artifacts if the pipeline commits them).
