@@ -17,7 +17,7 @@ const inngest = new Inngest({
   eventKey: process.env.INNGEST_EVENT_KEY,
   signingKey: process.env.INNGEST_SIGNING_KEY,
   baseUrl: process.env.INNGEST_BASE_URL,
-  checkpointing: process.env.CHECKPOINTING === "1" ? true : false,
+  checkpointing: false,
 });
 
 const hello = inngest.createFunction(
@@ -120,15 +120,44 @@ const slowSleeper = inngest.createFunction(
   },
 );
 
-const fns = [slowSleeper, cancellable, hello, cronTick, sleeper, reminder, target, settle, slow, batched];
+// Production shape: fn limit 1 plus the shared account key "cron-platform" limit 1.
+const conc = ["a", "b"].map((which) => inngest.createFunction(
+  { id: `conc-${which}`, triggers: { event: `test/conc-${which}` }, retries: 1,
+    concurrency: [{ scope: "fn", limit: 1 }, { scope: "account", key: '"cron-platform"', limit: 1 }] },
+  async ({ event, runId, step }) => {
+    await step.run("work", async () => {
+      const uid = Math.random().toString(36).slice(2);
+      log("conc.begin", { runId, n: event.data.n, uid });
+      await new Promise((r) => setTimeout(r, event.data.ms));
+      log("conc.end", { runId, n: event.data.n, uid });
+    });
+  },
+));
+const throttled = inngest.createFunction(
+  { id: "throttled", triggers: { event: "test/throttled" }, retries: 1, throttle: { limit: 3, period: "1m" } },
+  async ({ event, attempt }) => {
+    log("throttled", { n: event.data.n, attempt });
+    if (attempt === 0) throw new Error("first attempt fails");
+  },
+);
+const manyCrons = Array.from({ length: Number(process.env.CRONS ?? 0) }, (_, i) => inngest.createFunction(
+  { id: `many-${i}`, triggers: { cron: "* * * * *" } }, async () => log("many", { i }),
+));
+
+const fns = [...conc, throttled, ...manyCrons, slowSleeper, cancellable, hello, cronTick, sleeper, reminder, target, settle, slow, batched];
 const handler = serve({
   client: inngest,
   functions: fns,
-  streaming: true,
+  streaming: process.env.STREAMING !== "0",
   ...(process.env.SERVE_ORIGIN ? { serveOrigin: process.env.SERVE_ORIGIN } : {}),
 });
 const listener = (req, res) => {
     log("http", { m: req.method, u: req.url, sig: Boolean(req.headers["x-inngest-signature"]), sync: req.headers["x-inngest-sync-kind"] ?? null });
+    if (req.method === "POST") {
+      const head = res.writeHead.bind(res), t0 = Date.now(); let first = -1;
+      res.writeHead = (...a) => { if (first < 0) first = Date.now() - t0; return head(...a); };
+      res.on("finish", () => log("post", { u: req.url, status: res.statusCode, headMs: first, doneMs: Date.now() - t0 }));
+    }
     if (req.url.startsWith("/api/inngest")) return handler(req, res);
     res.writeHead(200).end("ok");
   };

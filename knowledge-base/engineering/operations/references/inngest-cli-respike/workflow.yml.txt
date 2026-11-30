@@ -1,4 +1,4 @@
-# Throwaway: the rest of the #12787 re-spike, run off the operator's machine. Never merged.
+# Throwaway: copy to .github/workflows/ on a branch of the name below, push, delete the branch. Never merged.
 name: "spike: inngest re-spike (#12787, throwaway)"
 on:
   push:
@@ -12,35 +12,52 @@ jobs:
   row:
     name: ${{ matrix.id }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    env: { H: knowledge-base/engineering/operations/references/inngest-cli-respike }
+    timeout-minutes: 25
     strategy:
       fail-fast: false
-      max-parallel: 5
+      max-parallel: 10
       matrix:
         include:
+          - { id: r5-v1.45.1, cmd: "rows5.mjs v1.45.1" }
           - { id: r4-v1.45.1, cmd: "rows4.mjs v1.45.1" }
-          - { id: r4-v1.53.0, cmd: "rows4.mjs v1.53.0" }
+          - { id: epoch-v1.45.1, cmd: "epoch.mjs v1.45.1" }
           - { id: r3pg-v1.45.1, cmd: "rows3.mjs v1.45.1 pg", h8: "pg v1.45.1" }
-          - { id: r3pg-v1.53.0, cmd: "rows3.mjs v1.53.0 pg", h8: "pg v1.53.0" }
           - { id: r3sq-v1.45.1, cmd: "rows3.mjs v1.45.1 sqlite", h8: "sqlite v1.45.1" }
+          - { id: r5-v1.53.0, cmd: "rows5.mjs v1.53.0" }
+          - { id: r4-v1.53.0, cmd: "rows4.mjs v1.53.0" }
+          - { id: epoch-v1.53.0, cmd: "epoch.mjs v1.53.0" }
+          - { id: r3pg-v1.53.0, cmd: "rows3.mjs v1.53.0 pg", h8: "pg v1.53.0" }
           - { id: r3sq-v1.53.0, cmd: "rows3.mjs v1.53.0 sqlite", h8: "sqlite v1.53.0" }
-          - { id: t2-45-45-kill, cmd: "trans2.mjs v1.45.1 v1.45.1 SIGKILL" }
-          - { id: t2-45-53-kill, cmd: "trans2.mjs v1.45.1 v1.53.0 SIGKILL" }
-          - { id: t2-53-45-kill, cmd: "trans2.mjs v1.53.0 v1.45.1 SIGKILL" }
-          - { id: t2-53-53-kill, cmd: "trans2.mjs v1.53.0 v1.53.0 SIGKILL" }
-          - { id: t2-45-45-term, cmd: "trans2.mjs v1.45.1 v1.45.1 SIGTERM" }
-          - { id: t2-45-53-term, cmd: "trans2.mjs v1.45.1 v1.53.0 SIGTERM" }
-          - { id: t2-53-45-term, cmd: "trans2.mjs v1.53.0 v1.45.1 SIGTERM" }
-          - { id: t2-53-53-term, cmd: "trans2.mjs v1.53.0 v1.53.0 SIGTERM" }
+          - { id: t2-1.45.1-1.45.1-kill, cmd: "trans2.mjs v1.45.1 v1.45.1 SIGKILL" }
+          - { id: t3-1.45.1-1.45.1-kill, cmd: "trans3.mjs v1.45.1,v1.45.1 SIGKILL" }
+          - { id: t2-1.45.1-1.53.0-kill, cmd: "trans2.mjs v1.45.1 v1.53.0 SIGKILL" }
+          - { id: t3-1.45.1-1.53.0-kill, cmd: "trans3.mjs v1.45.1,v1.53.0 SIGKILL" }
+          - { id: t2-1.53.0-1.45.1-kill, cmd: "trans2.mjs v1.53.0 v1.45.1 SIGKILL" }
+          - { id: t3-1.53.0-1.45.1-kill, cmd: "trans3.mjs v1.53.0,v1.45.1 SIGKILL" }
+          - { id: t2-1.53.0-1.53.0-kill, cmd: "trans2.mjs v1.53.0 v1.53.0 SIGKILL" }
+          - { id: t3-1.53.0-1.53.0-kill, cmd: "trans3.mjs v1.53.0,v1.53.0 SIGKILL" }
+          - { id: t3-45-53-45-kill, cmd: "trans3.mjs v1.45.1,v1.53.0,v1.45.1 SIGKILL" }
+          - { id: t3-45-45-45-kill, cmd: "trans3.mjs v1.45.1,v1.45.1,v1.45.1 SIGKILL" }
+          - { id: t2-1.45.1-1.45.1-term, cmd: "trans2.mjs v1.45.1 v1.45.1 SIGTERM" }
+          - { id: t3-1.45.1-1.45.1-term, cmd: "trans3.mjs v1.45.1,v1.45.1 SIGTERM" }
+          - { id: t2-1.45.1-1.53.0-term, cmd: "trans2.mjs v1.45.1 v1.53.0 SIGTERM" }
+          - { id: t3-1.45.1-1.53.0-term, cmd: "trans3.mjs v1.45.1,v1.53.0 SIGTERM" }
+          - { id: t2-1.53.0-1.45.1-term, cmd: "trans2.mjs v1.53.0 v1.45.1 SIGTERM" }
+          - { id: t3-1.53.0-1.45.1-term, cmd: "trans3.mjs v1.53.0,v1.45.1 SIGTERM" }
+          - { id: t2-1.53.0-1.53.0-term, cmd: "trans2.mjs v1.53.0 v1.53.0 SIGTERM" }
+          - { id: t3-1.53.0-1.53.0-term, cmd: "trans3.mjs v1.53.0,v1.53.0 SIGTERM" }
+          - { id: t3-45-53-45-term, cmd: "trans3.mjs v1.45.1,v1.53.0,v1.45.1 SIGTERM" }
+          - { id: t3-45-45-45-term, cmd: "trans3.mjs v1.45.1,v1.45.1,v1.45.1 SIGTERM" }
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with: { persist-credentials: false }
       - name: Fetch and checksum both binaries
-        run: bash spike-12787/get.sh
+        run: bash "$H"/get.sh
       - name: Install the SDK
-        run: npm ci --ignore-scripts --prefix spike-12787
+        run: cd "$H" && npm init -y >/dev/null && npm install --ignore-scripts --no-save inngest@4.26.0 pg@8.16.3 ioredis@5.8.0
       - name: Start the stack
-        run: bash spike-12787/up.sh
+        run: bash "$H"/up.sh
       - name: Run the row
         env: { CMD: "${{ matrix.cmd }}" }
         run: |
@@ -52,14 +69,14 @@ jobs:
         env: { H8: "${{ matrix.h8 }}" }
         run: |
           set -euo pipefail
-          sudo chown -R "$(id -u)" spike-12787/out
+          sudo chown -R "$(id -u)" "$H"/out
           # shellcheck disable=SC2086
-          python3 -I spike-12787/h8.py $H8 "$PWD" "$PWD/spike-12787/out"
+          python3 -I "$H"/h8.py $H8 "$PWD" "$PWD/$H/out"
       - name: Server error lines
         if: always()
         run: |
-          sudo chmod -R a+rX spike-12787/out || true
-          grep -hE '"level":"(error|ERROR)"|panic|FATAL' spike-12787/out/*-v1.*.log | cut -c1-300 | sort | uniq -c | sort -rn | head -15 || true
+          sudo chmod -R a+rX "$H"/out || true
+          grep -hE '"level":"(error|ERROR)"|panic|FATAL' "$H"/out/*-v1.*.log | cut -c1-300 | sort | uniq -c | sort -rn | head -15 || true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
-        with: { name: "out-${{ matrix.id }}", path: spike-12787/out, retention-days: 14 }
+        with: { name: "out-${{ matrix.id }}", path: knowledge-base/engineering/operations/references/inngest-cli-respike/out, retention-days: 14 }

@@ -344,6 +344,16 @@ def run_postgres_file(path, days, batch, max_batches, counts, start_size, budget
     return capped
 
 
+ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+
+def ulid_text(value):
+    if not isinstance(value, bytes) or len(value) != 16:
+        return value
+    num = int.from_bytes(value, "big")
+    return "".join(ULID_ALPHABET[(num >> shift) & 31] for shift in range(125, -1, -5))
+
+
 def run_sqlite_file(conn, path, days, batch, max_batches, counts):
     with open(path, "r", encoding="utf-8") as fh:
         planned = statement_plan(fh.read(), days, batch)
@@ -492,6 +502,7 @@ def run(here):
     if sqlite_path:
         conn = sqlite3.connect(sqlite_path)
         conn.isolation_level = None
+        conn.create_function("ulid_text", 1, ulid_text, deterministic=True)
         try:
             for fn in sl_files:
                 say("INNGEST_TRACE_RETENTION_FILE=%s" % fn)

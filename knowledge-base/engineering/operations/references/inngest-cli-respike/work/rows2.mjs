@@ -25,7 +25,7 @@ await L.resetAll(); const tS = Date.now(); s = await L.startServer(v, { name: "h
 const before = await L.apps(); L.startApp(13000, "A"); const tA = Date.now(); const ok = await L.registered("pga", 9, 40000);
 rec("H6-late-app", { before, registeredAfterMs: ok, sinceAppMs: Date.now() - tA, after: await L.apps() });
 // H6b app dies then returns WITHOUT a re-PUT: does a clean stored app get re-pinged?
-const appP = null; await L.sleep(1000); const putsA = L.count("http", (e) => e.m === "PUT"); await L.sleep(20000);
+await L.sleep(1000); const putsA = L.count("http", (e) => e.m === "PUT"); await L.sleep(20000);
 rec("H6-steady-poll", { putsIn20s: L.count("http", (e) => e.m === "PUT") - putsA });
 await L.stopAll();
 

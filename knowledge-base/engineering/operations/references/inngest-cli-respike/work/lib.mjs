@@ -1,6 +1,5 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
-import net from "node:net";
 import pg from "pg";
 import Redis from "ioredis";
 export const HEX = "a1b2c3d4".repeat(8);
@@ -36,14 +35,16 @@ export function startApp(port, tag, env = {}) {
   });
   procs.push(p); return p;
 }
-export async function startServer(ver, { pgHost = "pga", urls = ["http://127.0.0.1:13000/api/inngest"], poll = 5, env = {}, redisOn = true, name = "srv", wait = true } = {}) {
+export async function startServer(ver, { pgHost = "pga", urls = ["http://127.0.0.1:13000/api/inngest"], poll = 5, env = {}, redisOn = true, name = "srv", wait = true, prodLaunch = false } = {}) {
   const out = fs.openSync(`/out/${name}-${ver}.log`, "a");
-  const args = ["start", "--host", "127.0.0.1", "--port", "8288", "--sqlite-dir", "/tmp/sq", "--signing-key", HEX, "--event-key", EVK];
+  const args = ["start", "--host", prodLaunch ? "0.0.0.0" : "127.0.0.1", "--port", "8288", "--sqlite-dir", "/tmp/sq"];
+  const keys = prodLaunch ? { INNGEST_SIGNING_KEY: HEX, INNGEST_EVENT_KEY: EVK } : {};
+  if (!prodLaunch) args.push("--signing-key", HEX, "--event-key", EVK);
   if (redisOn) args.push("--postgres-max-open-conns", "5", "--postgres-max-idle-conns", "2", "--postgres-conn-max-idle-time", "1");
   args.push("--poll-interval", String(poll));
   for (const u of urls) args.push("--sdk-url", u);
   const p = spawn(`/ing/${ver}/inngest`, args, {
-    env: { PATH: "/usr/bin:/bin", HOME: "/tmp", INNGEST_NO_UPDATE_NOTIFIER: "1", ...(redisOn ? { INNGEST_POSTGRES_URI: `postgres://postgres@${pgHost}:5432/ing?sslmode=disable`, INNGEST_REDIS_URI: "redis://redis:6379" } : {}), ...env },
+    env: { PATH: "/usr/bin:/bin", HOME: "/tmp", INNGEST_NO_UPDATE_NOTIFIER: "1", ...keys, ...(redisOn ? { INNGEST_POSTGRES_URI: `postgres://postgres@${pgHost}:5432/ing?sslmode=disable`, INNGEST_REDIS_URI: "redis://redis:6379" } : {}), ...env },
     stdio: ["ignore", out, out],
   });
   procs.push(p);
@@ -84,4 +85,10 @@ export function tcpBinds() {
   }
   return [...new Set(rows)].sort();
 }
-export const portOpen = (port) => new Promise((r) => { const s = net.connect(port, "127.0.0.1", () => { s.end(); r(true); }); s.on("error", () => r(false)); });
+// Concurrent step invocations, from conc.begin/conc.end.
+export function maxOverlap() {
+  let cur = 0, max = 0;
+  for (const e of entries().filter((x) => /^conc\.(begin|end)$/.test(x.ev)).sort((a, b) => a.t - b.t)) { cur += e.ev === "conc.begin" ? 1 : -1; max = Math.max(max, cur); }
+  return max;
+}
+export function perMinute(ev) { const m = {}; for (const e of entries().filter((x) => x.ev === ev)) { const k = new Date(e.t).toISOString().slice(11, 16); m[k] = (m[k] ?? 0) + 1; } return m; }

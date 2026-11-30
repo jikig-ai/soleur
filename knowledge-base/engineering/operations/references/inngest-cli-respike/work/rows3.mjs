@@ -6,14 +6,15 @@ const rec = (row, o) => { L.res({ v, row, ...o }); console.log(row, JSON.stringi
 if (mode === "pg") {
   await L.resetAll(); L.startApp(13000, "A"); await L.sleep(1500); await L.startServer(v, { name: "rows3" }); await L.registered("pga", 11);
   await L.send([{ name: "test/target", data: { mode: "delete" } }]); await L.waitFor(() => L.count("target.start") >= 1, 10000); await L.sleep(2500);
-  const rid = L.entries().find((e) => e.ev === "target.start").runId;
+  const q1 = await L.gql(`query R($f: RunsFilterV2!){ runs(first:20, filter:$f, orderBy:[{field:QUEUED_AT,direction:DESC}]){ edges{ node{ id function{ slug } } } } }`, { f: { from: new Date(Date.now() - 600e3).toISOString(), timeField: "QUEUED_AT" } });
+  const rid = q1.data.runs.edges.map((e) => e.node).find((n) => n.function?.slug === "spike-app-settle-target").id;
   const t0 = Date.now(); const tries = []; let del;
   for (;;) {
     del = await fetch(`${L.BASE}/v1/runs/${rid}`, { method: "DELETE", headers: { authorization: "Bearer signkey-prod-" + L.HEX } });
     tries.push([Date.now() - t0, del.status, (await del.text()).slice(0, 160)]);
     if (del.status !== 404 || Date.now() - t0 > 60000) break; await L.sleep(1000);
   }
-  rec("ADR251-delete-tries", { first: tries[0], last: tries.at(-1), n: tries.length });
+  rec("ADR251-delete-tries", { first: tries[0], last: tries.at(-1), n: tries.length, settleAtMs: (L.entries().find((e) => e.ev === "settle.ran" && e.orphan === rid)?.t ?? t0) - t0 });
   await L.sleep(6000);
   rec("ADR251-delete", { status: del.status, settle: L.count("settle.ran", (e) => e.orphan === rid), onFailure: L.count("target.onFailure", (e) => e.failedRun === rid) });
   const forged = await L.send([{ name: "inngest/function.cancelled", data: { run_id: "x", function_id: "spike-app-settle-target" } }]);

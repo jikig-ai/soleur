@@ -3,7 +3,7 @@ import * as L from "./lib.mjs";
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-const v = process.argv[2], out = { v };
+const v = process.argv[2];
 const rec = (row, o) => { L.res({ v, row, ...o }); console.log(row, JSON.stringify(o)); };
 const run = (args, env = {}) => { try { return { rc: 0, out: execFileSync(`/ing/${v}/inngest`, args, { env: { PATH: "/usr/bin:/bin", HOME: "/tmp", ...env }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 8000 }) }; } catch (e) { return { rc: e.status, out: String(e.stdout) + String(e.stderr) }; } };
 
@@ -54,7 +54,7 @@ rec("gql-functions", { n: fq.data?.functions?.length, err: fq.errors?.map((e) =>
 const raw = "signkey-prod-" + L.HEX, hashed = "signkey-prod-" + createHash("sha256").update(L.HEX, "hex").digest("hex");
 const g = async (p, h = {}) => { const r = await fetch(L.BASE + p, { headers: h }); return `${r.status} ${(await r.text()).slice(0, 60).trim()}`; };
 const rid = nodes[0]?.id;
-rec("rest", { fns: await g("/v1/functions"), fnsAuth: await g("/v1/functions", { authorization: "Bearer " + raw }), runNoAuth: await g(`/v1/runs/${rid}`), runRaw: await g(`/v1/runs/${rid}`, { authorization: "Bearer " + raw }), runHashed: await g(`/v1/runs/${rid}`, { authorization: "Bearer " + hashed }), runWrong: await g(`/v1/runs/${rid}`, { authorization: "Bearer signkey-prod-" + "0".repeat(64) }), eventsHashed: (await g(`/v1/events?limit=1`, { authorization: "Bearer " + hashed })).slice(0, 4), health: await g("/health") });
+rec("rest", { fns: await g("/v1/functions"), fnsBearer: await g("/v1/functions", { authorization: "Bearer " + raw }), runPlain: await g(`/v1/runs/${rid}`), runRaw: await g(`/v1/runs/${rid}`, { authorization: "Bearer " + raw }), runHashed: await g(`/v1/runs/${rid}`, { authorization: "Bearer " + hashed }), runWrong: await g(`/v1/runs/${rid}`, { authorization: "Bearer signkey-prod-" + "0".repeat(64) }), eventsHashed: (await g(`/v1/events?limit=1`, { authorization: "Bearer " + hashed })).slice(0, 4), health: await g("/health") });
 
 // H2 lifecycle: fail / finish timeout / cancel
 for (const mode of ["fail", "timeout", "cancel"]) await L.send([{ name: "test/target", data: { mode } }]);

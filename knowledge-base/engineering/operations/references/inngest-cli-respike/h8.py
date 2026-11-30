@@ -44,4 +44,7 @@ line = json.dumps(r)
 print(json.dumps(r, indent=1)); open(f"{out}/results.jsonl", "a").write(line + "\n")
 bad = [k for k in ("control_run", "aged_run") if r[k]["rc"] != 0]
 if r["after_control"] != r["before"]: bad.append("control deleted rows")
+# Every finished run's spans go and the in-flight run's spans stay.
+r_spans = r["after_aged"]["spans"]
+if not 0 < r_spans < r["before"]["spans"]: bad.append(f"spans {r['before']['spans']} -> {r_spans}")
 if bad: sys.exit("H8 not clean: " + ", ".join(bad))
