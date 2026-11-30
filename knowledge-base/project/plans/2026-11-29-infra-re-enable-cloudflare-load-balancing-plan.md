@@ -166,7 +166,7 @@ write a workspace on the host that answers, with no host guard, so web-2 can end
 `DELETE /api/repo/disconnect` delete on the host that answers and read an absent tree as done, so on web-2 they can report success
 while web-1 keeps the tree.
 
-**Brand-survival threshold:** single-user incident
+- **Brand-survival threshold:** single-user incident
 
 Controls: web-2 weight 0 in the default, the dispatch `-var` and the grader; B1 fallback to the same pool; the retained
 A record; the 90-sample continuity check; the reviewer-gated environment; the
