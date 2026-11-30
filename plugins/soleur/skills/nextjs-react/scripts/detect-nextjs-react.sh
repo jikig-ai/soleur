@@ -7,16 +7,17 @@
 # Prints these key=value lines on stdout and exits 0:
 #   stack=nextjs|react|none
 #   app_dirs=<Next.js and React app dirs relative to project-dir; "." is the root>
-#   next_agent_rules=present|absent    a Next.js-managed block in an AGENTS.md
 #   next_bundled_docs=present|absent   node_modules/next/dist/docs (Next.js 16.2+)
 #   review_trigger=true|false          only with --changed-files (see below)
 # Exits 1 with one stderr line on bad usage, a missing directory or a missing list.
 #
 # --changed-files reads changed paths (one per line, relative to project-dir; "-"
 # reads stdin). review_trigger=true when stack is nextjs or react AND some changed
-# path is a source file (.js .jsx .ts .tsx .mjs .cjs .mts .cts .mdx .css .scss), a
-# package.json, next.config.*, tsconfig*.json or lint config (eslint.config.*,
-# .eslintrc*, biome.json[c]) that sits inside one of app_dirs ("." = anywhere).
+# path is a source or style file (.js .jsx .ts .tsx .mjs .cjs .mts .cts .mdx .css
+# .scss .sass .less), a package.json or lockfile, next.config.*, tsconfig*.json,
+# jsconfig.json, vercel.json, .env*, or lint config (eslint.config.*, .eslintrc*,
+# biome.json[c]) that sits inside one of app_dirs ("." = anywhere). Pass the
+# repository root as project-dir when the list is repo-root-relative.
 #
 # Detection reads files only: no network, no package manager, no jq.
 #   Next.js: a package.json declaring "next" with a string value, OR one of the
@@ -34,8 +35,16 @@
 # named "next", peerDependencies, overrides) also matches; the key must be the
 # exact quoted name, so "next-auth", "@next/font" and "react-dom" never match.
 # Apps deeper than two levels are not found: pass the app directory instead.
+# Symlinked directories and symlinked package.json files are not followed (a link
+# can point outside the project); package.json is read up to 1 MiB.
+# Only directory names made of [A-Za-z0-9._@-] are scanned (C locale): anything
+# else is skipped, so app_dirs stays unambiguous, cannot carry a fake line, and is
+# safe to pass to a shell.
+# Changed paths may end in CR (a CRLF list) or be git-quoted ("a\303\251.tsx",
+# core.quotePath); both are normalised before matching.
 
 set -euo pipefail
+export LC_ALL=C
 
 # --- Arguments ---
 usage() {
@@ -72,8 +81,6 @@ ROOT="${ROOT%/}"
 [[ -n "${ROOT}" ]] || ROOT="/"
 
 readonly NEXT_CONFIG_EXTS="js mjs ts mts"
-readonly RULES_MARKER="<!-- BEGIN:nextjs-agent-rules -->"
-readonly LEGACY_RULES_MARKER="<!-- NEXT-AGENTS-MD-START -->"
 
 # --- Helpers ---
 # Prints the candidate directories relative to ROOT: ".", then depth 1 and 2,
@@ -82,12 +89,14 @@ readonly LEGACY_RULES_MARKER="<!-- NEXT-AGENTS-MD-START -->"
 list_candidate_dirs() {
   local path rel
   printf '%s\n' "."
-  while IFS= read -r path; do
+  while IFS= read -r -d '' path; do
     rel="${path#"${ROOT}"/}"
+    # Allowlisted names only (see the header).
+    [[ "${rel}" =~ ^[A-Za-z0-9._@-]+(/[A-Za-z0-9._@-]+)?$ ]] || continue
     printf '%s\n' "${rel}"
   done < <(find "${ROOT}" -mindepth 1 -maxdepth 2 \
     \( -name node_modules -o -name '.*' -o -name examples -o -name fixtures \
-    -o -name __fixtures__ -o -name templates \) -prune -o -type d -print 2>/dev/null | LC_ALL=C sort)
+    -o -name __fixtures__ -o -name templates \) -prune -o -type d -print0 2>/dev/null | LC_ALL=C sort -z)
 }
 
 # Absolute-or-ROOT-relative path for a candidate.
@@ -101,11 +110,14 @@ dir_path() {
 }
 
 # True when package.json in DIR has the exact key NAME with a string value.
-# Newlines are removed first so a value on the line after its key still matches.
+# A bash regex's [[:space:]] also matches CR and LF, so a value on the line
+# after its key still matches. (A bash match, not grep -q on a pipe, which can
+# SIGPIPE its writer under pipefail on a large file.)
 declares_dep() {
-  local dir="$1" name="$2"
-  [[ -f "${dir}/package.json" ]] || return 1
-  tr -d '\r\n' <"${dir}/package.json" | grep -Eq "\"${name}\"[[:space:]]*:[[:space:]]*\""
+  local dir="$1" name="$2" json
+  [[ -f "${dir}/package.json" && ! -L "${dir}/package.json" ]] || return 1
+  json="$(head -c 1048576 -- "${dir}/package.json" | tr -d '\0')"
+  [[ "${json}" =~ \"${name}\"[[:space:]]*:[[:space:]]*\" ]]
 }
 
 has_next_config() {
@@ -166,17 +178,11 @@ if [[ ${#ALL_DIRS[@]} -gt 0 ]]; then
   APP_DIRS="${ALL_DIRS[*]}"
 fi
 
-# --- Next.js-managed agent rules and bundled docs (root and each Next.js app dir) ---
-AGENT_RULES="absent"
+# --- Bundled docs (root and each Next.js app dir) ---
 BUNDLED_DOCS="absent"
 if [[ "${STACK}" == "nextjs" ]]; then
   for rel in . "${NEXT_DIRS[@]}"; do
-    dir="$(dir_path "${rel}")"
-    if [[ -f "${dir}/AGENTS.md" ]] \
-      && grep -Fq -e "${RULES_MARKER}" -e "${LEGACY_RULES_MARKER}" "${dir}/AGENTS.md"; then
-      AGENT_RULES="present"
-    fi
-    if [[ -d "${dir}/node_modules/next/dist/docs" ]]; then
+    if [[ -d "$(dir_path "${rel}")/node_modules/next/dist/docs" ]]; then
       BUNDLED_DOCS="present"
     fi
   done
@@ -188,17 +194,19 @@ is_review_relevant() {
   local path="$1" base
   base="${path##*/}"
   case "${base}" in
-    package.json | next.config.* | tsconfig*.json | eslint.config.* | .eslintrc* | biome.json | biome.jsonc) return 0 ;;
+    package.json | package-lock.json | pnpm-lock.yaml | yarn.lock | bun.lock | bun.lockb) return 0 ;;
+    next.config.* | tsconfig*.json | jsconfig.json | vercel.json | .env*) return 0 ;;
+    eslint.config.* | .eslintrc* | biome.json | biome.jsonc) return 0 ;;
   esac
   case "${path}" in
-    *.js | *.jsx | *.ts | *.tsx | *.mjs | *.cjs | *.mts | *.cts | *.mdx | *.css | *.scss) return 0 ;;
+    *.js | *.jsx | *.ts | *.tsx | *.mjs | *.cjs | *.mts | *.cts | *.mdx | *.css | *.scss | *.sass | *.less) return 0 ;;
   esac
   return 1
 }
 
 in_app_dir() {
   local path="$1" app
-  for app in "${MATCH_DIRS[@]}"; do
+  for app in "${ALL_DIRS[@]}"; do
     [[ "${app}" == "." || "${path}" == "${app}/"* ]] && return 0
   done
   return 1
@@ -206,19 +214,22 @@ in_app_dir() {
 
 REVIEW_TRIGGER="false"
 if [[ -n "${CHANGED_FILES}" && "${STACK}" != "none" ]]; then
-  MATCH_DIRS=("${ALL_DIRS[@]}")
   while IFS= read -r changed || [[ -n "${changed}" ]]; do
+    changed="${changed%$'\r'}"
+    if [[ "${changed}" == \"*\" ]]; then
+      changed="${changed#\"}"
+      changed="${changed%\"}"
+    fi
     changed="${changed#./}"
     [[ -n "${changed}" ]] || continue
     if is_review_relevant "${changed}" && in_app_dir "${changed}"; then
       REVIEW_TRIGGER="true"
     fi
-  done < <(if [[ "${CHANGED_FILES}" == "-" ]]; then cat; else cat -- "${CHANGED_FILES}"; fi)
+  done < <(cat -- "${CHANGED_FILES}") # cat reads stdin for "-"
 fi
 
 printf 'stack=%s\n' "${STACK}"
 printf 'app_dirs=%s\n' "${APP_DIRS}"
-printf 'next_agent_rules=%s\n' "${AGENT_RULES}"
 printf 'next_bundled_docs=%s\n' "${BUNDLED_DOCS}"
 if [[ -n "${CHANGED_FILES}" ]]; then
   printf 'review_trigger=%s\n' "${REVIEW_TRIGGER}"

@@ -1,8 +1,13 @@
 # Upstream sources for soleur:nextjs-react
 
-Soleur's Next.js and React guidance is written in Soleur's own words. No text, rule list or code
-example is copied from the sources below; they are linked at the commit that was read. Checked on
-2026-11-26.
+Soleur's Next.js and React guidance is written in Soleur's own words, and the sources below are
+linked at the commit that was read. Checked on 2026-11-26. One exception: the `eslint.config.mjs`
+snippet in the skill's `## Formatter and linter defaults` section is adapted from the Next.js docs
+([`03-eslint.mdx`](https://github.com/vercel/next.js/blob/cf73f8ca1b6b27a29acf064d401b177f7aa875bb/docs/01-app/03-api-reference/05-config/03-eslint.mdx)),
+under the MIT License, Copyright (c) 2025 Vercel, Inc.; the notice sits next to the snippet, the
+full licence text is in [nextjs-license.txt](./nextjs-license.txt), and the plugin's `NOTICE` lists it. No
+other text, rule list or code example is copied. A word-overlap check (runs of 8 or more words)
+against every file listed here at the pinned commits finds only that snippet.
 
 Not affiliated with or endorsed by Vercel or Meta. Next.js and Vercel are trademarks of Vercel,
 Inc.; React is a trademark of Meta Platforms, Inc.
@@ -24,7 +29,9 @@ failure mode for no gain.
 ## Next.js workflow skills: when to install one
 
 Install in the project with `npx skills add vercel/next.js --skill <name>`; each needs the Next.js
-release its own page names.
+release its own page names. These are third-party agent instructions fetched from the repository's
+default branch: install them only with the operator's explicit approval (in an unattended run,
+skip and say so), and show the operator the installed `SKILL.md` before relying on it.
 
 | Skill | Use when |
 |---|---|

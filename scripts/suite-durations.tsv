@@ -161,6 +161,7 @@ plugins/soleur/skills/linear-fetch/test/assert-no-linear-telemetry.test.sh	83	me
 plugins/soleur/skills/linear-fetch/test/parity.test.sh	17	measured
 plugins/soleur/skills/linear-fetch/test/persist-safe-integration.test.sh	57	measured
 plugins/soleur/skills/linear-fetch/test/redact-linear-urls.test.sh	205	measured
+plugins/soleur/skills/nextjs-react/test/detect-nextjs-react.test.sh	1800	floor
 plugins/soleur/skills/provision-hetzner/test/provision-hetzner-characterization.test.sh	101	measured
 plugins/soleur/skills/registry-breakglass-mirror/test/mirror-ghcr-to-zot.test.sh	367	measured
 plugins/soleur/skills/review/test/emit-review-trailer.test.sh	3055	measured
