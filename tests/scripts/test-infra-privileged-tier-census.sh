@@ -1369,6 +1369,11 @@ INTENDED_DESTROYS = {
         "doppler_secret.ghcr_read_token": "#8714 ADR-096 5.4",
         "doppler_service_token.ghcr_minter": "#8714 ADR-096 5.4",
         "doppler_secret.ghcr_minter_doppler_token": "#8714 ADR-096 5.4",
+        # #12878: the bare -target lines for these two stay in apply-web-platform-infra.yml for ONE apply (a bare target on
+        # an address with no configuration plans its delete); the cleanup PR removes the targets and these entries together,
+        # only after that destroy is proven.
+        "logtail_exploration_alert.inngest_cutover_flip_silent_canary": "#12878",
+        "logtail_exploration.inngest_cutover_flip_silent_canary": "#12878",
     },
 }
 # RETIRED, STATE-ABSENT. A resource block deleted because its resource was already gone: a count-gated throwaway
