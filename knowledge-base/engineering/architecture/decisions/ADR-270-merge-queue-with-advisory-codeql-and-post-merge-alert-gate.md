@@ -1286,3 +1286,11 @@ The #12269 measured experiment's 28-day decision gate (SINCE=2026-10-12T16:09:07
 **Known hazard — promotion false-positive.** Under `position <= 1` a depth-≥2 entry promotes to head already past the 45-min enqueuedAt threshold during congestion, filing a SUSPECTED stall at the start of its own legitimate build. Filings dedupe per PR and self-close on merge via the drain step; the fix (age from the correlated `merge_group` run's `createdAt` when `headCommit.oid` is non-null) is tracked as a follow-up issue.
 
 **Probe rework (review pass).** The soak probe was reworked after the design-validity pass: inputs are derived in-probe (tracker via the watch's own find-or-file; flip timestamp via `git log -S` pickaxe — `SOLEUR_FT_*` env is a reserved sweeper prefix and `secrets=` forwards names not values), the tracker parse reads the real 8-column seconds schema, and `Report refreshed:` is the postdate carrier (the body has no per-row window column).
+
+### Addendum 2026-11-29 (#13165): the draft run's red `test` counts as pending in the queue wait
+
+The 2026-10-07 amendment (#9710) counts an idle tick when no REQUIRED check is pending. The red `test` row a draft run
+leaves on a readied head is neither pending nor absent, so the wait expired and the fallback sync cancelled the battery
+deciding `test`. The wait now takes the verdict the failure scan of the same tick read from `ci-head-verdict.sh`
+(ADR-276): the row counts as pending on `pending-full`, and on `no-run` for at most 5 ticks per poll. The bound and the
+states are in `plugins/soleur/skills/ship/references/queue-mode.md`, which owns them. Nothing else in the amendment changes.
