@@ -5671,3 +5671,22 @@
   capacity or the original mailbox receipt and projection. Main still ends
   at ordinal 189 at `e8599556bd6d`. Issue #11170 is open and PR #9051 is
   draft at `2cb8c6d98325` with auto-merge off. The companion stays local.
+
+### Recovery continuation — 2026-11-30, current binding at claim admission
+
+- The disposable claim fixture reproduced two stale-scope outcomes.
+  A matching definitive refusal could authorize a retry after membership
+  recreation, and a superseded binding could start a new claim. The
+  fixture now validates and locks the current conversation, workspace,
+  run, owner, generation and membership binding before writing acceptance
+  or a definitive refusal, replaying acceptance, or retrying.
+- PostgreSQL confirmed that a retry waits for an in-flight membership
+  change. When that change commits, the retry returns unknown and
+  preserves the prior refusal and its revision. Removing the binding lock
+  broke the observed wait. Removing the epoch check allowed stale fresh
+  admission and failed its assertion. The full disposable claim harness,
+  including status read by a separate process after writer exit, passed.
+- The fixture exercises synthesized bindings and commitments in its own
+  database. Runtime authentication, verified contracting eligibility,
+  commitment custody and the provider admission fence still need
+  integration.

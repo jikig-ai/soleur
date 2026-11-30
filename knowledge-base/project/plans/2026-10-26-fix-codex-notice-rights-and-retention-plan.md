@@ -1062,6 +1062,10 @@ rulings preserve all six asks and keep #9051 draft with auto-merge off.
      through a restricted fixture role. Refuse stale or mismatched subject,
      scope, generation, membership epoch and payload commitment. Runtime
      authentication and the provider admission fence still need integration.
+   - [x] Recheck the current binding in the disposable claim database before
+     claiming a turn, recording a definitive refusal, replaying acceptance or
+     retrying. A retry waits for an in-flight membership change and refuses
+     the superseded binding when that change commits.
    - [ ] Integrate the clock and sweep in a forward migration after the
      trusted contracting-subject rule, explicit renewal, cleanup-health
      admission fence and rollback behavior are reviewed together.

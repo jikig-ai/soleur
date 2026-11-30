@@ -47,11 +47,25 @@ async function installSyntheticClaims(db) {
     TO synthetic_codex_member`;
 }
 
+function lockCurrentSyntheticScope(db, value) {
+  // If a binding change already holds the row, PostgreSQL rechecks these
+  // predicates after the lock wait.
+  return db`WITH current_scope AS MATERIALIZED (
+    SELECT 1 FROM public.synthetic_codex_status_scope AS s
+    WHERE s.conversation_id = ${value.conversation} AND s.workspace_id = ${value.workspace}
+      AND s.run_id = ${value.run} AND s.owner_id = ${value.subject}
+      AND s.generation = ${value.generation} AND s.membership_epoch = ${value.membershipEpoch}
+    FOR SHARE OF s
+  )`;
+}
+
 async function insertSyntheticDisposition(db, value, disposition) {
-  const inserted = await db`INSERT INTO public.synthetic_codex_claims
+  const inserted = await db`${lockCurrentSyntheticScope(db, value)}
+    INSERT INTO public.synthetic_codex_claims
     (run_id, turn_id, subject_id, workspace_id, conversation_id, generation, membership_epoch, commitment, version, disposition)
-    VALUES (${value.run}, ${value.turn}, ${value.subject}, ${value.workspace}, ${value.conversation},
-      ${value.generation}, ${value.membershipEpoch}, ${value.commitment}, ${value.version}, ${disposition})
+    SELECT ${value.run}, ${value.turn}, ${value.subject}, ${value.workspace}, ${value.conversation},
+      ${value.generation}, ${value.membershipEpoch}, ${value.commitment}, ${value.version}, ${disposition}
+    FROM current_scope
     ON CONFLICT (run_id, turn_id) DO NOTHING RETURNING run_id`;
   return inserted.length === 1;
 }
@@ -59,7 +73,11 @@ async function insertSyntheticDisposition(db, value, disposition) {
 async function claimSyntheticTurn(db, value) {
   if (!valid(value)) return 'unknown';
   if (await insertSyntheticDisposition(db, value, 'accepted')) return 'inserted_in_transaction';
-  return await readSyntheticTurn(db, value) === 'accepted' ? 'existing_row' : 'unknown';
+  const [existing] = await db`${lockCurrentSyntheticScope(db, value)}
+    SELECT 1 FROM public.synthetic_codex_claims
+    WHERE ${matchesSyntheticTurn(db, value)} AND disposition = 'accepted'
+      AND EXISTS (SELECT FROM current_scope)`;
+  return existing ? 'existing_row' : 'unknown';
 }
 
 function matchesSyntheticTurn(db, value) {
@@ -90,11 +108,23 @@ async function recordSyntheticNonDispatch(db, value) {
 
 async function retrySyntheticTurn(db, value, revision) {
   if (!valid(value) || !Number.isInteger(revision) || revision < 1 || revision >= 2 ** 31) return 'unknown';
-  const rows = await db`UPDATE public.synthetic_codex_claims
+  const rows = await db`${lockCurrentSyntheticScope(db, value)}
+    UPDATE public.synthetic_codex_claims
     SET disposition = 'accepted', revision = revision + 1
     WHERE ${matchesSyntheticTurn(db, value)} AND disposition = 'not_dispatched' AND revision = ${revision}
+      AND EXISTS (SELECT FROM current_scope)
     RETURNING revision`;
   return rows.length === 1 ? 'accepted' : 'unknown';
+}
+
+async function waitForSyntheticLock(observer, pid) {
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    const rows = await observer`SELECT wait_event_type FROM pg_catalog.pg_stat_activity WHERE pid = ${pid}`;
+    if (rows[0]?.wait_event_type === 'Lock') return true;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  return false;
 }
 
 assert.match(process.env.SYNTHETIC_DB ?? '', /^holder_evidence_test_[0-9]+$/);
@@ -114,6 +144,9 @@ async function rehearseClaimWrites() {
   const first = connect(), second = connect(), restarted = connect();
   try {
     await installSyntheticClaims(first);
+    await first`INSERT INTO public.synthetic_codex_status_scope
+      (conversation_id, workspace_id, run_id, owner_id, generation, membership_epoch)
+      VALUES (${turn.conversation}, ${turn.workspace}, ${turn.run}, ${turn.subject}, ${turn.generation}, ${turn.membershipEpoch})`;
     assert.equal(await readSyntheticTurn(first, turn), 'unknown');
     const pair = await Promise.all([claimSyntheticTurn(first, turn), claimSyntheticTurn(second, turn)]);
     assert.deepEqual(pair.sort(), ['existing_row', 'inserted_in_transaction']);
@@ -142,14 +175,7 @@ async function rehearseClaimWrites() {
       assert.equal(await readSyntheticTurn(second, delayed), 'unknown');
       const [{ pid }] = await second`SELECT pg_backend_pid() AS pid`;
       const competingClaim = claimSyntheticTurn(second, delayed);
-      const deadline = Date.now() + 5000;
-      let blocked = false;
-      while (Date.now() < deadline) {
-        const rows = await restarted`SELECT wait_event_type FROM pg_catalog.pg_stat_activity WHERE pid = ${pid}`;
-        if (rows[0]?.wait_event_type === 'Lock') { blocked = true; break; }
-        await new Promise(resolve => setTimeout(resolve, 10));
-      }
-      assert.equal(blocked, true, 'competing insert did not reach a database lock wait');
+      assert.equal(await waitForSyntheticLock(restarted, pid), true, 'competing insert did not reach a database lock wait');
       release();
       await transaction;
       assert.equal(await competingClaim, 'existing_row');
@@ -170,14 +196,7 @@ async function rehearseClaimWrites() {
       assert.equal(await readSyntheticTurn(second, rolledBack), 'unknown');
       const [{ pid }] = await second`SELECT pg_backend_pid() AS pid`;
       const waiter = claimSyntheticTurn(second, rolledBack);
-      const deadline = Date.now() + 5000;
-      let blocked = false;
-      while (Date.now() < deadline) {
-        const rows = await restarted`SELECT wait_event_type FROM pg_catalog.pg_stat_activity WHERE pid = ${pid}`;
-        if (rows[0]?.wait_event_type === 'Lock') { blocked = true; break; }
-        await new Promise(resolve => setTimeout(resolve, 10));
-      }
-      assert.equal(blocked, true, 'rollback competitor did not reach a database lock wait');
+      assert.equal(await waitForSyntheticLock(restarted, pid), true, 'rollback competitor did not reach a database lock wait');
       releaseRollback();
       await rollbackResult;
       assert.equal(await waiter, 'inserted_in_transaction');
@@ -229,10 +248,43 @@ async function rehearseClaimWrites() {
       });
     } finally { await afterRetry.end({ timeout: 2 }); }
 
-    await second`INSERT INTO public.synthetic_codex_status_scope
-      (conversation_id, workspace_id, run_id, owner_id, generation, membership_epoch)
-      VALUES (${turn.conversation}, ${turn.workspace}, ${turn.run}, ${turn.subject}, ${turn.generation}, ${turn.membershipEpoch})`;
     assert.equal(await recordSyntheticNonDispatch(second, nonDispatch), 'not_dispatched');
+    await restarted`UPDATE public.synthetic_codex_status_scope SET membership_epoch = 2
+      WHERE conversation_id = ${turn.conversation}`;
+    const staleTurn = { ...turn, turn: 'stale-binding-synthetic' };
+    assert.equal(await claimSyntheticTurn(second, staleTurn), 'unknown',
+      'a superseded binding cannot authorize a new claim');
+    assert.equal(await recordSyntheticNonDispatch(second, staleTurn), 'unknown',
+      'a superseded binding cannot record a new refusal');
+    assert.deepEqual(await readSyntheticDisposition(second, staleTurn), { outcome: 'unknown' });
+    assert.equal(await claimSyntheticTurn(second, discarded), 'unknown',
+      'a superseded binding cannot replay acceptance through claim admission');
+    assert.equal(await retrySyntheticTurn(second, nonDispatch, 1), 'unknown',
+      'a matching refusal cannot authorize retry after membership recreation');
+    assert.deepEqual(await readSyntheticDisposition(second, nonDispatch), {
+      outcome: 'not_dispatched', revision: 1,
+    });
+    await restarted`UPDATE public.synthetic_codex_status_scope SET membership_epoch = ${turn.membershipEpoch}
+      WHERE conversation_id = ${turn.conversation}`;
+
+    const observer = connect();
+    let retryAfterScopeChange;
+    try {
+      const [{ pid }] = await second`SELECT pg_backend_pid() AS pid`;
+      await restarted.begin(async tx => {
+        await tx`UPDATE public.synthetic_codex_status_scope SET membership_epoch = 2
+          WHERE conversation_id = ${turn.conversation}`;
+        retryAfterScopeChange = retrySyntheticTurn(second, nonDispatch, 1);
+        assert.equal(await waitForSyntheticLock(observer, pid), true,
+          'retry did not wait for the in-flight membership change');
+      });
+      assert.equal(await retryAfterScopeChange, 'unknown');
+      assert.deepEqual(await readSyntheticDisposition(second, nonDispatch), {
+        outcome: 'not_dispatched', revision: 1,
+      });
+    } finally { await observer.end({ timeout: 2 }); }
+    await restarted`UPDATE public.synthetic_codex_status_scope SET membership_epoch = ${turn.membershipEpoch}
+      WHERE conversation_id = ${turn.conversation}`;
     console.log('synthetic claim prototype passed');
   } finally {
     await first.end({ timeout: 2 });
