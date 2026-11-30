@@ -4,7 +4,7 @@
 - Plan file: /data/git-repositories/jikig-ai/soleur/.worktrees/feat-one-shot-12532-retrospective-children/knowledge-base/project/plans/2026-11-28-feat-session-retrospective-compound-children-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-12532-retrospective-children-20261128T160327Z
-- cto_spawns=1
+- cto_spawns=2
 
 ### Errors
 None
