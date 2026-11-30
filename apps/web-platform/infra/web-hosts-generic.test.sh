@@ -196,7 +196,8 @@ print(" ;; ".join(out))
 }
 ORIGINS_WANT='dynamic "origins" { for_each = var.web_hosts content { name = origins.key address = hcloud_server.web[origins.key].ipv4_address enabled = true weight = local.web_lb_weights[origins.key] } }'
 eq "origins: the GA pool has one origins block with the reviewed name, address, enabled and weight" "$(origins_shape < "$LB")" "$ORIGINS_WANT"
-LB_TEXT="$(< "$LB")"; LB_PRE="${LB_TEXT%%dynamic \"origins\"*}"; LB_POST="${LB_TEXT#"$LB_PRE"}"
+# Runs of spaces squeezed first, so a `terraform fmt` re-alignment of the real file cannot stop a mutant landing.
+LB_TEXT="$(tr -s ' ' < "$LB")"; LB_PRE="${LB_TEXT%%dynamic \"origins\"*}"; LB_POST="${LB_TEXT#"$LB_PRE"}"
 origins_mut() { # origins_mut <name> <want: same|differs> <from> <to>: mutate the first hit at or after the origins block
   local post="${LB_POST/"$3"/"$4"}" got=differs
   cases=$((cases + 1))
@@ -205,7 +206,7 @@ origins_mut() { # origins_mut <name> <want: same|differs> <from> <to>: mutate th
   elif [[ "$got" == "$2" ]]; then pass "origins mutant: $1 -> shape $2"
   else fail "origins mutant: $1 -> shape $got, want $2"; fi
 }
-origins_mut "the name is a literal" differs 'name    = origins.key' 'name    = "x"'
+origins_mut "the name is a literal" differs 'name = origins.key' 'name = "x"'
 origins_mut "the address is another host's" differs 'hcloud_server.web[origins.key].ipv4_address' 'hcloud_server.web["web-1"].ipv4_address'
 origins_mut "the origin is disabled" differs 'enabled = true' 'enabled = false'
 origins_mut "an attribute is added" differs 'enabled = true' $'enabled = true\n      port    = 8443'
