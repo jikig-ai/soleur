@@ -174,6 +174,8 @@ real bastion, the PR and its commits say `Ref #12879`, not a closing keyword. Th
   file, so a second applying job in the birth file would make both callers read as ungated.
 - **The heartbeat moved to #13113.** This amends 2a's "#12879 (2b) adds the replace route and heartbeat".
   The bastion has no heartbeat until #13113. Not-ready runs are commented on #9421, not #12879.
+  (2026-11-29, #13127: each not-ready run now files its own `action-required` issue, title
+  `BASTION_ALERT_TITLE` in `scripts/lib/bastion-boot-verify.sh`.)
 - **Two cases are refused, not handled.** Rotating the host key is refused by both routes (#13116). Lost
   Terraform state with a live server is refused (#13117), because a replace would destroy a server the
   state does not hold.

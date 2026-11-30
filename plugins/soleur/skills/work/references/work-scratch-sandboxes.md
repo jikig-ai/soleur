@@ -197,6 +197,10 @@ The allocator copies the DIRTY tree at allocation time, so the lead either holds
 allocated, or has the seat compare against the SHA's content with `git show <sha>:<path>` read from the LIVE tree.
 It does not need a worktree.
 
+A sandbox path must not contain `=`: a suite that runs `env VAR=x "$SCRIPT"` then reads the script path as an
+assignment, runs nothing, and the mutant is scored as killed (#13172). Name mutants without it, and count a row as
+killed only when its own `FAIL` line appears.
+
 ## Verifying a new shell suite in the runner's userland
 
 A suite green on the dev host (bash 5.3, curl 8.22) can be red on the CI runner (ubuntu-24.04: bash 5.2, curl 8.5). Before
