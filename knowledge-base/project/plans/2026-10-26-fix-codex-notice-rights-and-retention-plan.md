@@ -1453,3 +1453,14 @@ it must not be treated as available until added and tested.
   this ledger for eligibility would still require a separately verified
   binding to the specific workspace contract and notice processing role.
   [Founder legal acceptance schema](../../../apps/web-platform/supabase/migrations/184_legal_acceptance.sql).
+- The current public provider addenda leave the hosted targets unqualified.
+  Cloudflare §3.1(i) addresses deletion or return of copies at agreement
+  termination, expiry or service completion. It supplies no elapsed-time
+  guarantee for an in-service R2 multipart upload or object deletion.
+  Google Cloud §6.1 gives a 180-day maximum for qualifying in-service
+  deletion instructions, subject to applicable retention law. This exceeds
+  the vault's 24-hour all-copy requirement. Qualification still needs the
+  agreement and service configuration for each exact target, including a
+  provider-backed bound that covers the relevant copies.
+  [Cloudflare customer DPA §3](https://www.cloudflare.com/cloudflare-customer-dpa/#3-data-protection-obligations),
+  [Google Cloud Data Processing Addendum §6](https://cloud.google.com/terms/data-processing-addendum#6-data-deletion).

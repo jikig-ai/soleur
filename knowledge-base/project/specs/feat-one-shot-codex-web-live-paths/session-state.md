@@ -5613,3 +5613,42 @@
 - GitHub main moved to `e8599556bd6d` and still ends at ordinal 189.
   PR #9051 remains draft at `2cb8c6d98325` with auto-merge off. No shared
   ledger, hosted target or provider was accessed.
+
+### Recovery continuation — 2026-11-30, source review and local verification
+
+- The current public provider addenda sharpen the hosted qualification
+  result. Cloudflare's copy-deletion clause applies at agreement expiry,
+  termination or service completion. Google's public terms allow up to
+  180 days for qualifying in-service deletion instructions. The
+  [plan's source qualification record](../../plans/2026-10-26-fix-codex-notice-rights-and-retention-plan.md#source-qualification-follow-up--2026-11-30-11170)
+  records the clauses and the remaining exact-target evidence.
+- The checked-in terms, acceptance ledgers and workspace records do not
+  establish verified contracting capacity for the specific workspace.
+  [ADR-028](../../../engineering/architecture/decisions/ADR-028-dsar-export-substrate-and-audit-retention.md)
+  keeps automated email admission held and identifies the controlled rights
+  process for unresolved cases. The repository, GitHub, Linear, Notion and
+  accessible public Slack searches yielded no qualifying original mailbox
+  receipt with its preserved projection or approval for an exact hosted
+  target. No mailbox contents or hosted targets were accessed.
+- The local code at `fadb65557d` passed 547 focused Codex, DSAR and WebSocket
+  tests with 25 skipped. The sandbox initially
+  prevented the synthetic catalog suite from starting `tar`. The same
+  credential-free suite passed after that process was allowed. A separate
+  network-isolated PostgreSQL/PostgREST replay passed both account route
+  cases and verified the application archive through retirement and restore.
+  The resend status after writer exit, cleanup-gated renewal, actual
+  scheduled sweep, all five clock cases, and 19 local storage/probe
+  tests passed.
+- The full TypeScript process on pinned Node 22.23.4 with a 4 GiB heap
+  and a copy of the verified incremental cache exited 137 both inside
+  and outside the sandbox. Eight separate compiler processes passed over
+  all 2,832 configured project roots. Their configs extended the app's
+  configuration and used matching implicit type packages. Keep generated
+  shard configs within the app's dependency tree so implicit resolution
+  can find the local `pino-http` types. The single-project TypeScript gate
+  remains open.
+- GitHub main at `e8599556bd6d` still ends at ordinal 189. Issue #11170
+  remains open, and PR #9051 remains draft at `2cb8c6d98325` with
+  auto-merge off. Companion migrations 190–194 retain their bytes. Check
+  main ordinals and the authorized shared ledger immediately before any
+  shared apply or merge. No shared database was accessed.
