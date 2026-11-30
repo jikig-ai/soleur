@@ -521,6 +521,10 @@ for _p in '_in-session_' '__session-held__' 'in-\nsession' 'until-\nloops' 'a Mo
 done
 ov_body "OV-30 a fenced example of the marker is not a soak and not a void override" "<none>" \
   "Docs only.\n\n\x60\x60\x60\n${OV_MARK}\nReads armed in-session.\n\x60\x60\x60"
+ov_body "OV-31 a fenced marker does not waive a real soak -> DENIES" "deny" \
+  "Post-deploy soak 7 days. Ref #9999 tracks it.\n\n\x60\x60\x60\n${OV_MARK}\nArmed in-session.\n\x60\x60\x60"
+ov_body "OV-32 nor does a fenced marker with a qualitative text -> DENIES" "deny" \
+  "Post-deploy soak 7 days. Ref #9999 tracks it.\n\n\x60\x60\x60\n${OV_MARK}\nJustification: qualitative.\n\x60\x60\x60"
 OV_VOID="${OV_MARK}\nJustification: the session-held reads cover it."
 ov_body "OV-19 voided, its only tracker CLOSED -> DENIES" "deny" "Ref #8888 tracks the soak.\n\n${OV_VOID}"
 ov_body "OV-20 voided, its only tracker unreadable -> DENIES" "deny" "Ref #7777 tracks the soak.\n\n${OV_VOID}"
@@ -566,7 +570,7 @@ if [[ "$PASS" -ne $((_c_pass + 1)) || "$FAIL" -ne $((_c_fail + 1)) ]]; then
 fi
 PASS=$_c_pass FAIL=$_c_fail   # unwind the self-test
 
-MIN_ASSERTIONS=96
+MIN_ASSERTIONS=98
 if [[ "$PASS" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FATAL: only %s assertions passed, floor is %s — the suite is vacuous\n' \
     "$PASS" "$MIN_ASSERTIONS" >&2

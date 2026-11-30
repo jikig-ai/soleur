@@ -116,8 +116,10 @@ PR_BODY=$(gh pr view "$PR_NUM" --json body --jq .body 2>/dev/null || true)
 # says so).
 SESSION_EXECUTOR_RE='(^|[^[:alnum:]-])(in[- ]session|this session|session[- ](held|bound|scoped)|until[- ]loops?|monitors?[- ](tool|loops?|looping|armed)|schedulewakeup|/loop)([^[:alnum:]_]|$)'
 VOIDED=""
-if grep -q 'gate-override: soak-followthrough-enrollment' <<<"$PR_BODY"; then
-  _ov_body=$(awk '/^```/ { f = !f; next } !f { print } END { if (f) exit 2 }' <<<"$PR_BODY") || _ov_body=$PR_BODY
+# The marker is looked for in the same fence-stripped text the void scan reads: a quoted marker is no
+# override, and must not waive a real soak beside it.
+_ov_body=$(awk '/^```/ { f = !f; next } !f { print } END { if (f) exit 2 }' <<<"$PR_BODY") || _ov_body=$PR_BODY
+if grep -q 'gate-override: soak-followthrough-enrollment' <<<"$_ov_body"; then
   # The sed makes a whitespace-only line (and the CR of a CRLF body) a paragraph break for awk.
   # An awk that cannot run scans the whole body: the gate stays noisy, never blind.
   _override_paras=$(sed -E 's/^([[:space:]]*>)+//; s/[[:space:]]*$//' <<<"$_ov_body" | awk '

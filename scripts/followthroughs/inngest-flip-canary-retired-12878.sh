@@ -74,7 +74,9 @@ holds_code() { # <file> <extended regex> -> 0 when a non-comment line matches
 }
 
 open=()
-mapfile -t tf_files < <(find "${TF%/*}" -name '*.tf' -not -path '*/.terraform/*' | sort)
+tf_list="$(find "${TF%/*}" -name '*.tf' -not -path '*/.terraform/*')" || cannot 'listing the infra .tf files failed'
+[[ -n "$tf_list" ]] || cannot 'no infra .tf file was listed'
+mapfile -t tf_files <<<"$tf_list"
 for f in "${tf_files[@]}"; do
   if holds_code "$f" "$CANARY"; then
     open+=("condition 1: the canary is still named in ${f#"$ROOT"/}")

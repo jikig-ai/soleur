@@ -128,6 +128,11 @@ expect 'canary moved to another .tf file -> 5, condition 1, names the file' 5 'c
 
 retired_world; mkdir -p "${TF%/*}/sub"; printf '%s\n' 'resource "logtail_exploration" "inngest_cutover_flip_silent_canary" {' > "${TF%/*}/sub/x.tf"
 expect 'canary in a subdirectory -> 5, condition 1' 5 'condition 1: the canary is still named in apps/web-platform/infra/sub/x.tf'
+retired_world; printf '#!/bin/sh\nexit 1\n' > "$STUBDIR/find"; chmod +x "$STUBDIR/find"
+expect 'the infra files cannot be listed -> 3, never a pass' 3 'listing the infra .tf files failed'
+retired_world; printf '#!/bin/sh\nexit 0\n' > "$STUBDIR/find"
+expect 'an empty infra listing -> 3, never a pass' 3 'no infra .tf file was listed'
+rm -f -- "$STUBDIR/find"
 retired_world; ln -s /nonexistent/x "${TF%/*}/other.tf"
 expect 'an unreadable .tf beside the anchor file -> 3, never a pass' 3 'infra/other.tf is not readable'
 
@@ -181,7 +186,7 @@ else fail "xtrace: rc $rc"; fi
 # No fixture may ever produce exit 1 (the sweeper reads 1 as a regression); a sibling literal would.
 if ! grep -qE '^[^#]*\bexit 1\b' "$PROBE"; then pass 'the probe holds no exit 1'; else fail 'the probe can exit 1'; fi
 
-MIN_PASSES=33
+MIN_PASSES=35
 echo "passes=$passes fails=$fails"
 if (( passes < MIN_PASSES )); then
   printf 'FATAL: only %s passes, below the floor of %s\n' "$passes" "$MIN_PASSES" >&2
