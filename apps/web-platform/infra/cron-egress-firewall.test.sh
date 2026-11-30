@@ -1536,13 +1536,16 @@ SERVER_CENSUS_EXEMPT=()
 SERVER_CENSUS_PERMIT_FILE='credential-broker/inject-hosts.ts'
 SERVER_CENSUS_PERMIT_LITERAL='"codeload.github.com"'
 server_census_verdict() {   # server_census_verdict <dir> <file> -> 0 names no census host, 1 names one, >1 could not be read
-  local text rc
+  local text n rc
   if [[ "$2" == "$1/$SERVER_CENSUS_PERMIT_FILE" ]]; then
     text="$(LC_ALL=C sed "s/${SERVER_CENSUS_PERMIT_LITERAL//./[.]}/\"\"/g" "$2" 2>/dev/null)" || return 2
-    grep -qiE "$SERVER_CENSUS_RE" <<<"$text"
-  else
-    grep -qiE "$SERVER_CENSUS_RE" "$2" 2>/dev/null
+    # A count, read through a pipe: no temporary file, and no count (grep could not run) is not zero.
+    n="$(grep -ciE "$SERVER_CENSUS_RE" < <(printf '%s\n' "$text"))"
+    [[ "$n" =~ ^[0-9]+$ ]] || return 2
+    [[ "$n" -eq 0 ]]
+    return
   fi
+  grep -qiE "$SERVER_CENSUS_RE" "$2" 2>/dev/null
   rc=$?
   case "$rc" in 0) return 1 ;; 1) return 0 ;; *) return "$rc" ;; esac
 }
@@ -1647,15 +1650,16 @@ census_permit_row() {   # census_permit_row <hit|clean> <repo-relative file> <co
   [[ "$got" == "$want" ]] || CEN_PERMIT_BAD+="[$want, got $got: $rel: $3] "
 }
 CEN_PERMIT_N=0; CEN_PERMIT_BAD=""
+CEN_REAL="$(cat -- "$SERVER_DIR/$CEN_PF")"
 census_permit_row clean "$CEN_PF" '  "codeload.github.com",'
-census_permit_row clean "$CEN_PF" "$(cat -- "$SERVER_DIR/$CEN_PF")"
+census_permit_row clean "$CEN_PF" "$CEN_REAL"
 census_permit_row hit "$CEN_PF" '  "ghcr.io",'
 census_permit_row hit "$CEN_PF" '  "codeload.github.com", "ghcr.io",'
-census_permit_row hit "$CEN_PF" "$(cat -- "$SERVER_DIR/$CEN_PF")"$'\n  "ghcr.io",'
+census_permit_row hit "$CEN_PF" "$CEN_REAL"$'\n  "ghcr.io",'
 for lit in raw.githubusercontent.com objects.github.com release-assets.github.com maven.pkg.github.com GHCR.IO; do
   census_permit_row hit "$CEN_PF" "  \"codeload.github.com\", \"$lit\","
 done
-for lit in codeload.github.com.evil.example x.codeload.github.com codeload.github.com/x codeload-github.com codeloadXgithub.com Codeload.GitHub.com codeload.example.invalid; do
+for lit in codeload.githubXcom codeload.github.com.evil.example x.codeload.github.com codeload.github.com/x codeload-github.com codeloadXgithub.com Codeload.GitHub.com codeload.example.invalid; do
   census_permit_row hit "$CEN_PF" "  \"$lit\","
 done
 census_permit_row hit "$CEN_PF" "  'codeload.github.com',"
@@ -1663,22 +1667,23 @@ census_permit_row hit "$CEN_PF" '  // codeload.github.com'
 for rel in inject-hosts.ts credential-broker/other.ts sub/credential-broker/inject-hosts.ts credential-broker/inject-hosts.ts.bak credential-broker/sub/inject-hosts.ts; do
   census_permit_row hit "$rel" '  "codeload.github.com",'
 done
-if [[ -z "$CEN_PERMIT_BAD" && "$CEN_PERMIT_N" -eq 24 ]]; then
+if [[ -z "$CEN_PERMIT_BAD" && "$CEN_PERMIT_N" -eq 25 && "$CEN_REAL" == *"$SERVER_CENSUS_PERMIT_LITERAL"* ]]; then
   PASS=$((PASS + 1)); echo "  PASS: census self-test: only the exact literal codeload.github.com is read over, only in $CEN_PF; ghcr.io there is a HIT ($CEN_PERMIT_N rows)"
 else
-  FAIL=$((FAIL + 1)); echo "  FAIL: census self-test: permitted literal ($CEN_PERMIT_N rows, expected 24) wrong on: $CEN_PERMIT_BAD"
+  FAIL=$((FAIL + 1)); echo "  FAIL: census self-test: permitted literal ($CEN_PERMIT_N rows, expected 25; the real file must name the literal) wrong on: $CEN_PERMIT_BAD"
 fi
-# A file that cannot be read is not clean (root reads a mode-000 file, so the reader is a stub): the permitted file's sed, then
-# any other file's grep.
+# A file that cannot be read is not clean (root reads a mode-000 file, so the reader is a stub): the permitted file's sed and
+# grep, then any other file's grep.
 mkdir -p "$CEN_D/unread/credential-broker"; echo ok > "$CEN_D/unread/$CEN_PF"; echo ok > "$CEN_D/unread/a.ts"
 CEN_UNREAD="$(sed() { return 4; }; server_census_verdict "$CEN_D/unread" "$CEN_D/unread/$CEN_PF"; echo "$?")"
+CEN_UNREAD+=" $(grep() { return 2; }; server_census_verdict "$CEN_D/unread" "$CEN_D/unread/$CEN_PF"; echo "$?")"
 CEN_UNREAD+=" $(grep() { return 2; }; server_census_verdict "$CEN_D/unread" "$CEN_D/unread/a.ts"; echo "$?")"
 CEN_UNREAD+=" $(server_census_verdict "$CEN_D/unread" "$CEN_D/unread/a.ts"; echo "$?")"
 CEN_UNREAD+=" $(server_census_verdict() { return 2; }; server_census_scan "$CEN_D/unread" | awk '/^HIT /{n++} END{print n+0}')"
-if [[ "$CEN_UNREAD" == "2 2 0 2" ]]; then
+if [[ "$CEN_UNREAD" == "2 2 2 0 2" ]]; then
   PASS=$((PASS + 1)); echo "  PASS: census self-test: a file that cannot be read is a HIT, not a clean file"
 else
-  FAIL=$((FAIL + 1)); echo "  FAIL: census self-test: an unreadable file was reported clean (got '$CEN_UNREAD', expected '2 2 0 2')"
+  FAIL=$((FAIL + 1)); echo "  FAIL: census self-test: an unreadable file was reported clean (got '$CEN_UNREAD', expected '2 2 2 0 2')"
 fi
 printf 'export const ENTITLED_EGRESS_DOMAINS = Object.freeze([\n  "github.com",\n  "api.github.com",\n  "raw.githubusercontent.com",\n] as const);\n' > "$CEN_D/cfg-widened.ts"
 # The self-test drives the SAME sandbox_domains_ok() the live check uses: a weakened predicate (a
@@ -2559,8 +2564,8 @@ echo "RESULT: $PASS passed, $FAIL failed"
 # Anti-vacuity floor (ADR-193, #7898): CI reads only the exit status, so a
 # deleted row would vanish green. Reported directly, never through the
 # PASS/FAIL accounting this backstops. Ratchet when adding rows.
-if [[ $((PASS + FAIL)) -lt 423 ]]; then
-  printf '\n[FATAL] anti-vacuity floor: only %d verdict(s) recorded, expected >= 423. A row was deleted.\n' "$((PASS + FAIL))" >&2
+if [[ $((PASS + FAIL)) -lt 430 ]]; then
+  printf '\n[FATAL] anti-vacuity floor: only %d verdict(s) recorded, expected >= 430. A row was deleted.\n' "$((PASS + FAIL))" >&2
   exit 1
 fi
 [[ "$FAIL" -eq 0 ]] || exit 1
