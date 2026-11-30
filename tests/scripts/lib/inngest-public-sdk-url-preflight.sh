@@ -42,11 +42,10 @@
 set -euo pipefail
 export LC_ALL=C
 
-# The config-settings entrypoint ruleset id. This is the legacy zone's (seo-config-rules.tf imported it before #12931); the
-# migration creates the new zone's entrypoint with a new id, and PR2 of #12931 re-pins this value to it (runbook
-# cloudflare-account-migration.md, B10). Until then the preflight refuses [ruleset-id] after the CF_ZONE_ID flip: fail
-# closed. A Cloudflare ruleset id, not a secret; it is compared, never printed.
-RULESET_ID="a21ac79d368f425a95c895c43a090d57"
+# The id of the config-settings entrypoint ruleset that the #12931 migration created in the new soleur.ai zone
+# (redirects-dns apply run 45828214888, 2026-11-26; runbook cloudflare-account-migration.md, B10). It names an entrypoint,
+# not a delegation: if the zone moves again, re-pin it. A Cloudflare ruleset id, not a secret; compared, never printed.
+RULESET_ID="036af6ef0b5943a2aa58fadd27a819b1"
 
 refuse() { # $1 = tag, $2 = fixed message (never a value)
   printf '::error::[%s] public sdk_url boot refused (#12742): %s\n' "$1" "$2"
@@ -132,7 +131,7 @@ PASS_RE='^pass [0-9]+$'
 case "$VERDICT" in
   multi) refuse malformed "the projection line is not exactly one JSON value" ;;
   shape) refuse shape "the projection does not have the pinned config-entrypoint rule shape" ;;
-  ruleset-id) refuse ruleset-id "the projection is not the pinned config entrypoint ruleset (wrong zone or token, or the #12931 re-pin is pending)" ;;
+  ruleset-id) refuse ruleset-id "the projection is not the pinned config entrypoint ruleset (wrong zone or token, or the entrypoint was re-created and RULESET_ID needs a re-pin)" ;;
   no-match) refuse no-match "no enabled config rule with an ssl setting mentions app.soleur.ai" ;;
   all-disabled) refuse all-disabled "every config rule with an ssl setting for app.soleur.ai is disabled" ;;
   last-not-strict) refuse last-not-strict "the last enabled app.soleur.ai ssl rule is not strict (Cloudflare to origin is not strict TLS)" ;;
