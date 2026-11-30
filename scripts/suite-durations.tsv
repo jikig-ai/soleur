@@ -2,7 +2,7 @@
 # group=light
 # generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
 # default-weight-ms=1539
-# generated-at=2026-11-29T00:54:23Z
+# generated-at=2026-11-30T10:25:51Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=d8179c4f4c389f9b127336b4cfec95e3c6ae7c68bd15595190cb508650edfd52
 .claude/hooks/agent-token-tee.test.sh	6648	measured
@@ -167,6 +167,8 @@ plugins/soleur/skills/review/test/emit-review-trailer.test.sh	2819	measured
 plugins/soleur/skills/review/test/ensure-semgrep.test.sh	148	measured
 plugins/soleur/skills/review/test/fix-round-seats.test.sh	396	measured
 plugins/soleur/skills/review/test/review-scan-gate.test.sh	874	measured
+plugins/soleur/skills/session-retrospective-compound/test/proposal-queue.test.sh	1539	floor
+plugins/soleur/skills/session-retrospective-compound/test/retrospective-redact.test.sh	1539	floor
 plugins/soleur/skills/skill-security-scan/test/argv-ceiling.test.sh	456	measured
 plugins/soleur/skills/skill-security-scan/test/meta-dir-reap.test.sh	3059	measured
 plugins/soleur/skills/skill-security-scan/test/parse-override.test.sh	1775	measured
