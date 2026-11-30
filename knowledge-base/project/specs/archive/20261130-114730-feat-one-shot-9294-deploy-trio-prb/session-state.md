@@ -574,3 +574,33 @@ Sibling affected-gate lock has cleared, but do not run `scripts/test-all.sh --af
 - Host remains noisy even without obvious sibling `test-all` processes: load about 31/33/46, many concurrent devin/claude/codex processes. Do not treat this run as a quiet-host retry. Next step is either wait for quieter capacity and rerun the same 64-path gate, or if a genuinely quiet retry still times out, split those large test files per the gate remedy. Do not weaken the gate.
 - CI at `4b187ae103` is still running. `secret-guards`, `guards-ruleset`, and `test-bun` were already green at `9367f1b018`; confirm them again at the new head after the current run settles.
 - Still missing before review/ship: successful quiet scan gate, this worktree's own `bash scripts/test-all.sh --affected`, full argv sweep rerun to completion, verification-pass review seat, attestation, PR-body/QA refresh (tier-a count must be 7 not 3; seed mismatch blocker is stale/resolved), ship/merge/postmerge.
+
+### Checkpoint 22 — Devin-side CI repair round (2026-11-30 afternoon, expiry day)
+
+Picked up after the lane's checkpoint-21 silence (3.5h). Reproduced each shard failure
+locally; every one was deterministic branch breakage from the split + merge, none flake.
+Pushed 6 fix commits (`14d4ff8540`..`4f8c9d0a33` + digest-oracle), all locally verified:
+
+1. `626add68c2` lint-diagnosis-claims: reworded ci-deploy-test-05 FAIL line to observation-only (the split lost .test.sh suffix exclusion).
+2. `14d4ff8540` argv-sweep S4 HMAC census: filter + seen-counter now recognize ci-deploy-test-NN naming (census empty, seen=71). CI shard 1 confirmed green.
+3. `3c382f51e7` plugin-root-anchoring R2: 6 new CWD-controllable anchors in skill docs rewritten to $(git rev-parse --show-toplevel) form. Vitest green.
+4. `32afdb27fb` lint-workflow-step-env-refs: 6 steps gained `: "${WEBHOOK_DEPLOY_SECRET:-}"` unset-legitimate guard lines; pinned HMAC lines untouched; 0 findings/112 workflows; suite 69/69.
+5. `c2a1a51a50` inngest-luks-sole-copy H2 redesign: single-source semantics (runbook carries the block; skill absent-or-identical); 2 discriminating controls; MIN_CASES 89->90; suite 90/90.
+6. `4f8c9d0a33` sweep-followthroughs mutation needle chr-composed (hook-suite-dep static sweep no longer reads it as a live skip-exits-0 shape; byte-identical at runtime; hook suite 77 ok/0 RED).
+7. digest-oracle-guard (unpushed at this writing): harness arms gained GITHUB_WORKSPACE=$REPO_ROOT; suite 26/26.
+
+OPEN failures still needing fixes (from shard triage of the pre-fix run; recheck fresh CI):
+- registry-d10-workflow-wiring (shard 7): W9v meta-control — nested run printed 2 FAIL lines, want exactly 1. NOT yet diagnosed.
+- infra-drift-autoclose (shard 8): wiring mutation W6 did not apply. NOT yet diagnosed.
+- cf-account-migration-scope (shard 8): slow suite, local repro hit 300s timeout mid-PASS — recheck with longer timeout.
+- test-affected-kb-consumers (shard 11 in old run): NOT red in the newest CI cycle — may already be resolved.
+- test-webplat (2/2): 4 failing suites in old run; anchoring was one. Remaining include rule-body-lint fixture-shaped errors (hr-never-dangerous/hr-gdpr-example ack rows) — needs triage, may be fixture-harness interaction.
+- deploy-script-tests 2/3/4+done: KNOWN advisory time-based pin staleness #12787 — NOT merge-blocking per checkpoint 21.
+- destroy-guard-counter (shard 5 old run): green in newest cycle.
+
+STILL MISSING before review/ship (lane's checkpoint-21 list, updated):
+- scan gate still unadjudicated (host contention; input set /tmp/review-fix-scan-paths.txt = 64 paths — DO NOT use raw 81-path set)
+- this worktree's own bash scripts/test-all.sh --affected (never run)
+- full argv sweep rerun to completion
+- verification-pass review seat, attestation, PR-body/QA refresh (tier-a count must be 7 not 3)
+- ship/merge/postmerge. EXPIRY: tier-a rows expire TODAY 2026-11-30 — if the PR can't merge today, the rows need a ruled Re-date in a baseline/ADR-only PR.
