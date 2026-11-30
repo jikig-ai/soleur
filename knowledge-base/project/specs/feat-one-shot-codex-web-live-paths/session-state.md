@@ -5652,3 +5652,22 @@
   auto-merge off. Companion migrations 190–194 retain their bytes. Check
   main ordinals and the authorized shared ledger immediately before any
   shared apply or merge. No shared database was accessed.
+
+### Recovery continuation — 2026-11-30, full disposable migration and grant replay
+
+- The isolated Supabase replay at `fe0ea4c9f3a4` applied all 211 migrations
+  through companion ordinal 194. All four migration 192 catalog checks
+  reported zero discrepancies. The first RLS run reached its time limit
+  while the compiler was also running. A standalone replay passed all 255
+  RLS tests in 15 files and verified fixture teardown.
+- The single-project compiler also exited 137 with a clean cache, pinned
+  Node 22.23.4 and a smaller heap. The eight passing shards remain the
+  compiler workaround. A separate credential-free run of the complete
+  web-platform Vitest suite reached the local 16-minute limit before
+  emitting a final summary. Keep the full battery open and collect explicit
+  exit results by CI shard when running it again.
+- Main's source records and the GitHub issue and draft PR discussion had
+  no new qualifying evidence for the hosted targets, verified contracting
+  capacity or the original mailbox receipt and projection. Main still ends
+  at ordinal 189 at `e8599556bd6d`. Issue #11170 is open and PR #9051 is
+  draft at `2cb8c6d98325` with auto-merge off. The companion stays local.
