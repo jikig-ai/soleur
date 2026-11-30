@@ -8,10 +8,11 @@
 #
 # A normal run takes about 1.5 minutes. Each harness run is bounded at 10 minutes and each of the 10 npm calls at 5, so
 # the worst case is about 75 minutes: agents launch it in the background (or with a tool timeout of at least that) and
-# read the last stdout line. --out and --markdown are resolved against the caller's cwd; any earlier copy of them
-# (verdict.json, <dir>/addendum.md, <dir>/issue-comment.md) is deleted before any exit but --help. New ones are written
-# only when step 11 (classify) ended the run with a verdict other than ERROR and the app is unchanged; every other exit
-# (REFUSED, setup, containment, install and harness failures) leaves them absent, and the REMEASURE line is the record.
+# read the last stdout line. --out and --markdown are resolved against the caller's cwd (the directory must exist: mkdir
+# it first); any earlier copy of them (verdict.json, <dir>/addendum.md, <dir>/issue-comment.md) is deleted before any exit
+# but --help. New ones are written only when step 11 (classify) ended the run with a verdict other than ERROR and the app
+# is unchanged; every other exit (REFUSED, setup, containment, install and harness failures) leaves them absent, and the
+# final stdout line is the record.
 #
 # SCOPE: evidence only. It never moves the app's SDK pin. It installs the pinned baseline (MEASURED_BASELINE in
 # scripts/lib/sandbox-network-cache-verdict.ts) and the candidate into two scratch prefixes under $TMPDIR, runs
@@ -33,15 +34,16 @@
 # read-write and unmounting /run, /proc, /dev, /tmp, /dev/shm or $HOME must fail; $HOME must be on the device of its mask
 # and list nothing, or be gone under the /run, /var/run or /tmp tmpfs; AF_VSOCK must be local to the namespace (vsock
 # child_ns_mode=local, set before the lock and read back) where the kernel has that mode; /dev must list only the names
-# above and /dev/pts only ptmx (no host pty); only fds 0-2 are open; a write must fail in every worktree, the git common
-# dir, $HOME, the scratch root and the run dir (and the baseline run dir during the candidate run), succeed in the two
-# bound dirs; and a connect() to /run/docker.sock, /var/run/docker.sock and /run/user/<uid>/bus must fail. Any failure is
-# exit 3 `containment-unavailable`; it never runs uncontained. The baseline's stdout is hashed after its run and
-# re-checked before classify (exit 3 `containment-breached` on a change). The app checkout must not live under $HOME
-# (masked). $HOME must be an existing directory the caller can look up, by an absolute path with no newline, other than /
-# and outside apps/web-platform; the directory hidden is the one named, by device and inode, again inside the run.
-# $XDG_RUNTIME_DIR must be unset, empty or an existing directory the caller can look up under /run, where the tmpfs over
-# /run hides it; a host with sockets elsewhere is the residual below.
+# above and /dev/pts only ptmx (no host pty); only fds 0-2 are open; node, ip, bwrap, curl and socat on the harness's PATH
+# must be the files the preflight resolved (device and inode; bwrap is /usr/bin/bwrap); a write must fail in every
+# worktree, the git common dir, $HOME, the scratch root and the run dir (and the baseline run dir during the candidate
+# run), succeed in the two bound dirs; and a connect() to /run/docker.sock, /var/run/docker.sock and /run/user/<uid>/bus
+# must fail. Any failure is exit 3 `containment-unavailable`; it never runs uncontained. The baseline's stdout is hashed
+# after its run and re-checked before classify (exit 3 `containment-breached` on a change). The app checkout must not live
+# under $HOME (masked). $HOME must be an existing directory the caller can look up, by an absolute path with no newline,
+# other than / and outside apps/web-platform; the directory hidden is the one named, by device and inode, again inside the
+# run. $XDG_RUNTIME_DIR must be unset, empty or an existing directory the caller can look up under /run, where the tmpfs
+# over /run hides it; a host with sockets elsewhere is the residual below.
 #
 # Accepted residual: filesystem sockets, FIFOs and device nodes outside /run, /var/run, /tmp, /dev and $HOME stay
 # reachable with the invoking user's own uid and groups, and so does $HOME through another mount of it; on a host without
@@ -169,17 +171,18 @@ while [[ $# -gt 0 ]]; do
       # A missing or empty path never ends the loop: every path that WAS named is still found, and deleted, below.
       if [[ -z "${2-}" ]]; then arg_err "pass a path after $1"; shift $(( $# > 1 ? 2 : 1 )); continue; fi
       if [[ "$2" == -* ]]; then arg_err "pass a path after $1, not an option (a path that starts with - is ./-x)"; shift; continue; fi
-      # The physical path, as the kernel would resolve it. For --out that is its directory plus the last component: a symlink
-      # AT --out is deleted and replaced, its target is never touched. A path that does not resolve (a deleted cwd) names
-      # nothing: an empty entry would delete at /. One with a newline is refused, as given and as resolved.
+      # The kernel resolves the directory (the caller's for --markdown, the one that holds the file for --out), which must exist:
+      # a path through one that cannot be entered names nothing here, and nothing is deleted. For --out the last component is
+      # taken as it is: a symlink AT --out is deleted and replaced, its target is never touched. No newline, given or resolved.
       d="$2" b=""
       if [[ "$1" == --out ]]; then
         b="${2##*/}" d="${2%"${2##*/}"}" d="${d:-.}"
         case "$b" in ''|.|..) arg_err "--out names a directory; pass a file path"; shift 2; continue ;; esac
       fi
-      p="$(realpath -m -- "$d" 2>/dev/null; printf x)"; p="${p%x}"; p="${p%$'\n'}"
-      [[ -z "$p" || -z "$b" ]] || p="${p%/}/$b"
-      if [[ "$2$p" == *$'\n'* ]]; then arg_err "a path after $1 holds a newline"; elif [[ "$p" != /* ]]; then arg_err "a path after $1 does not resolve"; elif [[ "$1" == --out ]]; then OUTS+=("$p"); else MDS+=("$p"); fi
+      p="$(CDPATH='' cd -P -- "$d" 2>/dev/null && pwd -P && printf x)"; p="${p%x}"; p="${p%$'\n'}"
+      if [[ "$2$p" == *$'\n'* ]]; then arg_err "a path after $1 holds a newline"
+      elif [[ "$p" != /* || ! "$p" -ef "$d" ]]; then arg_err "create the directory first: the one a path after $1 names cannot be entered"
+      elif [[ "$1" == --out ]]; then OUTS+=("${p%/}/$b"); else MDS+=("$p"); fi
       shift 2 ;;
     --keep-scratch) KEEP=1; shift ;;
     -*) arg_err "unknown option $1; see --help"; shift ;;
@@ -196,11 +199,10 @@ for p in "${OUTS[@]}"; do
   OUT="$p"
 done
 for p in "${MDS[@]}"; do
-  if [[ -e "$p" && ! -d "$p" ]]; then arg_err "--markdown names a file; pass a directory"; continue; fi
   rm -f -- "$p/addendum.md" "$p/issue-comment.md" || arg_err "an earlier draft in --markdown could not be deleted"
   MD="$p"
 done
-[[ -z "$OUT" || -z "$MD" || ( "$OUT" != "$MD/addendum.md" && "$OUT" != "$MD/issue-comment.md" ) ]] || arg_err "--out names a draft that --markdown writes"
+[[ -z "$OUT" || -z "$MD" ]] || ! [[ "${OUT%/*}/" -ef "$MD/" && "${OUT##*/}" =~ ^(addendum|issue-comment)\.md$ ]] || arg_err "--out names a draft that --markdown writes"
 [[ -z "$ARG_ERR" ]] || finish ERROR 1 bad-args "$ARG_ERR"
 [[ -n "$REQ" ]] || finish ERROR 1 bad-args "pass the candidate version or dist-tag; see --help"
 SEMVER_RE='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
@@ -251,13 +253,21 @@ HPATH="$(printf '%s\n' "$PATH" | tr ':' '\n' | while IFS= read -r e; do [[ "$e" 
 # node, ip, bwrap, curl and socat are the harness's and the SDK sandbox's, so they must be on the harness's own PATH:
 # without them a run would read as UNVERIFIED or INCONCLUSIVE, whose action is to record it. The file they resolve to must
 # be outside the masked dirs too (a symlink into ~/.nvm is on the PATH and missing in the run).
+# PROBE finds each again, by device and inode, in the tree the harness runs in. bwrap is the one the harness's shim runs.
+BWRAP=/usr/bin/bwrap
+tool_ids="" node_at=""
 for t in node ip bwrap curl socat; do
   command -v "$t" >/dev/null 2>&1 || continue
-  t_at="$(PATH="$HPATH" command -v "$t" 2>/dev/null)" && t_at="$(realpath -- "$t_at" 2>/dev/null)" || t_at=""
+  t_cmd="$(PATH="$HPATH" command -v "$t" 2>/dev/null)" && t_at="$(realpath -- "$t_cmd" 2>/dev/null)" || t_at=""
+  [[ "$t" != node ]] || node_at="$t_cmd"
+  [[ -z "$t_at" ]] || tool_ids+=" $t=$(stat -L -c %d:%i -- "$t_at" 2>/dev/null)"
   if [[ -z "$t_at" ]] || under "$t_at" "$real_home" || under "$t_at" /run; then masked_tools+=("$t"); fi
 done
 if [[ ${#masked_tools[@]} -gt 0 ]]; then
   finish ERROR 1 setup-missing "install ${masked_tools[*]} outside \$HOME and /run: the run masks both, so a copy there is not visible to the harness"
+fi
+if ! [[ "$(PATH="$HPATH" command -v bwrap)" -ef "$BWRAP" ]]; then
+  finish ERROR 1 setup-missing "put $BWRAP first on PATH: the harness runs that bwrap"
 fi
 for f in "$TSX" "$HARNESS" "$CLASSIFIER" "$APP/package.json" "$APP/package-lock.json" "$APP/tsconfig.json"; do
   [[ -e "$f" ]] || missing+=("${f#"$APP"/}")
@@ -309,10 +319,10 @@ publish() {
   [[ -n "$OUT$MD" ]] || return 0
   [[ "$(read_json verdict <"$scratch/verdict.json") $(read_json exit <"$scratch/verdict.json")" == "$F_VERDICT $F_EXIT" ]] || return 1
   if [[ -n "$OUT" ]]; then
-    mkdir -p -- "$(dirname -- "$OUT")" && put "$scratch/verdict.json" "$OUT" || return 1
+    put "$scratch/verdict.json" "$OUT" || return 1
   fi
   if [[ -n "$MD" ]]; then
-    mkdir -p -- "$MD" && put "$scratch/md/addendum.md" "$MD/addendum.md" && put "$scratch/md/issue-comment.md" "$MD/issue-comment.md" || return 1
+    put "$scratch/md/addendum.md" "$MD/addendum.md" && put "$scratch/md/issue-comment.md" "$MD/issue-comment.md" || return 1
   fi
 }
 # shellcheck disable=SC2329  # invoked by the EXIT trap
@@ -617,7 +627,7 @@ exec setsid -w unshare -U -r -n -m bash -c "$PROBE" remeasure-probe "$@" "$home_
 # shellcheck disable=SC2016
 PROBE='
 set -u
-label=$1 home=$2 scratch=$3 plist=$4 hpath=$5 rundir=$6 entry=$7 tsx=$8 app=$9 harness=${10} common=${11} uid=${12} home_id=${13} home_dev=${14}
+label=$1 home=$2 scratch=$3 plist=$4 hpath=$5 rundir=$6 entry=$7 tsx=$8 app=$9 harness=${10} common=${11} uid=${12} home_id=${13} tool_ids=${14} home_dev=${15}
 fail() { echo "remeasure-containment: $*" >&2; exit 83; }
 writable() { f="$1/.remeasure-write-probe.$$"; if ( : >"$f" ) 2>/dev/null; then rm -f "$f"; return 0; fi; return 1; }
 [ -r "$plist" ] || fail "the protected-path list is not readable"
@@ -670,6 +680,11 @@ sock_js="/* remeasure-socket-probe */ const s = require(\"net\").connect(process
 s.on(\"connect\", () => process.exit(0));
 s.on(\"error\", (e) => process.exit([\"ENOENT\", \"ECONNREFUSED\", \"EACCES\", \"EPERM\", \"ENOTDIR\", \"ENOTSOCK\"].includes(e.code) ? 10 : 2));
 setTimeout(() => process.exit(2), 10000);"
+# The tools the preflight resolved are the ones this tree resolves (a masked PATH directory would uncover another).
+for pair in $tool_ids; do
+  at=$(PATH="$hpath" command -v "${pair%%=*}") && [ "$(stat -L -c %d:%i "$at" 2>/dev/null)" = "${pair#*=}" ] \
+    || fail "${pair%%=*} is not the file the preflight saw: its PATH directory is hidden in the run"
+done
 for s in /run/docker.sock /var/run/docker.sock "/run/user/$uid/bus"; do
   env -i PATH="$hpath" node -e "$sock_js" "$s"
   case $? in
@@ -688,7 +703,7 @@ run_harness() { # label
   printf '{"appRoot":"%s","scratch":"%s","tap":"allow-all","arms":%s}\n' "$APP" "$d/scratch" "$ARMS_JSON" > "$d/spec.json"
   (cd "$APP" && ulimit -f 1048576 && PROBE="$PROBE" timeout -k 10 600 "${UNSHARE_RUN[@]}" \
       bash -c "$INNER" remeasure-inner "$label" "$real_home" "$scratch" "$PROTECTED" "$HPATH" "$d" \
-        "$(entry_of "$label")" "$TSX" "$APP" "$HARNESS" "$common" "$(id -u)" "$home_id") \
+        "$(entry_of "$label")" "$TSX" "$APP" "$HARNESS" "$common" "$(id -u)" "$home_id" "$tool_ids") \
     </dev/null >"$d/stdout" 2>"$d/stderr"
   local rc=$?
   if [[ "$rc" == 83 ]] && grep -q '^remeasure-containment:' "$d/stderr"; then
@@ -726,9 +741,9 @@ require("fs").writeFileSync(out, JSON.stringify(o));
   appHash "$PRE_HASH" \
   requested "$REQ" exactVersion "$EXACT" linuxX64Version "$X64_V" \
   candidateIntegritySdk "$C_INT_SDK" candidateIntegrityLinuxX64 "$C_INT_X64" \
-  nodeVersion "$(PATH="$HPATH" node --version 2>/dev/null)" npmVersion "$(npmx --version 2>/dev/null)" \
+  nodeVersion "$("$node_at" --version 2>/dev/null)" npmVersion "$(npmx --version 2>/dev/null)" \
   kernel "$(uname -r 2>/dev/null | grep -oE '^[0-9]+(\.[0-9]+)*')" \
-  bwrap "$(PATH="$HPATH" bwrap --version 2>/dev/null | head -n1)" \
+  bwrap "$("$BWRAP" --version 2>/dev/null | head -n1)" \
   os "$(sed -n 's/^ID=//p' /etc/os-release 2>/dev/null | tr -d '"')"
 cargs=(--baseline "$scratch/run-baseline/stdout" --candidate "$scratch/run-candidate/stdout"
   --baseline-sdk "$BASE_V" --baseline-cli "$BASE_CLI" --candidate-sdk "$EXACT" --candidate-cli "$CAND_CLI"

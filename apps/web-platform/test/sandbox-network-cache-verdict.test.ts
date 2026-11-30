@@ -23,7 +23,7 @@ import {
   PRECONDITIONS,
   REASON_RE,
   REMEASURE_CMD,
-  remeasureFlags,
+  remeasureCommand,
   SENTINEL,
   TEARDOWN_GATEWAY,
   VERDICTS,
@@ -1033,8 +1033,8 @@ describe("single sources the other files read", () => {
       join(REPO, "knowledge-base/engineering/architecture/decisions/ADR-278-opt-in-open-web-egress-via-dedicated-connect-gateway.md"),
       "utf8",
     );
-    expect(gate).toContain(`${REMEASURE_CMD} \${remeasure_v} ${remeasureFlags("${remeasure_v}")}`);
-    expect(adr).toContain(`${REMEASURE_CMD} <new-version> ${remeasureFlags("<new-version>")}`);
+    expect(gate).toContain(remeasureCommand("${remeasure_v}"));
+    expect(adr).toContain(remeasureCommand("<new-version>"));
   });
   it("MEASURED_BASELINE.integrity is the lockfile's, whenever the lockfile pins MEASURED_BASELINE.version", () => {
     const lock = JSON.parse(readFileSync(join(REPO, "apps/web-platform/package-lock.json"), "utf8")).packages;

@@ -176,9 +176,10 @@ mkfix() { # [base dir, default the suite's mktemp dir]
   F="$(mktemp -d "${1:-$T}/row.XXXXXX")"
   assert_fixture_dir "$F"
   A="$F/repo/apps/web-platform"
-  mkdir -p "$A/scripts/lib" "$A/test/helpers" "$A/node_modules/.bin" "$F/home" "$F/tmp" "$F/cfg" "$F/bin" \
+  mkdir -p "$A/scripts/lib" "$A/test/helpers" "$A/node_modules/.bin" "$F/home" "$F/tmp" "$F/cfg" "$F/bin" "$F/md" "$F/early" \
     "$A/node_modules/@anthropic-ai/claude-agent-sdk" "$A/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64"
-  cp "$SUT_SRC" "$A/scripts/remeasure-sdk-sandbox-network-cache.sh"
+  # The one line that differs from the shipped script: the fixture's bwrap stands in for /usr/bin/bwrap.
+  sed "s#^BWRAP=/usr/bin/bwrap\$#BWRAP=$F/bin/bwrap#" "$SUT_SRC" >"$A/scripts/remeasure-sdk-sandbox-network-cache.sh"
   cp "$CLASSIFIER_SRC" "$A/scripts/lib/sandbox-network-cache-verdict.ts"
   ln -s "$REAL_TSX" "$A/node_modules/.bin/tsx"
   echo '{}' >"$A/tsconfig.json"
@@ -306,7 +307,7 @@ if [[ "\$*" == "-C true" && -f "\$C/locked" ]]; then
   [[ -f "\$C/nested-limit" && "\$(cat "\$C/cgns-nested" 2>/dev/null)" -gt 0 ]] && exit 0
   exit 1
 fi
-if [[ "\${1-} \${2-} \${3-} \${4-}" == "-U -r -n -m" ]]; then [[ -f "\$C/no-nested" ]] && exit 1; [[ -f "\$C/hidden-late" ]] && { p="\$(cat "\$C/hidden-late")"; [[ -d "\$p.held" ]] || { mv -- "\$p" "\$p.held"; [[ -f "\$C/hidden-by" ]] && ln -s "\$(cat "\$C/hidden-by")" "\$p"; }; }; : >"\$C/locked"; shift 4; [[ -f "\$C/leak-fd" ]] && exec 7</dev/null; exec "\$@"; fi
+if [[ "\${1-} \${2-} \${3-} \${4-}" == "-U -r -n -m" ]]; then [[ -f "\$C/no-nested" ]] && exit 1; [[ -f "\$C/tool-late" ]] && { p="$F/early/\$(cat "\$C/tool-late")"; printf '#!/bin/sh\nexit 64\n' >"\$p"; chmod +x "\$p"; }; [[ -f "\$C/hidden-late" ]] && { p="\$(cat "\$C/hidden-late")"; [[ -d "\$p.held" ]] || { mv -- "\$p" "\$p.held"; [[ -f "\$C/hidden-by" ]] && ln -s "\$(cat "\$C/hidden-by")" "\$p"; }; }; : >"\$C/locked"; shift 4; [[ -f "\$C/leak-fd" ]] && exec 7</dev/null; exec "\$@"; fi
 printf 'unshare %s\n' "\$*" >>"\$C/refusals"; exit 64
 STUB
   cat >"$F/bin/timeout" <<STUB
@@ -509,6 +510,8 @@ STUB
 # A directory under /run, the only place an XDG_RUNTIME_DIR is accepted in (the suite makes none there).
 RUN_DIR="$(find /run -mindepth 1 -maxdepth 1 -type d -readable 2>/dev/null | LC_ALL=C sort | head -n1)"
 check "setup: /run has a directory" test -d "$RUN_DIR"
+eq "setup: BWRAP is the one path the harness's shim runs, set once" "BWRAP=/usr/bin/bwrap 1" \
+  "$(grep -o '^BWRAP=.*' "$SUT_SRC") $(sed -n 's/.*SOLEUR_BWRAP_REAL: "\(.*\)",.*/\1/p' "$REAL_APP/test/helpers/netns-egress-harness.mts" | sort -u | grep -cx /usr/bin/bwrap)"
 # run_row <name> [script args...]: runs the fixture copy under a clean env from ${ROW_CWD:-$F}; sets RC; asserts the per-row
 # invariants. ROW_NO_XDG=1 leaves XDG_RUNTIME_DIR unset, ROW_EMPTY_XDG=1 empty, ROW_XDG sets another; ROW_HOME may be empty and ROW_NO_HOME=1 leaves HOME
 # unset; ROW_GONE=1 deletes the row's cwd; ROW_UMASK sets the script's umask.
@@ -734,7 +737,7 @@ eq "bad-args-two: exit 1 bad-args" "1 bad-args" "$RC $(reason)"
 check "bad-args-two: the stale record is deleted even though the arguments did not parse" test ! -e "$F/verdict.json" -a ! -e "$F/md/addendum.md"
 # Every named record is deleted whatever is wrong with the arguments, in either order.
 while IFS='|' read -r name args; do
-  mkfix; echo stale >"$F/verdict.json"; echo stale >"$F/b.json"; mkdir -p "$F/md"; echo stale >"$F/md/addendum.md"
+  mkfix; echo stale >"$F/verdict.json"; echo stale >"$F/b.json"; mkdir "$F/other"; echo stale >"$F/md/addendum.md"
   eval "set -- $args"
   run_row "args-$name" "$@"
   eq "args-$name: exit 1 bad-args, no npm call" "1 bad-args 0" "$RC $(reason) $(wc -c <"$F/cfg/npm.log")"
@@ -768,9 +771,11 @@ mkfix; mkdir -p "$F/a" "$F/phys/sub"; ln -s "$F/phys/sub" "$F/a/link"
 run_row args-out-dotdot-ok "$CAND_V" --out "$F/a/link/../v.json"
 eq "args-out-dotdot-ok: the record is written there" "0 $CAND_V no" "$RC $(node -p 'require(process.argv[1]).requested' "$F/phys/v.json") $([[ -e "$F/a/v.json" ]] && echo yes || echo no)"
 while IFS='|' read -r name opt val why; do
-  mkfix; mkdir "$F/md" "$F/d"$'\n'; for f in v.json md/addendum.md; do echo keep >"$F/$f"; done; ln -s "$F/d"$'\n' "$F/nl"
+  mkfix; mkdir "$F/d"$'\n'; for f in v.json md/addendum.md; do echo keep >"$F/$f"; done; ln -s "$F/d"$'\n' "$F/nl"
+  : >"$F/afile"; ln -s loop "$F/loop"; ln -s "$F/none" "$F/dangling"; mkdir -p "$F/closed" "$F/else/a/sub"; ln -s "$F/else/a/sub" "$F/closed/l"; chmod 000 "$F/closed"
   val="${val//@F/$F}"; val="${val//@NL/$'\n'}"
   run_row "args-$name" "$CAND_V" "$opt" "$val"
+  chmod 700 "$F/closed"
   eq "args-$name: exit 1 bad-args" "1 bad-args" "$RC $(reason)"
   check "args-$name: it names the reason" grep -qF "next=$why" "$F/out"
   eq "args-$name: nothing is deleted" "keep keep" "$(cat "$F/v.json" 2>/dev/null) $(cat "$F/md/addendum.md" 2>/dev/null)"
@@ -780,17 +785,45 @@ out-inner-newline|--out|@F/v@NL.json|a path after --out holds a newline
 out-newline-dir|--out|@F/nl/v.json|a path after --out holds a newline
 md-newline|--markdown|@F/md@NL|a path after --markdown holds a newline
 md-newline-link|--markdown|@F/nl|a path after --markdown holds a newline
+out-newline-dotdot|--out|@F/d@NL/../v.json|a path after --out holds a newline
+md-newline-dotdot|--markdown|@F/d@NL/../md|a path after --markdown holds a newline
+out-missing|--out|@F/none/v.json|create the directory first:
+out-missing-dotdot|--out|@F/none/../v.json|create the directory first:
+out-file-dotdot|--out|@F/afile/../v.json|create the directory first:
+out-loop-dotdot|--out|@F/loop/../v.json|create the directory first:
+out-dangling-dotdot|--out|@F/dangling/../v.json|create the directory first:
+out-closed-dotdot|--out|@F/closed/l/../../v.json|create the directory first:
+md-missing|--markdown|@F/none|create the directory first:
+md-missing-dotdot|--markdown|@F/none/../md|create the directory first:
+md-file|--markdown|@F/v.json|create the directory first:
+md-file-dotdot|--markdown|@F/afile/../md|create the directory first:
+md-closed-dotdot|--markdown|@F/closed/l/../../md|create the directory first:
 out-slash|--out|@F/v.json/|--out names a directory; pass a file path
 out-dot|--out|@F/md/.|--out names a directory; pass a file path
 out-dotdot-last|--out|@F/md/..|--out names a directory; pass a file path
 ROWS
+for opt in --out --markdown; do
+  # A deleted cwd is spelled "<path> (deleted)" by the kernel: a directory of that name is another directory.
+  mkfix; mkdir "$F/goner" "$F/goner (deleted)"; for f in v.json addendum.md; do echo keep >"$F/goner (deleted)/$f"; done
+  val=/proc/self/cwd; [[ $opt == --markdown ]] || val+=/v.json
+  ROW_GONE=1 ROW_CWD="$F/goner" run_row "args-decoy$opt" "$CAND_V" "$opt" "$val"
+  eq "args-decoy$opt: exit 1 bad-args, the decoy's files stay" "1 bad-args keep keep" "$RC $(reason) $(cat "$F/goner (deleted)/v.json") $(cat "$F/goner (deleted)/addendum.md")"
+done
+mkfix
+run_row args-out-is-draft-proc "$CAND_V" --out "/proc/self/root$F/md/addendum.md" --markdown "$F/md"
+eq "args-out-is-draft-proc: --out at a draft is bad-args by directory identity, whatever the spelling" "1 bad-args" "$RC $(reason)"
+check "args-out-is-draft-proc: it names the reason" grep -qF "next=--out names a draft that --markdown writes" "$F/out"
+mkfix
+run_row args-out-is-draft-root "$CAND_V" --out /addendum.md --markdown /proc/self/root
+eq "args-out-is-draft-root: the same for /" "1 bad-args" "$RC $(reason)"
+check "args-out-is-draft-root: it names the reason" grep -qF "next=--out names a draft that --markdown writes" "$F/out"
 mkfix
 run_row args-out-bare "$CAND_V" --out bare.json
 eq "args-out-bare: a bare file name lands in the caller's cwd" "0 $CAND_V" "$RC $(node -p 'require(process.argv[1]).requested' "$F/bare.json")"
-mkfix; mkdir "$F/md"
+mkfix
 run_row args-out-is-draft "$CAND_V" --out "$F/md/addendum.md" --markdown "$F/md"
 eq "args-out-is-draft: --out at a draft's own path is exit 1 bad-args" "1 bad-args" "$RC $(reason)"
-mkfix; mkdir "$F/md"; ln -s "$F/md" "$F/link"
+mkfix; ln -s "$F/md" "$F/link"
 run_row args-out-is-draft-link "$CAND_V" --out "$F/link/addendum.md" --markdown "$F/link"
 eq "args-out-is-draft-link: the same through a symlinked parent" "1 bad-args" "$RC $(reason)"
 mkfix; mkdir -p "$F/romd"; echo stale >"$F/romd/addendum.md"; chmod a-w "$F/romd"
@@ -807,7 +840,7 @@ for opt in --out --markdown; do
   printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" >>"%s"\nexec /bin/rm "$@"\n' "$F/cfg/rm.log" >"$F/bin/rm"; chmod +x "$F/bin/rm"
   ROW_CWD="$F/gone" ROW_GONE=1 run_row "args-gone$opt" "$CAND_V" "$opt" rel
   eq "args-gone$opt: exit 1 bad-args" "1 bad-args" "$RC $(reason)"
-  check "args-gone$opt: it names the reason" grep -qF "next=a path after $opt does not resolve" "$F/out"
+  check "args-gone$opt: it names the reason" grep -qF "next=create the directory first: the one a path after $opt names cannot be entered" "$F/out"
   check "args-gone$opt: nothing is deleted" test ! -e "$F/cfg/rm.log"
 done
 mkfix
@@ -1112,6 +1145,7 @@ ROW_TMPDIR="$F/sib/tmp" run_row scratch-in-worktree "$CAND_V"
 eq "scratch-in-worktree: a TMPDIR inside a worktree is exit 3 scratch-inside-protected-path" "3 scratch-inside-protected-path" "$RC $(reason)"
 # The harness tools sit outside the masked HOME (here $F, stub dir included), so the checkout is the only thing under it.
 mkfix; mkdir -p "$T/elsewhere" "$T/tools"; cp -L "$F/bin/"{node,ip,bwrap,curl,socat} "$T/tools/"
+sed -i "s#^BWRAP=.*#BWRAP=$T/tools/bwrap#" "$A/scripts/remeasure-sdk-sandbox-network-cache.sh"
 ROW_HOME="$F" ROW_TMPDIR="$T/elsewhere" ROW_SYSPATH="$T/tools:/usr/bin:/bin" run_row app-under-home "$CAND_V"
 eq "app-under-home: an app checkout under HOME is exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
 check "app-under-home: it names the reason" grep -q 'next=the app checkout lives under \$HOME' "$F/out"
@@ -1134,6 +1168,17 @@ eq "hpath: the recorded node and bwrap are the harness's, not the caller's" "$("
 eq "hpath: the harness PATH keeps every other entry, the last one included" "$F/bin:/usr/bin:/bin" "$(node -p 'require(process.argv[1]).env.PATH' "$F/cfg/env-baseline.json")"
 eq "hpath: the harness PATH drops every entry under the masked HOME" 0 \
   "$(node -p 'Number(require(process.argv[1]).env.PATH.split(":").includes(process.argv[2]))' "$F/cfg/env-baseline.json" "$F/home/bin")"
+mkfix; mkdir "$F/other"; printf '#!/bin/sh\necho bubblewrap 9.9.9\n' >"$F/other/bwrap"; chmod +x "$F/other/bwrap"
+ROW_PATH_EXTRA="$F/other" run_row other-bwrap "$CAND_V"
+eq "other-bwrap: a bwrap that is not the shim's is exit 1 setup-missing" "1 ERROR setup-missing" "$RC $(verdict) $(reason)"
+check "other-bwrap: the action names the one" grep -qF "first on PATH: the harness runs that bwrap" "$F/out"
+for tool in node ip curl socat bwrap; do
+  mkfix; echo "$tool" >"$F/cfg/tool-late"
+  ROW_PATH_EXTRA="$F/early" run_row "tool-late-$tool" "$CAND_V"
+  eq "tool-late-$tool: a tool that is another file in the run's tree is exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
+  check "tool-late-$tool: the probe named it" grep -qF "remeasure-containment: $tool is not the file the preflight saw: its PATH directory is hidden in the run" "$F/err"
+  check "tool-late-$tool: no harness started" no_harness
+done
 echo "--- identity redaction through the script's env -i (the classifier sees the operator's home and USER)"
 mkfix; echo " $F/home/zz" >"$F/cfg/bwrap-suffix"
 run_row leak-home "$CAND_V" --out "$F/verdict.json"
@@ -1344,6 +1389,7 @@ run_row mutate-out "$CAND_V" --out "$F/verdict.json" --markdown "$F/md"
 eq "mutate-out: app-mutated" "1 app-mutated" "$RC $(reason)"
 check "mutate-out: app-mutated leaves no verdict.json and no drafts" test ! -e "$F/verdict.json" -a ! -e "$F/md/addendum.md" -a ! -e "$F/md/issue-comment.md"
 mkfix; mkdir -p "$F/cwd"
+mkdir "$F/cwd/rel-md"
 ROW_CWD="$F/cwd" run_row relative-out "$CAND_V" --out rel-verdict.json --markdown rel-md
 eq "relative-out: exit 0" 0 "$RC"
 check "relative-out: a relative --out lands at the caller's cwd" test -s "$F/cwd/rel-verdict.json" -a -s "$F/cwd/rel-md/addendum.md"
@@ -1411,7 +1457,7 @@ else
   # The fixture (app, git common dir, sibling, HOME) lives under /var/tmp, so the private /tmp does not simply hide
   # it: the masks and the read-only tree are what must stop each attack. The scratch root stays under /tmp, so the
   # fd-held restore of the scratch root after the private /tmp is exercised.
-  RK_FLOOR=22 RK_BUS=0
+  RK_FLOOR=30 RK_BUS=0
   # Does this host's mount(8) apply ro=recursive to a submount? One built without the fd-based mount API takes the option and
   # does not (Ubuntu 24.04): there the run must refuse, and the attacks are never exercised.
   # shellcheck disable=SC2016
@@ -1547,10 +1593,20 @@ if (Object.values(report).some((v) => v !== "refused" && v !== "allowed")) { pro
 process.stdout.write(readFileSync("$F/cfg/out-" + label, "utf8").replace('"sdkEntry":"x"', '"sdkEntry":' + JSON.stringify(entry)));
 HARN
   ROW_XDG="$RK_XDG" ROW_FD99=1 EXPECT_KEPT=1 ROW_TMPDIR="$RK_TMP" run_row real-kernel "$CAND_V" --keep-scratch
+  # A node first on PATH under /tmp, which the run's private /tmp hides: another node would answer there.
+  mkdir "$RK_TMP/bin"; printf '#!/bin/sh\nexec "%s" "$@"\n' "$REAL_NODE" >"$RK_TMP/bin/node"; chmod +x "$RK_TMP/bin/node"
+  RK_OUT="$(cat "$F/out")" RK_ERR="$(cat "$F/err")" RK_RC="$RC"
+  ROW_PATH_EXTRA="$RK_TMP/bin" ROW_XDG="$RK_XDG" ROW_TMPDIR="$RK_BASE" run_row real-kernel-tmp-node "$CAND_V"
+  eq "real-kernel-tmp-node: exit 3 containment-unavailable" "3 containment-unavailable" "$RC $(reason)"
+  if [[ "$RK_RECURSIVE" == ro ]]; then
+    RK_BUS=$((RK_BUS + 1))
+    check "real-kernel-tmp-node: the probe named node" grep -qF "remeasure-containment: node is not the file the preflight saw" "$F/err"
+  fi
+  printf '%s\n' "$RK_OUT" >"$F/out"; printf '%s\n' "$RK_ERR" >"$F/err"; RC="$RK_RC" ROW=real-kernel
   kill "$live_pid" 2>/dev/null; wait "$live_pid" 2>/dev/null; live_pid=""
   if [[ -n "$vs_pid" ]]; then kill "$vs_pid" 2>/dev/null; wait "$vs_pid" 2>/dev/null; vs_pid=""; fi
   if [[ "$RK_RECURSIVE" != ro ]]; then
-    RK_FLOOR=16
+    RK_FLOOR=24
     echo "  NOTE: real-kernel: this host's mount(8) does not apply ro=recursive (no fd-based mount API); the row asserts the refusal, no attack ran"
     eq "real-kernel: a host whose mount(8) ignores ro=recursive is refused" "3 containment-unavailable" "$RC $(reason)"
     check "real-kernel: it names the reason" grep -qF "remeasure-containment: a mount is still writable after ro=recursive" "$F/err"
@@ -1586,7 +1642,7 @@ echo "remeasure-sdk-sandbox-network-cache.test.sh: $PASS passed, $FAIL failed"
 # Anti-vacuity floor: a LOWER BOUND on the assertions that ran (the measured count at the last edit). Reported with printf + exit, not
 # through eq/check, so it does not route through the helpers it backstops. Raise it with a new row. The real-kernel row adds its
 # own RK_FLOOR only where it ran (a SKIP lowers the floor by exactly that row, never more).
-MIN_ASSERTIONS=$((2651 + ${RK_FLOOR:-0}))
+MIN_ASSERTIONS=$((2898 + ${RK_FLOOR:-0}))
 if [[ $((PASS + FAIL)) -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FATAL: anti-vacuity floor: only %s assertions ran, floor is %s\n' "$((PASS + FAIL))" "$MIN_ASSERTIONS" >&2
   exit 1

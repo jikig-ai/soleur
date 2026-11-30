@@ -47,6 +47,8 @@ export const REMEASURE_CMD = "bash apps/web-platform/scripts/remeasure-sdk-sandb
 /** The recording flags the printed command carries: without them a run leaves no verdict.json and no drafts. The version
  * is in the path because a run deletes the record at its own paths, so two versions must not share one. */
 export const remeasureFlags = (version: string): string => `--out /var/tmp/remeasure-sdk-${version}/verdict.json --markdown /var/tmp/remeasure-sdk-${version}`;
+/** The whole printed command: the script writes only into a directory that exists. */
+export const remeasureCommand = (version: string): string => `mkdir -p /var/tmp/remeasure-sdk-${version} && ${REMEASURE_CMD} ${version} ${remeasureFlags(version)}`;
 /** The answer measured on the production pin (PR #12897, ADR-278 addendum 2026-11-18). It moves only per MOVE_RULE. */
 export const MEASURED_BASELINE = {
   version: "0.3.321",
