@@ -81,6 +81,9 @@ GIT_SCRUB = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GI
 # Log hygiene for repository commands, not a sandbox: names that usually carry a credential.
 SECRET_NAME = re.compile(r"TOKEN|SECRET|PASS|PWD|CREDENTIAL|KEY|_PAT$|AUTH|DSN|_URL$|_SK$|DOPPLER|"
                          r"KUBECONFIG", re.I)
+# Git configuration passed through the environment is one unit: dropping GIT_CONFIG_KEY_0 while
+# keeping GIT_CONFIG_COUNT makes every git call in a repository command fail to start.
+GIT_ENV_CONFIG = re.compile(r"^GIT_CONFIG_(COUNT|KEY_[0-9]+|VALUE_[0-9]+|PARAMETERS)$")
 CONTROL = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]")
 # Characters a single output line must never carry raw: say() escapes them, so repository text
 # (a script body, a declaration command or key, a path) cannot start a forged line.
@@ -480,7 +483,8 @@ def timeout_seconds() -> int:
 def child_env(keep_secrets: bool) -> dict:
     if keep_secrets:
         return dict(os.environ)
-    return {k: v for k, v in os.environ.items() if not SECRET_NAME.search(k) and k not in GIT_SCRUB}
+    return {k: v for k, v in os.environ.items()
+            if GIT_ENV_CONFIG.match(k) or (not SECRET_NAME.search(k) and k not in GIT_SCRUB)}
 
 
 def run(argv: list[str], cwd: Path, label: str, keep_secrets: bool = False) -> tuple[int, str]:

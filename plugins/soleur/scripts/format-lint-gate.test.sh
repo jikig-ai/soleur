@@ -491,6 +491,12 @@ base_commit "$R"
 OUT="$( (cd "$R" && FIXTURE_API_TOKEN=leak1 DATABASE_URL=leak2 SSH_AUTH_SOCK=leak3 GITHUB_PAT=leak4 python3 "$GATE" check) 2>&1)"; RC=$?
 check "env: credential-shaped variables never reach a repository command" '[[ $RC -eq 0 ]] && grep -q "^PATH=" "$ENVDUMP" && ! grep -q "leak" "$ENVDUMP"' "$OUT $(grep -c . "$ENVDUMP")"
 
+R="$(new_repo env-gitconfig)"; ts_pkg "$R"
+put "$R/.soleur-format-lint.json" '{ "lint": "git rev-parse --short HEAD", "exempt": { "formatter": "fixture" } }'
+base_commit "$R"
+OUT="$( (cd "$R" && GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.abbrev GIT_CONFIG_VALUE_0=12 python3 "$GATE" check) 2>&1)"; RC=$?
+check "env: git configuration from the environment reaches repository commands whole" '[[ $RC -eq 0 ]] && ! has_out "missing config key"' "$OUT"
+
 R="$(new_repo forge)"; ts_pkg "$R" '"scripts": { "lint": "true", "format:check": "true" }'; base_commit "$R"
 python3 - "$R/package.json" <<'PY'
 import json, sys
@@ -571,7 +577,7 @@ done
 
 printf '\n=== format-lint-gate: %d passed, %d failed (of %d) ===\n' "$passes" "$fails" "$CASES"
 # Anti-vacuity floor: a suite that ran almost nothing must not exit green.
-MIN_CASES=79
+MIN_CASES=80
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf 'FATAL: only %s cases ran (floor %s)\n' "$CASES" "$MIN_CASES" >&2
   exit 1

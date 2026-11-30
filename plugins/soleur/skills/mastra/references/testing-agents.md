@@ -132,7 +132,6 @@ const result = await runEvals({
   throws.
 - Outside Vitest matchers, fail the process yourself on `verdict === 'failed'`.
 
-
 ## Built-in scorers
 
 Import the factories from `@mastra/evals/scorers/prebuilt`.
@@ -301,7 +300,6 @@ eval fails with `ObservationalMemory (scope: 'thread') requires a threadId`.
   resource } })`.
 
 Pre-seeding `RequestContext` with memory is not a supported way to drive memory into an agent.
-
 
 ## Live scoring
 
