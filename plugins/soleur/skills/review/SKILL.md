@@ -388,7 +388,7 @@ Use `gdpr-gate` for deterministic Art. 9 / RoPA / lawful-basis pattern checks; u
 
 ### AI Chat Screen Progress Check
 
-Run `node "${CLAUDE_PLUGIN_ROOT}/skills/ai-elements/scripts/detect-ai-chat.mjs" --dir "$(git rev-parse --show-toplevel)" --files-from "$(git rev-parse --git-dir)/review-changed.txt"`. On `AI_CHAT_SCREEN=yes`, or when it prints no token line, read [ai-chat-progress-check.md](${CLAUDE_PLUGIN_ROOT}/skills/review/references/ai-chat-progress-check.md) now and apply it: a chat screen that shows no progress mid-reply or during a tool call is a P1.
+Run `node "${CLAUDE_PLUGIN_ROOT}/skills/ai-elements/scripts/detect-ai-chat.mjs" --dir "$(git rev-parse --show-toplevel)" --files-from "$(git rev-parse --git-dir)/review-changed.txt"`. On `AI_CHAT_SCREEN=yes`, or when it prints no token line, read [ai-chat-progress-check.md](${CLAUDE_PLUGIN_ROOT}/skills/review/references/ai-chat-progress-check.md) now and apply it: a chat screen that shows no progress mid-reply or during a tool call is a P1. If either path is not absolute, the root was not substituted: stop, and never use a repository copy.
 
 </conditional_agents>
 

@@ -26,7 +26,7 @@
 // commands (4) still match. Every earlier DRIFT note was re-measured and still holds (the SSH-provisioner
 // count is unchanged at 32). One new uncovered Terraform root, the parked rundevoo.run Cloudflare zone,
 // is recorded as a comment: search "DRIFT (2026-11-22".
-// 2026-11-26 audit: skills 108 -> 109 (soleur:ai-elements), the same same-length swap at all three
+// 2026-11-26 audit: skills 108 -> 109 (soleur:ai-elements), the same-length swap at all three
 // occurrences (here + two in model.likec4.json). No other count or DRIFT note was re-measured.
 model {
 

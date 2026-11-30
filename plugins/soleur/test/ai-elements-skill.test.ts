@@ -309,8 +309,25 @@ type Doc = { path: string; text: string };
 
 function shippedDocs(): Doc[] {
   const files = [...walk(SKILL_DIR), REVIEW_REF, CURSOR_STUB];
-  return files.map((p) => ({ path: relative(PLUGIN_ROOT, p), text: read(p) }));
+  const docs = files.map((p) => ({ path: relative(PLUGIN_ROOT, p), text: read(p) }));
+  // The wiring this feature adds to shared files: the plan table row and the review section.
+  const row = read(DISCOVERY_REF).split("\n").filter((l) => l.endsWith("| `soleur:ai-elements` |"));
+  docs.push({ path: "skills/plan/references/plan-community-discovery.md#ai-elements-row", text: row.join("\n") });
+  const review = sectionAfter(read(REVIEW_SKILL), "### AI Chat Screen Progress Check", /^#{1,3} /) ?? "";
+  docs.push({ path: "skills/review/SKILL.md#ai-chat-screen-progress-check", text: review });
+  return docs;
 }
+
+// Shapes of key or gateway setup advice beyond the literal words: env-var names ending in
+// KEY/TOKEN/SECRET, the Vercel OIDC login path, and a provider-prefixed string model id (which
+// the AI SDK routes through the AI Gateway and so needs a gateway key).
+const KEY_SHAPES: [RegExp, string][] = [
+  [/\b[A-Z][A-Z0-9_]*_(API_KEY|KEY|TOKEN|SECRET)\b/, "names a key/token/secret variable"],
+  [/AI_GATEWAY/, "names AI_GATEWAY"],
+  [/vercel\s+env\s+pull|\bOIDC\b/i, "gives Vercel credential setup"],
+  [/\bmodel\s*:\s*["'][a-z0-9-]+\/[^"']+["']/, "uses a gateway-routed string model id"],
+  [/\b(api|openai|anthropic|provider|gateway)[ _-]?keys?\b/i, "mentions a provider key"],
+];
 
 function noKeyViolations(docs: Doc[], allowlist: string[]): string[] {
   const v: string[] = [];
@@ -318,11 +335,13 @@ function noKeyViolations(docs: Doc[], allowlist: string[]): string[] {
     v.push("floor: the skills/ai-elements walk returned fewer than 2 files");
   }
   for (const d of docs) {
-    d.text.split("\n").forEach((line, i) => {
+    d.text.split("\n").forEach((raw, i) => {
       const at = `${d.path}:${i + 1}`;
-      if (/[A-Z][A-Z0-9_]*_API_KEY\b/.test(line)) v.push(`${at}: names an API-key variable`);
-      if (/AI_GATEWAY/.test(line)) v.push(`${at}: names AI_GATEWAY`);
-      if (/gateway/i.test(line) && !allowlist.includes(line.trim())) {
+      // Strip invisible format characters so "gate\u200bway" cannot slip past.
+      const line = raw.replace(/\p{Cf}/gu, "");
+      const allowed = allowlist.includes(line.trim());
+      for (const [re, what] of KEY_SHAPES) if (!allowed && re.test(line)) v.push(`${at}: ${what}`);
+      if (/gateway/i.test(line) && !allowed) {
         v.push(`${at}: gateway line outside the reviewed allowlist`);
       }
     });
@@ -361,6 +380,15 @@ describe("no API key or gateway setup in the shipped guidance", () => {
         ),
     ],
     ["allowlisted prohibition reworded into advice", () => withSkillLine("Set up the gateway if you like.")],
+    ["key phrase with no variable name", () => withSkillLine("Paste your OpenAI key into .env.local.")],
+    ["non-API_KEY variable", () => withSkillLine("Set ANTHROPIC_AUTH_TOKEN before starting.")],
+    ["Vercel credential pull", () => withSkillLine("Run vercel env pull to fetch credentials.")],
+    ["gateway-routed string model id", () => withSkillLine('const result = streamText({ model: "openai/gpt-5", messages });')],
+    ["zero-width character inside gateway", () => withSkillLine("Use the AI gate\u200bway for routing.")],
+    [
+      "plan table row starts recommending a key",
+      () => docs.map((d) => (d.path.endsWith("#ai-elements-row") ? { ...d, text: `${d.text} Add OPENAI_KEY.` } : d)),
+    ],
   ];
   for (const [name, mutate] of mutations) {
     test(`mutation reds: ${name}`, () => {

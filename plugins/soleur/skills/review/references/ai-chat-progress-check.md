@@ -64,6 +64,8 @@ running after Stop: P1.
 `status === "error"` shows a plain-words message and a Retry action, and the indicator clears.
 Indicator still running after an error, or no Retry: P1. A generic error with no reason (rate
 limit, quota, network): P3.
+A provider error message (`error.message` from the server) rendered as is: P2; map errors to a
+category on the server.
 
 ### Dropped stream
 

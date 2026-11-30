@@ -98,7 +98,7 @@ brainstorm  -->  plan  -->  work  -->  review  -->  compound  -->  ship
 |-----------|-------|
 | Agents | 69 |
 | Commands | 4 |
-| Skills | 108 |
+| Skills | 109 |
 | MCP Servers | 5 |
 
 ## Agents
