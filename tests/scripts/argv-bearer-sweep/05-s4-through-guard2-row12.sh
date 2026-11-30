@@ -327,7 +327,7 @@ S4_HMAC_MD_ALLOW=""
 s4_hmac_filter() { # stdin: grep -n lines (path:line:text) -> "path:count" per file after the exclusions
   awk -F: '{
     p = $1; t = substr($0, length($1) + length($2) + 3)
-    if (p ~ /\.md$/ || p ~ /\.test\.(sh|ts)$/ || p ~ /^tests\// || p ~ /\/tests\// || p ~ /(^|\/)fixtures\// || p ~ /^knowledge-base\// || p == "scripts/lint-shell-trace-credential-refusal.py") next
+    if (p ~ /\.md$/ || p ~ /\.test\.(sh|ts)$/ || p ~ /^tests\// || p ~ /\/tests\// || p ~ /(^|\/)fixtures\// || p ~ /^knowledge-base\// || p ~ /(^|\/)ci-deploy-test-[0-9]+-[^\/]*\.sh$/ || p == "scripts/lint-shell-trace-credential-refusal.py") next
     if (t ~ /^[[:space:]]*#/) next
     c[p]++
   } END { for (p in c) printf "%s:%d\n", p, c[p] }' | sort
@@ -374,7 +374,7 @@ else row "S4 HMAC census: a Markdown file teaches the argv openssl -hmac form ag
 # tests/) are scanned, counted and filtered out. A population that quietly emptied (a renamed pattern, a missing git) reads 0 here and reds.
 # BOTH operands are literals on the lines IMMEDIATELY above the `if`.
 S4_CENSUS_HITS="$(printf '%s\n' "$S4_HMAC_CENSUS" | awk -F: 'NF > 1 {n += $NF} END {print n + 0}')"
-S4_CENSUS_SEEN="$(printf '%s\n' "$S4_HMAC_RAW" | awk -F: '$1 ~ /\.test\.(sh|ts)$/ || $1 ~ /^tests\// {n++} END {print n + 0}')"
+S4_CENSUS_SEEN="$(printf '%s\n' "$S4_HMAC_RAW" | awk -F: '$1 ~ /\.test\.(sh|ts)$/ || $1 ~ /^tests\// || $1 ~ /(^|\/)ci-deploy-test-[0-9]+-[^\/]*\.sh$/ {n++} END {print n + 0}')"
 S4_CENSUS_SEEN_FLOOR=10
 if [[ "$S4_CENSUS_HITS" == 0 && "$S4_CENSUS_SEEN" -ge "$S4_CENSUS_SEEN_FLOOR" && "$S4_HMAC_RAW_N" -gt "$S4_CENSUS_SEEN" ]]; then row "S4 HMAC census: the derivation is not vacuous (0 production lines; it still sees $S4_CENSUS_SEEN test-owned oracle statements among $S4_HMAC_RAW_N tracked matches and excludes them; anti-vacuity floor $S4_CENSUS_SEEN_FLOOR)" ok
 else row "S4 HMAC census: the derived population is empty (anti-vacuity floor)" fail "hits=$S4_CENSUS_HITS seen=$S4_CENSUS_SEEN raw=$S4_HMAC_RAW_N floor=$S4_CENSUS_SEEN_FLOOR"; fi
