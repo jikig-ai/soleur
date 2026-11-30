@@ -1539,8 +1539,12 @@ server_census_verdict() {   # server_census_verdict <dir> <file> -> 0 names no c
   local text rc
   if [[ "$2" == "$1/$SERVER_CENSUS_PERMIT_FILE" ]]; then
     text="$(LC_ALL=C sed "s/${SERVER_CENSUS_PERMIT_LITERAL//./[.]}/\"\"/g" "$2" 2>/dev/null)" || return 2
-    # Matched by the shell itself: a pipe, a temporary file or a grep that fails could read as "no match".
-    shopt -s nocasematch; [[ "$text" =~ $SERVER_CENSUS_RE ]]; rc=$?; shopt -u nocasematch
+    # Matched by the shell itself: a pipe, a temporary file or a grep that fails could read as "no match". Again bytewise:
+    # in a UTF-8 locale regexec can miss a plain host when the text ends in a truncated character.
+    shopt -s nocasematch
+    [[ "$text" =~ $SERVER_CENSUS_RE ]] || { local LC_ALL=C; [[ "$text" =~ $SERVER_CENSUS_RE ]]; }
+    rc=$?
+    shopt -u nocasematch
   else
     grep -qiE "$SERVER_CENSUS_RE" "$2" 2>/dev/null
     rc=$?
@@ -1662,13 +1666,14 @@ for lit in codeload.githubXcom codeload.github.com.evil.example x.codeload.githu
 done
 census_permit_row hit "$CEN_PF" "  'codeload.github.com',"
 census_permit_row hit "$CEN_PF" '  // codeload.github.com'
+LC_ALL=C.UTF-8 census_permit_row hit "$CEN_PF" $'// \305\277\nexport const A = ["ghcr.io"];\n// caf\303'
 for rel in inject-hosts.ts credential-broker/other.ts sub/credential-broker/inject-hosts.ts credential-broker/inject-hosts.ts.bak credential-broker/sub/inject-hosts.ts; do
   census_permit_row hit "$rel" '  "codeload.github.com",'
 done
-if [[ -z "$CEN_PERMIT_BAD" && "$CEN_PERMIT_N" -eq 25 && "$CEN_REAL" == *"$SERVER_CENSUS_PERMIT_LITERAL"* ]]; then
+if [[ -z "$CEN_PERMIT_BAD" && "$CEN_PERMIT_N" -eq 26 && "$CEN_REAL" == *"$SERVER_CENSUS_PERMIT_LITERAL"* ]]; then
   PASS=$((PASS + 1)); echo "  PASS: census self-test: only the exact literal codeload.github.com is read over, only in $CEN_PF; ghcr.io there is a HIT ($CEN_PERMIT_N rows)"
 else
-  FAIL=$((FAIL + 1)); echo "  FAIL: census self-test: permitted literal ($CEN_PERMIT_N rows, expected 25; the real file must name the literal) wrong on: $CEN_PERMIT_BAD"
+  FAIL=$((FAIL + 1)); echo "  FAIL: census self-test: permitted literal ($CEN_PERMIT_N rows, expected 26; the real file must name the literal) wrong on: $CEN_PERMIT_BAD"
 fi
 # A file that cannot be read is not clean (root reads a mode-000 file, so the reader is a stub): the permitted file's sed,
 # then any other file's grep.
