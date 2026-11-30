@@ -669,3 +669,39 @@ test-argv-bearer-sweep.sh exclusion disclosed per #13098/#13099; (2) argv sweep 
 (3) test-all.sh --affected re-run; (4) confirm test-scripts shards green on head 6751f7fd40+;
 (5) verification-pass review seat + attestation; (6) archive-kb step; (7) ship/merge/postmerge.
 TODAY IS EXPIRY DAY — if merge slips, tier-a rows need ruled Re-date in a baseline/ADR-only PR first.
+
+### Checkpoint 26 — ship-path continuation (2026-11-30 ~20:00)
+
+FIXED+PUSHED this segment (head bcce76ce10):
+- dcf6cf1cf0 destroy-guard T56g/T56j: apply needle now dispatch-agnostic (broker tf apply vs
+  literal terraform apply). 146/146. AND argv-sweep S7 executed rows: probe gained a git stub
+  answering rev-parse --show-toplevel with the synthetic root (the R2-anchored doc blocks broke
+  the probe's relative-path resolution; good:rc=1 calls=0 across ship/postmerge rows). FULL
+  SWEEP NOW 826/826 — checkpoint-21's argv-sweep-rerun requirement SATISFIED.
+- bcce76ce10 ship-gate bun pin: expects the R2-anchored canonical tfapply form. 126/0.
+
+CI failure anatomy on the previous head (all diagnosed): shard 1 = argv sweep S7 (fixed),
+shard 5 = destroy-guard T56 (fixed), shard 11 = test-affected-kb-consumers, test = cascade of
+shard reds, test-bun = ship-gate pin (fixed), deploy-script-tests = advisory #12787,
+guards-ruleset = ship-step archive.
+
+KB-CONSUMERS deep-dive: the --print-selection/--enumerate-commands pre-pass is superlinear
+(tokens x 272 variables x probes, incl. nonsense tokens like '$(mktemp'); 2.9M trace lines/60s.
+PRE-EXISTING on main, NOT branch-caused: main CI passes at 260048ms vs branch fail at 263696ms —
+main runs at 99% of the ~262s shard ceiling, zero margin, ANY addition tips it. The enumeration
+never completes on this contended host (900s+). Suspect the CI failure is REAL baseline drift
+(branch adds kb-referencing files) obscured locally by contention SIGTERMs. REGENERATING per the
+documented procedure: bash scripts/test-affected-kb-consumers.test.sh --write-baseline running
+detached, output /tmp/kbc-writebl.out, original baseline saved /tmp/kbc-baseline-orig.txt.
+DIFF REVIEW REQUIRED before committing the regenerated baseline — regeneration is evidence, not
+a hiding place. If regeneration can't complete on this host, options: run on quiet window, or
+rule the machinery issue (scale wall is a pre-existing design pathology — file it).
+
+SCAN GATE adjudication evidence: 9/10 unscannable-timeout files scan CLEAN at shellcheck -S error
+manually (results /tmp/manual-scan/*.out, serial, nice-15, 8GB cap) — environmental timeouts on
+load-80 host. The 10th, cutover-inngest-workflow.test.sh (404KB), does NOT finish even at 1500s —
+genuinely shellcheck-pathological, same class as the argv monolith #13098/#13099, pre-existing.
+Recommend scan evidence disclose: environmental refuse + 9/10 manual cleans + cutover exclusion
+under the existing machinery issues.
+
+test-all.sh --affected still owed (refused earlier on sibling contention).
