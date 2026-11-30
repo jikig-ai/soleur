@@ -286,13 +286,13 @@ regulated-data or infrastructure surface.
 
 ## Acceptance Criteria
 
-- [ ] `bash .claude/hooks/grep-rewrite.test.sh` reports 0 failed, with the two-file row present.
-- [ ] The existing `.env is NOT surfaced by a recursive grep`, LIMIT 1, 2 and 4 rows and the AC7 control are unedited.
-- [ ] Every Guard 1 mutation reddens at least one row (run on a scratch copy).
-- [ ] The emitted function runs in bash, `bash --posix` and dash with the same output.
+- [x] `bash .claude/hooks/grep-rewrite.test.sh` reports 0 failed, with the two-file row present.
+- [x] The existing `.env is NOT surfaced by a recursive grep`, LIMIT 1, 2 and 4 rows and the AC7 control are unedited.
+- [x] Every Guard 1 mutation reddens at least one row (run on a scratch copy).
+- [x] The emitted function runs in bash, `bash --posix` and dash with the same output.
 - [ ] `hook-input-contract`, `hook-tool-kind`, `plugins/soleur/test/hook-input-classification-mutation.test.sh`, `hookeventname-coverage`, `grep-q-pipe-guard`, `incident-sandbox-coverage` suites pass on the PR head in CI
       (locally, `incident-sandbox-coverage` and `hook-input-contract` read a ledger that concurrent sessions append to).
-- [ ] ADR-162 has the dated amendment; `scripts/check-adr-ordinals.sh` passes.
+- [x] ADR-162 has the dated amendment; `scripts/check-adr-ordinals.sh` passes.
 - [ ] PR body carries `Closes #13172`.
 
 ## Sharp Edges

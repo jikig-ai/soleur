@@ -40,7 +40,7 @@ command -v jq >/dev/null 2>&1 || { echo "UNRESOLVED: jq missing — this suite a
 # Floor for the anti-vacuity gate at the bottom of this file. Derived from a
 # green run, and a FLOOR rather than an equality so adding an assertion does not
 # spuriously red. Raise it when the suite grows.
-MIN_ASSERTIONS=60
+MIN_ASSERTIONS=100
 
 PASS=0; FAIL=0
 
@@ -122,7 +122,7 @@ want "control: without the prefix the shim wins (harness is live)" \
 # The expected prefix is written out IN FULL, not derived. This is the one
 # place a literal belongs: it is the drift guard. Any change to the hook's
 # injected flags or bypass arms must be a deliberate edit here too.
-EXPECTED_PREFIX='grep(){ local _soleur_grep_rw; for _soleur_grep_rw in "$@"; do case "$_soleur_grep_rw" in -*-filter*|-*-pager*|-*-view*|-*-format-open*|-*-config*|---*|-@*|-*-save-config*|-[Zz]*|-[!-]*[Zz]*|--null|--null-data) command grep "$@"; return;; esac; done; command grep -I --exclude-dir=.git --exclude-dir=.svn --exclude-dir=.hg --exclude-dir=.bzr --exclude-dir=.jj --exclude-dir=.sl --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=.next --exclude=.env "$@"; }; '
+EXPECTED_PREFIX='grep(){ local _soleur_grep_rw _sgr_s= _sgr_i=; for _soleur_grep_rw in "$@"; do case "$_soleur_grep_rw" in -*-filter*|-*-pager*|-*-view*|-*-format-open*|-*-config*|---*|-@*|-*-save-config*|-[Zz]*|-[!-]*[Zz]*|--null|--null-data) command grep "$@"; return;; esac; case "$_sgr_s:$_soleur_grep_rw" in e:*) _sgr_s=;; :--|:--exclude|:--exclude=*|:--exclude-f*) _sgr_s=d;; :--inc*) _sgr_s=d _sgr_i=1;; :--reg*=*) ;; :--reg*) _sgr_s=e;; :--*) ;; :-*[efmABCdDX]?*) ;; :-*[efmABCdDX]) _sgr_s=e;; esac; done; command grep -I --exclude-dir=.git --exclude-dir=.svn --exclude-dir=.hg --exclude-dir=.bzr --exclude-dir=.jj --exclude-dir=.sl --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=.next ${_sgr_i:+"--include=.env"} --exclude=.env "$@"; }; '
 want "AC1a prefix is byte-exact" "$EXPECTED_PREFIX" "$PREFIX"
 want "AC1a emitted command is prefix + ORIGINAL, byte-identical remainder" \
   "${EXPECTED_PREFIX}grep -rn 'a b|c' \"\$X\" # trailing" \
@@ -504,6 +504,87 @@ want "LIMIT 2: --exclude matches the link NAME, not the target" "0" \
 printf 'SECRET=def\n' > "$evdir/.env.local"
 want "LIMIT 4: only the exact name .env is excluded (.env.local reachable)" "0" \
   "$( cd "$evdir" && bash --noprofile --norc -c "${PREFIX}grep -rn SECRET .env.local >/dev/null 2>&1; echo \$?" )"
+
+# ===========================================================================
+# #13172 — a caller's --include restricts the file set
+# ===========================================================================
+# GNU grep decides what happens to a file matching NO pattern from the FIRST
+# --include/--exclude, so a lone injected --exclude=.env silently turned every
+# caller --include into a no-op. These rows run the emitted function against the
+# real grep and compare the full sorted -l list (stderr included, so a grep
+# usage error is a visible mismatch rather than an empty list).
+twodir="$(mktemp -d -p "$ROOT")"
+printf 'x\n' > "$twodir/a.md"; printf 'x\n' > "$twodir/b.sh"
+listed() { # <dir> <grep command line> [shell...]  -> sorted, space-joined
+  local d="$1" c="$2"; shift 2
+  [[ $# -gt 0 ]] || set -- bash --noprofile --norc
+  ( cd "$d" && "$@" -c "${PREFIX}$c" 2>&1 ) | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//'
+}
+want "--include: two files, --include for one, exactly one listed" "./b.sh" \
+  "$(listed "$twodir" "grep -rl --include='*.sh' x .")"
+want "--include control: without it the same tree lists both" "./a.md ./b.sh" \
+  "$(listed "$twodir" "grep -rl x .")"
+
+# Every file holds `x` and the literal `--include=foo`, so an argument misread
+# as a filter changes the list instead of matching nothing either way.
+fdir="$(mktemp -d -p "$ROOT")"; mkdir "$fdir/sub"
+for f in a.md b.sh c.txt .env sub/c.sh sub/.env; do printf 'x\n--include=foo\n--\n' > "$fdir/$f"; done
+printf 'x\n' > "$ROOT/pfile"; printf '*.md\n' > "$ROOT/exf"
+ALL="./a.md ./b.sh ./c.txt ./sub/c.sh"   # every file but .env
+SH="./b.sh ./sub/c.sh"
+row() { want "filter: grep $1" "$2" "$(listed "$fdir" "grep $1")"; }
+row "-rl x ."                                         "$ALL"
+# The caller's include applies, in every position and spelling.
+row "-rl --include='*.sh' x ."                        "$SH"
+row "-rl --include '*.sh' x ."                        "$SH"
+row "-rl --inc='*.sh' x ."                            "$SH"
+row "-rl x . --include='*.sh'"                        "$SH"
+row "-rl --include='*.sh' -- x ."                     "$SH"
+row "-l --recursive --include='*.sh' x ."             "$SH"
+row "-rl --include='*.sh' --include='*.md' x ."       "./a.md $SH"
+row "-rl --include='*.sh' --exclude='b*' x ."         "./sub/c.sh"
+row "-rl --exclude-dir=sub --include='*.sh' x ."      "./b.sh"
+# Not an include: the argument is an operand (after --) or an option's value.
+row "-rl -- --include=foo ."                          "$ALL"
+row "-rl -e --include=foo ."                          "$ALL"
+row "-rle --include=foo ."                            "$ALL"
+row "-rl --regexp --include=foo ."                    "$ALL"
+row "-rl --reg --include=foo ."                       "$ALL"
+row "-rl -e x -e -- ."                                "$ALL"
+# A value is skipped exactly once, so the include after it still applies.
+row "-rl -e x --include='*.sh' ."                     "$SH"
+row "-rl -e x -e -- --include='*.sh' ."               "$SH"
+row "-rl --regexp=x --include='*.sh' ."               "$SH"
+row "-rl -f../pfile --include='*.sh' ."               "$SH"
+row "-rl --ignore --include='*.sh' x ."               "$SH"
+row "-rl -m 1 --include='*.sh' x ."                   "$SH"
+# Exclude first: unmatched files stay included, as native grep does.
+row "-rl --exclude='*.md' --include='*.sh' x ."       "./b.sh ./c.txt ./sub/c.sh"
+row "-rl --exclude '*.md' --include='*.sh' x ."       "./b.sh ./c.txt ./sub/c.sh"
+row "-rl -ex --exclude='*.md' --include='*.sh' ."     "./b.sh ./c.txt ./sub/c.sh"
+row "-rl --exclude-from=../exf --include='*.sh' x ."  "./b.sh ./c.txt ./sub/c.sh"
+# A .env given as an operand stays excluded when the include does not match it.
+row "-l --include='*.sh' x .env"                      ""
+# `--` after an attached value that ends in an option letter: the operand is a
+# FILE whose name looks like a filter.
+odir="$(mktemp -d -p "$ROOT")"; printf 'x\n' > "$odir/--include=foo"
+want "filter: a file operand named --include=foo after --" "--include=foo" \
+  "$(listed "$odir" "grep -l -f../pfile -- --include=foo")"
+
+# argv: the pair precedes the caller's arguments, which are unchanged.
+want "argv: --include gets --include=.env --exclude=.env, caller arguments unchanged" \
+  "ARGV: [-I] [--exclude-dir=.git] [--exclude-dir=.svn] [--exclude-dir=.hg] [--exclude-dir=.bzr] [--exclude-dir=.jj] [--exclude-dir=.sl] [--exclude-dir=node_modules] [--exclude-dir=dist] [--exclude-dir=.next] [--include=.env] [--exclude=.env] [-rn] [--include=*.sh] [--] [a  b] [.]" \
+  "$(runsh "$SHIMF" "${PREFIX}grep -rn --include='*.sh' -- 'a  b' .")"
+
+# The function must survive the shell state a caller may be in, in each shell
+# the prefix can meet. `IFS` carrying the injected option's own characters would
+# split an unquoted expansion of it.
+for sh in "bash --noprofile --norc" "bash --noprofile --norc --posix" dash; do
+  command -v "${sh%% *}" >/dev/null 2>&1 || { echo "SKIP: ${sh%% *} not installed"; continue; }
+  # shellcheck disable=SC2086  # $sh is a command plus its flags
+  want "shell '$sh': include applies under set -eu and a hostile IFS" "$SH" \
+    "$(listed "$fdir" "set -eu; IFS='.=-'; grep -rl --include='*.sh' x ." $sh)"
+done
 
 # ===========================================================================
 # Branches that had ZERO coverage until review found them

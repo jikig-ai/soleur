@@ -287,3 +287,35 @@ section records what the single-rewriter authority now permits, and what stays f
 6. **Scope of the carve-out.** It applies to approval hooks whose output is a permission decision
    bound to one exact command. A rewriter that only optimises a command (the grep rewriter, any
    future one) keeps clauses 2, 4, 5 and 7 as written.
+
+## Amendment 2026-11-30 (#13172)
+
+Divergence 4.1 above says GNU grep takes the last match. That holds only for a file that matches some
+`--include`/`--exclude`. A file that matches **none** is decided by the **first** such option: first an
+exclude, and it is searched; first an include, and it is not. The injected `--exclude=.env` was always
+first, so a caller's `--include=GLOB` restricted nothing and nothing was printed about it. The dated
+text above is unchanged.
+
+1. **Decision.** When the first filter option the caller passes is an include, the hook injects
+   `--include=.env --exclude=.env`; otherwise it injects `--exclude=.env` as before. The include sets
+   the default for unmatched files, and `.env` matches both injected options, so the exclude after it
+   wins. `"$@"` is never edited, so a caller's `--` keeps its meaning.
+2. **How the hook decides.** One pass over the arguments, stopping at `--` or the first filter and
+   skipping option values (separate and attached). The prefix grows from 468 to 742 bytes. It stays
+   POSIX plus `local`.
+3. **Rejected.** Post-filtering the output changes `-l`, `-c`, `-o`, `-q` and exit codes. Rebuilding
+   the arguments needs arrays (a syntax error in dash) or a `set --` rotation (47 s at 5,000
+   operands). Dropping the exclude whenever an include appears loses the guard on a misread.
+4. **Limits 1 to 4 of divergence 4 are unchanged** and stay asserted as LIMIT fixtures. A 24,000-argv
+   fuzz on GNU grep 3.12 and bash 5.3 found no call where the new function lists `.env` and the old
+   one does not.
+5. **Accepted residues.** A wrong file list, with `.env` still excluded:
+   - a separate `--label`, `--exclude-dir` or `--group-separator` value that itself looks like a
+     filter or is `--`;
+   - `--exclude-from` naming an empty file before `--include` (the over-report of before);
+   - `POSIXLY_CORRECT` with `--include` after an operand;
+   - a caller that makes `_sgr_s` or `_sgr_i` readonly, redefines `local`, or uses `set -k` or
+     `localvar_inherit`.
+
+   GNU grep 2.12 (2012) alone lists `.env` with the pair. Versions 2.11, 2.13 and 2.25 to 3.7, zsh
+   and BSD grep are unmeasured.

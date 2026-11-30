@@ -144,7 +144,27 @@ SGR_SENTINEL='_soleur_grep_rw'
 #
 # The durable fix is egress-side, not ingress-side: #7223 (gh pr/issue bodies
 # reach a public repo unscanned).
-SGR_PREFIX='grep(){ local _soleur_grep_rw; for _soleur_grep_rw in "$@"; do case "$_soleur_grep_rw" in -*-filter*|-*-pager*|-*-view*|-*-format-open*|-*-config*|---*|-@*|-*-save-config*|-[Zz]*|-[!-]*[Zz]*|--null|--null-data) command grep "$@"; return;; esac; done; command grep -I --exclude-dir=.git --exclude-dir=.svn --exclude-dir=.hg --exclude-dir=.bzr --exclude-dir=.jj --exclude-dir=.sl --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=.next --exclude=.env "$@"; }; '
+#
+# A CALLER --include MUST STAY EFFECTIVE (#13172). "Last match wins" covers a
+# file that matches some pattern. A file matching NONE is decided by the FIRST
+# --include/--exclude: first an exclude, and unmatched files are searched; first
+# an include, and they are not. So a lone injected --exclude=.env turned every
+# caller --include into a silent no-op. When the first filter the caller passes
+# is an include, the pair `--include=.env --exclude=.env` is injected instead:
+# the include makes the default "not searched", and .env itself matches both, so
+# the exclude after it wins. With no caller include, or an exclude first, the
+# argv is what it was before. "$@" is never edited, so `--` keeps its meaning.
+#
+# The scan is a state machine over the arguments (_sgr_s): `e` = the next
+# argument is an option VALUE, `d` = decided (a filter or `--` was seen). The
+# option letters listed are the GNU grep short options that take a value.
+# Accepted residues (a wrong file list, with .env still excluded except in the
+# last): a separate --label / --exclude-dir / --group-separator value that looks
+# like a filter or is `--`; --exclude-from with an EMPTY file before --include;
+# POSIXLY_CORRECT with --include after an operand; a caller that makes _sgr_s or
+# _sgr_i readonly or redefines `local`; GNU grep 2.12 (2012), whose handling of
+# the pair does not exclude .env. ADR-162 "Amendment 2026-11-30" has the record.
+SGR_PREFIX='grep(){ local _soleur_grep_rw _sgr_s= _sgr_i=; for _soleur_grep_rw in "$@"; do case "$_soleur_grep_rw" in -*-filter*|-*-pager*|-*-view*|-*-format-open*|-*-config*|---*|-@*|-*-save-config*|-[Zz]*|-[!-]*[Zz]*|--null|--null-data) command grep "$@"; return;; esac; case "$_sgr_s:$_soleur_grep_rw" in e:*) _sgr_s=;; :--|:--exclude|:--exclude=*|:--exclude-f*) _sgr_s=d;; :--inc*) _sgr_s=d _sgr_i=1;; :--reg*=*) ;; :--reg*) _sgr_s=e;; :--*) ;; :-*[efmABCdDX]?*) ;; :-*[efmABCdDX]) _sgr_s=e;; esac; done; command grep -I --exclude-dir=.git --exclude-dir=.svn --exclude-dir=.hg --exclude-dir=.bzr --exclude-dir=.jj --exclude-dir=.sl --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=.next ${_sgr_i:+"--include=.env"} --exclude=.env "$@"; }; '
 
 # --- Lazy telemetry --------------------------------------------------------
 # incidents.sh is ~18 kB and this hook is on the hot path of every Bash call
