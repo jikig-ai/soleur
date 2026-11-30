@@ -6305,8 +6305,8 @@ case "$COMPONENT" in
     # deploying the INNGEST image cannot re-arm web-platform crons (only a
     # web-platform redeploy re-registers and re-arms; a standalone inngest restart
     # de-plans crons until that, or the server's cron health check for a stored
-    # function (#12787); the loopback PUT is a modified:false no-op, proven #5159). So a de-planned registry here is NOT a deploy
-    # failure; persistent de-plans are caught out-of-band by the Sentry cron
+    # function (#12787); the loopback PUT is a modified:false no-op, proven #5159).
+    # So a de-planned registry here is NOT a deploy failure; persistent de-plans are caught out-of-band by the Sentry cron
     # monitors (apps/web-platform/infra/sentry/cron-monitors.tf, failure_issue
     # _threshold=1). See the H9 runbook for recovery.
     set +e
