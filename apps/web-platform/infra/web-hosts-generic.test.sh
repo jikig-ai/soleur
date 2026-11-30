@@ -189,7 +189,7 @@ h = heads[0].start()
 end = re.compile(r"(?m)^\}").search(t, h)
 pool, at, out = t[h:end.end()] if end else "", 0, []
 pool = re.sub(r"\$\{[^{}\"\n]*\}", "$", pool)
-if not end or re.search(r"\"[^\"\n]*[{}][^\"\n]*\"|(#|//)[^\n]*[{}]|<{2}|\\u|ignore_changes\s*=\s*(\[[^\]]*\borigins\b|all\b)", pool, re.I):
+if not end or re.search(r"\"[^\"\n]*[{}][^\"\n]*\"|(#|//)[^\n]*[{}]|<{2}|\\u|ignore_changes\s*=\s*(\[[^=}]*\borigins\b|all\b)", pool, re.I):
     print("UNREADABLE-POOL"); sys.exit(0)
 while True:
     m = re.search(r"(dynamic\s+\"?origins\"?|\borigins)\s*\{", pool[at:])
@@ -223,6 +223,8 @@ origins_mut "a brace in a trailing comment hides a second block" refused $'\n}' 
 origins_mut "a brace in a string hides a second block" refused $'\n}' $'\n  description = "}"\n  dynamic origins {\n  }\n}'
 origins_mut "an escaped label" refused $'\n}' $'\n  dynamic "\\u006frigins" {\n  }\n}'
 origins_mut "ignore_changes on the origins" refused $'\n}' $'\n  lifecycle {\n    ignore_changes = [origins]\n  }\n}'
+origins_mut "ignore_changes on the origins after an indexed entry" refused $'\n}' $'\n  lifecycle {\n    ignore_changes = [check_regions[0], origins]\n  }\n}'
+origins_mut "ignore_changes = all" refused $'\n}' $'\n  lifecycle {\n    ignore_changes = all\n  }\n}'
 origins_mut "a block comment" refused $'\n}' $'\n  /* x */\n}'
 origins_mut "a path glob in a comment changes nothing (must pass)" same $'\n}' $'\n  # apps/*/infra/**\n}'
 origins_mut "a heredoc" refused $'\n}' $'\n  description = \x3c\x3cEOT\n}\nEOT\n}'
@@ -383,8 +385,8 @@ ok "census: the doc names all eight rows" "$([[ "$(grep -cE '^\| C[1-8] \|' "$CE
 
 # ── Anti-vacuity floor ────────────────────────────────────────────────────────────────────────
 # #12910: +16 (C8: name shape, extraction, key floor, every-line census, round-trip, special-key negative, five-regex parity, lifecycle, and their siblings); floor re-measured 42 -> 58
-# #12659: +14 (the GA pool's origins shape and its thirteen mutants); re-measured 58 -> 72
-MIN_CASES=72
+# #12659: +16 (the GA pool's origins shape and its fifteen mutants); re-measured 58 -> 74
+MIN_CASES=74
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'web-hosts-generic: FAIL (only %d assertions ran; floor %d - the suite may have been truncated)\n' "$cases" "$MIN_CASES" >&2
   exit 1
