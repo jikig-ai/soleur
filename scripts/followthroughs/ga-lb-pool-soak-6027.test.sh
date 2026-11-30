@@ -190,9 +190,9 @@ curl_discipline() { # every call: no config file, no proxy, https only, no redir
   local i
   for i in 1 2 3 4 5; do
     grep -qxF -e --disable "$WORK/calls/$i.argv" && grep -qxF '=https' "$WORK/calls/$i.argv" \
-      && grep -A1 -xF -e --noproxy "$WORK/calls/$i.argv" | grep -qxF '*' \
-      && grep -A1 -xF -e --max-time "$WORK/calls/$i.argv" | grep -qxE '8|10' \
-      && grep -A1 -xF -e --max-redirs "$WORK/calls/$i.argv" | grep -qxF 0 || return 1
+      && grep -qxF '*' < <(grep -A1 -xF -e --noproxy "$WORK/calls/$i.argv") \
+      && grep -qxE '8|10' < <(grep -A1 -xF -e --max-time "$WORK/calls/$i.argv") \
+      && grep -qxF 0 < <(grep -A1 -xF -e --max-redirs "$WORK/calls/$i.argv") || return 1
   done
 }
 check "compliant: every call is --disable, --noproxy '*', https only, time-bounded, no redirects" "see argv" curl_discipline
