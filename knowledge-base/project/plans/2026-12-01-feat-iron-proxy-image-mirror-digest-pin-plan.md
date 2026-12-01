@@ -10,6 +10,22 @@ brand_survival_threshold: none
 
 # feat: mirror and digest-pin the iron-proxy image (gate A-5, PR-2 of #11637)
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-01. Mandatory gates 4.6, 4.7, 4.10, 4.11, 4.12, 4.13 checked; plan-review (3 reviewers) findings applied before this pass.
+
+### Key Improvements
+
+1. Per-child verification replaces whole-index `crane validate` (#7378), which would have reddened every run.
+2. GHCR visibility is asserted right after the push, before the copy reaches zot, and its API path is self-tested pre-merge.
+3. The rehearsal runs both hops on the production-pinned zot, so the second hop and the target count are proven before merge.
+
+### New Considerations Discovered
+
+- zot retention matching is unanchored (measured on v2.1.22).
+- Live-verified: upstream tag v0.56.0 = commit 3d96ce8dd2ca093051b75ccb0c9e5e1db52d1c04 (`gh api repos/paradigmxyz/iron-proxy/git/ref/tags/v0.56.0` → `commit 3d96ce8dd2ca093051b75ccb0c9e5e1db52d1c04`); LICENSE at that tag is Apache License 2.0; crane pin `v0.20.2` / `c14340087103ba9dadf61d45acd20675490fd0ccbd56ac7901fc1b502137f44b` (64-char) in `build-inngest-config-bundle.yml`.
+- No repo precedent for a CI-local registry; the rehearsal reuses the production zot pin rather than adding a new image literal.
+
 ## Overview
 
 Step 3 of the credential broker sequence the CTO ruled on #11637 (2026-11-19). The egress
@@ -75,8 +91,8 @@ by the COO agent: `knowledge-base/project/specs/feat-one-shot-iron-proxy-image-m
 ## Files to Create
 
 - `apps/web-platform/infra/iron-proxy-image.provenance.md` — production pin sidecar (T5, PR-S1). One `| Pin |` table with three separate fields: `digest` (D, `sha256:` + 64 lowercase hex), `upstream_repo` (`docker.io/ironsh/iron-proxy`), `mirror_tag` (`v0.56.0`); the engine builds `docker.io/ironsh/iron-proxy@D`, `ghcr.io/jikig-ai/iron-proxy:v0.56.0` and zot `jikig-ai/iron-proxy:v0.56.0` from them. Also: source tag v0.56.0 = commit `3d96ce8dd2ca093051b75ccb0c9e5e1db52d1c04`, licence at that commit, upstream `org.opencontainers.image.source` label (drives GHCR repo linking), retrieval date, GHCR and zot locations. Run ids are NOT recorded here by this PR (PR-D5): they are posted on #11637 after the runs and written here by PR-3.
-- `scripts/iron-proxy-image-mirror.sh` — the single engine (T4). Accepts exactly `--mode mirror|verify|rehearse` and rejects any other argument (PR-D7). Reads the three pin fields with one parser and refuses zero or more than one Pin row or a malformed digest. `set -euo pipefail`. Per copy 3 bounded attempts of `timeout 180`. Two hops in every write mode: source → hop-1 target, then hop-1 target → hop-2 target (mirror: docker.io → GHCR → zot; rehearse: docker.io → `localhost:5000/a` → `localhost:5000/b` on the `registry:2` service, so the second hop and the target count are proven pre-merge, PR-K5). Verification per target (PR-D1, PR-K1): `crane digest` == D; then read the index by digest and, per child, `crane validate --remote` on each platform child and `crane blob` presence for each attestation child's layers (the per-child routine shape of `scripts/registry-restore-from-ghcr.sh`, #7378: a whole-index validate fails on in-toto layers). Visibility function `assert_ghcr_private` (PR-D2, PR-K3): mirror mode runs it right after the GHCR push and before the zot copy; verify runs it again; rehearse runs it against the existing private package `soleur-inngest-bootstrap` to prove `GITHUB_TOKEN` + `packages: read` can read org package visibility (an unreadable visibility fails, never reads as private). Prints `IRON_PROXY_MIRROR target=<ref> digest=<D> children=ok` per target and exits non-zero unless every target printed it; last line `IRON_PROXY_MIRROR_DONE mode=<mode> targets=<n>` (mirror 2, verify 2, rehearse 2). Also a `--mode print-pin` no-network mode that prints the parsed fields, for the test (PR-K8).
-- `.github/workflows/iron-proxy-image-mirror.yml` — triggers `pull_request` (paths: the workflow, the engine, the sidecar) and `workflow_dispatch` with exactly one input `mode` (choice: mirror, verify). Jobs (PR-D3, PR-K7): `rehearse` (pull_request only; `registry:2@sha256:…` service; `packages: read`; no environment, no prd secret); `mirror` (`if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'mirror'`, `environment: infra-privileged`, `packages: write`, bridge with push login); `verify` (same gate with `inputs.mode == 'verify'`, `packages: read`, bridge with `skip-docker-login: 'true'` and the `ZOT_PULL_*` read credential, engine does its own origin-reachability check per the bridge header). Crane install copies only the `CRANE_VERSION`/SHA256 curl, `sha256sum -c` and tar lines (hard-fail, the `reusable-release.yml` blocking precedent), not the soft-fail `zot_mirror` step; `runs-on: ubuntu-24.04` x64 (tarball is `Linux_x86_64`) (PR-K6). Each bridge caller copies the bridge's caller-side teardown step verbatim. Final step per write job requires `IRON_PROXY_MIRROR_DONE mode=<mode> targets=2` in the engine log (T4; proves the engine step was not skipped). Step summary prints the source and per-target digests. No `continue-on-error` and no `|| true` on engine steps; no `schedule`, no `push`. Dispatch-only workflows can take 30+ min to appear after merge (#6425, `registry-zot-inventory.yml`); the post-merge ACTION is not time-critical, so no push-registration trigger (PR-S5).
+- `scripts/iron-proxy-image-mirror.sh` — the single engine (T4). Accepts exactly `--mode mirror|verify|rehearse` and rejects any other argument (PR-D7). Reads the three pin fields with one parser and refuses zero or more than one Pin row or a malformed digest. `set -euo pipefail`. Per copy 3 bounded attempts of `timeout 180`. Two hops in every write mode: source → hop-1 target, then hop-1 target → hop-2 target (mirror: docker.io → GHCR → zot; rehearse: docker.io → `localhost:5000/a` → `localhost:5000/b` on a throwaway zot started with `docker run` from the production pin in `apps/web-platform/infra/zot-image.provenance.md` (no new image literal; no repo precedent for a CI-local registry, so this uses the same registry software as production), so the second hop and the target count are proven pre-merge, PR-K5). Verification per target (PR-D1, PR-K1): `crane digest` == D; then read the index by digest and, per child, `crane validate --remote` on each platform child and `crane blob` presence for each attestation child's layers (the per-child routine shape of `scripts/registry-restore-from-ghcr.sh`, #7378: a whole-index validate fails on in-toto layers). Visibility function `assert_ghcr_private` (PR-D2, PR-K3): mirror mode runs it right after the GHCR push and before the zot copy; verify runs it again; rehearse runs it against the existing private package `soleur-inngest-bootstrap` to prove `GITHUB_TOKEN` + `packages: read` can read org package visibility (an unreadable visibility fails, never reads as private). Prints `IRON_PROXY_MIRROR target=<ref> digest=<D> children=ok` per target and exits non-zero unless every target printed it; last line `IRON_PROXY_MIRROR_DONE mode=<mode> targets=<n>` (mirror 2, verify 2, rehearse 2). Also a `--mode print-pin` no-network mode that prints the parsed fields, for the test (PR-K8).
+- `.github/workflows/iron-proxy-image-mirror.yml` — triggers `pull_request` (paths: the workflow, the engine, the sidecar) and `workflow_dispatch` with exactly one input `mode` (choice: mirror, verify). Jobs (PR-D3, PR-K7): `rehearse` (pull_request only; throwaway zot from the zot provenance pin; `packages: read`; no environment, no prd secret); `mirror` (`if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'mirror'`, `environment: infra-privileged`, `packages: write`, bridge with push login); `verify` (same gate with `inputs.mode == 'verify'`, `packages: read`, bridge with `skip-docker-login: 'true'` and the `ZOT_PULL_*` read credential, engine does its own origin-reachability check per the bridge header). Crane install copies only the `CRANE_VERSION`/SHA256 curl, `sha256sum -c` and tar lines (hard-fail, the `reusable-release.yml` blocking precedent), not the soft-fail `zot_mirror` step; `runs-on: ubuntu-24.04` x64 (tarball is `Linux_x86_64`) (PR-K6). Each bridge caller copies the bridge's caller-side teardown step verbatim. Final step per write job requires `IRON_PROXY_MIRROR_DONE mode=<mode> targets=2` in the engine log (T4; proves the engine step was not skipped). Step summary prints the source and per-target digests. No `continue-on-error` and no `|| true` on engine steps; no `schedule`, no `push`. Dispatch-only workflows can take 30+ min to appear after merge (#6425, `registry-zot-inventory.yml`); the post-merge ACTION is not time-critical, so no push-registration trigger (PR-S5).
 - `apps/web-platform/test/infra/iron-proxy-image-pin.test.ts` — no-network vitest guards, Guards 1-4 below; its own JS parser for the sidecar, compared against `bash scripts/iron-proxy-image-mirror.sh --mode print-pin` output.
 - `knowledge-base/engineering/audits/2026-12-01-iron-proxy-dependency-review.md` — NFR-034 bus-factor review (T9) plus section "AP-012 new-vendor checklist" (L1, L1b, L3, signed "Ruled by CLO agent, 2026-12-01"). Holds the single list of PR-3 obligations (PR-D8); ADR-325 and memo section 14 point to it.
 
@@ -91,24 +107,46 @@ by the COO agent: `knowledge-base/project/specs/feat-one-shot-iron-proxy-image-m
 
 Not edited (A-4): anything under `docs/legal/`, `plugins/soleur/docs/pages/legal/`, `web-egress-toggle.tsx`, DPA Schedule 4, GDPR Policy section 9. Not edited (P5): any `.tf`, any `cloud-init-*.yml`, anything under `apps/web-platform/server|lib|supabase`, `knowledge-base/operations/expenses.md` (R1).
 
-## Ask Mapping
-
-| Plan item | Source |
-|---|---|
-| Sidecar pin, engine, workflow | Ask: "mirror the iron-proxy image to our registry and pin it by digest" (T1-T5, T8) |
-| Dependency review with AP-012 section, NFR-034 row | Ask: "the NFR-034 and AP-012 records" (T9, L1-L3) |
-| Guards 1-4, repo-wide-suites entry | T6 (fail-closed pin and A-5 scope); PR-K2 |
-| DPIA memo section 14 | L4 (gate bookkeeping) |
-| ADR-325 amendment, C4 dockerHub node, squid follow-up issue | T9; plan gate 2.10; wg-when-an-audit-identifies-pre-existing |
-| Spike sidecar pointer line | T5 |
-
 ## Merge Effect
 
 Does merging this PR alone mutate production? No registry or host state changes. Two push workflows fire by path: `apply-web-platform-infra.yml` (`apps/web-platform/infra/**`, matched by the new provenance sidecar; no `.tf` changes, so its plan is empty, the same as the `egress-gw-image.provenance.md` and `zot-image.provenance.md` precedents), and `web-platform-release.yml` (`apps/web-platform/**`, matched by the new test and the sidecar; it redeploys unchanged app code). The mirror workflow has no push trigger. The engine sits in `scripts/` (precedent `scripts/registry-restore-from-ghcr.sh`), so it does not widen the infra-apply trigger. The PR body's first line states this.
 
 ## Scope Check
 
-In scope: mirror mechanism, pin, guards, NFR-034 and AP-012 records, DPIA memo addendum, NFR row, ADR-325 amendment, C4 Docker Hub node. Out of scope (PR-3): production config pulling zot@D, cosign signing, restore inclusion, upstream drift and GHSA poll, image-cve-scan entry, egressInjector C4 element, relaxing the A-5 scope guard, B-2 re-measure, session CA, router, mTLS, NO_PROXY, SandboxNetworkAccess. Follow-up issue filed during work: the pre-existing unmodeled host-to-docker.io squid pull edge in C4 (T9).
+Brief: the one-shot arguments for PR-2 (frontmatter issue 11637, CTO ruling comment 7006086781 step 3).
+
+### Ask Mapping
+
+| # | User ask (verbatim) | Plan item | Status |
+|---|---------------------|-----------|--------|
+| 1 | "mirror the iron-proxy image to our registry and pin it by digest" | sidecar pin, engine, workflow (T1-T5, T8) | mapped |
+| 2 | "the NFR-034 and AP-012 records" | dependency review with AP-012 section; NFR-034 row | mapped |
+| 3 | "NOT in scope: no production config referencing the image, no session CA, router, mTLS hook, NO_PROXY change or SandboxNetworkAccess allow" | Guard 3; Not-edited list | mapped |
+| 4 | "Production writes ... need the operator's explicit go-ahead: name each as one plain ACTION" | Operator ACTIONs; Post-merge ACs | mapped |
+| 5 | "A-4 holds: no edit to docs/legal, the published legal mirror, web-egress-toggle.tsx copy, DPA Schedule 4 or GDPR Policy section 9" | Not-edited list; AC6 | mapped |
+
+### Plan-Item Provenance
+
+| Plan item | User words cited (verbatim quote) | Verdict |
+|-----------|-----------------------------------|---------|
+| `apps/web-platform/infra/iron-proxy-image.provenance.md` | "pin it by digest" | asked |
+| `scripts/iron-proxy-image-mirror.sh` | "mirror the iron-proxy image to our registry" | asked |
+| `.github/workflows/iron-proxy-image-mirror.yml` | "mirror the iron-proxy image to our registry" | asked |
+| `knowledge-base/engineering/audits/2026-12-01-iron-proxy-dependency-review.md` | "the NFR-034 and AP-012 records" | asked |
+| NFR-034 register row | "the NFR-034 and AP-012 records" | asked |
+| `apps/web-platform/test/infra/iron-proxy-image-pin.test.ts` + `repo-wide-suites.ts` entry | — | inferred — justification: CTO T6; the pin and the A-5 "before production config references it" condition must hold after merge against any later PR, which only a CI guard enforces |
+| Spike sidecar pointer line | — | inferred — justification: CTO T5; keeps the measured record and the production pin linked without a second source |
+| DPIA memo section 14 | — | inferred — justification: CLO L4; gate A-5 bookkeeping in the memo that defines the gate (not docs/legal, A-4 unaffected) |
+| ADR-325 amendment, C4 `dockerHub` node, squid follow-up issue | — | inferred — justification: CTO T9 and plan gate 2.10 (image source of truth for an adopting ADR); the squid issue per wg-when-an-audit-identifies-pre-existing |
+
+### Split Assessment
+
+- Subsystems touched: 4 — `.github/workflows`, `scripts`, `apps/web-platform` (infra sidecar, test), `knowledge-base` (records, ADR, C4, memo)
+- Planned files: 13 | Estimated changed lines: ~750
+- Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
+- Recommendation: single PR — the four roots are one deliverable (A-5 needs mirror mechanism and records together; the knowledge-base files are records of the same decision, not separate code), and splitting would land a pin with no record or a record with no pin.
+
+Out of scope (PR-3): production config pulling zot@D, cosign signing, restore inclusion, upstream drift and GHSA poll, image-cve-scan entry, egressInjector C4 element, relaxing Guard 3, B-2 re-measure, session CA, router, mTLS, NO_PROXY, SandboxNetworkAccess (the single list lives in the review file).
 
 ## Domain Review
 
@@ -237,6 +275,33 @@ in_transit:
     disclosed_as: not disclosed
 ```
 
+## Task Design
+
+```yaml
+tasks:
+  - task: iron-proxy-image-mirror (rehearse job)
+    trigger: pull_request touching the workflow, scripts/iron-proxy-image-mirror.sh or the provenance sidecar
+    services: reads docker.io/ironsh/iron-proxy@D and the zot provenance pin; writes only a throwaway zot inside the runner; reads GHCR package metadata (visibility self-test)
+    next: nothing
+    human_reentry: re-run or cancel the PR check; fix the PR
+    dedupe: content-addressed copy by digest D into a fresh per-run registry; nothing persists between runs
+    source_dedupe: not a ticket source
+  - task: iron-proxy-image-mirror (mirror job)
+    trigger: workflow_dispatch mode=mirror on main, operator-authorized ACTION only
+    services: reads docker.io@D; writes ghcr.io/jikig-ai/iron-proxy:v0.56.0 and zot jikig-ai/iron-proxy:v0.56.0 via the bridge
+    next: nothing automatic; the operator-authorized verify dispatch >= 3 h later
+    human_reentry: the dispatcher's armed watch reports the run; cancel the run in Actions; re-dispatch after a fix
+    dedupe: crane copy by digest is idempotent per target (same digest = no new blobs); the engine reads crane digest at each target and the run is a no-op re-tag when D is already present
+    source_dedupe: not a ticket source
+  - task: iron-proxy-image-mirror (verify job)
+    trigger: workflow_dispatch mode=verify on main, operator-authorized ACTION only
+    services: reads GHCR and zot (ZOT_PULL_* read credential, no push login) and GHCR package visibility
+    next: nothing; results posted on #11637 by the agent
+    human_reentry: re-dispatch verify at any time; it writes nothing
+    dedupe: read-only; repeated runs measure the same state
+    source_dedupe: not a ticket source
+```
+
 ## Architecture Decision (ADR/C4)
 
 ### ADR
@@ -286,7 +351,7 @@ Mapping to T6: Guard 1 = T6(a)+(b); Guard 2 = T6(c)+(d); Guard 3 = T6(e)+(g); Gu
 | verify job granted `packages: write` | RED |
 | harness: workflow file renamed | RED (existence check) |
 | must-PASS: the bridge's caller-side teardown step with its `|| true` | PASS |
-| must-PASS: `registry:2@sha256:` service pin and the crane SHA-256 pin | PASS |
+| must-PASS: the crane SHA-256 pin and a zot image ref read from `zot-image.provenance.md` | PASS |
 
 ### Guard 3 — A-5 scope guard
 
@@ -346,6 +411,14 @@ Checked open `code-review` issues for the planned paths (`.github/workflows/iron
 2. ACTION: at least 3 hours later, run the same workflow on main in verify mode.
 
 A-5's mirror limb is met only on a green verify run whose summary shows D at GHCR and zot with the package private. The agent posts both run ids, the observed digests and the visibility on #11637; PR-3 writes them into the sidecar.
+
+## Test Scenarios
+
+- (unit) Given the sidecar with D, upstream repo and `v0.56.0`, when the pin test runs, then Guards 1-4 pass and the engine's `--mode print-pin` output equals the test's parse.
+- (unit) Given each mutation-matrix row applied alone, when the pin test runs, then it goes RED; given each must-PASS row, it stays green.
+- (integration) Given a PR touching the workflow, when the rehearse job runs, then both hops land D in the throwaway zot, every child prints `children=ok`, the visibility self-test reads `private`, and the log ends `IRON_PROXY_MIRROR_DONE mode=rehearse targets=2`.
+- (integration) Given the engine called with any argument other than `--mode mirror|verify|rehearse|print-pin`, then it exits non-zero before any network call.
+- (integration) Given a target missing one attestation blob (simulated by deleting it from the throwaway zot), when the engine verifies, then it exits non-zero naming the child.
 
 ## Acceptance Criteria
 

@@ -7,13 +7,14 @@ Plan: knowledge-base/project/plans/2026-12-01-feat-iron-proxy-image-mirror-diges
 - [ ] 0.2 Re-run collision pre-check (#11637) and technical-ruling gate.
 
 ## Phase 1 — guards first (RED)
-- [ ] 1.1 Write apps/web-platform/test/infra/iron-proxy-image-pin.test.ts (Guards 1-4) against the not-yet-existing sidecar/workflow; confirm RED.
+- [ ] 1.1 Write apps/web-platform/test/infra/iron-proxy-image-pin.test.ts (Guards 1-4, own JS parser, compares with engine --mode print-pin) against the not-yet-existing sidecar/workflow; confirm RED.
+- [ ] 1.2 Register the suite in apps/web-platform/test/repo-wide-suites.ts; repo-wide-containment.test.ts passes.
 
 ## Phase 2 — pin and engine
-- [ ] 2.1 Create apps/web-platform/infra/iron-proxy-image.provenance.md (pin, source tag + commit, licence at commit, retrieval date, empty Mirror runs table).
-- [ ] 2.2 Add pointer line to the spike sidecar (Pin row unchanged).
-- [ ] 2.3 Write scripts/iron-proxy-image-mirror.sh (mirror|verify|rehearse; PIN_RE; bounded retries; digest + validate; visibility in verify; IRON_PROXY_MIRROR_DONE).
-- [ ] 2.4 Write .github/workflows/iron-proxy-image-mirror.yml (pull_request rehearsal; dispatch main-only infra-privileged; crane pin; bridge; DONE-count step; summary).
+- [ ] 2.1 Create apps/web-platform/infra/iron-proxy-image.provenance.md (one Pin row: digest, upstream_repo, mirror_tag; source tag + commit; licence at commit; image.source label; retrieval date; no run ids).
+- [ ] 2.2 Add pointer line naming only the production sidecar path to the spike sidecar (no image ref; Pin row unchanged).
+- [ ] 2.3 Write scripts/iron-proxy-image-mirror.sh (exactly --mode mirror|verify|rehearse|print-pin; two hops; bounded retries; crane digest + per-child validate / attestation crane blob; assert_ghcr_private after the GHCR push and in verify, self-test in rehearse; per-target children=ok; IRON_PROXY_MIRROR_DONE targets=2).
+- [ ] 2.4 Write .github/workflows/iron-proxy-image-mirror.yml (jobs rehearse / mirror / verify; rehearse on a throwaway zot from zot-image.provenance.md; mirror and verify gated on event_name dispatch + main + mode, infra-privileged; verify skip-docker-login with ZOT_PULL_*; crane pinned curl+sha256sum+tar only, ubuntu-24.04 x64; bridge teardown copied verbatim; DONE-count step; summary).
 - [ ] 2.5 Guards GREEN; apply each mutation-matrix row once and record RED; must-PASS rows pass.
 - [ ] 2.6 actionlint, bash -n, shellcheck clean.
 
@@ -31,4 +32,4 @@ Plan: knowledge-base/project/plans/2026-12-01-feat-iron-proxy-image-mirror-diges
 
 ## Post-merge (operator ACTIONs)
 - [ ] A1 Run the iron-proxy image mirror workflow on main in mirror mode.
-- [ ] A2 At least 3 h later, run it in verify mode; then record both run ids in the sidecar (follow-up PR).
+- [ ] A2 At least 3 h later, run it in verify mode; post both run ids, digests and visibility on #11637 (PR-3 writes them into the sidecar).
