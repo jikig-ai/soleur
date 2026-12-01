@@ -30,7 +30,7 @@ header. Nothing would have caught it.
   #13153 itself, where its owner will read it.
 - Narrowed what the re-stamped date attests: the analysis was measured
   2026-09-29 against v1.45.1 and not re-measured; the binary is unchanged.
-- Named the cost: the 60-day offline backstop is quiet until 2027-01-30.
+- Named the cost: the 60-day offline backstop is quiet through 2027-01-30.
 - Sourced the 2026-12-11 lapse (the ruling, in the PR that adds the paragraph)
   and said no gate enforces it.
 
