@@ -70,7 +70,7 @@ and R22 (B4_TAIL over-fit) are relabelled, not deleted.
 | K1-K7, K9 | the closed key set: exploration top level, chart, query, variable, escalation_target, metadata, a line it cannot read (`?`), and K9 for the raw half alone |
 | K8 | must-PASS: a whole-line comment inside a block stays green |
 | K10 | an empty multi-line block joins the exploration (`block:zz` is a key of its own) |
-| N27, N28 | the incident text starts at its opening quote: an expression in front of it, for each of the two greps |
+| N27, N28 | the incident text is one string from its opening quote, for each of the two greps: an expression that starts with a string literal (`"a" == "a" ? "" : "..."`) stands in front of it |
 
 Each of the 58 presence rows has at least one mutation row that expects that row's own `[FAIL]` text. A row with several
 conjuncts is not mutated once per conjunct. The `-target` and wiring rows now are; the window, channel and pin rows have one

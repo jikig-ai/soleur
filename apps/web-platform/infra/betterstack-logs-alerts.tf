@@ -2144,11 +2144,11 @@ resource "logtail_exploration_alert" "web_nic_guard_unpinned_url" {
 # 2026-11-19T00:17:34Z; incident 1054716397 `started_at` 2026-11-19T00:14:59Z precedes it (cause unmeasured, consistent
 # with window back-dating). The incident was still open, `resolved_at` null, at the one read on 2026-11-30. INFERENCE:
 # the evaluator delivered a non-zero value for THIS predicate shape (the tag IN, the host pin and JSONType). The
-# discriminating control: the production alert was inverted in the same apply and opened no incident. It shows the
-# canary fired once and does not show continued evaluation. PR 13218 removed the pair from the config. Until the cleanup
-# PR, its two bare `-target=` lines stay in apply-web-platform-infra.yml and both addresses stay in the census
-# INTENDED_DESTROYS: a bare target on an address with no configuration is what plans the delete. Never remove the lines
-# or the entries before the destroy is proven.
+# discriminating control: the production alert was inverted in the same apply and had opened no incident at the one read
+# on 2026-11-30. It shows the canary fired once and does not show continued evaluation. PR 13218 removed the pair from the
+# config. Until the cleanup PR, its two bare `-target=` lines stay in apply-web-platform-infra.yml and both addresses
+# stay in the census INTENDED_DESTROYS: a bare target on an address with no configuration is what plans the delete.
+# Never remove the lines or the entries before the destroy is proven.
 #
 # FALSE-SILENCE RESIDUAL (accepted, CTO R2/R7). Under treat_as_zero an evaluator error or timeout also reads 0, which
 # this shape reads as healthy. There is no live positive control (the canary above fired once and is out of the config).

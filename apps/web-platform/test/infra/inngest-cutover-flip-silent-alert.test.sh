@@ -445,15 +445,17 @@ line_in "$ALERT" 'policy_id[[:space:]]*=[[:space:]]*var\.betterstack_paid_tier \
   && line_in "$ALERT" 'team_name[[:space:]]*=[[:space:]]*var\.betterstack_paid_tier \? null : "Your team"' \
   && ok "the escalation target is the free/paid ternary every sibling uses (ADR-218)" \
   || no "the escalation_target drifted from the sibling ternary"
-# No suppression exists, so the alert MUST tell the reader it is expected during a replace.
-grep -qE '^  incident_cause[[:space:]]*=[[:space:]]*".*EXPECTED during an owner-authorized inngest-host-replace' <<< "$ALERT" \
+# No suppression exists, so the alert MUST tell the reader it is expected during a replace. Both incident_cause greps walk
+# ONE string from its opening quote (an escaped quote stays inside it), so text that sits in a later string literal of an
+# expression does not count.
+grep -qE '^  incident_cause[[:space:]]*=[[:space:]]*"([^"\\]|\\.)*EXPECTED during an owner-authorized inngest-host-replace' <<< "$ALERT" \
   && ok "the incident text says the alert is EXPECTED during an owner-authorized inngest-host-replace" \
   || no "the incident text no longer says the alert fires during an owner-authorized replace (no suppression is built)"
 
 # The whole value, the section's exact anchor, then the end of the line: another anchor under the same prefix or a
 # ternary suffix reds.
 RB_URL_RE='^[[:space:]]*inngest_cutover_flip_silent_runbook_url[[:space:]]*=[[:space:]]*"https://github\.com/jikig-ai/soleur/blob/main/knowledge-base/engineering/operations/runbooks/inngest-server\.md#flip-token-split-adr-282-addendum-2026-10-30-9927-item-4"'"${B4_TAIL}"
-grep -qE '^  incident_cause[[:space:]]*=[[:space:]]*".*[Rr]unbook: \$\{local\.inngest_cutover_flip_silent_runbook_url\}"[[:space:]]*$' <<< "$ALERT" \
+grep -qE '^  incident_cause[[:space:]]*=[[:space:]]*"([^"\\]|\\.)*[Rr]unbook: \$\{local\.inngest_cutover_flip_silent_runbook_url\}"[[:space:]]*$' <<< "$ALERT" \
   && blk_in "$ALERT" 'runbook[[:space:]]*=[[:space:]]*local\.inngest_cutover_flip_silent_runbook_url' \
   && grep -qE "$RB_URL_RE" <<< "$TF_CODE" \
   && ok "incident_cause and metadata.runbook carry the alert's runbook URL (the email is what a reader acts on)" \
@@ -1398,13 +1400,14 @@ s = s.replace(old, "#flip-token-split-nope\"")'
     'old = "#flip-token-split-adr-282-addendum-2026-10-30-9927-item-4\"\n"
 assert s.count(old) == 1
 s = s.replace(old, old[:-1] + " == \"\" ? \"x\" : \"y\"\n")'
-  # The two incident_cause greps start at the string's opening quote: an expression in front of it decides what is sent.
-  mutate RED "N27 a ternary puts an empty string in front of the incident text (the EXPECTED-during-a-replace half)" TF \
+  # The two incident_cause greps stay inside one string: an expression in front of it decides what is sent. The expression
+  # starts with a string literal on purpose: a grep that only anchors the first quote (`".*`) reads past it and stays green.
+  mutate RED "N27 a string-led ternary puts an empty string in front of the incident text (the EXPECTED-during-a-replace half)" TF \
     "the incident text no longer says the alert fires during an owner-authorized replace" \
-    's = blk_sub(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", "  incident_cause = \"", "  incident_cause = true ? \"\" : \"")'
-  mutate RED "N28 a ternary puts an empty string in front of the incident text (the runbook-URL half)" TF \
+    's = blk_sub(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", "  incident_cause = \"", "  incident_cause = \"a\" == \"a\" ? \"\" : \"")'
+  mutate RED "N28 a string-led ternary puts an empty string in front of the incident text (the runbook-URL half)" TF \
     "the incident has no clickable inngest-server.md Flip-token split runbook URL" \
-    's = blk_sub(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", "  incident_cause = \"", "  incident_cause = true ? \"\" : \"")'
+    's = blk_sub(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", "  incident_cause = \"", "  incident_cause = \"a\" == \"a\" ? \"\" : \"")'
 fi
 
 if [ -z "${MUT_SKIP:-}" ] && [ "${MUT_ROWS_RUN:-0}" -ne "$MUT_ROWS_EXPECTED" ]; then
