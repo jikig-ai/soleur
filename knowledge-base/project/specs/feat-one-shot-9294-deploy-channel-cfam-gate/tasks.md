@@ -5,9 +5,9 @@ Plan: `knowledge-base/project/plans/2026-12-01-fix-deploy-channel-loader-migrati
 ## 1. RED
 
 - [ ] 1.1 Condition rows in `apps/web-platform/infra/cf-account-migration-complete.test.sh` (sections B and C)
-- [ ] 1.2 A2 counts broad loads only (`tests/scripts/test-cf-account-migration-scope.sh`)
-- [ ] 1.3 A9: narrow jobs, closed secret list, from parsed YAML
-- [ ] 1.4 Check (11): drive every loader call's real inputs through the load step and the gate step
+- [ ] 1.2 One classifier (broad, narrow, unclassified is RED); A2 counts broad loads only (`tests/scripts/test-cf-account-migration-scope.sh`)
+- [ ] 1.3 A9: closed secret list, checkout-only before the call, no `workflow_call`, set equality and floors
+- [ ] 1.4 Check (11): 11 narrow calls through the load and gate steps with their real inputs and env; the other 50 with the source forced; synthetic broad-only and legacy-only calls
 - [ ] 1.5 Record the failures on the unfixed tree (exactly 10 narrow calls)
 
 ## 2. GREEN

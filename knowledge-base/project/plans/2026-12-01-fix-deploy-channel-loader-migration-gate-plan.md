@@ -15,6 +15,17 @@ brand_survival_threshold: aggregate pattern
 
 Ref #9294 (never Closes). Draft PR #13239. Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-01, two reviewers (security-sentinel, code-simplicity-reviewer) and the CTO rulings; scoped to an
+incident fix. The security seat found no current load that can plan or write the root and get the skip (no P1), and no
+narrow job with one of the seven names in its environment.
+
+1. Guard 1 row 3 was false: the legacy token masks the broad flag. Broad-only and legacy-only calls are now separate.
+2. The loader census could be evaded by input-name case or by an uncanonical `uses:`. Both are now RED.
+3. The drive now carries each job's real `env:`, and the other 50 calls run with the source forced to the narrow value.
+4. Duplicate mutation rows were cut, and rows the existing helpers cannot express were re-homed.
+
 ## Overview
 
 Every production deploy from main has failed since #13006 merged (2026-11-30T23:06Z). The migrated jobs load the narrow
@@ -68,7 +79,7 @@ load-level skip, a narrow load would satisfy A2 while the gate skipped. A2 must 
 handled by ruling 6.
 
 **Suites that pin these files.** `cf-account-migration-complete.test.sh` (119 rows, floor 118),
-`test-cf-account-migration-scope.sh` (110 rows, floor 110, about 60 s), `infra-credentials.test.sh`,
+`test-cf-account-migration-scope.sh` (110 rows, floor 110, 60 s here and 103 s in a reviewer's run), `infra-credentials.test.sh`,
 `cf-account-migrate-job.test.sh` (sources the exempt list), `test-cf-account-migrate-gate.sh`,
 `test-infra-privileged-tier-census.sh` and `test-trio-baseline-census.sh` (the new test must not name a trio member),
 `.claude/hooks/grep-q-pipe-guard.test.sh` (`PJ_TRIPLES`: a suite that starts stubbing `doppler` may owe one row),
@@ -125,41 +136,49 @@ None (queried 2026-12-01 against the action, the script, both suites and ADR-329
 
 1. `cf-account-migration-complete.test.sh`, section B, through `scope_of` extended to pass extra `VAR=VAL` pairs:
    narrow + `false` + clean env is `exempt-load deploy-channel`; each of these stays `gated full`: source `tier_b`,
-   source `legacy`, source unset, source with a suffix; broad flag `true`, unset, empty, `False`; legacy token set; each
-   of the six env names set (one row each); unparseable ref; nested ref. An exempt workflow with narrow stays
-   `exempt-workflow`; `web_host_replace` web-2 with narrow stays `gated web2-replace`. Section C: end to end, rc 0, no
-   aws or doppler call, and narrow plus both broad tokens is rc 2.
-2. Scope suite, A2: a loader call counts only when `doppler-project` is absent, empty or the literal
-   `soleur-infra-privileged`; a value containing `${{` is RED wherever it appears. The existing unconditional and
-   declared-input checks apply to the first broad load.
-3. Scope suite, A9 (parsed YAML of every workflow, both `.yml` and `.yaml`, not the text-filtered `docs`; the `uses:`
-   value is matched after parsing, so a quoted spelling counts). A narrow job is any job with a call whose `with` has
-   `doppler-project` other than the broad literal, or has `doppler-token-deploy-channel`. For each narrow job outside the
-   exempt workflows: the narrow call's `with` is exactly
-   `{doppler-project: soleur-deploy-channel, doppler-token-deploy-channel: ${{ secrets.DOPPLER_TOKEN_DEPLOY_CHANNEL }}}`;
-   the job has no Terraform or broker hit; every `secrets` token inside a `${{ }}` of the job or the workflow `env`
-   (case-insensitive, not part of a hyphenated name such as `verify-doppler-secrets`) is `secrets.<NAME>` with NAME in
-   the closed list: `DOPPLER_TOKEN_DEPLOY_CHANNEL`, `GITHUB_TOKEN`, `RESEND_API_KEY`, `SUPABASE_ACCESS_TOKEN`,
-   `BETTERSTACK_QUERY_HOST`, `BETTERSTACK_QUERY_USERNAME`, `BETTERSTACK_QUERY_PASSWORD`, `SENTRY_INGEST_DOMAIN`,
-   `SENTRY_PROJECT_ID`, `SENTRY_PUBLIC_KEY`. Floor: 10 jobs. Measured today: all 10 comply.
-4. Scope suite, check (11), the caller drive. A Python helper lists every loader call (workflow, job, step index, parsed
-   `with`). Each `with` value `${{ secrets.X }}` becomes a distinct synthetic string; `${{ vars.X }}` becomes empty; any
-   other expression is listed and treated as non-empty (the gated direction). The helper then renders action.yml's own
-   `env:` maps for the load step and for the last step. It knows exactly these forms: `inputs.<n>` (with the declared
-   default), `inputs.<n> != ''`, `github.workflow_ref`, `github.job`, `github.event_name`,
-   `github.event.inputs.web_host_key`, `steps.load.outputs.source`. An unknown form is a FATAL, never an empty string.
-   - Narrow calls: run the extracted `id: load` body under `env -i` with a stub `doppler` that checks the token and the
-     exact argv and refuses anything else (exit 64), one synthetic key in the payload. Read the source from the written
-     `GITHUB_OUTPUT`, and parse the written `GITHUB_ENV` into the next step's environment. Then run the last step's real
-     `run:` text with `GITHUB_ACTION_PATH` set, under a stub `aws` that records and fails. Require rc 0, no aws call, and
-     `scope=exempt-load` (or `scope=exempt-workflow` for `cutover-inngest`).
-   - Every other call: the `cfam_scope` decision with source `tier_b`, and again with `legacy`, equals the decision with
-     the two new variables unset, and is never `exempt-load`.
-   - Set equality: the narrow list equals the literal 11 pairs. Total calls at least 61.
-   - A synthetic call: the narrow project plus both broad tokens. The load body runs the narrow arm and ignores them; the
-     gate must be rc 2.
-5. Run both suites and record the failures. The caller drive must fail on the unfixed tree for exactly the 10 non-exempt
-   narrow calls.
+   source `legacy`, source unset, source with a suffix; broad flag `true` with the legacy token empty, unset, `False`;
+   legacy token set with the flag `false`; each of the six env names set (one row each); unparseable ref. An exempt
+   workflow with a narrow load stays `exempt-workflow`; `web_host_replace` web-2 stays `gated web2-replace`. Section C,
+   end to end: narrow is rc 0 with no aws or doppler call; narrow plus the broad token, and narrow plus the legacy token,
+   each rc 2 with `scope=gated`.
+2. Scope suite, one shared classifier over parsed `with`: **broad** (`doppler-project` absent, empty or the literal
+   `soleur-infra-privileged`, and no `doppler-token-deploy-channel`), **narrow** (exactly the two reviewed literal
+   pairs), else **unclassified**. A `with` key that is not a declared input, compared case-sensitively, is unclassified
+   (Actions input names are case-insensitive, so `Doppler-Project` would run the narrow arm and look broad). A `uses:`
+   that contains `actions/infra-credentials` but is not the canonical `./.github/actions/infra-credentials`, in a workflow
+   or in any `.github/actions/*/action.yml`, is unclassified too. Unclassified is RED in every non-exempt workflow.
+   A2 then requires the first **broad** load before the first Terraform command, unconditional as today.
+3. Scope suite, A9. Admit a file to `docs` when its text contains `terraform` **or** `infra-credentials`, so A9 reuses
+   the parse, the cache and the parse-RED line (`.yml` and `.yaml`). For each narrow job outside the exempt workflows:
+   no `TF_INVOKE` match and no broker hit in the job (`TF_INVOKE` also sees `destroy`, `taint` and `refresh`); only
+   checkout steps come before the narrow call; the workflow has no `workflow_call` trigger (it could remap an allowed
+   secret name); every `secrets` token inside a `${{ }}` of the job or the workflow `env` (case-insensitive, not part of a
+   hyphenated name such as `verify-doppler-secrets`) is `secrets.<NAME>` with NAME in the closed list:
+   `DOPPLER_TOKEN_DEPLOY_CHANNEL`, `GITHUB_TOKEN`, `RESEND_API_KEY`, `SUPABASE_ACCESS_TOKEN`, `BETTERSTACK_QUERY_HOST`,
+   `BETTERSTACK_QUERY_USERNAME`, `BETTERSTACK_QUERY_PASSWORD`, `SENTRY_INGEST_DOMAIN`, `SENTRY_PROJECT_ID`,
+   `SENTRY_PUBLIC_KEY`. All 10 jobs comply today. The analyzer also emits, as their own ids in the "never ran" list: the
+   narrow calls as (workflow, job, step index) equal to the 11 literal rows, narrow floor 11, A9 floor 10, total calls at
+   least 61.
+4. Scope suite, check (11), the caller drive: its own helper beside `run_analyzer`, with the same CRASH rule. The helper
+   lists every loader call with its parsed `with` and its rendered workflow, job and step `env:` (step wins).
+   `${{ secrets.DOPPLER_TOKEN_DEPLOY_CHANNEL }}` becomes one fixed literal that the stub checks independently;
+   other secrets become distinct synthetic strings; `${{ vars.X }}` becomes empty; any other expression in `with` is
+   non-empty (the gated direction). It renders action.yml's own `env:` maps for the load step and the last step over
+   exactly these forms: `inputs.<n>` (declared default), `inputs.<n> != ''`, `github.workflow_ref`, `github.job`,
+   `github.event_name`, `github.event.inputs.web_host_key`, `steps.load.outputs.source`. An unknown form is FATAL.
+   - Each of the 11 narrow calls: run the extracted `id: load` body under `env -i` plus that env, with a stub `doppler`
+     that requires the exact argv and token and refuses anything else (exit 64). The source is read from the written
+     `GITHUB_OUTPUT`; the written `GITHUB_ENV` is parsed into the next step, and the synthetic payload key must arrive.
+     Then run the last step's real `run:` text from a tree where `GITHUB_ACTION_PATH` resolves to the script, under a
+     stub `aws` that records and fails. Require rc 0, no aws call, and `scope=exempt-load` (`scope=exempt-workflow` for
+     `cutover-inngest`).
+   - Each of the other 50 calls: its rendered tokens with the source **forced** to `tier_b_deploy_channel`. The
+     `cfam_scope` decision is never `exempt-load`, and equals the decision with the two new variables unset.
+   - Synthetic calls through the load body and the gate, each rc 2 and `scope=gated`: narrow plus the broad token; narrow
+     plus the legacy token. A payload that contains `TF_STATE_AWS_ACCESS_KEY_ID` must also be gated (rc 2).
+   - A wrong deploy-channel token makes the load body exit non-zero (the stub authenticates).
+5. Run both suites and record the failures. On the unfixed tree the drive must fail for exactly the 10 non-exempt narrow
+   calls.
 
 ### Phase 2 — GREEN
 
@@ -224,24 +243,21 @@ accepted by the CTO: a credential bound only on a later step (A9 covers direct s
 artifact or job output, `BASH_ENV` planted in Doppler, and a workflow that never calls the loader. Not verified here:
 that a composite step's `env:` beats job env (the existing `CFAM_*` bindings already rely on it).
 
-**Anchor.** The narrow caller list is a literal in the suite compared with parsed YAML; the source value is produced by
-the real load body, not typed in the test.
+**Anchor.** The 11 narrow calls are literal rows compared with parsed YAML. For narrow calls the source value is produced
+by the real load body. For the other 50 it is forced to the worst case, not typed as benign.
 
-**Mutation matrix:**
+**Mutation matrix** (rows 1–7 in `cf-account-migration-complete.test.sh` through its `mut_row`; 8 in the scope suite):
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | Drop the source comparison | RED (a `tier_b` load skips) |
+| 1 | Drop the source comparison | RED (a `tier_b` load with a clean env skips) |
 | 2 | Relax `== false` to `!= true` (unset passes) | RED |
-| 3 | Drop the broad-flag line | RED (narrow plus both tokens skips) |
-| 4 | Remove each of the seven names from the loop, one row per name | RED, seven rows |
-| 5 | Stop the loop at the first name (`return 0` after one pass) | RED |
-| 6 | Move the branch above the unparseable-ref return | RED |
-| 7 | Move the branch above the exempt-workflow loop, or above the web-2 branch | RED (decision strings change) |
-| 8 | `cfam_narrow_load` always returns 0 | RED (its own dispatch) |
-| 9 | `cfam_narrow_load` always returns 1 | RED (the caller drive: 10 calls fail) |
-| 10 | action.yml binds the source to `inputs.doppler-project` | RED (A2-action-step) |
-| 11 | action.yml drops either new binding | RED |
+| 3 | Drop the broad-flag line | RED (flag `true`, legacy empty, skips) |
+| 4 | Remove each of the seven names from the loop, one row per name, with the sed anchored on the loop's lines and word boundaries (`\bNAME\b`; the names are substrings of each other); one row function over a loop global | RED, seven rows |
+| 5 | Move the branch above the unparseable-ref return | RED |
+| 6 | Move the branch above the exempt-workflow loop, or above the web-2 branch | RED (decision strings change) |
+| 7 | `cfam_narrow_load` always returns 1 (its own dispatch) | RED (the narrow row) |
+| 8 | action.yml binds the source to `inputs.doppler-project`, or drops a binding | RED (A2-action-step) |
 
 Must-PASS that is not the canonical: the narrow case with `CFAM_WEB_HOST_KEY` set and an unrelated env name set.
 
@@ -250,27 +266,26 @@ Must-PASS that is not the canonical: the narrow case with `CFAM_WEB_HOST_KEY` se
 **Property.** A root-planning job of a gated workflow makes a broad load before its first Terraform command, and a narrow
 job holds no credential outside the closed list.
 
-**Assembly.** Every job of every workflow file with a loader call, from parsed YAML. Chokepoint: one function that
-classifies a `with` mapping as broad, narrow or unclassified; unclassified is RED. A9 reads every `${{ }}` in the job and
-the workflow `env`. A2 sees inline Terraform only (existing residual); A9's credential list covers script-borne reach.
+**Assembly.** Every job of every workflow file with a loader call, plus every local composite, from parsed YAML.
+Chokepoint: the one classifier over a step's `uses` and `with`; unclassified is RED. A9 reads every `${{ }}` in the job
+and the workflow `env`. A2 sees inline Terraform only (existing residual); A9's credential list covers script-borne reach.
 
-**Mutation matrix:**
+**Mutation matrix** (all through the scope suite's `mut_row`; the suite takes 60 to 103 s, so rows are kept few):
 
 | # | Mutation | Expected |
 |---|---|---|
 | 1 | `apply` job of apply-web-platform-infra.yml: make its load narrow | RED A2 |
-| 2 | A broad load's `doppler-project` becomes `${{ inputs.p }}` | RED A2 |
+| 2 | A broad load's `doppler-project` becomes `${{ inputs.p }}`, and a second row with the key spelled `Doppler-Project` | RED (unclassified), two rows |
 | 3 | `canary-status` job env gains `secrets.DOPPLER_TOKEN` | RED A9 |
-| 4 | Same, in the workflow-level env, and as `toJSON(secrets)` and `secrets['DOPPLER_TOKEN']` | RED A9, three rows |
-| 5 | A narrow call gains `doppler-token-legacy` | RED A9 |
-| 6 | A narrow job gains a `terraform plan` step | RED A9 |
-| 7 | A second, non-compliant narrow job is added after a compliant one | RED A9 |
-| 8 | A 12th narrow caller is added | RED (set equality) |
-| 9 | The enumerator returns nothing | RED (floors 10, 11 and 61; a check that never ran is RED) |
-| 10 | A quoted `uses: "./.github/actions/infra-credentials"` narrow job with an extra secret | RED A9 |
+| 4 | Same in the workflow-level env, as `toJSON(secrets)`, and as `secrets['DOPPLER_TOKEN']` | RED A9, three rows |
+| 5 | A narrow call gains `doppler-token-legacy` | RED (unclassified) |
+| 6 | A narrow job gains a `terraform destroy` step | RED A9 |
+| 7 | A second narrow job is appended after a compliant one, with a quoted `uses:` and an extra secret | RED A9 and set equality |
+| 8 | A step that writes `GITHUB_ENV` is put before the narrow call | RED A9 |
+| 9 | The enumerator is given a tree with no loader call | RED floors (grep the existing `SCAN_OUT`) |
 
-**Harness rows.** Neutering the stub `doppler`'s token check, or rendering an unknown expression as empty, must turn a
-row red. Must-PASS: `needs.verify-doppler-secrets.result` in `web-platform-release/deploy` is not a secret reference.
+**Harness rows.** Rendering an unknown expression as empty must be FATAL, proven by one row with an extra action.yml
+binding. Must-PASS: `needs.verify-doppler-secrets.result` in `web-platform-release/deploy` is not a secret reference.
 
 If same-day landing is at risk, trim A9's mutation rows, never the check (CTO dissent note).
 
@@ -307,14 +322,14 @@ failure_modes:
     detection: "scope=gated mode=full plus reason=no-credentials-none in the step log; the caller drive fails in CI before merge"
     alert_route: "failed required check on the PR; failed deploy run on main"
   - mode: "a load that can plan the root skips the gate"
-    detection: "the step prints scope=exempt-load name=deploy-channel with the job name; A2, A9 and the condition rows fail in CI"
+    detection: "the step prints scope=exempt-load name=deploy-channel; A2, A9 and the condition rows fail in CI"
     alert_route: "failed required check on the PR"
 logs:
   where: "GitHub Actions run log of the calling job"
   retention: "90 days"
 discoverability_test:
-  command: bash -c "CFAM_WORKFLOW_REF=o/r/.github/workflows/x.yml@m CFAM_JOB=j CFAM_LOAD_SOURCE=tier_b_deploy_channel CFAM_BROAD_TOKEN_PASSED=false bash apps/web-platform/infra/scripts/cf-account-migration-complete.sh --from-r2"
-  expected_output: "scope=exempt-load name=deploy-channel"
+  command: bash -c "env -i PATH=/usr/bin:/bin CFAM_WORKFLOW_REF=o/r/.github/workflows/x.yml@m CFAM_JOB=j CFAM_LOAD_SOURCE=tier_b_deploy_channel CFAM_BROAD_TOKEN_PASSED=false bash apps/web-platform/infra/scripts/cf-account-migration-complete.sh --from-r2"
+  expected_output: "scope=exempt-load"
 ```
 
 ## User-Brand Impact
@@ -371,7 +386,7 @@ GDPR gate: skipped; no regulated-data surface and none of triggers (a)–(d).
 
 - Subsystems touched: 4 — `.github`, `apps/web-platform`, `tests`, `knowledge-base` (the conditional rows add
   `plugins/soleur` and `.claude`)
-- Planned files: 6 (8 with the conditional ones) | Estimated changed lines: 330
+- Planned files: 6 (8 with the conditional ones) | Estimated changed lines: 380
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR. The root count trips the threshold, but the test, the script and the one-line binding must
   land together or the required suite is red.
@@ -382,8 +397,9 @@ GDPR gate: skipped; no regulated-data surface and none of triggers (a)–(d).
 
 - [ ] On the unfixed tree the caller drive fails for exactly the 10 non-exempt narrow calls; on the fixed tree all 11 pass
   with no aws call.
-- [ ] For each of the other 50 calls, the decision is identical with and without the two new variables.
-- [ ] A narrow load with both broad tokens exits 2. A narrow load with any one of the seven names set exits non-zero.
+- [ ] For each of the other 50 calls, with the source forced to the narrow value, the decision is never `exempt-load` and
+  equals the decision with the two new variables unset.
+- [ ] A narrow load plus the broad token, and a narrow load plus the legacy token, each exit 2 with `scope=gated`. A narrow load with any one of the seven names set exits non-zero.
 - [ ] `bash tests/scripts/test-cf-account-migration-scope.sh` and
   `bash apps/web-platform/infra/cf-account-migration-complete.test.sh` report 0 failed, with raised floors.
 - [ ] Every mutation row above is RED, and each mutated copy is proven different from the original.
@@ -424,5 +440,6 @@ GDPR gate: skipped; no regulated-data surface and none of triggers (a)–(d).
 - Do not write a trio member's name (the webhook secret or the Access pair) in either suite: the trio census counts it.
 - `${{ inputs.x != '' }}` renders the strings `true` and `false`; the script accepts the literal `false` only.
 - `scope_of` uses `env -i`; pass the new names explicitly or every condition row is vacuous.
-- The analyzer caches per-file results by content hash; A9 must not read the text-filtered `docs`.
+- The real-tree loop reddens on an unknown line kind, and the analyzer reads six arguments: the drive is a separate helper.
+- The drive runs the gate by a path relative to `GITHUB_ACTION_PATH`; use a mirrored tree (links, no copies).
 - The branch is one commit behind `origin/main` (`ac626b2cde`); sync before the first push of code.
