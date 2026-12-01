@@ -164,7 +164,7 @@ Content anchors, not line numbers. Assertions first (red), then the mechanism (g
 
 ### Phase 1 — M2 (red first)
 
-1. A helper `eacces80 <log>` greps `archive\.ubuntu\.com:80 .*connect \(13: Permission denied\)`. `assert_M2` calls it before the fatal check:
+1. A helper `eacces80 <log>` greps `archive\.ubuntu\.com:80 .*connect \(13: Permission denied\)`. `assert_M2` calls it before the fatal check: *(Superseded in review: see Review amendments.)*
    `rk "apt's own error names the closed plain-http port (archive.ubuntu.com:80, EACCES)"`. One offline `chk` drives it: rc 0 on the measured line; rc 1 on the 404 line, on a
    `Could not connect ... connection timed out` line and on a `security.ubuntu.com`-only EACCES line. Narrow the fatal to `apt_update` and its label to match: `apt_path` is
    reachable only after tcp/80 answered. Review amendment (CTO, 2026-12-01): `apt_install` dropped, since under EACCES with the image's lists empty `apt-get update` exits 100
@@ -173,9 +173,9 @@ Content anchors, not line numbers. Assertions first (red), then the mechanism (g
 3. `boot_once`, directly after `X ip addr add 10.0.1.70/32 dev lo`: for `M2|B2` only, `X ip rule add pref 1 ipproto tcp dport 80 prohibit`,
    stderr to `$RD/f/$tag.rule.err`. A non-zero rc writes `tcp/80 not closed: ...` to `$RD/f/harness` and returns 1. It runs on every boot of the row (B2 starts twice).
    Comment: B2 boots the real template under the same rule and must end ready, so the mutation is what kills M2.
-4. `gather`'s fact list gains `fact rules 'ip rule show'`. B2's "status done" assertion also requires `dport 80 prohibit` in `f/rules.out` and its label names the closed port, with `$(rf rules.out)` in its detail, so a control whose rule was lost (never added, or flushed by networkd) is red. Measured: the rule is present at the end of both rows. It samples boot two; a failed add on either boot is HARNESS. No count changes.
+4. `gather`'s fact list gains `fact rules 'ip rule show'`. B2's "status done" assertion also requires `dport 80 prohibit` in `f/rules.out` and its label names the closed port, with `$(rf rules.out)` in its detail, so a control whose rule was lost (never added, or flushed by networkd) is red. Measured: the rule is present at the end of both rows. It samples boot two; a failed add on either boot is HARNESS. No count changes. *(Superseded in review: see Review amendments.)*
 5. `flush_row`: `[ "$ROW" = M2 ] && stg=designed` after the M1 line, with one comment line.
-6. After `reprobe()`: one offline `chk`. In a subshell, with both probes failing and a synthesized `apt_update` fatal, `flush_row` declines F1 (`1/0` skipped/failed) and fails M2 (`0/1`).
+6. After `reprobe()`: one offline `chk`. In a subshell, with both probes failing and a synthesized `apt_update` fatal, `flush_row` declines F1 (`1/0` skipped/failed) and fails M2 (`0/1`). *(Superseded in review: see Review amendments.)*
    `ev` writes the capture (`ev fresh_boot_not_ready_apt_update fatal`).
 
 ### Phase 2 — the fixture build
@@ -190,8 +190,8 @@ Content anchors, not line numbers. Assertions first (red), then the mechanism (g
 3. Both builds: `export DEBIAN_FRONTEND=noninteractive APT_CONFIG=/recipe/apt-https.conf` inside the `bash -c` (never `docker run -e`: `docker commit` keeps env, and apt only
    warns about a missing config file, so step 4 is the check). The cloud build gains `-v "$WORK/recipe:/recipe:ro"` after the state mount. The arm and lib-sourcing lines do not move.
 4. After the lib is sourced, both builds prove the config is in force, since apt only warns when it is missing:
-   a shared `recipe/https-check.sh` (CTO, 2026-12-01, amended): `apt-config shell S Dir::Etc::sourcelist P Dir::Etc::sourceparts` must match `*recipe/https.sources*P=?-?`, `ca.crt` must be non-empty and no `http:` may be in the recipe; otherwise `exit 94`. 94 is unused elsewhere and is a FAIL, never the rc 100 decline.
-5. The `IMG_MIN` hash `cat`s both new files too (`IMG_CLOUD` hashes `IMG_MIN`, so it follows).
+   a shared `recipe/https-check.sh` (CTO, 2026-12-01, amended): `apt-config shell S Dir::Etc::sourcelist P Dir::Etc::sourceparts` must match `*recipe/https.sources*P=?-?`, `ca.crt` must be non-empty and no `http:` may be in the recipe; otherwise `exit 94`. 94 is unused elsewhere and is a FAIL, never the rc 100 decline. *(Superseded in review: see Review amendments.)*
+5. The `IMG_MIN` hash `cat`s both new files too (`IMG_CLOUD` hashes `IMG_MIN`, so it follows). *(Superseded in review: see Review amendments.)*
 6. `APT_BUDGET_S=270` (three 90 s attempts), `BUILD_CAP_S=300`. The attempt cap and `timeout-minutes: 18` do not change. The deadline line reads 900 s.
 
 ### Phase 3 — counts and text
@@ -200,7 +200,7 @@ Content anchors, not line numbers. Assertions first (red), then the mechanism (g
 2. Header: the M2 entry under ROWS; one divergence-table row: "tcp/80 closed in the netns of M2 and B2" leaves untested "the real host, where :80 answers until
    egress_load, so the same mutation would die at `apt_path`". Word it as independent of the archive's answer, not as hermetic:
    host DNS at script start and the image build still need the network.
-3. `infra-validation.yml` comment: build cap 300 s, sum 900 s = 15 min, and the closing arithmetic, which the new sum falsifies (13 + 3 + 2 becomes 900 + 64 + 45 = 1009 s of 1080 s).
+3. `infra-validation.yml` comment: build cap 300 s, sum 900 s = 15 min, and the closing arithmetic, which the new sum falsifies (13 + 3 + 2 becomes 900 + 64 + 45 = 1009 s of 1080 s). *(Superseded in review: see Review amendments.)*
 
 ### Phase 4 — verification
 
@@ -232,7 +232,7 @@ Content anchors, not line numbers. Assertions first (red), then the mechanism (g
 | 9 | `eacces80` weakened to match anything | Its offline row FAIL |
 | 10 | Second member: `F1` also set to `designed` | Decline self-test FAIL (its F1 half) |
 
-**Harness rows.** `_dec` returning a constant is red (its two halves want different values). Must-PASS inputs that are not the canonical: M2 with `BRH_ARCHIVE_PIN=192.0.2.1`; B2 under the rule.
+**Harness rows.** `_dec` returning a constant is red (its two halves want different values). Must-PASS inputs that are not the canonical: M2 with `BRH_ARCHIVE_PIN=192.0.2.1`; B2 under the rule. *(Superseded in review: see Review amendments.)*
 
 **Anchor.** The template line itself: `mutate` requires exactly one occurrence of `A_M2_FROM`, else `BRH_ANCHOR_MISS`. The counts (`ROW_CASES`, `MIN_CASES`) are consistency checks only.
 
@@ -242,7 +242,7 @@ Content anchors, not line numbers. Assertions first (red), then the mechanism (g
 
 **Assembly.** The two `docker run` builds in `build_images`; both must source the lib and then pass the same line before `gd_apt_install_bounded`.
 
-**Mutation matrix.** Bust the tag first (`WEEK` or `docker image rm`): the tag does not hash the inline script, so a cached image reports green.
+**Mutation matrix.** The tag hashes `build_images` (both inline scripts), the recipe and the check, so editing any of them rebuilds. Bust the tag (`WEEK` or `docker image rm`) only to re-run a mutation of a file outside the hash, such as `lib/apt-bounded.sh` before review added it.
 
 | # | Mutation | Must go red |
 | --- | --- | --- |
@@ -253,7 +253,7 @@ Content anchors, not line numbers. Assertions first (red), then the mechanism (g
 | 5 | `sourceparts "-"` line dropped | Build FAIL, rc 94 |
 | 6 | One URI in `https.sources` set to `http://` | Build FAIL, rc 94 |
 | 7 | The `export APT_CONFIG` dropped from the cloud build | Build FAIL, rc 94 |
-| 8-15 | Review: sources missing or empty, CaInfo dropped, Verify-Peer false, AllowInsecureRepositories true, `Trusted: yes`, a `mirror://` or `ftp://` URI, `/etc/apt/-` present | The check refuses each, measured in the fixture image |
+| 8-21 | Review: `APT_CONFIG` unset, sources missing, sources empty, CA empty, CaInfo dropped, sourceparts dropped, Verify-Peer false, AllowInsecureRepositories true, `Trusted: yes`, an `http://`, `mirror://` or `ftp://` URI, sourcelist elsewhere, `/etc/apt/-` present (14) | The check refuses each with a named reason, measured in the fixture image |
 
 ## Observability
 
@@ -331,7 +331,7 @@ claim a rate. The rate is read later from this merge, per ADR-327's re-read, as 
 
 Pre-merge:
 
-- [x] AC1 Full local run ends `PASS (140 assertions, 0 failed)` from a cold build, with the deadline line at 900 s.
+- [x] AC1 Full local run ends `PASS (143 assertions, 0 failed)` from a cold build, with the deadline line at 900 s.
 - [x] AC2 `BRH_ARCHIVE_PIN=192.0.2.1 BRH_ROWS=M2` with images cached: M2's five assertions pass.
 - [ ] AC3 The PR's `bastion-boot-rehearsal` job is PASS in CI (not SKIP), with no skipped row.
 - [x] AC4 Every boot-free and boot matrix row of the Guard Contract is run on a scratch copy and is red for its stated reason.
@@ -367,3 +367,12 @@ probe failing and a capped row; `https-check.sh` checks exact values and names e
 function; a certificate failure is never an archive decline; M2's render is pinned to the two deleted lines; a failed rule add removes its
 container. CTO rulings (decision-challenges row 9): fatal `apt_update` only, a declined B2 stays accepted, the job-timeout assertion, one
 sources stanza. The recovery runbook names M2 and build rc 94 as faults the archive cannot cause.
+
+Fix round (security, pattern, test design): `https-check.sh` reads sourcelist, sourceparts and the Allow keys through apt's own
+parsers and refuses any Verify or per-host https key, and an offline image row drives it over 22 broken recipes; the build decline
+is gated on the archive half of the probe only (the build reads no other host) and never on a TLS fault of the harness
+(`build_tls_fault`, with its own offline row); the decline self-test gains a both-probes-healthy case; `eacces80` gains a
+multi-segment near miss; the `deleted` predicate gains its own failing inputs; M2 also refuses a `Get:`/`Hit:` http line; the job
+budget reads every `timeout-minutes` in the job's block; the tag hashes `lib/apt-bounded.sh`; `BRH_ARCHIVE_PIN` must be IPv4.
+Counts: `STATIC_CASES` 87, `MIN_CASES` 143. AC1 re-measured: `PASS (143 assertions, 0 failed)`.
+
