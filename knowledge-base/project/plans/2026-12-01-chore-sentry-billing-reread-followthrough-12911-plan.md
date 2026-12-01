@@ -12,6 +12,40 @@ brand_survival_threshold: none
 lane: cross-domain
 ---
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-01 (after plan review the same day)
+**Sections enhanced:** Verdict table, number handling, exit-5 messages, credential and transport,
+Technical Considerations, Observability, Phase 4, Test Scenarios
+**Agents used:** soleur:engineering:review:security-sentinel (with the verify-the-negative pass),
+soleur:engineering:review:test-design-reviewer (B, 7.6/10; pyramid PASS, unit),
+soleur:engineering:review:observability-coverage-reviewer; live checks run in-session (jq 1.8.2
+float printing, today's derived figure, the anchored ledger regex on `origin/main`, cited workflow
+and sweeper lines). Halt gates 4.6, 4.7, 4.8, 4.11 and 4.12 pass; 4.9, 4.10 and 4.13 do not trigger.
+
+### Key Improvements
+
+1. jq errors no longer reach the public comment: every jq call sends stderr to `/dev/null`, since
+   jq quotes the offending string in its error and the sweeper posts stderr; the canary check now
+   reads stdout and stderr.
+2. V3 is tighter: any curl rc != 0 fails even when `-w` printed `200` (rc 63, size cap), and the
+   body must be exactly one JSON object (`{}{}` fails); `LC_ALL=C` pins the regexes and the date
+   compare.
+3. The suite asserts cause lines on exit-3 rows (3 is the default, so an exit code alone proves
+   nothing), uses a strict-argv curl fake, and adds T29-T36.
+4. Observability cites layer 6 per mode and lists the Guard 3, timeout, xtrace and silent
+   un-enrollment modes; the two uncovered sweeper gaps point at #6470 and #8349; the discoverability
+   literal is `period_start=20`, printed only after a successful read.
+5. Local-run recipe hardened (`prd_terraform`, `env -u SHELLOPTS -u BASH_ENV bash --norc`, stdout
+   only) and Phase 4 gains an enrollment-liveness check for any session after 2026-12-17.
+
+### New Considerations Discovered
+
+- The sweeper merges probe stderr into the public comment (`scripts/sweep-followthroughs.sh:829`),
+  so "print only validated tokens" must cover stderr, not just stdout.
+- No sweeper heartbeat exists (#8349), so a sweeper that stops running is invisible to this probe
+  as to every other tracker.
+
 ## Overview
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
@@ -205,7 +239,7 @@ read is always CANNOT ESTABLISH, never NOT YET (T24).
 |---|---|---|---|
 | V1 | xtrace on while `SENTRY_ACTIONS_RO_TOKEN` is set | 78 | TRANSIENT |
 | V2 | token empty or not bearer-shaped (`_bearer_ok` fails) | 3 | CANNOT ESTABLISH, names the token |
-| V3 | curl fails (rc != 0, incl. timeout or size cap), HTTP != 200 (401/403 named as a token-scope problem), body not one JSON object, `billingPeriodStart` not `^[0-9]{4}-[0-9]{2}-[0-9]{2}$`, `.categories.uptime.usage` or `.categories.monitorSeats.usage` not a non-negative whole number, or either category's `reserved` not a non-negative whole number (D9: the derived figure must be computable) | 3 | CANNOT ESTABLISH |
+| V3 | curl fails (any rc != 0, incl. 28 timeout and 63 size cap, even when `-w` printed `200`), HTTP != 200 (401/403 named as a token-scope problem), body not exactly one JSON object (`jq -s 'length == 1 and (.[0] \| type) == "object"'`, so `{}{}` fails), `billingPeriodStart` not `^[0-9]{4}-[0-9]{2}-[0-9]{2}$`, `.categories.uptime.usage` or `.categories.monitorSeats.usage` not a non-negative whole number, or either category's `reserved` not a non-negative whole number (D9: the derived figure must be computable) | 3 | CANNOT ESTABLISH |
 | V4 | ledger read fails: `origin/main` unresolvable, path absent at that ref, the anchored `Sentry Team` row matches 0 or 2+ times, or the Amount cell is not `^[0-9]+\.[0-9]{2}$` | 3 | CANNOT ESTABLISH |
 | V5 | `billingPeriodStart` < `2026-12-16` (string compare of a validated date) | 2 | NOT YET |
 | V6 | qualifying period, `usage == 0` | 3 | CANNOT ESTABLISH: "the app uptime monitor is not billed: it may be missing, or the period has just rolled over; read the next sweep" |
@@ -217,7 +251,11 @@ read is always CANNOT ESTABLISH, never NOT YET (T24).
 **Number handling (jq prints `1.0` for a float literal, and bash arithmetic rejects it).** jq
 validates each count with `type == "number" and . >= 0 and . == floor`, then emits it as
 `floor | tostring`; bash re-checks every emitted count against `^[0-9]+$` before any arithmetic. So
-`reserved: 1.0` on the wire prints as `uptime_reserved=1`.
+`reserved: 1.0` on the wire prints as `uptime_reserved=1`. Every jq call sends its stderr to
+`/dev/null`: the sweeper merges probe stderr into the public comment, and jq quotes offending
+string values in its errors (`string ("<value>") cannot be parsed as a number`, measured by the
+security review). The prologue exports `LC_ALL=C` so the `[0-9]` regexes and the V5 string
+compare do not depend on a local run's locale.
 
 **Output order.** The verdict text first (V8's message block last within it), then, as the final
 line of every run, one summary line built only from validated tokens (dates that passed the date
@@ -229,7 +267,8 @@ SENTRY_UPTIME_BILLING period_start=<date|?> period_end=<date|?> renewal=<date|?>
 
 `period_end` and `renewal` go through the same date regex and print `?` when they fail; neither
 decides a verdict. The whole output stays under 3,500 bytes, so the sweeper's 4 KB comment tail
-always holds the first line and the summary line.
+always holds the first line and the summary line (the sweeper keeps `tail -c 4000` of the probe's
+combined stdout and stderr).
 
 `derived_amount` (rulings D7 and D9) is computed in integer cents:
 `2900 + max(cron_seats_usage - cron_seats_reserved, 0) * 78 + max(uptime_usage - uptime_reserved, 0) * 100`.
@@ -239,6 +278,10 @@ conditions, never looser; the literal is unchanged), and a missing or malformed 
 (exit 3), never a pass on the two brief conditions alone.
 
 ### The exit-5 messages (the exact ledger edit)
+
+Every `<placeholder>` below is filled only from a value that already passed its V3 or V4 check
+(`<current amount>` from the Amount regex, `<start>`/`<end>`/`<renewal>` from the date regex,
+counts from `^[0-9]+$`); a value that failed prints `?` or, for `<renewal>`, drops step 3.
 
 The two exit-5 cases open with different first lines, because the sweeper heading reads only
 "ACTION REQUIRED" for both and one says "write 50.06" while the other says "do not".
@@ -273,9 +316,12 @@ Then: the close figure in this probe must be restated (operator scope, row D7a o
 - URL pinned as a literal: `https://jikigai-eu.sentry.io/api/0/customers/jikigai-eu/` (the same
   destination pin as `sentry-alert-live-fidelity.sh`; no env-controlled host).
 - Local run (header comment, not code): `git fetch origin main`, then
-  `doppler run -p soleur -c prd -- bash -c 'SENTRY_ACTIONS_RO_TOKEN="$SENTRY_ISSUE_RO_TOKEN" scripts/followthroughs/sentry-uptime-billing-12911.sh'`.
+  `doppler run -p soleur -c prd_terraform -- env -u SHELLOPTS -u BASH_ENV bash --norc -c 'SENTRY_ACTIONS_RO_TOKEN="$SENTRY_ISSUE_RO_TOKEN" scripts/followthroughs/sentry-uptime-billing-12911.sh'`.
   The single quotes keep the value off argv; the child shell expands it into the probe's
-  environment. That token's scopes are a subset of the CI token's, so a local 200 is a lower bound.
+  environment; `env -u SHELLOPTS -u BASH_ENV` and `--norc` stop an exported xtrace from printing the
+  assignment before the probe's own refusal runs. `prd_terraform` is the config the token was
+  measured in. That token's scopes are a subset of the CI token's, so a local 200 is a lower bound.
+  Paste stdout only into the PR body.
 
 ### Ledger read
 
@@ -354,7 +400,7 @@ after the 2026-12-17 read; message A prescribes it then).
    `bash scripts/followthrough-exec-bit.test.sh`;
    `bash plugins/soleur/test/scripts-shard-totality.test.sh`; `shellcheck` on both files; then bump
    `BASELINE_DECLARED_PROBES` and run `bun test plugins/soleur/test/preflight-discoverability-test.test.ts`.
-3. One live read-only run of the probe with the local-run recipe above. Expected today: exit 2,
+3. One live read-only run of the probe with the local-run recipe above (stdout only). Expected today: exit 2,
    `period_start=2026-11-17`, `uptime_usage=5`, `uptime_reserved=1`, `ledger_amount=54.06`,
    `derived_amount=54.06`. Record the output in the PR body.
 
@@ -378,6 +424,10 @@ after the 2026-12-17 read; message A prescribes it then).
 6. The CI token's read of the billing endpoint is first measured by the 2026-12-17 18:00 UTC sweep.
    A 401 or 403 there exits 3, names the token in the #12911 comment and keeps the issue open; the
    next session spawns the CTO with that evidence (D4 said such a run changes its ruling).
+7. Enrollment liveness, for any session on or after 2026-12-17 18:00 UTC (recorded in the step 5
+   comment so it is not lost): `gh issue view 12911 --json comments --jq '[.comments[].body | select(startswith("### Sweeper run:"))] | length'`
+   is at least 1. Zero means the sweeper skipped the tracker silently (label removed, directive
+   lost, or the open set truncated; the known class is #6470) and step 3 is re-done.
 
 ## Alternative Approaches Considered
 
@@ -401,8 +451,8 @@ after the 2026-12-17 read; message A prescribes it then).
   one HTTPS GET the sweeper already makes to other Sentry endpoints), so no `## Encryption Posture`.
 - **No regulated data.** The billing response carries org plan and usage counts, no personal data;
   the probe prints only validated numeric and date tokens. No GDPR gate trigger fires.
-- **Performance.** One GET (`--max-time 30`), one bounded `git fetch` (`timeout 30`), well inside
-  the sweeper's 300 s per-probe cap.
+- **Performance.** One GET (`--max-time 30`) and one local `git show`, well inside the sweeper's
+  300 s per-probe cap. The probe does not fetch (cut at plan review).
 - **Sweeper population effect.** Enrolling #12911 adds one probe to the daily `sweep` arm and one
   more consumer of `SENTRY_ACTIONS_RO_TOKEN`; the token-rotation runbook's "dispatch the sweep, read
   the verdicts" step covers it with no change (it reads every enrolled tracker).
@@ -415,7 +465,8 @@ after the 2026-12-17 read; message A prescribes it then).
 - **If this leaks, the user's data is exposed via:** a `SENTRY_ACTIONS_RO_TOKEN` value printed into
   the public #12911 comment would let anyone read the org's Sentry events (titles, messages, stack
   context; user email and IP are null per ADR-031's 2026-09-11 measurement). Prevented by stdin
-  transport, the xtrace refusal, and never echoing the response body.
+  transport, the xtrace refusal, and printing only validated tokens with every jq error sent to
+  `/dev/null` (jq quotes offending values in its errors, and the sweeper posts stderr too).
 - **Brand-survival threshold:** `none`
 - **Threshold decision (challengeable):** an internal operations tracker with no user-data path and
   no sensitive-path file in the diff; the one exposure vector is closed by three independent
@@ -425,35 +476,47 @@ after the 2026-12-17 read; message A prescribes it then).
 
 ```yaml
 liveness_signal:
-  what: "the sweeper's daily '### Sweeper run: <VERDICT>' comment on #12911, carrying the probe's SENTRY_UPTIME_BILLING summary line"
+  what: "the sweeper's daily '### Sweeper run: <VERDICT>' comment on #12911 (layer 6, GitHub Actions + issue comment), carrying the probe's SENTRY_UPTIME_BILLING summary line"
   cadence: "daily at 18:00 UTC from 2026-12-17 (cron '0 18 * * *')"
   alert_target: "GitHub issue #12911 comment (operator notification); a missing or empty secret also reds the workflow run"
   configured_in: ".github/workflows/scheduled-followthrough-sweeper.yml and the #12911 body directive"
 error_reporting:
-  destination: "the #12911 comment heading: CANNOT ESTABLISH (exit 3) with a named cause, FAIL (exit 1), ACTION REQUIRED (exit 5)"
+  destination: "the #12911 comment heading (layer 6): CANNOT ESTABLISH (exit 3) with a named cause, FAIL (exit 1), ACTION REQUIRED (exit 5)"
   fail_loud: "'CANNOT ESTABLISH' plus the cause line (for example 'HTTP 403 from the Sentry billing endpoint: SENTRY_ACTIONS_RO_TOKEN lacks org:read or was revoked')"
 failure_modes:
   - mode: "CI token cannot read /customers/ (401 or 403)"
-    detection: "V3 exit 3 naming the token; first measured by the 2026-12-17 18:00 UTC sweep"
+    detection: "V3 exit 3 naming the token, in the #12911 sweeper comment and the workflow run log 'issue #12911: ... exit=3' line (layer 6); first measured by the 2026-12-17 18:00 UTC sweep"
     alert_route: "#12911 comment"
-  - mode: "Sentry renames or retypes billingPeriodStart or categories.uptime.usage"
-    detection: "V3 exit 3 (strict date regex and integer type check), never a silent pass"
+  - mode: "Sentry renames or retypes billingPeriodStart, usage or reserved"
+    detection: "V3 exit 3 (strict date regex and whole-number checks), never a silent pass; #12911 comment + run log exit=3 line (layer 6)"
     alert_route: "#12911 comment"
   - mode: "ledger row renamed, duplicated or removed, or origin/main unresolvable"
-    detection: "V4 exit 3"
+    detection: "V4 exit 3; #12911 comment + run log exit=3 line (layer 6)"
     alert_route: "#12911 comment"
-  - mode: "app uptime monitor missing from billing (usage 0)"
-    detection: "V6 exit 3 with the monitor-may-be-missing message"
+  - mode: "app uptime monitor missing from billing, or the period just rolled over (usage 0)"
+    detection: "V6 exit 3 with its message; #12911 comment (layer 6)"
     alert_route: "#12911 comment"
-  - mode: "sweeper stops running"
-    detection: "no new '### Sweeper run:' comment on any enrolled tracker; the sweeper workflow's own failed-run notification"
-    alert_route: "GitHub Actions failure notification to the repo owner"
+  - mode: "secret unbound, empty or renamed in the workflow env (sweeper Guard 3)"
+    detection: "sweeper posts 'REQUIRED SECRET MISSING' on #12911, emits ::error:: and reds the run (layer 6); the probe never runs"
+    alert_route: "#12911 comment + failed-run notification"
+  - mode: "probe exceeds the sweeper's 300 s per-probe cap"
+    detection: "sweeper kills it and renders CANNOT ESTABLISH with 'did not finish within 300s' on #12911 (layer 6)"
+    alert_route: "#12911 comment"
+  - mode: "probe refuses under xtrace (exit 78)"
+    detection: "renders TRANSIENT on the open tracker (#12911 comment, layer 6); posts nothing while closed"
+    alert_route: "#12911 comment"
+  - mode: "tracker silently un-enrolled (label removed, directive lost, open set truncated)"
+    detection: "only a sweeper log line today (the known class is #6470); Phase 4 step 7 counts '### Sweeper run:' comments on #12911 after 2026-12-17"
+    alert_route: "uncovered by an alert; tracked by #6470"
+  - mode: "sweeper stops running (workflow disabled or schedule never fires)"
+    detection: "no run, so no failed-run notification either; no sweeper heartbeat exists (#8349)"
+    alert_route: "uncovered by an alert; tracked by #8349"
 logs:
-  where: "GitHub Actions run logs of 'Scheduled: Follow-Through Sweeper' (the #12911 lines) and the comment's last 4 KB of probe output"
+  where: "GitHub Actions run logs of 'Scheduled: Follow-Through Sweeper' (the 'issue #12911:' lines) and the last 4,000 bytes of probe output in each #12911 comment"
   retention: "Actions logs 90 days (repo default); issue comments indefinitely"
 discoverability_test:
   command: "bash scripts/followthroughs/sentry-uptime-billing-12911.sh"
-  expected_output: "SENTRY_UPTIME_BILLING"
+  expected_output: "period_start=20"
   credentials_required: "SENTRY_ACTIONS_RO_TOKEN (Sentry org:read, GitHub secret) - Sentry serves billing usage only behind an authenticated org-scoped token; no unauthenticated endpoint exposes it"
 ```
 
@@ -482,7 +545,7 @@ under `env -i`, the way `scripts/sweep-followthroughs.sh` launches it.
 | 2 | ledger loop stops at the first matching row: fixture has a compliant `50.06` row then a second `Sentry Team` row `54.06` | RED: T17 |
 | 3 | V5 compares the period start against `2026-11-17` (current period qualifies) with usage 1 and ledger 50.06 | RED: T3 |
 | 4 | Amount compared as a substring of the whole line (Notes prose contains `50.06`) with Amount cell `54.06` | RED: T19 |
-| 5 | curl non-zero rc ignored and a stale or empty body parsed | RED: T13 |
+| 5 | curl non-zero rc ignored and a stale or empty body parsed | RED: T29, T30 |
 | 6 | the token moved from stdin config to `-H` on argv | RED: T22 |
 | 7 | a verdict `exit` moved inside `$( )` (subshell exit swallowed, script falls through) | RED: T12, T16 |
 | 8 | V9 drops the `derived_amount == 50.06` check (D9) | RED: T27 |
@@ -659,6 +722,28 @@ ledger Amount `50.06`.
 | T24 | live-today period (`2026-11-17`) **and** HTTP 401 | exit 3, not 2: a read failure outranks NOT YET |
 | T27 | usage 1, ledger `50.06`, cron seats usage 32 (derived `53.18`) | exit 5 (V8b, message B naming `53.18`) |
 | T28 | `categories.monitorSeats` absent; `monitorSeats.reserved` a string; `categories.uptime.reserved` absent; `uptime.reserved` a string | exit 3 each, never 0 |
+
+| T29 | HTTP 500, 401, 403 and curl rc 28 cases: the fake writes the full PASS body to the `-o` file and breaks only the status or rc | exit 3 each with the specific cause line (so mutation 5 goes red for the reason it names) |
+| T30 | curl rc 63 (`--max-filesize`) with `-w` printing `200` and a truncated valid-looking body | exit 3 |
+| T31 | body `{}{}` | exit 3 |
+| T32 | uptime usage `-1`; `monitorSeats.usage` the canary string | exit 3 each; canary absent from stdout and stderr |
+| T33 | `knowledge-base/operations/expenses.md` absent at `origin/main` (ref present) | exit 3 |
+| T34 | xtrace launch with the token unset | not 78 (the refusal is narrowed to a set token) |
+| T35 | usage 1, ledger `50.06`, `monitorSeats.usage` 0 (exercises the `max(..., 0)` clamp: derived `29.00`) | exit 5 (message B naming `29.00`) |
+| T36 | T7 inputs with the canary as `renewalDate` and `billingPeriodEnd` | exit 5; Renewal Date step dropped; canary absent |
+
+Assertion rules for the whole suite (from the deepen-plan test-design and security reviews):
+
+- Every exit-3 row also asserts its specific cause line and `verdict=CANNOT ESTABLISH` in the summary
+  line, because `rc=3` is the default and an exit code alone would pass with the check deleted. T5
+  also asserts the ledger condition is **not** named.
+- The curl fake accepts exactly the planned argv (`--disable` first, `--noproxy '*'`, `-sS`,
+  `--max-time 30`, `--max-filesize 1048576`, `-o <file>`, `-w '%{http_code}'`, `--config -`, the
+  literal URL) and exits 64 on anything else; every case asserts the fake's refusal log is empty.
+- The canary check reads stdout **and** stderr together, and T10, T11 and T28 use the canary as the
+  bad value.
+- The anti-vacuity floor is a hard-coded number equal to the case count at authoring time, never
+  computed from the cases that ran.
 
 Row numbers T23, T25 and T26 were cut at plan review (a harness self-test the other rows already
 cover, and two rows that pinned the removed in-probe fetch and the cut dry run); the gaps are kept
