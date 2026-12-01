@@ -73,8 +73,9 @@ run_health_dir: .soleur/runs/feat-one-shot-13104-test-wallclock-reseed-20261130T
   fixture behavior changes
 - constraint: never use closing keywords for #13104, #12905, or the standing
   wallclock tracker in the PR body
-- constraint: commit-time probe uses `--print-report --dry-run` with
-  `GH_TOKEN="$(gh auth token)"`; unreachable API is blocked, never green
+- constraint: commit-time probe uses `--print-report --dry-run` inside an
+  xtrace-disabling subshell, `( set +x; GH_TOKEN="$(gh auth token)" bash ... )`;
+  unreachable API is blocked, never green
 - cto_spawns=1 — Claude CLI CTO consult completed; all 9 decision rows are
   ruled and the technical-ruling gate passes
 
@@ -93,3 +94,7 @@ run_health_dir: .soleur/runs/feat-one-shot-13104-test-wallclock-reseed-20261130T
 - `lint-ratchet.py auto` exit 0 (user-ruff not adopted; no action taken).
 - Diff scope verified: only the bounds TSV, sharding runbook, plan file, and
   this branch's spec artifacts differ from `origin/main...HEAD`.
+- QA: automated browser/API QA skipped per `soleur:qa`; the plan's Test
+  Scenarios are integration-level Given/When/Then prose with no executable
+  Browser/API-verify/Cleanup steps. The integration probe and focused fixture
+  suite above are the behavioral verification.

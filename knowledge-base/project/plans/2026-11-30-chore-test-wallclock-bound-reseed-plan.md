@@ -186,7 +186,7 @@ The implementation is deliberately small:
 | Mechanism | Property it would buy | Existing/cheaper coverage | Verdict |
 |---|---|---|---|
 | Reuse the suite-durations one-row generator recipe | Reprice suite-cost rows | Wrong table and wrong metric; wall-clock TSV has its own probe contract | CUT |
-| Split or shrink `approval-guard1-mutation` in this PR | Reduce critical path | Structural work owned by the follow-up text in #13104/#12905; user scoped this PR to re-seed only | CUT / descoped |
+| Split or shrink `approval-guard1-mutation` in this PR | Reduce critical path | Structural work owned by the follow-up text in #13104; #12905 is adjacent tenant-integration narrowing context, not the mutation leg, and the user scoped this PR to re-seed only | CUT / descoped |
 | Change watch semantics or add mode-aware bounds | More precise population separation | Not asked; current instrument intentionally measures experienced wall clock | CUT |
 | Add new CI workflow or autonomous task | Enforce reseeding continuously | Existing weekly `wallclock-p90-watch` already ratchets bounds | CUT |
 
@@ -323,11 +323,14 @@ part of the PR.
 Before committing, run:
 
 ```bash
-GH_TOKEN="$(gh auth token)" bash scripts/watch-wallclock-p90-11774.sh --print-report --dry-run
+( set +x; GH_TOKEN="$(gh auth token)" bash scripts/watch-wallclock-p90-11774.sh --print-report --dry-run )
 ```
 
-Capture the output and require exit 0. Assert: 14 required names, 14 bound
-rows, zero failed/empty check-run reads, `test` present on both surfaces, and
+Capture the output and require exit 0. The subshell and leading `set +x` are
+load-bearing: they prevent a parent shell running under xtrace from printing
+the expanded token before the probe starts; never paste the bare assignment
+form into an xtrace shell. Assert: 14 required names, 14 bound rows,
+zero failed/empty check-run reads, `test` present on both surfaces, and
 no `::error::wallclock p90 breach` for `test`. If the fresh p90 is above the
 planned seed but the population has the same healthy shape, that is the
 window-roll arm rather than a failure: apply the same next-minute method to
@@ -405,7 +408,7 @@ are process artifacts, not product implementation files.
 - [ ] **AC-2 (tabs and shape).** The `test` row remains one line, exactly four tab-separated columns, first data row after the header, and all other data rows are byte-identical.
 - [ ] **AC-3 (TSV provenance).** `grep -c 'ROW RE-SEED (test, #13104)' scripts/required-check-wallclock-bounds.tsv` is at least 1 and the block records the measurement date, n, p50, p90, duration_p90, failed-read count, and sample-window boundaries.
 - [ ] **AC-4 (runbook provenance).** A `## Measured history` bullet containing `#13104` and `test` records the same measurements, window boundaries, seed values, and explicit mutation-scope boundary.
-- [ ] **AC-5 (probe verification).** Post-edit `GH_TOKEN="$(gh auth token)" bash scripts/watch-wallclock-p90-11774.sh --print-report --dry-run` exits 0, reports 14 required names and 14 bound rows, completes with zero failed/empty check-run reads, emits no `::error::wallclock p90 breach` line for `test`, and shows `test` rows for both surfaces.
+- [ ] **AC-5 (probe verification).** Post-edit `( set +x; GH_TOKEN="$(gh auth token)" bash scripts/watch-wallclock-p90-11774.sh --print-report --dry-run )` exits 0, reports 14 required names and 14 bound rows, completes with zero failed/empty check-run reads, emits no `::error::wallclock p90 breach` line for `test`, and shows `test` rows for both surfaces.
 - [ ] **AC-6 (focused suite).** `bash scripts/watch-wallclock-p90-11774.test.sh` exits 0.
 - [ ] **AC-7 (diff scope).** `git diff --name-only origin/main...HEAD` includes only `scripts/required-check-wallclock-bounds.tsv`, `knowledge-base/engineering/operations/runbooks/ci-test-scripts-sharding.md`, `knowledge-base/project/plans/2026-11-30-chore-test-wallclock-bound-reseed-plan.md`, and files under `knowledge-base/project/specs/feat-one-shot-13104-test-wallclock-reseed/`.
 - [ ] **AC-8 (issue hygiene).** PR body contains `## Changelog` and `Ref #13104` (never `Closes`/`Fixes`/`Resolves` for #13104), references #11556/#12964/#12905 contextually, and does not use a closing keyword for #12905 or the standing wallclock tracker.
@@ -581,8 +584,9 @@ unimplemented follow-up and therefore remains open via `Ref` rather than
 
 ## References
 
-- Issue: #13104; epic #11556; mutation narrowing context #12905; merged K12
-  PR #12964; documented suite-row recipe PR #13071.
+- Issue: #13104; epic #11556; #12905 as adjacent tenant-integration
+  narrowing context (not the mutation leg); merged K12 PR #12964;
+  documented suite-row recipe PR #13071.
 - `scripts/required-check-wallclock-bounds.tsv` header seeding contract.
 - `scripts/watch-wallclock-p90-11774.sh` metric, aggregation, and breach
   implementation.

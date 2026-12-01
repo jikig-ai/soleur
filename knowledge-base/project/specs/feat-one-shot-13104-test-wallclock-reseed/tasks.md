@@ -1,7 +1,7 @@
 # Tasks — feat-one-shot-13104-test-wallclock-reseed
 
 Plan: `knowledge-base/project/plans/2026-11-30-chore-test-wallclock-bound-reseed-plan.md`
-Issue: #13104 | Epic context: #11556 | Structural follow-up context: #12905
+Issue: #13104 | Epic context: #11556 | Adjacent narrowing context: #12905 (tenant-integration, not the mutation leg)
 Disposition: measured post-K12 bound re-seed; calibration only, no CI-topology or mutation-battery change
 
 ## Phase 1 — Re-seed the bound row
@@ -19,13 +19,14 @@ Disposition: measured post-K12 bound re-seed; calibration only, no CI-topology o
 - [x] 1.3 Append a dated measured-history bullet to
   `knowledge-base/engineering/operations/runbooks/ci-test-scripts-sharding.md`
   under `## Measured history`: seed values (2220/2100), measured values
-  (PR n=30 p50=1691 p90=2192 duration_p90=4; MQ n=30 p50=1693 p90=2091
-  duration_p90=4), probe timestamp/window, zero failed reads, and the explicit
-  scope boundary that mutation narrowing remains separate follow-up work.
+  (final commit-time values: PR n=30 p50=1685 p90=2192 duration_p90=4;
+  MQ n=30 p50=1702 p90=2091 duration_p90=4), probe timestamp/window, zero
+  failed reads, and the explicit scope boundary that mutation narrowing
+  remains separate follow-up work.
 
 ## Phase 2 — Commit-time verification (TSV-header-mandated)
 
-- [x] 2.1 `GH_TOKEN="$(gh auth token)" bash scripts/watch-wallclock-p90-11774.sh --print-report --dry-run`
+- [x] 2.1 `( set +x; GH_TOKEN="$(gh auth token)" bash scripts/watch-wallclock-p90-11774.sh --print-report --dry-run )`
   — the `test` row must appear on both surfaces; the probe exits 0; no `::error::wallclock p90
   breach` line for `test`; zero failed/empty check-run reads. If a fresh p90
   exceeds the planned seed, use 2.2 rather than treating window roll as a
@@ -47,7 +48,7 @@ Disposition: measured post-K12 bound re-seed; calibration only, no CI-topology o
   the bounds TSV, the sharding runbook, this plan file, and artifacts under
   `knowledge-base/project/specs/feat-one-shot-13104-test-wallclock-reseed/`
   (plus generated index/session-state artifacts if the pipeline commits them).
-- [ ] 2.6 PR body: use `Ref #13104` (never a closing keyword: the issue also
+- [x] 2.6 PR body: use `Ref #13104` (never a closing keyword: the issue also
   carries the separate mutation-narrowing follow-up); reference #11556,
   #12964, and #12905 contextually; do NOT use a closing keyword against
   #13104, #12905, or the standing wall-clock tracker; include the
