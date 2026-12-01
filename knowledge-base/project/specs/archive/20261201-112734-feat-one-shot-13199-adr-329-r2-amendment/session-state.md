@@ -20,7 +20,7 @@ run_health_dir: .soleur/runs/feat-one-shot-13199-adr-329-r2-amendment-20261201T0
 
 ## Compound note
 
-Ruling row F limits this PR's paths, so the learning from this session and its skill edit go in the P1 PR (#13199).
+Ruling row F limits this PR's paths, so the learning from this session and its skill edit go in the next PR, for phase P1 of issue #13199.
 Errors to carry: a gate run on a commit that review was about to replace; a deletion-count check (`grep -c '^-[^-]'`)
 that cannot see deleted list items; a `(failed)` remote rejection that a plain retry cleared; the pencil suite
-timing out under load (#12853); a `ps` filter that matched its own command line (hook-denied).
+timing out (three tests at load 20 or more; issue #12853 tracks the hang on a local host); a `ps` filter that matched its own command line (hook-denied).
