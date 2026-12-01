@@ -369,6 +369,11 @@ line, count matches, and require exactly one; compare the trimmed capture as a s
   on disk (measured at plan review: it reads `Received: 103` against 102). Measure again at work
   time and set the constant to the `Received` value.
 
+- `tests/scripts/argv-bearer-sweep/01-controls-stages-2-4-s2a-backup.sh` and `tests/scripts/test-argv-bearer-sweep.sh`
+  (added at work time, found by the affected gate): the sweep requires every credentialed followthrough probe to be
+  classified once and pins every inline `_bearer_ok` to the canonical text. The probe joins `DELEGATED_MANIFEST`
+  (its own suite records curl stdin) and `EXPECTED_TESTS` moves 826 -> 827 (measured: 827 passed, 0 failed).
+
 Not edited, by ruling D4: `.github/workflows/scheduled-followthrough-sweeper.yml` (the secret is
 already bound). Not edited: `knowledge-base/operations/expenses.md` (the 50.06 edit is owed only
 after the 2026-12-17 read; message A prescribes it then).
@@ -645,34 +650,34 @@ No Product/UX gate: no UI surface in Files to Create or Files to Edit.
 
 ### Pre-merge
 
-- [ ] `scripts/followthroughs/sentry-uptime-billing-12911.sh` and `.test.sh` exist with index mode
+- [x] `scripts/followthroughs/sentry-uptime-billing-12911.sh` and `.test.sh` exist with index mode
       100755 (`git ls-files -s scripts/followthroughs/sentry-uptime-billing-12911*` shows `100755`
       twice).
-- [ ] `bash scripts/followthroughs/sentry-uptime-billing-12911.test.sh` exits 0 and prints
+- [x] `bash scripts/followthroughs/sentry-uptime-billing-12911.test.sh` exits 0 and prints
       `<N> passed, 0 failed` with N equal to the floor, and the suite was seen failing before the
       probe existed (Phase 1).
-- [ ] Every verdict row V1-V9 (V8b included) and every Guard 1 matrix row names a suite case, and
+- [x] Every verdict row V1-V9 (V8b included) and every Guard 1 matrix row names a suite case, and
       every case runs the probe copy in the fixture repo by direct exec under `env -i`.
-- [ ] Every case's output ends with the `SENTRY_UPTIME_BILLING ... verdict=<word>` line, and no
+- [x] Every case's output ends with the `SENTRY_UPTIME_BILLING ... verdict=<word>` line, and no
       count in it prints with a decimal point.
-- [ ] The suite asserts the synthetic token never appears in any recorded curl argv and appears
+- [x] The suite asserts the synthetic token never appears in any recorded curl argv and appears
       exactly once on curl stdin as `header = "Authorization: Bearer <token>"`.
-- [ ] The suite asserts a canary string placed in an unvalidated response field never appears in
+- [x] The suite asserts a canary string placed in an unvalidated response field never appears in
       the probe's output.
-- [ ] `bash scripts/lint-followthrough-varq-ban.sh`, `python3 scripts/lint-shell-trace-credential-refusal.py`,
+- [x] `bash scripts/lint-followthrough-varq-ban.sh`, `python3 scripts/lint-shell-trace-credential-refusal.py`,
       `bash scripts/followthrough-exec-bit.test.sh` and
       `bash plugins/soleur/test/scripts-shard-totality.test.sh` exit 0.
-- [ ] `bun test plugins/soleur/test/preflight-discoverability-test.test.ts` passes with
+- [x] `bun test plugins/soleur/test/preflight-discoverability-test.test.ts` passes with
       `BASELINE_DECLARED_PROBES` bumped by one and a comment naming this plan.
-- [ ] `scripts/test-all.sh` carries exactly one `run_suite "scripts/sentry-uptime-billing-12911"`
+- [x] `scripts/test-all.sh` carries exactly one `run_suite "scripts/sentry-uptime-billing-12911"`
       line, and both TSVs carry exactly one `scripts/sentry-uptime-billing-12911` row
       (`grep -c` = 1 in each of the three files).
-- [ ] `git diff --name-only origin/main...HEAD` lists no `.github/workflows/` file, no
+- [x] `git diff --name-only origin/main...HEAD` lists no `.github/workflows/` file, no
       `apps/*/infra/` file and no `knowledge-base/operations/expenses.md`; every other path in it is
-      one of the six planned code files or under `knowledge-base/project/` (plan, `tasks.md`,
+      one of the six planned code files, the two argv-bearer sweep files (see Files to Edit), or under `knowledge-base/project/` (plan, `tasks.md`,
       `decision-challenges.md`, `session-state.md`, and any `knowledge-base/INDEX.md` the pipeline
       regenerates).
-- [ ] A local read-only live run (recipe in the probe header) exits 2 and prints
+- [x] A local read-only live run (recipe in the probe header) exits 2 and prints
       `period_start=2026-11-17` and `ledger_amount=54.06`; the output is pasted into the PR body.
 - [ ] The PR body says `Ref #12911` and contains no `Closes`/`Fixes`/`Resolves` keyword for 12911,
       and `gh pr view <PR> --json closingIssuesReferences --jq '.closingIssuesReferences'` prints `[]`
