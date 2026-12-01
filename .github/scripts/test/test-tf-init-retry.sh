@@ -84,21 +84,26 @@ STUB
 cat > "$TMP/bin/sleep" <<'STUB'
 #!/bin/bash
 printf '%s\n' "$*" >> "${CALLS_SL:?}"
-if [[ "${SLEEP_INT:-0}" == 1 ]]; then kill -INT "$PPID"; fi
+if [[ "${SLEEP_INT:-0}" == 1 ]]; then kill -INT "$(cat "${HELPER_PID:?}")"; fi
 exit 0
 STUB
 chmod +x "$TMP/bin/terraform" "$TMP/bin/timeout" "$TMP/bin/sleep"
 
 # drive [VAR=value ... | env -u VAR]: run the helper from the fixture root; sets OUT, RC_GOT, TF_N,
 # SLEEPS. --default-signal=INT: a suite started with `&` inherits SIGINT ignored, and bash cannot
-# trap a signal that was ignored on entry.
+# trap a signal that was ignored on entry. The helper's own PID is written to helper.pid before the
+# exec, so the sleep stub signals that one process and never a parent it looked up
+# (plugins/soleur/scripts/scan-ancestor-signal-helpers.py refuses the parent form).
 drive() {
   assert_fixture_dir "$TMP"
-  : > "$TMP/tf.calls"; : > "$TMP/to.calls"; : > "$TMP/sl.calls"
+  : > "$TMP/tf.calls"; : > "$TMP/to.calls"; : > "$TMP/sl.calls"; : > "$TMP/helper.pid"
   RC_GOT=0
+  # shellcheck disable=SC2016  # $$, $HELPER_PID and $1 belong to the inner bash
   ( cd "$TMP" && env --default-signal=INT -u CDPATH PATH="$TMP/bin:$PATH" CALLS_TF="$TMP/tf.calls" \
-      CALLS_TO="$TMP/to.calls" CALLS_SL="$TMP/sl.calls" INFRA_DIR=infra FAILS=0 RC=1 "$@" \
-      "$REAL_TIMEOUT" -k 2 20 bash "$SCRIPT" ) > "$TMP/out" 2>&1 || RC_GOT=$?
+      CALLS_TO="$TMP/to.calls" CALLS_SL="$TMP/sl.calls" HELPER_PID="$TMP/helper.pid" \
+      INFRA_DIR=infra FAILS=0 RC=1 "$@" \
+      "$REAL_TIMEOUT" -k 2 20 bash -c 'echo "$$" > "$HELPER_PID" || exit 66; exec bash "$1"' _ "$SCRIPT" \
+  ) > "$TMP/out" 2>&1 || RC_GOT=$?
   OUT=$(cat "$TMP/out")
   TF_N=$(grep -c . "$TMP/tf.calls")
   SLEEPS=$(tr '\n' ' ' < "$TMP/sl.calls"); SLEEPS=${SLEEPS% }
