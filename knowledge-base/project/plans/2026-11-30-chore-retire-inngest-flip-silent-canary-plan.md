@@ -183,7 +183,8 @@ Tests first in each step.
       add **no** directive until the probe is on `main` (the sweeper only logs a missing script); the #12931 hold
       comment is the interim pointer.
     - Residual, stated in the header: exit 0 does not prove the vendor objects are gone (condition 2 proves only that no
-      mirror issue is open). Phase 4.2 is that proof, and Phase 5 does not open before it.
+      mirror issue is open). Phase 4.2 is that proof, and Phase 5 does not open before it. [Note 2026-12-01: nor before 4.1 in
+      one run, or 4.5 if no single run met 4.1 (ruling U).]
     - #12878 body: label `follow-through`; unfenced directive with
       `script=scripts/followthroughs/inngest-flip-canary-retired-12878.sh`, `earliest=2026-12-07T00:00:00Z`,
       `secrets=GH_TOKEN` (the shape of the live #12846 directive). Added when the sibling is
@@ -305,6 +306,9 @@ Tests first in each step.
 4.1 Watch the apply run. Required in its log: the acked destroy group names only the two canary addresses;
     `Plan: 0 to add, 0 to change, 2 to destroy`; `2 destroyed`. **Read the plan and apply lines, not the run's
     conclusion**: 44427650696 applied and went red later.
+    **Note, 2026-12-01 (ruling U):** all in one run's log: the `Apply complete!` line reads 2 destroyed, both canary destroy
+    lines, and no state-save error. The run has a second, SSH-stage apply with its own `Apply complete!` line: read the
+    stage 1 line. Anything short of that (1+1 over two runs, a recovery, a state-save error) makes 4.5 a gate.
     **Any other address or any other destroy count: stop.** No cleanup PR, no resolve; post the list on #12878 and to the
     owner; the repair is its own PR with its own go.
 4.2 Read-only vendor reads: the canary alert 2988798454 and exploration 905828 are gone; the production alert 2988725419 is
@@ -321,14 +325,16 @@ Tests first in each step.
     after the apply, ask the owner for a per-command go to resolve it by API, and only once 4.2 proved **both** objects absent (a resolve
     over a live alert re-fires; a resolve over an orphan hides it). Never close #12953 by hand first.
 4.4 Post the reads on #12878; clear the note on #12817 (no canary declared).
-4.5 **Added 2026-12-01 (ruling T); gates only the Phase 5 start (cleanup PR ready or enqueued).** Read the first scheduled
-    drift run created after the acked apply completed: `scheduled-terraform-drift.yml`, dispatched by `cron-terraform-drift`
-    at 06:00 and 18:00 UTC, so its event is `workflow_dispatch` and its actor `soleur-ai[bot]` (a filter on `event=schedule`
-    returns nothing). Web-platform leg, main SHA containing 13218's squash and no revert: `Plan:` line present, plan
-    untruncated, both production refresh lines present (`logtail_exploration.inngest_cutover_flip_silent` and
-    `logtail_exploration_alert.inngest_cutover_flip_silent`), no canary address anywhere. The plan text is the leg's #10835
-    comment (posted when the plan exits 2, cut at 60,000 bytes). Failed leg (a red leg, no comment, exit 0, or a cut plan):
-    next scheduled run. Provoke no apply.
+4.5 **Added 2026-12-01 (rulings T and U).** Gates Phase 5 (cleanup PR ready or enqueued) only if no single run met 4.1;
+    otherwise 4.1 + 4.2 suffice. Read a `scheduled-terraform-drift.yml` run on main, created after the apply completed, whose
+    `headSha` contains 13218 unreverted, web-platform leg. Its event is always `workflow_dispatch` (the schedule is
+    `cron-terraform-drift`, 06:00 and 18:00 UTC, so a filter on `event=schedule` returns nothing). A person-dispatched run
+    counts; never dispatch one for this without a typed go.
+    Exit 0 passes: the job log prints `No drift detected in web-platform`. On exit 2, read the #10835 comment at the
+    `#issuecomment-` URL the job log prints (bind by that URL, not by time; run 46496774939 prints 7289684996): a `Plan:`
+    line (end of plan, so not truncated), both production refresh lines
+    (`logtail_exploration.inngest_cutover_flip_silent` and `logtail_exploration_alert.inngest_cutover_flip_silent`), and no
+    canary address anywhere. Missing URL or `Plan:` = UNREADABLE. Failed leg or UNREADABLE: next run. Provoke no apply.
 
 **Recovery if the ack run never applied** (superseded, failed, skipped). A stranded ack also halts later unacked push
 applies, so recover the same day. Re-run Phase 3 reads 1-6 expecting exactly the remaining canary addresses.
@@ -343,14 +349,14 @@ forbidden unless its SHA is the tip of main, Phase 3 reads 1-6 are repeated and 
 paths listed in the Phase 3 amendment. (i) Preferred: a small push-path PR with the ack and a fresh go. (ii) Otherwise, or
 if any other destroy appears: revert 13218's squash commit in a PR with no ack. Check that the rendered squash body has no
 ack line and that both bare targets are still on main. After a partial destroy it re-creates the destroyed object, so (i)
-is preferred. "Proven", for "never remove targets or entries", means 4.2 and 4.5 (rulings S and T); 1+1 destroyed across two runs
-counts. Orphan exit (4.3) needs 4.2 only: the incident still open 4 h after the apply with both objects read absent, then
+is preferred. "Proven", for "never remove targets or entries", means 4.2 plus 4.1 in one run, or 4.2 plus 4.5 if no single run
+met 4.1 (rulings S, T and U). 1+1 destroyed across two runs, or a recovery, counts only with 4.5. Orphan exit (4.3) needs 4.2 only: the incident still open 4 h after the apply with both objects read absent, then
 the owner's per-command go for an API resolve. The recovery PR of (i) is enqueued on the same reads as 13218: the full
 address-and-action plan read, reads 3 and 4 repeated at enqueue, and a tree-identical ack commit.
 
 ### Phase 5 — Cleanup PR
 
-After 4.1-4.3 and 4.5 are recorded: remove the two `-target` lines and both `INTENDED_DESTROYS` entries, plus the comments that
+After 4.1-4.3, and 4.5 when it gates (ruling U), are recorded: remove the two `-target` lines and both `INTENDED_DESTROYS` entries, plus the comments that
 describe the window. No ack line. Its push apply plans no change. The next sweep's probe exits 0 and closes #12878.
 
 ## Files to Edit
@@ -632,8 +638,9 @@ GDPR gate: no regulated surface.
 
 ### Post-merge
 
-- [ ] M1 Apply log: `2 destroyed`, only the two addresses in the acked group.
-- [ ] M2 Canary alert and exploration absent (plan 4.2, ruling S), then the 4.5 drift read before the cleanup PR; production alert unpaused, `higher_than`, `0`; object rows present; recorded on #12878.
+- [ ] M1 Apply log of one run: `Apply complete!` with `2 destroyed`, both canary destroy lines, no state-save error, only the
+      two addresses in the acked group.
+- [ ] M2 Canary alert and exploration absent (plan 4.2, ruling S), and the 4.5 drift read before the cleanup PR when it gates (ruling U); production alert unpaused, `higher_than`, `0`; object rows present; recorded on #12878.
 - [ ] M3 #12953 closed by the mirror's own run; no hand close.
 - [ ] M4 Cleanup PR merged with no ack; its apply plans no change; the probe exits 0 and the sweeper closes #12878.
 

@@ -41,7 +41,8 @@ plan: knowledge-base/project/plans/2026-11-30-chore-retire-inngest-flip-silent-c
       reread; enqueue alone; a push-path PR joining later means dequeue
 
 ## 4. After the merge
-- [ ] 4.1 Apply log: 2 destroyed, only the two addresses; anything else is a stop
+- [ ] 4.1 Apply log of one run: the `Apply complete!` line reads 2 destroyed, both canary destroy lines, no state-save error;
+      only the two addresses, any other is a stop. 1+1, a recovery or a state-save error makes 4.5 a gate
 - [ ] 4.2 Vendor reads (ruling S): absent = in one session, one token: exploration 892368 = 200; 905828 = 404;
       `/api/v2/alerts` = 200, walked to `pagination.next: null`, with 2988725419 present and neither id 2988798454 nor its
       canary name present. 905828 = 200, or the canary listed: not absent, stop. UNREADABLE outcomes are listed in plan 4.2:
@@ -50,12 +51,14 @@ plan: knowledge-base/project/plans/2026-11-30-chore-retire-inngest-flip-silent-c
       created past `resolved_at` = mirror fault, the mirror runs every 15 min; open with both absent = orphan, needs 4.2
       only; non-200 = unreadable); the mirror closes #12953
 - [ ] 4.4 Reads on #12878; clear the #12817 note
-- [ ] 4.5 Drift read (ruling T, gates Phase 5 only): the first drift run dispatched by `cron-terraform-drift` (event
-      `workflow_dispatch`, actor `soleur-ai[bot]`) created after the acked apply completed, web-platform leg, main SHA holding
-      13218's squash and no revert: `Plan:` line present, plan untruncated, both production refresh lines present, no canary
-      address anywhere. Failed leg: next scheduled run
+- [ ] 4.5 Drift read (rulings T and U): gates Phase 5 only if no single run met 4.1; otherwise 4.1 + 4.2 suffice. A
+      `scheduled-terraform-drift.yml` run on main, created after the apply completed, `headSha` containing 13218 unreverted
+      (person-dispatched counts; never dispatch one for this without a typed go). Exit 0 passes: the web-platform job log
+      prints `No drift detected in web-platform`. Exit 2: the #10835 comment at the `#issuecomment-` URL that job log prints,
+      with a `Plan:` line, both production refresh lines and no canary address. Missing URL or `Plan:` = UNREADABLE. Failed
+      leg or UNREADABLE: next run
 
-## 5. Cleanup PR (ready or enqueued only after 4.5)
+## 5. Cleanup PR (ready or enqueued only after 4.1-4.3, and 4.5 when it gates)
 - [ ] 5.1 Remove kept targets and census entries (and the census comment); update betterstack-logs-alerts.tf, the flip suite
       header, the structure-suite apply-parity comment, the rationale runbook, inngest-server.md and betterstack-log-query.md
       ("Until the destroy is applied"); the ADR pointers stay; no ack; probe exits 0
