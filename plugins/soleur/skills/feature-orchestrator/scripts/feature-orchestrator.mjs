@@ -1060,7 +1060,7 @@ function queryCreatorIssuesPaginated(login, errorLabel) {
   return { ok: true, error: null, issues: items.map(normalizeLiveIssueRecord).filter(Boolean) };
 }
 
-function collectLiveState(graph, journal) {
+function collectLiveState(graph, journal, options = {}) {
   const live = { issues: [], pull_requests: [], worktrees: [], errors: [] };
   const gh = ghBin();
   const repo = repositoryFullName();
@@ -1073,7 +1073,7 @@ function collectLiveState(graph, journal) {
     for (const issue of exactIssues.issues) {
       if (!live.issues.some((item) => item.url === issue.url || Number(item.number) === Number(issue.number))) live.issues.push(issue);
     }
-    if (journal.issue_creation?.pid) {
+    if (journal.issue_creation?.pid || journal.issue_creation_recovery || options.authorFallback) {
       const user = queryGhJson(["user"], "author-user-query-failed");
       const login = user.ok ? user.value?.login : null;
       if (!user.ok) live.errors.push(user.error);
@@ -1291,7 +1291,7 @@ function queryCommitChecks(mergeSha, pr) {
   const branch = repoQuery.value?.default_branch;
   if (typeof branch !== "string" || !/^[A-Za-z0-9._/-]+$/.test(branch) || branch.startsWith("-")) return { ok: false, error: "default-branch-malformed", problems: ["default-branch-malformed"], transportIncomplete: false };
   const encodedBranch = encodeURIComponent(branch);
-  const rulesQuery = queryGhJson(["--paginate", "--slurp", `repos/:owner/:repo/rules/branches/${encodedBranch}`], "branch-rules-query-failed");
+  const rulesQuery = queryGhJson([`repos/:owner/:repo/rules/branches/${encodedBranch}`, "--paginate", "--slurp"], "branch-rules-query-failed");
   if (!rulesQuery.ok) return { ok: false, error: rulesQuery.error, problems: ["ci-required-rules-transport-failure"], transportIncomplete: true, default_branch: branch };
   if (!Array.isArray(rulesQuery.value) || rulesQuery.value.some((page) => !Array.isArray(page))) return { ok: false, error: "branch-rules-json-shape", problems: ["ci-required-rules-malformed"], transportIncomplete: false, default_branch: branch };
   const rules = rulesQuery.value.flat();
@@ -1337,7 +1337,7 @@ function queryCommitChecks(mergeSha, pr) {
       }
     }
   }
-  const runsQuery = queryGhJson(["--paginate", "--slurp", `repos/:owner/:repo/commits/${pr.headRefOid}/check-runs?per_page=100&filter=all`], "check-runs-query-failed");
+  const runsQuery = queryGhJson([`repos/:owner/:repo/commits/${pr.headRefOid}/check-runs?per_page=100&filter=all`, "--paginate", "--slurp"], "check-runs-query-failed");
   if (!runsQuery.ok) return { ok: false, error: runsQuery.error, problems: [...problems, "ci-check-runs-transport-failure"], transportIncomplete: true, default_branch: branch };
   const pages = Array.isArray(runsQuery.value) ? runsQuery.value : [];
   if (!pages.every((page) => Array.isArray(page?.check_runs))) return { ok: false, error: "check-runs-json-shape", problems: [...problems, "ci-check-runs-malformed"], transportIncomplete, default_branch: branch };
@@ -1869,15 +1869,18 @@ function commandRunInitialInternal(args) {
       writeJson(journalPath(args.run), journal);
       return { payload: { ok: true, kind: "run", run_id: args.run, graph_hash: journal.graph_hash, budget_capped: true, budget_resume: journal.budget_resume, dispatch_envelopes: [], reconciliation_events: [], ledger: journal.ledger, journal_path: journalPath(args.run) } };
     }
+    let staleIssueCreationRecovery = null;
     if (journal.issue_creation?.pid) {
       if (adapterProcessAlive(journal.issue_creation.pid, journal.issue_creation.pid_start)) {
         return { issueCreationBusy: true, node_ids: journal.issue_creation.node_ids ?? [] };
       }
+      staleIssueCreationRecovery = { pid: journal.issue_creation.pid, node_ids: journal.issue_creation.node_ids ?? [], started_at: journal.issue_creation.started_at ?? null };
+      journal.issue_creation_recovery = { recovered_from_pid: journal.issue_creation.pid, node_ids: journal.issue_creation.node_ids ?? [], started_at: journal.issue_creation.started_at ?? null, detected_at: at, reason: "crashed-or-uncertain-issue-creation" };
       journal.reconciliation_events.push({ at, node_id: null, event: "stale-issue-creation-marker-cleared", pid: journal.issue_creation.pid });
       delete journal.issue_creation;
     }
     writeJson(journalPath(args.run), journal);
-    return { previews };
+    return { previews, staleIssueCreationRecovery };
   });
   output({ ok: true, kind: "run-initial-internal", schema_version: 1, run_id: args.run, result });
 }
@@ -2011,7 +2014,7 @@ function commandRun(args, schedulingPass = 0) {
   }
 
   let live = readReconcileFixture(args);
-  if (!live && !args.offline_mock) live = collectLiveState(graph, loadJournal(args.run));
+  if (!live && !args.offline_mock) live = collectLiveState(graph, loadJournal(args.run), { authorFallback: Boolean(initial.staleIssueCreationRecovery) });
   if (live?.errors?.length) {
     output({ ok: false, error_class: "reconciliation-transport-failure", errors: live.errors, run_id: args.run });
     process.exit(1);

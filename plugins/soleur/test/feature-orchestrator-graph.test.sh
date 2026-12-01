@@ -1683,7 +1683,7 @@ import json,sys
 preview=json.load(open(sys.argv[1]))
 write=next(item for item in preview['public_writes'] if item['node_id']=='x')
 duplicates=[]
-for number in (811,812):
+for number in (812,811):
     duplicates.append({'url':f'https://github.com/example/repo/issues/{number}','number':number,'title':write['title'],'body':write['body'],'state':'OPEN'})
 payload={'schema_version':1,'issues':duplicates,'pull_requests':[],'branches':[],'worktrees':[]}
 json.dump(payload,open(sys.argv[2],'w'))
@@ -1695,6 +1695,18 @@ assert_contains "$(cat "$STATE/run-t48/journal.json")" 'https://github.com/examp
 assert_contains "$(cat "$STATE/run-t48/journal.json")" 'stale-issue-creation-marker-cleared' "crash recovery clears the dead issue-creation marker before adoption"
 assert_contains "$(cat "$STATE/run-t48/journal.json")" 'duplicate-exact-issue' "byte-identical duplicate issues are explicitly quarantined"
 assert_contains "$(cat "$STATE/run-t48/journal.json")" 'https://github.com/example/repo/issues/812' "the duplicate issue remains visible for cleanup"
+python3 - <<'PY48FIELDS' "$STATE/run-t48/journal.json"
+import json,sys
+journal=json.load(open(sys.argv[1]))
+node=journal['nodes']['x']
+assert node['issue']=='https://github.com/example/repo/issues/811', node['issue']
+assert node.get('duplicate_issues')==['https://github.com/example/repo/issues/812'], node.get('duplicate_issues')
+events=[event for event in journal['reconciliation_events'] if event.get('event')=='duplicate-exact-issue' and event.get('node_id')=='x']
+assert events, journal['reconciliation_events']
+assert events[-1]['adopted']=='https://github.com/example/repo/issues/811', events[-1]
+assert events[-1]['duplicates']==['https://github.com/example/repo/issues/812'], events[-1]
+print('canonical-duplicate-journal-fields-ok')
+PY48FIELDS
 if grep 'issue create' "$SUITE_TMP/gh-t48.log" | grep -q 'Ship x'; then
   echo "  FAIL: recovery recreated node x despite exact crashed issues"
   FAIL=$((FAIL + 1))
@@ -2544,6 +2556,246 @@ events=[event['event'] for event in journal['reconciliation_events'] if event.ge
 assert 'orphan-child-exit-observed' in events, events
 print('post-ack-orphan-exit-reconciliation-ok')
 PY64EXIT
+
+echo "=== T65: crashed issue recovery paginates the live author fallback without recreating exact issues ==="
+python3 - <<'PY65GRAPH' "$FIXTURES/valid.json" "$SUITE_TMP/independent-t65.json"
+import json,sys
+src,out=sys.argv[1:]
+g=json.load(open(src))
+g['origin']['design_sha256']='6'+g['origin']['design_sha256'][1:]
+node=g['nodes'][0]
+node.update(id='x',title='Ship x',scope='Implement x',depends_on=[],file_hints=['x/'],acceptance=['x passes'])
+g['nodes']=[node]
+json.dump(g,open(out,'w'))
+PY65GRAPH
+run_cli "$SUITE_TMP/t65a.out" "$SUITE_TMP/t65a.rc" approve --graph "$SUITE_TMP/independent-t65.json" --run run-t65 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t65a.rc")" "run-t65 approval succeeds"
+python3 - <<'PY65MARKER' "$STATE/run-t65/journal.json"
+import json,sys
+p=sys.argv[1]
+j=json.load(open(p))
+j['issue_creation']={'pid':99999999,'pid_start':None,'node_ids':['x'],'started_at':'2026-11-28T00:00:00Z'}
+open(p,'w').write(json.dumps(j,indent=2)+'\n')
+PY65MARKER
+node "$CLI" preview --graph "$SUITE_TMP/independent-t65.json" --run run-t65 >"$SUITE_TMP/t65-preview.json"
+python3 - <<'PY65WRITE' "$SUITE_TMP/t65-preview.json" "$SUITE_TMP/t65-body" "$SUITE_TMP/t65-title"
+import json,sys
+preview=json.load(open(sys.argv[1]))
+write=next(item for item in preview['public_writes'] if item['node_id']=='x')
+open(sys.argv[2],'w').write(write['body'])
+open(sys.argv[3],'w').write(write['title'])
+PY65WRITE
+cat > "$SUITE_TMP/mock-gh-t65" <<'SH'
+#!/usr/bin/env python3
+import json,os,sys
+log=os.environ.get('MOCK_GH_LOG')
+if log:
+    with open(log,'a') as out: out.write(' '.join(sys.argv[1:])+'\n')
+args=sys.argv[1:]
+if len(args)>=2 and args[0]=='api' and args[1]=='repos/:owner/:repo':
+    print(json.dumps({'full_name':'example/repo','default_branch':'main'}))
+elif len(args)>=2 and args[0]=='api' and args[1].startswith('search/issues?'):
+    print(json.dumps([{'total_count':0,'incomplete_results':False,'items':[]}]))
+elif len(args)>=2 and args[0]=='api' and args[1]=='user':
+    print(json.dumps({'login':'orchestrator-bot'}))
+elif len(args)>=2 and args[0]=='api' and args[1].startswith('repos/:owner/:repo/issues?creator=orchestrator-bot'):
+    body=open(os.environ['MOCK_T65_BODY']).read()
+    title=open(os.environ['MOCK_T65_TITLE']).read()
+    def issue(number):
+        return {'number':number,'title':title,'body':body,'html_url':f'https://github.com/example/repo/issues/{number}','state':'open'}
+    unrelated={'number':790,'title':'unrelated','body':'unrelated','html_url':'https://github.com/example/repo/issues/790','state':'open'}
+    print(json.dumps([[unrelated],[issue(812),issue(811)]]))
+elif len(args)>=2 and args[0]=='pr' and args[1]=='list':
+    print('[]')
+elif len(args)>=2 and args[0]=='issue' and args[1]=='create':
+    print('unexpected issue recreation',file=sys.stderr)
+    sys.exit(1)
+else:
+    print('[]')
+SH
+chmod +x "$SUITE_TMP/mock-gh-t65"
+mkdir -p "$SUITE_TMP/t65-remote.git" "$SUITE_TMP/t65-repo"
+git init -q --bare "$SUITE_TMP/t65-remote.git"
+git -C "$SUITE_TMP/t65-repo" init -q
+git -C "$SUITE_TMP/t65-repo" remote add origin "$SUITE_TMP/t65-remote.git"
+: > "$SUITE_TMP/gh-t65.log"
+set +e
+(
+  cd "$SUITE_TMP/t65-repo" || exit 99
+  MOCK_T65_BODY="$SUITE_TMP/t65-body" MOCK_T65_TITLE="$SUITE_TMP/t65-title" MOCK_GH_LOG="$SUITE_TMP/gh-t65.log" FEATURE_ORCHESTRATOR_CONTROL_SECRET=test-control-secret FEATURE_ORCHESTRATOR_GH_BIN="$SUITE_TMP/mock-gh-t65" FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" run --write-issues --graph "$SUITE_TMP/independent-t65.json" --run run-t65 >"$SUITE_TMP/t65run.out" 2>&1
+  printf '%s' "$?" >"$SUITE_TMP/t65run.rc"
+)
+set -e
+assert_eq "0" "$(cat "$SUITE_TMP/t65run.rc")" "live author fallback recovery succeeds"
+assert_contains "$(cat "$SUITE_TMP/gh-t65.log")" 'api user' "crash recovery queries the live author identity"
+assert_contains "$(cat "$SUITE_TMP/gh-t65.log")" 'issues?creator=orchestrator-bot' "crash recovery paginates the author fallback"
+python3 - <<'PY65ASSERT' "$STATE/run-t65/journal.json"
+import json,sys
+journal=json.load(open(sys.argv[1]))
+node=journal['nodes']['x']
+assert node['issue']=='https://github.com/example/repo/issues/811', node['issue']
+assert node.get('duplicate_issues')==['https://github.com/example/repo/issues/812'], node.get('duplicate_issues')
+events=[event['event'] for event in journal['reconciliation_events'] if event.get('node_id')=='x']
+assert 'adopted-issue' in events, events
+assert 'duplicate-exact-issue' in events, events
+recovery=journal.get('issue_creation_recovery')
+assert recovery and recovery.get('node_ids')==['x'], recovery
+print('live-author-fallback-pagination-ok')
+PY65ASSERT
+: > "$SUITE_TMP/gh-t65.log"
+set +e
+(
+  cd "$SUITE_TMP/t65-repo" || exit 99
+  MOCK_T65_BODY="$SUITE_TMP/t65-body" MOCK_T65_TITLE="$SUITE_TMP/t65-title" MOCK_GH_LOG="$SUITE_TMP/gh-t65.log" FEATURE_ORCHESTRATOR_CONTROL_SECRET=test-control-secret FEATURE_ORCHESTRATOR_GH_BIN="$SUITE_TMP/mock-gh-t65" FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" run --write-issues --graph "$SUITE_TMP/independent-t65.json" --run run-t65 >"$SUITE_TMP/t65rerun.out" 2>&1
+  printf '%s' "$?" >"$SUITE_TMP/t65rerun.rc"
+)
+set -e
+assert_eq "0" "$(cat "$SUITE_TMP/t65rerun.rc")" "durable author fallback recovery rerun succeeds"
+assert_contains "$(cat "$SUITE_TMP/gh-t65.log")" 'api user' "durable crash recovery still queries the live author identity"
+if grep -q 'issue create' "$SUITE_TMP/gh-t65.log"; then
+  echo "  FAIL: paginated live author fallback recreated an exact crashed issue"
+  FAIL=$((FAIL + 1))
+else
+  echo "  PASS: paginated live author fallback does not recreate an exact crashed issue"
+  PASS=$((PASS + 1))
+fi
+
+echo "=== T66: production-shaped postmerge CI evidence is event-scoped, paginated, and fail-closed ==="
+python3 - <<'PY66' "$CLI" "$FIXTURES/valid.json" "$STATE" "$SUITE_TMP" >"$SUITE_TMP/t66-matrix.out"
+import hashlib,json,os,stat,subprocess,sys
+controller,fixture,state_root,tmp=sys.argv[1:5]
+merge_sha='0123456789abcdef0123456789abcdef01234567'
+head_sha='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+control_hash=hashlib.sha256(b'test-control-secret').hexdigest()
+
+mock_path=os.path.join(tmp,'mock-gh-t66')
+mock_source='''#!/usr/bin/env python3
+import hashlib,json,os,sys
+config=json.load(open(os.environ["T66_CONFIG"]))
+args=sys.argv[1:]
+joined=" ".join(args)
+def emit(payload):
+    print(json.dumps(payload))
+def transport_or_payload(name,payload):
+    mode=config.get(name+"_mode","ok")
+    if mode=="transport":
+        print(f"{name} transport failure",file=sys.stderr)
+        sys.exit(1)
+    emit(payload)
+if len(args)>=2 and args[0]=="pr" and args[1]=="view":
+    graph_file=os.path.join(os.environ["FEATURE_ORCHESTRATOR_STATE_ROOT"],config["run_id"],"approved-graph.json")
+    graph_hash=hashlib.sha256(open(graph_file,"rb").read()).hexdigest()
+    body=f"feature-orchestrator run: {config['run_id']}\\nnode: a\\ngraph sha256: {graph_hash}"
+    files=[{"path":config["changed_path"]}]
+    emit({"number":config["pr"],"url":f"https://github.com/example/repo/pull/{config['pr']}","state":"MERGED","mergedAt":"2026-11-28T00:00:00Z","mergeCommit":{"oid":config["merge_sha"]},"headRefName":config["branch"],"baseRefName":"main","headRefOid":config["head_sha"],"body":body,"changedFiles":1,"closingIssuesReferences":[],"isCrossRepository":False,"files":files})
+elif args and args[0]=="api" and joined == "api repos/:owner/:repo":
+    emit({"full_name":"example/repo","default_branch":"main"})
+elif args and args[0]=="api" and "/compare/" in joined:
+    transport_or_payload("compare",{"status":"ahead"})
+elif args and args[0]=="api" and "rules/branches/main" in joined:
+    transport_or_payload("rules",config["rules_payload"])
+elif args and args[0]=="api" and "actions/runs?" in joined:
+    transport_or_payload("push",config["push_payload"])
+elif args and args[0]=="api" and "/check-runs" in joined:
+    transport_or_payload("checks",config["checks_payload"])
+else:
+    emit({})
+'''
+with open(mock_path,'w') as out:
+    out.write(mock_source)
+os.chmod(mock_path,os.stat(mock_path).st_mode|stat.S_IXUSR|stat.S_IXGRP|stat.S_IXOTH)
+
+def check_run(name,app_id,row_id,conclusion='success',suite=None):
+    return {'name':name,'status':'completed','conclusion':conclusion,'head_sha':head_sha,'started_at':'2026-11-27T23:55:00Z','completed_at':'2026-11-27T23:59:00Z','id':row_id,'app':{'id':app_id},'check_suite':{'id':suite or row_id}}
+
+def base_config(run_id,pr,branch):
+    return {
+        'run_id':run_id,'pr':pr,'branch':branch,'merge_sha':merge_sha,'head_sha':head_sha,'changed_path':'plugins/soleur/skills/alpha/SKILL.md',
+        'rules_payload':[[{'type':'required_status_checks','parameters':{'required_status_checks':[{'context':'ci','integration_id':123},{'context':'oracle-review-required','integration_id':456}]}},{'type':'merge_queue'}]],
+        'checks_payload':[{'check_runs':[check_run('ci',123,101,suite=101)]},{'check_runs':[check_run('oracle-review-required',456,102,suite=102)]}],
+        'push_payload':{'workflow_runs':[{'id':501,'head_sha':merge_sha,'event':'push','head_branch':'main','status':'completed','conclusion':'success','created_at':'2026-11-28T00:01:00Z','updated_at':'2026-11-28T00:05:00Z','check_suite_id':501}]}
+    }
+
+def output_json(result):
+    lines=[line for line in result.stdout.splitlines() if line.strip()]
+    return json.loads(lines[-1])
+
+def cli(args,config_file=None):
+    env=os.environ.copy()
+    env.update({'FEATURE_ORCHESTRATOR_CONTROL_SECRET':'test-control-secret','FEATURE_ORCHESTRATOR_GH_BIN':mock_path,'FEATURE_ORCHESTRATOR_STATE_ROOT':state_root})
+    if config_file: env['T66_CONFIG']=config_file
+    return subprocess.run(['node',controller,*args],env=env,text=True,capture_output=True)
+
+def require_ok(result,label):
+    assert result.returncode==0,(label,result.returncode,result.stdout,result.stderr)
+
+def setup_case(case,index):
+    run_id=f'run-t66-{case}'
+    pr=6600+index
+    branch=f'feat-orc-{run_id}-a'
+    result=cli(['approve','--graph',fixture,'--run',run_id,'--yes'])
+    require_ok(result,f'{case} approve')
+    result=cli(['run','--offline-mock','--graph',fixture,'--run',run_id])
+    require_ok(result,f'{case} run')
+    payload=output_json(result)
+    envelope=payload['dispatch_envelopes'][0]
+    dispatch=envelope['dispatch_id']
+    session=f't66-session-{case}'
+    common=['--run',run_id,'--node','a','--dispatch-id',dispatch]
+    result=cli(['begin-dispatch-execution',*common,'--session',session,'--envelope-sha256',envelope['envelope_sha256'],'--adapter-pid','999999','--control-secret-sha256',control_hash])
+    require_ok(result,f'{case} begin')
+    result=cli(['record-dispatch-ack',*common,'--session',session,'--envelope-sha256',envelope['envelope_sha256'],'--child-pid','999999','--child-pgid','999999','--child-pid-start','12345'])
+    require_ok(result,f'{case} ack')
+    result=cli(['record-dispatch-child-exit',*common,'--session',session,'--process-group-empty','true','--exit-code','0'])
+    require_ok(result,f'{case} exit')
+    receipt={'schema_version':1,'run_id':run_id,'node_id':'a','branch':branch,'pr':pr,'merge_sha':merge_sha,'terminal_state':'complete','finished_at':'2026-11-28T00:00:00Z','dispatch_id':dispatch}
+    postmerge={'schema_version':1,'pr':pr,'branch':branch,'merge_commit':merge_sha,'status':'pass','ci_on_main':'pass','production_health':'skipped','live_verification':'skipped','verified_at':'2026-11-28T00:00:00Z','blocking_failures':[],'changed_paths':['plugins/soleur/skills/alpha/SKILL.md']}
+    receipt_path=os.path.join(tmp,f'receipt-t66-{case}.json')
+    postmerge_path=os.path.join(tmp,f'postmerge-t66-{case}.json')
+    open(receipt_path,'w').write(json.dumps(receipt)+'\n')
+    open(postmerge_path,'w').write(json.dumps(postmerge)+'\n')
+    config=base_config(run_id,pr,branch)
+    config_path=os.path.join(tmp,f't66-{case}-config.json')
+    return run_id,pr,branch,receipt_path,postmerge_path,config,config_path
+
+scenarios=[]
+def add(case,expect,mutator=None,mode=None):
+    scenarios.append((case,expect,mutator or (lambda config: None),mode or {}))
+
+add('multipage-success','__complete__')
+add('oracle-missing','required-check-absent-at-merge:oracle-review-required',lambda c: c['checks_payload'][1].update(check_runs=[]))
+def oracle_red(c):
+    c['checks_payload'][1]['check_runs'][0]['conclusion']='failure'
+add('oracle-red','required-check-not-green-at-merge:oracle-review-required:failure',oracle_red)
+def merge_queue_only(c):
+    c['push_payload']['workflow_runs'][0]['event']='merge_group'
+add('merge-queue-only','postmerge-ci-main-push-runs-missing',merge_queue_only)
+add('missing-push','postmerge-ci-main-push-runs-missing',lambda c: c['push_payload'].update(workflow_runs=[]))
+add('push-transport','postmerge-ci-push-runs-transport-failure',None,{'push_mode':'transport'})
+add('checks-transport','ci-check-runs-transport-failure',None,{'checks_mode':'transport'})
+add('checks-shape','ci-check-runs-malformed',lambda c: c.update(checks_payload=[{'wrong_shape':[]}]))
+add('checks-empty','ci-check-runs-missing',lambda c: c.update(checks_payload=[{'check_runs':[]}]))
+add('rules-transport','ci-required-rules-transport-failure',None,{'rules_mode':'transport'})
+add('rules-shape','ci-required-rules-malformed',lambda c: c.update(rules_payload={'not':'pages'}))
+
+for index,(case,expect,mutator,modes) in enumerate(scenarios):
+    run_id,pr,branch,receipt_path,postmerge_path,config,config_path=setup_case(case,index)
+    mutator(config)
+    config.update(modes)
+    open(config_path,'w').write(json.dumps(config))
+    result=cli(['record-receipt','--run',run_id,'--node','a','--receipt',receipt_path,'--postmerge-artifact',postmerge_path,'--pr',str(pr)],config_path)
+    require_ok(result,f'{case} record')
+    payload=output_json(result)
+    reasons=';'.join(payload.get('evidence',{}).get('reasons',[]))
+    if expect=='__complete__':
+        assert payload['state']=='complete',(case,payload)
+        assert payload['evidence']['class']=='success',(case,payload)
+    else:
+        assert payload['state']!='complete',(case,payload['state'],reasons)
+        assert expect in reasons,(case,expect,reasons,payload)
+print('production-postmerge-ci-matrix-ok')
+PY66
+assert_contains "$(cat "$SUITE_TMP/t66-matrix.out")" 'production-postmerge-ci-matrix-ok' "production-shaped postmerge CI matrix passes"
 
 
 echo "Passed: $PASS, Failed: $FAIL"
