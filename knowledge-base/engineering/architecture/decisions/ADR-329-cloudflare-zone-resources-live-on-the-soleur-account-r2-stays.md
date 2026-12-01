@@ -137,7 +137,8 @@ the cleanup PR.
 
 ## Cost Impacts
 
-Neutral to slightly lower. The old zone's Pro plan cost $0; the new zone stays on Free (all rule counts fit the Free
+Neutral to slightly lower. The old zone's Pro plan was billed at $25.00/month from 2026-08-05, $112.90 in total per the
+expense ledger (corrected 2026-11-30, #13198: this line said $0); the new zone stays on Free (all rule counts fit the Free
 caps; only Super Bot Fight Mode, configured to `allow`, is lost). Load Balancing (about $5/mo base) is deferred.
 R2 billing is unchanged because R2 did not move. The expense ledger is updated in the cleanup PR.
 
