@@ -190,8 +190,8 @@ for job in inngest_host inngest_host_replace; do
   steps=$(init_steps "$job")
   eq "T8 $job: the one init step's whole content" "$steps" "$EXPECT"
   code=$(job_block "$job" | grep -v '^[[:space:]]*#')
-  eq "T8 $job: no other terraform init" \
-     "$(grep -cE 'terraform([[:space:]]+-[^[:space:]]+)*[[:space:]]+init' <<< "$code")" 0
+  eq "T8 $job: no other terraform init on one line" \
+     "$(grep -cE 'terraform.*[[:space:]]init([[:space:]]|$)' <<< "$code")" 0
   eq "T8 $job: the helper is called once" "$(grep -c 'tf-init-retry' <<< "$code")" 1
   # A job-level env could re-point INFRA_DIR or set TF_CLI_ARGS_init; the others could move or mask the step.
   eq "T8 $job: no job-level env, defaults or continue-on-error" \

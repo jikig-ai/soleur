@@ -12,7 +12,7 @@ Plan: `knowledge-base/project/plans/2026-12-01-fix-release-download-retry-plan.m
 ## 2. GREEN
 
 - [x] 2.1 Add `.github/scripts/tf-init-retry.sh` exactly as in the plan.
-- [x] 2.2 Replace the two `Terraform init` steps (jobs `inngest_host`, `inngest_host_replace`): drop `working-directory:`, `run: bash .github/scripts/tf-init-retry.sh`.
+- [x] 2.2 Replace the two `Terraform init` steps (jobs `inngest_host`, `inngest_host_replace`): drop `working-directory:`, `run: exec bash .github/scripts/tf-init-retry.sh` (exec added at review, T8 as amended).
 - [x] 2.3 Replace the curl line in `.github/actions/infra-credentials/action.yml`. Touch nothing else there (the cf-account-migration gate belongs to #13239).
 
 ## 3. Verify

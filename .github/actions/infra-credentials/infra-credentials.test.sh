@@ -1156,8 +1156,8 @@ else fail "D3: $DL_REQS requests (expected 1), output: $DL_OUT"; fi
 if [[ "$DL_BIN" == "<absent>" ]]; then pass "D3: nothing is extracted"; else fail "D3: extracted [$DL_BIN]"; fi
 if [[ -z "$DL_GHPATH" ]]; then pass "D3: nothing on GITHUB_PATH"; else fail "D3: GITHUB_PATH holds [$DL_GHPATH]"; fi
 
-# A 304 makes curl exit 0 and write no file (measured, curl 8.5.0 and 8.23.0); only sha256sum on the
-# next line can fail the step.
+# A 304 makes curl exit 0 and write no file (measured, curl 8.5.0 and 8.23.0); sha256sum on
+# the next line must be what fails the step (tar after it would fail too).
 run_install "304"
 if dl_failed; then pass "D4: curl rc 0 with no file fails the step (rc=$DL_RC)"
 else fail "D4: curl rc 0 with no file gave rc=$DL_RC"; fi

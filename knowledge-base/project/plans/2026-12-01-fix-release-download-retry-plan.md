@@ -18,7 +18,7 @@ brand_survival_threshold: none
 The fan-out was kept to these four on the brief's instruction; the skill's run-every-agent step was not followed, and the
 150 KB sharp-edges catalogue was searched by topic, not read in full.
 
-1. The call spelling changed: a relative climb out of `INFRA_DIR` reds the infra census, so the helper enters the directory itself. The workflow shrinks by 114 B.
+1. The call spelling changed: a relative climb out of `INFRA_DIR` reds the infra census, so the helper enters the directory itself. The workflow shrinks by 104 B.
 2. Four mutation rows that would have survived were fixed, and two were added (empty `INFRA_DIR`, swallowed output).
 3. The host-boot Doppler download is a second, post-destroy copy of the same gap. Ruled out of this PR; owner item O1.
 4. The merge table gained `image-cve-verdict.yml` and what the per-merge apply really does.
@@ -69,7 +69,7 @@ the API or the saved logs; each matches the brief.
 
 The last row is the curl trap in `2026-09-21-curl-retry-flags-turn-a-throttled-emit-into-success-and-my-stubs-were-looser-than-the-code.md`.
 It is safe here because the next lines (`sha256sum -c`, then `tar`) both fail on a missing file under
-`set -euo pipefail`. Row D4 pins that.
+`set -euo pipefail`. Row D4 pins the "rc 0, no file" outcome with a 304 (see its row).
 
 **Terraform 1.10.5 source** (`internal/providercache/package_install.go`, `installFromHTTPURL`): one plain
 `httpClient.Do`, no retry, no environment knob. `installer.go` step "If our target directory already has the provider
@@ -82,8 +82,8 @@ request` / `to` / URL / `618` on separate lines.
 **Init with these flags has no lasting effect.** It takes no remote lock and writes no remote state (R2, `use_lockfile = false`); `-lockfile=readonly` writes no lockfile. It only fills the runner's local `.terraform/`.
 
 **Byte budget.** The file is 487,299 B; its own ceiling is 488,000 B (`plugins/soleur/test/workflow-file-size.test.ts`),
-and that test says the next PR that adds caller bytes takes the #8385 split. The edit below **removes** 114 B
-(measured: 487,185 B).
+and that test says the next PR that adds caller bytes takes the #8385 split. The edit below **removes** 104 B
+(measured: 487,195 B).
 
 **What pins these lines.** No test pins the init text in this workflow: the init pins in
 `tests/scripts/test-bastion-host-replace-workflow.sh` and
@@ -306,7 +306,7 @@ is allowed (#12440 may add one).
 | 4 | Guard dispatch: the extraction finds no step | RED (suite aborts) |
 | 5 | Second member: a second, unhardened curl added to the body | RED (D5 asserts every recorded call) |
 | 6 | Harness: the server answers 200 to everything | RED (D1 request count) |
-| P | Must PASS: the flags reordered | GREEN |
+| P | Must PASS: a comment line added to the step body | GREEN |
 
 ## Observability
 
@@ -477,5 +477,5 @@ discovery were skipped: a two-site CI fix has no registry counterpart, and the b
 ## Sharp Edges
 
 - A `## User-Brand Impact` section that is empty, placeholder or has no threshold fails `deepen-plan` Phase 4.6.
-- `--retry-max-time` makes curl exit 0 without a file when a 429 carries a long `Retry-After`. Never move the sha256 line.
+- `--retry-max-time` makes curl exit 0 without a file when a 429 carries a long `Retry-After` (curl 8.23.0; rc 22 on 8.5.0). Never move the sha256 line.
 - Never write the helper call as a relative climb out of `INFRA_DIR`: census row G2b fails closed on it.
