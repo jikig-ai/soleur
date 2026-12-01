@@ -165,6 +165,15 @@ async function inspectExecution(controller, envelope, session, controlSecret) {
   }
 }
 
+async function inspectExecutionWithRetry(controller, envelope, session, controlSecret, attempts = 3) {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const inspection = await inspectExecution(controller, envelope, session, controlSecret);
+    if (inspection) return inspection;
+    if (attempt + 1 < attempts) await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return null;
+}
+
 async function heartbeat(controller, envelope, session, controlSecret, streamOffset) {
   return controllerCallBestEffort(controller, [
     "record-heartbeat",
@@ -408,15 +417,26 @@ async function main() {
   try {
     await beginExecution(args.controller, envelope, session, envelopeHash, controlSecret);
   } catch (error) {
-    writeMachineLine(failurePayload("dispatch-adapter-lease-failure", envelope, session, null, null, error));
-    process.exit(1);
+    const inspection = await inspectExecutionWithRetry(args.controller, envelope, session, controlSecret);
+    const lease = inspection?.lease;
+    const recovered = Boolean(inspection?.correlated)
+      && lease?.state === "starting"
+      && lease?.dispatch_id === envelope.dispatch_id
+      && lease?.session === session
+      && lease?.envelope_sha256 === envelopeHash
+      && lease?.adapter_pid === process.pid
+      && lease?.control_secret_sha256 === sha256(controlSecret);
+    if (!recovered) {
+      writeMachineLine(failurePayload("dispatch-adapter-lease-failure", envelope, session, null, null, error, { inspection }));
+      process.exit(1);
+    }
   }
 
   const logFile = `${args.envelope}.claude-stream.jsonl`;
   const stderrFile = `${args.envelope}.claude-stderr.log`;
   const outFd = fs.openSync(logFile, "w", 0o600);
   const errFd = fs.openSync(stderrFile, "w", 0o600);
-  const child = spawn(command[0], command[1], { detached: true, stdio: ["ignore", outFd, errFd], env: { ...process.env, SOLEUR_ORCHESTRATOR_INGESTION_PATH: ingestionFile, SOLEUR_ORCHESTRATOR_ADAPTER_SESSION: session, SOLEUR_ORCHESTRATOR_ENVELOPE_FILE: controlFile } });
+  const child = spawn(command[0], command[1], { detached: true, stdio: ["ignore", outFd, errFd], env: { ...process.env, SOLEUR_ORCHESTRATOR_INGESTION_PATH: ingestionFile, SOLEUR_ORCHESTRATOR_ADAPTER_SESSION: session, SOLEUR_ORCHESTRATOR_ENVELOPE_FILE: controlFile, SOLEUR_ORCHESTRATOR_ENVELOPE_SHA256: envelopeHash } });
   fs.closeSync(outFd);
   fs.closeSync(errFd);
   child.on("error", () => { /* waitForSessionEvidence classifies startup failure below */ });
@@ -444,12 +464,11 @@ async function main() {
   try {
     const startupGraceMs = Number(process.env.FEATURE_ORCHESTRATOR_ADAPTER_STARTUP_GRACE_MS ?? "1500");
     await new Promise((resolve) => setTimeout(resolve, Number.isFinite(startupGraceMs) ? Math.max(0, startupGraceMs) : 1500));
-    if (childExited(child)) throw new Error(`claude exited before dispatch acknowledgment (exit ${child.exitCode}); inspect ${logFile}`);
     const ackOutput = await ack(args.controller, envelope, session, envelopeHash, controlSecret);
     acceptedAck = JSON.parse(ackOutput);
     writeMachineLine({ ok: true, kind: "dispatch-adapter-acceptance", schema_version: 1, harness: args.harness, session, pid: child.pid, envelope_sha256: envelopeHash, control_file: controlFile, ingestion_file: ingestionFile, claude_log: logFile, claude_stderr: stderrFile, ack: acceptedAck });
   } catch (error) {
-    const inspection = await inspectExecution(args.controller, envelope, session, controlSecret);
+    const inspection = await inspectExecutionWithRetry(args.controller, envelope, session, controlSecret);
     if (inspection?.correlated && inspection?.dispatch_ack?.dispatch_id === envelope.dispatch_id && inspection?.dispatch_ack?.session === session && inspection?.node_state === "active") {
       acceptedAck = { ...inspection.dispatch_ack, deadline_at: inspection.deadline_at };
       writeMachineLine({ ok: true, kind: "dispatch-adapter-acceptance", schema_version: 1, harness: args.harness, session, pid: child.pid, envelope_sha256: envelopeHash, control_file: controlFile, ingestion_file: ingestionFile, claude_log: logFile, claude_stderr: stderrFile, ack: acceptedAck, recovered_after_ambiguous_ack: true });

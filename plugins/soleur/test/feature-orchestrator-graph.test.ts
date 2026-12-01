@@ -190,6 +190,8 @@ describe("evidence and terminal classification", () => {
     expect(classifyEvidence({ ...base, receipt: { ...base.receipt, merge_sha: undefined } }).class).toBe("malformed-evidence");
     expect(classifyEvidence({ ...base, postmergeArtifact: { schema_version: 1, status: "pass" } }).class).toBe("malformed-evidence");
     expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, changed_paths: undefined } }).class).toBe("malformed-evidence");
+    expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, verified_at: "not-a-timestamp" } }).class).toBe("malformed-evidence");
+    expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, unexpected_claim: true } }).class).toBe("malformed-evidence");
     expect(classifyEvidence({ ...base, postmergeArtifact: null }).class).toBe("missing-evidence");
     expect(classifyEvidence({ ...base, receipt: null }).class).toBe("missing-evidence");
     expect(classifyEvidence({ ...base, deadlineExceeded: true }).class).toBe("success");

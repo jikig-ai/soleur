@@ -329,15 +329,19 @@ export function classifyEvidence(input) {
   if (value.transportOk === false) return finish("transport-failure");
   if (value.prMerged !== true) return finish("negative-state");
   if (value.postmergeArtifact === null || value.postmergeArtifact === undefined) return finish("missing-evidence");
-  if (!isObject(value.postmergeArtifact) || value.postmergeArtifact.schema_version !== 1 || typeof value.postmergeArtifact.status !== "string") {
+  if (!isObject(value.postmergeArtifact) || value.postmergeArtifact.schema_version !== 1 || !["pass", "fail"].includes(value.postmergeArtifact.status)) {
     return finish("malformed-evidence");
   }
+  const postmergeKeys = new Set(["schema_version", "pr", "branch", "merge_commit", "status", "ci_on_main", "production_health", "live_verification", "verified_at", "blocking_failures", "changed_paths"]);
+  if (Object.keys(value.postmergeArtifact).some((key) => !postmergeKeys.has(key))) return finish("malformed-evidence");
   if (!Number.isInteger(value.postmergeArtifact.pr) || typeof value.postmergeArtifact.branch !== "string" || !/^[a-f0-9]{40}$/.test(String(value.postmergeArtifact.merge_commit ?? ""))) {
     return finish("malformed-evidence");
   }
   if (typeof value.postmergeArtifact.ci_on_main !== "string" || typeof value.postmergeArtifact.production_health !== "string" || typeof value.postmergeArtifact.live_verification !== "string" || typeof value.postmergeArtifact.verified_at !== "string" || !Array.isArray(value.postmergeArtifact.blocking_failures)) {
     return finish("malformed-evidence");
   }
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value.postmergeArtifact.verified_at) || Number.isNaN(Date.parse(value.postmergeArtifact.verified_at))) return finish("malformed-evidence");
+  if (value.postmergeArtifact.blocking_failures.some((item) => typeof item !== "string" || item.length === 0)) return finish("malformed-evidence");
   if (!Array.isArray(value.postmergeArtifact.changed_paths) || value.postmergeArtifact.changed_paths.some((item) => typeof item !== "string" || item.length === 0)) {
     return finish("malformed-evidence");
   }
@@ -368,6 +372,11 @@ export function classifyEvidence(input) {
     const actual = [...value.postmergeArtifact.changed_paths].sort();
     const wanted = [...expected.changed_paths].sort();
     if (JSON.stringify(actual) !== JSON.stringify(wanted)) return finish("malformed-evidence");
+  }
+  if (expected.merged_at !== undefined) {
+    const verifiedAt = Date.parse(value.postmergeArtifact.verified_at);
+    const mergedAt = Date.parse(expected.merged_at);
+    if (!Number.isFinite(verifiedAt) || !Number.isFinite(mergedAt) || verifiedAt < mergedAt) return finish("malformed-evidence");
   }
   if (value.receipt.merge_sha !== undefined && value.postmergeArtifact.merge_commit !== undefined && value.receipt.merge_sha !== value.postmergeArtifact.merge_commit) {
     return finish("malformed-evidence");
