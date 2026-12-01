@@ -2153,7 +2153,7 @@ resource "logtail_exploration_alert" "web_nic_guard_unpinned_url" {
 # FALSE-SILENCE RESIDUAL (accepted, CTO R2/R7). Under treat_as_zero an evaluator error or timeout also reads 0, which
 # this shape reads as healthy. There is no live positive control (the canary above fired once and is out of the config).
 # Compensating controls, each scoped to what it sees: the LUKS key-probe deadman
-# (soleur-inngest-luks-key-probe-deadman-prd, about 26 h to fire) for arms 1 and 3, NOT for a Vector-only outage (its
+# (soleur-inngest-luks-key-probe-deadman-prd, up to about 29 h to fire) for arms 1 and 3, NOT for a Vector-only outage (its
 # feeder also counts the curl phone-home leg, which bypasses Vector) and unverified for arm 2; and the server-probe
 # heartbeat (soleur-inngest-server-probe-prd) for a dark host. The fallback, the heartbeat poller (#12190), is not
 # built, and scoped to egress today. Also not excluded (ADR-218 2026-11-05): partial visibility or lag of rows in the
