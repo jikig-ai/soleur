@@ -49,6 +49,8 @@
 /tests/scripts/lib/inngest-host-replace-gate.sh         @deruelle
 /tests/scripts/lib/inngest-public-sdk-url-preflight.sh  @deruelle
 /tests/scripts/test-inngest-host-replace-gate.sh        @deruelle
+/.github/scripts/tf-init-retry.sh                       @deruelle
+/.github/scripts/test/test-tf-init-retry.sh             @deruelle
 /scripts/test-all.sh                                    @deruelle
 /scripts/lint-orphan-test-suites.sh                    @deruelle
 

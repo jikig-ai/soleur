@@ -1623,6 +1623,8 @@ _suite_budget_ms() {
     # the baseline/vacuity/landing/instrument control (the 23-mutant table is reviewer-only
     # behind HOME_CENSUS_MUTATIONS=1). 15 min is a generous bound for that arm.
     apps/web-platform/test/home-census-mutations) printf '900000\n' ;;
+    # #12906 — serial, 232 s locally at 1217 assertions (1677 now); a later doubling should be a stated fact.
+    apps/web-platform/test/remeasure-sdk-sandbox-network-cache) printf '900000\n' ;;
     *) return 0 ;;
   esac
 }
@@ -7551,6 +7553,17 @@ if want_webplat; then
       "bash apps/web-platform/test/home-census-mutations.test.sh"
   else
     run_suite "apps/web-platform/test/home-census-mutations" bash apps/web-platform/test/home-census-mutations.test.sh
+  fi
+
+  # #12906 PR-1b: the offline and real-kernel suite of the Agent SDK allow-cache re-measure script. EXPLICIT, and in THIS
+  # shard, for the same reason as destroy-ask-mutation: it runs apps/web-platform/node_modules/.bin/tsx, which the
+  # `test-scripts` legs do not install. VITEST_SHARD partitions vitest only, so it runs on the FIRST shard of whatever
+  # matrix size is configured (`1/*`, never a literal `1/2`) and declines on the others.
+  if [[ -z "${VITEST_SHARD:-}" || "${VITEST_SHARD}" == 1/* ]]; then
+    run_suite "apps/web-platform/test/remeasure-sdk-sandbox-network-cache" bash apps/web-platform/test/remeasure-sdk-sandbox-network-cache.test.sh
+  else
+    skip_suite "apps/web-platform/test/remeasure-sdk-sandbox-network-cache" "test-webplat-first-shard" \
+      "bash apps/web-platform/test/remeasure-sdk-sandbox-network-cache.test.sh"
   fi
 
   # #9815: the wrapper + eligibility suite for the `related` narrowing. EXPLICIT,

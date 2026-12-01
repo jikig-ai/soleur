@@ -185,6 +185,7 @@ const EXPECTED_SITES: Record<string, Site> = {
   "scripts/plugin-root-sandbox-propagation-probe.mjs": { role: "noise", kinds: { bare: 1 } },
   "scripts/agent-outer-wrap-debug.sh": { role: "operator-tool", kinds: { BWRAP_PATH: 1, literal: 1 } },
   "scripts/bwrap-userns-seccomp-probe.sh": { role: "operator-tool", kinds: { literal: 1 } },
+  "scripts/remeasure-sdk-sandbox-network-cache.sh": { role: "operator-tool", kinds: { literal: 1 } },
 };
 const SPAWN_FILES = Object.entries(EXPECTED_SITES).filter(([, s]) => s.role === "spawn");
 
