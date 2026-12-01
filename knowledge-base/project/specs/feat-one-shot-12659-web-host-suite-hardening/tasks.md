@@ -26,4 +26,4 @@ Plan: `knowledge-base/project/plans/2026-11-30-test-harden-web-host-infra-suites
 - [x] 4.1 PR body: Ref #12659, Ref #9421, evidence tables; stays draft.
 - [x] 4.2 Comment on #12659: fixed items, and K5, K6, K7, L2, W1, W3, W4 plus the stale `variables.tf` comment as still open.
 - [x] 4.2b Residue items 1-4 of #12659 comment 7289692736, one reviewed round (2026-12-01).
-- [ ] 4.3 When the hold lifts: merge `origin/main` (done 2026-12-01, again if main moves), re-run CI, re-check Terraform triggers, read the plan, stop if it differs from list (a).
+- [x] 4.3 When the hold lifts: merge `origin/main` (done 2026-12-01, again if main moves), re-run CI, re-check Terraform triggers, read the plan, stop if it differs from list (a).

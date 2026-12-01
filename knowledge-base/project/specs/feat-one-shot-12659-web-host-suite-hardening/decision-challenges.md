@@ -31,3 +31,9 @@
 - Items 1-4 of #12659 comment 7289692736 are closed (7575ef6372; seat findings 81ee922718 and the commit after it). One round: security, test-design and verifier seats, then one verification pass. No P1 or P2; every P3 raised on this PR's own text was fixed. Not changed: the suite still does not read `reboot<x` or a quote inside the call (the comment names what is read).
 - Measured floors: kernel-currency 67, web-hosts-generic 78 (fresh-boot-ready 75, lb-weight-gate 685, EU 40 unchanged). This replaces the 75 in the merge-order rows: if 13169 lands first, the measured expectation is 79.
 - Pre-merge reads, 2026-12-01: main moved past the last plan (d5897d4bb1) and the only later drift run, 46587190240, failed at `terraform init` (HTTP 618 from a release download), so no plan of current main equals list (a). The read stops here; no merge was asked for.
+
+## Addendum 2, 2026-12-01: plan, owner rulings, merge authorization
+
+- Drift run 46615935485 (owner's typed go naming the command, head 336a45439f) equals list (a), 8/1/6, #10835 comment 7306727597.
+- Owner ruling: that plan still counts with main at 291c4e2491 (#13224, one test file), and then at 6762395393 (#13220: hooks, scripts, runbooks, docs, skills; no file Terraform reads).
+- Owner authorized the merge ("yes", then "merge") after being told it starts an app release and a production deploy that probably fail today (HTTP 618 downloads, and the read credential that #13239 addresses). The infra apply is skipped by the token commit. Condition kept: stop if main gains a file Terraform reads before the enqueue.
