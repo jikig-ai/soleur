@@ -559,6 +559,7 @@ pass_row P10-if-then-canary       'm_repl canary "docker run -d" "if docker run 
 pass_row P11-arithmetic-shift-no-docker 'm_append_lines "$CI_DEPLOY_REL" "x=\$(( 1 <<3 ))" "echo done"'
 pass_row P12-token-mount-first-env-long 'm_del prod "-v /var/lib/soleur/egress-tokens"; m_ins_at prod "-v /mnt/data/workspaces:/workspaces" "-v /var/lib/soleur/egress-tokens:/var/lib/soleur/egress-tokens \\"; m_repl prod "-e SOLEUR_EGRESS_REAPER=1" "--env SOLEUR_EGRESS_REAPER=1"'
 pass_row P13-switch-named-in-comment 'm_append "$CI_DEPLOY_REL" "# NODE_TLS_REJECT_UNAUTHORIZED must stay unset everywhere"; m_append "$CLOUD_INIT_REL" "# NODE_TLS_REJECT_UNAUTHORIZED must stay unset"'
+pass_row P14-ci-deploy-fragment-is-test-bytes 'm_write apps/web-platform/infra/ci-deploy-test-99-synthetic.sh "docker run --name soleur-web-platform img"'
 pass_row P9-trailing-comment      'm_repl prod "; then" "; then # trailing note"'
 
 # ---------------------------------------------------------------------------------------
@@ -777,7 +778,7 @@ if [ "$((PASS + FAIL))" -ne "$ROWS" ]; then
   printf '[FATAL] accounting identity: passes(%s) + fails(%s) != rows(%s) - a verdict was discarded\n' "$PASS" "$FAIL" "$ROWS" >&2
   exit 1
 fi
-MIN_ROWS=366  # #12910 round 2 (Q3): +2, K33f and K33g (K33e re-pointed to the declared empty first-boot key)
+MIN_ROWS=367  # #12910 round 2 (Q3): +2, K33f and K33g (K33e re-pointed to the declared empty first-boot key)
 if [ "$ROWS" -lt "$MIN_ROWS" ]; then
   printf '[FATAL] anti-vacuity floor: only %s rows ran, floor is %s\n' "$ROWS" "$MIN_ROWS" >&2
   exit 1

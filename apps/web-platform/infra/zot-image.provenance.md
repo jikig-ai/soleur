@@ -53,15 +53,15 @@ Recovery procedure (the whole procedure lives here, not in a plan that will be a
 
 1. **Revert the squash-merge commit of the change that set the current pin, wholesale**
    (`git revert <sha>`). It returns, together: the four values in `zot-registry.tf`, this sidecar, the
-   `zot vX.Y.Z` claim comments the staleness gate requires in `ci-deploy.test.sh` and
+   `zot vX.Y.Z` claim comments the staleness gate requires in `ci-deploy-test-05-retry-login-credential-hygiene.sh` and
    `cloud-init-registry.yml`, and the three-name hosts-file deny at all seven sites. `ci-deploy.sh` is
-   deliberately NOT a claim carrier (check 11): expect conflicts in `ci-deploy.sh`, `ci-deploy.test.sh`
+   deliberately NOT a claim carrier (check 11): expect conflicts in `ci-deploy.sh`, `ci-deploy-test-05-retry-login-credential-hygiene.sh`
    and this sidecar (later edits sit beside the reverted hunks), and NOT only there: a revert of that
    commit also reverts its non-conflicting hunks, which would put the fan-out signature back on curl's
    argv. So do not resolve hunk by hunk. Keep the CURRENT `ci-deploy.sh` wholesale
    (`git checkout HEAD -- apps/web-platform/infra/ci-deploy.sh`: its claim-free pointer comment, stdin-config
    curl call and environment-only signer are independent of the pin and must survive); keep the CURRENT
-   `ci-deploy.test.sh` and change only its `zot v2.1.22` tokens to `zot v2.1.20`; take this sidecar's
+   `ci-deploy-test-05-retry-login-credential-hygiene.sh` and change only its `zot v2.1.22` tokens to `zot v2.1.20`; take this sidecar's
    REVERTED side. The revert also re-adds the `ci-deploy.sh` row to
    `scripts/lint-shell-trace-credential-refusal-e.baseline.txt` and
    `scripts/fixtures/shell-trace-refusal/rule-e-census-ceiling.tsv`: restore both from the pre-revert tree
@@ -157,11 +157,11 @@ re-verification — run the pinned image or downgrade the claim.
 **Trigger files carry no version-scoped claim.** `ci-deploy.sh` feeds `triggers_replace` of the web
 hosts' SSH provisioners, so a `zot vX.Y.Z` token in it would make every bump redeliver the script to
 both hosts for a comment. Staleness check 11 enforces zero claims there; check 7 covers the real
-carriers (`ci-deploy.test.sh`, `cloud-init-registry.yml`).
+carriers (`ci-deploy-test-05-retry-login-credential-hygiene.sh`, `cloud-init-registry.yml`).
 
 | Claim | Location | Status |
 |---|---|---|
-| GET `/v2/` answers 200 or 401, **never 403**, with this repo's exact `accessControl` | `ci-deploy.test.sh`, the 401 fixture comment (the version-bearing claim); `ci-deploy.sh`, above `_docker_login_failure_class`, carries a pointer to this row and NO version | Re-measured against v2.1.22 on 2026-10-08 — see `## Bump procedure` step 4: anonymous 401, pull user 200, push user 200, wrong password 401 (dockerd stderr `failed with status: 401 Unauthorized`), a user with zero policies 200 on `/v2/` and 403 on a manifest read, zero 403 on `/v2/`. This measurement is what makes the `authz_denied` arm a tripwire rather than a live arm. |
+| GET `/v2/` answers 200 or 401, **never 403**, with this repo's exact `accessControl` | `ci-deploy-test-05-retry-login-credential-hygiene.sh`, the 401 fixture comment (the version-bearing claim); `ci-deploy.sh`, above `_docker_login_failure_class`, carries a pointer to this row and NO version | Re-measured against v2.1.22 on 2026-10-08 — see `## Bump procedure` step 4: anonymous 401, pull user 200, push user 200, wrong password 401 (dockerd stderr `failed with status: 401 Unauthorized`), a user with zero policies 200 on `/v2/` and 403 on a manifest read, zero 403 on `/v2/`. This measurement is what makes the `authz_denied` arm a tripwire rather than a live arm. |
 | No sanctioned on-demand gc HTTP endpoint is exposed | `cloud-init-registry.yml`, config.json rationale block | Re-measured against v2.1.22 on 2026-10-08: `/v2/_zot/gc`, `/v2/_catalog/gc`, `/_zot/gc`, `/v2/_zot/ext/gc` all 404. Non-adoption of an on-boot gc trigger is unchanged. |
 | With `readTimeout`/`writeTimeout` omitted, zot supplies 60000000000 ns for both | `cloud-init-registry.yml`, the `http.readTimeout` rationale block | Re-read against v2.1.22 on 2026-10-08 from the pinned digest's own boot config (`"ReadTimeout":60000000000`, `"WriteTimeout":60000000000`). |
 | `reusable-release.yml` states zot's built-in ReadTimeout/WriteTimeout (60000000000 ns) | `.github/workflows/reusable-release.yml` | Unregistered (found by the #9252 bump; update at the next bump). True of v2.1.22 too (the row above); left alone because editing a workflow removes the agent admin-merge path. Staleness check 7 does not read it. |
@@ -221,7 +221,7 @@ staleness gate's failure message points at. Do all of it, in order:
    rather than shipping a false comment.
 5. **Re-check the `registry-boot-guard.test.sh` coupling** above if the config JSON moved.
 6. **Re-stamp `Capture date (UTC)`** and run `bash zot-image-staleness.test.sh` — it must
-   exit 0. A bump edits the claim comments in `ci-deploy.test.sh` and `cloud-init-registry.yml` and
+   exit 0. A bump edits the claim comments in `ci-deploy-test-05-retry-login-credential-hygiene.sh` and `cloud-init-registry.yml` and
    never `ci-deploy.sh` (check 11); if a bump seems to need an edit there, the claim has crept back.
 7. **Publish the boot asset BEFORE the bump merges** (#8714 5.3b-iii). The registry host boots
    from a release asset, not from ghcr.io, so a merged pin with no asset refuses every replace
