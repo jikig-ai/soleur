@@ -29,6 +29,8 @@ read nothing holds nothing. An absent or failed resolver keeps the old reading.
 When one row feeds two consumers, a fix that teaches the first what the row means leaves the second with the old meaning.
 Grep the row's other readers in the same loop before closing the first fix.
 
+Recurred 2026-11-30 in a session that ran the copy from before the fix: [the fix was on main](../workflow-issues/2026-11-30-the-fix-was-on-main-and-my-session-ran-the-copy-from-before-it.md).
+
 ## Session Errors
 
 1. **`grep -r --include='*.test.sh'` listed files that did not match, and a loop ran them through `bash`.** Recovery: each
