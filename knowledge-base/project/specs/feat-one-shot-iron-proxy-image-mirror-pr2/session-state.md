@@ -12,7 +12,7 @@ run_health_dir: .soleur/runs/feat-one-shot-iron-proxy-image-mirror-pr2-20261201T
 - A-4 holds: no edit to docs/legal, the published legal mirror, web-egress-toggle.tsx copy, DPA Schedule 4 or GDPR Policy section 9.
 - NOT in scope: production config referencing the image, session CA, router, mTLS hook, NO_PROXY change, SandboxNetworkAccess allow (PR-3). Broker stays dark.
 - CTO owns technical forks, CLO legal; never ask the operator technical questions.
-- CI is the test gate (operator, earlier in session).
+- ci-is-the-gate: operator asked to rely on CI instead of waiting for the local battery, 2026-12-01
 
 ## Operator Holds
 
