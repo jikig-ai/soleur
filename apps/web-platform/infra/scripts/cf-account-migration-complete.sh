@@ -65,11 +65,22 @@ readonly CFAM_EXEMPT_WORKFLOWS=(
   apply-github-infra.yml apply-sentry-infra.yml apply-git-data-root-key.yml git-data-rung2-rehearsal.yml
   inngest-provision-rehearsal.yml mint-origin-ca-cert.yml cutover-inngest.yml git-data-cutover.yml
   web-host-escrow-diagnose.yml
+  canary-status.yml deploy-inngest-image.yml inngest-link-flip.yml restart-inngest-server.yml
+  scheduled-followthrough-sweeper.yml scheduled-inngest-health.yml
 )
 # The plan-only / migrator subset: they plan (and the migrator applies) the root by design.
 readonly CFAM_PLAN_ONLY_WORKFLOWS=(cf-account-migrate.yml scheduled-terraform-drift.yml)
-# Jobs of apply-web-platform-infra.yml that call the credential loader but run no Terraform.
-readonly CFAM_EXEMPT_JOBS=(entrypoint_audit registry_pull_path_gate registry_store_restore)
+# <workflow>/<job> pairs that call the credential loader but run no Terraform. The apply-web-platform-infra
+# trio predates the pair format; the key-rotate redeploy jobs and the web-platform-release deploy jobs are
+# the deploy-channel-only jobs the #13006 post-merge census found — they hold no state-read credential by
+# design (the least-privilege invariant the workflow suites pin), so the gate could never evaluate for them,
+# and they run no Terraform for it to protect. Exemption is the script's own never-Terraform criterion.
+readonly CFAM_EXEMPT_JOBS=(
+  apply-web-platform-infra.yml/entrypoint_audit apply-web-platform-infra.yml/registry_pull_path_gate
+  apply-web-platform-infra.yml/registry_store_restore
+  key-rotate.yml/redeploy inngest-key-rotate.yml/redeploy
+  web-platform-release.yml/deploy web-platform-release.yml/verify-peer-deploy
+)
 
 _cfam_unreadable() { # <reason> <message>
   printf '%s verdict=cf-account-migration-state-unreadable reason=%s\n' "$P" "$1"
@@ -214,10 +225,10 @@ cfam_scope() {
   for w in "${CFAM_EXEMPT_WORKFLOWS[@]}"; do
     if [[ "$wf" == "$w" ]]; then printf 'exempt-workflow %s\n' "$wf"; return 0; fi
   done
+  for j in "${CFAM_EXEMPT_JOBS[@]}"; do
+    if [[ "$wf/$job" == "$j" ]]; then printf 'exempt-job %s\n' "$job"; return 0; fi
+  done
   if [[ "$wf" == "apply-web-platform-infra.yml" ]]; then
-    for j in "${CFAM_EXEMPT_JOBS[@]}"; do
-      if [[ "$job" == "$j" ]]; then printf 'exempt-job %s\n' "$job"; return 0; fi
-    done
     if [[ "$job" == "web_host_replace" && "$ev" == "workflow_dispatch" && "$key" == "web-2" ]]; then
       printf 'gated web2-replace\n'
       return 0
