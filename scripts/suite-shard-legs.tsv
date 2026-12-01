@@ -169,6 +169,8 @@ plugins/soleur/skills/review/test/emit-review-trailer.test.sh	11
 plugins/soleur/skills/review/test/ensure-semgrep.test.sh	11
 plugins/soleur/skills/review/test/fix-round-seats.test.sh	12
 plugins/soleur/skills/review/test/review-scan-gate.test.sh	2
+plugins/soleur/skills/session-retrospective-compound/test/proposal-queue.test.sh	10
+plugins/soleur/skills/session-retrospective-compound/test/retrospective-redact.test.sh	12
 plugins/soleur/skills/skill-security-scan/test/argv-ceiling.test.sh	10
 plugins/soleur/skills/skill-security-scan/test/meta-dir-reap.test.sh	2
 plugins/soleur/skills/skill-security-scan/test/parse-override.test.sh	6
@@ -443,7 +445,7 @@ scripts/followthroughs/ci-push-dedupe-soak-9512	12
 scripts/followthroughs/discord-blog-webhook-fallback	4
 scripts/followthroughs/dispatch-recovery-sweeper-11211	9
 scripts/followthroughs/inngest-bs-token-restage-7596	3
-scripts/followthroughs/inngest-cli-apply-window-7463	3
+scripts/followthroughs/inngest-cli-version-12787	12
 scripts/followthroughs/inngest-hostmetrics-trim-11602	7
 scripts/followthroughs/inngest-luks-keeper-dark-11265	9
 scripts/followthroughs/inngest-provision-rehearsal-capture	8

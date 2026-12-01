@@ -64,6 +64,7 @@
 .claude/hooks/skill-context-queries.test.sh	knowledge-base/marketing
 .claude/hooks/skill-context-queries.test.sh	knowledge-base/marketing/brand-guide.md
 apps/web-platform/infra/inngest-luks-sole-copy	knowledge-base/engineering/operations/runbooks
+apps/web-platform/infra/inngest-luks-sole-copy	knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-red-run.md
 apps/web-platform/infra/inngest-luks-sole-copy	knowledge-base/engineering/operations/runbooks/cloudflare-account-migration.md
 apps/web-platform/infra/inngest-luks-sole-copy	knowledge-base/engineering/operations/runbooks/git-data-birth.md
 apps/web-platform/infra/inngest-luks-sole-copy	knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md
@@ -237,6 +238,7 @@ scripts/followthrough-varq-ban	knowledge-base/project/specs
 scripts/followthroughs/discord-blog-webhook-fallback	knowledge-base/marketing/distribution-content
 scripts/followthroughs/home-census-run-10455	knowledge-base/engineering/operations/runbooks/home-census.md
 scripts/followthroughs/inngest-bs-token-restage-7596	knowledge-base/engineering/operations/runbooks/betterstack-log-query.md
+scripts/followthroughs/inngest-cli-version-12787	knowledge-base/engineering/operations/runbooks/betterstack-log-query.md
 scripts/followthroughs/inngest-hostmetrics-trim-11602	knowledge-base/engineering/operations/runbooks/betterstack-log-query.md
 scripts/followthroughs/pr-battery-gate-saving-9323	knowledge-base/engineering/architecture/diagrams
 scripts/followthroughs/registry-clientip-alert-7530	knowledge-base
@@ -362,6 +364,7 @@ tests/hooks/emissions	knowledge-base/engineering/operations/runbooks/origin-tls-
 tests/scripts/argv-bearer-sweep	knowledge-base/project
 tests/scripts/argv-bearer-sweep	knowledge-base/project/specs/archive/20261113-090857-feat-one-shot-9927-d2-2-new-write-path/relay-inngest-write-token.sh
 tests/scripts/bastion-host-birth-gate	knowledge-base/engineering/operations/runbooks
+tests/scripts/bastion-host-birth-gate	knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-red-run.md
 tests/scripts/bastion-host-birth-gate	knowledge-base/engineering/operations/runbooks/cloudflare-account-migration.md
 tests/scripts/bastion-host-birth-gate	knowledge-base/engineering/operations/runbooks/git-data-birth.md
 tests/scripts/bastion-host-birth-gate	knowledge-base/project/specs
@@ -376,6 +379,7 @@ tests/scripts/git-data-rung2-evidence-capture	knowledge-base/project/learnings
 tests/scripts/inngest-host-dark-gate	knowledge-base/engineering/operations/runbooks/inngest-server.md
 tests/scripts/inngest-host-dark-gate	knowledge-base/project/specs/archive/20261113-090857-feat-one-shot-9927-d2-2-new-write-path/relay-inngest-write-token.sh
 tests/scripts/inngest-host-shape-gate	knowledge-base/engineering/operations/runbooks
+tests/scripts/inngest-host-shape-gate	knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-red-run.md
 tests/scripts/inngest-host-shape-gate	knowledge-base/engineering/operations/runbooks/cloudflare-account-migration.md
 tests/scripts/inngest-host-shape-gate	knowledge-base/engineering/operations/runbooks/git-data-birth.md
 tests/scripts/inngest-host-shape-gate	knowledge-base/project/specs
