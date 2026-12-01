@@ -1891,6 +1891,408 @@ assert_eq "0" "$t54_adapter_rc" "fast-exiting child with exact ingestion evidenc
 assert_contains "$(cat "$SUITE_TMP/t54adapter.out")" 'dispatch-adapter-acceptance' "fast-exit adapter acceptance is recorded"
 assert_contains "$(cat "$STATE/run-t54/journal.json")" '"state":"active"' "fast-exit acknowledgment reaches active state"
 
+
+
+echo "=== T55: production issue creation keeps gh writes outside the run lock ==="
+python3 - <<'PY55GRAPH' "$FIXTURES/valid.json" "$SUITE_TMP/valid-t55.json"
+import json,sys
+src,out=sys.argv[1:]
+g=json.load(open(src))
+g['origin']['design_sha256']='5'+g['origin']['design_sha256'][1:]
+json.dump(g,open(out,'w'))
+PY55GRAPH
+run_cli "$SUITE_TMP/t55a.out" "$SUITE_TMP/t55a.rc" approve --graph "$SUITE_TMP/valid-t55.json" --run run-t55 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t55a.rc")" "run-t55 approval succeeds"
+cat > "$SUITE_TMP/mock-gh-t55" <<'SH55'
+#!/usr/bin/env bash
+if [[ "$1" == "issue" && "$2" == "create" ]]; then
+  count_file="$MOCK_GATE_DIR/count"
+  count=0
+  [[ -f "$count_file" ]] && count=$(cat "$count_file")
+  count=$((count + 1))
+  printf '%s' "$count" > "$count_file"
+  body=""
+  title=""
+  while [[ $# -gt 0 ]]; do
+    if [[ "$1" == "--body" ]]; then body="$2"; shift 2; continue; fi
+    if [[ "$1" == "--title" ]]; then title="$2"; shift 2; continue; fi
+    shift
+  done
+  printf '%s' "$body" > "$MOCK_GATE_DIR/body-$count"
+  printf '%s' "$title" > "$MOCK_GATE_DIR/title-$count"
+  if [[ "$count" == "1" ]]; then
+    printf 'write-started\n' >> "$MOCK_GATE_DIR/write-started"
+    for _ in $(seq 1 200); do
+      [[ -f "$MOCK_GATE_DIR/release" ]] && break
+      sleep 0.05
+    done
+  fi
+  printf 'https://github.com/example/repo/issues/%s\n' "$((960 + count))"
+  exit 0
+fi
+if [[ "$1" == "issue" && "$2" == "view" ]]; then
+  number="${3##*/}"
+  index=$((number - 960))
+  python3 - "$MOCK_GATE_DIR/body-$index" "$number" <<'PYGH'
+import json,sys,os
+body=open(sys.argv[1]).read() if os.path.exists(sys.argv[1]) else ""
+number=int(sys.argv[2])
+title=open(sys.argv[1].replace("body-","title-")).read() if os.path.exists(sys.argv[1].replace("body-","title-")) else ""
+print(json.dumps({"number":number,"title":title,"body":body,"url":f"https://github.com/example/repo/issues/{number}","state":"OPEN"}))
+PYGH
+  exit 0
+fi
+if [[ "$1" == "issue" && "$2" == "list" ]]; then
+  python3 - "$MOCK_GATE_DIR" <<'PYGH'
+import json,sys,os,glob
+rows=[]
+for file in glob.glob(os.path.join(sys.argv[1],'body-*')):
+    index=int(file.rsplit('-',1)[1])
+    number=960+index
+    title_path=file.replace("body-","title-")
+    title=open(title_path).read() if os.path.exists(title_path) else ""
+    rows.append({"number":number,"title":title,"body":open(file).read(),"url":f"https://github.com/example/repo/issues/{number}","state":"OPEN"})
+print(json.dumps(rows))
+PYGH
+  exit 0
+fi
+if [[ "$1" == "pr" && "$2" == "list" ]]; then printf '[]\n'; exit 0; fi
+exit 0
+SH55
+chmod +x "$SUITE_TMP/mock-gh-t55"
+mkdir -p "$SUITE_TMP/t55-gate"
+export MOCK_GATE_DIR="$SUITE_TMP/t55-gate"
+(
+  set +e
+  FEATURE_ORCHESTRATOR_GH_BIN="$SUITE_TMP/mock-gh-t55" FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" run --write-issues --graph "$SUITE_TMP/valid-t55.json" --run run-t55 >"$SUITE_TMP/t55run.out" 2>&1
+  printf '%s' "$?" >"$SUITE_TMP/t55run.rc"
+) & t55_run_pid=$!
+for _ in $(seq 1 100); do
+  [[ -f "$SUITE_TMP/t55-gate/write-started" ]] && break
+  sleep 0.05
+done
+[[ -f "$SUITE_TMP/t55-gate/write-started" ]] || { echo "FATAL: run did not enter issue creation" >&2; exit 2; }
+t55_start=$(python3 - <<'PYTIME'
+import time
+print(time.time())
+PYTIME
+)
+run_cli "$SUITE_TMP/t55status.out" "$SUITE_TMP/t55status.rc" status --run run-t55 --json
+t55_end=$(python3 - <<'PYTIME'
+import time
+print(time.time())
+PYTIME
+)
+python3 - <<'PY55TIME' "$t55_start" "$t55_end"
+import sys
+elapsed=float(sys.argv[2])-float(sys.argv[1])
+assert elapsed < 3.0, f'status blocked behind issue creation network writes for {elapsed:.3f}s'
+print('issue-creation-lock-boundary-ok')
+PY55TIME
+touch "$SUITE_TMP/t55-gate/release"
+wait "$t55_run_pid" || true
+assert_eq "0" "$(cat "$SUITE_TMP/t55status.rc")" "status remains available during issue creation network writes"
+assert_eq "0" "$(cat "$SUITE_TMP/t55run.rc")" "production issue creation and dispatch succeed after the network write"
+python3 - <<'PY55ENV' "$SUITE_TMP/t55run.out"
+import json,sys
+payload=json.loads(open(sys.argv[1]).read().splitlines()[0])
+assert len(payload['dispatch_envelopes']) == 1, payload['dispatch_envelopes']
+assert payload['dispatch_envelopes'][0]['node_id'] == 'a'
+print('post-creation-envelope-ok')
+PY55ENV
+
+
+echo "=== T56: post-reset artifact watch persists until explicit operator clearance ==="
+run_cli "$SUITE_TMP/t56a.out" "$SUITE_TMP/t56a.rc" approve --graph "$FIXTURES/valid.json" --run run-t56 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t56a.rc")" "run-t56 approval succeeds"
+run_cli "$SUITE_TMP/t56r.out" "$SUITE_TMP/t56r.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t56
+assert_eq "0" "$(cat "$SUITE_TMP/t56r.rc")" "run-t56 offer succeeds"
+python3 - <<'PY56' "$SUITE_TMP/t56r.out" >"$SUITE_TMP/t56-env.tsv"
+import json,sys
+payload=json.loads(open(sys.argv[1]).read().splitlines()[0])
+envelope=payload['dispatch_envelopes'][0]
+print(f"{envelope['node_id']}\t{envelope['dispatch_id']}\t{envelope['envelope_sha256']}")
+PY56
+IFS=$'\t' read -r t56_node t56_dispatch t56_hash < "$SUITE_TMP/t56-env.tsv"
+run_cli "$SUITE_TMP/t56begin.out" "$SUITE_TMP/t56begin.rc" begin-dispatch-execution --run run-t56 --node "$t56_node" --dispatch-id "$t56_dispatch" --envelope-sha256 "$t56_hash" --session test-session-t56 --adapter-pid 999999 --control-secret-sha256 d3a736e05e84d8f17decac4eba3dee668372eeb360e4ec3dac1db9b05f0ec363
+assert_eq "0" "$(cat "$SUITE_TMP/t56begin.rc")" "run-t56 execution lease is acquired"
+run_cli "$SUITE_TMP/t56reset.out" "$SUITE_TMP/t56reset.rc" reset-dispatch --run run-t56 --node "$t56_node" --yes --confirm-child-terminated
+assert_eq "0" "$(cat "$SUITE_TMP/t56reset.rc")" "run-t56 pre-acceptance reset succeeds"
+run_cli "$SUITE_TMP/t56scan1.out" "$SUITE_TMP/t56scan1.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t56
+assert_eq "0" "$(cat "$SUITE_TMP/t56scan1.rc")" "run-t56 first post-reset scan succeeds"
+python3 - <<'PY56A' "$SUITE_TMP/t56scan1.out"
+import json,sys
+payload=json.loads(open(sys.argv[1]).read().splitlines()[0])
+assert payload['dispatch_envelopes']==[], payload['dispatch_envelopes']
+print('first-scan-no-envelope-ok')
+PY56A
+run_cli "$SUITE_TMP/t56scan2.out" "$SUITE_TMP/t56scan2.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t56
+assert_eq "0" "$(cat "$SUITE_TMP/t56scan2.rc")" "run-t56 second post-reset scan succeeds"
+python3 - <<'PY56B' "$SUITE_TMP/t56scan2.out" "$STATE/run-t56/journal.json"
+import json,sys
+payload=json.loads(open(sys.argv[1]).read().splitlines()[0])
+journal=json.load(open(sys.argv[2]))
+assert payload['dispatch_envelopes']==[], payload['dispatch_envelopes']
+assert journal['nodes']['a'].get('prior_unaccepted_execution'), 'artifact watch cleared without operator clearance'
+print('persistent-artifact-watch-ok')
+PY56B
+run_cli "$SUITE_TMP/t56clearref.out" "$SUITE_TMP/t56clearref.rc" reset-dispatch --run run-t56 --node "$t56_node" --yes
+assert_eq "1" "$(cat "$SUITE_TMP/t56clearref.rc")" "artifact watch clearance requires explicit operator confirmation"
+run_cli "$SUITE_TMP/t56clear.out" "$SUITE_TMP/t56clear.rc" reset-dispatch --run run-t56 --node "$t56_node" --yes --confirm-child-terminated
+assert_eq "0" "$(cat "$SUITE_TMP/t56clear.rc")" "explicit artifact watch clearance succeeds"
+assert_contains "$(cat "$SUITE_TMP/t56clear.out")" '"artifact_watch_cleared":true' "artifact watch clearance is machine-visible"
+run_cli "$SUITE_TMP/t56retry.out" "$SUITE_TMP/t56retry.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t56
+assert_eq "0" "$(cat "$SUITE_TMP/t56retry.rc")" "post-clearance retry run succeeds"
+python3 - <<'PY56ENV' "$SUITE_TMP/t56retry.out"
+import json,sys
+payload=json.loads(open(sys.argv[1]).read().splitlines()[0])
+assert len(payload['dispatch_envelopes']) == 1, payload['dispatch_envelopes']
+assert payload['dispatch_envelopes'][0]['node_id'] == 'a'
+print('post-clearance-envelope-ok')
+PY56ENV
+
+echo "=== T57: cleanup comment recovery uses a durable idempotency marker and fails closed on malformed probes ==="
+run_cli "$SUITE_TMP/t57a.out" "$SUITE_TMP/t57a.rc" approve --graph "$SUITE_TMP/independent.json" --run run-t57 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t57a.rc")" "run-t57 approval succeeds"
+python3 - <<'PY57' "$STATE/run-t57/journal.json"
+import json,sys
+p=sys.argv[1]
+j=json.load(open(p))
+j['nodes']['x']['issue']='https://github.com/example/repo/issues/571'
+j['nodes']['x']['state']='complete'
+json.dump(j,open(p,'w'),indent=2)
+PY57
+t57_marker=$(python3 - <<'PY57KEY'
+import hashlib
+key='x:complete:orchestrator-terminal:https://github.com/example/repo/issues/571'
+print('orchestrator-cleanup-key: '+hashlib.sha256(key.encode()).hexdigest())
+PY57KEY
+)
+cat > "$SUITE_TMP/mock-gh-t57" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$MOCK_GH_LOG"
+if [[ "$1" == "issue" && "$2" == "view" ]]; then
+  python3 - <<'PYGH'
+import json,os
+print(json.dumps({"comments":[{"body":"already applied\n\n<!-- "+os.environ["CLEANUP_MARKER"]+" -->"}]}))
+PYGH
+  exit 0
+fi
+exit 0
+SH
+chmod +x "$SUITE_TMP/mock-gh-t57"
+: > "$SUITE_TMP/gh-t57.log"
+MOCK_GH_LOG="$SUITE_TMP/gh-t57.log" CLEANUP_MARKER="$t57_marker" FEATURE_ORCHESTRATOR_GH_BIN="$SUITE_TMP/mock-gh-t57" run_cli "$SUITE_TMP/t57clean.out" "$SUITE_TMP/t57clean.rc" cleanup-issues --run run-t57 --node x
+assert_eq "0" "$(cat "$SUITE_TMP/t57clean.rc")" "cleanup succeeds when the exact marker is already posted"
+assert_eq "0" "$(grep -c '^issue comment ' "$SUITE_TMP/gh-t57.log")" "cleanup does not duplicate an already posted idempotent comment"
+assert_contains "$(cat "$SUITE_TMP/gh-t57.log")" 'issue close https://github.com/example/repo/issues/571' "cleanup still completes the idempotent close write"
+run_cli "$SUITE_TMP/t57ba.out" "$SUITE_TMP/t57ba.rc" approve --graph "$SUITE_TMP/independent.json" --run run-t57b --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t57ba.rc")" "run-t57b approval succeeds"
+python3 - <<'PY57B' "$STATE/run-t57b/journal.json"
+import json,sys
+p=sys.argv[1]
+j=json.load(open(p))
+j['nodes']['x']['issue']='https://github.com/example/repo/issues/572'
+j['nodes']['x']['state']='complete'
+json.dump(j,open(p,'w'),indent=2)
+PY57B
+cat > "$SUITE_TMP/mock-gh-t57bad" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$MOCK_GH_LOG"
+if [[ "$1" == "issue" && "$2" == "view" ]]; then
+  printf 'not-json\n'
+  exit 0
+fi
+exit 0
+SH
+chmod +x "$SUITE_TMP/mock-gh-t57bad"
+: > "$SUITE_TMP/gh-t57bad.log"
+set +e
+MOCK_GH_LOG="$SUITE_TMP/gh-t57bad.log" FEATURE_ORCHESTRATOR_GH_BIN="$SUITE_TMP/mock-gh-t57bad" run_cli "$SUITE_TMP/t57bad.out" "$SUITE_TMP/t57bad.rc" cleanup-issues --run run-t57b --node x
+set -e
+assert_eq "1" "$(cat "$SUITE_TMP/t57bad.rc")" "malformed comment-idempotency probe fails cleanup closed"
+assert_contains "$(cat "$SUITE_TMP/t57bad.out")" 'issue-comment-idempotency-probe' "malformed comment probe is explicitly classified"
+assert_eq "0" "$(grep -c '^issue comment ' "$SUITE_TMP/gh-t57bad.log")" "malformed probe prevents a possibly duplicate comment write"
+
+echo "=== T58: control mutation matrix refuses wrong authority without journal mutation; lease replay is exact compare-and-set ==="
+run_cli "$SUITE_TMP/t58a.out" "$SUITE_TMP/t58a.rc" approve --graph "$FIXTURES/valid.json" --run run-t58 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t58a.rc")" "run-t58 approval succeeds"
+run_cli "$SUITE_TMP/t58r.out" "$SUITE_TMP/t58r.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t58
+assert_eq "0" "$(cat "$SUITE_TMP/t58r.rc")" "run-t58 offer succeeds"
+python3 - <<'PY58' "$SUITE_TMP/t58r.out" >"$SUITE_TMP/t58-env.tsv"
+import json,sys
+payload=json.loads(open(sys.argv[1]).read().splitlines()[0])
+envelope=payload['dispatch_envelopes'][0]
+print(f"{envelope['node_id']}\t{envelope['dispatch_id']}\t{envelope['envelope_sha256']}")
+PY58
+IFS=$'\t' read -r t58_node t58_dispatch t58_hash < "$SUITE_TMP/t58-env.tsv"
+run_cli "$SUITE_TMP/t58begin.out" "$SUITE_TMP/t58begin.rc" begin-dispatch-execution --run run-t58 --node "$t58_node" --dispatch-id "$t58_dispatch" --envelope-sha256 "$t58_hash" --session test-session-t58 --adapter-pid 999999 --control-secret-sha256 d3a736e05e84d8f17decac4eba3dee668372eeb360e4ec3dac1db9b05f0ec363
+assert_eq "0" "$(cat "$SUITE_TMP/t58begin.rc")" "run-t58 execution lease is acquired"
+t58_before=$(sha256sum "$STATE/run-t58/journal.json" | awk '{print $1}')
+for verb in record-dispatch-execution-failure record-dispatch-child-exit record-heartbeat; do
+  case "$verb" in
+    record-dispatch-execution-failure) extra=(--process-group-empty true --detail matrix) ;;
+    record-dispatch-child-exit) extra=(--process-group-empty true --exit-code 0) ;;
+    record-heartbeat) extra=(--stream-offset 1) ;;
+  esac
+  set +e
+  FEATURE_ORCHESTRATOR_CONTROL_SECRET=wrong-secret FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" "$verb" --run run-t58 --node "$t58_node" --dispatch-id "$t58_dispatch" --session test-session-t58 "${extra[@]}" >"$SUITE_TMP/t58-$verb-wrong.out" 2>&1
+  wrong_rc=$?
+  env -u FEATURE_ORCHESTRATOR_CONTROL_SECRET FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" "$verb" --run run-t58 --node "$t58_node" --dispatch-id "$t58_dispatch" --session test-session-t58 "${extra[@]}" >"$SUITE_TMP/t58-$verb-missing.out" 2>&1
+  missing_rc=$?
+  set -e
+  assert_eq "1" "$wrong_rc" "$verb rejects a wrong control secret"
+  assert_eq "1" "$missing_rc" "$verb rejects a missing control secret"
+  assert_contains "$(cat "$SUITE_TMP/t58-$verb-wrong.out")" 'control-authorization-failed' "$verb wrong-secret refusal is classified"
+done
+run_cli "$SUITE_TMP/t58replay.out" "$SUITE_TMP/t58replay.rc" begin-dispatch-execution --run run-t58 --node "$t58_node" --dispatch-id "$t58_dispatch" --envelope-sha256 "$t58_hash" --session test-session-t58 --adapter-pid 999999 --control-secret-sha256 d3a736e05e84d8f17decac4eba3dee668372eeb360e4ec3dac1db9b05f0ec363
+assert_eq "0" "$(cat "$SUITE_TMP/t58replay.rc")" "exact execution-lease replay is idempotent"
+run_cli "$SUITE_TMP/t58wrongpid.out" "$SUITE_TMP/t58wrongpid.rc" begin-dispatch-execution --run run-t58 --node "$t58_node" --dispatch-id "$t58_dispatch" --envelope-sha256 "$t58_hash" --session test-session-t58 --adapter-pid 999998 --control-secret-sha256 d3a736e05e84d8f17decac4eba3dee668372eeb360e4ec3dac1db9b05f0ec363
+assert_eq "1" "$(cat "$SUITE_TMP/t58wrongpid.rc")" "execution-lease replay with a different adapter pid conflicts"
+run_cli "$SUITE_TMP/t58wrongsecret.out" "$SUITE_TMP/t58wrongsecret.rc" begin-dispatch-execution --run run-t58 --node "$t58_node" --dispatch-id "$t58_dispatch" --envelope-sha256 "$t58_hash" --session test-session-t58 --adapter-pid 999999 --control-secret-sha256 0000000000000000000000000000000000000000000000000000000000000000
+assert_eq "1" "$(cat "$SUITE_TMP/t58wrongsecret.rc")" "execution-lease replay with a different control-secret hash conflicts"
+t58_after=$(sha256sum "$STATE/run-t58/journal.json" | awk '{print $1}')
+assert_eq "$t58_before" "$t58_after" "unauthorized control mutations leave journal bytes identical"
+
+
+echo "=== T59: controller-owned evidence copies are revalidated and legacy hashes are explicitly migrated ==="
+run_cli "$SUITE_TMP/t59a.out" "$SUITE_TMP/t59a.rc" approve --graph "$SUITE_TMP/independent.json" --run run-t59 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t59a.rc")" "run-t59 approval succeeds"
+printf '{"schema_version":1,"synthetic":true}\n' > "$SUITE_TMP/t59-receipt.json"
+python3 - <<'PY59' "$STATE/run-t59/journal.json" "$SUITE_TMP/t59-receipt.json"
+import json,sys
+journal_path,receipt=sys.argv[1:]
+j=json.load(open(journal_path))
+for node in j['nodes'].values():
+    node['state']='complete'
+    node['evidence_class']='success'
+j['nodes']['x']['terminal_receipt']=receipt
+json.dump(j,open(journal_path,'w'),indent=2)
+PY59
+run_cli "$SUITE_TMP/t59status1.out" "$SUITE_TMP/t59status1.rc" status --run run-t59 --json
+assert_eq "0" "$(cat "$SUITE_TMP/t59status1.rc")" "run-t59 first evidence status succeeds"
+python3 - <<'PY59M' "$STATE/run-t59/journal.json" "$SUITE_TMP/t59-receipt.json" "$SUITE_TMP/t59status1.out"
+import json,sys,hashlib
+journal=json.load(open(sys.argv[1]))
+expected=hashlib.sha256(open(sys.argv[2],'rb').read()).hexdigest()
+assert journal['nodes']['x']['terminal_receipt_sha256'] == expected
+assert any(event.get('event')=='legacy-evidence-hash-backfilled' for event in journal['reconciliation_events'])
+status=json.loads(open(sys.argv[3]).read().splitlines()[0])
+assert status['evidence_integrity']['ok'] is True
+print('legacy-evidence-migration-ok')
+PY59M
+printf '{"schema_version":1,"synthetic":"tampered"}\n' > "$SUITE_TMP/t59-receipt.json"
+run_cli "$SUITE_TMP/t59status2.out" "$SUITE_TMP/t59status2.rc" status --run run-t59 --json
+assert_eq "0" "$(cat "$SUITE_TMP/t59status2.rc")" "run-t59 tampered evidence status remains machine-readable"
+assert_contains "$(cat "$SUITE_TMP/t59status2.out")" 'controller-owned-evidence-copy-hash-mismatch' "status names controller-owned evidence tampering"
+run_cli "$SUITE_TMP/t59report.out" "$SUITE_TMP/t59report.rc" final-report --run run-t59
+assert_eq "0" "$(cat "$SUITE_TMP/t59report.rc")" "run-t59 final report is emitted despite evidence tampering"
+assert_contains "$(cat "$SUITE_TMP/t59report.out")" '"classification":"incomplete-evidence"' "evidence tampering prevents a success classification"
+assert_contains "$(cat "$SUITE_TMP/t59report.out")" '"partial":true' "evidence tampering forces a partial final report"
+
+
+echo "=== T60: a post-reset exact PR remains a foreign ownership collision and blocks replacement dispatch ==="
+run_cli "$SUITE_TMP/t60a.out" "$SUITE_TMP/t60a.rc" approve --graph "$FIXTURES/valid.json" --run run-t60 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t60a.rc")" "run-t60 approval succeeds"
+run_cli "$SUITE_TMP/t60r.out" "$SUITE_TMP/t60r.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t60
+assert_eq "0" "$(cat "$SUITE_TMP/t60r.rc")" "run-t60 offer succeeds"
+python3 - <<'PY60' "$SUITE_TMP/t60r.out" >"$SUITE_TMP/t60-env.tsv"
+import json,sys
+payload=json.loads(open(sys.argv[1]).read().splitlines()[0])
+envelope=payload['dispatch_envelopes'][0]
+print(f"{envelope['node_id']}\t{envelope['dispatch_id']}\t{envelope['envelope_sha256']}")
+PY60
+IFS=$'\t' read -r t60_node t60_dispatch t60_hash < "$SUITE_TMP/t60-env.tsv"
+run_cli "$SUITE_TMP/t60begin.out" "$SUITE_TMP/t60begin.rc" begin-dispatch-execution --run run-t60 --node "$t60_node" --dispatch-id "$t60_dispatch" --envelope-sha256 "$t60_hash" --session test-session-t60 --adapter-pid 999999 --control-secret-sha256 d3a736e05e84d8f17decac4eba3dee668372eeb360e4ec3dac1db9b05f0ec363
+assert_eq "0" "$(cat "$SUITE_TMP/t60begin.rc")" "run-t60 execution lease is acquired"
+run_cli "$SUITE_TMP/t60reset.out" "$SUITE_TMP/t60reset.rc" reset-dispatch --run run-t60 --node "$t60_node" --yes --confirm-child-terminated
+assert_eq "0" "$(cat "$SUITE_TMP/t60reset.rc")" "run-t60 pre-acceptance reset succeeds"
+python3 - <<'PY60F' "$STATE/run-t60/journal.json" "$SUITE_TMP/reconcile-t60.json"
+import json,sys
+journal=json.load(open(sys.argv[1]))
+node=journal['nodes']['a']
+fixture={"schema_version":1,"issues":[],"pull_requests":[{"number":6001,"url":"https://github.com/example/repo/pull/6001","state":"OPEN","branch":node['branch'],"run_id":"run-t60","node_id":"a","graph_hash":journal['graph_hash']}],"branches":[],"worktrees":[]}
+json.dump(fixture,open(sys.argv[2],'w'))
+PY60F
+run_cli "$SUITE_TMP/t60scan.out" "$SUITE_TMP/t60scan.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t60 --reconcile-fixture "$SUITE_TMP/reconcile-t60.json"
+assert_eq "0" "$(cat "$SUITE_TMP/t60scan.rc")" "run-t60 post-reset exact-artifact scan succeeds"
+python3 - <<'PY60A' "$SUITE_TMP/t60scan.out" "$STATE/run-t60/journal.json"
+import json,sys
+payload=json.loads(open(sys.argv[1]).read().splitlines()[0])
+journal=json.load(open(sys.argv[2]))
+node=journal['nodes']['a']
+assert payload['dispatch_envelopes']==[], payload['dispatch_envelopes']
+assert node['foreign_collision'] is True
+assert node['state']=='unaccounted'
+assert node.get('prior_unaccepted_execution'), 'ownership fence disappeared'
+print('post-reset-exact-pr-collision-ok')
+PY60A
+
+
+echo "=== T61: ingestion-proof negative matrix fails before acknowledgment ==="
+mkdir -p "$SUITE_TMP/t61-bin"
+cat > "$SUITE_TMP/t61-bin/claude" <<'SH'
+#!/usr/bin/env bash
+session=""
+verbose=0
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == "--session-id" ]]; then session="$2"; shift 2;
+  elif [[ "$1" == "--verbose" ]]; then verbose=1; shift;
+  else shift; fi
+done
+[[ "$verbose" == 1 ]] || exit 42
+printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$session"
+python3 - <<'PYEOF' "$SOLEUR_ORCHESTRATOR_ENVELOPE_FILE" "$SOLEUR_ORCHESTRATOR_INGESTION_PATH" "$SOLEUR_ORCHESTRATOR_ADAPTER_SESSION" "${PROOF_MODE:-exact}"
+import json,hashlib,sys
+envelope_file,ingestion_file,session,mode=sys.argv[1:5]
+raw=open(envelope_file,'rb').read()
+envelope=json.loads(raw)
+digest=hashlib.sha256(raw).hexdigest()
+if mode == 'missing':
+    raise SystemExit(0)
+if mode == 'malformed':
+    open(ingestion_file,'w').write('not-json\n')
+    raise SystemExit(0)
+proof={"schema_version":1,"kind":"orchestrated-child-ingestion","run_id":envelope["run_id"],"node_id":envelope["node_id"],"dispatch_id":envelope["dispatch_id"],"envelope_sha256":digest,"adapter_session":session,"started_at":"2026-11-28T00:00:00Z"}
+if mode == 'wrong-session': proof['adapter_session']='bogus-session'
+if mode == 'wrong-dispatch': proof['dispatch_id']='bogus-dispatch'
+if mode == 'wrong-envelope-hash': proof['envelope_sha256']='0'*64
+open(ingestion_file,'w').write(json.dumps(proof)+'\n')
+PYEOF
+exit 0
+SH
+chmod +x "$SUITE_TMP/t61-bin/claude"
+for mode in missing malformed wrong-session wrong-dispatch wrong-envelope-hash; do
+  run_id="run-t61-$mode"
+  run_cli "$SUITE_TMP/t61-$mode-a.out" "$SUITE_TMP/t61-$mode-a.rc" approve --graph "$FIXTURES/valid.json" --run "$run_id" --yes
+  assert_eq "0" "$(cat "$SUITE_TMP/t61-$mode-a.rc")" "$run_id approval succeeds"
+  run_cli "$SUITE_TMP/t61-$mode-r.out" "$SUITE_TMP/t61-$mode-r.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run "$run_id"
+  assert_eq "0" "$(cat "$SUITE_TMP/t61-$mode-r.rc")" "$run_id offer succeeds"
+  envelope=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["a"]["dispatch_envelope_path"])' "$STATE/$run_id/journal.json")
+  hash=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["a"]["dispatch_envelope_sha256"])' "$STATE/$run_id/journal.json")
+  set +e
+  PROOF_MODE="$mode" FEATURE_ORCHESTRATOR_ADAPTER_STARTUP_GRACE_MS=10 PATH="$SUITE_TMP/t61-bin:$PATH" FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$REPO_ROOT/plugins/soleur/skills/feature-orchestrator/scripts/dispatch-envelope-adapter.mjs" --envelope "$envelope" --expected-sha256 "$hash" --controller "$CLI" --harness claude-code >"$SUITE_TMP/t61-$mode-adapter.out" 2>&1
+  adapter_rc=$?
+  set -e
+  if [[ "$adapter_rc" == "0" ]]; then
+    echo "  FAIL: $mode ingestion proof was accepted"
+    FAIL=$((FAIL + 1))
+  else
+    echo "  PASS: $mode ingestion proof fails adapter acceptance"
+    PASS=$((PASS + 1))
+  fi
+  python3 - <<'PY61' "$STATE/$run_id/journal.json" "$mode"
+import json,sys
+journal=json.load(open(sys.argv[1]))
+node=journal['nodes']['a']
+assert node.get('dispatch_ack') is None, node.get('dispatch_ack')
+assert node['state']=='unaccounted', node['state']
+assert node.get('dispatch_execution',{}).get('state')=='failed-before-acceptance', node.get('dispatch_execution')
+print(sys.argv[2]+'-pre-ack-failure-ok')
+PY61
+done
+
+
 echo "Passed: $PASS, Failed: $FAIL"
 if [[ "$FAIL" -gt 0 ]]; then
   exit 1

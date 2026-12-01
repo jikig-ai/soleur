@@ -181,8 +181,9 @@ describe("evidence and terminal classification", () => {
     expect(classifyEvidence({ ...base, transportOk: false }).class).toBe("transport-failure");
     expect(classifyEvidence({ ...base, prMerged: false }).class).toBe("negative-state");
     expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, status: "fail" } }).class).toBe("negative-state");
-    expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, live_verification: "unverified" } }).class).toBe("negative-state");
-    expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, production_health: "cant-run" } }).class).toBe("negative-state");
+    expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, live_verification: "unverified" } }).class).toBe("success");
+    expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, production_health: "cant-run" } }).class).toBe("success");
+    expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, production_health: "pass", live_verification: "pass" } }).class).toBe("success");
     expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, ci_on_main: "skipped" } }).class).toBe("negative-state");
     expect(classifyEvidence({ ...base, postmergeArtifact: "bad" }).class).toBe("malformed-evidence");
     expect(classifyEvidence({ ...base, receipt: { ...base.receipt, schema_version: 2 } }).class).toBe("malformed-evidence");

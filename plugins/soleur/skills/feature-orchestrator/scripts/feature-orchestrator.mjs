@@ -48,6 +48,11 @@ internal verbs:
   record-heartbeat --run <id> --node <id> --dispatch-id <uuid> --session <id> [--at <iso>]
   final-report --run <id> [--now <iso>]
   cleanup-issues --run <id> [--node <id>] [--dry-run]
+  run-initial-internal --run <id> --graph <file>
+  run-apply-internal --run <id> --graph <file> [--live-file <file>] [--write-issues] [--scheduling-pass <n>] [--creator-pid <pid>]
+  run-finalize-issue-creation-internal --run <id> --graph <file> --creation-file <file> --creation-id <hex>
+  cleanup-issues-plan-internal --run <id> --token <hex> [--node <id>] [--dry-run]
+  cleanup-issues-finalize-internal --run <id> --token <hex> --results <file>
 
 exit codes: 0 success; 2 schema validation; 3 policy validation; 4 secret scan;
 5 approval-hash mismatch; 6 lock busy; 7 missing approval; 1 internal error.`);
@@ -693,14 +698,9 @@ function reconcileWithLiveState(graph, journal, live, at) {
     const branchArtifact = (live.branches ?? []).find((branch) => branch.name === node.branch && !exactPr);
     const worktreeArtifact = worktrees.find((item) => item.branch === node.branch && !exactPr);
     const priorWindowArtifact = Boolean(node.prior_unaccepted_execution) && Boolean(exactPr || branchArtifact || worktreeArtifact);
-    if (node.prior_unaccepted_execution && !priorWindowArtifact) {
-      if (node.prior_unaccepted_execution.absence_verified_at) {
-        events.push({ at, node_id: node.id, event: "reset-artifact-absence-confirmed", dispatch_id: node.prior_unaccepted_execution.dispatch_id });
-        delete node.prior_unaccepted_execution;
-      } else {
-        node.prior_unaccepted_execution.absence_verified_at = at;
-        events.push({ at, node_id: node.id, event: "reset-artifact-absence-verified", dispatch_id: node.prior_unaccepted_execution.dispatch_id });
-      }
+    if (node.prior_unaccepted_execution && !priorWindowArtifact && !node.prior_unaccepted_execution.absence_verified_at) {
+      node.prior_unaccepted_execution.absence_verified_at = at;
+      events.push({ at, node_id: node.id, event: "reset-artifact-absence-verified", dispatch_id: node.prior_unaccepted_execution.dispatch_id });
     }
     const ownershipUnknown = node.attempts === 0 || priorWindowArtifact;
     const foreignBranch = ownershipUnknown ? branchArtifact : null;
@@ -1641,13 +1641,34 @@ function commandApprove(args) {
   });
 }
 
-function commandRun(args, schedulingPass = 0) {
-  if (!args.run) throw new Error("run requires --run <id>");
-  if (args.offline_mock && args.write_issues) throw new Error("--offline-mock cannot be combined with --write-issues");
-  if (args.reconcile_fixture && !args.offline_mock && !process.env.FEATURE_ORCHESTRATOR_STATE_ROOT) throw new Error("--reconcile-fixture requires explicit --offline-mock fixture validation or an isolated FEATURE_ORCHESTRATOR_STATE_ROOT");
-  const graph = readGraph(args);
+function runVerbArgs(args, verb) {
+  const argv = [verb, "--run", args.run, "--graph", args.graph];
+  for (const key of ["child_max_seats", "child_max_ci_cycles", "child_max_fix_rounds", "child_max_agent_rounds", "stall_minutes", "deadline_minutes", "now"]) {
+    if (args[key] !== undefined) argv.push(`--${key.replaceAll("_", "-")}`, String(args[key]));
+  }
+  if (args.offline_mock) argv.push("--offline-mock");
+  if (args.resume) argv.push("--resume");
+  return argv;
+}
 
-  const initial = withRunLock(args.run, () => {
+function invokeControllerJson(argv, errorClass) {
+  const call = callControllerVerb(argv, 60000);
+  if (call.status !== 0) {
+    process.stdout.write(call.stdout);
+    process.stderr.write(call.stderr);
+    process.exit(call.status ?? 1);
+  }
+  const payload = lastJsonLine(call.stdout);
+  if (!payload?.ok) {
+    output({ ok: false, error_class: errorClass, message: "internal controller verb returned malformed success output" });
+    process.exit(1);
+  }
+  return payload;
+}
+
+function commandRunInitialInternal(args) {
+  const graph = readGraph(args);
+  const result = withRunLock(args.run, () => {
     const { approval, previews } = ensureApproval(graph, args);
     const journal = loadJournal(args.run);
     if (journal.graph_hash !== graphHashPure(graph)) throw new Error("journal graph hash does not match approved graph");
@@ -1685,38 +1706,29 @@ function commandRun(args, schedulingPass = 0) {
     writeJson(journalPath(args.run), journal);
     return { previews };
   });
+  output({ ok: true, kind: "run-initial-internal", schema_version: 1, run_id: args.run, result });
+}
 
-  if (initial.payload) {
-    output(initial.payload);
-    return;
-  }
-  if (initial.issueCreationBusy) {
-    output({ ok: false, error_class: "issue-creation-in-progress", run_id: args.run, nodes: initial.node_ids, message: "another live controller process is creating child issues outside the journal lock; retry after it exits or reconcile after clearing the stale marker" });
-    process.exit(1);
-  }
-  const previews = initial.previews;
-
-  let live = readReconcileFixture(args);
-  if (!live && !args.offline_mock) live = collectLiveState(graph, loadJournal(args.run));
-  if (live?.errors?.length) {
-    output({ ok: false, error_class: "reconciliation-transport-failure", errors: live.errors, run_id: args.run });
-    process.exit(1);
-  }
-
-  const applied = withRunLock(args.run, () => {
+function commandRunApplyInternal(args) {
+  const graph = readGraph(args);
+  const schedulingPass = positiveInt(args.scheduling_pass, 0, 0);
+  const result = withRunLock(args.run, () => {
+    const { previews } = ensureApproval(graph, args);
     const journal = loadJournal(args.run);
     if (journal.graph_hash !== graphHashPure(graph)) throw new Error("journal graph hash does not match approved graph");
     validateJournalAgainstGraph(journal, graph);
+    const live = args.live_file ? readJson(args.live_file) : null;
     const at = nowIso(args);
     const reconciliationEvents = live ? reconcileWithLiveState(graph, journal, live, at) : [];
     updateStalls(graph, journal, at);
     if (args.write_issues && schedulingPass === 0) {
       const missing = previews.filter((preview) => !journal.nodes[preview.node_id].issue && !journal.nodes[preview.node_id].foreign_collision && journal.nodes[preview.node_id].state === "pending");
       if (missing.length) {
-        const pid = process.pid;
-        journal.issue_creation = { pid, pid_start: processStartToken(pid), node_ids: missing.map((preview) => preview.node_id), started_at: at };
+        const pid = positiveInt(args.creator_pid, 0);
+        const creationId = crypto.randomBytes(16).toString("hex");
+        journal.issue_creation = { creation_id: creationId, pid, pid_start: processStartToken(pid), node_ids: missing.map((preview) => preview.node_id), started_at: at };
         writeJson(journalPath(args.run), journal);
-        return { needsIssueCreation: missing, reconciliationEvents };
+        return { needsIssueCreation: missing, creationId, reconciliationEvents };
       }
     }
 
@@ -1781,6 +1793,67 @@ function commandRun(args, schedulingPass = 0) {
       }
     };
   });
+  output({ ok: true, kind: "run-apply-internal", schema_version: 1, run_id: args.run, result });
+}
+
+function commandRunFinalizeIssueCreationInternal(args) {
+  if (!args.creation_file || !args.creation_id) throw new Error("run-finalize-issue-creation-internal requires --creation-file and --creation-id");
+  const graph = readGraph(args);
+  const result = withRunLock(args.run, () => {
+    const journal = loadJournal(args.run);
+    if (journal.graph_hash !== graphHashPure(graph)) throw new Error("journal graph hash does not match approved graph");
+    validateJournalAgainstGraph(journal, graph);
+    const payload = readJson(args.creation_file);
+    if (payload?.schema_version !== 1 || payload.run_id !== args.run || payload.creation_id !== args.creation_id || !Array.isArray(payload.created)) throw new Error("issue-creation-finalize-payload-malformed");
+    if (journal.issue_creation?.creation_id !== args.creation_id) throw new Error("issue-creation-finalize-stale-or-token-mismatch");
+    const at = nowIso(args);
+    for (const item of payload.created) {
+      const node = journal.nodes[item.node_id];
+      if (node && !node.issue && node.state === "pending") {
+        node.issue = item.issue;
+        journal.reconciliation_events.push({ at, node_id: item.node_id, event: "created-issue", issue: item.issue });
+      }
+    }
+    delete journal.issue_creation;
+    writeJson(journalPath(args.run), journal);
+    return { finalized: payload.created.length };
+  });
+  output({ ok: true, kind: "run-finalize-issue-creation-internal", schema_version: 1, run_id: args.run, result });
+}
+
+function commandRun(args, schedulingPass = 0) {
+  if (!args.run) throw new Error("run requires --run <id>");
+  if (args.offline_mock && args.write_issues) throw new Error("--offline-mock cannot be combined with --write-issues");
+  if (args.reconcile_fixture && !args.offline_mock && !process.env.FEATURE_ORCHESTRATOR_STATE_ROOT) throw new Error("--reconcile-fixture requires explicit --offline-mock fixture validation or an isolated FEATURE_ORCHESTRATOR_STATE_ROOT");
+  const graph = readGraph(args);
+
+  const initial = invokeControllerJson(runVerbArgs(args, "run-initial-internal"), "run-initial-malformed").result;
+  if (initial.payload) {
+    output(initial.payload);
+    return;
+  }
+  if (initial.issueCreationBusy) {
+    output({ ok: false, error_class: "issue-creation-in-progress", run_id: args.run, nodes: initial.node_ids, message: "another live controller process is creating child issues outside the journal lock; retry after it exits or reconcile after clearing the stale marker" });
+    process.exit(1);
+  }
+
+  let live = readReconcileFixture(args);
+  if (!live && !args.offline_mock) live = collectLiveState(graph, loadJournal(args.run));
+  if (live?.errors?.length) {
+    output({ ok: false, error_class: "reconciliation-transport-failure", errors: live.errors, run_id: args.run });
+    process.exit(1);
+  }
+  let liveFile = null;
+  if (live) {
+    liveFile = path.join(runDir(args.run), `reconcile-live.${process.pid}.${schedulingPass}.json`);
+    writeJson(liveFile, live);
+  }
+
+  const applyArgv = runVerbArgs(args, "run-apply-internal");
+  if (args.write_issues) applyArgv.push("--write-issues");
+  applyArgv.push("--scheduling-pass", String(schedulingPass), "--creator-pid", String(process.pid));
+  if (liveFile) applyArgv.push("--live-file", liveFile);
+  const applied = invokeControllerJson(applyArgv, "run-apply-malformed").result;
 
   if (applied.missingIssue) {
     output({ ok: false, error_class: "missing-child-issue", run_id: args.run, nodes: applied.missingIssue, message: "production dispatch requires an immutable child issue; rerun with --write-issues for initial creation or use --offline-mock only for fixture validation" });
@@ -1798,26 +1871,43 @@ function commandRun(args, schedulingPass = 0) {
         break;
       }
     }
-    withRunLock(args.run, () => {
-      const journal = loadJournal(args.run);
-      if (journal.graph_hash !== graphHashPure(graph)) throw new Error("journal graph hash does not match approved graph");
-      validateJournalAgainstGraph(journal, graph);
-      const at = nowIso(args);
-      for (const item of created) {
-        const node = journal.nodes[item.node_id];
-        if (node && !node.issue && node.state === "pending") {
-          node.issue = item.issue;
-          journal.reconciliation_events.push({ at, node_id: item.node_id, event: "created-issue", issue: item.issue });
-        }
-      }
-      delete journal.issue_creation;
-      writeJson(journalPath(args.run), journal);
-    });
+    const creationFile = path.join(runDir(args.run), `issue-creation.${process.pid}.${schedulingPass}.json`);
+    writeJson(creationFile, { schema_version: 1, run_id: args.run, creation_id: applied.creationId, created });
+    invokeControllerJson([...runVerbArgs(args, "run-finalize-issue-creation-internal"), "--creation-file", creationFile, "--creation-id", applied.creationId], "run-issue-creation-finalize-malformed");
     if (creationError) throw creationError;
     return commandRun(args, schedulingPass + 1);
   }
 
   output(applied.payload);
+}
+
+function revalidateEvidenceCopies(journal, at) {
+  const problems = [];
+  let changed = false;
+  for (const node of Object.values(journal.nodes ?? {})) {
+    for (const spec of [
+      { label: "terminal-receipt", pathValue: node.terminal_receipt, hashField: "terminal_receipt_sha256" },
+      { label: "postmerge-artifact", pathValue: node.postmerge_artifact, hashField: "postmerge_artifact_sha256" }
+    ]) {
+      if (!spec.pathValue) continue;
+      const evidenceRead = readEvidenceFile(spec.pathValue, spec.label);
+      if (evidenceRead.problem || !evidenceRead.bytes) {
+        problems.push({ node_id: node.id, artifact: spec.label, problem: "controller-owned-evidence-copy-missing-or-unreadable", detail: evidenceRead.problem ?? "missing", path: spec.pathValue });
+        continue;
+      }
+      const bytes = evidenceRead.bytes;
+      const actual = sha256(bytes);
+      const recorded = node[spec.hashField];
+      if (!recorded) {
+        node[spec.hashField] = actual;
+        journal.reconciliation_events.push({ at, node_id: node.id, event: "legacy-evidence-hash-backfilled", artifact: spec.label, sha256: actual, authority: "migration-only; original ingestion bytes were not independently recoverable" });
+        changed = true;
+      } else if (recorded !== actual) {
+        problems.push({ node_id: node.id, artifact: spec.label, problem: "controller-owned-evidence-copy-hash-mismatch", expected: recorded, actual, path: spec.pathValue });
+      }
+    }
+  }
+  return { ok: problems.length === 0, problems, changed };
 }
 
 function commandStatus(args) {
@@ -1826,10 +1916,12 @@ function commandStatus(args) {
     const journal = loadJournal(args.run);
     const graph = graphForJournal(journal);
     const before = JSON.stringify(journal);
-    updateStalls(graph, journal, nowIso(args));
-    if (JSON.stringify(journal) !== before) writeJson(journalPath(args.run), journal);
+    const at = nowIso(args);
+    updateStalls(graph, journal, at);
+    const evidenceIntegrity = revalidateEvidenceCopies(journal, at);
+    if (evidenceIntegrity.changed || JSON.stringify(journal) !== before) writeJson(journalPath(args.run), journal);
     const nodes = statusNodes(graph, journal);
-    if (args.json) output({ ok: true, kind: "status", schema_version: 1, run_id: args.run, graph_hash: journal.graph_hash, nodes, ledger: journal.ledger, stop_requested: journal.stop_requested });
+    if (args.json) output({ ok: evidenceIntegrity.ok, kind: "status", schema_version: 1, run_id: args.run, graph_hash: journal.graph_hash, nodes, ledger: journal.ledger, stop_requested: journal.stop_requested, evidence_integrity: evidenceIntegrity });
     else process.stdout.write(`${statusTree(graph, journal)}\n`);
   });
 }
@@ -2040,6 +2132,23 @@ function commandResetDispatch(args) {
     const journal = loadJournal(args.run);
     const node = journal.nodes[args.node];
     if (!node) throw new Error(`unknown node ${args.node}`);
+    if (node.state === "pending" && node.prior_unaccepted_execution) {
+      if (node.foreign_collision) {
+        output({ ok: false, error_class: "dispatch-reset-refused-foreign-artifact", run_id: args.run, node_id: args.node, state: node.state, message: "a late artifact appeared inside the post-reset ownership window; quarantine or reconcile it rather than clearing the fence" });
+        process.exit(1);
+      }
+      if (args.confirm_child_terminated !== true) {
+        output({ ok: false, error_class: "dispatch-reset-artifact-watch-clearance-refused", run_id: args.run, node_id: args.node, state: node.state, message: "clearing the post-reset artifact watch requires explicit operator --confirm-child-terminated after independent artifact/process inspection" });
+        process.exit(1);
+      }
+      const watch = node.prior_unaccepted_execution;
+      delete node.prior_unaccepted_execution;
+      const clearanceAt = nowIso(args);
+      journal.reconciliation_events.push({ at: clearanceAt, node_id: node.id, event: "reset-artifact-watch-cleared", dispatch_id: watch.dispatch_id });
+      writeJson(journalPath(args.run), journal);
+      output({ ok: true, kind: "reset-dispatch", schema_version: 1, run_id: args.run, node_id: node.id, state: node.state, artifact_watch_cleared: true, dispatch_id: watch.dispatch_id });
+      return;
+    }
     if (!["offered", "unaccounted", "stalled"].includes(node.state)) {
       output({ ok: false, error_class: "dispatch-reset-refused", run_id: args.run, node_id: args.node, state: node.state });
       process.exit(1);
@@ -2398,12 +2507,14 @@ function commandFinalReport(args) {
     const graph = graphForJournal(journal);
     const at = nowIso(args);
     updateStalls(graph, journal, at);
+    const evidenceIntegrity = revalidateEvidenceCopies(journal, at);
     const states = Object.values(journal.nodes).map((node) => node.state);
     const stateMap = Object.fromEntries(Object.entries(journal.nodes).map(([id, node]) => [id, node.state]));
     const evidenceMap = Object.fromEntries(Object.entries(journal.nodes).map(([id, node]) => [id, node.evidence_class === "missing" ? "missing-evidence" : node.evidence_class]));
-    const classification = classifyRun(graph, stateMap, evidenceMap).status;
+    let classification = classifyRun(graph, stateMap, evidenceMap).status;
+    if (classification === "success" && !evidenceIntegrity.ok) classification = "incomplete-evidence";
     const complete = classification === "success";
-    const partial = states.some((state) => !["complete", "failed-permanent", "skipped-blocked", "stopped"].includes(state));
+    const partial = states.some((state) => !["complete", "failed-permanent", "skipped-blocked", "stopped"].includes(state)) || !evidenceIntegrity.ok;
     const report = {
       schema_version: 1,
       kind: "feature-orchestrator-final-report",
@@ -2416,7 +2527,8 @@ function commandFinalReport(args) {
       nodes: statusNodes(graph, journal),
       stop_requested: journal.stop_requested,
       ledger: journal.ledger,
-      evidence_disclosure: "Success requires merged child PR evidence, passing postmerge artifacts, and correlated terminal receipts for every node; child prose is never completion evidence."
+      evidence_integrity: evidenceIntegrity,
+      evidence_disclosure: "Success requires merged child PR evidence, independently verified ci_on_main evidence, intact controller-owned evidence copies, and correlated terminal receipts for every node; production_health and live_verification artifact fields are informational child testimony and are not parent completion authority. Child prose is never completion evidence."
     };
     const file = path.join(runDir(args.run), "final-report.json");
     writeJson(file, report);
@@ -2438,6 +2550,19 @@ function lastJsonLine(stdout) {
   const line = String(stdout ?? "").trim().split(/\r?\n/).filter(Boolean).at(-1);
   if (!line) return null;
   try { return JSON.parse(line); } catch { return null; }
+}
+
+function cleanupCommentPresence(issue, body) {
+  const marker = String(body ?? "").match(/orchestrator-cleanup-key: [a-f0-9]{64}/)?.[0];
+  if (!marker) return { error: "cleanup-comment-idempotency-key-missing" };
+  const result = spawnSync(ghBin(), ["issue", "view", issue, "--json", "comments"], { encoding: "utf8", timeout: 10000 });
+  if (result.status !== 0) return { error: `issue-view-comments: ${result.stderr || result.stdout}` };
+  const text = String(result.stdout ?? "").trim();
+  if (!text) return { present: false };
+  let payload;
+  try { payload = JSON.parse(text); } catch { return { error: "issue-view-comments-malformed" }; }
+  if (!payload || !Array.isArray(payload.comments)) return { error: "issue-view-comments-schema-mismatch" };
+  return { present: payload.comments.some((comment) => String(comment?.body ?? "").includes(marker)) };
 }
 
 function cleanupPlanItems(journal, args, reserveToken = null) {
@@ -2462,11 +2587,12 @@ function cleanupPlanItems(journal, args, reserveToken = null) {
         continue;
       }
       if (reserveToken && ["completed", "stale-after-write"].includes(existing?.status)) continue;
+      const keyedAction = { ...action, body: `${action.body}\n\n<!-- orchestrator-cleanup-key: ${sha256(key)} -->` };
       const commands = [["issue", "edit", issue, "--add-label", action.label]];
       if (action.close) commands.push(["issue", "edit", issue, "--remove-label", "orchestrator-blocked"], ["issue", "close", issue]);
-      commands.push(["issue", "comment", issue, "--body", action.body]);
+      commands.push(["issue", "comment", issue, "--body", keyedAction.body]);
       const rendered = commands.map((command) => `gh ${command.map((part) => part.includes(" ") || part.includes("\n") ? JSON.stringify(part) : part).join(" ")}`);
-      planned.push({ node_id: node.id, state: node.state, issue, key, action, commands, rendered });
+      planned.push({ node_id: node.id, state: node.state, issue, key, action: keyedAction, commands, rendered });
       if (reserveToken) {
         journal.cleanup_claims[key] = { token: reserveToken, status: "claimed", node_id: node.id, issue, state: node.state, label: action.label, claimed_at: at, expires_at: addMinutes(at, 15) };
       }
@@ -2567,6 +2693,17 @@ function commandCleanupIssues(args) {
     let failed = null;
     let completedSteps = 0;
     for (const command of item.commands) {
+      if (command[0] === "issue" && command[1] === "comment") {
+        const presence = cleanupCommentPresence(command[2], command[4]);
+        if (presence.error) {
+          failed = `issue-comment-idempotency-probe: ${presence.error}`;
+          break;
+        }
+        if (presence.present) {
+          completedSteps += 1;
+          continue;
+        }
+      }
       const result = spawnSync(ghBin(), command, { encoding: "utf8", timeout: 10000 });
       if (result.status !== 0) {
         failed = `${command.join(" ")}: ${result.stderr || result.stdout}`;
@@ -2598,6 +2735,9 @@ function main() {
     if (verb === "intake") return commandIntake(args);
     if (verb === "approve") return commandApprove(args);
     if (verb === "run") return commandRun(args);
+    if (verb === "run-initial-internal") return commandRunInitialInternal(args);
+    if (verb === "run-apply-internal") return commandRunApplyInternal(args);
+    if (verb === "run-finalize-issue-creation-internal") return commandRunFinalizeIssueCreationInternal(args);
     if (verb === "status") return commandStatus(args);
     if (verb === "stop-scheduling") return commandStop(args);
     if (verb === "record-receipt") return commandRecordReceipt(args);
