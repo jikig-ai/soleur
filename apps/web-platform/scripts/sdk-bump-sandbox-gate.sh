@@ -33,6 +33,8 @@
 #      the ack is a REQUIRED maintainer attestation that the committed profile was
 #      validated against the new SDK by hand. A silent skip is forbidden (it would
 #      re-create #5849's silent-green).
+#      Beside the ack, a bump of @anthropic-ai/claude-agent-sdk itself prints one advisory line naming the allow-cache
+#      re-measure command (#12906); it never changes the gate's result.
 #
 # Env overrides (for apps/web-platform/scripts/sdk-bump-sandbox-gate.test.sh — the
 # gate is otherwise zero-config against the real repo):
@@ -54,7 +56,6 @@ esac
 PKG_LOCK="${SDK_GATE_PKG_LOCK:-apps/web-platform/package-lock.json}"
 BASE_REF="${SDK_GATE_BASE_REF:-origin/main}"
 ACK_TOKEN="sdk-bump-verified"
-FOLLOWUP="the ADR-079 deferral-B follow-up (creds-gated real-argv capture)"
 
 SDK_PACKAGES=("@anthropic-ai/claude-agent-sdk" "@anthropic-ai/claude-code")
 
@@ -116,6 +117,7 @@ if [[ -n "$BASE_CONTENT" ]]; then
 fi
 
 bumped_pkgs=()
+agent_sdk_new=""
 if [[ -n "$BASE_TMP" ]]; then
   for pkg in "${SDK_PACKAGES[@]}"; do
     head_v="$(pkglock_version "$PKG_LOCK" "$pkg")"
@@ -123,8 +125,17 @@ if [[ -n "$BASE_TMP" ]]; then
     if [[ -n "$base_v" && -n "$head_v" && "$head_v" != "$base_v" ]]; then
       echo "sdk-bump-gate: DETECTED bump — ${pkg}: ${base_v} → ${head_v}"
       bumped_pkgs+=("$pkg")
+      [[ "$pkg" == "@anthropic-ai/claude-agent-sdk" ]] && agent_sdk_new="$head_v"
     fi
   done
+  if [[ -n "$agent_sdk_new" ]]; then
+    # #12906: printed once per run, only when the Agent SDK itself moved (the script takes an Agent SDK version and
+    # measures its bundled CLI; a claude-code-only bump has nothing to pass it), whether or not the ack trailer is
+    # present. ADR-278 records why. The version comes from the PR's lockfile: anything but a semver prints as a placeholder.
+    remeasure_v="<new-version>"
+    if [[ "$agent_sdk_new" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then remeasure_v="$agent_sdk_new"; fi
+    echo "sdk-bump-gate: re-measure the SandboxNetworkAccess allow cache on the new SDK before adopting it (ADR-278, #12906): mkdir -p /var/tmp/remeasure-sdk-${remeasure_v} && bash apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh ${remeasure_v} --out /var/tmp/remeasure-sdk-${remeasure_v}/verdict.json --markdown /var/tmp/remeasure-sdk-${remeasure_v}"
+  fi
   rm -f "$BASE_TMP"
 else
   echo "::warning::sdk-bump-gate: could not resolve the base package-lock.json (ref='${BASE_REF}'); skipping bump-vs-base detection. Presence is still enforced above. (In CI, ensure origin/main is fetched.)"
