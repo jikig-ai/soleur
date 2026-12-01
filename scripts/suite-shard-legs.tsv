@@ -3,7 +3,7 @@
 # generated-from-run=incremental
 # generated-from-runs=incremental
 # default-weight-ms=1535
-# generated-at=2026-12-01T06:57:36Z
+# generated-at=2026-12-01T08:12:08Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
 # runner: scripts/test-all.sh `_shard_selects` (untabled labels hash-fallback)
@@ -481,6 +481,7 @@ scripts/infra-credentials-loader	1
 scripts/infra-drift-autoclose	8
 scripts/inngest-a5-a6-owner-ask-10136	4
 scripts/inngest-cutover-flip-rollout-7761	7
+scripts/inngest-flip-canary-retired-12878	12
 scripts/inngest-host-not-serving-7674	10
 scripts/inngest-host-state	10
 scripts/inngest-liveness-classify	3
