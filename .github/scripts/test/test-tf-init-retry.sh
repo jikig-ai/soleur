@@ -12,8 +12,8 @@ export LC_ALL=C
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
 REPO_ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
-SCRIPT="${TF_INIT_RETRY_SUT:-$REPO_ROOT/.github/scripts/tf-init-retry.sh}"
-WORKFLOW="${TF_INIT_RETRY_WORKFLOW:-$REPO_ROOT/.github/workflows/apply-web-platform-infra.yml}"
+SCRIPT="$REPO_ROOT/.github/scripts/tf-init-retry.sh"
+WORKFLOW="$REPO_ROOT/.github/workflows/apply-web-platform-infra.yml"
 [[ -f "$SCRIPT" ]] || { echo "FAIL: $SCRIPT not found"; exit 1; }
 [[ -f "$WORKFLOW" ]] || { echo "FAIL: $WORKFLOW not found"; exit 1; }
 REAL_TIMEOUT=$(command -v timeout) || { echo "FAIL: no timeout(1)"; exit 1; }
@@ -60,14 +60,16 @@ INFRA_REAL=$(cd "$TMP/infra" && pwd -P)
 
 cat > "$TMP/bin/terraform" <<'STUB'
 #!/bin/bash
-# Fails the first $FAILS calls with $RC. Refuses any argv it was not told to expect.
+# Fails the first $FAILS calls; call n exits with the n-th word of $RC (the last repeats). Refuses any argv it was not told to expect.
 printf '%s|%s\n' "$(pwd -P)" "$*" >> "${CALLS_TF:?}"
 if [[ "$*" != "init -input=false -lockfile=readonly" ]]; then echo "STUB-REFUSED argv: $*" >&2; exit 64; fi
 n=$(grep -c . "$CALLS_TF")
 echo "TF-STDOUT-MARKER"
 if (( n <= FAILS )); then
   echo "${TF_STDERR:-Error: Failed to install provider 618}" >&2
-  exit "$RC"
+  codes=($RC)
+  (( n > ${#codes[@]} )) && n=${#codes[@]}
+  exit "${codes[n-1]}"
 fi
 exit 0
 STUB
@@ -87,13 +89,15 @@ exit 0
 STUB
 chmod +x "$TMP/bin/terraform" "$TMP/bin/timeout" "$TMP/bin/sleep"
 
-# drive [VAR=value ...]: run the helper from the fixture root; sets OUT, RC_GOT, TF_N, SLEEPS.
+# drive [VAR=value ... | env -u VAR]: run the helper from the fixture root; sets OUT, RC_GOT, TF_N,
+# SLEEPS. --default-signal=INT: a suite started with `&` inherits SIGINT ignored, and bash cannot
+# trap a signal that was ignored on entry.
 drive() {
   assert_fixture_dir "$TMP"
   : > "$TMP/tf.calls"; : > "$TMP/to.calls"; : > "$TMP/sl.calls"
   RC_GOT=0
-  ( cd "$TMP" && env PATH="$TMP/bin:$PATH" CALLS_TF="$TMP/tf.calls" CALLS_TO="$TMP/to.calls" \
-      CALLS_SL="$TMP/sl.calls" INFRA_DIR=infra FAILS=0 RC=1 "$@" \
+  ( cd "$TMP" && env --default-signal=INT -u CDPATH PATH="$TMP/bin:$PATH" CALLS_TF="$TMP/tf.calls" \
+      CALLS_TO="$TMP/to.calls" CALLS_SL="$TMP/sl.calls" INFRA_DIR=infra FAILS=0 RC=1 "$@" \
       "$REAL_TIMEOUT" -k 2 20 bash "$SCRIPT" ) > "$TMP/out" 2>&1 || RC_GOT=$?
   OUT=$(cat "$TMP/out")
   TF_N=$(grep -c . "$TMP/tf.calls")
@@ -123,6 +127,8 @@ eq "T3 last attempt works: rc" "$RC_GOT" 0
 eq "T3 last attempt works: calls" "$TF_N" 4
 eq "T3 last attempt works: sleeps" "$SLEEPS" "10 20 40"
 eq "T3 last attempt works: three warnings" "$(count '^::warning::')" 3
+eq "T3 last attempt works: the last warning" \
+   "$(count '^::warning::terraform init attempt 3/4 exited 1; retrying in 40s$')" 1
 eq "T3 last attempt works: no error" "$(count '^::error::')" 0
 
 drive FAILS=99 RC=1
@@ -132,14 +138,15 @@ eq "T4 persistent failure is bounded: sleeps" "$SLEEPS" "10 20 40"
 eq "T4 persistent failure is bounded: one error" \
    "$(count '^::error::terraform init failed on all 4 attempts; last exit 1$')" 1
 
-drive FAILS=99 RC=3 TF_STDERR="Error: Invalid provider configuration"
-eq "T5 non-download error: its own code" "$RC_GOT" 3
+drive FAILS=99 RC="7 5 4 3" TF_STDERR="Error: Invalid provider configuration"
+eq "T5 non-download error: the LAST attempt's code" "$RC_GOT" 3
 eq "T5 non-download error: stdout kept on every attempt" "$(count 'TF-STDOUT-MARKER')" 4
 eq "T5 non-download error: stderr kept on every attempt" "$(count 'Error: Invalid provider configuration')" 4
 for code in 124 137; do   # an attempt cut by timeout(1)
   drive FAILS=99 RC="$code"
   eq "T5 attempt cut by timeout ($code): its own code" "$RC_GOT" "$code"
   eq "T5 attempt cut by timeout ($code): calls" "$TF_N" 4
+  eq "T5 attempt cut by timeout ($code): sleeps" "$SLEEPS" "10 20 40"
 done
 
 drive FAILS=99
@@ -149,16 +156,14 @@ eq "T6 every timeout call: argv" "$(sort -u "$TMP/to.calls")" \
    "-k 10 90 terraform init -input=false -lockfile=readonly"
 eq "T6 one timeout call per attempt" "$(grep -c . "$TMP/to.calls")" 4
 
-for arm in "-u INFRA_DIR" "INFRA_DIR=" "INFRA_DIR=no-such-dir"; do
-  assert_fixture_dir "$TMP"
-  : > "$TMP/tf.calls"; RC_GOT=0
-  # shellcheck disable=SC2086  # `-u INFRA_DIR` must split into two env(1) operands
-  ( cd "$TMP" && env PATH="$TMP/bin:$PATH" CALLS_TF="$TMP/tf.calls" CALLS_TO="$TMP/to.calls" \
-      CALLS_SL="$TMP/sl.calls" FAILS=0 RC=1 INFRA_DIR=infra \
-      env $arm "$REAL_TIMEOUT" -k 2 20 bash "$SCRIPT" ) > "$TMP/out" 2>&1 || RC_GOT=$?
-  if [[ "$RC_GOT" -ne 0 && "$RC_GOT" -ne 124 ]]; then pass "T7 no usable INFRA_DIR ($arm): refuses"
-  else fail "T7 no usable INFRA_DIR ($arm): refuses" "rc=$RC_GOT"; fi
-  eq "T7 no usable INFRA_DIR ($arm): 0 terraform calls" "$(grep -c . "$TMP/tf.calls")" 0
+# bash 5.2: `cd ""` succeeds, so only `${INFRA_DIR:?}` refuses the empty arm there.
+for arm in "env -u INFRA_DIR" "INFRA_DIR=" "INFRA_DIR=no-such-dir"; do
+  # shellcheck disable=SC2086  # `env -u INFRA_DIR` must split into words
+  drive $arm
+  eq "T7 no usable INFRA_DIR ($arm): refuses" "$RC_GOT" 1
+  eq "T7 no usable INFRA_DIR ($arm): 0 terraform calls" "$TF_N" 0
+  [[ "$arm" == *no-such* ]] || eq "T7 no usable INFRA_DIR ($arm): the guard refused" \
+     "$(count 'INFRA_DIR: parameter null or not set')" 1
 done
 
 drive FAILS=99 SLEEP_INT=1
@@ -180,25 +185,28 @@ init_steps() {
 }
 EXPECT="STEP
       - name: Terraform init
-        run: bash .github/scripts/tf-init-retry.sh"
+        run: exec bash .github/scripts/tf-init-retry.sh"
 for job in inngest_host inngest_host_replace; do
   steps=$(init_steps "$job")
-  eq "T8 $job: exactly one Terraform init step" "$(grep -c '^STEP$' <<< "$steps")" 1
-  eq "T8 $job: the step's whole content" "$steps" "$EXPECT"
-  eq "T8 $job: no bare terraform init left" \
-     "$(job_block "$job" | grep -v '^[[:space:]]*#' | grep -c 'terraform init')" 0
+  eq "T8 $job: the one init step's whole content" "$steps" "$EXPECT"
+  code=$(job_block "$job" | grep -v '^[[:space:]]*#')
+  eq "T8 $job: no other terraform init" \
+     "$(grep -cE 'terraform([[:space:]]+-[^[:space:]]+)*[[:space:]]+init' <<< "$code")" 0
+  eq "T8 $job: the helper is called once" "$(grep -c 'tf-init-retry' <<< "$code")" 1
+  # A job-level env could re-point INFRA_DIR or set TF_CLI_ARGS_init; the others could move or mask the step.
+  eq "T8 $job: no job-level env, defaults or continue-on-error" \
+     "$(grep -cE '^    (env|defaults|continue-on-error):' <<< "$code")" 0
 done
 eq "T8 INFRA_DIR is the workflow-level value" \
    "$(grep -c '^  INFRA_DIR: apps/web-platform/infra$' "$WORKFLOW")" 1
-eq "T8 no defaults.run can move the step off the repository root" \
-   "$(grep -cE '^[[:space:]]*defaults:' "$WORKFLOW")" 0
+eq "T8 no workflow-level defaults" "$(grep -c '^defaults:' "$WORKFLOW")" 0
 
 # ---------------------------------------------------------------------------
 TOTAL=$((PASS + FAIL))
 echo ""
 echo "$PASS passed, $FAIL failed ($TOTAL assertions)"
 # Anti-vacuity floor (= the green count, 2026-12-01): raise when adding rows, never lower it silently.
-MIN_ASSERTIONS=44
+MIN_ASSERTIONS=51
 if (( TOTAL < MIN_ASSERTIONS )); then
   printf 'FAIL: only %s assertions ran, expected >= %s (a block was deleted or short-circuited)\n' "$TOTAL" "$MIN_ASSERTIONS"
   exit 1

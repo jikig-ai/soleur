@@ -134,9 +134,10 @@ curl -sSL --fail --retry 5 --retry-all-errors --connect-timeout 10 --max-time 60
   "https://github.com/DopplerHQ/cli/releases/download/..."   # URL unchanged
 ```
 
-The step name, `env:`, `set -euo pipefail`, the sha256 line and everything after it stay byte-identical. 26 workflows use this action; all get the retry. A persistent 618 costs 31 s. A stalled transfer costs at most about
-4 minutes, less where the step has its own bound: twelve caller steps carry `timeout-minutes: 3` and none of their
-jobs is under 5 minutes (minimum 8), so 31 s fits everywhere. Elsewhere a stalled transfer has no bound today except
+The step name, `env:`, `set -euo pipefail`, the sha256 line and everything after it stay byte-identical. 26 workflows use this action; all get the retry. A persistent 618 costs 31 s. A pure stall ends at about
+183 s after 3 attempts (curl checks `--retry-max-time` before the wait and does not cap the next attempt); the ceiling
+is about 256 s. Twelve caller steps carry `timeout-minutes: 3`, which ends a pure stall first; the smallest job cap
+among all users is 8 minutes, so 31 s fits everywhere. Elsewhere a stalled transfer has no bound today except
 the job's. New limit: one attempt that needs more than 60 s is aborted and retried.
 
 ### Site 2: Terraform init, jobs `inngest_host_replace` and `inngest_host`
@@ -145,7 +146,7 @@ Both init steps become:
 
 ```yaml
       - name: Terraform init
-        run: bash .github/scripts/tf-init-retry.sh
+        run: exec bash .github/scripts/tf-init-retry.sh   # exec: ruling T8 as amended at review
 ```
 
 `working-directory:` is dropped from those two steps because the helper enters `INFRA_DIR` (a workflow-level `env:`).
@@ -154,8 +155,8 @@ New `.github/scripts/tf-init-retry.sh`, about 25 lines:
 
 ```bash
 #!/usr/bin/env bash
-# Bounded retry around `terraform init` (Ref #12742). Terraform 1.10.5 makes one attempt per provider download and
-# has no knob. ANY non-zero exit is retried: the error text is wrapped and coloured, so a download cannot be told
+# Bounded retry around `terraform init` (Ref #12742). Terraform 1.10.5 makes one attempt per provider ZIP and has
+# no knob for it. ANY non-zero exit is retried: the error text is wrapped and coloured, so a download cannot be told
 # apart reliably, and init here writes no state, takes no lock and (readonly) writes no lockfile. Nothing is masked:
 # terraform's output is streamed untouched and the LAST attempt's exit code is the step's exit code.
 set -uo pipefail
@@ -177,8 +178,10 @@ exit "$rc"
 
 Worst case 4 x (90 + 10) + 70 = 470 s (7 min 50 s). `inngest_host` has 20 minutes and no long step after init;
 `inngest_host_replace` has 40 minutes with a 20-minute liveness gate at the end. Both sites at their worst and then
-succeeding (about 4 + 8 minutes) plus a full 20-minute gate plus plan and apply is an estimated 37 to 39 of 40. It
-fits, barely, and only if nearly every attempt hangs; the observed 618s fail in well under a second, which costs at
+succeeding (about 4 + 8 minutes) plus the gate (up to 1350 s: 1200 + a last 90 s read + a 60 s sleep) plus plan and
+apply is an estimated 41 to 42 of 40, so in that corner the job is cancelled in the gate, after a completed apply: a
+`cancelled` run after a green apply means UNMEASURED, not dark. Apply itself ends by about 19 minutes at worst. It
+needs nearly every attempt to hang; the observed 618s fail in well under a second, which costs at
 most 31 + 70 s.
 
 **Non-download errors are retried, and are not masked.** A bad credential, a lock mismatch or a syntax error fails all
@@ -234,8 +237,8 @@ just another failed attempt to a loop that lost its bound: one such mutant made 
 | T5 non-download error not masked | `FAILS=99 RC=3`, stderr `Error: Invalid provider configuration` | rc 3 (the code, not a constant 1), both markers in the output 4 times. Repeated with RC 124 and 137 (an attempt cut by `timeout`): same code out, 4 calls |
 | T6 argv | any | every `timeout` argv is exactly `-k 10 90 terraform init -input=false -lockfile=readonly`, run from `INFRA_DIR` |
 | T7 no `INFRA_DIR` | unset, empty string, and a missing directory | non-zero, 0 terraform calls |
-| T8 wiring | awk over the workflow text, job block by job block | jobs `inngest_host` and `inngest_host_replace` each have exactly one `Terraform init` step, whose only other key is `run: bash .github/scripts/tf-init-retry.sh` (closed key set, comment lines skipped, so a restored `working-directory:` reds) |
-| T9 cancelled | the `sleep` stub sends INT to its parent (`$PPID`); never start the helper with `&`, which makes bash ignore INT | rc 130, 1 terraform call (prototype measured; without the trap: rc 1, 4 calls) |
+| T8 wiring | awk over the workflow text, job block by job block | jobs `inngest_host` and `inngest_host_replace` each have exactly one `Terraform init` step, whose only other key is `run: bash .github/scripts/tf-init-retry.sh` (closed key set, comment lines skipped, so a restored `working-directory:` reds). At review: the call is `exec bash ...`; no other `terraform init` spelling, one helper call per job, no job-level `env`/`defaults`/`continue-on-error` |
+| T9 cancelled | the `sleep` stub sends INT to its parent (`$PPID`); `drive` resets INT with `env --default-signal=INT`, because a suite started with `&` inherits it ignored | rc 130, 1 terraform call (prototype measured; without the trap: rc 1, 4 calls) |
 
 `infra-credentials.test.sh`: extract the `Install Doppler CLI (pinned)` body from the real action and execute it with a
 `curl` stub that records its argv, rewrites the one GitHub URL to `http://127.0.0.1:<port>` and execs the real curl with
@@ -247,13 +250,13 @@ and `DOPPLER_CLI_SHA256` is set to its digest.
 | D1 success after a 618 | 618, 200 | rc 0, 2 requests, binary extracted, directory in `GITHUB_PATH` |
 | D2 persistent failure | 618 always; the stub appends `--retry-delay 1` and nothing else | rc non-zero, exactly 6 requests (measured: 5 s), nothing in `GITHUB_PATH` |
 | D3 wrong bytes | 200, a valid tarball that contains `doppler` but has another digest | rc non-zero, nothing extracted, nothing in `GITHUB_PATH` |
-| D4 curl reports success with no file | 429 + `Retry-After: 9999` | step rc non-zero, nothing in `GITHUB_PATH` |
-| D5 bounds | argv recorded before the stub touches it | the sorted full argv equals the expected one, so a later-wins duplicate such as `--max-time 0` reds |
+| D4 curl reports success with no file | 304 (rc 0 and no file on curl 8.5.0 and 8.23.0; 429 with a long `Retry-After` is rc 22 on 8.5.0) | step rc non-zero, sha256sum names the missing file, nothing in `GITHUB_PATH` |
+| D5 bounds | argv recorded before the stub touches it | the full argv, in order, equals the expected one, so a later-wins duplicate such as `--max-time 0` reds |
 
 The appended `--retry-delay` leaves the bound itself untouched.
 Server start: wait for the port file with a bound. The suite's EXIT trap becomes
-`kill "$DL_PID" 2>/dev/null || true; rm -rf "$WORK"`: the suite runs `set -e`, and a bare `kill` of a dead server turns a
-green run into rc 1 and skips the cleanup (measured).
+`kill "$DL_PID" 2>/dev/null || true; rm -rf "$WORK"`: the suite runs `set -e`, and a bare `kill` with no live server
+fails the trap and skips the cleanup (measured).
 
 ## Guard Contract
 
@@ -349,6 +352,11 @@ command has no errexit: a failure phones home `doppler-cli-install-FAILED` and b
 scheduler stays down until the replace is run again. 618 has been seen only on GitHub-hosted runners; Hetzner is
 untested. This is the **host-boot residual**; see Owner items and Non-Goals.
 
+A second GitHub release download runs on the fresh host: the inngest CLI in `inngest-bootstrap.sh` (`curl -fsSL -o
+"$TARBALL" "$DOWNLOAD_URL"`, no retry). It recovers by itself: `soleur-inngest-provision.service` restarts on failure
+after 120 s, backing off to 15 minutes. If several refusals push it past the 20-minute liveness gate, the run goes red
+on a host that will still recover: with `bootstrap-exit-*` rows present, wait for the unit; do not dispatch again.
+
 ## Scope Check
 
 ### Ask Mapping
@@ -399,8 +407,8 @@ untested. This is the **host-boot residual**; see Owner items and Non-Goals.
 
 - [ ] PM1 Read the runs in Merge Behaviour.
 - [ ] PM2 Post on #9294 that this PR edits only the download line; note on #12440 that 13 init sites remain. (The parent posts both.)
-- [ ] PM3 Re-run the read-and-judge preflight from `main`, within 30 minutes of the dispatch, after the per-merge apply run has finished.
-- [ ] PM4 Ask the owner for a **fresh typed go**, naming the host-boot residual. The earlier go does not carry over. Merging this PR authorizes no dispatch.
+- [ ] PM3 Re-run the read-and-judge preflight from `main`, within 30 minutes of the dispatch, after the per-merge apply run has finished (a red at its own init counts as finished). The 30 minutes are read at plan time.
+- [ ] PM4 Ask the owner for a **fresh typed go**, naming the host-boot residual and the second, self-recovering download. The earlier go does not carry over. Merging this PR authorizes no dispatch.
 - [ ] PM5 If the go comes: read the replace run's annotations. A `terraform init attempt n/4` warning on a green run means the retry was used.
 
 ## Merge Behaviour
@@ -445,8 +453,8 @@ discovery were skipped: a two-site CI fix has no registry counterpart, and the b
 |---|---|
 | A retry reaches the destroy while downloads are flaky | Host-boot residual in the go request; owner item O1 |
 | Relative-path or directory mistake in the helper | T6 records `pwd`; T7 covers unset and missing `INFRA_DIR`; G2b resolves the path |
-| `timeout` kills terraform mid-download | The partial download is discarded; nothing is locked; 90 s is 6 times the slowest of 11 measured inits (8 to 15 s) |
-| Cancelled job keeps retrying | The INT trap stops the loop once the current attempt returns (bash defers it; measured). TERM keeps its default, which is faster than a trap. The runner kills the process tree seconds after a cancel regardless |
+| `timeout` kills terraform mid-download | A partial unpack fails the lock hash and is overwritten by the next attempt; nothing is locked; 90 s is 6 times the slowest of 11 measured inits (8 to 15 s) |
+| Cancelled job keeps retrying | The runner signals one process (INT, 7.5 s, TERM), so the step `exec`s the helper (T8 as amended): INT stops the loop when the current attempt or wait ends, otherwise TERM ends the helper. No further attempt starts; an orphaned attempt may run up to 100 s, read-only |
 | #13239 lands first in `action.yml` | Different region; rebase and re-run AC2 and AC6 |
 
 ## Non-Goals
