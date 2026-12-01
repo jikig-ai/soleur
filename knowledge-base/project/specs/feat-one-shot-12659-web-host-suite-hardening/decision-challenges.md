@@ -28,6 +28,6 @@
 
 ## Addendum, 2026-12-01: residue round done
 
-- Items 1-4 of #12659 comment 7289692736 are closed (7575ef6372; seat findings 81ee922718 and the commit after it). One round: security, test-design and verifier seats, then one verification pass. No P1 or P2; every P3 raised on this PR's own text was fixed. Not changed: the suite still does not read `reboot<x` or a quote inside the call (stated in the comment now).
+- Items 1-4 of #12659 comment 7289692736 are closed (7575ef6372; seat findings 81ee922718 and the commit after it). One round: security, test-design and verifier seats, then one verification pass. No P1 or P2; every P3 raised on this PR's own text was fixed. Not changed: the suite still does not read `reboot<x` or a quote inside the call (the comment names what is read).
 - Measured floors: kernel-currency 67, web-hosts-generic 78 (fresh-boot-ready 75, lb-weight-gate 685, EU 40 unchanged). This replaces the 75 in the merge-order rows: if 13169 lands first, the measured expectation is 79.
-- Pre-merge reads, 2026-12-01: main moved past the last plan (d5897d4bb1) and the only later drift run, 46587190240, failed at `terraform init` (HTTP 618 from a release download), so no plan equals list (a). The read stops here; no merge was asked for.
+- Pre-merge reads, 2026-12-01: main moved past the last plan (d5897d4bb1) and the only later drift run, 46587190240, failed at `terraform init` (HTTP 618 from a release download), so no plan of current main equals list (a). The read stops here; no merge was asked for.
