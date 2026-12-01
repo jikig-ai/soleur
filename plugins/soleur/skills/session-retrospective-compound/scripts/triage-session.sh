@@ -62,8 +62,8 @@ EOF
 EOF
   out_c="$(bash "${BASH_SOURCE[0]}" --run-dir "$DISC_TMP/clean" 2>/dev/null || true)"
   out_f="$(bash "${BASH_SOURCE[0]}" --run-dir "$DISC_TMP/fail" 2>/dev/null || true)"
-  if printf '%s\n' "$out_c" | grep -q '^WARRANTS_DEEP_ANALYSIS: false$' \
-    && printf '%s\n' "$out_f" | grep -q '^WARRANTS_DEEP_ANALYSIS: true$'; then
+  if grep -q '^WARRANTS_DEEP_ANALYSIS: false$' <<<"$out_c" \
+    && grep -q '^WARRANTS_DEEP_ANALYSIS: true$' <<<"$out_f"; then
     echo "ok"
     exit 0
   fi

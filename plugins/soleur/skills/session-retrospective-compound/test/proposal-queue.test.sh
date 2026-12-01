@@ -64,8 +64,8 @@ EOF
 printf 'User: please run status check\nAssistant: All checks passed cleanly.\n' > "$CLEAN_RUN/transcript.txt"
 OUT2="$(bash "$TRIAGE_SUT" --run-dir "$CLEAN_RUN" --transcript "$CLEAN_RUN/transcript.txt" 2>"$TMP/t2.err")"; rc=$?
 if [[ "$rc" -eq 0 ]] \
-  && printf '%s\n' "$OUT2" | grep -q '^WARRANTS_DEEP_ANALYSIS: false$' \
-  && printf '%s\n' "$OUT2" | grep -q '^SIGNALS_MATCHED: none$'; then
+  && grep -q '^WARRANTS_DEEP_ANALYSIS: false$' <<<"$OUT2" \
+  && grep -q '^SIGNALS_MATCHED: none$' <<<"$OUT2"; then
   pass "clean run_health.json and transcript yield WARRANTS_DEEP_ANALYSIS: false"
 else
   fail "clean run_health.json and transcript yield WARRANTS_DEEP_ANALYSIS: false" "rc=$rc out=$OUT2"
@@ -89,8 +89,8 @@ cat > "$FAIL_RUN/run_health.json" <<'EOF'
 EOF
 OUT3="$(bash "$TRIAGE_SUT" --run-dir "$FAIL_RUN" 2>"$TMP/t3.err")"; rc=$?
 if [[ "$rc" -eq 0 ]] \
-  && printf '%s\n' "$OUT3" | grep -q '^WARRANTS_DEEP_ANALYSIS: true$' \
-  && printf '%s\n' "$OUT3" | grep -q 'run_health_non_clean'; then
+  && grep -q '^WARRANTS_DEEP_ANALYSIS: true$' <<<"$OUT3" \
+  && grep -q 'run_health_non_clean' <<<"$OUT3"; then
   pass "Signal 1 (run_health_non_clean) triggers WARRANTS_DEEP_ANALYSIS: true"
 else
   fail "Signal 1 (run_health_non_clean) triggers WARRANTS_DEEP_ANALYSIS: true" "rc=$rc out=$OUT3"
@@ -101,8 +101,8 @@ CORR_TR="$TMP/corr-transcript.txt"
 printf 'User: Stop and revert that — wrong file edited.\nAssistant: Reverting now.\n' > "$CORR_TR"
 OUT4="$(bash "$TRIAGE_SUT" --transcript "$CORR_TR" 2>"$TMP/t4.err")"; rc=$?
 if [[ "$rc" -eq 0 ]] \
-  && printf '%s\n' "$OUT4" | grep -q '^WARRANTS_DEEP_ANALYSIS: true$' \
-  && printf '%s\n' "$OUT4" | grep -q 'operator_correction'; then
+  && grep -q '^WARRANTS_DEEP_ANALYSIS: true$' <<<"$OUT4" \
+  && grep -q 'operator_correction' <<<"$OUT4"; then
   pass "Signal 2 (operator_correction) triggers WARRANTS_DEEP_ANALYSIS: true"
 else
   fail "Signal 2 (operator_correction) triggers WARRANTS_DEEP_ANALYSIS: true" "rc=$rc out=$OUT4"
@@ -115,9 +115,9 @@ printf 'Tool output:\nExit code: 1\n' > "$TF1_TR"
 printf 'Tool output 1:\nExit code: 1\nTool output 2:\npermission.rejected: guard denied\n' > "$TF2_TR"
 OUT5A="$(bash "$TRIAGE_SUT" --transcript "$TF1_TR" 2>/dev/null)"
 OUT5B="$(bash "$TRIAGE_SUT" --transcript "$TF2_TR" 2>/dev/null)"
-if printf '%s\n' "$OUT5A" | grep -q '^WARRANTS_DEEP_ANALYSIS: false$' \
-  && printf '%s\n' "$OUT5B" | grep -q '^WARRANTS_DEEP_ANALYSIS: true$' \
-  && printf '%s\n' "$OUT5B" | grep -q 'tool_failure'; then
+if grep -q '^WARRANTS_DEEP_ANALYSIS: false$' <<<"$OUT5A" \
+  && grep -q '^WARRANTS_DEEP_ANALYSIS: true$' <<<"$OUT5B" \
+  && grep -q 'tool_failure' <<<"$OUT5B"; then
   pass "Signal 3 (tool_failure >= 2) triggers at 2 failures and stays false at 1"
 else
   fail "Signal 3 (tool_failure >= 2) triggers at 2 failures and stays false at 1" "5A=$OUT5A 5B=$OUT5B"
@@ -130,8 +130,8 @@ cp "$CLEAN_RUN/run_health.json" "$AB_RUN/run_health.json"
 printf 'retry prompt' > "$AB_RUN/phase_prompts/3.attempt-2.md"
 OUT6="$(bash "$TRIAGE_SUT" --run-dir "$AB_RUN" 2>"$TMP/t6.err")"; rc=$?
 if [[ "$rc" -eq 0 ]] \
-  && printf '%s\n' "$OUT6" | grep -q '^WARRANTS_DEEP_ANALYSIS: true$' \
-  && printf '%s\n' "$OUT6" | grep -q 'abandoned_approach'; then
+  && grep -q '^WARRANTS_DEEP_ANALYSIS: true$' <<<"$OUT6" \
+  && grep -q 'abandoned_approach' <<<"$OUT6"; then
   pass "Signal 4 (abandoned_approach) triggers WARRANTS_DEEP_ANALYSIS: true"
 else
   fail "Signal 4 (abandoned_approach) triggers WARRANTS_DEEP_ANALYSIS: true" "rc=$rc out=$OUT6"
@@ -155,8 +155,8 @@ cat > "$LONG_RUN/run_health.json" <<'EOF'
 EOF
 OUT7="$(bash "$TRIAGE_SUT" --run-dir "$LONG_RUN" 2>"$TMP/t7.err")"; rc=$?
 if [[ "$rc" -eq 0 ]] \
-  && printf '%s\n' "$OUT7" | grep -q '^WARRANTS_DEEP_ANALYSIS: true$' \
-  && printf '%s\n' "$OUT7" | grep -q 'long_duration'; then
+  && grep -q '^WARRANTS_DEEP_ANALYSIS: true$' <<<"$OUT7" \
+  && grep -q 'long_duration' <<<"$OUT7"; then
   pass "Signal 5 (long_duration > 1800s) triggers WARRANTS_DEEP_ANALYSIS: true"
 else
   fail "Signal 5 (long_duration > 1800s) triggers WARRANTS_DEEP_ANALYSIS: true" "rc=$rc out=$OUT7"
@@ -266,8 +266,8 @@ fi
 SHOW_OUT="$(bash "$QUEUE_SUT" show --queue-dir "$QDIR" --id "prop-gated-go" 2>"$TMP/t14.err")"; rc_show=$?
 LIST_JSON="$(bash "$QUEUE_SUT" list --queue-dir "$QDIR" --status pending-operator --json 2>"$TMP/t14l.err")"; rc_list=$?
 if [[ "$rc_show" -eq 0 && "$rc_list" -eq 0 ]] \
-  && printf '%s\n' "$SHOW_OUT" | grep -q 'heal-skill' \
-  && printf '%s\n' "$SHOW_OUT" | grep -q 'eval_gate_required: true' \
+  && grep -q 'heal-skill' <<<"$SHOW_OUT" \
+  && grep -q 'eval_gate_required: true' <<<"$SHOW_OUT" \
   && python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if isinstance(d, list) and {x.get("id") for x in d}=={"prop-001","prop-gated-go","prop-gated-triage"} else 1)' "$LIST_JSON"; then
   pass "proposal-queue.sh show renders heal-skill diff preview and list --json returns expected pending IDs"
 else
@@ -368,8 +368,8 @@ fi
 STOP_OUT20="$(printf '{"transcript_path":"%s","stop_hook_active":false}' "$CORR_TR" | CLAUDE_PROJECT_DIR="$TMP" SOLEUR_RETROSPECTIVE_BLOCK_ON_STOP=1 bash "$STOP_HOOK" 2>"$TMP/t20.err")"; rc20=$?
 if [[ "$rc20" -eq 0 ]] \
   && grep -q 'session-retrospective: WARRANTS_DEEP_ANALYSIS=true' "$TMP/t20.err" \
-  && printf '%s\n' "$STOP_OUT20" | grep -q '"decision": "block"' \
-  && printf '%s\n' "$STOP_OUT20" | grep -q 'soleur:session-retrospective-compound'; then
+  && grep -q '"decision": "block"' <<<"$STOP_OUT20" \
+  && grep -q 'soleur:session-retrospective-compound' <<<"$STOP_OUT20"; then
   pass "stop-hook.sh triggers session-retrospective notice and block JSON on degraded session end"
 else
   fail "stop-hook.sh triggers session-retrospective notice and block JSON on degraded session end" "rc=$rc20 out=$STOP_OUT20 err=$(cat "$TMP/t20.err" 2>/dev/null)"

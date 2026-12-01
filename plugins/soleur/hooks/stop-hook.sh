@@ -103,7 +103,7 @@ maybe_trigger_retrospective() {
   [[ -n "$transcript_path" && -f "$transcript_path" && ! -L "$transcript_path" ]] && triage_args+=(--transcript "$transcript_path")
   [[ -n "$run_dir" && -d "$run_dir" && ! -L "$run_dir" ]] && triage_args+=(--run-dir "$run_dir")
   triage_out=$(bash "$triage_script" "${triage_args[@]}" 2>/dev/null || true)
-  if printf '%s\n' "$triage_out" | grep -q '^WARRANTS_DEEP_ANALYSIS: true$'; then
+  if grep -q '^WARRANTS_DEEP_ANALYSIS: true$' <<<"$triage_out"; then
     signals=$(printf '%s\n' "$triage_out" | awk -F': ' '/^SIGNALS_MATCHED:/ {print $2; exit}')
     printf 'session-retrospective: WARRANTS_DEEP_ANALYSIS=true (%s)\n' "${signals:-matched}" >&2
     if [[ "${SOLEUR_RETROSPECTIVE_BLOCK_ON_STOP:-0}" == "1" ]]; then

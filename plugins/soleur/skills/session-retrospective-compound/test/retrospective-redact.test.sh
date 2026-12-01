@@ -48,7 +48,7 @@ TOK_AWS="AKIA$(printf 'IOSFODNN7EXAMPLE')"
 TOK_PG="postgres://dbadmin:$(printf 'SuperSecretPw99')@db.internal:5432/app"
 TOK_BEARER="Authorization: Bearer $(printf 'BearerSecretTokenValue1234567890')"
 TOK_ENV="ANTHROPIC_API_KEY="$(printf 'env_secret_value_987654321')
-TOK_LINEAR="https://uploads.linear.app/11112222/33334444/screenshot-token.png?signature=abcd"
+TOK_LINEAR="https://uploads.linear.app/TEST-FIXTURE-NOT-REAL/screenshot-token.png?signature=abcd"
 TOK_EMAIL="jane.roe@example.invalid"
 TOK_IPV4="198.51.100.42"
 TOK_UUID="550e8400-e29b-41d4-a716-446655440000"
@@ -76,7 +76,7 @@ fi
 
 # Case 2: Stdout mode (no output file arg) emits scrubbed text to stdout
 STDOUT_TXT="$(bash "$SUT" "$CLEAN_IN" 2>"$TMP/c2.err")"; rc=$?
-if [[ "$rc" -eq 0 ]] && printf '%s\n' "$STDOUT_TXT" | grep -q 'docs/secret-handling.md'; then
+if [[ "$rc" -eq 0 ]] && grep -q 'docs/secret-handling.md' <<<"$STDOUT_TXT"; then
   pass "stdout mode prints verified text when output path omitted"
 else
   fail "stdout mode prints verified text when output path omitted" "rc=$rc"
