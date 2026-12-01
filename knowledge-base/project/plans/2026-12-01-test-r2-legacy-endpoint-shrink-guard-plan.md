@@ -333,22 +333,22 @@ discoverability_test:
 
 ## Acceptance Criteria
 
-- [ ] AC1: `bun test plugins/soleur/test/r2-legacy-endpoint-shrink.test.ts` passes, and the live census prints 9 roots and
+- [x] AC1: `bun test plugins/soleur/test/r2-legacy-endpoint-shrink.test.ts` passes, and the live census prints 9 roots and
   3 generators with the list committed in the file.
-- [ ] AC2: rows M1 to M11 and C1 to C3 exist and pass, each asserting the named file or message, through the same two
+- [x] AC2: rows M1 to M11 and C1 to C3 exist and pass, each asserting the named file or message, through the same two
   functions as the live assertion.
-- [ ] AC3: a scratch copy of the tree with a tenth root, and one with a fourth generator, fails the live assertion
+- [x] AC3: a scratch copy of the tree with a tenth root, and one with a fourth generator, fails the live assertion
   (recorded in the PR body); each predicate clause removed in a scratch copy fails at least one named row.
-- [ ] AC4: the paths in `git diff --name-only origin/main...HEAD` match zero push globs of any `apply-*` or cutover
+- [x] AC4: the paths in `git diff --name-only origin/main...HEAD` match zero push globs of any `apply-*` or cutover
   workflow, zero `infra-validation.yml` globs, and zero step 6 paths; the PR body states which workflows do fire
   (plugin release, docs deploy, web release) and why that is not an apply.
-- [ ] AC5: `plugins/soleur/test/arm-check-sites.test.sh`, `plugins/soleur/test/cto-interface-selector.test.sh`,
+- [x] AC5: `plugins/soleur/test/arm-check-sites.test.sh`, `plugins/soleur/test/cto-interface-selector.test.sh`,
   `plugins/soleur/test/components.test.ts`, `scripts/test-affected-kb-consumers.test.sh` and
   `scripts/lint-orphan-test-suites.sh` pass with the new file staged, and no file under `scripts/` changed.
 - [ ] AC6: `python3 scripts/lint-guard-contract.py` passes on this plan, and the enrollment detector finds nothing in this
   plan or the PR body.
 - [ ] AC7: the PR body has `Ref #13199` and `Ref #13201` and no closing keyword for either.
-- [ ] AC8: the learning records the seven errors, each with a prevention.
+- [x] AC8: the learning records the seven errors, each with a prevention.
 
 Before arming (main session): #12931 is re-read for a new freeze, the latest web release on main is green, and the merge is
 announced on #12931. After the merge: the plugin release, docs deploy and web release runs for the merge commit are read,

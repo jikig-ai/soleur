@@ -75,6 +75,10 @@ EV=$(gh pr view PR_NUMBER --json comments --jq '[.comments[].body|select(test("^
 gh pr merge PR_NUMBER --squash --auto --match-head-commit "${H:?run the arm check in this call}"
 ```
 
+Run the call from the checkout's cwd and start it with the check: no `cd` is needed, and `ship-kb-archive-gate.sh`
+refuses one whose operand it cannot resolve (quoted, a variable, `~`, `-`, missing). End every `gh pr merge` line at
+its `--match-head-commit` operand: text after the first copy in the lock block (`; echo ...`) is refused.
+
 Where a skill wraps the merge in the merge-main lock, run the first statement and then the lock block in place of
 the second, all in one Bash call: the `exit 1` stops the call before the lock block, and the lock block's
 `${H:?…}` aborts if it runs without the check. On refusal, run `soleur:review`, which posts fresh evidence, then
