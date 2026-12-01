@@ -33,3 +33,5 @@
 run_health_dir: .soleur/runs/feat-one-shot-key-rotation-record-20261201T083845Z
 
 Review: four-seat panel plus targeted seats, 0 P1 and 0 P2 open at cb791f8ec9; the CTO was resumed twice after the second spawn (Q2-r2 and Q2-r3 rulings), not spawned again.
+
+Ship: PR #13239 went live (release run 46677262892 at f060db92d4), so the note ships closed. Closing round: four seats, 0 P1; one P2 (history seat, the `CONTAINS` claim) rejected with evidence, because that line is the output of a local command and not of the run log; the quality seat re-ran the command and verified the final wording at c086ac9864, 0 open. The Phase 4 local gate was not re-run; CI `test` is the authority.

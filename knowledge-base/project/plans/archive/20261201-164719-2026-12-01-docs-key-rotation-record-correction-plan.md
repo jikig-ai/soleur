@@ -245,8 +245,8 @@ threshold: none, reason: only Markdown under knowledge-base/ changes and no runt
 9. [x] `bash apps/web-platform/infra/key-rotate-workflow.test.sh` passes (runbook rows B22c-e).
 10. [x] `rotate_ok_no_redeploy` is in prose only: `grep -c '^|.*rotate_ok_no_redeploy'
    knowledge-base/engineering/operations/runbooks/key-rotation.md` prints 0 (regression guard, 0 today).
-11. [ ] The PR title, body and commits use `Ref #11710` and `Ref #11927` and no closing keyword; both issues stay open.
-12. [ ] Phase 0 was re-run before ship and the committed note matches its result (exit condition: ruling Q1-r).
+11. [x] The PR title, body and commits use `Ref #11710` and `Ref #11927` and no closing keyword; both issues stay open.
+12. [x] Phase 0 was re-run before ship and the committed note matches its result (exit condition: ruling Q1-r).
 
 ## Domain Review
 

@@ -16,4 +16,4 @@ plan: knowledge-base/project/plans/2026-12-01-docs-key-rotation-record-correctio
 - [x] 2.2 `infra-credential-tiers-8209.md`: one dated clause in each `redeploy` row (Q8)
 - [x] 3.1 ADR-317 amendment and the short pointers the plan lists (T8)
 - [x] 3.2 ADR-307 amendment, clause on (b), and its pointers (T9), frontmatter `related` gains 11710
-- [ ] 4.1 Run the acceptance commands; PR body uses `Ref`, never a closing keyword
+- [x] 4.1 Run the acceptance commands; PR body uses `Ref`, never a closing keyword
