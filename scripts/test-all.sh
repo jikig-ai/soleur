@@ -7342,6 +7342,11 @@ if want_scripts; then
   # Its exit code decides whether the sweeper closes the #12626 follow-through tracker, so a
   # vacuous PASS must redden CI.
   run_suite "scripts/followthroughs/main-health-monitor-mutations-12626" bash scripts/followthroughs/main-health-monitor-mutations-12626.test.sh
+  # #9172: exit-code harness for the notify-only archive-kb staged-rename probe (5 = ACTION REQUIRED,
+  # 2 = NOT YET, 78 = xtrace; never 0 or 1, which would close the tracker or read as FAIL). Explicit
+  # because scripts/followthroughs/*.test.sh is not in SUITE_GLOBS; seated just above the -live line,
+  # which must stay last. Its manifest rows come from the shard regeneration.
+  run_suite "scripts/followthroughs/archive-kb-staged-rename-9136" bash scripts/followthroughs/archive-kb-staged-rename-9136.test.sh
   run_suite "scripts/lint-cve-safe-status-live" python3 -I scripts/lint-cve-safe-status.py
   
 fi

@@ -9,16 +9,25 @@
 # symmetrically — the archive operation is silently undone (weaker than the
 # reaper's live+archive twin, same unpersisted-mutation family).
 #
-# Re-eval trigger (dependency + event-grep, either arm fires):
+# Re-eval trigger (dependency + event-grep, either arm fires). A firing arm
+# means the archive-kb.sh fix is due (or moot) and a human acts; it never
+# means the work is done.
 #   dependency   — issue #7400 (retire KB archival) closes: the archive-kb.sh
 #                  fix is then either moot or overdue.
 #   event-grep   — a NEW specs/ live∩archive twin appears (any producer),
 #                  i.e. the twin count rises above its post-#9127-dedup zero.
 #
-# Exit semantics (enforced by scripts/sweep-followthroughs.sh):
-#   0 = PASS         (trigger fired; close this tracker, the work is due)
-#   1 = FAIL         (unused here)
-#   * = TRANSIENT    (neither arm fired / probe couldn't run; retry next sweep)
+# NOTIFY-ONLY probe. Exit semantics (read by scripts/sweep-followthroughs.sh):
+#   5  = ACTION REQUIRED (either arm fired; the sweeper comments on #9172 each
+#        sweep and leaves it open; a human closes it, including when #7400
+#        makes the fix moot)
+#   2  = NOT YET         (neither arm fired, or the specs tree is not laid out)
+#   78 = refused under xtrace
+# It never exits 0 or 1: 0 would close #9172 with its acceptance criteria
+# unmet, and 1 reads as FAIL. archive-kb-staged-rename-9136.test.sh pins this.
+# Retire per followthrough-convention.md §Author workflow (close #9172 AND
+# remove its follow-through label), then delete everything
+# `git grep -l archive-kb-staged-rename-9136` lists outside knowledge-base/.
 set -uo pipefail
 
 # REFUSE TO RUN UNDER XTRACE (#7797).
@@ -29,7 +38,7 @@ esac
 # Arm 1 (dependency): #7400 closed.
 if grep -qi '^CLOSED$' < <(gh issue view 7400 --repo jikig-ai/soleur --json state --jq '.state' 2>/dev/null); then
   echo "dependency arm fired: #7400 (retire KB archival) is closed — archive-kb.sh fix is due-or-moot"
-  exit 0
+  exit 5
 fi
 
 # Arm 2 (event-grep): any live∩archive spec twin (the post-9127 baseline is 0).
@@ -50,6 +59,6 @@ ls -1 "$SPECS/archive" \
 twins=$(comm -12 "$live" "$arch" | grep -c . || true)
 if [[ "$twins" -gt 0 ]]; then
   echo "event-grep arm fired: $twins stranded spec twin(s) present (post-#9127 baseline is 0)"
-  exit 0
+  exit 5
 fi
 exit 2
