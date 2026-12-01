@@ -103,11 +103,15 @@
 #     exactly 2 column-0 flip headers under ANY label suffix (the CONTRACT above), so a second pair cannot return
 #     under any `inngest_cutover_flip_silent*` label.
 #   * A throwaway canary pair, `inngest_cutover_flip_silent_canary` (#12726), ran the production query against a
-#     host no machine has. PR 12865 added it; run 44427650696 (push of PR 12704) first applied it; the vendor alert
-#     `created_at` is 2026-11-19T00:17:34Z. It fired once: incident 1054716397 (`started_at` 2026-11-19T00:14:59Z, which
-#     precedes it, cause unmeasured), still open, `resolved_at` null, at the one read on 2026-11-30. PR 13218 removed the pair from the config (tracker #12878). Its two bare -target= lines stay in the
-#     apply workflow until the cleanup PR. G4c requires the targets in 13218's own diff; after merge, the Phase 4-5
-#     procedure plus the #12878 probe hold that window, not this guard.
+#     host no machine has. PR 12865 added it. Run 44427650696 (push of PR 12704) first applied it: its Terraform apply
+#     step succeeded 2026-11-19T00:17:32Z-00:17:37Z, and the run went red later, at the deploy-status probe. The vendor
+#     alert `created_at` is 2026-11-19T00:17:34Z; incident 1054716397 `started_at` 2026-11-19T00:14:59Z precedes it
+#     (cause unmeasured, consistent with window back-dating). The incident was still open, `resolved_at` null, at the one
+#     read on 2026-11-30. That the evaluator delivered a non-zero value is an inference; the discriminating control is the
+#     production alert, inverted in the same apply, which opened no incident. It shows the canary fired once and does not
+#     show continued evaluation. PR 13218 removed the pair from the config (tracker #12878). Its two bare -target= lines
+#     stay in the apply workflow until the cleanup PR. G4c requires the targets in 13218's own diff; after merge, the
+#     Phase 4-5 procedure plus the #12878 probe hold that window, not this guard.
 #   * CLOSED KEY SET. One row per flip block lists every code line as a path-qualified key or block header, from the
 #     raw and the effective text, and compares it to a literal: an attribute the pin rows do not name (a narrowing
 #     `where_condition`, a moved `date_range_from`, another escalation key) reds. A line the row cannot read prints `?`.
