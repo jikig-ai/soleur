@@ -30,7 +30,7 @@ Spec lacks valid `lane:` — defaulted to cross-domain (TR2 fail-closed).
 
 ## Enhancement Summary
 
-**Deepened on:** 2026-12-01. **Agents:** CTO (rulings, five rounds), CPO, correctness (kieran), code-simplicity, architecture-strategist,
+**Deepened on:** 2026-12-01. **Agents:** CTO (rulings, four rounds), CPO, correctness (kieran), code-simplicity, architecture-strategist,
 spec-flow, learnings. Other review agents were not run: the diff is one ADR section. `functional-discovery` was not run (no code).
 The sharp-edges catalogue was searched, not read whole.
 
