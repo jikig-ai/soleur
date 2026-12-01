@@ -41,7 +41,7 @@ Measured 2026-12-01 through the GitHub API.
 | Releases | v0.54.0 2026-10-21, v0.55.0 2026-11-02, v0.56.0 2026-11-04, v0.57.0 2026-11-18, v0.58.0 2026-11-18, v0.59.0 2026-11-19, v0.60.0 2026-11-25, v0.61.0 2026-11-25 |
 | Last push | 2026-11-29 |
 | Popularity | 892 stars, 76 forks, 49 open issues |
-| Published security advisories | 2: GHSA-wr9r-h2x5-jqjc (high, patched 0.53.0) and GHSA-vfgh-6jv3-4348 (medium, patched 0.50.0); both predate the pinned 0.56.0 |
+| Published security advisories | 2 (one high, one medium); the upstream releases that addressed them, 0.53.0 and 0.50.0, both predate the pinned 0.56.0 |
 
 **Verdict.** Bus factor 1: the project is in practice one maintainer, with a fast release cadence.
 Ruled by CTO agent, 2026-12-01: accepted for dark adoption only (broker flag off). It must be

@@ -117,8 +117,17 @@ ghcr_visibility() {
 REMEDY="delete the package (a public package cannot be made private again) and get a CLO ruling (L6 (b)) before any re-run"
 
 assert_ghcr_private() {
-  local package="$1" vis
+  local package="$1" vis n=0
   vis="$(ghcr_visibility "$package")" || exit 1
+  # The packages API can lag a first push, so `absent` is re-read a few times. It still fails if it
+  # persists, but with no delete remedy: nothing public was read.
+  while [[ "$vis" == "absent" && $n -lt 3 ]]; do
+    n=$((n + 1))
+    echo "IRON_PROXY_VISIBILITY_RETRY attempt=${n} package=${MIRROR_REPO%%/*}/${package} visibility=absent" >&2
+    sleep $((n * 5))
+    vis="$(ghcr_visibility "$package")" || exit 1
+  done
+  [[ "$vis" != "absent" ]] || fail visibility "GHCR package ${MIRROR_REPO%%/*}/${package} still reads absent (HTTP 404) after the push; no visibility verdict, so zot is not reached. Nothing public was read: re-run the workflow"
   [[ "$vis" == "private" ]] || fail visibility "GHCR package ${MIRROR_REPO%%/*}/${package} visibility is '${vis}', not private: ${REMEDY}"
   echo "IRON_PROXY_VISIBILITY package=${MIRROR_REPO%%/*}/${package} visibility=private"
 }
