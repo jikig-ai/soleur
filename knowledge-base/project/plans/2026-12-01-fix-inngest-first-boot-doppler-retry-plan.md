@@ -119,8 +119,10 @@ change `(0, 2 requests, bytes equal)`; a control with the flags swapped back to 
    the comment stays true.
 
 **Suites that pin the old line.** None found by `git grep` (`--retry 3`, `chmod +x /usr/local/bin/doppler`,
-`/tmp/doppler.tar.gz`): every hit reads `cloud-init.yml`, `cloud-init-git-data.yml` or a fixture. The size suites and the
-consumers below confirm it by running.
+`/tmp/doppler.tar.gz`): every hit reads `cloud-init.yml`, `cloud-init-git-data.yml` or a fixture. Run on a scratch clone
+with the change applied: every `*.test.sh` consumer of this file under `infra/`, `test/infra/` and `.github/scripts/test/` except
+the mutation, loopback and fixtures files, plus `infra-credentials.test.sh` (159 passed). Green except two that say nothing: `cloud-init-inngest-provision-unit`
+was stopped by a 100 s cap (it takes about 370 s; Phase 3 runs it), and `vector-pii-scrub` needs an environment variable and fails the same way on main.
 
 **What the merge starts** (push `paths` read for both files): `apply-web-platform-infra.yml` (per-merge apply),
 `web-platform-release.yml`, `infra-validation.yml`, `validate-vector-config.yml`, and the always-on CI workflows.
