@@ -38,6 +38,8 @@ SESSION_STATE="knowledge-base/project/specs/<branch>/session-state.md"
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/run-health-emit.sh" --run-dir "$RUN_DIR" --status "$RUN_HEALTH_STATUS" --seal --session-state "$SESSION_STATE" --import-tally
 ```
 
+After `--seal`, run `bash "${CLAUDE_PLUGIN_ROOT}/skills/session-retrospective-compound/scripts/triage-session.sh" --run-dir "$RUN_DIR" --session-state "$SESSION_STATE"` and, when it reports `WARRANTS_DEEP_ANALYSIS: true` (or on any `failed` / `budget-capped` exit), invoke `soleur:session-retrospective-compound`.
+
 ## test-fix-loop calls
 
 Phase ids stay `0`, `iter-N-parse`, `iter-N-fix`, `terminate`, and `exit`. Seal once on every return after `RUN_DIR` is set, including the already-pass exit, a tally stop, and the diagnostic report. Set `RUN_HEALTH_STATUS` to `completed` when Result is SUCCESS or the suite already passed, to `budget-capped` on tally STOP, and to `failed` for every other Result. The consumer is `plugins/soleur/agents/engineering/review/session-forensics-analyst.md`.

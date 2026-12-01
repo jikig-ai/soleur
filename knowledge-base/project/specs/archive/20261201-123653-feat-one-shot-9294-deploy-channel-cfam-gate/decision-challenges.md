@@ -1,0 +1,32 @@
+# Decision record — deploy-channel loads and the account-migration gate (Ref #9294)
+
+All technical rows ruled by `soleur:engineering:cto`, spawned by the planning phase with the evidence. No technical
+question went to the operator.
+
+## Decision Classes
+
+| Item | Class | Ruling |
+|---|---|---|
+| 1. Gate mechanism and condition set | technical | Ruled by CTO agent, 2026-12-01: load-level skip, evaluated last in `cfam_scope`, with all three conditions (source exactly `tier_b_deploy_channel`; legacy token empty and the broad-token flag literally `false`; `TF_STATE_AWS_*`, `AWS_*`, `DOPPLER_TOKEN`, `DOPPLER_TOKEN_TF` empty) - it keys on the arm that ran, so a later broad load inherits nothing. Workflow list, job list, step `if:` and load-step decision rejected. |
+| 2. Static checks | technical | Ruled by CTO agent, 2026-12-01: tighten A2 to broad loads and add a minimal A9 with a closed secret list - A2 sees only inline Terraform, so A9 replaces the protection the skip removes. Dissent: A9 adds code to an incident fix; trim its mutation rows before the check. |
+| 3. Test location | technical | Ruled by CTO agent, 2026-12-01: inside the scope suite, with condition rows in the predicate's own suite - both are registered, so no conflict with PR #13169's registration edits. |
+| 4. ADR and C4 | technical | Ruled by CTO agent, 2026-12-01: amend ADR-329 item 3 in one or two sentences; no new ADR, no ADR-241 change, no C4 impact - the decision stands and its scope is clarified. |
+| 5. Migrate job's in-flight check still counts narrow callers as gated | technical | Ruled by CTO agent, 2026-12-01: leave as is - refusing to migrate while a deploy runs is the safe direction. |
+| 6. The merge starts a routine infra apply (the script's path) | technical | Ruled by CTO agent, 2026-12-01: put `[skip-web-platform-apply]` alone on its own line in the squash body - no Terraform input changes, and a routine apply could carry unrelated drift and take the shared apply slot mid-recovery; the release still runs. Dissent: live proof of the broad path waits for the next infra push. |
+
+Review findings on `446aa38c8c` that touch a ruling, or that a seat left open. No earlier ruling is withdrawn.
+
+| Item | Class | Ruling |
+|---|---|---|
+| R1. Run-time name list | technical | Ruled by CTO agent, 2026-12-01: keep the seven names, correct the wording, record the Doppler payload channel as an accepted residual - a shape sweep would decide a production deploy from an environment nobody can enumerate. Dissent: the strictest reading adds a few literals; a live listing that shows a state-capable key in the narrow project would flip it, by removing the key. |
+| R2. A loader call the analyzer cannot see | technical | Ruled by CTO agent, 2026-12-01: pin the token's location (it may appear only as a narrow load's input) instead of walking every path - without the token there is no narrow load. Implemented under its own id, A12-token, so the classifier rows stay discriminating. |
+| R3. `}}` inside a string literal | technical | Ruled by CTO agent, 2026-12-01: quote-aware pattern plus RED when openings and matches differ. `'[^']*'` is used (a doubled quote is two adjacent literals), which accepts the same strings without ambiguity. |
+| R4. Permission, runner, container, checkout and trigger pins | technical | Ruled by CTO agent, 2026-12-01: named as residuals in the check (12) header and tracked in one follow-up issue - no live path today, and they weaken broad loads equally. |
+| R5. Refusal diagnostics | technical | Ruled by CTO agent, 2026-12-01: print the refusing name (never a value) on the gated line and in the error, narrow loads only; correct the loader notice. |
+| R6. Simplifications | technical | Ruled by CTO agent, 2026-12-01: drop the one redundant classifier condition, pair rows, delete A12-narrow-floor, slack on A11-other-calls; keep A12-total and the driver's literal 11; analyzer speedups refused here. |
+| R7. Step envelope of a narrow load | technical | Ruled by CTO agent, 2026-12-01: closed key set, with rows for `continue-on-error`, `env` and `if`. |
+| R8. Shape of the action's own steps | technical | Ruled by CTO agent, 2026-12-01: the caller drive is FATAL unless the action is the reviewed install, load, gate shape. |
+
+Check (12)'s contract after the fix round on `f7ba47a712` (the round found sibling spellings of one shape, a load hidden from a
+text scan): every workflow is parsed, a value the walk cannot read is RED, and what is left open is the RESIDUAL list in the
+check's header. A later shape inside that list is "covered by R2" or "covered by R4".
