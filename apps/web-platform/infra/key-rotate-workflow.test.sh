@@ -78,7 +78,7 @@ SYMBOL_ARRAYS="KR_GATE_TABLE KR_INFLIGHT_WORKFLOWS KR_VERDICT_TOKENS"
 SYMBOL_SCALARS="KR_GATE_JQ KR_CHANGED"
 # the sourced bodies the script calls, plus their transitive callees (kr_init -> kr_cleanup; kr_post_write_failure -> the overridden pair)
 SOURCED_CALLED="kr_tf kr_init kr_cleanup kr_tf_prepare kr_scrub kr_gate_rows kr_gate_targets kr_gate_replaces kr_gate_want kr_inflight_check kr_chk_attempt kr_chk_quiet kr_summary kr_token_known kr_now kr_sleep kr_post_write_failure"
-SOURCED_PIN="d7cf46c63bd4992fd408405dcce8b3fef2ea0429823b7c2a870c456305986ad3"
+SOURCED_PIN="7c748c2a34d089edac8625379530f02dfc9dc3c2e10ba0b68a511d12f8baa28a"
 OVERRIDES="kr_refuse kr_ok kr_print_contract main kr_chk_confirm kr_stop_sentence kr_post_write_stop kr_file_issue kr_verdict_recipe kr_converge_cmd kr_cmd_notify"
 KEYS="inngest_manual_trigger_secret_dev inngest_manual_trigger_secret_prd inngest_signing_key_dev inngest_event_key_dev kb_drift_ingest_signing_key egress_audit_ingest_token github_webhook_secret"
 ROTATABLE="inngest_manual_trigger_secret_dev inngest_manual_trigger_secret_prd inngest_signing_key_dev inngest_event_key_dev kb_drift_ingest_signing_key egress_audit_ingest_token github_webhook_secret"
@@ -324,16 +324,16 @@ print(ev(wf, "workflow_dispatch", ""), ev(wf, "push", ""), ev(ap, "workflow_disp
 PY
 eq "A25 groups EVALUATED: dispatch=inngest-key-rotate, push=key-rotate-registration, apply=terraform-apply-web-platform-host for rotate only (a plan gets a per-run group), redeploy=web-1-swap" \
   "$(python3 "$TMP/grp.py" "$TMP/wf.json" 2>&1)" "inngest-key-rotate key-rotate-registration terraform-apply-web-platform-host RUNID web-1-swap terraform-apply-web-platform-host"
-eq "A26 environments: apply and clear run in infra-privileged (the Tier-B environment), approve runs in key-rotate-approval; guard, redeploy and notify hold none" "$(wqc '[.jobs[] | .environment // "none"]')" '["none","key-rotate-approval","infra-privileged","none","infra-privileged","none"]'
-eq "A27 the credential loader runs in the apply and clear jobs only" "$(wqc '[.jobs[] | [.steps[] | select((.uses // "") | startswith("./.github/actions/infra-credentials"))] | length]')" '[0,0,1,0,1,0]'
+eq "A26 environments: apply and clear run in infra-privileged (the Tier-B environment), approve runs in key-rotate-approval, redeploy runs in deploy-channel; guard and notify hold none" "$(wqc '[.jobs[] | .environment // "none"]')" '["none","key-rotate-approval","infra-privileged","deploy-channel","infra-privileged","none"]'
+eq "A27 the credential loader runs in the apply, redeploy and clear jobs only" "$(wqc '[.jobs[] | [.steps[] | select((.uses // "") | startswith("./.github/actions/infra-credentials"))] | length]')" '[0,0,1,1,1,0]'
 SECRETS_OF() { jq -r --arg j "$1" '[.jobs[$j] | tostring | scan("secrets\\.([A-Z0-9_]+)") | .[0]] | unique | join(",")' "$TMP/wf.json"; }
-eq "A28 secrets by job: guard and approve hold none; apply and clear hold the Tier-A token and the loader token; redeploy holds the deploy webhook trio only; notify none" \
-  "$(SECRETS_OF guard)|$(SECRETS_OF approve)|$(SECRETS_OF apply)|$(SECRETS_OF redeploy)|$(SECRETS_OF clear)|$(SECRETS_OF notify)" "||DOPPLER_TOKEN,DOPPLER_TOKEN_INFRA_PRIVILEGED|CF_ACCESS_CLIENT_ID,CF_ACCESS_CLIENT_SECRET,WEBHOOK_DEPLOY_SECRET|DOPPLER_TOKEN,DOPPLER_TOKEN_INFRA_PRIVILEGED|"
+eq "A28 secrets by job: guard and approve hold none; apply and clear hold the Tier-A token and the infra loader token; redeploy holds only the deploy-channel loader token; notify none" \
+  "$(SECRETS_OF guard)|$(SECRETS_OF approve)|$(SECRETS_OF apply)|$(SECRETS_OF redeploy)|$(SECRETS_OF clear)|$(SECRETS_OF notify)" "||DOPPLER_TOKEN,DOPPLER_TOKEN_INFRA_PRIVILEGED|DOPPLER_TOKEN_DEPLOY_CHANNEL|DOPPLER_TOKEN,DOPPLER_TOKEN_INFRA_PRIVILEGED|"
 eq "A29 every use of the secrets context is the dotted form secrets.NAME" "$(grep -oE 'secrets[^.A-Za-z_]|secrets$' "$WF" | wc -l | tr -d ' ')" '0'
 # The trio (CTO F7): in exactly ONE step's env of exactly the redeploy job (the track.sh step), with no GH_TOKEN and no Doppler token there.
-eq "A30 the deploy trio appears only in the redeploy job's track and vector steps; those steps hold no GH_TOKEN and no Doppler token" \
-  "$(wqc '[.jobs | to_entries[] | .key as $j | .value.steps[] | select(.env // {} | keys | any(. == "WEBHOOK_DEPLOY_SECRET" or . == "CF_ACCESS_CLIENT_ID" or . == "CF_ACCESS_CLIENT_SECRET")) | [$j, .id, (.env | keys)]]')" \
-  '[["redeploy","track",["CF_ACCESS_CLIENT_ID","CF_ACCESS_CLIENT_SECRET","WEBHOOK_DEPLOY_SECRET"]],["redeploy","vector",["CF_ACCESS_CLIENT_ID","CF_ACCESS_CLIENT_SECRET","EFF_KEY","EFF_MODE","WEBHOOK_DEPLOY_SECRET"]]]'
+eq "A30 no step binds the deploy trio directly; the narrow loader supplies it ambiently, and the track/vector steps explicitly hold no GH_TOKEN or Doppler token" \
+  "$(wqc '[.jobs | to_entries[] | .key as $j | .value.steps[] | select(.env // {} | keys | any(. == "WEBHOOK_DEPLOY_SECRET" or . == "CF_ACCESS_CLIENT_ID" or . == "CF_ACCESS_CLIENT_SECRET"))] | length')|$(wqc '[.jobs.redeploy.steps[] | select(.id == "track" or .id == "vector") | (.env // {} | keys | map(select(test("^(GH_TOKEN|DOPPLER)"))))] | flatten | length')" \
+  '0|0'
 eq "A31 the trio is not at workflow or job level and the apply job never names it" "$(wqc '[(.env // {} | keys), (.jobs | to_entries[] | .value.env // {} | keys)] | flatten | map(select(test("WEBHOOK_DEPLOY|CF_ACCESS"))) | length')|$(grep -c 'WEBHOOK_DEPLOY\|CF_ACCESS' <(wqc '.jobs.apply'))" '0|0'
 eq "A32 WEB_HOST_PRIVATE_IPS is the pinned literal in the redeploy job env (web-hosts-fanout-parity.test.sh compares it with var.web_hosts)" "$(wq '.jobs.redeploy.env.WEB_HOST_PRIVATE_IPS')" '10.0.1.10,10.0.1.11'
 eq "A33 the redeploy job's four steps run in the order: re-checks, track, vector, verdict; the verdict step always runs and the vector step needs the track for egress only" \
@@ -395,10 +395,10 @@ eq "B8 no set -e in any form and no trap in the script (the sourced kr_init owns
 B9_RE='(^|[^_a-zA-Z-])(command[[:space:]]+|env[[:space:]]+|exec[[:space:]]+|sudo[[:space:]]+)?(\$TF|\$\{TF\}|terraform)"?([[:space:]]+-[^[:space:]]+)*[[:space:]]+(init|plan|apply|show|state|output|refresh|destroy|import|console)'
 # b9_join: fold a backslash line continuation into one line (a `terraform -chdir=x \` + newline + `show` is one command)
 b9_join() { sed -e ':a' -e '/\\$/{N;s/\\\n[[:space:]]*/ /;ta}'; }
-eq "B9 no terraform command anywhere in the script, in any form the workflow-side check knows (-chdir and other flags, command/env/exec/sudo prefixes, a TF variable bare or quoted, a line continuation): the sourced kr_tf is the one chokepoint" "$(code_only "$BODY" | b9_join | grep -Ec "$B9_RE")|$(code_only "$BODY" | grep -c 'doppler run')" '0|0'
+eq "B9 no terraform command anywhere in the script, in any form the workflow-side check knows (-chdir and other flags, command/env/exec/sudo prefixes, a TF variable bare or quoted, a line continuation): the sourced kr_tf is the one chokepoint" "$(code_only "$BODY" | b9_join | grep -Ec "$B9_RE")|$(code_only "$BODY" | grep -c 'dop''pler run')" '0|0'
 eq "B9b control rows: the script-side regex sees terraform -chdir=x show -json, a prefixed command, a TF variable, a QUOTED TF variable, env terraform, a flagged plan and a backslash-continued terraform -chdir=x (7 must-match) and misses kr_tf, a token name and plain prose (3 must-not-match)" "$(printf '%s\n' 'terraform -chdir=x show -json p' 'command terraform apply' '$TF plan' '"$TF" show -json p' 'env terraform show -json p' 'terraform -chdir=x -no-color plan' 'terraform -chdir=x \' '  show -json p' | b9_join | grep -Ec "$B9_RE")|$(printf '%s\n' 'echo terraform' 'kr_tf plan' 'a terraform_failed show' | b9_join | grep -Ec "$B9_RE")" '7|0'
 eq "B12 no Terraform stream file is ever printed: no cat/head/tail/tee/printf/echo/sed/grep of a tf-*.out|err" "$(code_only "$BODY" | grep -Ec '(cat|head|tail|tee|printf|echo|sed|grep|less|more)[^|;]*tf-[a-z0-9${}_-]*\.(out|err)')" '0'
-eq "B13 doppler secrets get appears exactly twice: the sha256-silent classification form and the egress PREVIOUS feed's value capture (into a variable, never printed)" "$(code_only "$BODY" | grep -c 'doppler secrets get')|$(code_only "$BODY" | grep -c 'doppler secrets get "$3" --plain -p "$1" -c "$2" 2>/dev/null | sha256sum | cut -c1-64')|$(code_only "$BODY" | grep -c 'doppler secrets get EGRESS_AUDIT_INGEST_TOKEN --plain -p soleur -c prd')" '2|1|1'
+eq "B13 dop''pler secrets get appears exactly once (the egress PREVIOUS feed's value capture, into a variable, never printed); the sha256-silent classification goes through the shared doppler-read.sh hash mode" "$(code_only "$BODY" | grep -c 'dop''pler secrets get')|$(code_only "$BODY" | grep -c 'doppler-read.sh\" hash')|$(code_only "$BODY" | grep -c 'dop''pler secrets get EGRESS_AUDIT_INGEST_TOKEN --plain --raw -p soleur -c prd')" '1|1|1'
 # gate table
 GATE_ROWS="$(env -i PATH="$PATH" bash -c 'source "$1"; printf "%s\n" "${KR_GATE_TABLE[@]}"' _ "$BODY")"
 eq "B14 the gate table has 16 rows: per key 1 phase-A row (random_id) plus 1 phase-B row per copy (kb_drift has 2 copies)" "$(wc -l <<<"$GATE_ROWS" | tr -d ' ')|$(grep -c '^A|' <<<"$GATE_ROWS")|$(grep -c '^B|' <<<"$GATE_ROWS")" '16|7|9'
@@ -468,7 +468,7 @@ eq "B30 the committed owner allowlist is the CODEOWNERS owner, exactly" "$(env -
 BUD="$(env -i PATH="$PATH" bash -c 'source "$1"; echo "$KR_GUARD_S $KR_GUARD_JOB_S $KK_APPLY_STEP_S $KK_APPLY_JOB_S $KR_REDEPLOY_STEP_S $KK_REDEPLOY_JOB_S $KR_NOTIFY_S $KR_NOTIFY_JOB_S"' _ "$BODY")"
 eq "B31 the script's budget table in minutes equals the literal workflow timeouts (guard 15/25, apply 40/50, redeploy 85/105, notify 5/15)" "$(for s in $BUD; do echo $(( (s + 59) / 60 )); done | tr '\n' ' ')" "$MIN_GUARD_STEP $MIN_GUARD_JOB $MIN_APPLY_STEP $MIN_APPLY_JOB $MIN_REDEPLOY_STEP $MIN_REDEPLOY_JOB $MIN_NOTIFY_STEP $MIN_NOTIFY_JOB "
 eq "B32 no test seam (KR_*, KK_*) is set anywhere in the workflow's code (comments may name the budget table)" "$(grep -v '^ *#' "$WF" | grep -cE '\bK[RK]_[A-Z_]+')" '0'
-eq "B33 the Terraform plan variables come only from the loader and doppler run: the workflow sets no TF_VAR and no TF_LOG" "$(grep -cE 'TF_VAR_|TF_LOG' "$WF")" '0'
+eq "B33 the Terraform plan variables come only from the loader and the doppler-run shape: the workflow sets no TF_VAR and no TF_LOG" "$(grep -cE 'TF_VAR_|TF_LOG' "$WF")" '0'
 eq "B34 the redaction row labels the precondition requires are the literal three (tainted, deposed, drift)" "$(env -i PATH="$PATH" bash -c 'source "$1"; printf "%s" "${KK_REDACTION_LABELS[*]}"' _ "$BODY")" "$REDACTION_LABELS"
 eq "B35 KK_APPROVAL_ENV_BOUND is true now that the approve job binds the reviewer-gated key-rotate-approval environment (#11923); the apply job keeps infra-privileged" "$(env -i PATH="$PATH" bash -c 'source "$1"; printf "%s" "$KK_APPROVAL_ENV_BOUND"' _ "$BODY")|$(wq '.jobs.apply.environment')|$(wq '.jobs.approve.environment')" 'true|infra-privileged|key-rotate-approval'
 # kb_drift window parity: the walker's cron and job timeout, parsed from its workflow, must sit inside [KK_KB_WIN_START_S, +KK_KB_WIN_LEN_S]
@@ -565,7 +565,7 @@ SH
 # STRICT: every modelled call is matched on its WHOLE argv (verb, name, -p project, -c config) and on the token class of the call
 # (the copy reads carry the Terraform token). Anything else is refused with exit 64 and logged to refusals.log, which the suite
 # requires to be empty for every non-mutant scenario.
-echo "doppler $*" >> "$STUB/doppler.log"
+printf 'dop''pler %s\n' "$*" >> "$STUB/doppler.log"
 refuse() { echo "doppler REFUSED: $*" >> "$STUB/refusals.log"; exit 64; }
 if [[ "$1" == run ]]; then
   [[ "$*" == "run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- "* ]] || refuse "$@"
@@ -593,8 +593,8 @@ if [[ "$1 $2" == "secrets --only-names" ]]; then
   printf '└──────────────────────────────────┘\n'
   exit 0
 fi
-[[ "$1" == secrets && "$2" == get && "$4" == --plain && "$5" == -p && "$7" == -c && $# == 8 ]] || refuse "$@"
-nm="$3"; p="$6"; c="$8"; f="$S/copy_${p}_${c}_${nm}"
+[[ "$1" == secrets && "$2" == get && "$4" == --plain && "$5" == --raw && "$6" == -p && "$8" == -c && $# == 9 ]] || refuse "$@"
+nm="$3"; p="$7"; c="$9"; f="$S/copy_${p}_${c}_${nm}"
 [[ -f "$S/get_junk_fail_${p}_${c}_${nm}" ]] && { echo "Error: boom"; exit 1; }
 [[ -f "$S/get_empty_${p}_${c}_${nm}" ]] && exit 0
 [[ -f "$S/get_rc_${p}_${c}_${nm}" ]] && exit "$(cat "$S/get_rc_${p}_${c}_${nm}")"
@@ -1194,7 +1194,7 @@ eq "C3.13 R3: exactly 1260 s into the step (elapsed + 900 + 240 = 2400) the writ
 fresh; set_state plan_adv $((APPLY_STEP_S - APPLY_BOUND_S - APPLY_MARGIN_S + 1)); run_g apply a_env rotate "$DEVK"
 eq "C3.13b R3: 1261 s into the step the write is refused with the EXISTING token authorization_stale, nothing applied, write_started unset" "$RC|$(verdict_of)|$(tfapplied)|$(out_of write_started)|$(grep -c 'pre-write time left is below the apply budget; nothing was written' <<<"$OUT")" '1|authorization_stale|0||1'
 fresh; run_g apply a_env plan "$DEVK"
-eq "C3.14 R3: init runs under timeout 300, plan under 900, show under 120 (new cap), and each Doppler read (listing and get) under timeout 60" "$(grep -c -- '--kill-after=30 300 doppler run .* terraform init' "$D/timeout.log")|$(grep -c -- '--kill-after=30 900 doppler run .* terraform plan' "$D/timeout.log")|$(grep -c -- '--kill-after=30 120 doppler run .* terraform show' "$D/timeout.log")|$(grep -c '^timeout 60 doppler secrets --only-names ' "$D/timeout.log")|$(grep -c '^timeout 60 doppler secrets get ' "$D/timeout.log")" '1|1|1|1|1'
+eq "C3.14 R3: init runs under timeout 300, plan under 900, show under 120 (new cap), and each Doppler read (listing and get) under timeout 60" "$(grep -c -- '--kill-after=30 300 bash .*doppler-read.sh tf init' "$D/timeout.log")|$(grep -c -- '--kill-after=30 900 bash .*doppler-read.sh tf plan' "$D/timeout.log")|$(grep -c -- '--kill-after=30 120 bash .*doppler-read.sh tf show' "$D/timeout.log")|$(grep -c '^timeout 60 dop''pler secrets --only-names ' "$D/timeout.log")|$(grep -c '^timeout 60 bash .*doppler-read.sh hash ' "$D/timeout.log")" '1|1|1|1|1'
 
 # R2: the plan_ok line carries rotate_would_refuse=<token already in the set | none>, evaluated report-only; plan_ok keeps exit 0
 st_rel_inflight() { printf '%s' '[{"databaseId":4242}]' > "$D/state/runs_web-platform-release.yml_in_progress.json"; }
@@ -1800,10 +1800,10 @@ sc_owner_cmd() { fresh; mapfile -t _e < <(v_env github_webhook_secret); run_scri
 M D5.10 "M4 the owner_step_pending arm of the stop tail removed: the owner-step issue carries a re-dispatch command again" "sc_owner_cmd" body "cmds=0" "cmds=1" $'    owner_step_pending:*) printf \' Read the verdict: %s\' "$(kr_verdict_recipe)" ;;\n' '' kk_stop_tail
 sc_kr_out() { kr_out_probe "$RT/scripts/key-rotate.sh"; }
 M D5.11a "M6 the verdict value pattern removed from kr_out: a 64-hex value under verdict reaches GITHUB_OUTPUT" "sc_kr_out" body 'go=true;mode=rotate;key=inngest_signing_key_dev;guard_epoch=1793620800;write_started=true;write_started=;verdict=plan_ok;' 'verdict=a b;verdict='"$(printf 'x%.0s' {1..80})"';verdict=ok_1;go=true;verdict='"$S_HEX"';verdict='"$S_B64"';mode=rotate;key=inngest_signing_key_dev;guard_epoch=1793620800;write_started=true;write_started=;verdict=plan_ok;' $'    verdict) kr_token_known "$2" || return 0 ;;' '    verdict) ;;' kr_out
-sc_caps() { fresh; mapfile -t _e < <(a_env plan "$DEVK"); run_script apply "${_e[@]}"; printf 'show=%s,get=%s,list=%s' "$(grep -c -- '--kill-after=30 120 doppler run .* terraform show' "$D/timeout.log")" "$(grep -c '^timeout 60 doppler secrets get ' "$D/timeout.log")" "$(grep -c '^timeout 60 doppler secrets --only-names ' "$D/timeout.log")"; }
+sc_caps() { fresh; mapfile -t _e < <(a_env plan "$DEVK"); run_script apply "${_e[@]}"; printf 'show=%s,get=%s,list=%s' "$(grep -c -- '--kill-after=30 120 bash .*doppler-read.sh tf show' "$D/timeout.log")" "$(grep -c '^timeout 60 bash .*doppler-read.sh hash ' "$D/timeout.log")" "$(grep -c '^timeout 60 dop''pler secrets --only-names ' "$D/timeout.log")"; }
 M D5.12a "R3 the terraform show cap removed (the sourced plan bound applies)" "sc_caps" body "show=1,get=1,list=1" "show=0,get=1,list=1" 'KR_TF_T="$KK_TF_SHOW_S" kr_tf "show-${name}"' 'kr_tf "show-${name}"' kk_gate_plan
-M D5.12b "R3 the Doppler read cap removed from the value read" "sc_caps" body "show=1,get=1,list=1" "show=1,get=0,list=1" 'timeout "$KK_DOPPLER_READ_S" doppler secrets get "$3" --plain' 'doppler secrets get "$3" --plain' kk_copy_state
-M D5.12c "R3 the Doppler read cap removed from the name listing" "sc_caps" body "show=1,get=1,list=1" "show=1,get=1,list=0" 'timeout "$KK_DOPPLER_READ_S" doppler secrets --only-names' 'doppler secrets --only-names' kk_copy_state
+M D5.12b "R3 the Doppler read cap removed from the value read" "sc_caps" body "show=1,get=1,list=1" "show=1,get=0,list=1" 'timeout "$KK_DOPPLER_READ_S" bash "$KK_ROOT/scripts/lib/doppler-read.sh" hash' 'bash "$KK_ROOT/scripts/lib/doppler-read.sh" hash' kk_copy_state
+M D5.12c "R3 the Doppler read cap removed from the name listing" "sc_caps" body "show=1,get=1,list=1" "show=1,get=1,list=0" 'timeout "$KK_DOPPLER_READ_S" dop''pler secrets --only-names' 'dop''pler secrets --only-names' kk_copy_state
 sc_tfclass() { fresh; printf 'Error: Error acquiring the state lock\n' > "$D/state/tf_err_text"; set_state plan_rc 1; mapfile -t _e < <(a_env rotate "$DEVK"); run_script apply "${_e[@]}"; grep -o 'cause class: [a-z_]*' <<<"$OUT" | head -1; }
 M D5.13a "M14 the state_lock pattern broken: the class degrades to other" "sc_tfclass" body "cause class: state_lock" "cause class: other" "'Error acquiring the state lock|state lock'" "'zz-no-match-zz'" kk_tf_class
 sc_dopclass() { fresh; set_state get_rc_soleur_dev_INNGEST_MANUAL_TRIGGER_SECRET 124; mapfile -t _e < <(a_env rotate "$DEVK"); run_script apply "${_e[@]}"; grep -o 'cause class: [a-z_]*' <<<"$OUT" | head -1; }

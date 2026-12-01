@@ -175,6 +175,12 @@
 # assert_fixture_dir calls of $TMPD, $REALBIN, $SHIMDIR, $SYN, $BODIES and $ROWS sit in the driver (or,
 # for $BKDIR and $S4, in an earlier fragment), which this per-file scanner cannot see from a fragment. Revisit only if it learns cross-file bindings.
 #
+# 2026-11-29 (ADR-324 ci-deploy scan split): the seven apps/web-platform/infra/ci-deploy-test-*.sh fragments
+# enter with 33 rows where the one ci-deploy.test.sh monolith had 29 (+4 in the ci-deploy family). Same moved
+# bytes and the same per-file cross-binding limitation as the argv-bearer split; the driver remains the executable suite.
+# Row equality is whole-tree, so the same deliberate regeneration also carries the branch's already-present
+# cutover-inngest-workflow +3 and sweep-followthroughs +5 live-count drift; neither is caused by the ci-deploy split.
+#
 # Format: <count>\t<path>
 1	apps/cla-evidence/scripts/ccla-add.sh
 1	apps/cla-evidence/scripts/sentinel-pr.sh
@@ -185,7 +191,12 @@
 17	apps/web-platform/infra/cf-account-migration-complete.test.sh
 11	apps/web-platform/infra/cf-account-state-migrate.test.sh
 21	apps/web-platform/infra/ci-deploy.sh
-29	apps/web-platform/infra/ci-deploy.test.sh
+5	apps/web-platform/infra/ci-deploy-test-01-bootstrap-and-mocks.sh
+6	apps/web-platform/infra/ci-deploy-test-02-core-deploy-canary.sh
+1	apps/web-platform/infra/ci-deploy-test-03-sdk-bash-smoke-state.sh
+3	apps/web-platform/infra/ci-deploy-test-04-replica-restart-pull-policy.sh
+3	apps/web-platform/infra/ci-deploy-test-06-ghcr-retirement-key-overlay.sh
+15	apps/web-platform/infra/ci-deploy-test-07-relay-hostkey-footer.sh
 1	apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh
 1	apps/web-platform/infra/cloud-init-inngest-zot-pull-mutation.test.sh
 7	apps/web-platform/infra/container-restart-monitor.sh
@@ -194,7 +205,7 @@
 12	apps/web-platform/infra/cron-egress-firewall.test.sh
 1	apps/web-platform/infra/cron-egress-nftables.test.sh
 8	apps/web-platform/infra/cron-egress-resolve.sh
-2	apps/web-platform/infra/cutover-inngest-workflow.test.sh
+5	apps/web-platform/infra/cutover-inngest-workflow.test.sh
 1	apps/web-platform/infra/cutover-verify.sh
 1	apps/web-platform/infra/disk-monitor.sh
 10	apps/web-platform/infra/disk-monitor.test.sh
@@ -581,7 +592,7 @@
 1	scripts/skill-freshness-aggregate.test.sh
 1	scripts/soleur-tmp-purge.sh
 2	scripts/sweep-followthroughs.sh
-50	scripts/sweep-followthroughs.test.sh
+55	scripts/sweep-followthroughs.test.sh
 1	scripts/tenant-dpa-register-guard.test.sh
 2	scripts/test-affected-derive-cache.test.sh
 1	scripts/test-affected-kb-consumers.test.sh

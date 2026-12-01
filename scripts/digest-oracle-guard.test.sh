@@ -159,6 +159,7 @@ STUB
     PATH="$bin:/usr/bin:/bin" \
     HOME="$TMP" \
     GITHUB_ENV="$ARM_ENV" \
+    GITHUB_WORKSPACE="$REPO_ROOT" \
     CI_SSH_PUB="$TMP/fake.pub" \
     bash "$SCRIPT" 2>&1)
   # shellcheck disable=SC2034  # read by arms that assert on the step's exit status
@@ -257,7 +258,7 @@ cat > "$bin/doppler" <<'STUB'
 shift; while [[ $# -gt 0 && "$1" != "--" ]]; do shift; done; shift; exec "$@"
 STUB
 chmod +x "$bin/terraform" "$bin/doppler"
-E_OUT=$(env -i PATH="$bin:/usr/bin:/bin" HOME="$TMP" GITHUB_ENV="$ARM_ENV" CI_SSH_PUB="$TMP/fake.pub" \
+E_OUT=$(env -i PATH="$bin:/usr/bin:/bin" HOME="$TMP" GITHUB_ENV="$ARM_ENV" GITHUB_WORKSPACE="$REPO_ROOT" CI_SSH_PUB="$TMP/fake.pub" \
   bash -e "$SCRIPT" 2>&1); E_RC=$?
 eq "under CI's 'bash -e', a failing console still exits 0 (degrades, never blocks)" "0" "$E_RC"
 asserts=$((asserts + 1))
