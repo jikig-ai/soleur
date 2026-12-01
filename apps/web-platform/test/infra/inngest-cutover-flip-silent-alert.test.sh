@@ -64,7 +64,8 @@
 #     following symlinks);
 #   * a decoy in the apply workflow above the MAIN plan's first plan line (structural review A18,
 #     pre-existing);
-#   * the evaluator itself: the retired canary measured it once (below); no live positive control remains;
+#   * the evaluator itself: the retired canary fired once (below), which does not show continued evaluation; no
+#     live positive control remains;
 #   * a skipped or killed apply (structural review A19) and live drift after it (structural review A21).
 #
 # WHAT THIS FILE PROTECTS, and why each row exists:
@@ -100,11 +101,16 @@
 #     reads the CODE view: a header in a whole-line or `/* */` comment or in a heredoc body does not count,
 #     one behind a same-line `/* */` does (not anchored to line start); the raw alerts file must also hold
 #     exactly 2 column-0 flip headers under ANY label suffix (the CONTRACT above), so a second pair cannot return
-#     under another label.
+#     under any `inngest_cutover_flip_silent*` label.
 #   * A throwaway canary pair, `inngest_cutover_flip_silent_canary` (#12726), ran the production query against a
-#     host no machine has. It fired on 2026-11-19 (incident 1054716397), never recovered in the 11 days it was
-#     read, and PR 13218 retired it (tracker #12878). Its two bare -target= lines stay in the apply workflow
-#     until the cleanup PR; the census G4c and the structure suite's apply parity hold that window, not this guard.
+#     host no machine has. PR 12865 added it; run 44427650696 (push of PR 12704) first applied it; the vendor alert
+#     `created_at` is 2026-11-19T00:17:34Z. It fired once: incident 1054716397 (`started_at` 2026-11-19T00:14:59Z, which
+#     precedes it, cause unmeasured), still open, `resolved_at` null, at the one read on 2026-11-30. PR 13218 removed the pair from the config (tracker #12878). Its two bare -target= lines stay in the
+#     apply workflow until the cleanup PR. G4c requires the targets in 13218's own diff; after merge, the Phase 4-5
+#     procedure plus the #12878 probe hold that window, not this guard.
+#   * CLOSED KEY SET. One row per flip block lists every code line as a path-qualified key or block header, from the
+#     raw and the effective text, and compares it to a literal: an attribute the pin rows do not name (a narrowing
+#     `where_condition`, a moved `date_range_from`, another escalation key) reds. A line the row cannot read prints `?`.
 #   * Both resources are in the apply workflow's MAIN plan -target= allowlist (terraform-target-parity
 #     covers terraform_data only, so this guard is the only enforcement for logtail resources).
 #   * The incident text says the alert is EXPECTED during an owner-authorized replace (no suppression
@@ -112,7 +118,7 @@
 #     names it, and infra-validation.yml runs this guard in a blocking step.
 #
 # WHAT THIS FILE DOES NOT PROVE: that the alert is unpaused IN PRODUCTION (set by the merge apply), that the
-# evaluator still delivers a non-zero value for this predicate shape (the retired canary proved it once, on
+# evaluator still delivers a non-zero value for this predicate shape (the retired canary fired once, on
 # 2026-11-19), why the evaluator read 0 under `lower_than` (INFERRED, ADR-218
 # 2026-11-05), nor that a real row reaches Better Stack. It compares values one diff can edit together —
 # consistency, not integrity.
@@ -440,7 +446,9 @@ grep -qE '^  incident_cause[[:space:]]*=.*EXPECTED during an owner-authorized in
   && ok "the incident text says the alert is EXPECTED during an owner-authorized inngest-host-replace" \
   || no "the incident text no longer says the alert fires during an owner-authorized replace (no suppression is built)"
 
-RB_URL_RE='^[[:space:]]*inngest_cutover_flip_silent_runbook_url[[:space:]]*=[[:space:]]*"https://github\.com/jikig-ai/soleur/blob/main/knowledge-base/engineering/operations/runbooks/inngest-server\.md#flip-token-split-[a-z0-9-]*"'
+# The whole value, the section's exact anchor, then the end of the line: another anchor under the same prefix or a
+# ternary suffix reds.
+RB_URL_RE='^[[:space:]]*inngest_cutover_flip_silent_runbook_url[[:space:]]*=[[:space:]]*"https://github\.com/jikig-ai/soleur/blob/main/knowledge-base/engineering/operations/runbooks/inngest-server\.md#flip-token-split-adr-282-addendum-2026-10-30-9927-item-4"'"${B4_TAIL}"
 grep -qE '^  incident_cause[[:space:]]*=.*[Rr]unbook: \$\{local\.inngest_cutover_flip_silent_runbook_url\}"[[:space:]]*$' <<< "$ALERT" \
   && blk_in "$ALERT" 'runbook[[:space:]]*=[[:space:]]*local\.inngest_cutover_flip_silent_runbook_url' \
   && grep -qE "$RB_URL_RE" <<< "$TF_CODE" \
@@ -466,7 +474,8 @@ grep -qE '^[[:space:]]*-target=logtail_exploration\.inngest_cutover_flip_silent 
   && ok "both resources are in the push-triggered MAIN plan's -target= allowlist (an untargeted resource is never applied)" \
   || no "one or both -target= lines are missing — the alert would never exist in Better Stack"
 
-# ── single source: one definition, one consumer, one pair (a second pair cannot return under any label) ────
+# ── single source: one definition, one consumer, one pair (a second pair cannot return under any
+# `inngest_cutover_flip_silent*` label) ────
 # Locals are module-global: a definition in ANY infra *.tf is in force, so the SQL local must be defined exactly once,
 # in the alerts file, and nowhere else.
 DEF_P_RE='(^|[^A-Za-z0-9_.])inngest_cutover_flip_silent_sql[[:space:]]*=([^=]|$)'
@@ -561,6 +570,52 @@ pin_row "production exploration" "$EXPL_RAW" "$EXPL" \
   team_name '"Your team"' chart_type '"line_chart"' variable_type '"source"' \
   sql_query 'replace\(trimspace\(local\.inngest_cutover_flip_silent_sql\), "/\\\\s\+/", " "\)' \
   values '\[local\.vector_prd_source_id\]'
+# CLOSED KEY SET (PR 13218 review). The pin rows grade the keys they name; these two rows grade that there is no OTHER
+# key. blk_keys: stdin one block -> every code line as `path.key`, `map:path` (a `key = {` line) or `block:path` (a
+# `label {` line), sorted, duplicates kept. A blank line or a whole-line `#` / `//` comment prints nothing. Any other
+# line (a one-line nested block, a quoted key, a continuation, a heredoc body, text after the last closer) prints `?`,
+# so the row fails closed. A heredoc or a multi-line value is outside the set by design: no flip block holds one.
+blk_keys() {
+  awk '
+    function path(k,   i, q) { q = ""; for (i = 1; i <= d; i++) q = q st[i] "."; return q k }
+    NR == 1 && /^resource "[a-z0-9_]+" "[a-z0-9_]+" \{$/ { open = 1; next }
+    /^[[:space:]]*$/ || /^[[:space:]]*(#|\/\/)/ { next }
+    !open { print "?"; next }
+    /^[[:space:]]*\}[[:space:]]*$/ { if (d > 0) d--; else open = 0; next }
+    { k = $0; sub(/^[[:space:]]+/, "", k) }
+    k ~ /^[A-Za-z_][A-Za-z0-9_-]*[[:space:]]*=[[:space:]]*\{$/ { sub(/[[:space:]]*=.*$/, "", k); print "map:" path(k); st[++d] = k; next }
+    k ~ /^[A-Za-z_][A-Za-z0-9_-]*[[:space:]]*=[^=]/ { sub(/[[:space:]]*=.*$/, "", k); print path(k); next }
+    k ~ /^[A-Za-z_][A-Za-z0-9_-]*[[:space:]]*\{$/ { sub(/[[:space:]]*\{$/, "", k); print "block:" path(k); st[++d] = k; next }
+    { print "?" }
+    END { if (open || d > 0) print "?" }' | LC_ALL=C sort
+}
+# keys_diff WANT GOT -> `+key` (extra) and `-key` (missing), both sorted lists; empty when they are equal.
+keys_diff() {
+  local x="" l
+  while IFS= read -r l; do [ -n "$l" ] && x+=" +$l"; done <<< "$(LC_ALL=C comm -13 <(printf '%s\n' "$1") <(printf '%s\n' "$2"))"
+  while IFS= read -r l; do [ -n "$l" ] && x+=" -$l"; done <<< "$(LC_ALL=C comm -23 <(printf '%s\n' "$1") <(printf '%s\n' "$2"))"
+  printf '%s' "${x# }"
+}
+# keys_row LABEL RAW EFFECTIVE WANT-KEY ... -> one row per block over both views.
+keys_row() {
+  local label="$1" raw="$2" eff="$3" want dr de; shift 3
+  want="$(printf '%s\n' "$@" | LC_ALL=C sort)"
+  dr="$(keys_diff "$want" "$(blk_keys <<< "$raw")")"; de="$(keys_diff "$want" "$(blk_keys <<< "$eff")")"
+  if [ -n "$raw" ] && [ -n "$eff" ] && [ $# -gt 0 ] && [ -z "$dr" ] && [ -z "$de" ]; then
+    ok "the ${label} block holds exactly its $# known keys and block headers in both the raw and the effective text"
+  else
+    no "the ${label} block: its key set is not the closed set (raw: ${dr:-ok}; effective: ${de:-ok}) — a key no pin row names can narrow, move or re-route what the block does"
+  fi
+}
+keys_row "production alert" "$ALERT_RAW" "$ALERT" \
+  exploration_id name alert_type operator value check_period query_period confirmation_period recovery_period \
+  on_missing_data paused email push call sms critical_alert incident_cause \
+  map:metadata metadata.runbook \
+  block:escalation_target escalation_target.policy_id escalation_target.team_name
+keys_row "production exploration" "$EXPL_RAW" "$EXPL" \
+  name team_name block:chart chart.chart_type \
+  block:query query.query_type query.source_variable query.sql_query \
+  block:variable variable.name variable.variable_type variable.values
 # No template sequence in the raw flip text but the one runbook-URL interpolation (in incident_cause):
 # the lexer does not track `${ }` depth (#12917), so a quote or a comment opener inside one can desync it from
 # Terraform.
@@ -655,13 +710,26 @@ if [ "$fail" -gt 0 ]; then
   printf 'FAILED: %s\n' "${FAILED[@]}" >&2
   exit 1
 fi
+# PRESENCE FLOOR, then EXACT. The floor keeps its -lt and its literal directly above the `if`
+# (scripts/guard-vacuity-floor.test.sh slices that pair and runs it with every helper neutered); the exact check beside
+# it makes a row added without its count red too. Both report by printf and exit 2: the battery grades an inner rc 1 as
+# a CAUGHT mutation.
+_ran=$((pass + fail))
+PRESENCE_ROWS=58
+if [ "$_ran" -lt "$PRESENCE_ROWS" ]; then
+  printf '[FATAL] presence assertion floor: %s ran, floor %s\n' "$_ran" "$PRESENCE_ROWS" >&2
+  exit 2
+fi
+if [ "$_ran" -ne "$PRESENCE_ROWS" ]; then
+  printf '[FATAL] presence rows: %s ran, %s expected — a row was added without updating PRESENCE_ROWS\n' "$_ran" "$PRESENCE_ROWS" >&2
+  exit 2
+fi
 
 # ── Mutation rows: each must make a row above RED ─────────────────────────────────────────────
 # OUTER RUN ONLY. Each row copies ONE source file into $MUT_DIR, mutates the copy, and re-runs this
 # guard with MUT_SKIP=1 and the matching FLIPSILENT_GUARD_* override pointing at the copy.
 SELF="$DIR/$(basename "${BASH_SOURCE[0]}")"
-PRESENCE_ROWS=56
-MUT_ROWS_EXPECTED=94
+MUT_ROWS_EXPECTED=108
 SELFTEST_ROWS=1
 if [ -z "${MUT_SKIP:-}" ]; then
   MUT_DIR="$(mktemp -d -t flipsilentalert.XXXXXX)" || { printf '[FATAL] mktemp failed\n' >&2; exit 2; }
@@ -782,6 +850,29 @@ assert s.count(old) == 1' 2>/dev/null || st_miss=$?
     no "instrument self-test: the landing step graded a non-landing mutation as landed (miss rc $st_miss, no-op rc $st_noop, missing-attribute rc $st_blk, want all non-zero; real edit rc $st_hit, want 0)"
   fi
   MUT_ROWS_RUN=0
+
+  # CONTROL FOR mutate(), the verdict owner of every battery row. It is driven with three wrong inputs and must call no()
+  # for each, with that arm's own text, and never ok(): a RED row whose edit changes nothing the guard reads, a RED row
+  # whose edit reds another row than the one it names, and a must-PASS row whose edit reds. Reported by printf and exit,
+  # not by ok()/no(), so a mutate() that always passes still stops the suite. The counters are restored: these are not
+  # battery rows.
+  _cp=$pass; _cf=$fail; _cl=("${FAILED[@]+"${FAILED[@]}"}")
+  {
+    mutate RED "CTL-SURVIVOR" TF "no such row" 's = s + "\n# control: a comment the guard does not read\n"'
+    mutate RED "CTL-WRONG-REASON" TF "the production alert's value is not 0" \
+      's = blk_set(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", "operator", "  operator            = \"lower_than\"")'
+    mutate PASS "CTL-MUST-PASS-RED" TF "" \
+      's = blk_set(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", "value", "  value               = 1")'
+  } >"$MUT_DIR/ctl.log" 2>&1
+  if [ "$pass" -ne "$_cp" ] || [ "$fail" -ne $((_cf + 3)) ] || [ "$MUT_ROWS_RUN" -ne 3 ] || [ "${#FAILED[@]}" -ne $((${#_cl[@]} + 3)) ] \
+     || ! grep -qF '[FAIL] mutation SURVIVED: CTL-SURVIVOR' "$MUT_DIR/ctl.log" \
+     || ! grep -qF "[FAIL] mutation RED for the WRONG reason (no '[FAIL] the production alert's value is not 0' line): CTL-WRONG-REASON" "$MUT_DIR/ctl.log" \
+     || ! grep -qF '[FAIL] must-PASS edit went red (inner rc=1): CTL-MUST-PASS-RED' "$MUT_DIR/ctl.log"; then
+    printf '[FATAL] mutate() control: want three no() verdicts (survivor, wrong reason, must-PASS red) and no ok(); got ok +%s, no +%s, rows %s:\n' \
+      $((pass - _cp)) $((fail - _cf)) "$MUT_ROWS_RUN" >&2
+    sed 's/^/    /' "$MUT_DIR/ctl.log" >&2; exit 2
+  fi
+  pass=$_cp; fail=$_cf; FAILED=("${_cl[@]+"${_cl[@]}"}"); MUT_ROWS_RUN=0
 
   # A1 — the object-typed discriminator is dropped: the failing unit's own doppler lines keep it green.
   mutate RED "A1 the JSONType object discriminator is dropped (a string doppler error line would count as liveness)" TF \
@@ -1242,6 +1333,55 @@ s = s.replace(old, "runbooks/inngest-server.md#top\"")'
     'old = "      - \"knowledge-base/engineering/operations/runbooks/inngest-server.md\"\n"
 assert s.count(old) >= 1
 s = s.replace(old, "")'
+  # ── PR 13218 review round 1: the closed key set (K1-K9), then the halves of three composite rows that had no row.
+  mutate RED "K1 a date_range_from joins the production exploration's top level (the chart window moves)" TF \
+    "the production exploration block: its key set is not the closed set (raw: +date_range_from; effective: +date_range_from)" \
+    's = blk_after(s, "logtail_exploration", "inngest_cutover_flip_silent", "team_name", "  date_range_from = \"now-5m\"\n")'
+  mutate RED "K2 a settings key joins the exploration's chart block" TF \
+    "the production exploration block: its key set is not the closed set (raw: +chart.settings; effective: +chart.settings)" \
+    's = blk_sub(s, "logtail_exploration", "inngest_cutover_flip_silent", "    chart_type = \"line_chart\"\n", "    chart_type = \"line_chart\"\n    settings   = \"{}\"\n")'
+  mutate RED "K3 a where_condition joins the exploration's query block (the query could match nothing)" TF \
+    "the production exploration block: its key set is not the closed set (raw: +query.where_condition; effective: +query.where_condition)" \
+    's = blk_sub(s, "logtail_exploration", "inngest_cutover_flip_silent", "    source_variable = \"source\"\n", "    source_variable = \"source\"\n    where_condition = \"1 = 0\"\n")'
+  mutate RED "K4 a default_values key joins the exploration's variable block" TF \
+    "the production exploration block: its key set is not the closed set (raw: +variable.default_values; effective: +variable.default_values)" \
+    's = blk_sub(s, "logtail_exploration", "inngest_cutover_flip_silent", "    variable_type = \"source\"\n", "    variable_type = \"source\"\n    default_values = [\"1\"]\n")'
+  mutate RED "K5 a policy_name joins the alert's escalation_target (it could page nobody)" TF \
+    "the production alert block: its key set is not the closed set (raw: +escalation_target.policy_name; effective: +escalation_target.policy_name)" \
+    's = blk_sub(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", ESC_END, ESC_END.replace("  }\n}\n", "    policy_name = \"nobody\"\n  }\n}\n"))'
+  mutate RED "K6 a second key joins the alert's metadata map" TF \
+    "the production alert block: its key set is not the closed set (raw: +metadata.zz; effective: +metadata.zz)" \
+    's = blk_sub(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", RBL, RBL.replace("  }\n", "    zz = \"x\"\n  }\n"))'
+  mutate RED "K7 a one-line nested block joins the exploration (a line the key set cannot read prints ?)" TF \
+    "the production exploration block: its key set is not the closed set (raw: +?; effective: +?)" \
+    's = blk_after(s, "logtail_exploration", "inngest_cutover_flip_silent", "team_name", "  zz { aa = 1 }\n")'
+  mutate PASS "K8 a whole-line comment is added inside the exploration's query block (the key set reads code lines only)" TF \
+    "" \
+    's = blk_sub(s, "logtail_exploration", "inngest_cutover_flip_silent", "    source_variable = \"source\"\n", "    # where_condition = \"1 = 0\" is not set here.\n    source_variable = \"source\"\n")'
+  mutate RED "K9 a /* */ around a zz key inside the alert (Terraform reads no key; only the raw half of the key set sees the lines)" TF \
+    "the production alert block: its key set is not the closed set (raw: +? +? +zz; effective: ok)" \
+    's = blk_after(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", "paused", "  /*\n  zz = 1\n  */\n")'
+  mutate RED "N22 the exploration is dropped from the apply allowlist (the exploration half of the -target row; A3 is the alert half)" WF \
+    "one or both -target= lines are missing" \
+    'old = "              -target=logtail_exploration.inngest_cutover_flip_silent \\\n"
+assert s.count(old) == 1
+s = s.replace(old, "")'
+  mutate RED "N23 the exploration's query_type drifts (the query_type half of the wiring row)" TF \
+    "the exploration's query/variable wiring is not exactly one sql_expression query" \
+    's = blk_sub(s, "logtail_exploration", "inngest_cutover_flip_silent", "query_type      = \"sql_expression\"", "query_type      = \"tail\"")'
+  mutate RED "N24 the exploration's variable is renamed (the variable-name half of the wiring row)" TF \
+    "the exploration's query/variable wiring is not exactly one sql_expression query" \
+    's = blk_sub(s, "logtail_exploration", "inngest_cutover_flip_silent", "    name          = \"source\"", "    name          = \"other\"")'
+  mutate RED "N25 the runbook URL points at another anchor under the same flip-token-split prefix" TF \
+    "the incident has no clickable inngest-server.md Flip-token split runbook URL" \
+    'old = "#flip-token-split-adr-282-addendum-2026-10-30-9927-item-4\""
+assert s.count(old) == 1
+s = s.replace(old, "#flip-token-split-nope\"")'
+  mutate RED "N26 a ternary follows the runbook URL literal (Terraform would send another value)" TF \
+    "the incident has no clickable inngest-server.md Flip-token split runbook URL" \
+    'old = "#flip-token-split-adr-282-addendum-2026-10-30-9927-item-4\"\n"
+assert s.count(old) == 1
+s = s.replace(old, old[:-1] + " == \"\" ? \"x\" : \"y\"\n")'
 fi
 
 if [ -z "${MUT_SKIP:-}" ] && [ "${MUT_ROWS_RUN:-0}" -ne "$MUT_ROWS_EXPECTED" ]; then
@@ -1255,6 +1395,7 @@ _floor=$((PRESENCE_ROWS))
 _ran=$((pass + fail))
 # Instrument failures exit 2, never 1: the battery grades an inner rc 1 as a CAUGHT mutation.
 if [ "$_ran" -lt "$_floor" ]; then printf '[FATAL] assertion floor: %s ran, floor %s\n' "$_ran" "$_floor" >&2; exit 2; fi
+if [ "$_ran" -ne "$_floor" ]; then printf '[FATAL] assertions: %s ran, %s expected\n' "$_ran" "$_floor" >&2; exit 2; fi
 if [ "${#FAILED[@]}" -ne "$fail" ]; then printf '[FATAL] ledger %s != fail counter %s\n' "${#FAILED[@]}" "$fail" >&2; exit 2; fi
 printf '\n=== inngest-cutover-flip-silent-alert: %s passed, %s failed (%s assertions, floor %s) ===\n' "$pass" "$fail" "$_ran" "$_floor"
 [ "$fail" -eq 0 ]
