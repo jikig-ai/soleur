@@ -438,7 +438,7 @@ ADR and no C4 edit. Deliberate non-record: the retry budget is a flag, not a pat
 - [ ] `web-platform-release.yml` and `apply-web-platform-infra.yml` runs for the merge SHA read to the end, conclusions reported.
 - [ ] No other production step run.
 
-> **Addendum, 2026-12-01 (ship, #13292):** the boxes above were ticked from commands run on the synced head (main at 82157c0bdf). Four stay open on purpose. The template-diff AC no longer reads "exactly": the operator-approved S1 join also changed the checksum line and added two comment lines. The name-only AC holds for `apps .github plugins scripts`: exactly the two files. Phase 3 items 4 to 9 are delegated to CI (operator: "rely on CI"), with Infra Validation `deploy-script-tests` read by hand before merge. The Phase 4 gate and the two post-merge items are read at merge time and after it.
+> **Addendum, 2026-12-01 (ship, #13292):** the boxes above were ticked from commands run on the synced head (main at 82157c0bdf). Five stay open on purpose: three pre-merge and two post-merge. The template-diff AC no longer reads "exactly": the operator-approved S1 join merged the `tar` line into the checksum line, so the diff removes three lines (`tar`, `chmod`, `rm`) and adds comment lines. The name-only AC holds for `apps .github plugins scripts`: exactly the two files. Phase 3 items 4 to 9 are delegated to CI (operator: "rely on CI"), with Infra Validation `deploy-script-tests` read by hand before merge: every failing suite must fail identically on main. The Phase 4 gate and the two post-merge items are read at merge time and after it.
 
 ## Domain Review
 

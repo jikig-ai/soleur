@@ -30,6 +30,6 @@ PR body: `Ref #12742`, no closing keyword.
 
 ## 4. Merge gate
 
-- [x] 4.1 PR 13256 merged, branch synced, 3.1, 3.2 and the suites re-run.
+- [x] 4.1 PR 13256 merged, branch synced, 3.1, 3.2 and the suites re-run (bootstrap suite locally, the rest via CI).
 - [ ] 4.2 No infra apply, host-group run or cutover run in flight; PR 13153 unmerged; no `[skip-web-platform-apply]`.
 - [ ] 4.3 After merge: read the release and apply runs to the end. No other production step.
