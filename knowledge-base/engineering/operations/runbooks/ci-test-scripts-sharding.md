@@ -663,6 +663,22 @@ span to the NEXT registered mark.
   skips the heavy suite, so the MQ bound stays 180. Headroom is thin
   (~50 s of margin-adjusted cover vs the suite's 19-min cap); #12905's
   test-set narrowing is the structural follow-up.
+- **2026-11-30 `test` umbrella wallclock re-seed (#13104):** first post-K12
+  recalibration of the umbrella row. Probe `--print-report --dry-run`
+  reported 2026-11-30T12:05:35Z over the last 30 completed+success `ci.yml`
+  runs per surface: 830 qualifying samples, 0 failed/empty check-runs reads,
+  0 flagged findings. `test` measured PR p90 **2192 s** (n=30, p50 1685,
+  p90 dur 4) / merge_group p90 **2091 s** (n=30, p50 1702, p90 dur 4).
+  Windows were entirely post-#12964: PR 2026-11-28T22:48:44Z through
+  2026-11-30T11:02:34Z; merge_group 2026-11-28T12:00:29Z through
+  2026-11-30T11:20:48Z. Re-seeded to
+  **2220/2100** (next-minute ceilings of p90; margin 0.30 unchanged), so the
+  breach lines tighten from 4290/3666 s to 2886/2730 s. The umbrella's own
+  execution remains seconds; this is queue plus serialized predecessor wall
+  clock, not a test-runtime budget. Scope boundary: the mutation-battery
+  narrowing/splitting evaluation in #13104 remains separate follow-up work.
+  This entry neither implements that follow-up nor closes #13104; #12905 is
+  the separate tenant-integration narrowing issue and is not altered here.
 
 ## Runner-availability data (why extra legs are not free)
 
