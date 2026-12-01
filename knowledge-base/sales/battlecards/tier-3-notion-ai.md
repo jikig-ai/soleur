@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-06-02
+last_updated: 2026-12-01
 last_reviewed: 2026-06-02
 review_cadence: monthly
 owner: CRO
@@ -11,6 +11,8 @@ convergence_risk: Medium-High
 ---
 
 # Battlecard: Notion AI (Custom Agents)
+
+> **[2026-12-01 Staleness note]** Competitor figures on this card were last verified 2026-06-08 to 2026-07-22 and must be re-checked before use in a live deal.
 
 > **[2026-06-02 Review note]** Pricing status advanced past the beta window (per `knowledge-base/product/competitive-intelligence.md`, 2026-05-30 scan): the free Custom Agents beta **ended May 3, 2026**, and **credit-based pricing has been live since May 4**. Figures restated to past/active tense; the May-4 paywall transition is now an acquisition-monitoring window (watch whether agent seats drop post-paywall).
 
