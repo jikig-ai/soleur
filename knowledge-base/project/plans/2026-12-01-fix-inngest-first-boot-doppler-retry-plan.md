@@ -25,7 +25,7 @@ the brief's instruction to stay proportionate; the skills' run-every-agent step 
 2. The block executes nothing unless every rewrite landed, and every row reports even then.
 3. The curl run is isolated from the runner's `.curlrc` (`HOME` alone does not stop curl from reading it).
 4. `cloud-init-inngest-zot-pull-mutation.test.sh` reruns the edited suite 44 or more times, so its runtime is a measured item.
-5. Two rows were cut or merged. The checksum finding and its scope row S1 stay out by default.
+5. Two rows were cut or merged. The checksum finding and its scope row S1 stayed out by default; the operator later approved the join in review (section "Found while verifying").
 
 ## Overview
 
@@ -39,8 +39,9 @@ The change, in `apps/web-platform/infra/cloud-init-inngest.yml`, item "Doppler C
 ```diff
 -    curl -fsSL --retry 3 "https://github.com/DopplerHQ/cli/releases/download/..." -o /tmp/doppler.tar.gz
 +    curl -fsSL -m 60 --retry 5 --retry-all-errors "https://github.com/DopplerHQ/cli/releases/download/..." -o /tmp/doppler.tar.gz
-     echo "$${DOPPLER_SHA256}  /tmp/doppler.tar.gz" | sha256sum -c -
-     tar xzf /tmp/doppler.tar.gz -C /usr/local/bin doppler
+-    echo "$${DOPPLER_SHA256}  /tmp/doppler.tar.gz" | sha256sum -c -
+-    tar xzf /tmp/doppler.tar.gz -C /usr/local/bin doppler
++    echo "$${DOPPLER_SHA256}  /tmp/doppler.tar.gz" | sha256sum -c - && tar xzf /tmp/doppler.tar.gz -C /usr/local/bin doppler
 -    chmod +x /usr/local/bin/doppler
      ...
      ln -sf /usr/local/bin/doppler /usr/bin/doppler
@@ -68,7 +69,7 @@ name #12742; neither touches `cloud-init-inngest.yml` or the test file of this p
 | main | 388 B | pass |
 | `-m 60 --retry 5 --retry-all-errors`, drop `rm` and `chmod` (this plan) | 388 B | pass |
 | the same, plus a comment line in the item | 388 B | pass (comments are stripped) |
-| the same, plus `sha256sum -c - && tar ...` joined on one line (scope row S1, not included by default) | 388 B | pass |
+| the same, plus `sha256sum -c - && tar ...` joined on one line (scope row S1; shipped after the operator approved it in review) | 388 B | pass |
 | `-m 60 --retry 5 --retry-all-errors` only | 368 B | breach |
 | `--retry 5 --retry-all-errors` only | 372 B | breach |
 | flags with `-m 60`, drop `rm` only | 376 B | breach |
@@ -283,7 +284,7 @@ outside is R3, which executes the line, and R4, which pins that the old flags fa
 | # | User ask (verbatim) | Plan item | Status |
 |---|---------------------|-----------|--------|
 | 1 | "Harden the Doppler CLI download on the Inngest host's first boot in apps/web-platform/infra/cloud-init-inngest.yml" | Phase 2, Files-to-Edit 1 | mapped |
-| 2 | "Keep the sha256 check line" | Overview diff (unchanged line), R2 and R5 | mapped |
+| 2 | "Keep the sha256 check line" | Overview diff (check kept, now joined to the extract), DD-R1 and DD-R5 | mapped |
 | 3 | "re-measure with apps/web-platform/infra/inngest-userdata-budget.sh (without --cap-only)" | Phase 3 item 1 | mapped |
 | 4 | "run the TypeScript size model (INNGEST_GZIP_BUDGET, cloud-init-user-data-size.test.ts)" | Phase 3 item 2 | mapped |
 | 5 | "re-confirm the tar entry mode for both pinned architectures" | Research Insights, Phase 3 item 3 | mapped |
@@ -314,8 +315,8 @@ outside is R3, which executes the line, and R4, which pins that the old flags fa
 ## Found while verifying: the checksum line does not stop the install
 
 The first runcmd item sets `set +e` and nothing re-enables errexit before this item. Reproduced: a mismatch prints `FAILED` and the
-next line, `tar xzf`, runs. So an archive that fails the checksum is still installed and run as root. This is how main behaves today; this PR
-neither causes nor widens it. `cloud-init-registry.yml` has the same two lines (errexit state not checked).
+next line, `tar xzf`, runs. So an archive that fails the checksum is still installed and run as root. This is how main behaves today; the original
+plan said this PR neither causes nor widens it; review then showed `-m 60` adds a trigger (see the decision below). `cloud-init-registry.yml` has the same two lines (errexit state not checked).
 
 Joining the two lines (`| sha256sum -c - && tar xzf ...`) costs 0 B (388 B measured) and would fail closed into the existing
 `doppler-cli-install-FAILED` marker. The CTO ruled to include it. The brief says "nothing else is in scope", and adding scope is the
@@ -330,12 +331,12 @@ and the NIC-G1 rendered row pins it in the terraform render. The sibling templat
 
 ## User-Brand Impact
 
-- **If this lands broken, the user experiences:** scheduled agent jobs, reminders and cron-driven work stop for every user, because the only scheduler does not come back after the next host replace, until a second replace. That includes the regulated cron `cron-git-data-erasure-redrive` (GDPR Art. 17 retries every 15 min) and its own 20- and 28-day escalation alerts; an outage bounded by "until a second replace" stays far inside the 28-day budget.
+- **If this lands broken, the user experiences:** scheduled agent jobs, reminders and cron-driven work stop for every user, because the only scheduler does not come back after the next host replace, until a second replace. That includes the regulated cron `cron-git-data-erasure-redrive` (GDPR Art. 17 retries every 15 min) and its own 20- and 28-day escalation alerts; those alerts are raised from inside the cron, so they go quiet for the outage too. Each pending erasure slips by the outage's length, and a row whose 28-day mark falls inside it misses that last warning until the catch-up run raises it (age counts from the original request, so the miss is still recorded). The outage itself is visible the same day because the replace run goes red. Any scheduler outage carries this exposure; this PR does not create it.
 - **What the new flags change for users (review, 2026-12-01):**
   - A download that keeps moving but stays under about 85 KB/s (a 4.9 MB archive inside 60 s) now fails all 6 attempts, because each attempt restarts from byte 0. Hetzner links run 100x to 1000x above that, so only a severely degraded network reaches it; the host then reports `doppler-cli-install-FAILED` (the join makes a cut-off archive fail closed).
-  - Boot takes longer only when GitHub misbehaves: about 1.5 s for one 618, at most 6 x 60 s + 31 s = 391 s when every attempt stalls. The replace job's post-replace liveness gate allows 1200 s and a healthy replace lands its first probe row in about 5 min, so the worst case (about 11.5 min) stays inside it. A 429 or 503 `Retry-After` is honoured with no overall cap (now up to 5 times instead of 3); a long one could push boot past the gate and turn the replace run red on a host that then comes up. Read the BOOT_STAGE rows before any re-dispatch, as the gate's own message says.
+  - Boot takes longer only when GitHub misbehaves: about 1.5 s for one 618, at most 6 x 60 s + 31 s = 391 s when every attempt stalls. The replace job's post-replace liveness gate allows 1200 s from after the apply. The worst case adds 391 s to whatever the healthy boot-to-first-probe-row time is (not measured in this plan), so it stays inside the gate while that baseline is under about 13 min. A 429 or 503 `Retry-After` is honoured with no overall cap (now up to 5 times instead of 3); a long one could push boot past the gate and turn the replace run red on a host that then comes up. Read the BOOT_STAGE rows before any re-dispatch, as the gate's own message says.
   - Merging runs `web-platform-release.yml` (the PR touches `apps/web-platform/**`), which rebuilds and redeploys the web app with no app change. Its deploy is the routine release path; the post-merge read covers its result.
-- **If this leaks, the user's data is exposed via:** the line that installs a root-run binary on the host holding the scheduler's signing and database secrets. The pin and the check line are unchanged, so this PR adds no new path.
+- **If this leaks, the user's data is exposed via:** the line that installs a root-run binary on the host holding the scheduler's signing and database secrets. The pin is unchanged, and the check line is now joined to the extract, so an archive that fails the checksum is no longer installed. The other templates keep the two-line form (#10431, #12440).
 - **Brand-survival threshold:** `aggregate pattern`
 - **Threshold decision (challengeable):** ruled by the CTO agent: a failure stops the only scheduler for all users at once, so `none` understates it; no individual's data is touched, so `single-user incident` overstates it.
 
@@ -395,7 +396,7 @@ Merging takes nothing offline: the per-merge apply does not target the Inngest s
 change it and does not run it. Rollback: revert the PR before the replace.
 
 The merge leaves a pending user_data diff on `hcloud_server.inngest`. The per-merge apply's `-target` list does not name it (checked in
-review), but any untargeted apply (`apply_target=inngest-host`, or an operator-local full apply) would plan the replace until the planned
+review), and `apply_target=inngest-host` refuses a plan that replaces the server (its shape gate). Only an operator-local full apply would replace it, which the per-merge HALT text already warns against, until the planned
 replace runs. The merge also redeploys the web app through `web-platform-release.yml` (no app change); that is the routine release path.
 
 ## Architecture Decision (ADR/C4)
