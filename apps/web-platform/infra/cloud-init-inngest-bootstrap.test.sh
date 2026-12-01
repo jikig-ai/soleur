@@ -2565,7 +2565,7 @@ assert "bootstrap image copies inngest-trace-retention.sh to the image root" \
 # asserts the REQUEST COUNT, because an exit code alone cannot say who refused. DD-R4 is the
 # control: the old flags give up on the same stub. DD-R5 runs the joined line: a bad checksum
 # must extract nothing (#10431: runcmd has no errexit). DD-R6 proves the rewrite check refuses a
-# line it cannot fully redirect into the fixture. Residual, accepted: earlier shell state the
+# line it cannot fully redirect into the fixture, or one naming a real absolute path. Residual, accepted: earlier shell state the
 # DD-R2 deny list does not name (e.g. a PATH change). The terraform render is checked separately
 # by the NIC-G1 rendered row. A missing python3 leaves the facts at `missing`; a missing curl
 # gives `rc=127 requests=0`; a missing coreutils `timeout` gives `rc=FileNotFoundError`. All FAIL.
@@ -2643,28 +2643,35 @@ def run(script):
     except (subprocess.TimeoutExpired, OSError) as e:
         return type(e).__name__
 
-def rewrite(line, subs, absent, once):
-    """Apply subs; refuse (None) unless every real target is gone and each fixture path is there."""
+def rewrite(line, subs, absent, once, url=None):
+    """Apply subs; refuse (None) unless every real target is gone, each fixture path is there, and
+    every absolute path left in the script is inside the fixture dir. Fixture paths are used raw
+    (one sits inside a double-quoted echo, where quotes would be literal), so they must be safe."""
+    if any(shlex.quote(p) != p for p, _ in once):
+        return None
     out = line
     for a, b in subs:
         out = out.replace(a, b)
     if any(x in out for x in absent) or any(out.count(p) != n for p, n in once):
         return None
+    scan = re.sub(re.escape(url) + r"[^\s'\"]*", "", out) if url else out
+    if any(not x.startswith(root + "/") for x in re.findall(r"(?<![\w.])/[^\s'\"]+", scan)):
+        return None
     return out
 
 def dl_script(line, stub, out):
     return rewrite(f'DOPPLER_VERSION="{version}"\n' + line,
-                   [("https://github.com", stub), ("/tmp/doppler.tar.gz", shlex.quote(out)),
+                   [("https://github.com", stub), ("/tmp/doppler.tar.gz", out),
                     ("$${DOPPLER_VERSION}", "${DOPPLER_VERSION}"), ("${doppler_arch}", "amd64")],
                    ["https://", "/tmp/doppler.tar.gz", "$${", "${doppler_arch}"],
-                   [(shlex.quote(out), 1), (stub, 1)])
+                   [(out, 1)], url=stub)
 
 def join_script(line, digest, tgz, dest):
     return rewrite(f"DOPPLER_SHA256={digest}\n" + line,
                    [("$${DOPPLER_SHA256}", "${DOPPLER_SHA256}"),
-                    ("/tmp/doppler.tar.gz", shlex.quote(tgz)), ("/usr/local/bin", shlex.quote(dest))],
+                    ("/tmp/doppler.tar.gz", tgz), ("/usr/local/bin", dest)],
                    ["/tmp/doppler.tar.gz", "/usr/local/bin", "$${"],
-                   [(shlex.quote(tgz), 2), (shlex.quote(dest), 1)])
+                   [(tgz, 2), (dest, 1)])
 
 def download(line, name):
     """The release path answers 302 to /asset; /asset answers 618 twice, then the body."""
@@ -2735,12 +2742,17 @@ def join():
     return " ".join(res)
 
 def selftest():
-    """Lines whose real targets the rewrite cannot redirect must be refused, never run."""
-    d = dl_script(WANT.replace("https://github.com", "https://objects.githubusercontent.com"),
-                  "http://127.0.0.1:9", os.path.join(root, "x.tgz"))
-    j = join_script(WANT_JOIN.replace("/usr/local/bin", "/usr/bin"), "0" * 64,
-                    os.path.join(root, "x.tgz"), os.path.join(root, "x"))
-    return f"dl:{'refused' if d is None else 'ran'} join:{'refused' if j is None else 'ran'}"
+    """One case per guard; each case trips ONLY that guard, so disabling any one of them reds DD-R6."""
+    tgz, dest = os.path.join(root, "st.tgz"), os.path.join(root, "st-dest")
+    r = lambda v: "refused" if v is None else "ran"
+    cases = {
+        "absent": dl_script(WANT + " $${UNREWRITTEN}", "http://127.0.0.1:9", os.path.join(root, "st.out")),
+        "count": join_script(WANT_JOIN + " /usr/local/bin", "0" * 64, tgz, dest),
+        "abs": join_script(WANT_JOIN + " && touch /usr/bin/doppler-probe", "0" * 64, tgz, dest),
+        "unsafe": join_script(WANT_JOIN, "0" * 64, os.path.join(root, "st a.tgz"), dest),
+        "control": join_script(WANT_JOIN, "0" * 64, tgz, dest),
+    }
+    return " ".join(f"{k}:{r(v)}" for k, v in cases.items())
 
 def guarded(fn):
     try:
@@ -2772,8 +2784,8 @@ assert "DD-R4 control: --retry 3 gives up after the first 618; if a future curl 
   "[[ \"\$DD_OLD\" == 'rc=22 requests=2 paths=ok body=none' ]]"
 assert "DD-R5 the joined line extracts on a good checksum and extracts NOTHING on a bad one (got: ${DD_JOIN:-missing})" \
   "[[ \"\$DD_JOIN\" == 'good:rc=0,bin=1 bad:rc=nonzero,bin=0' ]]"
-assert "DD-R6 the rewrite check refuses lines whose real host or path it cannot redirect (got: ${DD_SELF:-missing})" \
-  "[[ \"\$DD_SELF\" == 'dl:refused join:refused' ]]"
+assert "DD-R6 each rewrite guard refuses its own bad case, and a clean line passes (got: ${DD_SELF:-missing})" \
+  "[[ \"\$DD_SELF\" == 'absent:refused count:refused abs:refused unsafe:refused control:ran' ]]"
 UNCONDITIONAL_ASSERTIONS=$(( TOTAL - COND_ASSERTIONS ))
 # 203 -> 215 when Guard A4 (#11602) landed: 11 span asserts + the anti-vacuity row.
 # 215 -> 221 (#12742): the Doppler first-boot download block added 6 unconditional rows, and
