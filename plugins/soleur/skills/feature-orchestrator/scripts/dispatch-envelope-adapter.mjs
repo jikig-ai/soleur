@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import crypto from "node:crypto";
-import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -39,9 +38,10 @@ function briefText(envelope) {
   return brief[0];
 }
 
-function controlFileFor(bytes, hash) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "soleur-orchestrated-envelope-"));
-  const file = path.join(dir, `${hash}.json`);
+function controlFileFor(bytes, hash, envelope, session) {
+  const dir = path.join(path.dirname(envelope.receipt_path), "adapter-control");
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${hash}.${session}.json`);
   writeAtomic(file, bytes);
   return file;
 }
@@ -347,8 +347,8 @@ async function main() {
   const envelope = JSON.parse(bytes);
   if (envelope.kind !== "dispatch-envelope" || envelope.schema_version !== 1) throw new Error("not a schema v1 dispatch envelope");
   if (envelope.harness_invoke?.skill !== "soleur:one-shot") throw new Error("envelope does not invoke soleur:one-shot");
-  const controlFile = controlFileFor(bytes, envelopeHash);
   const session = crypto.randomUUID();
+  const controlFile = controlFileFor(bytes, envelopeHash, envelope, session);
   const ingestionFile = `${envelope.receipt_path}.ingestion.json`;
   const prompt = `/soleur:one-shot --orchestrated-child --orchestrator-envelope-file ${controlFile} --orchestrator-envelope-sha256 ${envelopeHash} --orchestrator-adapter-session ${session} --orchestrator-ingestion-path ${ingestionFile} -- ${briefText(envelope)}`;
   const command = ["claude", ["--session-id", session, "--output-format", "stream-json", "--verbose", "-p", prompt]];
