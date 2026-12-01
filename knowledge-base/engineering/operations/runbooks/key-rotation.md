@@ -19,51 +19,12 @@ anywhere in this procedure and none is needed.
 (ADR-307 amendment of 2026-10-29). The Inngest `signing`/`event` pair of the **production** scheduler has its own route
 (`inngest-key-rotate.yml`, see [inngest-server.md](./inngest-server.md) "Key rotation"). This route covers the seven keys below.
 
-> **Do not dispatch a rotation (2026-12-01, open).** No `rotate` of `key-rotate.yml`, no `rotate` or `converge` of
-> `inngest-key-rotate.yml`, and no apply from [inngest-server.md](./inngest-server.md) "Other generated secrets", while the fix in
-> draft PR #13239 is not live. This overrides every "fresh `rotate`", "re-dispatch" and `converge` next action on this page, in
-> inngest-server.md and in issues the workflows file; only the cases below go ahead. `mode=plan` runs no redeploy and is not affected.
->
-> **Why.** Since `383dc19865` (#13006, 2026-11-30) the `redeploy` job of both workflows loads the narrow deploy-channel credentials
-> AFTER the applies, and that load fails on `main` with `cf-account-migration-state-unreadable reason=no-credentials-none` (measured
-> in the release `deploy` job, runs 46533953858 and 46594851637, same loader call; no rotation has run since). Here the new value
-> lands, the run ends `rotated_redeploy_failed`, and another `rotate` fails the same way. On the Inngest route the notify job files
-> `job_cancelled`; the scheduler holds the new key, web the old one, and `converge` stops at the same load.
->
-> **Cases that go ahead** (owner go and reviewer click unchanged). This note decides only runs dispatched while the hold is on, plus the
-> last paragraph; a later run is an ordinary one and the tables decide it. A run during the hold is expected to end
-> `rotated_redeploy_failed`; if it ends `rotate_ok` or `owner_step_pending`, that verdict's row decides.
->
-> - **A copy is absent (this route).** All copies absent: the recovery `rotate` now. Mixed: recreate the missing copy first (Verdicts
->   table), then the same `rotate`. Its apply does not use this load (by job binding; not run since `383dc19865`). Merge PR #13239
->   once that `rotate` has landed, not before: that merge runs the infra apply and a deploy that restarts containers.
-> - **Suspected leak, every copy of that key present.** Tell the owner at once. Dev key (the three `_dev` inputs): `rotate` now, it takes
->   effect in `soleur/dev` at the apply. Any other key, either route: `rotate` as soon as the hold ends; without a redeploy a rotate does
->   not revoke the old value in running containers. If a copy of that key is absent too, tell the owner and follow the absent-copy case.
->
-> For a run dispatched while the hold is on: on the merge hold below, "landed" means the run's `apply` JOB is green. `apply` not green
-> after a write: repeat once (copies now mixed: recreate the missing one first; `value_unchanged`: read ADR-317, Amendment 2026-12-01,
-> first); this replaces the next action in that verdict's row. A refusal verdict about timing, an input or an unreadable run
-> list (`ref_refused`, `inputs_invalid`, `confirm_mismatch`, `quiet_window_missing`, `webhook_patch_not_ready`, `kb_drift_cron_window`,
-> `kb_drift_walker_in_flight`, `run_in_flight`, `run_list_unreadable`, `authorization_stale`) wrote nothing: clear it and dispatch again,
-> it is not the repeat.
->
-> **Anything else while the hold is on, or a `verify-peer-deploy` that is not green after an absent-copy `rotate`** (a second `apply`
-> failure, any other refusal except `partial_absent_state`, which is the Mixed case, an `apply` skipped or cancelled before a write for
-> another reason, a run where it is not known whether a write happened, an absent copy of the Inngest production pair, any state not
-> named here): stop, keep merges held, get a fresh CTO ruling. No copy is known absent (last readings: dev 2026-11-29, prd 2026-11-06 to
-> 2026-11-08, all present; Inngest pair equal 2026-11-06), so nothing here holds the PR #13239 merge today.
->
-> **The hold ends when** one `web-platform-release.yml` run whose head contains the fix (`git merge-base --is-ancestor`) has job
-> `deploy` successful AND its steps "Deploy via webhook" and "Verify deploy health and version" successful (a skipped `deploy`, e.g.
-> 46604435718, or a superseded one does not count), and the fix exempts the narrow load itself, not one workflow by name. Then strike
-> this note and the one in inngest-server.md with the run id; if an absent-copy `rotate` ran, do the next paragraph before striking.
->
-> **After an absent-copy `rotate` that landed and did not end `rotate_ok` or `owner_step_pending`,** that deploy loads the new value.
-> Act as soon as `deploy` and `verify-peer-deploy` are green (a `verify-peer-deploy` that is not green: "Anything else").
-> `github_webhook_secret`: deliveries are 401 from the swap, so do the owner step then (this replaces "If the redeploy failed instead"
-> below), no second `rotate`, and close its `rotated_redeploy_failed` issue by hand. `egress_audit_ingest_token`: sends are rejected
-> until Vector restarts, so dispatch a fresh `rotate` at once then. Other keys: a fresh `rotate` finishes it.
+> **Rotation hold of 2026-12-01: closed the same day.** From `383dc19865` (#13006, 2026-11-30) the `redeploy` job of both rotation
+> workflows would have failed at its deploy-channel load (`cf-account-migration-state-unreadable reason=no-credentials-none`, measured
+> in the release `deploy` job, runs 46533953858 and 46594851637, same loader call). No rotation ran in that time. PR #13239
+> (`f060db92d4`) exempts that load itself and lists both rotation `redeploy` jobs (`NARROW_WANT` in
+> `tests/scripts/test-cf-account-migration-scope.sh`). Release run 46677262892 at that head ended the hold: `deploy`, "Deploy via
+> webhook" and "Verify deploy health and version" are green. No rotation has run since; the first one is the real proof.
 
 ## Who may dispatch, and what the confirm is
 

@@ -50,6 +50,7 @@ Detail level MINIMAL plus the sections the gates require. Rulings R1-R6, F-A/F-B
 | prd rotations ran without an interrupted rehearsal | yes | 42245887072 and 42458872537 (manual trigger prd, `rotate_ok`), 42250765131 (kb_drift, both copies changed). Five egress runs and the webhook run 42458754890 landed writes too |
 | Contention did not occur | yes, for `key-rotate.yml` | Review 2026-12-01: the Inngest redeploys 41461246883 (release run 41462147754) and 42235554025 (42236296588, 42236296742, 42236296884) overlapped other runs, but that job holds no `web-1-swap`, so they settle nothing; plan run 41414465257 passed its serving check at 2026-11-02 08:41Z, boot not traced; 42365250045 logged one host `lock_contention`, holder not traced; the egress run 42457579433 ended `previous_not_cleared`; 41413776120 (Inngest converge) was cancelled in `reboot`, log not kept. In all 16 `redeploy` jobs that ran (7 dev, 9 prd-class) no run of `web-platform-release.yml`, `apply-deploy-pipeline-fix.yml` or `apply-web-platform-infra.yml` overlapped the job window (Actions API, 4 h look-back; positive control: the same query lists same-day runs outside the windows). The ten fully read re-check steps passed on the first pass, under one 30 s poll |
 | `redeploy` binds `deploy-channel` | yes | Both workflows, since `383dc19865`; `guard` and `notify` bind none |
+| The hold ended while this PR was open (Phase 0 re-run, 2026-12-01 15:31Z) | yes | PR #13239 merged 15:14Z as `f060db92d4`; run 46677262892 at that head: `deploy` success, "Deploy via webhook" and "Verify deploy health and version" success, `scope=exempt-load`; `deploy-arm.sh served` prints CONTAINS. The last rotation dispatch is 46301294447 (2026-11-29). T1 is written closed, T7 is dropped |
 | R2 backend unlocked and shared | yes | `apps/web-platform/infra/main.tf` backend `s3`, key `web-platform/terraform.tfstate`, no `use_lockfile`; dev and prd keys are declared in the same root |
 
 **Collision check.** No open PR touches these files. The `SOLEUR_COLLISION` hits are other sessions' test runs.
@@ -83,7 +84,8 @@ None (queried 2026-12-01 against the first four files).
 
 **Superseded in part (review, 2026-12-01).** Where T1, T2, T3, T3b, T4, T7, T8 and T9 differ from rulings Q1-r to Q10-r and their later
 rows in `decision-challenges.md`, the rulings and the committed files win; the task text below is kept as written. Phase 0 and AC 12 use
-the "The hold ends when" of the note in `key-rotation.md`, not the one quoted in T1.
+the exit condition of ruling Q1-r, not the one quoted in T1. It was met before ship, so the open note (and rulings Q2 to Q5 on its cases)
+is history: T1 ships closed, T7 is dropped, and the hold bullets of T8 and T9 say "closed".
 
 **Phase 0, before writing and again before ship.** `gh pr view 13239 --json state,mergeCommit` and
 `gh run list --workflow web-platform-release.yml --branch main`, then the `deploy` JOB conclusion of the newest run where
@@ -230,15 +232,15 @@ threshold: none, reason: only Markdown under knowledge-base/ changes and no runt
 1. [x] `git diff --name-only origin/main...HEAD` lists only the five files above (the fifth by ruling Q8) and
    `knowledge-base/project/{plans,specs,learnings}/` entries of this branch.
 2. [x] That list contains neither `ADR-241-` nor `trio-baseline.tsv`, and nothing outside `knowledge-base/`.
-3. [x] In `knowledge-base/engineering/operations/runbooks/key-rotation.md` (2 and 1 hits today): the hold note appears before `## Who may dispatch`; `grep -c 'first dev rehearsal settles'` and
-   `grep -c 'deliberately interrupted'` print 0; the note names the `deploy` JOB and run 46604435718 (open form).
+3. [x] In `knowledge-base/engineering/operations/runbooks/key-rotation.md` (2 and 1 hits today): the closed note appears before `## Who may dispatch`; `grep -c 'first dev rehearsal settles'` and
+   `grep -c 'deliberately interrupted'` print 0; the note names run 46677262892 (closed form).
 4. [x] `key-rotation.md` no longer says `redeploy` binds no environment, and names `deploy-channel`.
 5. [x] Every run id in the diff appears in the Premise Validation table above; 42208483875 is never cited without 42235554025.
 6. [x] ADR diffs add lines only, except the lines that receive a "(see Amendment 2026-12-01)" / "(see 2026-12-01)"
    pointer (ADR-317: the 2026-11-08 environment sentence, F3, F7, the two "settles it" sentences, the Consequences bullet;
    ADR-307: (a), (b), the "never been rebooted" bullet, the 2026-11-08 environment sentence) and the `related:` lines. Review rulings added pointers at ADR-307 (c)
    and its Decision 4 (Q9).
-7. [x] `inngest-server.md` diff: one added blockquote, and the owner-go reboot sentence corrected (ruling Q10); no other removed line.
+7. [x] `inngest-server.md` diff: only the owner-go reboot sentence corrected (ruling Q10); T7 dropped with the closed form.
 8. [x] `python3 scripts/lint-infra-no-human-steps.py <the five files>` exits 0 (regression guard, 0 today).
 9. [x] `bash apps/web-platform/infra/key-rotate-workflow.test.sh` passes (runbook rows B22c-e).
 10. [x] `rotate_ok_no_redeploy` is in prose only: `grep -c '^|.*rotate_ok_no_redeploy'

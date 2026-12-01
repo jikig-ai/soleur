@@ -131,8 +131,8 @@ Ruled by CTO agent. Of "Unverified at merge time" of 2026-10-29:
 - **(d) is open** (#11484).
 
 `redeploy` binds `deploy-channel` in both workflows since `383dc19865` (#13006); `guard` and `notify` bind no environment. This
-supersedes the last sentence of 2026-11-08. `rotate` and `converge` are on hold per the dated note at the top of the runbook
-([key-rotation.md](../../operations/runbooks/key-rotation.md)), which owns the cause, the cases that go ahead and the exit condition.
+supersedes the last sentence of 2026-11-08. `rotate` and `converge` were on hold on 2026-12-01 and the hold is closed; the dated note at the top of the runbook
+([key-rotation.md](../../operations/runbooks/key-rotation.md)) owns the cause and the run that ended it.
 
 ## Cost Impacts
 

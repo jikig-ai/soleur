@@ -180,8 +180,8 @@ Amendment (2026-12-01, Ref #11710, Ref #11927): corrections against the runs and
 - **F3 and #11927.** Skipping the redeploy for dev keys is ruled "yes in principle, later". Trigger: the first dev-key `rotate_ok` at a
   head containing the PR #13239 fix. When built: a new verdict `rotate_ok_no_redeploy` from a committed per-key column in
   `scripts/key-rotate.sh`, never a dispatch input. Not built; today every rotate redeploys.
-- **Hold.** Rotations are on hold per the dated note at the top of the runbook
-  ([key-rotation.md](../../operations/runbooks/key-rotation.md)), which owns the cause, the cases that go ahead and the exit condition.
+- **Hold.** Rotations were on hold on 2026-12-01 and the hold is closed; the dated note at the top of the runbook
+  ([key-rotation.md](../../operations/runbooks/key-rotation.md)) owns the cause and the run that ended it.
 
 ## Consequences
 
