@@ -283,15 +283,18 @@ SB="$WORK/sb"
 python3 "$WORK/extract.py" "$WORK/r.raw" "$SB" "$WORK/settle.sh" "$WORK/report" || harness "extraction failed"
 rv() { sed -n "s/^$1=//p" "${2:-$WORK/report}"; }
 python3 "$WORK/extract.py" "$WORK/tt.raw" "$SB" "$WORK/settle-tt.sh" "$WORK/report-tt" || harness "extraction failed (true/true render)"
-python3 "$WORK/extract.py" "$WORK/tf.raw" "$SB" /dev/null "$WORK/report-tf" || harness "extraction failed (true/false render)"
-python3 "$WORK/extract.py" "$WORK/ft.raw" "$SB" /dev/null "$WORK/report-ft" || harness "extraction failed (false/true render)"
+python3 "$WORK/extract.py" "$WORK/tf.raw" "$SB" "$WORK/settle-tf.sh" "$WORK/report-tf" || harness "extraction failed (true/false render)"
+python3 "$WORK/extract.py" "$WORK/ft.raw" "$SB" "$WORK/settle-ft.sh" "$WORK/report-ft" || harness "extraction failed (false/true render)"
 
 eq "structural: the settle item is the runcmd item right after the apt block" "$(rv settle_after_apt)" 1
 eq "structural: every item before the settle item is on the idempotent allowlist, in order" "$(rv pre_names)" "arm,hosts_deny,networkctl_reload,sshd_restart,apt"
 eq "structural: the text of every item before the settle item is the reviewed one (a deliberate edit re-pins; the failure prints the new pins)" "$(rv pre_pins)" "arm:a106fc249ce9,hosts_deny:19160012c17c,networkctl_reload:a1edbaf25762,sshd_restart:4a972c1dbd37,apt:53162562eefe"
 eq "structural: each flag reaches its own item (neither, colocate only, connector only, both)" "$(rv flags) $(rv flags "$WORK/report-tf") $(rv flags "$WORK/report-ft") $(rv flags "$WORK/report-tt")" "connector:0,colocate:0 connector:0,colocate:1 connector:1,colocate:0 connector:1,colocate:1"
-eq "structural: the true/true render reports the same facts as the false/false one" "$(grep -vE '^(reboots_in_runcmd|reboot_items|flags)=' "$WORK/report-tt")" "$(grep -vE '^(reboots_in_runcmd|reboot_items|flags)=' "$WORK/report")"
-cmp -s "$WORK/settle.sh" "$WORK/settle-tt.sh"; ok "structural: the joined arm + settle script is identical in the true/true render" $?
+for v in tt:true/true tf:true/false ft:false/true; do
+  eq "structural: the ${v#*:} render reports the same facts as the false/false one" "$(grep -vE '^(reboots_in_runcmd|reboot_items|flags)=' "$WORK/report-${v%%:*}")" "$(grep -vE '^(reboots_in_runcmd|reboot_items|flags)=' "$WORK/report")"
+  cmp -s "$WORK/settle.sh" "$WORK/settle-${v%%:*}.sh"; ok "structural: the joined arm + settle script is identical in the ${v#*:} render" $?
+  eq "structural: exactly one reboot call (listed spellings) in all of runcmd (${v#*:} render)" "$(rv reboots_in_runcmd "$WORK/report-${v%%:*}")" 1
+done
 eq "structural: no Doppler/docker/mnt-data/LUKS/cloudflared reference before the settle item" "$(rv pre_forbidden)" 0
 eq "structural: the apt block has exactly one apt-get install line" "$(rv apt_install_lines)" 1
 eq "structural: linux-image-generic is on the bounded install line" "$(rv apt_install_has_kernel)" 1
@@ -302,7 +305,6 @@ eq "structural: rendered doc has no packages key" "$(rv top_packages)" 0
 eq "structural: the settle marker lives on the root disk (/var/lib/soleur), never /run" "$(rv marker_root_disk)" 1
 eq "structural: settle order is emit kernel_reboot < trap - EXIT < semaphore removal < reboot" "$(rv order_ok)" 1
 eq "structural: exactly one reboot call (listed spellings) in all of runcmd" "$(rv reboots_in_runcmd)" 1
-eq "structural: exactly one reboot call (listed spellings) in all of runcmd (true/true render)" "$(rv reboots_in_runcmd "$WORK/report-tt")" 1
 
 # ── Mutation rows over a template copy (#12659): one copy carries every mutation; each must land. The anchors are
 # exact template lines; a mutation that does not land is a counted failure, so the behaviour rows still run. ──
@@ -314,17 +316,17 @@ def edit(a, b):
     if t.count(a) != 1:
         print("did not land: %r" % a); sys.exit(0)
     t = t.replace(a, b)
-edit("    STAGE=runcmd_early\n", "    STAGE=runcmd_early\n    : mutant\n")
-edit("    for f in /etc/hosts /etc/cloud/templates/hosts.debian.tmpl; do\n", "    for f in /etc/hosts /etc/cloud/templates/hosts.debian.tmpl; do\n      : mutant\n")
-edit("  - networkctl reload || ", "  - networkctl reload || true || ")
-edit("    STAGE=apt_update\n", "    STAGE=apt_update\n    : mutant\n")
+edit("    export HOME=/root\n", "    export HOME=/mutant\n")
+edit("      for h in ghcr.io ", "      for h in mutant.invalid ")
+edit("  - networkctl reload || { printf 'gate=reload' ", "  - networkctl reload || { printf 'gate=mutant' ")
+edit("until timeout 240 apt-get update ", "until timeout 241 apt-get update ")
 edit("  - systemctl restart sshd\n", "  - systemctl restart sshd\n%{ if web_tunnel_connector ~}\n  - echo mutant\n%{ endif ~}\n")
 at = re.compile(r"(?m)^  - ").search(t, t.index(sys.argv[3]))
 if not at:
     print("did not land: no runcmd item after settle"); sys.exit(0)
 for c in ("/sbin/reboot", "/usr/sbin/reboot>/dev/null", "shutdown --reboot now", "/usr/sbin/shutdown now -fr", "sh -c 'reboot'", "echo `reboot`",
           "init 6", "telinit 6", "kexec -e", "systemctl soft-reboot", "systemctl start reboot.target", "systemctl --no-block kexec",
-          "/usr/local/sbin/reboot", "systemctl isolate a reboot.target", "/bin/systemctl reboot",
+          "/usr/local/sbin/reboot", "systemctl isolate a reboot.target", "/bin/systemctl reboot", "/usr/bin/reboot",
           "test -e /run/reboot-required", "systemctl status x-reboot", "systemctl mask reboot.target", "cat /var/log/reboot",
           "shutdown -c", "shutdown --poweroff", "kexec-tools -e", "echo init 60"):
     t = t[:at.start()] + '  - "%s"\n' % c + t[at.start():]
@@ -337,8 +339,8 @@ if [[ -f "$WORK/mut.yml" ]]; then
   if ! render "$WORK/mut.yml" true true > "$WORK/mut.raw" 2> "$WORK/mut.err"; then printf '[mutant] render failed: %s\n' "$(head -c 400 "$WORK/mut.err")" >&2
   elif ! python3 "$WORK/extract.py" "$WORK/mut.raw" "$SB" /dev/null "$WORK/report-mut"; then printf '[mutant] extraction failed\n' >&2; fi
 fi
-eq "mutation: the settle item and the fifteen reboot spellings are seen, the eight look-alikes are not" "$(rv reboot_items "$WORK/report-mut")" \
-  "settle|/bin/systemctl reboot|systemctl isolate a reboot.target|/usr/local/sbin/reboot|systemctl --no-block kexec|systemctl start reboot.target|systemctl soft-reboot|kexec -e|telinit 6|init 6|echo \`reboot\`|sh -c 'reboot'|/usr/sbin/shutdown now -fr|shutdown --reboot now|/usr/sbin/reboot>/dev/null|/sbin/reboot"
+eq "mutation: the settle item and the sixteen reboot spellings are seen, the eight look-alikes are not" "$(rv reboot_items "$WORK/report-mut")" \
+  "settle|/usr/bin/reboot|/bin/systemctl reboot|systemctl isolate a reboot.target|/usr/local/sbin/reboot|systemctl --no-block kexec|systemctl start reboot.target|systemctl soft-reboot|kexec -e|telinit 6|init 6|echo \`reboot\`|sh -c 'reboot'|/usr/sbin/shutdown now -fr|shutdown --reboot now|/usr/sbin/reboot>/dev/null|/sbin/reboot"
 eq "mutation: a conditional item before settle is seen in the true/true render" "$(rv pre_names "$WORK/report-mut")" "arm,hosts_deny,networkctl_reload,sshd_restart,UNLISTED:echo mutant,apt"
 eq "mutation: one changed word moves the arm, hosts_deny, networkctl and apt pins, and sshd_restart's alone stays" \
   "$(grep -Fxf <(rv pre_pins | tr , '\n') <(rv pre_pins "$WORK/report-mut" | tr , '\n') | cut -d: -f1 | paste -sd, -)" "sshd_restart"
@@ -464,7 +466,7 @@ mut_row "marker not written" case_reboot "$W_REBOOT" ': > $M' ':'
 
 echo
 # #12659: re-measured; 40 ran on a floor of 36 before
-MIN_CASES=60
+MIN_CASES=66
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'kernel-currency: FAIL (only %d assertions ran; floor %d - the suite may have been truncated)\n' "$cases" "$MIN_CASES" >&2
   exit 1

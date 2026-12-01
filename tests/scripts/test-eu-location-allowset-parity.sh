@@ -67,7 +67,8 @@ tf_allowsets() {
 # tf_unlisted: every other line with a contains( call that names a location or quotes a Hetzner location or datacenter
 # code anywhere on the line. Comment and description lines are prose. A fourth site must be added to LISTED and
 # EXPECTED_SITES, never skipped. From any contains( to the end of its line, fewer ) than ( is reported too: the call may
-# continue where this scan cannot read it. Limits: an oddly named variable with an unknown code, and a list held in a local.
+# continue where this scan cannot read it. Limits: a
+# condition without contains(), an oddly named variable with an unknown code, and a list held in a local.
 tf_unlisted() {
   grep -vE '^[[:space:]]*(#|//|description[[:space:]]*=)' | grep -vE "$LISTED" | grep -E 'contains[[:space:]]*\(' \
     | awk '{ open = 0; r = $0; while (match(r, /contains[[:space:]]*\(/)) { r = substr(r, RSTART); c = r; o = gsub(/\(/, "", c); if (o > gsub(/\)/, "", c)) open = 1; r = substr(r, 2) } if (open || tolower($0) ~ /location|region|datacenter|zone|"(fsn1|hel1|nbg1|ash|hil|sin)(-dc[0-9]+)?"/) print }'
