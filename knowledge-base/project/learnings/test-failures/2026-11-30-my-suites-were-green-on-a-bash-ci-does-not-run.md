@@ -75,6 +75,19 @@ judge uses. Read every red CI leg's log even when the leg is known to be red on 
 10. Forwarded from planning: terraform console exceeded 90 s twice under load (retry passed); deepen-plan fan-out was scaled down,
     with no advisor consult. **Prevention:** one-off, host load.
 
+Residue round, 2026-12-01:
+
+11. **A mutant fixture was not valid Terraform.** It reddened its guard anyway (an extra `}` is also an unequal brace count), so the
+    row's name described a shape the fixture did not hold. **Prevention:** pipe a mutated `.tf` text through `terraform fmt -` once
+    and require rc 0 before naming the shape.
+12. **A floor over a loop counted members, not which.** Replacing one member by a copy of another stayed green at the full count.
+    **Prevention:** collect the members handled and compare the list.
+13. **A wrong expected number (75) sat in two records** after new rows landed. **Prevention:** write the order rule ("measure"), and
+    re-read every record that names the number when a floor moves.
+14. **A mutation copy without `.git` gave a red control** (the suite reads `git ls-files`); the rows were voided and re-run.
+    **Prevention:** `git init && git add -A` in the copy, control first. A commit sent with a variable path was refused by the commit
+    hook; one-off.
+
 ## Not done here
 
 PR #13208 may touch only the five suites and `knowledge-base/**`, so no skill file is edited. Route-to-definition candidate:
