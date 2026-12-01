@@ -438,6 +438,14 @@ bad7 = []
 LOADER_USES = re.compile(r"\./\.github/actions/infra-credentials/?$")
 for rel in sorted(GATED):
     doc0 = docs.get(rel, (None, ""))[0]
+    if not isinstance(doc0, dict):
+        # The parse prefilter skips files without a literal terraform mention — exactly the
+        # zero-terraform probe shape this row exists to census. Parse on demand or the row
+        # silently misses the outage class it was added to catch.
+        try:
+            doc0 = yaml.load(texts.get(rel, ""), Loader=Loader) or {}
+        except Exception:
+            doc0 = {}
     if not isinstance(doc0, dict): continue
     for jid, job in (doc0.get("jobs") or {}).items():
         if not isinstance(job, dict): continue
@@ -833,12 +841,15 @@ o="$(analyze "$WFDIR" "$ACTION" "$EXEMPT_WF" "$EXEMPT_LIST apply-web-platform-in
 if grep -q "^RED A3-exempt-jobs .*no_such_job is not a job" <<<"$o"; then ok "MUT exempt list gains a stale name: A3-exempt-jobs RED"; else no "MUT exempt list gains a stale name: stayed green"; fi
 o="$(analyze "$WFDIR" "$ACTION" "$EXEMPT_WF" "$EXEMPT_LIST" "$PLAN_ONLY not-exempt.yml")"
 if grep -q "^RED A1-plan-only-subset " <<<"$o"; then ok "MUT plan-only gains a name outside the exempt list: A1-plan-only-subset RED"; else no "MUT plan-only subset: stayed green"; fi
-# Reverse-census mutation (the post-merge watchdog outage shape): dropping scheduled-inngest-health.yml
+# Reverse-census mutation (the post-merge watchdog outage shape): dropping canary-status.yml
 # from the exempt list re-gates a probe-only loader job that holds only the deploy-channel token —
-# the gate can never evaluate for it, so A7 must RED. The real-tree green run is the control.
-exo_minus_wd="$(printf '%s' "$EXEMPT_WF" | sed -E 's/(^|[[:space:]])scheduled-inngest-health\.yml([[:space:]]|$)/\1/')"
+# the gate can never evaluate for it, so A7 must RED. canary-status.yml is the discriminating
+# target: it contains zero literal terraform mentions, so the parse prefilter skips it and only
+# A7's on-demand parse catches the shape — the exact blind spot the #13277 review seat found.
+# The real-tree green run is the control.
+exo_minus_wd="$(printf '%s' "$EXEMPT_WF" | sed -E 's/(^|[[:space:]])canary-status\.yml([[:space:]]|$)/\1/')"
 o="$(analyze "$WFDIR" "$ACTION" "$exo_minus_wd" "$EXEMPT_LIST")"
-if grep -q "^RED A7-reverse-census .*scheduled-inngest-health" <<<"$o"; then ok "MUT exempt list loses scheduled-inngest-health.yml: A7-reverse-census RED"; else no "MUT exempt list loses scheduled-inngest-health.yml: A7-reverse-census stayed green or crashed ($(grep -m1 -E ' A7-reverse-census |^CRASH ' <<<"$o" | head -c 200))"; fi
+if grep -q "^RED A7-reverse-census .*canary-status" <<<"$o"; then ok "MUT exempt list loses canary-status.yml: A7-reverse-census RED"; else no "MUT exempt list loses canary-status.yml: A7-reverse-census stayed green or crashed ($(grep -m1 -E ' A7-reverse-census |^CRASH ' <<<"$o" | head -c 200))"; fi
 
 # (6) controls on synthesized trees: a subdir root and a read-only `terraform output` stay green,
 # a bash-run script that applies the root goes red.

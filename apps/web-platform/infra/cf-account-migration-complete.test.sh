@@ -403,6 +403,11 @@ for j in entrypoint_audit registry_pull_path_gate registry_store_restore; do
   check "B7 exempt job ${j} in apply-web-platform-infra.yml passes through" row_scope "$SCRIPT" apply-web-platform-infra.yml "$j" workflow_dispatch "" "exempt-job ${j}"
 done
 check "B8 an exempt job NAME inside another gated workflow is still gated" row_scope "$SCRIPT" apply-deploy-pipeline-fix.yml entrypoint_audit workflow_dispatch "" "gated full"
+for pair in key-rotate.yml/redeploy inngest-key-rotate.yml/redeploy web-platform-release.yml/deploy web-platform-release.yml/verify-peer-deploy; do
+  w="${pair%%/*}"; j="${pair##*/}"
+  check "B8b exempt job pair ${pair} passes through (#13277)" row_scope "$SCRIPT" "$w" "$j" workflow_dispatch "" "exempt-job ${j}"
+done
+check "B8c key-rotate.yml/redeploy is exempt but inngest-key-rotate.yml/deploy is not a pair (deny)" row_scope "$SCRIPT" inngest-key-rotate.yml deploy workflow_dispatch "" "gated full"
 check "B9 a job missing from the exempt list in a gated workflow is gated (deny by default)" row_scope_unknown_job_gated "$SCRIPT"
 check "B10 web_host_replace web-2 on workflow_dispatch takes the web2-replace exception" row_scope_web2_excepted "$SCRIPT"
 check "B11 web_host_replace web-1 is refused the exception (full)" row_scope_web1_refused "$SCRIPT"
