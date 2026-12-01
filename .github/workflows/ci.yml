@@ -1598,7 +1598,8 @@ jobs:
     # ONLY — the three mutation batteries that used to run in FULL on BOTH shards
     # (approval-guard1-mutation ~12-15 min, destroy-ask-mutation ~2 min, home-census-mutations)
     # moved to the dedicated `test-webplat-mutations` job below, and scripts/test-all.sh
-    # skip_suite-declines their registrations whenever VITEST_SHARD is set. With the batteries
+    # skip_suite-declines their registrations whenever VITEST_SHARD is set. (#12906: shard 1 also
+    # carries the serial re-measure suite, ~4 min locally.) With the batteries
     # gone a healthy shard is back to the ~10-15 min shape it had before their growth; 35 min
     # stays a real bound on a hang with deliberate slack for runner starvation. (Interim
     # history: the ceiling went 25 -> 35 at #12279 and 35 -> 45 at #12646 while the
