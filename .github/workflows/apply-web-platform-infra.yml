@@ -1731,8 +1731,7 @@ jobs:
           printf 'AWS_SECRET_ACCESS_KEY=%s\n' "$SECRET" >> "$GITHUB_ENV"
 
       - name: Terraform init
-        working-directory: ${{ env.INFRA_DIR }}
-        run: terraform init -input=false -lockfile=readonly
+        run: bash .github/scripts/tf-init-retry.sh
 
       - name: Terraform plan (inngest-host target set)
         id: plan
@@ -1993,8 +1992,7 @@ jobs:
           printf 'AWS_SECRET_ACCESS_KEY=%s\n' "$SECRET" >> "$GITHUB_ENV"
 
       - name: Terraform init
-        working-directory: ${{ env.INFRA_DIR }}
-        run: terraform init -input=false -lockfile=readonly
+        run: bash .github/scripts/tf-init-retry.sh
 
       - name: Pre-destroy user_data size gate (inngest-userdata-budget.sh)
         run: bash apps/web-platform/infra/inngest-userdata-budget.sh --cap-only

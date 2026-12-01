@@ -68,7 +68,10 @@ FAILURES=()
 # ---- Extract the run: body ------------------------------------------------
 WORK="$(mktemp -d "${TMPDIR%/}/infra-credentials-test.XXXXXXXX")"
 assert_fixture_dir "$WORK"
-trap 'rm -rf "$WORK"' EXIT
+# The `|| true` is load-bearing: under `set -e` a bare kill of a server that already exited turns a
+# green run into rc 1 and skips the cleanup (measured).
+DL_PID=""
+trap '{ [[ -z "$DL_PID" ]] || kill "$DL_PID" 2>/dev/null || true; }; rm -rf "$WORK"' EXIT
 
 # One extraction function, used for the real action AND for the Guard 1 mutants below: a mutant
 # that went through a different (or no) marker check could be a truncated program that parses
@@ -1026,6 +1029,141 @@ else
   fail "8.7: the parity check stayed GREEN against a drifted sha256 (or the mutation did not land)"
 fi
 
+# ROWS D1-D5 (Ref #12742, Ref #12440) — the Doppler CLI download survives one HTTP 618 and installs
+# only bytes that match the pin. The step body is extracted from the real action and EXECUTED with
+# the real curl and the step's own flags; the `curl` stub only swaps the one GitHub URL for a local
+# server that answers a scripted status list.
+extract_install() { # <action.yml> <out.sh> — prints the pinned CLI version
+  python3 - "$1" "$2" <<'PY'
+import sys, yaml
+hits = [s for s in yaml.safe_load(open(sys.argv[1]))["runs"]["steps"]
+        if s.get("name") == "Install Doppler CLI (pinned)"]
+if len(hits) != 1:
+    print("EXTRACTION FOUND %d INSTALL STEPS (expected 1)" % len(hits), file=sys.stderr)
+    sys.exit(3)
+open(sys.argv[2], "w").write(hits[0]["run"])
+print(hits[0]["env"]["DOPPLER_CLI_VERSION"])
+PY
+}
+assert_fixture_dir "$WORK"
+rc=0
+DL_VER="$(extract_install "$ACTION_YML" "$WORK/install.sh")" || rc=$?
+if [[ "$rc" -ne 0 || -z "$DL_VER" ]]; then
+  printf 'CANNOT EXTRACT THE INSTALL STEP (rc=%s) — rows D1-D5 would be void.\n' "$rc" >&2
+  exit 2
+fi
+assert_fixture_dir "$WORK"
+mkdir -p "$WORK/dl/bin" "$WORK/dl/good" "$WORK/dl/other" "$WORK/dl/home"
+printf '#!/bin/sh\necho fixture-doppler\n' > "$WORK/dl/good/doppler"
+printf '#!/bin/sh\necho other-doppler\n' > "$WORK/dl/other/doppler"
+tar czf "$WORK/dl/good.tar.gz" -C "$WORK/dl/good" doppler
+tar czf "$WORK/dl/other.tar.gz" -C "$WORK/dl/other" doppler
+GOOD_SHA="$(sha256sum "$WORK/dl/good.tar.gz" | cut -d' ' -f1)"
+REAL_CURL="$(command -v curl)"
+cat > "$WORK/dl/server.py" <<'PY'
+import http.server, os, sys
+d = sys.argv[1]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        with open(d + "/requests", "a") as f:
+            f.write(self.path + "\n")
+        n = sum(1 for _ in open(d + "/requests"))
+        plan = open(d + "/plan").read().split()
+        step = plan[min(n, len(plan)) - 1].split(":")
+        code = int(step[0])
+        body = open(d + "/" + step[1], "rb").read() if code == 200 else b"refused"
+        self.send_response(code, "scripted")
+        if code == 429:
+            self.send_header("Retry-After", "9999")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a):
+        pass
+s = http.server.HTTPServer(("127.0.0.1", 0), H)
+with open(d + "/port.tmp", "w") as f:
+    f.write(str(s.server_address[1]))
+os.rename(d + "/port.tmp", d + "/port")
+s.serve_forever()
+PY
+python3 "$WORK/dl/server.py" "$WORK/dl" >/dev/null 2>&1 &
+DL_PID=$!
+for _ in $(seq 1 100); do [[ -s "$WORK/dl/port" ]] && break; sleep 0.1; done
+[[ -s "$WORK/dl/port" ]] || { printf 'LOCAL DOWNLOAD SERVER DID NOT START — rows D1-D5 would be void.\n' >&2; exit 2; }
+cat > "$WORK/dl/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+# Record the argv as the step wrote it, then run the real curl against the local server.
+printf '%s\n' "$@" | LC_ALL=C sort | tr '\n' ' ' >> "${DL_DIR:?}/argv"; echo >> "$DL_DIR/argv"
+out=()
+for a in "$@"; do
+  case "$a" in
+    "${DL_URL:?}") out+=("http://127.0.0.1:${DL_PORT:?}/doppler.tar.gz") ;;
+    *://*) echo "STUB-REFUSED url: $a" >&2; exit 64 ;;
+    *) out+=("$a") ;;
+  esac
+done
+# shellcheck disable=SC2086  # DL_EXTRA is a flag and its value
+exec "${REAL_CURL:?}" "${out[@]}" ${DL_EXTRA:-}
+STUB
+chmod +x "$WORK/dl/bin/curl"
+DL_URL="https://github.com/DopplerHQ/cli/releases/download/${DL_VER}/doppler_${DL_VER}_linux_amd64.tar.gz"
+# run_install <plan> [extra curl flags] — sets DL_RC, DL_REQS, DL_GHPATH, DL_BIN
+run_install() {
+  assert_fixture_dir "$WORK"
+  rm -rf "$WORK/dl/tmp"
+  mkdir -p "$WORK/dl/tmp"
+  printf '%s\n' "$1" > "$WORK/dl/plan"
+  : > "$WORK/dl/requests"; : > "$WORK/dl/argv"; : > "$WORK/dl/ghpath"
+  DL_RC=0
+  env PATH="$WORK/dl/bin:$PATH" HOME="$WORK/dl/home" NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 \
+    DL_DIR="$WORK/dl" DL_URL="$DL_URL" DL_PORT="$(cat "$WORK/dl/port")" DL_EXTRA="${2:-}" \
+    REAL_CURL="$REAL_CURL" RUNNER_TEMP="$WORK/dl/tmp" GITHUB_PATH="$WORK/dl/ghpath" \
+    DOPPLER_CLI_VERSION="$DL_VER" DOPPLER_CLI_SHA256="$GOOD_SHA" \
+    timeout -k 5 120 bash --noprofile --norc -eo pipefail "$WORK/install.sh" > "$WORK/dl/out" 2>&1 || DL_RC=$?
+  DL_REQS="$(wc -l < "$WORK/dl/requests" | tr -d ' ')"
+  DL_GHPATH="$(cat "$WORK/dl/ghpath")"
+  DL_BIN="$(cat "$WORK/dl/tmp/doppler-cli/doppler" 2>/dev/null || echo '<absent>')"
+}
+# dl_failed: the step failed by itself (124/137 would be this suite's own timeout)
+dl_failed() { [[ "$DL_RC" -ne 0 && "$DL_RC" -ne 124 && "$DL_RC" -ne 137 ]]; }
+DL_ARGV_WANT="$(printf '%s\n' -sSL --fail --retry 5 --retry-all-errors --connect-timeout 10 --max-time 60 \
+  --retry-max-time 180 -o "$WORK/dl/tmp/doppler-cli/doppler.tar.gz" "$DL_URL" | LC_ALL=C sort | tr '\n' ' ')"
+
+run_install "618 200:good.tar.gz"
+if [[ "$DL_RC" -eq 0 ]]; then pass "D1: one 618 then 200 — the step succeeds"
+else fail "D1: one 618 then 200 — the step failed rc=$DL_RC: $(tail -2 "$WORK/dl/out" | tr '\n' ' ')"; fi
+if [[ "$DL_REQS" == "2" ]]; then pass "D1: exactly 2 requests"; else fail "D1: $DL_REQS requests (expected 2)"; fi
+if [[ "$DL_BIN" == "$(cat "$WORK/dl/good/doppler")" ]]; then pass "D1: the pinned binary is extracted"
+else fail "D1: binary is [$DL_BIN]"; fi
+if [[ "$DL_GHPATH" == "$WORK/dl/tmp/doppler-cli" ]]; then pass "D1: its directory is on GITHUB_PATH"
+else fail "D1: GITHUB_PATH holds [$DL_GHPATH]"; fi
+
+# The stub appends --retry-delay 1 so a persistent 618 costs 5 s, not 31; the bound is untouched.
+run_install "618" "--retry-delay 1"
+if dl_failed; then pass "D2: a persistent 618 fails the step (rc=$DL_RC)"
+else fail "D2: a persistent 618 gave rc=$DL_RC"; fi
+if [[ "$DL_REQS" == "6" ]]; then pass "D2: bounded — exactly 6 requests"; else fail "D2: $DL_REQS requests (expected 6)"; fi
+if [[ -z "$DL_GHPATH" ]]; then pass "D2: nothing on GITHUB_PATH"; else fail "D2: GITHUB_PATH holds [$DL_GHPATH]"; fi
+
+run_install "200:other.tar.gz"
+if dl_failed; then pass "D3: a valid tarball with another digest fails the step (rc=$DL_RC)"
+else fail "D3: wrong bytes gave rc=$DL_RC"; fi
+if [[ "$DL_BIN" == "<absent>" ]]; then pass "D3: nothing is extracted"; else fail "D3: extracted [$DL_BIN]"; fi
+if [[ -z "$DL_GHPATH" ]]; then pass "D3: nothing on GITHUB_PATH"; else fail "D3: GITHUB_PATH holds [$DL_GHPATH]"; fi
+
+# --retry-max-time makes curl give up with rc 0 and no file on a 429 whose Retry-After exceeds it
+# (measured, curl 8.23.0). sha256sum on the next line is what fails the step.
+run_install "429"
+if dl_failed; then pass "D4: a 429 with a long Retry-After fails the step (rc=$DL_RC)"
+else fail "D4: a 429 with a long Retry-After gave rc=$DL_RC"; fi
+if [[ -z "$DL_GHPATH" ]]; then pass "D4: nothing on GITHUB_PATH"; else fail "D4: GITHUB_PATH holds [$DL_GHPATH]"; fi
+
+run_install "200:good.tar.gz"
+if [[ "$(cat "$WORK/dl/argv")" == "$DL_ARGV_WANT" ]]; then pass "D5: exactly one curl call, with exactly the expected argv"
+else fail "D5: recorded argv [$(cat "$WORK/dl/argv")] expected [$DL_ARGV_WANT]"; fi
+kill "$DL_PID" 2>/dev/null || true
+DL_PID=""
+
 # ROW 8.8 — VENDOR MEASUREMENT of the claim Guard 8 rests on: an EMPTY exported name wins under
 # `doppler run --preserve-env --name-transformer tf-var`, while an ABSENT one loses to the config.
 # Row 9 measures only a non-empty named sentinel the config never defines, which cannot tell
@@ -1260,8 +1398,9 @@ fi
 # 146 -> 159 (#9294 review round 1): dc3 +3 (call cardinality, the STUB_DEPLOY_PAYLOAD marker, the
 # broad-fixture negative), dc4 +1 (the delivered-flag forced-false pin), dc7 (3), dc8 (2), dc9 (4).
 # Measured: 159 ran.
+# 159 -> 172 (Ref #12742): the Doppler download rows D1 (4), D2 (3), D3 (3), D4 (2), D5 (1). Measured: 172 ran.
 SELFTEST_PASSES=1
-MIN_ASSERTIONS=159
+MIN_ASSERTIONS=172
 REAL=$((PASSES - SELFTEST_PASSES))
 if [[ "$REAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s real assertions ran, floor is %s — rows were skipped, truncated, or the assertion machinery was neutered.\n' "$REAL" "$MIN_ASSERTIONS" >&2

@@ -137,7 +137,8 @@ runs:
         set -euo pipefail
         d="${RUNNER_TEMP}/doppler-cli"
         mkdir -p "$d"
-        curl -fsSL --retry 3 -o "$d/doppler.tar.gz" \
+        curl -sSL --fail --retry 5 --retry-all-errors --connect-timeout 10 --max-time 60 \
+          --retry-max-time 180 -o "$d/doppler.tar.gz" \
           "https://github.com/DopplerHQ/cli/releases/download/${DOPPLER_CLI_VERSION}/doppler_${DOPPLER_CLI_VERSION}_linux_amd64.tar.gz"
         echo "${DOPPLER_CLI_SHA256}  $d/doppler.tar.gz" | sha256sum -c -
         tar xzf "$d/doppler.tar.gz" -C "$d" doppler
