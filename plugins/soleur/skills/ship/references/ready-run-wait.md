@@ -17,10 +17,23 @@ When the local battery was deferred or refused (rc 4 or 6) and CI is draft-light
   bash "$(git rev-parse --show-toplevel)/.claude/hooks/grep-q-pipe-guard.test.sh"
   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/lint-ratchet.py" ruff --check
   git fetch --no-tags --quiet origin main && python3 "$(git rev-parse --show-toplevel)/scripts/lint-skill-body-budget.py" --base "$(git merge-base origin/main HEAD)"
+  SOLEUR_GIT_TRIPWIRE_ALLOW=1 bun test "${CLAUDE_PLUGIN_ROOT}/test/"
   (cd apps/web-platform && bunx tsc --noEmit && bunx vitest run test/repo-wide-containment.test.ts test/plugin-root-anchoring.test.ts)
   ```
 
-- Run the guards above on the head you ready, after the last review-fix commit, even when the battery ran and passed on an earlier head. A pass taken earlier says nothing about a row added since; `grep-q-pipe-guard.test.sh` sweeps every extension in its `SWEEP_EXTS`, not only test files. **Why:** PR #12645 — a review-fix commit the night before ready added a `producer | grep -q` row, and the ready run's CI was the first thing to fail on it (learning `knowledge-base/project/learnings/2026-11-11-a-census-keyed-on-the-client-name-missed-every-call-split-across-lines.md`, error 15).
+  The `bun test` row is the **registry pin** probe, not a re-run of the battery: `devin-cloud-mode.test.ts` pins the counted marked-skill cohort *and* its member list (adding the cloud-mode block to an existing skill moves both), and `docs-agents-data.test.ts` derives each docs card summary from the agent body's first prose sentence and rejects a one-segment `soleur:` id in it. Neither surfaces anywhere else before the ready run; `components.test.ts` counts dynamically and does not pin either.
+
+- Replay the diff-level predicates the draft run cannot reach (they read the **PR diff**, so no suite invocation sees them). `pii-grep` is `pr-quality-guards.yml`'s `steps.pii-grep` — any output here is the red:
+
+  ```bash
+  git diff origin/main...HEAD | grep -E '^\+' | grep -vE '^\+\+\+' \
+    | grep -iE 'https?://uploads\.linear\.app/' \
+    | grep -ivE 'https?://uploads\.linear\.app/TEST-FIXTURE-NOT-REAL'
+  ```
+
+  A fixture that needs a Linear-CDN-looking URL must put `TEST-FIXTURE-NOT-REAL` in the segment **immediately after the hostname** — the allowlist is anchored there so a hostile `<uuid>/screenshot-TEST-FIXTURE-NOT-REAL.png` cannot slip through.
+
+- Run the guards above on the head you ready, after the last review-fix commit, even when the battery ran and passed on an earlier head. A pass taken earlier says nothing about a row added since; `grep-q-pipe-guard.test.sh` sweeps every extension in its `SWEEP_EXTS`, not only test files. **Why:** PR #12645 — a review-fix commit the night before ready added a `producer | grep -q` row, and the ready run's CI was the first thing to fail on it (learning `knowledge-base/project/learnings/2026-11-11-a-census-keyed-on-the-client-name-missed-every-call-split-across-lines.md`, error 15). **Why the list is a gate and not a menu:** #12532/PR #13126 ran a subset of this list, passed, readied, and then took four separate reds on the ready run — two of them (`devin-cloud-mode`'s marked-set pin, `docs-agents-data`'s card summary) from the missing `bun test` row and one from the missing diff predicate. See `knowledge-base/project/learnings/2026-12-01-four-repo-wide-guards-only-fire-on-the-ready-run.md`.
 - On every ready, battery run or not: a pass from the `lint-skill-body-budget.py` line above is not enough for a budgeted SKILL.md your diff grows. Leave at least 50 bytes under its ceiling (`ceiling - wc -c` on the head you ready), because the merge-queue build adds whatever lands on main first (#12821).
 - Read CodeQL's open alerts even though it is not a required check: `gh api --paginate 'repos/{owner}/{repo}/code-scanning/alerts?ref=refs/pull/PR_NUMBER/merge&state=open&per_page=100' --jq '.[] | "\(.number) \(.rule.id) \(.most_recent_instance.location.path)"'` (no output: none open).
 
