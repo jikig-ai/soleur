@@ -15,8 +15,10 @@ never runs it. Treat every row below as load-bearing.
 |---|---|
 | Pinned version | **v1.45.1** |
 | Upstream release date | 2026-09-17T20:51:40Z |
-| Capture date (UTC) | **2026-09-29** |
+| Capture date (UTC) | **2026-12-01** |
 | Superseded | v1.19.4 (2026-05-15) — 29 stable releases behind at time of bump (#7463) |
+
+**Re-stamped 2026-12-01 with the pin unchanged while upstream has moved: a recorded, one-time exception to the refresh recipe below.** Upstream latest is v1.53.0 (published 2026-11-12T23:02:00Z). At 2026-12-01T22:56:31Z both pinned v1.45.1 tarballs resolved (`curl -fsSIL`, HTTP 200), and the linux_amd64 and linux_arm64 rows of the v1.45.1 `checksums.txt` matched `## Current pin` byte for byte. The analysis below still describes the pinned binary; it does not claim the pin is current. The bump is held by operator order (#12742 comment 7316772419: `inngest-host-replace` runs first on v1.45.1, and PR #13153 merges after the replace serves). Bumping before the replace voids the hop-1 record the replace depends on (#12742 comment 7317174349). Drift detection stays live: the rule-audit poll measures age from the upstream release date, not from this row, and #12787 stays open. #13153's bump procedure (step 6) deletes this paragraph. If the replace has not served by 2026-12-11T00:00Z, this exception lapses: do not re-stamp again, and ask the operator to re-decide the order.
 
 ## Current pin
 
