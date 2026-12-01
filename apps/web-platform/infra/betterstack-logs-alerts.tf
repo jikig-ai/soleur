@@ -2133,27 +2133,32 @@ resource "logtail_exploration_alert" "web_nic_guard_unpinned_url" {
 # now reads healthy instead of opening a false incident. The greatest/toInt64 form is kept on purpose although the
 # roster is one host: it is the egress_gw_probe_silent_sql form with the roster constant 1, the inverted form
 # whose canaries fired (egress incident 1048213461, this predicate's own 1054716397); relay_probe_silent_sql uses another
-# form with no canary of its own. No
-# GROUP BY: an aggregate without one always returns one row, so a fully dark window reads 1, not "no data". The
-# mechanism behind the stuck 0 stays INFERRED, not measured: neither the incident nor the alert object carries an
-# evaluated value.
+# form with no canary of its own. No GROUP BY: an aggregate without one always returns one row, so a fully dark window
+# reads 1, not "no data". The mechanism behind the stuck 0 stays INFERRED, not measured: neither the incident nor the
+# alert object carries an evaluated value.
 #
 # RETIRED CANARY (#12726, tracker #12878). A throwaway pair, `inngest_cutover_flip_silent_canary`, ran this exact query
-# with only the host pin swapped, by one replace() on the local, to a host no machine has. Apply run 44427650696 created
-# it on 2026-11-19; its incident 1054716397 started at 2026-11-19T00:14:59Z and had not recovered 11 days later
-# (2026-11-30), so the evaluator delivered a non-zero value for THIS predicate shape (the tag IN, the host pin and
-# JSONType). PR 13218 retired it. Until the cleanup PR, its two bare `-target=` lines stay in
-# apply-web-platform-infra.yml and both addresses stay in the census INTENDED_DESTROYS: a bare target on an address with
-# no configuration is what plans the delete. Never remove the lines or the entries before the destroy is proven.
+# with only the host pin swapped, by one replace() on the local, to a host no machine has. PR 12865 added it to the
+# config. Run 44427650696 (push of PR 12704) first applied it: its Terraform apply step succeeded
+# 2026-11-19T00:17:32Z-00:17:37Z, and the run went red later, at the deploy-status probe. The vendor alert `created_at` is
+# 2026-11-19T00:17:34Z; incident 1054716397 `started_at` 2026-11-19T00:14:59Z precedes it (cause unmeasured, consistent
+# with window back-dating). The incident was still open, `resolved_at` null, at the one read on 2026-11-30. INFERENCE:
+# the evaluator delivered a non-zero value for THIS predicate shape (the tag IN, the host pin and JSONType). The
+# discriminating control: the production alert was inverted in the same apply and opened no incident. It shows the
+# canary fired once and does not show continued evaluation. PR 13218 removed the pair from the config. Until the cleanup
+# PR, its two bare `-target=` lines stay in apply-web-platform-infra.yml and both addresses stay in the census
+# INTENDED_DESTROYS: a bare target on an address with no configuration is what plans the delete. Never remove the lines
+# or the entries before the destroy is proven.
 #
 # FALSE-SILENCE RESIDUAL (accepted, CTO R2/R7). Under treat_as_zero an evaluator error or timeout also reads 0, which
-# this shape reads as healthy. Compensating controls, each scoped to what it sees: there is no live positive
-# control (the canary above measured this predicate shape once and is retired); the LUKS key-probe deadman
+# this shape reads as healthy. There is no live positive control (the canary above fired once and is out of the config).
+# Compensating controls, each scoped to what it sees: the LUKS key-probe deadman
 # (soleur-inngest-luks-key-probe-deadman-prd, about 26 h to fire) for arms 1 and 3, NOT for a Vector-only outage (its
-# feeder also counts the curl phone-home leg, which bypasses Vector) and unverified for arm 2; the server-probe
-# heartbeat (soleur-inngest-server-probe-prd) for a dark host; and the heartbeat poller (#12190) as the fallback. Also
-# not excluded (ADR-218 2026-11-05): partial visibility or lag of rows in the evaluator's window reads 1 under either
-# operator. Under this shape it would show as a NEW incident on healthy data; the response is the poller, not a revert.
+# feeder also counts the curl phone-home leg, which bypasses Vector) and unverified for arm 2; and the server-probe
+# heartbeat (soleur-inngest-server-probe-prd) for a dark host. The fallback, the heartbeat poller (#12190), is not
+# built, and scoped to egress today. Also not excluded (ADR-218 2026-11-05): partial visibility or lag of rows in the
+# evaluator's window reads 1 under either operator. Under this shape it would show as a NEW incident on healthy data;
+# the response is the poller, not a revert.
 #
 # THIS ALERT HAS NO REPLACE-WINDOW SUPPRESSION AND WILL EMAIL DURING AN OWNER-AUTHORIZED
 # `apply_target=inngest-host-replace`: the host is legitimately dark from the destroy until the

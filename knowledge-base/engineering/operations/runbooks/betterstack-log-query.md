@@ -407,11 +407,17 @@ Live standing alarms over this source:
   2026-11-13 re-arm while 2 to 3 object rows arrived in every window). **The zero-fill mechanism is an
   INFERENCE**, as for `egress_gw_probe_silent`. A throwaway canary alert,
   `soleur-inngest-cutover-flip-silent-canary-prd` (#12726), ran the same query against a host no machine
-  has: its incident 1054716397 started at 2026-11-19T00:14:59Z and had not recovered on 2026-11-30, so the
-  evaluator delivered a non-zero value for this predicate shape. PR 13218 (tracker #12878) retired it; the
-  retirement record and the recovery are in the silence-alert bullet of
-  [`inngest-server.md`](./inngest-server.md). Until the destroy is applied its incident stays open: do not
-  resolve it or close its mirror issue by hand. No live positive control remains. An evaluator error also reads 0 (a quiet failure here; the residual and its compensating
+  has. PR 12865 added it and run 44427650696 (push of PR 12704) first applied it: its Terraform apply step
+  succeeded 2026-11-19T00:17:32Z-00:17:37Z, and the run went red later, at the deploy-status probe. The
+  vendor alert `created_at` is 2026-11-19T00:17:34Z; incident 1054716397 `started_at` 2026-11-19T00:14:59Z
+  precedes it (cause unmeasured, consistent with window back-dating). The incident was still open,
+  `resolved_at` null, at the one read on 2026-11-30. That the evaluator delivered a non-zero value for this
+  predicate shape is an INFERENCE; the discriminating control is the production alert, inverted in the same
+  apply, which opened no incident. It shows the canary fired once and does not show continued evaluation.
+  PR 13218 (tracker #12878) removed it from the config; the retirement record and the recovery are in the
+  silence-alert bullet of [`inngest-server.md`](./inngest-server.md). Until the destroy is applied its
+  incident stays open: do not resolve it or close its mirror issue by hand. No live positive control
+  remains. An evaluator error also reads 0 (a quiet failure here; the residual and its compensating
   controls are in the resource comment).
   An open incident does not by itself mean the unit is silent; read the rows first. Object rows from
   `soleur-inngest-prd` in the last 15 minutes mean a false positive: the response is the poller (#12190),

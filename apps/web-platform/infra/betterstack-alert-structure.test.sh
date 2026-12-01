@@ -11,7 +11,7 @@
 #
 # WHAT IT ASSERTS, over every `resource "logtail_exploration"` and `resource "logtail_exploration_alert"`
 # in EVERY *.tf of the infra root (presence rows 1-24 below, each one verdict over the whole set):
-#   1-4   census: at least 23 alerts and 23 explorations (CENSUS_FLOOR_*; the #12180 canary pair was retired by #12189 and the #12726 one by PR 13218; #10538 added inngest_registry_empty; #12585 added sandbox_network_degraded), every enumerated header yields a block (a header
+#   1-4   census: at least 23 alerts and 23 explorations (CENSUS_FLOOR_*; the #12180 canary pair was retired by PR 12268 (Ref #12189) and the #12726 one left the config with PR 13218; #10538 added inngest_registry_empty; #12585 added sandbox_network_degraded), every enumerated header yields a block (a header
 #         `block_of` cannot extract would otherwise be invisible to every row after it; an UNQUOTED label
 #         is enumerated and then reds here, never skipped) AND no other code line of any root *.tf names a
 #         logtail_exploration except an enumerated header or a `logtail_exploration*.<n>.id` reference (a header
@@ -97,7 +97,7 @@ REQUIRED_ATTRS="alert_type call check_period confirmation_period critical_alert 
 OPTIONAL_ATTRS=""
 # 23 = the 18 permanent alerts, the three session-relay probe alerts (#12167), inngest_registry_empty (#10538) and
 # sandbox_network_degraded (#12585). Two throwaway canary pairs raised these floors by one while they lived:
-# egress_gw_probe_silent_canary (#12180, deleted by #12189) and inngest_cutover_flip_silent_canary (#12726, deleted by
+# egress_gw_probe_silent_canary (#12180, deleted by PR 12268, Ref #12189) and inngest_cutover_flip_silent_canary (#12726, deleted by
 # PR 13218). The floors are -ge, so the exact pins elsewhere carry growth.
 CENSUS_FLOOR_ALERTS=23
 CENSUS_FLOOR_EXPLORATIONS=23
