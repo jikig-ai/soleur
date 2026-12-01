@@ -405,6 +405,28 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
     expect(r.stderr).not.toContain("delete the package");
   });
 
+  it("the attestation blob list names config and every layer, and refuses a missing digest", () => {
+    const defs = stripped.match(/^ATTESTATION_BLOBS_JQ='([^']*)'$/gm) ?? [];
+    expect(defs.length, "ATTESTATION_BLOBS_JQ assignments").toBe(1);
+    const uses = stripped.split("\n").filter((l) => l.includes("$ATTESTATION_BLOBS_JQ"));
+    expect(uses.map((l) => l.trim()), "the one jq call that reads it").toEqual([
+      'blobs="$(jq -re "$ATTESTATION_BLOBS_JQ" <<<"$child_manifest")" \\',
+    ]);
+    const filter = /^ATTESTATION_BLOBS_JQ='([^']*)'$/m.exec(stripped)![1];
+    const jq = (doc: object) => spawnSync("jq", ["-re", filter], { input: JSON.stringify(doc), encoding: "utf8" });
+    const ok = jq({ config: { digest: "sha256:c" }, layers: [{ digest: "sha256:l1" }, { digest: "sha256:l2" }] });
+    expect([ok.status, ok.stdout.trim().split("\n")]).toEqual([0, ["sha256:c", "sha256:l1", "sha256:l2"]]);
+    for (const bad of [
+      { config: { digest: "sha256:c" }, layers: [{ digest: "sha256:l1" }, { mediaType: "x" }] },
+      { config: { digest: "sha256:c" }, layers: [{ digest: null }] },
+      { layers: [{ digest: "sha256:l1" }] },
+      { config: { digest: "sha256:c" }, layers: [] },
+      { config: { digest: "sha256:c" } },
+    ]) {
+      expect(jq(bad).status, JSON.stringify(bad)).not.toBe(0);
+    }
+  });
+
   it("before the push: absent or private proceeds, anything else fails with the remedy", () => {
     expect(run("mirror", "assert_ghcr_absent_or_private", ["404"]).rc).toBe(0);
     expect(run("mirror", "assert_ghcr_absent_or_private", [PRIVATE]).rc).toBe(0);

@@ -163,6 +163,11 @@ assert_zot_reachable() {
 
 VERIFIED=0
 INDEX_TYPES=" application/vnd.oci.image.index.v1+json application/vnd.docker.distribution.manifest.list.v2+json "
+# The blobs an attestation manifest names: its config and every layer, one per line. A missing or
+# null digest anywhere refuses (jq -e sees no output); none is skipped. The guard test runs this
+# exact string on fixtures.
+# shellcheck disable=SC2016 # jq variables, not shell expansions
+ATTESTATION_BLOBS_JQ='[.config.digest] as $c | [.layers[]?.digest] as $l | select(($l | length) >= 1 and all(($c + $l)[]; type == "string")) | ($c + $l)[]'
 # verify_target <ref with tag>
 verify_target() {
   local ref="$1" repo got manifest media_type rows total child child_type ref_type arch plat=0 att=0 child_manifest blobs blob
@@ -185,9 +190,7 @@ verify_target() {
     if [[ "$ref_type" == "attestation-manifest" ]]; then
       child_manifest="$(retry timeout -k 5 60 crane manifest "${repo}@${child}" </dev/null)" \
         || fail verify "could not read attestation manifest ${child} at ${repo}"
-      # A missing or null digest anywhere (config or any layer) refuses; none is skipped.
-      blobs="$(jq -re '[.config.digest] as $c | [.layers[]?.digest] as $l
-        | select(($l | length) >= 1 and all(($c + $l)[]; type == "string")) | ($c + $l)[]' <<<"$child_manifest")" \
+      blobs="$(jq -re "$ATTESTATION_BLOBS_JQ" <<<"$child_manifest")" \
         || fail verify "attestation manifest ${child} at ${repo} has no config or no layers"
       while IFS= read -r blob; do
         [[ "$blob" =~ ^sha256:[0-9a-f]{64}$ ]] || fail verify "attestation ${child} lists a blob with an unexpected shape"
