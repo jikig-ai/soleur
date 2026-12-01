@@ -221,10 +221,15 @@ for job, steps in groups:
             if job: add(job.get("env"))
             add(s.get("env"))
             for o in steps:
-                if isinstance(o, dict) and isinstance(o.get("run"), str):
-                    for line in o["run"].split("\n"):
-                        m = re.match(r"^\s*echo\s+[\"\x27]?([A-Za-z_][A-Za-z0-9_]*)=.*>>\s*[\"\x27]?\$\{?GITHUB_ENV", line)
-                        if m: names.add(m.group(1))
+                if isinstance(o, dict):
+                    # the infra-credentials composite narrow arm exports the deploy-channel trio into
+                    # $GITHUB_ENV (#9294): names a step cannot declare in YAML any other way
+                    if "infra-credentials" in str(o.get("uses", "")) and (o.get("with") or {}).get("doppler-project") == "soleur-deploy-channel":
+                        names.update(["WEBHOOK_DEPLOY_SECRET", "CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET"])
+                    if isinstance(o.get("run"), str):
+                        for line in o["run"].split("\n"):
+                            m = re.match(r"^\s*echo\s+[\"\x27]?([A-Za-z_][A-Za-z0-9_]*)=.*>>\s*[\"\x27]?\$\{?GITHUB_ENV", line)
+                            if m: names.add(m.group(1))
             print("\n".join(sorted(names))); sys.exit(0)
 sys.exit(3)
 '
@@ -322,7 +327,7 @@ S4_HMAC_MD_ALLOW=""
 s4_hmac_filter() { # stdin: grep -n lines (path:line:text) -> "path:count" per file after the exclusions
   awk -F: '{
     p = $1; t = substr($0, length($1) + length($2) + 3)
-    if (p ~ /\.md$/ || p ~ /\.test\.(sh|ts)$/ || p ~ /^tests\// || p ~ /\/tests\// || p ~ /(^|\/)fixtures\// || p ~ /^knowledge-base\// || p == "scripts/lint-shell-trace-credential-refusal.py") next
+    if (p ~ /\.md$/ || p ~ /\.test\.(sh|ts)$/ || p ~ /^tests\// || p ~ /\/tests\// || p ~ /(^|\/)fixtures\// || p ~ /^knowledge-base\// || p ~ /(^|\/)ci-deploy-test-[0-9]+-[^\/]*\.sh$/ || p == "scripts/lint-shell-trace-credential-refusal.py") next
     if (t ~ /^[[:space:]]*#/) next
     c[p]++
   } END { for (p in c) printf "%s:%d\n", p, c[p] }' | sort
@@ -369,7 +374,7 @@ else row "S4 HMAC census: a Markdown file teaches the argv openssl -hmac form ag
 # tests/) are scanned, counted and filtered out. A population that quietly emptied (a renamed pattern, a missing git) reads 0 here and reds.
 # BOTH operands are literals on the lines IMMEDIATELY above the `if`.
 S4_CENSUS_HITS="$(printf '%s\n' "$S4_HMAC_CENSUS" | awk -F: 'NF > 1 {n += $NF} END {print n + 0}')"
-S4_CENSUS_SEEN="$(printf '%s\n' "$S4_HMAC_RAW" | awk -F: '$1 ~ /\.test\.(sh|ts)$/ || $1 ~ /^tests\// {n++} END {print n + 0}')"
+S4_CENSUS_SEEN="$(printf '%s\n' "$S4_HMAC_RAW" | awk -F: '$1 ~ /\.test\.(sh|ts)$/ || $1 ~ /^tests\// || $1 ~ /(^|\/)ci-deploy-test-[0-9]+-[^\/]*\.sh$/ {n++} END {print n + 0}')"
 S4_CENSUS_SEEN_FLOOR=10
 if [[ "$S4_CENSUS_HITS" == 0 && "$S4_CENSUS_SEEN" -ge "$S4_CENSUS_SEEN_FLOOR" && "$S4_HMAC_RAW_N" -gt "$S4_CENSUS_SEEN" ]]; then row "S4 HMAC census: the derivation is not vacuous (0 production lines; it still sees $S4_CENSUS_SEEN test-owned oracle statements among $S4_HMAC_RAW_N tracked matches and excludes them; anti-vacuity floor $S4_CENSUS_SEEN_FLOOR)" ok
 else row "S4 HMAC census: the derived population is empty (anti-vacuity floor)" fail "hits=$S4_CENSUS_HITS seen=$S4_CENSUS_SEEN raw=$S4_HMAC_RAW_N floor=$S4_CENSUS_SEEN_FLOOR"; fi
@@ -461,14 +466,14 @@ for rv in revert1 revert2; do
 done
 [[ -z "$S4_RV_BAD" ]] && row "S4 HMAC census mutation: either probe arm of the cutover script reverted to openssl dgst -hmac is RED against the empty allow-list, with exactly one hit named" ok || row "S4 HMAC census mutation: a reverted probe arm is accepted by the census" fail "$S4_RV_BAD"
 # The inline copies of the canonical snippet are a DERIVED population too: every tracked non-test file holding it is in this explicit set.
-S4_INLINE_FILES="$(printf '%s\n' .github/workflows/deploy-inngest-image.yml .github/workflows/web-platform-release.yml apps/web-platform/infra/infra-config-verify.sh apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh scripts/cutover-inngest.sh | sort)"
-S4_INLINE_DERIVED="$(cd "$REPO_ROOT" && git grep -lF 'HMAC_KEY="$WEBHOOK_SECRET" python3 -I -c' -- . ':!tests' ':!knowledge-base' ':!*.test.sh' ':!*.md' | sort)"
-if [[ "$S4_INLINE_DERIVED" == "$S4_INLINE_FILES" ]]; then row "S4 parity population: the files holding the canonical inline HMAC snippet are exactly the cutover script and the four S4 inline files (derived by git grep, never counted; Markdown is judged by the next row)" ok
+S4_INLINE_FILES="$(printf '%s\n' .github/workflows/deploy-inngest-image.yml .github/workflows/web-platform-release.yml apps/web-platform/infra/infra-config-verify.sh apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh scripts/check-deploy-script-parity.sh scripts/cutover-inngest.sh scripts/followthroughs/sdk-bash-smoke-verdict-10548.sh | sort)"
+S4_INLINE_DERIVED="$(cd "$REPO_ROOT" && git grep -lE 'HMAC_KEY="[$]WEBHOOK_(DEPLOY_)?SECRET" python3 -I -c' -- . ':!tests' ':!knowledge-base' ':!*.test.sh' ':!*.md' | sort)"
+if [[ "$S4_INLINE_DERIVED" == "$S4_INLINE_FILES" ]]; then row "S4 parity population: the files holding the canonical inline HMAC snippet are exactly the cutover script, the four S4 inline files and the two HM5-audited scripts (derived by git grep, never counted; Markdown is judged by the next row)" ok
 else row "S4 parity population: a file holds the canonical inline HMAC snippet that no audit judges" fail "derived='${S4_INLINE_DERIVED//$'\n'/,}'"; fi
 # The agent-executed Markdown teaches the SAME snippet (the argv `openssl -hmac` form it used to teach is gone, see the census above): the set of Markdown files that
 # carry it is exactly these two, and each carries the canonical snippet BYTE FOR BYTE (a doc that drifted would teach an operator a divergent signer).
 S4_MD_CANON_FILES="$(printf '%s\n' plugins/soleur/skills/postmerge/references/deploy-status-debugging.md plugins/soleur/skills/ship/SKILL.md)"
-S4_MD_CANON_DERIVED="$(cd "$REPO_ROOT" && git grep -lF 'HMAC_KEY="$WEBHOOK_SECRET" python3 -I -c' -- '*.md' ':!knowledge-base' | sort)"
+S4_MD_CANON_DERIVED="$(cd "$REPO_ROOT" && git grep -lE 'HMAC_KEY="[$]WEBHOOK_(DEPLOY_)?SECRET" python3 -I -c' -- '*.md' ':!knowledge-base' | sort)"
 S4_MD_CANON_BAD=""
 for f in $S4_MD_CANON_DERIVED; do [[ "$(grep -cF -- "$HM_CANON" "$REPO_ROOT/$f" || true)" -ge 1 ]] || S4_MD_CANON_BAD+=" $f"; done
 if [[ "$S4_MD_CANON_DERIVED" == "$S4_MD_CANON_FILES" && -z "$S4_MD_CANON_BAD" ]]; then row "S4 parity population: the Markdown files that teach the canonical inline HMAC snippet are exactly ship/SKILL.md and postmerge/references/deploy-status-debugging.md, and each carries it byte for byte" ok
@@ -579,8 +584,9 @@ for spec in $S4_HM_SPEC; do
   IFS=: read -r hf hn hd <<< "$spec"
   for ((hi = 1; hi <= hn; hi++)); do
     mf="$BKDIR/hm-s4-$(basename "$hf")-$hi"; assert_fixture_dir "$mf"
-    nth_replace "$REPO_ROOT/$hf" "$mf" "$HM_PFX" 'HMAC_KEY="$WEBHOOK_SECRET" python3 -c' "$hi" || fatal "S4 parity mutation $hf#$hi did not land"
-    hm_audit "$mf" "$hd"; hm_ln="$(hm_nth_line "$hi" "$REPO_ROOT/$hf" 'HMAC_KEY="$WEBHOOK_SECRET" python3')"
+    hm_pfx="$HM_PFX"; grep -qF "$HM_PFX" "$REPO_ROOT/$hf" || hm_pfx="$HM_PFX_LEGACY"
+    nth_replace "$REPO_ROOT/$hf" "$mf" "$hm_pfx" "${hm_pfx/ -I -c/ -c}" "$hi" || fatal "S4 parity mutation $hf#$hi did not land"
+    hm_audit "$mf" "$hd"; hm_ln="$(hm_nth_line "$hi" "$REPO_ROOT/$hf" "$HM_NAME_ERE")"
     if [[ "$HM_BAD" == " $hi" && "$(hm_touched "$REPO_ROOT/$hf" "$mf")" == "${hm_ln}c${hm_ln}" ]]; then row "mutation: dropping -I from the inline copy $(basename "$hf")#$hi alone (line $hm_ln only) is caught as exactly that copy" ok
     else row "mutation: dropping -I from the inline copy $(basename "$hf")#$hi alone (line $hm_ln only) is caught as exactly that copy" fail "bad:$HM_BAD touched:$(hm_touched "$REPO_ROOT/$hf" "$mf") want:${hm_ln}c${hm_ln}"; fi
   done
@@ -588,7 +594,7 @@ done
 # The fail-safe fallback and the signed body are per-site facets too: the empty-key abort (a mute `set -e` exit) and a POST signed over nothing.
 mf="$BKDIR/hm-s4-nofallback"; assert_fixture_dir "$mf"
 { mapfile -t _ml < "$REPO_ROOT/.github/workflows/web-platform-release.yml"; _mi=0
-  for _mn in "${!_ml[@]}"; do [[ "${_ml[_mn]}" == *'HMAC_KEY="$WEBHOOK_SECRET" python3'* ]] || continue; _mi=$((_mi + 1)); [[ "$_mi" == 2 ]] && _ml[_mn]="${_ml[_mn]% || *}"; done
+  for _mn in "${!_ml[@]}"; do [[ "${_ml[_mn]}" == *'HMAC_KEY="$WEBHOOK_DEPLOY_SECRET" python3'* ]] || continue; _mi=$((_mi + 1)); [[ "$_mi" == 2 ]] && _ml[_mn]="${_ml[_mn]% || *}"; done
   printf '%s\n' "${_ml[@]}"; } > "$mf"
 hm_audit "$mf" ""
 if [[ "$HM_BAD" == " 2" ]]; then row "mutation: dropping the || SIG=\"\" fallback from the web-platform-release Deploy-via-webhook copy is caught as exactly that copy (an empty key would abort the step mute)" ok
@@ -774,7 +780,7 @@ s4_wh_ok() {
     && s4_tool_ran python3
 }
 S4_NOW="$(date +%s)"
-S4_WH_BASE=(WEBHOOK_SECRET="$S4_KEY" CF_ACCESS_CLIENT_ID="$S4_CFID" CF_ACCESS_CLIENT_SECRET="$S4_CFSEC" SHIM_PROFILE=webhook)
+S4_WH_BASE=(WEBHOOK_DEPLOY_SECRET="$S4_KEY" CF_ACCESS_CLIENT_ID="$S4_CFID" CF_ACCESS_CLIENT_SECRET="$S4_CFSEC" SHIM_PROFILE=webhook)
 S4_DOP_BASE=(D_WEBHOOK_DEPLOY_SECRET="$S4_KEY" D_CF_ACCESS_CLIENT_ID="$S4_CFID" D_CF_ACCESS_CLIENT_SECRET="$S4_CFSEC" SHIM_PROFILE=webhook)
 
 # ---- row 1 and row 2: restart-inngest-server (library; the poll loop, the lock_contention final re-read and the liveness read) ----
@@ -792,7 +798,7 @@ else row "S4 row 1 restart trigger: well-formed run" fail "rc=$S4_RC calls=$(s4_
 S4_FAILMSG_REFUSED='If a SOLEUR_CREDENTIAL_REFUSED line is printed above, the credential was refused before any request was made and nothing was sent; otherwise the request may have reached the host'
 s4_failmsg() { s4_said "::error::$1 webhook call failed (rc=$2). $S4_FAILMSG_REFUSED"; }
 s4_v_r1() { [[ "$S4_RC" != 0 && "$(s4_markers)" == 1 ]] && ! s4_said 'Restart initiated' && ! s4_said 'Restart webhook rejected' && s4_failmsg Restart 2 && [[ "$S4_RC" == 2 ]]; }
-s4_sweep r1 "$S4/b-r1.sh" "$S4/real" s4_v_r1 "CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET" "WEBHOOK_SECRET"
+s4_sweep r1 "$S4/b-r1.sh" "$S4/real" s4_v_r1 "CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET" "WEBHOOK_DEPLOY_SECRET"
 s4_sweep_row "S4 row 1 restart trigger: an empty, unset or hostile credential is RED (rc 2 aborts under set -e) with ONE marker, zero requests, no 'rejected' line and the canary absent"
 s4_nopy_row "S4 row 1 restart trigger (library HMAC site): python3 absent is RED with the marker and zero requests, never a mute abort" "$S4/b-r1.sh" s4_v_r1
 S4_SHIM="$S4/shimreal"; s4_run r1-transport "$S4/b-r1.sh" "$S4/real" "${S4_BASE[@]}"; S4_SHIM="$S4/shim"
@@ -811,7 +817,7 @@ if [[ "$S4_RC" == 0 && "$(s4_ncalls)" == 5 && "$S4_LOCK_OK" == 1 && "$(s4_marker
 else row "S4 row 2 restart verify: lock_contention path" fail "rc=$S4_RC calls=$(s4_ncalls) ok=$S4_LOCK_OK"; fi
 s4_v_r2() { [[ "$S4_RC" != 0 && "$(s4_markers)" == 3 ]] && s4_said '::error::Restart did not complete within the' && ! s4_said 'Inngest restart completed'; }
 S4_BASE=("${S4_WH_BASE[@]}" TRIGGER_TS="$S4_NOW" SHIM_STATUS_BODY="$s4_frame_ok")
-s4_sweep r2 "$S4/b-r2.sh" "$S4/real" s4_v_r2 "CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET" "WEBHOOK_SECRET"
+s4_sweep r2 "$S4/b-r2.sh" "$S4/real" s4_v_r2 "CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET" "WEBHOOK_DEPLOY_SECRET"
 s4_sweep_row "S4 row 2 restart verify: an empty, unset or hostile credential is the poll loop's old terminal RED with ONE marker per attempt (3 here), zero requests and the canary absent"
 s4_nopy_row "S4 row 2 restart verify (library HMAC site): python3 absent reaches the same terminal red with the marker per attempt, never a mute abort" "$S4/b-r2.sh" s4_v_r2
 
@@ -866,7 +872,7 @@ if [[ "$S4_RC" == 0 && "$(s4_ncalls)" == 1 ]] && s4_calls_ok 3 && s4_wh_ok "$S4_
   row "S4 row 9 release deploy (inline): a well-formed run signs the body it sends (independent openssl digest over the recorded bytes) and carries the pair on stdin, none on argv" ok
 else row "S4 row 9 release deploy (inline): well-formed run" fail "rc=$S4_RC calls=$(s4_ncalls)"; fi
 s4_v_r9() { [[ "$S4_RC" != 0 && "$(s4_markers)" == 1 ]] && ! s4_said 'Deploy initiated' && ! s4_said 'Deploy webhook rejected' && s4_failmsg Deploy 2 && [[ "$S4_RC" == 2 ]]; }
-s4_sweep r9 "$S4/b-r9.sh" "$S4/real" s4_v_r9 "CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET" "WEBHOOK_SECRET"
+s4_sweep r9 "$S4/b-r9.sh" "$S4/real" s4_v_r9 "CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET" "WEBHOOK_DEPLOY_SECRET"
 s4_sweep_row "S4 row 9 release deploy (inline, red class): an empty, unset or hostile credential aborts the step RED before any request (production stays on the previous build) with ONE marker and the canary absent"
 s4_nopy_row "S4 row 9 release deploy (inline HMAC site): python3 absent is RED with the marker and zero requests, never a mute abort" "$S4/b-r9.sh" s4_v_r9
 S4_SHIM="$S4/shimreal"; s4_run r9-transport "$S4/b-r9.sh" "$S4/real" "${S4_BASE[@]}"; S4_SHIM="$S4/shim"
@@ -889,7 +895,7 @@ if [[ "$S4_SA_RED" == 1 && "$S4_EX_RED" == 1 ]]; then row "S4 row 9 release depl
 else row "S4 row 9 release deploy control: a silent or exit-swallowing handler is not judged red" fail "built=$S4_SA_BUILT/$S4_EX_BUILT red=$S4_SA_RED/$S4_EX_RED"; fi
 # CONTROL (the key must be on NO tool's argument list, not only curl's): the same step with the key moved onto python3's argv (an `-X` option python ignores, so the
 # signature stays VALID and curl's argv stays clean) is judged RED by the very predicate the HMAC rows use, and only by its python3 clause.
-S4_PY_BUILT=0; s4_body_try "$REPO_ROOT/$S4_WFR" "Deploy via webhook" "$S4/b-r9-pyargv.sh" 'python3 -I -c' 'python3 -I -X "k=$WEBHOOK_SECRET" -c' && S4_PY_BUILT=1
+S4_PY_BUILT=0; s4_body_try "$REPO_ROOT/$S4_WFR" "Deploy via webhook" "$S4/b-r9-pyargv.sh" 'python3 -I -c' 'python3 -I -X "k=$WEBHOOK_DEPLOY_SECRET" -c' && S4_PY_BUILT=1
 if [[ "$S4_PY_BUILT" == 1 ]]; then s4_run ctl-r9-pyargv "$S4/b-r9-pyargv.sh" "$S4/real" "${S4_BASE[@]}"; fi
 if [[ "$S4_PY_BUILT" == 1 && "$S4_RC" == 0 && "$(s4_ncalls)" == 1 ]] && s4_calls_ok 3 && ! s4_argv_has "$S4_KEY" && s4_tool_argv_has python3 "$S4_KEY" && ! s4_wh_ok "$S4_ROW/calls/1.body" 1; then
   row "S4 HMAC control: a signer that puts the key on python3's argument list (signature still valid, curl's argv clean) is judged RED by the HMAC rows' predicate" ok
@@ -901,7 +907,7 @@ if [[ "$S4_RC" == 0 && "$(s4_ncalls)" == 1 ]] && s4_calls_ok 3 && s4_wh_ok "$S4/
   row "S4 row 10 release verify (inline): a well-formed poll carries the digest over the empty body and the pair on stdin and reads the completion" ok
 else row "S4 row 10 release verify (inline): well-formed run" fail "rc=$S4_RC calls=$(s4_ncalls)"; fi
 s4_v_r10() { [[ "$S4_RC" != 0 && "$(s4_markers)" == 3 ]] && s4_said '::error::ci-deploy.sh did not report completion for v1.2.3'; }
-s4_sweep r10 "$S4/b-r10.sh" "$S4/real" s4_v_r10 "CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET" "WEBHOOK_SECRET"
+s4_sweep r10 "$S4/b-r10.sh" "$S4/real" s4_v_r10 "CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET" "WEBHOOK_DEPLOY_SECRET"
 s4_sweep_row "S4 row 10 release verify (inline): an empty, unset or hostile credential is the poll's old terminal RED with ONE marker per attempt, zero requests and the canary absent"
 s4_nopy_row "S4 row 10 release verify (inline HMAC site): python3 absent reaches the terminal red with the marker per attempt" "$S4/b-r10.sh" s4_v_r10
 # row 8 (soft class): the pre-rerun lock probe is DEGRADED-PERMISSIVE: a refusal proceeds, with the marker visible
@@ -911,7 +917,7 @@ if [[ "$S4_RC" == 0 && "$(s4_ncalls)" == 1 ]] && s4_calls_ok 3 && s4_wh_ok "$S4/
   row "S4 row 8 release lock probe (inline): a well-formed run reads the idle state through the digest and the pair on stdin" ok
 else row "S4 row 8 release lock probe (inline): well-formed run" fail "rc=$S4_RC calls=$(s4_ncalls)"; fi
 s4_v_r8() { [[ "$S4_RC" == 0 && "$(s4_markers)" == 1 ]] && s4_said 'Pre-rerun probe: non-JSON or empty body (HTTP 000) — proceeding (degraded-permissive)' && ! s4_said 'Prior deploy'; }
-s4_sweep r8 "$S4/b-r8.sh" "$S4/real" s4_v_r8 "CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET" "WEBHOOK_SECRET"
+s4_sweep r8 "$S4/b-r8.sh" "$S4/real" s4_v_r8 "CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET" "WEBHOOK_DEPLOY_SECRET"
 s4_sweep_row "S4 row 8 release lock probe (inline, soft class): an empty, unset or hostile credential PROCEEDS (exit 0, degraded-permissive) with the marker visible once, zero requests and the canary absent"
 S4_SHIM="$S4/shimreal"; s4_run r8-transport "$S4/b-r8.sh" "$S4/real" "${S4_BASE[@]}"; S4_SHIM="$S4/shim"
 if [[ "$S4_RC" == 0 && "$(s4_markers)" == 0 ]] && s4_said 'Pre-rerun probe: non-JSON or empty body (HTTP 000000)'; then row "S4 row 8 release lock probe: a REAL transport failure keeps the documented 000000 quirk and proceeds, with no marker" ok

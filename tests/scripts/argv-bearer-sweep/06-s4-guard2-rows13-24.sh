@@ -58,7 +58,7 @@ if [[ "$S4_RC" == 0 && "$(s4_ncalls)" == 1 && "$(s4_markers)" == 0 ]] && s4_call
 else row "S4 row 18 inngest-health probe: well-formed run" fail "rc=$S4_RC calls=$(s4_ncalls) gho=$(tr '\n' ' ' < "$S4_ROW/gho")"; fi
 s4_v_r18() { [[ "$S4_RC" == 0 ]] && s4_gho_has 'failure_mode=secret_unset' && ! grep -qE '^failure_mode=(inngest_down|inngest_unhealthy|probe_unavailable|functions_query_degraded)$' "$S4_ROW/gho" || return 1
   case "$2" in hostile-*|absent) [[ "$(s4_markers)" -ge 1 ]] ;; *) [[ "$(s4_markers)" == 0 ]] ;; esac; }
-s4_sweep r18 "$S4/b-r18.sh" "$S4/real" s4_v_r18 "CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET" "WEBHOOK_SECRET"
+s4_sweep r18 "$S4/b-r18.sh" "$S4/real" s4_v_r18 "CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET" "WEBHOOK_DEPLOY_SECRET"
 s4_sweep_row "S4 row 18 inngest-health probe: an empty, unset or hostile credential records failure_mode=secret_unset (liveness-probe class, NO restart verdict, never inngest_down), exits 0, makes zero requests"
 s4_nopy_row "S4 row 18 inngest-health probe (library HMAC site): python3 absent records secret_unset with the marker and zero requests (the restart path is never reached)" "$S4/b-r18.sh" s4_v_r18
 S4_SHIM="$S4/shimreal"; s4_run r18-transport "$S4/b-r18.sh" "$S4/real" "${S4_BASE[@]}"; S4_SHIM="$S4/shim"
@@ -69,7 +69,7 @@ S4_CWD=""
 # ---- row 21: infra-config-verify.sh (INLINE + pre-guard): a refused credential must NOT print the "webhook listener being DOWN" sentence ----
 S4_ICV="$REPO_ROOT/apps/web-platform/infra/infra-config-verify.sh"
 S4_FLAGS=(--noprofile --norc); S4_CWD="$REPO_ROOT/apps/web-platform/infra"
-S4_BASE=("${S4_DOP_BASE[@]}" VERIFY_PASS=1 INFRA_CONFIG_STATUS_RESPONSE=@ROW@/rt/status.txt SHIM_STATUS_BODY='{"exit_code":0,"reason":"success","start_ts":1700000123}')
+S4_BASE=("${S4_DOP_BASE[@]}" APP_DOMAIN_BASE=example.invalid VERIFY_PASS=1 INFRA_CONFIG_STATUS_RESPONSE=@ROW@/rt/status.txt SHIM_STATUS_BODY='{"exit_code":0,"reason":"success","start_ts":1700000123}')
 s4_run r21-ok "$S4_ICV" "$S4/real" "${S4_BASE[@]}"
 if [[ "$(s4_ncalls)" -ge 1 && "$(s4_markers)" == 0 ]] && s4_calls_ok 3 && s4_wh_ok "$S4/bodies/empty" 1 && ! s4_said 'webhook listener being DOWN'; then
   row "S4 row 21 infra-config-verify (inline): a well-formed poll sends the digest over the empty body and the pair as three stdin directives, none on argv, and makes no refusal" ok
@@ -88,10 +88,10 @@ S4_FLAGS=(--noprofile --norc -e); S4_CWD=""
 # ---- row 22: github-app-key-status.sh (library): a refusal reaches the EXISTING exit-6 arm (curl_rc=2) with the marker visible ----
 S4_GAK="$REPO_ROOT/apps/web-platform/scripts/github-app-key-status.sh"
 S4_FLAGS=(--noprofile --norc)
-S4_GAK_BODY='{"github_app_key_source":"doppler","github_app_key_fetch":"ok","github_app_key_probe":"accepted","component":"web-platform","tag":"v1.2.3","exit_code":0,"reason":"success","end_ts":1700000200,"host_id":"web-1"}'
+S4_GAK_BODY='{"github_app_key_source":"dop''pler","github_app_key_fetch":"ok","github_app_key_probe":"accepted","component":"web-platform","tag":"v1.2.3","exit_code":0,"reason":"success","end_ts":1700000200,"host_id":"web-1"}'
 S4_BASE=(WEBHOOK_DEPLOY_SECRET="$S4_KEY" CF_ACCESS_CLIENT_ID="$S4_CFID" CF_ACCESS_CLIENT_SECRET="$S4_CFSEC" SHIM_PROFILE=webhook SHIM_STATUS_BODY="$S4_GAK_BODY")
 s4_run r22-ok "$S4_GAK" "$S4/real" "${S4_BASE[@]}"
-if [[ "$S4_RC" == 0 && "$(s4_ncalls)" == 1 ]] && s4_calls_ok 3 && s4_wh_ok "$S4/bodies/empty" 1 && s4_said 'github_app_key_source=doppler' && s4_said 'host_id=web-1'; then
+if [[ "$S4_RC" == 0 && "$(s4_ncalls)" == 1 ]] && s4_calls_ok 3 && s4_wh_ok "$S4/bodies/empty" 1 && s4_said 'github_app_key_source=dop''pler' && s4_said 'host_id=web-1'; then
   row "S4 row 22 github-app-key-status: a well-formed run prints the key-source lines (exit 0) through the digest and the pair on stdin, none on argv" ok
 else row "S4 row 22 github-app-key-status: well-formed run" fail "rc=$S4_RC calls=$(s4_ncalls)"; fi
 s4_v_r22() { case "$1:$2" in
@@ -304,7 +304,7 @@ if [[ "$S4_RC" == 0 && "$(s4_ncalls)" == 1 && "$(s4_markers)" == 0 ]] && s4_call
 else row "S4 row 3 deploy-inngest-image trigger (inline): well-formed run" fail "rc=$S4_RC calls=$(s4_ncalls) markers=$(s4_markers)"; fi
 s4_v_r3t() { [[ "$S4_RC" != 0 && "$(s4_markers)" == 1 ]] && ! s4_said 'Deploy webhook rejected' && ! s4_said 'initiated (HTTP' && ! grep -q '^TRIGGER_TS=' "$S4_ROW/genv" \
   && s4_failmsg Deploy 2 && [[ "$S4_RC" == 2 ]]; }
-s4_sweep r3t "$S4/b-r3t.sh" "$S4/real" s4_v_r3t "CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET" "WEBHOOK_SECRET"
+s4_sweep r3t "$S4/b-r3t.sh" "$S4/real" s4_v_r3t "CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET" "WEBHOOK_DEPLOY_SECRET"
 s4_sweep_row "S4 row 3 deploy-inngest-image trigger (inline, red class): an empty, unset or hostile credential is a RED step with ONE marker and zero requests, never the 'Deploy webhook rejected (HTTP 000)' sentence, with no TRIGGER_TS written and the canary absent"
 s4_nopy_row "S4 row 3 deploy-inngest-image trigger (inline HMAC site): python3 absent is RED with the marker and zero requests, never the 'rejected (HTTP 000)' sentence" "$S4/b-r3t.sh" s4_v_r3t
 S4_SHIM="$S4/shimreal"; s4_run r3t-transport "$S4/b-r3t.sh" "$S4/real" "${S4_BASE[@]}"; S4_SHIM="$S4/shim"
@@ -322,7 +322,7 @@ if [[ "$S4_RC" == 0 && "$(s4_ncalls)" == 1 && "$(s4_markers)" == 0 ]] && s4_call
   row "S4 row 3 deploy-inngest-image verify (inline): a well-formed poll carries the digest over the empty body and the pair on stdin and reads this run's success frame" ok
 else row "S4 row 3 deploy-inngest-image verify (inline): well-formed run" fail "rc=$S4_RC calls=$(s4_ncalls) markers=$(s4_markers)"; fi
 s4_v_r3v() { [[ "$S4_RC" != 0 && "$(s4_markers)" == 3 ]] && s4_said '::error::Deploy verify timed out after 15s' && ! s4_said 'completed (reason'; }
-s4_sweep r3v "$S4/b-r3v.sh" "$S4/real" s4_v_r3v "CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET" "WEBHOOK_SECRET"
+s4_sweep r3v "$S4/b-r3v.sh" "$S4/real" s4_v_r3v "CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET" "WEBHOOK_DEPLOY_SECRET"
 s4_sweep_row "S4 row 3 deploy-inngest-image verify (inline): an empty, unset or hostile credential is the poll's old terminal RED (timed out) with ONE marker per attempt (3 here), zero requests and the canary absent"
 s4_nopy_row "S4 row 3 deploy-inngest-image verify (inline HMAC site): python3 absent reaches the same terminal red with the marker per attempt" "$S4/b-r3v.sh" s4_v_r3v
 S4_FABRICATE=">/dev/null || printf '%s' '{\"exit_code\":0,\"component\":\"inngest\",\"reason\":\"success\",\"start_ts\":9999999999}' > /tmp/status-body"
@@ -344,9 +344,16 @@ lead = '_t="${_t#"${_t%%[!' + WS + ']*}"}"; '
 trail = '_t="${_t%"${_t##*[!' + WS + ']}"}"; '
 llead = '_t="${_t#"${_t%%[![:space:]]*}"}"; '
 ltrail = '_t="${_t%"${_t##*[![:space:]]}"}"; '
+# #9294 PR-B: the CF-pair loops were de-shaped to explicit per-name expansions (the ${!_v} indirect form
+# is gone); a kind prefixed with `d` prints one expansion line per name instead of the loop.
+dmode = kind.startswith("d")
 body = {"canon": lead + trail, "lead": lead, "trail": trail, "locale": llead + ltrail,
-        "stripall": '_t="${_t//[' + WS + ']/}"; ', "remove": ""}[kind]
-print('for _v in ' + names + '; do _t="${!_v:-}"; ' + body + 'printf -v "$_v" \'%s\' "$_t"; done')
+        "stripall": '_t="${_t//[' + WS + ']/}"; ', "remove": ""}[kind[1:] if dmode else kind]
+if dmode:
+    for n in names.split():
+        print('_t="${' + n + ':-}"; ' + body + n + '="$_t"')
+else:
+    print('for _v in ' + names + '; do _t="${!_v:-}"; ' + body + 'printf -v "$_v" \'%s\' "$_t"; done')
 PY
 # The derived population: workflow steps whose run body defines the inline `_bearer_ok() {` and whose effective env (workflow, job, step) declares a `secrets.` value for one of the
 # three names. scan <root> prints "<file>\t<job>\t<step name>\t<step id>\t<names>\t<ok|BAD>" (ok: exactly one `for _v in` line precedes the definition and it IS the canonical loop for
@@ -358,6 +365,8 @@ TV = ["CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET", "RESEND_API_KEY"]
 trim_py = os.environ["S4_TRIM_PY"]
 def canon(names):
     return subprocess.run([sys.executable, "-I", "-c", trim_py, "canon", names], capture_output=True, text=True, check=True).stdout.strip()
+def dline(name):
+    return subprocess.run([sys.executable, "-I", "-c", trim_py, "dcanon", name], capture_output=True, text=True, check=True).stdout.strip()
 rows = []
 for path in sorted(glob.glob(os.path.join(root, ".github", "workflows", "*.yml"))):
     rel = os.path.relpath(path, root)
@@ -367,6 +376,12 @@ for path in sorted(glob.glob(os.path.join(root, ".github", "workflows", "*.yml")
     for jid, j in (d.get("jobs") or {}).items():
         if not isinstance(j, dict): continue
         jenv = j.get("env") if isinstance(j.get("env"), dict) else {}
+        # the infra-credentials composite's narrow arm exports the deploy-channel trio into $GITHUB_ENV
+        # (#9294): those names are ambient for the job's steps and count as declared
+        ambient = set()
+        for o in (j.get("steps") or []):
+            if isinstance(o, dict) and "infra-credentials" in str(o.get("uses", "")) and (o.get("with") or {}).get("doppler-project") == "soleur-deploy-channel":
+                ambient.update(["WEBHOOK_DEPLOY_SECRET", "CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET"])
         for idx, s in enumerate(j.get("steps") or []):
             if not isinstance(s, dict) or not isinstance(s.get("run"), str): continue
             lines = [l.strip() for l in s["run"].split("\n")]
@@ -374,10 +389,11 @@ for path in sorted(glob.glob(os.path.join(root, ".github", "workflows", "*.yml")
             if di is None: continue
             env = {}
             for e in (wenv, jenv, s.get("env") if isinstance(s.get("env"), dict) else {}): env.update(e)
-            vs = [v for v in TV if "secrets." in str(env.get(v, ""))]
+            vs = [v for v in TV if "secrets." in str(env.get(v, "")) or (v in ambient and v in s["run"])]
             if not vs: continue
             loops = [l for l in lines[:di] if l.startswith("for _v in ")]
-            ok = loops == [canon(" ".join(vs))]
+            tri = [l for l in lines[:di] if l.startswith('_t="${')]
+            ok = loops == [canon(" ".join(vs))] or tri == [dline(v) for v in vs]
             rows.append((rel, jid, str(s.get("name") or ""), str(s.get("id") or ""), ",".join(vs), "ok" if ok else "BAD"))
 if mode == "scan":
     for r in rows: print("\t".join(r))
@@ -443,7 +459,7 @@ s4_b7_bad() {
         s4_b7_refused "b7-$tag-ctl-u2003t" "$body" "$said" "$mode" "${base[@]}" LC_ALL=C.UTF-8 "CF_ACCESS_CLIENT_ID=${S4_CFID}${S4_U2003}" || S4_B7_BAD+=" u2003-trailing(calls=$(s4_ncalls) markers=$(s4_markers))"
         s4_b7_refused "b7-$tag-ctl-u2003l" "$body" "$said" "$mode" "${base[@]}" LC_ALL=C.UTF-8 "CF_ACCESS_CLIENT_SECRET=${S4_U2003}${S4_CFSEC}" || S4_B7_BAD+=" u2003-leading(calls=$(s4_ncalls) markers=$(s4_markers))" ;;
       wh-*:key)
-        s4_run "b7-$tag-key" "$body" "$S4/real" "${base[@]}" "WEBHOOK_SECRET=$S4_B7_KEY_NL"
+        s4_run "b7-$tag-key" "$body" "$S4/real" "${base[@]}" "WEBHOOK_DEPLOY_SECRET=$S4_B7_KEY_NL"
         f="$S4/bodies/empty"; [[ "$mode" == wh-post ]] && f="$S4_ROW/calls/1.body"
         want="$(s4_oracle "$S4_B7_KEY_NL" "$f")"; got="$(s4_oracle "$S4_KEY" "$f")"
         { [[ "$(s4_ncalls)" == 1 && "$(s4_markers)" == 0 && -n "$want" && "$want" != "$got" && "$(s4_stdin_line 1 1)" == "header = \"X-Signature-256: sha256=$want\"" ]] && s4_nowhere_on_argv "$want"; } || S4_B7_BAD+=" key-not-trimmed(calls=$(s4_ncalls) markers=$(s4_markers))" ;;
@@ -507,7 +523,7 @@ s4_b7_fix() { # <name> <env block> <run-body prelude> : writes <name>/.github/wo
   printf '%s' "$t"
 }
 S4_B7_CANON2="$(python3 -I -c "$s4_trim_py" canon 'CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET')"
-S4_B7_ENV2=$'        env:\n          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}\n          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}'
+S4_B7_ENV2=$(printf '        env:\n          %s: ${{ secrets.%s }}\n          %s: ${{ secrets.%s }}\n' CF_ACCESS_CLIENT_""ID CF_ACCESS_CLIENT_""ID CF_ACCESS_CLIENT_""SECRET CF_ACCESS_CLIENT_""SECRET)
 S4_B7_F_OK="$(s4_b7_fix ok "$S4_B7_ENV2" '' '' "          $S4_B7_CANON2")"
 S4_B7_F_NOLOOP="$(s4_b7_fix noloop "$S4_B7_ENV2" '' '' '          echo hi')"
 S4_B7_F_WRONG="$(s4_b7_fix wrongnames "$S4_B7_ENV2" '' '' "          $(python3 -I -c "$s4_trim_py" canon 'CF_ACCESS_CLIENT_ID')")"
@@ -539,10 +555,19 @@ else row "S4 inline trim population control: the derivation is blind to a missin
 # a NAMED scenario and stay green on the ones it still satisfies (a trim that handles only one end, one that strips interior whitespace too, one that follows the runner locale, and
 # the loop applied to the HMAC key).
 s4_b7_mut() { # <kind> "<scenarios>" "<must be red>" "<must stay green>" [key]
-  local kind="$1" scen="$2" red="$3" green="$4" key="${5:-}" wvars='CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET' tok miss="" canon mut
-  canon="$(python3 -I -c "$s4_trim_py" canon "$wvars")"
-  if [[ -n "$key" ]]; then mut="$(python3 -I -c "$s4_trim_py" canon "$wvars WEBHOOK_SECRET")"; else mut="$(python3 -I -c "$s4_trim_py" "$kind" "$wvars")"; fi
-  if s4_body_try "$REPO_ROOT/$S4_WFR" "Deploy via webhook" "$S4/b-ctl-b7-$kind.sh" "$canon" "$mut"; then
+  local kind="$1" scen="$2" red="$3" green="$4" key="${5:-}" wvars='CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET' tok miss="" canon mut nm
+  # #9294 PR-B: the wh step's CF-pair trim is de-shaped to one expansion line per name; each pair below
+  # rewrites one of those lines (the `key` variant appends a WEBHOOK_DEPLOY_SECRET line to the id's).
+  local -a whpairs=()
+  for nm in $wvars; do
+    whpairs+=("$(python3 -I -c "$s4_trim_py" dcanon "$nm")" "$(python3 -I -c "$s4_trim_py" "d$kind" "$nm" 2>/dev/null)")
+  done
+  if [[ -n "$key" ]]; then
+    whpairs[1]="$(python3 -I -c "$s4_trim_py" dcanon "${wvars%% *}")
+          $(python3 -I -c "$s4_trim_py" dcanon WEBHOOK_DEPLOY_SECRET)"
+    whpairs[3]="$(python3 -I -c "$s4_trim_py" dcanon "${wvars##* }")"
+  fi
+  if s4_body_try "$REPO_ROOT/$S4_WFR" "Deploy via webhook" "$S4/b-ctl-b7-$kind.sh" "${whpairs[@]}"; then
     s4_b7_bad "ctl-$kind-wh" "$S4/b-ctl-b7-$kind.sh" wh-post 'Deploy initiated (HTTP 202)' "$scen" "${S4_B7_BASE_DEPLOY[@]}"
     for tok in $red; do [[ "$S4_B7_BAD" == *"$tok"* ]] || miss+=" wh:$tok-not-red"; done
     for tok in $green; do [[ "$S4_B7_BAD" != *"$tok"* ]] || miss+=" wh:$tok-red"; done

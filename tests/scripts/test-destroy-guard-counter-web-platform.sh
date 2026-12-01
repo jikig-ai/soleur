@@ -1078,7 +1078,10 @@ t_deploy_pipeline_fix_carries_ntd_halt() {
   # `|| true` inside the capture: under this suite's `set -e` a no-match grep would otherwise
   # abort the run at the assignment, before the row that reports it.
   halt_ln=$({ grep -nF '[[ "$ntd_deletes" -gt 0 ]]' <<<"$code" || true; } | head -1 | cut -d: -f1)
-  apply_ln=$({ grep -nF 'terraform apply -auto-approve -input=false tfplan' <<<"$code" || true; } | head -1 | cut -d: -f1)
+  # dispatch-agnostic: the broker migration invokes the apply as `doppler-read.sh tf apply ...`,
+  # a de-brokered reversion as `terraform apply ...` — the invariant is the apply with these
+  # exact flags over the plan file, not which binary execs it
+  apply_ln=$({ grep -nF 'apply -auto-approve -input=false tfplan' <<<"$code" || true; } | head -1 | cut -d: -f1)
   if [[ -n "$halt_ln" && -n "$apply_ln" && "$halt_ln" -lt "$apply_ln" ]]; then
     _report "T56g deploy-pipeline-fix HALTs on non_terraform_data_deletes > 0 before its apply" ok
   else

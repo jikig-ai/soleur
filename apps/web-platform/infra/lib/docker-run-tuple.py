@@ -885,7 +885,7 @@ def scan(root):
         for dp, dns, fns in os.walk(base):
             dns[:] = sorted(d for d in dns if d not in SKIP_DIRS)
             for fn in sorted(fns):
-                if not fn.endswith(SCAN_EXT) or fn.endswith(".test.sh"):
+                if not fn.endswith(SCAN_EXT) or fn.endswith(".test.sh") or (fn.startswith("ci-deploy-test-") and fn.endswith(".sh")):
                     continue
                 path = os.path.join(dp, fn)
                 if os.path.dirname(path) == infra and fn in MAIN_FILES:

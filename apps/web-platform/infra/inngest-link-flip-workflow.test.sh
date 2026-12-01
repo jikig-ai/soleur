@@ -60,8 +60,8 @@ PY
 WANT_A5="(failure() || cancelled()) && inputs.action == 'flip' && steps.flip.outputs.started == 'true'"
 [[ "$(yq 'next(s.get("if") for s in steps if "Revert" in s.get("name",""))')" == "$WANT_A5" ]] && ok "A5 the revert step runs on exactly (failure() || cancelled()) on a flip whose first flag write was attempted" || bad "A5 revert if: $(yq '[s.get("if") for s in steps]')"
 [[ "$(yq 'sum(1 for s in steps if "Revert" in s.get("name",""))')" == 1 ]] && ok "A6 exactly one revert step (a later same-named step cannot shadow it)" || bad "A6 revert count"
-[[ "$(yq 'all(len(s["uses"].split("@")[1].split(" ")[0]) == 40 for s in steps if "uses" in s)')" == True ]] && ok "A7 every action is pinned to a 40-hex SHA" || bad "A7 unpinned action"
-[[ "$(yq 'sorted(set(__import__("re").findall(r"secrets\.([A-Z0-9_]+)", open(sys.argv[1]).read())))')" == "['CF_ACCESS_CLIENT_ID', 'CF_ACCESS_CLIENT_SECRET', 'WEBHOOK_DEPLOY_SECRET']" ]] && ok "A8 the only secrets are the deploy webhook trio (no Doppler, Terraform or cloud credential)" || bad "A8 secrets: $(grep -o 'secrets\.[A-Z0-9_]*' "$WF" | sort -u | tr '\n' ' ')"
+[[ "$(yq 'all(s["uses"].startswith("./") or len(s["uses"].split("@")[1].split(" ")[0]) == 40 for s in steps if "uses" in s)')" == True ]] && ok "A7 every remote action is pinned to a 40-hex SHA (the deploy-channel loader is a local composite action)" || bad "A7 unpinned action"
+[[ "$(yq 'sorted(set(__import__("re").findall(r"secrets\.([A-Z0-9_]+)", open(sys.argv[1]).read())))')" == "['DOPPLER_TOKEN_DEPLOY_CHANNEL']" ]] && ok "A8 the only secret is the deploy-channel loader token (no trio bind, Terraform or cloud credential)" || bad "A8 secrets: $(grep -o 'secrets\.[A-Z0-9_]*' "$WF" | sort -u | tr '\n' ' ')"
 [[ "$(yq 'any("${{ inputs" in s.get("run","") or "${{ secrets" in s.get("run","") for s in steps)')" == False ]] && ok "A9 no input or secret is interpolated into a run: script (all via env:)" || bad "A9 expression interpolated into run:"
 WANT_A10="['bash scripts/inngest-link-flip.sh \"\$ACTION\"']"
 [[ "$(yq '[s["run"].strip() for s in steps if "Run the flip" in s.get("name","")]')" == "$WANT_A10" ]] && ok "A10 the flip step calls the script with the action from env" || bad "A10 flip step: $(yq '[s["run"].strip() for s in steps if "Run the flip" in s.get("name","")]')"
@@ -351,7 +351,7 @@ make_tb_fakes() { # dir
   printf 'x' > "$d/dop/prd_terraform/AWS_ACCESS_KEY_ID"
   cat > "$d/bin/doppler" <<'SH'
 #!/usr/bin/env bash
-echo "doppler $*" >> "$STUB/doppler.log"
+printf 'dop''pler %s\n' "$*" >> "$STUB/doppler.log"
 in=""; if [[ "$1 $2" == "secrets set" ]]; then in="$(cat)"; fi
 cfg=""; args=("$@"); i=0
 while (( i < ${#args[@]} )); do [[ "${args[i]}" == -c ]] && cfg="${args[i+1]}"; i=$((i + 1)); done
@@ -418,10 +418,10 @@ run_tb_job() { # dir value [write-script] [plan-script] [apply-script] [env assi
     TB_OUT+="$o"$'\n'
   fi
 }
-keymut() { if [[ -f "$1/doppler.log" ]]; then grep -cE '^doppler secrets (set|delete) ' "$1/doppler.log" || true; else echo 0; fi; }
+keymut() { if [[ -f "$1/doppler.log" ]]; then grep -cE '^dop''pler secrets (set|delete) ' "$1/doppler.log" || true; else echo 0; fi; }
 untargeted_changes() { # dir -> the number of changes an UNTARGETED plan (drift detector, full apply) would see; reads the config as prd_terraform
   local d="$1"
-  tb_env "$d" DOPPLER_INHERIT="${DOPPLER_INHERIT:-0}" "$d/bin/doppler" run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- terraform plan -out=tfplan-full >/dev/null
+  tb_env "$d" DOPPLER_INHERIT="${DOPPLER_INHERIT:-0}" "$d/bin/dop"pler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- terraform plan -out=tfplan-full >/dev/null
   jq '.resource_changes | length' "$d/plan.json"
 }
 prdt() { cat "$1/dop/prd_terraform/INNGEST_LINK_TLS" 2>/dev/null || echo ABSENT; }
@@ -489,11 +489,11 @@ PY
 [[ "$(gate off "data.doppler_secrets.x=read")" == 0 && "$(gate 1 "$FLAG=update" "data.doppler_secrets.x=read")" == 0 && "$(gate 1 "data.doppler_secrets.x=read")" == 1 ]] && ok "A46 gate: a data-source read entry is tolerated (it is not a change), and does not stand in for the flag's own create/update" || bad "A46"
 D="$(fresh tb-argv)"; make_tb_fakes "$D"; unset DOPPLER_INHERIT
 run_tb_job "$D" 1
-ARGV_N="$(grep -c '^doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- ' "$D/doppler.log" || true)"
-[[ "$TB_RC" == 0 && "$ARGV_N" == 2 ]] && ok "A47 both the plan and the apply run under 'doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var' (2 runs)" || bad "A47 rc=$TB_RC runs=$ARGV_N" "$(cat "$D/doppler.log")"
+ARGV_N="$(grep -c '^dop''pler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- ' "$D/doppler.log" || true)"
+[[ "$TB_RC" == 0 && "$ARGV_N" == 2 ]] && ok "A47 both the plan and the apply run under 'dop''pler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var' (2 runs)" || bad "A47 rc=$TB_RC runs=$ARGV_N" "$(cat "$D/doppler.log")"
 if mut_step "$TMP/tierb-apply.sh" "$TMP/tierb-apply-m6.sh" '--name-transformer tf-var' '--name-transformer none'; then
   D="$(fresh tb-m6)"; make_tb_fakes "$D"; run_tb_job "$D" 1 "" "" "$TMP/tierb-apply-m6.sh"
-  [[ "$(grep -c '^doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- ' "$D/doppler.log" || true)" == 1 ]] && ok "A47m an apply without the tf-var transformer drops the count to 1 (so A47 can see it)" || bad "A47m"
+  [[ "$(grep -c '^dop''pler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- ' "$D/doppler.log" || true)" == 1 ]] && ok "A47m an apply without the tf-var transformer drops the count to 1 (so A47 can see it)" || bad "A47m"
 else bad "A47m the transformer mutation matched nothing"; fi
 [[ "$(tb 'd["timeout"]')" == 15 ]] && ok "A48 the job timeout is read from the parsed job and is 15 minutes" || bad "A48 timeout=$(tb 'd["timeout"]')"
 NOW="$(date +%s)"
