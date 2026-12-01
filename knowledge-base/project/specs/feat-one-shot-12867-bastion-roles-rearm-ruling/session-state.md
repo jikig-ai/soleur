@@ -36,6 +36,13 @@ None blocking. The plan review fan-out was reduced because the diff is one ADR s
 - **Halted as a draft, 2026-12-01.** No verifier, trailer, floor run or evidence comment followed `84b8059bbd`. QA skipped: the plan has no Test Scenarios. Compound is partial: the learning is written; promotion, routing and archival are not done. Seats were not all fresh: reads three to five resumed the six seats of the second panel, and the architecture seat was fresh only on `1ddcafa8c7`.
 - Ruled by CTO agent, 2026-12-01: a fresh session cuts the addendum's obligations section to constraints, as posted on PR 13252; then one CPO read and seven fresh seats on the whole branch, with no earlier verdicts given; one fix commit is allowed; if a P1 or P2 is still open, close 13252 unmerged and put the measurement on #12867.
 
+## Fresh session, 2026-12-01
+
+- No live session uses #12867 (the previous one ended at 11:13:31Z). `origin/main` is `6762395393`, already in the branch, so the sync merged nothing.
+- Read 11:20Z: the latest push infra apply on `main` is green (run 46621186373); the latest web deploy is red (run 46626940211, step "Load deploy-channel credentials"; its fix is PR 13239, not ours). This PR is docs only and triggers neither.
+- The cut is one commit, as posted in the handover comment. The withdrawn text is carried in issuecomment-7309334018 on PR 13252.
+- The comment on #13202 that the CTO agent ruled is owed by this session.
+
 ## Operator Constraints
 
 - constraint: never SSH

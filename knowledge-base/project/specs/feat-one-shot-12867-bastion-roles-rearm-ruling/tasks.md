@@ -23,5 +23,5 @@ plan: knowledge-base/project/plans/2026-12-01-infra-web-1-retirement-step-3-bast
 
 ## 4. After the merge (agent, `gh`)
 
-- 4.1 #12867 comment and precondition line. 4.2 #12871 comment. 4.3 #13113 comment. 4.4 M2 follow-up issue, linked from #12867. 4.6 #12880 comment.
+- 4.1 #12867: ruling comment, input comment, two precondition lines. 4.2 #12871 comment. 4.3 #13113 comment. 4.4 M2 follow-up issue, linked from #12867. 4.6 #12880 comment. 4.7 #13116 and #13117, one order line each.
 - 4.5 AC7, AC8.

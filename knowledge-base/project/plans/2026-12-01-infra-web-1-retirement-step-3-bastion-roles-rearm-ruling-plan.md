@@ -58,7 +58,7 @@ The sharp-edges catalogue was searched, not read whole.
 
 1. A reader of ADR-327 can see the measured red rate, how it was counted, and what it does not show.
 2. The recovery arm and replace downtime have one binding ruling, with the conditions that reopen it.
-3. The next dialer PR's author finds its obligations in one place, grouped by PR.
+3. The next dialer PR's author finds the constraints, and where the input is.
 
 ### Cut List
 
@@ -136,7 +136,7 @@ Ruled by CTO agent, 2026-12-01, amended the same day on review and log evidence.
 - **C (recovery arm):** keep it, no bypass, four reopen conditions (the second a point estimate), and one follow-up that fixes the fragile row.
 - **D (replace downtime):** drain-then-replace, 30-minute bound on one replace, no second bastion.
 - **E (grace):** two later PRs, target 480 s. **F (role shape):** `jump_holder` and `tunnel_connector_holders`, outside `var.web_hosts`; no code now.
-- **G (issue):** #12867 stays open. Five later PRs (template A, grace, host-edit B, jump, connector and registry) sit behind a partial order.
+- **G (issue):** #12867 stays open. Five later PRs (template A, grace, host-edit B, jump, connector and registry) go in the addendum's order.
 
 ## Hypotheses
 
@@ -159,14 +159,14 @@ that **any member of the private network can open a connection to git-data port 
 a member since its birth; its own output-drop nftables is what stops it today, and it holds no git-data key (ADR-220 D1a,
 D1b). Authentication still applies; the forced commands bind the three git keys and not the root key. Host-edit
 PR B adds the egress row that gives it a route to port 22, so #12880 is decided before B opens and confirmed at B's sign-off
-(ruling K). If #12880's allowlist omits a web host, that host's saves stop replicating, its session starts fall back to the
+(the addendum's Constraints). If #12880's allowlist omits a web host, that host's saves stop replicating, its session starts fall back to the
 GitHub clone, and its account deletions log `op:git-data-bare-repo-erasure` failures.
 
 **Brand-survival threshold:** single-user incident. It is declared for the cutover this ruling binds. git-data is the
 store for users' repositories, and one lost or exposed repository is one incident.
 
 **CPO sign-off (2026-12-01):** CHANGES, with three mechanical text edits, all applied; no re-review
-asked. #12880 for this PR: deferral kept, since this PR adds no consumer. No user-challenge.
+asked. #12880 for this PR: deferral kept, since this PR adds no consumer. No user-challenge. Re-read the same day after the cut: SIGN-OFF, no edits required, #12880 deferral kept.
 
 ## Implementation Phases
 
@@ -174,18 +174,19 @@ asked. #12880 for this PR: deferral kept, since this PR adds no consumer. No use
 
 Append `## Addendum — 2026-12-01 (#12867, the recovery arm before the first dialer)` at the end of ADR-327. No earlier
 line changes. Use content anchors, not line numbers. Four parts: the rate of
-record; the recovery arm and replace downtime; role shape, grace and the re-read; obligations by PR.
+record; the recovery arm and replace downtime; role shape, grace and the re-read; constraints on the later PRs.
 
 The text is the addendum's and is not restated here. Review found this plan's earlier copy drifting from it, so the copy was
 removed on 2026-12-01; the rulings behind it are in `decision-challenges.md`.
 
 ### Phase 2 — issue records (the agent runs all of these with `gh`, after the merge)
 
-1. #12867: one comment (rate, the ruling in short form, the link) and one line in its "Preconditions" list naming the addendum and the re-read. The comment also says a run can start between a planned move's merge and its apply.
+1. #12867: one comment (rate, the ruling in short form, the link); one comment carrying the input comment of PR 13252 (issuecomment-7309334018), headed as review input and not a ruling, with the line that a run can start between a planned move's merge and its apply; and two lines in its "Preconditions" list: the addendum and the re-read, and "each dialer PR's plan takes or refuses every line of the input comment".
 2. #12871: one comment: ruling C reopens if this step is about to start and the jump fallback is still web-1.
-3. #13113: one comment: D1b's evidence heading is gone from main; D3 needs the `@<sha>` form.
+3. #13113: one comment: the #13154 chain and where AC13 of #12879's plan falls in it; D1b's evidence heading is gone from main; D3 needs the `@<sha>` form. Review input, not a ruling.
 4. A new issue for the M2 follow-up (milestone "Post-MVP / Later", `Mandated-By: wg-when-deferring-a-capability-create-a`), linked from #12867.
-5. #12880: one comment: a web host born after the allowlist needs another git-data replace, and comment 6991610861 binds PR B of #12867.
+5. #12880: one comment: the allowlist lines as review input, with a web host born after the allowlist needing another git-data replace, and comment 6991610861 binds PR B of #12867.
+6. #13116 and #13117: one order line each, as review input.
 
 ## Files to Edit
 
@@ -231,8 +232,8 @@ data store, connection, code file, guard or autonomous task. The re-read is stat
 | 3 | "the plan must ask soleur:engineering:cto which part of this issue can land now in one PR with no dialer" | Ruling A | mapped |
 | 4 | "revisit of replace downtime and of the 1200 s heartbeat grace" | Phase 1 parts 2 and 3 | mapped |
 | 5 | "web_hosts role-field schema with one-holder validation and no behaviour change" | Cut List; Phase 1 part 3 | descoped — justification: already on main; the later shape is ruled |
-| 6 | "name in User-Brand Impact that any member of the private network can reach git-data port 22 (issue 12880) and re-decide it at sign-off" | User-Brand Impact; Phase 1 part 4 | mapped |
-| 7 | "add a user-facing check that git access and workspace saves keep working during the cutover" | Phase 1 part 4 | mapped |
+| 6 | "name in User-Brand Impact that any member of the private network can reach git-data port 22 (issue 12880) and re-decide it at sign-off" | User-Brand Impact; Phase 1 part 4 (Constraints, #12880) | mapped |
+| 7 | "add a user-facing check that git access and workspace saves keep working during the cutover" | Phase 1 part 4 (Constraints: each move onto the bastion needs the check); the drafted steps are input on #12867 | mapped |
 | 8 | "move the ssh jump, registry, tunnel connector and CI key to the bastion" | — | descoped — justification: the brief itself says "No dialer, jump, tunnel-connector, registry or CI-key move may merge before all of them hold" |
 
 ### Plan-Item Provenance
@@ -240,7 +241,7 @@ data store, connection, code file, guard or autonomous task. The re-read is stat
 | Plan item | User words cited (verbatim quote) | Verdict |
 |---|---|---|
 | ADR-327 addendum | "the measurement and the binding re-ruling recorded in ADR-327 and the plan" | asked |
-| Comments on #12867, #12871, #13113, #12880 | — | inferred — justification: the next session reads its preconditions from the issue, ruling C names #12871 as reopen condition (iv)'s only observer, and D3's stale form would make the owner's typed go wrong, and ruling S's reading belongs where comment 6991610861 is |
+| Comments on #12867, #12871, #13113, #12880, #13116, #13117 | — | inferred — justification: the next session reads its preconditions from the issue, ruling C names #12871 as reopen condition (iv)'s only observer, and D3's stale form would make the owner's typed go wrong, and ruling S's reading belongs where comment 6991610861 is, and the cut moved the drafted lines to the issues that own them |
 | New issue for the M2 follow-up | — | inferred — justification: ruling C names it as a separate PR, and a deferral without an issue is invisible |
 
 ### Split Assessment
@@ -273,14 +274,14 @@ data store, connection, code file, guard or autonomous task. The re-read is stat
 ### Product
 
 **Status:** reviewed
-**Assessment:** CPO, 2026-12-01: CHANGES with mechanical text edits, applied. No user-challenge; one taste item (the post-flip CI jump dial) taken as check (d).
+**Assessment:** CPO, 2026-12-01: CHANGES with mechanical text edits, applied. No user-challenge; one taste item (the post-flip CI jump dial) carried to #12867 as check (d); the addendum requires a dial that crosses the jump.
 
 ## Risks
 
 - PR 13154 also appends to ADR-327 and already conflicts there (its addendum and the 2026-11-30 one share an anchor). An append at the end of the file falls in that same conflict.
 - The rulings can go stale. Each number is dated, and the re-read says when it is taken again.
 - Reopen condition 2 is a point estimate (5 of 50 at the minimum). At a true 10% rate it fires 57% of the time; the CTO accepted that, since a reopen is only a re-rule.
-- The partial order may run long: #13116 and #13117 have no PR.
+- The order may run long: #13116 and #13117 have no PR.
 
 ## Sharp Edges
 

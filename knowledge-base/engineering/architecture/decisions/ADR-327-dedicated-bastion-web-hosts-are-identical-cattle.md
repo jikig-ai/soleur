@@ -287,9 +287,7 @@ workflow or Terraform changes here. The query, the per-red table and the method 
   only that the callers stay on their fallback. Recovery rehearsals, approvals and archive waits are outside the bound.
   Blue-green costs a second name, address, pin and tunnel binding, and every gate assumes one server.
 - **A drain or a reversal** is a merge that moves `jump_holder` to its fallback, prepared by the agent and merged on the
-  owner's typed go. It is done only when a read of the live tunnel config names the fallback (a queued apply can be
-  superseded). A move back to the bastion needs a ready boot-verify and `paused=false status=up`. The jump PR makes the replace arm and #13116's rotation route, not the recovery arm,
-  refuse while the role map names the bastion as `jump_holder`.
+  owner's typed go. It is done only when a read of the live tunnel config names the fallback (a queued apply can be superseded).
 - **The push-apply SSH stage is graded by neither dispatch route's tie.** It stays as it is until the jump PR, whose plan rules on it.
 
 ### Role shape, heartbeat grace, and the re-read
@@ -300,7 +298,7 @@ workflow or Terraform changes here. The query, the per-red table and the method 
   fails the plan, and no key may be `bastion`. The map resolves `bastion` to the literal `local.bastion_private_ip`, and
   nothing in the per-merge `-target` set references a bastion resource or its host key, because `-target` would pull that
   resource into every merge's apply. No code now: the one-holder validations on `jump` and `tunnel_connector` hold.
-- **Grace.** After A (refresh every 5 min, max age 900 s, with #13157), its replace ready and the monitor `up`, a PR moves
+- **Grace.** After template PR A (refresh every 5 min, max age 900 s, with #13157), its replace ready and the monitor `up`, a PR moves
   grace from 1200 s (set by #13154, not yet on `main`) to 480 s by the per-merge apply, read back live: the reverse order
   would put 480 s against a live 900 s refresh. A rollback of the template puts grace back to 1200 s first. 480 s is a
   target, not a measurement. At 480 s a replace may page after about 9 minutes, inside the 30 min bound: that page is
@@ -311,71 +309,23 @@ workflow or Terraform changes here. The query, the per-red table and the method 
   the later of 2026-12-01T08:18:31Z and the M2 follow-up's merge, if merged. It covers `infra-validation.yml` and the
   dispatch runs of `apply-web-platform-infra.yml`. It needs 14 days and 50 executions; if unmet, the PR waits.
 
-### Obligations, by PR
+### Constraints on the later PRs
 
-A partial order: an arrow, or the words before, after, between, until, then, first and last, orders two items. Position in a
-list does not. This section is a floor: each PR's plan adds what it finds, and silence here permits nothing. A dialer PR is B, the jump PR, or the connector and registry PR; B is the first although it moves no caller.
-
-- **Template PR A** (opens no inbound and no private-network path): #13157 and the refresh figures in one template and one replace. #8124 resolved, or
-  an owner-authorized bastion-only Logs source → A. #13154's D5 → A. A's replace ready and the monitor `up` → the grace PR.
-- **Before host-edit PR B opens:**
-  - `main`'s web-platform deploy and latest push-apply are green, SSH stage included.
-  - #13154 rebased, its D3 in the `REPLACE-bastion@<sha>` form and its D1b retired (owned by #13113) → merged → D1 → D2 →
-    D3 → D4 → D5 (`paused=false status=up`, `arming_pending` gone, #13113 closed).
-  - AC13 of #12879's plan runs before that merge or after D1, never between. A green D2 that pins the live id satisfies it.
-  - #13154 → #13116's PR → #13117. #13116's rotation act and re-arm come after D5. The grace PR is merged.
-    `paused=false status=up` is re-read when B opens and at each dialer PR's merge, so a monitor that #13116's act recreated is re-armed first.
-  - #12880 is decided: its allowlist merges before the git-data replace of #12931's list (a) (its step-6 comments), or a
-    deferral is recorded on #12880. The allowlist is derived from `var.web_hosts` plus the bastion, since a missed web host,
-    one born later included, stops that host's saves and Art. 17 erasures. Checks (b) and (c), read per web host, plus zero
-    `op:git-data-bare-repo-erasure` events, pass before and after that replace.
-  - The re-read, after the M2 follow-up if that has merged, with the four reopen conditions checked.
-- **Host-edit PR B** (template, its Terraform inputs, the lint and suites; it moves no caller): sshd never listens while the closed
-  ruleset is not loaded (first boot, any reboot, and `on_err`, which flushes it) and returns after a plain reboot, its login
-  is an unprivileged account that opens only 10.0.1.10, 10.0.1.11 and 10.0.1.20 on tcp/22 (`PermitOpen` plus output rows
-  bound to destination and uid), and inbound tcp/22 is admitted only from the connector's private address. It narrows the
-  lint's private-destination refusal to exactly those rows, replaces the masked ready check with a positive one, keeps
-  `PermitRootLogin no`, proves at boot that the host key sshd will serve matches the Terraform-minted public key, where a
-  mismatch or an empty value is a not-ready boot (#12880, comment 6991610861), and amends the 2026-11-18 "Egress rows land with the consumer they serve". Its replace and
-  boot-verify are ready before the jump PR. Its User-Brand Impact names that any member of the private network can open a
-  connection to git-data port 22, and #12880 is confirmed at its sign-off.
-- **A and B both:** once #13154's row lands, assume root can send data anywhere behind Cloudflare; this is an exfiltration
-  assumption for the design and permits no wider row. Measure the rendered user_data against the 32,768-byte cap and state
-  in the PR body what is left (about 11.6 KB on `main` today; about 1.9 KB once #13154 lands, before #13157).
-- **Every PR** updates in its own diff the `encryption-posture-ledger.json` rows and C4 text it makes false: A the
-  `bastion.baked_credentials_on_host` store row (the Logs token), B that row's and the C4 bastion's "sshd masked", the jump
-  PR the two runner-to-web-1 connections, the runner-to-git-data connection and their C4 edges, and the connector PR the
-  store row again and the connector edges, whose plan rules where the tunnel token lives.
-- **Jump PR:** the no-op role commit, then the flip. Every caller of `cf-tunnel-ssh-bridge` reaches web-1:22, web-2:22 and
-  git-data:22 through whichever host holds the jump, on either holder, both rehearsed, each hop verified against its pin
-  with no trust on first use: the committed files for web-1 and web-2, `GIT_DATA_SSH_HOST_KEY` read at dial time (ADR-237,
-  re-minted by a git-data replace) and, for the bastion hop, a committed copy of its Terraform-minted ED25519 public key, added in this PR.
-  web-1 keeps sshd, the CI key, its pinned host key, its private address and its git-data access. It amends
-  ADR-220 D1a and D4 (when git-data reaches OpenSSH 9.8 the penalty exemption is 10.0.1.10 (until web-1 is retired, #12871) and 10.0.1.70; not set now, 9.6 may refuse
-  the directive) and the I2 reading of ADR-114 (2026-09-29). Neither it nor any other planned move of `jump_holder`, either way, merges
-  while a run of any workflow that uses `cf-tunnel-ssh-bridge`, or any run in `terraform-apply-web-platform-host` or
-  `web-1-swap`, is queued, waiting for approval or in progress. It makes `verify-tunnel-ingress-origin.sh` expect `ssh.` at
-  the address the role map gives `jump_holder`.
-- **Connector and registry PR, last:** a live second connector on a web host before and during any replace. It amends
-  ADR-114 I1 and its stale line "web-2 still runs no connector", this ADR's "through the bastion's connector", and the connector census. Every connector host reaches all three origins `tunnel.tf` names (`deploy.`, `ssh.`,
-  `registry.`); on the bastion the connector's own output rows open only those.
-- **User-facing check (the jump PR's author; (a) to (c) before, during and after the flip, (d) after), with no host login.**
-  A failed before-read stops the flip, a failed during- or after-read reverses it, and any other state than a pass
-  (`NO_SESSIONS`, `PENDING`, `READ_UNCLEAN`) is unresolved and holds; `ZERO_MARKERS_WITH_SESSIONS` is a failed read. (a), (b) and (c) are no-collateral checks, since the web
-  hosts dial git-data directly; only (d) crosses the jump. The session in (b) is the synthetic account's, started, ended and
-  attested by the owner as runbook RF5 says.
-  - (a) `soleur-git-data-prd` and `soleur-git-data-host-prd` read `paused=false status=up`.
-  - (b) Save: one connected-repo session per web host that ends, then `scripts/followthroughs/git-data-replication-signal.sh`, run with
-    `--since` the phase's start (it needs the git-data store flag on), reads `host_verdict=MARKERS_PRESENT` for each host; a
-    host no session can land on goes to the CTO.
-  - (c) Read: zero Better Stack rows for `git-data replication push failed`, `git-data replication shed`,
-    `git-data replication push pin fault`, `git-data replication refused`, and `ensure-workspace-repo silent fallback` with
-    `op=git-data-overlay`, with the control read (`agent_sessions_live=`) of runbook `git-data-luks-cutover-5274.md` R3
-    (Sentry tags miss these, #8629).
-  - (d) One post-flip CI jump dial with ADR-220 D1a's banner proof, in a read-only mode the jump PR builds that does not
-    depend on the store flag and names the holder. Its dispatch is the owner's.
-- **Owner-only, each a typed go naming the exact command:** every
-  act that creates, replaces, recovers or rotates the bastion or git-data, by any route, `plan_only` included; each merge
-  that changes `jump_holder` or `tunnel_connector_holders`, in either direction; each merge of B, the jump PR and the
-  connector PR; #13154's D1a, D2, D3 and D4; #13116's rotation act; any monitor delete; any arming or re-arming of the
-  heartbeat; the out-of-band Logs source. None is requested here.
+- **Order.** Template PR A (#13157 and the refresh figures), then the grace PR. Those and #12867's preconditions, then
+  host-edit PR B (the first dialer PR, though it moves no caller), then the jump PR, then the connector and registry PR.
+  The last three are the dialer PRs.
+- **#12880** is decided before B opens and confirmed at B's sign-off.
+- **Host key.** B lands the on-host proof (#12880, comment 6991610861) before the jump PR pins the key.
+- **Every move of `jump_holder` onto the bastion, first or later,** needs a ready boot-verify, `paused=false status=up`, and
+  the user-facing check #12867 asks for, with at least one dial that crosses the jump and a stop and a reverse rule.
+- **Input, not ruling.** The obligations drafted for each PR are review input (PR 13252, issuecomment-7309334018), copied to
+  #12867 after this merges. Each dialer PR's plan takes or refuses every line by name, with a CTO ruling.
+- **Owner-only.** This addendum authorizes no production act and narrows no existing gate. Each of these, among others, needs
+  the owner's typed go naming the exact command:
+  - every act that creates, replaces, recovers or rotates the bastion or git-data, by any route, `plan_only` included (AC13
+    of #12879's plan is one);
+  - each dispatch of the jump dial in a user-facing check;
+  - each merge that changes `jump_holder` or `tunnel_connector_holders`, in either direction;
+  - each merge of B, the jump PR and the connector PR;
+  - #13154's D1a, D2, D3 and D4; #13116's rotation act; any monitor delete; any arming or re-arming of the heartbeat; the
+    out-of-band Logs source.

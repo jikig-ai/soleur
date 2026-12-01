@@ -22,7 +22,7 @@ PR 13252 is a docs-only ADR-327 addendum. Two things cost rounds.
 
 ## Solution
 
-The false trailer is disclosed in `session-state.md`, and the PR's evidence comment is to repeat it. By CTO ruling a full six-seat panel re-reads the branch, and a superseding trailer states what it found. History was not rewritten.
+The false trailer is disclosed in `session-state.md`, and the PR's evidence comment is to repeat it. By CTO ruling seven fresh seats re-read the whole branch after the obligations section is cut, and a superseding trailer follows only if no P1 or P2 is open. History was not rewritten.
 
 ## Key Insight
 
