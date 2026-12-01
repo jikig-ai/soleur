@@ -74,8 +74,8 @@
 #       OIDC or write-all permission, a non-literal or self-hosted runner, a `container`, a committed
 #       BASH_ENV, the pre-load checkout's ref/repository, and the trigger set; Terraform
 #       inside a script of a workflow that never calls the loader; a file that the raw-text filters of
-#       checks (1), (2) and (6) do not select because it escapes `terraform` or the loader's path; any
-#       further spelling that makes this walk read something other than what GitHub reads (ruling R10
+#       checks (1) and (2) do not select because it escapes `terraform` or the loader's path; an exempt
+#       workflow that escapes the root's path in check (6); any further spelling that makes this walk read something other than what GitHub reads (ruling R10
 #       says when to reopen).
 #  (11) the caller drive: every narrow call's parsed inputs go through the action's real load body
 #       and the real predicate step, under a stub doppler that authenticates; every other call is
@@ -136,7 +136,8 @@ import yaml
 
 class Loader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
     """A file this loader cannot read whole does not parse: no key may be lost to another (YAML 1.1
-    equal keys, a shadowed merge), and no tag may change what a scalar or a mapping reads as."""
+    equal keys, a shadowed merge), and a scalar's tag must be !!str or what its plain text resolves to.
+    A tagged collection is left to strings()."""
     def construct_mapping(self, node, deep=False):
         m = super().construct_mapping(node, deep=deep)
         if len(m) != len(node.value):
@@ -1136,7 +1137,7 @@ mut_row() {
 DATE_SED='s#^jobs:$#env: {D: 2026-01-01, T: 2026-01-01T00:00:00Z}\njobs:#'
 _pc_p=$PASS; _pc_f=$FAIL; _pc_c=$CASES
 mut_row "control wrong verdict" A12-token auto-label-security.yml "$DATE_SED" wf RED >/dev/null
-mut_row "control sed error"     A12-token auto-label-security.yml 's#x' wf OK >/dev/null 2>&1
+mut_row "control sed error"     A12-narrow-set canary-status.yml 's#x' wf RED >/dev/null 2>&1
 mut_row "control blank file"    A12-token auto-label-security.yml 'd' wf OK >/dev/null
 if (( PASS != _pc_p || FAIL != _pc_f + 3 || CASES != _pc_c + 3 )); then
   printf '[FATAL] mut_row passed a row that must fail\n' >&2
