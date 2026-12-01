@@ -181,13 +181,16 @@ T5 matters: only an exact `CLOSED` line may fire arm 1 (the `grep -qi '^CLOSED$'
 `gh` error or other state keeps NOT YET. Verified by the test-design reviewer on a scratch copy: a stub
 printing `CLOSED` with exit 1 still fires, so the case must vary the output, not the exit status.
 Cut at review (logic this PR does not change): the legacy dashed-stamp twin and the `^feat` filter.
+**Superseded by the PR review (§Review Amendments):** the legacy-stamp twin is now case T3, and T5 now
+expects 3.
 
 ## Guard Contract
 
 ### Guard 1 — archive-kb-staged-rename-9136 exit-code suite
 
 **Property.** The #9172 probe never exits 0 or 1, and exits 5 exactly when #7400 is closed or a
-live∩archive spec twin exists (either stamp lineage), else 2 (or 78 under xtrace).
+live∩archive spec twin exists (either stamp lineage), else 2, or 3 when #7400's state could not be read
+and no twin exists (or 78 under xtrace). Amended at review: see §Review Amendments.
 
 **Assembly.** Every `exit` statement in `scripts/followthroughs/archive-kb-staged-rename-9136.sh`
 (xtrace refusal, arm 1, the missing-tree guard, arm 2, the final fall-through) and both inputs the
@@ -216,7 +219,7 @@ of Implementation Step 1.
 |---|---|---|
 | H1 | stub dir dropped from `CASE_PATH` | FATAL at the `command -v gh` pre-check |
 | H2 | a case body skipped (assertion count below the floor) | FATAL at the floor, never exit 0 |
-| H3 | `mutate` helper's `sed` matches nothing (copy identical to the probe) | FATAL at the `cmp` landed-check |
+| H3 | `mutate` helper's `sed` matches nothing (copy identical to the probe) | counted FAIL (`did not land`), suite exits 1 |
 | H4 | must-PASS, non-canonical: probe copy with the dependency echo reworded after `dependency arm fired` | all cases green |
 
 ## Observability
@@ -250,14 +253,14 @@ and the probe does not run in CI; the suite is the only executor until then.
 
 ## Acceptance Criteria
 
-- [x] AC1: `grep -cE '^\s*exit 5$' scripts/followthroughs/archive-kb-staged-rename-9136.sh` prints `2`
+- [x] AC1: `grep -cE '^\s*exit 5( ;;)?$' scripts/followthroughs/archive-kb-staged-rename-9136.sh` prints `2`
       (the two arms), and
       `grep -vE '^\s*#' scripts/followthroughs/archive-kb-staged-rename-9136.sh | grep -cE '\bexit +(0|1)\b'`
       prints `0` (no exit 0 or 1 anywhere in code, including `&& exit 0` forms).
-- [x] AC2: the header's exit-semantics block names 5, 2 and 78, says the probe never exits 0 or 1, and
+- [x] AC2: the header's exit-semantics block names 5, 2, 3 and 78, says the probe never exits 0 or 1, and
       no longer contains `0 = PASS` or `close this tracker`.
 - [x] AC3: `bash scripts/followthroughs/archive-kb-staged-rename-9136.test.sh` exits 0 with every case
-      (T1, T2, T4-T7) and every in-suite mutation row (M1, M2, M4-M7) passing; the recorded RED run
+      and every in-suite mutation row passing (case and row set as amended in §Review Amendments); the recorded RED run
       against the pre-change probe shows T1 and T2 failing.
 - [x] AC4: the suite is registered in `scripts/test-all.sh` and has exactly one row in each of
       `scripts/suite-shard-legs.tsv` and `scripts/suite-durations.tsv`
@@ -330,3 +333,23 @@ not make #7942 better or worse.
   real repo's specs tree and is non-hermetic. Always run a copy under a synthetic root.
 - The test suite name in `test-all.sh` must match what `regenerate-shard-manifest.py` emits; regenerate,
   do not hand-type tsv rows.
+
+## Review Amendments (2026-12-01, PR #13308 review panel)
+
+The eight-seat panel found no P1. Several P2/P3 findings shared one cause: the probe's
+exit contract and the suite's verdict rested on the exit code alone. All were fixed inline:
+
+- **Probe.** The rc-remapping EXIT trap now sits directly after the xtrace refusal
+  (followthrough-convention.md notify-only rule; precedent `dispatch-recovery-sweeper-11211.sh`),
+  so any status outside 2/3/5/78 becomes 3. #7400's state is allowlisted (`CLOSED` fires, `OPEN`
+  measures); a failed or unrecognised read becomes `3 = CANNOT ESTABLISH` when arm 2 finds no twin,
+  instead of a false NOT YET. Arm 2 no longer uses temp files, and a failed listing is 3. The header
+  gains `CREDENTIAL POSTURE:` and a per-file `RETIREMENT:` line. The previous retirement pointer would
+  have deleted `test-all.sh` and the two manifests.
+- **Suite.** Cases T1-T7 (T3, the legacy dashed stamp, is new), T5 (gh fails → 3), T5b (unrecognised state → 3),
+  T5c (gh fails, twin present → 5) and a static case S (one trap, directly after the refusal, no
+  exec/kill). T2 now holds a multi-entry archive whose stamp order differs from name order. The stub `gh`
+  logs calls and refusals. The verdict fails on a refused argv and on any `gh` call under xtrace.
+  Twenty mutation rows give each verdict clause a row that proves it fires. An exact row-set check sits
+  beside the 30-assertion floor.
+
