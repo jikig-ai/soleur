@@ -250,20 +250,20 @@ and the probe does not run in CI; the suite is the only executor until then.
 
 ## Acceptance Criteria
 
-- [ ] AC1: `grep -cE '^\s*exit 5$' scripts/followthroughs/archive-kb-staged-rename-9136.sh` prints `2`
+- [x] AC1: `grep -cE '^\s*exit 5$' scripts/followthroughs/archive-kb-staged-rename-9136.sh` prints `2`
       (the two arms), and
       `grep -vE '^\s*#' scripts/followthroughs/archive-kb-staged-rename-9136.sh | grep -cE '\bexit +(0|1)\b'`
       prints `0` (no exit 0 or 1 anywhere in code, including `&& exit 0` forms).
-- [ ] AC2: the header's exit-semantics block names 5, 2 and 78, says the probe never exits 0 or 1, and
+- [x] AC2: the header's exit-semantics block names 5, 2 and 78, says the probe never exits 0 or 1, and
       no longer contains `0 = PASS` or `close this tracker`.
-- [ ] AC3: `bash scripts/followthroughs/archive-kb-staged-rename-9136.test.sh` exits 0 with every case
+- [x] AC3: `bash scripts/followthroughs/archive-kb-staged-rename-9136.test.sh` exits 0 with every case
       (T1, T2, T4-T7) and every in-suite mutation row (M1, M2, M4-M7) passing; the recorded RED run
       against the pre-change probe shows T1 and T2 failing.
-- [ ] AC4: the suite is registered in `scripts/test-all.sh` and has exactly one row in each of
+- [x] AC4: the suite is registered in `scripts/test-all.sh` and has exactly one row in each of
       `scripts/suite-shard-legs.tsv` and `scripts/suite-durations.tsv`
       (`grep -c archive-kb-staged-rename-9136` = 1 in each).
-- [ ] AC5: the new suite is committed 100755 and `bash scripts/followthrough-exec-bit.test.sh` passes.
-- [ ] AC6: no change to issue #9172, to any workflow file, or to
+- [x] AC5: the new suite is committed 100755 and `bash scripts/followthrough-exec-bit.test.sh` passes.
+- [x] AC6: no change to issue #9172, to any workflow file, or to
       `scripts/followthroughs/reaper-archive-stranded-spec-9113.sh` (`git diff --name-only origin/main`
       lists only the files above plus this plan and its tasks/decision files).
 - [ ] AC7: PR body uses `Ref #9172`, not `Closes`.
