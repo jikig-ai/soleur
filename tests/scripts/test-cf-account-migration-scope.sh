@@ -372,7 +372,7 @@ inputs = set((action.get("inputs") or {}).keys())
 bad2, n2 = [], 0
 for (rel, jid), (job, idxs) in sorted(root_jobs.items()):
     if rel not in GATED: continue
-    if rel == AWPI and jid in EXEMPT_JOBS: continue
+    if (rel + "/" + jid) in EXEMPT_JOBS: continue
     n2 += 1
     steps = job.get("steps") or []
     first = min(idxs)
@@ -412,14 +412,62 @@ if (last.get("env") or {}) != want_env: probs.append("predicate env != %s" % wan
 if last.get("shell") != "bash": probs.append("predicate shell is not bash")
 out("RED" if probs else "OK", "A2-action-step", "; ".join(probs) if probs else "the action's last step is the unconditional, env-bound predicate")
 
-# (3)
-awpi = docs.get(AWPI, ({}, ""))[0]
+# (3) every exempt <workflow>/<job> pair names a real job of a real loader-caller workflow and that
+# job runs no terraform command. A bare name without "/" is a format error, not a job.
 bad3 = []
-for j in sorted(EXEMPT_JOBS):
-    if j not in (awpi.get("jobs") or {}): bad3.append("%s is not a job of %s (stale exempt name)" % (j, AWPI))
-    elif (AWPI, j) in all_tf_jobs: bad3.append("exempt job %s runs a terraform plan/apply/import/state command" % j)
+for pair in sorted(EXEMPT_JOBS):
+    if "/" not in pair:
+        bad3.append("%s is not a <workflow>/<job> pair (format error)" % pair); continue
+    wf, j = pair.split("/", 1)
+    if wf not in CALLERS:
+        bad3.append("%s: %s is not a loader caller (stale exempt pair)" % (pair, wf)); continue
+    wdoc = docs.get(wf, ({}, ""))[0] or {}
+    if j not in (wdoc.get("jobs") or {}): bad3.append("%s is not a job of %s (stale exempt name)" % (j, wf))
+    elif (wf, j) in all_tf_jobs: bad3.append("exempt job %s runs a terraform plan/apply/import/state command" % pair)
 out("RED" if bad3 or not EXEMPT_JOBS else "OK", "A3-exempt-jobs",
     "; ".join(bad3) if bad3 else "exempt jobs %s exist and run no terraform command" % sorted(EXEMPT_JOBS))
+
+# (7) reverse census (the #13006 post-merge watchdog outage class): a GATED loader job that
+# carries no root terraform hit gains nothing from the gate, and one that also passes no
+# state-read token to the loader (deploy-channel-only jobs) can never even evaluate it — the
+# state read fails closed as cf-account-migration-state-unreadable and the job is hard-blocked
+# forever, migration state regardless. The design's own criterion names never-terraform callers
+# exempt; this row is the completeness check the original census lacked. An unresolved terraform
+# directory counts as root-capable (A1-unresolvable already REDs it separately).
+bad7 = []
+LOADER_USES = re.compile(r"\./\.github/actions/infra-credentials/?$")
+for rel in sorted(GATED):
+    doc0 = docs.get(rel, (None, ""))[0]
+    if not isinstance(doc0, dict):
+        # The parse prefilter skips files without a literal terraform mention — exactly the
+        # zero-terraform probe shape this row exists to census. Parse on demand or the row
+        # silently misses the outage class it was added to catch.
+        try:
+            doc0 = yaml.load(texts.get(rel, ""), Loader=Loader) or {}
+        except Exception:
+            doc0 = {}
+    if not isinstance(doc0, dict): continue
+    for jid, job in (doc0.get("jobs") or {}).items():
+        if not isinstance(job, dict): continue
+        if (rel + "/" + jid) in EXEMPT_JOBS: continue
+        steps = job.get("steps") or []
+        uses = [st for st in steps if isinstance(st, dict)
+                and LOADER_USES.fullmatch(str(st.get("uses", "")).strip())]
+        if not uses: continue
+        hits = all_tf_jobs.get((rel, jid), [])
+        if any(touches or unres is not None for (_i, touches, unres) in hits): continue
+        withkeys = set()
+        for st in uses:
+            w = st.get("with")
+            if isinstance(w, dict): withkeys |= set(w.keys())
+        if "doppler-token-infra-privileged" in withkeys or "doppler-token-legacy" in withkeys: continue
+        bad7.append("%s/%s" % (rel, jid))
+out("RED" if bad7 else "OK", "A7-reverse-census",
+    ("gated loader job(s) with no root terraform hit and no state-read token — the gate protects "
+     "nothing for them and can never evaluate (hard-blocked regardless of migration state): %s. "
+     "Exempt the workflow per the script's never-terraform criterion, or wire doppler-token-legacy."
+     % "; ".join(bad7[:6])) if bad7
+    else "every gated loader job either touches the web-platform root or can evaluate the gate")
 
 # (4)
 def check_migrate(rel):
@@ -606,7 +654,7 @@ for ex in sorted(EXEMPT - PLAN_ONLY):
 out("RED" if bad6 else "OK", "A6-exempt-no-root-planner",
     ("exempt workflows that plan the web-platform root: " + "; ".join(bad6[:5])) if bad6
     else "%d exempt non-plan-only workflows and %d bash-run repo scripts carry no root terraform invocation" % (n6, followed))
-out("RED" if n6 < 8 else "OK", "A6-floor", "%d exempt non-plan-only workflows checked" % n6)
+out("RED" if n6 < 15 else "OK", "A6-floor", "%d exempt non-plan-only workflows checked" % n6)
 
 # (8) the hold keys on github.workflow_ref, which inside a reusable workflow names the CALLER, so
 # an exempt workflow's exemption would pass to any workflow it calls. Positive check: an exempt
@@ -669,7 +717,7 @@ while IFS= read -r line; do
     *) no "analyzer emitted an unexpected line: $line" ;;
   esac
 done < "$REAL_OUT"
-for id in A1-unresolvable A1-unknown-planner A1-exempt-callers A1-plan-only-subset A1-floor A2-loader-first A2-floor A2-action-step A3-exempt-jobs A4-migrate A5-no-token A6-exempt-no-root-planner A6-floor A8-exempt-no-reusable-loader; do
+for id in A1-unresolvable A1-unknown-planner A1-exempt-callers A1-plan-only-subset A1-floor A2-loader-first A2-floor A2-action-step A3-exempt-jobs A4-migrate A5-no-token A6-exempt-no-root-planner A6-floor A7-reverse-census A8-exempt-no-reusable-loader; do
   grep -q "^OK $id " "$REAL_OUT" || grep -q "^RED $id " "$REAL_OUT" || no "check $id never ran"
 done
 
@@ -787,12 +835,21 @@ o="$(analyze "$WFDIR" "$ACTION" "$EXEMPT_WF apply-web-platform-infra.yml" "$EXEM
 if grep -q "^RED A6-exempt-no-root-planner .*apply-web-platform-infra.yml (inline)" <<<"$o"; then ok "MUT exempt list gains apply-web-platform-infra.yml: A6 RED (inline root terraform)"; else no "MUT exempt list gains apply-web-platform-infra.yml: stayed green"; fi
 o="$(analyze "$WFDIR" "$ACTION" "$EXEMPT_WF infra-validation.yml" "$EXEMPT_LIST")"
 if grep -q "^RED A1-exempt-callers .*infra-validation.yml" <<<"$o"; then ok "MUT exempt list gains a non-caller: A1-exempt-callers RED"; else no "MUT exempt list gains a non-caller: stayed green"; fi
-o="$(analyze "$WFDIR" "$ACTION" "$EXEMPT_WF" "$EXEMPT_LIST apply")"
+o="$(analyze "$WFDIR" "$ACTION" "$EXEMPT_WF" "$EXEMPT_LIST apply-web-platform-infra.yml/apply")"
 if grep -q "^RED A3-exempt-jobs .*apply runs" <<<"$o"; then ok "MUT exempt list gains the planning job 'apply': A3-exempt-jobs RED"; else no "MUT exempt list gains 'apply': stayed green"; fi
-o="$(analyze "$WFDIR" "$ACTION" "$EXEMPT_WF" "$EXEMPT_LIST no_such_job")"
+o="$(analyze "$WFDIR" "$ACTION" "$EXEMPT_WF" "$EXEMPT_LIST apply-web-platform-infra.yml/no_such_job")"
 if grep -q "^RED A3-exempt-jobs .*no_such_job is not a job" <<<"$o"; then ok "MUT exempt list gains a stale name: A3-exempt-jobs RED"; else no "MUT exempt list gains a stale name: stayed green"; fi
 o="$(analyze "$WFDIR" "$ACTION" "$EXEMPT_WF" "$EXEMPT_LIST" "$PLAN_ONLY not-exempt.yml")"
 if grep -q "^RED A1-plan-only-subset " <<<"$o"; then ok "MUT plan-only gains a name outside the exempt list: A1-plan-only-subset RED"; else no "MUT plan-only subset: stayed green"; fi
+# Reverse-census mutation (the post-merge watchdog outage shape): dropping canary-status.yml
+# from the exempt list re-gates a probe-only loader job that holds only the deploy-channel token —
+# the gate can never evaluate for it, so A7 must RED. canary-status.yml is the discriminating
+# target: it contains zero literal terraform mentions, so the parse prefilter skips it and only
+# A7's on-demand parse catches the shape — the exact blind spot the #13277 review seat found.
+# The real-tree green run is the control.
+exo_minus_wd="$(printf '%s' "$EXEMPT_WF" | sed -E 's/(^|[[:space:]])canary-status\.yml([[:space:]]|$)/\1/')"
+o="$(analyze "$WFDIR" "$ACTION" "$exo_minus_wd" "$EXEMPT_LIST")"
+if grep -q "^RED A7-reverse-census .*canary-status" <<<"$o"; then ok "MUT exempt list loses canary-status.yml: A7-reverse-census RED"; else no "MUT exempt list loses canary-status.yml: A7-reverse-census stayed green or crashed ($(grep -m1 -E ' A7-reverse-census |^CRASH ' <<<"$o" | head -c 200))"; fi
 
 # (6) controls on synthesized trees: a subdir root and a read-only `terraform output` stay green,
 # a bash-run script that applies the root goes red.
