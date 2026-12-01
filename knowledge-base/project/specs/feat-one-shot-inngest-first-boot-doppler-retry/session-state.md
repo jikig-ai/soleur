@@ -31,3 +31,4 @@ run_health_dir: .soleur/runs/feat-one-shot-inngest-first-boot-doppler-retry-2026
 - constraint: Never name the argv bearer sweep test file in a command.
 - ci-is-the-gate: Operator, 2026-12-01: "Shall we rely on CI instead?" (local affected battery stopped; CI required test check is the gate)
 - scope-add: Operator, 2026-12-01 (review of PR #13292): "Add the join (Recommended)" -- the checksum-then-extract `&&` join is in scope for this PR.
+- ci-is-the-gate (ship): Operator, 2026-12-01: "shall we rely on CI instead?" -- local affected battery stopped while queued (position 2); synced-head bootstrap 306/306, budget 388 B, size model 87/0 ran locally. Infra Validation deploy-script-tests on the PR head must be read green by hand before arming merge (not a required check, #6480).
