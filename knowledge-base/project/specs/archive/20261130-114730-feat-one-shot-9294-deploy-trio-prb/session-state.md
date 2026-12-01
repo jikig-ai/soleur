@@ -777,3 +777,15 @@ verified clean, contention-only) + cutover excluded under #13222 + manual scans 
 
 EXPIRY WARNING: tier-a rows expire tonight. Post-expiry the PR touching trio-baseline.tsv may
 hard-red. If merge slips: ruled Re-date in baseline/ADR-only PR FIRST (operator ruling required).
+
+### Checkpoint 30 — arc closure (2026-12-01 ~15:35 UTC)
+
+FINAL STATE: PR-B (#13006) merged 2026-11-30T23:06Z as `383dc19865f9bd9235c63771f11695b8d5915f84`; postmerge verification completed after the incident repair. The first deploy arm carrying the merged pipeline-gate changes (`46677262892`) completed `deploy`, `verify-peer-deploy`, and `live-verify` green. Production serves build `f060db92d44b87b1f9907ba8715cab713ab1384c`, which contains both #13239 and the #13006 merge. Main CI for #13006 and #13239 was green. KB archival read-back was clean.
+
+INCIDENT RESOLUTION: #13006 exposed the reverse-census gap in the CF-account-migration gate: narrow deploy-channel loads intentionally lack state-read credentials, so the fail-closed gate hard-blocked deploys and the watchdog. #13239 landed the durable load-level `exempt-load deploy-channel` classification and merged as `f060db92d4`. `scheduled-inngest-health.yml` run `46676991319` went green on that SHA, ending the failure streak. #13275 and #13251 were closed with verification references. Parallel hotfix #13277 was closed as superseded after it became stale/conflicted; its review-seat mutation lesson remains captured in compound.
+
+TIER-A EXPIRY: operator ruled all seven expired rows to 2026-12-15. The baseline/ADR-only Re-date was implemented in PR #13288 (branch `redate-13102-tier-a`), locally validated with `tests/scripts/test-trio-baseline-census.sh` 652/0 green, and carried with semver patch + review-trailer evidence. #13102 remains the real de-shape follow-up; the Re-date is deferral, not retirement.
+
+LIFECYCLE: tasks.md remains all-checked after reconciling task 8.1 to the shipped truth (seven disclosed residual tier-a rows, zero FALLBACK/ALIAS). Plan/decisions links were repointed to archive paths. Compound captures the reverse-census lesson and the hotfix review-seat lesson; #13239 itself already landed the narrower-credential-load learning. No refile of #13279, #13222, #13098, #13099, or the scale-wall machinery issue.
+
+RESUME/FOCUS NEXT: carry #13288 to merge; then close the #9294 deploy-trio arc. #13102 owns the argv-bearer fixture de-shape; #13279 owns mode-separation depth. Do not treat the 2026-12-15 Re-date as resolution of either.
