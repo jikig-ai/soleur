@@ -33,13 +33,13 @@ Plan: `knowledge-base/project/plans/2026-11-29-chore-inngest-cli-pin-bump-v1-53-
 ## Phase 4: Tracker (PR 1) and probe (PR 2, own branch)
 
 - [x] 4.1 PR 1: file the live-flip tracker (no directive yet) and the interlock follow-up
-- [ ] 4.2 PR 2: write the notify-only version probe and its suite (Guard Contract matrix first)
-- [ ] 4.3 PR 2: delete the 7463 probe, suite and rows; regenerate the shard manifest
-- [ ] 4.4 PR 2: `rule-audit.yml` text (FR-8)
+- [x] 4.2 PR 2: write the notify-only version probe and its suite (Guard Contract matrix first)
+- [x] 4.3 PR 2: delete the 7463 probe, suite and rows; regenerate the shard manifest
+- [x] 4.4 PR 2: `rule-audit.yml` text (FR-8)
 
 ## Phase 5: Verify
 
-- [ ] 5.1 AC1 to AC15 except the merge-time items; stop at a reviewed draft
+- [x] 5.1 AC1 to AC15 except the merge-time items; stop at a reviewed draft
 
 ## Phase 6: Hold, then merge
 

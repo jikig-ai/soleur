@@ -7,7 +7,8 @@
 # next health run succeeded and never read a version.
 #
 # NOTIFY-ONLY (CTO ruling A, 2026-11-29). The tracker closes by its checklist, never by a script, so the EXIT trap turns
-# every exit this file did not decide into 3 (0 would let the sweeper close it; 1 would report a failure):
+# every exit this file did not decide into 3 (0 would let the sweeper close it; 1 would report a failure). Death by a
+# signal is the exception: it keeps 128+N (143 for TERM), which the sweeper reports as TRANSIENT. The exits:
 #   2 = NOT YET           not_live: the newest row is another version (before the flip, or after a rollback).
 #                         not_serving: the target is installed but the row is not http_code=200, server_active=active and
 #                         a positive registry_fns (a new host waits here until `op=resume`).
@@ -32,8 +33,9 @@
 #      (needs BETTERSTACK_QUERY_HOST, BETTERSTACK_QUERY_USERNAME and BETTERSTACK_QUERY_PASSWORD; read-only)
 #
 # RETIREMENT: with the tracker, remove its `follow-through` label and directive, then delete this file, its .test.sh, the
-# run_suite block in scripts/test-all.sh, its block in scripts/lib/test-affected-paths.sh and the rows in
-# scripts/suite-durations.tsv and scripts/suite-shard-legs.tsv (regenerate-shard-manifest.py --incremental --write).
+# run_suite block in scripts/test-all.sh, the rows in scripts/suite-durations.tsv and scripts/suite-shard-legs.tsv
+# (regenerate-shard-manifest.py --incremental --write) and the rows in scripts/test-affected-kb-consumers.baseline.txt and
+# plugins/soleur/test/fixture-relative-assert.baseline.txt (both suites take --write-baseline).
 #
 # The `${VAR:?}` form is banned here (lint-followthrough-varq-ban.sh). No `set -e`: failures are routed explicitly.
 set -uo pipefail

@@ -266,7 +266,7 @@ Deliberately unchanged: `cat-deploy-state.{sh,test.sh}` and `test-inngest-host-d
 ## Files to Create
 
 - `knowledge-base/engineering/operations/references/inngest-cli-respike.md`
-- (PR 2) `scripts/followthroughs/inngest-cli-live-version-12787.sh` and `inngest-cli-live-version-12787.test.sh`
+- (PR 2) `scripts/followthroughs/inngest-cli-version-12787.sh` and `inngest-cli-version-12787.test.sh`
 
 ## Open Code-Review Overlap
 
@@ -326,7 +326,7 @@ revert also mints a new tag and bot PR.
 
 PR 2 is its own branch off main, `Ref #12787`, and touches nothing under `apps/web-platform/infra/`. It may merge first, once the halt rows pass. Its probe reads NOT YET until the pin lands.
 
-Write `inngest-cli-live-version-12787.sh` from `inngest-luks-field-8525.sh` (shared `inngest-probe-row.sh`
+Write `inngest-cli-version-12787.sh` from `inngest-luks-field-8525.sh` (shared `inngest-probe-row.sh`
 selector). It is notify-only (CTO ruling A). Literal target `1.53.0`; newest dedicated row by `dt`, at most
 3 h old, `server_active=active`. Exit 5 (ACTION REQUIRED, never closes) when the row and the committed
 pin both equal the target; 2 when the row or the pin differs or the server is not active; 3 for query, credential, selector,
@@ -401,7 +401,7 @@ failure_modes:
     detection: workflow run log and the workflow's own Slack failure step; GuardA2 stays red on main
     alert_route: releases Slack channel and the main-health monitor issue
   - mode: pin merged but never flipped
-    detection: inngest-cli-live-version-12787.sh reads cli_version through the vector layer (journald to Better Stack)
+    detection: inngest-cli-version-12787.sh reads cli_version through the vector layer (journald to Better Stack)
     alert_route: follow-through sweeper comment on the open tracker
   - mode: pin analysis ages out again
     detection: workflow run log, inngest-cli-staleness.test.sh rc 10, and the poll
@@ -414,7 +414,7 @@ discoverability_test:
   expected_output: "VERDICT=fresh"
 ```
 
-Follow-through enrollment (added after both PRs merge): `script=scripts/followthroughs/inngest-cli-live-version-12787.sh`,
+Follow-through enrollment (added after both PRs merge): `script=scripts/followthroughs/inngest-cli-version-12787.sh`,
 a full ISO `earliest=` one day after the later merge, `secrets=BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD`
 (all three already wired in `scheduled-followthrough-sweeper.yml`).
 
@@ -448,7 +448,7 @@ No schema, auth, route or processing activity changes. The retained-history job 
 
 ## Guard Contract
 
-### Guard 1 — inngest-cli-live-version probe
+### Guard 1 — inngest-cli-version probe
 
 **Property.** The probe reports the flip landed only when the fresh, serving dedicated host runs the literal target version and the committed pin agrees, and it never closes the tracker.
 
@@ -537,8 +537,8 @@ Marketing, sales, finance, legal, support, operations: no implication (no spend,
 - [x] AC7 `git diff origin/main --stat -- apps/web-platform/infra/inngest-cli-staleness.test.sh apps/web-platform/infra/inngest-cli-staleness-mutation.test.sh` is empty (the gate is not edited to pass).
 - [x] AC8 `bash apps/web-platform/infra/inngest-trace-retention.test.sh`, `inngest-provision-rehearsal.test.sh`, `inngest.test.sh`, `inngest-host.test.sh` and the five follower suites exit 0; `terraform fmt -check` clean; `rule-audit-inngest-pin-workflow-guard.test.sh` green.
 - [x] AC9 `bash .github/scripts/mint-inngest-bootstrap-tag.sh --dry-run` prints `result=would-mint` and names `inngest_cli_version` in `changed=`.
-- [ ] AC10 (PR 2) `scripts/followthroughs/inngest-cli-live-version-12787.test.sh` exits 0; `git ls-files '*inngest-cli-apply-window-7463*'` is empty, `git grep -n inngest-cli-apply-window-7463 -- scripts .github` is empty, and `lint-orphan-test-suites.sh` is green with the new suite registered.
-- [ ] AC11 (PR 2) `grep -c 'tracked in #9224' .github/workflows/rule-audit.yml` prints 0.
+- [x] AC10 (PR 2) `scripts/followthroughs/inngest-cli-version-12787.test.sh` exits 0; `git ls-files '*inngest-cli-apply-window-7463*'` is empty, `git grep -n inngest-cli-apply-window-7463 -- scripts .github` is empty, and `lint-orphan-test-suites.sh` is green with the new suite registered.
+- [x] AC11 (PR 2) `grep -c 'tracked in #9224' .github/workflows/rule-audit.yml` prints 0.
 - [x] AC12 Every repo-rooted path the sidecar cites (starting `apps/`, `knowledge-base/`, `scripts/`, `tests/` or `.github/`) resolves with `test -e`; none points at an unarchived `specs/feat-` directory.
 - [ ] AC13 The tracker and interlock issues exist, the tracker carries the checklist, and the zot warning is on #12742; the skew notice, directive and label follow at and after merge; the PR body links all of them and says `Closes #12787`.
 - [ ] AC14 Reds in `deploy-script-tests` are limited to GuardA and GuardA2 in `cloud-init-inngest-bootstrap.test.sh`; any other red is a defect.
