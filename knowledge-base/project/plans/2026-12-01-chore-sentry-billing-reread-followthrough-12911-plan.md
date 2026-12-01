@@ -120,7 +120,8 @@ shuts the tracker only when both hold.
 
 - **Cut at plan review (2026-12-01, DHH + code-simplicity, corroborated by Kieran and the CTO
   devex seat finding defects in the same mechanisms):** the in-probe `git fetch` and its
-  `ledger_ref=` print (the sweeper's `fetch-depth: 0` checkout already makes `origin/main` fresh);
+  `ledger_ref=` print (`actions/checkout` writes `refs/remotes/origin/main` at any depth for a run on
+  main, and it is fresh as of the job start; `fetch-depth: 0` only adds the other branches);
   the post-merge temporary-`earliest` dry run (P2 already turns a token failure on the first
   qualifying sweep into a named CANNOT ESTABLISH; the dry run cost two body edits and carried a
   two-directive bug); the `FT12911_REPO` env seam (the suite copies the probe into a fixture repo
@@ -151,7 +152,9 @@ Not a cost-saving mechanism. The saving it confirms (about $4/mo of Sentry uptim
   against the live body), launcher env at `:142-190` (PATH pinned to the FHS default, `HOME`,
   `SOLEUR_FT_EARLIEST`, declared names only), Guard 3 at `:760-795` (an unset or empty secret posts
   REQUIRED SECRET MISSING and reds the run), earliest gate at `:653-657`, `FT_PROBE_TIMEOUT` 300 s
-  at `:66`, closed-set re-run for 14 days (exit 1 reopens, exit 5 comments).
+  at `:66`, closed-set re-run for up to 14 days after a HUMAN close (exit 1 reopens, exit 5
+  comments); `closed_precheck` skips an issue that carries the sweeper's own PASS comment, so a
+  sweeper PASS close is never re-run.
 - `scripts/lint-followthrough-varq-ban.sh`: rule 1 (no `${VAR:?}`), rule 2 (the retired Sentry
   env-var name is banned anywhere under `scripts/followthroughs/`, comments and tests included),
   rule 3 (every repo-relative path a probe assigns must be tracked).
@@ -262,7 +265,7 @@ line of every run, one summary line built only from validated tokens (dates that
 regex, whole numbers, the Amount cell that passed its regex), never from raw response text:
 
 ```text
-SENTRY_UPTIME_BILLING period_start=<date|?> period_end=<date|?> renewal=<date|?> uptime_usage=<n|?> uptime_reserved=<n|?> uptime_on_demand_qty=<n|?> cron_seats_usage=<n|?> ledger_amount=<x|?> derived_amount=<x|?> verdict=<word>
+SENTRY_UPTIME_BILLING period_start=<date|?> period_end=<date|?> renewal=<date|?> uptime_usage=<n|?> uptime_reserved=<n|?> uptime_on_demand_qty=<n|?> cron_seats_usage=<n|?> cron_seats_reserved=<n|?> ledger_amount=<x|?> derived_amount=<x|?> verdict=<word>
 ```
 
 `period_end` and `renewal` go through the same date regex and print `?` when they fail; neither
@@ -293,16 +296,20 @@ Then the edit, content per the COO assessment:
 1. File `knowledge-base/operations/expenses.md`, the row beginning
    `| Sentry Team | Sentry | observability |`.
 2. Amount cell: `<current amount>` → `50.06`.
-3. Renewal Date cell → `<renewal>` (the API's `renewalDate`; this step is omitted when `renewal=?`).
+3. Renewal Date cell → `<period_end>` (the billing period end, the convention the row already
+   follows: `2026-12-16` for the period 2026-11-17 to 2026-12-16; omitted when `period_end=?`, and
+   the steps are then renumbered).
 4. Append to the end of the Notes cell (escape any `|` as `\|`):
-   `**<UTC date of the run> (#12911):** Amount <current> → 50.06, read live (GET /customers/jikigai-eu/, period <start> to <end>): uptime usage 1 (reserved 1), cron seats usage <n>.`
+   `**<UTC date of the run> (#12911):** Amount <current> → 50.06, read live (GET /customers/jikigai-eu/, period <start> to <end>): uptime usage 1 (reserved 1), cron seats usage <n> (reserved <n>).`
 5. Bump the file's `last_updated:` front-matter date. Add no `<!-- estimate ... -->` marker: the
    figure is a live read, not an estimate.
 6. Land it as a PR to main that says `Ref #12911` (never a closing keyword); the next daily sweep reads it and closes the tracker.
 
 **Message B** (V8 or V8b with `derived_amount` != `50.06`, for example `53.18` after #12386 arms four
 more cron monitors). First line:
-`Do NOT edit the ledger to 50.06: the live Sentry figure is <derived_amount>.`
+`Do NOT edit the ledger to 50.06: the figure derived from the live counts is <derived_amount>.`
+When the ledger on origin/main ALREADY reads `50.06` (D9), the first line is instead
+`The ledger on origin/main reads 50.06, but the figure derived from the live counts is <derived_amount>: restate both the ledger Amount and this probe's close figure.`
 Then: the close figure in this probe must be restated (operator scope, row D7a of this branch's
 `decision-challenges.md`) and the probe's literal edited in a PR. Exit code stays 5.
 
@@ -327,24 +334,24 @@ Then: the close figure in this probe must be restated (operator scope, row D7a o
 
 `cd "$ROOT"` (repo root derived from the script's own path; no env seam: the suite copies the probe
 into a fixture repo instead, as `git-data-reboot-evidence-landed-8210.test.sh` does), then
-`git rev-parse --verify -q origin/main` and
-`git show origin/main:knowledge-base/operations/expenses.md`. The probe does not fetch: the sweeper's
-checkout (`fetch-depth: 0`, `.github/workflows/scheduled-followthrough-sweeper.yml:89`) fetches every
-branch minutes before the probe runs, and the local-run recipe fetches first. Extract with an
-anchored bash regex `^\|\ Sentry\ Team\ \|\ Sentry\ \|\ observability\ \|\ ([^|]*)\ \|` over each
-line, count matches, and require exactly one; compare the trimmed capture as a string to `50.06`.
+`git show-ref --verify -s refs/remotes/origin/main` (an exact ref name: `rev-parse` would fall back
+to a tag or branch literally named `refs/remotes/origin/main`) and `git show <that sha>:knowledge-base/operations/expenses.md`.
+The probe does not fetch: `actions/checkout` in the sweeper writes `refs/remotes/origin/main` for a run
+on main at any depth, and the local-run recipe fetches first. Match each line by a literal prefix on
+`| Sentry Team | Sentry | observability | ` (anchored at the line start), take the Amount as the cell up
+to the next ` |`, count matches, and require exactly one; compare it as a string to `50.06`.
 
 ## Files to Create
 
 - `scripts/followthroughs/sentry-uptime-billing-12911.sh` (mode 100755): the probe, built from
   `plugins/soleur/skills/ship/references/followthrough-stub-template.sh` with the narrowed xtrace
   hatch of `sentry-checkins-3859.sh` (refuse only when `${SENTRY_ACTIONS_RO_TOKEN:+x}` is set). Header
-  states: tracker, exit contract (the verdict table), credential posture, local-run recipe, that
-  for 14 days after #12911 closes the sweeper keeps re-running it and an exit 5 then posts a comment
-  on the closed issue without reopening it (expected; it stops when the window ends), and a
-  `RETIREMENT:` line: retire once #12911 has been closed for 14 days; remove the `follow-through`
-  label, then this file, its `.test.sh`, the `run_suite` line and comment in `scripts/test-all.sh`,
-  then re-run `python3 scripts/regenerate-shard-manifest.py --incremental --write` to drop the TSV
+  states: tracker, exit contract (the verdict table), credential posture, local-run recipe, that a
+  sweeper PASS close is not re-run (`closed_precheck`) while a human close is re-run for up to 14
+  days (exit 1 reopens, exit 5 comments), and a `RETIREMENT:` line: retire after a sweeper PASS
+  close (or 14 days after a human close); remove the `follow-through` label, then this file, its
+  `.test.sh`, the `run_suite` line and comment in `scripts/test-all.sh`, the argv-bearer
+  `DELEGATED_MANIFEST` row with `EXPECTED_TESTS` one lower, then re-run `python3 scripts/regenerate-shard-manifest.py --incremental --write` to drop the TSV
   rows; re-census with `git grep sentry-uptime-billing-12911`.
 - `scripts/followthroughs/sentry-uptime-billing-12911.test.sh` (mode 100755): fixture suite (see
   Test Scenarios). curl PATH shim modelled on `anthropic-admin-key-6297.test.sh` (records argv and
@@ -708,7 +715,7 @@ ledger Amount `50.06`.
 | T4 | live-today shape: period `2026-11-17`, uptime usage 5, cron seats 28, ledger `54.06` | exit 2; prints `uptime_usage=5` and `derived_amount=54.06` (pins the uptime term) |
 | T5 | usage 2, ledger `50.06` | exit 1; names the usage condition |
 | T6 | usage 5, ledger `54.06` | exit 1; names both conditions |
-| T7 | usage 1, ledger `54.06` | exit 5; first line is message A's; prints the Amount edit `54.06 → 50.06`, the Renewal Date edit to `2027-01-17`, the `last_updated` bump and the note text; total output under 3,500 bytes |
+| T7 | usage 1, ledger `54.06` | exit 5; first line is message A's; prints the Amount edit `54.06 → 50.06`, the Renewal Date edit to `2027-01-16` (the period end), the `last_updated` bump and the note text; total output under 3,500 bytes |
 | T8 | usage 1, ledger `54.06`, cron seats usage 32 | exit 5; first line is message B's, naming `53.18`; no "→ 50.06" edit printed |
 | T9 | usage 0 in a qualifying period | exit 3; the V6 message (monitor missing or period just rolled over) |
 | T10 | uptime usage `"1"` (string); usage `1.5` | exit 3 each |
@@ -791,3 +798,27 @@ so review comments stay addressable.
 - The post-merge body edit must append, never rewrite, and must leave the directive at column 0
   outside any fence; the directive gate hook does not cover `gh issue edit`, so step 4's parser
   run is the only check.
+
+## Review Amendments (2026-12-01, PR #13297)
+
+Eight-seat review at `448eb41703`; fixes in `e82cfd96ab`. No path exited 0 wrongly at the reviewed
+head; the fixes close coverage gaps and false prose.
+
+- **Renewal Date (supersedes the COO assessment's "the API's `renewalDate`" above):** the Sentry row
+  records the billing period END as its Renewal Date (`2026-12-16` for 2026-11-17 to 2026-12-16),
+  while the API's `renewalDate` is the next day. Message A now prints `period_end`.
+- **Closed-set behaviour:** a sweeper PASS close is never re-run (`closed_precheck`); the 14-day
+  re-run applies to a human close only. Header, Files-to-Create and Research Insights corrected.
+- **Ledger read:** exact ref via `show-ref --verify`, read by SHA; prefix match on the row head.
+- **Message B (D9):** a 50.06 already on main gets "restate both", not "do not edit".
+- **Period gate:** an unread period start is refused before the NOT YET row (second guard).
+- **Suite 299 -> 345:** T19 removed (duplicate of T7); added T37 (seats reserved 0 -> 50.84, exit 5),
+  T38 (HTTP 206 -> 3), T39/T40 (origin/main diverged from HEAD both ways), T41 (a tag named
+  `refs/remotes/origin/main` is not read), T42 (uptime reserved 2 must PASS), T43 (relative-path run
+  as the sweeper launches it), `1e300` in the T10 loop, quoted/indented row-head decoys, a matcher
+  self-test, and T24 now reads a pre-gate period before its read fails. A 13-row lead battery over
+  the new guards killed every mutant.
+- **Merge order with #13154:** that draft also moves `BASELINE_DECLARED_PROBES` 102 -> 103 in
+  `plugins/soleur/test/preflight-discoverability-test.test.ts`. Whichever PR merges second sets 104
+  (re-measure from G1's "Received N") and keeps both comment blocks; regenerate the TSV headers with
+  `python3 scripts/regenerate-shard-manifest.py --incremental --write` instead of hand-merging.
