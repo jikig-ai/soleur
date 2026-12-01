@@ -302,12 +302,12 @@ data store, connection, code file, guard or autonomous task. The re-read is stat
 
 ## Acceptance Criteria
 
-- [ ] AC1 ADR-327 ends with the addendum in four parts; `git diff origin/main -- <ADR-327>` shows additions only.
-- [ ] AC2 The addendum states 5 of 174, 1.0 to 8.3%, 2 to 5 false, the cutoff, "job conclusion" versus "as a dispatch grades it", and that sensitivity is unmeasured.
-- [ ] AC3 The addendum says the recovery arm stays with no bypass, gives the four reopen conditions with who reads each, and the 30-minute bound with what it excludes.
-- [ ] AC4 `git diff --name-only origin/main...HEAD` lists only ADR-327 and this plan, its `tasks.md`, `decision-challenges.md` and `session-state.md`, or their archived paths.
-- [ ] AC5 `bash plugins/soleur/test/c4-count-parity.test.sh`, `bash scripts/check-adr-ordinals.sh`, `python3 -I scripts/lint-cve-safe-status.py` and `python3 scripts/lint-infra-no-human-steps.py` on the changed files pass.
-- [ ] AC6 No commit message or PR body closes #12867, #9421 or #12008; they say `Ref`.
+- [x] AC1 ADR-327 ends with the addendum in four parts; `git diff origin/main -- <ADR-327>` shows additions only.
+- [x] AC2 The addendum states 5 of 174, 1.0 to 8.3%, 2 to 5 false, the cutoff, "job conclusion" versus "as a dispatch grades it", and that sensitivity is unmeasured.
+- [x] AC3 The addendum says the recovery arm stays with no bypass, gives the four reopen conditions with who reads each, and the 30-minute bound with what it excludes.
+- [x] AC4 `git diff --name-only origin/main...HEAD` lists only ADR-327 and this plan, its `tasks.md`, `decision-challenges.md` and `session-state.md`, or their archived paths.
+- [x] AC5 `bash plugins/soleur/test/c4-count-parity.test.sh`, `bash scripts/check-adr-ordinals.sh`, `python3 -I scripts/lint-cve-safe-status.py` and `python3 scripts/lint-infra-no-human-steps.py` on the changed files pass.
+- [x] AC6 No commit message or PR body closes #12867, #9421 or #12008; they say `Ref`.
 - [ ] AC7 After the merge, Phase 2's records exist and #12867 is open.
 - [ ] AC8 No dispatch, apply or host contact happened for this PR.
 

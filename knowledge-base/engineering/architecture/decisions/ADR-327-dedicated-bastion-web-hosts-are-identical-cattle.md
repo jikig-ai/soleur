@@ -238,3 +238,102 @@ bare `confirm` tokens of the 2026-11-18 and 2026-11-28 addenda are now the `plan
   the birth (hosted ephemeral runner, no upload step, step list pinned), and a stock-preflight location
   guard (it feeds advisory text only). Moved: the birth gate's attachment `no-op` and the recovery texts to
   #13196 (after #12931 step 6), the AWS Doppler stderr to #13197.
+
+## Addendum — 2026-12-01 (#12867, the recovery arm before the first dialer)
+
+Technical forks ruled by soleur:engineering:cto on 2026-12-01, as the 2026-11-30 addendum asked. No dialer, role,
+workflow or Terraform changes here. The query, the per-red table and the method are in the plan,
+`knowledge-base/project/plans/2026-12-01-infra-web-1-retirement-step-3-bastion-roles-rearm-ruling-plan.md`
+(moved to `plans/archive/` when this ships), section "Measurement".
+
+### The rate of record
+
+- **5 red of 174, 2.9%, 95% interval 1.0 to 8.3%** (Wilson at an effective n of about 100, for clustering), for
+  `bastion-boot-rehearsal` as a dispatch grades it, over the job's whole history: 2026-11-20 to 2026-12-01T08:18:31Z.
+- **Counting.** In jobs, not runs, deduplicated (a re-run copies an untouched job into the new attempt), on the suite's
+  verdict line. A suite SKIP leaves a pull-request job green and fails a dispatch, so by job conclusion the same set reads
+  4 of 174, and "3 red of 72" (2026-11-30) omits the 14:56Z SKIP of that day: the same window reads 4 of 72 as a dispatch grades it.
+- **Classes.** 2 are measured false reds: only mutation row M2 was red, and every row that boots the real template
+  passed in the same job. 3 are indeterminate: the fixture image build failed on the Ubuntu archive before any template
+  boot. 0 are true reds. So 2 to 5 of 174 are false.
+- **Shape.** One isolated red (2026-11-26) and one episode (2026-11-30: four consecutive executions, at most 3 h 47 min
+  from the last green's end to the next green's start). No red was re-run in place; the next execution on the same branch
+  was green for 3 of 5 (after 19, 30 and 156 min). Of 116 green executions followed by another within 30 min, 0 turned red.
+- **Not shown.** Sensitivity is unmeasured: no faulty template is known to be among the 174. No rehearsal has run in a
+  real dispatch yet. 33 cancelled executions carry no verdict, so the true rate may be a little higher.
+
+### Recovery arm and replace downtime
+
+- **The recovery arm stays, with no bypass.** Nothing dials the bastion today; with the drain below, a blocked recovery
+  does not block a dialer; and a plain `needs:` with no `if:` cannot be argued around. A red may block a recovery that
+  would have booted. A named follow-up, its own PR and issue, makes M2 die without the live archive and moves the fixture
+  build to https with wider apt budgets. Every row keeps grading, because a green must mean the suite could go red.
+- **It reopens on any of:**
+  1. the rehearsal blocks a real recovery or replace for more than 4 h, from the first red's end to the first green's end.
+     The session that dispatched it reads this and writes it on #12867 (on #9421 if #12867 is closed);
+  2. the re-read below is 10% gate-red or more at the upper bound of its 95% interval, or has an episode longer than 4 h. The author of each dialer PR's plan reads this;
+  3. a dialer PR is about to merge without its fallback. A criterion in each dialer PR's plan;
+  4. step 7 is about to start and the jump fallback is still web-1. A comment on #12871.
+
+  No automated observer exists. An *episode* is a maximal run of consecutive gate-red executions with two or more reds,
+  measured from the last green's end before it to the first green's start after it.
+- **A reopened exit starts from** a credentialed zero-server read inside the approved apply job and zero servers in
+  state, with the approval, the gate, the TOCTOU re-read and boot-verify unchanged. It is never bound to the typed input
+  alone, and it is its own PR.
+- **Replace downtime is drain-then-replace, with no second bastion.** This ends the 2026-11-28 choice. The bound is
+  30 min, from the start of the destroy to one replace's boot-verify verdict. Missing it, or a not-ready verdict, means
+  only that the dialers stay on their fallback. Recovery rehearsals, approvals and archive waits are outside the bound.
+  Blue-green costs a second name, address, pin and tunnel binding, and every gate assumes one server.
+- **The push-apply SSH stage is graded by neither dispatch route's tie.** It stays as it is until the jump PR.
+
+### Role shape, heartbeat grace, and the re-read
+
+- **Roles.** Amends the Decision's "Roles are fields, not key literals" for the two roles the bastion takes, because
+  `hcloud_server.bastion` is not in `var.web_hosts`. `jump_holder` is one string; `tunnel_connector_holders` is a set of
+  one or two. A value is a `var.web_hosts` key or the reserved `bastion`, resolved through one local map; an unknown name
+  fails the plan, and no key may be `bastion`. No code now: the one-holder validations on `jump` and `tunnel_connector` hold.
+- **Grace.** Template PR A (refresh every 5 min, max age 900 s, with #13157), then its replace is ready and the monitor
+  reads `up`, then a PR that moves grace from 1200 to 480 s by the per-merge apply, read back live. This order keeps the
+  refresh below the grace at every point. A rollback of the template puts grace back to 1200 s first. 480 s is a target,
+  not a measurement.
+- **Re-read.** The rate is read again when PR B's plan is written, refreshed if more than 7 days old at B's merge, and
+  again by the jump and the connector PR. The window is the shorter of 60 days (job logs last 90) and the time since
+  2026-12-01T08:18:31Z, or since the M2 follow-up merged. It needs 14 days and 50 executions; if unmet, the PR waits. Nothing enforces this.
+
+### Obligations, by PR
+
+A partial order; the arrows are the only ordering.
+
+- **Template PR A** (opens no access): #13157 and the refresh figures in one template and one replace. #8124 resolved, or
+  an owner-authorized bastion-only Logs source → A. #13113's D5 → A. A's replace ready → the grace PR.
+- **Before host-edit PR B opens** (B is the first dialer):
+  - `main`'s web-platform deploy and latest push-apply are green, SSH stage included.
+  - #13154 rebased, its D3 in the `REPLACE-bastion@<sha>` form and its D1b retired (owned by #13113) → merged → D1 → D2 →
+    D3 → D4 → D5 (`paused=false status=up`, `arming_pending` gone, #13113 closed).
+  - AC13 of #12879 runs before that merge or after D1, never between. A green D2 that pins the live id satisfies it.
+  - #13154 → #13116's PR, whose rotation act and re-arm come after D5 → #13117. The grace PR.
+  - #12880 is decided: its allowlist merges before the git-data replace of #12931's list (a), or a deferral is recorded.
+  - The M2 follow-up → the re-read, with the four reopen conditions checked. If the follow-up has not landed, B's plan argues condition 2.
+- **Host-edit PR B:** the sshd unmask, the CI key's login, the nft rows and `PermitOpen`, template only. Its replace and
+  boot-verify are ready before the jump PR. Its User-Brand Impact names that any member of the private network can open a
+  connection to git-data port 22, and #12880 is confirmed at its sign-off.
+- **A and B both:** treat root's egress as Cloudflare-wide; measure the rendered user_data against the 32,768-byte cap and
+  state what is left (about 1.9 KB before #13154 and #13157).
+- **Jump PR:** the no-op role commit, then the flip. Every caller of `cf-tunnel-ssh-bridge` reaches web-1:22, web-2:22 and
+  git-data:22 through whichever host holds the jump, each verified against its own committed key, on either holder, both
+  rehearsed. web-1 keeps sshd, the CI key, its pinned host key, its private address and its git-data access. It amends
+  ADR-220 D1a and D4 (when git-data reaches OpenSSH 9.8 the penalty exemption is 10.0.1.10 and 10.0.1.70; not set now, 9.6 may refuse
+  the directive) and ADR-114 (2026-09-29). It does not merge while a run is in flight in the host group.
+- **Connector and registry PR, last:** a live second connector on a web host before and during any replace. It amends
+  ADR-114 I1 and its stale line "web-2 still runs no connector", the census in `scheduled-inngest-health.yml` and
+  `verify-tunnel-ingress-origin.sh`. Every connector host reaches all three origins.
+- **User-facing check, before, during and after the flip, with no host login.** A failed read reverses the flip.
+  - (a) `git_data_prd` is up. This is a no-collateral check: the web hosts feed it directly, so it does not cross the jump.
+  - (b) Save: one connected-repo session that ends, then `scripts/followthroughs/git-data-replication-signal.sh` reads
+    `MARKERS_PRESENT` (`NO_SESSIONS` is inconclusive).
+  - (c) Read: zero Better Stack rows for `git-data replication push failed`, `git-data replication shed`, and
+    `ensure-workspace-repo silent fallback` with `op=git-data-overlay`, with runbook `git-data-luks-cutover-5274.md` R3's
+    control read (Sentry tags miss these, #8629).
+  - (d) One post-flip CI jump dial, with ADR-220 D1a's banner proof.
+- **Owner-only, each a typed go naming the exact command:** #13154's D1a, D2, D3 and D4; AC13's dispatch; each bastion or
+  git-data replace; the out-of-band Logs source; each merge of B, the jump PR and the connector PR. None is requested here.
