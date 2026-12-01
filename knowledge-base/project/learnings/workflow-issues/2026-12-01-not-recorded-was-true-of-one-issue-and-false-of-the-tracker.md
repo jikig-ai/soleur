@@ -1,5 +1,5 @@
 ---
-title: "Not recorded" was true of one issue and false of the tracker
+title: '"Not recorded" was true of one issue and false of the tracker'
 date: 2026-12-01
 category: workflow-issues
 module: heartbeat-manifest
@@ -13,7 +13,8 @@ tags: [heartbeats, arming, evidence, negative-claims]
 PR 13240 deletes `arming_pending` from the LUKS key-probe dead-man row. Two things went wrong around it.
 
 1. The exemption carried no `expires` and nobody owed its removal, so it stayed for about three weeks after the monitor
-   was armed (2026-11-08, between 21:01Z and 22:01Z). During that time a re-pause would have been silent.
+   was armed (2026-11-08, between 21:01Z and 22:01Z). During that time the nightly reconcile would not have reported a
+   re-pause; the feeder's hourly UNARMED warning pages nobody.
 2. A review fix then said "The arm date is not recorded". Only #12230 had been searched. Two other issues, #9927 and
    #12272, record the last paused verdict and the first beat.
 
