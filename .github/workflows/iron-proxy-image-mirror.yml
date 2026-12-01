@@ -6,9 +6,10 @@
 # reads both from the pin. apps/web-platform/test/infra/iron-proxy-image-pin.test.ts asserts that.
 #
 # Jobs:
-#   rehearse  every pull request that touches the pin, engine or this file. Copies the pinned index
-#             between two repos of a throwaway zot inside the runner and checks both copies the
-#             same way production is checked. Writes nothing outside the runner.
+#   rehearse  every pull request that touches the pin, engine, guard test, zot pin or this file.
+#             Copies the pinned index between two repos of a throwaway zot inside the runner and
+#             checks both copies the same way production is checked. Writes nothing outside the
+#             runner. Advisory (not a required check); the guard test is the required gate.
 #   mirror    PRODUCTION WRITE. Dispatch from main with mode=mirror, only on the operator's
 #             go-ahead. docker.io -> GHCR (private) -> zot through the cf-tunnel bridge.
 #   verify    Read-only. Dispatch from main with mode=verify, at least 3 hours after mirror, so zot
@@ -23,6 +24,8 @@ on:
       - '.github/workflows/iron-proxy-image-mirror.yml'
       - 'scripts/iron-proxy-image-mirror.sh'
       - 'apps/web-platform/infra/iron-proxy-image.provenance.md'
+      - 'apps/web-platform/infra/zot-image.provenance.md'
+      - 'apps/web-platform/test/infra/iron-proxy-image-pin.test.ts'
   workflow_dispatch:
     inputs:
       mode:
@@ -34,8 +37,12 @@ on:
           - verify
           - mirror
 
-permissions:
-  contents: read
+# Every job declares its own permissions.
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
 
 concurrency:
   group: iron-proxy-image-mirror-${{ github.event_name }}-${{ github.ref }}
@@ -57,12 +64,14 @@ jobs:
       packages: read
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
 
       - name: Install crane (pinned, sha256-checked)
         run: |
           set -euo pipefail
           url="https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
-          curl --proto '=https' -fsSL -m 120 -o "$RUNNER_TEMP/crane.tgz" "$url"
+          curl --proto '=https' -fsSL --retry 3 --retry-all-errors -m 120 -o "$RUNNER_TEMP/crane.tgz" "$url"
           echo "${CRANE_SHA256}  $RUNNER_TEMP/crane.tgz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/bin"
           tar -xzf "$RUNNER_TEMP/crane.tgz" -C "$RUNNER_TEMP/bin" crane
@@ -71,11 +80,14 @@ jobs:
       - name: Start a throwaway zot (the production zot image pin)
         run: |
           set -euo pipefail
-          ref="$(grep -oE 'ghcr\.io/project-zot/zot-linux-amd64:v[0-9.]+@sha256:[0-9a-f]{64}' apps/web-platform/infra/zot-image.provenance.md | head -1)"
-          [[ -n "$ref" ]] || { echo "::error::no amd64 zot pin found in apps/web-platform/infra/zot-image.provenance.md"; exit 1; }
+          # Exactly one current-pin row: `| amd64 | `<ref:tag@digest>` |` (history rows carry no tag).
+          # shellcheck disable=SC2016 # literal backticks in the pattern, not an expansion
+          rows="$(grep -E '^\| amd64 \| `ghcr\.io/project-zot/zot-linux-amd64:v[0-9.]+@sha256:[0-9a-f]{64}` \|' apps/web-platform/infra/zot-image.provenance.md || true)"
+          [[ "$(grep -c . <<<"$rows")" == "1" ]] || { echo "::error::expected exactly one amd64 zot pin row in apps/web-platform/infra/zot-image.provenance.md"; exit 1; }
+          ref="$(grep -oE 'ghcr\.io/project-zot/zot-linux-amd64:v[0-9.]+@sha256:[0-9a-f]{64}' <<<"$rows")"
           docker run -d --rm --name rehearse-zot -p 127.0.0.1:5000:5000 "$ref"
           for _ in $(seq 1 30); do
-            code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5000/v2/ || true)"
+            code="$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:5000/v2/ || true)"
             [[ "$code" == "200" ]] && exit 0
             sleep 2
           done
@@ -100,19 +112,23 @@ jobs:
   mirror:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'mirror'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Above the engine's per-call bounds for one healthy pass; a hung tunnel ends as a cancelled
+    # job with no completion line, which the operator reads as a failed run.
+    timeout-minutes: 45
     environment: infra-privileged
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
 
       - name: Install crane (pinned, sha256-checked)
         run: |
           set -euo pipefail
           url="https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
-          curl --proto '=https' -fsSL -m 120 -o "$RUNNER_TEMP/crane.tgz" "$url"
+          curl --proto '=https' -fsSL --retry 3 --retry-all-errors -m 120 -o "$RUNNER_TEMP/crane.tgz" "$url"
           echo "${CRANE_SHA256}  $RUNNER_TEMP/crane.tgz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/bin"
           tar -xzf "$RUNNER_TEMP/crane.tgz" -C "$RUNNER_TEMP/bin" crane
@@ -155,18 +171,20 @@ jobs:
   verify:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'verify'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: read
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
 
       - name: Install crane (pinned, sha256-checked)
         run: |
           set -euo pipefail
           url="https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
-          curl --proto '=https' -fsSL -m 120 -o "$RUNNER_TEMP/crane.tgz" "$url"
+          curl --proto '=https' -fsSL --retry 3 --retry-all-errors -m 120 -o "$RUNNER_TEMP/crane.tgz" "$url"
           echo "${CRANE_SHA256}  $RUNNER_TEMP/crane.tgz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/bin"
           tar -xzf "$RUNNER_TEMP/crane.tgz" -C "$RUNNER_TEMP/bin" crane
@@ -176,7 +194,9 @@ jobs:
         uses: DopplerHQ/cli-action@5351693ec144fc7f7a2d30025061acfc3c53c47c # v4
 
       # Read-only: no docker login with the push credential. The engine logs crane in to zot with
-      # the pull credential, injected below by name so the push credential never enters the env.
+      # the pull credential, injected below by name so the push credential never enters the env;
+      # DOPPLER_TOKEN is removed from the engine's env. The engine probes zot's /v2/ itself before
+      # reading any registry verdict (the bridge gives skip-docker-login callers no origin proof).
       - name: Bridge to zot registry (CF Tunnel, no docker login)
         uses: ./.github/actions/cf-tunnel-registry-bridge
         with:
@@ -191,7 +211,7 @@ jobs:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN_PRD }}
         run: |
           set -euo pipefail
-          doppler run --only-secrets ZOT_PULL_USER --only-secrets ZOT_PULL_TOKEN -- bash scripts/iron-proxy-image-mirror.sh --mode verify 2>&1 | tee "$RUNNER_TEMP/engine.log"
+          doppler run --only-secrets ZOT_PULL_USER --only-secrets ZOT_PULL_TOKEN -- env -u DOPPLER_TOKEN bash scripts/iron-proxy-image-mirror.sh --mode verify 2>&1 | tee "$RUNNER_TEMP/engine.log"
 
       - name: Require the engine's completion line
         run: |

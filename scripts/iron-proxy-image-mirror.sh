@@ -19,14 +19,15 @@
 # `crane validate` is NOT used: it gunzips the in-toto attestation layers and fails on intact
 # bytes (#7378, recorded in scripts/registry-restore-from-ghcr.sh).
 #
-# Exit codes: 0 every target verified; 1 a copy or a check failed; 64 usage.
+# Exit codes: 0 every target verified; 1 a copy or a check failed (with an IRON_PROXY_MIRROR_FAIL
+# line); 64 usage; 78 refused to run under xtrace with a credential in the environment (#7797).
 # Output contract: one `IRON_PROXY_MIRROR target=<ref> digest=<D> children=ok ...` line per verified
 # target, then `IRON_PROXY_MIRROR_DONE mode=<mode> targets=<n>`. The workflow requires that last line.
 set -euo pipefail
 # Never trace with a live credential in the environment (#7797).
 case "$-" in
   *x*)
-    if [ -n "${GITHUB_TOKEN:+x}${ZOT_PULL_TOKEN:+x}" ]; then
+    if [ -n "${GITHUB_TOKEN:+x}${ZOT_PULL_TOKEN:+x}${DOPPLER_TOKEN:+x}" ]; then
       printf '[FATAL] refusing to trace with a live credential set (see #7797)\n' >&2
       exit 78
     fi
@@ -45,16 +46,19 @@ ZOT="127.0.0.1:5000"
 # visibility to prove the GHCR API path works with GITHUB_TOKEN before the first real mirror.
 VISIBILITY_SELFTEST_PACKAGE="soleur-inngest-bootstrap"
 
-fail() { echo "IRON_PROXY_MIRROR_FAIL stage=$1 $2" >&2; exit 1; }
+# One line, annotated for the Actions log; CR/LF in a message cannot forge a second line.
+fail() { local msg="${2//[$'\r\n']/ }"; echo "::error::IRON_PROXY_MIRROR_FAIL stage=$1 ${msg}" >&2; exit 1; }
 
 # One row per field in the sidecar's Pin table: `| <field> | `<value>` |`. Zero or two rows refuse.
+# The value is one backticked (or bare) cell, the same strict shape the guard test parses.
 pin_field() {
   local field="$1" n val
   n="$(grep -cE "^\|[[:space:]]*${field}[[:space:]]*\|" "$SIDECAR" || true)"
   [[ "$n" == "1" ]] || fail pin "field ${field}: expected exactly 1 row, found ${n:-0}"
-  # The count above proved exactly one row, so a no-match here is a failure, not an answer.
-  val="$(grep -E "^\|[[:space:]]*${field}[[:space:]]*\|" "$SIDECAR" | awk -F'|' '{print $3}' | tr -d ' `')" \
+  val="$(sed -nE "s/^\|[[:space:]]*${field}[[:space:]]*\|[[:space:]]*\`?([^\`|]*)\`?[[:space:]]*\|.*$/\1/p" "$SIDECAR")" \
     || fail pin "field ${field}: could not read its row"
+  val="${val%"${val##*[![:space:]]}"}"
+  [[ -n "$val" ]] || fail pin "field ${field}: its row is not a single value cell"
   printf '%s' "$val"
 }
 
@@ -76,58 +80,110 @@ fi
 command -v crane >/dev/null || fail setup "crane is not installed"
 command -v jq >/dev/null || fail setup "jq is not installed"
 
-# Bounded retry around registry restarts and tunnel resets; keeps the last exit status.
-retry() { local n=0 rc=0; until "$@"; do rc=$?; n=$((n + 1)); [[ $n -ge 3 ]] && return "$rc"; sleep $((n * 5)); done; }
+# Bounded retry around registry restarts and tunnel resets; keeps the last exit status. Never use
+# it inside a pipe: a retried command's partial output would be concatenated with the next try's.
+retry() {
+  local n=0 rc=0
+  until "$@"; do
+    rc=$?; n=$((n + 1))
+    [[ $n -ge 3 ]] && return "$rc"
+    echo "IRON_PROXY_MIRROR_RETRY attempt=${n} rc=${rc} cmd=${3:-$1}" >&2
+    sleep $((n * 5))
+  done
+}
 
-# The GitHub token rides curl's stdin config, never argv. An unreadable visibility is a failure,
-# never "private".
-assert_ghcr_private() {
-  local package="$1" org="${MIRROR_REPO%%/*}" body vis
+# Prints the GHCR package's visibility, or `absent` when the API answers 404. Any other answer is
+# a failure, never "private". The GitHub token rides curl's stdin config, never argv.
+ghcr_visibility() {
+  local package="$1" org="${MIRROR_REPO%%/*}" out code body vis
   [[ -n "${GITHUB_TOKEN:-}" ]] || fail visibility "GITHUB_TOKEN is not set"
-  body="$(curl --disable --noproxy '*' --proto '=https' -m 30 -fsS --config - \
+  out="$(curl --disable --noproxy '*' --proto '=https' -m 30 -sS -w '\n%{http_code}' --config - \
     "https://api.github.com/orgs/${org}/packages/container/${package}" \
     < <(printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/vnd.github+json"\n' "$GITHUB_TOKEN"))" \
-    || fail visibility "could not read GHCR package ${org}/${package} (no verdict; treat as not private)"
-  vis="$(jq -r '.visibility // "unknown"' <<<"$body")"
-  [[ "$vis" == "private" ]] || fail visibility "GHCR package ${org}/${package} visibility is '${vis}', not private"
-  echo "IRON_PROXY_VISIBILITY package=${org}/${package} visibility=private"
+    || fail visibility "could not reach the GitHub packages API for ${org}/${package} (no verdict; treat as not private)"
+  code="${out##*$'\n'}"
+  body="${out%$'\n'*}"
+  case "$code" in
+    404) printf 'absent'; return 0 ;;
+    200) ;;
+    *) fail visibility "GitHub packages API answered HTTP ${code} for ${org}/${package} (no verdict; treat as not private)" ;;
+  esac
+  vis="$(jq -r '.visibility // "unknown"' <<<"$body")" || fail visibility "unreadable packages API answer for ${org}/${package}"
+  printf '%s' "$vis"
+}
+
+# A public package cannot be made private again (GitHub), so a public reading is answered by
+# deleting the package and a CLO ruling (L6 (b)) before any re-run, never by flipping it back.
+REMEDY="delete the package (a public package cannot be made private again) and get a CLO ruling (L6 (b)) before any re-run"
+
+assert_ghcr_private() {
+  local package="$1" vis
+  vis="$(ghcr_visibility "$package")" || exit 1
+  [[ "$vis" == "private" ]] || fail visibility "GHCR package ${MIRROR_REPO%%/*}/${package} visibility is '${vis}', not private: ${REMEDY}"
+  echo "IRON_PROXY_VISIBILITY package=${MIRROR_REPO%%/*}/${package} visibility=private"
+}
+
+# Before the first GHCR push: no package yet, or a private one. An existing public package fails
+# before anything is written.
+assert_ghcr_absent_or_private() {
+  local package="$1" vis
+  vis="$(ghcr_visibility "$package")" || exit 1
+  [[ "$vis" == "absent" || "$vis" == "private" ]] \
+    || fail visibility "GHCR package ${MIRROR_REPO%%/*}/${package} already exists with visibility '${vis}': ${REMEDY}"
+  echo "IRON_PROXY_VISIBILITY package=${MIRROR_REPO%%/*}/${package} visibility=${vis} phase=before-push"
+}
+
+# The cf-tunnel bridge can report success with no origin behind it (skip-docker-login callers get
+# no origin proof), so prove zot answers before any registry verdict is read. 401 is an answer.
+assert_zot_reachable() {
+  local code
+  code="$(curl --disable --noproxy '*' -m 15 -s -o /dev/null -w '%{http_code}' "http://${ZOT}/v2/")" || code="000"
+  [[ "$code" == "200" || "$code" == "401" ]] || fail bridge "zot did not answer /v2/ through the bridge (HTTP ${code}); no registry verdict was read"
 }
 
 VERIFIED=0
+INDEX_TYPES=" application/vnd.oci.image.index.v1+json application/vnd.docker.distribution.manifest.list.v2+json "
 # verify_target <ref with tag>
 verify_target() {
-  local ref="$1" repo got manifest kind rows child plat=0 att=0 total blobs blob sum
+  local ref="$1" repo got manifest media_type rows total child child_type ref_type arch plat=0 att=0 child_manifest blobs blob
   repo="${ref%:*}"
-  got="$(retry timeout 60 crane digest "$ref")" || fail verify "crane digest failed for ${ref}"
+  got="$(retry timeout -k 5 60 crane digest "$ref")" || fail verify "crane digest failed for ${ref}"
   [[ "$got" =~ ^sha256:[0-9a-f]{64}$ ]] || fail verify "crane digest returned an unexpected shape for ${ref}"
   [[ "$got" == "$DIGEST" ]] || fail verify "digest at ${ref} is ${got}, pin is ${DIGEST}"
-  manifest="$(retry timeout 60 crane manifest "${repo}@${DIGEST}")" || fail verify "could not read the index at ${repo}@${DIGEST}"
-  kind="$(jq -r '.mediaType // "-"' <<<"$manifest")"
-  [[ "$kind" == "application/vnd.oci.image.index.v1+json" || "$kind" == "application/vnd.docker.distribution.manifest.list.v2+json" ]] \
-    || fail verify "${ref} is not an image index (mediaType ${kind})"
-  total="$(jq '.manifests | length' <<<"$manifest")"
+  manifest="$(retry timeout -k 5 60 crane manifest "${repo}@${DIGEST}")" || fail verify "could not read the index at ${repo}@${DIGEST}"
+  media_type="$(jq -r '.mediaType // "-"' <<<"$manifest")" || fail verify "the index at ${ref} is not JSON"
+  [[ "$INDEX_TYPES" == *" ${media_type} "* ]] || fail verify "${ref} is not an image index (mediaType ${media_type})"
+  total="$(jq -e '.manifests | length' <<<"$manifest")" || fail verify "the index at ${ref} has no manifests list"
+  [[ "$total" -ge 1 ]] || fail verify "the index at ${ref} lists no children"
   # Every optional field is sentinelled so no @tsv field is empty (an empty tab-separated field
   # shifts the rest left under `read`).
-  rows="$(jq -r '.manifests[] | [.digest, (.annotations["vnd.docker.reference.type"] // "-")] | @tsv' <<<"$manifest")"
-  while IFS=$'\t' read -r child kind; do
+  rows="$(jq -r '.manifests[] | [.digest // "-", .mediaType // "-", (.annotations["vnd.docker.reference.type"] // "-"), (.platform.architecture // "-")] | @tsv' <<<"$manifest")" \
+    || fail verify "could not list the children of ${ref}"
+  while IFS=$'\t' read -r child child_type ref_type arch; do
     [[ "$child" =~ ^sha256:[0-9a-f]{64}$ ]] || fail verify "index child has an unexpected digest shape at ${ref}"
-    if [[ "$kind" == "attestation-manifest" ]]; then
-      blobs="$(retry timeout 60 crane manifest "${repo}@${child}" | jq -r '[.config.digest] + [.layers[].digest] | .[]')" \
+    [[ "$INDEX_TYPES" != *" ${child_type} "* ]] || fail verify "child ${child} at ${ref} is itself an index (nested index refused)"
+    if [[ "$ref_type" == "attestation-manifest" ]]; then
+      child_manifest="$(retry timeout -k 5 60 crane manifest "${repo}@${child}" </dev/null)" \
         || fail verify "could not read attestation manifest ${child} at ${repo}"
-      for blob in $blobs; do
+      blobs="$(jq -re '[.config.digest] + [.layers[].digest] | select(length >= 2) | .[]' <<<"$child_manifest")" \
+        || fail verify "attestation manifest ${child} at ${repo} has no config or no layers"
+      while IFS= read -r blob; do
         [[ "$blob" =~ ^sha256:[0-9a-f]{64}$ ]] || fail verify "attestation ${child} lists a blob with an unexpected shape"
-        sum="sha256:$(retry timeout 120 crane blob "${repo}@${blob}" | sha256sum | awk '{print $1}')" \
-          || fail verify "attestation blob ${blob} missing at ${repo}"
-        [[ "$sum" == "$blob" ]] || fail verify "attestation blob ${blob} at ${repo} hashes to ${sum}"
-      done
+        # crane checks the streamed bytes against the digest and exits non-zero on a mismatch
+        # (the verify_blobs_of precedent in scripts/registry-restore-from-ghcr.sh).
+        retry timeout -k 5 120 crane blob "${repo}@${blob}" </dev/null >/dev/null \
+          || fail verify "attestation blob ${blob} at ${repo} is missing or does not match its digest"
+      done <<<"$blobs"
       att=$((att + 1))
     else
-      retry timeout 300 crane validate --remote "${repo}@${child}" >/dev/null \
+      [[ "$arch" != "-" && "$arch" != "unknown" ]] || fail verify "child ${child} at ${ref} is neither an attestation nor a platform image"
+      retry timeout -k 5 300 crane validate --remote "${repo}@${child}" </dev/null >/dev/null \
         || fail verify "platform child ${child} failed crane validate at ${repo}"
       plat=$((plat + 1))
     fi
   done <<<"$rows"
   [[ "$plat" -ge 1 ]] || fail verify "${ref} has no platform child"
+  # Proves the loop saw every child (a command reading the loop's stdin would cut it short).
   [[ $((plat + att)) -eq "$total" ]] || fail verify "${ref}: checked $((plat + att)) of ${total} children"
   echo "IRON_PROXY_MIRROR target=${ref} digest=${DIGEST} children=ok platforms=${plat} attestations=${att}"
   VERIFIED=$((VERIFIED + 1))
@@ -136,7 +192,7 @@ verify_target() {
 copy() {
   local src="$1" dst="$2"
   echo "IRON_PROXY_MIRROR_COPY src=${src} dst=${dst}"
-  retry timeout 180 crane copy "$src" "$dst" || fail copy "crane copy ${src} -> ${dst} failed after 3 attempts"
+  retry timeout -k 5 180 crane copy "$src" "$dst" </dev/null || fail copy "crane copy ${src} -> ${dst} failed after 3 attempts"
 }
 
 ghcr_login() {
@@ -162,10 +218,15 @@ case "$MODE" in
     ;;
   mirror)
     ghcr_login
+    # A dead bridge fails here, before anything is written.
+    assert_zot_reachable
+    # A public GHCR package is redistribution (CLO ruling L3): refuse an existing public package
+    # before the push, and read the new package's visibility right after it, before any check
+    # that could fail first and before the copy reaches zot.
+    assert_ghcr_absent_or_private "$PACKAGE"
     copy "$SRC" "$GHCR_REF"
-    verify_target "$GHCR_REF"
-    # Before the copy reaches zot: a public GHCR package is redistribution (CLO ruling L3).
     assert_ghcr_private "$PACKAGE"
+    verify_target "$GHCR_REF"
     copy "$GHCR_REF" "$ZOT_REF"
     verify_target "$ZOT_REF"
     ;;
@@ -174,8 +235,9 @@ case "$MODE" in
     [[ -n "${ZOT_PULL_USER:-}" && -n "${ZOT_PULL_TOKEN:-}" ]] || fail setup "ZOT_PULL_USER and ZOT_PULL_TOKEN are required"
     printf '%s' "$ZOT_PULL_TOKEN" | crane auth login "$ZOT" -u "$ZOT_PULL_USER" --password-stdin >/dev/null \
       || fail setup "crane could not log in to zot through the bridge"
-    verify_target "$GHCR_REF"
+    assert_zot_reachable
     assert_ghcr_private "$PACKAGE"
+    verify_target "$GHCR_REF"
     verify_target "$ZOT_REF"
     ;;
 esac
