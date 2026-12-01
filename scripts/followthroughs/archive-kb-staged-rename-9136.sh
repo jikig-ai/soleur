@@ -72,17 +72,18 @@ live="$(ls -1 "$SPECS" 2>/dev/null)" || cannot "could not list the specs tree"
 archived="$(ls -1 "$SPECS/archive" 2>/dev/null)" || cannot "could not list the specs archive"
 
 # Each stage runs under pipefail and is checked, so a failed tool is CANNOT ESTABLISH, never a
-# silent empty list. grep's "no match" (1) is a measurement, not a failure.
-live_feat="$(printf '%s\n' "$live" | { grep '^feat' || [ $? -eq 1 ]; } | sort)" \
+# silent empty list; its stderr is discarded so the tracker comment carries only the CANNOT line.
+# grep's "no match" (1) is a measurement, not a failure.
+live_feat="$( { printf '%s\n' "$live" | { grep '^feat' || [ $? -eq 1 ]; } | sort; } 2>/dev/null )" \
   || cannot "could not read the live specs listing"
 # Strip BOTH stamp prefixes (compact YYYYMMDD-HHMMSS- and legacy dashed
 # YYYY-MM-DD-HHMMSS-) so either archive lineage matches its live twin.
-arch_names="$(printf '%s\n' "$archived" \
-  | sed -E 's/^[0-9]{8}-[0-9]{6}-//; s/^[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}-//' | sort)" \
+arch_names="$( { printf '%s\n' "$archived" \
+  | sed -E 's/^[0-9]{8}-[0-9]{6}-//; s/^[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}-//' | sort; } 2>/dev/null )" \
   || cannot "could not read the archive listing"
-twins="$(comm -12 <(printf '%s\n' "$live_feat") <(printf '%s\n' "$arch_names"))" \
+twins="$(comm -12 <(printf '%s\n' "$live_feat") <(printf '%s\n' "$arch_names") 2>/dev/null)" \
   || cannot "could not compare the specs listings"
-count="$(grep -c . <<<"$twins")" || [[ $? -eq 1 ]] || cannot "could not count the twins"
+count="$(grep -c . <<<"$twins" 2>/dev/null)" || [[ $? -eq 1 ]] || cannot "could not count the twins"
 if [[ "$count" -gt 0 ]]; then
   echo "event-grep arm fired: $count stranded spec twin(s) present (post-#9127 baseline is 0)"
   exit 5

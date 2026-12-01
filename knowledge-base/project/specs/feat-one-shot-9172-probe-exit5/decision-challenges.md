@@ -12,4 +12,4 @@
 Plan review (DHH, Kieran, code-simplicity; 2026-12-01): every finding was an eng-panel Mechanical item and was applied to the plan (anchored AC greps, fixed suite label, sweeper-style `env -i` run with a stub-resolution pre-check, cases trimmed to T1/T2/T4-T7, mutation rows M1/M2/M4-M6 executed during RED/GREEN, trimmed sweeper table and retirement text). No Taste or User-Challenge items.
 
 PR review (2026-12-01): the plan-review line above records the plan-time battery. The suite now runs
-the case and mutation rows named in its `EXPECTED_RAN` (53 after fix round 1) on every run (plan §Review Amendments).
+the case and mutation rows named in its `EXPECTED_RAN` (68 after the verification pass) on every run (plan §Review Amendments).

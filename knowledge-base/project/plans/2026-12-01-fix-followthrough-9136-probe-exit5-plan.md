@@ -193,7 +193,7 @@ expects 3.
 
 ## Guard Contract
 
-> **Superseded at PR review:** see §Review Amendments; the shipped probe and suite are authoritative. The mutation matrix below is the plan-time battery (M5 was dropped, M4/M7 changed meaning); the suite's `EXPECTED_RAN` names the current 53 rows.
+> **Superseded at PR review:** see §Review Amendments; the shipped probe and suite are authoritative. The mutation matrix below is the plan-time battery (M5 was dropped, M4/M7 changed meaning); the suite's `EXPECTED_RAN` names the current rows (68 after the verification pass).
 
 ### Guard 1 — archive-kb-staged-rename-9136 exit-code suite
 
@@ -380,4 +380,22 @@ second fix:
     no tree) and T10 (no live feat entry).
   - 53 rows. Each judge clause, and each reviewer survivor, was shown red by deleting or applying it on
     a sandbox copy, against a green control.
+
+**Verification pass (test-design; 2026-12-01).** No P1. Two P2s were fixed:
+- **Flake.** The failable stubs exited without reading their input. With SIGPIPE ignored, as on CI
+  runners, the writer then hit EPIPE and printed to stderr, so the suite was red in 9 of 30 runs. The
+  stubs now drain their input, and every probe run is made with SIGPIPE ignored. A /proc negative
+  control checks that the setting is in effect. With the fix, 0 of 25 runs were red.
+- **OPEN allowlist.** It could widen to `*OPEN*` or `OPEN|""` and the suite stayed green. Cases T5d
+  (empty value, gh succeeds) and T5e (`OPENED`) now expect CANNOT ESTABLISH.
+
+Five P3s were also fixed:
+- A two-twin case (T2b) pins the count.
+- T4's non-feat twin is `fix-feat-x`, so an unanchored filter goes red directly.
+- `grep` is failable, at the live stage (T9d) and at the count (T9e).
+- Failing stubs print an error on stderr, and the probe discards each stage's stderr. The tracker
+  comment therefore carries only the CANNOT line.
+- The shebang is pinned. `gh` must be called exactly once.
+
+Each survivor was shown red against a green sandbox control. The suite now has 68 rows.
 
