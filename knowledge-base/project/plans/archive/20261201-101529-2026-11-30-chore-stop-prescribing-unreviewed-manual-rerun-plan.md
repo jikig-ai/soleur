@@ -307,7 +307,7 @@ No production dispatch is needed by this PR.
 - **If this leaks, the user's [data / workflow / money] is exposed via:** no new exposure; the bodies keep the existing interpolation allow-list (AC2/AC9 test).
 - **Delay added:** recovery from a red run now waits for a reviewed plan: up to about 12 hours for the next scheduled drift run, or about 3 minutes plus the owner's typed go when a site is down.
 - **Brand-survival threshold:** `aggregate pattern`
-- **Threshold decision (challengeable):** an outage would hit all users at once, but this diff only removes a prescription, so it is not a per-user incident.
+- **Threshold decision (challengeable):** a site-wide drop would reach all users at once, but this diff only removes a prescription, so it is not a per-user incident.
 
 ## Observability
 
@@ -333,7 +333,7 @@ discoverability_test:
 ```
 
 No new persistent store or connection, no new infrastructure, no architectural decision (ADR-318's redrive is unchanged).
-Network-outage gate: the overview names an SSH stage, but nothing here diagnoses a connection; no layer check applies.
+Connectivity-layer gate: the overview names an SSH stage, but nothing here diagnoses a connection; no layer check applies.
 
 ## Scope Check
 
