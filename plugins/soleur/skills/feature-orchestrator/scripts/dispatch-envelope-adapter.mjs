@@ -28,6 +28,10 @@ function writeAtomic(file, bytes) {
   fs.renameSync(tmp, file);
 }
 
+function writeMachineLine(payload) {
+  fs.writeSync(1, `${JSON.stringify(payload)}\n`);
+}
+
 function briefText(envelope) {
   const args = envelope.harness_invoke?.args;
   if (!Array.isArray(args) || args.some((item) => typeof item !== "string")) throw new Error("envelope harness_invoke.args must be a string array");
@@ -76,8 +80,9 @@ async function killProcessGroupAndWait(pid, timeoutMs = 3000) {
   return waitForProcessGroupExit(pid, Math.ceil(timeoutMs / 2));
 }
 
-async function controllerCall(controller, argv, timeout = 45000) {
-  const child = spawn(process.execPath, [controller, ...argv], { detached: true, stdio: ["ignore", "pipe", "pipe"] });
+async function controllerCall(controller, argv, timeout = 45000, controlSecret = null) {
+  const env = controlSecret ? { ...process.env, FEATURE_ORCHESTRATOR_CONTROL_SECRET: controlSecret } : process.env;
+  const child = spawn(process.execPath, [controller, ...argv], { detached: true, stdio: ["ignore", "pipe", "pipe"], env });
   let stdout = "";
   let stderr = "";
   let timedOut = false;
@@ -100,16 +105,16 @@ async function controllerCall(controller, argv, timeout = 45000) {
   return stdout.trim();
 }
 
-async function controllerCallBestEffort(controller, argv) {
+async function controllerCallBestEffort(controller, argv, timeout = 45000, controlSecret = null) {
   try {
-    await controllerCall(controller, argv);
+    await controllerCall(controller, argv, timeout, controlSecret);
     return true;
   } catch {
     return false;
   }
 }
 
-async function beginExecution(controller, envelope, session, hash) {
+async function beginExecution(controller, envelope, session, hash, controlSecret) {
   return controllerCall(controller, [
     "begin-dispatch-execution",
     "--run", envelope.run_id,
@@ -117,23 +122,24 @@ async function beginExecution(controller, envelope, session, hash) {
     "--dispatch-id", envelope.dispatch_id,
     "--session", session,
     "--envelope-sha256", hash,
-    "--adapter-pid", String(process.pid)
+    "--adapter-pid", String(process.pid),
+    "--control-secret-sha256", sha256(controlSecret)
   ]);
 }
 
-async function recordExecutionFailure(controller, envelope, session, terminationVerified, detail) {
+async function recordExecutionFailure(controller, envelope, session, controlSecret, processGroupEmpty, detail) {
   return controllerCallBestEffort(controller, [
     "record-dispatch-execution-failure",
     "--run", envelope.run_id,
     "--node", envelope.node_id,
     "--dispatch-id", envelope.dispatch_id,
     "--session", session,
-    "--termination-verified", terminationVerified ? "true" : "false",
+    "--process-group-empty", processGroupEmpty ? "true" : "false",
     "--detail", detail
-  ]);
+  ], 45000, controlSecret);
 }
 
-async function ack(controller, envelope, session, hash) {
+async function ack(controller, envelope, session, hash, controlSecret) {
   return controllerCall(controller, [
     "record-dispatch-ack",
     "--run", envelope.run_id,
@@ -141,10 +147,10 @@ async function ack(controller, envelope, session, hash) {
     "--dispatch-id", envelope.dispatch_id,
     "--session", session,
     "--envelope-sha256", hash
-  ]);
+  ], 45000, controlSecret);
 }
 
-async function inspectExecution(controller, envelope, session) {
+async function inspectExecution(controller, envelope, session, controlSecret) {
   try {
     const stdout = await controllerCall(controller, [
       "inspect-dispatch-execution",
@@ -152,14 +158,14 @@ async function inspectExecution(controller, envelope, session) {
       "--node", envelope.node_id,
       "--dispatch-id", envelope.dispatch_id,
       "--session", session
-    ]);
+    ], 45000, controlSecret);
     return JSON.parse(stdout.trim().split(/\r?\n/).at(-1));
   } catch {
     return null;
   }
 }
 
-async function heartbeat(controller, envelope, session, streamOffset) {
+async function heartbeat(controller, envelope, session, controlSecret, streamOffset) {
   return controllerCallBestEffort(controller, [
     "record-heartbeat",
     "--run", envelope.run_id,
@@ -167,10 +173,10 @@ async function heartbeat(controller, envelope, session, streamOffset) {
     "--dispatch-id", envelope.dispatch_id,
     "--session", session,
     "--stream-offset", String(streamOffset)
-  ]);
+  ], 45000, controlSecret);
 }
 
-async function recordChildExit(controller, envelope, session, exitCode, signal) {
+async function recordChildExit(controller, envelope, session, controlSecret, exitCode, signal) {
   const argv = [
     "record-dispatch-child-exit",
     "--run", envelope.run_id,
@@ -180,7 +186,7 @@ async function recordChildExit(controller, envelope, session, exitCode, signal) 
   ];
   if (exitCode !== null && exitCode !== undefined) argv.push("--exit-code", String(exitCode));
   if (signal) argv.push("--signal", String(signal));
-  return controllerCallBestEffort(controller, argv);
+  return controllerCallBestEffort(controller, argv, 45000, controlSecret);
 }
 
 function adapterScriptDir() {
@@ -216,7 +222,26 @@ function seatContextFor(envelope, deadlineAt) {
 }
 
 function streamOffset(logFile) {
-  try { return fs.statSync(logFile).size; } catch { return 0; }
+  let bytes;
+  try { bytes = fs.readFileSync(logFile); } catch { return 0; }
+  let offset = 0;
+  let lineStart = 0;
+  while (lineStart < bytes.length) {
+    const newline = bytes.indexOf(10, lineStart);
+    if (newline < 0) break;
+    const line = bytes.subarray(lineStart, newline).toString("utf8");
+    if (line.trim()) {
+      try {
+        const event = JSON.parse(line);
+        if (!event || typeof event !== "object") break;
+      } catch {
+        break;
+      }
+    }
+    offset = newline + 1;
+    lineStart = newline + 1;
+  }
+  return offset;
 }
 
 function signalChildGroup(child, signal) {
@@ -274,7 +299,9 @@ function ingestionEvidenceInFile(file, envelope, session, envelopeHash) {
       && proof.node_id === envelope.node_id
       && proof.dispatch_id === envelope.dispatch_id
       && proof.envelope_sha256 === envelopeHash
-      && proof.adapter_session === session;
+      && proof.adapter_session === session
+      && typeof proof.started_at === "string"
+      && !Number.isNaN(Date.parse(proof.started_at));
   } catch {
     return false;
   }
@@ -285,7 +312,7 @@ async function waitForIngestionEvidence(child, file, envelope, session, envelope
   while (Date.now() < deadline) {
     if (ingestionEvidenceInFile(file, envelope, session, envelopeHash)) return;
     if (childExited(child)) throw new Error(`claude exited before one-shot ingestion evidence appeared (exit ${child.exitCode}); inspect ${file}`);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => setTimeout(resolve, 200));
   }
   throw new Error(`timed out waiting for exact one-shot ingestion evidence in ${file}`);
 }
@@ -295,7 +322,7 @@ async function waitForSessionEvidence(child, logFile, session, timeoutMs = 10000
   while (Date.now() < deadline) {
     if (sessionEvidenceInLog(logFile, session)) return;
     if (childExited(child)) throw new Error(`claude exited before session evidence appeared (exit ${child.exitCode}); inspect ${logFile}`);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => setTimeout(resolve, 200));
   }
   throw new Error(`timed out waiting for exact Claude stream-json init evidence in ${logFile}`);
 }
@@ -304,35 +331,43 @@ function failurePayload(kind, envelope, session, pid, logFile, error, extra = {}
   return { ok: false, kind, schema_version: 1, run_id: envelope.run_id, node_id: envelope.node_id, dispatch_id: envelope.dispatch_id, session, pid, claude_log: logFile, error: String(error.message || error), ...extra };
 }
 
-async function superviseChild(child, controller, envelope, session, logFile, deadlineAt = null, seat = null) {
+async function superviseChild(child, controller, envelope, session, controlSecret, logFile, deadlineAt = null, seat = null) {
   const heartbeatMs = Number(process.env.FEATURE_ORCHESTRATOR_ADAPTER_HEARTBEAT_MS ?? "60000");
   const interval = Number.isFinite(heartbeatMs) ? Math.max(1000, heartbeatMs) : 60000;
   let lastHeartbeat = Date.now();
   let lastHeartbeatOffset = streamOffset(logFile);
   let deadlineTerminated = false;
+  let deadlineProcessGroupEmpty = true;
+  let heartbeatTransportFailures = 0;
   while (!childExited(child)) {
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await new Promise((resolve) => setTimeout(resolve, 1000));
     if (deadlineAt && Date.now() > new Date(deadlineAt).getTime()) {
       deadlineTerminated = true;
-      await terminateChildAndVerify(child, 5000);
+      deadlineProcessGroupEmpty = await terminateChildAndVerify(child, 5000);
       break;
     }
     const currentOffset = streamOffset(logFile);
     if (Date.now() - lastHeartbeat >= interval && currentOffset > lastHeartbeatOffset) {
       if (seat?.initialized) seatLiveness(["heartbeat", "--run-dir", seat.runDir, "--seat", seat.seat]);
-      await heartbeat(controller, envelope, session, currentOffset);
-      lastHeartbeat = Date.now();
-      lastHeartbeatOffset = currentOffset;
+      const recorded = await heartbeat(controller, envelope, session, controlSecret, currentOffset);
+      if (recorded) {
+        lastHeartbeat = Date.now();
+        lastHeartbeatOffset = currentOffset;
+      } else heartbeatTransportFailures += 1;
     }
   }
   const exitCode = child.exitCode;
   const signal = child.signalCode ?? null;
-  if (seat?.initialized) seatLiveness(["sweep", "--run-dir", seat.runDir, "--seat", seat.seat, "--exited", "true", "--exit-code", String(exitCode ?? 1)]);
-  const exitRecorded = await recordChildExit(controller, envelope, session, exitCode, signal);
+  const terminationKnown = !deadlineTerminated || deadlineProcessGroupEmpty;
+  if (seat?.initialized && terminationKnown) seatLiveness(["sweep", "--run-dir", seat.runDir, "--seat", seat.seat, "--exited", "true", "--exit-code", String(exitCode ?? 1)]);
+  const exitRecorded = terminationKnown ? await recordChildExit(controller, envelope, session, controlSecret, exitCode, signal) : false;
   return {
     exit_code: exitCode,
     signal,
     deadline_terminated: deadlineTerminated,
+    process_group_empty: deadlineTerminated ? deadlineProcessGroupEmpty : true,
+    heartbeat_transport_failures: heartbeatTransportFailures,
+    seat_liveness_initialized: Boolean(seat?.initialized),
     child_exit_recorded: exitRecorded
   };
 }
@@ -348,26 +383,30 @@ async function main() {
   if (envelope.kind !== "dispatch-envelope" || envelope.schema_version !== 1) throw new Error("not a schema v1 dispatch envelope");
   if (envelope.harness_invoke?.skill !== "soleur:one-shot") throw new Error("envelope does not invoke soleur:one-shot");
   const session = crypto.randomUUID();
+  const controlSecret = crypto.randomBytes(32).toString("hex");
   const controlFile = controlFileFor(bytes, envelopeHash, envelope, session);
   const ingestionFile = `${envelope.receipt_path}.ingestion.json`;
-  const prompt = `/soleur:one-shot --orchestrated-child --orchestrator-envelope-file ${controlFile} --orchestrator-envelope-sha256 ${envelopeHash} --orchestrator-adapter-session ${session} --orchestrator-ingestion-path ${ingestionFile} -- ${briefText(envelope)}`;
+  const prompt = `/soleur:one-shot --orchestrated-child --orchestrator-adapter-env-contract soleur-orchestrator-env-v1 -- ${briefText(envelope)}`;
   const command = ["claude", ["--session-id", session, "--output-format", "stream-json", "--verbose", "-p", prompt]];
   if (args.harness === "print-command") {
-    process.stdout.write(`${JSON.stringify({ ok: true, kind: "dispatch-adapter-plan", schema_version: 1, harness: args.harness, session, envelope_sha256: envelopeHash, control_file: controlFile, ingestion_file: ingestionFile, command: { executable: command[0], args: command[1] } })}\n`);
+    writeMachineLine({ ok: true, kind: "dispatch-adapter-plan", schema_version: 1, harness: args.harness, session, envelope_sha256: envelopeHash, control_file: controlFile, ingestion_file: ingestionFile, command: { executable: command[0], args: command[1] } });
     return;
   }
 
   try {
-    await beginExecution(args.controller, envelope, session, envelopeHash);
+    await beginExecution(args.controller, envelope, session, envelopeHash, controlSecret);
   } catch (error) {
-    process.stdout.write(`${JSON.stringify(failurePayload("dispatch-adapter-lease-failure", envelope, session, null, null, error))}\n`);
+    writeMachineLine(failurePayload("dispatch-adapter-lease-failure", envelope, session, null, null, error));
     process.exit(1);
   }
 
   const logFile = `${args.envelope}.claude-stream.jsonl`;
-  const outFd = fs.openSync(logFile, "w");
-  const child = spawn(command[0], command[1], { detached: true, stdio: ["ignore", outFd, outFd], env: { ...process.env, SOLEUR_ORCHESTRATOR_INGESTION_PATH: ingestionFile, SOLEUR_ORCHESTRATOR_ADAPTER_SESSION: session, SOLEUR_ORCHESTRATOR_RUN_ID: envelope.run_id, SOLEUR_ORCHESTRATOR_NODE_ID: envelope.node_id, SOLEUR_ORCHESTRATOR_DISPATCH_ID: envelope.dispatch_id, SOLEUR_ORCHESTRATOR_ENVELOPE_SHA256: envelopeHash } });
+  const stderrFile = `${args.envelope}.claude-stderr.log`;
+  const outFd = fs.openSync(logFile, "w", 0o600);
+  const errFd = fs.openSync(stderrFile, "w", 0o600);
+  const child = spawn(command[0], command[1], { detached: true, stdio: ["ignore", outFd, errFd], env: { ...process.env, SOLEUR_ORCHESTRATOR_INGESTION_PATH: ingestionFile, SOLEUR_ORCHESTRATOR_ADAPTER_SESSION: session, SOLEUR_ORCHESTRATOR_RUN_ID: envelope.run_id, SOLEUR_ORCHESTRATOR_NODE_ID: envelope.node_id, SOLEUR_ORCHESTRATOR_DISPATCH_ID: envelope.dispatch_id, SOLEUR_ORCHESTRATOR_ENVELOPE_SHA256: envelopeHash, SOLEUR_ORCHESTRATOR_ENVELOPE_FILE: controlFile } });
   fs.closeSync(outFd);
+  fs.closeSync(errFd);
   child.on("error", () => { /* waitForSessionEvidence classifies startup failure below */ });
   try {
     await new Promise((resolve, reject) => {
@@ -375,8 +414,8 @@ async function main() {
       child.once("error", reject);
     });
   } catch (error) {
-    await recordExecutionFailure(args.controller, envelope, session, true, String(error.message || error));
-    process.stdout.write(`${JSON.stringify(failurePayload("dispatch-adapter-startup-failure", envelope, session, child.pid ?? null, logFile, error, { termination_verified: true }))}\n`);
+    await recordExecutionFailure(args.controller, envelope, session, controlSecret, true, String(error.message || error));
+    writeMachineLine(failurePayload("dispatch-adapter-startup-failure", envelope, session, child.pid ?? null, logFile, error, { process_group_empty: true, claude_stderr: stderrFile }));
     process.exit(1);
   }
   try {
@@ -384,9 +423,9 @@ async function main() {
     const ingestionTimeoutMs = Number(process.env.FEATURE_ORCHESTRATOR_ADAPTER_INGESTION_TIMEOUT_MS ?? "120000");
     await waitForIngestionEvidence(child, ingestionFile, envelope, session, envelopeHash, Number.isFinite(ingestionTimeoutMs) ? Math.max(1, ingestionTimeoutMs) : 120000);
   } catch (error) {
-    const terminationVerified = await terminateChildAndVerify(child);
-    await recordExecutionFailure(args.controller, envelope, session, terminationVerified, String(error.message || error));
-    process.stdout.write(`${JSON.stringify(failurePayload("dispatch-adapter-startup-failure", envelope, session, child.pid, logFile, error, { termination_verified: terminationVerified }))}\n`);
+    const processGroupEmpty = await terminateChildAndVerify(child);
+    await recordExecutionFailure(args.controller, envelope, session, controlSecret, processGroupEmpty, String(error.message || error));
+    writeMachineLine(failurePayload("dispatch-adapter-startup-failure", envelope, session, child.pid, logFile, error, { process_group_empty: processGroupEmpty, claude_stderr: stderrFile }));
     process.exit(1);
   }
   let acceptedAck = null;
@@ -394,24 +433,28 @@ async function main() {
     const startupGraceMs = Number(process.env.FEATURE_ORCHESTRATOR_ADAPTER_STARTUP_GRACE_MS ?? "1500");
     await new Promise((resolve) => setTimeout(resolve, Number.isFinite(startupGraceMs) ? Math.max(0, startupGraceMs) : 1500));
     if (childExited(child)) throw new Error(`claude exited before dispatch acknowledgment (exit ${child.exitCode}); inspect ${logFile}`);
-    const ackOutput = await ack(args.controller, envelope, session, envelopeHash);
+    const ackOutput = await ack(args.controller, envelope, session, envelopeHash, controlSecret);
     acceptedAck = JSON.parse(ackOutput);
-    process.stdout.write(`${JSON.stringify({ ok: true, kind: "dispatch-adapter-acceptance", schema_version: 1, harness: args.harness, session, pid: child.pid, envelope_sha256: envelopeHash, control_file: controlFile, ingestion_file: ingestionFile, claude_log: logFile, ack: acceptedAck })}\n`);
+    writeMachineLine({ ok: true, kind: "dispatch-adapter-acceptance", schema_version: 1, harness: args.harness, session, pid: child.pid, envelope_sha256: envelopeHash, control_file: controlFile, ingestion_file: ingestionFile, claude_log: logFile, claude_stderr: stderrFile, ack: acceptedAck });
   } catch (error) {
-    const inspection = await inspectExecution(args.controller, envelope, session);
+    const inspection = await inspectExecution(args.controller, envelope, session, controlSecret);
     if (inspection?.correlated && inspection?.dispatch_ack?.dispatch_id === envelope.dispatch_id && inspection?.dispatch_ack?.session === session && inspection?.node_state === "active") {
       acceptedAck = { ...inspection.dispatch_ack, deadline_at: inspection.deadline_at };
-      process.stdout.write(`${JSON.stringify({ ok: true, kind: "dispatch-adapter-acceptance", schema_version: 1, harness: args.harness, session, pid: child.pid, envelope_sha256: envelopeHash, control_file: controlFile, ingestion_file: ingestionFile, claude_log: logFile, ack: acceptedAck, recovered_after_ambiguous_ack: true })}\n`);
+      writeMachineLine({ ok: true, kind: "dispatch-adapter-acceptance", schema_version: 1, harness: args.harness, session, pid: child.pid, envelope_sha256: envelopeHash, control_file: controlFile, ingestion_file: ingestionFile, claude_log: logFile, claude_stderr: stderrFile, ack: acceptedAck, recovered_after_ambiguous_ack: true });
     } else {
-      const terminationVerified = await terminateChildAndVerify(child);
-      await recordExecutionFailure(args.controller, envelope, session, terminationVerified, String(error.message || error));
-      process.stdout.write(`${JSON.stringify(failurePayload("dispatch-adapter-ack-failure", envelope, session, child.pid, logFile, error, { termination_verified: terminationVerified, inspection }))}\n`);
+      const processGroupEmpty = await terminateChildAndVerify(child);
+      await recordExecutionFailure(args.controller, envelope, session, controlSecret, processGroupEmpty, String(error.message || error));
+      writeMachineLine(failurePayload("dispatch-adapter-ack-failure", envelope, session, child.pid, logFile, error, { process_group_empty: processGroupEmpty, claude_stderr: stderrFile, inspection }));
       process.exit(1);
     }
   }
   const seat = seatContextFor(envelope, acceptedAck?.deadline_at ?? null);
-  const exitEvidence = await superviseChild(child, args.controller, envelope, session, logFile, acceptedAck?.deadline_at ?? null, seat);
-  process.stdout.write(`${JSON.stringify({ ok: true, kind: "dispatch-adapter-child-exit", schema_version: 1, run_id: envelope.run_id, node_id: envelope.node_id, dispatch_id: envelope.dispatch_id, session, pid: child.pid, claude_log: logFile, ...exitEvidence })}\n`);
+  const exitEvidence = await superviseChild(child, args.controller, envelope, session, controlSecret, logFile, acceptedAck?.deadline_at ?? null, seat);
+  if (exitEvidence.deadline_terminated && !exitEvidence.process_group_empty) {
+    writeMachineLine({ ok: false, kind: "dispatch-adapter-termination-unverified", schema_version: 1, run_id: envelope.run_id, node_id: envelope.node_id, dispatch_id: envelope.dispatch_id, session, pid: child.pid, claude_log: logFile, claude_stderr: stderrFile, ...exitEvidence });
+    process.exit(1);
+  }
+  writeMachineLine({ ok: true, kind: "dispatch-adapter-child-exit", schema_version: 1, run_id: envelope.run_id, node_id: envelope.node_id, dispatch_id: envelope.dispatch_id, session, pid: child.pid, claude_log: logFile, claude_stderr: stderrFile, ...exitEvidence });
 }
 
 main().catch((error) => {

@@ -68,9 +68,12 @@ if [[ "$1" == "api" ]]; then
   if [[ "$*" == *"rules/branches/main"* ]]; then
     printf '%s
 ' '[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci","integration_id":123}]}}]]'
+  elif [[ "$*" == *"actions/runs?"* ]]; then
+    printf '%s
+' '{"workflow_runs":[]}'
   else
     printf '%s
-' '[{"check_runs":[{"name":"ci","status":"completed","conclusion":"success","head_sha":"0123456789abcdef0123456789abcdef01234567","started_at":"2026-11-28T00:00:00Z","id":1,"app":{"id":123},"check_suite":{"id":1}}]}]'
+' '[{"check_runs":[{"name":"ci","status":"completed","conclusion":"success","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","started_at":"2026-11-27T23:55:00Z","completed_at":"2026-11-27T23:59:00Z","id":1,"app":{"id":123},"check_suite":{"id":1}}]}]'
   fi
   exit 0
 fi
@@ -89,7 +92,7 @@ run_cli() {
   shift 2
   set +e
   local gh_bin="${FEATURE_ORCHESTRATOR_GH_BIN:-$SUITE_TMP/mock-gh-default}"
-  FEATURE_ORCHESTRATOR_GH_BIN="$gh_bin" FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" "$@" >"$out_file" 2>&1
+  FEATURE_ORCHESTRATOR_CONTROL_SECRET=test-control-secret FEATURE_ORCHESTRATOR_GH_BIN="$gh_bin" FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" "$@" >"$out_file" 2>&1
   local rc=$?
   set -e
   printf '%s' "$rc" >"$rc_file"
@@ -100,7 +103,7 @@ run_cli_state() {
   shift 3
   set +e
   local gh_bin="${FEATURE_ORCHESTRATOR_GH_BIN:-$SUITE_TMP/mock-gh-default}"
-  FEATURE_ORCHESTRATOR_GH_BIN="$gh_bin" FEATURE_ORCHESTRATOR_STATE_ROOT="$state_root" node "$CLI" "$@" >"$out_file" 2>&1
+  FEATURE_ORCHESTRATOR_CONTROL_SECRET=test-control-secret FEATURE_ORCHESTRATOR_GH_BIN="$gh_bin" FEATURE_ORCHESTRATOR_STATE_ROOT="$state_root" node "$CLI" "$@" >"$out_file" 2>&1
   local rc=$?
   set -e
   printf '%s' "$rc" >"$rc_file"
@@ -116,7 +119,7 @@ for envelope in payload.get('dispatch_envelopes',[]):
 PYACK
   while IFS=$'	' read -r node_id dispatch_id envelope_sha256; do
     [[ -n "$node_id" ]] || continue
-    run_cli "$SUITE_TMP/begin-$tag-$node_id.out" "$SUITE_TMP/begin-$tag-$node_id.rc" begin-dispatch-execution --run "$run_id" --node "$node_id" --dispatch-id "$dispatch_id" --envelope-sha256 "$envelope_sha256" --session "test-session-$tag-$node_id" --adapter-pid 999999
+    run_cli "$SUITE_TMP/begin-$tag-$node_id.out" "$SUITE_TMP/begin-$tag-$node_id.rc" begin-dispatch-execution --run "$run_id" --node "$node_id" --dispatch-id "$dispatch_id" --envelope-sha256 "$envelope_sha256" --session "test-session-$tag-$node_id" --adapter-pid 999999 --control-secret-sha256 d3a736e05e84d8f17decac4eba3dee668372eeb360e4ec3dac1db9b05f0ec363
     assert_eq "0" "$(cat "$SUITE_TMP/begin-$tag-$node_id.rc")" "dispatch execution lease for $run_id/$node_id is acquired"
     run_cli "$SUITE_TMP/ack-$tag-$node_id.out" "$SUITE_TMP/ack-$tag-$node_id.rc" record-dispatch-ack --run "$run_id" --node "$node_id" --dispatch-id "$dispatch_id" --envelope-sha256 "$envelope_sha256" --session "test-session-$tag-$node_id"
     assert_eq "0" "$(cat "$SUITE_TMP/ack-$tag-$node_id.rc")" "dispatch acknowledgment for $run_id/$node_id succeeds"
@@ -682,11 +685,11 @@ envelope_hash=$(sha256sum "$envelope_file" | awk '{print $1}')
 node "$REPO_ROOT/plugins/soleur/skills/feature-orchestrator/scripts/dispatch-envelope-adapter.mjs" --envelope "$envelope_file" --expected-sha256 "$envelope_hash" --controller "$CLI" --harness print-command >"$SUITE_TMP/adapter-plan.out" 2>&1
 assert_eq "0" "$?" "dispatch adapter validates exact envelope bytes in print-command mode"
 assert_contains "$(cat "$SUITE_TMP/adapter-plan.out")" '"kind":"dispatch-adapter-plan"' "dispatch adapter emits machine-readable invocation plan"
-assert_contains "$(cat "$SUITE_TMP/adapter-plan.out")" '--orchestrator-envelope-file' "dispatch adapter passes exact envelope metadata by control file"
+assert_contains "$(cat "$SUITE_TMP/adapter-plan.out")" '--orchestrator-adapter-env-contract soleur-orchestrator-env-v1' "dispatch adapter uses the whitespace-safe environment contract"
 assert_contains "$(cat "$SUITE_TMP/adapter-plan.out")" '"control_file"' "dispatch adapter plan names the byte-exact control file"
 assert_contains "$(cat "$SUITE_TMP/adapter-plan.out")" '--verbose' "dispatch adapter uses the stream-json verbose contract"
-assert_contains "$(cat "$SUITE_TMP/adapter-plan.out")" '--orchestrator-envelope-sha256' "dispatch adapter passes the expected envelope hash to the child"
-assert_contains "$(cat "$SUITE_TMP/adapter-plan.out")" '--orchestrator-ingestion-path' "dispatch adapter requires positive one-shot ingestion proof"
+assert_contains "$(cat "$SUITE_TMP/adapter-plan.out")" '"envelope_sha256"' "dispatch adapter plan carries the expected envelope hash for the child environment"
+assert_contains "$(cat "$SUITE_TMP/adapter-plan.out")" '"ingestion_file"' "dispatch adapter requires positive one-shot ingestion proof"
 
 
 echo "=== T19b: PATH-stubbed Claude adapter observes session evidence and acks before completion ==="
@@ -712,7 +715,7 @@ printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$session"
 if [[ -n "${SOLEUR_ORCHESTRATOR_INGESTION_PATH:-}" ]]; then
   printf '{"schema_version":1,"kind":"orchestrated-child-ingestion","run_id":"%s","node_id":"%s","dispatch_id":"%s","envelope_sha256":"%s","adapter_session":"%s","started_at":"2026-11-28T00:00:00Z"}\n' "$SOLEUR_ORCHESTRATOR_RUN_ID" "$SOLEUR_ORCHESTRATOR_NODE_ID" "$SOLEUR_ORCHESTRATOR_DISPATCH_ID" "$SOLEUR_ORCHESTRATOR_ENVELOPE_SHA256" "$SOLEUR_ORCHESTRATOR_ADAPTER_SESSION" > "$SOLEUR_ORCHESTRATOR_INGESTION_PATH"
 fi
-sleep 0.2
+sleep 2
 SH
 chmod +x "$SUITE_TMP/t19b-bin/claude"
 FEATURE_ORCHESTRATOR_ADAPTER_STARTUP_GRACE_MS=10 PATH="$SUITE_TMP/t19b-bin:$PATH" FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$REPO_ROOT/plugins/soleur/skills/feature-orchestrator/scripts/dispatch-envelope-adapter.mjs" --envelope "$t19b_envelope" --expected-sha256 "$t19b_envelope_hash" --controller "$CLI" --harness claude-code >"$SUITE_TMP/t19b-adapter.out" 2>&1
@@ -1029,7 +1032,7 @@ retry_envelope_hash=$(python3 -c 'import json,sys; print(json.load(open(sys.argv
 run_cli "$SUITE_TMP/t29badhash.out" "$SUITE_TMP/t29badhash.rc" record-dispatch-ack --run run-t29 --node a --dispatch-id "$retry_dispatch_id" --envelope-sha256 bogus --session test-session-badhash
 assert_eq "1" "$(cat "$SUITE_TMP/t29badhash.rc")" "correct dispatch id with wrong envelope hash fails closed"
 assert_contains "$(cat "$SUITE_TMP/t29badhash.out")" 'dispatch-envelope-hash-mismatch' "wrong envelope hash takes the hash-mismatch path"
-run_cli "$SUITE_TMP/t29begin.out" "$SUITE_TMP/t29begin.rc" begin-dispatch-execution --run run-t29 --node a --dispatch-id "$retry_dispatch_id" --envelope-sha256 "$retry_envelope_hash" --session test-session-t29-retry --adapter-pid 999999
+run_cli "$SUITE_TMP/t29begin.out" "$SUITE_TMP/t29begin.rc" begin-dispatch-execution --run run-t29 --node a --dispatch-id "$retry_dispatch_id" --envelope-sha256 "$retry_envelope_hash" --session test-session-t29-retry --adapter-pid 999999 --control-secret-sha256 d3a736e05e84d8f17decac4eba3dee668372eeb360e4ec3dac1db9b05f0ec363
 assert_eq "0" "$(cat "$SUITE_TMP/t29begin.rc")" "valid retry execution lease is acquired"
 run_cli "$SUITE_TMP/t29ack.out" "$SUITE_TMP/t29ack.rc" record-dispatch-ack --run run-t29 --node a --dispatch-id "$retry_dispatch_id" --envelope-sha256 "$retry_envelope_hash" --session test-session-t29-retry
 assert_eq "0" "$(cat "$SUITE_TMP/t29ack.rc")" "valid retry dispatch acknowledgment succeeds"
@@ -1227,7 +1230,7 @@ t35_ackfail_rc=$?
 set -e
 assert_eq "1" "$t35_ackfail_rc" "adapter exits nonzero when dispatch acknowledgment fails"
 assert_contains "$(cat "$SUITE_TMP/t35ackfail.out")" 'dispatch-adapter-ack-failure' "ack failure is machine-classified"
-assert_contains "$(cat "$SUITE_TMP/t35ackfail.out")" '"termination_verified":true' "ack failure verifies child process termination"
+assert_contains "$(cat "$SUITE_TMP/t35ackfail.out")" '"process_group_empty":true' "ack failure reports child process-group emptiness without treating it as termination proof"
 assert_contains "$(cat "$STATE/run-t35/journal.json")" 'dispatch-execution-failed-before-acceptance' "controller journals adapter execution failure"
 
 
@@ -1293,7 +1296,7 @@ PY37
 chmod +x "$SUITE_TMP/mock-gh-failing-ci"
 FEATURE_ORCHESTRATOR_GH_BIN="$SUITE_TMP/mock-gh-failing-ci" run_cli "$SUITE_TMP/t37rec.out" "$SUITE_TMP/t37rec.rc" record-receipt --run run-t37 --node a --receipt "$SUITE_TMP/receipt-t37.json" --postmerge-artifact "$SUITE_TMP/postmerge-t37.json" --pr 37
 assert_eq "0" "$(cat "$SUITE_TMP/t37rec.rc")" "failing-ci receipt is recorded for reconciliation"
-assert_contains "$(cat "$SUITE_TMP/t37rec.out")" 'required-check-not-passing:ci:failure' "independently queried failing checks are named"
+assert_contains "$(cat "$SUITE_TMP/t37rec.out")" 'required-check-not-green-at-merge:ci:failure' "independently queried failing checks are named"
 assert_contains "$(cat "$SUITE_TMP/t37rec.out")" '"state":"unaccounted"' "child-pass testimony cannot complete when independent checks fail"
 
 
@@ -1309,8 +1312,13 @@ envelope=payload['dispatch_envelopes'][0]
 print(f"{envelope['node_id']}\t{envelope['dispatch_id']}\t{envelope['envelope_sha256']}")
 PY38
 IFS=$'\t' read -r t38_node t38_dispatch t38_hash < "$SUITE_TMP/t38-env.tsv"
-run_cli "$SUITE_TMP/t38begin.out" "$SUITE_TMP/t38begin.rc" begin-dispatch-execution --run run-t38 --node "$t38_node" --dispatch-id "$t38_dispatch" --envelope-sha256 "$t38_hash" --session test-session-t38 --adapter-pid 999999
+sleep 30 & t38_pid=$!
+run_cli "$SUITE_TMP/t38begin.out" "$SUITE_TMP/t38begin.rc" begin-dispatch-execution --run run-t38 --node "$t38_node" --dispatch-id "$t38_dispatch" --envelope-sha256 "$t38_hash" --session test-session-t38 --adapter-pid "$t38_pid" --control-secret-sha256 d3a736e05e84d8f17decac4eba3dee668372eeb360e4ec3dac1db9b05f0ec363
 assert_eq "0" "$(cat "$SUITE_TMP/t38begin.rc")" "run-t38 pre-ack execution lease is acquired"
+run_cli "$SUITE_TMP/t38live.out" "$SUITE_TMP/t38live.rc" status --run run-t38 --json
+assert_contains "$(cat "$SUITE_TMP/t38live.out")" '"state":"offered"' "live pre-ack adapter positive control keeps the lease offered"
+kill "$t38_pid" 2>/dev/null || true
+wait "$t38_pid" 2>/dev/null || true
 run_cli "$SUITE_TMP/t38status.out" "$SUITE_TMP/t38status.rc" status --run run-t38 --json
 assert_contains "$(cat "$SUITE_TMP/t38status.out")" '"state":"unaccounted"' "dead pre-ack adapter no longer strands the node as offered"
 assert_contains "$(cat "$SUITE_TMP/t38status.out")" 'adapter-lost-before-acceptance' "dead pre-ack adapter has an explicit reconciliation classification"
@@ -1372,8 +1380,8 @@ import sys
 p=sys.argv[1]
 s=open(p).read()
 s=s.replace('37) branch="feat-orc-run-t37-a"; path="plugins/soleur/skills/alpha/SKILL.md" ;;','41) branch="feat-orc-run-t41-a"; path="plugins/soleur/skills/alpha/SKILL.md" ;;')
-old='[{"check_runs":[{"name":"ci","status":"completed","conclusion":"success","head_sha":"0123456789abcdef0123456789abcdef01234567","started_at":"2026-11-28T00:00:00Z","id":1,"app":{"id":123},"check_suite":{"id":1}}]}]'
-new='[{"check_runs":[{"name":"ci","status":"completed","conclusion":"failure","head_sha":"0123456789abcdef0123456789abcdef01234567","started_at":"2026-11-28T00:00:00Z","id":1,"app":{"id":123},"check_suite":{"id":1}}]},{"check_runs":[{"name":"ci","status":"completed","conclusion":"success","head_sha":"0123456789abcdef0123456789abcdef01234567","started_at":"2026-11-28T00:05:00Z","id":2,"app":{"id":123},"check_suite":{"id":1}}]}]'
+old='[{"check_runs":[{"name":"ci","status":"completed","conclusion":"success","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","started_at":"2026-11-27T23:55:00Z","completed_at":"2026-11-27T23:59:00Z","id":1,"app":{"id":123},"check_suite":{"id":1}}]}]'
+new='[{"check_runs":[{"name":"ci","status":"completed","conclusion":"failure","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","started_at":"2026-11-27T23:50:00Z","completed_at":"2026-11-27T23:54:00Z","id":1,"app":{"id":123},"check_suite":{"id":1}}]},{"check_runs":[{"name":"ci","status":"completed","conclusion":"success","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","started_at":"2026-11-27T23:55:00Z","completed_at":"2026-11-27T23:59:00Z","id":2,"app":{"id":123},"check_suite":{"id":1}}]}]'
 if old not in s: raise SystemExit('mock check-runs payload not found')
 s=s.replace(old,new)
 open(p,'w').write(s)
@@ -1416,9 +1424,139 @@ assert_eq "0" "$t42_adapter_rc" "fixture adapter exits successfully after accept
 assert_contains "$(cat "$SUITE_TMP/t42adapter.out")" 'dispatch-adapter-acceptance' "fixture adapter records positive acceptance"
 assert_contains "$(cat "$SUITE_TMP/t42adapter.out")" 'dispatch-adapter-child-exit' "fixture adapter emits child-exit evidence"
 assert_contains "$(cat "$SUITE_TMP/t42adapter.out")" '"child_exit_recorded":true' "fixture adapter journals exact child exit"
+python3 - <<'PYT42' "$STATE/run-t42/journal.json"
+import json,sys
+node=json.load(open(sys.argv[1]))['nodes']['a']
+exit_evidence=node['child_exit']
+assert exit_evidence['exit_code'] == 0, exit_evidence
+assert exit_evidence['signal'] is None, exit_evidence
+print('exact-child-exit-ok')
+PYT42
 assert_contains "$(cat "$STATE/run-t42/journal.json")" '"state":"active"' "child exit alone does not claim terminal completion"
 t42_seat_count=$(find "$STATE/run-t42/adapter-liveness/seats" -type f -name '*.json' 2>/dev/null | wc -l)
 assert_eq "1" "$t42_seat_count" "fixture adapter initializes exactly one ADR-332 liveness seat"
+
+
+
+echo "=== T43: ambiguous successful ack transport is recovered before termination ==="
+run_cli "$SUITE_TMP/t43a.out" "$SUITE_TMP/t43a.rc" approve --graph "$FIXTURES/valid.json" --run run-t43 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t43a.rc")" "run-t43 approval succeeds"
+run_cli "$SUITE_TMP/t43r.out" "$SUITE_TMP/t43r.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t43
+assert_eq "0" "$(cat "$SUITE_TMP/t43r.rc")" "run-t43 offer succeeds"
+t43_envelope=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["a"]["dispatch_envelope_path"])' "$STATE/run-t43/journal.json")
+t43_hash=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["a"]["dispatch_envelope_sha256"])' "$STATE/run-t43/journal.json")
+mkdir -p "$SUITE_TMP/t43-bin"
+cp "$SUITE_TMP/t42-bin/claude" "$SUITE_TMP/t43-bin/claude"
+cat > "$SUITE_TMP/t43-controller-wrapper.mjs" <<'JS'
+import { spawnSync } from "node:child_process";
+const argv = process.argv.slice(2);
+const real = process.env.REAL_ORCHESTRATOR_CONTROLLER;
+if (argv[0] === "record-dispatch-ack") {
+  spawnSync(process.execPath, [real, ...argv], { stdio: "ignore" });
+  process.exit(1);
+}
+const result = spawnSync(process.execPath, [real, ...argv], { stdio: "inherit" });
+process.exit(result.status ?? 1);
+JS
+set +e
+FEATURE_ORCHESTRATOR_ADAPTER_STARTUP_GRACE_MS=10 REAL_ORCHESTRATOR_CONTROLLER="$CLI" PATH="$SUITE_TMP/t43-bin:$PATH" FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$REPO_ROOT/plugins/soleur/skills/feature-orchestrator/scripts/dispatch-envelope-adapter.mjs" --envelope "$t43_envelope" --expected-sha256 "$t43_hash" --controller "$SUITE_TMP/t43-controller-wrapper.mjs" --harness claude-code >"$SUITE_TMP/t43adapter.out" 2>&1
+t43_adapter_rc=$?
+set -e
+assert_eq "0" "$t43_adapter_rc" "ambiguous successful ack transport is recovered"
+assert_contains "$(cat "$SUITE_TMP/t43adapter.out")" '"recovered_after_ambiguous_ack":true' "ack recovery is machine-visible"
+if grep -q 'dispatch-adapter-ack-failure' "$SUITE_TMP/t43adapter.out"; then
+  echo "  FAIL: ambiguous successful ack was misclassified as ack failure"
+  FAIL=$((FAIL + 1))
+else
+  echo "  PASS: ambiguous successful ack is not misclassified as failure"
+  PASS=$((PASS + 1))
+fi
+
+
+echo "=== T44: live nonprogressing pre-ack leases hit an acceptance deadline ==="
+run_cli "$SUITE_TMP/t44a.out" "$SUITE_TMP/t44a.rc" approve --graph "$FIXTURES/valid.json" --run run-t44 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t44a.rc")" "run-t44 approval succeeds"
+run_cli "$SUITE_TMP/t44r.out" "$SUITE_TMP/t44r.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t44
+assert_eq "0" "$(cat "$SUITE_TMP/t44r.rc")" "run-t44 offer succeeds"
+python3 - <<'PY44' "$SUITE_TMP/t44r.out" >"$SUITE_TMP/t44-env.tsv"
+import json,sys
+payload=json.loads(open(sys.argv[1]).read().splitlines()[0])
+envelope=payload['dispatch_envelopes'][0]
+print(f"{envelope['node_id']}\t{envelope['dispatch_id']}\t{envelope['envelope_sha256']}")
+PY44
+IFS=$'\t' read -r t44_node t44_dispatch t44_hash < "$SUITE_TMP/t44-env.tsv"
+run_cli "$SUITE_TMP/t44begin.out" "$SUITE_TMP/t44begin.rc" begin-dispatch-execution --run run-t44 --node "$t44_node" --dispatch-id "$t44_dispatch" --envelope-sha256 "$t44_hash" --session test-session-t44 --adapter-pid "$$" --control-secret-sha256 d3a736e05e84d8f17decac4eba3dee668372eeb360e4ec3dac1db9b05f0ec363
+assert_eq "0" "$(cat "$SUITE_TMP/t44begin.rc")" "run-t44 live pre-ack lease is acquired"
+t44_after_deadline=$(python3 - <<'PYT44' "$STATE/run-t44/journal.json"
+import json,sys,datetime
+j=json.load(open(sys.argv[1]))
+deadline=datetime.datetime.fromisoformat(j['nodes']['a']['dispatch_execution']['acceptance_deadline_at'].replace('Z','+00:00'))
+print((deadline+datetime.timedelta(minutes=1)).isoformat().replace('+00:00','Z'))
+PYT44
+)
+run_cli "$SUITE_TMP/t44status.out" "$SUITE_TMP/t44status.rc" status --run run-t44 --json --now "$t44_after_deadline"
+assert_contains "$(cat "$SUITE_TMP/t44status.out")" 'adapter-acceptance-timeout' "live nonprogressing adapter hits acceptance timeout"
+assert_contains "$(cat "$SUITE_TMP/t44status.out")" '"state":"unaccounted"' "acceptance timeout fails closed rather than wedging offered"
+
+
+echo "=== T45: adapter control and ingestion paths are whitespace-safe environment contracts ==="
+T45_STATE="$SUITE_TMP/state with space"
+mkdir -p "$T45_STATE"
+run_cli_state "$T45_STATE" "$SUITE_TMP/t45a.out" "$SUITE_TMP/t45a.rc" approve --graph "$FIXTURES/valid.json" --run run-t45 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t45a.rc")" "run-t45 approval succeeds"
+run_cli_state "$T45_STATE" "$SUITE_TMP/t45r.out" "$SUITE_TMP/t45r.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t45
+assert_eq "0" "$(cat "$SUITE_TMP/t45r.rc")" "run-t45 offer succeeds"
+t45_envelope=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["a"]["dispatch_envelope_path"])' "$T45_STATE/run-t45/journal.json")
+t45_hash=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["a"]["dispatch_envelope_sha256"])' "$T45_STATE/run-t45/journal.json")
+FEATURE_ORCHESTRATOR_STATE_ROOT="$T45_STATE" node "$REPO_ROOT/plugins/soleur/skills/feature-orchestrator/scripts/dispatch-envelope-adapter.mjs" --envelope "$t45_envelope" --expected-sha256 "$t45_hash" --controller "$CLI" --harness print-command >"$SUITE_TMP/t45plan.out" 2>&1
+assert_contains "$(cat "$SUITE_TMP/t45plan.out")" 'soleur-orchestrator-env-v1' "adapter prompt declares the environment contract"
+if grep -q -- '--orchestrator-envelope-file' "$SUITE_TMP/t45plan.out"; then
+  echo "  FAIL: adapter prompt still embeds a whitespace-delimited control-file argument"
+  FAIL=$((FAIL + 1))
+else
+  echo "  PASS: adapter prompt does not embed whitespace-delimited control paths"
+  PASS=$((PASS + 1))
+fi
+python3 - <<'PY45' "$SUITE_TMP/t45plan.out"
+import json,sys
+plan=json.loads(open(sys.argv[1]).read().splitlines()[0])
+assert ' ' in plan['control_file'], plan['control_file']
+assert ' ' in plan['ingestion_file'], plan['ingestion_file']
+print('whitespace-control-paths-ok')
+PY45
+
+
+echo "=== T46: exact externally verified terminal evidence remains reconcilable after deadline ==="
+run_cli "$SUITE_TMP/t46a.out" "$SUITE_TMP/t46a.rc" approve --graph "$FIXTURES/valid.json" --run run-t46 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t46a.rc")" "run-t46 approval succeeds"
+run_cli "$SUITE_TMP/t46r.out" "$SUITE_TMP/t46r.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t46
+assert_eq "0" "$(cat "$SUITE_TMP/t46r.rc")" "run-t46 dispatch succeeds"
+ack_offered run-t46 "$SUITE_TMP/t46r.out" t46
+python3 - <<'PY46' "$STATE/run-t46/journal.json"
+import json,sys
+p=sys.argv[1]
+j=json.load(open(p))
+j['nodes']['a']['deadline_at']='2026-11-27T00:00:00Z'
+open(p,'w').write(json.dumps(j,indent=2)+'\n')
+PY46
+cat > "$SUITE_TMP/receipt-t46.json" <<'JSON'
+{"schema_version":1,"run_id":"run-t46","node_id":"a","branch":"feat-orc-run-t46-a","pr":46,"merge_sha":"0123456789abcdef0123456789abcdef01234567","terminal_state":"complete","finished_at":"2026-11-28T00:00:00Z"}
+JSON
+cat > "$SUITE_TMP/postmerge-t46.json" <<'JSON'
+{"schema_version":1,"pr":46,"branch":"feat-orc-run-t46-a","merge_commit":"0123456789abcdef0123456789abcdef01234567","status":"pass","ci_on_main":"pass","production_health":"skipped","live_verification":"skipped","verified_at":"2026-11-28T00:00:00Z","blocking_failures":[],"changed_paths":["plugins/soleur/skills/alpha/SKILL.md"]}
+JSON
+inject_dispatch_id run-t46 a "$SUITE_TMP/receipt-t46.json"
+cp "$SUITE_TMP/mock-gh-default" "$SUITE_TMP/mock-gh-t46"
+python3 - <<'PYT46' "$SUITE_TMP/mock-gh-t46"
+import sys
+p=sys.argv[1]
+s=open(p).read().replace('34) branch="feat-orc-run-t34-a"; path="plugins/soleur/skills/alpha/SKILL.md" ;;','46) branch="feat-orc-run-t46-a"; path="plugins/soleur/skills/alpha/SKILL.md" ;;')
+open(p,'w').write(s)
+PYT46
+chmod +x "$SUITE_TMP/mock-gh-t46"
+FEATURE_ORCHESTRATOR_GH_BIN="$SUITE_TMP/mock-gh-t46" run_cli "$SUITE_TMP/t46rec.out" "$SUITE_TMP/t46rec.rc" record-receipt --run run-t46 --node a --receipt "$SUITE_TMP/receipt-t46.json" --postmerge-artifact "$SUITE_TMP/postmerge-t46.json" --pr 46
+assert_eq "0" "$(cat "$SUITE_TMP/t46rec.rc")" "late exact terminal evidence is recorded"
+assert_contains "$(cat "$SUITE_TMP/t46rec.out")" '"state":"complete"' "late exact externally verified evidence can complete the node"
 
 
 echo "Passed: $PASS, Failed: $FAIL"

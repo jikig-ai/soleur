@@ -354,7 +354,6 @@ export function classifyEvidence(input) {
   if (!isObject(value.receipt) || value.receipt.schema_version !== 1 || value.receipt.terminal_state !== "complete" || typeof value.receipt.finished_at !== "string") return finish("malformed-evidence");
   if (!Number.isInteger(value.receipt.pr) || value.receipt.pr !== value.postmergeArtifact.pr) return finish("malformed-evidence");
   if (typeof value.receipt.merge_sha !== "string" || value.receipt.merge_sha !== value.postmergeArtifact.merge_commit) return finish("malformed-evidence");
-  if (value.deadlineExceeded === true) return finish("timeout");
   const expected = value.expected ?? {};
   if (expected.branch !== undefined && value.postmergeArtifact.branch !== undefined && value.postmergeArtifact.branch !== expected.branch) {
     return finish("malformed-evidence");

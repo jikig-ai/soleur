@@ -14,11 +14,12 @@ shift 2
 
 exec 3<>"$lock_file" || exit 65
 if [ "$wait_mode" = "blocking" ]; then
-  flock -x 3 || exit 66
-else
-  case "$wait_mode" in
-    ''|*[!0-9]*) exit 64 ;;
-  esac
-  flock -w "$wait_mode" -E 66 -x 3 || exit $?
+  echo "blocking flock waits are not bounded; pass an integer wait budget" >&2
+  exit 64
 fi
+case "$wait_mode" in
+  ''|*[!0-9]*) exit 64 ;;
+esac
+outer=$((wait_mode + 2))
+timeout -k 1s "${outer}s" flock -w "$wait_mode" -E 66 -x 3 || exit $?
 exec "$@"

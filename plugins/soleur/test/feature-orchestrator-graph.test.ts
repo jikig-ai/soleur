@@ -192,7 +192,7 @@ describe("evidence and terminal classification", () => {
     expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, changed_paths: undefined } }).class).toBe("malformed-evidence");
     expect(classifyEvidence({ ...base, postmergeArtifact: null }).class).toBe("missing-evidence");
     expect(classifyEvidence({ ...base, receipt: null }).class).toBe("missing-evidence");
-    expect(classifyEvidence({ ...base, deadlineExceeded: true }).class).toBe("timeout");
+    expect(classifyEvidence({ ...base, deadlineExceeded: true }).class).toBe("success");
     expect(classifyEvidence({ ...base, receipt: { ...base.receipt, node_id: "wrong" } }).class).toBe("malformed-evidence");
     expect(classifyEvidence({ ...base, postmergeArtifact: { schema_version: 1, status: "pass", branch: "wrong", pr: 12 } }).class).toBe("malformed-evidence");
     expect(classifyEvidence({ ...base, postmergeArtifact: { schema_version: 1, status: "pass", branch: "feat-a", pr: 13 } }).class).toBe("malformed-evidence");
