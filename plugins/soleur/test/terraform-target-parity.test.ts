@@ -637,10 +637,10 @@ describe("bridge-less stage may not target an SSH-provisioned resource (#7539)",
  * #13166: `manual-rerun` runs a second `-auto-approve` apply over SSH on live hosts with no saved
  * plan and no destroy guard, so the alert text this repo owns sends the reader to the reviewed
  * route. `apply_target` DEFAULTS to `manual-rerun`, so the absence of a token proves nothing: the
- * Recovery paragraph and the subject are pinned by EQUALITY, and the rest of each body may not name
- * a lever at all.
+ * Recovery paragraph and the subject are pinned by EQUALITY, and the rest of each body may not contain
+ * the listed tokens.
  *
- * Not covered (stated, not closed): a paraphrase inside a `cause` arm, step summaries, other jobs'
+ * Not covered (stated, not closed): a paraphrase in a `cause` arm or in the rest of a body, step summaries, other jobs'
  * annotations, the composite action's internals, a raw `curl` mail, runbook prose outside the two
  * structural pins below, and text outside these files.
  */
@@ -669,6 +669,16 @@ function expectReviewedRecoveryRoute(wfText: string): void {
   expect(emails.map((e) => e.subject).sort()).toEqual(Object.keys(OPS_EMAILS).sort());
   for (const email of emails) {
     const body = email.body.replace(/\s+/g, " ");
+    // An interpolated step output could carry a command this text check cannot see.
+    const exprs = [...new Set(body.match(/\$\{\{.*?\}\}/g) ?? [])].sort();
+    if (email.subject.includes("SKIPPED")) {
+      expect(exprs).toEqual([
+        "${{ github.repository }}",
+        "${{ github.run_id }}",
+        "${{ github.server_url }}",
+        "${{ steps.ssh_token_gate.outputs.ssh_skip_cause }}",
+      ]);
+    }
     const recovery = body.match(/<p><strong>Recovery.*?<\/p>/g) ?? [];
     expect(recovery).toEqual([OPS_EMAILS[email.subject]]);
     expect(body.replace(recovery[0], "")).not.toMatch(
@@ -8795,27 +8805,25 @@ describe("apply-web-platform-infra has a failure channel", () => {
     expect(body).toMatch(/still serving/i);
     // …plus the reviewed route (#13166).
     expectReviewedRecoveryRoute(wf);
-    // Nothing the `cause` step interpolates into this email may name a lever (full-line comments stripped).
+    // Nothing the `cause` step interpolates into this email may contain these tokens (full-line comments stripped).
     const causeRun = String((job!.steps ?? []).find((s) => s.id === "cause")!.run ?? "").replace(/^\s*#.*$/gm, "");
     expect(causeRun).toContain("action_msg=");
     for (const banned of ["gh workflow run", "gh run rerun", "/dispatches", "apply_target", "manual-rerun", "Run workflow", "command below"]) {
-      expect(causeRun).not.toContain(banned);
+      expect(causeRun.toLowerCase()).not.toContain(banned.toLowerCase());
     }
   });
 
   test("the apply job's own log lines send the reader to the runbook, not to a re-run (#13166)", () => {
     const jobs = (parseYaml(wf) as { jobs: Record<string, { steps?: Array<Record<string, unknown>> }> }).jobs;
     const echoes = (jobs.apply.steps ?? []).flatMap((s) => String(s.run ?? "").split("\n")).map((l) => l.trim()).filter((l) => l.startsWith("echo "));
-    const route = "follow Re-running in apply-web-platform-infra-red-run.md.\"";
-    for (const [head, tail] of [
-      ["echo \"::error::ci_ssh outputs are empty", "the new pair would never reach Doppler. Do not re-run; " + route],
-      ["echo \"::warning::DOPPLER_TOKEN_WRITE not yet present", "on the first apply that creates it; if seen again, " + route],
-      ["echo \"::error::DOPPLER_TOKEN_WEB_ARM is not configured", "lands web-arm-write-token.tf. Do not re-run; " + route],
+    for (const line of [
+      "echo \"::error::ci_ssh outputs are empty but this plan mints a ci_ssh Access token (minted=${minted}); the new pair would never reach Doppler. Do not re-run; follow Re-running in apply-web-platform-infra-red-run.md.\"",
+      "echo \"::warning::DOPPLER_TOKEN_WRITE not yet present — expected on the first apply that creates it; if seen again, follow Re-running in apply-web-platform-infra-red-run.md.\"",
+      "echo \"::error::DOPPLER_TOKEN_WEB_ARM is not configured — cannot arm the measured-beat heartbeats. It is minted by doppler_service_token.web_arm_write on the FIRST apply that lands web-arm-write-token.tf. Do not re-run; follow Re-running in apply-web-platform-infra-red-run.md.\"",
     ]) {
-      const lines = echoes.filter((l) => l.startsWith(head));
-      expect(lines.length).toBe(1);
-      expect(lines[0].endsWith(tail)).toBe(true);
+      expect(echoes.filter((l) => l === line).length).toBe(1);
     }
+    expect(echoes.filter((l) => /gh workflow run|gh run rerun|manual-rerun|re-run this workflow|Re-run failed|re-fire/i.test(l))).toEqual([]);
   });
 
   test("the runbook the alerts name has one Re-running section and one gated dispatch fence (#13166)", () => {
@@ -8825,7 +8833,10 @@ describe("apply-web-platform-infra has a failure channel", () => {
     expect(fences.length).toBe(1);
     const above = rb.slice(0, fences[0].index).split("\n").filter((l) => l.trim() !== "");
     expect(above[above.length - 1]).toBe("Operator-authorizes:");
-    expect(fences[0].index!).toBeGreaterThan(rb.indexOf("\n## Re-running\n"));
+    // The only copy of the command in the file, inside the section that gates it.
+    expect(rb.split("gh workflow run apply-web-platform-infra.yml").length).toBe(2);
+    const section = rb.slice(rb.indexOf("\n## Re-running\n") + 1);
+    expect(section.slice(0, section.indexOf("\n## "))).toContain(fences[0][0]);
   });
 
   test("AC7: EVERY value `sweep_conclusion` can take has its own sentence (#7655 B1)", () => {

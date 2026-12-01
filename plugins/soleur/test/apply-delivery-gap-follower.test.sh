@@ -43,11 +43,11 @@ RUNBOOK="${ADG_RUNBOOK:-$ROOT/$RUNBOOK_REL}"
 FIX="$SCRIPT_DIR/fixtures/apply-delivery-gap"
 SELF="$SCRIPT_DIR/apply-delivery-gap-follower.test.sh"
 
-MUTANT_FLOOR=26
+MUTANT_FLOOR=27
 # Per-group assertion floors, recorded from the first green full run (ADG_PRINT_COUNTS=1 prints the counts to re-derive
 # them). Enforced only on a full run: a group that silently stops asserting reds the suite.
 declare -A FLOOR=(
-  [H1]=2 [H3]=3 [H3b]=3 [H4]=5 [H5]=5 [M]=28 [R]=28 [REASONS]=1 [S1]=22 [S10]=17 [S11a]=2 [S11b]=2 [S11c]=2 [S11d]=3 [S11e]=9
+  [H1]=2 [H3]=3 [H3b]=3 [H4]=5 [H5]=5 [M]=29 [R]=28 [REASONS]=1 [S1]=22 [S10]=22 [S11a]=2 [S11b]=2 [S11c]=2 [S11d]=3 [S11e]=9
   [S11f]=2 [S12a]=4 [S12b]=5 [S13a]=9 [S13b]=2 [S13c]=2 [S14]=7 [S15]=14 [S16]=5 [S17]=3 [S18]=10 [S18b]=5 [S19]=10 [S1live]=1
   [S2]=15 [S2b-ahead]=4 [S2b-behind]=4 [S2b-diverged]=4 [S2b-identical]=4 [S3]=6 [S3c]=4 [S4]=11 [S4c]=3 [S4l]=2 [S4m]=3
   [S4n]=4 [S4o]=3 [S4x]=3 [S5]=13 [S6]=5 [S6d]=2 [S7]=6 [S7a]=55 [S7c]=1 [S7o]=4 [S8a]=9 [S8b]=9 [S8c]=9 [S8d]=9 [S8dg]=29
@@ -949,6 +949,8 @@ if want S10; then
   eq "S10 evicted: the infra row is the full literal" "$(grep -F -- '- apply-web-platform-infra.yml (' "$(body 1)")" "$(infra_row 0001201)"
   lacks "S10 evicted: the infra-only body names no dispatch" "$(body 1)" 'gh workflow run'
   lacks "S10 evicted: the infra-only body never names manual-rerun" "$(body 1)" 'manual-rerun'
+  lacks "S10 evicted: the infra-only body has no command intro" "$(body 1)" 'Run the printed command(s)'
+  lacks "S10 evicted: the infra-only body has no fence" "$(body 1)" '```'
   mk_case s10c
   runs_file "$ST/runs.infra.json" "$(mkrun 1203 push main completed cancelled 0x1203 "$(ago 200)" "$(ago 199)")"
   mkjobs 1203 2 preflight:success apply:cancelled
@@ -956,12 +958,15 @@ if want S10; then
   has "S10 mid-run: the row is classed mid-run" "$ST/all.txt" "sha=$(sha 0x1203) class=cancelled-mid-run"
   eq "S10 mid-run: the infra row is the full literal" "$(grep -F -- '- apply-web-platform-infra.yml (' "$(body 1)")" "$(infra_row 0001203)"
   lacks "S10 mid-run: the infra-only body names no dispatch" "$(body 1)" 'gh workflow run'
+  lacks "S10 mid-run: the infra-only body has no command intro" "$(body 1)" 'Run the printed command(s)'
+  lacks "S10 mid-run: the infra-only body has no fence" "$(body 1)" '```'
   mk_case s10d
   runs_file "$ST/runs.infra.json" "$(mkrun 1204 push main completed cancelled 0x1204 "$(ago 200)" "$(ago 199)")"
   runs_file "$ST/runs.deploy-fix.json" "$(mkrun 1205 push main completed cancelled 0x1205 "$(ago 198)" "$(ago 197)")"
   mkjobs 1204 2 preflight:success apply:cancelled; mkjobs 1205 0
   run_sut
   eq "S10 mixed: the infra row is the full literal" "$(grep -F -- '- apply-web-platform-infra.yml (' "$(body 1)")" "$(infra_row 0001204)"
+  eq "S10 mixed: the dispatch sits directly under the opening fence" "$(grep -F -B1 'gh workflow run' "$(body 1)" | head -1)" '```'
   eq "S10 mixed: the one dispatch is deploy-fix's" "$(grep -F 'gh workflow run' "$(body 1)")" "gh workflow run apply-deploy-pipeline-fix.yml --ref main -f reason='apply-delivery-gap 0001205'"
   gend
 fi
@@ -1403,6 +1408,7 @@ mut M21 script reconcile_workflow 'if [[ "$key" == "infra" ]]; then req="$INFRA_
 mut M22 script - 'reject_input "TRIGGER_RUN_ID is required (digits) in live mode"' ':' 'S8:input'
 mut M25 script render_body 'notes+="- ${wf} (${sname}): no command is printed' 'cmds+="gh workflow run ${wf} --ref main -f reason=x"$'"'"'\n'"'"'; notes+="- ${wf} (${sname}): no command is printed' 'S10'
 mut M26 script render_body 'if [[ "$key" == "infra" ]]; then' 'if [[ "$key" == "infra" && "$N_MID" -eq 0 ]]; then' 'S10'
+mut M27 script render_body 'if [[ -n "$cmds" ]]; then' 'if true; then' 'S10'
 mut Y1 workflow - '    timeout-minutes: 10<NL>' '    timeout-minutes: 10<NL>    permissions:<NL>      contents: write<NL>' 'W'
 mut Y2 workflow - 'group: apply-delivery-gap-follower' 'group: terraform-apply-web-platform-host' 'W'
 

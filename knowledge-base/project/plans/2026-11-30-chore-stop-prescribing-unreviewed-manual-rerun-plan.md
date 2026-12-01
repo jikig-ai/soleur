@@ -278,7 +278,7 @@ No production dispatch is needed by this PR.
 
 ### Guard 1 — no in-scope alert text prescribes an unreviewed infra dispatch
 
-**Property.** No ops email body of `apply-web-platform-infra.yml` and no infra row of the delivery-gap issue body prints a runnable dispatch, and each names the runbook.
+**Property.** The Recovery paragraph and subject of both ops emails, the three `apply` log lines and the infra row are pinned by equality; no ops email body of `apply-web-platform-infra.yml` and no infra row of the delivery-gap issue body prints a runnable dispatch, and each names the runbook.
 
 **Assembly.** Every `notify-ops-email` step of the parsed workflow (the one sink that mails; exactly 2 today) plus the `sweep_msg`/`action_msg` tables interpolated into one of them, and `render_body`'s per-workflow `cmd` (the one printer of the issue's command block). Other printed prescriptions in the workflow are out of scope (Ruling 3; listed in Phase 6.3).
 
@@ -286,13 +286,17 @@ No production dispatch is needed by this PR.
 
 | Edit | Must go RED |
 |---|---|
-| restore the `<pre>gh workflow run ... manual-rerun</pre>` in the SSH-skipped email | shared body helper |
-| keep the first email compliant and restore the command in the second | shared body helper (both members) |
-| drop the runbook name from the failure email | shared body helper |
-| rename the composite so the helper finds 0 steps | the exactly-2 floor |
-| restore "the command below" in an `action_msg` arm | arm assertion |
-| `M25`: restore the old infra `cmd=` in `render_body` | S10 |
-| harness: delete S10's three new assertions | `FLOOR[S10]` |
+| restore the `<pre>gh workflow run ... manual-rerun</pre>` in the SSH-skipped email | recovery equality / remainder ban |
+| keep the first email compliant and restore the command in the second | same helper (both subjects) |
+| drop the runbook name from the failure email | recovery equality |
+| add a third `notify-ops-email` step, with a trailing slash in `uses` | subject set equality |
+| interpolate a new step output in the SSH-skipped email | expression set equality |
+| restore "the command below" in an `action_msg` arm | `cause` token ban |
+| reword the tail of one of the three `echo` lines | full-literal `echo` pin |
+| add a fourth `echo` naming a re-run in `apply` | `apply` echo ban |
+| move the runbook fence out of `## Re-running`, or copy it in an `sh` fence | section pin / whole-file count |
+| `M25`: print a dispatch on an infra row; `M26`: make that row depend on `N_MID`; `M27`: print the intro and fence with no command | S10 |
+| harness: delete S10's new assertions | `FLOOR[S10]` |
 
 **Harness must-PASS.** S3 and S1 (deploy-fix rows) still print their `gh workflow run apply-deploy-pipeline-fix.yml` line or the auto-redrive note unchanged.
 
@@ -368,7 +372,7 @@ Network-outage gate: the overview names an SSH stage, but nothing here diagnoses
 - [ ] AC1 `grep -c 'apply_target=manual-rerun' .github/workflows/apply-web-platform-infra.yml` prints `5` (8 today), and `grep -c 'manual-rerun' scripts/apply-delivery-gap.sh` prints `0`.
 - [ ] AC2 `bun test plugins/soleur/test/terraform-target-parity.test.ts plugins/soleur/test/workflow-file-size.test.ts plugins/soleur/test/stock-preflight-coverage.test.ts plugins/soleur/test/components.test.ts`, `bash plugins/soleur/test/apply-delivery-gap-follower.test.sh`, `bash scripts/followthroughs/registry-clientip-alert-7530.test.sh`, `bash tests/scripts/test-cf-account-migration-runbook.sh` all exit 0; `actionlint .github/workflows/apply-web-platform-infra.yml` prints nothing new against `origin/main`.
 - [ ] AC3 Parsed as YAML, `origin/main` and HEAD of the workflow are equal after removing: the two `notify-ops-email` `body` strings, the `cause` step's `run`, and the "Sync CF Access CI-SSH service token to Doppler" step's `run`. In those two `run` strings the diff is only the four table rows of Phase 2 (iii).
-- [ ] AC4 `wc -c < .github/workflows/apply-web-platform-infra.yml` is `487032` or less.
+- [ ] AC4 `wc -c` of the workflow is no larger than `origin/main`'s.
 - [ ] AC5 In the red-run runbook, `grep -c 'Until #12931'` prints `0`, and the only `gh workflow run apply-web-platform-infra.yml` fence sits in `## Re-running` after `Operator-authorizes:`.
 - [ ] AC6 `grep -c '^- \*\*A runbook fence is a new shell' plugins/soleur/skills/plan/references/plan-sharp-edges.md` prints `1`, and its cited learning path exists.
 - [ ] AC7 Phase 6.4's first read prints `1` or more after the last push; `cloudflare-account-migration.md` is not in the diff.
