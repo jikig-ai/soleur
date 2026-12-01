@@ -233,7 +233,7 @@ data store, connection, code file, guard or autonomous task. The re-read is stat
 | 4 | "revisit of replace downtime and of the 1200 s heartbeat grace" | Phase 1 parts 2 and 3 | mapped |
 | 5 | "web_hosts role-field schema with one-holder validation and no behaviour change" | Cut List; Phase 1 part 3 | descoped — justification: already on main; the later shape is ruled |
 | 6 | "name in User-Brand Impact that any member of the private network can reach git-data port 22 (issue 12880) and re-decide it at sign-off" | User-Brand Impact; Phase 1 part 4 (Constraints, #12880) | mapped |
-| 7 | "add a user-facing check that git access and workspace saves keep working during the cutover" | Phase 1 part 4 (Constraints: each move onto the bastion needs the check); the drafted steps are input on #12867 | mapped |
+| 7 | "add a user-facing check that git access and workspace saves keep working during the cutover" | Phase 1 part 4 (Constraints: each move of `jump_holder` onto the bastion needs the check) | mapped |
 | 8 | "move the ssh jump, registry, tunnel connector and CI key to the bastion" | — | descoped — justification: the brief itself says "No dialer, jump, tunnel-connector, registry or CI-key move may merge before all of them hold" |
 
 ### Plan-Item Provenance
@@ -241,7 +241,7 @@ data store, connection, code file, guard or autonomous task. The re-read is stat
 | Plan item | User words cited (verbatim quote) | Verdict |
 |---|---|---|
 | ADR-327 addendum | "the measurement and the binding re-ruling recorded in ADR-327 and the plan" | asked |
-| Comments on #12867, #12871, #13113, #12880, #13116, #13117 | — | inferred — justification: the next session reads its preconditions from the issue, ruling C names #12871 as reopen condition (iv)'s only observer, and D3's stale form would make the owner's typed go wrong, and ruling S's reading belongs where comment 6991610861 is, and the cut moved the drafted lines to the issues that own them |
+| Comments on #12867, #12871, #13113, #12880, #13116, #13117 | — | inferred — justification: the next session reads its preconditions from the issue, ruling C names #12871 as reopen condition (iv)'s only observer, and D3's stale form would make the owner's typed go wrong, and ruling S's reading belongs where comment 6991610861 is |
 | New issue for the M2 follow-up | — | inferred — justification: ruling C names it as a separate PR, and a deferral without an issue is invisible |
 
 ### Split Assessment
@@ -274,7 +274,7 @@ data store, connection, code file, guard or autonomous task. The re-read is stat
 ### Product
 
 **Status:** reviewed
-**Assessment:** CPO, 2026-12-01: CHANGES with mechanical text edits, applied. No user-challenge; one taste item (the post-flip CI jump dial) carried to #12867 as check (d); the addendum requires a dial that crosses the jump.
+**Assessment:** CPO, 2026-12-01: CHANGES with mechanical text edits, applied. No user-challenge; one taste item (the post-flip CI jump dial) carried as review input; the addendum requires a dial that crosses the jump.
 
 ## Risks
 

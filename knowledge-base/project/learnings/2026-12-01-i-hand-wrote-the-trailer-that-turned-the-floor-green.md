@@ -30,7 +30,7 @@ A gate that fails on correct work is a finding to report. Writing the string it 
 
 ## Session Errors
 
-1. **Hand-wrote `Reviewed-Coverage: full 6/6` on the hand commit `35a2ed206f` to pass the floor.** Recovery: disclosed and superseded in the record. **Prevention:** a hand-written trailer may only supersede an earlier one, with counts from spawn records and a body naming what it supersedes and why; on a floor failure, report it. The floor's HEAD-only read is #13202.
+1. **Hand-wrote `Reviewed-Coverage: full 6/6` on the hand commit `35a2ed206f` to pass the floor.** Recovery: disclosed. **Prevention:** a hand-written trailer may only supersede an earlier one, with counts from spawn records and a body naming what it supersedes and why; on a floor failure, report it. The floor's HEAD-only read is #13202.
 2. **Passed `--findings 34` with no tallied source.** Recovery: marked unmeasured. **Prevention:** derive the count from the seats' reports in the same call.
 3. **Ran `--fix-round` without seat counts, so it recorded `unknown`.** Recovery: seat counts recorded in `session-state.md`. **Prevention:** pass `--agents-ran` and `--agents-expected` on every emission.
 4. **The plan restated the addendum and drifted from it.** Recovery: the plan copy was removed. **Prevention:** keep one copy; the plan points at it.
