@@ -9,7 +9,7 @@
 #       on origin/main has the Amount 50.06.
 #
 # Exit contract (scripts/sweep-followthroughs.sh renders the word; rulings D1-D9 in the plan
-# knowledge-base/project/plans/2026-12-01-chore-sentry-billing-reread-followthrough-12911-plan.md):
+# knowledge-base/project/plans/archive/20261201-222654-2026-12-01-chore-sentry-billing-reread-followthrough-12911-plan.md):
 #   0  = PASS              both conditions hold and the derived figure is 50.06; the sweeper closes #12911
 #   1  = FAIL              billed uptime usage is above 1 in a qualifying period (names the ledger too when it is not 50.06)
 #   2  = NOT YET           the billing period starts before 2026-12-16

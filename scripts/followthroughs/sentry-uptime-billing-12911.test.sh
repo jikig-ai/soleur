@@ -9,7 +9,7 @@
 # uptime usage 1 and a derived figure of 50.06, AND exactly one Sentry Team ledger row on
 # origin/main reads 50.06. Every failed or partial read exits non-zero. The verdict table and the
 # Guard 1 mutation matrix live in
-# knowledge-base/project/plans/2026-12-01-chore-sentry-billing-reread-followthrough-12911-plan.md.
+# knowledge-base/project/plans/archive/20261201-222654-2026-12-01-chore-sentry-billing-reread-followthrough-12911-plan.md.
 #
 # HOW IT RUNS THE PROBE. The way scripts/sweep-followthroughs.sh does: direct exec (shebang and
 # exec bit exercised) under `env -i` with only PATH, HOME and the declared secret. The probe is a
