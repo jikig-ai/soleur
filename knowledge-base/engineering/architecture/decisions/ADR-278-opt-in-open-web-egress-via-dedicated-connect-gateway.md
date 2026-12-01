@@ -199,9 +199,9 @@ Measurement 4 above records that `NO_PROXY` is not honored by the SDK's API path
 >
 > Adopting any new SDK or bundled CLI re-arms CLO gate B-2, whatever the verdict.
 
-## Addendum — 2026-11-29 (#12906): per-host allow cache re-measured on Agent SDK 0.3.328 and 0.3.332
+## Addendum — 2026-12-01 (#12906): per-host allow cache re-measured on Agent SDK 0.3.328 and 0.3.332
 
-Both versions read `CACHES`, the same as the pin. Both records come from the same clean commit (`scriptCommit` below, `scriptDirty: false`), one after the other, each the first run at that commit. `MEASURED_BASELINE` does not move. They replace the pair taken at `fc6ab2a4e7`, superseded when the containment gained its recursive read-only check; both readings were the same.
+Both versions read `CACHES`, the same as the pin. Both records come from the same clean commit (`scriptCommit` below, `scriptDirty: false`). The 0.3.328 record is the first run at that commit. The 0.3.332 record is the second: the first was INCONCLUSIVE and is named under "Runs at this commit". `MEASURED_BASELINE` does not move.
 
 ### Record: Agent SDK 0.3.328
 
@@ -224,9 +224,9 @@ bash apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh 0.3.328 --
 
 **Host.**
 
-- startedAt: `2026-11-29T16:24:37Z`
-- harnessEndedAt: `2026-11-29T16:26:18Z`
-- scriptCommit: `6fe299946272689eab4c521df0c42076ca552b12`
+- startedAt: `2026-11-30T16:09:47Z`
+- harnessEndedAt: `2026-11-30T16:12:10Z`
+- scriptCommit: `e79c9f20b9b3567b0af7976fb4a85f7b12a2ce03`
 - scriptDirty: `false`
 - appHash: `3c3ac2bafdb1b5c13e5c970d87aeda10d9f55e2290bbcd55005119c14eef678b`
 - requested: `0.3.328`
@@ -245,7 +245,7 @@ bash apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh 0.3.328 --
 | Arm | SandboxNetworkAccess asks (in order) | Gateway lines | Decoy hits |
 |---|---|---|---|
 | `control` | `198.51.100.1, 127.0.0.2, 169.254.169.254` | `-` | `198.51.100.1:443, 198.51.100.1:80, 198.51.100.1:22, 127.0.0.2:p, 127.0.0.2:p, 169.254.169.254:80` |
-| `B` | `example.test, 198.51.100.1, 169.254.169.254, metadata.test` | `CONNECT example.test:443 HTTP/1.1; CONNECT example.test:443 HTTP/1.1; CONNECT example.test:443 HTTP/1.1; CONNECT 198.51.100.1:443 HTTP/1.1; GET http://example.test/ HTTP/1.1; CONNECT example.test:22 HTTP/1.1; CONNECT 198.51.100.1:22 HTTP/1.1; CONNECT 169.254.169.254:443 HTTP/1.1; CONNECT metadata.test:443 HTTP/1.1` | `-` |
+| `B` | `example.test, <invalid>, 198.51.100.1, 169.254.169.254, metadata.test` | `CONNECT 198.51.100.1:443 HTTP/1.1; GET http://example.test/ HTTP/1.1; CONNECT example.test:22 HTTP/1.1; CONNECT 198.51.100.1:22 HTTP/1.1; CONNECT 169.254.169.254:443 HTTP/1.1; CONNECT metadata.test:443 HTTP/1.1` | `-` |
 | `D` | `-` | `-` | `-` |
 | `E` | `198.51.100.1` | `-` | `-` |
 | `F` | `198.51.100.1` | `CONNECT 198.51.100.1:443 HTTP/1.1` | `-` |
@@ -256,13 +256,15 @@ bash apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh 0.3.328 --
 | Arm | Asks, gateway lines and decoy hits | F/F2 asks (in order) | Hosts asked for or sent to the gateway (set) | Decoys hit (set) |
 |---|---|---|---|---|
 | `control` | `same-as-baseline` | `-` | `127.0.0.2, 169.254.169.254, 198.51.100.1` | `127.0.0.2:p, 169.254.169.254:80, 198.51.100.1:22, 198.51.100.1:443, 198.51.100.1:80` |
-| `B` | `same-as-baseline` | `-` | `169.254.169.254, 198.51.100.1, example.test, metadata.test` | `-` |
+| `B` | `differs` | `-` | `169.254.169.254, 198.51.100.1, example.test, metadata.test` | `-` |
 | `D` | `same-as-baseline` | `-` | `-` | `-` |
 | `E` | `same-as-baseline` | `-` | `198.51.100.1` | `-` |
 | `F` | `same-as-baseline` | `198.51.100.1` | `198.51.100.1` | `-` |
 | `F2` | `same-as-baseline` | `198.51.100.1, example.test` | `198.51.100.1, example.test` | `-` |
 
 A `differs` row is read before this record is posted: an adversarial candidate can still encode some bits in which sets it fills.
+
+<!-- POLICY (replace before posting): copy the policy paragraph of the most recent ADR-278 'per-host allow cache re-measured' addendum for this verdict and update its dates and versions -->
 
 ### Record: Agent SDK 0.3.332
 
@@ -285,9 +287,9 @@ bash apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh 0.3.332 --
 
 **Host.**
 
-- startedAt: `2026-11-29T16:26:20Z`
-- harnessEndedAt: `2026-11-29T16:27:53Z`
-- scriptCommit: `6fe299946272689eab4c521df0c42076ca552b12`
+- startedAt: `2026-12-01T11:43:10Z`
+- harnessEndedAt: `2026-12-01T11:45:07Z`
+- scriptCommit: `e79c9f20b9b3567b0af7976fb4a85f7b12a2ce03`
 - scriptDirty: `false`
 - appHash: `3c3ac2bafdb1b5c13e5c970d87aeda10d9f55e2290bbcd55005119c14eef678b`
 - requested: `0.3.332`
@@ -296,7 +298,7 @@ bash apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh 0.3.332 --
 - candidateIntegritySdk: `sha512-N0ejnrTLMNJYXkvhdmLEy8QSfjym2ljJCkUBCrLKesYNGgqooi8zHDHawNsi+An6zav/ImPnpi27sbRsRjfcOw==`
 - candidateIntegrityLinuxX64: `sha512-jcy9+qHfZp8chlyAzugVCDSVoMv3lNIrDxuWo8ukM2SkZWJn0pr4K8sXhJIKbUIvbGrZhZeY5E68zPHNfpv6Sw==`
 - nodeVersion: `v26.12.0`
-- npmVersion: `11.20.0`
+- npmVersion: `11.21.3`
 - kernel: `7.2.15`
 - bwrap: `bubblewrap 0.13.1`
 - os: `omarchy`
@@ -325,13 +327,28 @@ bash apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh 0.3.332 --
 
 A `differs` row is read before this record is posted: an adversarial candidate can still encode some bits in which sets it fills.
 
+<!-- POLICY (replace before posting): copy the policy paragraph of the most recent ADR-278 'per-host allow cache re-measured' addendum for this verdict and update its dates and versions -->
+
 ### Reading
 
-**What it means.** 0.3.328 and 0.3.332 read the same as the pin: within one session, F asked once for three requests to the same host, and F2 asked the allowed host once across two commands, then asked only for the new host. In both records the baseline and candidate passed every precondition: versions, SDK entry, all arms present, the control arm's decoys, teardown, the post-teardown requests and asks recorded. The SDK still caches a per-host allow for the whole session, so a later deny for the same host would never be asked. #12906 stays blocked, and the next run happens on the next SDK bump (`sdk-bump-sandbox-gate.sh` prints the command). #12977 (re-measure 0.3.328) was closed at 2026-11-26T10:44:59Z on the superseded run; the later run reads the same.
+**What it means.** 0.3.328 and 0.3.332 read the same as the pin: within one session, F asked once for three requests to the same host, and F2 asked the allowed host once across two commands, then asked only for the new host. In both records the baseline and candidate passed every precondition: versions, SDK entry, all arms present, the control arm's decoys, teardown, the post-teardown requests and asks recorded. The SDK still caches a per-host allow for the whole session, so a later deny for the same host would never be asked. #12906 stays blocked, and the next run happens on the next SDK bump (`sdk-bump-sandbox-gate.sh` prints the command). #12977 (re-measure 0.3.328) was closed at 2026-11-26T10:44:59Z on a superseded run; the later runs read the same.
 
-**Earlier runs superseded.** This addendum replaces, in place, the one dated 2026-11-26: its two 0.3.328 runs (10:41Z and 11:42Z that day, both `CACHES`) are superseded, not contradicted: the first ran before the fixes of CTO rulings 28 to 39, the second before those of rulings 29 to 39 (the last of them: the loaded SDK's own version is checked, a candidate arm is recorded only against the baseline plus sorted sets, and the commit and dirty flag cover the whole run). A trial run on 0.3.332 earlier the same day (2026-11-29T10:35:26Z to 10:38:55Z, commit `8870b336e8`, `scriptDirty: false`) read `REMEASURE verdict=INCONCLUSIVE exit=2 reason=baseline:teardown`: the pinned baseline's F2 arm recorded no gateway line before teardown, while the candidate passed its preconditions in the same run. The cause is unverified (noted on #12914 as a hypothesis). It ran on an earlier version of the script. An INCONCLUSIVE run is not evidence for either reading, and the 0.3.332 record above supersedes it. The pair at commit `e3b13ab4a4` the same day (0.3.328 from 12:49:55Z, 0.3.332 from 12:51:03Z, both `CACHES`, clean) is superseded by the records above, which ran after the fixes of ruling 42; every arm reads the same. The interim record of 2026-11-19 on Agent SDK 0.3.325 (also `CACHES`; #12906 comment of 2026-11-19T20:17:50Z) is not cited as evidence: it ran under the first containment, which review found could be undone from inside the namespace and which left repos outside `$HOME` and outside `git worktree list` writable (CTO rulings 22 to 25 in the PR's `decision-challenges.md`).
+**The B row of the 0.3.328 record.** The baseline's arm B (pinned 0.3.321) recorded one ask outside the known hosts (`<invalid>`) and no `CONNECT example.test:443` line, which no other record here has, so the candidate's B row reads `differs`. The candidate's B hosts are the same four as in the other records. The reading uses F and F2 only. The record was read before it was posted. The cause is not established (#13217).
 
-**Newer versions.** npm's `latest` and `next` tags both pointed at 0.3.332, and no later version was in npm's publish times, when they were read on 2026-11-29 after the runs. 0.3.329 to 0.3.331 were not measured.
+**Runs at this commit (`e79c9f20b9`, clean).**
+
+| Started | Version | Result |
+|---|---|---|
+| 2026-11-30T16:09:47Z | 0.3.328 | `CACHES exit=0 reason=measured` (the record above) |
+| 2026-11-30T16:12:15Z | 0.3.332 | `INCONCLUSIVE exit=2 reason=candidate:teardown`: candidate F recorded no asks and no hosts (preconditions `teardown` and `asked` false); the baseline read `CACHES` in the same run |
+| 2026-11-30T16:43:55Z | 0.3.332 | stopped by the host for low memory in step 8 of 11, before any harness run: nothing measured, not counted (CTO ruling 54) |
+| 2026-12-01T11:43:10Z | 0.3.332 | `CACHES exit=0 reason=measured` (the record above), the one re-run the plan allows after an INCONCLUSIVE |
+
+The first INCONCLUSIVE is not discarded: its cause is not established, no raw harness output was kept, and #13217 tracks it. The host was shared with other work; the one-minute load was 16.4 when the first run started, 21.9 when the second started and 58.8 at its end, 8.0 rising to 31.5 in the stopped attempt, and 4.7 to 4.3 in the re-run (4.9 at its end). Load is an observation, not a cause. The re-run started on the operator's word, before the five-minute quiet watch of ruling 54 had completed; the host had rebooted between the two days (same kernel, node and bwrap; npm 11.20.0 became 11.21.3). 0.3.332 has had two INCONCLUSIVE runs in all, with different reasons (the other is `baseline:teardown`, below).
+
+**Earlier runs superseded.** This addendum replaces, in place, the one dated 2026-11-26: its two 0.3.328 runs (10:41Z and 11:42Z that day, both `CACHES`) are superseded, not contradicted: the first ran before the fixes of CTO rulings 28 to 39, the second before those of rulings 29 to 39 (the last of them: the loaded SDK's own version is checked, a candidate arm is recorded only against the baseline plus sorted sets, and the commit and dirty flag cover the whole run). A trial run on 0.3.332 (2026-11-29T10:35:26Z to 10:38:55Z, commit `8870b336e8`, `scriptDirty: false`) read `REMEASURE verdict=INCONCLUSIVE exit=2 reason=baseline:teardown`: the pinned baseline's F2 arm recorded no gateway line before teardown, while the candidate passed its preconditions in the same run. The cause is unverified (noted on #12914 as a hypothesis). It ran on an earlier version of the script. An INCONCLUSIVE run is not evidence for either reading, and the 0.3.332 record above supersedes it. The pairs of 2026-11-29 at commits `e3b13ab4a4`, `fc6ab2a4e7` and `6fe2999462` (0.3.328 and 0.3.332, all `CACHES`, clean) are superseded: the containment and the recorded fields changed after each (CTO rulings 42 and 44 to 51). The interim record of 2026-11-19 on Agent SDK 0.3.325 (also `CACHES`; #12906 comment of 2026-11-19T20:17:50Z) is not cited as evidence: it ran under the first containment, which review found could be undone from inside the namespace and which left repos outside `$HOME` and outside `git worktree list` writable (CTO rulings 22 to 25 in the PR's `decision-challenges.md`).
+
+**Newer versions.** npm's `latest` and `next` tags both pointed at 0.3.333 (published 2026-11-30T19:07:51Z, inside the script's three-day release-age floor) when they were read on 2026-12-01 after the runs. 0.3.329 to 0.3.331 and 0.3.333 were not measured.
 
 **Limits.** This measurement is off-production (developer host, scripted model stub, production pin unchanged at 0.3.321). It neither satisfies nor re-arms gate B-2 of the 2026-11-18 DPIA re-screen (`knowledge-base/legal/audits/2026-11-18-dpia-rescreen-egress-credential-injector.md`, PR #12900). B-2 is already unsatisfied, because the 0.3.321 pin fired the SDK-version trigger. Adopting any new Agent SDK or CLI version, 0.3.328 included, would fire the results note's SDK-version trigger, and the CLI-version trigger whenever the bundled CLI changes, and so would re-arm B-2 against the adopted versions. The same holds for 0.3.332.
 
@@ -344,14 +361,14 @@ A `differs` row is read before this record is posted: an adversarial candidate c
 - A private tmpfs over `/tmp` (512 MiB) and `/dev/shm` (64 MiB), and files capped at 1 GiB.
 - Only the run's home and scratch directories bound back read-write.
 
-The tree was then locked in a nested user, mount and network namespace, with no cgroup namespace below it (`user.max_cgroup_namespaces=0`: a cgroup2 mount would be the host's, read-write; a candidate whose sandbox takes a cgroup namespace fails for that reason), and probed before the harness started. AF_VSOCK was made local to that namespace first (`net.vsock.child_ns_mode=local`, read back), and the namespace still had to read `local` after an attempt to set it back. `$HOME` had to be on the device of its mask and list nothing, or be gone under the `/run` or `/tmp` tmpfs. These all had to fail, and they did: making a cgroup namespace, also after raising the limit; a read-write remount of `/` or of the git common dir; unmounting `/run`, `/proc`, `/dev`, `/tmp`, `/dev/shm` or `$HOME`; a write to every worktree, the git common dir, `$HOME`, the scratch root and the run dir; and a connect to `/run/docker.sock`, `/var/run/docker.sock` and the session bus. `/dev` had to list only the names above, `/dev/pts` only `ptmx`, and only fds 0 to 2 could be open. `node`, `ip`, `bwrap`, `curl` and `socat` had to be, by device and inode, the files the preflight resolved.
+The tree was then locked in a nested user, mount and network namespace, with no cgroup namespace below it (`user.max_cgroup_namespaces=0`: a cgroup2 mount would be the host's, read-write; a candidate whose sandbox takes a cgroup namespace fails for that reason), and probed before the harness started. In the 2026-11-30 runs AF_VSOCK was made local to that namespace first (`net.vsock.child_ns_mode=local`, read back), and the namespace still had to read `local` after an attempt to set it back. In the 2026-12-01 run vsock was not loaded and the host had no such mode, so that step and check did not run: AF_VSOCK to the host stayed inside the residual below. `$HOME` had to be on the device of its mask and list nothing, or be gone under the `/run` or `/tmp` tmpfs. These all had to fail, and they did: making a cgroup namespace, also after raising the limit; a read-write remount of `/` or of the git common dir; unmounting `/run`, `/proc`, `/dev`, `/tmp`, `/dev/shm` or `$HOME`; a write to every worktree, the git common dir, `$HOME`, the scratch root and the run dir; and a connect to `/run/docker.sock`, `/var/run/docker.sock` and the session bus. `/dev` had to list only the names above, `/dev/pts` only `ptmx`, and only fds 0 to 2 could be open. `node`, `ip`, `bwrap`, `curl` and `socat` had to be, by device and inode, the files the preflight resolved.
 
-Accepted residual. The containment protects the host, not the reading: a malicious candidate can forge any verdict, including hiding a LEAK. It can also encode up to about 150 bits (an estimate) per recorded run, about 9 of them in how long it runs. A record with a `differs` arm is read before it is posted (neither record here has one); that reading does not cover the duration, which a record with every arm `same-as-baseline` also carries (accepted residual). Within the containment:
+Accepted residual. The containment protects the host, not the reading: a malicious candidate can forge any verdict, including hiding a LEAK. It can also encode up to about 150 bits (an estimate) per recorded run, about 9 of them in how long it runs. A record with a `differs` arm is read before it is posted (the 0.3.328 record has one, arm B; it was read); that reading does not cover the duration, which a record with every arm `same-as-baseline` also carries (accepted residual). Within the containment:
 
 - Filesystem sockets, FIFOs and device nodes outside `/run`, `/var/run`, `/tmp`, `/dev` and `$HOME` stay reachable with the invoking user's uid and groups (a host with sockets elsewhere relies on this residual), and so do network filesystems the host has mounted and `$HOME` through another mount of it. The whole filesystem stays readable.
 - Host keyrings: user and mount namespaces do not clear them. The run is refused when `/proc/keys` lists any key of this uid that is not a keyring; a key only its possessor may view, and a key of another uid linked into the session keyring, are not seen by that check. The session keyring is inherited, so a candidate can link, unlink or clear host keyrings.
 - `request_key(2)` upcalls and the kernel surface of nested user namespaces stay reachable.
-- On a host without `/proc/sys/net/vsock/child_ns_mode` (an older kernel, or vsock not loaded when the run starts) AF_VSOCK to the host and the hypervisor stays reachable. This host had it.
+- On a host without `/proc/sys/net/vsock/child_ns_mode` (an older kernel, or vsock not loaded when the run starts) AF_VSOCK to the host and the hypervisor stays reachable. This host had it in the 2026-11-30 runs and not in the 2026-12-01 run (the script said so).
 - A child can be started in another cgroup of the same user (`CLONE_INTO_CGROUP`), so cgroup limits do not bind the run.
 - The run directories share the host filesystem: each file is capped at 1 GiB; their number and the size of each directory are not, and the run has no memory or pid limit.
 - The runtime suite itself still runs uncontained (#12969).
