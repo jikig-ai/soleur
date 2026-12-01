@@ -74,7 +74,9 @@ PROBE_REL="scripts/followthroughs/sentry-uptime-billing-12911.sh"
 # $WORK/<name>, a root the fixture scanners can resolve.
 # Modes: an Amount (e.g. 50.06), norow, two, nofile, noref.
 # The Notes cell carries `50.06` in prose and an escaped pipe on every row, as the real row does,
-# so an Amount read as a substring of the line would be caught (T19).
+# so an Amount read as a substring of the line would be caught. Every ledger also carries a
+# `>`-quoted and an indented copy of the row head with the Amount 50.06, so a match that is not
+# anchored at the start of the line counts them (T1 then exits 3, T7 PASSes).
 ledger_row() { # ledger_row <amount>
   printf '| Sentry Team | Sentry | observability | %s | active | 2026-12-16 | Team plan; the 2026-11-18 cut projects 50.06 \\| cap 75 (#12911). |\n' "$1"
 }
@@ -90,6 +92,8 @@ new_repo() {
       printf '| Service | Provider | Category | Amount | Status | Renewal Date | Notes |\n'
       printf '|---------|----------|----------|--------|--------|--------------|-------|\n'
       printf '| Sentry Errors | Sentry | observability | 50.06 | active | - | decoy row, different Service |\n'
+      printf '> | Sentry Team | Sentry | observability | 50.06 | quoted decoy |\n'
+      printf '  | Sentry Team | Sentry | observability | 50.06 | indented decoy |\n'
       case "$mode" in
         norow) : ;;
         two) ledger_row 50.06; ledger_row 54.06 ;;
@@ -109,6 +113,19 @@ new_repo() {
   fi
 }
 
+# advance_head <name> <amount>: commits a ledger with <amount> ON TOP of origin/main, so HEAD and the
+# working tree read <amount> while origin/main keeps the amount new_repo wrote (ruling D5).
+advance_head() {
+  local d="$WORK/$1"; assert_fixture_dir "$d"
+  local f="$d/knowledge-base/operations/expenses.md" tmpf
+  tmpf="$(mktemp)" || { printf 'FATAL: mktemp failed\n' >&2; exit 2; }
+  sed "s/^| Sentry Team | Sentry | observability | [0-9.]* |/| Sentry Team | Sentry | observability | $2 |/" "$f" > "$tmpf" && mv "$tmpf" "$f" \
+    && git -C "$d" commit -q -am "advance HEAD past origin/main" \
+    || { printf 'FATAL: advance_head failed in %s\n' "$d" >&2; exit 2; }
+  [[ "$(git -C "$d" rev-parse HEAD)" != "$(git -C "$d" rev-parse refs/remotes/origin/main)" ]] \
+    || { printf 'FATAL: advance_head left HEAD at origin/main in %s\n' "$d" >&2; exit 2; }
+}
+
 R_5006="$WORK/r5006"; new_repo r5006 50.06
 R_5406="$WORK/r5406"; new_repo r5406 54.06
 R_501="$WORK/r501";   new_repo r501 50.1
@@ -116,7 +133,18 @@ R_NOROW="$WORK/rnorow"; new_repo rnorow norow
 R_TWO="$WORK/rtwo";   new_repo rtwo two
 R_NOFILE="$WORK/rnofile"; new_repo rnofile nofile
 R_NOREF="$WORK/rnoref"; new_repo rnoref noref
-for r in "$R_5006" "$R_5406" "$R_501" "$R_NOROW" "$R_TWO" "$R_NOFILE" "$R_NOREF"; do
+# origin/main 54.06, HEAD and working tree 50.06 (an unmerged ledger edit): must NOT pass.
+R_DIVA="$WORK/rdiva"; new_repo rdiva 54.06; advance_head rdiva 50.06
+# origin/main 50.06, HEAD and working tree 54.06: must PASS.
+R_DIVB="$WORK/rdivb"; new_repo rdivb 50.06; advance_head rdivb 54.06
+# No origin/main, but a TAG named refs/remotes/origin/main at a 50.06 commit: must not be read.
+R_SHADOW="$WORK/rshadow"; new_repo rshadow noref
+git -C "$R_SHADOW" update-ref refs/tags/refs/remotes/origin/main HEAD \
+  || { printf 'FATAL: shadow tag failed\n' >&2; exit 2; }
+sed -i 's/^| Sentry Team | Sentry | observability | noref |/| Sentry Team | Sentry | observability | 50.06 |/' "$R_SHADOW/knowledge-base/operations/expenses.md"
+git -C "$R_SHADOW" commit -q -am "shadow ledger 50.06" && git -C "$R_SHADOW" update-ref refs/tags/refs/remotes/origin/main HEAD \
+  || { printf 'FATAL: shadow ledger failed\n' >&2; exit 2; }
+for r in "$R_5006" "$R_5406" "$R_501" "$R_NOROW" "$R_TWO" "$R_NOFILE" "$R_NOREF" "$R_DIVA" "$R_DIVB" "$R_SHADOW"; do
   [[ -x "$r/$PROBE_REL" ]] || { printf 'FATAL: probe copy not executable in %s\n' "$r" >&2; exit 2; }
 done
 
@@ -183,6 +211,9 @@ run_probe() {
   RC=0
   if [[ "$mode" == "xtrace" ]]; then
     OUT="$(cd "$d" && env -i "${envv[@]}" /bin/bash -x "$d/$PROBE_REL" 2>&1)" || RC=$?
+  elif [[ "$mode" == "relative" ]]; then
+    # The sweeper's launcher form: cwd at the repo root, the probe path relative.
+    OUT="$(cd "$d" && env -i "${envv[@]}" "$PROBE_REL" 2>&1)" || RC=$?
   else
     OUT="$(cd "$d" && env -i "${envv[@]}" "$d/$PROBE_REL" 2>&1)" || RC=$?
   fi
@@ -192,7 +223,19 @@ want_out() { if printf '%s' "$OUT" | grep -cF >/dev/null -- "$2"; then pass "$1"
 deny_out() { if printf '%s' "$OUT" | grep -cF >/dev/null -- "$2"; then fail "$1: output carries '$2'"; else pass "$1"; fi; }
 first_line_is() { if [[ "$(printf '%s\n' "$OUT" | head -1)" == "$2" ]]; then pass "$1"; else fail "$1: first line is '$(printf '%s\n' "$OUT" | head -1)'"; fi; }
 
-SUMMARY_RE='^SENTRY_UPTIME_BILLING period_start=([0-9]{4}-[0-9]{2}-[0-9]{2}|\?) period_end=([0-9]{4}-[0-9]{2}-[0-9]{2}|\?) renewal=([0-9]{4}-[0-9]{2}-[0-9]{2}|\?) uptime_usage=([0-9]+|\?) uptime_reserved=([0-9]+|\?) uptime_on_demand_qty=([0-9]+|\?) cron_seats_usage=([0-9]+|\?) ledger_amount=([0-9]+\.[0-9]{2}|\?) derived_amount=([0-9]+\.[0-9]{2}|\?) verdict=(PASS|FAIL|NOT YET|CANNOT ESTABLISH|ACTION REQUIRED)$'
+# Matcher self-test: each verdict-owning helper must accept its positive AND reject its negative,
+# checked per call and reported with printf + exit, never through the helpers under test.
+_matcher_ok() { # _matcher_ok <want-fail-delta> <helper> <needle>
+  local f0=$fails; "$2" "self-test" "$3" >/dev/null 2>&1
+  [[ $(( fails - f0 )) -eq "$1" ]] || { printf 'FATAL: matcher self-test -- %s %q moved fails by %d, want %d\n' "$2" "$3" "$(( fails - f0 ))" "$1" >&2; exit 1; }
+}
+_m_t=$total; _m_f=$fails; OUT=$'alpha line\nbeta'
+_matcher_ok 0 want_out "alpha"; _matcher_ok 1 want_out "gamma"
+_matcher_ok 0 deny_out "gamma"; _matcher_ok 1 deny_out "alpha"
+_matcher_ok 0 first_line_is "alpha line"; _matcher_ok 1 first_line_is "beta"
+total=$_m_t; fails=$_m_f; OUT=""
+
+SUMMARY_RE='^SENTRY_UPTIME_BILLING period_start=([0-9]{4}-[0-9]{2}-[0-9]{2}|\?) period_end=([0-9]{4}-[0-9]{2}-[0-9]{2}|\?) renewal=([0-9]{4}-[0-9]{2}-[0-9]{2}|\?) uptime_usage=([0-9]+|\?) uptime_reserved=([0-9]+|\?) uptime_on_demand_qty=([0-9]+|\?) cron_seats_usage=([0-9]+|\?) cron_seats_reserved=([0-9]+|\?) ledger_amount=([0-9]+\.[0-9]{2}|\?) derived_amount=([0-9]+\.[0-9]{2}|\?) verdict=(PASS|FAIL|NOT YET|CANNOT ESTABLISH|ACTION REQUIRED)$'
 
 # check <label> <want-rc> <want-verdict>: the five assertions every summarised case carries --
 # exit code; the last line is the strict summary with that verdict (no decimal counts); no
@@ -201,7 +244,7 @@ check() {
   local label="$1" want_rc="$2" want_v="$3" last
   if [[ "$RC" == "$want_rc" ]]; then pass "$label: rc=$RC"; else fail "$label: want rc=$want_rc, got rc=$RC"; printf '%s\n' "$OUT" | sed 's/^/      | /' >&2; fi
   last="$(printf '%s\n' "$OUT" | tail -1)"
-  if [[ "$last" =~ $SUMMARY_RE ]] && [[ "${BASH_REMATCH[10]}" == "$want_v" ]]; then
+  if [[ "$last" =~ $SUMMARY_RE ]] && [[ "${BASH_REMATCH[11]}" == "$want_v" ]]; then
     pass "$label: last line is the summary, verdict=$want_v"
   else
     fail "$label: last line is not the strict summary with verdict=$want_v: '$last'"
@@ -222,6 +265,7 @@ want_out "T1 reserved float prints as a whole number" "uptime_reserved=1 "
 deny_out "T1 no decimal count" "uptime_reserved=1.0"
 want_out "T1 ledger amount" "ledger_amount=50.06 "
 want_out "T1 derived amount" "derived_amount=50.06 "
+want_out "T1 cron seats reserved" "cron_seats_reserved=1 "
 
 set_case 200 0 "$(mkbody start='"2026-12-16"')"; run_probe "$R_5006"
 check "T2 boundary period start 2026-12-16" 0 "PASS"
@@ -252,40 +296,44 @@ set_case 200 0 "$PASS_BODY"; run_probe "$R_5406"
 check "T7 usage 1, ledger 54.06" 5 "ACTION REQUIRED"
 first_line_is "T7 message A first line" "$MSG_A_START 2026-12-17. One ledger edit is owed."
 want_out "T7 Amount edit" "54.06 → 50.06"
-want_out "T7 Renewal Date edit" "Renewal Date cell → 2027-01-17"
+want_out "T7 Renewal Date edit" "3. Renewal Date cell → 2027-01-16 (the billing period end"
 want_out "T7 last_updated bump" "last_updated:"
-want_out "T7 note text" "(#12911):** Amount 54.06 → 50.06, read live (GET /customers/jikigai-eu/, period 2026-12-17 to 2027-01-16): uptime usage 1 (reserved 1), cron seats usage 28."
+want_out "T7 note text" "(#12911):** Amount 54.06 → 50.06, read live (GET /customers/jikigai-eu/, period 2026-12-17 to 2027-01-16): uptime usage 1 (reserved 1), cron seats usage 28 (reserved 1)."
 if (( ${#OUT} < 3500 )); then pass "T7 output under 3,500 bytes (${#OUT})"; else fail "T7 output is ${#OUT} bytes"; fi
 
 set_case 200 0 "$(mkbody seats_usage=32)"; run_probe "$R_5406"
 check "T8 usage 1, ledger 54.06, cron seats 32" 5 "ACTION REQUIRED"
-first_line_is "T8 message B first line" "Do NOT edit the ledger to 50.06: the live Sentry figure is 53.18."
+first_line_is "T8 message B first line" "Do NOT edit the ledger to 50.06: the figure derived from the live counts is 53.18."
 deny_out "T8 no 50.06 edit printed" "→ 50.06"
-
-set_case 200 0 "$PASS_BODY"; run_probe "$R_5406"
-check "T19 Amount 54.06 with 50.06 in the Notes prose" 5 "ACTION REQUIRED"
-first_line_is "T19 message A" "$MSG_A_START 2026-12-17. One ledger edit is owed."
 
 set_case 200 0 "$(mkbody seats_usage=32)"; run_probe "$R_5006"
 check "T27 ledger 50.06 but derived 53.18" 5 "ACTION REQUIRED"
-first_line_is "T27 message B" "Do NOT edit the ledger to 50.06: the live Sentry figure is 53.18."
+first_line_is "T27 message B, ledger already 50.06" "The ledger on origin/main reads 50.06, but the figure derived from the live counts is 53.18: restate both the ledger Amount and this probe's close figure."
+deny_out "T27 no do-not-edit line" "Do NOT edit"
 
 set_case 200 0 "$(mkbody seats_usage=0)"; run_probe "$R_5006"
 check "T35 cron seats 0 clamps to derived 29.00" 5 "ACTION REQUIRED"
-first_line_is "T35 message B" "Do NOT edit the ledger to 50.06: the live Sentry figure is 29.00."
+first_line_is "T35 message B" "The ledger on origin/main reads 50.06, but the figure derived from the live counts is 29.00: restate both the ledger Amount and this probe's close figure."
 
 set_case 200 0 "$(mkbody end="\"$CANARY\"" renew="\"$CANARY\"")"; run_probe "$R_5406"
 check "T36 message A with a canary renewalDate" 5 "ACTION REQUIRED"
 first_line_is "T36 message A" "$MSG_A_START 2026-12-17. One ledger edit is owed."
 deny_out "T36 drops the Renewal Date step" "Renewal Date"
 want_out "T36 period end prints ?" "period_end=? "
+want_out "T36 steps stay contiguous" "3. Append to the end of the Notes cell"
+want_out "T36 note names only the period start" "(GET /customers/jikigai-eu/, period 2026-12-17): "
+
+set_case 200 0 "$(mkbody seats_res=0)"; run_probe "$R_5006"
+check "T37 cron seats reserved 0 feeds the derived figure" 5 "ACTION REQUIRED"
+want_out "T37 derived counts every seat over reserved" "derived_amount=50.84 "
 
 echo "== CANNOT ESTABLISH (exit 3): the response"
 set_case 200 0 "$(mkbody up_usage=0)"; run_probe "$R_5006"
 check "T9 usage 0" 3 "CANNOT ESTABLISH"
 want_out "T9 the V6 message" "the app uptime monitor is not billed"
+want_out "T9 the uptime term clamps at 0" "derived_amount=50.06 "
 
-for v in '"1"' 1.5 "\"$CANARY\"" -1; do
+for v in '"1"' 1.5 "\"$CANARY\"" -1 1e300; do
   set_case 200 0 "$(mkbody up_usage="$v")"; run_probe "$R_5006"
   check "T10/T32 uptime usage $v" 3 "CANNOT ESTABLISH"
   want_out "T10/T32 uptime usage $v: cause" "categories.uptime.usage is missing or not a non-negative whole number"
@@ -306,6 +354,10 @@ done
 set_case 500 0 "$PASS_BODY"; run_probe "$R_5006"
 check "T13/T29 HTTP 500 with a PASS body" 3 "CANNOT ESTABLISH"
 want_out "T13/T29 HTTP 500 cause" "HTTP 500 from the Sentry billing endpoint"
+
+set_case 206 0 "$PASS_BODY"; run_probe "$R_5006"
+check "T38 HTTP 206 with a PASS body" 3 "CANNOT ESTABLISH"
+want_out "T38 HTTP 206 cause" "HTTP 206 from the Sentry billing endpoint"
 
 set_case 000 28 -; run_probe "$R_5006"
 check "T13 curl rc 28, no body" 3 "CANNOT ESTABLISH"
@@ -345,8 +397,10 @@ set_case 200 0 "$(mkbody seats_usage="\"$CANARY\"")"; run_probe "$R_5006"
 check "T32 monitorSeats.usage the canary" 3 "CANNOT ESTABLISH"
 want_out "T32 monitorSeats.usage cause" "categories.monitorSeats.usage is missing or not a non-negative whole number"
 
-set_case 401 0 "$(mkbody start='"2026-11-17"')"; run_probe "$R_5006"
+# The period IS read (2026-11-17, pre-gate) and a later read fails: the failure must still decide.
+set_case 200 0 "$(mkbody start='"2026-11-17"')"; run_probe "$R_NOREF"
 check "T24 a read failure outranks NOT YET" 3 "CANNOT ESTABLISH"
+want_out "T24 the period was read" "period_start=2026-11-17 "
 deny_out "T24 not rendered as the period gate" "predates 2026-12-16"
 
 echo "== CANNOT ESTABLISH (exit 3): the token"
@@ -381,6 +435,17 @@ set_case 200 0 "$PASS_BODY"; run_probe "$R_NOFILE"
 check "T33 ledger absent at origin/main" 3 "CANNOT ESTABLISH"
 want_out "T33 cause" "knowledge-base/operations/expenses.md is not present at origin/main"
 
+set_case 200 0 "$PASS_BODY"; run_probe "$R_DIVA"
+check "T39 HEAD reads 50.06, origin/main 54.06" 5 "ACTION REQUIRED"
+want_out "T39 reads origin/main" "54.06 → 50.06"
+
+set_case 200 0 "$PASS_BODY"; run_probe "$R_DIVB"
+check "T40 HEAD reads 54.06, origin/main 50.06" 0 "PASS"
+
+set_case 200 0 "$PASS_BODY"; run_probe "$R_SHADOW"
+check "T41 only a tag named refs/remotes/origin/main" 3 "CANNOT ESTABLISH"
+want_out "T41 cause" "origin/main does not resolve"
+
 echo "== must-PASS variants"
 set_case 200 0 "$(mkbody start='"2027-01-17"' end='"2027-02-16"' renew='"2027-02-17"' up_res=1 seats_res=1 extra='"unknownField":{"x":[1,2]},')"; run_probe "$R_5006"
 check "T20 non-canonical must-PASS" 0 "PASS"
@@ -389,6 +454,13 @@ set_case 200 0 "$(mkbody end="\"$CANARY\"" renew="\"$CANARY\"")"; run_probe "$R_
 check "T21 canary in name, billingPeriodEnd and renewalDate" 0 "PASS"
 want_out "T21 period_end prints ?" "period_end=? "
 want_out "T21 renewal prints ?" "renewal=? "
+
+set_case 200 0 "$(mkbody up_res=2)"; run_probe "$R_5006"
+check "T42 uptime reserved 2 above usage 1" 0 "PASS"
+want_out "T42 derived amount" "derived_amount=50.06 "
+
+set_case 200 0 "$PASS_BODY"; run_probe "$R_5006" "$TOKEN" relative
+check "T43 relative path from the repo root, as the sweeper runs it" 0 "PASS"
 
 echo "== credential transport"
 set_case 200 0 "$PASS_BODY"; run_probe "$R_5006"
@@ -424,7 +496,9 @@ if [[ "$RC" != "78" ]]; then pass "T34 xtrace with the token unset is not refuse
 # Assertion count, EXACT, reported with printf + exit, never through fail() (ADR-193).
 # 299 = the count this file ran when written (#12911, 2026-12-01). Change it only together with
 # the cases, and say which cases moved it.
-EXACT=299
+# 345 = review round (PR #13297): T19 removed (-6, a duplicate of T7); T37-T43, the HTTP 206 row,
+# 1e300 in the T10 loop and the extra want_out lines on T1/T9/T24/T27/T36 added (+52).
+EXACT=345
 if (( total != EXACT )); then
   printf 'FATAL: %d assertions ran, expected exactly %d -- coverage changed; update EXACT deliberately\n' "$total" "$EXACT" >&2
   exit 1

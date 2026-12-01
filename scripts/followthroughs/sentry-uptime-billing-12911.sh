@@ -15,7 +15,7 @@
 #   2  = NOT YET           the billing period starts before 2026-12-16
 #   3  = CANNOT ESTABLISH  a read failed or was malformed (token, curl, HTTP, JSON shape, ledger), or usage is 0
 #   5  = ACTION REQUIRED   usage is 1 and only the ledger is owed (prints the exact edit), or the derived
-#                          figure is not 50.06 (says NOT to write 50.06)
+#                          figure is not 50.06 (says NOT to write 50.06, or to restate a 50.06 already on main)
 #   78 = refused under xtrace with the token set (rendered TRANSIENT)
 # A failed read is never a pass and never NOT YET: read failures are evaluated before the period gate.
 #
@@ -30,10 +30,14 @@
 #     'SENTRY_ACTIONS_RO_TOKEN="$SENTRY_ISSUE_RO_TOKEN" scripts/followthroughs/sentry-uptime-billing-12911.sh'
 # That token's scopes are a subset of the CI token's, so a local 200 is a lower bound.
 #
-# After #12911 closes, the sweeper re-runs this probe for 14 days; an exit 5 then comments on the
-# closed issue without reopening it. That is expected and stops when the window ends.
-# RETIREMENT: once #12911 has been closed for 14 days, remove the `follow-through` label, then this
-# file, its .test.sh, the run_suite line and comment in scripts/test-all.sh, re-run
+# After a sweeper PASS close the sweeper does not re-run this probe (closed_precheck in
+# scripts/sweep-followthroughs.sh skips an issue carrying its own PASS comment). After a human close
+# it re-runs for up to 14 days: exit 1 reopens #12911, exit 5 comments without reopening.
+# RETIREMENT: after a sweeper PASS close (or 14 days after a human close), remove the
+# `follow-through` label, then this file, its .test.sh, the run_suite line and comment in
+# scripts/test-all.sh, the `sentry-uptime-billing-12911|...` DELEGATED_MANIFEST row in
+# tests/scripts/argv-bearer-sweep/01-controls-stages-2-4-s2a-backup.sh with EXPECTED_TESTS one
+# lower in tests/scripts/test-argv-bearer-sweep.sh, re-run
 # `python3 scripts/regenerate-shard-manifest.py --incremental --write`, and re-census with
 # `git grep sentry-uptime-billing-12911`.
 
@@ -136,20 +140,27 @@ read_api() {
 }
 
 read_ledger() {
-  local root ledger line n=0 amount=''
+  local root sha ledger line rest n=0 amount=''
   root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || { causes+=("the repository root could not be resolved"); return; }
-  if ! git -C "$root" rev-parse --verify -q 'refs/remotes/origin/main^{commit}' >/dev/null 2>&1; then
+  # show-ref --verify matches the full ref name exactly: rev-parse would fall back to a tag or branch
+  # literally named refs/remotes/origin/main. Reading by the resolved SHA closes the window between
+  # the check and the read.
+  sha="$(git -C "$root" show-ref --verify -s refs/remotes/origin/main 2>/dev/null)"
+  if [[ ! "$sha" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
     causes+=("origin/main does not resolve in the checkout (fetch it first)")
     return
   fi
-  if ! ledger="$(git -C "$root" show "refs/remotes/origin/main:$LEDGER_PATH" 2>/dev/null)"; then
+  if ! ledger="$(git -C "$root" show "$sha:$LEDGER_PATH" 2>/dev/null)"; then
     causes+=("$LEDGER_PATH is not present at origin/main")
     return
   fi
+  # A literal prefix match on ROW_HEAD (one source for the match and the messages), anchored at the
+  # start of the line; the Amount is the cell up to the next " |".
   while IFS= read -r line; do
-    if [[ "$line" =~ ^\|\ Sentry\ Team\ \|\ Sentry\ \|\ observability\ \|\ ([^|]*)\ \| ]]; then
+    if [[ "$line" == "$ROW_HEAD "* ]]; then
       n=$(( n + 1 ))
-      amount="${BASH_REMATCH[1]}"
+      rest="${line#"$ROW_HEAD "}"
+      amount="${rest%% |*}"
     fi
   done <<<"$ledger"
   if (( n != 1 )); then
@@ -164,29 +175,37 @@ read_ledger() {
 }
 
 summary() {
-  printf 'SENTRY_UPTIME_BILLING period_start=%s period_end=%s renewal=%s uptime_usage=%s uptime_reserved=%s uptime_on_demand_qty=%s cron_seats_usage=%s ledger_amount=%s derived_amount=%s verdict=%s\n' \
-    "$period_start" "$period_end" "$renewal" "$uptime_usage" "$uptime_reserved" "$uptime_odq" "$seats_usage" "$ledger_amount" "$derived_amount" "$1"
+  printf 'SENTRY_UPTIME_BILLING period_start=%s period_end=%s renewal=%s uptime_usage=%s uptime_reserved=%s uptime_on_demand_qty=%s cron_seats_usage=%s cron_seats_reserved=%s ledger_amount=%s derived_amount=%s verdict=%s\n' \
+    "$period_start" "$period_end" "$renewal" "$uptime_usage" "$uptime_reserved" "$uptime_odq" "$seats_usage" "$seats_reserved" "$ledger_amount" "$derived_amount" "$1"
 }
 
 message_a() {
-  local today
+  local today period s=1
   today="$(date -u +%F 2>/dev/null)"; [[ "$today" =~ $DATE_RE ]] || today='?'
+  period="$period_start"; [[ "$period_end" != '?' ]] && period="$period_start to $period_end"
   printf '%s %s. One ledger edit is owed.\n' 'Billing confirmed: Sentry uptime usage is 1 for the period starting' "$period_start"
-  printf '1. File %s, the row beginning %s\n' "$LEDGER_PATH" "$ROW_HEAD"
-  printf '2. Amount cell: %s → %s.\n' "$ledger_amount" "$CLOSE_AMOUNT"
-  if [[ "$renewal" != '?' ]]; then
-    printf '3. Renewal Date cell → %s (the API renewalDate).\n' "$renewal"
+  printf '%d. File %s, the row beginning %s\n' "$s" "$LEDGER_PATH" "$ROW_HEAD"; s=$(( s + 1 ))
+  printf '%d. Amount cell: %s → %s.\n' "$s" "$ledger_amount" "$CLOSE_AMOUNT"; s=$(( s + 1 ))
+  # The row records the billing period END as its Renewal Date (2026-12-16 for 2026-11-17 to 2026-12-16).
+  if [[ "$period_end" != '?' ]]; then
+    printf '%d. Renewal Date cell → %s (the billing period end, as the row records it).\n' "$s" "$period_end"; s=$(( s + 1 ))
   fi
-  printf '4. Append to the end of the Notes cell (escape any pipe as \\|): **%s (#12911):** Amount %s → %s, read live (GET /customers/jikigai-eu/, period %s to %s): uptime usage 1 (reserved %s), cron seats usage %s.\n' \
-    "$today" "$ledger_amount" "$CLOSE_AMOUNT" "$period_start" "$period_end" "$uptime_reserved" "$seats_usage"
-  printf '5. Bump the file front matter last_updated: date. Add no estimate marker: the figure is a live read.\n'
-  printf '6. Land it as a PR to main that says Ref #12911 (no closing keyword); the next daily sweep reads it and closes the tracker.\n'
+  printf '%d. Append to the end of the Notes cell (escape any pipe as \\|): **%s (#12911):** Amount %s → %s, read live (GET /customers/jikigai-eu/, period %s): uptime usage 1 (reserved %s), cron seats usage %s (reserved %s).\n' \
+    "$s" "$today" "$ledger_amount" "$CLOSE_AMOUNT" "$period" "$uptime_reserved" "$seats_usage" "$seats_reserved"; s=$(( s + 1 ))
+  printf '%d. Bump the file front matter last_updated: date. Add no estimate marker: the figure is a live read.\n' "$s"; s=$(( s + 1 ))
+  printf '%d. Land it as a PR to main that says Ref #12911 (no closing keyword); the next daily sweep reads it and closes the tracker.\n' "$s"
 }
 
+# The derived figure is a model: live counts priced at 29.00 base + 0.78 per billable cron seat +
+# 1.00 per billable uptime monitor (rulings D7, D9), not Sentry's billed total.
 message_b() {
-  printf 'Do NOT edit the ledger to %s: the live Sentry figure is %s.\n' "$CLOSE_AMOUNT" "$derived_amount"
+  if [[ "$ledger_amount" == "$CLOSE_AMOUNT" ]]; then
+    printf 'The ledger on origin/main reads %s, but the figure derived from the live counts is %s: restate both the ledger Amount and this probe'"'"'s close figure.\n' "$CLOSE_AMOUNT" "$derived_amount"
+  else
+    printf 'Do NOT edit the ledger to %s: the figure derived from the live counts is %s.\n' "$CLOSE_AMOUNT" "$derived_amount"
+  fi
   printf 'The close figure in this probe must be restated (an operator scope decision: row D7a of the #12911 decision record, decision-challenges.md of feat-one-shot-12911-billing-reread-followthrough) and the probe literal edited in a PR.\n'
-  printf 'The ledger Amount on origin/main reads %s; billed uptime usage is 1 (reserved %s), cron seats usage %s.\n' "$ledger_amount" "$uptime_reserved" "$seats_usage"
+  printf 'The ledger Amount on origin/main reads %s; billed uptime usage is 1 (reserved %s), cron seats usage %s (reserved %s).\n' "$ledger_amount" "$uptime_reserved" "$seats_usage" "$seats_reserved"
 }
 
 if _bearer_ok "${SENTRY_ACTIONS_RO_TOKEN:-}"; then
@@ -201,15 +220,25 @@ read_ledger
 rc=3; verdict='CANNOT ESTABLISH'
 if (( ${#causes[@]} > 0 )); then
   for c in "${causes[@]}"; do printf 'CANNOT ESTABLISH: %s\n' "$c"; done
+elif [[ ! "$period_start" =~ $DATE_RE ]]; then
+  # Second guard on the period gate: '?' sorts after every date, so without it a lost cause line
+  # would let an unread period pass the gate below.
+  printf 'CANNOT ESTABLISH: the billing period start was not read.\n'
 elif [[ "$period_start" < "$PERIOD_GATE" ]]; then
   rc=2; verdict='NOT YET'
-  printf 'NOT YET: the billing period starting %s predates %s; the first period that can show the 2026-11-18 monitor cut starts on its renewal date (%s).\n' \
-    "$period_start" "$PERIOD_GATE" "$renewal"
+  if [[ "$renewal" != '?' ]]; then
+    printf 'NOT YET: the billing period starting %s predates %s; the first period that can show the 2026-11-18 monitor cut starts on its renewal date (%s).\n' \
+      "$period_start" "$PERIOD_GATE" "$renewal"
+  else
+    printf 'NOT YET: the billing period starting %s predates %s; the first period that can show the 2026-11-18 monitor cut starts on its renewal date.\n' \
+      "$period_start" "$PERIOD_GATE"
+  fi
 elif (( uptime_usage == 0 )); then
   printf 'CANNOT ESTABLISH: the app uptime monitor is not billed in the period starting %s (usage 0): it may be missing, or the period has just rolled over; read the next sweep.\n' "$period_start"
 elif (( uptime_usage > 1 )); then
   rc=1; verdict='FAIL'
   printf 'FAIL: condition (1) unmet: billed uptime usage is %s in the period starting %s (want 1, reserved %s).\n' "$uptime_usage" "$period_start" "$uptime_reserved"
+  printf 'FAIL: usage accrues over the whole period, so removing an extra uptime monitor (sentry_uptime_monitor) changes this verdict only from the next period; this repeats on every sweep until then.\n'
   if [[ "$ledger_amount" != "$CLOSE_AMOUNT" ]]; then
     printf 'FAIL: condition (2) unmet: the Sentry Team ledger Amount on origin/main reads %s (want %s).\n' "$ledger_amount" "$CLOSE_AMOUNT"
   fi
@@ -221,7 +250,7 @@ elif (( uptime_usage == 1 )) && [[ "$ledger_amount" != "$CLOSE_AMOUNT" ]]; then
   message_a
 elif (( uptime_usage == 1 )) && [[ "$ledger_amount" == "$CLOSE_AMOUNT" && "$derived_amount" == "$CLOSE_AMOUNT" ]]; then
   rc=0; verdict='PASS'
-  printf 'PASS: billed uptime usage is 1 for the period starting %s, the ledger reads %s on origin/main, and the live figure is %s.\n' \
+  printf 'PASS: billed uptime usage is 1 for the period starting %s, the ledger reads %s on origin/main, and the figure derived from the live counts is %s.\n' \
     "$period_start" "$CLOSE_AMOUNT" "$derived_amount"
 else
   printf 'CANNOT ESTABLISH: the reads matched no verdict row.\n'
