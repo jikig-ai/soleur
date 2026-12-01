@@ -89,7 +89,7 @@ An apply is allowed only while **all** of these hold, re-read just before acting
 1. The cause is named and cleared, or the act is the one fix PR that clears it.
 2. Every run of every workflow that names `terraform-apply-web-platform-host`
    (`git grep -l terraform-apply-web-platform-host origin/main -- .github/workflows`) has status `completed`.
-3. The plan is a `scheduled-terraform-drift` run on `main`, attempt 1, completed, created after every run in 2 last
+3. The plan is a `scheduled-terraform-drift` run on `main`, attempt 1, completed (any conclusion: 4 decides), created after every run in 2 last
    ended, with no newer drift run. Since its `headSha`, no commit on `main` touches a `push` path of the apply workflow
    or a file that a `terraform_data` trigger hashes.
 4. Its list is the one comment, read through REST, posted inside the window of that run's job
@@ -109,9 +109,8 @@ A merge that starts no apply is not an act under this list (its paths match no w
 matching workflow's skip token alone on a line of the squash body). That is the way out when the cause keeps the drift
 run from posting a whole plan: merge that fix, then a drift run, then the dispatch.
 
-Drift runs start at 06:00 and 18:00 UTC. A run in flight, or a newest drift run that failed, posted no comment or only
-opened the issue (that plan is in the issue body, which is not accepted), is a wait: say so, and start over after the
-next drift run. If a site is down, do not wait: ask the owner at once for a typed go on
+Drift runs start at 06:00 and 18:00 UTC. While 2, 3 or 4 does not hold, say which and start over after the next drift
+run. If a site is down, do not wait: ask the owner at once for a typed go on
 `gh workflow run scheduled-terraform-drift.yml --repo jikig-ai/soleur --ref main` (plan only, about 3 minutes).
 Dispatching it always needs its own typed go.
 
