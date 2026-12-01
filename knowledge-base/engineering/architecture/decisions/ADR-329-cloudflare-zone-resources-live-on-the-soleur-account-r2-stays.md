@@ -111,7 +111,7 @@ the cleanup PR.
 
 ## Amendment 2026-12-01 (#13199): R2 moves to the Soleur account (target)
 
-Ruled by CTO agent, 2026-11-30 (#13199 comment 7279117255, items 1 and 2; epic #13201).
+Ruled by CTO agent, 2026-11-30 (#13199 comment 7279117255, item 1). Epic: #13201.
 
 R2 moves to the Soleur account (#13199). This replaces Decision 1's R2 clause, Decision 2's `cf_r2_account_id` pin and
 Option C's rejection, as a target; until each group's cutover is recorded, the legacy endpoint, bucket and pin remain in
@@ -150,8 +150,10 @@ force. This amendment stays adopting until #13199 closes; ADR-329's `accepted` f
 
 Lower than what was billed, after the last Pro period (charged 2026-11-21, to 2026-12-20): ledger row `Cloudflare Pro
 (legacy account)`, 25.00 a month, is `retired`, and the new zone is on Free at $0 (row `soleur.ai`). That row was never
-in booked burn, so retiring it does not lower booked burn. No saving is counted for Load Balancing: both ledger rows
-read 5.00. (Lead restated 2026-12-01, #13199; it said neutral to slightly lower.)
+in booked burn, so retiring it does not lower booked burn. No saving is counted for Load Balancing: ledger rows
+`Cloudflare Load Balancing (legacy account)` and `Cloudflare Load Balancing` both read 5.00. (Lead restated
+2026-12-01, #13199; it said neutral to slightly lower.)
+
 The old zone's Pro plan was billed at $25.00/month from 2026-08-05, $112.90 in total per the
 expense ledger (corrected 2026-11-30, #13198: this line said $0); the new zone stays on Free (all rule counts fit the Free
 caps; only Super Bot Fight Mode, configured to `allow`, is lost). Load Balancing (about $5/mo base) is deferred.

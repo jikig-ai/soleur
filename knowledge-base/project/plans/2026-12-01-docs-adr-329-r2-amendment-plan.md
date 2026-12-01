@@ -16,8 +16,9 @@ brand_survival_threshold: none
 ## Enhancement Summary
 
 Deepened 2026-12-01, scaled to a one-file documentation change. One CTO agent ruled the five wording and placement
-forks. The final text was applied to a scratch copy, every acceptance check was run on it, and it merged without
-conflict with PR 13169. No broad research or review fan-out was run, at the caller's instruction.
+forks. The final text was applied to a scratch copy, AC1 to AC7 and AC9 were run on it, and it merged without
+conflict with PR 13169. Review then changed the attribution line, the lead's Load Balancing sentence and its paragraph
+break, by a second CTO ruling; the blocks below carry the final text. No broad research or review fan-out was run, at the caller's instruction.
 
 Changes from the first draft: the Cost Impacts lead no longer says that booked burn is unchanged (that turns false when
 PR 13169 merges) and it dates the saving after the last charged Pro period.
@@ -26,7 +27,7 @@ PR 13169 merges) and it dates the saving after the last charged Pro period.
 
 ADR-329 decided that R2 stays on the legacy Cloudflare account. #13199 moves R2 to the Soleur account, so the decision
 record changes first. This PR is P0 of the ruling in comment 7279117255: one dated section in ADR-329, one pointer under
-the H1, and one restated sentence in Cost Impacts. It changes no configuration, and nothing moves.
+the H1, and the restated Cost Impacts lead. It changes no configuration, and nothing moves.
 
 Spec lacks valid `lane:` (there is no spec.md); set to `single-domain` because one record in one domain changes.
 
@@ -87,7 +88,7 @@ Between the closing paragraph of the Decision ("Status flips to `accepted` when 
 ```markdown
 ## Amendment 2026-12-01 (#13199): R2 moves to the Soleur account (target)
 
-Ruled by CTO agent, 2026-11-30 (#13199 comment 7279117255, items 1 and 2; epic #13201).
+Ruled by CTO agent, 2026-11-30 (#13199 comment 7279117255, item 1). Epic: #13201.
 
 R2 moves to the Soleur account (#13199). This replaces Decision 1's R2 clause, Decision 2's `cf_r2_account_id` pin and
 Option C's rejection, as a target; until each group's cutover is recorded, the legacy endpoint, bucket and pin remain in
@@ -98,15 +99,16 @@ Exactly these two paragraphs: no ordering, cost, C4 or dissent text.
 
 ### 3. Cost Impacts lead
 
-Replace only the sentence "Neutral to slightly lower." with the text below and a line break. Every byte from "The old
+Replace only the sentence "Neutral to slightly lower." with the text below and a blank line. Every byte from "The old
 zone's Pro plan was billed" onward stays identical, including "Load Balancing (about $5/mo base) is deferred.", which
 PR 13169's addendum quotes.
 
 ```markdown
 Lower than what was billed, after the last Pro period (charged 2026-11-21, to 2026-12-20): ledger row `Cloudflare Pro
 (legacy account)`, 25.00 a month, is `retired`, and the new zone is on Free at $0 (row `soleur.ai`). That row was never
-in booked burn, so retiring it does not lower booked burn. No saving is counted for Load Balancing: both ledger rows
-read 5.00. (Lead restated 2026-12-01, #13199; it said neutral to slightly lower.)
+in booked burn, so retiring it does not lower booked burn. No saving is counted for Load Balancing: ledger rows
+`Cloudflare Load Balancing (legacy account)` and `Cloudflare Load Balancing` both read 5.00. (Lead restated
+2026-12-01, #13199; it said neutral to slightly lower.)
 ```
 
 ### 4. Ship
@@ -179,11 +181,11 @@ cutover. No actor, system, store or access relationship changes with this PR; P7
 With `F` the ADR path and `M=$(git merge-base origin/main HEAD)`:
 
 - [x] AC1: frontmatter, H1 and filename are unchanged: `diff <(git show $M:$F | sed -n 1,13p) <(sed -n 1,13p $F)` is empty.
-- [x] AC2: `git diff --numstat $M -- $F` shows 1 deleted line: `git diff -U0 $M -- $F | grep -c '^-[^-]'` prints `1`.
+- [x] AC2: `git diff --numstat $M -- $F` shows 1 deleted line: `git diff --numstat $M -- $F | cut -f2` prints `1`.
 - [x] AC3: the ruled text is verbatim. This prints `1`:
   `python3 -c "import sys;n=lambda s:' '.join(s.split());print(n(open(sys.argv[1]).read()).count(n(sys.stdin.read().split('Text: \"')[1].split('\" Dissent')[0])))" $F < <(gh api repos/jikig-ai/soleur/issues/comments/7279117255 --jq .body)`
 - [x] AC4: in order: pointer before `Plan:`; the amendment heading after "Status flips to `accepted`" and before
-  `## Consequences`; nothing else is added.
+  `## Consequences`; nothing else is added outside Cost Impacts.
 - [x] AC5: `git merge-file -p` of this copy with PR 13169's copy against their base exits 0 (or 13169 has merged and its
   Decision 4 note, its addendum and this section are all present).
 - [x] AC6: `grep -c 'Neutral to slightly lower\.' $F` prints `0`; "The old zone's Pro plan was billed … The expense
@@ -193,6 +195,9 @@ With `F` the ADR path and `M=$(git merge-base origin/main HEAD)`:
 - [ ] AC8: the PR body has `Ref #13199` and `Ref #13201` and no closing keyword before an issue number.
 - [x] AC9: `bash scripts/check-adr-ordinals.sh`, `bash scripts/markdown-lint.sh $F` and
   `python3 scripts/lint-infra-no-human-steps.py --changed --base origin/main` exit 0.
+- [x] AC11: the lead agrees with the ledger here and in PR 13169: the rows `Cloudflare Pro (legacy account)` (25.00 `retired`),
+  `Cloudflare Load Balancing (legacy account)` (5.00) and `Cloudflare Load Balancing` (5.00) print at `HEAD` and at that
+  PR's head: `git show <ref>:knowledge-base/operations/expenses.md | grep -E '^\| Cloudflare (Pro|Load Balancing)' | cut -d'|' -f2,5,6`.
 - [ ] AC10: the #12931 comment exists before auto-merge is armed, and the SHA line after the merge.
 
 ## Domain Review
@@ -202,7 +207,7 @@ With `F` the ADR path and `M=$(git merge-base origin/main HEAD)`:
 ### Engineering
 
 **Status:** reviewed
-**Assessment:** CTO ruling 7279117255 (2026-11-30), plus five rulings of 2026-12-01 in `decision-challenges.md`. Legal:
+**Assessment:** CTO ruling 7279117255 (2026-11-30), plus six rulings of 2026-12-01 in `decision-challenges.md`. Legal:
 the CLO ruling 7279103731 gates the CLA evidence copy on "the ADR amendment"; this PR starts no copy. Finance: the ledger
 is quoted, not changed.
 
