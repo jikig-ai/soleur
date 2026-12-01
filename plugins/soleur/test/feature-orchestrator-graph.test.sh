@@ -713,7 +713,14 @@ done
 [[ "$verbose" == 1 ]] || exit 42
 printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$session"
 if [[ -n "${SOLEUR_ORCHESTRATOR_INGESTION_PATH:-}" ]]; then
-  printf '{"schema_version":1,"kind":"orchestrated-child-ingestion","run_id":"%s","node_id":"%s","dispatch_id":"%s","envelope_sha256":"%s","adapter_session":"%s","started_at":"2026-11-28T00:00:00Z"}\n' "$SOLEUR_ORCHESTRATOR_RUN_ID" "$SOLEUR_ORCHESTRATOR_NODE_ID" "$SOLEUR_ORCHESTRATOR_DISPATCH_ID" "$SOLEUR_ORCHESTRATOR_ENVELOPE_SHA256" "$SOLEUR_ORCHESTRATOR_ADAPTER_SESSION" > "$SOLEUR_ORCHESTRATOR_INGESTION_PATH"
+  python3 - <<'PYEOF' "$SOLEUR_ORCHESTRATOR_ENVELOPE_FILE" "$SOLEUR_ORCHESTRATOR_INGESTION_PATH" "$SOLEUR_ORCHESTRATOR_ADAPTER_SESSION"
+import json,hashlib,sys
+envelope_file,ingestion_file,session=sys.argv[1:4]
+raw=open(envelope_file,'rb').read()
+envelope=json.loads(raw)
+proof={"schema_version":1,"kind":"orchestrated-child-ingestion","run_id":envelope["run_id"],"node_id":envelope["node_id"],"dispatch_id":envelope["dispatch_id"],"envelope_sha256":hashlib.sha256(raw).hexdigest(),"adapter_session":session,"started_at":"2026-11-28T00:00:00Z"}
+open(ingestion_file,'w').write(json.dumps(proof)+'\n')
+PYEOF
 fi
 sleep 2
 SH
@@ -1211,7 +1218,14 @@ done
 [[ "$verbose" == 1 ]] || exit 42
 printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$session"
 if [[ -n "${SOLEUR_ORCHESTRATOR_INGESTION_PATH:-}" ]]; then
-  printf '{"schema_version":1,"kind":"orchestrated-child-ingestion","run_id":"%s","node_id":"%s","dispatch_id":"%s","envelope_sha256":"%s","adapter_session":"%s","started_at":"2026-11-28T00:00:00Z"}\n' "$SOLEUR_ORCHESTRATOR_RUN_ID" "$SOLEUR_ORCHESTRATOR_NODE_ID" "$SOLEUR_ORCHESTRATOR_DISPATCH_ID" "$SOLEUR_ORCHESTRATOR_ENVELOPE_SHA256" "$SOLEUR_ORCHESTRATOR_ADAPTER_SESSION" > "$SOLEUR_ORCHESTRATOR_INGESTION_PATH"
+  python3 - <<'PYEOF' "$SOLEUR_ORCHESTRATOR_ENVELOPE_FILE" "$SOLEUR_ORCHESTRATOR_INGESTION_PATH" "$SOLEUR_ORCHESTRATOR_ADAPTER_SESSION"
+import json,hashlib,sys
+envelope_file,ingestion_file,session=sys.argv[1:4]
+raw=open(envelope_file,'rb').read()
+envelope=json.loads(raw)
+proof={"schema_version":1,"kind":"orchestrated-child-ingestion","run_id":envelope["run_id"],"node_id":envelope["node_id"],"dispatch_id":envelope["dispatch_id"],"envelope_sha256":hashlib.sha256(raw).hexdigest(),"adapter_session":session,"started_at":"2026-11-28T00:00:00Z"}
+open(ingestion_file,'w').write(json.dumps(proof)+'\n')
+PYEOF
 fi
 sleep 20
 SH
@@ -1290,7 +1304,12 @@ cp "$SUITE_TMP/mock-gh-default" "$SUITE_TMP/mock-gh-failing-ci"
 python3 - <<'PY37' "$SUITE_TMP/mock-gh-failing-ci"
 import sys
 p=sys.argv[1]
-s=open(p).read().replace('"conclusion":"success"', '"conclusion":"failure"')
+s=open(p).read()
+old='[{ "check_runs": [] }]'
+base='[{"check_runs":[{"name":"ci","status":"completed","conclusion":"success","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","started_at":"2026-11-27T23:55:00Z","completed_at":"2026-11-27T23:59:00Z","id":1,"app":{"id":123},"check_suite":{"id":1}}]}]'
+matrix='[{"check_runs":[{"name":"ci","status":"completed","conclusion":"failure","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","started_at":"2026-11-27T23:50:00Z","completed_at":"2026-11-27T23:54:00Z","id":1,"app":{"id":123},"check_suite":{"id":1}}]},{"check_runs":[{"name":"ci","status":"completed","conclusion":"success","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","started_at":"2026-11-28T00:01:00Z","completed_at":"2026-11-28T00:02:00Z","id":2,"app":{"id":123},"check_suite":{"id":1}}]}]'
+if base not in s: raise SystemExit('base check payload missing')
+s=s.replace(base,matrix)
 open(p,'w').write(s)
 PY37
 chmod +x "$SUITE_TMP/mock-gh-failing-ci"
@@ -1387,9 +1406,10 @@ s=s.replace(old,new)
 open(p,'w').write(s)
 PY41
 chmod +x "$SUITE_TMP/mock-gh-t41"
-FEATURE_ORCHESTRATOR_GH_BIN="$SUITE_TMP/mock-gh-t41" run_cli "$SUITE_TMP/t41rec.out" "$SUITE_TMP/t41rec.rc" record-receipt --run run-t41 --node a --receipt "$SUITE_TMP/receipt-t41.json" --postmerge-artifact "$SUITE_TMP/postmerge-t41.json" --pr 41
+MOCK_GH_LOG="$SUITE_TMP/gh-t41.log" FEATURE_ORCHESTRATOR_GH_BIN="$SUITE_TMP/mock-gh-t41" run_cli "$SUITE_TMP/t41rec.out" "$SUITE_TMP/t41rec.rc" record-receipt --run run-t41 --node a --receipt "$SUITE_TMP/receipt-t41.json" --postmerge-artifact "$SUITE_TMP/postmerge-t41.json" --pr 41
 assert_eq "0" "$(cat "$SUITE_TMP/t41rec.rc")" "latest-attempt passing receipt is recorded"
 assert_contains "$(cat "$SUITE_TMP/t41rec.out")" '"state":"complete"' "latest successful required-check attempt permits completion"
+assert_contains "$(cat "$SUITE_TMP/gh-t41.log")" '--paginate --slurp' "required-check evidence query uses pagination"
 
 
 echo "=== T42: fixture Claude adapter acceptance journals exit and layers ADR-332 seat liveness ==="
@@ -1411,7 +1431,14 @@ while [[ $# -gt 0 ]]; do
 done
 [[ "$verbose" == 1 ]] || exit 42
 printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$session"
-printf '{"schema_version":1,"kind":"orchestrated-child-ingestion","run_id":"%s","node_id":"%s","dispatch_id":"%s","envelope_sha256":"%s","adapter_session":"%s","started_at":"2026-11-28T00:00:00Z"}\n' "$SOLEUR_ORCHESTRATOR_RUN_ID" "$SOLEUR_ORCHESTRATOR_NODE_ID" "$SOLEUR_ORCHESTRATOR_DISPATCH_ID" "$SOLEUR_ORCHESTRATOR_ENVELOPE_SHA256" "$SOLEUR_ORCHESTRATOR_ADAPTER_SESSION" > "$SOLEUR_ORCHESTRATOR_INGESTION_PATH"
+python3 - <<'PYEOF' "$SOLEUR_ORCHESTRATOR_ENVELOPE_FILE" "$SOLEUR_ORCHESTRATOR_INGESTION_PATH" "$SOLEUR_ORCHESTRATOR_ADAPTER_SESSION"
+import json,hashlib,sys
+envelope_file,ingestion_file,session=sys.argv[1:4]
+raw=open(envelope_file,'rb').read()
+envelope=json.loads(raw)
+proof={"schema_version":1,"kind":"orchestrated-child-ingestion","run_id":envelope["run_id"],"node_id":envelope["node_id"],"dispatch_id":envelope["dispatch_id"],"envelope_sha256":hashlib.sha256(raw).hexdigest(),"adapter_session":session,"started_at":"2026-11-28T00:00:00Z"}
+open(ingestion_file,'w').write(json.dumps(proof)+'\n')
+PYEOF
 sleep 0.5
 exit 0
 SH
@@ -1524,6 +1551,14 @@ assert ' ' in plan['control_file'], plan['control_file']
 assert ' ' in plan['ingestion_file'], plan['ingestion_file']
 print('whitespace-control-paths-ok')
 PY45
+mkdir -p "$SUITE_TMP/t45 bin"
+cp "$SUITE_TMP/t42-bin/claude" "$SUITE_TMP/t45 bin/claude"
+set +e
+FEATURE_ORCHESTRATOR_ADAPTER_STARTUP_GRACE_MS=10 PATH="$SUITE_TMP/t45 bin:$PATH" FEATURE_ORCHESTRATOR_STATE_ROOT="$T45_STATE" node "$REPO_ROOT/plugins/soleur/skills/feature-orchestrator/scripts/dispatch-envelope-adapter.mjs" --envelope "$t45_envelope" --expected-sha256 "$t45_hash" --controller "$CLI" --harness claude-code >"$SUITE_TMP/t45adapter.out" 2>&1
+t45_adapter_rc=$?
+set -e
+assert_eq "0" "$t45_adapter_rc" "whitespace-path adapter execution succeeds end to end"
+assert_contains "$(cat "$SUITE_TMP/t45adapter.out")" 'dispatch-adapter-child-exit' "whitespace-path adapter reaches child exit evidence"
 
 
 echo "=== T46: exact externally verified terminal evidence remains reconcilable after deadline ==="
@@ -1545,6 +1580,9 @@ JSON
 cat > "$SUITE_TMP/postmerge-t46.json" <<'JSON'
 {"schema_version":1,"pr":46,"branch":"feat-orc-run-t46-a","merge_commit":"0123456789abcdef0123456789abcdef01234567","status":"pass","ci_on_main":"pass","production_health":"skipped","live_verification":"skipped","verified_at":"2026-11-28T00:00:00Z","blocking_failures":[],"changed_paths":["plugins/soleur/skills/alpha/SKILL.md"]}
 JSON
+run_cli "$SUITE_TMP/t46status.out" "$SUITE_TMP/t46status.rc" status --run run-t46 --json --now 2026-11-28T00:30:00Z
+assert_contains "$(cat "$SUITE_TMP/t46status.out")" '"state":"unaccounted"' "deadline reconciliation first marks the child unaccounted"
+assert_contains "$(cat "$SUITE_TMP/t46status.out")" 'deadline-exceeded' "deadline reconciliation is explicit before late evidence"
 inject_dispatch_id run-t46 a "$SUITE_TMP/receipt-t46.json"
 cp "$SUITE_TMP/mock-gh-default" "$SUITE_TMP/mock-gh-t46"
 python3 - <<'PYT46' "$SUITE_TMP/mock-gh-t46"
@@ -1557,6 +1595,34 @@ chmod +x "$SUITE_TMP/mock-gh-t46"
 FEATURE_ORCHESTRATOR_GH_BIN="$SUITE_TMP/mock-gh-t46" run_cli "$SUITE_TMP/t46rec.out" "$SUITE_TMP/t46rec.rc" record-receipt --run run-t46 --node a --receipt "$SUITE_TMP/receipt-t46.json" --postmerge-artifact "$SUITE_TMP/postmerge-t46.json" --pr 46
 assert_eq "0" "$(cat "$SUITE_TMP/t46rec.rc")" "late exact terminal evidence is recorded"
 assert_contains "$(cat "$SUITE_TMP/t46rec.out")" '"state":"complete"' "late exact externally verified evidence can complete the node"
+
+
+
+echo "=== T47: control mutation verbs reject wrong or missing adapter authority ==="
+run_cli "$SUITE_TMP/t47a.out" "$SUITE_TMP/t47a.rc" approve --graph "$FIXTURES/valid.json" --run run-t47 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t47a.rc")" "run-t47 approval succeeds"
+run_cli "$SUITE_TMP/t47r.out" "$SUITE_TMP/t47r.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t47
+assert_eq "0" "$(cat "$SUITE_TMP/t47r.rc")" "run-t47 offer succeeds"
+python3 - <<'PY47' "$SUITE_TMP/t47r.out" >"$SUITE_TMP/t47-env.tsv"
+import json,sys
+payload=json.loads(open(sys.argv[1]).read().splitlines()[0])
+envelope=payload['dispatch_envelopes'][0]
+print(f"{envelope['node_id']}\t{envelope['dispatch_id']}\t{envelope['envelope_sha256']}")
+PY47
+IFS=$'\t' read -r t47_node t47_dispatch t47_hash < "$SUITE_TMP/t47-env.tsv"
+run_cli "$SUITE_TMP/t47begin.out" "$SUITE_TMP/t47begin.rc" begin-dispatch-execution --run run-t47 --node "$t47_node" --dispatch-id "$t47_dispatch" --envelope-sha256 "$t47_hash" --session test-session-t47 --adapter-pid "$$" --control-secret-sha256 d3a736e05e84d8f17decac4eba3dee668372eeb360e4ec3dac1db9b05f0ec363
+assert_eq "0" "$(cat "$SUITE_TMP/t47begin.rc")" "run-t47 execution lease is acquired"
+set +e
+FEATURE_ORCHESTRATOR_CONTROL_SECRET=wrong-secret FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" record-dispatch-ack --run run-t47 --node "$t47_node" --dispatch-id "$t47_dispatch" --session test-session-t47 --envelope-sha256 "$t47_hash" >"$SUITE_TMP/t47wrong.out" 2>&1
+t47wrong_rc=$?
+env -u FEATURE_ORCHESTRATOR_CONTROL_SECRET FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" record-dispatch-ack --run run-t47 --node "$t47_node" --dispatch-id "$t47_dispatch" --session test-session-t47 --envelope-sha256 "$t47_hash" >"$SUITE_TMP/t47missing.out" 2>&1
+t47missing_rc=$?
+set -e
+assert_eq "1" "$t47wrong_rc" "wrong control secret is rejected"
+assert_eq "1" "$t47missing_rc" "missing control secret is rejected"
+assert_contains "$(cat "$SUITE_TMP/t47wrong.out")" 'control-authorization-failed' "wrong control secret has explicit error class"
+assert_contains "$(cat "$SUITE_TMP/t47missing.out")" 'control-authorization-failed' "missing control secret has explicit error class"
+assert_contains "$(cat "$STATE/run-t47/journal.json")" '"state":"offered"' "unauthorized acknowledgments do not mutate the offered lease"
 
 
 echo "Passed: $PASS, Failed: $FAIL"

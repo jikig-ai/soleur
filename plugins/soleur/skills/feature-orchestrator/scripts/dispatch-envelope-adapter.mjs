@@ -221,27 +221,39 @@ function seatContextFor(envelope, deadlineAt) {
   return { seat, runDir, initialized };
 }
 
-function streamOffset(logFile) {
+const streamOffsetCache = new Map();
+
+function streamOffset(logFile, session = null) {
+  let size;
+  try { size = fs.statSync(logFile).size; } catch { return 0; }
+  const cached = streamOffsetCache.get(logFile) ?? { offset: 0, validOffset: 0 };
+  if (size < cached.offset) Object.assign(cached, { offset: 0, validOffset: 0 });
   let bytes;
-  try { bytes = fs.readFileSync(logFile); } catch { return 0; }
-  let offset = 0;
+  try {
+    const fd = fs.openSync(logFile, "r");
+    bytes = Buffer.alloc(size - cached.offset);
+    fs.readSync(fd, bytes, 0, bytes.length, cached.offset);
+    fs.closeSync(fd);
+  } catch { return cached.validOffset; }
   let lineStart = 0;
   while (lineStart < bytes.length) {
     const newline = bytes.indexOf(10, lineStart);
     if (newline < 0) break;
     const line = bytes.subarray(lineStart, newline).toString("utf8");
+    const absoluteEnd = cached.offset + newline + 1;
     if (line.trim()) {
       try {
         const event = JSON.parse(line);
-        if (!event || typeof event !== "object") break;
-      } catch {
-        break;
-      }
+        if (event && typeof event === "object" && typeof event.type === "string" && (session === null || event.session_id === undefined || event.session_id === session)) {
+          cached.validOffset = absoluteEnd;
+        }
+      } catch { /* noise is not heartbeat evidence */ }
     }
-    offset = newline + 1;
     lineStart = newline + 1;
   }
-  return offset;
+  cached.offset += lineStart;
+  streamOffsetCache.set(logFile, cached);
+  return cached.validOffset;
 }
 
 function signalChildGroup(child, signal) {
@@ -335,7 +347,7 @@ async function superviseChild(child, controller, envelope, session, controlSecre
   const heartbeatMs = Number(process.env.FEATURE_ORCHESTRATOR_ADAPTER_HEARTBEAT_MS ?? "60000");
   const interval = Number.isFinite(heartbeatMs) ? Math.max(1000, heartbeatMs) : 60000;
   let lastHeartbeat = Date.now();
-  let lastHeartbeatOffset = streamOffset(logFile);
+  let lastHeartbeatOffset = streamOffset(logFile, session);
   let deadlineTerminated = false;
   let deadlineProcessGroupEmpty = true;
   let heartbeatTransportFailures = 0;
@@ -346,7 +358,7 @@ async function superviseChild(child, controller, envelope, session, controlSecre
       deadlineProcessGroupEmpty = await terminateChildAndVerify(child, 5000);
       break;
     }
-    const currentOffset = streamOffset(logFile);
+    const currentOffset = streamOffset(logFile, session);
     if (Date.now() - lastHeartbeat >= interval && currentOffset > lastHeartbeatOffset) {
       if (seat?.initialized) seatLiveness(["heartbeat", "--run-dir", seat.runDir, "--seat", seat.seat]);
       const recorded = await heartbeat(controller, envelope, session, controlSecret, currentOffset);
@@ -404,7 +416,7 @@ async function main() {
   const stderrFile = `${args.envelope}.claude-stderr.log`;
   const outFd = fs.openSync(logFile, "w", 0o600);
   const errFd = fs.openSync(stderrFile, "w", 0o600);
-  const child = spawn(command[0], command[1], { detached: true, stdio: ["ignore", outFd, errFd], env: { ...process.env, SOLEUR_ORCHESTRATOR_INGESTION_PATH: ingestionFile, SOLEUR_ORCHESTRATOR_ADAPTER_SESSION: session, SOLEUR_ORCHESTRATOR_RUN_ID: envelope.run_id, SOLEUR_ORCHESTRATOR_NODE_ID: envelope.node_id, SOLEUR_ORCHESTRATOR_DISPATCH_ID: envelope.dispatch_id, SOLEUR_ORCHESTRATOR_ENVELOPE_SHA256: envelopeHash, SOLEUR_ORCHESTRATOR_ENVELOPE_FILE: controlFile } });
+  const child = spawn(command[0], command[1], { detached: true, stdio: ["ignore", outFd, errFd], env: { ...process.env, SOLEUR_ORCHESTRATOR_INGESTION_PATH: ingestionFile, SOLEUR_ORCHESTRATOR_ADAPTER_SESSION: session, SOLEUR_ORCHESTRATOR_ENVELOPE_FILE: controlFile } });
   fs.closeSync(outFd);
   fs.closeSync(errFd);
   child.on("error", () => { /* waitForSessionEvidence classifies startup failure below */ });

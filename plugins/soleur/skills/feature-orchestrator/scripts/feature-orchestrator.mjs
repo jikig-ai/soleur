@@ -1081,9 +1081,6 @@ function queryCommitChecks(mergeSha, pr) {
   const mergeGroupQuery = queryGhJson([`repos/:owner/:repo/actions/runs?event=merge_group&head_sha=${mergeSha}&per_page=100`], "merge-group-query-failed");
   if (!mergeGroupQuery.ok) return { ok: false, error: mergeGroupQuery.error, problems: ["ci-merge-group-transport-failure"] };
   if (!Array.isArray(mergeGroupQuery.value?.workflow_runs)) return { ok: false, error: "merge-group-json-shape", problems: ["ci-merge-group-malformed"] };
-  if (mergeGroupQuery.value.workflow_runs.some((run) => run.path === ".github/workflows/ci.yml" && run.conclusion === "success")) {
-    return { ok: true, error: null, problems: [], checks: [], required, authority: "merge-group" };
-  }
   const runsQuery = queryGhJson(["--paginate", "--slurp", `repos/:owner/:repo/commits/${pr.headRefOid}/check-runs?per_page=100&filter=all`], "check-runs-query-failed");
   if (!runsQuery.ok) return { ok: false, error: runsQuery.error, problems: ["ci-check-runs-transport-failure"] };
   const pages = Array.isArray(runsQuery.value) ? runsQuery.value : [];
@@ -1184,13 +1181,33 @@ function shellQuote(value) {
   return `'${String(value).replaceAll("'", `'\''`)}'`;
 }
 
+function childEvidencePaths(node) {
+  try {
+    const envelope = node.dispatch_envelope_path && fs.existsSync(node.dispatch_envelope_path) ? JSON.parse(fs.readFileSync(node.dispatch_envelope_path, "utf8")) : null;
+    const args = envelope?.harness_invoke?.args ?? [];
+    const postmergeIndex = args.indexOf("--orchestrator-postmerge-path");
+    return {
+      receipt: node.terminal_receipt ?? envelope?.receipt_path ?? null,
+      postmerge: node.postmerge_artifact ?? (postmergeIndex >= 0 ? args[postmergeIndex + 1] : null)
+    };
+  } catch {
+    return { receipt: node.terminal_receipt ?? null, postmerge: node.postmerge_artifact ?? null };
+  }
+}
+
 function nextActionSpec(kind, journal, node) {
   const controller = fileURLToPath(import.meta.url);
   const adapter = path.join(path.dirname(controller), "dispatch-envelope-adapter.mjs");
   const runArgv = [controller, "run", "--graph", journal.graph_path, "--run", journal.run_id];
-  if (kind === "dispatch") return { schema_version: 1, kind: "run-controller", executable: process.execPath, argv: [...runArgv, "--write-issues"] };
-  if (kind === "execute-dispatch") return { schema_version: 1, kind: "execute-dispatch-adapter", executable: process.execPath, argv: [adapter, "--envelope", node.dispatch_envelope_path, "--expected-sha256", node.dispatch_envelope_sha256, "--controller", controller, "--harness", "claude-code"], env_contract: "adapter-generated-control-secret; no child-visible control authority" };
-  if (kind === "operator-resume") return { schema_version: 1, kind: "run-controller", executable: process.execPath, argv: [...runArgv, "--resume"] };
+  if (kind === "dispatch") return { schema_version: 1, kind: "run-controller", execution_mode: "autonomous", executable: process.execPath, argv: [...runArgv, "--write-issues"] };
+  if (kind === "execute-dispatch") return { schema_version: 1, kind: "execute-dispatch-adapter", execution_mode: "autonomous", executable: process.execPath, argv: [adapter, "--envelope", node.dispatch_envelope_path, "--expected-sha256", node.dispatch_envelope_sha256, "--controller", controller, "--harness", "claude-code"], env_contract: "adapter-generated-control-secret; no child-visible control authority" };
+  if (kind === "ingest-child-evidence") {
+    const paths = childEvidencePaths(node);
+    const argv = [controller, "record-receipt", "--run", journal.run_id, "--node", node.id, "--receipt", paths.receipt ?? "<missing-receipt>"];
+    if (paths.postmerge) argv.push("--postmerge-artifact", paths.postmerge);
+    return { schema_version: 1, kind: "run-controller", execution_mode: "autonomous", action: "ingest-child-evidence", executable: process.execPath, argv, idempotency_key: `${journal.run_id}/${node.id}/${node.dispatch_id ?? "no-dispatch"}/terminal-evidence` };
+  }
+  if (kind === "operator-resume") return { schema_version: 1, kind: "operator-resume", execution_mode: "operator-only", executable: null, argv: [...runArgv, "--resume"], reason: "clears the explicit operator stop latch; never execute autonomously" };
   if (kind === "wait") return { schema_version: 1, kind: "wait", reason: "accepted child is inside its heartbeat/deadline window", session: node.dispatch_ack?.session ?? null, deadline_at: node.deadline_at };
   if (kind === "none") return { schema_version: 1, kind: "none" };
   if (kind === "probe") return { schema_version: 1, kind: "operator-probe", reason: "heartbeat is stale; inspect adapter/session liveness before reconciliation", session: node.dispatch_ack?.session ?? null, dispatch_id: node.dispatch_id, heartbeat_at: node.heartbeat_at, deadline_at: node.deadline_at };
@@ -1235,7 +1252,7 @@ function statusNodes(graph, journal) {
       blocker = null;
       if (node.child_exit) {
         nextAction = "child-process-exited; ingest receipt/postmerge evidence or reconcile missing evidence";
-        nextActionKind = "reconcile";
+        nextActionKind = "ingest-child-evidence";
       } else {
         nextAction = "await-terminal-receipt-and-postmerge-evidence";
         nextActionKind = "wait";
