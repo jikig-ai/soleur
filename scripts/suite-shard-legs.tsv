@@ -2,8 +2,8 @@
 # n=12
 # generated-from-run=incremental
 # generated-from-runs=incremental
-# default-weight-ms=1539
-# generated-at=2026-11-29T09:19:19Z
+# default-weight-ms=1535
+# generated-at=2026-11-29T22:22:07Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
 # runner: scripts/test-all.sh `_shard_selects` (untabled labels hash-fallback)
@@ -489,7 +489,6 @@ scripts/inngest-probe-heartbeat-feeder	6
 scripts/inngest-provision-unit-8562	9
 scripts/inngest-restart-age-gate	11
 scripts/inngest-restart-poll-classify	3
-scripts/inngest-soak-6178	12
 scripts/inngest-tls-soak-10136	1
 scripts/inngest-write-token-revisit-12738	9
 scripts/inngest-zot-boot-7462	12
@@ -498,6 +497,7 @@ scripts/jobs1-stopgap-7432	7
 scripts/learning-retrieval-bench	11
 scripts/legal-acceptance-counts	5
 scripts/lib/bearer-curl.test.sh	11
+scripts/lib/doppler-read.test.sh	12
 scripts/lib/frontmatter-strip.test.sh	6
 scripts/lib/git-data-rotate-stamp.test.sh	10
 scripts/lib/git-data-store-dirty-scan.test.sh	9

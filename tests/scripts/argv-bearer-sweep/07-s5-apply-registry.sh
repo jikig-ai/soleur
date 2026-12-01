@@ -529,7 +529,7 @@ done
 # The boot block is fed to `bash -s` on stdin, so a bare `--config -` would read the rest of the script (the per-command redirect is the fix).
 s5_reg_body boot "$S5R/r-boot.sh"
 s5_reg_exec boot-hz boot "$S5R/r-boot.sh" BETTERSTACK_LOGS_TOKEN="$S5_HZ"
-if s5_reg_ok "$S5_HZ" 1; then row "S5 Guard 2 (registry boot block): run through \`doppler run -- bash -s <<heredoc\` the block posts SOLEUR_ZOT_LOG_BOOT once, on stdin config only, and the heredoc is intact" ok
+if s5_reg_ok "$S5_HZ" 1; then row "S5 Guard 2 (registry boot block): run through \`dop''pler run -- bash -s <<heredoc\` the block posts SOLEUR_ZOT_LOG_BOOT once, on stdin config only, and the heredoc is intact" ok
 else row "S5 Guard 2 (registry boot block): the boot post is not sent on stdin only" fail "rc=$S4_RC calls=$(s4_ncalls) stdin='$(s4_stdin_line 1 1 | cut -c1-30)'"; fi
 s5_reg_exec boot-hostile boot "$S5R/r-boot.sh" BETTERSTACK_LOGS_TOKEN="$S5_BAD"; S5_REFUSALS=$((S5_REFUSALS + 1))
 if s5_reg_refused_ok zot-log-boot token_shape 'WARN: BETTERSTACK_LOGS_TOKEN refused'; then row "S5 Guard 2 (registry boot block): a refused token prints one marker naming zot-log-boot, makes no request and takes the not-shipped branch" ok

@@ -522,7 +522,9 @@ if len(dp) != 1:
 if jsteps.index(dp[0]) >= jsteps.index(st):
     print("drift-plan-after-close"); sys.exit(0)
 dprun = dp[0].get("run") or ""
-if "terraform plan" not in dprun or "-detailed-exitcode" not in dprun:
+# broker shape: `doppler-read.sh tf plan ...` — the literal `terraform plan` form is
+# still accepted so a de-brokered reversion remains wired rather than silently ungates
+if ("terraform plan" not in dprun and "tf plan" not in dprun) or "-detailed-exitcode" not in dprun:
     print("drift-plan-not-detailed-exitcode"); sys.exit(0)
 if "-target" in dprun:
     print("drift-plan-targeted"); sys.exit(0)
@@ -744,12 +746,13 @@ elif mode == "W5":
     t = t.replace(src_key + '\n', '')
     t = t.replace(dst_key, dst_key + '\n        id: drift_plan')
 elif mode == "W6":
-    # Guard-1 row 4: a plan that exits 0 with changes pending
-    key = 'terraform plan -detailed-exitcode'
+    # Guard-1 row 4: a plan that exits 0 with changes pending (the broker dispatches
+    # `tf plan`, so the needle names the broker invocation, not a literal terraform one)
+    key = 'tf plan -detailed-exitcode'
     i = t.index('id: drift_plan')
     j = t.find(key, i)
     if j < 0: sys.exit(3)
-    t = t[:j] + 'terraform plan' + t[j+len(key):]
+    t = t[:j] + 'tf plan' + t[j+len(key):]
 elif mode == "W7":
     # Guard-1 row 5: a scoped plan masquerading as full-root
     key = '-var="ssh_key_path=${CI_SSH_PUB}"'
