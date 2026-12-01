@@ -39,12 +39,13 @@ anywhere in this procedure and none is needed.
 >   in running containers. If a copy of that key is absent too, tell the owner and follow the absent-copy case.
 >
 > For either case: on the merge hold below, "landed" means the run's `apply` JOB is green. `apply` not green after a write: repeat
-> once (a copy now mixed: recreate it first). A refusal about timing, an input or an unreadable run list (Refusals table) wrote
-> nothing: clear it and dispatch again, it is not the repeat.
+> once (copies now mixed: recreate the missing one first; `value_unchanged`: read the ADR item first); this replaces the Verdicts row.
+> A refusal about timing, an input or an unreadable run list (Refusals table) wrote nothing: clear it and dispatch again, it is not
+> the repeat.
 >
-> **Anything else** (a second `apply` failure, a gate refusal, an `apply` skipped or cancelled before a write, an absent copy of the
-> Inngest production pair, a red `verify-peer-deploy` after an absent-copy `rotate`, any state not named here): stop, keep merges held,
-> get a fresh CTO ruling. No copy is known absent (last readings: dev 2026-11-29, prd 2026-11-06 to 2026-11-08, all present), so
+> **Anything else** (a second `apply` failure, a gate refusal, an `apply` skipped or cancelled before a write for any reason other than
+> such a refusal, an absent copy of the Inngest production pair, a red `verify-peer-deploy` after an absent-copy `rotate`, any state not
+> named here): stop, keep merges held, get a fresh CTO ruling. No copy is known absent (last readings: dev 2026-11-29, prd 2026-11-06 to 2026-11-08, all present), so
 > nothing here holds the PR #13239 merge today.
 >
 > **The hold ends when** one `web-platform-release.yml` run whose head contains the fix (`git merge-base --is-ancestor`) has job
@@ -52,10 +53,11 @@ anywhere in this procedure and none is needed.
 > 46604435718, or a superseded one does not count), and the fix exempts the narrow load itself, not one workflow by name. Then strike
 > this note and the one in inngest-server.md with the run id; if an absent-copy `rotate` ran, do the next paragraph before striking.
 >
-> **After an absent-copy `rotate`,** that deploy loads the new value. `github_webhook_secret`: deliveries are 401 from the swap, so
-> do the owner step as soon as `deploy` and `verify-peer-deploy` are green (this replaces "If the redeploy failed instead" below), no
-> second `rotate`, and close its `rotated_redeploy_failed` issue by hand. `egress_audit_ingest_token`: sends are rejected until
-> Vector restarts, so dispatch a fresh `rotate` at once. Other keys: a fresh `rotate` finishes it.
+> **After an absent-copy `rotate`,** that deploy loads the new value. Act as soon as `deploy` and `verify-peer-deploy` are green (a
+> `verify-peer-deploy` that is not green: "Anything else"). `github_webhook_secret`: deliveries are 401 from the swap, so do the owner
+> step then (this replaces "If the redeploy failed instead" below), no second `rotate`, and close its `rotated_redeploy_failed` issue by
+> hand. `egress_audit_ingest_token`: sends are rejected until Vector restarts, so dispatch a fresh `rotate` at once then. Other keys: a
+> fresh `rotate` finishes it. If the run itself ended `rotate_ok` or `owner_step_pending`, follow that verdict's row instead.
 
 ## Who may dispatch, and what the confirm is
 
