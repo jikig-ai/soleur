@@ -2,8 +2,8 @@
 # n=12
 # generated-from-run=incremental
 # generated-from-runs=incremental
-# default-weight-ms=1535
-# generated-at=2026-12-01T08:12:08Z
+# default-weight-ms=1539
+# generated-at=2026-12-01T18:17:30Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
 # runner: scripts/test-all.sh `_shard_selects` (untabled labels hash-fallback)
@@ -618,6 +618,7 @@ scripts/secret-scan-smoke-gate	5
 scripts/send-failed-alert-probe-8097	3
 scripts/sentry-issue	3
 scripts/sentry-issue-discover	7
+scripts/sentry-uptime-billing-12911	12
 scripts/ship-incident-pir-gate-mutations	5
 scripts/ship-merge-mergebase-verdict-8151	7
 scripts/skill-freshness-aggregate	12

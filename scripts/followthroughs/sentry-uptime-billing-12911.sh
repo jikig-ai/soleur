@@ -172,7 +172,7 @@ message_a() {
   local today
   today="$(date -u +%F 2>/dev/null)"; [[ "$today" =~ $DATE_RE ]] || today='?'
   printf '%s %s. One ledger edit is owed.\n' 'Billing confirmed: Sentry uptime usage is 1 for the period starting' "$period_start"
-  printf '1. File %s, the row beginning `%s`.\n' "$LEDGER_PATH" "$ROW_HEAD"
+  printf '1. File %s, the row beginning %s\n' "$LEDGER_PATH" "$ROW_HEAD"
   printf '2. Amount cell: %s → %s.\n' "$ledger_amount" "$CLOSE_AMOUNT"
   if [[ "$renewal" != '?' ]]; then
     printf '3. Renewal Date cell → %s (the API renewalDate).\n' "$renewal"

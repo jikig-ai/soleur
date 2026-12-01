@@ -66,7 +66,6 @@ git_fixture_env "$WORK" || { printf 'FATAL: git_fixture_env refused %s\n' "$WORK
 
 TOKEN="ft12911-synthetic-token"
 CANARY="CANARY-ft12911-q7Zx"
-URL="https://jikigai-eu.sentry.io/api/0/customers/jikigai-eu/"
 PROBE_REL="scripts/followthroughs/sentry-uptime-billing-12911.sh"
 
 # --- the fixture repos -----------------------------------------------------------------------
