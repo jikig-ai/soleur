@@ -2,7 +2,7 @@
 # group=light
 # generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
 # default-weight-ms=1535
-# generated-at=2026-12-01T06:57:36Z
+# generated-at=2026-12-01T08:12:08Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=d8179c4f4c389f9b127336b4cfec95e3c6ae7c68bd15595190cb508650edfd52
 .claude/hooks/agent-token-tee.test.sh	6648	measured
@@ -481,6 +481,7 @@ scripts/infra-credentials-loader	2232	measured
 scripts/infra-drift-autoclose	11075	measured
 scripts/inngest-a5-a6-owner-ask-10136	7440	measured
 scripts/inngest-cutover-flip-rollout-7761	8954	measured
+scripts/inngest-flip-canary-retired-12878	1535	floor
 scripts/inngest-host-not-serving-7674	293	measured
 scripts/inngest-host-state	1561	measured
 scripts/inngest-liveness-classify	143	measured
