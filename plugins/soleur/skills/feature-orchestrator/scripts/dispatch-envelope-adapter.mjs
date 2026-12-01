@@ -233,17 +233,24 @@ function seatContextFor(envelope, deadlineAt) {
 const streamOffsetCache = new Map();
 
 function streamOffset(logFile, session = null) {
-  let size;
-  try { size = fs.statSync(logFile).size; } catch { return 0; }
   const cached = streamOffsetCache.get(logFile) ?? { offset: 0, validOffset: 0 };
-  if (size < cached.offset) Object.assign(cached, { offset: 0, validOffset: 0 });
   let bytes;
+  let fd = null;
   try {
-    const fd = fs.openSync(logFile, "r");
-    bytes = Buffer.alloc(size - cached.offset);
-    fs.readSync(fd, bytes, 0, bytes.length, cached.offset);
+    fd = fs.openSync(logFile, "r");
+    const size = fs.fstatSync(fd).size;
+    if (size < cached.offset) Object.assign(cached, { offset: 0, validOffset: 0 });
+    const buffer = Buffer.alloc(Math.max(0, size - cached.offset));
+    const bytesRead = fs.readSync(fd, buffer, 0, buffer.length, cached.offset);
+    bytes = buffer.subarray(0, bytesRead);
     fs.closeSync(fd);
-  } catch { return cached.validOffset; }
+    fd = null;
+  } catch {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch { /* already closed */ }
+    }
+    return cached.validOffset;
+  }
   let lineStart = 0;
   while (lineStart < bytes.length) {
     const newline = bytes.indexOf(10, lineStart);
