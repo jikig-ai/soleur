@@ -31,7 +31,7 @@ contract all pass or do not apply.
 The key-rotation runbook and ADR-307/ADR-317 say things that the runs and the source contradict. This PR corrects
 them with dated text. Docs only: `knowledge-base/` paths, no code, script, workflow or infra change, no dispatch.
 Detail level MINIMAL plus the sections the gates require. Rulings R1-R6, F-A/F-B and C1-C3 are in
-`knowledge-base/project/specs/feat-one-shot-key-rotation-record/decision-challenges.md` and are not re-opened here.
+`knowledge-base/project/specs/feat-one-shot-key-rotation-record/decision-challenges.md` and are not re-opened here (C1, C3 and F-A are amended by the review rows).
 
 ## Research Insights
 
@@ -48,7 +48,7 @@ Detail level MINIMAL plus the sections the gates require. Rulings R1-R6, F-A/F-B
 | Inngest runs 42208483875 and 42235554025 show premise 1 "in the same apply" | **partly false** | 42208483875 (`rotate both`) FAILED at `apply2` (`run_in_flight`, "this job wrote nothing"); it replaced the `random_id`s in `apply1` and is not evidence alone. 42235554025 (`converge both`) then ran `apply2_ok ... copies_equal=true`. So the Inngest evidence is the PAIR, and the app secret was recreated in a LATER apply than its `random_id`. The pair 41411331535 / 41461246883 (2026-11-02) shows the same and is earlier |
 | Premise 2 still unobserved | yes | All 34 `key-rotate.yml` dispatches ever made were read: 30 `pre-state copy` (first in 41885962147, 2026-11-04), all `present`; 17 `post-state copy`, all `present-changed`; no `absent`, no `partial_absent_state`, no cancelled run. The one cancelled Inngest run (41413776120, `converge`) stopped before any apply. Limit: a copy's Doppler presence is the reading, Terraform state was not read |
 | prd rotations ran without an interrupted rehearsal | yes | 42245887072 and 42458872537 (manual trigger prd, `rotate_ok`), 42250765131 (kb_drift, both copies changed). Five egress runs and the webhook run 42458754890 landed writes too |
-| Contention did not occur | yes, for `key-rotate.yml` | Review 2026-12-01: the Inngest redeploy of 42235554025 overlapped 42236296588 and 42236296884 for 6 s, holds no `web-1-swap`, and no swap job of either started before it ended; 42365250045 logged one host `lock_contention`, holder not traced; the egress run 42457579433 ended `previous_not_cleared`; 41413776120 (Inngest converge) was cancelled in `reboot`, log not kept. In all 16 `redeploy` jobs that ran (7 dev, 9 prd-class) no run of `web-platform-release.yml`, `apply-deploy-pipeline-fix.yml` or `apply-web-platform-infra.yml` overlapped the job window (Actions API, 4 h look-back; positive control: the same query lists same-day runs outside the windows). The ten fully read re-check steps passed on the first pass, under one 30 s poll |
+| Contention did not occur | yes, for `key-rotate.yml` | Review 2026-12-01: the Inngest redeploys 41461246883 (release run 41462147754) and 42235554025 (42236296588, 42236296742, 42236296884) overlapped other runs, but that job holds no `web-1-swap`, so they settle nothing; plan run 41414465257 passed its serving check at 2026-11-02 08:41Z, boot not traced; 42365250045 logged one host `lock_contention`, holder not traced; the egress run 42457579433 ended `previous_not_cleared`; 41413776120 (Inngest converge) was cancelled in `reboot`, log not kept. In all 16 `redeploy` jobs that ran (7 dev, 9 prd-class) no run of `web-platform-release.yml`, `apply-deploy-pipeline-fix.yml` or `apply-web-platform-infra.yml` overlapped the job window (Actions API, 4 h look-back; positive control: the same query lists same-day runs outside the windows). The ten fully read re-check steps passed on the first pass, under one 30 s poll |
 | `redeploy` binds `deploy-channel` | yes | Both workflows, since `383dc19865`; `guard` and `notify` bind none |
 | R2 backend unlocked and shared | yes | `apps/web-platform/infra/main.tf` backend `s3`, key `web-platform/terraform.tfstate`, no `use_lockfile`; dev and prd keys are declared in the same root |
 
@@ -77,9 +77,13 @@ None.
 
 ## Open Code-Review Overlap
 
-None (queried 2026-12-01 against the four files).
+None (queried 2026-12-01 against the first four files).
 
 ## Implementation
+
+**Superseded in part (review, 2026-12-01).** Where T1, T2, T3, T3b, T4, T7, T8 and T9 differ from rulings Q1-r to Q10-r and their `-r2`
+rows in `decision-challenges.md`, the rulings and the committed files win; the task text below is kept as written. Phase 0 and AC 12 use
+the "The hold ends when" of the note in `key-rotation.md`, not the one quoted in T1.
 
 **Phase 0, before writing and again before ship.** `gh pr view 13239 --json state,mergeCommit` and
 `gh run list --workflow web-platform-release.yml --branch main`, then the `deploy` JOB conclusion of the newest run where
@@ -217,13 +221,13 @@ threshold: none, reason: only Markdown under knowledge-base/ changes and no runt
 ### Split Assessment
 
 - Subsystems touched: 1 — `knowledge-base`
-- Planned files: 4 | Estimated changed lines: 130
+- Planned files: 5 (the fifth by ruling Q8) | Estimated changed lines: 130
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR
 
 ## Acceptance Criteria
 
-1. [x] `git diff --name-only origin/main...HEAD` lists only the four files above, `infra-credential-tiers-8209.md` (ruling Q8) and
+1. [x] `git diff --name-only origin/main...HEAD` lists only the five files above (the fifth by ruling Q8) and
    `knowledge-base/project/{plans,specs,learnings}/` entries of this branch.
 2. [x] That list contains neither `ADR-241-` nor `trio-baseline.tsv`, and nothing outside `knowledge-base/`.
 3. [x] In `knowledge-base/engineering/operations/runbooks/key-rotation.md` (2 and 1 hits today): the hold note appears before `## Who may dispatch`; `grep -c 'first dev rehearsal settles'` and
@@ -240,7 +244,7 @@ threshold: none, reason: only Markdown under knowledge-base/ changes and no runt
 10. [x] `rotate_ok_no_redeploy` is in prose only: `grep -c '^|.*rotate_ok_no_redeploy'
    knowledge-base/engineering/operations/runbooks/key-rotation.md` prints 0 (regression guard, 0 today).
 11. [ ] The PR title, body and commits use `Ref #11710` and `Ref #11927` and no closing keyword; both issues stay open.
-12. [ ] Phase 0 was re-run before ship and T1/T7 match its result.
+12. [ ] Phase 0 was re-run before ship and the committed notes match its result (exit condition: the note's own).
 
 ## Domain Review
 

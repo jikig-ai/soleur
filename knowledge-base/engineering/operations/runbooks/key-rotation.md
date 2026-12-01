@@ -32,24 +32,30 @@ anywhere in this procedure and none is needed.
 >
 > **Cases that go ahead** (owner go and reviewer click unchanged; the run ends red, `rotated_redeploy_failed` is expected):
 > - **A copy is absent (this route).** All copies absent: the recovery `rotate` now. Mixed: recreate the missing copy first (Verdicts
->   table), then the same `rotate`. Its apply does not use this load (by job binding; not run since `383dc19865`). For the merge hold
->   below, "landed" means that run's `apply` JOB is green; then merge PR #13239, not before: its merge runs the infra apply and a
->   deploy that restarts containers. `apply` not green after a write: repeat once. Red again, or refused before the write: stop, keep
->   merges held, get a fresh CTO ruling.
-> - **Suspected leak.** Tell the owner at once. Dev key: `rotate` now, it takes effect in `soleur/dev` at the apply. Prd key, either
->   route: land the fix first, then rotate at once; without a redeploy a rotate does not revoke the old value in running containers.
+>   table), then the same `rotate`. Its apply does not use this load (by job binding; not run since `383dc19865`). Merge PR #13239
+>   once it has landed, not before: that merge runs the infra apply and a deploy that restarts containers.
+> - **Suspected leak, every copy of that key present.** Tell the owner at once. Dev key: `rotate` now, it takes effect in `soleur/dev`
+>   at the apply. Prd key, either route: `rotate` as soon as the hold ends; without a redeploy a rotate does not revoke the old value
+>   in running containers. If a copy of that key is absent too, tell the owner and follow the absent-copy case.
 >
-> The Inngest production pair has no absent-copy case: stop, hold the PR #13239 merge too, get a fresh CTO ruling. No copy is known
-> absent (last readings: dev 2026-11-29, prd 2026-11-06 to 2026-11-08, all present), so nothing here holds that merge today.
+> For either case: on the merge hold below, "landed" means the run's `apply` JOB is green. `apply` not green after a write: repeat
+> once (a copy now mixed: recreate it first). A refusal about timing, an input or an unreadable run list (Refusals table) wrote
+> nothing: clear it and dispatch again, it is not the repeat.
 >
-> **Ends when** one `web-platform-release.yml` run whose head contains the fix (`git merge-base --is-ancestor`) has job `deploy`
-> successful AND its steps "Deploy via webhook" and "Verify deploy health and version" successful (a skipped `deploy`, e.g.
-> 46604435718, or a superseded one does not count), and the fix exempts the narrow load itself, not one workflow by name. Strike this
-> note and the one in inngest-server.md with the run id.
+> **Anything else** (a second `apply` failure, a gate refusal, an `apply` skipped or cancelled before a write, an absent copy of the
+> Inngest production pair, a red `verify-peer-deploy` after an absent-copy `rotate`, any state not named here): stop, keep merges held,
+> get a fresh CTO ruling. No copy is known absent (last readings: dev 2026-11-29, prd 2026-11-06 to 2026-11-08, all present), so
+> nothing here holds the PR #13239 merge today.
+>
+> **The hold ends when** one `web-platform-release.yml` run whose head contains the fix (`git merge-base --is-ancestor`) has job
+> `deploy` successful AND its steps "Deploy via webhook" and "Verify deploy health and version" successful (a skipped `deploy`, e.g.
+> 46604435718, or a superseded one does not count), and the fix exempts the narrow load itself, not one workflow by name. Then strike
+> this note and the one in inngest-server.md with the run id; if an absent-copy `rotate` ran, do the next paragraph before striking.
 >
 > **After an absent-copy `rotate`,** that deploy loads the new value. `github_webhook_secret`: deliveries are 401 from the swap, so
-> do the owner step as soon as `deploy` and `verify-peer-deploy` are green; no second `rotate`. `egress_audit_ingest_token`: sends
-> are rejected until Vector restarts, so dispatch a fresh `rotate` at once. Other keys: a fresh `rotate` finishes it.
+> do the owner step as soon as `deploy` and `verify-peer-deploy` are green (this replaces "If the redeploy failed instead" below), no
+> second `rotate`, and close its `rotated_redeploy_failed` issue by hand. `egress_audit_ingest_token`: sends are rejected until
+> Vector restarts, so dispatch a fresh `rotate` at once. Other keys: a fresh `rotate` finishes it.
 
 ## Who may dispatch, and what the confirm is
 
@@ -191,8 +197,8 @@ refuses `rotated_redeploy_failed` naming the blocking workflow. Runs of `web-pla
 (members of the `web-1-swap` group) are not counted as blockers there, because their deploy jobs are queued behind this job's own hold
 and the group serializes the swap anyway. Still UNVERIFIED live: no run of `web-platform-release.yml`, `apply-deploy-pipeline-fix.yml` or
 `apply-web-platform-infra.yml` overlapped any of the 16 `redeploy` jobs of `key-rotate.yml` to 2026-11-29, so the rehearsals did not
-exercise it. The Inngest redeploy of 42235554025 (2026-11-06) overlapped two push runs (42236296588, 42236296884) for its last 6
-seconds and settles nothing: that job holds no `web-1-swap`, and no swap job of either run started before it ended. 42365250045 logged
+exercise it. The Inngest `redeploy` job holds no `web-1-swap`, so its own overlaps (2026-11-02 and 2026-11-06) settle nothing.
+42365250045 logged
 one host `lock_contention`, holder not traced. It settles on
 a release or pipeline-fix run whose swap job really queues behind a `redeploy` job. Every other related workflow still blocks.
 

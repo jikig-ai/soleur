@@ -169,8 +169,8 @@ Amendment (2026-12-01, Ref #11710, Ref #11927): corrections against the runs and
   `rotate`, itself that unobserved path. None is staged: an interruption leaves state half-applied on the R2 backend, which has no lock
   and is shared with production.
 - **Queueing.** The two "The first dev rehearsal settles it" statements of review round 2 are superseded. Both stay unverified: no run of
-  the three workflows concerned overlapped any of the 16 `key-rotate.yml` `redeploy` jobs to 2026-11-29; the one Inngest overlap
-  (42235554025) holds no `web-1-swap` and settles nothing. Each settles only on its own overlap (the
+  the three workflows concerned overlapped any of the 16 `key-rotate.yml` `redeploy` jobs to 2026-11-29; the Inngest overlaps hold no
+  `web-1-swap` and settle nothing. Each settles only on its own overlap (the
   runbook's redeploy-wait section and its residual name it).
 - **Environment split.** Since `383dc19865` (#13006) `redeploy` binds `deploy-channel` in both workflows; `guard` and `notify` bind no
   environment. This supersedes "the environment split is unchanged" of 2026-11-08.

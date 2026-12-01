@@ -120,17 +120,19 @@ Ruled by CTO agent. Of "Unverified at merge time" of 2026-10-29:
   detector.
 - **(b) is observed by outcome, in two logged reboot POSTs** (`converge` 41413776120 was cancelled in its `reboot` job and kept no log of
   it, so a third is not excluded). 42208483875 (its pair is 42235554025) saw a new boot, `SERVING=yes`,
-  `listener=1`. 41411331535 saw a new boot but ended `host_not_serving` (`SERVING=unknown`) at 15 minutes; `converge` 41461246883,
+  `listener=1`. 41411331535 saw a new boot but ended `host_not_serving` (`SERVING=unknown`) at 15 minutes. Plan run 41414465257
+  passed its host-serving check 11 minutes after that verdict, on a row whose boot was not traced and which may predate the reboot, so
+  the recovery time is not known. `converge` 41461246883,
   which sent no POST, read `SERVING=yes` about six hours later. Whether that was the same boot was not traced, and the LUKS volume is
-  inferred from serving, not read. The go still names the reboot residual; its wording in `inngest-server.md` is corrected in the same
-  change.
-- **(c) is observed by outcome.** 42208483875 printed `listener=1`, and `kr_tls_rows` keeps only rows whose `host` is `soleur-inngest`,
+  inferred from serving, not read. The go still names the reboot residual; its wording in `inngest-server.md` "What the owner's go must
+  say" is corrected in the same change (the A5 row follows with its next edit).
+- **(c) is observed by outcome.** 42208483875 (its pair is 42235554025; only its `reboot` job matters here) printed `listener=1`, and `kr_tls_rows` keeps only rows whose `host` is `soleur-inngest`,
   so the live rows of that window carried the field. A row without it still gives no verdict.
 - **(d) is open** (#11484).
 
 `redeploy` binds `deploy-channel` in both workflows since `383dc19865` (#13006); `guard` and `notify` bind no environment. This
 supersedes the last sentence of 2026-11-08. `rotate` and `converge` are on hold per the dated note at the top of the runbook
-([key-rotation.md](../../operations/runbooks/key-rotation.md)), which owns the cause and the exit condition.
+([key-rotation.md](../../operations/runbooks/key-rotation.md)), which owns the cause, the cases that go ahead and the exit condition.
 
 ## Cost Impacts
 
