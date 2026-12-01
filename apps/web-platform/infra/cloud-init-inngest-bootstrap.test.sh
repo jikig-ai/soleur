@@ -18,8 +18,9 @@
 #   - The embedded shell snippet is `bash -n` AND `dash -n` clean (POSIX-
 #     portable; cloud-init runs `- |` blocks under /bin/sh = dash on Ubuntu).
 #
-# Mostly static grep + AWK; the Doppler download block (#12742) runs curl against a local stub.
-# No docker required.
+# Mostly static grep + AWK. Guard 4 and NIC-G1 (terraform-gated) execute rendered shell and a
+# python checker; the Doppler download block (#12742) runs curl against a local stub and needs
+# python3, curl and coreutils `timeout` on every host. No docker required.
 
 set -euo pipefail
 
@@ -76,8 +77,9 @@ if [[ "$PASS" -ne 1 || "$FAIL" -ne 1 || "$TOTAL" -ne 2 ]]; then
 fi
 PASS=0; FAIL=0; TOTAL=0
 # COND_ASSERTIONS CONTRACT. Four blocks in this suite are gated on a tool being installed
-# (`dash`, `visudo`, `terraform`, and `cloud-init` nested inside terraform), so they contribute
-# assertions on some hosts and none on others. Every such block is bracketed by
+# (`dash`, `visudo`, `terraform`, and `cloud-init` nested inside terraform), and AC6 is gated on
+# a checkout with readable history and vinngest-v* tags (CI; a tagless local checkout SKIPs it),
+# so they contribute assertions on some hosts and none on others. Every such block is bracketed by
 #   _COND_BEFORE=$TOTAL   ...   COND_ASSERTIONS=$(( COND_ASSERTIONS + TOTAL - _COND_BEFORE ))
 # and the end-of-run floor subtracts the accumulator, so it measures only what EVERY environment
 # runs. Add a new tool-gated block => bracket it the same way, or the floor becomes host-dependent
@@ -367,6 +369,7 @@ AC6_WALK_ERR=$( (cd "$SCRIPT_DIR" && git tag --merged HEAD --list 'vinngest-v*' 
 LATEST_TAG=$(git -C "$SCRIPT_DIR" tag --merged HEAD --list 'vinngest-v*' 2>/dev/null \
   | sed 's/^vinngest-//' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
   | sort -V | tail -1 || true)
+_COND_BEFORE=$TOTAL
 if [[ "$AC6_SHALLOW" != "false" || -n "$AC6_WALK_ERR" ]]; then
   if [[ -n "${CI:-}" || -n "${GITHUB_ACTIONS:-}" ]]; then
     assert "vinngest-v* merged set readable in CI (history is not shallow or truncated)" "false"
@@ -458,6 +461,7 @@ else
     echo "        rebuild boots a pre-fix image and the dispatch changes nothing (#6536)."
   fi
 fi
+COND_ASSERTIONS=$(( COND_ASSERTIONS + TOTAL - _COND_BEFORE ))
 
 # --- AC6b: all pin refs present AND share one tag (catches a partial bump) ---
 # #6122: the pin literal now appears in exactly 2 places — the IREF assignment (GHCR
@@ -1955,6 +1959,15 @@ if command -v terraform >/dev/null 2>&1; then
   NG1_RENDER_BYTES=${NG1_RENDER_BYTES:-0}
   assert "NIC-G1 dispatch: the stripped render was produced ($NG1_RENDER_BYTES B)" \
     "(( NG1_RENDER_BYTES > 0 ))"
+  # #12742: DD-R1..DD-R5 read the template SOURCE. This row reads what terraform renders, so a
+  # `%{ if }` wrapper or a templatefile variable cannot drop or rewrite the download unseen: the
+  # rendered download line and the joined checksum-then-extract line occur once each, adjacent.
+  NG1_DD=$(awk '
+    /^ *curl -fsSL -m 60 --retry 5 --retry-all-errors "https:\/\/github\.com\/DopplerHQ\/cli\/releases\/download\/\$\{DOPPLER_VERSION\}\/doppler_\$\{DOPPLER_VERSION\}_linux_(amd64|arm64)\.tar\.gz" -o \/tmp\/doppler\.tar\.gz$/ { dl++; at = NR }
+    /^ *echo "\$\{DOPPLER_SHA256\}  \/tmp\/doppler\.tar\.gz" \| sha256sum -c - && tar xzf \/tmp\/doppler\.tar\.gz -C \/usr\/local\/bin doppler$/ { jn++; if (NR == at + 1) adj++ }
+    END { printf "dl=%d join=%d adjacent=%d", dl, jn, adj }' "$NG1_RENDER" 2>/dev/null || true)
+  assert "NIC-G1 render (#12742): the rendered Doppler download and joined checksum line occur once each, adjacent (got: ${NG1_DD:-missing})" \
+    "[[ \"\$NG1_DD\" == 'dl=1 join=1 adjacent=1' ]]"
   # The checker emits KEY=VALUE facts (shell-safe tokens only); every assertion below reads one.
   cat > "$NG1_DIR/check.py" <<'PY'
 import re, sys, yaml
@@ -2185,8 +2198,8 @@ PY
     "(( NG1_HELPERS == 1 )) && [[ \"\$NG1_HELPER_OWNER\" == 'root:root' && \"\$NG1_HELPER_MODE\" == '0755' ]]"
 
   NG1_RENDER_ASSERTIONS=$(( TOTAL - _COND_BEFORE ))
-  assert "NIC-G1 anti-vacuity (rendered rows): the section ran its full inventory (expected 16, ran $NG1_RENDER_ASSERTIONS)" \
-    "(( NG1_RENDER_ASSERTIONS == 16 ))"
+  assert "NIC-G1 anti-vacuity (rendered rows): the section ran its full inventory (expected 17, ran $NG1_RENDER_ASSERTIONS)" \
+    "(( NG1_RENDER_ASSERTIONS == 17 ))"
   rm -rf "$NG1_DIR"
 else
   echo "  SKIP: terraform not installed (NIC-G1 rendered rows skipped — CI deploy-script-tests provides it via setup-terraform)"
@@ -2518,58 +2531,90 @@ assert "bootstrap image build copies inngest-trace-retention.sh into the build c
   "grep -qF 'cp apps/web-platform/infra/inngest-trace-retention.sh' '$RETENTION_IMAGE_YML'"
 assert "bootstrap image copies inngest-trace-retention.sh to the image root" \
   "grep -qF 'COPY inngest-trace-retention.sh /inngest-trace-retention.sh' '$RETENTION_IMAGE_YML'"
-# --- #12742: the Doppler CLI download on the dedicated host's first boot survives one HTTP 618 ---
+# --- #12742: the Doppler CLI download on the dedicated host's first boot survives HTTP 618 ---
 # GitHub release downloads answer 618 intermittently. curl does not count 618 as transient, so a
-# plain `--retry 3` gives up after ONE request, AFTER the replace destroyed the old server. R3 runs
-# the shipped line against a local stub (a thread inside the one python3 process) and asserts the
-# REQUEST COUNT, because an exit code alone cannot say who refused. R4 is the control: it proves the
-# stub answers with a status the old flags give up on. Only the exact shipped line ever executes,
-# with its URL and output path rewritten, so nothing reaches the network or a real path.
-# A missing python3 leaves the facts at `missing`; a missing curl gives `rc=127 requests=0`. Both FAIL.
+# plain `--retry 3` gives up after ONE request, AFTER the replace destroyed the old server.
+# DD-R1/DD-R2 pin the template text: exactly one line fetches the CLI (any spelling of the Doppler
+# hosts, or an apt package), and it sits between its two assignments and the joined
+# checksum-then-extract line. DD-R3 runs that line against a local stub that redirects (as GitHub
+# does) and then answers 618 twice, and asserts the REQUEST COUNT, because an exit code alone cannot
+# say who refused. DD-R4 is the control: the old flags give up on the same stub. DD-R5 runs the
+# joined line: a bad checksum must extract nothing (#10431: runcmd has no errexit).
+# Two download lines execute, the shipped one (only when it IS the template's line) and the old
+# control. The rewritten script is checked before it runs, so nothing reaches the network or a
+# real path. A missing python3 leaves the facts at `missing`; a missing curl gives
+# `rc=127 requests=0`; a missing coreutils `timeout` gives `rc=FileNotFoundError`. All FAIL.
 echo ""
 echo "--- Doppler first-boot download retry (#12742) ---"
 DD_DIR="$(mktemp -d -t doppler-dl-XXXXXX)"
 assert_fixture_dir "$DD_DIR"
 DD_OUT="$(python3 -I - "$SCRIPT_DIR/cloud-init-inngest.yml" "$DD_DIR" <<'PY' || true
-import http.server, os, socketserver, subprocess, sys, threading
+import hashlib, http.server, io, os, re, shlex, socketserver, subprocess, sys, tarfile, threading
 
 src, root = sys.argv[1], sys.argv[2]
 assert root.startswith("/")
-facts = {k: "missing" for k in ("line", "order", "new", "old")}
+facts = {k: "missing" for k in ("line", "order", "new", "old", "join")}
 
 URL = ("https://github.com/DopplerHQ/cli/releases/download/$${DOPPLER_VERSION}/"
        "doppler_$${DOPPLER_VERSION}_linux_${doppler_arch}.tar.gz")
 WANT = f'curl -fsSL -m 60 --retry 5 --retry-all-errors "{URL}" -o /tmp/doppler.tar.gz'
 OLD = f'curl -fsSL --retry 3 "{URL}" -o /tmp/doppler.tar.gz'
-WANT_SUM = 'echo "$${DOPPLER_SHA256}  /tmp/doppler.tar.gz" | sha256sum -c -'
-WANT_TAR = "tar xzf /tmp/doppler.tar.gz -C /usr/local/bin doppler"
+WANT_SHA = 'DOPPLER_SHA256="${doppler_sha256}"'
+WANT_JOIN = ('echo "$${DOPPLER_SHA256}  /tmp/doppler.tar.gz" | sha256sum -c - && '
+             'tar xzf /tmp/doppler.tar.gz -C /usr/local/bin doppler')
+VERSION_RE = re.compile(r'DOPPLER_VERSION="([0-9]+\.[0-9]+\.[0-9]+)"')
 BODY = b"synthesized archive bytes\n" * 64
 
 with open(src, encoding="utf-8") as fh:
-    lines = [l.strip() for l in fh if not l.strip().startswith("#")]
-hits = [i for i, l in enumerate(lines) if "DopplerHQ/cli" in l]
+    lines = [l.strip() for l in fh if l.strip() and not l.strip().startswith("#")]
+fetch = re.compile(r"(?i)dopplerhq|doppler\.com")
+hits = [i for i, l in enumerate(lines) if fetch.search(l) or re.fullmatch(r"(?i)-\s*doppler\S*", l)]
 shipped = len(hits) == 1 and lines[hits[0]] == WANT
 facts["line"] = f"hits={len(hits)} exact={int(shipped)}"
+version = None
 if len(hits) == 1:
-    facts["order"] = "ok" if lines[hits[0] + 1:hits[0] + 3] == [WANT_SUM, WANT_TAR] else "differs"
+    at = hits[0]
+    m = VERSION_RE.fullmatch(lines[at - 2]) if at >= 2 else None
+    version = m.group(1) if m else None
+    assigns = sum(1 for l in lines if l.startswith(("DOPPLER_VERSION=", "DOPPLER_SHA256=")))
+    ok = version and lines[at - 1] == WANT_SHA and lines[at + 1:at + 2] == [WANT_JOIN] and assigns == 2
+    facts["order"] = "ok" if ok else "differs"
+else:
+    facts["order"] = f"skipped:hits={len(hits)}"
 
 # An empty .curlrc in HOME: without one, curl falls back to the account's home directory.
-ENV = {"PATH": os.environ["PATH"], "HOME": root, "no_proxy": "127.0.0.1"}
+ENV = {"PATH": os.environ["PATH"], "HOME": root}
 with open(os.path.join(root, ".curlrc"), "w"):
     pass
 
+def run(script):
+    try:
+        return subprocess.run(["timeout", "-k", "2", "30", "sh", "-c", script], env=ENV, cwd=root,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              timeout=40).returncode
+    except (subprocess.TimeoutExpired, OSError) as e:
+        return type(e).__name__
+
 def download(line, name):
+    """The release path answers 302 to /asset; /asset answers 618 twice, then the body."""
     seen = []
     out = os.path.join(root, name)
+    want_path = f"/DopplerHQ/cli/releases/download/{version}/doppler_{version}_linux_amd64.tar.gz"
 
     class H(http.server.BaseHTTPRequestHandler):
         timeout = 5
 
         def do_GET(self):
             seen.append(self.path)
-            first = len(seen) == 1
-            payload = b"" if first else BODY
-            self.send_response(618 if first else 200, "x")
+            if self.path != "/asset":
+                self.send_response(302, "x")
+                self.send_header("Location", "/asset")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            failed = seen.count("/asset") <= 2
+            payload = b"" if failed else BODY
+            self.send_response(618 if failed else 200, "x")
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)
@@ -2583,51 +2628,82 @@ def download(line, name):
     with S(("127.0.0.1", 0), H) as srv:
         threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02},
                          daemon=True).start()
-        script = ("DOPPLER_VERSION=9.9.9\n" + line
-                  .replace("https://github.com", f"http://127.0.0.1:{srv.server_address[1]}")
-                  .replace("/tmp/doppler.tar.gz", out)
+        stub = f"http://127.0.0.1:{srv.server_address[1]}"
+        script = (f'DOPPLER_VERSION="{version}"\n' + line
+                  .replace("https://github.com", stub)
+                  .replace("/tmp/doppler.tar.gz", shlex.quote(out))
                   .replace("$${DOPPLER_VERSION}", "${DOPPLER_VERSION}")
                   .replace("${doppler_arch}", "amd64"))
+        if stub not in script or "https://" in script or "/tmp/doppler.tar.gz" in script \
+                or script.count(out) != 1:
+            srv.shutdown()
+            return "refused:rewrite-missed"
         try:
-            rc = subprocess.run(["timeout", "-k", "2", "30", "sh", "-c", script], env=ENV, cwd=root,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                timeout=40).returncode
-        except (subprocess.TimeoutExpired, OSError) as e:
-            rc = type(e).__name__
+            rc = run(script)
         finally:
             srv.shutdown()
     body = "none"
     if os.path.exists(out):
         with open(out, "rb") as fh:
             body = "equal" if fh.read() == BODY else "differs"
-    return f"rc={rc} requests={len(seen)} body={body}"
+    paths = "ok" if seen and all(p in (want_path, "/asset") for p in seen) else "wrong"
+    return f"rc={rc} requests={len(seen)} paths={paths} body={body}"
+
+def join():
+    """The template's joined line, against a synthesized archive: good checksum, then a bad one."""
+    tgz = os.path.join(root, "pkg.tgz")
+    data = b"#!/bin/sh\necho synthesized\n"
+    with tarfile.open(tgz, "w:gz") as tf:
+        ti = tarfile.TarInfo("doppler")
+        ti.size, ti.mode = len(data), 0o755
+        tf.addfile(ti, io.BytesIO(data))
+    with open(tgz, "rb") as fh:
+        good = hashlib.sha256(fh.read()).hexdigest()
+    res = []
+    for label, digest in (("good", good), ("bad", "0" * 64)):
+        dest = os.path.join(root, f"bin-{label}")
+        os.mkdir(dest)
+        script = (f"DOPPLER_SHA256={digest}\n" + WANT_JOIN
+                  .replace("$${DOPPLER_SHA256}", "${DOPPLER_SHA256}")
+                  .replace("/tmp/doppler.tar.gz", shlex.quote(tgz))
+                  .replace("/usr/local/bin", shlex.quote(dest)))
+        rc = run(script)
+        res.append(f"{label}:rc={0 if rc == 0 else 'nonzero'},bin={int(os.path.exists(os.path.join(dest, 'doppler')))}")
+    return " ".join(res)
+
+def guarded(fn):
+    try:
+        return fn()
+    except Exception as e:
+        return f"error:{e}"
 
 # WANT runs only when it IS the template's line, so a changed line is reported and never executed.
-for key, fn in (("new", lambda: download(WANT, "new.tgz") if shipped else "refused:not-shipped"),
-                ("old", lambda: download(OLD, "old.tgz"))):
-    try:
-        facts[key] = fn()
-    except Exception as e:
-        facts[key] = f"error:{e}"
+facts["new"] = guarded(lambda: download(WANT, "new.tgz")) if shipped and version else "refused:not-shipped"
+facts["old"] = guarded(lambda: download(OLD, "old.tgz")) if version else "refused:no-version"
+facts["join"] = guarded(join) if facts["order"] == "ok" else "refused:order"
 for k, v in facts.items():
     print(f"{k}={v}")
 PY
 )"
 rm -rf "$DD_DIR"
 dd_fact() { sed -n "s/^$1=//p" <<<"$DD_OUT"; }
-DD_LINE="$(dd_fact line)"; DD_ORDER="$(dd_fact order)"; DD_NEW="$(dd_fact new)"; DD_OLD="$(dd_fact old)"
-assert "R1 exactly one template line downloads the Doppler CLI, with the retry flags in full (got: ${DD_LINE:-missing})" \
+DD_LINE="$(dd_fact line)"; DD_ORDER="$(dd_fact order)"; DD_NEW="$(dd_fact new)"
+DD_OLD="$(dd_fact old)"; DD_JOIN="$(dd_fact join)"
+assert "DD-R1 exactly one template line fetches the Doppler CLI, with the retry flags in full (got: ${DD_LINE:-missing})" \
   "[[ \"\$DD_LINE\" == 'hits=1 exact=1' ]]"
-assert "R2 the checksum line, then the tar line, follow the download (got: ${DD_ORDER:-missing})" \
+assert "DD-R2 the download sits between its two assignments and the joined checksum-then-extract line (got: ${DD_ORDER:-missing})" \
   "[[ \"\$DD_ORDER\" == 'ok' ]]"
-assert "R3 the shipped line gets the served bytes after one HTTP 618 (got: ${DD_NEW:-missing})" \
-  "[[ \"\$DD_NEW\" == 'rc=0 requests=2 body=equal' ]]"
-assert "R4 control: --retry 3 gives up after one request; if a future curl retries 618 itself, pick a new stub status (got: ${DD_OLD:-missing})" \
-  "[[ \"\$DD_OLD\" == 'rc=22 requests=1 body=none' ]]"
+assert "DD-R3 the shipped line follows the redirect and gets the served bytes after two HTTP 618s (got: ${DD_NEW:-missing})" \
+  "[[ \"\$DD_NEW\" == 'rc=0 requests=6 paths=ok body=equal' ]]"
+assert "DD-R4 control: --retry 3 gives up after the first 618; if a future curl retries 618 itself, pick a new stub status (got: ${DD_OLD:-missing})" \
+  "[[ \"\$DD_OLD\" == 'rc=22 requests=2 paths=ok body=none' ]]"
+assert "DD-R5 the joined line extracts on a good checksum and extracts NOTHING on a bad one (got: ${DD_JOIN:-missing})" \
+  "[[ \"\$DD_JOIN\" == 'good:rc=0,bin=1 bad:rc=nonzero,bin=0' ]]"
 UNCONDITIONAL_ASSERTIONS=$(( TOTAL - COND_ASSERTIONS ))
 # 203 -> 215 when Guard A4 (#11602) landed: 11 span asserts + the anti-vacuity row.
-# 215 -> 219 (#12742): the Doppler first-boot download block added 4 unconditional rows.
-BOOTSTRAP_MIN_ASSERTIONS=219
+# 215 -> 220 (#12742): the Doppler first-boot download block added 5 unconditional rows, and
+# the 2 AC6 tag rows moved into COND_ASSERTIONS (they were the floor's 2-row slack in CI).
+BOOTSTRAP_MIN_ASSERTIONS=220
 if [[ "$UNCONDITIONAL_ASSERTIONS" -lt "$BOOTSTRAP_MIN_ASSERTIONS" ]]; then
   printf 'FAIL: assertion-count floor: only %s unconditional assertions ran (%s total, %s from tool-gated blocks), expected >= %s — a block was skipped or emptied.\n' \
     "$UNCONDITIONAL_ASSERTIONS" "$TOTAL" "$COND_ASSERTIONS" "$BOOTSTRAP_MIN_ASSERTIONS" >&2

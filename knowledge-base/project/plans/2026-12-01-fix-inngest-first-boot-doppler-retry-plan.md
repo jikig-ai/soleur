@@ -322,9 +322,19 @@ Joining the two lines (`| sha256sum -c - && tar xzf ...`) costs 0 B (388 B measu
 operator's category, so the default is to leave it out until the operator says yes. If yes: one-character-class edit in Phase 2, plus two rows (mismatch
 gives no binary; control with the join removed installs on mismatch), floor +2, and Phase 3 item 1 again. If no: one follow-up issue covering both templates, or a line on #10431.
 
+**Operator decision, 2026-12-01 (review of PR #13292): add the join.** Review found that `-m 60` gives the missing join a new trigger: when every
+attempt is cut off mid-transfer, the partial archive fails the checksum, tar still extracts a truncated 0755 `doppler`, and `command -v`
+passes, so the host sends `doppler-cli-installed` (empty version) instead of `doppler-cli-install-FAILED`. Built as the one-line join; budget
+re-measured at 388 B headroom. DD-R5 runs the joined line with a good and a bad checksum (bad extracts nothing), DD-R2 pins the joined text,
+and the NIC-G1 rendered row pins it in the terraform render. The sibling templates stay on #10431 and #12440.
+
 ## User-Brand Impact
 
-- **If this lands broken, the user experiences:** scheduled agent jobs, reminders and cron-driven work stop for every user, because the only scheduler does not come back after the next host replace, until a second replace.
+- **If this lands broken, the user experiences:** scheduled agent jobs, reminders and cron-driven work stop for every user, because the only scheduler does not come back after the next host replace, until a second replace. That includes the regulated cron `cron-git-data-erasure-redrive` (GDPR Art. 17 retries every 15 min) and its own 20- and 28-day escalation alerts; an outage bounded by "until a second replace" stays far inside the 28-day budget.
+- **What the new flags change for users (review, 2026-12-01):**
+  - A download that keeps moving but stays under about 85 KB/s (a 4.9 MB archive inside 60 s) now fails all 6 attempts, because each attempt restarts from byte 0. Hetzner links run 100x to 1000x above that, so only a severely degraded network reaches it; the host then reports `doppler-cli-install-FAILED` (the join makes a cut-off archive fail closed).
+  - Boot takes longer only when GitHub misbehaves: about 1.5 s for one 618, at most 6 x 60 s + 31 s = 391 s when every attempt stalls. The replace job's post-replace liveness gate allows 1200 s and a healthy replace lands its first probe row in about 5 min, so the worst case (about 11.5 min) stays inside it. A 429 or 503 `Retry-After` is honoured with no overall cap (now up to 5 times instead of 3); a long one could push boot past the gate and turn the replace run red on a host that then comes up. Read the BOOT_STAGE rows before any re-dispatch, as the gate's own message says.
+  - Merging runs `web-platform-release.yml` (the PR touches `apps/web-platform/**`), which rebuilds and redeploys the web app with no app change. Its deploy is the routine release path; the post-merge read covers its result.
 - **If this leaks, the user's data is exposed via:** the line that installs a root-run binary on the host holding the scheduler's signing and database secrets. The pin and the check line are unchanged, so this PR adds no new path.
 - **Brand-survival threshold:** `aggregate pattern`
 - **Threshold decision (challengeable):** ruled by the CTO agent: a failure stops the only scheduler for all users at once, so `none` understates it; no individual's data is touched, so `single-user incident` overstates it.
@@ -343,6 +353,9 @@ error_reporting:
 failure_modes:
   - mode: "GitHub refuses the asset for all 6 attempts"
     detection: "in-surface: doppler-cli-install-FAILED from the host; no later Doppler-dependent marker arrives"
+    alert_route: "the replace job's post-boot verification fails its run"
+  - mode: "every attempt is cut off mid-transfer by -m 60 (slow link, under about 85 KB/s)"
+    detection: "in-surface: the partial archive fails sha256sum, the && join skips tar, command -v finds nothing, doppler-cli-install-FAILED is sent"
     alert_route: "the replace job's post-boot verification fails its run"
   - mode: "a future pin ships a non-executable archive entry"
     detection: "in-surface: command -v finds no executable, so doppler-cli-install-FAILED is sent"
@@ -371,7 +384,7 @@ in_transit:
   - connection: "Inngest host to github.com release downloads (existing)"
     tls: "HTTPS, curl default"
     cert_verification: on
-    does_not_defend: "a compromised release asset; that is what the sha256 pin is for, and the check does not stop the install today (section above)"
+    does_not_defend: "a compromised release asset; that is what the sha256 pin is for, and with the && join (operator decision, section above) a failed check now stops the install"
     disclosed_as: "not-publicly-claimed"
 ```
 
@@ -380,6 +393,10 @@ in_transit:
 Merging takes nothing offline: the per-merge apply does not target the Inngest server. The edit changes user_data, so the next
 `inngest-host-replace` (separately gated, owned by soleur-21) carries it. That replace is the existing procedure for this singleton; this PR does not
 change it and does not run it. Rollback: revert the PR before the replace.
+
+The merge leaves a pending user_data diff on `hcloud_server.inngest`. The per-merge apply's `-target` list does not name it (checked in
+review), but any untargeted apply (`apply_target=inngest-host`, or an operator-local full apply) would plan the replace until the planned
+replace runs. The merge also redeploys the web app through `web-platform-release.yml` (no app change); that is the routine release path.
 
 ## Architecture Decision (ADR/C4)
 
