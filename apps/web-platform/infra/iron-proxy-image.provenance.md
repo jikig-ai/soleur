@@ -3,10 +3,12 @@
 Single source of the production pin for the egress credential injector image (ADR-325). Read by
 `scripts/iron-proxy-image-mirror.sh` (the mirror and verify engine) and by
 `apps/web-platform/test/infra/iron-proxy-image-pin.test.ts` (guards). No production configuration
-references this image until PR-3 of #11637; that guard test fails if any does.
+references this image until PR-3 of #11637: until then that guard test fails if any tracked file
+outside its reviewed allowlist names the image or the pin digest.
 
-The digest is authoritative; the tag is documentary. The mirror copies the whole upstream image
-index unchanged, so the digest is the same at Docker Hub, GHCR and zot.
+The digest is authoritative. The tag is what keeps the image in zot (retention, below), so a
+re-pin changes the digest and the tag together. The mirror copies the whole upstream image index
+unchanged, so the digest is the same at Docker Hub, GHCR and zot.
 
 ## Pin
 
@@ -18,7 +20,9 @@ index unchanged, so the digest is the same at Docker Hub, GHCR and zot.
 | mirror_tag | `v0.56.0` |
 
 The mirror tag carries a `v` because zot retention (`apps/web-platform/infra/cloud-init-registry.yml`,
-`keepTags`) keeps `v.*` tags and deletes untagged images after two hours.
+`keepTags`) keeps the five most recently pushed `v.*` tags per repository and deletes untagged
+images after two hours. The guard test applies zot's first-match policy to this repository and tag.
+Keeping more than five versions side by side is a PR-3 question.
 
 ## Source
 
@@ -28,7 +32,8 @@ The mirror tag carries a `v` because zot retention (`apps/web-platform/infra/clo
 | Source repository | `github.com/paradigmxyz/iron-proxy` (Go module `github.com/ironsh/iron-proxy`) | measured |
 | Source tag and commit | `v0.56.0` = commit `3d96ce8dd2ca093051b75ccb0c9e5e1db52d1c04` | measured 2026-12-01 (`gh api repos/paradigmxyz/iron-proxy/git/ref/tags/v0.56.0`) |
 | Licence at that commit | Apache License 2.0 (`LICENSE` at `v0.56.0`) | measured 2026-12-01 |
-| Base image | upstream `Dockerfile.release` is `alpine:latest` plus the release binary; the Alpine layer frozen inside this digest carries packages under other licences (GPL-2.0 BusyBox among them), so every copy stays private | read from file |
+| Base image | upstream `Dockerfile.release` is `alpine:latest` plus the release binary. Inside this digest: Alpine 3.24.3, 18 apk packages; eight are GPL-2.0-only (busybox, busybox-binsh, ssl_client, apk-tools, libapk, scanelf, alpine-baselayout, alpine-baselayout-data), musl-utils includes GPL-2.0-or-later, ca-certificates is MPL-2.0 AND MIT, the rest MIT, Apache-2.0 or Zlib. The SBOM asserts no licence for the 90 Go modules in the binary. Every copy stays private (CLO ruling L3) | measured 2026-12-01 (upstream SPDX SBOM attestation, amd64) |
+| Attestations | the amd64 SLSA provenance layer (`sha256:cc74434ef425fdd7e38bf6a430b50e947976720e98132931ad83347c2988b962`) carries the upstream release actor's GitHub login and id and the pusher's and head-commit author's names and email addresses; kept unchanged because the digest must stay the pin (CLO ruling R-L7). The arm64 attestation was not read | measured 2026-12-01 |
 | Spike measurement | the same digest, measured by the spike (`apps/web-platform/test/infra/egress-injector-spike/iron-proxy-image.provenance.md`) | measured 2026-11-09 |
 | Retrieved | 2026-12-01 | measured |
 
@@ -36,8 +41,8 @@ The mirror tag carries a `v` because zot retention (`apps/web-platform/infra/clo
 
 | Registry | Reference | Role |
 |---|---|---|
-| GHCR (private package) | `ghcr.io/jikig-ai/iron-proxy:v0.56.0` | zot's restore source (ADR-169) |
-| zot | `jikig-ai/iron-proxy:v0.56.0` | the production pull path (ADR-096) |
+| GHCR (private package) | `ghcr.io/<mirror_repo>:<mirror_tag>` | operator-dispatched private copy. Not in zot's restore pin set (`scripts/registry-pull-path-health.sh`) until PR-3, so a zot store loss does not restore it before then |
+| zot | `<mirror_repo>:<mirror_tag>` | the production pull path once PR-3 references it (ADR-096) |
 
 Both are written only by `.github/workflows/iron-proxy-image-mirror.yml` in `mirror` mode, run on
 main with the operator's go-ahead, and checked by the same workflow in `verify` mode at least three

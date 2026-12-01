@@ -2,7 +2,7 @@
 
 Tracks NFRs across the Soleur platform with per-container and per-link applicability. Each NFR maps to specific C4 containers and relationships, with evidence of enforcement at each point.
 
-**Last updated:** 2026-11-13
+**Last updated:** 2026-12-01
 
 ## Status Legend
 
@@ -634,8 +634,8 @@ System-level statuses derived from per-container rollup using precedence: Not Im
 | Observability | 0 | 1 | 8 | 0 | 9 |
 | Resilience | 0 | 2 | 1 | 2 | 5 |
 | Testing | 1 | 0 | 3 | 1 | 5 |
-| Configuration & Delivery | 6 | 1 | 3 | 0 | 10 |
+| Configuration & Delivery | 5 | 2 | 3 | 0 | 10 |
 | Scaling & Recovery | 0 | 1 | 3 | 1 | 5 |
 | Security | 4 | 1 | 6 | 0 | 11 |
 | Data Quality | 0 | 3 | 0 | 0 | 3 |
-| **Total** | **11** | **9** | **24** | **4** | **48** |
+| **Total** | **10** | **10** | **24** | **4** | **48** |
