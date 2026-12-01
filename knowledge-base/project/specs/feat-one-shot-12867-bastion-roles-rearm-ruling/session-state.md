@@ -23,6 +23,13 @@ None blocking. The plan review fan-out was reduced because the diff is one ADR s
 
 - soleur:plan, soleur:deepen-plan, CTO, CPO, learnings, kieran, simplicity, architecture, spec-flow
 
+## Review Phase
+
+- Valid attestation: `d6a248c5c9`, emitted by `emit-review-trailer.sh` (panel of 6 of 6 seats at `046d09fdc6`). Its `34 finding(s)` was typed by the session and has no tallied source; read it as unmeasured.
+- Fix rounds: 6 of 6 seats on `8e2a60667a`, one fresh verifier on `d729a78d7c` (8 closed, 3 new, all applied), then 5 resumed seats on `046d09fdc6..13ab45abd0`, all CLEAN. The simplicity seat did not run on that last range.
+- **Correction:** `35a2ed206f` is hand-written, not emitted. It puts `Reviewed-Coverage: full 6/6` on a round that 5 resumed seats ran, so it must not be cited as coverage, and the review completion floor it turned green was not earned. Before it, the floor reported `missing=attestation-trailers`: the check reads HEAD only, and the fix-round trailer sat on top of the main one.
+- Tally: `ci_cycles` counts one no-op push (5 recorded, 4 real).
+
 ## Operator Constraints
 
 - constraint: never SSH
