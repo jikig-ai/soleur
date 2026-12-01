@@ -138,11 +138,13 @@ R_NOREF="$WORK/rnoref"; new_repo rnoref noref
 R_DIVA="$WORK/rdiva"; new_repo rdiva 54.06; advance_head rdiva 50.06
 # origin/main 50.06, HEAD and working tree 54.06: must PASS.
 R_DIVB="$WORK/rdivb"; new_repo rdivb 50.06; advance_head rdivb 54.06
-# No origin/main, but a TAG named refs/remotes/origin/main at a 50.06 commit: must not be read.
+# No origin/main, but a BRANCH named refs/remotes/origin/main at a 50.06 commit: must not be read.
+# A branch, not a tag: rev-parse's fallback resolves either, and a tag-writing command here would
+# be an undeclared tag author in the battery closure (scripts/battery-tag-authorship.test.sh).
 R_SHADOW="$WORK/rshadow"; new_repo rshadow 50.06
 git -C "$R_SHADOW" update-ref -d refs/remotes/origin/main \
-  && git -C "$R_SHADOW" update-ref refs/tags/refs/remotes/origin/main HEAD \
-  || { printf 'FATAL: shadow tag failed\n' >&2; exit 2; }
+  && git -C "$R_SHADOW" update-ref refs/heads/refs/remotes/origin/main HEAD \
+  || { printf 'FATAL: shadow branch failed\n' >&2; exit 2; }
 # origin/main points at the TREE of a 50.06 commit, not a commit: must not be read.
 R_TREE="$WORK/rtree"; new_repo rtree 50.06
 git -C "$R_TREE" update-ref refs/remotes/origin/main "$(git -C "$R_TREE" rev-parse 'HEAD^{tree}')" \
@@ -473,7 +475,7 @@ set_case 200 0 "$PASS_BODY"; run_probe "$R_DIVB"
 check "T40 HEAD reads 54.06, origin/main 50.06" 0 "PASS"
 
 set_case 200 0 "$PASS_BODY"; run_probe "$R_SHADOW"
-check "T41 only a tag named refs/remotes/origin/main" 3 "CANNOT ESTABLISH"
+check "T41 only a branch named refs/remotes/origin/main" 3 "CANNOT ESTABLISH"
 want_out "T41 cause" "origin/main does not resolve"
 
 set_case 200 0 "$PASS_BODY"; run_probe "$R_TREE"
