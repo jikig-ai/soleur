@@ -392,18 +392,23 @@ AT5_DEG_JSON="$(find "$AT5_DEG_DIR" -maxdepth 1 -name 'learning-retrieval-metric
 check "AT5-degraded: degraded:true from hybrid CLI fails stage3_gate non-zero" \
   "$([[ "$AT5_DEG_RC" != 0 && -f "$AT5_DEG_JSON" ]] && jq -e '.stage3_gate.passed == false and .stage3_gate.degraded_count > 0' "$AT5_DEG_JSON" >/dev/null 2>&1 && echo 0 || echo 1)"
 
-# Non-metrics-only --confirm --hybrid MUST still enforce stage3_gate exit-1
-AT5_FULL_FAIL_DIR="$FIXTURE_REPO/out-full-fail"
+# Non-metrics-only --confirm --hybrid MUST still enforce stage3_gate exit-1 (isolated copy so diagnostic .md never pollutes $FIXTURE_REPO)
+AT5_FULL_FAIL_REPO="$TESTROOT/fixture-full-fail"
+cp -R "$FIXTURE_REPO" "$AT5_FULL_FAIL_REPO"
+AT5_FULL_FAIL_DIR="$AT5_FULL_FAIL_REPO/out-full-fail"
 mkdir -p "$AT5_FULL_FAIL_DIR"
+AT5_FULL_FAIL_LOG="$TESTROOT/at5-full-fail.log"
 AT5_FULL_FAIL_RC=0
 (
-  cd "$FIXTURE_REPO" && \
+  cd "$AT5_FULL_FAIL_REPO" && \
   env -i PATH="$PATH" HOME="$HOME_DIR" TMPDIR="$WEIRD_TMP" LC_ALL=C \
     OUTPUT_DIR="$AT5_FULL_FAIL_DIR" HYBRID_CLI="$STUB_HYBRID_LOW_HEAVY" \
     bash "$SCRIPT" --confirm --hybrid --corpus-count-override 200 --cache-paraphrases "$FULL_CACHE"
-) >/dev/null 2>&1 || AT5_FULL_FAIL_RC=$?
-check "AT5-fullmode-gate: failing stage3_gate exits non-zero even without --metrics-only" \
-  "$([[ "$AT5_FULL_FAIL_RC" != 0 ]] && echo 0 || echo 1)"
+) >"$AT5_FULL_FAIL_LOG" 2>&1 || AT5_FULL_FAIL_RC=$?
+AT5_FULL_FAIL_JSON="$(find "$AT5_FULL_FAIL_DIR" -maxdepth 1 -name 'learning-retrieval-metrics-*.json' | awk 'NR == 1')"
+AT5_FULL_FAIL_MD="$(find "$AT5_FULL_FAIL_REPO/knowledge-base/project/learnings" -maxdepth 1 -name '*-retrieval-diagnostic-findings.md' | awk 'NR == 1')"
+check "AT5-fullmode-gate: failing stage3_gate exits non-zero even without --metrics-only (with diagnostic MD + JSON)" \
+  "$([[ "$AT5_FULL_FAIL_RC" != 0 && -f "$AT5_FULL_FAIL_JSON" && -f "$AT5_FULL_FAIL_MD" ]] && grep -q 'Stage 3 retrieval gate FAILED' "$AT5_FULL_FAIL_LOG" && jq -e '.stage3_gate.passed == false' "$AT5_FULL_FAIL_JSON" >/dev/null 2>&1 && echo 0 || echo 1)"
 
 # NO_PARAPHRASE=1 under --hybrid: even with ANTHROPIC_API_KEY exported, zero curl calls fire
 AT5_NOPARA_DIR="$FIXTURE_REPO/out-nopara"
@@ -413,7 +418,7 @@ AT5_NOPARA_RC=0
 (
   cd "$FIXTURE_REPO" && \
   env -i PATH="$PATH" HOME="$HOME_DIR" TMPDIR="$WEIRD_TMP" LC_ALL=C \
-    ANTHROPIC_API_KEY="sk-ant-test-sentinel-key" CURL_BIN="$FAKE_CURL" \
+    ANTHROPIC_API_KEY="$SYNTH_KEY" CURL_BIN="$REC" \
     OUTPUT_DIR="$AT5_NOPARA_DIR" HYBRID_CLI="$STUB_HYBRID_PASS" \
     bash "$SCRIPT" --confirm --hybrid --sample 5 --corpus-count-override 200 --cache-paraphrases "$FULL_CACHE" --metrics-only
 ) >/dev/null 2>&1 || AT5_NOPARA_RC=$?

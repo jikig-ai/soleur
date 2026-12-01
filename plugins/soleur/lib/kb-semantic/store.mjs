@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, lstatSync, openSync, statSync, unlinkSync } from "node:fs";
+import { closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, statSync, unlinkSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import {
   DEFAULT_MAX_FILE_BYTES,
   KbSemanticError,
+  assertContained,
   collectIndexableMarkdownFiles,
   getScopeRange,
   readFileNoFollow,
@@ -333,8 +334,10 @@ function classifyRebuildReason(err) {
   if (msg === "schema_version_mismatch") return "schema_version_mismatch";
   if (msg === "model_id_mismatch") return "model_id_mismatch";
   if (msg === "integrity_check_failed") return "integrity_check_failed";
-  // SQLITE_CORRUPT (11) or SQLITE_NOTADB (26)
-  if (err.errcode === 11 || err.errcode === 26) return "corrupt_index";
+  // SQLITE_CORRUPT (11) or SQLITE_NOTADB (26), including extended codes like SQLITE_CORRUPT_VTAB (267).
+  if (typeof err.errcode === "number" && ((err.errcode & 0xff) === 11 || (err.errcode & 0xff) === 26)) {
+    return "corrupt_index";
+  }
   if (/file is not a database|database disk image is malformed|SQLITE_CORRUPT|SQLITE_NOTADB/i.test(msg)) {
     return "corrupt_index";
   }
@@ -513,10 +516,31 @@ export function openStore({
           constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
           0o600,
         );
-        closeSync(fd);
+        try {
+          fchmodSync(fd, 0o600);
+        } finally {
+          closeSync(fd);
+        }
       } catch (createErr) {
         if (!createErr || createErr.code !== "EEXIST") throw createErr;
-        // Another concurrent process recreated the file; retry initializeDatabase cleanly.
+        // Another concurrent process recreated the file; verify non-symlink regular file + 0600 + containment.
+        let verifyFd;
+        try {
+          verifyFd = openSync(paths.dbPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+          if (!fstatSync(verifyFd).isFile()) {
+            throw new KbSemanticError("E_SYMLINK_REFUSED", "index file is not a regular file");
+          }
+          fchmodSync(verifyFd, 0o600);
+        } catch (verifyErr) {
+          if (verifyErr instanceof KbSemanticError) throw verifyErr;
+          if (verifyErr && (verifyErr.code === "ELOOP" || verifyErr.code === "EMLINK")) {
+            throw new KbSemanticError("E_SYMLINK_REFUSED", "symbolic link refused for index file");
+          }
+          throw verifyErr;
+        } finally {
+          if (verifyFd !== undefined) closeSync(verifyFd);
+        }
+        assertContained(paths.workspaceRoot, paths.dbPath);
       }
     }
   }
@@ -562,7 +586,15 @@ export async function syncCorpus(
   } = {},
 ) {
   if (store.skipped) {
-    return { skipped: true, reason: store.reason, indexed: 0, skippedUnchanged: 0, deleted: 0, totalFiles: 0 };
+    return {
+      skipped: true,
+      reason: store.reason,
+      indexed: 0,
+      skippedUnchanged: 0,
+      skippedOversized: 0,
+      deleted: 0,
+      totalFiles: 0,
+    };
   }
 
   const { prefix, upperBound } = getScopeRange(scope);
@@ -788,112 +820,127 @@ export async function syncCorpus(
 
 export function getVectorMatrix(store, { scope = "all", modelId = store.modelId } = {}) {
   const { prefix, upperBound } = getScopeRange(scope);
-  const dataVersion = Number(store.db.prepare("PRAGMA data_version").get()?.data_version || 0);
-  const writeGen = String(
-    store.db.prepare("SELECT value FROM meta WHERE key = 'write_gen'").get()?.value || "",
-  );
   const dbInode = store.dbInode || getFileInode(store.dbPath);
   const cacheKey = `${store.dbPath}::${scope}::${modelId}`;
-  const cached = vectorMatrixLru.get(cacheKey);
-  if (
-    cached &&
-    cached.dbInode === dbInode &&
-    cached.writeGen === writeGen &&
-    cached.dataVersion === dataVersion
-  ) {
-    // Refresh LRU recency
-    vectorMatrixLru.delete(cacheKey);
-    vectorMatrixLru.set(cacheKey, cached);
-    return cached;
+
+  // Wrap snapshot metadata + COUNT(*) + stmt.iterate() in a single read transaction
+  // so concurrent syncCorpus() commits cannot cause COUNT(*) < iterate rows (RangeError)
+  // or cache rows under a mismatched (dataVersion, writeGen) tag.
+  const didBegin = !store.db.isTransaction;
+  if (didBegin) {
+    store.db.exec("BEGIN");
   }
+  try {
+    const dataVersion = Number(store.db.prepare("PRAGMA data_version").get()?.data_version || 0);
+    const writeGen = String(
+      store.db.prepare("SELECT value FROM meta WHERE key = 'write_gen'").get()?.value || "",
+    );
+    const cached = vectorMatrixLru.get(cacheKey);
+    if (
+      cached &&
+      cached.dbInode === dbInode &&
+      cached.writeGen === writeGen &&
+      cached.dataVersion === dataVersion
+    ) {
+      // Refresh LRU recency
+      vectorMatrixLru.delete(cacheKey);
+      vectorMatrixLru.set(cacheKey, cached);
+      return cached;
+    }
 
-  const countRow = store.db
-    .prepare(
-      "SELECT COUNT(*) AS cnt FROM chunks WHERE path >= ? AND path < ? AND embedding IS NOT NULL",
-    )
-    .get(prefix, upperBound);
-  const rawCount = Number(countRow?.cnt || 0);
+    const countRow = store.db
+      .prepare(
+        "SELECT COUNT(*) AS cnt FROM chunks WHERE path >= ? AND path < ? AND embedding IS NOT NULL",
+      )
+      .get(prefix, upperBound);
+    const rawCount = Number(countRow?.cnt || 0);
 
-  if (rawCount === 0) {
+    if (rawCount === 0) {
+      if (cached) {
+        vectorCacheBytes = Math.max(0, vectorCacheBytes - cached.byteLength);
+        vectorMatrixLru.delete(cacheKey);
+      }
+      return {
+        dbInode,
+        writeGen,
+        dataVersion,
+        paths: [],
+        dims: 0,
+        count: 0,
+        matrix: new Float32Array(0),
+        byteLength: 0,
+      };
+    }
+
+    // Stream rows via .iterate() with no ORDER BY temp-sort to halve transient heap allocation.
+    const stmt = store.db.prepare(
+      "SELECT path, embedding FROM chunks WHERE path >= ? AND path < ? AND embedding IS NOT NULL",
+    );
+    let dims = 0;
+    let matrix = null;
+    const paths = [];
+    let validCount = 0;
+
+    for (const r of stmt.iterate(prefix, upperBound)) {
+      if (validCount >= rawCount) break;
+      const u8 = r.embedding;
+      if (!u8 || u8.byteLength === 0 || u8.byteLength % 4 !== 0) continue;
+      if (dims === 0) {
+        dims = u8.byteLength / 4;
+        matrix = new Float32Array(rawCount * dims);
+      }
+      if (u8.byteLength !== dims * 4) continue;
+      // Safe 4-byte alignment check before creating a Float32Array view.
+      const view =
+        u8.byteOffset % 4 === 0
+          ? new Float32Array(u8.buffer, u8.byteOffset, dims)
+          : new Float32Array(u8.slice().buffer);
+      matrix.set(view, validCount * dims);
+      paths.push(r.path);
+      validCount++;
+    }
+
+    if (validCount === 0 || !matrix) {
+      if (cached) {
+        vectorCacheBytes = Math.max(0, vectorCacheBytes - cached.byteLength);
+        vectorMatrixLru.delete(cacheKey);
+      }
+      return {
+        dbInode,
+        writeGen,
+        dataVersion,
+        paths: [],
+        dims: 0,
+        count: 0,
+        matrix: new Float32Array(0),
+        byteLength: 0,
+      };
+    }
+
+    const finalMatrix = validCount === rawCount ? matrix : matrix.slice(0, validCount * dims);
+    const estPathsBytes = paths.length * 80;
+    const entry = {
+      dbInode,
+      writeGen,
+      dataVersion,
+      paths,
+      dims,
+      count: validCount,
+      matrix: finalMatrix,
+      byteLength: finalMatrix.byteLength + estPathsBytes,
+    };
+
     if (cached) {
       vectorCacheBytes = Math.max(0, vectorCacheBytes - cached.byteLength);
       vectorMatrixLru.delete(cacheKey);
     }
-    return {
-      dbInode,
-      writeGen,
-      dataVersion,
-      paths: [],
-      dims: 0,
-      count: 0,
-      matrix: new Float32Array(0),
-      byteLength: 0,
-    };
-  }
-
-  // Stream rows via .iterate() with no ORDER BY temp-sort to halve transient heap allocation.
-  const stmt = store.db.prepare(
-    "SELECT path, embedding FROM chunks WHERE path >= ? AND path < ? AND embedding IS NOT NULL",
-  );
-  let dims = 0;
-  let matrix = null;
-  const paths = [];
-  let validCount = 0;
-
-  for (const r of stmt.iterate(prefix, upperBound)) {
-    const u8 = r.embedding;
-    if (!u8 || u8.byteLength === 0 || u8.byteLength % 4 !== 0) continue;
-    if (dims === 0) {
-      dims = u8.byteLength / 4;
-      matrix = new Float32Array(rawCount * dims);
+    vectorMatrixLru.set(cacheKey, entry);
+    vectorCacheBytes += entry.byteLength;
+    evictVectorCacheIfNeeded(cacheKey);
+    return entry;
+  } finally {
+    if (didBegin && store.db.isTransaction) {
+      store.db.exec("COMMIT");
     }
-    if (u8.byteLength !== dims * 4) continue;
-    // Safe 4-byte alignment check before creating a Float32Array view.
-    const view =
-      u8.byteOffset % 4 === 0
-        ? new Float32Array(u8.buffer, u8.byteOffset, dims)
-        : new Float32Array(u8.slice().buffer);
-    matrix.set(view, validCount * dims);
-    paths.push(r.path);
-    validCount++;
   }
-
-  if (validCount === 0 || !matrix) {
-    if (cached) {
-      vectorCacheBytes = Math.max(0, vectorCacheBytes - cached.byteLength);
-      vectorMatrixLru.delete(cacheKey);
-    }
-    return {
-      dbInode,
-      writeGen,
-      dataVersion,
-      paths: [],
-      dims: 0,
-      count: 0,
-      matrix: new Float32Array(0),
-      byteLength: 0,
-    };
-  }
-
-  const finalMatrix = validCount === rawCount ? matrix : matrix.slice(0, validCount * dims);
-  const estPathsBytes = paths.length * 80;
-  const entry = {
-    dbInode,
-    writeGen,
-    dataVersion,
-    paths,
-    dims,
-    count: validCount,
-    matrix: finalMatrix,
-    byteLength: finalMatrix.byteLength + estPathsBytes,
-  };
-
-  if (cached) {
-    vectorCacheBytes = Math.max(0, vectorCacheBytes - cached.byteLength);
-    vectorMatrixLru.delete(cacheKey);
-  }
-  vectorMatrixLru.set(cacheKey, entry);
-  vectorCacheBytes += entry.byteLength;
-  evictVectorCacheIfNeeded(cacheKey);
-  return entry;
 }

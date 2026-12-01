@@ -16,6 +16,7 @@ import {
 } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
+import { Readable } from "node:stream";
 
 const LIB_DIR = path.resolve(import.meta.dir, "../lib/kb-semantic");
 const CLI_PATH = path.resolve(import.meta.dir, "../lib/kb-semantic-cli.mjs");
@@ -52,7 +53,7 @@ import {
   rrfFuse,
   hybridSearch,
 } from "../lib/kb-semantic/search.mjs";
-import { ensureModelWeights, parseArgs } from "../lib/kb-semantic-cli.mjs";
+import { ensureModelWeights, parseArgs, runCli } from "../lib/kb-semantic-cli.mjs";
 
 const tempDirs: string[] = [];
 
@@ -535,31 +536,37 @@ describe("kb-semantic: chunkMarkdown & store.mjs", () => {
   });
 
   test("BOM, UTF-16 surrogate pairs, oversized markdown files, and NaN/zero-norm vectors are handled safely", async () => {
-    // BOM + surrogate pair slicing
-    const bomDoc = `\uFEFF---\ntitle: Emoji Doc\n---\n\n# Heading\n${"a".repeat(1795)}🚀${"b".repeat(400)}`;
+    // BOM + surrogate pairs placed directly across BOTH slice boundaries (1699..1700 start & 1799..1800 end)
+    // piece begins after "# Heading\n"; place 🚀 at offsets 1699 and 1799 within the single long paragraph.
+    const longPara = `${"a".repeat(1699)}🚀${"a".repeat(98)}🚀${"b".repeat(400)}`;
+    const bomDoc = `\uFEFF---\ntitle: Emoji Doc\n---\n\n# Heading\n${longPara}`;
     const parsed = chunkMarkdown(bomDoc, { chunkSize: 1800, overlap: 100 });
     expect(parsed.title).toBe("Emoji Doc");
+    expect(parsed.chunks.length).toBeGreaterThanOrEqual(2);
     for (const ch of parsed.chunks) {
       // No lone surrogates
       expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(ch.body)).toBe(false);
     }
 
-    // Oversized markdown file skipped cleanly with warning
+    // Oversized markdown file skipped cleanly with warning; valid small file gets real dense vector
     const ws = makeTempDir();
     writeKbFile(ws, "knowledge-base/project/learnings/small.md", "# Small\nnormal content");
     writeKbFile(ws, "knowledge-base/project/learnings/huge.md", "# Huge\n" + "x".repeat(2048));
     const store = openStore({ workspaceRoot: ws, modelId: DEFAULT_MODEL_ID });
     const warnings: string[] = [];
+    const unitVec = new Float32Array(384);
+    unitVec[0] = 1;
     const syncRes = await syncCorpus(store, {
       scope: "learnings",
       maxFileBytes: 512,
+      embedDocuments: async (texts: string[]) => texts.map(() => new Float32Array(unitVec)),
       onWarning: (w: string) => warnings.push(w),
     });
     expect(syncRes.indexed).toBe(1);
     expect(syncRes.skippedOversized).toBe(1);
     expect(warnings.length).toBe(1);
 
-    // Zero-norm & NaN query vectors must not poison hybridSearch
+    // Zero-norm & NaN query vectors must hit topKCosineChunks (matrixEntry.count > 0) and return zero vector hits
     const nanEmbedder = {
       modelId: DEFAULT_MODEL_ID,
       dimensions: 384,
@@ -570,9 +577,23 @@ describe("kb-semantic: chunkMarkdown & store.mjs", () => {
       },
       async dispose() {},
     };
-    const r = await hybridSearch({ store, query: "normal content", scope: "learnings", embedder: nanEmbedder });
-    expect(r.results.length).toBe(1);
-    expect(Number.isFinite(r.results[0]!.score)).toBe(true);
+    const zeroEmbedder = {
+      modelId: DEFAULT_MODEL_ID,
+      dimensions: 384,
+      async embedQuery() {
+        return new Float32Array(384);
+      },
+      async dispose() {},
+    };
+    const rLex = await hybridSearch({ store, query: "normal content", scope: "learnings", embedder: nanEmbedder });
+    expect(rLex.results.length).toBe(1);
+    expect(Number.isFinite(rLex.results[0]!.score)).toBe(true);
+
+    // With zero lexical overlap, NaN and zero-norm query vectors must produce 0 bogus vector hits
+    const rNanOnly = await hybridSearch({ store, query: "zzzzunmatchedtoken", scope: "learnings", embedder: nanEmbedder });
+    expect(rNanOnly.results).toEqual([]);
+    const rZeroOnly = await hybridSearch({ store, query: "zzzzunmatchedtoken", scope: "learnings", embedder: zeroEmbedder });
+    expect(rZeroOnly.results).toEqual([]);
     store.close();
   });
 
@@ -722,9 +743,24 @@ describe("kb-semantic: embedder, MODEL_MANIFEST & Guard 2", () => {
     } catch (err) {
       expect((err as KbSemanticError).code).toBe("E_SYMLINK_REFUSED");
     }
+
+    // modelId containing "." or ".." traversal segments must be refused by validateModelManifest / verifyModelDirIntegrity
+    for (const badId of ["../victim", "foo/..", "./bar"]) {
+      const badManifest = {
+        [badId]: {
+          ...manifest[modelId],
+          modelId: badId,
+        },
+      };
+      expect(() => validateModelManifest(badManifest)).toThrow(KbSemanticError);
+      expect(() => verifyModelDirIntegrity(modelDir, badId, { manifest: badManifest })).toThrow(KbSemanticError);
+    }
   });
 
   test("RT6: createEmbedder enforces offline env, options, maxConcurrent===1, threads<=2, queryPrefix, tensor/pipe dispose, and length-sorted batching", async () => {
+    const prevTelemetry = process.env.HF_HUB_DISABLE_TELEMETRY;
+    delete process.env.HF_HUB_DISABLE_TELEMETRY;
+    try {
     const base = makeTempDir();
     const { modelDir, modelId, manifest } = createSyntheticManifestAndDir(base);
 
@@ -842,6 +878,13 @@ describe("kb-semantic: embedder, MODEL_MANIFEST & Guard 2", () => {
     await expect(embedder.embedQuery("after-dispose")).rejects.toMatchObject({
       code: "E_EMBEDDER_DISPOSED",
     });
+    } finally {
+      if (prevTelemetry === undefined) {
+        delete process.env.HF_HUB_DISABLE_TELEMETRY;
+      } else {
+        process.env.HF_HUB_DISABLE_TELEMETRY = prevTelemetry;
+      }
+    }
   });
 
   test("ERR_MODULE_NOT_FOUND degrades cleanly in non-strict mode and fails loud in strict mode", async () => {
@@ -974,6 +1017,7 @@ describe("kb-semantic: embedder, MODEL_MANIFEST & Guard 2", () => {
           '  errMsg = String(e?.message || e);',
           '}',
           'if (errMsg.includes("EGRESS_VIOLATION")) { console.error(errMsg); process.exit(3); }',
+          'if (errMsg.includes("ERR_MODULE_NOT_FOUND") || errMsg.includes("E_OFFLINE_MODEL_MISSING")) { console.error(errMsg); process.exit(5); }',
           'if (process.env.HF_HUB_DISABLE_TELEMETRY !== "1") { console.error("telemetry not disabled"); process.exit(4); }',
           'await emb.dispose();',
           'console.log(JSON.stringify({ ok: true, sawExpectedLocalParseFailure: errMsg.length > 0 }));',
@@ -1200,7 +1244,7 @@ describe("kb-semantic-cli: ensureModelWeights downloader security (Guard 2)", ()
     }
   });
 
-  test("CLI parseArgs, --help, -- separator, invalid --scope no-side-effect, and batch-bench NDJSON safety", () => {
+  test("CLI parseArgs, --help, -- separator, invalid --scope no-side-effect, and batch-bench NDJSON safety", async () => {
     expect(parseArgs(["--help"]).help).toBe(true);
     const sep = parseArgs(["query", "--limit=5", "--", "--ignore-scripts", "query"]);
     expect(sep.limit).toBe(5);
@@ -1229,5 +1273,35 @@ describe("kb-semantic-cli: ensureModelWeights downloader security (Guard 2)", ()
     expect(badScope.status).not.toBe(0);
     expect(badScope.stderr).toContain("E_INVALID_SCOPE");
     expect(existsSync(path.join(ws, ".soleur"))).toBe(false);
+
+    // batch-bench NDJSON safety: malformed JSON and non-object JSON must fail with static E_INVALID_NDJSON and never leak raw input
+    const synthBase = makeTempDir();
+    const synth = createSyntheticManifestAndDir(synthBase);
+    const secretToken = "SECRET_NDJSON_SENTINEL_XYZ987";
+
+    for (const badLine of [`{"id":"1","query":"${secretToken}"\n`, `"${secretToken}"\n`, `[1,2,"${secretToken}"]\n`]) {
+      let caught: unknown = null;
+      try {
+        await runCli(
+          [
+            "batch-bench",
+            "--workspace",
+            ws,
+            "--scope",
+            "learnings",
+            "--model-dir",
+            synth.modelDir,
+            "--model",
+            synth.modelId,
+          ],
+          { manifest: synth.manifest, inputStream: Readable.from([badLine]) },
+        );
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(KbSemanticError);
+      expect((caught as KbSemanticError).code).toBe("E_INVALID_NDJSON");
+      expect((caught as KbSemanticError).message).not.toContain(secretToken);
+    }
   });
 });

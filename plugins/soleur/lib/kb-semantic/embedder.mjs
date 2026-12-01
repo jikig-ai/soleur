@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { KbSemanticError, stripTrailingSlashes } from "./paths.mjs";
+import { KbSemanticError, assertContained, stripTrailingSlashes } from "./paths.mjs";
 
 export const MAX_MODEL_BUNDLE_BYTES = 47_185_920; // 45 MiB hard cap
 export const ALLOWED_MODEL_LICENSES = Object.freeze(new Set(["MIT", "Apache-2.0"]));
@@ -106,7 +106,12 @@ export function validateModelManifest(manifest = MODEL_MANIFEST) {
     if (!entry || typeof entry !== "object") {
       throw new KbSemanticError("E_INVALID_MODEL_MANIFEST", "manifest entry must be an object");
     }
-    if (typeof entry.modelId !== "string" || !MODEL_ID_RE.test(entry.modelId) || entry.modelId !== key) {
+    if (
+      typeof entry.modelId !== "string" ||
+      !MODEL_ID_RE.test(entry.modelId) ||
+      !isSafeRelativeManifestPath(entry.modelId) ||
+      entry.modelId !== key
+    ) {
       throw new KbSemanticError("E_INVALID_MODEL_MANIFEST", "invalid manifest modelId");
     }
     if (typeof entry.revision !== "string" || !REVISION_RE.test(entry.revision)) {
@@ -253,13 +258,15 @@ export function verifyModelDirIntegrity(
   const entry = manifest[modelId];
   assertDirNotSymlink(normalizedModelDir);
 
-  // Verify intermediate model directory segments are not symlinks.
+  // Verify intermediate model directory segments are not symlinks and remain contained under modelDir.
+  const realModelDir = realpathSync(normalizedModelDir);
   const modelParts = modelId.split("/");
   let cur = normalizedModelDir;
   for (const part of modelParts) {
     cur = path.join(cur, part);
     assertDirNotSymlink(cur);
   }
+  assertContained(realModelDir, cur);
 
   const allowedFileSet = new Set();
   let totalBytes = 0;

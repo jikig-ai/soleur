@@ -22,10 +22,18 @@ import glob, json, os, re, sys
 
 root = sys.argv[1]
 
-def strip_js_comments(src: str) -> str:
-    # Strip /* ... */ and // ... comments while preserving string literals.
-    pattern = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*[\s\S]*?\*/|//[^\n]*')
-    return pattern.sub(lambda m: m.group(0) if m.group(0)[0] in ('"', "'") else "", src)
+def strip_js_comments(src: str, *, mask_strings: bool = False) -> str:
+    # Strip /* ... */ and // ... comments while respecting single-line strings and template literals.
+    pattern = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`|/\*[\s\S]*?\*/|//[^\n]*')
+    kept = {'"1"', "'1'"}
+    def repl(m):
+        tok = m.group(0)
+        if tok[0] in ('"', "'", "`"):
+            if mask_strings:
+                return tok if tok in kept else '""'
+            return tok
+        return ""
+    return pattern.sub(repl, src)
 
 # 1. Verify embedder.mjs carries pinned MODEL_MANIFEST SHA256s, <= 47_185_920 cap, and offline pins.
 embedder_path = os.path.join(root, "plugins/soleur/lib/kb-semantic/embedder.mjs")
@@ -33,9 +41,11 @@ if not os.path.isfile(embedder_path):
     print(f"missing {embedder_path}")
     sys.exit(1)
 with open(embedder_path, "r", encoding="utf-8") as fh:
-    code = strip_js_comments(fh.read())
+    raw_src = fh.read()
+code = strip_js_comments(raw_src, mask_strings=False)
+masked_code = strip_js_comments(raw_src, mask_strings=True)
 
-if not re.search(r'\bMAX_MODEL_BUNDLE_BYTES\s*=\s*47_185_920\b', code):
+if not re.search(r'\bMAX_MODEL_BUNDLE_BYTES\s*=\s*47_185_920\b', masked_code):
     print("embedder.mjs missing MAX_MODEL_BUNDLE_BYTES = 47_185_920")
     sys.exit(1)
 shas = re.findall(r'sha256\s*:\s*"([0-9a-f]{64})"', code)
@@ -43,7 +53,7 @@ if len(shas) < 5:
     print(f"embedder.mjs expected >=5 pinned sha256 digests, found {len(shas)}")
     sys.exit(1)
 for needle in ("allowRemoteModels = false", "useFSCache = false", 'HF_HUB_DISABLE_TELEMETRY = "1"'):
-    if needle not in code:
+    if needle not in masked_code:
         print(f"embedder.mjs missing offline guard assignment: {needle}")
         sys.exit(1)
 

@@ -60,20 +60,27 @@ passes=0; fails=0; FAILED=(); CASES_RUN=0
 
 echo "=== kb-semantic Guards 1-3 (zero-node_modules real-Node suite) ==="
 
-# ── Case 1: Comment-stripped AST/regex static check across ALL files in kb-semantic/ + CLI — zero $HOME reads ──
+# ── Case 1: Comment-stripped static check across ALL JS/TS files in kb-semantic/ (recursive, excl. node_modules) + CLI — zero $HOME reads ──
 CASES_RUN=$((CASES_RUN + 1))
 if python3 - "$LIB_DIR" "$CLI" <<'PYEOF'
-import glob, os, re, sys
+import os, re, sys
 
 lib_dir, cli = sys.argv[1], sys.argv[2]
-files = sorted(glob.glob(os.path.join(lib_dir, "*.mjs")) + glob.glob(os.path.join(lib_dir, "*.js")))
+exts = (".mjs", ".js", ".cjs", ".mts", ".ts")
+files = []
+for root, dirs, names in os.walk(lib_dir):
+    dirs[:] = sorted(d for d in dirs if d != "node_modules")
+    for name in sorted(names):
+        if name.endswith(exts):
+            files.append(os.path.join(root, name))
 if len(files) < 4 or not os.path.isfile(cli):
     sys.exit(1)
 files.append(cli)
 
-comment_re = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*[\s\S]*?\*/|//[^\n]*')
+# Tokenize single-line strings, template literals, and comments so neither comments nor apostrophes in template literals desync scanning.
+token_re = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`|/\*[\s\S]*?\*/|//[^\n]*')
 def strip_comments(src):
-    return comment_re.sub(lambda m: m.group(0) if m.group(0)[0] in ('"', "'") else "", src)
+    return token_re.sub(lambda m: m.group(0) if m.group(0)[0] in ('"', "'", "`") else "", src)
 
 # Note: buildCleanGitEnv() in paths.mjs explicitly strips `k === "HOME" || k === "XDG_CONFIG_HOME"`
 # without reading process.env.HOME; match actual $HOME reading APIs and env accesses.
@@ -94,23 +101,30 @@ else
   fail "G1-static: missing module or found forbidden \$HOME read in kb-semantic source"
 fi
 
-# ── Case 2: Comment-stripped static check across ALL offline-core modules — zero network egress & zero stdout writes ──
+# ── Case 2: Comment-stripped static check across ALL offline-core modules (recursive, excl. node_modules) — zero network egress & zero stdout writes ──
 CASES_RUN=$((CASES_RUN + 1))
 if python3 - "$LIB_DIR" <<'PYEOF'
-import glob, os, re, sys
+import os, re, sys
 
 lib_dir = sys.argv[1]
-files = sorted(glob.glob(os.path.join(lib_dir, "*.mjs")) + glob.glob(os.path.join(lib_dir, "*.js")))
+exts = (".mjs", ".js", ".cjs", ".mts", ".ts")
+files = []
+for root, dirs, names in os.walk(lib_dir):
+    dirs[:] = sorted(d for d in dirs if d != "node_modules")
+    for name in sorted(names):
+        if name.endswith(exts):
+            files.append(os.path.join(root, name))
 if len(files) < 4:
     sys.exit(1)
 
-comment_re = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*[\s\S]*?\*/|//[^\n]*')
+token_re = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`|/\*[\s\S]*?\*/|//[^\n]*')
 def strip_comments(src):
-    return comment_re.sub(lambda m: m.group(0) if m.group(0)[0] in ('"', "'") else "", src)
+    return token_re.sub(lambda m: m.group(0) if m.group(0)[0] in ('"', "'", "`") else "", src)
 
 forbidden = re.compile(
-    r'(?:^|[^a-zA-Z0-9_])(?:fetch\s*\(|globalThis\[[\'"]fetch[\'"]\]|WebSocket\b|undici\b|'
+    r'(?:^|[^a-zA-Z0-9_])(?:fetch\s*\(|globalThis\.fetch\b|globalThis\[[\'"]fetch[\'"]\]|WebSocket\b|undici\b|'
     r'node:(?:https?|http2|net|tls|dgram|dns)\b|'
+    r'(?:from|import\s*\(|require\s*\()\s*[\'"](?:https?|http2|net|tls|dgram|dns)[\'"]|'
     r'process\.stdout\.write|console\.(?:log|info|dir|table|debug)\s*\()'
 )
 for path in files:
@@ -126,15 +140,25 @@ else
   fail "G2-static: missing module or offline-core module referenced network/stdout API"
 fi
 
-# ── Case 3: Comment-stripped static check — embedder sets offline pins in order with no override ──
+# ── Case 3: Comment-stripped & string-masked static check — embedder sets offline pins in order with no override ──
 CASES_RUN=$((CASES_RUN + 1))
 if python3 - "$LIB_DIR/embedder.mjs" <<'PYEOF'
 import re, sys
 
 with open(sys.argv[1], "r", encoding="utf-8") as fh:
     src = fh.read()
-comment_re = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*[\s\S]*?\*/|//[^\n]*')
-code = comment_re.sub(lambda m: m.group(0) if m.group(0)[0] in ('"', "'") else "", src)
+
+# Strip comments AND mask string/template literals (preserving only the exact known pin/import literals)
+# so comment text or unrelated string literals cannot satisfy required executable assignments.
+token_re = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`|/\*[\s\S]*?\*/|//[^\n]*')
+kept_literals = {'"1"', "'1'", '"@huggingface/transformers"', "'@huggingface/transformers'"}
+def strip_and_mask(m):
+    tok = m.group(0)
+    if tok[0] in ('"', "'", "`"):
+        return tok if tok in kept_literals else '""'
+    return ""
+
+code = token_re.sub(strip_and_mask, src)
 
 required = [
     r'env\.allowRemoteModels\s*=\s*false;',

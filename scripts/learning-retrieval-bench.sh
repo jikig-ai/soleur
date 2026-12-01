@@ -2132,13 +2132,11 @@ MRR_ID_GR=$(agg_mrr identity grep);     MRR_LT_GR=$(agg_mrr light grep);     MRR
 R5_ID_HYB=0; R5_LT_HYB=0; R5_HV_HYB=0
 R10_ID_HYB=0; R10_LT_HYB=0; R10_HV_HYB=0
 MRR_ID_HYB=0; MRR_LT_HYB=0; MRR_HV_HYB=0
-GAP_HYBRID_VS_GREP="0.0000"
 STAGE3_GATE_JSON="null"
 if (( HYBRID == 1 )); then
   R5_ID_HYB=$(agg identity hybrid 5);    R5_LT_HYB=$(agg light hybrid 5);    R5_HV_HYB=$(agg heavy hybrid 5)
   R10_ID_HYB=$(agg identity hybrid 10);  R10_LT_HYB=$(agg light hybrid 10);  R10_HV_HYB=$(agg heavy hybrid 10)
   MRR_ID_HYB=$(agg_mrr identity hybrid); MRR_LT_HYB=$(agg_mrr light hybrid); MRR_HV_HYB=$(agg_mrr heavy hybrid)
-  GAP_HYBRID_VS_GREP=$(awk -v a="$R5_HV_HYB" -v b="$R5_HV_GR" 'BEGIN { printf "%.4f", a - b }')
   STAGE3_GATE_JSON="$(compute_stage3_gate_json "$R5_ID_KB" "$R5_LT_KB" "$R5_HV_GR" "$R5_ID_HYB" "$R5_LT_HYB" "$R5_HV_HYB" "$SAMPLED_QUERY_COUNT" "$HYBRID_DEGRADED_COUNT")"
 fi
 

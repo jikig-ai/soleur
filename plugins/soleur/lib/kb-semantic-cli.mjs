@@ -562,7 +562,10 @@ function initOptionalEmbedder({ resolvedDir, modelId, strictSemantic }) {
   }
 }
 
-async function runCli(argv) {
+export async function runCli(
+  argv = process.argv.slice(2),
+  { manifest = MODEL_MANIFEST, inputStream = process.stdin } = {},
+) {
   const opts = parseArgs(argv);
 
   if (opts.help) {
@@ -621,9 +624,10 @@ async function runCli(argv) {
       return 0;
     }
 
-    const resolvedDir = resolveModelDir(opts.modelDir);
+    let resolvedDir;
     let init;
     try {
+      resolvedDir = resolveModelDir(opts.modelDir);
       init = initOptionalEmbedder({
         resolvedDir,
         modelId: opts.model,
@@ -690,9 +694,10 @@ async function runCli(argv) {
       return 0;
     }
 
-    const resolvedDir = resolveModelDir(opts.modelDir);
+    let resolvedDir;
     let init;
     try {
+      resolvedDir = resolveModelDir(opts.modelDir);
       init = initOptionalEmbedder({
         resolvedDir,
         modelId: opts.model,
@@ -786,7 +791,7 @@ async function runCli(argv) {
     getScopeRange(opts.scope);
     const limit = opts.limit ?? 20;
     const resolvedDir = resolveModelDir(opts.modelDir);
-    const verified = verifyModelDirIntegrity(resolvedDir, opts.model);
+    const verified = verifyModelDirIntegrity(resolvedDir, opts.model, { manifest });
 
     const store = openStore({ workspaceRoot: opts.workspace, modelId: opts.model });
     if (store.skipped) {
@@ -796,15 +801,18 @@ async function runCli(argv) {
     const embedder = createEmbedder({
       modelDir: verified.modelDir,
       modelId: opts.model,
+      manifest,
       preVerified: true,
     });
-    const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+    let rl = null;
     try {
       await syncCorpus(store, {
         scope: opts.scope,
         embedDocuments: (texts) => embedder.embedDocuments(texts),
       });
 
+      // Create readline AFTER syncCorpus so buffered stdin lines are never dropped before iteration begins.
+      rl = readline.createInterface({ input: inputStream, crlfDelay: Infinity });
       for await (const line of rl) {
         const trimmed = line.trim();
         if (!trimmed) continue;
@@ -841,7 +849,7 @@ async function runCli(argv) {
       }
       return 0;
     } finally {
-      rl.close();
+      rl?.close();
       await embedder.dispose();
       store.close();
     }
