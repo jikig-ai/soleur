@@ -48,8 +48,9 @@ The change, in `apps/web-platform/infra/cloud-init-inngest.yml`, item "Doppler C
 -    rm /tmp/doppler.tar.gz
 ```
 
-Plus one test block. The `DOPPLER_VERSION=` and `DOPPLER_SHA256=` lines, the sha256 check line, the tar line, the
-`ln -sf` line and the two phone-home markers do not change.
+Plus one test block. The sha256 check line and the tar line are joined with `&&` (operator decision in review, section
+"Found while verifying"). The `DOPPLER_VERSION=` and `DOPPLER_SHA256=` lines, the `ln -sf` line and the two phone-home markers
+do not change.
 
 **What this does not do.** It does not fix the 618s. If GitHub refuses the asset for the whole budget, the boot still
 fails as it does today and sends `doppler-cli-install-FAILED`. The fix reaches the production host only at the
@@ -174,6 +175,9 @@ process: no background pid and no signal, so `scan-ancestor-signal-helpers` has 
 - **Bounds.** `timeout -k 2 30 sh -c ...`, with a Python backstop that is caught and reported as a failing fact.
   `socketserver.ThreadingTCPServer` (`HTTPServer` resolves a hostname when it binds), handler timeout 5 s, `poll_interval=0.02`. The
   always-618 case takes about 32 s and stays out of the suite.
+
+> **Superseded 2026-12-01 (review of PR #13292):** the rows below are the plan as written. The shipped design is in
+> "Addendum: test design as shipped" at the end of this plan.
 
 | Row | Assertion | Without the fix |
 |---|---|---|
@@ -326,15 +330,15 @@ gives no binary; control with the join removed installs on mismatch), floor +2, 
 **Operator decision, 2026-12-01 (review of PR #13292): add the join.** Review found that `-m 60` gives the missing join a new trigger: when every
 attempt is cut off mid-transfer, the partial archive fails the checksum, tar still extracts a truncated 0755 `doppler`, and `command -v`
 passes, so the host sends `doppler-cli-installed` (empty version) instead of `doppler-cli-install-FAILED`. Built as the one-line join; budget
-re-measured at 388 B headroom. DD-R5 runs the joined line with a good and a bad checksum (bad extracts nothing), DD-R2 pins the joined text,
+re-measured at 388 B headroom. DD-R5 runs the joined line with a good and a bad checksum (bad extracts nothing), DD-R1 pins the joined text,
 and the NIC-G1 rendered row pins it in the terraform render. The sibling templates stay on #10431 and #12440.
 
 ## User-Brand Impact
 
-- **If this lands broken, the user experiences:** scheduled agent jobs, reminders and cron-driven work stop for every user, because the only scheduler does not come back after the next host replace, until a second replace. That includes the regulated cron `cron-git-data-erasure-redrive` (GDPR Art. 17 retries every 15 min) and its own 20- and 28-day escalation alerts; those alerts are raised from inside the cron, so they go quiet for the outage too. Each pending erasure slips by the outage's length, and a row whose 28-day mark falls inside it misses that last warning until the catch-up run raises it (age counts from the original request, so the miss is still recorded). The outage itself is visible the same day because the replace run goes red. Any scheduler outage carries this exposure; this PR does not create it.
+- **If this lands broken, the user experiences:** scheduled agent jobs, reminders and cron-driven work stop for every user, because the only scheduler does not come back after the next host replace, until a second replace. That includes the regulated cron `cron-git-data-erasure-redrive` (GDPR Art. 17 retries every 15 min) and its own 20- and 28-day escalation alerts; those alerts are raised from inside the cron, so they go quiet for the outage too. Independently, the Sentry cron monitor `scheduled-git-data-erasure-redrive` (`infra/sentry/cron-monitors.tf`, every 15 min, 30-min margin) opens a missed-check-in issue within about 45 minutes, whoever dispatched the replace. Each pending erasure slips by the outage's length, and a row whose 28-day mark falls inside it misses that last warning until the catch-up run raises it (age counts from the original request, so the miss is still recorded). The outage itself is visible the same day because the replace run goes red. Any scheduler outage carries this exposure; this PR does not create it.
 - **What the new flags change for users (review, 2026-12-01):**
   - A download that keeps moving but stays under about 85 KB/s (a 4.9 MB archive inside 60 s) now fails all 6 attempts, because each attempt restarts from byte 0. Hetzner links run 100x to 1000x above that, so only a severely degraded network reaches it; the host then reports `doppler-cli-install-FAILED` (the join makes a cut-off archive fail closed).
-  - Boot takes longer only when GitHub misbehaves: about 1.5 s for one 618, at most 6 x 60 s + 31 s = 391 s when every attempt stalls. The replace job's post-replace liveness gate allows 1200 s from after the apply. The worst case adds 391 s to whatever the healthy boot-to-first-probe-row time is (not measured in this plan), so it stays inside the gate while that baseline is under about 13 min. A 429 or 503 `Retry-After` is honoured with no overall cap (now up to 5 times instead of 3); a long one could push boot past the gate and turn the replace run red on a host that then comes up. Read the BOOT_STAGE rows before any re-dispatch, as the gate's own message says.
+  - Boot takes longer only when GitHub misbehaves: about 1.5 s for one 618, at most 6 x 60 s + 31 s = 391 s when every attempt stalls. The replace job's post-replace liveness gate allows 1200 s from after the apply. The runbook (`apply-web-platform-infra-job-rationale.md`) gives the healthy first probe row at about 5 min, so the worst case (about 5 min + 391 s, roughly 11.5 min) stays inside the gate. A 429 or 503 `Retry-After` is honoured with no overall cap (now up to 5 times instead of 3); a long one could push boot past the gate and turn the replace run red on a host that then comes up. Read the BOOT_STAGE rows before any re-dispatch, as the gate's own message says.
   - Merging runs `web-platform-release.yml` (the PR touches `apps/web-platform/**`), which rebuilds and redeploys the web app with no app change. Its deploy is the routine release path; the post-merge read covers its result.
 - **If this leaks, the user's data is exposed via:** the line that installs a root-run binary on the host holding the scheduler's signing and database secrets. The pin is unchanged, and the check line is now joined to the extract, so an archive that fails the checksum is no longer installed. The other templates keep the two-line form (#10431, #12440).
 - **Brand-survival threshold:** `aggregate pattern`
@@ -353,27 +357,36 @@ error_reporting:
   fail_loud: "boot marker doppler-cli-install-FAILED"
 failure_modes:
   - mode: "GitHub refuses the asset for all 6 attempts"
-    detection: "in-surface: doppler-cli-install-FAILED from the host; no later Doppler-dependent marker arrives"
-    alert_route: "the replace job's post-boot verification fails its run"
+    detection: "not a numbered layer: direct host emitter inngest-boot-phone-home.sh -> Better Stack HTTP ingest (baked token; Vector, layer 3, is not up yet) sends doppler-cli-install-FAILED"
+    alert_route: "layer 6 workflow run log: the inngest-host-replace liveness gate ::error:: (no SOLEUR_INNGEST_SERVER_PROBE row within 20 min); a birth (apply_target=inngest-host) has no gate, so the dispatching session reads the BOOT_STAGE rows"
   - mode: "every attempt is cut off mid-transfer by -m 60 (slow link, under about 85 KB/s)"
-    detection: "in-surface: the partial archive fails sha256sum, the && join skips tar, command -v finds nothing, doppler-cli-install-FAILED is sent"
-    alert_route: "the replace job's post-boot verification fails its run"
+    detection: "not a numbered layer: same direct host emitter; the && join skips tar, so doppler-cli-install-FAILED is sent"
+    alert_route: "layer 6 workflow run log: the inngest-host-replace liveness gate ::error::"
+  - mode: "a pin whose sha256 does not match the archive (a bump that missed the hash)"
+    detection: "not a numbered layer: same direct host emitter sends doppler-cli-install-FAILED; the later doppler-token-fetch-FAILED derr shows the binary is absent"
+    alert_route: "layer 6 workflow run log: the inngest-host-replace liveness gate ::error::"
   - mode: "a future pin ships a non-executable archive entry"
-    detection: "in-surface: command -v finds no executable, so doppler-cli-install-FAILED is sent"
-    alert_route: "the replace job's post-boot verification fails its run"
+    detection: "not a numbered layer: same direct host emitter; dash's command -v finds no executable, so doppler-cli-install-FAILED is sent"
+    alert_route: "layer 6 workflow run log: the inngest-host-replace liveness gate ::error::"
   - mode: "user_data grows past the floor"
-    detection: "inngest-userdata-budget check on the PR head"
-    alert_route: "red check on the PR, read in the merge gate"
+    detection: "layer 6 workflow run log: the inngest-userdata-budget check on the PR head"
+    alert_route: "layer 6 workflow run log: red required check, read in the merge gate"
 logs:
   where: "Better Stack logs source for the Inngest host; GitHub Actions logs for the checks"
   retention: "Better Stack source retention; 90 days for Actions"
 discoverability_test:
   command: "grep -o -e '-m 60 --retry 5 --retry-all-errors' apps/web-platform/infra/cloud-init-inngest.yml"
-  expected_output: "--retry-all-errors"
+  expected_output: "-m 60 --retry 5 --retry-all-errors"
 ```
 
 Limit, stated plainly: a retry that succeeds is silent. The markers cannot tell a first-attempt success from a fifth-attempt one, and adding a
-marker would breach the byte floor.
+marker would breach the byte floor. The failure is one detail-free marker, `doppler-cli-install-FAILED`, for every cause: refused, cut off,
+wrong pin and failed extract look the same off the host. The only cross-check is the later `doppler-token-fetch-FAILED` derr (binary absent
+vs present). Before re-dispatching a replace, rule out a pin mismatch: re-download both archives and compare them with the pins in
+`inngest-host.tf`, or a second replace fails the same way. Two rare cases still send the success marker, because it checks only that
+`command -v doppler` finds a file: a local write error partway through an extract that passed the checksum, and a failed `ln -sf` (the units
+then fail 203/EXEC and `bootstrap-failure-journal` reports it). Telling causes apart needs bytes the template does not have; #10431's shared
+install step is the place for it.
 
 ## Encryption Posture
 
@@ -450,3 +463,19 @@ Rows R1 to R6 above and the mutation matrix. No end-to-end boot: the production 
 ## References
 
 #12742; PR 13256; PR 13153 (stays unmerged); #10431; ADR-100; `2026-09-21-curl-retry-flags-...` learning.
+
+## Addendum: test design as shipped (2026-12-01, review of PR #13292)
+
+Three targeted review rounds each found a new way to change the boot shell around the Doppler item while a source-level hand parser
+stayed green (extra lines, earlier-item shell state, whitespace and Unicode after `\`). The escalated panel ruled the class fix: pin the
+structure on the parsed render, where cloud-init's own parser has already run, and keep only a small terraform-free floor at source.
+
+- NIC-G1 rendered rows (terraform-gated; CI requires terraform): the top-level keys are a closed set; every runcmd item up to and
+  including the Doppler item equals its pinned text exactly (raw strings, no strip); nothing later in runcmd, in packages or in
+  write_files fetches, writes or shadows the CLI or a command its item runs. Rendered inventory 16 -> 18.
+- DD-R1: the download, joined and version lines occur once each, byte for byte. DD-R2: no other source line names the surface.
+- DD-R3/DD-R4: the shipped and old download lines against a 127.0.0.1 stub that redirects and answers 618 once (requests 4 and 2).
+- DD-R5: the joined line on a synthesized archive, good and bad checksum. DD-R6: the test's rewrite guards, one case per guard.
+- The AC6 tag rows count as conditional and carry their own count; `BOOTSTRAP_MIN_ASSERTIONS` = 221, exact.
+- Residuals (stated in the test header): side effects inside scripts the pinned items call, write_files content that runs later, a
+  network-reaching argument added to the test constants in lockstep, a direct `Script()` construction.
