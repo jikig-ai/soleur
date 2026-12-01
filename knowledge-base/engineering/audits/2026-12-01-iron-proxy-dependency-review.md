@@ -41,7 +41,7 @@ Measured 2026-12-01 through the GitHub API.
 | Releases | v0.54.0 2026-10-21, v0.55.0 2026-11-02, v0.56.0 2026-11-04, v0.57.0 2026-11-18, v0.58.0 2026-11-18, v0.59.0 2026-11-19, v0.60.0 2026-11-25, v0.61.0 2026-11-25 |
 | Last push | 2026-11-29 |
 | Popularity | 892 stars, 76 forks, 49 open issues |
-| Published security advisories | 2 (one high, one medium); the upstream releases that addressed them, 0.53.0 and 0.50.0, both predate the pinned 0.56.0 |
+| Published security advisories | 2 (one high, one medium); the upstream releases that addressed them, 0.53.0 and 0.50.0, both predate the pinned 0.56.0 (advisory ids recorded on issue #12569, comment 7329344202) |
 
 **Verdict.** Bus factor 1: the project is in practice one maintainer, with a fast release cadence.
 Ruled by CTO agent, 2026-12-01: accepted for dark adoption only (broker flag off). It must be
@@ -137,8 +137,9 @@ void). A public copy is redistribution and needs a CLO re-ruling first. The name
 identify the software (section 6).
 
 The engine reads GHCR package visibility before the push (404, no package yet, proceeds; an
-existing non-private package fails before any push) and after it (anything but a 200 reading
-`private`, 404 included, fails before the zot copy). The check detects a public package; it does
+existing non-private package fails before any push) and after it (a 404 is re-read up to three more
+times for API lag; anything but a 200 reading `private` on the final read, a lasting 404 included,
+fails before the zot copy, and a non-private 200 fails at once). The check detects a public package; it does
 not prevent one, so one may exist between the push and that reading. GitHub cannot make a public
 package private again, so the remedy for a public reading is deleting the package (an operator
 action) and recording the window from push to deletion. Before any re-run, a CLO ruling under

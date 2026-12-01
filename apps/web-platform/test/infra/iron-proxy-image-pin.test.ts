@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { existsSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { parse as parseYaml } from "yaml";
@@ -163,6 +164,15 @@ describe("Guard 2 — mirror workflow shape", () => {
 
   it("triggers are exactly pull_request and workflow_dispatch; the one input defaults to read-only verify", () => {
     expect(Object.keys(wf.on).sort()).toEqual(["pull_request", "workflow_dispatch"]);
+    // Rehearse is advisory (CTO ruling R-T11) and runs only on PRs touching these paths: a path
+    // dropped here would silently stop the rehearsal on the PRs that most need it.
+    expect((wf.on.pull_request as { paths?: string[] }).paths).toEqual([
+      ".github/workflows/iron-proxy-image-mirror.yml",
+      "scripts/iron-proxy-image-mirror.sh",
+      "apps/web-platform/infra/iron-proxy-image.provenance.md",
+      "apps/web-platform/infra/zot-image.provenance.md",
+      "apps/web-platform/test/infra/iron-proxy-image-pin.test.ts",
+    ]);
     const dispatch = wf.on.workflow_dispatch as { inputs?: Record<string, { default?: string; options?: string[] }> };
     expect(Object.keys(dispatch.inputs ?? {})).toEqual(["mode"]);
     expect(dispatch.inputs!.mode.default).toBe("verify");
@@ -231,12 +241,148 @@ describe("Guard 2b — the engine reads GHCR visibility before the push, after i
     const push = idx(a, 'copy "$SRC" "$GHCR_REF"');
     const post = idx(a, 'assert_ghcr_private "$PACKAGE"');
     const zot = idx(a, 'copy "$GHCR_REF" "$ZOT_REF"');
-    expect(pre < push && push + 1 === post && post < zot).toBe(true);
+    expect(pre, "pre-push read before the push").toBeLessThan(push);
+    expect(post, "post-push read on the line right after the push").toBe(push + 1);
+    expect(post, "post-push read before the zot copy").toBeLessThan(zot);
   });
 
   it("verify: private before any digest verdict", () => {
     const a = arm("verify");
-    expect(idx(a, 'assert_ghcr_private "$PACKAGE"')).toBeLessThan(idx(a, 'verify_target "$GHCR_REF"'));
+    const priv = idx(a, 'assert_ghcr_private "$PACKAGE"');
+    expect(priv, "before the GHCR verdict").toBeLessThan(idx(a, 'verify_target "$GHCR_REF"'));
+    expect(priv, "before the zot verdict").toBeLessThan(idx(a, 'verify_target "$ZOT_REF"'));
+  });
+
+  it("rehearse: the live GHCR visibility self-test sits between the two copies", () => {
+    const a = arm("rehearse");
+    const first = idx(a, 'copy "$SRC" "$A"');
+    const selftest = idx(a, 'assert_ghcr_private "$VISIBILITY_SELFTEST_PACKAGE"');
+    const second = idx(a, 'copy "$A" "$B"');
+    expect(first, "first copy before the self-test").toBeLessThan(selftest);
+    expect(selftest, "self-test before the second copy").toBeLessThan(second);
+  });
+});
+
+// Guard 2c drives the engine's own visibility functions (extracted from the engine, run with the
+// engine's own `fail`) against a fake packages API on PATH. Guard 2b pins where the calls sit;
+// this pins what each answer does. A later redefinition would shadow the extracted copy at run
+// time, so each function must be defined exactly once.
+describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says", () => {
+  const text = read(ENGINE);
+  const stripped = text.split("\n").map((l) => l.replace(/(^|\s)#.*$/, "")).join("\n");
+  const FUNCS = ["fail", "ghcr_visibility", "assert_ghcr_private", "assert_ghcr_absent_or_private"];
+
+  it("each visibility function and the remedy are defined exactly once", () => {
+    for (const f of FUNCS) {
+      const n = (stripped.match(new RegExp(`^\\s*(function\\s+)?${f}\\s*\\(\\)`, "gm")) ?? []).length;
+      expect(n, `${f} definitions`).toBe(1);
+    }
+    expect((stripped.match(/^\s*REMEDY=/gm) ?? []).length, "REMEDY assignments").toBe(1);
+  });
+
+  const extract = (): string => {
+    const parts = [/^fail\(\) \{.*\}$/m.exec(text)?.[0], /^REMEDY=.*$/m.exec(text)?.[0]];
+    for (const f of FUNCS.slice(1)) parts.push(new RegExp(`^${f}\\(\\) \\{\\n[\\s\\S]*?\\n\\}$`, "m").exec(text)?.[0]);
+    if (parts.some((p) => !p)) throw new Error("could not extract the engine's visibility functions");
+    return parts.join("\n");
+  };
+
+  type Run = { rc: number | null; stdout: string; stderr: string; calls: number; sleeps: string };
+  const run = (mode: string, fn: string, answers: string[]): Run => {
+    const dir = mkdtempSync(path.join(tmpdir(), "iron-vis-"));
+    try {
+      const bin = path.join(dir, "bin");
+      mkdirSync(bin);
+      writeFileSync(path.join(dir, "answers"), answers.join("\n") + "\n");
+      writeFileSync(path.join(dir, "calls"), "0");
+      // The fake answers in order: `404`, `500`, or a JSON body served with HTTP 200.
+      writeFileSync(
+        path.join(bin, "curl"),
+        `#!/usr/bin/env bash\ncat >/dev/null\nn=$(cat "${dir}/calls"); echo $((n + 1)) > "${dir}/calls"\n` +
+          `a=$(sed -n "$((n + 1))p" "${dir}/answers")\n` +
+          `case "$a" in 404|500) printf '{}\\n%s' "$a" ;; *) printf '%s\\n200' "$a" ;; esac\n`,
+      );
+      writeFileSync(path.join(bin, "sleep"), `#!/usr/bin/env bash\nprintf '%s ' "$1" >> "${dir}/sleeps"\n`);
+      chmodSync(path.join(bin, "curl"), 0o755);
+      chmodSync(path.join(bin, "sleep"), 0o755);
+      const script = `set -euo pipefail\nMIRROR_REPO=jikig-ai/iron-proxy\nMODE=${mode}\n${extract()}\n${fn} iron-proxy\necho REACHED-NEXT-STEP\n`;
+      const r = spawnSync("bash", ["-c", script], {
+        encoding: "utf8",
+        env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_TOKEN: "fake-token", HOME: dir },
+      });
+      const sleeps = existsSync(path.join(dir, "sleeps")) ? readFileSync(path.join(dir, "sleeps"), "utf8").trim() : "";
+      return { rc: r.status, stdout: r.stdout, stderr: r.stderr, calls: Number(readFileSync(path.join(dir, "calls"), "utf8")), sleeps };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const PRIVATE = '{"visibility":"private"}';
+  const PUBLIC = '{"visibility":"public"}';
+
+  it("after the push: a 200 private on the first read proceeds", () => {
+    const r = run("mirror", "assert_ghcr_private", [PRIVATE]);
+    expect([r.rc, r.calls, r.sleeps]).toEqual([0, 1, ""]);
+    expect(r.stdout).toContain("REACHED-NEXT-STEP");
+  });
+
+  it("after the push: a lagging 404 is re-read and proceeds on a later 200 private", () => {
+    const r = run("mirror", "assert_ghcr_private", ["404", "404", "404", PRIVATE]);
+    expect([r.rc, r.calls, r.sleeps]).toEqual([0, 4, "5 10 15"]);
+    expect(r.stdout).toContain("REACHED-NEXT-STEP");
+  });
+
+  it("after the push: a lasting 404 fails after exactly three re-reads, with no delete remedy", () => {
+    const r = run("mirror", "assert_ghcr_private", ["404", "404", "404", "404", PRIVATE]);
+    expect([r.rc, r.calls, r.sleeps]).toEqual([1, 4, "5 10 15"]);
+    expect(r.stdout).not.toContain("REACHED-NEXT-STEP");
+    expect(r.stderr).toContain("stage=visibility");
+    expect(r.stderr).toContain("still reads absent");
+    expect(r.stderr).not.toContain("delete the package");
+  });
+
+  it("rehearse: a lasting 404 on the self-test package names the token, not a push", () => {
+    const r = run("rehearse", "assert_ghcr_private", ["404", "404", "404", "404"]);
+    expect([r.rc, r.calls]).toEqual([1, 4]);
+    expect(r.stderr).toContain("nothing was pushed to it");
+    expect(r.stderr).not.toContain("after the push");
+  });
+
+  it("verify: a lasting 404 says to re-run mirror, not verify", () => {
+    const r = run("verify", "assert_ghcr_private", ["404", "404", "404", "404"]);
+    expect([r.rc, r.calls]).toEqual([1, 4]);
+    expect(r.stderr).toContain("re-run mirror mode, not verify");
+    expect(r.stderr).not.toContain("delete the package");
+  });
+
+  for (const [label, answers, calls] of [
+    ["public", [PUBLIC], 1],
+    ["public after a 404", ["404", PUBLIC], 2],
+    ["internal", ['{"visibility":"internal"}'], 1],
+    ["no visibility field", ["{}"], 1],
+  ] as const) {
+    it(`after the push: a 200 reading ${label} fails at once with the delete remedy`, () => {
+      const r = run("mirror", "assert_ghcr_private", [...answers]);
+      expect([r.rc, r.calls]).toEqual([1, calls]);
+      expect(r.stdout).not.toContain("REACHED-NEXT-STEP");
+      expect(r.stderr).toContain("not private: delete the package");
+      expect(r.stderr).toContain("L6 (b)");
+    });
+  }
+
+  it("any other HTTP answer fails at once with no verdict and no delete remedy", () => {
+    const r = run("mirror", "assert_ghcr_private", ["500", PRIVATE]);
+    expect([r.rc, r.calls]).toEqual([1, 1]);
+    expect(r.stderr).toContain("no verdict");
+    expect(r.stderr).not.toContain("delete the package");
+  });
+
+  it("before the push: absent or private proceeds, anything else fails with the remedy", () => {
+    expect(run("mirror", "assert_ghcr_absent_or_private", ["404"]).rc).toBe(0);
+    expect(run("mirror", "assert_ghcr_absent_or_private", [PRIVATE]).rc).toBe(0);
+    const pub = run("mirror", "assert_ghcr_absent_or_private", [PUBLIC]);
+    expect(pub.rc).toBe(1);
+    expect(pub.stdout).not.toContain("REACHED-NEXT-STEP");
+    expect(pub.stderr).toContain("delete the package");
   });
 });
 
@@ -250,6 +396,8 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     // crane pin parity list (a test; not shipped to any host)
     "apps/web-platform/infra/inngest-bootstrap-mirror-only.test.sh",
     "apps/web-platform/infra/iron-proxy-image.provenance.md",
+    // a certificate-path denylist regex (`iron-?proxy`); names no image
+    "apps/web-platform/test/credential-broker/a1-env-parity.test.ts",
     "apps/web-platform/test/credential-broker/inject-hosts-consistency.test.ts",
     "apps/web-platform/test/egress-injector-policy.test.ts",
     "apps/web-platform/test/egress-injector-router.test.ts",
@@ -271,7 +419,7 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
   it("every tracked file naming the image or the pin digest is on the reviewed list, and the list is not stale", () => {
     const pin = parsePin(read(SIDECAR));
     const hex = pin.digest.slice("sha256:".length);
-    const r = spawnSync("git", ["grep", "-lIiE", `iron[-_. ]?proxy|${hex}`], { encoding: "utf8", cwd: REPO_ROOT });
+    const r = spawnSync("git", ["grep", "-lIiE", `iron[^a-z0-9]{0,3}proxy|${hex}`], { encoding: "utf8", cwd: REPO_ROOT });
     // git grep: 0 = matches, 1 = none (impossible here: this file matches), anything else = error.
     expect(r.status, r.stderr).toBe(0);
     const hits = r.stdout.split("\n").filter(Boolean);

@@ -39,7 +39,7 @@ records. It adds no production configuration that uses the image; the broker sta
 `Ref #11637` (not Closes: PR-3 remains). Epic #9601, parent #9543 (as #11637 states). Draft PR #13316.
 
 All technical forks were ruled by the CTO agent, legal items by the CLO agent, operations items
-by the COO agent: `knowledge-base/project/specs/feat-one-shot-iron-proxy-image-mirror-pr2/decision-challenges.md`
+by the COO agent: `knowledge-base/project/specs/archive/20261202-001709-feat-one-shot-iron-proxy-image-mirror-pr2/decision-challenges.md`
 (rows T1-T10, L1-L6, O1, R1-R2). The operator answers no technical question.
 
 ## Research Insights
@@ -110,6 +110,8 @@ Not edited (A-4): anything under `docs/legal/`, `plugins/soleur/docs/pages/legal
 ## Merge Effect
 
 Does merging this PR alone mutate production? Yes, through the ordinary web-platform release, not through anything that names the image. Corrected at review 2026-12-01 (git-history seat): the earlier text said "no registry or host state changes". Two push workflows fire by path: `apply-web-platform-infra.yml` (`apps/web-platform/infra/**`, matched by the new provenance sidecar; no `.tf` changes, so its plan is empty, the same as the `egress-gw-image.provenance.md` and `zot-image.provenance.md` precedents), and `web-platform-release.yml` (`apps/web-platform/**`, matched by the new test and the sidecar; its `check_changed` gate sees `apps/web-platform/` changed, so it publishes a patch release: a new `soleur-web-platform` image pushed to GHCR and cosign-signed, a `web-v*` tag and GitHub release, and a deploy of that unchanged app code through the `workflow_run` arm). The apply's empty plan is expected, not verified from git. The mirror workflow has no push trigger. The engine sits in `scripts/` (precedent `scripts/registry-restore-from-ghcr.sh`), so it does not widen the infra-apply trigger. The PR body's first line states this.
+
+Corrected again at the fix-round review 2026-12-02 (architecture seat): the branch also touches `plugins/soleur/skills/plan/references/plan-sharp-edges.md` (the compound phase's routed sharp edge) and `apps/web-platform/infra/inngest-bootstrap-mirror-only.test.sh`. So the merge also fires `version-bump-and-release.yml` (a Soleur plugin patch release: a `v*` tag and GitHub release), `deploy-docs.yml` (the docs site redeploy, from the push path and again after the plugin release), and `mint-inngest-bootstrap-tag.yml`, whose dry-run decide step compares only the `cp`-staged image carriers and so decides noop for a test-file change. None of these names the image.
 
 ## Scope Check
 

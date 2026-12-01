@@ -1,6 +1,6 @@
 # Tasks — feat-one-shot-iron-proxy-image-mirror-pr2
 
-Plan: knowledge-base/project/plans/2026-12-01-feat-iron-proxy-image-mirror-digest-pin-plan.md
+Plan: knowledge-base/project/plans/archive/20261202-001709-2026-12-01-feat-iron-proxy-image-mirror-digest-pin-plan.md
 
 ## Phase 0 — setup
 - [x] 0.1 Open code-review overlap check for planned paths; record result.

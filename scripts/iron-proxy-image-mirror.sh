@@ -81,18 +81,21 @@ command -v crane >/dev/null || fail setup "crane is not installed"
 command -v jq >/dev/null || fail setup "jq is not installed"
 
 # Bounded retry around registry restarts and tunnel resets; keeps the last exit status. Never use
-# it inside a pipe: a retried command's partial output would be concatenated with the next try's.
+# it inside a pipe. A $(...) capture keeps every attempt's output, so a partial failed try is
+# concatenated with the next one: every capture below is shape-checked, which fails closed.
 retry() {
   local n=0 rc=0
   until "$@"; do
     rc=$?; n=$((n + 1))
     [[ $n -ge 3 ]] && return "$rc"
-    echo "IRON_PROXY_MIRROR_RETRY attempt=${n} rc=${rc} cmd=${3:-$1}" >&2
+    # Every call is `retry timeout -k 5 <secs> crane <sub> <ref>`: $5 $6 name the registry call.
+    echo "IRON_PROXY_MIRROR_RETRY attempt=${n} rc=${rc} cmd=${5:-$1}:${6:-}" >&2
     sleep $((n * 5))
   done
 }
 
-# Prints the GHCR package's visibility, or `absent` when the API answers 404. Any other answer is
+# Prints the GHCR package's visibility, or `HTTP404` when the API answers 404 (a token no
+# visibility value can take, so a body reading `absent` cannot pass for a missing package). Any other answer is
 # a failure, never "private". The GitHub token rides curl's stdin config, never argv.
 ghcr_visibility() {
   local package="$1" org="${MIRROR_REPO%%/*}" out code body vis
@@ -104,7 +107,7 @@ ghcr_visibility() {
   code="${out##*$'\n'}"
   body="${out%$'\n'*}"
   case "$code" in
-    404) printf 'absent'; return 0 ;;
+    404) printf 'HTTP404'; return 0 ;;
     200) ;;
     *) fail visibility "GitHub packages API answered HTTP ${code} for ${org}/${package} (no verdict; treat as not private)" ;;
   esac
@@ -114,20 +117,28 @@ ghcr_visibility() {
 
 # A public package cannot be made private again (GitHub), so a public reading is answered by
 # deleting the package and a CLO ruling (L6 (b)) before any re-run, never by flipping it back.
-REMEDY="delete the package (a public package cannot be made private again) and get a CLO ruling (L6 (b)) before any re-run"
+REMEDY="delete the package (a public package cannot be made private again; an operator action), record the window from push to deletion, and get a CLO ruling under L6 (b) before any re-run (ruling R-L8, knowledge-base/engineering/audits/2026-12-01-iron-proxy-dependency-review.md)"
 
 assert_ghcr_private() {
   local package="$1" vis n=0
   vis="$(ghcr_visibility "$package")" || exit 1
-  # The packages API can lag a first push, so `absent` is re-read a few times. It still fails if it
+  # The packages API can lag a first push, so a 404 is re-read a few times. It still fails if it
   # persists, but with no delete remedy: nothing public was read.
-  while [[ "$vis" == "absent" && $n -lt 3 ]]; do
+  while [[ "$vis" == "HTTP404" && $n -lt 3 ]]; do
     n=$((n + 1))
     echo "IRON_PROXY_VISIBILITY_RETRY attempt=${n} package=${MIRROR_REPO%%/*}/${package} visibility=absent" >&2
     sleep $((n * 5))
     vis="$(ghcr_visibility "$package")" || exit 1
   done
-  [[ "$vis" != "absent" ]] || fail visibility "GHCR package ${MIRROR_REPO%%/*}/${package} still reads absent (HTTP 404) after the push; no visibility verdict, so zot is not reached. Nothing public was read: re-run the workflow"
+  if [[ "$vis" == "HTTP404" ]]; then
+    # Only mirror mode pushes. Elsewhere a lasting 404 means the package is gone or this token
+    # cannot see it, so re-running the same mode can never pass.
+    case "$MODE" in
+      mirror) fail visibility "GHCR package ${MIRROR_REPO%%/*}/${package} still reads absent (HTTP 404) after the push; no visibility verdict, so zot is not reached. Nothing public was read: re-run the workflow" ;;
+      verify) fail visibility "GHCR package ${MIRROR_REPO%%/*}/${package} reads absent (HTTP 404) to this token; verify pushed nothing, so the package was deleted or is not linked to this repository. Confirm a green mirror run exists and re-run mirror mode, not verify" ;;
+      *) fail visibility "GHCR self-test package ${MIRROR_REPO%%/*}/${package} reads absent (HTTP 404) to this token; nothing was pushed to it. It is missing, or this run's token cannot see it (a fork PR cannot)" ;;
+    esac
+  fi
   [[ "$vis" == "private" ]] || fail visibility "GHCR package ${MIRROR_REPO%%/*}/${package} visibility is '${vis}', not private: ${REMEDY}"
   echo "IRON_PROXY_VISIBILITY package=${MIRROR_REPO%%/*}/${package} visibility=private"
 }
@@ -137,7 +148,7 @@ assert_ghcr_private() {
 assert_ghcr_absent_or_private() {
   local package="$1" vis
   vis="$(ghcr_visibility "$package")" || exit 1
-  [[ "$vis" == "absent" || "$vis" == "private" ]] \
+  [[ "$vis" == "HTTP404" || "$vis" == "private" ]] \
     || fail visibility "GHCR package ${MIRROR_REPO%%/*}/${package} already exists with visibility '${vis}': ${REMEDY}"
   echo "IRON_PROXY_VISIBILITY package=${MIRROR_REPO%%/*}/${package} visibility=${vis} phase=before-push"
 }
@@ -174,7 +185,8 @@ verify_target() {
     if [[ "$ref_type" == "attestation-manifest" ]]; then
       child_manifest="$(retry timeout -k 5 60 crane manifest "${repo}@${child}" </dev/null)" \
         || fail verify "could not read attestation manifest ${child} at ${repo}"
-      blobs="$(jq -re '[.config.digest] + [.layers[].digest] | select(length >= 2) | .[]' <<<"$child_manifest")" \
+      blobs="$(jq -re '[.config.digest // empty] as $c | [.layers[]?.digest // empty] as $l
+        | select(($c | length) == 1 and ($l | length) >= 1) | ($c + $l)[]' <<<"$child_manifest")" \
         || fail verify "attestation manifest ${child} at ${repo} has no config or no layers"
       while IFS= read -r blob; do
         [[ "$blob" =~ ^sha256:[0-9a-f]{64}$ ]] || fail verify "attestation ${child} lists a blob with an unexpected shape"
