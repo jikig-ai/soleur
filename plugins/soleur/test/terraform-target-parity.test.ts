@@ -131,7 +131,11 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // absorbed here so it is exact again); the bastion block's three per-route tests now loop over both routes (same three
 // declarations) and the Guard 2 wiring describe adds six declarations (live, caller if, tokens, the mutant loop, must-PASS,
 // renamed step). Exact: grep -cE '^\s*test\(' = 414.
-const TEST_FLOOR = 414;
+// 414 -> 418 (#12931 Phase 5 cleanup, +0 declarations): main declared 418 against this floor of 414 (4 rows of slack,
+// absorbed here so it is exact again); the main-root census test's positive control moved from the deleted migration
+// workflow to synthesized fixtures inside the same test (no declaration added or removed).
+// Exact: grep -cE '^\s*test\(' = 418.
+const TEST_FLOOR = 418;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -3422,7 +3426,6 @@ const MAIN_ROOT_TF_WORKFLOWS = [
   "apply-web-platform-infra.yml",
   "apply-deploy-pipeline-fix.yml",
   "cf-lb-overlay.yml",
-  "cf-account-migrate.yml",
   "scheduled-terraform-drift.yml",
   "infra-validation.yml",
   // #12866: the reusable body of apply-web-platform-infra's bastion_host_create caller job.
@@ -3553,12 +3556,11 @@ describe("host-key pinning: per-PR list, merge-time probe, pin redeploy (#7226)"
         return plans && MAIN_ROOT_FORMS.some((re) => re.test(t));
       })
       .sort();
-    // Exact: two planners are invisible to this YAML census and listed by hand —
-    // infra-validation.yml (its matrix is computed at runtime from a changed-files job) and
-    // cf-account-migrate.yml (#12931: it plans through apps/web-platform/infra/scripts/
-    // cf-account-migrate-job.sh, not inline YAML). Every other entry must be found, and nothing
-    // else may be.
-    const HAND_LISTED = ["infra-validation.yml", "cf-account-migrate.yml"];
+    // Exact: one planner is invisible to this YAML census and listed by hand —
+    // infra-validation.yml (its matrix is computed at runtime from a changed-files job). The
+    // #12931 migration workflow, which planned through a repo script, was the other until it was
+    // deleted with the migration machinery. Every other entry must be found, and nothing else may be.
+    const HAND_LISTED = ["infra-validation.yml"];
     // One equality: a hand-listed name missing from the list, or one the census also finds (it
     // would appear twice), both red. A missing file throws in the parity loops' readFileSync.
     expect([...found, ...HAND_LISTED].sort()).toEqual([...MAIN_ROOT_TF_WORKFLOWS].sort());
@@ -3586,8 +3588,8 @@ describe("host-key pinning: per-PR list, merge-time probe, pin redeploy (#7226)"
     // never a miss; (6) a script that spells the terraform call other than `terraform [-chdir=…]
     // plan|apply` is not a planner here: through a variable (`"$TF" plan`, `"${TF_BIN:-terraform}"
     // apply`) or with the subcommand passed in (`terraform "$@"`, the shape the scope suite's A6
-    // `x-root.yml` row treats as a planner). cf-account-migrate.yml is pinned by name below
-    // whichever way its script spells it.
+    // `x-root.yml` row treats as a planner). The script-planner predicate itself is pinned by the
+    // synthesized fixtures below (a positive control and two near-misses), not by a live workflow.
     const PFX = String.raw`["']?(?:\$\{\{\s*github\.workspace\s*\}\}\/|\$\{?GITHUB_WORKSPACE\}?\/|\.\/)?`;
     const REL = String.raw`((?:apps|scripts|tests|plugins)\/[\w./-]+\.sh)`;
     const PREFIX_WORDS = String.raw`(?:(?:[A-Za-z_]\w*=\S*|timeout(?:[ \t]+-\S+)*[ \t]+\S+|env|exec|sudo|nohup|time|command)[ \t]+)*`;
@@ -3627,23 +3629,48 @@ describe("host-key pinning: per-PR list, merge-time probe, pin redeploy (#7226)"
     expect(scriptCalls("run: bash scripts/a.sh apps/b.sh")).toEqual(["scripts/a.sh"]);
     expect(scriptCalls("run: echo done. scripts/a.sh")).toEqual([]);
     expect(scriptCalls("run: x/bin/bash scripts/a.sh")).toEqual([]);
+    // The ONE script-planner predicate: the real-tree loop and the fixture rows below both call it.
+    // readScript(rel) returns the script's text, or null when no such file exists.
+    const isScriptPlanner = (workflowText: string, readScript: (rel: string) => string | null): boolean => {
+      const t = stripComments(workflowText);
+      const rootInWorkflow = MAIN_ROOT_FORMS.some((re) => re.test(t));
+      return scriptCalls(t).some((rel) => {
+        const raw = readScript(rel);
+        if (raw === null) return false;
+        const st = stripComments(raw);
+        // The root may be named by the workflow (INFRA_DIR), the script, or the script's own home.
+        const namesRoot = rootInWorkflow || rel.startsWith("apps/web-platform/infra/")
+          || /apps\/web-platform\/infra(?![\w\/-])/.test(st);
+        return /terraform\s+(-chdir=\S+\s+)?(plan|apply)\b/.test(st) && namesRoot;
+      });
+    };
+    const readUnder = (root: string) => (rel: string): string | null => {
+      const sp = join(root, rel);
+      return existsSync(sp) ? readFileSync(sp, "utf8") : null;
+    };
     const scriptPlanners = readdirSync(dir)
       .filter((f) => f.endsWith(".yml"))
-      .filter((f) => {
-        const t = stripComments(readFileSync(join(dir, f), "utf8"));
-        const rootInWorkflow = MAIN_ROOT_FORMS.some((re) => re.test(t));
-        return scriptCalls(t).some((rel) => {
-          const sp = join(REPO_ROOT, rel);
-          if (!existsSync(sp)) return false;
-          const st = stripComments(readFileSync(sp, "utf8"));
-          // The root may be named by the workflow (INFRA_DIR), the script, or the script's own home.
-          const namesRoot = rootInWorkflow || rel.startsWith("apps/web-platform/infra/")
-            || /apps\/web-platform\/infra(?![\w\/-])/.test(st);
-          return /terraform\s+(-chdir=\S+\s+)?(plan|apply)\b/.test(st) && namesRoot;
-        });
-      });
+      .filter((f) => isScriptPlanner(readFileSync(join(dir, f), "utf8"), readUnder(REPO_ROOT)));
     for (const f of scriptPlanners) expect(MAIN_ROOT_TF_WORKFLOWS).toContain(f);
-    expect(scriptPlanners).toContain("cf-account-migrate.yml");
+    // Positive control and near-misses on synthesized fixtures (a temp tree, never a live file): the
+    // census must find a workflow that plans the main root only through a repo script. A predicate
+    // that always returns false reds the first row; one that always returns true reds the other two.
+    const fx = mkdtempSync(join(tmpdir(), "tf-script-planner-"));
+    try {
+      const put = (rel: string, body: string) => {
+        mkdirSync(join(fx, rel, ".."), { recursive: true });
+        writeFileSync(join(fx, rel), body);
+      };
+      put("apps/web-platform/infra/scripts/x.sh", "#!/usr/bin/env bash\nset -euo pipefail\nterraform plan -out=tfplan\n");
+      put("apps/web-platform/infra/scripts/y.sh", "#!/usr/bin/env bash\nset -euo pipefail\necho no terraform command here\n");
+      put("scripts/z.sh", "#!/usr/bin/env bash\nset -euo pipefail\nterraform -chdir=infra/other plan -out=tfplan\n");
+      const wfCalling = (rel: string) => `name: fx\non: workflow_dispatch\njobs:\n  plan:\n    runs-on: ubuntu-latest\n    steps:\n      - run: bash ${rel}\n`;
+      expect(isScriptPlanner(wfCalling("apps/web-platform/infra/scripts/x.sh"), readUnder(fx)), "a main-root planner script is a script planner").toBe(true);
+      expect(isScriptPlanner(wfCalling("apps/web-platform/infra/scripts/y.sh"), readUnder(fx)), "a script with no terraform command is not a script planner").toBe(false);
+      expect(isScriptPlanner(wfCalling("scripts/z.sh"), readUnder(fx)), "a planner script outside the main root is not a script planner").toBe(false);
+    } finally {
+      rmSync(fx, { recursive: true, force: true });
+    }
   });
 
   // ─── Inline pin-load arm (follower retired, #8211 PR2 / ADR-237 D6 amendment) ───────

@@ -98,10 +98,6 @@ mock_provider "supabase" {
 variables {
   admin_ips = ["203.0.113.1"]
 
-  # mock_provider does not mock `import` blocks: Terraform performs the import read against
-  # the REAL provider even under `terraform test`, so the #12931 import blocks
-  # (cf-account-migration-imports.tf) are switched off here. Production keeps the default.
-  cf_migration_imports_enabled = false
   # Pinned to the legacy account by variables.tf (CTO ruling D8): any other value fails every run.
   cf_r2_account_id      = "4d5ba6f096b2686fbdd404167dd4e125"
   betterstack_api_token = "dummy"

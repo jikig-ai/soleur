@@ -5341,15 +5341,14 @@ AFFECTED_TESTS_SCRIPTS_RELAY_INNGEST_WRITE_TOKEN_12158_PATHS=(
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
-# tests/scripts/cf-account-migration-bootstrap — the #12931 Doppler bootstrap suite, which finds bootstrap.sh
-# by glob (CTO ruling D11); the glob also matches the spec directory after archive-kb moves it.
-AFFECTED_TESTS_SCRIPTS_CF_ACCOUNT_MIGRATION_BOOTSTRAP_PATHS=(
-  "glob:knowledge-base/project/specs/*feat-one-shot-12931-cf-account-migration/bootstrap.sh"  # real read: the script under test
-  "plugins/soleur/scripts/lib/operator-script.sh"
-  "plugins/soleur/hooks/operator-stage-approval.sh"
-  "plugins/soleur/test/lib/git-fixture-env.sh"
+# tests/scripts/cf-account-migration-scope — the deploy-channel narrow-load check (12) of #9294, which outlived the
+# #12931 migration machinery (Phase 5 cleanup). It walks every workflow and action under .github/ and runs the
+# infra-credentials load body, so its edge is the whole .github YAML tree (#13303 tracks the rename).
+AFFECTED_TESTS_SCRIPTS_CF_ACCOUNT_MIGRATION_SCOPE_PATHS=(
+  "glob:.github/**.yml"  # real read: every workflow and action.yml the analyzer walks
+  "glob:.github/**.yaml"
   "scripts/lib/test-affected-paths.sh"
-  "tests/scripts/test-cf-account-migration-bootstrap.sh"
+  "tests/scripts/test-cf-account-migration-scope.sh"
 )
 # tests/scripts/cf-old-login-token-remint-bootstrap — the #12931 Phase 5 token-slice bootstrap suite, which finds
 # bootstrap.sh by glob (CTO ruling F11); the glob also matches the spec directory after archive-kb moves it.
@@ -5375,7 +5374,6 @@ AFFECTED_TESTS_SCRIPTS_CF_OLD_LOGIN_TOKEN_REMINT_BROWSER_PATHS=(
 # tests/scripts/cf-account-migration-runbook — runbook-content assertions for #12931 (CTO rulings D4, D5).
 AFFECTED_TESTS_SCRIPTS_CF_ACCOUNT_MIGRATION_RUNBOOK_PATHS=(
   "knowledge-base/engineering/operations/runbooks/cloudflare-account-migration.md"  # real read: the runbook text
-  "glob:knowledge-base/project/specs/*feat-one-shot-12931-cf-account-migration/bootstrap.sh"  # real read: the stage table
   "plugins/soleur/skills/cf-token-scope/scripts/cf-token-scope.sh"
   "scripts/lib/test-affected-paths.sh"
   "tests/scripts/test-cf-account-migration-runbook.sh"

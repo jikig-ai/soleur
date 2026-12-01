@@ -696,8 +696,6 @@ tests/scripts/betterstack-ingest-probe	89	measured
 tests/scripts/betterstack-query-archive	135	measured
 tests/scripts/betterstack-read-classify	153	measured
 tests/scripts/betterstack-roundtrip-latency	166287	measured
-tests/scripts/cf-account-migrate-gate	29859	measured
-tests/scripts/cf-account-migration-bootstrap	126739	measured
 tests/scripts/cf-account-migration-runbook	17687	measured
 tests/scripts/cf-account-migration-scope	27136	measured
 tests/scripts/cf-lb-overlay-gate	4568	measured

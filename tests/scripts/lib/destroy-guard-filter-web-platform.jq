@@ -247,9 +247,9 @@ def destroyed_at($addr):
 # without ids a planned deploy update is unsafe (fail-closed), which is why only the apply step's
 # deploy_policy_counts output feeds deploy_policy_gate.
 #
-# A ROUTINE APPLY NEVER BIRTHS OR REMOVES A GATED ADDRESS (#12937 ruling, 2026-11-23). ADR-329's `tunnel`
-# phase of cf-account-migrate forgets these addresses and creates them on the new account, under its own
-# gate (tests/scripts/lib/cf-account-migrate-gate.sh), which does not read these counters. So on this path
+# A ROUTINE APPLY NEVER BIRTHS OR REMOVES A GATED ADDRESS (#12937 ruling, 2026-11-23). The #12931 tunnel
+# phase (done 2026-11-28, PR #12958; ADR-329) forgot and recreated these addresses on the new account under
+# its own gate, which did not read these counters. So on this path
 # only a no-op or an in-place update in the committed shape is admissible: a create means state lost the
 # entry or the account id flipped ahead of the phase, and a delete, forget or replace opens the host.
 def deploy_policy_addr: "cloudflare_zero_trust_access_policy.deploy_service_token";

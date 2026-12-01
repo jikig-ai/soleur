@@ -145,8 +145,8 @@
 # "1 to import, 0 to add, 1 to change, 0 to destroy", the adopted rule unmarked.
 #
 # NO IMPORT BLOCK SINCE #12931 (ADR-329). That entrypoint lives in the old zone,
-# which moved to the Soleur account on 2026-11-18. In the new zone this resource is a
-# CREATE in the cf-account-migrate `redirects-dns` phase, and a create of a
+# which moved to the Soleur account on 2026-11-18. In the new zone this resource was
+# created in the #12931 `redirects-dns` phase, and a create of a
 # `kind = "zone"` ruleset is a WHOLE-LIST PUT of the phase entrypoint: it replaces
 # whatever rules already live there, and `plan` cannot see them. The hazard above
 # therefore still applies, so the create is guarded rather than adopted: the
@@ -193,10 +193,9 @@
 #   - Ref #3379 (the api.soleur.ai dormant-rule tracker — deliberately untouched here)
 
 # NO IMPORT BLOCK SINCE #12931. The entrypoint this resource adopted (a21ac79d…) lives in
-# the OLD zone, which moved to the Soleur account on 2026-11-18. In the new zone Terraform
-# creates the entrypoint (cf-account-migrate phase redirects-dns); if a hand-made one with
-# rules is found there first, the job's entrypoint gate refuses and prints the import block
-# to add (by its NEW id) in a reviewed PR.
+# the OLD zone, which moved to the Soleur account on 2026-11-18. In the new zone the
+# entrypoint was created by Terraform in the #12931 `redirects-dns` phase and is in state; a
+# re-adoption, if ever needed, is an import block (by its NEW id) in a reviewed PR.
 # The `zone/<zone_id>/<ruleset_id>` import id (SINGULAR `zone`) still applies on 4.52.7:
 # `zones/...` silently falls through to the account path and fails as an auth error.
 

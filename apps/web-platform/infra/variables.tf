@@ -578,31 +578,6 @@ variable "cf_zone_dnssec_enabled" {
   }
 }
 
-# Gates the import blocks in cf-account-migration-imports.tf. Production default is true.
-# It exists because mock_provider does NOT mock `import`: Terraform performs the import
-# read against the real provider even under `terraform test`, so the tftest sets it false
-# (the same reason the retired adopt_seo_config_entrypoint existed).
-variable "cf_migration_imports_enabled" {
-  description = "Enable the #12931 import blocks (cf-account-migration-imports.tf). Tests set false; production keeps true until the cleanup PR deletes the file."
-  type        = bool
-  default     = true
-}
-
-# The app record's import pulls the tunnel into the plan (its content is web-1's IPv4 and
-# hcloud_server.web renders the tunnel token), so it belongs to the tunnel phase. CTO ruling D9
-# locked it off with a validation that PR2 deletes (CTO ruling 2026-11-25 amends D9 for this flag);
-# the default stays false, so only the tunnel plan of scripts/cf-account-migrate-job.sh, which passes
-# -var=cf_migration_import_app=true, adopts it. A Doppler CF_MIGRATION_IMPORT_APP key would reach every
-# routine plan through the tf-var transformer; what stops it importing the record is
-# scripts/cf-account-migration-complete.sh, run by .github/actions/infra-credentials, which halts every
-# routine apply until the app record is in state with non-empty content (after that the import is a
-# no-op). tests/scripts/test-cf-account-migrate-gate.sh row D9a keeps the record import class.
-variable "cf_migration_import_app" {
-  description = "Enable the cloudflare_record.app import. Set only by the #12931 tunnel-phase plan."
-  type        = bool
-  default     = false
-}
-
 variable "webhook_deploy_secret" {
   description = "HMAC shared secret for webhook deploy authentication"
   type        = string
