@@ -127,8 +127,9 @@ ratchets); `best-practices/2026-09-14-a-registry-that-carries-its-own-hash-certi
 **Skill text facts, measured in this worktree.** `ship/SKILL.md` has 121 bytes below its ceiling, `plan/SKILL.md` 11,
 `review/SKILL.md` 10. The arm text has one copy, `review/references/review-evidence-comment.md` `## Arm check`; its
 fence is pinned by `plugins/soleur/test/arm-check-sites.test.sh`. The planned paragraph leaves that suite's ledger green on a scratch copy. `.claude/hooks/ship-kb-archive-gate.sh` was run on
-four arm shapes: the documented block passes; an absolute `cd` before it passes; a quoted or variable `cd` is refused;
-text after the first `gh pr merge` line's operand is refused. No skill `description:` changes, so no budget check.
+four arm shapes: the documented block passes; a quoted or variable `cd` is refused; text after the first `gh pr merge`
+line's operand is refused. Corrected at review: an absolute `cd` passes only with no check in the call. Before the
+check it is refused, because the check's `$(…)` puts a `)` between the `cd` and the merge. No skill `description:` changes, so no budget check.
 
 **Property list.** P-a: no tracked root beyond the nine names the legacy endpoint in a backend. P-b: no tracked
 generator beyond the three emits one. P-c: the list never holds an entry that no longer applies. P-d: the list never
@@ -338,7 +339,9 @@ discoverability_test:
 - [x] AC2: rows M1 to M11 and C1 to C3 exist and pass, each asserting the named file or message, through the same two
   functions as the live assertion.
 - [x] AC3: a scratch copy of the tree with a tenth root, and one with a fourth generator, fails the live assertion
-  (recorded in the PR body); each predicate clause removed in a scratch copy fails at least one named row.
+  (recorded in the PR body). A mutation battery over the predicate clauses is recorded in the PR body, with each
+  survivor named. Measured at review: 66 of 69 mutants killed. The survivors are one equivalent mutant and two edits to
+  the live assertion, which no row in the same file can see.
 - [x] AC4: the paths in `git diff --name-only origin/main...HEAD` match zero push globs of any `apply-*` or cutover
   workflow, zero `infra-validation.yml` globs, and zero step 6 paths; the PR body states which workflows do fire
   (plugin release, docs deploy, web release) and why that is not an apply.
@@ -349,6 +352,11 @@ discoverability_test:
   plan or the PR body.
 - [ ] AC7: the PR body has `Ref #13199` and `Ref #13201` and no closing keyword for either.
 - [x] AC8: the learning records the seven errors, each with a prevention.
+
+Added at review (the panel's findings): rows M8j to M8n, M9f, M12, C3b as a row, C4 and C5. The rows run on their own
+fixture lists. Census changes: the openers accept every label spelling HCL accepts, unquoted keys and partial backend
+files. The no-endpoint check requires a literal https endpoint and reads remote-state blocks and `.tf.json`. Symlinked
+Terraform paths and submodules are reported. The messages name the remedy.
 
 Before arming (main session): #12931 is re-read for a new freeze, the latest web release on main is green, and the merge is
 announced on #12931. After the merge: the plugin release, docs deploy and web release runs for the merge commit are read,

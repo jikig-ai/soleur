@@ -29,10 +29,13 @@ Phase 6 **full-replaces** the body, so fold the artifact into the generated body
   - **The receipt (a `ran` row):** the epic must carry a comment whose first line is `<!-- soleur-delegated-act v1 delegation=<url> envelope=<path> sha256=<verified-envelope-sha256> result=ok|rolled-back run=<url|none> -->` (standing-delegation.md section 8), written by an owner, member or collaborator, naming this row's delegation URL, this row's envelope path and the fingerprint the verifier just reported (every field is compared exactly). It must have been created at or after the `ran` time it vouches for (a receipt posted in advance is refused), inside the delegation's life and not in the future, never edited, and posted by a person rather than a bot; one receipt satisfies one row, so each act needs its own. `receipt-missing` (none left for this delegation), `receipt-mismatch` (one exists but not for this envelope and fingerprint, with that result and author, inside that window) and `receipt-unreadable` (the epic's comments could not be read) are each exit 2: write or correct the receipt, then re-run the gate. The check proves a receipt exists, is attributable and matches the row. It does not prove what ran; a receipt-checking hook is the stronger follow-up (#10361).
   - When the gate prints `SOLEUR_RULE_APPLIED rule=hr-menu-option-ack-not-prod-write-auth note=delegation-verified` on stdout, repeat that exact line in your own `echo` so the telemetry capture hook (which reads the command text, not script output) sees it.
 - **The `overlap vehicle` row** written at the start of Phase 6.45 is not in the PR body already folded in this step; the PR body line for it is refreshed after Phase 6.45 by the normal body update, then the body check below runs again on that body.
-- **Paraphrase a quoted record sentence.** The follow-through enrollment hook (`.claude/hooks/ship-soak-followthrough-gate.sh`
-  owns the patterns) reads the PR body and the plan the body links. A ruling, plan row or record that quotes an ADR's
-  status sentence word for word reads as a time-gated close criterion, and the gate then demands enrollment for every
-  `Ref #N`. Name the sentence ("the ADR's status paragraph") instead of quoting it; do not use the override for this.
+- **Paraphrase a quoted record sentence that is not this PR's criterion.** The soak follow-through enrollment gate
+  (`ship/SKILL.md` Phase 5.5, which owns `SOAK_RE`; in this repository also `.claude/hooks/ship-soak-followthrough-gate.sh`)
+  reads the PR body and the first plan or spec it links, with fences stripped. A quoted ADR status sentence such as one
+  that says the status flips to accepted, or a soak mention, reads as a time-gated close criterion, and the gate then
+  asks for enrollment on every open `Ref`/`Tracks #N` the PR does not close. When the sentence belongs to a record this
+  PR does not gate, name it without those words ("the ADR's status paragraph") or put it in a fence; do not use the
+  override for this. When it is this PR's own criterion, enroll.
 - No new top-level PR-body heading: that keeps the diff and the `ship-operator-step-gate` deny-token surface unchanged.
 - `guardrails.sh`'s filing gate refuses the `gh issue create` unless the body names a user-visible consequence; when the
   dissent is about a hook/gate/guard the honest exit is `--label meta/machinery` (measured on PR #8354), which the digest

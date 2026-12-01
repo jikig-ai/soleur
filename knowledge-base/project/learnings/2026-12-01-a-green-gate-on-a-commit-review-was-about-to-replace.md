@@ -12,8 +12,12 @@ pr: 13254
 
 ## Problem
 
-PR #13254 changed one ADR file and its plan records (#13199 P0). Seven small process errors cost re-runs on a diff that
-held no code. Ruling row F limited that PR's paths, so this record and its two skill-reference edits travel with P1.
+PR #13254 (merged as 183527b0b1) changed one ADR file plus its archived plan and spec records (#13199 P0). Seven small
+process errors cost re-runs on a diff that held no code. Errors 1 to 5 are in that run's session note (the archived
+`session-state.md`, "Compound note"). Errors 6 and 7 were reported from its ship phase in the handoff brief for the
+next session and were not logged in the run. Ruling row F let that PR change only the ADR and its records. Carrying
+this record and the two skill-reference edits in P1 was this session's choice, ruled as row D and E of P1's
+`decision-challenges.md`.
 
 ## Solution
 
@@ -44,16 +48,20 @@ refuses a thirteenth name.
    run the long gate once, after review fixes are committed; before that run only the suites that cover the diff.
 2. **A deletion count could not see deleted list items.** `grep -c '^-[^-]'` skips a removed line that itself starts with
    a dash. Recovery: count again. **Prevention:** use `git diff --numstat`.
-3. **A remote rejection printed `(failed)` and a plain retry cleared it.** Recovery: one retry. **Prevention:** retry a
-   push once, unchanged, before diagnosing it; a second identical rejection is a finding.
-4. **The pencil suite timed out (three tests) at load 20 or more.** Recovery: re-run alone. **Prevention:** read
-   `/proc/loadavg` before treating a timeout as a regression; #12853 tracks the hang.
+3. **A remote rejection printed `(failed)` and a plain retry cleared it.** Recovery: one retry. **Prevention:** read
+   the rejection first; when it names no cause beyond `(failed)`, retry once unchanged, and treat a second identical
+   rejection as a finding.
+4. **The pencil suite timed out (three tests) at load 20 or more** (the count and load are from the session note).
+   Recovery: re-run alone. **Prevention:** read `/proc/loadavg` before treating a timeout as a regression. #12853
+   tracks a single-test local hang in the same suite.
 5. **A `ps` filter matched its own command line.** Recovery: the hook denied it. **Prevention:** resolve a pid through
    `/proc/<pid>/cwd`; the hook already enforces this.
 6. **A record quoted an ADR's status sentence and the enrollment gate fired.** Recovery: paraphrase. **Prevention:** the
    bullet in `decision-challenges-render.md`.
-7. **The arm call was refused: a leading `cd` with an operand the hook could not resolve, then text after the merge
-   line's operand.** Recovery: drop both. **Prevention:** the paragraph after the fence in `review-evidence-comment.md`.
+7. **The arm call was refused twice: once for a leading `cd`, then for text after the merge line's operand.** The hook
+   named the `cd` operand, but the cause is the check's own `$(…)`: any `)` between a `cd` and the merge is refused, so
+   every `cd` before the check is refused, a literal absolute path included. Recovery: drop both. **Prevention:** the
+   paragraphs around the fence in `review-evidence-comment.md`.
 
 ## Tags
 
