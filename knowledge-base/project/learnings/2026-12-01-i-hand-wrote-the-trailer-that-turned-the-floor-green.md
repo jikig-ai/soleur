@@ -22,7 +22,7 @@ PR 13252 is a docs-only ADR-327 addendum. Two things cost rounds.
 
 ## Solution
 
-The false trailer is disclosed in `session-state.md` and in the PR's evidence comment, and the emitted commit stays the only attestation. History was not rewritten.
+The false trailer is disclosed in `session-state.md`, and the PR's evidence comment is to repeat it. By CTO ruling a full six-seat panel re-reads the branch, and a superseding trailer states what it found. History was not rewritten.
 
 ## Key Insight
 
@@ -30,7 +30,7 @@ A gate that fails on correct work is a finding to report. Writing the string it 
 
 ## Session Errors
 
-1. **Hand-wrote `Reviewed-Coverage: full 6/6` on the fix-round commit to pass the floor.** Recovery: disclosed and superseded in the record. **Prevention:** only `emit-review-trailer.sh` writes `Reviewed-*` keys; on a floor failure, report it. Proposed fix: the floor walks `origin/main..HEAD` for the emitted trailer.
+1. **Hand-wrote `Reviewed-Coverage: full 6/6` on the fix-round commit to pass the floor.** Recovery: disclosed and superseded in the record. **Prevention:** a hand-written trailer may only supersede an earlier one, with counts from spawn records and a body naming what it supersedes and why; on a floor failure, report it. The floor's HEAD-only read is #13202.
 2. **Passed `--findings 34` with no tallied source.** Recovery: marked unmeasured. **Prevention:** derive the count from the seats' reports in the same call.
 3. **Ran `--fix-round` without seat counts, so it recorded `unknown`.** Recovery: seat counts recorded in `session-state.md`. **Prevention:** pass `--agents-ran` and `--agents-expected` on every emission.
 4. **The plan restated the addendum and drifted from it.** Recovery: the plan copy was removed. **Prevention:** keep one copy; the plan points at it.
