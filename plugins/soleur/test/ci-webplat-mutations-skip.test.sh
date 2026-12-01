@@ -99,6 +99,15 @@ if matrix != expected:
 steps = doc["jobs"]["test-webplat-mutations"]["steps"]
 names = [s.get("name", "") for s in steps]
 di = names.index("Classify webplat-mutations applicability")
+run = steps[di]["run"]
+try:
+    pr_branch, nonpr_branch = run.split("\nelse\n  # Non-PR events", 1)
+except ValueError as exc:
+    raise SystemExit("detect step PR/non-PR branch boundary missing") from exc
+if pr_branch.count("\n    RUN_BATTERY=true") != 1:
+    raise SystemExit("enum-failure fallback assignment missing or duplicated in the PR branch")
+if nonpr_branch.count("\n  RUN_BATTERY=true") != 1:
+    raise SystemExit("constant-fold assignment missing or duplicated in the non-PR branch")
 for s in steps[di + 1:]:
     want = "steps.detect.outputs.run_battery == 'false'" if s.get("name") == "Record webplat-mutations skip verdict" else "steps.detect.outputs.run_battery != 'false'"
     if s.get("if") != want:
@@ -127,9 +136,7 @@ require_line "raw merge-base-to-PR-head diff feeds the classifier" 'git diff --r
 require_line "PR head object availability is enforced before diffing" 'git cat-file -e "$PR_HEAD_SHA^{commit}"'
 require_line "classifier output is exactly validated" "webplat-mutations classifier emitted invalid verdict"
 require_line "run_battery output is emitted" 'echo "run_battery=$RUN_BATTERY" >> "$GITHUB_OUTPUT"'
-require_line "enum-failure fallback forces execution" 'RUN_BATTERY=true'
 require_line "git stderr is captured for fallback diagnostics" 'GIT_ERR'
-require_line "non-PR events are constant-folded to full execution" '            RUN_BATTERY=true'
 require_line "explicit uppercase skip notice exists" '::notice::SKIP webplat-mutations: markdown-only diff'
 require_line "explicit uppercase skip summary exists" '**SKIP webplat-mutations: markdown-only diff**'
 require_line "leg-count contract is documented" "the \`test\` aggregator's leg contract is unchanged"
@@ -220,8 +227,8 @@ fi
 
 echo
 total=$((PASS + FAIL))
-if [ "$total" -lt 59 ]; then
-  printf '[FATAL] assertion floor: only %s assertions ran, want >=59\n' "$total" >&2
+if [ "$total" -lt 57 ]; then
+  printf '[FATAL] assertion floor: only %s assertions ran, want >=57\n' "$total" >&2
   exit 1
 fi
 printf 'Guard: %s passed, %s failed\n' "$PASS" "$FAIL"
