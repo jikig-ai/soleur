@@ -18,7 +18,8 @@
 #   - The embedded shell snippet is `bash -n` AND `dash -n` clean (POSIX-
 #     portable; cloud-init runs `- |` blocks under /bin/sh = dash on Ubuntu).
 #
-# Static grep + AWK only — no docker required.
+# Mostly static grep + AWK; the Doppler download block (#12742) runs curl against a local stub.
+# No docker required.
 
 set -euo pipefail
 
@@ -2517,9 +2518,170 @@ assert "bootstrap image build copies inngest-trace-retention.sh into the build c
   "grep -qF 'cp apps/web-platform/infra/inngest-trace-retention.sh' '$RETENTION_IMAGE_YML'"
 assert "bootstrap image copies inngest-trace-retention.sh to the image root" \
   "grep -qF 'COPY inngest-trace-retention.sh /inngest-trace-retention.sh' '$RETENTION_IMAGE_YML'"
+# --- #12742: the Doppler CLI download on the dedicated host's first boot survives one HTTP 618 ---
+# GitHub release downloads answer 618 intermittently. curl does not count 618 as transient, so a
+# plain `--retry 3` gives up after ONE request, AFTER the replace destroyed the old server. These
+# rows run the line AS SHIPPED against a local stub. Nothing executes unless the rewrites all
+# landed, so a changed line can reach neither the network nor a real path. No background process
+# and no signal: the stub is a thread inside the one python3 process. A missing python3 or curl
+# leaves the facts at `missing`, which FAILS; this block never skips.
+# The stub's REQUEST COUNT is asserted, because an exit code alone cannot say who refused.
+echo ""
+echo "--- Doppler first-boot download retry (#12742) ---"
+DD_BEFORE=$TOTAL
+DD_DIR="$(mktemp -d -t doppler-dl-XXXXXX)"
+assert_fixture_dir "$DD_DIR"
+DD_OUT="$(python3 -I - "$SCRIPT_DIR/cloud-init-inngest.yml" "$DD_DIR" 2>/dev/null <<'PY' || true
+import hashlib, http.server, io, os, re, socketserver, subprocess, sys, tarfile, threading
+
+src, root = sys.argv[1], sys.argv[2]
+assert root.startswith("/")
+facts = {k: "missing" for k in ("line", "order", "new", "old", "install")}
+
+def emit():
+    for k, v in facts.items():
+        print(f"{k}={v}")
+
+URL = ("https://github.com/DopplerHQ/cli/releases/download/$${DOPPLER_VERSION}/"
+       "doppler_$${DOPPLER_VERSION}_linux_${doppler_arch}.tar.gz")
+WANT = f'curl -fsSL -m 60 --retry 5 --retry-all-errors "{URL}" -o /tmp/doppler.tar.gz'
+WANT_SUM = 'echo "$${DOPPLER_SHA256}  /tmp/doppler.tar.gz" | sha256sum -c -'
+WANT_TAR = "tar xzf /tmp/doppler.tar.gz -C /usr/local/bin doppler"
+BODY = b"synthesized archive bytes\n" * 64
+PATH_WANT = "/DopplerHQ/cli/releases/download/9.9.9/doppler_9.9.9_linux_amd64.tar.gz"
+# The only two download lines this block will execute. R3 must run main's line too, or it could
+# not go RED for the reason it names; anything else is reported and not run.
+RUNNABLE = (WANT, f'curl -fsSL --retry 3 "{URL}" -o /tmp/doppler.tar.gz')
+
+with open(src, encoding="utf-8") as fh:
+    lines = [l.strip() for l in fh if not l.strip().startswith("#")]
+hits = [i for i, l in enumerate(lines) if "DopplerHQ/cli" in l]
+facts["line"] = f"hits={len(hits)} exact={int(len(hits) == 1 and lines[hits[0]] == WANT)}"
+if len(hits) != 1:
+    emit()
+    sys.exit(0)
+at = hits[0]
+dl = lines[at]
+facts["order"] = "ok" if lines[at + 1:at + 3] == [WANT_SUM, WANT_TAR] else "differs"
+
+def rewrite(text, pairs):
+    for old, new, n in pairs:
+        if text.count(old) != n:
+            raise ValueError(f"rewrite {old!r}: {text.count(old)} != {n}")
+        text = text.replace(old, new)
+    return text
+
+# An empty .curlrc in HOME: without one, curl falls back to the account's home directory.
+ENV = {"PATH": os.environ["PATH"], "HOME": root, "no_proxy": "127.0.0.1"}
+with open(os.path.join(root, ".curlrc"), "w"):
+    pass
+
+def sh(script):
+    try:
+        p = subprocess.run(["timeout", "-k", "2", "30", "sh", "-c", script], env=ENV, cwd=root,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=40)
+        return p.returncode, p.stdout.decode("utf-8", "replace")
+    except (subprocess.TimeoutExpired, OSError) as e:
+        return type(e).__name__, ""
+
+def download(name, flags=None):
+    if dl not in RUNNABLE:
+        return "refused:unknown-line"
+    seen = []
+    out = os.path.join(root, name)
+
+    class H(http.server.BaseHTTPRequestHandler):
+        timeout = 5
+
+        def do_GET(self):
+            seen.append(self.path)
+            first = len(seen) == 1
+            payload = b"" if first else BODY
+            self.send_response(618 if first else 200, "x")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *a):
+            pass
+
+    class S(socketserver.ThreadingTCPServer):
+        daemon_threads = True
+
+    with S(("127.0.0.1", 0), H) as srv:
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02},
+                         daemon=True).start()
+        try:
+            line = dl
+            if flags is not None:
+                line, n = re.subn(r'^curl .*? "https', f'curl {flags} "https', line)
+                if n != 1:
+                    raise ValueError("flag rewrite did not land")
+            rc, _ = sh("DOPPLER_VERSION=9.9.9\n" + rewrite(line, [
+                ("https://github.com", f"http://127.0.0.1:{srv.server_address[1]}", 1),
+                ("/tmp/doppler.tar.gz", out, 1),
+                ("$${DOPPLER_VERSION}", "${DOPPLER_VERSION}", 2),
+                ("${doppler_arch}", "amd64", 1),
+            ]))
+        finally:
+            srv.shutdown()
+    body = "none"
+    if os.path.exists(out):
+        with open(out, "rb") as fh:
+            body = "equal" if fh.read() == BODY else "differs"
+    paths = "ok" if seen and all(p == PATH_WANT for p in seen) else "wrong"
+    return f"rc={rc} requests={len(seen)} paths={paths} body={body}"
+
+def install():
+    if facts["order"] != "ok":
+        return "refused:order"
+    tgz, dest = os.path.join(root, "pkg.tgz"), os.path.join(root, "bin")
+    os.mkdir(dest)
+    data = b"#!/bin/sh\necho synthesized\n"
+    with tarfile.open(tgz, "w:gz") as tf:
+        ti = tarfile.TarInfo("doppler")
+        ti.size, ti.mode = len(data), 0o755
+        tf.addfile(ti, io.BytesIO(data))
+    with open(tgz, "rb") as fh:
+        digest = hashlib.sha256(fh.read()).hexdigest()
+    rc, out = sh(f"umask 022\nDOPPLER_SHA256={digest}\n" + rewrite(WANT_SUM, [
+        ("$${DOPPLER_SHA256}", "${DOPPLER_SHA256}", 1), ("/tmp/doppler.tar.gz", tgz, 1),
+    ]) + "\n" + rewrite(WANT_TAR, [
+        ("/tmp/doppler.tar.gz", tgz, 1), ("/usr/local/bin", dest, 1),
+    ]))
+    binp = os.path.join(dest, "doppler")
+    mode = oct(os.stat(binp).st_mode & 0o7777) if os.path.exists(binp) else "none"
+    return f"rc={rc} checked={int('pkg.tgz: OK' in out)} mode={mode}"
+
+for key, fn in (("new", lambda: download("new.tgz")),
+                ("old", lambda: download("old.tgz", "-fsSL --retry 3")),
+                ("install", install)):
+    try:
+        facts[key] = fn()
+    except Exception as e:
+        facts[key] = f"error:{e}"
+emit()
+PY
+)"
+dd_fact() { sed -n "s/^$1=//p" <<<"$DD_OUT"; }
+DD_LINE="$(dd_fact line)"; DD_ORDER="$(dd_fact order)"; DD_NEW="$(dd_fact new)"
+DD_OLD="$(dd_fact old)"; DD_INSTALL="$(dd_fact install)"
+assert "R1 exactly one template line downloads the Doppler CLI, with the retry flags in full (got: ${DD_LINE:-missing})" \
+  "[[ \"\$DD_LINE\" == 'hits=1 exact=1' ]]"
+assert "R2 the checksum line, then the tar line, follow the download (got: ${DD_ORDER:-missing})" \
+  "[[ \"\$DD_ORDER\" == 'ok' ]]"
+assert "R3 the shipped line gets the served bytes after one HTTP 618 (got: ${DD_NEW:-missing})" \
+  "[[ \"\$DD_NEW\" == 'rc=0 requests=2 paths=ok body=equal' ]]"
+assert "R4 control: the same line with --retry 3 gives up after one request (got: ${DD_OLD:-missing})" \
+  "[[ \"\$DD_OLD\" == 'rc=22 requests=1 paths=ok body=none' ]]"
+assert "R5 the checksum and tar lines install an executable binary without chmod (got: ${DD_INSTALL:-missing})" \
+  "[[ \"\$DD_INSTALL\" == 'rc=0 checked=1 mode=0o755' ]]"
+DD_ROWS=$(( TOTAL - DD_BEFORE ))
+assert "R6 all 5 rows of this block reported (found $DD_ROWS)" "(( DD_ROWS == 5 ))"
 UNCONDITIONAL_ASSERTIONS=$(( TOTAL - COND_ASSERTIONS ))
 # 203 -> 215 when Guard A4 (#11602) landed: 11 span asserts + the anti-vacuity row.
-BOOTSTRAP_MIN_ASSERTIONS=215
+# 215 -> 221 (#12742): the Doppler first-boot download block added 6 unconditional rows.
+BOOTSTRAP_MIN_ASSERTIONS=221
 if [[ "$UNCONDITIONAL_ASSERTIONS" -lt "$BOOTSTRAP_MIN_ASSERTIONS" ]]; then
   printf 'FAIL: assertion-count floor: only %s unconditional assertions ran (%s total, %s from tool-gated blocks), expected >= %s — a block was skipped or emptied.\n' \
     "$UNCONDITIONAL_ASSERTIONS" "$TOTAL" "$COND_ASSERTIONS" "$BOOTSTRAP_MIN_ASSERTIONS" >&2
