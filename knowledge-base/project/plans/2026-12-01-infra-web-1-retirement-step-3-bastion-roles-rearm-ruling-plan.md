@@ -118,7 +118,7 @@ power: 14 of the 174 ran older blobs, one could not be determined, and no faulty
 **Clustering.** One isolated red (2026-11-26) and one episode (2026-11-30), on 2 of 10 days with executions. The episode is four consecutive executions: at least
 2 h 11 min (first red start to last red end) and at most 3 h 47 min (last green's end, 11:28:17Z, to the next green's
 start, 15:15:26Z). The design effect by day is 1.75. A day bootstrap gives 0 to 5.5%; it is dropped, since ten clusters
-make a zero floor with five reds. Of 116 green executions followed by another that started within 30 minutes of its own start, 0 turned red; other pairings give 119 to 121, also 0.
+make a zero floor with five reds. Of 116 green executions followed by another that started within 30 minutes of its own start, 0 turned red.
 
 **Reruns.** No red was re-run in place. The next execution on the same branch, from the red's end to its start: green for 3 of 5
 (after 19, 30 and 156 minutes), red again for 2 of 5, both in the episode.
@@ -183,7 +183,7 @@ removed on 2026-12-01; the rulings behind it are rows A to R of `decision-challe
 ### Phase 2 — issue records (the agent runs all of these with `gh`, after the merge)
 
 1. #12867: one comment (rate, the ruling in short form, the link) and one line in its "Preconditions" list naming the addendum and the re-read.
-2. #12871: one comment: may not merge while the jump fallback is web-1; ruling C reopens.
+2. #12871: one comment: ruling C reopens while the jump fallback is web-1.
 3. #13113: one comment: D1b's evidence heading is gone from main; D3 needs the `@<sha>` form.
 4. A new issue for the M2 follow-up (milestone "Post-MVP / Later", `Mandated-By: wg-when-deferring-a-capability-create-a`), linked from #12867.
 

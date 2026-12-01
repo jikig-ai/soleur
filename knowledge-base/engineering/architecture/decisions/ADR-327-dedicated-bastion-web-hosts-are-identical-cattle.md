@@ -266,7 +266,7 @@ workflow or Terraform changes here. The query, the per-red table and the method 
 
 - **The recovery arm stays, with no bypass.** Nothing dials the bastion today; with the drain below, a blocked recovery
   leaves the callers on their fallback; and a plain `needs:` with no `if:` cannot be argued around. The accepted cost: a red
-  may block a recovery that would have booted. A follow-up PR (its issue is linked from #12867) makes M2 die without the
+  may block a recovery that would have booted. A follow-up PR (its issue is filed and linked from #12867 after this merges) makes M2 die without the
   live archive and moves the fixture build to https with wider apt budgets. Every row keeps grading, because a green must mean the suite could go red.
 - **It reopens on any of:**
   1. the rehearsal blocks a real recovery or replace for more than 4 h, from the first red's end to the first green's end.
@@ -286,9 +286,10 @@ workflow or Terraform changes here. The query, the per-red table and the method 
   30 min, from the start of the destroy to one replace's boot-verify verdict. Missing it, or a not-ready verdict, means
   only that the callers stay on their fallback. Recovery rehearsals, approvals and archive waits are outside the bound.
   Blue-green costs a second name, address, pin and tunnel binding, and every gate assumes one server.
-- **A drain or a reversal** is a merge that moves the holder to its fallback, prepared by the agent and merged on the
+- **A drain or a reversal** is a merge that moves `jump_holder` to its fallback, prepared by the agent and merged on the
   owner's typed go. It is done only when a read of the live tunnel config names the fallback (a queued apply can be
-  superseded). The jump PR makes the replace arm, not the recovery arm, refuse while the role map names the bastion as `jump_holder`.
+  superseded). The jump PR makes the replace arm and #13116's rotation route, not the recovery arm,
+  refuse while the role map names the bastion as `jump_holder`.
 - **The push-apply SSH stage is graded by neither dispatch route's tie.** It stays as it is until the jump PR, whose plan rules on it.
 
 ### Role shape, heartbeat grace, and the re-read
@@ -352,18 +353,19 @@ list does not. A dialer PR is B, the jump PR, or the connector and registry PR; 
   ADR-220 D1a and D4 (when git-data reaches OpenSSH 9.8 the penalty exemption is 10.0.1.10 (until web-1 is retired, #12871) and 10.0.1.70; not set now, 9.6 may refuse
   the directive) and the I2 reading of ADR-114 (2026-09-29). It does not merge
   while a run of any workflow that uses `cf-tunnel-ssh-bridge`, or any run in `terraform-apply-web-platform-host` or
-  `web-1-swap`, is queued, waiting for approval or in progress.
+  `web-1-swap`, is queued, waiting for approval or in progress. It makes `verify-tunnel-ingress-origin.sh` expect `ssh.` at
+  the address the role map gives `jump_holder`, so neither the flip nor a reversal turns the push-apply red.
 - **Connector and registry PR, last:** a live second connector on a web host before and during any replace. It amends
-  ADR-114 I1 and its stale line "web-2 still runs no connector", this ADR's "through the bastion's connector", the census in
-  `scheduled-inngest-health.yml` and `verify-tunnel-ingress-origin.sh`. Every connector host reaches all three origins `tunnel.tf` names (`deploy.`, `ssh.`,
+  ADR-114 I1 and its stale line "web-2 still runs no connector", this ADR's "through the bastion's connector", and the census in
+  `scheduled-inngest-health.yml`. Every connector host reaches all three origins `tunnel.tf` names (`deploy.`, `ssh.`,
   `registry.`); on the bastion the connector's own output rows open only those.
 - **User-facing check (the jump PR's author; (a) to (c) before, during and after the flip, (d) after), with no host login.**
   A failed before-read stops the flip, a failed during- or after-read reverses it, and any other state than a pass
-  (`NO_SESSIONS`, `PENDING`, `READ_UNCLEAN`) is unresolved and holds. (a), (b) and (c) are no-collateral checks, since the web
+  (`NO_SESSIONS`, `PENDING`, `READ_UNCLEAN`) is unresolved and holds; `ZERO_MARKERS_WITH_SESSIONS` is a failed read. (a), (b) and (c) are no-collateral checks, since the web
   hosts dial git-data directly; only (d) crosses the jump. The session in (b) is the synthetic account's, started, ended and
   attested by the owner as runbook RF5 says.
   - (a) `soleur-git-data-prd` and `soleur-git-data-host-prd` read `paused=false status=up`.
-  - (b) Save: one connected-repo session that ends, then `scripts/followthroughs/git-data-replication-signal.sh`, run with
+  - (b) Save: one connected-repo session per web host that ends, then `scripts/followthroughs/git-data-replication-signal.sh`, run with
     `--since` the phase's start (it needs the git-data store flag on), reads `host_verdict=MARKERS_PRESENT` for each host; a
     host no session can land on goes to the CTO.
   - (c) Read: zero Better Stack rows for `git-data replication push failed`, `git-data replication shed`,
