@@ -324,7 +324,7 @@ failure_modes:
     detection: "step fails before plan; run conclusion failure"
     alert_route: "the dispatching session reads the run"
   - mode: "retry silently absorbs a growing failure rate"
-    detection: "warning annotations on otherwise green runs"
+    detection: "init: warning annotations on otherwise green runs. Doppler download: no annotation, only curl's own 'curl: (22) ... error: 618' line in the step log"
     alert_route: "the parent reads annotations when it judges the run"
   - mode: "curl exits 0 with no file"
     detection: "sha256sum -c fails the step"
@@ -409,7 +409,7 @@ on a host that will still recover: with `bootstrap-exit-*` rows present, wait fo
 - [ ] PM2 Post on #9294 that this PR edits only the download line; note on #12440 that 13 init sites remain. (The parent posts both.)
 - [ ] PM3 Re-run the read-and-judge preflight from `main`, within 30 minutes of the dispatch, after the per-merge apply run has finished (a red at its own init counts as finished). The 30 minutes are read at plan time.
 - [ ] PM4 Ask the owner for a **fresh typed go**, naming the host-boot residual and the second, self-recovering download. The earlier go does not carry over. Merging this PR authorizes no dispatch.
-- [ ] PM5 If the go comes: read the replace run's annotations. A `terraform init attempt n/4` warning on a green run means the retry was used.
+- [ ] PM5 If the go comes: read the replace run's annotations. A `terraform init attempt n/4` warning on a green run means the retry was used. A retried Doppler download leaves only a `curl: (22)` line in the `Load infra credentials` log.
 
 ## Merge Behaviour
 
