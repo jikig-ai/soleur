@@ -30,23 +30,29 @@ anywhere in this procedure and none is needed.
 > lands, the run ends `rotated_redeploy_failed`, and another `rotate` fails the same way. On the Inngest route the notify job files
 > `job_cancelled`; the scheduler holds the new key, web the old one, and `converge` stops at the same load.
 >
-> **Cases that go ahead** (owner go and reviewer click unchanged; the run ends red, `rotated_redeploy_failed` is expected):
+> **Cases that go ahead** (owner go and reviewer click unchanged; a run dispatched while the hold is on ends red,
+> `rotated_redeploy_failed` is expected):
+>
 > - **A copy is absent (this route).** All copies absent: the recovery `rotate` now. Mixed: recreate the missing copy first (Verdicts
 >   table), then the same `rotate`. Its apply does not use this load (by job binding; not run since `383dc19865`). Merge PR #13239
->   once it has landed, not before: that merge runs the infra apply and a deploy that restarts containers.
-> - **Suspected leak, every copy of that key present.** Tell the owner at once. Dev key: `rotate` now, it takes effect in `soleur/dev`
->   at the apply. Prd key, either route: `rotate` as soon as the hold ends; without a redeploy a rotate does not revoke the old value
->   in running containers. If a copy of that key is absent too, tell the owner and follow the absent-copy case.
+>   once that `rotate` has landed, not before: that merge runs the infra apply and a deploy that restarts containers.
+> - **Suspected leak, every copy of that key present.** Tell the owner at once. Dev key (the three `_dev` inputs): `rotate` now, it takes
+>   effect in `soleur/dev` at the apply. Any other key, either route: `rotate` as soon as the hold ends; without a redeploy a rotate does
+>   not revoke the old value in running containers. That run follows the tables below: if it ends red, the old value is not revoked. If
+>   a copy of that key is absent too, tell the owner and follow the absent-copy case.
 >
-> For either case: on the merge hold below, "landed" means the run's `apply` JOB is green. `apply` not green after a write: repeat
-> once (copies now mixed: recreate the missing one first; `value_unchanged`: read the ADR item first); this replaces the Verdicts row.
-> A refusal about timing, an input or an unreadable run list (Refusals table) wrote nothing: clear it and dispatch again, it is not
-> the repeat.
+> For a run dispatched while the hold is on: on the merge hold below, "landed" means the run's `apply` JOB is green. `apply` not green
+> after a write: repeat once (copies now mixed: recreate the missing one first; `value_unchanged`: read ADR-317, Amendment 2026-12-01,
+> first); this replaces the next action in that verdict's row. A refusal about timing, an input or an unreadable run list
+> (`ref_refused`, `inputs_invalid`, `rerun_refused`, `confirm_mismatch`, `quiet_window_missing`, `webhook_patch_not_ready`,
+> `kb_drift_cron_window`, `kb_drift_walker_in_flight`, `run_in_flight`, `run_list_unreadable`, `authorization_stale`) wrote nothing:
+> clear it and dispatch again, it is not the repeat.
 >
-> **Anything else** (a second `apply` failure, a gate refusal, an `apply` skipped or cancelled before a write for any reason other than
-> such a refusal, an absent copy of the Inngest production pair, a red `verify-peer-deploy` after an absent-copy `rotate`, any state not
-> named here): stop, keep merges held, get a fresh CTO ruling. No copy is known absent (last readings: dev 2026-11-29, prd 2026-11-06 to 2026-11-08, all present), so
-> nothing here holds the PR #13239 merge today.
+> **Anything else** (a second `apply` failure, any other refusal except `partial_absent_state`, which is the Mixed case, an `apply` skipped
+> or cancelled before a write for another reason, a run where it is not known whether a write happened, an absent copy of the Inngest
+> production pair, a `verify-peer-deploy` that is not green after an absent-copy `rotate`, any state not named here): stop, keep merges
+> held, get a fresh CTO ruling. No copy is known absent (last readings: dev 2026-11-29, prd 2026-11-06 to 2026-11-08, all present;
+> Inngest pair equal 2026-11-06), so nothing here holds the PR #13239 merge today.
 >
 > **The hold ends when** one `web-platform-release.yml` run whose head contains the fix (`git merge-base --is-ancestor`) has job
 > `deploy` successful AND its steps "Deploy via webhook" and "Verify deploy health and version" successful (a skipped `deploy`, e.g.
@@ -148,8 +154,10 @@ post-approval if a conflicting run started while it waited.
    refusal if you are inside it).
 4. `egress_audit_ingest_token` — an egress rotate exercises the full approval → vector-restart → clear chain; the run parks at
    `approve`, so leave the reviewer click for a window where you can watch the whole run. (The first prd-class rotate was
-   42245887072 on 2026-11-06, before any egress rotate. No egress rotate has ended `rotate_ok` yet; the last, 42457579433 on 2026-11-08,
-   ended `previous_not_cleared`, so read the last verdict first.)
+   42245887072 on 2026-11-06, before any egress rotate. No egress rotate has ended `rotate_ok` yet. The last, 42457579433 on 2026-11-08,
+   ended `previous_not_cleared`, but PREVIOUS was read absent in Doppler after it (recorded in #11711, 2026-11-08 07:24Z: the run's own
+   readback raced Doppler propagation). After a `previous_not_cleared`, read PREVIOUS again as in step 4 of the egress sequence below
+   before acting on that verdict.)
 5. `inngest_manual_trigger_secret_prd`.
 6. `github_webhook_secret` last, in a quiet window, with the App private key at hand.
 

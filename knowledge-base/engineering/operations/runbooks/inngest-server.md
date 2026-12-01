@@ -2227,8 +2227,8 @@ The other generated secrets (the manual-trigger secret, the dev Inngest keys, th
   Only `plan` may be re-run.
 
 > **Hold (2026-12-01).** While the note at the top of [key-rotation.md](./key-rotation.md) holds (until its "The hold ends when" is
-> met): no `rotate` or `converge`, also where a row below says so, and no apply from "Other generated secrets" at the end of this section. That note holds the cases that
-> go ahead and the end; strike this note with it.
+> met): no `rotate` or `converge`, also where any row or step of this page says to run one, and no apply from "Other generated
+> secrets" at the end of this section. That note lists the cases that go ahead and the end; strike this note with it.
 
 The lines (the date in a confirm is the UTC date of the dispatch; KEYS is upper-case):
 
