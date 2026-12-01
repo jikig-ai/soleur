@@ -89,6 +89,7 @@ chmod +x "$TMP/bin/terraform" "$TMP/bin/timeout" "$TMP/bin/sleep"
 
 # drive [VAR=value ...]: run the helper from the fixture root; sets OUT, RC_GOT, TF_N, SLEEPS.
 drive() {
+  assert_fixture_dir "$TMP"
   : > "$TMP/tf.calls"; : > "$TMP/to.calls"; : > "$TMP/sl.calls"
   RC_GOT=0
   ( cd "$TMP" && env PATH="$TMP/bin:$PATH" CALLS_TF="$TMP/tf.calls" CALLS_TO="$TMP/to.calls" \
@@ -149,6 +150,7 @@ eq "T6 every timeout call: argv" "$(sort -u "$TMP/to.calls")" \
 eq "T6 one timeout call per attempt" "$(grep -c . "$TMP/to.calls")" 4
 
 for arm in "-u INFRA_DIR" "INFRA_DIR=" "INFRA_DIR=no-such-dir"; do
+  assert_fixture_dir "$TMP"
   : > "$TMP/tf.calls"; RC_GOT=0
   # shellcheck disable=SC2086  # `-u INFRA_DIR` must split into two env(1) operands
   ( cd "$TMP" && env PATH="$TMP/bin:$PATH" CALLS_TF="$TMP/tf.calls" CALLS_TO="$TMP/to.calls" \
