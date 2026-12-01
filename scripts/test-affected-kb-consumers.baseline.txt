@@ -329,6 +329,8 @@ scripts/registry-htpasswd-stdin-10119	knowledge-base/engineering/operations/runb
 scripts/rules-loader-stamp-probe	knowledge-base/project/plans/archive/20261013-041741-2026-07-28-chore-collapse-agents-change-class-sidecars-plan.md
 scripts/secret-scan-smoke-gate	knowledge-base
 scripts/secret-scan-smoke-gate	knowledge-base/engineering/operations
+scripts/sentry-uptime-billing-12911	knowledge-base/engineering/architecture/decisions/ADR-207-repo-write-boundary-harm-partition.md
+scripts/sentry-uptime-billing-12911	knowledge-base/operations/expenses.md
 scripts/skill-security-scan-step-body	knowledge-base/engineering/security/skill-overrides
 scripts/test-all-enumerate-toolchain	knowledge-base/engineering/architecture/decisions/ADR-207-repo-write-boundary-harm-partition.md
 scripts/test-all-enumerate-toolchain	knowledge-base/legal
@@ -361,6 +363,7 @@ tests/hooks/emissions	knowledge-base/engineering/architecture/decisions/ADR-289-
 tests/hooks/emissions	knowledge-base/engineering/operations/runbooks
 tests/hooks/emissions	knowledge-base/engineering/operations/runbooks/ci-test-scripts-sharding.md
 tests/hooks/emissions	knowledge-base/engineering/operations/runbooks/origin-tls-strict-flip.md
+tests/scripts/argv-bearer-sweep	knowledge-base/operations/expenses.md
 tests/scripts/argv-bearer-sweep	knowledge-base/project
 tests/scripts/argv-bearer-sweep	knowledge-base/project/specs/archive/20261113-090857-feat-one-shot-9927-d2-2-new-write-path/relay-inngest-write-token.sh
 tests/scripts/bastion-host-birth-gate	knowledge-base/engineering/operations/runbooks
