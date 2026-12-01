@@ -6,7 +6,7 @@ run_health_dir: .soleur/runs/feat-one-shot-13199-adr-329-r2-amendment-20261201T0
 - Plan file: knowledge-base/project/plans/2026-12-01-docs-adr-329-r2-amendment-plan.md
 - Status: complete
 - Errors: none blocking (research and review fan-out scaled down; the CTO agent is the only independent plan review)
-- Decisions: see decision-challenges.md (five CTO rulings)
+- Decisions: see decision-challenges.md (five CTO rulings at plan time; row F and the amendments to B and D at review)
 - Components: soleur:plan, soleur:deepen-plan, soleur:engineering:cto
 - cto_spawns=1
 

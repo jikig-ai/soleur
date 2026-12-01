@@ -10,7 +10,7 @@ Plan: `knowledge-base/project/plans/2026-12-01-docs-adr-329-r2-amendment-plan.md
 
 ## 2. Verify
 
-- [x] 2.1 AC1 to AC7 and AC9
+- [x] 2.1 AC1 to AC7, AC9 and AC11
 
 ## 3. Ship
 

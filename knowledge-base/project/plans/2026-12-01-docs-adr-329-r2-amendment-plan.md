@@ -16,9 +16,9 @@ brand_survival_threshold: none
 ## Enhancement Summary
 
 Deepened 2026-12-01, scaled to a one-file documentation change. One CTO agent ruled the five wording and placement
-forks. The final text was applied to a scratch copy, AC1 to AC7 and AC9 were run on it, and it merged without
-conflict with PR 13169. Review then changed the attribution line, the lead's Load Balancing sentence and its paragraph
-break, by a second CTO ruling; the blocks below carry the final text. No broad research or review fan-out was run, at the caller's instruction.
+forks, and a scratch merge with PR 13169's copy had no conflict. Review then changed the attribution line, the lead's
+Load Balancing sentence and its paragraph break, by a second CTO ruling; the blocks below carry the final text, and AC1
+to AC7, AC9 and AC11 were run on the branch with it. No broad research or review fan-out was run, at the caller's instruction.
 
 Changes from the first draft: the Cost Impacts lead no longer says that booked burn is unchanged (that turns false when
 PR 13169 merges) and it dates the saving after the last charged Pro period.
@@ -195,10 +195,10 @@ With `F` the ADR path and `M=$(git merge-base origin/main HEAD)`:
 - [ ] AC8: the PR body has `Ref #13199` and `Ref #13201` and no closing keyword before an issue number.
 - [x] AC9: `bash scripts/check-adr-ordinals.sh`, `bash scripts/markdown-lint.sh $F` and
   `python3 scripts/lint-infra-no-human-steps.py --changed --base origin/main` exit 0.
+- [ ] AC10: the #12931 comment exists before auto-merge is armed, and the SHA line after the merge.
 - [x] AC11: the lead agrees with the ledger here and in PR 13169: the rows `Cloudflare Pro (legacy account)` (25.00 `retired`),
   `Cloudflare Load Balancing (legacy account)` (5.00) and `Cloudflare Load Balancing` (5.00) print at `HEAD` and at that
   PR's head: `git show <ref>:knowledge-base/operations/expenses.md | grep -E '^\| Cloudflare (Pro|Load Balancing)' | cut -d'|' -f2,5,6`.
-- [ ] AC10: the #12931 comment exists before auto-merge is armed, and the SHA line after the merge.
 
 ## Domain Review
 
