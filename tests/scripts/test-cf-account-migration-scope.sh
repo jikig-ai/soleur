@@ -60,8 +60,9 @@
 #
 #  (12) loader calls outside the exempt workflows are broad or narrow, by one closed classifier
 #       (A12-classify); the deploy-channel token is named nowhere under .github but in a narrow load's
-#       input and the loader's own directory (A12-token; every workflow is parsed, and a file that
-#       does not parse or a value that is not a mapping, list or scalar is red);
+#       input and the loader's own directory (A12-token; every workflow is parsed, and red is: a file
+#       that does not parse, one the parse does not keep whole (class Loader), a value that is not a
+#       mapping, list or scalar, and a .yml or .yaml name in the directory that the glob skips);
 #       the narrow calls are the reviewed (workflow, job) rows (A12-narrow-set); a narrow job runs no
 #       inline terraform command, has only checkout before the load, calls the loader with a closed set
 #       of step keys, and references no secret outside a closed list, in a workflow that cannot be
@@ -71,15 +72,19 @@
 #       a `secrets` reference other than `secrets.NAME`, or `secrets: inherit` to a remote workflow, in a
 #       job that is not narrow; Terraform inside a script a narrow job runs; an
 #       OIDC or write-all permission, a non-literal or self-hosted runner, a `container`, a committed
-#       BASH_ENV, the pre-load checkout's ref/repository, and the trigger set; text a reviewed workflow
-#       escapes on purpose so that the parsed value differs from what a reader sees.
+#       BASH_ENV, the pre-load checkout's ref/repository, and the trigger set; Terraform
+#       inside a script of a workflow that never calls the loader; a file that the raw-text filters of
+#       checks (1), (2) and (6) do not select because it escapes `terraform` or the loader's path; any
+#       further spelling that makes this walk read something other than what GitHub reads (ruling R10
+#       says when to reopen).
 #  (11) the caller drive: every narrow call's parsed inputs go through the action's real load body
 #       and the real predicate step, under a stub doppler that authenticates; every other call is
 #       driven through the scope decision with the source forced to the narrow value.
 #
 # The exempt workflow list, the plan-only subset and the exempt jobs are READ FROM THE SCRIPT
 # (sourced), never re-typed.
-# Mutation rows sed a copy of one input, prove the copy differs, and require the named check RED.
+# Mutation rows sed a copy of one input, prove the copy differs, and require the named check RED
+# (or OK, where the row says so).
 # EXIT-STATUS RULE: every analyzer run goes through run_analyzer() and every driver run through
 # drive(), the one place each is invoked. A
 # non-zero exit becomes ONE line `CRASH rc=N: …`, which no anchored ^OK/^RED grep matches, so a crash
@@ -129,7 +134,20 @@ cat > "$ANALYZER" <<'PY'
 import os, re, sys, glob
 import yaml
 
-Loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+class Loader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
+    """A file this loader cannot read whole does not parse: no key may be lost to another (YAML 1.1
+    equal keys, a shadowed merge), and no tag may change what a scalar or a mapping reads as."""
+    def construct_mapping(self, node, deep=False):
+        m = super().construct_mapping(node, deep=deep)
+        if len(m) != len(node.value):
+            raise yaml.constructor.ConstructorError(None, None, "a mapping loses a key", node.start_mark)
+        return m
+    def construct_scalar(self, node):
+        if not isinstance(node, yaml.ScalarNode) or node.tag not in (
+                "tag:yaml.org,2002:str", self.resolve(yaml.ScalarNode, node.value, (True, False))):
+            raise yaml.constructor.ConstructorError(None, None, "an explicit tag changes a value", node.start_mark)
+        return super().construct_scalar(node)
+def why(e): return " ".join((str(e) or repr(e)).split())[:200]  # any constructor error, ValueError included
 wfdir, action_path, exempt_s, plan_only_s, exempt_jobs_s, repo_root = sys.argv[1:7]
 EXEMPT = set(exempt_s.split())
 PLAN_ONLY = set(plan_only_s.split())
@@ -335,8 +353,8 @@ for f in sorted(glob.glob(os.path.join(wfdir, "*.yml")) + glob.glob(os.path.join
         continue
     try:
         doc = yaml.load(t, Loader=Loader) or {}
-    except yaml.YAMLError as e:
-        out("RED", "parse", "%s does not parse: %s" % (rel, str(e).splitlines()[0]))
+    except Exception as e:
+        out("RED", "parse", "%s does not parse: %s" % (rel, why(e)))
         continue
     docs[rel] = (doc, t)
     analyzed[rel] = analyze_workflow(rel, doc, t)
@@ -724,9 +742,12 @@ calls, narrow, unclassified, bad12, narrow_jobs, token_bad = 0, [], [], [], 0, [
 def parsed(rel):
     if rel in docs: return docs[rel][0] or {}
     try: return yaml.load(texts[rel], Loader=Loader) or {}
-    except yaml.YAMLError as e:
-        token_bad.append("%s: does not parse, so it cannot be checked (%s)" % (rel, str(e).splitlines()[0][:60]))
-        return texts[rel]
+    except Exception as e:
+        token_bad.append("%s: does not parse, so it cannot be checked (%s)" % (rel, why(e)))
+        return {}
+for n in sorted(os.listdir(wfdir)):
+    if n.lower().endswith((".yml", ".yaml")) and n not in texts:
+        token_bad.append("%s: a workflow file name the glob skips, so it cannot be checked" % n)
 for rel in sorted(texts):
     doc = parsed(rel)
     jobs = doc.get("jobs") if isinstance(doc, dict) else None
@@ -759,7 +780,7 @@ for rel in sorted(texts):
     # The deploy-channel token may be named only as a narrow step's input: without the token there is no
     # narrow load, whatever path the loader is called by.
     got = sum(s.upper().count(CHANNEL_TOKEN) for s in strings(doc))
-    if got != here: token_bad.append("%s: %d mentions, %d narrow loads" % (rel, got, here))
+    if got != here: token_bad.append("%s: %s has %d mentions, %d narrow loads" % (rel, CHANNEL_TOKEN, got, here))
 for d, _, fs in os.walk(os.path.join(repo_root, ".github")):
     reld = os.path.relpath(d, repo_root)
     if reld == ".github/actions/infra-credentials": continue
@@ -767,7 +788,7 @@ for d, _, fs in os.walk(os.path.join(repo_root, ".github")):
         if reld == ".github/workflows" and n.endswith((".yml", ".yaml")) and not n.startswith("."): continue
         if not os.path.isfile(os.path.join(d, n)): continue
         with open(os.path.join(d, n), errors="replace") as fh:
-            if CHANNEL_TOKEN in fh.read().upper(): token_bad.append("%s/%s: mentioned outside a workflow" % (reld, n))
+            if CHANNEL_TOKEN in fh.read().upper(): token_bad.append("%s/%s: mentions %s outside a workflow" % (reld, n, CHANNEL_TOKEN))
 for f in sorted(glob.glob(os.path.join(repo_root, ".github/actions/*/action.y*ml"))):
     comp = yaml.load(open(f).read(), Loader=Loader) or {}
     for i, s in enumerate(((comp.get("runs") or {}).get("steps")) or []):
@@ -775,7 +796,7 @@ for f in sorted(glob.glob(os.path.join(repo_root, ".github/actions/*/action.y*ml
 out("RED" if unclassified else "OK", "A12-classify",
     ("loader calls that are neither broad (doppler-project absent, empty or soleur-infra-privileged, declared inputs only) nor exactly the two narrow inputs: " + "; ".join(unclassified[:5])) if unclassified
     else "every loader call outside the exempt workflows is broad or narrow")
-out("RED" if token_bad else "OK", "A12-token", ("%s outside a narrow load step: " % CHANNEL_TOKEN + "; ".join(token_bad[:5])) if token_bad
+out("RED" if token_bad else "OK", "A12-token", ("a token outside a narrow load step, or a file that cannot be checked: " + "; ".join(token_bad[:5])) if token_bad
     else "the deploy-channel token appears only as a narrow load's input")
 narrow.sort()
 extra = [p for p in sorted(set(narrow)) if narrow.count(p) > NARROW_WANT.count(p)]
@@ -1104,12 +1125,24 @@ mut_row() {
   local label="$1" id="$2" file="$3" expr="$4" what="${5:-wf}" want="${6:-RED}" d src dst o
   d="$(mirror "$(printf '%s' "$label" | tr -c 'A-Za-z0-9' '_')")"
   if [[ "$what" == action ]]; then src="$ACTION"; dst="$d/action.yml"; else src="$WFDIR/$file"; dst="$d/wf/$file"; rm -f "$dst"; fi
-  sed -E "$expr" "$src" > "$dst.tmp" && mv "$dst.tmp" "$dst"
+  if ! sed -E "$expr" "$src" > "$dst.tmp" || [[ "$want" == OK && ! -s "$dst.tmp" ]]; then no "MUT $label: the sed failed"; return; fi
+  mv "$dst.tmp" "$dst"
   if cmp -s "$src" "$dst"; then no "MUT $label: the mutation did not land (cmp identical)"; return; fi
   # A crash that printed RED is not a kill: run_analyzer turns it into one CRASH line.
   o="$(analyze "$d/wf" "$d/action.yml")"
   if grep -q "^$want $id " <<<"$o"; then ok "MUT $label: $id $want"; else no "MUT $label: $id is not $want or crashed ($(grep -m1 -E " $id |^CRASH " <<<"$o"))"; fi
 }
+# mut_row must be able to fail: the wrong verdict, a sed that errors, and one that blanks the file.
+DATE_SED='s#^jobs:$#env: {D: 2026-01-01, T: 2026-01-01T00:00:00Z}\njobs:#'
+_pc_p=$PASS; _pc_f=$FAIL; _pc_c=$CASES
+mut_row "control wrong verdict" A12-token auto-label-security.yml "$DATE_SED" wf RED >/dev/null
+mut_row "control sed error"     A12-token auto-label-security.yml 's#x' wf OK >/dev/null 2>&1
+mut_row "control blank file"    A12-token auto-label-security.yml 'd' wf OK >/dev/null
+if (( PASS != _pc_p || FAIL != _pc_f + 3 || CASES != _pc_c + 3 )); then
+  printf '[FATAL] mut_row passed a row that must fail\n' >&2
+  exit 2
+fi
+PASS=$_pc_p; FAIL=$_pc_f; CASES=$_pc_c
 AWPI=apply-web-platform-infra.yml
 mut_row "an exempt workflow starts planning the root" A6-exempt-no-root-planner apply-github-infra.yml 's#^  INFRA_DIR: infra/github#  INFRA_DIR: apps/web-platform/infra#'
 mut_row "an exempt workflow calls a local reusable workflow" A8-exempt-no-reusable-loader apply-github-infra.yml 's#^jobs:$#jobs:\n  smuggle:\n    uses: ./.github/workflows/bastion-host-create.yml#'
@@ -1141,9 +1174,15 @@ mut_row "the loader path gains a trailing slash"     A12-classify         canary
 mut_row "a job env aliases the deploy-channel token" A12-token            canary-status.yml      's#^  read-canary-status:$#&\n    env: {X: "${{ secrets.doppler_token_deploy_channel }}"}#'
 mut_row "an escaped loader call in a workflow without one" A12-narrow-set auto-label-security.yml 's#^jobs:$#jobs:\n  smuggle:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: "./.github/actions/infra\\x2dcredentials"\n        with: {doppler-project: soleur-deploy-channel, doppler-token-deploy-channel: "${{ secrets.\\x44OPPLER_TOKEN_DEPLOY_CHANNEL }}"}#'
 mut_row "an unparseable file hides an escaped loader call" A12-token auto-label-security.yml 's#^jobs:$#jobs:\n  smuggle:\n    runs-on: ubuntu-latest\n    env: {EQ: =}\n    steps:\n      - uses: "./.github/actions/infra\\x2dcredentials"\n        with: {doppler-project: soleur-deploy-channel, doppler-token-deploy-channel: "${{ secrets.\\x44OPPLER_TOKEN_DEPLOY_CHANNEL }}"}#'
-mut_row "an unknown tag hides an escaped loader call" A12-token auto-label-security.yml 's#^jobs:$#jobs:\n  smuggle:\n    runs-on: ubuntu-latest\n    env: !x {A: b}\n    steps:\n      - uses: "./.github/actions/infra\\x2dcredentials"\n        with: {doppler-project: soleur-deploy-channel, doppler-token-deploy-channel: "${{ secrets.\\x44OPPLER_TOKEN_DEPLOY_CHANNEL }}"}#'
+mut_row "a scanner error hides an escaped loader call" A12-token auto-label-security.yml 's#^jobs:$#jobs:\n  smuggle:\n    runs-on: ubuntu-latest\n    env: {A: @b}\n    steps:\n      - uses: "./.github/actions/infra\\x2dcredentials"\n        with: {doppler-project: soleur-deploy-channel, doppler-token-deploy-channel: "${{ secrets.\\x44OPPLER_TOKEN_DEPLOY_CHANNEL }}"}#'
 # A date scalar is readable, so it must stay OK (the one row that expects OK).
-mut_row "a date scalar in a workflow"                A12-token            auto-label-security.yml 's#^jobs:$#env: {D: 2026-01-01, T: 2026-01-01T00:00:00Z}\njobs:#' wf OK
+mut_row "a date scalar in a workflow"                A12-token            auto-label-security.yml "$DATE_SED" wf OK
+mut_row "two date keys read as one"                  A12-token            auto-label-security.yml 's#^jobs:$#env: {2026-01-01T00:00:00Z: "${{ secrets.X }}", 2026-01-01T00:00:00.0Z: x}\njobs:#'
+mut_row "a merge key is shadowed"                    A12-token            auto-label-security.yml 's#^jobs:$#env: {<<: {X: "${{ secrets.X }}"}, X: a}\njobs:#'
+mut_row "a tag changes a scalar"                     A12-token            auto-label-security.yml 's#^jobs:$#env: {X: !!null "${{ secrets.X }}"}\njobs:#'
+DOT="$(mirror dot_named_workflow)"
+ln -s "$WFDIR/auto-label-security.yml" "$DOT/wf/.x.yml"
+if grep -q '^RED A12-token .*\.x\.yml' <<<"$(analyze "$DOT/wf" "$DOT/action.yml")"; then ok "MUT a dot-named workflow: A12-token RED"; else no "MUT a dot-named workflow stayed green or crashed"; fi
 mut_row "a tagged collection hides a job env"        A12-narrow-jobs      canary-status.yml      's#^  read-canary-status:$#&\n    env: !!set {X: "${{ secrets.DOPPLER_TOKEN }}"}#'
 mut_row "a tagged step hides a narrow call"          A12-token            auto-label-security.yml 's#^jobs:$#jobs:\n  smuggle:\n    runs-on: ubuntu-latest\n    steps:\n      - !!set {uses: ./.github/actions/infra-credentials, with: {doppler-project: soleur-deploy-channel}}#'
 mut_row "a workflow without a loader names the token" A12-token           auto-label-security.yml 's#^jobs:$#env: {X: "${{ secrets.doppler_token_deploy_channel }}"}\njobs:#'
@@ -1168,7 +1207,7 @@ mut_row "a second narrow job is appended"            A12-narrow-set       canary
 mkdir -p "$WORK/walk/.github/actions/w"
 printf 'echo "$doppler_token_deploy_channel"\n' > "$WORK/walk/.github/actions/w/x.sh"
 o="$(run_analyzer "$WFDIR" "$ACTION" "$EXEMPT_WF" "$PLAN_ONLY" "$EXEMPT_LIST" "$WORK/walk")"
-if grep -q "^RED A12-token .*actions/w/x.sh: mentioned outside a workflow" <<<"$o"; then ok "MUT a file beside the workflows names the token: A12-token RED"; else no "MUT a file beside the workflows names the token: stayed green ($(grep -m1 -E ' A12-token |^CRASH' <<<"$o"))"; fi
+if grep -q "^RED A12-token .*actions/w/x.sh: mentions DOPPLER_TOKEN_DEPLOY_CHANNEL outside a workflow" <<<"$o"; then ok "MUT a file beside the workflows names the token: A12-token RED"; else no "MUT a file beside the workflows names the token: stayed green ($(grep -m1 -E ' A12-token |^CRASH' <<<"$o"))"; fi
 
 # Script-list mutations: the lists come from the script, so drive the analyzer with mutated lists.
 o="$(analyze "$WFDIR" "$ACTION" "$EXEMPT_WF key-rotate.yml" "$EXEMPT_LIST")"
@@ -1606,8 +1645,8 @@ if (( PASS + FAIL != CASES )); then
   printf 'CONSERVATION FAILED: PASS(%s)+FAIL(%s) != CASES(%s)\n' "$PASS" "$FAIL" "$CASES" >&2
   exit 1
 fi
-# 173 rows ran when measured (2026-12-01).
-MIN_ASSERTIONS=173
+# 177 rows ran when measured (2026-12-01).
+MIN_ASSERTIONS=177
 TOTAL=$((PASS + FAIL))
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s assertions ran, floor is %s\n' "$TOTAL" "$MIN_ASSERTIONS" >&2
