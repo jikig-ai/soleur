@@ -335,9 +335,13 @@ discoverability_test:
 ## User-Brand Impact
 
 - **If this lands broken, the user experiences:** the app stays on the build of 2026-11-30 (`4d9d20efb5`), with no fix or
-  feature reaching production, and migrations that can land without their code.
+  feature reaching production, and migrations that can land without their code. The Inngest watchdog and restart stay
+  down, and a key rotation can write new keys without redeploying the app.
 - **If this leaks, the user's data is exposed via:** nothing new. The change adds no credential and prints none. A wrong
-  skip would let a Terraform job run without the migration check, whose condition is already green.
+  skip would let a Terraform job run against the `soleur.ai` DNS records, the tunnel and the state object without the
+  migration check. The condition set and check (12) prevent that; the check being green today does not. If a migration
+  window reopens, deploys and probes run ungated, as before #13006, and the in-flight check still refuses to migrate
+  while one runs.
 - **Brand-survival threshold:** aggregate pattern
 - **Threshold decision (challengeable):** it blocks every release for everyone but exposes no single user's data, so the
   single-user tier does not fit and `none` understates it.

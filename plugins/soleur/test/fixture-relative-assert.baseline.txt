@@ -640,7 +640,7 @@
 4	tests/scripts/test-cf-account-migrate-gate.sh
 1	tests/scripts/test-cf-account-migration-bootstrap.sh
 1	tests/scripts/test-cf-account-migration-runbook.sh
-29	tests/scripts/test-cf-account-migration-scope.sh
+30	tests/scripts/test-cf-account-migration-scope.sh
 1	tests/scripts/test-cf-old-login-token-remint-browser.sh
 2	tests/scripts/test-git-data-birth-readiness-gate.sh
 1	tests/scripts/test-inngest-host-dark-gate.sh

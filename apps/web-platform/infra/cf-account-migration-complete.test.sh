@@ -561,14 +561,20 @@ row_wrap_gated_unlisted_job() {
   [[ $RC -eq 1 ]] && has "$WORK/c7" "verdict=cf-account-migration-in-progress"
 }
 
+row_wrap_narrow_refused() {
+  run_wrap "$1" "$WORK/c19" "$COMPLETE" web-platform-release.yml deploy workflow_run "" "${NARROW[@]}" CFAM_DOPPLER_TOKEN_LEGACY="dp.st.WRONG"
+  [[ $RC -eq 2 ]] && has "$WORK/c19" "scope=gated mode=full job=deploy narrow_refused=CFAM_DOPPLER_TOKEN_LEGACY" \
+    && has "$WORK/c19" "do not add a state credential" && ! has "$WORK/c19" "dp.st.WRONG"
+}
+
 check "C1 exempt workflow passes through without touching aws or doppler" row_wrap_exempt_passthrough "$SCRIPT"
 check "C2 Tier-B TF_STATE_AWS_* pair: copied via env (never argv), complete -> rc 0, work dir removed" row_wrap_tierb_complete "$SCRIPT"
 check "C3 legacy path: AWS_* read from prd_terraform with the legacy token, masked, complete -> rc 0" row_wrap_legacy_creds "$SCRIPT"
 check "C4 copy failure fails closed (rc 2, reason=copy-failed), work dir removed" row_wrap_copy_failure "$SCRIPT"
 run_wrap "$SCRIPT" "$WORK/c8" "$COMPLETE" apply-web-platform-infra.yml apply push "" "${TIERB[@]}" STUB_AWS_MODE=empty
 check "C5 a copy that exits 0 but writes nothing fails closed (rc 2)" eval '[[ $RC -eq 2 ]] && has "$WORK/c8" "reason=copy-failed"'
-run_wrap "$SCRIPT" "$WORK/c9" "$COMPLETE" apply-web-platform-infra.yml apply push ""
-check "C6 no credential at all fails closed (rc 2) and never calls aws" eval '[[ $RC -eq 2 ]] && has "$WORK/c9" "reason=no-credentials-none" && ! grep -q "s3 cp" "$WORK/c9.calls"'
+run_wrap "$SCRIPT" "$WORK/c9" "$COMPLETE" apply-web-platform-infra.yml apply push "" CFAM_NARROW_REFUSED=INHERITED
+check "C6 no credential at all fails closed (rc 2), never calls aws, names no refused narrow load" eval '[[ $RC -eq 2 ]] && has "$WORK/c9" "reason=no-credentials-none" && ! has "$WORK/c9" "narrow_refused" && ! has "$WORK/c9" "INHERITED" && ! grep -q "s3 cp" "$WORK/c9.calls"'
 run_wrap "$SCRIPT" "$WORK/c10" "$COMPLETE" apply-web-platform-infra.yml apply push "" TF_STATE_AWS_ACCESS_KEY_ID="$TB_ID"
 check "C7 a half-set Tier-B pair fails closed (rc 2)" eval '[[ $RC -eq 2 ]] && has "$WORK/c10" "reason=no-credentials-tier_b_half_set"'
 run_wrap "$SCRIPT" "$WORK/c11" "$COMPLETE" apply-web-platform-infra.yml apply push "" CFAM_DOPPLER_TOKEN_LEGACY="dp.st.WRONG" STUB_LEGACY_ID="$LG_ID" STUB_LEGACY_SECRET="$LG_SEC"
@@ -585,12 +591,13 @@ check "C13 exempt job passes through with no credential and no aws call" eval '[
 run_wrap "$SCRIPT" "$WORK/c17" "$WORK/c-inprog.json" web-platform-release.yml deploy workflow_run "" "${NARROW[@]}"
 check "C17 a deploy-channel-only load passes with no aws or doppler call, migration in progress or not" eval '[[ $RC -eq 0 ]] && [[ ! -s "$WORK/c17.calls" ]] && has "$WORK/c17" "scope=exempt-load name=deploy-channel"'
 run_wrap "$SCRIPT" "$WORK/c18" "$COMPLETE" web-platform-release.yml deploy workflow_run "" CFAM_LOAD_SOURCE=tier_b_deploy_channel CFAM_BROAD_TOKEN_PASSED=true
-check "C18 a narrow load that also passed the broad token is gated (rc 2)" eval '[[ $RC -eq 2 ]] && has "$WORK/c18" "scope=gated mode=full"'
-run_wrap "$SCRIPT" "$WORK/c19" "$COMPLETE" web-platform-release.yml deploy workflow_run "" "${NARROW[@]}" CFAM_DOPPLER_TOKEN_LEGACY="dp.st.WRONG"
-check "C19 a narrow load that also passed the legacy token is gated (rc 2)" eval '[[ $RC -eq 2 ]] && has "$WORK/c19" "scope=gated mode=full"'
+check "C18 a narrow load that also passed the broad token is gated (rc 2) and says why" eval '[[ $RC -eq 2 ]] && has "$WORK/c18" "scope=gated mode=full job=deploy narrow_refused=CFAM_BROAD_TOKEN_PASSED"'
+check "C19 a narrow load that also passed the legacy token is gated (rc 2) and says why, never the value" row_wrap_narrow_refused "$SCRIPT"
+C14_SKIPPED=0
 NOAWS_PATH="$WORK/nobin:$(dirname "$REAL_JQ"):/bin"
 if PATH="$NOAWS_PATH" command -v aws >/dev/null 2>&1; then
-  printf '  [skip] C14: an aws CLI sits beside jq or in /bin, so "aws missing" cannot be staged (floor allows this one skip)\n'
+  C14_SKIPPED=1
+  printf '  [skip] C14: an aws CLI sits beside jq or in /bin, so "aws missing" cannot be staged (the floor counts this one skip)\n'
 else
   run_wrap "$SCRIPT" "$WORK/c14" "$COMPLETE" apply-web-platform-infra.yml apply push "" "${TIERB[@]}" PATH="$NOAWS_PATH"
   check "C14 aws CLI absent fails closed (rc 2)" eval '[[ $RC -eq 2 ]] && has "$WORK/c14" "reason=aws-cli-missing"'
@@ -667,6 +674,7 @@ done
 mut_row "narrow branch above the ref parse"       row_narrow_bad_ref_gated     "$NL; s/^  local wf=\"\" w j\$/&\\n${BR}/"
 mut_row "narrow branch above the exempt loop"     row_narrow_exempt_workflow   "$NL; s/^  for w in .*CFAM_EXEMPT_WORKFLOWS.*\$/${BR}\\n&/"
 mut_row "narrow branch above the web-2 exception" row_narrow_web2_gated        "$NL; s/^  if .*wf\" == \"apply-web-platform-infra.yml.*\$/${BR}\\n&/"
+mut_row "refused narrow name not reported"        row_wrap_narrow_refused      's/^    CFAM_NARROW_REFUSED="\$v"$/    :/'
 mut_row "narrow load never recognised"            row_narrow_exempt            's/^cfam_narrow_load\(\) \{$/&\n  return 1/'
 
 # ── verdict ────────────────────────────────────────────────────────────────────────────────
@@ -675,9 +683,9 @@ if (( PASS + FAIL != CASES )); then
   printf 'CONSERVATION FAILED: PASS(%s)+FAIL(%s) != CASES(%s) — a verdict was dropped or the helpers were neutered.\n' "$PASS" "$FAIL" "$CASES" >&2
   exit 1
 fi
-# 155 rows ran when measured (2026-12-01); C14 may skip on a host whose aws sits beside jq.
-MIN_ASSERTIONS=154
-TOTAL=$((PASS + FAIL))
+# 156 rows ran when measured (2026-12-01); C14 may skip on a host whose aws sits beside jq.
+MIN_ASSERTIONS=156
+TOTAL=$((PASS + FAIL + ${C14_SKIPPED:-0}))
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s assertions ran, floor is %s — rows were skipped, truncated, or the assertion machinery was neutered.\n' "$TOTAL" "$MIN_ASSERTIONS" >&2
   exit 1

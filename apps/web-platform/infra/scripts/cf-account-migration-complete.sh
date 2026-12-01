@@ -12,7 +12,8 @@
 #       Reads only env: CFAM_WORKFLOW_REF, CFAM_JOB, CFAM_EVENT_NAME, CFAM_WEB_HOST_KEY,
 #       CFAM_DOPPLER_TOKEN_LEGACY, CFAM_LOAD_SOURCE, CFAM_BROAD_TOKEN_PASSED,
 #       TF_STATE_AWS_ACCESS_KEY_ID, TF_STATE_AWS_SECRET_ACCESS_KEY, RUNNER_TEMP, and (empty or not
-#       only) the other names in cfam_narrow_load. There is no skip knob, by design.
+#       only) the other names in cfam_narrow_load. No input is a skip knob, by design: the one
+#       load-level skip is cfam_narrow_load, decided from the arm that ran.
 #
 # Exit codes: 0 complete (or out of scope), 1 incomplete, 2 unreadable / usage error.
 #
@@ -54,7 +55,9 @@ readonly P="cf-account-migration-complete"
 
 # SCOPE (CTO D1, 2026-11-19): deny by default. EVERY workflow that calls the infra-credentials
 # loader is gated unless it is named below. A new workflow, or a renamed one, is therefore gated
-# until a reviewed diff names it here. The exempt names are the plan-only / migrator workflows and
+# until a reviewed diff names it here, except a load that ran only the deploy-channel arm
+# (cfam_narrow_load, #9294), whose callers are the reviewed NARROW_WANT rows of check (12) in
+# tests/scripts/test-cf-account-migration-scope.sh. The exempt names are the plan-only / migrator workflows and
 # the loader callers that never plan or apply apps/web-platform/infra (other roots, or no
 # Terraform at all). tests/scripts/test-cf-account-migration-scope.sh checks each name is a real
 # loader caller and that no exempt workflow outside the plan-only pair (or a repo script it runs
@@ -198,16 +201,23 @@ cfam_evaluate() {
   return 0
 }
 
-# cfam_narrow_load: 0 only for a load that carries no way to read or write Terraform state (#9294):
-# the deploy-channel arm ran, no broad token was passed, and no credential below is in the env.
+# cfam_narrow_load: 0 only when the deploy-channel arm ran, no broad token was passed, and none of
+# the seven names below is set (#9294). Any other credential is kept out of a narrow job by check (12)
+# of the scope suite. RESIDUAL: a state-capable credential under any other name that arrives in the
+# soleur-deploy-channel payload is not seen at run time.
+# CFAM_NARROW_REFUSED: the NAME (never a value) that refused a load the narrow arm ran, else empty.
 cfam_narrow_load() {
   local v
+  CFAM_NARROW_REFUSED=""
   [[ "${CFAM_LOAD_SOURCE:-}" == tier_b_deploy_channel ]] || return 1
+  CFAM_NARROW_REFUSED=CFAM_BROAD_TOKEN_PASSED
   [[ "${CFAM_BROAD_TOKEN_PASSED:-}" == false ]] || return 1
   for v in CFAM_DOPPLER_TOKEN_LEGACY TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY \
     AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY DOPPLER_TOKEN DOPPLER_TOKEN_TF; do
+    CFAM_NARROW_REFUSED="$v"
     [[ -z "${!v:-}" ]] || return 1
   done
+  CFAM_NARROW_REFUSED=""
 }
 
 # cfam_scope — prints "exempt-workflow <wf>", "exempt-job <job>", "exempt-load deploy-channel",
@@ -272,7 +282,10 @@ cfam_resolve_creds() {
 }
 
 cfam_from_r2() {
-  local decision kind mode
+  local decision kind mode advice=""
+  # Emptied here too, so an inherited value is never printed. cfam_scope runs in a subshell, so the
+  # refused name is read from a second call below; it only words the log.
+  CFAM_NARROW_REFUSED=""
   decision="$(cfam_scope)"
   kind="${decision%% *}"
   mode="${decision#* }"
@@ -283,10 +296,14 @@ cfam_from_r2() {
     gated) ;;
     *) _cfam_unreadable scope-undecidable "the scope decision returned nothing usable"; return 2 ;;
   esac
-  printf '%s scope=gated mode=%s job=%s\n' "$P" "$mode" "${CFAM_JOB:-<unset>}"
+  cfam_narrow_load || :
+  if [[ -n "$CFAM_NARROW_REFUSED" ]]; then
+    advice=". This deploy-channel load was not skipped because of ${CFAM_NARROW_REFUSED}: remove that input or variable from the job, do not add a state credential"
+  fi
+  printf '%s scope=gated mode=%s job=%s%s\n' "$P" "$mode" "${CFAM_JOB:-<unset>}" "${CFAM_NARROW_REFUSED:+ narrow_refused=$CFAM_NARROW_REFUSED}"
 
   if ! cfam_resolve_creds; then
-    _cfam_unreadable "no-credentials-${CFAM_CRED_SOURCE:-none}" "no read credential for the web-platform state object (Tier-B TF_STATE_AWS_* absent and the legacy prd_terraform read did not yield AWS_*)"
+    _cfam_unreadable "no-credentials-${CFAM_CRED_SOURCE:-none}" "no read credential for the web-platform state object (Tier-B TF_STATE_AWS_* absent and the legacy prd_terraform read did not yield AWS_*)${advice}"
     return 2
   fi
   command -v aws >/dev/null 2>&1 || { _cfam_unreadable aws-cli-missing "the aws CLI is not on PATH"; return 2; }

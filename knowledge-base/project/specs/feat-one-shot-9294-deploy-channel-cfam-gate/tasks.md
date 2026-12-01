@@ -20,5 +20,8 @@ Plan: `knowledge-base/project/plans/2026-12-01-fix-deploy-channel-loader-migrati
 
 - [x] 3.1 Mutation and harness rows of the Guard Contract; raise both floors
 - [x] 3.2 ADR-329 amendment and runbook clause
+- [x] 3.2a Review fixes on `446aa38c8c` (rulings R1 to R8)
 - [ ] 3.3 Run the listed suites one at a time; re-pin baselines only where a guard asks
-- [ ] 3.4 Merge with the `[skip-web-platform-apply]` line; post-merge read-only checks; comment on #9294
+- [ ] 3.4 Merge with the `[skip-web-platform-apply]` line; post-merge read-only checks; comment on #9294, naming the open live proof of the
+  broad path: the first non-skipped `apply-web-platform-infra.yml` run after the merge logs `scope=gated` and
+  `verdict=cf-account-migration-complete`
