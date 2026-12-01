@@ -315,14 +315,31 @@ else
 fi
 echo ""
 
+# A7 (#12906): the re-measure suite runs on exactly the FIRST vitest shard of any matrix size, and on a local full run. The
+# block is executed with stubs, so `1/*` turned into `9/*` (declined on every CI leg) reds.
+echo "A7: the re-measure suite runs on the first vitest shard and with no shard, and declines by name elsewhere"
+A7_BLOCK="$(awk '/if \[\[ -z "\$\{VITEST_SHARD:-\}" \|\| /{p=1} p{print} p && /^  fi$/{exit}' <<<"$BLOCK")"
+a7() { (
+  run_suite() { echo "run $1"; }; skip_suite() { echo "skip $1 $2"; }
+# shellcheck disable=SC2034  # read by the evaluated block
+  if [[ -n "$1" ]]; then VITEST_SHARD="$1"; else unset VITEST_SHARD; fi
+  eval "$2"
+); }
+A7_LABEL=apps/web-platform/test/remeasure-sdk-sandbox-network-cache
+a7_table() { local s; for s in "" 1/1 1/2 1/12 2/2 3/12 11/12; do a7 "$s" "$1"; done | sed "s#$A7_LABEL#L#" | paste -sd, -; }
+A7_WANT="run L,run L,run L,run L,skip L test-webplat-first-shard,skip L test-webplat-first-shard,skip L test-webplat-first-shard"
+check "$A7_WANT" "$(a7_table "$A7_BLOCK")" "run / decline per shard"
+if [[ "$(a7_table "${A7_BLOCK//1\/\*/9\/*}")" != "$A7_WANT" ]]; then pass "a mutant shard pattern is detected (A7 can be driven red)"; else fail "a mutant shard pattern is detected" "A7 is vacuous"; fi
+echo ""
+
 echo "=== Results ==="
 echo "Passed: $PASS"
 echo "Failed: $FAIL"
-# Anti-vacuity floor: 31 assertions run above (16 for the #7498 split arms,
+# Anti-vacuity floor: 33 assertions run above (2 for A7, 16 for the #7498 split arms,
 # 15 for the #12626 battery gate: 7 A5/A6 positive + 8 Guard Contract mutant
 # rows). A refactor that silently drops arms must not read as a pass.
-if (( PASS + FAIL < 31 )); then
-  echo "ANTI-VACUITY FLOOR TRIPPED: only $((PASS + FAIL)) assertions ran, expected 31." >&2
+if (( PASS + FAIL < 33 )); then
+  echo "ANTI-VACUITY FLOOR TRIPPED: only $((PASS + FAIL)) assertions ran, expected 33." >&2
   exit 1
 fi
 if (( FAIL > 0 )); then echo "SOME TESTS FAILED"; exit 1; fi
