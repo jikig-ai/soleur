@@ -354,7 +354,7 @@ list does not. A dialer PR is B, the jump PR, or the connector and registry PR; 
   the directive) and the I2 reading of ADR-114 (2026-09-29). It does not merge
   while a run of any workflow that uses `cf-tunnel-ssh-bridge`, or any run in `terraform-apply-web-platform-host` or
   `web-1-swap`, is queued, waiting for approval or in progress. It makes `verify-tunnel-ingress-origin.sh` expect `ssh.` at
-  the address the role map gives `jump_holder`, so neither the flip nor a reversal turns the push-apply red.
+  the address the role map gives `jump_holder`.
 - **Connector and registry PR, last:** a live second connector on a web host before and during any replace. It amends
   ADR-114 I1 and its stale line "web-2 still runs no connector", this ADR's "through the bastion's connector", and the census in
   `scheduled-inngest-health.yml`. Every connector host reaches all three origins `tunnel.tf` names (`deploy.`, `ssh.`,
@@ -375,5 +375,6 @@ list does not. A dialer PR is B, the jump PR, or the connector and registry PR; 
   - (d) One post-flip CI jump dial with ADR-220 D1a's banner proof, in a read-only mode the jump PR builds that does not
     depend on the store flag and names the holder. Its dispatch is the owner's.
 - **Owner-only, each a typed go naming the exact command:** #13154's D1a, D2, D3 and D4; #13116's rotation act and re-arm,
-  any monitor delete, and check (d)'s dispatch; AC13's dispatch; each drain or reversal merge; each bastion or
+  any monitor delete, and check (d)'s dispatch; AC13's dispatch; each drain or reversal merge; each merge that changes
+  `tunnel_connector_holders`; each bastion or
   git-data replace; the out-of-band Logs source; each merge of B, the jump PR and the connector PR. None is requested here.

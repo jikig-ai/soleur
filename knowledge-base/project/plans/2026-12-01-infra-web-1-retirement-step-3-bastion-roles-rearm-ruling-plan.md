@@ -183,7 +183,7 @@ removed on 2026-12-01; the rulings behind it are rows A to R of `decision-challe
 ### Phase 2 — issue records (the agent runs all of these with `gh`, after the merge)
 
 1. #12867: one comment (rate, the ruling in short form, the link) and one line in its "Preconditions" list naming the addendum and the re-read.
-2. #12871: one comment: ruling C reopens while the jump fallback is web-1.
+2. #12871: one comment: ruling C reopens if this step is about to start and the jump fallback is still web-1.
 3. #13113: one comment: D1b's evidence heading is gone from main; D3 needs the `@<sha>` form.
 4. A new issue for the M2 follow-up (milestone "Post-MVP / Later", `Mandated-By: wg-when-deferring-a-capability-create-a`), linked from #12867.
 
