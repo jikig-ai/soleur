@@ -2,11 +2,11 @@
 title: "Production deploys refused by the account-migration gate after the deploy-channel credential split"
 date: 2026-12-01
 incident_pr: 13239
-incident_window: "2026-11-30T23:09Z to the first green deploy after PR #13239 merges"
-recovery_at: "pending: first release run whose deploy job is green and whose commit production serves"
+incident_window: "2026-11-30T23:09Z to 2026-12-01T15:30Z"
+recovery_at: "2026-12-01T15:30Z"
 suspected_change: "#13006 (383dc19865)"
 brand_survival_threshold: aggregate pattern
-status: ongoing
+status: resolved
 triggers:
   - "web-platform-release deploy job failed on every release run from main"
   - "scheduled-inngest-health failed every 15 minutes"
@@ -29,7 +29,7 @@ exited 2 and the job stopped before it deployed anything.
 
 ## Status
 
-ongoing. It becomes `resolved` when the recovery proof below is recorded on #9294.
+resolved. The recovery proof below is recorded on #9294 (comment 7316049345).
 
 ## Symptom
 
@@ -39,8 +39,8 @@ The last step of `.github/actions/infra-credentials` logged `source=tier_b_deplo
 ## Incident Timeline
 
 - **Start time (first failure):** 2026-11-30T23:09Z
-- **End time (recovered):** pending
-- **Duration (MTTR):** pending
+- **End time (recovered):** 2026-12-01T15:30Z (`verify-peer-deploy` green 15:29:49Z)
+- **Duration (MTTR):** 16 h 21 min
 
 | Actor | Time (UTC) | Action |
 |---|---|---|
@@ -50,6 +50,10 @@ The last step of `.github/actions/infra-credentials` logged `source=tier_b_deplo
 | agent | 2026-12-01T07:22Z | Failure diagnosed and recorded on #9294. |
 | agent-with-ack | 2026-12-01T07:23Z | Owner approved a separate fix PR with a full review. |
 | agent | 2026-12-01T08:10Z | The version-drift check opened #13251 (production is serving a stale build). |
+| agent-with-ack | 2026-12-01T15:14Z | #13239 merged as `f060db92d4`, on the owner's approval above. |
+| agent | 2026-12-01T15:15Z | `scheduled-inngest-health` run 46676991319 green, the first since 23:00Z. |
+| agent | 2026-12-01T15:28Z | Release run 46677262892: `deploy` green; `verify-peer-deploy` green at 15:29Z. |
+| agent | 2026-12-01T15:30Z | #13251 closed. |
 
 ## Participants and Systems Involved
 
@@ -81,8 +85,9 @@ was passed and none of seven credential names is set. Every other load stays gat
 
 ## Recovery verification
 
-Pending the merge. The proof is a release run for the merge commit whose `deploy` and `verify-peer-deploy` jobs are green
-and log `scope=exempt-load`, production serving that commit, and a green `scheduled-inngest-health` run.
+Measured 2026-12-01, all reads. Release run 46677262892 for `f060db92d4`: `deploy` and `verify-peer-deploy` green, both log
+`scope=exempt-load name=deploy-channel`. Production served that commit (`/health`: version 0.416.10). `scheduled-inngest-health`
+run 46676991319 green, its loader logs `scope=exempt-load`.
 
 ---
 
@@ -99,7 +104,7 @@ and log `scope=exempt-load`, production serving that commit, and a green `schedu
 ## Versions of Components
 
 - **Version(s) that triggered the outage:** `383dc19865` (#13006)
-- **Version(s) that restored the service:** pending, PR #13239
+- **Version(s) that restored the service:** `f060db92d4` (#13239), version 0.416.10
 
 ## Impact details
 
@@ -143,5 +148,5 @@ A red deploy job and a probe red every 15 minutes ran overnight with no action. 
 
 | Issue | Action | Status |
 |---|---|---|
-| #9294 | Record the recovery proof, and the open live proof of the broad path (the first non-skipped `apply-web-platform-infra.yml` run logs `scope=gated` and `verdict=cf-account-migration-complete`) | open |
-| #13251 | Confirm the version-drift issue closes when production serves the merge commit | open |
+| #9294 | Recovery proof recorded (comment 7316049345). Live proof of the broad path recorded (comment 7319185375): run 46700794841 logs `scope=gated` and `verdict=cf-account-migration-complete` | done |
+| #13251 | Confirm the version-drift issue closes when production serves the merge commit | done, closed 2026-12-01T15:30Z |
