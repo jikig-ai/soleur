@@ -1445,11 +1445,11 @@ if [ -z "$SKIP_ALL" ]; then
   if [ "$_gt" != 6 ]; then printf 'BRH_GETTY_UNMASKED\n' >&2; die_verdict BRH_GETTY_UNMASKED; fi
   # https-check.sh, offline in the minimal image: the recipe passes, and each way the build could read a
   # non-https or unverified apt config is refused.
-  H="$WORK/hc"; mkdir -p "$H"; _hcn=()
+  HC_DIR="$WORK/hc"; mkdir -p "$HC_DIR"; _hcn=()
   _hc() { # <case> <sed on https.sources> <sed on apt-https.conf> [shell run before the check]
-    mkdir -p "$H/$1"; cp "$WORK/recipe/https.sources" "$WORK/recipe/apt-https.conf" "$WORK/recipe/https-check.sh" "$WORK/recipe/ca.crt" "$H/$1/"
-    [ -z "$2" ] || sed -i "$2" "$H/$1/https.sources"; [ -z "$3" ] || sed -i "$3" "$H/$1/apt-https.conf"
-    printf '%s\n' "${4:-:}" > "$H/$1/pre.sh"; _hcn+=("$1"); }
+    mkdir -p "$HC_DIR/$1"; cp "$WORK/recipe/https.sources" "$WORK/recipe/apt-https.conf" "$WORK/recipe/https-check.sh" "$WORK/recipe/ca.crt" "$HC_DIR/$1/"
+    [ -z "$2" ] || sed -i "$2" "$HC_DIR/$1/https.sources"; [ -z "$3" ] || sed -i "$3" "$HC_DIR/$1/apt-https.conf"
+    printf '%s\n' "${4:-:}" > "$HC_DIR/$1/pre.sh"; _hcn+=("$1"); }
   _hc control "" ""
   _hc noaptconfig "" "" "unset APT_CONFIG"
   _hc srcmissing "" "" "rm /recipe/https.sources"
@@ -1473,7 +1473,7 @@ if [ -z "$SKIP_ALL" ]; then
   _hc mirroruri 's#https://archive.ubuntu.com/ubuntu/#mirror://mirrors.ubuntu.com/mirrors.txt#' ""
   _hc noslash 's#ubuntu/$#ubuntu#' ""
   _hc twouris 's#^URIs: .*#& https://archive.ubuntu.com/ubuntu/#' ""
-  _hr="$(docker run --rm --network none -v "$H:/hc:ro" "$IMG_MIN" sh -c 'for d in /hc/*/; do n=$(basename "$d"); rm -rf /recipe /etc/apt/- /opt/e; cp -a "$d" /recipe
+  _hr="$(docker run --rm --network none -v "$HC_DIR:/hc:ro" "$IMG_MIN" sh -c 'for d in /hc/*/; do n=$(basename "$d"); rm -rf /recipe /etc/apt/- /opt/e; cp -a "$d" /recipe
     (export APT_CONFIG=/recipe/apt-https.conf; . /recipe/pre.sh; bash /recipe/https-check.sh >/dev/null 2>&1); printf "%s=%s " "$n" "$?"; done' 2>&1)"
   _hw=""; while read -r _n; do [ "$_n" = control ] && _hw="${_hw}control=0 " || _hw="$_hw$_n=1 "; done < <(printf '%s\n' "${_hcn[@]}" | LC_ALL=C sort)
   chk "image: https-check.sh passes the recipe and refuses $((${#_hcn[@]} - 1)) broken copies of it" "$([ "$_hr" = "$_hw" ]; echo $?)" "got=[$_hr] want=[$_hw]"
