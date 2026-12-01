@@ -8,7 +8,9 @@
 #
 # NOTIFY-ONLY (CTO ruling A, 2026-11-29). The tracker closes by its checklist, never by a script, so the EXIT trap turns
 # every exit this file did not decide into 3 (0 would let the sweeper close it; 1 would report a failure). Death by a
-# signal is the exception: it keeps 128+N (143 for TERM), which the sweeper reports as TRANSIENT. The exits:
+# direct signal keeps 128+N (143 for TERM), which the sweeper reports as TRANSIENT; the trap may then still print its
+# `unplanned_exit` line, whose `rc=` is the last command's status. The sweeper's own time cap is reported as CANNOT
+# ESTABLISH instead. The exits:
 #   2 = NOT YET           not_live: the newest row is another version (before the flip, or after a rollback).
 #                         not_serving: the target is installed but the row is not http_code=200, server_active=active and
 #                         a positive registry_fns (a new host waits here until `op=resume`).

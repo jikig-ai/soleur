@@ -158,7 +158,7 @@ The sweep is `git grep -nE '(^|[^0-9.])v?1\.45\.1([^0-9]|$)'` over
 | `apps/web-platform/server/inngest/functions/agent-on-spawn-requested.ts`, `apps/web-platform/test/server/inngest/agent-on-spawn-lifecycle.test.ts` (measured on both) | history |
 | `scripts/cutover-inngest.sh` (dual-version migration record) | history |
 | `scripts/encryption-posture-ledger.json` (dated measurement) | history |
-| `scripts/followthroughs/inngest-cli-apply-window-7463.sh` (retired; PR 2 deletes it) | history |
+| `scripts/followthroughs/inngest-cli-version-12787.test.sh` (probe rows and pin mutants) | fixture |
 | `ADR-078`, `ADR-100`, `ADR-243`, `ADR-251`, `ADR-294` (dated findings and amendments) | history |
 | `knowledge-base/engineering/operations/runbooks/inngest-server.md` (version format example; poll semantics on both) | fixture, history |
 | `knowledge-base/engineering/operations/runbooks/cloud-scheduled-tasks.md` (cron health check on both) | history |

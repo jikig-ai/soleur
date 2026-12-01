@@ -1,7 +1,7 @@
 # Session State
 
 ## Plan Phase
-- Plan file: knowledge-base/project/plans/2026-11-29-chore-inngest-cli-pin-bump-v1-53-0-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261201-164552-2026-11-29-chore-inngest-cli-pin-bump-v1-53-0-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-inngest-cli-pin-bump-v1-53-0-20261129T091730Z
 - cto_spawns=1
