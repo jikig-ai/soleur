@@ -5899,6 +5899,23 @@ case "$COMPONENT" in
       run_workspace_isolation_probe || true
     fi
 
+    # #12857 (#12824 F4): cron plugin-mount readiness gate. The same invariants resolveCronPluginRoot() enforces on every
+    # cron spawn (manifest present, `.seed-complete` present, root and hooks/ not writable by the app user) are checked
+    # in the CANARY container, so a broken mount (missing :ro, failed seed) fails the deploy before any cron runs instead
+    # of surfacing as a fail-closed cron-plugin-root-untrusted run. Runs as the container's app user, like the cron spawn.
+    if [[ "$CANARY_HEALTHY" == "true" ]]; then
+      PLUGIN_MOUNT_RC=0
+      docker exec soleur-web-platform-canary /bin/sh -c 'R=/app/shared/plugins/soleur; [ -f "$R/.claude-plugin/plugin.json" ] || exit 11; [ -f "$R/.seed-complete" ] || exit 12; if [ -w "$R" ] || [ -w "$R/hooks" ]; then exit 13; fi' || PLUGIN_MOUNT_RC=$?
+      if (( PLUGIN_MOUNT_RC != 0 )); then
+        PLUGIN_MOUNT_LINE="DEPLOY_ROLLBACK: cron plugin mount unusable in $IMAGE:$TAG rc=$PLUGIN_MOUNT_RC (11=manifest missing, 12=seed incomplete, 13=writable)"
+        logger -t "$LOG_TAG" "$PLUGIN_MOUNT_LINE" || printf '%s\n' "$PLUGIN_MOUNT_LINE"
+        CANARY_FAIL_REASON="canary_plugin_mount_untrusted"
+        CANARY_HEALTHY=false
+      else
+        logger -t "$LOG_TAG" "PLUGIN_MOUNT_OK: cron plugin mount verified in $IMAGE:$TAG" || true
+      fi
+    fi
+
     # #8609 (plan §3.3): the GitHub App key check is the last gate before promotion.
     if [[ "$CANARY_HEALTHY" == "true" ]] && ! github_app_key_canary_check; then
       CANARY_HEALTHY=false
