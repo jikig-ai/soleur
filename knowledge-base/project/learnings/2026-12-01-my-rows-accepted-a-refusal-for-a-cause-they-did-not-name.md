@@ -16,7 +16,7 @@ GitHub release downloads returned HTTP 618 to CI runners from 2026-11-30T23:06Z 
 stopped before plan: two at `terraform init`, one at the Doppler CLI download. `curl --retry 3` never retried, because curl does not
 treat 618 as transient; terraform 1.10.5 makes one attempt per provider ZIP and has no setting for it.
 
-The fix was small: a bounded retry script and three curl flags. It passed its own suites, and the review panel then found six P2s.
+The fix was small: a bounded retry script and a few curl flags. It passed its own suites, and the review panel then found six P2s.
 Five were in the tests. Five rows went green for a failure other than the one they name:
 
 - T5 said "the last attempt's exit code", with a stub that returned the same code each time.
@@ -26,7 +26,8 @@ Five were in the tests. Five rows went green for a failure other than the one th
 
 ## Solution
 
-- Every refusal row now asserts the refuser: the message text and the number of requests, not only a non-zero exit.
+- The rows D3, D4 and T7 (empty or unset `INFRA_DIR`) now assert the refuser by its message text, and D3 and D4 also the number of
+  requests, not only a non-zero exit.
 - The stub returns a different code per attempt, and the arguments are compared in order.
 - The 429 fixture became a 304: curl exits 0 with no file on a 304 in both curl 8.5.0 and 8.23.0, while the 429 case exits 22 on 8.5.0.
 
@@ -39,15 +40,16 @@ Two more, each measured here:
 
 - **A signal trap in a script a workflow step calls is dead code unless the step uses `exec`.** The runner sends INT, then TERM 7.5 s
   later, to the step's own shell only. Without `exec` the retry loop outlived the cancelled step and made further attempts. The
-  ruling that called the trap sufficient was made from reading; a replay of the two signals refuted it.
-- **A wider matcher can be a narrower one.** The row "no other terraform init" was fixed twice. The first fix missed
+  ruling that called the trap sufficient was measured on the helper alone, without the step shell above it; a replay of the two
+  signals through that shell refuted it.
+- **A wider matcher can be a narrower one.** The row "no other terraform init" was changed three times. The first change missed
   `-chdir=${{ … }}`; the second caught that and lost `terraform init; …`, `(… terraform init)` and `bash -c "terraform init"`,
-  which the old one matched. Keep one list of spellings and run the old and the new matcher over all of it before committing.
+  which the old one matched; the third holds. Keep one list of spellings and run the old and the new matcher over all of it before committing.
 
 ## Session Errors
 
 1. **The first T8 fix and the second T8 fix each left spellings out** — Recovery: boundary `init([^[:alnum:]_-]|$)`, ten spellings run through it, and a full panel on the result. **Prevention:** diff the old and new matcher over one spelling list (above).
-2. **Planning accepted "the INT trap covers a cancel" from reading** — Recovery: CTO ruling amended, `exec` at both call sites, T8 pins it. **Prevention:** replay INT then TERM to the step pid before writing a sentence about cancellation.
+2. **Planning accepted "the INT trap covers a cancel" from a measurement of the helper alone** — Recovery: CTO ruling amended, `exec` at both call sites, T8 pins it. **Prevention:** replay INT then TERM to the step pid before writing a sentence about cancellation.
 3. **Two neighbouring suites were run by a wrong path (rc 127)** — Recovery: correct paths, both green. **Prevention:** take the path from `git ls-files`, and read rc 127 as "not run".
 4. **I told the owner the failing providers shared one publisher** — Recovery: corrected in the same session. **Prevention:** list the provider and its publisher per run before naming a pattern.
 5. **A commit in the same call as a sandbox variable was refused by the commit hook** — Recovery: two calls. **Prevention:** put `git commit` in a call that has no expanded path in it.

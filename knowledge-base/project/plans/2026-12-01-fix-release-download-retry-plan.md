@@ -409,7 +409,7 @@ on a host that will still recover: with `bootstrap-exit-*` rows present, wait fo
 - [ ] PM2 Post on #9294 that this PR edits only the download line; note on #12440 that 13 init sites remain. (The parent posts both.)
 - [ ] PM3 Re-run the read-and-judge preflight from `main`, within 30 minutes of the dispatch, after the per-merge apply run has finished (a red at its own init counts as finished). The 30 minutes are read at plan time.
 - [ ] PM4 Ask the owner for a **fresh typed go**, naming the host-boot residual and the second, self-recovering download. The earlier go does not carry over. Merging this PR authorizes no dispatch.
-- [ ] PM5 If the go comes: read the replace run's annotations. A `terraform init attempt n/4` warning on a green run means the retry was used. A retried Doppler download leaves only a `curl: (22)` line in the `Load infra credentials` log.
+- [ ] PM5 If the go comes: read the replace run's annotations. A `terraform init attempt n/4` warning on a green run means the retry was used. A retried Doppler download leaves only a `curl: (NN)` line (22 for an HTTP refusal, 28 for a timeout) in the `Load infra credentials` log.
 
 ## Merge Behaviour
 
