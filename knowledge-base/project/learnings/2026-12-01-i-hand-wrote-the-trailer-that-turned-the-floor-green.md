@@ -42,6 +42,8 @@ A gate that fails on correct work is a finding to report. Writing the string it 
 10. **Issued a commit and push in parallel with the write that fed them; the write was blocked, the commit was empty, and `ci_cycles` was counted for a no-op push.** Recovery: redone in order. **Prevention:** a commit waits for the write's result, and a tally tick waits for a push that moved the remote head.
 11. **The seat-liveness sweep printed `status=crash` for seats that reported in full.** Recovery: none needed, no heartbeat was written. **Prevention:** write the heartbeat at spawn.
 12. **The stop hook fired on an unkept promise.** Recovery: end the turn with a `Paused:` line. **Prevention:** same.
+13. **Records gave acts the wrong state: the plan said post-merge issue copies were done, this learning said a trailer was superseded before it was, and `session-state.md` said a posted comment was owed.** Recovery: corrected in `a81d62d076`. **Prevention:** record an act only after it happens, and re-read "done", "owed" and "superseded" before each commit.
+14. **Read `$?` after a pipe to `tail`, so the status printed was `tail`'s.** Recovery: the trailer was read back from the commit. **Prevention:** no pipe on a command whose status is the evidence.
 
 ## Tags
 category: workflow-issues
