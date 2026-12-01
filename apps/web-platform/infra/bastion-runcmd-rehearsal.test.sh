@@ -763,11 +763,12 @@ eval "$(apt-config shell S Dir::Etc::sourcelist/f P Dir::Etc::sourceparts/d C Ac
 [ -n "$P" ] && [ ! -e "$P" ] || r="$r sourceparts=${P:-unset}"
 [ "${C:-}" = /recipe/ca.crt ] && [ -s /recipe/ca.crt ] || r="$r cainfo=${C:-unset}"
 U="$(grep '^URIs:' /recipe/https.sources 2>/dev/null)"
-[ -n "$U" ] && ! printf '%s\n' "$U" | grep -qv '^URIs: https://[^ ]*/$' || r="$r uris=[$U]"
+[ -n "$U" ] && [ -z "$(printf '%s\n' "$U" | grep -v '^URIs: https://[^ ]*/$')" ] || r="$r uris=[$U]"
 grep -q 'http:' /recipe/https.sources 2>/dev/null; [ $? -eq 1 ] || r="$r plain-http-or-unreadable"
 ! grep -qi '^Trusted:' /recipe/https.sources || r="$r trusted"
 # The recipe sets none of these, so any value is refused (apt reads off, 0x0, disable... as false).
-! apt-config dump 2>/dev/null | grep -qiE '::Verify-(Peer|Host) |^Acquire::https::[^ ]+::|^APT::Get::AllowUnauthenticated ' || r="$r verify-or-per-host"
+V="$(apt-config dump 2>/dev/null | grep -iE '::Verify-(Peer|Host) |^Acquire::https::[^ ]+::|^APT::Get::AllowUnauthenticated ')"
+[ -z "$V" ] || r="$r verify-or-per-host"
 [ "$AI$AD$AW" = falsefalsefalse ] || r="$r allow-insecure=$AI/$AD/$AW"
 [ -z "$r" ] || { echo "BRH_BUILD_NOT_HTTPS:$r" >&2; exit 1; }
 SH
