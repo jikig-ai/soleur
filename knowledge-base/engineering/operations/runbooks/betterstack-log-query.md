@@ -413,7 +413,8 @@ Live standing alarms over this source:
   precedes it (cause unmeasured, consistent with window back-dating). The incident was still open,
   `resolved_at` null, at the one read on 2026-11-30. That the evaluator delivered a non-zero value for this
   predicate shape is an INFERENCE; the discriminating control is the production alert, inverted in the same
-  apply, which opened no incident. It shows the canary fired once and does not show continued evaluation.
+  apply, which had opened no incident at the one read on 2026-11-30. It shows the canary fired once and does
+  not show continued evaluation.
   PR 13218 (tracker #12878) removed it from the config; the retirement record and the recovery are in the
   silence-alert bullet of [`inngest-server.md`](./inngest-server.md). Until the destroy is applied its
   incident stays open: do not resolve it or close its mirror issue by hand. No live positive control
