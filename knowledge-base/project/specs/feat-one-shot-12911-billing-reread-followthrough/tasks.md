@@ -34,8 +34,8 @@ keyword.
   EXIT trap; any curl rc != 0 is V3 whatever `-w` printed; `jq -s` exactly-one-object check; jq
   validation emitting `floor | tostring` with every jq stderr sent to `/dev/null`; bash `^[0-9]+$`
   re-check.
-- 3.3 Ledger read: `git rev-parse --verify -q origin/main`, `git show origin/main:knowledge-base/operations/expenses.md`,
-  anchored row regex, exactly-one-match rule.
+- 3.3 Ledger read: `git show-ref --verify -s refs/remotes/origin/main`, `git show <sha>^{commit}:knowledge-base/operations/expenses.md`,
+  anchored literal prefix on the row head, exactly-one-match rule (amended in review, PR #13297).
 - 3.4 Verdict chain V1-V9 with `rc=3` initialised and a final `else`; messages A and B; summary line
   printed last; output under 3,500 bytes.
 - 3.5 `chmod 755` both files; `git add --chmod=+x`.

@@ -92,8 +92,8 @@ shuts the tracker only when both hold.
   is a named CANNOT ESTABLISH, never a pass.
 - **Ledger row on origin/main**, measured: exactly one line matches
   `^| Sentry Team | Sentry | observability |` (plus a space), Amount cell `54.06`, Renewal Date `2026-12-16`. The
-  Notes cell contains an escaped `\|`, so the Amount must be read with an anchored regex on the
-  leading cells, not by splitting the whole line on `|`.
+  Notes cell contains an escaped `\|`, so the Amount must be read by an anchored literal prefix on
+  the leading cells, not by splitting the whole line on `|`.
 
 ### Property List (Phase 0.6b)
 
@@ -152,7 +152,7 @@ Not a cost-saving mechanism. The saving it confirms (about $4/mo of Sentry uptim
   against the live body), launcher env at `:142-190` (PATH pinned to the FHS default, `HOME`,
   `SOLEUR_FT_EARLIEST`, declared names only), Guard 3 at `:760-795` (an unset or empty secret posts
   REQUIRED SECRET MISSING and reds the run), earliest gate at `:653-657`, `FT_PROBE_TIMEOUT` 300 s
-  at `:66`, closed-set re-run for up to 14 days after a HUMAN close (exit 1 reopens, exit 5
+  at `:66`, closed-set re-run for up to 14 days after a HUMAN close as completed (exit 1 reopens, exit 5
   comments); `closed_precheck` skips an issue that carries the sweeper's own PASS comment, so a
   sweeper PASS close is never re-run.
 - `scripts/lint-followthrough-varq-ban.sh`: rule 1 (no `${VAR:?}`), rule 2 (the retired Sentry
@@ -300,7 +300,7 @@ Then the edit, content per the COO assessment:
    follows: `2026-12-16` for the period 2026-11-17 to 2026-12-16; omitted when `period_end=?`, and
    the steps are then renumbered).
 4. Append to the end of the Notes cell (escape any `|` as `\|`):
-   `**<UTC date of the run> (#12911):** Amount <current> → 50.06, read live (GET /customers/jikigai-eu/, period <start> to <end>): uptime usage 1 (reserved 1), cron seats usage <n> (reserved <n>).`
+   `**<UTC date of the run> (#12911):** Amount <current> → 50.06, read live (GET /customers/jikigai-eu/, period <start>[ to <end>]): uptime usage 1 (reserved <n>), cron seats usage <n> (reserved <n>).`
 5. Bump the file's `last_updated:` front-matter date. Add no `<!-- estimate ... -->` marker: the
    figure is a live read, not an estimate.
 6. Land it as a PR to main that says `Ref #12911` (never a closing keyword); the next daily sweep reads it and closes the tracker.
@@ -347,8 +347,8 @@ to the next ` |`, count matches, and require exactly one; compare it as a string
   `plugins/soleur/skills/ship/references/followthrough-stub-template.sh` with the narrowed xtrace
   hatch of `sentry-checkins-3859.sh` (refuse only when `${SENTRY_ACTIONS_RO_TOKEN:+x}` is set). Header
   states: tracker, exit contract (the verdict table), credential posture, local-run recipe, that a
-  sweeper PASS close is not re-run (`closed_precheck`) while a human close is re-run for up to 14
-  days (exit 1 reopens, exit 5 comments), and a `RETIREMENT:` line: retire after a sweeper PASS
+  sweeper PASS close is not re-run (`closed_precheck`) while a human close as completed is re-run for up
+  to 14 days (exit 1 reopens, exit 5 comments; a close as not planned is never re-run), and a `RETIREMENT:` line: retire after a sweeper PASS
   close (or 14 days after a human close); remove the `follow-through` label, then this file, its
   `.test.sh`, the `run_suite` line and comment in `scripts/test-all.sh`, the argv-bearer
   `DELEGATED_MANIFEST` row with `EXPECTED_TESTS` one lower, then re-run `python3 scripts/regenerate-shard-manifest.py --incremental --write` to drop the TSV
@@ -543,8 +543,9 @@ after 2026-12-16 with `categories.uptime.usage == 1` and a derived figure of exa
 `origin/main` has the Amount cell `50.06`; every failed or partial read exits non-zero.
 
 **Assembly.** Two input chokepoints and one output chokepoint. Inputs: the single `curl` call
-(one pinned URL, one body file) and the single `git show origin/main:knowledge-base/operations/expenses.md`
-read, whose lines all pass through one anchored-row loop that counts matches. Output: the verdict
+(one pinned URL, one body file) and the single `git show <sha>^{commit}:knowledge-base/operations/expenses.md`
+read after `git show-ref --verify` resolves `refs/remotes/origin/main`, whose lines all pass through one
+anchored-prefix loop that counts matches. Output: the verdict
 function returns a code and the script has exactly one top-level `exit "$rc"`, plus the V1 xtrace
 `exit 78` in the prologue (before any read). The suite reaches the probe only through direct exec
 under `env -i`, the way `scripts/sweep-followthroughs.sh` launches it.
@@ -556,7 +557,7 @@ under `env -i`, the way `scripts/sweep-followthroughs.sh` launches it.
 | 1 | delete the V6 arm (usage 0 then falls to V9's `== 1` test and the final `else`) | RED: T9 expects the V6 message, the `else` gives a bare 3 |
 | 2 | ledger loop stops at the first matching row: fixture has a compliant `50.06` row then a second `Sentry Team` row `54.06` | RED: T17 |
 | 3 | V5 compares the period start against `2026-11-17` (current period qualifies) with usage 1 and ledger 50.06 | RED: T3 |
-| 4 | Amount compared as a substring of the whole line (Notes prose contains `50.06`) with Amount cell `54.06` | RED: T19 |
+| 4 | Amount compared as a substring of the whole line (Notes prose contains `50.06`) with Amount cell `54.06` | RED: T7 (T19 was removed as its duplicate) |
 | 5 | curl non-zero rc ignored and a stale or empty body parsed | RED: T29, T30 |
 | 6 | the token moved from stdin config to `-H` on argv | RED: T22 |
 | 7 | a verdict `exit` moved inside `$( )` (subshell exit swallowed, script falls through) | RED: T12, T16 |
@@ -568,7 +569,7 @@ under `env -i`, the way `scripts/sweep-followthroughs.sh` launches it.
 
 | # | Harness edit / input | Expected |
 |---|---|---|
-| H1 | curl shim ignores the per-case fixture and always serves the PASS body | RED: T3 to T19 expect non-zero exits (no separate in-suite case needed) |
+| H1 | curl shim ignores the per-case fixture and always serves the PASS body | RED: T3 to T18 expect non-zero exits (no separate in-suite case needed) |
 | H2 | must-PASS, non-canonical (T20): period `2027-01-17`, `reserved` integer `1`, unknown extra fields, Notes with `\|` | PASS (exit 0) |
 | H3 | must-PASS boundary (T2): period start exactly `2026-12-16` | PASS (exit 0) |
 
@@ -603,7 +604,7 @@ the first qualifying sweep measures it (Phase 4 step 6).
 
 **Status:** reviewed
 **Assessment:** COO agent: the V8 edit must also move the Renewal Date cell to the API's
-`renewalDate`, bump the file's `last_updated:`, add no estimate marker, and escape `|` in the note
+`renewalDate` (superseded: the row records the period end; see Review Amendments), bump the file's `last_updated:`, add no estimate marker, and escape `|` in the note
 (only `scripts/expenses-verify-by-check.sh` lints the ledger, and it reads estimate markers only).
 The billable arithmetic must subtract the reserved slot for both cron seats and uptime (done in
 `derived_amount`). It also argued for closing on the derived figure instead of 50.06; that changes
@@ -727,11 +728,11 @@ ledger Amount `50.06`.
 | T16 | no `origin/main` ref in the fixture repo | exit 3 |
 | T17 | ledger with no `Sentry Team` row; with two rows (first `50.06`, second `54.06`) | exit 3 each |
 | T18 | Amount cell `50.1` | exit 3 |
-| T19 | Amount `54.06` with `50.06` in the Notes prose of the same row, usage 1 | exit 5 (message A) |
+| T19 | removed in review: every fixture row carries `50.06` in its Notes, so T7 already covers it | - |
 | T20 | must-PASS variant (harness row H2): period `2027-01-17`, `reserved` integer `1`, unknown extra fields, Notes with `\|` | exit 0 |
 | T21 | canary string in the response's `name`, `billingPeriodEnd` and `renewalDate` fields | canary absent from output; `period_end=?` and `renewal=?`; every other case also checks for the canary |
 | T22 | argv/stdin recorder | token absent from argv; one stdin `header =` line with it; `--disable` is the first argument; `--config -` present |
-| T24 | live-today period (`2026-11-17`) **and** HTTP 401 | exit 3, not 2: a read failure outranks NOT YET |
+| T24 | live-today period (`2026-11-17`) read from a 200 body **and** no origin/main ref (the ledger read fails) | exit 3, not 2: a read failure outranks NOT YET (a 401 returns before the period is parsed, so it cannot test the order) |
 | T27 | usage 1, ledger `50.06`, cron seats usage 32 (derived `53.18`) | exit 5 (V8b, message B naming `53.18`) |
 | T28 | `categories.monitorSeats` absent; `monitorSeats.reserved` a string; `categories.uptime.reserved` absent; `uptime.reserved` a string | exit 3 each, never 0 |
 
@@ -794,7 +795,7 @@ so review comments stay addressable.
   which bash arithmetic rejects: emit every count as `floor | tostring` and re-check `^[0-9]+$` in
   bash; type checks use `type == "number"`, never `//`.
 - The Notes cell of the Sentry row already contains `50.06` in prose; only the anchored Amount
-  capture may be compared (T19).
+  capture may be compared (T7).
 - The post-merge body edit must append, never rewrite, and must leave the directive at column 0
   outside any fence; the directive gate hook does not cover `gh issue edit`, so step 4's parser
   run is the only check.
@@ -822,3 +823,9 @@ head; the fixes close coverage gaps and false prose.
   `plugins/soleur/test/preflight-discoverability-test.test.ts`. Whichever PR merges second sets 104
   (re-measure from G1's "Received N") and keeps both comment blocks; regenerate the TSV headers with
   `python3 scripts/regenerate-shard-manifest.py --incremental --write` instead of hand-merging.
+- **Fix round 2 (seven targeted seats at `57dd096c5c`):** the ledger is read as `<sha>^{commit}:path`
+  (a ref at a tree is refused, T45); a row cut off after the Amount is malformed (T46); message B
+  also names a stale non-50.06 ledger; the FAIL remedy names auto-detected monitors and
+  `scripts/sentry-alert-live-fidelity.sh`; NOT YET drops "(?)" when the renewal date is unreadable
+  (T44); `check()` gets its own self-test; T36 isolates `billingPeriodEnd`; `10000000000` pins the
+  9-digit count bound; suite 345 -> 375. The second period guard stays as untested defence in depth.

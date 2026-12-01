@@ -32,8 +32,9 @@
 #
 # After a sweeper PASS close the sweeper does not re-run this probe (closed_precheck in
 # scripts/sweep-followthroughs.sh skips an issue carrying its own PASS comment). After a human close
-# it re-runs for up to 14 days: exit 1 reopens #12911, exit 5 comments without reopening.
-# RETIREMENT: after a sweeper PASS close (or 14 days after a human close), remove the
+# as completed it re-runs for up to 14 days: exit 1 reopens #12911, exit 5 comments without
+# reopening; a close as not planned is never re-run.
+# RETIREMENT: after a sweeper PASS close (or 14 days after a human close as completed), remove the
 # `follow-through` label, then this file, its .test.sh, the run_suite line and comment in
 # scripts/test-all.sh, the `sentry-uptime-billing-12911|...` DELEGATED_MANIFEST row in
 # tests/scripts/argv-bearer-sweep/01-controls-stages-2-4-s2a-backup.sh with EXPECTED_TESTS one
@@ -150,17 +151,20 @@ read_ledger() {
     causes+=("origin/main does not resolve in the checkout (fetch it first)")
     return
   fi
-  if ! ledger="$(git -C "$root" show "$sha:$LEDGER_PATH" 2>/dev/null)"; then
+  # ^{commit} refuses a ref that points at a tree or blob (a tree:path read would succeed).
+  if ! ledger="$(git -C "$root" show "$sha^{commit}:$LEDGER_PATH" 2>/dev/null)"; then
     causes+=("$LEDGER_PATH is not present at origin/main")
     return
   fi
   # A literal prefix match on ROW_HEAD (one source for the match and the messages), anchored at the
-  # start of the line; the Amount is the cell up to the next " |".
+  # start of the line; the Amount is the cell up to the next " |", which must exist (a row cut off
+  # after the Amount reads as malformed).
   while IFS= read -r line; do
     if [[ "$line" == "$ROW_HEAD "* ]]; then
       n=$(( n + 1 ))
       rest="${line#"$ROW_HEAD "}"
-      amount="${rest%% |*}"
+      amount=''
+      [[ "$rest" == *" |"* ]] && amount="${rest%% |*}"
     fi
   done <<<"$ledger"
   if (( n != 1 )); then
@@ -203,6 +207,9 @@ message_b() {
     printf 'The ledger on origin/main reads %s, but the figure derived from the live counts is %s: restate both the ledger Amount and this probe'"'"'s close figure.\n' "$CLOSE_AMOUNT" "$derived_amount"
   else
     printf 'Do NOT edit the ledger to %s: the figure derived from the live counts is %s.\n' "$CLOSE_AMOUNT" "$derived_amount"
+    if [[ "$ledger_amount" != "$derived_amount" ]]; then
+      printf 'The ledger Amount (%s) also differs from that figure.\n' "$ledger_amount"
+    fi
   fi
   printf 'The close figure in this probe must be restated (an operator scope decision: row D7a of the #12911 decision record, decision-challenges.md of feat-one-shot-12911-billing-reread-followthrough) and the probe literal edited in a PR.\n'
   printf 'The ledger Amount on origin/main reads %s; billed uptime usage is 1 (reserved %s), cron seats usage %s (reserved %s).\n' "$ledger_amount" "$uptime_reserved" "$seats_usage" "$seats_reserved"
@@ -221,27 +228,24 @@ rc=3; verdict='CANNOT ESTABLISH'
 if (( ${#causes[@]} > 0 )); then
   for c in "${causes[@]}"; do printf 'CANNOT ESTABLISH: %s\n' "$c"; done
 elif [[ ! "$period_start" =~ $DATE_RE ]]; then
-  # Second guard on the period gate: '?' sorts after every date, so without it a lost cause line
-  # would let an unread period pass the gate below.
+  # Defence in depth, unreachable today (every unread period adds a cause in read_api) and so
+  # untested: '?' sorts after every date, so a lost cause line would let an unread period pass the
+  # gate below without this row.
   printf 'CANNOT ESTABLISH: the billing period start was not read.\n'
 elif [[ "$period_start" < "$PERIOD_GATE" ]]; then
   rc=2; verdict='NOT YET'
-  if [[ "$renewal" != '?' ]]; then
-    printf 'NOT YET: the billing period starting %s predates %s; the first period that can show the 2026-11-18 monitor cut starts on its renewal date (%s).\n' \
-      "$period_start" "$PERIOD_GATE" "$renewal"
-  else
-    printf 'NOT YET: the billing period starting %s predates %s; the first period that can show the 2026-11-18 monitor cut starts on its renewal date.\n' \
-      "$period_start" "$PERIOD_GATE"
-  fi
+  renewal_note=''; [[ "$renewal" != '?' ]] && renewal_note=" ($renewal)"
+  printf 'NOT YET: the billing period starting %s predates %s; the first period that can show the 2026-11-18 monitor cut starts on its renewal date%s.\n' \
+    "$period_start" "$PERIOD_GATE" "$renewal_note"
 elif (( uptime_usage == 0 )); then
   printf 'CANNOT ESTABLISH: the app uptime monitor is not billed in the period starting %s (usage 0): it may be missing, or the period has just rolled over; read the next sweep.\n' "$period_start"
 elif (( uptime_usage > 1 )); then
   rc=1; verdict='FAIL'
   printf 'FAIL: condition (1) unmet: billed uptime usage is %s in the period starting %s (want 1, reserved %s).\n' "$uptime_usage" "$period_start" "$uptime_reserved"
-  printf 'FAIL: usage accrues over the whole period, so removing an extra uptime monitor (sentry_uptime_monitor) changes this verdict only from the next period; this repeats on every sweep until then.\n'
   if [[ "$ledger_amount" != "$CLOSE_AMOUNT" ]]; then
     printf 'FAIL: condition (2) unmet: the Sentry Team ledger Amount on origin/main reads %s (want %s).\n' "$ledger_amount" "$CLOSE_AMOUNT"
   fi
+  printf 'FAIL: usage accrues over the whole period, so removing an extra uptime monitor (a declared sentry_uptime_monitor, or an auto-detected one; scripts/sentry-alert-live-fidelity.sh lists the live ones) changes this verdict only from the next period; this repeats on every sweep until then.\n'
 elif (( uptime_usage == 1 )) && [[ "$derived_amount" != "$CLOSE_AMOUNT" ]]; then
   rc=5; verdict='ACTION REQUIRED'
   message_b

@@ -72,11 +72,11 @@ PROBE_REL="scripts/followthroughs/sentry-uptime-billing-12911.sh"
 # new_repo <name> <mode>: builds $WORK/<name> with the probe copy and a ledger, and points
 # refs/remotes/origin/main at HEAD with update-ref (no remote). It prints nothing: callers bind
 # $WORK/<name>, a root the fixture scanners can resolve.
-# Modes: an Amount (e.g. 50.06), norow, two, nofile, noref.
+# Modes: an Amount (e.g. 50.06), norow, two, trunc, nofile, noref.
 # The Notes cell carries `50.06` in prose and an escaped pipe on every row, as the real row does,
 # so an Amount read as a substring of the line would be caught. Every ledger also carries a
 # `>`-quoted and an indented copy of the row head with the Amount 50.06, so a match that is not
-# anchored at the start of the line counts them (T1 then exits 3, T7 PASSes).
+# anchored at the start of the line counts three rows and every ledger case exits 3.
 ledger_row() { # ledger_row <amount>
   printf '| Sentry Team | Sentry | observability | %s | active | 2026-12-16 | Team plan; the 2026-11-18 cut projects 50.06 \\| cap 75 (#12911). |\n' "$1"
 }
@@ -97,6 +97,7 @@ new_repo() {
       case "$mode" in
         norow) : ;;
         two) ledger_row 50.06; ledger_row 54.06 ;;
+        trunc) printf '| Sentry Team | Sentry | observability | 50.06\n' ;;
         *) ledger_row "$mode" ;;
       esac
     } > "$d/knowledge-base/operations/expenses.md"
@@ -138,13 +139,16 @@ R_DIVA="$WORK/rdiva"; new_repo rdiva 54.06; advance_head rdiva 50.06
 # origin/main 50.06, HEAD and working tree 54.06: must PASS.
 R_DIVB="$WORK/rdivb"; new_repo rdivb 50.06; advance_head rdivb 54.06
 # No origin/main, but a TAG named refs/remotes/origin/main at a 50.06 commit: must not be read.
-R_SHADOW="$WORK/rshadow"; new_repo rshadow noref
-git -C "$R_SHADOW" update-ref refs/tags/refs/remotes/origin/main HEAD \
+R_SHADOW="$WORK/rshadow"; new_repo rshadow 50.06
+git -C "$R_SHADOW" update-ref -d refs/remotes/origin/main \
+  && git -C "$R_SHADOW" update-ref refs/tags/refs/remotes/origin/main HEAD \
   || { printf 'FATAL: shadow tag failed\n' >&2; exit 2; }
-sed -i 's/^| Sentry Team | Sentry | observability | noref |/| Sentry Team | Sentry | observability | 50.06 |/' "$R_SHADOW/knowledge-base/operations/expenses.md"
-git -C "$R_SHADOW" commit -q -am "shadow ledger 50.06" && git -C "$R_SHADOW" update-ref refs/tags/refs/remotes/origin/main HEAD \
-  || { printf 'FATAL: shadow ledger failed\n' >&2; exit 2; }
-for r in "$R_5006" "$R_5406" "$R_501" "$R_NOROW" "$R_TWO" "$R_NOFILE" "$R_NOREF" "$R_DIVA" "$R_DIVB" "$R_SHADOW"; do
+# origin/main points at the TREE of a 50.06 commit, not a commit: must not be read.
+R_TREE="$WORK/rtree"; new_repo rtree 50.06
+git -C "$R_TREE" update-ref refs/remotes/origin/main "$(git -C "$R_TREE" rev-parse 'HEAD^{tree}')" \
+  || { printf 'FATAL: tree ref failed\n' >&2; exit 2; }
+R_TRUNC="$WORK/rtrunc"; new_repo rtrunc trunc
+for r in "$R_5006" "$R_5406" "$R_501" "$R_NOROW" "$R_TWO" "$R_NOFILE" "$R_NOREF" "$R_DIVA" "$R_DIVB" "$R_SHADOW" "$R_TREE" "$R_TRUNC"; do
   [[ -x "$r/$PROBE_REL" ]] || { printf 'FATAL: probe copy not executable in %s\n' "$r" >&2; exit 2; }
 done
 
@@ -255,6 +259,21 @@ check() {
 }
 no_curl_call() { if [[ -e "$STUB/calls" ]]; then fail "$1: curl was called"; else pass "$1: curl not called"; fi; }
 
+# check() self-test: its rc arm is the only guard on a wrong exit 0, so each arm must be able to
+# fail. Reported with printf + exit, never through the helpers under test.
+_check_ok() { # _check_ok <want-fail-delta> <want-rc> <want-verdict> <what>
+  local f0=$fails; check "self-test" "$2" "$3" >/dev/null 2>&1
+  [[ $(( fails - f0 )) -eq "$1" ]] || { printf 'FATAL: check() self-test (%s) moved fails by %d, want %d\n' "$4" "$(( fails - f0 ))" "$1" >&2; exit 1; }
+}
+_c_t=$total; _c_f=$fails; rm -f "$STUB/refused"
+_c_sum='SENTRY_UPTIME_BILLING period_start=2026-12-17 period_end=? renewal=? uptime_usage=1 uptime_reserved=1 uptime_on_demand_qty=0 cron_seats_usage=28 cron_seats_reserved=1 ledger_amount=54.06 derived_amount=50.06 verdict=ACTION REQUIRED'
+RC=5; OUT="$_c_sum"
+_check_ok 0 5 "ACTION REQUIRED" "clean"; _check_ok 2 0 "PASS" "rc and verdict"
+OUT="$CANARY"$'\n'"$_c_sum"; _check_ok 1 5 "ACTION REQUIRED" "canary"
+OUT="$TOKEN"$'\n'"$_c_sum"; _check_ok 1 5 "ACTION REQUIRED" "token"
+OUT="$_c_sum"; printf 'x\n' > "$STUB/refused"; _check_ok 1 5 "ACTION REQUIRED" "shim refusal"
+rm -f "$STUB/refused"; total=$_c_t; fails=$_c_f; RC=0; OUT=""
+
 MSG_A_START='Billing confirmed: Sentry uptime usage is 1 for the period starting'
 PASS_BODY="$(mkbody)"
 
@@ -280,16 +299,23 @@ want_out "T4 usage" "uptime_usage=5 "
 want_out "T4 derived pins the uptime term" "derived_amount=54.06 "
 want_out "T4 period start" "period_start=2026-11-17 "
 
+set_case 200 0 "$(mkbody start='"2026-11-17"' renew="\"$CANARY\"")"; run_probe "$R_5406"
+check "T44 NOT YET with an unreadable renewalDate" 2 "NOT YET"
+want_out "T44 no date in the renewal clause" "starts on its renewal date."
+deny_out "T44 no (?)" "(?)"
+
 echo "== FAIL (usage above 1)"
 set_case 200 0 "$(mkbody up_usage=2)"; run_probe "$R_5006"
 check "T5 usage 2, ledger 50.06" 1 "FAIL"
 want_out "T5 names condition (1)" "condition (1) unmet"
+want_out "T5 accrual remedy" "FAIL: usage accrues over the whole period"
 deny_out "T5 does not name condition (2)" "condition (2)"
 
 set_case 200 0 "$(mkbody up_usage=5)"; run_probe "$R_5406"
 check "T6 usage 5, ledger 54.06" 1 "FAIL"
 want_out "T6 names condition (1)" "condition (1) unmet"
 want_out "T6 names condition (2)" "condition (2) unmet"
+want_out "T6 accrual remedy" "FAIL: usage accrues over the whole period"
 
 echo "== ACTION REQUIRED (exit 5)"
 set_case 200 0 "$PASS_BODY"; run_probe "$R_5406"
@@ -297,7 +323,8 @@ check "T7 usage 1, ledger 54.06" 5 "ACTION REQUIRED"
 first_line_is "T7 message A first line" "$MSG_A_START 2026-12-17. One ledger edit is owed."
 want_out "T7 Amount edit" "54.06 → 50.06"
 want_out "T7 Renewal Date edit" "3. Renewal Date cell → 2027-01-16 (the billing period end"
-want_out "T7 last_updated bump" "last_updated:"
+want_out "T7 last_updated bump" "5. Bump the file front matter last_updated:"
+want_out "T7 last step numbered 6" "6. Land it as a PR to main"
 want_out "T7 note text" "(#12911):** Amount 54.06 → 50.06, read live (GET /customers/jikigai-eu/, period 2026-12-17 to 2027-01-16): uptime usage 1 (reserved 1), cron seats usage 28 (reserved 1)."
 if (( ${#OUT} < 3500 )); then pass "T7 output under 3,500 bytes (${#OUT})"; else fail "T7 output is ${#OUT} bytes"; fi
 
@@ -305,6 +332,7 @@ set_case 200 0 "$(mkbody seats_usage=32)"; run_probe "$R_5406"
 check "T8 usage 1, ledger 54.06, cron seats 32" 5 "ACTION REQUIRED"
 first_line_is "T8 message B first line" "Do NOT edit the ledger to 50.06: the figure derived from the live counts is 53.18."
 deny_out "T8 no 50.06 edit printed" "→ 50.06"
+want_out "T8 names the stale ledger" "The ledger Amount (54.06) also differs from that figure."
 
 set_case 200 0 "$(mkbody seats_usage=32)"; run_probe "$R_5006"
 check "T27 ledger 50.06 but derived 53.18" 5 "ACTION REQUIRED"
@@ -315,12 +343,14 @@ set_case 200 0 "$(mkbody seats_usage=0)"; run_probe "$R_5006"
 check "T35 cron seats 0 clamps to derived 29.00" 5 "ACTION REQUIRED"
 first_line_is "T35 message B" "The ledger on origin/main reads 50.06, but the figure derived from the live counts is 29.00: restate both the ledger Amount and this probe's close figure."
 
-set_case 200 0 "$(mkbody end="\"$CANARY\"" renew="\"$CANARY\"")"; run_probe "$R_5406"
-check "T36 message A with a canary renewalDate" 5 "ACTION REQUIRED"
+# Only the period END is unreadable (renewalDate stays valid): the Renewal Date step keys on it.
+set_case 200 0 "$(mkbody end="\"$CANARY\"")"; run_probe "$R_5406"
+check "T36 message A with a canary billingPeriodEnd" 5 "ACTION REQUIRED"
 first_line_is "T36 message A" "$MSG_A_START 2026-12-17. One ledger edit is owed."
 deny_out "T36 drops the Renewal Date step" "Renewal Date"
 want_out "T36 period end prints ?" "period_end=? "
 want_out "T36 steps stay contiguous" "3. Append to the end of the Notes cell"
+want_out "T36 steps stay contiguous after the note" "4. Bump the file front matter"
 want_out "T36 note names only the period start" "(GET /customers/jikigai-eu/, period 2026-12-17): "
 
 set_case 200 0 "$(mkbody seats_res=0)"; run_probe "$R_5006"
@@ -333,7 +363,7 @@ check "T9 usage 0" 3 "CANNOT ESTABLISH"
 want_out "T9 the V6 message" "the app uptime monitor is not billed"
 want_out "T9 the uptime term clamps at 0" "derived_amount=50.06 "
 
-for v in '"1"' 1.5 "\"$CANARY\"" -1 1e300; do
+for v in '"1"' 1.5 "\"$CANARY\"" -1 1e300 10000000000; do
   set_case 200 0 "$(mkbody up_usage="$v")"; run_probe "$R_5006"
   check "T10/T32 uptime usage $v" 3 "CANNOT ESTABLISH"
   want_out "T10/T32 uptime usage $v: cause" "categories.uptime.usage is missing or not a non-negative whole number"
@@ -446,6 +476,14 @@ set_case 200 0 "$PASS_BODY"; run_probe "$R_SHADOW"
 check "T41 only a tag named refs/remotes/origin/main" 3 "CANNOT ESTABLISH"
 want_out "T41 cause" "origin/main does not resolve"
 
+set_case 200 0 "$PASS_BODY"; run_probe "$R_TREE"
+check "T45 origin/main points at a tree" 3 "CANNOT ESTABLISH"
+want_out "T45 cause" "knowledge-base/operations/expenses.md is not present at origin/main"
+
+set_case 200 0 "$PASS_BODY"; run_probe "$R_TRUNC"
+check "T46 row cut off after the Amount" 3 "CANNOT ESTABLISH"
+want_out "T46 cause" "the Sentry Team Amount cell is not a two-decimal figure"
+
 echo "== must-PASS variants"
 set_case 200 0 "$(mkbody start='"2027-01-17"' end='"2027-02-16"' renew='"2027-02-17"' up_res=1 seats_res=1 extra='"unknownField":{"x":[1,2]},')"; run_probe "$R_5006"
 check "T20 non-canonical must-PASS" 0 "PASS"
@@ -498,7 +536,9 @@ if [[ "$RC" != "78" ]]; then pass "T34 xtrace with the token unset is not refuse
 # the cases, and say which cases moved it.
 # 345 = review round (PR #13297): T19 removed (-6, a duplicate of T7); T37-T43, the HTTP 206 row,
 # 1e300 in the T10 loop and the extra want_out lines on T1/T9/T24/T27/T36 added (+52).
-EXACT=345
+# 375 = review fix round 2: T44, T45, T46 (+19), 10000000000 in the T10 loop (+6), and one more
+# want_out each on T5, T6, T7, T8 and T36 (+5).
+EXACT=375
 if (( total != EXACT )); then
   printf 'FATAL: %d assertions ran, expected exactly %d -- coverage changed; update EXACT deliberately\n' "$total" "$EXACT" >&2
   exit 1
