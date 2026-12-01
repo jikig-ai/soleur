@@ -266,6 +266,15 @@ describe("reconcileHeartbeats — arming_pending.expires (#11631: an unarmed dea
       expect(rows[0].arming_pending).toBeUndefined();
     }
   });
+
+  it("inngest_luks_key_probe_deadman carries no arming_pending at runtime (record PR for #12230)", () => {
+    // Exactly one row, so an absent row or a duplicate carrying the exemption cannot mask the check.
+    const rows = MANIFEST.filter((r) => r.name === "inngest_luks_key_probe_deadman");
+    expect(rows.length).toBe(1);
+    expect(rows[0].arming_pending).toBeUndefined();
+    // FED is the other half: `feeder.kind: "none"` silences fed-but-paused just as the exemption did.
+    expect(rows[0].feeder.kind).toBe("cron");
+  });
 });
 
 describe("reconcileHeartbeats — condition (b) present-in-HCL-absent-live (git_data shape, #6548)", () => {
