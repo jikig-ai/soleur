@@ -42,13 +42,13 @@ Detail level MINIMAL plus the sections the gates require. Rulings R1-R6, F-A/F-B
 | `key-rotate.yml` `redeploy` loads the narrow credentials after the apply | yes | `redeploy` needs `apply`; step "Load deploy-channel credentials" passes `doppler-project: soleur-deploy-channel`; it precedes "Re-checks", so `Verdict` (`always()`) prints `rotated_redeploy_failed` ("the redeploy re-checks did not pass (outcome skipped)") |
 | That load fails on `main` since `383dc19865` | yes | `verdict=cf-account-migration-state-unreadable reason=no-credentials-none` in job `deploy`, step "Load deploy-channel credentials", of runs 46533953858 (head `383dc19865`) and 46594851637 (head `8d260a9d21`). The load itself succeeds (`exported=3`); the loader's last step, the #12931 gate, exits 2. No rotation has run since 2026-11-29, so for the rotate routes this is source plus the same loader call, not a rotate log |
 | `inngest-key-rotate.yml` is affected | yes | Its `redeploy` job makes the same loader call before its only script step, and needs `apply1` (or skipped), `reboot` and `apply2`. `converge` passes through the same job. `plan` skips `redeploy` in both routes |
-| PR #13239 carries the fix and is draft | yes, with a limit | Open draft; today its diff holds plan and spec files only. The exit condition must not key on the PR merging alone |
+| PR #13239 carries the fix and is draft | yes, with a limit | Open draft; at a8c9b9b697 (2026-12-01 08:28Z) its diff held plan and spec files only, since 446aa38c8c (09:12Z) it also edits the loader action and the account-migration script with its test. The exit condition must not key on the PR merging alone |
 | "A green deploy" as exit condition | needs precision | Release run 46604435718 (head `ac626b2cde`, which contains `383dc19865`) is green with job `deploy` **skipped**. The condition is the `deploy` JOB concluding success |
 | Seven dev rotate runs `rotate_ok` | yes | 42114013956, 42242126927, 42247583939, 42249175972, 46299573473, 46300560771, 46301294447. All seven log `post-state copy dev: present-changed` (not only the three of 2026-11-29). `doppler_secret.inngest_{manual_trigger_secret,signing_key,event_key}_dev` all carry `ignore_changes = [value]` |
 | Inngest runs 42208483875 and 42235554025 show premise 1 "in the same apply" | **partly false** | 42208483875 (`rotate both`) FAILED at `apply2` (`run_in_flight`, "this job wrote nothing"); it replaced the `random_id`s in `apply1` and is not evidence alone. 42235554025 (`converge both`) then ran `apply2_ok ... copies_equal=true`. So the Inngest evidence is the PAIR, and the app secret was recreated in a LATER apply than its `random_id`. The pair 41411331535 / 41461246883 (2026-11-02) shows the same and is earlier |
 | Premise 2 still unobserved | yes | All 34 `key-rotate.yml` dispatches ever made were read: 30 `pre-state copy` (first in 41885962147, 2026-11-04), all `present`; 17 `post-state copy`, all `present-changed`; no `absent`, no `partial_absent_state`, no cancelled run. The one cancelled Inngest run (41413776120, `converge`) stopped before any apply. Limit: a copy's Doppler presence is the reading, Terraform state was not read |
 | prd rotations ran without an interrupted rehearsal | yes | 42245887072 and 42458872537 (manual trigger prd, `rotate_ok`), 42250765131 (kb_drift, both copies changed). Five egress runs and the webhook run 42458754890 landed writes too |
-| Contention did not occur | yes | In all 16 `redeploy` jobs that ran (7 dev, 9 prd-class) no run of `web-platform-release.yml`, `apply-deploy-pipeline-fix.yml` or `apply-web-platform-infra.yml` overlapped the job window (Actions API, 4 h look-back; positive control: the same query lists same-day runs outside the windows). The ten fully read re-check steps passed on the first pass, under one 30 s poll |
+| Contention did not occur | yes, for `key-rotate.yml` | Review 2026-12-01: the Inngest redeploy of 42235554025 overlapped 42236296588 and 42236296884 for 6 s, holds no `web-1-swap`, and no swap job of either started before it ended; 42365250045 logged one host `lock_contention`, holder not traced; the egress run 42457579433 ended `previous_not_cleared`; 41413776120 (Inngest converge) was cancelled in `reboot`, log not kept. In all 16 `redeploy` jobs that ran (7 dev, 9 prd-class) no run of `web-platform-release.yml`, `apply-deploy-pipeline-fix.yml` or `apply-web-platform-infra.yml` overlapped the job window (Actions API, 4 h look-back; positive control: the same query lists same-day runs outside the windows). The ten fully read re-check steps passed on the first pass, under one 30 s poll |
 | `redeploy` binds `deploy-channel` | yes | Both workflows, since `383dc19865`; `guard` and `notify` bind none |
 | R2 backend unlocked and shared | yes | `apps/web-platform/infra/main.tf` backend `s3`, key `web-platform/terraform.tfstate`, no `use_lockfile`; dev and prd keys are declared in the same root |
 
@@ -66,7 +66,8 @@ correction with rulings already made. No new file outside the plan and spec.
 ## Files to Edit
 
 - `knowledge-base/engineering/operations/runbooks/key-rotation.md`
-- `knowledge-base/engineering/operations/runbooks/inngest-server.md` (one pointer note only; ruling F-A)
+- `knowledge-base/engineering/operations/runbooks/inngest-server.md` (one pointer note, ruling F-A; the owner-go reboot sentence, ruling Q10)
+- `knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md` (two dated clauses; ruling Q8)
 - `knowledge-base/engineering/architecture/decisions/ADR-307-inngest-key-rotation-route.md`
 - `knowledge-base/engineering/architecture/decisions/ADR-317-key-rotation-second-dispatch-only-route-sourcing-the-inngest-route.md`
 
@@ -163,8 +164,7 @@ and at the 2026-11-08 "bind no environment" sentence. Frontmatter `related` of A
 
 **Not done here, by ruling F-B2:** the stale header and step comments in `key-rotate.yml` and `inngest-key-rotate.yml`
 ("guard/redeploy/notify bind none", "no environment", "No deploy trio here"). Fold into the next PR that edits them. Follow-up
-for the next edit of `inngest-server.md` (C3, not here): "What the owner's go must say" and the A5 row still say the host
-was never rebooted. Also untouched: ADR-241, `tests/scripts/trio-baseline.tsv`, the Refusals and Verdicts tables.
+for the next edit of each file (Q10): see the F-B2 and Q10-r rows of `decision-challenges.md`. "What the owner's go must say" is fixed here. Also untouched: ADR-241, `tests/scripts/trio-baseline.tsv`, the Refusals and Verdicts tables.
 
 ## Architecture Decision (ADR/C4)
 
@@ -223,7 +223,7 @@ threshold: none, reason: only Markdown under knowledge-base/ changes and no runt
 
 ## Acceptance Criteria
 
-1. [x] `git diff --name-only origin/main...HEAD` lists only the four files above plus
+1. [x] `git diff --name-only origin/main...HEAD` lists only the four files above, `infra-credential-tiers-8209.md` (ruling Q8) and
    `knowledge-base/project/{plans,specs,learnings}/` entries of this branch.
 2. [x] That list contains neither `ADR-241-` nor `trio-baseline.tsv`, and nothing outside `knowledge-base/`.
 3. [x] In `knowledge-base/engineering/operations/runbooks/key-rotation.md` (2 and 1 hits today): the hold note appears before `## Who may dispatch`; `grep -c 'first dev rehearsal settles'` and
@@ -232,10 +232,11 @@ threshold: none, reason: only Markdown under knowledge-base/ changes and no runt
 5. [x] Every run id in the diff appears in the Premise Validation table above; 42208483875 is never cited without 42235554025.
 6. [x] ADR diffs add lines only, except the lines that receive a "(see Amendment 2026-12-01)" / "(see 2026-12-01)"
    pointer (ADR-317: the 2026-11-08 environment sentence, F3, F7, the two "settles it" sentences, the Consequences bullet;
-   ADR-307: (a), (b), the "never been rebooted" bullet, the 2026-11-08 environment sentence) and ADR-307's `related:` line.
-7. [x] `inngest-server.md` diff: one added blockquote and no removed line, or no diff if Phase 0 found the hold ended.
-8. [x] `python3 scripts/lint-infra-no-human-steps.py <the four files>` exits 0 (regression guard, 0 today).
-9. [ ] `bash apps/web-platform/infra/key-rotate-workflow.test.sh` passes (runbook rows B22c-e).
+   ADR-307: (a), (b), the "never been rebooted" bullet, the 2026-11-08 environment sentence) and the `related:` lines. Review rulings added pointers at ADR-307 (c)
+   and its Decision 4 (Q9).
+7. [x] `inngest-server.md` diff: one added blockquote, and the owner-go reboot sentence corrected (ruling Q10); no other removed line.
+8. [x] `python3 scripts/lint-infra-no-human-steps.py <the five files>` exits 0 (regression guard, 0 today).
+9. [x] `bash apps/web-platform/infra/key-rotate-workflow.test.sh` passes (runbook rows B22c-e).
 10. [x] `rotate_ok_no_redeploy` is in prose only: `grep -c '^|.*rotate_ok_no_redeploy'
    knowledge-base/engineering/operations/runbooks/key-rotation.md` prints 0 (regression guard, 0 today).
 11. [ ] The PR title, body and commits use `Ref #11710` and `Ref #11927` and no closing keyword; both issues stay open.

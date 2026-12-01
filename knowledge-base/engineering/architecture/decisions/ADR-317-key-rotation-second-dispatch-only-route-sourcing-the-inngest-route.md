@@ -4,7 +4,7 @@ status: active
 date: 2026-11-02
 supersedes: none
 issue: 11294
-related: [11294, 10205, 10540, 11920, 11922, 11923, 11927, 11928, 9294]
+related: [11294, 10205, 10540, 11710, 11920, 11922, 11923, 11927, 11928, 9294]
 related_adrs: [ADR-307, ADR-241, ADR-100]
 brand_survival_threshold: single-user incident
 tags: [secrets, rotation, terraform, doppler, ci, authorization]
@@ -161,25 +161,27 @@ Amendment (2026-12-01, Ref #11710, Ref #11927): corrections against the runs and
 - **The two premises of the dev shakedown.** (1) `-replace` of a `doppler_secret` carrying `ignore_changes=[value]` recreates it with
   the new value: observed by outcome in seven dev rotates (`rotate_ok`, `post-state copy dev: present-changed`: 42114013956,
   42242126927, 42247583939, 42249175972, 46299573473, 46300560771, 46301294447), not by a plan-text trace; `value_unchanged` stays the
-  detector. (2) `-replace` of an address absent from state plans a plain create: still unobserved (34 dispatches to 2026-12-01, 30
-  pre-apply copy readings, all `present`). This supersedes the Consequences bullet "The dev shakedown carries two unverified premises".
-- **No interrupted rehearsal is a precondition.** None came before the prd-class rotations 42245887072, 42458872537 and 42250765131.
-  The residual is the recovery arm's unobserved create path; its detector is `partial_absent_state` and its remedy the recovery
+  detector. (2) `-replace` of an address absent from state plans a plain create: still unobserved (34 `key-rotate.yml` dispatches to
+  2026-12-01, 30 pre-apply copy readings, all `present`; Doppler readings, Terraform state was not read). This supersedes the Consequences bullet "The dev shakedown carries two unverified premises".
+- **No interrupted rehearsal is a precondition.** No interrupted dev rehearsal came before the prd-class rotations 42245887072, 42458872537 and 42250765131.
+  The residual is the recovery arm's unobserved create path. By source a false premise stops before any write (`plan_gate_refused` or
+  `terraform_failed`); after a write the detectors are `apply_failed`, then `partial_absent_state`. The remedy is the recovery
   `rotate`, itself that unobserved path. None is staged: an interruption leaves state half-applied on the R2 backend, which has no lock
   and is shared with production.
 - **Queueing.** The two "The first dev rehearsal settles it" statements of review round 2 are superseded. Both stay unverified: no run of
-  the three workflows concerned overlapped any of the 16 `redeploy` jobs to 2026-11-29. Each settles only on its own overlap (the
+  the three workflows concerned overlapped any of the 16 `key-rotate.yml` `redeploy` jobs to 2026-11-29; the one Inngest overlap
+  (42235554025) holds no `web-1-swap` and settles nothing. Each settles only on its own overlap (the
   runbook's redeploy-wait section and its residual name it).
 - **Environment split.** Since `383dc19865` (#13006) `redeploy` binds `deploy-channel` in both workflows; `guard` and `notify` bind no
   environment. This supersedes "the environment split is unchanged" of 2026-11-08.
 - **F7.** Since the same commit the trio is job-ambient in `redeploy` after the loader, including in the Re-checks step, which holds
   `GH_TOKEN`. The `track.sh` step still holds no `GH_TOKEN` and no Doppler token of its own, and the job-level separation from `apply`
-  stands. "Exactly one step" was already untrue since the vector leg (#11920).
+  stands at the text level only, as F7 says, until #9294 closes (whether `prd_terraform` still holds the trio was not read here). "Exactly one step" was already untrue since the vector leg (#11920).
 - **F3 and #11927.** Skipping the redeploy for dev keys is ruled "yes in principle, later". Trigger: the first dev-key `rotate_ok` at a
   head containing the PR #13239 fix. When built: a new verdict `rotate_ok_no_redeploy` from a committed per-key column in
   `scripts/key-rotate.sh`, never a dispatch input. Not built; today every rotate redeploys.
 - **Hold.** Rotations are on hold per the dated note at the top of the runbook
-  ([key-rotation.md](../../operations/runbooks/key-rotation.md)), which owns the cause, the one exception and the exit condition.
+  ([key-rotation.md](../../operations/runbooks/key-rotation.md)), which owns the cause, the cases that go ahead and the exit condition.
 
 ## Consequences
 

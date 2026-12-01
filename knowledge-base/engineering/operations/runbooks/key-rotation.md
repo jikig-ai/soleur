@@ -19,24 +19,37 @@ anywhere in this procedure and none is needed.
 (ADR-307 amendment of 2026-10-29). The Inngest `signing`/`event` pair of the **production** scheduler has its own route
 (`inngest-key-rotate.yml`, see [inngest-server.md](./inngest-server.md) "Key rotation"). This route covers the seven keys below.
 
-> **Do not dispatch a rotation (2026-12-01, open).** No `rotate` of `key-rotate.yml` and no `rotate` or `converge` of
-> `inngest-key-rotate.yml` while the fix in draft PR #13239 is not live. Since `383dc19865` (#13006, 2026-11-30) the
-> `redeploy` job of both workflows loads the narrow deploy-channel credentials AFTER the applies, and that load fails on
-> `main` with `cf-account-migration-state-unreadable reason=no-credentials-none` (measured in the release `deploy` job,
-> runs 46533953858 and 46594851637, same loader call; no rotation has run since). On this route the new value would land
-> and the run would end `rotated_redeploy_failed`; the usual "fresh `rotate`" would fail the same way. On the Inngest route
-> the load dies before any script runs, so the notify job files `job_cancelled`; the scheduler would already hold the new
-> key while the web containers hold the old one, and `converge` stops at the same load. `mode=plan` runs no redeploy and
-> is not affected by this.
+> **Do not dispatch a rotation (2026-12-01, open).** No `rotate` of `key-rotate.yml`, no `rotate` or `converge` of
+> `inngest-key-rotate.yml`, and no apply from [inngest-server.md](./inngest-server.md) "Other generated secrets", while the fix in
+> draft PR #13239 is not live. This overrides every "fresh `rotate`", "re-dispatch" and `converge` next action on this page, in
+> inngest-server.md and in issues the workflows file; only the cases below go ahead. `mode=plan` runs no redeploy and is not affected.
 >
-> **One exception:** when EVERY copy of a key is absent, the recovery `rotate` of the Verdicts table is still the next step
-> (owner go and reviewer click unchanged): its apply does not use this load (by job binding; not run since `383dc19865`),
-> its redeploy will fail, the run ends `rotated_redeploy_failed`, and a fresh `rotate` after the fix finishes it. Mixed
-> copies get no exception (a rotate refuses them), and the merge hold below stays. No copy is known absent (last readings
-> 2026-11-29, all present).
+> **Why.** Since `383dc19865` (#13006, 2026-11-30) the `redeploy` job of both workflows loads the narrow deploy-channel credentials
+> AFTER the applies, and that load fails on `main` with `cf-account-migration-state-unreadable reason=no-credentials-none` (measured
+> in the release `deploy` job, runs 46533953858 and 46594851637, same loader call; no rotation has run since). Here the new value
+> lands, the run ends `rotated_redeploy_failed`, and another `rotate` fails the same way. On the Inngest route the notify job files
+> `job_cancelled`; the scheduler holds the new key, web the old one, and `converge` stops at the same load.
 >
-> **Ends when** the `deploy` JOB (not only the run: a run can be green with `deploy` skipped, e.g. 46604435718) of
-> `web-platform-release.yml` concludes success at a head that contains that fix. Then strike this note with the run id.
+> **Cases that go ahead** (owner go and reviewer click unchanged; the run ends red, `rotated_redeploy_failed` is expected):
+> - **A copy is absent (this route).** All copies absent: the recovery `rotate` now. Mixed: recreate the missing copy first (Verdicts
+>   table), then the same `rotate`. Its apply does not use this load (by job binding; not run since `383dc19865`). For the merge hold
+>   below, "landed" means that run's `apply` JOB is green; then merge PR #13239, not before: its merge runs the infra apply and a
+>   deploy that restarts containers. `apply` not green after a write: repeat once. Red again, or refused before the write: stop, keep
+>   merges held, get a fresh CTO ruling.
+> - **Suspected leak.** Tell the owner at once. Dev key: `rotate` now, it takes effect in `soleur/dev` at the apply. Prd key, either
+>   route: land the fix first, then rotate at once; without a redeploy a rotate does not revoke the old value in running containers.
+>
+> The Inngest production pair has no absent-copy case: stop, hold the PR #13239 merge too, get a fresh CTO ruling. No copy is known
+> absent (last readings: dev 2026-11-29, prd 2026-11-06 to 2026-11-08, all present), so nothing here holds that merge today.
+>
+> **Ends when** one `web-platform-release.yml` run whose head contains the fix (`git merge-base --is-ancestor`) has job `deploy`
+> successful AND its steps "Deploy via webhook" and "Verify deploy health and version" successful (a skipped `deploy`, e.g.
+> 46604435718, or a superseded one does not count), and the fix exempts the narrow load itself, not one workflow by name. Strike this
+> note and the one in inngest-server.md with the run id.
+>
+> **After an absent-copy `rotate`,** that deploy loads the new value. `github_webhook_secret`: deliveries are 401 from the swap, so
+> do the owner step as soon as `deploy` and `verify-peer-deploy` are green; no second `rotate`. `egress_audit_ingest_token`: sends
+> are rejected until Vector restarts, so dispatch a fresh `rotate` at once. Other keys: a fresh `rotate` finishes it.
 
 ## Who may dispatch, and what the confirm is
 
@@ -101,7 +114,8 @@ post-approval if a conflicting run started while it waited.
 ## Dispatch order
 
 1. `mode=plan` for the key you are about to rotate. The first plan dispatch also proves that `DOPPLER_TOKEN_TF` can read the copies
-   (`copy_unreadable` otherwise). That read has worked in 30 pre-state readings since 2026-11-04 (first plan run 41885962147).
+   (`copy_unreadable` otherwise). That read has worked in 30 pre-state readings of `key-rotate.yml` since 2026-11-04 (its first
+   plan run 41885962147).
 2. Dev shakedown first: `inngest_manual_trigger_secret_dev`, then `inngest_signing_key_dev` and `inngest_event_key_dev`. Two premises
    of the route, as read on 2026-12-01 (run logs expire, so this page and the two ADRs are the durable copy):
    - **`-replace` of a `doppler_secret` carrying `ignore_changes=[value]` recreates it with the new value: observed.** Seven dev
@@ -110,18 +124,24 @@ post-approval if a conflicting run started while it waited.
      then 41461246883; 42208483875 then 42235554025, both ending `copies_equal=true`), where the earlier run's phase 1 replaced the
      `random_id`, so not in the same apply. Limit: this is the outcome (the Doppler value changed, or equals the new one), not a
      plan-text trace. `value_unchanged` stays the detector.
-   - **`-replace` of an address absent from state plans a plain create: still unobserved.** In the 34 dispatches to 2026-12-01 every
-     pre-apply copy reading made (30) was `present`, and no interrupted rehearsal was found. An interrupted rehearsal is not a
-     precondition of a `_prd` rotate, and none came before the prd-class rotations 42245887072, 42458872537 and 42250765131.
-     Residual: the create path of the recovery arm is unobserved. Its detector is `partial_absent_state` (an apply that exits non-zero
-     reports `apply_failed` first, a killed job `job_cancelled`); its remedy is the recovery `rotate` of the Verdicts table, which is
-     itself the unobserved path. Do not stage an interruption: it leaves state half-applied on the R2 backend, which has no lock and is
+   - **`-replace` of an address absent from state plans a plain create: still unobserved.** In the 34 `key-rotate.yml` dispatches to 2026-12-01
+     every pre-apply copy reading made (30) was `present`, and no interrupted rehearsal was found. Limit: these are Doppler readings;
+     Terraform state was not read, and for the keys whose copies update in place the gate accepts a bare create of the `random_id` with
+     the copies present. An interrupted rehearsal is not a
+     precondition of a `_prd` rotate, and no interrupted dev rehearsal came before the prd-class rotations 42245887072, 42458872537 and 42250765131.
+     Residual: the create path of the recovery arm is unobserved. By source, a false premise stops the run before any
+     write: `plan_gate_refused` (the planned actions differ), or `terraform_failed` (the plan errors); `replace_not_requested` only if
+     another resource is planned for replacement. After a write the detectors are `apply_failed` (the apply exits non-zero, reported
+     first), then `partial_absent_state` (a copy still absent), and `job_cancelled` for a killed job. The remedy is the recovery
+     `rotate` of the Verdicts table, itself the unobserved path; a refusal before the write leaves the copy absent, so stop and get a
+     ruling. Do not stage an interruption: it leaves state half-applied on the R2 backend, which has no lock and is
      shared with production.
 3. `kb_drift_ingest_signing_key`, started outside the window the guard computes (roughly 00:45 to 03:30 UTC; the guard prints the
    refusal if you are inside it).
 4. `egress_audit_ingest_token` — an egress rotate exercises the full approval → vector-restart → clear chain; the run parks at
    `approve`, so leave the reviewer click for a window where you can watch the whole run. (The first prd-class rotate was
-   42245887072 on 2026-11-06, before any egress rotate.)
+   42245887072 on 2026-11-06, before any egress rotate. No egress rotate has ended `rotate_ok` yet; the last, 42457579433 on 2026-11-08,
+   ended `previous_not_cleared`, so read the last verdict first.)
 5. `inngest_manual_trigger_secret_prd`.
 6. `github_webhook_secret` last, in a quiet window, with the App private key at hand.
 
@@ -170,7 +190,10 @@ read-only (a related workflow in flight, an earlier `key-rotate.yml` run, the kb
 refuses `rotated_redeploy_failed` naming the blocking workflow. Runs of `web-platform-release.yml` and `apply-deploy-pipeline-fix.yml`
 (members of the `web-1-swap` group) are not counted as blockers there, because their deploy jobs are queued behind this job's own hold
 and the group serializes the swap anyway. Still UNVERIFIED live: no run of `web-platform-release.yml`, `apply-deploy-pipeline-fix.yml` or
-`apply-web-platform-infra.yml` overlapped any of the 16 `redeploy` jobs to 2026-11-29, so the rehearsals did not exercise it. It settles on
+`apply-web-platform-infra.yml` overlapped any of the 16 `redeploy` jobs of `key-rotate.yml` to 2026-11-29, so the rehearsals did not
+exercise it. The Inngest redeploy of 42235554025 (2026-11-06) overlapped two push runs (42236296588, 42236296884) for its last 6
+seconds and settles nothing: that job holds no `web-1-swap`, and no swap job of either run started before it ended. 42365250045 logged
+one host `lock_contention`, holder not traced. It settles on
 a release or pipeline-fix run whose swap job really queues behind a `redeploy` job. Every other related workflow still blocks.
 
 ## The egress rotate sequence (`egress_audit_ingest_token`)
@@ -334,8 +357,8 @@ the bare phrase "signature verification failed" also matches the Stripe and Rese
 - The redeploy poll skips workflows per file, but `web-1-swap` membership is per job. `apply-web-platform-infra.yml` has six swap jobs
   and is deliberately NOT skipped in redeploy mode (its routine apply job is not in the group). This is the conservative side and it
   is UNVERIFIED live: a merge to main during a redeploy can queue one of that file's jobs, block the poll for the 480 s wait and end in
-  a false `rotated_redeploy_failed` although the new value is landed (check both hosts' version, then run the owner step or the
-  redeploy as the Refusals table says). Still unverified: in the 16 `redeploy` jobs to 2026-11-29 no such run overlapped, so the
+  a false `rotated_redeploy_failed` although the new value is landed (check both hosts' version, then run the owner step or
+  follow the `rotated_redeploy_failed` row of the Verdicts table). Still unverified: in the 16 `redeploy` jobs of `key-rotate.yml` to 2026-11-29 no such run overlapped, so the
   rehearsals did not exercise it. It settles on an `apply-web-platform-infra.yml` run in flight during the re-check.
 - The redeploy re-check step's 10-minute timeout is not strictly implied by the 480 s wait: an iteration can run up to about 25 `gh`
   calls (the in-flight rung covers five non-member workflows with several statuses each), each capped at 20 s, so if EVERY call is slow
