@@ -3806,7 +3806,14 @@ overlay_github_app_key() {
     return 0
   fi
   # Bounded retry, like the prd download's: a transient Doppler error must not cost the key.
-  # Only a non-zero exit is retried; a wrong key-line count is a deterministic answer.
+  # Only a non-zero exit is retried; a wrong key-line count is a deterministic answer. The fetch is
+  # the single needed name with --raw, not a bulk download of the isolated project: Doppler resolves
+  # secret references on computed reads, and the bulk shape injects every name the project carries.
+  # `--plain` prints one CLI terminator newline after the value. A plain command substitution would strip
+  # that terminator AND every newline belonging to the key, so the capture carries a control-byte sentinel
+  # plus the child status: PEM base64 cannot contain that byte, the exact stdout survives, and python3 (a
+  # cloud-init dependency already used by this boot script) removes exactly one terminator before encoding
+  # every remaining newline as docker-format literal `\n` separators.
   # The two knobs are test seams (digits only; anything else falls back to the default).
   _gak_max=${GITHUB_APP_KEY_FETCH_ATTEMPTS:-3}
   _gak_bo=${GITHUB_APP_KEY_FETCH_BACKOFF:-2}
@@ -3815,11 +3822,21 @@ overlay_github_app_key() {
   _gak_try=1
   while :; do
     _gak_rc=0
-    _gak_dl=$(DOPPLER_TOKEN="$GITHUB_APP_DOPPLER_TOKEN" timeout -k 5 20 doppler secrets download --no-file --format docker --project soleur-github-app --config prd 2>/dev/null) || _gak_rc=$?
+    _gak_sent=$(printf '\036')
+    _gak_raw=$(DOPPLER_TOKEN="$GITHUB_APP_DOPPLER_TOKEN" timeout -k 5 20 doppler secrets get GITHUB_APP_PRIVATE_KEY --plain --raw --project soleur-github-app --config prd 2>/dev/null; printf '%s%s' "$_gak_sent" "$?")
+    _gak_rc=${_gak_raw##*"$_gak_sent"}
+    _gak_raw=${_gak_raw%"$_gak_sent$_gak_rc"}
+    case $_gak_rc in '' | *[!0-9]*) _gak_rc=1 ;; esac
     if [ "$_gak_rc" -eq 0 ] || [ "$_gak_try" -ge "$_gak_max" ]; then break; fi
     sleep $((_gak_try * _gak_bo))
     _gak_try=$((_gak_try + 1))
   done
+  _gak_dl=
+  if [ "$_gak_rc" -eq 0 ] && [ -n "$_gak_raw" ]; then
+    _gak_line="GITHUB_APP_PRIVATE_KEY=$(printf '%s' "$_gak_raw" | python3 -c 'import sys; d=sys.stdin.buffer.read(); d=d[:-1] if d.endswith(b"\n") else d; sys.stdout.write(d.decode("ascii").replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n"))' 2>/dev/null)"
+    _gak_dl=$_gak_line
+  fi
+  unset _gak_raw
   _gak_n=$(printf '%s\n' "$_gak_dl" | grep -cE '^GITHUB_APP_PRIVATE_KEY=.') || _gak_n=0
   if [ "$_gak_rc" -ne 0 ] || [ "$_gak_n" -ne 1 ]; then
     GITHUB_APP_KEY_FETCH=failed
@@ -5881,6 +5898,23 @@ case "$COMPONENT" in
       # deploy. `|| true` is LOAD-BEARING — a probe hiccup must never abort a
       # deploy under set -e.
       run_workspace_isolation_probe || true
+    fi
+
+    # #12857 (#12824 F4): cron plugin-mount readiness gate. The same invariants resolveCronPluginRoot() enforces on every
+    # cron spawn (manifest present, `.seed-complete` present, root and hooks/ not writable by the app user) are checked
+    # in the CANARY container, so a broken mount (missing :ro, failed seed) fails the deploy before any cron runs instead
+    # of surfacing as a fail-closed cron-plugin-root-untrusted run. Runs as the container's app user, like the cron spawn.
+    if [[ "$CANARY_HEALTHY" == "true" ]]; then
+      PLUGIN_MOUNT_RC=0
+      docker exec soleur-web-platform-canary /bin/sh -c 'R=/app/shared/plugins/soleur; [ -f "$R/.claude-plugin/plugin.json" ] || exit 11; [ -f "$R/.seed-complete" ] || exit 12; if [ -w "$R" ] || [ -w "$R/hooks" ]; then exit 13; fi' || PLUGIN_MOUNT_RC=$?
+      if (( PLUGIN_MOUNT_RC != 0 )); then
+        PLUGIN_MOUNT_LINE="DEPLOY_ROLLBACK: cron plugin mount unusable in $IMAGE:$TAG rc=$PLUGIN_MOUNT_RC (11=manifest missing, 12=seed incomplete, 13=writable)"
+        logger -t "$LOG_TAG" "$PLUGIN_MOUNT_LINE" || printf '%s\n' "$PLUGIN_MOUNT_LINE"
+        CANARY_FAIL_REASON="canary_plugin_mount_untrusted"
+        CANARY_HEALTHY=false
+      else
+        logger -t "$LOG_TAG" "PLUGIN_MOUNT_OK: cron plugin mount verified in $IMAGE:$TAG" || true
+      fi
     fi
 
     # #8609 (plan §3.3): the GitHub App key check is the last gate before promotion.

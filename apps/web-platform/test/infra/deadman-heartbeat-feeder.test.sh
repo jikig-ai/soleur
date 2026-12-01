@@ -2419,7 +2419,7 @@ _man="$("$PY" -I - "$MANIFEST_TS" "$EXPECT_TARGETS" <<'PYM'
 import re, sys
 src = open(sys.argv[1]).read()
 bad = []
-for res in ("luks_monitor_host_timer", "claude_cost_capture"):
+for res in ("luks_monitor_host_timer", "claude_cost_capture", "inngest_luks_key_probe_deadman"):
     m = re.search(r'\{\s*name: "' + res + r'",(.*?)\n  \},\n', src, re.S)
     if not m:
         bad.append("manifest-row-missing-" + res); continue
@@ -2445,7 +2445,7 @@ for res in ("host_kernel_web_1", "host_kernel_web_2", "host_kernel_inngest", "ho
 print("\n".join(bad))
 PYM
 )"
-if [[ -z "$_man" ]]; then pass "manifest: both rows are external-probe, source-paused, armed (no arming_pending), evidenced by the workflow and the feeder invocation; the four host-kernel rows are paused, unfed (#12386)"
+if [[ -z "$_man" ]]; then pass "manifest: the three rows are external-probe, source-paused, armed (no arming_pending), evidenced by the workflow and the feeder invocation; the four host-kernel rows are paused, unfed (#12386)"
 else fail "manifest violations: $(paste -sd, - <<<"$_man")"; fi
 # Counted either way (a skip is one pass), so the exact floors do not depend on whether the host has bun: the
 # deploy-script-tests CI job does not install it, and the manifest rows are also pinned statically just above.
@@ -2454,9 +2454,9 @@ if ! command -v bun >/dev/null 2>&1; then
   printf '  SKIP: the runtime manifest import needs bun, which this host does not have; the static manifest pin above still ran\n'
   pass "manifest runtime import skipped explicitly (no bun on this host)"
 else
-  _bm="$(cd "$REPO" && bun -e 'import { MANIFEST } from "./plugins/soleur/lib/heartbeat-manifest.ts"; const n = MANIFEST.filter((e) => ["luks_monitor_host_timer","claude_cost_capture"].includes(e.name)); console.log(n.length === 2 && n.every((e) => e.feeder && e.feeder.kind === "cron" && e.feeder.evidence.file.endsWith("scheduled-deadman-heartbeat-feeder.yml") && e.arming === "external-probe") ? "ok" : "bad");' 2>&1 | tail -1)"
-  if [[ "$_bm" == ok ]]; then pass "manifest (imported at runtime via bun): both rows resolve with the cron feeder evidence"
-  else fail "manifest runtime import did not resolve both rows: $_bm"; fi
+  _bm="$(cd "$REPO" && bun -e 'import { MANIFEST } from "./plugins/soleur/lib/heartbeat-manifest.ts"; const n = MANIFEST.filter((e) => ["luks_monitor_host_timer","claude_cost_capture","inngest_luks_key_probe_deadman"].includes(e.name)); console.log(n.length === 3 && n.every((e) => e.feeder && e.feeder.kind === "cron" && e.feeder.evidence.file.endsWith("scheduled-deadman-heartbeat-feeder.yml") && e.arming === "external-probe") ? "ok" : "bad");' 2>&1 | tail -1)"
+  if [[ "$_bm" == ok ]]; then pass "manifest (imported at runtime via bun): the three rows resolve with the cron feeder evidence"
+  else fail "manifest runtime import did not resolve the three rows: $_bm"; fi
 fi
 
 echo "== mutation battery: Guard 1 (the feeder never authorizes a beat without a qualifying row) =="

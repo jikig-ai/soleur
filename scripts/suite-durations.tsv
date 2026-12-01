@@ -1,8 +1,8 @@
 # suite-durations.tsv — aggregated per-suite durations (ADR-240 amd.)
 # group=light
 # generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
-# default-weight-ms=1539
-# generated-at=2026-11-29T00:54:23Z
+# default-weight-ms=1535
+# generated-at=2026-12-01T08:12:08Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=d8179c4f4c389f9b127336b4cfec95e3c6ae7c68bd15595190cb508650edfd52
 .claude/hooks/agent-token-tee.test.sh	6648	measured
@@ -441,7 +441,7 @@ scripts/followthroughs/ci-push-dedupe-soak-9512	70564	measured
 scripts/followthroughs/discord-blog-webhook-fallback	363	measured
 scripts/followthroughs/dispatch-recovery-sweeper-11211	50327	measured
 scripts/followthroughs/inngest-bs-token-restage-7596	13773	measured
-scripts/followthroughs/inngest-cli-apply-window-7463	1230	measured
+scripts/followthroughs/inngest-cli-version-12787	1535	floor
 scripts/followthroughs/inngest-hostmetrics-trim-11602	3272	measured
 scripts/followthroughs/inngest-luks-keeper-dark-11265	57425	measured
 scripts/followthroughs/inngest-provision-rehearsal-capture	2880	measured
@@ -479,6 +479,7 @@ scripts/infra-credentials-loader	2232	measured
 scripts/infra-drift-autoclose	11075	measured
 scripts/inngest-a5-a6-owner-ask-10136	7440	measured
 scripts/inngest-cutover-flip-rollout-7761	8954	measured
+scripts/inngest-flip-canary-retired-12878	1535	floor
 scripts/inngest-host-not-serving-7674	293	measured
 scripts/inngest-host-state	1561	measured
 scripts/inngest-liveness-classify	143	measured
@@ -487,15 +488,16 @@ scripts/inngest-probe-heartbeat-feeder	15464	measured
 scripts/inngest-provision-unit-8562	847	measured
 scripts/inngest-restart-age-gate	57	measured
 scripts/inngest-restart-poll-classify	95	measured
-scripts/inngest-soak-6178	22267	measured
 scripts/inngest-tls-soak-10136	8189	measured
 scripts/inngest-write-token-revisit-12738	801	measured
 scripts/inngest-zot-boot-7462	327	measured
 scripts/inngest-zot-client-authz-6500	479	measured
 scripts/jobs1-stopgap-7432	50757	measured
 scripts/learning-retrieval-bench	1116	measured
+scripts/legacy-cf-final-charge-13198	1535	floor
 scripts/legal-acceptance-counts	17618	measured
 scripts/lib/bearer-curl.test.sh	3136	measured
+scripts/lib/doppler-read.test.sh	1535	floor
 scripts/lib/frontmatter-strip.test.sh	216	measured
 scripts/lib/git-data-rotate-stamp.test.sh	539	measured
 scripts/lib/git-data-store-dirty-scan.test.sh	9365	measured
