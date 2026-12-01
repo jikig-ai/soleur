@@ -623,7 +623,8 @@ runs:
     # plan without adding one byte to apply-web-platform-infra.yml (ADR-231's cap). The script
     # owns the scope, deny by default (CTO D1): every workflow that calls this action is gated
     # unless the script's CFAM_EXEMPT_WORKFLOWS names it (the migrator, the plan-only drift job,
-    # and callers that never touch the root).
+    # and callers that never touch the root), or this load ran only the deploy-channel arm and no
+    # state or Doppler credential is in the environment (cfam_narrow_load, #9294).
     #
     # A SEPARATE step because the load step's $GITHUB_ENV exports (TF_STATE_AWS_*) are visible
     # only to LATER steps. The script reads them, or the read-only AWS_* pair from prd_terraform
@@ -640,4 +641,6 @@ runs:
         CFAM_EVENT_NAME: ${{ github.event_name }}
         CFAM_WEB_HOST_KEY: ${{ github.event.inputs.web_host_key }}
         CFAM_DOPPLER_TOKEN_LEGACY: ${{ inputs.doppler-token-legacy }}
+        CFAM_LOAD_SOURCE: ${{ steps.load.outputs.source }}
+        CFAM_BROAD_TOKEN_PASSED: ${{ inputs.doppler-token-infra-privileged != '' }}
       run: bash "${GITHUB_ACTION_PATH}/../../../apps/web-platform/infra/scripts/cf-account-migration-complete.sh" --from-r2

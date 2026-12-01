@@ -379,13 +379,13 @@ if cmp -s "$GATE" "$BADLIB/tests/scripts/lib/cf-account-migrate-gate.sh"; then n
 else check "A27 a gate library with a malformed OLD zone id is unusable (rc 2) and names it" row_bad_lib_unusable "$SCRIPT"; fi
 
 # ── B. scope decisions ─────────────────────────────────────────────────────────────────────
-scope_of() { # <script> <workflow-file> <job> <event> <web_host_key>
+scope_of() { # <script> <workflow-file> <job> <event> <web_host_key> [VAR=VAL...]
   env -i PATH="$(dirname "$REAL_JQ"):/usr/bin:/bin" \
     CFAM_WORKFLOW_REF="${2:+example-org/example-repo/.github/workflows/$2@refs/heads/main}" \
-    CFAM_JOB="$3" CFAM_EVENT_NAME="$4" CFAM_WEB_HOST_KEY="$5" \
+    CFAM_JOB="$3" CFAM_EVENT_NAME="$4" CFAM_WEB_HOST_KEY="$5" "${@:6}" \
     bash -c 'source "$1"; cfam_scope' _ "$1" 2>/dev/null
 }
-row_scope() { [[ "$(scope_of "$1" "$2" "$3" "$4" "$5")" == "$6" ]]; }
+row_scope() { [[ "$(scope_of "${@:1:5}" "${@:7}")" == "$6" ]]; } # <scope_of args> <expected> [VAR=VAL...]
 row_scope_web1_refused() { row_scope "$1" apply-web-platform-infra.yml web_host_replace workflow_dispatch web-1 "gated full"; }
 row_scope_web2_excepted() { row_scope "$1" apply-web-platform-infra.yml web_host_replace workflow_dispatch web-2 "gated web2-replace"; }
 row_scope_unknown_job_gated() { row_scope "$1" apply-web-platform-infra.yml a_brand_new_job push "" "gated full"; }
@@ -424,6 +424,38 @@ while IFS= read -r w; do
 done <<<"$EXEMPT_NAMES"
 check "B19 each of the ${n_ex} named exempt workflows is exempt, the list holds both plan-only ones" \
   eval '[[ -z "$bad_ex" && $n_ex -ge 10 ]] && grep -qx cf-account-migrate.yml <<<"$EXEMPT_NAMES" && grep -qx scheduled-terraform-drift.yml <<<"$EXEMPT_NAMES"'
+
+# The deploy-channel-only load (#9294): skipped only when the narrow arm ran, no broad token was
+# passed and no state or Doppler credential is in the environment. scope_of runs under env -i, so
+# every name below is passed explicitly.
+NARROW=(CFAM_LOAD_SOURCE=tier_b_deploy_channel CFAM_BROAD_TOKEN_PASSED=false)
+NARROW_NAMES=(CFAM_DOPPLER_TOKEN_LEGACY TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY DOPPLER_TOKEN DOPPLER_TOKEN_TF)
+NARROW_NAME=""
+narrow_is() { row_scope "$1" web-platform-release.yml deploy workflow_run "" "${@:2}"; } # <script> <expected> [VAR=VAL...]
+row_narrow_exempt() { narrow_is "$1" "exempt-load deploy-channel" "${NARROW[@]}"; }
+row_narrow_tierb_gated() { narrow_is "$1" "gated full" CFAM_LOAD_SOURCE=tier_b CFAM_BROAD_TOKEN_PASSED=false; }
+row_narrow_flag_unset_gated() { narrow_is "$1" "gated full" CFAM_LOAD_SOURCE=tier_b_deploy_channel; }
+row_narrow_flag_true_gated() { narrow_is "$1" "gated full" CFAM_LOAD_SOURCE=tier_b_deploy_channel CFAM_BROAD_TOKEN_PASSED=true; }
+row_narrow_name_gated() { narrow_is "$1" "gated full" "${NARROW[@]}" "${NARROW_NAME:?}=fixture-value"; }
+row_narrow_bad_ref_gated() { row_scope "$1" "" deploy workflow_run "" "gated full" "${NARROW[@]}"; }
+row_narrow_exempt_workflow() { row_scope "$1" cutover-inngest.yml cutover workflow_dispatch "" "exempt-workflow cutover-inngest.yml" "${NARROW[@]}"; }
+row_narrow_web2_gated() { row_scope "$1" apply-web-platform-infra.yml web_host_replace workflow_dispatch web-2 "gated web2-replace" "${NARROW[@]}"; }
+check "B20 a deploy-channel-only load is out of scope" row_narrow_exempt "$SCRIPT"
+check "B21 source tier_b is gated" row_narrow_tierb_gated "$SCRIPT"
+check "B22 source legacy is gated" narrow_is "$SCRIPT" "gated full" CFAM_LOAD_SOURCE=legacy CFAM_BROAD_TOKEN_PASSED=false
+check "B23 an unset source is gated" narrow_is "$SCRIPT" "gated full" CFAM_BROAD_TOKEN_PASSED=false
+check "B24 a source with a suffix is gated (exact match)" narrow_is "$SCRIPT" "gated full" CFAM_LOAD_SOURCE=tier_b_deploy_channel_x CFAM_BROAD_TOKEN_PASSED=false
+check "B25 a broad token passed (flag true, legacy empty) is gated" row_narrow_flag_true_gated "$SCRIPT"
+check "B26 an unset broad flag is gated" row_narrow_flag_unset_gated "$SCRIPT"
+check "B27 a broad flag of False (not the literal false) is gated" narrow_is "$SCRIPT" "gated full" CFAM_LOAD_SOURCE=tier_b_deploy_channel CFAM_BROAD_TOKEN_PASSED=False
+for NARROW_NAME in "${NARROW_NAMES[@]}"; do
+  check "B28 a narrow load with ${NARROW_NAME} set is gated" row_narrow_name_gated "$SCRIPT"
+done
+check "B29 a narrow load under an unparseable ref is gated" row_narrow_bad_ref_gated "$SCRIPT"
+check "B30 a narrow load in an exempt workflow keeps the workflow exemption" row_narrow_exempt_workflow "$SCRIPT"
+check "B31 a narrow load in the web-2 replace lane stays gated web2-replace" row_narrow_web2_gated "$SCRIPT"
+check "B32 an unrelated env name and a web_host_key do not gate a narrow load" \
+  row_scope "$SCRIPT" web-platform-release.yml deploy workflow_run web-2 "exempt-load deploy-channel" "${NARROW[@]}" AWS_REGION=auto
 
 # ── C. the --from-r2 wrapper, end to end under stubs ──────────────────────────────────────
 mkdir -p "$WORK/bin"
@@ -550,6 +582,12 @@ check "C15 an aws copy that times out (rc 124) fails closed with reason=copy-tim
 check "C16 a Doppler read that times out (rc 124) fails closed with a named reason, no aws call" row_wrap_doppler_timeout "$SCRIPT"
 run_wrap "$SCRIPT" "$WORK/c13" "$COMPLETE" apply-web-platform-infra.yml entrypoint_audit workflow_dispatch ""
 check "C13 exempt job passes through with no credential and no aws call" eval '[[ $RC -eq 0 ]] && [[ ! -s "$WORK/c13.calls" ]]'
+run_wrap "$SCRIPT" "$WORK/c17" "$WORK/c-inprog.json" web-platform-release.yml deploy workflow_run "" "${NARROW[@]}"
+check "C17 a deploy-channel-only load passes with no aws or doppler call, migration in progress or not" eval '[[ $RC -eq 0 ]] && [[ ! -s "$WORK/c17.calls" ]] && has "$WORK/c17" "scope=exempt-load name=deploy-channel"'
+run_wrap "$SCRIPT" "$WORK/c18" "$COMPLETE" web-platform-release.yml deploy workflow_run "" CFAM_LOAD_SOURCE=tier_b_deploy_channel CFAM_BROAD_TOKEN_PASSED=true
+check "C18 a narrow load that also passed the broad token is gated (rc 2)" eval '[[ $RC -eq 2 ]] && has "$WORK/c18" "scope=gated mode=full"'
+run_wrap "$SCRIPT" "$WORK/c19" "$COMPLETE" web-platform-release.yml deploy workflow_run "" "${NARROW[@]}" CFAM_DOPPLER_TOKEN_LEGACY="dp.st.WRONG"
+check "C19 a narrow load that also passed the legacy token is gated (rc 2)" eval '[[ $RC -eq 2 ]] && has "$WORK/c19" "scope=gated mode=full"'
 NOAWS_PATH="$WORK/nobin:$(dirname "$REAL_JQ"):/bin"
 if PATH="$NOAWS_PATH" command -v aws >/dev/null 2>&1; then
   printf '  [skip] C14: an aws CLI sits beside jq or in /bin, so "aws missing" cannot be staged (floor allows this one skip)\n'
@@ -617,14 +655,28 @@ mut_row "record list read in web2-replace"        row_web2_recs_fail           '
 # Full-only has two layers (recs stays [] outside full, and the jq branch), so this mutant removes both.
 mut_row "content check runs in web2-replace"      row_web2_null_content        's/if \[\[ "\$mode" == full \]\]; then/if true; then/; s/if \$mode == "web2-replace" then \$tun_reasons\[\]/if false then $tun_reasons[]/'
 
+# #9294: the deploy-channel-only load. NL deletes the branch; each "moved" row re-inserts it higher.
+NL='/^  if cfam_narrow_load; then/d'
+BR="  if cfam_narrow_load; then printf 'exempt-load deploy-channel\\\\n'; return 0; fi"
+mut_row "narrow load source comparison dropped"   row_narrow_tierb_gated       '/CFAM_LOAD_SOURCE:-/d'
+mut_row "narrow load broad flag accepts unset"    row_narrow_flag_unset_gated  's/(CFAM_BROAD_TOKEN_PASSED:-\}") == false/\1 != true/'
+mut_row "narrow load broad flag dropped"          row_narrow_flag_true_gated   '/CFAM_BROAD_TOKEN_PASSED:-/d'
+for NARROW_NAME in "${NARROW_NAMES[@]}"; do
+  mut_row "narrow load ignores ${NARROW_NAME}"    row_narrow_name_gated        "/^  for v in CFAM_DOPPLER/,/; do\$/s/\\b${NARROW_NAME}\\b//"
+done
+mut_row "narrow branch above the ref parse"       row_narrow_bad_ref_gated     "$NL; s/^  local wf=\"\" w j\$/&\\n${BR}/"
+mut_row "narrow branch above the exempt loop"     row_narrow_exempt_workflow   "$NL; s/^  for w in .*CFAM_EXEMPT_WORKFLOWS.*\$/${BR}\\n&/"
+mut_row "narrow branch above the web-2 exception" row_narrow_web2_gated        "$NL; s/^  if .*wf\" == \"apply-web-platform-infra.yml.*\$/${BR}\\n&/"
+mut_row "narrow load never recognised"            row_narrow_exempt            's/^cfam_narrow_load\(\) \{$/&\n  return 1/'
+
 # ── verdict ────────────────────────────────────────────────────────────────────────────────
 printf '\ncf-account-migration-complete.test.sh: %s passed, %s failed (%s cases)\n' "$PASS" "$FAIL" "$CASES"
 if (( PASS + FAIL != CASES )); then
   printf 'CONSERVATION FAILED: PASS(%s)+FAIL(%s) != CASES(%s) — a verdict was dropped or the helpers were neutered.\n' "$PASS" "$FAIL" "$CASES" >&2
   exit 1
 fi
-# 119 rows ran when measured (2026-11-24); C14 may skip on a host whose aws sits beside jq.
-MIN_ASSERTIONS=118
+# 155 rows ran when measured (2026-12-01); C14 may skip on a host whose aws sits beside jq.
+MIN_ASSERTIONS=154
 TOTAL=$((PASS + FAIL))
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s assertions ran, floor is %s — rows were skipped, truncated, or the assertion machinery was neutered.\n' "$TOTAL" "$MIN_ASSERTIONS" >&2

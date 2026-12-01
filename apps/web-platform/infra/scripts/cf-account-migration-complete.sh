@@ -10,8 +10,9 @@
 #       The CI wrapper, run as the LAST step of .github/actions/infra-credentials/action.yml.
 #       Decides scope, resolves read credentials, copies the state object, then evaluates it.
 #       Reads only env: CFAM_WORKFLOW_REF, CFAM_JOB, CFAM_EVENT_NAME, CFAM_WEB_HOST_KEY,
-#       CFAM_DOPPLER_TOKEN_LEGACY, TF_STATE_AWS_ACCESS_KEY_ID, TF_STATE_AWS_SECRET_ACCESS_KEY,
-#       RUNNER_TEMP. There is no skip knob, by design.
+#       CFAM_DOPPLER_TOKEN_LEGACY, CFAM_LOAD_SOURCE, CFAM_BROAD_TOKEN_PASSED,
+#       TF_STATE_AWS_ACCESS_KEY_ID, TF_STATE_AWS_SECRET_ACCESS_KEY, RUNNER_TEMP, and (empty or not
+#       only) the other names in cfam_narrow_load. There is no skip knob, by design.
 #
 # Exit codes: 0 complete (or out of scope), 1 incomplete, 2 unreadable / usage error.
 #
@@ -197,8 +198,20 @@ cfam_evaluate() {
   return 0
 }
 
-# cfam_scope — prints "exempt-workflow <wf>", "exempt-job <job>", "gated full" or
-# "gated web2-replace". Pure: env in, decision out.
+# cfam_narrow_load: 0 only for a load that carries no way to read or write Terraform state (#9294):
+# the deploy-channel arm ran, no broad token was passed, and no credential below is in the env.
+cfam_narrow_load() {
+  local v
+  [[ "${CFAM_LOAD_SOURCE:-}" == tier_b_deploy_channel ]] || return 1
+  [[ "${CFAM_BROAD_TOKEN_PASSED:-}" == false ]] || return 1
+  for v in CFAM_DOPPLER_TOKEN_LEGACY TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY \
+    AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY DOPPLER_TOKEN DOPPLER_TOKEN_TF; do
+    [[ -z "${!v:-}" ]] || return 1
+  done
+}
+
+# cfam_scope — prints "exempt-workflow <wf>", "exempt-job <job>", "exempt-load deploy-channel",
+# "gated full" or "gated web2-replace". Pure: env in, decision out.
 cfam_scope() {
   local ref="${CFAM_WORKFLOW_REF:-}" job="${CFAM_JOB:-}" ev="${CFAM_EVENT_NAME:-}" key="${CFAM_WEB_HOST_KEY:-}"
   local wf="" w j
@@ -223,6 +236,8 @@ cfam_scope() {
       return 0
     fi
   fi
+  # Last, so it never changes a decision made above.
+  if cfam_narrow_load; then printf 'exempt-load deploy-channel\n'; return 0; fi
   printf 'gated full\n'
 }
 
@@ -262,7 +277,7 @@ cfam_from_r2() {
   kind="${decision%% *}"
   mode="${decision#* }"
   case "$kind" in
-    exempt-workflow|exempt-job)
+    exempt-workflow|exempt-job|exempt-load)
       printf '%s scope=%s name=%s — out of scope, not evaluated\n' "$P" "$kind" "$mode"
       return 0 ;;
     gated) ;;

@@ -91,6 +91,11 @@ Two facts shape the decision:
      string `content`, which is what a stopped apply leaves on the records it did not reach) and the tunnel is in state
      on the new account; `web-host-replace web-2` is the one exception once the tunnel is in state, and it checks the
      tunnel alone. A rehearsal (`rehearsal=true`) writes nothing to R2.
+
+     > **Amended 2026-12-01 (#9294):** a load that ran only the `soleur-deploy-channel` arm, passed no broad token and
+     > has no state or Doppler credential in its environment is out of the predicate's scope. The migrate job's
+     > in-flight check still counts those workflows as gated.
+
 4. **Plan-tier gates.** `cf_zone_plan_pro` (default false) nulls the Super Bot Fight Mode fields;
    `cf_load_balancing_enabled` (default false) count-gates the load balancer, pool, monitor and health-alert policy,
    and `cf-lb-overlay.yml` refuses while it is false; `cf_zone_dnssec_enabled` (default false) count-gates DNSSEC,
