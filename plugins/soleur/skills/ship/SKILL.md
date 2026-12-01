@@ -1571,7 +1571,7 @@ for n in $REFS; do
 done
 ```
 
-**Rule.** A soak signal fired AND (`${#UNENROLLED[@]} > 0` OR the hook voids the override and no tracker is OPEN and enrolled) → gate triggers.
+**Rule.** A soak signal fired AND (`${#UNENROLLED[@]} > 0` OR the hook voids the override with no OPEN enrolled tracker) → gate triggers.
 
 **If not triggered:** Skip silently.
 
@@ -1579,7 +1579,7 @@ done
 
 1. **Enroll now.** Scaffold a verification script from [followthrough-stub-template.sh](references/followthrough-stub-template.sh) into scripts/followthroughs/&lt;short-name&gt;-&lt;issue&gt;.sh (fill the soak probe — for a Sentry-rate soak, mirror [reconcile-ff-only-sentry-4977.sh](../../../../scripts/followthroughs/reconcile-ff-only-sentry-4977.sh): exit 0 when the rate is 0, exit 2 on API failure), add the `follow-through` label + the `<!-- soleur:followthrough script=... earliest=<deploy+Nd> secrets=... -->` directive to the tracker body, land the script in this PR (or a sibling chore PR), then re-run detection. Wire any new secret into `.github/workflows/scheduled-followthrough-sweeper.yml`.
 2. **Cite existing enrollment.** If the tracker is already enrolled via a sibling PR/issue, point at it; re-run detection.
-3. **Override with operator-attestation** (rare — the close criterion is not mechanically verifiable, e.g. a qualitative judgment). Append `<!-- gate-override: soak-followthrough-enrollment -->` + a one-sentence justification to the PR body, then proceed. A session-held executor is not an override. A human-gated decision is an exit-5 probe.
+3. **Override with operator-attestation** (rare — the close criterion is not mechanically verifiable, e.g. a qualitative judgment). Append `<!-- gate-override: soak-followthrough-enrollment -->` + a one-sentence justification to the PR body, then proceed. A session-held executor is no override. Human-gated decisions get an exit-5 probe.
 
 **Headless mode.** Abort with the structured error. No auto-scaffold / auto-override in headless — the probe authorship + verifiable-vs-qualitative judgment require an interactive run.
 
