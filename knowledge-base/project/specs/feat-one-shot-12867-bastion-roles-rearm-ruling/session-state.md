@@ -31,7 +31,7 @@ None blocking. The plan review fan-out was reduced because the diff is one ADR s
 - Tally: `ci_cycles` counts one no-op push.
 - Second panel, six fresh seats on `84b8059bbd`: 6 of 6 returned, P1=0, seven P2 reports (four distinct), 14 P3 as the seats graded them. The CTO agent regraded nine P3 items to P2.
 - Third read, `1ddcafa8c7`: 7 of 7 seats returned, P1=0, P2=2.
-- Ruled by CTO agent, 2026-12-01: no ship on `d6a248c5c9`; `35a2ed206f` stays, disclosed and superseded; after the last clean read, one fix-round trailer, one superseding trailer and one floor run, with counts from the spawn records; the evidence comment says `full` only with no open P1 or P2. The floor's HEAD-only read is #13202: comment there, no new issue.
+- Ruled by CTO agent, 2026-12-01: no ship on `d6a248c5c9`; `35a2ed206f` stays, disclosed and superseded; after the last clean read, one fix-round trailer, one superseding trailer and one floor run, with counts from the spawn records. The floor's HEAD-only read is #13202: comment there, no new issue.
 
 ## Operator Constraints
 

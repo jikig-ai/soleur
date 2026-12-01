@@ -26,4 +26,4 @@ Evidence for rows B and C: the Measurement section of
 | Q. Review: the #12880 allowlist | technical | Ruled by CTO agent, 2026-12-01: derived from var.web_hosts plus the bastion, with checks (b) and (c) per host and zero erasure-failure events before and after the git-data replace |
 | R. Review: root egress and the push-apply SSH stage | technical | Ruled by CTO agent, 2026-12-01: the Cloudflare-wide reach is an exfiltration assumption, not a permission; the jump PR's plan rules on the push-apply SSH stage |
 | S. Review: bastion host-key proof | technical | Ruled by CTO agent, 2026-12-01: binds #12867 in host-edit PR B, before the jump PR pins the key; the comment's 'this issue' is read as step 3 |
-| T. Review: closed lists | technical | Ruled by CTO agent, 2026-12-01: the obligations are a floor, the owner-only list is a rule with row H pointing at it, and a move back to the bastion is gated like the flip |
+| T. Review: closed lists | technical | Ruled by CTO agent, 2026-12-01: the obligations are a floor, the owner-only list is a rule with row H pointing at it, and a move back to the bastion is gated |

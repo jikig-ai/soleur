@@ -374,7 +374,7 @@ list does not. This section is a floor: each PR's plan adds what it finds, and s
     (Sentry tags miss these, #8629).
   - (d) One post-flip CI jump dial with ADR-220 D1a's banner proof, in a read-only mode the jump PR builds that does not
     depend on the store flag and names the holder. Its dispatch is the owner's.
-- **Owner-only, each a typed go naming the exact command:** for the work above, every production dispatch and every other
+- **Owner-only, each a typed go naming the exact command:** every
   act that creates, replaces, recovers or rotates the bastion or git-data, by any route, `plan_only` included; each merge
   that changes `jump_holder` or `tunnel_connector_holders`, in either direction; each merge of B, the jump PR and the
   connector PR; #13154's D1a, D2, D3 and D4; #13116's rotation act; any monitor delete; any arming or re-arming of the
