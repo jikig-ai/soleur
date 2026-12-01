@@ -2,32 +2,36 @@
 // in issue comment 7279117255, item 6).
 //
 // PROPERTY. Every tracked file outside the knowledge base that opens an s3 backend (a backend
-// block in any spelling HCL accepts, a remote-state reader, a JSON/YAML/jq/JS backend object, a
-// partial backend file, a -backend-config flag) and names the legacy R2 endpoint is in LIVE, every
-// LIVE entry is such a file, and LIVE is a subset of the frozen P1_BASELINE (nine roots, three
-// generators). Every s3 backend or s3 remote-state block in a Terraform file sets a literal https
-// endpoint inside the block. No Terraform path is a symlink, and no path is a submodule.
+// block in any spelling HCL accepts, comments in any slot included; a remote-state reader; a
+// JSON, YAML, jq or JS backend object or member path; a partial backend file; a -backend-config
+// flag) and names the legacy R2 endpoint is in LIVE, every LIVE entry is such a file, and LIVE is
+// a subset of the frozen P1_BASELINE, whose distinct counts equal CAPS (nine roots and three
+// generators at P1). Every s3 backend or s3 remote-state block in a Terraform file sets a literal
+// https endpoint on its own line inside the block. No Terraform or backend-file path is a symlink,
+// no symlink points into the knowledge base or out of the repository, and no path is a submodule.
 //
 // HOW A PHASE SHRINKS IT. Move the file to the new account's LITERAL host (a variable host counts
 // as legacy) and drop every mention of the old id, comments in a generator included. Then delete
 // its line from LIVE only. P1_BASELINE and CAPS do not change, so a rollback that restores the
-// file and its LIVE line stays green. A renamed or split file replaces its path in place in both
-// lists, same count, and the PR says so: that is not growth. A new member waits for P4 or needs a
-// CTO ruling; a ruled one is added to both lists, CAPS is raised and the ruling is cited on the
-// added line. P7 empties LIVE and deletes this file. The rows use their own fixture lists, so none
-// of these edits touches them.
+// file and its LIVE line stays green. A rename, or a split that leaves one matching file, replaces
+// its path in place in both lists, same count, and the PR says so: that is not growth. A split
+// into two matching files is growth. A new member waits for P4 or needs a CTO ruling; a ruled one
+// is added to both lists, CAPS is raised and the ruling is cited on the added line. P7 empties
+// LIVE and deletes this file. The rows use their own fixture lists, so none of these edits
+// touches them.
 //
 // DECLARED RESIDUALS. Not seen: a file whose opener and endpoint sit in two files (a sourced
 // script, a partial backend file named by a workflow that has no host); an endpoint that arrives
 // only through the environment or a -backend-config value from a secret; an id or opener built
-// from pieces or escapes (printf, templates, "s"); writers in other shapes (CDKTF classes,
-// Python dict(), a {"type": "s3"} object); a .tf.json file is checked file-wide, not per block; a
-// symlink to a directory; direct object access to the state bucket (aws s3 cp, rclone), which opens
-// no backend; an untracked file, or one outside a sparse checkout. A local `--affected` run does not select this suite for a diff that
-// only adds a root elsewhere; CI's unfiltered `test-bun` job runs it on every PR. One diff can edit
-// both lists and this file: that is a visible review item, not a security boundary. Until P4 the
-// new-root rule in AGENTS.rules.md still says to copy a legacy root's backend; this test is what
-// stops the copy.
+// from pieces or escapes (printf, templates, a Unicode escape); writers in other shapes (CDKTF
+// classes, Python dict(), a {"type": "s3"} object, a shorthand {s3} key); a .tf.json file is
+// checked file-wide, not per block; a symlink to a directory inside the repository; direct object access
+// to the state bucket (aws s3 cp, an rclone remote), which opens no backend; an untracked file,
+// or one outside a sparse checkout. A local `--affected` run does not select this suite for a
+// diff that only adds a root elsewhere; CI's unfiltered `test-bun` job runs it on every PR. One
+// diff can edit both lists and this file: that is a visible review item, not a security boundary.
+// Until P4 the new-root rule in AGENTS.rules.md still says to copy a legacy root's backend; this
+// test is what stops the copy.
 //
 // This file is not exempt from its own census. The legacy id and the R2 host are joined at run time
 // so the source never holds either, which keeps it out of the candidate set.
@@ -38,13 +42,14 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 
 import { gitCleanEnv } from "./lib/git-clean-env";
 import { gitFixtureEnv } from "./lib/git-fixture-env";
@@ -100,27 +105,41 @@ const LIVE: Lists = {
 // The distinct size of each baseline list. Raised only with a CTO-ruled addition.
 const CAPS: Caps = { roots: 9, generators: 3 };
 
-type Census = { matches: string[]; noEndpoint: string[]; links: string[]; scanned: number };
+type Census = { matches: string[]; noEndpoint: string[]; links: string[]; scanned: string[] };
 type Reader = (path: string) => string;
 
 const TERRAFORM = /\.(?:tf|tofu|hcl|tfvars|tfbackend)(?:\.json)?$/;
 // Files that are backend configuration by name: partial backend files and their JSON form.
-const BACKEND_FILE = /\.(?:tfbackend(?:\.json)?|conf)$|(?<!\.tftest|\.lock|\.terraform\.lock)\.hcl$/;
+const BACKEND_FILE =
+  /(?:\.tfbackend(?:\.json)?|(?:^|\/)backend[^/]*\.conf)$|(?<!\.tftest|\.tfmock|\.tfquery|\.pkr|\.lock)\.hcl$/;
+// One whitespace character or one block comment, which may span lines. A comment cannot contain
+// "*/": the lazy form `\/\*.*?\*\/` lets one comment swallow the next and backtracks
+// exponentially on a run of them.
+const GAP = String.raw`(?:\s|\/\*[^*]*\*+(?:[^\/*][^*]*\*+)*\/)`;
 const OPENERS = [
-  /backend\s+\\*["']s3\\*["']/, // quoted label, also inside escaped shell strings
-  /\bbackend(?:\s|\/\*.*?\*\/)*\\*["']?s3\\*["']?\s*\{/, // any label HCL accepts: bare, unspaced, commented
-  /backend\\*["']?\s*[:=]\s*\\*["']?s3\b/, // remote state, YAML, HCL or JSON key and value
+  new RegExp(String.raw`backend${GAP}+\\*["']s3\\*["']`), // quoted label, also inside escaped shell strings
+  new RegExp(String.raw`\bbackend${GAP}*\\*["']?s3\\*["']?${GAP}*\{`), // any label HCL accepts
+  /backend\\*["']?\s*[:=]\s*(?:-\s+)?\\*["']?s3\\*["']?(?![\w-])/, // key and value: remote state, YAML (list too), JSON
   /backend\\*["']?\s*:\s*(?:\[\s*)?\{\s*\\*["']?s3\\*["']?\s*:/, // JSON, JS or jq object, keys quoted or not
+  /backend["'\]]*\s*(?:\.|\[\s*["']?)s3\b/, // member path: jq .backend.s3, a ["backend"]["s3"] subscript
   /-backend-config\b/, // partial configuration on the command line
 ];
-// The prefix is bounded: an unbounded run before the host is quadratic, and a cut prefix cannot
-// satisfy the anchored LITERAL_ACCOUNT, so it still fails closed.
+// The prefix is bounded: an unbounded run before the host is quadratic. A literal account label is
+// at most 97 characters, so a prefix cut at 300 cannot satisfy LITERAL_ACCOUNT and fails closed.
 const HOST_RE = new RegExp(`([^\\s"'/\\\\]{0,300})${R2_HOST.replaceAll(".", "\\.")}`, "gi");
 // A literal 32-hex account label, with an optional jurisdiction label, and nothing else.
-const LITERAL_ACCOUNT = /^[0-9a-f]{32}\.(?:[a-z]+\.)?$/i;
-const BLOCK = /\bbackend(?:\s|\/\*.*?\*\/)*"?s3"?\s*\{|\bdata\s+"terraform_remote_state"\s+"[^"]+"\s*\{/g;
-const LITERAL_ENDPOINT = /\b(?:endpoint|s3)\s*=\s*"https:\/\/[^"$]+"/;
+const LITERAL_ACCOUNT = /^[0-9a-f]{32}\.(?:[a-z]{1,63}\.)?$/i;
+const BLOCK = new RegExp(
+  String.raw`\bbackend${GAP}*"?s3"?${GAP}*\{` +
+    String.raw`|\bdata${GAP}*"?terraform_remote_state"?${GAP}*"?[\w-]+"?${GAP}*\{`,
+  "g",
+);
+// The endpoint starts its own line, after at most a `config = {` and an `endpoints = {` opener, so
+// an endpoint inside a trailing comment does not count.
+const LITERAL_ENDPOINT =
+  /^[ \t]*(?:config[ \t]*=[ \t]*\{[ \t]*)?(?:endpoints[ \t]*=[ \t]*\{[ \t]*)?(?:endpoint|s3)[ \t]*=[ \t]*"https:\/\/[^"$\n]+"/m;
 const JSON_BACKEND = /"backend"\s*:\s*(?:\[\s*)?\{\s*"s3"\s*:/;
+const JSON_REMOTE_S3 = /"backend"\s*:\s*"s3"/;
 const JSON_ENDPOINT = /"(?:endpoint|s3)"\s*:\s*"https:\/\/[^"$]+"/;
 
 function stripComments(path: string, text: string): string {
@@ -139,7 +158,8 @@ function namesLegacy(text: string): boolean {
 
 /** True when an s3 backend or s3 remote-state block sets no literal https endpoint, or never closes. */
 function hasEndpointlessBlock(text: string): boolean {
-  for (const m of text.matchAll(BLOCK)) {
+  const re = new RegExp(BLOCK.source, "g");
+  for (let m = re.exec(text); m; m = re.exec(text)) {
     const start = m.index + m[0].length;
     let depth = 1;
     let end = start;
@@ -149,6 +169,7 @@ function hasEndpointlessBlock(text: string): boolean {
       end++;
     }
     if (depth > 0) return true;
+    re.lastIndex = end; // resume after the block: a rescan of each nested body is quadratic
     const body = text.slice(start, end - 1);
     if (m[0].startsWith("data") && !/\bbackend\s*=\s*"s3"/.test(body)) continue;
     // A block comment in the body could hide the endpoint line: fail closed.
@@ -158,7 +179,8 @@ function hasEndpointlessBlock(text: string): boolean {
 }
 
 function jsonEndpointless(text: string): boolean {
-  return JSON_BACKEND.test(text) && !JSON_ENDPOINT.test(text);
+  const opens = JSON_BACKEND.test(text) || (text.includes('"terraform_remote_state"') && JSON_REMOTE_S3.test(text));
+  return opens && !JSON_ENDPOINT.test(text);
 }
 
 function git(repo: string, env: NodeJS.ProcessEnv, args: string[]): string {
@@ -174,15 +196,23 @@ function grepFiles(repo: string, env: NodeJS.ProcessEnv, args: string[]): string
   return git(repo, env, ["grep", "--no-color", "-laz", ...args]).split("\0").filter(Boolean);
 }
 
-/** Symlinked Terraform paths and submodules: `git grep` cannot read either. */
+/** Paths `git grep` cannot read or reads as something else: submodules, and symlinks that name a
+ * Terraform or backend file or point into the knowledge base or out of the repository. */
 function unreadable(repo: string, env: NodeJS.ProcessEnv): string[] {
   return git(repo, env, ["ls-files", "-s", "-z"])
     .split("\0")
     .filter(Boolean)
     .flatMap((row) => {
-      const [meta, path] = row.split("\t");
-      const mode = meta.split(" ")[0];
-      return mode === "160000" || (mode === "120000" && TERRAFORM.test(path)) ? [path] : [];
+      const tab = row.indexOf("\t"); // a path may itself hold a tab: split at the first one only
+      const mode = row.slice(0, row.indexOf(" "));
+      const path = row.slice(tab + 1);
+      if (mode === "160000") return [path];
+      if (mode !== "120000") return [];
+      if (TERRAFORM.test(path) || BACKEND_FILE.test(path)) return [path];
+      const abs = join(repo, path);
+      const target = relative(repo, resolve(dirname(abs), readlinkSync(abs)));
+      const escapes = target === ".." || target.startsWith("../") || target.startsWith("/");
+      return escapes || target === "knowledge-base" || target.startsWith("knowledge-base/") ? [path] : [];
     });
 }
 
@@ -204,7 +234,7 @@ function census(
     const text = stripComments(p, read(join(repo, p)));
     return p.endsWith(".json") ? jsonEndpointless(text) : hasEndpointlessBlock(text);
   });
-  return { matches, noEndpoint, links: unreadable(repo, env), scanned: blocks.length };
+  return { matches, noEndpoint, links: unreadable(repo, env), scanned: blocks };
 }
 
 const WAITS = "#13199: a new root or generator waits for P4 or needs a CTO ruling; see this test's header";
@@ -216,11 +246,17 @@ function problems(c: Census, live: Lists, baseline: Lists, caps: Caps = CAPS): s
   const found = new Set(c.matches);
   const listed = new Set(all);
   for (const p of c.matches) {
-    if (!listed.has(p)) {
+    if (listed.has(p)) continue;
+    if (base.has(p)) {
+      out.push(
+        `new: ${p} is in P1_BASELINE but not in LIVE and still names the legacy endpoint: finish ` +
+          `its move to the new account's literal host, or, for a rollback, restore its LIVE line (#13199)`,
+      );
+    } else {
       out.push(
         `new: ${p} opens an s3 backend and names the legacy account or an R2 host that is not a ` +
-          `literal account id. Moving it: write the new account's literal host and drop every ` +
-          `mention of the old id. Otherwise ${WAITS}`,
+          `literal account id. ${WAITS}. Never invent an account id to clear this; a rename of a ` +
+          `listed file replaces its path in both lists`,
       );
     }
   }
@@ -231,14 +267,25 @@ function problems(c: Census, live: Lists, baseline: Lists, caps: Caps = CAPS): s
           `(P1_BASELINE stays, so a rollback is green; a rename replaces the path in both lists)`,
       );
     }
-    if (!base.has(p)) out.push(`not in baseline: ${p} is in LIVE but not in P1_BASELINE (${WAITS})`);
+    if (!base.has(p)) {
+      out.push(
+        `not in baseline: ${p} is in LIVE but not in P1_BASELINE; a rename replaces the path in ` +
+          `P1_BASELINE too, and anything else is growth (${WAITS})`,
+      );
+    }
   }
   if (listed.size !== all.length) out.push("duplicate line in the live list");
   for (const p of live.roots) if (!TERRAFORM.test(p)) out.push(`wrong list: ${p} is not a root`);
   for (const p of live.generators) if (TERRAFORM.test(p)) out.push(`wrong list: ${p} is a root`);
   for (const kind of ["roots", "generators"] as const) {
     const n = new Set(baseline[kind]).size;
-    if (n !== caps[kind]) out.push(`baseline ${kind}: ${n} distinct, must be ${caps[kind]}`);
+    if (n !== caps[kind]) {
+      out.push(
+        `baseline ${kind}: ${n} distinct, must be ${caps[kind]}; P1_BASELINE changes only by a rename ` +
+          `in place or a CTO-ruled addition (raise CAPS, cite the ruling on the line), and a shrink ` +
+          `or a retired file deletes from LIVE only`,
+      );
+    }
   }
   for (const p of c.noEndpoint) {
     out.push(
@@ -252,14 +299,8 @@ function problems(c: Census, live: Lists, baseline: Lists, caps: Caps = CAPS): s
   return out.sort();
 }
 
-/** The row verdict: the same count of messages, each matching its pattern in sorted order. */
-function agrees(got: string[], want: RegExp[]): boolean {
-  return got.length === want.length && want.every((re, i) => re.test(got[i]));
-}
-
 // ---------------------------------------------------------------------------------------------
 // Fixtures: synthesized repositories, one per row, through the same functions as the live check.
-// The rows use their own nine and three, so a rename, a ruled addition or P7 leaves them alone.
 
 const FIXTURES: string[] = [];
 afterAll(() => {
@@ -271,7 +312,6 @@ const FIX: Lists = {
   generators: Array.from({ length: 3 }, (_, i) => `f/g${i + 1}/provision.sh`),
 };
 const FIX_CAPS: Caps = { roots: 9, generators: 3 };
-const FIX_COUNT = FIX.roots.length + FIX.generators.length;
 
 const OTHER_ID = "0123456789abcdef0123456789abcdef";
 const host = (id: string) => `https://${id}.${R2_HOST}`;
@@ -329,10 +369,11 @@ const L = host(LEGACY_ID);
 type Row = { id: string; what: string; got: () => string[]; want: RegExp[] };
 const esc = (p: string) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const newFile = (p: string) => [new RegExp(`^new: ${esc(p)} .*#13199.*P4`)];
-const news = (...ps: string[]) => [...ps].sort().flatMap(newFile);
-const noEndpoint = (...ps: string[]) => [...ps].sort().map((p) => new RegExp(`^no endpoint: ${esc(p)} `));
+const news = (...ps: string[]) => ps.sort().flatMap(newFile);
+const noEndpoint = (...ps: string[]) => ps.sort().map((p) => new RegExp(`^no endpoint: ${esc(p)} `));
 const tfBlock = (head: string, body: string) => `terraform {\n  ${head} {\n${body}  }\n}\n`;
-const allStale = () => Array.from({ length: FIX_COUNT }, () => /^stale: /);
+const allStale = () => Array.from({ length: FIX.roots.length + FIX.generators.length }, () => /^stale: /);
+const links = (...ps: string[]) => ps.sort().map((p) => new RegExp(`^link: ${esc(p)} `));
 
 const ROWS: Row[] = [
   {
@@ -364,6 +405,12 @@ const ROWS: Row[] = [
     want: [new RegExp(`^stale: ${esc(GEN)} `)],
   },
   {
+    id: "M3c",
+    what: "a partial rollback: the file restored, its LIVE line still deleted",
+    got: () => run(canonical(), { ...FIX, roots: without(FIX.roots, ROOT) }),
+    want: [new RegExp(`^new: ${esc(ROOT)} is in P1_BASELINE .*restore its LIVE line`)],
+  },
+  {
     id: "M4",
     what: "a tree with no match at all",
     got: () => run({ "README.md": "nothing here\n" }),
@@ -386,7 +433,7 @@ const ROWS: Row[] = [
       const roots = [...FIX.roots, NEW_ROOT];
       return run({ ...canonical(), [NEW_ROOT]: block(L) }, { ...FIX, roots }, { ...FIX, roots });
     },
-    want: [/^baseline roots: 10 distinct, must be 9$/],
+    want: [/^baseline roots: 10 distinct, must be 9; /],
   },
   {
     id: "M6b",
@@ -395,14 +442,14 @@ const ROWS: Row[] = [
       const generators = [...FIX.generators, NEW_GEN];
       return run({ ...canonical(), [NEW_GEN]: gen(L) }, { ...FIX, generators }, { ...FIX, generators });
     },
-    want: [/^baseline generators: 4 distinct, must be 3$/],
+    want: [/^baseline generators: 4 distinct, must be 3; /],
   },
   {
     id: "M6c",
     what: "a baseline that repeats a line to hold its length",
     got: () =>
       run(canonical(), FIX, { ...FIX, roots: [...without(FIX.roots, ROOT), FIX.roots[1]] }),
-    want: [/^baseline roots: 8 distinct, must be 9$/, new RegExp(`^not in baseline: ${esc(ROOT)} `)],
+    want: [/^baseline roots: 8 distinct, must be 9; /, new RegExp(`^not in baseline: ${esc(ROOT)} `)],
   },
   {
     id: "M7",
@@ -500,6 +547,11 @@ const ROWS: Row[] = [
         "zzz/i.json": `{"backend": "s3", "config": {"endpoint": "${L}"}}\n`,
         "zzz/j.ts": `export const t = { terraform: { backend: { s3: { endpoint: "${L}" } } } };\n`,
         "zzz/k.sh": String.raw`x="backend \\"s3\\" { e = \\"` + L + String.raw`\\" }"` + "\n",
+        "zzz/l/main.tf": tfBlock("backend s3 /* c */", `    endpoints = { s3 = "${L}" }\n`),
+        "zzz/m/main.tf": tfBlock('backend /*\n  c\n  */ "s3"', `    endpoints = { s3 = "${L}" }\n`),
+        "zzz/n.yml": `backend:\n  - s3:\n      endpoint: ${L}\n`,
+        "zzz/o.sh": `jq '.terraform.backend.s3.endpoint = "${L}"' in.json\n`,
+        "zzz/p.py": `c["terraform"]["backend"]["s3"] = {"endpoint": "${L}"}\n`,
       }),
     want: news(
       "zzz/a/main.tf",
@@ -513,6 +565,11 @@ const ROWS: Row[] = [
       "zzz/i.json",
       "zzz/j.ts",
       "zzz/k.sh",
+      "zzz/l/main.tf",
+      "zzz/m/main.tf",
+      "zzz/n.yml",
+      "zzz/o.sh",
+      "zzz/p.py",
     ),
   },
   {
@@ -617,6 +674,19 @@ const ROWS: Row[] = [
         "zzz/h/main.tf.json": '{"terraform": {"backend": {"s3": {"bucket": "b"}}}}\n',
         "zzz/i/main.tf": tfBlock('backend "s3"', '    endpoint = "https://$' + '{var.a}.example.com"\n'),
         "zzz/j/main.tf.json": '{"terraform": {"backend": {"s3": {"endpoint": "https://$' + '{var.a}.x"}}}}\n',
+        "zzz/k/main.tf": tfBlock('backend "s3"', '    bucket = "b" # endpoint = "https://x"\n'),
+        "zzz/l/main.tf": tfBlock('backend "s3"', '    bucket = "b" // endpoints = { s3 = "https://x" }\n'),
+        "zzz/m/main.tf": 'terraform {\n  backend "s3" /* c */ {}\n}\n',
+        "zzz/n/main.tf": 'terraform {\n  backend"s3"{}\n}\n',
+        "zzz/o/main.tf": 'terraform {\n  backend /* c */ "s3" {}\n}\n',
+        "zzz/p/main.tf.json": '{"terraform": {"backend": [{"s3": {"bucket": "b"}}]}}\n',
+        "zzz/q/main.tofu.json": '{"terraform": {"backend": {"s3": {}}}}\n',
+        "zzz/r/main.tf": 'data terraform_remote_state x {\n  backend = "s3"\n  config = { bucket = "b" }\n}\n',
+        "zzz/s/main.tf":
+          'data "terraform_remote_state" /* c */ "x" {\n  backend = "s3"\n  config = { bucket = "b" }\n}\n',
+        "zzz/t/main.tf.json":
+          '{"data": {"terraform_remote_state": {"x": {"backend": "s3", "config": {"bucket": "b"}}}}}\n',
+        "zzz/u/main.tf": tfBlock('backend "s3"', '    /*\n    endpoint = "https://x"\n    */\n'),
       }),
     want: noEndpoint(
       "zzz/a/main.tf",
@@ -629,14 +699,33 @@ const ROWS: Row[] = [
       "zzz/h/main.tf.json",
       "zzz/i/main.tf",
       "zzz/j/main.tf.json",
+      "zzz/k/main.tf",
+      "zzz/l/main.tf",
+      "zzz/m/main.tf",
+      "zzz/n/main.tf",
+      "zzz/o/main.tf",
+      "zzz/p/main.tf.json",
+      "zzz/q/main.tofu.json",
+      "zzz/r/main.tf",
+      "zzz/s/main.tf",
+      "zzz/t/main.tf.json",
+      "zzz/u/main.tf",
     ),
   },
   {
     id: "M12",
-    what: "a symlinked root and a submodule",
+    what: "symlinked roots (one with a tab in its path), links that leave the census, a submodule",
     got: () =>
-      run({ ...canonical(), "zzz/main.tf": { link: `../${ROOT}` }, "zzz/sub": { gitlink: true } }),
-    want: [/^link: zzz\/main\.tf /, /^link: zzz\/sub /],
+      run({
+        ...canonical(),
+        "zzz/main.tf": { link: `../${ROOT}` },
+        "zzz\tnew/main.tf": { link: `../${ROOT}` },
+        "zzz/backend.conf": { link: "../README.md" },
+        "zzz/g.sh": { link: "../knowledge-base/g.sh" },
+        "zzz/out.sh": { link: "../../outside.sh" },
+        "zzz/sub": { gitlink: true },
+      }),
+    want: links("zzz/main.tf", "zzz\tnew/main.tf", "zzz/backend.conf", "zzz/g.sh", "zzz/out.sh", "zzz/sub"),
   },
   {
     id: "M11b",
@@ -674,6 +763,15 @@ const ROWS: Row[] = [
         "zzz/local/main.tf": 'data "terraform_remote_state" "x" {\n  backend = "local"\n  config = {}\n}\n',
         "zzz/rs/main.tf": `data "terraform_remote_state" "x" {\n  backend = "s3"\n  config = { endpoint = "${host(OTHER_ID)}" }\n}\n`,
         "zzz/t.tftest.hcl": `variables {\n  endpoint = "${L}"\n}\n`,
+        "zzz/m.tfmock.hcl": `mock_data "x" {\n  endpoint = "${L}"\n}\n`,
+        "zzz/rclone.conf": `[state]\ntype = s3\nendpoint = ${L}\n`,
+        "zzz/app.ts": `export const store = { backend: "s3-compatible", url: "${L}" };\n`,
+        "zzz/x/main.tf.json": `{"terraform": {"backend": {"s3": {"endpoint": "${host(OTHER_ID)}"}}}}\n`,
+        "zzz/multi/main.tf": tfBlock(
+          'backend "s3"',
+          `    endpoints = {\n      s3 = "${host(OTHER_ID)}"\n    }\n`,
+        ),
+        "zzz/docs/README.md": { link: "../../plugins/x.md" },
         "zzz/README": { link: "zzz/variables.tf" },
         [["knowledge-base", "x.md"].join("/")]: block(L),
         [["knowledge-base", "x", "main.tf"].join("/")]: 'terraform {\n  backend "s3" {}\n}\n',
@@ -692,7 +790,7 @@ const ROWS: Row[] = [
   },
   {
     id: "C3b",
-    what: "a rollback that restores the file and its LIVE line",
+    what: "a rollback: the file and its LIVE line restored, the line re-added last",
     got: () => run(canonical(), { ...FIX, roots: [...without(FIX.roots, ROOT), ROOT] }),
     want: [],
   },
@@ -724,7 +822,7 @@ const ROWS: Row[] = [
 ];
 
 const ROW_IDS =
-  "M1 M2 M3a M3b M4 M5 M6a M6b M6c M7 M8a M8b M8c M8d M8e M8f M8g M8h M8i M8j M8k M8l M8m M8n " +
+  "M1 M2 M3a M3b M3c M4 M5 M6a M6b M6c M7 M8a M8b M8c M8d M8e M8f M8g M8h M8i M8j M8k M8l M8m M8n " +
   "M9a M9b M9c M9d M9e M9f M12 M11b M11c C1 C2 C3a C3b C4 C5";
 
 describe("legacy R2 endpoint shrink list (#13199)", () => {
@@ -736,28 +834,31 @@ describe("legacy R2 endpoint shrink list (#13199)", () => {
     }).trim();
     expect(realpathSync(top)).toBe(realpathSync(REPO_ROOT));
     const c = census(REPO_ROOT);
-    // A floor that holds after P4 too: the new account's roots still open s3 backends.
-    expect(c.scanned).toBeGreaterThan(0);
+    // Floors that hold through P7: the block scan reads files, and it reads every LIVE root.
+    expect(c.scanned.length).toBeGreaterThan(0);
+    expect(LIVE.roots.filter((p) => !c.scanned.includes(p))).toEqual([]);
     expect(problems(c, LIVE, P1_BASELINE)).toEqual([]);
   });
 
-  const registered = ROWS.map((row) => {
+  const ran: string[] = [];
+  for (const row of ROWS) {
     test(`${row.id}: ${row.what}`, () => {
-      const got = row.got();
-      expect(agrees(got, row.want) ? "agrees" : got).toBe("agrees");
+      expect(row.got()).toEqual(row.want.map((re) => expect.stringMatching(re)));
+      ran.push(row.id);
     });
-    return row.id;
+  }
+
+  test("every row in the table ran and passed, in order", () => {
+    expect(ran.join(" ")).toBe(ROW_IDS);
   });
 
-  test("every row in the table is registered as a test", () => {
-    expect(registered.join(" ")).toBe(ROW_IDS);
-  });
-
-  test("the row verdict rejects a wrong count and a wrong message", () => {
-    expect(agrees([], [])).toBe(true);
-    expect(agrees(["x"], [])).toBe(false);
-    expect(agrees([], [/^x/])).toBe(false);
-    expect(agrees(["stale: a"], [/^new/])).toBe(false);
+  test("the widened patterns stay linear on a run of comments and on nested blocks", () => {
+    const comments = `backend${" /**/".repeat(5000)} x`;
+    const t0 = performance.now();
+    for (const re of [...OPENERS, new RegExp(BLOCK.source)]) re.test(comments);
+    const k = 8000; // nested non-s3 remote-state blocks: each is skipped, so a rescan per block is quadratic
+    hasEndpointlessBlock(`${'data "terraform_remote_state" "x" {'.repeat(k)}${"}".repeat(k)}`);
+    expect(performance.now() - t0).toBeLessThan(2000);
   });
 
   test("M10a: a directory that is not a repository throws, never an empty census", () => {

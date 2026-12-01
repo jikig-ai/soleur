@@ -21,7 +21,8 @@
 ## Review Phase
 
 - Panel at d782fab5b2: git-history, pattern, architecture, security, code-quality, agent-native, test-design,
-  structural enumeration, simplicity (9 of 9 returned), plus the coverage consult (its three leads checked: cwd and
+  structural enumeration, simplicity (each returned a report to this session; the run-health seat files were not
+  updated, so the attributions below rest on those reports), plus the coverage consult (its three leads checked: cwd and
   swallowed git failures were already covered, sparse checkout added to the residuals).
 - Dedup ledger (all pr-introduced, all fixed inline, none filed): openers narrower than HCL/JSON/YAML/jq/JS
   (security, test-design, code-quality, structural); no-endpoint check accepts null, {}, sts, block comments, .tf.json,
@@ -41,3 +42,20 @@
 - Mutation battery after the fixes (scratchpad mut2.py, sibling copy, removed): control 45/0; 66 of 69 killed.
   Survivors: `caps default` (equivalent: FIX_CAPS equals CAPS), the live assertion filtered, the live floor removed
   (no row in the same file can observe the live call; review-only).
+- Fix round 1 at 395e5504ca (same nine seats, fix diff only). P2, all fixed: the lazy comment pattern backtracked
+  exponentially (structural, security, code-quality); comments after the label escaped the opener and block checks
+  (security, structural); remote-state blocks with bare or commented labels and JSON remote state skipped the
+  no-endpoint check (code-quality, structural, security); an endpoint inside a trailing comment counted (test-design,
+  structural); sourcing in the learning and this ledger (git-history). P3, all fixed: arm paragraph scope "before the
+  check", "lines the calling site prescribes", hook refusal versus ARM_CHECK refusal (pattern, agent-native,
+  code-quality); column-0 fence (agent-native, code-quality); `new:` led with a fix an agent cannot safely make, and
+  rollback, rename and baseline messages (agent-native, architecture); split wording (architecture); tab in a symlink
+  path, symlinks into the knowledge base or out of the repository, `.conf` and `.hcl` false reds, `s3-compatible`,
+  YAML lists, member paths (pattern, structural, code-quality, security); rows that did not run, `agrees()` order,
+  missing rows for the widened patterns, a weak live floor, quadratic nested blocks (test-design, simplicity,
+  security). Simplicity deletions taken: `agrees()` replaced by `toEqual` with `stringMatching`, the `.terraform.lock`
+  alternative, the duplicate banner sentence, `FIX_COUNT`, the `[...ps]` copies. Kept: the toplevel check (an earlier
+  architecture finding).
+- Mutation battery after fix round 1 (scratchpad mut3.py): control 46/0; 77 of 80 killed. Survivors: the row verdict
+  loosened to `arrayContaining` (an instrument edit; no code under test changes), the live assertion filtered, the
+  live floor removed.

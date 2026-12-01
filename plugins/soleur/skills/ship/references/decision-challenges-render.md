@@ -34,8 +34,8 @@ Phase 6 **full-replaces** the body, so fold the artifact into the generated body
   reads the PR body and the first plan or spec it links, with fences stripped. A quoted ADR status sentence such as one
   that says the status flips to accepted, or a soak mention, reads as a time-gated close criterion, and the gate then
   asks for enrollment on every open `Ref`/`Tracks #N` the PR does not close. When the sentence belongs to a record this
-  PR does not gate, name it without those words ("the ADR's status paragraph") or put it in a fence; do not use the
-  override for this. When it is this PR's own criterion, enroll.
+  PR does not gate, name it without those words ("the ADR's status paragraph"), or put it in a fence that starts at
+  column 0 (the PR-body strip leaves an indented fence in place); do not use the override for this. When it is this PR's own criterion, enroll.
 - No new top-level PR-body heading: that keeps the diff and the `ship-operator-step-gate` deny-token surface unchanged.
 - `guardrails.sh`'s filing gate refuses the `gh issue create` unless the body names a user-visible consequence; when the
   dissent is about a hook/gate/guard the honest exit is `--label meta/machinery` (measured on PR #8354), which the digest

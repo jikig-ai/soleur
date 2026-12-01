@@ -14,8 +14,8 @@ pr: 13254
 
 PR #13254 (merged as 183527b0b1) changed one ADR file plus its archived plan and spec records (#13199 P0). Seven small
 process errors cost re-runs on a diff that held no code. Errors 1 to 5 are in that run's session note (the archived
-`session-state.md`, "Compound note"). Errors 6 and 7 were reported from its ship phase in the handoff brief for the
-next session and were not logged in the run. Ruling row F let that PR change only the ADR and its records. Carrying
+`session-state.md`, "Compound note"). Errors 6 and 7 are not in that note: the operator's request that started the
+next session named them, as two errors from that PR's ship phase. Ruling row F let that PR change only the ADR and its records. Carrying
 this record and the two skill-reference edits in P1 was this session's choice, ruled as row D and E of P1's
 `decision-challenges.md`.
 
@@ -58,9 +58,10 @@ refuses a thirteenth name.
    `/proc/<pid>/cwd`; the hook already enforces this.
 6. **A record quoted an ADR's status sentence and the enrollment gate fired.** Recovery: paraphrase. **Prevention:** the
    bullet in `decision-challenges-render.md`.
-7. **The arm call was refused twice: once for a leading `cd`, then for text after the merge line's operand.** The hook
-   named the `cd` operand, but the cause is the check's own `$(…)`: any `)` between a `cd` and the merge is refused, so
-   every `cd` before the check is refused, a literal absolute path included. Recovery: drop both. **Prevention:** the
+7. **The arm call was refused twice: once for a leading `cd`, then for text after the operand of the lock block's
+   first `gh pr merge` line.** The hook's refusal blames the `cd`'s operand, but the cause is the check's own `$(…)`:
+   any `)` between a `cd` and the merge is refused, so every `cd` before the check is refused, a literal absolute path
+   included. Recovery: drop both. **Prevention:** the
    paragraphs around the fence in `review-evidence-comment.md`.
 
 ## Tags
