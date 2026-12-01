@@ -51,3 +51,8 @@ and closes the job's secret list. The caller drive runs each caller's parsed inp
    host load.
 8. **`soleur-sandbox.sh new` copies the whole tree (141 MB), which the seat brief forbade.** Recovery: seats removed it.
    **Prevention:** brief seats to use a `mktemp` directory when only a few files are needed.
+
+## Related Issues
+
+- See also: `2026-12-01-a-fail-closed-gate-must-census-the-callers-that-can-never-satisfy-it.md` for the reverse-census design rule that generalizes this incident.
+- PR #13277 — parallel probe/job-exemption hotfix closed as superseded by this load-level fix; its review seat caught the zero-Terraform mutation blind spot captured in `2026-12-01-the-obvious-hotfix-still-needed-a-review-seat.md`.
