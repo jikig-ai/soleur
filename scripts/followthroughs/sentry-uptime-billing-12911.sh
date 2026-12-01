@@ -74,7 +74,7 @@ causes=()
 
 # Token-shape guard: a newline in the token would inject a curl config directive on the stdin
 # channel, and an empty one would send the request headerless. Never echoes the value.
-_bearer_ok() { case "${1:-}" in ''|*[!A-Za-z0-9._~+/=-]*) return 1 ;; esac; }
+_bearer_ok() { local LC_ALL=C; case "${1:-}" in ''|*[!A-Za-z0-9._~+/=-]*) return 1 ;; esac; }
 
 read_api() {
   local tmp body http_code curl_rc fields
