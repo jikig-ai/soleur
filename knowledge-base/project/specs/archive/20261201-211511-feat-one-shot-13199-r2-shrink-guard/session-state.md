@@ -65,3 +65,14 @@
 - Mutation battery after the verification fixes: control 46/0; 79 of 82 killed. Survivors: the row verdict loosened
   to `arrayContaining` (an instrument edit; no code under test changes), the live assertion filtered, the live floor
   removed.
+
+## Ship Phase
+
+- Main synced at d16827f459 (merge of 07b64202b9, merge-tree rc 0). Trigger proof re-run on the final diff: no apply,
+  cutover, infra-validation or step 6 path; three push workflows fire (plugin release, docs deploy, web release).
+- Local affected gate on d16827f459: rc 1, stopped before budget by one local timeout in
+  `pencil-adapter-stub-repl.test.ts` (cwd equal to $HOME case), reproduced alone at load 14; the branch does not touch
+  that suite and CI on main is green. Recorded on #12853 (comment 7324333977). CI's `test` job is the gate.
+- Enrollment detector over the PR body and the plan: zero matches. PR body: `Ref #13199`, `Ref #13201`, no closing
+  keyword. Technical-ruling gate PASS (5 rows); overlap preflight exit 0.
+- #12931 re-read up to 7319991809: no freeze. Latest web release on main (07b64202b9) green.

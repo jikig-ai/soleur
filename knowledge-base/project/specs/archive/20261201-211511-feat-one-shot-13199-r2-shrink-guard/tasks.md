@@ -21,8 +21,8 @@ plan: knowledge-base/project/plans/2026-12-01-test-r2-legacy-endpoint-shrink-gua
 ## 3. Verify
 
 - [x] 3.1 Stage, then run the suites in AC5
-- [ ] 3.2 Re-run the trigger proof on the final diff (AC4); repeat after every fix
-- [ ] 3.3 Run the enrollment detector over the plan and the PR body (AC6)
+- [x] 3.2 Re-run the trigger proof on the final diff (AC4); repeat after every fix
+- [x] 3.3 Run the enrollment detector over the plan and the PR body (AC6)
 
 ## 4. Ship (main session)
 
