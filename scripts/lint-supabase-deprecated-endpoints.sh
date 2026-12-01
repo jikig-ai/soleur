@@ -161,6 +161,7 @@ ALLOWLIST=(
   'scripts/supabase-watchdog-classify.sh|2026-09-29|pure classifier (#9168): the /v1/projects restart path appears only in a # comment; the script consumes HTTP codes and bodies as arguments and makes no network call'
   'tests/scripts/argv-bearer-sweep/01-controls-stages-2-4-s2a-backup.sh|2026-10-06|sourced fragment of the argv-bearer shim battery (#7843, split at #13099): names SUPABASE_ACCESS_TOKEN and the escaped host regex api\.supabase\.com only as manifest data for followthrough probes; no HTTP call'
   'tests/scripts/argv-bearer-sweep/05-s4-through-guard2-row12.sh|2026-10-06|sourced fragment of the argv-bearer shim battery (#7843, split at #13099): the /v1/projects text is a case-pattern/fixture path in the synthetic Supabase Management API shim and SUPABASE_ACCESS_TOKEN is synthetic test env; curl is PATH-shimmed, no HTTP call'
+  'tests/scripts/test-cf-account-migration-scope.sh|2026-12-01|a secret NAME in the closed NARROW_SECRETS list of check 12 (#9294); the value is never read and the file makes no HTTP call'
   'scripts/assert-dev-doppler-scope.sh|2026-10-10|absence assertion only (#9855, #8028 DC-1): `doppler secrets --only-names` + jq has("SUPABASE_ACCESS_TOKEN") reds dev-scoped jobs if the token ever lands in dev_scheduled — the ONE copy consumed by tenant-integration.yml, scheduled-integration-suites.yml and dev-ledger-reconcile.yml; names only, no value read, no Management API call'
 )
 
