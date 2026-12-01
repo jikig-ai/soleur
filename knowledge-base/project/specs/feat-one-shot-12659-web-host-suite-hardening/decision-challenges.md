@@ -25,3 +25,9 @@
 | When to take the residue | technical | Ruled by CTO agent, 2026-11-30: fresh session, items 1-4 of #12659 comment 7289692736 in one reviewed round; item 6 is a measurement, item 5 stays on #12659 (fails closed). Flip condition not fired: no `ignore_changes` in `cloudflare-lb.tf` |
 | Order against 13169 | technical | Ruled by CTO agent, 2026-11-30: do not wait; if 13169 lands first, merge main, measure `MIN_CASES` (75 expected) and re-run all five suites - 13169 adds four creates to every full-root plan, so the expected plan becomes (a) plus those four |
 | Merge effect and skip token | technical | Ruled by CTO agent, 2026-11-30: merging also cuts an app release and production deploy (`web-platform-release.yml` triggers on `apps/web-platform/**`), which the apply skip token does not stop; when the owner authorizes the merge, carry the apply skip token on its own line in a branch commit body and read the pre-merge list first |
+
+## Addendum, 2026-12-01: residue round done
+
+- Items 1-4 of #12659 comment 7289692736 are closed (7575ef6372; seat findings 81ee922718 and the commit after it). One round: security, test-design and verifier seats, then one verification pass. No P1 or P2; every P3 raised on this PR's own text was fixed. Not changed: the suite still does not read `reboot<x` or a quote inside the call (stated in the comment now).
+- Measured floors: kernel-currency 67, web-hosts-generic 78 (fresh-boot-ready 75, lb-weight-gate 685, EU 40 unchanged). This replaces the 75 in the merge-order rows: if 13169 lands first, the measured expectation is 79.
+- Pre-merge reads, 2026-12-01: main moved past the last plan (d5897d4bb1) and the only later drift run, 46587190240, failed at `terraform init` (HTTP 618 from a release download), so no plan equals list (a). The read stops here; no merge was asked for.

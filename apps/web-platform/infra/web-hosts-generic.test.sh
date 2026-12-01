@@ -228,7 +228,7 @@ origins_mut "an escaped label" refused $'\n}' $'\n  dynamic "\\u006frigins" {\n 
 origins_mut "ignore_changes on the origins" refused $'\n}' $'\n  lifecycle {\n    ignore_changes = [origins]\n  }\n}'
 origins_mut "ignore_changes on the origins after an indexed entry" refused $'\n}' $'\n  lifecycle {\n    ignore_changes = [check_regions[0], origins]\n  }\n}'
 origins_mut "ignore_changes over several lines, a comment with = before the origins" refused $'\n}' $'\n  lifecycle {\n    ignore_changes = [\n      check_regions, # a = b\n      origins,\n    ]\n  }\n}'
-origins_mut "a nested block closed in column 0 hides ignore_changes" refused $'\n }\n}' $'\n}\n ignore_changes = [origins]\n }\n}'
+origins_mut "a nested block closed in column 0 hides ignore_changes" refused $'\n }\n }\n}' $'\n}\n ignore_changes = [origins]\n }\n}'
 origins_mut "ignore_changes on another list before the block (must pass)" same 'dynamic "origins" {' $'lifecycle {\n    ignore_changes = [check_regions]\n  }\n  dynamic "origins" {'
 origins_mut "ignore_changes = all" refused $'\n}' $'\n  lifecycle {\n    ignore_changes = all\n  }\n}'
 origins_mut "a block comment" refused $'\n}' $'\n  /* x */\n}'
