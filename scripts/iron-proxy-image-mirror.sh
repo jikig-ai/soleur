@@ -23,6 +23,15 @@
 # Output contract: one `IRON_PROXY_MIRROR target=<ref> digest=<D> children=ok ...` line per verified
 # target, then `IRON_PROXY_MIRROR_DONE mode=<mode> targets=<n>`. The workflow requires that last line.
 set -euo pipefail
+# Never trace with a live credential in the environment (#7797).
+case "$-" in
+  *x*)
+    if [ -n "${GITHUB_TOKEN:+x}${ZOT_PULL_TOKEN:+x}" ]; then
+      printf '[FATAL] refusing to trace with a live credential set (see #7797)\n' >&2
+      exit 78
+    fi
+    ;;
+esac
 
 usage() { echo "usage: iron-proxy-image-mirror.sh --mode <mirror|verify|rehearse|print-pin>" >&2; exit 64; }
 [[ $# -eq 2 && "$1" == "--mode" ]] || usage
@@ -43,7 +52,9 @@ pin_field() {
   local field="$1" n val
   n="$(grep -cE "^\|[[:space:]]*${field}[[:space:]]*\|" "$SIDECAR" || true)"
   [[ "$n" == "1" ]] || fail pin "field ${field}: expected exactly 1 row, found ${n:-0}"
-  val="$(grep -E "^\|[[:space:]]*${field}[[:space:]]*\|" "$SIDECAR" | awk -F'|' '{print $3}' | tr -d ' `')"
+  # The count above proved exactly one row, so a no-match here is a failure, not an answer.
+  val="$(grep -E "^\|[[:space:]]*${field}[[:space:]]*\|" "$SIDECAR" | awk -F'|' '{print $3}' | tr -d ' `')" \
+    || fail pin "field ${field}: could not read its row"
   printf '%s' "$val"
 }
 
@@ -73,7 +84,7 @@ retry() { local n=0 rc=0; until "$@"; do rc=$?; n=$((n + 1)); [[ $n -ge 3 ]] && 
 assert_ghcr_private() {
   local package="$1" org="${MIRROR_REPO%%/*}" body vis
   [[ -n "${GITHUB_TOKEN:-}" ]] || fail visibility "GITHUB_TOKEN is not set"
-  body="$(curl --disable --proto '=https' -m 30 -fsS --config - \
+  body="$(curl --disable --noproxy '*' --proto '=https' -m 30 -fsS --config - \
     "https://api.github.com/orgs/${org}/packages/container/${package}" \
     < <(printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/vnd.github+json"\n' "$GITHUB_TOKEN"))" \
     || fail visibility "could not read GHCR package ${org}/${package} (no verdict; treat as not private)"

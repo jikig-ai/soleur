@@ -15,6 +15,7 @@ processing_activity: "Article 30 register PA-2 (opt-in web-egress sub-purpose), 
 conclusion: "Three states, three answers. (A) Dark, flag-off merge: no new processing, full DPIA NOT required. (B) Flag-on limited to Jikigai-owned workspaces: full DPIA NOT required, CONDITIONAL on the section 7 B-gates. (C) Flag-on in any workspace Jikigai does not own: full DPIA REQUIRED, completed before that flag-on (WP248 criterion 8 engaged, criteria 3 and 7 partly engaged, and the scale limb falls)."
 eprivacy_ruling: "section 6: not engaged for the self-run, inject-hosts-only design; resolved by the CLO agent for states A and B; external counsel question Q-1 must be answered before state C"
 addendum_2026_11_29: "Gate A-6's sentence on entitled sessions superseded: #12897 (merged 2026-11-19) ships the SandboxNetworkAccess arm deny-all. A-6's explicit unentitled deny is met; flag-on coverage of the arm is owed by PR-3 of #11637. Conclusion unchanged. See section 13."
+addendum_2026_12_01: "Gate A-5, conditioned on the merge of the PR that carries this section (PR-2 of #11637): the records limb is met; the mirror limb is not met by the merge and is met when a workflow run records in the provenance file that the zot and GHCR index digests equal the pin. Conclusion unchanged. See section 14."
 related:
   [
     "knowledge-base/legal/audits/2026-10-05-dpia-screening-agent-web-egress.md",
@@ -210,3 +211,12 @@ Ruled by CLO agent, 2026-11-29. Appended; no earlier text is edited other than b
    - its tests show that neither a per-host allow the SDK has cached nor the `allowedDomains` admission can carry a vend after the flag goes off, web access is turned off, or the session loses its forwarder or injector, within a bound #11637 states. B-1 sets that bound for the flag only; extending it to the other three events is intended, and is a requirement of this addendum;
    - the CLO agent re-screens the allow arm, because it changes the facts in item 1, and confirms A-6 again.
 6. **Conclusion unchanged.** Section 5's answers for states A, B and C, the section 6 ruling, the other gates and the re-open triggers stand. No trigger in section 9 fires on PR #12897.
+
+## 14. Addendum, 2026-12-01: gate A-5 (PR-2 of #11637)
+
+Ruled by CLO agent, 2026-12-01. Appended; conditioned on the merge of the PR that carries this section. No earlier text is edited other than by the frontmatter key `addendum_2026_12_01`.
+
+1. **Records limb: met on merge.** The NFR-034 bus-factor review and the AP-012 new-vendor checklist are in `knowledge-base/engineering/audits/2026-12-01-iron-proxy-dependency-review.md`. Its AP-012 answers depend on gate B-9: that iron-proxy opens no outbound connection of its own is unmeasured.
+2. **Pin.** The pin is the `digest` constant in `apps/web-platform/infra/iron-proxy-image.provenance.md`. It equals the digest the spike measured (`apps/web-platform/test/infra/egress-injector-spike/iron-proxy-image.provenance.md`), and a guard test holds the two equal.
+3. **Mirror limb: not met by the merge.** It is met when a run of `.github/workflows/iron-proxy-image-mirror.yml` records in the provenance file that the index digest at zot, and at GHCR, equals the pin. Until then no production configuration references the image; a guard test fails if any does. The first PR that references it cites that run, and the re-screen of section 13 item 5 confirms A-5.
+4. **Conclusion unchanged.** Section 5's answers, the section 6 ruling, the other gates and the re-open triggers stand. No trigger in section 9 fires: r7 cannot, and B-2 has not run.

@@ -358,13 +358,14 @@ Source of truth: `knowledge-base/engineering/architecture/diagrams/c4-model.md` 
 
 ### NFR-034: Stable Dependency Versioning
 
-**Category:** Configuration & Delivery | **Scope:** Container | **System-Level Status:** Implemented
+**Category:** Configuration & Delivery | **Scope:** Container | **System-Level Status:** Partial
 
 | Container/Link | Status | Enforced By | Evidence |
 |----------------|--------|-------------|----------|
 | Dashboard | Implemented | package-lock.json | Lockfile committed; pinned dependency versions (ADR-191) |
 | API Routes | Implemented | package-lock.json | Shared lockfile with Dashboard |
 | Agent Runtime | Implemented | package-lock.json | Plugin lockfile committed |
+| Egress Injector (iron-proxy image) | Partial | `iron-proxy-image-pin.test.ts`, `iron-proxy-image-mirror.yml` | Image index pinned by digest in `apps/web-platform/infra/iron-proxy-image.provenance.md`; mirror into GHCR and zot owed by an operator-approved run; bus factor 1 accepted for dark adoption only (`knowledge-base/engineering/audits/2026-12-01-iron-proxy-dependency-review.md`, #11637) |
 
 ### NFR-035: Semantic Versioning
 
