@@ -28,8 +28,10 @@ None blocking. The plan review fan-out was reduced because the diff is one ADR s
 - `d6a248c5c9`, emitted by `emit-review-trailer.sh`, names `13ab45abd0` with `full 6/6`, but the six-seat panel read `046d09fdc6`; it does not show that six seats read `13ab45abd0`. Its `34 finding(s)` was typed by the session and has no tallied source; read it as unmeasured.
 - Fix rounds: 6 of 6 seats on `8e2a60667a`, one fresh verifier on `d729a78d7c` (8 closed, 3 new, all applied), then 5 resumed seats on `046d09fdc6..13ab45abd0`, all CLEAN. The simplicity seat did not run on that last range.
 - **Correction:** `35a2ed206f` is hand-written, not emitted. It puts `Reviewed-Coverage: full 6/6` on a round that 5 resumed seats ran, so it must not be cited as coverage, and the review completion floor it turned green was not earned. Before it, the floor reported `missing=attestation-trailers`: the check reads HEAD only, and the fix-round trailer sat on top of the main one.
-- Tally: `ci_cycles` counts one no-op push (5 recorded, 4 real).
+- Tally: `ci_cycles` counts one no-op push.
+- Second panel, six fresh seats on `84b8059bbd`: 6 of 6 returned, P1=0, seven P2 reports (four distinct), 14 P3 as the seats graded them. The CTO agent regraded nine P3 items to P2.
 - Ruled by CTO agent, 2026-12-01: no ship on `d6a248c5c9`; merge `origin/main`, run six fresh seats on the whole branch diff, then one superseding trailer and one floor run. `35a2ed206f` stays, disclosed and superseded. The evidence comment may say `full` only after that panel returns 6 of 6 with no open P1 or P2. The floor's HEAD-only read is #13202: comment there, no new issue.
+- Ruled by CTO agent, 2026-12-01: after one fix commit, the six seats read that fix diff, a fresh `architecture-strategist` reads the whole branch and a fresh verifier reads the fix diff; if all are clean, a fix-round trailer, then the superseding trailer (7 of 7), then one floor run.
 
 ## Operator Constraints
 

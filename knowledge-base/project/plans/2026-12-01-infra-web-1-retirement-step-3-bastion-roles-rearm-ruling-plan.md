@@ -80,15 +80,14 @@ gh api --paginate "repos/jikig-ai/soleur/actions/workflows/infra-validation.yml/
 gh api --allow-escape-sequences "repos/jikig-ai/soleur/actions/jobs/<job_id>/logs"
 ```
 
-**Counting.** Jobs, not runs. 275 runs gave 213 job rows. A re-run copies an untouched job into the new attempt, so rows
+**Counting.** Jobs, not runs. 275 runs. A re-run copies an untouched job into the new attempt, so rows
 are deduplicated on `(run_id, started_at)`. That leaves 174 executions that concluded, 33 cancelled (longest 237 s, so
 none is the 18-minute timeout) and 2 skipped. The first is 2026-11-20T12:14Z, on the branch of #12995, which merged
 2026-11-25T14:35Z. An independent recompute from the raw captures matched.
 
 | Reading | Red | Rate | 95% interval |
 | --- | --- | --- | --- |
-| **As a dispatch grades it** (FAIL or SKIP), all history | 5 of 174 | 2.9% | **1.0 to 8.3%** (Wilson at effective n of about 100); plain Wilson 1.2 to 6.6% |
-| Same, only executions on today's template blob (the merge ref CI checked out) | 5 of 159 | 3.1% | — |
+| **As a dispatch grades it** (FAIL or SKIP), all history | 5 of 174 | 2.9% | **1.0 to 8.3%** (Wilson at effective n of about 100); plain Wilson 1.2 to 6.5% |
 | Job conclusion only, all history | 4 of 174 | 2.3% | 0.9 to 5.8% |
 | Baseline window, job conclusion / as a dispatch grades it | 3 / 4 of 72 | 4.2% / 5.6% | — / 2.2 to 13.4% |
 | Before the baseline / after it, to the cutoff | 1 of 41 / 0 of 61 | 2.4% / 0% | — / 0 to 5.9% |
@@ -113,7 +112,7 @@ requires that boot to die at apt. The archive's plain-http answer hung. At 14:43
 every row that boots the real template (B1, B2 with its reboot, B1-C) reached `fresh_boot_ready` over https. The first
 archive probe read 200 in both. So two reds are measured false reds, three are indeterminate, and none is a true red:
 **false reds are 2 to 5 of 174** (a range of classes, not an interval). The zero true reds do not show the gate's
-power: 14 of the 174 ran older blobs, one could not be determined, and no faulty template is known to be among them.
+power: no faulty template is known to be among them.
 
 **Clustering.** One isolated red (2026-11-26) and one episode (2026-11-30), on 2 of 10 days with executions. The episode is four consecutive executions: at least
 2 h 11 min (first red start to last red end) and at most 3 h 47 min (last green's end, 11:28:17Z, to the next green's
@@ -123,7 +122,7 @@ make a zero floor with five reds. Of 116 green executions followed by another th
 **Reruns.** No red was re-run in place. The next execution on the same branch, from the red's end to its start: green for 3 of 5
 (after 19, 30 and 156 minutes), red again for 2 of 5, both in the episode.
 
-**Wall time of a PASS** (n=169): minimum 116 s, median 138 s, p95 208 s, maximum 318 s. **The birth** (run
+**Wall time of a PASS** (n=169): minimum 116 s, median 138 s, p95 208 s (nearest rank), maximum 318 s. **The birth** (run
 46196464336): plan 7 s, apply 41 s, boot-verify 125 s. A destroy has never been timed.
 
 **Censoring.** The 33 cancelled executions carry no verdict. 32 look superseded; the 33rd (139462120239) has no
@@ -166,7 +165,7 @@ GitHub clone, and its account deletions log `op:git-data-bare-repo-erasure` fail
 **Brand-survival threshold:** single-user incident. It is declared for the cutover this ruling binds. git-data is the
 store for users' repositories, and one lost or exposed repository is one incident.
 
-**CPO sign-off (2026-12-01):** CHANGES, with three mechanical text edits, all applied above and in Phase 1; no re-review
+**CPO sign-off (2026-12-01):** CHANGES, with three mechanical text edits, all applied; no re-review
 asked. #12880 for this PR: deferral kept, since this PR adds no consumer. No user-challenge.
 
 ## Implementation Phases
@@ -178,7 +177,7 @@ line changes. Use content anchors, not line numbers. Four parts: the rate of
 record; the recovery arm and replace downtime; role shape, grace and the re-read; obligations by PR.
 
 The text is the addendum's and is not restated here. Review found this plan's earlier copy drifting from it, so the copy was
-removed on 2026-12-01; the rulings behind it are rows A to R of `decision-challenges.md`.
+removed on 2026-12-01; the rulings behind it are in `decision-challenges.md`.
 
 ### Phase 2 — issue records (the agent runs all of these with `gh`, after the merge)
 
@@ -186,6 +185,7 @@ removed on 2026-12-01; the rulings behind it are rows A to R of `decision-challe
 2. #12871: one comment: ruling C reopens if this step is about to start and the jump fallback is still web-1.
 3. #13113: one comment: D1b's evidence heading is gone from main; D3 needs the `@<sha>` form.
 4. A new issue for the M2 follow-up (milestone "Post-MVP / Later", `Mandated-By: wg-when-deferring-a-capability-create-a`), linked from #12867.
+5. #12880: one comment: a web host born after the allowlist needs another git-data replace, and comment 6991610861 binds PR B of #12867.
 
 ## Files to Edit
 
@@ -193,7 +193,7 @@ removed on 2026-12-01; the rulings behind it are rows A to R of `decision-challe
 
 ## Files to Create
 
-- None beyond this plan and the spec directory's `tasks.md`, `decision-challenges.md` and `session-state.md`.
+- Only files under `knowledge-base/`: this plan, its spec directory and one learning.
 
 ## Open Code-Review Overlap
 
@@ -240,7 +240,7 @@ data store, connection, code file, guard or autonomous task. The re-read is stat
 | Plan item | User words cited (verbatim quote) | Verdict |
 |---|---|---|
 | ADR-327 addendum | "the measurement and the binding re-ruling recorded in ADR-327 and the plan" | asked |
-| Comments on #12867, #12871, #13113 | — | inferred — justification: the next session reads its preconditions from the issue, ruling C names #12871 as reopen condition (iv)'s only observer, and D3's stale form would make the owner's typed go wrong |
+| Comments on #12867, #12871, #13113, #12880 | — | inferred — justification: the next session reads its preconditions from the issue, ruling C names #12871 as reopen condition (iv)'s only observer, and D3's stale form would make the owner's typed go wrong |
 | New issue for the M2 follow-up | — | inferred — justification: ruling C names it as a separate PR, and a deferral without an issue is invisible |
 
 ### Split Assessment
@@ -255,9 +255,9 @@ data store, connection, code file, guard or autonomous task. The re-read is stat
 - [x] AC1 ADR-327 ends with the addendum in four parts; `git diff origin/main -- <ADR-327>` shows additions only.
 - [x] AC2 The addendum states 5 of 174, 1.0 to 8.3%, 2 to 5 false, the cutoff, "job conclusion" versus "as a dispatch grades it", and that sensitivity is unmeasured.
 - [x] AC3 The addendum says the recovery arm stays with no bypass, gives the four reopen conditions with who reads each, and the 30-minute bound with what it excludes.
-- [x] AC4 `git diff --name-only origin/main...HEAD` lists only ADR-327 and this plan, its `tasks.md`, `decision-challenges.md` and `session-state.md`, or their archived paths.
+- [x] AC4 `git diff --name-only origin/main...HEAD` lists only files under `knowledge-base/`.
 - [x] AC5 `bash plugins/soleur/test/c4-count-parity.test.sh`, `bash scripts/check-adr-ordinals.sh`, `python3 -I scripts/lint-cve-safe-status.py` and `python3 scripts/lint-infra-no-human-steps.py` on the changed files pass.
-- [x] AC6 No commit message or PR body closes #12867, #9421 or #12008; they say `Ref`.
+- [x] AC6 No commit message or PR body closes #12867, #9421 or #12008.
 - [ ] AC7 After the merge, Phase 2's records exist and #12867 is open.
 - [ ] AC8 No dispatch, apply or host contact happened for this PR.
 
@@ -268,7 +268,7 @@ data store, connection, code file, guard or autonomous task. The re-read is stat
 ### Engineering
 
 **Status:** reviewed
-**Assessment:** CTO rulings A to N and the review amendments, in `decision-challenges.md`. Architecture review dissented on the 30-minute bound; ruling D now says what it excludes.
+**Assessment:** CTO rulings in `decision-challenges.md`. Architecture review dissented on the 30-minute bound; ruling D now says what it excludes.
 
 ### Product
 

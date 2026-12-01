@@ -323,19 +323,20 @@ list does not. A dialer PR is B, the jump PR, or the connector and registry PR; 
   - #13154 rebased, its D3 in the `REPLACE-bastion@<sha>` form and its D1b retired (owned by #13113) → merged → D1 → D2 →
     D3 → D4 → D5 (`paused=false status=up`, `arming_pending` gone, #13113 closed).
   - AC13 of #12879's plan runs before that merge or after D1, never between. A green D2 that pins the live id satisfies it.
-  - #13154 → #13116's PR, whose rotation act and re-arm come after D5 → #13117. The grace PR.
+  - #13154 → #13116's PR → #13117. #13116's rotation act and re-arm come after D5. The grace PR is merged.
     `paused=false status=up` is re-read when B opens and at each dialer PR's merge, so a monitor that #13116's act recreated is re-armed first.
   - #12880 is decided: its allowlist merges before the git-data replace of #12931's list (a) (its step-6 comments), or a
-    deferral is recorded on #12880. The allowlist is derived from `var.web_hosts` plus the bastion, since a missed web host
-    stops that host's saves and Art. 17 erasures. Checks (b) and (c), read per web host, plus zero
+    deferral is recorded on #12880. The allowlist is derived from `var.web_hosts` plus the bastion, since a missed web host,
+    one born later included, stops that host's saves and Art. 17 erasures. Checks (b) and (c), read per web host, plus zero
     `op:git-data-bare-repo-erasure` events, pass before and after that replace.
-  - The M2 follow-up → the re-read, with the four reopen conditions checked. If the follow-up has not landed, B's plan argues condition 2 instead and the re-read runs without it.
+  - The re-read, after the M2 follow-up if that has merged, with the four reopen conditions checked.
 - **Host-edit PR B** (template, its Terraform inputs, the lint and suites; it moves no caller): sshd never listens while the closed
   ruleset is not loaded (first boot, any reboot, and `on_err`, which flushes it) and returns after a plain reboot, its login
   is an unprivileged account that opens only 10.0.1.10, 10.0.1.11 and 10.0.1.20 on tcp/22 (`PermitOpen` plus output rows
   bound to destination and uid), and inbound tcp/22 is admitted only from the connector's private address. It narrows the
   lint's private-destination refusal to exactly those rows, replaces the masked ready check with a positive one, keeps
-  `PermitRootLogin no`, and amends the 2026-11-18 "Egress rows land with the consumer they serve". Its replace and
+  `PermitRootLogin no`, proves at boot that the host key sshd will serve matches the Terraform-minted public key, where a
+  mismatch or an empty value is a not-ready boot (#12880, comment 6991610861), and amends the 2026-11-18 "Egress rows land with the consumer they serve". Its replace and
   boot-verify are ready before the jump PR. Its User-Brand Impact names that any member of the private network can open a
   connection to git-data port 22, and #12880 is confirmed at its sign-off.
 - **A and B both:** once #13154's row lands, assume root can send data anywhere behind Cloudflare; this is an exfiltration
@@ -351,7 +352,7 @@ list does not. A dialer PR is B, the jump PR, or the connector and registry PR; 
   re-minted by a git-data replace) and, for the bastion hop, a committed copy of its Terraform-minted ED25519 public key, added in this PR.
   web-1 keeps sshd, the CI key, its pinned host key, its private address and its git-data access. It amends
   ADR-220 D1a and D4 (when git-data reaches OpenSSH 9.8 the penalty exemption is 10.0.1.10 (until web-1 is retired, #12871) and 10.0.1.70; not set now, 9.6 may refuse
-  the directive) and the I2 reading of ADR-114 (2026-09-29). It does not merge
+  the directive) and the I2 reading of ADR-114 (2026-09-29). Neither it nor a drain before a planned replace merges
   while a run of any workflow that uses `cf-tunnel-ssh-bridge`, or any run in `terraform-apply-web-platform-host` or
   `web-1-swap`, is queued, waiting for approval or in progress. It makes `verify-tunnel-ingress-origin.sh` expect `ssh.` at
   the address the role map gives `jump_holder`.
@@ -376,5 +377,5 @@ list does not. A dialer PR is B, the jump PR, or the connector and registry PR; 
     depend on the store flag and names the holder. Its dispatch is the owner's.
 - **Owner-only, each a typed go naming the exact command:** #13154's D1a, D2, D3 and D4; #13116's rotation act and re-arm,
   any monitor delete, and check (d)'s dispatch; AC13's dispatch; each drain or reversal merge; each merge that changes
-  `tunnel_connector_holders`; each bastion or
-  git-data replace; the out-of-band Logs source; each merge of B, the jump PR and the connector PR. None is requested here.
+  `tunnel_connector_holders`; each `bastion-host-replace`
+  dispatch (either arm, `plan_only` too); each git-data replace; the out-of-band Logs source; each merge of B, the jump PR and the connector PR. None is requested here.
