@@ -3,6 +3,8 @@ import {
   chmodSync,
   closeSync,
   constants,
+  existsSync,
+  fchmodSync,
   fdatasyncSync,
   fstatSync,
   lstatSync,
@@ -22,6 +24,8 @@ export const SCOPE_PREFIXES = Object.freeze({
   all: "knowledge-base/",
 });
 
+export const DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024; // 2 MiB per Markdown document cap
+
 export class KbSemanticError extends Error {
   constructor(code, message) {
     super(`${code}: ${message}`);
@@ -40,7 +44,16 @@ export function getScopeRange(scope = "all") {
   return { prefix, upperBound };
 }
 
-function assertContained(realRoot, targetPath) {
+export function stripTrailingSlashes(p) {
+  if (typeof p !== "string") return p;
+  let out = p;
+  while (out.length > 1 && (out.endsWith("/") || out.endsWith("\\"))) {
+    out = out.slice(0, -1);
+  }
+  return out;
+}
+
+export function assertContained(realRoot, targetPath) {
   const realTarget = realpathSync(targetPath);
   if (realTarget !== realRoot && !realTarget.startsWith(realRoot + path.sep)) {
     throw new KbSemanticError("E_OUTSIDE_WORKSPACE", "resolved path escapes workspace root");
@@ -63,21 +76,40 @@ function assertNotSymlinkIfExists(targetPath) {
 }
 
 /**
- * Strip all GIT_* environment variables by prefix (never a hardcoded list)
- * so parent git hooks cannot redirect repo probes.
+ * Strip all GIT_* environment variables by prefix AND isolate git from
+ * $HOME / XDG_CONFIG_HOME / system gitconfig so parent hooks or host configs
+ * cannot redirect repo probes or read $HOME.
  */
 function buildCleanGitEnv() {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (k.startsWith("GIT_")) continue;
+    if (k === "HOME" || k === "XDG_CONFIG_HOME") continue;
     if (v !== undefined) env[k] = v;
   }
+  env.GIT_CONFIG_GLOBAL = "/dev/null";
+  env.GIT_CONFIG_NOSYSTEM = "1";
   return env;
+}
+
+function looksLikeBareRepoOnDisk(workspaceRoot) {
+  try {
+    const headSt = lstatSync(path.join(workspaceRoot, "HEAD"));
+    const objectsSt = lstatSync(path.join(workspaceRoot, "objects"));
+    const refsSt = lstatSync(path.join(workspaceRoot, "refs"));
+    if (!headSt.isFile() || !objectsSt.isDirectory() || !refsSt.isDirectory()) {
+      return false;
+    }
+    return !existsSync(path.join(workspaceRoot, ".git"));
+  } catch {
+    return false;
+  }
 }
 
 /**
  * Returns true ONLY for bare git repositories or paths inside `.git`.
  * Plain non-git directories return false so standalone fixtures work cleanly.
+ * Fails closed to on-disk bare-repo detection when `git` is unavailable.
  */
 export function isBareGitRepo(workspaceRoot) {
   try {
@@ -86,15 +118,37 @@ export function isBareGitRepo(workspaceRoot) {
       ["-C", workspaceRoot, "rev-parse", "--is-bare-repository", "--is-inside-git-dir"],
       { encoding: "utf8", env: buildCleanGitEnv(), timeout: 5_000 },
     );
-    if (res.error || res.status !== 0) return false;
+    if (res.error) {
+      return looksLikeBareRepoOnDisk(workspaceRoot);
+    }
+    if (res.status !== 0) return false;
     const lines = (res.stdout || "")
       .trim()
       .split(/\r?\n/)
       .map((s) => s.trim());
     return lines[0] === "true" || lines[1] === "true";
   } catch {
-    return false;
+    return looksLikeBareRepoOnDisk(workspaceRoot);
   }
+}
+
+function gitignoreCoversCache(content) {
+  const lines = String(content ?? "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !l.startsWith("#"));
+  return lines.some(
+    (l) =>
+      l === "*" ||
+      l === "/*" ||
+      l === "cache" ||
+      l === "cache/" ||
+      l === "/cache/" ||
+      l === "cache/**" ||
+      l === "cache/kb-semantic" ||
+      l === "cache/kb-semantic/" ||
+      l === "/cache/kb-semantic/",
+  );
 }
 
 export function resolveCachePaths(workspaceRoot) {
@@ -173,9 +227,12 @@ export function resolveCachePaths(workspaceRoot) {
       throw new KbSemanticError("E_SYMLINK_REFUSED", "symbolic link refused at .soleur/.gitignore");
     }
     if (!err || err.code !== "EEXIST") throw err;
-    const st = assertNotSymlinkIfExists(gitignorePath);
-    if (!st || !st.isFile()) {
-      throw new KbSemanticError("E_SYMLINK_REFUSED", ".soleur/.gitignore is not a regular file");
+    const content = readFileNoFollow(gitignorePath, { maxBytes: 64 * 1024 }).toString("utf8");
+    if (!gitignoreCoversCache(content)) {
+      throw new KbSemanticError(
+        "E_GITIGNORE_UNCOVERED",
+        ".soleur/.gitignore exists but does not ignore cache/",
+      );
     }
   }
   assertContained(realRoot, gitignorePath);
@@ -193,11 +250,24 @@ export function resolveCachePaths(workspaceRoot) {
       throw new KbSemanticError("E_SYMLINK_REFUSED", "symbolic link refused at index.sqlite");
     }
     if (!err || err.code !== "EEXIST") throw err;
-    const st = assertNotSymlinkIfExists(dbPath);
-    if (!st || !st.isFile()) {
-      throw new KbSemanticError("E_SYMLINK_REFUSED", "index.sqlite is not a regular file");
+    let fd;
+    try {
+      fd = openSync(dbPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    } catch (openErr) {
+      if (openErr && (openErr.code === "ELOOP" || openErr.code === "EMLINK")) {
+        throw new KbSemanticError("E_SYMLINK_REFUSED", "symbolic link refused at index.sqlite");
+      }
+      throw openErr;
     }
-    chmodSync(dbPath, 0o600);
+    try {
+      const st = fstatSync(fd);
+      if (!st.isFile()) {
+        throw new KbSemanticError("E_SYMLINK_REFUSED", "index.sqlite is not a regular file");
+      }
+      fchmodSync(fd, 0o600);
+    } finally {
+      closeSync(fd);
+    }
   }
   assertContained(realRoot, dbPath);
 
@@ -215,21 +285,30 @@ export function resolveCachePaths(workspaceRoot) {
  * Deterministic modelDir resolution order with ZERO $HOME reads:
  * explicitDir -> SOLEUR_KB_SEMANTIC_MODEL_DIR -> /usr/local/share/soleur/models -> null.
  */
-export function resolveModelDir(explicitDir) {
+export function resolveModelDir(explicitDir, { systemDir = "/usr/local/share/soleur/models" } = {}) {
   if (typeof explicitDir === "string" && explicitDir.trim() !== "") {
-    return explicitDir.trim();
+    if (explicitDir.includes("\0")) {
+      throw new KbSemanticError("E_INVALID_MODEL_DIR", "modelDir must not contain NUL bytes");
+    }
+    return stripTrailingSlashes(explicitDir.trim());
   }
   const envDir = process.env.SOLEUR_KB_SEMANTIC_MODEL_DIR;
   if (typeof envDir === "string" && envDir.trim() !== "") {
-    return envDir.trim();
-  }
-  const systemDir = "/usr/local/share/soleur/models";
-  try {
-    const st = lstatSync(systemDir);
-    if (!st.isSymbolicLink() && st.isDirectory()) {
-      return systemDir;
+    if (envDir.includes("\0")) {
+      throw new KbSemanticError("E_INVALID_MODEL_DIR", "SOLEUR_KB_SEMANTIC_MODEL_DIR must not contain NUL bytes");
     }
-  } catch {
+    return stripTrailingSlashes(envDir.trim());
+  }
+  try {
+    const st = lstatSync(stripTrailingSlashes(systemDir));
+    if (st.isSymbolicLink()) {
+      throw new KbSemanticError("E_SYMLINK_REFUSED", "symbolic link refused at system model directory");
+    }
+    if (st.isDirectory()) {
+      return stripTrailingSlashes(systemDir);
+    }
+  } catch (err) {
+    if (err instanceof KbSemanticError) throw err;
     // Absent system dir is expected on local workstations
   }
   return null;
@@ -260,7 +339,7 @@ export function isIndexableKbRelativePath(relPath, scope = "all") {
   return true;
 }
 
-export function readFileNoFollow(absPath) {
+export function readFileNoFollow(absPath, { maxBytes = null } = {}) {
   let fd;
   try {
     fd = openSync(absPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -274,6 +353,9 @@ export function readFileNoFollow(absPath) {
     const st = fstatSync(fd);
     if (!st.isFile()) {
       throw new KbSemanticError("E_NOT_REGULAR_FILE", "non-regular file refused");
+    }
+    if (maxBytes !== null && st.size > maxBytes) {
+      throw new KbSemanticError("E_FILE_TOO_LARGE", "file exceeds maximum allowed byte size");
     }
     return readFileSync(fd);
   } finally {
@@ -298,11 +380,23 @@ export function collectIndexableMarkdownFiles(workspaceRoot, scope = "all") {
 
   const results = [];
   const walk = (dirAbs, relDir) => {
-    const entries = readdirSync(dirAbs, { withFileTypes: true });
+    let entries;
+    try {
+      entries = readdirSync(dirAbs, { withFileTypes: true });
+    } catch (err) {
+      if (err && err.code === "ENOENT") return;
+      throw err;
+    }
     for (const entry of entries) {
       const childAbs = path.join(dirAbs, entry.name);
       const childRel = `${relDir}/${entry.name}`;
-      const st = lstatSync(childAbs);
+      let st;
+      try {
+        st = lstatSync(childAbs);
+      } catch (err) {
+        if (err && err.code === "ENOENT") continue;
+        throw err;
+      }
       if (st.isSymbolicLink()) {
         throw new KbSemanticError("E_SYMLINK_REFUSED", "symbolic link refused inside knowledge-base");
       }
@@ -311,7 +405,7 @@ export function collectIndexableMarkdownFiles(workspaceRoot, scope = "all") {
         assertContained(realRoot, childAbs);
         walk(childAbs, childRel);
       } else if (st.isFile() && entry.name.endsWith(".md")) {
-        assertContained(realRoot, childAbs);
+        // Parent `dirAbs` is already verified non-symlink & contained, and `st` is non-symlink regular file.
         if (isIndexableKbRelativePath(childRel, scope)) {
           results.push({ relPath: childRel, absPath: childAbs });
         }

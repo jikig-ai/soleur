@@ -23,7 +23,7 @@ Soleur's knowledge base has grown to **14,650 Markdown files** (**4,684 active n
 - Deliver one shared **100% local, zero-egress** Node 22 hybrid retrieval engine (`node:sqlite` FTS5 + quantized ≤45 MB SHA256-pinned ONNX embeddings, RRF fusion) over active non-archive KB Markdown files, keeping Markdown as the sole canonical source of truth and the derived index gitignored/untracked (ADR-235).
 - Expose `kb-search --semantic` (with scope filters) on CLI and Concierge, plus tightly bounded top-K semantic recall auto-injected at `brainstorm`, `plan`, `work`, and `review` phase boundaries.
 - Invisibly upgrade hosted `/api/kb/search` (`apps/web-platform/app/api/kb/search/route.ts`) to hybrid lexical+semantic search with zero UI changes, strict per-workspace cache isolation, ADR-062 RAM protection, and Flagsmith dark-launch gating.
-- Atomically qualify the two public "no embeddings" claims (`brand-guide.md:483` and `plugins/soleur/docs/blog/2026-05-12-company-as-a-service-platform.md:72`) alongside customer-facing release.
+- Atomically qualify the two public "no embeddings" claims (`knowledge-base/marketing/brand-guide.md` Technical-register comparison table and `plugins/soleur/docs/blog/2026-05-12-company-as-a-service-platform.md` architecture overview) alongside customer-facing release.
 
 ## Non-Goals
 
@@ -53,7 +53,7 @@ Soleur's knowledge base has grown to **14,650 Markdown files** (**4,684 active n
 
 - Add `--semantic` (and optional `--scope <domain>`) to `plugins/soleur/skills/kb-search/SKILL.md` without modifying its 22-word frontmatter `description:` and while preserving `kb-search-lockstep.test.sh` and `kb-search-support-path.test.sh`.
 - Carry forward Stage 2's sensitive-query guard (`SENSITIVE_QUERY_REGEX`) and cache confidentiality rules: never log plaintext sensitive queries; store derived cache only under `<workspace>/.soleur/cache/kb-semantic/` (`0700` dir, `0600` file).
-- Fail visibly, never silently: if local model weights are missing/offline or index build fails, emit an explicit `kb-search: WARN — semantic index unavailable (<reason>) — falling back to lexical search` stderr notice and return lexical results.
+- Fail visibly, never silently: if local model weights are missing/offline or index build fails, emit an explicit `kb-semantic: WARN — semantic index unavailable (<reason>) — falling back to lexical search` notice to stdout in human mode (strict JSON `.warnings[]` under `--json`, aligned with the constitution stdout-visibility rule; Stage 2 `kb-search` wrapper preserves this contract) and return lexical results.
 
 ### FR4: Cross-Run Pipeline Phase-Boundary Auto-Injection (Stage 2)
 
@@ -63,8 +63,8 @@ Soleur's knowledge base has grown to **14,650 Markdown files** (**4,684 active n
 
 ### FR5: Atomic Brand & Documentation Qualification (Stage 2)
 
-- Update `knowledge-base/marketing/brand-guide.md:483` and `plugins/soleur/docs/blog/2026-05-12-company-as-a-service-platform.md:72` in the same release arc that exposes semantic retrieval to users: replace literal *"no embeddings"* claims with *"No hosted vector DB — markdown stays canonical, disposable local index"* (Technical register) and outcome-only phrasing in General register.
-- Update `knowledge-base/marketing/recruitment-messaging-templates.md:78` if needed to clarify *"no external vector DB"*.
+- Update `knowledge-base/marketing/brand-guide.md` (Technical-register comparison table) and `plugins/soleur/docs/blog/2026-05-12-company-as-a-service-platform.md` (architecture overview) in the same release arc that exposes semantic retrieval to users: replace literal *"no embeddings"* claims with *"No hosted vector DB — markdown stays canonical, disposable local index"* (Technical register) and outcome-only phrasing in General register.
+- Update `knowledge-base/marketing/recruitment-messaging-templates.md` (engineering outreach template) if needed to clarify *"no external vector DB"*.
 
 ### FR6: Hosted Concierge & Invisible `/api/kb/search` Upgrade (Stage 3)
 
@@ -98,7 +98,7 @@ Soleur's knowledge base has grown to **14,650 Markdown files** (**4,684 active n
 ### TR4: AGPL-3.0 Clean-Room & Permissive Licensing
 
 - Zero code, prompts, or schema copied from `hmuhlestein/HephaestusNG` (AGPL-3.0); record clean-room provenance in the Stage 1 ADR and PR descriptions.
-- Every added npm dependency and model weight MUST carry a permissive license (MIT / Apache-2.0 / BSD; no AGPL/GPL/NC clauses), documented in the ADR and `NOTICE`.
+- Every direct npm dependency and model weight MUST carry a permissive license (MIT / Apache-2.0 / BSD; no AGPL/GPL/NC clauses), documented in the ADR and `NOTICE`; any transitive optional native image binaries (`@img/sharp-libvips-*`, `LGPL-3.0-or-later`, unused by text-only embeddings) MUST be disclosed in `NOTICE` and excluded or CLO-approved before Stage 3 container distribution (`#13311`).
 
 ### TR5: Dark Launch, Observability & Failure Handling
 

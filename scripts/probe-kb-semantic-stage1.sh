@@ -7,7 +7,13 @@ set -uo pipefail
 
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 if [[ -z "$REPO_ROOT" ]]; then
-  echo "probe-kb-semantic-stage1: unable to resolve git root" >&2
+  SCRIPT_DIR_PROBE="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"
+  if [[ -n "$SCRIPT_DIR_PROBE" && -d "$SCRIPT_DIR_PROBE/../plugins/soleur/lib/kb-semantic" ]]; then
+    REPO_ROOT="$(cd "$SCRIPT_DIR_PROBE/.." && pwd)"
+  fi
+fi
+if [[ -z "$REPO_ROOT" ]]; then
+  echo "probe-kb-semantic-stage1: unable to resolve repo root" >&2
   exit 1
 fi
 
@@ -16,40 +22,73 @@ import glob, json, os, re, sys
 
 root = sys.argv[1]
 
-# 1. Verify embedder.mjs carries pinned MODEL_MANIFEST SHA256s and <= 47_185_920 cap.
+def strip_js_comments(src: str) -> str:
+    # Strip /* ... */ and // ... comments while preserving string literals.
+    pattern = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*[\s\S]*?\*/|//[^\n]*')
+    return pattern.sub(lambda m: m.group(0) if m.group(0)[0] in ('"', "'") else "", src)
+
+# 1. Verify embedder.mjs carries pinned MODEL_MANIFEST SHA256s, <= 47_185_920 cap, and offline pins.
 embedder_path = os.path.join(root, "plugins/soleur/lib/kb-semantic/embedder.mjs")
 if not os.path.isfile(embedder_path):
     print(f"missing {embedder_path}")
     sys.exit(1)
-src = open(embedder_path, "r", encoding="utf-8").read()
-if "MAX_MODEL_BUNDLE_BYTES = 47_185_920" not in src:
+with open(embedder_path, "r", encoding="utf-8") as fh:
+    code = strip_js_comments(fh.read())
+
+if not re.search(r'\bMAX_MODEL_BUNDLE_BYTES\s*=\s*47_185_920\b', code):
     print("embedder.mjs missing MAX_MODEL_BUNDLE_BYTES = 47_185_920")
     sys.exit(1)
-shas = re.findall(r'sha256:\s*"([0-9a-f]{64})"', src)
+shas = re.findall(r'sha256\s*:\s*"([0-9a-f]{64})"', code)
 if len(shas) < 5:
     print(f"embedder.mjs expected >=5 pinned sha256 digests, found {len(shas)}")
     sys.exit(1)
-if "allowRemoteModels = false" not in src or "useFSCache = false" not in src:
-    print("embedder.mjs missing offline guard assignments")
-    sys.exit(1)
+for needle in ("allowRemoteModels = false", "useFSCache = false", 'HF_HUB_DISABLE_TELEMETRY = "1"'):
+    if needle not in code:
+        print(f"embedder.mjs missing offline guard assignment: {needle}")
+        sys.exit(1)
 
 # 2. Verify committed ADR exists (ordinal-agnostic glob).
-adr_matches = glob.glob(
+adr_matches = sorted(glob.glob(
     os.path.join(root, "knowledge-base/engineering/architecture/decisions/ADR-*-adopt-local-hybrid-kb-semantic-retrieval.md")
-)
+))
 if not adr_matches:
     print("missing ADR-*-adopt-local-hybrid-kb-semantic-retrieval.md")
     sys.exit(1)
 
-# 3. Verify committed metrics JSON records stage3_gate.passed == true.
-metrics_path = os.path.join(root, "knowledge-base/project/learning-retrieval-metrics-2026-12-01.json")
-if not os.path.isfile(metrics_path):
-    print(f"missing {metrics_path}")
+# 3. Verify latest schema>=3 committed metrics JSON records passing stage3_gate with real thresholds.
+metrics_candidates = sorted(glob.glob(
+    os.path.join(root, "knowledge-base/project/learning-retrieval-metrics-*.json")
+), reverse=True)
+if not metrics_candidates:
+    print("missing knowledge-base/project/learning-retrieval-metrics-*.json")
     sys.exit(1)
-metrics = json.load(open(metrics_path, "r", encoding="utf-8"))
-gate = metrics.get("stage3_gate") or {}
+
+matched_metrics = None
+for mp in metrics_candidates:
+    try:
+        with open(mp, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"failed to parse {mp}: {exc}")
+        sys.exit(1)
+    if isinstance(data, dict) and int(data.get("schema", 0)) >= 3 and isinstance(data.get("stage3_gate"), dict):
+        matched_metrics = (mp, data)
+        break
+
+if matched_metrics is None:
+    print("no schema>=3 learning-retrieval-metrics-*.json with stage3_gate found")
+    sys.exit(1)
+
+mp, metrics = matched_metrics
+gate = metrics["stage3_gate"]
 if gate.get("passed") is not True:
-    print(f"stage3_gate.passed is not true: {gate}")
+    print(f"{mp}: stage3_gate.passed is not true: {gate}")
+    sys.exit(1)
+if float(gate.get("r5_heavy_hybrid", 0)) < 0.40:
+    print(f"{mp}: stage3_gate.r5_heavy_hybrid < 0.40: {gate}")
+    sys.exit(1)
+if int(gate.get("degraded_count", 1)) != 0:
+    print(f"{mp}: stage3_gate.degraded_count != 0: {gate}")
     sys.exit(1)
 PYEOF
   exit 1

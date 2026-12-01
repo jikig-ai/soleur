@@ -1,6 +1,6 @@
 {
   "schema": 3,
-  "generated_at": "2026-12-01T20:11:26Z",
+  "generated_at": "2026-12-01T22:22:37Z",
   "corpus_count": 3398,
   "sampled_query_count": 1500,
   "sample_seed": "stage1-2026-12-01",
@@ -32,9 +32,9 @@
     "identity_grep": 0.948,
     "light_grep": 0.756,
     "heavy_grep": 0.33466666666666667,
-    "identity_hybrid": 0.954,
-    "light_hybrid": 0.8966666666666666,
-    "heavy_hybrid": 0.902
+    "identity_hybrid": 0.9506666666666667,
+    "light_hybrid": 0.8853333333333333,
+    "heavy_hybrid": 0.8666666666666667
   },
   "r10": {
     "identity_kbsearch": 0.9346666666666666,
@@ -43,9 +43,9 @@
     "identity_grep": 0.958,
     "light_grep": 0.7873333333333333,
     "heavy_grep": 0.39066666666666666,
-    "identity_hybrid": 0.9586666666666667,
-    "light_hybrid": 0.92,
-    "heavy_hybrid": 0.9266666666666666
+    "identity_hybrid": 0.9553333333333334,
+    "light_hybrid": 0.9113333333333333,
+    "heavy_hybrid": 0.904
   },
   "mrr": {
     "identity_kbsearch": 0.5429810478593745,
@@ -54,9 +54,9 @@
     "identity_grep": 0.9112959959430547,
     "light_grep": 0.678395933993767,
     "heavy_grep": 0.25904024626903854,
-    "identity_hybrid": 0.945367419236537,
-    "light_hybrid": 0.8595073032889601,
-    "heavy_hybrid": 0.8377134167976272
+    "identity_hybrid": 0.9425894764391669,
+    "light_hybrid": 0.842879714076773,
+    "heavy_hybrid": 0.8014744948521265
   },
   "gap_honesty": 0.4707,
   "gap_skill_roi": -0.1307,
@@ -64,37 +64,44 @@
     {
       "path": "knowledge-base/project/learnings/2026-02-22-archiving-slug-extraction-must-match-branch-conventions.md",
       "rank_heavy_kbsearch": null,
-      "rank_heavy_grep": 17
+      "rank_heavy_grep": 17,
+      "rank_heavy_hybrid": 1
     },
     {
       "path": "knowledge-base/project/learnings/2026-03-05-bulk-yaml-frontmatter-migration-patterns.md",
       "rank_heavy_kbsearch": null,
-      "rank_heavy_grep": null
+      "rank_heavy_grep": null,
+      "rank_heavy_hybrid": 1
     },
     {
       "path": "knowledge-base/project/learnings/2026-04-14-plan-prescribed-test-framework-not-available.md",
       "rank_heavy_kbsearch": 11,
-      "rank_heavy_grep": 3
+      "rank_heavy_grep": 3,
+      "rank_heavy_hybrid": 1
     },
     {
       "path": "knowledge-base/project/learnings/2026-03-21-kb-migration-verification-pitfalls.md",
       "rank_heavy_kbsearch": null,
-      "rank_heavy_grep": null
+      "rank_heavy_grep": null,
+      "rank_heavy_hybrid": 1
     },
     {
       "path": "knowledge-base/project/learnings/2026-03-12-directory-driven-content-discovery-frontmatter-parsing.md",
       "rank_heavy_kbsearch": 12,
-      "rank_heavy_grep": 4
+      "rank_heavy_grep": 4,
+      "rank_heavy_hybrid": 1
     },
     {
       "path": "knowledge-base/project/learnings/2026-03-05-awk-scoping-yaml-frontmatter-shell.md",
       "rank_heavy_kbsearch": 13,
-      "rank_heavy_grep": 5
+      "rank_heavy_grep": 5,
+      "rank_heavy_hybrid": 1
     },
     {
       "path": "knowledge-base/project/learnings/2026-03-06-disambiguation-budget-compounds-with-domain-size.md",
       "rank_heavy_kbsearch": 4,
-      "rank_heavy_grep": 5
+      "rank_heavy_grep": 5,
+      "rank_heavy_hybrid": 1
     }
   ],
   "worst_n": [
@@ -223,16 +230,23 @@
   "r5_identity": 0.6746666666666666,
   "r5_light": 0.478,
   "r5_heavy": 0.204,
-  "gap_hybrid_vs_grep": 0.5673,
+  "hybrid_config": {
+    "model_id": "Xenova/all-MiniLM-L6-v2",
+    "rrf_k": 60,
+    "w_lex": 1.0,
+    "w_vec": 1.0,
+    "max_embedded_chunks_per_doc": 6
+  },
+  "gap_hybrid_vs_grep": 0.532,
   "stage3_gate": {
     "passed": true,
-    "r5_heavy_hybrid": 0.902,
-    "r5_heavy_ci95_low": 0.8859113811407676,
-    "r5_identity_hybrid": 0.954,
-    "r5_light_hybrid": 0.8966666666666666,
-    "delta_identity": 0.2793333333333333,
-    "delta_light": 0.41866666666666663,
-    "gap_hybrid_vs_grep": 0.5673333333333334,
+    "r5_heavy_hybrid": 0.8666666666666667,
+    "r5_heavy_ci95_low": 0.8485237662771262,
+    "r5_identity_hybrid": 0.9506666666666667,
+    "r5_light_hybrid": 0.8853333333333333,
+    "delta_identity": 0.276,
+    "delta_light": 0.4073333333333333,
+    "gap_hybrid_vs_grep": 0.532,
     "degraded_count": 0
   }
 }

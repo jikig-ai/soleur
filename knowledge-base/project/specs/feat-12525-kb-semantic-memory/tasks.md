@@ -13,7 +13,7 @@ Plan: `knowledge-base/project/plans/2026-12-01-feat-kb-semantic-memory-layer-pla
   - [x] 1.2.2 Create `plugins/soleur/test/kb-semantic-guards.test.sh` (zero-`node_modules`, real `node`, strict ADR-193 `guard-vacuity-floor.test.sh` shape + `lint-trap-tempfile-ownership.py` compliance, 16/16 pass)
 - [x] 1.3 Implement the 4 offline-core modules + 1 CLI/downloader + discoverability probe (TDD GREEN/REFACTOR)
   - [x] 1.3.1 Implement `plugins/soleur/lib/kb-semantic/paths.mjs`
-  - [x] 1.3.2 Implement `plugins/soleur/lib/kb-semantic/store.mjs` (including bounded 64-file per-batch embedding + commit with `maxEmbeddedChunksPerDoc = 2` for ADR-062 RAM safety)
+  - [x] 1.3.2 Implement `plugins/soleur/lib/kb-semantic/store.mjs` (`SCHEMA_VERSION = 2` slim `chunks` table + `meta.write_gen` cache coherency + bounded 64-file per-batch `rawBytes` read/embedding/commit with `maxEmbeddedChunksPerDoc = 6` per binding CTO ruling)
   - [x] 1.3.3 Implement `plugins/soleur/lib/kb-semantic/embedder.mjs` (`DEFAULT_MODEL_ID = "Xenova/all-MiniLM-L6-v2"` 22.59 MiB Apache-2.0, `Xenova/bge-small-en-v1.5` 33.12 MiB MIT also pinned)
   - [x] 1.3.4 Implement `plugins/soleur/lib/kb-semantic/search.mjs`
   - [x] 1.3.5 Implement `plugins/soleur/lib/kb-semantic-cli.mjs`
@@ -27,11 +27,11 @@ Plan: `knowledge-base/project/plans/2026-12-01-feat-kb-semantic-memory-layer-pla
 - [x] 2.1 Update `scripts/learning-retrieval-bench.test.sh` (RED) and `scripts/learning-retrieval-bench.sh` (GREEN) while preserving all immutable cross-repo pins
   - [x] 2.1.1 Compute sorted corpus paths, deterministic `sha256(seed + "\n" + rel_path)` `--sample 1500` query subset unioning `FIXTURE_SEEDS`, and non-vacuous type-checked `CACHE_COVERAGE == 0` check BEFORE `phase0_cost_gate` and `WILL_NEED_API_KEY`; fix pre-existing `| head` SIGPIPE traps under `set -o pipefail`
   - [x] 2.1.2 Replace `O(N²)` `jq` `synced_to` slurp with `--slurpfile` temp-file lookup; wire `OUTPUT_DIR` and `--metrics-only` in Phase 5; reuse `--corpus-count-override`; add `HYBRID_CLI` and `NODE_BIN` `node:sqlite` probe
-  - [x] 2.1.3 Wire `--hybrid` arm, `NO_PARAPHRASE=1` under `--hybrid`, `batch-bench --strict-semantic` with row-count + `degraded_count == 0` checks, `schema: 3` + single-`jq` `stage3_gate` with Wilson 95% CI, Guard 4 + AT5 tests, bump `ST_MIN_ASSERTIONS=188` and `MIN_CASES=18`
-  - [x] 2.1.4 Verify `bash scripts/learning-retrieval-bench.sh --self-test` (188/188) and `bash scripts/learning-retrieval-bench.test.sh` (18/18) pass
+  - [x] 2.1.3 Wire `--hybrid` arm, `NO_PARAPHRASE=1` under `--hybrid`, `batch-bench --strict-semantic` with row-count + `degraded_count == 0` checks, `schema: 3` + single-`jq` `stage3_gate` with Wilson 95% CI, Guard 4 + AT5 tests, bump `ST_MIN_ASSERTIONS=192` and `MIN_CASES=21`
+  - [x] 2.1.4 Verify `bash scripts/learning-retrieval-bench.sh --self-test` (192/192) and `bash scripts/learning-retrieval-bench.test.sh` (21/21) pass
 - [x] 2.2 Run empirical Stage 3 retrieval bench gate
   - [x] 2.2.1 Bootstrap pinned weights locally via `node plugins/soleur/lib/kb-semantic-cli.mjs download-weights` and verify with `verify-weights`
-  - [x] 2.2.2 Run `scripts/learning-retrieval-bench.sh --confirm --hybrid --sample 1500 --metrics-only` over the full 3,398-file learnings corpus: `Xenova/all-MiniLM-L6-v2` passed all gates (`R@5(heavy) = 0.9020`, Wilson 95% CI low `0.8859`, `delta_identity = +0.2793`, `delta_light = +0.4187`, `gap_hybrid_vs_grep = +0.5673`, `degraded_count = 0`)
+  - [x] 2.2.2 Run `scripts/learning-retrieval-bench.sh --confirm --hybrid --sample 1500 --sample-seed stage1-2026-12-01 --model Xenova/all-MiniLM-L6-v2 --model-dir /var/tmp/soleur-kb-semantic-models --cache-paraphrases /var/tmp/kb-semantic-paraphrases-1500.ndjson --metrics-only` over the full 3,398-file learnings corpus (`SCHEMA_VERSION = 2`, `cap = 6`, 87 MiB DB, 211 MiB warm RSS, 33.1 ms p50): `Xenova/all-MiniLM-L6-v2` passed all gates (`R@5(heavy) = 0.8667`, Wilson 95% CI low `0.8485`, `delta_identity = +0.2760`, `delta_light = +0.4073`, `gap_hybrid_vs_grep = +0.5320`, `degraded_count = 0`, 7/7 `fixture_seeds` at rank `#1`)
   - [x] 2.2.3 Commit sanitized metrics artifact `knowledge-base/project/learning-retrieval-metrics-2026-12-01.json`
 
 ## Phase 3: Lock ADR-337, C4 Diagrams & NFR-048

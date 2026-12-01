@@ -2,12 +2,12 @@ import { describe, test, expect, afterEach } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -15,7 +15,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { spawnSync } from "node:child_process";
-import os from "node:os";
 import path from "node:path";
 
 const LIB_DIR = path.resolve(import.meta.dir, "../lib/kb-semantic");
@@ -24,6 +23,7 @@ const CLI_PATH = path.resolve(import.meta.dir, "../lib/kb-semantic-cli.mjs");
 import {
   SCOPE_PREFIXES,
   KbSemanticError,
+  assertContained,
   resolveCachePaths,
   resolveModelDir,
   isIndexableKbRelativePath,
@@ -32,6 +32,7 @@ import {
 } from "../lib/kb-semantic/paths.mjs";
 import {
   chunkMarkdown,
+  clearVectorCache,
   openStore,
   syncCorpus,
   getVectorMatrix,
@@ -46,11 +47,12 @@ import {
   createEmbedder,
 } from "../lib/kb-semantic/embedder.mjs";
 import {
+  DEGRADABLE_CODES,
   sanitizeFts5Query,
   rrfFuse,
   hybridSearch,
 } from "../lib/kb-semantic/search.mjs";
-import { ensureModelWeights } from "../lib/kb-semantic-cli.mjs";
+import { ensureModelWeights, parseArgs } from "../lib/kb-semantic-cli.mjs";
 
 const tempDirs: string[] = [];
 
@@ -175,12 +177,19 @@ describe("kb-semantic: paths & containment (Guard 1 & Guard 3)", () => {
       expect((err as KbSemanticError).code).toBe("E_INVALID_WORKSPACE_ROOT");
     }
 
-    // Sibling prefix directory must not fool containment
+    // Sibling prefix directory must fail assertContained with E_OUTSIDE_WORKSPACE (Guard 1 M3)
     const sibling = ws + "-evil";
     mkdirSync(sibling, { recursive: true });
     tempDirs.push(sibling);
     const evilFile = path.join(sibling, "secret.md");
     writeFileSync(evilFile, "secret", "utf8");
+
+    try {
+      assertContained(realpathSync(ws), evilFile);
+      expect.unreachable("expected E_OUTSIDE_WORKSPACE");
+    } catch (err) {
+      expect((err as KbSemanticError).code).toBe("E_OUTSIDE_WORKSPACE");
+    }
 
     writeKbFile(ws, "knowledge-base/project/learnings/good.md", "# Good\ncontent");
     symlinkSync(evilFile, path.join(ws, "knowledge-base/project/learnings/z-evil.md"));
@@ -241,18 +250,23 @@ describe("kb-semantic: paths & containment (Guard 1 & Guard 3)", () => {
     );
   });
 
-  test("resolveModelDir ignores $HOME and follows explicit -> env -> system order", () => {
+  test("resolveModelDir ignores $HOME, strips trailing slashes, rejects symlinked systemDir, and follows explicit -> env -> system order", () => {
     const prevEnv = process.env.SOLEUR_KB_SEMANTIC_MODEL_DIR;
     const prevHome = process.env.HOME;
+    const base = makeTempDir();
+    const realSys = path.join(base, "sys-models");
+    const symSys = path.join(base, "sym-models");
+    mkdirSync(realSys, { recursive: true });
+    symlinkSync(realSys, symSys);
     try {
       process.env.HOME = "/nonexistent-sentinel-home-path";
-      process.env.SOLEUR_KB_SEMANTIC_MODEL_DIR = "/custom/env/models";
-      expect(resolveModelDir("/explicit/models")).toBe("/explicit/models");
+      process.env.SOLEUR_KB_SEMANTIC_MODEL_DIR = "/custom/env/models/";
+      expect(resolveModelDir("/explicit/models/")).toBe("/explicit/models");
       expect(resolveModelDir(undefined)).toBe("/custom/env/models");
       delete process.env.SOLEUR_KB_SEMANTIC_MODEL_DIR;
-      const fallback = resolveModelDir(undefined);
-      // Must be null unless /usr/local/share/soleur/models actually exists on host
-      expect(fallback === null || fallback === "/usr/local/share/soleur/models").toBe(true);
+      expect(resolveModelDir(undefined, { systemDir: realSys })).toBe(realSys);
+      expect(resolveModelDir(undefined, { systemDir: path.join(base, "missing") })).toBeNull();
+      expect(() => resolveModelDir(undefined, { systemDir: symSys })).toThrow(KbSemanticError);
     } finally {
       if (prevEnv === undefined) delete process.env.SOLEUR_KB_SEMANTIC_MODEL_DIR;
       else process.env.SOLEUR_KB_SEMANTIC_MODEL_DIR = prevEnv;
@@ -474,12 +488,92 @@ describe("kb-semantic: chunkMarkdown & store.mjs", () => {
     store.close();
   });
 
-  test("FTS5 sanitizer strips operators, caps to 32 informative tokens, and joins with OR", () => {
+  test("FTS5 sanitizer strips operators + stopwords, caps to 16 informative tokens, and joins with OR", () => {
     expect(sanitizeFts5Query('node-sqlite ADR-174: "Postgres" (API_ERROR) NOT OR AND')).toContain(" OR ");
+    expect(sanitizeFts5Query("the sqlite database in a container")).toBe('"sqlite" OR "database" OR "container"');
+    expect(sanitizeFts5Query("to be or not to be")).toContain('"to"');
     expect(sanitizeFts5Query("!!! --- :::")).toBe("");
     const many = Array.from({ length: 60 }, (_, i) => `token_${i}`).join(" ");
     const out = sanitizeFts5Query(many);
-    expect(out.split(" OR ").length).toBe(32);
+    expect(out.split(" OR ").length).toBe(16);
+  });
+
+  test("vectorMatrixLru invalidates across openStore() reopens, Art. 17 deletions, and empty scope", async () => {
+    const ws = makeTempDir();
+    const embedder = makeConceptEmbedder();
+    writeKbFile(ws, "knowledge-base/project/learnings/keep.md", "# Keep\nsqlite vacuum btree");
+    const delPath = writeKbFile(ws, "knowledge-base/project/learnings/erase.md", "# Erase\nluks disk cipher");
+
+    const s1 = openStore({ workspaceRoot: ws, modelId: DEFAULT_MODEL_ID });
+    await syncCorpus(s1, { scope: "learnings", embedDocuments: (t: string[]) => embedder.embedDocuments(t) });
+    const m1 = getVectorMatrix(s1, { scope: "learnings" });
+    expect(m1.count).toBe(2);
+    s1.close();
+
+    // External handle deletes doc (Art. 17 erasure) and commits
+    rmSync(delPath);
+    const s2 = openStore({ workspaceRoot: ws, modelId: DEFAULT_MODEL_ID });
+    await syncCorpus(s2, { scope: "learnings", embedDocuments: (t: string[]) => embedder.embedDocuments(t) });
+    s2.close();
+
+    // Fresh handle must NOT hit stale vectorMatrixLru from s1
+    const s3 = openStore({ workspaceRoot: ws, modelId: DEFAULT_MODEL_ID });
+    const m3 = getVectorMatrix(s3, { scope: "learnings" });
+    expect(m3.count).toBe(1);
+    expect(m3.paths).toEqual(["knowledge-base/project/learnings/keep.md"]);
+    const res = await hybridSearch({ store: s3, query: "encrypted volume passphrase", scope: "learnings", embedder });
+    expect(res.results.map((r: { path: string }) => r.path)).not.toContain(
+      "knowledge-base/project/learnings/erase.md",
+    );
+
+    // Deleting last doc must evict cached matrix cleanly
+    rmSync(path.join(ws, "knowledge-base/project/learnings/keep.md"));
+    await syncCorpus(s3, { scope: "learnings", embedDocuments: (t: string[]) => embedder.embedDocuments(t) });
+    expect(getVectorMatrix(s3, { scope: "learnings" }).count).toBe(0);
+    clearVectorCache(s3.dbPath);
+    s3.close();
+  });
+
+  test("BOM, UTF-16 surrogate pairs, oversized markdown files, and NaN/zero-norm vectors are handled safely", async () => {
+    // BOM + surrogate pair slicing
+    const bomDoc = `\uFEFF---\ntitle: Emoji Doc\n---\n\n# Heading\n${"a".repeat(1795)}🚀${"b".repeat(400)}`;
+    const parsed = chunkMarkdown(bomDoc, { chunkSize: 1800, overlap: 100 });
+    expect(parsed.title).toBe("Emoji Doc");
+    for (const ch of parsed.chunks) {
+      // No lone surrogates
+      expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(ch.body)).toBe(false);
+    }
+
+    // Oversized markdown file skipped cleanly with warning
+    const ws = makeTempDir();
+    writeKbFile(ws, "knowledge-base/project/learnings/small.md", "# Small\nnormal content");
+    writeKbFile(ws, "knowledge-base/project/learnings/huge.md", "# Huge\n" + "x".repeat(2048));
+    const store = openStore({ workspaceRoot: ws, modelId: DEFAULT_MODEL_ID });
+    const warnings: string[] = [];
+    const syncRes = await syncCorpus(store, {
+      scope: "learnings",
+      maxFileBytes: 512,
+      onWarning: (w: string) => warnings.push(w),
+    });
+    expect(syncRes.indexed).toBe(1);
+    expect(syncRes.skippedOversized).toBe(1);
+    expect(warnings.length).toBe(1);
+
+    // Zero-norm & NaN query vectors must not poison hybridSearch
+    const nanEmbedder = {
+      modelId: DEFAULT_MODEL_ID,
+      dimensions: 384,
+      async embedQuery() {
+        const v = new Float32Array(384);
+        v[0] = Number.NaN;
+        return v;
+      },
+      async dispose() {},
+    };
+    const r = await hybridSearch({ store, query: "normal content", scope: "learnings", embedder: nanEmbedder });
+    expect(r.results.length).toBe(1);
+    expect(Number.isFinite(r.results[0]!.score)).toBe(true);
+    store.close();
   });
 
   test("rrfFuse combines lexical and vector ranks deterministically", () => {
@@ -514,10 +608,27 @@ describe("kb-semantic: chunkMarkdown & store.mjs", () => {
       onWarning: (w: string) => warnings.push(w),
     });
     expect(res.degraded).toBe(true);
+    expect(warnings.length).toBeGreaterThan(0);
+    expect(res.warnings.length).toBeGreaterThan(0);
     for (const w of [...warnings, ...res.warnings]) {
       expect(w).not.toContain("SECRET_TOKEN_");
       expect(w).not.toContain("alice@example.com");
     }
+
+    // Default modelDir: null (unbootstrapped workstation) MUST degrade visibly, never silently!
+    const nullWarnings: string[] = [];
+    const nullRes = await hybridSearch({
+      store,
+      query: "Hello world",
+      scope: "learnings",
+      modelDir: null,
+      onWarning: (w: string) => nullWarnings.push(w),
+    });
+    expect(nullRes.degraded).toBe(true);
+    expect(nullRes.reason).toBe("E_OFFLINE_MODEL_MISSING");
+    expect(nullRes.warnings.length).toBe(1);
+    expect(nullWarnings.length).toBe(1);
+    expect(DEGRADABLE_CODES.has(nullRes.reason!)).toBe(true);
 
     // Strict mode error must also never echo raw query
     try {
@@ -578,8 +689,29 @@ describe("kb-semantic: embedder, MODEL_MANIFEST & Guard 2", () => {
       expect((err as KbSemanticError).code).toBe("E_WEIGHT_SHA256_MISMATCH");
     }
 
-    // Restore and replace with symlink to outside valid copy
+    // Restore and test unexpected unmanifested sibling file -> E_UNEXPECTED_MODEL_FILE
     writeFileSync(tokPath, orig);
+    const strayFile = path.join(modelDir, modelId, "onnx", "model_int8.onnx");
+    writeFileSync(strayFile, "stray-unverified-model");
+    try {
+      verifyModelDirIntegrity(modelDir, modelId, { manifest });
+      expect.unreachable("expected E_UNEXPECTED_MODEL_FILE");
+    } catch (err) {
+      expect((err as KbSemanticError).code).toBe("E_UNEXPECTED_MODEL_FILE");
+    }
+    rmSync(strayFile);
+
+    // Trailing-slash symlink on modelDir must STILL refuse with E_SYMLINK_REFUSED (POSIX lstat trap)
+    const symModelDir = path.join(base, "sym-models");
+    symlinkSync(modelDir, symModelDir);
+    try {
+      verifyModelDirIntegrity(symModelDir + "/", modelId, { manifest });
+      expect.unreachable("expected E_SYMLINK_REFUSED on trailing-slash symlink");
+    } catch (err) {
+      expect((err as KbSemanticError).code).toBe("E_SYMLINK_REFUSED");
+    }
+
+    // Replace manifest file with symlink to outside valid copy
     const outsideCopy = path.join(base, "outside-tokenizer.json");
     writeFileSync(outsideCopy, orig);
     rmSync(tokPath);
@@ -592,15 +724,30 @@ describe("kb-semantic: embedder, MODEL_MANIFEST & Guard 2", () => {
     }
   });
 
-  test("RT6: createEmbedder enforces maxConcurrent===1, intraOpNumThreads<=2, non-poisoning singleton, and length-sorted batching", async () => {
+  test("RT6: createEmbedder enforces offline env, options, maxConcurrent===1, threads<=2, queryPrefix, tensor/pipe dispose, and length-sorted batching", async () => {
     const base = makeTempDir();
     const { modelDir, modelId, manifest } = createSyntheticManifestAndDir(base);
 
     let active = 0;
     let peak = 0;
-    let capturedThreads = 0;
+    let capturedOpts: {
+      dtype?: string;
+      local_files_only?: boolean;
+      session_options?: { intraOpNumThreads?: number; interOpNumThreads?: number };
+    } = {};
+    let capturedPipeOpts: { pooling?: string; normalize?: boolean } = {};
     let initAttempts = 0;
+    let pipeDisposed = 0;
+    let tensorDisposed = 0;
     const batchCalls: string[][] = [];
+    const mockEnv = {
+      allowRemoteModels: true,
+      allowLocalModels: false,
+      useFSCache: true,
+      useBrowserCache: true,
+      localModelPath: "",
+      cacheDir: "",
+    };
 
     const embedder = createEmbedder({
       modelDir,
@@ -608,25 +755,29 @@ describe("kb-semantic: embedder, MODEL_MANIFEST & Guard 2", () => {
       manifest,
       intraOpNumThreads: 16, // must clamp to <= 2
       importTransformers: async () => {
+        // HF_HUB_DISABLE_TELEMETRY must already be set BEFORE importTransformers executes
+        expect(process.env.HF_HUB_DISABLE_TELEMETRY).toBe("1");
         initAttempts++;
         if (initAttempts === 1) {
           throw new Error("transient init failure");
         }
         return {
-          env: {
-            allowRemoteModels: true,
-            allowLocalModels: false,
-            useFSCache: true,
-            useBrowserCache: true,
-            localModelPath: "",
-            cacheDir: "",
-          },
-          pipeline: async (_task: string, _id: string, opts: { session_options?: { intraOpNumThreads?: number } }) => {
-            capturedThreads = opts.session_options?.intraOpNumThreads ?? 99;
-            return async (input: string | string[]) => {
+          env: mockEnv,
+          pipeline: async (
+            _task: string,
+            _id: string,
+            opts: {
+              dtype?: string;
+              local_files_only?: boolean;
+              session_options?: { intraOpNumThreads?: number; interOpNumThreads?: number };
+            },
+          ) => {
+            capturedOpts = opts;
+            const fn = async (input: string | string[], pipeOpts?: { pooling?: string; normalize?: boolean }) => {
+              capturedPipeOpts = pipeOpts ?? {};
               active++;
               peak = Math.max(peak, active);
-              await new Promise((r) => setTimeout(r, 15));
+              await Promise.resolve();
               const arr = Array.isArray(input) ? input : [input];
               batchCalls.push(arr);
               active--;
@@ -634,8 +785,18 @@ describe("kb-semantic: embedder, MODEL_MANIFEST & Guard 2", () => {
               for (let i = 0; i < arr.length; i++) {
                 data[i * 384 + (arr[i]!.length % 384)] = 1;
               }
-              return { data, dims: [arr.length, 384] };
+              return {
+                data,
+                dims: [arr.length, 384],
+                dispose: () => {
+                  tensorDisposed++;
+                },
+              };
             };
+            fn.dispose = async () => {
+              pipeDisposed++;
+            };
+            return fn;
           },
         };
       },
@@ -644,7 +805,7 @@ describe("kb-semantic: embedder, MODEL_MANIFEST & Guard 2", () => {
     // First attempt fails -> singleton must NOT stay poisoned
     await expect(embedder.embedQuery("first")).rejects.toThrow("transient init failure");
 
-    // 3 concurrent calls must serialize to peak === 1
+    // 3 concurrent calls must serialize to peak === 1 and prepend queryPrefix
     const results = await Promise.all([
       embedder.embedQuery("alpha"),
       embedder.embedQuery("beta"),
@@ -652,7 +813,19 @@ describe("kb-semantic: embedder, MODEL_MANIFEST & Guard 2", () => {
     ]);
     expect(results.length).toBe(3);
     expect(peak).toBe(1);
-    expect(capturedThreads).toBeLessThanOrEqual(2);
+    expect(mockEnv.allowRemoteModels).toBe(false);
+    expect(mockEnv.allowLocalModels).toBe(true);
+    expect(mockEnv.useFSCache).toBe(false);
+    expect(mockEnv.useBrowserCache).toBe(false);
+    expect(mockEnv.localModelPath).toBe(modelDir);
+    expect(mockEnv.cacheDir).toBe(modelDir);
+    expect(capturedOpts.dtype).toBe("q8");
+    expect(capturedOpts.local_files_only).toBe(true);
+    expect(capturedOpts.session_options?.intraOpNumThreads).toBe(2);
+    expect(capturedOpts.session_options?.interOpNumThreads).toBe(1);
+    expect(capturedPipeOpts).toEqual({ pooling: "cls", normalize: true });
+    expect(batchCalls[0]![0]).toBe(manifest[modelId]!.queryPrefix + "alpha");
+    expect(tensorDisposed).toBe(3);
 
     // embedDocuments sorts by length descending, batches, and restores input order
     batchCalls.length = 0;
@@ -661,11 +834,14 @@ describe("kb-semantic: embedder, MODEL_MANIFEST & Guard 2", () => {
     expect(docVecs.length).toBe(4);
     expect(batchCalls.length).toBe(2);
     expect(batchCalls[0]![0]).toBe("a very very long document string indeed");
-    // Original order preserved (one-hot index encodes text length)
     expect(docVecs[0]![docs[0]!.length]).toBe(1);
     expect(docVecs[2]![docs[2]!.length]).toBe(1);
 
     await embedder.dispose();
+    expect(pipeDisposed).toBe(1);
+    await expect(embedder.embedQuery("after-dispose")).rejects.toMatchObject({
+      code: "E_EMBEDDER_DISPOSED",
+    });
   });
 
   test("ERR_MODULE_NOT_FOUND degrades cleanly in non-strict mode and fails loud in strict mode", async () => {
@@ -719,55 +895,35 @@ describe("kb-semantic: embedder, MODEL_MANIFEST & Guard 2", () => {
     mkdirSync(ws, { recursive: true });
     writeKbFile(ws, "knowledge-base/project/learnings/a.md", "# Test\nlocal semantic check");
 
-    // Non-writable sentinel $HOME
+    // Non-writable sentinel $HOME (restored to 0700 in finally for clean afterEach teardown)
     const sentinelHome = path.join(tmp, "sentinel-home");
     mkdirSync(sentinelHome, { recursive: true });
     chmodSync(sentinelHome, 0o555);
+    try {
+      const spyPath = path.join(tmp, "egress-spy.mjs");
+      writeFileSync(
+        spyPath,
+        [
+          'import net from "node:net";',
+          'import tls from "node:tls";',
+          'import http from "node:http";',
+          'import https from "node:https";',
+          'const fail = (name) => () => { throw new Error("EGRESS_VIOLATION:" + name); };',
+          'globalThis.fetch = fail("fetch");',
+          'net.connect = fail("net.connect");',
+          'net.createConnection = fail("net.createConnection");',
+          'net.Socket.prototype.connect = fail("Socket.connect");',
+          'tls.connect = fail("tls.connect");',
+          'http.request = fail("http.request");',
+          'https.request = fail("https.request");',
+        ].join("\n"),
+        "utf8",
+      );
 
-    const spyPath = path.join(tmp, "egress-spy.mjs");
-    writeFileSync(
-      spyPath,
-      [
-        'import net from "node:net";',
-        'import tls from "node:tls";',
-        'import http from "node:http";',
-        'import https from "node:https";',
-        'const fail = (name) => () => { throw new Error("EGRESS_VIOLATION:" + name); };',
-        'globalThis.fetch = fail("fetch");',
-        'net.connect = fail("net.connect");',
-        'net.createConnection = fail("net.createConnection");',
-        'tls.connect = fail("tls.connect");',
-        'http.request = fail("http.request");',
-        'https.request = fail("https.request");',
-      ].join("\n"),
-      "utf8",
-    );
+      const emptyModelDir = path.join(tmp, "empty-models");
+      mkdirSync(emptyModelDir, { recursive: true });
 
-    const emptyModelDir = path.join(tmp, "empty-models");
-    mkdirSync(emptyModelDir, { recursive: true });
-
-    const run = spawnSync("node", [CLI_PATH, "query", "local semantic", "--workspace", ws, "--json"], {
-      env: {
-        PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
-        HOME: sentinelHome,
-        SOLEUR_KB_SEMANTIC_MODEL_DIR: emptyModelDir,
-        NODE_OPTIONS: `--import=${spyPath}`,
-      },
-      encoding: "utf8",
-    });
-
-    expect(run.status).toBe(0);
-    // Strict JSON on stdout even when bare node emits ExperimentalWarning on stderr
-    const parsed = JSON.parse(run.stdout);
-    expect(parsed.degraded).toBe(true);
-    expect(parsed.reason).toBe("E_OFFLINE_MODEL_MISSING");
-    expect(readdirSync(sentinelHome)).toEqual([]);
-
-    // Strict mode exits non-zero with zero egress
-    const strictRun = spawnSync(
-      "node",
-      [CLI_PATH, "query", "local semantic", "--workspace", ws, "--strict-semantic"],
-      {
+      const run = spawnSync("node", [CLI_PATH, "query", "local semantic", "--workspace", ws, "--json"], {
         env: {
           PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
           HOME: sentinelHome,
@@ -775,40 +931,72 @@ describe("kb-semantic: embedder, MODEL_MANIFEST & Guard 2", () => {
           NODE_OPTIONS: `--import=${spyPath}`,
         },
         encoding: "utf8",
-      },
-    );
-    expect(strictRun.status).not.toBe(0);
-    expect(strictRun.stderr).toContain("E_OFFLINE_MODEL_MISSING");
+      });
 
-    // Verify lazy-import of real @huggingface/transformers applies offline env with zero egress & zero $HOME touch
-    const probeScript = path.join(tmp, "probe-transformers.mjs");
-    writeFileSync(
-      probeScript,
-      [
-        'import { createRequire } from "node:module";',
-        'import { pathToFileURL } from "node:url";',
-        `import { createEmbedder, verifyModelDirIntegrity } from ${JSON.stringify(path.join(LIB_DIR, "embedder.mjs"))};`,
-        `const req = createRequire(${JSON.stringify(path.join(LIB_DIR, "package.json"))});`,
-        'const tf = await import(pathToFileURL(req.resolve("@huggingface/transformers")).href);',
-        'tf.env.allowRemoteModels = false;',
-        'tf.env.useFSCache = false;',
-        'if (tf.env.allowRemoteModels !== false || tf.env.useFSCache !== false) process.exit(2);',
-        'console.log(JSON.stringify({ ok: true, hasPipeline: typeof tf.pipeline === "function", hasCreate: typeof createEmbedder === "function", hasVerify: typeof verifyModelDirIntegrity === "function" }));',
-      ].join("\n"),
-      "utf8",
-    );
-    const probeRun = spawnSync("node", [probeScript], {
-      cwd: LIB_DIR,
-      env: {
-        PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
-        HOME: sentinelHome,
-        NODE_OPTIONS: `--import=${spyPath}`,
-      },
-      encoding: "utf8",
-    });
-    expect(probeRun.status).toBe(0);
-    expect(JSON.parse(probeRun.stdout).ok).toBe(true);
-    expect(readdirSync(sentinelHome)).toEqual([]);
+      expect(run.status).toBe(0);
+      // Strict JSON on stdout even when bare node emits ExperimentalWarning on stderr
+      const parsed = JSON.parse(run.stdout);
+      expect(parsed.degraded).toBe(true);
+      expect(parsed.reason).toBe("E_OFFLINE_MODEL_MISSING");
+      expect(readdirSync(sentinelHome)).toEqual([]);
+
+      // Strict mode exits non-zero with zero egress
+      const strictRun = spawnSync(
+        "node",
+        [CLI_PATH, "query", "local semantic", "--workspace", ws, "--strict-semantic"],
+        {
+          env: {
+            PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
+            HOME: sentinelHome,
+            SOLEUR_KB_SEMANTIC_MODEL_DIR: emptyModelDir,
+            NODE_OPTIONS: `--import=${spyPath}`,
+          },
+          encoding: "utf8",
+        },
+      );
+      expect(strictRun.status).not.toBe(0);
+      expect(strictRun.stderr).toContain("E_OFFLINE_MODEL_MISSING");
+
+      // Drive REAL createEmbedder() (no importTransformers injection!) against real @huggingface/transformers
+      // with a synthetic verified modelDir so embedder.mjs:256's real dynamic import + env pinning runs under spy!
+      const synth = createSyntheticManifestAndDir(tmp);
+      const probeScript = path.join(tmp, "probe-transformers.mjs");
+      writeFileSync(
+        probeScript,
+        [
+          `import { createEmbedder } from ${JSON.stringify(path.join(LIB_DIR, "embedder.mjs"))};`,
+          `const manifest = ${JSON.stringify(synth.manifest)};`,
+          `const emb = createEmbedder({ modelDir: ${JSON.stringify(synth.modelDir)}, modelId: ${JSON.stringify(synth.modelId)}, manifest });`,
+          'let errMsg = "";',
+          'try {',
+          '  await emb.embedQuery("probe");',
+          '} catch (e) {',
+          '  errMsg = String(e?.message || e);',
+          '}',
+          'if (errMsg.includes("EGRESS_VIOLATION")) { console.error(errMsg); process.exit(3); }',
+          'if (process.env.HF_HUB_DISABLE_TELEMETRY !== "1") { console.error("telemetry not disabled"); process.exit(4); }',
+          'await emb.dispose();',
+          'console.log(JSON.stringify({ ok: true, sawExpectedLocalParseFailure: errMsg.length > 0 }));',
+        ].join("\n"),
+        "utf8",
+      );
+      const probeRun = spawnSync("node", [probeScript], {
+        cwd: LIB_DIR,
+        env: {
+          PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
+          HOME: sentinelHome,
+          NODE_OPTIONS: `--import=${spyPath}`,
+        },
+        encoding: "utf8",
+      });
+      expect(probeRun.status).toBe(0);
+      const probeOut = JSON.parse(probeRun.stdout);
+      expect(probeOut.ok).toBe(true);
+      expect(probeOut.sawExpectedLocalParseFailure).toBe(true);
+      expect(readdirSync(sentinelHome)).toEqual([]);
+    } finally {
+      chmodSync(sentinelHome, 0o700);
+    }
   });
 });
 
@@ -870,6 +1058,76 @@ describe("kb-semantic-cli: ensureModelWeights downloader security (Guard 2)", ()
       expect(h.cookie).toBeUndefined();
     }
     expect(verifyModelDirIntegrity(dlDir, modelId, { manifest }).ok).toBe(true);
+    // Downloaded public weights are 0o644 readable for Stage 3 non-root UIDs
+    expect(statSync(path.join(dlDir, modelId, "config.json")).mode & 0o777).toBe(0o644);
+
+    // Idempotent second call must skip all already-verified files with ZERO network fetches
+    let secondFetchCalls = 0;
+    await ensureModelWeights({
+      modelDir: dlDir,
+      modelId,
+      allowDownload: true,
+      manifest,
+      fetchImpl: async () => {
+        secondFetchCalls++;
+        throw new Error("should not fetch already-verified weights");
+      },
+    });
+    expect(secondFetchCalls).toBe(0);
+
+    // Embedded credentials, non-443 port, and non-2xx HTTP status refused
+    await expect(
+      ensureModelWeights({
+        modelDir: path.join(base, "dl-cred"),
+        modelId,
+        allowDownload: true,
+        manifest,
+        fetchImpl: async () =>
+          new Response(null, { status: 302, headers: { location: "https://user:pass@huggingface.co/x" } }),
+      }),
+    ).rejects.toMatchObject({ code: "E_URL_CREDENTIALS_REFUSED" });
+
+    await expect(
+      ensureModelWeights({
+        modelDir: path.join(base, "dl-port"),
+        modelId,
+        allowDownload: true,
+        manifest,
+        fetchImpl: async () =>
+          new Response(null, { status: 302, headers: { location: "https://huggingface.co:8443/x" } }),
+      }),
+    ).rejects.toMatchObject({ code: "E_DISALLOWED_PORT" });
+
+    await expect(
+      ensureModelWeights({
+        modelDir: path.join(base, "dl-500"),
+        modelId,
+        allowDownload: true,
+        manifest,
+        fetchImpl: async () => new Response("server error", { status: 503 }),
+      }),
+    ).rejects.toMatchObject({ code: "E_DOWNLOAD_HTTP_ERROR" });
+
+    // Symlinked relative modelDir must refuse without polluting CWD
+    const relTarget = path.join(base, "real-rel-target");
+    mkdirSync(relTarget, { recursive: true });
+    const relLink = path.join(base, "rel-link");
+    symlinkSync(relTarget, relLink);
+    const prevCwd = process.cwd();
+    try {
+      process.chdir(base);
+      await expect(
+        ensureModelWeights({
+          modelDir: "./rel-link",
+          modelId,
+          allowDownload: true,
+          manifest,
+          fetchImpl: async () => new Response(new Uint8Array(1), { status: 200 }),
+        }),
+      ).rejects.toMatchObject({ code: "E_SYMLINK_REFUSED" });
+    } finally {
+      process.chdir(prevCwd);
+    }
 
     // 2. HTTP downgrade redirect refused
     await expect(
@@ -940,5 +1198,36 @@ describe("kb-semantic-cli: ensureModelWeights downloader security (Guard 2)", ()
     if (existsSync(path.join(badShaDir, modelId, "onnx"))) {
       expect(readdirSync(path.join(badShaDir, modelId, "onnx"))).toEqual([]);
     }
+  });
+
+  test("CLI parseArgs, --help, -- separator, invalid --scope no-side-effect, and batch-bench NDJSON safety", () => {
+    expect(parseArgs(["--help"]).help).toBe(true);
+    const sep = parseArgs(["query", "--limit=5", "--", "--ignore-scripts", "query"]);
+    expect(sep.limit).toBe(5);
+    expect(sep.positional).toEqual(["--ignore-scripts", "query"]);
+    expect(() => parseArgs(["query", "--limit", "abc"])).toThrow(KbSemanticError);
+    expect(() => parseArgs(["query", "--rrf-k", "0"])).toThrow(KbSemanticError);
+    expect(() => parseArgs(["query", "--secret-flag-token"])).toThrow(KbSemanticError);
+    try {
+      parseArgs(["query", "--secret-flag-token"]);
+    } catch (err) {
+      expect((err as KbSemanticError).code).toBe("E_UNKNOWN_FLAG");
+      expect((err as KbSemanticError).message).not.toContain("secret-flag-token");
+    }
+
+    // --help exits 0 with documented flags
+    const helpRun = spawnSync("node", [CLI_PATH, "--help"], { encoding: "utf8" });
+    expect(helpRun.status).toBe(0);
+    expect(helpRun.stdout).toContain("--strict-semantic");
+    expect(helpRun.stdout).toContain("batch-bench");
+
+    // Invalid --scope must fail BEFORE creating .soleur/cache/kb-semantic/index.sqlite
+    const ws = makeTempDir();
+    const badScope = spawnSync("node", [CLI_PATH, "index", "--workspace", ws, "--scope", "bogus"], {
+      encoding: "utf8",
+    });
+    expect(badScope.status).not.toBe(0);
+    expect(badScope.stderr).toContain("E_INVALID_SCOPE");
+    expect(existsSync(path.join(ws, ".soleur"))).toBe(false);
   });
 });

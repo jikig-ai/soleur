@@ -624,13 +624,13 @@ Source of truth: `knowledge-base/engineering/architecture/diagrams/c4-model.md` 
 
 ### NFR-048: Local Semantic Retrieval & Index Integrity
 
-**Category:** Data Quality | **Scope:** Container | **System-Level Status:** Partial
+**Category:** Data Quality | **Scope:** Container | **System-Level Status:** Not Implemented
 
 | Container/Link | Status | Enforced By | Evidence |
 |----------------|--------|-------------|----------|
-| Knowledge Base | Implemented | `paths.mjs` + `store.mjs` + `kb-semantic-guards.test.sh` | Derived-only `.soleur/cache/kb-semantic/index.sqlite` (`0700`/`0600`, `.soleur/.gitignore`, `PRAGMA secure_delete = ON`, SHA256 incremental refresh, ADR-174 + `INDEX.md` parity, ADR-337) |
-| Agent Runtime | Implemented | `embedder.mjs` + `search.mjs` + `kb-semantic.test.ts` + `learning-retrieval-bench.sh` | Zero runtime egress (`allowRemoteModels = false`, `useFSCache = false`, `HF_HUB_DISABLE_TELEMETRY = 1`), SHA256-pinned `Xenova/all-MiniLM-L6-v2` (22.59 MiB, Apache-2.0), `intraOpNumThreads <= 2`, `maxConcurrent = 1`, `R@5(heavy) = 0.9020` (`learning-retrieval-metrics-2026-12-01.json`) |
-| API Routes | Partial | Flagsmith + Stage 3 mirror (Adopting) | Stage 1 bench-gated engine proven; hosted `/api/kb/search` 4-file mirror, Dockerfile baked weights, Flagsmith dark launch, and 72h OOM soak tracked in Stage 3 (`#12525`, `#1715`) |
+| Knowledge Base | Implemented | `paths.mjs` + `store.mjs` + `kb-semantic-guards.test.sh` | Derived-only `.soleur/cache/kb-semantic/index.sqlite` (`0700`/`0600`, `.soleur/.gitignore` verified, `PRAGMA secure_delete = ON`, SHA256 incremental refresh with `meta.write_gen` cache coherency, ADR-174 + `INDEX.md` parity, ADR-337) |
+| Agent Runtime | Partial | `embedder.mjs` + `search.mjs` + `kb-semantic.test.ts` + `learning-retrieval-bench.sh` | Stage 1 offline engine + bench gate proven (zero runtime egress, SHA256-pinned `Xenova/all-MiniLM-L6-v2`, `intraOpNumThreads <= 2`, `maxConcurrent = 1`, `learning-retrieval-metrics-2026-12-01.json`); Stage 2 `kb-search --semantic` + phase-boundary hook wiring tracked in `#13310` |
+| API Routes | Not Implemented | Flagsmith + Stage 3 mirror (Planned) | Zero `apps/web-platform` runtime wiring in Stage 1; hosted `/api/kb/search` 4-file mirror, Dockerfile baked weights, Flagsmith dark launch, and 72h OOM soak tracked in `#13311` (`#12525`, `#1715`) |
 
 ---
 
@@ -646,5 +646,5 @@ System-level statuses derived from per-container rollup using precedence: Not Im
 | Configuration & Delivery | 6 | 1 | 3 | 0 | 10 |
 | Scaling & Recovery | 0 | 1 | 3 | 1 | 5 |
 | Security | 4 | 1 | 6 | 0 | 11 |
-| Data Quality | 0 | 4 | 0 | 0 | 4 |
-| **Total** | **11** | **10** | **24** | **4** | **49** |
+| Data Quality | 0 | 3 | 1 | 0 | 4 |
+| **Total** | **11** | **9** | **25** | **4** | **49** |

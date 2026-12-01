@@ -119,7 +119,7 @@ check "no row failed (FAIL=0)" "$([[ "$S_FAIL" == 0 ]] && echo 0 || echo 1)"
 # A literal floor owned by THIS suite. The script's own floor (ST_MIN_ASSERTIONS) lives in the file under
 # test, so a lowered floor and a deleted section travel together; this one does not. Deleting a whole
 # self-test section (the api-key guard alone is 100+ assertions) takes TOTAL far below it.
-MIN_SELFTEST_TOTAL=170
+MIN_SELFTEST_TOTAL=192
 check "TOTAL reaches this suite's independent floor (${S_TOTAL:-?} >= ${MIN_SELFTEST_TOTAL})" \
   "$([[ -n "$S_TOTAL" && "$S_TOTAL" -ge "$MIN_SELFTEST_TOTAL" ]] && echo 0 || echo 1)"
 
@@ -191,6 +191,14 @@ done
 STUB_HYBRID_PASS="$TESTROOT/stub-hybrid-pass.mjs"
 cat > "$STUB_HYBRID_PASS" <<'JSEOF'
 import readline from "node:readline";
+const argv = process.argv.slice(2);
+const need = ["batch-bench", "--scope", "learnings", "--limit", "20", "--strict-semantic"];
+for (const tok of need) {
+  if (!argv.includes(tok)) {
+    process.stderr.write(`stub-hybrid-pass missing required argv token: ${tok}\n`);
+    process.exit(2);
+  }
+}
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 for await (const line of rl) {
   if (!line.trim()) continue;
@@ -204,6 +212,22 @@ for await (const line of rl) {
     variant: req.variant,
     paths: hit ? [req.id] : ["knowledge-base/project/learnings/2026-01-01-topic-01.md"],
     degraded: false,
+  }) + "\n");
+}
+JSEOF
+
+STUB_HYBRID_DEGRADED="$TESTROOT/stub-hybrid-degraded.mjs"
+cat > "$STUB_HYBRID_DEGRADED" <<'JSEOF'
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+for await (const line of rl) {
+  if (!line.trim()) continue;
+  const req = JSON.parse(line);
+  process.stdout.write(JSON.stringify({
+    id: req.id,
+    variant: req.variant,
+    paths: [req.id],
+    degraded: true,
   }) + "\n");
 }
 JSEOF
@@ -260,7 +284,7 @@ AT5_PASS_LOG="$TESTROOT/at5-pass.log"
 AT5_PASS_RC=$?
 check "AT5: full-coverage warm cache + passing hybrid exits 0" "$([[ "$AT5_PASS_RC" == 0 ]] && echo 0 || echo 1)"
 
-AT5_JSON="$(find "$AT5_OUT_DIR" -maxdepth 1 -name 'learning-retrieval-metrics-*.json' | head -n 1)"
+AT5_JSON="$(find "$AT5_OUT_DIR" -maxdepth 1 -name 'learning-retrieval-metrics-*.json' | awk 'NR == 1')"
 AT5_MD_COUNT="$(find "$AT5_OUT_DIR" -name '*.md' | wc -l | tr -d ' ')"
 check "AT5: --metrics-only writes JSON in OUTPUT_DIR and zero markdown files" "$([[ -f "$AT5_JSON" && "$AT5_MD_COUNT" == "0" ]] && echo 0 || echo 1)"
 
@@ -272,8 +296,11 @@ if [[ -f "$AT5_JSON" ]]; then
     and (.stage3_gate.r5_heavy_hybrid >= 0.40)
     and (.stage3_gate.r5_heavy_ci95_low > 0)
     and (.stage3_gate.degraded_count == 0)
+    and (.hybrid_config.model_id | type == "string" and length > 0)
+    and (.hybrid_config.max_embedded_chunks_per_doc == 6)
     and (.sampled_query_count == 20)
     and (.sample_seed | type == "string" and length > 0)
+    and (.gap_hybrid_vs_grep == .stage3_gate.gap_hybrid_vs_grep)
     and (.gap_hybrid_vs_grep > 0)
     and has("generated_at") and has("corpus_count") and has("model_id") and has("prompts")
     and has("extraction_stats") and has("api_stats") and has("cost_estimate_usd")
@@ -284,7 +311,7 @@ if [[ -f "$AT5_JSON" ]]; then
     AT5_SCHEMA_OK=0
   fi
 fi
-check "AT5: schema:3 preserves all 19 schema:2 keys + valid stage3_gate + Wilson CI" "$AT5_SCHEMA_OK"
+check "AT5: schema:3 preserves all 19 schema:2 keys + valid stage3_gate + hybrid_config + Wilson CI" "$AT5_SCHEMA_OK"
 
 # Guard 4 M2: partial cache or null-field cache must NOT zero out cost gate on N=5000
 AT5_PARTIAL_RC=0
@@ -319,7 +346,7 @@ AT5_LOW_RC=0
     OUTPUT_DIR="$AT5_LOW_DIR" HYBRID_CLI="$STUB_HYBRID_LOW_HEAVY" \
     bash "$SCRIPT" --confirm --hybrid --corpus-count-override 200 --cache-paraphrases "$FULL_CACHE" --metrics-only
 ) >/dev/null 2>&1 || AT5_LOW_RC=$?
-AT5_LOW_JSON="$(find "$AT5_LOW_DIR" -maxdepth 1 -name 'learning-retrieval-metrics-*.json' | head -n 1)"
+AT5_LOW_JSON="$(find "$AT5_LOW_DIR" -maxdepth 1 -name 'learning-retrieval-metrics-*.json' | awk 'NR == 1')"
 check "AT5-G4M3: R@5(heavy, hybrid) < 0.40 exits non-zero with stage3_gate.passed==false" \
   "$([[ "$AT5_LOW_RC" != 0 && -f "$AT5_LOW_JSON" ]] && jq -e '.stage3_gate.passed == false and .stage3_gate.r5_heavy_hybrid < 0.40' "$AT5_LOW_JSON" >/dev/null 2>&1 && echo 0 || echo 1)"
 
@@ -333,7 +360,7 @@ AT5_REG_RC=0
     OUTPUT_DIR="$AT5_REG_DIR" HYBRID_CLI="$STUB_HYBRID_REGRESS_ID" \
     bash "$SCRIPT" --confirm --hybrid --corpus-count-override 200 --cache-paraphrases "$FULL_CACHE" --metrics-only
 ) >/dev/null 2>&1 || AT5_REG_RC=$?
-AT5_REG_JSON="$(find "$AT5_REG_DIR" -maxdepth 1 -name 'learning-retrieval-metrics-*.json' | head -n 1)"
+AT5_REG_JSON="$(find "$AT5_REG_DIR" -maxdepth 1 -name 'learning-retrieval-metrics-*.json' | awk 'NR == 1')"
 check "AT5-G4M4: heavy>=0.40 with delta_identity <= -0.02 exits non-zero with stage3_gate.passed==false" \
   "$([[ "$AT5_REG_RC" != 0 && -f "$AT5_REG_JSON" ]] && jq -e '.stage3_gate.passed == false and .stage3_gate.r5_heavy_hybrid >= 0.40 and .stage3_gate.delta_identity <= -0.02' "$AT5_REG_JSON" >/dev/null 2>&1 && echo 0 || echo 1)"
 
@@ -347,12 +374,55 @@ AT5_SAMPLE_RC=0
     OUTPUT_DIR="$AT5_SAMPLE_DIR" HYBRID_CLI="$STUB_HYBRID_PASS" \
     bash "$SCRIPT" --confirm --hybrid --sample 10 --corpus-count-override 200 --cache-paraphrases "$FULL_CACHE" --metrics-only
 ) >/dev/null 2>&1 || AT5_SAMPLE_RC=$?
-AT5_SAMPLE_JSON="$(find "$AT5_SAMPLE_DIR" -maxdepth 1 -name 'learning-retrieval-metrics-*.json' | head -n 1)"
+AT5_SAMPLE_JSON="$(find "$AT5_SAMPLE_DIR" -maxdepth 1 -name 'learning-retrieval-metrics-*.json' | awk 'NR == 1')"
 check "AT5-sample: --sample 10 filters Phase 3 to exact sampled_query_count==10 against 20-file superset cache" \
   "$([[ "$AT5_SAMPLE_RC" == 0 && -f "$AT5_SAMPLE_JSON" ]] && jq -e '.sampled_query_count == 10 and .corpus_count == 20 and .stage3_gate.passed == true' "$AT5_SAMPLE_JSON" >/dev/null 2>&1 && echo 0 || echo 1)"
 
+# End-to-end degraded: true from hybrid CLI must exit non-zero with degraded_count > 0
+AT5_DEG_DIR="$FIXTURE_REPO/out-deg"
+mkdir -p "$AT5_DEG_DIR"
+AT5_DEG_RC=0
+(
+  cd "$FIXTURE_REPO" && \
+  env -i PATH="$PATH" HOME="$HOME_DIR" TMPDIR="$WEIRD_TMP" LC_ALL=C \
+    OUTPUT_DIR="$AT5_DEG_DIR" HYBRID_CLI="$STUB_HYBRID_DEGRADED" \
+    bash "$SCRIPT" --confirm --hybrid --corpus-count-override 200 --cache-paraphrases "$FULL_CACHE" --metrics-only
+) >/dev/null 2>&1 || AT5_DEG_RC=$?
+AT5_DEG_JSON="$(find "$AT5_DEG_DIR" -maxdepth 1 -name 'learning-retrieval-metrics-*.json' | awk 'NR == 1')"
+check "AT5-degraded: degraded:true from hybrid CLI fails stage3_gate non-zero" \
+  "$([[ "$AT5_DEG_RC" != 0 && -f "$AT5_DEG_JSON" ]] && jq -e '.stage3_gate.passed == false and .stage3_gate.degraded_count > 0' "$AT5_DEG_JSON" >/dev/null 2>&1 && echo 0 || echo 1)"
+
+# Non-metrics-only --confirm --hybrid MUST still enforce stage3_gate exit-1
+AT5_FULL_FAIL_DIR="$FIXTURE_REPO/out-full-fail"
+mkdir -p "$AT5_FULL_FAIL_DIR"
+AT5_FULL_FAIL_RC=0
+(
+  cd "$FIXTURE_REPO" && \
+  env -i PATH="$PATH" HOME="$HOME_DIR" TMPDIR="$WEIRD_TMP" LC_ALL=C \
+    OUTPUT_DIR="$AT5_FULL_FAIL_DIR" HYBRID_CLI="$STUB_HYBRID_LOW_HEAVY" \
+    bash "$SCRIPT" --confirm --hybrid --corpus-count-override 200 --cache-paraphrases "$FULL_CACHE"
+) >/dev/null 2>&1 || AT5_FULL_FAIL_RC=$?
+check "AT5-fullmode-gate: failing stage3_gate exits non-zero even without --metrics-only" \
+  "$([[ "$AT5_FULL_FAIL_RC" != 0 ]] && echo 0 || echo 1)"
+
+# NO_PARAPHRASE=1 under --hybrid: even with ANTHROPIC_API_KEY exported, zero curl calls fire
+AT5_NOPARA_DIR="$FIXTURE_REPO/out-nopara"
+mkdir -p "$AT5_NOPARA_DIR"
+AT5_CURL_BEFORE="$(calls_count)"
+AT5_NOPARA_RC=0
+(
+  cd "$FIXTURE_REPO" && \
+  env -i PATH="$PATH" HOME="$HOME_DIR" TMPDIR="$WEIRD_TMP" LC_ALL=C \
+    ANTHROPIC_API_KEY="sk-ant-test-sentinel-key" CURL_BIN="$FAKE_CURL" \
+    OUTPUT_DIR="$AT5_NOPARA_DIR" HYBRID_CLI="$STUB_HYBRID_PASS" \
+    bash "$SCRIPT" --confirm --hybrid --sample 5 --corpus-count-override 200 --cache-paraphrases "$FULL_CACHE" --metrics-only
+) >/dev/null 2>&1 || AT5_NOPARA_RC=$?
+AT5_CURL_AFTER="$(calls_count)"
+check "AT5-no-paraphrase: --hybrid forces NO_PARAPHRASE=1 (0 curl calls with ANTHROPIC_API_KEY set)" \
+  "$([[ "$AT5_NOPARA_RC" == 0 && "$AT5_CURL_BEFORE" == "$AT5_CURL_AFTER" ]] && echo 0 || echo 1)"
+
 # Floor on this suite's own assertions, reported with printf + exit (never through the helpers it guards).
-MIN_CASES=18
+MIN_CASES=21
 TOTAL_CHECKS=$((PASS + FAIL))
 if (( TOTAL_CHECKS < MIN_CASES )); then
   printf '[FAIL] only %s assertions ran (floor %s)\n' "$TOTAL_CHECKS" "$MIN_CASES" >&2

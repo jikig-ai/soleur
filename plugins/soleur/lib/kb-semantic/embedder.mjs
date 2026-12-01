@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { lstatSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { KbSemanticError, readFileNoFollow } from "./paths.mjs";
+import { KbSemanticError, stripTrailingSlashes } from "./paths.mjs";
 
 export const MAX_MODEL_BUNDLE_BYTES = 47_185_920; // 45 MiB hard cap
 export const ALLOWED_MODEL_LICENSES = Object.freeze(new Set(["MIT", "Apache-2.0"]));
@@ -84,15 +84,37 @@ export const MODEL_MANIFEST = Object.freeze({
   }),
 });
 
+const MODEL_ID_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+const REVISION_RE = /^[0-9a-f]{40}$/;
+
+function isSafeRelativeManifestPath(p) {
+  if (typeof p !== "string" || p.length === 0) return false;
+  if (p.includes("\0") || p.includes("\\") || p.startsWith("/")) return false;
+  const segs = p.split("/");
+  return segs.every((s) => s.length > 0 && s !== "." && s !== "..");
+}
+
 export function validateModelManifest(manifest = MODEL_MANIFEST) {
   if (!manifest || typeof manifest !== "object") {
     throw new KbSemanticError("E_INVALID_MODEL_MANIFEST", "manifest must be an object");
   }
-  const entries = Object.values(manifest);
-  if (entries.length === 0) {
+  const pairs = Object.entries(manifest);
+  if (pairs.length === 0) {
     throw new KbSemanticError("E_INVALID_MODEL_MANIFEST", "manifest has no models");
   }
-  for (const entry of entries) {
+  for (const [key, entry] of pairs) {
+    if (!entry || typeof entry !== "object") {
+      throw new KbSemanticError("E_INVALID_MODEL_MANIFEST", "manifest entry must be an object");
+    }
+    if (typeof entry.modelId !== "string" || !MODEL_ID_RE.test(entry.modelId) || entry.modelId !== key) {
+      throw new KbSemanticError("E_INVALID_MODEL_MANIFEST", "invalid manifest modelId");
+    }
+    if (typeof entry.revision !== "string" || !REVISION_RE.test(entry.revision)) {
+      throw new KbSemanticError("E_INVALID_MODEL_MANIFEST", "invalid manifest revision");
+    }
+    if (!Number.isSafeInteger(entry.dimensions) || entry.dimensions < 1 || entry.dimensions > 4096) {
+      throw new KbSemanticError("E_INVALID_MODEL_MANIFEST", "invalid manifest dimensions");
+    }
     if (!ALLOWED_MODEL_LICENSES.has(entry.license)) {
       throw new KbSemanticError("E_INVALID_MODEL_MANIFEST", "non-permissive model license");
     }
@@ -103,7 +125,12 @@ export function validateModelManifest(manifest = MODEL_MANIFEST) {
       throw new KbSemanticError("E_INVALID_MODEL_MANIFEST", "model manifest has no files");
     }
     let totalBytes = 0;
+    const seenPaths = new Set();
     for (const f of entry.files) {
+      if (!isSafeRelativeManifestPath(f.path) || seenPaths.has(f.path)) {
+        throw new KbSemanticError("E_INVALID_MODEL_MANIFEST", "invalid or duplicate manifest file path");
+      }
+      seenPaths.add(f.path);
       if (!Number.isInteger(f.bytes) || f.bytes <= 0) {
         throw new KbSemanticError("E_INVALID_MODEL_MANIFEST", "invalid manifest file byte size");
       }
@@ -122,7 +149,7 @@ export function validateModelManifest(manifest = MODEL_MANIFEST) {
 function assertDirNotSymlink(dirPath) {
   let st;
   try {
-    st = lstatSync(dirPath);
+    st = lstatSync(stripTrailingSlashes(dirPath));
   } catch (err) {
     if (err && err.code === "ENOENT") {
       throw new KbSemanticError("E_OFFLINE_MODEL_MISSING", "local model weights not found");
@@ -137,6 +164,78 @@ function assertDirNotSymlink(dirPath) {
   }
 }
 
+/**
+ * Stream-hashes a regular file via O_NOFOLLOW in 64 KiB chunks after checking
+ * fstatSync(fd).size === expectedBytes so oversized/tampered files fail without
+ * buffering tens of MiB into JS heap.
+ */
+export function verifyFileNoFollowSha256(absFile, expectedBytes, expectedSha256) {
+  let fd;
+  try {
+    fd = openSync(absFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (err) {
+    if (err && (err.code === "ELOOP" || err.code === "EMLINK")) {
+      throw new KbSemanticError("E_SYMLINK_REFUSED", "symbolic link refused while reading model file");
+    }
+    if (err && err.code === "ENOENT") {
+      throw new KbSemanticError("E_OFFLINE_MODEL_MISSING", "required model file missing");
+    }
+    throw err;
+  }
+
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new KbSemanticError("E_NOT_REGULAR_FILE", "non-regular model file refused");
+    }
+    if (st.size !== expectedBytes) {
+      throw new KbSemanticError("E_WEIGHT_SHA256_MISMATCH", "model file byte length mismatch");
+    }
+    const hasher = createHash("sha256");
+    const chunkBuf = Buffer.allocUnsafe(65_536);
+    let totalRead = 0;
+    while (true) {
+      const n = readSync(fd, chunkBuf, 0, chunkBuf.length, null);
+      if (n === 0) break;
+      totalRead += n;
+      if (totalRead > expectedBytes) {
+        throw new KbSemanticError("E_WEIGHT_SHA256_MISMATCH", "model file byte length mismatch");
+      }
+      hasher.update(chunkBuf.subarray(0, n));
+    }
+    if (totalRead !== expectedBytes) {
+      throw new KbSemanticError("E_WEIGHT_SHA256_MISMATCH", "model file byte length mismatch");
+    }
+    const digest = hasher.digest("hex");
+    if (digest !== expectedSha256) {
+      throw new KbSemanticError("E_WEIGHT_SHA256_MISMATCH", "model file sha256 mismatch");
+    }
+    return totalRead;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function assertNoUnexpectedModelFiles(modelRootAbs, allowedFileSet) {
+  const walk = (dirAbs, relPrefix) => {
+    const entries = readdirSync(dirAbs, { withFileTypes: true });
+    for (const entry of entries) {
+      const childAbs = path.join(dirAbs, entry.name);
+      const childRel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      const st = lstatSync(childAbs);
+      if (st.isSymbolicLink()) {
+        throw new KbSemanticError("E_SYMLINK_REFUSED", "symbolic link refused in model directory");
+      }
+      if (st.isDirectory()) {
+        walk(childAbs, childRel);
+      } else if (!allowedFileSet.has(childRel)) {
+        throw new KbSemanticError("E_UNEXPECTED_MODEL_FILE", "unmanifested file present in model directory");
+      }
+    }
+  };
+  walk(modelRootAbs, "");
+}
+
 export function verifyModelDirIntegrity(
   modelDir,
   modelId = DEFAULT_MODEL_ID,
@@ -146,23 +245,26 @@ export function verifyModelDirIntegrity(
   if (!Object.hasOwn(manifest, modelId)) {
     throw new KbSemanticError("E_UNKNOWN_MODEL", "unknown model id");
   }
-  if (typeof modelDir !== "string" || modelDir.trim() === "") {
+  if (typeof modelDir !== "string" || modelDir.trim() === "" || modelDir.includes("\0")) {
     throw new KbSemanticError("E_OFFLINE_MODEL_MISSING", "model directory is not configured");
   }
 
+  const normalizedModelDir = stripTrailingSlashes(path.resolve(modelDir.trim()));
   const entry = manifest[modelId];
-  assertDirNotSymlink(modelDir);
+  assertDirNotSymlink(normalizedModelDir);
 
   // Verify intermediate model directory segments are not symlinks.
   const modelParts = modelId.split("/");
-  let cur = modelDir;
+  let cur = normalizedModelDir;
   for (const part of modelParts) {
     cur = path.join(cur, part);
     assertDirNotSymlink(cur);
   }
 
+  const allowedFileSet = new Set();
   let totalBytes = 0;
   for (const fileSpec of entry.files) {
+    allowedFileSet.add(fileSpec.path);
     const relParts = fileSpec.path.split("/");
     let dirCheck = cur;
     for (let i = 0; i < relParts.length - 1; i++) {
@@ -171,34 +273,16 @@ export function verifyModelDirIntegrity(
     }
 
     const absFile = path.join(cur, ...relParts);
-    let buf;
-    try {
-      buf = readFileNoFollow(absFile);
-    } catch (err) {
-      if (err && err.code === "ENOENT") {
-        throw new KbSemanticError("E_OFFLINE_MODEL_MISSING", "required model file missing");
-      }
-      throw err;
-    }
-
-    if (buf.length !== fileSpec.bytes) {
-      throw new KbSemanticError("E_WEIGHT_SHA256_MISMATCH", "model file byte length mismatch");
-    }
-    const digest = createHash("sha256").update(buf).digest("hex");
-    if (digest !== fileSpec.sha256) {
-      throw new KbSemanticError("E_WEIGHT_SHA256_MISMATCH", "model file sha256 mismatch");
-    }
-    totalBytes += buf.length;
+    totalBytes += verifyFileNoFollowSha256(absFile, fileSpec.bytes, fileSpec.sha256);
   }
 
-  if (totalBytes > MAX_MODEL_BUNDLE_BYTES) {
-    throw new KbSemanticError("E_INVALID_MODEL_MANIFEST", "verified bundle exceeds 45 MiB cap");
-  }
+  // Reject any unmanifested sibling file that transformers.js could implicitly load.
+  assertNoUnexpectedModelFiles(cur, allowedFileSet);
 
   return {
     ok: true,
     modelId,
-    modelDir,
+    modelDir: normalizedModelDir,
     totalBytes,
     filesVerified: entry.files.length,
   };
@@ -206,9 +290,20 @@ export function verifyModelDirIntegrity(
 
 function l2Normalize(vec) {
   let sumSq = 0;
-  for (let i = 0; i < vec.length; i++) sumSq += vec[i] * vec[i];
+  for (let i = 0; i < vec.length; i++) {
+    const v = vec[i];
+    if (!Number.isFinite(v)) {
+      vec.fill(0);
+      return vec;
+    }
+    sumSq += v * v;
+  }
   const norm = Math.sqrt(sumSq);
-  if (norm > 0 && Math.abs(norm - 1.0) > 1e-4) {
+  if (!Number.isFinite(norm) || norm === 0) {
+    vec.fill(0);
+    return vec;
+  }
+  if (Math.abs(norm - 1.0) > 1e-4) {
     for (let i = 0; i < vec.length; i++) vec[i] /= norm;
   }
   return vec;
@@ -220,6 +315,7 @@ export function createEmbedder({
   manifest = MODEL_MANIFEST,
   importTransformers = null,
   intraOpNumThreads = undefined,
+  preVerified = false,
 } = {}) {
   validateModelManifest(manifest);
   if (!Object.hasOwn(manifest, modelId)) {
@@ -227,7 +323,10 @@ export function createEmbedder({
   }
   const entry = manifest[modelId];
   const cpuCount = Math.max(1, os.cpus().length || 1);
-  const clampedThreads = Math.max(1, Math.min(2, Number(intraOpNumThreads ?? cpuCount)));
+  const rawThreads = intraOpNumThreads === undefined ? cpuCount : Number(intraOpNumThreads);
+  const clampedThreads = Number.isFinite(rawThreads)
+    ? Math.max(1, Math.min(2, Math.floor(rawThreads)))
+    : Math.min(2, cpuCount);
 
   let initPromise = null;
   let pipeInstance = null;
@@ -249,7 +348,12 @@ export function createEmbedder({
     if (initPromise) return initPromise;
 
     initPromise = (async () => {
-      verifyModelDirIntegrity(modelDir, modelId, { manifest });
+      const normalizedModelDir = preVerified
+        ? stripTrailingSlashes(path.resolve(String(modelDir ?? "").trim()))
+        : verifyModelDirIntegrity(modelDir, modelId, { manifest }).modelDir;
+
+      // Must be set BEFORE importing @huggingface/transformers so module-load telemetry checks see it.
+      process.env.HF_HUB_DISABLE_TELEMETRY = "1";
 
       let tf;
       try {
@@ -261,20 +365,21 @@ export function createEmbedder({
         throw err;
       }
 
-      process.env.HF_HUB_DISABLE_TELEMETRY = "1";
       const env = tf.env;
       env.allowRemoteModels = false;
       env.allowLocalModels = true;
       env.useFSCache = false;
       env.useBrowserCache = false;
-      env.localModelPath = modelDir;
-      env.cacheDir = modelDir;
+      env.localModelPath = normalizedModelDir;
+      env.cacheDir = normalizedModelDir;
 
       const pipe = await tf.pipeline("feature-extraction", modelId, {
         dtype: "q8",
         local_files_only: true,
         session_options: {
           intraOpNumThreads: clampedThreads,
+          interOpNumThreads: 1,
+          executionMode: "sequential",
         },
       });
       pipeInstance = pipe;
@@ -292,15 +397,28 @@ export function createEmbedder({
   const runBatch = async (texts) => {
     const pipe = await loadVerifiedPipeline();
     const out = await pipe(texts, { pooling: entry.pooling, normalize: entry.normalize });
-    const data = out.data;
-    const dims = entry.dimensions;
-    const vectors = new Array(texts.length);
-    for (let i = 0; i < texts.length; i++) {
-      const slice = new Float32Array(dims);
-      slice.set(data.subarray(i * dims, (i + 1) * dims));
-      vectors[i] = l2Normalize(slice);
+    try {
+      const data = out?.data;
+      const dims = entry.dimensions;
+      if (!data || typeof data.subarray !== "function" || data.length < texts.length * dims) {
+        throw new KbSemanticError("E_EMBED_OUTPUT_INVALID", "embedder returned truncated tensor output");
+      }
+      const vectors = new Array(texts.length);
+      for (let i = 0; i < texts.length; i++) {
+        const slice = new Float32Array(dims);
+        slice.set(data.subarray(i * dims, (i + 1) * dims));
+        vectors[i] = l2Normalize(slice);
+      }
+      return vectors;
+    } finally {
+      if (out && typeof out.dispose === "function") {
+        try {
+          out.dispose();
+        } catch {
+          // ignore tensor dispose errors
+        }
+      }
     }
-    return vectors;
   };
 
   return {
@@ -319,7 +437,10 @@ export function createEmbedder({
       if (!Array.isArray(texts) || texts.length === 0) return [];
       const bs = Math.max(1, Math.min(64, Number(batchSize) || 16));
       // Sort indices by text length descending so mini-batches minimize padding overhead.
-      const order = texts.map((t, idx) => ({ idx, text: String(t), len: String(t).length }));
+      const order = texts.map((t, idx) => {
+        const text = String(t);
+        return { idx, text, len: text.length };
+      });
       order.sort((a, b) => b.len - a.len);
 
       const results = new Array(texts.length);
@@ -337,11 +458,14 @@ export function createEmbedder({
     async dispose() {
       disposed = true;
       await queueTail;
-      if (pipeInstance && typeof pipeInstance.dispose === "function") {
-        await pipeInstance.dispose();
+      try {
+        if (pipeInstance && typeof pipeInstance.dispose === "function") {
+          await pipeInstance.dispose();
+        }
+      } finally {
+        pipeInstance = null;
+        initPromise = null;
       }
-      pipeInstance = null;
-      initPromise = null;
     },
   };
 }

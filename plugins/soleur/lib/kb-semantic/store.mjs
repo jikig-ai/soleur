@@ -1,7 +1,8 @@
-import { createHash } from "node:crypto";
-import { closeSync, constants, lstatSync, openSync, unlinkSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { closeSync, constants, lstatSync, openSync, statSync, unlinkSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import {
+  DEFAULT_MAX_FILE_BYTES,
   KbSemanticError,
   collectIndexableMarkdownFiles,
   getScopeRange,
@@ -9,23 +10,72 @@ import {
   resolveCachePaths,
 } from "./paths.mjs";
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 export const DEFAULT_MAX_BYTES = 256 * 1024 * 1024;
-const MAX_CACHED_WORKSPACES = 2;
+export const DEFAULT_MAX_EMBEDDED_CHUNKS_PER_DOC = 6;
+const MAX_CACHED_MATRICES = 8;
 const MAX_VECTOR_CACHE_BYTES = 64 * 1024 * 1024;
 
 // Bounded-LRU cache of flat contiguous Float32Array vector matrices per (dbPath, scope, modelId).
+// Validated against (dbInode, persisted meta.write_gen, PRAGMA data_version) so reopens,
+// external writes, Art. 17 deletions, and partial-batch throws never serve stale vectors.
 const vectorMatrixLru = new Map();
 let vectorCacheBytes = 0;
 
-function evictVectorCacheIfNeeded() {
-  while (vectorMatrixLru.size > MAX_CACHED_WORKSPACES || vectorCacheBytes > MAX_VECTOR_CACHE_BYTES) {
-    const oldestKey = vectorMatrixLru.keys().next().value;
-    if (oldestKey === undefined) break;
-    const entry = vectorMatrixLru.get(oldestKey);
-    vectorMatrixLru.delete(oldestKey);
+export function clearVectorCache(dbPath = null) {
+  if (dbPath === null) {
+    vectorMatrixLru.clear();
+    vectorCacheBytes = 0;
+    return;
+  }
+  const prefix = `${dbPath}::`;
+  for (const [key, entry] of vectorMatrixLru.entries()) {
+    if (key.startsWith(prefix)) {
+      vectorMatrixLru.delete(key);
+      vectorCacheBytes = Math.max(0, vectorCacheBytes - (entry?.byteLength ?? 0));
+    }
+  }
+}
+
+function evictVectorCacheIfNeeded(keepKey = null) {
+  while (vectorMatrixLru.size > MAX_CACHED_MATRICES || vectorCacheBytes > MAX_VECTOR_CACHE_BYTES) {
+    let victimKey = undefined;
+    for (const k of vectorMatrixLru.keys()) {
+      if (k !== keepKey || vectorMatrixLru.size === 1) {
+        victimKey = k;
+        break;
+      }
+    }
+    if (victimKey === undefined) break;
+    // If the single newest entry itself exceeds MAX_VECTOR_CACHE_BYTES, drop it so we don't exceed cap.
+    const entry = vectorMatrixLru.get(victimKey);
+    vectorMatrixLru.delete(victimKey);
     vectorCacheBytes = Math.max(0, vectorCacheBytes - (entry?.byteLength ?? 0));
   }
+}
+
+function isHighSurrogate(code) {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code) {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function safeSliceEnd(str, start, end) {
+  if (end <= start || end >= str.length) return end;
+  if (isHighSurrogate(str.charCodeAt(end - 1)) && isLowSurrogate(str.charCodeAt(end))) {
+    return end - 1 > start ? end - 1 : end + 1;
+  }
+  return end;
+}
+
+function safeSliceStart(str, start) {
+  if (start <= 0 || start >= str.length) return start;
+  if (isLowSurrogate(str.charCodeAt(start)) && isHighSurrogate(str.charCodeAt(start - 1))) {
+    return start + 1;
+  }
+  return start;
 }
 
 function unquoteScalar(raw) {
@@ -115,7 +165,9 @@ function stringifyMetaField(val) {
  * preserving active heading breadcrumbs outside fenced code blocks.
  */
 export function chunkMarkdown(content, { chunkSize = 1800, overlap = 200 } = {}) {
-  const normalized = String(content ?? "").replace(/\r\n?/g, "\n");
+  const normalized = String(content ?? "")
+    .replace(/^\uFEFF/, "")
+    .replace(/\r\n?/g, "\n");
   if (normalized.trim() === "") {
     return { title: "", tags: "", chunks: [] };
   }
@@ -186,7 +238,7 @@ export function chunkMarkdown(content, { chunkSize = 1800, overlap = 200 } = {})
   }
   flushSegment();
 
-  // Flatten segments into chunk windows of ~chunkSize with overlap.
+  // Flatten segments into chunk windows of ~chunkSize with overlap (surrogate-safe).
   const rawChunks = [];
   let buffer = frontmatterSummary;
   let bufferHeadings = "";
@@ -214,15 +266,19 @@ export function chunkMarkdown(content, { chunkSize = 1800, overlap = 200 } = {})
         const step = Math.max(1, chunkSize - overlap);
         let pos = 0;
         while (pos < piece.length) {
-          const end = Math.min(piece.length, pos + chunkSize);
-          emitChunk(piece.slice(pos, end), seg.headings);
+          const safePos = safeSliceStart(piece, pos);
+          const rawEnd = Math.min(piece.length, safePos + chunkSize);
+          const end = safeSliceEnd(piece, safePos, rawEnd);
+          emitChunk(piece.slice(safePos, end), seg.headings);
           if (end >= piece.length) break;
-          pos += step;
+          pos = safePos + step;
         }
         buffer = "";
         bufferHeadings = "";
       } else {
-        const tail = overlap > 0 && buffer.length > overlap ? buffer.slice(buffer.length - overlap) : "";
+        const tailStart =
+          overlap > 0 && buffer.length > overlap ? safeSliceStart(buffer, buffer.length - overlap) : -1;
+        const tail = tailStart >= 0 ? buffer.slice(tailStart) : "";
         buffer = tail ? `${tail}\n${piece}` : piece;
         bufferHeadings = seg.headings;
       }
@@ -266,13 +322,58 @@ function isSqliteFullError(err) {
   return /database or disk is full|SQLITE_FULL/i.test(msg);
 }
 
-function initializeDatabase(dbPath, modelId, maxBytes) {
+/**
+ * Classifies errors into a closed allowlist of rebuildable corruption/mismatch
+ * tokens. Transient operational errors (SQLITE_BUSY, SQLITE_LOCKED, SQLITE_FULL,
+ * ENOSPC, EACCES, EROFS) return null so openStore() NEVER unlinks a live DB.
+ */
+function classifyRebuildReason(err) {
+  if (!err) return null;
+  const msg = String(err.message || "");
+  if (msg === "schema_version_mismatch") return "schema_version_mismatch";
+  if (msg === "model_id_mismatch") return "model_id_mismatch";
+  if (msg === "integrity_check_failed") return "integrity_check_failed";
+  // SQLITE_CORRUPT (11) or SQLITE_NOTADB (26)
+  if (err.errcode === 11 || err.errcode === 26) return "corrupt_index";
+  if (/file is not a database|database disk image is malformed|SQLITE_CORRUPT|SQLITE_NOTADB/i.test(msg)) {
+    return "corrupt_index";
+  }
+  return null;
+}
+
+function getFileInode(filePath) {
+  try {
+    return Number(statSync(filePath).ino || 0);
+  } catch {
+    return 0;
+  }
+}
+
+function bumpWriteGen(db, upsertMetaStmt) {
+  const cur = db.prepare("SELECT value FROM meta WHERE key = 'write_gen'").get()?.value;
+  let instanceId;
+  let seq = 0;
+  if (typeof cur === "string" && cur.includes(":")) {
+    const idx = cur.lastIndexOf(":");
+    instanceId = cur.slice(0, idx);
+    const parsed = Number.parseInt(cur.slice(idx + 1), 10);
+    seq = Number.isFinite(parsed) ? parsed : 0;
+  } else {
+    instanceId = randomUUID();
+  }
+  const next = `${instanceId}:${seq + 1}`;
+  upsertMetaStmt.run("write_gen", next);
+  return next;
+}
+
+function initializeDatabase(dbPath, modelId, maxBytes, { verifyIntegrity = false } = {}) {
   const db = new DatabaseSync(dbPath);
   try {
     // PRAGMA busy_timeout MUST run first before any write-lock PRAGMA.
     db.exec("PRAGMA busy_timeout = 5000;");
     db.exec("PRAGMA auto_vacuum = INCREMENTAL;");
     db.exec("PRAGMA journal_mode = DELETE;");
+    db.exec("PRAGMA synchronous = NORMAL;");
     db.exec("PRAGMA secure_delete = ON;");
 
     const pageSizeRow = db.prepare("PRAGMA page_size").get();
@@ -280,13 +381,16 @@ function initializeDatabase(dbPath, modelId, maxBytes) {
     const maxPages = Math.max(16, Math.floor(maxBytes / pageSize));
     db.exec(`PRAGMA max_page_count = ${maxPages};`);
 
-    const ic = db.prepare("PRAGMA integrity_check").get();
-    const icVal = ic ? Object.values(ic)[0] : null;
-    if (icVal !== "ok") {
-      throw new Error("integrity_check_failed");
+    if (verifyIntegrity) {
+      const qc = db.prepare("PRAGMA quick_check(1)").get();
+      const qcVal = qc ? Object.values(qc)[0] : null;
+      if (qcVal !== "ok") {
+        throw new Error("integrity_check_failed");
+      }
     }
 
     // Derived-only schema: zero query strings, user_id, or behavioral history.
+    // Text lives once in chunks_fts (rowid == chunks.id); chunks holds only metadata + embedding.
     db.exec(`
       CREATE TABLE IF NOT EXISTS meta (
         key TEXT PRIMARY KEY,
@@ -304,13 +408,10 @@ function initializeDatabase(dbPath, modelId, maxBytes) {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         path TEXT NOT NULL,
         chunk_index INTEGER NOT NULL,
-        title TEXT NOT NULL,
-        tags TEXT NOT NULL,
-        headings TEXT NOT NULL,
-        body TEXT NOT NULL,
         embedding BLOB
       );
       CREATE INDEX IF NOT EXISTS idx_chunks_path ON chunks(path);
+      CREATE INDEX IF NOT EXISTS idx_chunks_embedded ON chunks(path) WHERE embedding IS NOT NULL;
       CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
         title,
         tags,
@@ -323,21 +424,28 @@ function initializeDatabase(dbPath, modelId, maxBytes) {
     const getMeta = db.prepare("SELECT value FROM meta WHERE key = ?");
     const existingVer = getMeta.get("schema_version")?.value;
     const existingModel = getMeta.get("model_id")?.value;
+    const existingGen = getMeta.get("write_gen")?.value;
     if (existingVer !== undefined && String(existingVer) !== String(SCHEMA_VERSION)) {
       throw new Error("schema_version_mismatch");
     }
-    if (existingModel !== undefined && modelId && existingModel !== modelId) {
+    if (existingModel !== undefined && existingModel !== "" && modelId && existingModel !== modelId) {
       throw new Error("model_id_mismatch");
     }
 
     const upsertMeta = db.prepare(
       "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     );
-    upsertMeta.run("schema_version", String(SCHEMA_VERSION));
-    if (modelId) {
+    if (existingVer === undefined) {
+      upsertMeta.run("schema_version", String(SCHEMA_VERSION));
+    }
+    if (modelId && existingModel !== modelId) {
       upsertMeta.run("model_id", String(modelId));
     }
-    return { db, pageSize };
+    if (existingGen === undefined) {
+      upsertMeta.run("write_gen", `${randomUUID()}:0`);
+    }
+    const resolvedModelId = modelId || existingModel || "";
+    return { db, pageSize, resolvedModelId };
   } catch (err) {
     try {
       db.close();
@@ -348,7 +456,16 @@ function initializeDatabase(dbPath, modelId, maxBytes) {
   }
 }
 
-export function openStore({ workspaceRoot, modelId = "", maxBytes = DEFAULT_MAX_BYTES, onWarning } = {}) {
+export function openStore({
+  workspaceRoot,
+  modelId = "",
+  maxBytes = DEFAULT_MAX_BYTES,
+  verifyIntegrity = false,
+  onWarning,
+} = {}) {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 65_536) {
+    throw new KbSemanticError("E_INVALID_MAX_BYTES", "maxBytes must be an integer >= 65536");
+  }
   const paths = resolveCachePaths(workspaceRoot);
   if (paths.skipped) {
     return {
@@ -364,16 +481,22 @@ export function openStore({ workspaceRoot, modelId = "", maxBytes = DEFAULT_MAX_
   let handle = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      handle = initializeDatabase(paths.dbPath, modelId, maxBytes);
+      handle = initializeDatabase(paths.dbPath, modelId, maxBytes, { verifyIntegrity });
       break;
     } catch (err) {
       if (err instanceof KbSemanticError || attempt === 1) {
         throw err;
       }
-      const reason = err instanceof Error && err.message ? err.message : "corrupt_index";
-      const warn = `kb-semantic: rebuilding semantic index (${reason})`;
+      const rebuildReason = classifyRebuildReason(err);
+      if (!rebuildReason) {
+        // Never unlink a live DB on transient SQLITE_BUSY / ENOSPC / EACCES errors.
+        throw err;
+      }
+      const warn = `kb-semantic: rebuilding semantic index (${rebuildReason})`;
       warnings.push(warn);
       onWarning?.(warn);
+
+      clearVectorCache(paths.dbPath);
 
       // Remove corrupt index + any stale sidecars safely before recreating 0600 file.
       for (const candidate of [
@@ -384,30 +507,33 @@ export function openStore({ workspaceRoot, modelId = "", maxBytes = DEFAULT_MAX_
       ]) {
         unlinkNonSymlinkIfExists(candidate);
       }
-      const fd = openSync(
-        paths.dbPath,
-        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
-        0o600,
-      );
-      closeSync(fd);
+      try {
+        const fd = openSync(
+          paths.dbPath,
+          constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+          0o600,
+        );
+        closeSync(fd);
+      } catch (createErr) {
+        if (!createErr || createErr.code !== "EEXIST") throw createErr;
+        // Another concurrent process recreated the file; retry initializeDatabase cleanly.
+      }
     }
   }
 
-  // Also clean up any leftover -wal/-shm sidecars when journal_mode=DELETE is active.
-  unlinkNonSymlinkIfExists(`${paths.dbPath}-wal`);
-  unlinkNonSymlinkIfExists(`${paths.dbPath}-shm`);
+  const dbInode = getFileInode(paths.dbPath);
 
   return {
     skipped: false,
     workspaceRoot: paths.workspaceRoot,
     cacheDir: paths.cacheDir,
     dbPath: paths.dbPath,
-    modelId,
+    dbInode,
+    modelId: handle.resolvedModelId,
     maxBytes,
     pageSize: handle.pageSize,
     db: handle.db,
     warnings,
-    localWriteCounter: 0,
     close() {
       try {
         handle.db.close();
@@ -426,7 +552,14 @@ function getCurrentDbBytes(db) {
 
 export async function syncCorpus(
   store,
-  { scope = "all", embedDocuments = null, batchSize = 64, maxEmbeddedChunksPerDoc = 2 } = {},
+  {
+    scope = "all",
+    embedDocuments = null,
+    batchSize = 64,
+    maxEmbeddedChunksPerDoc = DEFAULT_MAX_EMBEDDED_CHUNKS_PER_DOC,
+    maxFileBytes = DEFAULT_MAX_FILE_BYTES,
+    onWarning = null,
+  } = {},
 ) {
   if (store.skipped) {
     return { skipped: true, reason: store.reason, indexed: 0, skippedUnchanged: 0, deleted: 0, totalFiles: 0 };
@@ -434,23 +567,17 @@ export async function syncCorpus(
 
   const { prefix, upperBound } = getScopeRange(scope);
   const diskFiles = collectIndexableMarkdownFiles(store.workspaceRoot, scope);
-  const diskMap = new Map();
 
-  for (const f of diskFiles) {
-    const rawBytes = readFileNoFollow(f.absPath);
-    const sha = createHash("sha256").update(rawBytes).digest("hex");
-    diskMap.set(f.relPath, { relPath: f.relPath, absPath: f.absPath, sha, rawBytes });
-  }
-
+  // Load DB state first so unchanged files never keep rawBytes in heap.
   const existingDocs = new Map();
   const docRows = store.db
-    .prepare("SELECT path, content_sha256, chunk_count FROM documents WHERE path >= ? AND path < ?")
+    .prepare("SELECT path, content_sha256 FROM documents WHERE path >= ? AND path < ?")
     .all(prefix, upperBound);
   for (const row of docRows) {
-    existingDocs.set(row.path, { sha: row.content_sha256, chunkCount: Number(row.chunk_count) });
+    existingDocs.set(row.path, row.content_sha256);
   }
 
-  // Track which paths currently lack embeddings for their embedded leading chunks if an embedder is supplied.
+  // Track which paths currently lack embeddings for their leading chunks if an embedder is supplied.
   const missingEmbedPaths = new Set();
   if (embedDocuments) {
     const nullRows = store.db
@@ -461,21 +588,39 @@ export async function syncCorpus(
     for (const r of nullRows) missingEmbedPaths.add(r.path);
   }
 
-  const toDelete = [];
-  for (const existingPath of existingDocs.keys()) {
-    if (!diskMap.has(existingPath)) {
-      toDelete.push(existingPath);
+  const diskRelPaths = new Set();
+  const toUpsert = [];
+  let skippedUnchanged = 0;
+  let skippedOversized = 0;
+
+  for (const f of diskFiles) {
+    let rawBytes;
+    try {
+      rawBytes = readFileNoFollow(f.absPath, { maxBytes: maxFileBytes });
+    } catch (err) {
+      if (err instanceof KbSemanticError && err.code === "E_FILE_TOO_LARGE") {
+        skippedOversized++;
+        onWarning?.("kb-semantic: WARN — skipped oversized markdown file exceeding per-file cap");
+        continue;
+      }
+      if (err && err.code === "ENOENT") continue;
+      throw err;
+    }
+    const sha = createHash("sha256").update(rawBytes).digest("hex");
+    diskRelPaths.add(f.relPath);
+    const prevSha = existingDocs.get(f.relPath);
+    if (prevSha === sha && !missingEmbedPaths.has(f.relPath)) {
+      skippedUnchanged++;
+    } else {
+      // Do NOT retain rawBytes here — re-read strictly per batchSize slice to bound RSS.
+      toUpsert.push({ relPath: f.relPath, absPath: f.absPath, sha });
     }
   }
 
-  const toUpsert = [];
-  let skippedUnchanged = 0;
-  for (const [relPath, info] of diskMap.entries()) {
-    const prev = existingDocs.get(relPath);
-    if (prev && prev.sha === info.sha && !missingEmbedPaths.has(relPath)) {
-      skippedUnchanged++;
-    } else {
-      toUpsert.push(info);
+  const toDelete = [];
+  for (const existingPath of existingDocs.keys()) {
+    if (!diskRelPaths.has(existingPath)) {
+      toDelete.push(existingPath);
     }
   }
 
@@ -483,6 +628,9 @@ export async function syncCorpus(
   const deleteFtsRow = store.db.prepare("DELETE FROM chunks_fts WHERE rowid = ?");
   const deleteChunksByPath = store.db.prepare("DELETE FROM chunks WHERE path = ?");
   const deleteDocByPath = store.db.prepare("DELETE FROM documents WHERE path = ?");
+  const upsertMeta = store.db.prepare(
+    "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+  );
   const upsertDoc = store.db.prepare(`
     INSERT INTO documents (path, content_sha256, title, tags, chunk_count, indexed_at)
     VALUES (?, ?, ?, ?, ?, ?)
@@ -494,8 +642,8 @@ export async function syncCorpus(
       indexed_at = excluded.indexed_at
   `);
   const insertChunk = store.db.prepare(`
-    INSERT INTO chunks (path, chunk_index, title, tags, headings, body, embedding)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO chunks (path, chunk_index, embedding)
+    VALUES (?, ?, ?)
   `);
   const insertFts = store.db.prepare(`
     INSERT INTO chunks_fts (rowid, title, tags, headings, body)
@@ -520,6 +668,7 @@ export async function syncCorpus(
       for (const relPath of toDelete) {
         deletePathRows(relPath);
       }
+      bumpWriteGen(store.db, upsertMeta);
       store.db.exec("COMMIT");
       mutated = true;
     } catch (err) {
@@ -531,16 +680,30 @@ export async function syncCorpus(
 
   // Embed and commit in bounded batches of `batchSize` files:
   // - Embeddings are computed OUTSIDE SQLite transactions (no writer lock held during ONNX).
-  // - Peak JS/ONNX RSS stays bounded under ADR-062 container caps instead of buffering the whole corpus.
-  // - Incremental progress checkpoints to disk every batch.
+  // - Peak JS/ONNX RSS stays strictly O(batchSize) instead of buffering the whole corpus.
+  // - Incremental progress checkpoints to disk every batch with monotonic meta.write_gen.
   const nowSec = Math.floor(Date.now() / 1000);
+  let indexedCount = 0;
+
   for (let i = 0; i < toUpsert.length; i += batchSize) {
     const rawSlice = toUpsert.slice(i, i + batchSize);
     const preparedSlice = [];
     const batchEmbedTexts = [];
 
     for (const item of rawSlice) {
-      const parsed = chunkMarkdown(item.rawBytes.toString("utf8"));
+      let rawBytes;
+      try {
+        rawBytes = readFileNoFollow(item.absPath, { maxBytes: maxFileBytes });
+      } catch (err) {
+        if (err && err.code === "ENOENT") continue;
+        if (err instanceof KbSemanticError && err.code === "E_FILE_TOO_LARGE") {
+          skippedOversized++;
+          continue;
+        }
+        throw err;
+      }
+      const sha = createHash("sha256").update(rawBytes).digest("hex");
+      const parsed = chunkMarkdown(rawBytes.toString("utf8"));
       const embedSlots = [];
       for (let c = 0; c < parsed.chunks.length; c++) {
         if (embedDocuments && c < maxEmbeddedChunksPerDoc) {
@@ -552,13 +715,15 @@ export async function syncCorpus(
       }
       preparedSlice.push({
         relPath: item.relPath,
-        sha: item.sha,
+        sha,
         title: parsed.title,
         tags: parsed.tags,
         chunks: parsed.chunks,
         embedSlots,
       });
     }
+
+    if (preparedSlice.length === 0) continue;
 
     let vectors = null;
     if (embedDocuments && batchEmbedTexts.length > 0) {
@@ -582,15 +747,7 @@ export async function syncCorpus(
             const f32 = vec instanceof Float32Array ? vec : Float32Array.from(vec);
             blob = new Uint8Array(f32.buffer, f32.byteOffset, f32.byteLength);
           }
-          const info = insertChunk.run(
-            doc.relPath,
-            ch.chunkIndex,
-            doc.title,
-            doc.tags,
-            ch.headings,
-            ch.body,
-            blob,
-          );
+          const info = insertChunk.run(doc.relPath, ch.chunkIndex, blob);
           insertFts.run(info.lastInsertRowid, doc.title, doc.tags, ch.headings, ch.body);
         }
       }
@@ -598,8 +755,10 @@ export async function syncCorpus(
         if (store.db.isTransaction) store.db.exec("ROLLBACK");
         throw new KbSemanticError("E_INDEX_SIZE_CAP", "semantic index size cap exceeded");
       }
+      bumpWriteGen(store.db, upsertMeta);
       store.db.exec("COMMIT");
       mutated = true;
+      indexedCount += preparedSlice.length;
     } catch (err) {
       if (store.db.isTransaction) store.db.exec("ROLLBACK");
       if (err instanceof KbSemanticError) throw err;
@@ -611,13 +770,17 @@ export async function syncCorpus(
   }
 
   if (mutated) {
-    store.localWriteCounter += 1;
+    const freelist = Number(store.db.prepare("PRAGMA freelist_count").get()?.freelist_count || 0);
+    if (freelist > 0) {
+      store.db.exec("PRAGMA incremental_vacuum;");
+    }
   }
 
   return {
     skipped: false,
-    indexed: toUpsert.length,
+    indexed: indexedCount,
     skippedUnchanged,
+    skippedOversized,
     deleted: toDelete.length,
     totalFiles: diskFiles.length,
   };
@@ -626,12 +789,17 @@ export async function syncCorpus(
 export function getVectorMatrix(store, { scope = "all", modelId = store.modelId } = {}) {
   const { prefix, upperBound } = getScopeRange(scope);
   const dataVersion = Number(store.db.prepare("PRAGMA data_version").get()?.data_version || 0);
+  const writeGen = String(
+    store.db.prepare("SELECT value FROM meta WHERE key = 'write_gen'").get()?.value || "",
+  );
+  const dbInode = store.dbInode || getFileInode(store.dbPath);
   const cacheKey = `${store.dbPath}::${scope}::${modelId}`;
   const cached = vectorMatrixLru.get(cacheKey);
   if (
     cached &&
-    cached.dataVersion === dataVersion &&
-    cached.localWriteCounter === store.localWriteCounter
+    cached.dbInode === dbInode &&
+    cached.writeGen === writeGen &&
+    cached.dataVersion === dataVersion
   ) {
     // Refresh LRU recency
     vectorMatrixLru.delete(cacheKey);
@@ -639,56 +807,85 @@ export function getVectorMatrix(store, { scope = "all", modelId = store.modelId 
     return cached;
   }
 
-  const rows = store.db
+  const countRow = store.db
     .prepare(
-      "SELECT id, path, embedding FROM chunks WHERE path >= ? AND path < ? AND embedding IS NOT NULL ORDER BY id ASC",
+      "SELECT COUNT(*) AS cnt FROM chunks WHERE path >= ? AND path < ? AND embedding IS NOT NULL",
     )
-    .all(prefix, upperBound);
+    .get(prefix, upperBound);
+  const rawCount = Number(countRow?.cnt || 0);
 
-  if (rows.length === 0) {
-    const empty = {
+  if (rawCount === 0) {
+    if (cached) {
+      vectorCacheBytes = Math.max(0, vectorCacheBytes - cached.byteLength);
+      vectorMatrixLru.delete(cacheKey);
+    }
+    return {
+      dbInode,
+      writeGen,
       dataVersion,
-      localWriteCounter: store.localWriteCounter,
-      ids: new Int32Array(0),
       paths: [],
       dims: 0,
       count: 0,
       matrix: new Float32Array(0),
       byteLength: 0,
     };
-    return empty;
   }
 
-  const firstBlob = rows[0].embedding;
-  const dims = Math.floor(firstBlob.byteLength / 4);
-  const count = rows.length;
-  const ids = new Int32Array(count);
-  const paths = new Array(count);
-  const matrix = new Float32Array(count * dims);
+  // Stream rows via .iterate() with no ORDER BY temp-sort to halve transient heap allocation.
+  const stmt = store.db.prepare(
+    "SELECT path, embedding FROM chunks WHERE path >= ? AND path < ? AND embedding IS NOT NULL",
+  );
+  let dims = 0;
+  let matrix = null;
+  const paths = [];
+  let validCount = 0;
 
-  for (let i = 0; i < count; i++) {
-    const r = rows[i];
-    ids[i] = Number(r.id);
-    paths[i] = r.path;
+  for (const r of stmt.iterate(prefix, upperBound)) {
     const u8 = r.embedding;
-    if (!u8 || u8.byteLength !== dims * 4) continue;
+    if (!u8 || u8.byteLength === 0 || u8.byteLength % 4 !== 0) continue;
+    if (dims === 0) {
+      dims = u8.byteLength / 4;
+      matrix = new Float32Array(rawCount * dims);
+    }
+    if (u8.byteLength !== dims * 4) continue;
     // Safe 4-byte alignment check before creating a Float32Array view.
     const view =
       u8.byteOffset % 4 === 0
         ? new Float32Array(u8.buffer, u8.byteOffset, dims)
         : new Float32Array(u8.slice().buffer);
-    matrix.set(view, i * dims);
+    matrix.set(view, validCount * dims);
+    paths.push(r.path);
+    validCount++;
   }
 
+  if (validCount === 0 || !matrix) {
+    if (cached) {
+      vectorCacheBytes = Math.max(0, vectorCacheBytes - cached.byteLength);
+      vectorMatrixLru.delete(cacheKey);
+    }
+    return {
+      dbInode,
+      writeGen,
+      dataVersion,
+      paths: [],
+      dims: 0,
+      count: 0,
+      matrix: new Float32Array(0),
+      byteLength: 0,
+    };
+  }
+
+  const finalMatrix = validCount === rawCount ? matrix : matrix.slice(0, validCount * dims);
+  const estPathsBytes = paths.length * 80;
   const entry = {
+    dbInode,
+    writeGen,
     dataVersion,
-    localWriteCounter: store.localWriteCounter,
-    ids,
     paths,
     dims,
-    count,
-    matrix,
-    byteLength: matrix.byteLength + ids.byteLength,
+    count: validCount,
+    matrix: finalMatrix,
+    byteLength: finalMatrix.byteLength + estPathsBytes,
   };
 
   if (cached) {
@@ -697,6 +894,6 @@ export function getVectorMatrix(store, { scope = "all", modelId = store.modelId 
   }
   vectorMatrixLru.set(cacheKey, entry);
   vectorCacheBytes += entry.byteLength;
-  evictVectorCacheIfNeeded();
+  evictVectorCacheIfNeeded(cacheKey);
   return entry;
 }

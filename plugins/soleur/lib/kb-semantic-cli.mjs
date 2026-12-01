@@ -5,9 +5,9 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import {
-  chmodSync,
   closeSync,
   constants,
+  fchmodSync,
   fdatasyncSync,
   lstatSync,
   mkdirSync,
@@ -27,13 +27,39 @@ import {
   MODEL_MANIFEST,
   createEmbedder,
   validateModelManifest,
+  verifyFileNoFollowSha256,
   verifyModelDirIntegrity,
 } from "./kb-semantic/embedder.mjs";
-import { KbSemanticError, resolveModelDir } from "./kb-semantic/paths.mjs";
-import { hybridSearch } from "./kb-semantic/search.mjs";
+import {
+  KbSemanticError,
+  assertContained,
+  getScopeRange,
+  resolveModelDir,
+  stripTrailingSlashes,
+} from "./kb-semantic/paths.mjs";
+import { DEGRADABLE_CODES, formatDegradedWarning, hybridSearch } from "./kb-semantic/search.mjs";
 import { openStore, syncCorpus } from "./kb-semantic/store.mjs";
 
 const MAX_REDIRECTS = 5;
+
+// Strip C0/DEL/Unicode line separators (escape-only per cq-regex-unicode-separators-escape-only).
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f\u2028\u2029]+/g;
+
+function sanitizeOutputText(value) {
+  return String(value ?? "").replace(CONTROL_CHARS_RE, " ").trim();
+}
+
+function writeAllSync(fd, buf) {
+  let offset = 0;
+  while (offset < buf.byteLength) {
+    const written = writeSync(fd, buf, offset, buf.byteLength - offset);
+    if (written <= 0) {
+      throw new KbSemanticError("E_SHORT_WRITE", "short write while persisting weight file");
+    }
+    offset += written;
+  }
+}
 
 function validateDownloadUrl(rawUrl) {
   let u;
@@ -60,14 +86,93 @@ function validateDownloadUrl(rawUrl) {
   return u;
 }
 
-function assertDirNotSymlinkOrCreate(dirPath) {
-  const parts = path.resolve(dirPath).split(path.sep);
-  let cur = path.isAbsolute(dirPath) ? path.sep : "";
-  for (const part of parts) {
-    if (!part) continue;
-    cur = path.join(cur, part);
+/**
+ * Ensures `dirPath` exists as a non-symlink directory tree.
+ * Resolves the nearest existing parent outside `dirPath` via realpathSync (so OS-level
+ * parent symlinks like macOS /tmp -> /private/tmp work), while strictly refusing symlinks
+ * at `dirPath` itself and every directory segment below `anchorRoot`.
+ */
+function assertDirNotSymlinkOrCreate(dirPath, anchorRoot = null) {
+  if (typeof dirPath !== "string" || dirPath.trim() === "" || dirPath.includes("\0")) {
+    throw new KbSemanticError("E_INVALID_MODEL_DIR", "modelDir must be a non-empty path");
+  }
+  const absDir = stripTrailingSlashes(path.resolve(dirPath.trim()));
+
+  if (anchorRoot !== null) {
+    const absAnchor = stripTrailingSlashes(path.resolve(anchorRoot));
+    const rel = path.relative(absAnchor, absDir);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) {
+      throw new KbSemanticError("E_OUTSIDE_MODEL_DIR", "destination escapes modelDir");
+    }
+    let cur = absAnchor;
+    if (rel) {
+      for (const part of rel.split(path.sep)) {
+        if (!part) continue;
+        cur = path.join(cur, part);
+        try {
+          const st = lstatSync(cur);
+          if (st.isSymbolicLink()) {
+            throw new KbSemanticError("E_SYMLINK_REFUSED", "symbolic link refused in modelDir");
+          }
+          if (!st.isDirectory()) {
+            throw new KbSemanticError("E_INVALID_MODEL_DIR", "non-directory component in modelDir");
+          }
+        } catch (err) {
+          if (err && err.code === "ENOENT") {
+            mkdirSync(cur, { mode: 0o755 });
+          } else {
+            throw err;
+          }
+        }
+      }
+    }
+    assertContained(realpathSync(absAnchor), absDir);
+    return absDir;
+  }
+
+  // Top-level modelDir: check target itself if it already exists, else create missing tail
+  // beneath nearest existing parent (verifying no created segment is a symlink).
+  try {
+    const st = lstatSync(absDir);
+    if (st.isSymbolicLink()) {
+      throw new KbSemanticError("E_SYMLINK_REFUSED", "symbolic link refused at modelDir");
+    }
+    if (!st.isDirectory()) {
+      throw new KbSemanticError("E_INVALID_MODEL_DIR", "modelDir path is not a directory");
+    }
+    return absDir;
+  } catch (err) {
+    if (!err || err.code !== "ENOENT") throw err;
+  }
+
+  const missingTail = [];
+  let cursor = absDir;
+  while (true) {
+    const parent = path.dirname(cursor);
+    missingTail.unshift(path.basename(cursor));
+    if (parent === cursor) {
+      throw new KbSemanticError("E_INVALID_MODEL_DIR", "cannot resolve modelDir parent");
+    }
     try {
-      const st = lstatSync(cur);
+      const pst = lstatSync(parent);
+      if (!pst.isDirectory() && !pst.isSymbolicLink()) {
+        throw new KbSemanticError("E_INVALID_MODEL_DIR", "non-directory parent for modelDir");
+      }
+      cursor = realpathSync(parent);
+      break;
+    } catch (err) {
+      if (err && err.code === "ENOENT") {
+        cursor = parent;
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  for (const part of missingTail) {
+    cursor = path.join(cursor, part);
+    try {
+      const st = lstatSync(cursor);
       if (st.isSymbolicLink()) {
         throw new KbSemanticError("E_SYMLINK_REFUSED", "symbolic link refused in modelDir");
       }
@@ -76,12 +181,13 @@ function assertDirNotSymlinkOrCreate(dirPath) {
       }
     } catch (err) {
       if (err && err.code === "ENOENT") {
-        mkdirSync(cur, { mode: 0o700 });
+        mkdirSync(cursor, { mode: 0o755 });
       } else {
         throw err;
       }
     }
   }
+  return absDir;
 }
 
 async function fetchWithValidatedRedirects(initialUrl, { fetchImpl, timeoutMs }) {
@@ -99,6 +205,11 @@ async function fetchWithValidatedRedirects(initialUrl, { fetchImpl, timeoutMs })
 
     if (res.status >= 300 && res.status < 400) {
       const loc = res.headers.get("location");
+      try {
+        await res.body?.cancel?.();
+      } catch {
+        // best-effort cancel
+      }
       if (!loc) {
         throw new KbSemanticError("E_REDIRECT_MISSING_LOCATION", "redirect missing Location header");
       }
@@ -111,6 +222,11 @@ async function fetchWithValidatedRedirects(initialUrl, { fetchImpl, timeoutMs })
     }
 
     if (!res.ok) {
+      try {
+        await res.body?.cancel?.();
+      } catch {
+        // best-effort cancel
+      }
       throw new KbSemanticError("E_DOWNLOAD_HTTP_ERROR", `download failed with HTTP ${res.status}`);
     }
     return res;
@@ -121,7 +237,8 @@ async function fetchWithValidatedRedirects(initialUrl, { fetchImpl, timeoutMs })
 /**
  * Explicit HTTPS weight downloader. NEVER called implicitly by query/index paths.
  * Uses redirect: "manual", per-hop allowlist validation, zero HF_TOKEN/cookies,
- * hard streaming byte cap, SHA256 verification, fdatasyncSync, and atomic renameSync.
+ * hard streaming byte cap, SHA256 verification, fdatasyncSync, fchmodSync(0o644),
+ * and atomic renameSync. Skips files already present and SHA256-verified.
  */
 export async function ensureModelWeights({
   modelDir,
@@ -141,22 +258,30 @@ export async function ensureModelWeights({
   if (!Object.hasOwn(manifest, modelId)) {
     throw new KbSemanticError("E_UNKNOWN_MODEL", "unknown model id");
   }
-  if (typeof modelDir !== "string" || modelDir.trim() === "") {
+  if (typeof modelDir !== "string" || modelDir.trim() === "" || modelDir.includes("\0")) {
     throw new KbSemanticError("E_INVALID_MODEL_DIR", "modelDir is required");
   }
 
   const entry = manifest[modelId];
-  assertDirNotSymlinkOrCreate(modelDir);
+  const absModelDir = assertDirNotSymlinkOrCreate(modelDir);
 
   for (const fileSpec of entry.files) {
-    const destPath = path.join(modelDir, modelId, ...fileSpec.path.split("/"));
-    assertDirNotSymlinkOrCreate(path.dirname(destPath));
+    const destPath = path.join(absModelDir, ...modelId.split("/"), ...fileSpec.path.split("/"));
+    assertDirNotSymlinkOrCreate(path.dirname(destPath), absModelDir);
 
-    // Skip if already present and verified
+    // Skip network fetch if destination already exists and matches pinned byte size + SHA256.
     try {
       const existing = lstatSync(destPath);
       if (existing.isSymbolicLink()) {
         throw new KbSemanticError("E_SYMLINK_REFUSED", "symbolic link refused at weight destination");
+      }
+      if (existing.isFile() && existing.size === fileSpec.bytes) {
+        try {
+          verifyFileNoFollowSha256(destPath, fileSpec.bytes, fileSpec.sha256);
+          continue;
+        } catch {
+          // Existing file corrupt or mismatched — proceed to atomic re-download.
+        }
       }
     } catch (err) {
       if (err instanceof KbSemanticError) throw err;
@@ -172,41 +297,45 @@ export async function ensureModelWeights({
     );
 
     let fd = null;
+    let reader = null;
     try {
       fd = openSync(
         tmpPath,
         constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
-        0o600,
+        0o644,
       );
       const hasher = createHash("sha256");
       let totalWritten = 0;
 
       if (res.body && typeof res.body.getReader === "function") {
-        const reader = res.body.getReader();
+        reader = res.body.getReader();
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
           const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
           totalWritten += chunk.byteLength;
           if (totalWritten > maxAllowed) {
-            try {
-              await reader.cancel();
-            } catch {
-              // best effort cancel
-            }
             throw new KbSemanticError("E_DOWNLOAD_SIZE_EXCEEDED", "stream exceeded manifest byte cap");
           }
           hasher.update(chunk);
-          writeSync(fd, chunk, 0, chunk.byteLength);
+          writeAllSync(fd, chunk);
         }
+        reader = null;
       } else {
+        const clHeader = res.headers?.get?.("content-length");
+        if (clHeader !== null && clHeader !== undefined) {
+          const declared = Number(clHeader);
+          if (Number.isFinite(declared) && declared > maxAllowed) {
+            throw new KbSemanticError("E_DOWNLOAD_SIZE_EXCEEDED", "content-length exceeded manifest byte cap");
+          }
+        }
         const buf = new Uint8Array(await res.arrayBuffer());
         totalWritten = buf.byteLength;
         if (totalWritten > maxAllowed) {
           throw new KbSemanticError("E_DOWNLOAD_SIZE_EXCEEDED", "payload exceeded manifest byte cap");
         }
         hasher.update(buf);
-        writeSync(fd, buf, 0, buf.byteLength);
+        writeAllSync(fd, buf);
       }
 
       if (totalWritten !== fileSpec.bytes) {
@@ -217,6 +346,8 @@ export async function ensureModelWeights({
         throw new KbSemanticError("E_WEIGHT_SHA256_MISMATCH", "downloaded sha256 mismatch");
       }
 
+      // Public Hugging Face weights are world-readable (0o644) via fd (no post-rename chmod TOCTOU).
+      fchmodSync(fd, 0o644);
       fdatasyncSync(fd);
       closeSync(fd);
       fd = null;
@@ -232,8 +363,14 @@ export async function ensureModelWeights({
       }
 
       renameSync(tmpPath, destPath);
-      chmodSync(destPath, 0o600);
     } catch (err) {
+      if (reader !== null) {
+        try {
+          await reader.cancel();
+        } catch {
+          // best-effort cancel
+        }
+      }
       if (fd !== null) {
         try {
           closeSync(fd);
@@ -250,18 +387,59 @@ export async function ensureModelWeights({
     }
   }
 
-  return verifyModelDirIntegrity(modelDir, modelId, { manifest });
+  return verifyModelDirIntegrity(absModelDir, modelId, { manifest });
 }
 
-function parseArgs(argv) {
+const HELP_TEXT = `Usage: kb-semantic-cli.mjs <command> [options] [-- <query...>]
+
+Commands:
+  index              Sync and index knowledge-base markdown files
+  query <text>       Run hybrid FTS5 + dense semantic retrieval
+  batch-bench        Read NDJSON query rows from stdin and emit NDJSON rank rows
+  verify-weights     Verify local pinned model weights (SHA256 + byte lengths)
+  download-weights   Explicitly download pinned model weights from Hugging Face
+
+Options:
+  --workspace <dir>  Workspace root directory (default: cwd)
+  --model-dir <dir>  Local model weights directory (or SOLEUR_KB_SEMANTIC_MODEL_DIR)
+  --model <id>       Pinned model id (default: ${DEFAULT_MODEL_ID})
+  --scope <name>     Scope: learnings | adrs | specs | all (default: all)
+  --limit <int>      Result count limit (default: 10 for query, 20 for batch-bench)
+  --rrf-k <num>      RRF k constant > 0 (default: 60)
+  --w-lex <num>      Lexical RRF weight >= 0 (default: 1.0)
+  --w-vec <num>      Vector RRF weight >= 0 (default: 1.0)
+  --strict-semantic  Fail loud instead of degrading to lexical search
+  --json             Emit deterministic JSON on stdout
+  -h, --help         Show this help text
+`;
+
+function parseFiniteNumber(raw, flagName, { min = -Infinity, integer = false, exclusiveMin = false } = {}) {
+  if (typeof raw !== "string" || raw.trim() === "") {
+    throw new KbSemanticError("E_USAGE", `missing numeric value for ${flagName}`);
+  }
+  const n = Number(raw);
+  if (!Number.isFinite(n)) {
+    throw new KbSemanticError("E_USAGE", `invalid numeric value for ${flagName}`);
+  }
+  if (integer && !Number.isInteger(n)) {
+    throw new KbSemanticError("E_USAGE", `${flagName} must be an integer`);
+  }
+  if (exclusiveMin ? n <= min : n < min) {
+    throw new KbSemanticError("E_USAGE", `${flagName} out of valid range`);
+  }
+  return n;
+}
+
+export function parseArgs(argv) {
   const opts = {
     cmd: argv[0] || "",
+    help: false,
     positional: [],
     workspace: process.cwd(),
     modelDir: undefined,
     model: DEFAULT_MODEL_ID,
     scope: "all",
-    limit: 10,
+    limit: undefined,
     json: false,
     strictSemantic: false,
     rrfK: 60,
@@ -269,29 +447,128 @@ function parseArgs(argv) {
     wVec: 1.0,
   };
 
+  if (opts.cmd === "--help" || opts.cmd === "-h") {
+    opts.help = true;
+    return opts;
+  }
+
+  let endOfFlags = false;
+  const takeValue = (i, flag, inlineVal) => {
+    if (inlineVal !== undefined) return { val: inlineVal, nextIdx: i };
+    if (i + 1 >= argv.length) {
+      throw new KbSemanticError("E_USAGE", `missing value for ${flag}`);
+    }
+    return { val: argv[i + 1], nextIdx: i + 1 };
+  };
+
   for (let i = 1; i < argv.length; i++) {
-    const a = argv[i];
-    if (a === "--workspace") opts.workspace = argv[++i];
-    else if (a === "--model-dir") opts.modelDir = argv[++i];
-    else if (a === "--model") opts.model = argv[++i];
-    else if (a === "--scope") opts.scope = argv[++i];
-    else if (a === "--limit") opts.limit = Number(argv[++i]);
-    else if (a === "--rrf-k") opts.rrfK = Number(argv[++i]);
-    else if (a === "--w-lex") opts.wLex = Number(argv[++i]);
-    else if (a === "--w-vec") opts.wVec = Number(argv[++i]);
-    else if (a === "--json") opts.json = true;
-    else if (a === "--strict-semantic") opts.strictSemantic = true;
-    else if (a.startsWith("--")) {
-      throw new KbSemanticError("E_UNKNOWN_FLAG", `unknown flag ${a}`);
+    const raw = argv[i];
+    if (endOfFlags) {
+      opts.positional.push(raw);
+      continue;
+    }
+    if (raw === "--") {
+      endOfFlags = true;
+      continue;
+    }
+    if (raw === "--help" || raw === "-h") {
+      opts.help = true;
+      return opts;
+    }
+    if (raw === "--json") {
+      opts.json = true;
+      continue;
+    }
+    if (raw === "--strict-semantic") {
+      opts.strictSemantic = true;
+      continue;
+    }
+
+    let flag = raw;
+    let inlineVal;
+    if (raw.startsWith("--") && raw.includes("=")) {
+      const eqIdx = raw.indexOf("=");
+      flag = raw.slice(0, eqIdx);
+      inlineVal = raw.slice(eqIdx + 1);
+    }
+
+    if (flag === "--workspace") {
+      const r = takeValue(i, flag, inlineVal);
+      opts.workspace = r.val;
+      i = r.nextIdx;
+    } else if (flag === "--model-dir") {
+      const r = takeValue(i, flag, inlineVal);
+      opts.modelDir = r.val;
+      i = r.nextIdx;
+    } else if (flag === "--model") {
+      const r = takeValue(i, flag, inlineVal);
+      opts.model = r.val;
+      i = r.nextIdx;
+    } else if (flag === "--scope") {
+      const r = takeValue(i, flag, inlineVal);
+      opts.scope = r.val;
+      i = r.nextIdx;
+    } else if (flag === "--limit") {
+      const r = takeValue(i, flag, inlineVal);
+      opts.limit = parseFiniteNumber(r.val, "--limit", { min: 1, integer: true });
+      i = r.nextIdx;
+    } else if (flag === "--rrf-k") {
+      const r = takeValue(i, flag, inlineVal);
+      opts.rrfK = parseFiniteNumber(r.val, "--rrf-k", { min: 0, exclusiveMin: true });
+      i = r.nextIdx;
+    } else if (flag === "--w-lex") {
+      const r = takeValue(i, flag, inlineVal);
+      opts.wLex = parseFiniteNumber(r.val, "--w-lex", { min: 0 });
+      i = r.nextIdx;
+    } else if (flag === "--w-vec") {
+      const r = takeValue(i, flag, inlineVal);
+      opts.wVec = parseFiniteNumber(r.val, "--w-vec", { min: 0 });
+      i = r.nextIdx;
+    } else if (raw.startsWith("--")) {
+      // Static error message — never echo raw argv token (prevents leaking query-like flags).
+      throw new KbSemanticError("E_UNKNOWN_FLAG", "unknown command-line flag");
     } else {
-      opts.positional.push(a);
+      opts.positional.push(raw);
     }
   }
   return opts;
 }
 
+/**
+ * Shared single-pass embedder initializer for `index` and `query`.
+ * Runs verifyModelDirIntegrity() once (passing preVerified: true to createEmbedder)
+ * and enforces identical visible degradation semantics when weights are missing.
+ */
+function initOptionalEmbedder({ resolvedDir, modelId, strictSemantic }) {
+  try {
+    const verified = verifyModelDirIntegrity(resolvedDir, modelId);
+    const embedder = createEmbedder({
+      modelDir: verified.modelDir,
+      modelId,
+      preVerified: true,
+    });
+    return { embedder, degraded: false, reason: null, warnings: [] };
+  } catch (err) {
+    const code = err instanceof KbSemanticError ? err.code : null;
+    if (!strictSemantic && code && DEGRADABLE_CODES.has(code)) {
+      return {
+        embedder: null,
+        degraded: true,
+        reason: code,
+        warnings: [formatDegradedWarning(code)],
+      };
+    }
+    throw err;
+  }
+}
+
 async function runCli(argv) {
   const opts = parseArgs(argv);
+
+  if (opts.help) {
+    process.stdout.write(HELP_TEXT);
+    return 0;
+  }
 
   if (opts.cmd === "verify-weights") {
     const resolvedDir = resolveModelDir(opts.modelDir);
@@ -326,35 +603,41 @@ async function runCli(argv) {
   }
 
   if (opts.cmd === "index") {
+    getScopeRange(opts.scope);
     const store = openStore({ workspaceRoot: opts.workspace, modelId: opts.model });
     if (store.skipped) {
-      const out = { skipped: true, reason: store.reason };
+      const out = {
+        skipped: true,
+        reason: store.reason,
+        indexed: 0,
+        skippedUnchanged: 0,
+        skippedOversized: 0,
+        deleted: 0,
+        totalFiles: 0,
+        degraded: false,
+        warnings: [],
+      };
       process.stdout.write(opts.json ? `${JSON.stringify(out)}\n` : `skipped (${store.reason})\n`);
       return 0;
     }
 
-    const warnings = [...store.warnings];
-    let embedder = null;
-    let degraded = false;
-    let reason = null;
     const resolvedDir = resolveModelDir(opts.modelDir);
-
+    let init;
     try {
-      verifyModelDirIntegrity(resolvedDir, opts.model);
-      embedder = createEmbedder({ modelDir: resolvedDir, modelId: opts.model });
+      init = initOptionalEmbedder({
+        resolvedDir,
+        modelId: opts.model,
+        strictSemantic: opts.strictSemantic,
+      });
     } catch (err) {
-      const code = err instanceof KbSemanticError ? err.code : null;
-      if (!opts.strictSemantic && (code === "E_OFFLINE_MODEL_MISSING" || code === "ERR_MODULE_NOT_FOUND")) {
-        degraded = true;
-        reason = code;
-        warnings.push(
-          `kb-semantic: WARN — semantic index unavailable (${code}) — falling back to lexical search`,
-        );
-      } else {
-        store.close();
-        throw err;
-      }
+      store.close();
+      throw err;
     }
+
+    const warnings = [...store.warnings, ...init.warnings];
+    let embedder = init.embedder;
+    let degraded = init.degraded;
+    let reason = init.reason;
 
     try {
       let syncRes;
@@ -362,16 +645,19 @@ async function runCli(argv) {
         syncRes = await syncCorpus(store, {
           scope: opts.scope,
           embedDocuments: embedder ? (texts) => embedder.embedDocuments(texts) : null,
+          onWarning: (w) => warnings.push(w),
         });
       } catch (err) {
         const code = err instanceof KbSemanticError ? err.code : null;
-        if (!opts.strictSemantic && (code === "E_OFFLINE_MODEL_MISSING" || code === "ERR_MODULE_NOT_FOUND")) {
+        if (!opts.strictSemantic && code && DEGRADABLE_CODES.has(code)) {
           degraded = true;
           reason = code;
-          warnings.push(
-            `kb-semantic: WARN — semantic index unavailable (${code}) — falling back to lexical search`,
-          );
-          syncRes = await syncCorpus(store, { scope: opts.scope, embedDocuments: null });
+          warnings.push(formatDegradedWarning(code));
+          syncRes = await syncCorpus(store, {
+            scope: opts.scope,
+            embedDocuments: null,
+            onWarning: (w) => warnings.push(w),
+          });
         } else {
           throw err;
         }
@@ -394,7 +680,9 @@ async function runCli(argv) {
   }
 
   if (opts.cmd === "query") {
+    getScopeRange(opts.scope);
     const queryText = opts.positional.join(" ");
+    const limit = opts.limit ?? 10;
     const store = openStore({ workspaceRoot: opts.workspace, modelId: opts.model });
     if (store.skipped) {
       const out = { results: [], degraded: false, reason: store.reason, warnings: [] };
@@ -403,61 +691,88 @@ async function runCli(argv) {
     }
 
     const resolvedDir = resolveModelDir(opts.modelDir);
-    let embedder = null;
+    let init;
     try {
-      // Check weights before creating embedder; tamper/symlink ALWAYS fail loud.
-      if (resolvedDir) {
-        try {
-          verifyModelDirIntegrity(resolvedDir, opts.model);
-          embedder = createEmbedder({ modelDir: resolvedDir, modelId: opts.model });
-        } catch (err) {
-          if (err instanceof KbSemanticError && err.code === "E_OFFLINE_MODEL_MISSING" && !opts.strictSemantic) {
-            embedder = null;
-          } else {
-            throw err;
-          }
-        }
-      }
+      init = initOptionalEmbedder({
+        resolvedDir,
+        modelId: opts.model,
+        strictSemantic: opts.strictSemantic,
+      });
+    } catch (err) {
+      store.close();
+      throw err;
+    }
 
+    const warnings = [...store.warnings, ...init.warnings];
+    let embedder = init.embedder;
+    let degraded = init.degraded;
+    let reason = init.reason;
+
+    try {
       if (embedder) {
         try {
           await syncCorpus(store, {
             scope: opts.scope,
             embedDocuments: (texts) => embedder.embedDocuments(texts),
+            onWarning: (w) => warnings.push(w),
           });
         } catch (err) {
-          if (err instanceof KbSemanticError && err.code === "ERR_MODULE_NOT_FOUND" && !opts.strictSemantic) {
-            await syncCorpus(store, { scope: opts.scope, embedDocuments: null });
+          const code = err instanceof KbSemanticError ? err.code : null;
+          if (!opts.strictSemantic && code && DEGRADABLE_CODES.has(code)) {
+            degraded = true;
+            reason = code;
+            warnings.push(formatDegradedWarning(code));
+            await embedder.dispose();
+            embedder = null;
+            await syncCorpus(store, {
+              scope: opts.scope,
+              embedDocuments: null,
+              onWarning: (w) => warnings.push(w),
+            });
           } else {
             throw err;
           }
         }
       } else {
-        await syncCorpus(store, { scope: opts.scope, embedDocuments: null });
+        await syncCorpus(store, {
+          scope: opts.scope,
+          embedDocuments: null,
+          onWarning: (w) => warnings.push(w),
+        });
       }
 
       const res = await hybridSearch({
         store,
         query: queryText,
         scope: opts.scope,
-        limit: opts.limit,
+        limit,
         embedder,
         modelDir: resolvedDir,
         modelId: opts.model,
         strictSemantic: opts.strictSemantic,
+        lexicalOnly: degraded,
         rrfK: opts.rrfK,
         wLex: opts.wLex,
         wVec: opts.wVec,
       });
 
-      const allWarnings = [...store.warnings, ...res.warnings];
-      const payload = { ...res, warnings: allWarnings };
+      const finalDegraded = degraded || res.degraded;
+      const finalReason = reason || res.reason;
+      const allWarnings = [...warnings, ...res.warnings];
+      const payload = {
+        results: res.results,
+        degraded: finalDegraded,
+        reason: finalReason,
+        warnings: allWarnings,
+      };
       if (opts.json) {
         process.stdout.write(`${JSON.stringify(payload)}\n`);
       } else {
         for (const w of allWarnings) process.stdout.write(`${w}\n`);
         for (const item of payload.results) {
-          process.stdout.write(`${item.path}\t${item.score.toFixed(6)}\t${item.title}\n`);
+          process.stdout.write(
+            `${sanitizeOutputText(item.path)}\t${item.score.toFixed(6)}\t${sanitizeOutputText(item.title)}\n`,
+          );
         }
       }
       return 0;
@@ -468,37 +783,50 @@ async function runCli(argv) {
   }
 
   if (opts.cmd === "batch-bench") {
-    // batch-bench always enforces strict semantic unless explicitly disabled (Stage 1 bench gate).
-    const strict = true;
+    getScopeRange(opts.scope);
+    const limit = opts.limit ?? 20;
     const resolvedDir = resolveModelDir(opts.modelDir);
-    verifyModelDirIntegrity(resolvedDir, opts.model);
+    const verified = verifyModelDirIntegrity(resolvedDir, opts.model);
 
     const store = openStore({ workspaceRoot: opts.workspace, modelId: opts.model });
     if (store.skipped) {
       throw new KbSemanticError("E_BARE_REPO_UNSUPPORTED", "batch-bench requires a non-bare workspace");
     }
 
-    const embedder = createEmbedder({ modelDir: resolvedDir, modelId: opts.model });
+    const embedder = createEmbedder({
+      modelDir: verified.modelDir,
+      modelId: opts.model,
+      preVerified: true,
+    });
+    const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
     try {
       await syncCorpus(store, {
         scope: opts.scope,
         embedDocuments: (texts) => embedder.embedDocuments(texts),
       });
 
-      const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
       for await (const line of rl) {
         const trimmed = line.trim();
         if (!trimmed) continue;
-        const req = JSON.parse(trimmed);
+        let req;
+        try {
+          req = JSON.parse(trimmed);
+        } catch {
+          // Static error — never echo raw NDJSON line or query text.
+          throw new KbSemanticError("E_INVALID_NDJSON", "invalid NDJSON request line");
+        }
+        if (!req || typeof req !== "object" || Array.isArray(req)) {
+          throw new KbSemanticError("E_INVALID_NDJSON", "NDJSON request must be a JSON object");
+        }
         const res = await hybridSearch({
           store,
           query: req.query ?? "",
           scope: opts.scope,
-          limit: opts.limit || 20,
+          limit,
           embedder,
-          modelDir: resolvedDir,
+          modelDir: verified.modelDir,
           modelId: opts.model,
-          strictSemantic: strict,
+          strictSemantic: true,
           rrfK: opts.rrfK,
           wLex: opts.wLex,
           wVec: opts.wVec,
@@ -513,6 +841,7 @@ async function runCli(argv) {
       }
       return 0;
     } finally {
+      rl.close();
       await embedder.dispose();
       store.close();
     }
@@ -540,8 +869,11 @@ if (isEntrypoint) {
     })
     .catch((err) => {
       const code = err instanceof KbSemanticError ? err.code : "E_INTERNAL";
-      const msg = err instanceof KbSemanticError ? err.message : `${code}: ${err instanceof Error ? err.message : String(err)}`;
-      process.stderr.write(`kb-semantic-cli: ${msg}\n`);
+      const rawMsg =
+        err instanceof KbSemanticError
+          ? err.message
+          : `${code}: ${err instanceof Error ? err.message : String(err)}`;
+      process.stderr.write(`kb-semantic-cli: ${sanitizeOutputText(rawMsg)}\n`);
       process.exitCode = 1;
     });
 }

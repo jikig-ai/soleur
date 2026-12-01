@@ -22,9 +22,9 @@ Executing `brainstorm` Phase 2's **Domain re-assessment** rule by spawning COO (
 
 1. **Off-heap ONNX/WASM RSS vs. ADR-062 container caps:** `web-1` runs with a hard 4096 MB prod / 1536 MB canary cgroup cap (no swap, −256 MB tmpfs). ONNX/WASM allocates memory off-heap outside V8's 3072 MB heap limit; naive per-Concierge-child model loading would multiply RSS and OOM-kill live sessions/crons. Mitigation baked into `spec.md` TR3: lazy-load on demand, weight-free canary boot, concurrency cap or shared embedder, and 72h `container-restart-monitor` (`class=OOM`) soak.
 2. **`Dockerfile` cache ordering & `zot` 60 GB budget:** Baked quantized weights must be ≤45 MB, SHA256-pinned, and placed **above** `ENV BUILD_VERSION`/`BUILD_SHA` to avoid busting the inline layer cache on every deploy.
-3. **`workspaces-luks` blind spot:** `apps/web-platform/infra/disk-monitor.sh:67` monitors `/` only — not the 20 GB `workspaces-luks` volume where per-workspace `.soleur/cache/kb-semantic/` caches will land (verified via `grep -n 'df ' apps/web-platform/infra/disk-monitor.sh`).
+3. **`workspaces-luks` blind spot:** `apps/web-platform/infra/disk-monitor.sh` (`df` check) monitors `/` only — not the 20 GB `workspaces-luks` volume where `/mnt/data/workspaces` caches land (note: `GIT_DATA_STORE_ENABLED=true` worktrees live at `/var/lib/soleur/worktrees/<id>` on the container root layer outside `workspaces-luks` and require separate Stage 3 auditing).
 
-Separately, reconciling Repo Research's reported KB `.md` count (`4,684`) against `git ls-tree` (`14,650`) caught an archive-exclusion difference (`9,964` archived + `4,684` active, `3,397` active learnings) before either number entered `spec.md`.
+Separately, reconciling Repo Research's reported active KB `.md` count (`4,684`) against `git ls-tree` (`14,650`) caught an archive-exclusion difference (`9,966` archived + `4,684` active = `14,650`, including `3,397` active learnings) before either number entered `spec.md`.
 
 ## Session Errors
 
