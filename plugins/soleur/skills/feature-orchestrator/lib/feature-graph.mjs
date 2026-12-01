@@ -348,7 +348,7 @@ export function classifyEvidence(input) {
   if (value.postmergeArtifact.scope_paths !== undefined) return finish("malformed-evidence");
   const verificationStates = [value.postmergeArtifact.ci_on_main, value.postmergeArtifact.production_health, value.postmergeArtifact.live_verification];
   const nonNegativeStates = ["pass", "skipped", "not-applicable"];
-  const negativeStates = ["failed", "fail", "cant-run", "unverified"];
+  const negativeStates = ["failed", "cant-run", "unverified"];
   if (verificationStates.some((state) => ![...nonNegativeStates, ...negativeStates].includes(state))) return finish("malformed-evidence");
   if (value.postmergeArtifact.blocking_failures.length > 0) return finish("negative-state");
   if (verificationStates.some((state) => negativeStates.includes(state))) return finish("negative-state");

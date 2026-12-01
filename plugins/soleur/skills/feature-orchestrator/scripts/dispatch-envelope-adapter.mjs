@@ -24,8 +24,16 @@ function sha256(text) {
 
 function writeAtomic(file, bytes) {
   const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, bytes);
+  const fd = fs.openSync(tmp, "w", 0o600);
+  try {
+    fs.writeFileSync(fd, bytes);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
   fs.renameSync(tmp, file);
+  const dirFd = fs.openSync(path.dirname(file), "r");
+  try { fs.fsyncSync(dirFd); } finally { fs.closeSync(dirFd); }
 }
 
 function writeMachineLine(payload) {
@@ -58,6 +66,16 @@ function processGroupAlive(pid) {
   } catch (error) {
     if (error.code === "ESRCH") return false;
     return true;
+  }
+}
+
+function processStartToken(pid) {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    const rest = stat.slice(stat.lastIndexOf(")") + 2).trim().split(/\s+/);
+    return rest[19] ?? null;
+  } catch {
+    return null;
   }
 }
 
@@ -139,14 +157,17 @@ async function recordExecutionFailure(controller, envelope, session, controlSecr
   ], 45000, controlSecret);
 }
 
-async function ack(controller, envelope, session, hash, controlSecret) {
+async function ack(controller, envelope, session, hash, controlSecret, childPid, childPidStart) {
   return controllerCall(controller, [
     "record-dispatch-ack",
     "--run", envelope.run_id,
     "--node", envelope.node_id,
     "--dispatch-id", envelope.dispatch_id,
     "--session", session,
-    "--envelope-sha256", hash
+    "--envelope-sha256", hash,
+    "--child-pid", String(childPid),
+    "--child-pgid", String(childPid),
+    "--child-pid-start", String(childPidStart ?? "")
   ], 45000, controlSecret);
 }
 
@@ -185,17 +206,22 @@ async function heartbeat(controller, envelope, session, controlSecret, streamOff
   ], 45000, controlSecret);
 }
 
-async function recordChildExit(controller, envelope, session, controlSecret, exitCode, signal) {
+async function recordChildExit(controller, envelope, session, controlSecret, exitCode, signal, processGroupEmpty) {
   const argv = [
     "record-dispatch-child-exit",
     "--run", envelope.run_id,
     "--node", envelope.node_id,
     "--dispatch-id", envelope.dispatch_id,
-    "--session", session
+    "--session", session,
+    "--process-group-empty", processGroupEmpty ? "true" : "false"
   ];
   if (exitCode !== null && exitCode !== undefined) argv.push("--exit-code", String(exitCode));
   if (signal) argv.push("--signal", String(signal));
-  return controllerCallBestEffort(controller, argv, 45000, controlSecret);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (await controllerCallBestEffort(controller, argv, 45000, controlSecret)) return true;
+    if (attempt + 1 < 3) await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
+  }
+  return false;
 }
 
 function adapterScriptDir() {
@@ -386,14 +412,16 @@ async function superviseChild(child, controller, envelope, session, controlSecre
   }
   const exitCode = child.exitCode;
   const signal = child.signalCode ?? null;
+  const normalProcessGroupEmpty = deadlineTerminated ? null : await waitForProcessGroupExit(child.pid, 250);
+  const processGroupEmpty = deadlineTerminated ? deadlineProcessGroupEmpty : normalProcessGroupEmpty;
   const terminationKnown = !deadlineTerminated || deadlineProcessGroupEmpty;
   if (seat?.initialized && terminationKnown) seatLiveness(["sweep", "--run-dir", seat.runDir, "--seat", seat.seat, "--exited", "true", "--exit-code", String(exitCode ?? 1)]);
-  const exitRecorded = terminationKnown ? await recordChildExit(controller, envelope, session, controlSecret, exitCode, signal) : false;
+  const exitRecorded = terminationKnown ? await recordChildExit(controller, envelope, session, controlSecret, exitCode, signal, processGroupEmpty) : false;
   return {
     exit_code: exitCode,
     signal,
     deadline_terminated: deadlineTerminated,
-    process_group_empty: deadlineTerminated ? deadlineProcessGroupEmpty : true,
+    process_group_empty: processGroupEmpty,
     heartbeat_transport_failures: heartbeatTransportFailures,
     seat_liveness_initialized: Boolean(seat?.initialized),
     child_exit_recorded: exitRecorded
@@ -439,6 +467,13 @@ async function main() {
     }
   }
 
+  const preSpawnInspection = await inspectExecution(args.controller, envelope, session, controlSecret);
+  const preSpawnLease = preSpawnInspection?.lease;
+  if (!preSpawnInspection?.correlated || preSpawnLease?.state !== "starting" || preSpawnLease?.adapter_pid !== process.pid || preSpawnLease?.control_secret_sha256 !== sha256(controlSecret)) {
+    writeMachineLine(failurePayload("dispatch-adapter-lease-fencing-failure", envelope, session, null, null, new Error("lease changed before child spawn"), { inspection: preSpawnInspection }));
+    process.exit(1);
+  }
+
   const logFile = `${args.envelope}.claude-stream.jsonl`;
   const stderrFile = `${args.envelope}.claude-stderr.log`;
   const outFd = fs.openSync(logFile, "w", 0o600);
@@ -457,6 +492,7 @@ async function main() {
     writeMachineLine(failurePayload("dispatch-adapter-startup-failure", envelope, session, child.pid ?? null, logFile, error, { process_group_empty: true, claude_stderr: stderrFile }));
     process.exit(1);
   }
+  const childPidStart = processStartToken(child.pid);
   try {
     await waitForSessionEvidence(child, logFile, session);
     const ingestionTimeoutMs = Number(process.env.FEATURE_ORCHESTRATOR_ADAPTER_INGESTION_TIMEOUT_MS ?? "120000");
@@ -471,7 +507,7 @@ async function main() {
   try {
     const startupGraceMs = Number(process.env.FEATURE_ORCHESTRATOR_ADAPTER_STARTUP_GRACE_MS ?? "1500");
     await new Promise((resolve) => setTimeout(resolve, Number.isFinite(startupGraceMs) ? Math.max(0, startupGraceMs) : 1500));
-    const ackOutput = await ack(args.controller, envelope, session, envelopeHash, controlSecret);
+    const ackOutput = await ack(args.controller, envelope, session, envelopeHash, controlSecret, child.pid, childPidStart);
     acceptedAck = JSON.parse(ackOutput);
     writeMachineLine({ ok: true, kind: "dispatch-adapter-acceptance", schema_version: 1, harness: args.harness, session, pid: child.pid, envelope_sha256: envelopeHash, control_file: controlFile, ingestion_file: ingestionFile, claude_log: logFile, claude_stderr: stderrFile, ack: acceptedAck });
   } catch (error) {
@@ -490,6 +526,10 @@ async function main() {
   const exitEvidence = await superviseChild(child, args.controller, envelope, session, controlSecret, logFile, acceptedAck?.deadline_at ?? null, seat);
   if (exitEvidence.deadline_terminated && !exitEvidence.process_group_empty) {
     writeMachineLine({ ok: false, kind: "dispatch-adapter-termination-unverified", schema_version: 1, run_id: envelope.run_id, node_id: envelope.node_id, dispatch_id: envelope.dispatch_id, session, pid: child.pid, claude_log: logFile, claude_stderr: stderrFile, ...exitEvidence });
+    process.exit(1);
+  }
+  if (!exitEvidence.child_exit_recorded) {
+    writeMachineLine({ ok: false, kind: "dispatch-adapter-child-exit-journal-failure", schema_version: 1, run_id: envelope.run_id, node_id: envelope.node_id, dispatch_id: envelope.dispatch_id, session, pid: child.pid, claude_log: logFile, claude_stderr: stderrFile, ...exitEvidence });
     process.exit(1);
   }
   writeMachineLine({ ok: true, kind: "dispatch-adapter-child-exit", schema_version: 1, run_id: envelope.run_id, node_id: envelope.node_id, dispatch_id: envelope.dispatch_id, session, pid: child.pid, claude_log: logFile, claude_stderr: stderrFile, ...exitEvidence });

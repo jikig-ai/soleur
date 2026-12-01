@@ -191,6 +191,8 @@ describe("evidence and terminal classification", () => {
     expect(classifyEvidence({ ...base, postmergeArtifact: { schema_version: 1, status: "pass" } }).class).toBe("malformed-evidence");
     expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, changed_paths: undefined } }).class).toBe("malformed-evidence");
     expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, verified_at: "not-a-timestamp" } }).class).toBe("malformed-evidence");
+    expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, blocking_failures: [""] } }).class).toBe("malformed-evidence");
+    expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, blocking_failures: [1] } }).class).toBe("malformed-evidence");
     expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, unexpected_claim: true } }).class).toBe("malformed-evidence");
     expect(classifyEvidence({ ...base, postmergeArtifact: null }).class).toBe("missing-evidence");
     expect(classifyEvidence({ ...base, receipt: null }).class).toBe("missing-evidence");
@@ -198,6 +200,14 @@ describe("evidence and terminal classification", () => {
     expect(classifyEvidence({ ...base, receipt: { ...base.receipt, node_id: "wrong" } }).class).toBe("malformed-evidence");
     expect(classifyEvidence({ ...base, postmergeArtifact: { schema_version: 1, status: "pass", branch: "wrong", pr: 12 } }).class).toBe("malformed-evidence");
     expect(classifyEvidence({ ...base, postmergeArtifact: { schema_version: 1, status: "pass", branch: "feat-a", pr: 13 } }).class).toBe("malformed-evidence");
+  });
+
+  test("verified_at is bounded by the independently observed merge timestamp", () => {
+    const mergedAt = "2026-11-28T00:00:00Z";
+    const input = { ...base, expected: { ...base.expected, merged_at: mergedAt } };
+    expect(classifyEvidence(input).class).toBe("success");
+    expect(classifyEvidence({ ...input, postmergeArtifact: { ...base.postmergeArtifact, verified_at: "2026-11-28T00:00:01Z" } }).class).toBe("success");
+    expect(classifyEvidence({ ...input, postmergeArtifact: { ...base.postmergeArtifact, verified_at: "2026-11-27T23:59:59Z" } }).class).toBe("malformed-evidence");
   });
 
   test("run classification never reports success when evidence is missing", () => {

@@ -65,12 +65,18 @@ if [[ "$1" == "pr" && "$2" == "view" ]]; then
   exit 0
 fi
 if [[ "$1" == "api" ]]; then
-  if [[ "$*" == *"rules/branches/main"* ]]; then
+  if [[ "$*" == "api repos/:owner/:repo" ]]; then
+    printf '%s
+' '{"default_branch":"main"}'
+  elif [[ "$*" == *"/compare/"* ]]; then
+    printf '%s
+' '{"status":"ahead"}'
+  elif [[ "$*" == *"rules/branches/main"* ]]; then
     printf '%s
 ' '[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci","integration_id":123}]}}]]'
   elif [[ "$*" == *"actions/runs?"* ]]; then
     printf '%s
-' '{"workflow_runs":[]}'
+' '{"workflow_runs":[{"id":501,"head_sha":"0123456789abcdef0123456789abcdef01234567","event":"push","head_branch":"main","status":"completed","conclusion":"success","created_at":"2026-11-28T00:01:00Z","updated_at":"2026-11-28T00:05:00Z","check_suite_id":101}]}'
   elif [[ "$*" == *"commits/0123456789abcdef0123456789abcdef01234567/check-runs"* ]]; then
     printf '%s
 ' '[{"check_runs":[{"name":"ci","status":"completed","conclusion":"success","head_sha":"0123456789abcdef0123456789abcdef01234567","started_at":"2026-11-28T00:02:00Z","completed_at":"2026-11-28T00:04:00Z","id":101,"app":{"id":123},"check_suite":{"id":101}}]}]'
@@ -124,8 +130,10 @@ PYACK
     [[ -n "$node_id" ]] || continue
     run_cli "$SUITE_TMP/begin-$tag-$node_id.out" "$SUITE_TMP/begin-$tag-$node_id.rc" begin-dispatch-execution --run "$run_id" --node "$node_id" --dispatch-id "$dispatch_id" --envelope-sha256 "$envelope_sha256" --session "test-session-$tag-$node_id" --adapter-pid 999999 --control-secret-sha256 d3a736e05e84d8f17decac4eba3dee668372eeb360e4ec3dac1db9b05f0ec363
     assert_eq "0" "$(cat "$SUITE_TMP/begin-$tag-$node_id.rc")" "dispatch execution lease for $run_id/$node_id is acquired"
-    run_cli "$SUITE_TMP/ack-$tag-$node_id.out" "$SUITE_TMP/ack-$tag-$node_id.rc" record-dispatch-ack --run "$run_id" --node "$node_id" --dispatch-id "$dispatch_id" --envelope-sha256 "$envelope_sha256" --session "test-session-$tag-$node_id"
+    run_cli "$SUITE_TMP/ack-$tag-$node_id.out" "$SUITE_TMP/ack-$tag-$node_id.rc" record-dispatch-ack --run "$run_id" --node "$node_id" --dispatch-id "$dispatch_id" --envelope-sha256 "$envelope_sha256" --session "test-session-$tag-$node_id" --child-pid 4242 --child-pgid 4242 --child-pid-start 12345
     assert_eq "0" "$(cat "$SUITE_TMP/ack-$tag-$node_id.rc")" "dispatch acknowledgment for $run_id/$node_id succeeds"
+    run_cli "$SUITE_TMP/exit-$tag-$node_id.out" "$SUITE_TMP/exit-$tag-$node_id.rc" record-dispatch-child-exit --run "$run_id" --node "$node_id" --dispatch-id "$dispatch_id" --session "test-session-$tag-$node_id" --process-group-empty true --exit-code 0
+    assert_eq "0" "$(cat "$SUITE_TMP/exit-$tag-$node_id.rc")" "child exit for $run_id/$node_id is journaled"
   done < "$SUITE_TMP/ack-$tag.tsv"
 }
 
@@ -465,6 +473,8 @@ MOCK_GH_LOG="$SUITE_TMP/gh.log" FEATURE_ORCHESTRATOR_GH_BIN="$SUITE_TMP/mock-gh"
 assert_eq "0" "$(cat "$SUITE_TMP/t11x.rc")" "cleanup with mock gh succeeds"
 assert_contains "$(cat "$SUITE_TMP/gh.log")" 'issue close https://github.com/example/repo/issues/501' "cleanup closes terminal skipped issue"
 assert_contains "$(cat "$SUITE_TMP/gh.log")" 'issue comment https://github.com/example/repo/issues/502' "cleanup comments unaccounted issue"
+assert_eq "1" "$(grep -c '^issue close ' "$SUITE_TMP/gh.log")" "cleanup performs exactly one close write"
+assert_eq "2" "$(grep -c '^issue comment ' "$SUITE_TMP/gh.log")" "cleanup performs exactly one comment write per planned issue"
 
 echo "=== T12: resume reconciliation adopts exact-key artifacts and stops foreign collisions without duplication ==="
 run_cli "$SUITE_TMP/t12a.out" "$SUITE_TMP/t12a.rc" approve --graph "$SUITE_TMP/independent.json" --run run-t12 --yes
@@ -1030,7 +1040,7 @@ assert_eq "0" "$(cat "$SUITE_TMP/t29a.rc")" "run-t29 approval succeeds"
 run_cli "$SUITE_TMP/t29r.out" "$SUITE_TMP/t29r.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t29
 assert_eq "0" "$(cat "$SUITE_TMP/t29r.rc")" "run-t29 first offer succeeds"
 assert_contains "$(cat "$STATE/run-t29/journal.json")" '"state":"offered"' "controller journals offered state before harness acceptance"
-run_cli "$SUITE_TMP/t29badack.out" "$SUITE_TMP/t29badack.rc" record-dispatch-ack --run run-t29 --node a --dispatch-id bogus --envelope-sha256 bogus --session test-session-bogus
+run_cli "$SUITE_TMP/t29badack.out" "$SUITE_TMP/t29badack.rc" record-dispatch-ack --run run-t29 --node a --dispatch-id bogus --envelope-sha256 bogus --session test-session-bogus --child-pid 4242 --child-pgid 4242 --child-pid-start 12345
 assert_eq "1" "$(cat "$SUITE_TMP/t29badack.rc")" "mismatched dispatch acknowledgment fails closed"
 run_cli "$SUITE_TMP/t29reset.out" "$SUITE_TMP/t29reset.rc" reset-dispatch --run run-t29 --node a --yes
 assert_eq "0" "$(cat "$SUITE_TMP/t29reset.rc")" "operator-gated dispatch reset succeeds"
@@ -1041,13 +1051,15 @@ assert_eq "0" "$(cat "$SUITE_TMP/t29retry.rc")" "post-reset retry run succeeds"
 assert_contains "$(cat "$SUITE_TMP/t29retry.out")" '"node_id":"a"' "post-reset retry emits a fresh acknowledged-able envelope"
 retry_dispatch_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["a"]["dispatch_id"])' "$STATE/run-t29/journal.json")
 retry_envelope_hash=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["a"]["dispatch_envelope_sha256"])' "$STATE/run-t29/journal.json")
-run_cli "$SUITE_TMP/t29badhash.out" "$SUITE_TMP/t29badhash.rc" record-dispatch-ack --run run-t29 --node a --dispatch-id "$retry_dispatch_id" --envelope-sha256 bogus --session test-session-badhash
+run_cli "$SUITE_TMP/t29badhash.out" "$SUITE_TMP/t29badhash.rc" record-dispatch-ack --run run-t29 --node a --dispatch-id "$retry_dispatch_id" --envelope-sha256 bogus --session test-session-badhash --child-pid 4242 --child-pgid 4242 --child-pid-start 12345
 assert_eq "1" "$(cat "$SUITE_TMP/t29badhash.rc")" "correct dispatch id with wrong envelope hash fails closed"
 assert_contains "$(cat "$SUITE_TMP/t29badhash.out")" 'dispatch-envelope-hash-mismatch' "wrong envelope hash takes the hash-mismatch path"
 run_cli "$SUITE_TMP/t29begin.out" "$SUITE_TMP/t29begin.rc" begin-dispatch-execution --run run-t29 --node a --dispatch-id "$retry_dispatch_id" --envelope-sha256 "$retry_envelope_hash" --session test-session-t29-retry --adapter-pid 999999 --control-secret-sha256 d3a736e05e84d8f17decac4eba3dee668372eeb360e4ec3dac1db9b05f0ec363
 assert_eq "0" "$(cat "$SUITE_TMP/t29begin.rc")" "valid retry execution lease is acquired"
-run_cli "$SUITE_TMP/t29ack.out" "$SUITE_TMP/t29ack.rc" record-dispatch-ack --run run-t29 --node a --dispatch-id "$retry_dispatch_id" --envelope-sha256 "$retry_envelope_hash" --session test-session-t29-retry
+run_cli "$SUITE_TMP/t29ack.out" "$SUITE_TMP/t29ack.rc" record-dispatch-ack --run run-t29 --node a --dispatch-id "$retry_dispatch_id" --envelope-sha256 "$retry_envelope_hash" --session test-session-t29-retry --child-pid 4242 --child-pgid 4242 --child-pid-start 12345
 assert_eq "0" "$(cat "$SUITE_TMP/t29ack.rc")" "valid retry dispatch acknowledgment succeeds"
+run_cli "$SUITE_TMP/t29exit.out" "$SUITE_TMP/t29exit.rc" record-dispatch-child-exit --run run-t29 --node a --dispatch-id "$retry_dispatch_id" --session test-session-t29-retry --process-group-empty true --exit-code 0
+assert_eq "0" "$(cat "$SUITE_TMP/t29exit.rc")" "valid retry child exit is journaled"
 assert_contains "$(cat "$STATE/run-t29/journal.json")" '"active_slots_reserved":1' "accepted in-flight dispatch occupies a scheduler slot"
 assert_contains "$(cat "$STATE/run-t29/journal.json")" '"approved_dispatch_count":1' "dispatch budget is consumed only by harness acceptance"
 cat > "$SUITE_TMP/receipt-t29.json" <<'JSON'
@@ -1631,9 +1643,9 @@ IFS=$'\t' read -r t47_node t47_dispatch t47_hash < "$SUITE_TMP/t47-env.tsv"
 run_cli "$SUITE_TMP/t47begin.out" "$SUITE_TMP/t47begin.rc" begin-dispatch-execution --run run-t47 --node "$t47_node" --dispatch-id "$t47_dispatch" --envelope-sha256 "$t47_hash" --session test-session-t47 --adapter-pid "$$" --control-secret-sha256 d3a736e05e84d8f17decac4eba3dee668372eeb360e4ec3dac1db9b05f0ec363
 assert_eq "0" "$(cat "$SUITE_TMP/t47begin.rc")" "run-t47 execution lease is acquired"
 set +e
-FEATURE_ORCHESTRATOR_CONTROL_SECRET=wrong-secret FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" record-dispatch-ack --run run-t47 --node "$t47_node" --dispatch-id "$t47_dispatch" --session test-session-t47 --envelope-sha256 "$t47_hash" >"$SUITE_TMP/t47wrong.out" 2>&1
+FEATURE_ORCHESTRATOR_CONTROL_SECRET=wrong-secret FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" record-dispatch-ack --run run-t47 --node "$t47_node" --dispatch-id "$t47_dispatch" --session test-session-t47 --envelope-sha256 "$t47_hash" --child-pid 4242 --child-pgid 4242 --child-pid-start 12345 >"$SUITE_TMP/t47wrong.out" 2>&1
 t47wrong_rc=$?
-env -u FEATURE_ORCHESTRATOR_CONTROL_SECRET FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" record-dispatch-ack --run run-t47 --node "$t47_node" --dispatch-id "$t47_dispatch" --session test-session-t47 --envelope-sha256 "$t47_hash" >"$SUITE_TMP/t47missing.out" 2>&1
+env -u FEATURE_ORCHESTRATOR_CONTROL_SECRET FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" record-dispatch-ack --run run-t47 --node "$t47_node" --dispatch-id "$t47_dispatch" --session test-session-t47 --envelope-sha256 "$t47_hash" --child-pid 4242 --child-pgid 4242 --child-pid-start 12345 >"$SUITE_TMP/t47missing.out" 2>&1
 t47missing_rc=$?
 set -e
 assert_eq "1" "$t47wrong_rc" "wrong control secret is rejected"
@@ -1755,21 +1767,31 @@ cat > "$SUITE_TMP/mock-gh-t51" <<'SH'
 #!/usr/bin/env bash
 printf '%s
 ' "$*" >> "$MOCK_GH_LOG"
+printf 'write-started\n' >> "$MOCK_GATE_DIR/write-started"
 if [[ "$1" == "issue" && "$2" == "close" ]]; then
   echo 'simulated close failure' >&2
   exit 1
 fi
-sleep 1
+for _ in $(seq 1 100); do
+  [[ -f "$MOCK_GATE_DIR/release" ]] && exit 0
+  sleep 0.05
+done
 exit 0
 SH
 chmod +x "$SUITE_TMP/mock-gh-t51"
 : > "$SUITE_TMP/gh-t51.log"
+mkdir -p "$SUITE_TMP/t51-gate"
+export MOCK_GATE_DIR="$SUITE_TMP/t51-gate"
 (
   set +e
   MOCK_GH_LOG="$SUITE_TMP/gh-t51.log" FEATURE_ORCHESTRATOR_GH_BIN="$SUITE_TMP/mock-gh-t51" FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" cleanup-issues --run run-t51 >"$SUITE_TMP/t51clean.out" 2>&1
   printf '%s' "$?" >"$SUITE_TMP/t51clean.rc"
 ) & t51_cleanup_pid=$!
-sleep 0.2
+for _ in $(seq 1 100); do
+  [[ -f "$SUITE_TMP/t51-gate/write-started" ]] && break
+  sleep 0.05
+done
+[[ -f "$SUITE_TMP/t51-gate/write-started" ]] || { echo "FATAL: cleanup did not enter a network write" >&2; exit 2; }
 t51_start=$(python3 - <<'PYTIME'
 import time
 print(time.time())
@@ -1781,13 +1803,14 @@ import time
 print(time.time())
 PYTIME
 )
-wait "$t51_cleanup_pid" || true
 python3 - <<'PY51TIME' "$t51_start" "$t51_end"
 import sys
 elapsed=float(sys.argv[2])-float(sys.argv[1])
 assert elapsed < 3.0, f'status blocked behind cleanup network writes for {elapsed:.3f}s'
 print('cleanup-lock-boundary-ok')
 PY51TIME
+touch "$SUITE_TMP/t51-gate/release"
+wait "$t51_cleanup_pid" || true
 assert_eq "0" "$(cat "$SUITE_TMP/t51status.rc")" "status remains available during cleanup network writes"
 assert_eq "1" "$(cat "$SUITE_TMP/t51clean.rc")" "cleanup close failure is nonzero"
 assert_contains "$(cat "$SUITE_TMP/t51clean.out")" 'simulated close failure' "cleanup names the failed close"
@@ -1819,14 +1842,14 @@ import sys
 p=sys.argv[1]
 s=open(p).read()
 s=s.replace('37) branch="feat-orc-run-t37-a"; path="plugins/soleur/skills/alpha/SKILL.md" ;;','52) branch="feat-orc-run-t52-a"; path="plugins/soleur/skills/alpha/SKILL.md" ;;')
-s=s.replace('"conclusion":"success","head_sha":"0123456789abcdef0123456789abcdef01234567"','"conclusion":"failure","head_sha":"0123456789abcdef0123456789abcdef01234567"')
+s=s.replace('"status":"completed","conclusion":"success","created_at":"2026-11-28T00:01:00Z"','"status":"completed","conclusion":"failure","created_at":"2026-11-28T00:01:00Z"')
 open(p,'w').write(s)
 PY52
 chmod +x "$SUITE_TMP/mock-gh-t52"
 FEATURE_ORCHESTRATOR_GH_BIN="$SUITE_TMP/mock-gh-t52" run_cli "$SUITE_TMP/t52rec.out" "$SUITE_TMP/t52rec.rc" record-receipt --run run-t52 --node a --receipt "$SUITE_TMP/receipt-t52.json" --postmerge-artifact "$SUITE_TMP/postmerge-t52.json" --pr 52
 assert_eq "0" "$(cat "$SUITE_TMP/t52rec.rc")" "postmerge-ci receipt is recorded for reconciliation"
 assert_contains "$(cat "$SUITE_TMP/t52rec.out")" '"state":"unaccounted"' "child-pass testimony cannot override independently failing postmerge CI"
-assert_contains "$(cat "$SUITE_TMP/t52rec.out")" 'postmerge-required-check-not-passing:ci:failure' "independent postmerge CI failure is named"
+assert_contains "$(cat "$SUITE_TMP/t52rec.out")" 'postmerge-ci-main-push-run-not-passing:501:failure' "independent postmerge CI failure is named"
 
 
 

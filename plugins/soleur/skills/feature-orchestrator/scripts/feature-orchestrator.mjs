@@ -39,9 +39,9 @@ internal verbs:
   record-receipt --run <id> --node <id> --receipt <file> [--postmerge-artifact <file>] [--pr <n>]
   begin-dispatch-execution --run <id> --node <id> --dispatch-id <uuid> --envelope-sha256 <sha256> --session <id> --adapter-pid <pid> --control-secret-sha256 <sha256>
   record-dispatch-execution-failure --run <id> --node <id> --dispatch-id <uuid> --session <id> --process-group-empty <true|false> --detail <text>
-  record-dispatch-child-exit --run <id> --node <id> --dispatch-id <uuid> --session <id> [--exit-code <n>] [--signal <name>]
+  record-dispatch-child-exit --run <id> --node <id> --dispatch-id <uuid> --session <id> --process-group-empty <true|false> [--exit-code <n>] [--signal <name>]
   inspect-dispatch-execution --run <id> --node <id> --dispatch-id <uuid> --session <id>
-  record-dispatch-ack --run <id> --node <id> --dispatch-id <uuid> --envelope-sha256 <sha256> --session <id>
+  record-dispatch-ack --run <id> --node <id> --dispatch-id <uuid> --envelope-sha256 <sha256> --session <id> --child-pid <pid> --child-pgid <pgid> --child-pid-start <token>
   reset-dispatch --run <id> --node <id> --yes [--confirm-child-terminated]
   quarantine-node --run <id> --node <id> --yes
   release-design-claim --run <id> --yes
@@ -351,19 +351,23 @@ function readJsonOrNull(file) {
   }
 }
 
-function writeJson(file, value) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(value)}\n`);
-  fs.renameSync(tmp, file);
-}
-
-
 function writeFileAtomic(file, bytes) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-  fs.writeFileSync(tmp, bytes);
+  const fd = fs.openSync(tmp, "w", 0o600);
+  try {
+    fs.writeFileSync(fd, bytes);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
   fs.renameSync(tmp, file);
+  const dirFd = fs.openSync(path.dirname(file), "r");
+  try { fs.fsyncSync(dirFd); } finally { fs.closeSync(dirFd); }
+}
+
+function writeJson(file, value) {
+  writeFileAtomic(file, `${JSON.stringify(value)}\n`);
 }
 
 function initialNode(graph, runId, node, previews) {
@@ -542,6 +546,16 @@ function adapterProcessAlive(pid, expectedStartToken) {
 function updateStalls(graph, journal, now = new Date().toISOString()) {
   const stallMinutes = positiveInt(journal.stall_after_minutes, 30);
   for (const node of Object.values(journal.nodes)) {
+    if (node.state === "offered" && !node.offer_acceptance_deadline_at) {
+      const offerTransition = [...(journal.transitions ?? [])].reverse().find((transition) => transition.node_id === node.id && transition.to === "offered");
+      node.offered_at = node.offered_at ?? offerTransition?.at ?? now;
+      node.offer_acceptance_deadline_at = offerTransition?.at ? addMinutes(offerTransition.at, 5) : now;
+      journal.reconciliation_events.push({ at: now, node_id: node.id, event: "legacy-offer-deadline-backfilled", deadline_at: node.offer_acceptance_deadline_at });
+    }
+    if (node.state === "offered" && node.dispatch_execution?.state === "starting" && !node.dispatch_execution.acceptance_deadline_at) {
+      node.dispatch_execution.acceptance_deadline_at = node.dispatch_execution.lease_started_at ? addMinutes(node.dispatch_execution.lease_started_at, 5) : now;
+      journal.reconciliation_events.push({ at: now, node_id: node.id, event: "legacy-acceptance-deadline-backfilled", dispatch_id: node.dispatch_id, deadline_at: node.dispatch_execution.acceptance_deadline_at });
+    }
     if (node.state === "offered" && !node.dispatch_execution && node.offer_acceptance_deadline_at && new Date(now) > new Date(node.offer_acceptance_deadline_at)) {
       setNodeState(journal, node, "unaccounted", now, "adapter-lease-not-acquired");
       node.evidence_class = "missing";
@@ -648,8 +662,9 @@ function reconcileWithLiveState(graph, journal, live, at) {
     const exactIssues = issues
       .filter((issue) => exactIssueMatch(issue, journal.run_id, node.id, journal.graph_hash, node.branch, expectedBody, expectedPreview?.title ?? null, Boolean(node.issue || node.attempts > 0 || node.dispatch_id)))
       .sort((left, right) => (Number(left.number ?? normalizeIssueNumber(left.url)) || Number.MAX_SAFE_INTEGER) - (Number(right.number ?? normalizeIssueNumber(right.url)) || Number.MAX_SAFE_INTEGER) || String(left.url).localeCompare(String(right.url)));
-    const exactIssue = exactIssues[0] ?? null;
-    const duplicateIssues = exactIssues.slice(1).map((issue) => issue.url).filter(Boolean);
+    const journaledExactIssue = node.issue ? exactIssues.find((issue) => issue.url === node.issue || (normalizeIssueNumber(issue.url) !== null && normalizeIssueNumber(issue.url) === normalizeIssueNumber(node.issue))) : null;
+    const exactIssue = journaledExactIssue ?? exactIssues[0] ?? null;
+    const duplicateIssues = exactIssues.filter((issue) => issue !== exactIssue).map((issue) => issue.url).filter(Boolean);
     if (duplicateIssues.length) {
       const known = new Set(Array.isArray(node.duplicate_issues) ? node.duplicate_issues : []);
       const newlyObserved = duplicateIssues.filter((duplicate) => !known.has(duplicate));
@@ -679,8 +694,13 @@ function reconcileWithLiveState(graph, journal, live, at) {
     const worktreeArtifact = worktrees.find((item) => item.branch === node.branch && !exactPr);
     const priorWindowArtifact = Boolean(node.prior_unaccepted_execution) && Boolean(exactPr || branchArtifact || worktreeArtifact);
     if (node.prior_unaccepted_execution && !priorWindowArtifact) {
-      events.push({ at, node_id: node.id, event: "reset-artifact-absence-verified", dispatch_id: node.prior_unaccepted_execution.dispatch_id });
-      delete node.prior_unaccepted_execution;
+      if (node.prior_unaccepted_execution.absence_verified_at) {
+        events.push({ at, node_id: node.id, event: "reset-artifact-absence-confirmed", dispatch_id: node.prior_unaccepted_execution.dispatch_id });
+        delete node.prior_unaccepted_execution;
+      } else {
+        node.prior_unaccepted_execution.absence_verified_at = at;
+        events.push({ at, node_id: node.id, event: "reset-artifact-absence-verified", dispatch_id: node.prior_unaccepted_execution.dispatch_id });
+      }
     }
     const ownershipUnknown = node.attempts === 0 || priorWindowArtifact;
     const foreignBranch = ownershipUnknown ? branchArtifact : null;
@@ -875,19 +895,25 @@ function commandReleaseDesignClaim(args) {
 function collectLiveState(graph, journal) {
   const live = { issues: [], pull_requests: [], worktrees: [], errors: [] };
   const gh = ghBin();
-  const issueQueries = [
-    ["issue", "list", "--state", "all", "--limit", "100", "--search", `"feature-orchestrator run: ${journal.run_id}" in:body`, "--json", "number,title,body,url,state"],
-    ["issue", "list", "--state", "all", "--limit", "100", "--author", "@me", "--json", "number,title,body,url,state"]
-  ];
+  const exactIssueQuery = ["issue", "list", "--state", "all", "--limit", "100", "--search", `"feature-orchestrator run: ${journal.run_id}" in:body`, "--json", "number,title,body,url,state"];
+  const issueQueries = [exactIssueQuery];
+  if (journal.issue_creation?.pid) {
+    issueQueries.push(["issue", "list", "--state", "all", "--limit", "100", "--author", "@me", "--json", "number,title,body,url,state"]);
+  }
+  let exactIssueQueryOk = false;
   for (const argv of issueQueries) {
     const issueSearch = spawnSync(gh, argv, { encoding: "utf8", timeout: 10000 });
+    const isExactQuery = argv === exactIssueQuery;
     if (issueSearch.status === 0) {
+      if (isExactQuery) exactIssueQueryOk = true;
       try {
         for (const issue of JSON.parse(issueSearch.stdout)) {
           if (!live.issues.some((item) => item.url === issue.url || Number(item.number) === Number(issue.number))) live.issues.push(issue);
         }
       } catch { live.errors.push("issue-list-json"); }
-    } else live.errors.push(`issue-list:${(issueSearch.stderr || issueSearch.stdout).trim()}`);
+    } else if (isExactQuery || !exactIssueQueryOk) {
+      live.errors.push(`issue-list:${(issueSearch.stderr || issueSearch.stdout).trim()}`);
+    }
   }
   for (const graphNode of graph.nodes) {
     const node = journal.nodes[graphNode.id];
@@ -1085,17 +1111,21 @@ function evaluateRequiredChecksAtMerge(required, runs, headSha, mergedAt) {
 }
 
 function queryCommitChecks(mergeSha, pr) {
-  if (!/^[a-f0-9]{40}$/.test(String(mergeSha ?? ""))) return { ok: false, error: "missing-merge-sha-for-check-query", problems: ["missing-merge-sha-for-check-query"] };
-  if (!/^[a-f0-9]{40}$/.test(String(pr?.headRefOid ?? ""))) return { ok: false, error: "missing-pr-head-sha-for-check-query", problems: ["missing-pr-head-sha-for-check-query"] };
-  if (!pr?.mergedAt) return { ok: false, error: "missing-merge-timestamp", problems: ["missing-merge-timestamp"] };
-  const branch = "main";
-  const rulesQuery = queryGhJson(["--paginate", "--slurp", `repos/:owner/:repo/rules/branches/${branch}`], "branch-rules-query-failed");
-  if (!rulesQuery.ok) return { ok: false, error: rulesQuery.error, problems: ["ci-required-rules-transport-failure"] };
-  if (!Array.isArray(rulesQuery.value) || rulesQuery.value.some((page) => !Array.isArray(page))) return { ok: false, error: "branch-rules-json-shape", problems: ["ci-required-rules-malformed"] };
+  if (!/^[a-f0-9]{40}$/.test(String(mergeSha ?? ""))) return { ok: false, error: "missing-merge-sha-for-check-query", problems: ["missing-merge-sha-for-check-query"], transportIncomplete: false };
+  if (!/^[a-f0-9]{40}$/.test(String(pr?.headRefOid ?? ""))) return { ok: false, error: "missing-pr-head-sha-for-check-query", problems: ["missing-pr-head-sha-for-check-query"], transportIncomplete: false };
+  if (!pr?.mergedAt) return { ok: false, error: "missing-merge-timestamp", problems: ["missing-merge-timestamp"], transportIncomplete: false };
+  const repoQuery = queryGhJson(["repos/:owner/:repo"], "repository-query-failed");
+  if (!repoQuery.ok) return { ok: false, error: repoQuery.error, problems: ["repository-transport-failure"], transportIncomplete: true };
+  const branch = repoQuery.value?.default_branch;
+  if (typeof branch !== "string" || !/^[A-Za-z0-9._/-]+$/.test(branch) || branch.startsWith("-")) return { ok: false, error: "default-branch-malformed", problems: ["default-branch-malformed"], transportIncomplete: false };
+  const encodedBranch = encodeURIComponent(branch);
+  const rulesQuery = queryGhJson(["--paginate", "--slurp", `repos/:owner/:repo/rules/branches/${encodedBranch}`], "branch-rules-query-failed");
+  if (!rulesQuery.ok) return { ok: false, error: rulesQuery.error, problems: ["ci-required-rules-transport-failure"], transportIncomplete: true, default_branch: branch };
+  if (!Array.isArray(rulesQuery.value) || rulesQuery.value.some((page) => !Array.isArray(page))) return { ok: false, error: "branch-rules-json-shape", problems: ["ci-required-rules-malformed"], transportIncomplete: false, default_branch: branch };
   const rules = rulesQuery.value.flat();
   const knownRuleTypes = new Set(["deletion", "non_fast_forward", "creation", "update", "required_linear_history", "required_signatures", "required_status_checks", "merge_queue"]);
   const unknownRuleTypes = [...new Set(rules.map((rule) => rule?.type).filter((type) => type && !knownRuleTypes.has(type)))];
-  if (unknownRuleTypes.length) return { ok: false, error: `unsupported branch rule type(s): ${unknownRuleTypes.join(",")}`, problems: ["ci-required-rules-unsupported"] };
+  if (unknownRuleTypes.length) return { ok: false, error: `unsupported branch rule type(s): ${unknownRuleTypes.join(",")}`, problems: ["ci-required-rules-unsupported"], transportIncomplete: false, default_branch: branch };
   const required = [];
   for (const rule of rules) {
     if (rule?.type !== "required_status_checks") continue;
@@ -1105,32 +1135,44 @@ function queryCommitChecks(mergeSha, pr) {
       }
     }
   }
-  if (!required.length) return { ok: false, error: "required-check-set-empty", problems: ["ci-required-contexts-missing"] };
-  if (required.some((check) => check.integration_id === null)) return { ok: false, error: "required-check-context-unpinned", problems: ["ci-required-context-unpinned"] };
-  const mergeGroupQuery = queryGhJson([`repos/:owner/:repo/actions/runs?event=merge_group&head_sha=${mergeSha}&per_page=100`], "merge-group-query-failed");
-  if (!mergeGroupQuery.ok) return { ok: false, error: mergeGroupQuery.error, problems: ["ci-merge-group-transport-failure"] };
-  if (!Array.isArray(mergeGroupQuery.value?.workflow_runs)) return { ok: false, error: "merge-group-json-shape", problems: ["ci-merge-group-malformed"] };
-  const runsQuery = queryGhJson(["--paginate", "--slurp", `repos/:owner/:repo/commits/${pr.headRefOid}/check-runs?per_page=100&filter=all`], "check-runs-query-failed");
-  if (!runsQuery.ok) return { ok: false, error: runsQuery.error, problems: ["ci-check-runs-transport-failure"] };
-  const pages = Array.isArray(runsQuery.value) ? runsQuery.value : [];
-  if (!pages.every((page) => Array.isArray(page?.check_runs))) return { ok: false, error: "check-runs-json-shape", problems: ["ci-check-runs-malformed"] };
-  const runs = pages.flatMap((page) => page.check_runs);
-  if (!runs.length) return { ok: false, error: "check-runs-empty", problems: ["ci-check-runs-missing"] };
-  const problems = evaluateRequiredChecksAtMerge(required, runs, pr.headRefOid, pr.mergedAt);
-  const postmergeRunsQuery = queryGhJson(["--paginate", "--slurp", `repos/:owner/:repo/commits/${mergeSha}/check-runs?per_page=100&filter=all`], "postmerge-check-runs-query-failed");
-  if (!postmergeRunsQuery.ok) {
-    problems.push("postmerge-ci-check-runs-transport-failure");
+  if (!required.length) return { ok: false, error: "required-check-set-empty", problems: ["ci-required-contexts-missing"], transportIncomplete: false, default_branch: branch };
+  if (required.some((check) => check.integration_id === null)) return { ok: false, error: "required-check-context-unpinned", problems: ["ci-required-context-unpinned"], transportIncomplete: false, default_branch: branch };
+  const problems = [];
+  let transportIncomplete = false;
+  const compareQuery = queryGhJson([`repos/:owner/:repo/compare/${mergeSha}...${encodedBranch}`], "merge-containment-query-failed");
+  if (!compareQuery.ok) {
+    problems.push("postmerge-merge-containment-transport-failure");
+    transportIncomplete = true;
+  } else if (!["ahead", "identical"].includes(compareQuery.value?.status)) {
+    problems.push(`postmerge-merge-commit-not-contained:${compareQuery.value?.status ?? "unknown"}`);
+  }
+  const pushRunsQuery = queryGhJson([`repos/:owner/:repo/actions/runs?event=push&head_sha=${mergeSha}&branch=${encodedBranch}&per_page=100`], "postmerge-push-runs-query-failed");
+  let pushRuns = [];
+  if (!pushRunsQuery.ok) {
+    problems.push("postmerge-ci-push-runs-transport-failure");
+    transportIncomplete = true;
+  } else if (!Array.isArray(pushRunsQuery.value?.workflow_runs)) {
+    problems.push("postmerge-ci-push-runs-malformed");
   } else {
-    const postmergePages = Array.isArray(postmergeRunsQuery.value) ? postmergeRunsQuery.value : [];
-    if (!postmergePages.every((page) => Array.isArray(page?.check_runs))) {
-      problems.push("postmerge-ci-check-runs-malformed");
-    } else {
-      const postmergeRuns = postmergePages.flatMap((page) => page.check_runs);
-      if (!postmergeRuns.length) problems.push("postmerge-ci-check-runs-missing");
-      else problems.push(...evaluateRequiredChecks(required, postmergeRuns, mergeSha).map((problem) => `postmerge-${problem}`));
+    const mergedTime = Date.parse(pr.mergedAt);
+    pushRuns = pushRunsQuery.value.workflow_runs.filter((run) => run.event === "push" && run.head_branch === branch && run.head_sha === mergeSha && Number.isFinite(mergedTime) && Date.parse(run.created_at ?? "") >= mergedTime);
+    if (!pushRuns.length) problems.push("postmerge-ci-main-push-runs-missing");
+    for (const run of pushRuns) {
+      if (run.status !== "completed") {
+        problems.push(`postmerge-ci-main-push-run-pending:${run.id ?? "unknown"}`);
+      } else if (run.conclusion !== "success") {
+        problems.push(`postmerge-ci-main-push-run-not-passing:${run.id ?? "unknown"}:${run.conclusion ?? "null"}`);
+      }
     }
   }
-  return { ok: problems.length === 0, error: problems.length ? problems.join(",") : null, problems, checks: runs, required, authority: "pr-head-at-merge-and-merge-commit-postmerge" };
+  const runsQuery = queryGhJson(["--paginate", "--slurp", `repos/:owner/:repo/commits/${pr.headRefOid}/check-runs?per_page=100&filter=all`], "check-runs-query-failed");
+  if (!runsQuery.ok) return { ok: false, error: runsQuery.error, problems: [...problems, "ci-check-runs-transport-failure"], transportIncomplete: true, default_branch: branch };
+  const pages = Array.isArray(runsQuery.value) ? runsQuery.value : [];
+  if (!pages.every((page) => Array.isArray(page?.check_runs))) return { ok: false, error: "check-runs-json-shape", problems: [...problems, "ci-check-runs-malformed"], transportIncomplete, default_branch: branch };
+  const runs = pages.flatMap((page) => page.check_runs);
+  if (!runs.length) return { ok: false, error: "check-runs-empty", problems: [...problems, "ci-check-runs-missing"], transportIncomplete, default_branch: branch };
+  problems.push(...evaluateRequiredChecksAtMerge(required, runs, pr.headRefOid, pr.mergedAt));
+  return { ok: problems.length === 0, error: problems.length ? problems.join(",") : null, problems, checks: runs, required, authority: "pr-head-at-merge-and-default-branch-push-postmerge", transportIncomplete, default_branch: branch };
 }
 
 function verifyExternalPrEvidence(node, receipt, postmerge, args, journal, prefetchedQuery = null) {
@@ -1144,7 +1186,6 @@ function verifyExternalPrEvidence(node, receipt, postmerge, args, journal, prefe
   const problems = [];
   if (normalizePrNumber(pr.number) !== prNumber) problems.push("pr-number-mismatch");
   if (pr.headRefName !== node.branch) problems.push("pr-branch-mismatch");
-  if (pr.baseRefName !== "main") problems.push("pr-base-branch-mismatch");
   if (pr.isCrossRepository === true) problems.push("pr-cross-repository-head");
   if (!/^[a-f0-9]{40}$/.test(String(pr.headRefOid ?? ""))) problems.push("missing-pr-head-oid");
   if (correlationLine(pr.body, "feature-orchestrator run") !== args.run) problems.push("pr-run-correlation-mismatch");
@@ -1155,9 +1196,11 @@ function verifyExternalPrEvidence(node, receipt, postmerge, args, journal, prefe
   if (Array.isArray(pr.files) && pr.files.some((file) => typeof file?.path === "string" && (file.path.startsWith(".github/workflows/") || file.path.startsWith(".github/actions/")))) problems.push("untrusted-ci-workflow-editing-pr");
   if (!merged) problems.push("pr-not-merged");
   if (!/^[a-f0-9]{40}$/.test(String(mergeSha ?? ""))) problems.push("missing-merge-commit");
+  let checkQuery = null;
   if (merged && /^[a-f0-9]{40}$/.test(String(mergeSha ?? ""))) {
-    const checkQuery = queryCommitChecks(mergeSha, pr);
+    checkQuery = queryCommitChecks(mergeSha, pr);
     problems.push(...checkQuery.problems);
+    if (checkQuery.default_branch && pr.baseRefName !== checkQuery.default_branch) problems.push("pr-base-branch-mismatch");
   }
   const issueNumber = normalizeIssueNumber(node.issue);
   if (issueNumber) {
@@ -1168,7 +1211,7 @@ function verifyExternalPrEvidence(node, receipt, postmerge, args, journal, prefe
   if (postmerge?.merge_commit && mergeSha && postmerge.merge_commit !== mergeSha) problems.push("postmerge-merge-sha-mismatch");
   if (node.pr && normalizePrNumber(node.pr) !== null && normalizePrNumber(node.pr) !== prNumber) problems.push("journaled-pr-mismatch");
   return {
-    transportOk: true,
+    transportOk: !(checkQuery?.transportIncomplete),
     prMerged: merged,
     prNumber,
     mergeSha,
@@ -1246,6 +1289,13 @@ function nextActionSpec(kind, journal, node, context = {}) {
   const autonomous = (argv, extra = {}) => base("autonomous", { executable: process.execPath, argv, ...extra });
   if (kind === "dispatch") return autonomous([...runArgv, "--write-issues"], { action: "run-controller", idempotency_key: `${journal.run_id}/${node.id}/issue-and-dispatch` });
   if (kind === "execute-dispatch") {
+    if (context.sequentialBlocked) {
+      return base("passive", {
+        reason: "degraded sequential mode permits exactly one autonomous offered-child execution at a time",
+        execution_group: `${journal.run_id}/degraded-sequential`,
+        blocked_by: context.sequentialBlockedBy ?? null
+      });
+    }
     return autonomous([adapter, "--envelope", node.dispatch_envelope_path, "--expected-sha256", node.dispatch_envelope_sha256, "--controller", controller, "--harness", "claude-code"], {
       action: "execute-dispatch-adapter",
       idempotency_key: `${journal.run_id}/${node.id}/${node.dispatch_id ?? "no-dispatch"}/adapter-execution`,
@@ -1282,11 +1332,20 @@ function nextActionSpec(kind, journal, node, context = {}) {
       run_id: journal.run_id,
       node_id: node.id,
       dispatch_id: node.dispatch_id,
-      session: node.dispatch_ack?.session ?? null,
+      session: node.dispatch_ack?.session ?? node.dispatch_execution?.session ?? null,
       envelope_path: node.dispatch_envelope_path,
       controller,
+      journal_path: journalPath(journal.run_id),
+      dispatch_execution: node.dispatch_execution ? {
+        state: node.dispatch_execution.state ?? null,
+        adapter_pid: node.dispatch_execution.adapter_pid ?? null,
+        adapter_pid_start: node.dispatch_execution.adapter_pid_start ?? null,
+        failure: node.dispatch_execution.failure ?? null
+      } : null,
+      inspect_command: (node.dispatch_ack?.session ?? node.dispatch_execution?.session) ? [process.execPath, controller, "inspect-dispatch-execution", "--run", journal.run_id, "--node", node.id, "--dispatch-id", node.dispatch_id ?? "", "--session", node.dispatch_ack?.session ?? node.dispatch_execution?.session] : null,
       operator_command: [process.execPath, ...runArgv],
-      receipt_paths: { receipt: node.terminal_receipt, postmerge: node.postmerge_artifact }
+      operator_command_side_effects: { schedules_work: true, may_create_issues: true, may_emit_dispatches: true },
+      receipt_paths: childEvidencePaths(node)
     });
   }
   throw new Error(`unknown machine action kind ${kind}`);
@@ -1295,6 +1354,8 @@ function nextActionSpec(kind, journal, node, context = {}) {
 function statusNodes(graph, journal) {
   const resumeGraph = journal.graph_path ?? "<approved-graph.json>";
   const resume = `node ${shellQuote(fileURLToPath(import.meta.url))} run --graph ${shellQuote(resumeGraph)} --run ${shellQuote(journal.run_id)}${journal.stop_requested ? " --resume" : ""}`;
+  let sequentialExecutionAvailable = true;
+  let sequentialExecutionOwner = null;
   return graph.nodes.map((graphNode) => {
     const node = journal.nodes[graphNode.id];
     const incomplete = graphNode.depends_on.filter((dep) => journal.nodes[dep]?.state !== "complete");
@@ -1347,6 +1408,10 @@ function statusNodes(graph, journal) {
       nextAction = "none";
       nextActionKind = "none";
     }
+    if (nextActionKind === "execute-dispatch" && sequentialExecutionAvailable) {
+      sequentialExecutionAvailable = false;
+      sequentialExecutionOwner = node.id;
+    }
     return {
       id: node.id,
       state: node.state,
@@ -1361,7 +1426,7 @@ function statusNodes(graph, journal) {
       blocker,
       next_action: nextAction,
       next_action_kind: nextActionKind,
-      next_action_spec: nextActionSpec(nextActionKind, journal, node, { incomplete }),
+      next_action_spec: nextActionSpec(nextActionKind, journal, node, { incomplete, sequentialBlocked: nextActionKind === "execute-dispatch" && !sequentialExecutionAvailable, sequentialBlockedBy: sequentialExecutionOwner }),
       links: { issue: node.issue, pr: node.pr, worktree: node.worktree, branch: node.branch },
       foreign_collision: Boolean(node.foreign_collision),
       tally_snapshot: node.tally_snapshot,
@@ -1818,9 +1883,18 @@ function commandBeginDispatchExecution(args) {
       output({ ok: false, error_class: "dispatch-execution-lease-refused", run_id: args.run, node_id: args.node, state: node.state, dispatch_id: node.dispatch_id, envelope_sha256: node.dispatch_envelope_sha256, file_sha256: fileHash });
       process.exit(1);
     }
-    if (node.dispatch_execution && node.dispatch_execution.session !== args.session) {
-      output({ ok: false, error_class: "dispatch-execution-lease-conflict", run_id: args.run, node_id: args.node, dispatch_id: args.dispatch_id, active_session: node.dispatch_execution.session });
-      process.exit(1);
+    if (node.dispatch_execution) {
+      const lease = node.dispatch_execution;
+      const exactReplay = lease.session === args.session
+        && lease.dispatch_id === args.dispatch_id
+        && lease.envelope_sha256 === args.envelope_sha256
+        && lease.adapter_pid === positiveInt(args.adapter_pid, 0)
+        && lease.control_secret_sha256 === args.control_secret_sha256
+        && lease.state === "starting";
+      if (!exactReplay) {
+        output({ ok: false, error_class: "dispatch-execution-lease-conflict", run_id: args.run, node_id: args.node, dispatch_id: args.dispatch_id, active_session: lease.session });
+        process.exit(1);
+      }
     }
     const at = nowIso(args);
     if (!node.dispatch_execution) {
@@ -1891,31 +1965,37 @@ function commandRecordDispatchExecutionFailure(args) {
 function commandInspectDispatchExecution(args) {
   if (!args.run || !args.node || !args.dispatch_id || !args.session) throw new Error("inspect-dispatch-execution requires --run, --node, --dispatch-id, and --session");
   validateSessionId(args.session);
-  return withRunLock(args.run, () => {
-    const journal = loadJournal(args.run);
-    const node = journal.nodes[args.node];
-    if (!node) throw new Error(`unknown node ${args.node}`);
-    const lease = node.dispatch_execution ?? null;
-    const correlated = node.dispatch_id === args.dispatch_id && (!lease || lease.session === args.session);
-    output({
-      ok: true,
-      kind: "inspect-dispatch-execution",
-      schema_version: 1,
-      run_id: args.run,
-      node_id: args.node,
-      dispatch_id: args.dispatch_id,
-      correlated,
-      node_state: node.state,
-      lease,
-      dispatch_ack: node.dispatch_ack ?? null,
-      child_exit: node.child_exit ?? null,
-      deadline_at: node.deadline_at ?? null
-    });
+  const journal = loadJournal(args.run);
+  const node = journal.nodes[args.node];
+  if (!node) throw new Error(`unknown node ${args.node}`);
+  const lease = node.dispatch_execution ?? null;
+  const correlated = node.dispatch_id === args.dispatch_id && (!lease || lease.session === args.session);
+  output({
+    ok: true,
+    kind: "inspect-dispatch-execution",
+    schema_version: 1,
+    run_id: args.run,
+    node_id: args.node,
+    dispatch_id: args.dispatch_id,
+    correlated,
+    node_state: node.state,
+    lease,
+    dispatch_ack: node.dispatch_ack ?? null,
+    child_exit: node.child_exit ?? null,
+    deadline_at: node.deadline_at ?? null
   });
 }
 
 function commandRecordDispatchAck(args) {
-  if (!args.run || !args.node || !args.dispatch_id || !args.session || !args.envelope_sha256) throw new Error("record-dispatch-ack requires --run, --node, --dispatch-id, --session, and --envelope-sha256");
+  if (!args.run || !args.node || !args.dispatch_id || !args.session || !args.envelope_sha256 || !args.child_pid || !args.child_pgid || args.child_pid_start === undefined) throw new Error("record-dispatch-ack requires --run, --node, --dispatch-id, --session, --envelope-sha256, --child-pid, --child-pgid, and --child-pid-start");
+  const childPid = positiveInt(args.child_pid, 0);
+  const childPgid = positiveInt(args.child_pgid, 0);
+  if (childPid !== childPgid) throw new Error("child pid and pgid must match for the detached adapter child");
+  if (process.platform === "linux") {
+    const observedChildPidStart = processStartToken(childPid);
+    if (observedChildPidStart && String(args.child_pid_start) !== observedChildPidStart) throw new Error("child pid start token does not match the live child process");
+    if (!observedChildPidStart && String(args.child_pid_start) !== "" && !/^[0-9]+$/.test(String(args.child_pid_start))) throw new Error("child pid start token is malformed");
+  }
   return withRunLock(args.run, () => {
     const journal = loadJournal(args.run);
     const node = journal.nodes[args.node];
@@ -1942,7 +2022,7 @@ function commandRecordDispatchAck(args) {
     lease.state = "accepted";
     lease.accepted_at = at;
     setNodeState(journal, node, "active", at, "harness-dispatch-accepted");
-    node.dispatch_ack = { at, session: args.session, dispatch_id: args.dispatch_id, envelope_sha256: args.envelope_sha256 };
+    node.dispatch_ack = { at, session: args.session, dispatch_id: args.dispatch_id, envelope_sha256: args.envelope_sha256, child_pid: childPid, child_pgid: childPgid, child_pid_start: String(args.child_pid_start) };
     node.started_at = at;
     node.heartbeat_at = at;
     node.deadline_at = addMinutes(at, journal.deadline_minutes);
@@ -1965,6 +2045,10 @@ function commandResetDispatch(args) {
       process.exit(1);
     }
     const lease = node.dispatch_execution;
+    if (lease && adapterProcessAlive(lease.adapter_pid, lease.adapter_pid_start)) {
+      output({ ok: false, error_class: "dispatch-reset-refused-live-adapter", run_id: args.run, node_id: args.node, state: node.state, adapter_pid: lease.adapter_pid, message: "the recorded pre-acceptance adapter is still live; terminate and verify it before reset so it cannot spawn the original envelope" });
+      process.exit(1);
+    }
     if (lease && lease.state !== "accepted" && args.confirm_child_terminated !== true) {
       output({ ok: false, error_class: "dispatch-reset-refused-unverified-child-termination", run_id: args.run, node_id: args.node, state: node.state, lease_state: lease.state, message: "process-group emptiness is not termination proof; reset requires explicit operator --confirm-child-terminated after independent artifact/process inspection" });
       process.exit(1);
@@ -2033,9 +2117,11 @@ function commandRecordDispatchChildExit(args) {
     const at = nowIso(args);
     const exitCode = args.exit_code === undefined ? null : Number(args.exit_code);
     if (exitCode !== null && !Number.isSafeInteger(exitCode)) throw new Error("exit code must be an integer");
-    const nextExit = { at, exit_code: exitCode, signal: args.signal ? String(args.signal).slice(0, 32) : null };
+    if (!["true", "false"].includes(String(args.process_group_empty ?? ""))) throw new Error("record-dispatch-child-exit requires --process-group-empty <true|false>");
+    const processGroupEmpty = String(args.process_group_empty) === "true";
+    const nextExit = { at, exit_code: exitCode, signal: args.signal ? String(args.signal).slice(0, 32) : null, process_group_empty: processGroupEmpty };
     if (node.child_exit) {
-      const same = node.child_exit.exit_code === nextExit.exit_code && node.child_exit.signal === nextExit.signal;
+      const same = node.child_exit.exit_code === nextExit.exit_code && node.child_exit.signal === nextExit.signal && node.child_exit.process_group_empty === nextExit.process_group_empty;
       output({ ok: same, error_class: same ? undefined : "child-exit-immutable", kind: "record-dispatch-child-exit", schema_version: 1, run_id: args.run, node_id: args.node, dispatch_id: args.dispatch_id, child_exit: node.child_exit, idempotent_replay: same });
       process.exit(same ? 0 : 1);
     }
@@ -2080,13 +2166,65 @@ function commandHeartbeat(args) {
   });
 }
 
-function terminalReceiptReplay(journal, node, nodeId, receiptSha256, postmergeSha256) {
+function terminalReceiptReplay(journal, node, nodeId, receiptSha256, postmergeSha256, explicitPr = null) {
   if (!TERMINAL_CLOSE_STATES.has(node?.state)) return null;
   const priorReceipt = [...(journal.terminal_receipts ?? [])].reverse().find((entry) => entry.node_id === nodeId);
   const recordedReceiptSha256 = node.terminal_receipt_sha256 ?? priorReceipt?.receipt_sha256 ?? null;
   const recordedPostmergeSha256 = node.postmerge_artifact_sha256 ?? priorReceipt?.postmerge_sha256 ?? null;
   if (!receiptSha256 || receiptSha256 !== recordedReceiptSha256 || postmergeSha256 !== recordedPostmergeSha256) return null;
+  if (explicitPr !== null && explicitPr !== undefined) {
+    const recordedPr = priorReceipt?.pr ?? null;
+    if (!Number.isSafeInteger(recordedPr) || recordedPr !== explicitPr) return null;
+  }
   return priorReceipt ?? { evidence: { class: node.evidence_class, ok: node.state === "complete" } };
+}
+
+function jsonDepthWithin(text, maxDepth = 64) {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (const char of text) {
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') inString = true;
+    else if (char === "{" || char === "[") {
+      depth += 1;
+      if (depth > maxDepth) return false;
+    } else if (char === "}" || char === "]") depth -= 1;
+  }
+  return true;
+}
+
+function readEvidenceFile(file, label, maxBytes = 262144) {
+  if (!file) return { bytes: null, problem: null };
+  let fd = null;
+  try {
+    const noFollow = fs.constants.O_NOFOLLOW ?? 0;
+    fd = fs.openSync(file, fs.constants.O_RDONLY | noFollow);
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) return { bytes: null, problem: `${label}-not-regular-file` };
+    if (stat.size > maxBytes) return { bytes: null, problem: `${label}-exceeds-byte-cap` };
+    const bytes = fs.readFileSync(fd);
+    if (bytes.length > maxBytes) return { bytes: null, problem: `${label}-exceeds-byte-cap` };
+    if (!jsonDepthWithin(bytes.toString("utf8"))) return { bytes: null, problem: `${label}-json-depth-cap` };
+    return { bytes, problem: null };
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR"].includes(error?.code)) return { bytes: null, problem: null };
+    return { bytes: null, problem: `${label}-unreadable-or-nonregular` };
+  } finally {
+    if (fd !== null) try { fs.closeSync(fd); } catch { /* already closed */ }
+  }
+}
+
+function storeEvidenceCopy(runId, label, bytes, sha256Hex) {
+  if (!bytes || !/^[a-f0-9]{64}$/.test(String(sha256Hex ?? ""))) return null;
+  const file = path.join(runDir(runId), "evidence", `${label}-${sha256Hex}.json`);
+  if (!fs.existsSync(file)) writeFileAtomic(file, bytes);
+  return file;
 }
 
 function commandRecordReceipt(args) {
@@ -2095,8 +2233,10 @@ function commandRecordReceipt(args) {
   const prefetchJournal = loadJournal(args.run);
   const prefetchNode = prefetchJournal.nodes[args.node];
   if (!prefetchNode) throw new Error(`unknown node ${args.node}`);
-  const receiptBytes = fs.existsSync(args.receipt) ? fs.readFileSync(args.receipt) : null;
-  const postmergeBytes = args.postmerge_artifact && fs.existsSync(args.postmerge_artifact) ? fs.readFileSync(args.postmerge_artifact) : null;
+  const receiptRead = readEvidenceFile(args.receipt, "receipt");
+  const postmergeRead = readEvidenceFile(args.postmerge_artifact, "postmerge-artifact");
+  const receiptBytes = receiptRead.bytes;
+  const postmergeBytes = postmergeRead.bytes;
   const parseEvidenceBytes = (bytes) => {
     if (!bytes) return null;
     try { return JSON.parse(bytes.toString("utf8")); } catch { return null; }
@@ -2105,7 +2245,7 @@ function commandRecordReceipt(args) {
   const postmerge = parseEvidenceBytes(postmergeBytes);
   const receiptSha256 = receiptBytes ? sha256(receiptBytes) : null;
   const postmergeSha256 = postmergeBytes ? sha256(postmergeBytes) : null;
-  const preflightReplay = terminalReceiptReplay(prefetchJournal, prefetchNode, args.node, receiptSha256, postmergeSha256);
+  const preflightReplay = terminalReceiptReplay(prefetchJournal, prefetchNode, args.node, receiptSha256, postmergeSha256, args.pr === undefined ? null : Number(args.pr));
   if (preflightReplay) {
     output({ ok: true, kind: "record-receipt", schema_version: 1, run_id: args.run, node_id: args.node, state: prefetchNode.state, idempotent_replay: true, evidence: preflightReplay.evidence, scope_containment: preflightReplay.scope_containment, tally_snapshot: prefetchNode.tally_snapshot, ledger: prefetchJournal.ledger });
     process.exit(0);
@@ -2122,7 +2262,7 @@ function commandRecordReceipt(args) {
       process.exit(1);
     }
     if (TERMINAL_CLOSE_STATES.has(node.state)) {
-      const replay = terminalReceiptReplay(journal, node, args.node, receiptSha256, postmergeSha256);
+      const replay = terminalReceiptReplay(journal, node, args.node, receiptSha256, postmergeSha256, args.pr === undefined ? null : Number(args.pr));
       if (replay) {
         output({ ok: true, kind: "record-receipt", schema_version: 1, run_id: args.run, node_id: args.node, state: node.state, idempotent_replay: true, evidence: replay.evidence, scope_containment: replay.scope_containment, tally_snapshot: node.tally_snapshot, ledger: journal.ledger });
         process.exit(0);
@@ -2131,13 +2271,14 @@ function commandRecordReceipt(args) {
       process.exit(1);
     }
     const evidenceSecretFindings = [];
+    const evidenceInputProblems = [receiptRead.problem, postmergeRead.problem].filter(Boolean);
     const dispatchCorrelationMismatch = Boolean(node.dispatch_ack && receipt?.dispatch_id !== node.dispatch_id);
     scanSecret(receipt, "receipt", evidenceSecretFindings);
     scanSecret(postmerge, "postmerge_artifact", evidenceSecretFindings);
-    const evidence = (evidenceSecretFindings.length || dispatchCorrelationMismatch) ? {
+    const evidence = (evidenceSecretFindings.length || dispatchCorrelationMismatch || evidenceInputProblems.length) ? {
       class: "malformed-evidence",
       ok: false,
-      reasons: [...(evidenceSecretFindings.length ? ["secret-bearing-evidence"] : []), ...(dispatchCorrelationMismatch ? ["dispatch-correlation-mismatch"] : [])],
+      reasons: [...evidenceInputProblems, ...(evidenceSecretFindings.length ? ["secret-bearing-evidence"] : []), ...(dispatchCorrelationMismatch ? ["dispatch-correlation-mismatch"] : [])],
       findings: evidenceSecretFindings
     } : classifyEvidence({
       receipt,
@@ -2164,13 +2305,25 @@ function commandRecordReceipt(args) {
       evidence.ok = false;
       external.problems.push("success-without-accepted-dispatch-or-adoption");
     }
+    const childExitTerminal = Boolean(node.child_exit) && node.child_exit.process_group_empty === true;
+    if (!childExitTerminal) {
+      if (evidence.ok) {
+        evidence.class = "malformed-evidence";
+        evidence.ok = false;
+      }
+      external.problems.push(node.child_exit ? "child-process-group-not-verified-empty" : "terminal-evidence-before-correlated-child-exit");
+    }
     evidence.reasons = evidence.reasons ?? (evidence.ok ? [] : [evidence.class]);
     if (external.problems.length) evidence.reasons.push(...external.problems.filter((problem) => !evidence.reasons.includes(problem)));
     const beforeState = node.state;
+    const receiptCopy = storeEvidenceCopy(args.run, "terminal-receipt", receiptBytes, receiptSha256);
+    const postmergeCopy = storeEvidenceCopy(args.run, "postmerge-artifact", postmergeBytes, postmergeSha256);
     node.evidence_class = evidence.class;
-    node.terminal_receipt = path.resolve(args.receipt);
+    node.terminal_receipt = receiptCopy ?? (receiptBytes ? path.resolve(args.receipt) : null);
+    node.terminal_receipt_source = path.resolve(args.receipt);
     node.terminal_receipt_sha256 = receiptSha256;
-    if (args.postmerge_artifact) node.postmerge_artifact = path.resolve(args.postmerge_artifact);
+    if (args.postmerge_artifact) node.postmerge_artifact = postmergeCopy ?? (postmergeBytes ? path.resolve(args.postmerge_artifact) : null);
+    if (args.postmerge_artifact) node.postmerge_artifact_source = path.resolve(args.postmerge_artifact);
     node.postmerge_artifact_sha256 = postmergeSha256;
     const expectedPr = args.pr ? Number(args.pr) : receipt?.pr ?? undefined;
     const correlated = Boolean(receipt)
@@ -2183,11 +2336,11 @@ function commandRecordReceipt(args) {
       && typeof node.dispatch_id === "string"
       && receipt.dispatch_id === node.dispatch_id
       && (expectedPr === undefined || receipt.pr === expectedPr);
-    if (evidence.ok) {
+    if (evidence.ok && childExitTerminal) {
       setNodeState(journal, node, "complete", new Date().toISOString(), "terminal-evidence-success");
       node.blocker = null;
       node.next_action = "none";
-    } else if (correlated && evidence.class === "negative-state" && ["failed-permanent", "unaccounted", "paused-budget-capped"].includes(receipt?.terminal_state)) {
+    } else if (correlated && childExitTerminal && evidence.class === "negative-state" && ["failed-permanent", "unaccounted", "paused-budget-capped"].includes(receipt?.terminal_state)) {
       setNodeState(journal, node, receipt.terminal_state, new Date().toISOString(), "correlated-terminal-receipt");
       node.blocker = evidence.reasons.join(";") || "terminal-evidence-negative";
       node.next_action = node.state === "failed-permanent" ? "propagate-permanent-failure" : "reconcile-negative-evidence";
@@ -2220,7 +2373,7 @@ function commandRecordReceipt(args) {
     releaseSlotIfTerminal(journal, node, beforeState, node.state);
     const tally = prefetchedTally;
     node.tally_snapshot = tally;
-    journal.terminal_receipts.push({ node_id: args.node, dispatch_id: node.dispatch_id ?? null, receipt: path.resolve(args.receipt), receipt_sha256: receiptSha256, postmerge_artifact: args.postmerge_artifact ? path.resolve(args.postmerge_artifact) : null, postmerge_sha256: postmergeSha256, pr: external.prNumber ?? null, state: node.state, evidence, scope_containment: scope, recorded_at: new Date().toISOString() });
+    journal.terminal_receipts.push({ node_id: args.node, dispatch_id: node.dispatch_id ?? null, receipt: node.terminal_receipt, receipt_source: node.terminal_receipt_source, receipt_sha256: receiptSha256, postmerge_artifact: node.postmerge_artifact, postmerge_artifact_source: node.postmerge_artifact_source ?? null, postmerge_sha256: postmergeSha256, pr: external.prNumber ?? null, state: node.state, evidence, scope_containment: scope, recorded_at: new Date().toISOString() });
     propagate(graph, journal);
     writeJson(journalPath(args.run), journal);
     output({ ok: true, kind: "record-receipt", schema_version: 1, run_id: args.run, node_id: args.node, state: node.state, evidence, scope_containment: scope, tally_snapshot: tally, ledger: journal.ledger });
@@ -2272,11 +2425,27 @@ function commandFinalReport(args) {
   });
 }
 
-function commandCleanupIssues(args) {
-  if (!args.run) throw new Error("cleanup-issues requires --run <id>");
-  const planJournal = loadJournal(args.run);
+function controllerScriptPath() {
+  return fileURLToPath(import.meta.url);
+}
+
+function callControllerVerb(argv, timeout = 30000) {
+  const result = spawnSync(process.execPath, [controllerScriptPath(), ...argv], { encoding: "utf8", timeout });
+  return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "", error: result.error ?? null };
+}
+
+function lastJsonLine(stdout) {
+  const line = String(stdout ?? "").trim().split(/\r?\n/).filter(Boolean).at(-1);
+  if (!line) return null;
+  try { return JSON.parse(line); } catch { return null; }
+}
+
+function cleanupPlanItems(journal, args, reserveToken = null) {
+  const at = nowIso(args);
   const planned = [];
-  for (const node of Object.values(planJournal.nodes)) {
+  const skipped = [];
+  journal.cleanup_claims = journal.cleanup_claims && typeof journal.cleanup_claims === "object" && !Array.isArray(journal.cleanup_claims) ? journal.cleanup_claims : {};
+  for (const node of Object.values(journal.nodes)) {
     if (args.node && node.id !== args.node) continue;
     const issues = [...new Set([node.issue, ...(Array.isArray(node.duplicate_issues) ? node.duplicate_issues : [])].filter(Boolean))];
     if (!issues.length) continue;
@@ -2286,64 +2455,133 @@ function commandCleanupIssues(args) {
       const key = `${node.id}:${node.state}:${action.label}:${issue}`;
       const legacyKey = `${node.id}:${node.state}:${action.label}`;
       if (node.cleanup.includes(key) || (issue === node.issue && node.cleanup.includes(legacyKey))) continue;
+      const existing = journal.cleanup_claims[key];
+      if (!reserveToken && existing?.status === "claimed") continue;
+      if (reserveToken && existing?.status === "claimed" && existing.token !== reserveToken && Date.parse(existing.expires_at ?? "") > Date.parse(at)) {
+        skipped.push({ node_id: node.id, issue, key, reason: "cleanup-already-claimed" });
+        continue;
+      }
+      if (reserveToken && ["completed", "stale-after-write"].includes(existing?.status)) continue;
       const commands = [["issue", "edit", issue, "--add-label", action.label]];
       if (action.close) commands.push(["issue", "edit", issue, "--remove-label", "orchestrator-blocked"], ["issue", "close", issue]);
       commands.push(["issue", "comment", issue, "--body", action.body]);
       const rendered = commands.map((command) => `gh ${command.map((part) => part.includes(" ") || part.includes("\n") ? JSON.stringify(part) : part).join(" ")}`);
       planned.push({ node_id: node.id, state: node.state, issue, key, action, commands, rendered });
-    }
-  }
-
-  if (args.dry_run) {
-    output({ ok: true, kind: "cleanup-issues", schema_version: 1, run_id: args.run, actions: planned.map((item) => ({ node_id: item.node_id, state: item.state, issue: item.issue, dry_run: true, commands: item.rendered })), errors: [] });
-    return;
-  }
-
-  if (planned.length) {
-    for (const label of ["orchestrator-terminal", "orchestrator-blocked"]) {
-      spawnSync(ghBin(), ["label", "create", label, "--force"], { encoding: "utf8", timeout: 10000 });
-    }
-  }
-  const executions = planned.map((item) => {
-    let failed = null;
-    for (const command of item.commands) {
-      const result = spawnSync(ghBin(), command, { encoding: "utf8", timeout: 10000 });
-      if (result.status !== 0) {
-        failed = `${command.join(" ")}: ${result.stderr || result.stdout}`;
-        break;
+      if (reserveToken) {
+        journal.cleanup_claims[key] = { token: reserveToken, status: "claimed", node_id: node.id, issue, state: node.state, label: action.label, claimed_at: at, expires_at: addMinutes(at, 15) };
       }
     }
-    return { ...item, failed };
-  });
+  }
+  return { planned, skipped };
+}
 
+function commandCleanupIssuesPlanInternal(args) {
+  if (!args.run || !args.token) throw new Error("cleanup-issues-plan-internal requires --run and --token");
+  if (!/^[a-f0-9]{32}$/.test(String(args.token))) throw new Error("cleanup token is malformed");
   return withRunLock(args.run, () => {
     const journal = loadJournal(args.run);
+    const { planned, skipped } = cleanupPlanItems(journal, args, args.dry_run ? null : args.token);
+    if (!args.dry_run) writeJson(journalPath(args.run), journal);
+    output({ ok: true, kind: "cleanup-issues-plan", schema_version: 1, run_id: args.run, token: args.token, dry_run: Boolean(args.dry_run), planned, skipped });
+  });
+}
+
+function commandCleanupIssuesFinalizeInternal(args) {
+  if (!args.run || !args.token || !args.results) throw new Error("cleanup-issues-finalize-internal requires --run, --token, and --results");
+  return withRunLock(args.run, () => {
+    const journal = loadJournal(args.run);
+    journal.cleanup_claims = journal.cleanup_claims && typeof journal.cleanup_claims === "object" && !Array.isArray(journal.cleanup_claims) ? journal.cleanup_claims : {};
+    const payload = readJson(args.results);
+    if (payload?.token !== args.token || !Array.isArray(payload.executions)) throw new Error("cleanup results payload is malformed or token-mismatched");
     const actions = [];
     const errors = [];
-    for (const execution of executions) {
+    for (const execution of payload.executions) {
       const node = journal.nodes[execution.node_id];
-      if (execution.failed) {
-        errors.push({ node_id: execution.node_id, issue: execution.issue, error: execution.failed });
-        continue;
-      }
-      if (!node || node.issue !== execution.issue && !(Array.isArray(node?.duplicate_issues) && node.duplicate_issues.includes(execution.issue))) {
+      const claim = journal.cleanup_claims[execution.key];
+      if (!node) {
         errors.push({ node_id: execution.node_id, issue: execution.issue, error: "cleanup-correlation-stale" });
         continue;
       }
-      if (node.state !== execution.state) {
-        errors.push({ node_id: execution.node_id, issue: execution.issue, error: `cleanup-state-stale:${node.state}` });
+      const alreadyComplete = node.cleanup.includes(execution.key) || (execution.issue === node.issue && node.cleanup.includes(`${execution.node_id}:${execution.state}:${execution.action.label}`));
+      if (alreadyComplete && !claim) {
+        actions.push({ node_id: node.id, state: node.state, issue: execution.issue, dry_run: false, commands: execution.rendered, idempotent_replay: true });
         continue;
       }
-      if (!node.cleanup.includes(execution.key)) {
-        node.cleanup.push(execution.key);
-        writeJson(journalPath(args.run), journal);
+      if (!claim || claim.token !== args.token) {
+        errors.push({ node_id: execution.node_id, issue: execution.issue, error: "cleanup-claim-missing-or-token-mismatch" });
+        continue;
       }
+      if (execution.failed) {
+        claim.status = "failed";
+        claim.failed_at = nowIso(args);
+        claim.error = execution.failed;
+        claim.completed_steps = execution.completed_steps ?? 0;
+        errors.push({ node_id: execution.node_id, issue: execution.issue, error: execution.failed, side_effect_steps_completed: execution.completed_steps ?? 0 });
+        continue;
+      }
+      const correlated = node.issue === execution.issue || (Array.isArray(node.duplicate_issues) && node.duplicate_issues.includes(execution.issue));
+      if (!correlated || node.state !== execution.state) {
+        claim.status = "stale-after-write";
+        claim.stale_at = nowIso(args);
+        claim.observed_state = node.state;
+        errors.push({ node_id: execution.node_id, issue: execution.issue, error: correlated ? `cleanup-state-stale:${node.state}` : "cleanup-correlation-stale", side_effects_applied: true });
+        continue;
+      }
+      if (!node.cleanup.includes(execution.key)) node.cleanup.push(execution.key);
+      delete journal.cleanup_claims[execution.key];
       actions.push({ node_id: node.id, state: node.state, issue: execution.issue, dry_run: false, commands: execution.rendered });
     }
     writeJson(journalPath(args.run), journal);
     output({ ok: errors.length === 0, kind: "cleanup-issues", schema_version: 1, run_id: args.run, actions, errors });
     if (errors.length) process.exit(1);
   });
+}
+
+function commandCleanupIssues(args) {
+  if (!args.run) throw new Error("cleanup-issues requires --run <id>");
+  const token = crypto.randomBytes(16).toString("hex");
+  const planArgv = ["cleanup-issues-plan-internal", "--run", args.run, "--token", token];
+  if (args.node) planArgv.push("--node", args.node);
+  if (args.dry_run) planArgv.push("--dry-run");
+  const planCall = callControllerVerb(planArgv);
+  if (planCall.status !== 0) {
+    process.stdout.write(planCall.stdout);
+    process.stderr.write(planCall.stderr);
+    process.exit(planCall.status ?? 1);
+  }
+  const plan = lastJsonLine(planCall.stdout);
+  if (!plan?.ok) {
+    output({ ok: false, error_class: "cleanup-plan-malformed", run_id: args.run });
+    process.exit(1);
+  }
+  if (args.dry_run) {
+    output({ ok: true, kind: "cleanup-issues", schema_version: 1, run_id: args.run, actions: plan.planned.map((item) => ({ node_id: item.node_id, state: item.state, issue: item.issue, dry_run: true, commands: item.rendered })), errors: [] });
+    return;
+  }
+  if (plan.planned.length) {
+    for (const label of ["orchestrator-terminal", "orchestrator-blocked"]) {
+      spawnSync(ghBin(), ["label", "create", label, "--force"], { encoding: "utf8", timeout: 10000 });
+    }
+  }
+  const executions = plan.planned.map((item) => {
+    let failed = null;
+    let completedSteps = 0;
+    for (const command of item.commands) {
+      const result = spawnSync(ghBin(), command, { encoding: "utf8", timeout: 10000 });
+      if (result.status !== 0) {
+        failed = `${command.join(" ")}: ${result.stderr || result.stdout}`;
+        break;
+      }
+      completedSteps += 1;
+    }
+    return { ...item, failed, completed_steps: completedSteps };
+  });
+  const resultsFile = path.join(runDir(args.run), `cleanup-results.${token}.json`);
+  writeJson(resultsFile, { schema_version: 1, token, run_id: args.run, executions });
+  const finalize = callControllerVerb(["cleanup-issues-finalize-internal", "--run", args.run, "--token", token, "--results", resultsFile]);
+  process.stdout.write(finalize.stdout);
+  process.stderr.write(finalize.stderr);
+  process.exit(finalize.status ?? 1);
 }
 
 function main() {
@@ -2376,6 +2614,8 @@ function main() {
     if (verb === "record-heartbeat") return commandHeartbeat(args);
     if (verb === "final-report") return commandFinalReport(args);
     if (verb === "cleanup-issues") return commandCleanupIssues(args);
+    if (verb === "cleanup-issues-plan-internal") return commandCleanupIssuesPlanInternal(args);
+    if (verb === "cleanup-issues-finalize-internal") return commandCleanupIssuesFinalizeInternal(args);
     throw new Error(`unknown verb ${verb}`);
   } catch (error) {
     dieInternal(error);

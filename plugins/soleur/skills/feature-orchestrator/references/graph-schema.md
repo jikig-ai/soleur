@@ -62,9 +62,9 @@ Defaults are max 5 features and concurrency 2. Hard stops are 10 features and co
 - `malformed-evidence`: JSON shape/key correlation is wrong;
 - `missing-evidence`: required artifact or receipt is absent;
 - `timeout`: deadline expired;
-- `success`: the controller independently verifies PR merge state, approved branch, merge commit, and final changed paths through GitHub; the postmerge artifact passes consistently; and receipt correlates exactly by run id, node id, branch, and PR.
+- `success`: the controller independently verifies PR merge state, approved branch, merge commit containment in the repository default branch, required checks green on the PR head at merge time, successful default-branch `event=push` workflow execution for the merge commit, and final changed paths through GitHub; the postmerge artifact passes consistently; and receipt correlates exactly by run id, node id, branch, dispatch, and PR.
 
-Missing or malformed evidence is fail-closed. The postmerge artifact must carry the final merged diff in `changed_paths`; absent or non-string path entries, replacement `scope_paths`, nonempty `blocking_failures`, or invalid verification component states are malformed evidence, never a vacuous scope pass. Child issue closure is informational only. A merged diff outside the node file hints or inside exclusions is a scope-containment violation: the node is not complete even when PR/postmerge/receipt evidence otherwise passes.
+Missing or malformed evidence is fail-closed. The postmerge artifact schema is closed to its documented keys. It must carry the final merged diff in `changed_paths`; absent or non-string path entries, replacement `scope_paths`, invalid verification component states, non-string/empty `blocking_failures` entries, or `verified_at` earlier than the independently observed merge timestamp are malformed evidence. Nonempty valid `blocking_failures` or honest negative component states (`failed`, `cant-run`, `unverified`) are negative evidence, not malformed evidence and never a vacuous scope pass. Child issue closure is informational only. A merged diff outside the node file hints or inside exclusions is a scope-containment violation: the node is not complete even when PR/postmerge/receipt evidence otherwise passes.
 
 ## Dispatch and status surfaces
 
