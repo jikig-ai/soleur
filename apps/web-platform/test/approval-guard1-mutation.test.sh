@@ -155,6 +155,7 @@ assert_fixture_dir() {
   esac
 }
 assert_fixture_dir "$SB"
+# shellcheck disable=SC2329 # invoked indirectly by the EXIT trap
 cleanup() { assert_fixture_dir "$SB"; rm -rf "$SB"; }
 trap cleanup EXIT
 
@@ -793,8 +794,13 @@ APPCOPY="$SB/apps/web-platform"
 mkdir -p "$PRISTINE" "$APPCOPY" || exit 2
 # vitest.config.ts and its global setup reach ../../../plugins/soleur/test/lib/*: mirror that layout (read-only symlink; no mutant edits plugins/).
 ln -s "$REPO/plugins" "$SB/plugins" || exit 2
-# Some suites read knowledge-base (read-only symlink as well).
-[ -d "$REPO/knowledge-base" ] && { ln -s "$REPO/knowledge-base" "$SB/knowledge-base" || exit 2; }
+# Deliberately no live knowledge-base symlink: the mutation oracle must not be influenced by repository markdown
+# (#12717). Suites that exercise knowledge-base behavior synthesize their own fixture repositories; if a future judge
+# genuinely needs live KB input, its control run must fail here until the markdown-only applicability proof is revisited.
+if [ -e "$SB/knowledge-base" ] || [ -L "$SB/knowledge-base" ]; then
+  printf 'HALT: live knowledge-base reached the mutation sandbox; markdown-only applicability proof is void\n'
+  exit 2
+fi
 
 # Tracked-file status of the WHOLE app tree before and after: the battery must leave no mutated source behind.
 git_status() { git -C "$APP" status --porcelain -- . 2>/dev/null | sort; }

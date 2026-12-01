@@ -8,8 +8,9 @@
 # unknown paths, scripts under knowledge-base/, malformed rows, mode irregularities, deletion/rename/typechange,
 # empty diffs, non-PR events, or broken classifier argv — runs the battery or fails closed.
 #
-# ASSEMBLY. The shipped classifier is executed directly over fixture raw rows (never a mirror), and the real
-# test-webplat-mutations job section in ci.yml is pinned structurally: checkout -> detect -> skip recorder/setup ->
+# ASSEMBLY. The shipped classifier is smoke-tested directly over the consumer polarity rows (never a mirror); the
+# exhaustive row/mode grammar remains pinned once in ci-shard-totality-skip.test.sh rather than duplicated per consumer.
+# The real test-webplat-mutations job section in ci.yml is pinned structurally: checkout -> detect -> skip recorder/setup ->
 # battery, base-ref classifier extraction, exact Boolean validation, `!= 'false'` execution gates, explicit SKIP
 # notice/summary, unchanged matrix membership, and no rows matrix key in this issue.
 set -uo pipefail
@@ -56,22 +57,12 @@ echo "── classifier artifact"
 if [ -x "$CLASSIFIER" ]; then pass "classifier exists and is executable"; else fail "classifier missing/not executable: $CLASSIFIER"; fi
 
 echo "── decision fixtures"
-expect_verdict "kb markdown only may skip" false pull_request "$(mrow knowledge-base/project/learnings/x.md)"
 expect_verdict "root and kb markdown together may skip" false pull_request "$(arow knowledge-base/a.md; mrow README.md)"
 expect_verdict "markdown plus app source runs" true pull_request "$(mrow knowledge-base/a.md; mrow apps/web-platform/server/approval/gate.ts)"
 expect_verdict "shell script under knowledge-base runs" true pull_request "$(mrow knowledge-base/x.sh)"
-expect_verdict "unknown non-markdown path runs" true pull_request "$(mrow docs/legal/x.md)"
 expect_verdict "empty diff runs" true pull_request ''
 expect_verdict "malformed raw row runs" true pull_request $'knowledge-base/a.md\n'
-expect_verdict "malformed first row dominates a valid second row" true pull_request $'junk\n'"$(mrow knowledge-base/a.md)"
-expect_verdict "deleted markdown runs" true pull_request "$(raw_row D 100644 000000 knowledge-base/a.md)"
-expect_verdict "renamed markdown runs" true pull_request "$(raw_row R100 100644 100644 $'knowledge-base/a.md\tknowledge-base/b.md')"
-expect_verdict "typechanged markdown runs" true pull_request "$(raw_row T 100644 120000 knowledge-base/a.md)"
-expect_verdict "C-quoted markdown path runs" true pull_request "$(mrow '"knowledge-base/x\ny.md"')"
-expect_verdict "executable markdown runs" true pull_request "$(raw_row A 000000 100755 knowledge-base/x.md)"
-expect_verdict "symlinked markdown runs" true pull_request "$(raw_row A 000000 120000 knowledge-base/x.md)"
 expect_verdict "mode-changing markdown modification runs" true pull_request "$(raw_row M 100644 100755 README.md)"
-expect_verdict "add with non-null old mode runs" true pull_request "$(raw_row A 100644 100644 knowledge-base/x.md)"
 
 echo "── non-PR events and argv failures"
 for event in push merge_group workflow_dispatch schedule; do
@@ -96,7 +87,28 @@ require_line "matrix retains approval battery" 'approval-guard1-mutation'
 require_line "matrix retains destroy battery" 'destroy-ask-mutation'
 require_line "matrix retains home-census battery" 'home-census-mutations'
 require_line "matrix batteries remain one inline list" 'battery: ["approval-guard1-mutation", "destroy-ask-mutation", "home-census-mutations"]'
+require_line "checkout preserves full history for merge-base classification" 'fetch-depth: 0'
 if printf '%s\n' "$section" | grep -qE '^[[:space:]]+rows:'; then fail "no rows matrix key is introduced"; else pass "no rows matrix key is introduced"; fi
+if python3 - "$CI_YML" >/dev/null <<'PY'
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1]))
+matrix = doc["jobs"]["test-webplat-mutations"]["strategy"]["matrix"]
+expected = {"battery": ["approval-guard1-mutation", "destroy-ask-mutation", "home-census-mutations"]}
+if matrix != expected:
+    raise SystemExit(f"matrix drift: {matrix!r}")
+steps = doc["jobs"]["test-webplat-mutations"]["steps"]
+names = [s.get("name", "") for s in steps]
+di = names.index("Classify webplat-mutations applicability")
+for s in steps[di + 1:]:
+    want = "steps.detect.outputs.run_battery == 'false'" if s.get("name") == "Record webplat-mutations skip verdict" else "steps.detect.outputs.run_battery != 'false'"
+    if s.get("if") != want:
+        raise SystemExit(f"post-detect step {s.get('name')!r} gate drift: {s.get('if')!r}")
+PY
+then
+  pass "matrix and every post-detect step gate match the exact contract"
+else
+  fail "matrix or post-detect step gates drifted from the exact contract"
+fi
 
 checkout_line="$(printf '%s\n' "$section" | grep -nF 'uses: actions/checkout@' | head -1 | cut -d: -f1)"
 detect_line="$(printf '%s\n' "$section" | grep -nF 'name: Classify webplat-mutations applicability' | head -1 | cut -d: -f1)"
@@ -110,14 +122,14 @@ else
 fi
 
 require_line "base-ref classifier is the PR judge" 'git show "origin/${GITHUB_BASE_REF}:scripts/ci-shard-totality-classify.sh"'
-require_line "raw merge-base diff feeds the classifier" 'git diff --raw --no-color --no-ext-diff --ignore-submodules=none "origin/${GITHUB_BASE_REF}...HEAD"'
+require_line "detect step declares the PR head endpoint" "PR_HEAD_SHA: \${{ github.event.pull_request.head.sha || '' }}"
+require_line "raw merge-base-to-PR-head diff feeds the classifier" 'git diff --raw --no-color --no-ext-diff --ignore-submodules=none "origin/${GITHUB_BASE_REF}...$PR_HEAD_SHA"'
+require_line "PR head object availability is enforced before diffing" 'git cat-file -e "$PR_HEAD_SHA^{commit}"'
 require_line "classifier output is exactly validated" "webplat-mutations classifier emitted invalid verdict"
 require_line "run_battery output is emitted" 'echo "run_battery=$RUN_BATTERY" >> "$GITHUB_OUTPUT"'
 require_line "enum-failure fallback forces execution" 'RUN_BATTERY=true'
 require_line "git stderr is captured for fallback diagnostics" 'GIT_ERR'
-require_line "known non-PR events use the checked-out classifier" 'bash scripts/ci-shard-totality-classify.sh "$EVENT_NAME" </dev/null'
-require_line "unknown events fail closed by running" "webplat-mutations classifier received unknown event"
-require_line "unknown-event fallback forces execution" 'RUN_BATTERY=true ;;'
+require_line "non-PR events are constant-folded to full execution" '            RUN_BATTERY=true'
 require_line "explicit uppercase skip notice exists" '::notice::SKIP webplat-mutations: markdown-only diff'
 require_line "explicit uppercase skip summary exists" '**SKIP webplat-mutations: markdown-only diff**'
 require_line "leg-count contract is documented" "the \`test\` aggregator's leg contract is unchanged"
@@ -152,6 +164,48 @@ if [ -n "$detect_block" ] && ! grep -qE '^[[:space:]]+if:' <<<"$detect_block"; t
 else
   fail "detect step is conditional or missing"
 fi
+if grep -qF 'bash scripts/ci-shard-totality-classify.sh' <<<"$detect_block"; then
+  fail "non-PR verdict must not execute the candidate classifier"
+else
+  pass "non-PR verdict never executes the candidate classifier"
+fi
+if grep -qE 'github\.event\.action|EVENT_ACTION|ACTION' <<<"$detect_block"; then
+  fail "webplat mutation skip must be action-independent"
+else
+  pass "webplat mutation skip is action-independent"
+fi
+if grep -qxF '        id: detect' <<<"$detect_block"; then
+  pass "detect step binds the id consumed by every gate"
+else
+  fail "detect step lacks exact id: detect"
+fi
+invalid_line="$(grep -nF 'classifier emitted invalid verdict' <<<"$detect_block" | head -1 | cut -d: -f1)"
+output_line="$(grep -nF 'echo "run_battery=$RUN_BATTERY" >> "$GITHUB_OUTPUT"' <<<"$detect_block" | head -1 | cut -d: -f1)"
+if [ -n "$invalid_line" ] && [ -n "$output_line" ] && [ "$invalid_line" -lt "$output_line" ]; then
+  pass "Boolean validation precedes output emission"
+else
+  fail "Boolean validation does not precede output emission (invalid=${invalid_line:-none} output=${output_line:-none})"
+fi
+if grep -qF 'test-webplat-mutations|Classify webplat-mutations applicability|scripts/ci-shard-totality-classify.sh' "$REPO_ROOT/plugins/soleur/test/ci-classify-step-exec.test.sh"; then
+  pass "executed-classifier harness covers the webplat detect step"
+else
+  fail "executed-classifier harness does not cover the webplat detect step"
+fi
+if python3 "$REPO_ROOT/plugins/soleur/test/ci-webplat-mutations-kb-census.py" >/dev/null 2>&1; then
+  pass "mechanical census finds no live allowlisted-markdown reach"
+else
+  fail "mechanical census found live or unclassified allowlisted-markdown reach"
+fi
+if grep -qF 'live knowledge-base reached the mutation sandbox' "$REPO_ROOT/apps/web-platform/test/approval-guard1-mutation.test.sh"; then
+  pass "approval battery refuses live knowledge-base in its mutation sandbox"
+else
+  fail "approval battery lacks live knowledge-base isolation refusal"
+fi
+if grep -E '^[[:space:]]*ln[[:space:]].*knowledge-base' "$REPO_ROOT/apps/web-platform/test/approval-guard1-mutation.test.sh" >/dev/null; then
+  fail "approval battery links knowledge-base into its mutation sandbox"
+else
+  pass "approval battery has no knowledge-base link command"
+fi
 skip_block="$(step_block "Record webplat-mutations skip verdict")"
 if grep -qxF "        if: steps.detect.outputs.run_battery == 'false'" <<<"$skip_block"; then
   pass "skip recorder is gated on exact false"
@@ -160,5 +214,10 @@ else
 fi
 
 echo
+total=$((PASS + FAIL))
+if [ "$total" -lt 58 ]; then
+  printf '[FATAL] assertion floor: only %s assertions ran, want >=58\n' "$total" >&2
+  exit 1
+fi
 printf 'Guard: %s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -15,7 +15,7 @@ This is a CI-correctness change, not a test-strength reduction. The skip is allo
 
 ## Problem Statement
 
-#12654 moved the three web-platform mutation batteries onto dedicated `test-webplat-mutations` matrix legs. That fixed the duplicated vitest-shard cost, but the dominant `approval-guard1-mutation` leg remains long enough to bind the `test` umbrella on merge-queue runs. The deferred `--rows` split was never re-priced against fresh evidence, and ordinary markdown-only pull requests still pay the whole mutation setup+battery cost even though such a diff cannot reach the batteries' mutation subjects.
+#12654 moved the three web-platform mutation batteries onto dedicated `test-webplat-mutations` matrix legs. That fixed the duplicated vitest-shard cost, but `approval-guard1-mutation` remains above the ~20-minute internal goal; fresh review evidence qualifies that it was not the umbrella critical path in the sampled runs, so row-split benefit must be proven rather than assumed. The deferred `--rows` split was never re-priced against fresh evidence, and markdown-only pull requests still pay the whole mutation setup+battery cost in oracle-lane fallback shapes even though such a diff cannot reach the batteries' mutation subjects under the consumer-specific isolation proof.
 
 ## Solution Overview
 
@@ -117,7 +117,7 @@ Why not a shared lib: CI executes the judge from a base-ref `git show` copy, whe
 
 ### Subject-reach proof
 
-`approval-guard1-mutation.test.sh` mutates application TypeScript/SQL/probe files named in its embedded table (`server/approval/*`, `server/git-*`, `server/push-branch.ts`, `server/ws-handler.ts`, `server/github-tools.ts`, `supabase/migrations/180_approval_request.sql`, and related app files). The other two batteries likewise mutate executable app/test surfaces. None reads repository markdown as code or test input. A diff limited to `knowledge-base/**/*.md` or root-level `*.md` therefore cannot alter mutation subjects, the battery harness, dependencies, or workflow behavior. A shell script under `knowledge-base/`, unknown paths, binary/zero-hunk shapes, renames/deletes/typechanges, symlinks, exec bits, and mode-changing rows all run because they are outside the exact raw-row/mode/path allowlist.
+`approval-guard1-mutation.test.sh` mutates application TypeScript/SQL/probe files named in its embedded table (`server/approval/*`, `server/git-*`, `server/push-branch.ts`, `server/ws-handler.ts`, `server/github-tools.ts`, `supabase/migrations/180_approval_request.sql`, and related app files). The other two batteries likewise mutate executable app/test surfaces. The consumer-specific reach boundary is structural rather than a broad claim that no suite anywhere reads markdown: the approval battery copies only `apps/web-platform`, does not link the live repository `knowledge-base/` into its sandbox, and exposes no repository-root `*.md` through that copy. Suites that exercise knowledge-base behavior synthesize their own fixture repositories. A diff limited to `knowledge-base/**/*.md` or root-level `*.md` therefore cannot alter mutation subjects, oracle input, the battery harness, dependencies, or workflow behavior. A shell script under `knowledge-base/`, unknown paths, binary/zero-hunk shapes, renames/deletes/typechanges, symlinks, exec bits, and mode-changing rows all run because they are outside the exact raw-row/mode/path allowlist.
 
 ### In-job rather than job-level skip
 
@@ -137,17 +137,17 @@ Fresh green `merge_group` CI evidence collected 2026-12-01 (job start→completi
 | 46705889131 | 1245 | 237 | 104 |
 | 46692090730 | 1501 | 278 | 142 |
 
-Sorted approval durations: 1213, 1242, 1245, 1266, 1267, 1501, 1654 seconds. Median = **1266 s (21.1 min)**; latest run = **1654 s (27.6 min)**. This is stale-evidence-refreshed confirmation, not reliance on the old 1493 s/27.7 min figures. Even after classifier savings, merge-group runs never skip, so the merge-queue critical path remains above the ~20 minute internal goal. The issue's “file or land” fork is therefore satisfied by **filing the `--rows` split follow-up**. Landing it here is rejected because a two-arm approval split adds a matrix child and violates the unchanged leg-count acceptance criterion unless a broader, separately reviewed leg-contract migration is undertaken.
+Sorted approval durations: 1213, 1242, 1245, 1266, 1267, 1501, 1654 seconds. Median = **1266 s (21.1 min)**; latest run = **1654 s (27.6 min)**. This is stale-evidence-refreshed confirmation, not reliance on the old 1493 s/27.7 min figures. Even after classifier savings, merge-group runs never skip, so the approval leg itself remains above the ~20 minute internal goal. The same fresh sample does **not** establish umbrella wall-clock benefit: approval finished before a longer `test-scripts` sibling in every sampled run, so the split follow-up must first validate critical-path benefit and duplicated fixed control/setup cost rather than assuming duration shortening equals umbrella savings. The issue's duration-based “file or land” fork is nevertheless satisfied by **filing the `--rows` split follow-up** with that validation explicit. Landing it here is rejected because a two-arm approval split adds a matrix child and violates the unchanged leg-count acceptance criterion unless a broader, separately reviewed leg-contract migration is undertaken.
 
 Implementation-time confirmation: before filing, repeat the same jobs-API measurement over the newest green merge-group runs available then. File only if the median remains >1200 s or the latest critical-path evidence still names approval-guard1. If it no longer does, record the negative result in the PR and do not file a speculative split.
 
 ## Implementation Steps
 
 1. Add `Classify webplat-mutations applicability` to `.github/workflows/ci.yml` immediately after checkout in `test-webplat-mutations`.
-   - On `pull_request`, capture `git diff --raw --no-color --no-ext-diff --ignore-submodules=none origin/${GITHUB_BASE_REF}...HEAD` and extract `git show origin/${GITHUB_BASE_REF}:scripts/ci-shard-totality-classify.sh` into `$RUNNER_TEMP`.
-   - If either git operation fails, warning-log stderr plus shallow/base/head/uid diagnostics and force `APPLICABLE=true`.
+   - On `pull_request`, capture `git diff --raw --no-color --no-ext-diff --ignore-submodules=none origin/${GITHUB_BASE_REF}...$PR_HEAD_SHA`, where `PR_HEAD_SHA` is `github.event.pull_request.head.sha` and the object is validated with `git cat-file -e` before diffing and extract `git show origin/${GITHUB_BASE_REF}:scripts/ci-shard-totality-classify.sh` into `$RUNNER_TEMP`.
+   - If either git operation fails, warning-log stderr plus shallow/base/head/uid diagnostics and force `RUN_BATTERY=true`.
    - Invoke the base-copy classifier with a here-string (not a pipe) and validate output is exactly `true` or `false`; anything else exits 1.
-   - On non-PR events invoke the checked-out classifier for its event fail-closed contract; `merge_group`, `push`, `workflow_dispatch`, and `schedule` all produce `true` (unknown events non-zero).
+   - On every non-PR event constant-fold `RUN_BATTERY=true`; never invoke the checked-out candidate classifier there. `merge_group`, `push`, `workflow_dispatch`, `schedule`, and unknown events therefore run the full battery structurally.
    - Emit `run_battery=true|false` and a notice naming `webplat-mutations`.
 2. Add `Record webplat-mutations skip verdict` gated on `run_battery == 'false'` that emits `::notice::SKIP webplat-mutations: markdown-only diff` and writes the same `SKIP ...` line to `$GITHUB_STEP_SUMMARY`.
 3. Gate every expensive setup step and `Run mutation battery` with `steps.detect.outputs.run_battery != 'false'`. Use `!= 'false'` so absent/unexpected output runs, never skips.
@@ -169,7 +169,7 @@ Implementation-time confirmation: before filing, repeat the same jobs-API measur
 
 - `.github/workflows/ci.yml` — add detect/skip steps and step gates in `test-webplat-mutations` only.
 - `scripts/ci-shard-totality-classify.sh` — comments/header only; no executable behavior change.
-- `knowledge-base/engineering/architecture/decisions/ADR-276-ci-full-battery-selection-and-elision.md` — amendment for required-umbrella use.
+- `knowledge-base/engineering/architecture/decisions/ADR-276-demand-first-hosted-runner-budget-merge-group-is-the-full-battery-authority.md` — amendment for required-umbrella use.
 - `knowledge-base/engineering/operations/runbooks/ci-test-scripts-sharding.md` — append the fresh measurement/re-price note after implementation confirmation.
 
 ## Files to Create
@@ -281,10 +281,10 @@ Scenario: malformed input fails closed
 
 **Best practices applied:** fail-closed allowlist over denylist; base-sourced judge; explicit green skip rather than absent check; measurement from the run's own evidence before attributing overhead; matrix/aggregator surfaces changed only deliberately.
 
-**Performance considerations:** checkout remains fixed cost, but setup and the battery dominate. Fresh approval durations are ~20.2-27.6 minutes versus ~1.4-4.6 minutes for the other mutation legs, so approval remains the only candidate for row splitting.
+**Performance considerations:** checkout remains fixed cost, but setup and the battery dominate. Fresh approval durations are ~20.2-27.6 minutes versus ~1.4-4.6 minutes for the other mutation legs, so approval remains the only candidate for row splitting. The ordinary markdown-only population is often already skipped at job level by the active oracle lane; the incremental saving of this in-job classifier is therefore concentrated in oracle fallback cases (lane off/error, rerun shape, fork/disqualified oracle input), where the job still starts but the diff cannot reach mutation subjects. Diagrams markdown is not an exception for these mutation consumers: the oracle lane's diagrams carve-out exists because diagrams feed the web-platform runtime surface, while the mutation batteries' structural isolation proof is that their sandbox does not expose live repository markdown at all.
 
 **Edge cases incorporated:** empty diffs, zero-hunk/binary shapes, C-quoted paths, malformed first rows, unknown events/argv, added symlinks, exec-bit markdown, mode-changing modifications, deletion/rename/typechange rows, shallow/base-ref resolution failure, and absent classifier output.
 
 ## Ship Dependencies
 
-None beyond normal CI review. No operator approval is required for the technical forks; unresolved CTO-delegated rows are recorded as pending assumptions in `decision-challenges.md` and must be revisited if a CTO consult becomes available before implementation.
+None beyond normal CI review. The implementation-time technical rows were resolved by the CTO batch recorded in `decision-challenges.md`; review-time security corrections are dispositioned in the same artifact before ship rather than left as operator questions.

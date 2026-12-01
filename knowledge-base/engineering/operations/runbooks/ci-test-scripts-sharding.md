@@ -693,9 +693,14 @@ span to the NEXT registered mark.
   acceptance criteria also require the `test` aggregator conclusion and
   matrix leg-count contract to remain unchanged; the implementation was
   filed as #13318 and needs the arm-split checklist below plus deliberate
-  updates to the workflow mirrors that census mutation legs. The
+  updates to the workflow mirrors that census mutation legs. Review of the
+  same seven-run sample added an important economic qualification: approval
+  was never the umbrella critical path because a `test-scripts` sibling
+  finished later, so #13318 must validate same-run critical-path benefit and
+  duplicated fixed control/setup cost before implementing the split. The
   applicability classifier added in the same issue saves setup+battery cost
-  only on qualifying markdown-only pull requests and does not reduce the
+  only on qualifying markdown-only pull requests (action-independent: opened,
+  synchronize, reopened and ready_for_review alike) and does not reduce the
   merge-queue measurement above.
 
 ## Runner-availability data (why extra legs are not free)

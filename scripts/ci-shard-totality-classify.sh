@@ -29,7 +29,7 @@
 # rename's second path, upper-case hex) emits `true`; the legacy "bare path is modified" rule is gone. Revisit before any
 # widening of a doc-only allowlist, or if this skip is ever used for a context other than a non-required job.
 # Since #12717 the same unchanged verdict also gates `test-webplat-mutations`, a member of the required `test` umbrella:
-# that use is limited to this exact markdown-only proof and never weakens merge-group authority. Any future widening must
+# that use is limited to this exact markdown-only proof, is action-independent across pull_request actions, and never weakens merge-group authority; the workflow constant-folds every non-PR verdict to true. Any future widening must
 # be re-proven against every consumer before landing, because a false skip there is a required-check bypass.
 #
 # The row-parse block below is duplicated byte for byte in scripts/ci-e2e-classify.sh (CI runs each classifier from a

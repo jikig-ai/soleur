@@ -2388,6 +2388,19 @@ AFFECTED_PLUGINS_SOLEUR_TEST_CI_SHARD_TOTALITY_SKIP_TEST_SH_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
+# plugins/soleur/test/ci-webplat-mutations-skip (#12717) — pins the webplat mutation classify/skip wiring in ci.yml,
+# smoke-tests the shared classifier, verifies the executed-step harness registration, and pins the approval battery's
+# live-knowledge-base isolation boundary. Declared from the repo paths its suite file opens.
+AFFECTED_PLUGINS_SOLEUR_TEST_CI_WEBPLAT_MUTATIONS_SKIP_TEST_SH_PATHS=(
+  ".github/workflows/"
+  "apps/web-platform/test/approval-guard1-mutation.test.sh"
+  "plugins/soleur/test/ci-classify-step-exec.test.sh"
+  "plugins/soleur/test/ci-webplat-mutations-kb-census.py"
+  "plugins/soleur/test/ci-webplat-mutations-skip.test.sh"
+  "scripts/ci-shard-totality-classify.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
 # plugins/soleur/scripts/resolve-regenerable-conflicts.test.sh (#8631, ADR-235) — its corpus
 # walk is sandbox-only (synthetic repos + fixture trees); the real subject is the resolver SUT
 # and the render arm it stubs, so the scan is scoped and the edges are honest.

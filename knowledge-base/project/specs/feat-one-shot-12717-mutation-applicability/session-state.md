@@ -2,3 +2,47 @@
 
 run_health_dir: .soleur/runs/feat-one-shot-12717-mutation-applicability-20261201T210343Z
 cto_spawns=1
+
+## Review-resolution checkpoint (2026-12-01, post-panel)
+
+Panel SHA was `29b22bc61d4d49ff66195d2785bb7c5f8d4f0929`; review agents reported in `/var/tmp/review-13314-*.md`.
+Cross-seat findings converged on three substantive corrections now being implemented inline before push:
+
+1. **Non-PR candidate control (P1, security/architecture/git-history + simplicity P3):** `.github/workflows/ci.yml` non-PR arm has been changed locally from executing the checked-out candidate classifier to literal `RUN_BATTERY=true`. `plugins/soleur/test/ci-webplat-mutations-skip.test.sh` now pins that no candidate classifier invocation exists in the detect step. `plugins/soleur/test/ci-classify-step-exec.test.sh` was extended locally to execute the real extracted webplat detect step; its `nonpr` mode plants a candidate classifier that always emits `false` and requires merge_group still emits `run_battery=true`. Latest executed-harness result before the later diff-endpoint change was 63/63.
+2. **Merge-base endpoint (P3, git-history):** local ci.yml now uses `PR_HEAD_SHA` (`github.event.pull_request.head.sha`) in `git diff --raw ... origin/${GITHUB_BASE_REF}...$PR_HEAD_SHA`, validates the object with `git cat-file -e`, and reports `pr_head_resolves` in fallback diagnostics. Tests were updated accordingly; static guard was green at 58/58 immediately after this edit, and the executed harness rerun was started in `/tmp/classify-exec.out`.
+3. **Markdown subject reach (P2, security/architecture/pattern):** local `apps/web-platform/test/approval-guard1-mutation.test.sh` no longer symlinks live repository `knowledge-base` into its sandbox; comment now states this is deliberate isolation and future live-KB-dependent judges must fail control until the proof is revisited. A control+one-mutant run was started as shell `77932e`, output `/tmp/approval-control.out`, rc file `/tmp/approval-control.rc`. If green, use it as evidence that current judges do not need live KB. Remaining docs must stop claiming the broader false negative and instead state the structural isolation proof.
+
+Other review dispositions still pending:
+- ready_for_review P3: likely amend full-run wording to mean full modulo proven content-based skips (do not force full unless CTO says otherwise).
+- duplicated classifier fixtures simplicity P2: likely retain some positive/negative consumer coverage but consider trimming redundant fixtures; not yet decided.
+- test-design P2s: strengthen ci-webplat static wiring with structural YAML matrix assertions, direct `id: detect`/output-order assertions, and an assertion floor; harness extension already addresses its P1.
+- plan documentation drift: fix stale APPLICABLE/unknown-event wording and wrong ADR path.
+- CTO subagent `b11120ab` was spawned for binding rulings on candidate control, KB isolation, and ready_for_review; still running at checkpoint. Incorporate its ruling before committing if it completes.
+- Remaining panel reports still absent at checkpoint: performance, code-quality, structural-enumeration, plus any late seats. Do not synthesize review until all report artifacts/seats are accounted for.
+
+Current dirty files at checkpoint: `.github/workflows/ci.yml`, `plugins/soleur/test/ci-webplat-mutations-skip.test.sh`, `plugins/soleur/test/ci-classify-step-exec.test.sh`, `apps/web-platform/test/approval-guard1-mutation.test.sh`, and this session-state file. Nothing from the fix round has been committed or pushed yet.
+
+
+## Review synthesis ledger and fix-round checkpoint (2026-12-01)
+
+Panel reports are now all accounted for in `/var/tmp/review-13314-*.md`: architecture, security, shellcheck, simplicity, test-design, git-history, pattern, performance, code-quality, structural-enumeration.
+
+Dedup ledger (raw findings -> canonical defects):
+
+| canonical defect | reporting seat(s) | disposition |
+|---|---|---|
+| non-PR verdict could execute candidate-controlled classifier | architecture, security, git-history, simplicity | fixed: non-PR arm constant-folds true; executed harness includes malicious merge_group classifier emitting false |
+| markdown-reach proof contradicted by live KB symlink / not consumer-proven | architecture, security, pattern | fixed: live symlink removed; structural refusal added; mechanical import/reach census added; docs rewritten as consumer-specific proof |
+| real detect-step dataflow unexecuted, universal false mutant survived | test-design | fixed: `ci-classify-step-exec.test.sh` extracts and executes the real webplat detect step |
+| static wiring pins too weak | test-design, structural-enumeration | fixed: exact YAML matrix, post-detect step sweep, ordering, `id: detect`, validation-before-output, action-independence pins |
+| wrong diff endpoint recounted base-ref arc rows | git-history | fixed: validated `pull_request.head.sha` endpoint plus fallback diagnostics |
+| ready/full semantics conflicted with append-only ADR wording | architecture/pattern/docs findings | fixed: ADR-276 amendment, ci.yml comments, draft-light/ship/verdict/runbook/ledger/plan semantics aligned |
+| approval split economics overstated; oracle overlap/diagrams caveat missing | performance | fixed in plan/runbook: approval was not critical in the sample; #13318 must reprove same-run benefit; diagrams carve-out reconciled with mutation isolation |
+| duplicated classifier grammar fixtures | simplicity | fixed by trimming this consumer guard to polarity smoke rows; exhaustive grammar remains in `ci-shard-totality-skip.test.sh` |
+| missing affected-path/KB-consumer registration | structural-enumeration | fixed: declared affected edges plus baseline row for synthetic fixture scan hits |
+| fetch-depth and remaining row-shape hardening | structural-enumeration | partly already covered in sibling exhaustive suite; fetch-depth pin being added; workflow_run/release/workflow_call share the same case arm and are accepted as low-risk unpinned duplication |
+| shellcheck SC2329 in approval harness | shellcheck/manual scan | fixed with a targeted disable because cleanup is invoked indirectly by trap; pre-existing info rows in unrelated draft-light test are documented pre-existing and not introduced by this range |
+
+Focused evidence so far: `ci-webplat-mutations-skip.test.sh` 57/57; `ci-classify-step-exec.test.sh` 63/63 including malicious non-PR candidate-classifier control; `ci-shard-totality-skip.test.sh` 113/113; `ci-test-aggregator-diagnosis.test.sh` 152/152; `ci-push-dedupe.test.sh` 226/226. `test/cc-github-push.test.ts` passes isolated in the no-live-KB app copy (182/182), showing the earlier two failures were timing/contention rather than KB removal. The sequential no-live-KB control pass completed green: all 43 mutation target files exited 0 with no failures (`/tmp/kb-isolated-control-results.tsv`). A representative manual mutation (`G1-RV3`, deleting the `approved -> rejected` edge in `server/approval/service.ts`) was then killed in the same no-live-KB copy: `test/approval/service.test.ts` failed exactly on the missing edge (1 failed, 28 passed; `/tmp/kb-isolated-mutant.out`). This is control+mutant evidence for the structural isolation proof, not merely a static claim.
+
+Nothing from this fix round has been committed or pushed yet.
