@@ -81,8 +81,9 @@ function authoritativeScope(metadata) {
   if (canonicalGraphBytes(graph) !== approvedGraphBytes) throw new Error("approved graph artifact is not canonical approved graph bytes");
   const graphNode = (graph.nodes ?? []).find((node) => node.id === metadata.orchestrator_node_id);
   if (!graphNode) throw new Error("approved graph lacks this orchestrated node");
+  const canonicalArray = (value) => JSON.stringify([...(value ?? [])].sort());
   for (const [key, metadataKey] of [["file_hints", "orchestrator_file_hints"], ["exclusions", "orchestrator_exclusions"]]) {
-    if (JSON.stringify(graphNode[key] ?? []) !== JSON.stringify(metadata[metadataKey])) throw new Error(`approved graph ${key} do not match orchestrated-child metadata`);
+    if (canonicalArray(graphNode[key]) !== canonicalArray(metadata[metadataKey])) throw new Error(`approved graph ${key} do not match orchestrated-child metadata`);
   }
   return { file_hints: graphNode.file_hints ?? [], exclusions: graphNode.exclusions ?? [], branch: journaledNode.branch, source: "authoritative-journal" };
 }

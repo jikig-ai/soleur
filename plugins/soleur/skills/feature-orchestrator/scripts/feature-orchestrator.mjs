@@ -39,6 +39,8 @@ internal verbs:
   record-receipt --run <id> --node <id> --receipt <file> [--postmerge-artifact <file>] [--pr <n>]
   begin-dispatch-execution --run <id> --node <id> --dispatch-id <uuid> --envelope-sha256 <sha256> --session <id> --adapter-pid <pid>
   record-dispatch-execution-failure --run <id> --node <id> --dispatch-id <uuid> --session <id> --termination-verified <true|false> --detail <text>
+  record-dispatch-child-exit --run <id> --node <id> --dispatch-id <uuid> --session <id> [--exit-code <n>] [--signal <name>]
+  inspect-dispatch-execution --run <id> --node <id> --dispatch-id <uuid> --session <id>
   record-dispatch-ack --run <id> --node <id> --dispatch-id <uuid> --envelope-sha256 <sha256> --session <id>
   reset-dispatch --run <id> --node <id> --yes [--confirm-child-terminated]
   quarantine-node --run <id> --node <id> --yes
@@ -507,9 +509,34 @@ function propagate(graph, journal) {
   }
 }
 
+function processStartToken(pid) {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    const rest = stat.slice(stat.lastIndexOf(")") + 2).trim().split(/\s+/);
+    return rest[19] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function adapterProcessAlive(pid, expectedStartToken) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); } catch { return false; }
+  if (!expectedStartToken) return true;
+  return processStartToken(pid) === expectedStartToken;
+}
+
 function updateStalls(graph, journal, now = new Date().toISOString()) {
   const stallMinutes = positiveInt(journal.stall_after_minutes, 30);
   for (const node of Object.values(journal.nodes)) {
+    if (node.state === "offered" && node.dispatch_execution?.state === "starting" && !adapterProcessAlive(node.dispatch_execution.adapter_pid, node.dispatch_execution.adapter_pid_start)) {
+      setNodeState(journal, node, "unaccounted", now, "adapter-lost-before-acceptance");
+      node.evidence_class = "missing";
+      node.blocker = "adapter-lost-before-acceptance";
+      node.next_action = "inspect whether any child process or artifacts exist, then use operator-confirmed reset; never auto-redispatch";
+      journal.reconciliation_events.push({ at: now, node_id: node.id, event: "adapter-lost-before-acceptance", dispatch_id: node.dispatch_id, session: node.dispatch_execution.session, adapter_pid: node.dispatch_execution.adapter_pid });
+      continue;
+    }
     if (!["active", "stalled"].includes(node.state)) continue;
     if (node.deadline_at && new Date(now) > new Date(node.deadline_at)) {
       setNodeState(journal, node, "unaccounted", now, "deadline-exceeded");
@@ -544,7 +571,7 @@ function withRunLock(runId, fn) {
   if (!insideLock) {
     const lockWaitSeconds = process.env.FEATURE_ORCHESTRATOR_LOCK_WAIT_SECONDS ?? "30";
     const token = crypto.randomBytes(32).toString("hex");
-    const result = spawnSync("bash", ["-c", 'exec 3<>"$1" || exit 65; flock -w "$2" -E 66 3 || exit $?; shift 2; exec "$@"', "feature-orchestrator-flock", lockPath, lockWaitSeconds, process.execPath, ...process.argv.slice(1)], {
+    const result = spawnSync(flockHelperPath(), [lockPath, lockWaitSeconds, process.execPath, ...process.argv.slice(1)], {
       stdio: "inherit",
       env: { ...process.env, FEATURE_ORCHESTRATOR_FLOCK_TOKEN: token }
     });
@@ -623,7 +650,7 @@ function reconcileWithLiveState(graph, journal, live, at) {
       const collision = { at, node_id: node.id, issue: conflictingIssue?.url ?? null, pr: foreignPr?.url ?? null, branch: foreignBranch?.name ?? null, worktree: foreignWorktree?.path ?? null };
       if (TERMINAL_CLOSE_STATES.has(node.state)) {
         events.push({ ...collision, event: "post-terminal-foreign-collision-observed", terminal_state: node.state });
-      } else {
+      } else if (!(node.foreign_collision && node.state === "unaccounted" && node.blocker === "foreign-collision")) {
         node.foreign_collision = true;
         setNodeState(journal, node, "unaccounted", at, "foreign-collision");
         node.blocker = "foreign-collision";
@@ -697,10 +724,14 @@ function controllerPath() {
   return fileURLToPath(import.meta.url);
 }
 
+function flockHelperPath() {
+  return path.join(path.dirname(controllerPath()), "with-flock.sh");
+}
+
 function runDesignClaimCriticalSection(key, verb, runId, extraArgs = []) {
   const { dir, lockFile } = designClaimPaths(key);
   fs.mkdirSync(dir, { recursive: true });
-  const result = spawnSync("bash", ["-c", 'exec 4<>"$1" || exit 65; flock -x 4 || exit 66; shift; exec "$@"', "feature-orchestrator-design-flock", lockFile, process.execPath, controllerPath(), verb, "--run", runId, ...extraArgs], { encoding: "utf8", timeout: 10000 });
+  const result = spawnSync(flockHelperPath(), [lockFile, "blocking", process.execPath, controllerPath(), verb, "--run", runId, ...extraArgs], { encoding: "utf8", timeout: 10000 });
   if (result.error || result.status === null || result.status === 65 || result.status === 66) {
     throw new Error("flock is required for feature-orchestrator design mutual exclusion");
   }
@@ -728,9 +759,21 @@ function claimActiveDesign(journal) {
   if (payload.reclaimed) journal.reconciliation_events.push({ at: new Date().toISOString(), node_id: null, event: "reclaimed-inactive-design-claim", prior_run_id: payload.prior_run_id ?? null });
 }
 
+function insideDesignClaimLock(key) {
+  try {
+    const { lockFile } = designClaimPaths(key);
+    const fdStat = fs.fstatSync(3);
+    const pathStat = fs.statSync(lockFile);
+    return fdStat.dev === pathStat.dev && fdStat.ino === pathStat.ino;
+  } catch {
+    return false;
+  }
+}
+
 function commandClaimDesignInternal(args) {
   if (!args.run) throw new Error("claim-design-internal requires --run");
   const journal = loadJournal(args.run);
+  if (!insideDesignClaimLock(designClaimKey(journal))) throw new Error("claim-design-internal is only valid inside the design-claim flock critical section");
   const result = claimActiveDesignUnlocked(journal);
   if (result.collision) {
     output({ ok: false, error_class: "active-design-run-collision", run_id: result.run_id, active_run_id: result.active_run_id, design_sha256: result.design_sha256 });
@@ -743,6 +786,7 @@ function commandReleaseDesignClaimInternal(args) {
   if (!args.run) throw new Error("release-design-claim-internal requires --run");
   const journal = loadJournal(args.run);
   const key = designClaimKey(journal);
+  if (!insideDesignClaimLock(key)) throw new Error("release-design-claim-internal is only valid inside the design-claim flock critical section");
   const { claimFile } = designClaimPaths(key);
   const claim = readJsonOrNull(claimFile);
   if (claim?.run_id !== journal.run_id) {
@@ -876,17 +920,98 @@ function queryExternalPr(prNumber) {
   }
 }
 
-function queryCommitChecks(mergeSha) {
-  if (!/^[a-f0-9]{40}$/.test(String(mergeSha ?? ""))) return { ok: false, error: "missing-merge-sha-for-check-query", checks: [] };
-  const result = spawnSync(ghBin(), ["api", `repos/:owner/:repo/commits/${mergeSha}/check-runs`, "--jq", ".check_runs"], { encoding: "utf8", timeout: 10000 });
-  if (result.status !== 0) return { ok: false, error: (result.stderr || result.stdout || "gh api check-runs failed").trim(), checks: [] };
+function queryGhJson(argv, errorLabel) {
+  const result = spawnSync(ghBin(), ["api", ...argv], { encoding: "utf8", timeout: 15000 });
+  if (result.status !== 0) return { ok: false, error: `${errorLabel}: ${(result.stderr || result.stdout || "gh api failed").trim()}`, value: null };
   try {
-    const checks = JSON.parse(result.stdout);
-    if (!Array.isArray(checks)) return { ok: false, error: "check-runs-json-not-array", checks: [] };
-    return { ok: true, checks, error: null };
+    return { ok: true, value: JSON.parse(result.stdout), error: null };
   } catch {
-    return { ok: false, error: "check-runs-json", checks: [] };
+    return { ok: false, error: `${errorLabel}: malformed JSON`, value: null };
   }
+}
+
+function numericId(value) {
+  const number = Number(value ?? 0);
+  return Number.isSafeInteger(number) ? number : 0;
+}
+
+function latestCheckAttempt(rows) {
+  return [...rows].sort((a, b) => {
+    const byId = numericId(a.id) - numericId(b.id);
+    if (byId) return byId;
+    return String(a.started_at ?? "").localeCompare(String(b.started_at ?? ""));
+  }).at(-1) ?? null;
+}
+
+function evaluateRequiredChecks(required, runs, mergeSha) {
+  const problems = [];
+  const shaRuns = runs.filter((run) => run.head_sha === mergeSha);
+  const latestRows = new Map();
+  for (const run of shaRuns) {
+    const key = `${run.name}\u0000${run.app?.id ?? "none"}\u0000${run.check_suite?.id ?? "none"}`;
+    latestRows.set(key, latestCheckAttempt([latestRows.get(key), run].filter(Boolean)));
+  }
+  for (const requirement of required) {
+    const latestCandidates = [...latestRows.values()].filter((run) => run.name === requirement.context && (requirement.integration_id === null || run.app?.id === requirement.integration_id));
+    if (!latestCandidates.length) {
+      problems.push(`required-check-absent:${requirement.context}`);
+      continue;
+    }
+    for (const latest of latestCandidates) {
+      if (latest.status !== "completed") {
+        problems.push(`required-check-pending:${requirement.context}`);
+        continue;
+      }
+      if (latest.conclusion === "success") continue;
+      if (["neutral", "skipped"].includes(latest.conclusion)) {
+        const suiteId = latest.check_suite?.id;
+        if (!suiteId) {
+          problems.push(`required-check-not-passing:${requirement.context}:${latest.conclusion}-without-suite`);
+          continue;
+        }
+        const suiteRows = [...latestRows.values()].filter((run) => run.check_suite?.id === suiteId);
+        if (suiteRows.some((run) => run.status !== "completed")) {
+          problems.push(`required-check-pending:${requirement.context}:${latest.conclusion}-while-suite-running`);
+        } else if (suiteRows.some((run) => !["success", "neutral", "skipped"].includes(run.conclusion))) {
+          problems.push(`required-check-not-passing:${requirement.context}:${latest.conclusion}-after-suite-failure`);
+        }
+        continue;
+      }
+      problems.push(`required-check-not-passing:${requirement.context}:${latest.conclusion ?? "null"}`);
+    }
+  }
+  return problems;
+}
+
+function queryCommitChecks(mergeSha) {
+  if (!/^[a-f0-9]{40}$/.test(String(mergeSha ?? ""))) return { ok: false, error: "missing-merge-sha-for-check-query", problems: ["missing-merge-sha-for-check-query"] };
+  const branch = "main";
+  const rulesQuery = queryGhJson(["--paginate", "--slurp", `repos/:owner/:repo/rules/branches/${branch}`], "branch-rules-query-failed");
+  if (!rulesQuery.ok) return { ok: false, error: rulesQuery.error, problems: ["ci-required-rules-transport-failure"] };
+  if (!Array.isArray(rulesQuery.value) || rulesQuery.value.some((page) => !Array.isArray(page))) return { ok: false, error: "branch-rules-json-shape", problems: ["ci-required-rules-malformed"] };
+  const rules = rulesQuery.value.flat();
+  const knownRuleTypes = new Set(["deletion", "non_fast_forward", "creation", "update", "required_linear_history", "required_signatures", "required_status_checks", "merge_queue"]);
+  const unknownRuleTypes = [...new Set(rules.map((rule) => rule?.type).filter((type) => type && !knownRuleTypes.has(type)))];
+  if (unknownRuleTypes.length) return { ok: false, error: `unsupported branch rule type(s): ${unknownRuleTypes.join(",")}`, problems: ["ci-required-rules-unsupported"] };
+  const required = [];
+  for (const rule of rules) {
+    if (rule?.type !== "required_status_checks") continue;
+    for (const check of rule.parameters?.required_status_checks ?? []) {
+      if (!required.some((item) => item.context === check.context && item.integration_id === check.integration_id)) {
+        required.push({ context: check.context, integration_id: check.integration_id ?? null });
+      }
+    }
+  }
+  if (!required.length) return { ok: false, error: "required-check-set-empty", problems: ["ci-required-contexts-missing"] };
+  if (required.some((check) => check.integration_id === null)) return { ok: false, error: "required-check-context-unpinned", problems: ["ci-required-context-unpinned"] };
+  const runsQuery = queryGhJson(["--paginate", "--slurp", `repos/:owner/:repo/commits/${mergeSha}/check-runs?per_page=100&filter=all`], "check-runs-query-failed");
+  if (!runsQuery.ok) return { ok: false, error: runsQuery.error, problems: ["ci-check-runs-transport-failure"] };
+  const pages = Array.isArray(runsQuery.value) ? runsQuery.value : [];
+  if (!pages.every((page) => Array.isArray(page?.check_runs))) return { ok: false, error: "check-runs-json-shape", problems: ["ci-check-runs-malformed"] };
+  const runs = pages.flatMap((page) => page.check_runs);
+  if (!runs.length) return { ok: false, error: "check-runs-empty", problems: ["ci-check-runs-missing"] };
+  const problems = evaluateRequiredChecks(required, runs, mergeSha);
+  return { ok: problems.length === 0, error: problems.length ? problems.join(",") : null, problems, checks: runs, required };
 }
 
 function verifyExternalPrEvidence(node, receipt, postmerge, args, journal, prefetchedQuery = null) {
@@ -912,12 +1037,7 @@ function verifyExternalPrEvidence(node, receipt, postmerge, args, journal, prefe
   if (!/^[a-f0-9]{40}$/.test(String(mergeSha ?? ""))) problems.push("missing-merge-commit");
   if (merged && /^[a-f0-9]{40}$/.test(String(mergeSha ?? ""))) {
     const checkQuery = queryCommitChecks(mergeSha);
-    if (!checkQuery.ok) problems.push("ci-check-runs-transport-failure");
-    else {
-      if (checkQuery.checks.length === 0) problems.push("ci-check-runs-missing");
-      const failing = checkQuery.checks.filter((check) => check.status !== "completed" || !["success", "neutral", "skipped"].includes(check.conclusion));
-      if (failing.length) problems.push("ci-check-runs-not-passing");
-    }
+    problems.push(...checkQuery.problems);
   }
   const issueNumber = normalizeIssueNumber(node.issue);
   if (issueNumber) {
@@ -1029,8 +1149,13 @@ function statusNodes(graph, journal) {
       nextActionKind = "operator-hold";
     } else if (node.state === "active") {
       blocker = null;
-      nextAction = "await-terminal-receipt-and-postmerge-evidence";
-      nextActionKind = "wait";
+      if (node.child_exit) {
+        nextAction = "child-process-exited; ingest receipt/postmerge evidence or reconcile missing evidence";
+        nextActionKind = "reconcile";
+      } else {
+        nextAction = "await-terminal-receipt-and-postmerge-evidence";
+        nextActionKind = "wait";
+      }
     } else if (node.state === "stalled") {
       blocker = blocker ?? "heartbeat-stale";
       nextAction = nextAction ?? "probe-child-heartbeat";
@@ -1294,6 +1419,24 @@ function commandRun(args) {
     journal.deadline_minutes = journal.deadline_minutes ?? positiveInt(args.deadline_minutes, 360);
     if (!args.offline_mock) claimActiveDesign(journal);
     const at = nowIso(args);
+    if (journal.stop_requested && args.resume) {
+      journal.stop_requested = false;
+      journal.reconciliation_events.push({ at, node_id: null, event: "operator-resume" });
+    }
+    const passiveBudgetHold = Object.values(journal.nodes).find((node) => node.state === "paused-budget-capped");
+    if ((journal.stop_requested || (passiveBudgetHold && !args.resume))) {
+      updateStalls(graph, journal, at);
+      if (journal.stop_requested) {
+        writeJson(journalPath(args.run), journal);
+        output({ ok: true, kind: "run", run_id: args.run, graph_hash: journal.graph_hash, stop_requested: true, dispatch_envelopes: [], reconciliation_events: [], ledger: journal.ledger, journal_path: journalPath(args.run) });
+        return;
+      }
+      journal.budget_capped = true;
+      journal.budget_resume = budgetResumeArtifact(journal, args.run, passiveBudgetHold.id);
+      writeJson(journalPath(args.run), journal);
+      output({ ok: true, kind: "run", run_id: args.run, graph_hash: journal.graph_hash, budget_capped: true, budget_resume: journal.budget_resume, dispatch_envelopes: [], reconciliation_events: [], ledger: journal.ledger, journal_path: journalPath(args.run) });
+      return;
+    }
     let live = readReconcileFixture(args);
     if (!live && !args.offline_mock) live = collectLiveState(graph, journal);
     if (live?.errors?.length) {
@@ -1303,15 +1446,6 @@ function commandRun(args) {
     }
     const reconciliationEvents = live ? reconcileWithLiveState(graph, journal, live, at) : [];
     updateStalls(graph, journal, at);
-    if (journal.stop_requested && args.resume) {
-      journal.stop_requested = false;
-      journal.reconciliation_events.push({ at, node_id: null, event: "operator-resume" });
-    }
-    if (journal.stop_requested) {
-      writeJson(journalPath(args.run), journal);
-      output({ ok: true, kind: "run", run_id: args.run, graph_hash: journal.graph_hash, stop_requested: true, dispatch_envelopes: [], reconciliation_events: reconciliationEvents, ledger: journal.ledger, journal_path: journalPath(args.run) });
-      return;
-    }
     if (args.write_issues) {
       const missing = previews.filter((preview) => !journal.nodes[preview.node_id].issue && !journal.nodes[preview.node_id].foreign_collision && journal.nodes[preview.node_id].state === "pending");
       if (missing.length) {
@@ -1327,14 +1461,6 @@ function commandRun(args) {
           throw error;
         }
       }
-    }
-    const budgetPaused = Object.values(journal.nodes).find((node) => node.state === "paused-budget-capped");
-    if (budgetPaused && !args.resume) {
-      journal.budget_capped = true;
-      journal.budget_resume = budgetResumeArtifact(journal, args.run, budgetPaused.id);
-      writeJson(journalPath(args.run), journal);
-      output({ ok: true, kind: "run", run_id: args.run, graph_hash: journal.graph_hash, budget_capped: true, budget_resume: journal.budget_resume, dispatch_envelopes: [], reconciliation_events: reconciliationEvents, ledger: journal.ledger, journal_path: journalPath(args.run) });
-      return;
     }
     const states = Object.fromEntries(Object.entries(journal.nodes).map(([id, node]) => [id, node.state]));
     const maxConcurrency = positiveInt(journal.max_concurrency, 2);
@@ -1455,6 +1581,7 @@ function commandBeginDispatchExecution(args) {
       node.dispatch_execution = {
         session: args.session,
         adapter_pid: positiveInt(args.adapter_pid, 0),
+        adapter_pid_start: processStartToken(positiveInt(args.adapter_pid, 0)),
         dispatch_id: args.dispatch_id,
         envelope_sha256: args.envelope_sha256,
         lease_started_at: at,
@@ -1483,12 +1610,48 @@ function commandRecordDispatchExecutionFailure(args) {
       output({ ok: false, error_class: "dispatch-execution-failure-mismatch", run_id: args.run, node_id: args.node, dispatch_id: node.dispatch_id });
       process.exit(1);
     }
+    if (lease.state === "accepted") {
+      output({ ok: false, error_class: "dispatch-execution-already-accepted", run_id: args.run, node_id: args.node, dispatch_id: args.dispatch_id, session: args.session, message: "accepted dispatch evidence is immutable; an ambiguous client timeout must re-query this state instead of overwriting it" });
+      process.exit(1);
+    }
     const at = nowIso(args);
+    const alreadyFailed = lease.state === "failed-before-acceptance" && lease.failure;
     lease.state = "failed-before-acceptance";
-    lease.failure = { at, termination_verified: verified, detail: String(args.detail ?? "").slice(0, 500) };
-    journal.reconciliation_events.push({ at, node_id: node.id, event: "dispatch-execution-failed-before-acceptance", dispatch_id: args.dispatch_id, session: args.session, termination_verified: verified });
+    lease.failure = {
+      at: lease.failure?.at ?? at,
+      termination_verified: Boolean(lease.failure?.termination_verified) || verified,
+      detail: String(args.detail ?? lease.failure?.detail ?? "").slice(0, 500),
+      updated_at: alreadyFailed ? at : undefined
+    };
+    if (!alreadyFailed) journal.reconciliation_events.push({ at, node_id: node.id, event: "dispatch-execution-failed-before-acceptance", dispatch_id: args.dispatch_id, session: args.session, termination_verified: verified });
     writeJson(journalPath(args.run), journal);
-    output({ ok: true, kind: "record-dispatch-execution-failure", schema_version: 1, run_id: args.run, node_id: args.node, dispatch_id: args.dispatch_id, termination_verified: verified });
+    output({ ok: true, kind: "record-dispatch-execution-failure", schema_version: 1, run_id: args.run, node_id: args.node, dispatch_id: args.dispatch_id, termination_verified: lease.failure.termination_verified, idempotent_replay: alreadyFailed });
+  });
+}
+
+function commandInspectDispatchExecution(args) {
+  if (!args.run || !args.node || !args.dispatch_id || !args.session) throw new Error("inspect-dispatch-execution requires --run, --node, --dispatch-id, and --session");
+  validateSessionId(args.session);
+  return withRunLock(args.run, () => {
+    const journal = loadJournal(args.run);
+    const node = journal.nodes[args.node];
+    if (!node) throw new Error(`unknown node ${args.node}`);
+    const lease = node.dispatch_execution ?? null;
+    const correlated = node.dispatch_id === args.dispatch_id && (!lease || lease.session === args.session);
+    output({
+      ok: true,
+      kind: "inspect-dispatch-execution",
+      schema_version: 1,
+      run_id: args.run,
+      node_id: args.node,
+      dispatch_id: args.dispatch_id,
+      correlated,
+      node_state: node.state,
+      lease,
+      dispatch_ack: node.dispatch_ack ?? null,
+      child_exit: node.child_exit ?? null,
+      deadline_at: node.deadline_at ?? null
+    });
   });
 }
 
@@ -1527,7 +1690,7 @@ function commandRecordDispatchAck(args) {
     journal.ledger.approved_dispatch_count += 1;
     journal.reconciliation_events.push({ at, node_id: node.id, event: "dispatch-accepted", dispatch_id: args.dispatch_id, session: args.session });
     writeJson(journalPath(args.run), journal);
-    output({ ok: true, kind: "record-dispatch-ack", schema_version: 1, run_id: args.run, node_id: args.node, dispatch_id: args.dispatch_id, state: node.state });
+    output({ ok: true, kind: "record-dispatch-ack", schema_version: 1, run_id: args.run, node_id: args.node, dispatch_id: args.dispatch_id, state: node.state, deadline_at: node.deadline_at });
   });
 }
 
@@ -1593,8 +1756,29 @@ function commandQuarantineNode(args) {
   });
 }
 
+function commandRecordDispatchChildExit(args) {
+  if (!args.run || !args.node || !args.dispatch_id || !args.session) throw new Error("record-dispatch-child-exit requires --run, --node, --dispatch-id, and --session");
+  validateSessionId(args.session);
+  return withRunLock(args.run, () => {
+    const journal = loadJournal(args.run);
+    const node = journal.nodes[args.node];
+    if (!node) throw new Error(`unknown node ${args.node}`);
+    if (!node.dispatch_ack || node.dispatch_ack.dispatch_id !== args.dispatch_id || node.dispatch_ack.session !== args.session) {
+      output({ ok: false, error_class: "child-exit-correlation-mismatch", run_id: args.run, node_id: args.node });
+      process.exit(1);
+    }
+    const at = nowIso(args);
+    const exitCode = args.exit_code === undefined ? null : Number(args.exit_code);
+    if (exitCode !== null && !Number.isSafeInteger(exitCode)) throw new Error("exit code must be an integer");
+    node.child_exit = { at, exit_code: exitCode, signal: args.signal ? String(args.signal).slice(0, 32) : null };
+    journal.reconciliation_events.push({ at, node_id: node.id, event: "dispatch-child-exited", dispatch_id: args.dispatch_id, session: args.session, exit_code: exitCode, signal: node.child_exit.signal });
+    writeJson(journalPath(args.run), journal);
+    output({ ok: true, kind: "record-dispatch-child-exit", schema_version: 1, run_id: args.run, node_id: args.node, dispatch_id: args.dispatch_id, child_exit: node.child_exit });
+  });
+}
+
 function commandHeartbeat(args) {
-  if (!args.run || !args.node || !args.dispatch_id || !args.session) throw new Error("record-heartbeat requires --run, --node, --dispatch-id, and --session");
+  if (!args.run || !args.node || !args.dispatch_id || !args.session || args.stream_offset === undefined) throw new Error("record-heartbeat requires --run, --node, --dispatch-id, --session, and --stream-offset");
   validateSessionId(args.session);
   return withRunLock(args.run, () => {
     const journal = loadJournal(args.run);
@@ -1605,9 +1789,18 @@ function commandHeartbeat(args) {
       process.exit(1);
     }
     const at = args.at ? new Date(args.at).toISOString() : new Date().toISOString();
+    const streamOffset = args.stream_offset === undefined ? null : positiveInt(args.stream_offset, -1);
+    if (streamOffset !== null && streamOffset < 0) throw new Error("stream offset must be a nonnegative integer");
+    const priorOffset = Number.isSafeInteger(node.last_stream_offset) ? node.last_stream_offset : -1;
+    const freshProgress = streamOffset === null || streamOffset > priorOffset;
+    if (!freshProgress) {
+      output({ ok: false, error_class: "heartbeat-progress-stale", run_id: args.run, node_id: args.node, stream_offset: streamOffset, last_stream_offset: node.last_stream_offset ?? null });
+      process.exit(1);
+    }
     node.heartbeat_at = at;
-    if (node.state === "stalled") {
-      setNodeState(journal, node, "active", at, "heartbeat-resumed");
+    if (streamOffset !== null) node.last_stream_offset = streamOffset;
+    if (node.state === "stalled" && streamOffset !== null) {
+      setNodeState(journal, node, "active", at, "fresh-stream-progress");
       node.blocker = null;
       node.next_action = "await-terminal-receipt-and-postmerge-evidence";
     }
@@ -1833,6 +2026,8 @@ function main() {
     if (verb === "record-receipt") return commandRecordReceipt(args);
     if (verb === "begin-dispatch-execution") return commandBeginDispatchExecution(args);
     if (verb === "record-dispatch-execution-failure") return commandRecordDispatchExecutionFailure(args);
+    if (verb === "record-dispatch-child-exit") return commandRecordDispatchChildExit(args);
+    if (verb === "inspect-dispatch-execution") return commandInspectDispatchExecution(args);
     if (verb === "record-dispatch-ack") return commandRecordDispatchAck(args);
     if (verb === "reset-dispatch") return commandResetDispatch(args);
     if (verb === "quarantine-node") return commandQuarantineNode(args);

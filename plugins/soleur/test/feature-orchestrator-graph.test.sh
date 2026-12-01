@@ -65,8 +65,13 @@ if [[ "$1" == "pr" && "$2" == "view" ]]; then
   exit 0
 fi
 if [[ "$1" == "api" ]]; then
-  printf '%s
-' '[{"name":"ci","status":"completed","conclusion":"success"}]'
+  if [[ "$*" == *"rules/branches/main"* ]]; then
+    printf '%s
+' '[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci","integration_id":123}]}}]]'
+  else
+    printf '%s
+' '[{"check_runs":[{"name":"ci","status":"completed","conclusion":"success","head_sha":"0123456789abcdef0123456789abcdef01234567","started_at":"2026-11-28T00:00:00Z","id":1,"app":{"id":123},"check_suite":{"id":1}}]}]'
+  fi
   exit 0
 fi
 if [[ "$1" == "issue" && "$2" == "list" ]]; then printf '[]
@@ -407,7 +412,7 @@ run_cli "$SUITE_TMP/t10st.out" "$SUITE_TMP/t10st.rc" status --run run-t10 --now 
 assert_contains "$(cat "$SUITE_TMP/t10st.out")" '"state":"stalled"' "stale heartbeat marks active child stalled"
 t10_dispatch_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["a"]["dispatch_id"])' "$STATE/run-t10/journal.json")
 t10_session=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["a"]["dispatch_ack"]["session"])' "$STATE/run-t10/journal.json")
-run_cli "$SUITE_TMP/t10h.out" "$SUITE_TMP/t10h.rc" record-heartbeat --run run-t10 --node a --dispatch-id "$t10_dispatch_id" --session "$t10_session" --at "$STALLED_AT"
+run_cli "$SUITE_TMP/t10h.out" "$SUITE_TMP/t10h.rc" record-heartbeat --run run-t10 --node a --dispatch-id "$t10_dispatch_id" --session "$t10_session" --stream-offset 1 --at "$STALLED_AT"
 assert_eq "0" "$(cat "$SUITE_TMP/t10h.rc")" "heartbeat recording succeeds"
 DEADLINE_AT=$(python3 - <<'PY2' "$STATE/run-t10/journal.json"
 import json,sys,datetime
@@ -1288,8 +1293,132 @@ PY37
 chmod +x "$SUITE_TMP/mock-gh-failing-ci"
 FEATURE_ORCHESTRATOR_GH_BIN="$SUITE_TMP/mock-gh-failing-ci" run_cli "$SUITE_TMP/t37rec.out" "$SUITE_TMP/t37rec.rc" record-receipt --run run-t37 --node a --receipt "$SUITE_TMP/receipt-t37.json" --postmerge-artifact "$SUITE_TMP/postmerge-t37.json" --pr 37
 assert_eq "0" "$(cat "$SUITE_TMP/t37rec.rc")" "failing-ci receipt is recorded for reconciliation"
-assert_contains "$(cat "$SUITE_TMP/t37rec.out")" 'ci-check-runs-not-passing' "independently queried failing checks are named"
+assert_contains "$(cat "$SUITE_TMP/t37rec.out")" 'required-check-not-passing:ci:failure' "independently queried failing checks are named"
 assert_contains "$(cat "$SUITE_TMP/t37rec.out")" '"state":"unaccounted"' "child-pass testimony cannot complete when independent checks fail"
+
+
+echo "=== T38: pre-ack adapter death is classified instead of stranding an offered lease ==="
+run_cli "$SUITE_TMP/t38a.out" "$SUITE_TMP/t38a.rc" approve --graph "$FIXTURES/valid.json" --run run-t38 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t38a.rc")" "run-t38 approval succeeds"
+run_cli "$SUITE_TMP/t38r.out" "$SUITE_TMP/t38r.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t38
+assert_eq "0" "$(cat "$SUITE_TMP/t38r.rc")" "run-t38 dispatch succeeds"
+python3 - <<'PY38' "$SUITE_TMP/t38r.out" >"$SUITE_TMP/t38-env.tsv"
+import json,sys
+payload=json.loads(open(sys.argv[1]).read().splitlines()[0])
+envelope=payload['dispatch_envelopes'][0]
+print(f"{envelope['node_id']}\t{envelope['dispatch_id']}\t{envelope['envelope_sha256']}")
+PY38
+IFS=$'\t' read -r t38_node t38_dispatch t38_hash < "$SUITE_TMP/t38-env.tsv"
+run_cli "$SUITE_TMP/t38begin.out" "$SUITE_TMP/t38begin.rc" begin-dispatch-execution --run run-t38 --node "$t38_node" --dispatch-id "$t38_dispatch" --envelope-sha256 "$t38_hash" --session test-session-t38 --adapter-pid 999999
+assert_eq "0" "$(cat "$SUITE_TMP/t38begin.rc")" "run-t38 pre-ack execution lease is acquired"
+run_cli "$SUITE_TMP/t38status.out" "$SUITE_TMP/t38status.rc" status --run run-t38 --json
+assert_contains "$(cat "$SUITE_TMP/t38status.out")" '"state":"unaccounted"' "dead pre-ack adapter no longer strands the node as offered"
+assert_contains "$(cat "$SUITE_TMP/t38status.out")" 'adapter-lost-before-acceptance' "dead pre-ack adapter has an explicit reconciliation classification"
+
+
+echo "=== T39: heartbeat freshness requires monotonic stream evidence before reviving a stalled child ==="
+run_cli "$SUITE_TMP/t39a.out" "$SUITE_TMP/t39a.rc" approve --graph "$FIXTURES/valid.json" --run run-t39 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t39a.rc")" "run-t39 approval succeeds"
+run_cli "$SUITE_TMP/t39r.out" "$SUITE_TMP/t39r.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t39
+assert_eq "0" "$(cat "$SUITE_TMP/t39r.rc")" "run-t39 dispatch succeeds"
+ack_offered run-t39 "$SUITE_TMP/t39r.out" t39
+t39_dispatch_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["a"]["dispatch_id"])' "$STATE/run-t39/journal.json")
+t39_session=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["a"]["dispatch_ack"]["session"])' "$STATE/run-t39/journal.json")
+run_cli "$SUITE_TMP/t39h1.out" "$SUITE_TMP/t39h1.rc" record-heartbeat --run run-t39 --node a --dispatch-id "$t39_dispatch_id" --session "$t39_session" --stream-offset 1
+assert_eq "0" "$(cat "$SUITE_TMP/t39h1.rc")" "first monotonic stream heartbeat succeeds"
+T39_STALLED_AT=$(python3 - <<'PY39' "$STATE/run-t39/journal.json"
+import json,sys,datetime
+j=json.load(open(sys.argv[1]))
+start=datetime.datetime.fromisoformat(j['nodes']['a']['heartbeat_at'].replace('Z','+00:00'))
+print((start+datetime.timedelta(minutes=31)).isoformat().replace('+00:00','Z'))
+PY39
+)
+run_cli "$SUITE_TMP/t39st.out" "$SUITE_TMP/t39st.rc" status --run run-t39 --now "$T39_STALLED_AT" --json
+assert_contains "$(cat "$SUITE_TMP/t39st.out")" '"state":"stalled"' "stale stream evidence marks run-t39 stalled"
+run_cli "$SUITE_TMP/t39hstale.out" "$SUITE_TMP/t39hstale.rc" record-heartbeat --run run-t39 --node a --dispatch-id "$t39_dispatch_id" --session "$t39_session" --stream-offset 1 --at "$T39_STALLED_AT"
+assert_eq "1" "$(cat "$SUITE_TMP/t39hstale.rc")" "replayed stream offset is rejected"
+assert_contains "$(cat "$SUITE_TMP/t39hstale.out")" 'heartbeat-progress-stale' "replayed stream offset is classified as stale"
+run_cli "$SUITE_TMP/t39h2.out" "$SUITE_TMP/t39h2.rc" record-heartbeat --run run-t39 --node a --dispatch-id "$t39_dispatch_id" --session "$t39_session" --stream-offset 2 --at "$T39_STALLED_AT"
+assert_eq "0" "$(cat "$SUITE_TMP/t39h2.rc")" "fresh stream progress heartbeat succeeds"
+assert_contains "$(cat "$SUITE_TMP/t39h2.out")" '"state":"active"' "fresh stream evidence can revive a stalled child"
+
+
+echo "=== T40: design-claim internal verbs refuse direct routing outside the design flock ==="
+run_cli "$SUITE_TMP/t40a.out" "$SUITE_TMP/t40a.rc" approve --graph "$FIXTURES/valid.json" --run run-t40 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t40a.rc")" "run-t40 approval succeeds"
+run_cli "$SUITE_TMP/t40claim.out" "$SUITE_TMP/t40claim.rc" claim-design-internal --run run-t40
+assert_eq "1" "$(cat "$SUITE_TMP/t40claim.rc")" "direct design claim internal verb is refused"
+assert_contains "$(cat "$SUITE_TMP/t40claim.out")" 'inside the design-claim flock critical section' "direct claim refusal explains the flock boundary"
+run_cli "$SUITE_TMP/t40release.out" "$SUITE_TMP/t40release.rc" release-design-claim-internal --run run-t40
+assert_eq "1" "$(cat "$SUITE_TMP/t40release.rc")" "direct design release internal verb is refused"
+
+
+echo "=== T41: paginated latest required-check attempts determine merge evidence ==="
+run_cli "$SUITE_TMP/t41a.out" "$SUITE_TMP/t41a.rc" approve --graph "$FIXTURES/valid.json" --run run-t41 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t41a.rc")" "run-t41 approval succeeds"
+run_cli "$SUITE_TMP/t41r.out" "$SUITE_TMP/t41r.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t41
+assert_eq "0" "$(cat "$SUITE_TMP/t41r.rc")" "run-t41 dispatch succeeds"
+ack_offered run-t41 "$SUITE_TMP/t41r.out" t41
+cat > "$SUITE_TMP/receipt-t41.json" <<'JSON'
+{"schema_version":1,"run_id":"run-t41","node_id":"a","branch":"feat-orc-run-t41-a","pr":41,"merge_sha":"0123456789abcdef0123456789abcdef01234567","terminal_state":"complete","finished_at":"2026-11-28T00:00:00Z"}
+JSON
+cat > "$SUITE_TMP/postmerge-t41.json" <<'JSON'
+{"schema_version":1,"pr":41,"branch":"feat-orc-run-t41-a","merge_commit":"0123456789abcdef0123456789abcdef01234567","status":"pass","ci_on_main":"pass","production_health":"skipped","live_verification":"skipped","verified_at":"2026-11-28T00:00:00Z","blocking_failures":[],"changed_paths":["plugins/soleur/skills/alpha/SKILL.md"]}
+JSON
+inject_dispatch_id run-t41 a "$SUITE_TMP/receipt-t41.json"
+cp "$SUITE_TMP/mock-gh-default" "$SUITE_TMP/mock-gh-t41"
+python3 - <<'PY41' "$SUITE_TMP/mock-gh-t41"
+import sys
+p=sys.argv[1]
+s=open(p).read()
+s=s.replace('37) branch="feat-orc-run-t37-a"; path="plugins/soleur/skills/alpha/SKILL.md" ;;','41) branch="feat-orc-run-t41-a"; path="plugins/soleur/skills/alpha/SKILL.md" ;;')
+old='[{"check_runs":[{"name":"ci","status":"completed","conclusion":"success","head_sha":"0123456789abcdef0123456789abcdef01234567","started_at":"2026-11-28T00:00:00Z","id":1,"app":{"id":123},"check_suite":{"id":1}}]}]'
+new='[{"check_runs":[{"name":"ci","status":"completed","conclusion":"failure","head_sha":"0123456789abcdef0123456789abcdef01234567","started_at":"2026-11-28T00:00:00Z","id":1,"app":{"id":123},"check_suite":{"id":1}}]},{"check_runs":[{"name":"ci","status":"completed","conclusion":"success","head_sha":"0123456789abcdef0123456789abcdef01234567","started_at":"2026-11-28T00:05:00Z","id":2,"app":{"id":123},"check_suite":{"id":1}}]}]'
+if old not in s: raise SystemExit('mock check-runs payload not found')
+s=s.replace(old,new)
+open(p,'w').write(s)
+PY41
+chmod +x "$SUITE_TMP/mock-gh-t41"
+FEATURE_ORCHESTRATOR_GH_BIN="$SUITE_TMP/mock-gh-t41" run_cli "$SUITE_TMP/t41rec.out" "$SUITE_TMP/t41rec.rc" record-receipt --run run-t41 --node a --receipt "$SUITE_TMP/receipt-t41.json" --postmerge-artifact "$SUITE_TMP/postmerge-t41.json" --pr 41
+assert_eq "0" "$(cat "$SUITE_TMP/t41rec.rc")" "latest-attempt passing receipt is recorded"
+assert_contains "$(cat "$SUITE_TMP/t41rec.out")" '"state":"complete"' "latest successful required-check attempt permits completion"
+
+
+echo "=== T42: fixture Claude adapter acceptance journals exit and layers ADR-332 seat liveness ==="
+run_cli "$SUITE_TMP/t42a.out" "$SUITE_TMP/t42a.rc" approve --graph "$FIXTURES/valid.json" --run run-t42 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t42a.rc")" "run-t42 approval succeeds"
+run_cli "$SUITE_TMP/t42r.out" "$SUITE_TMP/t42r.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t42
+assert_eq "0" "$(cat "$SUITE_TMP/t42r.rc")" "run-t42 offer succeeds"
+t42_envelope=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["a"]["dispatch_envelope_path"])' "$STATE/run-t42/journal.json")
+t42_hash=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["a"]["dispatch_envelope_sha256"])' "$STATE/run-t42/journal.json")
+mkdir -p "$SUITE_TMP/t42-bin"
+cat > "$SUITE_TMP/t42-bin/claude" <<'SH'
+#!/usr/bin/env bash
+session=""
+verbose=0
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == "--session-id" ]]; then session="$2"; shift 2;
+  elif [[ "$1" == "--verbose" ]]; then verbose=1; shift;
+  else shift; fi
+done
+[[ "$verbose" == 1 ]] || exit 42
+printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$session"
+printf '{"schema_version":1,"kind":"orchestrated-child-ingestion","run_id":"%s","node_id":"%s","dispatch_id":"%s","envelope_sha256":"%s","adapter_session":"%s","started_at":"2026-11-28T00:00:00Z"}\n' "$SOLEUR_ORCHESTRATOR_RUN_ID" "$SOLEUR_ORCHESTRATOR_NODE_ID" "$SOLEUR_ORCHESTRATOR_DISPATCH_ID" "$SOLEUR_ORCHESTRATOR_ENVELOPE_SHA256" "$SOLEUR_ORCHESTRATOR_ADAPTER_SESSION" > "$SOLEUR_ORCHESTRATOR_INGESTION_PATH"
+sleep 0.5
+exit 0
+SH
+chmod +x "$SUITE_TMP/t42-bin/claude"
+set +e
+FEATURE_ORCHESTRATOR_ADAPTER_STARTUP_GRACE_MS=10 PATH="$SUITE_TMP/t42-bin:$PATH" FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$REPO_ROOT/plugins/soleur/skills/feature-orchestrator/scripts/dispatch-envelope-adapter.mjs" --envelope "$t42_envelope" --expected-sha256 "$t42_hash" --controller "$CLI" --harness claude-code >"$SUITE_TMP/t42adapter.out" 2>&1
+t42_adapter_rc=$?
+set -e
+assert_eq "0" "$t42_adapter_rc" "fixture adapter exits successfully after accepted child completion"
+assert_contains "$(cat "$SUITE_TMP/t42adapter.out")" 'dispatch-adapter-acceptance' "fixture adapter records positive acceptance"
+assert_contains "$(cat "$SUITE_TMP/t42adapter.out")" 'dispatch-adapter-child-exit' "fixture adapter emits child-exit evidence"
+assert_contains "$(cat "$SUITE_TMP/t42adapter.out")" '"child_exit_recorded":true' "fixture adapter journals exact child exit"
+assert_contains "$(cat "$STATE/run-t42/journal.json")" '"state":"active"' "child exit alone does not claim terminal completion"
+t42_seat_count=$(find "$STATE/run-t42/adapter-liveness/seats" -type f -name '*.json' 2>/dev/null | wc -l)
+assert_eq "1" "$t42_seat_count" "fixture adapter initializes exactly one ADR-332 liveness seat"
 
 
 echo "Passed: $PASS, Failed: $FAIL"
