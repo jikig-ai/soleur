@@ -1,0 +1,212 @@
+# Mirror the pinned iron-proxy image into GHCR and zot, and prove it landed (gate A-5 of the
+# 2026-11-18 DPIA re-screen, PR-2 of #11637, ADR-325).
+#
+# The pin lives in exactly one place: apps/web-platform/infra/iron-proxy-image.provenance.md.
+# This file carries no digest and no upstream name; the engine (scripts/iron-proxy-image-mirror.sh)
+# reads both from the pin. apps/web-platform/test/infra/iron-proxy-image-pin.test.ts asserts that.
+#
+# Jobs:
+#   rehearse  every pull request that touches the pin, engine or this file. Copies the pinned index
+#             between two repos of a throwaway zot inside the runner and checks both copies the
+#             same way production is checked. Writes nothing outside the runner.
+#   mirror    PRODUCTION WRITE. Dispatch from main with mode=mirror, only on the operator's
+#             go-ahead. docker.io -> GHCR (private) -> zot through the cf-tunnel bridge.
+#   verify    Read-only. Dispatch from main with mode=verify, at least 3 hours after mirror, so zot
+#             retention (untagged after 2 h, gc every 1 h) has had its chance to prune.
+#
+# No schedule and no push trigger: nothing here runs against production as a side effect of a merge.
+name: iron-proxy image mirror
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/iron-proxy-image-mirror.yml'
+      - 'scripts/iron-proxy-image-mirror.sh'
+      - 'apps/web-platform/infra/iron-proxy-image.provenance.md'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'mirror writes GHCR and zot (operator go-ahead only); verify re-checks both, read-only.'
+        type: choice
+        required: true
+        default: verify
+        options:
+          - verify
+          - mirror
+
+permissions:
+  contents: read
+
+concurrency:
+  group: iron-proxy-image-mirror-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # go-containerregistry crane, release v0.20.2, linux x86_64 tarball.
+  CRANE_VERSION: v0.20.2
+  CRANE_SHA256: c14340087103ba9dadf61d45acd20675490fd0ccbd56ac7901fc1b502137f44b
+
+jobs:
+  rehearse:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      # Reads the visibility of an existing private package (the engine's self-test).
+      packages: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Install crane (pinned, sha256-checked)
+        run: |
+          set -euo pipefail
+          url="https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
+          curl --proto '=https' -fsSL -m 120 -o "$RUNNER_TEMP/crane.tgz" "$url"
+          echo "${CRANE_SHA256}  $RUNNER_TEMP/crane.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/crane.tgz" -C "$RUNNER_TEMP/bin" crane
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Start a throwaway zot (the production zot image pin)
+        run: |
+          set -euo pipefail
+          ref="$(grep -oE 'ghcr\.io/project-zot/zot-linux-amd64:v[0-9.]+@sha256:[0-9a-f]{64}' apps/web-platform/infra/zot-image.provenance.md | head -1)"
+          [[ -n "$ref" ]] || { echo "::error::no amd64 zot pin found in apps/web-platform/infra/zot-image.provenance.md"; exit 1; }
+          docker run -d --rm --name rehearse-zot -p 127.0.0.1:5000:5000 "$ref"
+          for _ in $(seq 1 30); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5000/v2/ || true)"
+            [[ "$code" == "200" ]] && exit 0
+            sleep 2
+          done
+          echo "::error::throwaway zot did not answer /v2/ within 60 s"
+          docker logs rehearse-zot | tail -n 50
+          exit 1
+
+      - name: Rehearse the copy and checks
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          bash scripts/iron-proxy-image-mirror.sh --mode rehearse 2>&1 | tee "$RUNNER_TEMP/engine.log"
+
+      - name: Require the engine's completion line
+        run: |
+          set -euo pipefail
+          grep -qx 'IRON_PROXY_MIRROR_DONE mode=rehearse targets=2' "$RUNNER_TEMP/engine.log" \
+            || { echo "::error::engine did not print its completion line"; exit 1; }
+          { echo '### iron-proxy image rehearsal'; echo '```'; grep -E '^IRON_PROXY_(MIRROR|VISIBILITY)' "$RUNNER_TEMP/engine.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  mirror:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'mirror'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: infra-privileged
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Install crane (pinned, sha256-checked)
+        run: |
+          set -euo pipefail
+          url="https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
+          curl --proto '=https' -fsSL -m 120 -o "$RUNNER_TEMP/crane.tgz" "$url"
+          echo "${CRANE_SHA256}  $RUNNER_TEMP/crane.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/crane.tgz" -C "$RUNNER_TEMP/bin" crane
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      # Logs docker in to zot (127.0.0.1:5000) with the push credential; crane reads the same
+      # docker config, so the engine's zot copy uses it.
+      - name: Bridge to zot registry (CF Tunnel, push login)
+        uses: ./.github/actions/cf-tunnel-registry-bridge
+        with:
+          doppler-token: ${{ secrets.DOPPLER_TOKEN_PRD }}
+          cloudflared-version: "2026.10.4"
+          cloudflared-sha256: "ae5e8add7884b0531d66bbca4570d1de491ff6da51e4ebe7eb160cdf241d9e42"
+
+      - name: Mirror and verify
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          bash scripts/iron-proxy-image-mirror.sh --mode mirror 2>&1 | tee "$RUNNER_TEMP/engine.log"
+
+      - name: Require the engine's completion line
+        run: |
+          set -euo pipefail
+          grep -qx 'IRON_PROXY_MIRROR_DONE mode=mirror targets=2' "$RUNNER_TEMP/engine.log" \
+            || { echo "::error::engine did not print its completion line"; exit 1; }
+          { echo '### iron-proxy image mirror'; echo '```'; grep -E '^IRON_PROXY_(MIRROR|VISIBILITY)' "$RUNNER_TEMP/engine.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Tear down cloudflared registry bridge
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          docker logout 127.0.0.1:5000 2>/dev/null || true
+          if [[ -n "${REGISTRY_BRIDGE_PID:-}" ]]; then
+            kill "$REGISTRY_BRIDGE_PID" 2>/dev/null || true
+          fi
+          [[ -f /tmp/cloudflared-registry.log ]] && tail -n 200 /tmp/cloudflared-registry.log || true
+
+  verify:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'verify'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Install crane (pinned, sha256-checked)
+        run: |
+          set -euo pipefail
+          url="https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
+          curl --proto '=https' -fsSL -m 120 -o "$RUNNER_TEMP/crane.tgz" "$url"
+          echo "${CRANE_SHA256}  $RUNNER_TEMP/crane.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/crane.tgz" -C "$RUNNER_TEMP/bin" crane
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Install Doppler CLI
+        uses: DopplerHQ/cli-action@5351693ec144fc7f7a2d30025061acfc3c53c47c # v4
+
+      # Read-only: no docker login with the push credential. The engine logs crane in to zot with
+      # the pull credential, injected below by name so the push credential never enters the env.
+      - name: Bridge to zot registry (CF Tunnel, no docker login)
+        uses: ./.github/actions/cf-tunnel-registry-bridge
+        with:
+          doppler-token: ${{ secrets.DOPPLER_TOKEN_PRD }}
+          cloudflared-version: "2026.10.4"
+          cloudflared-sha256: "ae5e8add7884b0531d66bbca4570d1de491ff6da51e4ebe7eb160cdf241d9e42"
+          skip-docker-login: 'true'
+
+      - name: Verify both copies
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN_PRD }}
+        run: |
+          set -euo pipefail
+          doppler run --only-secrets ZOT_PULL_USER --only-secrets ZOT_PULL_TOKEN -- bash scripts/iron-proxy-image-mirror.sh --mode verify 2>&1 | tee "$RUNNER_TEMP/engine.log"
+
+      - name: Require the engine's completion line
+        run: |
+          set -euo pipefail
+          grep -qx 'IRON_PROXY_MIRROR_DONE mode=verify targets=2' "$RUNNER_TEMP/engine.log" \
+            || { echo "::error::engine did not print its completion line"; exit 1; }
+          { echo '### iron-proxy image verify'; echo '```'; grep -E '^IRON_PROXY_(MIRROR|VISIBILITY)' "$RUNNER_TEMP/engine.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Tear down cloudflared registry bridge
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          docker logout 127.0.0.1:5000 2>/dev/null || true
+          if [[ -n "${REGISTRY_BRIDGE_PID:-}" ]]; then
+            kill "$REGISTRY_BRIDGE_PID" 2>/dev/null || true
+          fi
+          [[ -f /tmp/cloudflared-registry.log ]] && tail -n 200 /tmp/cloudflared-registry.log || true
