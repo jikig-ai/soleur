@@ -76,8 +76,8 @@ nothing, and tell the owner which line and what is missing.**
   line" above). `success` with no annotation, `noop` or `repaused`: continue. Step failed, cancelled or missing,
   `partial` or `mint-unreadable`: give the owner the ids from the run log to pause before anything else, or say there are none.
 - **Delivered already:** a later run on `main`, at this commit or a descendant, whose `apply` job and whose step
-  `Terraform apply (SSH-provisioned resources, over the bridge)` both concluded `success` and, if a log line sent you
-  here, that does not print that line. Stop here. Nothing else is proof: not a green run, not `nothing to sync`.
+  `Terraform apply (SSH-provisioned resources, over the bridge)` both concluded `success` and, for a log-line
+  entry, that does not print that line. Stop here. Nothing else is proof: not a green run, not `nothing to sync`.
 - **Cause**, from the failed, cancelled or skipped step. An evicted run (concluded `cancelled`, zero jobs) has no step:
   the eviction is the cause and counts as cleared. A cause outside the code (credential, tunnel, host, provider, a
   refused Doppler write) is cleared first, through its own runbook or, if it has none, by naming to the owner the one
