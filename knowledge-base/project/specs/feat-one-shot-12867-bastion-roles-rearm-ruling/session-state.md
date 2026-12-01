@@ -30,8 +30,8 @@ None blocking. The plan review fan-out was reduced because the diff is one ADR s
 - **Correction:** `35a2ed206f` is hand-written, not emitted. It puts `Reviewed-Coverage: full 6/6` on a round that 5 resumed seats ran, so it must not be cited as coverage, and the review completion floor it turned green was not earned. Before it, the floor reported `missing=attestation-trailers`: the check reads HEAD only, and the fix-round trailer sat on top of the main one.
 - Tally: `ci_cycles` counts one no-op push.
 - Second panel, six fresh seats on `84b8059bbd`: 6 of 6 returned, P1=0, seven P2 reports (four distinct), 14 P3 as the seats graded them. The CTO agent regraded nine P3 items to P2.
-- Ruled by CTO agent, 2026-12-01: no ship on `d6a248c5c9`; merge `origin/main`, run six fresh seats on the whole branch diff, then one superseding trailer and one floor run. `35a2ed206f` stays, disclosed and superseded. The evidence comment may say `full` only after that panel returns 6 of 6 with no open P1 or P2. The floor's HEAD-only read is #13202: comment there, no new issue.
-- Ruled by CTO agent, 2026-12-01: after one fix commit, the six seats read that fix diff, a fresh `architecture-strategist` reads the whole branch and a fresh verifier reads the fix diff; if all are clean, a fix-round trailer, then the superseding trailer (7 of 7), then one floor run.
+- Third read, `1ddcafa8c7`: 7 of 7 seats returned, P1=0, P2=2.
+- Ruled by CTO agent, 2026-12-01: no ship on `d6a248c5c9`; `35a2ed206f` stays, disclosed and superseded; after the last clean read, one fix-round trailer, one superseding trailer and one floor run, with counts from the spawn records; the evidence comment says `full` only with no open P1 or P2. The floor's HEAD-only read is #13202: comment there, no new issue.
 
 ## Operator Constraints
 

@@ -181,7 +181,7 @@ removed on 2026-12-01; the rulings behind it are in `decision-challenges.md`.
 
 ### Phase 2 — issue records (the agent runs all of these with `gh`, after the merge)
 
-1. #12867: one comment (rate, the ruling in short form, the link) and one line in its "Preconditions" list naming the addendum and the re-read.
+1. #12867: one comment (rate, the ruling in short form, the link) and one line in its "Preconditions" list naming the addendum and the re-read. The comment also says a run can start between a planned move's merge and its apply.
 2. #12871: one comment: ruling C reopens if this step is about to start and the jump fallback is still web-1.
 3. #13113: one comment: D1b's evidence heading is gone from main; D3 needs the `@<sha>` form.
 4. A new issue for the M2 follow-up (milestone "Post-MVP / Later", `Mandated-By: wg-when-deferring-a-capability-create-a`), linked from #12867.
@@ -240,7 +240,7 @@ data store, connection, code file, guard or autonomous task. The re-read is stat
 | Plan item | User words cited (verbatim quote) | Verdict |
 |---|---|---|
 | ADR-327 addendum | "the measurement and the binding re-ruling recorded in ADR-327 and the plan" | asked |
-| Comments on #12867, #12871, #13113, #12880 | — | inferred — justification: the next session reads its preconditions from the issue, ruling C names #12871 as reopen condition (iv)'s only observer, and D3's stale form would make the owner's typed go wrong |
+| Comments on #12867, #12871, #13113, #12880 | — | inferred — justification: the next session reads its preconditions from the issue, ruling C names #12871 as reopen condition (iv)'s only observer, and D3's stale form would make the owner's typed go wrong, and ruling S's reading belongs where comment 6991610861 is |
 | New issue for the M2 follow-up | — | inferred — justification: ruling C names it as a separate PR, and a deferral without an issue is invisible |
 
 ### Split Assessment

@@ -288,7 +288,7 @@ workflow or Terraform changes here. The query, the per-red table and the method 
   Blue-green costs a second name, address, pin and tunnel binding, and every gate assumes one server.
 - **A drain or a reversal** is a merge that moves `jump_holder` to its fallback, prepared by the agent and merged on the
   owner's typed go. It is done only when a read of the live tunnel config names the fallback (a queued apply can be
-  superseded). The jump PR makes the replace arm and #13116's rotation route, not the recovery arm,
+  superseded). A move back to the bastion needs a ready boot-verify and `paused=false status=up`. The jump PR makes the replace arm and #13116's rotation route, not the recovery arm,
   refuse while the role map names the bastion as `jump_holder`.
 - **The push-apply SSH stage is graded by neither dispatch route's tie.** It stays as it is until the jump PR, whose plan rules on it.
 
@@ -314,7 +314,7 @@ workflow or Terraform changes here. The query, the per-red table and the method 
 ### Obligations, by PR
 
 A partial order: an arrow, or the words before, after, between, until, then, first and last, orders two items. Position in a
-list does not. A dialer PR is B, the jump PR, or the connector and registry PR; B is the first although it moves no caller.
+list does not. This section is a floor: each PR's plan adds what it finds, and silence here permits nothing. A dialer PR is B, the jump PR, or the connector and registry PR; B is the first although it moves no caller.
 
 - **Template PR A** (opens no inbound and no private-network path): #13157 and the refresh figures in one template and one replace. #8124 resolved, or
   an owner-authorized bastion-only Logs source → A. #13154's D5 → A. A's replace ready and the monitor `up` → the grace PR.
@@ -352,13 +352,12 @@ list does not. A dialer PR is B, the jump PR, or the connector and registry PR; 
   re-minted by a git-data replace) and, for the bastion hop, a committed copy of its Terraform-minted ED25519 public key, added in this PR.
   web-1 keeps sshd, the CI key, its pinned host key, its private address and its git-data access. It amends
   ADR-220 D1a and D4 (when git-data reaches OpenSSH 9.8 the penalty exemption is 10.0.1.10 (until web-1 is retired, #12871) and 10.0.1.70; not set now, 9.6 may refuse
-  the directive) and the I2 reading of ADR-114 (2026-09-29). Neither it nor a drain before a planned replace merges
+  the directive) and the I2 reading of ADR-114 (2026-09-29). Neither it nor any other planned move of `jump_holder`, either way, merges
   while a run of any workflow that uses `cf-tunnel-ssh-bridge`, or any run in `terraform-apply-web-platform-host` or
   `web-1-swap`, is queued, waiting for approval or in progress. It makes `verify-tunnel-ingress-origin.sh` expect `ssh.` at
   the address the role map gives `jump_holder`.
 - **Connector and registry PR, last:** a live second connector on a web host before and during any replace. It amends
-  ADR-114 I1 and its stale line "web-2 still runs no connector", this ADR's "through the bastion's connector", and the census in
-  `scheduled-inngest-health.yml`. Every connector host reaches all three origins `tunnel.tf` names (`deploy.`, `ssh.`,
+  ADR-114 I1 and its stale line "web-2 still runs no connector", this ADR's "through the bastion's connector", and the connector census. Every connector host reaches all three origins `tunnel.tf` names (`deploy.`, `ssh.`,
   `registry.`); on the bastion the connector's own output rows open only those.
 - **User-facing check (the jump PR's author; (a) to (c) before, during and after the flip, (d) after), with no host login.**
   A failed before-read stops the flip, a failed during- or after-read reverses it, and any other state than a pass
@@ -375,7 +374,8 @@ list does not. A dialer PR is B, the jump PR, or the connector and registry PR; 
     (Sentry tags miss these, #8629).
   - (d) One post-flip CI jump dial with ADR-220 D1a's banner proof, in a read-only mode the jump PR builds that does not
     depend on the store flag and names the holder. Its dispatch is the owner's.
-- **Owner-only, each a typed go naming the exact command:** #13154's D1a, D2, D3 and D4; #13116's rotation act and re-arm,
-  any monitor delete, and check (d)'s dispatch; AC13's dispatch; each drain or reversal merge; each merge that changes
-  `tunnel_connector_holders`; each `bastion-host-replace`
-  dispatch (either arm, `plan_only` too); each git-data replace; the out-of-band Logs source; each merge of B, the jump PR and the connector PR. None is requested here.
+- **Owner-only, each a typed go naming the exact command:** for the work above, every production dispatch and every other
+  act that creates, replaces, recovers or rotates the bastion or git-data, by any route, `plan_only` included; each merge
+  that changes `jump_holder` or `tunnel_connector_holders`, in either direction; each merge of B, the jump PR and the
+  connector PR; #13154's D1a, D2, D3 and D4; #13116's rotation act; any monitor delete; any arming or re-arming of the
+  heartbeat; the out-of-band Logs source. None is requested here.
