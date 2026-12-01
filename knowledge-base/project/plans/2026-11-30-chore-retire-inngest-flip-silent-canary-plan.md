@@ -68,7 +68,7 @@ So PR 13218 cannot merge today, and no interim live write is safe (pausing the a
 
 **Precedent.** `d875862923` (#12268, 2026-11-07) retired the egress-gw canary; #12306 removed the kept lines. Measured
 there: run 42369320061 `2 destroyed`; the incident left the vendor's open list and the mirror issue closed itself at
-12:02Z, about 1 h after the merge; nothing was resolved by hand.
+12:02Z, about 20 minutes after the apply (corrected 2026-12-01 from "about 1 h after the merge"); nothing was resolved by hand.
 
 **Learnings applied.**
 - `2026-11-06-a-single-merge-ack-needs-a-recovery-line-and-i-wrote-two-claims-the-panel-measured.md`: recovery path and
@@ -92,10 +92,18 @@ P5 the tracker and runbooks say what is true.
 resource (P3, reds unrelated PRs). 24 h comment throttle, `--edit-last`, age backoff (P4, silence covers it). Canary
 label downgrade by cause text (no property; a P1-suppression lever). New cleanup tracker issue (P3, #12878 is the tracker
 and its probe does not pass until the cleanup lands). New ADR amendment (F5). Window pin in the flip suite for the two
-kept `-target` lines (the census G4c and the structure suite's apply parity hold it).
+kept `-target` lines (G4c requires the targets in 13218's own diff; after merge, the Phase 4-5 procedure plus the #12878
+probe).
 
 **Domain-agent fan-out.** Two CTO consults. Repo, learnings and registry agents were skipped: exact precedent, loaded
 host (see `decision-challenges.md` row K).
+
+**Corrected timeline (2026-12-01).** PR 12865 created the pair in the config. Run 44427650696 (push of PR 12704) first
+applied it: its Terraform apply step succeeded 2026-11-19T00:17:32Z-00:17:37Z, and the run went red later, at the
+deploy-status probe. The vendor alert `created_at` is 2026-11-19T00:17:34Z. The incident `started_at` 00:14:59Z precedes it
+(cause unmeasured, consistent with window back-dating). That the evaluator delivered a non-zero value for this predicate is
+an inference; the discriminating control is the production alert, inverted in the same apply, which opened no incident. It
+shows the canary fired once and does not show continued evaluation.
 
 ## Research Reconciliation — Spec vs. Codebase
 
@@ -184,8 +192,9 @@ Tests first in each step.
 
 2.1 `apps/web-platform/infra/betterstack-logs-alerts.tf`: delete both `inngest_cutover_flip_silent_canary` blocks with
     their lead comment and the `inngest_cutover_flip_silent_canary_sql` local with its comment. Rewrite the sections
-    THE CANARY, RETIREMENT, DELETION TRAP as one short past-tense record (fired 2026-11-19T00:14:59Z, never recovered in
-    11 days, applied by 44427650696, retired by 13218, kept targets until the cleanup PR). FALSE-SILENCE RESIDUAL: "no
+    THE CANARY, RETIREMENT, DELETION TRAP as one short past-tense record (incident `started_at` 2026-11-19T00:14:59Z, still
+    open, `resolved_at` null, at the one read on 2026-11-30; created by PR 12865, first applied by run 44427650696,
+    removed from the config by 13218, kept targets until the cleanup PR; corrected 2026-12-01, see "Corrected timeline"). FALSE-SILENCE RESIDUAL: "no
     live positive control".
 2.2 `.github/workflows/apply-web-platform-infra.yml`: **unchanged**. The two bare lines stay.
 2.3 `tests/scripts/test-infra-privileged-tier-census.sh`: append to `INTENDED_DESTROYS["apps/web-platform/infra"]`, after
@@ -247,6 +256,19 @@ Tests first in each step.
     messages (`COMMIT_MESSAGES`, read 2026-11-30); verify the rendered squash body at enqueue time.
 2.8 Review, CI green, stop. Draft, unarmed, unenqueued.
 
+> **Phase 3 amendment, 2026-12-01 (CTO).** This note replaces conflicting text in Phase 3 and 4 below.
+>
+> - The freeze ended 2026-11-30T19:37:21Z.
+> - The plan read is mandatory, not "unmeasured". Read it on the rebased pre-ack head, from a run on that head SHA, exit 0,
+>   not truncated. Compare the full address-and-action list: baseline (a) plus exactly the two canary deletes.
+> - The ack commit is tree-identical (empty diff) to the planned head.
+> - At enqueue, repeat reads 3 and 4 and require `git log <base>..origin/main -- <every apply push path>` empty and no
+>   push-path PR queued; else rebase and reread. A push-path PR that joins later means dequeue.
+> - The go is voided only by a changed address or action list.
+> - The apply push paths are `apps/web-platform/infra/**` minus the four negated subroots (`rung2-rehearsal/`,
+>   `inngest-provision-rehearsal/`, `git-data-root-key/`, `lb-staging/`), `.github/workflows/apply-web-platform-infra.yml`
+>   and `tests/scripts/lib/destroy-guard-filter-web-platform.jq`.
+
 ### Phase 3 — The gate on merging 13218 (all required, recorded on #12878 and #12931)
 
 1. #12931 step 6 recorded green (dispatched run green, then the first drift run after it exactly (a): 8/1/6).
@@ -272,7 +294,12 @@ Tests first in each step.
     owner; the repair is its own PR with its own go.
 4.2 Read-only vendor reads: the canary alert 2988798454 and exploration 905828 are gone; the production alert 2988725419 is
     unpaused, `higher_than`, `0`; object rows in the trailing 900 s.
-4.3 Incident 1054716397 leaves the open list and the mirror closes #12953 (precedent: about 1 h). If it is still open 4 h
+    **Note, 2026-12-01:** in one session with one token require the production exploration 892368 = 200, 905828 = 404, and
+    the alerts listing = 200, unpaged, with 2988725419 present and 2988798454 absent. Any other status is UNREADABLE: stop
+    (an unknown route also answers 404).
+4.3 Incident 1054716397 leaves the open list and the mirror closes #12953 (precedent: about 20 minutes; corrected
+    2026-12-01 from "about 1 h"). **Note, 2026-12-01:** read the incident by id and record `resolved_at`. Resolved but
+    #12953 open is a mirror fault; open with both objects absent is an orphan; a non-200 is unreadable. If it is still open 4 h
     after the apply, ask the owner for a per-command go to resolve it by API, and only once 4.2 proved **both** objects absent (a resolve
     over a live alert re-fires; a resolve over an orphan hides it). Never close #12953 by hand first.
 4.4 Post the reads on #12878; clear the note on #12817 (no canary declared).
@@ -285,6 +312,15 @@ already destroyed this re-creates it, so prefer (i). Never remove the targets or
 A dispatch is not a recovery: it cannot ack.
 **Re-running the acked run is another acked apply** (a re-run reuses the push event's messages, at its old SHA):
 forbidden unless its SHA is the tip of main, Phase 3 reads 1-6 are repeated and the owner gives a fresh go.
+
+**Recovery note, 2026-12-01 (CTO; replaces (i) and (ii) above where they conflict).** The trigger set is the apply push
+paths listed in the Phase 3 amendment. (i) Preferred: a small push-path PR with the ack and a fresh go. (ii) Otherwise, or
+if any other destroy appears: revert 13218's squash commit in a PR with no ack. Check that the rendered squash body has no
+ack line and that both bare targets are still on main. After a partial destroy it re-creates the destroyed object, so (i)
+is preferred. "Proven" means both vendor objects read not-found by id with the production pair readable in the same session,
+AND a later unskipped MAIN plan that still targets both addresses and shows no canary address; 1+1 destroyed across two runs
+counts. Orphan exit: the incident still open 4 h after the apply with both objects proven absent, then the owner's
+per-command go for an API resolve.
 
 ### Phase 5 — Cleanup PR
 
@@ -308,7 +344,9 @@ PR 13218: `apps/web-platform/infra/betterstack-logs-alerts.tf`, `apps/web-platfo
 `.github/workflows/infra-validation.yml` (comment), ADR-218, `inngest-server.md`, `betterstack-log-query.md`,
 `apply-web-platform-infra-job-rationale.md`.
 
-Cleanup PR: `.github/workflows/apply-web-platform-infra.yml`, the census, the structure suite comment, the rationale runbook.
+Cleanup PR (list corrected 2026-12-01): `.github/workflows/apply-web-platform-infra.yml`, the census entries and census
+comment, `betterstack-logs-alerts.tf`, the flip suite header, the structure-suite apply-parity comment, the rationale runbook,
+`inngest-server.md`, `betterstack-log-query.md` ("Until the destroy is applied"). The ADR pointers stay.
 
 ## Files to Create
 
@@ -343,23 +381,27 @@ error_reporting:
   fail_loud: "exit 3 (read) and exit 4 (write) unchanged; no path turns an open incident into no_incidents"
 failure_modes:
   - mode: "silence hides a live incident"
+    layer: "workflow run log; Sentry cron monitor"
     detection: "the issue stays open with the body marker; unchanged= counts it in the run log"
     alert_route: "GitHub issue (ci/betterstack-incident) filed at first sight, p1-high, action-required"
   - mode: "retirement never executed again"
+    layer: "workflow run log (follow-through sweeper)"
     detection: "inngest-flip-canary-retired-12878.sh exits 5 daily from 2026-12-07, naming the failing condition"
     alert_route: "comment on #12878 by the follow-through sweeper"
   - mode: "destroying apply strands the ack"
+    layer: "workflow run log; vendor API (Phase 4.2 reads)"
     detection: "apply run log lacks '2 destroyed'; later unacked push applies halt at the destroy guard"
     alert_route: "apply failure email plus the probe's exit 5"
-  - mode: "production alert disarmed with the canary"
-    detection: "the nightly reconciler's logs-alert-paused arm; the flip suite's paused=false and triple pins"
+  - mode: "production alert disarmed or deleted with the canary"
+    layer: "vendor API (nightly reconciler read); workflow run log (CI)"
+    detection: "the nightly reconciler's logs-alert-paused and logs-alert-absent arms; the flip suite's paused=false and triple pins"
     alert_route: "reconciler issue; red CI"
 logs:
   where: "GitHub Actions run logs; Better Stack Logs source for the host rows"
   retention: "GitHub default 90 days; Better Stack source retention unchanged"
 discoverability_test:
-  command: "bash scripts/betterstack-incident-mirror.sh --selftest"
-  expected_output: "ok"
+  command: "grep -Fxc 'resource \"logtail_exploration_alert\" \"inngest_cutover_flip_silent\" {' apps/web-platform/infra/betterstack-logs-alerts.tf"
+  expected_output: "1"
 ```
 
 ## Infrastructure (IaC)
@@ -376,7 +418,8 @@ the two addresses; proven by Phase 3 reads and the plan line. No downtime.
 
 ### Distinctness / drift safeguards
 
-Kept bare targets plus `INTENDED_DESTROYS` hold the window; G4c and the structure suite's apply parity red a drift.
+Kept bare targets plus `INTENDED_DESTROYS` hold the window. G4c requires the targets in 13218's own diff; after merge,
+the Phase 4-5 procedure plus the #12878 probe.
 
 ### Vendor-tier reality check
 
