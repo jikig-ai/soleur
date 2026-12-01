@@ -46,3 +46,16 @@ Dedup ledger (raw findings -> canonical defects):
 Focused evidence so far: `ci-webplat-mutations-skip.test.sh` 57/57; `ci-classify-step-exec.test.sh` 63/63 including malicious non-PR candidate-classifier control; `ci-shard-totality-skip.test.sh` 113/113; `ci-test-aggregator-diagnosis.test.sh` 152/152; `ci-push-dedupe.test.sh` 226/226. `test/cc-github-push.test.ts` passes isolated in the no-live-KB app copy (182/182), showing the earlier two failures were timing/contention rather than KB removal. The sequential no-live-KB control pass completed green: all 43 mutation target files exited 0 with no failures (`/tmp/kb-isolated-control-results.tsv`). A representative manual mutation (`G1-RV3`, deleting the `approved -> rejected` edge in `server/approval/service.ts`) was then killed in the same no-live-KB copy: `test/approval/service.test.ts` failed exactly on the missing edge (1 failed, 28 passed; `/tmp/kb-isolated-mutant.out`). This is control+mutant evidence for the structural isolation proof, not merely a static claim.
 
 Nothing from this fix round has been committed or pushed yet.
+## 2026-12-01 second review-fix checkpoint
+
+Second fix round landed and pushed through `01236b2292469aa7fbd235bab55fe951a680272d`:
+
+- `a65c5e2f1b fix(ci): harden mutation applicability proof`
+- `01236b2292 test(ci): pin mutation fallback branches exactly`
+
+Focused green evidence after those commits: `ci-webplat-mutations-skip.test.sh` 57/57; `ci-classify-step-exec.test.sh` 63/63; `ci-shard-totality-skip.test.sh` 113/113; `test-affected-derive.test.sh` 139/139; YAML parse, Python compile, and `git diff --check` green. The KB-consumer and print-selection suites were observed hanging under host contention and must be rerun deliberately before QA signoff.
+
+The second round implemented: generic root-`*.md` and indirect `knowledge-base` census tokens; fail-closed unresolved local imports; census positive/negative self-tests; harness markdown copy/read scanning; post-population direct markdown/KB refusal in all three batteries; `apps/web-platform/` affected edge; exact invalid-output `exit 1` pin; exact action regex repair; branch-aware PR fallback/non-PR constant-fold assertions; assertion floors corrected to 57/63; docs corrected to full-equivalence rather than overbroad every-heavy-family scheduling. Issue #13318 body was verified to include critical-path proof, duplicated setup/control cost, duration-aware balancing, runner-concurrency cost, and go/no-go wording.
+
+Known residual review risk before ready: PR-head fixture still does not distinguish synthetic `HEAD` from `PR_HEAD_SHA` (P3); census adjudicates broad fixture files lexically and is not a formal proof; no full mutation battery rerun after adding post-population checks (syntax-only). A targeted census re-review seat (`663ea2b5`) was still running when this checkpoint was written. Do not mark PR ready until that seat is dispositioned, KB-consumer/print-selection evidence is green, and QA confirms no unresolved P1/P2.
+
