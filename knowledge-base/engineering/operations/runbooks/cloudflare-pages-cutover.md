@@ -227,6 +227,13 @@ Sentry and BetterStack tokens are printed in full. That has already happened onc
 > Stack reports current status only, so the `export CUTOVER_SINCE=` line above can be
 > skipped. The 2026-09-07 note above and the paragraph below are kept as written.
 
+> **Amended 2026-12-01 (#13253).** The re-capture is done, so neither note above is
+> pending any more. CUT8 grades four Better Stack monitors (apex, www redirect,
+> changelog, legal terms), and the baseline holds no Sentry row. The baseline carries
+> no freshness check: re-capture it immediately before any cutover, under
+> `doppler run -p soleur -c prd_terraform --`, and stop if any row is `unhealthy`.
+> `unknown` rows are refused by the capture itself.
+
 `soleur-ai-www` is in an active failure incident *before* this cutover: it records
 its own correct `301` as a failure because the `equals 301` assertion declared in
 `sentry/uptime-monitors.tf` is not live on the monitor (#7798). Read absolutely,

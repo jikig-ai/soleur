@@ -5,14 +5,14 @@ Plan: knowledge-base/project/plans/2026-12-01-chore-sentry-uptime-ac14-monitor-b
 
 ## 1. Core Implementation
 
-- [ ] 1.1 Append the two monitor names to `BETTERSTACK_MONITORS` in `apps/web-platform/infra/cutover-verify.sh` (AC1)
-- [ ] 1.2 Delete the now-false "NOT listed yet" comment sentence (AC2)
-- [ ] 1.3 Regenerate `cutover-monitor-baseline.txt` with the script's capture command under `doppler run -p soleur -c prd_terraform` (AC3, AC4)
+- [x] 1.1 Append the two monitor names to `BETTERSTACK_MONITORS` in `apps/web-platform/infra/cutover-verify.sh` (AC1)
+- [x] 1.2 Delete the now-false "NOT listed yet" comment sentence (AC2)
+- [x] 1.3 Regenerate `cutover-monitor-baseline.txt` with the script's capture command under `doppler run -p soleur -c prd_terraform` (AC3, AC4)
 
 ## 2. Testing
 
-- [ ] 2.1 `bash -n` and both `www-apex-canonicalizer` suites (AC2, AC5)
-- [ ] 2.2 Diff-scope check (AC6)
+- [x] 2.1 `bash -n` and both `www-apex-canonicalizer` suites (AC2, AC5)
+- [x] 2.2 Diff-scope check (AC6)
 
 ## 3. Ship
 
