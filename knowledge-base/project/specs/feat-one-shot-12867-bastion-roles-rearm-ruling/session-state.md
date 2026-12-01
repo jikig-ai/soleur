@@ -31,7 +31,10 @@ None blocking. The plan review fan-out was reduced because the diff is one ADR s
 - Tally: `ci_cycles` counts one no-op push.
 - Second panel, six fresh seats on `84b8059bbd`: 6 of 6 returned, P1=0, seven P2 reports (four distinct), 14 P3 as the seats graded them. The CTO agent regraded nine P3 items to P2.
 - Third read, `1ddcafa8c7`: 7 of 7 seats returned, P1=0, P2=2.
-- Ruled by CTO agent, 2026-12-01: no ship on `d6a248c5c9`; `35a2ed206f` stays, disclosed and superseded; after the last clean read, one fix-round trailer, one superseding trailer and one floor run, with counts from the spawn records. The floor's HEAD-only read is #13202: comment there, no new issue.
+- Ruled by CTO agent, 2026-12-01: no ship on `d6a248c5c9`; `35a2ed206f` stays, disclosed and superseded; after the last clean read, one fix-round trailer, one superseding trailer and one floor run, with counts from the spawn records. The evidence comment says `full` only if every seat returned and no P1 or P2 is open. The floor's HEAD-only read is #13202: comment there, no new issue.
+- Fourth read, `d727f19f63`: 7 of 7 seats, P1=0, P2=2 (both history). Fifth read, `ed83a12903` (deletions only): 7 of 7 seats, P1=0, P2=3 (all history: C-P2-3, C-P2-4, C-P2-5); the other six seats reported no P2. `ed83a12903`'s commit message does not name its third deletion, the `full` condition above, which the CTO agent ruled and has since reversed.
+- **Halted as a draft, 2026-12-01.** No verifier, trailer, floor run or evidence comment followed `84b8059bbd`. QA skipped: the plan has no Test Scenarios. Compound is partial: the learning is written; promotion, routing and archival are not done. Seats were not all fresh: reads three to five resumed the six seats of the second panel, and the architecture seat was fresh only on `1ddcafa8c7`.
+- Ruled by CTO agent, 2026-12-01: a fresh session cuts the addendum's obligations section to constraints, as posted on PR 13252; then one CPO read and seven fresh seats on the whole branch, with no earlier verdicts given; one fix commit is allowed; if a P1 or P2 is still open, close 13252 unmerged and put the measurement on #12867.
 
 ## Operator Constraints
 
