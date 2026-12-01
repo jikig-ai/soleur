@@ -2393,7 +2393,7 @@ AFFECTED_PLUGINS_SOLEUR_TEST_CI_SHARD_TOTALITY_SKIP_TEST_SH_PATHS=(
 # live-knowledge-base isolation boundary. Declared from the repo paths its suite file opens.
 AFFECTED_PLUGINS_SOLEUR_TEST_CI_WEBPLAT_MUTATIONS_SKIP_TEST_SH_PATHS=(
   ".github/workflows/"
-  "apps/web-platform/test/approval-guard1-mutation.test.sh"
+  "apps/web-platform/"
   "plugins/soleur/test/ci-classify-step-exec.test.sh"
   "plugins/soleur/test/ci-webplat-mutations-kb-census.py"
   "plugins/soleur/test/ci-webplat-mutations-skip.test.sh"

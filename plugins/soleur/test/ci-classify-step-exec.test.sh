@@ -284,8 +284,8 @@ for spec in \
 done
 
 total=$((PASS + FAIL))
-if [ "$total" -lt 62 ]; then
-  printf '[FATAL] assertion floor: only %s assertions ran, want >=62\n' "$total" >&2
+if [ "$total" -lt 63 ]; then
+  printf '[FATAL] assertion floor: only %s assertions ran, want >=63\n' "$total" >&2
   exit 1
 fi
 echo

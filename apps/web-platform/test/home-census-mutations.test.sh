@@ -28,6 +28,18 @@ command -v python3 >/dev/null || { printf 'home-census-mutations: python3 requir
 tar -C "$APP" --exclude=node_modules --exclude=.next --exclude=dist -cf - . | tar -C "$SB" -xf -
 ln -s "$APP/node_modules" "$SB/node_modules"
 ln -s "$REPO_ROOT/plugins" "$SBR/plugins"
+if [ -e "$SBR/knowledge-base" ] || [ -L "$SBR/knowledge-base" ]; then
+  printf 'HALT: live knowledge-base reached the mutation sandbox; markdown-only applicability proof is void
+'
+  exit 2
+fi
+for root_md in "$SBR"/*.md; do
+  if [ -e "$root_md" ] || [ -L "$root_md" ]; then
+    printf 'HALT: root-level markdown reached the mutation sandbox; markdown-only applicability proof is void
+'
+    exit 2
+  fi
+done
 PRISTINE="$SBR/home-census.pristine.ts"
 cp "$SB/server/home-census.ts" "$PRISTINE"
 

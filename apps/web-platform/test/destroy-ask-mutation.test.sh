@@ -91,6 +91,18 @@ assert_fixture_dir "$SB"
 tar -C "$APP" --exclude=./node_modules --exclude=./.next --exclude=./e2e --exclude=./public --exclude=./docs -cf - . | tar -C "$APPCOPY" -xf -
 rc=$?; [ "$rc" = 0 ] || { printf 'HALT: could not copy the app tree (rc=%s)\n' "$rc"; exit 2; }
 ln -s "$APP/node_modules" "$APPCOPY/node_modules" || exit 2
+if [ -e "$SB/knowledge-base" ] || [ -L "$SB/knowledge-base" ]; then
+  printf 'HALT: live knowledge-base reached the mutation sandbox; markdown-only applicability proof is void
+'
+  exit 2
+fi
+for root_md in "$SB"/*.md; do
+  if [ -e "$root_md" ] || [ -L "$root_md" ]; then
+    printf 'HALT: root-level markdown reached the mutation sandbox; markdown-only applicability proof is void
+'
+    exit 2
+  fi
+done
 # Pristine copies of every file any mutant edits.
 while IFS= read -r f; do
   mkdir -p "$PRISTINE/$(dirname "$f")" && cp "$APP/$f" "$PRISTINE/$f" || { printf 'HALT: cannot snapshot %s\n' "$f"; exit 2; }

@@ -169,7 +169,7 @@ if grep -qF 'bash scripts/ci-shard-totality-classify.sh' <<<"$detect_block"; the
 else
   pass "non-PR verdict never executes the candidate classifier"
 fi
-if grep -qE 'github\.event\.action|EVENT_ACTION|ACTION' <<<"$detect_block"; then
+if grep -qE 'github\.event\.action|EVENT_ACTION|(^|[^A-Za-z0-9_])ACTION([^A-Za-z0-9_]|$)' <<<"$detect_block"; then
   fail "webplat mutation skip must be action-independent"
 else
   pass "webplat mutation skip is action-independent"
@@ -185,6 +185,11 @@ if [ -n "$invalid_line" ] && [ -n "$output_line" ] && [ "$invalid_line" -lt "$ou
   pass "Boolean validation precedes output emission"
 else
   fail "Boolean validation does not precede output emission (invalid=${invalid_line:-none} output=${output_line:-none})"
+fi
+if grep -qF 'echo "::error::webplat-mutations classifier emitted invalid verdict '"'"'$RUN_BATTERY'"'"'" >&2; exit 1 ;;' <<<"$detect_block"; then
+  pass "invalid verdict diagnostic exits the detect step"
+else
+  fail "invalid verdict diagnostic is not paired with exit 1"
 fi
 if grep -qF 'test-webplat-mutations|Classify webplat-mutations applicability|scripts/ci-shard-totality-classify.sh' "$REPO_ROOT/plugins/soleur/test/ci-classify-step-exec.test.sh"; then
   pass "executed-classifier harness covers the webplat detect step"
@@ -215,8 +220,8 @@ fi
 
 echo
 total=$((PASS + FAIL))
-if [ "$total" -lt 58 ]; then
-  printf '[FATAL] assertion floor: only %s assertions ran, want >=58\n' "$total" >&2
+if [ "$total" -lt 59 ]; then
+  printf '[FATAL] assertion floor: only %s assertions ran, want >=59\n' "$total" >&2
   exit 1
 fi
 printf 'Guard: %s passed, %s failed\n' "$PASS" "$FAIL"

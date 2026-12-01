@@ -5,8 +5,8 @@ on:
   push:
     branches: [main]
   # `ready_for_review` is listed so a draft PR that is marked ready gets a FULL run (ADR-276 S3, #9728); naming only the new
-  # type would drop the defaults, so the whole list is spelled out. Here FULL means every heavy family is scheduled;
-  # a separately proven content-based in-job skip (for example markdown-only mutation-battery rows) is not draft-light elision.
+  # type would drop the defaults, so the whole list is spelled out. Here FULL means no draft-light elision;
+  # a separately proven content-based in-job skip (for example markdown-only mutation-battery rows) is full-equivalent evidence.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   # Merge queue (#5780). The queue dispatches `merge_group` against the
@@ -26,8 +26,8 @@ on:
   # required-checks.txt is.
   # ADR-276 S3 (#9728): while the repository variable CI_DRAFT_LIGHT is exactly `on`, a push to a DRAFT pull request skips the four
   # heavy families (see `draft-light`) and the `test` aggregator then concludes RED by design (Option R), so a light run can never
-  # admit a merge; the `ready_for_review` run, every later run and every `merge_group` run schedule every heavy family. Any reduction
-  # must be an independently proven content-based in-job skip, never draft-light elision.
+  # admit a merge; the `ready_for_review` run, every later run and every `merge_group` run have no draft-light elision. Any reduction
+  # must be an independently proven content-based in-job skip carrying full-equivalent evidence, never draft-light elision.
   # `tc-document-sha-guard` (a member step of `guards-ruleset`) additionally
   # receives `MERGE_GROUP_BASE_SHA` so its T&C TC_VERSION-bump bypass still works
   # on the candidate (github.base_ref is empty on merge_group). `detect-changes`
