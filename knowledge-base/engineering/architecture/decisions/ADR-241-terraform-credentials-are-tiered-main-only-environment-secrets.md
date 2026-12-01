@@ -1368,3 +1368,14 @@ CTO rulings: `knowledge-base/project/plans/2026-11-20-feat-deploy-trio-consumer-
 - G1 deploy-channel trio inventory, narrow carrier and census gap (2026-10-15): #9294, #8609, #10300, #9295; D11 (the narrow-project precedent)
 - Separated wipe inherits R1 (2026-10-15): #10138, #8609, #6897; ADR-239 Amendment 2026-10-15
 - Deploy-channel consumers migrate to the narrow carrier (2026-11-27): #9294 PR-B, #12810 (PR-A); D11 precedent
+
+### 2026-12-01 (#13102): argv-bearer tier-a residual re-dated to 2026-12-15
+
+No status change. The seven expired `tier-a` rows — three on
+`tests/scripts/argv-bearer-sweep/06-s4-guard2-rows13-24.sh` and four on the
+`cf-access-deploy-token-mint` script/test pair — are re-dated from 2026-11-30 to 2026-12-15.
+The argv-bearer residual still lands as the focused #13102 de-shape PR; the token-mint rows
+remain rotation machinery rather than migration residue. This defers only the fuse; it does not
+retire any row.
+
+Re-date: 2026-12-15 all seven expired tier-a trio-baseline rows (three argv-bearer fixture rows plus four cf-access-deploy-token-mint rows) defer to the focused #13102 de-shape PR and the rotation tail. Ruled by deruelle.

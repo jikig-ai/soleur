@@ -2243,7 +2243,10 @@ flight, no `invoice.payment_failed` is pending and no Art. 15 request is mid-res
 
 Plain words, in the ask that precedes the dispatch: the exact command line (mode, keys, confirm); that the scheduler is down for the host
 reboot (minutes), and that one cron tick inside the boot gap may be skipped and not replayed (unverified whether Inngest backfills it); that
-**the production dedicated host has never been rebooted with its LUKS volume and live scheduler** (unverified); that for up to the redeploy
+**of the two logged reboots of the production dedicated host on this route, one served within minutes (2026-11-06) and one ended
+`host_not_serving` after 15 minutes (2026-11-02, `SERVING=unknown`; the recovery time is not known: a plan run passed its serving check
+11 minutes later on a row whose boot was not traced and which may predate the reboot)** (the LUKS reopen is inferred from serving,
+not read); that for up to the redeploy
 (at most the 4800-second pipeline ceiling) the scheduler holds the new key while old web containers hold the old one, so an approved
 Concierge action or a Stripe `invoice.payment_failed` event can be rejected with 401 (lost or retried late) and a release deploying in
 that window fails its canary; that rotation is key hygiene and does not add TLS, close A6 or discharge the 2026-11-12 re-review; that
