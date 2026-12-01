@@ -2226,6 +2226,9 @@ The other generated secrets (the manual-trigger secret, the dev Inngest keys, th
 - A GitHub "re-run" of a `rotate` or `converge` run is refused (`run_attempt` must be 1): a re-run reuses the inputs and would bypass the go.
   Only `plan` may be re-run.
 
+> **Hold (2026-12-01).** Do not dispatch `rotate` or `converge` while the note at the top of
+> [key-rotation.md](./key-rotation.md) is open. This hold ends when that note ends.
+
 The lines (the date in a confirm is the UTC date of the dispatch; KEYS is upper-case):
 
 ```

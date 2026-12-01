@@ -223,20 +223,20 @@ threshold: none, reason: only Markdown under knowledge-base/ changes and no runt
 
 ## Acceptance Criteria
 
-1. [ ] `git diff --name-only origin/main...HEAD` lists only the four files above plus
+1. [x] `git diff --name-only origin/main...HEAD` lists only the four files above plus
    `knowledge-base/project/{plans,specs,learnings}/` entries of this branch.
-2. [ ] That list contains neither `ADR-241-` nor `trio-baseline.tsv`, and nothing outside `knowledge-base/`.
-3. [ ] In `knowledge-base/engineering/operations/runbooks/key-rotation.md` (2 and 1 hits today): the hold note appears before `## Who may dispatch`; `grep -c 'first dev rehearsal settles'` and
+2. [x] That list contains neither `ADR-241-` nor `trio-baseline.tsv`, and nothing outside `knowledge-base/`.
+3. [x] In `knowledge-base/engineering/operations/runbooks/key-rotation.md` (2 and 1 hits today): the hold note appears before `## Who may dispatch`; `grep -c 'first dev rehearsal settles'` and
    `grep -c 'deliberately interrupted'` print 0; the note names the `deploy` JOB and run 46604435718 (open form).
-4. [ ] `key-rotation.md` no longer says `redeploy` binds no environment, and names `deploy-channel`.
-5. [ ] Every run id in the diff appears in the Premise Validation table above; 42208483875 is never cited without 42235554025.
-6. [ ] ADR diffs add lines only, except the lines that receive a "(see Amendment 2026-12-01)" / "(see 2026-12-01)"
+4. [x] `key-rotation.md` no longer says `redeploy` binds no environment, and names `deploy-channel`.
+5. [x] Every run id in the diff appears in the Premise Validation table above; 42208483875 is never cited without 42235554025.
+6. [x] ADR diffs add lines only, except the lines that receive a "(see Amendment 2026-12-01)" / "(see 2026-12-01)"
    pointer (ADR-317: the 2026-11-08 environment sentence, F3, F7, the two "settles it" sentences, the Consequences bullet;
    ADR-307: (a), (b), the "never been rebooted" bullet, the 2026-11-08 environment sentence) and ADR-307's `related:` line.
-7. [ ] `inngest-server.md` diff: one added blockquote and no removed line, or no diff if Phase 0 found the hold ended.
-8. [ ] `python3 scripts/lint-infra-no-human-steps.py <the four files>` exits 0 (regression guard, 0 today).
+7. [x] `inngest-server.md` diff: one added blockquote and no removed line, or no diff if Phase 0 found the hold ended.
+8. [x] `python3 scripts/lint-infra-no-human-steps.py <the four files>` exits 0 (regression guard, 0 today).
 9. [ ] `bash apps/web-platform/infra/key-rotate-workflow.test.sh` passes (runbook rows B22c-e).
-10. [ ] `rotate_ok_no_redeploy` is in prose only: `grep -c '^|.*rotate_ok_no_redeploy'
+10. [x] `rotate_ok_no_redeploy` is in prose only: `grep -c '^|.*rotate_ok_no_redeploy'
    knowledge-base/engineering/operations/runbooks/key-rotation.md` prints 0 (regression guard, 0 today).
 11. [ ] The PR title, body and commits use `Ref #11710` and `Ref #11927` and no closing keyword; both issues stay open.
 12. [ ] Phase 0 was re-run before ship and T1/T7 match its result.

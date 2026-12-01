@@ -4,7 +4,7 @@ status: active
 date: 2026-10-27
 supersedes: none
 issue: 10540
-related: [10540, 10205, 10382, 10136, 11215, 11218, 11292, 11293, 11294]
+related: [10540, 10205, 10382, 10136, 11215, 11218, 11292, 11293, 11294, 11710]
 related_adrs: [ADR-100, ADR-294, ADR-241, ADR-280, ADR-317]
 brand_survival_threshold: single-user incident
 tags: [inngest, secrets, rotation, terraform, doppler, hetzner, ci]
@@ -66,7 +66,7 @@ Five facts found while planning shaped the decision. Each was verified against t
 
 **Harder, and unverified or residual.**
 
-- **The production host has never been rebooted with its LUKS volume and live scheduler.** This is unverified. The sole scheduler is down for the boot (minutes), one cron tick inside the boot gap may be skipped (it is unverified whether Inngest backfills it), and the owner's go must name this residual in plain words. The dedicated unit has no Doppler fallback cache across a reboot, so a cold boot depends on the live Doppler read; a stale boot key fails the redeploy canary, which keeps the old containers (the safe detector).
+- **The production host has never been rebooted with its LUKS volume and live scheduler.** (see 2026-12-01) This is unverified. The sole scheduler is down for the boot (minutes), one cron tick inside the boot gap may be skipped (it is unverified whether Inngest backfills it), and the owner's go must name this residual in plain words. The dedicated unit has no Doppler fallback cache across a reboot, so a cold boot depends on the live Doppler read; a stale boot key fails the redeploy canary, which keeps the old containers (the safe detector).
 - **Key-mismatch window.** From the reboot until the redeploy completes (up to the 4800-second pipeline ceiling), the scheduler holds the new key and old web containers hold the old one. An approved Concierge action or a Stripe `invoice.payment_failed` event can be rejected with 401 and lost or retried late. The `quiet_window` attestation covers claude crons, Concierge actions in flight, pending `payment_failed` and an Art. 15 request mid-response. A merge or release that deploys between the phases reads the old app key against the new scheduler and fails its canary (a red release, not an outage); the in-flight-run refusal covers it.
 - **The `-replace` of an app `doppler_secret` is destroy-then-create.** There are a few seconds with no key in `soleur/prd`; running containers keep their baked environment.
 - **Forward-only.** There is no old key to restore. `converge` resumes from observed state: copies unequal means phase 1 is done; the newest boot starting after `rotated_at` means no second reboot POST; a Hetzner reboot action running or finished after `rotated_at` also means none.
@@ -93,7 +93,7 @@ Corrections to the record above, found by reading `scripts/inngest-key-rotate.sh
 - **R4, the converge source.** `converge` derives `keys` and `rotated_at` from the newest earlier `rotate` run only (never an older one; a run titled `converge` and any `plan` run are skipped), and that run's `apply1` job must have concluded `success`. It is **not** unbounded in age: a source whose first apply finished more than 24 hours ago is refused as `converge_stale`. A `rotate` whose first apply failed is not resumable (`converge_source_missing`); its recovery is a fresh `rotate` under a fresh go, and the stop sentence says so. The earlier wording "no age limit" in R4 is superseded.
 - **Re-run wording.** See Decision item 5: the guard refuses "Re-run all jobs", every write job refuses "Re-run failed jobs".
 - **The link flag read and the host pin** are as stated in Decision items 4 and 5 (the earlier text named a `doppler run` read and a `host_role` pin that the script does not use).
-- **Unverified at merge time, disclosed.** (a) Whether `-replace` on a `doppler_secret` carrying `ignore_changes = [value]` recreates it with the new value (the premise of Decision item 2; `value_unchanged` is the detector). (b) A production reboot of the dedicated host with its LUKS volume and live scheduler. (c) The `host` field on the live `tls-health` rows. (d) The no-SSH hard-reset verb does not exist: a `host_silent` host has no automated next lever, tracked as #11484.
+- **Unverified at merge time, disclosed.** (a) Whether `-replace` on a `doppler_secret` carrying `ignore_changes = [value]` recreates it with the new value (the premise of Decision item 2; `value_unchanged` is the detector) (see 2026-12-01). (b) A production reboot of the dedicated host with its LUKS volume and live scheduler (see 2026-12-01). (c) The `host` field on the live `tls-health` rows. (d) The no-SSH hard-reset verb does not exist: a `host_silent` host has no automated next lever, tracked as #11484.
 
 ### 2026-11-08 (agent-dispatch ruling, recorded after the eight exposed key-groups completed rotation; `tunnel_secret` excluded — its own mechanism)
 
@@ -108,7 +108,25 @@ authorization, and the same go authorizes the agent to run the dispatch. What do
 agent-posted; and the reviewer click stays owner-human. Environment split, live-verified 2026-11-08: `rotate`/`converge`
 park at `key-rotate-approval` (required reviewer `deruelle`, main branch policy); `mode=plan` and the apply path
 (`apply`/`clear`; `apply1`/`reboot`/`apply2`) bind `infra-privileged` (branch policy, zero required reviewers, no park);
-`guard`/`redeploy`/`notify` bind no environment.
+`guard`/`redeploy`/`notify` bind no environment (see 2026-12-01).
+
+### 2026-12-01 (record corrections, Ref #11710)
+
+Ruled by CTO agent. Of "Unverified at merge time" of 2026-10-29:
+
+- **(a) is observed by outcome, not by a plan-text trace.** Two `rotate` plus `converge` pairs, 41411331535 then 41461246883 and
+  42208483875 then 42235554025 (`copies_equal=true`): phase 2 recreated the app secrets with the value of `random_id`s that the earlier
+  run's phase 1 had replaced. 42208483875 alone failed at `apply2` and is no evidence without 42235554025. `value_unchanged` stays the
+  detector.
+- **(b) is observed by outcome, in two reboot POSTs.** 42208483875 (its pair is 42235554025) saw a new boot, `SERVING=yes`,
+  `listener=1`. 41411331535 saw a new boot but ended `host_not_serving` (`SERVING=unknown`) at 15 minutes; `converge` 41461246883,
+  which sent no POST, read `SERVING=yes` about six hours later. Whether that was the same boot was not traced, and the LUKS volume is
+  inferred from serving, not read.
+- **(c) and (d) are not assessed here.**
+
+`redeploy` binds `deploy-channel` in both workflows since `383dc19865` (#13006); `guard` and `notify` bind no environment. This
+supersedes the last sentence of 2026-11-08. `rotate` and `converge` are on hold per the dated note at the top of the runbook
+([key-rotation.md](../../operations/runbooks/key-rotation.md)), which owns the cause and the exit condition.
 
 ## Cost Impacts
 
