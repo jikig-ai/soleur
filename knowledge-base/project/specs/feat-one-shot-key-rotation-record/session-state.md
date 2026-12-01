@@ -1,0 +1,32 @@
+# Session State
+
+## Plan Phase
+
+- Plan file: knowledge-base/project/plans/2026-12-01-docs-key-rotation-record-correction-plan.md
+- Status: complete
+- run_health_dir: .soleur/runs/feat-one-shot-key-rotation-record-20261201T083845Z
+- cto_spawns=1
+
+### Errors
+
+- Two agent spawns got no verdict from the auto-mode classifier; each was re-issued and ran.
+- Plan-review panel and fan-out cut for proportionality; key-rotate-workflow.test.sh not yet run.
+
+### Decisions
+
+- Brief claims that did not hold: run 42208483875 alone is not evidence (pair with 42235554025); all seven dev runs log present-changed; the exit condition is the deploy JOB.
+- inngest-key-rotate.yml is affected, by source only.
+- CTO rulings beyond the brief: F-A, F-B1, C1, C2, C3 (decision-challenges.md).
+
+### Components Invoked
+
+- soleur:plan, soleur:deepen-plan, soleur:engineering:cto, soleur:engineering:review:architecture-strategist
+
+## Operator Constraints
+
+- constraint: no production apply, workflow dispatch or credential change without the owner's typed go
+- constraint: no apply-web-platform-infra.yml dispatch before 12931 lands
+- constraint: never read or print a secret
+- constraint: CI test check is the authoritative gate when the local affected gate refuses with rc=4, record the refusal line in the PR Test plan
+
+run_health_dir: .soleur/runs/feat-one-shot-key-rotation-record-20261201T083845Z
