@@ -2,10 +2,10 @@
 # Bounded retry around `terraform init` (Ref #12742). Terraform 1.10.5 makes one attempt per provider
 # ZIP and has no knob for it (TF_REGISTRY_DISCOVERY_RETRY covers only registry metadata and the
 # SHA256SUMS files). The hashes committed in .terraform.lock.hcl are the supply-chain check;
-# `-lockfile=readonly` adds that init refuses a provider the file does not list. ANY non-zero exit is retried: the error text is
-# wrapped and coloured, so a download failure cannot be told apart reliably, and init here writes no
-# state, takes no lock and (readonly) writes no lockfile. Nothing is masked: terraform's output is
-# streamed untouched and the LAST attempt's exit code is the step's exit code.
+# `-lockfile=readonly` adds that init refuses a provider the file does not list. ANY non-zero exit is
+# retried: the error text is wrapped and coloured, so a download failure cannot be told apart
+# reliably, and init here writes no state, takes no lock and (readonly) writes no lockfile. Nothing is
+# masked: terraform's output is streamed untouched and the LAST attempt's exit code is the step's.
 #
 # Call it from the repository root. It enters INFRA_DIR itself: a relative climb out of INFRA_DIR in
 # the caller reds row G2b of tests/scripts/test-infra-privileged-tier-census.sh.
