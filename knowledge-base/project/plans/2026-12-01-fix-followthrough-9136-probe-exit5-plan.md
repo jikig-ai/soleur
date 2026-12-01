@@ -22,6 +22,8 @@ passed); 4.5/4.55/4.9/4.10/4.13 do not trigger. One focused reviewer
 scratch copy of the probe. The plan-review panel (DHH, Kieran, code-simplicity) had already run.
 
 ### Key Improvements
+
+> **Superseded at PR review:** see §Review Amendments; the shipped probe and suite are authoritative. T5 no longer pins a `^CLOSED$` anchor (the state is allowlisted) and M7 is now the allowlist row.
 1. T5 now pins the `^CLOSED$` anchor (stub prints `NOT CLOSED`); the old T5 took the same path as T4.
 2. Mutation rows run inside the suite on every CI run (sibling precedent), not by hand once; new M7
    (anchor drop) and harness rows for the `cmp` landed-check and a single `CASE_PATH`.
@@ -105,13 +107,16 @@ first twin or #7400's close would auto-close #9172 with its ACs unmet. That is w
 
 **Property List.**
 1. When either trigger fires, #9172 stays open and the sweeper posts a human-visible ACTION REQUIRED.
-2. When neither fires, the sweeper reports NOT YET (exit 2), unchanged.
+2. When neither fires, the sweeper reports NOT YET (exit 2), unchanged. *(Amended at review: when #7400's state cannot be read and arm 2 finds no twin, or a listing
+   cannot be read, it reports CANNOT ESTABLISH, exit 3.)*
 3. The probe can never exit 0 or 1, and a regression that restores 0 turns CI red.
 
 **Cut List.** None. The ask names three mechanisms (two literal flips, a header rewrite, a test); each
 buys a listed property and no existing mechanism covers property 3 (no suite drives this probe).
 
 ## Files to Edit
+
+> **Superseded at PR review:** see §Review Amendments; the shipped probe and suite are authoritative. The retirement pointer prescribed below would have deleted `test-all.sh` and both manifests; the probe's `RETIREMENT:` line replaces it.
 
 - `scripts/followthroughs/archive-kb-staged-rename-9136.sh`
   - Arm 1 (dependency, `#7400` closed): `exit 0` → `exit 5`.
@@ -165,6 +170,8 @@ buys a listed property and no existing mechanism covers property 3 (no suite dri
 
 ## Test Scenarios
 
+> **Superseded at PR review:** see §Review Amendments; the shipped probe and suite are authoritative. The table below is the plan-time case set (T1, T2, T4-T7, expected 2 for T5); the suite's `EXPECTED_RAN` is the current list.
+
 Each case asserts the exact exit code, so together they prove "never 0, never 1" for every `exit`
 statement in the probe (arm 1, arm 2, missing-tree guard, fall-through, xtrace refusal).
 
@@ -185,6 +192,8 @@ Cut at review (logic this PR does not change): the legacy dashed-stamp twin and 
 expects 3.
 
 ## Guard Contract
+
+> **Superseded at PR review:** see §Review Amendments; the shipped probe and suite are authoritative. The mutation matrix below is the plan-time battery (M5 was dropped, M4/M7 changed meaning); the suite's `EXPECTED_RAN` names the current 53 rows.
 
 ### Guard 1 — archive-kb-staged-rename-9136 exit-code suite
 
@@ -232,7 +241,7 @@ liveness_signal:
   configured_in: .github/workflows/scheduled-followthrough-sweeper.yml
 error_reporting:
   destination: the sweeper's comment on #9172 plus the workflow run log
-  fail_loud: an "ACTION REQUIRED (exit 5)" heading on #9172
+  fail_loud: an "ACTION REQUIRED (exit 5)" heading on #9172; a "CANNOT ESTABLISH (exit 3)" heading names a read it could not make
 failure_modes:
   - mode: a trigger fires
     detection: probe exits 5; sweeper posts ACTION REQUIRED every sweep
@@ -350,6 +359,25 @@ exit contract and the suite's verdict rested on the exit code alone. All were fi
   T5c (gh fails, twin present → 5) and a static case S (one trap, directly after the refusal, no
   exec/kill). T2 now holds a multi-entry archive whose stamp order differs from name order. The stub `gh`
   logs calls and refusals. The verdict fails on a refused argv and on any `gh` call under xtrace.
-  Twenty mutation rows give each verdict clause a row that proves it fires. An exact row-set check sits
-  beside the 30-assertion floor.
+  Twenty mutation rows were meant to prove each verdict clause fires. An exact row-set check sat
+  beside the 30-assertion floor. Fix round 1 showed three clauses had no row; see below.
+
+**Fix round 1 (targeted seats: code-quality, test-design, security; 2026-12-01).** No P1. The first
+fix still judged parts of the evidence: an exit code without the line, a prefix without the cause,
+and a column-0 trap count. Eleven probe mutations and three verdict clauses had no failing row. The
+second fix:
+- **Probe.** Every arm-2 stage runs under pipefail with its own `cannot` cause; grep's no-match (1)
+  and the count's zero are measurements. `not_yet` takes the arm-2 reason, so the CANNOT line says
+  what was established. The trap message no longer reports a signal death as "exit status 0", and the
+  header says a signal death still reports 128+N.
+- **Suite.**
+  - The judge checks the full stdout line and the line count. It also checks stdout under xtrace, and
+    an exit-code mismatch prints the first stdout line.
+  - Case S pins the five opening code lines verbatim. It counts every `trap` word and denies quoted
+    or path-qualified exec/kill.
+  - `gh` argv is compared argument by argument.
+  - `ls`, `sort`, `sed` and `comm` are failable pass-through stubs (cases T8-T9c), plus T6b (gh fails,
+    no tree) and T10 (no live feat entry).
+  - 53 rows. Each judge clause, and each reviewer survivor, was shown red by deleting or applying it on
+    a sandbox copy, against a green control.
 

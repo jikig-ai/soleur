@@ -19,12 +19,13 @@
 # acts, never that the work is done. Exit semantics (scripts/sweep-followthroughs.sh):
 #   5  = ACTION REQUIRED  (either arm fired; the sweeper comments on #9172 and leaves it open)
 #   2  = NOT YET          (both arms measured, neither fired; or the specs tree is not laid out)
-#   3  = CANNOT ESTABLISH (#7400's state could not be read and arm 2 did not fire, or the
-#                          specs tree could not be listed; the line printed says which)
+#   3  = CANNOT ESTABLISH (#7400's state could not be read and arm 2 did not fire, or a specs
+#                          listing could not be read or compared; the line printed says which)
 #   78 = refused under xtrace
 # It never exits 0 or 1 (0 would close #9172 with its acceptance criteria unmet; 1 reads as
-# FAIL): the EXIT trap below maps any other status to 3. archive-kb-staged-rename-9136.test.sh
-# pins this.
+# FAIL): the EXIT trap below maps any other exit status to 3. A death by signal still reports
+# 128+N, which the sweeper reads as TRANSIENT (its own timeout kill it maps to 3).
+# archive-kb-staged-rename-9136.test.sh pins this.
 #
 # CREDENTIAL POSTURE: GH_TOKEN (the #9172 directive's secrets=GH_TOKEN) for one read-only
 # `gh issue view 7400`. No git network call, no other credential.
@@ -40,7 +41,7 @@ set -uo pipefail
 case "$-" in
   *x*) printf '[FATAL] refusing to run under xtrace: this probe handles live credentials and -x would print them (see #7797)\n' >&2; exit 78 ;;
 esac
-trap 'set -- "$?"; case "$1" in 2|3|5|78) ;; *) echo "CANNOT ESTABLISH: internal error (unexpected exit status $1, or killed by a signal)"; exit 3 ;; esac' EXIT
+trap 'set -- "$?"; case "$1" in 2|3|5|78) ;; *) echo "CANNOT ESTABLISH: internal error (exit status $1) or killed by a signal"; exit 3 ;; esac' EXIT
 
 cannot() { echo "CANNOT ESTABLISH: $1"; exit 3; }
 
@@ -56,29 +57,34 @@ case "$state" in
   *) dep_unknown="could not read #7400's state (gh failed or returned an unrecognised value)" ;;
 esac
 
+# not_yet <what arm 2 established>: NOT YET, unless arm 1 could not be measured.
 not_yet() {
-  [[ -z "$dep_unknown" ]] || cannot "$dep_unknown; arm 2 found no twin"
+  [[ -z "$dep_unknown" ]] || cannot "$dep_unknown; $1"
   exit 2
 }
 
 # Arm 2 (event-grep): any live∩archive spec twin (the post-9127 baseline is 0).
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SPECS="$REPO_ROOT/knowledge-base/project/specs"
-[[ -d "$SPECS" && -d "$SPECS/archive" ]] || not_yet   # NOT YET: tree not laid out
+[[ -d "$SPECS" && -d "$SPECS/archive" ]] || not_yet "the specs tree is not laid out"
 
 live="$(ls -1 "$SPECS" 2>/dev/null)" || cannot "could not list the specs tree"
 archived="$(ls -1 "$SPECS/archive" 2>/dev/null)" || cannot "could not list the specs archive"
 
+# Each stage runs under pipefail and is checked, so a failed tool is CANNOT ESTABLISH, never a
+# silent empty list. grep's "no match" (1) is a measurement, not a failure.
+live_feat="$(printf '%s\n' "$live" | { grep '^feat' || [ $? -eq 1 ]; } | sort)" \
+  || cannot "could not read the live specs listing"
 # Strip BOTH stamp prefixes (compact YYYYMMDD-HHMMSS- and legacy dashed
 # YYYY-MM-DD-HHMMSS-) so either archive lineage matches its live twin.
-twins="$(comm -12 \
-  <(printf '%s\n' "$live" | grep '^feat' | sort) \
-  <(printf '%s\n' "$archived" \
-      | sed -E 's/^[0-9]{8}-[0-9]{6}-//; s/^[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}-//' \
-      | sort))" || cannot "could not compare the specs listings"
-count=$(grep -c . <<<"$twins" || true)
+arch_names="$(printf '%s\n' "$archived" \
+  | sed -E 's/^[0-9]{8}-[0-9]{6}-//; s/^[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}-//' | sort)" \
+  || cannot "could not read the archive listing"
+twins="$(comm -12 <(printf '%s\n' "$live_feat") <(printf '%s\n' "$arch_names"))" \
+  || cannot "could not compare the specs listings"
+count="$(grep -c . <<<"$twins")" || [[ $? -eq 1 ]] || cannot "could not count the twins"
 if [[ "$count" -gt 0 ]]; then
   echo "event-grep arm fired: $count stranded spec twin(s) present (post-#9127 baseline is 0)"
   exit 5
 fi
-not_yet
+not_yet "arm 2 found no twin"
