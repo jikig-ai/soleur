@@ -738,3 +738,11 @@ measures and (ii) without (i) re-risks the unbound. A second recorded dissent: w
 `scripts/lib/affected-glob.sh` and `scripts/lib/test-suite-lanes.sh` (sourced at runtime by
 `scripts/test-all.sh`, satisfying the old list's own membership criterion) should join the oracle surface is
 deliberately NOT folded into the teardown — a follow-up issue, not this PR.
+
+## Amendment 2026-12-01 (doc-only classifier reuse inside a required umbrella member, #12717)
+
+Status stays `adopting`. This amendment records a deliberately narrow extension of the mode-aware `scripts/ci-shard-totality-classify.sh` consumer set: the same unchanged classifier now also gates the in-job expensive steps of `test-webplat-mutations`, which is a member of the required `test` umbrella. This is content-based pull-request cost reduction, not a weakening of merge-queue authority. `merge_group`, `push`, `workflow_dispatch`, `schedule`, unknown events, empty or unresolvable diffs, malformed rows, mode-irregular rows, and every non-allowlisted path still run the full battery. The job remains present and green for every matrix child; a safe skip is an explicit `SKIP webplat-mutations: markdown-only diff` notice/step-summary record, never an absent or silent check.
+
+The boundary is the classifier's existing exact proof, not a new denylist: only a `pull_request` whose non-empty raw diff consists entirely of status A (old mode `000000`) or M (old mode `100644`) rows with new mode `100644` for markdown under `knowledge-base/` or root-level `*.md` may skip. The PR cannot weaken the verdict that judges it because the classifier is extracted with `git show` from the base ref; an extraction or diff failure forces `run_battery=true`, and output other than exactly `true` or `false` fails the detect step. Battery/setup steps use `!= 'false'` so a missing output runs rather than skips.
+
+This amendment does not reopen per-suite selection, oracle-lane scope, required-check membership, or aggregator tolerances. Any future widening of the markdown-only allowlist, any reuse by another required leg, and any change to the row grammar must be re-proven against every consumer in the same change, with fixtures covering at least one positive skip and one fail-closed run for each consumer class.
