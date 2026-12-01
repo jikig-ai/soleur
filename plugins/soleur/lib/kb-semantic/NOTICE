@@ -1,0 +1,22 @@
+Soleur Knowledge-Base Semantic Memory Engine (plugins/soleur/lib/kb-semantic)
+Third-Party Software & Model Notices
+
+This module is a clean-room implementation authored for Soleur (no AGPL-3.0 code).
+It uses the following permissively licensed third-party libraries and local ONNX models:
+
+1. @huggingface/transformers
+   License: Apache License, Version 2.0 (Apache-2.0)
+   Upstream: https://github.com/huggingface/transformers.js
+
+2. onnxruntime-node (transitive runtime dependency of @huggingface/transformers)
+   License: MIT License (MIT)
+   Upstream: https://github.com/microsoft/onnxruntime
+
+3. Local Quantized INT8 ONNX Embedding Models (explicitly downloaded & SHA256-verified
+   on demand by plugins/soleur/lib/kb-semantic-cli.mjs; never bundled in git):
+   - Xenova/bge-small-en-v1.5 (BAAI/bge-small-en-v1.5 ONNX conversion)
+     License: MIT License (MIT)
+     Upstream: https://huggingface.co/Xenova/bge-small-en-v1.5
+   - Xenova/all-MiniLM-L6-v2 (sentence-transformers/all-MiniLM-L6-v2 ONNX conversion)
+     License: Apache License, Version 2.0 (Apache-2.0)
+     Upstream: https://huggingface.co/Xenova/all-MiniLM-L6-v2

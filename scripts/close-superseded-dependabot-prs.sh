@@ -62,6 +62,7 @@ lockfile_for() { # map a PR title directory to its lockfile
     # BEFORE the broader *pencil-setup* arm, or its PRs would read the adapter's lockfile.
     *pencil-setup/scripts/pen-cli*) echo "plugins/soleur/skills/pencil-setup/scripts/pen-cli/package-lock.json" ;;
     *pencil-setup*) echo "plugins/soleur/skills/pencil-setup/scripts/package-lock.json" ;;
+    *kb-semantic*) echo "plugins/soleur/lib/kb-semantic/package-lock.json" ;;
     *) echo "package-lock.json" ;;
   esac
 }

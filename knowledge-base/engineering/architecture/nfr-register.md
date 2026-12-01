@@ -2,7 +2,7 @@
 
 Tracks NFRs across the Soleur platform with per-container and per-link applicability. Each NFR maps to specific C4 containers and relationships, with evidence of enforcement at each point.
 
-**Last updated:** 2026-11-13
+**Last updated:** 2026-12-01
 
 ## Status Legend
 
@@ -622,6 +622,16 @@ Source of truth: `knowledge-base/engineering/architecture/diagrams/c4-model.md` 
 | Knowledge Base | Implemented | Markdown | AGENTS.md, constitution.md loaded every session |
 | Dashboard | Partial | — | No llms.txt or structured API documentation for LLM consumption |
 
+### NFR-048: Local Semantic Retrieval & Index Integrity
+
+**Category:** Data Quality | **Scope:** Container | **System-Level Status:** Partial
+
+| Container/Link | Status | Enforced By | Evidence |
+|----------------|--------|-------------|----------|
+| Knowledge Base | Implemented | `paths.mjs` + `store.mjs` + `kb-semantic-guards.test.sh` | Derived-only `.soleur/cache/kb-semantic/index.sqlite` (`0700`/`0600`, `.soleur/.gitignore`, `PRAGMA secure_delete = ON`, SHA256 incremental refresh, ADR-174 + `INDEX.md` parity, ADR-337) |
+| Agent Runtime | Implemented | `embedder.mjs` + `search.mjs` + `kb-semantic.test.ts` + `learning-retrieval-bench.sh` | Zero runtime egress (`allowRemoteModels = false`, `useFSCache = false`, `HF_HUB_DISABLE_TELEMETRY = 1`), SHA256-pinned `Xenova/all-MiniLM-L6-v2` (22.59 MiB, Apache-2.0), `intraOpNumThreads <= 2`, `maxConcurrent = 1`, `R@5(heavy) = 0.9020` (`learning-retrieval-metrics-2026-12-01.json`) |
+| API Routes | Partial | Flagsmith + Stage 3 mirror (Adopting) | Stage 1 bench-gated engine proven; hosted `/api/kb/search` 4-file mirror, Dockerfile baked weights, Flagsmith dark launch, and 72h OOM soak tracked in Stage 3 (`#12525`, `#1715`) |
+
 ---
 
 ## Summary
@@ -636,5 +646,5 @@ System-level statuses derived from per-container rollup using precedence: Not Im
 | Configuration & Delivery | 6 | 1 | 3 | 0 | 10 |
 | Scaling & Recovery | 0 | 1 | 3 | 1 | 5 |
 | Security | 4 | 1 | 6 | 0 | 11 |
-| Data Quality | 0 | 3 | 0 | 0 | 3 |
-| **Total** | **11** | **9** | **24** | **4** | **48** |
+| Data Quality | 0 | 4 | 0 | 0 | 4 |
+| **Total** | **11** | **10** | **24** | **4** | **49** |

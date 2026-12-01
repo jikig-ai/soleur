@@ -131,6 +131,8 @@ views {
       platform.plugin.snapshotGuard, playwrightMcp,
       // W2 / ADR-277: both endpoints of engine.hooks -> destructiveGuard are listed here, so the edge renders.
       platform.plugin.destructiveGuard,
+      // ADR-337 (#4206, #12525): Stage 1 local hybrid semantic engine -> kb read-only edge (platform.plugin.kb listed below).
+      platform.plugin.kbSemantic,
       platform.engine.claude, platform.engine.hooks, platform.plugin.kb,
       platform.engine.claude.registry, platform.engine.claude.binding, platform.engine.claude.adapter,
       platform.engine.claude.factory, platform.engine.claude.composition,

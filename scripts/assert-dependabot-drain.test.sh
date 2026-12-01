@@ -66,7 +66,7 @@ fail() { fails=$((fails + 1)); echo "[FAIL] $*" >&2; }
 cp "$GUARD" "$SANDBOX/pristine.py" || { echo "FATAL: could not seed the sandbox" >&2; exit 2; }
 
 # ---------------------------------------------------------------------------------------
-# Synthetic fixture tree: five lockfiles at the paths LOCKS names, relative to $FIX.
+# Synthetic fixture tree: six lockfiles at the paths LOCKS names, relative to $FIX.
 # ---------------------------------------------------------------------------------------
 FIX="$SANDBOX/fixture"
 build_fixture() {
@@ -74,6 +74,7 @@ build_fixture() {
   rm -rf "$FIX"
   mkdir -p "$FIX/apps/web-platform" \
            "$FIX/plugins/soleur/skills/pencil-setup/scripts/pen-cli" \
+           "$FIX/plugins/soleur/lib/kb-semantic" \
            "$FIX/spike" || return 1
   python3 - "$FIX" "$extra_webplat" <<'PYEOF' || return 1
 import json, os, sys
@@ -135,11 +136,13 @@ pencli = pkgs([("hono", 4), ("@hono/node-server", 2), ("ip-address", 10), ("fast
                ("undici", 8), ("brace-expansion", 5), ("body-parser", 2), ("zod", 4),
                ("minimatch", 11)])
 spike = pkgs([("zod", 4)])
+kbsem = pkgs([])
 
 for rel, p in [("apps/web-platform/package-lock.json", w),
                ("package-lock.json", rt),
                ("plugins/soleur/skills/pencil-setup/scripts/package-lock.json", pen),
                ("plugins/soleur/skills/pencil-setup/scripts/pen-cli/package-lock.json", pencli),
+               ("plugins/soleur/lib/kb-semantic/package-lock.json", kbsem),
                ("spike/package-lock.json", spike)]:
     with open(os.path.join(root, rel), "w") as fh:
         json.dump({"packages": p}, fh)
@@ -213,7 +216,7 @@ fi
 # per the cross-file-drift convention (work/SKILL.md): the first version used `head -1`,
 # and a shadowing `MIN_ROWS = 0` added later inside main() was reported "[ok] MIN_ROWS is
 # 19" while the effective floor was 0.
-for spec in "MIN_ROWS:44" "MIN_RESOLVED:41" "MIN_LOCKS:5"; do
+for spec in "MIN_ROWS:44" "MIN_RESOLVED:41" "MIN_LOCKS:6"; do
   name="${spec%%:*}"; floor="${spec##*:}"
   asserted=$((asserted + 1))
   n="$(grep -cE "^ *${name} = [0-9]+" "$GUARD" || true)"
@@ -299,7 +302,7 @@ i, j = s.index("REQUIRED = ["), s.index("]", s.index("(\"pencil-setup\", \"fast-
 sys.stdout.write(s[:i] + s[i:j].replace(chr(34) + "1.1.18" + chr(34), chr(34) + "1.1.16" + chr(34)) + s[j:])
 '
 
-mutate "a lockfile deleted from LOCKS REDs" "below the MANIFEST floor of 5" '
+mutate "a lockfile deleted from LOCKS REDs" "below the MANIFEST floor of 6" '
 import re, sys
 s = sys.stdin.read()
 sys.stdout.write(re.sub(r"^ *\"spike\": .*\n", "", s, count=1, flags=re.M))

@@ -649,7 +649,7 @@
 "shape": "rectangle"
 },
 "description": {
-"txt": "plugins/soleur/ — skills, agents, knowledge base, AND the shared bash primitives shipped for execution on an installed user's machine (ADR-178, #7409): scripts/lib/session-state.sh is the cross-session lock/lease layer that gates worktree reaping AND, since #8400, branch deletion: `cleanup-merged` keys its lease check on the BRANCH rather than on a worktree path, so a merged branch whose worktree was already removed is now held by a live lease instead of reaching `git push origin --delete` and `git branch -D`. The narrower wording was falsified by that change, in the same way and at the same time as the script's own fail-closed banner. It lived under .claude/hooks/ until #7409, i.e. outside the subtree marketplace.json copies, so every installed user ran with that layer silently replaced by no-op stubs. What this system SHIPS is therefore not only prose for an agent to read — it includes executable concurrency primitives whose absence is unobservable to the user. Since ADR-254 (#8880) it also ships a user-machine WRITE surface: `scripts/emit-decision.sh` appends field-allowlisted decision records to the project-local `.soleur/decisions.jsonl` (NO-ECHO metadata only, `.soleur/.gitignore` self-guard, ~5 MB rotation, tester-owned, no egress — the aggregate reaches Jikigai only when a tester runs `alpha-metrics.sh` and pastes it at checkpoint). Since ADR-264 it also ships the staged, agent-runnable operator-script contract (`scripts/lib/operator-script.sh`: --list, --stage, --stage --apply --plan-digest, exit 75) and the PreToolUse hook `hooks/operator-stage-approval.sh` registered in `hooks/hooks.json`, which reaches a founder's install and is loaded by web Concierge too (the web runtime opts it out until the web approval adapter lands). A further write surface lands with #9403 (ADR-268): `scripts/pipeline-tally.sh` mutates per-branch work-unit counters under `<git-common>/soleur-session-state/counters/` (key=value, flock-serialized, units only — never dollars) and `hooks/stop-hook.sh` READS the ledger's `capped` key as a hard-cap floor. The floor still holds. A continue ruling records applied: not-run and runs no unit, without clearing the latch and without a ralph keep-alive grant. The ledger is repo-local machine state with no egress, and ship renders its counts into the public PR body as a `## Pipeline Tally` section. Since ADR-250 Amendment 2 (#9677) `cleanup-merged` can also, on explicit opt-in, delete expired entries from the plugin's own scratch-quarantine directory under /tmp and /var/tmp (`SOLEUR_QUARANTINE_DRAIN=1`, a terminal delete on the user's machine scoped to that directory) and prune old Docker build cache and dangling images (`SOLEUR_DOCKER_PRUNE`, dry-run first, never volumes or containers); both print stdout markers (on a user's machine they stay there; the web platform's telemetry mirror forwards them like every other SOLEUR_* marker). Since ADR-277 (#9601, W2) it also ships a second PreToolUse hook, `hooks/destructive-command-guard.sh` (with the Perl lexer `hooks/lib/shell-argv.pl`), that asks or denies before a destructive terraform/tofu, default-branch force-push or recursive delete of `/` or home reaches a customer's shell; it sends nothing and writes nothing, and hosted web sessions opt it out through SOLEUR_DISABLE_DESTRUCTIVE_GUARD (server-side scheduled agents keep it active), so it protects customer-machine users, not hosted founders (hosted sessions ask separately, through a must-ask lane in canUseTool for common forms of a default-branch force-push or delete, terraform destroy and a gh delete, ADR-284; the lane does not recognise every spelling). Since ADR-290 Amendment 1 (#10331, slice 2) it also ships a user-repository surface: `plugins/soleur/scripts/lint-ratchet.py` user mode inspects any git repository it is run in (it reads root and tracked nested ruff configs and the baseline path, with no install and no ruff run unless a tracked ruff config AND a baseline file are present), and on an opted-in repository or an explicit --update executes a sha256-pinned ruff wheel it downloads once into a per-user 0700 cache outside the repository (PyPI over TLS, deliberately not modelled as an element); it writes `.lint-ratchet/ruff.baseline.txt` only on an explicit --update; it sends nothing to Soleur; the hosted image has no python3, so the call is a skip there."
+"txt": "plugins/soleur/ — skills, agents, knowledge base, AND the shared bash primitives shipped for execution on an installed user's machine (ADR-178, #7409): scripts/lib/session-state.sh is the cross-session lock/lease layer that gates worktree reaping AND, since #8400, branch deletion: `cleanup-merged` keys its lease check on the BRANCH rather than on a worktree path, so a merged branch whose worktree was already removed is now held by a live lease instead of reaching `git push origin --delete` and `git branch -D`. The narrower wording was falsified by that change, in the same way and at the same time as the script's own fail-closed banner. It lived under .claude/hooks/ until #7409, i.e. outside the subtree marketplace.json copies, so every installed user ran with that layer silently replaced by no-op stubs. What this system SHIPS is therefore not only prose for an agent to read — it includes executable concurrency primitives whose absence is unobservable to the user. Since ADR-254 (#8880) it also ships a user-machine WRITE surface: `scripts/emit-decision.sh` appends field-allowlisted decision records to the project-local `.soleur/decisions.jsonl` (NO-ECHO metadata only, `.soleur/.gitignore` self-guard, ~5 MB rotation, tester-owned, no egress — the aggregate reaches Jikigai only when a tester runs `alpha-metrics.sh` and pastes it at checkpoint). Since ADR-264 it also ships the staged, agent-runnable operator-script contract (`scripts/lib/operator-script.sh`: --list, --stage, --stage --apply --plan-digest, exit 75) and the PreToolUse hook `hooks/operator-stage-approval.sh` registered in `hooks/hooks.json`, which reaches a founder's install and is loaded by web Concierge too (the web runtime opts it out until the web approval adapter lands). A further write surface lands with #9403 (ADR-268): `scripts/pipeline-tally.sh` mutates per-branch work-unit counters under `<git-common>/soleur-session-state/counters/` (key=value, flock-serialized, units only — never dollars) and `hooks/stop-hook.sh` READS the ledger's `capped` key as a hard-cap floor. The floor still holds. A continue ruling records applied: not-run and runs no unit, without clearing the latch and without a ralph keep-alive grant. The ledger is repo-local machine state with no egress, and ship renders its counts into the public PR body as a `## Pipeline Tally` section. Since ADR-250 Amendment 2 (#9677) `cleanup-merged` can also, on explicit opt-in, delete expired entries from the plugin's own scratch-quarantine directory under /tmp and /var/tmp (`SOLEUR_QUARANTINE_DRAIN=1`, a terminal delete on the user's machine scoped to that directory) and prune old Docker build cache and dangling images (`SOLEUR_DOCKER_PRUNE`, dry-run first, never volumes or containers); both print stdout markers (on a user's machine they stay there; the web platform's telemetry mirror forwards them like every other SOLEUR_* marker). Since ADR-277 (#9601, W2) it also ships a second PreToolUse hook, `hooks/destructive-command-guard.sh` (with the Perl lexer `hooks/lib/shell-argv.pl`), that asks or denies before a destructive terraform/tofu, default-branch force-push or recursive delete of `/` or home reaches a customer's shell; it sends nothing and writes nothing, and hosted web sessions opt it out through SOLEUR_DISABLE_DESTRUCTIVE_GUARD (server-side scheduled agents keep it active), so it protects customer-machine users, not hosted founders (hosted sessions ask separately, through a must-ask lane in canUseTool for common forms of a default-branch force-push or delete, terraform destroy and a gh delete, ADR-284; the lane does not recognise every spelling). Since ADR-290 Amendment 1 (#10331, slice 2) it also ships a user-repository surface: `plugins/soleur/scripts/lint-ratchet.py` user mode inspects any git repository it is run in (it reads root and tracked nested ruff configs and the baseline path, with no install and no ruff run unless a tracked ruff config AND a baseline file are present), and on an opted-in repository or an explicit --update executes a sha256-pinned ruff wheel it downloads once into a per-user 0700 cache outside the repository (PyPI over TLS, deliberately not modelled as an element); it writes `.lint-ratchet/ruff.baseline.txt` only on an explicit --update; it sends nothing to Soleur; the hosted image has no python3, so the call is a skip there. Since ADR-337 (#4206, #12525, Stage 1) it also ships the isolated local hybrid retrieval library under `plugins/soleur/lib/kb-semantic/` + `kb-semantic-cli.mjs` (Stage 1 bench-gated; not yet wired into CLI `kb-search` or hosted `/api/kb/search`), which writes a derived, untracked SQLite index under project-local `.soleur/cache/kb-semantic/index.sqlite` (0700/0600, `.soleur/.gitignore` self-guard, `PRAGMA secure_delete = ON`, derived-only schema, zero runtime egress)."
 },
 "title": "Soleur Plugin",
 "kind": "system",
@@ -1081,6 +1081,19 @@
 "title": "destructive-command guard",
 "kind": "component",
 "id": "platform.plugin.destructiveGuard"
+},
+"platform.plugin.kbSemantic": {
+"notation": "Component",
+"style": {
+"shape": "component"
+},
+"technology": "Node 22 (node:sqlite FTS5 + quantized INT8 ONNX RRF, isolated plugins/soleur/lib/kb-semantic/)",
+"description": {
+"txt": "ADR-337 (#4206, #12525): Stage 1 bench-gated engine; not yet wired into CLI `kb-search` or hosted `/api/kb/search` (Stage 2/3). Four offline-core modules (`paths.mjs`, `store.mjs`, `embedder.mjs`, `search.mjs`) plus separate CLI/downloader (`kb-semantic-cli.mjs`) combining `node:sqlite` 4-column FTS5 BM25 with SHA256-pinned quantized INT8 ONNX embeddings (`Xenova/all-MiniLM-L6-v2`, 22.59 MiB, Apache-2.0) via RRF. Stores derived-only index (zero query/user_id history) under untracked `.soleur/cache/kb-semantic/index.sqlite` (`0700`/`0600`, `.soleur/.gitignore`, `PRAGMA secure_delete = ON`, ADR-235), enforces zero runtime egress (`allowRemoteModels = false`, `useFSCache = false`, `HF_HUB_DISABLE_TELEMETRY = 1`, zero `$HOME`), and downloads weights only via explicit CLI `download-weights` (`redirect: manual`, HF allowlist, SHA256 verification before atomic rename)."
+},
+"title": "kb-semantic engine",
+"kind": "component",
+"id": "platform.plugin.kbSemantic"
 },
 "platform.infra.supabase": {
 "notation": "Data store",
@@ -3537,6 +3550,17 @@
 },
 "id": "sbh0j17zkbip",
 "title": "Guards, annotates, and rewrites tool input before execution. SINCE ADR-227 (#8323) THERE IS A SECOND CONSUMER: the `PreCompact` arm emits plain prose read by the COMPACTION SUMMARIZER -- a different model invocation with a different job, which the hook is instructing rather than guarding, and which the phrase before execution does not describe. That is the arm whose misfire is the ADR-227 worst case (a stranger summarizer told to preserve PR numbers and operator holds it does not have), which is why it is gated on the same two-conjunct scope guard as the directive"
+},
+"sbmmme41eylm": {
+"technology": "File I/O",
+"source": {
+"model": "platform.plugin.kbSemantic"
+},
+"target": {
+"model": "platform.plugin.kb"
+},
+"id": "sbmmme41eylm",
+"title": "Reads active non-archive Markdown (ADR-174/300 + INDEX.md exclusions)"
 },
 "t0fnv29j13ql": {
 "source": {
@@ -11070,7 +11094,7 @@
 "size": "md"
 },
 "description": {
-"txt": "plugins/soleur/ — skills, agents, knowledge base, AND the shared bash primitives shipped for execution on an installed user's machine (ADR-178, #7409): scripts/lib/session-state.sh is the cross-session lock/lease layer that gates worktree reaping AND, since #8400, branch deletion: `cleanup-merged` keys its lease check on the BRANCH rather than on a worktree path, so a merged branch whose worktree was already removed is now held by a live lease instead of reaching `git push origin --delete` and `git branch -D`. The narrower wording was falsified by that change, in the same way and at the same time as the script's own fail-closed banner. It lived under .claude/hooks/ until #7409, i.e. outside the subtree marketplace.json copies, so every installed user ran with that layer silently replaced by no-op stubs. What this system SHIPS is therefore not only prose for an agent to read — it includes executable concurrency primitives whose absence is unobservable to the user. Since ADR-254 (#8880) it also ships a user-machine WRITE surface: `scripts/emit-decision.sh` appends field-allowlisted decision records to the project-local `.soleur/decisions.jsonl` (NO-ECHO metadata only, `.soleur/.gitignore` self-guard, ~5 MB rotation, tester-owned, no egress — the aggregate reaches Jikigai only when a tester runs `alpha-metrics.sh` and pastes it at checkpoint). Since ADR-264 it also ships the staged, agent-runnable operator-script contract (`scripts/lib/operator-script.sh`: --list, --stage, --stage --apply --plan-digest, exit 75) and the PreToolUse hook `hooks/operator-stage-approval.sh` registered in `hooks/hooks.json`, which reaches a founder's install and is loaded by web Concierge too (the web runtime opts it out until the web approval adapter lands). A further write surface lands with #9403 (ADR-268): `scripts/pipeline-tally.sh` mutates per-branch work-unit counters under `<git-common>/soleur-session-state/counters/` (key=value, flock-serialized, units only — never dollars) and `hooks/stop-hook.sh` READS the ledger's `capped` key as a hard-cap floor. The floor still holds. A continue ruling records applied: not-run and runs no unit, without clearing the latch and without a ralph keep-alive grant. The ledger is repo-local machine state with no egress, and ship renders its counts into the public PR body as a `## Pipeline Tally` section. Since ADR-250 Amendment 2 (#9677) `cleanup-merged` can also, on explicit opt-in, delete expired entries from the plugin's own scratch-quarantine directory under /tmp and /var/tmp (`SOLEUR_QUARANTINE_DRAIN=1`, a terminal delete on the user's machine scoped to that directory) and prune old Docker build cache and dangling images (`SOLEUR_DOCKER_PRUNE`, dry-run first, never volumes or containers); both print stdout markers (on a user's machine they stay there; the web platform's telemetry mirror forwards them like every other SOLEUR_* marker). Since ADR-277 (#9601, W2) it also ships a second PreToolUse hook, `hooks/destructive-command-guard.sh` (with the Perl lexer `hooks/lib/shell-argv.pl`), that asks or denies before a destructive terraform/tofu, default-branch force-push or recursive delete of `/` or home reaches a customer's shell; it sends nothing and writes nothing, and hosted web sessions opt it out through SOLEUR_DISABLE_DESTRUCTIVE_GUARD (server-side scheduled agents keep it active), so it protects customer-machine users, not hosted founders (hosted sessions ask separately, through a must-ask lane in canUseTool for common forms of a default-branch force-push or delete, terraform destroy and a gh delete, ADR-284; the lane does not recognise every spelling). Since ADR-290 Amendment 1 (#10331, slice 2) it also ships a user-repository surface: `plugins/soleur/scripts/lint-ratchet.py` user mode inspects any git repository it is run in (it reads root and tracked nested ruff configs and the baseline path, with no install and no ruff run unless a tracked ruff config AND a baseline file are present), and on an opted-in repository or an explicit --update executes a sha256-pinned ruff wheel it downloads once into a per-user 0700 cache outside the repository (PyPI over TLS, deliberately not modelled as an element); it writes `.lint-ratchet/ruff.baseline.txt` only on an explicit --update; it sends nothing to Soleur; the hosted image has no python3, so the call is a skip there."
+"txt": "plugins/soleur/ — skills, agents, knowledge base, AND the shared bash primitives shipped for execution on an installed user's machine (ADR-178, #7409): scripts/lib/session-state.sh is the cross-session lock/lease layer that gates worktree reaping AND, since #8400, branch deletion: `cleanup-merged` keys its lease check on the BRANCH rather than on a worktree path, so a merged branch whose worktree was already removed is now held by a live lease instead of reaching `git push origin --delete` and `git branch -D`. The narrower wording was falsified by that change, in the same way and at the same time as the script's own fail-closed banner. It lived under .claude/hooks/ until #7409, i.e. outside the subtree marketplace.json copies, so every installed user ran with that layer silently replaced by no-op stubs. What this system SHIPS is therefore not only prose for an agent to read — it includes executable concurrency primitives whose absence is unobservable to the user. Since ADR-254 (#8880) it also ships a user-machine WRITE surface: `scripts/emit-decision.sh` appends field-allowlisted decision records to the project-local `.soleur/decisions.jsonl` (NO-ECHO metadata only, `.soleur/.gitignore` self-guard, ~5 MB rotation, tester-owned, no egress — the aggregate reaches Jikigai only when a tester runs `alpha-metrics.sh` and pastes it at checkpoint). Since ADR-264 it also ships the staged, agent-runnable operator-script contract (`scripts/lib/operator-script.sh`: --list, --stage, --stage --apply --plan-digest, exit 75) and the PreToolUse hook `hooks/operator-stage-approval.sh` registered in `hooks/hooks.json`, which reaches a founder's install and is loaded by web Concierge too (the web runtime opts it out until the web approval adapter lands). A further write surface lands with #9403 (ADR-268): `scripts/pipeline-tally.sh` mutates per-branch work-unit counters under `<git-common>/soleur-session-state/counters/` (key=value, flock-serialized, units only — never dollars) and `hooks/stop-hook.sh` READS the ledger's `capped` key as a hard-cap floor. The floor still holds. A continue ruling records applied: not-run and runs no unit, without clearing the latch and without a ralph keep-alive grant. The ledger is repo-local machine state with no egress, and ship renders its counts into the public PR body as a `## Pipeline Tally` section. Since ADR-250 Amendment 2 (#9677) `cleanup-merged` can also, on explicit opt-in, delete expired entries from the plugin's own scratch-quarantine directory under /tmp and /var/tmp (`SOLEUR_QUARANTINE_DRAIN=1`, a terminal delete on the user's machine scoped to that directory) and prune old Docker build cache and dangling images (`SOLEUR_DOCKER_PRUNE`, dry-run first, never volumes or containers); both print stdout markers (on a user's machine they stay there; the web platform's telemetry mirror forwards them like every other SOLEUR_* marker). Since ADR-277 (#9601, W2) it also ships a second PreToolUse hook, `hooks/destructive-command-guard.sh` (with the Perl lexer `hooks/lib/shell-argv.pl`), that asks or denies before a destructive terraform/tofu, default-branch force-push or recursive delete of `/` or home reaches a customer's shell; it sends nothing and writes nothing, and hosted web sessions opt it out through SOLEUR_DISABLE_DESTRUCTIVE_GUARD (server-side scheduled agents keep it active), so it protects customer-machine users, not hosted founders (hosted sessions ask separately, through a must-ask lane in canUseTool for common forms of a default-branch force-push or delete, terraform destroy and a gh delete, ADR-284; the lane does not recognise every spelling). Since ADR-290 Amendment 1 (#10331, slice 2) it also ships a user-repository surface: `plugins/soleur/scripts/lint-ratchet.py` user mode inspects any git repository it is run in (it reads root and tracked nested ruff configs and the baseline path, with no install and no ruff run unless a tracked ruff config AND a baseline file are present), and on an opted-in repository or an explicit --update executes a sha256-pinned ruff wheel it downloads once into a per-user 0700 cache outside the repository (PyPI over TLS, deliberately not modelled as an element); it writes `.lint-ratchet/ruff.baseline.txt` only on an explicit --update; it sends nothing to Soleur; the hosted image has no python3, so the call is a skip there. Since ADR-337 (#4206, #12525, Stage 1) it also ships the isolated local hybrid retrieval library under `plugins/soleur/lib/kb-semantic/` + `kb-semantic-cli.mjs` (Stage 1 bench-gated; not yet wired into CLI `kb-search` or hosted `/api/kb/search`), which writes a derived, untracked SQLite index under project-local `.soleur/cache/kb-semantic/index.sqlite` (0700/0600, `.soleur/.gitignore` self-guard, `PRAGMA secure_delete = ON`, derived-only schema, zero runtime egress)."
 },
 "tags": [],
 "notation": "System",
@@ -18892,7 +18916,7 @@
 "size": "md"
 },
 "description": {
-"txt": "plugins/soleur/ — skills, agents, knowledge base, AND the shared bash primitives shipped for execution on an installed user's machine (ADR-178, #7409): scripts/lib/session-state.sh is the cross-session lock/lease layer that gates worktree reaping AND, since #8400, branch deletion: `cleanup-merged` keys its lease check on the BRANCH rather than on a worktree path, so a merged branch whose worktree was already removed is now held by a live lease instead of reaching `git push origin --delete` and `git branch -D`. The narrower wording was falsified by that change, in the same way and at the same time as the script's own fail-closed banner. It lived under .claude/hooks/ until #7409, i.e. outside the subtree marketplace.json copies, so every installed user ran with that layer silently replaced by no-op stubs. What this system SHIPS is therefore not only prose for an agent to read — it includes executable concurrency primitives whose absence is unobservable to the user. Since ADR-254 (#8880) it also ships a user-machine WRITE surface: `scripts/emit-decision.sh` appends field-allowlisted decision records to the project-local `.soleur/decisions.jsonl` (NO-ECHO metadata only, `.soleur/.gitignore` self-guard, ~5 MB rotation, tester-owned, no egress — the aggregate reaches Jikigai only when a tester runs `alpha-metrics.sh` and pastes it at checkpoint). Since ADR-264 it also ships the staged, agent-runnable operator-script contract (`scripts/lib/operator-script.sh`: --list, --stage, --stage --apply --plan-digest, exit 75) and the PreToolUse hook `hooks/operator-stage-approval.sh` registered in `hooks/hooks.json`, which reaches a founder's install and is loaded by web Concierge too (the web runtime opts it out until the web approval adapter lands). A further write surface lands with #9403 (ADR-268): `scripts/pipeline-tally.sh` mutates per-branch work-unit counters under `<git-common>/soleur-session-state/counters/` (key=value, flock-serialized, units only — never dollars) and `hooks/stop-hook.sh` READS the ledger's `capped` key as a hard-cap floor. The floor still holds. A continue ruling records applied: not-run and runs no unit, without clearing the latch and without a ralph keep-alive grant. The ledger is repo-local machine state with no egress, and ship renders its counts into the public PR body as a `## Pipeline Tally` section. Since ADR-250 Amendment 2 (#9677) `cleanup-merged` can also, on explicit opt-in, delete expired entries from the plugin's own scratch-quarantine directory under /tmp and /var/tmp (`SOLEUR_QUARANTINE_DRAIN=1`, a terminal delete on the user's machine scoped to that directory) and prune old Docker build cache and dangling images (`SOLEUR_DOCKER_PRUNE`, dry-run first, never volumes or containers); both print stdout markers (on a user's machine they stay there; the web platform's telemetry mirror forwards them like every other SOLEUR_* marker). Since ADR-277 (#9601, W2) it also ships a second PreToolUse hook, `hooks/destructive-command-guard.sh` (with the Perl lexer `hooks/lib/shell-argv.pl`), that asks or denies before a destructive terraform/tofu, default-branch force-push or recursive delete of `/` or home reaches a customer's shell; it sends nothing and writes nothing, and hosted web sessions opt it out through SOLEUR_DISABLE_DESTRUCTIVE_GUARD (server-side scheduled agents keep it active), so it protects customer-machine users, not hosted founders (hosted sessions ask separately, through a must-ask lane in canUseTool for common forms of a default-branch force-push or delete, terraform destroy and a gh delete, ADR-284; the lane does not recognise every spelling). Since ADR-290 Amendment 1 (#10331, slice 2) it also ships a user-repository surface: `plugins/soleur/scripts/lint-ratchet.py` user mode inspects any git repository it is run in (it reads root and tracked nested ruff configs and the baseline path, with no install and no ruff run unless a tracked ruff config AND a baseline file are present), and on an opted-in repository or an explicit --update executes a sha256-pinned ruff wheel it downloads once into a per-user 0700 cache outside the repository (PyPI over TLS, deliberately not modelled as an element); it writes `.lint-ratchet/ruff.baseline.txt` only on an explicit --update; it sends nothing to Soleur; the hosted image has no python3, so the call is a skip there."
+"txt": "plugins/soleur/ — skills, agents, knowledge base, AND the shared bash primitives shipped for execution on an installed user's machine (ADR-178, #7409): scripts/lib/session-state.sh is the cross-session lock/lease layer that gates worktree reaping AND, since #8400, branch deletion: `cleanup-merged` keys its lease check on the BRANCH rather than on a worktree path, so a merged branch whose worktree was already removed is now held by a live lease instead of reaching `git push origin --delete` and `git branch -D`. The narrower wording was falsified by that change, in the same way and at the same time as the script's own fail-closed banner. It lived under .claude/hooks/ until #7409, i.e. outside the subtree marketplace.json copies, so every installed user ran with that layer silently replaced by no-op stubs. What this system SHIPS is therefore not only prose for an agent to read — it includes executable concurrency primitives whose absence is unobservable to the user. Since ADR-254 (#8880) it also ships a user-machine WRITE surface: `scripts/emit-decision.sh` appends field-allowlisted decision records to the project-local `.soleur/decisions.jsonl` (NO-ECHO metadata only, `.soleur/.gitignore` self-guard, ~5 MB rotation, tester-owned, no egress — the aggregate reaches Jikigai only when a tester runs `alpha-metrics.sh` and pastes it at checkpoint). Since ADR-264 it also ships the staged, agent-runnable operator-script contract (`scripts/lib/operator-script.sh`: --list, --stage, --stage --apply --plan-digest, exit 75) and the PreToolUse hook `hooks/operator-stage-approval.sh` registered in `hooks/hooks.json`, which reaches a founder's install and is loaded by web Concierge too (the web runtime opts it out until the web approval adapter lands). A further write surface lands with #9403 (ADR-268): `scripts/pipeline-tally.sh` mutates per-branch work-unit counters under `<git-common>/soleur-session-state/counters/` (key=value, flock-serialized, units only — never dollars) and `hooks/stop-hook.sh` READS the ledger's `capped` key as a hard-cap floor. The floor still holds. A continue ruling records applied: not-run and runs no unit, without clearing the latch and without a ralph keep-alive grant. The ledger is repo-local machine state with no egress, and ship renders its counts into the public PR body as a `## Pipeline Tally` section. Since ADR-250 Amendment 2 (#9677) `cleanup-merged` can also, on explicit opt-in, delete expired entries from the plugin's own scratch-quarantine directory under /tmp and /var/tmp (`SOLEUR_QUARANTINE_DRAIN=1`, a terminal delete on the user's machine scoped to that directory) and prune old Docker build cache and dangling images (`SOLEUR_DOCKER_PRUNE`, dry-run first, never volumes or containers); both print stdout markers (on a user's machine they stay there; the web platform's telemetry mirror forwards them like every other SOLEUR_* marker). Since ADR-277 (#9601, W2) it also ships a second PreToolUse hook, `hooks/destructive-command-guard.sh` (with the Perl lexer `hooks/lib/shell-argv.pl`), that asks or denies before a destructive terraform/tofu, default-branch force-push or recursive delete of `/` or home reaches a customer's shell; it sends nothing and writes nothing, and hosted web sessions opt it out through SOLEUR_DISABLE_DESTRUCTIVE_GUARD (server-side scheduled agents keep it active), so it protects customer-machine users, not hosted founders (hosted sessions ask separately, through a must-ask lane in canUseTool for common forms of a default-branch force-push or delete, terraform destroy and a gh delete, ADR-284; the lane does not recognise every spelling). Since ADR-290 Amendment 1 (#10331, slice 2) it also ships a user-repository surface: `plugins/soleur/scripts/lint-ratchet.py` user mode inspects any git repository it is run in (it reads root and tracked nested ruff configs and the baseline path, with no install and no ruff run unless a tracked ruff config AND a baseline file are present), and on an opted-in repository or an explicit --update executes a sha256-pinned ruff wheel it downloads once into a per-user 0700 cache outside the repository (PyPI over TLS, deliberately not modelled as an element); it writes `.lint-ratchet/ruff.baseline.txt` only on an explicit --update; it sends nothing to Soleur; the hosted image has no python3, so the call is a skip there. Since ADR-337 (#4206, #12525, Stage 1) it also ships the isolated local hybrid retrieval library under `plugins/soleur/lib/kb-semantic/` + `kb-semantic-cli.mjs` (Stage 1 bench-gated; not yet wired into CLI `kb-search` or hosted `/api/kb/search`), which writes a derived, untracked SQLite index under project-local `.soleur/cache/kb-semantic/index.sqlite` (0700/0600, `.soleur/.gitignore` self-guard, `PRAGMA secure_delete = ON`, derived-only schema, zero runtime egress)."
 },
 "tags": [],
 "notation": "System",
@@ -29610,7 +29634,7 @@
 "x": 0,
 "y": 0,
 "width": 5670,
-"height": 4368
+"height": 4814
 },
 "nodes": [
 {
@@ -29621,6 +29645,7 @@
 "platform.plugin.help",
 "platform.plugin.go",
 "platform.plugin.destructiveGuard",
+"platform.plugin.kbSemantic",
 "platform.plugin.sync",
 "platform.plugin.constraintscaffold",
 "platform.plugin.verificationscaffold",
@@ -29667,16 +29692,16 @@
 "size": "md"
 },
 "description": {
-"txt": "plugins/soleur/ — skills, agents, knowledge base, AND the shared bash primitives shipped for execution on an installed user's machine (ADR-178, #7409): scripts/lib/session-state.sh is the cross-session lock/lease layer that gates worktree reaping AND, since #8400, branch deletion: `cleanup-merged` keys its lease check on the BRANCH rather than on a worktree path, so a merged branch whose worktree was already removed is now held by a live lease instead of reaching `git push origin --delete` and `git branch -D`. The narrower wording was falsified by that change, in the same way and at the same time as the script's own fail-closed banner. It lived under .claude/hooks/ until #7409, i.e. outside the subtree marketplace.json copies, so every installed user ran with that layer silently replaced by no-op stubs. What this system SHIPS is therefore not only prose for an agent to read — it includes executable concurrency primitives whose absence is unobservable to the user. Since ADR-254 (#8880) it also ships a user-machine WRITE surface: `scripts/emit-decision.sh` appends field-allowlisted decision records to the project-local `.soleur/decisions.jsonl` (NO-ECHO metadata only, `.soleur/.gitignore` self-guard, ~5 MB rotation, tester-owned, no egress — the aggregate reaches Jikigai only when a tester runs `alpha-metrics.sh` and pastes it at checkpoint). Since ADR-264 it also ships the staged, agent-runnable operator-script contract (`scripts/lib/operator-script.sh`: --list, --stage, --stage --apply --plan-digest, exit 75) and the PreToolUse hook `hooks/operator-stage-approval.sh` registered in `hooks/hooks.json`, which reaches a founder's install and is loaded by web Concierge too (the web runtime opts it out until the web approval adapter lands). A further write surface lands with #9403 (ADR-268): `scripts/pipeline-tally.sh` mutates per-branch work-unit counters under `<git-common>/soleur-session-state/counters/` (key=value, flock-serialized, units only — never dollars) and `hooks/stop-hook.sh` READS the ledger's `capped` key as a hard-cap floor. The floor still holds. A continue ruling records applied: not-run and runs no unit, without clearing the latch and without a ralph keep-alive grant. The ledger is repo-local machine state with no egress, and ship renders its counts into the public PR body as a `## Pipeline Tally` section. Since ADR-250 Amendment 2 (#9677) `cleanup-merged` can also, on explicit opt-in, delete expired entries from the plugin's own scratch-quarantine directory under /tmp and /var/tmp (`SOLEUR_QUARANTINE_DRAIN=1`, a terminal delete on the user's machine scoped to that directory) and prune old Docker build cache and dangling images (`SOLEUR_DOCKER_PRUNE`, dry-run first, never volumes or containers); both print stdout markers (on a user's machine they stay there; the web platform's telemetry mirror forwards them like every other SOLEUR_* marker). Since ADR-277 (#9601, W2) it also ships a second PreToolUse hook, `hooks/destructive-command-guard.sh` (with the Perl lexer `hooks/lib/shell-argv.pl`), that asks or denies before a destructive terraform/tofu, default-branch force-push or recursive delete of `/` or home reaches a customer's shell; it sends nothing and writes nothing, and hosted web sessions opt it out through SOLEUR_DISABLE_DESTRUCTIVE_GUARD (server-side scheduled agents keep it active), so it protects customer-machine users, not hosted founders (hosted sessions ask separately, through a must-ask lane in canUseTool for common forms of a default-branch force-push or delete, terraform destroy and a gh delete, ADR-284; the lane does not recognise every spelling). Since ADR-290 Amendment 1 (#10331, slice 2) it also ships a user-repository surface: `plugins/soleur/scripts/lint-ratchet.py` user mode inspects any git repository it is run in (it reads root and tracked nested ruff configs and the baseline path, with no install and no ruff run unless a tracked ruff config AND a baseline file are present), and on an opted-in repository or an explicit --update executes a sha256-pinned ruff wheel it downloads once into a per-user 0700 cache outside the repository (PyPI over TLS, deliberately not modelled as an element); it writes `.lint-ratchet/ruff.baseline.txt` only on an explicit --update; it sends nothing to Soleur; the hosted image has no python3, so the call is a skip there."
+"txt": "plugins/soleur/ — skills, agents, knowledge base, AND the shared bash primitives shipped for execution on an installed user's machine (ADR-178, #7409): scripts/lib/session-state.sh is the cross-session lock/lease layer that gates worktree reaping AND, since #8400, branch deletion: `cleanup-merged` keys its lease check on the BRANCH rather than on a worktree path, so a merged branch whose worktree was already removed is now held by a live lease instead of reaching `git push origin --delete` and `git branch -D`. The narrower wording was falsified by that change, in the same way and at the same time as the script's own fail-closed banner. It lived under .claude/hooks/ until #7409, i.e. outside the subtree marketplace.json copies, so every installed user ran with that layer silently replaced by no-op stubs. What this system SHIPS is therefore not only prose for an agent to read — it includes executable concurrency primitives whose absence is unobservable to the user. Since ADR-254 (#8880) it also ships a user-machine WRITE surface: `scripts/emit-decision.sh` appends field-allowlisted decision records to the project-local `.soleur/decisions.jsonl` (NO-ECHO metadata only, `.soleur/.gitignore` self-guard, ~5 MB rotation, tester-owned, no egress — the aggregate reaches Jikigai only when a tester runs `alpha-metrics.sh` and pastes it at checkpoint). Since ADR-264 it also ships the staged, agent-runnable operator-script contract (`scripts/lib/operator-script.sh`: --list, --stage, --stage --apply --plan-digest, exit 75) and the PreToolUse hook `hooks/operator-stage-approval.sh` registered in `hooks/hooks.json`, which reaches a founder's install and is loaded by web Concierge too (the web runtime opts it out until the web approval adapter lands). A further write surface lands with #9403 (ADR-268): `scripts/pipeline-tally.sh` mutates per-branch work-unit counters under `<git-common>/soleur-session-state/counters/` (key=value, flock-serialized, units only — never dollars) and `hooks/stop-hook.sh` READS the ledger's `capped` key as a hard-cap floor. The floor still holds. A continue ruling records applied: not-run and runs no unit, without clearing the latch and without a ralph keep-alive grant. The ledger is repo-local machine state with no egress, and ship renders its counts into the public PR body as a `## Pipeline Tally` section. Since ADR-250 Amendment 2 (#9677) `cleanup-merged` can also, on explicit opt-in, delete expired entries from the plugin's own scratch-quarantine directory under /tmp and /var/tmp (`SOLEUR_QUARANTINE_DRAIN=1`, a terminal delete on the user's machine scoped to that directory) and prune old Docker build cache and dangling images (`SOLEUR_DOCKER_PRUNE`, dry-run first, never volumes or containers); both print stdout markers (on a user's machine they stay there; the web platform's telemetry mirror forwards them like every other SOLEUR_* marker). Since ADR-277 (#9601, W2) it also ships a second PreToolUse hook, `hooks/destructive-command-guard.sh` (with the Perl lexer `hooks/lib/shell-argv.pl`), that asks or denies before a destructive terraform/tofu, default-branch force-push or recursive delete of `/` or home reaches a customer's shell; it sends nothing and writes nothing, and hosted web sessions opt it out through SOLEUR_DISABLE_DESTRUCTIVE_GUARD (server-side scheduled agents keep it active), so it protects customer-machine users, not hosted founders (hosted sessions ask separately, through a must-ask lane in canUseTool for common forms of a default-branch force-push or delete, terraform destroy and a gh delete, ADR-284; the lane does not recognise every spelling). Since ADR-290 Amendment 1 (#10331, slice 2) it also ships a user-repository surface: `plugins/soleur/scripts/lint-ratchet.py` user mode inspects any git repository it is run in (it reads root and tracked nested ruff configs and the baseline path, with no install and no ruff run unless a tracked ruff config AND a baseline file are present), and on an opted-in repository or an explicit --update executes a sha256-pinned ruff wheel it downloads once into a per-user 0700 cache outside the repository (PyPI over TLS, deliberately not modelled as an element); it writes `.lint-ratchet/ruff.baseline.txt` only on an explicit --update; it sends nothing to Soleur; the hosted image has no python3, so the call is a skip there. Since ADR-337 (#4206, #12525, Stage 1) it also ships the isolated local hybrid retrieval library under `plugins/soleur/lib/kb-semantic/` + `kb-semantic-cli.mjs` (Stage 1 bench-gated; not yet wired into CLI `kb-search` or hosted `/api/kb/search`), which writes a derived, untracked SQLite index under project-local `.soleur/cache/kb-semantic/index.sqlite` (0700/0600, `.soleur/.gitignore` self-guard, `PRAGMA secure_delete = ON`, derived-only schema, zero runtime egress)."
 },
 "tags": [],
 "notation": "System",
 "kind": "system",
 "depth": 1,
 "x": 703,
-"y": 2221,
+"y": 2377,
 "width": 4288,
-"height": 2021,
+"height": 2311,
 "labelBBox": {
 "x": 6,
 "y": 0,
@@ -29707,7 +29732,7 @@
 "technology": "Entry Point",
 "kind": "component",
 "x": 784,
-"y": 4022,
+"y": 4468,
 "width": 345,
 "height": 180,
 "labelBBox": {
@@ -29747,7 +29772,7 @@
 "technology": "PreToolUse Guards + Rewriter + PostToolUse hints + SessionStart/PreCompact compaction-lifecycle consumers + repo-local Stop closing-prose gate (fail-open, once per turn)",
 "kind": "container",
 "x": 0,
-"y": 2282,
+"y": 2438,
 "width": 382,
 "height": 180,
 "labelBBox": {
@@ -29785,7 +29810,7 @@
 "technology": "Entry Point",
 "kind": "component",
 "x": 787,
-"y": 3732,
+"y": 4178,
 "width": 339,
 "height": 180,
 "labelBBox": {
@@ -29820,13 +29845,48 @@
 "technology": "bash PreToolUse hook + Perl shell lexer (hooks/lib/shell-argv.pl, spans byte-identical to .claude/hooks/lib/filing-shape.pl)",
 "kind": "component",
 "x": 743,
-"y": 3442,
+"y": 3888,
 "width": 427,
 "height": 180,
 "labelBBox": {
 "x": 38,
 "y": 19,
 "width": 352,
+"height": 139
+}
+},
+{
+"id": "platform.plugin.kbSemantic",
+"parent": "platform.plugin",
+"level": 1,
+"children": [],
+"inEdges": [],
+"outEdges": [
+"1a3r1uo"
+],
+"title": "kb-semantic engine",
+"modelRef": "platform.plugin.kbSemantic",
+"shape": "component",
+"color": "primary",
+"style": {
+"opacity": 15,
+"size": "md"
+},
+"description": {
+"txt": "ADR-337 (#4206, #12525): Stage 1 bench-gated engine; not yet wired into CLI `kb-search` or hosted `/api/kb/search` (Stage 2/3). Four offline-core modules (`paths.mjs`, `store.mjs`, `embedder.mjs`, `search.mjs`) plus separate CLI/downloader (`kb-semantic-cli.mjs`) combining `node:sqlite` 4-column FTS5 BM25 with SHA256-pinned quantized INT8 ONNX embeddings (`Xenova/all-MiniLM-L6-v2`, 22.59 MiB, Apache-2.0) via RRF. Stores derived-only index (zero query/user_id history) under untracked `.soleur/cache/kb-semantic/index.sqlite` (`0700`/`0600`, `.soleur/.gitignore`, `PRAGMA secure_delete = ON`, ADR-235), enforces zero runtime egress (`allowRemoteModels = false`, `useFSCache = false`, `HF_HUB_DISABLE_TELEMETRY = 1`, zero `$HOME`), and downloads weights only via explicit CLI `download-weights` (`redirect: manual`, HF allowlist, SHA256 verification before atomic rename)."
+},
+"tags": [],
+"notation": "Component",
+"technology": "Node 22 (node:sqlite FTS5 + quantized INT8 ONNX RRF, isolated plugins/soleur/lib/kb-semantic/)",
+"kind": "component",
+"x": 755,
+"y": 3598,
+"width": 403,
+"height": 180,
+"labelBBox": {
+"x": 38,
+"y": 19,
+"width": 328,
 "height": 139
 }
 },
@@ -29855,7 +29915,7 @@
 "technology": "Entry Point",
 "kind": "component",
 "x": 782,
-"y": 3152,
+"y": 3308,
 "width": 349,
 "height": 180,
 "labelBBox": {
@@ -29890,7 +29950,7 @@
 "technology": "Constraint Generator",
 "kind": "component",
 "x": 763,
-"y": 2862,
+"y": 3018,
 "width": 388,
 "height": 180,
 "labelBBox": {
@@ -29925,7 +29985,7 @@
 "technology": "Guardrail Corpus Generator",
 "kind": "component",
 "x": 769,
-"y": 2572,
+"y": 2728,
 "width": 376,
 "height": 180,
 "labelBBox": {
@@ -29965,7 +30025,7 @@
 "technology": "Workflow",
 "kind": "component",
 "x": 2335,
-"y": 2724,
+"y": 4178,
 "width": 360,
 "height": 180,
 "labelBBox": {
@@ -30006,7 +30066,7 @@
 "technology": "Orchestrator",
 "kind": "component",
 "x": 1545,
-"y": 3648,
+"y": 3420,
 "width": 379,
 "height": 180,
 "labelBBox": {
@@ -30041,7 +30101,7 @@
 "technology": "Domain Leader",
 "kind": "component",
 "x": 3099,
-"y": 2724,
+"y": 4468,
 "width": 377,
 "height": 180,
 "labelBBox": {
@@ -30076,7 +30136,7 @@
 "technology": "Domain Leader",
 "kind": "component",
 "x": 3123,
-"y": 2322,
+"y": 4178,
 "width": 330,
 "height": 180,
 "labelBBox": {
@@ -30114,7 +30174,7 @@
 "technology": "Workflow",
 "kind": "component",
 "x": 2329,
-"y": 3505,
+"y": 3299,
 "width": 371,
 "height": 180,
 "labelBBox": {
@@ -30151,7 +30211,7 @@
 "technology": "Workflow",
 "kind": "component",
 "x": 3855,
-"y": 3706,
+"y": 3486,
 "width": 383,
 "height": 180,
 "labelBBox": {
@@ -30188,7 +30248,7 @@
 "technology": "Workflow",
 "kind": "component",
 "x": 2323,
-"y": 3215,
+"y": 2966,
 "width": 384,
 "height": 180,
 "labelBBox": {
@@ -30226,7 +30286,7 @@
 "technology": "Workflow",
 "kind": "component",
 "x": 3882,
-"y": 3996,
+"y": 3776,
 "width": 330,
 "height": 180,
 "labelBBox": {
@@ -30264,7 +30324,7 @@
 "technology": "Workflow",
 "kind": "component",
 "x": 2340,
-"y": 2408,
+"y": 2447,
 "width": 350,
 "height": 180,
 "labelBBox": {
@@ -30302,7 +30362,7 @@
 "technology": "Domain Leader",
 "kind": "component",
 "x": 3093,
-"y": 3014,
+"y": 3156,
 "width": 390,
 "height": 180,
 "labelBBox": {
@@ -30339,7 +30399,7 @@
 "technology": "Review Agent",
 "kind": "component",
 "x": 3101,
-"y": 3304,
+"y": 2866,
 "width": 374,
 "height": 180,
 "labelBBox": {
@@ -30376,7 +30436,7 @@
 "technology": "Validation Gate",
 "kind": "component",
 "x": 4596,
-"y": 3996,
+"y": 4023,
 "width": 355,
 "height": 180,
 "labelBBox": {
@@ -30420,7 +30480,7 @@
 "notation": "System",
 "kind": "system",
 "x": 1575,
-"y": 1175,
+"y": 1331,
 "width": 320,
 "height": 180,
 "labelBBox": {
@@ -30458,7 +30518,7 @@
 "notation": "System",
 "kind": "system",
 "x": 1562,
-"y": 2001,
+"y": 2157,
 "width": 345,
 "height": 180,
 "labelBBox": {
@@ -30497,7 +30557,7 @@
 "technology": "Documentation",
 "kind": "component",
 "x": 3869,
-"y": 3304,
+"y": 3084,
 "width": 355,
 "height": 180,
 "labelBBox": {
@@ -30551,7 +30611,7 @@
 "x": 2283,
 "y": 549,
 "width": 2715,
-"height": 703,
+"height": 640,
 "labelBBox": {
 "x": 6,
 "y": 0,
@@ -30570,6 +30630,7 @@
 "jweixu",
 "12g2syq",
 "1nbqn2u",
+"1a3r1uo",
 "rspfp0",
 "10giiid"
 ],
@@ -30590,7 +30651,7 @@
 "technology": "Markdown + YAML",
 "kind": "database",
 "x": 4600,
-"y": 3495,
+"y": 3275,
 "width": 348,
 "height": 200,
 "labelBBox": {
@@ -30627,7 +30688,7 @@
 "notation": "Data store",
 "kind": "database",
 "x": 4601,
-"y": 1665,
+"y": 1925,
 "width": 346,
 "height": 180,
 "labelBBox": {
@@ -30665,7 +30726,7 @@
 "technology": "Reviewed definitions",
 "kind": "component",
 "x": 2338,
-"y": 912,
+"y": 933,
 "width": 354,
 "height": 180,
 "labelBBox": {
@@ -30740,7 +30801,7 @@
 "notation": "System",
 "kind": "system",
 "x": 5321,
-"y": 1401,
+"y": 1427,
 "width": 349,
 "height": 180,
 "labelBBox": {
@@ -30778,7 +30839,7 @@
 "technology": "Python 3 stdlib (redactor + stdio JSON-RPC relay) + bash PreToolUse hook",
 "kind": "component",
 "x": 763,
-"y": 2282,
+"y": 2438,
 "width": 387,
 "height": 180,
 "labelBBox": {
@@ -30815,7 +30876,7 @@
 "technology": "Registry-gated composition",
 "kind": "component",
 "x": 3123,
-"y": 811,
+"y": 949,
 "width": 330,
 "height": 180,
 "labelBBox": {
@@ -30852,7 +30913,7 @@
 "notation": "System",
 "kind": "system",
 "x": 2329,
-"y": 1879,
+"y": 1905,
 "width": 372,
 "height": 180,
 "labelBBox": {
@@ -30889,7 +30950,7 @@
 "technology": "Injected provider transports",
 "kind": "component",
 "x": 3864,
-"y": 811,
+"y": 949,
 "width": 366,
 "height": 180,
 "labelBBox": {
@@ -30926,7 +30987,7 @@
 "technology": "Neutral lifecycle adapter",
 "kind": "component",
 "x": 4590,
-"y": 811,
+"y": 748,
 "width": 367,
 "height": 180,
 "labelBBox": {
@@ -30946,60 +31007,24 @@
 "points": [
 [
 1126,
-3739
+4268
 ],
 [
-1326,
-3643
+1419,
+4268
 ],
 [
-1673,
-3486
+2018,
+4268
 ],
 [
-1985,
-3391
-],
-[
-2105,
-3355
-],
-[
-2177,
-3429
-],
-[
-2263,
-3337
-],
-[
-2289,
-3308
-],
-[
-2270,
-3197
-],
-[
-2283,
-3160
-],
-[
-2317,
-3069
-],
-[
-2379,
-2978
-],
-[
-2430,
-2912
+2325,
+4268
 ]
 ],
 "labelBBox": {
 "x": 1657,
-"y": 3389,
+"y": 4246,
 "width": 157,
 "height": 18
 },
@@ -31018,25 +31043,37 @@
 "label": "Routes build",
 "points": [
 [
-1126,
-3804
+1100,
+4178
 ],
 [
-1247,
-3791
+1124,
+4161
 ],
 [
-1409,
-3773
+1149,
+4142
 ],
 [
-1536,
-3760
+1171,
+4123
+],
+[
+1361,
+3959
+],
+[
+1553,
+3734
+],
+[
+1656,
+3608
 ]
 ],
 "labelBBox": {
 "x": 1317,
-"y": 3743,
+"y": 3797,
 "width": 82,
 "height": 18
 },
@@ -31056,24 +31093,24 @@
 "points": [
 [
 1925,
-3703
+3481
 ],
 [
 2044,
-3681
+3462
 ],
 [
 2198,
-3653
+3438
 ],
 [
 2319,
-3631
+3419
 ]
 ],
 "labelBBox": {
 "x": 2102,
-"y": 3619,
+"y": 3406,
 "width": 44,
 "height": 18
 },
@@ -31093,24 +31130,36 @@
 "points": [
 [
 1925,
-3743
+3519
 ],
 [
-2355,
-3754
+2030,
+3524
 ],
 [
-3404,
-3780
+2164,
+3530
+],
+[
+2283,
+3534
+],
+[
+2849,
+3553
+],
+[
+3518,
+3567
 ],
 [
 3845,
-3791
+3573
 ]
 ],
 "labelBBox": {
 "x": 2878,
-"y": 3743,
+"y": 3527,
 "width": 44,
 "height": 18
 },
@@ -31129,37 +31178,25 @@
 "label": "Step 3",
 "points": [
 [
-1886,
-3648
+1890,
+3420
 ],
 [
-1919,
-3629
+2023,
+3342
 ],
 [
-1953,
-3609
+2215,
+3230
 ],
 [
-1985,
-3591
-],
-[
-2100,
-3526
-],
-[
-2231,
-3455
-],
-[
-2334,
-3400
+2351,
+3151
 ]
 ],
 "labelBBox": {
 "x": 2102,
-"y": 3419,
+"y": 3181,
 "width": 44,
 "height": 18
 },
@@ -31179,36 +31216,36 @@
 "points": [
 [
 1925,
-3769
+3600
 ],
 [
-1945,
-3772
+2127,
+3691
 ],
 [
-1965,
-3775
+2462,
+3826
 ],
 [
-1985,
-3778
+2767,
+3879
 ],
 [
-2684,
-3886
+3157,
+3946
 ],
 [
-3517,
-4009
+3624,
+3914
 ],
 [
 3871,
-4061
+3888
 ]
 ],
 "labelBBox": {
 "x": 2878,
-"y": 3876,
+"y": 3857,
 "width": 44,
 "height": 18
 },
@@ -31227,49 +31264,37 @@
 "label": "Step 5",
 "points": [
 [
-1809,
-3648
+1795,
+3420
 ],
 [
-1846,
-3600
+1844,
+3347
 ],
 [
-1891,
-3538
+1917,
+3241
 ],
 [
-1925,
-3479
+1985,
+3153
 ],
 [
-2122,
-3138
+2132,
+2964
 ],
 [
-2038,
-2976
+2317,
+2754
 ],
 [
-2283,
-2669
-],
-[
-2305,
-2642
-],
-[
-2332,
-2617
-],
-[
-2360,
-2594
+2424,
+2635
 ]
 ],
 "labelBBox": {
 "x": 2102,
-"y": 2683,
+"y": 2807,
 "width": 44,
 "height": 18
 },
@@ -31288,25 +31313,49 @@
 "label": "Phase 0.5 assessment",
 "points": [
 [
-2695,
-2881
+2548,
+4178
 ],
 [
-2811,
-2925
+2586,
+4083
 ],
 [
-2963,
-2982
+2659,
+3933
 ],
 [
-3083,
-3027
+2767,
+3842
+],
+[
+2864,
+3760
+],
+[
+2939,
+3825
+],
+[
+3033,
+3741
+],
+[
+3153,
+3633
+],
+[
+3224,
+3456
+],
+[
+3259,
+3345
 ]
 ],
 "labelBBox": {
 "x": 2827,
-"y": 2894,
+"y": 3719,
 "width": 146,
 "height": 18
 },
@@ -31325,49 +31374,25 @@
 "label": "Phase 2.5 domain review",
 "points": [
 [
-2654,
-3505
+2700,
+3355
 ],
 [
-2673,
-3489
+2816,
+3333
 ],
 [
-2692,
-3470
-],
-[
-2707,
-3450
-],
-[
-2752,
-3389
-],
-[
-2713,
-3344
-],
-[
-2767,
-3291
-],
-[
-2852,
-3207
-],
-[
-2977,
-3161
+2964,
+3306
 ],
 [
 3083,
-3135
+3284
 ]
 ],
 "labelBBox": {
 "x": 2819,
-"y": 3129,
+"y": 3275,
 "width": 161,
 "height": 18
 },
@@ -31387,24 +31412,24 @@
 "points": [
 [
 3483,
-3178
+3228
 ],
 [
-3599,
-3223
+3598,
+3217
 ],
 [
-3745,
-3279
+3744,
+3203
 ],
 [
 3859,
-3323
+3192
 ]
 ],
 "labelBBox": {
 "x": 3580,
-"y": 3184,
+"y": 3178,
 "width": 178,
 "height": 18
 },
@@ -31424,24 +31449,24 @@
 "points": [
 [
 2695,
-2814
+4335
 ],
 [
 2813,
-2814
+4380
 ],
 [
-2967,
-2814
+2968,
+4438
 ],
 [
 3089,
-2814
+4484
 ]
 ],
 "labelBBox": {
 "x": 2827,
-"y": 2792,
+"y": 4348,
 "width": 146,
 "height": 18
 },
@@ -31460,49 +31485,25 @@
 "label": "Phase 0.5 assessment",
 "points": [
 [
-2618,
-2724
+2695,
+4268
 ],
 [
-2647,
-2698
+2820,
+4268
 ],
 [
-2678,
-2670
-],
-[
-2707,
-2643
-],
-[
-2734,
-2618
-],
-[
-2735,
-2604
-],
-[
-2767,
-2585
-],
-[
-2874,
-2520
-],
-[
-3008,
-2476
+2988,
+4268
 ],
 [
 3113,
-2449
+4268
 ]
 ],
 "labelBBox": {
 "x": 2827,
-"y": 2452,
+"y": 4246,
 "width": 146,
 "height": 18
 },
@@ -31522,36 +31523,24 @@
 "points": [
 [
 2707,
-3330
+3031
 ],
 [
-2727,
-3332
+2824,
+3016
 ],
 [
-2747,
-3334
-],
-[
-2767,
-3337
-],
-[
-2874,
-3349
-],
-[
-2993,
-3363
+2973,
+2997
 ],
 [
 3091,
-3373
+2981
 ]
 ],
 "labelBBox": {
 "x": 2833,
-"y": 3315,
+"y": 2969,
 "width": 134,
 "height": 18
 },
@@ -31571,24 +31560,24 @@
 "points": [
 [
 3475,
-3394
+3010
 ],
 [
 3592,
-3394
+3043
 ],
 [
 3742,
-3394
+3087
 ],
 [
-3859,
-3394
+3860,
+3120
 ]
 ],
 "labelBBox": {
 "x": 3596,
-"y": 3372,
+"y": 3011,
 "width": 146,
 "height": 18
 },
@@ -31608,24 +31597,24 @@
 "points": [
 [
 4211,
-4086
+3922
 ],
 [
 4323,
-4086
+3960
 ],
 [
-4470,
-4086
+4471,
+4010
 ],
 [
-4586,
-4086
+4587,
+4050
 ]
 ],
 "labelBBox": {
 "x": 4302,
-"y": 4047,
+"y": 3914,
 "width": 225,
 "height": 35
 },
@@ -31644,39 +31633,39 @@
 "label": "promptfoo eval grids on the \nsoleur-ci-eval workspace key (Doppler \nci; ADR-244)",
 "points": [
 [
-4848,
-3996
+4813,
+4023
 ],
 [
-4897,
-3931
+4860,
+3910
 ],
 [
-4960,
-3840
+4942,
+3708
 ],
 [
 4998,
-3750
+3530
 ],
 [
-5333,
-2960
+5224,
+2807
 ],
 [
-5455,
-1915
+5414,
+1913
 ],
 [
-5486,
-1591
+5474,
+1617
 ]
 ],
 "labelBBox": {
 "x": 5019,
-"y": 2891,
+"y": 2524,
 "width": 241,
-"height": 73
+"height": 72
 },
 "parent": null,
 "relations": [
@@ -31694,61 +31683,73 @@
 "label": "Relays JSON-RPC lines; appends \n--snapshot-mode none (and, opt-in via \n--chromium-fallback, --browser chromium \n--sandbox); refuses filename",
 "points": [
 [
-967,
-2282
+968,
+2438
 ],
 [
-987,
-2141
+997,
+2213
 ],
 [
-1049,
-1871
+1083,
+1637
 ],
 [
 1231,
-1752
+1524
 ],
 [
-1489,
-1583
+1321,
+1455
 ],
 [
-1671,
-1577
+1391,
+1462
 ],
 [
-1925,
-1752
+1486,
+1524
 ],
 [
-1987,
-1794
+1541,
+1560
 ],
 [
-1926,
-1863
+1502,
+1610
+],
+[
+1546,
+1660
+],
+[
+1696,
+1832
+],
+[
+1769,
+1852
 ],
 [
 1985,
-1909
+1928
 ],
 [
-2078,
-1981
+2091,
+1965
 ],
 [
-2210,
-1996
+2216,
+1982
 ],
 [
 2318,
-1993
+1990
 ]
 ],
 "labelBBox": {
 "x": 1606,
-"y": 1531,
+"y": 1567,
 "width": 259,
 "height": 89
 },
@@ -31769,24 +31770,24 @@
 "points": [
 [
 383,
-2372
+2528
 ],
 [
 495,
-2372
+2528
 ],
 [
 638,
-2372
+2528
 ],
 [
 753,
-2372
+2528
 ]
 ],
 "labelBBox": {
 "x": 444,
-"y": 2313,
+"y": 2469,
 "width": 238,
 "height": 56
 },
@@ -31806,39 +31807,39 @@
 "label": "PreToolUse ask/deny on destructive \ncommands; no egress",
 "points": [
 [
-218,
-2462
+206,
+2618
 ],
 [
-276,
-2652
+246,
+2846
 ],
 [
-435,
-3104
+377,
+3455
 ],
 [
 703,
-3387
+3833
 ],
 [
-720,
-3405
+719,
+3851
 ],
 [
-740,
-3421
+737,
+3867
 ],
 [
-760,
-3436
+757,
+3882
 ]
 ],
 "labelBBox": {
 "x": 448,
-"y": 2974,
+"y": 3354,
 "width": 229,
-"height": 56
+"height": 55
 },
 "parent": null,
 "relations": [
@@ -31857,36 +31858,48 @@
 "points": [
 [
 2695,
-2740
+4216
 ],
 [
-2892,
-2668
+2808,
+4184
 ],
 [
-3216,
-2584
+2958,
+4146
 ],
 [
-3483,
-2669
+3093,
+4123
 ],
 [
-3992,
-2832
+3597,
+4036
 ],
 [
-4470,
-3279
+3771,
+4220
 ],
 [
-4672,
-3487
+4238,
+4011
+],
+[
+4474,
+3906
+],
+[
+4641,
+3637
+],
+[
+4720,
+3485
 ]
 ],
 "labelBBox": {
 "x": 3609,
-"y": 2668,
+"y": 4082,
 "width": 121,
 "height": 18
 },
@@ -31905,25 +31918,49 @@
 "label": "Writes plans and specs",
 "points": [
 [
-2700,
-3595
+2701,
+3390
 ],
 [
-3125,
-3595
+2814,
+3390
 ],
 [
-4164,
-3595
+2962,
+3391
+],
+[
+3093,
+3391
+],
+[
+3266,
+3391
+],
+[
+3310,
+3392
+],
+[
+3483,
+3391
+],
+[
+3877,
+3389
+],
+[
+4338,
+3382
 ],
 [
 4588,
-3595
+3378
 ]
 ],
 "labelBBox": {
 "x": 3595,
-"y": 3573,
+"y": 3367,
 "width": 149,
 "height": 18
 },
@@ -31943,24 +31980,24 @@
 "points": [
 [
 4238,
-3743
+3523
 ],
 [
 4346,
-3713
+3493
 ],
 [
 4481,
-3676
+3456
 ],
 [
 4589,
-3646
+3426
 ]
 ],
 "labelBBox": {
 "x": 4334,
-"y": 3644,
+"y": 3424,
 "width": 160,
 "height": 18
 },
@@ -31980,36 +32017,36 @@
 "points": [
 [
 4207,
-3996
+3776
 ],
 [
 4302,
-3940
+3720
 ],
 [
 4425,
-3865
+3645
 ],
 [
 4530,
-3792
+3572
 ],
 [
 4570,
-3763
+3543
 ],
 [
 4612,
-3731
+3511
 ],
 [
 4649,
-3700
+3480
 ]
 ],
 "labelBBox": {
 "x": 4321,
-"y": 3753,
+"y": 3533,
 "width": 186,
 "height": 35
 },
@@ -32029,24 +32066,24 @@
 "points": [
 [
 4224,
-3443
+3223
 ],
 [
 4335,
-3474
+3254
 ],
 [
 4477,
-3513
+3293
 ],
 [
 4589,
-3544
+3324
 ]
 ],
 "labelBBox": {
 "x": 4328,
-"y": 3443,
+"y": 3223,
 "width": 173,
 "height": 18
 },
@@ -32059,91 +32096,153 @@
 "head": "normal"
 },
 {
+"id": "1a3r1uo",
+"source": "platform.plugin.kbSemantic",
+"target": "platform.plugin.kb",
+"label": "Reads active non-archive Markdown \n(ADR-174/300 + INDEX.md exclusions)",
+"points": [
+[
+1105,
+3598
+],
+[
+1128,
+3581
+],
+[
+1151,
+3563
+],
+[
+1171,
+3543
+],
+[
+1479,
+3242
+],
+[
+1304,
+2755
+],
+[
+1734,
+2755
+],
+[
+1734,
+2755
+],
+[
+1734,
+2755
+],
+[
+4048,
+2755
+],
+[
+4358,
+2755
+],
+[
+4602,
+3087
+],
+[
+4711,
+3265
+]
+],
+"labelBBox": {
+"x": 2775,
+"y": 2696,
+"width": 249,
+"height": 56
+},
+"parent": "platform.plugin",
+"relations": [
+"sbmmme41eylm"
+],
+"color": "gray",
+"line": "dashed",
+"head": "normal",
+"technology": "File I/O"
+},
+{
 "id": "rspfp0",
 "source": "platform.engine.hooks",
 "target": "platform.plugin.kb",
 "label": "Reads context_queries artifacts \n(skill-scoped injection)",
 "points": [
 [
-206,
-2462
+202,
+2618
 ],
 [
-258,
-2799
+244,
+2986
 ],
 [
-457,
-3979
+418,
+4381
 ],
 [
 703,
-4257
+4703
 ],
 [
 784,
-4349
+4795
 ],
 [
 833,
-4368
+4814
 ],
 [
 956,
-4368
+4814
 ],
 [
 956,
-4368
+4814
 ],
 [
 956,
-4368
+4814
 ],
 [
 4048,
-4368
+4814
 ],
 [
-4290,
-4368
+4448,
+4814
 ],
 [
-4372,
-4297
+4354,
+4413
 ],
 [
 4530,
-4113
+4053
 ],
 [
-4583,
-4052
+4624,
+3861
 ],
 [
-4558,
-4015
+4701,
+3623
 ],
 [
-4590,
-3941
-],
-[
-4625,
-3860
-],
-[
-4672,
-3772
-],
-[
-4709,
-3705
+4741,
+3486
 ]
 ],
 "labelBBox": {
 "x": 2415,
-"y": 4309,
+"y": 4755,
 "width": 200,
 "height": 56
 },
@@ -32164,36 +32263,36 @@
 "points": [
 [
 2692,
-1025
+975
 ],
 [
-3005,
-1061
+2805,
+946
 ],
 [
-3677,
-1121
+2957,
+911
 ],
 [
-4238,
-1046
+3093,
+894
 ],
 [
-4354,
-1031
+3375,
+858
 ],
 [
-4479,
-997
+4201,
+844
 ],
 [
 4580,
-967
+840
 ]
 ],
 "labelBBox": {
 "x": 3584,
-"y": 1058,
+"y": 834,
 "width": 169,
 "height": 18
 },
@@ -32213,36 +32312,36 @@
 "points": [
 [
 2706,
-692
+707
 ],
 [
-3025,
-681
+3063,
+720
 ],
 [
-3687,
-673
+3861,
+753
 ],
 [
-4238,
-756
+4530,
+810
 ],
 [
-4354,
-773
+4546,
+811
 ],
 [
-4479,
-807
+4563,
+813
 ],
 [
 4580,
-837
+815
 ]
 ],
 "labelBBox": {
 "x": 3558,
-"y": 673,
+"y": 723,
 "width": 223,
 "height": 18
 },
@@ -32262,24 +32361,24 @@
 "points": [
 [
 2692,
-979
+1027
 ],
 [
 2818,
-962
+1029
 ],
 [
-2987,
-940
+2986,
+1033
 ],
 [
 3112,
-924
+1035
 ]
 ],
 "labelBBox": {
 "x": 2827,
-"y": 915,
+"y": 1007,
 "width": 146,
 "height": 18
 },
@@ -32299,24 +32398,24 @@
 "points": [
 [
 3453,
-901
+1039
 ],
 [
 3571,
-901
+1039
 ],
 [
 3730,
-901
+1039
 ],
 [
 3853,
-901
+1039
 ]
 ],
 "labelBBox": {
 "x": 3572,
-"y": 879,
+"y": 1017,
 "width": 195,
 "height": 18
 },
@@ -32336,24 +32435,24 @@
 "points": [
 [
 4229,
-901
+989
 ],
 [
 4336,
-901
+959
 ],
 [
 4471,
-901
+922
 ],
 [
 4580,
-901
+891
 ]
 ],
 "labelBBox": {
 "x": 4314,
-"y": 879,
+"y": 887,
 "width": 201,
 "height": 18
 },
@@ -32373,108 +32472,84 @@
 "points": [
 [
 1116,
-3152
+3308
 ],
 [
 1137,
-3136
+3292
 ],
 [
 1155,
-3117
+3273
 ],
 [
 1171,
-3097
+3253
 ],
 [
-1494,
-2667
+1332,
+3038
 ],
 [
-1110,
-2262
+1328,
+2260
 ],
 [
 1546,
-1946
+2102
 ],
 [
 1682,
-1847
+2003
 ],
 [
-1795,
-1839
+1787,
+2005
 ],
 [
 1925,
-1946
+2102
 ],
 [
-2032,
-2034
+1990,
+2148
 ],
 [
-1878,
-2163
+1920,
+2224
 ],
 [
 1985,
-2251
+2270
 ],
 [
-2080,
-2329
+2086,
+2341
 ],
 [
-2141,
-2269
+2139,
+2276
 ],
 [
 2263,
-2251
+2270
 ],
 [
-2467,
-2220
+3136,
+2226
 ],
 [
-2511,
-2180
-],
-[
-2707,
-2114
-],
-[
-2880,
-2056
-],
-[
-2915,
-2016
-],
-[
-3093,
-1972
-],
-[
-3627,
-1841
-],
-[
-4277,
-1786
+4175,
+2095
 ],
 [
 4589,
-1765
+2040
 ]
 ],
 "labelBBox": {
 "x": 2768,
-"y": 1879,
+"y": 2107,
 "width": 264,
 "height": 106
 },
@@ -32494,25 +32569,25 @@
 "label": "Writes spec.c4 / model.c4 / views.c4 \ncwd-relative — same directory sync \ngenerates into (ADR-171 two-writer \nprecedence)",
 "points": [
 [
-4087,
-3304
+4104,
+3084
 ],
 [
-4212,
-3021
+4237,
+2871
 ],
 [
-4597,
-2152
+4571,
+2337
 ],
 [
-4728,
-1855
+4710,
+2114
 ]
 ],
 "labelBBox": {
 "x": 4299,
-"y": 2239,
+"y": 2330,
 "width": 230,
 "height": 90
 },
@@ -32532,49 +32607,49 @@
 "label": "Hold evaluator (web-acceptance gate) \nasks the legal-acceptance check endpoint \nwhether the founder decided a given text \nhash: GET \n/api/internal/legal-acceptance/[key]?hash= ",
 "points": [
 [
-2354,
-2408
+2364,
+2447
 ],
 [
-2230,
-2330
+2241,
+2364
 ],
 [
-2067,
-2203
+2072,
+2229
 ],
 [
 1985,
-2045
+2063
 ],
 [
-1860,
-1805
+1887,
+1877
 ],
 [
-2046,
-1681
+2022,
+1781
 ],
 [
 1925,
-1438
+1594
 ],
 [
 1911,
-1410
+1566
 ],
 [
 1890,
-1384
+1541
 ],
 [
-1868,
-1362
+1867,
+1518
 ]
 ],
 "labelBBox": {
 "x": 1991,
-"y": 1936,
+"y": 1954,
 "width": 266,
 "height": 106
 },
@@ -32595,48 +32670,72 @@
 "points": [
 [
 1125,
-2862
+3018
 ],
 [
 1143,
-2846
+3002
 ],
 [
 1159,
-2828
+2984
 ],
 [
 1171,
-2807
+2963
 ],
 [
-1286,
-2603
+1284,
+2764
 ],
 [
-1135,
-1966
+1097,
+2120
 ],
 [
 1231,
-1752
+1934
 ],
 [
-1305,
-1586
+1302,
+1835
 ],
 [
-1465,
-1447
+1405,
+1925
 ],
 [
-1585,
-1361
+1486,
+1833
+],
+[
+1558,
+1751
+],
+[
+1490,
+1688
+],
+[
+1546,
+1594
+],
+[
+1562,
+1566
+],
+[
+1584,
+1540
+],
+[
+1608,
+1518
 ]
 ],
 "labelBBox": {
 "x": 1232,
-"y": 1424,
+"y": 1811,
 "width": 253,
 "height": 18
 },
@@ -32656,50 +32755,50 @@
 "points": [
 [
 1125,
-2572
+2728
 ],
 [
 1143,
-2556
+2712
 ],
 [
 1159,
-2538
+2694
 ],
 [
 1171,
-2517
+2673
 ],
 [
-1235,
-2403
+1268,
+2504
 ],
 [
-1142,
-1435
+1137,
+1967
 ],
 [
 1231,
-1338
+1796
 ],
 [
-1313,
-1248
+1305,
+1661
 ],
 [
-1453,
-1234
+1451,
+1560
 ],
 [
-1565,
-1240
+1566,
+1498
 ]
 ],
 "labelBBox": {
 "x": 1245,
-"y": 1201,
+"y": 1511,
 "width": 227,
-"height": 35
+"height": 34
 },
 "parent": null,
 "relations": [
@@ -32717,48 +32816,48 @@
 "points": [
 [
 1895,
-1316
+1436
 ],
 [
-2117,
-1383
+2190,
+1462
 ],
 [
-2534,
-1491
-],
-[
-2899,
-1491
+2801,
+1517
 ],
 [
 2899,
-1491
+1517
 ],
 [
 2899,
-1491
+1517
+],
+[
+2899,
+1517
 ],
 [
 4775,
-1491
+1517
 ],
 [
 4957,
-1491
+1517
 ],
 [
 5165,
-1491
+1517
 ],
 [
 5311,
-1491
+1517
 ]
 ],
 "labelBBox": {
 "x": 3544,
-"y": 1432,
+"y": 1458,
 "width": 250,
 "height": 56
 },
@@ -32778,49 +32877,49 @@
 "label": "cron-ux-audit per-fire overlay: \nUNWRAPPED @playwright/mcp@0.0.75, \n--snapshot-mode none only; holds no \ntree- or value-returning tool (PA-31 \n§(g))",
 "points": [
 [
-1859,
-1355
+1856,
+1511
 ],
 [
-1884,
-1379
+1882,
+1535
 ],
 [
-1909,
-1407
+1907,
+1564
 ],
 [
 1925,
-1438
+1594
 ],
 [
-2006,
-1590
+1982,
+1691
 ],
 [
-1871,
-1692
+1907,
+1758
 ],
 [
 1985,
-1820
+1839
 ],
 [
-2008,
-1846
+1997,
+1852
 ],
 [
-2177,
-1891
+2173,
+1903
 ],
 [
-2318,
-1925
+2319,
+1943
 ]
 ],
 "labelBBox": {
 "x": 1992,
-"y": 1711,
+"y": 1730,
 "width": 264,
 "height": 106
 },
@@ -32840,85 +32939,49 @@
 "label": "[...]",
 "points": [
 [
-1830,
-1355
+1895,
+1474
 ],
 [
-1875,
-1395
+2004,
+1510
 ],
 [
-1931,
-1441
+2152,
+1558
 ],
 [
-1985,
-1476
+2283,
+1600
 ],
 [
-2284,
-1670
+3280,
+1919
 ],
 [
-2392,
-1658
-],
-[
-2707,
-1824
-],
-[
-3058,
-2009
-],
-[
-3160,
-2036
-],
-[
-3483,
-2267
-],
-[
-3847,
-2528
-],
-[
-3908,
-2632
-],
-[
-4238,
-2936
-],
-[
-4370,
-3057
-],
-[
-4416,
-3076
+3821,
+1533
 ],
 [
 4530,
-3215
+2302
 ],
 [
-4600,
-3300
+4659,
+2442
 ],
 [
-4666,
-3407
+4735,
+3018
 ],
 [
-4712,
-3485
+4762,
+3264
 ]
 ],
 "labelBBox": {
 "x": 3275,
-"y": 1998,
+"y": 1725,
 "width": 25,
 "height": 18
 },
@@ -32938,39 +33001,39 @@
 "label": "Validates settings and execution \neligibility",
 "points": [
 [
-1846,
-1175
+1787,
+1331
 ],
 [
-1887,
-1145
+1830,
+1262
 ],
 [
-1936,
-1115
+1899,
+1171
 ],
 [
 1985,
-1095
+1121
 ],
 [
-2094,
-1051
+2088,
+1060
 ],
 [
-2224,
+2221,
+1036
+],
+[
+2328,
 1027
-],
-[
-2327,
-1015
 ]
 ],
 "labelBBox": {
 "x": 2021,
-"y": 987,
+"y": 996,
 "width": 205,
-"height": 35
+"height": 34
 },
 "parent": null,
 "relations": [
@@ -32987,37 +33050,37 @@
 "label": "Binds runs before dispatch and persists \nevents",
 "points": [
 [
-1794,
-1175
+1782,
+1331
 ],
 [
-1839,
-1109
+1846,
+1207
 ],
 [
-1908,
-1020
+1956,
+996
 ],
 [
 1985,
-959
+968
 ],
 [
-2084,
-881
+2078,
+878
 ],
 [
-2210,
-818
+2207,
+812
 ],
 [
 2314,
-773
+768
 ]
 ],
 "labelBBox": {
 "x": 1999,
-"y": 759,
+"y": 756,
 "width": 249,
 "height": 35
 },
@@ -33037,48 +33100,48 @@
 "points": [
 [
 2339,
-2553
+2580
 ],
 [
-2226,
-2577
+2228,
+2596
 ],
 [
-2082,
-2584
+2085,
+2597
 ],
 [
 1985,
-2504
+2523
 ],
 [
-1877,
-2415
+1919,
+2475
 ],
 [
-2008,
-2307
+1978,
+2412
 ],
 [
 1925,
-2194
+2350
 ],
 [
 1922,
-2190
+2346
 ],
 [
-1918,
-2186
+1919,
+2343
 ],
 [
 1915,
-2182
+2339
 ]
 ],
 "labelBBox": {
 "x": 1986,
-"y": 2395,
+"y": 2414,
 "width": 276,
 "height": 106
 },
@@ -33103,80 +33166,80 @@
 ],
 [
 2139,
-609
+608
 ],
 [
-2110,
-640
+2101,
+628
 ],
 [
 1985,
-731
+728
 ],
 [
-1774,
-884
+1748,
+932
 ],
 [
-1703,
-912
+1698,
+1004
 ],
 [
 1546,
-1120
+1276
 ],
 [
-1509,
-1169
+1507,
+1345
 ],
 [
-1527,
-1199
+1532,
+1379
 ],
 [
 1486,
-1244
+1443
 ],
 [
-1397,
-1341
+1401,
+1559
 ],
 [
-1297,
-1282
+1295,
+1513
 ],
 [
 1231,
-1396
+1641
 ],
 [
-1103,
-1615
+1106,
+1887
 ],
 [
-1292,
-3454
+1303,
+3881
 ],
 [
 1171,
-3677
+4123
 ],
 [
 1161,
-3695
+4141
 ],
 [
 1148,
-3711
+4157
 ],
 [
 1133,
-3725
+4171
 ]
 ],
 "labelBBox": {
-"x": 1036,
-"y": 2156,
+"x": 1039,
+"y": 2377,
 "width": 150,
 "height": 18
 },
@@ -33196,26 +33259,26 @@
 "points": [
 [
 4998,
-1084
+1048
 ],
 [
-5123,
-1186
+5129,
+1172
 ],
 [
-5274,
-1311
+5290,
+1324
 ],
 [
-5377,
-1395
+5392,
+1420
 ]
 ],
 "labelBBox": {
-"x": 5132,
-"y": 1247,
+"x": 5142,
+"y": 1246,
 "width": 63,
-"height": 39
+"height": 38
 },
 "parent": null,
 "relations": [
@@ -33233,24 +33296,24 @@
 "label": "MCP tools/call over stdio; every tool \nresult's text passes the credential \npredicate before the model reads it",
 "points": [
 [
-4668,
+4673,
 549
 ],
 [
-4633,
+4637,
 479
 ],
 [
-4588,
-412
+4590,
+411
 ],
 [
 4530,
 361
 ],
 [
-4361,
-215
+4358,
+219
 ],
 [
 4271,
@@ -33273,40 +33336,40 @@
 222
 ],
 [
-1804,
+1735,
 222
 ],
 [
-1514,
-522
+1496,
+684
 ],
 [
 1231,
-1173
+1416
 ],
 [
-1133,
-1397
+1173,
+1574
 ],
 [
-1222,
-1480
+1207,
+1626
 ],
 [
 1171,
-1719
+1790
 ],
 [
-1127,
-1920
+1119,
+2021
 ],
 [
-1046,
-2146
+1036,
+2287
 ],
 [
-997,
-2273
+991,
+2428
 ]
 ],
 "labelBBox": {
@@ -33331,24 +33394,24 @@
 "label": "Tool-call envelope on stdin — \nMODEL-CONTROLLED, UNTRUSTED (ADR-156): \nparsed without eval; input that cannot \nbe fully parsed asks, never continues \nsilently (ADR-157); a Stop event carries ",
 "points": [
 [
-4707,
+4711,
 549
 ],
 [
-4671,
-432
+4674,
+434
 ],
 [
-4615,
-307
+4617,
+308
 ],
 [
 4530,
-215
+216
 ],
 [
-4371,
-43
+4368,
+46
 ],
 [
 4282,
@@ -33371,16 +33434,16 @@
 0
 ],
 [
-471,
+439,
 0
 ],
 [
-250,
-1821
+241,
+1958
 ],
 [
-202,
-2272
+200,
+2428
 ]
 ],
 "labelBBox": {
@@ -33405,61 +33468,49 @@
 "label": "Guards, annotates, and rewrites tool \ninput before execution. SINCE ADR-227 \n(#8323) THERE IS A SECOND CONSUMER: the \n`PreCompact` arm emits plain prose read \nby the COMPACTION SUMMARIZER -- a ",
 "points": [
 [
-254,
-2282
+243,
+2438
 ],
 [
-403,
-2070
+427,
+2124
 ],
 [
-803,
-1529
-],
-[
-1231,
-1173
-],
-[
-1529,
-925
-],
-[
-1610,
-833
+1094,
+1073
 ],
 [
 1985,
-731
+728
 ],
 [
-2104,
-699
+2100,
+683
 ],
 [
 2168,
-652
+649
 ],
 [
 2263,
-731
+728
 ],
 [
-2299,
-762
+2300,
+760
 ],
 [
-2261,
-797
+2262,
+795
 ],
 [
-2278,
+2279,
 836
 ]
 ],
 "labelBBox": {
-"x": 919,
-"y": 1174,
+"x": 711,
+"y": 1407,
 "width": 311,
 "height": 106
 },
@@ -33479,25 +33530,61 @@
 "label": "Spawned-CLI HTTPS CONNECTs arrive via \nSRT's upstream chain carrying the env \nproxy-URL credentials \n(workspaceId:sessionToken) — in-process \nWebFetch uses the same env proxy; a ",
 "points": [
 [
-2283,
-1242
+4385,
+1189
 ],
 [
-2129,
-1249
+4282,
+1250
 ],
 [
-2000,
-1255
+4167,
+1295
+],
+[
+4048,
+1295
+],
+[
+2514,
+1295
+],
+[
+2514,
+1295
+],
+[
+2514,
+1295
+],
+[
+2277,
+1295
+],
+[
+2217,
+1311
+],
+[
+1985,
+1355
+],
+[
+1959,
+1360
+],
+[
+1932,
+1366
 ],
 [
 1905,
-1259
+1373
 ]
 ],
 "labelBBox": {
-"x": 1791,
-"y": 1252,
+"x": 2425,
+"y": 1296,
 "width": 279,
 "height": 106
 },
@@ -33517,37 +33604,37 @@
 "label": "Spawns agent sessions",
 "points": [
 [
-1895,
-1214
+1846,
+1331
 ],
 [
-2000,
-1180
+1888,
+1299
 ],
 [
-2140,
-1134
+1937,
+1265
 ],
 [
-2263,
-1092
+1985,
+1238
 ],
 [
-2266,
-1091
+2038,
+1209
 ],
 [
-2270,
-1089
+2160,
+1158
 ],
 [
 2274,
-1088
+1114
 ]
 ],
 "labelBBox": {
-"x": 1937,
-"y": 1151,
+"x": 1905,
+"y": 1204,
 "width": 151,
 "height": 39
 },
@@ -33567,39 +33654,51 @@
 "label": "Injects secrets",
 "points": [
 [
-1787,
-2001
+1781,
+2157
 ],
 [
-1836,
-1917
+1821,
+2078
 ],
 [
-1912,
-1789
+1879,
+1958
+],
+[
+1925,
+1852
+],
+[
+1954,
+1786
+],
+[
+1949,
+1764
 ],
 [
 1985,
-1683
+1702
 ],
 [
-2084,
-1539
+2091,
+1518
 ],
 [
-2203,
-1385
+2242,
+1328
 ],
 [
-2302,
-1260
+2356,
+1197
 ]
 ],
 "labelBBox": {
-"x": 1938,
-"y": 1616,
+"x": 1927,
+"y": 1643,
 "width": 93,
-"height": 39
+"height": 38
 },
 "parent": null,
 "relations": [

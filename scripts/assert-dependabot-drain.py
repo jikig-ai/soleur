@@ -30,6 +30,9 @@ LOCKS = {
     # check_deps.sh with `npm ci --ignore-scripts`. A SEPARATE directory from pencil-setup (the
     # adapter's dependencies), so Dependabot PRs titled "in /plugins/.../scripts/pen-cli" map here.
     "pen-cli": "plugins/soleur/skills/pencil-setup/scripts/pen-cli/package-lock.json",
+    # The isolated Stage-1 local KB semantic retrieval engine (#4206 / #12525): keeps
+    # @huggingface/transformers + onnxruntime-node out of root package.json across CI sites.
+    "kb-semantic": "plugins/soleur/lib/kb-semantic/package-lock.json",
     # The tracked lockfile that was once omitted. Its omission made this script disagree with
     # lint-dual-lockfile.sh, whose MIN_PACKAGE_LOCK_DIRS floor names spike explicitly --
     # so one guard asserted its directories exist while this one asserted fewer were clean,
@@ -42,8 +45,8 @@ LOCKS = {
 # covered by the completeness sweep rather than by the table -- removed a whole lockfile
 # from the scan in silence. That is the precise regression the comment above says was
 # fixed; repointing a path IS caught, deletion was not. Mirrors lint-dual-lockfile.sh's
-# MIN_PACKAGE_LOCK_DIRS=5.
-MIN_LOCKS = 5
+# MIN_PACKAGE_LOCK_DIRS=6.
+MIN_LOCKS = 6
 
 # Every package this table is responsible for. Declared, not derived: substituting one
 # row's package name for another REAL package left len(REQUIRED) at 19 and both count

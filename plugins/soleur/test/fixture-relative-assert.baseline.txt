@@ -544,7 +544,7 @@
 8	scripts/inngest-key-rotate.sh
 1	scripts/kb-staleness-metric.sh
 4	scripts/key-rotate.sh
-9	scripts/learning-retrieval-bench.sh
+8	scripts/learning-retrieval-bench.sh
 2	scripts/lib/git-data-boot-signal-poll.sh
 6	scripts/lib/mutation-harness-controls.sh
 2	scripts/lib/scratch-root.sh
