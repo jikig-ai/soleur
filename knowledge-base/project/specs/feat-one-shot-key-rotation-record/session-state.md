@@ -5,7 +5,7 @@
 - Plan file: knowledge-base/project/plans/2026-12-01-docs-key-rotation-record-correction-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-key-rotation-record-20261201T083845Z
-- cto_spawns=1
+- cto_spawns=2
 
 ### Errors
 
@@ -28,5 +28,8 @@
 - constraint: no apply-web-platform-infra.yml dispatch before 12931 lands
 - constraint: never read or print a secret
 - constraint: CI test check is the authoritative gate when the local affected gate refuses with rc=4, record the refusal line in the PR Test plan
+- constraint: 2026-12-01 the operator asked whether to rely on CI instead of the local affected gate, the local gate was stopped unfinished with no failure seen, no override token written
 
 run_health_dir: .soleur/runs/feat-one-shot-key-rotation-record-20261201T083845Z
+
+Review: four-seat panel plus targeted seats, 0 P1 and 0 P2 open at cb791f8ec9; the CTO was resumed twice after the second spawn (Q2-r2 and Q2-r3 rulings), not spawned again.
