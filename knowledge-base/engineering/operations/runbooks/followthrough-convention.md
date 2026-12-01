@@ -31,7 +31,9 @@ verification passes — no human revisit required.
      daily state), **3 = CANNOT ESTABLISH** (the probe could not measure, and says why), and
      **5 = ACTION REQUIRED** (the condition fired; a human must act). `sweep-followthroughs.sh`
      maps these to words in the comment heading; anything else still reads TRANSIENT. First use:
-     `scripts/followthroughs/ccla-representative-icla-7922.sh`. A notify-only probe should say
+     `scripts/followthroughs/ccla-representative-icla-7922.sh`. A probe for a HUMAN-GATED step may pair the same 3 and 5
+     with 0: 0 once the step is done, 5 until then, never 1 (`inngest-flip-canary-retired-12878.sh`). A session is not an
+     executor: the soak gate voids an override that names one. A notify-only probe should say
      so in its header and assert the never-0/never-1 invariant in its own suite — an exit-code
      contract nothing drives is a comment. The operator ends such a tracker by closing it AND removing
      its `follow-through` label: the sweeper's closed-set pass keeps running the probe of a tracker
