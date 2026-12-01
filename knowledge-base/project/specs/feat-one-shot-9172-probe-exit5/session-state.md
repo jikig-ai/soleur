@@ -26,3 +26,7 @@ cto_spawns=1
 - constraint: Leave other sessions worktrees alone.
 - constraint: Technical forks go to the CTO agent, not the owner.
 - constraint: Do NOT edit the 9172 issue directive, that edit comes after this PR and needs the owners typed go.
+
+## Work Phase
+- Affected gate: rc 6 AFFECTED_GATE_BUDGET_DEFERRED (queued ~15 min behind a sibling worktree, budget expired; 0 [FAIL], 4 [KILLED] by the budget). CI test workflow is the authoritative gate; not reported as passed.
+- New suite: 13/13 locally; exec-bit, fixture-relative-assert, fixture-dir-operand-assert, lint-shell-capture-exit green.
