@@ -422,7 +422,7 @@ ADR and no C4 edit. Deliberate non-record: the retry budget is a flag, not a pat
 ### Pre-merge
 
 - [ ] The template diff is exactly: one changed curl line, two removed lines, one added comment line.
-- [x] `git diff origin/main --name-only -- apps .github plugins scripts` lists exactly the two files in Files to Edit.
+- [x] `git diff origin/main --name-only -- apps .github plugins scripts` lists exactly the two files in Files to Edit, plus `apps/web-platform/infra/cloud-init-inngest-doppler-checks.py` (amended by CTO ruling T5, 2026-12-02: the ADR-241 trio census split).
 - [x] RED evidence recorded: with the template at main, R1 and R3 fail (R3 with exit 22 and 1 request) and the other rows pass.
 - [x] GREEN: `cloud-init-inngest-bootstrap.test.sh` prints `BOOTSTRAP_SUITE_OK` with the raised floor.
 - [x] Headroom measured >= 384 B on the final synced head (expected 388 B), by the script without `--cap-only`.
@@ -438,7 +438,7 @@ ADR and no C4 edit. Deliberate non-record: the retry budget is a flag, not a pat
 - [ ] `web-platform-release.yml` and `apply-web-platform-infra.yml` runs for the merge SHA read to the end, conclusions reported.
 - [ ] No other production step run.
 
-> **Addendum, 2026-12-01 (ship, #13292):** the boxes above were ticked from commands run on the synced head (main at 82157c0bdf). Five stay open on purpose: three pre-merge and two post-merge. The template-diff AC no longer reads "exactly": the operator-approved S1 join merged the `tar` line into the checksum line, so the diff removes three lines (`tar`, `chmod`, `rm`) and adds comment lines. The name-only AC holds for `apps .github plugins scripts`: exactly the two files. Phase 3 items 4 to 9 are delegated to CI (operator: "rely on CI"), with Infra Validation `deploy-script-tests` read by hand before merge: every failing suite must fail identically on main. The Phase 4 gate and the two post-merge items are read at merge time and after it.
+> **Addendum, 2026-12-01 (ship, #13292):** the boxes above were ticked from commands run on the synced head (main at 82157c0bdf). Five stay open on purpose: three pre-merge and two post-merge. The template-diff AC no longer reads "exactly": the operator-approved S1 join merged the `tar` line into the checksum line, so the diff removes three lines (`tar`, `chmod`, `rm`) and adds comment lines. The name-only AC held at that point for `apps .github plugins scripts`: exactly the two files. A later CI failure (the ADR-241 trio census) moved the test's Python checkers to a third file, `cloud-init-inngest-doppler-checks.py` (CTO ruling T5, 2026-12-02). Phase 3 items 4 to 9 are delegated to CI (operator: "rely on CI"), with Infra Validation `deploy-script-tests` read by hand before merge: every failing suite must fail identically on main. The Phase 4 gate and the two post-merge items are read at merge time and after it.
 
 ## Domain Review
 
