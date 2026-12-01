@@ -222,6 +222,10 @@ locals {
     # large (~6.8 KB) for cloud-init user_data (32,768-byte cap; already ~29.6 KB). The
     # running host gets it byte-for-byte from terraform_data.cosign_trusted_root below.
     "cosign-trusted-root.json",
+    # The bulk prd env-file fetch soleur-doppler-download calls (#9294 PR-B, D-2): split out of
+    # the bootstrap heredoc so the bulk-read line lives in a file that names no deploy-channel
+    # credential. Installed suffix-less as /usr/local/bin/soleur-doppler-fetch.
+    "soleur-doppler-fetch.sh",
     # Vector shipper config (#6396) — baked so the ungated web-host Vector install
     # (soleur-host-bootstrap.sh authors /usr/local/bin/soleur-vector-install, run fail-open
     # at end-of-cloud-init) can render + install it to /etc/vector/vector.toml. Carries the
@@ -712,9 +716,8 @@ locals {
 }
 
 # ── web-2 SSH host-key pin (#9151, ADR-237) ────────────────────────────────────────────────
-# Twin of web_1_ssh_host_key, reading the committed web-2 pin. Only
-# terraform_data.deploy_pipeline_fix_web2's connection block consumes it — the single
-# web-2-dialing resource (#7103-B4's pre-decided shape), reached in CI through the web-1
+# Twin of web_1_ssh_host_key, reading the committed web-2 pin. The running-web-2
+# terraform_data resources consume it as connection.host_key, reached in CI through the web-1
 # bastion forward (ADR-220). web-2 is cattle: a replaced host changes this key legitimately,
 # so the re-capture path (scripts/capture-web-2-host-key.sh + a PR) is the routine flow —
 # the fail-closed shape matters because a wrong pin is a red apply, never a TOFU bypass.

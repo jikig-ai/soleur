@@ -838,6 +838,7 @@ AFFECTED_CLAUDE_HOOKS_HOOK_SUITE_DEP_UNRESOLVED_TEST_SH_PATHS=(
   "glob:scripts/*.test.sh"
   "glob:scripts/followthroughs/*.test.sh"
   "glob:tests/scripts/*.sh"
+  "glob:tests/scripts/argv-bearer-sweep/*.sh"
   "scripts/context-reviewed-gate-discoverability.sh"
   "scripts/hook-input-fault-discoverability-probe.sh"
   "scripts/resend-alert-path-discoverability.sh"
@@ -1742,14 +1743,59 @@ AFFECTED_TESTS_SCRIPTS_GIT_DATA_BOOT_SIGNAL_POLL_PATHS=(
 
 # tests/scripts/bastion-boot-verify (#12866) — derived edges could not reach its subject (the suite
 # runs the library under `env -i` with a stubbed reader); declared from the repo paths it names, plus
-# the reader the library calls by default and the reusable workflow that sources it.
+# the reader the library calls by default and the reusable workflow that sources it. #12879: the suite
+# also drives the birth-readiness interlock library (scripts/lib/bastion-birth-readiness.sh).
 AFFECTED_TESTS_SCRIPTS_BASTION_BOOT_VERIFY_PATHS=(
   ".github/workflows/bastion-host-create.yml"
   "apps/web-platform/infra/scripts/fresh-host-boot-trail.sh"
+  "scripts/lib/bastion-birth-readiness.sh"
   "scripts/lib/bastion-boot-verify.sh"
   "scripts/lib/bearer-curl.sh"
   "scripts/lib/test-affected-paths.sh"
   "tests/scripts/test-bastion-boot-verify.sh"
+)
+
+# tests/scripts/bastion-host-replace-gate (#12879) — derived edges could not reach the shared create-side
+# checks the gate sources from its own directory, nor the dispatch-line template bastion_replace_next_dispatch
+# sources lazily through a variable (_BHRG_BBV -> scripts/lib/bastion-boot-verify.sh, which sources
+# bearer-curl.sh); declared from the repo paths the suite and the gate name. (The workflow wiring is the
+# bastion-host-replace-workflow suite's; the workflow path stays as harmless over-selection.)
+AFFECTED_TESTS_SCRIPTS_BASTION_HOST_REPLACE_GATE_PATHS=(
+  ".github/workflows/bastion-host-replace.yml"
+  "scripts/lib/bastion-boot-verify.sh"
+  "scripts/lib/bearer-curl.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/lib/bastion-gate-common.sh"
+  "tests/scripts/lib/bastion-host-replace-gate.sh"
+  "tests/scripts/lib/bastion-resources.txt"
+  "tests/scripts/lib/plan-gate-preamble.sh"
+  "tests/scripts/test-bastion-host-replace-gate.sh"
+)
+
+# tests/scripts/bastion-host-birth-gate (#12866; #12879 review) — derivation reaches the birth gate but
+# not the create-side checks it sources from its own directory (bastion-gate-common.sh) nor the address
+# list it reads (bastion-resources.txt).
+AFFECTED_TESTS_SCRIPTS_BASTION_HOST_BIRTH_GATE_PATHS=(
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/lib/bastion-gate-common.sh"
+  "tests/scripts/lib/bastion-resources.txt"
+  "tests/scripts/test-bastion-host-birth-gate.sh"
+)
+
+# tests/scripts/bastion-host-replace-workflow (#12879, CTO ruling Q-R4) — the suite reads and EXECUTES the
+# two reusable bastion workflows' step bodies against the real boot-verify, bearer-curl and
+# birth-readiness libraries and the real bastion-cloud-init.yml (symlinked into each fake workspace), and
+# reads the credential loader's declared outputs; none of those is an argv literal or a source edge.
+AFFECTED_TESTS_SCRIPTS_BASTION_HOST_REPLACE_WORKFLOW_PATHS=(
+  ".github/actions/infra-credentials/action.yml"
+  ".github/workflows/bastion-host-create.yml"
+  ".github/workflows/bastion-host-replace.yml"
+  "apps/web-platform/infra/bastion-cloud-init.yml"
+  "scripts/lib/bastion-birth-readiness.sh"
+  "scripts/lib/bastion-boot-verify.sh"
+  "scripts/lib/bearer-curl.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-bastion-host-replace-workflow.sh"
 )
 
 # tests/scripts/git-data-rung2-evidence-capture — derived edges could not reach its subject; declared from the
@@ -1843,6 +1889,10 @@ AFFECTED_TESTS_SCRIPTS_ARGV_BEARER_SWEEP_PATHS=(
   # S5 Guard 1: the census ceiling table is read for the row-identity comparison.
   "scripts/fixtures/shell-trace-refusal/rule-e-census-ceiling.tsv"
   "scripts/followthroughs/"
+  # The suite is a split driver (#13099): the assertions live in the sourced fragments, so an edit to
+  # any fragment must select the suite. The edge is the directory prefix, never a member list, because
+  # the fragment population is derived by the driver's structural preamble, not fixed.
+  "tests/scripts/argv-bearer-sweep/"
   # G1 PR-4a (#10937): the parity script is the one HMAC surface this suite still EXECUTES directly under the shim
   # (live status arm, hostile-credential, xtrace, big-secret and mutant rows); it used to be reached only through the retired probes.
   "scripts/check-deploy-script-parity.sh"
@@ -1900,11 +1950,12 @@ AFFECTED_TESTS_SCRIPTS_ARGV_BEARER_SWEEP_PATHS=(
   "apps/web-platform/infra/seccomp-bwrap.json"
   "scripts/inngest-liveness-classify.sh"
   "scripts/inngest-restart-poll-classify.sh"
-  # S4 manifest member (test-argv-bearer-sweep.sh:4336,5466): the stage names the script in S4_SCRIPT_MANIFEST /
+  # S4 manifest member (the S4_SCRIPT_MANIFEST assignment in tests/scripts/argv-bearer-sweep/05-s4-through-guard2-row12.sh
+  # and the S4_REPLAY_FILES assignment in 06-s4-guard2-rows13-24.sh): the stage names the script in S4_SCRIPT_MANIFEST /
   # S4_REPLAY_FILES and executes/scans its real content under the recording curl.
   "scripts/key-rotate.sh"
   # Real reads: the S4/HMAC census and Rule-E sweep grep the CONTENT of every `git ls-files 'scripts/*.sh'`
-  # member (test-argv-bearer-sweep.sh:3288,4264) — an edit to any of these changes the derived set the census compares.
+  # member (the HM5_HOLDERS census derivation in tests/scripts/argv-bearer-sweep/03-s2b-s2c.sh and the s4_file_has_argv_hmac sweeps in 05-s4-through-guard2-row12.sh) — an edit to any of these changes the derived set the census compares.
   "scripts/betterstack-ingest-probe.sh"
   "scripts/ensure-doppler.sh"
   "scripts/kb-drift-walker.sh"
@@ -2285,6 +2336,24 @@ AFFECTED_SCRIPTS_CI_PARKED_HOLD_PATHS=(
   "scripts/merge-queue-cla-verify.sh"
   "scripts/required-checks.txt"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+
+# scripts/ci-kb-archive-gate (#13123) — the suite runs scripts/ci-kb-archive-gate.sh under a stubbed gh, runs the real
+# PreToolUse hook (which sources .claude/hooks/lib/, and through it _CLOSURE_LEAF_INCIDENTS_LIBS) over the same commits,
+# parses .github/workflows/ci.yml for the wiring pins, and reads scripts/ci-parked-hold.sh (queue-ref parity),
+# .github/CODEOWNERS and scripts/required-checks.txt, and runs archive-kb.sh as the printed remedy. Edge set = the files it opens.
+AFFECTED_SCRIPTS_CI_KB_ARCHIVE_GATE_PATHS=(
+  "${_CLOSURE_LEAF_INCIDENTS_LIBS[@]}"
+  ".claude/hooks/lib/"
+  ".claude/hooks/ship-kb-archive-gate.sh"
+  ".github/CODEOWNERS"
+  ".github/workflows/ci.yml"
+  "plugins/soleur/skills/archive-kb/scripts/archive-kb.sh"
+  "scripts/ci-kb-archive-gate.sh"
+  "scripts/ci-kb-archive-gate.test.sh"
+  "scripts/ci-parked-hold.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+  "scripts/required-checks.txt"
 )
 
 # scripts/legal-acceptance-counts (#12429) — the suite runs scripts/legal-acceptance-counts.sh against a stubbed
@@ -4298,7 +4367,6 @@ AFFECTED_SCRIPTS_BETTERSTACK_EMITTER_READ_PATHS=(
   "scripts/followthroughs/image-cve-scan-window-9826.sh"
   "scripts/followthroughs/inngest-private-nic-8539.sh"  # ./scripts/followthroughs/inngest-provision-unit-8562.sh:4
   "scripts/followthroughs/inngest-provision-unit-8562.sh"
-  "scripts/followthroughs/inngest-soak-6178.sh"  # AFFECTED_SCRIPTS_BETTERSTACK_EMITTER_READ_PATHS
   "scripts/followthroughs/inngest-tls-soak-10136.sh"
   "scripts/followthroughs/inngest-watchdog-functions-query-6407.sh"
   "scripts/followthroughs/inngest-zot-boot-7462.sh"
@@ -4345,7 +4413,6 @@ AFFECTED_SCRIPTS_BETTERSTACK_EMITTER_READ_PATHS=(
   "apps/web-platform/infra/server.tf"  # check-deploy-script-parity.sh:113 assert_host_name_mapping_stable
   "apps/web-platform/infra/variables.tf"  # check-deploy-script-parity.sh:112 parse_host_keys
   "apps/web-platform/infra/zot-registry.tf"  # registry-replace-preflight.sh:142 [[ -r ]]; :147 grep -E
-  "scripts/followthroughs/inngest-soak-6178.function-ids.txt"  # inngest-soak-6178.sh:248 [[ -r ]]; :249 grep -vE
   "scripts/inngest-dedicated-host-classify.sh"  # inngest-probe-heartbeat-feeder.sh:166 source _ic_lib
   "scripts/lib/inngest-probe-row.sh"  # inngest-probe-heartbeat-feeder.sh:150 source _ipr_lib
   "glob:.github/workflows/*apply-deploy-pipeline-fix.yml"  # names-as-data mention; anchor scripts/lint-betterstack-emitter-read.sh churned 16 commits/90d — accept row refused, declared-not-scanned
@@ -5300,8 +5367,8 @@ AFFECTED_TESTS_SCRIPTS_CF_OLD_LOGIN_TOKEN_REMINT_BOOTSTRAP_PATHS=(
 # that bootstrap (CTO ruling D1), found by glob; the glob also matches the spec directory after archive-kb.
 AFFECTED_TESTS_SCRIPTS_CF_OLD_LOGIN_TOKEN_REMINT_BROWSER_PATHS=(
   "glob:knowledge-base/project/specs/*feat-one-shot-12931-phase5-token-remint/p5-*"  # real read: the bodies, the sink, the sha256 manifest
-  "knowledge-base/engineering/operations/runbooks/cloudflare-old-login-token-remint.md"  # real read: its `<file> sha256=` citations
-  "glob:knowledge-base/project/plans/*2026-11-27-chore-cf-phase5-old-login-token-remint-plan.md"  # real read: its ## Operator Holds (parity with runbook section 6)
+  "knowledge-base/engineering/operations/runbooks/cloudflare-old-login-token-remint.md"  # real read: its `<file> sha256=` citations and section 6 mint holds
+  "glob:knowledge-base/project/specs/*feat-one-shot-12931-phase5-token-remint/bootstrap.sh"  # real read: its # P5-MANIFEST pins
   "scripts/lib/test-affected-paths.sh"
   "tests/scripts/test-cf-old-login-token-remint-browser.sh"
 )

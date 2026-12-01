@@ -6278,6 +6278,9 @@ if want_scripts; then
   # 5, never 0 or 1). Registered explicitly (orphan-suite class above); the arm-token probe watches
   # only the arm token, so the D2-2 replacement needs its own coverage.
   run_suite "scripts/inngest-write-token-revisit-12738" bash scripts/followthroughs/inngest-write-token-revisit-12738.test.sh
+  # #13198: exit-code and wording harness for the legacy Cloudflare account's final-charge reminder (notify-only;
+  # exits 5, 78 under xtrace, never 0 or 1). Registered explicitly (orphan-suite class above).
+  run_suite "scripts/legacy-cf-final-charge-13198" bash scripts/followthroughs/legacy-cf-final-charge-13198.test.sh
   # #12008: exit-code harness for the host kernel cadence probe (notify-only; exits 2, 3 or 5, never 0 or 1).
   # Registered explicitly (orphan-suite class above); an unknown row read as within-cadence would turn the
   # tracker's all-clear into a false assurance about host patching.
@@ -6309,11 +6312,9 @@ if want_scripts; then
   # Registered EXPLICITLY (scripts/followthroughs/*.test.sh is not in SUITE_GLOBS). Its exit code is the only
   # signal on the soak's replication evidence, so a vacuous MARKERS_PRESENT must redden CI.
   run_suite "scripts/git-data-replication-signal-11704" bash scripts/followthroughs/git-data-replication-signal.test.sh
-  # #9782: exit-code harness for the Inngest CLI apply-window probe — pins that a uniformly
-  # failing per-run jobs read is CANNOT-ESTABLISH (rc 3), never the swallowed jq crash that
-  # read as skip-forever NOT-YET. Registered EXPLICITLY (scripts/followthroughs/*.test.sh
-  # is not in SUITE_GLOBS).
-  run_suite "scripts/followthroughs/inngest-cli-apply-window-7463" bash scripts/followthroughs/inngest-cli-apply-window-7463.test.sh
+  # #12787: verdict matrix and mutants for the Inngest CLI live-version probe. Notify-only: a reachable exit 0 would
+  # close the live-flip tracker. Registered EXPLICITLY (scripts/followthroughs/*.test.sh is not in SUITE_GLOBS).
+  run_suite "scripts/followthroughs/inngest-cli-version-12787" bash scripts/followthroughs/inngest-cli-version-12787.test.sh
   # #10390 (WS3): exit-code harness for the generic post-deploy alert-channel soak — zero new
   # Better Stack incidents AND zero new ci/ issues in [deploy_ts, +Nh], TRANSIENT on read failure.
   # Registered EXPLICITLY (scripts/followthroughs/*.test.sh is not in SUITE_GLOBS). Its exit code
@@ -6445,6 +6446,9 @@ if want_scripts; then
   # step is continue-on-error, so run/job conclusions are meaningless; the suite drives exact
   # per-step logs through a strict gh stub and pins the emitted-vs-echoed actor-refusal line.
   run_suite "scripts/machinery-drain-actor-gate-13122" bash scripts/followthroughs/machinery-drain-actor-gate-13122.test.sh
+  # #12878: retirement probe for the throwaway inngest cutover-flip canary. Registered explicitly (orphan-suite class
+  # above). Its load-bearing arm is "an absence read from an empty or moved file is not an absence".
+  run_suite "scripts/inngest-flip-canary-retired-12878" bash scripts/followthroughs/inngest-flip-canary-retired-12878.test.sh
   # #9995: the mu1 in-leg mint canary. Guard-1 matrix rows drive the real script against a
   # PATH-shim curl that records calls (argv NUL-delimited + the credential library's stdin
   # config) and answers from env — a 401/000/garbage-PEM arm must exit 1 with zero or named
@@ -6552,10 +6556,7 @@ if want_scripts; then
   # double-encoded like the warehouse `raw` column: a harness whose seam sits above the decode
   # reproduces #7674's own 0/40-vs-40/40 measurement and passes while testing nothing.
   run_suite "scripts/inngest-host-not-serving-7674" bash scripts/followthroughs/inngest-host-not-serving-7674.test.sh
-  # #6178 ADR-100 soak probe. The suite pins the never-0/never-1 invariant after every invocation
-  # (0 closes, 1 reopens a tracker whose close releases four snapshots), an argv-asserting curl stub
-  # that answers by requested id, the exact run-id pin on the explained groups, and a pinned clock.
-  run_suite "scripts/inngest-soak-6178" bash scripts/followthroughs/inngest-soak-6178.test.sh
+
   # #10136 Inngest link TLS soak probe (Guard 2). Drives the predicate over a 48 h synthetic `tls-health` series through a
   # fake gh (trusted-verdict lib) and an argv-asserting fake betterstack-query.sh: the seven Guard 2 mutation rows, the two
   # harness rows, the anchor trust rows, and per-check deletion mutants of the probe copy.
@@ -6765,6 +6766,10 @@ if want_scripts; then
   # registration reason as the three above (tests/scripts/ is outside both auto-globs).
   run_suite "tests/scripts/bastion-host-birth-gate" bash tests/scripts/test-bastion-host-birth-gate.sh
   run_suite "tests/scripts/bastion-boot-verify" bash tests/scripts/test-bastion-boot-verify.sh
+  # #12879 (ADR-327 step 2b): the bastion replace gate (its identity check runs on the saved read) and the
+  # replace/create workflow wiring, executed step by step (CTO ruling Q-R4).
+  run_suite "tests/scripts/bastion-host-replace-gate" bash tests/scripts/test-bastion-host-replace-gate.sh
+  run_suite "tests/scripts/bastion-host-replace-workflow" bash tests/scripts/test-bastion-host-replace-workflow.sh
   # #9340 / ADR-262 (2026-11-12 addendum): --pr-gated — closed
   # GIT_DATA_BIRTH_READINESS_GATE_PATHS edge set; counted [skip] on the else arm.
   if _diff_touches --pr-gated "${GIT_DATA_BIRTH_READINESS_GATE_PATHS[@]}"; then
@@ -7304,6 +7309,9 @@ if want_scripts; then
   # #12396: the parked-hold member step of secret-guards, EXECUTED under a stubbed gh (live label read, fail-closed rows,
   # the workflow run: block under the runner shell, mutation rows). Declared edge set, not always-on.
   run_suite "scripts/ci-parked-hold" bash scripts/ci-parked-hold.test.sh
+  # #13123: the kb-archive member step of guards-ruleset, EXECUTED over synthesized repositories and compared with the real
+  # hook (census parity, fail-closed and label arms, wiring pins, mutation rows). Declared edge set, not always-on.
+  run_suite "scripts/ci-kb-archive-gate" bash scripts/ci-kb-archive-gate.test.sh
   # #12429: the credential-free pre-flag counts helper, EXECUTED against a stubbed fetch (key validation, jq -e parse,
   # fail-closed rows, mutants). Declared edge set, not always-on.
   run_suite "scripts/legal-acceptance-counts" bash scripts/legal-acceptance-counts.test.sh

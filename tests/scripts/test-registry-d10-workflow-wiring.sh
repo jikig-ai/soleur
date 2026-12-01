@@ -157,14 +157,14 @@ fi
 DARK_RE='doppler.*APP_DOMAIN_BASE'
 
 # ALLOWLIST — enumerated and commented so each exclusion is visible rather than accidental.
-# Both are OUT of the recut chain and deferred:
+# OUT of the recut chain and deferred:
 #   * cf-tunnel-ssh-bridge/action.yml  — derives ssh.<base>; not invoked by this dispatch.
-#   * "Resolve known-good image digest off-host" — the web-host birth/replace sites, whose
-#     conversion was deliberately cut (a host replace is live during this incident).
 declare -a ALLOWED_FILES=( "cf-tunnel-ssh-bridge/action.yml" )
 # name:expected-count. The count is PINNED, not merely non-zero: a PARTIAL conversion (one of
-# the two sites) previously left the row green reporting "1 deferred read(s)".
-declare -a ALLOWED_WORKFLOW_STEPS=( "Resolve known-good image digest off-host:2" )
+# the two sites) previously left the row green reporting "1 deferred read(s)". The
+# "Resolve known-good image digest off-host" exemption was REMOVED when its conversion
+# landed — re-add here only with a pinned count and a deferral rationale.
+declare -a ALLOWED_WORKFLOW_STEPS=( )
 
 violations=""
 scan_targets="$(find "${ROOT}/.github/actions" -name 'action.y*ml' 2>/dev/null; printf '%s\n' "$WORKFLOW")"
@@ -847,8 +847,10 @@ else _report "W9v meta-control: a drop1 workflow makes the real W9 row print its
 # Measured: neutering `_report` to `return 0` reported "0 passed, 0 failed" and exit 0 — a
 # suite asserting nothing is byte-indistinguishable from one that passed, because `fails` is a
 # single unguarded integer. Pinned EXACTLY: a `>=` re-opens the hole on the next added row.
-# 91 base + 3 exit-6 controls (unv6, nodeploy, reword6) = 94.
-EXPECTED_ASSERTIONS=94
+# 90 base + 3 exit-6 controls (unv6, nodeploy, reword6) = 93. Base dropped 91 -> 90 when the
+# "Resolve known-good image digest off-host" allowlist pin row was removed with its exemption
+# (the conversion landed; W4 count verified 0 dark reads in both steps).
+EXPECTED_ASSERTIONS=93
 if [[ "$fails" -eq 0 && "$passes" -ne "$EXPECTED_ASSERTIONS" ]]; then
   printf '  FAIL anti-vacuity: %d assertions passed, expected exactly %d — rows were added, removed, or silenced\n' \
     "$passes" "$EXPECTED_ASSERTIONS"

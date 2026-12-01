@@ -1769,7 +1769,9 @@ fi
 #   pr view autoMergeRequest  $MOCK_ARMED   true | false | error   (serves the JSON the real call asks for and runs
 #                                      the handed --jq through real jq, like the other two arms;
 #                                      MOCK_ARMED_FALSE_AT=N reads disarmed on tick N only)
-#   pr checks  $MOCK_CHECKS   pending | pending_optional | mixed | absent_pending | absent_settled | green | none | required_fail | error
+#   pr checks  $MOCK_CHECKS   pending | pending_optional | mixed | absent_pending | absent_settled | green | none | required_fail |
+#                                      draft_red | draft_red_scan_err | draft_red_wait_err (#13165: a red required `test` beside a green `e2e`; from tick 4
+#                                      `_scan_err` errors on the failure scan's read only, `_wait_err` on the queue wait's read only) | error
 #                                      (the handed --jq runs through real jq, because the same arm also feeds the
 #                                      required-check failure scan; `mixed` (three members) and `pending_optional` (two) carry several members
 #                                      so a first-element-only reader or a count over non-required checks is visible;
@@ -1831,6 +1833,10 @@ gh() {
         green)            data='[{"name":"test","bucket":"pass"}]' ;;
         none)             data='[]' ;;
         required_fail)    data='[{"name":"test","bucket":"fail"}]' ;;
+        draft_red|draft_red_scan_err|draft_red_wait_err)
+          data='[{"name":"test","bucket":"fail"},{"name":"e2e","bucket":"pass"}]'
+          if (( i >= 4 )) && { [[ "$mode" == draft_red_scan_err && "$*" == *'bucket == "fail"'* ]] \
+             || [[ "$mode" == draft_red_wait_err && "$*" != *'bucket == "fail"'* ]]; }; then echo "gh: HTTP 502 from fixture (pr checks, $mode)" >&2; return 1; fi ;;
         test_e2e_fail)    data='[{"name":"test","bucket":"fail"},{"name":"e2e","bucket":"fail"}]' ;;
         *) echo "gh: HTTP 502 from fixture (pr checks)" >&2; return 1 ;;
       esac
@@ -1839,6 +1845,7 @@ gh() {
       case "${MOCK_RULES:-noqueue}" in
         queue)   data='[{"type":"deletion"},{"type":"merge_queue","parameters":{"merge_method":"SQUASH","grouping_strategy":"ALLGREEN"}},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"test"}]}}]' ;;
         queue2)  data='[{"type":"deletion"},{"type":"merge_queue","parameters":{"merge_method":"SQUASH","grouping_strategy":"ALLGREEN"}},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"test"},{"context":"e2e"}]}}]' ;;
+        queue_e2e) data='[{"type":"deletion"},{"type":"merge_queue","parameters":{"merge_method":"SQUASH","grouping_strategy":"ALLGREEN"}},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"e2e"}]}}]' ;;
         queue_nochecks) data='[{"type":"deletion"},{"type":"merge_queue","parameters":{"merge_method":"SQUASH","grouping_strategy":"ALLGREEN"}}]' ;;
         noqueue) data='[{"type":"deletion"},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"test"}]}}]' ;;
         *) echo "gh: HTTP 502 from fixture (rules)" >&2; return 1 ;;
@@ -2124,6 +2131,8 @@ Q_TAIL=""
 # answer exits 3) and ignores the `test` failure while the verdict is pending-full or no-run; stalled and awaiting-approval stop
 # the poll with `[ship.phase7.ready_unarmed]` and the recovery command; full-decided, n/a and an unanswered resolver keep
 # `required_failed`. Another failing required check is never softened. Every row runs against BOTH the ship block and the mirror.
+RANV=()
+v_both() { RANV+=("$1"); run_scenario_both "$@"; }
 VROOT="$(mktemp -d)"
 _TMP_OWNED+=("$VROOT")
 assert_fixture_dir "$VROOT"
@@ -2131,7 +2140,9 @@ cp -R "$PLUGIN_COPY/." "$VROOT/" || { printf 'FATAL: could not copy the plugin c
 cat > "$VROOT/scripts/ci-head-verdict.sh" <<'VSTUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$MOCK_STATE/vcalls"
-st="$(cat "$MOCK_STATE/vstate" 2>/dev/null)"
+# vseq (optional, comma list, the LAST entry repeats) answers per CALL, as in RVSTUB below; otherwise vstate answers every call alike.
+if [[ -f "$MOCK_STATE/vseq" ]]; then IFS=, read -ra vm < "$MOCK_STATE/vseq"; vn="$(grep -c '' "$MOCK_STATE/vcalls")"; st="${vm[$((vn-1))]:-${vm[${#vm[@]}-1]}}"
+else st="$(cat "$MOCK_STATE/vstate" 2>/dev/null)"; fi
 # The REAL error shape: a state=error marker (outside the six-state set) AND exit 3, as ci-head-verdict.sh prints it.
 [[ -n "$st" ]] || { printf 'SOLEUR_CI_HEAD_VERDICT state=error pr=%s sha=x run=none reason=api-error\n' "$2"; exit 3; }
 printf 'SOLEUR_CI_HEAD_VERDICT state=%s pr=%s sha=x run=none reason=stub\n' "$st" "$2"
@@ -2140,48 +2151,107 @@ chmod +x "$VROOT/scripts/ci-head-verdict.sh"
 SCEN_ROOT="$VROOT"
 V_FORBID="$Q_FORBID"
 q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=required_fail MOCK_MERGED_AT=3 'echo pending-full > "$MOCK_STATE/vstate"'
-run_scenario_both "V1-pending-full-ignores-the-draft-red-test" "$QF" \
+v_both "V1-pending-full-ignores-the-draft-red-test" "$QF" \
   "MERGED CLEAN" \
   "required_failed|ready_unarmed|$V_FORBID"
 rm -f "$QF"
 q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=required_fail MOCK_MERGED_AT=3 'echo no-run > "$MOCK_STATE/vstate"'
-run_scenario_both "V2-no-run-keeps-polling-never-required_failed" "$QF" \
+v_both "V2-no-run-keeps-polling-never-required_failed" "$QF" \
   "MERGED CLEAN" \
   "required_failed|ready_unarmed|$V_FORBID"
 rm -f "$QF"
 q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=required_fail 'echo stalled > "$MOCK_STATE/vstate"'
-run_scenario_both "V3-stalled-stops-with-the-recovery-command" "$QF" \
+v_both "V3-stalled-stops-with-the-recovery-command" "$QF" \
   "\[1/90\] \[ship\.phase7\.ready_unarmed\] .*stalled
 Start no fix loop\. Recovery: .*ready-run-wait\.md" \
   "required_failed|MERGED|$V_FORBID"
 rm -f "$QF"
 q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=required_fail 'echo awaiting-approval > "$MOCK_STATE/vstate"'
-run_scenario_both "V4-awaiting-approval-stops-and-names-it" "$QF" \
+v_both "V4-awaiting-approval-stops-and-names-it" "$QF" \
   "\[1/90\] \[ship\.phase7\.ready_unarmed\] .*awaiting-approval" \
   "required_failed|MERGED|$V_FORBID"
 rm -f "$QF"
 for vs in full-decided n/a; do
   q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=required_fail "echo $vs > \"\$MOCK_STATE/vstate\""
-  run_scenario_both "V5-$vs-keeps-required_failed" "$QF" \
+  v_both "V5-$vs-keeps-required_failed" "$QF" \
     "\[1/90\] \[ship\.phase7\.required_failed\] check='test'" \
     "ready_unarmed|$V_FORBID"
   rm -f "$QF"
 done
 q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=required_fail
-run_scenario_both "V6-an-unanswered-resolver-keeps-required_failed" "$QF" \
+v_both "V6-an-unanswered-resolver-keeps-required_failed" "$QF" \
   "\[1/90\] \[ship\.phase7\.required_failed\] check='test'" \
   "ready_unarmed|$V_FORBID"
 rm -f "$QF"
 q_mocks MOCK_RULES=queue2 MOCK_ARMED=true MOCK_CHECKS=test_e2e_fail 'echo pending-full > "$MOCK_STATE/vstate"'
-run_scenario_both "V7-pending-full-softens-only-test-another-required-failure-still-exits" "$QF" \
+v_both "V7-pending-full-softens-only-test-another-required-failure-still-exits" "$QF" \
   "\[1/90\] \[ship\.phase7\.required_failed\] check='e2e'" \
   "check='test'|ready_unarmed|$V_FORBID"
 rm -f "$QF"
 q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=pending 'echo stalled > "$MOCK_STATE/vstate"'
-run_scenario_both "V8-no-test-failure-no-resolver-call" "$QF" \
+v_both "V8-no-test-failure-no-resolver-call" "$QF" \
   "\[1/90\]" \
   "ready_unarmed|required_failed"
 rm -f "$QF"
+# V12 to V16 — the QUEUE WAIT asks the same verdict (#13165). Every other required check is green and `test` is the draft
+# run's red row: not pending and not absent, so the wait used to expire on tick 6 and push a sync that cancelled the battery deciding
+# `test`. A row that reads red while the verdict is pending-full is pending, as long as that lasts; no-run counts for at most
+# QUEUE_GRACE_TICKS ticks per poll (a cancelled newest run stays no-run by itself, and the fallback sync is what starts a fresh one).
+q_mocks MOCK_RULES=queue2 MOCK_ARMED=true MOCK_CHECKS=draft_red MOCK_MERGED_AT=14 'echo pending-full > "$MOCK_STATE/vstate"'
+ONCE='\[ship\.phase7\.queue_wait\]' X_V_CALLS=13 v_both "V12-pending-full-holds-the-queue-wait" "$QF" \
+  "\[1/90\] \[ship\.phase7\.queue_wait\] PR 4387
+MERGED CLEAN
+\[scenario exit rc=0\]" \
+  "queue_wait_expired|BEHIND detected|auto-sync|required_failed|ready_unarmed|$V_FORBID"
+rm -f "$QF"
+# V12b — a no-run that never becomes a run: 5 held ticks, then 6 idle ones; the wait expires on tick 11 and syncs. Errexit host.
+q_mocks MOCK_RULES=queue2 MOCK_ARMED=true MOCK_CHECKS=draft_red 'echo no-run > "$MOCK_STATE/vstate"'
+ONCE='queue_wait_expired\]' SCENARIO_SET_E=1 v_both "V12b-a-permanent-no-run-expires-at-tick-11" "$QF" \
+  "\[11/90\] \[ship\.phase7\.queue_wait_expired\] PR 4387
+\[11/90\] $Q_SYNCED" \
+  "required_failed|ready_unarmed|$V_FORBID"
+rm -f "$QF"
+# V12c — the allowance is spent per poll, not per streak: three no-run ticks, one pending-full, then no-run for good expires on tick 12
+# (an allowance the pending-full tick refilled would expire on tick 15).
+q_mocks MOCK_RULES=queue2 MOCK_ARMED=true MOCK_CHECKS=draft_red 'echo no-run,no-run,no-run,pending-full,no-run > "$MOCK_STATE/vseq"'
+ONCE='queue_wait_expired\]' X_V_CALLS=12 v_both "V12c-the-no-run-allowance-is-per-poll" "$QF" \
+  "\[12/90\] \[ship\.phase7\.queue_wait_expired\] PR 4387
+\[12/90\] $Q_SYNCED" \
+  "required_failed|ready_unarmed|$V_FORBID"
+rm -f "$QF"
+# V13 — a verdict never outlives its tick: from tick 4 the failure-scan read errors (no verdict this tick) while the wait's own read
+# still shows the red row, so ticks 4 to 9 are idle and the wait expires on tick 9 (the 6th idle tick).
+q_mocks MOCK_RULES=queue2 MOCK_ARMED=true MOCK_CHECKS=draft_red_scan_err 'echo pending-full > "$MOCK_STATE/vstate"'
+ONCE='queue_wait_expired\]' X_V_CALLS=3 v_both "V13-a-stale-verdict-never-holds" "$QF" \
+  "\[9/90\] \[ship\.phase7\.queue_wait_expired\] PR 4387
+\[9/90\] $Q_SYNCED" \
+  "required_failed|ready_unarmed|$V_FORBID"
+rm -f "$QF"
+# V14 — the mirror of V13: the hold reads the ROW, so a wait read that errors from tick 4 is idle whatever the scan's verdict says.
+q_mocks MOCK_RULES=queue2 MOCK_ARMED=true MOCK_CHECKS=draft_red_wait_err 'echo pending-full > "$MOCK_STATE/vstate"'
+ONCE='queue_wait_expired\]' X_V_CALLS=9 v_both "V14-a-failed-wait-read-is-idle" "$QF" \
+  "\[9/90\] \[ship\.phase7\.queue_wait_expired\] PR 4387
+\[9/90\] $Q_SYNCED" \
+  "required_failed|ready_unarmed|$V_FORBID"
+rm -f "$QF"
+# V15 — a tick that is not a wait tick (BLOCKED on tick 3) neither refills the no-run allowance nor spends it: held on ticks 1, 2, 4, 5
+# and 6, idle from 7, expiry on tick 12 with 11 no-run ticks (a spend on tick 3 would expire on 11, a refill on 14).
+q_mocks MOCK_RULES=queue2 MOCK_ARMED=true MOCK_CHECKS=draft_red MOCK_BLOCKED_AT=3 'echo no-run > "$MOCK_STATE/vstate"'
+ONCE='queue_wait_expired\]' v_both "V15-a-non-wait-tick-neither-refills-nor-spends" "$QF" \
+  "\[12/90\] \[ship\.phase7\.queue_wait_expired\] PR 4387 .* \(no-run ticks: 11\)
+\[12/90\] $Q_SYNCED" \
+  "required_failed|ready_unarmed|$V_FORBID"
+rm -f "$QF"
+# V16 — the hold names its states: `test` is not required, so a decided verdict does not exit the scan; its red row is not pending,
+# and the absent required e2e does not borrow it, so the wait expires on tick 6.
+for vs in full-decided n/a; do
+  q_mocks MOCK_RULES=queue_e2e MOCK_ARMED=true MOCK_CHECKS=required_fail "echo $vs > \"\$MOCK_STATE/vstate\""
+  ONCE='queue_wait_expired\]' X_V_CALLS=6 v_both "V16-$vs-does-not-hold" "$QF" \
+    "\[6/90\] \[ship\.phase7\.queue_wait_expired\] PR 4387 .* \(no-run ticks: 0\)
+\[6/90\] $Q_SYNCED" \
+    "required_failed|ready_unarmed|$V_FORBID"
+  rm -f "$QF"
+done
 # V9-V11 — the resolver does not depend on BEHIND auto-sync (#9728 follow-up). With sync disabled (not inside a worktree)
 # the poll has no SYNC_SNAP; the verdict read used to be keyed on it, so a ready PR's draft-run `test` row read as a required
 # failure there. An identity-verified root alone enables the resolver; an unverifiable root keeps the raw reading.
@@ -2192,24 +2262,30 @@ Q_TAIL='git() {
   esac
 }'
 q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=required_fail MOCK_MERGED_AT=3 'echo pending-full > "$MOCK_STATE/vstate"'
-run_scenario_both "V9-sync-disabled-pending-full-still-ignores-the-draft-red-test" "$QF" \
+v_both "V9-sync-disabled-pending-full-still-ignores-the-draft-red-test" "$QF" \
   "BEHIND auto-sync disabled
 \[1/90\] \[ship\.phase7\.behind_no_sync\]" \
   "required_failed|ready_unarmed|$V_FORBID"
 rm -f "$QF"
 q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=required_fail 'echo stalled > "$MOCK_STATE/vstate"'
-run_scenario_both "V10-sync-disabled-stalled-stops-with-the-recovery-command" "$QF" \
+v_both "V10-sync-disabled-stalled-stops-with-the-recovery-command" "$QF" \
   "\[1/90\] \[ship\.phase7\.ready_unarmed\] .*stalled" \
   "required_failed|MERGED|$V_FORBID"
 rm -f "$QF"
 q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=required_fail 'echo pending-full > "$MOCK_STATE/vstate"'
-SCEN_ROOT=unset run_scenario_both "V11-unset-root-keeps-the-raw-required_failed" "$QF" \
+SCEN_ROOT=unset v_both "V11-unset-root-keeps-the-raw-required_failed" "$QF" \
   "\[1/90\] \[ship\.phase7\.required_failed\] check='test'" \
   "ready_unarmed|$V_FORBID"
 rm -f "$QF"
 Q_TAIL=""
 SCEN_ROOT=""
 
+WANTV="V1-pending-full-ignores-the-draft-red-test V2-no-run-keeps-polling-never-required_failed V3-stalled-stops-with-the-recovery-command V4-awaiting-approval-stops-and-names-it V5-full-decided-keeps-required_failed V5-n/a-keeps-required_failed V6-an-unanswered-resolver-keeps-required_failed V7-pending-full-softens-only-test-another-required-failure-still-exits V8-no-test-failure-no-resolver-call V12-pending-full-holds-the-queue-wait V12b-a-permanent-no-run-expires-at-tick-11 V12c-the-no-run-allowance-is-per-poll V13-a-stale-verdict-never-holds V14-a-failed-wait-read-is-idle V15-a-non-wait-tick-neither-refills-nor-spends V16-full-decided-does-not-hold V16-n/a-does-not-hold V9-sync-disabled-pending-full-still-ignores-the-draft-red-test V10-sync-disabled-stalled-stops-with-the-recovery-command V11-unset-root-keeps-the-raw-required_failed"
+if [[ "${RANV[*]}" == "$WANTV" ]]; then
+  pass "[V-rows] verdict row set is exactly: ${#RANV[@]} rows"
+else
+  fail "[V-rows] verdict row set drifted: got '${RANV[*]}'"
+fi
 WANTQ="Q1-queue-armed-pending-waits-no-sync Q1e-queue-wait-under-errexit Q1m-mixed-members-pending-required-holds-the-wait Q1n-queue-rule-without-required-checks-syncs-as-today Q2-no-queue-rule-syncs-as-today Q2e-no-queue-rule-under-errexit Q3-rules-api-error-syncs-as-today Q3b-rules-error-with-a-queued-pr-prints-no-queued-line Q4-queue-but-armed-is-false-syncs-as-today Q4-queue-but-armed-is-error-syncs-as-today Q6-settled-green-expires-and-syncs Q6-settled-none-expires-and-syncs Q6-settled-error-expires-and-syncs Q6e-expiry-under-errexit Q6b-expiry-latches-then-budget-exhausts Q6c-idle-count-is-consecutive Q6d-pending-then-settled-expires-six-idle-ticks-after-the-last-pending Q6g-idle-then-pending-then-idle-resets-the-count Q6h-armed-flap-restarts-the-idle-count Q6f-pending-advisory-check-does-not-hold-the-wait Q12-absent-required-check-while-a-shard-runs-holds-the-wait Q12b-absent-required-check-with-nothing-running-expires Q7-dirty-derived-behind-still-syncs Q8-dequeue-while-waiting-stops Q9-queued-pr-reported-once-and-never-expired Q9b-expiry-with-an-unreadable-queue-read-stops-and-never-pushes Q10-required-check-failure-exits Q11-queue-rule-with-sync-disabled-keeps-the-named-stop"
 if [[ "${RANQ[*]}" == "$WANTQ" ]]; then
   pass "[Q-rows] merge-queue row set is exactly: ${#RANQ[@]} rows"
@@ -3170,7 +3246,7 @@ echo "ship-phase-7 fixture: $PASS pass, $FAIL fail"
 # run_scenario, a deleted call) must not read as green. Reported directly —
 # never through pass/fail, which is the machinery it backstops. Ratchet the
 # literal up when rows are added; never down.
-MIN_VERDICTS=2261
+MIN_VERDICTS=2404
 if (( PASS + FAIL < MIN_VERDICTS )); then
   printf '  FATAL: anti-vacuity: only %s verdicts; the floor is %s (fix the dispatch, do not lower it).\n' "$((PASS + FAIL))" "$MIN_VERDICTS" >&2
   exit 1
