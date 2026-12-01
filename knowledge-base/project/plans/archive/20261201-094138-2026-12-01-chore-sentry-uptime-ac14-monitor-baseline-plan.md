@@ -108,6 +108,8 @@ Title `chore(infra): ...`. Take the PR to ready. Do not arm auto-merge while the
 
 - Hold: "Take the PR to ready but do not arm auto-merge until a web-platform deploy on main has succeeded again."
 
+Provenance: the session wrote this hold into the one-shot brief from the failing deploys. The operator did not type it.
+
 Test for this hold (state probe, run from any clone with `gh` auth). It must print at least one line:
 
 ```bash
@@ -157,6 +159,8 @@ discoverability_test:
 ## Scope Check
 
 ### Ask Mapping
+
+The quotes tagged [brief] are from the one-shot brief, which the session wrote. Asks 4 and 5 are not the operator's words.
 
 | # | User ask (verbatim) | Plan item | Status |
 |---|---------------------|-----------|--------|

@@ -2,7 +2,7 @@
 
 ## Plan Phase
 
-- Plan file: knowledge-base/project/plans/2026-12-01-chore-sentry-uptime-ac14-monitor-baseline-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261201-094138-2026-12-01-chore-sentry-uptime-ac14-monitor-baseline-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-12911-ac14-monitor-baseline-20261201T081955Z
 
@@ -22,6 +22,9 @@ None blocking. Plan-review panel and deepen-plan fan-out were skipped for scale,
 soleur:plan, soleur:deepen-plan
 
 ## Operator Constraints
+
+Provenance: the session wrote the first two lines into the one-shot brief (from the failing deploys and #12931). The
+operator did not type them. The third is from the operator's resume brief.
 
 - constraint: Take the PR to ready, but do not arm auto-merge until a web-platform deploy on main has succeeded again.
 - constraint: No manual apply dispatch: #12931 requires a typed go for each.

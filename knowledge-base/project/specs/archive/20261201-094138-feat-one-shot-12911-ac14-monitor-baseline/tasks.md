@@ -1,7 +1,7 @@
 # Tasks: AC14 monitor baseline (Ref #12911)
 
 lane: cross-domain
-Plan: knowledge-base/project/plans/2026-12-01-chore-sentry-uptime-ac14-monitor-baseline-plan.md
+Plan: knowledge-base/project/plans/archive/20261201-094138-2026-12-01-chore-sentry-uptime-ac14-monitor-baseline-plan.md
 
 ## 1. Core Implementation
 
