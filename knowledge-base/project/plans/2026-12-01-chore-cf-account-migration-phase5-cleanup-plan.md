@@ -243,6 +243,19 @@ and the scope-suite trim land in the same commit. Work on Phases 4-6 (comments a
 earlier. Every Phase 2 or 3 edit that removes a row, baseline entry or `PROMOTED_FILES` entry for a Phase 1 path lands
 in the same commit as that deletion. If #13274 is still open, the branch stays local (or draft with no deletion pushed).
 
+Amended by the CTO agent, 2026-12-01 ~21:30Z (#13274 idle since 16:53Z, not armed; main red on the same
+`deploy-script-tests` legs): stack, do not wait. Rebase this branch onto #13274's head (5160b69d49), trim the
+scope suite on #13274's version of the file, push, and set #13300's base to `feat-cfam-scope-unparseable-red`;
+merge only after #13274; after it squash-merges, `git rebase --onto origin/main 5160b69d49` and retarget the base
+to `main`. A stacked branch cannot merge ahead of #13274, so the rule's purpose (no conflicting rewrite of the
+file) holds. If #13274's head moves, rebase onto it and re-run AC5 and the A12 floors; if it closes unmerged, drop
+the base to `main` and keep its commits whole. Not chosen: waiting (nothing merges while main is red, and #13199's
+dates slip); trimming on main's version (an idle owner would have to hand-re-apply a fail-closed guard). Dissent:
+a stacked PR can strand review comments across the final rebase; retargeting the base handles it.
+Outcome: #13274 merged at 21:12Z (0f8b6a32c3) before the base was retargeted, so the branch went straight to
+`git rebase --onto origin/main 5160b69d49`; the base stayed `main` and AC5 and the A12 floors were re-measured on
+that tree (A12-total 59, scope suite 74/74).
+
 ## Implementation Phases
 
 All work is file edits in this worktree. No phase writes to Cloudflare, Doppler, R2, GitHub secrets or Terraform
