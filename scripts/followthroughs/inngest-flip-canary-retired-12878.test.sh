@@ -186,8 +186,9 @@ else fail "xtrace: rc $rc"; fi
 # No fixture may ever produce exit 1 (the sweeper reads 1 as a regression); a sibling literal would.
 if ! grep -qE '^[^#]*\bexit 1\b' "$PROBE"; then pass 'the probe holds no exit 1'; else fail 'the probe can exit 1'; fi
 
-MIN_PASSES=35
 echo "passes=$passes fails=$fails"
+# The literal stays directly above the `if`: guard-vacuity-floor builds its mutant from that adjacency.
+MIN_PASSES=35
 if (( passes < MIN_PASSES )); then
   printf 'FATAL: only %s passes, below the floor of %s\n' "$passes" "$MIN_PASSES" >&2
   exit 1
