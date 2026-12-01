@@ -2132,8 +2132,8 @@ resource "logtail_exploration_alert" "web_nic_guard_unpinned_url" {
 # 0 = healthy, 1 = no object row in the window. The alert pages on `higher_than 0`, so an evaluator step that reads 0
 # now reads healthy instead of opening a false incident. The greatest/toInt64 form is kept on purpose although the
 # roster is one host: it is the egress_gw_probe_silent_sql form with the roster constant 1, the inverted form
-# whose canaries fired (egress incident 1048213461, this predicate's own 1054716397); relay_probe_silent_sql uses another
-# form with no canary of its own. No GROUP BY: an aggregate without one always returns one row, so a fully dark window
+# whose canaries opened an incident (egress 1048213461, this predicate's own 1054716397); relay_probe_silent_sql uses
+# another form with no canary of its own. No GROUP BY: an aggregate without one always returns one row, so a fully dark window
 # reads 1, not "no data". The mechanism behind the stuck 0 stays INFERRED, not measured: neither the incident nor the
 # alert object carries an evaluated value.
 #
@@ -2145,13 +2145,13 @@ resource "logtail_exploration_alert" "web_nic_guard_unpinned_url" {
 # with window back-dating). The incident was still open, `resolved_at` null, at the one read on 2026-11-30. INFERENCE:
 # the evaluator delivered a non-zero value for THIS predicate shape (the tag IN, the host pin and JSONType). The
 # discriminating control: the production alert was inverted in the same apply and had opened no incident at the one read
-# on 2026-11-30. It shows the canary fired once and does not show continued evaluation. PR 13218 removed the pair from the
-# config. Until the cleanup PR, its two bare `-target=` lines stay in apply-web-platform-infra.yml and both addresses
+# on 2026-11-30. One incident does not show continued evaluation. PR 13218 removed the pair from the config.
+# Until the cleanup PR, its two bare `-target=` lines stay in apply-web-platform-infra.yml and both addresses
 # stay in the census INTENDED_DESTROYS: a bare target on an address with no configuration is what plans the delete.
 # Never remove the lines or the entries before the destroy is proven.
 #
 # FALSE-SILENCE RESIDUAL (accepted, CTO R2/R7). Under treat_as_zero an evaluator error or timeout also reads 0, which
-# this shape reads as healthy. There is no live positive control (the canary above fired once and is out of the config).
+# this shape reads as healthy. There is no live positive control (the canary above is out of the config).
 # Compensating controls, each scoped to what it sees: the LUKS key-probe deadman
 # (soleur-inngest-luks-key-probe-deadman-prd, up to about 29 h to fire) for arms 1 and 3, NOT for a Vector-only outage (its
 # feeder also counts the curl phone-home leg, which bypasses Vector) and unverified for arm 2; and the server-probe

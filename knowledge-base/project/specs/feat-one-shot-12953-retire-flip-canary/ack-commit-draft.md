@@ -49,8 +49,8 @@ Checks at enqueue time (plan 2.7). They read the rendered squash message, not on
 - holds no unfilled placeholder: `grep -nE '<[^<>@]+>'` finds nothing (the `@` keeps the trailer's address out of the match);
 - holds no line that is the apply's own skip token. The preflight of `apply-web-platform-infra.yml` matches
   `(^|$'\n')\[skip-web-platform-apply\]($|$'\n')`, so only a whole line fires;
-- holds no CI skip token (the `skip ci` family in brackets) **anywhere**, mid-line included: per GitHub's documentation these
-  count at any position of the message (not measured here).
+- holds no CI skip token (the `skip ci` family in brackets) **anywhere**, mid-line included, and no `skip-checks: true`
+  trailer: per GitHub's documentation (not measured here).
 
 The ack commit's tree is the planned head's: `git diff --quiet <planned head> <ack commit>` returns 0 (1 = they differ; a plain
 `git diff` returns 0 either way).

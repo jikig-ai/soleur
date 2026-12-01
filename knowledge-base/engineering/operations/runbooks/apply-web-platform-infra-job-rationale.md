@@ -539,7 +539,8 @@ declared and targeted -- just on the stage that cannot provision it.
 This note sits here because the MAIN plan command is one backslash-continued line, and a `#` among its `-target` lines
 would break the command. PR 13218 deleted the canary blocks and kept these two bare lines, with both addresses in the
 census `INTENDED_DESTROYS`, for its own destroying apply: a bare target on an address with no configuration is what plans
-the delete. That PR merges with its standalone `[ack-destroy]` line. After that destroy is proven, a cleanup PR removes
+the delete. That PR merges with its standalone `[ack-destroy]` line, after the owner's typed go (Phase 3 of its plan). After
+that destroy is proven, a cleanup PR removes
 the lines and both `INTENDED_DESTROYS` entries, as the egress canary's retirement did (#12268 kept its lines and added the
 entries, #12306 removed both). Removing them before the destroy is proven orphans the pair in state; what proven means and the recovery start at the
 silence-alert bullet of `inngest-server.md`.

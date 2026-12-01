@@ -32,13 +32,13 @@ plan: knowledge-base/project/plans/2026-11-30-chore-retire-inngest-flip-silent-c
 - [ ] 3.1 Plan Phase 3 items 1-4 and 6, with their notes; PR 13240 merged (ruling Q)
 - [ ] 3.2 Rebase, re-run the R3 suites, re-derive counts
 - [ ] 3.3 Plan read of the rebased pre-ack head, from that head's own run log (plan Phase 3 amendment)
-- [ ] 3.4 Owner's typed go for 13218 (plan Phase 3 amendment says what voids it)
+- [ ] 3.4 Owner's typed go for 13218 (plan Phase 3 item 7; the amendment says what voids it)
 - [ ] 3.5 Ack commit last; tree and message checks in `ack-commit-draft.md`
-- [ ] 3.6 Enqueue reads (plan Phase 3 amendment); enqueue alone
+- [ ] 3.6 `parked` label off, only after 3.4 (plan Phase 3 items 6 and 8); enqueue reads (amendment); enqueue alone
 
 ## 4. After the merge
-- [ ] 4.1 Apply log of one run, step `Terraform apply` of job `apply` (plan 4.1); an address other than the two is a stop
-- [ ] 4.2 Vendor reads: absent or UNREADABLE as the silence-alert bullet of `inngest-server.md` defines them
+- [ ] 4.1 Apply log of one run, step `Terraform apply` of job `apply` (plan 4.1, stop line included)
+- [ ] 4.2 Vendor reads (plan 4.2, production checks included): absent or UNREADABLE as the silence-alert bullet of `inngest-server.md` defines them
 - [ ] 4.3 Incident read by id, `resolved_at` recorded; the mirror, scheduled every 15 minutes, closes #12953 (plan 4.3)
 - [ ] 4.4 Reads on #12878; clear the #12817 note
 - [ ] 4.5 Only if no single run met 4.1: drift read of job `drift-check (apps/web-platform/infra)` (plan 4.5)

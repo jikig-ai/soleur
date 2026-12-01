@@ -24,8 +24,9 @@ against CRLF and against a voided override with no tracker.
 ## Overview
 
 The one open Better Stack incident, `soleur-inngest-cutover-flip-silent-canary-prd` (incident 1054716397, mirror issue
-#12953), is a throwaway positive control that was designed to read 1 forever. Nothing is down. It fired, it was due for
-removal by 2026-11-20T00:17Z, and nobody held the removal.
+#12953), is a throwaway positive control that was designed to read 1 forever. Nothing is down. Its `started_at`
+(2026-11-19T00:14:59Z) precedes the alert's `created_at` (cause unmeasured, see "Corrected timeline"). It was due for removal
+by 2026-11-20T00:17Z, and nobody held the removal.
 
 This plan delivers three changes in order:
 
@@ -108,8 +109,8 @@ applied it: its Terraform apply step succeeded 2026-11-19T00:17:32Z-00:17:37Z, a
 deploy-status probe. The vendor alert `created_at` is 2026-11-19T00:17:34Z. The incident `started_at` 00:14:59Z precedes it
 (cause unmeasured, consistent with window back-dating). That the evaluator delivered a non-zero value for this predicate is
 an inference; the discriminating control is the production alert, inverted in the same apply, which had opened no incident
-at the one read on 2026-11-30 (17:35Z to 17:41Z, by exact name). It
-shows the canary fired once and does not show continued evaluation.
+at the one read on 2026-11-30 (17:35Z to 17:41Z, by exact name). One incident does
+not show continued evaluation.
 
 ## Research Reconciliation — Spec vs. Codebase
 
@@ -277,8 +278,7 @@ Tests first in each step.
 >   <merge> Merge <headSha> into <base>`, and the `message:` input of its comment step holds the plan with
 >   `(exit code: 0)` and a `Plan:` line. `<base>` is the base of the push-path `git log` of this note.
 > - The ack commit is tree-identical (empty diff) to the planned head.
-> - At 13218's enqueue, repeat reads 3 and 4 (read 3 fits only a head that is not yet on main; a recovery has its own, see
->   the Recovery note) and require `git log <base>..origin/main -- <every apply push path>` empty and no
+> - At enqueue, repeat reads 3 and 4 (a recovery's drift read: see the Recovery note) and require `git log <base>..origin/main -- <every apply push path>` empty and no
 >   push-path PR queued; else rebase and reread. A push-path PR that joins later means dequeue.
 > - The go is voided only by a changed address or action list.
 > - Ruling Q: PR 13240 (the dead-man's arming exemption) is merged before 13218 is enqueued.
@@ -296,8 +296,8 @@ Tests first in each step.
    (`gh pr view 13240 --json state,mergedAt`).
 2. The step 6 dispatch log: stage 1 planned no resource change.
 3. The newest drift run shows exactly (a); the second step 6 `git log` from its `headSha` prints nothing. (The drift run
-   alone cannot prove the ack's scope: it plans main without 13218.) **Note, 2026-12-01:** for 13218 only. Once 13218 is on
-   main unapplied this read cannot pass; a recovery uses the drift read of the silence-alert bullet of `inngest-server.md`.
+   alone cannot prove the ack's scope: it plans main without 13218.) **Note, 2026-12-01:** as worded it cannot pass once
+   13218 is on main unapplied; a recovery's drift read is in the silence-alert bullet of `inngest-server.md`.
 4. No run active or queued in **any** workflow of the group `terraform-apply-web-platform-host` (step 6's loop), and no
    other push-path PR in the merge queue: the guard scans every commit message in the push, so a grouped push could
    share the ack.
@@ -306,10 +306,13 @@ Tests first in each step.
    **Note, 2026-12-01:** it prints addresses; the amendment says what binds the read.
 6. `soleur-inngest-luks-key-probe-deadman-prd` is up and unpaused, re-read that day. Paused or absent: hold.
    **Note, 2026-12-01:** also PR 13240 merged (ruling Q), read again in the pre-enqueue list. Until it merges, the
-   twice-daily reconcile (`heartbeat-manifest.ts`) exempts a re-pause of this dead-man, so "unpaused today" would not hold through the window.
-7. The owner's typed go naming PR 13218. The session instruction "analyze and fix this incident" predates the freeze
+   twice-daily reconcile (`heartbeat-manifest.ts`) exempts a re-pause of this dead-man, so "unpaused today" would not hold
+   through the window. Added: 13218 carries the `parked` label, which fails the required `secret-guards` check
+   (`scripts/ci-parked-hold.sh`). The label comes off only after the go of item 7.
+7. The owner's typed go naming PR 13218 and the address-and-action list of the plan read. The session instruction "analyze and fix this incident" predates the freeze
    finding and is not read as that go.
-8. Rebase; re-run the R3 suites; re-derive 2.4; then the ack commit as the last commit; then ready, enqueue alone, watch.
+8. Rebase; re-run the R3 suites; re-derive 2.4; then the ack commit as the last commit; then the `parked` label
+   off (after the go only), ready, enqueue alone, watch.
 
 ### Phase 4 — After the merge
 
@@ -320,7 +323,7 @@ Tests first in each step.
     of the job `apply` (stage 1), the `Apply complete!` line reads 2 destroyed, both canary destroy lines are there, and no
     state-save error. The step `Terraform apply (SSH-provisioned resources, over the bridge)` prints its own
     `Apply complete!` line: not this read. If no single run meets this, 4.5 gates Phase 5.
-    **Any other address or any other destroy count: stop.** No cleanup PR, no resolve; post the list on #12878 and to the
+    **Any other address, or a destroy count other than the canary deletes that remain for that run: stop.** No cleanup PR, no resolve; post the list on #12878 and to the
     owner; the repair is its own PR with its own go.
 4.2 Read-only vendor reads: the canary alert 2988798454 and exploration 905828 are gone; the production alert 2988725419 is
     unpaused, `higher_than`, `0`; object rows in the trailing 900 s.
@@ -334,7 +337,7 @@ Tests first in each step.
     over a live alert re-fires; a resolve over an orphan hides it). Never close #12953 by hand first.
 4.4 Post the reads on #12878; clear the note on #12817 (no canary declared).
 4.5 **Added 2026-12-01 (rulings T and U).** Gates Phase 5 (cleanup PR ready or enqueued) only if no single run met 4.1;
-    otherwise 4.1 + 4.2 suffice. The evidence is a `scheduled-terraform-drift.yml` run on main, created after the apply
+    otherwise 4.1 + 4.2 + 4.3 suffice. The evidence is a `scheduled-terraform-drift.yml` run on main, created after the apply
     completed, whose `headSha` contains 13218 unreverted, read in its job `drift-check (apps/web-platform/infra)`. The
     event is always `workflow_dispatch` (the schedule is `cron-terraform-drift`, 06:00 and 18:00 UTC, so a filter on
     `event=schedule` returns nothing). A person-dispatched run counts; never dispatch one for this without a typed go.
@@ -346,6 +349,8 @@ Tests first in each step.
     line (end of plan, so not truncated), both production refresh lines
     (`logtail_exploration.inngest_cutover_flip_silent` and `logtail_exploration_alert.inngest_cutover_flip_silent`), and no
     canary address anywhere. Missing URL or `Plan:` = UNREADABLE. Failed leg or UNREADABLE: next run. Provoke no apply.
+    **Lead note, 2026-12-01:** after a state-save error the exit-2 read can pass only once a later push-path apply has saved
+    state; the repo provokes no apply for it.
 
 **Recovery if the ack run never applied** (superseded, failed, skipped). A stranded ack also halts later unacked push
 applies, so recover the same day. Re-run Phase 3 reads 1-6 expecting exactly the remaining canary addresses.
@@ -356,7 +361,7 @@ already destroyed this re-creates it, so prefer (i). Never remove the targets or
 A dispatch is not a recovery: it cannot ack.
 **Re-running the acked run is another acked apply** (a re-run reuses the push event's messages, at its old SHA):
 forbidden unless its SHA is the tip of main, Phase 3 reads 1-6 are repeated and the owner gives a fresh go. [Note
-2026-12-01: the reads are those of the Recovery note.]
+2026-12-01: see the Recovery note.]
 
 **Recovery note, 2026-12-01 (CTO; replaces the paragraphs "Recovery if the ack run never applied" and
 "Re-running the acked run").** The constraints on a recovery and on re-running the acked run are in one place, the
@@ -647,7 +652,7 @@ GDPR gate: no regulated surface.
 
 ### Post-merge
 
-- [ ] M1 Step 4.1 met by one run, or step 4.5 read; no other address in the acked group.
+- [ ] M1 Step 4.1 met by one run, or step 4.5 read; its stop line not hit.
 - [ ] M2 Canary alert and exploration absent (step 4.2); production alert unpaused, `higher_than`, `0`; object rows present;
       recorded on #12878.
 - [ ] M3 #12953 closed by the mirror's own run; no hand close.
@@ -671,6 +676,7 @@ GDPR gate: no regulated surface.
   2026-11-30T19:37:21Z; the incident stays open until 13218's destroying apply.]
 - **#12931 step 6 (18:00Z window).** The sibling must not land between a review comment and its dispatch.
 - **Other held infra PRs** (#13153, #13169, #13189, #13207) will queue when the freeze ends; merge 13218 alone, not grouped.
+  [Note 2026-12-01: 13189 merged 2026-11-30T22:29:13Z and 13207 2026-11-30T21:50:18Z.]
 - **Post-freeze counts drift.** Other alerts may land first; every count is re-derived after the rebase.
 - **`earliest` may be reached before the merge.** Exit 5 then comments daily, which is the intended nag. Push it at most
   once, with a stated reason.

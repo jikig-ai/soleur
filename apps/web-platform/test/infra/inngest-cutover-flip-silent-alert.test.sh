@@ -64,7 +64,7 @@
 #     following symlinks);
 #   * a decoy in the apply workflow above the MAIN plan's first plan line (structural review A18,
 #     pre-existing);
-#   * the evaluator itself: the retired canary fired once (below), which does not show continued evaluation; no
+#   * the evaluator itself: the retired canary's one incident does not show continued evaluation; no
 #     live positive control remains;
 #   * a skipped or killed apply (structural review A19) and live drift after it (structural review A21).
 #
@@ -108,8 +108,8 @@
 #     alert `created_at` is 2026-11-19T00:17:34Z; incident 1054716397 `started_at` 2026-11-19T00:14:59Z precedes it
 #     (cause unmeasured, consistent with window back-dating). The incident was still open, `resolved_at` null, at the one
 #     read on 2026-11-30. That the evaluator delivered a non-zero value is an inference; the discriminating control is the
-#     production alert, inverted in the same apply, which had opened no incident at that read. It shows the canary fired
-#     once and does not show continued evaluation. PR 13218 removed the pair from the config (tracker #12878). Its two bare -target= lines
+#     production alert, inverted in the same apply, which had opened no incident at that read. One incident does not
+#     show continued evaluation. PR 13218 removed the pair from the config (tracker #12878). Its two bare -target= lines
 #     stay in the apply workflow until the cleanup PR. G4c requires the targets in 13218's own diff; after merge, the
 #     Phase 4-5 procedure plus the #12878 probe hold that window, not this guard.
 #   * CLOSED KEY SET. One row per flip block lists every code line as a path-qualified key or block header, from the
@@ -122,8 +122,8 @@
 #     names it, and infra-validation.yml runs this guard in a blocking step.
 #
 # WHAT THIS FILE DOES NOT PROVE: that the alert is unpaused IN PRODUCTION (set by the merge apply), that the
-# evaluator still delivers a non-zero value for this predicate shape (the retired canary fired once, on
-# 2026-11-19), why the evaluator read 0 under `lower_than` (INFERRED, ADR-218
+# evaluator still delivers a non-zero value for this predicate shape (the retired canary's one incident does
+# not show it), why the evaluator read 0 under `lower_than` (INFERRED, ADR-218
 # 2026-11-05), nor that a real row reaches Better Stack. It compares values one diff can edit together —
 # consistency, not integrity.
 #
