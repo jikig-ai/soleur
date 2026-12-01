@@ -10,13 +10,15 @@ Plan: `knowledge-base/project/plans/2026-12-01-fix-followthrough-9136-probe-exit
 ## 2. Core Implementation
 
 - [ ] 2.1 RED: create `scripts/followthroughs/archive-kb-staged-rename-9136.test.sh` (mode 100755):
-      copy the probe into a temp tree, synthetic specs fixtures, stub `gh`, `env -i` sweeper-style run,
-      stub-resolution pre-check, reporter self-test, assertion floor. Cases T1, T2, T4, T5, T6, T7.
+      copy the probe into a temp tree, synthetic specs fixtures, stub `gh`, `env -i` sweeper-style run
+      with one `CASE_PATH`, stub-resolution pre-check, reporter self-test, assertion floor. Cases T1, T2,
+      T4, T5 (stub prints `NOT CLOSED`, exit 1), T6, T7 (`"$BASH" -x`, stderr marker); each asserts exit
+      code + stdout/stderr marker. In-suite `mutate` helper with `cmp` landed-check for M1, M2, M4-M7.
 - [ ] 2.2 Run the suite against the unchanged probe; record T1 and T2 failing.
 - [ ] 2.3 GREEN: flip the two trigger-arm `exit 0` to `exit 5`; rewrite the header (trigger wording,
       exit-semantics block 5/2/78 + never-0/never-1, NOTIFY-ONLY line, retirement pointer; drop
       `1 = FAIL (unused here)`).
-- [ ] 2.4 Re-run the suite green; apply M4, M5, M6 to a scratch copy and record each red.
+- [ ] 2.4 Re-run the suite: all cases and all in-suite mutation rows green.
 - [ ] 2.5 Register in `scripts/test-all.sh` with label `scripts/followthroughs/archive-kb-staged-rename-9136`.
 - [ ] 2.6 `python3 scripts/regenerate-shard-manifest.py --incremental --write`; confirm only the new
       rows changed in `scripts/suite-shard-legs.tsv` and `scripts/suite-durations.tsv`.
