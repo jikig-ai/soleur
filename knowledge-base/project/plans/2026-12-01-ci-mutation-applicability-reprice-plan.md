@@ -194,7 +194,7 @@ Implementation-time confirmation: before filing, repeat the same jobs-API measur
 ```gherkin
 Scenario: markdown-only pull request skips visibly
   Given a pull_request diff containing only well-formed A/M 100644 rows for knowledge-base/a.md and README.md
-  When the detect step pipes those raw rows to the base classifier
+  When the detect step feeds those raw rows to the base classifier with a here-string
   Then the output is exactly false
   And setup and battery steps are skipped
   And the job remains green with a SKIP step-summary record
@@ -206,8 +206,8 @@ Scenario: mixed pull request runs fully
 
 Scenario: merge queue never skips
   Given event_name is merge_group
-  When the detect step invokes the classifier
-  Then the verdict is true regardless of the empty stdin shape
+  When the detect step evaluates the event
+  Then the verdict is constant true without executing candidate-controlled classifier code
 
 Scenario: malformed input fails closed
   Given a raw diff whose first row is malformed or mode-irregular
