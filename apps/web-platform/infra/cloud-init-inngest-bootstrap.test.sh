@@ -1983,7 +1983,7 @@ want = [r'DOPPLER_VERSION="[0-9]+\.[0-9]+\.[0-9]+"', r'DOPPLER_SHA256="[0-9a-f]{
 if len(items) != 1:
     print(f"items={len(items)}")
 else:
-    kept = [l.strip() for l in items[0].split("\n") if l.strip() and not l.strip().startswith("#")]
+    kept = [l.strip() for l in items[0].rstrip("\n").split("\n")]
     ok = len(kept) == len(want) and all(re.fullmatch(w, k) for w, k in zip(want, kept))
     print("items=1 " + ("ok" if ok else "differs"))
 PY
@@ -2557,10 +2557,11 @@ assert "bootstrap image copies inngest-trace-retention.sh to the image root" \
 # GitHub release downloads answer 618 intermittently. curl does not count 618 as transient, so a
 # plain `--retry 3` gives up after ONE request, AFTER the replace destroyed the old server.
 # DD-R1 pins the whole runcmd item that installs the CLI (its `- |` marker and every code line),
-# so nothing can be added inside it. DD-R2 is the closed set around it: no other line in the file
+# so nothing can be added inside it (only lines terraform's comment strip removes are skipped; a blank
+# line or `#note` reaches the shell). DD-R2 is the closed set around it: no other line in the file
 # writes the CLI's download or install paths (reading /usr/bin/doppler is fine), no write_files entry shadows curl/tar/sha256sum or
-# sets a .curlrc, and no earlier runcmd item (cloud-init joins them all into ONE /bin/sh script)
-# defines a function or alias, exits, starts a heredoc or sets noexec. DD-R3 runs the download
+# sets a .curlrc, /usr/bin/doppler is only read (ExecStart), and the runcmd items before it
+# (cloud-init joins them all into ONE /bin/sh script) are pinned exactly. DD-R3 runs the download
 # line against a local stub that redirects (as GitHub does) and then answers 618 twice, and
 # asserts the REQUEST COUNT, because an exit code alone cannot say who refused. DD-R4 is the
 # control: the old flags give up on the same stub. DD-R5 runs the joined line: a bad checksum
@@ -2593,29 +2594,48 @@ ITEM = [VERSION_RE, 'DOPPLER_SHA256="${doppler_sha256}"', WANT, WANT_JOIN,
         '&& /usr/local/bin/inngest-boot-phone-home.sh doppler-cli-installed '
         '"$(doppler --version 2>/dev/null | head -1)" \\',
         '|| /usr/local/bin/inngest-boot-phone-home.sh doppler-cli-install-FAILED']
-SURFACE = re.compile(r"(?i)doppler\.tar\.gz|/usr/local/bin/doppler|-C\s*/usr/(local/)?bin\b"
-                     r"|\b(ln|cp|mv|install|tee|dd)\b.*\s/usr/bin/doppler\b|(-o|>)\s*/usr/bin/doppler\b"
+SURFACE = re.compile(r"(?i)doppler\.tar\.gz|/usr/local/bin/doppler|-C\s*/usr/(local/)?bin\b.*\bdoppler\b"
                      r"|dopplerhq|doppler\.com|\binstall\b.*\bdoppler\b|^-\s*[\"'\[]*doppler\b")
-FILE_DENY = re.compile(r"(?i)\.curlrc|CURL_HOME|^-?\s*path:\s*\S*/(curl|tar|sha256sum|doppler)[\"']?$")
-SHELL_DENY = re.compile(r"^\s*(-\s+)?(alias\b|exit\b|return\b|exec\b|set\s+(-\S*n|-o\s+noexec))"
-                        r"|\b\w+\s*\(\)|<<|\.curlrc|CURL_HOME")
+# /usr/bin/doppler outside the item may only be READ, in the one form the units use.
+USR_BIN = re.compile(r"/usr/bin/doppler\b")
+USR_BIN_READ = "ExecStart=/usr/bin/doppler run "
+# A write_files entry (block, flow or commented form) shadowing a command the item runs.
+FILE_DENY = re.compile(r"(?i)\.curlrc|CURL_HOME|\bpath:\s*[\"']?/\S*/"
+                       r"(curl|tar|gzip|sha256sum|ln|head|doppler|sh|dash)(?![\w.-])")
+# The runcmd items before it run in the same /bin/sh script, so they are pinned exactly: a deny
+# list of shell constructs (exit, alias, set -n, an unclosed if/{, ...) is a bypass list.
+PREFIX = ["- |", "set +e",
+          "printf '%s' '${betterstack_logs_token}' > /run/inngest-bs-logs-token",
+          "chmod 600 /run/inngest-bs-logs-token 2>/dev/null",
+          '/usr/local/bin/inngest-boot-phone-home.sh runcmd-entered "host booted"',
+          '- networkctl reload || /usr/local/bin/inngest-boot-phone-home.sh private_nic_reload_failed "rc=$?"',
+          "- systemctl restart sshd", "- /usr/local/bin/inngest-boot-phone-home.sh sshd-restarted",
+          "- mkdir -p /mnt/data"]
+# terraform's inngest_rationale_strip removes exactly these lines before gzip (inngest-host.tf);
+# every other line, blank or `#note`, reaches the shell and can break a `\` continuation.
+STRIPPED = re.compile(r"^[ \t]*#([ \t].*)?$")
 BODY = b"synthesized archive bytes\n" * 64
 
 with open(src, encoding="utf-8") as fh:
     raw = fh.read().split("\n")
 code = lambda l: bool(l.strip()) and not l.strip().startswith("#")
-rc0 = next((i for i, l in enumerate(raw) if l == "runcmd:"), None)
+keys = [i for i, l in enumerate(raw) if re.match(r"^runcmd\s*:", l)]
+rc0 = keys[0] if len(keys) == 1 and raw[keys[0]] == "runcmd:" else None
 end = next((i for i in range(rc0 + 1, len(raw)) if re.match(r"^[a-z_]+:", raw[i])), len(raw)) \
     if rc0 is not None else 0
 starts = [i for i in range(rc0 + 1, end) if raw[i].startswith("  - ")] if rc0 is not None else []
 spans = [(s, (starts + [end])[k + 1]) for k, s in enumerate(starts)]
 hit = [sp for sp in spans if any(code(l) and SURFACE.search(l.strip()) for l in raw[sp[0]:sp[1]])]
 version = None
-if len(hit) != 1:
+if rc0 is None:
+    facts["item"] = f"runcmd-keys={len(keys)}"
+elif len(hit) != 1:
     facts["item"] = f"items={len(hit)}"
 else:
     s, e = hit[0]
-    kept = [l.strip() for l in raw[s + 1:e] if code(l)]
+    kept = [l.strip() for l in raw[s + 1:e] if not STRIPPED.match(l)]
+    while kept and not kept[-1]:
+        kept.pop()
     m = VERSION_RE.fullmatch(kept[0]) if kept else None
     same = len(kept) == len(ITEM) and bool(m) and kept[1:] == ITEM[1:]
     if raw[s] != "  - |":
@@ -2625,17 +2645,25 @@ else:
     version = m.group(1) if m and same and raw[s] == "  - |" else None
 inside = range(*hit[0]) if len(hit) == 1 else range(0)
 bad = [i + 1 for i, l in enumerate(raw) if code(l) and i not in inside
-       and (SURFACE.search(l.strip()) or FILE_DENY.search(l.strip()))]
-if hit:
-    bad += [i + 1 for i in range(rc0 + 1, hit[0][0]) if code(raw[i]) and SHELL_DENY.search(raw[i])]
-facts["outside"] = "none" if not bad else "lines=" + ",".join(map(str, sorted(set(bad))[:6]))
+       and (SURFACE.search(l.strip()) or FILE_DENY.search(l.strip())
+            or (USR_BIN.search(l) and USR_BIN_READ not in l))]
+prefix = [raw[i].strip() for i in range(rc0 + 1, hit[0][0])
+          if raw[i].strip() and not STRIPPED.match(raw[i])] if rc0 is not None and len(hit) == 1 else None
+if prefix != PREFIX:
+    bad.append(f"prefix:{'none' if prefix is None else len(prefix)}")
+facts["outside"] = "none" if not bad else "lines=" + ",".join(map(str, bad[:6]))
 
 # An empty .curlrc in HOME: without one, curl falls back to the account's home directory.
 ENV = {"PATH": os.environ["PATH"], "HOME": root}
 with open(os.path.join(root, ".curlrc"), "w"):
     pass
 
+class Script(str):
+    """Only rewrite() makes these; run() refuses anything else, so every executed line is checked."""
+
 def run(script):
+    if type(script) is not Script:
+        return "refused:unchecked"
     try:
         return subprocess.run(["timeout", "-k", "2", "30", "sh", "-c", script], env=ENV, cwd=root,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -2644,9 +2672,11 @@ def run(script):
         return type(e).__name__
 
 def rewrite(line, subs, absent, once, url=None):
-    """Apply subs; refuse (None) unless every real target is gone, each fixture path is there, and
-    every absolute path left in the script is inside the fixture dir. Fixture paths are used raw
-    (one sits inside a double-quoted echo, where quotes would be literal), so they must be safe."""
+    """Apply subs; refuse (None) unless every real target is gone, each fixture path is there, the
+    only expansions left are the two known variables, no `..`/`~`/backtick remains, the download
+    URL (when there is one) is exactly the stub plus a plain path, no extra network tool appears,
+    and every absolute path is inside the fixture dir. Fixture paths are used raw (one sits inside
+    a double-quoted echo, where quotes would be literal), so they must be shell-safe."""
     if any(shlex.quote(p) != p for p, _ in once):
         return None
     out = line
@@ -2654,10 +2684,18 @@ def rewrite(line, subs, absent, once, url=None):
         out = out.replace(a, b)
     if any(x in out for x in absent) or any(out.count(p) != n for p, n in once):
         return None
-    scan = re.sub(re.escape(url) + r"[^\s'\"]*", "", out) if url else out
+    scan = out.replace("${DOPPLER_VERSION}", "").replace("${DOPPLER_SHA256}", "")
+    if url:
+        scan, n = re.subn(re.escape(url) + r'/[\w./-]*(?=")', "", scan)
+        if n != 1 or url in scan:
+            return None
+    if any(c in scan for c in ("$", "`", "..", "~")) or re.search(r"(^|[\s;&|(])cd(\s|$)", scan):
+        return None
+    if len(re.findall(r"\b(curl|wget|nc|ssh|scp)\b", scan)) != (1 if url else 0):
+        return None
     if any(not x.startswith(root + "/") for x in re.findall(r"(?<![\w.])/[^\s'\"]+", scan)):
         return None
-    return out
+    return Script(out)
 
 def dl_script(line, stub, out):
     return rewrite(f'DOPPLER_VERSION="{version}"\n' + line,
@@ -2750,9 +2788,15 @@ def selftest():
         "count": join_script(WANT_JOIN + " /usr/local/bin", "0" * 64, tgz, dest),
         "abs": join_script(WANT_JOIN + " && touch /usr/bin/doppler-probe", "0" * 64, tgz, dest),
         "unsafe": join_script(WANT_JOIN, "0" * 64, os.path.join(root, "st a.tgz"), dest),
+        "shell": join_script(WANT_JOIN + " && touch ../st-escape", "0" * 64, tgz, dest),
+        "url": dl_script(WANT.replace("https://github.com", "https://github.com@127.0.0.2:9"),
+                         "http://127.0.0.1:9", os.path.join(root, "st.out")),
+        "tool": join_script(WANT_JOIN + " && wget -q x.invalid", "0" * 64, tgz, dest),
+        "cd": join_script(WANT_JOIN + " && cd / && touch usr/st-probe", "0" * 64, tgz, dest),
         "control": join_script(WANT_JOIN, "0" * 64, tgz, dest),
     }
-    return " ".join(f"{k}:{r(v)}" for k, v in cases.items())
+    out = " ".join(f"{k}:{r(v)}" for k, v in cases.items())
+    return out + " unchecked:" + ("refused" if run("true") == "refused:unchecked" else "ran")
 
 def guarded(fn):
     try:
@@ -2776,7 +2820,7 @@ DD_ITEM="$(dd_fact item)"; DD_OUTSIDE="$(dd_fact outside)"; DD_NEW="$(dd_fact ne
 DD_OLD="$(dd_fact old)"; DD_JOIN="$(dd_fact join)"; DD_SELF="$(dd_fact selftest)"
 assert "DD-R1 the runcmd item installing the Doppler CLI is exactly the pinned one, marker and code lines (got: ${DD_ITEM:-missing})" \
   "[[ \"\$DD_ITEM\" == 'ok' ]]"
-assert "DD-R2 nothing outside that item touches the CLI's download or install, and no earlier runcmd item changes the shared shell (got: ${DD_OUTSIDE:-missing})" \
+assert "DD-R2 nothing outside that item touches the CLI's download or install, and the runcmd items before it are the pinned ones (got: ${DD_OUTSIDE:-missing})" \
   "[[ \"\$DD_OUTSIDE\" == 'none' ]]"
 assert "DD-R3 the shipped line follows the redirect and gets the served bytes after two HTTP 618s (got: ${DD_NEW:-missing})" \
   "[[ \"\$DD_NEW\" == 'rc=0 requests=6 paths=ok body=equal' ]]"
@@ -2785,7 +2829,7 @@ assert "DD-R4 control: --retry 3 gives up after the first 618; if a future curl 
 assert "DD-R5 the joined line extracts on a good checksum and extracts NOTHING on a bad one (got: ${DD_JOIN:-missing})" \
   "[[ \"\$DD_JOIN\" == 'good:rc=0,bin=1 bad:rc=nonzero,bin=0' ]]"
 assert "DD-R6 each rewrite guard refuses its own bad case, and a clean line passes (got: ${DD_SELF:-missing})" \
-  "[[ \"\$DD_SELF\" == 'absent:refused count:refused abs:refused unsafe:refused control:ran' ]]"
+  "[[ \"\$DD_SELF\" == 'absent:refused count:refused abs:refused unsafe:refused shell:refused url:refused tool:refused cd:refused control:ran unchecked:refused' ]]"
 UNCONDITIONAL_ASSERTIONS=$(( TOTAL - COND_ASSERTIONS ))
 # 203 -> 215 when Guard A4 (#11602) landed: 11 span asserts + the anti-vacuity row.
 # 215 -> 221 (#12742): the Doppler first-boot download block added 6 unconditional rows, and
