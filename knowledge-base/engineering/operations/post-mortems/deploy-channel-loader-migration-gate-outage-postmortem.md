@@ -2,11 +2,11 @@
 title: "Production deploys refused by the account-migration gate after the deploy-channel credential split"
 date: 2026-12-01
 incident_pr: 13239
-incident_window: "2026-11-30T23:09Z to the first green deploy after PR #13239 merges"
-recovery_at: "pending: first release run whose deploy job is green and whose commit production serves"
+incident_window: "2026-11-30T23:09Z to 2026-12-01T15:30Z"
+recovery_at: "2026-12-01T15:29:49Z"
 suspected_change: "#13006 (383dc19865)"
 brand_survival_threshold: aggregate pattern
-status: ongoing
+status: resolved
 triggers:
   - "web-platform-release deploy job failed on every release run from main"
   - "scheduled-inngest-health failed every 15 minutes"
@@ -20,6 +20,7 @@ art_33_deadline: "n/a: availability of the release path only; no personal data w
 - `agent`: Claude Code did this autonomously (no operator ack required).
 - `agent-with-ack`: Claude Code did this after the operator confirmed.
 - `human`: the operator did this directly.
+- `system`: a scheduled or release run did this.
 
 # Incident Overview
 
@@ -29,7 +30,7 @@ exited 2 and the job stopped before it deployed anything.
 
 ## Status
 
-ongoing. It becomes `resolved` when the recovery proof below is recorded on #9294.
+resolved. The recovery proof below is recorded on #9294 (comment 7316049345).
 
 ## Symptom
 
@@ -39,17 +40,21 @@ The last step of `.github/actions/infra-credentials` logged `source=tier_b_deplo
 ## Incident Timeline
 
 - **Start time (first failure):** 2026-11-30T23:09Z
-- **End time (recovered):** pending
-- **Duration (MTTR):** pending
+- **End time (recovered):** 2026-12-01T15:30Z (`verify-peer-deploy` green 15:29:49Z)
+- **Duration (MTTR):** 16 h 20 min
 
 | Actor | Time (UTC) | Action |
 |---|---|---|
 | agent | 2026-11-30T23:06Z | #13006 merged. |
-| agent | 2026-11-30T23:09Z | Release run 46533953858 for `383dc19865` started; its `deploy` job failed. |
-| agent | 2026-11-30T23:16Z | First failed `scheduled-inngest-health` run; the 23:00Z run was the last green one. |
+| system | 2026-11-30T23:09Z | Release run 46533953858 for `383dc19865` started; its `deploy` job failed. |
+| system | 2026-11-30T23:16Z | First failed `scheduled-inngest-health` run; the 23:00Z run was the last green one. |
 | agent | 2026-12-01T07:22Z | Failure diagnosed and recorded on #9294. |
-| agent-with-ack | 2026-12-01T07:23Z | Owner approved a separate fix PR with a full review. |
-| agent | 2026-12-01T08:10Z | The version-drift check opened #13251 (production is serving a stale build). |
+| agent-with-ack | 2026-12-01T07:23Z | Owner approved a separate fix PR with a full review, and its merge. |
+| system | 2026-12-01T08:10Z | The version-drift check opened #13251 (production is serving a stale build). |
+| agent-with-ack | 2026-12-01T15:14Z | #13239 merged as `f060db92d4`, on the owner's 07:23Z approval. |
+| system | 2026-12-01T15:15Z | `scheduled-inngest-health` run 46676991319 green, the first since 2026-11-30T23:00Z. |
+| system | 2026-12-01T15:28Z | Release run 46677262892: `deploy` green; `verify-peer-deploy` green at 15:29Z. |
+| agent | 2026-12-01T15:30Z | #13251 closed. |
 
 ## Participants and Systems Involved
 
@@ -77,12 +82,15 @@ system (a merged change).
 ## Resolution
 
 PR #13239: `cfam_scope` answers `exempt-load deploy-channel`, evaluated last, only when the narrow arm ran, no broad token
-was passed and none of seven credential names is set. Every other load stays gated.
+was passed and none of seven credential names is set. Every other decision is unchanged.
 
 ## Recovery verification
 
-Pending the merge. The proof is a release run for the merge commit whose `deploy` and `verify-peer-deploy` jobs are green
-and log `scope=exempt-load`, production serving that commit, and a green `scheduled-inngest-health` run.
+Measured 2026-12-01, all reads. Release run 46677262892 for `f060db92d4`: `deploy` and `verify-peer-deploy` green, both log
+`scope=exempt-load name=deploy-channel`. Production served that commit (`/health`: version 0.416.10, comment 7316049345).
+`scheduled-inngest-health`
+run 46676991319 green, its loader logs `scope=exempt-load`. Three of the eleven narrow calls are
+proven live; the other eight rest on the caller drive in the scope suite.
 
 ---
 
@@ -99,7 +107,7 @@ and log `scope=exempt-load`, production serving that commit, and a green `schedu
 ## Versions of Components
 
 - **Version(s) that triggered the outage:** `383dc19865` (#13006)
-- **Version(s) that restored the service:** pending, PR #13239
+- **Version(s) that restored the service:** `f060db92d4` (#13239), version 0.416.10
 
 ## Impact details
 
@@ -129,7 +137,7 @@ Inngest watchdog could not restart the service. PR #13169 was held.
 
 ### Where we got lucky
 
-No migration that landed in the window is known to need its code at once, and Inngest did not need a restart.
+No migration file changed between `4d9d20efb5` and `f060db92d4`, and no restart of Inngest is known to have been needed.
 
 ### What went well
 
@@ -143,5 +151,7 @@ A red deploy job and a probe red every 15 minutes ran overnight with no action. 
 
 | Issue | Action | Status |
 |---|---|---|
-| #9294 | Record the recovery proof, and the open live proof of the broad path (the first non-skipped `apply-web-platform-infra.yml` run logs `scope=gated` and `verdict=cf-account-migration-complete`) | open |
-| #13251 | Confirm the version-drift issue closes when production serves the merge commit | open |
+| #9294 | Stays open for its own scope. Recovery proof recorded (comment 7316049345). Gate verdict on a broad load proven (comment 7319185375): run 46700794841 of `apply-web-platform-infra.yml` logs `scope=gated mode=full` and `verdict=cf-account-migration-complete`. That run then failed in `Terraform init` (HTTP 618 from GitHub release downloads), after the gate and for another cause | done |
+| #13274 | Scope suite: a workflow that cannot be read whole is red (ruling R9, which also withdraws R4's follow-up issue) | open PR |
+| #13296 | The Inngest watchdog files no issue when its own credential load fails, so its web-scheduler probe was blind for 16 hours; also measure whether the Sentry check-in and the deploy-failed email were delivered | open |
+| #13251 | Confirm the version-drift issue closes when production serves the merge commit | done, closed 2026-12-01T15:30Z |
