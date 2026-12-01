@@ -26,7 +26,8 @@ Review findings on `446aa38c8c` that touch a ruling, or that a seat left open. N
 | R6. Simplifications | technical | Ruled by CTO agent, 2026-12-01: drop the one redundant classifier condition, pair rows, delete A12-narrow-floor, slack on A11-other-calls; keep A12-total and the driver's literal 11; analyzer speedups refused here. |
 | R7. Step envelope of a narrow load | technical | Ruled by CTO agent, 2026-12-01: closed key set, with rows for `continue-on-error`, `env` and `if`. |
 | R8. Shape of the action's own steps | technical | Ruled by CTO agent, 2026-12-01: the caller drive is FATAL unless the action is the reviewed install, load, gate shape. |
+| R9. A workflow that does not parse is scanned as raw text (found in the second round) | technical | Ruled by CTO agent, 2026-12-01: P3, merge the reviewed head of #13239 and fix forward the same day in #13274 (an unparseable workflow is RED, a date scalar is accepted) - a workflow that never calls the loader gets the same capability with every check green, which is a recorded residual. The follow-up issue named in R4 is withdrawn: those pins stay RESIDUAL in the check's header. Dissent: the security and test-design seats rate it P2; simplicity, code-quality and agent-native rate it P3. |
 
 Check (12)'s contract after the fix round on `f7ba47a712` (the round found sibling spellings of one shape, a load hidden from a
-text scan): every workflow is parsed, a value the walk cannot read is RED, and what is left open is the RESIDUAL list in the
+text scan): every workflow is parsed, a file that does not parse is RED (#13274), a value the walk cannot read is RED, and what is left open is the RESIDUAL list in the
 check's header. A later shape inside that list is "covered by R2" or "covered by R4".
