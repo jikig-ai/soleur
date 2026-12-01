@@ -178,20 +178,20 @@ cutover. No actor, system, store or access relationship changes with this PR; P7
 
 With `F` the ADR path and `M=$(git merge-base origin/main HEAD)`:
 
-- [ ] AC1: frontmatter, H1 and filename are unchanged: `diff <(git show $M:$F | sed -n 1,13p) <(sed -n 1,13p $F)` is empty.
-- [ ] AC2: `git diff --numstat $M -- $F` shows 1 deleted line: `git diff -U0 $M -- $F | grep -c '^-[^-]'` prints `1`.
-- [ ] AC3: the ruled text is verbatim. This prints `1`:
+- [x] AC1: frontmatter, H1 and filename are unchanged: `diff <(git show $M:$F | sed -n 1,13p) <(sed -n 1,13p $F)` is empty.
+- [x] AC2: `git diff --numstat $M -- $F` shows 1 deleted line: `git diff -U0 $M -- $F | grep -c '^-[^-]'` prints `1`.
+- [x] AC3: the ruled text is verbatim. This prints `1`:
   `python3 -c "import sys;n=lambda s:' '.join(s.split());print(n(open(sys.argv[1]).read()).count(n(sys.stdin.read().split('Text: \"')[1].split('\" Dissent')[0])))" $F < <(gh api repos/jikig-ai/soleur/issues/comments/7279117255 --jq .body)`
-- [ ] AC4: in order: pointer before `Plan:`; the amendment heading after "Status flips to `accepted`" and before
+- [x] AC4: in order: pointer before `Plan:`; the amendment heading after "Status flips to `accepted`" and before
   `## Consequences`; nothing else is added.
-- [ ] AC5: `git merge-file -p` of this copy with PR 13169's copy against their base exits 0 (or 13169 has merged and its
+- [x] AC5: `git merge-file -p` of this copy with PR 13169's copy against their base exits 0 (or 13169 has merged and its
   Decision 4 note, its addendum and this section are all present).
-- [ ] AC6: `grep -c 'Neutral to slightly lower\.' $F` prints `0`; "The old zone's Pro plan was billed … The expense
+- [x] AC6: `grep -c 'Neutral to slightly lower\.' $F` prints `0`; "The old zone's Pro plan was billed … The expense
   ledger is updated in the cleanup PR." is byte-identical to `$M`.
-- [ ] AC7: no path outside `knowledge-base/` is in `git diff --name-only $M`, and within it only `$F`, this branch's plan
+- [x] AC7: no path outside `knowledge-base/` is in `git diff --name-only $M`, and within it only `$F`, this branch's plan
   and spec records (live or archived) and `knowledge-base/INDEX.md`; `model.c4` is absent.
 - [ ] AC8: the PR body has `Ref #13199` and `Ref #13201` and no closing keyword before an issue number.
-- [ ] AC9: `bash scripts/check-adr-ordinals.sh`, `bash scripts/markdown-lint.sh $F` and
+- [x] AC9: `bash scripts/check-adr-ordinals.sh`, `bash scripts/markdown-lint.sh $F` and
   `python3 scripts/lint-infra-no-human-steps.py --changed --base origin/main` exit 0.
 - [ ] AC10: the #12931 comment exists before auto-merge is armed, and the SHA line after the merge.
 

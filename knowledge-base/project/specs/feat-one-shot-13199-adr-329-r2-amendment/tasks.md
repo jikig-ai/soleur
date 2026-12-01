@@ -4,13 +4,13 @@ Plan: `knowledge-base/project/plans/2026-12-01-docs-adr-329-r2-amendment-plan.md
 
 ## 1. Edit (ADR-329 only)
 
-- [ ] 1.1 Pointer blockquote under the H1
-- [ ] 1.2 Dated section before `## Consequences`
-- [ ] 1.3 Cost Impacts lead
+- [x] 1.1 Pointer blockquote under the H1
+- [x] 1.2 Dated section before `## Consequences`
+- [x] 1.3 Cost Impacts lead
 
 ## 2. Verify
 
-- [ ] 2.1 AC1 to AC7 and AC9
+- [x] 2.1 AC1 to AC7 and AC9
 
 ## 3. Ship
 
