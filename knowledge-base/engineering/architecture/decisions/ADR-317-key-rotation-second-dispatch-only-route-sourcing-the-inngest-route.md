@@ -4,7 +4,7 @@ status: active
 date: 2026-11-02
 supersedes: none
 issue: 11294
-related: [11294, 10205, 10540, 11920, 11922, 11923, 11927, 11928, 9294]
+related: [11294, 10205, 10540, 11710, 11920, 11922, 11923, 11927, 11928, 9294]
 related_adrs: [ADR-307, ADR-241, ADR-100]
 brand_survival_threshold: single-user incident
 tags: [secrets, rotation, terraform, doppler, ci, authorization]
@@ -102,10 +102,10 @@ Build ONE dispatch-only workflow, `.github/workflows/key-rotate.yml`, with body 
   `approve` — the reviewer gate bounds it to a distinct human act; a PAT *approval* of that job remains the owner's click by
   design. The "an agent never dispatches rotate" policy is superseded by the 2026-11-08 ruling below; the reviewer-gate mechanism
   still does not trust the dispatch. The dev keys follow parity with ADR-307.
-- **F3, the `_dev` keys redeploy too.** A dev rotation is the shakedown of the whole route and does not count unless `track.sh`
+- **F3, the `_dev` keys redeploy too (see Amendment 2026-12-01).** A dev rotation is the shakedown of the whole route and does not count unless `track.sh`
   reports success; a dev rotation that skips the redeploy would not exercise the route's last leg. The production redeploy gives a
   dev key no pickup (no production container reads `soleur/dev`); making it skippable once the route has run is #11927.
-- **Trio isolation (F7).** The deploy trio (`WEBHOOK_DEPLOY_SECRET`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET`) is named in
+- **Trio isolation (F7; see Amendment 2026-12-01).** The deploy trio (`WEBHOOK_DEPLOY_SECRET`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET`) is named in
   exactly one step's `env:` (the `track.sh` step of the redeploy job, no `GH_TOKEN`, no Doppler token); the apply job holds the
   Tier-B credentials and never names the trio. The separation is text-level only until #9294 closes: the Terraform job can read the
   trio through `prd_terraform`. The census `@allow` lines are a separate prerequisite change.
@@ -127,7 +127,7 @@ re-run adds no comment to an identical open issue.
 
 Review round 2 (2026-11-03): in redeploy mode the poll does not treat runs of `web-1-swap` member workflows (`web-platform-release.yml`,
 `apply-deploy-pipeline-fix.yml`) as blockers, because their deploy jobs are queued behind the redeploy job's own hold (UNVERIFIED live:
-the first dev rehearsal settles it); every other related workflow still blocks. The kb_drift window budget includes the Re-checks step,
+the first dev rehearsal settles it, see Amendment 2026-12-01); every other related workflow still blocks. The kb_drift window budget includes the Re-checks step,
 so the budget is 8100 s and the first unsafe start is about 00:45 UTC. Terraform stream files are deleted as soon as their exit code is
 read, and `rotate_would_refuse` no longer reports `authorization_stale` (in plan mode it would measure the plan run's own age).
 
@@ -135,7 +135,7 @@ Membership in the `web-1-swap` group is per JOB, while the poll skips per WORKFL
 `web-1-swap` jobs (`ci_ssh_token_replace`, `vector_redeliver`, `web_host_create`, `web_host_replace`, `workspaces_luks_cutover`,
 `workspaces_luks_recut`) but is deliberately NOT skipped in redeploy mode, because its routine apply job is not in the group. This is the
 conservative side and it is UNVERIFIED live: a merge to main during a redeploy can make that file's routine apply block the poll for the
-480 s wait and end in a false `rotated_redeploy_failed` (the new value is landed either way). The first dev rehearsal settles it. The suite
+480 s wait and end in a false `rotated_redeploy_failed` (the new value is landed either way). The first dev rehearsal settles it (see Amendment 2026-12-01). The suite
 parses each in-flight workflow's swap jobs from the yml and pins the per-job map against a literal.
 
 Suite timing: the suite's weight row is an estimate that has never been measured on CI and its per-suite bound is 840 s, below the leg's
@@ -154,7 +154,34 @@ Amendment (2026-11-08): the agent-dispatch ruling. Ruled by CTO agent: an agent 
 command; the reviewer click on the `key-rotate-approval` environment (approver: deruelle) is NEVER delegated; the approval
 tap should land inside a measured release-quiet stretch — the apply path re-checks in-flight runs itself, so a run parked
 at `approve` CAN still refuse post-approval. G6/H2's "an agent never dispatches rotate" is superseded accordingly; the
-environment split is unchanged and live-verified 2026-11-08 — see ADR-307's 2026-11-08 amendment for the canonical table.
+environment split is unchanged and live-verified 2026-11-08 (see Amendment 2026-12-01) — see ADR-307's 2026-11-08 amendment for the canonical table.
+
+Amendment (2026-12-01, Ref #11710, Ref #11927): corrections against the runs and the source. Ruled by CTO agent.
+
+- **The two premises of the dev shakedown.** (1) `-replace` of a `doppler_secret` carrying `ignore_changes=[value]` recreates it with
+  the new value: observed by outcome in seven dev rotates (`rotate_ok`, `post-state copy dev: present-changed`: 42114013956,
+  42242126927, 42247583939, 42249175972, 46299573473, 46300560771, 46301294447), not by a plan-text trace; `value_unchanged` stays the
+  detector. (2) `-replace` of an address absent from state plans a plain create: still unobserved (34 `key-rotate.yml` dispatches to
+  2026-12-01, 30 pre-apply copy readings, all `present`; Doppler readings, Terraform state was not read). This supersedes the Consequences bullet "The dev shakedown carries two unverified premises".
+- **No interrupted rehearsal is a precondition.** No interrupted dev rehearsal came before the prd-class rotations 42245887072, 42458872537 and 42250765131.
+  The residual is the recovery arm's unobserved create path. By source a false premise stops before any write (`plan_gate_refused` or
+  `terraform_failed`); after a write the detectors are `apply_failed`, then `partial_absent_state`. The remedy is the recovery
+  `rotate`, itself that unobserved path. None is staged: an interruption leaves state half-applied on the R2 backend, which has no lock
+  and is shared with production.
+- **Queueing.** The two "The first dev rehearsal settles it" statements of review round 2 are superseded. Both stay unverified: no run of
+  the three workflows concerned overlapped any of the 16 `key-rotate.yml` `redeploy` jobs to 2026-11-29; the Inngest
+  `redeploy` job holds no `web-1-swap`, so its overlaps settle nothing. Each settles only on its own overlap (the
+  runbook's redeploy-wait section and its residual name it).
+- **Environment split.** Since `383dc19865` (#13006) `redeploy` binds `deploy-channel` in both workflows; `guard` and `notify` bind no
+  environment. This supersedes "the environment split is unchanged" of 2026-11-08.
+- **F7.** Since the same commit the trio is job-ambient in `redeploy` after the loader, including in the Re-checks step, which holds
+  `GH_TOKEN`. The `track.sh` step still holds no `GH_TOKEN` and no Doppler token of its own, and the job-level separation from `apply`
+  stands at the text level only, as F7 says, until #9294 closes (whether `prd_terraform` still holds the trio was not read here). "Exactly one step" was already untrue since the vector leg (#11920).
+- **F3 and #11927.** Skipping the redeploy for dev keys is ruled "yes in principle, later". Trigger: the first dev-key `rotate_ok` at a
+  head containing the PR #13239 fix. When built: a new verdict `rotate_ok_no_redeploy` from a committed per-key column in
+  `scripts/key-rotate.sh`, never a dispatch input. Not built; today every rotate redeploys.
+- **Hold.** A CTO ruling held rotations on 2026-12-01 and the hold closed the same day; the dated note at the top of the runbook
+  ([key-rotation.md](../../operations/runbooks/key-rotation.md)) owns the cause and the run that ended it.
 
 ## Consequences
 
@@ -172,7 +199,7 @@ environment split is unchanged and live-verified 2026-11-08 — see ADR-307's 20
   and the old token stays accepted — the lossless direction. A failed or skipped clear apply leaves PREVIOUS populated
   indefinitely (the old token stays valid); the run ends non-success and the action-required issue is the record, with
   `doppler secrets get EGRESS_AUDIT_INGEST_TOKEN_PREVIOUS` non-empty as the detector.
-- The dev shakedown carries two unverified premises (`-replace` of an `ignore_changes` secret recreates it with the new value;
+- The dev shakedown carries two unverified premises (see Amendment 2026-12-01) (`-replace` of an `ignore_changes` secret recreates it with the new value;
   `-replace` of an address absent from state plans a plain create); `value_unchanged` and the recovery arm are the detectors.
 
 ## Cost Impacts
