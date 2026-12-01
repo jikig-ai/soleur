@@ -283,9 +283,6 @@ cfam_resolve_creds() {
 
 cfam_from_r2() {
   local decision kind mode advice=""
-  # Emptied here too, so an inherited value is never printed. cfam_scope runs in a subshell, so the
-  # refused name is read from a second call below; it only words the log.
-  CFAM_NARROW_REFUSED=""
   decision="$(cfam_scope)"
   kind="${decision%% *}"
   mode="${decision#* }"
@@ -296,14 +293,16 @@ cfam_from_r2() {
     gated) ;;
     *) _cfam_unreadable scope-undecidable "the scope decision returned nothing usable"; return 2 ;;
   esac
+  # cfam_scope ran in a subshell, so the refused name comes from this second call. It only words the log.
   cfam_narrow_load || :
   if [[ -n "$CFAM_NARROW_REFUSED" ]]; then
-    advice=". This deploy-channel load was not skipped because of ${CFAM_NARROW_REFUSED}: remove that input or variable from the job, do not add a state credential"
+    advice="narrow_refused=${CFAM_NARROW_REFUSED}: a deploy-channel load is skipped only while that name is clear. Remove it at its source (CFAM_BROAD_TOKEN_PASSED: the doppler-token-infra-privileged input; CFAM_DOPPLER_TOKEN_LEGACY: the doppler-token-legacy input; any other: the job env or a key of the soleur-deploy-channel Doppler project); do not add a state credential"
+    printf '::notice title=cf-account-migration::%s\n' "$advice"
   fi
   printf '%s scope=gated mode=%s job=%s%s\n' "$P" "$mode" "${CFAM_JOB:-<unset>}" "${CFAM_NARROW_REFUSED:+ narrow_refused=$CFAM_NARROW_REFUSED}"
 
   if ! cfam_resolve_creds; then
-    _cfam_unreadable "no-credentials-${CFAM_CRED_SOURCE:-none}" "no read credential for the web-platform state object (Tier-B TF_STATE_AWS_* absent and the legacy prd_terraform read did not yield AWS_*)${advice}"
+    _cfam_unreadable "no-credentials-${CFAM_CRED_SOURCE:-none}" "no read credential for the web-platform state object (Tier-B TF_STATE_AWS_* absent and the legacy prd_terraform read did not yield AWS_*)${advice:+. $advice}"
     return 2
   fi
   command -v aws >/dev/null 2>&1 || { _cfam_unreadable aws-cli-missing "the aws CLI is not on PATH"; return 2; }

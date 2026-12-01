@@ -95,7 +95,7 @@ Two facts shape the decision:
      > **Amended 2026-12-01 (#9294):** this extends the exemption rule from named workflows to one kind of load. A load
      > that ran only the `soleur-deploy-channel` arm, passed no broad token and has none of the predicate's seven named
      > credentials set is out of scope; check (12) of `tests/scripts/test-cf-account-migration-scope.sh` limits what
-     > else such a job may hold. The migrate job's in-flight check still counts those workflows as gated.
+     > else such a job may hold. The migrate job's in-flight check still counts those workflows as gated, unless they are on the exempt list.
 
 4. **Plan-tier gates.** `cf_zone_plan_pro` (default false) nulls the Super Bot Fight Mode fields;
    `cf_load_balancing_enabled` (default false) count-gates the load balancer, pool, monitor and health-alert policy,
