@@ -1,6 +1,6 @@
 ---
 title: Cloudflare zone resources live on the Soleur account; R2 stays on the legacy account
-status: adopting
+status: accepted
 date: 2026-11-19
 issue: 12931
 amends: [ADR-068, ADR-321]
