@@ -763,11 +763,11 @@ eval "$(apt-config shell S Dir::Etc::sourcelist/f P Dir::Etc::sourceparts/d C Ac
 [ -n "$P" ] && [ ! -e "$P" ] || r="$r sourceparts=${P:-unset}"
 [ "${C:-}" = /recipe/ca.crt ] && [ -s /recipe/ca.crt ] || r="$r cainfo=${C:-unset}"
 U="$(grep '^URIs:' /recipe/https.sources 2>/dev/null)"
-[ -n "$U" ] && [ -z "$(printf '%s\n' "$U" | grep -v '^URIs: https://[^ ]*/$')" ] || r="$r uris=[$U]"
+[ -n "$U" ] && [ -z "$(printf '%s\n' "$U" | grep -av '^URIs: https://[^ ]*/$')" ] || r="$r uris=[$U]"
 grep -q 'http:' /recipe/https.sources 2>/dev/null; [ $? -eq 1 ] || r="$r plain-http-or-unreadable"
 ! grep -qi '^Trusted:' /recipe/https.sources || r="$r trusted"
 # The recipe sets none of these, so any value is refused (apt reads off, 0x0, disable... as false).
-V="$(apt-config dump 2>/dev/null | grep -iE '::Verify-(Peer|Host) |^Acquire::https::[^ ]+::|^APT::Get::AllowUnauthenticated ')"
+V="$(apt-config dump 2>/dev/null | grep -aiE '::Verify-(Peer|Host) |^Acquire::https::[^ ]+::|^APT::Get::AllowUnauthenticated ')"
 [ -z "$V" ] || r="$r verify-or-per-host"
 [ "$AI$AD$AW" = falsefalsefalse ] || r="$r allow-insecure=$AI/$AD/$AW"
 [ -z "$r" ] || { echo "BRH_BUILD_NOT_HTTPS:$r" >&2; exit 1; }
@@ -1447,36 +1447,39 @@ if [ -z "$SKIP_ALL" ]; then
   # https-check.sh, offline in the minimal image: the recipe passes, and each way the build could read a
   # non-https or unverified apt config is refused.
   HC_DIR="$WORK/hc"; mkdir -p "$HC_DIR"; _hcn=()
-  _hc() { # <case> <sed on https.sources> <sed on apt-https.conf> [shell run before the check]
+  # Each refusal must name its own reason, so a copy refused for an unrelated reason (or a crash) stays red.
+  _hc() { # <case> <reason the refusal must name> <sed on https.sources> <sed on apt-https.conf> [shell run before the check]
     mkdir -p "$HC_DIR/$1"; cp "$WORK/recipe/https.sources" "$WORK/recipe/apt-https.conf" "$WORK/recipe/https-check.sh" "$WORK/recipe/ca.crt" "$HC_DIR/$1/"
-    [ -z "$2" ] || sed -i "$2" "$HC_DIR/$1/https.sources"; [ -z "$3" ] || sed -i "$3" "$HC_DIR/$1/apt-https.conf"
-    printf '%s\n' "${4:-:}" > "$HC_DIR/$1/pre.sh"; _hcn+=("$1"); }
-  _hc control "" ""
-  _hc noaptconfig "" "" "unset APT_CONFIG"
-  _hc srcmissing "" "" "rm /recipe/https.sources"
-  _hc srcempty '1,$d' ""
-  _hc caempty "" "" ": > /recipe/ca.crt"
-  _hc cainfodropped "" '/CaInfo/d'
-  _hc partsdropped "" '/sourceparts/d'
-  _hc etcaptdash "" "" "mkdir -p /etc/apt/-"
-  _hc etcmoved "" '$a Dir::Etc "/opt/e";' "mkdir -p /opt/e/-"
-  _hc listelsewhere "" 's#/recipe/https.sources#/etc/apt/sources.list#'
-  _hc vpoff "" '$a Acquire::https::Verify-Peer "off";'
-  _hc vh0x0 "" '$a Acquire::https::Verify-Host "0x0";'
-  _hc perhostvp "" '$a Acquire::https::archive.ubuntu.com::Verify-Peer "false";'
-  _hc perhostca "" '$a Acquire::https::archive.ubuntu.com::CaInfo "/x";'
-  _hc insecure "" '$a Acquire::AllowInsecureRepositories "enable";'
-  _hc downgrade "" '$a Acquire::AllowDowngradeToInsecureRepositories "on";'
-  _hc weak "" '$a Acquire::AllowWeakRepositories "yes";'
-  _hc unauth "" '$a APT::Get::AllowUnauthenticated "on";'
-  _hc trusted '/Signed-By/a Trusted: yes' ""
-  _hc httpuri 's#https://#http://#' ""
-  _hc mirroruri 's#https://archive.ubuntu.com/ubuntu/#mirror://mirrors.ubuntu.com/mirrors.txt#' ""
-  _hc noslash 's#ubuntu/$#ubuntu#' ""
-  _hc twouris 's#^URIs: .*#& https://archive.ubuntu.com/ubuntu/#' ""
+    [ -z "$3" ] || sed -i "$3" "$HC_DIR/$1/https.sources"; [ -z "$4" ] || sed -i "$4" "$HC_DIR/$1/apt-https.conf"
+    printf '%s\n' "${5:-:}" > "$HC_DIR/$1/pre.sh"; printf '%s' "$2" > "$HC_DIR/$1/want"; _hcn+=("$1"); }
+  _hc control '' "" ""
+  _hc noaptconfig 'sourcelist=' "" "" "unset APT_CONFIG"
+  _hc srcmissing 'uris=[]' "" "" "rm /recipe/https.sources"
+  _hc srcempty 'uris=[]' '1,$d' ""
+  _hc caempty 'cainfo=/recipe/ca.crt' "" "" ": > /recipe/ca.crt"
+  _hc cainfodropped 'cainfo=unset' "" '/CaInfo/d'
+  _hc partsdropped 'sourceparts=/' "" '/sourceparts/d'
+  _hc etcaptdash 'sourceparts=/etc/apt/-' "" "" "mkdir -p /etc/apt/-"
+  _hc etcmoved 'sourceparts=/opt/e/-' "" '$a Dir::Etc "/opt/e";' "mkdir -p /opt/e/-"
+  _hc listelsewhere 'sourcelist=/etc/apt/sources.list' "" 's#/recipe/https.sources#/etc/apt/sources.list#'
+  _hc vpoff 'verify-or-per-host' "" '$a Acquire::https::Verify-Peer "off";'
+  _hc vh0x0 'verify-or-per-host' "" '$a Acquire::https::Verify-Host "0x0";'
+  _hc perhostvp 'verify-or-per-host' "" '$a Acquire::https::archive.ubuntu.com::Verify-Peer "false";'
+  _hc perhostca 'verify-or-per-host' "" '$a Acquire::https::archive.ubuntu.com::CaInfo "/x";'
+  _hc insecure 'allow-insecure=true/' "" '$a Acquire::AllowInsecureRepositories "enable";'
+  _hc downgrade 'allow-insecure=false/true/' "" '$a Acquire::AllowDowngradeToInsecureRepositories "on";'
+  _hc weak 'allow-insecure=false/false/true' "" '$a Acquire::AllowWeakRepositories "yes";'
+  _hc unauth 'verify-or-per-host' "" '$a APT::Get::AllowUnauthenticated "on";'
+  _hc trusted ' trusted' '/Signed-By/a Trusted: yes' ""
+  _hc httpuri 'plain-http-or-unreadable' 's#https://#http://#' ""
+  _hc mirroruri 'uris=[URIs: mirror://' 's#https://archive.ubuntu.com/ubuntu/#mirror://mirrors.ubuntu.com/mirrors.txt#' ""
+  _hc noslash 'uris=[' 's#ubuntu/$#ubuntu#' ""
+  _hc twouris 'uris=[' 's#^URIs: .*#& https://archive.ubuntu.com/ubuntu/#' ""
+  _hc twolines 'uris=[URIs: https://' '/^URIs:/a URIs: file:/x/' ""
   _hr="$(docker run --rm --network none -v "$HC_DIR:/hc:ro" "$IMG_MIN" sh -c 'for d in /hc/*/; do n=$(basename "$d"); rm -rf /recipe /etc/apt/- /opt/e; cp -a "$d" /recipe
-    (export APT_CONFIG=/recipe/apt-https.conf; . /recipe/pre.sh; bash /recipe/https-check.sh >/dev/null 2>&1); printf "%s=%s " "$n" "$?"; done' 2>&1)"
-  _hw=""; while read -r _n; do [ "$_n" = control ] && _hw="${_hw}control=0 " || _hw="$_hw$_n=1 "; done < <(printf '%s\n' "${_hcn[@]}" | LC_ALL=C sort)
+    e=$(export APT_CONFIG=/recipe/apt-https.conf; . /recipe/pre.sh; bash /recipe/https-check.sh 2>&1 >/dev/null); rc=$?; w=$(cat /recipe/want)
+    m=0; if [ -z "$w" ]; then [ -n "$e" ] || m=1; else case "$e" in *"BRH_BUILD_NOT_HTTPS:"*"$w"*) m=1 ;; esac; fi; printf "%s=%s:%s " "$n" "$rc" "$m"; done' 2>&1)"
+  _hw=""; while read -r _n; do [ "$_n" = control ] && _hw="${_hw}control=0:1 " || _hw="$_hw$_n=1:1 "; done < <(printf '%s\n' "${_hcn[@]}" | LC_ALL=C sort)
   chk "image: https-check.sh passes the recipe and refuses $((${#_hcn[@]} - 1)) broken copies of it" "$([ "$_hr" = "$_hw" ]; echo $?)" "got=[$_hr] want=[$_hw]"
   chk "S0: cloud-init schema accepts the render" "$([ "$(_v S0_RC)" = 0 ]; echo $?)" "$(printf '%s\n' "$_o" | grep '^S0' | head -10)"
   chk "S1: the joined runcmd items pass dash -n" "$([ "$(_v S1_RC)" = 0 ]; echo $?)" "rc=$(_v S1_RC)"
