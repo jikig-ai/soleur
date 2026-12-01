@@ -6,7 +6,7 @@ import { parse as parseYaml } from "yaml";
 
 // Guards for the iron-proxy image pin and its mirror workflow (gate A-5 of the
 // 2026-11-18 DPIA re-screen, PR-2 of #11637). Plan:
-// knowledge-base/project/plans/2026-12-01-feat-iron-proxy-image-mirror-digest-pin-plan.md
+// knowledge-base/project/plans/archive/20261202-001709-2026-12-01-feat-iron-proxy-image-mirror-digest-pin-plan.md
 // section "Guard Contract".
 //
 // Guard 1: pin shape and retention fit. Guard 2: workflow shape. Guard 2b: the engine's GHCR
