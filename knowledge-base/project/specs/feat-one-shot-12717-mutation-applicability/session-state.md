@@ -59,3 +59,15 @@ The second round implemented: generic root-`*.md` and indirect `knowledge-base` 
 
 Known residual review risk before ready: PR-head fixture still does not distinguish synthetic `HEAD` from `PR_HEAD_SHA` (P3); census adjudicates broad fixture files lexically and is not a formal proof; no full mutation battery rerun after adding post-population checks (syntax-only). A targeted census re-review seat (`663ea2b5`) was still running when this checkpoint was written. Do not mark PR ready until that seat is dispositioned, KB-consumer/print-selection evidence is green, and QA confirms no unresolved P1/P2.
 
+
+## 2026-12-01 targeted census re-review — OPEN blocker
+
+Targeted re-review of `a65c5e2f1b` found no P1 in the detect wiring but five open P2 proof defects. Do not mark PR #13314 ready until these are fixed or explicitly re-ruled:
+
+1. Live `plugins/` symlinks in all three mutation sandboxes still create a realpath portal back to checkout markdown (`plugins/../knowledge-base`, root markdown). Post-population direct-entry checks do not close that portal. Remedy suggested: copy the narrow plugin test-lib subset or otherwise construct sandbox-local plugin trees / realpath escape proof.
+2. Census remains incomplete: prefixed root markdown spellings such as `./README.md` can be missed; direct channels omit open/copy/symlink/child-process argv forms; runtime import mechanisms such as `vi.importActual` and non-literal dynamic imports are not closed.
+3. Whole-file adjudications for `build-allowed-tools-census.test.ts` and `cron-safe-commit.test.ts` suppress exactly the highest-risk markdown/git-shaped judge files rather than proving fixture roots.
+4. Affected edges still omit `plugins/soleur/test/lib/` runtime dependencies used by vitest global setup and mutation judges.
+5. Static guard only positively pins isolation refusal in approval, not destroy/home; harness scanner is same-line only and misses multiline/indirect copies.
+
+Resume first by fixing these five, then rerun focused guards plus `test-affected-kb-consumers`/print-selection evidence, then perform review synthesis/QA. PR head when this was recorded: `9edbcdb308`.
