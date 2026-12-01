@@ -393,14 +393,14 @@ on a host that will still recover: with `bootstrap-exit-*` rows present, wait fo
 
 ### Pre-merge (PR)
 
-- [ ] AC1 `bash .github/scripts/test/test-tf-init-retry.sh` and `bash .github/scripts/test/run-all.sh` exit 0.
-- [ ] AC2 `bash .github/actions/infra-credentials/infra-credentials.test.sh` exits 0 with the raised floor.
-- [ ] AC3 `bun test plugins/soleur/test/workflow-file-size.test.ts` passes, and `wc -c` of the workflow is at most 487,299.
-- [ ] AC4 These exit 0: `tests/scripts/test-infra-privileged-tier-census.sh`, `apps/web-platform/infra/inngest-host-replace-preflight.test.sh`, `plugins/soleur/test/sole-copy-drift-check.test.sh`, `plugins/soleur/test/token-drift-workflow-causes.test.sh`, `plugins/soleur/test/required-checks-canonical-parity.test.sh`, `plugins/soleur/test/fixture-relative-assert.test.sh`, `scripts/guard-vacuity-floor.test.sh`, `bun test plugins/soleur/test/terraform-target-parity.test.ts`.
-- [ ] AC5 Each mutation row of both guards was applied once to a copy and turned the named row RED; each P row stayed GREEN. The PR body says so.
-- [ ] AC6 `git diff origin/main -- .github/actions/infra-credentials/action.yml` touches only the curl line and its continuation.
-- [ ] AC7 `git diff origin/main --stat -- .github/workflows` names one file, with two hunks, both in jobs `inngest_host` and `inngest_host_replace`.
-- [ ] AC8 `actionlint .github/workflows/apply-web-platform-infra.yml` reports nothing new against `origin/main`.
+- [x] AC1 `bash .github/scripts/test/test-tf-init-retry.sh` and `bash .github/scripts/test/run-all.sh` exit 0.
+- [x] AC2 `bash .github/actions/infra-credentials/infra-credentials.test.sh` exits 0 with the raised floor.
+- [x] AC3 `bun test plugins/soleur/test/workflow-file-size.test.ts` passes, and `wc -c` of the workflow is at most 487,299.
+- [x] AC4 These exit 0: `tests/scripts/test-infra-privileged-tier-census.sh`, `apps/web-platform/infra/inngest-host-replace-preflight.test.sh`, `plugins/soleur/test/sole-copy-drift-check.test.sh`, `plugins/soleur/test/token-drift-workflow-causes.test.sh`, `plugins/soleur/test/required-checks-canonical-parity.test.sh`, `plugins/soleur/test/fixture-relative-assert.test.sh`, `scripts/guard-vacuity-floor.test.sh`, `bun test plugins/soleur/test/terraform-target-parity.test.ts`.
+- [x] AC5 Each mutation row of both guards was applied once to a copy and turned the named row RED; each P row stayed GREEN. The PR body says so.
+- [x] AC6 `git diff origin/main -- .github/actions/infra-credentials/action.yml` touches only the curl line and its continuation.
+- [x] AC7 `git diff origin/main --stat -- .github/workflows` names one file, with two hunks, both in jobs `inngest_host` and `inngest_host_replace`.
+- [x] AC8 `actionlint .github/workflows/apply-web-platform-infra.yml` reports nothing new against `origin/main`.
 - [ ] AC9 PR body carries `Ref #12742`, `Ref #12931`, `Ref #12440` and no closing keyword; no commit message carries one either.
 
 ### Post-merge (parent session; nothing here is the implementer's)
