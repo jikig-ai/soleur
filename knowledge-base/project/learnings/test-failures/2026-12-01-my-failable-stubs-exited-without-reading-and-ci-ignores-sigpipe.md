@@ -38,7 +38,8 @@ Its suite needed three review rounds. Two of them came from the same root:
   `cannot "<cause>"`. A tool failure is CANNOT ESTABLISH with exactly one stdout line, and the tracker
   comment carries nothing else.
 - The judge checks the **full** stdout line and the line count. Case S pins the shebang and the five
-  opening code lines verbatim, counts every `trap` word, and checks that `gh` is called exactly once.
+  opening code lines verbatim, counts every `trap` word, and rejects exec/kill. The per-case
+  judge checks that `gh` is called exactly once.
 - 68 rows. Every reviewer survivor was shown red on a sandbox copy against a green control.
 
 ## Key Insight
