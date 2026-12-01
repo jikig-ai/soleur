@@ -537,12 +537,15 @@ describe("kb-semantic: chunkMarkdown & store.mjs", () => {
 
   test("BOM, UTF-16 surrogate pairs, oversized markdown files, and NaN/zero-norm vectors are handled safely", async () => {
     // BOM + surrogate pairs placed directly across BOTH slice boundaries (1699..1700 start & 1799..1800 end)
-    // piece begins after "# Heading\n"; place 🚀 at offsets 1699 and 1799 within the single long paragraph.
-    const longPara = `${"a".repeat(1699)}🚀${"a".repeat(98)}🚀${"b".repeat(400)}`;
+    // chunkMarkdown prepends "Heading\n" (8 UTF-16 code units) to piece, so 1691 + 8 = 1699 places 🚀 at 1699..1700 and 1799..1800.
+    const longPara = `${"a".repeat(1691)}🚀${"a".repeat(98)}🚀${"b".repeat(400)}`;
     const bomDoc = `\uFEFF---\ntitle: Emoji Doc\n---\n\n# Heading\n${longPara}`;
     const parsed = chunkMarkdown(bomDoc, { chunkSize: 1800, overlap: 100 });
     expect(parsed.title).toBe("Emoji Doc");
-    expect(parsed.chunks.length).toBeGreaterThanOrEqual(2);
+    expect(parsed.chunks.length).toBeGreaterThanOrEqual(3);
+    // chunks[0] is frontmatter summary; chunks[1] & chunks[2] prove safeSliceEnd (1800 -> 1799) and safeSliceStart (1700 -> 1701)
+    expect(parsed.chunks[1]!.body.length).toBe(1799);
+    expect(parsed.chunks[2]!.body.startsWith("a".repeat(98) + "🚀")).toBe(true);
     for (const ch of parsed.chunks) {
       // No lone surrogates
       expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(ch.body)).toBe(false);
