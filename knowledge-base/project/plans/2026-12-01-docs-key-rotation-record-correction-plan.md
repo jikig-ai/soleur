@@ -50,7 +50,7 @@ Detail level MINIMAL plus the sections the gates require. Rulings R1-R6, F-A/F-B
 | prd rotations ran without an interrupted rehearsal | yes | 42245887072 and 42458872537 (manual trigger prd, `rotate_ok`), 42250765131 (kb_drift, both copies changed). Five egress runs and the webhook run 42458754890 landed writes too |
 | Contention did not occur | yes, for `key-rotate.yml` | Review 2026-12-01: the Inngest redeploys 41461246883 (release run 41462147754) and 42235554025 (42236296588, 42236296742, 42236296884) overlapped other runs, but that job holds no `web-1-swap`, so they settle nothing; plan run 41414465257 passed its serving check at 2026-11-02 08:41Z, boot not traced; 42365250045 logged one host `lock_contention`, holder not traced; the egress run 42457579433 ended `previous_not_cleared`; 41413776120 (Inngest converge) was cancelled in `reboot`, log not kept. In all 16 `redeploy` jobs that ran (7 dev, 9 prd-class) no run of `web-platform-release.yml`, `apply-deploy-pipeline-fix.yml` or `apply-web-platform-infra.yml` overlapped the job window (Actions API, 4 h look-back; positive control: the same query lists same-day runs outside the windows). The ten fully read re-check steps passed on the first pass, under one 30 s poll |
 | `redeploy` binds `deploy-channel` | yes | Both workflows, since `383dc19865`; `guard` and `notify` bind none |
-| The hold ended while this PR was open (Phase 0 re-run, 2026-12-01 15:31Z) | yes | PR #13239 merged 15:14Z as `f060db92d4`; run 46677262892 at that head: `deploy` success, "Deploy via webhook" and "Verify deploy health and version" success, `scope=exempt-load`; `deploy-arm.sh served` prints CONTAINS. The last rotation dispatch is 46301294447 (2026-11-29). T1 is written closed, T7 is dropped |
+| The hold ended while this PR was open (Phase 0 re-run, 2026-12-01 15:31Z) | yes | PR #13239 merged 15:14Z as `f060db92d4`; run 46677262892 at that head: `deploy` success, "Deploy via webhook" and "Verify deploy health and version" success, `scope=exempt-load`; `deploy-arm.sh served f060db92d4…`, run from the lead's shell, printed CONTAINS. The last rotation dispatch is 46301294447 (2026-11-29). T1 is written closed, T7 is dropped |
 | R2 backend unlocked and shared | yes | `apps/web-platform/infra/main.tf` backend `s3`, key `web-platform/terraform.tfstate`, no `use_lockfile`; dev and prd keys are declared in the same root |
 
 **Collision check.** No open PR touches these files. The `SOLEUR_COLLISION` hits are other sessions' test runs.
@@ -67,7 +67,7 @@ correction with rulings already made. No new file outside the plan and spec.
 ## Files to Edit
 
 - `knowledge-base/engineering/operations/runbooks/key-rotation.md`
-- `knowledge-base/engineering/operations/runbooks/inngest-server.md` (one pointer note, ruling F-A; the owner-go reboot sentence, ruling Q10)
+- `knowledge-base/engineering/operations/runbooks/inngest-server.md` (the owner-go reboot sentence, ruling Q10; the pointer note of ruling F-A was dropped with the closed form)
 - `knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md` (two dated clauses; ruling Q8)
 - `knowledge-base/engineering/architecture/decisions/ADR-307-inngest-key-rotation-route.md`
 - `knowledge-base/engineering/architecture/decisions/ADR-317-key-rotation-second-dispatch-only-route-sourcing-the-inngest-route.md`
@@ -84,7 +84,7 @@ None (queried 2026-12-01 against the first four files).
 
 **Superseded in part (review, 2026-12-01).** Where T1, T2, T3, T3b, T4, T7, T8 and T9 differ from rulings Q1-r to Q10-r and their later
 rows in `decision-challenges.md`, the rulings and the committed files win; the task text below is kept as written. Phase 0 and AC 12 use
-the exit condition of ruling Q1-r, not the one quoted in T1. It was met before ship, so the open note (and rulings Q2 to Q5 on its cases)
+the exit condition of ruling Q1-r, not the one quoted in T1. It was met before ship, so the open note (and rulings C1, F-A and Q2 to Q5 on its cases and its pointer)
 is history: T1 ships closed, T7 is dropped, and the hold bullets of T8 and T9 say "closed".
 
 **Phase 0, before writing and again before ship.** `gh pr view 13239 --json state,mergeCommit` and
@@ -246,7 +246,7 @@ threshold: none, reason: only Markdown under knowledge-base/ changes and no runt
 10. [x] `rotate_ok_no_redeploy` is in prose only: `grep -c '^|.*rotate_ok_no_redeploy'
    knowledge-base/engineering/operations/runbooks/key-rotation.md` prints 0 (regression guard, 0 today).
 11. [ ] The PR title, body and commits use `Ref #11710` and `Ref #11927` and no closing keyword; both issues stay open.
-12. [ ] Phase 0 was re-run before ship and the committed notes match its result (exit condition: the note's own).
+12. [ ] Phase 0 was re-run before ship and the committed note matches its result (exit condition: ruling Q1-r).
 
 ## Domain Review
 

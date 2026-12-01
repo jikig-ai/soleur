@@ -19,12 +19,13 @@ anywhere in this procedure and none is needed.
 (ADR-307 amendment of 2026-10-29). The Inngest `signing`/`event` pair of the **production** scheduler has its own route
 (`inngest-key-rotate.yml`, see [inngest-server.md](./inngest-server.md) "Key rotation"). This route covers the seven keys below.
 
-> **Rotation hold of 2026-12-01: closed the same day.** From `383dc19865` (#13006, 2026-11-30) the `redeploy` job of both rotation
-> workflows would have failed at its deploy-channel load (`cf-account-migration-state-unreadable reason=no-credentials-none`, measured
-> in the release `deploy` job, runs 46533953858 and 46594851637, same loader call). No rotation ran in that time. PR #13239
-> (`f060db92d4`) exempts that load itself and lists both rotation `redeploy` jobs (`NARROW_WANT` in
-> `tests/scripts/test-cf-account-migration-scope.sh`). Release run 46677262892 at that head ended the hold: `deploy`, "Deploy via
-> webhook" and "Verify deploy health and version" are green. No rotation has run since; the first one is the real proof.
+> **Rotation hold ruled 2026-12-01: closed the same day, before this note merged.** From `383dc19865` (#13006, 2026-11-30) until
+> `f060db92d4` (PR #13239, 2026-12-01) the `redeploy` job of both rotation workflows would have failed at its deploy-channel load
+> (`cf-account-migration-state-unreadable reason=no-credentials-none`, measured in the release `deploy` job, runs 46533953858 and
+> 46594851637, same loader call). No `rotate` or `converge` was dispatched in that time. PR #13239 exempts that load itself and lists
+> both rotation `redeploy` jobs (`NARROW_WANT` in `tests/scripts/test-cf-account-migration-scope.sh`). Release run 46677262892 at that
+> head ended the hold: `deploy`, "Deploy via webhook" and "Verify deploy health and version" are green. No rotation had run by
+> 2026-12-01 15:45Z, so the first one is the real proof; this note asks for none, and the owner go and the reviewer click are unchanged.
 
 ## Who may dispatch, and what the confirm is
 
