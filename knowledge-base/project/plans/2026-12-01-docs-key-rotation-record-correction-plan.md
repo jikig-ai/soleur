@@ -81,7 +81,7 @@ None (queried 2026-12-01 against the first four files).
 
 ## Implementation
 
-**Superseded in part (review, 2026-12-01).** Where T1, T2, T3, T3b, T4, T7, T8 and T9 differ from rulings Q1-r to Q10-r and their `-r2`
+**Superseded in part (review, 2026-12-01).** Where T1, T2, T3, T3b, T4, T7, T8 and T9 differ from rulings Q1-r to Q10-r and their later
 rows in `decision-challenges.md`, the rulings and the committed files win; the task text below is kept as written. Phase 0 and AC 12 use
 the "The hold ends when" of the note in `key-rotation.md`, not the one quoted in T1.
 
