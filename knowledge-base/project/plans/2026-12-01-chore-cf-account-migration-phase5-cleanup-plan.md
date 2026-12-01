@@ -15,6 +15,33 @@ requires_cpo_signoff: false
 
 # chore(infra): Phase 5 cleanup of the Cloudflare account migration (#12931)
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-01. **Sections enhanced:** Research Insights (premise), Technical Rulings (Q13-Q15),
+Phases 0, 1, 2, 3, 5, 6, 7, Files to Edit, Guard Contract, Acceptance Criteria, Scope Check.
+**Agents used:** soleur:engineering:infra:terraform-architect, soleur:engineering:cto (Q13-Q15 and the review
+dispositions), two general-purpose verification passes (verify-the-negative + attribution; plan self-consistency).
+All 27 cited issue/PR numbers were checked live (`gh api .../issues/N`); all 5 cited rule ids exist in AGENTS.md.
+
+### Key Improvements
+1. Two live consumers the inventory missed: `tests/scripts/lib/deploy-policy-gate.sh` (its operator-facing
+   `DEPLOY_POLICY_UNWEDGE` remedy names the deleted `tunnel` phase of cf-account-migrate) and
+   `tests/scripts/test-deploy-access-token-forget.sh`. New wording per Q13/Q14; AC1 now matches bare `cf-account-migrate`.
+2. Runbook "only the tunnel phase's plan passes `-var=cf_migration_import_app=true`" is on main (since #12958), not
+   #13169's: rewritten in this PR unconditionally (Q15, Phase 5 item 9).
+3. Terraform checks made non-vacuous: `-chdir` on every call (a bare `terraform validate` at the repo root passes on an
+   empty directory), TF 1.10.5, and AC4 states what each command can and cannot catch.
+4. The no-op premise now rests on the completion predicate (`required=60`) plus a Phase 0 coverage check that its
+   required set holds all 30 import addresses, including the never-exercised `cloudflare_record.app`.
+5. Sequencing tightened: Phase 2/3 removals ride the deletion commit; nothing deleting is pushed before #13274 merges.
+
+### New Considerations Discovered
+- Citation fixes: tftest 101-104 (not 102-104), seo test 383-392, census 56-61, AC5 block 219-242, SKILL.md 246 and
+  340-350, both `PROMOTED_FILES` entries; `variables.tf:542` allow-list entry was dead and is removed.
+- `terraform test` silently ignores an undeclared file-level variable: AC1's grep, not tftest, is what catches a
+  leftover `cf_migration_imports_enabled` assignment.
+- `origin/main` moved to `484f808d8f` during planning; counts are re-measured on the rebased tree, not copied.
+
 ## Overview
 
 Phase 5 of epic #12931 (Cloudflare account migration). The migration's one-time machinery has done its job:
@@ -37,7 +64,7 @@ and the `api.soleur.ai` certificate lines stay open on the epic.
 
 - #12931 OPEN (epic stays open). #13199 OPEN (R2 move; starts only after this PR merges). #13169 OPEN PR (LB).
   #13298, #13299, #13198, #12988, #9294 OPEN. Nothing cited is already resolved.
-- `origin/main` is `1c9c96495b`; the ADR-329 amendment `183527b0b1` is an ancestor of HEAD; HEAD..origin/main = 0.
+- At planning time `origin/main` was `1c9c96495b` (it has since moved; re-derive on rebase); the ADR-329 amendment `183527b0b1` is an ancestor of HEAD; HEAD..origin/main = 0.
 - Every path named in the ruling exists on `origin/main` (inventory below). `cf-account-migrate-alert.yml` exists
   (`.github/workflows/cf-account-migrate-alert.yml`, a `workflow_run` child of `CF account migrate (#12931)`).
 - The epic comments named in the brief were read: 7278934840 (CTO ruling on legacy-account facts), 7279031839
@@ -51,8 +78,12 @@ and the `api.soleur.ai` certificate lines stay open on the epic.
   class, `unsuccessful request … 618`), not on anything this PR touches.
 - Import blocks: 30 in `cf-account-migration-imports.tf`; 29 gated by `cf_migration_imports_enabled` (default
   `true`), 1 (`cloudflare_record.app`) by `cf_migration_import_app` (default `false`). The only `-var` writer of
-  `cf_migration_import_app` is the deleted job script (`cf-account-migrate-job.sh:668`). Drift run 46615935485
-  planned no `cloudflare_*` action, so every active import target is already in state, and Terraform skips an
+  `cf_migration_import_app` is the deleted job script (`cf-account-migrate-job.sh:668`). Primary evidence that every
+  target is in state: the completion predicate (`cf-account-migration-complete.sh`) reported
+  `verdict=cf-account-migration-complete required=60` on apply run 46700794841, i.e. every required migrated address
+  is in state (Phase 0 item 4 confirms its required set covers all 30 import `to` addresses, including
+  `cloudflare_record.app`, whose import is off by default and so was never exercised by a drift run). Secondary:
+  drift run 46615935485 planned no `cloudflare_*` action. So every import target is already in state, and Terraform skips an
   import block whose `to` is in state: deleting them cannot change a plan. `lb-staging/` and every other root hold no
   `cf_migration_*` reference (`git grep -n -i cf_migration`). `apply-web-platform-infra.yml` applies an explicit
   `-target` list, so the merge's apply cannot reach the hcloud replaces the drift run shows.
@@ -61,7 +92,7 @@ and the `api.soleur.ai` certificate lines stay open on the epic.
   `web-hosts-eu-pin.tftest.hcl`, model.c4, the migration runbook, the post-mortem, ADR-329, expenses.md,
   `scripts/suite-*.tsv`, `scripts/test-all.sh`, `grep-q-pipe-guard.test.sh`); #13274 (the scope suite, check (12));
   #13154 draft (model.c4, `terraform-target-parity.test.ts`, `test-affected-paths.sh`); #13256 (action.yml, hunk at
-  line ~137, far from this PR's lines 247 and 619-647). A foreign `test-all.sh` run (another worktree) was live.
+  line ~137, far from this PR's lines 106, 245-249 and 619-647). A foreign `test-all.sh` run (another worktree) was live.
 
 ### Property List (Phase 0.6b)
 
@@ -110,21 +141,21 @@ About 10,800 lines in total (`wc -l`). KEEP, untouched: `knowledge-base/project/
 | `.github/actions/infra-credentials/action.yml:106` | `source` output description names "the account-migration gate (cfam_narrow_load)" | reword: "Jobs and the census read this" |
 | `.github/actions/infra-credentials/action.yml:247-249` | narrow-arm comment + `::notice` say a broad input "keeps this job gated (cfam_narrow_load, last step)" | reword: the inputs are not used to load; remove them |
 | `.github/actions/infra-credentials/action.yml:619-647` | the predicate step | delete |
-| `.github/workflows/infra-validation.yml:120-124` | paths: `cf-account-migrate.yml`, the gate lib, the gate suite, the scope suite | drop the three deleted paths; keep or rename the scope-suite path per the Q1 ruling |
+| `.github/workflows/infra-validation.yml:120-124` | paths: `cf-account-migrate.yml`, the gate lib, the gate suite, the scope suite | drop the three deleted paths; keep the scope-suite path (filename kept); add `scripts/check-cloudflare-token-drift.sh` and `scripts/tunnel-connector-census.sh` (Q4 edge) |
 | `.github/workflows/scheduled-inngest-health.yml:1591-1594` | comment: census account parity-tested against `CFAM_NEW_ACCOUNT_ID` | repoint to the Q4 source |
 | `scripts/tunnel-connector-census.sh:56-61` | comment: AC5 asserts it equals `CFAM_NEW_ACCOUNT_ID`; "until the phase has run" | repoint to the Q4 source; past tense |
-| `apps/web-platform/infra/tunnel-origin-relative-ingress.test.sh:218-240` | AC5 parity + mutation row read the gate lib | repoint per Q4 |
+| `apps/web-platform/infra/tunnel-origin-relative-ingress.test.sh:219-242` | AC5 parity + mutation row read the gate lib | repoint per Q4 |
 | `tests/scripts/lib/destroy-guard-filter-web-platform.jq:248-253` | comment names the tunnel phase "of cf-account-migrate" and its gate | past tense, drop the deleted path |
 | `apps/web-platform/infra/scripts/cf-tunnel-host-predelete.sh` + `apps/web-platform/infra/cf-tunnel-host-predelete.test.sh` | only caller is `cf-account-migrate-job.sh:121` | delete (Q8) |
-| `apps/web-platform/infra/tests/web-hosts-eu-pin.tftest.hcl:102-104` | `cf_migration_imports_enabled = false` + comment | delete the two lines (also edited by #13169) |
+| `apps/web-platform/infra/tests/web-hosts-eu-pin.tftest.hcl:101-104` | `cf_migration_imports_enabled = false` + comment | delete the two lines (also edited by #13169) |
 | `apps/web-platform/infra/seo-config-rules.tf:147-149, 197` | comments: "created in the cf-account-migrate `redirects-dns` phase" | past tense ("was created in ... (#12931)") |
 | `apps/web-platform/test/seo-config-rules.test.ts:363-392` | one test reads the gate lib; tombstone comment | per Q5: delete the `cf-account-migrate redirects-dns allow-set` test from its 2-line comment through its closing `});` (383-392 today; cite by content) |
 | `apps/web-platform/infra/run-registered-suites.sh:806-819` | timeout row for `cf-account-migrate-job.test.sh` + its comment block | delete |
 | `apps/web-platform/infra/suite-durations.tsv:21-23`, `apps/web-platform/infra/suite-shard-legs.tsv:23-25` | the three infra suites | delete rows; re-run the manifest check (see Phase 2) |
-| `scripts/suite-durations.tsv:699-702`, `scripts/suite-shard-legs.tsv:701-704` | gate, bootstrap (and per Q1/Q2: scope, runbook) | delete or rename rows |
-| `scripts/test-all.sh:6802-6808` | `run_suite` lines + comment | delete the gate and bootstrap lines; scope/runbook per Q1/Q2 |
+| `scripts/suite-durations.tsv:699-702`, `scripts/suite-shard-legs.tsv:701-704` | gate, bootstrap, scope, runbook | delete the gate and bootstrap rows; the scope and runbook rows stay |
+| `scripts/test-all.sh:6802-6808` | `run_suite` lines + comment | delete the gate and bootstrap lines; the scope and runbook lines stay |
 | `scripts/lib/test-affected-paths.sh:5344-5353, 5375-5382` | bootstrap array; runbook array's bootstrap glob | delete the bootstrap array; drop the glob from the runbook array |
-| `scripts/test-affected-kb-consumers.baseline.txt:375` | scope suite consumes the runbook | keep if the scope suite still reads the runbook, else drop (regenerate) |
+| `scripts/test-affected-kb-consumers.baseline.txt:375` | scope suite consumes the runbook | regenerate; expected to drop (the trimmed scope suite reads no runbook) |
 | `plugins/soleur/test/fixture-relative-assert.baseline.txt:190-192, 269-271, 640-641` | deleted files' rows | delete rows |
 | `plugins/soleur/test/terraform-target-parity.test.ts:3425, 3556-3561, 3589, 3646` | `cf-account-migrate.yml` in two lists + positive control | per Q7 |
 | `plugins/soleur/test/cf-token-scope.test.sh:1343-1370` | M5h reads the archived bootstrap | per Q6 |
@@ -188,25 +219,29 @@ substance; the same rows are in `knowledge-base/project/specs/feat-one-shot-1293
 
 | Q | Ruling |
 |---|---|
-| Q1 scope suite | Ruled by CTO agent, 2026-12-01: trim `tests/scripts/test-cf-account-migration-scope.sh` IN PLACE (keep the filename), and only AFTER #13274 merges (this PR rebases onto it). Keep check (12) and the load-body half of (11): A11-narrow-call (load exit code only), A11-narrow-count, A11-stub-authenticates, the load-refusal part of A11-gated-narrow, and the analyzer helpers (12) needs (`classify`, `docs`/`texts`, `analyze_workflow`/`analyzed`, `TF_INVOKE`, `normal_text`, `inputs`/`CANON`/`NARROW_WITH`). Drop checks (1)-(10), the `cfam_scope` drives, A11-other-calls and every `CFAM_*` sourcing. A12-classify and A12-token read every workflow with no skip (measured OK with an empty exempt list). A12-narrow-jobs goes RED on `cutover-inngest.yml/cutover` once nothing is exempt (it passes `secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED` for `op=backup` and installs Doppler before the narrow load), so replace the exempt set with ONE reviewed pair `MIXED_OK = {("cutover-inngest.yml","cutover")}` plus a stale-name check (RED if the pair is missing or no longer has exactly one narrow load) and a mutation row adding the same mixed shape to `canary-status.yml` (RED). Floors: A12-floor stays 10 (not counting the reviewed pair); A12-total 61 -> 59 (`cf-account-migrate.yml` held 2 loader calls); A12-narrow-set keeps its 11 rows. Rewrite the header to say the file guards the deploy-channel narrow load (#9294). Rename is optional later. [Amended at plan review 2026-12-01: the stale-name check becomes `MIXED_OK <= set(NARROW_WANT)`, the cutover job stays counted, and the rename/archive is tracked by #13303, cited in the header.] - a rename touches files #13169 also edits and resets duration history; landing after #13274 removes the conflict. Dissent: the filename becomes a misnomer. |
+| Q1 scope suite | Ruled by CTO agent, 2026-12-01: trim `tests/scripts/test-cf-account-migration-scope.sh` IN PLACE (keep the filename), and only AFTER #13274 merges (this PR rebases onto it). Keep check (12) and the load-body half of (11): A11-narrow-call (load exit code only), A11-narrow-count, A11-stub-authenticates, the load-refusal part of A11-gated-narrow, and the analyzer helpers (12) needs (`classify`, `docs`/`texts`, `analyze_workflow`/`analyzed`, `TF_INVOKE`, `normal_text`, `inputs`/`CANON`/`NARROW_WITH`). Drop checks (1)-(10), the `cfam_scope` drives, A11-other-calls and every `CFAM_*` sourcing. A12-classify and A12-token read every workflow with no skip (measured OK with an empty exempt list). A12-narrow-jobs goes RED on `cutover-inngest.yml/cutover` once nothing is exempt (it passes `secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED` for `op=backup` and installs Doppler before the narrow load), so replace the exempt set with ONE reviewed pair `MIXED_OK = {("cutover-inngest.yml","cutover")}` plus a stale-name check (RED if the pair is missing or no longer has exactly one narrow load) and a mutation row adding the same mixed shape to `canary-status.yml` (RED). Floors: A12-floor stays 10 (the counted value becomes 11: the reviewed pair is counted); A12-total 61 -> 59 (expected; re-measured on the rebased tree) (`cf-account-migrate.yml` held 2 loader calls); A12-narrow-set keeps its 11 rows. Rewrite the header to say the file guards the deploy-channel narrow load (#9294). Rename is optional later. [Amended at plan review 2026-12-01: the stale-name check becomes `MIXED_OK <= set(NARROW_WANT)`, the cutover job stays counted, and the rename/archive is tracked by #13303, cited in the header.] - a rename touches files #13169 also edits and resets duration history; landing after #13274 removes the conflict. Dissent: the filename becomes a misnomer. |
 | Q2 runbook suite | Ruled by CTO agent, 2026-12-01: trim `tests/scripts/test-cf-account-migration-runbook.sh` in place. Drop the exactly-one-bootstrap precondition (lines 54-55), the JOB/FORGET/GATE precondition (238), and R4, R7-R17 with their M-rows. Keep R1, R2, R3, R5, R6, R18. Add one row per Phase 5 correction, each with a mutation row that drives it RED. Recompute the related grep-q-pipe-guard exempt rows (2061-2062) and `PJ_TRIPLES`. - the corrections need a regression pin; deleting the suite would leave them unpinned. |
 | Q3 runbook text | Ruled by CTO agent, 2026-12-01: one banner under the title; leave the Halt and Phase 2/3 command blocks intact; drop the `verdict=cf-account-migration-in-progress` trigger (only the deleted predicate emitted it). No literal sha in the banner: use `git show "$(git log --diff-filter=D -1 --format=%H -- <path>)^:<path>"`. Keep the Phase 5 post-merge items as live `Operator-authorizes:` items; the banner must not say "all complete". - a deleted command fails safely; a rewrite would collide with #13169's runbook edits. |
-| Q4 AC5 parity | Ruled by CTO agent, 2026-12-01: point AC5 at `readonly CF_VERIFY_ACCOUNT=` in `scripts/check-cloudflare-token-drift.sh:163` (regex adjusted for the `readonly` prefix), keep the mutation row against a copy of that file, update the census header (`scripts/tunnel-connector-census.sh:58-62`). - a steady-state name in the same `scripts/` dir with a scheduled live consumer; `cf-token-scope.sh` `NEW_ACCT_ID` is migration-era, markdown parsing is fragile, dropping AC5 loses the only check on the census literal. |
-| Q5 seo test | Ruled by CTO agent, 2026-12-01: delete the gate-lib test (`seo-config-rules.test.ts:383-391`), keep the three tombstones. - it pins an allow-set inside a deleted file; the ruleset is in state. |
-| Q6 M5h | Ruled by CTO agent, 2026-12-01 (re-ruled at plan review, superseding the inline-constant ruling): delete `M5H_BOOT`, `M5H_RE` and `M5H_CAP`, add no constant, make `m5h_wrap` read only `"$OUTFILE"` (stdout); keep every row assertion; reword `plugins/soleur/skills/cf-token-scope/SKILL.md:340-345` and `cf-token-scope.sh:628-630` so they no longer name the deleted swap-0b wrapper as the consumer. - with the wrapper gone nothing applies the filter, so a copy would test only itself; stdout-only is stricter than the old 2>&1 replay (`mig_report` prints to stdout, `cf-token-scope.sh:634`; `run_out` splits stdout/stderr, `cf-token-scope.test.sh:376`). |
+| Q4 AC5 parity | Ruled by CTO agent, 2026-12-01: point AC5 at `readonly CF_VERIFY_ACCOUNT=` in `scripts/check-cloudflare-token-drift.sh:163` (regex adjusted for the `readonly` prefix), keep the mutation row against a copy of that file, update the census header (`scripts/tunnel-connector-census.sh:56-61`). - a steady-state name in the same `scripts/` dir with a scheduled live consumer; `cf-token-scope.sh` `NEW_ACCT_ID` is migration-era, markdown parsing is fragile, dropping AC5 loses the only check on the census literal. |
+| Q5 seo test | Ruled by CTO agent, 2026-12-01: delete the gate-lib test (`seo-config-rules.test.ts:383-392`, through the closing `});`), keep the three tombstones. - it pins an allow-set inside a deleted file; the ruleset is in state. |
+| Q6 M5h | Ruled by CTO agent, 2026-12-01 (re-ruled at plan review, superseding the inline-constant ruling): delete `M5H_BOOT`, `M5H_RE` and `M5H_CAP`, add no constant, make `m5h_wrap` read only `"$OUTFILE"` (stdout); keep every row assertion; reword `plugins/soleur/skills/cf-token-scope/SKILL.md:246` and `:340-350` (incl. "Test M5h reads the wrapper's filter from `bootstrap.sh`") and `cf-token-scope.sh:628-630` so they no longer name the deleted swap-0b wrapper as the consumer. - with the wrapper gone nothing applies the filter, so a copy would test only itself; stdout-only is stricter than the old 2>&1 replay (`mig_report` prints to stdout, `cf-token-scope.sh:634`; `run_out` splits stdout/stderr, `cf-token-scope.test.sh:376`). |
 | Q7 parity positive control | Ruled by CTO agent, 2026-12-01: a synthesized fixture pair. Extract the census filter into a named predicate (e.g. `isScriptPlanner(workflowText, readScript)`); assert true on a temp workflow calling `apps/web-platform/infra/scripts/x.sh` whose script runs `terraform plan`; assert false on two near-misses (a script with no terraform command; a planner script outside the root). Drop `cf-account-migrate.yml` from `MAIN_ROOT_TF_WORKFLOWS` and `HAND_LISTED`; replace line 3646. - the only other real match (`check-cloudflare-token-drift.sh:1695`, an `echo` string) is accidental and must not become the control. |
-| Q8 predelete script | Ruled by CTO agent, 2026-12-01: DELETE `apps/web-platform/infra/scripts/cf-tunnel-host-predelete.sh` and `apps/web-platform/infra/cf-tunnel-host-predelete.test.sh` with the machinery. Consumers: `scripts/guard-vacuity-floor.test.sh:1163,1175` (`PROMOTED_FILES` + its grounds comment); `tests/scripts/argv-bearer-sweep/05-s4-through-guard2-row12.sh:489` (manifest) and `:527-528` (`S4_SCALLS_FLOOR` 16 -> 15, "predelete x1"); `tests/scripts/argv-bearer-sweep/06-s4-guard2-rows13-24.sh:693`; `apps/web-platform/infra/suite-durations.tsv:24`, `suite-shard-legs.tsv:26`. - its only caller is `cf-account-migrate-job.sh:121`; it is DELETE-capable and holds 6 pinned record ids. Dissent: beyond the fixed delete list; an engineering consequence of that scope, not a re-ruling. |
+| Q8 predelete script | Ruled by CTO agent, 2026-12-01: DELETE `apps/web-platform/infra/scripts/cf-tunnel-host-predelete.sh` and `apps/web-platform/infra/cf-tunnel-host-predelete.test.sh` with the machinery. Consumers: `scripts/guard-vacuity-floor.test.sh:1175` (`PROMOTED_FILES`: drop the `cf-tunnel-host-predelete` and `cf-account-migration-complete` test entries; the grounds paragraph at 1163 stays verbatim as promotion history); `tests/scripts/argv-bearer-sweep/05-s4-through-guard2-row12.sh:489` (manifest) and `:527-528` (`S4_SCALLS_FLOOR` to the count realized on the rebased tree (expected 16 -> 15), "predelete x1"); `tests/scripts/argv-bearer-sweep/06-s4-guard2-rows13-24.sh:693`; `apps/web-platform/infra/suite-durations.tsv:24`, `suite-shard-legs.tsv:26`. - its only caller is `cf-account-migrate-job.sh:121`; it is DELETE-capable and holds 6 pinned record ids. Dissent: beyond the fixed delete list; an engineering consequence of that scope, not a re-ruling. |
 | Q9 post-mortem rows | Ruled by CTO agent, 2026-12-01: narrow the #12931 row to the migration work and set it `resolved (PR #12932, PR #12958, ..., this PR)`; take "load balancer" and "plan check (Pro vs Free)" out of its text (LB is the #12983 row). Add a #12988 row (Pro vs Free, open). File new issues for the `api.soleur.ai` certificate check and the Search Console check and cite each in an open row. - the template requires a filed issue per row, and an open row citing #12931 beside a resolved #12931 row contradicts itself. Filed by the planner 2026-12-01: #13301 (api cert, due before 2026-12-26), #13302 (Search Console). |
 | Q10 8209 runbook | Ruled by CTO agent, 2026-12-01: no edit; line 445 is the R2 endpoint, which stays on the legacy account until #13199. |
 | Q11 infra-security.md | Ruled by CTO agent, 2026-12-01: replace the old-zone sentence with "the old zone is no longer listed on the legacy account (its id answers error 1001; cause not established) and is never queried here." Keep the canonical-source pointer and the Free plan. |
 | Q12 C4 | Ruled by CTO agent, 2026-12-01: rewrite `model.c4` lines 373 and 486 to the completed state (tunnel and Access on the Soleur account since PR #12958, merged 2026-11-28; R2 on the legacy account until #13199; removing the legacy tunnel is a separate owner-authorized act in runbook Phase 5, its live state not asserted), fix line 1057 (fifteen -> fourteen, drop the #12931 clause), regenerate `model.likec4.json` in the same commit; touch only those three strings (#13169 also edits the file). |
+| Q13 deploy-policy UNWEDGE text | Ruled by CTO agent, 2026-12-01: `DEPLOY_POLICY_UNWEDGE="UNWEDGE: fix local.deploy_service_token_ids in tunnel.tf (it must hold the LIVE token id); if the plan creates or replaces a gated Access address, do not apply it: that change needs its own reviewed PR with a CTO ruling, never an ack or an apply override (their one-time create ran in the #12931 migration, ADR-329); or add a line containing exactly '[skip-web-platform-apply]' to the merge commit message."` and the `::error::` parenthetical as in Phase 3. - the old text sends the operator to a deleted workflow; the HALT stays non-ackable and `[skip-web-platform-apply]` stays the only bypass. |
+| Q14 deploy-policy comments/labels | Ruled by CTO agent, 2026-12-01: past tense in the `deploy-policy-gate.sh` header and four lines of `test-deploy-access-token-forget.sh`. - the only other present-tense mentions of the phase; labels only. |
+| Q15 runbook tunnel-phase sentence | Ruled by CTO agent, 2026-12-01: rewrite in this PR (Phase 5 item 9) whatever the landing order. - on main since #12958, not #13169's; AC1 excludes the runbook so no sweep catches it. |
 
 Sequencing consequence of Q1: this PR's scope-suite edit lands after #13274. The scope suite reads
 `cf-account-migration-complete.sh` and `cf-account-migrate-job.sh` as inputs and exits 2 when one is missing, so a
 pushed deletion without the trim leaves the #9294 narrow-load check (P4) not running and every push red. Rule: no
 commit that deletes a Phase 1 path is pushed until the branch is rebased onto merged #13274; the Phase 1 deletions
-and the scope-suite trim land in the same commit. Work on Phases 2 and 4-6 may be committed and pushed earlier only
-if it deletes nothing. If #13274 is still open, the branch stays local (or draft with no deletion pushed).
+and the scope-suite trim land in the same commit. Work on Phases 4-6 (comments and docs) may be pushed
+earlier. Every Phase 2 or 3 edit that removes a row, baseline entry or `PROMOTED_FILES` entry for a Phase 1 path lands
+in the same commit as that deletion. If #13274 is still open, the branch stays local (or draft with no deletion pushed).
 
 ## Implementation Phases
 
@@ -224,8 +259,14 @@ state, and no phase dispatches a workflow. Every `Agent:` read below is GET-only
    for a CTO ruling: deleting the gate would then arm jobs it currently blocks.
 3. `Agent:` confirm #13274 is merged (`gh pr view 13274 --json state --jq .state` prints `MERGED`) before the first
    push that contains a Phase 1 deletion (see the sequencing rule under `## Technical Rulings`).
-Item 3 of an earlier draft (re-reading main's drift run) was cut at plan review: the PR's own CI plan (AC14) and the
-merge's apply read (AC16) are the reads that see this diff.
+4. `Agent:` read-only coverage check, run BEFORE the gate lib is deleted: source
+   `tests/scripts/lib/cf-account-migrate-gate.sh` in a subshell, print `cfam_required_addresses` and
+   `cfam_required_records`, and confirm every `to = ...` address in `cf-account-migration-imports.tf` (30) appears in
+   that set. A missing address is a STOP for a CTO ruling: the predicate's green would then not prove that target is
+   in state. No network, no credentials.
+
+An earlier draft's re-read of main's drift run was cut at plan review: the PR's own CI plan (AC14) and the merge's
+apply read (AC16) are the reads that see this diff.
 
 ### Phase 1 — Delete the machinery (fixed scope item 1)
 
@@ -236,7 +277,7 @@ merge's apply read (AC16) are the reads that see this diff.
    claim a gate: the broad inputs are not used to load and should be removed from a deploy-channel-only job. Keep
    the notice's `title=infra-privileged` and the arm's behaviour byte-identical otherwise.
 2. `apps/web-platform/infra/variables.tf`: delete the two variables and their comment blocks (lines 581-604).
-3. `apps/web-platform/infra/tests/web-hosts-eu-pin.tftest.hcl`: delete lines 102-104 (comment + the
+3. `apps/web-platform/infra/tests/web-hosts-eu-pin.tftest.hcl`: delete lines 101-104 (the 3-line `mock_provider does not mock import blocks` comment + the
    `cf_migration_imports_enabled = false` assignment). The file's other `#12931` blocks (old-id refusal runs,
    lines ~192-256) stay: they test `variables.tf` validations that remain.
 4. `plugins/soleur/scripts/merge-effect-class.ci-only.tsv`: delete the `cf-account-migrate-alert.yml` row.
@@ -244,24 +285,23 @@ merge's apply read (AC16) are the reads that see this diff.
 ### Phase 2 — Registries, counts and manifests
 
 1. `scripts/test-all.sh`: delete the `cf-account-migrate-gate` and `cf-account-migration-bootstrap` `run_suite`
-   lines and fold their comment; scope and runbook lines per Q1/Q2.
-2. `scripts/suite-durations.tsv`, `scripts/suite-shard-legs.tsv`: delete the rows of deleted suites (and rename rows
-   if Q1 renames a suite). `apps/web-platform/infra/suite-durations.tsv`, `apps/web-platform/infra/suite-shard-legs.tsv`:
+   lines and fold their comment; keep the scope and runbook `run_suite` lines (both suites are trimmed in place).
+2. `scripts/suite-durations.tsv`, `scripts/suite-shard-legs.tsv`: delete the rows of deleted suites. `apps/web-platform/infra/suite-durations.tsv`, `apps/web-platform/infra/suite-shard-legs.tsv`:
    delete the three infra-suite rows. Then run `plugins/soleur/test/scripts-shard-manifest.test.sh`, `scripts-shard-totality.test.sh`,
    `regenerate-shard-manifest.test.sh` and the infra runner's `--enumerate` and, if they require, rebalance with
    `python3 scripts/regenerate-shard-manifest.py` in its documented mode for each group; never hand-move another
    suite's leg.
 3. `apps/web-platform/infra/run-registered-suites.sh`: delete the `cf-account-migrate-job.test.sh=790` bound and its
    comment block (lines 806-819).
-4. `.github/workflows/infra-validation.yml`: delete the three deleted paths (lines 121-123); keep or rename line 124
-   per Q1; update the `(#12931)` comment line to say what remains. Add `scripts/check-cloudflare-token-drift.sh` and
+4. `.github/workflows/infra-validation.yml`: delete the three deleted paths (lines 121-123); keep line 124 (the scope suite
+   keeps its filename); update the `(#12931)` comment line to say what remains. Add `scripts/check-cloudflare-token-drift.sh` and
    `scripts/tunnel-connector-census.sh` to the paths filter: after Q4, `tunnel-origin-relative-ingress.test.sh`
    compares the census literal with `CF_VERIFY_ACCOUNT` in the drift script, and today an edit to either file alone
    would not run that suite (`test-affected-paths.sh` has no edge for them either).
 5. `scripts/lib/test-affected-paths.sh`: delete `AFFECTED_TESTS_SCRIPTS_CF_ACCOUNT_MIGRATION_BOOTSTRAP_PATHS` and its
-   comment; drop the bootstrap glob from the runbook array (or the whole array per Q2); add/rename arrays per Q1.
-6. `scripts/test-affected-kb-consumers.baseline.txt`: regenerate with its own recipe (line 375 stays only if the
-   scope suite still reads the runbook).
+   comment; drop the bootstrap glob from the runbook array (the array stays: the runbook suite is kept); nothing to add or rename for the scope suite.
+6. `scripts/test-affected-kb-consumers.baseline.txt`: regenerate with its own recipe (expected: line 375 goes, since
+   the trimmed scope suite reads no runbook; the recipe's output decides).
 7. `plugins/soleur/test/fixture-relative-assert.baseline.txt`: delete the eight rows naming deleted files
    (190-192, 269-271, 640-641), then run `fixture-relative-assert` to confirm the baseline matches.
 8. `.claude/hooks/grep-q-pipe-guard.test.sh`: delete the exempt rows naming deleted suites (2059-2065 except rows
@@ -273,12 +313,22 @@ merge's apply read (AC16) are the reads that see this diff.
    Rewrite the reason text of the row saying "M5h reads the archived #12931 bootstrap.sh with sed" (Q6 removes that
    read) and of the row naming "two bootstrap.sh files matched by basename" (one is deleted), or delete them if the
    guard reports them stale; re-derive the known-callers census comment near line 70 ("14 hits in 6 scripts ...").
-9. Q8 consumers: `scripts/guard-vacuity-floor.test.sh:1163,1175` (drop both deleted entries from `PROMOTED_FILES`, the predelete script and `apps/web-platform/infra/cf-account-migration-complete\.test\.sh`; keep its grounds paragraph verbatim, per that file's rule that the comment log is the promotion history); `tests/scripts/argv-bearer-sweep/05-s4-through-guard2-row12.sh:489` (manifest) and `:527-528` (`S4_SCALLS_FLOOR` to the realized count on the rebased tree, expected 16 -> 15; drop "predelete x1" from the floor comment); `tests/scripts/argv-bearer-sweep/06-s4-guard2-rows13-24.sh:693`; `apps/web-platform/infra/suite-durations.tsv:24` and `apps/web-platform/infra/suite-shard-legs.tsv:26`. Read those two sweep files with `git grep -n predelete` (a privacy hook refuses direct reads there).
+9. Q8 consumers: `scripts/guard-vacuity-floor.test.sh:1163,1175` (drop both deleted entries from `PROMOTED_FILES`, `cf-tunnel-host-predelete\.test\.sh` and `apps/web-platform/infra/cf-account-migration-complete\.test\.sh`; keep its grounds paragraph verbatim, per that file's rule that the comment log is the promotion history); `tests/scripts/argv-bearer-sweep/05-s4-through-guard2-row12.sh:489` (manifest) and `:527-528` (`S4_SCALLS_FLOOR` to the realized count on the rebased tree, expected 16 -> 15; drop "predelete x1" from the floor comment); `tests/scripts/argv-bearer-sweep/06-s4-guard2-rows13-24.sh:693`; `apps/web-platform/infra/suite-durations.tsv:24` and `apps/web-platform/infra/suite-shard-legs.tsv:26`. Read those two sweep files with `git grep -n predelete` (a privacy hook refuses direct reads there).
 
 ### Phase 3 — Guards that read deleted files (Q1-Q8)
 
 Apply each ruling in the Technical Rulings table. Each trimmed or repointed guard keeps at least one mutation row
 that drives it RED (Guard Contract below).
+
+Q13/Q14 (found at deepen-plan; the deploy policy gate names the deleted `tunnel` phase as the remedy):
+- `tests/scripts/lib/deploy-policy-gate.sh`: set `DEPLOY_POLICY_UNWEDGE` to the Q13 wording (it must still start
+  with exactly `UNWEDGE:`, which `sred()` in `test-deploy-access-token-forget.sh` greps for ~40 RED rows); in the
+  `::error::` line replace only the parenthetical with "(deploy, ssh/ci_ssh or registry/registry_push; their one-time
+  create ran in the #12931 migration, ADR-329, and any later create or replace is a reviewed PR with a CTO ruling)";
+  rewrite the header comment from "are unsafe:" through the tunnel-phase sentence per Q14.
+- `tests/scripts/test-deploy-access-token-forget.sh`: past-tense the four phase mentions per Q14 (header comment, the
+  "never judged by this gate" comment, the "A create ... unsafe" comment, the "first create" row label). Labels only;
+  no row's check changes. Run the suite by name (AC7).
 
 ### Phase 4 — Comment and prose references
 
@@ -334,7 +384,7 @@ source comment. Wording below is the content; the work phase writes it in the ru
      of the account objects, after every other legacy delete, before only the Pages project.
    - The legacy Pages project `soleur-docs` (`580147db…`, on the LEGACY account `4d5ba6f0…`; the live docs project on
      the Soleur account has the SAME name, subdomain `soleur-docs-40x.pages.dev`, so the command names the account id
-     and the GET-before-delete must show `580147db…` and `soleur-docs.pages.dev`): deleted by name, LAST of all, on its own go whose text
+     and the GET-before-delete must show `580147db…` and `soleur-docs.pages.dev`): deleted by name, LAST of the legacy-account deletes (the Doppler and repo-secret deletes below are not account objects), on its own go whose text
      states the deletion may release `soleur-docs.pages.dev`; not while bradley/nora still serve the old `www`
      CNAME to it (7278934840).
    - `CF_ZONE_ID_PREV` / `CF_ACCOUNT_ID_PREV` Doppler deletes and the repo secret `CF_API_TOKEN` (#13169): each on
@@ -359,6 +409,12 @@ source comment. Wording below is the content; the work phase writes it in the ru
    M-row that reads `$BOOTSTRAP`, `$JOB` or `$GATE` (for example the `cp "$BOOTSTRAP"` mutant), then delete every
    helper left with zero callers (`bs_id`/`bs_keys`, the R14-R17 stub harness). Keep the pass/fail counter self-test
    near the top of the suite. The suite must reach its rows and exit 0 (AC6), not exit 2.
+9. Runbook lines ~977-980 (Q15), located by content "only the tunnel phase's plan passes": rewrite to "PR2 deleted the
+   `cf_migration_import_app` validation by that same procedure; only the tunnel phase's plan ever passed
+   `-var=cf_migration_import_app=true`, and the Phase 5 cleanup deleted that variable with the migration workflow.
+   `cf_r2_account_id` stays pinned to the legacy account until #13199." Done in this PR whatever the landing order.
+10. The troubleshooting row "Every gated job fails at the predicate, the last step of `infra-credentials`" describes a
+   failure that can no longer occur: mark it historical under the Q3 banner (one dated clause in the row), not deleted.
 
 ### Phase 6 — Post-mortem, ADR-329, ledger, id text, C4 (fixed scope items 3-6)
 
@@ -388,16 +444,20 @@ source comment. Wording below is the content; the work phase writes it in the ru
    `plugins/soleur/opencode/agents/engineering/infra/infra-security.md`) with the repo's mirror-drift suite; they
    hold no id text today (`grep -c 'Zone ID'` = 0 each), so a regenerate is needed only if the suite says so.
 5. `knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md`: per Q10.
-6. C4 per Q12: `knowledge-base/engineering/architecture/diagrams/model.c4` line 1057 count (fifteen -> fourteen,
-   drop the `cf-account-migrate.yml` clause) and any falsified TRANSITIONAL text; regenerate
+6. C4 per Q12: `knowledge-base/engineering/architecture/diagrams/model.c4` lines 373 and 486 (completed-state wording)
+   and line 1057 (fifteen -> fourteen, drop the `cf-account-migrate.yml` clause), nothing else; regenerate
    `model.likec4.json` with `bash plugins/soleur/scripts/render-c4-model.sh`; run `plugins/soleur/test/c4-count-parity.test.sh`,
-   `apps/web-platform/test/c4-code-syntax.test.ts` and `apps/web-platform/test/c4-render.test.ts`.
+   `apps/web-platform/test/c4-code-syntax.test.ts` and `apps/web-platform/test/c4-render.test.ts`, `apps/web-platform/test/c4-canonical-mirror.test.ts`.
 
 ### Phase 7 — Verify, PR, merge
 
 1. Residual sweep (AC1) and every suite named in Test Scenarios, by name, not only `--affected`.
-2. `terraform -chdir=apps/web-platform/infra init -backend=false && terraform validate` and the `web-hosts-eu-pin`
-   tftest (mocked) through the repo's existing harness.
+2. Offline Terraform checks, `-chdir` on every call (a bare `terraform validate` at the repo root validates an empty
+   directory and prints Success), with CI's Terraform version (`infra-validation.yml`, 1.10.5):
+   `terraform -chdir=apps/web-platform/infra init -backend=false -input=false -lockfile=readonly`,
+   `terraform -chdir=apps/web-platform/infra validate`, `terraform -chdir=apps/web-platform/infra fmt -check -recursive`,
+   `terraform -chdir=apps/web-platform/infra test -filter=tests/web-hosts-eu-pin.tftest.hcl`. `init -backend=false`
+   never touches the state backend.
 3. PR body: `Ref #12931`, `Ref #13199`; the call-site list (the reference inventory) inside a collapsed `<details>`
    block; a pointer to runbook Phase 5 for the post-merge acts (one list to maintain, not two); an "After merge"
    section of three plain sentences (nothing changes for users; the agent reads the merge's apply and posts it on
@@ -418,9 +478,9 @@ source comment. Wording below is the content; the work phase writes it in the ru
 6. Landing order (CTO devex review F2): #13274, then #13169, then this PR. After rebasing onto #13169: repoint
    `tests/scripts/test-cf-lb-overlay-gate.sh`'s `d4_row "the zone equals cf-tunnel-host-predelete.sh's"` to
    `NEW_ZONE_ID=` in `plugins/soleur/skills/cf-token-scope/scripts/cf-token-scope.sh:139` (Q8 deletes the script it
-   reads), and put #13169's runbook sentence "only the tunnel phase's plan passes `-var=cf_migration_import_app=true`"
-   in the past tense. If #13169 has not merged when this PR is otherwise green, land this PR first and post both
-   edits on #13169 as its rebase items (#13199 is gated on this merge, so no open-ended wait). Wait with
+   reads). (The runbook sentence "only the tunnel phase's plan passes `-var=cf_migration_import_app=true`" is on main
+   since #12958, not #13169's; it is Phase 5 item 9, done unconditionally.) If #13169 has not merged when this PR is
+   otherwise green, land this PR first and post the repoint on #13169 as its rebase item (#13199 is gated on this merge, so no open-ended wait). Wait with
    `gh event listen`, not polling.
 7. Immediately before merge, repeat Phase 0 items 1-2 and re-run every count recipe by name in one pass on the final
    rebased tree: `PJ_TRIPLES`, `S4_SCALLS_FLOOR`, A12 floors, `TEST_FLOOR` in
@@ -454,13 +514,15 @@ None.
 
 - `.github/actions/infra-credentials/action.yml` (delete lines 619-647; reword 106 and 245-249)
 - `apps/web-platform/infra/variables.tf` (delete lines 581-604)
-- `apps/web-platform/infra/tests/web-hosts-eu-pin.tftest.hcl` (delete lines 102-104)
+- `apps/web-platform/infra/tests/web-hosts-eu-pin.tftest.hcl` (delete lines 101-104)
+- `tests/scripts/lib/deploy-policy-gate.sh` (Q13/Q14: UNWEDGE string, `::error::` parenthetical, header comment)
+- `tests/scripts/test-deploy-access-token-forget.sh` (Q14: comments and one row label)
 - `apps/web-platform/infra/seo-config-rules.tf` (comments only, 147-149 and 194-199)
 - `apps/web-platform/infra/run-registered-suites.sh` (806-819)
 - `apps/web-platform/infra/suite-durations.tsv`, `apps/web-platform/infra/suite-shard-legs.tsv`
 - `apps/web-platform/infra/tunnel-origin-relative-ingress.test.sh` (AC5, Q4)
 - `apps/web-platform/test/seo-config-rules.test.ts` (Q5)
-- `.github/workflows/infra-validation.yml` (paths 121-123 and the comment)
+- `.github/workflows/infra-validation.yml` (delete paths 121-123, update the comment, add `scripts/check-cloudflare-token-drift.sh` and `scripts/tunnel-connector-census.sh`)
 - `.github/workflows/scheduled-inngest-health.yml` (comment 1591-1594)
 - `scripts/tunnel-connector-census.sh` (comment 56-62)
 - `scripts/test-all.sh`, `scripts/suite-durations.tsv`, `scripts/suite-shard-legs.tsv`
@@ -472,7 +534,7 @@ None.
 - `tests/scripts/test-cf-account-migration-runbook.sh` (Q2)
 - `plugins/soleur/test/terraform-target-parity.test.ts` (Q7)
 - `plugins/soleur/test/cf-token-scope.test.sh` (Q6)
-- `plugins/soleur/skills/cf-token-scope/SKILL.md` (body lines 246 and 340-345 only, Q6; the `description:` is not touched)
+- `plugins/soleur/skills/cf-token-scope/SKILL.md` (body lines 246 and 340-350 only, Q6; the `description:` is not touched)
 - `plugins/soleur/skills/cf-token-scope/scripts/cf-token-scope.sh` (comment 628-630 only, Q6)
 - `plugins/soleur/test/fixture-relative-assert.baseline.txt`
 - `plugins/soleur/scripts/merge-effect-class.ci-only.tsv` (row 31)
@@ -516,7 +578,7 @@ None. `gh issue list --label code-review --state open` (95 issues, 2026-12-01) h
 
 | Plan item | User words cited (verbatim quote) | Verdict |
 |-----------|-----------------------------------|---------|
-| Delete the nine deletion-set entries | "Delete the migration machinery" | asked |
+| Delete the 13 deletion-set paths (15 with the two Q8 paths) | "Delete the migration machinery" | asked |
 | Delete `cf-tunnel-host-predelete.sh` + test (Q8) | "Delete the migration machinery" | inferred — justification: its only caller is the deleted `cf-account-migrate-job.sh:121`; it is DELETE-capable with six pinned record ids and would otherwise be an orphan that sweep floors keep alive (CTO Q8) |
 | Registry/count edits | "Clean every reference" | asked |
 | Trim scope suite in place after #13274 (Q1) | "keep or move the deploy-channel narrow-load checks (#9294), do not delete them" | asked |
@@ -525,7 +587,7 @@ None. `gh issue list --label code-review --state open` (95 issues, 2026-12-01) h
 | Runbook corrections | "Runbook ... corrections" | asked |
 | Post-mortem flip and rows, #13301/#13302 filed | "#12931 action-item row → resolved with PR numbers. Search Console check ... stays an open operator row" | asked |
 | ADR-329 `accepted` | "ADR-329 frontmatter `status: accepted`" | asked |
-| C4 lines 373/486 rewrite (Q12) | "ADR-329 frontmatter `status: accepted`" | inferred — justification: the architecture gate (plan Phase 2.10) requires the C4 model to agree with an ADR status change in the same PR; lines 373/486 describe the migration as TRANSITIONAL, which the flip falsifies (CTO Q12) |
+| C4 lines 373/486 rewrite (Q12) | "ADR-329 frontmatter `status: accepted`" | inferred — justification: the architecture gate (the soleur:plan skill's Phase 2.10 architecture gate) requires the C4 model to agree with an ADR status change in the same PR; lines 373/486 describe the migration as TRANSITIONAL, which the flip falsifies (CTO Q12) |
 | C4 line 1057 count | "Clean every reference" | asked |
 | expenses.md zone-plan clause | "only the soleur.ai row zone-plan text" | asked |
 | infra-security.md sentence (Q11) | "Zone and account id text in `infra-security.md`" | asked |
@@ -533,7 +595,7 @@ None. `gh issue list --label code-review --state open` (95 issues, 2026-12-01) h
 ### Split Assessment
 
 - Subsystems touched: 4 — `apps/web-platform/infra`, `.github` (action + workflows), `tests/scripts` + `scripts` + `plugins/soleur/test` (test registries), `knowledge-base` (docs)
-- Planned files: 15 deleted + 37 edited = 52 | Estimated changed lines: ~11,000 deleted, ~600 added/changed
+- Planned files: 15 deleted + 39 edited = 54 (two deploy-policy files added at deepen-plan) | Estimated changed lines: ~11,000 deleted, ~600 added/changed
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR — the thresholds trip on deletions, which must land atomically (a half-deleted machinery leaves suites reading missing files and a predicate step calling a deleted script); the scope is fixed by the CTO ruling as ONE Phase 5 PR, and the live acts are already split out to post-merge gos.
 
@@ -613,7 +675,7 @@ There is no second path: no exempt-workflow skip remains after this PR.
 | # | Mutation | Expected |
 |---|---|---|
 | 1 | add the cutover-style mixed shape (a `secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED` binding and a step before the load) to `canary-status.yml/read-canary-status` | RED A12-narrow-jobs |
-| 2 | dispatch: point the analyzer at an empty workflows dir (0 loader calls read) | RED A12-total (floor 59) |
+| 2 | dispatch: point the analyzer at an empty workflows dir (0 loader calls read) | RED A12-total (below the floor measured on the rebased tree, expected 59) |
 | 3 | a previously exempt broad caller (`apply-github-infra.yml`) gains a second narrow load after the compliant reviewed set | RED A12-narrow-set |
 | 4 | delete `cutover-inngest.yml`'s narrow load | RED A12-narrow-set |
 | 5 | `MIXED_OK = {("cutover-inngest.yml","cutover-x")}` with the workflow unchanged | RED on the `MIXED_OK <= set(NARROW_WANT)` assert alone (and A12-narrow-jobs, since cutover loses its escape) |
@@ -685,8 +747,8 @@ real-tree loop and the fixture rows both call it.
 | # | Mutation | Expected |
 |---|---|---|
 | 1 | fixture workflow calls `apps/web-platform/infra/scripts/x.sh` whose body runs `terraform plan` | predicate true (control passes); a predicate that always returns false makes it RED |
-| 3 | fixture script with no terraform command | predicate false (near-miss stays false); a predicate that always returns true makes it RED |
-| 4 | fixture planner script outside the main root | predicate false |
+| 2 | fixture script with no terraform command | predicate false (near-miss stays false); a predicate that always returns true makes it RED |
+| 3 | fixture planner script outside the main root | predicate false |
 
 ## Architecture Decision (ADR/C4)
 
@@ -728,13 +790,13 @@ recorded $0 plan with its 2026-12-01 read and moves no money; the post-mortem fl
 
 ### Pre-merge
 
-- [ ] AC1 residual sweep: `git grep -n -E 'cf-account-migration-imports|cf_migration_imports_enabled|cf_migration_import_app|cf-account-state-migrate|cf-account-migration-complete|cf-account-migrate\.yml|cf-account-migrate-alert|cf-account-migrate-job|cf-account-migrate-gate|test-cf-account-migration-bootstrap|cf-account-migration-bootstrap|CF_ACCOUNT_MIGRATION_BOOTSTRAP|20261120-013510-feat-one-shot-12931-cf-account-migration/bootstrap|cf-tunnel-host-predelete|run_scope_probe|swap-0b|feat-one-shot-12931-cf-account-migration/bootstrap|tests/scripts/cf-account-migration-bootstrap|gated by the account-migration check|\bCFAM_|\bcfam_|CF account migrate' -- ':!knowledge-base/project' ':!knowledge-base/engineering/operations/runbooks/cloudflare-account-migration.md' ':!knowledge-base/engineering/architecture/decisions/ADR-329-*' ':!knowledge-base/engineering/operations/post-mortems/*'` prints only lines from an explicit allow-list the work phase writes into the PR body (file + content anchor + expected count; expected: the two trimmed suites' header lines that name the deletion as history; `variables.tf:542`'s archived-rulings citation if kept; the `scripts/guard-vacuity-floor.test.sh` grounds paragraph for the predelete script, which that file's own rule keeps verbatim as promotion history (only `PROMOTED_FILES` loses the entry); and the `PJ_TRIPLES` history-comment line in `.claude/hooks/grep-q-pipe-guard.test.sh` that this PR prepends). Anything else is a failure; zero in `.github/`, `apps/` (except the allow-listed `variables.tf` line), `scripts/`, `plugins/`.
+- [ ] AC1 residual sweep: `git grep -n -E 'cf-account-migration-imports|cf_migration_imports_enabled|cf_migration_import_app|cf-account-state-migrate|cf-account-migration-complete|cf-account-migrate\.yml|cf-account-migrate-alert|cf-account-migrate-job|cf-account-migrate-gate|test-cf-account-migration-bootstrap|cf-account-migration-bootstrap|CF_ACCOUNT_MIGRATION_BOOTSTRAP|20261120-013510-feat-one-shot-12931-cf-account-migration/bootstrap|cf-account-migrate\b|cf-tunnel-host-predelete|run_scope_probe|swap-0b|feat-one-shot-12931-cf-account-migration/bootstrap|tests/scripts/cf-account-migration-bootstrap|gated by the account-migration check|\bCFAM_|\bcfam_|CF account migrate' -- ':!knowledge-base/project' ':!knowledge-base/engineering/operations/runbooks/cloudflare-account-migration.md' ':!knowledge-base/engineering/architecture/decisions/ADR-329-*' ':!knowledge-base/engineering/operations/post-mortems/*'` prints only lines from an explicit allow-list the work phase writes into the PR body (file + content anchor + expected count; expected: the two trimmed suites' header lines that name the deletion as history; the `scripts/guard-vacuity-floor.test.sh` grounds paragraph for the predelete script, which that file's own rule keeps verbatim as promotion history (only `PROMOTED_FILES` loses the entry); and the `PJ_TRIPLES` history-comment line in `.claude/hooks/grep-q-pipe-guard.test.sh` that this PR prepends). Anything else is a failure; zero in `.github/`, `apps/`, `scripts/` (except the `guard-vacuity-floor.test.sh` grounds paragraph) and `plugins/`.
 - [ ] AC2 every file in `## Files to Delete` is absent (`git ls-files <path>` prints nothing for each).
 - [ ] AC3 `grep -c -e cf-account-migration -e cfam_ -e CFAM_ .github/actions/infra-credentials/action.yml` prints `0`; the action still parses (`python3 -c 'import yaml,sys; yaml.safe_load(open(sys.argv[1]))' .github/actions/infra-credentials/action.yml`); `git diff origin/main -- .github/actions/infra-credentials/action.yml` shows only the removed gate block, the line-106 output-description reword and the 245-249 reword.
-- [ ] AC4 `terraform -chdir=apps/web-platform/infra validate` (after `init -backend=false`) passes, and the mocked `web-hosts-eu-pin` tftest passes with no undeclared-variable error or warning.
+- [ ] AC4 the four Phase 7 item 2 commands pass. What each proves: `validate` catches a dangling `var.`/`local.` reference ("Reference to undeclared input variable"); `test -filter=...web-hosts-eu-pin...` proves the remaining variable validations still hold. Neither catches a leftover `variables { cf_migration_imports_enabled = ... }` assignment (`terraform test` ignores an undeclared file-level variable silently); AC1's grep over `apps/` is the check for that.
 - [ ] AC5 `bash tests/scripts/test-cf-account-migration-scope.sh` green on the rebased tree (after #13274), with the A12-total floor set to the loader calls measured on that tree (expected main's floor minus 2, i.e. 59 today), A12-floor `10`, A12-narrow-set 11 rows, the `MIXED_OK` stale-name check and every Guard 1 mutation row RED where expected.
 - [ ] AC6 `bash tests/scripts/test-cf-account-migration-runbook.sh` green; every Guard 2 row and mutation present; its assertion floor re-measured.
-- [ ] AC7 `bun test plugins/soleur/test/invocation-axis.test.ts` (pins the runbook's `cf-token-scope` mention count, which Phase 5 changes), `bash plugins/soleur/test/scripts-shard-manifest.test.sh`, `bash plugins/soleur/test/scripts-shard-totality.test.sh`, `bash plugins/soleur/test/regenerate-shard-manifest.test.sh`, `bash scripts/lint-orphan-test-suites.sh`, `bash apps/web-platform/infra/run-registered-suites.sh --enumerate` (infra manifest consistency), `bash apps/web-platform/infra/tunnel-origin-relative-ingress.test.sh`, `bash plugins/soleur/test/cf-token-scope.test.sh`, the vitest files `plugins/soleur/test/terraform-target-parity.test.ts` and `apps/web-platform/test/seo-config-rules.test.ts`, `bash scripts/guard-vacuity-floor.test.sh`, the two argv-bearer-sweep parts, `bash .claude/hooks/grep-q-pipe-guard.test.sh`, the fixture-relative-assert suite, `bash plugins/soleur/test/merge-effect-class-parity.test.sh`, `bash plugins/soleur/test/fixture-relative-assert.test.sh` all green, run by name.
+- [ ] AC7 `bash tests/scripts/test-deploy-access-token-forget.sh`, `bun test plugins/soleur/test/invocation-axis.test.ts` (pins the runbook's `cf-token-scope` mention at `lines: 1`; Phase 5 must keep it there, else update the pin), `bash plugins/soleur/test/scripts-shard-manifest.test.sh`, `bash plugins/soleur/test/scripts-shard-totality.test.sh`, `bash plugins/soleur/test/regenerate-shard-manifest.test.sh`, `bash scripts/lint-orphan-test-suites.sh`, `bash apps/web-platform/infra/run-registered-suites.sh --enumerate` (infra manifest consistency), `bash apps/web-platform/infra/tunnel-origin-relative-ingress.test.sh`, `bash plugins/soleur/test/cf-token-scope.test.sh`, the vitest files `plugins/soleur/test/terraform-target-parity.test.ts` and `apps/web-platform/test/seo-config-rules.test.ts`, `bash scripts/guard-vacuity-floor.test.sh`, the two argv-bearer-sweep parts, `bash .claude/hooks/grep-q-pipe-guard.test.sh`, the fixture-relative-assert suite, `bash plugins/soleur/test/merge-effect-class-parity.test.sh`, `bash plugins/soleur/test/fixture-relative-assert.test.sh` all green, run by name.
 - [ ] AC8 C4: `bash plugins/soleur/test/c4-count-parity.test.sh` green; `model.likec4.json` regenerated; `apps/web-platform/test/c4-canonical-mirror.test.ts`, `c4-code-syntax.test.ts` and `c4-render.test.ts` green.
 - [ ] AC9 runbook: the banner, Ids-table cell, Halt stop sentence, the Phase 5 list in the ordered form of Phase 5 item 4, Phase 3 step 5 prerequisites and the token-done citations are present; the `verdict=cf-account-migration-in-progress` trigger is gone.
 - [ ] AC10 post-mortem: `status: resolved` in frontmatter and `## Status`; the recovery timestamps of Phase 6 item 1 present verbatim; action items exactly: #12931 resolved with PR numbers, #12982 and #12983 unchanged, #12988, #13301 and #13302 open.
