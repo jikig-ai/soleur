@@ -6,7 +6,7 @@
 - run_health_dir: .soleur/runs/feat-one-shot-13286-bastion-m2-hermetic-20261201T154242Z
 
 run_health_dir: .soleur/runs/feat-one-shot-13286-bastion-m2-hermetic-20261201T154242Z
-cto_spawns=1
+cto_spawns=2
 
 ### Errors
 None that blocked planning. Full deepen fan-out skipped (proportional).

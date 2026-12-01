@@ -54,7 +54,7 @@
 #
 # ROWS. B1 healthy (+ B1-E egress probes, B1-P PartOf/refresh, P7 private-ip stanza), B2 reboot branch
 # (two boots), M1 conffile, M2 preserve_sources_list removed (dies at connect() with tcp/80 closed, whatever
-# the archive answers; never declined), F1 egress_load fatal, F1-M flush removed, FA NTP user dropped, B1-C
+# the archive answers; never declined once booted), F1 egress_load fatal, F1-M flush removed, FA NTP user dropped, B1-C
 # cloud-faithful. 9 boots in three waves of up to three.
 #
 # VERDICTS. PASS, FAIL, SKIP (a boot row declined by the archive, ADR-188; never a PASS, CTO Q7) or
@@ -105,6 +105,8 @@ APT_LIB="$DIR/lib/apt-bounded.sh"
 TAB=$'\t'
 
 # ── Constants (the budget is derived from these; CTO Q14) ───────────────────────────────────────
+PRE_BUILD_S=70      # job start to the build's start, measured under 70 s over 30 jobs (#13286)
+POST_DEADLINE_S=45  # deadline to the job's end: re-probe, verdict, failure upload (#13286)
 BOOT_CAP_S=150      # per boot: about 2x the slowest single boot measured (73 s)
 BUILD_CAP_S=300     # both fixture images, cold
 APT_BUDGET_S=270    # apt seconds shared by the two image builds: three 90 s attempts (lib/apt-bounded.sh)
@@ -116,7 +118,7 @@ declare -A ROW_MODE=([B1]=settled [B2]=reboot [M1]=settled [M2]=settled [F1]=set
 declare -A ROW_IMG=([B1]=min [B2]=min [M1]=min [M2]=min [F1]=min [F1-M]=min [FA]=min [B1-C]=cloud)
 # Assertions each row makes (its assert_* function); a row that makes a different number is a FAIL.
 declare -A ROW_CASES=([B1]=21 [B2]=6 [M1]=4 [M2]=5 [F1]=3 [F1-M]=5 [FA]=2 [B1-C]=10)
-STATIC_CASES=83
+STATIC_CASES=84
 
 # IMAGE_ASSUMED — the declared contract with the Hetzner image (ADR-327 amendment) AND the minimal
 # fixture's install list: packages the template uses but never installs, and the users its rules or
@@ -623,6 +625,12 @@ def main(a):
         if p7:
             open(out + "/p7.sh", "w").write("D=/var/lib/brh/p7.detail\n" + p7 + "\n")
         return
+    if cmd == "deleted":
+        x = open(a[1]).read().splitlines(); y = open(a[2]).read().splitlines()
+        d = [l for l in difflib.ndiff(x, y) if l[:2] in ("- ", "+ ")]
+        if [l[2:].strip() for l in d] != a[3:] or any(not l.startswith("- ") for l in d):
+            die("diff is %s" % d[:4])
+        print("exactly the deleted lines: %s" % " / ".join(a[3:])); return
     if cmd == "onelinediff":
         x = open(a[1]).read().splitlines(); y = open(a[2]).read().splitlines()
         d = [l for l in difflib.ndiff(x, y) if l[:2] in ("- ", "+ ")]
@@ -731,18 +739,12 @@ systemctl mask systemd-sysctl.service systemd-binfmt.service systemd-modules-loa
 rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_*
 cloud-init --version
 SH
-  # The image build's apt config, https only. The URIs keep the trailing slash: B1's sources_https compares
+  # The image build's apt config, https only, one host (the archive also serves noble-security). The URIs keep the trailing slash: B1's sources_https compares
   # the slashless form, so a copy left in the image would red B1.
   cat > "$WORK/recipe/https.sources" <<'SRCS'
 Types: deb
 URIs: https://archive.ubuntu.com/ubuntu/
-Suites: noble noble-updates
-Components: main
-Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
-
-Types: deb
-URIs: https://security.ubuntu.com/ubuntu/
-Suites: noble-security
+Suites: noble noble-updates noble-security
 Components: main
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 SRCS
@@ -753,10 +755,17 @@ Acquire::https::CaInfo "/recipe/ca.crt";
 CONF
   # Both builds run this before apt: apt only warns about a missing APT_CONFIG, and 94 is never a decline.
   cat > "$WORK/recipe/https-check.sh" <<'SH'
-case "$(apt-config shell S Dir::Etc::sourcelist P Dir::Etc::sourceparts 2>/dev/null)" in
-  *recipe/https.sources*P=?-?) [ -s /recipe/ca.crt ] && ! grep -q http: /recipe/https.sources ;;
-  *) false ;;
-esac || { echo "BRH_BUILD_NOT_HTTPS: apt does not read the https recipe, or the CA bundle is empty" >&2; exit 1; }
+r=""
+eval "$(apt-config shell S Dir::Etc::sourcelist P Dir::Etc::sourceparts C Acquire::https::CaInfo 2>/dev/null)"
+[ "${S:-}" = /recipe/https.sources ] || r="$r sourcelist=${S:-unset}"
+[ "${P:-}" = - ] && [ ! -e /etc/apt/- ] || r="$r sourceparts=${P:-unset}"
+[ "${C:-}" = /recipe/ca.crt ] && [ -s /recipe/ca.crt ] || r="$r cainfo=${C:-unset}"
+U="$(grep '^URIs:' /recipe/https.sources 2>/dev/null)"
+[ -n "$U" ] && ! printf '%s\n' "$U" | grep -qv '^URIs: https://[^ ]*/$' || r="$r uris=[$U]"
+grep -q 'http:' /recipe/https.sources 2>/dev/null; [ $? -eq 1 ] || r="$r plain-http-or-unreadable"
+! grep -qi '^Trusted:' /recipe/https.sources || r="$r trusted"
+! apt-config dump 2>/dev/null | grep -qiE '(Verify-Peer|Verify-Host) "(false|0|no)"|Allow(Insecure|Downgrade|Unauthenticated)[^ ]* "(true|1|yes)"' || r="$r verify-off"
+[ -z "$r" ] || { echo "BRH_BUILD_NOT_HTTPS:$r" >&2; exit 1; }
 SH
   # BRH_FAKE_HANG names the reads that hang (sync reason unit show-nft show-egress show-st).
   cat > "$WORK/fake/journalctl" <<'SH'
@@ -793,7 +802,10 @@ rk() { # <label> <rc> [detail]: a row assertion, buffered until the row is class
 }
 rf() { cat "$RD/f/$1" 2>/dev/null; }
 rc_is() { [ "$(rf "$1")" = "$2" ]; }
-eacces80() { grep -qE 'archive\.ubuntu\.com:80 .*connect \(13: Permission denied\)' "$1" 2>/dev/null; } # <log>: apt's own error names the closed plain-http port
+eacces80() { # <log>: apt's own error names the closed plain-http port of archive.ubuntu.com, errno 13
+  grep -qE '(^|[^.[:alnum:]-])archive\.ubuntu\.com:80 \([^)]*\)\. - connect \(13: Permission denied\)' "$1" 2>/dev/null
+}
+closed80() { rc_is rules.rc 2 && grep -q 'Permission denied' "$RD/f/rules.out" 2>/dev/null; } # tcp/80 still unroutable at the end
 row_stage() { # the stage a failed row died at: its fatal, else the apt process alive at the cap
   local s
   s="$(python3 "$PRED" fatalstage "$RD/capture-boot.log" "$SRC" 2>/dev/null)"
@@ -828,7 +840,7 @@ flush_row() {
     # M1's designed fatal is apt_install: it is an environment decline only when the conffile marker
     # (the property M1 exists for) is absent. Measured under an archive outage (Test Scenario 4):
     # `apt-get update` exits 0 on a dead mirror, so rows die at apt_install; the cloud-faithful image
-    # already carries every package, so B1-C dies at apt_path (the M2 widening, same reason).
+    # already carries every package, so B1-C dies at apt_path.
     [ "$ROW" = M1 ] && grep -q 'conffile prompt' "$RD/cloud-init-output.log" 2>/dev/null && stg=designed
     # M2 dies at connect(), without the archive: a red M2 that booted is a FAIL, never a decline.
     [ "$ROW" = M2 ] && stg=designed
@@ -1069,7 +1081,11 @@ do_renders() {
     else chk "render $1: $2 (anchor landed, render ok)" 1 "$out $(head -c 300 "$R/$5.yml.err" 2>/dev/null)"; fi
   }
   mrow M1 "the baseline written at /etc/nftables.conf" "$A_M1_FROM" "$A_M1_TO" m1
-  mrow M2 "apt preserve_sources_list deleted" "$A_M2_FROM" "" m2
+  # M2's render differs from the real one by exactly the two deleted lines (the anchor's content is pinned).
+  if out="$(mutate M2 "$TPL" "$R/m2.tpl" "$A_M2_FROM" "")" && render "$R/m2.tpl" "$EGRESS_SH" "$R/m2.yml" \
+     && out="$(pred deleted "$R/real.yml" "$R/m2.yml" 'apt:' 'preserve_sources_list: true')"; then
+    chk "render M2: apt preserve_sources_list deleted (anchor landed, render ok)" 0; ROW_RENDER[M2]="$R/m2.yml"
+  else chk "render M2: apt preserve_sources_list deleted (anchor landed, render ok)" 1 "$out $(head -c 300 "$R/m2.yml.err" 2>/dev/null)"; fi
   mrow FA "systemd-timesyncd dropped from the apt_install list" "$A_FA_FROM" "$A_FA_TO" fa
   if render "$TPL" "$EGRESS_SH" "$R/f1.yml" nx-ingest.invalid && out="$(python3 -c '
 import sys
@@ -1243,24 +1259,31 @@ reprobe() { # the classification-time probe (an outage that began mid-run), once
 }
 
 # M2's attribution predicate, offline: the rule's EACCES line, and the near misses that are not it.
-_e=" "
-for _c in "Err:1 http://archive.ubuntu.com/ubuntu noble Release|Cannot initiate the connection to archive.ubuntu.com:80 (185.125.190.81). - connect (13: Permission denied)" \
+_e=""
+for _c in "eacces|Cannot initiate the connection to archive.ubuntu.com:80 (185.125.190.81). - connect (13: Permission denied)" \
           "404|Err:4 http://archive.ubuntu.com/ubuntu UNAVAILABLE Release  404  Not Found [IP: 185.125.190.81 80]" \
           "timeout|Could not connect to archive.ubuntu.com:80 (185.125.190.81), connection timed out" \
+          "refused|Cannot initiate the connection to archive.ubuntu.com:80 (185.125.190.81). - connect (111: Connection refused)" \
+          "unreachable|Cannot initiate the connection to archive.ubuntu.com:80 (185.125.190.81). - connect (101: Network is unreachable)" \
+          "port443|Cannot initiate the connection to archive.ubuntu.com:443 (185.125.190.81). - connect (13: Permission denied)" \
+          "mirror|Cannot initiate the connection to de.archive.ubuntu.com:80 (141.30.62.22). - connect (13: Permission denied)" \
           "security|Cannot initiate the connection to security.ubuntu.com:80 (185.125.190.82). - connect (13: Permission denied)"; do
-  eacces80 <(printf '%s\n' "${_c#*|}"); _e="$_e$? "
+  eacces80 <(printf '%s\n' "${_c#*|}"); _e="$_e${_c%%|*}=$? "
 done
-chk "M2 evidence: only apt's EACCES line for archive.ubuntu.com:80 counts (not a 404, a timeout or security.ubuntu.com)" "$([ "$_e" = " 0 1 1 1 " ]; echo $?)" "rcs:$_e"
-# A booted M2 is never declined (its death needs no answer from the archive); every other row still is.
-_dec() { # <row>: "skipped/failed" for one failed assertion at an apt_update fatal with both probes failing
+chk "M2 evidence: only apt's EACCES line for archive.ubuntu.com:80 counts (not a 404, a timeout, another errno, port, host or mirror)" \
+  "$([ "$_e" = "eacces=0 404=1 timeout=1 refused=1 unreachable=1 port443=1 mirror=1 security=1 " ]; echo $?)" "$_e"
+# A booted M2 is never declined (its death needs no answer from the archive); F1 and B2 still are.
+_decline() { # <row> <dir> <probe ok 0|1>: "skipped/failed" for one failed assertion, the reprobe failing
   assert_fixture_dir "$WORK"
   ( cases=0; passes=0; fails=0; SKIPPED_ASSERTIONS=0; FAILURES=(); SKIPPED_ROWS=(); RB=(); ROW="$1"; ROW_CASES[$1]=1
-    PROBE_OK=0; REPROBE_DONE=1; REPROBE_OK=0; RD="$WORK/st-dec"; SRC=198.18.0.10
+    PROBE_OK="$3"; REPROBE_DONE=1; REPROBE_OK=0; RD="$WORK/$2"; SRC=198.18.0.10
     rk d 1 d; flush_row >/dev/null 2>&1; printf '%s/%s' "$SKIPPED_ASSERTIONS" "$fails" )
 }
-mkdir -p "$WORK/st-dec/f"; ev "${ST_FATAL}apt_update" fatal > "$WORK/st-dec/capture-boot.log"
-chk "verdict: with both probes failing, a row dead at apt_update is declined (F1) but M2 fails" \
-  "$([ "$(_dec F1)" = 1/0 ] && [ "$(_dec M2)" = 0/1 ]; echo $?)" "skipped/failed F1=$(_dec F1) M2=$(_dec M2)"
+mkdir -p "$WORK/st-dec/f" "$WORK/st-cap/f"; ev "${ST_FATAL}apt_update" fatal > "$WORK/st-dec/capture-boot.log"
+: > "$WORK/st-cap/capture-boot.log"; echo cap > "$WORK/st-cap/f/end"; echo '123 apt-get install -y nftables' > "$WORK/st-cap/f/boot.cap-apt"
+_d="F1=$(_decline F1 st-dec 0) B2=$(_decline B2 st-dec 0) F1-one-probe=$(_decline F1 st-dec 1) F1-cap=$(_decline F1 st-cap 0) M2=$(_decline M2 st-dec 0) M2-one-probe=$(_decline M2 st-dec 1) M2-cap=$(_decline M2 st-cap 0)"
+chk "verdict: a row dead at apt_update or capped in apt_install, with a probe failing, is declined (F1, B2) but M2 fails" \
+  "$([ "$_d" = "F1=1/0 B2=1/0 F1-one-probe=1/0 F1-cap=1/0 M2=0/1 M2-one-probe=0/1 M2-cap=0/1" ]; echo $?)" "skipped/failed $_d"
 
 # ── Fixture images (built once per run, reused by content tag) ─────────────────────────────────
 DEADLINE_S=$BUILD_CAP_S
@@ -1269,9 +1292,11 @@ for w in "${WAVES[@]}"; do
   DEADLINE_S=$((DEADLINE_S + worst * BOOT_CAP_S))
 done
 printf 'deadline: %ss = build cap %ss + per wave (worst row boots x %ss per boot)\n' "$DEADLINE_S" "$BUILD_CAP_S" "$BOOT_CAP_S"
+# The CI job's ceiling must hold the suite's own verdict: exactly one timeout-minutes in the job's block.
+_tm="$(awk '/^  bastion-boot-rehearsal:/{f=1; next} f && /^  [a-z]/{exit} f && /^    timeout-minutes:/{print $2}' "$ROOT/.github/workflows/infra-validation.yml")"
+chk "budget: the CI job's timeout-minutes x 60 >= ${PRE_BUILD_S} s before the build + the ${DEADLINE_S} s deadline + ${POST_DEADLINE_S} s after it" \
+  "$([[ "$_tm" =~ ^[0-9]+$ ]] && [ $((_tm * 60)) -ge $((PRE_BUILD_S + DEADLINE_S + POST_DEADLINE_S)) ]; echo $?)" "timeout-minutes=[$_tm]"
 WEEK="$(date -u +%G-W%V)"
-IMG_MIN="brh-fixture:min-$( { printf '%s\n' "$UBUNTU_BASE" "${MIN_PKGS[*]}" "$WEEK"; cat "$WORK/recipe/debs.sh" "$WORK/recipe/post.sh" "$WORK/recipe/https.sources" "$WORK/recipe/apt-https.conf"; } | sha256sum | cut -c1-12)"
-IMG_CLOUD="brh-fixture:cloud-$(printf '%s\n' "$IMG_MIN" "${CLOUD_IMAGE_PKGS[*]}" "$WEEK" | sha256sum | cut -c1-12)"
 T_BUILD0=$SECONDS
 SKIP_ALL=""
 build_images() {
@@ -1303,7 +1328,8 @@ build_images() {
     if [ "$rc" -ne 0 ]; then
       docker rm -f "brh-$$-build" >/dev/null 2>&1
       BUILD_FAIL="minimal image build rc=$rc: $(gd_apt_out_tail "$WORK/build-min.log" 6 | tr '\n' ' ' | head -c 600)"
-      [ "$rc" -eq 100 ] && BUILD_DECLINE=1
+      # A certificate failure is a harness fault, never the archive's (the probe uses the host's own trust).
+      [ "$rc" -eq 100 ] && ! grep -q 'Certificate verification failed' "$WORK/build-min.log" && BUILD_DECLINE=1
       return 1
     fi
     if ! docker commit "brh-$$-build" "$IMG_MIN" >/dev/null; then BUILD_FAIL="docker commit failed"; return 1; fi
@@ -1325,7 +1351,7 @@ build_images() {
     if [ "$rc" -ne 0 ]; then
       docker rm -f "brh-$$-buildc" >/dev/null 2>&1
       BUILD_FAIL="cloud-faithful layer build rc=$rc: $(gd_apt_out_tail "$WORK/build-cloud.log" 6 | tr '\n' ' ' | head -c 600)"
-      [ "$rc" -eq 100 ] && BUILD_DECLINE=1
+      [ "$rc" -eq 100 ] && ! grep -q 'Certificate verification failed' "$WORK/build-cloud.log" && BUILD_DECLINE=1
       return 1
     fi
     if ! docker commit "brh-$$-buildc" "$IMG_CLOUD" >/dev/null; then BUILD_FAIL="docker commit failed"; return 1; fi
@@ -1337,6 +1363,9 @@ img_run() { # <image> <dir mounted at /x, read-only> <script>: a throwaway, netw
   docker run --rm --network none -v "$2:/x:ro" "$1" sh -c "$3"
 }
 BUILD_FAIL=""; BUILD_DECLINE=0
+# The tag covers the recipe, the https check and the build steps, so an image built another way is never reused.
+IMG_MIN="brh-fixture:min-$( { printf '%s\n' "$UBUNTU_BASE" "${MIN_PKGS[*]}" "$WEEK"; cat "$WORK/recipe/debs.sh" "$WORK/recipe/post.sh" "$WORK/recipe/https.sources" "$WORK/recipe/apt-https.conf" "$WORK/recipe/https-check.sh"; declare -f build_images; } | sha256sum | cut -c1-12)"
+IMG_CLOUD="brh-fixture:cloud-$(printf '%s\n' "$IMG_MIN" "${CLOUD_IMAGE_PKGS[*]}" "$WEEK" | sha256sum | cut -c1-12)"
 if ! build_images; then
   if [ "$BUILD_DECLINE" -eq 1 ] && { [ "$PROBE_OK" -eq 0 ] || { reprobe; [ "$REPROBE_OK" -eq 0 ]; }; }; then
     SKIP_ALL="image build declined by the archive ($BUILD_FAIL) with the archive probe failing: $PROBE_LINE ${REPROBE_LINE}"
@@ -1462,7 +1491,7 @@ gather() { # <row>: boots the row and copies its evidence out; never a verdict (
     echo "docker cp of the fixture CA failed" > "$RD/f/harness"; return 1
   fi
   boot_once() { # <tag>: start, contain, wait for a terminal cloud-init status, the container's exit or the cap
-    local tag="$1" t0 i n0 n1
+    local tag="$1" t0 i n0 n1 why
     docker start "$C" >/dev/null 2>"$RD/f/$tag.start.err" || { echo "docker start failed" > "$RD/f/harness"; return 1; }
     t0=$SECONDS
     for i in $(seq 1 60); do X true 2>/dev/null && break; sleep 0.25; done
@@ -1470,8 +1499,14 @@ gather() { # <row>: boots the row and copies its evidence out; never a verdict (
     X ip addr add 10.0.1.70/32 dev lo 2>/dev/null
     # tcp/80 closed in the netns: apt's plain-http connect() fails at once, so M2 needs no archive answer.
     # B2 boots the real template under the same rule and must end ready, so the mutation is what kills M2.
-    case "$row" in M2|B2) X ip rule add pref 1 ipproto tcp dport 80 prohibit 2>"$RD/f/$tag.rule.err" \
-      || { echo "tcp/80 not closed: $(head -c 200 "$RD/f/$tag.rule.err")" > "$RD/f/harness"; return 1; } ;; esac
+    # The add is not the proof: the route lookup for the archive's port 80 must be refused, on every boot.
+    case "$row" in M2|B2)
+      why=""
+      if ! X ip rule add pref 1 ipproto tcp dport 80 prohibit 2>"$RD/f/$tag.rule.err"; then why="$(head -c 200 "$RD/f/$tag.rule.err")"
+      elif X ip route get "$ARCHIVE_IP" ipproto tcp dport 80 > "$RD/f/$tag.rule.err" 2>&1 || ! grep -q 'Permission denied' "$RD/f/$tag.rule.err"; then
+        why="the archive's port 80 still routes: $(head -c 200 "$RD/f/$tag.rule.err")"; fi
+      [ -z "$why" ] || { echo "tcp/80 not closed: $why" > "$RD/f/harness"; docker rm -f "$C" >/dev/null 2>&1; return 1; } ;;
+    esac
     n0="$(X sh -c 'cat /var/lib/brh/reboot.log 2>/dev/null | wc -l' 2>/dev/null)"
     while :; do
       if [ "$(docker inspect -f '{{.State.Running}}' "$C" 2>/dev/null)" != true ]; then echo exited > "$RD/f/$tag.end"; break; fi
@@ -1517,7 +1552,7 @@ gather() { # <row>: boots the row and copies its evidence out; never a verdict (
     fact ruleset 'nft list ruleset'
     fact settle 'test -e /var/lib/soleur/kernel-settle'
     fact reboot 'cat /var/lib/brh/reboot.log'
-    fact rules 'ip rule show'
+    fact rules "ip route get $ARCHIVE_IP ipproto tcp dport 80"
   fi
   if [ "$row" = B1 ] && [ "$(cat "$RD/f/end")" = terminal ]; then
     # P7: the rendered private-ip stanza, run with the address present and after deleting it.
@@ -1643,8 +1678,8 @@ assert_B2() {
   selftest_rk
   rk "the first boot took the reboot branch: reboot.log has exactly one line and the container stopped" \
     "$([ "$(grep -c reboot "$RD/f/reboot.out" 2>/dev/null)" = 1 ] && rc_is boot1.end exited; echo $?)" "reboot.log=[$(rf reboot.out)] boot1=$(rf boot1.end)"
-  out="$(pred status_ok "$RD/f/status.json")" && rc_is rules.rc 0 && grep -q 'dport 80 prohibit' "$RD/f/rules.out"
-  rk "after docker start (boot two), status done, errors [], with tcp/80 closed as in M2" $? "$out rules=[$(rf rules.out)]"
+  out="$(pred status_ok "$RD/f/status.json")" && closed80
+  rk "after docker start (boot two), status done, errors [], with tcp/80 closed as in M2" $? "$out route=[$(rf rules.out)] rc=$(rf rules.rc)"
   out="$(pred trail --port 443 "$RD/capture-boot.log" "$SRC" "$HID" "${REBOOT_TRAIL[@]}" count:runcmd_start=2 count:kernel_reboot=1)"
   rk "trail runcmd_start, kernel_reboot, runcmd_start, egress_load, cloud_init_complete, fresh_boot_ready; exactly 2 runcmd_start, 1 kernel_reboot; zero fatals" $? "$out"
   rk "/var/lib/soleur/kernel-settle exists" "$(rc_is settle.rc 0; echo $?)" "rc=$(rf settle.rc)"
@@ -1661,9 +1696,12 @@ assert_M2() {
   local out
   selftest_rk
   out="$(pred sources_http "$RD/f/sources.out")"; rk "cc_apt_configure rewrote ubuntu.sources to http://" $? "$out"
-  rk "apt's own error names the closed plain-http port (archive.ubuntu.com:80, EACCES)" "$(eacces80 "$RD/cloud-init-output.log"; echo $?)"
-  # Not apt_path: it is reachable only after tcp/80 answered.
-  out="$(pred fatal "$RD/capture-boot.log" "$SRC" "$HID" apt_update,apt_install)"; rk "a fatal at apt_update or apt_install" $? "$out"
+  # The EACCES line, the port still closed at the end, and no answer from any server on :80 (none is consumed).
+  rk "apt's own error names the closed plain-http port (archive.ubuntu.com:80, EACCES); no :80 server answered" \
+    "$(eacces80 "$RD/cloud-init-output.log" && closed80 && ! grep -qE '\[IP: [0-9a-f.:]+ 80\]' "$RD/cloud-init-output.log"; echo $?)" \
+    "$(grep -m2 -E 'Cannot initiate|\[IP: ' "$RD/cloud-init-output.log" 2>/dev/null | tr '\n' ' ') route=[$(rf rules.out)] rc=$(rf rules.rc)"
+  # Only apt_update: with tcp/80 refused and the image's lists empty, `apt-get update` exits 100 (measured).
+  out="$(pred fatal "$RD/capture-boot.log" "$SRC" "$HID" apt_update)"; rk "a fatal at apt_update" $? "$out"
   out="$(pred absent "$RD/capture-boot.log" "$SRC" "$HID" "$ST_READY")"; rk "no fresh_boot_ready" $? "$out"
 }
 assert_F1() {
@@ -1714,9 +1752,9 @@ fi
 if [ -n "$PARTIAL" ]; then
   BRH_PARTIAL_MIN=$STATIC_CASES; for r in "${SELECTED[@]}"; do BRH_PARTIAL_MIN=$((BRH_PARTIAL_MIN + ROW_CASES[$r])); done
 fi
-# 83 static assertions + 56 row assertions (B1 21, B2 6, M1 4, M2 5, F1 3, F1-M 5, FA 2, B1-C 10); a
+# 84 static assertions + 56 row assertions (B1 21, B2 6, M1 4, M2 5, F1 3, F1-M 5, FA 2, B1-C 10); a
 # subset run (PARTIAL only) floors at BRH_PARTIAL_MIN, folded into the condition so the literal stays adjacent.
-MIN_CASES=139
+MIN_CASES=140
 if [ $(( ${passes:-0} + ${fails:-0} + ${SKIPPED_ASSERTIONS:-0} )) -lt "${BRH_PARTIAL_MIN:-$MIN_CASES}" ]; then
   VERDICT_REASON="floor: too few assertions ran"
   printf 'bastion-runcmd-rehearsal: FAIL (only %d assertions ran or were skipped; floor %d)\n' "$(( ${passes:-0} + ${fails:-0} + ${SKIPPED_ASSERTIONS:-0} ))" "${BRH_PARTIAL_MIN:-$MIN_CASES}" >&2; exit 1

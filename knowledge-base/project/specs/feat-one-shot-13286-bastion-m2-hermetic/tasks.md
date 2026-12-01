@@ -7,10 +7,11 @@ plan: knowledge-base/project/plans/2026-12-01-chore-bastion-rehearsal-m2-without
 
 ## 1. M2 (red first)
 
-- [x] 1.1 `assert_M2`: `eacces80` helper, its offline row and the attribution assertion; fatal narrowed to `apt_update,apt_install`; `ROW_CASES[M2]` 5
-- [x] 1.2 Run `BRH_ROWS=M2`, record the red for the PR body
+- [x] 1.1 `assert_M2`: `eacces80` helper, its offline row and the attribution assertion; fatal narrowed to `apt_update` (review amendment); `ROW_CASES[M2]` 5
+- [x] 1.2 Run `BRH_ROWS=M2`, record the red (`/var/tmp/brh13286/red.log`)
+- [ ] 1.2b Put the red in the PR body (AC5)
 - [x] 1.3 `boot_once`: `ip rule` for `M2|B2`, failure writes `f/harness` and returns 1
-- [x] 1.4 `fact rules 'ip rule show'`; B2's status assertion requires the rule and its label names it
+- [x] 1.4 `fact rules` (review: `ip route get` for the archive's port 80); B2's status assertion requires the rule and its label names it
 - [x] 1.5 `flush_row`: `[ "$ROW" = M2 ] && stg=designed`
 - [x] 1.6 Offline decline self-test after `reprobe()` (F1 declined, M2 failed)
 

@@ -78,8 +78,9 @@ Green ones spent up to 140 s. The ADR-recorded logs are jobs 139848520337, 14186
 - `docker commit` keeps container env, so `-e APT_CONFIG` would be baked into the image.
 
 **Deadline.** `DEADLINE_S` = build cap + 600 s of boot waves, counted from the build's start. Job `timeout-minutes` is 18 (1080 s).
-Measured: 21 to 64 s from the job's start to the build's start (64 s with both archive probes timing out), then up to 45 s for a last re-probe
-(30 s), the verdict and the failure upload (3 to 10 s). 64 + 900 + 45 = 1009 s.
+Measured over 30 jobs: 25 to 67 s from the job's start to the build's start (66.6 s in job 141861473795, with both archive probes timing out), so
+under 70 s; then up to 45 s for a last re-probe, the verdict and the failure upload. 70 + 900 + 45 = 1015 s of 1080 s. Review amendment (CTO,
+2026-12-01): one static assertion pins the job's `timeout-minutes` x 60 >= `PRE_BUILD_S` (70) + `DEADLINE_S` + `POST_DEADLINE_S` (45).
 
 **Guards that read this file.** `apt-bounded.test.sh` row A10 (arm line, mount token, `|| exit $?`, no raw apt verb in a
 `.test.sh`), `guard-vacuity-floor.test.sh` (the `MIN_CASES` literal next to its check), `fixture-relative-assert`,
@@ -114,7 +115,7 @@ Keyword-triggered (`timeout`). No sshd, firewall or host fix is proposed; the ti
 
 - L3 firewall allow-list: not verified, not relevant (no inbound path, no Hetzner host).
 - L3 DNS and routing: verified from the logs; names resolve (185.125.190.81 or 104.20.28.246) and connects or reads time out.
-- L7 TLS: at 12:57Z and 13:49Z https probes connected and then read 0 bytes. https does not remove an archive outage.
+- L7 TLS: at 12:49Z, 12:53Z and 13:49Z https probes timed out with 0 bytes received (at 12:57Z the archive probe timed out before connecting). https does not remove an archive outage.
 - L7 application: none claimed.
 
 ## User-Brand Impact
@@ -165,8 +166,9 @@ Content anchors, not line numbers. Assertions first (red), then the mechanism (g
 
 1. A helper `eacces80 <log>` greps `archive\.ubuntu\.com:80 .*connect \(13: Permission denied\)`. `assert_M2` calls it before the fatal check:
    `rk "apt's own error names the closed plain-http port (archive.ubuntu.com:80, EACCES)"`. One offline `chk` drives it: rc 0 on the measured line; rc 1 on the 404 line, on a
-   `Could not connect ... connection timed out` line and on a `security.ubuntu.com`-only EACCES line. Narrow the fatal to `apt_update,apt_install` and its label to match: `apt_path` is
-   reachable only after tcp/80 answered. `apt_install` stays, since the template's `apt-get update` has no `--error-on=any` and exits 0 on a dead mirror when the suite is valid.
+   `Could not connect ... connection timed out` line and on a `security.ubuntu.com`-only EACCES line. Narrow the fatal to `apt_update` and its label to match: `apt_path` is
+   reachable only after tcp/80 answered. Review amendment (CTO, 2026-12-01): `apt_install` dropped, since under EACCES with the image's lists empty `apt-get update` exits 100
+   (measured), so the template's update loop dies at `apt_update`; the dead-mirror exit 0 holds only when a :80 server answers.
 2. Run `BRH_ROWS=M2`: the new assertion must be red against today's `gather`. Record it in the PR body.
 3. `boot_once`, directly after `X ip addr add 10.0.1.70/32 dev lo`: for `M2|B2` only, `X ip rule add pref 1 ipproto tcp dport 80 prohibit`,
    stderr to `$RD/f/$tag.rule.err`. A non-zero rc writes `tcp/80 not closed: ...` to `$RD/f/harness` and returns 1. It runs on every boot of the row (B2 starts twice).
@@ -179,8 +181,8 @@ Content anchors, not line numbers. Assertions first (red), then the mechanism (g
 ### Phase 2 — the fixture build
 
 1. `write_helpers` gains two static recipe files, heredocs like `debs.sh`:
-   - `recipe/https.sources`: deb822, `https://archive.ubuntu.com/ubuntu/` (`noble noble-updates`) and `https://security.ubuntu.com/ubuntu/` (`noble-security`),
-     `Components: main`, the Ubuntu archive keyring. Both URIs **keep the trailing slash**: B1's `sources_https` compares the slashless form exactly, so even a
+   - `recipe/https.sources`: deb822, one stanza `https://archive.ubuntu.com/ubuntu/` (`noble noble-updates noble-security`; review amendment, CTO 2026-12-01:
+     one host, the archive also serves noble-security), `Components: main`, the Ubuntu archive keyring. The URI **keeps the trailing slash**: B1's `sources_https` compares the slashless form exactly, so even a
      verbatim copy into the image reds B1 if the template stops writing its own. One comment says so.
    - `recipe/apt-https.conf`: `Dir::Etc::sourcelist "/recipe/https.sources";`, `Dir::Etc::sourceparts "-";`, `Acquire::https::CaInfo "/recipe/ca.crt";`
 2. The host CA bundle: `cp -L /etc/ssl/certs/ca-certificates.crt "$WORK/recipe/ca.crt"` at the top of `build_images`, before any arm line; a failure sets `BUILD_FAIL` and returns 1.
@@ -194,7 +196,7 @@ Content anchors, not line numbers. Assertions first (red), then the mechanism (g
 
 ### Phase 3 — counts and text
 
-1. `ROW_CASES[M2]` 4 → 5; `STATIC_CASES` 81 → 83; `MIN_CASES` 136 → 139 (83 static + 56 row) and its comment.
+1. `ROW_CASES[M2]` 4 → 5; `STATIC_CASES` 81 → 84; `MIN_CASES` 136 → 140 (84 static + 56 row) and its comment (the third static row is the review's job-timeout assertion).
 2. Header: the M2 entry under ROWS; one divergence-table row: "tcp/80 closed in the netns of M2 and B2" leaves untested "the real host, where :80 answers until
    egress_load, so the same mutation would die at `apt_path`". Word it as independent of the archive's answer, not as hermetic:
    host DNS at script start and the image build still need the network.
@@ -224,7 +226,7 @@ Content anchors, not line numbers. Assertions first (red), then the mechanism (g
 | 3 | `ip rule` moved to after the wait loop (reorder) | M2 EACCES FAIL; B2 HARNESS (boot one's container has exited) |
 | 4 | `ip rule` command made to fail (`dport 80 bogus`) | M2 and B2 HARNESS; the run ends `rows booted N + skipped unbooted 0 != rows selected M` |
 | 5 | Rule written as `dport 443` | B2 FAIL (the real template cannot reach apt) and M2 EACCES FAIL |
-| 6 | Rule removed from B2 (case arm `M2)` only) | B2's status assertion FAIL: its `ip rule show` evidence lacks the rule |
+| 6 | Rule removed from B2 (case arm `M2)` only) | B2's status assertion FAIL: its `ip rule show` evidence lacks the rule (review: now `ip route get` for the archive's port 80 must be refused) |
 | 7 | `stg=designed` for M2 removed | Decline self-test FAIL |
 | 8 | Dispatch: `assert_M2` replaced by `:` | `ROW_CASES` mismatch FAIL |
 | 9 | `eacces80` weakened to match anything | Its offline row FAIL |
@@ -251,6 +253,7 @@ Content anchors, not line numbers. Assertions first (red), then the mechanism (g
 | 5 | `sourceparts "-"` line dropped | Build FAIL, rc 94 |
 | 6 | One URI in `https.sources` set to `http://` | Build FAIL, rc 94 |
 | 7 | The `export APT_CONFIG` dropped from the cloud build | Build FAIL, rc 94 |
+| 8-15 | Review: sources missing or empty, CaInfo dropped, Verify-Peer false, AllowInsecureRepositories true, `Trusted: yes`, a `mirror://` or `ftp://` URI, `/etc/apt/-` present | The check refuses each, measured in the fixture image |
 
 ## Observability
 
@@ -328,12 +331,12 @@ claim a rate. The rate is read later from this merge, per ADR-327's re-read, as 
 
 Pre-merge:
 
-- [x] AC1 Full local run ends `PASS (139 assertions, 0 failed)` from a cold build, with the deadline line at 900 s.
+- [x] AC1 Full local run ends `PASS (140 assertions, 0 failed)` from a cold build, with the deadline line at 900 s.
 - [x] AC2 `BRH_ARCHIVE_PIN=192.0.2.1 BRH_ROWS=M2` with images cached: M2's five assertions pass.
 - [ ] AC3 The PR's `bastion-boot-rehearsal` job is PASS in CI (not SKIP), with no skipped row.
 - [x] AC4 Every boot-free and boot matrix row of the Guard Contract is run on a scratch copy and is red for its stated reason.
 - [ ] AC5 The Phase 1 step 2 red run is in the PR body.
-- [ ] AC6 `apt-bounded.test.sh`, `guard-vacuity-floor.test.sh`, the `fixture-relative-assert` suite, `test-infra-suite-registration.sh`, `test-bastion-host-replace-workflow.sh` and `bastion.test.sh` are green (the second and third were not run at plan time).
+- [x] AC6 `apt-bounded.test.sh`, `guard-vacuity-floor.test.sh`, the `fixture-relative-assert` suite, `test-infra-suite-registration.sh`, `test-bastion-host-replace-workflow.sh` and `bastion.test.sh` are green (the second and third were not run at plan time).
 - [x] AC7 `git diff origin/main --name-only` lists only the two planned files and `knowledge-base/` paths; the diff in `infra-validation.yml` has only `#` lines.
 - [x] AC8 The diff has no hunk on the `local -a ah=` line, the `WAVES=` line or `start_stub`.
 - [ ] AC9 The PR body says `Closes #13286`, `Ref #12867`, `Ref #9421`, `Ref #12008`, and carries no closing keyword for the last three.
@@ -354,3 +357,13 @@ Post-merge (agent, with `gh`):
 - `_apt` must read `/recipe/ca.crt`: `umask 077` is in force when the files are written.
 - Rows other than M2 and B2 must not get the rule. B1's `root80` probe expects curl rc 28, which the rule would turn into rc 7.
 - A merge of 13154 first changes `ROW_CASES`, `STATIC_CASES`, `MIN_CASES` and adds waits to B2. Re-add the counts; do not copy either side's number.
+
+## Review amendments (2026-12-01)
+
+The review panel found no P1. Applied inline: B2 and M2 grade the rule's effect, not its text (`ip route get <archive> ipproto tcp dport 80`
+must be refused right after the add on every boot, a HARNESS fault otherwise, and again as a row fact at the end); M2 also requires that no
+`[IP: ... 80]` answer appears in its log; `eacces80` anchors host, port and errno with near-miss rows; the decline self-test covers B2, one
+probe failing and a capped row; `https-check.sh` checks exact values and names each reason; the image tag covers the check and the build
+function; a certificate failure is never an archive decline; M2's render is pinned to the two deleted lines; a failed rule add removes its
+container. CTO rulings (decision-challenges row 9): fatal `apt_update` only, a declined B2 stays accepted, the job-timeout assertion, one
+sources stanza. The recovery runbook names M2 and build rc 94 as faults the archive cannot cause.
