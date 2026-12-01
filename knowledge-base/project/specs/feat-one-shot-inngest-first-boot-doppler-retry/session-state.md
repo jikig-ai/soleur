@@ -29,3 +29,4 @@ run_health_dir: .soleur/runs/feat-one-shot-inngest-first-boot-doppler-retry-2026
 - constraint: Do not add the skip-web-platform-apply token. Read the release and apply runs to the end.
 - constraint: PR 13153 must stay unmerged. Another session, soleur-21, owns the replace dispatch.
 - constraint: Never name the argv bearer sweep test file in a command.
+- ci-is-the-gate: Operator, 2026-12-01: "Shall we rely on CI instead?" (local affected battery stopped; CI required test check is the gate)
