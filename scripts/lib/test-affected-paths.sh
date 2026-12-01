@@ -2395,6 +2395,7 @@ AFFECTED_PLUGINS_SOLEUR_TEST_CI_WEBPLAT_MUTATIONS_SKIP_TEST_SH_PATHS=(
   ".github/workflows/"
   "apps/web-platform/"
   "plugins/soleur/test/ci-classify-step-exec.test.sh"
+  "plugins/soleur/test/lib/"
   "plugins/soleur/test/ci-webplat-mutations-kb-census.py"
   "plugins/soleur/test/ci-webplat-mutations-skip.test.sh"
   "scripts/ci-shard-totality-classify.sh"

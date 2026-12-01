@@ -129,7 +129,7 @@ def import_closure(seed_targets: set[str]) -> tuple[set[Path], list[str]]:
 
 # The classifier allowlists knowledge-base/ and every root-level *.md. Root markdown is matched
 # generically (not by a basename census), including indirect join(root, "knowledge-base") shapes.
-MD_TOKEN = re.compile(r"\bknowledge-base\b|(?<![\w/.-])[A-Za-z0-9_.-]+\.md\b", re.I)
+MD_TOKEN = re.compile(r"\bknowledge-base\b|(?<![\w.-])[A-Za-z0-9_.-]+\.md\b", re.I)
 ACCESS_OR_ROOT = re.compile(
     r"__dirname|GITHUB_WORKSPACE|GIT_DIR|\bgit\s+(?:show|cat-file)\b|"
     r"\b(?:readFile|readFileSync|readdir|readdirSync|createReadStream|opendir|statSync|lstatSync|existsSync|realpathSync?)\b|"
@@ -196,7 +196,7 @@ def scan_closure(files: set[Path]) -> list[str]:
     return findings
 
 
-HARNESS_TOKEN = re.compile(r"\bknowledge-base\b|(?<![\w/.-])[A-Za-z0-9_.-]+\.md\b", re.I)
+HARNESS_TOKEN = re.compile(r"\bknowledge-base\b|(?<![\w.-])[A-Za-z0-9_.-]+\.md\b", re.I)
 HARNESS_ACCESS = re.compile(r"\b(?:ln|cp|rsync|git|tar|cat|dd|python3?|ruby|perl)\b")
 
 

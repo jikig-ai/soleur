@@ -793,7 +793,7 @@ REPO="$(cd "$APP/../.." && pwd)"
 APPCOPY="$SB/apps/web-platform"
 mkdir -p "$PRISTINE" "$APPCOPY" || exit 2
 # vitest.config.ts and its global setup reach ../../../plugins/soleur/test/lib/*: mirror that layout (read-only symlink; no mutant edits plugins/).
-ln -s "$REPO/plugins" "$SB/plugins" || exit 2
+mkdir -p "$SB/plugins/soleur/test" && cp -a "$REPO/plugins/soleur/test/lib" "$SB/plugins/soleur/test/lib" || exit 2
 # Deliberately no live knowledge-base symlink: the mutation oracle must not be influenced by repository markdown
 # (#12717). Suites that exercise knowledge-base behavior synthesize their own fixture repositories; if a future judge
 # genuinely needs live KB input, its control run must fail here until the markdown-only applicability proof is revisited.

@@ -82,7 +82,7 @@ REPO="$(cd "$APP/../.." && pwd)"
 APPCOPY="$SB/apps/web-platform"
 mkdir -p "$PRISTINE" "$APPCOPY" || exit 2
 # vitest.config.ts and its global setup reach ../../../plugins/soleur/test/lib/*: mirror that layout (read-only symlink; no mutant edits plugins/).
-ln -s "$REPO/plugins" "$SB/plugins" || exit 2
+mkdir -p "$SB/plugins/soleur/test" && cp -a "$REPO/plugins/soleur/test/lib" "$SB/plugins/soleur/test/lib" || exit 2
 
 git_status() { git -C "$APP" status --porcelain -- . 2>/dev/null | sort; }
 STATUS_BEFORE="$(git_status)"

@@ -27,7 +27,7 @@ command -v python3 >/dev/null || { printf 'home-census-mutations: python3 requir
 # ---- sandbox copy ------------------------------------------------------------------------------------------------
 tar -C "$APP" --exclude=node_modules --exclude=.next --exclude=dist -cf - . | tar -C "$SB" -xf -
 ln -s "$APP/node_modules" "$SB/node_modules"
-ln -s "$REPO_ROOT/plugins" "$SBR/plugins"
+mkdir -p "$SBR/plugins/soleur/test" && cp -a "$REPO_ROOT/plugins/soleur/test/lib" "$SBR/plugins/soleur/test/lib"
 if [ -e "$SBR/knowledge-base" ] || [ -L "$SBR/knowledge-base" ]; then
   printf 'HALT: live knowledge-base reached the mutation sandbox; markdown-only applicability proof is void
 '
