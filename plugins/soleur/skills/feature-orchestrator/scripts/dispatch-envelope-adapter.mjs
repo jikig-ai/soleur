@@ -157,7 +157,7 @@ async function recordExecutionFailure(controller, envelope, session, controlSecr
   ], 45000, controlSecret);
 }
 
-async function ack(controller, envelope, session, hash, controlSecret, childPid, childPidStart) {
+async function ack(controller, envelope, session, hash, controlSecret, childPid, childPidStart, artifactPaths) {
   return controllerCall(controller, [
     "record-dispatch-ack",
     "--run", envelope.run_id,
@@ -167,7 +167,12 @@ async function ack(controller, envelope, session, hash, controlSecret, childPid,
     "--envelope-sha256", hash,
     "--child-pid", String(childPid),
     "--child-pgid", String(childPid),
-    "--child-pid-start", String(childPidStart ?? "")
+    "--child-pid-start", String(childPidStart ?? ""),
+    "--supervision-contract", "adapter-v1",
+    "--child-log", artifactPaths.childLog,
+    "--child-stderr", artifactPaths.childStderr,
+    "--control-file", artifactPaths.controlFile,
+    "--ingestion-file", artifactPaths.ingestionFile
   ], 45000, controlSecret);
 }
 
@@ -507,7 +512,7 @@ async function main() {
   try {
     const startupGraceMs = Number(process.env.FEATURE_ORCHESTRATOR_ADAPTER_STARTUP_GRACE_MS ?? "1500");
     await new Promise((resolve) => setTimeout(resolve, Number.isFinite(startupGraceMs) ? Math.max(0, startupGraceMs) : 1500));
-    const ackOutput = await ack(args.controller, envelope, session, envelopeHash, controlSecret, child.pid, childPidStart);
+    const ackOutput = await ack(args.controller, envelope, session, envelopeHash, controlSecret, child.pid, childPidStart, { childLog: logFile, childStderr: stderrFile, controlFile, ingestionFile });
     acceptedAck = JSON.parse(ackOutput);
     writeMachineLine({ ok: true, kind: "dispatch-adapter-acceptance", schema_version: 1, harness: args.harness, session, pid: child.pid, envelope_sha256: envelopeHash, control_file: controlFile, ingestion_file: ingestionFile, claude_log: logFile, claude_stderr: stderrFile, ack: acceptedAck });
   } catch (error) {

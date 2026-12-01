@@ -548,6 +548,114 @@ function adapterProcessAlive(pid, expectedStartToken) {
   return true;
 }
 
+function processGroupIdToken(pid) {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2).trim().split(/\s+/)[2] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function processGroupAlive(pgid) {
+  if (!Number.isSafeInteger(pgid) || pgid <= 0) return false;
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (error) {
+    if (error.code === "ESRCH") return false;
+    return true;
+  }
+}
+
+function childProcessExactLive(ack) {
+  const pid = Number(ack?.child_pid ?? 0);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); } catch { return false; }
+  if (process.platform === "linux") {
+    if (processStateToken(pid) === "Z") return false;
+    if (!ack.child_pid_start || processStartToken(pid) !== String(ack.child_pid_start)) return false;
+    const pgid = Number(ack.child_pgid ?? 0);
+    if (Number.isSafeInteger(pgid) && pgid > 0 && Number(processGroupIdToken(pid)) !== pgid) return false;
+  }
+  return true;
+}
+
+function supervisedStreamOffset(file, session, startOffset = 0) {
+  if (typeof file !== "string" || !file || typeof session !== "string" || !session || !fs.existsSync(file)) return null;
+  let fd = null;
+  try {
+    fd = fs.openSync(file, "r");
+    const size = fs.fstatSync(fd).size;
+    const offset = Number.isSafeInteger(startOffset) && startOffset >= 0 && startOffset <= size ? startOffset : 0;
+    const length = Math.min(Math.max(0, size - offset), 262144);
+    const buffer = Buffer.alloc(length);
+    const bytesRead = fs.readSync(fd, buffer, 0, length, offset);
+    fs.closeSync(fd);
+    fd = null;
+    const bytes = buffer.subarray(0, bytesRead);
+    let validOffset = null;
+    let lineStart = 0;
+    while (lineStart < bytes.length) {
+      const newline = bytes.indexOf(10, lineStart);
+      if (newline < 0) break;
+      const line = bytes.subarray(lineStart, newline).toString("utf8");
+      const absoluteEnd = offset + newline + 1;
+      if (line.trim()) {
+        try {
+          const event = JSON.parse(line);
+          if (event && typeof event === "object" && typeof event.type === "string" && (event.session_id === undefined || event.session_id === session)) validOffset = absoluteEnd;
+        } catch { /* noise is not stream-json liveness evidence */ }
+      }
+      lineStart = newline + 1;
+    }
+    return validOffset;
+  } catch {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch { /* already closed */ }
+    }
+    return null;
+  }
+}
+
+function reconcileOrphanedSupervision(journal, node, now) {
+  if (!["active", "stalled"].includes(node.state) || node.child_exit) return;
+  const ack = node.dispatch_ack;
+  if (ack?.supervision_contract !== "adapter-v1") return;
+  const lease = node.dispatch_execution;
+  if (adapterProcessAlive(lease?.adapter_pid, lease?.adapter_pid_start)) return;
+  const childAlive = childProcessExactLive(ack);
+  if (childAlive) {
+    if (node.child_supervision_owner !== "controller-readopted") {
+      node.child_supervision_owner = "controller-readopted";
+      journal.reconciliation_events.push({ at: now, node_id: node.id, event: "adapter-orphan-readopted", dispatch_id: ack.dispatch_id, session: ack.session, child_pid: ack.child_pid });
+    }
+    const streamOffset = supervisedStreamOffset(ack.child_log, ack.session, Number.isSafeInteger(node.last_stream_offset) ? node.last_stream_offset : 0);
+    const priorOffset = Number.isSafeInteger(node.last_stream_offset) ? node.last_stream_offset : -1;
+    if (streamOffset !== null && streamOffset > priorOffset) {
+      node.last_stream_offset = streamOffset;
+      node.heartbeat_at = now;
+      journal.reconciliation_events.push({ at: now, node_id: node.id, event: "readopted-child-stream-progress", dispatch_id: ack.dispatch_id, session: ack.session, stream_offset: streamOffset });
+      if (node.state === "stalled") {
+        setNodeState(journal, node, "active", now, "readopted-fresh-stream-progress");
+        node.blocker = null;
+        node.next_action = "await-terminal-receipt-and-postmerge-evidence";
+      }
+    }
+    return;
+  }
+  const pgid = Number(ack.child_pgid ?? 0);
+  const processGroupEmpty = Number.isSafeInteger(pgid) && pgid > 0 ? !processGroupAlive(pgid) : false;
+  if (processGroupEmpty) {
+    node.child_exit = { at: now, exit_code: null, signal: null, process_group_empty: true, exit_code_known: false, observation: "controller-orphan-readoption-process-absent" };
+    node.child_supervision_owner = "controller-readopted";
+    journal.reconciliation_events.push({ at: now, node_id: node.id, event: "orphan-child-exit-observed", dispatch_id: ack.dispatch_id, session: ack.session, child_pid: ack.child_pid, exit_code_known: false, process_group_empty: true });
+  } else if (node.child_supervision_owner !== "operator-reconciliation") {
+    node.child_supervision_owner = "operator-reconciliation";
+    journal.reconciliation_events.push({ at: now, node_id: node.id, event: "orphan-child-requires-operator-reconciliation", dispatch_id: ack.dispatch_id, session: ack.session, child_pid: ack.child_pid, process_group_empty: false });
+  }
+}
+
 function updateStalls(graph, journal, now = new Date().toISOString()) {
   const stallMinutes = positiveInt(journal.stall_after_minutes, 30);
   for (const node of Object.values(journal.nodes)) {
@@ -586,6 +694,7 @@ function updateStalls(graph, journal, now = new Date().toISOString()) {
       continue;
     }
     if (!["active", "stalled"].includes(node.state)) continue;
+    reconcileOrphanedSupervision(journal, node, now);
     if (node.deadline_at && new Date(now) > new Date(node.deadline_at)) {
       setNodeState(journal, node, "unaccounted", now, "deadline-exceeded");
       node.evidence_class = "timeout";
@@ -892,29 +1001,92 @@ function commandReleaseDesignClaim(args) {
   });
 }
 
+function normalizeLiveIssueRecord(issue) {
+  if (!issue || typeof issue !== "object" || Array.isArray(issue)) return null;
+  const number = positiveInt(issue.number, 0);
+  if (!number) return null;
+  return {
+    number,
+    title: String(issue.title ?? ""),
+    body: String(issue.body ?? ""),
+    url: String(issue.html_url ?? issue.url ?? ""),
+    state: String(issue.state ?? "").toUpperCase()
+  };
+}
+
+function repositoryFullName() {
+  const repoQuery = queryGhJson(["repos/:owner/:repo"], "repository-query-failed");
+  if (!repoQuery.ok) return repoQuery;
+  const fullName = repoQuery.value?.full_name;
+  if (typeof fullName !== "string" || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(fullName)) {
+    return { ok: false, error: "repository-full-name-malformed", value: null };
+  }
+  return { ok: true, value: fullName, error: null };
+}
+
+function querySearchIssuesPaginated(query, errorLabel) {
+  const endpoint = `search/issues?q=${encodeURIComponent(query)}&per_page=100`;
+  const result = queryGhJson([endpoint, "--paginate", "--slurp"], errorLabel);
+  if (!result.ok) return { ok: false, error: result.error, issues: [] };
+  const pages = Array.isArray(result.value) ? result.value : [result.value];
+  if (!pages.every((page) => page && typeof page === "object" && !Array.isArray(page) && Array.isArray(page.items))) {
+    return { ok: false, error: `${errorLabel}: malformed search page`, issues: [] };
+  }
+  const items = [];
+  let incomplete = false;
+  let totalCount = null;
+  for (const page of pages) {
+    if (page.incomplete_results === true) incomplete = true;
+    if (!Number.isSafeInteger(page.total_count) || page.total_count < 0) return { ok: false, error: `${errorLabel}: malformed total_count`, issues: [] };
+    if (totalCount !== null && page.total_count !== totalCount) return { ok: false, error: `${errorLabel}: inconsistent paged total_count`, issues: [] };
+    totalCount = page.total_count;
+    items.push(...page.items);
+  }
+  if (incomplete) return { ok: false, error: `${errorLabel}: incomplete search results`, issues: [] };
+  if (totalCount !== items.length) return { ok: false, error: `${errorLabel}: pagination incomplete (${items.length}/${totalCount})`, issues: [] };
+  return { ok: true, error: null, issues: items.map(normalizeLiveIssueRecord).filter(Boolean) };
+}
+
+function queryCreatorIssuesPaginated(login, errorLabel) {
+  if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(String(login ?? ""))) return { ok: false, error: `${errorLabel}: malformed user login`, issues: [] };
+  const endpoint = `repos/:owner/:repo/issues?creator=${encodeURIComponent(login)}&state=all&per_page=100`;
+  const result = queryGhJson([endpoint, "--paginate", "--slurp"], errorLabel);
+  if (!result.ok) return { ok: false, error: result.error, issues: [] };
+  let pages = null;
+  if (Array.isArray(result.value) && result.value.every((page) => Array.isArray(page))) pages = result.value;
+  else if (Array.isArray(result.value) && result.value.every((item) => item && typeof item === "object" && !Array.isArray(item))) pages = [result.value];
+  if (!pages) return { ok: false, error: `${errorLabel}: malformed issue page`, issues: [] };
+  const items = pages.flat().filter((issue) => issue && typeof issue === "object" && !issue.pull_request);
+  return { ok: true, error: null, issues: items.map(normalizeLiveIssueRecord).filter(Boolean) };
+}
+
 function collectLiveState(graph, journal) {
   const live = { issues: [], pull_requests: [], worktrees: [], errors: [] };
   const gh = ghBin();
-  const exactIssueQuery = ["issue", "list", "--state", "all", "--limit", "100", "--search", `"feature-orchestrator run: ${journal.run_id}" in:body`, "--json", "number,title,body,url,state"];
-  const issueQueries = [exactIssueQuery];
-  if (journal.issue_creation?.pid) {
-    issueQueries.push(["issue", "list", "--state", "all", "--limit", "100", "--author", "@me", "--json", "number,title,body,url,state"]);
-  }
-  let exactIssueQueryOk = false;
-  for (const argv of issueQueries) {
-    const issueSearch = spawnSync(gh, argv, { encoding: "utf8", timeout: 10000 });
-    const isExactQuery = argv === exactIssueQuery;
-    if (issueSearch.status === 0) {
-      if (isExactQuery) exactIssueQueryOk = true;
-      try {
-        for (const issue of JSON.parse(issueSearch.stdout)) {
+  const repo = repositoryFullName();
+  if (!repo.ok) {
+    live.errors.push(repo.error);
+  } else {
+    const exactQuery = `repo:${repo.value} is:issue "feature-orchestrator run: ${journal.run_id}" in:body`;
+    const exactIssues = querySearchIssuesPaginated(exactQuery, "exact-issue-search");
+    if (!exactIssues.ok) live.errors.push(exactIssues.error);
+    for (const issue of exactIssues.issues) {
+      if (!live.issues.some((item) => item.url === issue.url || Number(item.number) === Number(issue.number))) live.issues.push(issue);
+    }
+    if (journal.issue_creation?.pid) {
+      const user = queryGhJson(["user"], "author-user-query-failed");
+      const login = user.ok ? user.value?.login : null;
+      if (!user.ok) live.errors.push(user.error);
+      else {
+        const authored = queryCreatorIssuesPaginated(login, "author-issue-fallback");
+        if (!authored.ok) live.errors.push(authored.error);
+        for (const issue of authored.issues) {
           if (!live.issues.some((item) => item.url === issue.url || Number(item.number) === Number(issue.number))) live.issues.push(issue);
         }
-      } catch { live.errors.push("issue-list-json"); }
-    } else if (isExactQuery || !exactIssueQueryOk) {
-      live.errors.push(`issue-list:${(issueSearch.stderr || issueSearch.stdout).trim()}`);
+      }
     }
   }
+
   for (const graphNode of graph.nodes) {
     const node = journal.nodes[graphNode.id];
     const issueNumber = normalizeIssueNumber(node?.issue);
@@ -2084,6 +2256,8 @@ function commandRecordDispatchAck(args) {
   const childPid = positiveInt(args.child_pid, 0);
   const childPgid = positiveInt(args.child_pgid, 0);
   if (childPid !== childPgid) throw new Error("child pid and pgid must match for the detached adapter child");
+  if (args.supervision_contract !== undefined && args.supervision_contract !== "adapter-v1") throw new Error("supervision contract is unsupported");
+  if (args.supervision_contract === "adapter-v1" && (!args.child_log || !args.child_stderr || !args.control_file || !args.ingestion_file)) throw new Error("adapter-v1 supervision requires durable child log, stderr, control, and ingestion paths");
   if (process.platform === "linux") {
     const observedChildPidStart = processStartToken(childPid);
     if (observedChildPidStart && String(args.child_pid_start) !== observedChildPidStart) throw new Error("child pid start token does not match the live child process");
@@ -2115,7 +2289,20 @@ function commandRecordDispatchAck(args) {
     lease.state = "accepted";
     lease.accepted_at = at;
     setNodeState(journal, node, "active", at, "harness-dispatch-accepted");
-    node.dispatch_ack = { at, session: args.session, dispatch_id: args.dispatch_id, envelope_sha256: args.envelope_sha256, child_pid: childPid, child_pgid: childPgid, child_pid_start: String(args.child_pid_start) };
+    node.dispatch_ack = {
+      at,
+      session: args.session,
+      dispatch_id: args.dispatch_id,
+      envelope_sha256: args.envelope_sha256,
+      child_pid: childPid,
+      child_pgid: childPgid,
+      child_pid_start: String(args.child_pid_start),
+      supervision_contract: args.supervision_contract ?? null,
+      child_log: args.child_log ? path.resolve(args.child_log) : null,
+      child_stderr: args.child_stderr ? path.resolve(args.child_stderr) : null,
+      control_file: args.control_file ? path.resolve(args.control_file) : null,
+      ingestion_file: args.ingestion_file ? path.resolve(args.ingestion_file) : null
+    };
     node.started_at = at;
     node.heartbeat_at = at;
     node.deadline_at = addMinutes(at, journal.deadline_minutes);

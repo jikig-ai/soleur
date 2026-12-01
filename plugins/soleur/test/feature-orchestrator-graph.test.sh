@@ -956,7 +956,11 @@ git -C "$SUITE_TMP/live-repo" init -q
 cat > "$SUITE_TMP/mock-gh-live" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$MOCK_GH_LOG"
-if [[ "${1:-}" == issue || "${1:-}" == pr ]] && [[ "${2:-}" == list ]]; then
+if [[ "${1:-}" == "api" && "${2:-}" == "repos/:owner/:repo" ]]; then
+  echo '{"full_name":"example/repo","default_branch":"main"}'
+elif [[ "${1:-}" == "api" && "${2:-}" == search/issues* ]]; then
+  echo '[{"total_count":0,"incomplete_results":false,"items":[]}]'
+elif [[ "${1:-}" == pr && "${2:-}" == list ]]; then
   echo '[]'
 else
   echo 'unexpected gh invocation' >&2
@@ -980,7 +984,7 @@ else
   FAIL=$((FAIL + 1))
 fi
 assert_contains "$(cat "$SUITE_TMP/t27r.out")" 'reconciliation-transport-failure' "live reconciliation failure is classified"
-assert_contains "$(cat "$SUITE_TMP/gh-live.log")" 'issue list' "default production run attempts live issue reconciliation"
+assert_contains "$(cat "$SUITE_TMP/gh-live.log")" 'api search/issues' "default production run attempts live issue reconciliation"
 if grep -q '"dispatch_envelopes":\[{' "$SUITE_TMP/t27r.out"; then
   echo "  FAIL: transport failure still emitted a dispatch envelope"
   FAIL=$((FAIL + 1))
@@ -1003,7 +1007,7 @@ t27missingrc=$?
 set -e
 assert_eq "1" "$t27missingrc" "successful live reconciliation refuses production dispatch without immutable child issues"
 assert_contains "$(cat "$SUITE_TMP/t27missing.out")" 'missing-child-issue' "missing immutable child issue is classified before dispatch"
-assert_contains "$(cat "$SUITE_TMP/gh-live.log")" 'issue list' "successful production path performs live issue reconciliation"
+assert_contains "$(cat "$SUITE_TMP/gh-live.log")" 'api search/issues' "successful production path performs live issue reconciliation"
 if grep -q '"dispatch_envelopes":\[{' "$SUITE_TMP/t27missing.out"; then
   echo "  FAIL: missing child issue still emitted a dispatch envelope"
   FAIL=$((FAIL + 1))
@@ -1942,7 +1946,11 @@ print(json.dumps({"number":number,"title":title,"body":body,"url":f"https://gith
 PYGH
   exit 0
 fi
-if [[ "$1" == "issue" && "$2" == "list" ]]; then
+if [[ "$1" == "api" && "$2" == "repos/:owner/:repo" ]]; then
+  echo '{"full_name":"example/repo","default_branch":"main"}'
+  exit 0
+fi
+if [[ "$1" == "api" && "$2" == search/issues* ]]; then
   python3 - "$MOCK_GATE_DIR" <<'PYGH'
 import json,sys,os,glob
 rows=[]
@@ -1951,8 +1959,8 @@ for file in glob.glob(os.path.join(sys.argv[1],'body-*')):
     number=960+index
     title_path=file.replace("body-","title-")
     title=open(title_path).read() if os.path.exists(title_path) else ""
-    rows.append({"number":number,"title":title,"body":open(file).read(),"url":f"https://github.com/example/repo/issues/{number}","state":"OPEN"})
-print(json.dumps(rows))
+    rows.append({"number":number,"title":title,"body":open(file).read(),"html_url":f"https://github.com/example/repo/issues/{number}","state":"open"})
+print(json.dumps([{"total_count":len(rows),"incomplete_results":False,"items":rows}]))
 PYGH
   exit 0
 fi
@@ -2443,6 +2451,99 @@ assert node.get('dispatch_ack'), 'missing dispatch ack'
 assert int(open(sys.argv[2]).read()) >= 2, 'inspection retry did not occur'
 print('ambiguous-lease-recovery-ok')
 PY63
+
+echo "=== T64: post-ack orphaned children are controller-readopted through durable process identity ==="
+run_cli "$SUITE_TMP/t64a.out" "$SUITE_TMP/t64a.rc" approve --graph "$FIXTURES/valid.json" --run run-t64 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t64a.rc")" "run-t64 approval succeeds"
+run_cli "$SUITE_TMP/t64r.out" "$SUITE_TMP/t64r.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t64
+assert_eq "0" "$(cat "$SUITE_TMP/t64r.rc")" "run-t64 offer succeeds"
+t64_envelope=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["a"]["dispatch_envelope_path"])' "$STATE/run-t64/journal.json")
+t64_hash=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["a"]["dispatch_envelope_sha256"])' "$STATE/run-t64/journal.json")
+mkdir -p "$SUITE_TMP/t64-bin"
+cat > "$SUITE_TMP/t64-bin/claude" <<'SH'
+#!/usr/bin/env bash
+session=""
+verbose=0
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == "--session-id" ]]; then session="$2"; shift 2;
+  elif [[ "$1" == "--verbose" ]]; then verbose=1; shift;
+  else shift; fi
+done
+[[ "$verbose" == 1 ]] || exit 42
+printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$session"
+python3 - <<'PYEOF' "$SOLEUR_ORCHESTRATOR_ENVELOPE_FILE" "$SOLEUR_ORCHESTRATOR_INGESTION_PATH" "$SOLEUR_ORCHESTRATOR_ADAPTER_SESSION"
+import json,hashlib,os,sys
+envelope_file,ingestion_file,session=sys.argv[1:4]
+raw=open(envelope_file,'rb').read()
+envelope=json.loads(raw)
+digest=hashlib.sha256(raw).hexdigest()
+assert os.environ.get('SOLEUR_ORCHESTRATOR_ENVELOPE_SHA256') == digest
+proof={"schema_version":1,"kind":"orchestrated-child-ingestion","run_id":envelope["run_id"],"node_id":envelope["node_id"],"dispatch_id":envelope["dispatch_id"],"envelope_sha256":digest,"adapter_session":session,"started_at":"2026-11-28T00:00:00Z"}
+open(ingestion_file,'w').write(json.dumps(proof)+'\n')
+PYEOF
+for index in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  printf '{"type":"assistant","session_id":"%s","index":%s}\n' "$session" "$index"
+  sleep 0.2
+done
+exit 0
+SH
+chmod +x "$SUITE_TMP/t64-bin/claude"
+FEATURE_ORCHESTRATOR_ADAPTER_STARTUP_GRACE_MS=10 PATH="$SUITE_TMP/t64-bin:$PATH" FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$REPO_ROOT/plugins/soleur/skills/feature-orchestrator/scripts/dispatch-envelope-adapter.mjs" --envelope "$t64_envelope" --expected-sha256 "$t64_hash" --controller "$CLI" --harness claude-code >"$SUITE_TMP/t64adapter.out" 2>&1 &
+t64_adapter_pid=$!
+for _ in $(seq 1 100); do
+  grep -q 'dispatch-adapter-acceptance' "$SUITE_TMP/t64adapter.out" 2>/dev/null && break
+  sleep 0.05
+done
+grep -q 'dispatch-adapter-acceptance' "$SUITE_TMP/t64adapter.out" || { echo "FATAL: t64 adapter did not accept" >&2; exit 2; }
+t64_child_pid=$(python3 - <<'PY64PID' "$SUITE_TMP/t64adapter.out"
+import json,sys
+for line in open(sys.argv[1]):
+    if 'dispatch-adapter-acceptance' in line:
+        print(json.loads(line)['pid'])
+        break
+PY64PID
+)
+kill -9 "$t64_adapter_pid" 2>/dev/null || true
+wait "$t64_adapter_pid" 2>/dev/null || true
+run_cli "$SUITE_TMP/t64status1.out" "$SUITE_TMP/t64status1.rc" status --run run-t64 --json
+assert_eq "0" "$(cat "$SUITE_TMP/t64status1.rc")" "controller can re-adopt a live post-ack orphan"
+python3 - <<'PY64LIVE' "$STATE/run-t64/journal.json" "$t64_child_pid"
+import json,sys
+journal=json.load(open(sys.argv[1]))
+node=journal['nodes']['a']
+ack=node['dispatch_ack']
+assert ack['supervision_contract']=='adapter-v1', ack
+assert ack['child_pid']==int(sys.argv[2]), (ack,sys.argv[2])
+assert ack['child_log'] and ack['control_file'] and ack['ingestion_file'], ack
+assert node['state']=='active', node['state']
+assert node.get('child_supervision_owner')=='controller-readopted', node.get('child_supervision_owner')
+assert 'child_exit' not in node or node['child_exit'] is None, node.get('child_exit')
+events=[event['event'] for event in journal['reconciliation_events'] if event.get('node_id')=='a']
+assert 'adapter-orphan-readopted' in events, events
+assert 'readopted-child-stream-progress' in events, events
+print('post-ack-live-readoption-ok')
+PY64LIVE
+for _ in $(seq 1 100); do
+  [[ ! -d "/proc/$t64_child_pid" ]] && break
+  sleep 0.05
+done
+[[ ! -d "/proc/$t64_child_pid" ]] || { echo "FATAL: t64 child did not exit" >&2; exit 2; }
+run_cli "$SUITE_TMP/t64status2.out" "$SUITE_TMP/t64status2.rc" status --run run-t64 --json
+assert_eq "0" "$(cat "$SUITE_TMP/t64status2.rc")" "controller can reconcile post-ack orphan process exit"
+python3 - <<'PY64EXIT' "$STATE/run-t64/journal.json"
+import json,sys
+journal=json.load(open(sys.argv[1]))
+node=journal['nodes']['a']
+exit_evidence=node.get('child_exit')
+assert exit_evidence, 'missing orphan child exit evidence'
+assert exit_evidence['exit_code'] is None, exit_evidence
+assert exit_evidence['exit_code_known'] is False, exit_evidence
+assert exit_evidence['process_group_empty'] is True, exit_evidence
+assert exit_evidence['observation']=='controller-orphan-readoption-process-absent', exit_evidence
+events=[event['event'] for event in journal['reconciliation_events'] if event.get('node_id')=='a']
+assert 'orphan-child-exit-observed' in events, events
+print('post-ack-orphan-exit-reconciliation-ok')
+PY64EXIT
 
 
 echo "Passed: $PASS, Failed: $FAIL"
