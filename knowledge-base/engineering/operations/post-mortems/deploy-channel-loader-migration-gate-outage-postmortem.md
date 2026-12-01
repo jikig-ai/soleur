@@ -41,7 +41,7 @@ The last step of `.github/actions/infra-credentials` logged `source=tier_b_deplo
 
 - **Start time (first failure):** 2026-11-30T23:09Z
 - **End time (recovered):** 2026-12-01T15:30Z (`verify-peer-deploy` green 15:29:49Z)
-- **Duration (MTTR):** 16 h 21 min
+- **Duration (MTTR):** 16 h 20 min
 
 | Actor | Time (UTC) | Action |
 |---|---|---|
@@ -153,5 +153,5 @@ A red deploy job and a probe red every 15 minutes ran overnight with no action. 
 |---|---|---|
 | #9294 | Stays open for its own scope. Recovery proof recorded (comment 7316049345). Gate verdict on a broad load proven (comment 7319185375): run 46700794841 of `apply-web-platform-infra.yml` logs `scope=gated mode=full` and `verdict=cf-account-migration-complete`. That run then failed in `Terraform init` (HTTP 618 from GitHub release downloads), after the gate and for another cause | done |
 | #13274 | Scope suite: a workflow that cannot be read whole is red (ruling R9, which also withdraws R4's follow-up issue) | open PR |
-| #13296 | The Inngest watchdog files no issue when its own credential load fails, so it was blind for 16 hours; also measure whether the Sentry check-in and the deploy-failed email were delivered | open |
+| #13296 | The Inngest watchdog files no issue when its own credential load fails, so its web-scheduler probe was blind for 16 hours; also measure whether the Sentry check-in and the deploy-failed email were delivered | open |
 | #13251 | Confirm the version-drift issue closes when production serves the merge commit | done, closed 2026-12-01T15:30Z |
