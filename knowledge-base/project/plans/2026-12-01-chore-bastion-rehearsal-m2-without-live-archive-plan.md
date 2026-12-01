@@ -140,7 +140,7 @@ Keyword-triggered (`timeout`). No sshd, firewall or host fix is proposed; the ti
 - **`apply-deploy-pipeline-fix.yml`** does not fire (named files only, none here). **`web-platform-release.yml`** fires, because its paths include
   `apps/web-platform/**`: a release and the normal web deploy follow, with no app change. No dispatch is issued by this PR.
 - The #12931 merge freeze ended 2026-11-30T19:37Z. Before the merge, main's latest infra apply and web deploy must be green.
-- Also on this push: `validate-vector-config.yml` if its infra `*.sh` path matches, and the unfiltered workflows (`ci`, `secret-scan`, `tenant-integration`, `vendor-pin-verify`,
+- Also on this push: `validate-vector-config.yml` (its `apps/web-platform/infra/*.sh` path matches), and the unfiltered workflows (`ci`, `secret-scan`, `tenant-integration`, `vendor-pin-verify`,
   `merge-bypass-audit`, `codeql-main-alert-gate`, the two `skill-security-scan` ones). None applies infrastructure.
 - **`infra-validation.yml`** runs `bastion-boot-rehearsal` on the PR and on `main`.
 
