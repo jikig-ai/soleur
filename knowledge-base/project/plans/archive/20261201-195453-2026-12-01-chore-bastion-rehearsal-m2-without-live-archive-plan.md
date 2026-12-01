@@ -115,7 +115,7 @@ Keyword-triggered (`timeout`). No sshd, firewall or host fix is proposed; the ti
 
 - L3 firewall allow-list: not verified, not relevant (no inbound path, no Hetzner host).
 - L3 DNS and routing: verified from the logs; names resolve (185.125.190.81 or 104.20.28.246) and connects or reads time out.
-- L7 TLS: at 12:49Z, 12:53Z and 13:49Z https probes timed out with 0 bytes received (at 12:57Z the archive probe timed out before connecting). https does not remove an archive outage.
+- L7 TLS: at 12:49Z, 12:53Z and 13:49Z https probes timed out with 0 bytes received (at 12:57Z the archive probe timed out before connecting). https does not remove the archive being unavailable.
 - L7 application: none claimed.
 
 ## User-Brand Impact
@@ -292,7 +292,7 @@ discoverability_test:
 
 ## Residual
 
-An archive outage still reds the image build and the https rows (B1, B2, B1-C and the rest). This PR removes M2's dependence and lowers the build's exposure; it does not
+The archive being unavailable still reds the image build and the https rows (B1, B2, B1-C and the rest). This PR removes M2's dependence and lowers the build's exposure; it does not
 claim a rate. The rate is read later from this merge, per ADR-327's re-read, as job executions, with the query split so each slice stays under 1000 runs, and with build reds counted apart from M2 reds.
 
 ## Scope Check
