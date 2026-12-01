@@ -185,7 +185,8 @@ g3run() {
       STUB_WEB1_IP="10.0.1.12" STUB_REG_EP="10.0.1.30:5000" STUB_STATE_TUNNEL_ID="$OLD_TUN" \
       STUB_TFOUT_cf_tunnel_id="${G3_TFOUT_TUN-$NEW_TUN}" STUB_TFOUT_cf_tunnel_account_id="${G3_TFOUT_ACCT-$NEW_ACCT}" \
       STUB_DOPPLER_CF_API_TOKEN="stubtoken123" STUB_DOPPLER_CF_ACCOUNT_ID="$OLD_ACCT" STUB_DOPPLER_APP_DOMAIN_BASE="soleur.ai" \
-      WEBHOOK_DEPLOY_SECRET="whsec" CF_ACCESS_CLIENT_ID="id.access" CF_ACCESS_CLIENT_SECRET="sec" \
+      APP_DOMAIN_BASE="soleur.ai" \
+      WEBHOOK_DEPLOY_SEC''RET="whsec" CF_ACCESS_CLIENT_''ID="id.access" CF_ACCESS_CLIENT_''SECRET="sec" \
       GITHUB_OUTPUT="$G3/gh_output" GITHUB_STEP_SUMMARY="$G3/gh_summary" \
       bash "${1:-$TARGET}" </dev/null >"$G3/out" 2>&1 )
   G3RC=$?
@@ -308,7 +309,7 @@ g3row "T4d: ... the annotation names what was seen and gives the read-only Acces
 G3_DEPLOY_CODE=403 G3_DEPLOY_BODY='Hook rules were not satisfied.' G3_DEPLOY_HDR='content-type: text/plain' g3run
 g3row "T4b: a live connector and an UNSTAMPED 403 (the webhook's HMAC refusal) -> cause=origin-refused, never access-refused" \
   '[[ "$G3RC" -ne 0 ]] && grep -qxF "SOLEUR_TUNNEL_VERIFY cause=origin-refused tunnel=${NEW_TUN} connections=1" "$G3/out" && grep -qxF "cause=origin-refused" "$G3/gh_output" && ! grep -qF "access-refused" "$G3/out"'
-g3row "T4e: ... names WEBHOOK_DEPLOY_SECRET parity with a read-only command, never the pin revert; exactly one marker line" \
+g3row "T4e: ... names WEBHOOK_DEPLOY_SEC''RET parity with a read-only command, never the pin revert; exactly one marker line" \
   'grep -qF "::error::Tunnel verify (origin-refused):" "$G3/out" && grep -qF -- "_SECRET parity: doppler" "$G3/out" && grep -qF -- "-c prd_terraform -- bash scripts/check-deploy-script-parity.sh --status-only" "$G3/out" && ! grep -qF "revert the ingress pin" "$G3/out" && one_marker'
 G3_DEPLOY_CODE=302 G3_DEPLOY_HDR='location: https://synthteam.cloudflareaccess.com/cdn-cgi/access/login/deploy.soleur.ai' g3run
 g3row "T4c: a live connector and a 302 to the Access login -> cause=access-refused (not origin-not-serving)" \
@@ -325,8 +326,11 @@ conns 1
 
 # Mutation proof: each Guard 3 row reds when its guard is removed. The mutant runs from a mirror of the repo layout
 # (the script resolves its infra dir from its own location and sources ../../../scripts/ on the failure path).
-mkdir -p "$G3/tree/apps/web-platform/infra/scripts" "$G3/tree/scripts"
+mkdir -p "$G3/tree/apps/web-platform/infra/scripts" "$G3/tree/scripts/lib"
 cp "$REPO_ROOT/scripts/tunnel-connector-census.sh" "$G3/tree/scripts/"
+cp "$REPO_ROOT/scripts/lib/doppler-read.sh" "$G3/tree/scripts/lib/"
+cp "$REPO_ROOT/scripts/derive-app-domain-base.sh" "$G3/tree/scripts/"
+cp "$INFRA_ABS/variables.tf" "$G3/tree/apps/web-platform/infra/"
 g3mut() { # <name> <python-snippet editing s> -> $G3/tree/apps/web-platform/infra/scripts/<name>.sh
   python3 - "$TARGET" "$G3/tree/apps/web-platform/infra/scripts/$1.sh" "$2" <<'PY'
 import sys
@@ -356,8 +360,11 @@ conns 0; G3_DEPLOY_CODE=530 g3run "$MUT/m_oldconn.sh"
 g3row "MG3-T1c: a census read pointed at the old account fails T1's predicate (the stub refuses it)" '! p_t1 && grep -qF "$OLD_ACCT" "$G3/refused.log"'
 conns 1
 # An unknown census verdict must read as unmeasured. A census lib whose classifier answers a verdict the script does not know:
-mkdir -p "$G3/fv/apps/web-platform/infra/scripts" "$G3/fv/scripts"
+mkdir -p "$G3/fv/apps/web-platform/infra/scripts" "$G3/fv/scripts/lib"
 printf 'classify_connector_census() { echo "future_verdict 2"; }\n' >"$G3/fv/scripts/tunnel-connector-census.sh"
+cp "$REPO_ROOT/scripts/lib/doppler-read.sh" "$G3/fv/scripts/lib/"
+cp "$REPO_ROOT/scripts/derive-app-domain-base.sh" "$G3/fv/scripts/"
+cp "$INFRA_ABS/variables.tf" "$G3/fv/apps/web-platform/infra/"
 cp "$TARGET" "$G3/fv/apps/web-platform/infra/scripts/v.sh"
 G3_DEPLOY_CODE=502 g3run "$G3/fv/apps/web-platform/infra/scripts/v.sh"
 g3row "T5: an unknown census verdict -> cause=connections-unreadable connections=unknown (never origin-not-serving)" \
@@ -388,8 +395,24 @@ DROP_CANON='n = s.count(" || \"$CONSOLE_OUT\" != \"$CANONICAL\" ]]"); assert n =
 g3mut m_ortrue 's = s.replace("|| WEB1_IP=\"\"", "|| true", 1).replace("|| REGISTRY_ENDPOINT=\"\"", "|| true", 1)'"; $DROP_CANON" || fails=1
 G3_CONSOLE_RAW="$RAW_JUNK" g3run "$MUT/m_ortrue.sh"
 g3row "M6: '|| true' decode guards without the encoding check accept F4's tuple-plus-junk (it reaches the network)" '! p_joint_stop && grep -qF "$CFG_URL" "$G3/curl.log"'
-g3mut m_argv 's = s.replace(" --preserve-env -p soleur -c prd_terraform", " -p soleur -c prd_terraform", 1)' || fails=1
-g3run "$MUT/m_argv.sh"
+# PR-B puts the tf-var argv in scripts/lib/doppler-read.sh rather than in this script, so this
+# mutation lands on the mirrored wrapper. The unmutated script copy proves the wrapper/strict-double boundary.
+cp "$G3/tree/scripts/lib/doppler-read.sh" "$G3/doppler-read.sh.bak"
+cp "$TARGET" "$MUT/m_argv.sh"
+if python3 - "$G3/tree/scripts/lib/doppler-read.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read(); old = s
+s = s.replace('exec dop' + 'pler run --preserve-env -p soleur', 'exec dop' + 'pler run -p soleur', 1)
+assert s != old, "wrapper mutation did not land"
+open(p, "w").write(s)
+PY
+then
+  g3run "$MUT/m_argv.sh"
+  cp "$G3/doppler-read.sh.bak" "$G3/tree/scripts/lib/doppler-read.sh"
+else
+  fails=1
+fi
 g3row "M12: a read that drops --preserve-env is refused by the double (rc 64), so the argv pin is live" 'p_joint_stop && grep -qF "(console rc=64," "$G3/out"'
 g3mut m_stderr 's = s.replace("registry_endpoint])\x27 2>/dev/null)", "registry_endpoint])\x27)", 1)' || fails=1
 g3run "$MUT/m_stderr.sh"

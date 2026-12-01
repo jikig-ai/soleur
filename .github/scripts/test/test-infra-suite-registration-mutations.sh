@@ -24,6 +24,8 @@ set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 GATE_REL=".github/scripts/test/test-infra-suite-registration.sh"
 WF_REL=".github/workflows/infra-validation.yml"
+CREATE_REL=".github/workflows/bastion-host-create.yml"
+REPLACE_REL=".github/workflows/bastion-host-replace.yml"
 RUNNER_REL="apps/web-platform/infra/run-registered-suites.sh"
 INFRA_PREFIX="apps/web-platform/infra"
 
@@ -60,6 +62,8 @@ cp "$REPO_ROOT/$RUNNER_REL" "$SB/runner.pristine" || setup_die "cp runner pristi
 # Arm 3b scans ALL workflows for test/infra registrations (a suite may legitimately
 # live in another workflow), so the sandbox carries the whole directory.
 cp "$REPO_ROOT"/.github/workflows/*.yml "$SB/.github/workflows/" || setup_die "cp workflows"
+cp "$SB/$CREATE_REL" "$SB/create.pristine" || setup_die "cp create pristine"
+cp "$SB/$REPLACE_REL" "$SB/replace.pristine" || setup_die "cp replace pristine"
 # The manifest coherence arm only runs when the file exists — carry it (and a
 # pristine copy) or the whole arm is dead code inside this battery.
 mkdir -p "$SB/$INFRA_PREFIX"
@@ -109,7 +113,11 @@ sb_commit init
 
 run_gate() { ( cd "$SB" && bash "$GATE_REL" >"$SB/out.log" 2>&1; echo $?; ); }
 
-restore_wf() { cp "$SB/wf.pristine" "$SB/$WF_REL" || setup_die "restore workflow"; }
+restore_wf() {  # the canonical workflow and its two copies (#12942)
+  cp "$SB/wf.pristine" "$SB/$WF_REL" || setup_die "restore workflow"
+  cp "$SB/create.pristine" "$SB/$CREATE_REL" || setup_die "restore create callee"
+  cp "$SB/replace.pristine" "$SB/$REPLACE_REL" || setup_die "restore replace callee"
+}
 restore_runner() { cp "$SB/runner.pristine" "$SB/$RUNNER_REL" || setup_die "restore runner"; }
 
 assert_landed() {
@@ -523,7 +531,7 @@ expect_red_runner "X4 runner --list fails (sets unreadable)" "--list\` exited 3"
   sed -i 's|^  --list) LIST_ONLY=1 ;;$|  --list) exit 3 ;;|' "$SB/$RUNNER_REL"
 
 # G12/G13 (A3): a second invocation anywhere else.
-expect_red "G12 second invocation in deploy-script-tests-fixed" "is mentioned on 2" \
+expect_red "G12 second invocation in deploy-script-tests-fixed" "is mentioned on 4" \
   sed -i "s|^\(        run: bash .github/scripts/test/fixtures-validate-infra-templates.sh\)\$|\1\n      - name: extra\n        run: bash ${DED_P}|" "$SB/$WF_REL"
 restore_wf
 sed -i "s|^\(        run: bash scripts/test-all.sh webplat\)\$|\1\n      - run: bash ${DED_P}|" "$SB/$CI_REL" || setup_die "G13 mutation cmd"
@@ -532,7 +540,7 @@ rc=$(run_gate)
 cp "$SB/ci.pristine" "$SB/$CI_REL" || setup_die "restore ci.yml"
 if [[ "$rc" == "0" ]]; then
   bad "G13 second invocation in ci.yml: gate stayed GREEN (vacuous arm)"
-elif grep -qF "is mentioned on 2" "$SB/out.log"; then
+elif grep -qF "is mentioned on 4" "$SB/out.log"; then
   ok "G13 second invocation in ci.yml: rc=$rc and message names the right mode"
 else
   bad "G13 second invocation in ci.yml: rc=$rc but expected message missing: $(tail -3 "$SB/out.log")"
@@ -612,11 +620,11 @@ expect_red "H16c a local composite action step in the job" "allowed: actions/che
   pre_step "      - uses: ./.github/actions/zz"
 expect_red "H16d a job key outside the allowlist (container:)" "is not allowlisted (needs, if" \
   job_key "    container: ubuntu:24.04"
-expect_red "H17 second invocation ./<path>" "is mentioned on 2" elsewhere "./${DED_P}"
-expect_red "H18 second invocation, bare <path>" "is mentioned on 2" elsewhere "${DED_P}"
-expect_red "H19 second invocation bash -x <path>" "is mentioned on 2" elsewhere "bash -x ${DED_P}"
-expect_red "H20 second invocation bash \"<path>\"" "is mentioned on 2" elsewhere "bash \"${DED_P}\""
-expect_red "H21 second invocation \${{ github.workspace }}/<path>" "is mentioned on 2" elsewhere "$WS_PATH"
+expect_red "H17 second invocation ./<path>" "is mentioned on 4" elsewhere "./${DED_P}"
+expect_red "H18 second invocation, bare <path>" "is mentioned on 4" elsewhere "${DED_P}"
+expect_red "H19 second invocation bash -x <path>" "is mentioned on 4" elsewhere "bash -x ${DED_P}"
+expect_red "H20 second invocation bash \"<path>\"" "is mentioned on 4" elsewhere "bash \"${DED_P}\""
+expect_red "H21 second invocation \${{ github.workspace }}/<path>" "is mentioned on 4" elsewhere "$WS_PATH"
 # (`\\|`: the helper's sed uses `|` as its delimiter.)
 expect_red "H23 second checkout whose persist-credentials is block-scalar text" \
   "actions/checkout step(s) without" \
@@ -660,7 +668,7 @@ rc=$(run_gate)
 rm -rf "$SB/.github/actions/zz"
 if [[ "$rc" == "0" ]]; then
   bad "H22 composite action invoking the suite: gate stayed GREEN (vacuous arm)"
-elif grep -qF "is mentioned on 2" "$SB/out.log"; then
+elif grep -qF "is mentioned on 4" "$SB/out.log"; then
   ok "H22 composite action invoking the suite: rc=$rc and message names the right mode"
 else
   bad "H22 composite action invoking the suite: rc=$rc but expected message missing: $(tail -3 "$SB/out.log")"
@@ -678,11 +686,62 @@ green_row() {  # <label> <mutation cmd…>
 }
 green_row "P-green trailing comment on a privileged sudo line" \
   sed -i "s|^        run: sudo bash ${SMP}\$|&  # note|" "$SB/$WF_REL"
-green_row "H-green the run step written as its step's first key (- run:)" \
-  sed -i -e "${DJ} {/^${RS_NAME}/d}" -e "s|^${RUN_DED}\$|      - run: bash ${DED_P}|" "$SB/$WF_REL"
+green_row "H-green the run step written as its step's first key (- run:), in the canonical job and both copies" \
+  sed -i -e "${DJ} {/^${RS_NAME}/d}" -e "s|^${RUN_DED}\$|      - run: bash ${DED_P}|" "$SB/$WF_REL" "$SB/$CREATE_REL" "$SB/$REPLACE_REL"
 green_row "H-green a comment line inside the job mentioning env:/shell:/secrets" \
   sed -i "s|^${RUN_DED}\$|        # env: shell: secrets.X \$GITHUB_ENV (commented, so inert)\n${RUN_DED}|" "$SB/$WF_REL"
 restore_wf; restore_runner
+
+# C1..C6: the copies of the dedicated job in the bastion dispatch callees (#12942, DED_CALLEES).
+expect_red_callee() {  # <label> <needle> <create|replace> <mutation cmd...>
+  local label="$1" needle="$2" which="$3" rel rc; shift 3
+  rel="$CREATE_REL"; [[ "$which" == create ]] || rel="$REPLACE_REL"
+  restore_wf; restore_runner
+  "$@" || setup_die "mutation cmd for $label"
+  cmp -s "$SB/$which.pristine" "$SB/$rel" && setup_die "mutation '$label' did not land ($rel byte-identical)"
+  rc=$(run_gate)
+  restore_wf
+  if [[ "$rc" == "0" ]]; then
+    bad "$label: gate stayed GREEN (vacuous arm)"
+  elif grep -qF -- "$needle" "$SB/out.log"; then
+    ok "$label: rc=$rc and message names the right mode"
+  else
+    bad "$label: rc=$rc but expected message missing ($needle): $(tail -3 "$SB/out.log")"
+  fi
+}
+# shellcheck disable=SC2016  # needles are the gate's literal backtick-quoted text
+{
+expect_red_callee "C1 a copy's permissions drift" 'job in .github/workflows/bastion-host-create.yml differs' create \
+  sed -i "${DJ} s|^      contents: read\$|      contents: write|" "$SB/$CREATE_REL"
+expect_red_callee "C2 a copy gains if:" 'job in .github/workflows/bastion-host-create.yml differs' create \
+  sed -i "${DJ} s|^    timeout-minutes: 18\$|&\n    if: needs.detect-changes.outputs.pr_duplicate != 'true'|" "$SB/$CREATE_REL"
+expect_red_callee "C3 a copy gains needs:" 'job in .github/workflows/bastion-host-replace.yml differs' replace \
+  sed -i "s|^  bastion-boot-rehearsal:\$|&\n    needs: other|" "$SB/$REPLACE_REL"
+expect_red_callee "C4 the rehearsal job removed from the SECOND callee only" \
+  '.github/workflows/bastion-host-replace.yml has no `bastion-boot-rehearsal` job' replace \
+  sed -i '/^  bastion-boot-rehearsal:$/,$d' "$SB/$REPLACE_REL"
+expect_red_callee "C5 a second mention inside a listed callee" "is mentioned on 4" create \
+  sed -i "s|^        run: terraform init -input=false -lockfile=readonly\$|&\n      - run: bash ${DED_P}|" "$SB/$CREATE_REL"
+}
+restore_wf; restore_runner
+sed -i 's|^DED_CALLEES=(.*)$|DED_CALLEES=()|' "$SB/$GATE_REL" || setup_die "C6 mutation cmd"
+cmp -s "$REPO_ROOT/$GATE_REL" "$SB/$GATE_REL" && setup_die "mutation 'C6' did not land (gate byte-identical)"
+rc=$(run_gate)
+cp "$REPO_ROOT/$GATE_REL" "$SB/$GATE_REL" || setup_die "restore gate"
+if [[ "$rc" == "0" ]]; then
+  bad "C6 DED_CALLEES emptied in the gate: gate stayed GREEN (vacuous arm)"
+elif grep -qF "is mentioned on 3" "$SB/out.log"; then
+  ok "C6 DED_CALLEES emptied in the gate: rc=$rc, both copies became unexpected mentions"
+else
+  bad "C6 DED_CALLEES emptied in the gate: rc=$rc but expected message missing: $(tail -3 "$SB/out.log")"
+fi
+restore_wf
+sed -i "s|^  bastion-boot-rehearsal:\$|&\n    # needs: if: a comment inside a copy (inert)|" "$SB/$CREATE_REL" || setup_die "C-green mutation cmd"
+cmp -s "$SB/create.pristine" "$SB/$CREATE_REL" && setup_die "mutation 'C-green' did not land"
+rc=$(run_gate)
+if [[ "$rc" == "0" ]]; then ok "C-green a comment line inside a copy stays GREEN"
+else bad "C-green a comment line inside a copy: gate red-failed a valid shape: $(grep -m2 '::error::' "$SB/out.log")"; fi
+restore_wf
 
 # ---------------------------------------------------------------------------
 # Assertion floor.
@@ -692,7 +751,8 @@ restore_wf; restore_runner
 # 65 -> 104 with the round-2 allowlist rows (H1..H27 incl. H5b/H14b/H16b-d = 32, P1..P4, and
 # 3 GREEN rows = 39): measured on the green run that added them.
 # 104 -> 105 with P5 (verification pass: a plain-scalar continuation line on the sudo step).
-MIN_ASSERTS=105
+# 105 -> 112 with the copy rows (C1..C6 and C-green = 7, #12942).
+MIN_ASSERTS=112
 if (( asserts < MIN_ASSERTS )); then
   echo "[FAIL] assertion floor: only $asserts assertion(s) ran, expected >= $MIN_ASSERTS." >&2
   echo "       Rows were removed or short-circuited. Lower the floor deliberately, with a reason." >&2

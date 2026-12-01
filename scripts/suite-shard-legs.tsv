@@ -2,8 +2,8 @@
 # n=12
 # generated-from-run=incremental
 # generated-from-runs=incremental
-# default-weight-ms=1539
-# generated-at=2026-11-29T09:19:19Z
+# default-weight-ms=1535
+# generated-at=2026-12-01T08:12:08Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
 # runner: scripts/test-all.sh `_shard_selects` (untabled labels hash-fallback)
@@ -443,7 +443,7 @@ scripts/followthroughs/ci-push-dedupe-soak-9512	12
 scripts/followthroughs/discord-blog-webhook-fallback	4
 scripts/followthroughs/dispatch-recovery-sweeper-11211	9
 scripts/followthroughs/inngest-bs-token-restage-7596	3
-scripts/followthroughs/inngest-cli-apply-window-7463	3
+scripts/followthroughs/inngest-cli-version-12787	12
 scripts/followthroughs/inngest-hostmetrics-trim-11602	7
 scripts/followthroughs/inngest-luks-keeper-dark-11265	9
 scripts/followthroughs/inngest-provision-rehearsal-capture	8
@@ -481,6 +481,7 @@ scripts/infra-credentials-loader	1
 scripts/infra-drift-autoclose	8
 scripts/inngest-a5-a6-owner-ask-10136	4
 scripts/inngest-cutover-flip-rollout-7761	7
+scripts/inngest-flip-canary-retired-12878	12
 scripts/inngest-host-not-serving-7674	10
 scripts/inngest-host-state	10
 scripts/inngest-liveness-classify	3
@@ -489,15 +490,16 @@ scripts/inngest-probe-heartbeat-feeder	6
 scripts/inngest-provision-unit-8562	9
 scripts/inngest-restart-age-gate	11
 scripts/inngest-restart-poll-classify	3
-scripts/inngest-soak-6178	12
 scripts/inngest-tls-soak-10136	1
 scripts/inngest-write-token-revisit-12738	9
 scripts/inngest-zot-boot-7462	12
 scripts/inngest-zot-client-authz-6500	3
 scripts/jobs1-stopgap-7432	7
 scripts/learning-retrieval-bench	11
+scripts/legacy-cf-final-charge-13198	12
 scripts/legal-acceptance-counts	5
 scripts/lib/bearer-curl.test.sh	11
+scripts/lib/doppler-read.test.sh	12
 scripts/lib/frontmatter-strip.test.sh	6
 scripts/lib/git-data-rotate-stamp.test.sh	10
 scripts/lib/git-data-store-dirty-scan.test.sh	9
