@@ -11,6 +11,7 @@ domain: engineering
 lane: single-domain
 brand_survival_threshold: aggregate pattern
 detail_level: MINIMAL
+qa: no-test-scenarios (text, tests and runbook only; no executable Browser or API step)
 ---
 
 ## Overview

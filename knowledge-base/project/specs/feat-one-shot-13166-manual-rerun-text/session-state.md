@@ -22,3 +22,7 @@ soleur:plan, soleur:deepen-plan, soleur:engineering:cto
 - constraint: No other infra merge, host-group run or key rotation may be in flight when it merges
 - constraint: No production dispatch, mint, revoke, Doppler write, replace or delete without the operator typed go naming the exact command
 - constraint: Technical questions go to the CTO agent
+
+## QA
+
+QA: skipped, no test scenarios found in plan. The plan has no `## Test Scenarios` section (text, tests and runbook only); the discoverability test printed the expected `2` on 2026-12-01, and the acceptance criteria were re-run on the review head.
