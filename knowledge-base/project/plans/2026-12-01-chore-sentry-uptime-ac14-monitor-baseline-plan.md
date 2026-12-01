@@ -124,6 +124,10 @@ typed go for each.
 
 This hold is for the arming step only. It does not block marking the PR ready.
 
+CTO conditions added at review (decision-challenges D4): the latest non-skipped deploy job on main must be a success, and
+no run may be queued, pending or in progress in `terraform-apply-web-platform-host` when arming. A merge could cancel a
+pending host apply in that group.
+
 ## Observability
 
 ```yaml
