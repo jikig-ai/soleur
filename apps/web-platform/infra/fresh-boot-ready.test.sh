@@ -251,7 +251,7 @@ exit "${FBR_CURL_RC:-0}"
 STUB
   cat > "$sb/bin/doppler" <<'STUB'
 #!/bin/sh
-[ "$*" = "secrets get BETTERSTACK_LOGS_TOKEN --plain --project soleur --config prd" ] || { echo "REFUSED doppler $*" >> "$FBR_CAP"; exit 64; }
+[ "$*" = "secrets get BETTERSTACK_LOGS_TOKEN --plain --raw --project soleur --config prd" ] || { echo "REFUSED doppler $*" >> "$FBR_CAP"; exit 64; }
 printf '%s' "${FBR_DOPPLER_TOKEN:-}"
 STUB
   # (#12008) the kernel predicate's two reads. dpkg-query answers only the one query the helper must ask;
