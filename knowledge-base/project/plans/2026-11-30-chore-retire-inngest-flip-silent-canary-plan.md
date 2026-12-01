@@ -36,6 +36,9 @@ This plan delivers three changes in order:
    Built and reviewed now. **Held as a draft** until #12931 step 6 is recorded green and the owner gives the go.
 3. **Cleanup PR** after the destroy is proven: the two kept `-target` lines and the two census entries go.
 
+**Note, 2026-12-01:** step 6 is recorded green and the freeze ended 2026-11-30T19:37:21Z (#12931 comment 7289711259). What
+holds 13218 now is the Phase 3 gate and the owner's go.
+
 `Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).`
 
 ## Research Insights
@@ -47,7 +50,7 @@ This plan delivers three changes in order:
 | Incident 1054716397 open, unresolved, unacknowledged | Held. Uptime API: `Started`, started 2026-11-19T00:14:59Z, `resolved_at` null |
 | Incident 1051496324 resolved 2026-11-19T00:15:00Z | Held (vendor time; who resolved it is unmeasured) |
 | #12878 and #12953 open; #12726 closed | Held. #12953 carries 1,165 comments (REST `comments`) |
-| "Which run applied the canary is not measured" | **Now measured.** Run 44427650696 (push of `52bf12cc5`, #12704's merge, 2026-11-19T00:16:17Z). Log: `Plan: 2 to add, 2 to change, 0 to destroy`, alert `Creation complete [id=905828/2988798454]`, `Apply complete! Resources: 2 added, 2 changed`. The job went red **after** the apply, at the `deploy-status` ingress probe (HTTP 000000), so the run read as a failure and nobody saw that the canary was live |
+| "Which run applied the canary is not measured" | **Now measured.** Run 44427650696 (push of `52bf12cc5`, #12704's merge, 2026-11-19T00:16:17Z). Log: `Plan: 2 to add, 2 to change, 0 to destroy`, alert `Creation complete [id=905828/2988798454]`, `Apply complete! Resources: 2 added, 2 changed`. The job went red **after** the apply, at the `deploy-status` ingress probe (HTTP 000000), so the run read as a failure. [Note 2026-12-01: "and nobody saw that the canary was live" was removed here; who read the run is unmeasured] |
 | "The dated reads had no executor" | Held, and sharper: #12865 **tripped** the soak follow-through gate and bypassed it with its override comment. The justification named in-session Monitor loops |
 | "The per-merge apply will run on merge" | **False today.** See below |
 | Compensating controls (CTO E condition) | Held. Heartbeats `soleur-inngest-luks-key-probe-deadman-prd` and `soleur-inngest-server-probe-prd`: `up`, not paused |
@@ -65,6 +68,8 @@ bullet "Merge freeze" and Phase 3 step 6. Until step 6 is recorded green on #129
 - a merge with the skip token would consume the ack: a `workflow_dispatch` run has no commit message, so it cannot ack.
 
 So PR 13218 cannot merge today, and no interim live write is safe (pausing the alert is drift in step 6's plan).
+
+**Note, 2026-12-01:** the freeze ended 2026-11-30T19:37:21Z. The freeze clauses of this section are the record of 2026-11-30.
 
 **Precedent.** `d875862923` (#12268, 2026-11-07) retired the egress-gw canary; #12306 removed the kept lines. Measured
 there: run 42369320061 `2 destroyed`; the incident left the vendor's open list and the mirror issue closed itself at
@@ -102,7 +107,8 @@ host (see `decision-challenges.md` row K).
 applied it: its Terraform apply step succeeded 2026-11-19T00:17:32Z-00:17:37Z, and the run went red later, at the
 deploy-status probe. The vendor alert `created_at` is 2026-11-19T00:17:34Z. The incident `started_at` 00:14:59Z precedes it
 (cause unmeasured, consistent with window back-dating). That the evaluator delivered a non-zero value for this predicate is
-an inference; the discriminating control is the production alert, inverted in the same apply, which opened no incident. It
+an inference; the discriminating control is the production alert, inverted in the same apply, which had opened no incident
+at the one read on 2026-11-30 (17:35Z to 17:41Z, by exact name). It
 shows the canary fired once and does not show continued evaluation.
 
 ## Research Reconciliation — Spec vs. Codebase
@@ -112,7 +118,7 @@ shows the canary fired once and does not show continued evaluation.
 | Retirement PR merges and its push apply destroys the pair | The merge freeze forbids it until #12931 step 6 is green | Build and review now, hold as draft, gate the merge on recorded reads |
 | "Prefer small inline fixes in the same PR" | 13218 is held; its merge is an owner-authorized destroy | Sibling PR for the workflow fixes (CTO C) |
 | Precedent recovery: remove targets and entries | Orphans the pair if the destroy never applied | Corrected recovery (CTO I) |
-| "update ADR-218" | CTO F5 (2026-11-17): the retirement adds no amendment | Dated bracketed pointers only |
+| "update ADR-218" | CTO F5 (2026-11-17): the retirement adds no amendment | Dated bracketed pointers only [note 2026-12-01: on four sites, row L adds the Enforcement bullet to row J's three] |
 | Close #12878 "if its four-part gate holds" | The gate holds today; the executor is the probe | Post the late read now; the sweeper closes #12878 when the probe passes |
 
 ## Implementation Phases
@@ -164,6 +170,8 @@ Tests first in each step.
     - Reads: the checkout's `betterstack-logs-alerts.tf`, `apply-web-platform-infra.yml`,
       `test-infra-privileged-tier-census.sh`; open `ci/betterstack-incident` issues through `gh`. `GH_TOKEN`
       only, with `--repo jikig-ai/soleur` fixed in the probe. No Better Stack token.
+    - **Note, 2026-12-01 (PR 13220's probe):** condition 2 now matches any OPEN issue whose title contains
+      `soleur-inngest-cutover-flip-silent`, so an open **production** mirror issue is also exit 5, not exit 0.
     - Conditions: (1) no canary resource block declared; (2) no OPEN issue whose title is **exactly**
       `[ci/betterstack-incident] soleur-inngest-cutover-flip-silent-canary-prd`; (3) neither canary address in the apply
       workflow nor in the census.
@@ -248,7 +256,7 @@ Tests first in each step.
 2.6 Docs: `inngest-server.md` silence-alert bullet (past tense, retirement record, corrected recovery);
     `betterstack-log-query.md` flip bullet; `apply-web-platform-infra-job-rationale.md` throwaway paragraph;
     ADR-218 dated bracketed pointers on the 2026-11-17 Canary and Alert count bullets and the 2026-11-18 count sentence
-    (24 to 23 managed); comments in `infra-validation.yml` (the flip step), `tests/scripts/lib/hcl-effective-text.sh`
+    (24 to 23 managed) [note 2026-12-01: four sites, the Enforcement bullet too (row L)]; comments in `infra-validation.yml` (the flip step), `tests/scripts/lib/hcl-effective-text.sh`
     line naming the canary, and the egress probe test's scoping comment. **Do not write the egress canary's resource or
     alert name in any new file**: the egress probe test derives its referrer set by `git grep`.
 2.7 Draft the ack commit message only (the two addresses in prose, then the token alone on its line). The commit itself is
@@ -265,6 +273,9 @@ Tests first in each step.
 > - At enqueue, repeat reads 3 and 4 and require `git log <base>..origin/main -- <every apply push path>` empty and no
 >   push-path PR queued; else rebase and reread. A push-path PR that joins later means dequeue.
 > - The go is voided only by a changed address or action list.
+> - Ruling Q: PR 13240 (the dead-man's arming exemption) is merged before 13218 is enqueued.
+> - Enqueue reads require rc 0, a fresh `git fetch origin main`, and a complete `Plan:` summary line. An empty output from a
+>   failed or stale read is not a clean read.
 > - The apply push paths are `apps/web-platform/infra/**` minus the four negated subroots (`rung2-rehearsal/`,
 >   `inngest-provision-rehearsal/`, `git-data-root-key/`, `lb-staging/`), `.github/workflows/apply-web-platform-infra.yml`
 >   and `tests/scripts/lib/destroy-guard-filter-web-platform.jq`.
@@ -272,6 +283,8 @@ Tests first in each step.
 ### Phase 3 — The gate on merging 13218 (all required, recorded on #12878 and #12931)
 
 1. #12931 step 6 recorded green (dispatched run green, then the first drift run after it exactly (a): 8/1/6).
+   **Note, 2026-12-01:** recorded (#12931 comment 7289711259). Added (ruling Q): PR 13240 merged
+   (`gh pr view 13240 --json state,mergedAt`).
 2. The step 6 dispatch log: stage 1 planned no resource change.
 3. The newest drift run shows exactly (a); the second step 6 `git log` from its `headSha` prints nothing. (The drift run
    alone cannot prove the ack's scope: it plans main without 13218.)
@@ -281,6 +294,8 @@ Tests first in each step.
 5. A plan of the PR head is read: the PR's `infra-validation` plan if it prints addresses (unverified), otherwise the go
    request says **unmeasured** in words. When readable it is (a) plus exactly two canary deletes.
 6. `soleur-inngest-luks-key-probe-deadman-prd` is up and unpaused, re-read that day. Paused or absent: hold.
+   **Note, 2026-12-01:** also PR 13240 merged (ruling Q), read again in the pre-enqueue list. Until it merges, the nightly
+   reconcile exempts a re-pause of this dead-man, so "unpaused today" would not hold through the window.
 7. The owner's typed go naming PR 13218. The session instruction "analyze and fix this incident" predates the freeze
    finding and is not read as that go.
 8. Rebase; re-run the R3 suites; re-derive 2.4; then the ack commit as the last commit; then ready, enqueue alone, watch.
@@ -294,15 +309,26 @@ Tests first in each step.
     owner; the repair is its own PR with its own go.
 4.2 Read-only vendor reads: the canary alert 2988798454 and exploration 905828 are gone; the production alert 2988725419 is
     unpaused, `higher_than`, `0`; object rows in the trailing 900 s.
-    **Note, 2026-12-01:** in one session with one token require the production exploration 892368 = 200, 905828 = 404, and
-    the alerts listing = 200, unpaged, with 2988725419 present and 2988798454 absent. Any other status is UNREADABLE: stop
-    (an unknown route also answers 404).
+    **Note, 2026-12-01 (ruling S):** absent = in one session, one token: exploration 892368 = 200; 905828 = 404;
+    `/api/v2/alerts` = 200, walked to `pagination.next: null`, with 2988725419 present and neither id 2988798454 nor its
+    canary name present. UNREADABLE (stop, reread): 401/403, 429, 3xx, 5xx, timeout, 404 on the listing or 892368,
+    unparseable body, missing `data` array, malformed `pagination`, unwalked or off-host next, missing 2988725419, any other
+    905828 status. 905828 = 200, or the canary listed, means not absent: stop.
 4.3 Incident 1054716397 leaves the open list and the mirror closes #12953 (precedent: about 20 minutes; corrected
     2026-12-01 from "about 1 h"). **Note, 2026-12-01:** read the incident by id and record `resolved_at`. Resolved but
-    #12953 open is a mirror fault; open with both objects absent is an orphan; a non-200 is unreadable. If it is still open 4 h
+    #12953 open is a mirror fault only once one whole mirror run created past `resolved_at` has finished (it runs every 15
+    min; allow that); open with both objects absent is an orphan (needs 4.2 only); a non-200 is unreadable. If it is still open 4 h
     after the apply, ask the owner for a per-command go to resolve it by API, and only once 4.2 proved **both** objects absent (a resolve
     over a live alert re-fires; a resolve over an orphan hides it). Never close #12953 by hand first.
 4.4 Post the reads on #12878; clear the note on #12817 (no canary declared).
+4.5 **Added 2026-12-01 (ruling T); gates only the Phase 5 start (cleanup PR ready or enqueued).** Read the first scheduled
+    drift run created after the acked apply completed: `scheduled-terraform-drift.yml`, dispatched by `cron-terraform-drift`
+    at 06:00 and 18:00 UTC, so its event is `workflow_dispatch` and its actor `soleur-ai[bot]` (a filter on `event=schedule`
+    returns nothing). Web-platform leg, main SHA containing 13218's squash and no revert: `Plan:` line present, plan
+    untruncated, both production refresh lines present (`logtail_exploration.inngest_cutover_flip_silent` and
+    `logtail_exploration_alert.inngest_cutover_flip_silent`), no canary address anywhere. The plan text is the leg's #10835
+    comment (posted when the plan exits 2, cut at 60,000 bytes). Failed leg (a red leg, no comment, exit 0, or a cut plan):
+    next scheduled run. Provoke no apply.
 
 **Recovery if the ack run never applied** (superseded, failed, skipped). A stranded ack also halts later unacked push
 applies, so recover the same day. Re-run Phase 3 reads 1-6 expecting exactly the remaining canary addresses.
@@ -317,14 +343,14 @@ forbidden unless its SHA is the tip of main, Phase 3 reads 1-6 are repeated and 
 paths listed in the Phase 3 amendment. (i) Preferred: a small push-path PR with the ack and a fresh go. (ii) Otherwise, or
 if any other destroy appears: revert 13218's squash commit in a PR with no ack. Check that the rendered squash body has no
 ack line and that both bare targets are still on main. After a partial destroy it re-creates the destroyed object, so (i)
-is preferred. "Proven" means both vendor objects read not-found by id with the production pair readable in the same session,
-AND a later unskipped MAIN plan that still targets both addresses and shows no canary address; 1+1 destroyed across two runs
-counts. Orphan exit: the incident still open 4 h after the apply with both objects proven absent, then the owner's
-per-command go for an API resolve.
+is preferred. "Proven", for "never remove targets or entries", means 4.2 and 4.5 (rulings S and T); 1+1 destroyed across two runs
+counts. Orphan exit (4.3) needs 4.2 only: the incident still open 4 h after the apply with both objects read absent, then
+the owner's per-command go for an API resolve. The recovery PR of (i) is enqueued on the same reads as 13218: the full
+address-and-action plan read, reads 3 and 4 repeated at enqueue, and a tree-identical ack commit.
 
 ### Phase 5 — Cleanup PR
 
-After 4.1-4.3 are recorded: remove the two `-target` lines and both `INTENDED_DESTROYS` entries, plus the comments that
+After 4.1-4.3 and 4.5 are recorded: remove the two `-target` lines and both `INTENDED_DESTROYS` entries, plus the comments that
 describe the window. No ack line. Its push apply plans no change. The next sweep's probe exits 0 and closes #12878.
 
 ## Files to Edit
@@ -515,12 +541,12 @@ Residual: rephrasing, or a blank line before the justification, evades it.
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | title equality becomes a prefix match (the production title matches) | RED |
+| 1 | title equality becomes a prefix match (the production title matches) | RED [note 2026-12-01: superseded, PR 13220's probe matches both titles by design] |
 | 2 | a `gh` failure is treated as an empty list | RED |
 | 3 | the second file condition (census) is skipped | RED |
 | 4 | the list-at-limit check removed | RED |
 | 5 | harness: an empty fixture tree reported as all clear | RED |
-| 6 | must-PASS: the production alert's mirror issue open, everything else clean | PASS |
+| 6 | must-PASS: the production alert's mirror issue open, everything else clean | PASS [note 2026-12-01: superseded, PR 13220's probe exits 5 here] |
 
 ## Domain Review
 
@@ -558,7 +584,7 @@ GDPR gate: no regulated surface.
 | Plan item | User words cited (verbatim quote) | Verdict |
 |-----------|-----------------------------------|---------|
 | 0.1-0.2 | "post the dated reads to #12878, correct its stale" | asked |
-| 0.3, Phase 3 hold | — | inferred — justification: the live #12931 freeze forbids the merge the ask assumes |
+| 0.3, Phase 3 hold | — | inferred — justification: the live #12931 freeze forbids the merge the ask assumes [note 2026-12-01: ended 2026-11-30T19:37:21Z] |
 | 1.1-1.3 | "decide, via CTO for the technical fork, the minimal fix" | asked |
 | 1.4-1.5 | "wg-when-a-workflow-gap-causes-a-mistake-fix" | asked |
 | Phase 2 | "Retire the throwaway canary pair" | asked |
@@ -607,7 +633,7 @@ GDPR gate: no regulated surface.
 ### Post-merge
 
 - [ ] M1 Apply log: `2 destroyed`, only the two addresses in the acked group.
-- [ ] M2 Canary alert and exploration absent; production alert unpaused, `higher_than`, `0`; object rows present; recorded on #12878.
+- [ ] M2 Canary alert and exploration absent (plan 4.2, ruling S), then the 4.5 drift read before the cleanup PR; production alert unpaused, `higher_than`, `0`; object rows present; recorded on #12878.
 - [ ] M3 #12953 closed by the mirror's own run; no hand close.
 - [ ] M4 Cleanup PR merged with no ack; its apply plans no change; the probe exits 0 and the sweeper closes #12878.
 
@@ -618,13 +644,15 @@ GDPR gate: no regulated surface.
 - unit: Given a paged list with an existing degraded issue, when it runs, then `degraded=unchanged` and no comment.
 - unit: Given #12865's override paragraph and an unenrolled open tracker, when `gh pr ready` runs, then the hook denies.
 - unit: Given the probe and an open mirror issue for the **production** alert only, then exit 0 when everything else is clean.
+  [Note 2026-12-01: superseded. PR 13220's probe exits 5 while the production mirror issue is open.]
 - integration: Given the retirement tree, when the structure suite's apply parity runs, then the two bare targets are
   accepted only because the census lists them (remove one entry in a scratch copy: RED).
 
 ## Dependencies and Risks
 
 - **The incident stays open until #12931 step 6 is green.** Not ours to move; an exception is the owner's priority call.
-  Interim effect after Phase 1: one quiet p3 issue, no comments.
+  Interim effect after Phase 1: one quiet p3 issue, no comments. [Note 2026-12-01: step 6 is green, the freeze ended
+  2026-11-30T19:37:21Z; the incident stays open until 13218's destroying apply.]
 - **#12931 step 6 (18:00Z window).** The sibling must not land between a review comment and its dispatch.
 - **Other held infra PRs** (#13153, #13169, #13189, #13207) will queue when the freeze ends; merge 13218 alone, not grouped.
 - **Post-freeze counts drift.** Other alerts may land first; every count is re-derived after the rebase.

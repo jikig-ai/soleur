@@ -19,34 +19,43 @@ plan: knowledge-base/project/plans/2026-11-30-chore-retire-inngest-flip-silent-c
 - [ ] 1.6 Path and D5-REOPEN-REVIEW re-check, review, ship on green
 
 ## 2. PR 13218 (build and review, hold as draft)
-- [ ] 2.1 Delete the pair and the SQL local; rewrite the comments
-- [ ] 2.2 Apply workflow unchanged
-- [ ] 2.3 Census INTENDED_DESTROYS, after the ghcr entries
-- [ ] 2.4 Counts re-derived from runs
-- [ ] 2.5 Flip suite: delete canary-only rows, retarget sole-coverage rows, one named row per surviving check
-- [ ] 2.6 Docs and comments
-- [ ] 2.7 Draft the ack commit message only (no commit before the go)
+- [x] 2.1 Delete the pair and the SQL local; rewrite the comments
+- [x] 2.2 Apply workflow unchanged
+- [x] 2.3 Census INTENDED_DESTROYS, after the ghcr entries
+- [x] 2.4 Counts re-derived from runs
+- [x] 2.5 Flip suite: delete canary-only rows, retarget sole-coverage rows, one named row per surviving check
+- [x] 2.6 Docs and comments
+- [x] 2.7 Draft the ack commit message only (no commit before the go)
 - [ ] 2.8 Review, CI green, stop
 
 ## 3. Merge gate (recorded on #12878 and #12931)
-- [ ] 3.1 Step 6 recorded green (the freeze ended 2026-11-30T19:37:21Z); reads 2-6
+- [ ] 3.1 Step 6 recorded green (the freeze ended 2026-11-30T19:37:21Z); reads 2-6; PR 13240 merged (ruling Q)
 - [ ] 3.2 Rebase, re-run the R3 suites, re-derive counts
 - [ ] 3.3 Mandatory plan read on the rebased pre-ack head: a run on that head SHA, exit 0, not truncated; the full
       address-and-action list equals baseline (a) plus exactly the two canary deletes
 - [ ] 3.4 Owner's typed go for 13218 (voided only by a changed address or action list)
 - [ ] 3.5 Ack commit last, tree-identical (empty diff) to the planned head
-- [ ] 3.6 At enqueue: repeat reads 3 and 4; `git log <base>..origin/main -- <every apply push path>` empty; no push-path PR
-      queued; else rebase and reread; enqueue alone; a push-path PR joining later means dequeue
+- [ ] 3.6 At enqueue, after a fresh `git fetch origin main` and with every read at rc 0: repeat reads 3 and 4 (read 3 needs a
+      complete `Plan:` summary line); PR 13240 merged (`gh pr view 13240 --json state,mergedAt`) and the dead-man up and
+      unpaused; `git log <base>..origin/main -- <every apply push path>` empty; no push-path PR queued; else rebase and
+      reread; enqueue alone; a push-path PR joining later means dequeue
 
 ## 4. After the merge
 - [ ] 4.1 Apply log: 2 destroyed, only the two addresses; anything else is a stop
-- [ ] 4.2 Vendor reads, one session, one token: 892368 = 200, 905828 = 404, alerts listing 200 unpaged with 2988725419 present
-      and 2988798454 absent; any other status is UNREADABLE: stop
-- [ ] 4.3 Incident read by id, `resolved_at` recorded (resolved but #12953 open = mirror fault; open with both absent =
-      orphan; non-200 = unreadable); the mirror closes #12953
+- [ ] 4.2 Vendor reads (ruling S): absent = in one session, one token: exploration 892368 = 200; 905828 = 404;
+      `/api/v2/alerts` = 200, walked to `pagination.next: null`, with 2988725419 present and neither id 2988798454 nor its
+      canary name present. 905828 = 200, or the canary listed: not absent, stop. UNREADABLE outcomes are listed in plan 4.2:
+      stop, reread
+- [ ] 4.3 Incident read by id, `resolved_at` recorded (resolved but #12953 open after one whole mirror run
+      created past `resolved_at` = mirror fault, the mirror runs every 15 min; open with both absent = orphan, needs 4.2
+      only; non-200 = unreadable); the mirror closes #12953
 - [ ] 4.4 Reads on #12878; clear the #12817 note
+- [ ] 4.5 Drift read (ruling T, gates Phase 5 only): the first drift run dispatched by `cron-terraform-drift` (event
+      `workflow_dispatch`, actor `soleur-ai[bot]`) created after the acked apply completed, web-platform leg, main SHA holding
+      13218's squash and no revert: `Plan:` line present, plan untruncated, both production refresh lines present, no canary
+      address anywhere. Failed leg: next scheduled run
 
-## 5. Cleanup PR
+## 5. Cleanup PR (ready or enqueued only after 4.5)
 - [ ] 5.1 Remove kept targets and census entries (and the census comment); update betterstack-logs-alerts.tf, the flip suite
       header, the structure-suite apply-parity comment, the rationale runbook, inngest-server.md and betterstack-log-query.md
       ("Until the destroy is applied"); the ADR pointers stay; no ack; probe exits 0

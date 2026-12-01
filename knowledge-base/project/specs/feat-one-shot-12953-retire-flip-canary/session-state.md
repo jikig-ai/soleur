@@ -14,7 +14,8 @@
 
 ### Decisions
 
-- 13218 stays a draft until #12931 step 6 is green; no exception, no skip token (CTO F).
+- 13218 stays a draft until #12931 step 6 is green; no exception, no skip token (CTO F). [Note 2026-12-01: step 6 is green
+  and the freeze ended 2026-11-30T19:37:21Z; the hold is now the Phase 3 gate and the owner's go.]
 - Sibling PR first: mirror silence, override gate, retirement probe (CTO A, B, C, D).
 - No live Better Stack write meanwhile; #12953 relabelled p3 and left open (CTO G).
 - PR bodies use Ref only for #12878.
