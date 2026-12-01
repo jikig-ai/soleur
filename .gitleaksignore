@@ -40,3 +40,12 @@ ef981119625be9a680e32812455644261bd6f5ac:knowledge-base/project/learnings/2026-1
 # The PR-diff scan reads each commit as it was, so the later tip does not clear it.
 # Format for a git-mode scan: <commit>:<path>:<rule-id>:<line>
 823791319e12c216d801774e1bda8088af9bfbec:plugins/soleur/test/bearer-curl.test.sh:generic-api-key:39
+
+# #9294 PR-B: the ci-deploy split introduced synthesized scrubber/key fixtures in intermediate commit 8d3d881378.
+# The tip carries line waivers/de-shaped commentary, but the PR-diff scan reads that commit as it was. No real credential is present.
+# Format for a git-mode scan: <commit>:<path>:<rule-id>:<line>
+8d3d8813783cd9cd68d7b81a47968e0cd921603b:apps/web-platform/infra/ci-deploy-test-06-ghcr-retirement-key-overlay.sh:private-key:697
+8d3d8813783cd9cd68d7b81a47968e0cd921603b:apps/web-platform/infra/ci-deploy-test-04-replica-restart-pull-policy.sh:database-url-with-password:639
+8d3d8813783cd9cd68d7b81a47968e0cd921603b:apps/web-platform/infra/ci-deploy-test-04-replica-restart-pull-policy.sh:database-url-with-password:645
+8d3d8813783cd9cd68d7b81a47968e0cd921603b:apps/web-platform/infra/ci-deploy-test-05-retry-login-credential-hygiene.sh:database-url-with-password:1396
+8d3d8813783cd9cd68d7b81a47968e0cd921603b:apps/web-platform/infra/ci-deploy-test-05-retry-login-credential-hygiene.sh:database-url-with-password:1397

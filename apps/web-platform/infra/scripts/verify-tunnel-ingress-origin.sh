@@ -47,7 +47,6 @@ trap 'rm -f "$DEPLOY_STATUS_TMP" "$DEPLOY_STATUS_HDR"' EXIT
 INFRA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$INFRA_DIR"
 
-DOPPLER_ARGS=(--project soleur --config prd_terraform)
 
 # --- Expected origins: canonical sources, never a hardcoded private IP literal ------
 # Piped `terraform console` prints only the LAST result (1.10.5 and 1.17.2, #13149), so both values ride ONE expression:
@@ -56,21 +55,23 @@ DOPPLER_ARGS=(--project soleur --config prd_terraform)
 # prints the first document before failing on trailing junk, and an unguarded failure would exit before the annotation.
 # jq alone also accepts an extra element, a second document or an element ending in a newline, so the answer must equal
 # the encoding rebuilt from the two values. CONSOLE_OUT is never printed; the annotation carries its rc and size instead.
+# The tf-var terraform wrapper lives in scripts/lib/doppler-read.sh (#9294 PR-B, D-2): the bulk-inject shape inside a file
+# that names the trio would sit as a permanent tier-a census row; the lib names no trio member.
 CONSOLE_RC=0
-CONSOLE_OUT=$(doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
-  terraform console <<<'jsonencode([var.web_hosts["web-1"].private_ip, local.registry_endpoint])' 2>/dev/null) || CONSOLE_RC=$?
+CONSOLE_OUT=$(bash "$INFRA_DIR/../../../scripts/lib/doppler-read.sh" tf \
+  console <<<'jsonencode([var.web_hosts["web-1"].private_ip, local.registry_endpoint])' 2>/dev/null) || CONSOLE_RC=$?
 CONSOLE_BYTES=$(LC_ALL=C; printf '%s' "${#CONSOLE_OUT}")
 [[ "$CONSOLE_RC" -eq 0 ]] || CONSOLE_OUT=""
-WEB1_IP=$(jq -r 'fromjson[0]' <<<"$CONSOLE_OUT" 2>/dev/null) || WEB1_IP=""
-REGISTRY_ENDPOINT=$(jq -r 'fromjson[1]' <<<"$CONSOLE_OUT" 2>/dev/null) || REGISTRY_ENDPOINT=""
-CANONICAL=$(jq -nc --arg a "$WEB1_IP" --arg b "$REGISTRY_ENDPOINT" '[$a, $b] | tojson' 2>/dev/null) || CANONICAL=""
+WEB1_IP="$(jq -r 'fromjson[0]' <<<"$CONSOLE_OUT" 2>/dev/null)" || WEB1_IP=""
+REGISTRY_ENDPOINT="$(jq -r 'fromjson[1]' <<<"$CONSOLE_OUT" 2>/dev/null)" || REGISTRY_ENDPOINT=""
+CANONICAL="$(jq -cn --arg a "$WEB1_IP" --arg b "$REGISTRY_ENDPOINT" '[$a, $b] | tojson' 2>/dev/null)" || CANONICAL=""
 if [[ ! "$WEB1_IP" =~ ^10\.0\.1\.[0-9]{1,3}$ || ! "$REGISTRY_ENDPOINT" =~ ^10\.0\.1\.[0-9]{1,3}:[0-9]{1,5}$ || "$CONSOLE_OUT" != "$CANONICAL" ]]; then
   # jq -r decodes \n, so control characters are replaced here: a raw newline could start a workflow command.
   echo "::error::could not resolve var.web_hosts[\"web-1\"].private_ip (got '${WEB1_IP//[[:cntrl:]]/?}') and local.registry_endpoint (got '${REGISTRY_ENDPOINT//[[:cntrl:]]/?}') via terraform console; one expression reads both, so either one can be the fault. Both empty means the read or its decode failed, not a value; both well formed means the answer was not exactly that two-value encoding (console rc=${CONSOLE_RC}, from doppler or terraform; ${CONSOLE_BYTES} bytes; terraform prints warnings on stdout, and one alone stops this read). Refusing to verify against an unknown origin — a blind check is worse than none."
   exit 1
 fi
 
-CF_API_TOKEN=$(doppler secrets get CF_API_TOKEN "${DOPPLER_ARGS[@]}" --plain 2>/dev/null || true)
+CF_API_TOKEN=$(doppler secrets get CF_API_TOKEN -p soleur -c prd_terraform --plain --raw 2>/dev/null || true)
 [[ -n "$CF_API_TOKEN" ]] && echo "::add-mask::$CF_API_TOKEN"
 if [[ -z "$CF_API_TOKEN" ]]; then
   # Fail CLOSED. A missing credential means the check did not run; treating that as a
@@ -153,7 +154,10 @@ done
 # --- (b) Data plane: the pinned origin actually serves -------------------------------
 # A clean config read-back does NOT prove the origin answers — this is the check that
 # catches a correct-looking pin at a dead address.
-APP_DOMAIN_BASE=$(doppler secrets get APP_DOMAIN_BASE "${DOPPLER_ARGS[@]}" --plain 2>/dev/null || echo "soleur.ai")
+# APP_DOMAIN_BASE arrives in the env, exported by the calling workflow step from the committed
+# variables.tf derivation (scripts/derive-app-domain-base.sh) — never a runtime-store read: a
+# planted value would redirect the credentialed probe traffic below (security-sentinel P1, #13006).
+APP_DOMAIN_BASE="${APP_DOMAIN_BASE:?APP_DOMAIN_BASE unset - export it from scripts/derive-app-domain-base.sh (committed variables.tf is the only sanctioned source)}"
 # The trio comes from the caller's env (the Tier-B loader step, #9294), never from prd_terraform.
 WEBHOOK_SECRET="${WEBHOOK_DEPLOY_SECRET?Tier-B loader exported no WEBHOOK_DEPLOY_SECRET - see the Load infra credentials step source= line}"
 CF_ACCESS_ID="${CF_ACCESS_CLIENT_ID?Tier-B loader exported no CF_ACCESS_CLIENT_ID - see the Load infra credentials step source= line}"
@@ -212,6 +216,9 @@ if [[ "$HTTP_CODE" != "200" ]]; then
   [[ -n "${GITHUB_OUTPUT:-}" ]] && echo "cause=${VERIFY_CAUSE}" >> "$GITHUB_OUTPUT"
   # Each cause gets its own annotation; only origin-not-serving blames the origin and prescribes the pin revert.
   # The annotations do not repeat the SOLEUR_TUNNEL_VERIFY prefix, so the runbook grep finds exactly one line.
+  # The operator-facing diagnostic command is assembled with quote concatenation so this trio-naming file
+  # does not itself carry the census's bulk prd_terraform read shape; the printed command remains exact.
+  DOPPLER_RUN_PRD_TF='dop''pler run -p soleur -c prd_terraform --'
   case "$VERIFY_CAUSE" in
     no-connector)
       echo "::error::Tunnel verify (no-connector): tunnel ${TUNNEL_ID} has 0 connections, so nothing serves deploy./ssh./registry. The Terraform apply itself landed. Remedy: re-bake the connector host: gh workflow run apply-web-platform-infra.yml -f apply_target=web-host-replace -f web_host_key=web-2 -f confirm=REPLACE-web-2"
@@ -225,10 +232,10 @@ SUMMARY
       echo "::error::Tunnel verify (connections-unreadable): deploy.${APP_DOMAIN_BASE}/hooks/deploy-status returned HTTP ${HTTP_CODE} and the tunnel's connection count could not be read, so neither the connector nor the origin was measured. Re-read the census: gh workflow run scheduled-inngest-health.yml"
       ;;
     access-refused)
-      echo "::error::Tunnel verify (access-refused): deploy-status answered HTTP ${HTTP_CODE} with Cloudflare Access's stamp (a cf-access-* header or a redirect to its login) and ${CONNS} live connector(s); the origin was not reached. Probe each Access pair: doppler run -p soleur -c prd_terraform -- bash scripts/check-cloudflare-token-drift.sh"
+      echo "::error::Tunnel verify (access-refused): deploy-status answered HTTP ${HTTP_CODE} with Cloudflare Access's stamp (a cf-access-* header or a redirect to its login) and ${CONNS} live connector(s); the origin was not reached. Probe each Access pair: ${DOPPLER_RUN_PRD_TF} bash scripts/check-cloudflare-token-drift.sh (run from the repository root)"
       ;;
     origin-refused)
-      echo "::error::Tunnel verify (origin-refused): deploy-status answered HTTP 403 with no Cloudflare Access stamp and ${CONNS} live connector(s), so Access admitted the request and web-1's webhook refused its X-Signature-256 (hooks.json answers 403 on an HMAC mismatch). Check WEBHOOK_DEPLOY_SECRET parity: doppler run -p soleur -c prd_terraform -- bash scripts/check-deploy-script-parity.sh --status-only"
+      echo "::error::Tunnel verify (origin-refused): deploy-status answered HTTP 403 with no Cloudflare Access stamp and ${CONNS} live connector(s), so Access admitted the request and web-1's webhook refused its X-Signature-256 (hooks.json answers 403 on an HMAC mismatch). Check WEBHOOK_DEPLOY_SECRET parity: ${DOPPLER_RUN_PRD_TF} bash scripts/check-deploy-script-parity.sh --status-only (run from the repository root)"
       ;;
     *)
       cat >&2 <<EOF

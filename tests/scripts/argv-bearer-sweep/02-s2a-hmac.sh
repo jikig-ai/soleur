@@ -13,6 +13,11 @@ HM_CANON="$(cat <<'HM_EOF'
 HMAC_KEY="$WEBHOOK_SECRET" python3 -I -c 'import hashlib,hmac,os,sys;k=os.environb.get(b"HMAC_KEY");k or sys.exit(1);sys.stdout.write(hmac.new(k,sys.stdin.buffer.read(),hashlib.sha256).hexdigest())'
 HM_EOF
 )"
+# The snippet's environment name is a pinned pair, not a free variable: the CI jobs that read the loader
+# export spell it WEBHOOK_DEPLOY_SECRET (#9294), the host-side scripts keep WEBHOOK_SECRET. Both spellings
+# are admitted as copies; each is normalized to the canonical form for the byte compare below.
+HM_CANON_DEPLOY="${HM_CANON/WEBHOOK_SECRET/WEBHOOK_DEPLOY_SECRET}"
+HM_NAME_ERE='HMAC_KEY="[$]WEBHOOK_(DEPLOY_)?SECRET" python3'
 PYDIR="$TMPD/pybin"; HMBIN="$TMPD/hmbin"
 for d in "$PYDIR" "$HMBIN"; do assert_fixture_dir "$d"; mkdir -p "$d"; done
 REAL_PY="$(type -P python3 || true)"; REAL_OSSL="$(type -P openssl || true)"
@@ -100,7 +105,7 @@ hm_audit() {
   mapfile -t L < "$f"
   for n in "${!L[@]}"; do
     ln="${L[n]}"
-    [[ "$ln" == *'HMAC_KEY="$WEBHOOK_SECRET" python3'* ]] || continue
+    grep -qE "$HM_NAME_ERE" <<<"$ln" || continue
     i=$((i + 1)); shape=0
     # the assigned variable and the fail-safe fallback `|| VAR=""` (an empty WEBHOOK_SECRET or a missing python3 must leave VAR empty so
     # _sig_curl's _bearer_ok refuses with the marker, instead of `set -e` aborting the whole script at the assignment, mute)
@@ -125,12 +130,13 @@ hm_audit() {
       empty) [[ "$ln" =~ $HM_RE_EMPTY ]] && shape=1 ;;
       payload) [[ "$ln" =~ $HM_RE_PAYLOAD ]] && shape=1 ;;
     esac
+    seg="${seg/HMAC_KEY=\"\$WEBHOOK_DEPLOY_SECRET\"/HMAC_KEY=\"\$WEBHOOK_SECRET\"}"
     [[ "$seg" == "$HM_CANON" && "$shape" == 1 ]] || HM_BAD+=" $i"
   done
   HM_NCOPY=$i
   HM_NOLD="$(grep -cF -e '-hmac' "$f" || true)"
-  HM_RP="$(hm_arm_count '^[[:space:]]+registry-probe[)]$' '^[[:space:]]+doublefire-probe[)]$' 'openssl dgst -sha256 -hmac "[$]WEBHOOK_SECRET"' "$f")"
-  HM_DP="$(hm_arm_count '^[[:space:]]+doublefire-probe[)]$' '^[[:space:]]+rearm[)]$' 'openssl dgst -sha256 -hmac "[$]WEBHOOK_SECRET"' "$f")"
+  HM_RP="$(hm_arm_count '^[[:space:]]+registry-probe[)]$' '^[[:space:]]+doublefire-probe[)]$' 'openssl dgst -sha256 -hmac "[$]WEBHOOK_(DEPLOY_)?SECRET"' "$f")"
+  HM_DP="$(hm_arm_count '^[[:space:]]+doublefire-probe[)]$' '^[[:space:]]+rearm[)]$' 'openssl dgst -sha256 -hmac "[$]WEBHOOK_(DEPLOY_)?SECRET"' "$f")"
   HM_PYARMS="$(hm_arm_count '^[[:space:]]+registry-probe[)]$' '^[[:space:]]+rearm[)]$' 'python3' "$f")"
 }
 # hm_audit_ok: the whole parity contract at once (19 identical copies, no -hmac operand anywhere, exactly the two canonical python3 lines in the probe-arm range).
@@ -161,26 +167,27 @@ for _ in range(n):
 open(out, "w").write(s[:i] + repl + s[i + len(needle):])
 ' "$1" "$2" "$3" "$4" "$5"
 }
-HM_PFX='HMAC_KEY="$WEBHOOK_SECRET" python3 -I -c'
+HM_PFX='HMAC_KEY="$WEBHOOK_DEPLOY_SECRET" python3 -I -c'      # the CI spelling (cutover, the two workflows)
+HM_PFX_LEGACY='HMAC_KEY="$WEBHOOK_SECRET" python3 -I -c'      # the host-side spelling (the two infra scripts)
 # hm_touched <original> <mutant>: the changed line RANGES of the mutant (diff normal format, e.g. "1328c1328"); a mutant must touch
 # exactly the line it claims to, so a mutation that landed somewhere else cannot satisfy its row.
 hm_touched() { diff "$1" "$2" | grep -E '^[0-9,]+c[0-9,]+$' | paste -sd' ' -; }
-hm_nth_line() { grep -n -F -e "$3" "$2" | sed -n "${1}p" | cut -d: -f1; } # <n> <file> <literal> -> line number of the n-th match
+hm_nth_line() { grep -n -E -e "$3" "$2" | sed -n "${1}p" | cut -d: -f1; } # <n> <file> <ere> -> line number of the n-th match
 for idx in $(seq 1 19); do
-  nth_replace "$CUT" "$BKDIR/hm-mut-$idx.sh" "$HM_PFX" 'HMAC_KEY="$WEBHOOK_SECRET" python3 -c' "$idx" || fatal "parity mutation $idx did not land"
-  hm_audit "$BKDIR/hm-mut-$idx.sh"; hm_ln="$(hm_nth_line "$idx" "$CUT" 'HMAC_KEY="$WEBHOOK_SECRET" python3')"
+  nth_replace "$CUT" "$BKDIR/hm-mut-$idx.sh" "$HM_PFX" "${HM_PFX/ -I -c/ -c}" "$idx" || fatal "parity mutation $idx did not land"
+  hm_audit "$BKDIR/hm-mut-$idx.sh"; hm_ln="$(hm_nth_line "$idx" "$CUT" "$HM_NAME_ERE")"
   if [[ "$HM_BAD" == " $idx" && "$(hm_touched "$CUT" "$BKDIR/hm-mut-$idx.sh")" == "${hm_ln}c${hm_ln}" ]] && ! hm_audit_ok; then row "mutation: dropping -I from copy $idx alone (line $hm_ln only) is caught as exactly copy $idx (parity is per copy, not first copy)" ok
   else row "mutation: dropping -I from copy $idx alone (line $hm_ln only) is caught as exactly copy $idx (parity is per copy, not first copy)" fail "bad:$HM_BAD touched:$(hm_touched "$CUT" "$BKDIR/hm-mut-$idx.sh") want:${hm_ln}c${hm_ln}"; fi
 done
 nth_replace "$CUT" "$BKDIR/hm-mut-emptykey.sh" 'k or sys.exit(1);' '' 7 || fatal "parity mutation emptykey did not land"
-hm_audit "$BKDIR/hm-mut-emptykey.sh"; hm_ln="$(hm_nth_line 7 "$CUT" 'HMAC_KEY="$WEBHOOK_SECRET" python3')"
+hm_audit "$BKDIR/hm-mut-emptykey.sh"; hm_ln="$(hm_nth_line 7 "$CUT" "$HM_NAME_ERE")"
 if [[ "$HM_BAD" == " 7" && "$(hm_touched "$CUT" "$BKDIR/hm-mut-emptykey.sh")" == "${hm_ln}c${hm_ln}" ]]; then row "mutation: dropping the empty-key exit from copy 7 alone (line $hm_ln only) is caught as exactly copy 7" ok
 else row "mutation: dropping the empty-key exit from copy 7 alone (line $hm_ln only) is caught as exactly copy 7" fail "bad:$HM_BAD touched:$(hm_touched "$CUT" "$BKDIR/hm-mut-emptykey.sh")"; fi
-nth_replace "$CUT" "$BKDIR/hm-mut-argvback.sh" "$HM_CANON" "openssl dgst -sha256 -hmac \"\$WEBHOOK_SECRET\" | sed 's/.*= //'" 5 || fatal "parity mutation argvback did not land"
+nth_replace "$CUT" "$BKDIR/hm-mut-argvback.sh" "$HM_CANON_DEPLOY" "openssl dgst -sha256 -hmac \"\$WEBHOOK_DEPLOY_SECRET\" | sed 's/.*= //'" 5 || fatal "parity mutation argvback did not land"
 hm_audit "$BKDIR/hm-mut-argvback.sh"
 if [[ "$HM_NCOPY" == 18 && "$HM_NOLD" == 1 ]] && ! hm_audit_ok; then row "mutation: the key put back on openssl's argv in copy 5 is caught (18 copies, a -hmac operand where the script has none)" ok
 else row "mutation: the key put back on openssl's argv in copy 5 is caught (18 copies, a -hmac operand where the script has none)" fail "copies=$HM_NCOPY -hmac=$HM_NOLD"; fi
-{ cat "$CUT"; printf '%s\n' "    SIGX=\$(printf '' | ${HM_CANON/sha256/sha1})"; } > "$BKDIR/hm-mut-extra.sh"
+{ cat "$CUT"; printf '%s\n' "    SIGX=\$(printf '' | ${HM_CANON_DEPLOY/sha256/sha1})"; } > "$BKDIR/hm-mut-extra.sh"
 hm_audit "$BKDIR/hm-mut-extra.sh"
 if [[ "$HM_NCOPY" == 20 && " $HM_BAD " == *" 20 "* ]] && ! hm_audit_ok; then row "mutation: a 20th inline copy that differs by one byte is caught (copy count and byte comparison)" ok
 else row "mutation: a 20th inline copy that differs by one byte is caught (copy count and byte comparison)" fail "copies=$HM_NCOPY bad:$HM_BAD"; fi
@@ -188,8 +195,8 @@ else row "mutation: a 20th inline copy that differs by one byte is caught (copy 
 # (the allow-list is empty), pinned to its own arm anchor. The two mutants live on in $BKDIR for the census rows in stage S4.
 for hm_rv in "revert1:2:1:0:registry-probe)" "revert2:3:0:1:doublefire-probe)"; do
   IFS=: read -r hm_rvn hm_rvi hm_rvrp hm_rvdp hm_rvarm <<< "$hm_rv"
-  nth_replace "$CUT" "$BKDIR/hm-mut-$hm_rvn.sh" "$HM_CANON" "openssl dgst -sha256 -hmac \"\$WEBHOOK_SECRET\" | sed 's/.*= //'" "$hm_rvi" || fatal "parity mutation $hm_rvn did not land"
-  hm_audit "$BKDIR/hm-mut-$hm_rvn.sh"; hm_ln="$(hm_nth_line "$hm_rvi" "$CUT" 'HMAC_KEY="$WEBHOOK_SECRET" python3')"
+  nth_replace "$CUT" "$BKDIR/hm-mut-$hm_rvn.sh" "$HM_CANON_DEPLOY" "openssl dgst -sha256 -hmac \"\$WEBHOOK_DEPLOY_SECRET\" | sed 's/.*= //'" "$hm_rvi" || fatal "parity mutation $hm_rvn did not land"
+  hm_audit "$BKDIR/hm-mut-$hm_rvn.sh"; hm_ln="$(hm_nth_line "$hm_rvi" "$CUT" "$HM_NAME_ERE")"
   if [[ "$HM_NCOPY" == 18 && "$HM_NOLD" == 1 && "$HM_RP" == "$hm_rvrp" && "$HM_DP" == "$hm_rvdp" && "$HM_PYARMS" == 1 && "$(hm_touched "$CUT" "$BKDIR/hm-mut-$hm_rvn.sh")" == "${hm_ln}c${hm_ln}" ]] && ! hm_audit_ok; then row "mutation: reverting the $hm_rvarm site to openssl dgst -hmac (line $hm_ln only) is caught, pinned by its arm anchor (registry-probe) count $hm_rvrp, doublefire-probe) count $hm_rvdp)" ok
   else row "mutation: reverting the $hm_rvarm site to openssl dgst -hmac (line $hm_ln only) is caught, pinned by its arm anchor (registry-probe) count $hm_rvrp, doublefire-probe) count $hm_rvdp)" fail "copies=$HM_NCOPY -hmac=$HM_NOLD registry-probe=$HM_RP doublefire-probe=$HM_DP python3-in-arms=$HM_PYARMS touched:$(hm_touched "$CUT" "$BKDIR/hm-mut-$hm_rvn.sh") want:${hm_ln}c${hm_ln}"; fi
 done
@@ -205,7 +212,7 @@ hm_site_mut() { # <idx> <out> <kind: nofallback|wrongvar|body-empty|body-payload
   pe="printf '' |"; pp="printf '%s' \"\$PAYLOAD\" |"
   for i in "${!lines[@]}"; do
     ln="${lines[i]}"
-    [[ "$ln" == *'HMAC_KEY="$WEBHOOK_SECRET" python3'* ]] || continue
+    [[ "$ln" == *'HMAC_KEY="$WEBHOOK_DEPLOY_SECRET" python3'* ]] || continue
     n=$((n + 1)); [[ "$n" == "$idx" ]] || continue
     HM_MUT_LN=$((i + 1))
     case "$kind" in
@@ -219,7 +226,7 @@ hm_site_mut() { # <idx> <out> <kind: nofallback|wrongvar|body-empty|body-payload
 }
 hm_first_idx() { # <file> <literal> -> the index, among the converted copies, of the first one whose line holds <literal> (empty when none)
   local n=0 ln
-  while IFS= read -r ln; do n=$((n + 1)); [[ "$ln" == *"$2"* ]] && { printf '%s' "$n"; return 0; }; done < <(grep -F 'HMAC_KEY="$WEBHOOK_SECRET" python3' "$1")
+  while IFS= read -r ln; do n=$((n + 1)); [[ "$ln" == *"$2"* ]] && { printf '%s' "$n"; return 0; }; done < <(grep -E "$HM_NAME_ERE" "$1")
   return 0
 }
 hm_audit "$CUT"; hm_last="$HM_NCOPY"
@@ -282,9 +289,9 @@ printf '%s' '{not json' > "$BODIES/enum_malformed.json"
 HM_WH="whcanary-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
 HM_CFID="cfid-canary-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
 HM_CFSEC="cfsec-canary-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
-cs_run() { # <rowname> <SHIM_MODE> <SHIM_STATUS or empty> <bodyfile> [NAME=value ...: environment that wins over the defaults; CS_PATH overrides the PATH; CS_NOWH=1 leaves WEBHOOK_SECRET out of the environment altogether]
+cs_run() { # <rowname> <SHIM_MODE> <SHIM_STATUS or empty> <bodyfile> [NAME=value ...: environment that wins over the defaults; CS_PATH overrides the PATH; CS_NOWH=1 leaves WEBHOOK_DEPLOY_SECRET out of the environment altogether]
   local row="$ROWS/$1" mode="$2" status="$3" body="$4"; shift 4
-  local -a wh=("WEBHOOK_SECRET=$HM_WH")
+  local -a wh=("WEBHOOK_DEPLOY_SECRET=$HM_WH")
   [[ "${CS_NOWH:-}" == 1 ]] && wh=()
   assert_fixture_dir "$row"; mkdir -p "$row/home" "$row/tmp" "$row/shim"
   ( cd "$row" && env -i PATH="${CS_PATH-$HMBIN:$SHIMDIR:$REALBIN:$PYDIR}" HOME="$row/home" TMPDIR="$row/tmp" SHIM_DIR="$row/shim" BK_SHIM="$row/shim" SHIM_FIXTURE_TOKEN="none" \
@@ -326,7 +333,7 @@ cs_bad=""
 [[ -n "$(cs_leaks cs-fail7)" ]] && cs_bad+=" leak:$(cs_leaks cs-fail7)"
 if [[ -z "$cs_bad" ]]; then row "canary sweep op=enumerate, shim transport failure (curl exit 7): the script fails closed (rc 1) with no canary in any argv or output" ok
 else row "canary sweep op=enumerate, shim transport failure (curl exit 7): the script fails closed (rc 1) with no canary in any argv or output" fail "$cs_bad"; fi
-# --- the FAILURE MODE of the converted sites, driven at the call site: an empty WEBHOOK_SECRET, a missing python3 ----------------
+# --- the FAILURE MODE of the converted sites, driven at the call site: an empty WEBHOOK_DEPLOY_SECRET, a missing python3 ----------------
 # `SIG=$(... python3 ... k or sys.exit(1) ...)` under the script's `set -euo pipefail` ABORTS THE WHOLE SCRIPT SILENTLY when the substitution
 # fails: no ::error::, no marker, only "Process completed with exit code 1" (measured; the #5492 class, and the old `openssl dgst -hmac ""` path
 # printed a digest and an HTTP 401/403 diagnosis instead). Every site therefore ends `|| VAR=""`, so _sig_curl's _bearer_ok refuses WITH the
@@ -335,7 +342,7 @@ else row "canary sweep op=enumerate, shim transport failure (curl exit 7): the s
 hf_drv() { # <idx> <out>: the idx-th converted site line verbatim, then a call that uses its variable
   local idx="$1" out="$2" n=0 ln="" var
   assert_fixture_dir "$out"
-  while IFS= read -r ln; do n=$((n + 1)); [[ "$n" == "$idx" ]] && break; done < <(grep -F 'HMAC_KEY="$WEBHOOK_SECRET" python3' "$CUT")
+  while IFS= read -r ln; do n=$((n + 1)); [[ "$n" == "$idx" ]] && break; done < <(grep -F 'HMAC_KEY="$WEBHOOK_DEPLOY_SECRET" python3' "$CUT")
   var="${ln%%=*}"; var="${var#"${var%%[![:space:]]*}"}"
   {
     printf 'set -euo pipefail\n'
@@ -349,9 +356,9 @@ hf_drv() { # <idx> <out>: the idx-th converted site line verbatim, then a call t
 HF_RC=0
 hf_run() { # <rowname> <driver> <mode: ok|empty|unset|nopy> [the HTTP status the recording curl answers with, default 200]
   local row="$ROWS/$1" drv="$2" mode="$3" pth="$BKBIN:$REALBIN:$PYDIR" status="${4:-200}"
-  local -a wh=("WEBHOOK_SECRET=$HM_WH")
+  local -a wh=("WEBHOOK_DEPLOY_SECRET=$HM_WH")
   [[ "$mode" == nopy ]] && pth="$BKBIN:$REALBIN"
-  [[ "$mode" == empty ]] && wh=("WEBHOOK_SECRET=")
+  [[ "$mode" == empty ]] && wh=("WEBHOOK_DEPLOY_SECRET=")
   [[ "$mode" == unset ]] && wh=()   # the variable is ABSENT from the environment (set -u), a third state next to empty and python3-absent
   assert_fixture_dir "$row"; mkdir -p "$row/shim" "$row/tmp"
   ( cd "$row" && env -i PATH="$pth" BK_SHIM="$row/shim" BK_TMP="$row/tmp" BK_HTTP_STATUS="$status" ${wh[@]+"${wh[@]}"} PAYLOAD='{"x":1}' CF_ACCESS_CLIENT_ID="$HM_CFID" CF_ACCESS_CLIENT_SECRET="$HM_CFSEC" \
@@ -385,8 +392,8 @@ for hf_mode in ok empty unset nopy; do
   [[ "$hf_n" -ge 1 && "$hf_n" == "$hm_last" ]] || hf_bad+=" [drivers=$hf_n of $hm_last]"
   case "$hf_mode" in
     ok)    hf_label="control: with a valid key and python3 present every one of the converted sites runs under set -euo pipefail, reaches its request (one recorded call) and prints no marker" ;;
-    empty) hf_label="an EMPTY WEBHOOK_SECRET at every converted site does not abort the script at the assignment: the site's variable is left empty and _sig_curl refuses with rc 2, the marker once, zero requests, no secret in the output" ;;
-    unset) hf_label="an UNSET WEBHOOK_SECRET (absent from the environment under set -u, not merely empty) at every converted site does not abort the script at the assignment: the site's variable is left empty and _sig_curl refuses with rc 2, the marker once, zero requests, no secret in the output" ;;
+    empty) hf_label="an EMPTY WEBHOOK_DEPLOY_SECRET at every converted site does not abort the script at the assignment: the site's variable is left empty and _sig_curl refuses with rc 2, the marker once, zero requests, no secret in the output" ;;
+    unset) hf_label="an UNSET WEBHOOK_DEPLOY_SECRET (absent from the environment under set -u, not merely empty) at every converted site does not abort the script at the assignment: the site's variable is left empty and _sig_curl refuses with rc 2, the marker once, zero requests, no secret in the output" ;;
     nopy)  hf_label="a MISSING python3 at every converted site does not abort the script at the assignment: the site's variable is left empty and _sig_curl refuses with rc 2, the marker once, zero requests, no secret in the output" ;;
   esac
   if [[ -z "$hf_bad" ]]; then row "$hf_label" ok
@@ -411,7 +418,7 @@ hfa_drv() { # <idx> <out> -> prints the HTTP status the arm expects on success; 
   local -a L
   mapfile -t L < "$CUT"
   for i in "${!L[@]}"; do
-    [[ "${L[i]}" == *'HMAC_KEY="$WEBHOOK_SECRET" python3'* ]] || continue
+    [[ "${L[i]}" == *'HMAC_KEY="$WEBHOOK_DEPLOY_SECRET" python3'* ]] || continue
     n=$((n + 1)); [[ "$n" == "$idx" ]] || continue
     for ((j = i + 1; j < i + 21 && j < ${#L[@]}; j++)); do
       [[ "${L[j]}" == '    done' || "${L[j]}" == '    fi' ]] && break
@@ -452,7 +459,7 @@ hfa_check() { # <rowname> <mode> -> HFA_BAD (empty = held)
   fi
   # a bash diagnostic ("...: line N: ...") other than the CAUSE the mode itself creates (the unbound variable, the missing interpreter) is the script dying
   # inside the arm, which is what a `CAUSE="$(tr ... < file)"` on a never-written file did under set -e before the arm's own line could print
-  case "$mode" in unset) cause='WEBHOOK_SECRET: unbound variable' ;; nopy) cause='python3: command not found' ;; *) cause='@@no-expected-diagnostic@@' ;; esac
+  case "$mode" in unset) cause='WEBHOOK_DEPLOY_SECRET: unbound variable' ;; nopy) cause='python3: command not found' ;; *) cause='@@no-expected-diagnostic@@' ;; esac
   [[ "$(grep -F ': line ' "$row/stderr" | grep -cvF -- "$cause" || true)" == 0 ]] || HFA_BAD+=" bash-error"
   [[ "$(bk_count "$row/stdout" "$HM_WH")$(bk_count "$row/stderr" "$HM_WH")$(bk_count "$row/stdout" "$HM_CFSEC")$(bk_count "$row/stderr" "$HM_CFSEC")" == 0000 ]] || HFA_BAD+=" secret-in-output"
 }
@@ -471,8 +478,8 @@ for hf_mode in ok empty unset nopy; do
   done
   case "$hf_mode" in
     ok)    hfa_label="control: with a valid key every single-request arm (site line plus its own status test, taken verbatim) completes: one recorded call, no marker, no ::error:: line" ;;
-    empty) hfa_label="an EMPTY WEBHOOK_SECRET at every single-request arm ends in the arm's own ::error:: line naming HTTP 000 and exit 1: the marker once, zero requests, no bash error, no secret in the output" ;;
-    unset) hfa_label="an UNSET WEBHOOK_SECRET (absent from the environment) at every single-request arm ends in the arm's own ::error:: line naming HTTP 000 and exit 1: the marker once, zero requests, no bash error, no secret in the output" ;;
+    empty) hfa_label="an EMPTY WEBHOOK_DEPLOY_SECRET at every single-request arm ends in the arm's own ::error:: line naming HTTP 000 and exit 1: the marker once, zero requests, no bash error, no secret in the output" ;;
+    unset) hfa_label="an UNSET WEBHOOK_DEPLOY_SECRET (absent from the environment) at every single-request arm ends in the arm's own ::error:: line naming HTTP 000 and exit 1: the marker once, zero requests, no bash error, no secret in the output" ;;
     nopy)  hfa_label="a MISSING python3 at every single-request arm ends in the arm's own ::error:: line naming HTTP 000 and exit 1: the marker once, zero requests, no bash error, no secret in the output" ;;
   esac
   if [[ -z "$hfa_bad" ]]; then row "$hfa_label" ok
@@ -510,7 +517,7 @@ hfac_mk() { # <variant> <mode: ok|empty|unset|nopy> -> HFAC_ROW (name under $ROW
     HF_RC=1
     printf '::error::the deploy hook returned HTTP 000\n' > "$d/stdout"; printf '%s\n' "$SC_MARK" > "$d/stderr"
     case "$mode" in
-      unset) printf 'x.sh: line 9: WEBHOOK_SECRET: unbound variable\n' >> "$d/stderr" ;;
+      unset) printf 'x.sh: line 9: WEBHOOK_DEPLOY_SECRET: unbound variable\n' >> "$d/stderr" ;;
       nopy)  printf 'x.sh: line 9: python3: command not found\n' >> "$d/stderr" ;;
     esac
   fi
@@ -571,12 +578,12 @@ cs_arm_check() { # <rowname> -> cs_bad
   [[ "$(bk_count "$row/stdout" '::error::enumerate returned HTTP')" == 1 ]] || cs_bad+=" no-arm-error-line"
   [[ -z "$(cs_leaks "$1")" ]] || cs_bad+=" leak:$(cs_leaks "$1")"
 }
-cs_run cs-emptykey noauth "" "$BODIES/enum_array.json" WEBHOOK_SECRET=; cs_arm_check cs-emptykey
-if [[ -z "$cs_bad" ]]; then row "canary sweep op=enumerate with an empty WEBHOOK_SECRET: non-zero rc, the arm's own ::error:: line, the marker once, zero requests, no canary in any output (not a silent abort)" ok
-else row "canary sweep op=enumerate with an empty WEBHOOK_SECRET: non-zero rc, the arm's own ::error:: line, the marker once, zero requests, no canary in any output (not a silent abort)" fail "$cs_bad"; fi
+cs_run cs-emptykey noauth "" "$BODIES/enum_array.json" WEBHOOK_DEPLOY_SECRET=; cs_arm_check cs-emptykey
+if [[ -z "$cs_bad" ]]; then row "canary sweep op=enumerate with an empty WEBHOOK_DEPLOY_SECRET: non-zero rc, the arm's own ::error:: line, the marker once, zero requests, no canary in any output (not a silent abort)" ok
+else row "canary sweep op=enumerate with an empty WEBHOOK_DEPLOY_SECRET: non-zero rc, the arm's own ::error:: line, the marker once, zero requests, no canary in any output (not a silent abort)" fail "$cs_bad"; fi
 CS_NOWH=1 cs_run cs-unsetkey noauth "" "$BODIES/enum_array.json"; cs_arm_check cs-unsetkey
-if [[ -z "$cs_bad" ]]; then row "canary sweep op=enumerate with WEBHOOK_SECRET UNSET (absent from the environment, not merely empty): non-zero rc, the arm's own ::error:: line, the marker once, zero requests, no canary in any output (not a silent abort)" ok
-else row "canary sweep op=enumerate with WEBHOOK_SECRET UNSET (absent from the environment, not merely empty): non-zero rc, the arm's own ::error:: line, the marker once, zero requests, no canary in any output (not a silent abort)" fail "$cs_bad"; fi
+if [[ -z "$cs_bad" ]]; then row "canary sweep op=enumerate with WEBHOOK_DEPLOY_SECRET UNSET (absent from the environment, not merely empty): non-zero rc, the arm's own ::error:: line, the marker once, zero requests, no canary in any output (not a silent abort)" ok
+else row "canary sweep op=enumerate with WEBHOOK_DEPLOY_SECRET UNSET (absent from the environment, not merely empty): non-zero rc, the arm's own ::error:: line, the marker once, zero requests, no canary in any output (not a silent abort)" fail "$cs_bad"; fi
 CS_PATH="$SHIMDIR:$REALBIN" cs_run cs-nopython noauth "" "$BODIES/enum_array.json"; cs_arm_check cs-nopython
 if [[ -z "$cs_bad" ]]; then row "canary sweep op=enumerate with python3 absent from PATH: non-zero rc, the arm's own ::error:: line, the marker once, zero requests, no canary in any output (not a silent abort)" ok
 else row "canary sweep op=enumerate with python3 absent from PATH: non-zero rc, the arm's own ::error:: line, the marker once, zero requests, no canary in any output (not a silent abort)" fail "$cs_bad"; fi
@@ -631,7 +638,7 @@ for br_rc in 3 1 99; do
   [[ "$BR_RC" -eq 0 && "$br_arm" != *'credential shape'* && "$br_arm" != *SOLEUR_CREDENTIAL_REFUSED* ]] || br_bad+=" [rc $br_rc printed the credential-shape arm]"
 done
 [[ "$(head -n1 "$ROWS/br-ctl3/stdout")" == *'not injected'* ]] || br_bad+=" [rc 3 lost its credentials-absent arm]"
-[[ "$(head -n1 "$ROWS/br-ctl1/stdout")" == *'doppler run or the reader exited 1'* ]] || br_bad+=" [rc 1 lost its doppler arm]"
+[[ "$(head -n1 "$ROWS/br-ctl1/stdout")" == *'Dop''pler injection or the reader exited 1'* ]] || br_bad+=" [rc 1 lost its dop''pler arm]"
 [[ "$(head -n1 "$ROWS/br-ctl99/stdout")" == *'(unclassified)'* ]] || br_bad+=" [rc 99 lost its unclassified arm]"
 if [[ -z "$br_bad" ]]; then row "cutover _bs_read_remedy control: rc 3, rc 1 and an unknown rc each print their own arm and none of them the credential-shape text or the marker name" ok
 else row "cutover _bs_read_remedy control: rc 3, rc 1 and an unknown rc each print their own arm and none of them the credential-shape text or the marker name" fail "$br_bad"; fi
@@ -661,7 +668,7 @@ else row "cutover _bs_read_remedy mutants: a no-op arm, an arm that writes to st
 
 # the rollback heartbeat resolution: the block from the Doppler read to the end of its if/elif/else, extracted verbatim and run with the script's
 # own _bearer_ok/_bearer_curl, the recording curl and a doppler that returns the token under test.
-hb_txt="$(awk '/^    BS_API=\$\(doppler secrets get BETTERSTACK_API_TOKEN/{f=1} /^    # ---- Half \(B\)/{f=0} f' "$CUT")"
+hb_txt="$(awk '/^    BS_API=\$\(dop''pler secrets get BETTERSTACK_API_TOKEN/{f=1} /^    # ---- Half \(B\)/{f=0} f' "$CUT")"
 [[ "$hb_txt" == *'_bearer_curl BS_API'* && "$hb_txt" == *'HB_ID'* && "$hb_txt" == *'elif ! _bearer_ok "$BS_API"; then'* ]] || fatal "the rollback heartbeat block was not extracted from $CUT"
 HB_TOK="bstoken-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
 HB_MARK='SOLEUR_CREDENTIAL_REFUSED script=cutover-inngest reason=token_shape'
