@@ -40,6 +40,8 @@ At each iteration boundary use the same helper with `--phase iter-N-parse`, `--p
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/run-health-emit.sh" --run-dir "$RUN_DIR" --status "$RUN_HEALTH_STATUS" --seal --import-tally
 ```
 
+After `--seal`, run `bash "${CLAUDE_PLUGIN_ROOT}/skills/session-retrospective-compound/scripts/triage-session.sh" --run-dir "$RUN_DIR"` and, when it prints `WARRANTS_DEEP_ANALYSIS: true` (or when `RUN_HEALTH_STATUS` is `failed` or `budget-capped`), invoke `soleur:session-retrospective-compound`.
+
 ## Phase 0: Detect and Confirm
 
 ### Detect Test Runner
