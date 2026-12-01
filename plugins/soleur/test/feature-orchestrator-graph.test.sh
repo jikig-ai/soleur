@@ -2292,6 +2292,158 @@ print(sys.argv[2]+'-pre-ack-failure-ok')
 PY61
 done
 
+echo "=== T62: every machine-action kind carries its exact mode and execution invariants ==="
+run_cli "$SUITE_TMP/t62a.out" "$SUITE_TMP/t62a.rc" approve --graph "$FIXTURES/valid.json" --run run-t62 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t62a.rc")" "run-t62 approval succeeds"
+python3 - <<'PY62' "$CLI" "$STATE" "$STATE/run-t62/journal.json" >"$SUITE_TMP/t62-matrix.out"
+import copy,json,os,subprocess,sys
+controller,state_root,journal_path=sys.argv[1:4]
+base=json.load(open(journal_path))
+base_bytes=json.dumps(base,sort_keys=True)
+
+def write_journal(mutator):
+    journal=json.loads(base_bytes)
+    mutator(journal)
+    json.dump(journal,open(journal_path,'w'),indent=2)
+
+def status_node(node_id='a'):
+    env=dict(os.environ)
+    env['FEATURE_ORCHESTRATOR_STATE_ROOT']=state_root
+    result=subprocess.run(['node',controller,'status','--run','run-t62','--json'],env=env,text=True,capture_output=True)
+    assert result.returncode==0, result.stderr+result.stdout
+    payload=json.loads(result.stdout.strip().splitlines()[-1])
+    return next(node for node in payload['nodes'] if node['id']==node_id)
+
+def expect(kind,node_id,mode,required=()):
+    node=status_node(node_id)
+    spec=node['next_action_spec']
+    assert node['next_action_kind']==kind,(kind,node)
+    assert spec['kind']==kind,spec
+    assert spec['schema_version']==1,spec
+    assert spec['execution_mode']==mode,spec
+    if mode=='autonomous':
+        assert spec['executable'],spec
+        assert spec['argv'] and all(isinstance(item,str) and item for item in spec['argv']),spec
+    else:
+        assert spec['executable'] is None,spec
+        assert spec['argv']==[],spec
+    for key in required:
+        assert key in spec,(key,spec)
+    return spec
+
+def linux_start_token(pid):
+    stat=open(f'/proc/{pid}/stat').read()
+    return stat[stat.rfind(')')+2:].split()[19]
+
+def reset_node(node):
+    node['state']='pending'
+    node['blocker']=None
+    node['next_action']='dispatch'
+    node['dispatch_execution']=None
+    node['dispatch_ack']=None
+    node['child_exit']=None
+    node['dispatch_envelope_path']='/tmp/envelope.json'
+    node['dispatch_envelope_sha256']='a'*64
+    node['dispatch_id']='dispatch-t62'
+    node['heartbeat_at']='2099-01-01T00:00:00Z'
+    node['deadline_at']='2099-01-01T00:00:00Z'
+
+write_journal(lambda j: reset_node(j['nodes']['a']))
+expect('dispatch','a','autonomous',('idempotency_key',))
+
+write_journal(lambda j: (reset_node(j['nodes']['a']), j['nodes']['a'].update(state='offered')))
+spec=expect('execute-dispatch','a','autonomous',('idempotency_key','env_contract'))
+assert spec['argv'][0].endswith('dispatch-envelope-adapter.mjs'),spec
+
+live_pid=os.getpid()
+live_start=linux_start_token(live_pid)
+write_journal(lambda j: (reset_node(j['nodes']['a']), j['nodes']['a'].update(state='offered',dispatch_execution={'state':'starting','session':'session-t62','adapter_pid':live_pid,'adapter_pid_start':live_start,'lease_started_at':'2099-01-01T00:00:00Z','acceptance_deadline_at':'2099-01-01T00:00:00Z'})))
+spec=expect('wait','a','passive',('wait_on','deadline_at'))
+assert spec['wait_on']=='adapter-acceptance',spec
+
+write_journal(lambda j: (reset_node(j['nodes']['a']), j['nodes']['a'].update(state='active',dispatch_ack={'session':'session-t62','dispatch_id':'dispatch-t62'})))
+spec=expect('wait','a','passive',('wait_on','session'))
+assert spec['wait_on']=='accepted-child',spec
+
+write_journal(lambda j: (reset_node(j['nodes']['a']), j['nodes']['a'].update(state='active',child_exit={'exit_code':0,'process_group_empty':True},dispatch_ack={'session':'session-t62','dispatch_id':'dispatch-t62'})))
+spec=expect('ingest-child-evidence','a','autonomous',('idempotency_key',))
+assert spec['argv'][1]=='record-receipt',spec
+
+write_journal(lambda j: (reset_node(j['nodes']['a']), j.update(stop_requested=True)))
+expect('operator-resume','a','operator-only',('operator_command','reason'))
+
+write_journal(lambda j: (reset_node(j['nodes']['a']), j['nodes']['a'].update(state='complete')))
+expect('none','a','passive',('reason',))
+
+write_journal(lambda j: (reset_node(j['nodes']['a']), j['nodes']['a'].update(state='stalled',dispatch_ack={'session':'session-t62','dispatch_id':'dispatch-t62'})))
+expect('probe','a','operator-only',('session','heartbeat_at','deadline_at'))
+
+write_journal(lambda j: (reset_node(j['nodes']['a']), j['nodes']['a'].update(state='paused-budget-capped',dispatch_ack={'session':'session-t62','dispatch_id':'dispatch-t62'})))
+expect('resume-child','a','operator-only',('session','branch'))
+
+write_journal(lambda j: (reset_node(j['nodes']['a']), j['nodes']['a'].update(state='unaccounted',dispatch_execution={'state':'failed-before-acceptance','session':'session-t62','adapter_pid':999999,'adapter_pid_start':'1','failure':{'detail':'matrix'}})))
+spec=expect('reconcile','a','operator-only',('inspect_command','operator_command','receipt_paths','dispatch_execution'))
+assert spec['inspect_command'][2]=='inspect-dispatch-execution',spec
+
+write_journal(lambda j: (reset_node(j['nodes']['a']), j['nodes']['a'].update(state='active'), reset_node(j['nodes']['b'])))
+spec=expect('wait','b','passive',('wait_on','dependency_ids'))
+assert spec['wait_on']=='dependencies',spec
+assert spec['dependency_ids']==['a'],spec
+print('full-machine-action-matrix-ok')
+PY62
+assert_contains "$(cat "$SUITE_TMP/t62-matrix.out")" 'full-machine-action-matrix-ok' "all nine machine-action kinds satisfy their exact invariants"
+
+echo "=== T63: ambiguous successful lease acquisition is recovered through inspection before spawn ==="
+run_cli "$SUITE_TMP/t63a.out" "$SUITE_TMP/t63a.rc" approve --graph "$FIXTURES/valid.json" --run run-t63 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t63a.rc")" "run-t63 approval succeeds"
+run_cli "$SUITE_TMP/t63r.out" "$SUITE_TMP/t63r.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t63
+assert_eq "0" "$(cat "$SUITE_TMP/t63r.rc")" "run-t63 offer succeeds"
+t63_envelope=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["a"]["dispatch_envelope_path"])' "$STATE/run-t63/journal.json")
+t63_hash=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["a"]["dispatch_envelope_sha256"])' "$STATE/run-t63/journal.json")
+mkdir -p "$SUITE_TMP/t63-bin"
+cp "$SUITE_TMP/t42-bin/claude" "$SUITE_TMP/t63-bin/claude"
+cat > "$SUITE_TMP/t63-controller-wrapper.mjs" <<'JS'
+import fs from "node:fs";
+import { spawnSync } from "node:child_process";
+const argv = process.argv.slice(2);
+const real = process.env.REAL_ORCHESTRATOR_CONTROLLER;
+const countFile = process.env.T63_INSPECT_COUNT_FILE;
+if (argv[0] === "begin-dispatch-execution") {
+  spawnSync(process.execPath, [real, ...argv], { stdio: "ignore" });
+  process.exit(1);
+}
+if (argv[0] === "inspect-dispatch-execution") {
+  const count = fs.existsSync(countFile) ? Number(fs.readFileSync(countFile, "utf8")) : 0;
+  fs.writeFileSync(countFile, String(count + 1));
+  if (count === 0) process.exit(1);
+}
+const result = spawnSync(process.execPath, [real, ...argv], { stdio: "inherit" });
+process.exit(result.status ?? 1);
+JS
+: > "$SUITE_TMP/t63-inspect-count"
+set +e
+T63_INSPECT_COUNT_FILE="$SUITE_TMP/t63-inspect-count" FEATURE_ORCHESTRATOR_ADAPTER_STARTUP_GRACE_MS=10 REAL_ORCHESTRATOR_CONTROLLER="$CLI" PATH="$SUITE_TMP/t63-bin:$PATH" FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$REPO_ROOT/plugins/soleur/skills/feature-orchestrator/scripts/dispatch-envelope-adapter.mjs" --envelope "$t63_envelope" --expected-sha256 "$t63_hash" --controller "$SUITE_TMP/t63-controller-wrapper.mjs" --harness claude-code >"$SUITE_TMP/t63adapter.out" 2>&1
+t63_adapter_rc=$?
+set -e
+assert_eq "0" "$t63_adapter_rc" "ambiguous successful lease acquisition is recovered"
+assert_contains "$(cat "$SUITE_TMP/t63adapter.out")" 'dispatch-adapter-acceptance' "recovered lease still reaches dispatch acceptance"
+if grep -q 'dispatch-adapter-lease-failure' "$SUITE_TMP/t63adapter.out"; then
+  echo "  FAIL: ambiguous successful lease was misclassified as lease failure"
+  FAIL=$((FAIL + 1))
+else
+  echo "  PASS: ambiguous successful lease is not misclassified as failure"
+  PASS=$((PASS + 1))
+fi
+python3 - <<'PY63' "$STATE/run-t63/journal.json" "$SUITE_TMP/t63-inspect-count"
+import json,sys
+journal=json.load(open(sys.argv[1]))
+node=journal['nodes']['a']
+assert node['state']=='active', node['state']
+assert node.get('dispatch_ack'), 'missing dispatch ack'
+assert int(open(sys.argv[2]).read()) >= 2, 'inspection retry did not occur'
+print('ambiguous-lease-recovery-ok')
+PY63
+
 
 echo "Passed: $PASS, Failed: $FAIL"
 if [[ "$FAIL" -gt 0 ]]; then

@@ -1408,6 +1408,7 @@ function statusNodes(graph, journal) {
       nextAction = "none";
       nextActionKind = "none";
     }
+    const sequentialBlocked = nextActionKind === "execute-dispatch" && !sequentialExecutionAvailable;
     if (nextActionKind === "execute-dispatch" && sequentialExecutionAvailable) {
       sequentialExecutionAvailable = false;
       sequentialExecutionOwner = node.id;
@@ -1426,7 +1427,7 @@ function statusNodes(graph, journal) {
       blocker,
       next_action: nextAction,
       next_action_kind: nextActionKind,
-      next_action_spec: nextActionSpec(nextActionKind, journal, node, { incomplete, sequentialBlocked: nextActionKind === "execute-dispatch" && !sequentialExecutionAvailable, sequentialBlockedBy: sequentialExecutionOwner }),
+      next_action_spec: nextActionSpec(nextActionKind, journal, node, { incomplete, sequentialBlocked, sequentialBlockedBy: sequentialExecutionOwner }),
       links: { issue: node.issue, pr: node.pr, worktree: node.worktree, branch: node.branch },
       foreign_collision: Boolean(node.foreign_collision),
       tally_snapshot: node.tally_snapshot,
