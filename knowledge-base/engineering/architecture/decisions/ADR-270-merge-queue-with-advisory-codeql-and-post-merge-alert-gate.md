@@ -791,6 +791,8 @@ deduplicated `apply-delivery-gap` issue (a table keyed by workflow and push SHA,
 a green run (the issue is the page); a failed or partial read is a red run plus an `apply-delivery-gap-degraded` issue,
 because a run triggered by a queue-made push has no human actor.
 
+> **Amended 2026-11-30 (#13166):** the issue prints a dispatch command for `deploy-fix` rows only; an `infra` row points at "Re-running" in `apply-web-platform-infra-red-run.md`.
+
 Why the two fixes stay deferred (tracked by the still-open #10033 and #8167): merging the two workflows would change the sole
 serializer of lock-less R2 state; a re-dispatch follower writes production and would have to honour two kill switches;
 "poll for the sibling" (the second option on #8167) is rejected because evicted runs have zero jobs and so carry no signal

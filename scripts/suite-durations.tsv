@@ -2,7 +2,7 @@
 # group=light
 # generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
 # default-weight-ms=1535
-# generated-at=2026-12-01T06:57:36Z
+# generated-at=2026-12-01T08:12:08Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=d8179c4f4c389f9b127336b4cfec95e3c6ae7c68bd15595190cb508650edfd52
 .claude/hooks/agent-token-tee.test.sh	6648	measured
@@ -167,6 +167,8 @@ plugins/soleur/skills/review/test/emit-review-trailer.test.sh	2819	measured
 plugins/soleur/skills/review/test/ensure-semgrep.test.sh	148	measured
 plugins/soleur/skills/review/test/fix-round-seats.test.sh	396	measured
 plugins/soleur/skills/review/test/review-scan-gate.test.sh	874	measured
+plugins/soleur/skills/session-retrospective-compound/test/proposal-queue.test.sh	1539	floor
+plugins/soleur/skills/session-retrospective-compound/test/retrospective-redact.test.sh	1539	floor
 plugins/soleur/skills/skill-security-scan/test/argv-ceiling.test.sh	456	measured
 plugins/soleur/skills/skill-security-scan/test/meta-dir-reap.test.sh	3059	measured
 plugins/soleur/skills/skill-security-scan/test/parse-override.test.sh	1775	measured
@@ -441,7 +443,7 @@ scripts/followthroughs/ci-push-dedupe-soak-9512	70564	measured
 scripts/followthroughs/discord-blog-webhook-fallback	363	measured
 scripts/followthroughs/dispatch-recovery-sweeper-11211	50327	measured
 scripts/followthroughs/inngest-bs-token-restage-7596	13773	measured
-scripts/followthroughs/inngest-cli-apply-window-7463	1230	measured
+scripts/followthroughs/inngest-cli-version-12787	1535	floor
 scripts/followthroughs/inngest-hostmetrics-trim-11602	3272	measured
 scripts/followthroughs/inngest-luks-keeper-dark-11265	57425	measured
 scripts/followthroughs/inngest-provision-rehearsal-capture	2880	measured
@@ -479,6 +481,7 @@ scripts/infra-credentials-loader	2232	measured
 scripts/infra-drift-autoclose	11075	measured
 scripts/inngest-a5-a6-owner-ask-10136	7440	measured
 scripts/inngest-cutover-flip-rollout-7761	8954	measured
+scripts/inngest-flip-canary-retired-12878	1535	floor
 scripts/inngest-host-not-serving-7674	293	measured
 scripts/inngest-host-state	1561	measured
 scripts/inngest-liveness-classify	143	measured

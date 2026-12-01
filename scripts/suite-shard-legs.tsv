@@ -3,7 +3,7 @@
 # generated-from-run=incremental
 # generated-from-runs=incremental
 # default-weight-ms=1535
-# generated-at=2026-12-01T06:57:36Z
+# generated-at=2026-12-01T08:12:08Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
 # runner: scripts/test-all.sh `_shard_selects` (untabled labels hash-fallback)
@@ -169,6 +169,8 @@ plugins/soleur/skills/review/test/emit-review-trailer.test.sh	11
 plugins/soleur/skills/review/test/ensure-semgrep.test.sh	11
 plugins/soleur/skills/review/test/fix-round-seats.test.sh	12
 plugins/soleur/skills/review/test/review-scan-gate.test.sh	2
+plugins/soleur/skills/session-retrospective-compound/test/proposal-queue.test.sh	10
+plugins/soleur/skills/session-retrospective-compound/test/retrospective-redact.test.sh	12
 plugins/soleur/skills/skill-security-scan/test/argv-ceiling.test.sh	10
 plugins/soleur/skills/skill-security-scan/test/meta-dir-reap.test.sh	2
 plugins/soleur/skills/skill-security-scan/test/parse-override.test.sh	6
@@ -443,7 +445,7 @@ scripts/followthroughs/ci-push-dedupe-soak-9512	12
 scripts/followthroughs/discord-blog-webhook-fallback	4
 scripts/followthroughs/dispatch-recovery-sweeper-11211	9
 scripts/followthroughs/inngest-bs-token-restage-7596	3
-scripts/followthroughs/inngest-cli-apply-window-7463	3
+scripts/followthroughs/inngest-cli-version-12787	12
 scripts/followthroughs/inngest-hostmetrics-trim-11602	7
 scripts/followthroughs/inngest-luks-keeper-dark-11265	9
 scripts/followthroughs/inngest-provision-rehearsal-capture	8
@@ -481,6 +483,7 @@ scripts/infra-credentials-loader	1
 scripts/infra-drift-autoclose	8
 scripts/inngest-a5-a6-owner-ask-10136	4
 scripts/inngest-cutover-flip-rollout-7761	7
+scripts/inngest-flip-canary-retired-12878	12
 scripts/inngest-host-not-serving-7674	10
 scripts/inngest-host-state	10
 scripts/inngest-liveness-classify	3
