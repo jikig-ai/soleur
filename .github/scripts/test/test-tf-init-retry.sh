@@ -84,7 +84,11 @@ STUB
 cat > "$TMP/bin/sleep" <<'STUB'
 #!/bin/bash
 printf '%s\n' "$*" >> "${CALLS_SL:?}"
-if [[ "${SLEEP_INT:-0}" == 1 ]]; then kill -INT "$(cat "${HELPER_PID:?}")"; fi
+if [[ "${SLEEP_INT:-0}" == 1 ]]; then
+  pid=$(cat "${HELPER_PID:?}")
+  if [[ ! "$pid" =~ ^[1-9][0-9]*$ ]] || (( pid == 1 )); then echo "STUB-REFUSED pid: $pid" >&2; exit 64; fi
+  kill -INT "$pid"
+fi
 exit 0
 STUB
 chmod +x "$TMP/bin/terraform" "$TMP/bin/timeout" "$TMP/bin/sleep"
