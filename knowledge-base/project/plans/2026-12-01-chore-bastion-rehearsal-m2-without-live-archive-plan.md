@@ -188,7 +188,7 @@ Content anchors, not line numbers. Assertions first (red), then the mechanism (g
 3. Both builds: `export DEBIAN_FRONTEND=noninteractive APT_CONFIG=/recipe/apt-https.conf` inside the `bash -c` (never `docker run -e`: `docker commit` keeps env, and apt only
    warns about a missing config file, so step 4 is the check). The cloud build gains `-v "$WORK/recipe:/recipe:ro"` after the state mount. The arm and lib-sourcing lines do not move.
 4. After the lib is sourced, both builds prove the config is in force, since apt only warns when it is missing:
-   `case "$(apt-config shell S Dir::Etc::sourcelist 2>/dev/null)" in *recipe/https.sources*) [ -s /recipe/ca.crt ] ;; *) false ;; esac || exit 94`. 94 is unused elsewhere and is a FAIL, never the rc 100 decline.
+   a shared `recipe/https-check.sh` (CTO, 2026-12-01, amended): `apt-config shell S Dir::Etc::sourcelist P Dir::Etc::sourceparts` must match `*recipe/https.sources*P=?-?`, `ca.crt` must be non-empty and no `http:` may be in the recipe; otherwise `exit 94`. 94 is unused elsewhere and is a FAIL, never the rc 100 decline.
 5. The `IMG_MIN` hash `cat`s both new files too (`IMG_CLOUD` hashes `IMG_MIN`, so it follows).
 6. `APT_BUDGET_S=270` (three 90 s attempts), `BUILD_CAP_S=300`. The attempt cap and `timeout-minutes: 18` do not change. The deadline line reads 900 s.
 
@@ -248,6 +248,9 @@ Content anchors, not line numbers. Assertions first (red), then the mechanism (g
 | 2 | The `/recipe` mount dropped from the cloud build (second member) | Build FAIL, rc 94 |
 | 3 | `sourcelist` pointed at the image's own file in `apt-https.conf` | Build FAIL, rc 94 |
 | 4 | `ca.crt` empty | Build FAIL, rc 94 |
+| 5 | `sourceparts "-"` line dropped | Build FAIL, rc 94 |
+| 6 | One URI in `https.sources` set to `http://` | Build FAIL, rc 94 |
+| 7 | The `export APT_CONFIG` dropped from the cloud build | Build FAIL, rc 94 |
 
 ## Observability
 
@@ -325,14 +328,14 @@ claim a rate. The rate is read later from this merge, per ADR-327's re-read, as 
 
 Pre-merge:
 
-- [ ] AC1 Full local run ends `PASS (139 assertions, 0 failed)` from a cold build, with the deadline line at 900 s.
-- [ ] AC2 `BRH_ARCHIVE_PIN=192.0.2.1 BRH_ROWS=M2` with images cached: M2's five assertions pass.
+- [x] AC1 Full local run ends `PASS (139 assertions, 0 failed)` from a cold build, with the deadline line at 900 s.
+- [x] AC2 `BRH_ARCHIVE_PIN=192.0.2.1 BRH_ROWS=M2` with images cached: M2's five assertions pass.
 - [ ] AC3 The PR's `bastion-boot-rehearsal` job is PASS in CI (not SKIP), with no skipped row.
-- [ ] AC4 Every boot-free and boot matrix row of the Guard Contract is run on a scratch copy and is red for its stated reason.
+- [x] AC4 Every boot-free and boot matrix row of the Guard Contract is run on a scratch copy and is red for its stated reason.
 - [ ] AC5 The Phase 1 step 2 red run is in the PR body.
 - [ ] AC6 `apt-bounded.test.sh`, `guard-vacuity-floor.test.sh`, the `fixture-relative-assert` suite, `test-infra-suite-registration.sh`, `test-bastion-host-replace-workflow.sh` and `bastion.test.sh` are green (the second and third were not run at plan time).
-- [ ] AC7 `git diff origin/main --name-only` lists only the two planned files and `knowledge-base/` paths; the diff in `infra-validation.yml` has only `#` lines.
-- [ ] AC8 The diff has no hunk on the `local -a ah=` line, the `WAVES=` line or `start_stub`.
+- [x] AC7 `git diff origin/main --name-only` lists only the two planned files and `knowledge-base/` paths; the diff in `infra-validation.yml` has only `#` lines.
+- [x] AC8 The diff has no hunk on the `local -a ah=` line, the `WAVES=` line or `start_stub`.
 - [ ] AC9 The PR body says `Closes #13286`, `Ref #12867`, `Ref #9421`, `Ref #12008`, and carries no closing keyword for the last three.
 - [ ] AC10 One branch commit body line is exactly `[skip-web-platform-apply]`
   (`gh pr view 13290 --json commits --jq '[.commits[].messageBody | split("\n")[] | select(. == "[skip-web-platform-apply]")] | length'` prints 1 or more). Before queueing: main's latest infra apply whose `apply` job ran, and

@@ -756,7 +756,7 @@ CONF
 case "$(apt-config shell S Dir::Etc::sourcelist P Dir::Etc::sourceparts 2>/dev/null)" in
   *recipe/https.sources*P=?-?) [ -s /recipe/ca.crt ] && ! grep -q http: /recipe/https.sources ;;
   *) false ;;
-esac
+esac || { echo "BRH_BUILD_NOT_HTTPS: apt does not read the https recipe, or the CA bundle is empty" >&2; exit 1; }
 SH
   # BRH_FAKE_HANG names the reads that hang (sync reason unit show-nft show-egress show-st).
   cat > "$WORK/fake/journalctl" <<'SH'
