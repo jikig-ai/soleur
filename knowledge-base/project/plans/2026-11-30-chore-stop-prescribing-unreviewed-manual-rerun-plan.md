@@ -369,14 +369,14 @@ Network-outage gate: the overview names an SSH stage, but nothing here diagnoses
 
 ### Pre-merge
 
-- [ ] AC1 `grep -c 'apply_target=manual-rerun' .github/workflows/apply-web-platform-infra.yml` prints `5` (8 today), and `grep -c 'manual-rerun' scripts/apply-delivery-gap.sh` prints `0`.
-- [ ] AC2 `bun test plugins/soleur/test/terraform-target-parity.test.ts plugins/soleur/test/workflow-file-size.test.ts plugins/soleur/test/stock-preflight-coverage.test.ts plugins/soleur/test/components.test.ts`, `bash plugins/soleur/test/apply-delivery-gap-follower.test.sh`, `bash scripts/followthroughs/registry-clientip-alert-7530.test.sh`, `bash tests/scripts/test-cf-account-migration-runbook.sh` all exit 0; `actionlint .github/workflows/apply-web-platform-infra.yml` prints nothing new against `origin/main`.
-- [ ] AC3 Parsed as YAML, `origin/main` and HEAD of the workflow are equal after removing: the two `notify-ops-email` `body` strings, the `cause` step's `run`, and the "Sync CF Access CI-SSH service token to Doppler" step's `run`. In those two `run` strings the diff is only the four table rows of Phase 2 (iii).
-- [ ] AC4 `wc -c` of the workflow is no larger than `origin/main`'s.
-- [ ] AC5 In the red-run runbook, `grep -c 'Until #12931'` prints `0`, and the only `gh workflow run apply-web-platform-infra.yml` fence sits in `## Re-running` after `Operator-authorizes:`.
-- [ ] AC6 `grep -c '^- \*\*A runbook fence is a new shell' plugins/soleur/skills/plan/references/plan-sharp-edges.md` prints `1`, and its cited learning path exists.
+- [x] AC1 `grep -c 'apply_target=manual-rerun' .github/workflows/apply-web-platform-infra.yml` prints `5` (8 today), and `grep -c 'manual-rerun' scripts/apply-delivery-gap.sh` prints `0`.
+- [x] AC2 `bun test plugins/soleur/test/terraform-target-parity.test.ts plugins/soleur/test/workflow-file-size.test.ts plugins/soleur/test/stock-preflight-coverage.test.ts plugins/soleur/test/components.test.ts`, `bash plugins/soleur/test/apply-delivery-gap-follower.test.sh`, `bash scripts/followthroughs/registry-clientip-alert-7530.test.sh`, `bash tests/scripts/test-cf-account-migration-runbook.sh` all exit 0; `actionlint .github/workflows/apply-web-platform-infra.yml` prints nothing new against `origin/main`.
+- [x] AC3 Parsed as YAML, `origin/main` and HEAD of the workflow are equal after removing: the two `notify-ops-email` `body` strings, the `cause` step's `run`, and the "Sync CF Access CI-SSH service token to Doppler" step's `run`. In those two `run` strings the diff is only the four table rows of Phase 2 (iii).
+- [x] AC4 `wc -c` of the workflow is no larger than `origin/main`'s.
+- [x] AC5 In the red-run runbook, `grep -c 'Until #12931'` prints `0`, and the only `gh workflow run apply-web-platform-infra.yml` fence sits in `## Re-running` after `Operator-authorizes:`.
+- [x] AC6 `grep -c '^- \*\*A runbook fence is a new shell' plugins/soleur/skills/plan/references/plan-sharp-edges.md` prints `1`, and its cited learning path exists.
 - [ ] AC7 Phase 6.4's first read prints `1` or more after the last push; `cloudflare-account-migration.md` is not in the diff.
-- [ ] AC8 Each Guard Contract mutation was driven RED once.
+- [x] AC8 Each Guard Contract mutation was driven RED once.
 
 ### Post-merge
 
