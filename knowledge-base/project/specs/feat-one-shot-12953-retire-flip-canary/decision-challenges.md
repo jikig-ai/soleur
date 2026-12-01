@@ -38,3 +38,10 @@ web-platform leg at `Terraform init` (the better-uptime provider download return
 leg, no plan. The refresh lines are readable only in the leg's #10835
 comment, which that workflow posts when the plan exits 2, cut at 60,000 bytes; a leg that exits 0 publishes no plan, so it
 is read as a failed leg. [Note 2026-12-01: row U supersedes the person-dispatch and exit-0 clauses of this note.]
+
+**Lead notes on row U, 2026-12-01.** (1) The exit-0 string is a whole line of the job `drift-check (apps/web-platform/infra)`,
+which prints it only at plan exit code 0: the sentry leg prints `No drift detected in web-platform/sentry`, which contains it
+(run 46496774939). The read is plan 4.5. (2) A recovery that destroys both in ONE run meets 4.1 for that run, so 4.5 does not
+gate; "recovery" in the row means one that does not. (3) Row O's "reads 3 and 4 repeated at enqueue" is 13218's own enqueue:
+once 13218 is on main unapplied, read 3 cannot pass, and a recovery's read is in the silence-alert bullet of
+`inngest-server.md`.

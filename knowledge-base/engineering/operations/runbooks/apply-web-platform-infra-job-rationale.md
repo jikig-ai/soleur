@@ -541,8 +541,8 @@ would break the command. PR 13218 deleted the canary blocks and kept these two b
 census `INTENDED_DESTROYS`, for its own destroying apply: a bare target on an address with no configuration is what plans
 the delete. That PR merges with its standalone `[ack-destroy]` line. After that destroy is proven, a cleanup PR removes
 the lines and both `INTENDED_DESTROYS` entries, as the egress canary's retirement did (#12268 kept its lines and added the
-entries, #12306 removed both). Removing them before the destroy is proven orphans the pair in state; what proven means (a
-vendor read plus the apply log, or plus a drift read if no single run destroyed both) and the recovery are in the silence-alert bullet of `inngest-server.md`.
+entries, #12306 removed both). Removing them before the destroy is proven orphans the pair in state; what proven means and the recovery start at the
+silence-alert bullet of `inngest-server.md`.
 
 ## Comment prose relocated from the apply step
 

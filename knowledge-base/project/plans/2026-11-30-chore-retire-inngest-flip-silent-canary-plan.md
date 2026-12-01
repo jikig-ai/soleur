@@ -183,8 +183,8 @@ Tests first in each step.
       add **no** directive until the probe is on `main` (the sweeper only logs a missing script); the #12931 hold
       comment is the interim pointer.
     - Residual, stated in the header: exit 0 does not prove the vendor objects are gone (condition 2 proves only that no
-      mirror issue is open). Phase 4.2 is that proof, and Phase 5 does not open before it. [Note 2026-12-01: nor before 4.1 in
-      one run, or 4.5 if no single run met 4.1 (ruling U).]
+      mirror issue is open). Phase 4.2 is that proof, and Phase 5 does not open before it. [Note 2026-12-01: nor before the gate of
+      4.1 and 4.5.]
     - #12878 body: label `follow-through`; unfenced directive with
       `script=scripts/followthroughs/inngest-flip-canary-retired-12878.sh`, `earliest=2026-12-07T00:00:00Z`,
       `secrets=GH_TOKEN` (the shape of the live #12846 directive). Added when the sibling is
@@ -270,11 +270,19 @@ Tests first in each step.
 > - The freeze ended 2026-11-30T19:37:21Z.
 > - The plan read is mandatory, not "unmeasured". Read it on the rebased pre-ack head, from a run on that head SHA, exit 0,
 >   not truncated. Compare the full address-and-action list: baseline (a) plus exactly the two canary deletes.
+>   What binds it (`infra-validation.yml`, read 2026-12-01 on run 46607607325): the plan is a `-refresh=false` plan of the
+>   merge ref, so it compares config to state and shows no live drift; the job publishes it as one sticky PR comment with no
+>   SHA and no run id, which a later run overwrites, so the comment is not evidence. The evidence is the log of job
+>   `plan (apps/web-platform/infra)` of the run whose `headSha` is the planned head: its checkout line reads `HEAD is now at
+>   <merge> Merge <headSha> into <base>`, and the `message:` input of its comment step holds the plan with
+>   `(exit code: 0)` and a `Plan:` line. `<base>` is the base of the push-path `git log` of this note.
 > - The ack commit is tree-identical (empty diff) to the planned head.
-> - At enqueue, repeat reads 3 and 4 and require `git log <base>..origin/main -- <every apply push path>` empty and no
+> - At 13218's enqueue, repeat reads 3 and 4 (read 3 fits only a head that is not yet on main; a recovery has its own, see
+>   the Recovery note) and require `git log <base>..origin/main -- <every apply push path>` empty and no
 >   push-path PR queued; else rebase and reread. A push-path PR that joins later means dequeue.
 > - The go is voided only by a changed address or action list.
 > - Ruling Q: PR 13240 (the dead-man's arming exemption) is merged before 13218 is enqueued.
+> - The rendered squash message passes the checks of `ack-commit-draft.md`.
 > - Enqueue reads require rc 0, a fresh `git fetch origin main`, and a complete `Plan:` summary line. An empty output from a
 >   failed or stale read is not a clean read.
 > - The apply push paths are `apps/web-platform/infra/**` minus the four negated subroots (`rung2-rehearsal/`,
@@ -288,15 +296,17 @@ Tests first in each step.
    (`gh pr view 13240 --json state,mergedAt`).
 2. The step 6 dispatch log: stage 1 planned no resource change.
 3. The newest drift run shows exactly (a); the second step 6 `git log` from its `headSha` prints nothing. (The drift run
-   alone cannot prove the ack's scope: it plans main without 13218.)
+   alone cannot prove the ack's scope: it plans main without 13218.) **Note, 2026-12-01:** for 13218 only. Once 13218 is on
+   main unapplied this read cannot pass; a recovery uses the drift read of the silence-alert bullet of `inngest-server.md`.
 4. No run active or queued in **any** workflow of the group `terraform-apply-web-platform-host` (step 6's loop), and no
    other push-path PR in the merge queue: the guard scans every commit message in the push, so a grouped push could
    share the ack.
 5. A plan of the PR head is read: the PR's `infra-validation` plan if it prints addresses (unverified), otherwise the go
    request says **unmeasured** in words. When readable it is (a) plus exactly two canary deletes.
+   **Note, 2026-12-01:** it prints addresses; the amendment says what binds the read.
 6. `soleur-inngest-luks-key-probe-deadman-prd` is up and unpaused, re-read that day. Paused or absent: hold.
-   **Note, 2026-12-01:** also PR 13240 merged (ruling Q), read again in the pre-enqueue list. Until it merges, the nightly
-   reconcile exempts a re-pause of this dead-man, so "unpaused today" would not hold through the window.
+   **Note, 2026-12-01:** also PR 13240 merged (ruling Q), read again in the pre-enqueue list. Until it merges, the
+   twice-daily reconcile (`heartbeat-manifest.ts`) exempts a re-pause of this dead-man, so "unpaused today" would not hold through the window.
 7. The owner's typed go naming PR 13218. The session instruction "analyze and fix this incident" predates the freeze
    finding and is not read as that go.
 8. Rebase; re-run the R3 suites; re-derive 2.4; then the ack commit as the last commit; then ready, enqueue alone, watch.
@@ -306,57 +316,56 @@ Tests first in each step.
 4.1 Watch the apply run. Required in its log: the acked destroy group names only the two canary addresses;
     `Plan: 0 to add, 0 to change, 2 to destroy`; `2 destroyed`. **Read the plan and apply lines, not the run's
     conclusion**: 44427650696 applied and went red later.
-    **Note, 2026-12-01 (ruling U):** all in one run's log: the `Apply complete!` line reads 2 destroyed, both canary destroy
-    lines, and no state-save error. The run has a second, SSH-stage apply with its own `Apply complete!` line: read the
-    stage 1 line. Anything short of that (1+1 over two runs, a recovery, a state-save error) makes 4.5 a gate.
+    **Note, 2026-12-01 (ruling U):** met by ONE run's log, the acked run's or a recovery run's: in the step `Terraform apply`
+    of the job `apply` (stage 1), the `Apply complete!` line reads 2 destroyed, both canary destroy lines are there, and no
+    state-save error. The step `Terraform apply (SSH-provisioned resources, over the bridge)` prints its own
+    `Apply complete!` line: not this read. If no single run meets this, 4.5 gates Phase 5.
     **Any other address or any other destroy count: stop.** No cleanup PR, no resolve; post the list on #12878 and to the
     owner; the repair is its own PR with its own go.
 4.2 Read-only vendor reads: the canary alert 2988798454 and exploration 905828 are gone; the production alert 2988725419 is
     unpaused, `higher_than`, `0`; object rows in the trailing 900 s.
-    **Note, 2026-12-01 (ruling S):** absent = in one session, one token: exploration 892368 = 200; 905828 = 404;
-    `/api/v2/alerts` = 200, walked to `pagination.next: null`, with 2988725419 present and neither id 2988798454 nor its
-    canary name present. UNREADABLE (stop, reread): 401/403, 429, 3xx, 5xx, timeout, 404 on the listing or 892368,
-    unparseable body, missing `data` array, malformed `pagination`, unwalked or off-host next, missing 2988725419, any other
-    905828 status. 905828 = 200, or the canary listed, means not absent: stop.
+    **Note, 2026-12-01 (ruling S):** what "absent" and UNREADABLE mean, with host and token, is in the silence-alert bullet
+    of `inngest-server.md`.
 4.3 Incident 1054716397 leaves the open list and the mirror closes #12953 (precedent: about 20 minutes; corrected
     2026-12-01 from "about 1 h"). **Note, 2026-12-01:** read the incident by id and record `resolved_at`. Resolved but
-    #12953 open is a mirror fault only once one whole mirror run created past `resolved_at` has finished (it runs every 15
-    min; allow that); open with both objects absent is an orphan (needs 4.2 only); a non-200 is unreadable. If it is still open 4 h
+    #12953 open is a mirror fault only once one whole mirror run created past `resolved_at` has finished (it is scheduled
+    every 15 minutes; allow that); open with both objects absent is an orphan (needs 4.2 only); a non-200 is unreadable. If it is still open 4 h
     after the apply, ask the owner for a per-command go to resolve it by API, and only once 4.2 proved **both** objects absent (a resolve
     over a live alert re-fires; a resolve over an orphan hides it). Never close #12953 by hand first.
 4.4 Post the reads on #12878; clear the note on #12817 (no canary declared).
 4.5 **Added 2026-12-01 (rulings T and U).** Gates Phase 5 (cleanup PR ready or enqueued) only if no single run met 4.1;
-    otherwise 4.1 + 4.2 suffice. Read a `scheduled-terraform-drift.yml` run on main, created after the apply completed, whose
-    `headSha` contains 13218 unreverted, web-platform leg. Its event is always `workflow_dispatch` (the schedule is
-    `cron-terraform-drift`, 06:00 and 18:00 UTC, so a filter on `event=schedule` returns nothing). A person-dispatched run
-    counts; never dispatch one for this without a typed go.
-    Exit 0 passes: the job log prints `No drift detected in web-platform`. On exit 2, read the #10835 comment at the
-    `#issuecomment-` URL the job log prints (bind by that URL, not by time; run 46496774939 prints 7289684996): a `Plan:`
+    otherwise 4.1 + 4.2 suffice. The evidence is a `scheduled-terraform-drift.yml` run on main, created after the apply
+    completed, whose `headSha` contains 13218 unreverted, read in its job `drift-check (apps/web-platform/infra)`. The
+    event is always `workflow_dispatch` (the schedule is `cron-terraform-drift`, 06:00 and 18:00 UTC, so a filter on
+    `event=schedule` returns nothing). A person-dispatched run counts; never dispatch one for this without a typed go.
+    Exit 0 passes: after the log timestamp, a whole line equals `No drift detected in web-platform`. The plan step prints
+    it only when its plan exit code is 0, and the job's conclusion does not show that code (run 46496774939's job is
+    `success` with exit 2). A substring match is not this read: the job `drift-check (apps/web-platform/infra/sentry)` prints
+    `No drift detected in web-platform/sentry` (same run).
+    On exit 2, read the #10835 comment at the `#issuecomment-` URL the job log prints (bind by that URL, not by time; run 46496774939 prints 7289684996): a `Plan:`
     line (end of plan, so not truncated), both production refresh lines
     (`logtail_exploration.inngest_cutover_flip_silent` and `logtail_exploration_alert.inngest_cutover_flip_silent`), and no
     canary address anywhere. Missing URL or `Plan:` = UNREADABLE. Failed leg or UNREADABLE: next run. Provoke no apply.
 
 **Recovery if the ack run never applied** (superseded, failed, skipped). A stranded ack also halts later unacked push
 applies, so recover the same day. Re-run Phase 3 reads 1-6 expecting exactly the remaining canary addresses.
+[Note 2026-12-01: superseded by the Recovery note: read 3 cannot pass once 13218 is on main unapplied.]
 (i) Default: a small push-path PR carrying the ack, with a fresh owner go. (ii) Otherwise, or if any other destroy
 appears: restore the two blocks and drop their `INTENDED_DESTROYS` entries, keeping the targets; if one address is
 already destroyed this re-creates it, so prefer (i). Never remove the targets or entries before the destroy is proven.
 A dispatch is not a recovery: it cannot ack.
 **Re-running the acked run is another acked apply** (a re-run reuses the push event's messages, at its old SHA):
-forbidden unless its SHA is the tip of main, Phase 3 reads 1-6 are repeated and the owner gives a fresh go.
+forbidden unless its SHA is the tip of main, Phase 3 reads 1-6 are repeated and the owner gives a fresh go. [Note
+2026-12-01: the reads are those of the Recovery note.]
 
-**Recovery note, 2026-12-01 (CTO; replaces (i) and (ii) above where they conflict).** The trigger set is the apply push
-paths listed in the Phase 3 amendment. (i) Preferred: a small push-path PR with the ack and a fresh go. (ii) Otherwise, or
-if any other destroy appears: revert 13218's squash commit in a PR with no ack. Check that the rendered squash body has no
-ack line and that both bare targets are still on main. After a partial destroy it re-creates the destroyed object, so (i)
-is preferred. "Proven", for "never remove targets or entries", means 4.2 plus 4.1 in one run, or 4.2 plus 4.5 if no single run
-met 4.1 (rulings S, T and U). 1+1 destroyed across two runs, or a recovery, counts only with 4.5. Orphan exit (4.3) needs 4.2 only: the incident still open 4 h after the apply with both objects read absent, then
-the owner's per-command go for an API resolve. The recovery PR of (i) is enqueued on the same reads as 13218: the full
-address-and-action plan read, reads 3 and 4 repeated at enqueue, and a tree-identical ack commit.
+**Recovery note, 2026-12-01 (CTO; replaces the paragraphs "Recovery if the ack run never applied" and
+"Re-running the acked run").** The constraints on a recovery and on re-running the acked run are in one place, the
+silence-alert bullet of `inngest-server.md`. "Proven", for "never remove targets or entries", means 4.2 plus 4.1, or 4.2
+plus 4.5 if no single run met 4.1 (rulings S, T and U). Orphan exit: 4.3.
 
 ### Phase 5 — Cleanup PR
 
-After 4.1-4.3, and 4.5 when it gates (ruling U), are recorded: remove the two `-target` lines and both `INTENDED_DESTROYS` entries, plus the comments that
+After 4.2 and 4.3, and 4.1 or else 4.5, are recorded: remove the two `-target` lines and both `INTENDED_DESTROYS` entries, plus the comments that
 describe the window. No ack line. Its push apply plans no change. The next sweep's probe exits 0 and closes #12878.
 
 ## Files to Edit
@@ -405,7 +414,7 @@ Sibling PR: `scripts/followthroughs/inngest-flip-canary-retired-12878.sh`,
 ```yaml
 liveness_signal:
   what: "the incident mirror's verdict line (mirrored or no_incidents, now with unchanged=) and its Sentry cron check-in"
-  cadence: "every 15 minutes"
+  cadence: "scheduled every 15 minutes"
   alert_target: "sentry_cron_monitor.scheduled_betterstack_incident_mirror"
   configured_in: "apps/web-platform/infra/sentry/cron-monitors.tf"
 error_reporting:
@@ -425,8 +434,8 @@ failure_modes:
     detection: "apply run log lacks '2 destroyed'; later unacked push applies halt at the destroy guard"
     alert_route: "apply failure email plus the probe's exit 5"
   - mode: "production alert disarmed or deleted with the canary"
-    layer: "vendor API (nightly reconciler read); workflow run log (CI)"
-    detection: "the nightly reconciler's logs-alert-paused and logs-alert-absent arms; the flip suite's paused=false and triple pins"
+    layer: "vendor API (twice-daily reconciler read); workflow run log (CI)"
+    detection: "the twice-daily reconciler's logs-alert-paused and logs-alert-absent arms; the flip suite's paused=false and triple pins"
     alert_route: "reconciler issue; red CI"
 logs:
   where: "GitHub Actions run logs; Better Stack Logs source for the host rows"
@@ -638,9 +647,9 @@ GDPR gate: no regulated surface.
 
 ### Post-merge
 
-- [ ] M1 Apply log of one run: `Apply complete!` with `2 destroyed`, both canary destroy lines, no state-save error, only the
-      two addresses in the acked group.
-- [ ] M2 Canary alert and exploration absent (plan 4.2, ruling S), and the 4.5 drift read before the cleanup PR when it gates (ruling U); production alert unpaused, `higher_than`, `0`; object rows present; recorded on #12878.
+- [ ] M1 Step 4.1 met by one run, or step 4.5 read; no other address in the acked group.
+- [ ] M2 Canary alert and exploration absent (step 4.2); production alert unpaused, `higher_than`, `0`; object rows present;
+      recorded on #12878.
 - [ ] M3 #12953 closed by the mirror's own run; no hand close.
 - [ ] M4 Cleanup PR merged with no ack; its apply plans no change; the probe exits 0 and the sweeper closes #12878.
 

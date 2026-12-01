@@ -42,9 +42,15 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01GFjtgDbj4cz2fiPXM47KoJ
 ```
 
-Checks at enqueue time (plan 2.7): the rendered squash body
+Checks at enqueue time (plan 2.7). They read the rendered squash message, not only this commit: the repo squashes with
+`COMMIT_MESSAGES`, so every commit message on the branch is in it. It
 
 - carries the ack token alone on one line, once;
-- holds no unfilled `<...>` placeholder;
-- holds no skip token on a line of its own (`skip-web-platform-apply` in brackets, or any CI skip token);
-- comes from an ack commit whose diff against the planned head is empty (`git diff <planned head>..<ack commit>`, rc 0).
+- holds no unfilled placeholder: `grep -nE '<[^<>@]+>'` finds nothing (the `@` keeps the trailer's address out of the match);
+- holds no line that is the apply's own skip token. The preflight of `apply-web-platform-infra.yml` matches
+  `(^|$'\n')\[skip-web-platform-apply\]($|$'\n')`, so only a whole line fires;
+- holds no CI skip token (the `skip ci` family in brackets) **anywhere**, mid-line included: per GitHub's documentation these
+  count at any position of the message (not measured here).
+
+The ack commit's tree is the planned head's: `git diff --quiet <planned head> <ack commit>` returns 0 (1 = they differ; a plain
+`git diff` returns 0 either way).
