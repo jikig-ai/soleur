@@ -43,6 +43,6 @@ Plan: `knowledge-base/project/plans/2026-11-29-chore-inngest-cli-pin-bump-v1-53-
 
 ## Phase 6: Hold, then merge
 
-- [ ] 6.1 Release condition read on #12931; re-check table run; results in the PR body (AC20, AC21)
+- [x] 6.1 Release condition read on #12931; re-check table run; results in the PR body (AC20, AC21)
 - [ ] 6.2 Post the #12742 notice, then make ready and merge
 - [ ] 6.3 Post-merge: AC16 to AC19; once PR 2 is also on main, add the follow-through label and directive to the tracker

@@ -542,7 +542,7 @@ Marketing, sales, finance, legal, support, operations: no implication (no spend,
 - [x] AC12 Every repo-rooted path the sidecar cites (starting `apps/`, `knowledge-base/`, `scripts/`, `tests/` or `.github/`) resolves with `test -e`; none points at an unarchived `specs/feat-` directory.
 - [ ] AC13 The tracker and interlock issues exist, the tracker carries the checklist, and the zot warning is on #12742; the skew notice, directive and label follow at and after merge; the PR body links all of them and says `Closes #12787`.
 - [ ] AC14 Reds in `deploy-script-tests` are limited to GuardA and GuardA2 in `cloud-init-inngest-bootstrap.test.sh`; any other red is a defect.
-- [ ] AC15 `gh run list --workflow apply-web-platform-infra.yml --event workflow_dispatch` and `--workflow cutover-inngest.yml` show no run started by this work. No step of this PR dispatched `apply-web-platform-infra.yml`, `cutover-inngest.yml` or any replace.
+- [x] AC15 `gh run list --workflow apply-web-platform-infra.yml --event workflow_dispatch` and `--workflow cutover-inngest.yml` show no run started by this work. No step of this PR dispatched `apply-web-platform-infra.yml`, `cutover-inngest.yml` or any replace.
 
 - [ ] AC20 #13153 is a draft with `autoMergeRequest` null from now until the release condition holds: `gh pr view 13153 --json isDraft,autoMergeRequest`.
 - [ ] AC21 Just before merge, the PR body carries the release-condition readings with links, and one line per row of the re-check table.
