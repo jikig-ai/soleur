@@ -652,7 +652,7 @@ GDPR gate: no regulated surface.
 
 ### Post-merge
 
-- [ ] M1 Step 4.1 met by one run, or step 4.5 read; its stop line not hit.
+- [ ] M1 Step 4.1 met by one run, or step 4.5 read; its stop line not hit by the run that completes the destroy (after a recovery, the recovery run).
 - [ ] M2 Canary alert and exploration absent (step 4.2); production alert unpaused, `higher_than`, `0`; object rows present;
       recorded on #12878.
 - [ ] M3 #12953 closed by the mirror's own run; no hand close.
