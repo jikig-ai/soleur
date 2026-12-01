@@ -422,21 +422,23 @@ ADR and no C4 edit. Deliberate non-record: the retry budget is a flag, not a pat
 ### Pre-merge
 
 - [ ] The template diff is exactly: one changed curl line, two removed lines, one added comment line.
-- [ ] `git diff origin/main --name-only -- apps .github plugins scripts` lists exactly the two files in Files to Edit.
-- [ ] RED evidence recorded: with the template at main, R1 and R3 fail (R3 with exit 22 and 1 request) and the other rows pass.
-- [ ] GREEN: `cloud-init-inngest-bootstrap.test.sh` prints `BOOTSTRAP_SUITE_OK` with the raised floor.
-- [ ] Headroom measured >= 384 B on the final synced head (expected 388 B), by the script without `--cap-only`.
-- [ ] `cloud-init-user-data-size.test.ts` 87 pass, 0 fail, `INNGEST_GZIP_BUDGET` still 32_300.
-- [ ] Both pinned archives: sha256 equal to `inngest-host.tf`, `doppler` entry `-rwxr-xr-x`.
+- [x] `git diff origin/main --name-only -- apps .github plugins scripts` lists exactly the two files in Files to Edit.
+- [x] RED evidence recorded: with the template at main, R1 and R3 fail (R3 with exit 22 and 1 request) and the other rows pass.
+- [x] GREEN: `cloud-init-inngest-bootstrap.test.sh` prints `BOOTSTRAP_SUITE_OK` with the raised floor.
+- [x] Headroom measured >= 384 B on the final synced head (expected 388 B), by the script without `--cap-only`.
+- [x] `cloud-init-user-data-size.test.ts` 87 pass, 0 fail, `INNGEST_GZIP_BUDGET` still 32_300.
+- [x] Both pinned archives: sha256 equal to `inngest-host.tf`, `doppler` entry `-rwxr-xr-x`.
 - [ ] Phase 3 items 4 to 9 green and within bound, or red with the identical suite red on main at the same base.
-- [ ] Mutation rows 1 to 9 of the Guard Contract each applied once and seen RED on the named row.
+- [x] Mutation rows 1 to 9 of the Guard Contract each applied once and seen RED on the named row.
 - [ ] Phase 4 gate items 1 to 5 all read true at merge time.
-- [ ] PR body says `Ref #12742` and contains no closing keyword for it.
+- [x] PR body says `Ref #12742` and contains no closing keyword for it.
 
 ### Post-merge
 
 - [ ] `web-platform-release.yml` and `apply-web-platform-infra.yml` runs for the merge SHA read to the end, conclusions reported.
 - [ ] No other production step run.
+
+> **Addendum, 2026-12-01 (ship, #13292):** the boxes above were ticked from commands run on the synced head (main at 82157c0bdf). Four stay open on purpose. The template-diff AC no longer reads "exactly": the operator-approved S1 join also changed the checksum line and added two comment lines. The name-only AC holds for `apps .github plugins scripts`: exactly the two files. Phase 3 items 4 to 9 are delegated to CI (operator: "rely on CI"), with Infra Validation `deploy-script-tests` read by hand before merge. The Phase 4 gate and the two post-merge items are read at merge time and after it.
 
 ## Domain Review
 
