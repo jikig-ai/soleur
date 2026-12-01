@@ -185,12 +185,13 @@ if len(heads) != 1:
 h = heads[0].start()
 # Refuse, rather than lex, what would make the brace count or the label match lie: a brace in a string (a plain ${...}
 # excepted) or a trailing comment, a heredoc, an escaped label, and ignore_changes over the origins (which would unpin
-# the block from what Terraform applies). The last one reads from the list to the next `}`: `origins` in a comment or a
-# later line of the same block is refused too.
+# the block from what Terraform applies). The last one reads from the list to the next `}`: `origins` in a trailing
+# comment or on a later line of the same block is refused too. The pool ends at the first `}` in column 0, so unequal
+# brace counts (a nested block closed there, which terraform fmt would move) are refused.
 end = re.compile(r"(?m)^\}").search(t, h)
 pool, at, out = t[h:end.end()] if end else "", 0, []
 pool = re.sub(r"\$\{[^{}\"\n]*\}", "$", pool)
-if not end or re.search(r"\"[^\"\n]*[{}][^\"\n]*\"|(#|//)[^\n]*[{}]|<{2}|\\u|ignore_changes\s*=\s*(\[[^}]*\borigins\b|all\b)", pool, re.I):
+if not end or pool.count("{") != pool.count("}") or re.search(r"\"[^\"\n]*[{}][^\"\n]*\"|(#|//)[^\n]*[{}]|<{2}|\\u|ignore_changes\s*=\s*(\[[^}]*\borigins\b|all\b)", pool, re.I):
     print("UNREADABLE-POOL"); sys.exit(0)
 while True:
     m = re.search(r"(dynamic\s+\"?origins\"?|\borigins)\s*\{", pool[at:])
@@ -227,6 +228,8 @@ origins_mut "an escaped label" refused $'\n}' $'\n  dynamic "\\u006frigins" {\n 
 origins_mut "ignore_changes on the origins" refused $'\n}' $'\n  lifecycle {\n    ignore_changes = [origins]\n  }\n}'
 origins_mut "ignore_changes on the origins after an indexed entry" refused $'\n}' $'\n  lifecycle {\n    ignore_changes = [check_regions[0], origins]\n  }\n}'
 origins_mut "ignore_changes over several lines, a comment with = before the origins" refused $'\n}' $'\n  lifecycle {\n    ignore_changes = [\n      check_regions, # a = b\n      origins,\n    ]\n  }\n}'
+origins_mut "a nested block closed in column 0 hides ignore_changes" refused $'\n }\n}' $'\n}\n ignore_changes = [origins]\n }\n}'
+origins_mut "ignore_changes on another list before the block (must pass)" same 'dynamic "origins" {' $'lifecycle {\n    ignore_changes = [check_regions]\n  }\n  dynamic "origins" {'
 origins_mut "ignore_changes = all" refused $'\n}' $'\n  lifecycle {\n    ignore_changes = all\n  }\n}'
 origins_mut "a block comment" refused $'\n}' $'\n  /* x */\n}'
 origins_mut "a path glob in a comment changes nothing (must pass)" same $'\n}' $'\n  # apps/*/infra/**\n}'
@@ -388,8 +391,8 @@ ok "census: the doc names all eight rows" "$([[ "$(grep -cE '^\| C[1-8] \|' "$CE
 
 # ── Anti-vacuity floor ────────────────────────────────────────────────────────────────────────
 # #12910: +16 (C8: name shape, extraction, key floor, every-line census, round-trip, special-key negative, five-regex parity, lifecycle, and their siblings); floor re-measured 42 -> 58
-# #12659: +18 (the GA pool's origins shape and its seventeen mutants); re-measured 58 -> 76
-MIN_CASES=76
+# #12659: +20 (the GA pool's origins shape and its nineteen mutants); re-measured 58 -> 78
+MIN_CASES=78
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'web-hosts-generic: FAIL (only %d assertions ran; floor %d - the suite may have been truncated)\n' "$cases" "$MIN_CASES" >&2
   exit 1

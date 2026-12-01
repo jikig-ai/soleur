@@ -214,8 +214,8 @@ for need in ("_emit()", "on_err()", "trap on_err EXIT"):
     if need not in S[i1]:
         print("extract: item1 lacks " + need, file=sys.stderr); sys.exit(2)
 # A reboot call, in the listed spellings: reboot, shutdown with an r flag, systemctl reboot/soft-reboot/kexec or
-# start|isolate reboot.target, init/telinit 6, kexec -e; bare or in a bin directory; quoted, in a substitution or
-# redirected. A word in an echoed or logged string counts too: reword it, or review it here.
+# start|isolate reboot.target, init/telinit 6, kexec -e; bare or in a bin directory; the whole call quoted, in a
+# substitution or followed by `>`. A word in an echoed or logged string counts too: reword it, or review it here.
 REBOOT = re.compile(r"""(?:^|[;&|(\s\x27"`])(?:/(?:usr/(?:local/)?)?s?bin/)?(?:reboot|(?:tel)?init[ \t]+6|kexec[ \t]+-e
   |shutdown[ \t]+(?:[^\s;&|]+[ \t]+)*?(?:-[A-Za-qs-z]*r[A-Za-z]*|--reboot)
   |systemctl[ \t]+(?:-[^\s;&|]+[ \t]+)*(?:soft-reboot|kexec|(?:start|isolate)[ \t]+(?:[^\s;&|]+[ \t]+)*?reboot\.target))(?=[\s;&|)\x27"`>]|$)""", re.M | re.X)
@@ -290,11 +290,14 @@ eq "structural: the settle item is the runcmd item right after the apt block" "$
 eq "structural: every item before the settle item is on the idempotent allowlist, in order" "$(rv pre_names)" "arm,hosts_deny,networkctl_reload,sshd_restart,apt"
 eq "structural: the text of every item before the settle item is the reviewed one (a deliberate edit re-pins; the failure prints the new pins)" "$(rv pre_pins)" "arm:a106fc249ce9,hosts_deny:19160012c17c,networkctl_reload:a1edbaf25762,sshd_restart:4a972c1dbd37,apt:53162562eefe"
 eq "structural: each flag reaches its own item (neither, colocate only, connector only, both)" "$(rv flags) $(rv flags "$WORK/report-tf") $(rv flags "$WORK/report-ft") $(rv flags "$WORK/report-tt")" "connector:0,colocate:0 connector:0,colocate:1 connector:1,colocate:0 connector:1,colocate:1"
+seen=""
 for v in tt:true/true tf:true/false ft:false/true; do
+  seen="$seen $v"
   eq "structural: the ${v#*:} render reports the same facts as the false/false one" "$(grep -vE '^(reboots_in_runcmd|reboot_items|flags)=' "$WORK/report-${v%%:*}")" "$(grep -vE '^(reboots_in_runcmd|reboot_items|flags)=' "$WORK/report")"
   cmp -s "$WORK/settle.sh" "$WORK/settle-${v%%:*}.sh"; ok "structural: the joined arm + settle script is identical in the ${v#*:} render" $?
   eq "structural: exactly one reboot call (listed spellings) in all of runcmd (${v#*:} render)" "$(rv reboots_in_runcmd "$WORK/report-${v%%:*}")" 1
 done
+eq "structural: the three other renders are compared, each once" "$seen" " tt:true/true tf:true/false ft:false/true"
 eq "structural: no Doppler/docker/mnt-data/LUKS/cloudflared reference before the settle item" "$(rv pre_forbidden)" 0
 eq "structural: the apt block has exactly one apt-get install line" "$(rv apt_install_lines)" 1
 eq "structural: linux-image-generic is on the bounded install line" "$(rv apt_install_has_kernel)" 1
@@ -307,7 +310,7 @@ eq "structural: settle order is emit kernel_reboot < trap - EXIT < semaphore rem
 eq "structural: exactly one reboot call (listed spellings) in all of runcmd" "$(rv reboots_in_runcmd)" 1
 
 # ── Mutation rows over a template copy (#12659): one copy carries every mutation; each must land. The anchors are
-# exact template lines; a mutation that does not land is a counted failure, so the behaviour rows still run. ──
+# exact template text; a mutation that does not land is a counted failure, so the behaviour rows still run. ──
 python3 -I - "$SRC" "$WORK/mut.yml" "$SEM_PATH" <<'PY' > "$WORK/mut.landed" 2>&1
 import re, sys
 t = open(sys.argv[1]).read()
@@ -466,7 +469,7 @@ mut_row "marker not written" case_reboot "$W_REBOOT" ': > $M' ':'
 
 echo
 # #12659: re-measured; 40 ran on a floor of 36 before
-MIN_CASES=66
+MIN_CASES=67
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'kernel-currency: FAIL (only %d assertions ran; floor %d - the suite may have been truncated)\n' "$cases" "$MIN_CASES" >&2
   exit 1
