@@ -56,6 +56,12 @@
   security). Simplicity deletions taken: `agrees()` replaced by `toEqual` with `stringMatching`, the `.terraform.lock`
   alternative, the duplicate banner sentence, `FIX_COUNT`, the `[...ps]` copies. Kept: the toplevel check (an earlier
   architecture finding).
-- Mutation battery after fix round 1 (scratchpad mut3.py): control 46/0; 77 of 80 killed. Survivors: the row verdict
-  loosened to `arrayContaining` (an instrument edit; no code under test changes), the live assertion filtered, the
-  live floor removed.
+- Mutation battery after fix round 1 (scratchpad mut3.py): control 46/0; 77 of 80 killed.
+- Verification pass on 2da8d610d1 (test-design seat): all four round-1 P2s now red. Two P2s, fixed inline with the
+  seat's tested fixes: an opener inside a comment or string opened a span that a later brace closed, hiding a real
+  endpointless block (added by the block skip; the skip is removed and a span holding another block fails closed); a
+  comment inside the remote-state `backend = "s3"` attribute escaped the opener and the block filter. The `.conf`
+  narrowing is declared in the residuals with the file names the census knows.
+- Mutation battery after the verification fixes: control 46/0; 79 of 82 killed. Survivors: the row verdict loosened
+  to `arrayContaining` (an instrument edit; no code under test changes), the live assertion filtered, the live floor
+  removed.

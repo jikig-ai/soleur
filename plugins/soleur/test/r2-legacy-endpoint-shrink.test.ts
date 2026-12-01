@@ -21,7 +21,9 @@
 // touches them.
 //
 // DECLARED RESIDUALS. Not seen: a file whose opener and endpoint sit in two files (a sourced
-// script, a partial backend file named by a workflow that has no host); an endpoint that arrives
+// script, a partial backend file named by a workflow that has no host; a partial file is known by
+// name only as *.tfbackend, *.tfbackend.json, backend*.conf or a .hcl that is not a test, mock,
+// query, Packer or lock file); an endpoint that arrives
 // only through the environment or a -backend-config value from a secret; an id or opener built
 // from pieces or escapes (printf, templates, a Unicode escape); writers in other shapes (CDKTF
 // classes, Python dict(), a {"type": "s3"} object, a shorthand {s3} key); a .tf.json file is
@@ -119,7 +121,8 @@ const GAP = String.raw`(?:\s|\/\*[^*]*\*+(?:[^\/*][^*]*\*+)*\/)`;
 const OPENERS = [
   new RegExp(String.raw`backend${GAP}+\\*["']s3\\*["']`), // quoted label, also inside escaped shell strings
   new RegExp(String.raw`\bbackend${GAP}*\\*["']?s3\\*["']?${GAP}*\{`), // any label HCL accepts
-  /backend\\*["']?\s*[:=]\s*(?:-\s+)?\\*["']?s3\\*["']?(?![\w-])/, // key and value: remote state, YAML (list too), JSON
+  // key and value: remote state (comments allowed), YAML (a list too), JSON
+  new RegExp(String.raw`backend\\*["']?${GAP}*[:=]${GAP}*(?:-\s+)?\\*["']?s3\\*["']?(?![\w-])`),
   /backend\\*["']?\s*:\s*(?:\[\s*)?\{\s*\\*["']?s3\\*["']?\s*:/, // JSON, JS or jq object, keys quoted or not
   /backend["'\]]*\s*(?:\.|\[\s*["']?)s3\b/, // member path: jq .backend.s3, a ["backend"]["s3"] subscript
   /-backend-config\b/, // partial configuration on the command line
@@ -136,6 +139,7 @@ const BLOCK = new RegExp(
 );
 // The endpoint starts its own line, after at most a `config = {` and an `endpoints = {` opener, so
 // an endpoint inside a trailing comment does not count.
+const DATA_S3 = new RegExp(String.raw`\bbackend${GAP}*=${GAP}*"s3"`);
 const LITERAL_ENDPOINT =
   /^[ \t]*(?:config[ \t]*=[ \t]*\{[ \t]*)?(?:endpoints[ \t]*=[ \t]*\{[ \t]*)?(?:endpoint|s3)[ \t]*=[ \t]*"https:\/\/[^"$\n]+"/m;
 const JSON_BACKEND = /"backend"\s*:\s*(?:\[\s*)?\{\s*"s3"\s*:/;
@@ -169,9 +173,11 @@ function hasEndpointlessBlock(text: string): boolean {
       end++;
     }
     if (depth > 0) return true;
-    re.lastIndex = end; // resume after the block: a rescan of each nested body is quadratic
     const body = text.slice(start, end - 1);
-    if (m[0].startsWith("data") && !/\bbackend\s*=\s*"s3"/.test(body)) continue;
+    // No real block holds another one. A span that does was opened inside a comment or a string
+    // and closed by a later brace, so it may hide a real block: fail closed.
+    if (new RegExp(BLOCK.source).test(body)) return true;
+    if (m[0].startsWith("data") && !DATA_S3.test(body)) continue;
     // A block comment in the body could hide the endpoint line: fail closed.
     if (body.includes("/*") || !LITERAL_ENDPOINT.test(body)) return true;
   }
@@ -552,6 +558,7 @@ const ROWS: Row[] = [
         "zzz/n.yml": `backend:\n  - s3:\n      endpoint: ${L}\n`,
         "zzz/o.sh": `jq '.terraform.backend.s3.endpoint = "${L}"' in.json\n`,
         "zzz/p.py": `c["terraform"]["backend"]["s3"] = {"endpoint": "${L}"}\n`,
+        "zzz/q/main.tf": `data "terraform_remote_state" "x" {\n  backend /* c */ = "s3"\n  config = { endpoints = { s3 = "${L}" } }\n}\n`,
       }),
     want: news(
       "zzz/a/main.tf",
@@ -570,7 +577,8 @@ const ROWS: Row[] = [
       "zzz/n.yml",
       "zzz/o.sh",
       "zzz/p.py",
-    ),
+      "zzz/q/main.tf",
+    ).concat(noEndpoint("zzz/q/main.tf")), // a comment in a block body also fails the endpoint check closed
   },
   {
     id: "M8k",
@@ -687,6 +695,13 @@ const ROWS: Row[] = [
         "zzz/t/main.tf.json":
           '{"data": {"terraform_remote_state": {"x": {"backend": "s3", "config": {"bucket": "b"}}}}}\n',
         "zzz/u/main.tf": tfBlock('backend "s3"', '    /*\n    endpoint = "https://x"\n    */\n'),
+        "zzz/v/main.tf":
+          'locals { a = 1 } # data "terraform_remote_state" "x" {\n' +
+          tfBlock('backend "s3"', '    bucket = "b"\n') +
+          "locals { b = 2 } # }\n",
+        "zzz/w/main.tf": `/* data terraform_remote_state x { */\n${tfBlock('backend "s3"', '    bucket = "b"\n')}/* } */\n`,
+        "zzz/x/main.tf": 'data "terraform_remote_state" "x" {\n  backend /* c */ = "s3"\n  config = { bucket = "b" }\n}\n',
+        "zzz/y/main.tf": 'data "terraform_remote_state" "x" {\n  backend = /* c */ "s3"\n  config = { bucket = "b" }\n}\n',
       }),
     want: noEndpoint(
       "zzz/a/main.tf",
@@ -710,6 +725,10 @@ const ROWS: Row[] = [
       "zzz/s/main.tf",
       "zzz/t/main.tf.json",
       "zzz/u/main.tf",
+      "zzz/v/main.tf",
+      "zzz/w/main.tf",
+      "zzz/x/main.tf",
+      "zzz/y/main.tf",
     ),
   },
   {
@@ -856,7 +875,7 @@ describe("legacy R2 endpoint shrink list (#13199)", () => {
     const comments = `backend${" /**/".repeat(5000)} x`;
     const t0 = performance.now();
     for (const re of [...OPENERS, new RegExp(BLOCK.source)]) re.test(comments);
-    const k = 8000; // nested non-s3 remote-state blocks: each is skipped, so a rescan per block is quadratic
+    const k = 8000; // nested blocks: the scan stops at the first span that holds another block
     hasEndpointlessBlock(`${'data "terraform_remote_state" "x" {'.repeat(k)}${"}".repeat(k)}`);
     expect(performance.now() - t0).toBeLessThan(2000);
   });

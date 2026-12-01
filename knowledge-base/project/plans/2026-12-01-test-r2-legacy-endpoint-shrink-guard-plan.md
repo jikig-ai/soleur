@@ -340,7 +340,7 @@ discoverability_test:
   functions as the live assertion.
 - [x] AC3: a scratch copy of the tree with a tenth root, and one with a fourth generator, fails the live assertion
   (written into the PR body at ship). A mutation battery over the predicate clauses goes in the PR body too, with each
-  survivor named. Measured after the second review round: 77 of 80 mutants killed. The survivors are a loosened row
+  survivor named. Measured after the review's verification pass: 79 of 82 mutants killed. The survivors are a loosened row
   verdict (an instrument edit; no code under test changes) and two edits to the live assertion, which no row in the
   same file can see.
 - [x] AC4: the paths in `git diff --name-only origin/main...HEAD` match zero push globs of any `apply-*` or cutover
@@ -358,7 +358,8 @@ Added at review (two rounds of the panel's findings): rows M3c, M8j to M8n, M9f,
 linear-time row, and a check that every row ran. The rows run on their own fixture lists. Census changes: the openers
 accept every label spelling HCL accepts (comments in any slot, written so they cannot backtrack exponentially), unquoted
 keys, YAML lists, member paths and backend-named partial files. The no-endpoint check requires a literal https endpoint
-on its own line and reads remote-state blocks in any spelling and in `.tf.json`. Symlinked Terraform or backend files,
+on its own line and reads remote-state blocks in any spelling (comments in the labels and in `backend = "s3"`)
+and in `.tf.json`; a span that holds another block fails closed. Symlinked Terraform or backend files,
 symlinks into the knowledge base or out of the repository, and submodules are reported. The messages name the remedy,
 including the rollback and baseline edits.
 
