@@ -128,6 +128,14 @@ OUTER_COMMON_EXCLUDES=(
   ':(exclude)knowledge-base/engineering/architecture/decisions/ADR-079*'
   ':(exclude)knowledge-base/engineering/operations/runbooks/canary-probe-set.md'
   ':(exclude)apps/web-platform/infra/ci-deploy.test.sh' ':(exclude)apps/web-platform/infra/cat-deploy-state.test.sh'
+  # ci-deploy.test.sh is a sourced-fragment suite; the retirement tokens moved with fragments 02/03.
+  ':(exclude)apps/web-platform/infra/ci-deploy-test-01-bootstrap-and-mocks.sh'
+  ':(exclude)apps/web-platform/infra/ci-deploy-test-02-core-deploy-canary.sh'
+  ':(exclude)apps/web-platform/infra/ci-deploy-test-03-sdk-bash-smoke-state.sh'
+  ':(exclude)apps/web-platform/infra/ci-deploy-test-04-replica-restart-pull-policy.sh'
+  ':(exclude)apps/web-platform/infra/ci-deploy-test-05-retry-login-credential-hygiene.sh'
+  ':(exclude)apps/web-platform/infra/ci-deploy-test-06-ghcr-retirement-key-overlay.sh'
+  ':(exclude)apps/web-platform/infra/ci-deploy-test-07-relay-hostkey-footer.sh'
   ':(exclude)apps/web-platform/infra/sandbox-canary-soak.test.sh'
 )
 OUTER_OP_NEGATIVE_CONTROL_FILES=(

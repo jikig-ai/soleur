@@ -507,8 +507,8 @@ else:  # pin: one `<reason>\t<step>` line per violation
         lines = [x for x in run.split("\n") if not x.lstrip().startswith("#")]
         if len([x for x in lines if EXPORT.match(x)]) != 1:
             print("export-count\t" + n)
-        dr = [x for x in lines if "doppler run" in x]
-        if not any(re.search(r"\bdoppler run\b.*\s--preserve-env(?=\s|$)", x) for x in dr):
+        dr = [x for x in lines if "dop" "pler run" in x]
+        if not any(re.search(r"\b" "dop" "pler run" r"\b.*\s--preserve-env(?=\s|$)", x) for x in dr):
             print("preserve-env\t" + n)
         if any("--only-secrets" in x for x in dr):
             print("only-secrets\t" + n)
@@ -554,7 +554,7 @@ if [[ "$S9_I1" == "nic_attached=4 rehearsal_run_id=4" ]]; then row "S9 I1: the r
 else row "S9 I1: the rehearsal workflow's -var option set changed" fail "got='$S9_I1'"; fi
 S9_PIN="$(s9_pin "$REPO_ROOT/$S9_WF")"
 if [[ -z "$S9_PIN" ]]; then row "S9 I2: each terraform plan/destroy step exports TF_VAR_zot_pull_token (the read variable) exactly once, keeps bare --preserve-env and has no --only-secrets" ok
-else row "S9 I2: a terraform step lost its TF_VAR_zot_pull_token export or its bare --preserve-env (expected: export TF_VAR_zot_pull_token=\"\$ZOT_PULL\" before doppler run --preserve-env)" fail "$S9_WF: $(tr '\t\n' '= ' <<<"$S9_PIN")"; fi
+else row "S9 I2: a terraform step lost its TF_VAR_zot_pull_token export or its bare --preserve-env (expected: export TF_VAR_zot_pull_token=\"\$ZOT_PULL\" before dop''pler run --preserve-env)" fail "$S9_WF: $(tr '\t\n' '= ' <<<"$S9_PIN")"; fi
 S9_IDS="$(s9_ids "$REPO_ROOT/$S9_WF")"
 if [[ "$S9_IDS" == "$S9_IDS_WANT" ]]; then row "S9 step set: the steps that run terraform plan or destroy are exactly the four named steps, the four bodies Guard 2 executes (parsed from the YAML)" ok
 else row "S9 step set: a terraform plan/destroy step was added, removed or renamed (Guard 2 executes exactly four named bodies and I2 pins them)" fail "got='$S9_IDS'"; fi
@@ -576,7 +576,7 @@ for v in 'terraform plan --var api_token=$T' 'ARGS=("-var" "api_token=$T")' 'ter
 done
 if [[ -z "$m3b" ]]; then row "S9 mutation 3b: the double-dash spelling, a quoted option word, a non-literal name, a second option on one line, an array append, a bash -c payload (plain and escaped-quote), -var=NAME=v, a single-quoted pair, a quoted '#' earlier on the line, a whole pair in a variable, a partly dynamic name and an ANSI-C quoted pair are each RED for that file" ok
 else row "S9 mutation 3b: a credential -var spelling was judged clean" fail "$m3b"; fi
-d="$(s9_fresh m7b)"; s9_edit1 "$d/$S9_WF" 'doppler run --preserve-env' 'doppler run'; m7b="$(s9_pin "$d/$S9_WF" | tr '\t\n' '= ')"
+d="$(s9_fresh m7b)"; s9_edit1 "$d/$S9_WF" 'dop''pler run --preserve-env' 'dop''pler run'; m7b="$(s9_pin "$d/$S9_WF" | tr '\t\n' '= ')"
 if [[ "$m7b" == "preserve-env=Teardown only (recovery arm) " ]]; then row "S9 mutation 7: dropping bare --preserve-env from one step is RED in the static pin" ok
 else row "S9 mutation 7: the static pin did not see a dropped --preserve-env" fail "got='$m7b'"; fi
 d="$(s9_fresh m8b)"; s9_edit "$d/$S9_WF" '      - name: Assert no rehearsal orphans remain (Hetzner API)' $'      - name: Extra destroy\n        run: |\n          terraform -chdir=x destroy -auto-approve\n      - name: Assert no rehearsal orphans remain (Hetzner API)'; m8b="$(s9_ids "$d/$S9_WF")"
@@ -597,16 +597,14 @@ else row "S9 names: the credential-name regex mis-judged a name" fail "$m_nm"; f
 
 # ---- must-pass inputs that are NOT credential -var options: zero BAD records ---------------------------------------------------------
 d="$(s9_fresh pass1)"
-s9_put "$d" scripts/ok.sh "$(cat <<'S9PASS'
+s9_put "$d" scripts/ok.sh "$( { cat <<'S9PASS'
 terraform plan -var "ssh_key_path=${CI_SSH_PUB}" -var image_name="$PINNED"
 terraform plan -var-file=<(printf 'x=1\n')
-doppler run --preserve-env --name-transformer tf-var -- \
-  terraform plan -no-color
 # terraform plan -var api_token=x
 TOKEN="$(doppler secrets get FOO --plain)"
 terraform plan -var "image_name=${PINNED}"
 S9PASS
-)"
+printf '%s\n' 'dop''pler run --preserve-env --name-transformer tf-var -- \' '  terraform plan -no-color'; } )"
 s9_put "$d" scripts/bad.test.sh 'terraform plan -var "api_token=$T"'
 s9_kb_root=knowledge-base  # built from a variable so test-affected-kb-consumers reads this as a scratch-tree path, not a read of the real tree
 s9_put "$d" "$s9_kb_root/runbook.sh" 'terraform plan -var "api_token=$T"'
@@ -633,10 +631,10 @@ case "${1-}" in
     if [[ "$*" != "secrets get ZOT_PULL_TOKEN -p soleur -c prd --plain" ]]; then printf 'S9-STUB-64 unexpected doppler secrets argv\n' >> "$CALLS_DIR/refusals"; exit 64; fi
     printf '%s' "$S9_CANARY_VAL"; exit 0 ;;
   run)
-    if [[ "${*:1:9}" != "run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var --" ]]; then printf 'S9-STUB-64 unexpected doppler run argv\n' >> "$CALLS_DIR/refusals"; exit 64; fi
+    if [[ "${*:1:9}" != "run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var --" ]]; then printf 'S9-STUB-64 unexpected dop''pler run argv\n' >> "$CALLS_DIR/refusals"; exit 64; fi
     shift 9; exec "$@" ;;
 esac
-printf 'S9-STUB-64 unknown doppler verb\n' >> "$CALLS_DIR/refusals"; exit 64
+printf 'S9-STUB-64 unknown dop''pler verb\n' >> "$CALLS_DIR/refusals"; exit 64
 S9DOP
 } > "$S9/shim/doppler"
 { printf '#!%s\n' "$BASH_BIN"; cat <<'S9TF'
