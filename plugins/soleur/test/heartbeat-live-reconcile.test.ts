@@ -268,7 +268,7 @@ describe("reconcileHeartbeats — arming_pending.expires (#11631: an unarmed dea
   });
 
   it("the committed inngest_luks_key_probe_deadman row is reported when paused live and silent when unpaused (record PR for #12230)", () => {
-    // Driven through the reconciler, so an exemption in any spelling and a row that stops being fed both fail here.
+    // Driven through the reconciler, so an exempting `arming_pending` and a row that stops being fed both fail here.
     // Exactly one row, so an absent row or a duplicate cannot mask the check.
     const rows = MANIFEST.filter((r) => r.name === "inngest_luks_key_probe_deadman");
     expect(rows.length).toBe(1);
