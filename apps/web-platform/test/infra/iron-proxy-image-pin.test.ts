@@ -287,7 +287,7 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
     return parts.join("\n");
   };
 
-  type Run = { rc: number | null; stdout: string; stderr: string; calls: number; sleeps: string };
+  type Run = { rc: number | null; stdout: string; stderr: string; calls: number; sleeps: string; argv: string; stdin: string };
   const run = (mode: string, fn: string, answers: string[]): Run => {
     const dir = mkdtempSync(path.join(tmpdir(), "iron-vis-"));
     try {
@@ -295,12 +295,14 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
       mkdirSync(bin);
       writeFileSync(path.join(dir, "answers"), answers.join("\n") + "\n");
       writeFileSync(path.join(dir, "calls"), "0");
-      // The fake answers in order: `404`, `500`, or a JSON body served with HTTP 200.
+      // The fake answers in order: `404`, `500`, `unreachable` (curl exits 7), or a JSON body served
+      // with HTTP 200. It records its argv and stdin so the token's channel can be asserted.
       writeFileSync(
         path.join(bin, "curl"),
-        `#!/usr/bin/env bash\ncat >/dev/null\nn=$(cat "${dir}/calls"); echo $((n + 1)) > "${dir}/calls"\n` +
+        `#!/usr/bin/env bash\ncat >> "${dir}/stdin"\nprintf '%s\\n' "$*" >> "${dir}/argv"\n` +
+          `n=$(cat "${dir}/calls"); echo $((n + 1)) > "${dir}/calls"\n` +
           `a=$(sed -n "$((n + 1))p" "${dir}/answers")\n` +
-          `case "$a" in 404|500) printf '{}\\n%s' "$a" ;; *) printf '%s\\n200' "$a" ;; esac\n`,
+          `case "$a" in unreachable) exit 7 ;; 404|500) printf '{}\\n%s' "$a" ;; *) printf '%s\\n200' "$a" ;; esac\n`,
       );
       writeFileSync(path.join(bin, "sleep"), `#!/usr/bin/env bash\nprintf '%s ' "$1" >> "${dir}/sleeps"\n`);
       chmodSync(path.join(bin, "curl"), 0o755);
@@ -310,8 +312,16 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
         encoding: "utf8",
         env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_TOKEN: "fake-token", HOME: dir },
       });
-      const sleeps = existsSync(path.join(dir, "sleeps")) ? readFileSync(path.join(dir, "sleeps"), "utf8").trim() : "";
-      return { rc: r.status, stdout: r.stdout, stderr: r.stderr, calls: Number(readFileSync(path.join(dir, "calls"), "utf8")), sleeps };
+      const opt = (f: string) => (existsSync(path.join(dir, f)) ? readFileSync(path.join(dir, f), "utf8") : "");
+      return {
+        rc: r.status,
+        stdout: r.stdout,
+        stderr: r.stderr,
+        calls: Number(readFileSync(path.join(dir, "calls"), "utf8")),
+        sleeps: opt("sleeps").trim(),
+        argv: opt("argv"),
+        stdin: opt("stdin"),
+      };
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -319,10 +329,29 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
   const PRIVATE = '{"visibility":"private"}';
   const PUBLIC = '{"visibility":"public"}';
 
-  it("after the push: a 200 private on the first read proceeds", () => {
+  it("after the push: a 200 private on the first read proceeds; the token rides stdin, never argv", () => {
     const r = run("mirror", "assert_ghcr_private", [PRIVATE]);
     expect([r.rc, r.calls, r.sleeps]).toEqual([0, 1, ""]);
     expect(r.stdout).toContain("REACHED-NEXT-STEP");
+    expect(r.argv).toContain("--config -");
+    expect(r.argv).not.toContain("fake-token");
+    expect(r.stdin).toContain("Authorization: Bearer fake-token");
+  });
+
+  it("an unreachable packages API fails at once with no verdict and no delete remedy", () => {
+    const r = run("mirror", "assert_ghcr_private", ["unreachable", PRIVATE]);
+    expect([r.rc, r.calls]).toEqual([1, 1]);
+    expect(r.stderr).toContain("could not reach");
+    expect(r.stderr).not.toContain("delete the package");
+  });
+
+  it("a 200 body reading `absent` is a visibility, not a missing package: both checks refuse it", () => {
+    const post = run("mirror", "assert_ghcr_private", ['{"visibility":"absent"}', PRIVATE]);
+    expect([post.rc, post.calls]).toEqual([1, 1]);
+    expect(post.stderr).toContain("delete the package");
+    const pre = run("mirror", "assert_ghcr_absent_or_private", ['{"visibility":"absent"}']);
+    expect(pre.rc).toBe(1);
+    expect(pre.stderr).toContain("delete the package");
   });
 
   it("after the push: a lagging 404 is re-read and proceeds on a later 200 private", () => {

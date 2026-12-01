@@ -185,8 +185,9 @@ verify_target() {
     if [[ "$ref_type" == "attestation-manifest" ]]; then
       child_manifest="$(retry timeout -k 5 60 crane manifest "${repo}@${child}" </dev/null)" \
         || fail verify "could not read attestation manifest ${child} at ${repo}"
-      blobs="$(jq -re '[.config.digest // empty] as $c | [.layers[]?.digest // empty] as $l
-        | select(($c | length) == 1 and ($l | length) >= 1) | ($c + $l)[]' <<<"$child_manifest")" \
+      # A missing or null digest anywhere (config or any layer) refuses; none is skipped.
+      blobs="$(jq -re '[.config.digest] as $c | [.layers[]?.digest] as $l
+        | select(($l | length) >= 1 and all(($c + $l)[]; type == "string")) | ($c + $l)[]' <<<"$child_manifest")" \
         || fail verify "attestation manifest ${child} at ${repo} has no config or no layers"
       while IFS= read -r blob; do
         [[ "$blob" =~ ^sha256:[0-9a-f]{64}$ ]] || fail verify "attestation ${child} lists a blob with an unexpected shape"
