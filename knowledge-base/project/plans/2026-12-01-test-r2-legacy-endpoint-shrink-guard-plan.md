@@ -14,6 +14,16 @@ brand_survival_threshold: none
 
 # test: shrink-only guard on the legacy R2 state endpoint (#13199 P1)
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-01. **Agents:** one CTO agent (rulings and review). Fan-out scaled down on purpose: a small
+test-only change; measured commands replaced the research agents. Every deepen-plan halt gate was run.
+
+1. The merge-base anchor was dropped for a frozen baseline (it would break the prescribed rollback).
+2. The no-endpoint check reads the block body: all nine blocks were parsed, each closes and holds an endpoint setting.
+3. The arm-check paragraph was applied to a scratch copy and `arm-check-sites.test.sh --root` was run on it (see Research
+   Insights).
+
 ## Overview
 
 Phase P1 of #13199 (ruling: issue comment 7279117255, item 6). One test pins the tracked Terraform backends and
@@ -116,7 +126,7 @@ ratchets); `best-practices/2026-09-14-a-registry-that-carries-its-own-hash-certi
 
 **Skill text facts, measured in this worktree.** `ship/SKILL.md` has 121 bytes below its ceiling, `plan/SKILL.md` 11,
 `review/SKILL.md` 10. The arm text has one copy, `review/references/review-evidence-comment.md` `## Arm check`; its
-fence is pinned by `plugins/soleur/test/arm-check-sites.test.sh`. `.claude/hooks/ship-kb-archive-gate.sh` was run on
+fence is pinned by `plugins/soleur/test/arm-check-sites.test.sh`. The planned paragraph leaves that suite's ledger green on a scratch copy. `.claude/hooks/ship-kb-archive-gate.sh` was run on
 four arm shapes: the documented block passes; an absolute `cd` before it passes; a quoted or variable `cd` is refused;
 text after the first `gh pr merge` line's operand is refused. No skill `description:` changes, so no budget check.
 
@@ -264,8 +274,33 @@ favour of a frozen baseline; full-path keys, block-scoped endpoint check and no 
 `decision-challenges.md`.
 
 No user-facing surface, so no Product gate. No regulated data, infrastructure, persistent store or new connection; no
-architectural decision (the decision is the ADR-329 amendment already on main). No Observability section: no file under a
-server, src, infra or scripts path is edited; the signal is the required `test` check.
+architectural decision (the decision is the ADR-329 amendment already on main).
+
+## Observability
+
+```yaml
+liveness_signal:
+  what: the bun suite r2-legacy-endpoint-shrink inside the required test context
+  cadence: every pull request, merge-queue entry and main push
+  alert_target: red required check on the pull request; main-health monitor on main
+  configured_in: .github/workflows/ci.yml job test-bun, scripts/test-all.sh run_suite "plugins/soleur"
+error_reporting:
+  destination: CI job log of test-bun
+  fail_loud: the failing message names the file, #13199 and the waits-for-P4 rule
+failure_modes:
+  - mode: a new root or generator names the legacy endpoint
+    detection: live assertion
+    alert_route: red required check
+  - mode: the census reads nothing
+    detection: twelve stale-entry messages, or a throw when git fails
+    alert_route: red required check
+logs:
+  where: GitHub Actions run log
+  retention: repository default
+discoverability_test:
+  command: git grep -l P1_BASELINE -- plugins/soleur/test
+  expected_output: "r2-legacy-endpoint-shrink.test.ts"
+```
 
 ## Scope Check
 
