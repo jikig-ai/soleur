@@ -1078,6 +1078,11 @@ recorded here. (B) Mirror issue #12242 closed itself at 2026-11-07T12:02Z ("inci
 Better Stack's open list"), with no hand close and no Better Stack write. The probe's transport extraction remains
 #12271.
 
+**Update 2026-11-30 (#12878).** The "keeps posting 'Still open' every 15 minutes" clause of bullet B no longer holds: the
+mirror writes nothing to an issue that already mirrors an open incident (ADR-298, amendment under Decision 1). The rest
+of B stands: an incident the vendor keeps open keeps its issue open, and closing that issue by hand files a fresh P1 at
+the next run.
+
 **Decode ladder:**
 
 1. Find WHICH host went quiet — the row count is fleet-wide but each row carries
