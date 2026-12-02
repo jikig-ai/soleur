@@ -535,15 +535,15 @@ resource; it did not surface #7539, because a MISPLACED resource is
 declared and targeted -- just on the stage that cannot provision it.
 ```
 
-**The two `inngest_cutover_flip_silent_canary` `-target` lines outlive their pair by one apply (#12726, tracker #12878).**
+**The two `inngest_cutover_flip_silent_canary` `-target` lines outlived their pair by one apply (#12726, tracker #12878).**
 This note sits here because the MAIN plan command is one backslash-continued line, and a `#` among its `-target` lines
 would break the command. PR 13218 deleted the canary blocks and kept these two bare lines, with both addresses in the
 census `INTENDED_DESTROYS`, for its own destroying apply: a bare target on an address with no configuration is what plans
-the delete. That PR merges with its standalone `[ack-destroy]` line, after the owner's typed go (Phase 3 of its plan). After
-that destroy is proven, a cleanup PR removes
-the lines and both `INTENDED_DESTROYS` entries, as the egress canary's retirement did (#12268 kept its lines and added the
-entries, #12306 removed both). Removing them before the destroy is proven orphans the pair in state; what proven means and the recovery start at the
-silence-alert bullet of `inngest-server.md`.
+the delete. It merged on 2026-12-02 with its standalone `[ack-destroy]` line, after the owner's typed go; its push apply
+(run 46827849223) destroyed exactly the two addresses, and the vendor reads on #12878 found them absent. The cleanup PR
+then removed the lines and both `INTENDED_DESTROYS` entries, as the egress canary's retirement did (#12268 kept its lines
+and added the entries, #12306 removed both). The pattern for the next retirement: never remove the lines or entries before
+the destroy is proven.
 
 ## Comment prose relocated from the apply step
 
@@ -633,6 +633,21 @@ property the comment claimed. The two sibling copies of the old comment (in
 apply-github-infra.yml and apply-sentry-infra.yml) were corrected under #7304,
 which also shipped scripts/lint-workflow-errexit-capture.py so the class cannot
 recur silently. The broader `set … pipefail`-without-`-e` audit remains #7098.
+```
+
+### Tunnel-create HALT text (relocated 2026-12-02, #13300, byte gate)
+
+The HALT (CTO ruling R2 on #13300; ADR-329 2026-12-02 amendment) prints one line. Its fuller first text, verbatim:
+
+```text
+A tunnel token reaches a host only through create-time user_data, so a new tunnel has no running connector, and its
+config moves deploy, ssh and registry onto it: the deploy webhook and CI SSH go dark.
+A planned create means state lost the tunnel entry (a restore of an older state, or the entry removed from state) or
+the account or zone ids moved. It is never a routine merge change.
+[ack-destroy] does NOT reach this HALT (a replace also trips resource_deletes, so acking an unrelated delete would ack
+the rebirth too).
+Remediation: do not apply. Compare terraform state list against tunnel.tf and escalate; a tunnel rebirth is a reviewed
+change that also delivers the new token to every host (ADR-329 Decision 5, ADR-304).
 ```
 
 ## registry_luks_recut
@@ -1194,6 +1209,18 @@ any-commit reach — parity with `deploy_policy_gate` (#12404). Bounded residual
 an ack authored for one commit's destroys arms every destroy in the same
 coalesced push — merge-queue reviewers are the control for that, and the ack's
 own warning already scopes it to "the WHOLE intended change".
+
+Enqueue read for an `[ack-destroy]` PR: list EVERY merge-queue entry, not only the head
+(`gh api graphql` on `repository.mergeQueue(branch:"main").entries(first:100)` with `totalCount`
+and `pageInfo{hasNextPage}`; the list is complete only when `hasNextPage` is false and the nodes
+read equal `totalCount`), and for each one read its commit messages for either token on its own
+line and its files for the push paths. A page cap can cut either list short: treat an entry whose
+`files` or `commits` page reports `hasNextPage`, or whose nodes read fall short of `changedFiles`
+or `commits.totalCount`, as qualifying. A sibling carrying `[skip-web-platform-apply]` in the
+same group suppresses the whole apply, acked destroy included; one carrying its own deletes rides
+the ack. If any entry qualifies, dequeue yours (`dequeuePullRequest`) and
+re-arm after that entry lands. **Why:** #12878 — the read for #13218 checked one of three entries
+and missed #13208, which carried push paths and the skip token; caught only by a later re-read.
 
 Residual (both tokens): `event.commits` is capped at 20 entries, so a token
 older than the window in a giant coalesced push still misses — fail-OPEN for

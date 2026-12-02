@@ -3,7 +3,7 @@ title: "ADR-198 — baking the Better Stack ingest token into git-data user_data
 status: accepted
 date: 2026-09-03
 tags: [git-data, observability, secrets, user-data, betterstack, luks]
-related_adrs: [ADR-096, ADR-115, ADR-147, ADR-149, ADR-152, ADR-163]
+related_adrs: [ADR-096, ADR-115, ADR-147, ADR-149, ADR-152, ADR-163, ADR-218]
 related_runbooks:
   - knowledge-base/engineering/operations/runbooks/git-data-rung2-rehearsal.md
   - knowledge-base/engineering/operations/runbooks/betterstack-log-query.md
@@ -18,6 +18,10 @@ related_runbooks:
 **Amended 2026-09-18 (#8210):** the leg-(2) incumbent (the baked read-only token can fetch
 `GIT_DATA_LUKS_KEY`) is now accepted **by design** for the boot-time LUKS reopen, and #7772's
 removal intent for it is superseded. See the addendum at the end of this file.
+
+**Amended 2026-12-02 (#8124):** the provider premise in §Alternatives and the 2026-09-03
+addendum is corrected, and `logtail_source` is declined for ingest tokens. See the final
+addendum.
 
 This is **not** a first-of-kind decision. `apps/web-platform/infra/inngest-host.tf` already bakes
 this exact variable with the identical rationale — a pre-Doppler fallback so the earliest `runcmd`
@@ -227,6 +231,9 @@ means either a provider that does not exist here or an operator mint, which
 `hr-all-infrastructure-provisioning-servers` forbids doing ad hoc. That is a work-stream, not a
 variant of this change.
 
+*Premise superseded 2026-12-02 (#8124): the provider exists; per-source tokens stay
+mint-and-copy because `logtail_source.token` is non-Sensitive. See the 2026-12-02 addendum.*
+
 Re-evaluation trigger: **before the git-data host is born.** The host does not exist yet, so the
 option stays free until birth — which is exactly when it stops being free, because `user_data` is
 ForceNew.
@@ -301,7 +308,9 @@ no Logs-source resource — 97 files in its `internal/provider` tree, all monito
 on-call, status pages and integrations — and no other Better Stack provider exists in the Terraform
 registry. `inngest.tf` already records that as an IaC gap and it stands.
 
-*Premise stale as of ADR-218 (2026-09-13): `BetterStackHQ/logtail` exists (adopted for `logtail_exploration_alert`); whether to adopt `logtail_source` — whose `token` attribute the provider does not mark Sensitive — is #8124.*
+*Premise stale as of ADR-218 (2026-09-13), and decided at #8124: declined for ingest tokens. Its
+registry claim was false when written. See "Addendum — 2026-12-02 (#8124): provider premise
+corrected and decided" at the end of this file.*
 
 The **operator-mint** half was an a-priori classification, and this repo's own learning
 (`2026-06-17-vendor-dashboard-mint-presumed-playwright-automatable.md`) forbids exactly that: the
@@ -329,6 +338,9 @@ the OLD value while re-rendering `user_data` with the new one — and `env` beat
 post-Doppler stage would go on presenting the revoked token and 401. An apply is also the one
 action that turns a zero-downtime rotation into a destructive replace of the host holding every
 connected user's source.
+
+*Label superseded by the 2026-12-02 addendum (#8124): "until a provider exists" now means until
+`logtail_source` is adopted (#13341). The procedure below stays current.*
 
 The three writes are independent and none of them is `terraform apply`:
 
@@ -548,3 +560,56 @@ makes the second number about an hour instead of up to seven days — review fou
 wording true only inside the 5-attempt budget.
 
 See also ADR-283 (#9438): the host-originated liveness heartbeat URL is read at runtime from the same scoped Doppler config rather than baked.
+
+## Addendum — 2026-12-02 (#8124): provider premise corrected and decided
+
+`BetterStackHQ/logtail` (adopted by ADR-218) does expose `logtail_source`; this repo declines it for ingest tokens while the provider leaves `token` non-Sensitive (verified at v11.5.0; upstream BetterStackHQ/terraform-provider-logtail PR 121 open since 2026-07-20), because the token would print in plan text this repo publishes to public issues and Actions logs. Per-host Logs sources stay out-of-band API mints held in sensitive Terraform variables, recorded as an IaC gap, until a provider release marks the token Sensitive.
+
+**What this corrects.** §2 of the 2026-09-03 addendum says "no other Better Stack provider exists
+in the Terraform registry", and §Alternatives rejects a per-source token partly because it needs "a
+provider that does not exist here". The registry claim was false when written: the public registry
+lists `BetterStackHQ/logtail`, whose GitHub releases start at v0.1.2 (2021-06-23). "Does not exist
+here" was true only until ADR-218 (accepted 2026-09-13) added the provider in `d5ef709b47`
+(2026-09-14). The provider exists, and the reason not to read ingest tokens through it is the
+sensitivity gap, not absence. §2's `better-uptime` claim still holds: that provider has no
+Logs-source resource. `token` is non-Sensitive both at v11.5.0, the newest release, and at 11.2.0,
+the version this repo locks.
+
+**Why decline rather than adopt with a scrub.** A data source would put the token, unflagged, into
+state and `terraform show -json`, and any non-sensitive resource argument it feeds would print it in plan text,
+because it loses the `sensitive = true` mark the Terraform variable gives it today (ADR-218 names
+the drift cron's plan text). A managed resource would print it on a destroy (`- token = "…" -> null`), on
+a replace (`"…" -> (known after apply)`), and in the drift section when the token changes outside
+Terraform and a consumer plans a change (`"old" -> "new"`); a create shows `(known after apply)`, and an in-place change to
+another attribute hides it as unchanged (logtail is an SDKv2 provider and its `token` is `Computed`
+only, so an update keeps the prior value rather than marking it unknown). The scrubs that guard that text are regex masks and have
+failed open before: the drift-issue mask misses the `-> "new"` side of exactly that drift line
+(#13337). A managed resource also adds a destroy path to a source and its retained history (90 days
+for git-data's source).
+
+**What stays.** git-data's own source (2734275) and its sensitive Terraform variable
+`git_data_betterstack_logs_token` keep the mint-and-copy pattern. The rotation procedure in §2 of
+the 2026-09-03 addendum stays current: its label "until a provider exists" now means until
+`logtail_source` is adopted (#13341). The shared source 2457081 and ADR-218's literal source-id pin
+are unchanged.
+
+**Would flip.** A logtail release that marks `token` Sensitive (tracked at #13341) flips both forms.
+An enforced redaction chokepoint flips a form only if it masks the token on every plan-text line
+that can carry it. In both forms those include the lines of any non-sensitive resource argument
+the token feeds: on create a `+ value = "…"` line with no `->`, then that argument's `->` lines on
+later changes. The managed resource adds its own `->` lines, with the token on either side:
+destroy (`- token = "…" -> null`), replace (`"…" -> (known after apply)`) and drift
+(`"old" -> "new"`). A
+mask on one side of `->` flips neither form; #13337's drift mask is that shape. In both forms the
+token also sits unflagged in state and in `terraform show -json`. If a managed `logtail_source` is
+ever adopted, it must carry `prevent_destroy`. (Plan line shapes measured 2026-12-02 on Terraform
+1.17.2, with `terraform_data` and `data.external` standing in for the provider; the in-place claim
+rests on the provider's schema, not on that render.)
+
+**What #13157 still needs.** The bastion's own Logs source (#13157, which must land before #12867)
+follows the mint pattern this addendum keeps, and no Terraform resource is added for it. Its mint (a
+Better Stack source create and a Doppler `prd_terraform` write) is a production write: the agent
+runs it as a staged `soleur:operator-bootstrap` script only after the owner's typed go naming it,
+and that hold is tracked on #13157.
+
+Ruled by CTO agent, 2026-12-02 (#8124).

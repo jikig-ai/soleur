@@ -12,7 +12,7 @@
 # plan graders pin after.name/type/proxied, not just addresses. Reaching a managed
 # prod STATE address is impossible (disjoint key); reaching the zone is not.
 # Residuals after teardown: monitor/pool objects orphaned by a partial destroy are
-# NOT covered by the zone-clean curl — re-dispatch staging-teardown (idempotent) or
+# NOT covered by the zone-clean curl — re-dispatch staging-teardown (idempotent; all staging arms refused since #12983) or
 # sweep via CF API. data.hcloud_server.web_1 reads the name "soleur-web-platform"
 # (server.tf naming expression) — a web-1 rename/replace fails this root's plan
 # (fail-closed, intended).

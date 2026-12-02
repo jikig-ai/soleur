@@ -44,7 +44,7 @@ When auditing a domain's security posture, check these areas and report findings
 
 When MCP OAuth is unavailable (CI, headless mode, or auth errors), use the dedicated read-only audit token. Retrieve it only as the block below does (`TOKEN=$(...)`); run bare, that read prints the token. The re-mint in `knowledge-base/engineering/operations/runbooks/cloudflare-old-login-token-remint.md` has run, so a `null` result or a jq error is a fault: print only `{success, codes: [.errors[]?.code]}` of that answer and report it (`success:true` with no codes is a filter miss, not a token fault). Code 1011: report it for a CTO ruling, never re-scope.
 
-Zone and account IDs (canonical source: the `### Ids (not secrets)` table in `knowledge-base/engineering/operations/runbooks/cloudflare-account-migration.md`). Since the 2026-11-18 registration move the zone lives on the Soleur account, on the Free plan; the old zone is `status=moved` and is never queried here.
+Zone and account IDs (canonical source: the `### Ids (not secrets)` table in `knowledge-base/engineering/operations/runbooks/cloudflare-account-migration.md`). Since the 2026-11-18 registration move the zone lives on the Soleur account, on the Free plan; the old zone is no longer listed on the legacy account (its id answers error 1001; cause not established) and is never queried here.
 
 Zone ID: `951ce525552201ec6c696b24251abed7` (soleur.ai) | Account ID: `66d4f93f7397f196544e9fe84c3557c2`
 

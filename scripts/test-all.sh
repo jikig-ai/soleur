@@ -6302,6 +6302,10 @@ if want_scripts; then
   # #6475, and the probe's whole purpose is to be the fail-loud alarm, so a vacuous PASS (or a
   # false FAIL that pages a green codebase) must redden CI here.
   run_suite "scripts/ci-deploy-sentry-post-fail-6475" bash scripts/followthroughs/ci-deploy-sentry-post-fail-6475.test.sh
+  # #12983: exit-code harness for the GA LB pool soak. Registered EXPLICITLY (scripts/followthroughs/*.test.sh
+  # is not in SUITE_GLOBS). Pins that the probe makes no call on another Cloudflare account, or for a window that
+  # opens before Load Balancing was bought or before the pool existed.
+  run_suite "scripts/ga-lb-pool-soak-6027" bash scripts/followthroughs/ga-lb-pool-soak-6027.test.sh
   # #8651: exit-code harness for the web fresh-boot zot close probe. Registered EXPLICITLY
   # (scripts/followthroughs/*.test.sh is not in SUITE_GLOBS). Its exit code decides whether the
   # sweeper closes issue 8651 as completed — the observed-evidence condition zot-soak-6122.sh's
@@ -6804,13 +6808,13 @@ if want_scripts; then
   # allow-sets fail closed). Registered HERE for the same reason as the rung2 and
   # inngest-provision entries above: nothing auto-discovers tests/scripts/.
   run_suite "tests/scripts/cf-lb-overlay-gate" bash tests/scripts/test-cf-lb-overlay-gate.sh
-  run_suite "tests/scripts/cf-account-migrate-gate" bash tests/scripts/test-cf-account-migrate-gate.sh
+  # (#12931, #9294) The deploy-channel narrow-load check (12) and the migration runbook's text
+  # contract (its Phase 5 corrections). Both suites outlived the migration machinery.
   run_suite "tests/scripts/cf-account-migration-scope" bash tests/scripts/test-cf-account-migration-scope.sh
-  # (#12931, CTO rulings D11, D3-D5) The migration's Doppler bootstrap suite (stub doppler, real
-  # approval hook; it finds bootstrap.sh in the spec directory by glob, before and after
-  # archive-kb) and the runbook's text contract.
-  run_suite "tests/scripts/cf-account-migration-bootstrap" bash tests/scripts/test-cf-account-migration-bootstrap.sh
   run_suite "tests/scripts/cf-account-migration-runbook" bash tests/scripts/test-cf-account-migration-runbook.sh
+  # (#13300 review, CTO ruling R1) The web-platform root declares no plan-time code: no data "http"/"external"
+  # in the root or modules/**, no .tf.json. Moved out of the scope suite's deleted A9-plan-time-data check.
+  run_suite "tests/scripts/web-platform-plan-time-data" bash tests/scripts/test-web-platform-plan-time-data.sh
   # (#12931 Phase 5 token slice, CTO ruling F11) The old-login token re-mint bootstrap suite (stub doppler
   # and curl, real approval hook; it finds bootstrap.sh in the spec directory by glob, before and after
   # archive-kb). `--mutants` runs its mutation section alone; the default run includes it.

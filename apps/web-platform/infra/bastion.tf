@@ -15,7 +15,8 @@
 # EXPOSURE (the git-data residual, ADR-327): the private half sits in this root's state (here; the
 # locked hcloud provider stores hcloud_server.bastion.user_data as a hash, userDataHashSum), in the
 # runner-local plan file of a birth run, and the Hetzner metadata endpoint serves user_data to root
-# on the host. A leaked copy stays valid until a deliberate rotation (runbook bastion-host.md).
+# on the host. A leaked copy stays valid until a deliberate rotation (runbook bastion-host.md). The
+# heartbeat URL (#13113) sits in the same places; a leaked one is an owner escalation (same runbook).
 resource "tls_private_key" "bastion_host_ssh" {
   algorithm = "ED25519"
 }
@@ -59,6 +60,11 @@ resource "hcloud_server" "bastion" {
     host_ssh_ed25519_private_key = tls_private_key.bastion_host_ssh.private_key_openssh
     host_ssh_ed25519_public_key  = trimspace(tls_private_key.bastion_host_ssh.public_key_openssh)
     bastion_egress_b64           = base64encode(file("${path.module}/bastion-egress.sh"))
+    # Base64, never raw: a newline in the vendor-returned URL would become root cloud-config.
+    # betteruptime_heartbeat.bastion (uptime-alerts.tf) is created by the per-merge apply, so a
+    # bastion plan shows it as no-op.
+    bastion_heartbeat_env_b64 = base64encode("HEARTBEAT_URL=${betteruptime_heartbeat.bastion.url}\n")
+    bastion_heartbeat_b64     = base64encode(file("${path.module}/bastion-heartbeat.sh"))
   })
 
   lifecycle {

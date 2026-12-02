@@ -127,7 +127,7 @@ Re-dispatch **once**. If it repeats, the gate or `terraform show -json` is broke
 
 `vector_out_of_scope_changes ≥ 1` from pending closure drift is **circular**: clearing that drift needs the push apply, and the push apply is exactly what was unavailable when you reached for this arm. Left alone, `vector.toml` becomes undeliverable by any route — the condition this arm exists to end.
 
-Do **not** widen the allow-set and do **not** add an ack trailer to a merge commit. The named break-glass is the operator-local untargeted apply under the `OPERATOR_APPLIED_EXCLUSIONS` contract (ADR-096), which does **not** go through the wedged CI path.
+Do **not** widen the allow-set and do **not** add an ack trailer to a merge commit. The named break-glass is the operator-local untargeted apply under the `OPERATOR_APPLIED_EXCLUSIONS` contract (ADR-096), which does **not** go through the wedged CI path. Read its plan first: "Pre-step for any local full-root run" in `cf-lb-a-record-gaplessness-verify.md` (#12983).
 
 > Do not go looking for that pointer in this arm's own step log — it is not there. The `OPERATOR_APPLIED_EXCLUSIONS` / ADR-096 remediation text lives in the **push-apply** preflight halt (`apply-web-platform-infra.yml:660`, `:667`), a different job. This arm's refusal prints only the gate's own message and a pointer back to this runbook, which is why the route is written out here:
 

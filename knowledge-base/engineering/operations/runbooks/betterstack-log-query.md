@@ -415,10 +415,9 @@ Live standing alarms over this source:
   predicate shape is an INFERENCE; the discriminating control is the production alert, inverted in the same
   apply, which had opened no incident at the one read on 2026-11-30. One incident does not show
   continued evaluation.
-  PR 13218 (tracker #12878) removed it from the config; the retirement record and the recovery are in the
-  silence-alert bullet of [`inngest-server.md`](./inngest-server.md). Until the destroy is applied its
-  incident stays open: do not resolve it or close its mirror issue by hand. No live positive control
-  remains. An evaluator error also reads 0 (a quiet failure here; the residual and its compensating
+  PR 13218 (tracker #12878) removed it from the config; its apply destroyed the pair on 2026-12-02 and
+  incident 1054716397 resolved on its own. The retirement record is in the silence-alert bullet of
+  [`inngest-server.md`](./inngest-server.md). No live positive control remains. An evaluator error also reads 0 (a quiet failure here; the residual and its compensating
   controls are in the resource comment).
   An open incident does not by itself mean the unit is silent; read the rows first. Object rows from
   `soleur-inngest-prd` in the last 15 minutes mean a false positive: the response is the poller (#12190),
