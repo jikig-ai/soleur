@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-28
+last_updated: 2026-11-29
 last_reviewed: 2026-06-02
 review_cadence: monthly
 owner: cfo
@@ -413,8 +413,9 @@ Monthly burn is split into two scopes: **R&D / dev tooling** (investments that a
 | Better Stack (heartbeats $20.00 + Logs Europe PAYG $0.60) | 20.60 [expenses.md@2026-11-16] | `expenses.md` (invoice-read; logs vary month to month) |
 | Resend Pro (outbound + transactional email, 50K emails/mo) | 20.00 [expenses.md@2026-06-16] | `expenses.md` (estimate — verify on next invoice) |
 | Proton Mail Workspace Standard (2 users — `ops@soleur.ai` intake) | 14.00 [expenses.md@2026-07-16] | `expenses.md` (estimate — confirm exact monthly rate from Proton billing) |
+| Cloudflare Load Balancing (Basic, 2 endpoints) | 5.00 [expenses.md@2026-11-29] | `expenses.md` (#12983; bought 2026-11-29, charged amount not read from an invoice) |
 | Flagsmith | 45.00 [expenses.md@2026-09-22] | `expenses.md` (active monthly subscription; upgraded after reaching the prior account limit) |
-| **Subtotal Product COGS** | **367.04 [expenses.md@2026-11-28]** | |
+| **Subtotal Product COGS** | **372.04 [expenses.md@2026-11-29]** | |
 
 > **2026-11-16 Better Stack correction.** `expenses.md` now splits Better Stack by invoice line
 > (the 2026-11-14 invoice): **Better Stack Responder 68.00** (2 Responder licenses at $34) and
@@ -439,6 +440,13 @@ Monthly burn is split into two scopes: **R&D / dev tooling** (investments that a
 > projections exclude this +6.47. The retired 0.62 Inngest line remains; Totals and the sections below
 > still read the 2026-09-29 basis (359.47 / 1,299.32) until the next monthly review. Near boundary: the
 > unbooked web-2 rows (+22.83) or git-data rows (+22.21) would each take COGS to 9 users at $48 (#6460).
+
+> **2026-11-29 Load Balancing (#12983).** Line-and-anchor update: COGS **367.04 → 372.04** (+1.36%), all-in floor
+> **≥1,306.89 → ≥1,311.89**. Counts unchanged on the booked rows: COGS 8 at $49 and $48; all-in 27 at $49, 28 at $48. The
+> 2026-11-28 note's pending-cut projection is superseded, and two counts in it move: after the cut 338.04 (7 at $49, 8 at
+> $48) and ≥1,277.89 (27 / 27). Near boundary, also moved: the unbooked web-2 rows (394.87) or git-data rows (394.25) would
+> each take COGS to 9 users at both prices (#6460). Totals and the sections below still read the 2026-09-29 basis (359.47 /
+> 1,299.32) until the next monthly review.
 
 > **Proton Mail is COGS, not overhead (#6538, 2026-07-16).** The row is easy to read as
 > G&A — it is not. Proton delivers `ops@soleur.ai`, the company operational address that
