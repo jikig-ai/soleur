@@ -33,6 +33,7 @@ if [[ "$1" == "pr" && "$2" == "view" ]]; then
     29) branch="feat-orc-run-t29-a"; path="plugins/soleur/skills/alpha/SKILL.md" ;;
     30) branch="feat-orc-run-t30-a"; path="plugins/soleur/skills/alpha/SKILL.md"; state="OPEN"; merged="" ; merge="" ;;
     31) branch="feat-orc-run-t32-a"; path="" ;;
+    70) branch="feat-orc-run-t70-a"; path="plugins/soleur/skills/alpha/SKILL.md" ;;
     34) branch="feat-orc-run-t34-a"; path="plugins/soleur/skills/alpha/SKILL.md" ;;
     37) branch="feat-orc-run-t37-a"; path="plugins/soleur/skills/alpha/SKILL.md" ;;
     101) branch="feat-orc-run-t8-x"; path="x/mock.txt" ;;
@@ -2846,6 +2847,15 @@ def push_late_failure(c):
     c['push_payload']=[c['push_payload'][0],{'total_count':2,'workflow_runs':[second]}]
     c['push_payload'][0]['total_count']=2
 add('push-late-failure','postmerge-ci-main-push-run-not-passing:502:failure',push_late_failure)
+def push_duplicate_hides_failure(c):
+    row=dict(c['push_payload'][0]['workflow_runs'][0])
+    c['push_payload']=[{'total_count':2,'workflow_runs':[row]},{'total_count':2,'workflow_runs':[dict(row)]}]
+add('push-duplicate-drift','postmerge-push-runs-duplicate-row-id:501',push_duplicate_hides_failure)
+def checks_duplicate_hides_failure(c):
+    ci=check_run('ci',123,101,suite=101)
+    oracle=check_run('oracle-review-required',456,102,suite=102)
+    c['checks_payload']=[{'total_count':3,'check_runs':[ci]},{'total_count':3,'check_runs':[oracle,dict(oracle)]}]
+add('checks-duplicate-drift','check-runs-duplicate-row-id:102',checks_duplicate_hides_failure)
 add('push-count-incomplete','postmerge-ci-push-runs-malformed',lambda c: c['push_payload'][0].update(total_count=2))
 add('checks-count-incomplete','ci-check-runs-malformed',lambda c: c['checks_payload'][0].update(total_count=3))
 add('push-transport','postmerge-ci-push-runs-transport-failure',None,{'push_mode':'transport'})
@@ -2873,6 +2883,7 @@ for index,(case,expect,mutator,modes) in enumerate(scenarios):
 print('production-postmerge-ci-matrix-ok')
 PY66
 assert_contains "$(cat "$SUITE_TMP/t66-matrix.out")" 'production-postmerge-ci-matrix-ok' "production-shaped postmerge CI matrix passes"
+
 
 
 echo "=== T67: dispatch acknowledgment is first-write immutable and exact replay is idempotent ==="
@@ -2983,6 +2994,237 @@ print('issue-creation-cas-ok')
 PY69ASSERT
 kill "$t69_pid" 2>/dev/null || true
 wait "$t69_pid" 2>/dev/null || true
+
+
+echo "=== T70: production/live negative testimony is unaccounted, never immutable terminal failure ==="
+run_cli "$SUITE_TMP/t70a.out" "$SUITE_TMP/t70a.rc" approve --graph "$FIXTURES/valid.json" --run run-t70 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t70a.rc")" "run-t70 approval succeeds"
+run_cli "$SUITE_TMP/t70r.out" "$SUITE_TMP/t70r.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t70
+assert_eq "0" "$(cat "$SUITE_TMP/t70r.rc")" "run-t70 dispatch succeeds"
+ack_offered run-t70 "$SUITE_TMP/t70r.out" t70
+cat > "$SUITE_TMP/receipt-t70.json" <<'JSON'
+{"schema_version":1,"run_id":"run-t70","node_id":"a","branch":"feat-orc-run-t70-a","pr":70,"merge_sha":"0123456789abcdef0123456789abcdef01234567","terminal_state":"failed-permanent","finished_at":"2026-11-28T00:00:00Z"}
+JSON
+inject_dispatch_id run-t70 a "$SUITE_TMP/receipt-t70.json"
+cat > "$SUITE_TMP/postmerge-t70.json" <<'JSON'
+{"schema_version":1,"pr":70,"branch":"feat-orc-run-t70-a","merge_commit":"0123456789abcdef0123456789abcdef01234567","status":"pass","ci_on_main":"pass","production_health":"failed","live_verification":"skipped","verified_at":"2026-11-28T00:00:00Z","blocking_failures":[],"changed_paths":["plugins/soleur/skills/alpha/SKILL.md"]}
+JSON
+run_cli "$SUITE_TMP/t70rec.out" "$SUITE_TMP/t70rec.rc" record-receipt --run run-t70 --node a --receipt "$SUITE_TMP/receipt-t70.json" --postmerge-artifact "$SUITE_TMP/postmerge-t70.json" --pr 70
+assert_eq "0" "$(cat "$SUITE_TMP/t70rec.rc")" "uncorroborated negative testimony is recorded for reconciliation"
+assert_contains "$(cat "$SUITE_TMP/t70rec.out")" '"class":"uncorroborated-negative-testimony"' "production/live testimony has a closed non-authority evidence class"
+assert_contains "$(cat "$SUITE_TMP/t70rec.out")" '"state":"unaccounted"' "production/live testimony cannot immutable-terminalize the node"
+if grep -q '"state":"failed-permanent"' "$SUITE_TMP/t70rec.out"; then
+  echo "  FAIL: uncorroborated production/live testimony terminalized the node as failed-permanent"
+  FAIL=$((FAIL + 1))
+else
+  echo "  PASS: uncorroborated production/live testimony remains unaccounted"
+  PASS=$((PASS + 1))
+fi
+
+
+echo "=== T71: first issue-write failure is classified and absence-proof clearance permits exactly-once recovery ==="
+python3 - <<'PY71GRAPH' "$SUITE_TMP/independent.json" "$SUITE_TMP/independent-t71.json"
+import json,sys
+src,out=sys.argv[1:]
+g=json.load(open(src))
+g['origin']['design_sha256']='7'+g['origin']['design_sha256'][1:]
+json.dump(g,open(out,'w'))
+PY71GRAPH
+run_cli "$SUITE_TMP/t71a.out" "$SUITE_TMP/t71a.rc" approve --graph "$SUITE_TMP/independent-t71.json" --run run-t71 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t71a.rc")" "run-t71 approval succeeds"
+cat > "$SUITE_TMP/mock-gh-t71" <<'SH71'
+#!/usr/bin/env python3
+import json,os,sys
+args=sys.argv[1:]
+gate=os.environ['MOCK_T71_GATE']
+os.makedirs(gate,exist_ok=True)
+def rows():
+    out=[]
+    for name in sorted(os.listdir(gate)):
+        if not name.startswith('body-'): continue
+        index=int(name.rsplit('-',1)[1])
+        number=970+index
+        body=open(os.path.join(gate,name)).read()
+        title_path=os.path.join(gate,'title-'+str(index))
+        title=open(title_path).read() if os.path.exists(title_path) else ''
+        out.append({'number':number,'title':title,'body':body,'html_url':f'https://github.com/example/repo/issues/{number}','state':'open'})
+    return out
+if len(args)>=2 and args[0]=='issue' and args[1]=='create':
+    count_file=os.path.join(gate,'count')
+    count=int(open(count_file).read()) if os.path.exists(count_file) else 0
+    count+=1
+    open(count_file,'w').write(str(count))
+    title=args[args.index('--title')+1]
+    body=args[args.index('--body')+1]
+    if count==1:
+        print('simulated ambiguous write failure',file=sys.stderr)
+        sys.exit(1)
+    index=count-1
+    open(os.path.join(gate,f'body-{index}'),'w').write(body)
+    open(os.path.join(gate,f'title-{index}'),'w').write(title)
+    print(f'https://github.com/example/repo/issues/{970+index}')
+    sys.exit(0)
+if len(args)>=2 and args[0]=='issue' and args[1]=='view':
+    number=int(args[2])
+    index=number-970
+    body_path=os.path.join(gate,f'body-{index}')
+    title_path=os.path.join(gate,f'title-{index}')
+    if not os.path.exists(body_path): sys.exit(1)
+    print(json.dumps({'number':number,'title':open(title_path).read(),'body':open(body_path).read(),'url':f'https://github.com/example/repo/issues/{number}','state':'OPEN'}))
+    sys.exit(0)
+if args==['api','repos/:owner/:repo']:
+    print(json.dumps({'full_name':'example/repo','default_branch':'main'}))
+    sys.exit(0)
+if len(args)>=2 and args[0]=='api' and args[1].startswith('search/issues?'):
+    items=rows()
+    print(json.dumps([{'total_count':len(items),'incomplete_results':False,'items':items}]))
+    sys.exit(0)
+if args==['api','user']:
+    print(json.dumps({'login':'orchestrator-bot'}))
+    sys.exit(0)
+if len(args)>=2 and args[0]=='api' and args[1].startswith('repos/:owner/:repo/issues?creator='):
+    print(json.dumps([rows()]))
+    sys.exit(0)
+if len(args)>=2 and args[0]=='pr' and args[1]=='list':
+    print('[]')
+    sys.exit(0)
+print('[]')
+SH71
+chmod +x "$SUITE_TMP/mock-gh-t71"
+mkdir -p "$SUITE_TMP/t71-gate" "$SUITE_TMP/t71-remote.git" "$SUITE_TMP/t71-repo"
+git init -q --bare "$SUITE_TMP/t71-remote.git"
+git -C "$SUITE_TMP/t71-repo" init -q
+git -C "$SUITE_TMP/t71-repo" remote add origin "$SUITE_TMP/t71-remote.git"
+set +e
+(
+  cd "$SUITE_TMP/t71-repo" || exit 99
+  MOCK_T71_GATE="$SUITE_TMP/t71-gate" FEATURE_ORCHESTRATOR_CONTROL_SECRET=test-control-secret FEATURE_ORCHESTRATOR_GH_BIN="$SUITE_TMP/mock-gh-t71" FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" run --write-issues --graph "$SUITE_TMP/independent-t71.json" --run run-t71 >"$SUITE_TMP/t71run.out" 2>&1
+  printf '%s' "$?" >"$SUITE_TMP/t71run.rc"
+)
+set -e
+assert_eq "1" "$(cat "$SUITE_TMP/t71run.rc")" "first ambiguous issue-write failure exits nonzero"
+assert_contains "$(cat "$SUITE_TMP/t71run.out")" '"error_class":"ambiguous-issue-creation"' "first ambiguous issue-write failure uses the closed machine class"
+assert_contains "$(cat "$SUITE_TMP/t71run.out")" '"unattempted_nodes":["y"]' "batch failure names nodes never attempted"
+if grep -q '"error_class":"internal-error"' "$SUITE_TMP/t71run.out"; then
+  echo "  FAIL: first ambiguous issue-write failure was emitted as generic internal-error"
+  FAIL=$((FAIL + 1))
+else
+  echo "  PASS: first ambiguous issue-write failure is not generic internal-error"
+  PASS=$((PASS + 1))
+fi
+python3 - <<'PY71FIRST' "$STATE/run-t71/journal.json"
+import json,sys
+journal=json.load(open(sys.argv[1]))
+assert 'issue_creation_uncertain' in journal['nodes']['x'], journal['nodes']['x']
+assert 'issue_creation_uncertain' not in journal['nodes']['y'], journal['nodes']['y']
+print('issue-write-batch-uncertainty-shape-ok')
+PY71FIRST
+set +e
+(
+  cd "$SUITE_TMP/t71-repo" || exit 99
+  MOCK_T71_GATE="$SUITE_TMP/t71-gate" FEATURE_ORCHESTRATOR_CONTROL_SECRET=test-control-secret FEATURE_ORCHESTRATOR_GH_BIN="$SUITE_TMP/mock-gh-t71" FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" clear-issue-creation-uncertainty --run run-t71 --node x --yes >"$SUITE_TMP/t71clear.out" 2>&1
+  printf '%s' "$?" >"$SUITE_TMP/t71clear.rc"
+)
+set -e
+assert_eq "0" "$(cat "$SUITE_TMP/t71clear.rc")" "operator absence-proof clearance succeeds"
+assert_contains "$(cat "$SUITE_TMP/t71clear.out")" '"absence_proof":true' "clearance requires and records absence proof"
+python3 - <<'PY71CLEAR' "$STATE/run-t71/journal.json"
+import json,sys
+journal=json.load(open(sys.argv[1]))
+assert 'issue_creation_uncertain' not in journal['nodes']['x'], journal['nodes']['x']
+events=[event['event'] for event in journal['reconciliation_events']]
+assert 'ambiguous-issue-write-cleared-after-absence-proof' in events, events
+print('issue-write-absence-clearance-ok')
+PY71CLEAR
+set +e
+(
+  cd "$SUITE_TMP/t71-repo" || exit 99
+  MOCK_T71_GATE="$SUITE_TMP/t71-gate" FEATURE_ORCHESTRATOR_CONTROL_SECRET=test-control-secret FEATURE_ORCHESTRATOR_GH_BIN="$SUITE_TMP/mock-gh-t71" FEATURE_ORCHESTRATOR_STATE_ROOT="$STATE" node "$CLI" run --write-issues --graph "$SUITE_TMP/independent-t71.json" --run run-t71 >"$SUITE_TMP/t71rerun.out" 2>&1
+  printf '%s' "$?" >"$SUITE_TMP/t71rerun.rc"
+)
+set -e
+assert_eq "0" "$(cat "$SUITE_TMP/t71rerun.rc")" "post-clearance issue creation and dispatch succeed"
+python3 - <<'PY71DONE' "$STATE/run-t71/journal.json" "$SUITE_TMP/t71-gate/count"
+import json,sys
+journal=json.load(open(sys.argv[1]))
+assert journal['nodes']['x']['issue'].endswith('/971'), journal['nodes']['x']
+assert journal['nodes']['y']['issue'].endswith('/972'), journal['nodes']['y']
+assert open(sys.argv[2]).read()=='3', open(sys.argv[2]).read()
+print('issue-write-exactly-once-recovery-ok')
+PY71DONE
+
+
+
+
+echo "=== T72: crashed batch issue creation recovers only attempted nodes as uncertain ==="
+python3 - <<'PY72GRAPH' "$SUITE_TMP/independent.json" "$SUITE_TMP/independent-t72.json"
+import json,sys
+src,out=sys.argv[1:]
+g=json.load(open(src))
+g['origin']['design_sha256']='8'+g['origin']['design_sha256'][1:]
+json.dump(g,open(out,'w'))
+PY72GRAPH
+run_cli "$SUITE_TMP/t72a.out" "$SUITE_TMP/t72a.rc" approve --graph "$SUITE_TMP/independent-t72.json" --run run-t72 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t72a.rc")" "run-t72 approval succeeds"
+sleep 30 & t72_pid=$!
+t72_start=$(python3 - <<'PY72START' "$t72_pid"
+import sys
+stat=open(f'/proc/{sys.argv[1]}/stat').read()
+print(stat[stat.rfind(')')+2:].split()[19])
+PY72START
+)
+kill "$t72_pid" 2>/dev/null || true
+wait "$t72_pid" 2>/dev/null || true
+python3 - <<'PY72MARKER' "$STATE/run-t72/journal.json" "$STATE/run-t72" "$t72_pid" "$t72_start"
+import json,sys,os
+journal_path,run_dir,pid,start=sys.argv[1:]
+creation='72abcd72abcd72ab'
+journal=json.load(open(journal_path))
+journal['issue_creation']={'creation_id':creation,'pid':int(pid),'pid_start':start,'node_ids':['x','y'],'started_at':'2026-11-28T00:00:00Z','progress_file':f'issue-creation-progress.{creation}.json'}
+open(journal_path,'w').write(json.dumps(journal,indent=2)+'\n')
+progress={'schema_version':1,'run_id':'run-t72','creation_id':creation,'attempted':['x'],'created':[],'uncertain':[]}
+open(os.path.join(run_dir,f'issue-creation-progress.{creation}.json'),'w').write(json.dumps(progress)+'\n')
+PY72MARKER
+run_cli "$SUITE_TMP/t72initial.out" "$SUITE_TMP/t72initial.rc" run-initial-internal --run run-t72 --graph "$SUITE_TMP/independent-t72.json"
+assert_eq "0" "$(cat "$SUITE_TMP/t72initial.rc")" "crashed issue creation marker is recovered"
+python3 - <<'PY72ASSERT' "$STATE/run-t72/journal.json"
+import json,sys
+journal=json.load(open(sys.argv[1]))
+assert 'issue_creation' not in journal, journal.get('issue_creation')
+recovery=journal.get('issue_creation_recovery')
+assert recovery and recovery['node_ids']==['x'], recovery
+assert 'issue_creation_uncertain' not in journal['nodes']['y'], journal['nodes']['y']
+print('issue-creation-batch-attempted-subset-ok')
+PY72ASSERT
+
+
+echo "=== T73: missing crashed-batch progress evidence fails closed for the whole batch ==="
+python3 - <<'PY73GRAPH' "$SUITE_TMP/independent.json" "$SUITE_TMP/independent-t73.json"
+import json,sys
+src,out=sys.argv[1:]
+g=json.load(open(src))
+g['origin']['design_sha256']='9'+g['origin']['design_sha256'][1:]
+json.dump(g,open(out,'w'))
+PY73GRAPH
+run_cli "$SUITE_TMP/t73a.out" "$SUITE_TMP/t73a.rc" approve --graph "$SUITE_TMP/independent-t73.json" --run run-t73 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t73a.rc")" "run-t73 approval succeeds"
+python3 - <<'PY73MARKER' "$STATE/run-t73/journal.json"
+import json,sys
+p=sys.argv[1]
+creation='73abcd73abcd73ab'
+journal=json.load(open(p))
+journal['issue_creation']={'creation_id':creation,'pid':999999,'pid_start':'definitely-stale','node_ids':['x','y'],'started_at':'2026-11-28T00:00:00Z','progress_file':f'issue-creation-progress.{creation}.json'}
+open(p,'w').write(json.dumps(journal,indent=2)+'\n')
+PY73MARKER
+run_cli "$SUITE_TMP/t73initial.out" "$SUITE_TMP/t73initial.rc" run-initial-internal --run run-t73 --graph "$SUITE_TMP/independent-t73.json"
+assert_eq "0" "$(cat "$SUITE_TMP/t73initial.rc")" "missing progress crashed issue creation marker is recovered"
+python3 - <<'PY73ASSERT' "$STATE/run-t73/journal.json"
+import json,sys
+journal=json.load(open(sys.argv[1]))
+recovery=journal.get('issue_creation_recovery')
+assert recovery and recovery['node_ids']==['x','y'], recovery
+print('issue-creation-missing-progress-fail-closed-ok')
+PY73ASSERT
 
 
 echo "Passed: $PASS, Failed: $FAIL"

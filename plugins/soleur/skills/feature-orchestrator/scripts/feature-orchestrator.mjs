@@ -32,6 +32,7 @@ operator verbs:
   run --graph <file> --run <id> [--write-issues] [--offline-mock] [--reconcile-fixture <file>] [--now <iso>] [--resume]
   status --run <id> [--json] [--now <iso>]
   stop-scheduling --run <id>
+  clear-issue-creation-uncertainty --run <id> --node <id> --yes
 
 internal verbs:
   intake --design <file> [--parent-issue <n>]
@@ -51,6 +52,7 @@ internal verbs:
   run-initial-internal --run <id> --graph <file>
   run-apply-internal --run <id> --graph <file> [--live-file <file>] [--write-issues] [--scheduling-pass <n>] [--creator-pid <pid>]
   run-finalize-issue-creation-internal --run <id> --graph <file> --creation-file <file> --creation-id <hex>
+  clear-issue-creation-uncertainty-internal --run <id> --node <id> --yes --live-file <file>
   cleanup-issues-plan-internal --run <id> --token <hex> [--node <id>] [--dry-run]
   cleanup-issues-finalize-internal --run <id> --token <hex> --results <file>
 
@@ -373,6 +375,19 @@ function writeFileAtomic(file, bytes) {
 
 function writeJson(file, value) {
   writeFileAtomic(file, `${JSON.stringify(value)}\n`);
+}
+
+function issueCreationAttemptedNodeIds(runId, marker) {
+  const allNodeIds = Array.isArray(marker?.node_ids) ? marker.node_ids : [];
+  if (!marker?.creation_id || !marker?.progress_file) return allNodeIds;
+  const expected = `issue-creation-progress.${marker.creation_id}.json`;
+  if (marker.progress_file !== expected) return allNodeIds;
+  const progressPath = path.join(runDir(runId), expected);
+  if (!fs.existsSync(progressPath)) return allNodeIds;
+  const progress = readJsonOrNull(progressPath);
+  if (progress?.schema_version !== 1 || progress.run_id !== runId || progress.creation_id !== marker.creation_id || !Array.isArray(progress.attempted)) return allNodeIds;
+  const known = new Set(allNodeIds);
+  return [...new Set(progress.attempted.filter((nodeId) => known.has(nodeId)))];
 }
 
 function initialNode(graph, runId, node, previews) {
@@ -1260,14 +1275,21 @@ function pagedCollection(payload, key, errorLabel) {
     return { ok: false, error: `${errorLabel}: malformed page`, items: [] };
   }
   const items = [];
+  const seenIds = new Set();
   let totalCount = null;
   for (const page of pages) {
     if (!Number.isSafeInteger(page.total_count) || page.total_count < 0) return { ok: false, error: `${errorLabel}: malformed total_count`, items: [] };
     if (totalCount !== null && page.total_count !== totalCount) return { ok: false, error: `${errorLabel}: inconsistent paged total_count`, items: [] };
     totalCount = page.total_count;
-    items.push(...page[key]);
+    for (const item of page[key]) {
+      if (!item || typeof item !== "object" || Array.isArray(item) || !Number.isSafeInteger(item.id) || item.id <= 0) return { ok: false, error: `${errorLabel}-malformed-row-id`, items: [] };
+      if (seenIds.has(item.id)) return { ok: false, error: `${errorLabel}-duplicate-row-id:${item.id}`, items: [] };
+      seenIds.add(item.id);
+      items.push(item);
+    }
   }
   if (totalCount !== items.length) return { ok: false, error: `${errorLabel}: pagination incomplete (${items.length}/${totalCount})`, items: [] };
+  if (seenIds.size !== totalCount) return { ok: false, error: `${errorLabel}: pagination drift (${seenIds.size}/${totalCount})`, items: [] };
   return { ok: true, error: null, items };
 }
 
@@ -1352,7 +1374,7 @@ function queryCommitChecks(mergeSha, pr) {
   } else {
     const pagedPushRuns = pagedCollection(pushRunsQuery.value, "workflow_runs", "postmerge-push-runs");
     if (!pagedPushRuns.ok) {
-      problems.push("postmerge-ci-push-runs-malformed");
+      problems.push(`postmerge-ci-push-runs-malformed:${pagedPushRuns.error}`);
     } else {
       const mergedTime = Date.parse(pr.mergedAt);
       pushRuns = pagedPushRuns.items.filter((run) => run.event === "push" && run.head_branch === branch && run.head_sha === mergeSha && Number.isFinite(mergedTime) && Date.parse(run.created_at ?? "") >= mergedTime);
@@ -1369,7 +1391,7 @@ function queryCommitChecks(mergeSha, pr) {
   const runsQuery = queryGhJson([`repos/:owner/:repo/commits/${pr.headRefOid}/check-runs?per_page=100&filter=all`, "--paginate", "--slurp"], "check-runs-query-failed");
   if (!runsQuery.ok) return { ok: false, error: runsQuery.error, problems: [...problems, "ci-check-runs-transport-failure"], transportIncomplete: true, default_branch: branch };
   const pagedCheckRuns = pagedCollection(runsQuery.value, "check_runs", "check-runs");
-  if (!pagedCheckRuns.ok) return { ok: false, error: "check-runs-json-shape", problems: [...problems, "ci-check-runs-malformed"], transportIncomplete, default_branch: branch };
+  if (!pagedCheckRuns.ok) return { ok: false, error: "check-runs-json-shape", problems: [...problems, `ci-check-runs-malformed:${pagedCheckRuns.error}`], transportIncomplete, default_branch: branch };
   const runs = pagedCheckRuns.items;
   if (!runs.length) return { ok: false, error: "check-runs-empty", problems: [...problems, "ci-check-runs-missing"], transportIncomplete, default_branch: branch };
   problems.push(...evaluateRequiredChecksAtMerge(required, runs, pr.headRefOid, pr.mergedAt));
@@ -1920,8 +1942,9 @@ function commandRunInitialInternal(args) {
       if (adapterProcessAlive(journal.issue_creation.pid, journal.issue_creation.pid_start)) {
         return { issueCreationBusy: true, node_ids: journal.issue_creation.node_ids ?? [] };
       }
-      staleIssueCreationRecovery = { pid: journal.issue_creation.pid, node_ids: journal.issue_creation.node_ids ?? [], started_at: journal.issue_creation.started_at ?? null };
-      journal.issue_creation_recovery = { recovered_from_pid: journal.issue_creation.pid, node_ids: journal.issue_creation.node_ids ?? [], started_at: journal.issue_creation.started_at ?? null, detected_at: at, reason: "crashed-or-uncertain-issue-creation" };
+      const attemptedNodeIds = issueCreationAttemptedNodeIds(args.run, journal.issue_creation);
+      staleIssueCreationRecovery = { pid: journal.issue_creation.pid, node_ids: attemptedNodeIds, started_at: journal.issue_creation.started_at ?? null };
+      journal.issue_creation_recovery = { recovered_from_pid: journal.issue_creation.pid, creation_id: journal.issue_creation.creation_id ?? null, node_ids: attemptedNodeIds, started_at: journal.issue_creation.started_at ?? null, detected_at: at, reason: "crashed-or-uncertain-issue-creation" };
       journal.reconciliation_events.push({ at, node_id: null, event: "stale-issue-creation-marker-cleared", pid: journal.issue_creation.pid });
       delete journal.issue_creation;
     }
@@ -1956,7 +1979,7 @@ function commandRunApplyInternal(args) {
       if (missing.length) {
         const pid = positiveInt(args.creator_pid, 0);
         const creationId = crypto.randomBytes(16).toString("hex");
-        journal.issue_creation = { creation_id: creationId, pid, pid_start: processStartToken(pid), node_ids: missing.map((preview) => preview.node_id), started_at: at };
+        journal.issue_creation = { creation_id: creationId, pid, pid_start: processStartToken(pid), node_ids: missing.map((preview) => preview.node_id), started_at: at, progress_file: `issue-creation-progress.${creationId}.json` };
         writeJson(journalPath(args.run), journal);
         return { needsIssueCreation: missing, creationId, reconciliationEvents };
       }
@@ -2036,7 +2059,7 @@ function commandRunFinalizeIssueCreationInternal(args) {
     if (journal.graph_hash !== graphHashPure(graph)) throw new Error("journal graph hash does not match approved graph");
     validateJournalAgainstGraph(journal, graph);
     const payload = readJson(args.creation_file);
-    if (payload?.schema_version !== 1 || payload.run_id !== args.run || payload.creation_id !== args.creation_id || !Array.isArray(payload.created) || (payload.uncertain !== undefined && !Array.isArray(payload.uncertain))) throw new Error("issue-creation-finalize-payload-malformed");
+    if (payload?.schema_version !== 1 || payload.run_id !== args.run || payload.creation_id !== args.creation_id || !Array.isArray(payload.created) || (payload.uncertain !== undefined && !Array.isArray(payload.uncertain)) || (payload.unattempted_nodes !== undefined && (!Array.isArray(payload.unattempted_nodes) || payload.unattempted_nodes.some((nodeId) => typeof nodeId !== "string")))) throw new Error("issue-creation-finalize-payload-malformed");
     if (journal.issue_creation?.creation_id !== args.creation_id) throw new Error("issue-creation-finalize-stale-or-token-mismatch");
     const at = nowIso(args);
     for (const item of payload.created) {
@@ -2061,6 +2084,87 @@ function commandRunFinalizeIssueCreationInternal(args) {
     return { finalized: payload.created.length };
   });
   output({ ok: true, kind: "run-finalize-issue-creation-internal", schema_version: 1, run_id: args.run, result });
+}
+
+function commandClearIssueCreationUncertainty(args) {
+  if (!args.run || !args.node || !args.yes) throw new Error("clear-issue-creation-uncertainty requires --run, --node, and explicit --yes after independent absence inspection");
+  const journal = loadJournal(args.run);
+  const graph = graphForJournal(journal);
+  const node = journal.nodes[args.node];
+  if (!node) {
+    output({ ok: false, error_class: "node-not-found", run_id: args.run, node_id: args.node });
+    process.exit(1);
+  }
+  const recoveryNodeIds = new Set(journal.issue_creation_recovery?.node_ids ?? []);
+  if (!node.issue_creation_uncertain && !recoveryNodeIds.has(node.id) && !node.issue) {
+    output({ ok: false, error_class: "issue-creation-uncertainty-absent", run_id: args.run, node_id: args.node, message: "no ambiguous issue-creation uncertainty is journaled for this node" });
+    process.exit(1);
+  }
+  const live = collectLiveState(graph, journal, { authorFallback: true });
+  if (live.errors.length) {
+    output({ ok: false, error_class: "reconciliation-transport-failure", run_id: args.run, node_id: args.node, errors: live.errors, message: "absence proof requires a complete exact-key search and live-author fallback; retry after transport recovery" });
+    process.exit(1);
+  }
+  live.issue_absence_proof = { run_id: args.run, node_id: args.node, author_fallback: true, collected_at: nowIso(args) };
+  const liveFile = path.join(runDir(args.run), `issue-clearance-live.${process.pid}.${crypto.randomBytes(8).toString("hex")}.json`);
+  writeJson(liveFile, live);
+  const finalize = callControllerVerb(["clear-issue-creation-uncertainty-internal", "--run", args.run, "--node", args.node, "--yes", "--live-file", liveFile]);
+  process.stdout.write(finalize.stdout);
+  process.stderr.write(finalize.stderr);
+  process.exit(finalize.status ?? 1);
+}
+
+function commandClearIssueCreationUncertaintyInternal(args) {
+  if (!args.run || !args.node || !args.yes || !args.live_file) throw new Error("clear-issue-creation-uncertainty-internal requires --run, --node, --yes, and --live-file");
+  return withRunLock(args.run, () => {
+    const journal = loadJournal(args.run);
+    const graph = graphForJournal(journal);
+    const node = journal.nodes[args.node];
+    if (!node) {
+      output({ ok: false, error_class: "node-not-found", run_id: args.run, node_id: args.node });
+      process.exit(1);
+    }
+    if (journal.issue_creation?.pid) {
+      output({ ok: false, error_class: "issue-creation-in-progress", run_id: args.run, node_id: args.node, nodes: journal.issue_creation.node_ids ?? [], message: "refusing to clear issue-creation uncertainty while any issue-creation ownership marker is present; reconcile the marker first" });
+      process.exit(1);
+    }
+    const live = readJson(args.live_file);
+    const proof = live?.issue_absence_proof;
+    if (!live || !Array.isArray(live.errors) || live.errors.length || proof?.run_id !== args.run || proof?.node_id !== args.node || proof.author_fallback !== true) {
+      output({ ok: false, error_class: "issue-creation-absence-proof-missing", run_id: args.run, node_id: args.node, message: "refusing to clear issue-creation uncertainty without a fresh complete exact-key plus live-author absence proof" });
+      process.exit(1);
+    }
+    const uncertainBefore = node.issue_creation_uncertain ?? null;
+    const recoveryBefore = journal.issue_creation_recovery ?? null;
+    const recoveryNodeIds = new Set(recoveryBefore?.node_ids ?? []);
+    const wasUncertain = Boolean(uncertainBefore) || recoveryNodeIds.has(node.id);
+    const at = nowIso(args);
+    reconcileWithLiveState(graph, journal, live, at);
+    if (node.foreign_collision || node.blocker === "foreign-collision") {
+      writeJson(journalPath(args.run), journal);
+      output({ ok: false, error_class: "issue-creation-absence-proof-inconclusive", run_id: args.run, node_id: args.node, message: "a correlated but non-exact issue or ownership collision was observed; absence proof is inconclusive and no replacement write is authorized" });
+      process.exit(1);
+    }
+    if (node.issue) {
+      writeJson(journalPath(args.run), journal);
+      output({ ok: true, kind: "clear-issue-creation-uncertainty", schema_version: 1, run_id: args.run, node_id: args.node, cleared: false, adopted_issue: node.issue, absence_proof: true, message: "exact-key reconciliation adopted the issue; no operator uncertainty clearance was needed" });
+      return;
+    }
+    if (!wasUncertain) {
+      writeJson(journalPath(args.run), journal);
+      output({ ok: false, error_class: "issue-creation-uncertainty-absent", run_id: args.run, node_id: args.node, message: "no ambiguous issue-creation uncertainty is journaled for this node" });
+      process.exit(1);
+    }
+    delete node.issue_creation_uncertain;
+    node.issue_creation_absence_proof = { at, run_id: args.run, node_id: node.id, exact_key_search: true, live_author_fallback: true };
+    if (journal.issue_creation_recovery) {
+      journal.issue_creation_recovery.node_ids = (journal.issue_creation_recovery.node_ids ?? []).filter((nodeId) => nodeId !== node.id);
+      if (!journal.issue_creation_recovery.node_ids.length) delete journal.issue_creation_recovery;
+    }
+    journal.reconciliation_events.push({ at, node_id: node.id, event: "ambiguous-issue-write-cleared-after-absence-proof", creation_id: uncertainBefore?.creation_id ?? recoveryBefore?.creation_id ?? null });
+    writeJson(journalPath(args.run), journal);
+    output({ ok: true, kind: "clear-issue-creation-uncertainty", schema_version: 1, run_id: args.run, node_id: args.node, cleared: true, absence_proof: true });
+  });
 }
 
 function commandRun(args, schedulingPass = 0) {
@@ -2114,20 +2218,35 @@ function commandRun(args, schedulingPass = 0) {
   if (applied.needsIssueCreation) {
     const created = [];
     const uncertain = [];
+    const progressFile = path.join(runDir(args.run), `issue-creation-progress.${applied.creationId}.json`);
+    const progress = { schema_version: 1, run_id: args.run, creation_id: applied.creationId, attempted: [], created: [], uncertain: [] };
+    writeJson(progressFile, progress);
     let creationError = null;
     for (const preview of applied.needsIssueCreation) {
+      progress.attempted.push(preview.node_id);
+      writeJson(progressFile, progress);
       try {
-        created.push(createGithubIssue(preview));
+        const item = createGithubIssue(preview);
+        created.push(item);
+        progress.created.push(item);
+        writeJson(progressFile, progress);
       } catch (error) {
         uncertain.push({ node_id: preview.node_id, error: error.message });
+        progress.uncertain.push({ node_id: preview.node_id, error: error.message });
+        writeJson(progressFile, progress);
         creationError = error;
         break;
       }
     }
+    const attemptedNodeIds = new Set([...created.map((item) => item.node_id), ...uncertain.map((item) => item.node_id)]);
+    const unattemptedNodes = applied.needsIssueCreation.filter((preview) => !attemptedNodeIds.has(preview.node_id)).map((preview) => preview.node_id);
     const creationFile = path.join(runDir(args.run), `issue-creation.${process.pid}.${schedulingPass}.json`);
-    writeJson(creationFile, { schema_version: 1, run_id: args.run, creation_id: applied.creationId, created, uncertain });
+    writeJson(creationFile, { schema_version: 1, run_id: args.run, creation_id: applied.creationId, created, uncertain, unattempted_nodes: unattemptedNodes });
     invokeControllerJson([...runVerbArgs(args, "run-finalize-issue-creation-internal"), "--creation-file", creationFile, "--creation-id", applied.creationId], "run-issue-creation-finalize-malformed");
-    if (creationError) throw creationError;
+    if (creationError) {
+      output({ ok: false, error_class: "ambiguous-issue-creation", run_id: args.run, creation_id: applied.creationId, nodes: uncertain, created, unattempted_nodes: unattemptedNodes, message: "an issue-create write had an ambiguous result on its first failure; exact-key reconciliation must adopt it or an operator must clear the uncertainty after absence proof before any replacement is created" });
+      process.exit(1);
+    }
     return commandRun(args, schedulingPass + 1);
   }
 
@@ -3045,6 +3164,8 @@ function main() {
     if (verb === "inspect-dispatch-execution") return commandInspectDispatchExecution(args);
     if (verb === "record-dispatch-ack") return commandRecordDispatchAck(args);
     if (verb === "reset-dispatch") return commandResetDispatch(args);
+    if (verb === "clear-issue-creation-uncertainty") return commandClearIssueCreationUncertainty(args);
+    if (verb === "clear-issue-creation-uncertainty-internal") return commandClearIssueCreationUncertaintyInternal(args);
     if (verb === "quarantine-node") return commandQuarantineNode(args);
     if (verb === "release-design-claim") return commandReleaseDesignClaim(args);
     if (verb === "claim-design-internal") return commandClaimDesignInternal(args);
