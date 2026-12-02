@@ -540,10 +540,10 @@ $1"; }
   words on #12983 (exit item 6). The commands, what it refuses and the read-back are in `git-data-luks-cutover-5274.md`, "Quiet window
   before the flip". Creating the flag (if it is missing) and flipping it are owner acts; an agent does neither. First an agent reads
   `git_data_store` on both hosts (`doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 7d --grep 'git_data_store='`;
-  the step 3 wrapper loads only `AWS_*`, so it cannot run this read; the newest row per host; it is logged once per start, so widen `--since` if a host has none, and no row is unread,
+  the step 3 state-pull command loads only `AWS_*` and the `lb` wrapper runs only the Cloudflare prelude, so run this read as written, not through either; the newest row per host; it is logged once per start, so widen `--since` if a host has none, and no row is unread,
   which is a stop). If it is enabled (as on 2026-12-02), the window is a re-pause under the second exception of
   `git-data-luks-cutover-5274.md`, "Quiet window before the flip" (RF8: a deliberate deploy re-pauses first), and it ends only by
-  exit items 1 to 7 of the CTO ruling of 2026-12-02 on #12983 (https://github.com/jikig-ai/soleur/issues/12983#issuecomment-7339646144). Ruled by CTO agent, 2026-12-02. The cost: a
+  one exit path (items 1 to 8, listed under step 6) of the CTO ruling of 2026-12-02 on #12983 (https://github.com/jikig-ai/soleur/issues/12983#issuecomment-7339646144). Ruled by CTO agent, 2026-12-02. The cost: a
   refused message is not persisted, and every user is refused until `off`. A release inside the window bakes the mirror value 1
   into both hosts, so after `off` the mirror must read 0, and a host that cannot reach Flagsmith may refuse new sessions until
   its next deploy. An agent reads it back: two reporter rows per host, at least 90 s apart, read
@@ -614,18 +614,32 @@ $1"; }
      on a web-1 start: the owner turns the quiet window off once exit items 1, 3, 4 and 5 below hold. Any sample on a web-2 start,
      a sample that matches no start or a start of both hosts, or no such measurement: the load balancer is disabled first (it reads
      back `enabled=false`), then the owner turns the window off once exit items 1, 3, 4 and 5 hold. One release is weak evidence;
-     it does not cover a sustained web-1 outage. Sessions lost to this release are accepted as RF7 losses by #8211 comment
-     6660766275 ("N is 0"); that acceptance holds only while "No external users" (#12910) holds, so re-read it before the release.
-     Exit items of the CTO ruling of 2026-12-02 on #12983 (https://github.com/jikig-ai/soleur/issues/12983#issuecomment-7339646144), in order:
+     it does not cover a sustained web-1 outage. The release is a deploy while `GIT_DATA_STORE_ENABLED` is true, so the RF7 rule of
+     `git-data-luks-cutover-5274.md` ("After RF6, before a rollback or any deploy while the flag is true") governs it; #8211 comment
+     6660766275 ("N is 0") is an earlier count, not an acceptance in advance. Immediately before the owner authorizes the dispatch:
+     re-read "No external users" (#12910) and the RF2 pair (both hosts `new_sessions_paused=1` and `agent_sessions_live=0`, newest row
+     at most 2 minutes old), count N by that sheet's "Counting N" rule (failure rows since comment 6660766275), and the owner types
+     "deploy and accept the loss of N sessions" (or "at least N") on #12983. An unknown N means no release; the question goes to the
+     CTO. A release that happens anyway is a loss event: count and record it under the same rule. Ruled by CTO agent, 2026-12-02
+     (PR #13348 R1).
+     Exit items of the CTO ruling of 2026-12-02 on #12983 (https://github.com/jikig-ai/soleur/issues/12983#issuecomment-7339646144; item 8
+     and this layout added by CTO ruling 2026-12-02 on PR #13348). The window ends by exactly one path, and item 7 is a stop checked
+     immediately before item 5 on every path. Release path: items 1, 2, 3, 4, 5 in order. Abandoned-create path (no release): item 6,
+     then 3, 4, 5. Drain re-enable path (`web-host-replace.md`): item 8, then 3, 4, 5.
      1. the release cleared the cause: its run is green, both hosts log `git_data_store=enabled` after the release start, the
         `soleur-git-data-prd` heartbeat is up, `deploy_in_flight` is clear, and there are no data-integrity rows since the release start;
      2. the release check is graded, and if it calls for it the load balancer is disabled and reads back `enabled=false`;
-     3. a fresh RF2 pair read after the release: two rows per host at least 90 s apart, each `new_sessions_paused=1` and
-        `agent_sessions_live=0`, the newest at most 2 minutes old;
+     3. a fresh RF2 pair read after the path's last act (the release, the item 6 listing or the item 8 readback): two rows per host at
+        least 90 s apart, each `new_sessions_paused=1` and `agent_sessions_live=0`, the newest at most 2 minutes old;
      4. the owner writes the cause in their own words on #12983;
      5. the owner runs `off`; the agent confirms the Doppler mirror reads 0 and each host has a row newer than the `off` that reads 0;
-     6. an abandoned create (before any release): the step 3 listing shows no load balancer (or `app.soleur.ai` with `enabled=false`), then items 3 to 5;
-     7. a data-integrity row inside the window: `off` waits for a CTO ruling.
+     6. an abandoned create (before any release): the step 3 listing shows no load balancer (or `app.soleur.ai` with `enabled=false`);
+     7. a stop, not a step: a data-integrity row inside the window means `off` waits for a CTO ruling;
+     8. a drain re-enable (the window was opened for a `mode=drain` that re-enables a disabled load balancer): the drain run is green;
+        both hosts' newest `git_data_store=` row reads `enabled`; the step 4 pool read shows `web-1:1,web-2:0` with web-2 at the replaced
+        host's IPv4, `origins=2 healthy=true` and `app.soleur.ai` `enabled=true`; `https://app.soleur.ai/health` is 200; and the agent posts
+        web-2's request rows over the window on #13159 (any request-driven row is an Art. 30 fact recorded in the register). If any of
+        these fails, the load balancer is disabled and reads back `enabled=false` first, and the path then continues.
    - A completed authenticated chat turn on web-1. Inside the window only the exempt account can place it, and the exemption
      loads at a redeploy; otherwise the owner places it right after `off`. The agent shows it with the reporter read-back of the quiet
      window runbook: during the turn `soleur-web-platform` reads `cc_queries` of at least 1, and every `soleur-web-2` row of

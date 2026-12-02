@@ -23,6 +23,8 @@ its wiring in `apps/web-platform/infra/`) at merge, not of the live host. Mergin
 and a mapper-backed `/mnt/data`. Until then web-2 keeps its Hetzner-pre-formatted plaintext volume, which
 holds no user data and is kept that way by `lb-weight-gate.sh`.
 
+> **Superseded 2026-12-02 (#13173), as to "holds no user data":** web-2 served at weight 1 from 2026-11-08T14:38:32Z to 2026-11-16T11:58:21Z and from 2026-11-18T12:44:04Z to 14:08:06Z, and has been drained since (Art. 30 PA-2 (d) marker of 2026-12-02; `knowledge-base/legal/audits/2026-12-counsel-review-13173.md`).
+
 The status flips to `accepted` when `scripts/followthroughs/web2-luks-live-6931.sh` exits 0: the newest
 web-2 readiness row is green and at least three days old, probe rows report `crypto_LUKS` on
 `/dev/mapper/workspaces` in three distinct 24-hour buckets since, no non-green row follows it, and the newest
@@ -787,6 +789,8 @@ volume opens, that the backup matches the live volume, that either copy survives
 workspace data until those and #7992 are done. The marker config's only token is read/write today (#9358), bound to one
 names-only step that a census holds to that. Authorization is process, not mechanism: the typed confirm is a typo guard.
 
+> **Superseded 2026-12-02 (#13173), as to "web-2 stays at weight 0 and holds no workspace data":** web-2 served at weight 1 from 2026-11-08T14:38:32Z to 2026-11-16T11:58:21Z and from 2026-11-18T12:44:04Z to 14:08:06Z, and has been drained since (Art. 30 PA-2 (d) marker of 2026-12-02; `knowledge-base/legal/audits/2026-12-counsel-review-13173.md`).
+
 > **Superseded 2026-10-06 (#9372), in part:** the Better Stack JSON paths are now confirmed (the `dm-*` exclusion is still unconfirmed); see the addendum at the end of this ADR.
 
 **Single use and retirement.** The workflow, `scripts/web2-rebirth*.sh`, `tests/scripts/lib/web-host-rebirth-gate.sh` and
@@ -862,6 +866,8 @@ read-back, per ADR-282).
 **The flip.** The `hcloud_volume.workspaces` row of `scripts/encryption-posture-ledger.json` reads `luks` with `live_verification: available`, its exception removed, and `live_coverage_floor` 3. The linter accepts it through the indexed-binding arm (ADR-140 addendum 2026-10-10): one identical `for_each` on the volume and its attachment, a key chain tied to the host, and the apparatus pinned to `workspaces-luks-provision.sh`. The Article 30 register and the compliance posture carry dated supersession markers; the counsel record is `knowledge-base/legal/audits/2026-10-counsel-review-9372.md`.
 
 **The claim boundary.** What the grade establishes is formatted/opened plus green probes. It does not establish that the volume can be reopened after a host restart (the rule decided on 2026-10-07 is immutability, and no restart is graded), and the static chain behind `available` describes new hosts only, because `user_data` is under `ignore_changes`; the running web-2 is covered by the probe rows alone. web-2 is not routed personal data (serving weight 0, no DNS or load-balancer route; its volume contents are not probed): the anti-pooling gate is unchanged, and the marker it reads still checks shape only (#9358).
+
+> **Superseded 2026-12-02 (#13173), as to "web-2 is not routed personal data (serving weight 0, no DNS or load-balancer route":** web-2 served at weight 1 from 2026-11-08T14:38:32Z to 2026-11-16T11:58:21Z and from 2026-11-18T12:44:04Z to 14:08:06Z, and has been drained since (Art. 30 PA-2 (d) marker of 2026-12-02; `knowledge-base/legal/audits/2026-12-counsel-review-13173.md`).
 
 **Not discharged.** Passphrase-loss recovery for a data-bearing web-class host (#9948), the `escrow=missing` re-escrow step (#9949), the state restore substrate (#7992), and the emptiness-evidence strictness decision (#9642, owner-gated, undecided here). These stay conditioned on the data-bearing period and lapse the moment web-2 receives weight or data.
 

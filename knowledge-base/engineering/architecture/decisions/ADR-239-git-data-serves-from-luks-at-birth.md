@@ -143,7 +143,7 @@ selector, no toggle.
 
 | # | Alternative | Why not |
 |---|---|---|
-| A | Rebuild the runtime rsync and repoint as #8211 originally scoped | Not replace-durable, and an in-place host config change. It copies nothing on the first run, because the store is empty. The CTO ruled against it. |
+| A | Rebuild the runtime rsync and repoint as #8211 originally scoped | Not replace-durable, and an in-place host config change. It copies nothing on the first run, because the store is empty. *(Reasoning at decision time. Superseded 2026-12-02 (#13173): the store has held repositories since 2026-11-05T14:28:35Z; see Amendment 2026-12-02.)* The CTO ruled against it. |
 | B | A plaintext/LUKS mode selector, with a luks-mode interlock, a PR2 transition guard and a tier-2 rollback | Its only property is a rollback to a plaintext store that never held data. It costs a selector file or variable, an interlock, a guard and a second render branch. Cut to B-lite. |
 | C | A hybrid of A and B | Machinery with nothing to run on. |
 | D | Keep the plaintext volume mounted read-only for its lifetime | Its only use is a one-time count. A temporary bootstrap mount removes a permanent path the store-acting scripts could otherwise reach. |

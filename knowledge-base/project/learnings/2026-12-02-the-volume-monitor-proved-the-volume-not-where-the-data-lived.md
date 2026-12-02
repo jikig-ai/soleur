@@ -16,7 +16,7 @@ PR #13348 corrected the Article 30 register and the compliance posture for web-2
 
 1. **Art. 32 scope.**
    - The records said "LUKS held on every day of both serve windows", citing luks-monitor's daily OK on `/mnt/data`.
-   - Since the git-data store flip (2026-11-05), the working copies live at `WORKTREE_ROOT=/var/lib/soleur/worktrees`. That path is in the container's writable layer on the unencrypted root disk. Nothing mounts it: the `docker run` blocks in `ci-deploy.sh` bind only `/mnt/data/*` and egress-tokens.
+   - Since the git-data store flip (2026-11-05), the working copies live at `WORKTREE_ROOT`, which defaults to `/var/lib/soleur/worktrees` (`WORKTREE_ROOT_DEFAULT` in `apps/web-platform/server/workspace-resolver.ts`); no repo gate checks that production does not override it. That path is in the container's writable layer on the unencrypted root disk. Nothing mounts it: the `docker run` blocks in `ci-deploy.sh` bind only `/mnt/data/*` and egress-tokens.
    - The same false sentence was public, in the Privacy Policy §5.7/§11, the GDPR Policy and the Data Protection Disclosure 4.2/6.4.
 2. **Classification.**
    - Ruling D17 classed account 511fee92 as "external" because its email domain differed from the owner's.
@@ -40,7 +40,7 @@ PR #13348 corrected the Article 30 register and the compliance posture for web-2
 
 1. **Plan-write guard blocked a quoted anchor.** Recovery: quoted only the anchor tails. **Prevention:** quote short tails when the anchor spans emphasis or backticks.
 2. **A bounded `grep -E` over 46k-character lines ran past 120 s.** Recovery: `grep -F -n | cut`. **Prevention:** use fixed-string grep on register files; their table rows are tens of kilobytes.
-3. **The evidence agent first claimed only the owner's data reached web-2.** Recovery: the M6 census found 511fee92, and the #12983 re-ruling classed it as an owner alias. **Prevention:** census by every logged user field before writing a population claim (CLO Sharp Edge added).
+3. **The evidence agent first claimed only the owner's data reached web-2.** Recovery: the M6 census found 511fee92, and the #12983 re-ruling classed it as an owner alias. **Prevention:** census by every logged user field before writing a population claim. Not codified yet: the CLO Sharp Edge covers classification, not the census.
 4. **The first draft named one of the two waiver copies that lint check (d) compares.** Recovery: deepen fixed it. **Prevention:** grep the lint for every array that holds the waiver before editing one.
 5. **`$CLAUDE_PLUGIN_ROOT` is unset in Bash, so `changed-paths.sh` exited with rc 127.** Recovery: absolute plugin path. **Prevention:** already in skill prose; use the absolute path the skill renders.
 6. **The review scan gate got its paths on stdin and returned `skip files=0`.** Recovery: passed paths as arguments. **Prevention:** the gate reads argv only; a `skip` is never SAST-clean.
