@@ -2805,7 +2805,8 @@ third risks are readable in the `SOLEUR_INNGEST_SERVER_PROBE` row (below), once 
 - The stored app `url` rows: Inngest v1.45.1 `pollSDKs` pings EVERY stored `app.Url`, not only the `--sdk-url` seed, so a
   surviving private-URL row would keep the plaintext poll alive after the replace. Leg 2 (and item 4) passes only when the
   row shows `sdk_sync=ok` and `sdk_app_url` is exactly one entry, `https://app.soleur.ai/api/inngest!ok`. Any other entry
-  means the private row survives. This is read, not paged (deferred, #12742). Truncation residual: `logger` cuts the row's
+  means the private row survives. This is read, not paged; the fix is
+  [Stale app rows: `op=archive-stale-apps` (#12742)](#stale-app-rows-oparchive-stale-apps-12742). Truncation residual: `logger` cuts the row's
   tail past 1024 B, and a row whose `redis_key_patterns` is near its 400 B cap can exceed that; a cut at an entry boundary
   can mimic the single-entry pass. Before trusting a single-entry pass, read `redis_key_patterns` in the same row and confirm
   it is well under 400 B.
@@ -2831,6 +2832,109 @@ third risks are readable in the `SOLEUR_INNGEST_SERVER_PROBE` row (below), once 
 
 The carrier comment in `inngest-bootstrap.sh` (it said the server "polls the co-located web-platform") was refreshed by
 #12742, which changes that file for a real reason (the schema-10 emitter), so no comment-only image release was minted.
+
+## Stale app rows: `op=archive-stale-apps` (#12742)
+
+**Why the rows exist and persist.** The dedicated host keeps one app row per URL it has ever synced, in its Supabase
+Postgres backend, not in Redis, so a host replace never removes them and they never clear by themselves. Two placeholders
+from the private-URL era remain beside the public row: `http://10.0.1.10:3000/api/inngest` and
+`http://localhost:3000/api/inngest`, both named `""`, owning no functions, both `error`. Under `inngest start` (Poll=false)
+v1.45.1 pings every row whose `error` is non-empty on every 60 s tick, so the host still sends a signed plaintext `PUT` to
+web-1 every minute. This op archives exactly those two rows with `deleteApp(id)` (a soft delete). Decision: ADR-100 addendum
+2026-12-02. Rulings and guard design: `knowledge-base/project/plans/2026-12-02-feat-inngest-archive-stale-apps-op-plan.md`
+("Technical Rulings"). The hook is `apps/web-platform/infra/inngest-archive-stale-apps.sh`; its header holds the contract.
+
+**Never `deleteAppByName`.** It deletes the first row whose name matches, and every placeholder is named `""`, so it can hit
+the wrong row. No code calls it (`cutover-inngest-workflow.test.sh` pins its absence); do not add a call, not even for a
+one-off.
+
+**1. Dry-run (ungated, reads only).** It runs in `deploy-channel` and writes nothing:
+
+```bash
+gh workflow run cutover-inngest.yml --ref main -f op=archive-stale-apps-dry-run
+```
+
+Expected output, word for word (the hook's JSON body; the run's `::notice::` carries the same fields). `<uuid-*>` are the
+row ids, `<N>` the function count:
+
+```text
+{"mode":"dry-run","outcome":"would_archive","selected":[{"id":"<uuid-a>","url":"http://10.0.1.10:3000/api/inngest"},{"id":"<uuid-b>","url":"http://localhost:3000/api/inngest"}],"public":{"id":"<uuid-p>","function_count":<N>},"functions_total":<N>}
+```
+
+It matches only when: `outcome` is `would_archive`; `selected` holds exactly those two URLs (either order) and nothing else;
+`function_count` equals `functions_total`; and both equal `registry_fns` in the newest dedicated `SOLEUR_INNGEST_SERVER_PROBE`
+row. **Approve the write only if it matches.** `outcome=nothing_to_archive` with an empty `selected` means the rows are
+already archived: there is nothing to dispatch. A `REFUSED` line is read in the reason table below.
+
+**2. Write (reviewer-gated).** The owner's typed go comes first; then:
+
+```bash
+gh workflow run cutover-inngest.yml --ref main -f op=archive-stale-apps
+```
+
+The run waits in the `inngest-cutover` environment for the reviewer approval; that approval is the production-write
+authorization (`hr-menu-option-ack-not-prod-write-auth`). Approve it only right after a matching dry-run. Success prints the
+archived ids and URLs, the rollback line with `restore_app_ids=<csv>` (keep it), and the verification read below.
+
+**HTTP 000 on a write op means the state is unknown.** The orchestrator's 90 s request timed out, and the hook may still be
+running or may have written. Do not re-dispatch `op=archive-stale-apps`. Run the dry-run: it shows which stale rows are still
+listed. The ids already archived are in the hook's marker,
+`doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 2h --grep SOLEUR_INNGEST_ARCHIVE_STALE_APPS`
+(field `archived=`).
+
+**3. Verification (read-only).**
+
+- After the next hourly probe:
+  `doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 2h --grep SOLEUR_INNGEST_SERVER_PROBE`.
+  On the newest `host_role=dedicated` row, pass is `sdk_sync=ok` and `sdk_app_url=https://app.soleur.ai/api/inngest!ok`
+  only (one entry, no `+<n>` suffix), with `registry_fns` unchanged from the dry-run's `functions_total`. Apply the
+  truncation check under [Post-replace checks](#public-sdk_url-poll-10538-remedy-c) before trusting a single-entry pass.
+- After the next web-1 container start (the next web deploy): zero rows in its first 5 minutes from
+  `doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 15m --grep 'Rejected origin: http://10.0.1.10:3000'`,
+  read 5 to 10 minutes after the start so the window covers it. `apps/web-platform/lib/auth/resolve-origin.ts` logs
+  `[resolve-origin] Rejected origin:` once per process ("repeats suppressed until restart"), so a long-running process proves
+  nothing either way. A surviving row pings within 60 s, so a fresh process would log it within its first minutes.
+
+**4. Rollback (no SSH).** Same reviewer gate:
+
+```bash
+gh workflow run cutover-inngest.yml --ref main -f op=archive-stale-apps-restore -f restore_app_ids=<csv>
+```
+
+`<csv>` is the ids the archive run printed (its rollback line, or `restore_ids=` on a `PARTIAL` / `stale_remaining` line).
+The hook resolves each id with `app(id:)` (archived rows still resolve), accepts only the two stale URLs, and re-creates each
+row with `createApp(url)`, which yields the same deterministic id (`id_match=no` is a `::warning::`, not a failure). An id
+already listed is skipped as `already_active`. A ping error from re-creating the `10.0.1.10` row is expected; the re-read
+decides. A restore brings the per-minute ping back.
+
+**A lost public row is not fixed by restore.** Restore accepts only the two stale URLs. If the public row is missing
+(`public_missing`, `sdk_sync=no_apps`, or `registry_fns` falls to 0), the fix is the SDK re-sync: the next web deploy, or
+the explicit `PUT` in step 4 of [Registry-empty alert (#10538)](#registry-empty-alert-10538), under the same go.
+
+**Reason table.** Every non-success prints one line
+`inngest-archive-stale-apps: <REFUSED|PARTIAL|POSTCHECK_FAILED|FAILED> mode=<m> reason=<reason>`; the run's `::error::`
+repeats the reason with its next action. Refusals happen before any write.
+
+| reason | meaning | next action |
+|---|---|---|
+| `bad_mode`, `bad_ids`, `restore_ids_unexpected` | the request itself is wrong; nothing was read | fix the dispatch inputs and re-run |
+| `dependency_missing` | `inngest-registry-probe.sh` is not beside the script | re-run `apply-deploy-pipeline-fix.yml` (it re-pushes infra-config), then the dry-run |
+| `read_failed`, `gql_errors`, `malformed` | the state could not be read completely | `op=inventory`, then re-run the dry-run |
+| `unexpected_app`, `public_missing`, `duplicate_public`, `duplicate_url` | the row set is not the expected three | stop; an engineer reads the dry-run output |
+| `public_row_error`, `public_row_empty` | the public row is unhealthy (archive only) | fix the SDK sync first (next web deploy, or the `PUT` re-sync above) |
+| `not_placeholder`, `owns_functions`, `not_stale` | a stale-URL row does not look like a dead placeholder | stop; never archive it |
+| `delete_failed` (`PARTIAL`) | a `deleteApp` failed; the archived set is listed | run the restore line printed, or re-run the dry-run |
+| `stale_remaining` | a stale row is still listed after the deletes | run the restore line printed, then the dry-run |
+| `functions_changed`, `public_functions_changed` | a function count moved between reads | check whether a web release ran; re-run the dry-run after it (no restore) |
+| `postcheck_unreadable` | the re-read failed | re-run the dry-run |
+| `restore_id_unresolved`, `restore_url_not_allowlisted` | an id is not one of the archived stale rows | check the ids against the archive run's output |
+| `restore_failed` | a restored URL is not listed exactly once, or a count moved | re-run the dry-run and read the row set |
+| `internal` (`FAILED`) | the script died before writing an outcome | read the Better Stack marker; re-run the dry-run |
+
+**Re-appearance (#13371).** `inngest-bootstrap.sh` defaults `SDK_URL` to `http://127.0.0.1:3000/api/inngest` (stored as
+`http://localhost:3000/api/inngest`). A boot without the rendered `sdk_url` upserts that row again and un-archives it; the
+hourly probe then shows `http://localhost:3000/api/inngest!error` in `sdk_app_url`. Read it after every host replace or
+birth (the post-replace checks above); if it is back, confirm the boot rendered `sdk_url`, then run steps 1 to 3 again.
 
 ## Arming the probe heartbeat (#9703)
 
