@@ -258,15 +258,33 @@ run "reject_new_account_as_r2_account" {
   expect_failures = [var.cf_r2_account_id]
 }
 
-# CTO ruling D9: the plan-tier gates are locked off. A Doppler TF_VAR cannot turn one on; a
-# reviewed PR deletes the validation. One run block per gate.
-run "reject_load_balancing_enabled" {
+# #12983: Load Balancing is on in the committed configuration. With NO variables given, a plan holds
+# the four LB resources and a pool whose web-2 member is drained: the create must not depend on a
+# dispatch remembering to pass a weight. The expected map comes from the primary role, which the
+# web_hosts validation holds to one key; web-hosts-generic.test.sh pins that key and the literal weights. The
+# origins compare through jsonencode: a map of computed numbers does not equal a literal map by type.
+run "lb_planned_with_web2_drained_by_default" {
   command = plan
-  variables {
-    cf_load_balancing_enabled = true
+  plan_options {
+    target = [cloudflare_load_balancer.app, cloudflare_notification_policy.web_lb_health]
   }
-  expect_failures = [var.cf_load_balancing_enabled]
+  assert {
+    condition = (
+      length(cloudflare_load_balancer_monitor.web) == 1
+      && length(cloudflare_load_balancer_pool.web_1) == 1
+      && length(cloudflare_load_balancer.app) == 1
+      && length(cloudflare_notification_policy.web_lb_health) == 1
+    )
+    error_message = "Each of the four Load Balancing resources must be planned exactly once by default (cf_load_balancing_enabled, #12983)."
+  }
+  assert {
+    condition     = jsonencode({ for o in cloudflare_load_balancer_pool.web_1[0].origins : o.name => o.weight }) == jsonencode({ for k, h in var.web_hosts : k => h.luks_monitor_profile == "primary" ? 1 : 0 })
+    error_message = "A plan that names no weight must create the pool with the luks-monitor primary (web-1) at 1 and every other host drained at 0 (#12983)."
+  }
 }
+
+# CTO ruling D9: the two remaining plan-tier gates are locked off. A Doppler TF_VAR cannot turn one on;
+# a reviewed PR deletes the validation. One run block per gate.
 
 run "reject_zone_plan_pro" {
   command = plan
