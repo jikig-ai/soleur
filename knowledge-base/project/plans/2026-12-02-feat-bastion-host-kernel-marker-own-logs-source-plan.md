@@ -257,7 +257,7 @@ None. Checked against 98 open `code-review` issues on 2026-12-02. None names a f
 
 | Claim (source) | Reality (origin/main `a33a2654f9`) | Plan response |
 | --- | --- | --- |
-| "#8124 resolved, or an owner-authorized bastion-only Logs source" (#12867 input, #13157) | #8124 is CLOSED as a decline (ADR-198 addendum 2026-12-02). There is no Terraform route for the source. | The source is minted by `bootstrap.sh` after the owner's typed go (O1). No `logtail_source` resource is added. |
+| "#8124 resolved, or an owner-authorized bastion-only Logs source" (#12867 input, #13157) | #8124 is CLOSED as COMPLETED by #13338, which declines `logtail_source` (ADR-198 addendum 2026-12-02). There is no Terraform route for the source. | The source is minted by `bootstrap.sh` after the owner's typed go (O1). No `logtail_source` resource is added. |
 | "about 1.9 KB left under the 32,768-byte cap" (#12867) | Measured 30,841 B raw render, so 1,927 B are left. The new bytes are about 2.3 KB before b64. | T1: `base64gzip()` the whole render. The BUDGET row measures the stored string. |
 | "a cadence the owner sets" (#13157) | The probe holds four `CADENCE_DAYS_*` constants with the note "The owner edits these four lines". Web, inngest and registry are 30, git-data is 45. | T8: ship `CADENCE_DAYS_BASTION=30` as the class default. The PR body names the line for the owner to change. It is not a hold (C2). |
 | "assume root can send data anywhere behind Cloudflare … permits no wider row" (#12867 input) | Logs ingest is AS10922 (Better Stack's own network), not Cloudflare. | T5: admissible as a row bound to its own host's addresses. Recorded as a new exfiltration family in the ADR-327 addendum and the ledger. |
@@ -324,7 +324,7 @@ test before its code (`cq-write-failing-tests-before`).
 
 - Create `knowledge-base/project/specs/feat-one-shot-13157-bastion-kernel-marker/bootstrap.sh`
   from `plugins/soleur/skills/operator-bootstrap/template.sh` (v2 header, sources
-  `plugins/soleur/scripts/lib/operator-script.sh`). It has four stages:
+  `plugins/soleur/scripts/lib/operator-script.sh`). It has five stages (`connection-resync`, ruling W2, is the fifth):
   - `preflight` (read). It lists Better Stack sources with `BETTERSTACK_API_TOKEN` (Doppler
     `prd_terraform`, read inside the script and never printed). A jq filter keeps only `id`,
     `name`, `table_name`, `data_region`, `ingesting_host` and `logs_retention`, never `token`, for any
@@ -366,10 +366,10 @@ test before its code (`cq-write-failing-tests-before`).
        `connection-resync` (ruling W2) re-syncs the repo secrets from Doppler without a new POST, so a half-done `gh secret set` can
        always be finished (S1);
     5. re-read both tables with the credentials read back from Doppler.
-  - Credential hygiene for every stage (S2): tokens and passwords go only through `curl -K -` with
-    process substitution (the `bastion-heartbeat.sh:69-70` form), both for the Telemetry API token and
-    for the probe's ingest token; jq reads values through `env.`, never `--arg`; the script refuses to
-    run under xtrace, a set `BASH_XTRACEFD` or `curl -v`. A `bootstrap.sh` test row runs each stage
+  - Credential hygiene for every stage (S2): tokens and passwords reach curl only on stdin, as built a
+    pipe (`bearer_cfg ... | curl -K -`) rather than process substitution, both for the Telemetry API token and
+    for the probe's ingest token; no secret reaches jq through `--arg`; the script refuses to
+    run under xtrace or a set `BASH_XTRACEFD` (it has no separate `curl -v` refusal). A `bootstrap.sh` test row runs each stage
     against stubbed `curl`/`jq`/`doppler`/`gh` that record their argv, and asserts none of the
     token, username or password appears. The mint refuses a token that fails `^[A-Za-z0-9]+$`
     (exit 78, never printing it) before its Doppler write (S6).
@@ -459,13 +459,13 @@ test before its code (`cq-write-failing-tests-before`).
     `betteruptime_heartbeat.bastion` nor `tls_private_key.bastion_host_ssh` may be created or replaced
     in the same plan (`inngest-host.tf:567-575` records the deferred-to-apply case). The plan_only
     rehearsal shows only `hcloud_server.bastion` replaced, which keeps both known.
-  - New local `bastion_logs_ingest_url`, a literal copied from the create response. Derive
-    `bastion_logs_ingest_host` from it with `regex()` (T4).
+  - New local `bastion_betterstack_ingest_url`, a literal copied from the create response. Derive
+    `bastion_betterstack_ingest_host` from it with `regex()` (T4).
   - New template inputs:
     - `bastion_kernel_marker_b64 = base64encode(file(".../bastion-kernel-marker.sh"))`;
-    - `bastion_kernel_marker_env_b64 = base64encode("LOGS_TOKEN=${var.bastion_betterstack_logs_token}\nLOGS_INGEST_URL=${local.bastion_logs_ingest_url}\n")`,
+    - `bastion_kernel_marker_env_b64 = base64encode("LOGS_TOKEN=${var.bastion_betterstack_logs_token}\nLOGS_INGEST_URL=${local.bastion_betterstack_ingest_url}\n")`,
       in base64 so a newline in a value can never become cloud-config;
-    - `bastion_logs_ingest_host`, for the egress env.
+    - `bastion_betterstack_ingest_host`, for the egress env.
   - Add no resource. `tests/scripts/lib/bastion-resources.txt` keeps its five addresses.
 - `apps/web-platform/infra/bastion-cloud-init.yml`:
   - write_files:
@@ -476,16 +476,17 @@ test before its code (`cq-write-failing-tests-before`).
       `OOMPolicy=continue` and `TimeoutStartSec=60`;
     - `/etc/systemd/system/bastion-kernel-marker.timer`: the collector's period, `OnBootSec=2min`,
       `OnCalendar=*-*-* 00/6:00:00`, `RandomizedDelaySec=15min`, `Persistent=true`.
-  - The egress env gains `BASTION_LOGS_INGEST_HOST=${bastion_logs_ingest_host}`.
+  - The egress env gains `BASTION_LOGS_INGEST_HOST=${bastion_betterstack_ingest_host}`.
   - `bastion-egress.timer`: `OnUnitActiveSec=5min`. No `AccuracySec` pin: the interval test models
     systemd's default 60 s slack instead (T9, R3).
   - runcmd: after `heartbeat_timer`, set `STAGE=kernel_marker_timer` and run `systemctl enable --now
     bastion-kernel-marker.timer`, so a failure reports `fresh_boot_not_ready_kernel_marker_timer`
     and not the heartbeat stage (`ANCHORS` pins it). Failure here is fatal, the same class as the
     heartbeat timer. After `heartbeat_first_beat`, run
-    `timeout 90 systemctl start bastion-kernel-marker.service`. On failure, capture `Result` and
-    `ExecMainStatus` into the stage detail and emit `kernel_marker_first_post` as a warning, never
-    fatal (T10).
+    `timeout 90 systemctl start bastion-kernel-marker.service`. On failure, capture `Result`,
+    `ExecMainStatus`, the emitter's last journal line and the egress `SKIP:` line when there is one
+    into the stage detail and emit `kernel_marker_first_post` as a warning, never fatal (T10; the
+    journal lines added when review round 1 reversed T10's detail scope, R7).
 - `apps/web-platform/infra/bastion-egress.sh`:
   - Amend header rule 2: the two mandatory sets keep the rule (any lookup failure exits before
     `nft`); the one optional row may empty its own set, `soleur_egress_logs`, on a failed lookup.
@@ -780,7 +781,7 @@ The input is issuecomment-7314752658. Each row is ruled by the CTO agent, 2026-1
 | --- | --- | --- | --- |
 | L1 | "Template PR A (opens no inbound and no private-network path)" | Take. A adds one egress row, and only for root. sshd stays masked. The lint's refusal of private destinations is not touched. | Phase 3, Guard 4 |
 | L2 | "#13157 and the refresh figures in one template and one replace" | Take. | Phase 3 (one template diff), Phase 6 (one replace) |
-| L3 | "#8124 resolved, or an owner-authorized bastion-only Logs source → A" | Take, restated. #8124 is closed as a decline, so the owner-authorized mint is the only route. | Phase 1, O1 |
+| L3 | "#8124 resolved, or an owner-authorized bastion-only Logs source → A" | Take, restated. #8124 is closed as COMPLETED by #13338, which declines `logtail_source`, so the owner-authorized mint is the only route. | Phase 1, O1 |
 | L4 | "#13154's D5 → A" | Take. #13113 is OPEN today, so A's merge is blocked. | O3, Phase 6 merge gates |
 | L5 | "A's replace ready and the monitor `up` → the grace PR" | Take. A leaves grace at 1200, and a test pins it. | Phase 3 |
 | L6 | "assume root can send data anywhere behind Cloudflare … permits no wider row" | Take. The Logs row is no wider than its own host. The new AS10922 family is recorded as an exfiltration statement. | ADR-327 addendum, ledger |
@@ -812,6 +813,25 @@ The input is issuecomment-7314752658. Each row is ruled by the CTO agent, 2026-1
   traffic yet. A broken reader could print a web host `unknown` during a CVE triage, which would
   delay the founder's answer to "are we exposed?". Failure isolation (Guard 3) is built so that a
   bastion-source fault can never do that.
+- **If the mint stops half-way, every Terraform job on `apps/web-platform/infra` fails:** the
+  artifact is every plan of that root (the per-merge apply, the web, inngest, registry and git-data
+  replace dispatches, the drift workflow), all of which resolve the no-default
+  `bastion_betterstack_logs_token` from Doppler `prd_terraform`. The vector is a merge while the
+  mint is `partial` (the source exists, the Doppler key does not): "No value for required variable"
+  then blocks the infra-side remedy for a user-facing outage. The PR `plan` job cannot show it (it
+  is already red on other unset variables). Mitigation: the O3 merge gate (a names-only Doppler
+  read shows the key, and `--stage verify` passes) and, in the script, the `partial` recovery: a
+  `mint` re-run in that state re-reads the existing source's token and writes Doppler behind the
+  same gated write, instead of refusing `source-exists`.
+- **If the repo-secret rotation stops half-way, the log-based watchdogs go blind:** the artifact is
+  the `BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}` repository secrets, which about 17 workflows read
+  (the dead-man feeder, the Inngest and registry health checks among them). The vector is the
+  sequential `gh secret set`: a failure on the second or third key leaves a mixed set, and every
+  repo-secret reader of Better Stack gets 401 until it is fixed. They fail closed (the feeders print
+  `CANNOT BEAT`, so the result is pages, not silence), but the watchdogs for the user-serving Inngest
+  and registry hosts read nothing in that window. Doppler readers are unaffected (one upload call).
+  Mitigation: the `connection-resync` stage re-syncs the three secrets from Doppler with no new
+  connection, and connection 424104 stays alive, so a rollback works.
 - **If this leaks, the user's workflow is exposed via:** a leaked bastion Logs token lets its holder
   write false bastion kernel rows, but only into the bastion's own source. That could make an
   unpatched bastion read `observed`, and the bastion will be the jump to git-data, where users'
@@ -829,30 +849,30 @@ The input is issuecomment-7314752658. Each row is ruled by the CTO agent, 2026-1
 liveness_signal:
   what: SOLEUR_HOST_KERNEL v=1 role=bastion row in the soleur-bastion-logs-prd Logs source, read by host-state.sh as the bastion's marker_state
   cadence: every 6 h (00/06/12/18 UTC plus up to 15 min) and 2 min after every boot
-  alert_target: no page in A (dead-man heartbeat is the T7 follow-up); the cadence probe prints review-needed or cannot-establish, and a birth failure emits the Sentry stage kernel_marker_first_post
+  alert_target: "first boot: the Sentry boot-stage event kernel_marker_first_post, read by bastion-boot-verify into the workflow run log (the bastion-host-replace step summary). After boot: no page in A (accepted residual, CTO T7; the dead-man is #13401), so until #13401 the only route is a manual host-state read. The cadence probe is not a route: it already prints cannot-establish while git-data is unknown, so it cannot tell a dead bastion marker apart"
   configured_in: apps/web-platform/infra/bastion-cloud-init.yml (bastion-kernel-marker.timer), plugins/soleur/skills/cve-exposure/scripts/host-state.sh
 error_reporting:
-  destination: Sentry (the bastion's runcmd _emit, DSN from var.sentry_dsn) for the first-boot post; the systemd unit's Result for later posts
-  fail_loud: Sentry event "soleur-cloud-init boot stage" kernel_marker_first_post warning with Result and ExecMainStatus; host-state prints "bastion unknown ... source_marker=source-unreadable" on a failed read and "silent" on a quiet source
+  destination: "first-boot post: Sentry (the bastion's runcmd _emit, DSN from var.sentry_dsn), surfaced in the workflow run log by bastion-boot-verify. Later posts: no layer (accepted residual T7; dead-man #13401); the cause stays in the host's unshipped journal"
+  fail_loud: Sentry event "soleur-cloud-init boot stage" kernel_marker_first_post warning whose detail carries Result, ExecMainStatus, the emitter's last journal line and the egress SKIP line when there is one (T10 reversed); host-state prints "bastion unknown ... source_marker=source-unreadable read_class=<token>" on a failed read, "silent" on a quiet source and "stale" once the newest valid row is past 48 h
 failure_modes:
   - mode: Logs ingest host does not resolve at an egress refresh
-    detection: bastion-egress logs SKIP; the bastion row goes stale after 48 h in host-state
-    alert_route: host-state and the cadence probe; the T5b rule keeps the liveness heartbeat green
+    detection: bastion-egress logs SKIP to the unshipped journal; the bastion row goes stale after 48 h in host-state
+    alert_route: "first boot: the Sentry boot-stage event kernel_marker_first_post (its detail carries the SKIP line), in the workflow run log. After boot: no layer, accepted residual T7, dead-man #13401; a manual host-state read shows stale. The T5b rule keeps the liveness heartbeat green"
   - mode: ingest rejects the POST (402 quota, 401 token, 413 payload; the line is about 150 B, so 413 is not expected)
     detection: the unit exits 75; no new row, so host-state ages the row to stale
-    alert_route: first boot, the Sentry stage; later, host-state and the cadence probe
+    alert_route: "first boot: the Sentry boot-stage event kernel_marker_first_post, in the workflow run log. After boot: no layer, accepted residual T7, dead-man #13401; a manual host-state read shows stale"
   - mode: the SQL API connection does not cover the bastion source (connection stage not run, or a stale credential holder)
     detection: the bastion read returns HTTP 500 CLUSTER_DOESNT_EXIST, classified source-not-in-connection
-    alert_route: host-state prints the bastion unknown with source_marker=source-unreadable read_class=source-not-in-connection; every other host is unaffected
+    alert_route: "no push layer: read on demand, where host-state prints the bastion unknown with source_marker=source-unreadable read_class=source-not-in-connection, and the bootstrap's --stage verify prints SOLEUR_BKM_CONNECTION not-ok with the same read_class (the merge gate runs it); every other host is unaffected"
   - mode: emitter builds a line outside the grammar
     detection: the emitter refuses with exit 65 and posts nothing
-    alert_route: the unit Result, and the Sentry stage at first boot
+    alert_route: "first boot: the Sentry boot-stage event kernel_marker_first_post (ExecMainStatus=65), in the workflow run log. After boot: no layer, accepted residual T7, dead-man #13401"
 logs:
   where: Better Stack Logs source soleur-bastion-logs-prd (table t520508_<table_name>_logs and _s3), plus the bastion's journal for the unit
   retention: 90 days (logs_retention=90 set at the mint, read back by the verify stage)
 discoverability_test:
   command: bash plugins/soleur/skills/cve-exposure/scripts/host-state.sh
-  expected_output: "bastion"
+  expected_output: "bastion\tfresh\tobserved"
   credentials_required: "Doppler prd_terraform Better Stack read credentials (BETTERSTACK_QUERY_*): the marker rows sit in an authenticated Logs table and no unauthenticated endpoint exposes them"
 ```
 
@@ -879,13 +899,16 @@ Doppler, which is why the mint must come before the merge. `infra-validation.yml
 Merging changes no running host. The bastion changes only at the owner-gated replace. The PR body's
 first line says so. Between the merge and the replace, a full-root plan (the scheduled drift
 workflow) shows `hcloud_server.bastion` as must-be-replaced. #13154 already opened that window
-(apply run 46894373066 is waiting for approval), and A only changes the template it would render.
+(its replace run 46894373066 concluded `failure` at the step "Terraform plan (scoped bastion replace) + replace gate +
+stock preflight", because cx23 was unavailable; the apply never ran and nothing was destroyed; #13385 moves the server
+type), and A only changes the template it would render.
 
 ### Apply path
 
 (b) `terraform apply -replace` of `hcloud_server.bastion`, through `apply-web-platform-infra.yml`
 `apply_target=bastion-host-replace`. The bastion holds no persistent state: no volume, and its host
-key is re-minted by Terraform. Expected downtime is about 3 minutes from apply start to
+key lives in Terraform state (`tls_private_key.bastion_host_ssh`, listed in `bastion-resources.txt` and pinned
+no-op by the replace gate), so it survives the replace. Expected downtime is about 3 minutes from apply start to
 `fresh_boot_ready` (measured on run 46196464336). The blast radius is the bastion alone. It carries
 no caller until the jump PR, and the replace gate refuses any non-no-op on the other addresses in
 `bastion-resources.txt`. The per-merge apply does not target the bastion.

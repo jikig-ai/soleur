@@ -201,7 +201,7 @@ case_census() {
   build ign_b 0 "bastion=DROP"; printf 'bastion\tunknown\tunknown\tunknown\tunknown\tunknown\tunknown\tsource-unreadable\tread_class=source-not-in-connection\n' >> "$D/ign_b/rows"
   expect "the reader's bastion row before its source is connected (unknown, a ninth read_class column) is cannot-establish" "$PROBE" ign_b 3 "$LINE_CANNOT"
   build ign_bs 0 "bastion=silent/unknown/unknown"; expect "the bastion row before its first post (silent) is cannot-establish" "$PROBE" ign_bs 3 "$LINE_CANNOT"
-  build ign_b2 0 "bastion=fresh/observed/$((31 * SEC))"; expect "an observed bastion 31 days up is review-needed" "$PROBE" ign_b2 5 "$LINE_REVIEW"
+  build ign_b2 0 "bastion=fresh/observed/$(up_o bastion)"; expect "an observed bastion one day past its own cadence is review-needed" "$PROBE" ign_b2 5 "$LINE_REVIEW"
   build ign_b3 0; row bastion-2 fresh observed 5 >> "$D/ign_b3/rows"
   expect "a near-miss of an ignored role (bastion-2) is an unknown role, not ignored" "$PROBE" ign_b3 3 "$LINE_CANNOT"
 }
@@ -301,8 +301,6 @@ case_tie() {
   [ "$(head -1 <<<"$arms")" = 'ARM bastion' ] && [ "$(grep -cF 'NO-BASTION-BAKE' <<<"$arms")" -ge 1 ] && [ "$(grep -cF 'STALE-BASTION-EXEMPTION' <<<"$arms")" -eq 0 ] \
     && ok "tie: the census bastion arm was read and it emits (bake check present, no exemption ratchet)" || bad "tie: the census bastion arm was not read, or it is not the emitting arm"
   [ "$(role_set "$PROBE" REQUIRED_ROLES | grep -cw bastion)" -eq 1 ] && ok "tie: the probe requires the bastion" || bad "tie: the probe does not require the bastion"
-  [ "$(grep -c '#13157' <<<"$(sed -n '/^km_census() {/,/^}/p' "$CENSUS_SUITE")")" -ge 1 ] && [ "$(grep -c '^#.*#13157' "$PROBE")" -ge 1 ] \
-    && ok "tie: the census and the probe header both name #13157 (the change that ended the exemption)" || bad "tie: the census or the probe header does not name #13157"
   tie_row "untouched copies" "" "" ""
   rev="$(role_set "$PROBE" REQUIRED_ROLES | awk '{ for (i = NF; i > 0; i--) printf "%s%s", $i, (i > 1 ? " " : "") }')"
   tie_row "REQUIRED_ROLES reordered" "" "s/^REQUIRED_ROLES='.*'\$/REQUIRED_ROLES='$rev'/" ""
@@ -340,6 +338,11 @@ case_override_gate() {
   OUT="$(env -i PATH="$shim:$PATH" TMPDIR="$D" HKC_TEST=0 HKC_READER="$D/ovr/reader.sh" bash "$PROBE" 2>/dev/null)"; RC=$?
   [ "$OUT" = "$LINE_CANNOT" ] && [ "$RC" -eq 3 ] && ok "HKC_TEST=0 does not open the override" || bad "override honoured under HKC_TEST=0: rc=$RC out='$OUT'"
 }
+days_by_name() { # <probe>: each role's cadence_days with the five constants set to distinct values
+  ( eval "$(sed -n -e '/^readonly CADENCE_DAYS_/p' -e '/^cadence_days()/,/^}/p' "$1" \
+      | sed -E 's/^readonly CADENCE_DAYS_WEB=.*/readonly CADENCE_DAYS_WEB=61/; s/^readonly CADENCE_DAYS_INNGEST=.*/readonly CADENCE_DAYS_INNGEST=62/; s/^readonly CADENCE_DAYS_REGISTRY=.*/readonly CADENCE_DAYS_REGISTRY=63/; s/^readonly CADENCE_DAYS_GIT_DATA=.*/readonly CADENCE_DAYS_GIT_DATA=64/; s/^readonly CADENCE_DAYS_BASTION=.*/readonly CADENCE_DAYS_BASTION=65/')"
+    for r in web-1 web-2 inngest registry git-data bastion; do printf '%s=%s ' "$r" "$(cadence_days "$r")"; done ) 2>/dev/null | sed 's/ $//'
+}
 case_invocation() {
   CASES=$((CASES + 1))
   build inv 0
@@ -353,6 +356,18 @@ case_invocation() {
   else [ "$m" = 100755 ] && ok "probe is committed with mode 100755" || bad "probe mode is $m, want 100755"; fi
   [ "$(grep -c '^readonly CADENCE_DAYS_' "$PROBE")" -eq 5 ] && ok "five cadence constants, one per class" || bad "cadence constant count is not five"
   [[ "$( (eval "$(sed -n -e '/^readonly CADENCE_DAYS_/p' -e '/^cadence_days()/,/^}/p' "$PROBE")"; cadence_days bastion) )" =~ ^[0-9]+$ ]] && ok "cadence_days bastion prints a day count" || bad "cadence_days bastion prints no day count"
+  # (#13157) the bastion row reads CADENCE_DAYS_BASTION by name: with every constant distinct, each role prints its
+  # own. Equal values (today 30 = web's) would let an arm aliased to another class's constant pass every graded row.
+  local m22="$D/mut-alias.sh"
+  [ "$(days_by_name "$PROBE")" = "web-1=61 web-2=61 inngest=62 registry=63 git-data=64 bastion=65" ] \
+    && ok "cadence_days: every role reads its own constant by name (distinct values)" || bad "cadence_days: a role reads another class's constant: $(days_by_name "$PROBE")"
+  sed -E 's/^([[:space:]]*bastion\) printf .%s. )"\$CADENCE_DAYS_BASTION"/\1"$CADENCE_DAYS_WEB"/' "$PROBE" > "$m22"
+  if cmp -s "$PROBE" "$m22"; then bad "cadence_days alias mutant did not land"
+  else [ "$(days_by_name "$m22")" != "web-1=61 web-2=61 inngest=62 registry=63 git-data=64 bastion=65" ] \
+    && ok "cadence_days: a bastion arm aliased to CADENCE_DAYS_WEB is caught" || bad "cadence_days: a bastion arm aliased to CADENCE_DAYS_WEB is not caught"; fi
+  # A cadence written with a leading zero (08, 09) is a decimal day count, never an octal error.
+  [ "$( (eval "$(sed -n -e '/^readonly CADENCE_DAYS_/p' -e '/^cadence_days()/,/^}/p' -e '/^classify_row()/,/^}/p' "$PROBE" | sed -E 's/^readonly CADENCE_DAYS_WEB=[0-9]+$/readonly CADENCE_DAYS_WEB=08/')"; classify_row web-1 fresh observed $((8 * SEC)); classify_row web-1 fresh observed $((8 * SEC + 1))) 2>&1 | tr '\n' ' ')" = "within overdue " ] \
+    && ok "a leading-zero cadence (08) is read as decimal days, not octal" || bad "a leading-zero cadence (08) is not read as decimal days"
   grep -q '^# soleur:followthrough-stub v1' "$PROBE" && ok "carries the follow-through stub marker" || bad "stub marker missing"
 }
 case_env_i() {
@@ -464,7 +479,7 @@ if [ -f "$PROBE" ]; then
   mutate M2  's/= overdue \]/= __X__ ]/; s/= unknown \]/= overdue ]/; s/= __X__ \]/= unknown ]/'
   mutate M3  's/^\[ "\$rc" -eq 0 \] \|\| emit cannot-establish$/true/'
   mutate M4  's/^(.*)\[ -n "\$\{SEEN\[\$r\]:-\}" \] \|\| classes\+=\("unknown"\)/\1true/'
-  mutate M5  's/-le \$\(\(days \* 86400\)\)/-lt $((days * 86400))/'
+  mutate M5  's/-le \$\(\(10#\$days \* 86400\)\)/-lt $((10#$days * 86400))/'
   mutate M6  's/\[ "\$ms" = fresh \] && //'
   mutate M7  's/ && \[ "\$ks" = observed \]//'
   mutate M8  's/(!= within \].*)echo cannot-establish/\1echo nothing-to-report/'
@@ -494,7 +509,7 @@ if [ "$MUTANTS" -lt "$EXPECTED_MUTANTS" ]; then
   printf '[FATAL] mutant-count floor: ran %s mutants, want >= %s\n' "$MUTANTS" "$EXPECTED_MUTANTS" >&2
   exit 1
 fi
-MIN_ASSERTIONS=134
+MIN_ASSERTIONS=140
 if [ "$pass" -lt "$MIN_ASSERTIONS" ]; then
   printf '[FATAL] assertion floor: %s passed, want >= %s (an assertion was deleted)\n' "$pass" "$MIN_ASSERTIONS" >&2
   exit 1

@@ -612,7 +612,8 @@ Better Stack source create and a Doppler `prd_terraform` write) is a production 
 runs it as a staged `soleur:operator-bootstrap` script only after the owner's typed go naming it,
 and that hold is tracked on #13157.
 
-`soleur-bastion-logs-prd` is the second mint-and-copy source (after git-data's 2734275): minted by the #13157 spec
-directory's `bootstrap.sh`, its token held in the sensitive variable `bastion_betterstack_logs_token`.
-
 Ruled by CTO agent, 2026-12-02 (#8124).
+
+**Added 2026-12-02 (#13157):** `soleur-bastion-logs-prd` is the second mint-and-copy source (after git-data's 2734275):
+minted by the #13157 spec directory's `bootstrap.sh`, its token held in the sensitive variable
+`bastion_betterstack_logs_token`.

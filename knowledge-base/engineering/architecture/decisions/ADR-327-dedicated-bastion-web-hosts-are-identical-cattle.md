@@ -334,7 +334,7 @@ workflow or Terraform changes here. The query, the per-red table and the method 
   nothing in the per-merge `-target` set references a bastion resource or its host key, because `-target` would pull that
   resource into every merge's apply. No code now: the one-holder validations on `jump` and `tunnel_connector` hold.
 - **Grace.** After template PR A (refresh every 5 min, max age 900 s, with #13157), its replace ready and the monitor `up`, a PR moves
-  grace from 1200 s (set by #13154, not yet on `main`) to 480 s by the per-merge apply, read back live: the reverse order
+  grace from 1200 s (set by #13154, on `main` since 2026-12-02) to 480 s by the per-merge apply, read back live: the reverse order
   would put 480 s against a live 900 s refresh. A rollback of the template puts grace back to 1200 s first. 480 s is a
   target, not a measurement. At 480 s a replace may page after about 9 minutes, inside the 30 min bound: that page is
   expected, the monitor is not paused for it, boot-verify stays the verdict, and the grace PR changes the runbook's
@@ -373,7 +373,7 @@ marker is live only once the owner-approved bastion replace boots from this temp
 - **Its own emitter, held to the shared collector.** The bastion ships no Vector and no Docker, so it cannot run the shared
   collector through the journald path. `apps/web-platform/infra/bastion-kernel-marker.sh` reuses the collector's measurement
   logic with `role=bastion` and no `host=`, refuses any line outside one anchored grammar (exit 65) and POSTs the one-key
-  body `{"message": <line>}`. `host-kernel-marker.test.sh` runs every collector case through both programs and requires the
+  body `{"message": <line>}`. `host-kernel-marker.test.sh` runs every `run_hkm --role web` case through both programs and requires the
   same line, so a drift in either reds there. The token reaches curl only on stdin (`-K -`); the unit loads no
   `EnvironmentFile=` (ruling W1). Timer: 2 minutes after boot, then every 6 hours.
 - **A single-purpose Logs source, minted, with no Terraform resource.** `soleur-bastion-logs-prd` (team 520508,
@@ -387,12 +387,13 @@ marker is live only once the owner-approved bastion replace boots from this temp
   gains one optional row: the Logs ingest host, cited to `bastion-kernel-marker.service`, resolved into a third root-only set
   `soleur_egress_logs` (tcp/443). The addresses are Better Stack's multi-tenant ingest (AS10922): root on the bastion can
   reach any tenant's source there, the same exfiltration class the Sentry row already accepts. The row is the only one
-  allowed the `optional` field (`lib/bastion-lint.py` pins exactly one, citing that unit): a failed lookup logs
-  `SKIP: <host>` and may leave its own set empty rather than failing the refresh, so a vendor DNS fault degrades the marker
-  only, never the heartbeat or the host's other egress.
+  allowed the `optional` field (`lib/bastion-lint.py` requires exactly one, citing that unit): a lookup that answers
+  nothing, or anything other than public IPv4, logs `SKIP: <host>` and leaves its own set empty rather than failing the
+  refresh, so a failed or non-public Logs lookup degrades the marker only, never the heartbeat or the host's other egress.
 - **Refresh figures.** The egress refresh moves to every 5 minutes and the heartbeat's `MAX_AGE_S` to 900 s. The interval check
   models systemd's 60 s timer slack: `2 × (refresh + 60) <= max_age` and `refresh + 60 < grace`. Grace stays 1200 s here;
   the 2026-12-01 "Grace" bullet's later PR moves it.
 - **The stored budget.** `user_data` is `base64gzip()` of the whole render (compression, not encryption), with a plan-time
-  precondition on the stored size against Hetzner's 32 KiB cap. Measured: about 45.9 KB raw, 24.9 KB stored.
+  precondition on the stored size against Hetzner's 32 KiB cap. Measured: about 49.3 KB raw, 26.5 KB stored
+  (after the #13376 review round; 45.9 KB / 24.9 KB before it).
   `bastion.test.sh` checks the stored size and that the stored bytes decode to the plaintext render.

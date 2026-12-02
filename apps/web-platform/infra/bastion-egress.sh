@@ -15,7 +15,9 @@
 #      good set on a refresh). The ONE optional row (the Logs ingest host, #13157, ruling K7) is the
 #      exception: an empty lookup logs `SKIP` and loads its own set, soleur_egress_logs, declared but
 #      empty. Emptying only narrows root's egress; the cost is one failed 6-hourly marker post inside a
-#      48 h freshness window. Any other bad answer on that row (not IPv4, or a private range) still dies.
+#      48 h freshness window. A bad answer on that row (not IPv4, or a private, loopback or link-local
+#      address) SKIPs it the same way and admits NONE of its addresses: the optional row never dies and
+#      never admits a bad address. On every mandatory row a bad answer still dies before nft.
 # This file is NOT rendered from the web script, so a web egress edit never replaces the bastion.
 #
 # EVERY HOSTNAME CITES ITS CONSUMER ON THE BASTION (`soleur-egress: <unit or file>`); bastion.test.sh
@@ -34,7 +36,7 @@ STAMP=/run/bastion-egress.ok
 
 # <hostname> soleur-egress: <consumer> [optional]. @SENTRY_INGEST_HOST@ and @BASTION_LOGS_INGEST_HOST@
 # are read from $ENV_FILE (rendered from var.sentry_dsn and bastion.tf's Logs ingest URL), so a DSN or
-# source change is a replace input, not a script edit. bastion-lint.py allows exactly one optional row.
+# source change is a replace input, not a script edit. bastion-lint.py requires exactly one optional row.
 ALLOW='
 archive.ubuntu.com    soleur-egress: /etc/apt/sources.list.d/ubuntu.sources
 security.ubuntu.com   soleur-egress: /etc/apt/sources.list.d/ubuntu.sources
@@ -45,6 +47,27 @@ uptime.betterstack.com  soleur-egress: bastion-heartbeat.service
 
 log() { printf '[bastion-egress] %s\n' "$*"; }
 die() { printf '[bastion-egress] FAIL: %s; the loaded ruleset is unchanged\n' "$*" >&2; exit 1; }
+# bad_answer <ip>: prints why a lookup answer may not enter a set, or nothing. A public name that resolves into
+# a private, loopback or link-local range would open the private network (git-data:22, the registry) or the
+# metadata endpoint on tcp/443.
+bad_answer() {
+  [[ "$1" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { printf "'%s', not an IPv4 address" "$1"; return 0; }
+  case "$1" in
+      10.*|127.*|169.254.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|0.*)
+        printf '%s, a private, loopback or link-local address' "$1" ;;
+  esac
+}
+# public_answers <answers>: rc 0 when every line is an admissible answer; else logs nothing and returns 1 with
+# the first reason in $why.
+why=""
+public_answers() {
+  local ip
+  why=""
+  while read -r ip; do
+    why="$(bad_answer "$ip")"
+    [[ -z "$why" ]] || return 1
+  done <<<"$1"
+}
 
 command -v nft >/dev/null || die "nft binary not found"
 [[ -s "$BASELINE" ]] || die "baseline $BASELINE is missing"
@@ -66,14 +89,14 @@ while read -r host cite consumer opt; do
   got="$(timeout 10 getent ahostsv4 "$host" 2>/dev/null | awk '{print $1}' | sort -u || true)"
   if [[ -z "$got" && "${opt:-}" == optional ]]; then log "SKIP: ${host} (${consumer})"; continue; fi
   [[ -n "$got" ]] || die "lookup failed for ${host} (${consumer})"
+  # The optional row never dies and never admits a bad answer: one bad answer SKIPs the whole row.
+  if [[ "${opt:-}" == optional ]] && ! public_answers "$got"; then
+    log "SKIP: ${host} (${consumer}): the lookup returned ${why}; none of its addresses is admitted"
+    continue
+  fi
   while read -r ip; do
-    [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "lookup for ${host} returned '${ip}', not an IPv4 address"
-    # A public name that resolves into a private, loopback or link-local range would open the
-    # private network (git-data:22, the registry) or the metadata endpoint on tcp/443. Refuse.
-    case "$ip" in
-      10.*|127.*|169.254.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|0.*)
-        die "lookup for ${host} returned ${ip}, a private, loopback or link-local address" ;;
-    esac
+    reason="$(bad_answer "$ip")"
+    [[ -z "$reason" ]] || die "lookup for ${host} returned ${reason}"
     if [[ "$consumer" == bastion-heartbeat.service ]]; then beat_ips="${beat_ips:+$beat_ips, }$ip"
     elif [[ "$consumer" == bastion-kernel-marker.service ]]; then logs_ips="${logs_ips:+$logs_ips, }$ip"
     else ips="${ips:+$ips, }$ip"; fi

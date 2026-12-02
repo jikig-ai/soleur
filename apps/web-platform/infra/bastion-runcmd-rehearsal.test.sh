@@ -154,7 +154,7 @@ HB_HOST=uptime.betterstack.com
 HB_PATH=/api/v1/heartbeat/brh-beat       # the stub answers 200
 HB_PATH_404=/api/v1/heartbeat/brh-404    # the stub answers 404
 HB_ROWS=" B1 B2 B1-C HB404 "             # rows that reach the first beat (and the first marker post, #13157)
-LOGS_HOST=logs-ingest.fixture.test       # the kernel marker's Logs ingest stub (#13157); never a betterstackdata.com name
+LOGS_HOST=s0000001.fixture-region.betterstackdata.com  # the kernel marker's Logs ingest stub (#13157): the ingest shape the emitter requires, pinned to the stub by --add-host; id 0000001 is no source
 LOGS_TOKEN=BrhLogsTok3n0000              # synthesized; the stub answers 202 only to this bearer
 # The second beat: OnBootSec=60 can fire soon after the explicit first beat, so a pair 45 s apart can
 # take until OnUnitActiveSec's next elapse (measured from a 15 s boot: 105 s).
@@ -1238,7 +1238,7 @@ selftest_preds
 render() { # <template> <egress-sh> <out.yml> [sentry_ingest_host] [heartbeat path]
   assert_fixture_dir "$WORK"
   local inputs
-  inputs="$(printf '{ host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="%s", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_b64=base64encode(file("%s")), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=https://%s%s\\n"), bastion_heartbeat_b64=base64encode(file("%s")), bastion_kernel_marker_b64=base64encode(file("%s")), bastion_kernel_marker_env_b64=base64encode("LOGS_TOKEN=%s\\nLOGS_INGEST_URL=https://%s/\\n"), bastion_logs_ingest_host="%s" }' \
+  inputs="$(printf '{ host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="%s", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_b64=base64encode(file("%s")), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=https://%s%s\\n"), bastion_heartbeat_b64=base64encode(file("%s")), bastion_kernel_marker_b64=base64encode(file("%s")), bastion_kernel_marker_env_b64=base64encode("LOGS_TOKEN=%s\\nLOGS_INGEST_URL=https://%s/\\n"), bastion_betterstack_ingest_host="%s" }' \
     "$DSN" "${4:-$INGEST}" "$WORK/k/hk" "$WORK/k/hk.pub" "$2" "$HB_HOST" "${5:-$HB_PATH}" "$BEAT_SH" "$BKM_SH" "$LOGS_TOKEN" "$LOGS_HOST" "$LOGS_HOST")"
   printf 'templatefile("%s", %s)\n' "$1" "$inputs" | terraform -chdir="$WORK/tf" console > "$3.raw" 2> "$3.err" || return 1
   # (#13157) The STORED form the seed boots: bastion.tf's base64gzip(), through terraform's own function.
@@ -1259,6 +1259,10 @@ do_renders() {
   mkdir -p "$R"
   if render "$TPL" "$EGRESS_SH" "$R/real.yml"; then
     chk "render: the real template renders through terraform console and starts with #cloud-config" 0
+    # (#13157, Guard 5 row 4) The bytes every row seeds are the gzip bastion.tf stores (magic 1f8b), so a boot
+    # proves cloud-init's gzip decode; NoCloud would boot plain YAML too, so only this check tells them apart.
+    chk "render: the stored form the seed boots is gzip (magic 1f8b), not plain YAML" \
+      "$([ "$(head -c 2 "$R/real.yml.gz" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = 1f8b ]; echo $?)" "head=$(head -c 2 "$R/real.yml.gz" 2>/dev/null | od -An -tx1)"
     ROW_RENDER[B1]="$R/real.yml"; ROW_RENDER[B2]="$R/real.yml"; ROW_RENDER[B1-C]="$R/real.yml"
   else chk "render: the real template renders through terraform console and starts with #cloud-config" 1 "$(head -c 400 "$R/real.yml.err")"; fi
   mrow() { # <row> <label> <from> <to> <name>
@@ -1725,6 +1729,7 @@ gather() { # <row>: boots the row and copies its evidence out; never a verdict (
   [ -n "${ROW_RENDER[$row]:-}" ] || { echo "no render (its mutation did not land)" > "$RD/f/harness"; return 1; }
   # The bytes Hetzner holds (#13157): the gzip that bastion.tf's base64gzip() stores, base64-decoded.
   cp "${ROW_RENDER[$row]}.gz" "$RD/seed/user-data" || { echo "no stored (gzip) render for this row" > "$RD/f/harness"; return 1; }
+  [ "$(head -c 2 "$RD/seed/user-data" | od -An -tx1 | tr -d ' \n')" = 1f8b ] || { echo "the seeded user-data is not gzip (magic 1f8b)" > "$RD/f/harness"; return 1; }
   printf 'instance-id: i-brh-%s\nlocal-hostname: soleur-bastion\n' "$row" > "$RD/seed/meta-data"
   printf '%s\n' "${ROW_MODE[$row]}" > "$RD/uname-mode"
   chmod 0755 "$RD/seed" "$RD/out" "$RD/decoy" "$RD/hb" "$RD/logs"; chmod 0644 "$RD/seed/user-data" "$RD/seed/meta-data" "$RD/uname-mode"

@@ -11,8 +11,9 @@
 # it reports agreement it never checked.
 #
 # THE FLEET HAS SEVERAL SOURCES, DELIBERATELY, and their set is DERIVED from the
-# `BS_*_SOURCE_ID` constants in scripts/lib/betterstack-sources.sh (#13157), so a new
-# source is found without a hand edit here. `s2457081.eu-fsn-3` is the shared
+# `BS_*_SOURCE_ID` constants in scripts/lib/betterstack-sources.sh (#13157). A new
+# source still needs one hand edit here: its declaration floor in VAR_FLOOR (below),
+# which this suite fails without, so an unfloored source is never checked at floor 0. `s2457081.eu-fsn-3` is the shared
 # control/inngest source, `s2734275.eu-central-1a` the git-data source
 # (apps/web-platform/infra/git-data.tf), and the bastion's own source is declared in
 # apps/web-platform/infra/bastion.tf. So the property is NOT "one host repo-wide" --

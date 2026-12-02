@@ -34,8 +34,8 @@ locals {
   # addendum). PENDING MINT: the value below is a shape-valid placeholder until bootstrap.sh's mint
   # stage runs; scripts/betterstack-ingest-parity.test.sh carries the sentinel row that stays red
   # while it remains.
-  bastion_logs_ingest_url  = "https://s0000000.pending-mint.invalid/"
-  bastion_logs_ingest_host = regex("^https://([a-z0-9.-]+)/$", local.bastion_logs_ingest_url)[0]
+  bastion_betterstack_ingest_url  = "https://s0000000.pending-mint.invalid/"
+  bastion_betterstack_ingest_host = regex("^https://([a-z0-9.-]+)/$", local.bastion_betterstack_ingest_url)[0]
 
   # (#13157) The whole render, stored base64gzip'd (git-data.tf and ADR-080's decode chain: cloud-init
   # detects the gzip magic after Hetzner's base64 transport). The emitter and its env file pushed the
@@ -58,9 +58,9 @@ locals {
     bastion_heartbeat_b64     = base64encode(file("${path.module}/bastion-heartbeat.sh"))
     # (#13157) The kernel-marker emitter, its 0600 env file (base64 for the same reason as the
     # heartbeat's) and the Logs ingest host for the egress allowlist's one optional row.
-    bastion_kernel_marker_b64     = base64encode(file("${path.module}/bastion-kernel-marker.sh"))
-    bastion_kernel_marker_env_b64 = base64encode("LOGS_TOKEN=${var.bastion_betterstack_logs_token}\nLOGS_INGEST_URL=${local.bastion_logs_ingest_url}\n")
-    bastion_logs_ingest_host      = local.bastion_logs_ingest_host
+    bastion_kernel_marker_b64       = base64encode(file("${path.module}/bastion-kernel-marker.sh"))
+    bastion_kernel_marker_env_b64   = base64encode("LOGS_TOKEN=${var.bastion_betterstack_logs_token}\nLOGS_INGEST_URL=${local.bastion_betterstack_ingest_url}\n")
+    bastion_betterstack_ingest_host = local.bastion_betterstack_ingest_host
   })
   bastion_user_data = base64gzip(local.bastion_user_data_plain)
 }

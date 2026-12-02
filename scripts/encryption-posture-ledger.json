@@ -95,7 +95,7 @@
    "kind": "log-sink",
    "at_rest": {
     "mechanism": "provider-managed:betterstack-encrypted-at-rest",
-    "evidence": "Better Stack Logs encrypts stored log data at rest (Better Stack security documentation); source 2457081",
+    "evidence": "Better Stack Logs encrypts stored log data at rest (Better Stack security documentation); sources 2457081 (shared), 2734275 (git-data, soleur-git-data-prd) and soleur-bastion-logs-prd (bastion kernel marker, #13157; id in scripts/lib/betterstack-sources.sh BS_BASTION_SOURCE_ID)",
     "attestation_url": "https://betterstack.com/security",
     "retrieved_on": "2026-07-24",
     "defends_against": "physical-media compromise of the log store",

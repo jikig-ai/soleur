@@ -17,6 +17,13 @@ case "$-" in
   *x*) printf '[bastion-heartbeat] refusing to run under xtrace: it would print the heartbeat URL\n' >&2; exit 78 ;;
 esac
 umask 077
+# The PATH the script runs curl, sed, head and cat under is its own, as the kernel-marker emitter's; and the
+# credential URL is never exported: an inherited, exported URL or target would keep its export attribute through
+# the reassignments below and carry the URL into curl's environment.
+unset URL target
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+# TEST SEAM, honoured only under BASTION_HEARTBEAT_TEST=1 (no unit sets it): stub directories prepended to PATH.
+if [[ "${BASTION_HEARTBEAT_TEST:-}" == 1 && -n "${BASTION_HEARTBEAT_BIN_DIR:-}" ]]; then PATH="${BASTION_HEARTBEAT_BIN_DIR}:${PATH}"; fi
 
 ENV_FILE="${BASTION_HEARTBEAT_ENV:-/etc/soleur/bastion-heartbeat.env}"
 STAMP="${BASTION_EGRESS_STAMP:-/run/bastion-egress.ok}"

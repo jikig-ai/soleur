@@ -9,7 +9,7 @@ ADR-327 addenda of 2026-11-18, 2026-11-28, 2026-11-29 and 2026-11-30; this page 
 - **Resource list:** `tests/scripts/lib/bastion-resources.txt`. The job `-target`s exactly this list, and the birth gate admits nothing else.
 - **Cost:** EUR 5.99 per month (cx23 plus its primary IPv4). The owner's go on the real birth accepts it.
 - **State:** born 2026-11-28 (run 46196464336, verdict=ready). Never dispatch a second birth while it exists. If a plan wants to create it again, stop and take it to the owner ("Per-merge `host_creates` HALT" below). The one exception is the replace route's recovery arm, after a replace whose destroy landed ("Recovering a failed replace" below).
-- **Once born:** no role. sshd is masked and nothing dials it. Egress is DNS to the Hetzner resolvers, DHCP requests for `systemd-network`, NTP for `systemd-timesync`, the metadata endpoint for root, tcp/443 to the apt mirrors and Sentry ingest for root and `_apt`, and tcp/443 to `uptime.betterstack.com` for root only. The baseline drops everything else and no private address is reachable; the allowed Better Stack addresses are shared edges (ADR-327 addendum 2026-11-29), so this is not an exfiltration boundary. The sshd drop-in (for step 3) refuses root login and every forwarding but TCP. Whether its heartbeat (#13113) pages is live state ("Heartbeat" below).
+- **Once born:** no role. sshd is masked and nothing dials it. Egress is DNS to the Hetzner resolvers, DHCP requests for `systemd-network`, NTP for `systemd-timesync`, the metadata endpoint for root, tcp/443 to the apt mirrors and Sentry ingest for root and `_apt`, tcp/443 to `uptime.betterstack.com` for root only, and, on a host born from the #13157 template, tcp/443 to the bastion's Logs ingest host for root only (an optional row: a bad lookup of it empties that set and skips the kernel marker; "Kernel marker" below). The baseline drops everything else and no private address is reachable; the allowed Better Stack addresses are shared edges (ADR-327 addendum 2026-11-29), so this is not an exfiltration boundary. The sshd drop-in (for step 3) refuses root login and every forwarding but TCP. Whether its heartbeat (#13113) pages is live state ("Heartbeat" below).
 
 ## Birth
 
@@ -92,6 +92,7 @@ The replace destroys `soleur-bastion` and creates it again from the same templat
    - The tie is checked against the commit the run was dispatched at. A merge to `main` AFTER the dispatch does not stop the run, however long it waits for its approval: approve promptly, or cancel and rehearse again.
    - The TOCTOU step re-reads the API and the bastion firewall just before the apply. If the server's id, name, role label, status or private network changed since the plan, or the firewall's live `applied_to` holds a label selector or a server other than the pin, it aborts and nothing is applied.
    - A green run means the gated plan applied and the new server reported `fresh_boot_ready` after the run's anchor. The summary prints the new server id, the host key fingerprint and the private IP.
+4. **Delivery read (kernel marker).** About 5 minutes after the run reported READY, run the host-state read of "Kernel marker" below. Done is a `bastion` row reading `fresh` with `kernel_state=observed`, `age_hours=0`, and an `uptime_s` no larger than the seconds since the run reported READY (a larger uptime is the destroyed host's last row, not the new host's). Anything else: read the `kernel_marker_first_post` stage of this boot (read 3 of "Triage of a page") and the row's meaning in "Kernel marker".
 
 Nothing is destroyed by any refusal before the apply, but the closing words differ by step. Read the `::error::` line, not a fixed phrase:
 
@@ -130,7 +131,7 @@ After a failure, the run summary prints a `next dispatch` line. After a passed `
 
 ## Heartbeat
 
-`soleur-bastion-prd` (#13113). A 60 s timer (`bastion-heartbeat.timer`) beats while the egress allowlist was refreshed within 900 s (the refresh runs every 5 minutes, #13157). The monitor is created paused by the per-merge apply; nothing pages until D4 arms it. Period 60 s, grace 1200 s: silence pages the owner by email about 21 minutes after the last beat.
+`soleur-bastion-prd` (#13113). A 60 s timer (`bastion-heartbeat.timer`) beats while the egress allowlist was refreshed within 900 s, and the refresh runs every 5 minutes, on a host born from the #13157 template. A host born earlier refreshes every 15 minutes and allows 2700 s: the live host keeps those figures until the owner-gated replace of #13157 boots the new template (the kernel-marker delivery read, step 4 of "Replacing the bastion", shows that it has). The monitor is created paused by the per-merge apply; nothing pages until D4 arms it. Period 60 s, grace 1200 s: silence pages the owner by email about 21 minutes after the last beat.
 
 **The default act, for this whole section:** a reading with no act stated here means stop, change nothing and take it to the owner.
 
@@ -213,19 +214,20 @@ Three read-only reads. Run them in a clean shell. Each runs with only its read-o
    '
    ```
 
-3. **The boot trail.** `doppler run --no-fallback --only-secrets SENTRY_ISSUE_RO_TOKEN -p soleur -c prd -- scripts/sentry-issue.sh --host-events soleur-bastion --stage <stage> --start <start> --end <end>` (UTC, `YYYY-MM-DDTHH:MM:SS`, no `Z`). Stages: `runcmd_start`, `kernel_reboot`, `egress_load`, `heartbeat_first_beat`, `cloud_init_complete`, `fresh_boot_ready`, `fresh_boot_not_ready_<stage>`. Without `--stage` the reader returns fatal events only. The stages run on cloud-init's first boot, so a later reboot leaves no event: no new row is not evidence that the host did not reboot (the actions and metrics above are).
+3. **The boot trail.** `doppler run --no-fallback --only-secrets SENTRY_ISSUE_RO_TOKEN -p soleur -c prd -- scripts/sentry-issue.sh --host-events soleur-bastion --stage <stage> --start <start> --end <end>` (UTC, `YYYY-MM-DDTHH:MM:SS`, no `Z`). Stages: `runcmd_start`, `kernel_reboot`, `egress_load`, `heartbeat_first_beat`, `cloud_init_complete`, `fresh_boot_ready`, `fresh_boot_not_ready_<stage>`, and on a host born from the #13157 template `kernel_marker_timer` (fatal) and `kernel_marker_first_post` (a warning, so read it by name). Without `--stage` the reader returns fatal events only. The stages run on cloud-init's first boot, so a later reboot leaves no event: no new row is not evidence that the host did not reboot (the actions and metrics above are).
 
 **No server, or two.** None: a replace whose destroy landed, or a removed server; go to "Recovering a failed replace". Two: stop and take it to the owner.
 
 **`off`.** An action names no actor. Match its `started` time to a workflow run: an `apply-web-platform-infra.yml` `workflow_dispatch` run whose bastion job was running then (`gh run view <id> --json jobs`; the bastion workflows are called from it and have no runs of their own) is boot-verify or the cancel step, and that run's log holds the trail; then "Recovering a failed replace". No such run means a person, or the guest shut itself down: take it to the owner, with the action list, before any replace or power-on.
 
-**Running.** Before any replace, check that the fault is the host's own. A new host resolves the same four names at `egress_load`, so replacing during an upstream fault destroys a working bastion and the new one dies at that stage.
+**Running.** Before any replace, check that the fault is the host's own. A new host resolves the same four names at `egress_load`, so replacing during an upstream fault destroys a working bastion and the new one dies at that stage. A host born from the #13157 template also resolves its Logs ingest host, on the optional row.
 
-1. Resolve the four names through a public resolver. Each must answer with public IPv4. A private or link-local answer is itself a cause: the egress script refuses it.
+1. Resolve the names through a public resolver. Each of the four mandatory names must answer with public IPv4. A private or link-local answer is itself a cause: the egress script refuses it. The fifth, the Logs ingest host (read from `bastion.tf`), is not a cause of a page: any answer other than public IPv4 makes that row `SKIP`, which stops only the kernel marker ("Kernel marker" below).
 
    ```bash
    ingest="$(doppler run --no-fallback --only-secrets SENTRY_DSN -p soleur -c prd_terraform -- env -u SHELLOPTS -u BASH_ENV -u BASHOPTS bash --noprofile --norc -c 'h="${SENTRY_DSN#*@}"; printf "%s" "${h%%/*}"')"
-   for n in archive.ubuntu.com security.ubuntu.com "$ingest" uptime.betterstack.com; do
+   logs="$(sed -nE 's|^ *bastion_betterstack_ingest_url *= *"https://([a-z0-9.-]+)/"$|\1|p' apps/web-platform/infra/bastion.tf)"
+   for n in archive.ubuntu.com security.ubuntu.com "$ingest" uptime.betterstack.com "$logs"; do
      curl --disable -sS --fail --max-time 10 -H 'accept: application/dns-json' "https://cloudflare-dns.com/dns-query?name=$n&type=A" | jq -c --arg n "$n" '{name: $n, a: [.Answer[]? | select(.type == 1) | .data]}'
    done
    ```
@@ -233,9 +235,9 @@ Three read-only reads. Run them in a clean shell. Each runs with only its read-o
 2. Read `https://status.betterstack.com`, `https://status.sentry.io` and `https://status.hetzner.com`. An open incident on Better Stack's heartbeats or API, on Sentry's ingest, or on Hetzner Cloud's network or DNS fails this check; any other notice does not.
 3. Read a sibling Hetzner host's live beat: the status form above with `soleur-git-data-host-prd`. `paused=false status=up` passes. It supports only the Hetzner resolver path.
 4. **Any check fails:** do not replace. Wait, and read again.
-5. **All checks pass:** wait for two more refreshes (10 minutes). If it persists, read this boot's `heartbeat_first_beat` row (read 3): a code that D4 sends to the default act is the default act here too, since a replace does not cure it. Zero rows is not a code. Otherwise propose the replace of "Replacing the bastion" (`plan_only=true` first). Each of the two dispatches needs the owner's typed go. When the incident is a `/fail`, say in that request that a holder of the URL can send the same one and that a replace keeps the URL.
+5. **All checks pass:** wait for two more refreshes (10 minutes on a host born from the #13157 template, 30 minutes on a host born earlier; see "Heartbeat"). If it persists, read this boot's `heartbeat_first_beat` row (read 3): a code that D4 sends to the default act is the default act here too, since a replace does not cure it. Zero rows is not a code. Otherwise propose the replace of "Replacing the bastion" (`plan_only=true` first). Each of the two dispatches needs the owner's typed go. When the incident is a `/fail`, say in that request that a holder of the URL can send the same one and that a replace keeps the URL.
 
-A genuine `/fail` (`reason=egress_refresh_stale age_s=<n|unknown>`) means the host is up and the beat could not prove a refresh in the last 900 s. A number is the age of the last stamp: the refresh fails (a name does not resolve, nft refuses the batch) or can no longer write the stamp. `unknown` is a missing stamp after 900 s of uptime, an unreadable or future stamp, or an unreadable uptime. A host whose traffic continues with no beat and no `/fail` has lost the path to Better Stack itself: timer, DNS, or an address the frozen set no longer holds. These look the same from outside.
+A genuine `/fail` (`reason=egress_refresh_stale age_s=<n|unknown>`) means the host is up and the beat could not prove a refresh in the last 900 s (2700 s on a host born before the #13157 template). A number is the age of the last stamp: the refresh fails (a name does not resolve, nft refuses the batch) or can no longer write the stamp. `unknown` is a missing stamp after that many seconds of uptime, an unreadable or future stamp, or an unreadable uptime. A host whose traffic continues with no beat and no `/fail` has lost the path to Better Stack itself: timer, DNS, or an address the frozen set no longer holds. These look the same from outside.
 
 ### Recreating the monitor
 
@@ -250,11 +252,12 @@ A leaked URL (seen in a log, or an incident text the host did not send) is an ow
 ## Kernel marker
 
 The bastion reports its running kernel (#13157, ADR-327 addendum 2026-12-02). `bastion-kernel-marker.timer` runs
-`/usr/local/bin/bastion-kernel-marker.sh` 2 minutes after boot and every 6 hours; it posts one
+`/usr/local/sbin/bastion-kernel-marker.sh` 2 minutes after boot and every 6 hours; it posts one
 `SOLEUR_HOST_KERNEL v=1 role=bastion ...` row (no `host=`) to the bastion's own Logs source `soleur-bastion-logs-prd`, with
 the token read from `/etc/soleur/bastion-kernel-marker.env` (0600 root) and handed to curl on stdin. Its egress is the
-optional Logs row of `bastion-egress.sh` (set `soleur_egress_logs`, root only, tcp/443): a failed lookup of that one host
-logs `SKIP:` and degrades only the marker, never the heartbeat.
+optional Logs row of `bastion-egress.sh` (set `soleur_egress_logs`, root only, tcp/443): a lookup of that one host that
+answers nothing, or anything other than public IPv4, empties that set and logs `SKIP:` to the host's journal (nothing ships
+it); it degrades only the marker, never the heartbeat.
 
 Read it with the cve-exposure host-state helper (no SSH):
 
@@ -267,16 +270,48 @@ The `bastion` row reads, in the order a rollout passes through them:
 - `unknown source_marker=source-unreadable read_class=source-not-in-connection`: the source exists but the query connection
   does not cover it. Run the connection stage of the #13157 `bootstrap.sh` (its own typed go). Other `read_class` tokens:
   `transport` (retry later), `credentials-rejected` (the query credentials; see the `betterstack-log-query` runbook),
-  `reader-refusal` or `unparseable` (the reader; nothing on the bastion). None of them changes another host's row.
-- `silent`: the source is readable and has no report yet. Expected until the owner-gated replace boots a host from the
-  template that carries the emitter, and for up to 2 minutes after that boot.
+  `reader-refusal` or `unparseable` (the reader; nothing on the bastion), `table-not-isolated` (the helper's bastion table
+  pin equals the shared or the git-data table; a repository fault in the pins, fixed by a PR, nothing on the bastion),
+  `error-row` (the read returned error objects instead of rows; a vendor or reader fault, retry, then treat as
+  `unparseable`). None of them changes another host's row.
+- `source_marker=kern,invalid-marker` (on a `stale` row): the NEWEST bastion row fails the grammar while an older one
+  passes, so the reading is capped at `stale` and never reads `fresh` from the older row. Treat it like `invalid-marker`
+  below: an emitter/reader grammar drift, fixed by a PR.
+- `unknown source_marker=decode-failed`: the helper's own decode of the bastion rows failed. A reader fault, nothing on the
+  host; run the read again, and if it repeats, open an issue against `host-state.sh`.
+- `silent` before delivery: the source is readable and has no report yet. Expected until the owner-gated replace boots a
+  host from the template that carries the emitter, and for up to 2 minutes after that boot.
 - `unknown source_marker=invalid-marker`: rows with the bastion prefix exist and none passes the grammar. Treat as a fault in
   the emitter or a forged row.
 - `fresh` with `kernel_state=observed`: a valid report at most 48 hours old.
+- `stale` (the newest valid report is older than 48 hours), or `silent` again after a delivered replace (nothing in the last
+  7 days): the emitter stopped delivering. Its cause (exit 75, 78 or 65, or the egress `SKIP:`) sits in the bastion's journal,
+  which nothing ships; that is an accepted residual and the page for it is tracked in #13401. The liveness heartbeat stays
+  `up` through all of this, so it is no evidence about the marker. The checks, none of them on the host:
+  1. Resolve the Logs ingest host through a public resolver (the `logs=` line and loop of "Running" step 1 above). An empty,
+     private or non-IPv4 answer is the `SKIP:` cause.
+  2. `bash "$(git ls-files '*feat-one-shot-13157-bastion-kernel-marker/bootstrap.sh')" --stage verify` (a read stage; the
+     glob also finds it once the spec is archived): the Doppler key `BASTION_BETTERSTACK_LOGS_TOKEN` is present, its length,
+     and that the connection still reads the bastion table.
+  3. The ingest side, with the bastion's own token (a non-writing request; `INGEST_REFUSED_QUOTA` is the account quota, a
+     401 the token):
 
-The first post is attempted once during cloud-init. A failure is the Sentry warning stage `kernel_marker_first_post`, whose
-detail is the unit's `Result` and `ExecMainStatus` (75: the ingest answered other than 2xx; 78: a bad env file; 65: a refused
-line); it never fails the boot. A failure to enable the timer is the fatal stage `kernel_marker_timer`.
+     ```bash
+     url="$(sed -nE 's|^ *bastion_betterstack_ingest_url *= *"(https://[a-z0-9.-]+/)"$|\1|p' apps/web-platform/infra/bastion.tf)"
+     doppler run --no-fallback --only-secrets BASTION_BETTERSTACK_LOGS_TOKEN -p soleur -c prd_terraform -- \
+       env -u SHELLOPTS -u BASH_ENV -u BASHOPTS bash --noprofile --norc -c \
+       'BETTERSTACK_LOGS_TOKEN="$BASTION_BETTERSTACK_LOGS_TOKEN" BETTERSTACK_INGEST_URL="$1" exec bash scripts/betterstack-ingest-probe.sh' _ "$url"
+     ```
+
+  A quota or DNS cause clears without a replace. Otherwise the remedy is the owner-gated replace of "Replacing the bastion"
+  (`plan_only=true` first), whose first post reports its cause as `kernel_marker_first_post`.
+
+The first post is attempted once during cloud-init. A failure is the Sentry warning stage `kernel_marker_first_post`; read
+it with `scripts/sentry-issue.sh --host-events soleur-bastion --stage kernel_marker_first_post` (read 3 of "Triage of a
+page"). Its detail is the unit's `Result` and `ExecMainStatus` (75: the post did not land, from a transport or DNS failure,
+an empty egress set or a non-2xx answer; 78: a bad env file; 65: a refused line), the emitter's last journal line, and the
+egress `SKIP:` line when there is one; it never fails the boot. A failure to enable the timer is the fatal stage
+`kernel_marker_timer`.
 
 ## First-boot window
 

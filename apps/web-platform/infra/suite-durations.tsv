@@ -11,7 +11,7 @@ apps/web-platform/infra/apt-bounded.test.sh	38500	measured
 apps/web-platform/infra/arm-heartbeats.test.sh	127000	measured
 apps/web-platform/infra/audit-bwrap-uid.test.sh	500	measured
 apps/web-platform/infra/bastion-kernel-marker.test.sh	4000	floor
-apps/web-platform/infra/bastion.test.sh	4000	floor
+apps/web-platform/infra/bastion.test.sh	77000	estimate
 apps/web-platform/infra/betterstack-alert-structure.test.sh	350000	measured
 apps/web-platform/infra/bwrap-userns-sysctl.test.sh	0	measured
 apps/web-platform/infra/canary-bundle-claim-check.test.sh	6000	measured

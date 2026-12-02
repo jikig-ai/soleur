@@ -280,6 +280,9 @@ EW_SITES = ("systemctl enable --now nftables.service || { _egress_why; exit 1; }
 # The reads _egress_why makes (journalctl --sync, the reason read, three systemctl show, the unit's
 # last line): each must START its statement or command substitution with `timeout 10 ` (CTO Q29).
 EW_READS = 6
+# The kernel marker's first-post failure arm (#13157): its bounded journal reads are the one exception.
+KM_ARM_OPEN = "timeout 90 systemctl start bastion-kernel-marker.service || {"
+KM_ARM_CLOSE = '_emit "soleur-cloud-init boot stage" kernel_marker_first_post warning'
 EW_TOKEN = re.compile(r"(?<![\w-])(journalctl|systemctl)(?![\w-])")
 EW_BOUNDED = re.compile(r"(?:^|\$\()timeout 10 (journalctl|systemctl)(?![\w-])")
 OPENERS = {"if", "case", "while", "until", "for", "{"}
@@ -308,7 +311,9 @@ def egresswhy(render):
     item's top level (a copy inside a function, brace group, subshell or `if` never runs on the failure
     path), nothing else reads the journal, and every read inside _egress_why is bounded by
     `timeout 10`: a reverted site falls back to systemd boilerplate with every other suite green, and
-    an unbounded read can hang the fatal away (CTO Q29)."""
+    an unbounded read can hang the fatal away (CTO Q29). The one other reader is the kernel marker's
+    first-post failure arm (#13157), from its `systemctl start` to its kernel_marker_first_post warning,
+    and only with every read `timeout 10`-bounded (that arm is a warning; a hang would stall the boot)."""
     bad = []
     doc, _ = load_render(render)
     items = [str(i) for i in doc.get("runcmd") or []]
@@ -327,6 +332,7 @@ def egresswhy(render):
         if dep is not None and top != 1:
             bad.append("the egress_load item carries %d top-level copies of '%s' (expected 1; a copy inside a function, brace group, subshell or if never runs on the failure path)" % (top, site))
     inside = False
+    in_km = False
     fns = 0
     body = []
     for it in items:
@@ -337,8 +343,17 @@ def egresswhy(render):
             if inside and l == "}":
                 inside = False
                 continue
+            if l == KM_ARM_OPEN:
+                in_km = True
+                continue
+            if in_km and l.startswith(KM_ARM_CLOSE):
+                in_km = False
+                continue
             if inside:
                 body.append(l)
+            elif in_km and re.search(r"\bjournalctl\b", l):
+                if len(EW_TOKEN.findall(l)) != len(EW_BOUNDED.findall(l)):
+                    bad.append("an unbounded journalctl in the kernel_marker_first_post arm (every read begins with `timeout 10 `): %s" % l)
             elif re.search(r"\bjournalctl\b", l):
                 bad.append("journalctl outside _egress_why: %s" % l)
     if fns != 1:

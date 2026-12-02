@@ -38,6 +38,21 @@ PASS=0; FAIL=0
 pass() { PASS=$((PASS + 1)); echo "  [ok] $1"; }
 fail() { FAIL=$((FAIL + 1)); echo "  [FAIL] $1"; }
 chk() { if eval "$2"; then pass "$1"; else fail "$1 (rc=${RC:-?}) :: $(tail -c 700 <<<"${OUT:-}" | tr '\n' '|')"; fi; } # chk <label> <condition>
+# INSTRUMENT SELF-TEST: drive chk once with a true and once with a false condition and refuse to go on unless
+# exactly one PASS and one FAIL were counted. A neutered chk (`if true`), pass() or fail() otherwise turns every
+# row below into a vacuous pass, and the PASS floor alone cannot see it.
+_p0=$PASS; _f0=$FAIL
+chk "instrument self-test (must pass)" 'true' >/dev/null
+chk "instrument self-test (must fail)" 'false' >/dev/null
+if [[ "$PASS" -ne $((_p0 + 1)) || "$FAIL" -ne $((_f0 + 1)) ]]; then printf 'HARNESS: chk/pass/fail are neutered (PASS %s->%s, FAIL %s->%s)\n' "$_p0" "$PASS" "$_f0" "$FAIL" >&2; exit 2; fi
+PASS=$_p0; FAIL=$_f0; pass "instrument: chk passes a true condition and fails a false one"
+
+# The control and git-data tables, read from the repo's identity module exactly as bootstrap.sh reads them.
+SOURCES_LIB="${REPO_ROOT}/scripts/lib/betterstack-sources.sh"
+lib_t() { sed -n "s/^$1=\"\\([a-z0-9_]*\\)\"\$/\\1/p" "$SOURCES_LIB" | tail -1; }
+CONTROL_T="$(lib_t BS_CONTROL_TABLE)"; GIT_T="$(lib_t BS_GIT_DATA_TABLE)"
+[[ "$CONTROL_T" =~ ^t520508_ && "$GIT_T" =~ ^t520508_ ]] || { printf 'HARNESS: control or git-data table not found in %s\n' "$SOURCES_LIB" >&2; exit 2; }
+BKM_T=t520508_soleur_bastion_logs_prd_logs
 
 # the sentinels (each distinct, each greppable)
 API_TOK=ApiTok3nSentinel0001; SRC_TOK=SrcTok3nSentinel0002; NEW_PASS=NewPassSentinel0003; NEW_USER=newuser_sentinel_0004
@@ -57,7 +72,7 @@ D="$STUB_D/doppler"; mkdir -p "$D"
 args=" $* "
 [[ "$args" == *" -p soleur "* && "$args" == *" -c prd_terraform "* ]] || exit 1
 case "$1 $2" in
-  "secrets get") [[ -f "$D/$3" ]] || exit 1; cat "$D/$3"; printf '\n' ;;
+  "secrets get") [[ ! -e "$STUB_D/flag.doppler-get-fail.$3" && -f "$D/$3" ]] || exit 1; cat "$D/$3"; printf '\n' ;;
   "secrets --only-names") ls "$D" | jq -R . | jq -s 'map({(.): {}}) | add // {}' ;;
   "secrets set") [[ ! -e "$STUB_D/flag.doppler-set-fail" ]] || exit 1; cat > "$D/$3"; printf 'set %s\n' "$3" >> "$STUB_D/writes.log" ;;
   "secrets upload")
@@ -97,6 +112,9 @@ case "$m $url" in
     [[ "$bearer" == "$(cat "$STUB_D/doppler/BETTERSTACK_API_TOKEN" 2>/dev/null)" ]] && code=200 || code=401
     page="$(sed -n 's/.*page=\([0-9]*\)&.*/\1/p' <<<"$url")"
     if [[ "$page" == 1 ]]; then body="$(cat "$F/sources.json")"; else body='{"data":[]}'; fi ;;
+  "GET https://telemetry.betterstack.com/api/v2/sources/"*)
+    [[ "$bearer" == "$(cat "$STUB_D/doppler/BETTERSTACK_API_TOKEN" 2>/dev/null)" ]] && code=200 || code=401
+    [[ "${url##*/}" == 9900001 ]] && body="$(cat "$F/created.json")" || code=404 ;;
   "POST https://telemetry.betterstack.com/api/v2/sources")
     cp "$data" "$STUB_D/create-request.json"
     code="$(cat "$F/create.code" 2>/dev/null || echo 201)"; body="$(cat "$F/created.json")" ;;
@@ -104,7 +122,7 @@ case "$m $url" in
   "POST https://logs.betterstack.com/api/v1/connections") code="$(cat "$F/conn.code" 2>/dev/null || echo 201)"; body="$(cat "$F/conn.json")" ;;
   "POST https://s"*".betterstackdata.com/")
     [[ "$bearer" == "$(cat "$STUB_D/doppler/BASTION_BETTERSTACK_LOGS_TOKEN" 2>/dev/null)" ]] && code=202 || code=401
-    cp "$data" "$STUB_D/probe-request.json" ;;
+    [[ -e "$F/probe.drop" ]] || cp "$data" "$STUB_D/probe-request.json" ;;
   *) code=404 ;;
 esac
 printf '%s' "$body" > "$out"
@@ -127,7 +145,7 @@ make_repo() { # <repo-dir>
   local r="$1"
   mkdir -p "$r/$(dirname "$REL")" "$r/scripts/lib"
   cp "$SCRIPT_SRC" "$r/$REL"
-  cp "$CLASSIFY" "$r/scripts/lib/"
+  cp "$CLASSIFY" "$SOURCES_LIB" "$r/scripts/lib/"
   cat > "$r/scripts/betterstack-query.sh" <<'RD'
 #!/usr/bin/env bash
 # stub reader: records which table and which credential (by sha prefix) asked; never prints a credential
@@ -136,6 +154,8 @@ sql="$1"
 printf 'table=%s pass=%s\n' "$t" "$(printf '%s' "${BETTERSTACK_QUERY_PASSWORD:-}" | sha256sum | cut -c1-12)" >> "$STUB_D/reader.log"
 [[ -n "${BETTERSTACK_QUERY_PASSWORD:-}" ]] || exit 3
 if [[ -f "$STUB_D/fx/reader.fail.$t" ]]; then cat "$STUB_D/fx/reader.fail.$t"; exit 22; fi
+p12="$(printf '%s' "${BETTERSTACK_QUERY_PASSWORD:-}" | sha256sum | cut -c1-12)"
+if [[ -f "$STUB_D/fx/blind.$p12" ]] && grep -qxF "$t" "$STUB_D/fx/blind.$p12"; then printf 'Code: 81. DB::Exception: CLUSTER_DOESNT_EXIST\n'; exit 22; fi
 case "$sql" in
   *"nonce="*) n=0; nonce="$(sed -n 's/.*nonce=\([0-9a-f]*\).*/\1/p' <<<"$sql")"
     grep -q "nonce=${nonce}" "$STUB_D/probe-request.json" 2>/dev/null && n=1
@@ -195,6 +215,11 @@ approve() {
   ALLOUT+="$OUT"$'\n'; ARGV_ALL+="$(cat "$STUB_D/argv.log")"$'\n'
 }
 has() { grep -qF -- "$1" <<<"$OUT"; }
+# blind_old: the password Doppler holds at world start belongs to a connection that predates the bastion
+# source, so it cannot read the bastion table (the real pre-connection state).
+blind_old() { printf '%s\n' "$BKM_T" > "$STUB_D/fx/blind.$(printf '%s' "$OLD_PASS" | sha256sum | cut -c1-12)"; }
+settle() { jq -rs '[.[] | select(.phase == "settle")] | last | "\(.outcome) \(.exit_code)"' "$W/ledger.jsonl" 2>/dev/null; }
+posts() { grep -c "^curl .*-X POST" "$STUB_D/argv.log"; }
 writes() { cat "$STUB_D/writes.log"; }
 ALLOUT=""; ARGV_ALL=""
 
@@ -208,30 +233,49 @@ chk "mint plan: two operations, no credential read, no network" '[[ $RC -eq 0 &&
 D_MINT="$(digest)"
 run --stage mint
 chk "mint plan digest is deterministic" '[[ -n "$D_MINT" && "$(digest)" == "$D_MINT" ]]'
+chk "mint rollback names the vendor DELETE (stdin bearer) and the Doppler delete with its stdout discarded" 'has "SOLEUR_BOOTSTRAP_ROLLBACK stage=mint text=Delete the source with an owner-gated DELETE https://telemetry.betterstack.com/api/v2/sources/<source_id>" && has "doppler secrets delete BASTION_BETTERSTACK_LOGS_TOKEN -p soleur -c prd_terraform --yes > /dev/null"'
 run --stage connection
 chk "connection plan: six operations (connection, probe, one Doppler upload, three repo secrets), no stub" '[[ $RC -eq 0 && "$(ops)" -eq 6 && ! -s "$STUB_D/argv.log" ]] && has "op=doppler-secrets-upload" && [[ "$(grep -c "op=gh-secret-set" <<<"$OUT")" -eq 3 ]]'
+chk "connection rollback names the Doppler configs-logs rollback, connection-resync and the connection DELETE" 'has "doppler configs logs rollback <log-id> -p soleur -c prd_terraform" && has "run the connection-resync stage" && has "DELETE https://logs.betterstack.com/api/v1/connections/<id>"'
 D_CONN="$(digest)"
 run --stage connection-resync
 chk "connection-resync plan: only the three repo secrets, and a different digest" '[[ $RC -eq 0 && "$(ops)" -eq 3 && "$(digest)" != "$D_CONN" && ! -s "$STUB_D/argv.log" ]] && ! has "op=create-sql-connection"'
 run --stage connection --resume
 chk "an unknown flag (the old --resume) is refused before anything runs" '[[ $RC -eq 1 && ! -s "$STUB_D/argv.log" ]] && has "Unknown argument: --resume"'
 run --stage mint
-chk "the static mint plan says the apply refuses when the source already exists" 'has "the apply refuses before any write (SOLEUR_BKM_MINT_REFUSED reason=source-exists)"'
+chk "the static mint plan says the apply refuses when the source already exists, and resumes a source without its key" 'has "the apply refuses before any write (SOLEUR_BKM_MINT_REFUSED reason=source-exists)" && has "SOLEUR_BKM_MINT_RESUME"'
 run --stage mint --apply
 chk "an apply without a digest is refused before anything runs" '[[ $RC -ne 0 && ! -s "$STUB_D/argv.log" ]] && has "SOLEUR_BOOTSTRAP_PLAN_DIGEST_REQUIRED"'
+# THE GATE (A3): every apply row below goes through approve(), which mints a real receipt, so without these two
+# rows a removed soleur_op_stage_gate would leave the suite green.
+run --stage mint --apply --plan-digest 0000000000000000000000000000000000000000000000000000000000000000
+chk "gate: a wrong digest with no receipt exits 75 PLAN_DRIFT with zero vendor calls and zero writes" '[[ $RC -eq 75 && ! -s "$STUB_D/argv.log" && ! -s "$STUB_D/writes.log" ]] && has "SOLEUR_BOOTSTRAP_PLAN_DRIFT stage=mint"'
+run --stage connection --apply --plan-digest "$D_CONN"
+chk "gate: the right digest with no receipt exits 75 APPROVAL_REQUIRED with zero vendor calls and zero writes" '[[ $RC -eq 75 && ! -s "$STUB_D/argv.log" && ! -s "$STUB_D/writes.log" ]] && has "SOLEUR_BOOTSTRAP_APPROVAL_REQUIRED stage=connection"'
 OUT="$(env "${UNSET_ENV[@]}" "${CHILD_ENV[@]}" bash -x "$S" --list </dev/null 2>&1)"; RC=$?
 chk "xtrace is refused (78)" '[[ $RC -eq 78 ]]'
 OUT="$(env "${UNSET_ENV[@]}" "${CHILD_ENV[@]}" BASH_XTRACEFD=2 bash "$S" --list </dev/null 2>&1)"; RC=$?
 chk "a set BASH_XTRACEFD is refused (78)" '[[ $RC -eq 78 ]] && has "BASH_XTRACEFD"'
+OUT="$(env "${UNSET_ENV[@]}" "${CHILD_ENV[@]}" SOLEUR_BKM_PROBE_WAIT_S='a[$(touch "$STUB_D/injected")]' bash "$S" --stage connection </dev/null 2>&1)"; RC=$?
+chk "a non-numeric probe wait is refused (64) and never evaluated" '[[ $RC -eq 64 && ! -e "$STUB_D/injected" && ! -s "$STUB_D/argv.log" ]] && has "SOLEUR_BKM_BAD_ENV"'
+OUT="$(env "${UNSET_ENV[@]}" "${CHILD_ENV[@]}" SOLEUR_BKM_PROBE_STEP_S=0 bash "$S" --stage connection </dev/null 2>&1)"; RC=$?
+chk "a zero probe step is refused (64)" '[[ $RC -eq 64 ]] && has "SOLEUR_BKM_BAD_ENV"'
 
 echo "== preflight (read) =="
 world pre-absent 0 0; run --stage preflight
 chk "preflight: nothing minted reads absent" '[[ $RC -eq 0 ]] && has "SOLEUR_BKM_PREFLIGHT state=absent sources_named=0 doppler_key=absent"'
 chk "preflight writes nothing" '[[ ! -s "$STUB_D/writes.log" ]]'
+chk "preflight: no source GET carries -X (a read is not a method override)" '! grep -q "^curl .*-X GET" "$STUB_D/argv.log"'
 world pre-partial 1 0; run --stage preflight
-chk "preflight: a source without the key reads partial, with the pins" '[[ $RC -eq 0 ]] && has "state=partial" && has "SOLEUR_BKM_PINS source_id=9900001 table=t520508_soleur_bastion_logs_prd_logs table_s3=t520508_soleur_bastion_logs_prd_s3 ingest_url=https://s9900001.eu-central-1a.betterstackdata.com/"'
+chk "preflight: a source without the key reads partial, prints NO pin, and names the mint resume" '[[ $RC -eq 0 ]] && has "state=partial" && ! has "SOLEUR_BKM_PINS" && has "SOLEUR_BKM_PREFLIGHT next=mint reason=source-without-key"'
 world pre-present 1 1; run --stage preflight
-chk "preflight: source and key read present" '[[ $RC -eq 0 ]] && has "state=present sources_named=1 doppler_key=present"'
+chk "preflight: source and key read present, with the pins" '[[ $RC -eq 0 ]] && has "state=present sources_named=1 doppler_key=present" && has "SOLEUR_BKM_PINS source_id=9900001 table=t520508_soleur_bastion_logs_prd_logs table_s3=t520508_soleur_bastion_logs_prd_s3 ingest_url=https://s9900001.eu-central-1a.betterstackdata.com/ data_region=eu-central-1a logs_retention=90"'
+world pre-junk 1 0; printf '{"data":["junk",%s]}' "$SRC_ROW" > "$STUB_D/fx/sources.json"; run --stage preflight
+chk "preflight: a page with a non-object entry fails (never a silent short list), through STAGE_FAILED" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_SOURCES_READ http=200 shape=unexpected" && has "SOLEUR_BOOTSTRAP_STAGE_FAILED stage=preflight rc=1" && ! has "state=absent"'
+approve mint
+chk "mint: a junk page refuses before any create (never mints twice)" '[[ $RC -ne 0 && "$(posts)" -eq 0 && ! -s "$STUB_D/writes.log" ]]'
+world pre-notoken 0 0; rm -f "$STUB_D/doppler/BETTERSTACK_API_TOKEN"; run --stage preflight
+chk "preflight: an unreadable API token says so, sends nothing, and settles failed" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_SOURCES_READ http=token-unreadable" && ! grep -q "^curl " "$STUB_D/argv.log" && [[ "$(settle)" == "failed 1" ]]'
 
 echo "== mint (write, through the real approval hook) =="
 world mint 0 0; approve mint
@@ -239,32 +283,51 @@ chk "mint: the source is created and the token stored, verified by digest" '[[ $
 chk "mint: the create request is http, eu-central-1a, 90 days, the exact name" '[[ "$(jq -c . "$STUB_D/create-request.json")" == "{\"name\":\"soleur-bastion-logs-prd\",\"platform\":\"http\",\"data_region\":\"eu-central-1a\",\"logs_retention\":90}" ]]'
 chk "mint: prints the four pins" 'has "SOLEUR_BKM_PINS source_id=9900001 table=t520508_soleur_bastion_logs_prd_logs"'
 chk "mint: the token reached Doppler on stdin (one set call, nothing on argv)" '[[ "$(writes)" == "set BASTION_BETTERSTACK_LOGS_TOKEN" ]]'
-world mint-exists 1 0; approve mint
-chk "mint refuses when the source already exists, before any write" '[[ $RC -ne 0 ]] && has "SOLEUR_BKM_MINT_REFUSED reason=source-exists" && [[ ! -s "$STUB_D/writes.log" ]] && ! grep -q "^curl.*-X POST" "$STUB_D/argv.log"'
-world mint-422 0 0; printf 422 > "$STUB_D/fx/create.code"; printf '{"errors":"bad","token":"%s"}' "$SRC_TOK" > "$STUB_D/fx/created.json"; approve mint
-chk "mint: a 4xx stops before Doppler and its body is printed without the token" '[[ $RC -ne 0 ]] && has "SOLEUR_BKM_MINT_FAILED http=422" && [[ ! -s "$STUB_D/writes.log" ]] && ! grep -qF "$SRC_TOK" <<<"$OUT"'
+world mint-exists 1 1; approve mint
+chk "mint refuses when the source and its key exist, before any write, and settles refused" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_MINT_REFUSED reason=source-exists" && [[ ! -s "$STUB_D/writes.log" && "$(posts)" -eq 0 && "$(settle)" == "refused 1" ]] && ! has "SOLEUR_BOOTSTRAP_STAGE_FAILED"'
+world mint-resume 1 0; approve mint
+chk "mint: a source without its key RESUMES: the token is re-read from the vendor and stored, nothing is created" '[[ $RC -eq 0 ]] && has "SOLEUR_BKM_MINT_RESUME source_id=9900001 reason=source-without-key" && has "SOLEUR_BKM_MINTED" && [[ "$(cat "$STUB_D/doppler/BASTION_BETTERSTACK_LOGS_TOKEN")" == "$SRC_TOK" && "$(posts)" -eq 0 && "$(writes)" == "set BASTION_BETTERSTACK_LOGS_TOKEN" ]] && grep -q "^curl .*--url https://telemetry.betterstack.com/api/v2/sources/9900001$" "$STUB_D/argv.log"'
+world mint-422 0 0; printf 422 > "$STUB_D/fx/create.code"; printf '{"errors":"bad","token":"%s","username":"%s"}' "$SRC_TOK" "$NEW_USER" > "$STUB_D/fx/created.json"; approve mint
+chk "mint: a 4xx stops before Doppler, says nothing was created, and its body is printed without the token or a username" '[[ $RC -ne 0 ]] && has "SOLEUR_BKM_MINT_FAILED http=422" && has "no source was created" && [[ ! -s "$STUB_D/writes.log" ]] && ! grep -qF "$SRC_TOK" <<<"$OUT" && ! grep -qF "$NEW_USER" <<<"$OUT"'
+world mint-000 0 0; printf 000 > "$STUB_D/fx/create.code"; approve mint
+chk "mint: a create with no answer (000) says the source MAY have been created and points at preflight" '[[ $RC -ne 0 ]] && has "SOLEUR_BKM_MINT_FAILED http=000" && has "MAY have been created" && ! has "no source was created" && has "AFTER it may have changed production"'
 world mint-badtok 0 0; printf '{"data":{"id":"9900001","attributes":{"name":"soleur-bastion-logs-prd","table_name":"t","ingesting_host":"s9900001.eu-central-1a.betterstackdata.com","token":"bad\"tok"}}}' > "$STUB_D/fx/created.json"; approve mint
-chk "mint: a token outside ^[A-Za-z0-9]+$ exits 78 and is never stored" '[[ $RC -eq 78 ]] && has "SOLEUR_BKM_TOKEN_REFUSED reason=charset" && [[ ! -s "$STUB_D/writes.log" ]]'
+chk "mint: a token outside ^[A-Za-z0-9]+$ is never stored, exits 1 (not the xtrace code 78), and the trap says production may have changed" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_TOKEN_REFUSED reason=charset" && [[ ! -s "$STUB_D/writes.log" ]] && has "SOLEUR_BOOTSTRAP_STAGE_FAILED stage=mint rc=1" && has "AFTER it may have changed production: the Better Stack source soleur-bastion-logs-prd may have been created" && [[ "$(settle)" == "failed 1" ]]'
+world mint-dset 0 0; touch "$STUB_D/flag.doppler-set-fail"; approve mint
+chk "mint: a failed Doppler write raises the may-have-landed sentence" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_DOPPLER_WRITE_FAILED" && has "A credential may already have been written" && [[ "$(settle)" == "failed 1" ]]'
 
 echo "== verify (read) =="
 world verify 1 1; run --stage verify
-chk "verify: one source, retention 90, key present by length, connection count, both tables read" '[[ $RC -eq 0 ]] && has "SOLEUR_BKM_VERIFY doppler_key=present length=${#SRC_TOK}" && has "connections=2" && has "SOLEUR_BKM_CONNECTION ok"'
-chk "verify: both tables were read through the Doppler credentials" '[[ "$(grep -c "table=t520508_soleur_bastion_logs_prd_logs" "$STUB_D/reader.log")" -ge 1 && "$(grep -c "table=t520508_soleur_inngest_vector_prd_3_logs" "$STUB_D/reader.log")" -ge 1 ]]'
-world verify-stale 1 1; printf 'Code: 81. DB::Exception: CLUSTER_DOESNT_EXIST\n' > "$STUB_D/fx/reader.fail.t520508_soleur_bastion_logs_prd_logs"; run --stage verify
-chk "verify: a connection that cannot see the bastion table reports source-not-in-connection" '[[ $RC -ne 0 ]] && has "SOLEUR_BKM_CONNECTION not-ok table=t520508_soleur_bastion_logs_prd_logs read_class=source-not-in-connection"'
+chk "verify: one source, retention 90, key present by length, connection ids, every table read" '[[ $RC -eq 0 ]] && has "SOLEUR_BKM_VERIFY doppler_key=present length=${#SRC_TOK}" && has "connections=2" && has "SOLEUR_BKM_VERIFY connection_ids=1,2 recorded_connection=unknown" && has "SOLEUR_BKM_CONNECTION ok"'
+chk "verify: no local rotation stamp prints repo_secrets_rotated=unknown, never silence" 'has "SOLEUR_BKM_VERIFY repo_secrets_rotated=unknown reason=no-local-rotation-stamp"'
+chk "verify: the bastion, control and git-data tables were read through the Doppler credentials" 'grep -q "table=$BKM_T " "$STUB_D/reader.log" && grep -q "table=$CONTROL_T " "$STUB_D/reader.log" && grep -q "table=$GIT_T " "$STUB_D/reader.log"'
+world verify-stale 1 1; blind_old; run --stage verify
+chk "verify after mint, before connection: rc 0, state=minted, next=connection (not a failure)" '[[ $RC -eq 0 ]] && has "SOLEUR_BKM_VERIFY state=minted connection=not-covering next=connection" && has "SOLEUR_BOOTSTRAP_STAGE_OK stage=verify"'
+world verify-ctl 1 1; printf 'Code: 81. DB::Exception: CLUSTER_DOESNT_EXIST\n' > "$STUB_D/fx/reader.fail.$CONTROL_T"; run --stage verify
+chk "verify: a control-table read failure fails the stage through STAGE_FAILED and a failed settle line" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_CONNECTION not-ok table=$CONTROL_T read_class=source-not-in-connection" && has "SOLEUR_BOOTSTRAP_STAGE_FAILED stage=verify rc=1" && has "Stopped during stage verify" && [[ "$(settle)" == "failed 1" ]]'
+world verify-gd 1 1; printf 'Code: 81. DB::Exception: CLUSTER_DOESNT_EXIST\n' > "$STUB_D/fx/reader.fail.$GIT_T"; run --stage verify
+chk "verify: a git-data-table read failure fails the stage" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_CONNECTION not-ok table=$GIT_T"'
+world verify-nokey 1 0; run --stage verify
+chk "verify: a source without its key names the mint resume" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_VERIFY doppler_key=absent next=mint"'
 
 echo "== connection (write, its own go) =="
-world conn 1 1; approve connection
+world conn 1 1; blind_old; approve connection
 NEWP="$(printf '%s' "$NEW_PASS" | sha256sum | cut -c1-12)"
-chk "connection: created, probe seen, Doppler rotated (one upload, digest-verified), repo secrets synced" '[[ $RC -eq 0 ]] && has "SOLEUR_BKM_CONNECTION_CREATED id=555001" && has "SOLEUR_BKM_PROBE seen=yes" && has "SOLEUR_BKM_DOPPLER_ROTATED keys=3 verified=digest" && has "SOLEUR_BKM_REPO_SECRETS_SYNCED names=3"'
+chk "connection: created, probe seen, Doppler rotated (one upload, digest-verified), repo secrets synced" '[[ $RC -eq 0 ]] && has "SOLEUR_BKM_CONNECTION_PRECHECK doppler=not-ok table=$BKM_T read_class=source-not-in-connection" && has "SOLEUR_BKM_CONNECTION_CREATED id=555001" && has "SOLEUR_BKM_PROBE seen=yes" && has "SOLEUR_BKM_DOPPLER_ROTATED keys=3 verified=digest" && has "SOLEUR_BKM_REPO_SECRETS_SYNCED names=3"'
 chk "connection: the probe row carries this run nonce, never the reader marker prefix" '[[ "$(jq -r .message "$STUB_D/probe-request.json")" =~ ^SOLEUR_BOOTSTRAP_PROBE\ v=1\ source=bastion\ nonce=[0-9a-f]{16}$ ]]'
-chk "connection: the read-back used the NEW credentials" 'grep -q "pass=$NEWP" "$STUB_D/reader.log"'
+chk "connection: the read-back used the NEW credentials, on all three tables" 'grep -q "table=$BKM_T pass=$NEWP" "$STUB_D/reader.log" && grep -q "table=$CONTROL_T pass=$NEWP" "$STUB_D/reader.log" && grep -q "table=$GIT_T pass=$NEWP" "$STUB_D/reader.log"'
 chk "connection: Doppler and the repo secrets hold the new values" '[[ "$(cat "$STUB_D/doppler/BETTERSTACK_QUERY_PASSWORD")" == "$NEW_PASS" && "$(cat "$STUB_D/gh/BETTERSTACK_QUERY_PASSWORD")" == "$NEW_PASS" && "$(cat "$STUB_D/gh/BETTERSTACK_QUERY_USERNAME")" == "$NEW_USER" ]]'
 chk "connection: exactly one Doppler upload call, then three repo-secret writes" '[[ "$(grep -c "^doppler secrets upload" "$STUB_D/argv.log")" -eq 1 && "$(grep -c "^gh-set" "$STUB_D/writes.log")" -eq 3 && "$(grep -c "^set " "$STUB_D/writes.log")" -eq 0 ]]'
-world conn-stale 1 1; printf 'Code: 81. DB::Exception: CLUSTER_DOESNT_EXIST\n' > "$STUB_D/fx/reader.fail.t520508_soleur_inngest_vector_prd_3_logs"; approve connection
-chk "connection: a control-table read that fails stops before any rotation" '[[ $RC -ne 0 ]] && has "read_class=source-not-in-connection" && has "Nothing was rotated." && [[ "$(cat "$STUB_D/doppler/BETTERSTACK_QUERY_PASSWORD")" == "$OLD_PASS" ]] && ! grep -q "upload\|gh-set" "$STUB_D/writes.log"'
+: > "$STUB_D/argv.log"; : > "$STUB_D/writes.log"; approve connection
+chk "connection re-run after success: refused already-reads-both before any create, no write" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_CONNECTION_REFUSED reason=already-reads-both" && ! grep -q "^curl .*-X POST.*api/v1/connections" "$STUB_D/argv.log" && [[ ! -s "$STUB_D/writes.log" && "$(settle)" == "refused 1" ]]'
+world conn-stale 1 1; blind_old; printf 'Code: 81. DB::Exception: CLUSTER_DOESNT_EXIST\n' > "$STUB_D/fx/reader.fail.$CONTROL_T"; approve connection
+chk "connection: a control-table read that fails stops before any rotation and names the orphan" '[[ $RC -ne 0 ]] && has "read_class=source-not-in-connection" && has "Nothing was rotated." && has "SOLEUR_BKM_CONNECTION_ORPHAN id=555001" && [[ "$(cat "$STUB_D/doppler/BETTERSTACK_QUERY_PASSWORD")" == "$OLD_PASS" ]] && ! grep -q "upload\|gh-set" "$STUB_D/writes.log"'
+world conn-orphan 1 1; blind_old; touch "$STUB_D/fx/probe.drop"; approve connection
+chk "connection: a probe never seen names the orphan id and its exact DELETE, rotates nothing, and the trap says production may have changed" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_PROBE seen=no" && has "SOLEUR_BKM_CONNECTION_ORPHAN id=555001" && has "-X DELETE -K - --url https://logs.betterstack.com/api/v1/connections/555001" && has "AFTER it may have changed production" && [[ "$(cat "$STUB_D/doppler/BETTERSTACK_QUERY_PASSWORD")" == "$OLD_PASS" && ! -s "$STUB_D/writes.log" && "$(settle)" == "failed 1" ]]'
 world conn-resume 1 1; approve connection-resync
 chk "connection-resync: re-syncs the repo secrets from Doppler, creates no connection" '[[ $RC -eq 0 && "$(grep -c "^gh-set" "$STUB_D/writes.log")" -eq 3 ]] && [[ "$(cat "$STUB_D/gh/BETTERSTACK_QUERY_PASSWORD")" == "$OLD_PASS" ]] && ! grep -q "api/v1/connections" "$STUB_D/argv.log"'
+world conn-blank 1 1; touch "$STUB_D/flag.doppler-get-fail.BETTERSTACK_QUERY_HOST"; approve connection-resync
+chk "connection-resync: a failed Doppler read never reaches gh (no blanked secret) and names the CI and dead-man impact" '[[ $RC -eq 1 ]] && has "SOLEUR_BKM_DOPPLER_READ_FAILED key=BETTERSTACK_QUERY_HOST" && has "dead-man heartbeat feeder" && ! grep -q "^gh secret set" "$STUB_D/argv.log" && [[ ! -d "$STUB_D/gh" ]]'
 world conn-nosrc 0 1; approve connection
 chk "connection refuses before any write when the source does not exist" '[[ $RC -ne 0 && ! -s "$STUB_D/writes.log" ]] && has "SOLEUR_BKM_SOURCE count=0"'
 
@@ -274,6 +337,6 @@ chk "no token, password or username sentinel in any recorded argv" '! grep -qE "
 chk "no token, password or username sentinel in any output" '! grep -qE "$SECRETS_RE" <<<"$ALLOUT"'
 chk "every curl call starts with --disable and carries --noproxy" '! grep "^curl " <<<"$ARGV_ALL" | grep -vqE "^curl --disable --noproxy \*"'
 
-if [[ "$PASS" -lt 37 ]]; then printf 'bastion-logs-bootstrap: FAIL (only %s passing rows; floor 37)\n' "$PASS"; exit 1; fi
+if [[ "$PASS" -lt 58 ]]; then printf 'bastion-logs-bootstrap: FAIL (only %s passing rows; floor 58)\n' "$PASS"; exit 1; fi
 if [[ "$FAIL" -gt 0 ]]; then printf 'bastion-logs-bootstrap: FAIL (%s passed, %s failed)\n' "$PASS" "$FAIL"; exit 1; fi
 printf 'bastion-logs-bootstrap: PASS (%s)\n' "$PASS"

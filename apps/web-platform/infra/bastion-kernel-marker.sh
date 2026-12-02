@@ -10,9 +10,9 @@
 #
 # (one physical line; no host=: the source is the bastion's own, so the source IS the identity). The measurement
 # logic is the shared collector's (host-kernel-marker.sh) — the bastion ships no Vector and no Docker, so it cannot
-# run the collector through the journald path the other hosts use. host-kernel-marker.test.sh runs every one of the
-# collector's measurement cases through BOTH programs and requires the same line (role=web -> role=bastion), so a
-# drift in either reds there.
+# run the collector through the journald path the other hosts use. host-kernel-marker.test.sh runs every
+# `run_hkm --role web` case through BOTH programs and requires the same line (role=web -> role=bastion), so a drift
+# in either reds there.
 #
 # REFUSAL. The JSON body is built by hand (the host has no jq), so the line must match ONE anchored grammar regex
 # whose token classes admit no `"`, `\` or control character before it is printed or posted; anything else exits 65
@@ -21,7 +21,8 @@
 # CREDENTIAL. LOGS_TOKEN and LOGS_INGEST_URL come from /etc/soleur/bastion-kernel-marker.env (0600 root), read here
 # (not through EnvironmentFile=, the bastion-heartbeat.sh precedent) so they are never exported. The token reaches
 # curl only as a config line on stdin (-K -), never argv and never curl's environment. It must match ^[A-Za-z0-9]+$
-# and the URL ^https://[a-z0-9.-]+/$, else exit 78; neither is ever printed.
+# and the URL the Better Stack ingest shape ^https://s[0-9]+\.[a-z0-9-]+\.betterstackdata\.com/$ (the source's
+# own s<id> host, as scripts/lib/betterstack-sources.sh spells its siblings'), else exit 78; neither is ever printed.
 #
 # EXIT CODES. 0 delivered (a 2xx); 75 any other answer or a curl failure (`bastion-kernel-marker: ingest
 # http=<code>`; 402 is the vendor quota answer and is NOT delivered); 65 refused line; 78 xtrace or bad
@@ -36,6 +37,8 @@ case "$-" in
   *x*) printf 'bastion-kernel-marker: refusing to run under xtrace: it would print the ingest token\n' >&2; exit 78 ;;
 esac
 umask 077
+# Load-bearing: a LOGS_TOKEN inherited as EXPORTED keeps its export attribute through the reassignment below, so
+# without this unset the FILE token would reach curl's environment. bastion-kernel-marker.test.sh pins it.
 unset LOGS_TOKEN LOGS_INGEST_URL
 
 export LC_ALL=C
@@ -111,14 +114,14 @@ mapfile -t toks < <(sed -n 's/^LOGS_TOKEN=//p' "$ENV_FILE" 2>/dev/null)
 mapfile -t urls < <(sed -n 's/^LOGS_INGEST_URL=//p' "$ENV_FILE" 2>/dev/null)
 LOGS_TOKEN="${toks[0]:-}"
 LOGS_INGEST_URL="${urls[0]:-}"
+ntoks="${#toks[@]}"
 unset toks
-if [[ "${#urls[@]}" -ne 1 ]] || ! [[ "$LOGS_INGEST_URL" =~ ^https://[a-z0-9.-]+/$ ]]; then
+if [[ "${#urls[@]}" -ne 1 ]] || ! [[ "$LOGS_INGEST_URL" =~ ^https://s[0-9]+\.[a-z0-9-]+\.betterstackdata\.com/$ ]]; then
   printf 'bastion-kernel-marker: LOGS_INGEST_URL is missing, repeated or malformed\n' >&2
   exit 78
 fi
-[[ "$LOGS_TOKEN" =~ ^[A-Za-z0-9]+$ ]] || { printf 'bastion-kernel-marker: LOGS_TOKEN is missing or malformed\n' >&2; exit 78; }
-if [[ "$(sed -n '/^LOGS_TOKEN=/p' "$ENV_FILE" 2>/dev/null | wc -l)" -ne 1 ]]; then
-  printf 'bastion-kernel-marker: LOGS_TOKEN is repeated\n' >&2
+if [[ "$ntoks" -ne 1 ]] || ! [[ "$LOGS_TOKEN" =~ ^[A-Za-z0-9]+$ ]]; then
+  printf 'bastion-kernel-marker: LOGS_TOKEN is missing, repeated or malformed\n' >&2
   exit 78
 fi
 

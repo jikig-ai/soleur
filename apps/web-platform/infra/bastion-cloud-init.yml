@@ -124,7 +124,7 @@ write_files:
   - path: /etc/soleur/bastion-egress.env
     content: |
       SENTRY_INGEST_HOST=${sentry_ingest_host}
-      BASTION_LOGS_INGEST_HOST=${bastion_logs_ingest_host}
+      BASTION_LOGS_INGEST_HOST=${bastion_betterstack_ingest_host}
     owner: root:root
     permissions: '0644'
   - path: /usr/local/sbin/bastion-egress.sh
@@ -242,12 +242,14 @@ write_files:
     owner: root:root
     permissions: '0755'
   # The collector's unit settings (host-kernel-marker.service) plus the heartbeat's hardening, except
-  # ProtectSystem=full (not strict): apt-get -s reads and may rebuild its cache under /var.
+  # ProtectSystem=full (not strict): apt-get -s reads and may rebuild its cache under /var. No capability
+  # and @system-service only: uname, timeout -k, apt-get -s and curl were measured to run under both.
   - path: /etc/systemd/system/bastion-kernel-marker.service
     content: |
       [Unit]
       Description=soleur-bastion SOLEUR_HOST_KERNEL marker (#13157)
       After=bastion-egress.service network-online.target
+      Wants=network-online.target
       [Service]
       Type=oneshot
       User=root
@@ -264,11 +266,14 @@ write_files:
       ProtectHome=yes
       PrivateTmp=yes
       PrivateDevices=yes
+      ProtectKernelTunables=yes
       ProtectKernelModules=yes
       ProtectControlGroups=yes
       RestrictNamespaces=yes
       RestrictSUIDSGID=yes
       LockPersonality=yes
+      CapabilityBoundingSet=
+      SystemCallFilter=@system-service
       RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
       IPAddressDeny=169.254.169.254/32
       InaccessiblePaths=-/etc/ssh -/var/lib/cloud -/run/cloud-init
@@ -408,9 +413,15 @@ runcmd:
       timeout 10 systemctl show -p LoadState -p Result bastion-kernel-marker.timer 2>&1 | tr '\n' ' ' > $D || :; exit 1; }
     # One first marker post (#13157), a warning when it fails and never fatal, as the first beat: the
     # detail is the unit's Result and ExecMainStatus (bastion-kernel-marker.sh's exit codes: 75 an
-    # ingest answer other than 2xx, 78 a bad env file, 65 a refused line).
+    # ingest answer other than 2xx, 78 a bad env file, 65 a refused line), then the emitter's last
+    # `bastion-kernel-marker: ` line (it names the http code) and the egress's last SKIP line (a Logs row
+    # skipped at load), each capped and fail-open, so the warning names its cause and is never fatal.
     timeout 90 systemctl start bastion-kernel-marker.service || {
       timeout 10 systemctl show -p Result -p ExecMainStatus bastion-kernel-marker.service 2>&1 | tr '\n' ' ' > $D || :
+      timeout 10 journalctl --sync 2>/dev/null || :
+      _km_l=$(timeout 10 journalctl -b _SYSTEMD_UNIT=bastion-kernel-marker.service --no-pager -o cat 2>/dev/null | grep -E '^bastion-kernel-marker: ' | tail -1 | tr -d '\n' | head -c 80) || _km_l=unread
+      _km_s=$(timeout 10 journalctl -b _SYSTEMD_UNIT=bastion-egress.service --no-pager -o cat 2>/dev/null | grep -E '^\[bastion-egress\] SKIP: ' | tail -1 | tr -d '\n' | head -c 60) || _km_s=unread
+      printf ' last=%s skip=%s' "$_km_l" "$_km_s" >> $D || :
       _emit "soleur-cloud-init boot stage" kernel_marker_first_post warning
       rm -f $D
     }

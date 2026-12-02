@@ -18,7 +18,8 @@
 # no emitter and no cadence: the default-off dogfood host. They are skipped, never graded. The bastion is required
 # since #13157 gave it its own kernel marker and Logs source (the reader suite's km_census arm for it reads emits; the
 # suite's tie case fails if the arm and these lists move apart). Until the bastion's source is minted, connected and
-# first written, its row is unknown (or silent), so this probe prints cannot-establish in that window. Any other role is a problem
+# first written, its row is unknown (or silent), so in that window this probe prints cannot-establish (exit 3) unless
+# another host is overdue: review-needed (exit 5) outranks it, so an overdue host still pages. Any other role is a problem
 # (fail closed), and the suite pins the reader's role table against these two lists, so a role the reader adds or
 # renames fails in the change that causes it.
 #
@@ -107,7 +108,7 @@ classify_row() { # role marker_state kernel_state uptime_s -> overdue | within |
   [[ "$days" =~ ^[0-9]{1,4}$ ]] || { echo unknown; return; }   # a required role with no cadence arm can never be within
   [ "$ms" = fresh ] && [ "$ks" = observed ] || { echo unknown; return; }
   [[ "$up" =~ ^[0-9]{1,12}$ ]] || { echo unknown; return; }
-  if [ "$up" -le $((days * 86400)) ]; then echo within; return; fi
+  if [ "$up" -le $((10#$days * 86400)) ]; then echo within; return; fi   # 10#: a cadence of 08 is decimal
   echo overdue
 }
 

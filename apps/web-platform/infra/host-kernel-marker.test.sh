@@ -162,7 +162,7 @@ printf '202'
 STUB
 chmod +x "$STUBS/uname" "$STUBS/hostname" "$STUBS/apt-get" "$STUBS/curl"
 FXB="$WORK/fxb"; assert_fixture_dir "$FXB"
-printf 'LOGS_TOKEN=FixtureParityTok3n\nLOGS_INGEST_URL=https://s0000001.logs-fixture.test/\n' > "$WORK/bkm.env"
+printf 'LOGS_TOKEN=FixtureParityTok3n\nLOGS_INGEST_URL=https://s0000001.fixture-region.betterstackdata.com/\n' > "$WORK/bkm.env"
 WEB_RUNS=0; PARITY_RUNS=0; PARITY_LINE_BAD=(); PARITY_APT_BAD=(); PARITY_RC_BAD=()
 
 reset_fx() {
@@ -176,6 +176,8 @@ reset_fx() {
 }
 
 # run_hkm <args...>: stdout -> OUT, stderr -> ERR, exit -> RC. The caller PATH is a decoy: the collector must set its own.
+# The apt budget is 5 s for every case (the stub answers in milliseconds, so no case races the bound) except the hang
+# and hangterm rows, which set HKM_APT_TIMEOUT_OVERRIDE=1 to keep their timing bounds meaningful.
 # HKM_ELAPSED is the collector's own wall time (the timing rows read it, not the parity run's). For `--role web` the
 # bastion emitter then runs on a copy of the same fixture (bastion_parity).
 run_hkm() {
@@ -183,7 +185,7 @@ run_hkm() {
   [[ "$#" -eq 2 && "$1" == --role && "$2" == web ]] && { rm -rf "$FXB"; mkdir -p "$FXB"; cp -a "$FX/." "$FXB/"; }
   OUT="$(env -i PATH=/nonexistent-caller-path HOME=/nonexistent LC_ALL=C.UTF-8 \
     HKM_TEST=1 HKM_FX="$FX" HKM_STUB_BIN_DIR="$STUBS" HKM_PROC_UPTIME="$FX/uptime" \
-    HKM_REBOOT_FILE="${HKM_REBOOT_FILE_OVERRIDE:-$FX/reboot-required}" HKM_APT_TIMEOUT_S="${HKM_APT_TIMEOUT_OVERRIDE:-1}" \
+    HKM_REBOOT_FILE="${HKM_REBOOT_FILE_OVERRIDE:-$FX/reboot-required}" HKM_APT_TIMEOUT_S="${HKM_APT_TIMEOUT_OVERRIDE:-5}" \
     "$BASH" "$SUT" "$@" 2> "$WORK/stderr")"
   RC=$?
   ERR="$(cat "$WORK/stderr")"
@@ -198,7 +200,7 @@ bastion_parity() {
   local reboot="${HKM_REBOOT_FILE_OVERRIDE:-$FX/reboot-required}" bout brc
   bout="$(env -i PATH=/nonexistent-caller-path HOME=/nonexistent LC_ALL=C.UTF-8 \
     BKM_TEST=1 HKM_FX="$FXB" BKM_STUB_BIN_DIR="$STUBS" BKM_ENV_FILE="$WORK/bkm.env" HKM_PROC_UPTIME="$FXB/uptime" \
-    HKM_REBOOT_FILE="${reboot/#$FX/$FXB}" HKM_APT_TIMEOUT_S="${HKM_APT_TIMEOUT_OVERRIDE:-1}" \
+    HKM_REBOOT_FILE="${reboot/#$FX/$FXB}" HKM_APT_TIMEOUT_S="${HKM_APT_TIMEOUT_OVERRIDE:-5}" \
     "$BASH" "$BKM" 2> /dev/null)"
   brc=$?
   PARITY_RUNS=$((PARITY_RUNS + 1))
@@ -332,7 +334,7 @@ eq "failing apt: exit 0" "$RC" "0"
 [[ "$OUT" == *" sec_updates=unknown" ]] && R=0 || R=1; ok "failing apt -> sec_updates=unknown even with Inst lines on stdout" "$R"
 
 reset_fx; printf 'hang\n' > "$FX/apt.mode"
-run_hkm --role web
+HKM_APT_TIMEOUT_OVERRIDE=1 run_hkm --role web
 ELAPSED="$HKM_ELAPSED"
 eq "timing-out apt: exit 0" "$RC" "0"
 [[ "$OUT" == *" sec_updates=unknown" ]] && R=0 || R=1; ok "timing-out apt -> sec_updates=unknown" "$R"
@@ -341,7 +343,7 @@ grammar_ok web "$OUT"; ok "timing-out apt: the line is still grammatical" $?
 
 # A hang that ignores TERM: bounded only by `timeout -k 2` (KILL after 2 s). Without -k the stub runs its full 25 s, far past the bound below.
 reset_fx; printf 'hangterm\n' > "$FX/apt.mode"
-run_hkm --role web
+HKM_APT_TIMEOUT_OVERRIDE=1 run_hkm --role web
 ELAPSED="$HKM_ELAPSED"
 eq "TERM-ignoring apt: exit 0" "$RC" "0"
 [[ "$OUT" == *" sec_updates=unknown" ]] && R=0 || R=1; ok "TERM-ignoring apt -> sec_updates=unknown" "$R"
@@ -442,7 +444,7 @@ no "timer: no template specifier" "$(grep -qE '%[iIn]' "$TMR"; echo $?)"
 ok "no file in the set is a systemd template (no '@' in a name)" "$([[ "$(basename "$SUT")$(basename "$SVC")$(basename "$TMR")" != *@* ]] && echo 0 || echo 1)"
 
 echo "=== bastion parity: every --role web case ran both programs and they agree (Guard 1) ==="
-ok "parity: at least 20 --role web cases ran (the case set did not shrink; measured 26)" "$([[ "$WEB_RUNS" -ge 20 ]] && echo 0 || echo 1)"
+ok "parity: at least 20 --role web cases ran (the case set did not shrink; measured 30)" "$([[ "$WEB_RUNS" -ge 20 ]] && echo 0 || echo 1)"
 eq "parity: every --role web case also ran the bastion emitter" "$PARITY_RUNS" "$WEB_RUNS"
 eq "parity: the bastion line equals the collector's with role=web -> role=bastion, in every case" "${PARITY_LINE_BAD[*]:-}" ""
 eq "parity: the bastion emitter invoked apt-get exactly as the collector did, in every case" "${PARITY_APT_BAD[*]:-}" ""
@@ -455,6 +457,10 @@ if [[ "${HKM_TEST_SANDBOXED:-0}" != 1 ]]; then
   cp "$SCRIPT_DIR/host-kernel-marker.test.sh" "$SBX/host-kernel-marker.test.sh"
   ( cd "$SBX" && HKM_TEST_SANDBOXED=1 HKM_ORIG_SUT="$SUT" TMPDIR="$WORK" bash ./host-kernel-marker.test.sh > "$WORK/sandbox.log" 2>&1 )
   SBX_RC=$?
+  # The child's log lives under $WORK, which the EXIT trap removes: surface its failing rows before that.
+  if [[ "$SBX_RC" -ne 0 ]]; then
+    grep -E 'FAIL|FATAL' "$WORK/sandbox.log" | grep -v 'EXPECTED\|must fail' | head -n 40 | sed 's/^/  [sandbox child] /' >&2
+  fi
   eq "sandbox copy: exit 0" "$SBX_RC" "0"
   ok "sandbox copy: reports its own pass line" "$(grep -q '^host-kernel-marker: PASS' "$WORK/sandbox.log"; echo $?)"
 else
