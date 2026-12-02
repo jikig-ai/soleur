@@ -517,6 +517,7 @@ case_dependency_missing() {
 case_internal_death() {   # death after a confirmed delete: the EXIT trap carries the archived id
   local d="$ROOT/death"
   scratch "$d"
+  # shellcheck disable=SC2016  # a sed anchor on the literal $(, not an expansion
   sed -i 's/^    DELETED_JSON=\$(printf .*)$/&; false/' "$d/inngest-archive-stale-apps.sh"
   canon
   TARGET="$d/inngest-archive-stale-apps.sh" run_hook apply "$HOOK"
