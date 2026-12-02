@@ -1226,8 +1226,8 @@ case "$OP" in
     # (functionID, floor(startedAt / CRON_PERIOD)); a bucket with >1 run is a
     # DOUBLE-FIRE. The invariant derives from startedAt alone (ADR-100
     # Decision 7) — version-agnostic: v1.19.4 exposes no per-tick schedule
-    # field, and while v1.45.1 populates `cronSchedule` on run nodes it reports
-    # the function's schedule, not the tick (#7463 re-spike).
+    # field, and while v1.45.1 and v1.53.0 populate `cronSchedule` on run nodes it reports
+    # the function's schedule, not the tick (#7463, #12787 re-spikes).
     CRON_PERIOD="${CUTOVER_CRON_PERIOD_SECONDS:-3600}"
     if ! [[ "$CRON_PERIOD" =~ ^[1-9][0-9]*$ ]]; then
       echo "::error::doublefire-probe CRON_PERIOD invalid ('$CRON_PERIOD') — set CUTOVER_CRON_PERIOD_SECONDS to a positive integer ≤ the SHORTEST registered cron period (hour-aligned)."; exit 1
@@ -2365,16 +2365,16 @@ case "$OP" in
     # (functionID, floor(startedAt / cron_period)); a bucket with >1 run is a
     # DOUBLE-FIRE. The invariant is derived from startedAt alone (ADR-100
     # Decision 7) — version-agnostic: v1.19.4 exposes no per-tick schedule
-    # field, and while v1.45.1 populates `cronSchedule` on run nodes it reports
-    # the function's schedule, not the tick (#7463 re-spike).
+    # field, and while v1.45.1 and v1.53.0 populate `cronSchedule` on run nodes it reports
+    # the function's schedule, not the tick (#7463, #12787 re-spikes).
     CRON_PERIOD="${CUTOVER_CRON_PERIOD_SECONDS:-3600}"
     # P2-c CAVEAT + GUARD: ONE global CRON_PERIOD buckets EVERY function. The bucketing
     # is correctness-honest ONLY when every registered cron period ≥ CRON_PERIOD and is
     # hour-aligned to it: a cron firing FASTER than CRON_PERIOD yields >1 legitimate run
     # per bucket → false-positive (blocks verify — SAFE direction), and a real double-fire
     # straddling a bucket boundary → false-negative (UNSAFE). No per-tick schedule field
-    # exists to source per-function periods (v1.19.4 exposes none; v1.45.1's per-run
-    # `cronSchedule` is the function's schedule, not the tick — #7463 re-spike), so
+    # exists to source per-function periods (v1.19.4 exposes none; v1.45.1's and v1.53.0's per-run
+    # `cronSchedule` is the function's schedule, not the tick — #7463, #12787 re-spikes), so
     # this single-period assumption is load-bearing. Guard: CRON_PERIOD must be a
     # positive integer; then LOUDLY qualify the verdict so no one reads
     # "exactly-once VERIFIED" without the assumption.

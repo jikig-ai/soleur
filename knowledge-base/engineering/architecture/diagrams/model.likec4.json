@@ -664,7 +664,7 @@
 "shape": "rectangle"
 },
 "description": {
-"txt": "plugins/soleur/ — skills, agents, knowledge base, AND the shared bash primitives shipped for execution on an installed user's machine (ADR-178, #7409): scripts/lib/session-state.sh is the cross-session lock/lease layer that gates worktree reaping AND, since #8400, branch deletion: `cleanup-merged` keys its lease check on the BRANCH rather than on a worktree path, so a merged branch whose worktree was already removed is now held by a live lease instead of reaching `git push origin --delete` and `git branch -D`. The narrower wording was falsified by that change, in the same way and at the same time as the script's own fail-closed banner. It lived under .claude/hooks/ until #7409, i.e. outside the subtree marketplace.json copies, so every installed user ran with that layer silently replaced by no-op stubs. What this system SHIPS is therefore not only prose for an agent to read — it includes executable concurrency primitives whose absence is unobservable to the user. Since ADR-254 (#8880) it also ships a user-machine WRITE surface: `scripts/emit-decision.sh` appends field-allowlisted decision records to the project-local `.soleur/decisions.jsonl` (NO-ECHO metadata only, `.soleur/.gitignore` self-guard, ~5 MB rotation, tester-owned, no egress — the aggregate reaches Jikigai only when a tester runs `alpha-metrics.sh` and pastes it at checkpoint). Since ADR-264 it also ships the staged, agent-runnable operator-script contract (`scripts/lib/operator-script.sh`: --list, --stage, --stage --apply --plan-digest, exit 75) and the PreToolUse hook `hooks/operator-stage-approval.sh` registered in `hooks/hooks.json`, which reaches a founder's install and is loaded by web Concierge too (the web runtime opts it out until the web approval adapter lands). A further write surface lands with #9403 (ADR-268): `scripts/pipeline-tally.sh` mutates per-branch work-unit counters under `<git-common>/soleur-session-state/counters/` (key=value, flock-serialized, units only — never dollars) and `hooks/stop-hook.sh` READS the ledger's `capped` key as a hard-cap floor. The floor still holds. A continue ruling records applied: not-run and runs no unit, without clearing the latch and without a ralph keep-alive grant. The ledger is repo-local machine state with no egress, and ship renders its counts into the public PR body as a `## Pipeline Tally` section. Since ADR-250 Amendment 2 (#9677) `cleanup-merged` can also, on explicit opt-in, delete expired entries from the plugin's own scratch-quarantine directory under /tmp and /var/tmp (`SOLEUR_QUARANTINE_DRAIN=1`, a terminal delete on the user's machine scoped to that directory) and prune old Docker build cache and dangling images (`SOLEUR_DOCKER_PRUNE`, dry-run first, never volumes or containers); both print stdout markers (on a user's machine they stay there; the web platform's telemetry mirror forwards them like every other SOLEUR_* marker). Since ADR-277 (#9601, W2) it also ships a second PreToolUse hook, `hooks/destructive-command-guard.sh` (with the Perl lexer `hooks/lib/shell-argv.pl`), that asks or denies before a destructive terraform/tofu, default-branch force-push or recursive delete of `/` or home reaches a customer's shell; it sends nothing and writes nothing, and hosted web sessions opt it out through SOLEUR_DISABLE_DESTRUCTIVE_GUARD (server-side scheduled agents keep it active), so it protects customer-machine users, not hosted founders (hosted sessions ask separately, through a must-ask lane in canUseTool for common forms of a default-branch force-push or delete, terraform destroy and a gh delete, ADR-284; the lane does not recognise every spelling). Since ADR-290 Amendment 1 (#10331, slice 2) it also ships a user-repository surface: `plugins/soleur/scripts/lint-ratchet.py` user mode inspects any git repository it is run in (it reads root and tracked nested ruff configs and the baseline path, with no install and no ruff run unless a tracked ruff config AND a baseline file are present), and on an opted-in repository or an explicit --update executes a sha256-pinned ruff wheel it downloads once into a per-user 0700 cache outside the repository (PyPI over TLS, deliberately not modelled as an element); it writes `.lint-ratchet/ruff.baseline.txt` only on an explicit --update; it sends nothing to Soleur; the hosted image has no python3, so the call is a skip there. Since ADR-337 (#4206, #12525, Stage 1) it also ships the isolated local hybrid retrieval library under `plugins/soleur/lib/kb-semantic/` + `kb-semantic-cli.mjs` (Stage 1 bench-gated; not yet wired into CLI `kb-search` or hosted `/api/kb/search`), which writes a derived, untracked SQLite index under project-local `.soleur/cache/kb-semantic/index.sqlite` (0700/0600, `.soleur/.gitignore` self-guard, `PRAGMA secure_delete = ON`, derived-only schema, zero runtime egress)."
+"txt": "plugins/soleur/ — skills, agents, knowledge base, AND the shared bash primitives shipped for execution on an installed user's machine (ADR-178, #7409): scripts/lib/session-state.sh is the cross-session lock/lease layer that gates worktree reaping AND, since #8400, branch deletion: `cleanup-merged` keys its lease check on the BRANCH rather than on a worktree path, so a merged branch whose worktree was already removed is now held by a live lease instead of reaching `git push origin --delete` and `git branch -D`. The narrower wording was falsified by that change, in the same way and at the same time as the script's own fail-closed banner. It lived under .claude/hooks/ until #7409, i.e. outside the subtree marketplace.json copies, so every installed user ran with that layer silently replaced by no-op stubs. What this system SHIPS is therefore not only prose for an agent to read — it includes executable concurrency primitives whose absence is unobservable to the user. Since ADR-254 (#8880) it also ships a user-machine WRITE surface: `scripts/emit-decision.sh` appends field-allowlisted decision records to the project-local `.soleur/decisions.jsonl` (NO-ECHO metadata only, `.soleur/.gitignore` self-guard, ~5 MB rotation, tester-owned, no egress — the aggregate reaches Jikigai only when a tester runs `alpha-metrics.sh` and pastes it at checkpoint). Since ADR-264 it also ships the staged, agent-runnable operator-script contract (`scripts/lib/operator-script.sh`: --list, --stage, --stage --apply --plan-digest, exit 75) and the PreToolUse hook `hooks/operator-stage-approval.sh` registered in `hooks/hooks.json`, which reaches a founder's install and is loaded by web Concierge too (the web runtime opts it out until the web approval adapter lands). A further write surface lands with #9403 (ADR-268): `scripts/pipeline-tally.sh` mutates per-branch work-unit counters under `<git-common>/soleur-session-state/counters/` (key=value, flock-serialized, units only — never dollars) and `hooks/stop-hook.sh` READS the ledger's `capped` key as a hard-cap floor. The floor still holds. A continue ruling records applied: not-run and runs no unit, without clearing the latch and without a ralph keep-alive grant. The ledger is repo-local machine state with no egress, and ship renders its counts into the public PR body as a `## Pipeline Tally` section. Since ADR-250 Amendment 2 (#9677) `cleanup-merged` can also, on explicit opt-in, delete expired entries from the plugin's own scratch-quarantine directory under /tmp and /var/tmp (`SOLEUR_QUARANTINE_DRAIN=1`, a terminal delete on the user's machine scoped to that directory) and prune old Docker build cache and dangling images (`SOLEUR_DOCKER_PRUNE`, dry-run first, never volumes or containers); both print stdout markers (on a user's machine they stay there; the web platform's telemetry mirror forwards them like every other SOLEUR_* marker). Since ADR-277 (#9601, W2) it also ships a second PreToolUse hook, `hooks/destructive-command-guard.sh` (with the Perl lexer `hooks/lib/shell-argv.pl`), that asks or denies before a destructive terraform/tofu, default-branch force-push or recursive delete of `/` or home reaches a customer's shell; it sends nothing and writes nothing, and hosted web sessions opt it out through SOLEUR_DISABLE_DESTRUCTIVE_GUARD (server-side scheduled agents keep it active), so it protects customer-machine users, not hosted founders (hosted sessions ask separately, through a must-ask lane in canUseTool for common forms of a default-branch force-push or delete, terraform destroy and a gh delete, ADR-284; the lane does not recognise every spelling). Since ADR-290 Amendment 1 (#10331, slice 2) it also ships a user-repository surface: `plugins/soleur/scripts/lint-ratchet.py` user mode inspects any git repository it is run in (it reads root and tracked nested ruff configs and the baseline path, with no install and no ruff run unless a tracked ruff config AND a baseline file are present), and on an opted-in repository or an explicit --update executes a sha256-pinned ruff wheel it downloads once into a per-user 0700 cache outside the repository (PyPI over TLS, deliberately not modelled as an element); it writes `.lint-ratchet/ruff.baseline.txt` only on an explicit --update; it sends nothing to Soleur; the hosted image has no python3, so the call is a skip there. Since ADR-337 (#4206, #12525, #13310, Stage 2 active) it also ships the isolated local hybrid retrieval library under `plugins/soleur/lib/kb-semantic/` + `kb-semantic-cli.mjs` wired into CLI `kb-search --semantic` (`hydrate-kb-semantic-deps.sh` `--deps-dir` standalone hydration + `kb-semantic-recall.sh` passive phase-boundary hooks across brainstorm/plan/work/review/learnings-researcher, with hosted Concierge silent `ENOENT` degradation until Stage 3 `#13311`), which writes a derived, untracked SQLite index under project-local `.soleur/cache/kb-semantic/index.sqlite` (0700/0600, `.soleur/.gitignore` self-guard, `PRAGMA secure_delete = ON`, derived-only schema, zero runtime egress)."
 },
 "title": "Soleur Plugin",
 "kind": "system",
@@ -1104,7 +1104,7 @@
 },
 "technology": "Node 22 (node:sqlite FTS5 + quantized INT8 ONNX RRF, isolated plugins/soleur/lib/kb-semantic/)",
 "description": {
-"txt": "ADR-337 (#4206, #12525): Stage 1 bench-gated engine; not yet wired into CLI `kb-search` or hosted `/api/kb/search` (Stage 2/3). Four offline-core modules (`paths.mjs`, `store.mjs`, `embedder.mjs`, `search.mjs`) plus separate CLI/downloader (`kb-semantic-cli.mjs`) combining `node:sqlite` 4-column FTS5 BM25 with SHA256-pinned quantized INT8 ONNX embeddings (`Xenova/all-MiniLM-L6-v2`, 22.59 MiB, Apache-2.0) via RRF. Stores derived-only index (zero query/user_id history) under untracked `.soleur/cache/kb-semantic/index.sqlite` (`0700`/`0600`, `.soleur/.gitignore`, `PRAGMA secure_delete = ON`, ADR-235), enforces zero runtime egress (`allowRemoteModels = false`, `useFSCache = false`, `HF_HUB_DISABLE_TELEMETRY = 1`, zero `$HOME`), and downloads weights only via explicit CLI `download-weights` (`redirect: manual`, HF allowlist, SHA256 verification before atomic rename)."
+"txt": "ADR-337 (#4206, #12525, #13310): Stage 2 active CLI + phase-boundary recall engine; hosted `/api/kb/search` remains Stage 3 (`#13311`). Four offline-core modules (`paths.mjs`, `store.mjs`, `embedder.mjs`, `search.mjs`) plus CLI/downloader (`kb-semantic-cli.mjs`, `--deps-dir`, `--no-embed-sync`) and bash wrappers (`hydrate-kb-semantic-deps.sh`, `kb-semantic-recall.sh`) combining `node:sqlite` 4-column FTS5 BM25 with SHA256-pinned quantized INT8 ONNX embeddings (`Xenova/all-MiniLM-L6-v2`, 22.59 MiB, Apache-2.0) via RRF. Stores derived-only index (zero query/user_id history) under untracked `.soleur/cache/kb-semantic/index.sqlite` (`0700`/`0600`, `.soleur/.gitignore`, `PRAGMA secure_delete = ON`, ADR-235), enforces zero runtime egress (`allowRemoteModels = false`, `useFSCache = false`, `HF_HUB_DISABLE_TELEMETRY = 1`, zero `$HOME`), degrades silently in passive hosted `ENOENT` sessions, and downloads weights only via explicit CLI `download-weights` (`redirect: manual`, HF allowlist, CLO L1 stderr notice, SHA256 verification before atomic rename)."
 },
 "title": "kb-semantic engine",
 "kind": "component",
@@ -1195,7 +1195,7 @@
 },
 "technology": "Hetzner Cloud",
 "description": {
-"txt": "Cluster of Hetzner Cloud hosts (Nomad clients, spread placement) running web app + CLI engine containers. Per-user worktrees are host-local in the ADR-068 §1 sense (they do NOT live on the shared git-data host) but they are NOT on the root NVMe — they sit on a per-host ATTACHED BLOCK VOLUME, workspacesVolume below (#6588 corrected this description, which said 'host-local NVMe' and led readers to conclude there was no volume to encrypt). At first boot a fresh host pulls the web app image from zot — digest-pinned refs only, with a baked endpoint + pull credential and a bounded private-NIC wait first (#8651, ADR-096 amendment 2026-09-23); before #8651 this pull was stuck on GHCR by a tokenless Doppler read (#6985) and went dark once the GHCR PAT was revoked — and extracts its baked bootstrap scripts + hooks.json.tmpl via docker cp (ADR-080, #5921) — a path web-1 can never take: the load-bearing reason is lifecycle{ignore_changes=[user_data]}, which means cloud-init never re-runs, so the bake reaches no live host (ADR-119 §(e)). ADR-143 (adopting, #6459) governs the return of a second web host: because cx33 was unorderable at the ADR-143 decision (2026-07-26 probe; still unorderable in hel1-dc2 on 2026-08-06, though it returned in nbg1-dc3/fsn1-dc14), web-2 returns as a fresh cattle **cpx22** (2c/4g x86, ~€19.49/mo net) — sized to web-1's MEASURED usage (~1.5 GB peak RAM / 0.48 load15 over 30d, not its over-provisioned 8g shape; ADR-143 D1) — a health-monitored standby at serving-weight 0 (NOT in the ingress rotation) until ADR-068 Phase-3 GA, since the sole-copy workspace volume lives on web-1 and a request routed to web-2 pre-flip would hit an empty workspace. TYPE REPINNED cx23 → cpx22 on 2026-07-26 (ADR-143 addendum, #6966), FORCED BY STOCK: the live probe that day (/v1/datacenters .server_types.available) found the ENTIRE cx line — cx23 as well as cx33 — and the ENTIRE cax ARM line orderable in 0 of 3 EU DCs, so the earlier 'cx23, in stock in hel1' claim recorded here is FALSE and is retired. cpx22 matches cx23 on cores and RAM exactly (2c/4g) and doubles local disk, so the D1 sizing rationale is unchanged — this was a price change (+€14.00/mo), not a resize. Read .server_types.available, never .supported (the hcloud CLI has the same trap). A fresh cpx22 CAN take the docker-cp bake path (unlike the frozen web-1). NOTE the DR gap the same probe exposes: web-1 (cx33), soleur-grok-dogfood (cx33) and soleur-registry (then cx23, repinned to cpx22 by #7309) all ran on types that were unorderable ON THAT DATE — restated 2026-08-06, when a live probe found both cx23 and cx33 AVAILABLE again in hel1-dc2, so the gap is not that these types are gone but that availability is not a property of the type and flips in either direction; each rebuild is a type decision even when the probe is green — they run fine but NONE can be COUNTED ON to rebuild on its current type (#6460) — the two cx33 hosts because cx33 is not orderable in hel1 where they run, and the registry (now cpx22) because a green probe is a moment, not a reservation. var.web_hosts now has two keys: web-2 was provisioned 2026-07-27 (#6969) and is a scheduler-less cattle standby (web_colocate_inngest=false — no inngest-server.service, no local reminders). web-2's own /workspaces volume is a different story from web-1's: web-1 keeps the additive LUKS singleton (hcloud_volume.workspaces_luks, ADR-119) delivered by its Terraform SSH installer, while a fresh host takes the baked guest-side LUKS path (ADR-263) - one mechanism, two Terraform addresses - and until web-2's live conversion has run it is still plaintext-but-empty, gate-blocked from serving weight and from holding user data. [Updated 2026-10-11 (#9372): its volume is now LUKS-formatted and opened; see the workspaces data-store note.]"
+"txt": "Cluster of Hetzner Cloud hosts (Nomad clients, spread placement) running web app + CLI engine containers. Per-user worktrees are host-local in the ADR-068 §1 sense (they do NOT live on the shared git-data host) but they are NOT on the root NVMe — they sit on a per-host ATTACHED BLOCK VOLUME, workspacesVolume below (#6588 corrected this description, which said 'host-local NVMe' and led readers to conclude there was no volume to encrypt). At first boot a fresh host pulls the web app image from zot — digest-pinned refs only, with a baked endpoint + pull credential and a bounded private-NIC wait first (#8651, ADR-096 amendment 2026-09-23); before #8651 this pull was stuck on GHCR by a tokenless Doppler read (#6985) and went dark once the GHCR PAT was revoked — and extracts its baked bootstrap scripts + hooks.json.tmpl via docker cp (ADR-080, #5921) — a path web-1 can never take: the load-bearing reason is lifecycle{ignore_changes=[user_data]}, which means cloud-init never re-runs, so the bake reaches no live host (ADR-119 §(e)). ADR-143 (adopting, #6459) governs the return of a second web host: because cx33 was unorderable at the ADR-143 decision (2026-07-26 probe; still unorderable in hel1-dc2 on 2026-08-06, though it returned in nbg1-dc3/fsn1-dc14), web-2 returns as a fresh cattle **cpx22** (2c/4g x86, ~€19.49/mo net) — sized to web-1's MEASURED usage (~1.5 GB peak RAM / 0.48 load15 over 30d, not its over-provisioned 8g shape; ADR-143 D1) — a health-monitored standby at serving-weight 0 (NOT in the ingress rotation) until ADR-068 Phase-3 GA, since the sole-copy workspace volume lives on web-1 and a request routed to web-2 pre-flip would hit an empty workspace. TYPE REPINNED cx23 → cpx22 on 2026-07-26 (ADR-143 addendum, #6966), FORCED BY STOCK: the live probe that day (/v1/datacenters .server_types.available) found the ENTIRE cx line — cx23 as well as cx33 — and the ENTIRE cax ARM line orderable in 0 of 3 EU DCs, so the earlier 'cx23, in stock in hel1' claim recorded here is FALSE and is retired. cpx22 matches cx23 on cores and RAM exactly (2c/4g) and doubles local disk, so the D1 sizing rationale is unchanged — this was a price change (+€14.00/mo), not a resize. Read .server_types.available, never .supported (the hcloud CLI has the same trap). A fresh cpx22 CAN take the docker-cp bake path (unlike the frozen web-1). NOTE the DR gap the same probe exposes: web-1 (cx33), soleur-grok-dogfood (cx33) and soleur-registry (then cx23, repinned to cpx22 by #7309) all ran on types that were unorderable ON THAT DATE — restated 2026-08-06, when a live probe found both cx23 and cx33 AVAILABLE again in hel1-dc2, so the gap is not that these types are gone but that availability is not a property of the type and flips in either direction; each rebuild is a type decision even when the probe is green — they run fine but NONE can be COUNTED ON to rebuild on its current type (#6460) — the two cx33 hosts because cx33 is not orderable in hel1 where they run, and the registry (now cpx22) because a green probe is a moment, not a reservation. var.web_hosts now has two keys: web-2 was provisioned 2026-07-27 (#6969) and is a scheduler-less cattle standby (web_colocate_inngest=false — no inngest-server.service, no local reminders). web-2's own /workspaces volume is a different story from web-1's: web-1 keeps the additive LUKS singleton (hcloud_volume.workspaces_luks, ADR-119) delivered by its Terraform SSH installer, while a fresh host takes the baked guest-side LUKS path (ADR-263) - one mechanism, two Terraform addresses - and until web-2's live conversion has run it is still plaintext-but-empty, gate-blocked from serving weight and from holding user data. [Updated 2026-10-11 (#9372): its volume is now LUKS-formatted and opened; see the workspaces data-store note.] [Updated 2026-12-02 (#13173): web-2 served at weight 1 2026-11-08 to 11-16 and 2026-11-18; see Art. 30 PA-1 (e) marker of 2026-12-02.] [Updated 2026-12-02 (#13173, CLO ruling D27), as to 'NOT on the root NVMe': since the git-data store flip (2026-11-05T14:08:13Z) the per-user working copies are written at WORKTREE_ROOT (default /var/lib/soleur/worktrees), inside the container's writable layer on each web host's unencrypted root disk; workspacesVolume no longer holds them. Engineering fix: #13365.]"
 },
 "title": "Compute",
 "kind": "container",
@@ -1208,7 +1208,7 @@
 },
 "technology": "Hetzner Cloud block volume — guest-side LUKS2, mounted /mnt/data via /dev/mapper/workspaces, bind-mounted into the app container as /workspaces",
 "description": {
-"txt": "Every user's checked-out repository. SOLE-COPY: refs/checkpoints/* is pushed by no refspec, session-sync.ts autocommits only knowledge-base/**, and signup-provisioned workspaces have no git remote at all — so ADR-068 §1's 'GitHub remains the durable rehydration source' does NOT hold here and there is no durable second copy anywhere (no upstream to rehydrate from). ENCRYPTED AT REST as of the 2026-07-23 cutover — the gap #6588/ADR-119 opened (PLAINTEXT ext4 while the published privacy policy claimed LUKS) is closed. HISTORY: an earlier 2026-07-20 cutover attempt (run 29782780158) landed /mnt/data on crypto_LUKS for ~27 minutes before its own dead-man timer silently remounted the retained plaintext volume over it (#6812) — do not cite that landing as the current state. The 2026-07-23 cutover is the one that certified: `workspaces-luks-verify` run **30040444418** reported `SOLEUR_WORKSPACES_READYZ ready=true writable=true populated=true workspace_count=8 expected=8` against `/dev/mapper/workspaces` — a mechanically measured verdict, not an assumed one (this distinction, per ADR-140, is the whole feature). web-2's instance was knowingly left plaintext (never served, empty) until its 2026-07-17 teardown (#6538/#6463). The fleet was single-host when this was written, so no plaintext member remained — but that was a statement about the fleet at the time, NOT an invariant, and it no longer holds: var.web_hosts has two keys since the cattle web-2 was born 2026-07-27 (#6969). The fresh web-2 (repinned cpx22, #6966) has its own per-host workspaces volume (hcloud_volume.workspaces, web-2 key). UNTIL ITS LIVE CONVERSION that volume is still the empty, Hetzner-formatted PLAINTEXT ext4 volume it was born with. A volume born from the template is RAW and is formatted guest-side LUKS2 at first boot by the baked provisioner (ADR-263, #6931, which supersedes the deferral in ADR-143 R3), and web-2 becomes LUKS-backed at boot only after its single-use gated rebirth has run and the daily probe has read crypto_LUKS on the live host - not before. [Updated 2026-10-11 (#9372): web-2's volume was replaced on 2026-10-06 and is now LUKS-formatted and opened by the running instance, and the ledger row reads luks; that is formatted/opened plus green probes, not a reopen test, and web-2 holds no data and stays at serving weight 0.] The workspaces_luks attachment stays web-1-bound and outside the birth fan-out (#6964), so web-host-create refuses web-1 by name. That member holds NO user data (sole copy is web-1's volume; web-2 is never routed pre-flip, dns.tf app record is web-1-only and the #6575 anti-pooling gate fail-closes), and it MUST NOT take serving weight while plaintext — re-evaluate at the ADR-068 Phase-3 GA flip. SOLE COPY FROM #6604 step 7 (2026-10-08): PR #9348 merges only after the wipe dispatch D has concluded with delete_issued=true on web-1's retained pre-cutover plaintext copy (hcloud_volume.workspaces web-1 key, Hetzner volume 105149570, frozen at the 2026-07-23 cutover), which D zeroes with a full-device read-back, detaches and deletes (destruction record: knowledge-base/legal/audits/workspaces-plaintext-destruction-record.md). From that deletion this LUKS volume (hcloud_volume.workspaces_luks, 106443278) is the ONLY copy of every workspace, with no backup or snapshot (#5274, #8625); since the merge of PR #9348 Terraform declares prevent_destroy + delete_protection on it and prevent_destroy on its attachment (the Hetzner-side delete protection is effective after the post-merge SSH-stage apply), and web-1 owns no plaintext workspaces volume (only web-2's instance remains, serving-weight 0, intended empty, #6931)"
+"txt": "Every user's checked-out repository. SOLE-COPY: refs/checkpoints/* is pushed by no refspec, session-sync.ts autocommits only knowledge-base/**, and signup-provisioned workspaces have no git remote at all — so ADR-068 §1's 'GitHub remains the durable rehydration source' does NOT hold here and there is no durable second copy anywhere (no upstream to rehydrate from). ENCRYPTED AT REST as of the 2026-07-23 cutover — the gap #6588/ADR-119 opened (PLAINTEXT ext4 while the published privacy policy claimed LUKS) is closed. HISTORY: an earlier 2026-07-20 cutover attempt (run 29782780158) landed /mnt/data on crypto_LUKS for ~27 minutes before its own dead-man timer silently remounted the retained plaintext volume over it (#6812) — do not cite that landing as the current state. The 2026-07-23 cutover is the one that certified: `workspaces-luks-verify` run **30040444418** reported `SOLEUR_WORKSPACES_READYZ ready=true writable=true populated=true workspace_count=8 expected=8` against `/dev/mapper/workspaces` — a mechanically measured verdict, not an assumed one (this distinction, per ADR-140, is the whole feature). web-2's instance was knowingly left plaintext (never served, empty) until its 2026-07-17 teardown (#6538/#6463). The fleet was single-host when this was written, so no plaintext member remained — but that was a statement about the fleet at the time, NOT an invariant, and it no longer holds: var.web_hosts has two keys since the cattle web-2 was born 2026-07-27 (#6969). The fresh web-2 (repinned cpx22, #6966) has its own per-host workspaces volume (hcloud_volume.workspaces, web-2 key). UNTIL ITS LIVE CONVERSION that volume is still the empty, Hetzner-formatted PLAINTEXT ext4 volume it was born with. A volume born from the template is RAW and is formatted guest-side LUKS2 at first boot by the baked provisioner (ADR-263, #6931, which supersedes the deferral in ADR-143 R3), and web-2 becomes LUKS-backed at boot only after its single-use gated rebirth has run and the daily probe has read crypto_LUKS on the live host - not before. [Updated 2026-10-11 (#9372): web-2's volume was replaced on 2026-10-06 and is now LUKS-formatted and opened by the running instance, and the ledger row reads luks; that is formatted/opened plus green probes, not a reopen test, and web-2 holds no data and stays at serving weight 0.] The workspaces_luks attachment stays web-1-bound and outside the birth fan-out (#6964), so web-host-create refuses web-1 by name. That member holds NO user data (sole copy is web-1's volume; web-2 is never routed pre-flip, dns.tf app record is web-1-only and the #6575 anti-pooling gate fail-closes), and it MUST NOT take serving weight while plaintext — re-evaluate at the ADR-068 Phase-3 GA flip. SOLE COPY FROM #6604 step 7 (2026-10-08): PR #9348 merges only after the wipe dispatch D has concluded with delete_issued=true on web-1's retained pre-cutover plaintext copy (hcloud_volume.workspaces web-1 key, Hetzner volume 105149570, frozen at the 2026-07-23 cutover), which D zeroes with a full-device read-back, detaches and deletes (destruction record: knowledge-base/legal/audits/workspaces-plaintext-destruction-record.md). From that deletion this LUKS volume (hcloud_volume.workspaces_luks, 106443278) is the ONLY copy of every workspace, with no backup or snapshot (#5274, #8625); since the merge of PR #9348 Terraform declares prevent_destroy + delete_protection on it and prevent_destroy on its attachment (the Hetzner-side delete protection is effective after the post-merge SSH-stage apply), and web-1 owns no plaintext workspaces volume (only web-2's instance remains, serving-weight 0, intended empty, #6931) [Updated 2026-12-02 (#13173): web-2 served at weight 1 2026-11-08 to 11-16 and 2026-11-18; see Art. 30 PA-1 (e) marker of 2026-12-02.] [Updated 2026-12-02 (#13173, CLO ruling D27), as to 'Every user's checked-out repository' and 'ENCRYPTED AT REST': since the git-data store flip (2026-11-05T14:08:13Z) checked-out working copies are written at WORKTREE_ROOT inside the container's writable layer on each web host's unencrypted root disk, not on this volume; the encryption-at-rest statement covers this volume only (LUKS scoped to volume 107059048 in the Art. 30 register). Engineering fix: #13365.]"
 },
 "title": "Workspace Git Data (/workspaces)",
 "kind": "database",
@@ -1299,7 +1299,7 @@
 },
 "technology": "Bare git repos over private net",
 "description": {
-"txt": "Shared bare git repos (objects/refs) over the private net; per-user worktrees stay host-local on NVMe. The git-data host holds the per-ref monotonic max generation and writer-side-CAS-rejects stale lease writes (ADR-068). BORN (ADR-149); the store is EMPTY until the LUKS cutover (#5274) flips `GIT_DATA_STORE_ENABLED` (every write path is gated on that flag, #6976). The host reports its own boot correctness off-host (#6982, ADR-149 item 1): boot-stage fatals to Sentry from a baked DSN, a `stage:boot_complete` signal, and gc faults to Better Stack. Since #9438 (ADR-283) it also pushes its own recurring liveness heartbeat (a 60 s timer that pings only while its local health checks pass; armed 2026-10-12 after a measured beat on the replaced host). The birth route is gated MECHANICALLY by `git_data_rung2_rehearsal_gate`, which refuses unless `git-data-rung2-boot-evidence.env` attests a rung-2 boot rehearsal hash-bound to the CURRENT template (a hash-of-hashes over the cloud-init plus every `file()`-bound payload) and, since #8010, names a completed, successful `workflow_dispatch` run of the rehearsal workflow on `main` that uploaded a boot-evidence artifact and whose `head_sha` re-hashes to that evidence (resolved live through the GitHub REST API), with the Sentry cross-check verdict required in the file. CI root access for the cutover is ADR-220's (see the github -> gitDataStore edge). AT REST: from PR1 of #8211 (ADR-239) the render ALWAYS serves the LUKS mapper `/dev/mapper/git-data` (`hcloud_volume.git_data_luks`, git-data-luks.tf) at `/mnt/git-data`, from boot — there is no plaintext/LUKS selector and no runtime repoint, and the serving change reached production through an ordinary `git_data_host_replace` (ADR-237 post-merge step 3) while the store was empty and `GIT_DATA_STORE_ENABLED` was off. The first such replace (2026-09-24) destroyed the last host that served the PLAINTEXT ext4 `hcloud_volume.git_data` (`format = \"ext4\"`, no LUKS apparatus) and FATALed on that volume's dirty journal; the replace carrying the forward fix (ADR-239 amendment 2026-09-24) booted a host on 2026-09-25 (run 36118115758) that serves the still-empty store from the LUKS mapper (ADR-239 accepted 2026-09-27). The retired plaintext volume was deleted at the provider API on 2026-10-27 (ADR-239 Amendment 2026-10-27) and its ledger exception is retired. The bootstrap's plaintext arm stays (ADR-239 Amendment 2026-10-28): once per instance it sets any plaintext device kernel read-only and reads it through a throwaway dm snapshot whose copy-on-write lives in RAM (ADR-239 amendment 2026-09-24), only to prove its post-journal-replay tree holds no repository (the arm's design purpose, not a finding about the deleted device), and while the literal volume id remains a host rebirth boots into the `plaintext_unverified` FATAL (ADR-239 Amendment 2026-10-26, item 4); the host replace, rotate and create gates no longer demand the retired plaintext addresses, and each route refuses through a plaintext-id interlock until that literal is blanked (ADR-239 Amendment 2026-10-28). Every store-acting script refuses unless `findmnt -n -o SOURCE --mountpoint /mnt/git-data` EQUALS the mapper and the bootstrap has written /etc/git-data/store-verified. Since #8210 the LUKS mapper is reopened on EVERY boot by a systemd oneshot that fetches the passphrase from Doppler at boot (never from disk), so the store survives a reboot rather than silently vanishing at the first one"
+"txt": "Shared bare git repos (objects/refs) over the private net; per-user worktrees stay host-local on NVMe. The git-data host holds the per-ref monotonic max generation and writer-side-CAS-rejects stale lease writes (ADR-068). BORN (ADR-149); the store is LIVE since 2026-11-05, when the LUKS cutover flip (git-data-cutover.yml mode=flip, run 42042079868) set `GIT_DATA_STORE_ENABLED=true` (every write path is gated on that flag, #6976); #5274 stays open for the GA soak and the plaintext wipe. The host reports its own boot correctness off-host (#6982, ADR-149 item 1): boot-stage fatals to Sentry from a baked DSN, a `stage:boot_complete` signal, and gc faults to Better Stack. Since #9438 (ADR-283) it also pushes its own recurring liveness heartbeat (a 60 s timer that pings only while its local health checks pass; armed 2026-10-12 after a measured beat on the replaced host). The birth route is gated MECHANICALLY by `git_data_rung2_rehearsal_gate`, which refuses unless `git-data-rung2-boot-evidence.env` attests a rung-2 boot rehearsal hash-bound to the CURRENT template (a hash-of-hashes over the cloud-init plus every `file()`-bound payload) and, since #8010, names a completed, successful `workflow_dispatch` run of the rehearsal workflow on `main` that uploaded a boot-evidence artifact and whose `head_sha` re-hashes to that evidence (resolved live through the GitHub REST API), with the Sentry cross-check verdict required in the file. CI root access for the cutover is ADR-220's (see the github -> gitDataStore edge). AT REST: from PR1 of #8211 (ADR-239) the render ALWAYS serves the LUKS mapper `/dev/mapper/git-data` (`hcloud_volume.git_data_luks`, git-data-luks.tf) at `/mnt/git-data`, from boot — there is no plaintext/LUKS selector and no runtime repoint, and the serving change reached production through an ordinary `git_data_host_replace` (ADR-237 post-merge step 3) while the store was empty and `GIT_DATA_STORE_ENABLED` was off. The first such replace (2026-09-24) destroyed the last host that served the PLAINTEXT ext4 `hcloud_volume.git_data` (`format = \"ext4\"`, no LUKS apparatus) and FATALed on that volume's dirty journal; the replace carrying the forward fix (ADR-239 amendment 2026-09-24) booted a host on 2026-09-25 (run 36118115758) that served the then-empty store from the LUKS mapper (ADR-239 accepted 2026-09-27). The retired plaintext volume was deleted at the provider API on 2026-10-27 (ADR-239 Amendment 2026-10-27) and its ledger exception is retired. The bootstrap's plaintext arm stays (ADR-239 Amendment 2026-10-28): once per instance it sets any plaintext device kernel read-only and reads it through a throwaway dm snapshot whose copy-on-write lives in RAM (ADR-239 amendment 2026-09-24), only to prove its post-journal-replay tree holds no repository (the arm's design purpose, not a finding about the deleted device), and while the literal volume id remains a host rebirth boots into the `plaintext_unverified` FATAL (ADR-239 Amendment 2026-10-26, item 4); the host replace, rotate and create gates no longer demand the retired plaintext addresses, and each route refuses through a plaintext-id interlock until that literal is blanked (ADR-239 Amendment 2026-10-28). Every store-acting script refuses unless `findmnt -n -o SOURCE --mountpoint /mnt/git-data` EQUALS the mapper and the bootstrap has written /etc/git-data/store-verified. Since #8210 the LUKS mapper is reopened on EVERY boot by a systemd oneshot that fetches the passphrase from Doppler at boot (never from disk), so the store survives a reboot rather than silently vanishing at the first one"
 },
 "title": "Shared git-data",
 "kind": "database",
@@ -1518,17 +1518,6 @@
 "id": "14pd6d9i7m9wj",
 "title": "LLM calls with BYOK keys (the CLI process holds the key; sandboxed Bash does not, ADR-272)"
 },
-"1535lse94kiah": {
-"technology": "git over private net",
-"source": {
-"model": "platform.engine.claude"
-},
-"target": {
-"model": "platform.infra.gitDataStore"
-},
-"id": "1535lse94kiah",
-"title": "Bare repo data; worktrees local (TARGET state — the host is born but the store is empty until the LUKS cutover, #5274). Host key pinned via GIT_DATA_SSH_HOST_KEY (ADR-237), loaded at deploy; an absent or malformed pin refuses the dial (#5914)"
-},
 "15chxlqosi117": {
 "technology": "HTTPS (bearer)",
 "source": {
@@ -1712,6 +1701,17 @@
 },
 "id": "1f01gmj3kzjne",
 "title": "Loads generated skill and agent stubs from the plugin root"
+},
+"1f0idzg1wu9dy": {
+"technology": "Bash wrapper / Node 22 CLI",
+"source": {
+"model": "platform.plugin.review"
+},
+"target": {
+"model": "platform.plugin.kbSemantic"
+},
+"id": "1f0idzg1wu9dy",
+"title": "Optional passive phase-boundary recall (learnings, adrs) via kb-semantic-recall.sh (--no-embed-sync, silent if empty)"
 },
 "1f45o0vvszkj9": {
 "source": {
@@ -1942,6 +1942,17 @@
 "id": "1sqwkvp8bvaqw",
 "title": "Git operations and CI"
 },
+"1t3rbsotond4f": {
+"technology": "git over private net",
+"source": {
+"model": "platform.engine.claude"
+},
+"target": {
+"model": "platform.infra.gitDataStore"
+},
+"id": "1t3rbsotond4f",
+"title": "Bare repo data; worktrees local (live since the 2026-11-05 LUKS cutover flip, #5274). Host key pinned via GIT_DATA_SSH_HOST_KEY (ADR-237), loaded at deploy; an absent or malformed pin refuses the dial (#5914)"
+},
 "1tsufuwjc2ho7": {
 "technology": "HTTPS",
 "source": {
@@ -2082,6 +2093,17 @@
 },
 "id": "20mxc9i97mhst",
 "title": "Reads/writes"
+},
+"20rfrj4rmlr2d": {
+"technology": "Bash wrapper / Node 22 CLI",
+"source": {
+"model": "platform.plugin.work"
+},
+"target": {
+"model": "platform.plugin.kbSemantic"
+},
+"id": "20rfrj4rmlr2d",
+"title": "Optional passive phase-boundary recall (learnings, adrs) via kb-semantic-recall.sh (--no-embed-sync, silent if empty)"
 },
 "211yipviuwoh8": {
 "technology": "Better Stack → Slack (vendor OAuth)",
@@ -2583,6 +2605,17 @@
 "id": "2vms8gcsqv0xs",
 "title": "Tier-B Terraform credentials (#8209, ADR-241 D2/D3): a Tier-B job loads the WHOLE soleur-infra-privileged/prd project through .github/actions/infra-credentials, using a read service token that is a GitHub ENVIRONMENT secret (DOPPLER_TOKEN_INFRA_PRIVILEGED) on an environment whose deployment-branch policy admits `main` ONLY — infra-privileged (no reviewers, for the unattended apply-on-merge and drift paths and, since #9262, the inngest pin bump and auto-mint, and, since #9454 item 4, the weekly weakness-digest PR author), web-platform-infra-apply, inngest-cutover and workspaces-luks-cutover; since #9294 PR-B deploy-channel joins the same main-only set, served by the NARROW arm on the next edge (DOPPLER_TOKEN_DEPLOY_CHANNEL), never by this whole-project arm. Since #10138 the `wipe` job of git-data-cutover.yml (environment web-platform-infra-apply) is a loader consumer too, and the first one in that workflow: it calls the loader once, with only the Tier-B token (no legacy token), and every step after the loader runs under an exec env -i allow-list (ADR-241 amendment 2026-10-14). Since #10540 inngest-key-rotate.yml (environment infra-privileged, dispatch-only, ADR-307) is a loader consumer in its apply1, apply2 and reboot jobs; its guard job holds the Tier-A token only, and its redeploy job reads the deploy webhook credentials through the narrow deploy-channel arm (the next edge). Since #11294 key-rotate.yml (environment infra-privileged, dispatch-only, ADR-317) is a loader consumer in its apply and clear jobs: its guard, redeploy and notify jobs hold no whole-project Doppler credential (the guard reads the GitHub API only, the redeploy job reads the deploy webhook credentials through the narrow deploy-channel arm in one step, the notify job holds the issues scope). The boundary is the BRANCH POLICY, not the reviewer gate: GitHub evaluates it before the job starts and before the secret is materialized, which is the one thing a repo secret cannot do (any workflow on any branch of this PUBLIC repo can name a repo secret, and that is how DOPPLER_TOKEN_TF, HCLOUD_TOKEN, CF_API_TOKEN_R2 and a soleur-ai App key became branch-reachable). A PROJECT, never a prd_* branch config: a branch config resolves its root's secrets, which is how prd_terraform inherited prd. Terraform declares the project and its environment and mints NOTHING into them — the web-platform root's state is Tier-A readable, so a doppler_secret or doppler_service_token declared there would land in exactly the tier this edge exists to evict it from; the containers are IaC, the values are supplied out of band. Every doppler run in a Tier-B job carries --preserve-env, so a value planted in the Tier-A-writable prd_terraform can never shadow a loaded Tier-B value (doppler run OVERRIDES the environment by default; the flag is what makes precedence a property of the code). Enforced on every PR by tests/scripts/test-infra-privileged-tier-census.sh, which derives the Tier-B job set from references to the secret and the environment set from what those jobs declare, never from a hand-kept list. NOMINAL UNTIL R1: a holder of a prd repo-secret token still reads the soleur-ai runtime key, whose App carries administration:write on jikig-ai/soleur and can therefore rewrite the branch policy this edge rests on — which is why ADR-241 D2 is `proposed`, not `accepted`. SINCE #8609 (ADR-241 D10) the project also carries GITHUB_APP_RUNTIME_DOPPLER_TOKEN, the web host's read token for the isolated soleur-github-app project (see the doppler -> hetzner edge). It is operator-minted into Tier B, never Terraform-minted (ADR-241 D3). The loader always exports its TF_VAR_ name and fills it only for the jobs that opt in (the deploy-pipeline push and the web-host create/replace jobs), so the Tier-A prd_terraform arm can never supply it. R1 is CLOSING with this mechanism; the NOMINAL clause above holds until the old key's JWT gets 401 (runbook R7) and D2 flips. SINCE #9262 two unattended App-token consumers on infra-privileged — build-inngest-bootstrap-image.yml's bump-cloud-init-pin and mint-inngest-bootstrap-tag.yml's mint — and, since #9454 item 4 (ADR-285), a third, weakness-miner.yml's open-pr, which mints a contents+pull_requests token to author, push and arm the weekly digest PR as the App, do NOT load the project through infra-credentials: the ./.github/actions/mint-infra-app-token composite makes a single-key read of GITHUB_INFRA_APP_ID and GITHUB_INFRA_APP_PRIVATE_KEY (doppler secrets get with --project and --config prd in argv, the project one of two validated names). SINCE #9321 (ADR-241 D11) those consumers read the NARROW Doppler project soleur-infra-app/prd, which holds a copy of only the two App values (Terraform declares the empty project; an operator-run script copies the values and mints its read token) and is reached with a read token that is the environment secret DOPPLER_TOKEN_INFRA_APP, so none of those jobs holds the whole-project token or can reach GITHUB_APP_RUNTIME_DOPPLER_TOKEN. The composite's one broad-source caller, apply-github-infra.yml, names the whole project explicitly and keeps DOPPLER_TOKEN_INFRA_PRIVILEGED, which it already holds for Terraform. The narrowing is least privilege by reference under the main-only policy, not a boundary against a change merged to main"
 },
+"2w9ofpp3b9jnk": {
+"technology": "SSH connect-and-close (private-net, BatchMode ConnectTimeout)",
+"source": {
+"model": "platform.infra.hetzner"
+},
+"target": {
+"model": "platform.infra.gitDataStore"
+},
+"id": "2w9ofpp3b9jnk",
+"title": "CONSUMER reachability probe (#6548): web-git-data-probe.sh does a bounded SSH connect-and-close to 10.0.1.20:22 over the private net and pings the git_data_prd heartbeat on success. Fail-soft (connect-and-close, not a git ls-remote — the accepted reachability-vs-serviceability tradeoff for a v1 overlay); this is what finally FEEDS git_data_prd, previously unfed. The host is born (ADR-149); its store is live since the 2026-11-05 LUKS cutover flip (#5274)"
+},
 "2wrdz1wmqfsvp": {
 "technology": "JS snippet",
 "source": {
@@ -2823,6 +2856,17 @@
 },
 "id": "3ammh647d1w8y",
 "title": "DNS-propagation gate: resolve4/resolve6 the apex against 1.1.1.1 + 8.8.8.8 to confirm the DNS-only flip propagated before polling the cert"
+},
+"3an6790vo2eq8": {
+"technology": "Bash wrapper / Node 22 CLI",
+"source": {
+"model": "platform.plugin.plan"
+},
+"target": {
+"model": "platform.plugin.kbSemantic"
+},
+"id": "3an6790vo2eq8",
+"title": "Optional passive phase-boundary recall (adrs, specs) via kb-semantic-recall.sh (--no-embed-sync, silent if empty)"
 },
 "3c6kfm3l8vxav": {
 "technology": "PostgreSQL session pooler :5432",
@@ -3320,17 +3364,6 @@
 "id": "bhqehbyrdsul",
 "title": "cron-ux-audit per-fire overlay: UNWRAPPED @playwright/mcp@0.0.75, --snapshot-mode none only; holds no tree- or value-returning tool (PA-31 §(g))"
 },
-"de9r7gnfj59q": {
-"technology": "SSH connect-and-close (private-net, BatchMode ConnectTimeout)",
-"source": {
-"model": "platform.infra.hetzner"
-},
-"target": {
-"model": "platform.infra.gitDataStore"
-},
-"id": "de9r7gnfj59q",
-"title": "CONSUMER reachability probe (#6548): web-git-data-probe.sh does a bounded SSH connect-and-close to 10.0.1.20:22 over the private net and pings the git_data_prd heartbeat on success. Fail-soft (connect-and-close, not a git ls-remote — the accepted reachability-vs-serviceability tradeoff for a v1 overlay); this is what finally FEEDS git_data_prd, previously unfed. The target host is born (ADR-149); its store is empty until the LUKS cutover (#5274)"
-},
 "dzi0y2l27gzq": {
 "source": {
 "model": "founder"
@@ -3641,6 +3674,17 @@
 },
 "id": "ul5f1kq54xjl",
 "title": "Writes conventions, learnings, component docs, generated C4 (generated-components.c4 + model.likec4.json + c4-model.md), domain-model rows, and kb-coverage.md"
+},
+"uo3ez14vfo7u": {
+"technology": "Bash wrapper / Node 22 CLI",
+"source": {
+"model": "platform.plugin.brainstorm"
+},
+"target": {
+"model": "platform.plugin.kbSemantic"
+},
+"id": "uo3ez14vfo7u",
+"title": "Optional passive phase-boundary recall (adrs, specs) via kb-semantic-recall.sh (--no-embed-sync, silent if empty)"
 },
 "up6o3t6hh4oe": {
 "technology": "HTTPS",
@@ -11147,7 +11191,7 @@
 "size": "md"
 },
 "description": {
-"txt": "plugins/soleur/ — skills, agents, knowledge base, AND the shared bash primitives shipped for execution on an installed user's machine (ADR-178, #7409): scripts/lib/session-state.sh is the cross-session lock/lease layer that gates worktree reaping AND, since #8400, branch deletion: `cleanup-merged` keys its lease check on the BRANCH rather than on a worktree path, so a merged branch whose worktree was already removed is now held by a live lease instead of reaching `git push origin --delete` and `git branch -D`. The narrower wording was falsified by that change, in the same way and at the same time as the script's own fail-closed banner. It lived under .claude/hooks/ until #7409, i.e. outside the subtree marketplace.json copies, so every installed user ran with that layer silently replaced by no-op stubs. What this system SHIPS is therefore not only prose for an agent to read — it includes executable concurrency primitives whose absence is unobservable to the user. Since ADR-254 (#8880) it also ships a user-machine WRITE surface: `scripts/emit-decision.sh` appends field-allowlisted decision records to the project-local `.soleur/decisions.jsonl` (NO-ECHO metadata only, `.soleur/.gitignore` self-guard, ~5 MB rotation, tester-owned, no egress — the aggregate reaches Jikigai only when a tester runs `alpha-metrics.sh` and pastes it at checkpoint). Since ADR-264 it also ships the staged, agent-runnable operator-script contract (`scripts/lib/operator-script.sh`: --list, --stage, --stage --apply --plan-digest, exit 75) and the PreToolUse hook `hooks/operator-stage-approval.sh` registered in `hooks/hooks.json`, which reaches a founder's install and is loaded by web Concierge too (the web runtime opts it out until the web approval adapter lands). A further write surface lands with #9403 (ADR-268): `scripts/pipeline-tally.sh` mutates per-branch work-unit counters under `<git-common>/soleur-session-state/counters/` (key=value, flock-serialized, units only — never dollars) and `hooks/stop-hook.sh` READS the ledger's `capped` key as a hard-cap floor. The floor still holds. A continue ruling records applied: not-run and runs no unit, without clearing the latch and without a ralph keep-alive grant. The ledger is repo-local machine state with no egress, and ship renders its counts into the public PR body as a `## Pipeline Tally` section. Since ADR-250 Amendment 2 (#9677) `cleanup-merged` can also, on explicit opt-in, delete expired entries from the plugin's own scratch-quarantine directory under /tmp and /var/tmp (`SOLEUR_QUARANTINE_DRAIN=1`, a terminal delete on the user's machine scoped to that directory) and prune old Docker build cache and dangling images (`SOLEUR_DOCKER_PRUNE`, dry-run first, never volumes or containers); both print stdout markers (on a user's machine they stay there; the web platform's telemetry mirror forwards them like every other SOLEUR_* marker). Since ADR-277 (#9601, W2) it also ships a second PreToolUse hook, `hooks/destructive-command-guard.sh` (with the Perl lexer `hooks/lib/shell-argv.pl`), that asks or denies before a destructive terraform/tofu, default-branch force-push or recursive delete of `/` or home reaches a customer's shell; it sends nothing and writes nothing, and hosted web sessions opt it out through SOLEUR_DISABLE_DESTRUCTIVE_GUARD (server-side scheduled agents keep it active), so it protects customer-machine users, not hosted founders (hosted sessions ask separately, through a must-ask lane in canUseTool for common forms of a default-branch force-push or delete, terraform destroy and a gh delete, ADR-284; the lane does not recognise every spelling). Since ADR-290 Amendment 1 (#10331, slice 2) it also ships a user-repository surface: `plugins/soleur/scripts/lint-ratchet.py` user mode inspects any git repository it is run in (it reads root and tracked nested ruff configs and the baseline path, with no install and no ruff run unless a tracked ruff config AND a baseline file are present), and on an opted-in repository or an explicit --update executes a sha256-pinned ruff wheel it downloads once into a per-user 0700 cache outside the repository (PyPI over TLS, deliberately not modelled as an element); it writes `.lint-ratchet/ruff.baseline.txt` only on an explicit --update; it sends nothing to Soleur; the hosted image has no python3, so the call is a skip there. Since ADR-337 (#4206, #12525, Stage 1) it also ships the isolated local hybrid retrieval library under `plugins/soleur/lib/kb-semantic/` + `kb-semantic-cli.mjs` (Stage 1 bench-gated; not yet wired into CLI `kb-search` or hosted `/api/kb/search`), which writes a derived, untracked SQLite index under project-local `.soleur/cache/kb-semantic/index.sqlite` (0700/0600, `.soleur/.gitignore` self-guard, `PRAGMA secure_delete = ON`, derived-only schema, zero runtime egress)."
+"txt": "plugins/soleur/ — skills, agents, knowledge base, AND the shared bash primitives shipped for execution on an installed user's machine (ADR-178, #7409): scripts/lib/session-state.sh is the cross-session lock/lease layer that gates worktree reaping AND, since #8400, branch deletion: `cleanup-merged` keys its lease check on the BRANCH rather than on a worktree path, so a merged branch whose worktree was already removed is now held by a live lease instead of reaching `git push origin --delete` and `git branch -D`. The narrower wording was falsified by that change, in the same way and at the same time as the script's own fail-closed banner. It lived under .claude/hooks/ until #7409, i.e. outside the subtree marketplace.json copies, so every installed user ran with that layer silently replaced by no-op stubs. What this system SHIPS is therefore not only prose for an agent to read — it includes executable concurrency primitives whose absence is unobservable to the user. Since ADR-254 (#8880) it also ships a user-machine WRITE surface: `scripts/emit-decision.sh` appends field-allowlisted decision records to the project-local `.soleur/decisions.jsonl` (NO-ECHO metadata only, `.soleur/.gitignore` self-guard, ~5 MB rotation, tester-owned, no egress — the aggregate reaches Jikigai only when a tester runs `alpha-metrics.sh` and pastes it at checkpoint). Since ADR-264 it also ships the staged, agent-runnable operator-script contract (`scripts/lib/operator-script.sh`: --list, --stage, --stage --apply --plan-digest, exit 75) and the PreToolUse hook `hooks/operator-stage-approval.sh` registered in `hooks/hooks.json`, which reaches a founder's install and is loaded by web Concierge too (the web runtime opts it out until the web approval adapter lands). A further write surface lands with #9403 (ADR-268): `scripts/pipeline-tally.sh` mutates per-branch work-unit counters under `<git-common>/soleur-session-state/counters/` (key=value, flock-serialized, units only — never dollars) and `hooks/stop-hook.sh` READS the ledger's `capped` key as a hard-cap floor. The floor still holds. A continue ruling records applied: not-run and runs no unit, without clearing the latch and without a ralph keep-alive grant. The ledger is repo-local machine state with no egress, and ship renders its counts into the public PR body as a `## Pipeline Tally` section. Since ADR-250 Amendment 2 (#9677) `cleanup-merged` can also, on explicit opt-in, delete expired entries from the plugin's own scratch-quarantine directory under /tmp and /var/tmp (`SOLEUR_QUARANTINE_DRAIN=1`, a terminal delete on the user's machine scoped to that directory) and prune old Docker build cache and dangling images (`SOLEUR_DOCKER_PRUNE`, dry-run first, never volumes or containers); both print stdout markers (on a user's machine they stay there; the web platform's telemetry mirror forwards them like every other SOLEUR_* marker). Since ADR-277 (#9601, W2) it also ships a second PreToolUse hook, `hooks/destructive-command-guard.sh` (with the Perl lexer `hooks/lib/shell-argv.pl`), that asks or denies before a destructive terraform/tofu, default-branch force-push or recursive delete of `/` or home reaches a customer's shell; it sends nothing and writes nothing, and hosted web sessions opt it out through SOLEUR_DISABLE_DESTRUCTIVE_GUARD (server-side scheduled agents keep it active), so it protects customer-machine users, not hosted founders (hosted sessions ask separately, through a must-ask lane in canUseTool for common forms of a default-branch force-push or delete, terraform destroy and a gh delete, ADR-284; the lane does not recognise every spelling). Since ADR-290 Amendment 1 (#10331, slice 2) it also ships a user-repository surface: `plugins/soleur/scripts/lint-ratchet.py` user mode inspects any git repository it is run in (it reads root and tracked nested ruff configs and the baseline path, with no install and no ruff run unless a tracked ruff config AND a baseline file are present), and on an opted-in repository or an explicit --update executes a sha256-pinned ruff wheel it downloads once into a per-user 0700 cache outside the repository (PyPI over TLS, deliberately not modelled as an element); it writes `.lint-ratchet/ruff.baseline.txt` only on an explicit --update; it sends nothing to Soleur; the hosted image has no python3, so the call is a skip there. Since ADR-337 (#4206, #12525, #13310, Stage 2 active) it also ships the isolated local hybrid retrieval library under `plugins/soleur/lib/kb-semantic/` + `kb-semantic-cli.mjs` wired into CLI `kb-search --semantic` (`hydrate-kb-semantic-deps.sh` `--deps-dir` standalone hydration + `kb-semantic-recall.sh` passive phase-boundary hooks across brainstorm/plan/work/review/learnings-researcher, with hosted Concierge silent `ENOENT` degradation until Stage 3 `#13311`), which writes a derived, untracked SQLite index under project-local `.soleur/cache/kb-semantic/index.sqlite` (0700/0600, `.soleur/.gitignore` self-guard, `PRAGMA secure_delete = ON`, derived-only schema, zero runtime egress)."
 },
 "tags": [],
 "notation": "System",
@@ -19119,7 +19163,7 @@
 "size": "md"
 },
 "description": {
-"txt": "plugins/soleur/ — skills, agents, knowledge base, AND the shared bash primitives shipped for execution on an installed user's machine (ADR-178, #7409): scripts/lib/session-state.sh is the cross-session lock/lease layer that gates worktree reaping AND, since #8400, branch deletion: `cleanup-merged` keys its lease check on the BRANCH rather than on a worktree path, so a merged branch whose worktree was already removed is now held by a live lease instead of reaching `git push origin --delete` and `git branch -D`. The narrower wording was falsified by that change, in the same way and at the same time as the script's own fail-closed banner. It lived under .claude/hooks/ until #7409, i.e. outside the subtree marketplace.json copies, so every installed user ran with that layer silently replaced by no-op stubs. What this system SHIPS is therefore not only prose for an agent to read — it includes executable concurrency primitives whose absence is unobservable to the user. Since ADR-254 (#8880) it also ships a user-machine WRITE surface: `scripts/emit-decision.sh` appends field-allowlisted decision records to the project-local `.soleur/decisions.jsonl` (NO-ECHO metadata only, `.soleur/.gitignore` self-guard, ~5 MB rotation, tester-owned, no egress — the aggregate reaches Jikigai only when a tester runs `alpha-metrics.sh` and pastes it at checkpoint). Since ADR-264 it also ships the staged, agent-runnable operator-script contract (`scripts/lib/operator-script.sh`: --list, --stage, --stage --apply --plan-digest, exit 75) and the PreToolUse hook `hooks/operator-stage-approval.sh` registered in `hooks/hooks.json`, which reaches a founder's install and is loaded by web Concierge too (the web runtime opts it out until the web approval adapter lands). A further write surface lands with #9403 (ADR-268): `scripts/pipeline-tally.sh` mutates per-branch work-unit counters under `<git-common>/soleur-session-state/counters/` (key=value, flock-serialized, units only — never dollars) and `hooks/stop-hook.sh` READS the ledger's `capped` key as a hard-cap floor. The floor still holds. A continue ruling records applied: not-run and runs no unit, without clearing the latch and without a ralph keep-alive grant. The ledger is repo-local machine state with no egress, and ship renders its counts into the public PR body as a `## Pipeline Tally` section. Since ADR-250 Amendment 2 (#9677) `cleanup-merged` can also, on explicit opt-in, delete expired entries from the plugin's own scratch-quarantine directory under /tmp and /var/tmp (`SOLEUR_QUARANTINE_DRAIN=1`, a terminal delete on the user's machine scoped to that directory) and prune old Docker build cache and dangling images (`SOLEUR_DOCKER_PRUNE`, dry-run first, never volumes or containers); both print stdout markers (on a user's machine they stay there; the web platform's telemetry mirror forwards them like every other SOLEUR_* marker). Since ADR-277 (#9601, W2) it also ships a second PreToolUse hook, `hooks/destructive-command-guard.sh` (with the Perl lexer `hooks/lib/shell-argv.pl`), that asks or denies before a destructive terraform/tofu, default-branch force-push or recursive delete of `/` or home reaches a customer's shell; it sends nothing and writes nothing, and hosted web sessions opt it out through SOLEUR_DISABLE_DESTRUCTIVE_GUARD (server-side scheduled agents keep it active), so it protects customer-machine users, not hosted founders (hosted sessions ask separately, through a must-ask lane in canUseTool for common forms of a default-branch force-push or delete, terraform destroy and a gh delete, ADR-284; the lane does not recognise every spelling). Since ADR-290 Amendment 1 (#10331, slice 2) it also ships a user-repository surface: `plugins/soleur/scripts/lint-ratchet.py` user mode inspects any git repository it is run in (it reads root and tracked nested ruff configs and the baseline path, with no install and no ruff run unless a tracked ruff config AND a baseline file are present), and on an opted-in repository or an explicit --update executes a sha256-pinned ruff wheel it downloads once into a per-user 0700 cache outside the repository (PyPI over TLS, deliberately not modelled as an element); it writes `.lint-ratchet/ruff.baseline.txt` only on an explicit --update; it sends nothing to Soleur; the hosted image has no python3, so the call is a skip there. Since ADR-337 (#4206, #12525, Stage 1) it also ships the isolated local hybrid retrieval library under `plugins/soleur/lib/kb-semantic/` + `kb-semantic-cli.mjs` (Stage 1 bench-gated; not yet wired into CLI `kb-search` or hosted `/api/kb/search`), which writes a derived, untracked SQLite index under project-local `.soleur/cache/kb-semantic/index.sqlite` (0700/0600, `.soleur/.gitignore` self-guard, `PRAGMA secure_delete = ON`, derived-only schema, zero runtime egress)."
+"txt": "plugins/soleur/ — skills, agents, knowledge base, AND the shared bash primitives shipped for execution on an installed user's machine (ADR-178, #7409): scripts/lib/session-state.sh is the cross-session lock/lease layer that gates worktree reaping AND, since #8400, branch deletion: `cleanup-merged` keys its lease check on the BRANCH rather than on a worktree path, so a merged branch whose worktree was already removed is now held by a live lease instead of reaching `git push origin --delete` and `git branch -D`. The narrower wording was falsified by that change, in the same way and at the same time as the script's own fail-closed banner. It lived under .claude/hooks/ until #7409, i.e. outside the subtree marketplace.json copies, so every installed user ran with that layer silently replaced by no-op stubs. What this system SHIPS is therefore not only prose for an agent to read — it includes executable concurrency primitives whose absence is unobservable to the user. Since ADR-254 (#8880) it also ships a user-machine WRITE surface: `scripts/emit-decision.sh` appends field-allowlisted decision records to the project-local `.soleur/decisions.jsonl` (NO-ECHO metadata only, `.soleur/.gitignore` self-guard, ~5 MB rotation, tester-owned, no egress — the aggregate reaches Jikigai only when a tester runs `alpha-metrics.sh` and pastes it at checkpoint). Since ADR-264 it also ships the staged, agent-runnable operator-script contract (`scripts/lib/operator-script.sh`: --list, --stage, --stage --apply --plan-digest, exit 75) and the PreToolUse hook `hooks/operator-stage-approval.sh` registered in `hooks/hooks.json`, which reaches a founder's install and is loaded by web Concierge too (the web runtime opts it out until the web approval adapter lands). A further write surface lands with #9403 (ADR-268): `scripts/pipeline-tally.sh` mutates per-branch work-unit counters under `<git-common>/soleur-session-state/counters/` (key=value, flock-serialized, units only — never dollars) and `hooks/stop-hook.sh` READS the ledger's `capped` key as a hard-cap floor. The floor still holds. A continue ruling records applied: not-run and runs no unit, without clearing the latch and without a ralph keep-alive grant. The ledger is repo-local machine state with no egress, and ship renders its counts into the public PR body as a `## Pipeline Tally` section. Since ADR-250 Amendment 2 (#9677) `cleanup-merged` can also, on explicit opt-in, delete expired entries from the plugin's own scratch-quarantine directory under /tmp and /var/tmp (`SOLEUR_QUARANTINE_DRAIN=1`, a terminal delete on the user's machine scoped to that directory) and prune old Docker build cache and dangling images (`SOLEUR_DOCKER_PRUNE`, dry-run first, never volumes or containers); both print stdout markers (on a user's machine they stay there; the web platform's telemetry mirror forwards them like every other SOLEUR_* marker). Since ADR-277 (#9601, W2) it also ships a second PreToolUse hook, `hooks/destructive-command-guard.sh` (with the Perl lexer `hooks/lib/shell-argv.pl`), that asks or denies before a destructive terraform/tofu, default-branch force-push or recursive delete of `/` or home reaches a customer's shell; it sends nothing and writes nothing, and hosted web sessions opt it out through SOLEUR_DISABLE_DESTRUCTIVE_GUARD (server-side scheduled agents keep it active), so it protects customer-machine users, not hosted founders (hosted sessions ask separately, through a must-ask lane in canUseTool for common forms of a default-branch force-push or delete, terraform destroy and a gh delete, ADR-284; the lane does not recognise every spelling). Since ADR-290 Amendment 1 (#10331, slice 2) it also ships a user-repository surface: `plugins/soleur/scripts/lint-ratchet.py` user mode inspects any git repository it is run in (it reads root and tracked nested ruff configs and the baseline path, with no install and no ruff run unless a tracked ruff config AND a baseline file are present), and on an opted-in repository or an explicit --update executes a sha256-pinned ruff wheel it downloads once into a per-user 0700 cache outside the repository (PyPI over TLS, deliberately not modelled as an element); it writes `.lint-ratchet/ruff.baseline.txt` only on an explicit --update; it sends nothing to Soleur; the hosted image has no python3, so the call is a skip there. Since ADR-337 (#4206, #12525, #13310, Stage 2 active) it also ships the isolated local hybrid retrieval library under `plugins/soleur/lib/kb-semantic/` + `kb-semantic-cli.mjs` wired into CLI `kb-search --semantic` (`hydrate-kb-semantic-deps.sh` `--deps-dir` standalone hydration + `kb-semantic-recall.sh` passive phase-boundary hooks across brainstorm/plan/work/review/learnings-researcher, with hosted Concierge silent `ENOENT` degradation until Stage 3 `#13311`), which writes a derived, untracked SQLite index under project-local `.soleur/cache/kb-semantic/index.sqlite` (0700/0600, `.soleur/.gitignore` self-guard, `PRAGMA secure_delete = ON`, derived-only schema, zero runtime egress)."
 },
 "tags": [],
 "notation": "System",
@@ -19208,7 +19252,7 @@
 "size": "md"
 },
 "description": {
-"txt": "Cluster of Hetzner Cloud hosts (Nomad clients, spread placement) running web app + CLI engine containers. Per-user worktrees are host-local in the ADR-068 §1 sense (they do NOT live on the shared git-data host) but they are NOT on the root NVMe — they sit on a per-host ATTACHED BLOCK VOLUME, workspacesVolume below (#6588 corrected this description, which said 'host-local NVMe' and led readers to conclude there was no volume to encrypt). At first boot a fresh host pulls the web app image from zot — digest-pinned refs only, with a baked endpoint + pull credential and a bounded private-NIC wait first (#8651, ADR-096 amendment 2026-09-23); before #8651 this pull was stuck on GHCR by a tokenless Doppler read (#6985) and went dark once the GHCR PAT was revoked — and extracts its baked bootstrap scripts + hooks.json.tmpl via docker cp (ADR-080, #5921) — a path web-1 can never take: the load-bearing reason is lifecycle{ignore_changes=[user_data]}, which means cloud-init never re-runs, so the bake reaches no live host (ADR-119 §(e)). ADR-143 (adopting, #6459) governs the return of a second web host: because cx33 was unorderable at the ADR-143 decision (2026-07-26 probe; still unorderable in hel1-dc2 on 2026-08-06, though it returned in nbg1-dc3/fsn1-dc14), web-2 returns as a fresh cattle **cpx22** (2c/4g x86, ~€19.49/mo net) — sized to web-1's MEASURED usage (~1.5 GB peak RAM / 0.48 load15 over 30d, not its over-provisioned 8g shape; ADR-143 D1) — a health-monitored standby at serving-weight 0 (NOT in the ingress rotation) until ADR-068 Phase-3 GA, since the sole-copy workspace volume lives on web-1 and a request routed to web-2 pre-flip would hit an empty workspace. TYPE REPINNED cx23 → cpx22 on 2026-07-26 (ADR-143 addendum, #6966), FORCED BY STOCK: the live probe that day (/v1/datacenters .server_types.available) found the ENTIRE cx line — cx23 as well as cx33 — and the ENTIRE cax ARM line orderable in 0 of 3 EU DCs, so the earlier 'cx23, in stock in hel1' claim recorded here is FALSE and is retired. cpx22 matches cx23 on cores and RAM exactly (2c/4g) and doubles local disk, so the D1 sizing rationale is unchanged — this was a price change (+€14.00/mo), not a resize. Read .server_types.available, never .supported (the hcloud CLI has the same trap). A fresh cpx22 CAN take the docker-cp bake path (unlike the frozen web-1). NOTE the DR gap the same probe exposes: web-1 (cx33), soleur-grok-dogfood (cx33) and soleur-registry (then cx23, repinned to cpx22 by #7309) all ran on types that were unorderable ON THAT DATE — restated 2026-08-06, when a live probe found both cx23 and cx33 AVAILABLE again in hel1-dc2, so the gap is not that these types are gone but that availability is not a property of the type and flips in either direction; each rebuild is a type decision even when the probe is green — they run fine but NONE can be COUNTED ON to rebuild on its current type (#6460) — the two cx33 hosts because cx33 is not orderable in hel1 where they run, and the registry (now cpx22) because a green probe is a moment, not a reservation. var.web_hosts now has two keys: web-2 was provisioned 2026-07-27 (#6969) and is a scheduler-less cattle standby (web_colocate_inngest=false — no inngest-server.service, no local reminders). web-2's own /workspaces volume is a different story from web-1's: web-1 keeps the additive LUKS singleton (hcloud_volume.workspaces_luks, ADR-119) delivered by its Terraform SSH installer, while a fresh host takes the baked guest-side LUKS path (ADR-263) - one mechanism, two Terraform addresses - and until web-2's live conversion has run it is still plaintext-but-empty, gate-blocked from serving weight and from holding user data. [Updated 2026-10-11 (#9372): its volume is now LUKS-formatted and opened; see the workspaces data-store note.]"
+"txt": "Cluster of Hetzner Cloud hosts (Nomad clients, spread placement) running web app + CLI engine containers. Per-user worktrees are host-local in the ADR-068 §1 sense (they do NOT live on the shared git-data host) but they are NOT on the root NVMe — they sit on a per-host ATTACHED BLOCK VOLUME, workspacesVolume below (#6588 corrected this description, which said 'host-local NVMe' and led readers to conclude there was no volume to encrypt). At first boot a fresh host pulls the web app image from zot — digest-pinned refs only, with a baked endpoint + pull credential and a bounded private-NIC wait first (#8651, ADR-096 amendment 2026-09-23); before #8651 this pull was stuck on GHCR by a tokenless Doppler read (#6985) and went dark once the GHCR PAT was revoked — and extracts its baked bootstrap scripts + hooks.json.tmpl via docker cp (ADR-080, #5921) — a path web-1 can never take: the load-bearing reason is lifecycle{ignore_changes=[user_data]}, which means cloud-init never re-runs, so the bake reaches no live host (ADR-119 §(e)). ADR-143 (adopting, #6459) governs the return of a second web host: because cx33 was unorderable at the ADR-143 decision (2026-07-26 probe; still unorderable in hel1-dc2 on 2026-08-06, though it returned in nbg1-dc3/fsn1-dc14), web-2 returns as a fresh cattle **cpx22** (2c/4g x86, ~€19.49/mo net) — sized to web-1's MEASURED usage (~1.5 GB peak RAM / 0.48 load15 over 30d, not its over-provisioned 8g shape; ADR-143 D1) — a health-monitored standby at serving-weight 0 (NOT in the ingress rotation) until ADR-068 Phase-3 GA, since the sole-copy workspace volume lives on web-1 and a request routed to web-2 pre-flip would hit an empty workspace. TYPE REPINNED cx23 → cpx22 on 2026-07-26 (ADR-143 addendum, #6966), FORCED BY STOCK: the live probe that day (/v1/datacenters .server_types.available) found the ENTIRE cx line — cx23 as well as cx33 — and the ENTIRE cax ARM line orderable in 0 of 3 EU DCs, so the earlier 'cx23, in stock in hel1' claim recorded here is FALSE and is retired. cpx22 matches cx23 on cores and RAM exactly (2c/4g) and doubles local disk, so the D1 sizing rationale is unchanged — this was a price change (+€14.00/mo), not a resize. Read .server_types.available, never .supported (the hcloud CLI has the same trap). A fresh cpx22 CAN take the docker-cp bake path (unlike the frozen web-1). NOTE the DR gap the same probe exposes: web-1 (cx33), soleur-grok-dogfood (cx33) and soleur-registry (then cx23, repinned to cpx22 by #7309) all ran on types that were unorderable ON THAT DATE — restated 2026-08-06, when a live probe found both cx23 and cx33 AVAILABLE again in hel1-dc2, so the gap is not that these types are gone but that availability is not a property of the type and flips in either direction; each rebuild is a type decision even when the probe is green — they run fine but NONE can be COUNTED ON to rebuild on its current type (#6460) — the two cx33 hosts because cx33 is not orderable in hel1 where they run, and the registry (now cpx22) because a green probe is a moment, not a reservation. var.web_hosts now has two keys: web-2 was provisioned 2026-07-27 (#6969) and is a scheduler-less cattle standby (web_colocate_inngest=false — no inngest-server.service, no local reminders). web-2's own /workspaces volume is a different story from web-1's: web-1 keeps the additive LUKS singleton (hcloud_volume.workspaces_luks, ADR-119) delivered by its Terraform SSH installer, while a fresh host takes the baked guest-side LUKS path (ADR-263) - one mechanism, two Terraform addresses - and until web-2's live conversion has run it is still plaintext-but-empty, gate-blocked from serving weight and from holding user data. [Updated 2026-10-11 (#9372): its volume is now LUKS-formatted and opened; see the workspaces data-store note.] [Updated 2026-12-02 (#13173): web-2 served at weight 1 2026-11-08 to 11-16 and 2026-11-18; see Art. 30 PA-1 (e) marker of 2026-12-02.] [Updated 2026-12-02 (#13173, CLO ruling D27), as to 'NOT on the root NVMe': since the git-data store flip (2026-11-05T14:08:13Z) the per-user working copies are written at WORKTREE_ROOT (default /var/lib/soleur/worktrees), inside the container's writable layer on each web host's unencrypted root disk; workspacesVolume no longer holds them. Engineering fix: #13365.]"
 },
 "tags": [],
 "notation": "Container",
@@ -19436,7 +19480,7 @@
 "size": "md"
 },
 "description": {
-"txt": "Shared bare git repos (objects/refs) over the private net; per-user worktrees stay host-local on NVMe. The git-data host holds the per-ref monotonic max generation and writer-side-CAS-rejects stale lease writes (ADR-068). BORN (ADR-149); the store is EMPTY until the LUKS cutover (#5274) flips `GIT_DATA_STORE_ENABLED` (every write path is gated on that flag, #6976). The host reports its own boot correctness off-host (#6982, ADR-149 item 1): boot-stage fatals to Sentry from a baked DSN, a `stage:boot_complete` signal, and gc faults to Better Stack. Since #9438 (ADR-283) it also pushes its own recurring liveness heartbeat (a 60 s timer that pings only while its local health checks pass; armed 2026-10-12 after a measured beat on the replaced host). The birth route is gated MECHANICALLY by `git_data_rung2_rehearsal_gate`, which refuses unless `git-data-rung2-boot-evidence.env` attests a rung-2 boot rehearsal hash-bound to the CURRENT template (a hash-of-hashes over the cloud-init plus every `file()`-bound payload) and, since #8010, names a completed, successful `workflow_dispatch` run of the rehearsal workflow on `main` that uploaded a boot-evidence artifact and whose `head_sha` re-hashes to that evidence (resolved live through the GitHub REST API), with the Sentry cross-check verdict required in the file. CI root access for the cutover is ADR-220's (see the github -> gitDataStore edge). AT REST: from PR1 of #8211 (ADR-239) the render ALWAYS serves the LUKS mapper `/dev/mapper/git-data` (`hcloud_volume.git_data_luks`, git-data-luks.tf) at `/mnt/git-data`, from boot — there is no plaintext/LUKS selector and no runtime repoint, and the serving change reached production through an ordinary `git_data_host_replace` (ADR-237 post-merge step 3) while the store was empty and `GIT_DATA_STORE_ENABLED` was off. The first such replace (2026-09-24) destroyed the last host that served the PLAINTEXT ext4 `hcloud_volume.git_data` (`format = \"ext4\"`, no LUKS apparatus) and FATALed on that volume's dirty journal; the replace carrying the forward fix (ADR-239 amendment 2026-09-24) booted a host on 2026-09-25 (run 36118115758) that serves the still-empty store from the LUKS mapper (ADR-239 accepted 2026-09-27). The retired plaintext volume was deleted at the provider API on 2026-10-27 (ADR-239 Amendment 2026-10-27) and its ledger exception is retired. The bootstrap's plaintext arm stays (ADR-239 Amendment 2026-10-28): once per instance it sets any plaintext device kernel read-only and reads it through a throwaway dm snapshot whose copy-on-write lives in RAM (ADR-239 amendment 2026-09-24), only to prove its post-journal-replay tree holds no repository (the arm's design purpose, not a finding about the deleted device), and while the literal volume id remains a host rebirth boots into the `plaintext_unverified` FATAL (ADR-239 Amendment 2026-10-26, item 4); the host replace, rotate and create gates no longer demand the retired plaintext addresses, and each route refuses through a plaintext-id interlock until that literal is blanked (ADR-239 Amendment 2026-10-28). Every store-acting script refuses unless `findmnt -n -o SOURCE --mountpoint /mnt/git-data` EQUALS the mapper and the bootstrap has written /etc/git-data/store-verified. Since #8210 the LUKS mapper is reopened on EVERY boot by a systemd oneshot that fetches the passphrase from Doppler at boot (never from disk), so the store survives a reboot rather than silently vanishing at the first one"
+"txt": "Shared bare git repos (objects/refs) over the private net; per-user worktrees stay host-local on NVMe. The git-data host holds the per-ref monotonic max generation and writer-side-CAS-rejects stale lease writes (ADR-068). BORN (ADR-149); the store is LIVE since 2026-11-05, when the LUKS cutover flip (git-data-cutover.yml mode=flip, run 42042079868) set `GIT_DATA_STORE_ENABLED=true` (every write path is gated on that flag, #6976); #5274 stays open for the GA soak and the plaintext wipe. The host reports its own boot correctness off-host (#6982, ADR-149 item 1): boot-stage fatals to Sentry from a baked DSN, a `stage:boot_complete` signal, and gc faults to Better Stack. Since #9438 (ADR-283) it also pushes its own recurring liveness heartbeat (a 60 s timer that pings only while its local health checks pass; armed 2026-10-12 after a measured beat on the replaced host). The birth route is gated MECHANICALLY by `git_data_rung2_rehearsal_gate`, which refuses unless `git-data-rung2-boot-evidence.env` attests a rung-2 boot rehearsal hash-bound to the CURRENT template (a hash-of-hashes over the cloud-init plus every `file()`-bound payload) and, since #8010, names a completed, successful `workflow_dispatch` run of the rehearsal workflow on `main` that uploaded a boot-evidence artifact and whose `head_sha` re-hashes to that evidence (resolved live through the GitHub REST API), with the Sentry cross-check verdict required in the file. CI root access for the cutover is ADR-220's (see the github -> gitDataStore edge). AT REST: from PR1 of #8211 (ADR-239) the render ALWAYS serves the LUKS mapper `/dev/mapper/git-data` (`hcloud_volume.git_data_luks`, git-data-luks.tf) at `/mnt/git-data`, from boot — there is no plaintext/LUKS selector and no runtime repoint, and the serving change reached production through an ordinary `git_data_host_replace` (ADR-237 post-merge step 3) while the store was empty and `GIT_DATA_STORE_ENABLED` was off. The first such replace (2026-09-24) destroyed the last host that served the PLAINTEXT ext4 `hcloud_volume.git_data` (`format = \"ext4\"`, no LUKS apparatus) and FATALed on that volume's dirty journal; the replace carrying the forward fix (ADR-239 amendment 2026-09-24) booted a host on 2026-09-25 (run 36118115758) that served the then-empty store from the LUKS mapper (ADR-239 accepted 2026-09-27). The retired plaintext volume was deleted at the provider API on 2026-10-27 (ADR-239 Amendment 2026-10-27) and its ledger exception is retired. The bootstrap's plaintext arm stays (ADR-239 Amendment 2026-10-28): once per instance it sets any plaintext device kernel read-only and reads it through a throwaway dm snapshot whose copy-on-write lives in RAM (ADR-239 amendment 2026-09-24), only to prove its post-journal-replay tree holds no repository (the arm's design purpose, not a finding about the deleted device), and while the literal volume id remains a host rebirth boots into the `plaintext_unverified` FATAL (ADR-239 Amendment 2026-10-26, item 4); the host replace, rotate and create gates no longer demand the retired plaintext addresses, and each route refuses through a plaintext-id interlock until that literal is blanked (ADR-239 Amendment 2026-10-28). Every store-acting script refuses unless `findmnt -n -o SOURCE --mountpoint /mnt/git-data` EQUALS the mapper and the bootstrap has written /etc/git-data/store-verified. Since #8210 the LUKS mapper is reopened on EVERY boot by a systemd oneshot that fetches the passphrase from Doppler at boot (never from disk), so the store survives a reboot rather than silently vanishing at the first one"
 },
 "tags": [],
 "notation": "Data store",
@@ -19471,7 +19515,7 @@
 "size": "md"
 },
 "description": {
-"txt": "Every user's checked-out repository. SOLE-COPY: refs/checkpoints/* is pushed by no refspec, session-sync.ts autocommits only knowledge-base/**, and signup-provisioned workspaces have no git remote at all — so ADR-068 §1's 'GitHub remains the durable rehydration source' does NOT hold here and there is no durable second copy anywhere (no upstream to rehydrate from). ENCRYPTED AT REST as of the 2026-07-23 cutover — the gap #6588/ADR-119 opened (PLAINTEXT ext4 while the published privacy policy claimed LUKS) is closed. HISTORY: an earlier 2026-07-20 cutover attempt (run 29782780158) landed /mnt/data on crypto_LUKS for ~27 minutes before its own dead-man timer silently remounted the retained plaintext volume over it (#6812) — do not cite that landing as the current state. The 2026-07-23 cutover is the one that certified: `workspaces-luks-verify` run **30040444418** reported `SOLEUR_WORKSPACES_READYZ ready=true writable=true populated=true workspace_count=8 expected=8` against `/dev/mapper/workspaces` — a mechanically measured verdict, not an assumed one (this distinction, per ADR-140, is the whole feature). web-2's instance was knowingly left plaintext (never served, empty) until its 2026-07-17 teardown (#6538/#6463). The fleet was single-host when this was written, so no plaintext member remained — but that was a statement about the fleet at the time, NOT an invariant, and it no longer holds: var.web_hosts has two keys since the cattle web-2 was born 2026-07-27 (#6969). The fresh web-2 (repinned cpx22, #6966) has its own per-host workspaces volume (hcloud_volume.workspaces, web-2 key). UNTIL ITS LIVE CONVERSION that volume is still the empty, Hetzner-formatted PLAINTEXT ext4 volume it was born with. A volume born from the template is RAW and is formatted guest-side LUKS2 at first boot by the baked provisioner (ADR-263, #6931, which supersedes the deferral in ADR-143 R3), and web-2 becomes LUKS-backed at boot only after its single-use gated rebirth has run and the daily probe has read crypto_LUKS on the live host - not before. [Updated 2026-10-11 (#9372): web-2's volume was replaced on 2026-10-06 and is now LUKS-formatted and opened by the running instance, and the ledger row reads luks; that is formatted/opened plus green probes, not a reopen test, and web-2 holds no data and stays at serving weight 0.] The workspaces_luks attachment stays web-1-bound and outside the birth fan-out (#6964), so web-host-create refuses web-1 by name. That member holds NO user data (sole copy is web-1's volume; web-2 is never routed pre-flip, dns.tf app record is web-1-only and the #6575 anti-pooling gate fail-closes), and it MUST NOT take serving weight while plaintext — re-evaluate at the ADR-068 Phase-3 GA flip. SOLE COPY FROM #6604 step 7 (2026-10-08): PR #9348 merges only after the wipe dispatch D has concluded with delete_issued=true on web-1's retained pre-cutover plaintext copy (hcloud_volume.workspaces web-1 key, Hetzner volume 105149570, frozen at the 2026-07-23 cutover), which D zeroes with a full-device read-back, detaches and deletes (destruction record: knowledge-base/legal/audits/workspaces-plaintext-destruction-record.md). From that deletion this LUKS volume (hcloud_volume.workspaces_luks, 106443278) is the ONLY copy of every workspace, with no backup or snapshot (#5274, #8625); since the merge of PR #9348 Terraform declares prevent_destroy + delete_protection on it and prevent_destroy on its attachment (the Hetzner-side delete protection is effective after the post-merge SSH-stage apply), and web-1 owns no plaintext workspaces volume (only web-2's instance remains, serving-weight 0, intended empty, #6931)"
+"txt": "Every user's checked-out repository. SOLE-COPY: refs/checkpoints/* is pushed by no refspec, session-sync.ts autocommits only knowledge-base/**, and signup-provisioned workspaces have no git remote at all — so ADR-068 §1's 'GitHub remains the durable rehydration source' does NOT hold here and there is no durable second copy anywhere (no upstream to rehydrate from). ENCRYPTED AT REST as of the 2026-07-23 cutover — the gap #6588/ADR-119 opened (PLAINTEXT ext4 while the published privacy policy claimed LUKS) is closed. HISTORY: an earlier 2026-07-20 cutover attempt (run 29782780158) landed /mnt/data on crypto_LUKS for ~27 minutes before its own dead-man timer silently remounted the retained plaintext volume over it (#6812) — do not cite that landing as the current state. The 2026-07-23 cutover is the one that certified: `workspaces-luks-verify` run **30040444418** reported `SOLEUR_WORKSPACES_READYZ ready=true writable=true populated=true workspace_count=8 expected=8` against `/dev/mapper/workspaces` — a mechanically measured verdict, not an assumed one (this distinction, per ADR-140, is the whole feature). web-2's instance was knowingly left plaintext (never served, empty) until its 2026-07-17 teardown (#6538/#6463). The fleet was single-host when this was written, so no plaintext member remained — but that was a statement about the fleet at the time, NOT an invariant, and it no longer holds: var.web_hosts has two keys since the cattle web-2 was born 2026-07-27 (#6969). The fresh web-2 (repinned cpx22, #6966) has its own per-host workspaces volume (hcloud_volume.workspaces, web-2 key). UNTIL ITS LIVE CONVERSION that volume is still the empty, Hetzner-formatted PLAINTEXT ext4 volume it was born with. A volume born from the template is RAW and is formatted guest-side LUKS2 at first boot by the baked provisioner (ADR-263, #6931, which supersedes the deferral in ADR-143 R3), and web-2 becomes LUKS-backed at boot only after its single-use gated rebirth has run and the daily probe has read crypto_LUKS on the live host - not before. [Updated 2026-10-11 (#9372): web-2's volume was replaced on 2026-10-06 and is now LUKS-formatted and opened by the running instance, and the ledger row reads luks; that is formatted/opened plus green probes, not a reopen test, and web-2 holds no data and stays at serving weight 0.] The workspaces_luks attachment stays web-1-bound and outside the birth fan-out (#6964), so web-host-create refuses web-1 by name. That member holds NO user data (sole copy is web-1's volume; web-2 is never routed pre-flip, dns.tf app record is web-1-only and the #6575 anti-pooling gate fail-closes), and it MUST NOT take serving weight while plaintext — re-evaluate at the ADR-068 Phase-3 GA flip. SOLE COPY FROM #6604 step 7 (2026-10-08): PR #9348 merges only after the wipe dispatch D has concluded with delete_issued=true on web-1's retained pre-cutover plaintext copy (hcloud_volume.workspaces web-1 key, Hetzner volume 105149570, frozen at the 2026-07-23 cutover), which D zeroes with a full-device read-back, detaches and deletes (destruction record: knowledge-base/legal/audits/workspaces-plaintext-destruction-record.md). From that deletion this LUKS volume (hcloud_volume.workspaces_luks, 106443278) is the ONLY copy of every workspace, with no backup or snapshot (#5274, #8625); since the merge of PR #9348 Terraform declares prevent_destroy + delete_protection on it and prevent_destroy on its attachment (the Hetzner-side delete protection is effective after the post-merge SSH-stage apply), and web-1 owns no plaintext workspaces volume (only web-2's instance remains, serving-weight 0, intended empty, #6931) [Updated 2026-12-02 (#13173): web-2 served at weight 1 2026-11-08 to 11-16 and 2026-11-18; see Art. 30 PA-1 (e) marker of 2026-12-02.] [Updated 2026-12-02 (#13173, CLO ruling D27), as to 'Every user's checked-out repository' and 'ENCRYPTED AT REST': since the git-data store flip (2026-11-05T14:08:13Z) checked-out working copies are written at WORKTREE_ROOT inside the container's writable layer on each web host's unencrypted root disk, not on this volume; the encryption-at-rest statement covers this volume only (LUKS scoped to volume 107059048 in the Art. 30 register). Engineering fix: #13365.]"
 },
 "tags": [],
 "notation": "Data store",
@@ -22317,7 +22361,7 @@
 "id": "34vvg9",
 "source": "platform.engine.claude",
 "target": "platform.infra.gitDataStore",
-"label": "Bare repo data; worktrees local (TARGET \nstate — the host is born but the store \nis empty until the LUKS cutover, #5274). \nHost key pinned via \nGIT_DATA_SSH_HOST_KEY (ADR-237), loaded ",
+"label": "Bare repo data; worktrees local (live \nsince the 2026-11-05 LUKS cutover flip, \n#5274). Host key pinned via \nGIT_DATA_SSH_HOST_KEY (ADR-237), loaded \nat deploy; an absent or malformed pin ",
 "points": [
 [
 3247,
@@ -22404,7 +22448,7 @@
 },
 "parent": null,
 "relations": [
-"1535lse94kiah"
+"1t3rbsotond4f"
 ],
 "color": "gray",
 "line": "dashed",
@@ -22466,7 +22510,7 @@
 },
 "parent": "platform.infra",
 "relations": [
-"de9r7gnfj59q"
+"2w9ofpp3b9jnk"
 ],
 "color": "gray",
 "line": "dashed",
@@ -29313,8 +29357,8 @@
 "bounds": {
 "x": 0,
 "y": 0,
-"width": 5670,
-"height": 4814
+"width": 5686,
+"height": 4910
 },
 "nodes": [
 {
@@ -29325,7 +29369,6 @@
 "platform.plugin.help",
 "platform.plugin.go",
 "platform.plugin.destructiveGuard",
-"platform.plugin.kbSemantic",
 "platform.plugin.sync",
 "platform.plugin.constraintscaffold",
 "platform.plugin.verificationscaffold",
@@ -29340,6 +29383,7 @@
 "platform.plugin.ship",
 "platform.plugin.cto",
 "platform.plugin.archstrat",
+"platform.plugin.kbSemantic",
 "platform.plugin.evalharness",
 "platform.plugin.architecture",
 "platform.plugin.kb",
@@ -29372,16 +29416,16 @@
 "size": "md"
 },
 "description": {
-"txt": "plugins/soleur/ — skills, agents, knowledge base, AND the shared bash primitives shipped for execution on an installed user's machine (ADR-178, #7409): scripts/lib/session-state.sh is the cross-session lock/lease layer that gates worktree reaping AND, since #8400, branch deletion: `cleanup-merged` keys its lease check on the BRANCH rather than on a worktree path, so a merged branch whose worktree was already removed is now held by a live lease instead of reaching `git push origin --delete` and `git branch -D`. The narrower wording was falsified by that change, in the same way and at the same time as the script's own fail-closed banner. It lived under .claude/hooks/ until #7409, i.e. outside the subtree marketplace.json copies, so every installed user ran with that layer silently replaced by no-op stubs. What this system SHIPS is therefore not only prose for an agent to read — it includes executable concurrency primitives whose absence is unobservable to the user. Since ADR-254 (#8880) it also ships a user-machine WRITE surface: `scripts/emit-decision.sh` appends field-allowlisted decision records to the project-local `.soleur/decisions.jsonl` (NO-ECHO metadata only, `.soleur/.gitignore` self-guard, ~5 MB rotation, tester-owned, no egress — the aggregate reaches Jikigai only when a tester runs `alpha-metrics.sh` and pastes it at checkpoint). Since ADR-264 it also ships the staged, agent-runnable operator-script contract (`scripts/lib/operator-script.sh`: --list, --stage, --stage --apply --plan-digest, exit 75) and the PreToolUse hook `hooks/operator-stage-approval.sh` registered in `hooks/hooks.json`, which reaches a founder's install and is loaded by web Concierge too (the web runtime opts it out until the web approval adapter lands). A further write surface lands with #9403 (ADR-268): `scripts/pipeline-tally.sh` mutates per-branch work-unit counters under `<git-common>/soleur-session-state/counters/` (key=value, flock-serialized, units only — never dollars) and `hooks/stop-hook.sh` READS the ledger's `capped` key as a hard-cap floor. The floor still holds. A continue ruling records applied: not-run and runs no unit, without clearing the latch and without a ralph keep-alive grant. The ledger is repo-local machine state with no egress, and ship renders its counts into the public PR body as a `## Pipeline Tally` section. Since ADR-250 Amendment 2 (#9677) `cleanup-merged` can also, on explicit opt-in, delete expired entries from the plugin's own scratch-quarantine directory under /tmp and /var/tmp (`SOLEUR_QUARANTINE_DRAIN=1`, a terminal delete on the user's machine scoped to that directory) and prune old Docker build cache and dangling images (`SOLEUR_DOCKER_PRUNE`, dry-run first, never volumes or containers); both print stdout markers (on a user's machine they stay there; the web platform's telemetry mirror forwards them like every other SOLEUR_* marker). Since ADR-277 (#9601, W2) it also ships a second PreToolUse hook, `hooks/destructive-command-guard.sh` (with the Perl lexer `hooks/lib/shell-argv.pl`), that asks or denies before a destructive terraform/tofu, default-branch force-push or recursive delete of `/` or home reaches a customer's shell; it sends nothing and writes nothing, and hosted web sessions opt it out through SOLEUR_DISABLE_DESTRUCTIVE_GUARD (server-side scheduled agents keep it active), so it protects customer-machine users, not hosted founders (hosted sessions ask separately, through a must-ask lane in canUseTool for common forms of a default-branch force-push or delete, terraform destroy and a gh delete, ADR-284; the lane does not recognise every spelling). Since ADR-290 Amendment 1 (#10331, slice 2) it also ships a user-repository surface: `plugins/soleur/scripts/lint-ratchet.py` user mode inspects any git repository it is run in (it reads root and tracked nested ruff configs and the baseline path, with no install and no ruff run unless a tracked ruff config AND a baseline file are present), and on an opted-in repository or an explicit --update executes a sha256-pinned ruff wheel it downloads once into a per-user 0700 cache outside the repository (PyPI over TLS, deliberately not modelled as an element); it writes `.lint-ratchet/ruff.baseline.txt` only on an explicit --update; it sends nothing to Soleur; the hosted image has no python3, so the call is a skip there. Since ADR-337 (#4206, #12525, Stage 1) it also ships the isolated local hybrid retrieval library under `plugins/soleur/lib/kb-semantic/` + `kb-semantic-cli.mjs` (Stage 1 bench-gated; not yet wired into CLI `kb-search` or hosted `/api/kb/search`), which writes a derived, untracked SQLite index under project-local `.soleur/cache/kb-semantic/index.sqlite` (0700/0600, `.soleur/.gitignore` self-guard, `PRAGMA secure_delete = ON`, derived-only schema, zero runtime egress)."
+"txt": "plugins/soleur/ — skills, agents, knowledge base, AND the shared bash primitives shipped for execution on an installed user's machine (ADR-178, #7409): scripts/lib/session-state.sh is the cross-session lock/lease layer that gates worktree reaping AND, since #8400, branch deletion: `cleanup-merged` keys its lease check on the BRANCH rather than on a worktree path, so a merged branch whose worktree was already removed is now held by a live lease instead of reaching `git push origin --delete` and `git branch -D`. The narrower wording was falsified by that change, in the same way and at the same time as the script's own fail-closed banner. It lived under .claude/hooks/ until #7409, i.e. outside the subtree marketplace.json copies, so every installed user ran with that layer silently replaced by no-op stubs. What this system SHIPS is therefore not only prose for an agent to read — it includes executable concurrency primitives whose absence is unobservable to the user. Since ADR-254 (#8880) it also ships a user-machine WRITE surface: `scripts/emit-decision.sh` appends field-allowlisted decision records to the project-local `.soleur/decisions.jsonl` (NO-ECHO metadata only, `.soleur/.gitignore` self-guard, ~5 MB rotation, tester-owned, no egress — the aggregate reaches Jikigai only when a tester runs `alpha-metrics.sh` and pastes it at checkpoint). Since ADR-264 it also ships the staged, agent-runnable operator-script contract (`scripts/lib/operator-script.sh`: --list, --stage, --stage --apply --plan-digest, exit 75) and the PreToolUse hook `hooks/operator-stage-approval.sh` registered in `hooks/hooks.json`, which reaches a founder's install and is loaded by web Concierge too (the web runtime opts it out until the web approval adapter lands). A further write surface lands with #9403 (ADR-268): `scripts/pipeline-tally.sh` mutates per-branch work-unit counters under `<git-common>/soleur-session-state/counters/` (key=value, flock-serialized, units only — never dollars) and `hooks/stop-hook.sh` READS the ledger's `capped` key as a hard-cap floor. The floor still holds. A continue ruling records applied: not-run and runs no unit, without clearing the latch and without a ralph keep-alive grant. The ledger is repo-local machine state with no egress, and ship renders its counts into the public PR body as a `## Pipeline Tally` section. Since ADR-250 Amendment 2 (#9677) `cleanup-merged` can also, on explicit opt-in, delete expired entries from the plugin's own scratch-quarantine directory under /tmp and /var/tmp (`SOLEUR_QUARANTINE_DRAIN=1`, a terminal delete on the user's machine scoped to that directory) and prune old Docker build cache and dangling images (`SOLEUR_DOCKER_PRUNE`, dry-run first, never volumes or containers); both print stdout markers (on a user's machine they stay there; the web platform's telemetry mirror forwards them like every other SOLEUR_* marker). Since ADR-277 (#9601, W2) it also ships a second PreToolUse hook, `hooks/destructive-command-guard.sh` (with the Perl lexer `hooks/lib/shell-argv.pl`), that asks or denies before a destructive terraform/tofu, default-branch force-push or recursive delete of `/` or home reaches a customer's shell; it sends nothing and writes nothing, and hosted web sessions opt it out through SOLEUR_DISABLE_DESTRUCTIVE_GUARD (server-side scheduled agents keep it active), so it protects customer-machine users, not hosted founders (hosted sessions ask separately, through a must-ask lane in canUseTool for common forms of a default-branch force-push or delete, terraform destroy and a gh delete, ADR-284; the lane does not recognise every spelling). Since ADR-290 Amendment 1 (#10331, slice 2) it also ships a user-repository surface: `plugins/soleur/scripts/lint-ratchet.py` user mode inspects any git repository it is run in (it reads root and tracked nested ruff configs and the baseline path, with no install and no ruff run unless a tracked ruff config AND a baseline file are present), and on an opted-in repository or an explicit --update executes a sha256-pinned ruff wheel it downloads once into a per-user 0700 cache outside the repository (PyPI over TLS, deliberately not modelled as an element); it writes `.lint-ratchet/ruff.baseline.txt` only on an explicit --update; it sends nothing to Soleur; the hosted image has no python3, so the call is a skip there. Since ADR-337 (#4206, #12525, #13310, Stage 2 active) it also ships the isolated local hybrid retrieval library under `plugins/soleur/lib/kb-semantic/` + `kb-semantic-cli.mjs` wired into CLI `kb-search --semantic` (`hydrate-kb-semantic-deps.sh` `--deps-dir` standalone hydration + `kb-semantic-recall.sh` passive phase-boundary hooks across brainstorm/plan/work/review/learnings-researcher, with hosted Concierge silent `ENOENT` degradation until Stage 3 `#13311`), which writes a derived, untracked SQLite index under project-local `.soleur/cache/kb-semantic/index.sqlite` (0700/0600, `.soleur/.gitignore` self-guard, `PRAGMA secure_delete = ON`, derived-only schema, zero runtime egress)."
 },
 "tags": [],
 "notation": "System",
 "kind": "system",
 "depth": 1,
 "x": 703,
-"y": 2377,
-"width": 4288,
-"height": 2311,
+"y": 2099,
+"width": 4304,
+"height": 2685,
 "labelBBox": {
 "x": 6,
 "y": 0,
@@ -29412,7 +29456,7 @@
 "technology": "Entry Point",
 "kind": "component",
 "x": 784,
-"y": 4468,
+"y": 4232,
 "width": 345,
 "height": 180,
 "labelBBox": {
@@ -29452,7 +29496,7 @@
 "technology": "PreToolUse Guards + Rewriter + PostToolUse hints + SessionStart/PreCompact compaction-lifecycle consumers + repo-local Stop closing-prose gate (fail-open, once per turn)",
 "kind": "container",
 "x": 0,
-"y": 2438,
+"y": 2740,
 "width": 382,
 "height": 180,
 "labelBBox": {
@@ -29490,7 +29534,7 @@
 "technology": "Entry Point",
 "kind": "component",
 "x": 787,
-"y": 4178,
+"y": 3610,
 "width": 339,
 "height": 180,
 "labelBBox": {
@@ -29525,48 +29569,13 @@
 "technology": "bash PreToolUse hook + Perl shell lexer (hooks/lib/shell-argv.pl, spans byte-identical to .claude/hooks/lib/filing-shape.pl)",
 "kind": "component",
 "x": 743,
-"y": 3888,
+"y": 3320,
 "width": 427,
 "height": 180,
 "labelBBox": {
 "x": 38,
 "y": 19,
 "width": 352,
-"height": 139
-}
-},
-{
-"id": "platform.plugin.kbSemantic",
-"parent": "platform.plugin",
-"level": 1,
-"children": [],
-"inEdges": [],
-"outEdges": [
-"1a3r1uo"
-],
-"title": "kb-semantic engine",
-"modelRef": "platform.plugin.kbSemantic",
-"shape": "component",
-"color": "primary",
-"style": {
-"opacity": 15,
-"size": "md"
-},
-"description": {
-"txt": "ADR-337 (#4206, #12525): Stage 1 bench-gated engine; not yet wired into CLI `kb-search` or hosted `/api/kb/search` (Stage 2/3). Four offline-core modules (`paths.mjs`, `store.mjs`, `embedder.mjs`, `search.mjs`) plus separate CLI/downloader (`kb-semantic-cli.mjs`) combining `node:sqlite` 4-column FTS5 BM25 with SHA256-pinned quantized INT8 ONNX embeddings (`Xenova/all-MiniLM-L6-v2`, 22.59 MiB, Apache-2.0) via RRF. Stores derived-only index (zero query/user_id history) under untracked `.soleur/cache/kb-semantic/index.sqlite` (`0700`/`0600`, `.soleur/.gitignore`, `PRAGMA secure_delete = ON`, ADR-235), enforces zero runtime egress (`allowRemoteModels = false`, `useFSCache = false`, `HF_HUB_DISABLE_TELEMETRY = 1`, zero `$HOME`), and downloads weights only via explicit CLI `download-weights` (`redirect: manual`, HF allowlist, SHA256 verification before atomic rename)."
-},
-"tags": [],
-"notation": "Component",
-"technology": "Node 22 (node:sqlite FTS5 + quantized INT8 ONNX RRF, isolated plugins/soleur/lib/kb-semantic/)",
-"kind": "component",
-"x": 755,
-"y": 3598,
-"width": 403,
-"height": 180,
-"labelBBox": {
-"x": 38,
-"y": 19,
-"width": 328,
 "height": 139
 }
 },
@@ -29595,7 +29604,7 @@
 "technology": "Entry Point",
 "kind": "component",
 "x": 782,
-"y": 3308,
+"y": 3030,
 "width": 349,
 "height": 180,
 "labelBBox": {
@@ -29630,7 +29639,7 @@
 "technology": "Constraint Generator",
 "kind": "component",
 "x": 763,
-"y": 3018,
+"y": 2160,
 "width": 388,
 "height": 180,
 "labelBBox": {
@@ -29665,7 +29674,7 @@
 "technology": "Guardrail Corpus Generator",
 "kind": "component",
 "x": 769,
-"y": 2728,
+"y": 2450,
 "width": 376,
 "height": 180,
 "labelBBox": {
@@ -29687,6 +29696,7 @@
 "bqh00j",
 "bqgze2",
 "bqgzx3",
+"188bvag",
 "1omh1gi"
 ],
 "title": "brainstorm skill",
@@ -29705,7 +29715,7 @@
 "technology": "Workflow",
 "kind": "component",
 "x": 2335,
-"y": 4178,
+"y": 3963,
 "width": 360,
 "height": 180,
 "labelBBox": {
@@ -29746,7 +29756,7 @@
 "technology": "Orchestrator",
 "kind": "component",
 "x": 1545,
-"y": 3420,
+"y": 2899,
 "width": 379,
 "height": 180,
 "labelBBox": {
@@ -29781,7 +29791,7 @@
 "technology": "Domain Leader",
 "kind": "component",
 "x": 3099,
-"y": 4468,
+"y": 4564,
 "width": 377,
 "height": 180,
 "labelBBox": {
@@ -29816,7 +29826,7 @@
 "technology": "Domain Leader",
 "kind": "component",
 "x": 3123,
-"y": 4178,
+"y": 4274,
 "width": 330,
 "height": 180,
 "labelBBox": {
@@ -29836,6 +29846,7 @@
 ],
 "outEdges": [
 "1kkc7pd",
+"s30unu",
 "gs4hww"
 ],
 "title": "plan skill",
@@ -29854,7 +29865,7 @@
 "technology": "Workflow",
 "kind": "component",
 "x": 2329,
-"y": 3299,
+"y": 3083,
 "width": 371,
 "height": 180,
 "labelBBox": {
@@ -29873,6 +29884,7 @@
 "1hf0hcf"
 ],
 "outEdges": [
+"cttn1k",
 "jweixu"
 ],
 "title": "work skill",
@@ -29890,8 +29902,8 @@
 "notation": "Component",
 "technology": "Workflow",
 "kind": "component",
-"x": 3855,
-"y": 3486,
+"x": 3096,
+"y": 3575,
 "width": 383,
 "height": 180,
 "labelBBox": {
@@ -29910,7 +29922,8 @@
 "1m5lg"
 ],
 "outEdges": [
-"14vz78o"
+"14vz78o",
+"1ry1ger"
 ],
 "title": "review skill",
 "modelRef": "platform.plugin.review",
@@ -29928,7 +29941,7 @@
 "technology": "Workflow",
 "kind": "component",
 "x": 2323,
-"y": 2966,
+"y": 2793,
 "width": 384,
 "height": 180,
 "labelBBox": {
@@ -29966,7 +29979,7 @@
 "technology": "Workflow",
 "kind": "component",
 "x": 3882,
-"y": 3776,
+"y": 2223,
 "width": 330,
 "height": 180,
 "labelBBox": {
@@ -30004,7 +30017,7 @@
 "technology": "Workflow",
 "kind": "component",
 "x": 2340,
-"y": 2447,
+"y": 2391,
 "width": 350,
 "height": 180,
 "labelBBox": {
@@ -30042,7 +30055,7 @@
 "technology": "Domain Leader",
 "kind": "component",
 "x": 3093,
-"y": 3156,
+"y": 2876,
 "width": 390,
 "height": 180,
 "labelBBox": {
@@ -30079,7 +30092,7 @@
 "technology": "Review Agent",
 "kind": "component",
 "x": 3101,
-"y": 2866,
+"y": 2272,
 "width": 374,
 "height": 180,
 "labelBBox": {
@@ -30087,6 +30100,46 @@
 "y": 46,
 "width": 298,
 "height": 85
+}
+},
+{
+"id": "platform.plugin.kbSemantic",
+"parent": "platform.plugin",
+"level": 1,
+"children": [],
+"inEdges": [
+"188bvag",
+"s30unu",
+"cttn1k",
+"1ry1ger"
+],
+"outEdges": [
+"1a3r1uo"
+],
+"title": "kb-semantic engine",
+"modelRef": "platform.plugin.kbSemantic",
+"shape": "component",
+"color": "primary",
+"style": {
+"opacity": 15,
+"size": "md"
+},
+"description": {
+"txt": "ADR-337 (#4206, #12525, #13310): Stage 2 active CLI + phase-boundary recall engine; hosted `/api/kb/search` remains Stage 3 (`#13311`). Four offline-core modules (`paths.mjs`, `store.mjs`, `embedder.mjs`, `search.mjs`) plus CLI/downloader (`kb-semantic-cli.mjs`, `--deps-dir`, `--no-embed-sync`) and bash wrappers (`hydrate-kb-semantic-deps.sh`, `kb-semantic-recall.sh`) combining `node:sqlite` 4-column FTS5 BM25 with SHA256-pinned quantized INT8 ONNX embeddings (`Xenova/all-MiniLM-L6-v2`, 22.59 MiB, Apache-2.0) via RRF. Stores derived-only index (zero query/user_id history) under untracked `.soleur/cache/kb-semantic/index.sqlite` (`0700`/`0600`, `.soleur/.gitignore`, `PRAGMA secure_delete = ON`, ADR-235), enforces zero runtime egress (`allowRemoteModels = false`, `useFSCache = false`, `HF_HUB_DISABLE_TELEMETRY = 1`, zero `$HOME`), degrades silently in passive hosted `ENOENT` sessions, and downloads weights only via explicit CLI `download-weights` (`redirect: manual`, HF allowlist, CLO L1 stderr notice, SHA256 verification before atomic rename)."
+},
+"tags": [],
+"notation": "Component",
+"technology": "Node 22 (node:sqlite FTS5 + quantized INT8 ONNX RRF, isolated plugins/soleur/lib/kb-semantic/)",
+"kind": "component",
+"x": 3860,
+"y": 3278,
+"width": 374,
+"height": 180,
+"labelBBox": {
+"x": 37,
+"y": 19,
+"width": 298,
+"height": 139
 }
 },
 {
@@ -30115,12 +30168,12 @@
 "notation": "Component",
 "technology": "Validation Gate",
 "kind": "component",
-"x": 4596,
-"y": 4023,
+"x": 4611,
+"y": 2223,
 "width": 355,
 "height": 180,
 "labelBBox": {
-"x": 38,
+"x": 39,
 "y": 46,
 "width": 279,
 "height": 85
@@ -30160,7 +30213,7 @@
 "notation": "System",
 "kind": "system",
 "x": 1575,
-"y": 1331,
+"y": 1571,
 "width": 320,
 "height": 180,
 "labelBBox": {
@@ -30198,7 +30251,7 @@
 "notation": "System",
 "kind": "system",
 "x": 1562,
-"y": 2157,
+"y": 1861,
 "width": 345,
 "height": 180,
 "labelBBox": {
@@ -30237,7 +30290,7 @@
 "technology": "Documentation",
 "kind": "component",
 "x": 3869,
-"y": 3084,
+"y": 2513,
 "width": 355,
 "height": 180,
 "labelBBox": {
@@ -30289,9 +30342,9 @@
 "kind": "container",
 "depth": 1,
 "x": 2283,
-"y": 549,
-"width": 2715,
-"height": 640,
+"y": 527,
+"width": 2730,
+"height": 636,
 "labelBBox": {
 "x": 6,
 "y": 0,
@@ -30330,12 +30383,12 @@
 "notation": "Data store",
 "technology": "Markdown + YAML",
 "kind": "database",
-"x": 4600,
-"y": 3275,
+"x": 4615,
+"y": 3067,
 "width": 348,
 "height": 200,
 "labelBBox": {
-"x": 17,
+"x": 18,
 "y": 29,
 "width": 312,
 "height": 139
@@ -30367,12 +30420,12 @@
 ],
 "notation": "Data store",
 "kind": "database",
-"x": 4601,
-"y": 1925,
+"x": 4616,
+"y": 1666,
 "width": 346,
 "height": 180,
 "labelBBox": {
-"x": 17,
+"x": 18,
 "y": 29,
 "width": 311,
 "height": 119
@@ -30406,7 +30459,7 @@
 "technology": "Reviewed definitions",
 "kind": "component",
 "x": 2338,
-"y": 933,
+"y": 633,
 "width": 354,
 "height": 180,
 "labelBBox": {
@@ -30443,7 +30496,7 @@
 "technology": "Supabase RPC + event ledger",
 "kind": "component",
 "x": 2324,
-"y": 610,
+"y": 923,
 "width": 382,
 "height": 180,
 "labelBBox": {
@@ -30480,8 +30533,8 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 5321,
-"y": 1427,
+"x": 5336,
+"y": 1401,
 "width": 349,
 "height": 180,
 "labelBBox": {
@@ -30519,7 +30572,7 @@
 "technology": "Python 3 stdlib (redactor + stdio JSON-RPC relay) + bash PreToolUse hook",
 "kind": "component",
 "x": 763,
-"y": 2438,
+"y": 2740,
 "width": 387,
 "height": 180,
 "labelBBox": {
@@ -30556,7 +30609,7 @@
 "technology": "Registry-gated composition",
 "kind": "component",
 "x": 3123,
-"y": 949,
+"y": 722,
 "width": 330,
 "height": 180,
 "labelBBox": {
@@ -30593,7 +30646,7 @@
 "notation": "System",
 "kind": "system",
 "x": 2329,
-"y": 1905,
+"y": 1879,
 "width": 372,
 "height": 180,
 "labelBBox": {
@@ -30630,7 +30683,7 @@
 "technology": "Injected provider transports",
 "kind": "component",
 "x": 3864,
-"y": 949,
+"y": 722,
 "width": 366,
 "height": 180,
 "labelBBox": {
@@ -30666,8 +30719,8 @@
 "notation": "Component",
 "technology": "Neutral lifecycle adapter",
 "kind": "component",
-"x": 4590,
-"y": 748,
+"x": 4605,
+"y": 722,
 "width": 367,
 "height": 180,
 "labelBBox": {
@@ -30687,24 +30740,24 @@
 "points": [
 [
 1126,
-4268
+3738
 ],
 [
 1419,
-4268
+3805
 ],
 [
-2018,
-4268
+2019,
+3941
 ],
 [
 2325,
-4268
+4010
 ]
 ],
 "labelBBox": {
 "x": 1657,
-"y": 4246,
+"y": 3814,
 "width": 157,
 "height": 18
 },
@@ -30723,37 +30776,37 @@
 "label": "Routes build",
 "points": [
 [
-1100,
-4178
+1098,
+3610
 ],
 [
-1124,
-4161
+1123,
+3593
 ],
 [
-1149,
-4142
+1148,
+3574
 ],
 [
 1171,
-4123
+3555
 ],
 [
-1361,
-3959
+1352,
+3404
 ],
 [
-1553,
-3734
+1541,
+3204
 ],
 [
-1656,
-3608
+1648,
+3086
 ]
 ],
 "labelBBox": {
 "x": 1317,
-"y": 3797,
+"y": 3251,
 "width": 82,
 "height": 18
 },
@@ -30773,24 +30826,24 @@
 "points": [
 [
 1925,
-3481
+3034
 ],
 [
 2044,
-3462
+3062
 ],
 [
 2198,
-3438
+3098
 ],
 [
 2319,
-3419
+3127
 ]
 ],
 "labelBBox": {
 "x": 2102,
-"y": 3406,
+"y": 3027,
 "width": 44,
 "height": 18
 },
@@ -30809,37 +30862,37 @@
 "label": "Step 2",
 "points": [
 [
-1925,
-3519
+1856,
+3079
 ],
 [
-2030,
-3524
+1963,
+3156
 ],
 [
-2164,
-3530
+2128,
+3267
 ],
 [
 2283,
-3534
+3341
 ],
 [
-2849,
-3553
+2550,
+3467
 ],
 [
-3518,
-3567
+2879,
+3563
 ],
 [
-3845,
-3573
+3086,
+3617
 ]
 ],
 "labelBBox": {
-"x": 2878,
-"y": 3527,
+"x": 2492,
+"y": 3319,
 "width": 44,
 "height": 18
 },
@@ -30858,25 +30911,37 @@
 "label": "Step 3",
 "points": [
 [
-1890,
-3420
+1925,
+2976
 ],
 [
-2023,
-3342
+2025,
+2968
 ],
 [
-2215,
-3230
+2151,
+2955
 ],
 [
-2351,
-3151
+2263,
+2938
+],
+[
+2279,
+2935
+],
+[
+2296,
+2932
+],
+[
+2313,
+2929
 ]
 ],
 "labelBBox": {
 "x": 2102,
-"y": 3181,
+"y": 2916,
 "width": 44,
 "height": 18
 },
@@ -30896,36 +30961,96 @@
 "points": [
 [
 1925,
-3600
+2908
 ],
 [
-2127,
-3691
+1945,
+2902
 ],
 [
-2462,
-3826
+1965,
+2896
+],
+[
+1985,
+2892
+],
+[
+2000,
+2889
+],
+[
+2251,
+2892
+],
+[
+2263,
+2882
+],
+[
+2311,
+2839
+],
+[
+2240,
+2786
+],
+[
+2283,
+2738
+],
+[
+2413,
+2593
+],
+[
+2568,
+2762
+],
+[
+2707,
+2626
+],
+[
+2776,
+2559
+],
+[
+2709,
+2495
 ],
 [
 2767,
-3879
+2418
 ],
 [
-3157,
-3946
+2870,
+2282
 ],
 [
-3624,
-3914
+2929,
+2263
 ],
 [
-3871,
-3888
+3093,
+2217
+],
+[
+3357,
+2142
+],
+[
+3678,
+2204
+],
+[
+3872,
+2257
 ]
 ],
 "labelBBox": {
 "x": 2878,
-"y": 3857,
+"y": 2213,
 "width": 44,
 "height": 18
 },
@@ -30944,37 +31069,61 @@
 "label": "Step 5",
 "points": [
 [
-1795,
-3420
+1925,
+2909
 ],
 [
-1844,
-3347
+1945,
+2901
 ],
 [
-1917,
-3241
+1965,
+2893
 ],
 [
 1985,
-3153
+2885
 ],
 [
-2132,
-2964
+2107,
+2837
 ],
 [
-2317,
-2754
+2179,
+2885
 ],
 [
-2424,
-2635
+2263,
+2784
+],
+[
+2300,
+2739
+],
+[
+2253,
+2704
+],
+[
+2283,
+2654
+],
+[
+2301,
+2625
+],
+[
+2325,
+2600
+],
+[
+2351,
+2577
 ]
 ],
 "labelBBox": {
 "x": 2102,
-"y": 2807,
+"y": 2762,
 "width": 44,
 "height": 18
 },
@@ -30993,49 +31142,25 @@
 "label": "Phase 0.5 assessment",
 "points": [
 [
-2548,
-4178
+2579,
+3963
 ],
 [
-2586,
-4083
+2723,
+3761
 ],
 [
-2659,
-3933
+3068,
+3274
 ],
 [
-2767,
-3842
-],
-[
-2864,
-3760
-],
-[
-2939,
-3825
-],
-[
-3033,
-3741
-],
-[
-3153,
-3633
-],
-[
-3224,
-3456
-],
-[
-3259,
-3345
+3217,
+3065
 ]
 ],
 "labelBBox": {
 "x": 2827,
-"y": 3719,
+"y": 3327,
 "width": 146,
 "height": 18
 },
@@ -31055,24 +31180,24 @@
 "points": [
 [
 2700,
-3355
+3123
 ],
 [
 2816,
-3333
+3092
 ],
 [
 2964,
-3306
+3053
 ],
 [
 3083,
-3284
+3021
 ]
 ],
 "labelBBox": {
 "x": 2819,
-"y": 3275,
+"y": 3017,
 "width": 161,
 "height": 18
 },
@@ -31091,25 +31216,25 @@
 "label": "Recommends ADR creation",
 "points": [
 [
-3483,
-3228
+3476,
+2876
 ],
 [
-3598,
-3217
+3593,
+2820
 ],
 [
-3744,
-3203
+3743,
+2748
 ],
 [
-3859,
-3192
+3860,
+2692
 ]
 ],
 "labelBBox": {
-"x": 3580,
-"y": 3178,
+"x": 3582,
+"y": 2709,
 "width": 178,
 "height": 18
 },
@@ -31128,25 +31253,37 @@
 "label": "Phase 0.5 assessment",
 "points": [
 [
-2695,
-4335
+2577,
+4143
 ],
 [
-2813,
-4380
+2624,
+4207
 ],
 [
-2968,
+2693,
+4293
+],
+[
+2767,
+4356
+],
+[
+2865,
 4438
 ],
 [
-3089,
-4484
+2988,
+4510
+],
+[
+3090,
+4562
 ]
 ],
 "labelBBox": {
 "x": 2827,
-"y": 4348,
+"y": 4334,
 "width": 146,
 "height": 18
 },
@@ -31165,25 +31302,37 @@
 "label": "Phase 0.5 assessment",
 "points": [
 [
-2695,
-4268
+2640,
+4143
 ],
 [
-2820,
-4268
+2680,
+4168
 ],
 [
-2988,
-4268
+2724,
+4194
+],
+[
+2767,
+4214
+],
+[
+2878,
+4264
+],
+[
+3010,
+4302
 ],
 [
 3113,
-4268
+4327
 ]
 ],
 "labelBBox": {
 "x": 2827,
-"y": 4246,
+"y": 4192,
 "width": 146,
 "height": 18
 },
@@ -31202,25 +31351,49 @@
 "label": "Parallel review agent",
 "points": [
 [
+2623,
+2793
+],
+[
+2651,
+2768
+],
+[
+2681,
+2739
+],
+[
 2707,
-3031
+2710
 ],
 [
-2824,
-3016
+2737,
+2676
 ],
 [
-2973,
-2997
+2732,
+2657
+],
+[
+2767,
+2628
+],
+[
+2863,
+2546
+],
+[
+2988,
+2481
 ],
 [
 3091,
-2981
+2436
 ]
 ],
 "labelBBox": {
 "x": 2833,
-"y": 2969,
+"y": 2446,
 "width": 134,
 "height": 18
 },
@@ -31240,24 +31413,24 @@
 "points": [
 [
 3475,
-3010
+2421
 ],
 [
 3592,
-3043
+2459
 ],
 [
-3742,
-3087
+3743,
+2506
 ],
 [
 3860,
-3120
+2544
 ]
 ],
 "labelBBox": {
-"x": 3596,
-"y": 3011,
+"x": 3598,
+"y": 2425,
 "width": 146,
 "height": 18
 },
@@ -31276,25 +31449,25 @@
 "label": "Validates classifier-skill edits before \napplying",
 "points": [
 [
-4211,
-3922
+4212,
+2313
 ],
 [
-4323,
-3960
+4327,
+2313
 ],
 [
-4471,
-4010
+4481,
+2313
 ],
 [
-4587,
-4050
+4601,
+2313
 ]
 ],
 "labelBBox": {
-"x": 4302,
-"y": 3914,
+"x": 4307,
+"y": 2274,
 "width": 225,
 "height": 35
 },
@@ -31313,37 +31486,25 @@
 "label": "promptfoo eval grids on the \nsoleur-ci-eval workspace key (Doppler \nci; ADR-244)",
 "points": [
 [
-4813,
-4023
+4869,
+2223
 ],
 [
-4860,
-3910
+5005,
+2067
 ],
 [
-4942,
-3708
+5284,
+1749
 ],
 [
-4998,
-3530
-],
-[
-5224,
-2807
-],
-[
-5414,
-1913
-],
-[
-5474,
-1617
+5425,
+1588
 ]
 ],
 "labelBBox": {
-"x": 5019,
-"y": 2524,
+"x": 5034,
+"y": 1705,
 "width": 241,
 "height": 72
 },
@@ -31363,73 +31524,61 @@
 "label": "Relays JSON-RPC lines; appends \n--snapshot-mode none (and, opt-in via \n--chromium-fallback, --browser chromium \n--sandbox); refuses filename",
 "points": [
 [
-968,
-2438
+1104,
+2740
 ],
 [
-997,
-2213
+1127,
+2723
 ],
 [
-1083,
-1637
+1150,
+2704
+],
+[
+1171,
+2685
+],
+[
+1203,
+2654
+],
+[
+1197,
+2634
 ],
 [
 1231,
-1524
+2604
 ],
 [
-1321,
-1455
+1519,
+2350
 ],
 [
-1391,
-1462
-],
-[
-1486,
-1524
-],
-[
-1541,
-1560
-],
-[
-1502,
-1610
-],
-[
-1546,
-1660
-],
-[
-1696,
-1832
-],
-[
-1769,
-1852
+1638,
+2346
 ],
 [
 1985,
-1928
+2180
 ],
 [
-2091,
-1965
+2093,
+2128
 ],
 [
-2216,
-1982
+2218,
+2078
 ],
 [
-2318,
-1990
+2319,
+2040
 ]
 ],
 "labelBBox": {
 "x": 1606,
-"y": 1567,
+"y": 2119,
 "width": 259,
 "height": 89
 },
@@ -31443,6 +31592,242 @@
 "technology": "stdio JSON-RPC over pipes (child process group)"
 },
 {
+"id": "188bvag",
+"source": "platform.plugin.brainstorm",
+"target": "platform.plugin.kbSemantic",
+"label": "Optional passive phase-boundary recall \n(adrs, specs) via kb-semantic-recall.sh \n(--no-embed-sync, silent if empty)",
+"points": [
+[
+2695,
+4052
+],
+[
+2896,
+4044
+],
+[
+3228,
+4011
+],
+[
+3483,
+3887
+],
+[
+3654,
+3803
+],
+[
+3683,
+3749
+],
+[
+3799,
+3599
+],
+[
+3834,
+3554
+],
+[
+3821,
+3528
+],
+[
+3859,
+3486
+],
+[
+3866,
+3479
+],
+[
+3874,
+3471
+],
+[
+3882,
+3464
+]
+],
+"labelBBox": {
+"x": 3163,
+"y": 3811,
+"width": 250,
+"height": 72
+},
+"parent": "platform.plugin",
+"relations": [
+"uo3ez14vfo7u"
+],
+"color": "gray",
+"line": "dashed",
+"head": "normal",
+"technology": "Bash wrapper / Node 22 CLI"
+},
+{
+"id": "s30unu",
+"source": "platform.plugin.plan",
+"target": "platform.plugin.kbSemantic",
+"label": "Optional passive phase-boundary recall \n(adrs, specs) via kb-semantic-recall.sh \n(--no-embed-sync, silent if empty)",
+"points": [
+[
+2614,
+3263
+],
+[
+2657,
+3297
+],
+[
+2711,
+3332
+],
+[
+2767,
+3350
+],
+[
+2794,
+3359
+],
+[
+3771,
+3359
+],
+[
+3799,
+3360
+],
+[
+3816,
+3360
+],
+[
+3832,
+3361
+],
+[
+3849,
+3361
+]
+],
+"labelBBox": {
+"x": 3163,
+"y": 3281,
+"width": 250,
+"height": 73
+},
+"parent": "platform.plugin",
+"relations": [
+"3an6790vo2eq8"
+],
+"color": "gray",
+"line": "dashed",
+"head": "normal",
+"technology": "Bash wrapper / Node 22 CLI"
+},
+{
+"id": "cttn1k",
+"source": "platform.plugin.work",
+"target": "platform.plugin.kbSemantic",
+"label": "Optional passive phase-boundary recall \n(learnings, adrs) via \nkb-semantic-recall.sh (--no-embed-sync, \nsilent if empty)",
+"points": [
+[
+3479,
+3598
+],
+[
+3576,
+3563
+],
+[
+3694,
+3519
+],
+[
+3799,
+3477
+],
+[
+3816,
+3470
+],
+[
+3833,
+3463
+],
+[
+3850,
+3456
+]
+],
+"labelBBox": {
+"x": 3544,
+"y": 3384,
+"width": 255,
+"height": 89
+},
+"parent": "platform.plugin",
+"relations": [
+"20rfrj4rmlr2d"
+],
+"color": "gray",
+"line": "dashed",
+"head": "normal",
+"technology": "Bash wrapper / Node 22 CLI"
+},
+{
+"id": "1ry1ger",
+"source": "platform.plugin.review",
+"target": "platform.plugin.kbSemantic",
+"label": "Optional passive phase-boundary recall \n(learnings, adrs) via \nkb-semantic-recall.sh (--no-embed-sync, \nsilent if empty)",
+"points": [
+[
+2707,
+2824
+],
+[
+2907,
+2773
+],
+[
+3229,
+2721
+],
+[
+3483,
+2821
+],
+[
+3708,
+2910
+],
+[
+3891,
+3138
+],
+[
+3982,
+3270
+]
+],
+"labelBBox": {
+"x": 3161,
+"y": 2671,
+"width": 255,
+"height": 89
+},
+"parent": "platform.plugin",
+"relations": [
+"1f0idzg1wu9dy"
+],
+"color": "gray",
+"line": "dashed",
+"head": "normal",
+"technology": "Bash wrapper / Node 22 CLI"
+},
+{
 "id": "12qyu50",
 "source": "platform.engine.hooks",
 "target": "platform.plugin.snapshotGuard",
@@ -31450,24 +31835,24 @@
 "points": [
 [
 383,
-2528
+2830
 ],
 [
 495,
-2528
+2830
 ],
 [
 638,
-2528
+2830
 ],
 [
 753,
-2528
+2830
 ]
 ],
 "labelBBox": {
 "x": 444,
-"y": 2469,
+"y": 2771,
 "width": 238,
 "height": 56
 },
@@ -31487,37 +31872,37 @@
 "label": "PreToolUse ask/deny on destructive \ncommands; no egress",
 "points": [
 [
-206,
-2618
+287,
+2920
 ],
 [
-246,
-2846
+386,
+3012
 ],
 [
-377,
-3455
+549,
+3157
 ],
 [
 703,
-3833
+3265
 ],
 [
-719,
-3851
+727,
+3282
 ],
 [
-737,
-3867
+754,
+3299
 ],
 [
-757,
-3882
+780,
+3315
 ]
 ],
 "labelBBox": {
 "x": 448,
-"y": 3354,
+"y": 3002,
 "width": 229,
 "height": 55
 },
@@ -31537,49 +31922,49 @@
 "label": "Writes brainstorms",
 "points": [
 [
-2695,
-4216
+2694,
+4075
 ],
 [
-2808,
-4184
+2891,
+4093
 ],
 [
-2958,
-4146
+3216,
+4106
 ],
 [
-3093,
-4123
+3483,
+4034
 ],
 [
-3597,
-4036
+3986,
+3898
 ],
 [
-3771,
-4220
+4151,
+3877
 ],
 [
-4238,
-4011
+4545,
+3536
 ],
 [
-4474,
-3906
+4628,
+3464
 ],
 [
-4641,
-3637
+4694,
+3357
 ],
 [
-4720,
-3485
+4737,
+3277
 ]
 ],
 "labelBBox": {
-"x": 3609,
-"y": 4082,
+"x": 3611,
+"y": 3929,
 "width": 121,
 "height": 18
 },
@@ -31598,49 +31983,25 @@
 "label": "Writes plans and specs",
 "points": [
 [
-2701,
-3390
+2700,
+3173
 ],
 [
-2814,
-3390
+3127,
+3171
 ],
 [
-2962,
-3391
+4177,
+3169
 ],
 [
-3093,
-3391
-],
-[
-3266,
-3391
-],
-[
-3310,
-3392
-],
-[
-3483,
-3391
-],
-[
-3877,
-3389
-],
-[
-4338,
-3382
-],
-[
-4588,
-3378
+4604,
+3167
 ]
 ],
 "labelBBox": {
-"x": 3595,
-"y": 3367,
+"x": 3597,
+"y": 3148,
 "width": 149,
 "height": 18
 },
@@ -31659,25 +32020,37 @@
 "label": "Reads plans, writes code",
 "points": [
 [
-4238,
-3523
+3479,
+3662
 ],
 [
-4346,
-3493
+3674,
+3654
 ],
 [
-4481,
-3456
+3983,
+3627
 ],
 [
-4589,
-3426
+4234,
+3536
+],
+[
+4398,
+3476
+],
+[
+4561,
+3359
+],
+[
+4667,
+3273
 ]
 ],
 "labelBBox": {
-"x": 4334,
-"y": 3424,
+"x": 3966,
+"y": 3514,
 "width": 160,
 "height": 18
 },
@@ -31696,37 +32069,49 @@
 "label": "Writes learnings, promotes to \nconstitution",
 "points": [
 [
-4207,
-3776
+4166,
+2403
 ],
 [
-4302,
-3720
+4189,
+2421
 ],
 [
-4425,
-3645
+4212,
+2440
 ],
 [
-4530,
-3572
+4234,
+2458
 ],
 [
-4570,
-3543
+4378,
+2582
 ],
 [
-4612,
-3511
+4427,
+2603
 ],
 [
-4649,
-3480
+4545,
+2752
+],
+[
+4621,
+2848
+],
+[
+4690,
+2970
+],
+[
+4735,
+3057
 ]
 ],
 "labelBBox": {
-"x": 4321,
-"y": 3533,
+"x": 4327,
+"y": 2472,
 "width": 186,
 "height": 35
 },
@@ -31745,25 +32130,25 @@
 "label": "Writes ADRs and diagrams",
 "points": [
 [
-4224,
-3223
+4166,
+2693
 ],
 [
-4335,
-3254
+4298,
+2794
 ],
 [
-4477,
-3293
+4513,
+2957
 ],
 [
-4589,
-3324
+4652,
+3063
 ]
 ],
 "labelBBox": {
-"x": 4328,
-"y": 3223,
+"x": 4333,
+"y": 2780,
 "width": 173,
 "height": 18
 },
@@ -31782,61 +32167,37 @@
 "label": "Reads active non-archive Markdown \n(ADR-174/300 + INDEX.md exclusions)",
 "points": [
 [
-1105,
-3598
+4234,
+3332
 ],
 [
-1128,
-3581
+4328,
+3312
 ],
 [
-1151,
-3563
+4443,
+3285
 ],
 [
-1171,
-3543
+4545,
+3255
 ],
 [
-1479,
-3242
+4564,
+3249
 ],
 [
-1304,
-2755
+4584,
+3243
 ],
 [
-1734,
-2755
-],
-[
-1734,
-2755
-],
-[
-1734,
-2755
-],
-[
-4048,
-2755
-],
-[
-4358,
-2755
-],
-[
-4602,
-3087
-],
-[
-4711,
-3265
+4604,
+3236
 ]
 ],
 "labelBBox": {
-"x": 2775,
-"y": 2696,
+"x": 4295,
+"y": 3196,
 "width": 249,
 "height": 56
 },
@@ -31856,73 +32217,49 @@
 "label": "Reads context_queries artifacts \n(skill-scoped injection)",
 "points": [
 [
-202,
-2618
+205,
+2920
 ],
 [
-244,
-2986
+264,
+3318
 ],
 [
-418,
-4381
-],
-[
-703,
-4703
-],
-[
-784,
-4795
-],
-[
-833,
-4814
+525,
+4910
 ],
 [
 956,
-4814
+4910
 ],
 [
 956,
-4814
+4910
 ],
 [
 956,
-4814
+4910
 ],
 [
 4048,
-4814
+4910
 ],
 [
-4448,
-4814
+4404,
+4910
 ],
 [
-4354,
-4413
+4687,
+3662
 ],
 [
-4530,
-4053
-],
-[
-4624,
-3861
-],
-[
-4701,
-3623
-],
-[
-4741,
-3486
+4766,
+3278
 ]
 ],
 "labelBBox": {
 "x": 2415,
-"y": 4755,
+"y": 4851,
 "width": 200,
 "height": 56
 },
@@ -31943,36 +32280,36 @@
 "points": [
 [
 2692,
-975
+699
 ],
 [
-2805,
-946
+3004,
+660
 ],
 [
-2957,
-911
+3674,
+595
 ],
 [
-3093,
-894
+4234,
+667
 ],
 [
-3375,
-858
+4356,
+683
 ],
 [
-4201,
-844
+4490,
+717
 ],
 [
-4580,
-840
+4596,
+749
 ]
 ],
 "labelBBox": {
-"x": 3584,
-"y": 834,
+"x": 3587,
+"y": 613,
 "width": 169,
 "height": 18
 },
@@ -31992,36 +32329,36 @@
 "points": [
 [
 2706,
-707
+1021
 ],
 [
-3063,
-720
+3024,
+1030
 ],
 [
-3861,
-753
+3684,
+1037
 ],
 [
-4530,
-810
+4234,
+957
 ],
 [
-4546,
-811
+4356,
+939
 ],
 [
-4563,
-813
+4490,
+905
 ],
 [
-4580,
-815
+4596,
+874
 ]
 ],
 "labelBBox": {
-"x": 3558,
-"y": 723,
+"x": 3560,
+"y": 982,
 "width": 223,
 "height": 18
 },
@@ -32041,24 +32378,24 @@
 "points": [
 [
 2692,
-1027
+743
 ],
 [
 2818,
-1029
+758
 ],
 [
-2986,
-1033
+2987,
+777
 ],
 [
 3112,
-1035
+792
 ]
 ],
 "labelBBox": {
 "x": 2827,
-"y": 1007,
+"y": 733,
 "width": 146,
 "height": 18
 },
@@ -32078,24 +32415,24 @@
 "points": [
 [
 3453,
-1039
+812
 ],
 [
 3571,
-1039
+812
 ],
 [
 3730,
-1039
+812
 ],
 [
-3853,
-1039
+3854,
+812
 ]
 ],
 "labelBBox": {
-"x": 3572,
-"y": 1017,
+"x": 3574,
+"y": 790,
 "width": 195,
 "height": 18
 },
@@ -32115,24 +32452,24 @@
 "points": [
 [
 4229,
-989
+812
 ],
 [
-4336,
-959
+4340,
+812
 ],
 [
-4471,
-922
+4482,
+812
 ],
 [
-4580,
-891
+4595,
+812
 ]
 ],
 "labelBBox": {
-"x": 4314,
-"y": 887,
+"x": 4319,
+"y": 790,
 "width": 201,
 "height": 18
 },
@@ -32151,85 +32488,73 @@
 "label": "Writes conventions, learnings, component \ndocs, generated C4 \n(generated-components.c4 + \nmodel.likec4.json + c4-model.md), \ndomain-model rows, and kb-coverage.md",
 "points": [
 [
-1116,
-3308
+1131,
+3031
 ],
 [
-1137,
-3292
+1247,
+2973
 ],
 [
-1155,
-3273
-],
-[
-1171,
-3253
-],
-[
-1332,
-3038
-],
-[
-1328,
-2260
+1403,
+2899
 ],
 [
 1546,
-2102
+2844
 ],
 [
-1682,
-2003
+1701,
+2784
 ],
 [
-1787,
-2005
-],
-[
-1925,
-2102
-],
-[
-1990,
-2148
-],
-[
-1920,
-2224
-],
-[
-1985,
-2270
-],
-[
-2086,
-2341
-],
-[
-2139,
-2276
+2159,
+2753
 ],
 [
 2263,
-2270
+2622
 ],
 [
-3136,
-2226
+2302,
+2572
 ],
 [
-4175,
-2095
+2244,
+2386
 ],
 [
-4589,
-2040
+2283,
+2336
+],
+[
+2405,
+2183
+],
+[
+2878,
+2116
+],
+[
+4294,
+1838
+],
+[
+4396,
+1818
+],
+[
+4511,
+1799
+],
+[
+4604,
+1784
 ]
 ],
 "labelBBox": {
 "x": 2768,
-"y": 2107,
+"y": 1975,
 "width": 264,
 "height": 106
 },
@@ -32249,27 +32574,51 @@
 "label": "Writes spec.c4 / model.c4 / views.c4 \ncwd-relative — same directory sync \ngenerates into (ADR-171 two-writer \nprecedence)",
 "points": [
 [
-4104,
-3084
+4185,
+2513
 ],
 [
-4237,
-2871
+4203,
+2497
 ],
 [
-4571,
-2337
+4220,
+2478
 ],
 [
-4710,
-2114
+4234,
+2458
+],
+[
+4289,
+2377
+],
+[
+4244,
+2330
+],
+[
+4294,
+2246
+],
+[
+4388,
+2086
+],
+[
+4548,
+1941
+],
+[
+4660,
+1851
 ]
 ],
 "labelBBox": {
-"x": 4299,
-"y": 2330,
+"x": 4305,
+"y": 1866,
 "width": 230,
-"height": 90
+"height": 89
 },
 "parent": null,
 "relations": [
@@ -32287,49 +32636,49 @@
 "label": "Hold evaluator (web-acceptance gate) \nasks the legal-acceptance check endpoint \nwhether the founder decided a given text \nhash: GET \n/api/internal/legal-acceptance/[key]?hash= ",
 "points": [
 [
-2364,
-2447
+2341,
+2391
 ],
 [
-2241,
-2364
+2223,
+2321
 ],
 [
 2072,
-2229
+2212
 ],
 [
 1985,
-2063
+2074
 ],
 [
-1887,
-1877
+1919,
+1971
 ],
 [
-2022,
-1781
+1991,
+1909
 ],
 [
 1925,
-1594
+1806
 ],
 [
-1911,
-1566
+1914,
+1789
 ],
 [
-1890,
-1541
+1900,
+1773
 ],
 [
-1867,
-1518
+1885,
+1758
 ]
 ],
 "labelBBox": {
 "x": 1991,
-"y": 1954,
+"y": 1965,
 "width": 266,
 "height": 106
 },
@@ -32349,73 +32698,37 @@
 "label": "Generates L1 import-boundary gate (CI)",
 "points": [
 [
-1125,
-3018
+1024,
+2160
 ],
 [
-1143,
-3002
+1076,
+2094
 ],
 [
-1159,
-2984
-],
-[
-1171,
-2963
-],
-[
-1284,
-2764
-],
-[
-1097,
-2120
+1151,
+2006
 ],
 [
 1231,
-1934
+1942
 ],
 [
-1302,
-1835
+1333,
+1859
 ],
 [
-1405,
-1925
+1464,
+1787
 ],
 [
-1486,
-1833
-],
-[
-1558,
-1751
-],
-[
-1490,
-1688
-],
-[
-1546,
-1594
-],
-[
-1562,
-1566
-],
-[
-1584,
-1540
-],
-[
-1608,
-1518
+1566,
+1737
 ]
 ],
 "labelBBox": {
 "x": 1232,
-"y": 1811,
+"y": 1759,
 "width": 253,
 "height": 18
 },
@@ -32434,51 +32747,75 @@
 "label": "Generates generic guardrail set into \nuser-repo hooks + CI",
 "points": [
 [
-1125,
-2728
+1118,
+2450
 ],
 [
-1143,
-2712
+1138,
+2434
 ],
 [
-1159,
-2694
+1156,
+2415
 ],
 [
 1171,
-2673
+2395
 ],
 [
-1268,
-2504
+1232,
+2308
 ],
 [
-1137,
-1967
+1167,
+2248
 ],
 [
 1231,
-1796
+2162
 ],
 [
-1305,
-1661
+1310,
+2056
 ],
 [
-1451,
-1560
+1405,
+2113
 ],
 [
-1566,
-1498
+1486,
+2009
+],
+[
+1543,
+1934
+],
+[
+1493,
+1883
+],
+[
+1546,
+1806
+],
+[
+1558,
+1789
+],
+[
+1572,
+1772
+],
+[
+1588,
+1757
 ]
 ],
 "labelBBox": {
 "x": 1245,
-"y": 1511,
+"y": 1970,
 "width": 227,
-"height": 34
+"height": 35
 },
 "parent": null,
 "relations": [
@@ -32496,48 +32833,60 @@
 "points": [
 [
 1895,
-1436
+1582
 ],
 [
-2190,
-1462
+1925,
+1570
 ],
 [
-2801,
-1517
+1955,
+1559
 ],
 [
-2899,
-1517
+1985,
+1551
 ],
 [
-2899,
-1517
+2213,
+1489
 ],
 [
-2899,
-1517
+2277,
+1491
 ],
 [
-4775,
-1517
+2514,
+1491
 ],
 [
-4957,
-1517
+2514,
+1491
 ],
 [
-5165,
-1517
+2514,
+1491
 ],
 [
-5311,
-1517
+4790,
+1491
+],
+[
+4972,
+1491
+],
+[
+5181,
+1491
+],
+[
+5326,
+1491
 ]
 ],
 "labelBBox": {
-"x": 3544,
-"y": 1458,
+"x": 3546,
+"y": 1432,
 "width": 250,
 "height": 56
 },
@@ -32557,49 +32906,49 @@
 "label": "cron-ux-audit per-fire overlay: \nUNWRAPPED @playwright/mcp@0.0.75, \n--snapshot-mode none only; holds no \ntree- or value-returning tool (PA-31 \n§(g))",
 "points": [
 [
-1856,
-1511
+1854,
+1751
 ],
 [
-1882,
-1535
+1878,
+1769
 ],
 [
-1907,
-1564
+1902,
+1788
 ],
 [
 1925,
-1594
+1806
 ],
 [
-1982,
-1691
+1952,
+1827
 ],
 [
-1907,
-1758
+1954,
+1840
 ],
 [
 1985,
-1839
+1854
 ],
 [
-1997,
-1852
+2089,
+1904
 ],
 [
-2173,
-1903
+2215,
+1933
 ],
 [
-2319,
-1943
+2318,
+1949
 ]
 ],
 "labelBBox": {
 "x": 1992,
-"y": 1730,
+"y": 1745,
 "width": 264,
 "height": 106
 },
@@ -32620,48 +32969,36 @@
 "points": [
 [
 1895,
-1474
+1641
 ],
 [
-2004,
-1510
+2371,
+1589
 ],
 [
-2152,
-1558
+3797,
+1507
 ],
 [
-2283,
-1600
+4545,
+2246
 ],
 [
-3280,
-1919
+4553,
+2253
 ],
 [
-3821,
-1533
+4697,
+2813
 ],
 [
-4530,
-2302
-],
-[
-4659,
-2442
-],
-[
-4735,
-3018
-],
-[
-4762,
-3264
+4760,
+3056
 ]
 ],
 "labelBBox": {
 "x": 3275,
-"y": 1725,
+"y": 1620,
 "width": 25,
 "height": 18
 },
@@ -32681,39 +33018,63 @@
 "label": "Validates settings and execution \neligibility",
 "points": [
 [
-1787,
-1331
+1748,
+1571
 ],
 [
-1830,
-1262
+1770,
+1435
 ],
 [
-1899,
-1171
+1831,
+1175
 ],
 [
 1985,
-1121
+1021
 ],
 [
-2088,
-1060
+2079,
+927
 ],
 [
-2221,
-1036
+2166,
+1003
 ],
 [
-2328,
-1027
+2263,
+913
+],
+[
+2278,
+898
+],
+[
+2269,
+884
+],
+[
+2283,
+868
+],
+[
+2299,
+850
+],
+[
+2317,
+834
+],
+[
+2337,
+819
 ]
 ],
 "labelBBox": {
 "x": 2021,
-"y": 996,
+"y": 874,
 "width": 205,
-"height": 34
+"height": 35
 },
 "parent": null,
 "relations": [
@@ -32730,39 +33091,39 @@
 "label": "Binds runs before dispatch and persists \nevents",
 "points": [
 [
-1782,
-1331
+1763,
+1571
 ],
 [
-1846,
-1207
+1799,
+1469
 ],
 [
-1956,
-996
+1870,
+1303
 ],
 [
 1985,
-968
+1204
 ],
 [
-2078,
-878
+2036,
+1160
 ],
 [
-2207,
-812
+2186,
+1108
 ],
 [
 2314,
-768
+1069
 ]
 ],
 "labelBBox": {
 "x": 1999,
-"y": 756,
+"y": 1049,
 "width": 249,
-"height": 35
+"height": 34
 },
 "parent": null,
 "relations": [
@@ -32780,48 +33141,48 @@
 "points": [
 [
 2339,
-2580
+2561
 ],
 [
-2228,
-2596
+2225,
+2600
 ],
 [
-2085,
-2597
+2080,
+2622
 ],
 [
 1985,
-2523
+2538
 ],
 [
-1919,
-2475
+1907,
+2469
 ],
 [
-1978,
-2412
+1981,
+2160
 ],
 [
 1925,
-2350
+2072
 ],
 [
-1922,
-2346
+1920,
+2064
 ],
 [
-1919,
-2343
+1914,
+2056
 ],
 [
-1915,
-2339
+1907,
+2048
 ]
 ],
 "labelBBox": {
 "x": 1986,
-"y": 2414,
+"y": 2429,
 "width": 276,
 "height": 106
 },
@@ -32841,85 +33202,73 @@
 "label": "User invokes /soleur:go",
 "points": [
 [
-2283,
-555
+4377,
+527
 ],
 [
-2139,
-608
+4274,
+479
 ],
 [
-2101,
-628
+4161,
+444
 ],
 [
-1985,
-728
+4048,
+444
 ],
 [
-1748,
-932
+2123,
+444
 ],
 [
-1698,
-1004
+2123,
+444
 ],
 [
-1546,
-1276
+2123,
+444
 ],
 [
-1507,
-1345
+1427,
+444
 ],
 [
-1532,
-1379
-],
-[
-1486,
-1443
-],
-[
-1401,
-1559
-],
-[
-1295,
-1513
+1449,
+1070
 ],
 [
 1231,
-1641
+1731
 ],
 [
-1106,
-1887
+1167,
+1924
 ],
 [
-1303,
-3881
+1268,
+3377
 ],
 [
 1171,
-4123
+3555
 ],
 [
 1161,
-4141
+3573
 ],
 [
 1148,
-4157
+3589
 ],
 [
 1133,
-4171
+3603
 ]
 ],
 "labelBBox": {
-"x": 1039,
-"y": 2377,
+"x": 1057,
+"y": 2057,
 "width": 150,
 "height": 18
 },
@@ -32938,25 +33287,25 @@
 "label": "LLM calls",
 "points": [
 [
-4998,
-1048
+5013,
+1022
 ],
 [
-5129,
-1172
+5145,
+1146
 ],
 [
-5290,
-1324
+5305,
+1298
 ],
 [
-5392,
-1420
+5407,
+1394
 ]
 ],
 "labelBBox": {
-"x": 5142,
-"y": 1246,
+"x": 5157,
+"y": 1220,
 "width": 63,
 "height": 38
 },
@@ -32976,27 +33325,27 @@
 "label": "MCP tools/call over stdio; every tool \nresult's text passes the credential \npredicate before the model reads it",
 "points": [
 [
-4673,
-549
+4680,
+527
 ],
 [
-4637,
-479
+4645,
+465
 ],
 [
-4590,
-411
+4600,
+405
 ],
 [
-4530,
+4545,
 361
 ],
 [
-4358,
-219
+4366,
+218
 ],
 [
-4271,
+4277,
 222
 ],
 [
@@ -33004,56 +33353,56 @@
 222
 ],
 [
-2514,
+1734,
 222
 ],
 [
-2514,
+1734,
 222
 ],
 [
-2514,
+1734,
 222
 ],
 [
-1735,
+1426,
 222
 ],
 [
-1496,
-684
+1348,
+415
 ],
 [
 1231,
-1416
+700
 ],
 [
-1173,
-1574
+1147,
+904
 ],
 [
-1207,
-1626
+1277,
+2492
 ],
 [
 1171,
-1790
+2685
 ],
 [
-1119,
-2021
+1161,
+2703
 ],
 [
-1036,
-2287
+1148,
+2719
 ],
 [
-991,
-2428
+1133,
+2733
 ]
 ],
 "labelBBox": {
-"x": 2478,
+"x": 2483,
 "y": 223,
 "width": 227,
 "height": 72
@@ -33074,27 +33423,27 @@
 "label": "Tool-call envelope on stdin — \nMODEL-CONTROLLED, UNTRUSTED (ADR-156): \nparsed without eval; input that cannot \nbe fully parsed asks, never continues \nsilently (ADR-157); a Stop event carries ",
 "points": [
 [
-4711,
-549
+4722,
+527
 ],
 [
-4674,
-434
+4685,
+418
 ],
 [
-4617,
-308
+4629,
+300
 ],
 [
-4530,
-216
+4545,
+215
 ],
 [
-4368,
-46
+4377,
+43
 ],
 [
-4282,
+4289,
 0
 ],
 [
@@ -33114,16 +33463,16 @@
 0
 ],
 [
-439,
+378,
 0
 ],
 [
-241,
-1958
+225,
+2226
 ],
 [
-200,
-2428
+197,
+2730
 ]
 ],
 "labelBBox": {
@@ -33148,49 +33497,37 @@
 "label": "Guards, annotates, and rewrites tool \ninput before execution. SINCE ADR-227 \n(#8323) THERE IS A SECOND CONSUMER: the \n`PreCompact` arm emits plain prose read \nby the COMPACTION SUMMARIZER -- a ",
 "points": [
 [
-243,
-2438
+232,
+2740
 ],
 [
-427,
-2124
+390,
+2394
 ],
 [
-1094,
-1073
+1017,
+1144
 ],
 [
 1985,
-728
+726
 ],
 [
-2100,
-683
+2074,
+688
 ],
 [
-2168,
-649
+2180,
+680
 ],
 [
-2263,
-728
-],
-[
-2300,
-760
-],
-[
-2262,
-795
-],
-[
-2279,
-836
+2273,
+685
 ]
 ],
 "labelBBox": {
-"x": 711,
-"y": 1407,
+"x": 696,
+"y": 1503,
 "width": 311,
 "height": 106
 },
@@ -33210,61 +33547,61 @@
 "label": "Spawned-CLI HTTPS CONNECTs arrive via \nSRT's upstream chain carrying the env \nproxy-URL credentials \n(workspaceId:sessionToken) — in-process \nWebFetch uses the same env proxy; a ",
 "points": [
 [
-4385,
-1189
+4391,
+1163
 ],
 [
-4282,
-1250
+4286,
+1224
 ],
 [
-4167,
-1295
+4169,
+1269
 ],
 [
 4048,
-1295
+1269
 ],
 [
 2514,
-1295
+1269
 ],
 [
 2514,
-1295
+1269
 ],
 [
 2514,
-1295
+1269
 ],
 [
-2277,
-1295
+2271,
+1269
 ],
 [
-2217,
-1311
+2195,
+1286
 ],
 [
 1985,
-1355
+1408
 ],
 [
-1959,
-1360
+1917,
+1447
 ],
 [
-1932,
-1366
+1855,
+1510
 ],
 [
-1905,
-1373
+1810,
+1564
 ]
 ],
 "labelBBox": {
 "x": 2425,
-"y": 1296,
+"y": 1270,
 "width": 279,
 "height": 106
 },
@@ -33284,37 +33621,37 @@
 "label": "Spawns agent sessions",
 "points": [
 [
-1846,
-1331
+1737,
+1571
 ],
 [
-1888,
-1299
+1742,
+1404
 ],
 [
-1937,
-1265
+1779,
+1044
 ],
 [
 1985,
-1238
+850
 ],
 [
-2038,
-1209
+2062,
+778
 ],
 [
-2160,
-1158
+2173,
+744
 ],
 [
-2274,
-1114
+2273,
+730
 ]
 ],
 "labelBBox": {
-"x": 1905,
-"y": 1204,
+"x": 1683,
+"y": 1076,
 "width": 151,
 "height": 39
 },
@@ -33334,49 +33671,37 @@
 "label": "Injects secrets",
 "points": [
 [
-1781,
-2157
+1908,
+2003
 ],
 [
-1821,
-2078
+2024,
+2027
 ],
 [
-1879,
-1958
+2172,
+2033
 ],
 [
-1925,
-1852
+2263,
+1943
 ],
 [
-1954,
-1786
+2303,
+1902
 ],
 [
-1949,
-1764
+2258,
+993
 ],
 [
-1985,
-1702
-],
-[
-2091,
-1518
-],
-[
-2242,
-1328
-],
-[
-2356,
-1197
+2280,
+878
 ]
 ],
 "labelBBox": {
-"x": 1927,
-"y": 1643,
+"x": 2184,
+"y": 1440,
 "width": 93,
 "height": 38
 },

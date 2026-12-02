@@ -1,7 +1,7 @@
 # TLS for the web -> Inngest scheduler link (#10136, ADR-294 provisional ordinal).
 #
 # The dedicated Inngest host (10.0.1.40) serves its control API and the event/registry endpoints on
-# :8288 in cleartext. `inngest start` v1.45.1 has no TLS flag (measured, plan Phase 0), so a stunnel4
+# :8288 in cleartext. `inngest start` has no TLS flag on v1.45.1 or v1.53.0 (measured), so a stunnel4
 # terminator on the host listens on 10.0.1.40:8443 and forwards to 127.0.0.1:8288 (cloud-init-inngest.yml).
 # This file owns the key material and its three Doppler copies. The listener, the host-side fetch, the
 # web-side CA file and the flag resolver are other files; none of them is wired to anything here by a
