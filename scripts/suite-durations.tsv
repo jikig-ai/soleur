@@ -2,7 +2,7 @@
 # group=light
 # generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
 # default-weight-ms=1539
-# generated-at=2026-12-02T02:50:54Z
+# generated-at=2026-12-02T08:19:23Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=d8179c4f4c389f9b127336b4cfec95e3c6ae7c68bd15595190cb508650edfd52
 .claude/hooks/agent-token-tee.test.sh	6648	measured
@@ -203,6 +203,7 @@ plugins/soleur/test/ci-head-verdict.test.sh	308872	measured
 plugins/soleur/test/ci-path-gating.test.sh	134	measured
 plugins/soleur/test/ci-shard-totality-skip.test.sh	1780	measured
 plugins/soleur/test/ci-test-aggregator-diagnosis.test.sh	2165	measured
+plugins/soleur/test/ci-webplat-mutations-skip.test.sh	1539	floor
 plugins/soleur/test/claude-code-action-auth.test.sh	938	measured
 plugins/soleur/test/cloud-init-strip-helpers-mutation.test.sh	3434	measured
 plugins/soleur/test/cloudflare-readonly.test.sh	304104	measured
