@@ -285,7 +285,7 @@ ID=<H1 id>; printf '%s' "$ID" | grep -Eqx '[0-9]+' && gh api repos/jikig-ai/sole
   --jq ".[]|select((.body|contains(\"$ID\")) and (.body|test(\"reopen\";\"i\")))|.html_url"
 ```
 
-H1 printed nothing on 2026-11-29, so the hold is on. Lifted only when H1 and H2 both print AND the comment H2 prints reports
+H1 printed nothing on 2026-11-29, so the hold was on; on 2026-12-02 H1 and H2 both printed and the hold is lifted (see Operator Holds). Lifted only when H1 and H2 both print AND the comment H2 prints reports
 the run green (read it: a comment may say the run was not the reopen). The owner's review comment that Phase 3 step 6
 asks for must precede it. A read that errors is a hold. H1 demands a fully green run, so a reopen that is red only from
 #13149 reads as held; that is the safe direction. **Fallback if the reopen is altered or skipped** (#13149's run 46215948868
@@ -296,8 +296,10 @@ ready-PR rule arms auto-merge. Pre-queue: merge main, re-run CI, confirm no bast
 
 ## Operator Holds
 
-- Hold: no change under `apps/web-platform/infra/**` merges until the #12931 Phase 3 step 6 reopen, or the owner's typed
-  lift naming #13154 (evaluated by hand with H1 and H2 of "Merge Hold" above; no gate kind covers it)
+Discharged 2026-12-02 (evaluated by hand with H1 and H2 of "Merge Hold" above): H1 printed run 46495755226 (`apply`
+success, `REASON: #12931 reopen`); H2 printed #12931 comment 7289711259, which reports that run green and the merge freeze
+ended at 2026-11-30T19:37:21Z. The former hold, kept for the record: no change under `apps/web-platform/infra/**` merges
+until the #12931 Phase 3 step 6 reopen, or the owner's typed lift naming #13154.
 
 ## Delivery after merge (not part of this PR)
 
