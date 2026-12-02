@@ -28,3 +28,4 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan, soleur:engineering:cto, fun
 - constraint: No production dispatch or write without the owner's typed go naming the exact command (confirm=<TOKEN>@<sha> for the bastion).
 - constraint: Do not touch PRs 13154 or 13169; Ref (never Closes) #12867, #9421, #12008.
 - constraint: Keep the PR draft; merge waits on D5 (arming_pending gone, #13113 closed) and monitor paused=false status=up.
+- ci-is-the-gate: shall we rely on CI in stead?
