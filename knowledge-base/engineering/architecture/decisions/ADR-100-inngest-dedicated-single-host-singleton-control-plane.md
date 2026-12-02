@@ -160,6 +160,9 @@ from web cloud-init.** The following sub-decisions are fixed by this ADR:
    60 s sync may land on either host. During a rolling deploy with mixed builds, consecutive syncs
    can alternate between two function/cron sets; the window is bounded by the deploy and has the
    same last-writer shape as the app's own boot `PUT`. Accepted; no mitigation in this change.
+   > **Amended 2026-11-29 (#12983):** the default is 0 and the A record serves until `ga-overlay` runs, so syncs land on web-1.
+   > After it they do while web-2 is drained, except on the paths Cloudflare does not document for a weight-0 origin (ADR-068
+   > addendum of this date). This residual returns in full with the serve.
 2. **Hooks stay web-host-resident.** The dedicated host has no app (`rearm` posts to the local
    app's `/api/internal/schedule-reminder`) and no public ingress (the GH runner reaches only
    `deploy.soleur.ai`). Capture/rearm/inventory hooks run on the web host and reach the inngest

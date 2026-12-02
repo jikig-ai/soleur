@@ -441,7 +441,7 @@ echo "Row 6 (workflow structure)"
 JOB="$WORK/job.yml"
 # Full-line comments are dropped first: a comment naming the gate, `terraform plan` or the apply
 # must neither satisfy nor trip the structure checks below.
-awk '/^  bastion_host_create:/{on=1; print; next} on && /^  [a-z0-9_]+:/{on=0} on && !/^[[:space:]]*#/' "$WORKFLOW" > "$JOB"
+awk '/^  bastion_host_create:/{on=1; print; next} on && /^  [A-Za-z0-9_-]+:/{on=0} on && !/^[[:space:]]*#/' "$WORKFLOW" > "$JOB"
 cases=$((cases + 1))
 if [[ -s "$JOB" ]]; then pass "6: the bastion_host_create job exists"; else fail "6: the bastion_host_create job exists"; fi
 # The gated plan file is tfplan; after the gate step runs, no step re-plans, and the apply names it.

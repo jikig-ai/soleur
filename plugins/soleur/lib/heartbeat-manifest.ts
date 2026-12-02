@@ -425,9 +425,13 @@ export const MANIFEST: ManifestEntry[] = [
         pattern: "bash scripts/deadman-heartbeat-feeder.sh",
       },
     },
-    // Fed but paused until the owner arms post-#11266 promotion + two qualifying runs: without this,
-    // heartbeat-live-reconcile reports fed-but-paused on every twice-daily drift run (seat P2, PR #12331).
-    arming_pending: { tracking_issue: 12230 },
+    // No `arming_pending` (record PR for #12230). This row carried `arming_pending: { tracking_issue: 12230 }` while the
+    // monitor was paused-yet-fed, and kept it after the unpause until this PR. Read 2026-12-01T07:17:06Z through the
+    // vendor API: heartbeat 527635 `status up`, `paused_at` null; feeder runs 46579874165, 46587259855 and 46595075776
+    // each printed `target=inngest-luks-key-probe verdict=beat`. The feeder verdicts date
+    // the arm between 2026-11-08T21:01Z and 22:01Z (#9927, comment of 2026-11-09). That is a dated record: the live state
+    // is read from Better Stack, not from this file. A later pause is a real `fed-but-paused` finding. `paused: true`
+    // above is SOURCE state only.
     exempt_reason:
       "archive-reading repo-side feeder over the probe's measured rows (verdict=ok|fail_ on either channel); no host change applies — the probe rows ship off the dedicated host already. Not dedicated-host-boot, so ADR-103's replace_target requirement correctly does not fire.",
   },

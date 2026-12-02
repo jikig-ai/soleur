@@ -634,7 +634,62 @@ describe("bridge-less stage may not target an SSH-provisioned resource (#7539)",
 // AND the heartbeat ARM gate all skip — the run goes GREEN having delivered
 // nothing. These assert the notification arm is actually wired, so it cannot be
 // silently un-wired: an arm that exists but references a dead output, or whose
-// body omits the recovery command, reproduces the ::warning:: problem in email.
+// body omits the recovery route, reproduces the ::warning:: problem in email.
+
+/**
+ * #13166: `manual-rerun` runs a second `-auto-approve` apply over SSH on live hosts with no saved
+ * plan and no destroy guard, so the alert text this repo owns sends the reader to the reviewed
+ * route. `apply_target` DEFAULTS to `manual-rerun`, so the absence of a token proves nothing: the
+ * Recovery paragraph and the subject are pinned by EQUALITY, and the rest of each body may not contain
+ * the listed tokens.
+ *
+ * Not covered (stated, not closed): a paraphrase in a `cause` arm or in the rest of a body, step summaries, other jobs'
+ * annotations, the composite action's internals, a raw `curl` mail, runbook prose outside the two
+ * structural pins below, and text outside these files.
+ */
+const RECOVERY_TAIL =
+  "ask it to follow <strong>Re-running</strong> in <code>apply-web-platform-infra-red-run.md</code>. " +
+  "It shows you the list of changes first, and applies them only on your typed approval.</p>";
+const RECOVERY_HEAD =
+  "<p><strong>Recovery: do not re-run this yourself.</strong> Do not press any <strong>Re-run</strong> button or " +
+  "<strong>Run workflow</strong>: they change live servers with no review. ";
+const OPS_EMAILS: Record<string, string> = {
+  "Apply web-platform infra: SSH stage SKIPPED — infrastructure not delivered":
+    RECOVERY_HEAD + "Give this email to your agent (if a site is down, say that first) and " + RECOVERY_TAIL,
+  "Apply web-platform infra: run did NOT complete — production infrastructure may be un-applied":
+    RECOVERY_HEAD +
+    "If the uptime line above asks you to check or pause a monitor, do that first. " +
+    "Give this email to your agent (if a site is down, say that first) and " +
+    RECOVERY_TAIL,
+};
+
+function expectReviewedRecoveryRoute(wfText: string): void {
+  const jobs = (parseYaml(wfText) as { jobs: Record<string, { steps?: Array<Record<string, unknown>> }> }).jobs;
+  const emails = Object.values(jobs)
+    .flatMap((j) => j.steps ?? [])
+    .filter((s) => String(s.uses ?? "").startsWith("./.github/actions/notify-ops-email"))
+    .map((s) => s.with as Record<string, string>);
+  expect(emails.map((e) => e.subject).sort()).toEqual(Object.keys(OPS_EMAILS).sort());
+  for (const email of emails) {
+    const body = email.body.replace(/\s+/g, " ");
+    // An interpolated step output could carry a command this text check cannot see.
+    const exprs = [...new Set(body.match(/\$\{\{.*?\}\}/g) ?? [])].sort();
+    if (email.subject.includes("SKIPPED")) {
+      expect(exprs).toEqual([
+        "${{ github.repository }}",
+        "${{ github.run_id }}",
+        "${{ github.server_url }}",
+        "${{ steps.ssh_token_gate.outputs.ssh_skip_cause }}",
+      ]);
+    }
+    const recovery = body.match(/<p><strong>Recovery.*?<\/p>/g) ?? [];
+    expect(recovery).toEqual([OPS_EMAILS[email.subject]]);
+    expect(body.replace(recovery[0], "")).not.toMatch(
+      /re-?run|run workflow|<strong>Actions|gh (workflow|run|api)|apply_target|manual-rerun|dispatch|&#/i,
+    );
+  }
+}
+
 /**
  * One `- name: <title>` step within a job block, bounded at the next same-indent
  * step header (or the end of the job). Returns null when absent.
@@ -715,10 +770,9 @@ describe("the ssh_token_gate green-skip has a channel (#7539)", () => {
     expect(gate!).toContain("SKIP_CAUSE=absent");
   });
 
-  test("the email carries a RUNNABLE recovery command, not a pointer to one", () => {
-    expect(notify!).toContain("gh workflow run apply-web-platform-infra.yml");
-    expect(notify!).toContain("apply_target=manual-rerun");
-    // and it reports the measured cause rather than a hardcoded one
+  test("neither ops email prescribes an unreviewed dispatch; both name the reviewed route (#13166)", () => {
+    expectReviewedRecoveryRoute(wf);
+    // and the skip email reports the measured cause rather than a hardcoded one
     expect(notify!).toContain("ssh_skip_cause");
   });
 
@@ -1842,11 +1896,13 @@ function tfSteps(files: Record<string, string>): TfStep[] {
         const code = run.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
         // The command position excludes `echo`/`printf` lines that merely MENTION a terraform verb in a message.
         const cmd = code.split("\n").filter((l) => !/^\s*(echo|printf)\b/.test(l)).join("\n");
-        const m = new RegExp(`^\\s*(?:.*--\\s*\\\\\\n\\s*)?terraform\\s+(${TF_VERBS})\\b`, "m").exec(cmd);
+        const direct = new RegExp(`^\\s*(?:.*--\\s*\\\\\\n\\s*)?terraform\\s+(${TF_VERBS})\\b`, "m").exec(cmd);
+        const wrapped = new RegExp(`^\\s*(?:[A-Za-z_]\\w*=\\$\\()?bash\\s+.*?scripts/lib/doppler-read\\.sh["']?\\s+tf\\s+(${TF_VERBS})\\b`, "m").exec(cmd);
+        const m = direct ?? wrapped;
         if (!m) continue;
         const envs = { ...(doc.env ?? {}), ...(def?.env ?? {}) };
         const wd = String(st["working-directory"] ?? "").replace(/\$\{\{\s*env\.(\w+)\s*\}\}/g, (_, k) => String(envs[k] ?? ""));
-        const dir = /matrix\.directory/.test(wd) ? "MATRIX" : wd;
+        const dir = wrapped ? "apps/web-platform/infra" : /matrix\.directory/.test(wd) ? "MATRIX" : wd;
         const targets = [...cmd.matchAll(/-target=(?:'([^']+)'|"([^"]+)"|([^\s\\'"]+))/g)]
           .map((t) => (t[1] ?? t[2] ?? t[3]).split("[")[0])
           .filter((t) => !t.startsWith("$"));
@@ -5429,11 +5485,10 @@ describe("inngest dispatch surfaces after the backstop retirement (#8285 PR B)",
   // PATH-fake `doppler` that accepts ONLY the exact R3 argv (anything else is logged to a refusal file, asserted empty).
   // Rule shape mirrors cloudflare-readonly.sh's config-entrypoint projection. Each refusal prints exactly one ::error::
   // line led by its bracketed tag, and no fixture byte outside the fixed tags reaches stdout/stderr.
-  const SEO_RULESET_ID = "a21ac79d368f425a95c895c43a090d57";
-  // #12931 (ADR-329): seo-config-rules.tf no longer imports this entrypoint; it lives in the moved legacy zone and
-  // the migration CREATES the new zone's entrypoint (a new id). Until PR2 re-pins RULESET_ID to that id, the pin stays the
-  // legacy id, so after the CF_ZONE_ID flip the preflight refuses [ruleset-id] (fail closed). The runbook owns the re-pin.
-  test("B10: the preflight's pinned ruleset id is the legacy entrypoint until the #12931 re-pin, and the runbook owns it", () => {
+  const SEO_RULESET_ID = "036af6ef0b5943a2aa58fadd27a819b1";
+  // #12931 (ADR-329): seo-config-rules.tf imports no entrypoint; the migration CREATED the new zone's (this id).
+  // The match below catches drift between this literal and the preflight's, not a change to both.
+  test("B10: the preflight's RULESET_ID matches this file's pin, and the runbook names the re-pin step", () => {
     const tf = readFileSync(join(REPO_ROOT, "apps/web-platform/infra/seo-config-rules.tf"), "utf8");
     const imp = /^import \{\n(?:.*\n)*?\s*to\s*=\s*cloudflare_ruleset\.seo_config_settings\n(?:.*\n)*?\s*id\s*=\s*"zone\/\$\{var\.cf_zone_id\}\/([0-9a-f]{32})"/m.exec(tf);
     const libId = /^RULESET_ID="([0-9a-f]{32})"$/m.exec(readFileSync(join(REPO_ROOT, PREFLIGHT_LIB), "utf8"));
@@ -5648,7 +5703,7 @@ describe("inngest dispatch surfaces after the backstop retirement (#8285 PR B)",
       ["3 the attachment target in a third job (both legal ones intact)",
         withWf(g2InsertBefore(wf, /^\s*-target=/, [`-target='${ATT}' \\`], "registry_host_replace")), /unexpected: .*\|registry_host_replace\|target\|hcloud_volume_attachment\.inngest_redis_luks/],
       ["4 a terraform destroy step in a main-root workflow",
-        withWf(wf, { "apply-deploy-pipeline-fix.yml": g2InsertBefore(live["apply-deploy-pipeline-fix.yml"], /^\s+terraform plan -target=/, ["terraform destroy -auto-approve"]) }), /unexpected: apply-deploy-pipeline-fix\.yml\|.*\|destroy\|\*/],
+        withWf(wf, { "apply-deploy-pipeline-fix.yml": g2InsertBefore(live["apply-deploy-pipeline-fix.yml"], /doppler-read\.sh" tf plan -target=/, ["terraform destroy -auto-approve"]) }), /unexpected: apply-deploy-pipeline-fix\.yml\|.*\|destroy\|\*/],
       ["5 -target X spelled with a space and a line continuation",
         withWf(g2InsertBefore(wf, att, ["-target \\", `  ${VOL} \\`], "inngest_host_replace")), /unexpected: .*\|inngest_host_replace\|target\|hcloud_volume\.inngest_redis_luks/],
       ["6 renamed job (expected job not found)",
@@ -8436,8 +8491,7 @@ const TRIGGERS: Array<{ name: string; event: string; target: GhVal }> = [
 /**
  * The PROPERTY, written independently of the implementation: every run in which the `apply` job
  * does not reach `success`, and every run in which `apply` is skipped because `preflight` did not
- * succeed, must reach the notification — on the merge path AND on the manual-rerun recovery path
- * the email itself prescribes.
+ * succeed, must reach the notification — on the merge path AND on the `manual-rerun` path.
  */
 function channelShouldFire(preflight: string, apply: string, event: string, target: GhVal): boolean {
   const onACoveredTrigger = event === "push" || target === "manual-rerun";
@@ -8753,14 +8807,40 @@ describe("apply-web-platform-infra has a failure channel", () => {
     expect(body).toMatch(/uptime (monitors?|alerting)/i);
     // (4) That the previously-applied infrastructure is still serving.
     expect(body).toMatch(/still serving/i);
-    // …plus a runnable recovery command, not a pointer to one.
-    expect(body).toContain("gh workflow run apply-web-platform-infra.yml");
-    expect(body).toContain("apply_target=manual-rerun");
-    // …and a lever the TARGET OPERATOR can actually pull (#7655 B7). `gh workflow run` needs the
-    // GitHub CLI installed and authenticated with `workflow` scope; the audience for this email
-    // is non-technical, and one click from the run URL the email already prints does the job.
-    expect(body).toMatch(/Re-run failed jobs/i);
-    expect(body).toMatch(/Actions/);
+    // …plus the reviewed route (#13166).
+    expectReviewedRecoveryRoute(wf);
+    // Nothing the `cause` step interpolates into this email may contain these tokens (full-line comments stripped).
+    const causeRun = String((job!.steps ?? []).find((s) => s.id === "cause")!.run ?? "").replace(/^\s*#.*$/gm, "");
+    expect(causeRun).toContain("action_msg=");
+    for (const banned of ["gh workflow run", "gh run rerun", "/dispatches", "apply_target", "manual-rerun", "Run workflow", "command below"]) {
+      expect(causeRun.toLowerCase()).not.toContain(banned.toLowerCase());
+    }
+  });
+
+  test("the apply job's own log lines send the reader to the runbook, not to a re-run (#13166)", () => {
+    const jobs = (parseYaml(wf) as { jobs: Record<string, { steps?: Array<Record<string, unknown>> }> }).jobs;
+    const echoes = (jobs.apply.steps ?? []).flatMap((s) => String(s.run ?? "").split("\n")).map((l) => l.trim()).filter((l) => l.startsWith("echo "));
+    for (const line of [
+      "echo \"::error::ci_ssh outputs are empty but this plan mints a ci_ssh Access token (minted=${minted}); the new pair would never reach Doppler. Do not re-run; follow Re-running in apply-web-platform-infra-red-run.md.\"",
+      "echo \"::warning::DOPPLER_TOKEN_WRITE not yet present — expected on the first apply that creates it; if seen again, follow Re-running in apply-web-platform-infra-red-run.md.\"",
+      "echo \"::error::DOPPLER_TOKEN_WEB_ARM is not configured — cannot arm the measured-beat heartbeats. It is minted by doppler_service_token.web_arm_write on the FIRST apply that lands web-arm-write-token.tf. Do not re-run; follow Re-running in apply-web-platform-infra-red-run.md.\"",
+    ]) {
+      expect(echoes.filter((l) => l === line).length).toBe(1);
+    }
+    expect(echoes.filter((l) => /gh workflow run|gh run rerun|manual-rerun|re-run this workflow|Re-run failed|re-fire/i.test(l))).toEqual([]);
+  });
+
+  test("the runbook the alerts name has one Re-running section and one gated dispatch fence (#13166)", () => {
+    const rb = readFileSync(resolve(REPO_ROOT, "knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-red-run.md"), "utf8");
+    expect(rb.match(/^## Re-running$/gm)?.length).toBe(1);
+    const fences = [...rb.matchAll(/^```bash\n([\s\S]*?)^```$/gm)].filter((m) => m[1].includes("gh workflow run apply-web-platform-infra.yml"));
+    expect(fences.length).toBe(1);
+    const above = rb.slice(0, fences[0].index).split("\n").filter((l) => l.trim() !== "");
+    expect(above[above.length - 1]).toBe("Operator-authorizes:");
+    // The only copy of the command in the file, inside the section that gates it.
+    expect(rb.split("gh workflow run apply-web-platform-infra.yml").length).toBe(2);
+    const section = rb.slice(rb.indexOf("\n## Re-running\n") + 1);
+    expect(section.slice(0, section.indexOf("\n## "))).toContain(fences[0][0]);
   });
 
   test("AC7: EVERY value `sweep_conclusion` can take has its own sentence (#7655 B1)", () => {

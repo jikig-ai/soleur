@@ -28,6 +28,7 @@ trap 'rm -rf "$PRISTINE"' EXIT
 GATE=zot-image-staleness.test.sh
 PROV=zot-image.provenance.md
 TF=zot-registry.tf
+CI_DEPLOY_ZOT_CLAIM=ci-deploy-test-05-retry-login-credential-hygiene.sh
 
 # DERIVED, not pasted. Hardcoded literals here rot the moment anyone runs the bump procedure
 # this whole change exists to enable — and the `diff -rq` landing check then turns that into a
@@ -105,15 +106,15 @@ m_f() { sed -i 's@^\( *\)zot_image_amd64\( *\)=@\1# zot_image_amd64\2=@' "$1/$TF
 m_g() { sed -i "s@\*\*$CAPDATE\*\*@**2099-01-01**@" "$1/$PROV"; }
 m_h() { sed -i "s@\*\*$CAPDATE\*\*@**not-a-date**@" "$1/$PROV"; }
 m_i() { sed -i 's|^## Previous known-good pin|## Removed section|' "$1/$PROV"; }
-m_j() { sed -i "s|pinned zot $VER|pinned zot (v2.1.2)|" "$1/ci-deploy.test.sh"; }
+m_j() { sed -i "s|pinned zot $VER|pinned zot (v2.1.2)|" "$1/$CI_DEPLOY_ZOT_CLAIM"; }
 m_k() { sed -i 's|^pass() {.*|pass() { :; }|; s|^fail() {.*|fail() { :; }|' "$1/$GATE"; }
-m_l() { rm -f "$1/ci-deploy.test.sh"; }   # a FOLLOWER removed (ci-deploy.sh is no longer one: see s/t below)
+m_l() { rm -f "$1/$CI_DEPLOY_ZOT_CLAIM"; }   # a FOLLOWER removed (ci-deploy.sh is no longer one: see s/t below)
 # --- mutations added after the review panel; each closes a case the first battery missed ---
 m_m() { sed -i 's|^fail() {.*|fail() { :; }|' "$1/$GATE"; }                    # fail() ALONE: gate can never redden
 m_n() { sed -i "s|$AMD|__T__|; s|$ARM|$AMD|; s|__T__|$ARM|" "$1/$TF" "$1/$PROV"; }  # COHERENT two-file swap
 m_o() { sed -i 's|? local.zot_image_arm64 : local.zot_image_amd64|? local.zot_image_amd64 : local.zot_image_arm64|' "$1/$TF"; }  # inverted selector
-m_p() { for f in "$1/$TF" "$1/$PROV" "$1/ci-deploy.test.sh" "$1/cloud-init-registry.yml"; do sed -i "s|$VER|v2.1.2|g" "$f"; done; sed -i "s|$AMD|sha256:073f30d99fbdbcd8869334231c9ca45c75e535e4bdc6e28cc8a1541abe7a3f71|; s|$ARM|sha256:c3fc47782d98b731d5928a24182b495e28cc92f9dcf1d5317f7dbd632e10bf30|" "$1/$TF" "$1/$PROV"; }  # COHERENT downgrade
-m_q() { sed -i "s|zot $VER|zot version ${VER#v}|g" "$1/ci-deploy.test.sh"; }   # claim REWORDED away at a REQUIRED location
+m_p() { for f in "$1/$TF" "$1/$PROV" "$1/$CI_DEPLOY_ZOT_CLAIM" "$1/cloud-init-registry.yml"; do sed -i "s|$VER|v2.1.2|g" "$f"; done; sed -i "s|$AMD|sha256:073f30d99fbdbcd8869334231c9ca45c75e535e4bdc6e28cc8a1541abe7a3f71|; s|$ARM|sha256:c3fc47782d98b731d5928a24182b495e28cc92f9dcf1d5317f7dbd632e10bf30|" "$1/$TF" "$1/$PROV"; }  # COHERENT downgrade
+m_q() { sed -i "s|zot $VER|zot version ${VER#v}|g" "$1/$CI_DEPLOY_ZOT_CLAIM"; }   # claim REWORDED away at a REQUIRED location
 m_r() { printf '\n## Bump log\n\n| Bump | Capture date (UTC) | **%s** |\n' "$CAPDATE" >> "$1/$PROV"; sed -i "0,/\*\*$CAPDATE\*\*/s@\*\*$CAPDATE\*\*@**2025-01-01**@" "$1/$PROV"; }  # shadowed capture date
 
 # --- #9799 item 2: ci-deploy.sh (a deploy_pipeline_fix trigger file) must carry NO claim ---
@@ -129,7 +130,7 @@ m_v() { printf '# zot %s (stale claim, only in cloud-init, after a compliant ci-
 # digests are replaced by fresh synthetic ones, and the version token moves everywhere it is a claim.
 m_w() {
   local NEWV=v9.9.9 f
-  for f in "$1/$TF" "$1/$PROV" "$1/ci-deploy.test.sh" "$1/cloud-init-registry.yml"; do sed -i "s|$VER|$NEWV|g" "$f"; done
+  for f in "$1/$TF" "$1/$PROV" "$1/$CI_DEPLOY_ZOT_CLAIM" "$1/cloud-init-registry.yml"; do sed -i "s|$VER|$NEWV|g" "$f"; done
   sed -i "s|$AMD|sha256:$(printf 'b%.0s' {1..64})|g; s|$ARM|sha256:$(printf 'c%.0s' {1..64})|g" "$1/$TF" "$1/$PROV"
 }
 

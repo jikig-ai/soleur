@@ -175,6 +175,16 @@
 # assert_fixture_dir calls of $TMPD, $REALBIN, $SHIMDIR, $SYN, $BODIES and $ROWS sit in the driver (or,
 # for $BKDIR and $S4, in an earlier fragment), which this per-file scanner cannot see from a fragment. Revisit only if it learns cross-file bindings.
 #
+# 2026-11-29 (ADR-324 ci-deploy scan split): the seven apps/web-platform/infra/ci-deploy-test-*.sh fragments
+# enter with 33 rows where the one ci-deploy.test.sh monolith had 29 (+4 in the ci-deploy family). Same moved
+# bytes and the same per-file cross-binding limitation as the argv-bearer split; the driver remains the executable suite.
+# Row equality is whole-tree, so the same deliberate regeneration also carries the branch's already-present
+# cutover-inngest-workflow +3 and sweep-followthroughs +5 live-count drift; neither is caused by the ci-deploy split.
+#
+# 2026-12-01 (#4206 / #12525, PR #13281): scripts/learning-retrieval-bench.sh shrinks 9 -> 8
+# after adding assert_fixture_dir "$OUTPUT_DIR" immediately before Phase 5 mkdir -p / mv "$JSON_TMP" "$JSON_OUT_FILE"
+# (and guarding all new helper output paths with assert_fixture_dir).
+#
 # Format: <count>\t<path>
 1	apps/cla-evidence/scripts/ccla-add.sh
 1	apps/cla-evidence/scripts/sentinel-pr.sh
@@ -185,7 +195,12 @@
 17	apps/web-platform/infra/cf-account-migration-complete.test.sh
 11	apps/web-platform/infra/cf-account-state-migrate.test.sh
 21	apps/web-platform/infra/ci-deploy.sh
-29	apps/web-platform/infra/ci-deploy.test.sh
+5	apps/web-platform/infra/ci-deploy-test-01-bootstrap-and-mocks.sh
+6	apps/web-platform/infra/ci-deploy-test-02-core-deploy-canary.sh
+1	apps/web-platform/infra/ci-deploy-test-03-sdk-bash-smoke-state.sh
+3	apps/web-platform/infra/ci-deploy-test-04-replica-restart-pull-policy.sh
+3	apps/web-platform/infra/ci-deploy-test-06-ghcr-retirement-key-overlay.sh
+15	apps/web-platform/infra/ci-deploy-test-07-relay-hostkey-footer.sh
 1	apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh
 1	apps/web-platform/infra/cloud-init-inngest-zot-pull-mutation.test.sh
 7	apps/web-platform/infra/container-restart-monitor.sh
@@ -194,7 +209,7 @@
 12	apps/web-platform/infra/cron-egress-firewall.test.sh
 1	apps/web-platform/infra/cron-egress-nftables.test.sh
 8	apps/web-platform/infra/cron-egress-resolve.sh
-2	apps/web-platform/infra/cutover-inngest-workflow.test.sh
+5	apps/web-platform/infra/cutover-inngest-workflow.test.sh
 1	apps/web-platform/infra/cutover-verify.sh
 1	apps/web-platform/infra/disk-monitor.sh
 10	apps/web-platform/infra/disk-monitor.test.sh
@@ -287,6 +302,7 @@
 2	apps/web-platform/scripts/lib/in-image-copy-src.test.sh
 1	apps/web-platform/scripts/lint-migration-immutability.sh
 1	apps/web-platform/scripts/postgrest-reload-schema.test.sh
+17	apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh
 4	apps/web-platform/scripts/run-migrations-schema-probe.test.sh
 1	apps/web-platform/scripts/run-migrations.sh
 1	apps/web-platform/scripts/sentry-monitors-audit.sh
@@ -298,6 +314,7 @@
 13	apps/web-platform/test/infra/egress-injector-spike/lib/bringup.sh
 16	apps/web-platform/test/infra/egress-injector-spike/lib/harness.sh
 11	apps/web-platform/test/infra/egress-injector-spike/probes/session-up.sh
+146	apps/web-platform/test/remeasure-sdk-sandbox-network-cache.test.sh
 1	.claude/hooks/agent-token-tee.sh
 21	.claude/hooks/agent-token-tee.test.sh
 1	.claude/hooks/brand-hex-commit-gate.test.sh
@@ -417,7 +434,6 @@
 1	plugins/soleur/skills/provision-github/scripts/provision-github.sh
 4	plugins/soleur/skills/registry-breakglass-mirror/scripts/mirror-ghcr-to-zot.sh
 1	plugins/soleur/skills/review/test/ensure-semgrep.test.sh
-1	plugins/soleur/skills/session-retrospective-compound/scripts/retrospective-redact.sh
 2	plugins/soleur/skills/ship/scripts/hold-gate-eval.sh
 4	plugins/soleur/skills/ship/scripts/pr-overlap-preflight.sh
 2	plugins/soleur/skills/ship/scripts/technical-ruling-gate.sh
@@ -513,6 +529,7 @@
 2	scripts/followthroughs/concierge-strand-754ee124-5733.test.sh
 1	scripts/followthroughs/cwv-field-rum-9178.sh
 1	scripts/followthroughs/inngest-bs-token-restage-7596.test.sh
+1	scripts/followthroughs/inngest-cli-version-12787.sh
 1	scripts/followthroughs/inngest-cutover-flip-rollout-7761.test.sh
 1	scripts/followthroughs/inngest-luks-cutover-6894.sh
 2	scripts/followthroughs/inngest-provision-rehearsal-capture.test.sh
@@ -533,7 +550,7 @@
 8	scripts/inngest-key-rotate.sh
 1	scripts/kb-staleness-metric.sh
 4	scripts/key-rotate.sh
-9	scripts/learning-retrieval-bench.sh
+8	scripts/learning-retrieval-bench.sh
 2	scripts/lib/git-data-boot-signal-poll.sh
 6	scripts/lib/mutation-harness-controls.sh
 2	scripts/lib/scratch-root.sh
@@ -581,7 +598,7 @@
 1	scripts/skill-freshness-aggregate.test.sh
 1	scripts/soleur-tmp-purge.sh
 2	scripts/sweep-followthroughs.sh
-50	scripts/sweep-followthroughs.test.sh
+55	scripts/sweep-followthroughs.test.sh
 1	scripts/tenant-dpa-register-guard.test.sh
 2	scripts/test-affected-derive-cache.test.sh
 1	scripts/test-affected-kb-consumers.test.sh
@@ -629,7 +646,7 @@
 4	tests/scripts/test-cf-account-migrate-gate.sh
 1	tests/scripts/test-cf-account-migration-bootstrap.sh
 1	tests/scripts/test-cf-account-migration-runbook.sh
-26	tests/scripts/test-cf-account-migration-scope.sh
+30	tests/scripts/test-cf-account-migration-scope.sh
 1	tests/scripts/test-cf-old-login-token-remint-browser.sh
 2	tests/scripts/test-git-data-birth-readiness-gate.sh
 1	tests/scripts/test-inngest-host-dark-gate.sh

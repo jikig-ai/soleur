@@ -1,8 +1,9 @@
 # bastion-host-create — the dedicated bastion BIRTH (#12866, ADR-327 step 2a; CTO rulings F4-F8).
 #
 # A REUSABLE workflow, called ONLY by the `bastion_host_create` job of apply-web-platform-infra.yml.
-# The dispatch is unchanged: `gh workflow run apply-web-platform-infra.yml -f
-# apply_target=bastion-host-create -f confirm=BIRTH-bastion -f plan_only=true|false`. The body lives
+# The dispatch is `gh workflow run apply-web-platform-infra.yml -f apply_target=bastion-host-create -f
+# confirm=BIRTH-bastion -f plan_only=true`, then the real run at that run's commit with -f
+# confirm=BIRTH-bastion@<sha> -f plan_only=false (the rehearsal's summary prints it, #12942). The body lives
 # here because apply-web-platform-infra.yml sits at its byte gate (plugins/soleur/test/
 # workflow-file-size.test.ts, #8361: GitHub refuses to START a run of a file above 512,000 bytes).
 #
@@ -33,7 +34,7 @@ on:
   workflow_call:
     inputs:
       confirm:
-        description: "Typo-guard token; must be exactly BIRTH-bastion. NOT the authorization."
+        description: "plan_only: exactly BIRTH-bastion. Real run: BIRTH-bastion@<the commit its plan_only run printed>. NOT the authorization."
         required: false
         type: string
         default: ""
@@ -68,10 +69,11 @@ env:
 jobs:
   bastion_host_create:
     runs-on: ubuntu-24.04
+    needs: [bastion-boot-rehearsal]
     environment: web-platform-infra-apply
     permissions:
       contents: read
-      issues: write  # bastion-boot-verify comments a not-ready run on #9421
+      issues: write  # bastion-boot-verify files the not-ready alert issue
     # Budget: the kernel-currency suite's bastion row (pre-poll + strict reader worst case + power-off).
     timeout-minutes: 60
     steps:
@@ -106,10 +108,23 @@ jobs:
       - name: Validate dispatch inputs (confirm token)
         env:
           CONFIRM_RAW: ${{ inputs.confirm }}
+          PLAN_ONLY: ${{ inputs.plan_only }}
+          COMMIT_SHA: ${{ github.sha }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          if [[ "$CONFIRM_RAW" != "BIRTH-bastion" ]]; then
-            echo "::error::confirm must be exactly 'BIRTH-bastion' (the value given is not echoed: dispatch text never reaches a workflow command). Typo-guard only: the authorization is the web-platform-infra-apply environment approval. Nothing was planned or created."
+          # The dispatch tie (#12942): plan_only takes the bare token; a real run names the commit its rehearsal
+          # ran on, and only on its first attempt. Any plan_only value but `true` is a real run.
+          if [[ "$PLAN_ONLY" == true ]]; then
+            if [[ "$CONFIRM_RAW" != "BIRTH-bastion" ]]; then
+              echo "::error::confirm must be exactly 'BIRTH-bastion' (the value given is not echoed: dispatch text never reaches a workflow command). Typo-guard only: the authorization is the web-platform-infra-apply environment approval. Nothing was planned or created."
+              exit 1
+            fi
+          elif [[ "$CONFIRM_RAW" != "BIRTH-bastion@${COMMIT_SHA}" ]]; then
+            echo "::error::a real run needs confirm=BIRTH-bastion@<sha> with the commit its plan_only run printed, and that commit must be this run's commit. Either plan_only=true was forgotten or main moved since the rehearsal: rehearse again and copy the value from its summary (the value given is not echoed). Nothing was planned or created."
+            exit 1
+          elif [[ "$RUN_ATTEMPT" != 1 ]]; then
+            echo "::error::a real run is refused on a re-run (a re-run keeps the first attempt's commit and may keep its boot rehearsal): rehearse again and dispatch. Nothing was planned or created."
             exit 1
           fi
           echo "dispatch validated: birthing hcloud_server.bastion"
@@ -245,8 +260,19 @@ jobs:
 
       - name: Plan-only stop (rehearsal)
         if: inputs.plan_only == true
+        env:
+          COMMIT_SHA: ${{ github.sha }}
         run: |
           echo "::notice title=bastion-host-create::plan_only: the plan and both gates PASSED; stopping before any apply. The run summary lists the commit and the planned addresses for the owner's review."
+          {
+            echo "**Real run:** \`confirm=BIRTH-bastion@${COMMIT_SHA}\` with \`plan_only=false\`, while main is still at this commit. If main moved, rehearse again."
+            echo ""
+            echo "What the approver is accepting:"
+            echo ""
+            echo "- The approver is the owner, who also dispatches: the approval is not two-party."
+            echo "- A green run is not monitoring: read knowledge-base/engineering/operations/runbooks/bastion-host.md."
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # The pre-apply id set (#12879): every soleur-bastion that exists BEFORE the apply. Boot-verify and the
       # cancel power-off never touch these, so a birth dispatched into a lost-state project (its create fails
@@ -322,7 +348,7 @@ jobs:
           }
           rc=0
           # Arg 3 is the dispatch label, arg 4 the pre-apply id set; the library writes poweroff_result,
-          # comment_result and (when ready) server_id to $GITHUB_OUTPUT.
+          # then (not ready) comment_target and comment_result or (ready) server_id to $GITHUB_OUTPUT.
           bastion_boot_verify "${BOOT_TRAIL_SINCE:-}" "${APPLY_OUTCOME:-}" bastion-host-create "${PRE_IDS:-}" || rc=$?
           exit "$rc"
 
@@ -382,6 +408,7 @@ jobs:
           APPLY_OUTCOME: ${{ steps.apply.outcome }}
           VERIFY_OUTCOME: ${{ steps.verify.outcome }}
           POWEROFF_RESULT: ${{ steps.verify.outputs.poweroff_result }}
+          COMMENT_TARGET: ${{ steps.verify.outputs.comment_target }}
           COMMENT_RESULT: ${{ steps.verify.outputs.comment_result }}
           CANCEL_POWEROFF: ${{ steps.cancel_poweroff.outputs.result }}
         run: |
@@ -409,17 +436,17 @@ jobs:
             *) po="**power-off after a cancel: UNKNOWN verdict (the cancel step recorded a result this summary does not map) — the bastion may be running.** Power it off in the Hetzner console now." ;;
           esac
           case "${COMMENT_RESULT}" in
-            posted) cm="The run was commented on #9421." ;;
-            failed) cm="**The #9421 comment did NOT post**; post the run URL there by hand." ;;
-            no_token) cm="No comment was posted to #9421 (GH_TOKEN unset)." ;;
+            posted) cm="A new issue was filed: ${COMMENT_TARGET} (label action-required)." ;;
+            failed) cm="**The issue \"${COMMENT_TARGET}\" was NOT filed**; file it by hand with the run URL and label action-required." ;;
+            no_token) cm="No issue was filed for \"${COMMENT_TARGET}\" (GH_TOKEN unset); file it by hand with the run URL and label action-required." ;;
             "") cm="" ;;
-            *) cm="**#9421 comment: UNKNOWN verdict**; check the issue by hand." ;;
+            *) cm="**Alert issue \"${COMMENT_TARGET}\": UNKNOWN verdict**; check the open action-required issues by hand." ;;
           esac
           {
             echo "## bastion-host-create"
             echo ""
             echo "- outcome: ${JOB_STATUS} (plan_only: ${PLAN_ONLY}; apply outcome: ${APPLY_OUTCOME:-none}; boot-verify outcome: ${VERIFY_OUTCOME:-none})"
-            echo "- reason: ${REASON:-n/a}"
+            echo "- reason: $(printf '%s' "${REASON:-n/a}" | tr -d '<>`' | tr '\r\n' '  ')"
             echo ""
             echo "A green run means: the gated plan applied AND soleur-bastion reported fresh_boot_ready after this run's anchor. It does NOT mean monitored: read the live state with the status form of the runbook bastion-host.md, Heartbeat (it wraps apps/web-platform/infra/arm-heartbeats.sh --status soleur-bastion-prd). The bastion has no role until step 3 (#12867)."
             [[ "${PLAN_ONLY}" == true ]] || echo "${po}"
@@ -442,3 +469,37 @@ jobs:
             cancelled/*) echo "::warning::apply was cancelled mid-flight — inspect Terraform state and the Hetzner project for a half-created bastion before any re-dispatch. ${po}" ;;
             *) echo "::error::unrecognised outcome pair '${APPLY_OUTCOME}/${VERIFY_OUTCOME}' — do not treat this run as verified"; exit 1 ;;
           esac
+
+  # The first-boot rehearsal (#12942, CTO Q26): the apply job needs it, so a red, cancelled or skipped rehearsal
+  # means no approval is requested and nothing is planned. It runs on plan_only and on a real run. It equals the
+  # canonical job in infra-validation.yml (which explains every line) minus needs:/if:, held by
+  # test-infra-suite-registration.sh (text) and test-bastion-host-replace-workflow.sh (parsed). It stays LAST:
+  # a slicer that runs past the apply job meets only this job.
+  bastion-boot-rehearsal:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85 # v4.0.0
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Rehearse the bastion first boot (real cloud-init, pinned ubuntu:24.04)
+        run: bash apps/web-platform/infra/bastion-runcmd-rehearsal.test.sh
+
+      - name: Upload kept rehearsal work dir
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: bastion-boot-rehearsal-workdir
+          path: |
+            ${{ runner.temp }}/brh.*
+            /var/tmp/brh.*
+          if-no-files-found: ignore
+          retention-days: 14

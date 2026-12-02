@@ -3,7 +3,7 @@
 # generated-from-run=incremental
 # generated-from-runs=incremental
 # default-weight-ms=1539
-# generated-at=2026-11-29T09:19:19Z
+# generated-at=2026-12-02T08:23:26Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
 # runner: scripts/test-all.sh `_shard_selects` (untabled labels hash-fallback)
@@ -169,6 +169,8 @@ plugins/soleur/skills/review/test/emit-review-trailer.test.sh	11
 plugins/soleur/skills/review/test/ensure-semgrep.test.sh	11
 plugins/soleur/skills/review/test/fix-round-seats.test.sh	12
 plugins/soleur/skills/review/test/review-scan-gate.test.sh	2
+plugins/soleur/skills/session-retrospective-compound/test/proposal-queue.test.sh	10
+plugins/soleur/skills/session-retrospective-compound/test/retrospective-redact.test.sh	12
 plugins/soleur/skills/skill-security-scan/test/argv-ceiling.test.sh	10
 plugins/soleur/skills/skill-security-scan/test/meta-dir-reap.test.sh	2
 plugins/soleur/skills/skill-security-scan/test/parse-override.test.sh	6
@@ -262,6 +264,7 @@ plugins/soleur/test/issue-flow-measure.test.sh	7
 plugins/soleur/test/kb-caches-untracked.test.sh	4
 plugins/soleur/test/kb-search-lockstep.test.sh	10
 plugins/soleur/test/kb-search-support-path.test.sh	9
+plugins/soleur/test/kb-semantic-guards.test.sh	12
 plugins/soleur/test/lane-frontmatter.test.sh	2
 plugins/soleur/test/lefthook-bun-test-merge-skip.test.sh	8
 plugins/soleur/test/lefthook-typecheck-heap.test.sh	9
@@ -439,11 +442,12 @@ scripts/followthrough-exec-bit	4
 scripts/followthrough-predicate-parity	6
 scripts/followthrough-varq-ban	3
 scripts/followthrough-varq-ban-live	10
+scripts/followthroughs/archive-kb-staged-rename-9136	12
 scripts/followthroughs/ci-push-dedupe-soak-9512	12
 scripts/followthroughs/discord-blog-webhook-fallback	4
 scripts/followthroughs/dispatch-recovery-sweeper-11211	9
 scripts/followthroughs/inngest-bs-token-restage-7596	3
-scripts/followthroughs/inngest-cli-apply-window-7463	3
+scripts/followthroughs/inngest-cli-version-12787	12
 scripts/followthroughs/inngest-hostmetrics-trim-11602	7
 scripts/followthroughs/inngest-luks-keeper-dark-11265	9
 scripts/followthroughs/inngest-provision-rehearsal-capture	8
@@ -457,6 +461,7 @@ scripts/followthroughs/registry-clientip-alert-7530	3
 scripts/followthroughs/sdk-bash-smoke-verdict-10548	1
 scripts/followthroughs/t5-skip-persistence-bound-7510	5
 scripts/followthroughs/tty-ack-migration-9387	7
+scripts/ga-lb-pool-soak-6027	12
 scripts/generate-kb-index-live	9
 scripts/ghcr-read-retired-8036	3
 scripts/git-data-boot-poll-8178	4
@@ -481,6 +486,7 @@ scripts/infra-credentials-loader	1
 scripts/infra-drift-autoclose	8
 scripts/inngest-a5-a6-owner-ask-10136	4
 scripts/inngest-cutover-flip-rollout-7761	7
+scripts/inngest-flip-canary-retired-12878	12
 scripts/inngest-host-not-serving-7674	10
 scripts/inngest-host-state	10
 scripts/inngest-liveness-classify	3
@@ -489,15 +495,16 @@ scripts/inngest-probe-heartbeat-feeder	6
 scripts/inngest-provision-unit-8562	9
 scripts/inngest-restart-age-gate	11
 scripts/inngest-restart-poll-classify	3
-scripts/inngest-soak-6178	12
 scripts/inngest-tls-soak-10136	1
 scripts/inngest-write-token-revisit-12738	9
 scripts/inngest-zot-boot-7462	12
 scripts/inngest-zot-client-authz-6500	3
 scripts/jobs1-stopgap-7432	7
 scripts/learning-retrieval-bench	11
+scripts/legacy-cf-final-charge-13198	12
 scripts/legal-acceptance-counts	5
 scripts/lib/bearer-curl.test.sh	11
+scripts/lib/doppler-read.test.sh	12
 scripts/lib/frontmatter-strip.test.sh	6
 scripts/lib/git-data-rotate-stamp.test.sh	10
 scripts/lib/git-data-store-dirty-scan.test.sh	9
@@ -614,6 +621,7 @@ scripts/secret-scan-smoke-gate	5
 scripts/send-failed-alert-probe-8097	3
 scripts/sentry-issue	3
 scripts/sentry-issue-discover	7
+scripts/sentry-uptime-billing-12911	12
 scripts/ship-incident-pir-gate-mutations	5
 scripts/ship-merge-mergebase-verdict-8151	7
 scripts/skill-freshness-aggregate	12

@@ -783,7 +783,7 @@ jobs:
             echo "::error::    PINNED=\"ghcr.io/jikig-ai/soleur-web-platform@\${DIGEST}\""
             echo "::error::    PINNED=\"\$PINNED\" bash apps/web-platform/infra/scripts/host-image-coherence-preflight.sh   # docker-cp the pinned image's baked host-scripts out, recompute their combined sha256 byte-identically to the cloud-init boot check, and compare against 'terraform console -var image_name=\$PINNED local.host_scripts_boot_hash'. exit 0 = coherent, non-zero = do NOT apply."
             echo "::error::    test -n \"\$(doppler secrets get SENTRY_DSN -p soleur -c prd_terraform --plain)\" || { echo 'EMPTY SENTRY_DSN — do NOT create the host'; exit 1; }   # MANDATORY (#6575, ADR-128 R1). The pre-extraction boot stages read ONLY the baked \${sentry_dsn}; doppler is not installed yet, so its fallback is dead. An empty DSN means the host boots DARK: no telemetry, no page, no signal that it died. The web-host-create job asserts this automatically — this line exists for the break-glass path, where nothing does."
-            echo "::error::    cd apps/web-platform/infra && doppler run -p soleur -c prd_terraform --name-transformer tf-var -- terraform apply -var image_name=\"\$PINNED\"   # full apply per the OPERATOR_APPLIED_EXCLUSIONS contract (ADR-096); abort if it replaces hcloud_server.inngest (#12742) or births or replaces the bastion (#12866)"
+            echo "::error::    cd apps/web-platform/infra && doppler run -p soleur -c prd_terraform --name-transformer tf-var -- terraform apply -var image_name=\"\$PINNED\"   # full apply per the OPERATOR_APPLIED_EXCLUSIONS contract (ADR-096); abort if it replaces hcloud_server.inngest (#12742) or births or replaces the bastion (#12866); abort if it creates, changes or deletes the app.soleur.ai load balancer, its pool, monitor or health alert (cf-lb-overlay.yml only), except a pool origin address after a web-2 replace"
             echo "::error::    Do not substitute 'just run the preflight' for this chain: the preflight REFUSES a mutable tag by design, so it is only actionable once DIGEST is resolved. And do not skip it — an incoherent pin destroys nothing at plan time, it strands you with a booted host that never passes verify."
             echo "::error::    hcloud_server.web carries lifecycle ignore_changes = [user_data, ssh_keys, image, placement_group_id] (server.tf). Two consequences: the pin is honoured ONLY at create, and a later routine merge apply passing ':latest' will NOT drift it back; conversely, editing user_data or image is INERT for an already-running host, so this chain matters only on the create path."
             echo "::error::UNWEDGE (immediate): add a line containing exactly '[skip-web-platform-apply]' to the merge commit message. That is the only bypass — [ack-destroy] deliberately does NOT reach this HALT. Use it to unblock merges while the correct dispatch/apply above is arranged; it skips the apply, it does not perform it."
@@ -938,7 +938,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "$DOPPLER_TOKEN_WRITE_CHECK" ]]; then
-            echo "::warning::DOPPLER_TOKEN_WRITE not yet present — expected on the first apply that creates it; if seen again, re-fire one apply."
+            echo "::warning::DOPPLER_TOKEN_WRITE not yet present — expected on the first apply that creates it; if seen again, follow Re-running in apply-web-platform-infra-red-run.md."
             echo "skip_sync=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip_sync=false" >> "$GITHUB_OUTPUT"
@@ -957,7 +957,7 @@ jobs:
           if [[ -z "$CLIENT_ID" || -z "$CLIENT_SECRET" ]]; then
             minted=$(jq '[.resource_changes[]? | select(.address | startswith("cloudflare_zero_trust_access_service_token.ci_ssh")) | select((.change.actions // []) | index("create"))] | length' tfplan.json 2>/dev/null || echo unreadable)
             if [[ "$minted" != "0" ]]; then
-              echo "::error::ci_ssh outputs are empty but this plan mints a ci_ssh Access token (minted=${minted}); the new pair would never reach Doppler. Re-run with apply_target=manual-rerun."
+              echo "::error::ci_ssh outputs are empty but this plan mints a ci_ssh Access token (minted=${minted}); the new pair would never reach Doppler. Do not re-run; follow Re-running in apply-web-platform-infra-red-run.md."
               exit 1
             fi
             echo "::warning::ci_ssh_access_service_token outputs empty and this plan minted no ci_ssh token (a -target= run); nothing to sync."
@@ -1010,6 +1010,7 @@ jobs:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
         run: |
           set -euo pipefail
+          export APP_DOMAIN_BASE="$(bash "${GITHUB_WORKSPACE}/scripts/derive-app-domain-base.sh")"
           bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh"
 
       # --- #4844: token-gated SSH apply of the SSH-provisioned server.tf set ---
@@ -1218,7 +1219,7 @@ jobs:
       # is delivered, no heartbeat arms, and the only artifact was a ::warning:: on a green run.
       # This repo already ruled on that shape in scheduled-terraform-drift.yml: "A named
       # ::error:: alone is not a channel." The operator is non-technical, so the notification
-      # names what did NOT land and the exact recovery command -- a bare "skipped" would
+      # names what did NOT land and the reviewed route -- a bare "skipped" would
       # reproduce the same problem in email form. Mirrors the notify-ops-email idiom used by
       # infra-validation.yml, weakness-miner.yml and reusable-release.yml.
       - name: Notify ops — SSH stage skipped, nothing delivered (#7539)
@@ -1235,20 +1236,20 @@ jobs:
             web-1</strong>. A green run here does not mean the change was delivered.</p>
             <p><strong>Cause (measured, not assumed):</strong>
             <code>${{ steps.ssh_token_gate.outputs.ssh_skip_cause }}</code> —
-            <code>absent</code> means the secret is genuinely missing and the recovery below fixes
-            it; <code>empty</code> means it exists but holds no value; <code>unreadable</code>
-            means Doppler itself could not be reached or the workflow's
-            <code>DOPPLER_TOKEN</code> is expired or mis-scoped, in which case the re-dispatch
-            below will skip again and the token is what needs attention. In every case the CF
-            Tunnel SSH bridge, the post-bridge terraform apply, and the Better Stack heartbeat ARM
-            gate were all skipped.</p>
+            <code>absent</code> means the secret is missing; <code>empty</code> means it holds no
+            value; <code>unreadable</code> means Doppler could not be reached or the workflow's
+            <code>DOPPLER_TOKEN</code> is expired or mis-scoped. In every case your agent must fix
+            this before anything runs again. The CF Tunnel SSH bridge, the post-bridge terraform
+            apply, and the Better Stack heartbeat ARM gate were all skipped.</p>
             <p><strong>What did NOT land:</strong> every <code>terraform_data.*</code> resource in
-            the post-bridge target set — the host monitors, the probe installs, the journald and
-            Vector delivery.</p>
-            <p><strong>Recovery (re-runs the whole apply, including the SSH stage):</strong></p>
-            <pre>gh workflow run apply-web-platform-infra.yml --ref main \
-              -f apply_target=manual-rerun \
-              -f reason='deliver SSH stage after token sync'</pre>
+            the post-bridge target set — host security settings, monitors, probe installs, journald
+            and Vector delivery.</p>
+            <p><strong>Recovery: do not re-run this yourself.</strong> Do not press any
+            <strong>Re-run</strong> button or <strong>Run workflow</strong>: they change live
+            servers with no review. Give this email to your agent (if a site is down, say that
+            first) and ask it to follow <strong>Re-running</strong> in
+            <code>apply-web-platform-infra-red-run.md</code>. It shows you the list of changes
+            first, and applies them only on your typed approval.</p>
             <p>Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}</p>
 
       # --- #6438/#6548: measured-beat ARM gate (ADR-117 automated) ------------------------------
@@ -1293,7 +1294,7 @@ jobs:
         run: |
           set -uo pipefail
           if [[ -z "${DOPPLER_TOKEN:-}" ]]; then
-            echo "::error::DOPPLER_TOKEN_WEB_ARM is not configured — cannot arm the measured-beat heartbeats. It is minted by doppler_service_token.web_arm_write on the FIRST apply that lands web-arm-write-token.tf; re-run this workflow once that token has synced."
+            echo "::error::DOPPLER_TOKEN_WEB_ARM is not configured — cannot arm the measured-beat heartbeats. It is minted by doppler_service_token.web_arm_write on the FIRST apply that lands web-arm-write-token.tf. Do not re-run; follow Re-running in apply-web-platform-infra-red-run.md."
             exit 1
           fi
           BS_TOKEN=$(timeout 30 doppler secrets get BETTERSTACK_API_TOKEN --plain 2>/dev/null || true)
@@ -1439,9 +1440,7 @@ jobs:
   # `plugins/soleur/test/terraform-target-parity.test.ts`, which EVALUATES the predicate below
   notify-apply-failure:
     needs: [preflight, apply]
-    # NOT `github.event_name == 'push'` alone: `apply` also runs on the `manual-rerun` dispatch,
-    # which is the exact recovery command this job's own email prescribes — gating on push would
-    # leave the retry with no channel.
+    # NOT `push` alone: the `manual-rerun` dispatch needs the channel too.
     # NOT `needs.apply.result != 'success'` alone: a failed `preflight` leaves `apply` SKIPPED,
     # which that predicate reads as fine while the run is red. `preflight` is in `needs:` precisely
     # so the negated form below ("not everything is fine") can see it.
@@ -1544,7 +1543,7 @@ jobs:
             success)
               sweep_msg='The heartbeat re-pause sweep ran and finished. Any monitor this run had switched ON mid-check has been switched back off — and on most red applies there was nothing to switch off in the first place. The exact counts are on the run page, under <strong>Heartbeat re-pause sweep</strong>. Monitors it switched off stay off until a later apply arms them; that is their normal state between applies.' ;;
             failure)
-              sweep_msg='<strong>The heartbeat re-pause sweep FAILED.</strong> One or more uptime monitors are switched ON with nothing reporting to them, so a false alert WILL fire when their grace window expires. The run log names each monitor id. This is the one item here that needs attention before the alert arrives — and the re-run command below will NOT clear it: the arming gate skips any monitor that is already switched on, so a re-run leaves it exactly as it is. Fix it directly: open Better Stack &rarr; Monitors &rarr; Heartbeats, find each id from the run log, and press Pause.' ;;
+              sweep_msg='<strong>The heartbeat re-pause sweep FAILED.</strong> One or more uptime monitors are switched ON with nothing reporting to them, so a false alert WILL fire when their grace window expires. The run log names each monitor id. This is the one item here that needs attention before the alert arrives — and re-running the workflow will NOT clear it: the arming gate skips any monitor that is already switched on, so a re-run leaves it exactly as it is. Fix it directly: open Better Stack &rarr; Monitors &rarr; Heartbeats, find each id from the run log, and press Pause.' ;;
             cancelled)
               sweep_msg='<strong>The heartbeat re-pause sweep was CUT OFF part-way through.</strong> It only does any work when this run had switched monitors on, so this is the most likely state of all for a monitor to be left switched ON with nothing reporting to it. Treat it exactly like a failure: open Better Stack &rarr; Monitors &rarr; Heartbeats and press Pause on any heartbeat that is running. The run log names the ids it reached before it was cut.' ;;
             skipped)
@@ -1560,9 +1559,9 @@ jobs:
           if [[ "${PREFLIGHT_RESULT}" != "success" ]]; then
             action_msg='the run stopped BEFORE it applied anything. The pre-flight check itself did not pass, so no infrastructure change was attempted and there is no failing apply step to read — that is why the line above says <code>unresolved</code>. Nothing was applied, so nothing is half-applied. Open the run and read the <code>preflight</code> job.'
           elif [[ "${APPLY_RESULT}" == "cancelled" ]]; then
-            action_msg='this run was CANCELLED — it ran out of its time budget or was stopped, rather than hitting a specific error. Read the run before re-dispatching: if it was stopped part-way through applying, part of the change is on the servers and part is not, and a plain re-run will not tell you which.'
+            action_msg='this run was CANCELLED — it ran out of its time budget or was stopped, rather than hitting a specific error. Read the run and do not re-run it: if it was stopped part-way through applying, part of the change is on the servers and part is not, and a plain re-run will not tell you which.'
           else
-            action_msg='this run FAILED on the step named above. Read the run first: a re-dispatch will most likely fail in the same place, so the command below is a retry, not a diagnosis.'
+            action_msg='this run FAILED on the step named above. Read the run first and do not re-run it: a re-run will most likely fail in the same place, and it is a retry, not a diagnosis.'
           fi
           # The cause picks a sentence; never interpolated.
           case "${TUNNEL_VERIFY_CAUSE:-}" in
@@ -1642,14 +1641,13 @@ jobs:
             <p><strong>What to do:</strong> ${{ steps.cause.outputs.action_msg }}</p>
             <p><strong>Is uptime alerting still watching the servers?</strong>
             ${{ steps.cause.outputs.sweep_msg }}</p>
-            <p><strong>Recovery (re-runs the whole apply).</strong> Easiest, no tools needed: open
-            the run link below and press <strong>Re-run failed jobs</strong> at the top right. Or
-            go to the repository's <strong>Actions</strong> tab &rarr; <strong>Apply web-platform
-            infra</strong> &rarr; <strong>Run workflow</strong>, which offers the same options as a
-            form. The equivalent command line, if you have the GitHub CLI signed in:</p>
-            <pre>gh workflow run apply-web-platform-infra.yml --ref main \
-              -f apply_target=manual-rerun \
-              -f reason='re-run after a non-green apply'</pre>
+            <p><strong>Recovery: do not re-run this yourself.</strong> Do not press any
+            <strong>Re-run</strong> button or <strong>Run workflow</strong>: they change live
+            servers with no review. If the uptime line above asks you to check or pause a monitor,
+            do that first. Give this email to your agent (if a site is down, say that first) and
+            ask it to follow <strong>Re-running</strong> in
+            <code>apply-web-platform-infra-red-run.md</code>. It shows you the list of changes
+            first, and applies them only on your typed approval.</p>
             <p>Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}</p>
 
 
@@ -1731,8 +1729,7 @@ jobs:
           printf 'AWS_SECRET_ACCESS_KEY=%s\n' "$SECRET" >> "$GITHUB_ENV"
 
       - name: Terraform init
-        working-directory: ${{ env.INFRA_DIR }}
-        run: terraform init -input=false -lockfile=readonly
+        run: exec bash .github/scripts/tf-init-retry.sh
 
       - name: Terraform plan (inngest-host target set)
         id: plan
@@ -1993,8 +1990,7 @@ jobs:
           printf 'AWS_SECRET_ACCESS_KEY=%s\n' "$SECRET" >> "$GITHUB_ENV"
 
       - name: Terraform init
-        working-directory: ${{ env.INFRA_DIR }}
-        run: terraform init -input=false -lockfile=readonly
+        run: exec bash .github/scripts/tf-init-retry.sh
 
       - name: Pre-destroy user_data size gate (inngest-userdata-budget.sh)
         run: bash apps/web-platform/infra/inngest-userdata-budget.sh --cap-only
@@ -3263,7 +3259,7 @@ jobs:
             echo "::error::registry-luks-recut destroy-guard ABORTED. The counter line above names the failing check; each has a named exit in knowledge-base/engineering/operations/runbooks/registry-luks-recut-6929.md:"
             echo "::error::  • volume_provisioned=0 → the plan PRESERVES the store volume. A plan that keeps the volume is a host replace: it cannot re-encrypt or empty the store. Re-dispatch with all three -replace flags (this job supplies them; a 0 here means the resource is absent from the -target set or already replaced)."
             echo "::error::  • volume_id_mismatch=1 → the address resolves to a DIFFERENT physical volume than you authorized, or the plan carries no before.id. STOP and reconcile terraform state — do not re-fire with a different id until you know why."
-            echo "::error::  • luks_key_touched=1 → the isolated Doppler config lacks the key, so terraform wants to create/update it. Run the operator's untargeted apply per the OPERATOR_APPLIED_EXCLUSIONS contract so the key lands, then re-dispatch."
+            echo "::error::  • luks_key_touched=1 → the isolated Doppler config lacks the key, so terraform wants to create/update it. Run the operator's untargeted apply per the OPERATOR_APPLIED_EXCLUSIONS contract (abort if its plan touches the app.soleur.ai load balancer) so the key lands, then re-dispatch."
             echo "::error::  • logs_secret_destroyed=1 → the fresh host would brick (the 3-secret boot guard FATALs without BETTERSTACK_LOGS_TOKEN). Reconcile the plan."
             echo "::error::  • out_of_scope>0 → the plan touches a resource outside the registry's own 6. NEVER widen the allow-set (#6497) — reconcile the plan. This is the only barrier protecting web-1 and the sole /mnt/data volume in this lock-less shared state."
             echo "::error::NO [ack-destroy] bypass on this path."
@@ -4846,7 +4842,7 @@ jobs:
             RUNNING_VERSION="$IMAGE_TAG_INPUT"
             echo "pin source: operator-supplied image_tag=${IMAGE_TAG_INPUT} (bypasses the /health read; the semver guard, digest resolve and coherence preflight all still apply)"
           else
-            APP_DOMAIN_BASE=$(doppler secrets get APP_DOMAIN_BASE --plain 2>/dev/null || echo "soleur.ai")
+            APP_DOMAIN_BASE="$(bash "${GITHUB_WORKSPACE}/scripts/derive-app-domain-base.sh")"  # derived from committed variables.tf, never a runtime store (planted-value redirector, #13006)
             HEALTH_URL="https://app.${APP_DOMAIN_BASE}/health"
             RUNNING_VERSION=""
             for i in $(seq 1 12); do
@@ -5263,7 +5259,7 @@ jobs:
             RUNNING_VERSION="$IMAGE_TAG_INPUT"
             echo "pin source: operator-supplied image_tag=${IMAGE_TAG_INPUT} (bypasses the /health read; the semver guard, digest resolve and coherence preflight all still apply)"
           else
-            APP_DOMAIN_BASE=$(doppler secrets get APP_DOMAIN_BASE --plain 2>/dev/null || echo "soleur.ai")
+            APP_DOMAIN_BASE="$(bash "${GITHUB_WORKSPACE}/scripts/derive-app-domain-base.sh")"  # derived from committed variables.tf, never a runtime store (planted-value redirector, #13006)
             HEALTH_URL="https://app.${APP_DOMAIN_BASE}/health"
             RUNNING_VERSION=""
             for i in $(seq 1 12); do

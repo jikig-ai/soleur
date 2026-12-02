@@ -2,7 +2,7 @@
 
 Tracks NFRs across the Soleur platform with per-container and per-link applicability. Each NFR maps to specific C4 containers and relationships, with evidence of enforcement at each point.
 
-**Last updated:** 2026-11-13
+**Last updated:** 2026-12-01
 
 ## Status Legend
 
@@ -358,13 +358,14 @@ Source of truth: `knowledge-base/engineering/architecture/diagrams/c4-model.md` 
 
 ### NFR-034: Stable Dependency Versioning
 
-**Category:** Configuration & Delivery | **Scope:** Container | **System-Level Status:** Implemented
+**Category:** Configuration & Delivery | **Scope:** Container | **System-Level Status:** Partial
 
 | Container/Link | Status | Enforced By | Evidence |
 |----------------|--------|-------------|----------|
 | Dashboard | Implemented | package-lock.json | Lockfile committed; pinned dependency versions (ADR-191) |
 | API Routes | Implemented | package-lock.json | Shared lockfile with Dashboard |
 | Agent Runtime | Implemented | package-lock.json | Plugin lockfile committed |
+| Egress Injector (iron-proxy image) | Partial | `iron-proxy-image-pin.test.ts`, `iron-proxy-image-mirror.yml` | Image index pinned by digest in `apps/web-platform/infra/iron-proxy-image.provenance.md`; mirror into GHCR and zot owed by an operator-approved run; bus factor 1 accepted for dark adoption only (`knowledge-base/engineering/audits/2026-12-01-iron-proxy-dependency-review.md`, #11637) |
 
 ### NFR-035: Semantic Versioning
 
@@ -622,6 +623,16 @@ Source of truth: `knowledge-base/engineering/architecture/diagrams/c4-model.md` 
 | Knowledge Base | Implemented | Markdown | AGENTS.md, constitution.md loaded every session |
 | Dashboard | Partial | — | No llms.txt or structured API documentation for LLM consumption |
 
+### NFR-048: Local Semantic Retrieval & Index Integrity
+
+**Category:** Data Quality | **Scope:** Container | **System-Level Status:** Not Implemented
+
+| Container/Link | Status | Enforced By | Evidence |
+|----------------|--------|-------------|----------|
+| Knowledge Base | Implemented | `paths.mjs` + `store.mjs` + `kb-semantic-guards.test.sh` | Derived-only `.soleur/cache/kb-semantic/index.sqlite` (`0700`/`0600`, `.soleur/.gitignore` verified, `PRAGMA secure_delete = ON`, SHA256 incremental refresh with `meta.write_gen` cache coherency, ADR-174 + `INDEX.md` parity, ADR-337) |
+| Agent Runtime | Partial | `embedder.mjs` + `search.mjs` + `kb-semantic.test.ts` + `learning-retrieval-bench.sh` | Stage 1 offline engine + bench gate proven (zero runtime egress, SHA256-pinned `Xenova/all-MiniLM-L6-v2`, `intraOpNumThreads <= 2`, `maxConcurrent = 1`, `learning-retrieval-metrics-2026-12-01.json`); Stage 2 `kb-search --semantic` + phase-boundary hook wiring tracked in `#13310` |
+| API Routes | Not Implemented | Flagsmith + Stage 3 mirror (Planned) | Zero `apps/web-platform` runtime wiring in Stage 1; hosted `/api/kb/search` 4-file mirror, Dockerfile baked weights, Flagsmith dark launch, and 72h OOM soak tracked in `#13311` (`#12525`, `#1715`) |
+
 ---
 
 ## Summary
@@ -633,8 +644,8 @@ System-level statuses derived from per-container rollup using precedence: Not Im
 | Observability | 0 | 1 | 8 | 0 | 9 |
 | Resilience | 0 | 2 | 1 | 2 | 5 |
 | Testing | 1 | 0 | 3 | 1 | 5 |
-| Configuration & Delivery | 6 | 1 | 3 | 0 | 10 |
+| Configuration & Delivery | 5 | 2 | 3 | 0 | 10 |
 | Scaling & Recovery | 0 | 1 | 3 | 1 | 5 |
 | Security | 4 | 1 | 6 | 0 | 11 |
-| Data Quality | 0 | 3 | 0 | 0 | 3 |
-| **Total** | **11** | **9** | **24** | **4** | **48** |
+| Data Quality | 0 | 3 | 1 | 0 | 4 |
+| **Total** | **10** | **10** | **25** | **4** | **49** |

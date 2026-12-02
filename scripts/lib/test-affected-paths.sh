@@ -519,6 +519,13 @@ AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS=(
   "plugins/soleur/skills/operator-digest/assets/operator-digest.workflow.yml"  # claude-pin-lockstep.test.ts › DIGEST_ASSET
   "plugins/soleur/skills/constraint-scaffold/references/fix-constraints-stage-a.template"  # claude-pin-lockstep.test.ts › TEMPLATE
   ".github/workflows/cla-evidence.yml"  # cla-evidence/concurrency-group.test.ts › source
+  # test/infra/<image>-pin.test.ts › ENGINE and WORKFLOW. Globs, not literals: a
+  # literal spelling of the image name here would join that test's closed
+  # no-reference allowlist. Its git-grep walk over every tracked file is not
+  # declared, for the same reason as discover() above; CI's bundle run catches it.
+  # The workflow glob also matches zot-image-mirror.yml, a harmless widening.
+  "glob:scripts/*-image-mirror.sh"
+  "glob:.github/workflows/*-image-mirror.yml"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
@@ -1262,6 +1269,18 @@ AFFECTED_PLUGINS_SOLEUR_TEST_DIAGNOSE_INNGEST_VERIFY_WORKFLOW_TEST_SH_PATHS=(
   ".github/workflows/diagnose-inngest-verify.yml"
   "plugins/soleur/test/diagnose-inngest-verify-workflow.test.sh"  # self-inclusion
   "scripts/lib/test-affected-paths.sh"                            # THIS FILE
+)
+# plugins/soleur/test/kb-semantic-guards.test.sh (#4206 / ADR-337) — drives scripts/probe-kb-semantic-stage1.sh
+# and compares ADR-174 exclusion parity against scripts/generate-kb-index.sh over real repo KB paths.
+AFFECTED_PLUGINS_SOLEUR_TEST_KB_SEMANTIC_GUARDS_TEST_SH_PATHS=(
+  "plugins/soleur/lib/kb-semantic/"
+  "plugins/soleur/lib/kb-semantic-cli.mjs"
+  "scripts/generate-kb-index.sh"
+  "scripts/probe-kb-semantic-stage1.sh"
+  "knowledge-base/engineering/architecture/decisions/"
+  "knowledge-base/project/"
+  "plugins/soleur/test/kb-semantic-guards.test.sh"  # self-inclusion
+  "scripts/lib/test-affected-paths.sh"              # THIS FILE
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_PROC_TEST_SH_PATHS=(
   "plugins/soleur/scripts/lib/proc.sh"
@@ -2249,9 +2268,10 @@ AFFECTED_SCRIPTS_SECRET_SCAN_SMOKE_GATE_PATHS=(
   "scripts/secret-scan-smoke-gate.test.sh"
 )
 
-# scripts/learning-retrieval-bench — the suite runs the bench script's own --self-test once, as a subprocess, under a
-# hostile environment; the subject is the script, and the suite file is its own edge.
+# scripts/learning-retrieval-bench — the suite runs the bench script's own --self-test and AT5 hybrid checks under a
+# hostile environment; the learnings/ edge is the conservative cover for the kb-consumer ratchet.
 AFFECTED_SCRIPTS_LEARNING_RETRIEVAL_BENCH_PATHS=(
+  "knowledge-base/project/learnings/"
   "scripts/guard-vacuity-floor.test.sh"
   "scripts/learning-retrieval-bench.sh"
   "scripts/learning-retrieval-bench.test.sh"
@@ -4368,7 +4388,6 @@ AFFECTED_SCRIPTS_BETTERSTACK_EMITTER_READ_PATHS=(
   "scripts/followthroughs/image-cve-scan-window-9826.sh"
   "scripts/followthroughs/inngest-private-nic-8539.sh"  # ./scripts/followthroughs/inngest-provision-unit-8562.sh:4
   "scripts/followthroughs/inngest-provision-unit-8562.sh"
-  "scripts/followthroughs/inngest-soak-6178.sh"  # AFFECTED_SCRIPTS_BETTERSTACK_EMITTER_READ_PATHS
   "scripts/followthroughs/inngest-tls-soak-10136.sh"
   "scripts/followthroughs/inngest-watchdog-functions-query-6407.sh"
   "scripts/followthroughs/inngest-zot-boot-7462.sh"
@@ -4415,7 +4434,6 @@ AFFECTED_SCRIPTS_BETTERSTACK_EMITTER_READ_PATHS=(
   "apps/web-platform/infra/server.tf"  # check-deploy-script-parity.sh:113 assert_host_name_mapping_stable
   "apps/web-platform/infra/variables.tf"  # check-deploy-script-parity.sh:112 parse_host_keys
   "apps/web-platform/infra/zot-registry.tf"  # registry-replace-preflight.sh:142 [[ -r ]]; :147 grep -E
-  "scripts/followthroughs/inngest-soak-6178.function-ids.txt"  # inngest-soak-6178.sh:248 [[ -r ]]; :249 grep -vE
   "scripts/inngest-dedicated-host-classify.sh"  # inngest-probe-heartbeat-feeder.sh:166 source _ic_lib
   "scripts/lib/inngest-probe-row.sh"  # inngest-probe-heartbeat-feeder.sh:150 source _ipr_lib
   "glob:.github/workflows/*apply-deploy-pipeline-fix.yml"  # names-as-data mention; anchor scripts/lint-betterstack-emitter-read.sh churned 16 commits/90d — accept row refused, declared-not-scanned

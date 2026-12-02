@@ -12,6 +12,9 @@ related_runbooks:
 
 # ADR-329: Cloudflare zone resources live on the Soleur account; R2 stays on the legacy account
 
+> **Amended 2026-12-01 (#13199):** moving R2 to the Soleur account is now the target; until each group's cutover is
+> recorded, the legacy endpoint, bucket and pin remain in force. See the 2026-12-01 amendment below.
+
 Plan: `knowledge-base/project/plans/archive/20261120-013510-2026-11-18-infra-cloudflare-migrate-terraform-to-soleur-account-plan.md`.
 Rulings: `knowledge-base/project/specs/archive/20261120-013510-feat-one-shot-12931-cf-account-migration/decision-challenges.md`.
 Incident: `knowledge-base/engineering/operations/post-mortems/soleur-ai-cloudflare-account-move-outage-2026-11-18-postmortem.md`.
@@ -91,12 +94,20 @@ Two facts shape the decision:
      string `content`, which is what a stopped apply leaves on the records it did not reach) and the tunnel is in state
      on the new account; `web-host-replace web-2` is the one exception once the tunnel is in state, and it checks the
      tunnel alone. A rehearsal (`rehearsal=true`) writes nothing to R2.
+
+     > **Amended 2026-12-01 (#9294):** this extends the exemption rule from named workflows to one kind of load. A load
+     > that ran only the `soleur-deploy-channel` arm, passed no broad token and has none of the predicate's seven named
+     > credentials set is out of scope; check (12) of `tests/scripts/test-cf-account-migration-scope.sh` limits what
+     > else such a job may hold. The migrate job's in-flight check still counts those workflows as gated, unless they are on the exempt list.
+
 4. **Plan-tier gates.** `cf_zone_plan_pro` (default false) nulls the Super Bot Fight Mode fields;
    `cf_load_balancing_enabled` (default false) count-gates the load balancer, pool, monitor and health-alert policy,
    and `cf-lb-overlay.yml` refuses while it is false; `cf_zone_dnssec_enabled` (default false) count-gates DNSSEC,
    which is deferred rather than enabled mid-cutover (#12982). Load Balancing on the new account is the operator
    decision tracked by #12983. These three flags and `cf_migration_import_app` are locked to `false` by `variables.tf`
    validations (CTO ruling D9): turning one on is a reviewed PR that deletes its validation, never a tfvar override.
+   > **Amended 2026-11-29 (#12983):** `cf_load_balancing_enabled` defaults to true and its validation is deleted, by that
+   > procedure. `cf_zone_plan_pro` and `cf_zone_dnssec_enabled` stay locked. See the 2026-11-29 addendum.
    > **Amended 2026-11-23 (#12937, PR2):** PR2 deleted the `cf_migration_import_app` validation by that procedure. Its
    > default stays `false`, and only the tunnel phase's plan passes `-var=cf_migration_import_app=true`.
 5. **The tunnel is recreated, not moved.** A tunnel token reaches a host only through create-time user_data, so the
@@ -105,6 +116,14 @@ Two facts shape the decision:
 
 Status flips to `accepted` when the routine `manual-rerun` apply is green after the tunnel phase; that flip lands in
 the cleanup PR.
+
+## Amendment 2026-12-01 (#13199): R2 moves to the Soleur account (target)
+
+Ruled by CTO agent, 2026-11-30 (#13199 comment 7279117255, item 1). Epic: #13201.
+
+R2 moves to the Soleur account (#13199). This replaces Decision 1's R2 clause, Decision 2's `cf_r2_account_id` pin and
+Option C's rejection, as a target; until each group's cutover is recorded, the legacy endpoint, bucket and pin remain in
+force. This amendment stays adopting until #13199 closes; ADR-329's `accepted` flip covers only the zone split.
 
 ## Consequences
 
@@ -137,7 +156,14 @@ the cleanup PR.
 
 ## Cost Impacts
 
-Neutral to slightly lower. The old zone's Pro plan cost $0; the new zone stays on Free (all rule counts fit the Free
+Lower than what was billed, after the last Pro period (charged 2026-11-21, to 2026-12-20): ledger row `Cloudflare Pro
+(legacy account)`, 25.00 a month, is `retired`, and the new zone is on Free at $0 (row `soleur.ai`). That row was never
+in booked burn, so retiring it does not lower booked burn. No saving is counted for Load Balancing: ledger rows
+`Cloudflare Load Balancing (legacy account)` and `Cloudflare Load Balancing` both read 5.00. (Lead restated
+2026-12-01, #13199; it said neutral to slightly lower.)
+
+The old zone's Pro plan was billed at $25.00/month from 2026-08-05, $112.90 in total per the
+expense ledger (corrected 2026-11-30, #13198: this line said $0); the new zone stays on Free (all rule counts fit the Free
 caps; only Super Bot Fight Mode, configured to `allow`, is lost). Load Balancing (about $5/mo base) is deferred.
 R2 billing is unchanged because R2 did not move. The expense ledger is updated in the cleanup PR.
 
@@ -176,3 +202,29 @@ forget, never pushed back as state (D4); it holds the same secrets as live state
   immutable replace.
 - AP-003 (R2 remote backend): Aligned. The backend and its endpoint are unchanged; ADR-006 stands.
 - AP-008 (Doppler for secrets): Aligned. Every new token goes stdin-only into Doppler and is never printed.
+
+## Addendum — 2026-11-29 (#12983): Load Balancing is back in the configuration
+
+The owner bought Basic Load Balancing on the Soleur account on 2026-11-29 (2 endpoints, 60-second checks, 1 region,
+steering disabled; read back in the dashboard as active). The charged amount is unconfirmed until the invoice, and whether
+any load-balancing object already exists on the new account is unverified until the pre-dispatch listing.
+
+- **Flag.** Decision 4's `cf_load_balancing_enabled` defaults to true and its validation is gone. The other two flags stay
+  locked. Nothing is created by the merge: the four addresses are outside every routine `-target` list, so the load balancer
+  serves only once the owner's `ga-overlay` dispatch has run; the proxied A record serves before that.
+- **Gate.** `lb_enabled_gate` now guards against a revert, and refuses the three staging arms: the purchase is 2 endpoints,
+  the GA pool uses both, and the `lb-staging` state may hold entries of the old zone. Retiring that root is a follow-up.
+- **P5-GH-SECRET.** The #12983 comment asked for the GitHub secret rotation before re-enable. It is satisfied by guard: the
+  GA pool soak makes no call unless the account is the Soleur account. The rotation follows on its own go, before the soak
+  can grade.
+- **Token.** The load balancer applies through the default provider, so the default `CF_API_TOKEN` is widened rather than a
+  new aliased token minted: an exception to ADR-130's narrow-token rule, taken because a new root variable without a default
+  fails every apply of the root until it is provisioned. The escalation is at account level (`Load Balancing: Monitors and
+  Pools: Edit`) as well as zone level (`Load Balancers: Edit`). The widen is a post-merge act on its own go.
+- **Cost.** The Cost Impacts line "Load Balancing (about $5/mo base) is deferred" is superseded: it is bought, 5.00 a month in
+  the ledger, plus $0.50 per 500k DNS queries over the included 500k.
+- **Consequences line above ("loses load-balancer steering while LB is gated off").** It holds until `ga-overlay` runs, and
+  after it too while web-2 is drained: weight 0 is documented as no pool traffic, with the undocumented paths named in the
+  ADR-068 addendum of this date. Serving web-2 is #12986.
+
+The sequence is in `cf-lb-a-record-gaplessness-verify.md`, "Fresh create on the Soleur account".

@@ -18,12 +18,12 @@
 # read through the shared lexer tests/scripts/lib/hcl-effective-text.sh (the chokepoint
 # betterstack-alert-structure.test.sh uses; line count kept). strip_comments drops whole-line and `/* */`
 # comments and KEEPS trailing `#` / `//` comments; blank_heredocs then blanks heredoc bodies and closers.
-# Every anchor (the predicate opener, the replace() line, the runbook URL) and every definition / consumer /
-# name-literal / operator / code-view header count reads that CODE view; the four flip blocks are cut from it
+# Every anchor (the predicate opener, the runbook URL) and every definition / consumer /
+# name-literal / operator / code-view header count reads that CODE view; the two flip blocks are cut from it
 # by the lib's depth-aware block_of. These read the RAW file instead: the predicate's heredoc BODY (Terraform
 # sends it whole; the lexer would blank a `#` line inside it), the subset rows S1-S5, the two-view rows
-# (RAW_P_N / RAW_C_N / RAW_R_N, RAW_HDR_N, the span row, the raw half of each pin row, the raw lifecycle
-# scan and the raw template ban) and the canary-host count CANARY_TF_N.
+# (RAW_P_N, RAW_HDR_N, the span row, the raw half of each pin row, the raw lifecycle scan and the raw
+# template ban).
 #
 # CONTRACT. The lexer is not Terraform (it does not track `${ }` depth, #12917; its heredoc marker is
 # `[A-Za-z_][A-Za-z0-9_]*` where HCL's may hold a `-`; its closer match is ASCII where Terraform trims
@@ -34,7 +34,7 @@
 #   S2  every `${` / `%{` (and `$${` / `%%{`) closes on its own line, and its body holds no `"`, `#`, `/`,
 #       `<`, `{`, `}` or `\`, so an interpolation cannot move where a "string" or a comment starts;
 #   S3  every `<<` is in a whole-line `#` comment or on a canonical `key = <<-MARKER` opener line (marker
-#       `[A-Za-z_][A-Za-z0-9_]*`, nothing after it), and the four raw flip blocks hold no `<<` at all;
+#       `[A-Za-z_][A-Za-z0-9_]*`, nothing after it), and the two raw flip blocks hold no `<<` at all;
 #   S4  every line that starts with `resource` or `data` is the canonical `resource "type" "name" {` (no
 #       escaped, unquoted or commented label), so a header Terraform reads is one the header rows count;
 #   S5  a byte outside tab / 0x20-0x7e sits only on a whole-line `#` comment or a single-line
@@ -42,12 +42,12 @@
 # Inside the subset strip_comments / blank_heredocs equal Terraform's reading (every comment, string and
 # heredoc boundary falls where Terraform puts it), so the two-view, cardinality and span rows grade what
 # Terraform evaluates. They stay as defense in depth: each pinned key (ALERT_PINS and the exploration pins)
-# must hold in the RAW text AND in the effective text, with exactly-one raw cardinality: one raw line per SQL
-# local and one replace() line, exactly 4 raw column-0 flip headers, raw and effective blocks spanning the same
+# must hold in the RAW text AND in the effective text, with exactly-one raw cardinality: one raw line for
+# the SQL local, exactly 2 raw column-0 flip headers, raw and effective blocks spanning the same
 # lines (the raw block ends at its first column-0 `}`, the effective one at brace depth 0, so any early
 # column-0 `}` reds), exactly one raw line per pinned key of each flip block (equal to its pin), no
 # count/for_each/lifecycle/ignore_changes/provider/dynamic in either view, and no `${` / `%{` in the raw flip
-# text but the two runbook-URL interpolations.
+# text but the one runbook-URL interpolation.
 #
 # The other infra *.tf are not subset-checked, and need not be: HCL parses each file alone, so a comment or a
 # heredoc cannot span files and a desync in another file cannot change how the alerts file reads. What such a
@@ -64,7 +64,8 @@
 #     following symlinks);
 #   * a decoy in the apply workflow above the MAIN plan's first plan line (structural review A18,
 #     pre-existing);
-#   * the evaluator itself: that is what the canary measures;
+#   * the evaluator itself: the retired canary's one incident does not show continued evaluation; no
+#     live positive control remains;
 #   * a skipped or killed apply (structural review A19) and live drift after it (structural review A21).
 #
 # WHAT THIS FILE PROTECTS, and why each row exists:
@@ -79,10 +80,10 @@
 #     is the discriminator (CTO ruling, 2026-11-02): the flip rows carry an OBJECT-typed `message`, the
 #     doppler error lines under the same tag carry a STRING one. The value expression, the roster
 #     literal and the absence of GROUP BY each have their own row, so each revert reds for its own reason.
-#     The whitespace normalisation runs under LC_ALL=C, and the predicate and the four flip blocks must be
+#     The whitespace normalisation runs under LC_ALL=C, and the predicate and the two flip blocks must be
 #     PLAIN ASCII (tab, newline, 0x20-0x7e): Terraform's replace(..., "/\\s+/", " ") collapses only ASCII
 #     whitespace (RE2 `\s`), so a U+3000 a locale-aware [[:space:]] would collapse here would ship raw.
-#   * The PINNED TRIPLE, on BOTH alerts (CTO F4, ADR-218 2026-11-17): `operator = "higher_than"`,
+#   * The PINNED TRIPLE (CTO F4, ADR-218 2026-11-17): `operator = "higher_than"`,
 #     `value = 0`, `on_missing_data = "treat_as_zero"`. The evaluator has read 0 on every `lower_than`
 #     silence alert measured in this account (#11869, #12180, #12726), so the inverted shape makes that
 #     zero read healthy. There is no family-wide pin; this guard pins its own alert. Operator counts read
@@ -92,36 +93,37 @@
 #     intervals, or one late row would page.
 #   * The paging semantics (check 300, query 900, confirmation 0, recovery 900, email only,
 #     critical_alert=false, the free/paid escalation ternary) and the ARMED state (`paused = false`).
-#   * The THROWAWAY CANARY pair (`inngest_cutover_flip_silent_canary`, #12726, retired by the canary
-#     retirement PR (tracker #12878)): its SQL is the production local with only the host pin swapped to
-#     a host no machine has, by ONE `replace()` line. This guard never evaluates HCL, so the no-op hole (a
-#     `replace()` whose search text is not in its input makes the canary a copy of production that never
-#     fires) is closed by presence rows: the whole `replace()` line is pinned (exactly once in the code
-#     view and exactly once in the raw file) with its search text built from the host
-#     inngest-bootstrap.sh renders; that host appears exactly once in the production predicate; each SQL
-#     local is DEFINED exactly once, in the alerts file, and nowhere else under apps/web-platform/infra/
-#     (locals are module-global, so a second definition in another .tf would be the one in force); the
-#     production local has exactly 2 consumers and the canary local exactly 1; the canary host appears
-#     nowhere under apps/web-platform/infra/ but that line (raw text: even a comment mention reds). The
-#     canary alert block equals the production block apart from name / exploration_id / incident_cause (the
-#     `terraform fmt` padding before each `=` collapsed, so a comment that re-aligns one block is not a
-#     difference; everything else must match exactly), its cause starts at byte 0 with the plain-ASCII
-#     "CANARY, expected to stay open; do not resolve or close its mirror issue" (the incident mirror cuts
-#     the sanitised cause at 300 bytes), each name literal appears exactly twice, and the
-#     `inngest_cutover_flip_silent*` resource headers number exactly 4 across every infra *.tf. That count
+#   * SINGLE SOURCE. The bootstrap's host appears exactly once in the production predicate; the SQL local is
+#     DEFINED exactly once, in the alerts file, and nowhere else under apps/web-platform/infra/ (locals are
+#     module-global, so a second definition in another .tf would be the one in force) and has exactly 1
+#     consumer (its exploration); the production name literal appears exactly twice (exploration + alert); and
+#     the `inngest_cutover_flip_silent*` resource headers number exactly 2 across every infra *.tf. That count
 #     reads the CODE view: a header in a whole-line or `/* */` comment or in a heredoc body does not count,
 #     one behind a same-line `/* */` does (not anchored to line start); the raw alerts file must also hold
-#     exactly 4 column-0 flip headers (the CONTRACT above). The canary retirement PR (tracker #12878) moves
-#     both to 2.
-#   * All four resources are in the apply workflow's MAIN plan -target= allowlist (terraform-target-parity
+#     exactly 2 column-0 flip headers under ANY label suffix (the CONTRACT above), so a second pair cannot return
+#     under any `inngest_cutover_flip_silent*` label.
+#   * A throwaway canary pair, `inngest_cutover_flip_silent_canary` (#12726), ran the production query against a
+#     host no machine has. PR 12865 added it. Run 44427650696 (push of PR 12704) first applied it: its Terraform apply
+#     step succeeded 2026-11-19T00:17:32Z-00:17:37Z, and the run went red later, at the deploy-status probe. The vendor
+#     alert `created_at` is 2026-11-19T00:17:34Z; incident 1054716397 `started_at` 2026-11-19T00:14:59Z precedes it
+#     (cause unmeasured, consistent with window back-dating). The incident was still open, `resolved_at` null, at the one
+#     read on 2026-11-30. That the evaluator delivered a non-zero value is an inference; the discriminating control is the
+#     production alert, inverted in the same apply, which had opened no incident at that read. One incident does not
+#     show continued evaluation. PR 13218 removed the pair from the config (tracker #12878). Its two bare -target= lines
+#     stay in the apply workflow until the cleanup PR. G4c requires the targets in 13218's own diff; after merge, the
+#     Phase 4-5 procedure plus the #12878 probe hold that window, not this guard.
+#   * CLOSED KEY SET. One row per flip block lists every code line as a path-qualified key or block header, from the
+#     raw and the effective text, and compares it to a literal: an attribute the pin rows do not name (a narrowing
+#     `where_condition`, a moved `date_range_from`, another escalation key) reds. A line the row cannot read prints `?`.
+#   * Both resources are in the apply workflow's MAIN plan -target= allowlist (terraform-target-parity
 #     covers terraform_data only, so this guard is the only enforcement for logtail resources).
 #   * The incident text says the alert is EXPECTED during an owner-authorized replace (no suppression
 #     is built; it stays open on #11820), the runbook section names the alert, the standing-alarms table
 #     names it, and infra-validation.yml runs this guard in a blocking step.
 #
 # WHAT THIS FILE DOES NOT PROVE: that the alert is unpaused IN PRODUCTION (set by the merge apply), that the
-# evaluator can deliver a non-zero value for this predicate shape (that is what the canary is for, read on the
-# tracker at apply +25 min and +4 h), why the evaluator read 0 under `lower_than` (INFERRED, ADR-218
+# evaluator still delivers a non-zero value for this predicate shape (the retired canary's one incident does
+# not show it), why the evaluator read 0 under `lower_than` (INFERRED, ADR-218
 # 2026-11-05), nor that a real row reaches Better Stack. It compares values one diff can edit together —
 # consistency, not integrity.
 #
@@ -139,7 +141,7 @@ RB="${FLIPSILENT_GUARD_RB:-$REPO/knowledge-base/engineering/operations/runbooks/
 LQ="${FLIPSILENT_GUARD_LQ:-$REPO/knowledge-base/engineering/operations/runbooks/betterstack-log-query.md}"
 IV="${FLIPSILENT_GUARD_IV:-$REPO/.github/workflows/infra-validation.yml}"
 BS="${FLIPSILENT_GUARD_BS:-$REPO/apps/web-platform/infra/inngest-bootstrap.sh}"
-# The tree the anti-collision scan and the resource-header count read (every infra *.tf; the alerts
+# The tree the definition count and the resource-header count read (every infra *.tf; the alerts
 # file itself is always read through $TF, so a TF override is never double-counted).
 INFRA="${FLIPSILENT_GUARD_INFRA:-$REPO/apps/web-platform/infra}"
 
@@ -188,9 +190,8 @@ HCL_LIB="$REPO/tests/scripts/lib/hcl-effective-text.sh"
 
 # The EFFECTIVE text of the alerts file (whole-line and `/* */` comments gone, trailing comments kept, line
 # count kept), and its CODE view (heredoc bodies and closers blanked too), which every anchor and every count
-# below reads but the RAW ones the header lists (the predicate body, the subset rows S1-S5, RAW_P_N / RAW_C_N /
-# RAW_R_N, RAW_HDR_N, the span row, the raw halves of the pin rows, the lifecycle scan and the template ban, and
-# CANARY_TF_N).
+# below reads but the RAW ones the header lists (the predicate body, the subset rows S1-S5, RAW_P_N,
+# RAW_HDR_N, the span row, the raw halves of the pin rows, the lifecycle scan and the template ban).
 TF_EFF="$(strip_comments "$TF")"
 [ -n "$TF_EFF" ] || { printf '[FATAL] strip_comments produced no text for %s\n' "$TF" >&2; exit 2; }
 TF_CODE="$(blank_heredocs <<< "$TF_EFF")"
@@ -203,25 +204,20 @@ LOCAL_SQL=""
 # Layout-independent view: every run of whitespace is one space, and no space sits inside a
 # parenthesis pair (the resource collapses it the same way). LC_ALL=C: [[:space:]] is then ASCII only, as RE2's `\s`.
 SQL_1="$(tr '\n' ' ' <<< "$LOCAL_SQL" | LC_ALL=C sed 's/[[:space:]][[:space:]]*/ /g; s/( /(/g; s/ )/)/g; s/^ //; s/ $//')"
-# The four flip blocks in the CODE view (none of them holds a heredoc, so on the pristine tree this is the
+# The two flip blocks in the CODE view (none of them holds a heredoc, so on the pristine tree this is the
 # effective text), each cut by BRACE DEPTH with the lib's block_of, as every other lib consumer cuts a block
 # (betterstack-alert-structure.test.sh block_text): a column-0 `}` in real code then ends nothing early here,
 # so the span row below sees the raw block stop short of it.
 eff_blk() { block_of "$TF" "$1" "$2" | blank_heredocs; }
 ALERT="$(eff_blk logtail_exploration_alert inngest_cutover_flip_silent)"
 EXPL="$(eff_blk logtail_exploration inngest_cutover_flip_silent)"
-CANARY_ALERT="$(eff_blk logtail_exploration_alert inngest_cutover_flip_silent_canary)"
-CANARY_EXPL="$(eff_blk logtail_exploration inngest_cutover_flip_silent_canary)"
-# The same four blocks and the two SQL locals in the RAW file, for the two-view rows (the header's CONTRACT).
+# The same two blocks and the SQL local in the RAW file, for the two-view rows (the header's CONTRACT).
 # raw_blk stays lexer-free on purpose: it ends at the first column-0 `}`, whatever that `}` is.
 raw_blk() { awk -v h="$1" 'index($0, h) == 1 {f=1} f{print} f&&/^\}/{exit}' "$TF"; }
 ALERT_RAW="$(raw_blk 'resource "logtail_exploration_alert" "inngest_cutover_flip_silent" {')"
 EXPL_RAW="$(raw_blk 'resource "logtail_exploration" "inngest_cutover_flip_silent" {')"
-CANARY_ALERT_RAW="$(raw_blk 'resource "logtail_exploration_alert" "inngest_cutover_flip_silent_canary" {')"
-CANARY_EXPL_RAW="$(raw_blk 'resource "logtail_exploration" "inngest_cutover_flip_silent_canary" {')"
 SQL_RAW=""
 [ -n "$SQL_LN" ] && SQL_RAW="$(awk -v s="$SQL_LN" 'NR < s {next} {print} NR > s && /^[[:space:]]*SQL[[:space:]]*$/{exit}' "$TF")"
-CANARY_SQL_RAW="$(awk '/^[[:space:]]*inngest_cutover_flip_silent_canary_sql[[:space:]]*=/' "$TF")"
 # Every OTHER infra *.tf that could define or declare a flip local or resource, in its CODE view. Terraform locals and
 # resources are module-global, so a definition or a header in another file counts as much as one in the alerts file.
 # One grep lists the candidates (the fixed name is never split by a comment: a comment ends an identifier, and inside a
@@ -237,7 +233,6 @@ while IFS= read -r _tf; do
   [ -n "$_tf" ] || continue
   OTHER_TF_CODE+="$(strip_comments "$_tf" | blank_heredocs)"$'\n'
 done <<< "$(grep -vxF -- "$INFRA/betterstack-logs-alerts.tf" <<< "$_cands")"
-CANARY_HOST='soleur-inngest-canary-absent'
 # Bounded at the first `rc=` line-start — the plan step's own `rc=${PIPESTATUS[0]}` capture.
 # The old `rc=$?` terminator never matched it, so the slice silently ran to EOF (#11899).
 MAIN_PLAN="$(awk '/^[[:space:]]*terraform plan -no-color/{f=1} f{print} f&&/^[[:space:]]*rc=/{exit}' "$WF")"
@@ -254,13 +249,13 @@ blk_in() { grep -qE "^    $2${B4_TAIL}" <<< "$1"; }
   || no "inngest_cutover_flip_silent_sql: heredoc not found — every predicate row below would be vacuous"
 # PLAIN ASCII ONLY: Terraform's replace(..., "/\\s+/", " ") is RE2, whose `\s` is [\t\n\f\r ] and nothing else, so a
 # Unicode separator (U+3000, U+00A0 ...) in the predicate ships raw in sql_query while a locale-aware [[:space:]]
-# would have collapsed it in every row here. The raw heredoc body and the four flip blocks: tab, newline, 0x20-0x7e.
+# would have collapsed it in every row here. The raw heredoc body and the two flip blocks: tab, newline, 0x20-0x7e.
 _nonascii=""
-for _v in LOCAL_SQL ALERT EXPL CANARY_ALERT CANARY_EXPL; do
+for _v in LOCAL_SQL ALERT EXPL; do
   LC_ALL=C grep -q $'[^\t -~]' <<< "${!_v}" && _nonascii="$_nonascii $_v"
 done
 if [ -n "$LOCAL_SQL" ] && [ -z "$_nonascii" ]; then
-  ok "the predicate heredoc and the four flip resource blocks are plain ASCII (tab, newline, 0x20-0x7e)"
+  ok "the predicate heredoc and the two flip resource blocks are plain ASCII (tab, newline, 0x20-0x7e)"
 else
   no "a byte outside plain ASCII (tab, newline, 0x20-0x7e) sits in the flip predicate or a flip resource block (${_nonascii# }) — Terraform's RE2 \\s does not collapse it, so it would ship raw in sql_query"
 fi
@@ -284,7 +279,7 @@ S2_BAD="$(LC_ALL=C sed -E 's/[$%]\{[^"#/<{}\\]*\}//g' "$TF" | LC_ALL=C grep -nE 
 S3_OPEN_RE='^[0-9]+:[[:space:]]*[a-z0-9_]+[[:space:]]*=[[:space:]]*<<-?[A-Za-z_][A-Za-z0-9_]*$'
 S3_BAD="$(LC_ALL=C grep -n '<<' "$TF" | LC_ALL=C grep -vE '^[0-9]+:[[:space:]]*#' | LC_ALL=C grep -vE "$S3_OPEN_RE" | lines_of)"
 S3_FLIP=""
-for _b in ALERT_RAW EXPL_RAW CANARY_ALERT_RAW CANARY_EXPL_RAW; do has '<<' "${!_b}" && S3_FLIP+=" ${_b}"; done
+for _b in ALERT_RAW EXPL_RAW; do has '<<' "${!_b}" && S3_FLIP+=" ${_b}"; done
 [ -z "$S3_BAD" ] && [ -z "$S3_FLIP" ] \
   && ok "subset S3: every << is in a whole-line # comment or on a canonical 'key = <<-MARKER' opener line, and no raw flip block holds a <<" \
   || no "subset S3: a << is neither in a whole-line # comment nor a canonical 'key = <<-MARKER' opener line (${S3_BAD:-none}), or sits in a raw flip block (${S3_FLIP# }) — a heredoc the lexer does not see (a marker with a -, an opener after a call or a comma) is code to this guard and a string to Terraform"
@@ -321,7 +316,8 @@ fi
 
 # ── the predicate, compared whole ─────────────────────────────────────────────────────────────
 # ADR-218's host-count canon with a roster of one (#12726): the egress_gw_probe_silent_sql form with the roster
-# constant 1, the only inverted shape whose canary fired (incident 1048213461), so the flip alert stays on the proven form.
+# constant 1. Canaries of that form fired (egress incident 1048213461, this predicate's own 1054716397), so the flip
+# alert stays on the proven form.
 EXPECT_VALUE="greatest(toInt64(1) - toInt64(count(DISTINCT JSONExtractString(raw, 'host_name'))), 0) AS value"
 EXPECT_SQL="SELECT toDateTime({{end_time}}) AS time, ${EXPECT_VALUE} FROM {{source}} WHERE dt BETWEEN {{start_time}} AND {{end_time}}"
 EXPECT_SQL+=" AND JSONExtractString(raw, 'SYSLOG_IDENTIFIER') IN ('${EMIT_TAG}')"
@@ -345,12 +341,12 @@ if grep -qiE '(^|[^A-Za-z_])GROUP[[:space:]]+BY([^A-Za-z_]|$)' <<< "$LOCAL_SQL";
 else
   ok "the predicate has no GROUP BY (an aggregate without one always returns one row, so a dark window reads 1)"
 fi
-# The canary is derived by replace() on THIS host literal: it must occur exactly once in the flattened predicate, and
-# be the host inngest-bootstrap.sh renders (read above), so a host rename also moves the replace() search text below.
+# A roster of one is ONE host literal: it must occur exactly once in the flattened predicate, and be the host
+# inngest-bootstrap.sh renders (read above).
 if [ -n "$BS_HOST" ] && [ "$(grep -oF "'${BS_HOST}'" <<< "$SQL_1" | wc -l)" -eq 1 ]; then
-  ok "'${BS_HOST}' appears exactly once in the flattened production predicate (the canary's replace() swaps exactly that one)"
+  ok "'${BS_HOST}' appears exactly once in the flattened production predicate (the roster constant counts exactly that one host)"
 else
-  no "the production predicate does not carry the bootstrap host '${BS_HOST:-<none>}' exactly once — the canary's replace() could be a no-op or swap a second occurrence"
+  no "the production predicate does not carry the bootstrap host '${BS_HOST:-<none>}' exactly once — a second occurrence is a second condition on the one host the roster constant counts"
 fi
 grep -qF "JSONExtractString(raw, 'SYSLOG_IDENTIFIER') IN ('${EMIT_TAG}')" <<< "$SQL_1" \
   && ok "the tag conjunct: SYSLOG_IDENTIFIER IN (the emitter's tag) - written as IN so the key-probe alert's own tag equality stays the only equality form in the file" \
@@ -406,13 +402,13 @@ top_in "$ALERT" 'on_missing_data[[:space:]]*=[[:space:]]*"treat_as_zero"' \
   || no "on_missing_data is not treat_as_zero"
 # Operator lines are counted over the blocks as read (code view: whole-line and `/* */` comments already blank, a
 # trailing comment kept): a whole-line comment recording the old shape is allowed (mutation row M18), a second
-# executable operator line or a lower_than anywhere in the executable text of either flip alert is not (a trailing
+# executable operator line or a lower_than anywhere in the executable text of the alert is not (a trailing
 # `# was lower_than` on a code line counts as executable text and reds).
 if [ "$(grep -cE '^[[:space:]]*operator[[:space:]]*=' <<< "$ALERT")" -eq 1 ] \
-   && ! grep -qF 'lower_than' <<< "$ALERT"$'\n'"$CANARY_ALERT"; then
-  ok "exactly one executable operator line in the production alert, and no lower_than in the executable text of either flip alert"
+   && ! grep -qF 'lower_than' <<< "$ALERT"; then
+  ok "exactly one executable operator line in the production alert, and no lower_than in its executable text"
 else
-  no "the production alert has more than one executable operator line, or lower_than appears in the executable text of a flip alert"
+  no "the production alert has more than one executable operator line, or lower_than appears in its executable text"
 fi
 top_in "$ALERT" 'paused[[:space:]]*=[[:space:]]*false' \
   && ok "paused = false on its own line — the alert is armed (re-armed under #9927 step D2-1a / #12221 decision 2; was paused under the #11869 false positive)" \
@@ -436,35 +432,41 @@ if [ -n "$THROTTLE" ] && [ -n "$QP" ] && [ "$QP" -ge $((THROTTLE * 3)) ]; then
 else
   no "the query window (${QP:-<none>} s) is shorter than three of the emitter's noop intervals (${THROTTLE:-<none>} s)"
 fi
-# All four flip blocks, in BOTH views: a `"${"/*"}"` makes the lexer open a comment Terraform does not have,
+# Both flip blocks, in BOTH views: a `"${"/*"}"` makes the lexer open a comment Terraform does not have,
 # so a real lifecycle block can be missing from the effective text only; a raw hit can only be a false red,
 # never a false green.
 if grep -qE '^[[:space:]]*(count|for_each|lifecycle|ignore_changes|provider|dynamic)\b' \
-     <<< "$ALERT"$'\n'"$EXPL"$'\n'"$CANARY_ALERT"$'\n'"$CANARY_EXPL"$'\n'"$ALERT_RAW"$'\n'"$EXPL_RAW"$'\n'"$CANARY_ALERT_RAW"$'\n'"$CANARY_EXPL_RAW"; then
+     <<< "$ALERT"$'\n'"$EXPL"$'\n'"$ALERT_RAW"$'\n'"$EXPL_RAW"; then
   no "a flip resource block carries count/for_each/lifecycle/ignore_changes/provider/dynamic in its raw or effective text — the resource could silently not exist, never reconcile or bind another provider"
 else
-  ok "no count/for_each/lifecycle/ignore_changes/provider/dynamic in the raw or effective text of the four flip blocks (each exists and reconciles)"
+  ok "no count/for_each/lifecycle/ignore_changes/provider/dynamic in the raw or effective text of the two flip blocks (each exists and reconciles)"
 fi
 line_in "$ALERT" 'policy_id[[:space:]]*=[[:space:]]*var\.betterstack_paid_tier \? tonumber\(betteruptime_policy\.uptime\[0\]\.id\) : null' \
   && line_in "$ALERT" 'team_name[[:space:]]*=[[:space:]]*var\.betterstack_paid_tier \? null : "Your team"' \
   && ok "the escalation target is the free/paid ternary every sibling uses (ADR-218)" \
   || no "the escalation_target drifted from the sibling ternary"
-# No suppression exists, so the alert MUST tell the reader it is expected during a replace.
-grep -qE '^  incident_cause[[:space:]]*=.*EXPECTED during an owner-authorized inngest-host-replace' <<< "$ALERT" \
+# No suppression exists, so the alert MUST tell the reader it is expected during a replace. Both incident_cause greps walk
+# ONE string from its opening quote (an escaped quote stays inside it), so text that sits in a later string literal of an
+# expression does not count.
+grep -qE '^  incident_cause[[:space:]]*=[[:space:]]*"([^"\\]|\\.)*EXPECTED during an owner-authorized inngest-host-replace' <<< "$ALERT" \
   && ok "the incident text says the alert is EXPECTED during an owner-authorized inngest-host-replace" \
   || no "the incident text no longer says the alert fires during an owner-authorized replace (no suppression is built)"
 
-RB_URL_RE='^[[:space:]]*inngest_cutover_flip_silent_runbook_url[[:space:]]*=[[:space:]]*"https://github\.com/jikig-ai/soleur/blob/main/knowledge-base/engineering/operations/runbooks/inngest-server\.md#flip-token-split-[a-z0-9-]*"'
-grep -qE '^  incident_cause[[:space:]]*=.*[Rr]unbook: \$\{local\.inngest_cutover_flip_silent_runbook_url\}"[[:space:]]*$' <<< "$ALERT" \
+# The whole value, the section's exact anchor, then the end of the line: another anchor under the same prefix or a
+# ternary suffix reds.
+RB_URL_RE='^[[:space:]]*inngest_cutover_flip_silent_runbook_url[[:space:]]*=[[:space:]]*"https://github\.com/jikig-ai/soleur/blob/main/knowledge-base/engineering/operations/runbooks/inngest-server\.md#flip-token-split-adr-282-addendum-2026-10-30-9927-item-4"'"${B4_TAIL}"
+grep -qE '^  incident_cause[[:space:]]*=[[:space:]]*"([^"\\]|\\.)*[Rr]unbook: \$\{local\.inngest_cutover_flip_silent_runbook_url\}"[[:space:]]*$' <<< "$ALERT" \
   && blk_in "$ALERT" 'runbook[[:space:]]*=[[:space:]]*local\.inngest_cutover_flip_silent_runbook_url' \
   && grep -qE "$RB_URL_RE" <<< "$TF_CODE" \
   && ok "incident_cause and metadata.runbook carry the alert's runbook URL (the email is what a reader acts on)" \
   || no "the incident has no clickable inngest-server.md Flip-token split runbook URL"
 
-grep -qF '### Flip-token split' "$RB" && grep -qF 'inngest_cutover_flip_silent' "$RB" \
+# The name ends at a non-identifier character: the runbooks also name the retired `..._silent_canary`, and a record of
+# that pair must not stand in for the production alert.
+grep -qF '### Flip-token split' "$RB" && grep -qE '(^|[^A-Za-z0-9_])inngest_cutover_flip_silent([^A-Za-z0-9_-]|$)' "$RB" \
   && ok "the runbook's Flip-token split section exists and names the alert" \
   || no "the runbook no longer names inngest_cutover_flip_silent under its Flip-token split section"
-grep -qF 'logtail_exploration_alert.inngest_cutover_flip_silent' "$LQ" \
+grep -qE 'logtail_exploration_alert\.inngest_cutover_flip_silent([^A-Za-z0-9_-]|$)' "$LQ" \
   && ok "betterstack-log-query.md's standing-alarms table names the alert" \
   || no "the standing-alarms row in betterstack-log-query.md is missing"
 
@@ -478,151 +480,63 @@ grep -qE '^[[:space:]]*-target=logtail_exploration\.inngest_cutover_flip_silent 
   && ok "both resources are in the push-triggered MAIN plan's -target= allowlist (an untargeted resource is never applied)" \
   || no "one or both -target= lines are missing — the alert would never exist in Better Stack"
 
-# ── the THROWAWAY CANARY pair (#12726; retired by the canary retirement PR, tracker #12878) ────
-# The guard never evaluates replace(): every row below closes one way the canary could silently equal production.
-REPLACE_LINE="  inngest_cutover_flip_silent_canary_sql = replace(local.inngest_cutover_flip_silent_sql, \"'${BS_HOST}'\", \"'${CANARY_HOST}'\")"
-if [ -n "$BS_HOST" ] && [ "$(grep -cFx -- "$REPLACE_LINE" <<< "$TF_CODE")" -eq 1 ] \
-   && [ "$(grep -cE '^[[:space:]]*inngest_cutover_flip_silent_canary_sql[[:space:]]*=' <<< "$TF_CODE")" -eq 1 ]; then
-  ok "the canary SQL is derived by ONE whole-line replace() of the production local, swapping only the bootstrap host '${BS_HOST}' for '${CANARY_HOST}'"
-else
-  no "the canary replace() line is missing, duplicated, reworded or no longer swaps the bootstrap host '${BS_HOST:-<none>}' for '${CANARY_HOST}' — the canary may not be production with one swap"
-fi
-# Locals are module-global: a definition in ANY infra *.tf is in force, so each SQL local must be defined exactly once,
-# in the alerts file, and nowhere else (a `locals { inngest_cutover_flip_silent_canary_sql = local.... }` in another
-# file, next to a commented-out replace() line here, would make the canary production's own query).
+# ── single source: one definition, one consumer, one pair (a second pair cannot return under any
+# `inngest_cutover_flip_silent*` label) ────
+# Locals are module-global: a definition in ANY infra *.tf is in force, so the SQL local must be defined exactly once,
+# in the alerts file, and nowhere else.
 DEF_P_RE='(^|[^A-Za-z0-9_.])inngest_cutover_flip_silent_sql[[:space:]]*=([^=]|$)'
-DEF_C_RE='(^|[^A-Za-z0-9_.])inngest_cutover_flip_silent_canary_sql[[:space:]]*=([^=]|$)'
-DEF_P_TF="$(grep -cE "$DEF_P_RE" <<< "$TF_CODE")"; DEF_C_TF="$(grep -cE "$DEF_C_RE" <<< "$TF_CODE")"
-DEF_P_ELSE="$(grep -cE "$DEF_P_RE" <<< "$OTHER_TF_CODE")"; DEF_C_ELSE="$(grep -cE "$DEF_C_RE" <<< "$OTHER_TF_CODE")"
-if [ "$DEF_P_TF" -eq 1 ] && [ "$DEF_C_TF" -eq 1 ] && [ "$DEF_P_ELSE" -eq 0 ] && [ "$DEF_C_ELSE" -eq 0 ]; then
-  ok "inngest_cutover_flip_silent_sql and inngest_cutover_flip_silent_canary_sql are each defined exactly once, in the alerts file, and in no other infra *.tf"
+DEF_P_TF="$(grep -cE "$DEF_P_RE" <<< "$TF_CODE")"
+DEF_P_ELSE="$(grep -cE "$DEF_P_RE" <<< "$OTHER_TF_CODE")"
+if [ "$DEF_P_TF" -eq 1 ] && [ "$DEF_P_ELSE" -eq 0 ]; then
+  ok "inngest_cutover_flip_silent_sql is defined exactly once, in the alerts file, and in no other infra *.tf"
 else
-  no "a flip SQL local is defined other than exactly once in the alerts file (alerts file: production ${DEF_P_TF}, canary ${DEF_C_TF}, want 1 each; other infra *.tf: production ${DEF_P_ELSE}, canary ${DEF_C_ELSE}, want 0) — the definition in force may not be the one this guard reads"
+  no "the flip SQL local is defined other than exactly once (alerts file ${DEF_P_TF}, want 1; other infra *.tf ${DEF_P_ELSE}, want 0) — the definition in force may not be the one this guard reads"
 fi
-if [ "$(grep -oE 'local\.inngest_cutover_flip_silent_sql([^A-Za-z0-9_]|$)' <<< "$TF_CODE" | wc -l)" -eq 2 ] \
-   && [ "$(grep -oE 'local\.inngest_cutover_flip_silent_canary_sql([^A-Za-z0-9_]|$)' <<< "$TF_CODE" | wc -l)" -eq 1 ]; then
-  ok "the production local has exactly 2 consumers (its exploration and the replace() line) and the canary local exactly 1 (the canary exploration)"
+P_CONS="$(grep -oE 'local\.inngest_cutover_flip_silent_sql([^A-Za-z0-9_]|$)' <<< "$TF_CODE" | wc -l)"
+[ "$P_CONS" -eq 1 ] \
+  && ok "the production local has exactly 1 consumer (its exploration)" \
+  || no "the SQL local's consumer count drifted (got ${P_CONS}, want 1) — the exploration reads another local or a decoy consumer exists"
+if [ "$(grep -oF '"soleur-inngest-cutover-flip-silent-prd"' <<< "$TF_CODE" | wc -l)" -eq 2 ]; then
+  ok "the production name literal appears exactly twice (exploration + alert)"
 else
-  no "the SQL locals' consumer counts drifted (want production 2, canary 1) — an exploration reads the wrong local or a decoy consumer exists"
+  no "the production name literal does not appear exactly twice — a decoy pair carries the name"
 fi
-# Anti-collision: no host, Vector config or script may emit the canary host, or the canary would read real rows.
-CANARY_TF_N="$(grep -oF "$CANARY_HOST" "$TF" | wc -l)"
-_crc=0; _chits="$(grep -RIlF --exclude-dir=.terraform -- "$CANARY_HOST" "$INFRA")" || _crc=$?
-if [ "$_crc" -ge 2 ]; then
-  printf '[FATAL] grep exited %s scanning %s for the canary host: an unreadable file is not evidence of no emitter\n' "$_crc" "$INFRA" >&2; exit 2
-fi
-CANARY_ELSEWHERE="$(grep -vxF -- "$INFRA/betterstack-logs-alerts.tf" <<< "$_chits" || true)"
-if [ "$CANARY_TF_N" -eq 1 ] && [ -z "$CANARY_ELSEWHERE" ]; then
-  ok "'${CANARY_HOST}' appears nowhere under the infra tree but the replace() line (anti-collision: nothing can emit it)"
+if [ "$(grep -cE '^[[:space:]]*exploration_id[[:space:]]*=[[:space:]]*logtail_exploration\.inngest_cutover_flip_silent\.id[[:space:]]*$' <<< "$TF_CODE")" -eq 1 ]; then
+  ok "the flip exploration is watched by exactly one alert"
 else
-  no "the canary host '${CANARY_HOST}' appears outside the replace() line (alerts-file count ${CANARY_TF_N}, want 1; other files: $(printf '%s' "$CANARY_ELSEWHERE" | tr '\n' ' '))"
-fi
-[ -n "$CANARY_EXPL" ] && [ -n "$CANARY_ALERT" ] \
-  && ok "both canary resources exist (exact headers)" \
-  || no "a canary resource block is missing (logtail_exploration / logtail_exploration_alert inngest_cutover_flip_silent_canary)"
-top_in "$CANARY_ALERT" 'exploration_id[[:space:]]*=[[:space:]]*logtail_exploration\.inngest_cutover_flip_silent_canary\.id' \
-  && ok "the canary alert watches ITS OWN exploration" \
-  || no "the canary alert's exploration_id is not logtail_exploration.inngest_cutover_flip_silent_canary.id"
-top_in "$CANARY_ALERT" 'name[[:space:]]*=[[:space:]]*"soleur-inngest-cutover-flip-silent-canary-prd"' \
-  && top_in "$CANARY_EXPL" 'name[[:space:]]*=[[:space:]]*"soleur-inngest-cutover-flip-silent-canary-prd"' \
-  && ok "both canary resources are named soleur-inngest-cutover-flip-silent-canary-prd (the tracker reads and the mirror lookup key on it)" \
-  || no "the canary pair is not named soleur-inngest-cutover-flip-silent-canary-prd"
-if [ "$(grep -oF '"soleur-inngest-cutover-flip-silent-prd"' <<< "$TF_CODE" | wc -l)" -eq 2 ] \
-   && [ "$(grep -oF '"soleur-inngest-cutover-flip-silent-canary-prd"' <<< "$TF_CODE" | wc -l)" -eq 2 ] \
-   && [ "$(grep -cE '^[[:space:]]*exploration_id[[:space:]]*=[[:space:]]*logtail_exploration\.inngest_cutover_flip_silent\.id[[:space:]]*$' <<< "$TF_CODE")" -eq 1 ] \
-   && [ "$(grep -cE '^[[:space:]]*exploration_id[[:space:]]*=[[:space:]]*logtail_exploration\.inngest_cutover_flip_silent_canary\.id[[:space:]]*$' <<< "$TF_CODE")" -eq 1 ]; then
-  ok "each name literal appears exactly twice (exploration + alert) and each flip exploration is watched by exactly one alert"
-else
-  no "a flip name literal does not appear exactly twice, or a flip exploration is watched by a number of alerts other than one — a decoy pair carries the name"
+  no "the flip exploration is watched by a number of alerts other than one"
 fi
 # Counted over the CODE view of the alerts file plus the other infra *.tf (OTHER_TF_CODE, one grep, no per-file walk):
 # a header Terraform never sees (commented out) does not count; one behind a same-line `/* */` does (not line-anchored).
 HDR_RE='resource "logtail_exploration(_alert)?" "inngest_cutover_flip_silent[A-Za-z0-9_-]*"'
 HDR_N=$(( $(grep -oE "$HDR_RE" <<< "$TF_CODE" | wc -l) + $(grep -oE "$HDR_RE" <<< "$OTHER_TF_CODE" | wc -l) ))
-[ "$HDR_N" -eq 4 ] \
-  && ok "exactly 4 inngest_cutover_flip_silent* resource headers in the effective text of every infra *.tf (2 alerts, 2 explorations)" \
-  || no "the inngest_cutover_flip_silent* resource header count is ${HDR_N}, want 4 (2 alerts + 2 explorations; the canary retirement PR (tracker #12878) moves it to 2)"
-CEXPL_QRY="$(awk '/^  query \{/{f=1} f{print} f&&/^  \}/{exit}' <<< "$CANARY_EXPL")"
-blk_in "$CEXPL_QRY" 'sql_query[[:space:]]*=[[:space:]]*replace\(trimspace\(local\.inngest_cutover_flip_silent_canary_sql\), "/\\\\s\+/", " "\)' \
-  && ok "the canary exploration carries the DERIVED canary local, collapsed to one line" \
-  || no "the canary exploration's sql_query is not local.inngest_cutover_flip_silent_canary_sql — it would read production's query and never fire"
-top_in "$CANARY_ALERT" 'alert_type[[:space:]]*=[[:space:]]*"threshold"' \
-  && top_in "$CANARY_ALERT" 'operator[[:space:]]*=[[:space:]]*"higher_than"' \
-  && top_in "$CANARY_ALERT" 'value[[:space:]]*=[[:space:]]*0' \
-  && ok "the canary alert is threshold / higher_than / 0, the production triple" \
-  || no "the canary alert is not threshold / higher_than / 0 — it no longer exercises the production evaluation"
-top_in "$CANARY_ALERT" 'on_missing_data[[:space:]]*=[[:space:]]*"treat_as_zero"' \
-  && ok "the canary alert keeps treat_as_zero" \
-  || no "the canary alert's on_missing_data is not treat_as_zero"
-# Block equality: blank lines dropped (whole-line comments are blank already in the code view), a trailing `#` /
-# `//` comment outside "strings" cut (cut_tc), the three per-alert keys dropped, the header normalised, and the
-# alignment padding between an attribute key and its `=` collapsed to one space (fmt_eq). `terraform fmt`, which CI
-# enforces, re-aligns the `=` of a group of attribute lines whenever a comment or blank line splits the group, and
-# aligns the trailing comments of a group, so a doc comment added in ONE block re-aligns that block only; that
-# padding and the comments are the only cross-block difference fmt makes. Nothing else is normalised: whitespace
-# inside a value or a "string" still has to match exactly (CTO 2026-11-18, option B: exact block parity).
-fmt_eq() { LC_ALL=C sed -E 's/^([[:space:]]*[A-Za-z_][A-Za-z0-9_-]*)[[:space:]]+=/\1 =/'; }
-# cut_tc: stdin -> stdout, each line cut at its first `#` or `//` outside a "string" (escapes honoured), with the
-# whitespace before it.
-cut_tc() {
-  LC_ALL=C awk '{ l = $0; n = length(l); q = 0
-    for (i = 1; i <= n; i++) {
-      c = substr(l, i, 1)
-      if (q) { if (c == "\\") i++; else if (c == "\"") q = 0; continue }
-      if (c == "\"") { q = 1; continue }
-      if (c == "#" || substr(l, i, 2) == "//") { l = substr(l, 1, i - 1); sub(/[[:space:]]+$/, "", l); break }
-    }
-    print l }'
-}
-strip_alert() { grep -vE '^[[:space:]]*$' <<< "$1" | cut_tc | grep -vE '^  (name|exploration_id|incident_cause)[[:space:]]*=' | sed -E 's/^resource .*\{$/resource {/' | fmt_eq; }
-[ -n "$CANARY_ALERT" ] && [ -n "$ALERT" ] && [ "$(strip_alert "$CANARY_ALERT")" = "$(strip_alert "$ALERT")" ] \
-  && ok "the canary alert block equals the production alert block apart from name / exploration_id / incident_cause" \
-  || no "the canary alert block differs from the production alert block beyond name / exploration_id / incident_cause"
-strip_expl() { grep -vE '^[[:space:]]*$' <<< "$1" | cut_tc | grep -vE '^  name[[:space:]]*=[[:space:]]*"soleur-inngest-cutover-flip-silent(-canary)?-prd"[[:space:]]*$' | grep -vE '^    sql_query[[:space:]]*=' | sed -E 's/^resource .*\{$/resource {/' | fmt_eq; }
-[ -n "$CANARY_EXPL" ] && [ -n "$EXPL" ] && [ "$(strip_expl "$CANARY_EXPL")" = "$(strip_expl "$EXPL")" ] \
-  && ok "the canary exploration equals the production exploration apart from name / sql_query" \
-  || no "the canary exploration differs from the production exploration beyond name / sql_query"
-# The warning starts at byte 0 in plain ASCII: the mirror files the cause after sanitize | head -c 300 (bytes).
-CANARY_WARN='CANARY, expected to stay open; do not resolve or close its mirror issue'
-CANARY_CAUSE="$(sed -n 's/^  incident_cause[[:space:]]*=[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' <<< "$CANARY_ALERT")"
-if [ "$(grep -cE '^  incident_cause[[:space:]]*=' <<< "$CANARY_ALERT")" -eq 1 ] && [[ "$CANARY_CAUSE" == "$CANARY_WARN"* ]] \
-   && ! LC_ALL=C grep -q '[^ -~]' <<< "$CANARY_CAUSE"; then
-  ok "the canary incident_cause starts at byte 0 with the plain-ASCII '${CANARY_WARN}'"
-else
-  no "the canary incident_cause does not start at byte 0 with the plain-ASCII CANARY warning — a reader of its mirror issue would act on it"
-fi
-grep -qE '^[[:space:]]*-target=logtail_exploration\.inngest_cutover_flip_silent_canary \\$' <<< "$MAIN_PLAN" \
-  && grep -qE '^[[:space:]]*-target=logtail_exploration_alert\.inngest_cutover_flip_silent_canary \\$' <<< "$MAIN_PLAN" \
-  && ok "both canary resources are in the MAIN plan's -target= allowlist" \
-  || no "a canary -target= line is missing from the MAIN plan — the canary would never apply"
+[ "$HDR_N" -eq 2 ] \
+  && ok "exactly 2 inngest_cutover_flip_silent* resource headers in the effective text of every infra *.tf (1 alert, 1 exploration)" \
+  || no "the inngest_cutover_flip_silent* resource header count is ${HDR_N}, want 2 (1 alert + 1 exploration)"
 
 # ── two-view agreement (#12726 review round 2; the CONTRACT in the header) ─────────────────────────
 # Every way the lexer can disagree with Terraform needs the line Terraform reads AND the decoy the guard reads
 # to both exist as text. So each pinned fact must hold in the RAW file as well as in the effective view, with
 # exactly one raw line: whichever of the two lines the lexer shows, the raw count sees both and reds.
 RAW_P_N="$(grep -cE '^[[:space:]]*inngest_cutover_flip_silent_sql[[:space:]]*=' "$TF")"
-RAW_C_N="$(grep -cE '^[[:space:]]*inngest_cutover_flip_silent_canary_sql[[:space:]]*=' "$TF")"
-RAW_R_N="$(grep -cFx -- "$REPLACE_LINE" "$TF")"
-if [ "$RAW_P_N" -eq 1 ] && [ "$RAW_C_N" -eq 1 ] && [ "$RAW_R_N" -eq 1 ]; then
-  ok "the raw alerts file holds exactly one production SQL local line, one canary SQL local line and one replace() line"
-else
-  no "the raw alerts file does not hold exactly one production SQL local line, one canary SQL local line and one replace() line (got ${RAW_P_N}, ${RAW_C_N}, ${RAW_R_N}) — a copy Terraform never evaluates can stand in for the real one"
-fi
-RAW_HDR_N="$(grep -cE '^resource "logtail_exploration(_alert)?" "inngest_cutover_flip_silent(_canary)?" \{' "$TF")"
-[ "$RAW_HDR_N" -eq 4 ] \
-  && ok "the raw alerts file holds exactly 4 column-0 flip resource headers (as the effective count does)" \
-  || no "the raw alerts file does not hold exactly 4 column-0 flip resource headers (got ${RAW_HDR_N}; the canary retirement PR (tracker #12878) moves it to 2) — a copy Terraform never evaluates can stand in for a real block"
+[ "$RAW_P_N" -eq 1 ] \
+  && ok "the raw alerts file holds exactly one production SQL local line" \
+  || no "the raw alerts file does not hold exactly one production SQL local line (got ${RAW_P_N}) — a copy Terraform never evaluates can stand in for the real one"
+RAW_HDR_N="$(grep -cE '^resource "logtail_exploration(_alert)?" "inngest_cutover_flip_silent[A-Za-z0-9_-]*" \{' "$TF")"
+[ "$RAW_HDR_N" -eq 2 ] \
+  && ok "the raw alerts file holds exactly 2 column-0 flip resource headers (as the effective count does)" \
+  || no "the raw alerts file does not hold exactly 2 column-0 flip resource headers (got ${RAW_HDR_N}) — a copy Terraform never evaluates can stand in for a real block"
 # The raw and the effective block must span the SAME lines (both views keep the line count, and both start at
 # the one column-0 header the row above admits). The raw block ends at its first column-0 `}` and the effective
 # one at brace depth 0 (block_of), so a column-0 `}` before the real closer, in a `/* */` comment, a heredoc body
 # or real code, ends the raw block early; without this row every line below it would be graded by one view alone.
 SPAN_BAD=""
-for _b in ALERT EXPL CANARY_ALERT CANARY_EXPL; do
+for _b in ALERT EXPL; do
   _r="${_b}_RAW"
   { [ -n "${!_b}" ] && [ "$(wc -l <<< "${!_b}")" -eq "$(wc -l <<< "${!_r}")" ]; } || SPAN_BAD+=" ${_b}"
 done
 [ -z "$SPAN_BAD" ] \
-  && ok "the raw and the effective text of each of the four flip blocks span the same lines" \
+  && ok "the raw and the effective text of each of the two flip blocks span the same lines" \
   || no "the raw and the effective text of a flip block span different lines (${SPAN_BAD# }) — a column-0 } before the real closer (in a comment, a heredoc or real code) cuts the raw block short, so the lines below it escape the raw rows"
 # pin_bad TEXT KEY ERE [KEY ERE ...] -> the keys that are not EXACTLY ONE `KEY =` line (any indent) whose
 # value matches ERE, an optional trailing `#` / `//` comment allowed (the lib's B4_TAIL, as line_in / top_in / blk_in).
@@ -658,26 +572,69 @@ ALERT_PINS=(alert_type '"threshold"' operator '"higher_than"' value '0' check_pe
 pin_row "production alert" "$ALERT_RAW" "$ALERT" "${ALERT_PINS[@]}" \
   exploration_id 'logtail_exploration\.inngest_cutover_flip_silent\.id' \
   name '"soleur-inngest-cutover-flip-silent-prd"'
-pin_row "canary alert" "$CANARY_ALERT_RAW" "$CANARY_ALERT" "${ALERT_PINS[@]}" \
-  exploration_id 'logtail_exploration\.inngest_cutover_flip_silent_canary\.id' \
-  name '"soleur-inngest-cutover-flip-silent-canary-prd"'
 pin_row "production exploration" "$EXPL_RAW" "$EXPL" \
+  team_name '"Your team"' chart_type '"line_chart"' variable_type '"source"' \
   sql_query 'replace\(trimspace\(local\.inngest_cutover_flip_silent_sql\), "/\\\\s\+/", " "\)' \
   values '\[local\.vector_prd_source_id\]'
-pin_row "canary exploration" "$CANARY_EXPL_RAW" "$CANARY_EXPL" \
-  sql_query 'replace\(trimspace\(local\.inngest_cutover_flip_silent_canary_sql\), "/\\\\s\+/", " "\)' \
-  values '\[local\.vector_prd_source_id\]'
-# No template sequence in the raw flip text but the two runbook-URL interpolations (one per incident_cause):
+# CLOSED KEY SET (PR 13218 review). The pin rows grade the keys they name; these two rows grade that there is no OTHER
+# key. blk_keys: stdin one block -> every code line as `path.key`, `map:path` (a `key = {` line) or `block:path` (a
+# `label {` line), sorted, duplicates kept. A blank line or a whole-line `#` / `//` comment prints nothing. Any other
+# line (a one-line nested block, a quoted key, a continuation, a heredoc body, text after the last closer) prints `?`,
+# so the row fails closed. A heredoc or a multi-line value is outside the set by design: no flip block holds one. A
+# trailing comment on a header or closer line is one such line: it reds with "a key no pin row names" and fails closed.
+blk_keys() {
+  awk '
+    function path(k,   i, q) { q = ""; for (i = 1; i <= d; i++) q = q st[i] "."; return q k }
+    NR == 1 && /^resource "[a-z0-9_]+" "[a-z0-9_]+" \{$/ { open = 1; next }
+    /^[[:space:]]*$/ || /^[[:space:]]*(#|\/\/)/ { next }
+    !open { print "?"; next }
+    /^[[:space:]]*\}[[:space:]]*$/ { if (d > 0) d--; else open = 0; next }
+    { k = $0; sub(/^[[:space:]]+/, "", k) }
+    k ~ /^[A-Za-z_][A-Za-z0-9_-]*[[:space:]]*=[[:space:]]*\{$/ { sub(/[[:space:]]*=.*$/, "", k); print "map:" path(k); st[++d] = k; next }
+    k ~ /^[A-Za-z_][A-Za-z0-9_-]*[[:space:]]*=[^=]/ { sub(/[[:space:]]*=.*$/, "", k); print path(k); next }
+    k ~ /^[A-Za-z_][A-Za-z0-9_-]*[[:space:]]*\{$/ { sub(/[[:space:]]*\{$/, "", k); print "block:" path(k); st[++d] = k; next }
+    { print "?" }
+    END { if (open || d > 0) print "?" }' | LC_ALL=C sort
+}
+# keys_diff WANT GOT -> `+key` (extra) and `-key` (missing), both sorted lists; empty when they are equal.
+keys_diff() {
+  [ "$1" = "$2" ] && return 0
+  local x="" l
+  while IFS= read -r l; do [ -n "$l" ] && x+=" +$l"; done <<< "$(LC_ALL=C comm -13 <(printf '%s\n' "$1") <(printf '%s\n' "$2"))"
+  while IFS= read -r l; do [ -n "$l" ] && x+=" -$l"; done <<< "$(LC_ALL=C comm -23 <(printf '%s\n' "$1") <(printf '%s\n' "$2"))"
+  printf '%s' "${x# }"
+}
+# keys_row LABEL RAW EFFECTIVE WANT-KEY ... -> one row per block over both views.
+keys_row() {
+  local label="$1" raw="$2" eff="$3" want dr de; shift 3
+  want="$(printf '%s\n' "$@" | LC_ALL=C sort)"
+  dr="$(keys_diff "$want" "$(blk_keys <<< "$raw")")"; de="$(keys_diff "$want" "$(blk_keys <<< "$eff")")"
+  if [ -n "$raw" ] && [ -n "$eff" ] && [ $# -gt 0 ] && [ -z "$dr" ] && [ -z "$de" ]; then
+    ok "the ${label} block holds exactly its $# known keys and block headers in both the raw and the effective text"
+  else
+    no "the ${label} block: its key set is not the closed set (raw: ${dr:-ok}; effective: ${de:-ok}) — a key no pin row names can narrow, move or re-route what the block does"
+  fi
+}
+keys_row "production alert" "$ALERT_RAW" "$ALERT" \
+  exploration_id name alert_type operator value check_period query_period confirmation_period recovery_period \
+  on_missing_data paused email push call sms critical_alert incident_cause \
+  map:metadata metadata.runbook \
+  block:escalation_target escalation_target.policy_id escalation_target.team_name
+keys_row "production exploration" "$EXPL_RAW" "$EXPL" \
+  name team_name block:chart chart.chart_type \
+  block:query query.query_type query.source_variable query.sql_query \
+  block:variable variable.name variable.variable_type variable.values
+# No template sequence in the raw flip text but the one runbook-URL interpolation (in incident_cause):
 # the lexer does not track `${ }` depth (#12917), so a quote or a comment opener inside one can desync it from
 # Terraform.
-RAW_FLIP="$ALERT_RAW"$'\n'"$EXPL_RAW"$'\n'"$CANARY_ALERT_RAW"$'\n'"$CANARY_EXPL_RAW"$'\n'"$SQL_RAW"$'\n'"$CANARY_SQL_RAW"
+RAW_FLIP="$ALERT_RAW"$'\n'"$EXPL_RAW"$'\n'"$SQL_RAW"
 RB_INTERP='${local.inngest_cutover_flip_silent_runbook_url}'
 RB_INTERP_N="$(cnt "$RB_INTERP" "$RAW_FLIP")"
 _tmpl_rest="${RAW_FLIP//"$RB_INTERP"/}"
-if [ -n "$SQL_RAW" ] && [ "$RB_INTERP_N" -eq 2 ] && ! has '${' "$_tmpl_rest" && ! has '%{' "$_tmpl_rest"; then
-  ok "the raw text of the four flip blocks and the two SQL locals carries no \${ or %{ but the two runbook-URL interpolations"
+if [ -n "$SQL_RAW" ] && [ "$RB_INTERP_N" -eq 1 ] && ! has '${' "$_tmpl_rest" && ! has '%{' "$_tmpl_rest"; then
+  ok "the raw text of the two flip blocks and the SQL local carries no \${ or %{ but the one runbook-URL interpolation"
 else
-  no "a template sequence (\${ or %{) other than the two runbook-URL interpolations sits in the raw flip text (four blocks + two SQL locals; runbook interpolations ${RB_INTERP_N}, want 2) — an interpolation can hide a string or a comment from the lexer"
+  no "the raw flip text (two blocks + the SQL local) does not carry the one runbook-URL interpolation and no other template sequence (\${ or %{; runbook interpolations ${RB_INTERP_N}, want 1) — an interpolation can hide a string or a comment from the lexer"
 fi
 
 # This guard only runs in CI if infra-validation.yml runs it, and re-runs on a runbook edit.
@@ -761,13 +718,26 @@ if [ "$fail" -gt 0 ]; then
   printf 'FAILED: %s\n' "${FAILED[@]}" >&2
   exit 1
 fi
+# PRESENCE FLOOR, then EXACT. The floor keeps its -lt and its literal directly above the `if`
+# (scripts/guard-vacuity-floor.test.sh slices that pair and runs it with every helper neutered); the exact check beside
+# it makes a row added without its count red too. Both report by printf and exit 2: the battery grades an inner rc 1 as
+# a CAUGHT mutation.
+_ran=$((pass + fail))
+PRESENCE_ROWS=58
+if [ "$_ran" -lt "$PRESENCE_ROWS" ]; then
+  printf '[FATAL] presence assertion floor: %s ran, floor %s\n' "$_ran" "$PRESENCE_ROWS" >&2
+  exit 2
+fi
+if [ "$_ran" -ne "$PRESENCE_ROWS" ]; then
+  printf '[FATAL] presence rows: %s ran, %s expected — a row was added without updating PRESENCE_ROWS\n' "$_ran" "$PRESENCE_ROWS" >&2
+  exit 2
+fi
 
 # ── Mutation rows: each must make a row above RED ─────────────────────────────────────────────
 # OUTER RUN ONLY. Each row copies ONE source file into $MUT_DIR, mutates the copy, and re-runs this
 # guard with MUT_SKIP=1 and the matching FLIPSILENT_GUARD_* override pointing at the copy.
 SELF="$DIR/$(basename "${BASH_SOURCE[0]}")"
-PRESENCE_ROWS=69
-MUT_ROWS_EXPECTED=87
+MUT_ROWS_EXPECTED=111
 SELFTEST_ROWS=1
 if [ -z "${MUT_SKIP:-}" ]; then
   MUT_DIR="$(mktemp -d -t flipsilentalert.XXXXXX)" || { printf '[FATAL] mktemp failed\n' >&2; exit 2; }
@@ -818,18 +788,15 @@ def blk_sub(s, rtype, label, old, new):
     i, j = blk(s, rtype, label)
     assert s[i:j].count(old) == 1, "%r not exactly once in %s.%s" % (old, rtype, label)
     return s[:i] + s[i:j].replace(old, new) + s[j:]
-# Both flip alert labels: a decoy MIRRORED into both blocks keeps the canary block-equality row green, so a row that
-# only that equality would catch is not what such a mutation proves.
-FLIP_ALERTS = ("inngest_cutover_flip_silent", "inngest_cutover_flip_silent_canary")
+# The flip alert labels the shadow rows walk. A ONE-tuple: without the comma the loop would iterate characters.
+FLIP_ALERTS = ("inngest_cutover_flip_silent",)
 def sql_span(s):
     # The [start, end) span of the production predicate local, from its opening line through its closer line.
     i = s.index("  inngest_cutover_flip_silent_sql = <<-SQL\n")
     return i, s.index("\n  SQL\n", i) + len("\n  SQL\n")
-# The canary derivation line exactly as the guard pins it (rows M6-M8b mutate it).
-CANARY_LINE = "  inngest_cutover_flip_silent_canary_sql = replace(local.inngest_cutover_flip_silent_sql, \"'soleur-inngest-prd'\", \"'soleur-inngest-canary-absent'\")"
-# The runbook line of each flip alert's metadata map plus the map's closer (rows R16, R17, R23 and R26 anchor on it).
+# The runbook line of the flip alert's metadata map plus the map's closer (rows R16, R17, R23 and R26 anchor on it).
 RBL = "    runbook = local.inngest_cutover_flip_silent_runbook_url\n  }\n"
-# The closing lines of each flip alert: the escalation_target's team_name, its closer and the resource closer.
+# The closing lines of the flip alert: the escalation_target's team_name, its closer and the resource closer.
 ESC_END = "    team_name = var.betterstack_paid_tier ? null : \"Your team\"\n  }\n}\n"
 exec(os.environ["MUT_PROG"])
 assert s != orig, "mutation produced no change"
@@ -837,14 +804,11 @@ open(p, 'w', encoding="utf-8").write(s)
 PY
   }
 
-  # mutate <want: RED|PASS> <label> <TF|WF|IV|EM|RB|LQ|BS|INFRA|INFRATF> <expected [FAIL] substring, "" for PASS>
-  #        <python-program-on-s> [<planted.tf text>]
-  # The optional 6th argument plants that text as planted.tf in a fresh scratch infra tree, overridden ALONGSIDE the
-  # mutated copy (a two-file mutation: an edit in the alerts file plus a definition in another infra *.tf).
+  # mutate <want: RED|PASS> <label> <TF|WF|IV|EM|RB|LQ|BS|INFRATF> <expected [FAIL] substring, "" for PASS>
+  #        <python-program-on-s>
   mutate() {
-    local want="$1" label="$2" which="$3" expect="$4" prog="$5" plant="${6-}" src copy ov var rc=0
+    local want="$1" label="$2" which="$3" expect="$4" prog="$5" src copy ov var rc=0
     local ilog="$MUT_DIR/inner.log"
-    local -a extra=()
     case "$which" in
       TF) src="$TF"; copy="$MUT_DIR/betterstack-logs-alerts.tf" ;;
       WF) src="$WF"; copy="$MUT_DIR/apply-web-platform-infra.yml" ;;
@@ -853,25 +817,17 @@ PY
       RB) src="$RB"; copy="$MUT_DIR/inngest-server.md" ;;
       LQ) src="$LQ"; copy="$MUT_DIR/betterstack-log-query.md" ;;
       BS) src="$BS"; copy="$MUT_DIR/inngest-bootstrap.sh" ;;
-      # INFRA: a fresh scratch tree holding ONE planted (initially empty) file; the override is the tree.
-      INFRA) rm -rf "$MUT_DIR/infra"; mkdir -p "$MUT_DIR/infra" || { printf '[FATAL] mutate: mkdir failed\n' >&2; exit 2; }
-             src=/dev/null; copy="$MUT_DIR/infra/planted.toml" ;;
-      # INFRATF: the same, but the planted file is a *.tf (the definition and header counts read *.tf only).
+      # INFRATF: a fresh scratch tree holding ONE planted (initially empty) *.tf; the override is the tree (the
+      # definition and header counts read *.tf only).
       INFRATF) rm -rf "$MUT_DIR/infra"; mkdir -p "$MUT_DIR/infra" || { printf '[FATAL] mutate: mkdir failed\n' >&2; exit 2; }
              src=/dev/null; copy="$MUT_DIR/infra/planted.tf" ;;
       *) printf '[FATAL] mutate: unknown target %s\n' "$which" >&2; exit 2 ;;
     esac
     ov="$copy"; var="$which"
-    case "$which" in INFRA|INFRATF) ov="$MUT_DIR/infra"; var=INFRA ;; esac
-    if [ -n "$plant" ]; then
-      case "$which" in INFRA|INFRATF) printf '[FATAL] mutate: a plant needs a non-INFRA target\n' >&2; exit 2 ;; esac
-      rm -rf "$MUT_DIR/infra"; mkdir -p "$MUT_DIR/infra" || { printf '[FATAL] mutate: mkdir failed\n' >&2; exit 2; }
-      printf '%s' "$plant" > "$MUT_DIR/infra/planted.tf" || { printf '[FATAL] mutate: plant write failed\n' >&2; exit 2; }
-      extra=("FLIPSILENT_GUARD_INFRA=$MUT_DIR/infra")
-    fi
+    [ "$which" = INFRATF ] && { ov="$MUT_DIR/infra"; var=INFRA; }
     cp "$src" "$copy" || { printf '[FATAL] mutate: cp %s failed\n' "$src" >&2; exit 2; }
     land "$copy" "$prog" || { no "mutation '$label' did not land (anchor drifted)"; MUT_ROWS_RUN=$((MUT_ROWS_RUN + 1)); return 0; }
-    env "FLIPSILENT_GUARD_${var}=$ov" "${extra[@]}" MUT_SKIP=1 bash "$SELF" >"$ilog" 2>&1 || rc=$?
+    env "FLIPSILENT_GUARD_${var}=$ov" MUT_SKIP=1 bash "$SELF" >"$ilog" 2>&1 || rc=$?
     case "$want:$rc" in
       RED:1)
         if grep -qF -- "[FAIL] $expect" "$ilog"; then
@@ -902,6 +858,36 @@ assert s.count(old) == 1' 2>/dev/null || st_miss=$?
     no "instrument self-test: the landing step graded a non-landing mutation as landed (miss rc $st_miss, no-op rc $st_noop, missing-attribute rc $st_blk, want all non-zero; real edit rc $st_hit, want 0)"
   fi
   MUT_ROWS_RUN=0
+
+  # CONTROL FOR mutate(), the verdict owner of every battery row. It is driven with five wrong inputs and must call no()
+  # for each, with that arm's own text, and never ok(): a RED row whose edit changes nothing the guard reads, a RED row
+  # whose edit reds another row than the one it names, a must-PASS row whose edit reds, a row whose anchor is gone (the
+  # edit does not land), and a row whose inner run stops on a [FATAL] (rc 2: an emptied alerts file). Reported by printf
+  # and exit, not by ok()/no(), so a mutate() that always passes still stops the suite. The counters are restored: these
+  # are not battery rows.
+  _cp=$pass; _cf=$fail; _cl=("${FAILED[@]+"${FAILED[@]}"}")
+  {
+    mutate RED "CTL-SURVIVOR" TF "no such row" 's = s + "\n# control: a comment the guard does not read\n"'
+    mutate RED "CTL-WRONG-REASON" TF "the production alert's value is not 0" \
+      's = blk_set(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", "operator", "  operator            = \"lower_than\"")'
+    mutate PASS "CTL-MUST-PASS-RED" TF "" \
+      's = blk_set(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", "value", "  value               = 1")'
+    mutate RED "CTL-DID-NOT-LAND" TF "no such row" 'old = "NO-SUCH-ANCHOR-13218"
+assert s.count(old) == 1
+s = s.replace(old, "x")'
+    mutate RED "CTL-UNRESOLVED" TF "no such row" 's = ""'
+  } >"$MUT_DIR/ctl.log" 2>&1
+  if [ "$pass" -ne "$_cp" ] || [ "$fail" -ne $((_cf + 5)) ] || [ "$MUT_ROWS_RUN" -ne 5 ] || [ "${#FAILED[@]}" -ne $((${#_cl[@]} + 5)) ] \
+     || ! grep -qF '[FAIL] mutation SURVIVED: CTL-SURVIVOR' "$MUT_DIR/ctl.log" \
+     || ! grep -qF "[FAIL] mutation RED for the WRONG reason (no '[FAIL] the production alert's value is not 0' line): CTL-WRONG-REASON" "$MUT_DIR/ctl.log" \
+     || ! grep -qF '[FAIL] must-PASS edit went red (inner rc=1): CTL-MUST-PASS-RED' "$MUT_DIR/ctl.log" \
+     || ! grep -qF "[FAIL] mutation 'CTL-DID-NOT-LAND' did not land (anchor drifted)" "$MUT_DIR/ctl.log" \
+     || ! grep -qF '[FAIL] mutation UNRESOLVED (inner rc=2, not an assertion): CTL-UNRESOLVED' "$MUT_DIR/ctl.log"; then
+    printf '[FATAL] mutate() control: want five no() verdicts (survivor, wrong reason, must-PASS red, not landed, unresolved) and no ok(); got ok +%s, no +%s, rows %s:\n' \
+      $((pass - _cp)) $((fail - _cf)) "$MUT_ROWS_RUN" >&2
+    sed 's/^/    /' "$MUT_DIR/ctl.log" >&2; exit 2
+  fi
+  pass=$_cp; fail=$_cf; FAILED=("${_cl[@]+"${_cl[@]}"}"); MUT_ROWS_RUN=0
 
   # A1 — the object-typed discriminator is dropped: the failing unit's own doppler lines keep it green.
   mutate RED "A1 the JSONType object discriminator is dropped (a string doppler error line would count as liveness)" TF \
@@ -943,15 +929,19 @@ s = s.replace(old, "readonly LOG_TAG=\"inngest-cutover-flop\"")'
 assert s.count(old) == 1
 s = s.replace(old, "NOOP_THROTTLE_S=\"${CUTOVER_NOOP_THROTTLE_S:-600}\"")'
   # A9 — the runbook stops naming the alert.
-  mutate RED "A9 the runbook no longer names the alert" RB \
+  mutate RED "A9 the runbook no longer names the alert (a record naming the retired canary must not stand in for it)" RB \
     "the runbook no longer names inngest_cutover_flip_silent" \
-    'assert "inngest_cutover_flip_silent" in s
-s = s.replace("inngest_cutover_flip_silent", "inngest_cutover_flip_gone")'
+    'import re
+s, n = re.subn(r"\binngest_cutover_flip_silent\b", "inngest_cutover_flip_gone", s)
+assert n >= 1
+s = s + "\n`logtail_exploration_alert.inngest_cutover_flip_silent_canary` was retired.\n"'
   # A10 — the standing-alarms row disappears from the log-query runbook.
-  mutate RED "A10 the standing-alarms row is removed" LQ \
+  mutate RED "A10 the standing-alarms row is removed (a record naming the retired canary must not stand in for it)" LQ \
     "the standing-alarms row in betterstack-log-query.md is missing" \
-    'assert "logtail_exploration_alert.inngest_cutover_flip_silent" in s
-s = s.replace("logtail_exploration_alert.inngest_cutover_flip_silent", "logtail_exploration_alert.inngest_cutover_flip_gone")'
+    'import re
+s, n = re.subn(r"logtail_exploration_alert\.inngest_cutover_flip_silent\b", "logtail_exploration_alert.inngest_cutover_flip_gone", s)
+assert n >= 1
+s = s + "\n`logtail_exploration_alert.inngest_cutover_flip_silent_canary` was retired.\n"'
   # A11 — the incident text stops warning that the alert fires during a replace.
   mutate RED "A11 the incident text no longer says the alert is expected during a replace" TF \
     "the incident text no longer says the alert fires during an owner-authorized replace" \
@@ -1070,8 +1060,8 @@ old = "          rc=${PIPESTATUS[0]}\n"
 j = s.index(old, i)
 s = s[:j] + "          plan_rc=${PIPESTATUS[0]}\n" + s[j + len(old):]'
   # ── #12726 matrix (plan Guard Contract rows 1-18; rows 12 and 13 are A1 and A5 above, row 10b's production
-  # half is A4). Every attribute edit is anchored to ITS OWN resource block (blk_set/blk_after), so it cannot land
-  # on another alert and SURVIVE for the wrong reason.
+  # half is A4; the canary-only rows left with the pair in PR 13218). Every attribute edit is anchored to ITS OWN
+  # resource block (blk_set/blk_after), so it cannot land on another alert and SURVIVE for the wrong reason.
   mutate RED "M1 the production operator reverts to lower_than" TF \
     "the production alert's operator is not higher_than" \
     's = blk_set(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", "operator", "  operator            = \"lower_than\"")'
@@ -1088,68 +1078,24 @@ s = sql_replace(s, old, old + "    GROUP BY time\n")'
   mutate RED "M5 the roster literal toInt64(1) becomes toInt64(0) (the value would be 0 forever)" TF \
     "the roster literal is not toInt64(1)" \
     's = sql_replace(s, "greatest(toInt64(1)", "greatest(toInt64(0)")'
-  mutate RED "M6 the canary local stops deriving from the production local (a hand-copied SQL string)" TF \
-    "the canary replace() line is missing" \
-    'assert s.count(CANARY_LINE + "\n") == 1
-s = s.replace(CANARY_LINE + "\n", "  inngest_cutover_flip_silent_canary_sql = <<-SQL\n    SELECT toDateTime({{end_time}}) AS time, 1 AS value FROM {{source}}\n  SQL\n")'
-  mutate RED "M7 the canary replace() swaps the tag instead of the host pin" TF \
-    "the canary replace() line is missing" \
-    'assert s.count(CANARY_LINE) == 1
-s = s.replace(CANARY_LINE, CANARY_LINE.replace("\"\x27soleur-inngest-prd\x27\"", "\"\x27inngest-cutover-flip\x27\""))'
-  mutate RED "M8 the replace() search text drifts to soleur-inngest-prod while the SQL is unchanged (a no-op replace)" TF \
-    "the canary replace() line is missing" \
-    'assert s.count(CANARY_LINE) == 1
-s = s.replace(CANARY_LINE, CANARY_LINE.replace("\"\x27soleur-inngest-prd\x27\"", "\"\x27soleur-inngest-prod\x27\""))'
-  mutate RED "M8b the replace() replacement is the real host soleur-inngest-prd (the canary equals production)" TF \
-    "the canary replace() line is missing" \
-    'assert s.count(CANARY_LINE) == 1
-s = s.replace(CANARY_LINE, CANARY_LINE.replace("\"\x27soleur-inngest-canary-absent\x27\"", "\"\x27soleur-inngest-prd\x27\""))'
-  mutate RED "M8c the canary exploration's sql_query points at the production local" TF \
-    "the canary exploration's sql_query is not local.inngest_cutover_flip_silent_canary_sql" \
-    'i, j = blk(s, "logtail_exploration", "inngest_cutover_flip_silent_canary")
-b = s[i:j].replace("local.inngest_cutover_flip_silent_canary_sql", "local.inngest_cutover_flip_silent_sql")
-assert b != s[i:j]
-s = s[:i] + b + s[j:]'
-  mutate RED "M9 the canary alert's check_period drifts from production's" TF \
-    "the canary alert block differs from the production alert block" \
-    's = blk_set(s, "logtail_exploration_alert", "inngest_cutover_flip_silent_canary", "check_period", "  check_period        = 600")'
-  mutate RED "M9b the production alert alone changes an attribute (recovery_period 900 -> 1800)" TF \
-    "the canary alert block differs from the production alert block" \
+  mutate RED "M8c the production exploration's sql_query points at another local" TF \
+    "the exploration does not carry local.inngest_cutover_flip_silent_sql as its sql_query" \
+    's = blk_sub(s, "logtail_exploration", "inngest_cutover_flip_silent", "local.inngest_cutover_flip_silent_sql", "local.relay_probe_silent_sql")'
+  mutate RED "M9b the production alert's recovery_period drifts (900 -> 1800)" TF \
+    "the paging windows drifted" \
     's = blk_set(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", "recovery_period", "  recovery_period     = 1800")'
-  mutate RED "M9c the canary alert alone gains an extra attribute whose key starts with a stripped key (the strip hides nothing real)" TF \
-    "the canary alert block differs from the production alert block" \
-    's = blk_after(s, "logtail_exploration_alert", "inngest_cutover_flip_silent_canary", "critical_alert", "  name_suffix    = \"x\"\n")'
-  mutate RED "M10a the canary alert's operator is lower_than" TF \
-    "the canary alert is not threshold / higher_than / 0" \
-    's = blk_set(s, "logtail_exploration_alert", "inngest_cutover_flip_silent_canary", "operator", "  operator            = \"lower_than\"")'
-  mutate RED "M10b the canary alert's on_missing_data changes (the production half is A4)" TF \
-    "the canary alert's on_missing_data is not treat_as_zero" \
-    's = blk_set(s, "logtail_exploration_alert", "inngest_cutover_flip_silent_canary", "on_missing_data", "  on_missing_data     = \"keep_last_value\"")'
-  mutate RED "M11 one canary -target= line is removed from the MAIN plan" WF \
-    "a canary -target= line is missing from the MAIN plan" \
-    'old = "              -target=logtail_exploration_alert.inngest_cutover_flip_silent_canary \\\n"
-assert s.count(old) == 1
-s = s.replace(old, "")'
-  mutate RED "M14 a fifth inngest_cutover_flip_silent* resource block is added behind a same-line /* */ comment (still counts)" TF \
-    "the inngest_cutover_flip_silent* resource header count is 5" \
+  mutate RED "M14 a third inngest_cutover_flip_silent* resource block is added behind a same-line /* */ comment (still counts)" TF \
+    "the inngest_cutover_flip_silent* resource header count is 3" \
     's = s + "\n/* superseded */ resource \"logtail_exploration_alert\" \"inngest_cutover_flip_silent_old\" {\n}\n"'
   mutate PASS "M14p a commented-out inngest_cutover_flip_silent* header does not count (Terraform never sees it)" TF \
     "" \
     's = s + "\n# resource \"logtail_exploration_alert\" \"inngest_cutover_flip_silent_old\" {\n"'
-  mutate RED "M14a the canary alert's name changes (the tracker reads and the mirror lookup key on it)" TF \
-    "the canary pair is not named soleur-inngest-cutover-flip-silent-canary-prd" \
-    's = blk_set(s, "logtail_exploration_alert", "inngest_cutover_flip_silent_canary", "name", "  name           = \"soleur-inngest-cutover-flip-canary-prd\"")'
-  mutate RED "M14b a decoy exploration + alert pair under another label carries the canary name" TF \
-    "a flip name literal does not appear exactly twice" \
-    's = s + "\nresource \"logtail_exploration\" \"inngest_flip_decoy\" {\n  name = \"soleur-inngest-cutover-flip-silent-canary-prd\"\n}\n\nresource \"logtail_exploration_alert\" \"inngest_flip_decoy\" {\n  exploration_id = logtail_exploration.inngest_flip_decoy.id\n  name           = \"soleur-inngest-cutover-flip-silent-canary-prd\"\n}\n"'
-  mutate RED "M15 text is inserted before the CANARY warning in the canary incident_cause" TF \
-    "the canary incident_cause does not start at byte 0" \
-    'old = "incident_cause = \"CANARY, expected to stay open"
-assert s.count(old) == 1
-s = s.replace(old, "incident_cause = \"Note: CANARY, expected to stay open")'
-  mutate RED "M16 the canary host is planted in another file under the infra tree (anti-collision)" INFRA \
-    "the canary host 'soleur-inngest-canary-absent' appears outside the replace() line" \
-    's = "host_name = \"soleur-inngest-canary-absent\"\n"'
+  mutate RED "M14a the production alert's name changes (the mirror lookup keys on it)" TF \
+    "the exploration/alert name drifted from soleur-inngest-cutover-flip-silent-prd" \
+    's = blk_set(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", "name", "  name           = \"soleur-inngest-cutover-flip-prd\"")'
+  mutate RED "M14b a decoy exploration + alert pair under another label carries the production name" TF \
+    "the production name literal does not appear exactly twice" \
+    's = s + "\nresource \"logtail_exploration\" \"inngest_flip_decoy\" {\n  name = \"soleur-inngest-cutover-flip-silent-prd\"\n}\n\nresource \"logtail_exploration_alert\" \"inngest_flip_decoy\" {\n  exploration_id = logtail_exploration.inngest_flip_decoy.id\n  name           = \"soleur-inngest-cutover-flip-silent-prd\"\n}\n"'
   mutate PASS "M17 the production SQL is reflowed across different line breaks and indentation" TF \
     "" \
     's = sql_replace(s, "\n      AND JSONType(raw, \x27message\x27) = \x27Object\x27", " AND JSONType(raw, \x27message\x27) = \x27Object\x27")
@@ -1159,23 +1105,20 @@ s = sql_replace(s, "AS time, greatest(", "AS time,\n          greatest(")'
     's = blk_after(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", "on_missing_data", "  # The old shape was operator = \"lower_than\", value = 1 (#11869, #12726).\n")'
   # ── review round 1 (#12726): what Terraform evaluates is not the raw text. Each row below SURVIVED the raw-text
   # guard (green on the mutated copy); each now reds for the row that reads the effective text.
-  mutate RED "R1 the replace() line is wrapped in /* */ beside a planted canary local in another infra .tf (the alerts-file canary count drops to 0 and the other-file canary count rises to 1; R21 proves the production local's other-file term alone)" TF \
-    "a flip SQL local is defined other than exactly once in the alerts file" \
-    'assert s.count(CANARY_LINE + "\n") == 1
-s = s.replace(CANARY_LINE + "\n", "  /*\n" + CANARY_LINE + "\n  */\n")' \
-    'locals { inngest_cutover_flip_silent_canary_sql = local.inngest_cutover_flip_silent_sql }
-'
+  mutate RED "R1 a second, one-line definition of the production SQL local is appended to the alerts file (the alerts-file half of the definition row; R21 is the other-file half)" TF \
+    "the flip SQL local is defined other than exactly once (alerts file 2, want 1; other infra *.tf 0, want 0)" \
+    's = s + "\nlocals { inngest_cutover_flip_silent_sql = \"SELECT 1 AS value\" }\n"'
   mutate RED "R2 a pristine copy of the predicate heredoc sits in /* */ above the real local, which reverts to count(*)" TF \
     "the value expression is not the missing-host count" \
     'i, j = sql_span(s)
 decoy = "  /*\n" + s[i:j] + "  */\n"
 s = sql_replace(s, "greatest(toInt64(1) - toInt64(count(DISTINCT JSONExtractString(raw, \x27host_name\x27))), 0) AS value", "count(*) AS value")
 s = s[:i] + decoy + s[i:]'
-  mutate RED "R3 value = 0 is wrapped in /* */ above a real value = 1, mirrored in both alert blocks (neither can page)" TF \
+  mutate RED "R3 value = 0 is wrapped in /* */ above a real value = 1 (it can never page)" TF \
     "the production alert's value is not 0" \
     'for label in FLIP_ALERTS:
     s = blk_sub(s, "logtail_exploration_alert", label, "  value               = 0\n", "  /*\n  value               = 0\n  */\n  value               = 1\n")'
-  mutate RED "R4 operator = higher_than is wrapped in /* */ above a /**/-prefixed interpolated lower_than, mirrored in both alert blocks" TF \
+  mutate RED "R4 operator = higher_than is wrapped in /* */ above a /**/-prefixed interpolated lower_than" TF \
     "the production alert's operator is not higher_than" \
     'for label in FLIP_ALERTS:
     s = blk_sub(s, "logtail_exploration_alert", label, "  operator            = \"higher_than\"\n", "  /*\n  operator            = \"higher_than\"\n  */\n  /**/operator = \"lower_${\"\"}than\"\n")'
@@ -1187,27 +1130,23 @@ s = s[:i] + decoy + s[i:]'
   mutate RED "R6 a second executable operator line (an interpolated lower_than) follows the real one in the production block" TF \
     "the production alert has more than one executable operator line" \
     's = blk_after(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", "operator", "  operator            = \"lower_${\"\"}than\"\n")'
-  mutate RED "R7 a fifth flip resource header is planted in ANOTHER infra .tf (the other-file half of the header count)" INFRATF \
-    "the inngest_cutover_flip_silent* resource header count is 5" \
+  mutate RED "R7 a third flip resource header is planted in ANOTHER infra .tf (the other-file half of the header count)" INFRATF \
+    "the inngest_cutover_flip_silent* resource header count is 3" \
     's = "resource \"logtail_exploration_alert\" \"inngest_cutover_flip_silent_decoy\" {\n}\n"'
-  mutate RED "R8 the canary exploration's source drifts to a literal source id (it would read another source)" TF \
-    "the canary exploration differs from the production exploration beyond name / sql_query" \
-    's = blk_sub(s, "logtail_exploration", "inngest_cutover_flip_silent_canary", "values        = [local.vector_prd_source_id]", "values        = [\"1234567\"]")'
+  mutate RED "R8 the production exploration's source drifts to a literal source id (it would read another source)" TF \
+    "the exploration's source variable is not local.vector_prd_source_id" \
+    's = blk_sub(s, "logtail_exploration", "inngest_cutover_flip_silent", "values        = [local.vector_prd_source_id]", "values        = [\"1234567\"]")'
   mutate RED "R9 the production alert's escalation team drifts from the sibling ternary" TF \
     "the escalation_target drifted from the sibling ternary" \
     's = blk_sub(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", "team_name = var.betterstack_paid_tier ? null : \"Your team\"", "team_name = var.betterstack_paid_tier ? null : \"Other team\"")'
   mutate RED "R10 an extra consumer of the production SQL local is declared" TF \
-    "the SQL locals' consumer counts drifted" \
+    "the SQL local's consumer count drifted (got 2, want 1)" \
     's = s + "\nlocals {\n  inngest_cutover_flip_silent_extra = local.inngest_cutover_flip_silent_sql\n}\n"'
-  # Block equality collapses ONLY the fmt padding before `=` (test-design F3): a doc comment in one block, fmt-ed, stays
-  # green; a whitespace change inside a value does not.
-  mutate PASS "R11 a comment line follows value = 0 in the production block only, with the = re-aligned as terraform fmt does" TF \
+  # The `terraform fmt` padding before `=` is not part of the contract: a doc comment that re-aligns a group stays green.
+  mutate PASS "R11 a comment line follows value = 0, with the = re-aligned as terraform fmt does (padding tolerance)" TF \
     "" \
     's = blk_sub(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", "  alert_type          = \"threshold\"\n  operator            = \"higher_than\"\n  value               = 0\n", "  alert_type = \"threshold\"\n  operator   = \"higher_than\"\n  value      = 0\n  # The window below is the 900 s ceiling.\n")'
-  mutate RED "R12 the canary's escalation team name gains a second space inside the string (value whitespace is not normalised)" TF \
-    "the canary alert block differs from the production alert block" \
-    's = blk_sub(s, "logtail_exploration_alert", "inngest_cutover_flip_silent_canary", "? null : \"Your team\"", "? null : \"Your  team\"")'
-  # ── review round 2 (#12726): the effective view desynced from Terraform. Each of R13-R20 SURVIVED the
+  # ── review round 2 (#12726): the effective view desynced from Terraform. Each of R13-R20 (R15 since retired) SURVIVED the
   # round-1 guard (c5e36bc6be, green on the mutated copy); R19 and R20 are the only rows that prove the raw
   # cardinality rows, with a decoy the lexer shows as code while it hides the real text. See the CONTRACT.
   mutate RED "R13 a pristine copy of the predicate local sits in an unrelated <<-EOT heredoc above the real local, which reverts to count(*)" TF \
@@ -1222,48 +1161,44 @@ s = s[:i] + decoy + s[i:]'
 decoy = "locals {\n  flip_silent_alert_doc = <<-EOT\n" + s[i:j] + "  EOT\n}\n\n"
 s = blk_set(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", "paused", "  paused = true")
 s = s[:i] + decoy + s[i:]'
-  mutate RED "R15 a <<-EOT heredoc holds the replace() line while the real canary local is production's own (the canary equals production)" TF \
-    "the canary replace() line is missing" \
-    'assert s.count(CANARY_LINE + "\n") == 1
-s = s.replace(CANARY_LINE + "\n", "  inngest_cutover_flip_silent_canary_sql = local.inngest_cutover_flip_silent_sql\n  flip_silent_canary_doc                 = <<-EOT\n" + CANARY_LINE + "\n  EOT\n")'
-  mutate RED "R16 a \${\"#\"} heredoc in metadata carries a decoy value = 0 while the real value is 1, mirrored in both alerts (neither can page)" TF \
+  mutate RED "R16 a \${\"#\"} heredoc in metadata carries a decoy value = 0 while the real value is 1 (it can never page)" TF \
     "the production alert block: a pinned key is not exactly one line equal to its pin" \
     'for label in FLIP_ALERTS:
     s = blk_sub(s, "logtail_exploration_alert", label, "  value               = 0\n", "  value               = 1\n")
     s = blk_sub(s, "logtail_exploration_alert", label, RBL, "    runbook = local.inngest_cutover_flip_silent_runbook_url\n    note = join(\"${\"#\"}\", [<<-EOT\n  value               = 0\n  EOT\n    ])\n  }\n")'
-  mutate RED "R17 a \"\${\"/*\"}\" note hides a real lifecycle { ignore_changes = all } from the lexer, mirrored in both alerts" TF \
+  mutate RED "R17 a \"\${\"/*\"}\" note hides a real lifecycle { ignore_changes = all } from the lexer" TF \
     "a flip resource block carries count/for_each/lifecycle/ignore_changes/provider/dynamic" \
     'for label in FLIP_ALERTS:
     s = blk_sub(s, "logtail_exploration_alert", label, RBL, "    runbook = local.inngest_cutover_flip_silent_runbook_url\n    note    = \"${\"/*\"}\"\n  }\n  lifecycle {\n    ignore_changes = all\n  }\n  # */ }\n")'
-  mutate RED "R18 value = length(\"\${\"\\\"\"}\") /* opens a comment the lexer does not see: Terraform reads 1, the guard reads value = 0, mirrored" TF \
-    "a template sequence (\${ or %{) other than the two runbook-URL interpolations sits in the raw flip text" \
+  mutate RED "R18 value = length(\"\${\"\\\"\"}\") /* opens a comment the lexer does not see: Terraform reads 1, the guard reads value = 0" TF \
+    "the raw flip text (two blocks + the SQL local) does not carry the one runbook-URL interpolation and no other template sequence (\${ or %{; runbook interpolations 1, want 1)" \
     'for label in FLIP_ALERTS:
     s = blk_sub(s, "logtail_exploration_alert", label, "  value               = 0\n", "  value               = length(\"${\"\\\"\"}\") /*\n  value               = 0\n  */\n")'
   mutate RED "R19 a \${\"#\"} heredoc shows the lexer a pristine predicate local while a \${\"/*\"} hides the real one, reverted to count(*)" TF \
-    "the raw alerts file does not hold exactly one production SQL local line, one canary SQL local line and one replace() line" \
+    "the raw alerts file does not hold exactly one production SQL local line (got 2)" \
     'i, j = sql_span(s)
 decoy = "  flip_note = join(\"${\"#\"}\", [<<-EOT\n" + s[i:j] + "  EOT\n  ])\n  flip_hide = {\n    note = \"${\"/*\"}\"\n  }\n"
 s = sql_replace(s, "greatest(toInt64(1) - toInt64(count(DISTINCT JSONExtractString(raw, \x27host_name\x27))), 0) AS value", "count(*) AS value")
 i, j = sql_span(s)
 s = s[:i] + decoy + s[i:j] + "  # */\n" + s[j:]'
   mutate RED "R20 a \${\"#\"} heredoc shows the lexer a pristine production alert block while a \${\"/*\"} hides the real one, re-paused" TF \
-    "the raw alerts file does not hold exactly 4 column-0 flip resource headers" \
+    "the raw alerts file does not hold exactly 2 column-0 flip resource headers (got 3)" \
     'i, j = blk(s, "logtail_exploration_alert", "inngest_cutover_flip_silent")
 decoy = "locals {\n  flip_note = join(\"${\"#\"}\", [<<-EOT\n" + s[i:j] + "  EOT\n  ])\n}\n\nlocals {\n  flip_hide = {\n    note = \"${\"/*\"}\"\n  }\n}\n\n"
 s = blk_set(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", "paused", "  paused = true")
 i, j = blk(s, "logtail_exploration_alert", "inngest_cutover_flip_silent")
 s = s[:i] + decoy + s[i:j] + "# */\n" + s[j:]'
   mutate RED "R21 another infra .tf defines the production SQL local while the alerts file is pristine (the other-file half of the definition row)" INFRATF \
-    "a flip SQL local is defined other than exactly once" \
+    "the flip SQL local is defined other than exactly once (alerts file 1, want 1; other infra *.tf 1, want 0)" \
     's = "locals {\n  inngest_cutover_flip_silent_sql = \"SELECT 1 AS value\"\n}\n"'
-  mutate PASS "R22 a trailing comment follows value = 0 in the production block only, as terraform fmt lays it out" TF \
+  mutate PASS "R22 a trailing comment follows value = 0, as terraform fmt lays it out (the only guard of B4_TAIL over-fit)" TF \
     "" \
     's = blk_sub(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", "  value               = 0\n", "  value               = 0 # 0 = the production host reported\n")'
   # Verifier pass (#12726): a column-0 } inside a /* */ comment cut the raw block short, and the R16/R17 tricks
   # below it showed the effective view value = 0 while Terraform reads value = 1 (fmt-stable; 63/63 green at
   # 2fbc05a017). Since round 3 the subset rows S1-S3 red it before the span row does, so it now expects S1; the span
   # row's own proof is R30 (no /*, no <<, no interpolation: a shape inside the subset).
-  mutate RED "R23 a column-0 } inside a comment cuts the raw block short above an R16/R17 value shadow, mirrored in both alerts (neither can page)" TF \
+  mutate RED "R23 a column-0 } inside a comment cuts the raw block short above an R16/R17 value shadow (it can never page)" TF \
     "subset S1: the raw alerts file holds a /*" \
     'VAL = "  value               = 0\n"
 CUT = "  /*\n  value = 0\n}\n  */\n"
@@ -1281,15 +1216,15 @@ i = s.index(H)
 s = s[:i] + "locals {\n  zz_note = length(\"${\"\\\"\"}\") /*\n}\n\n" + s[i:]
 i, j = blk(s, "logtail_exploration_alert", "inngest_cutover_flip_silent")
 s = s[:j] + "# */\n}\n" + s[j:]'
-  mutate RED "R25 the same escaped-quote /* hides the real replace() line from Terraform while an interpolated /* hides a one-line locals { canary_sql = production local } from the lexer (the canary runs production's query)" TF \
+  mutate RED "R25 the same escaped-quote /* hides the real production SQL local from Terraform while an interpolated /* hides a one-line locals { production local = SELECT 1 } from the lexer (the alert runs another query)" TF \
     "subset S2: a \${ or %{ does not close on its own line or carries a quote" \
-    'assert s.count(CANARY_LINE + "\n") == 1
-s = s.replace(CANARY_LINE + "\n", "  zz_note = length(\"${\"\\\"\"}\") /*\n" + CANARY_LINE + "\n  # */\n")
+    'i, j = sql_span(s)
+s = s[:i] + "  zz_note = length(\"${\"\\\"\"}\") /*\n" + s[i:j] + "  # */\n" + s[j:]
 H = "resource \"logtail_exploration\" \"inngest_cutover_flip_silent\" {\n"
 assert s.count(H) == 1
 i = s.index(H)
-s = s[:i] + "locals {\n  zz_hide = \"${\"/*\"}\"\n}\nlocals { inngest_cutover_flip_silent_canary_sql = local.inngest_cutover_flip_silent_sql }\n# */\n\n" + s[i:]'
-  mutate RED "R26 a <<-EO-T heredoc (HCL allows a - in the marker; the lexer does not) holds a decoy value = 0 and a column-0 } at the end of each alert, with the real value = 1 after it, mirrored (neither can page)" TF \
+s = s[:i] + "locals {\n  zz_hide = \"${\"/*\"}\"\n}\nlocals { inngest_cutover_flip_silent_sql = \"SELECT 1 AS value\" }\n# */\n\n" + s[i:]'
+  mutate RED "R26 a <<-EO-T heredoc (HCL allows a - in the marker; the lexer does not) holds a decoy value = 0 and a column-0 } at the end of the alert, with the real value = 1 after it (it can never page)" TF \
     "subset S3: a << is neither in a whole-line # comment nor a canonical" \
     'VAL = "  value               = 0\n"
 META = "  metadata = {\n" + RBL + "\n"
@@ -1308,23 +1243,18 @@ s = blk_set(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", "paus
 i, j = blk(s, "logtail_exploration_alert", "inngest_cutover_flip_silent")
 b = s[i:j].replace("\"inngest_cutover_flip_silent\" {", "\"inngest_cutover_flip_silen\\u0074\" {", 1)
 s = s[:i] + decoy + b + "# */\n" + s[j:]'
-  mutate RED "R28 each alert's escalation_target closes at column 0 and count = 0 follows before the real closer, mirrored (both views used to stop at that }, so neither alert would exist)" TF \
+  mutate RED "R28 the alert's escalation_target closes at column 0 and count = 0 follows before the real closer (both views used to stop at that }, so the alert would not exist)" TF \
     "a flip resource block carries count/for_each/lifecycle/ignore_changes/provider/dynamic" \
     'for lab in FLIP_ALERTS:
     s = blk_sub(s, "logtail_exploration_alert", lab, ESC_END, ESC_END.replace("\n  }\n}\n", "\n}\n  count = 0\n}\n"))'
-  mutate RED "R29 a U+00A0 heredoc closer (Terraform trims it, the lexer does not) hides from every code-view count a fifth flip alert that carries the canary name" TF \
+  mutate RED "R29 a U+00A0 heredoc closer (Terraform trims it, the lexer does not) hides from every code-view count a third flip resource that carries the production name" TF \
     "subset S5: a byte outside tab / 0x20-0x7e sits on a line" \
-    's = s + "\nlocals {\n  flip_doc = <<-EOT\n\u00a0EOT\n}\n\nresource \"logtail_exploration_alert\" \"inngest_cutover_flip_silent_shadow\" {\n  name = \"soleur-inngest-cutover-flip-silent-canary-prd\"\n}\n\nlocals {\n  flip_doc2 = <<-ZZZ\nEOT\nZZZ\n}\n"'
+    's = s + "\nlocals {\n  flip_doc = <<-EOT\n\u00a0EOT\n}\n\nresource \"logtail_exploration_alert\" \"inngest_cutover_flip_silent_shadow\" {\n  name = \"soleur-inngest-cutover-flip-silent-prd\"\n}\n\nlocals {\n  flip_doc2 = <<-ZZZ\nEOT\nZZZ\n}\n"'
   # Rows whose term no battery row proved (test-design round 3, P3-2 and P3-3): each expects that term's own text.
-  mutate RED "R30 each alert's escalation_target closes at column 0 right above the real closer, mirrored (inside the subset; only the span row sees the raw block stop one line short)" TF \
+  mutate RED "R30 the alert's escalation_target closes at column 0 right above the real closer (inside the subset; only the span row sees the raw block stop one line short)" TF \
     "the raw and the effective text of a flip block span different lines" \
     'for lab in FLIP_ALERTS:
     s = blk_sub(s, "logtail_exploration_alert", lab, ESC_END, ESC_END.replace("\n  }\n}\n", "\n}\n}\n"))'
-  mutate RED "R31 R19 on the canary: an interpolated-# heredoc shows the lexer a pristine replace() line while an interpolated /* hides the real canary local, which is production's own (the canary would never fire)" TF \
-    "the raw alerts file does not hold exactly one production SQL local line, one canary SQL local line and one replace() line" \
-    'assert s.count(CANARY_LINE + "\n") == 1
-decoy = "  flip_note = join(\"${\"#\"}\", [<<-EOT\n" + CANARY_LINE + "\n  EOT\n  ])\n  flip_hide = {\n    note = \"${\"/*\"}\"\n  }\n"
-s = s.replace(CANARY_LINE + "\n", decoy + "  inngest_cutover_flip_silent_canary_sql = local.inngest_cutover_flip_silent_sql\n  # */\n")'
   mutate RED "R32 a %{ if } directive whose condition holds a quoted # ends in /* in a locals block outside the flip text, and a # */ after the production alert closes it (the %{ half of S2)" TF \
     "subset S2: a \${ or %{ does not close on its own line or carries a quote" \
     'H = "resource \"logtail_exploration_alert\" \"inngest_cutover_flip_silent\" {\n"
@@ -1342,6 +1272,142 @@ s = s[:j] + "# */\n}\n" + s[j:]'
   mutate RED "R34 a lone CR splits a 'key = \"...\"' line into two tokens and a non-ASCII byte rides the second" TF \
      "subset S5: a byte outside tab / 0x20-0x7e sits on a line that is neither" \
      's = s + "\nlocals {\n  zz_a = \"x\"\r  zz_b = \"\u00e9\"\n}\n"'
+  # ── PR 13218: one row per surviving check that had none (each expects THAT check's own [FAIL] text).
+  mutate RED "N1 a second 'soleur-inngest-prd' conjunct joins the predicate (the one-host roster pins exactly one literal)" TF \
+    "the production predicate does not carry the bootstrap host 'soleur-inngest-prd' exactly once" \
+    'old = "\n      AND JSONType(raw, \x27message\x27) = \x27Object\x27"
+s = sql_replace(s, old, "\n      AND JSONExtractString(raw, \x27host\x27) = \x27soleur-inngest-prd\x27" + old)'
+  mutate RED "N2 the runbook URL interpolation is dropped from incident_cause" TF \
+    "the raw flip text (two blocks + the SQL local) does not carry the one runbook-URL interpolation and no other template sequence (\${ or %{; runbook interpolations 0, want 1)" \
+    's = blk_sub(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", "Runbook: ${local.inngest_cutover_flip_silent_runbook_url}", "Runbook: inngest-server.md")'
+  mutate RED "N3 a canonical note = <<-EOT heredoc sits in the production metadata (only the flip-block half of S3 sees it)" TF \
+    "subset S3: a << is neither in a whole-line # comment nor a canonical 'key = <<-MARKER' opener line (none), or sits in a raw flip block (ALERT_RAW)" \
+    's = blk_sub(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", RBL, RBL.replace("  }\n", "    note = <<-EOT\n      x\n    EOT\n  }\n"))'
+  mutate RED "N4 the predicate local's heredoc opener is renamed (the guard can no longer read the predicate)" TF \
+    "inngest_cutover_flip_silent_sql: heredoc not found" \
+    'old = "  inngest_cutover_flip_silent_sql = <<-SQL\n"
+assert s.count(old) == 1
+s = s.replace(old, "  inngest_cutover_flip_silent_sql = <<-QRY\n")'
+  mutate RED "N5 the emitter's noop throttle default is renamed (the window-vs-cadence row would be vacuous)" EM \
+    "could not read the emitter's NOOP_THROTTLE_S default" \
+    'old = "NOOP_THROTTLE_S=\"${CUTOVER_NOOP_THROTTLE_S:-300}\""
+assert s.count(old) == 1
+s = s.replace(old, "NOOP_EVERY_S=\"${CUTOVER_NOOP_THROTTLE_S:-300}\"")'
+  mutate RED "N6 the time column reads start_time (only the whole-predicate comparison sees it)" TF \
+    "the predicate is not the expected string" \
+    's = sql_replace(s, "SELECT toDateTime({{end_time}}) AS time", "SELECT toDateTime({{start_time}}) AS time")'
+  mutate RED "N7 the SYSLOG_IDENTIFIER conjunct is dropped (any object row of the host would hold the alert green)" TF \
+    "the SYSLOG_IDENTIFIER conjunct is missing or altered" \
+    's = sql_replace(s, "\n      AND JSONExtractString(raw, \x27SYSLOG_IDENTIFIER\x27) IN (\x27inngest-cutover-flip\x27)", "")'
+  mutate RED "N8 a negated conjunct joins the predicate" TF \
+    "the predicate carries a negation" \
+    'old = "\n      AND JSONType(raw, \x27message\x27) = \x27Object\x27"
+s = sql_replace(s, old, old + "\n      AND JSONExtractString(raw, \x27unit\x27) != \x27x\x27")'
+  mutate RED "N9 the exploration's query reads another variable (source_variable drifts)" TF \
+    "the exploration's query/variable wiring is not exactly one sql_expression query" \
+    's = blk_sub(s, "logtail_exploration", "inngest_cutover_flip_silent", "source_variable = \"source\"", "source_variable = \"other\"")'
+  mutate RED "N10 the production alert block is renamed away" TF \
+    "logtail_exploration_alert.inngest_cutover_flip_silent is missing" \
+    'old = "resource \"logtail_exploration_alert\" \"inngest_cutover_flip_silent\" {\n"
+assert s.count(old) == 1
+s = s.replace(old, "resource \"logtail_exploration_alert\" \"inngest_cutover_flip_gone\" {\n")'
+  mutate RED "N11 the production alert watches another exploration" TF \
+    "the alert's exploration_id is not logtail_exploration.inngest_cutover_flip_silent.id" \
+    's = blk_set(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", "exploration_id", "  exploration_id = logtail_exploration.relay_probe_silent.id")'
+  mutate RED "N12 the production alert is no longer a threshold alert" TF \
+    "the production alert is not alert_type = threshold" \
+    's = blk_set(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", "alert_type", "  alert_type          = \"relative\"")'
+  mutate RED "N13 a trailing # was lower_than follows the one operator line (the lower_than half of the operator row)" TF \
+    "the production alert has more than one executable operator line, or lower_than appears in its executable text" \
+    's = blk_set(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", "operator", "  operator            = \"higher_than\" # was lower_than")'
+  mutate RED "N14 push turns on (an alert that fires during every owner-authorized replace would page)" TF \
+    "the channel set drifted from email-only" \
+    's = blk_set(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", "push", "  push           = true")'
+  mutate RED "N15 the runbook URL local leaves the Flip-token split section" TF \
+    "the incident has no clickable inngest-server.md Flip-token split runbook URL" \
+    'old = "runbooks/inngest-server.md#flip-token-split-adr-282-addendum-2026-10-30-9927-item-4\""
+assert s.count(old) == 1
+s = s.replace(old, "runbooks/inngest-server.md#top\"")'
+  mutate RED "N16 a second alert watches the flip exploration under another name" TF \
+    "the flip exploration is watched by a number of alerts other than one" \
+    's = s + "\nresource \"logtail_exploration_alert\" \"inngest_flip_second\" {\n  exploration_id = logtail_exploration.inngest_cutover_flip_silent.id\n  name           = \"soleur-inngest-flip-second-prd\"\n}\n"'
+  mutate RED "N21 a third column-0 flip header under another label suffix (the raw count's label regex stays wide)" TF \
+    "the raw alerts file does not hold exactly 2 column-0 flip resource headers (got 3)" \
+    's = s + "\nresource \"logtail_exploration\" \"inngest_cutover_flip_silent_v2\" {\n}\n"'
+  mutate RED "N17 the production exploration's team_name drifts (the exploration pin row)" TF \
+    "the production exploration block: a pinned key is not exactly one line equal to its pin in the raw or the effective text (raw: team_name(not the pin); effective: team_name(not the pin))" \
+    's = blk_set(s, "logtail_exploration", "inngest_cutover_flip_silent", "team_name", "  team_name = \"Other team\"")'
+  mutate RED "N18 the production exploration's chart_type drifts (the exploration pin row)" TF \
+    "the production exploration block: a pinned key is not exactly one line equal to its pin in the raw or the effective text (raw: chart_type(not the pin); effective: chart_type(not the pin))" \
+    's = blk_sub(s, "logtail_exploration", "inngest_cutover_flip_silent", "chart_type = \"line_chart\"", "chart_type = \"bar_chart\"")'
+  mutate RED "N19 the production exploration's variable_type drifts (the exploration pin row)" TF \
+    "the production exploration block: a pinned key is not exactly one line equal to its pin in the raw or the effective text (raw: variable_type(not the pin); effective: variable_type(not the pin))" \
+    's = blk_sub(s, "logtail_exploration", "inngest_cutover_flip_silent", "variable_type = \"source\"", "variable_type = \"string\"")'
+  mutate RED "N20 the runbook leaves infra-validation.yml's pull_request paths (a docs-only edit would not re-run this guard)" IV \
+    "infra-validation.yml's pull_request paths no longer list the inngest-server.md runbook" \
+    'old = "      - \"knowledge-base/engineering/operations/runbooks/inngest-server.md\"\n"
+assert s.count(old) >= 1
+s = s.replace(old, "")'
+  # ── PR 13218 review round 1: the closed key set (K1-K10), then the halves of three composite rows that had no row.
+  mutate RED "K1 a date_range_from joins the production exploration's top level (the chart window moves)" TF \
+    "the production exploration block: its key set is not the closed set (raw: +date_range_from; effective: +date_range_from)" \
+    's = blk_after(s, "logtail_exploration", "inngest_cutover_flip_silent", "team_name", "  date_range_from = \"now-5m\"\n")'
+  mutate RED "K2 a settings key joins the exploration's chart block" TF \
+    "the production exploration block: its key set is not the closed set (raw: +chart.settings; effective: +chart.settings)" \
+    's = blk_sub(s, "logtail_exploration", "inngest_cutover_flip_silent", "    chart_type = \"line_chart\"\n", "    chart_type = \"line_chart\"\n    settings   = \"{}\"\n")'
+  mutate RED "K3 a where_condition joins the exploration's query block (the query could match nothing)" TF \
+    "the production exploration block: its key set is not the closed set (raw: +query.where_condition; effective: +query.where_condition)" \
+    's = blk_sub(s, "logtail_exploration", "inngest_cutover_flip_silent", "    source_variable = \"source\"\n", "    source_variable = \"source\"\n    where_condition = \"1 = 0\"\n")'
+  mutate RED "K4 a default_values key joins the exploration's variable block" TF \
+    "the production exploration block: its key set is not the closed set (raw: +variable.default_values; effective: +variable.default_values)" \
+    's = blk_sub(s, "logtail_exploration", "inngest_cutover_flip_silent", "    variable_type = \"source\"\n", "    variable_type = \"source\"\n    default_values = [\"1\"]\n")'
+  mutate RED "K5 a policy_name joins the alert's escalation_target (it could page nobody)" TF \
+    "the production alert block: its key set is not the closed set (raw: +escalation_target.policy_name; effective: +escalation_target.policy_name)" \
+    's = blk_sub(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", ESC_END, ESC_END.replace("  }\n}\n", "    policy_name = \"nobody\"\n  }\n}\n"))'
+  mutate RED "K6 a second key joins the alert's metadata map" TF \
+    "the production alert block: its key set is not the closed set (raw: +metadata.zz; effective: +metadata.zz)" \
+    's = blk_sub(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", RBL, RBL.replace("  }\n", "    zz = \"x\"\n  }\n"))'
+  mutate RED "K7 a one-line nested block joins the exploration (a line the key set cannot read prints ?)" TF \
+    "the production exploration block: its key set is not the closed set (raw: +?; effective: +?)" \
+    's = blk_after(s, "logtail_exploration", "inngest_cutover_flip_silent", "team_name", "  zz { aa = 1 }\n")'
+  mutate PASS "K8 a whole-line comment is added inside the exploration's query block (the key set reads code lines only)" TF \
+    "" \
+    's = blk_sub(s, "logtail_exploration", "inngest_cutover_flip_silent", "    source_variable = \"source\"\n", "    # where_condition = \"1 = 0\" is not set here.\n    source_variable = \"source\"\n")'
+  mutate RED "K9 a /* */ around a zz key inside the alert (Terraform reads no key; only the raw half of the key set sees the lines)" TF \
+    "the production alert block: its key set is not the closed set (raw: +? +? +zz; effective: ok)" \
+    's = blk_after(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", "paused", "  /*\n  zz = 1\n  */\n")'
+  mutate RED "K10 an empty multi-line block joins the exploration (its header is a key of its own)" TF \
+    "the production exploration block: its key set is not the closed set (raw: +block:zz; effective: +block:zz)" \
+    's = blk_after(s, "logtail_exploration", "inngest_cutover_flip_silent", "team_name", "  zz {\n  }\n")'
+  mutate RED "N22 the exploration is dropped from the apply allowlist (the exploration half of the -target row; A3 is the alert half)" WF \
+    "one or both -target= lines are missing" \
+    'old = "              -target=logtail_exploration.inngest_cutover_flip_silent \\\n"
+assert s.count(old) == 1
+s = s.replace(old, "")'
+  mutate RED "N23 the exploration's query_type drifts (the query_type half of the wiring row)" TF \
+    "the exploration's query/variable wiring is not exactly one sql_expression query" \
+    's = blk_sub(s, "logtail_exploration", "inngest_cutover_flip_silent", "query_type      = \"sql_expression\"", "query_type      = \"tail\"")'
+  mutate RED "N24 the exploration's variable is renamed (the variable-name half of the wiring row)" TF \
+    "the exploration's query/variable wiring is not exactly one sql_expression query" \
+    's = blk_sub(s, "logtail_exploration", "inngest_cutover_flip_silent", "    name          = \"source\"", "    name          = \"other\"")'
+  mutate RED "N25 the runbook URL points at another anchor under the same flip-token-split prefix" TF \
+    "the incident has no clickable inngest-server.md Flip-token split runbook URL" \
+    'old = "#flip-token-split-adr-282-addendum-2026-10-30-9927-item-4\""
+assert s.count(old) == 1
+s = s.replace(old, "#flip-token-split-nope\"")'
+  mutate RED "N26 a ternary follows the runbook URL literal (Terraform would send another value)" TF \
+    "the incident has no clickable inngest-server.md Flip-token split runbook URL" \
+    'old = "#flip-token-split-adr-282-addendum-2026-10-30-9927-item-4\"\n"
+assert s.count(old) == 1
+s = s.replace(old, old[:-1] + " == \"\" ? \"x\" : \"y\"\n")'
+  # The two incident_cause greps stay inside one string: an expression in front of it decides what is sent. The expression
+  # starts with a string literal on purpose: a grep that only anchors the first quote (`".*`) reads past it and stays green.
+  mutate RED "N27 a string-led ternary puts an empty string in front of the incident text (the EXPECTED-during-a-replace half)" TF \
+    "the incident text no longer says the alert fires during an owner-authorized replace" \
+    's = blk_sub(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", "  incident_cause = \"", "  incident_cause = \"a\" == \"a\" ? \"\" : \"")'
+  mutate RED "N28 a string-led ternary puts an empty string in front of the incident text (the runbook-URL half)" TF \
+    "the incident has no clickable inngest-server.md Flip-token split runbook URL" \
+    's = blk_sub(s, "logtail_exploration_alert", "inngest_cutover_flip_silent", "  incident_cause = \"", "  incident_cause = \"a\" == \"a\" ? \"\" : \"")'
 fi
 
 if [ -z "${MUT_SKIP:-}" ] && [ "${MUT_ROWS_RUN:-0}" -ne "$MUT_ROWS_EXPECTED" ]; then
@@ -1355,6 +1421,7 @@ _floor=$((PRESENCE_ROWS))
 _ran=$((pass + fail))
 # Instrument failures exit 2, never 1: the battery grades an inner rc 1 as a CAUGHT mutation.
 if [ "$_ran" -lt "$_floor" ]; then printf '[FATAL] assertion floor: %s ran, floor %s\n' "$_ran" "$_floor" >&2; exit 2; fi
+if [ "$_ran" -ne "$_floor" ]; then printf '[FATAL] assertions: %s ran, %s expected\n' "$_ran" "$_floor" >&2; exit 2; fi
 if [ "${#FAILED[@]}" -ne "$fail" ]; then printf '[FATAL] ledger %s != fail counter %s\n' "${#FAILED[@]}" "$fail" >&2; exit 2; fi
 printf '\n=== inngest-cutover-flip-silent-alert: %s passed, %s failed (%s assertions, floor %s) ===\n' "$pass" "$fail" "$_ran" "$_floor"
 [ "$fail" -eq 0 ]

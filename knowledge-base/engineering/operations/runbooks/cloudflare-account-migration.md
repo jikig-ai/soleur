@@ -64,7 +64,7 @@ Incident: `knowledge-base/engineering/operations/post-mortems/soleur-ai-cloudfla
   ```
 
 - **Before every `cf-account-migrate.yml` dispatch**, dispatch the rehearsal first: it writes nothing, needs no reviewer, and refuses with
-  `reason=run-in-flight`, naming the workflow, while any gated workflow (CTO ruling D1) has a run queued, waiting or
+  `reason=run-in-flight`, naming the workflow, while any gated workflow (CTO ruling D1; for this check that includes a workflow whose only load is the `soleur-deploy-channel` arm and that is not on the exempt list) has a run queued, waiting or
   in progress, because a queued run still executes later.
 - **Merge freeze** (CTO ruling D5). From the PR1 merge until Phase 3 step 6 is green, no change under
   `apps/web-platform/infra/**` merges unless it belongs to #12931. An exception is the operator's priority call,
@@ -81,8 +81,8 @@ Incident: `knowledge-base/engineering/operations/post-mortems/soleur-ai-cloudfla
   exceptions included, carries `[skip-web-platform-apply]` alone on its line in the squash body.
   No `manual-rerun` dispatch before step 6's, whatever another runbook says; an urgent need is a CTO ruling.
 
-Placeholders: `<PR1>` is #12932 (this runbook's PR); `<PR2>` is the #12931 follow-up that re-pins `RULESET_ID` and
-adds the tunnel phase; `<phase>` is one of `redirects-dns`, `zone-rest`, `tunnel` (PR2); `<utc>` is `date -u +%Y%m%dT%H%M%SZ`;
+Placeholders: `<PR1>` is #12932 (this runbook's PR); `<PR2>` is the #12931 follow-up that adds the tunnel phase (#12958);
+`<phase>` is one of `redirects-dns`, `zone-rest`, `tunnel` (PR2); `<utc>` is `date -u +%Y%m%dT%H%M%SZ`;
 `<run-id>` is the dispatched run; `B` is the bootstrap path set above.
 
 ### Ids (not secrets)
@@ -144,19 +144,20 @@ Every tunnel refusal after the pre-delete carries `predelete=done`: the six A re
 
 | Red | Window | Why |
 |---|---|---|
-| Every gated job fails at the predicate, the last step of `infra-credentials`, with `verdict=cf-account-migration-in-progress` and an `::error::` naming this runbook, before any terraform runs. Gated means every workflow that loads `infra-credentials` and is not on the exempt list: `apply-web-platform-infra.yml`, `apply-deploy-pipeline-fix.yml`, `cf-lb-overlay.yml`, `key-rotate.yml`, `inngest-key-rotate.yml` and any new caller | PR1 merge → the PR2 tunnel phase apply | The predicate is false from merge: the tunnel is still on the legacy account and the phase addresses (`doppler_secret.cf_zone_id_prd` and the rest) are not in state. Exception: `web_host_replace` with `web_host_key=web-2` once the tunnel is in state on the new account. |
+| Every gated job fails at the predicate, the last step of `infra-credentials`, with `verdict=cf-account-migration-in-progress` and an `::error::` naming this runbook, before any terraform runs. Gated means every workflow that loads `infra-credentials` and is not on the exempt list: `apply-web-platform-infra.yml`, `apply-deploy-pipeline-fix.yml`, `cf-lb-overlay.yml`, `key-rotate.yml`, `inngest-key-rotate.yml` and any new caller. A load that ran only the `soleur-deploy-channel` arm is skipped by the predicate (#9294); a refused one is the last row of this table. While the predicate is false, do not dispatch `inngest-link-flip.yml` (its revert redeploys the fleet) | PR1 merge → the PR2 tunnel phase apply | The predicate is false from merge: the tunnel is still on the legacy account and the phase addresses (`doppler_secret.cf_zone_id_prd` and the rest) are not in state. Exception: `web_host_replace` with `web_host_key=web-2` once the tunnel is in state on the new account. |
 | `scheduled-terraform-drift.yml` red | PR1 merge → 2026-11-29 06:00Z (run 46231511162, first success) | Exempt (plan only). Until the flip its plan fails on the old-id validations; after the flip the plan shows the forgotten and not-yet-adopted addresses. A plan with changes ends `success` with a warning and a #10835 comment. Any later red is a step 6 stop: post it. |
 | `infra-validation.yml` plan red on a PR touching `apps/web-platform/infra/**` | PR1 merge → Phase 2 flip | Exempt (plan only); Doppler still holds the old ids and the validations fail closed. The merge freeze holds such PRs anyway. |
 | `deploy-docs.yml` red (probe A/B mismatch) | PR1 merge → `zone-rest` apply | The merge itself triggers it (this PR edits `deploy-docs.yml` and `plugins/soleur/skills/**`). It publishes with the old-account `CLOUDFLARE_*_PAGES` secrets to the old project, while probe A now reads the new project. Cleared by `gh workflow run deploy-docs.yml --ref main` after `zone-rest` (Phase 2 step 3 verify). Hold a legal-copy docs change until then, or re-run it after. |
 | Share revoke answers `502 purge-failed` (Sentry `feature:kb-share op:revoke-purge`) | Now → one share revoke through v0.415.4 or later answers `200`, posted on #12931 | The containers' env is frozen at `docker run` and held the old `CF_ZONE_ID` and `CF_API_TOKEN_PURGE` until the v0.415.1 swap (2026-11-29, about 00:21Z; inferred until that `200`). The revoke itself is recorded; only the edge purge fails. A `502` through v0.415.4 or later is not an expected red: post it on #12931 and stop, the no-exception window stays open and the CTO rules again. |
 | `cron-gh-pages-cert-reissue` reports `precondition_blocked` | Old DNS-edit token revoke → Phase 3 step 5 release redeploy | Its frozen container env held the revoked token until the v0.415.1 swap (inferred). Fails closed by design. |
 | Token-drift `DEAD credential` issue for a key this runbook just revoked | Revoke → the same act's key delete | A revoked value still sits in a scanned `CF_API_TOKEN*` key. The fix is the revoke recipe's step 4 (delete that key), never a rotation. |
-| `inngest-public-sdk-url-preflight.sh` refuses `[ruleset-id]` (the public `sdk_url` replace dispatch) | Phase 2 flip → PR2 re-pin of `RULESET_ID` | It pins the legacy zone's config entrypoint id; after the flip it reads the new zone, whose entrypoint `redirects-dns` creates with a new id. Fails closed. Do not dispatch that replace in this window. |
+| `inngest-public-sdk-url-preflight.sh` refuses `[ruleset-id]` (the public `sdk_url` replace dispatch) | Phase 2 flip → the `RULESET_ID` re-pin (#13190; missed in PR2) | Before #13190 the script pinned the legacy zone's config entrypoint id, while after the flip it read the new zone, whose entrypoint `redirects-dns` created with a new id. Fails closed. Do not dispatch that replace in this window. The re-pin does not authorize `inngest-host-replace` or `inngest-host`. `inngest-host-replace` must wait for Phase 3 step 6 to be green (nothing in the workflow checks it). |
 | Connector census in `scheduled-inngest-health.yml` red (no tunnel, then 0 connectors) | PR2 merge → web-2 replace | The census looks the tunnel up by name on the Soleur account, a literal in `scripts/tunnel-connector-census.sh` (`CF_TUNNEL_ACCOUNT_ID`), not Doppler's `CF_ACCOUNT_ID`. |
 | Inngest liveness reads `probe_unavailable` and never restarts; `restart-inngest-server.yml` fails | Zone move → Phase 3 step 5 proves `deploy.` | Both call `deploy.soleur.ai` (`/hooks/inngest-liveness`, `/hooks/deploy`), which has no working route. An Inngest outage in this window is neither detected nor restarted. The tunnel-avoiding recovery is the operator-authorized Hetzner API act named below this table. |
 | `deploy.`/`ssh.`/`registry.` answer 530/1033 instead of Error 1000 | Tunnel apply → web-2 replace | The new tunnel exists with 0 connectors. Both states are down; nothing regresses. |
 | The first CI-SSH sync may refuse `ci-ssh-sync-failed applied=true` | First tunnel-phase apply | The sync refuses rather than warns (see its refusal under **The dispatch**). Re-dispatch the phase: every created address plans no-op and the sync runs again. |
 | The predicate prints `unnormalized <addr>` | An apply stopped before reaching `<addr>` → its re-dispatch | That record is in state with no `content`, so the routine apply must not take it over. `unnormalized <addr>`: rehearse, then re-dispatch the phase whose spec lists `<addr>`. `cf-account-migrate.yml` is exempt from the predicate, so the red never blocks this fix. |
+| A deploy-channel-only job fails at the predicate: its `scope=gated` line carries `narrow_refused=<NAME>`, usually with `verdict=cf-account-migration-state-unreadable reason=no-credentials-none` (#9294). NOT expected: fix it | Any time | The load is skipped only while the named credential is clear. Remove it at its source: `CFAM_BROAD_TOKEN_PASSED` is the `doppler-token-infra-privileged` input, `CFAM_DOPPLER_TOKEN_LEGACY` the `doppler-token-legacy` input, any other name the job env or a key of the `soleur-deploy-channel` Doppler project. Never add a state credential. |
 
 <!-- lint-infra-ignore start: deferred orchestrator prose, not a step in this runbook's flow. It names the one recovery that works while `deploy.` has no route, gated on operator authorization (hr-menu-option-ack-not-prod-write-auth); the agent surfaces it, the operator says go. -->
 The recovery that avoids the tunnel while `deploy.` is unrouted is `Operator-authorizes:` a Hetzner API reboot of the Inngest host (`hcloud_server.inngest`, `POST /v1/servers/<id>/actions/reboot`); the `web-host-reboot.yml` workflow is retired.
@@ -609,7 +610,7 @@ recipe's step 4 deletes each `_PREV` key). `CF_ZONE_ID_PREV` and `CF_ACCOUNT_ID_
 this apply they are never restored (Halt).
 
 Then read the new zone's config entrypoint id (`plugins/soleur/scripts/cloudflare-readonly.sh config-entrypoint`, which
-prints the id and never a token) and post it on #12931: PR2 must re-pin `RULESET_ID` in
+prints the id and never a token) and post it on #12931: a PR must re-pin `RULESET_ID` in
 `tests/scripts/lib/inngest-public-sdk-url-preflight.sh` to it, so the public `sdk_url` replace preflight passes again.
 
 ### Step 3: the 0b swap, then `zone-rest` rehearsal and apply
@@ -973,11 +974,12 @@ still matches, a record the apply never reached plans the admitted `import-norma
 the remainder. An apply that fails after the forget says the same in its refusal line: fix forward and re-dispatch,
 never restore from the backup.
 
-The off-by-default flags `cf_load_balancing_enabled`, `cf_zone_plan_pro` and `cf_zone_dnssec_enabled` are locked to
-`false` by `variables.tf` validations (CTO ruling D9). PR2 deleted the `cf_migration_import_app` validation by that same
-procedure; only the tunnel phase's plan passes `-var=cf_migration_import_app=true`, and `cf_r2_account_id`
+The off-by-default flags `cf_zone_plan_pro` and `cf_zone_dnssec_enabled` are locked to `false` by `variables.tf`
+validations (CTO ruling D9). `cf_load_balancing_enabled` is true by default since #12983, which deleted its validation by
+that procedure; its objects are created by dispatch only (`cf-lb-a-record-gaplessness-verify.md`, "Fresh create on the
+Soleur account"), and the drift issue's "run terraform apply locally" advice does not apply to its four addresses. PR2 deleted the `cf_migration_import_app` validation the same way; only the tunnel phase's plan passes `-var=cf_migration_import_app=true`, and `cf_r2_account_id`
 is pinned to the legacy account. Never fix a red by overriding one: turning a flag on is a reviewed PR that deletes its
-validation (Load Balancing #12983, DNSSEC #12982).
+validation (DNSSEC #12982).
 
 - **Is the forget committed?** It is a fact of the whole migration, never of one run's log: a re-dispatch after a
   committed forget prints `removed=0` and no `backup=uploaded`, so this run's log alone never answers it. The forget is

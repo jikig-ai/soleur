@@ -28,7 +28,7 @@ import { renderApprovalView } from "./render";
 import { canSeeAction, isVerifiedRequester, type RequesterLabelFn } from "./card-visibility";
 import { hasWaiter } from "./waiters";
 import { listLiveApprovals, type ApprovalRpcClient } from "./service";
-import { isApprovalRequiredTool } from "./tools";
+import { CREDENTIAL_VEND_TOOL, isToolCallApprovalTool } from "./tools";
 
 export interface ReemitArgs {
   userId: string;
@@ -56,7 +56,7 @@ export interface ReemitArgs {
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 function asCanonical(v: unknown): CanonicalAction | null {
-  if (!isObj(v) || v.v !== CANONICAL_VERSION || typeof v.tool !== "string" || !isApprovalRequiredTool(v.tool) || !isObj(v.fields)) return null;
+  if (!isObj(v) || v.v !== CANONICAL_VERSION || typeof v.tool !== "string" || !isToolCallApprovalTool(v.tool) || !isObj(v.fields)) return null;
   return v as unknown as CanonicalAction;
 }
 
@@ -107,6 +107,9 @@ export async function reemitLiveApprovals(a: ReemitArgs): Promise<number> {
     const live = await listLiveApprovals(a.client(), a.conversationId);
     for (const { approval, requestCount } of live) {
       if (approval.status !== "pending" && approval.status !== "approved") continue;
+      // A credential-vend row (#11637) has no card in PR-1: skip it before reading its action, so it fires no
+      // `reattachFailed` op and never stops the later cards of the conversation.
+      if (approval.tool_name === CREDENTIAL_VEND_TOOL) continue;
       // The row's own workspace decides whether the flow is on for it (a conversation's rows can sit in another workspace
       // than the one the attaching session is bound to).
       if (!(await enabledFor(approval.workspace_id))) continue;
