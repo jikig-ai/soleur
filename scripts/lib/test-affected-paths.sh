@@ -5329,6 +5329,15 @@ AFFECTED_APPS_WEB_PLATFORM_INFRA_INNGEST_LUKS_SOLE_COPY_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
+# apps/web-platform/infra/host-kernel-marker (#13157, Guard 1) — every --role web case also runs the bastion emitter
+# through a variable ($BKM), which neither argv nor the name stem reaches: an emitter edit must re-run the parity rows.
+AFFECTED_APPS_WEB_PLATFORM_INFRA_HOST_KERNEL_MARKER_PATHS=(
+  "apps/web-platform/infra/bastion-kernel-marker.sh"
+  "apps/web-platform/infra/host-kernel-marker.sh"
+  "apps/web-platform/infra/host-kernel-marker.test.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+
 
 
 # scripts/health-colo-capture-12846 (#12846): the probe names the runbook it sends the operator to, so a runbook edit

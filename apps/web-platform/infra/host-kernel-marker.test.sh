@@ -13,8 +13,14 @@
 # /proc/uptime and the reboot-required marker. The seams are honoured only under HKM_TEST=1; a row proves they are
 # inert without it. Every kernel string is SYNTHESIZED (9.9.9-...): no real version or host name appears here.
 #
-# SANDBOX COPY. The three helper files are resolved by BASENAME next to this suite, never by a repo path, so a copy of
-# the four files in an empty directory runs green (a row does exactly that). No `knowledge-base/` path is read.
+# SANDBOX COPY. The helper files are resolved by BASENAME next to this suite, never by a repo path, so a copy of
+# the five files in an empty directory runs green (a row does exactly that). No `knowledge-base/` path is read.
+#
+# BASTION PARITY (#13157, Guard 1). The bastion emitter (bastion-kernel-marker.sh) copies this collector's measurement
+# logic because the bastion has no journald-to-Better-Stack path. EVERY `run_hkm --role web` case below also runs the
+# emitter under the same fixture (a copy of it, so the collector's apt.calls stays its own) with a 202 curl stub, and
+# the parity rows at the end require: the same line with role=web -> role=bastion, the same apt invocation, exit 0,
+# and a parity run for every web run (a case that runs only the collector reds the count).
 #
 # ANTI-VACUITY. `cases` is incremented at the CALL SITE of every assertion helper, independently of pass()/fail(), so a
 # neutered verdict helper cannot keep the floor satisfied; the floor and the passes+fails==cases identity are reported
@@ -24,6 +30,7 @@ set -uo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SUT="$SCRIPT_DIR/host-kernel-marker.sh"
+BKM="$SCRIPT_DIR/bastion-kernel-marker.sh"
 SVC="$SCRIPT_DIR/host-kernel-marker.service"
 TMR="$SCRIPT_DIR/host-kernel-marker.timer"
 
@@ -147,7 +154,16 @@ OUT
 esac
 exit 0
 STUB
-chmod +x "$STUBS/uname" "$STUBS/hostname" "$STUBS/apt-get"
+# The bastion emitter's transport: a 202 answer, token and body discarded (bastion-kernel-marker.test.sh owns transport).
+cat > "$STUBS/curl" <<'STUB'
+#!/usr/bin/env bash
+cat > /dev/null
+printf '202'
+STUB
+chmod +x "$STUBS/uname" "$STUBS/hostname" "$STUBS/apt-get" "$STUBS/curl"
+FXB="$WORK/fxb"; assert_fixture_dir "$FXB"
+printf 'LOGS_TOKEN=FixtureParityTok3n\nLOGS_INGEST_URL=https://s0000001.logs-fixture.test/\n' > "$WORK/bkm.env"
+WEB_RUNS=0; PARITY_RUNS=0; PARITY_LINE_BAD=(); PARITY_APT_BAD=(); PARITY_RC_BAD=()
 
 reset_fx() {
   rm -f "$FX"/*
@@ -160,13 +176,35 @@ reset_fx() {
 }
 
 # run_hkm <args...>: stdout -> OUT, stderr -> ERR, exit -> RC. The caller PATH is a decoy: the collector must set its own.
+# HKM_ELAPSED is the collector's own wall time (the timing rows read it, not the parity run's). For `--role web` the
+# bastion emitter then runs on a copy of the same fixture (bastion_parity).
 run_hkm() {
+  local t0="$SECONDS"
+  [[ "$#" -eq 2 && "$1" == --role && "$2" == web ]] && { rm -rf "$FXB"; mkdir -p "$FXB"; cp -a "$FX/." "$FXB/"; }
   OUT="$(env -i PATH=/nonexistent-caller-path HOME=/nonexistent LC_ALL=C.UTF-8 \
     HKM_TEST=1 HKM_FX="$FX" HKM_STUB_BIN_DIR="$STUBS" HKM_PROC_UPTIME="$FX/uptime" \
     HKM_REBOOT_FILE="${HKM_REBOOT_FILE_OVERRIDE:-$FX/reboot-required}" HKM_APT_TIMEOUT_S="${HKM_APT_TIMEOUT_OVERRIDE:-1}" \
     "$BASH" "$SUT" "$@" 2> "$WORK/stderr")"
   RC=$?
   ERR="$(cat "$WORK/stderr")"
+  HKM_ELAPSED=$((SECONDS - t0))
+  if [[ "$#" -eq 2 && "$1" == --role && "$2" == web ]]; then
+    WEB_RUNS=$((WEB_RUNS + 1))
+    bastion_parity
+  fi
+}
+# bastion_parity: the emitter on the copied fixture, the same seams remapped from $FX to $FXB; records, never asserts.
+bastion_parity() {
+  local reboot="${HKM_REBOOT_FILE_OVERRIDE:-$FX/reboot-required}" bout brc
+  bout="$(env -i PATH=/nonexistent-caller-path HOME=/nonexistent LC_ALL=C.UTF-8 \
+    BKM_TEST=1 HKM_FX="$FXB" BKM_STUB_BIN_DIR="$STUBS" BKM_ENV_FILE="$WORK/bkm.env" HKM_PROC_UPTIME="$FXB/uptime" \
+    HKM_REBOOT_FILE="${reboot/#$FX/$FXB}" HKM_APT_TIMEOUT_S="${HKM_APT_TIMEOUT_OVERRIDE:-1}" \
+    "$BASH" "$BKM" 2> /dev/null)"
+  brc=$?
+  PARITY_RUNS=$((PARITY_RUNS + 1))
+  [[ "$bout" == "${OUT/ role=web / role=bastion }" ]] || PARITY_LINE_BAD+=("run $WEB_RUNS: collector [$OUT] bastion [$bout]")
+  [[ "$(grep '^ARGS=' "$FX/apt.calls" 2> /dev/null)" == "$(grep '^ARGS=' "$FXB/apt.calls" 2> /dev/null)" ]] || PARITY_APT_BAD+=("run $WEB_RUNS")
+  [[ "$brc" -eq 0 ]] || PARITY_RC_BAD+=("run $WEB_RUNS: rc=$brc")
 }
 
 WEB_RE='^SOLEUR_HOST_KERNEL v=1 role=(web|inngest) kernel=(unreadable|[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[a-z0-9-]+) uptime_s=([0-9]+|unknown) reboot_required=(0|1|unknown) sec_updates=([0-9]+|unknown)$'
@@ -294,9 +332,8 @@ eq "failing apt: exit 0" "$RC" "0"
 [[ "$OUT" == *" sec_updates=unknown" ]] && R=0 || R=1; ok "failing apt -> sec_updates=unknown even with Inst lines on stdout" "$R"
 
 reset_fx; printf 'hang\n' > "$FX/apt.mode"
-START="$SECONDS"
 run_hkm --role web
-ELAPSED=$((SECONDS - START))
+ELAPSED="$HKM_ELAPSED"
 eq "timing-out apt: exit 0" "$RC" "0"
 [[ "$OUT" == *" sec_updates=unknown" ]] && R=0 || R=1; ok "timing-out apt -> sec_updates=unknown" "$R"
 ok "timing-out apt is bounded (well under the stub's 30 s sleep)" "$([[ "$ELAPSED" -lt 15 ]] && echo 0 || echo 1)"
@@ -304,9 +341,8 @@ grammar_ok web "$OUT"; ok "timing-out apt: the line is still grammatical" $?
 
 # A hang that ignores TERM: bounded only by `timeout -k 2` (KILL after 2 s). Without -k the stub runs its full 25 s, far past the bound below.
 reset_fx; printf 'hangterm\n' > "$FX/apt.mode"
-START="$SECONDS"
 run_hkm --role web
-ELAPSED=$((SECONDS - START))
+ELAPSED="$HKM_ELAPSED"
 eq "TERM-ignoring apt: exit 0" "$RC" "0"
 [[ "$OUT" == *" sec_updates=unknown" ]] && R=0 || R=1; ok "TERM-ignoring apt -> sec_updates=unknown" "$R"
 ok "TERM-ignoring apt is bounded by the KILL escalation (elapsed ${ELAPSED}s, bound 10 s; the stub itself runs 25 s)" "$([[ "$ELAPSED" -lt 10 ]] && echo 0 || echo 1)"
@@ -405,10 +441,17 @@ no "timer: no OnUnitActiveSec (cadence is the calendar, not drift)" "$(grep -qE 
 no "timer: no template specifier" "$(grep -qE '%[iIn]' "$TMR"; echo $?)"
 ok "no file in the set is a systemd template (no '@' in a name)" "$([[ "$(basename "$SUT")$(basename "$SVC")$(basename "$TMR")" != *@* ]] && echo 0 || echo 1)"
 
-echo "=== sandbox copy: the four files run green from an empty directory ==="
+echo "=== bastion parity: every --role web case ran both programs and they agree (Guard 1) ==="
+ok "parity: at least 20 --role web cases ran (the case set did not shrink; measured 26)" "$([[ "$WEB_RUNS" -ge 20 ]] && echo 0 || echo 1)"
+eq "parity: every --role web case also ran the bastion emitter" "$PARITY_RUNS" "$WEB_RUNS"
+eq "parity: the bastion line equals the collector's with role=web -> role=bastion, in every case" "${PARITY_LINE_BAD[*]:-}" ""
+eq "parity: the bastion emitter invoked apt-get exactly as the collector did, in every case" "${PARITY_APT_BAD[*]:-}" ""
+eq "parity: the bastion emitter exited 0 under a 202 answer, in every case" "${PARITY_RC_BAD[*]:-}" ""
+
+echo "=== sandbox copy: the five files run green from an empty directory ==="
 if [[ "${HKM_TEST_SANDBOXED:-0}" != 1 ]]; then
   SBX="$WORK/sandbox"; assert_fixture_dir "$SBX"; mkdir -p "$SBX"
-  cp "$SUT" "$SBX/"; cp "$SVC" "$SBX/"; cp "$TMR" "$SBX/"
+  cp "$SUT" "$SBX/"; cp "$SVC" "$SBX/"; cp "$TMR" "$SBX/"; cp "$BKM" "$SBX/"
   cp "$SCRIPT_DIR/host-kernel-marker.test.sh" "$SBX/host-kernel-marker.test.sh"
   ( cd "$SBX" && HKM_TEST_SANDBOXED=1 HKM_ORIG_SUT="$SUT" TMPDIR="$WORK" bash ./host-kernel-marker.test.sh > "$WORK/sandbox.log" 2>&1 )
   SBX_RC=$?
@@ -417,19 +460,19 @@ if [[ "${HKM_TEST_SANDBOXED:-0}" != 1 ]]; then
 else
   # Sandbox child: same row count as the parent, so one literal floor covers both. These two rows prove the child really ran the COPIES, alone in its directory.
   no "sandbox child: the collector under test is a copy, not the repo original" "$([[ -n "${HKM_ORIG_SUT:-}" && "$SUT" -ef "$HKM_ORIG_SUT" ]] && echo 0 || echo 1)"
-  eq "sandbox child: the directory holds exactly the four files" "$(cd "$SCRIPT_DIR" && ls | tr '\n' ' ')" "host-kernel-marker.service host-kernel-marker.sh host-kernel-marker.test.sh host-kernel-marker.timer "
+  eq "sandbox child: the directory holds exactly the five files" "$(cd "$SCRIPT_DIR" && ls | tr '\n' ' ')" "bastion-kernel-marker.sh host-kernel-marker.service host-kernel-marker.sh host-kernel-marker.test.sh host-kernel-marker.timer "
 fi
 
 echo "=== static: no durable real-world strings ==="
 no "suite/script carry no kernel-shaped string outside the synthesized 9.9.9 family" \
-  "$(grep -hoE '[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[a-z]+' "$SUT" "$SVC" "$TMR" "${BASH_SOURCE[0]}" | grep -vE '^9\.9\.9-' > /dev/null; echo $?)"
+  "$(grep -hoE '[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[a-z]+' "$SUT" "$SVC" "$TMR" "$BKM" "${BASH_SOURCE[0]}" | grep -vE '^9\.9\.9-' > /dev/null; echo $?)"
 
 echo
 # MIN_CASES is the measured count, parent and sandbox child alike (the child runs two sandbox-only rows where the parent runs the two sandbox-copy
 # rows, so one literal holds for both). It is a `-lt` floor, so only a REMOVED assertion trips it (an added one does not): it bounds shrinkage, not growth,
 # and must be moved up by hand when rows are added. A literal bound directly above its floor (the vacuity ratchet builds its
 # mutant from that shape); the floor is a direct printf + exit 1, never routed through fail().
-MIN_CASES=176
+MIN_CASES=181
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'host-kernel-marker: FAIL (only %d assertions ran; floor %d - the suite may have been truncated)\n' "$cases" "$MIN_CASES" >&2
   exit 1
