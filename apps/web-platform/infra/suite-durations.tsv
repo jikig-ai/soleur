@@ -2,7 +2,7 @@
 # group=infra
 # generated-from-runs=durations:suite-durations.tsv
 # default-weight-ms=4000
-# generated-at=2026-11-28T09:55:36Z
+# generated-at=2026-12-02T19:43:57Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=a9e728441a89f73acb96597548e71659f68fa791c144a812f3902f15fc40a68e
 apps/web-platform/infra/apex-single-node-replace-mutation.test.sh	15000	measured
@@ -159,6 +159,7 @@ apps/web-platform/infra/run-registered-suites.test.sh	309000	measured
 apps/web-platform/infra/sandbox-canary-soak.test.sh	1000	measured
 apps/web-platform/infra/scripts/gen-github-egress-cidr.test.sh	7500	measured
 apps/web-platform/infra/scripts/sigpipe-triage-feasibility.test.sh	2500	measured
+apps/web-platform/infra/scripts/sync-ci-ssh-access-token.test.sh	4000	floor
 apps/web-platform/infra/seo-redirect-monitors.test.sh	0	measured
 apps/web-platform/infra/server-tf-set-e.test.sh	0	measured
 apps/web-platform/infra/soleur-host-bootstrap-observability.test.sh	1000	measured

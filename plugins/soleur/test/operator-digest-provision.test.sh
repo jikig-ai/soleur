@@ -85,8 +85,21 @@ if [[ -f "${set_dir}/gh.argv" ]] && grep -qF "$SENTINEL" "${set_dir}/gh.argv"; t
 # --- #13331: the script writes only with --apply ---------------------------------------------
 # Every stub logs its argv to one file. A refusal must leave that file empty: rc 64 alone is not
 # the property (a gate that called gh first and exited 64 afterwards would satisfy it).
+# Canonical fixture-dir guard (byte-identical to plugins/soleur/test/test-helpers.sh); the relative-path
+# ratchet recognises only this executed statement before a write into a fixture root.
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
 make_logbin() {  # <dir>
   local dir="$1" t
+  assert_fixture_dir "$dir"
   mkdir -p "$dir"
   for t in gh doppler; do
     cat > "$dir/$t" <<EOF
@@ -122,7 +135,13 @@ gate "-h prints usage" 0 empty -h
 # the property is that --apply gets past the gate to the first gh/doppler call.
 gate "--apply reaches gh/doppler" any nonempty --apply
 XFLAG=-x gate "--apply under xtrace refuses with 78" 78 empty --apply
-if [[ "$gate_rows" -lt 7 ]]; then bad "anti-vacuity: only ${gate_rows} gate row(s) ran"; fi
+# Floor: a literal bound adjacent to the test and a direct exit, so a neutered bad() cannot
+# disarm it (guard-vacuity-floor.test.sh builds a mutant from exactly this block).
+PROVISION_GATE_MIN_ROWS=7
+if [[ "$gate_rows" -lt "$PROVISION_GATE_MIN_ROWS" ]]; then
+  printf 'FAIL anti-vacuity: only %s gate row(s) ran, floor is %s\n' "$gate_rows" "$PROVISION_GATE_MIN_ROWS" >&2
+  exit 1
+fi
 
 echo "=== operator-digest-provision: ${pass} passed, ${fail} failed ===" >&2
 [[ "$fail" == 0 ]]
