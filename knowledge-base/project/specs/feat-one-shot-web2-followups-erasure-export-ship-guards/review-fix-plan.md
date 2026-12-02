@@ -57,3 +57,6 @@ change below ships as **migration 196** in this PR, never an in-place edit of 19
 - Perf: disk cap on materialization → mitigated by X1 narrowing; follow-up issue for streaming export.
 - Perf: orphan sweep batched RPC → follow-up (reads only, N small today).
 - D4(i) requested_at reset: no change (CTO).
+
+## Filed follow-ups (2026-12-02)
+#13418 (F1 kept-workspace erasure, blocks #13388 reap) · #13419 (F2 delete dialog) · #13420 (F4 joined-workspace export) · #13421 (host registry) · #13422 (R5 dns/default-weight paths) · #13423 (worktree removal paths) · #13424 (merge-hook trigger parity) · #13425 (deploy-skew request rows) · #13426 (loop/root cleanup) · #13427 (streaming export)
