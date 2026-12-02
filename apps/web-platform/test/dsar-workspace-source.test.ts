@@ -41,10 +41,12 @@ vi.mock("@/server/observability", async (importOriginal) => ({
 
 import {
   DSAR_EXPORT_TEMP_MAX_AGE_MS,
+  DSAR_EXPORT_TEMP_REAPER_INTERVAL_MS,
   STORE_FETCH_ATTEMPTS,
   WorkspaceSourceUnavailableError,
   classifyStoreFetchError,
   dsarExportTempRoot,
+  isStoreRepositoryMissing,
   reapStaleDsarExportTempDirs,
   resolveDsarWorkspaceSource,
   runDsarExportTempReaperOnce,
@@ -54,7 +56,7 @@ import {
   type DsarWorkspaceSourceDeps,
 } from "@/server/dsar-workspace-source";
 import { JOB_HARD_TIMEOUT_MS } from "@/server/dsar-export";
-import { GitDataAuthorizationError } from "@/server/git-data-client";
+import { EXPORT_FETCH_TIMEOUT_MS, GitDataAuthorizationError, exportFetchRefspec } from "@/server/git-data-client";
 import { workspaceTenantDenyRoots } from "@/server/workspace-resolver";
 
 let root = "";
@@ -71,6 +73,9 @@ interface LeaseRow {
 let leaseRows: LeaseRow[] = [];
 let workspaceRows: { id: string }[] = [];
 let leaseError: unknown = null;
+let workspaceError: unknown = null;
+let memberRows: { user_id: string }[] = [];
+let memberError: unknown = null;
 const db: DsarSourceDb = {
   from(table: string) {
     return {
@@ -78,7 +83,8 @@ const db: DsarSourceDb = {
         return {
           eq: async () => {
             if (table === "worktree_write_lease") return { data: leaseError ? null : leaseRows, error: leaseError };
-            if (table === "workspaces") return { data: workspaceRows, error: null };
+            if (table === "workspaces") return { data: workspaceError ? null : workspaceRows, error: workspaceError };
+            if (table === "workspace_members") return { data: memberError ? null : memberRows, error: memberError };
             throw new Error(`unexpected table ${table}`);
           },
         };
@@ -175,6 +181,9 @@ beforeEach(() => {
   leaseRows = [];
   workspaceRows = [{ id: SUBJECT }];
   leaseError = null;
+  workspaceError = null;
+  memberRows = [{ user_id: SUBJECT }];
+  memberError = null;
 });
 
 afterEach(() => {
@@ -186,22 +195,29 @@ const reportedOps = () => reportSilentFallback.mock.calls.map((c) => (c[1] as { 
 
 // ---- the decision --------------------------------------------------------------------------------------------------
 
+/** The store verdict: `co` co-member worktrees excluded (null = unknown), `noSaved` = a missing repository is a named skip. */
+const store = (co: number | null = 0, noSaved = false) => ({
+  kind: "store",
+  coMemberWorktrees: co,
+  repoMissingMeansNoSavedWorkspace: noSaved,
+});
+
 describe("resolveDsarWorkspaceSource — which copy is complete", () => {
   it("(a) no local dir, store enabled → the store", async () => {
     leaseRows = [live(SUBJECT, "web-2")];
-    expect(await resolveDsarWorkspaceSource(SUBJECT, deps())).toEqual({ kind: "store" });
+    expect(await resolveDsarWorkspaceSource(SUBJECT, deps())).toEqual(store());
   });
 
   it("(b) Guard 7 row 4: a local dir this host does NOT hold the live lease for → the store, not the stale local tree", async () => {
     makeLocalCopy(worktreeRoot(), { "stale.md": "old" });
     leaseRows = [live(SUBJECT, "web-2")];
-    expect(await resolveDsarWorkspaceSource(SUBJECT, deps())).toEqual({ kind: "store" });
+    expect(await resolveDsarWorkspaceSource(SUBJECT, deps())).toEqual(store());
   });
 
   it("(b') a local dir whose only lease is tombstoned (no live owner) → the store", async () => {
     makeLocalCopy(worktreeRoot(), { "x.md": "x" });
     leaseRows = [tombstoned(SUBJECT, THIS_HOST)];
-    expect(await resolveDsarWorkspaceSource(SUBJECT, deps())).toEqual({ kind: "store" });
+    expect(await resolveDsarWorkspaceSource(SUBJECT, deps())).toEqual(store());
   });
 
   it("(c) a local dir plus the live lease on this host → the local working copy", async () => {
@@ -213,16 +229,32 @@ describe("resolveDsarWorkspaceSource — which copy is complete", () => {
   it("(e2) Guard 7 row 4b: this host holds the live lease on one worktree but not the other → the store", async () => {
     makeLocalCopy(worktreeRoot(), { "a.md": "a" });
     leaseRows = [live(SUBJECT, THIS_HOST), live(WT_OTHER, "web-2")];
-    expect(await resolveDsarWorkspaceSource(SUBJECT, deps())).toEqual({ kind: "store" });
+    expect(await resolveDsarWorkspaceSource(SUBJECT, deps())).toEqual(store(1));
     // order-independence: the non-held worktree first
     leaseRows = [live(WT_OTHER, "web-2"), live(SUBJECT, THIS_HOST)];
-    expect(await resolveDsarWorkspaceSource(SUBJECT, deps())).toEqual({ kind: "store" });
+    expect(await resolveDsarWorkspaceSource(SUBJECT, deps())).toEqual(store(1));
   });
 
-  it("a lease read error never proves the local copy complete → the store", async () => {
+  it("(X1) a co-member's lease row, even tombstoned and on this host, keeps the shared local copy out → the store", async () => {
+    makeLocalCopy(worktreeRoot(), { "a.md": "a" });
+    leaseRows = [live(SUBJECT, THIS_HOST), tombstoned(WT_OTHER, THIS_HOST), tombstoned(WT_OTHER, "web-2")];
+    expect(await resolveDsarWorkspaceSource(SUBJECT, deps())).toEqual(store(1));
+  });
+
+  it("(X1) another member of the workspace keeps the shared local copy out → the store; a membership read error too", async () => {
+    makeLocalCopy(worktreeRoot(), { "a.md": "a" });
+    leaseRows = [live(SUBJECT, THIS_HOST)];
+    memberRows = [{ user_id: SUBJECT }, { user_id: WT_OTHER }];
+    expect(await resolveDsarWorkspaceSource(SUBJECT, deps())).toEqual(store(0));
+    memberRows = [{ user_id: SUBJECT }];
+    memberError = { message: "boom" };
+    expect(await resolveDsarWorkspaceSource(SUBJECT, deps())).toEqual(store(0));
+  });
+
+  it("a lease read error never proves the local copy complete → the store, co-member count unknown", async () => {
     makeLocalCopy(worktreeRoot(), { "a.md": "a" });
     leaseError = { message: "boom" };
-    expect(await resolveDsarWorkspaceSource(SUBJECT, deps())).toEqual({ kind: "store" });
+    expect(await resolveDsarWorkspaceSource(SUBJECT, deps())).toEqual(store(null));
   });
 
   it("(d3) Guard 7 row 4c: store disabled on this host and local files present → the local path is read", async () => {
@@ -231,9 +263,18 @@ describe("resolveDsarWorkspaceSource — which copy is complete", () => {
     expect(await resolveDsarWorkspaceSource(SUBJECT, deps())).toEqual({ kind: "local", path: dir });
   });
 
+  it("(X1) store disabled, local files present, another member → a named skip (the shared copy cannot be scoped)", async () => {
+    vi.stubEnv("GIT_DATA_STORE_ENABLED", "false");
+    makeLocalCopy(workspacesRoot(), { "keep.md": "k" });
+    memberRows = [{ user_id: SUBJECT }, { user_id: WT_OTHER }];
+    expect(await resolveDsarWorkspaceSource(SUBJECT, deps())).toEqual({ kind: "none_store_disabled", reason: "shared_with_members" });
+    memberError = { message: "boom" };
+    expect(await resolveDsarWorkspaceSource(SUBJECT, deps())).toEqual({ kind: "membership_unreadable" });
+  });
+
   it("(d3) store disabled and no local path, the workspace exists → none_store_disabled", async () => {
     vi.stubEnv("GIT_DATA_STORE_ENABLED", "false");
-    expect(await resolveDsarWorkspaceSource(SUBJECT, deps())).toEqual({ kind: "none_store_disabled" });
+    expect(await resolveDsarWorkspaceSource(SUBJECT, deps())).toEqual({ kind: "none_store_disabled", reason: "store_disabled" });
   });
 
   it("(e) must-PASS: no workspace row, never a lease, no local dir → none (store enabled or not)", async () => {
@@ -244,17 +285,34 @@ describe("resolveDsarWorkspaceSource — which copy is complete", () => {
     expect(reportSilentFallback).not.toHaveBeenCalled();
   });
 
-  it("(e) a workspace row with no lease and no local dir is NOT none: the store is read", async () => {
-    expect(await resolveDsarWorkspaceSource(SUBJECT, deps())).toEqual({ kind: "store" });
+  it("(e) a workspace row with no lease and no local dir is NOT none: the store is read (a missing repository = no saved workspace)", async () => {
+    expect(await resolveDsarWorkspaceSource(SUBJECT, deps())).toEqual(store(0, true));
+  });
+
+  it("(X2) a workspaces read error is never none: the store is read", async () => {
+    workspaceRows = [];
+    workspaceError = { message: "boom" };
+    expect(await resolveDsarWorkspaceSource(SUBJECT, deps())).toEqual(store(0, true));
+  });
+
+  it("(X2) a missing repository is a named skip only with no lease row and no local dir", async () => {
+    leaseRows = [tombstoned(SUBJECT, "web-2")];
+    expect(await resolveDsarWorkspaceSource(SUBJECT, deps())).toEqual(store(0, false));
+    leaseRows = [];
+    leaseError = { message: "boom" };
+    expect(await resolveDsarWorkspaceSource(SUBJECT, deps())).toEqual(store(null, false));
+    leaseError = null;
+    makeLocalCopy(worktreeRoot(), { "a.md": "a" });
+    expect(await resolveDsarWorkspaceSource(SUBJECT, deps())).toEqual(store(0, false));
   });
 });
 
 // ---- the store build (real git) ------------------------------------------------------------------------------------
 
 describe("withDsarWorkspaceSource — store build, real git", () => {
-  it("(a) Guard 7 row 3: every worktree and branch is materialized, rescue tips included", async () => {
+  it("(a) Guard 7 row 3: every branch of the subject's own namespace is materialized, rescue tips included", async () => {
     pushToStore(SUBJECT, "main", { "notes/a.md": "subject main" });
-    pushToStore(WT_OTHER, "feat/x", { "b.md": "other feat" });
+    pushToStore(SUBJECT, "feat/x", { "b.md": "subject feat" });
     pushToStore(SUBJECT, "soleur-store-tip-aaaaaaaaaaaa", { "r.md": "rescued" });
     let seen: Record<string, string> = {};
     let source = "";
@@ -266,9 +324,43 @@ describe("withDsarWorkspaceSource — store build, real git", () => {
     expect(seen).toEqual({
       [`workspace/${SUBJECT}/main/notes/a.md`]: "subject main",
       [`workspace/${SUBJECT}/soleur-store-tip-aaaaaaaaaaaa/r.md`]: "rescued",
-      [`workspace/${WT_OTHER}/feat%2Fx/b.md`]: "other feat",
+      [`workspace/${SUBJECT}/feat%2Fx/b.md`]: "subject feat",
     });
     expect(exportTempDirs()).toEqual([]);
+  });
+
+  it("(X1, CLO) a co-member's namespace is never fetched or materialized; the count is recorded, no co-member id anywhere", async () => {
+    pushToStore(SUBJECT, "main", { "mine.md": "subject" });
+    pushToStore(WT_OTHER, "main", { "theirs.md": "co-member" });
+    pushToStore(WT_OTHER, "soleur-store-tip-bbbbbbbbbbbb", { "theirs2.md": "co-member rescue" });
+    const coMemberTip = git(root, ["--git-dir", storePath(), "rev-parse", `refs/soleur/worktrees/${WT_OTHER}/heads/main`]);
+    leaseRows = [tombstoned(SUBJECT, "web-2"), live(WT_OTHER, "web-2")];
+    let ws: DsarWorkspaceInput | null = null;
+    let files: Record<string, string> = {};
+    let exportRefs = "";
+    let coMemberObjectFetched = true;
+    await withDsarWorkspaceSource(SUBJECT, new AbortController().signal, deps(), async (w) => {
+      ws = w;
+      files = snapshot(w);
+      const repo = path.join(worktreeRoot(), exportTempDirs()[0], "repo");
+      exportRefs = git(repo, ["for-each-ref", "--format=%(refname)"]);
+      try {
+        git(repo, ["cat-file", "-e", coMemberTip]);
+      } catch {
+        coMemberObjectFetched = false;
+      }
+    });
+    expect(files).toEqual({ [`workspace/${SUBJECT}/main/mine.md`]: "subject" });
+    expect(ws!.coMemberWorktreesExcluded).toBe(1);
+    expect(exportRefs).toBe(`refs/export/${SUBJECT}/heads/main`);
+    expect(coMemberObjectFetched).toBe(false);
+    // The fetch argv names the subject's namespace only: no worktree wildcard.
+    const argv = gitTransport.mock.calls[0][0] as string[];
+    expect(argv).toContain(exportFetchRefspec(SUBJECT));
+    expect(argv.join(" ")).not.toContain("worktrees/*");
+    expect(argv.join(" ")).not.toContain(WT_OTHER);
+    const archiveText = JSON.stringify([Object.keys(files), ws!.roots.map((r) => r.archivePrefix), ws!.aliases]);
+    expect(archiveText).not.toContain(WT_OTHER);
   });
 
   it("identical trees are materialized once, under the first label in sorted order; the rest are aliases", async () => {
@@ -326,7 +418,12 @@ describe("withDsarWorkspaceSource — store build, real git", () => {
     await withDsarWorkspaceSource(SUBJECT, new AbortController().signal, deps(), async (w) => {
       ws = w;
     });
-    expect(ws).toEqual({ source: "local_working_copy", roots: [{ dir, archivePrefix: "workspace/" }], aliases: [] });
+    expect(ws).toEqual({
+      source: "local_working_copy",
+      roots: [{ dir, archivePrefix: "workspace/" }],
+      aliases: [],
+      coMemberWorktreesExcluded: 0,
+    });
     expect(gitTransport).not.toHaveBeenCalled();
   });
 
@@ -336,13 +433,14 @@ describe("withDsarWorkspaceSource — store build, real git", () => {
     await withDsarWorkspaceSource(SUBJECT, new AbortController().signal, deps(), async (w) => {
       ws = w;
     });
-    expect(ws).toEqual({ source: "none", roots: [], aliases: [] });
+    expect(ws).toEqual({ source: "none", roots: [], aliases: [], coMemberWorktreesExcluded: 0 });
     expect(reportSilentFallback).not.toHaveBeenCalled();
     expect(gitTransport).not.toHaveBeenCalled();
   });
 
-  it("(e) the workspace should exist but the store has no repository → workspace_source_unavailable, never none", async () => {
+  it("(e) a workspace that had a lease but whose store has no repository → workspace_source_unavailable, never none", async () => {
     fs.rmSync(storePath(), { recursive: true, force: true });
+    leaseRows = [tombstoned(SUBJECT, "web-2")];
     const fn = vi.fn();
     await expect(withDsarWorkspaceSource(SUBJECT, new AbortController().signal, deps(), fn)).rejects.toBeInstanceOf(
       WorkspaceSourceUnavailableError,
@@ -350,6 +448,71 @@ describe("withDsarWorkspaceSource — store build, real git", () => {
     expect(fn).not.toHaveBeenCalled();
     expect(reportedOps()).toEqual(["dsar-workspace-source-unavailable"]);
     expect(exportTempDirs()).toEqual([]);
+  });
+
+  it("(X2) no lease row, no local dir and no repository in the store → a completed export, none / no_saved_workspace", async () => {
+    fs.rmSync(storePath(), { recursive: true, force: true });
+    let ws: DsarWorkspaceInput | null = null;
+    await withDsarWorkspaceSource(SUBJECT, new AbortController().signal, deps(), async (w) => {
+      ws = w;
+    });
+    expect(ws).toEqual({ source: "none", reason: "no_saved_workspace", roots: [], aliases: [], coMemberWorktreesExcluded: 0 });
+    expect(reportSilentFallback).not.toHaveBeenCalled();
+    expect(exportTempDirs()).toEqual([]);
+  });
+
+  it("(X2) the production wrapper's missing-repository refusal is the same named skip; any other refusal stays fail-closed", async () => {
+    const wrapperMissing = () =>
+      Object.assign(new Error("Command failed: git fetch"), {
+        stderr:
+          "remote: git-data transport: repo does not exist (provision it first): '/mnt/git-data/repositories/x.git'\n" +
+          "fatal: Could not read from remote repository.",
+      });
+    let ws: DsarWorkspaceInput | null = null;
+    await withDsarWorkspaceSource(SUBJECT, new AbortController().signal, deps({ fetchStore: vi.fn(async () => { throw wrapperMissing(); }) }), async (w) => {
+      ws = w;
+    });
+    expect(ws!.source).toBe("none");
+    expect(ws!.reason).toBe("no_saved_workspace");
+
+    const frozen = () =>
+      Object.assign(new Error("Command failed: git fetch"), {
+        stderr: "remote: git-data transport: store is frozen for cutover (x present) — retry after the cutover (fail-closed)",
+      });
+    const fn = vi.fn();
+    for (const make of [frozen, () => new GitDataAuthorizationError("fetch", "not-member", "denied")]) {
+      await expect(
+        withDsarWorkspaceSource(SUBJECT, new AbortController().signal, deps({ fetchStore: vi.fn(async () => { throw make(); }) }), fn),
+      ).rejects.toBeInstanceOf(WorkspaceSourceUnavailableError);
+    }
+    expect(fn).not.toHaveBeenCalled();
+  });
+
+  it("(X3) the job's AbortSignal and the named fetch bound reach the store transport", async () => {
+    pushToStore(SUBJECT, "main", { "a.md": "a" });
+    const ac = new AbortController();
+    await withDsarWorkspaceSource(SUBJECT, ac.signal, deps(), async () => {});
+    const opts = gitTransport.mock.calls[0][3] as { timeout?: number; signal?: AbortSignal };
+    expect(opts.signal).toBe(ac.signal);
+    expect(opts.timeout).toBe(EXPORT_FETCH_TIMEOUT_MS);
+    expect(EXPORT_FETCH_TIMEOUT_MS).toBe(120_000);
+  });
+
+  it("(X1) store disabled with another member: a named skip, nothing read; a membership read error fails closed", async () => {
+    vi.stubEnv("GIT_DATA_STORE_ENABLED", "false");
+    makeLocalCopy(workspacesRoot(), { "shared.md": "s" });
+    memberRows = [{ user_id: SUBJECT }, { user_id: WT_OTHER }];
+    let ws: DsarWorkspaceInput | null = null;
+    await withDsarWorkspaceSource(SUBJECT, new AbortController().signal, deps(), async (w) => {
+      ws = w;
+    });
+    expect(ws).toEqual({ source: "none_store_disabled", reason: "shared_with_members", roots: [], aliases: [], coMemberWorktreesExcluded: null });
+    memberError = { message: "boom" };
+    const fn = vi.fn();
+    await expect(withDsarWorkspaceSource(SUBJECT, new AbortController().signal, deps(), fn)).rejects.toBeInstanceOf(
+      WorkspaceSourceUnavailableError,
+    );
+    expect(fn).not.toHaveBeenCalled();
   });
 });
 
@@ -384,7 +547,7 @@ describe("withDsarWorkspaceSource — store failures (CTO R-retry)", () => {
     expect(exportTempDirs()).toEqual([]);
   });
 
-  it("(d) the backoff total stays near two minutes even at the widest jitter", async () => {
+  it("(d) the fetch bounds plus the backoffs stay under 7 minutes even at the widest jitter", async () => {
     const delays: number[] = [];
     const fetchStore = vi.fn(async () => {
       throw transient();
@@ -396,8 +559,10 @@ describe("withDsarWorkspaceSource — store failures (CTO R-retry)", () => {
       vi.fn(),
     ).catch(() => {});
     expect(delays).toHaveLength(2);
-    // three 30 s fetch bounds + the backoffs: under 3 minutes in the worst case
-    expect(3 * 30_000 + delays.reduce((a, b) => a + b, 0)).toBeLessThan(180_000);
+    // three fetch bounds + the backoffs: under 7 minutes in the worst case, far inside the job's own hard timeout
+    const worst = STORE_FETCH_ATTEMPTS * EXPORT_FETCH_TIMEOUT_MS + delays.reduce((a, b) => a + b, 0);
+    expect(worst).toBeLessThan(7 * 60_000);
+    expect(worst).toBeLessThan(JOB_HARD_TIMEOUT_MS);
   });
 
   it("(d) a transient failure followed by a success builds the export", async () => {
@@ -442,6 +607,7 @@ describe("withDsarWorkspaceSource — store failures (CTO R-retry)", () => {
 
   it("no Sentry line carries a path or content from the temp dir (CLO L7(d))", async () => {
     fs.rmSync(storePath(), { recursive: true, force: true });
+    leaseRows = [tombstoned(SUBJECT, "web-2")];
     await withDsarWorkspaceSource(SUBJECT, new AbortController().signal, deps(), vi.fn()).catch(() => {});
     const text =
       JSON.stringify(reportSilentFallback.mock.calls) +
@@ -458,17 +624,40 @@ describe("withDsarWorkspaceSource — store failures (CTO R-retry)", () => {
     expect(classifyStoreFetchError(Object.assign(new Error("x"), { stderr: "Permission denied (publickey)." }))).toBe("non_transient");
     expect(classifyStoreFetchError(new Error("anything else"))).toBe("non_transient");
   });
+
+  it("(X7) mixed stderr: a refusal printed with transport noise is non-transient (the refusal wins)", () => {
+    const mixed = Object.assign(new Error("x"), {
+      stderr: "Connection reset by 10.0.1.20 port 22\nHost key verification failed.\nfatal: the remote end hung up unexpectedly",
+    });
+    expect(classifyStoreFetchError(mixed)).toBe("non_transient");
+    const mixed2 = Object.assign(new Error("x"), { stderr: "Connection timed out\nPermission denied (publickey)." });
+    expect(classifyStoreFetchError(mixed2)).toBe("non_transient");
+  });
+
+  it("(X2) isStoreRepositoryMissing: only a missing repository, never with a refusal, a timeout or no stderr", () => {
+    const e = (stderr: string, extra: Record<string, unknown> = {}) => Object.assign(new Error("x"), { stderr, ...extra });
+    expect(isStoreRepositoryMissing(e("remote: git-data transport: repo does not exist (provision it first): '/r/x.git'"))).toBe(true);
+    expect(isStoreRepositoryMissing(e("fatal: '/s/x.git' does not appear to be a git repository"))).toBe(true);
+    expect(isStoreRepositoryMissing(e("Host key verification failed.\nfatal: '/s/x.git' does not appear to be a git repository"))).toBe(false);
+    expect(isStoreRepositoryMissing(e("Permission denied (publickey).\nrepo does not exist (provision it first)"))).toBe(false);
+    expect(isStoreRepositoryMissing(e("does not appear to be a git repository", { killed: true, signal: "SIGTERM" }))).toBe(false);
+    expect(isStoreRepositoryMissing(e("remote: git-data transport: store is frozen for cutover"))).toBe(false);
+    expect(isStoreRepositoryMissing(new Error("does not appear to be a git repository"))).toBe(false);
+    expect(isStoreRepositoryMissing(new GitDataAuthorizationError("fetch", "not-member", "denied"))).toBe(false);
+  });
 });
 
 // ---- the stale temp reaper (CLO L7(b)) -----------------------------------------------------------------------------
 
 describe("reapStaleDsarExportTempDirs", () => {
-  it("the 2 h bound is longer than the export job's own hard timeout", () => {
-    expect(DSAR_EXPORT_TEMP_MAX_AGE_MS).toBe(2 * 60 * 60 * 1000);
+  it("(X4) a temp dir is gone within 2 h: max age 1 h 45 min plus a 15 min interval, and the age exceeds the job timeout", () => {
+    expect(DSAR_EXPORT_TEMP_MAX_AGE_MS).toBe(105 * 60 * 1000);
+    expect(DSAR_EXPORT_TEMP_REAPER_INTERVAL_MS).toBe(15 * 60 * 1000);
+    expect(DSAR_EXPORT_TEMP_MAX_AGE_MS + DSAR_EXPORT_TEMP_REAPER_INTERVAL_MS).toBeLessThanOrEqual(2 * 60 * 60 * 1000);
     expect(DSAR_EXPORT_TEMP_MAX_AGE_MS).toBeGreaterThan(JOB_HARD_TIMEOUT_MS);
   });
 
-  it("removes only .dsar-export-* dirs older than 2 h and counts them", async () => {
+  it("removes only .dsar-export-* dirs older than the max age and counts them", async () => {
     const mk = (name: string, ageMs: number) => {
       const p = path.join(worktreeRoot(), name);
       fs.mkdirSync(p);

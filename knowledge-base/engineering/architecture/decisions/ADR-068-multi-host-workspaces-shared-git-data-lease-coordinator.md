@@ -1701,19 +1701,42 @@ that copy may be absent (a host that never held the lease, or one redeployed sin
 copy left on a host that no longer holds the lease), and the export then held no workspace files, or an
 older copy, without saying so (#13366).
 
-CTO ruling Q3 and R-retry of 2026-12-02:
+CTO ruling Q3 and R-retry of 2026-12-02, narrowed by the CLO ruling of the same date on co-members:
 
-- **Local copy only under the live lease.** The export reads the local working copy only when this host
-  holds every live (non-tombstoned) worktree lease for the workspace.
-- **Otherwise the git-data store.** It fetches every `refs/soleur/worktrees/*/heads/*` tip from the shared
+- **The subject's own files only (CLO).** A worktree id is the user id (`resolveWorktreeId`), so the
+  subject's saved state is the namespace `refs/soleur/worktrees/<subject id>/heads/*`. The export fetches
+  that namespace only (`exportFetchRefspec` in `server/git-data-client.ts`), so no co-member ref or object
+  reaches the export host, and the materializer refuses any ref outside it. The local working copy is one
+  directory per workspace, shared by every member who ran a session on that host, so it is read only when
+  no lease row names another worktree and the workspace has no other member. The manifest records
+  `co_member_worktrees_excluded` (distinct co-member worktree ids among the lease rows; `null` when the
+  lease read failed); no co-member id appears in any archive path or file name.
+- **Local copy only under the live lease.** Within that rule, the export reads the local working copy only
+  when this host holds the subject's live (non-tombstoned) lease.
+- **Otherwise the git-data store.** It fetches the subject's tips, rescue heads included, from the shared
   git-data store into a temp dir `<WORKTREE_ROOT>/.dsar-export-<workspace_id>-<uuid>` (mode 0700, removed
-  in a `finally`, by a 2 h stale-dir reaper, and on account deletion), dedupes by tree, and runs it through
-  the same enumerate and redaction pipeline. The manifest records `workspace_source`; a store-built export
-  records `uncommitted_changes_not_included`.
-- **Fail, do not truncate.** A transient store failure is retried in the job (3 attempts, jittered, about
-  2 minutes). After that, or on a non-transient failure, the job fails with `workspace_source_unavailable`
-  (no archive, a Sentry event, the failure email). A store that is `unconfigured` completes with the named
-  skip `store_disabled`.
+  in a `finally`, by a stale-dir reaper that runs every 15 min with a 1 h 45 min max age, so no temp dir
+  outlives 2 h, and on account deletion), dedupes by tree, and runs it through the same enumerate and
+  redaction pipeline. The manifest records `workspace_source`; a store-built export records
+  `uncommitted_changes_not_included`. One fetch attempt is bounded at 120 s (`EXPORT_FETCH_TIMEOUT_MS`)
+  and is killed by the export job's AbortSignal.
+- **Fail, do not truncate.** A transient store failure is retried in the job (3 attempts, jittered, under
+  7 minutes in the worst case). After that, or on a non-transient failure, the job fails with
+  `workspace_source_unavailable` (no archive, a Sentry event, the failure email). One answer is not a
+  failure: when there is no lease row and no local dir and the store says the workspace has no repository,
+  nothing was ever saved, and the export completes with `workspace_source: none` and the reason
+  `no_saved_workspace`. A missing repository for a workspace that had a lease or a local dir stays
+  fail-closed.
+- **Store disabled on the export host.** When `GIT_DATA_STORE_ENABLED` is not `true` on the host that runs
+  the job (the store is never asked), the export reads the local path if it exists and the workspace has no
+  other member; otherwise it completes with `workspace_source: none_store_disabled` and the named skip
+  `store_disabled` (no local path) or `shared_with_members` (the shared copy cannot be scoped to the
+  subject). A membership read error there fails the job closed. (An earlier draft of this addendum said
+  "a store that is `unconfigured`"; the trigger is the per-host flag, not a store state.)
+- **The job row is re-read (X6).** Before the upload and before `completed`, the worker re-reads the job;
+  the `completed` and `failed` UPDATEs are conditional on `status = 'running'`. A job that left `running`
+  (the Art. 17 cascade, or another process's startup orphan reset) is not uploaded, or its uploaded
+  bundle is removed, and no email is sent for it.
 
 This is a read edge from the web application to the git-data store, over the same pinned-host-key SSH
 transport as replication (ADR-237). Checkpoint refs (`refs/checkpoints/*`) are pushed by no refspec

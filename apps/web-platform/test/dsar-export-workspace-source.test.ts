@@ -11,22 +11,70 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 
 const updates: Record<string, unknown>[] = [];
-function makeChain() {
+/** Every UPDATE on dsar_export_jobs with the filters it carried (X6: complete/failed are conditional on running). */
+const jobUpdates: { payload: Record<string, unknown>; filters: Record<string, unknown> }[] = [];
+/** The job row's status as the worker's re-reads see it; null = the row is gone. */
+let jobStatus: string | null = "running";
+/** X6: make the next conditional `completed` UPDATE match no row (the status changed between re-read and UPDATE). */
+let completeUpdateMatchesNothing = false;
+let claimRows: unknown[] = [];
+let claimCalls = 0;
+const storageRemoves: string[][] = [];
+function makeChain(table?: string) {
   const chain: Record<string, unknown> = {};
-  for (const m of ["select", "eq", "or", "in", "is", "order", "limit", "single", "maybeSingle"]) chain[m] = () => chain;
-  chain.update = (payload: Record<string, unknown>) => {
-    updates.push(payload);
+  const filters: Record<string, unknown> = {};
+  let selected: string | null = null;
+  let payload: Record<string, unknown> | null = null;
+  for (const m of ["or", "in", "is", "order", "limit", "single", "maybeSingle"]) chain[m] = () => chain;
+  chain.select = (cols?: string) => {
+    selected = cols ?? "*";
     return chain;
   };
-  chain.then = (resolve: (v: unknown) => unknown, reject: (e: unknown) => unknown) =>
-    Promise.resolve({ data: [], error: null, status: 200, statusText: "OK" }).then(resolve, reject);
+  chain.eq = (col: string, val: unknown) => {
+    filters[col] = val;
+    return chain;
+  };
+  chain.update = (p: Record<string, unknown>) => {
+    updates.push(p);
+    payload = p;
+    return chain;
+  };
+  chain.then = (resolve: (v: unknown) => unknown, reject: (e: unknown) => unknown) => {
+    let data: unknown[] = [];
+    if (table === "dsar_export_jobs" && payload) {
+      jobUpdates.push({ payload, filters: { ...filters } });
+      const forced = payload.status === "completed" && completeUpdateMatchesNothing;
+      const matches = !forced && jobStatus !== null && (filters.status === undefined || filters.status === jobStatus);
+      if (matches && filters.id !== undefined) {
+        jobStatus = String(payload.status);
+        data = [{ id: filters.id }];
+      }
+    } else if (table === "dsar_export_jobs" && selected === "status") {
+      data = jobStatus === null ? [] : [{ status: jobStatus }];
+    }
+    return Promise.resolve({ data, error: null, status: 200, statusText: "OK" }).then(resolve, reject);
+  };
   return chain;
 }
 vi.mock("@/lib/supabase/service", () => ({
   createServiceClient: () => ({
-    from: () => makeChain(),
-    rpc: () => makeChain(),
-    storage: { from: () => ({ list: async () => ({ data: [], error: null }), download: async () => ({ data: null, error: null }) }) },
+    from: (t: string) => makeChain(t),
+    rpc: (name: string) => {
+      if (name !== "claim_next_dsar_export_job") return makeChain();
+      claimCalls++;
+      const rows = claimRows;
+      return Promise.resolve({ data: rows, error: null, status: 200, statusText: "OK" });
+    },
+    storage: {
+      from: () => ({
+        list: async () => ({ data: [], error: null }),
+        download: async () => ({ data: null, error: null }),
+        remove: async (paths: string[]) => {
+          storageRemoves.push(paths);
+          return { data: [], error: null };
+        },
+      }),
+    },
   }),
   serverUrl: () => "http://localhost",
 }));
@@ -46,10 +94,12 @@ vi.mock("@/server/dsar-workspace-source", async (importOriginal) => {
 
 import {
   BundleTooLargeError,
+  __resetDsarReaperForTests,
   buildArchiveToDisk,
   dsarFailureReasonFor,
   renderDsarExportReadme,
   runExport,
+  startDsarExportReaper,
 } from "@/server/dsar-export";
 import { WorkspaceSourceUnavailableError, type DsarWorkspaceInput } from "@/server/dsar-workspace-source";
 import { dsarFailureCopy } from "@/server/notifications";
@@ -80,6 +130,12 @@ async function built(ws: DsarWorkspaceInput) {
 beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), "dsar-export-src-"));
   updates.length = 0;
+  jobUpdates.length = 0;
+  storageRemoves.length = 0;
+  jobStatus = "running";
+  completeUpdateMatchesNothing = false;
+  claimRows = [];
+  claimCalls = 0;
   sendReady.mockClear();
   sendFailed.mockClear();
   withSource.mockReset();
@@ -142,6 +198,47 @@ describe("buildArchiveToDisk — the workspace source verdict in the manifest an
     expect(renderDsarExportReadme(ws)).toMatch(/workspace files are not stored for this account/i);
   });
 
+  it("(X2) none / no_saved_workspace: a named skip in excluded_files and the manifest, and a README that says nothing was saved", async () => {
+    const ws: DsarWorkspaceInput = { source: "none", reason: "no_saved_workspace", roots: [], aliases: [], coMemberWorktreesExcluded: 0 };
+    const { manifest } = await built(ws);
+    expect(manifest.workspace_source).toBe("none");
+    expect(manifest.workspace_source_reason).toBe("no_saved_workspace");
+    expect(manifest.excluded_files).toContainEqual({ path: "workspace/", included: false, reason: "no_saved_workspace" });
+    expect(renderDsarExportReadme(ws)).toMatch(/no saved copy of your workspace files was found/i);
+  });
+
+  it("(X1) none_store_disabled / shared_with_members: a named skip, and the README says the shared folder was left out", async () => {
+    const ws: DsarWorkspaceInput = {
+      source: "none_store_disabled",
+      reason: "shared_with_members",
+      roots: [],
+      aliases: [],
+      coMemberWorktreesExcluded: null,
+    };
+    const { manifest } = await built(ws);
+    expect(manifest.workspace_source_reason).toBe("shared_with_members");
+    expect(manifest.co_member_worktrees_excluded).toBeNull();
+    expect(manifest.excluded_files).toContainEqual({ path: "workspace/", included: false, reason: "shared_with_members" });
+    expect(renderDsarExportReadme(ws)).toMatch(/shared with other members/i);
+  });
+
+  it("(X1) the manifest records co_member_worktrees_excluded (a count, 0 by default) and the README says other members' files are left out", async () => {
+    const a = tree("m1", { "x.md": "X" });
+    const ws: DsarWorkspaceInput = {
+      source: "git_data_store",
+      roots: [{ dir: a, archivePrefix: `workspace/${USER}/main/` }],
+      aliases: [],
+      coMemberWorktreesExcluded: 2,
+    };
+    const { manifest } = await built(ws);
+    expect(manifest.co_member_worktrees_excluded).toBe(2);
+    expect(manifest.workspace_source_reason).toBeNull();
+    expect(renderDsarExportReadme(ws)).toMatch(/files saved by other members of your workspace are not included/i);
+    const plain = await built({ source: "none", roots: [], aliases: [] });
+    expect(plain.manifest.co_member_worktrees_excluded).toBe(0);
+    expect(renderDsarExportReadme({ source: "none", roots: [], aliases: [] })).not.toMatch(/other members/i);
+  });
+
   it("Guard 7: every completed manifest carries exactly one workspace_source from the closed set", async () => {
     for (const source of SOURCES) {
       const dir = tree(`g-${source}`, { "f.md": "f" });
@@ -189,13 +286,23 @@ describe("buildArchiveToDisk — the workspace source verdict in the manifest an
 });
 
 describe("README and email wording (CPO C2)", () => {
-  it("no workspace_source value puts an internal term or an identifier into the README", () => {
+  it("no workspace_source value (nor skip reason, nor co-member count) puts an internal term or an identifier into the README", () => {
+    const variants: DsarWorkspaceInput[] = [];
     for (const source of SOURCES) {
       const roots = source === "git_data_store" ? [{ dir: "/x", archivePrefix: `workspace/${USER}/main/` }, { dir: "/y", archivePrefix: `workspace/${USER}/dev/` }] : [];
-      const text = renderDsarExportReadme({ source, roots, aliases: [] });
-      expect(text, source).not.toMatch(INTERNAL_TERMS);
-      expect(text, source).not.toMatch(UUID);
-      expect(text, source).toMatch(/workspace files/i);
+      variants.push({ source, roots, aliases: [] }, { source, roots, aliases: [], coMemberWorktreesExcluded: 3 });
+    }
+    variants.push(
+      { source: "none", reason: "no_saved_workspace", roots: [], aliases: [] },
+      { source: "none_store_disabled", reason: "store_disabled", roots: [], aliases: [] },
+      { source: "none_store_disabled", reason: "shared_with_members", roots: [], aliases: [], coMemberWorktreesExcluded: null },
+    );
+    for (const ws of variants) {
+      const label = `${ws.source}/${ws.reason ?? "-"}/${ws.coMemberWorktreesExcluded ?? "-"}`;
+      const text = renderDsarExportReadme(ws);
+      expect(text, label).not.toMatch(INTERNAL_TERMS);
+      expect(text, label).not.toMatch(UUID);
+      expect(text, label).toMatch(/workspace files/i);
     }
   });
 
@@ -244,5 +351,113 @@ describe("runExport — a store failure never completes an archive (CTO R-retry;
     expect(dsarFailureReasonFor(new BundleTooLargeError("x"), false)).toBe("bundle_too_large");
     expect(dsarFailureReasonFor(unavailable, false)).toBe("workspace_source_unavailable");
     expect(dsarFailureReasonFor(new Error("other"), false)).toBe("archive_error");
+  });
+});
+
+describe("runExport — the job row is re-read before upload and before complete (X6)", () => {
+  const job = { id: "22222222-3333-4444-8555-666666666666", user_id: USER, owner_session_id: "s" };
+  const objectPath = `${USER}/${job.id}.zip`;
+  const buildNone = () =>
+    withSource.mockImplementation(async (...a: unknown[]) => {
+      const fn = a[3] as (ws: DsarWorkspaceInput) => Promise<unknown>;
+      return fn({ source: "none", roots: [], aliases: [] });
+    });
+  const okUpload = () => vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("", { status: 200 }));
+
+  it("the happy path: upload, then a completed UPDATE conditional on status running, then the ready email", async () => {
+    buildNone();
+    const fetchSpy = okUpload();
+    await runExport(job);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const complete = jobUpdates.find((u) => u.payload.status === "completed");
+    expect(complete?.filters).toEqual({ id: job.id, status: "running" });
+    expect(sendReady).toHaveBeenCalledTimes(1);
+    expect(storageRemoves).toEqual([]);
+  });
+
+  it("the job stopped running while the archive was built (account deletion): no upload, no UPDATE, no email", async () => {
+    withSource.mockImplementation(async (...a: unknown[]) => {
+      const fn = a[3] as (ws: DsarWorkspaceInput) => Promise<unknown>;
+      const r = await fn({ source: "none", roots: [], aliases: [] });
+      jobStatus = "failed";
+      return r;
+    });
+    const fetchSpy = okUpload();
+    await runExport(job);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(jobUpdates).toEqual([]);
+    expect(sendReady).not.toHaveBeenCalled();
+    expect(sendFailed).not.toHaveBeenCalled();
+    expect(fs.existsSync(path.join(os.tmpdir(), "dsar-exports", `${job.id}.zip`))).toBe(false);
+  });
+
+  it("the job stopped running during the upload: the uploaded object is removed, no completed UPDATE, no email", async () => {
+    buildNone();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      jobStatus = "failed";
+      return new Response("", { status: 200 });
+    });
+    await runExport(job);
+    expect(storageRemoves).toEqual([[objectPath]]);
+    expect(jobUpdates.some((u) => u.payload.status === "completed")).toBe(false);
+    expect(sendReady).not.toHaveBeenCalled();
+    expect(sendFailed).not.toHaveBeenCalled();
+  });
+
+  it("the conditional completed UPDATE matches no row: the uploaded object is removed and no ready email is sent", async () => {
+    buildNone();
+    okUpload();
+    completeUpdateMatchesNothing = true;
+    await runExport(job);
+    expect(jobUpdates.find((u) => u.payload.status === "completed")?.filters).toEqual({ id: job.id, status: "running" });
+    expect(storageRemoves).toEqual([[objectPath]]);
+    expect(sendReady).not.toHaveBeenCalled();
+  });
+
+  it("a failure on a job that is no longer running writes nothing over it and sends no failure email", async () => {
+    jobStatus = "failed";
+    withSource.mockImplementation(async () => {
+      throw new WorkspaceSourceUnavailableError("transient", 3);
+    });
+    await runExport(job);
+    const failed = jobUpdates.find((u) => u.payload.status === "failed");
+    expect(failed?.filters).toEqual({ id: job.id, status: "running" });
+    expect(jobStatus).toBe("failed");
+    expect(sendFailed).not.toHaveBeenCalled();
+  });
+});
+
+describe("startDsarExportReaper — one export at a time per process (X5)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    __resetDsarReaperForTests();
+  });
+
+  it("a tick while an export is still running claims nothing; the next tick after it ends claims again", async () => {
+    vi.useFakeTimers();
+    let release: () => void = () => {};
+    withSource.mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          release = () => reject(new WorkspaceSourceUnavailableError("transient", 1));
+        }),
+    );
+    claimRows = [{ id: "33333333-4444-4555-8666-777777777777", user_id: USER, owner_session_id: "s" }];
+    const timer = await startDsarExportReaper();
+    try {
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(claimCalls).toBe(1);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(claimCalls).toBe(1);
+      expect(withSource).toHaveBeenCalledTimes(1);
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      claimRows = [];
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(claimCalls).toBe(2);
+    } finally {
+      clearInterval(timer);
+    }
   });
 });

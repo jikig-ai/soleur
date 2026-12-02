@@ -79,6 +79,7 @@ import {
   type DsarWorkspaceAlias,
   type DsarWorkspaceInput,
   type DsarWorkspaceRoot,
+  type DsarWorkspaceSkipReason,
   type DsarWorkspaceSourceKind,
 } from "./dsar-workspace-source";
 
@@ -221,7 +222,7 @@ export function pseudonymiseUserId(rawUserId: string, salt: Buffer): string {
 // Constants
 // ---------------------------------------------------------------------------
 
-export const JOB_HARD_TIMEOUT_MS = 30 * 60 * 1000; // 30 min (the stale temp reaper's 2 h bound must exceed it)
+export const JOB_HARD_TIMEOUT_MS = 30 * 60 * 1000; // 30 min (the stale temp reaper's max age must exceed it)
 const POLLER_INTERVAL_MS = 5 * 1000;
 const SIGNED_URL_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const STORAGE_BUCKET = "dsar-exports";
@@ -292,6 +293,16 @@ interface ManifestRoot {
   uncommitted_changes_not_included: boolean;
   /** Store labels whose tree is identical to an included one (materialized once). Empty for every other source. */
   workspace_aliases: DsarWorkspaceAlias[];
+  /**
+   * The named skip of a `none` / `none_store_disabled` source (`no_saved_workspace`, `store_disabled`,
+   * `shared_with_members`); null for a plain `none` and for a source with files.
+   */
+  workspace_source_reason: DsarWorkspaceSkipReason | null;
+  /**
+   * CLO ruling (2026-12-02): how many co-member worktrees were left out; the archive carries the subject's own files
+   * only and never a co-member's id. null when it could not be counted.
+   */
+  co_member_worktrees_excluded: number | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1760,9 +1771,10 @@ interface WorkspaceFileResult {
 
 interface WorkspaceSkip {
   archivePath: string;
-  // `store_disabled` (#13366): the store is disabled on this host and the local path is absent; one entry for the
-  // whole `workspace/` tree, recorded by buildArchiveToDisk (never by the walk).
-  reason: "symlink_rejected" | "inode_mismatch" | "store_disabled";
+  // A `DsarWorkspaceSkipReason` (#13366): a named skip of the whole `workspace/` tree (the store is disabled here, the
+  // shared local copy cannot be scoped, or nothing was ever saved); one entry, recorded by buildArchiveToDisk (never by
+  // the walk).
+  reason: "symlink_rejected" | "inode_mismatch" | DsarWorkspaceSkipReason;
 }
 
 interface WorkspaceWalkResult {
@@ -2027,8 +2039,9 @@ export async function buildArchiveToDisk(
       });
     }
   }
-  if (workspace.source === "none_store_disabled") {
-    const skip: WorkspaceSkip = { archivePath: "workspace/", reason: "store_disabled" };
+  const skipReason = workspaceSkipReason(workspace);
+  if (skipReason !== null) {
+    const skip: WorkspaceSkip = { archivePath: "workspace/", reason: skipReason };
     excluded.push({ path: skip.archivePath, included: false, reason: skip.reason });
   }
 
@@ -2093,6 +2106,9 @@ export async function buildArchiveToDisk(
     workspace_source: workspace.source,
     uncommitted_changes_not_included: workspace.source === "git_data_store",
     workspace_aliases: workspace.source === "git_data_store" ? workspace.aliases : [],
+    workspace_source_reason: skipReason,
+    co_member_worktrees_excluded:
+      workspace.coMemberWorktreesExcluded === undefined ? 0 : workspace.coMemberWorktreesExcluded,
   };
   const manifestJson = dsarStringify(manifest);
   archive.append(Buffer.from(manifestJson, "utf-8"), {
@@ -2159,6 +2175,13 @@ export async function buildArchiveToDisk(
 // manifest carries the machine-stable values; this text is what a person reads. A test sweeps every source.
 // ---------------------------------------------------------------------------
 
+/** The named skip of a verdict with no files; `none_store_disabled` without a reason is `store_disabled`. */
+function workspaceSkipReason(workspace: DsarWorkspaceInput): DsarWorkspaceSkipReason | null {
+  if (workspace.source === "none_store_disabled") return workspace.reason ?? "store_disabled";
+  if (workspace.source === "none") return workspace.reason ?? null;
+  return null;
+}
+
 export function renderDsarExportReadme(workspace: DsarWorkspaceInput): string {
   const lines = [
     "Your Soleur data export",
@@ -2190,11 +2213,29 @@ export function renderDsarExportReadme(workspace: DsarWorkspaceInput): string {
       );
       break;
     case "none":
-      lines.push("Workspace files: no workspace files exist for your account.");
+      if (workspace.reason === "no_saved_workspace") {
+        lines.push(
+          "Workspace files: your account has a workspace, but no saved copy of your workspace files was found,",
+          "so this export contains none.",
+        );
+      } else {
+        lines.push("Workspace files: no workspace files exist for your account.");
+      }
       break;
     case "none_store_disabled":
-      lines.push("Workspace files: workspace files are not stored for this account, so this export contains none.");
+      if (workspace.reason === "shared_with_members") {
+        lines.push(
+          "Workspace files: your workspace folder is shared with other members, and their files could not be",
+          "separated from yours, so this export contains none. To ask for your workspace files, write to the",
+          "address below.",
+        );
+      } else {
+        lines.push("Workspace files: workspace files are not stored for this account, so this export contains none.");
+      }
       break;
+  }
+  if ((workspace.coMemberWorktreesExcluded ?? 0) > 0) {
+    lines.push("", "Files saved by other members of your workspace are not included.");
   }
   lines.push("", "Questions: legal@jikigai.com", "");
   return lines.join("\n");
@@ -2354,6 +2395,32 @@ export async function enqueueExport(
 // runExport — orchestrate one job from claim to completed.
 // ---------------------------------------------------------------------------
 
+/**
+ * X6: whether the job row is still `running`. Something else may have moved it while the archive was built or uploaded:
+ * the Art. 17 cascade flips it to `failed` (account-delete.ts), and another process's startup orphan reset puts it back
+ * to `pending`. A read error throws (the job then fails through the conditional `failed` UPDATE).
+ */
+async function jobStillRunning(service: ReturnType<typeof createServiceClient>, jobId: string): Promise<boolean> {
+  const { data, error, status, statusText } = await service.from("dsar_export_jobs").select("status").eq("id", jobId);
+  if (error) throw new Error(`job status re-read failed: ${describeDbError(error, status, statusText)}`);
+  const row = ((data ?? []) as { status?: unknown }[])[0];
+  return row?.status === "running";
+}
+
+/** X6: remove an uploaded bundle whose job is no longer this worker's to complete (best effort, mirrored to the log). */
+async function removeUploadedBundle(
+  service: ReturnType<typeof createServiceClient>,
+  userId: string,
+  jobId: string,
+): Promise<void> {
+  try {
+    const { error } = await service.storage.from(STORAGE_BUCKET).remove([`${userId}/${jobId}.zip`]);
+    if (error) log.error({ jobId, err: error }, "DSAR abandoned bundle removal failed");
+  } catch (err) {
+    log.error({ jobId, err }, "DSAR abandoned bundle removal threw");
+  }
+}
+
 /** Exported for the #13366 failure-path test; production calls it from the poller below. */
 export async function runExport(job: {
   id: string;
@@ -2402,7 +2469,20 @@ export async function runExport(job: {
     );
     localPath = archive.localPath;
 
+    // X6: the job may have stopped being this worker's while the archive was built (account deletion, or another
+    // process's orphan reset). Then nothing is uploaded and nothing is written over the row.
+    if (!(await jobStillRunning(service, job.id))) {
+      log.info({ jobId: job.id }, "DSAR job no longer running before upload; abandoned without upload");
+      return;
+    }
+
     await uploadToStorage(expectedUserId, job.id, archive.localPath, controller.signal);
+
+    if (!(await jobStillRunning(service, job.id))) {
+      await removeUploadedBundle(service, expectedUserId, job.id);
+      log.info({ jobId: job.id }, "DSAR job no longer running after upload; uploaded bundle removed");
+      return;
+    }
 
     // AC19 — signed-URL TTL relaxation (1h -> 7d) standing reminder:
     // the compensating defences are
@@ -2418,6 +2498,7 @@ export async function runExport(job: {
     const expiresAt = new Date(Date.now() + SIGNED_URL_TTL_MS);
 
     const {
+      data: completedRows,
       error: updateErr,
       status: updateErrStatus,
       statusText: updateErrStatusText,
@@ -2430,11 +2511,19 @@ export async function runExport(job: {
         bundle_sha256: archive.sha256,
         bundle_size_bytes: archive.bytes,
       })
-      .eq("id", job.id);
+      .eq("id", job.id)
+      .eq("status", "running")
+      .select("id");
     if (updateErr) {
       throw new Error(
         `job complete update failed: ${describeDbError(updateErr, updateErrStatus, updateErrStatusText)}`,
       );
+    }
+    if ((completedRows ?? []).length === 0) {
+      // The row left `running` between the re-read and this UPDATE: the bundle is not ours to deliver.
+      await removeUploadedBundle(service, expectedUserId, job.id);
+      log.info({ jobId: job.id }, "DSAR job left running before complete; uploaded bundle removed");
+      return;
     }
 
     // Email is fire-and-forget — a Resend failure does not roll back
@@ -2447,15 +2536,23 @@ export async function runExport(job: {
     // See dsarFailureReasonFor for the reason taxonomy and the email each one selects.
     const reason = dsarFailureReasonFor(err, controller.signal.aborted);
     log.error({ jobId: job.id, err, reason }, "DSAR job failed");
-    await service
+    // X6: conditional on `running`, so a row the Art. 17 cascade already failed (or another process re-queued) is not
+    // overwritten, and its owner gets no failure email for a job that is no longer this worker's.
+    const { data: failedRows, error: failErr } = await service
       .from("dsar_export_jobs")
       .update({
         status: "failed",
         failure_reason: reason,
         completed_at: new Date().toISOString(),
       })
-      .eq("id", job.id);
-    await sendDsarExportFailedEmail(expectedUserId, job.id, reason);
+      .eq("id", job.id)
+      .eq("status", "running")
+      .select("id");
+    if (!failErr && (failedRows ?? []).length === 0) {
+      log.info({ jobId: job.id, reason }, "DSAR job failed after it left running; no row written, no email");
+    } else {
+      await sendDsarExportFailedEmail(expectedUserId, job.id, reason);
+    }
   } finally {
     clearTimeout(timeoutHandle);
     if (localPath) {
@@ -2501,7 +2598,12 @@ export async function startDsarExportReaper(): Promise<NodeJS.Timeout> {
     log.error({ err }, "DSAR orphan reset threw at startup");
   }
 
+  // X5: one export at a time per process. A tick that fires while an export is still running (an export can take far
+  // longer than the 5 s interval) returns before claiming, so jobs never pile up concurrently on one host.
+  let inFlight = false;
   const timer = setInterval(async () => {
+    if (inFlight) return;
+    inFlight = true;
     try {
       const service = createServiceClient();
       const { data, error, status, statusText } = await service.rpc(
@@ -2525,6 +2627,8 @@ export async function startDsarExportReaper(): Promise<NodeJS.Timeout> {
       await runExport(rows[0]);
     } catch (err) {
       log.error({ err }, "DSAR reaper tick threw");
+    } finally {
+      inFlight = false;
     }
   }, POLLER_INTERVAL_MS);
 
