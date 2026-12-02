@@ -543,7 +543,7 @@ $1"; }
   the step 3 state-pull command loads only `AWS_*` and the `lb` wrapper runs only the Cloudflare prelude, so run this read as written, not through either; the newest row per host; it is logged once per start, so widen `--since` if a host has none, and no row is unread,
   which is a stop). If it is enabled (as on 2026-12-02), the window is a re-pause under the second exception of
   `git-data-luks-cutover-5274.md`, "Quiet window before the flip" (RF8: a deliberate deploy re-pauses first), and it ends only by
-  one exit path (items 1 to 8, listed under step 6) of the CTO ruling of 2026-12-02 on #12983 (https://github.com/jikig-ai/soleur/issues/12983#issuecomment-7339646144). Ruled by CTO agent, 2026-12-02. The cost: a
+  one exit path (items 1 to 8, listed under step 6) of the CTO ruling of 2026-12-02 on #12983 (<https://github.com/jikig-ai/soleur/issues/12983#issuecomment-7339646144>). Ruled by CTO agent, 2026-12-02. The cost: a
   refused message is not persisted, and every user is refused until `off`. A release inside the window bakes the mirror value 1
   into both hosts, so after `off` the mirror must read 0, and a host that cannot reach Flagsmith may refuse new sessions until
   its next deploy. An agent reads it back: two reporter rows per host, at least 90 s apart, read
@@ -622,7 +622,7 @@ $1"; }
      "deploy and accept the loss of N sessions" (or "at least N") on #12983. An unknown N means no release; the question goes to the
      CTO. A release that happens anyway is a loss event: count and record it under the same rule. Ruled by CTO agent, 2026-12-02
      (PR #13348 R1).
-     Exit items of the CTO ruling of 2026-12-02 on #12983 (https://github.com/jikig-ai/soleur/issues/12983#issuecomment-7339646144; item 8
+     Exit items of the CTO ruling of 2026-12-02 on #12983 (<https://github.com/jikig-ai/soleur/issues/12983#issuecomment-7339646144>; item 8
      and this layout added by CTO ruling 2026-12-02 on PR #13348). The window ends by exactly one path, and item 7 is a stop checked
      immediately before item 5 on every path. Release path: items 1, 2, 3, 4, 5 in order. Abandoned-create path (no release): item 6,
      then 3, 4, 5. Drain re-enable path (`web-host-replace.md`): item 8, then 3, 4, 5.
