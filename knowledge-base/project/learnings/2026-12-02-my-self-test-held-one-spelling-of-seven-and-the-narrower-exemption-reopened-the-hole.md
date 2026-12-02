@@ -2,7 +2,7 @@
 title: "My self-test held one spelling of seven, and the narrower exemption reopened the hole it replaced"
 date: 2026-12-02
 category: test-failures
-module: apps/web-platform/infra/cloud-init-inngest-doppler-checks.py
+module: apps/web-platform/infra
 tags: [test-design, self-test, regex, exemption, mutation-testing, review-fix-round, inngest, doppler]
 issues: [13315, 13353, 13408]
 ---
@@ -11,8 +11,8 @@ issues: [13315, 13353, 13408]
 
 ## Problem
 
-PR #13353 tightened the Inngest cloud-init Doppler guard. The guard is a `SURFACE` regex: any runcmd line after the
-pinned install that matches it is red, because that line could replace the CLI. One unit line (`ExecStart=/usr/bin/doppler run …`)
+PR #13353 tightened the Inngest cloud-init Doppler guard. The guard is a `SURFACE` regex: ng1 reds a matching runcmd line after the
+pinned install, and dd (DD-R2) reds a matching line anywhere in the template, because that line could replace the CLI. One unit line (`ExecStart=/usr/bin/doppler run …`)
 must match and is exempt.
 
 The 13-seat panel found the same cause behind most of its 21 findings, and fix round 1 recreated it in three new shapes:
@@ -24,15 +24,17 @@ The 13-seat panel found the same cause behind most of its 21 findings, and fix r
 3. **Fix round 1 strip-then-exempt.** Round 1 replaced the exact pin with `UNIT_PREFIX` and scanned the text after it. But `outside()`
    stripped the prefix first and applied the comment and `pinned` exemptions to the remainder. So `UNIT_PREFIX + "#x tee …/doppler"`
    and `UNIT_PREFIX + <a pinned line>` were exempt. A second prefixed line, red at the panel SHA, went green.
-4. **Fix round 1 widened a denylist with `(?i)`.** `-C <bin dir>` (tar extract) became `-c`, so `sh -c /usr/local/bin/x` and
-   `flock -c …` went red. The DD-R2 text then said "remove it", during an incident.
+4. **Fix round 1 widened `-C`'s target under the existing `(?i)`.** SURFACE already carried `(?i)` and a `-C /usr/(local/)?bin` branch
+   (#13292), so `-C` (tar extract) already matched `-c`. Round 1 widened the target to every bin dir, so `sh -c /bin/x` and
+   `flock -c /sbin/x` went newly red. The DD-R2 text then said "remove it", during an incident.
 5. **Fix round 1 samples without a count.** The fact was `hit:all` or `miss:<names>`. An empty `SAMPLES` dict, or one deleted sample,
    still read `hit:all`.
 
 ## Solution
 
 - **One sample per alternative, through the same call as the real input.** `SAMPLES` holds 17 lines: one for each top-level branch, plus
-  the inner alternatives (`-C` attached, `/bin`, `//`, `/./`, `mv`/`install` into `sbin`), case, the unit tail, and a hidden comment.
+  the inner alternatives (`-C` attached, `/bin`, `//`, `/./`, `mv`/`install` into `sbin`), case, the `ExecStart=` lookbehind, and three unit-prefix lines
+  (a tail, a hidden comment, a pinned line).
   dd runs `raw + SAMPLES` through one `outside()` scan; ng1 runs its tail scan the same way.
 - **The fact carries a count.** It reads `surface=hit:17` (or `miss:<names>`), and the suite pins the literal. An empty set reads `hit:0`.
 - **Whole-line exemptions first, then the prefix.** `outside()` decides blank, comment and `pinned` on the RAW line. Only then does it
@@ -91,8 +93,8 @@ or the narrowing can be undone by editing one constant.
     **Prevention:** `--mode` describes panel coverage (full/degraded/…), not the pipeline caller.
 14. **Host OOM killed the local affected gate.** Recovery: CI Infra Validation ran the suite (shard 4 PASS); its reds matched main.
     **Prevention:** known host constraint (#6480); compare CI reds to main's latest run by suite name.
-15. **Fix round 1 created sibling-shape defects.** These were strip-then-exempt ordering, the `(?i)` `-c` false red, and an uncounted sample fact. Recovery: round 2
-    (CTO rulings P-A to P-H). **Prevention:** routed to `plugins/soleur/skills/work/SKILL.md` (self-test bullet). When narrowing
+15. **Fix round 1 created sibling-shape defects.** These were strip-then-exempt ordering, the widened `-C` target's `-c` false red, and an uncounted sample fact. Recovery: round 2
+    (CTO rulings P-A to P-H). **Prevention:** routed to `plugins/soleur/skills/work/SKILL.md` (bullet "A SELF-TEST PROVES ONLY THE ALTERNATIVES ITS SAMPLES HOLD"). When narrowing
     an exemption, decide whole-line exemptions before stripping; pin the narrowed key; count the samples.
 16. **Two P3 wording errors remained after the verification pass.** Fixing them would have made a third fix round. Recovery: logged on #13408
     (issuecomment-7359191020). **Prevention:** none needed; the round cap worked as designed.
@@ -103,6 +105,8 @@ or the narrowing can be undone by editing one constant.
   covers the same class (a self-test missing the input that separates the behaviours), from a different direction.
 - `knowledge-base/project/learnings/2026-11-29-the-mutant-text-that-proved-my-fix-was-itself-a-credential-read-to-the-census.md`
 - `knowledge-base/project/learnings/2026-12-01-i-pinned-the-template-source-and-each-round-found-a-new-escape-until-i-pinned-the-parsed-render.md`
+- `knowledge-base/project/learnings/2026-11-30-my-closed-guards-pinned-counts-and-one-sample-per-axis.md` found one point per axis
+  too few and an exact count tradeable; this learning's "one sample per alternative, pinned count" is a floor plus a non-empty check, not a ceiling.
 - #13408: guard redesign (contested-design).
 
 ## Tags

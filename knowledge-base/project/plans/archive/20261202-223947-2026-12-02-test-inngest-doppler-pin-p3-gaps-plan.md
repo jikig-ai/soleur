@@ -541,8 +541,8 @@ guard, narrowed; no ADR or C4 change (no actor, system, store or access relation
 - [x] The Guard Contract's 8 runs plus 1 control (ruling N) each applied once and seen with the expected result, restored after each.
 - [x] The archived plan's Test Scenarios line names "Addendum: test design as shipped", its Residuals bullet contains "glob, quote or variable spellings", and the dated postscript line is present.
 - [x] The learning contains the `## Second instance: real data, not a mutant` section.
-- [x] `git diff origin/main...HEAD --name-only -- apps .github plugins scripts tests` lists exactly the two code files (pipeline-written
-  files under `knowledge-base/project/specs/` are outside this pathspec by design). As shipped it lists a third path, `plugins/soleur/skills/work/SKILL.md`: the compound step's routed bullet (g), disclosed in the PR body.
+- [x] `git diff origin/main...HEAD --name-only -- apps .github plugins scripts tests` lists the two code files plus, as amended at ship, `plugins/soleur/skills/work/SKILL.md` (the compound step's routed self-test bullet,
+  disclosed in the PR body), and nothing else (pipeline-written files under `knowledge-base/project/specs/` are outside this pathspec by design).
 - [x] PR body says `Closes #13315` and carries no closing keyword for #12742.
 - [x] The PR body's first line answers the production question: "Merging changes no Terraform, template or host; it fires the per-merge
   `apply-web-platform-infra.yml` apply (no-op plan expected) and `web-platform-release.yml`, and dispatches nothing."
