@@ -140,6 +140,7 @@ plugins/soleur/test/ci-head-verdict.test.sh	knowledge-base/engineering/operation
 plugins/soleur/test/ci-shard-totality-skip.test.sh	knowledge-base
 plugins/soleur/test/ci-shard-totality-skip.test.sh	knowledge-base/project/learnings
 plugins/soleur/test/ci-test-aggregator-diagnosis.test.sh	knowledge-base/project/plans
+plugins/soleur/test/ci-webplat-mutations-skip.test.sh	knowledge-base
 plugins/soleur/test/cloudflare-readonly.test.sh	knowledge-base/legal/article-30-register.md
 plugins/soleur/test/cloudflare-readonly.test.sh	knowledge-base/legal/data-processing-agreement-template.md
 plugins/soleur/test/compaction-state-hook.test.sh	knowledge-base/project/plans
