@@ -33,9 +33,9 @@
 # covers this class today.
 #
 # Fail-open: any infrastructure error exits 0 (allow), with ONE exception: the
-# read of the PR's commit list fails CLOSED (reason=commit_bodies_unreadable),
-# because those bodies are what the merge queue lands on main (see "SCAN
-# SURFACES" below). A hook must never wedge a
+# read of the PR's commit list fails CLOSED (reason=commit_bodies_unreadable, or
+# reason=commit_list_truncated at gh's 100-commit page cap), because those
+# bodies are what the merge queue lands on main (see "SCAN SURFACES" below). A hook must never wedge a
 # merge on its own bug — but every skipped arm reports itself, via a
 # `systemMessage` the operator sees and an incident row the CI aggregator reads.
 # Silence is how the PR-body arm stayed dead for 17 days at 8/8 green.
@@ -191,12 +191,31 @@ emit_deny() {
 # (reason=commit_bodies_unreadable) — an unread surface is not a clean one. A commit whose body is
 # empty is normal (messageHeadline is still scanned) and does not deny.
 #
-# The override path comes from $SCAN, whose quoted/heredoc bodies are already blanked — never from
-# $CMD — so text INSIDE a commit message cannot forge one. It is read from the `gh pr merge`
-# segment only (a chained `git commit -F msg` is not an override). All four spellings count:
-# `--body-file <p>`, `--body-file=<p>`, `-F <p>`, `-F<p>`. `-` (stdin, already consumed), an
-# unreadable path and an inline `--body` (blanked) are announced; the commit bodies are scanned
-# regardless, so none of them can clear anything.
+# The override values are read from the `gh pr merge` segment only (a chained `git commit -F msg`
+# is not an override), and from a PLACEHOLDER copy of the command, never from raw $CMD. $SCAN
+# cannot carry them: it blanks every quoted span, so `--body-file "/p/sp ace/b.md"` or
+# `-F '/p/b.md'` read from it is empty — or worse, the NEXT token. $_SCAN_Q is the command with
+# heredoc bodies blanked (as in $SCAN) and each quoted span or backslash escape replaced by ONE
+# hex-encoded token (\001<hex>\002). The merge segment is found on that copy, where quoted text
+# is opaque hex — so text INSIDE a commit message still cannot forge a merge or an override —
+# and only a flag VALUE is decoded back to its shell text. Spellings, as pflag reads them:
+# `--body-file <p>`, `--body-file=<p>`, `-F <p>`, `-F<p>`, `-F=<p>` and a boolean bundle ending
+# in F (`-sF <p>`, `-dsF<p>`); the same for `--subject`/`-t`. A relative path names a file in the
+# payload cwd ($WORK_DIR, where gh runs), never in this hook's own cwd; an unquoted leading `~/`
+# is $HOME. Every value given is scanned (pflag keeps the last; scanning all is never less safe).
+# `-` (stdin, already consumed), an unreadable path, and an inline `--body` are announced; the
+# commit bodies are scanned regardless, so none of them can clear anything. A path behind an
+# in-command `cd`, or one carrying an unexpanded `$VAR`, reads as unreadable (announced).
+#
+# --subject/-t sets the squash commit SUBJECT, so its value is a closing surface too. It is
+# scanned as text; an unexpanded `$`/backtick in it is announced (the literal is all we can read).
+#
+# GitHub's parser is NEGATION-BLIND. PR #7516 was blocked by one branch commit whose message
+# paired a NEGATED close-keyword with a tracker number; the parser reads such a line as a close
+# regardless of the negation, and this hook (like the canonical scanner) does not try to parse
+# negation either — it flags the line. Because the commit bodies land on main (above), clearing
+# one costs a message-only history rewrite plus `git push --force-with-lease`; both deny texts
+# say so.
 #
 # The offending close-keyword literal of #7516 is described rather than pasted, here and in the
 # README section: this guard's documentation gets quoted INTO PR bodies and commit messages, and
@@ -204,23 +223,86 @@ emit_deny() {
 # bodies, not diffs.)
 COMMIT_SURFACE="a commit message"
 BODY_FILE_SURFACE="the --body-file message"
+SUBJECT_SURFACE="the --subject value"
 SCAN_SURFACES=()
 MERGE_SEG=$(grep -oE 'gh[[:space:]]+pr[[:space:]]+merge([[:space:]][^;&|]*)?' <<<"$SCAN" | head -1)
-BODY_OVERRIDE=$(grep -oE '(^|[[:space:]])(--body-file([[:space:]]+|=)|-F[[:space:]]*)[^[:space:]]+' <<<"$MERGE_SEG" \
-                | head -1 | sed -E 's/^[[:space:]]*(--body-file|-F)[[:space:]]*=?//')
+# shellcheck disable=SC2016  # perl code, not shell expansion
+_Q_ENC='s/("(?:[^"\\]|\\.)*"|'\''[^'\'']*'\''|\\.)/"\x01".unpack("H*",$1)."\x02"/gse;'
+# shellcheck disable=SC2016
+_Q_DEC='s/\x01([0-9a-f]*)\x02/_d(pack("H*",$1))/ge;
+  sub _d { my $s = shift;
+    if ($s =~ s/^"(.*)"$/$1/s) { $s =~ s/\\\n//g; $s =~ s/\\([\\"\$`])/$1/g }
+    elsif ($s =~ s/^'\''(.*)'\''$/$1/s) { }
+    else { $s =~ s/^\\(.)/$1/s }
+    return $s }'
+_SCAN_Q=$(printf '%s' "$CMD" | perl -0777 -pe "${_incidents_heredoc_re:-}${_Q_ENC}" 2>/dev/null) || _SCAN_Q=""
+MERGE_SEG_Q=$(grep -oE 'gh[[:space:]]+pr[[:space:]]+merge([[:space:]][^;&|]*)?' <<<"$_SCAN_Q" | head -1)
+# No merge on the placeholder copy (perl failed, or the two copies disagree): read $SCAN's segment.
+# Quoted values are then blanks — announced as unreadable, never cleared.
+[[ -n "$MERGE_SEG_Q" ]] || MERGE_SEG_Q="$MERGE_SEG"
+# One line per override value: "F<TAB><token>" (body file), "T<TAB><token>" (subject), "B"
+# (inline --body). Tokens stay encoded until _q_decode. Boolean shorthands of `gh pr merge`:
+# d m r s h; value-taking: t b F A R (and the long author-email / match-head-commit / repo flags).
+_OVR=$(awk '{
+  for (i = 1; i <= NF; i++) {
+    t = $i
+    if (t == "--body-file" || t == "--subject") { if (i < NF) print (t == "--subject" ? "T" : "F") "\t" $(i+1); i++; continue }
+    if (t ~ /^--body-file=/) { print "F\t" substr(t, 13); continue }
+    if (t ~ /^--subject=/)   { print "T\t" substr(t, 11); continue }
+    if (t == "--body" || t ~ /^--body=/) { print "B"; if (t == "--body") i++; continue }
+    if (t ~ /^--(author-email|match-head-commit|repo)$/) { i++; continue }
+    if (t ~ /^-[^-]/) {
+      for (j = 2; j <= length(t); j++) {
+        c = substr(t, j, 1)
+        if (index("tbFAR", c)) {
+          v = substr(t, j + 1); sub(/^=/, "", v)
+          if (v == "" && j == length(t)) { v = (i < NF) ? $(i+1) : ""; i++ }
+          if (c == "F") print "F\t" v
+          else if (c == "t") print "T\t" v
+          else if (c == "b") print "B"
+          break
+        }
+        if (!index("dmrsh", c) || substr(t, j + 1, 1) == "=") break
+      }
+    }
+  }
+}' <<<"$MERGE_SEG_Q")
+_q_decode() { printf '%s' "$1" | perl -0777 -pe "$_Q_DEC" 2>/dev/null || printf '%s' "$1"; }
+
 BF_LINES=0
-if [[ -n "$BODY_OVERRIDE" && "$BODY_OVERRIDE" != "-" && -f "$BODY_OVERRIDE" && -r "$BODY_OVERRIDE" ]] \
-   && cat "$BODY_OVERRIDE" >>"$SCAN_FILE" 2>/dev/null; then
-  # A file without a trailing newline would fuse its last line with the first commit line.
-  [[ -s "$SCAN_FILE" && -n "$(tail -c1 "$SCAN_FILE")" ]] && printf '\n' >>"$SCAN_FILE"
-  BF_LINES=$(wc -l < "$SCAN_FILE" 2>/dev/null | tr -d '[:space:]')
-  SCAN_SURFACES+=("$BODY_FILE_SURFACE ($BODY_OVERRIDE)")
-elif [[ -n "$BODY_OVERRIDE" ]]; then
-  notice "a --body-file override was present but unreadable from this hook — scanned the branch commit bodies without it"
-elif grep -qE '(^|[[:space:]])(--body|-b)([[:space:]]|=|$)' <<<"$MERGE_SEG"; then
+_bf_seen=0
+while IFS=$'\t' read -r _k _tok; do
+  [[ "$_k" == "F" ]] || continue
+  _bf_seen=1
+  _p=$(_q_decode "$_tok")
+  # shellcheck disable=SC2088  # a literal `~/` prefix test on the ENCODED token: unquoted tilde
+  if [[ "${_tok:0:2}" == '~/' ]]; then _p="${HOME:-}/${_p:2}"
+  elif [[ -n "$_p" && "$_p" != "-" && "$_p" != /* ]]; then _p="$WORK_DIR/$_p"
+  fi
+  if [[ -n "$_p" && "$_p" != "-" && -f "$_p" && -r "$_p" ]] && cat "$_p" >>"$SCAN_FILE" 2>/dev/null; then
+    # A file without a trailing newline would fuse its last line with the next surface's first.
+    [[ -s "$SCAN_FILE" && -n "$(tail -c1 "$SCAN_FILE")" ]] && printf '\n' >>"$SCAN_FILE"
+    SCAN_SURFACES+=("$BODY_FILE_SURFACE ($_p)")
+  else
+    notice "a --body-file override was present but unreadable from this hook (${_p:-empty path}) — scanned the branch commit bodies without it"
+  fi
+done <<<"$_OVR"
+BF_LINES=$(wc -l < "$SCAN_FILE" 2>/dev/null | tr -d '[:space:]')
+[[ "$BF_LINES" =~ ^[0-9]+$ ]] || BF_LINES=0
+if [[ "$_bf_seen" == 0 ]] && { grep -q '^B' <<<"$_OVR" || grep -qE '(^|[[:space:]])(--body|-b)([[:space:]]|=|$)' <<<"$MERGE_SEG"; }; then
   notice "an inline --body override was present but its text is blanked before scanning — scanned the branch commit bodies without it. Use --body-file to make an override verifiable."
 fi
-[[ "$BF_LINES" =~ ^[0-9]+$ ]] || BF_LINES=0
+while IFS=$'\t' read -r _k _tok; do
+  [[ "$_k" == "T" ]] || continue
+  _s=$(_q_decode "$_tok")
+  [[ -n "$_s" ]] || continue
+  [[ "$_s" == *'$'* || "$_s" == *'`'* ]] && \
+    notice "the --subject value carries a shell expansion this hook cannot evaluate — scanned its literal text"
+  printf '%s\n' "$_s" >>"$SCAN_FILE"
+  [[ " ${SCAN_SURFACES[*]-} " == *"$SUBJECT_SURFACE"* ]] || SCAN_SURFACES+=("$SUBJECT_SURFACE")
+done <<<"$_OVR"
+SJ_LINES=$(wc -l < "$SCAN_FILE" 2>/dev/null | tr -d '[:space:]')
+[[ "$SJ_LINES" =~ ^[0-9]+$ ]] || SJ_LINES="$BF_LINES"
 
 # Prefer an explicit PR number/URL from the intercepted command over the current
 # branch: `gh pr merge 1234` from an unrelated branch would otherwise scan the
@@ -254,6 +336,18 @@ if ! jq -e '(.commits | type) == "array" and (.commits | length) > 0' "$PR_JSON"
   commit_bodies_unreadable "the PR's commits array is missing or empty"
 fi
 _n_commits=$(jq -r '.commits | length' "$PR_JSON" 2>/dev/null)
+# `gh pr view --json commits` returns at most 100 commits, and a full page is indistinguishable
+# from a truncated one: the commits past it would land on main unscanned. Deny rather than read
+# the rest locally (a `git fetch origin pull/<n>/head` + `git log` cross-checked against a GraphQL
+# totalCount costs a fetch and a second gh call on the merge path to serve PRs this size, which
+# the workflow does not produce). Exactly 100 commits also denies; the remedy below clears it.
+if [[ "$_n_commits" =~ ^[0-9]+$ ]] && (( _n_commits >= 100 )); then
+  emit_deny "BLOCKED (reason=commit_list_truncated): gh returned ${_n_commits} commits for the PR being merged ('$PR_REF'), which is its page cap — the list may be truncated, and this hook cannot read the rest.
+
+On this repository the merge queue builds the squash body from the branch commit messages, so every one of them lands on main — and GitHub closes any issue a closing keyword in them names. A commit this hook did not read is one it cannot clear.
+
+Fix: squash the branch below 100 commits (e.g. git reset --soft origin/main && git commit, then git push --force-with-lease) and re-run. If you have read every commit message yourself (git log origin/main..<pr-head> --format=%B) and none carries a closing keyword, re-run with SOLEUR_ACK_AUTOCLOSE=1 (that hatch disarms both checks of this hook)."
+fi
 if ! jq -r '.commits[] | (.messageHeadline // ""), (.messageBody // "")' "$PR_JSON" >>"$SCAN_FILE" 2>/dev/null; then
   commit_bodies_unreadable "the PR's commit messages could not be decoded"
 fi
@@ -307,12 +401,13 @@ EMBEDDED=$(printf '%s\n' "$RAW" | grep -viE "$DIRECTIVE" || true)
 # merge path (bulk-close PRs from the drain skills reach this in practice).
 # Surface is attributed from the line number so the deny says WHICH text to
 # scrub — the whole lesson of #6775 was that the keyword lived in two places.
-REFERENCED=$(printf '%s\n' "$RAW" | awk -v bf="$BF_LINES" -v cl="$COMMIT_LINES" -v csurf="$COMMIT_SURFACE" -v bsurf="$BODY_FILE_SURFACE" '
+REFERENCED=$(printf '%s\n' "$RAW" | awk -v bf="$BF_LINES" -v sj="$SJ_LINES" -v cl="$COMMIT_LINES" -v csurf="$COMMIT_SURFACE" -v bsurf="$BODY_FILE_SURFACE" -v ssurf="$SUBJECT_SURFACE" '
 {
   n = $0; sub(/:.*/, "", n)
   text = substr($0, index($0, ":") + 1)
   if (n !~ /^[0-9]+$/)      surface = csurf
   else if (n+0 <= bf+0)     surface = bsurf
+  else if (n+0 <= sj+0)     surface = ssurf
   else if (n+0 <= cl+0)     surface = csurf
   else if (n+0 == cl+1)     surface = "the PR title"
   else                      surface = "the PR body"
@@ -383,7 +478,7 @@ $(printf '%s' "$PROTECTED")
 
 Those issues are protected because closing one makes the daily sweeper skip it — the sweeper only evaluates OPEN issues — so the soak verification the tracker exists to enforce silently never runs. GitHub's parser reads the PR title, the PR body AND the squash commit body, so the keyword may have to be removed from more than one of them.
 
-Fix: change the closing keyword to a non-closing reference ('Ref #N', 'Tracks #N') in each surface named above. 'Ref #N' deliberately keeps the tracker in the soak gate's scope — that is intended, not a new problem. For a surface that is 'a commit message': the merge queue builds the squash body from the branch commit messages, so they reach main whatever --body-file says, and this hook scans them alongside any --body-file. Fix them with a message-only history rewrite (tree unchanged) — e.g. git filter-branch -f --msg-filter \"sed 's/Closes #N/Ref #N/'\" origin/main..HEAD, then check 'git diff <old-head> HEAD' is empty — and force-push the feature branch (git push --force-with-lease). For 'the PR title' or 'the PR body', edit the PR (gh pr edit).
+Fix: change the closing keyword to a non-closing reference ('Ref #N', 'Tracks #N') in each surface named above. 'Ref #N' deliberately keeps the tracker in the soak gate's scope — that is intended, not a new problem. For a surface that is 'a commit message': the merge queue builds the squash body from the branch commit messages, so they reach main whatever --body-file says, and this hook scans them alongside any --body-file. Fix them with a message-only history rewrite (tree unchanged) — e.g. git filter-branch -f --msg-filter \"sed 's/Closes #N/Ref #N/'\" origin/main..HEAD, then check 'git diff <old-head> HEAD' is empty — and force-push the feature branch (git push --force-with-lease). GitHub's parser is negation-blind: a commit line that pairs a negated close-keyword with #N still closes #N, so clearing one from a commit message takes that message rewrite plus git push --force-with-lease — no --body-file or PR edit removes it. For 'the PR title' or 'the PR body', edit the PR (gh pr edit). For 'the --body-file message' or 'the --subject value', change the file or the flag value in the merge command.
 
 $SCANNED_LINE
 
@@ -400,12 +495,13 @@ fi
 # Attribute each match to its surface. The raw scanner prefix is a line number
 # into a temp file this hook deletes on exit, so quoting it verbatim would hand
 # the reader an offset that indexes nothing.
-EMBEDDED_RENDERED=$(printf '%s\n' "$EMBEDDED" | awk -v bf="$BF_LINES" -v cl="$COMMIT_LINES" -v csurf="$COMMIT_SURFACE" -v bsurf="$BODY_FILE_SURFACE" '
+EMBEDDED_RENDERED=$(printf '%s\n' "$EMBEDDED" | awk -v bf="$BF_LINES" -v sj="$SJ_LINES" -v cl="$COMMIT_LINES" -v csurf="$COMMIT_SURFACE" -v bsurf="$BODY_FILE_SURFACE" -v ssurf="$SUBJECT_SURFACE" '
 {
   n = $0; sub(/:.*/, "", n)
   text = substr($0, index($0, ":") + 1)
   if (n !~ /^[0-9]+$/)      surface = csurf
   else if (n+0 <= bf+0)     surface = bsurf
+  else if (n+0 <= sj+0)     surface = ssurf
   else if (n+0 <= cl+0)     surface = csurf
   else if (n+0 == cl+1)     surface = "the PR title"
   else                      surface = "the PR body"
@@ -416,7 +512,7 @@ emit_deny "BLOCKED: a commit/PR body has a prose-embedded auto-close keyword tha
 
 $EMBEDDED_RENDERED
 
-Fix: reword the sentence to remove the close-keyword + #N adjacency — e.g. 'auto-resolves issue #N' or 'the sweeper will close issue #N' (no bare 'close(s)/fix(es)/resolve(s) #N'). A standalone 'Closes #N' line is fine and is NOT flagged. Where the sentence is in 'a commit message', a --body-file does not remove it (the merge queue lands the branch commit messages on main): reword it with a message-only history rewrite (tree unchanged, e.g. git filter-branch -f --msg-filter over origin/main..HEAD) and force-push the feature branch (git push --force-with-lease).
+Fix: reword the sentence to remove the close-keyword + #N adjacency — e.g. 'auto-resolves issue #N' or 'the sweeper will close issue #N' (no bare 'close(s)/fix(es)/resolve(s) #N'). A standalone 'Closes #N' line is fine and is NOT flagged. Where the sentence is in 'a commit message', a --body-file does not remove it (the merge queue lands the branch commit messages on main): reword it with a message-only history rewrite (tree unchanged, e.g. git filter-branch -f --msg-filter over origin/main..HEAD) and force-push the feature branch (git push --force-with-lease). GitHub's parser is negation-blind: a sentence that pairs a negated close-keyword with #N still closes #N, so a negation is not a fix — in a commit message, clearing it takes a message rewrite plus git push --force-with-lease.
 
 $SCANNED_LINE
 

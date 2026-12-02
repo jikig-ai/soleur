@@ -964,17 +964,35 @@ A PreToolUse(Bash) hook on `gh pr merge`. GitHub's issue-closing parser reads th
 **PR title, the PR body and the squash commit body**, so a closing keyword in any
 of the three auto-closes on merge. Two checks, evaluated in this order:
 
-**Body file and commit bodies.** A `--body-file <path>` (all four spellings:
-`--body-file p`, `--body-file=p`, `-F p`, `-Fp`) is scanned **in addition to**
-the PR's commit bodies, never instead of them. The repo's squash message setting
-is `COMMIT_MESSAGES` and merges go through a `SQUASH` merge queue, so the branch
-commit messages can still reach `main` whatever the body file says (#13373). The
-commits are read from `gh pr view --json commits`, not local `HEAD`; a failed
-read or an empty list denies with `reason=commit_bodies_unreadable`. A
+**Body file, subject and commit bodies.** A `--body-file <path>` is scanned
+**in addition to** the PR's commit bodies, never instead of them. Every pflag
+spelling counts: `--body-file p`, `--body-file=p`, `-F p`, `-Fp`, `-F=p`, and a
+boolean bundle ending in `F` (`-sF p`, `-dsFp`). The path may be quoted or
+backslash-escaped (`--body-file "/p/sp ace/b.md"`, `-F '/p/b.md'`): the value is
+read from a placeholder copy of the merge segment in which each quoted span is
+one opaque token, so quoted text inside a commit message still cannot forge a
+merge or an override. A relative path resolves against the payload cwd, where gh
+runs, not the hook's own cwd. Only the `gh pr merge` segment counts: in
+`git commit -F x && gh pr merge`, `x` is a commit message file. The
+`--subject`/`-t` value (the squash commit subject) is scanned as a further
+surface. The repo's squash message setting is `COMMIT_MESSAGES` and merges go
+through a `SQUASH` merge queue, so the branch commit messages can still reach
+`main` whatever the body file says (#13373). The commits are read from
+`gh pr view --json commits`, not local `HEAD`; a failed read or an empty list
+denies with `reason=commit_bodies_unreadable`, and a list of 100 or more (gh's
+page cap, so possibly truncated) denies with `reason=commit_list_truncated`. A
 contaminated body file is denied exactly as a contaminated commit body is. It
-must be `--body-file`, not inline `--body`: quoted command bodies are blanked
-before scanning, so an inline override is one the hook cannot read. Added in
-#7516; widened to always scan both surfaces in #13373.
+must be `--body-file`, not inline `--body`: an inline override, a body file
+named `-` (stdin), a path the hook cannot read (including one behind an
+in-command `cd` or carrying an unexpanded `$VAR`) are announced and the commit
+bodies are scanned regardless. Added in #7516; widened to always scan both
+surfaces in #13373.
+
+**Negation is not parsed.** GitHub's parser is negation-blind: a commit line that
+pairs a negated close-keyword with `#N` still closes `#N` (the #7516 case). This
+hook and the canonical scanner do not parse negation either; they flag the line.
+Because the commit messages land on `main`, clearing one takes a message-only
+history rewrite plus `git push --force-with-lease`, and both deny texts say so.
 
 1. **follow-through label gate** — denies a close of any form (standalone or
    prose-embedded) when the target issue is **OPEN** and carries

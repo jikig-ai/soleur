@@ -66,6 +66,8 @@ OPT_PR_COMMITS=() # non-empty -> the PR's commit list served by the stub (one el
 OPT_STUB_BLANK="" # non-empty -> replace the gh stub with one that exits 0 and prints nothing
                   # for every argv (the harness self-check: a success-for-everything stub
                   # must not satisfy a dirty-branch attribution row).
+OPT_WD_FILE=""    # non-empty -> write OPT_WD_FILE_BODY to <work dir>/<OPT_WD_FILE> (a
+OPT_WD_FILE_BODY="" # relative --body-file path resolves against the PAYLOAD cwd, not the hook's)
 OPT_REASON=""     # newline-separated substrings the deny reason must ALL contain
                   # ("" = do not assert). This is the discriminator for WHICH
                   # arm denied — the prose arm and the label gate both emit
@@ -91,6 +93,7 @@ make_work_dir() {
     cp "$SCANNER" "$tmp/plugins/soleur/skills/ship/scripts/auto-close-scan.sh"
   fi
   mkdir -p "$tmp/.binstub" "$tmp/sub/deeper"
+  [[ -n "$OPT_WD_FILE" ]] && printf '%s' "$OPT_WD_FILE_BODY" > "$tmp/$OPT_WD_FILE"
 
   # Fixture payloads live in files, not interpolated into the stub source, so a
   # quote or `$` in a fixture cannot corrupt the stub.
@@ -268,7 +271,7 @@ run_case() {
   OPT_ACK=""; OPT_FTACK=""; OPT_MODE="ok"; OPT_FT=""; OPT_TITLE=""; OPT_CLOSED=""
   OPT_SUBDIR=""; OPT_NOSCANNER=""; OPT_NOTICES=""; OPT_REASON=""
   OPT_SYSMSG=""; OPT_EXPECT_REF=""; OPT_REASON_ABSENT=""; OPT_LOCAL_BODY=""
-  OPT_PR_COMMITS=(); OPT_STUB_BLANK=""
+  OPT_PR_COMMITS=(); OPT_STUB_BLANK=""; OPT_WD_FILE=""; OPT_WD_FILE_BODY=""
 
   if [[ "$ok" == 1 ]]; then
     PASS=$((PASS+1)); echo "PASS: $name ($decision)"
@@ -632,6 +635,108 @@ run_case "T37 prose deny: Fix names a message-only rewrite for a commit message"
 OPT_REASON=$'Scanned surfaces: the --body-file message\nthe branch commit bodies of the PR (1 commit)'
 run_case "T38 deny names both scanned surfaces" deny \
   "gh pr merge 1 --squash -F$OVR_DIR/clean.txt" $'fix: thing\n\nthe sweeper closes #5887 later' ""
+
+# ---------------------------------------------------------------------------
+# T39-T46 — override values the blanked $SCAN cannot carry (#13387 review, H1).
+# $SCAN blanks every quoted span, so a quoted --body-file path read from it is
+# empty (or the NEXT token), and the override went unscanned. The value is now
+# read from a placeholder copy of the merge segment in which each quoted span
+# is one token that decodes back to its text.
+# ---------------------------------------------------------------------------
+mkdir -p "$OVR_DIR/sp ace"
+printf 'fix: thing\n\nCloses #6617\n' > "$OVR_DIR/sp ace/dirty.md"
+_BF_ATTR=$'follow-through\n#6617 — referenced from the --body-file message'
+
+OPT_FT="6617" OPT_REASON="$_BF_ATTR" \
+run_case "T39a double-quoted --body-file path with a space → scanned, deny" deny \
+  "gh pr merge 1 --squash --body-file \"$OVR_DIR/sp ace/dirty.md\" --auto" $'fix: thing\n\nRef #6617' ""
+OPT_FT="6617" OPT_REASON="$_BF_ATTR" \
+run_case "T39b single-quoted -F absolute path → scanned, deny" deny \
+  "gh pr merge 1 --squash -F '$OVR_DIR/dirty.txt' --auto" $'fix: thing\n\nRef #6617' ""
+OPT_FT="6617" OPT_REASON="$_BF_ATTR" \
+run_case "T39c --body-file=\"<path with space>\" → scanned, deny" deny \
+  "gh pr merge 1 --squash --body-file=\"$OVR_DIR/sp ace/dirty.md\"" $'fix: thing\n\nRef #6617' ""
+OPT_FT="6617" OPT_REASON="$_BF_ATTR" \
+run_case "T39d -F\"<path with space>\" (attached, quoted) → scanned, deny" deny \
+  "gh pr merge 1 --squash -F\"$OVR_DIR/sp ace/dirty.md\"" $'fix: thing\n\nRef #6617' ""
+OPT_FT="6617" OPT_REASON="$_BF_ATTR" \
+run_case "T39e backslash-escaped space in an unquoted path → scanned, deny" deny \
+  "gh pr merge 1 --squash -F ${OVR_DIR}/sp\\ ace/dirty.md" $'fix: thing\n\nRef #6617' ""
+
+# A relative path names a file relative to the PAYLOAD cwd (where gh runs),
+# never the hook's own cwd.
+OPT_FT="6617" OPT_REASON="$_BF_ATTR" OPT_WD_FILE="rel-dirty.md" OPT_WD_FILE_BODY=$'fix: thing\n\nCloses #6617\n' \
+run_case "T40a relative -F path resolves against the payload cwd → deny" deny \
+  "gh pr merge 1 --squash -F rel-dirty.md" $'fix: thing\n\nRef #6617' ""
+OPT_FT="6617" OPT_REASON="$_BF_ATTR" OPT_WD_FILE="rel dirty.md" OPT_WD_FILE_BODY=$'fix: thing\n\nCloses #6617\n' \
+run_case "T40b relative quoted --body-file path resolves against the payload cwd → deny" deny \
+  "gh pr merge 1 --squash --body-file 'rel dirty.md'" $'fix: thing\n\nRef #6617' ""
+
+# Bundled short flags: pflag reads `-sF p` as -s plus -F p, and `-dsFp` as
+# -d -s -F p.
+OPT_FT="6617" OPT_REASON="$_BF_ATTR" \
+run_case "T41a bundled -sF <p> → scanned, deny" deny \
+  "gh pr merge 1 -sF $OVR_DIR/dirty.txt --auto" $'fix: thing\n\nRef #6617' ""
+OPT_FT="6617" OPT_REASON="$_BF_ATTR" \
+run_case "T41b bundled -dsF<p> (attached) → scanned, deny" deny \
+  "gh pr merge 1 -dsF$OVR_DIR/dirty.txt" $'fix: thing\n\nRef #6617' ""
+OPT_FT="6617" \
+run_case "T41c bundled -sF <clean p> + clean commit → allow" allow \
+  "gh pr merge 1 -sF $OVR_DIR/clean.txt" $'fix: thing\n\nRef #6617' ""
+
+# --subject / -t sets the squash commit subject: a third override surface.
+OPT_REASON=$'prose-embedded\nthe --subject value: fix: the sweeper closes #5887 later' \
+run_case "T42a --subject \"<prose close>\" → deny naming the subject" deny \
+  "gh pr merge 1 --squash --subject \"fix: the sweeper closes #5887 later\"" $'fix: thing\n\nclean' ""
+OPT_FT="6617" OPT_REASON=$'follow-through\n#6617 — referenced from the --subject value' \
+run_case "T42b -t 'Closes #6617' on follow-through → deny naming the subject" deny \
+  "gh pr merge 1 --squash -t 'Closes #6617'" $'fix: thing\n\nclean' ""
+OPT_FT="6617" OPT_REASON=$'follow-through\n#6617 — referenced from the --subject value' \
+run_case "T42c bundled -st\"Closes #6617\" → deny naming the subject" deny \
+  "gh pr merge 1 -st\"Closes #6617\"" $'fix: thing\n\nclean' ""
+OPT_FT="6617" OPT_REASON=$'follow-through\n#6617 — referenced from the --subject value' \
+run_case "T42d --subject=\"Closes #6617\" → deny naming the subject" deny \
+  "gh pr merge 1 --squash --subject=\"Closes #6617\"" $'fix: thing\n\nclean' ""
+OPT_FT="6617" \
+run_case "T42e clean --subject + clean commit → allow" allow \
+  "gh pr merge 1 --squash --subject \"fix: thing (Ref #6617)\"" $'fix: thing\n\nRef #6617' ""
+
+# A close keyword in a commit SUBJECT (gh's messageHeadline) is scanned too.
+OPT_REASON=$'prose-embedded\na commit message: fix: the sweeper closes #5887 later' \
+run_case "T43a prose close in a commit subject (messageHeadline) → deny" deny \
+  "gh pr merge 1 --squash" 'fix: the sweeper closes #5887 later' ""
+OPT_FT="6617" OPT_REASON=$'follow-through\n#6617 — referenced from a commit message' \
+run_case "T43b standalone close as a commit subject on follow-through → deny" deny \
+  "gh pr merge 1 --squash" 'Closes #6617' ""
+
+# Only the `gh pr merge` segment carries an override. A chained
+# `git commit -F <p>` is a commit message file, and a quoted merge mention
+# inside a commit message is text.
+OPT_FT="6617" \
+run_case "T44a git commit -F <dirty> && gh pr merge: the commit's -F is not an override → allow" allow \
+  "git commit -F $OVR_DIR/dirty.txt && gh pr merge 1 --squash" $'fix: thing\n\nRef #6617' ""
+OPT_FT="6617" \
+run_case "T44b quoted 'gh pr merge -F <dirty>' inside a commit message cannot forge an override → allow" allow \
+  "git commit -m \"gh pr merge 1 -F $OVR_DIR/dirty.txt\" && gh pr merge 1 --squash" $'fix: thing\n\nRef #6617' ""
+
+# gh pr view --json commits returns at most 100 commits. A full page is
+# indistinguishable from a truncated one, so the hook cannot vouch for it.
+mapfile -t _C100 < <(for i in $(seq 1 100); do printf 'chore: step %s\n' "$i"; done)
+OPT_PR_COMMITS=("${_C100[@]}") OPT_REASON=$'reason=commit_list_truncated\n100 commits'
+run_case "T45a 100 PR commits (gh's cap) → deny commit_list_truncated" deny \
+  "gh pr merge 1 --squash" "chore: step 1" ""
+OPT_PR_COMMITS=("${_C100[@]:0:99}")
+run_case "T45b 99 PR commits → allow" allow \
+  "gh pr merge 1 --squash" "chore: step 1" ""
+
+# GitHub's parser is negation-blind (#7516): a commit line pairing a negated
+# close-keyword with #N still closes #N. The deny says what clearing it costs.
+OPT_FT="6617" OPT_REASON=$'negation-blind\nmessage rewrite\ngit push --force-with-lease' \
+run_case "T46a negated close in a commit body, follow-through → deny names the rewrite cost" deny \
+  "gh pr merge 1 --squash" $'fix: thing\n\nIt does not close #6617' ""
+OPT_REASON=$'negation-blind\nmessage rewrite\ngit push --force-with-lease' \
+run_case "T46b negated prose close in a commit body → deny names the rewrite cost" deny \
+  "gh pr merge 1 --squash" $'fix: thing\n\nthe sweeper does not close #5887 yet' ""
 
 # Row-count pin: dropping a spelling row from the T31 matrix turns this red.
 TOTAL=$((TOTAL+1))

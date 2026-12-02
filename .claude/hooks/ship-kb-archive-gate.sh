@@ -36,7 +36,9 @@
 #     and deny instead
 #   - SOLEUR_SKIP_KB_ARCHIVE_GATE=1 (named in every deny)
 #   - `gh pr merge --help`/`-h` merges nothing (every invocation carries
-#     --help → exit 0; a real merge alongside one still gates)
+#     --help → exit 0; a real merge alongside one still gates). Read from
+#     the flag-value-dropped residue: in `-t -h` / `--subject -h` / `-b -h`
+#     the `-h` is a value, gh merges, and the merge is censused
 #   - unresolvable merge-base (shallow clone) or a census diff that
 #     cannot run: git cannot compare. Both warn via headless_or_stderr —
 #     no fail-open path is silent.
@@ -249,17 +251,8 @@ _merge_args() {
     | sed -E 's/[[:space:]][0-9]*[<>]+(&[0-9-]+)?([[:space:]]*[^[:space:]&|;()]+)?//g' || true
 }
 _scan_args=$(_merge_args "$SCAN")
-
-# Help pass-through (#9454, verbatim semantics from pre-merge-rebase.sh):
-# `gh pr merge --help` / `-h` merges nothing, so when EVERY invocation in
-# the quote-stripped $SCAN carries an argument token exactly `--help` or
-# `-h`, exit 0 now. Quoted text is blanked in $SCAN, so `--body "--help"`
-# is not a help form; a single real merge anywhere keeps the hook running.
-# No invocation parsed → no skip. A trailing shell comment is cut first.
-if [[ -n "$_scan_args" ]] \
-   && awk '{ sub(/[[:space:]]#.*$/, "") } $0 !~ /(^|[[:space:]])(--help|-h)([[:space:]]|$)/ { bad = 1 } END { exit bad }' <<<"$_scan_args"; then
-  exit 0
-fi
+# The help pass-through (#9454) runs below, once the flag-value-dropped
+# census copy exists: it must never read a flag's VALUE as `-h`.
 
 # Validate WORK_DIR: absolute path AND existing directory. Defense against
 # argument injection — `git -C "-x"` would treat the arg as a flag (CWE-88).
@@ -538,6 +531,7 @@ fi
 # word-for-word; otherwise the census keeps the undropped residue (it can
 # then only over-count operands, i.e. deny).
 _census_args="$_scan_args"
+_census_dropped=0
 if [[ -n "${_incidents_heredoc_re:-}" ]]; then
   # shellcheck disable=SC2016  # perl replacement text, not shell expansion
   _SCAN_Q=$(printf '%s' "$CMD" | perl -0777 -pe \
@@ -547,7 +541,27 @@ if [[ -n "${_incidents_heredoc_re:-}" ]]; then
   if [[ -n "$_SCAN_Q" ]] \
      && [[ "$(tr '\001' ' ' <<<"$_q_args" | awk '{ $1 = $1 } 1')" == "$(awk '{ $1 = $1 } 1' <<<"$_scan_args")" ]]; then
     _census_args=$(_drop_flag_values <<<"$_q_args" | tr '\001' ' ' | awk '{ $1 = $1 } 1')
+    _census_dropped=1
   fi
+fi
+
+# Help pass-through (#9454): `gh pr merge --help` / `-h` merges nothing, so
+# when EVERY invocation carries an argument token exactly `--help` or `-h`,
+# exit 0 now. A single real merge anywhere keeps the hook running; no
+# invocation parsed → no skip. It reads the flag-value-DROPPED census copy,
+# never the raw residue (#13387 review): in `gh pr merge 5 -t -h --auto` the
+# `-h` is the subject, and gh merges. Quoted text is a placeholder there, so
+# `--body "--help"` is not a help form either. When the placeholder residue
+# was not trusted (the census then keeps the undropped residue, which can
+# only over-count operands), the values are dropped from the $SCAN residue
+# instead: dropping only REMOVES tokens, so a blanked quote that shifts a
+# value onto the next token can only turn a help form into a census, never
+# the reverse.
+_help_args="$_census_args"
+[[ "$_census_dropped" == 1 ]] || _help_args=$(_drop_flag_values <<<"$_scan_args")
+if [[ -n "$_scan_args" ]] \
+   && awk '{ sub(/[[:space:]]#.*$/, "") } $0 !~ /(^|[[:space:]])(--help|-h)([[:space:]]|$)/ { bad = 1 } END { exit bad }' <<<"$_help_args"; then
+  exit 0
 fi
 
 # Which head is being merged. Every REAL `gh pr merge` invocation is parsed

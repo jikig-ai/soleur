@@ -1797,6 +1797,33 @@ t97_body_file_spellings() {
   fi
 }
 
+t98_help_flag_value() {
+  # #13387 review (H2): the help pass-through read the RAW residue, so a `-h`
+  # that is the VALUE of a value-taking flag (`-t -h`: the subject is "-h")
+  # passed as help while gh merged. The check now reads the flag-value-dropped
+  # census copy. Live head: each must reach the census and deny.
+  g1_deny "T98 '-t -h' (subject value) reaches the census" "$G1_LIVE" \
+    'gh pr merge 5 --squash -t -h --auto' "lands KB artifacts at live paths"
+  g1_deny "T98 '--subject -h' (subject value) reaches the census" "$G1_LIVE" \
+    'gh pr merge 5 --squash --subject -h --auto' "lands KB artifacts at live paths"
+  g1_deny "T98 '-b -h' (body value) reaches the census" "$G1_LIVE" \
+    'gh pr merge 5 --squash -b -h --auto' "lands KB artifacts at live paths"
+  # Twins: the archived head still passes the census, and a REAL -h beside a
+  # valued -t is still help (gh prints usage and merges nothing).
+  g1_pass "T98 '-t -h' on the archived head passes the census" "$G1_ARCH" \
+    'gh pr merge 5 --squash -t -h --auto'
+  g1_pass "T98 '-t x -h' is a real help form → pass on the live head" "$G1_LIVE" \
+    'gh pr merge 5 -t x -h'
+  # Placeholder-residue fallback: a quoted redirect target makes the $SCAN
+  # residue (whose redirect strip eats the blank AND `--auto`) disagree with the
+  # placeholder residue, so the census keeps the undropped residue. The help
+  # check must still drop flag values there, or `-t -h` passes again.
+  g1_deny "T98 '-t -h' with a quoted redirect (placeholder fallback) reaches the census" "$G1_LIVE" \
+    'gh pr merge 5 --squash -t -h > "merge.log" --auto' "lands KB artifacts at live paths"
+  g1_pass "T98 real '-h' with a quoted redirect (placeholder fallback) is still help" "$G1_LIVE" \
+    'gh pr merge 5 -h > "merge.log" --auto'
+}
+
 t93_net_timeouts() {
   # The census network reads are bounded: a hung origin times out into the
   # deny instead of holding the hook (a killed hook lets the merge through).
@@ -2095,6 +2122,7 @@ t94_nameref_spellings
 t95_deny_reason_text
 t96_assert_pass_control
 t97_body_file_spellings
+t98_help_flag_value
 
 echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
@@ -2115,10 +2143,11 @@ echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
 # T94 9, T95 4; T96 is a control reported outside the counters. T93 +1
 # budget row (3 x bound + kill < 60 s). #13373 adds T97 34 (28 spelling
 # matrix rows + harness + 2 quoted-body + 2 real-second-positional + the
-# row-count pin). The floor
-# is the exact measured total (249) — a dropped row is a FATAL, not a quiet
+# row-count pin). #13387 adds T98 7 (3 flag-value `-h` denies, archived
+# and real-help twins, placeholder-fallback deny + help twin). The floor
+# is the exact measured total (256) — a dropped row is a FATAL, not a quiet
 # shrink.
-MIN_ASSERTIONS=249
+MIN_ASSERTIONS=256
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf '[FATAL] vacuity floor: only %d assertions ran (floor %d) — the suite did not execute\n' "$TOTAL" "$MIN_ASSERTIONS" >&2
   exit 1
