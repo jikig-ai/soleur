@@ -19,7 +19,7 @@ export const LEGAL_DOC_SHAS: Readonly<Record<string, string>> = {
   "corporate-cla":
     "03cbf51b1543cdb3699ec71fbfa2946ff28d264ef574ae7252eac17b89ab6bad",
   "data-protection-disclosure":
-    "b4bfb4906024f5b914a41c367e39699e5737f8933e5febaa30f958573c4ee6a5",
+    "6561f188b6ba76dbb5eb7965567cce849247e678543dd8d690f09b15bd73243b",
   "disclaimer":
     "19c9069f166d17c179e91e9747d816d25de81156e74752cf1d67ee210f3935d6",
   "gdpr-policy":

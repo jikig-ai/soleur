@@ -110,7 +110,7 @@ Per learning `2026-05-06-user-impact-section-by-role-not-surface.md` — enumera
 
 - Prospect: none (no marketing surface involved).
 - Authenticated app user: the owner only; about half of new turns stopped and some connections closed for about 80 minutes. No external users.
-  > **Corrected 2026-12-02 (#13173), as to "No external users" and "the owner's workspace":** the workspace that self-stopped on web-2 at 2026-11-18T12:47:47Z is hash 511fee92 (class: external, a separate identity whose account was created in 2026-11 and is not an owner alias). It had 5 rows on web-2 between 12:47:47 and 12:59:19, including a fail-closed git-data write-deny. The turn ran (a model-cost row at 12:47:54Z) and ended in the self-stop; no dropped message was found. The art_33 determination is unchanged (see `knowledge-base/legal/audits/2026-12-counsel-review-13173.md`).
+  > **Corrected 2026-12-02 (#13173), as to "No external users" and "the owner's workspace":** the workspace that self-stopped on web-2 at 2026-11-18T12:47:46Z is hash 511fee92 (class: external, a separate identity whose account was created in 2026-11 and is not an owner alias). It had rows on web-2 from 12:47:46 to 12:59:19. The self-stop row (12:47:46Z) was followed by a model-cost row (12:47:54Z) and, at 12:59:18Z, a one-time-code verify error and a fail-closed git-data write-deny; no dropped message was found. The art_33 determination is unchanged (see `knowledge-base/legal/audits/2026-12-counsel-review-13173.md`).
 - Legal-document signer: none.
 - Admin via Access: none.
 - Billing customer: none.
