@@ -33,3 +33,4 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan; agents clo x4, cpo, cto, re
 
 - constraint: never ask the operator to fetch, self-pull from GitHub run logs, Better Stack, Sentry
 - constraint: correct the cells in place with dated markers in both files, leave the dated audits alone
+- ci-is-the-gate: operator asked 2026-12-02 to rely on CI after the local affected battery was reaped for memory
