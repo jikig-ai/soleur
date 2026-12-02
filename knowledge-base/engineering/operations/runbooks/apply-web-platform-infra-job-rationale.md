@@ -535,15 +535,15 @@ resource; it did not surface #7539, because a MISPLACED resource is
 declared and targeted -- just on the stage that cannot provision it.
 ```
 
-**The two `inngest_cutover_flip_silent_canary` `-target` lines outlive their pair by one apply (#12726, tracker #12878).**
+**The two `inngest_cutover_flip_silent_canary` `-target` lines outlived their pair by one apply (#12726, tracker #12878).**
 This note sits here because the MAIN plan command is one backslash-continued line, and a `#` among its `-target` lines
 would break the command. PR 13218 deleted the canary blocks and kept these two bare lines, with both addresses in the
 census `INTENDED_DESTROYS`, for its own destroying apply: a bare target on an address with no configuration is what plans
-the delete. That PR merges with its standalone `[ack-destroy]` line, after the owner's typed go (Phase 3 of its plan). After
-that destroy is proven, a cleanup PR removes
-the lines and both `INTENDED_DESTROYS` entries, as the egress canary's retirement did (#12268 kept its lines and added the
-entries, #12306 removed both). Removing them before the destroy is proven orphans the pair in state; what proven means and the recovery start at the
-silence-alert bullet of `inngest-server.md`.
+the delete. It merged on 2026-12-02 with its standalone `[ack-destroy]` line, after the owner's typed go; its push apply
+(run 46827849223) destroyed exactly the two addresses, and the vendor reads on #12878 found them absent. The cleanup PR
+then removed the lines and both `INTENDED_DESTROYS` entries, as the egress canary's retirement did (#12268 kept its lines
+and added the entries, #12306 removed both). The pattern for the next retirement: never remove the lines or entries before
+the destroy is proven.
 
 ## Comment prose relocated from the apply step
 
