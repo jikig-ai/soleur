@@ -491,8 +491,8 @@ def shape(infra, root):
     srv = tf_block(tf, "hcloud_server", "bastion") or ""
     if not srv:
         bad.append("hcloud_server.bastion is absent")
-    if not re.search(r'^\s*server_type\s*=\s*"cx23"\s*$', srv, re.M):
-        bad.append('hcloud_server.bastion server_type is not the literal "cx23" (F4)')
+    if not re.search(r'^\s*server_type\s*=\s*"cpx12"\s*$', srv, re.M):
+        bad.append('hcloud_server.bastion server_type is not the literal "cpx12" (F4)')
     if not re.search(r'architecture\s*==\s*"x86"', srv):
         bad.append("hcloud_server.bastion carries no x86 architecture precondition")
     if re.search(r"firewall_ids", srv):

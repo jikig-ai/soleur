@@ -66,14 +66,16 @@ locals {
 }
 
 data "hcloud_server_type" "bastion" {
-  name = "cx23"
+  name = "cpx12"
 }
 
 resource "hcloud_server" "bastion" {
   name = local.bastion_host_name
   # A literal, not a variable (F4): a type change is the owner's money decision, and a variable
-  # invites a silent -var. If cx23 is out of stock the stock gate refuses; do not switch type here.
-  server_type = "cx23"
+  # invites a silent -var. If cpx12 is out of stock the stock gate refuses; do not switch type here.
+  # Was cx23 until 2026-12-02: cx23 sold out in every EU location, and the owner chose cpx12 (1 vCPU AMD x86,
+  # 2 GB, 40 GB, EUR 9.49) over waiting (#13113).
+  server_type = "cpx12"
   location    = var.location
   image       = "ubuntu-24.04"
   # git-data's shape: the default key, so Hetzner never mints a root password. Create-time only.
@@ -92,7 +94,7 @@ resource "hcloud_server" "bastion" {
     # Also the referencing edge that keeps data.hcloud_server_type.bastion alive under -target.
     precondition {
       condition     = data.hcloud_server_type.bastion.architecture == "x86"
-      error_message = "cx23 must be x86 (Hetzner reports architecture=${data.hcloud_server_type.bastion.architecture}); the bastion's cloud-init assumes amd64 packages."
+      error_message = "cpx12 must be x86 (Hetzner reports architecture=${data.hcloud_server_type.bastion.architecture}); the bastion's cloud-init assumes amd64 packages."
     }
     # Same shape check as inngest-host.tf: the DSN is interpolated raw into the cloud-config, so a
     # trailing newline makes the whole document unparseable. Empty stays legal here so bare

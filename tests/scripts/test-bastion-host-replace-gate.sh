@@ -90,7 +90,7 @@ cat > "$WORK/replace.json" <<JSON
      "values": {"algorithm": "ED25519", "private_key_openssh": "${MARK}-openssh", "private_key_pem": "${MARK}-pem",
                 "private_key_pem_pkcs8": "${MARK}-pkcs8", "public_key_openssh": "ssh-ed25519 AAAA"}},
     {"address": "hcloud_server.bastion", "type": "hcloud_server",
-     "values": {"id": "${PIN}", "name": "soleur-bastion", "server_type": "cx23"}}
+     "values": {"id": "${PIN}", "name": "soleur-bastion", "server_type": "cpx12"}}
   ]}}},
   "resource_changes": [
     {"address": "tls_private_key.bastion_host_ssh", "type": "tls_private_key",
@@ -105,8 +105,8 @@ cat > "$WORK/replace.json" <<JSON
                 "after_unknown": {}}},
     {"address": "hcloud_server.bastion", "type": "hcloud_server",
      "change": {"actions": ["delete", "create"],
-                "before": {"id": "${PIN}", "name": "soleur-bastion", "server_type": "cx23", "labels": {"app": "soleur-web-platform", "role": "bastion"}, "firewall_ids": []},
-                "after": {"name": "soleur-bastion", "server_type": "cx23", "labels": {"app": "soleur-web-platform", "role": "bastion"}, "firewall_ids": null},
+                "before": {"id": "${PIN}", "name": "soleur-bastion", "server_type": "cpx12", "labels": {"app": "soleur-web-platform", "role": "bastion"}, "firewall_ids": []},
+                "after": {"name": "soleur-bastion", "server_type": "cpx12", "labels": {"app": "soleur-web-platform", "role": "bastion"}, "firewall_ids": null},
                 "after_unknown": {"id": true, "ipv4_address": true}}},
     {"address": "hcloud_server_network.bastion", "type": "hcloud_server_network",
      "change": {"actions": ["delete", "create"],
@@ -288,10 +288,10 @@ row "18 (G2-4): the heartbeat no-op first and a compliant extra no-op, then a se
 row "19: a forget of an out-of-list address" RED \
   "$(mk "$R" "$ADD add({address: \"hcloud_server.git_data\", type: \"hcloud_server\", change: {actions: [\"forget\"], before: {}, after: null, after_unknown: {}}})")" "$PIN" "$A1" "out-of-scope"
 row "19b: a forget of a listed address (the NIC)" RED "$(mk "$R" "$SET"' set("hcloud_server_network.bastion"; .change.actions = ["forget"])')" "$PIN" "$A1" "ACTION NOT ALLOWED: hcloud_server_network.bastion"
-row "21: the replacement's after.server_type is not cx23" RED "$(mk "$R" "$SET"' set("hcloud_server.bastion"; .change.after.server_type = "cx33")')" "$PIN" "$A1" "REPLACEMENT SHAPE: after.server_type"
+row "21: the replacement's after.server_type is not cpx12" RED "$(mk "$R" "$SET"' set("hcloud_server.bastion"; .change.after.server_type = "cx33")')" "$PIN" "$A1" "REPLACEMENT SHAPE: after.server_type"
 row "21b: the replacement's after.name is not soleur-bastion" RED "$(mk "$R" "$SET"' set("hcloud_server.bastion"; .change.after.name = "soleur-bastion-2")')" "$PIN" "$A1" "REPLACEMENT SHAPE: after.name"
 row "21c: the replacement's after.labels.role is not bastion" RED "$(mk "$R" "$SET"' set("hcloud_server.bastion"; .change.after.labels.role = "web")')" "$PIN" "$A1" "REPLACEMENT SHAPE: after.labels.role"
-row "21d: on the recovery arm, the server's after.server_type is not cx23" RED "$(mk "$V" "$SET"' set("hcloud_server.bastion"; .change.after.server_type = "cx33")')" none "$A0" "REPLACEMENT SHAPE: after.server_type"
+row "21d: on the recovery arm, the server's after.server_type is not cpx12" RED "$(mk "$V" "$SET"' set("hcloud_server.bastion"; .change.after.server_type = "cx33")')" none "$A0" "REPLACEMENT SHAPE: after.server_type"
 row "22: inline firewall_ids on the server" RED "$(mk "$R" "$SET"' set("hcloud_server.bastion"; .change.after.firewall_ids = [1])')" "$PIN" "$A1" "firewall_ids inline"
 row "23: pin argument 0" RED "$R" 0 "$A1" "pin argument malformed"
 row "23b: pin argument 12a" RED "$R" 12a "$A1" "pin argument malformed"

@@ -85,6 +85,8 @@ acts are in `knowledge-base/engineering/operations/runbooks/bastion-host.md`.
   `user_data` as the metadata endpoint serves it to root on the host) stays valid until a deliberate rotation, which the runbook defines.
 - **Cost.** The bastion is EUR 5.99 per month (cx23 plus its primary IPv4), not the EUR 4–5 above.
   The owner's go on the real birth accepts it; the ledger rows land in this PR.
+  Since 2026-12-02 it is EUR 9.99 (cpx12 plus its IPv4): cx23 sold out in every EU location, and the owner chose
+  cpx12 over waiting, at the first replace (#13113).
 
 ## Addendum — 2026-11-20 (#12941, first-boot rehearsal)
 

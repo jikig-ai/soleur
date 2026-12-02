@@ -157,6 +157,7 @@ plugins/soleur/test/fixture-env-adoption.test.sh	knowledge-base/project/brainsto
 plugins/soleur/test/fixture-env-adoption.test.sh	knowledge-base/project/learnings
 plugins/soleur/test/fixture-env-adoption.test.sh	knowledge-base/project/plans
 plugins/soleur/test/fixture-env-adoption.test.sh	knowledge-base/project/specs
+plugins/soleur/test/gitleaks-rules.test.sh	knowledge-base/project/specs
 plugins/soleur/test/go-hold-routing.test.sh	knowledge-base/project/plans
 plugins/soleur/test/go-hold-routing.test.sh	knowledge-base/project/specs
 plugins/soleur/test/go-session-gates.test.sh	knowledge-base/engineering/operations/post-mortems/dashboard-error-postmortem.md

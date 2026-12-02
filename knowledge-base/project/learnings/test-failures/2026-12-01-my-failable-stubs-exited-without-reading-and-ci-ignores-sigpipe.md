@@ -93,6 +93,24 @@ count's `grep -c .`).
    - Recovery: waited for the completion notification.
    - **Prevention:** start multi-suite lint batches with `run_in_background` from the outset.
 
+### Post-review errors (after the panel, before merge)
+
+10. **The local battery was refused, and only CI ran the guard that caught the defect.**
+    `grep-q-pipe-guard.test.sh` is not among the suites the scoped lints select, so the shim
+    pairs the suite built in a loop were first flagged in CI.
+    - **Prevention:** when the local battery is refused, run the guard suites that match the
+      diff's shape by name (here `grep-q-pipe-guard.test.sh` for any new pipe or shim), not only
+      the suites the scoped lints select.
+11. **The text "stub <verb>" in the guard file added false triples.** The guard file's own words
+    matched the shape being counted.
+    - **Prevention:** keep the guard file's comments free of the literal shape it counts.
+12. **Apostrophes break `PRODUCER_JOIN` rows.**
+    - **Prevention:** keep `PRODUCER_JOIN` row text free of `'`.
+13. **`ci_cycles` was counted twice.** The poll's auto-sync push already increments it.
+    - **Prevention:** never increment `ci_cycles` by hand after a push the poll's auto-sync made.
+14. **A guard blocks `gh pr merge` with a piped suffix.**
+    - **Prevention:** run `gh pr merge` without a pipe and read its exit code directly.
+
 ## Tags
 category: test-failures
 module: scripts/followthroughs
