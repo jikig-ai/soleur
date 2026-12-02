@@ -115,8 +115,9 @@ con() { # con <expr> [terraform -var args...] -> stdout of console (JSON-encoded
   CON_OUT="$(cd "$H" && printf '%s\n' "$expr" | timeout 120 terraform console -no-color "$@" 2>&1)"; CON_RC=$?
   CON_FLAT="$(printf '%s' "$CON_OUT" | tr -d '\342\224\202\225\267\265' | tr -s '[:space:]' ' ')"  # unwrap the boxed diagnostic
 }
-con 'jsonencode(local.web_lb_weights)';                  eq "console: default pool weights (web-1 1, web-2 1 = live)" "$CON_OUT" '"{\"web-1\":1,\"web-2\":1}"'
-con 'jsonencode(local.web_lb_weights)' -var web2_lb_weight=0; eq "console: the drain act still lands on web-2" "$CON_OUT" '"{\"web-1\":1,\"web-2\":0}"'
+con 'jsonencode(local.web_lb_weights)';                  eq "console: default pool weights (web-1 1, web-2 0 = drained by default)" "$CON_OUT" '"{\"web-1\":1,\"web-2\":0}"'
+con 'jsonencode(local.web_lb_weights)' -var web2_lb_weight=1; eq "console: an explicit 1 serves web-2 (the serve arm's value)" "$CON_OUT" '"{\"web-1\":1,\"web-2\":1}"'
+con 'jsonencode(local.web_lb_weights)' -var web2_lb_weight=0; eq "console: an explicit 0 drains web-2 (the row above shows the input is read)" "$CON_OUT" '"{\"web-1\":1,\"web-2\":0}"'
 con 'local.derived_ips';                       eq "console: derived web IP list" "$CON_OUT" '"10.0.1.10,10.0.1.11"'
 DERIVED_IPS="$(printf '%s' "$CON_OUT" | tr -d '"')"
 con 'local.jump_ip';                           eq "console: the jump host is web-1 (unchanged)" "$CON_OUT" '"10.0.1.10"'
@@ -128,11 +129,11 @@ W1='"web-1"={location="hel1",private_ip="10.0.1.10",lb_weight=1,luks_monitor_pro
 W2='"web-2"={location="hel1",private_ip="10.0.1.11",server_type="cpx22",lb_weight=1,tunnel_connector=true}'
 W3='"web-3"={location="hel1",private_ip="10.0.1.12",server_type="cpx22"}'
 con 'jsonencode(local.web_lb_weights)' -var "web_hosts={${W1},${W2},${W3}}"
-eq "third key: web-3 joins the pool drained (declared weight defaults to 0)" "$CON_OUT" '"{\"web-1\":1,\"web-2\":1,\"web-3\":0}"'
+eq "third key: web-3 joins the pool drained (declared weight defaults to 0)" "$CON_OUT" '"{\"web-1\":1,\"web-2\":0,\"web-3\":0}"'
 con 'local.derived_ips' -var "web_hosts={${W1},${W2},${W3}}"
 eq "third key: web-3 joins the derived IP list in key order" "$CON_OUT" '"10.0.1.10,10.0.1.11,10.0.1.12"'
-con 'jsonencode(local.web_lb_weights)' -var "web_hosts={${W1},${W2},${W3}}" -var web2_lb_weight=0
-eq "third key: the web-2 drain does not touch web-1 or web-3" "$CON_OUT" '"{\"web-1\":1,\"web-2\":0,\"web-3\":0}"'
+con 'jsonencode(local.web_lb_weights)' -var "web_hosts={${W1},${W2},${W3}}" -var web2_lb_weight=1
+eq "third key: serving web-2 does not touch web-1 or web-3" "$CON_OUT" '"{\"web-1\":1,\"web-2\":1,\"web-3\":0}"'
 con 'jsonencode(local.web_lb_ungated)'
 eq "ungated: today only web-1 serves outside the drain gate" "$CON_OUT" '"[\"web-1\"]"'
 W3P='"web-3"={location="hel1",private_ip="10.0.1.12",server_type="cpx22",lb_weight=1}'
@@ -392,7 +393,8 @@ ok "census: the doc names all eight rows" "$([[ "$(grep -cE '^\| C[1-8] \|' "$CE
 # ── Anti-vacuity floor ────────────────────────────────────────────────────────────────────────
 # #12910: +16 (C8: name shape, extraction, key floor, every-line census, round-trip, special-key negative, five-regex parity, lifecycle, and their siblings); floor re-measured 42 -> 58
 # #12659: +20 (the GA pool's origins shape and its nineteen mutants); re-measured 58 -> 78
-MIN_CASES=78
+# #12983: +1 (the merge brought the branch's one new case onto main's 78); re-measured 78 -> 79
+MIN_CASES=79
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'web-hosts-generic: FAIL (only %d assertions ran; floor %d - the suite may have been truncated)\n' "$cases" "$MIN_CASES" >&2
   exit 1

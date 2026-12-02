@@ -591,13 +591,13 @@ _untg="$(comm -23 <(printf '%s\n' "$_enum" | sed '/^$/d') <(printf '%s\n' "$_tgt
 # -target= lines were kept in the apply workflow until the first verified apply (a bare -target on an address with no
 # configuration plans its DELETE) and were removed with their census rows after it (#11672). The list below is
 # read from the census's INTENDED_DESTROYS. The two egress_gw_probe_silent_canary addresses (#12189) sat there for one
-# apply and left with their kept targets (#12270, the same end state as after #11672). The dict's only logtail_* entries
-# are now the two inngest_cutover_flip_silent_canary addresses (#12878), until the cleanup PR that removes their kept
-# targets: any OTHER bare -target=logtail_* line naming no declared resource is a stray and fails the check, so a
-# re-added retired line goes red here too.
+# apply and left with their kept targets (#12270, the same end state as after #11672). The two
+# inngest_cutover_flip_silent_canary addresses (#12878) did the same: one destroying apply on 2026-12-02, then the
+# cleanup PR removed their kept targets and entries. The dict now holds no logtail_* entry: any bare -target=logtail_*
+# line naming no declared resource is a stray and fails the check, so a re-added retired line goes red here too.
 # ONE source of truth (#11631 review): the list is READ from the census's INTENDED_DESTROYS, never retyped here, so the
 # two cannot drift. Only the logtail_* addresses count (the other entries are not this suite's business). A missing or
-# unreadable census is fatal; an empty result is a legitimate end state (the state after #12270, as after #11672) and then the
+# unreadable census is fatal; an empty result is a legitimate end state (the state after #12878's cleanup, as after #12270 and #11672) and then the
 # stray check below turns red on any leftover bare -target line, so a broken extraction fails loud, never green.
 CENSUS_SH="$REPO/tests/scripts/test-infra-privileged-tier-census.sh"
 [ -r "$CENSUS_SH" ] || { printf 'FATAL: census %s unreadable (the retired-destroy-target list is read from it)\n' "$CENSUS_SH" >&2; exit 2; }

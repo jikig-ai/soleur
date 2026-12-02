@@ -263,6 +263,10 @@ count is replaced by a per-function manifest.
 > still go to the registered serve URL, which the Cloudflare LB steers to either serving web host (web-2 at LB weight 1
 > since 2026-11-08, #12414); the placement forwarder routes pinned work to web-1.
 
+> **Note 2026-11-29 (#12983):** the LB steering and web-2 weight-1 statements here and under "Exposure that forced it" below
+> describe the old account. The load balancer is in the configuration again, created by dispatch only and with web-2 drained
+> (ADR-068 addendum of this date).
+
 ### Decision
 
 Keep execution on the one step-executing host, web-1. Record each function's host needs now, so a

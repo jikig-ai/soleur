@@ -149,4 +149,4 @@ If the per-merge apply ever HALTs on `hcloud_server.bastion`, the remediation is
 
 ## Break-glass full apply
 
-If the operator-local full apply is ever used, abort it if the plan creates, replaces or deletes any address in `bastion-resources.txt`, `tls_private_key.bastion_host_ssh` included. The per-merge `host_creates` HALT message carries the same clause.
+If the operator-local full apply is ever used, abort it if the plan creates, replaces or deletes any address in `bastion-resources.txt`, `tls_private_key.bastion_host_ssh` included. Read the plan first; abort it too if it creates, changes or deletes `cloudflare_load_balancer_monitor.web`, `cloudflare_load_balancer_pool.web_1`, `cloudflare_load_balancer.app` or `cloudflare_notification_policy.web_lb_health`, except a pool origin-address update after a web-2 replace. The per-merge `host_creates` HALT message carries both clauses and that exception.
