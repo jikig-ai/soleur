@@ -162,7 +162,7 @@ if [[ -z "$PLUGIN_ROOT" ]]; then
     /*)
       _dir="${_src%/*}"
       case "$_dir" in
-        */./*|*/../*|*/.|*/..)
+        */./*|*/../*|*/.|*/..|*//*)
           PLUGIN_ROOT="$(cd "$_dir/../../.." && pwd)"
           ;;
         /*/*/*/*)
@@ -183,8 +183,8 @@ fi
 # Opt-in debug trace (0 forks when unset; uses EPOCHREALTIME on bash 5+ for ms precision).
 now_ms_pure() {
   if [[ -n "${EPOCHREALTIME:-}" ]]; then
-    local t="${EPOCHREALTIME/./}"
-    REPLY="${t:0:13}"
+    local t="${EPOCHREALTIME/[.,]/}"
+    REPLY=$((10#${t:0:13}))
   else
     REPLY="$(date +%s)000"
   fi

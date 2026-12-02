@@ -203,10 +203,13 @@ import { writeFileSync } from "node:fs";
 const mode = process.env.STUB_CLI_MODE || "ok";
 const args = process.argv.slice(2);
 if (mode === "verify-ok" && args[0] === "verify-weights") {
+  if (process.env.STUB_VERIFY_MARKER) {
+    writeFileSync(process.env.STUB_VERIFY_MARKER, "verified\n", "utf8");
+  }
   process.stdout.write("ok Xenova/all-MiniLM-L6-v2 (5 files, 100 bytes)\n");
   process.exit(0);
 }
-if (mode === "ok") {
+if (mode === "ok" && args[0] === "query") {
   if (!args.includes("--no-embed-sync")) {
     process.stderr.write("kb-semantic-cli: E_TEST_MISSING_NO_EMBED_SYNC\n");
     process.exit(1);
@@ -273,9 +276,15 @@ if (mode === "hang") {
     writeFileSync(process.env.STUB_HANG_MARKER, "started\n", "utf8");
   }
   setTimeout(() => {
+    if (process.env.STUB_SURVIVED_MARKER) {
+      writeFileSync(process.env.STUB_SURVIVED_MARKER, "survived\n", "utf8");
+    }
     process.stdout.write("SURVIVED_TIMEOUT\n");
     process.exit(42);
   }, 4000);
+} else {
+  process.stderr.write(`kb-semantic-cli: E_TEST_UNEXPECTED_CMD: mode=${mode} cmd=${args[0] || "none"}\n`);
+  process.exit(1);
 }
 EOF
 
@@ -338,11 +347,14 @@ fi
 # ── Case 12: Watchdog SOLEUR_KB_SEMANTIC_TIMEOUT_SECS=1 under timeout AND fork-and-kill Perl fallback (incl. SIGTERM-ignoring child) ──
 CASES_RUN=$((CASES_RUN + 1))
 c12_t_mark="$SANDBOX/c12-t.mark"
+c12_t_surv="$SANDBOX/c12-t.surv"
 c12_p_mark="$SANDBOX/c12-p.mark"
+c12_p_surv="$SANDBOX/c12-p.surv"
 c12_k_mark="$SANDBOX/c12-k.mark"
+c12_k_surv="$SANDBOX/c12-k.surv"
 c12_k_pid="$SANDBOX/c12-k.pid"
 out_t="" err_t="" rc_t=0
-out_t="$(SOLEUR_KB_SEMANTIC_DEBUG=1 SOLEUR_KB_SEMANTIC_TIMEOUT_SECS=1 STUB_CLI_MODE=hang STUB_HANG_MARKER="$c12_t_mark" bash "$RECALL_SH" --plugin-root "$STUB_PLUGIN" --workspace "$FIXTURE_WS" --model-dir "$STUB_MODELS" --scope learnings -- "sqlite" 2>"$SANDBOX/c12-t.err")" || rc_t=$?
+out_t="$(SOLEUR_KB_SEMANTIC_DEBUG=1 SOLEUR_KB_SEMANTIC_TIMEOUT_SECS=1 STUB_CLI_MODE=hang STUB_HANG_MARKER="$c12_t_mark" STUB_SURVIVED_MARKER="$c12_t_surv" bash "$RECALL_SH" --plugin-root "$STUB_PLUGIN" --workspace "$FIXTURE_WS" --model-dir "$STUB_MODELS" --scope learnings -- "sqlite" 2>"$SANDBOX/c12-t.err")" || rc_t=$?
 err_t="$(cat "$SANDBOX/c12-t.err")"
 
 # Construct a PATH containing node + core tools but NO timeout/gtimeout to force /usr/bin/perl watchdog.
@@ -355,12 +367,12 @@ for tool in bash dirname node awk grep cat rm mkdir mktemp date sha256sum shasum
   fi
 done
 out_p="" err_p="" rc_p=0
-out_p="$(PATH="$NO_TO_BIN" SOLEUR_KB_SEMANTIC_DEBUG=1 SOLEUR_KB_SEMANTIC_TIMEOUT_SECS=1 STUB_CLI_MODE=hang STUB_HANG_MARKER="$c12_p_mark" bash "$RECALL_SH" --plugin-root "$STUB_PLUGIN" --workspace "$FIXTURE_WS" --model-dir "$STUB_MODELS" --scope learnings -- "sqlite" 2>"$SANDBOX/c12-p.err")" || rc_p=$?
+out_p="$(PATH="$NO_TO_BIN" SOLEUR_KB_SEMANTIC_DEBUG=1 SOLEUR_KB_SEMANTIC_TIMEOUT_SECS=1 STUB_CLI_MODE=hang STUB_HANG_MARKER="$c12_p_mark" STUB_SURVIVED_MARKER="$c12_p_surv" bash "$RECALL_SH" --plugin-root "$STUB_PLUGIN" --workspace "$FIXTURE_WS" --model-dir "$STUB_MODELS" --scope learnings -- "sqlite" 2>"$SANDBOX/c12-p.err")" || rc_p=$?
 err_p="$(cat "$SANDBOX/c12-p.err")"
 
-# SIGTERM-ignoring child under Perl watchdog must be SIGKILL-reaped cleanly.
+# SIGTERM-ignoring child under Perl watchdog must be SIGKILL-reaped before the 4s expiry sentinel writes.
 out_k="" err_k="" rc_k=0
-out_k="$(PATH="$NO_TO_BIN" SOLEUR_KB_SEMANTIC_TIMEOUT_SECS=1 STUB_CLI_MODE=hang STUB_IGNORE_TERM=1 STUB_HANG_MARKER="$c12_k_mark" STUB_HANG_PID="$c12_k_pid" bash "$RECALL_SH" --plugin-root "$STUB_PLUGIN" --workspace "$FIXTURE_WS" --model-dir "$STUB_MODELS" --scope learnings -- "sqlite" 2>"$SANDBOX/c12-k.err")" || rc_k=$?
+out_k="$(PATH="$NO_TO_BIN" SOLEUR_KB_SEMANTIC_TIMEOUT_SECS=1 STUB_CLI_MODE=hang STUB_IGNORE_TERM=1 STUB_HANG_MARKER="$c12_k_mark" STUB_SURVIVED_MARKER="$c12_k_surv" STUB_HANG_PID="$c12_k_pid" bash "$RECALL_SH" --plugin-root "$STUB_PLUGIN" --workspace "$FIXTURE_WS" --model-dir "$STUB_MODELS" --scope learnings -- "sqlite" 2>"$SANDBOX/c12-k.err")" || rc_k=$?
 err_k="$(cat "$SANDBOX/c12-k.err")"
 k_alive=0
 if [[ -f "$c12_k_pid" ]]; then
@@ -371,12 +383,12 @@ if [[ -f "$c12_k_pid" ]]; then
   fi
 fi
 
-if [[ "$rc_t" -eq 0 && -z "$out_t" && -f "$c12_t_mark" && "$err_t" == *"reason=passive_timeout"* && "$err_t" != *"Alarm clock"* \
-  && "$rc_p" -eq 0 && -z "$out_p" && -f "$c12_p_mark" && "$err_p" == *"reason=passive_timeout"* && "$err_p" != *"Alarm clock"* \
-  && "$rc_k" -eq 0 && -z "$out_k" && -z "$err_k" && -f "$c12_k_mark" && "$k_alive" -eq 0 ]]; then
-  pass "G2-watchdog: 1s timeout executes, reaps SIGTERM-ignoring child, and degrades silently under both timeout and Perl watchdog"
+if [[ "$rc_t" -eq 0 && -z "$out_t" && -f "$c12_t_mark" && ! -e "$c12_t_surv" && "$err_t" == *"reason=passive_timeout"* && "$err_t" != *"Alarm clock"* \
+  && "$rc_p" -eq 0 && -z "$out_p" && -f "$c12_p_mark" && ! -e "$c12_p_surv" && "$err_p" == *"reason=passive_timeout"* && "$err_p" != *"Alarm clock"* \
+  && "$rc_k" -eq 0 && -z "$out_k" && -z "$err_k" && -f "$c12_k_mark" && ! -e "$c12_k_surv" && "$k_alive" -eq 0 ]]; then
+  pass "G2-watchdog: 1s timeout executes, reaps SIGTERM-ignoring child before expiry, and degrades silently under both timeout and Perl watchdog"
 else
-  fail "G2-watchdog: t(rc=$rc_t mark=$(test -f "$c12_t_mark" && echo y || echo n) err=[$err_t]) p(rc=$rc_p mark=$(test -f "$c12_p_mark" && echo y || echo n) err=[$err_p]) k(rc=$rc_k alive=$k_alive err=[$err_k])"
+  fail "G2-watchdog: t(rc=$rc_t mark=$(test -f "$c12_t_mark" && echo y || echo n) surv=$(test -e "$c12_t_surv" && echo y || echo n)) p(rc=$rc_p mark=$(test -f "$c12_p_mark" && echo y || echo n) surv=$(test -e "$c12_p_surv" && echo y || echo n)) k(rc=$rc_k alive=$k_alive surv=$(test -e "$c12_k_surv" && echo y || echo n))"
 fi
 
 # ── Case 13: Leading-dash query + shell metacharacters + SOLEUR_KB_SEMANTIC_DEBUG=1 never leaks query or HOME ──
@@ -643,13 +655,14 @@ mkdir -p "$XDG_HYD_ROOT"
 cp -R "$HYD_INST" "$XDG_HYD_ROOT/soleur-kb-semantic"
 c23b_out="" c23b_rc=0
 c23b_out="$(XDG_DATA_HOME="$XDG_HYD_ROOT" STUB_CLI_MODE=ok STUB_EXPECT_DEPS_DIR="$XDG_HYD_ROOT/soleur-kb-semantic" bash "$RECALL_SH" --plugin-root "$STUB_PLUGIN_NODEPS" --workspace "$FIXTURE_WS" --model-dir "$STUB_MODELS" --scope learnings -- "sqlite" 2>"$SANDBOX/c23b.err")" || c23b_rc=$?
-# 23c: Drifted lockfile SHA falls back to DEPS_TIER=missing (verify-weights, empty exit 0)
+# 23c: Drifted lockfile SHA falls back to DEPS_TIER=missing (verify-weights runs, empty exit 0)
 STUB_PLUGIN_DRIFT="$SANDBOX/stub-plugin-drift"
 mkdir -p "$STUB_PLUGIN_DRIFT/lib/kb-semantic"
 cp "$STUB_PLUGIN/lib/kb-semantic-cli.mjs" "$STUB_PLUGIN_DRIFT/lib/kb-semantic-cli.mjs"
 printf '{"lockfileVersion":3,"packages":{"v":999}}\n' > "$STUB_PLUGIN_DRIFT/lib/kb-semantic/package-lock.json"
+c23c_mark="$SANDBOX/c23c.verify.mark"
 c23c_out="" c23c_rc=0
-c23c_out="$(SOLEUR_KB_SEMANTIC_INSTALL_DIR="$HYD_INST" STUB_CLI_MODE=verify-ok bash "$RECALL_SH" --plugin-root "$STUB_PLUGIN_DRIFT" --workspace "$FIXTURE_WS" --model-dir "$STUB_MODELS" --scope learnings -- "sqlite" 2>"$SANDBOX/c23c.err")" || c23c_rc=$?
+c23c_out="$(SOLEUR_KB_SEMANTIC_INSTALL_DIR="$HYD_INST" STUB_CLI_MODE=verify-ok STUB_VERIFY_MARKER="$c23c_mark" bash "$RECALL_SH" --plugin-root "$STUB_PLUGIN_DRIFT" --workspace "$FIXTURE_WS" --model-dir "$STUB_MODELS" --scope learnings -- "sqlite" 2>"$SANDBOX/c23c.err")" || c23c_rc=$?
 # 23d: Nested symlink at hydrated package.json fails loud with E_SYMLINK_REFUSED
 NESTED_SYM="$SANDBOX/nested-sym-deps"
 mkdir -p "$NESTED_SYM/node_modules/@huggingface/transformers"
@@ -661,7 +674,7 @@ c23e_rc=0
 bash "$RECALL_SH" --plugin-root "$STUB_PLUGIN" --workspace "$FIXTURE_WS" --limit 060 -- "sqlite" >"$SANDBOX/c23e.out" 2>"$SANDBOX/c23e.err" || c23e_rc=$?
 if [[ "$c23a_rc" -eq 0 && "$c23a_out" == "$fixture_expected_row" \
   && "$c23b_rc" -eq 0 && "$c23b_out" == "$fixture_expected_row" \
-  && "$c23c_rc" -eq 0 && -z "$c23c_out" \
+  && "$c23c_rc" -eq 0 && -z "$c23c_out" && -f "$c23c_mark" \
   && "$c23d_rc" -ne 0 && "$(cat "$SANDBOX/c23d.err")" == *"E_SYMLINK_REFUSED"* \
   && "$c23e_rc" -eq 2 ]]; then
   pass "G2-deps-handoff-and-guards: hydrated override/XDG forward --deps-dir, drift falls back, nested symlink fails loud, octal --limit rejected"
