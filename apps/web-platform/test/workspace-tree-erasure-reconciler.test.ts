@@ -2,7 +2,7 @@
 // (AC-11, Guard 6). The reconciler is driven through injected deps and an in-memory fake of the
 // migration-195 RPCs; the root proof and the sweep run on a real mkdtemp filesystem.
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, join, resolve } from "path";
 import {
@@ -519,8 +519,18 @@ describe("Guard 6 — the orphan sweep removes nothing", () => {
         const walk = (d: string) => {
           for (const e of readdirSync(d, { withFileTypes: true }).sort((x, y) => x.name.localeCompare(y.name))) {
             const p = join(d, e.name);
-            const s = statSync(p);
-            out.push(`${p}:${s.mtimeMs}:${e.isFile() ? readFileSync(p, "utf8") : "dir"}`);
+            if (e.isFile()) {
+              // Stat and read through one descriptor, so the snapshot cannot pair one
+              // file's mtime with another file's content.
+              const fd = openSync(p, "r");
+              try {
+                out.push(`${p}:${fstatSync(fd).mtimeMs}:${readFileSync(fd, "utf8")}`);
+              } finally {
+                closeSync(fd);
+              }
+            } else {
+              out.push(`${p}:${statSync(p).mtimeMs}:dir`);
+            }
             if (e.isDirectory()) walk(p);
           }
         };
