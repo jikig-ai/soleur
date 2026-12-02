@@ -33,9 +33,12 @@
 #       [postcheck=<none|enum>] [rc=<n> line=<n>] [archived=<id>@<url>,...]
 #     archived= on PARTIAL lists the selected rows the re-read no longer lists (else, when the re-read failed,
 #     the confirmed deletes); on a postcheck failure or an internal death it lists the confirmed deletes.
-#     postcheck= (delete_failed only, when the re-read succeeded) is the function-count comparison against
-#     the pre-write read. rc=/line= only on FAILED reason=internal. A delete that fails with nothing archived
-#     is FAILED delete_failed, never PARTIAL. Never a GraphQL message, a response body or curl stderr.
+#     postcheck= (delete_failed only) is the function-count comparison of the re-read against the pre-write
+#     read, or postcheck_unreadable when the re-read failed: then the failed row's state is UNKNOWN (its delete
+#     may have landed with the answer lost; the dry-run shows it). rc=/line= only on FAILED reason=internal.
+#     A delete failure with no archived row to report is FAILED delete_failed, never PARTIAL: with a readable
+#     re-read that means nothing was archived; with postcheck=postcheck_unreadable it means no delete was
+#     confirmed. Never a GraphQL message, a response body or curl stderr.
 #   marker       exactly one journald line per run under the tag inngest-archive-stale-apps (vector.toml Source 4):
 #     SOLEUR_INNGEST_ARCHIVE_STALE_APPS mode=<m> outcome=<o> reason=<enum|none> selected=<n> archived=<ids|none>
 #       fns_before=<n|na> fns_after=<n|na> public_fns=<n|na> [rc=<n> line=<n>]
@@ -293,10 +296,12 @@ _apply() {
   _read_or_refuse
   _classify
   _gate  # apply-gate
-  local before_cls sel n i id url vars ok failed=0 archived_json extra pc pairs
+  local before_cls dupchk sel n i id url vars ok failed=0 archived_json extra pc pairs
   before_cls="$CLS"
-  # Defence in depth behind duplicate_id: never send deleteApp to the public row's id.
-  if [ "$(printf '%s' "$before_cls" | jq -r '.public.id as $p | any(.selected[]; .id == $p)')" != false ]; then _refuse duplicate_id; fi  # apply-dup-backstop
+  # Defence in depth behind duplicate_id: never send deleteApp to the public row's id. The value is captured
+  # first, so a jq failure dies here (FAILED internal) instead of reading as "not false" (duplicate_id).
+  dupchk=$(printf '%s' "$before_cls" | jq -r '.public.id as $p | any(.selected[]; .id == $p)')  # apply-dup-read
+  if [ "$dupchk" != false ]; then _refuse duplicate_id; fi  # apply-dup-backstop
   sel=$(printf '%s' "$before_cls" | jq -c '.selected')
   n=$(printf '%s' "$sel" | jq -r 'length')
   for ((i = 0; i < n; i++)); do
@@ -324,11 +329,13 @@ _apply() {
       pc=$(_verdict "$before_cls" true)
       extra="postcheck=$pc"
     else
-      # Unreadable: report only the confirmed deletes. The failed row's state is unknown; the dry-run shows it.
+      # Unreadable: report only the confirmed deletes, and say the re-read failed. The failed row's state is
+      # unknown (its delete may have landed with the answer lost); the dry-run shows it.
       archived_json=$(_pairs_json "$DELETED_PAIRS")
+      extra="postcheck=postcheck_unreadable"  # unreadable-reread
     fi
     if [ "$archived_json" = '[]' ]; then
-      _emit_fail FAILED delete_failed "$extra"   # nothing was archived: not a partial write
+      _emit_fail FAILED delete_failed "$extra"   # no archived row to report: not a partial write
     fi
     pairs=$(_pairs_of "$archived_json")
     _ids_from_pairs "$pairs"

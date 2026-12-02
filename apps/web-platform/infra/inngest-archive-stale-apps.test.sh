@@ -252,6 +252,10 @@ expect_fail() {   # <STATUS> <reason>
   assert_eq "exit 1" "1" "$RC"
   assert_eq "status/reason $1 $2" "$1 $2" "$(sed -nE 's/^inngest-archive-stale-apps: ([A-Z_]+) mode=[a-z-]+ reason=([a-z_]+).*/\1 \2/p' <<<"$OUT")"
   assert_contains "marker outcome=$o reason=$2" "$LOGS" "outcome=$o reason=$2 "
+  if [ "$1 $2" = "FAILED internal" ]; then   # the ERR_LINE diagnostic is live: a positive rc AND a positive line
+    assert_eq "stdout rc=/line= are positive integers" "1" "$(grep -cE ' rc=[1-9][0-9]* line=[1-9][0-9]*( |$)' <<<"$OUT" || true)"
+    assert_eq "marker rc=/line= are positive integers" "1" "$(grep -cE ' rc=[1-9][0-9]* line=[1-9][0-9]*$' <<<"$LOGS" || true)"
+  fi
 }
 no_mutation() { assert_eq "ZERO mutation calls" "0" "$MUT_N"; }
 no_curl() { assert_eq "ZERO curl calls of any kind" "0" "$CALLS_N"; }
@@ -519,6 +523,16 @@ case_partial_unreadable() {
   run_hook apply "$HOOK"; expect_fail PARTIAL delete_failed
   assert_contains "only the confirmed delete is listed (the failed row's state is unknown; the dry-run shows it)" "$OUT" " archived=$S10_ID@$U_S10"
   assert_absent "the unconfirmed id is not listed as archived" "$OUT" "$SLH_ID"
+  assert_contains "the failed re-read is named, then the confirmed delete" "$OUT" " postcheck=postcheck_unreadable archived=$S10_ID@$U_S10"
+}
+case_first_delete_lost_unreadable() {   # review round 2 (P3-2): first delete's answer lost AND the re-read fails
+  fx ArchiveStaleAppsRead.1.json "$(read_body "$PUB_ROW" "$S10_ROW" "$SLH_ROW")"
+  fx ArchiveStaleApp.1.rc 28
+  fx ArchiveStaleAppsRead.2.rc 28
+  run_hook apply "$HOOK"; expect_fail FAILED delete_failed
+  assert_eq "stopped at the first (lost) delete" "1" "$DEL_N"
+  assert_contains "the line says the re-read failed: the row's state is unknown, not 'nothing archived'" "$OUT" " reason=delete_failed postcheck=postcheck_unreadable"
+  assert_absent "no confirmed delete, so no archived= token" "$OUT" "archived="
 }
 case_partial_first_delete_fails() {
   fx ArchiveStaleAppsRead.json "$(read_body "$PUB_ROW" "$S10_ROW" "$SLH_ROW")"
@@ -547,13 +561,15 @@ case_internal_death() {   # death right after the FIRST confirmed delete: the EX
   scratch "$d"
   sed -i 's/^    DELETED_PAIRS=.*$/&; false/' "$d/inngest-archive-stale-apps.sh"
   assert_eq "harness: the death was injected once" "1" "$(grep -c '; false$' "$d/inngest-archive-stale-apps.sh")"
+  local dl
+  dl=$(grep -n '; false$' "$d/inngest-archive-stale-apps.sh" | cut -d: -f1)
   canon
   TARGET="$d/inngest-archive-stale-apps.sh" run_hook apply "$HOOK"
   expect_fail FAILED internal
-  assert_contains "rc/line + archived for the first id" "$OUT" " rc=1 line="
+  assert_contains "rc/line + archived for the first id" "$OUT" " rc=1 line=$dl "
   assert_contains "archived carries the first row" "$OUT" " archived=$S10_ID@$U_S10"
   assert_absent "the row never sent is not listed" "$OUT" "$SLH_ID"
-  assert_contains "marker carries the archived id and rc/line" "$LOGS" "archived=$S10_ID fns_before=3 fns_after=na public_fns=3 rc=1 line="
+  assert_contains "marker carries the archived id and rc/line" "$LOGS" "archived=$S10_ID fns_before=3 fns_after=na public_fns=3 rc=1 line=$dl"
 }
 case_internal_death_jq_gone() {   # jq fails after the first confirmed delete: the trap must still report it (no jq there)
   local d="$ROOT/death-nojq"
@@ -596,6 +612,17 @@ case_duplicate_id_backstop() {   # must-PASS harness: with the classifier predic
   fx ArchiveStaleAppsRead.json "$(DUPID_READ)"
   TARGET="$d/inngest-archive-stale-apps.sh" run_hook apply "$HOOK"
   expect_fail REFUSED duplicate_id; no_mutation
+}
+case_dup_backstop_jq_fails() {   # review round 2 (P3-6): a jq failure in the backstop is internal, never duplicate_id
+  local d="$ROOT/dupjq"
+  scratch "$d"
+  # shellcheck disable=SC2016  # a sed anchor on the jq variable $p, not a shell expansion
+  sed -i 's/any(\.selected\[\]; \.id == \$p)/error("injected")/' "$d/inngest-archive-stale-apps.sh"
+  assert_eq "harness: the backstop's jq was broken once" "1" "$(grep -c 'error("injected")' "$d/inngest-archive-stale-apps.sh")"
+  canon
+  TARGET="$d/inngest-archive-stale-apps.sh" run_hook apply "$HOOK"
+  expect_fail FAILED internal; no_mutation
+  assert_absent "not reported as duplicate_id" "$OUT" "duplicate_id"
 }
 case_link_env_invalid() {   # the write path refuses the fallback endpoint; the probe's own row is the one extra line
   canon
@@ -666,7 +693,7 @@ BEHAVIOUR_CASES=(
   case_internal_death_jq_gone case_internal_death_json_build case_duplicate_id case_duplicate_id_backstop
   case_link_env_invalid case_link_env_https case_h_transport_bounds case_g4_postcheck_extra_row
   case_g4_postcheck_duplicate_public case_g4_public_row_recreated case_partial_functions_moved
-  case_delete_answers_other_id case_vector_tag
+  case_delete_answers_other_id case_vector_tag case_first_delete_lost_unreadable case_dup_backstop_jq_fails
 )
 
 echo "=== inngest-archive-stale-apps.sh behaviour cases ==="
@@ -749,6 +776,8 @@ run_mutant "deleteApp id echo no longer compared" case_delete_answers_other_id '
 run_mutant "EXIT backstop derives ids with jq" case_internal_death_jq_gone 's/_ids_from_pairs "\$DELETED_PAIRS"; M_ARCHIVED="\$IDS_OUT"; fi  # on-exit-ids$/M_ARCHIVED=$(printf "%s" "$DELETED_PAIRS" | jq -Rr .); fi/'
 run_mutant "PARTIAL comparison skipped" case_partial_functions_moved 's/^      pc=\$(_verdict "\$before_cls" true)$/      pc=none/'
 run_mutant "nothing-archived delete failure reported as PARTIAL" case_partial_first_delete_fails 's/_emit_fail FAILED delete_failed "\$extra"/:/'
+run_mutant "ERR_LINE trap deleted (every internal death reports line=0)" case_internal_death "/^trap 'ERR_LINE=\$LINENO' ERR\$/d"
+run_mutant "unreadable re-read no longer named on a delete failure" case_first_delete_lost_unreadable '/# unreadable-reread$/d'
 }
 
 echo ""
@@ -756,8 +785,10 @@ echo "=== Results: $PASS passed, $FAIL failed; $CASES behaviour case(s), $MUTANT
 # Floors (exact), reported via printf + exit, never through the assertion helpers.
 # 49 -> 62 cases, 14 -> 25 mutants at review round 1 (measured): duplicate ids, the link env states, transport
 # bounds, the postcheck shapes, the vector tag, the jq-free EXIT backstop and the PARTIAL comparison.
-EXPECTED_CASES=62
-EXPECTED_MUTANTS=25
+# 62 -> 64 cases, 25 -> 27 mutants at review round 2 (measured): the lost-first-delete + unreadable re-read case
+# and the backstop jq failure case; the ERR_LINE trap and the unreadable-reread token mutants.
+EXPECTED_CASES=64
+EXPECTED_MUTANTS=27
 if (( CASES != EXPECTED_CASES )); then
   printf 'CASE FLOOR: executed %d behaviour case(s), expected exactly %d\n' "$CASES" "$EXPECTED_CASES" >&2
   exit 1
