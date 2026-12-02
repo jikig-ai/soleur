@@ -19,6 +19,11 @@ Ref #12742 (not Closes: the issue stays open for the owner's dispatch, the measu
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed). (No `spec.md` exists for this branch.)
 
+> **Amended 2026-12-02 (CTO review rulings Q1-Q5 on PR #13369; see "Amendment — CTO review rulings" under Technical
+> Rulings).** The op is forward-only: the restore mode, `op=archive-stale-apps-restore` and the `restore_app_ids` input were
+> removed. Text below that still describes restore is kept where it records the original ruling and is marked superseded;
+> the implementation sections, Guard tables, acceptance criteria and test scenarios describe the shipped forward-only op.
+
 ## Enhancement Summary
 
 **Deepened on:** 2026-12-02
@@ -31,12 +36,12 @@ commits, issues, PRs and rule ids resolved live).
 ### Key Improvements
 
 1. Server-supplied data is never trusted in shell: ids must be lowercase UUIDs, every count comparison runs in jq (bash
-   arithmetic would evaluate `a[$(cmd)]` as root), GraphQL variables are always built by `jq --arg`, and restore sends the
-   script's own URL constant, not the server's string.
+   arithmetic would evaluate `a[$(cmd)]` as root), and GraphQL variables are always built by `jq --arg`. (The restore half of
+   this bullet went with the Q1 amendment.)
 2. A death after a write is recoverable: the EXIT trap is installed before sourcing, carries `rc`/`line` and the ids already
    archived (`DELETED_IDS`), and stderr is kept out of the HTTP response.
 3. A body signed for another hook cannot drive this one: no default mode, and the payload names the hook (`hook` field).
-4. Observability lists every outcome (bad input, internal death, restore failure, orchestrator timeout on a write) with its
+4. Observability lists every outcome (bad input, internal death, orchestrator timeout on a write) with its
    layer; `dependency_missing` still writes the marker.
 
 ### New Considerations Discovered
@@ -62,13 +67,13 @@ reviewer approval (`gh workflow run cutover-inngest.yml --ref main -f op=archive
 Deliverables:
 
 1. A new web-host hook script `apps/web-platform/infra/inngest-archive-stale-apps.sh` (POST, HMAC-signed payload, no SSH) with
-   three modes: `dry-run` (read, select, preconditions, no write), `apply` (archive + re-read postcheck) and `restore` (the
-   no-SSH rollback: `createApp(url)` for ids the archive run printed).
-2. Three ops in `.github/workflows/cutover-inngest.yml` + `scripts/cutover-inngest.sh`: `archive-stale-apps-dry-run`
-   (ungated, `deploy-channel`), `archive-stale-apps` and `archive-stale-apps-restore` (both under `inngest-cutover`).
+   two modes: `dry-run` (read, select, preconditions, no write) and `apply` (archive + re-read postcheck). Forward-only
+   (amended, Q1): there is no restore mode.
+2. Two ops in `.github/workflows/cutover-inngest.yml` + `scripts/cutover-inngest.sh`: `archive-stale-apps-dry-run`
+   (ungated, `deploy-channel`) and `archive-stale-apps` (under `inngest-cutover`).
 3. Registration and delivery at every site the existing web-host hooks use (infra-config push, hooks config, server.tf
    sibling, apply-deploy-pipeline-fix trigger list, ship trigger parity, vector allowlist, test maps), plus tests.
-4. Runbook section in `knowledge-base/engineering/operations/runbooks/inngest-server.md` (op, verification, rollback).
+4. Runbook section in `knowledge-base/engineering/operations/runbooks/inngest-server.md` (op, verification, recovery).
 5. ADR-100 addendum and a C4 relationship for the new write path (Phase 2.10 deliverables).
 6. Housekeeping item 5 (`scripts/followthroughs/inngest-verify-clean-10390.sh`): already deleted on `main` by PR #11381
    (commit `101b34a974`); no file change. State it in the PR body and leave an audit comment on epic #10390.
@@ -80,7 +85,7 @@ Deliverables:
 | Item 5: delete `scripts/followthroughs/inngest-verify-clean-10390.sh` and its references | Deleted by PR #11381 (`git show --stat 101b34a974`). Remaining mentions are in a post-mortem, a learning and archived plans: point-in-time records. Epic #10390's body still says the deletion is "still owed". | No file change. PR body says so; a comment on #10390 cites `101b34a974` (CTO D11). |
 | "Register the hook wherever the existing inngest probe hooks are registered" | `inngest-registry-probe.sh` is also in the Dockerfile, `.dockerignore`, `soleur-host-bootstrap.sh` and the bake list only because `inngest-consumer-probe.sh` sources it. A cutover hook like `inngest-doublefire-probe.sh` / `inngest-rearm-reminders.sh` is FILE_MAP-delivered plus the server.tf web-2 sibling. | Follow the doublefire-probe census (commit `957350d82d`): FILE_MAP, DEST_SPEC, push payload, hooks.json, server.tf triggers + web-2 sibling provisioner, apply-deploy-pipeline-fix paths, ship trigger parity, vector allowlist, provisioner-parity waiver. Not the image bake. |
 | "The write op MUST run under `inngest-cutover` (add it to the environment ternary)" | `cutover-inngest-workflow.test.sh` pins `ENV_OPS == CRED_OPS` (arm-token ops ∪ Tier-B ops) and a literal `_G2_ENV_OPS="backup resume rollback"`. The archive op needs no Doppler/Tier-B credential (only the ambient webhook trio), so adding it breaks both pins. | Amend the guard to `ENV_OPS == CRED_OPS ∪ WEBHOOK_WRITE_OPS` (literal list), and update `_G2_ENV_OPS` / `_G2_LABELS` by hand (CTO D5). |
-| "Rollback is `createApp(url)`" | `:8288/v0/gql` is reachable only from the private subnet; a runbook rollback with no mechanism would be an SSH fallback (`hr-no-ssh-fallback-in-runbooks`). | Add `mode=restore` + gated `op=archive-stale-apps-restore` (CTO D4). |
+| "Rollback is `createApp(url)`" | `:8288/v0/gql` is reachable only from the private subnet; a runbook rollback with no mechanism would be an SSH fallback (`hr-no-ssh-fallback-in-runbooks`). | Originally: add `mode=restore` + gated `op=archive-stale-apps-restore` (CTO D4). Superseded by Q1: the op is forward-only; the archived rows are inert and recovery is dry-run then apply, so no rollback mechanism is needed. |
 | "verify the exact GQL field names against the v1.45.1 schema" | v1.45.1 (and v1.53.0): `apps(filter: AppsFilterV1): [App!]!`; `App { id: ID!, name: String!, url: String, error: String, functionCount: Int! }`; `deleteApp(id: String!): String!`; `createApp(input: CreateAppInput!): App!` with `CreateAppInput { url: String! }`; `app(id: UUID!): App`. | Query and mutation strings pinned in the Research Insights below and in the test fixtures. |
 
 ## Research Insights
@@ -118,8 +123,12 @@ Deliverables:
 - P2: The public app row and every registered function are untouched (`registry_fns` unchanged).
 - P3: No write happens unless the read is complete and every precondition holds; a refusal names its reason.
 - P4: The write is reviewer-gated (`inngest-cutover`); the dry-run is not.
-- P5: The change is reversible without SSH (restore the same rows by id).
-- P6: Every outcome is visible without SSH (run log + Better Stack marker), and no GraphQL error text leaves the host.
+- P5: (amended, Q1) Every failure is recoverable without SSH by going forward (dry-run, then apply); there is no restore op,
+  because the archived rows are inert and a lost public row is fixed by the SDK re-sync.
+- P6: (amended, Q4: a post-merge condition, not a fact at merge) Every outcome is visible without SSH once vector.toml's
+  Source 4 allowlist for the `inngest-archive-stale-apps` tag is live on web-1 (it arrives with the `apply-web-platform-infra`
+  push apply, `terraform_data.journald_persistent{,_web2}`). Until then the run log is the only signal; runbook step 1 checks
+  the dry-run's own marker before any write is approved. No GraphQL error text leaves the host.
 
 ### Cut List (Phase 0.6b)
 
@@ -155,8 +164,11 @@ Deliverables:
   scrubbed body (`_body_head`) on non-200.
 - `2026-07-08-inngest-cutover-authoring-review-and-observability-allowlist.md`: a `logger -t <tag>` line ships only if the tag is
   in vector.toml Source 4 `include_matches.SYSLOG_IDENTIFIER` (and the Source 1/2 exclude mirrors).
-- `2026-07-18-web-1-root-doppler-unit-needs-home-and-dedicated-token-and-vector-toml-has-no-running-host-delivery.md`: vector.toml reaches hosts via `deploy_pipeline_fix`
-  (its `triggers_replace` hashes vector.toml — `journald-config.test.sh`), which the merge auto-applies.
+- `2026-07-18-web-1-root-doppler-unit-needs-home-and-dedicated-token-and-vector-toml-has-no-running-host-delivery.md`: vector.toml
+  reaches hosts via `terraform_data.journald_persistent` and `journald_persistent_web2` (their `triggers_replace` hash
+  vector.toml), applied by the SSH stage of the `apply-web-platform-infra.yml` push apply. Corrected by Q4: an earlier draft
+  named `deploy_pipeline_fix`, whose triggers do not include vector.toml. That apply judges the whole plan, so unrelated drift
+  can block it; runbook step 1 therefore checks the dry-run's marker before approval.
 - `test-failures/2026-07-20-a-fixture-seam-above-the-code-under-test-makes-the-default-path-untestable.md`: the test seam is a
   `curl` stub on `PATH` (transport boundary), never an env fixture short-circuit above the guard code.
 - `2026-07-27-a-check-that-cannot-report-is-indistinguishable-from-one-that-passed.md` and
@@ -184,7 +196,8 @@ Ruled by CTO agent, 2026-12-02 (persisted in `knowledge-base/project/specs/feat-
   request to `:8288` (GET hooks sign the empty body, so a query parameter would be unsigned).
 - D3: source `inngest-registry-probe.sh` for `GQL_URL` / link-env / scrubbers; use a distinct tag variable (`LOG_TAG` is readonly).
 - D4: no-SSH rollback = `mode=restore` behind gated `op=archive-stale-apps-restore`, limited to the two allowlisted URLs, verified
-  by re-read (row listed, not archived), never by the `createApp` response (id equality is reported, R2).
+  by re-read (row listed, not archived), never by the `createApp` response (id equality is reported, R2). **Superseded by Q1
+  (below): the op is forward-only.**
 - D5: amend the parity pin to `ENV_OPS == CRED_OPS ∪ WEBHOOK_WRITE_OPS` (literal list); the write mode is derived from `$OP`
   inside `_archive_call` (R3); update `_G2_ENV_OPS` and `_G2_LABELS` by hand.
 - D6: zero stale rows with every public-row precondition passing → exit 0, `outcome=nothing_to_archive`.
@@ -218,6 +231,34 @@ Plan-review forks, ruled by CTO agent, 2026-12-02 (same file):
 - R6 (restore preconditions): restore drops `public_row_error` / `public_row_empty` and skips an id that is already listed as
   `already_active` (idempotent). It still needs a complete read, no `unexpected_app`, the public row present, and the postcheck.
 
+R1, R2 and R6 (and the D4 refinement above) are moot under Q1. R3's combined arm is now
+`archive-stale-apps|archive-stale-apps-dry-run)` and the HMAC copy count stays 20 (the one `_archive_call` POST).
+
+### Amendment — CTO review rulings (2026-12-02, PR #13369)
+
+Ruled by CTO agent, 2026-12-02 (recorded in `decision-challenges.md`, section "Review rulings"):
+
+- Q1 (amends D4): the op is forward-only. Removed: hook `mode=restore`, `op=archive-stale-apps-restore`, the `restore_app_ids`
+  input and its ternary term, the `app_ids` passthrough, the restore cases in both suites, the runbook restore step, and the
+  restore-only reasons (`bad_ids`, `restore_ids_unexpected`, `restore_id_unresolved`, `restore_url_not_allowlisted`,
+  `restore_failed`). `WEBHOOK_WRITE_OPS` = {`archive-stale-apps`}. Runbook step 4: "No restore op. The archived rows are
+  inert. Recovery is dry-run then apply; a lost public row is fixed by the SDK re-sync."
+- Q2: no reason -> next-action table in `_archive_call`; the `::error::` names status, reason and HTTP code and points at the
+  runbook reason table (plus `archived=`).
+- Q3: `_G2A_CENSUS_TABLE` keeps only `hook:inngest-archive-stale-apps=_archive_call`; every transport site must still classify
+  as `$BASE/<HOOK_IDS member>`, a literal external host or a wrapper's `"$@"` (else UNCLASSIFIED, red). `HOOK_IDS` gains
+  `deploy`, `deploy-status` and `infra-config-status`.
+- Q4: runbook step 1 checks the dry-run's own Better Stack marker before approval; the HTTP 000 paragraph is a four-step read;
+  P6 and the vector.toml learning bullet are corrected above.
+- Q5: retire the hook after #13371 closes and a verified archive run (follow-up issue, filed by the orchestrator).
+- Uncontested P3s applied with them: the HTTP-200 branch prints the hook's scrubbed JSON once (no per-field re-extraction, no
+  `id_match` warning); the duplicate gate-membership rows were dropped (Guard 2 mutations 1 and 7 judge the `G2_ENV_SET ==
+  _G2_ENV_OPS` row); the hook keeps one `DELETED_JSON` array, has no `_sanitize` (every marker field is closed) and no
+  unreachable tail; the orchestrator timeout is `--max-time 60` with its arithmetic at the call site (apply worst case 40 s;
+  ~100 s Cloudflare cutoff; the call's `--max-time` wins over `_sig_curl`'s 60 s default by last-occurrence); the Guard 3
+  static backstop moved into `inngest-archive-stale-apps.test.sh`, so AC3 holds as written; a staleness mutation row (`x`)
+  rewords the hook's schema-pin header and must turn `inngest-cli-staleness.test.sh` red.
+
 ## Technical Approach
 
 ### Hook script `apps/web-platform/infra/inngest-archive-stale-apps.sh`
@@ -235,29 +276,26 @@ readonly PUBLIC_URL="https://app.soleur.ai/api/inngest"
 readonly STALE_URLS=("http://10.0.1.10:3000/api/inngest" "http://localhost:3000/api/inngest")
 readonly READ_Q='query ArchiveStaleAppsRead { apps { id name url error functionCount } functions { id } }'
 readonly DELETE_M='mutation ArchiveStaleApp($id: String!) { deleteApp(id: $id) }'
-readonly RESOLVE_Q='query RestoreResolve($id: UUID!) { app(id: $id) { id name url functionCount } }'
-readonly CREATE_M='mutation RestoreStaleApp($url: String!) { createApp(input: { url: $url }) { id } }'
 ```
 
 - **Single transport chokepoint** `_gql <query> <variables-json> <max-time>`: `jq -nc` builds `{query, variables}` (injection-safe),
   `curl ${LINK_CURL_PRE[@]+"${LINK_CURL_PRE[@]}"} -s --max-time "$3" --connect-timeout 5 ${LINK_CURL_TLS[@]+"${LINK_CURL_TLS[@]}"}
   -X POST -H 'Content-Type: application/json' --data-binary "$body" "$GQL_URL"`. Every GraphQL request goes through it;
-  `deleteApp` and `createApp` appear only in the two `readonly` constants above. `_gql` **always returns 0**: it sets
+  `deleteApp` appears only in the `readonly` constant above. `_gql` **always returns 0**: it sets
   `GQL_RC` (curl's exit code) and `GQL_BODY`, so a timeout never kills the script under `set -e`. Every `jq` call sends stderr to
   `/dev/null` and is guarded (`|| …`).
 - **No silent death:** the `EXIT` trap is installed BEFORE `. inngest-registry-probe.sh` (so a readonly collision at source
   time is caught too), with an `ERR` trap recording `LINENO`. If the script exits before writing its own outcome, the trap prints
-  `inngest-archive-stale-apps: FAILED mode=<m> reason=internal rc=<n> line=<n>` plus `archived=`/`restore_ids=` from
-  `DELETED_IDS` (each id is appended the moment its `deleteApp` is confirmed), and writes the marker. `exec 2>/dev/null` after
+  `inngest-archive-stale-apps: FAILED mode=<m> reason=internal rc=<n> line=<n>` plus `archived=` from
+  `DELETED_JSON` (each row is appended the moment its `deleteApp` is confirmed), and writes the marker. `exec 2>/dev/null` after
   sourcing keeps bash runtime errors out of the HTTP response; the trap line is the only failure signal. The
   `dependency_missing` line (before the tag exists) also runs `logger -t inngest-archive-stale-apps
   'SOLEUR_INNGEST_ARCHIVE_STALE_APPS … outcome=refused reason=dependency_missing' 2>/dev/null || true`, keeping one marker per run.
-- **Mode dispatch first:** `case "${INNGEST_ARCHIVE_MODE:-}" in dry-run|apply|restore) ;; *) refuse bad_mode ;; esac` before any
+- **Mode dispatch first:** `case "${INNGEST_ARCHIVE_MODE:-}" in dry-run|apply) ;; *) refuse bad_mode ;; esac` before any
   `_gql` call, with NO default mode (the sibling `inngest-rearm-reminders.sh` defaults; this hook must not, because one shared
   secret signs every hook and a body signed for another hook, such as `{}` or `{"mode":"capture"}`, must be refused). The payload
   also carries `hook:"inngest-archive-stale-apps"` (third `pass-environment-to-command` row, `INNGEST_ARCHIVE_HOOK`); any other
-  value refuses `bad_mode`. `${INNGEST_ARCHIVE_RESTORE_IDS:-}` must be empty for `dry-run`/`apply` (`restore_ids_unexpected`). For `restore`
-  it is trimmed of spaces and must be one or two distinct lowercase UUIDs, comma-separated (`bad_ids` otherwise).
+  value refuses `bad_mode`. (Amended, Q1: `restore` is now just another `bad_mode` value.)
 - **Read + validate** (`_read_state`): one `_gql "$READ_Q"`. Refuse `read_failed` on `GQL_RC != 0` or an empty body; `gql_errors`
   on any non-empty top-level `errors` array (a partial answer); `malformed` unless `.data.apps` and `.data.functions` are arrays
   and every app has an `id` matching `^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$`, string `name`, string-or-null `url`,
@@ -267,36 +305,30 @@ readonly CREATE_M='mutation RestoreStaleApp($url: String!) { createApp(input: { 
   refusals (all before any mutation): `unexpected_app` (any `other`), `public_missing` (0 public), `duplicate_public` (>1),
   `public_row_error` (public `error` non-empty), `public_row_empty` (public `functionCount == 0` or `functions | length == 0`),
   `duplicate_url` (a stale URL on >1 row), `not_placeholder` (stale row `name != ""`), `owns_functions` (stale row
-  `functionCount != 0`), `not_stale` (stale row `error` null or `""`). Restore applies only the subset listed under restore.
+  `functionCount != 0`), `not_stale` (stale row `error` null or `""`).
 - **dry-run:** emit marker + JSON `{mode:"dry-run", outcome:"would_archive"|"nothing_to_archive", selected:[{id,url}],
   public:{id,function_count}, functions_total}`; exit 0.
 - **Variables are always built by jq:** `vars=$(jq -nc --arg id "$id" '{id:$id}')`; never a hand-written JSON string.
 - **apply:** for each selected row, `_gql "$DELETE_M" "$vars" 10` and require `GQL_RC == 0`, `.data.deleteApp == id` and no
   `errors`. On the first failure stop and **re-read**: the archived set is derived from the actual state (selected ids no longer
   listed), never from the loop counter. A delete whose transport failed (`GQL_RC != 0`, e.g. curl exit 28 after the server
-  wrote) whose row is still unreadable is reported as `unknown`. Output `PARTIAL`, exit 1. After the loop, re-read
+  wrote) whose re-read is unreadable is not listed (only the confirmed deletes are; the dry-run shows the rest). Output
+  `PARTIAL`, exit 1. After the loop, re-read
   (`_read_state` again): require exactly one row (the public URL, same id), `functions | length` unchanged and public
   `functionCount` unchanged; else `POSTCHECK_FAILED reason=stale_remaining|functions_changed|public_functions_changed|
   postcheck_unreadable`, exit 1. Success: JSON `{mode:"apply", outcome:"archived"|"nothing_to_archive", archived:[{id,url}],
-  public:{…}, functions_total_before, functions_total_after, restore_ids:"<csv>"}`; exit 0.
-- **restore** (R1, R2, R6): read state; requires a complete read, the public row present, and no row outside {public, the two
-  stale URLs} (the public-row health refusals do not apply, so a rollback is never blocked by the state that prompted it). For
-  each id: `_gql "$RESOLVE_Q"` must return a non-null app (`restore_id_unresolved`) with url ∈ STALE_URLS
-  (`restore_url_not_allowlisted`), `name == ""` and `functionCount == 0`. An id already listed by `apps` is skipped as
-  `already_active`. Otherwise `_gql "$CREATE_M" "$(jq -nc --arg url "$u" '{url:$u}')" 20`, where `$u` is the matching entry
-  of the script's own `STALE_URLS` constant (never the URL string from the server response), with the response IGNORED (a ping error is expected for
-  `10.0.1.10`). Re-read: each URL listed exactly once, public row and both function counts unchanged; else `restore_failed
-  restored=<id>@<url>,… missing=<url>,…`, exit 1. Success JSON `{mode:"restore", outcome:"restored", restored:[{id,url,id_match:"yes"|"no"}], already_active:[…]}`.
+  public:{…}, functions_total_before, functions_total_after}`; exit 0.
+- **restore:** removed (Q1). The op is forward-only.
 - **Output contract** (webhook `CombinedOutput`): success = one pure JSON object on stdout, nothing on stderr. Non-success = one
   line of fixed tokens on stdout: `inngest-archive-stale-apps: <REFUSED|PARTIAL|POSTCHECK_FAILED|FAILED> mode=<m> reason=<enum>
-  [archived=<id>@<url>,…] [restore_ids=<csv>]`. `restore_ids` is printed only when a row was archived and the state may need
-  rolling back (`PARTIAL`, `POSTCHECK_FAILED reason=stale_remaining`); never on a refusal or `nothing_to_archive`. Never a
+  [rc=<n> line=<n>] [archived=<id>@<url>,…]`. `archived=` is printed whenever this run archived a row (`PARTIAL`, any
+  postcheck failure, an internal death after a confirmed delete); never on a refusal or `nothing_to_archive`. Never a
   GraphQL message, a response body or a curl stderr. Exit 0 on success, 1 on everything else (R4).
 - **Marker** (journald via `logger -t "$ARCHIVE_TAG"`, sanitized with `_pf_sanitize`): exactly one per run,
   `SOLEUR_INNGEST_ARCHIVE_STALE_APPS mode=<m> outcome=<o> reason=<enum|none> selected=<n> archived=<ids|none> fns_before=<n|na>
   fns_after=<n|na> public_fns=<n|na>`. Ids are UUIDs and URLs are the two fixed constants, so nothing untrusted is shipped.
-- Bounds: read 10 s, each delete 10 s, create 20 s, `--connect-timeout 5`; worst case apply ≈ 4 calls × 10 s = 40 s, restore
-  ≈ 2×(10+20)+20 = 80 s, inside the orchestrator's `--max-time 90` and Cloudflare's 100 s origin timeout.
+- Bounds: read 10 s, each delete 10 s, `--connect-timeout 5`; worst case apply ≈ 4 calls × 10 s = 40 s, inside the
+  orchestrator's `--max-time 60` (amended from 90 after Q1 removed restore's 80 s case) and Cloudflare's ~100 s origin timeout.
 - After sourcing, restore this script's own shell options explicitly (`set -euo pipefail`) and do not reuse `LOG_TAG`.
 
 **Reason table** (one closed list; the runbook carries the same three columns and the suite asserts every `reason=` token the
@@ -304,18 +336,16 @@ script can print appears in both the runbook and the suite):
 
 | reason | meaning | next action |
 |---|---|---|
-| `bad_mode`, `bad_ids`, `restore_ids_unexpected` | the request itself is wrong; nothing was read | fix the dispatch inputs and re-run |
-| `dependency_missing` | `inngest-registry-probe.sh` is not beside the script | re-run the infra-config push (`deploy_pipeline_fix`) |
+| `bad_mode` | the request itself is wrong (or was signed for another hook); nothing was read | fix the dispatch and re-run |
+| `dependency_missing` | `inngest-registry-probe.sh` is not beside the script | re-run `apply-deploy-pipeline-fix.yml` (it re-pushes infra-config), then the dry-run |
 | `read_failed`, `gql_errors`, `malformed` | the state could not be read completely | `op=inventory`, then re-run the dry-run |
 | `unexpected_app`, `public_missing`, `duplicate_public`, `duplicate_url` | the row set is not the expected three | stop; an engineer reads the dry-run output |
 | `public_row_error`, `public_row_empty` | the public row is unhealthy (archive only) | fix the SDK sync first (next web deploy, or the runbook's PUT re-sync) |
 | `not_placeholder`, `owns_functions`, `not_stale` | a stale-URL row does not look like a dead placeholder | stop; never archive it |
-| `delete_failed` (`PARTIAL`) | a `deleteApp` failed; the archived set is listed | run the restore line printed, or re-run the dry-run |
-| `stale_remaining` | a stale row is still listed after the deletes | run the restore line printed, then the dry-run |
-| `functions_changed`, `public_functions_changed` | a function count moved between reads | check whether a web release ran; re-run the dry-run after it (no restore) |
+| `delete_failed` (`PARTIAL`) | a `deleteApp` failed; the rows archived so far are listed | re-run the dry-run, then apply for what it still lists |
+| `stale_remaining` | a stale row is still listed after the deletes | re-run the dry-run, then apply for what it still lists |
+| `functions_changed`, `public_functions_changed` | a function count moved between reads | check whether a web release ran; re-run the dry-run after it |
 | `postcheck_unreadable` | the re-read failed | re-run the dry-run |
-| `restore_id_unresolved`, `restore_url_not_allowlisted` | an id is not one of the archived stale rows | check the ids against the archive run's output |
-| `restore_failed` | a restored URL is not listed exactly once, or a count moved | re-run the dry-run and read the row set |
 | `internal` (`FAILED`) | the script died before writing an outcome | read the Better Stack marker; re-run the dry-run |
 
 ### Hook entry (`apps/web-platform/infra/hooks.json.tmpl`)
@@ -323,64 +353,54 @@ script can print appears in both the runbook and the suite):
 Copy the `inngest-rearm-reminders` object: `"id": "inngest-archive-stale-apps"`, `execute-command`
 `/usr/local/bin/inngest-archive-stale-apps.sh`, `"http-methods": ["POST"]`, `include-command-output-in-response` and
 `-on-error` true, `pass-environment-to-command` `[{source: payload, name: mode, envname: INNGEST_ARCHIVE_MODE}, {source: payload,
-name: app_ids, envname: INNGEST_ARCHIVE_RESTORE_IDS}, {source: payload, name: hook, envname: INNGEST_ARCHIVE_HOOK}]`, `payload-hmac-sha256` on `X-Signature-256`. Add the script's `*_b64`
+name: hook, envname: INNGEST_ARCHIVE_HOOK}]` (the `app_ids` row went with Q1), `payload-hmac-sha256` on `X-Signature-256`. Add the script's `*_b64`
 key to the `infra-config` hook's `pass-file-to-command` array.
 
 Precedent diff (deepen 4.4, `"id": "inngest-rearm-reminders"` in `hooks.json.tmpl`): keep its `"command-working-directory": "/"`
 and `"trigger-rule-mismatch-http-response-code": 403` verbatim; the only differences are the id, the command path, the env name
-(`INNGEST_ARCHIVE_MODE` for `INNGEST_REARM_MODE`) and the extra `pass-environment-to-command` rows for `app_ids` and `hook`. adnanh/webhook
-leaves an env var unset when the payload lacks the field, which is why the script reads `${INNGEST_ARCHIVE_RESTORE_IDS:-}`.
+(`INNGEST_ARCHIVE_MODE` for `INNGEST_REARM_MODE`) and the extra `pass-environment-to-command` row for `hook`. adnanh/webhook
+leaves an env var unset when the payload lacks the field, which is why the script reads `${INNGEST_ARCHIVE_HOOK:-}`.
 
 ### Orchestrator arms (`scripts/cutover-inngest.sh`)
 
-One combined case arm `archive-stale-apps|archive-stale-apps-dry-run|archive-stale-apps-restore)` calling one helper
+One combined case arm `archive-stale-apps|archive-stale-apps-dry-run)` calling one helper
 `_archive_call` (R3). The helper derives the mode from `$OP` through its own table, so no caller passes a mode:
 
 ```bash
 case "$OP" in
   archive-stale-apps-dry-run) mode=dry-run ;;
   archive-stale-apps)         mode=apply ;;
-  archive-stale-apps-restore) mode=restore ;;
   *) echo "::error::_archive_call: no mode for op=$OP"; exit 1 ;;
 esac
 ```
 
-- Before any request: a non-restore op with a non-empty `${CUTOVER_RESTORE_APP_IDS:-}` refuses (`restore_ids_unexpected`); the
-  restore op trims spaces and requires one or two distinct lowercase UUIDs (`bad_ids`). The hook re-checks both.
-- POST exactly like the `capture)` arm: `PAYLOAD=$(jq -nc --arg m "$mode" --arg ids "$ids" '{hook:"inngest-archive-stale-apps", mode:$m, app_ids:$ids}')`, HMAC
-  over `$PAYLOAD` with the canonical snippet (variable name `PAYLOAD`, the `|| SIG=""` tail), then `_sig_curl SIG -s --max-time 90
+- POST exactly like the `capture)` arm: `PAYLOAD=$(jq -nc --arg m "$mode" '{hook:"inngest-archive-stale-apps", mode:$m}')`, HMAC
+  over `$PAYLOAD` with the canonical snippet (variable name `PAYLOAD`, the `|| SIG=""` tail), then `_sig_curl SIG -s --max-time 60
   -o <tmp> -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data-binary "$PAYLOAD"
   "$BASE/inngest-archive-stale-apps"`. This adds the 20th canonical HMAC copy (`HM_NCOPY` 19 → 20 in
   `tests/scripts/argv-bearer-sweep/02-s2a-hmac.sh`; the S4 count in `05-s4-through-guard2-row12.sh` moves with it). Place the
   arm **outside** the `registry-probe)` … `rearm)` range that sweep scans as one block.
-- 200, dry-run: `::notice::` with outcome, selected ids/urls, public `function_count`, `functions_total`, and the line "approve
-  the write only if this matches the runbook's expected dry-run output".
-- 200, apply: archived ids/urls, the rollback line `gh workflow run cutover-inngest.yml --ref main -f
-  op=archive-stale-apps-restore -f restore_app_ids=<csv>` (not printed for `nothing_to_archive`), and the read to run after the
-  next hourly probe: `doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 2h --grep
-  SOLEUR_INNGEST_SERVER_PROBE`.
-- 200, restore: restored ids/urls; `::warning::` for any `id_match=no`.
-- Non-200: extract the fixed-token line (`REFUSED|PARTIAL|POSTCHECK_FAILED|FAILED` + `reason=`) and emit `::error::` with the
-  reason, the reason table's next action and the runbook anchor. The rollback line is included only when the body carries
-  `restore_ids` (`PARTIAL`, `stale_remaining`). For `functions_changed`/`public_functions_changed` the error says to check
-  whether a web release was running and to re-run the dry-run after it. Otherwise the bounded `_body_head`. Exit 1.
+- 200 (amended, simplicity F4): one `::notice::archive-stale-apps <mode>: <the hook's JSON, compact and scrubbed>`; then for the
+  dry-run the line "approve the write only if this matches the runbook's expected dry-run output", and for apply the read to
+  run after the next hourly probe: `doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 2h
+  --grep SOLEUR_INNGEST_SERVER_PROBE`.
+- Non-200 (amended, Q2): extract the fixed-token line (`REFUSED|PARTIAL|POSTCHECK_FAILED|FAILED` + `reason=`) and emit
+  `::error::op=$OP: $status reason=$reason (HTTP $CODE). Next action: the runbook reason table, <runbook anchor>.` plus
+  `archived=` when present. No per-reason copy of the table. Without the line: the bounded `_body_head`. Exit 1.
 
 ### Workflow (`.github/workflows/cutover-inngest.yml`)
 
 - Header op map: three lines for the new ops.
-- `options:` add `archive-stale-apps-dry-run`, `archive-stale-apps`, `archive-stale-apps-restore`.
-- New input `restore_app_ids` (string, default `""`, description: "op=archive-stale-apps-restore only: the comma-separated app
-  ids printed by the archive run").
+- `options:` add `archive-stale-apps-dry-run`, `archive-stale-apps` (no restore op, Q1; no `restore_app_ids` input).
 - `environment:` → `(inputs.op == 'rollback' || inputs.op == 'resume' || inputs.op == 'backup' || inputs.op ==
-  'archive-stale-apps' || inputs.op == 'archive-stale-apps-restore') && 'inngest-cutover' || 'deploy-channel'`, with a
-  comment block (#12742) explaining why these two are gated with no credential ternary (their write rides the ambient
+  'archive-stale-apps') && 'inngest-cutover' || 'deploy-channel'`, with a
+  comment block (#12742) explaining why the write op is gated with no credential ternary (their write rides the ambient
   deploy-channel webhook trio, which the `infra-credentials` loader resolves from `DOPPLER_TOKEN_DEPLOY_CHANNEL`, seeded on both
   environments per `deploy-channel-environment.tf`).
-- Run-step `env:` add `CUTOVER_RESTORE_APP_IDS: ${{ inputs.restore_app_ids }}` (never interpolated into `run:`).
 
 ## Files to Create
 
-- `apps/web-platform/infra/inngest-archive-stale-apps.sh` — the hook script (modes dry-run / apply / restore).
+- `apps/web-platform/infra/inngest-archive-stale-apps.sh` — the hook script (modes dry-run / apply).
 - `apps/web-platform/infra/inngest-archive-stale-apps.test.sh` — behavioural suite with a `curl` stub on `PATH` (dispatches on the
   GraphQL operation name to fixture JSON, appends every request body to a call log) and a `logger` stub (the
   `run_probe_logcap` shape in `inngest-registry-probe.test.sh`).
@@ -409,8 +429,9 @@ esac
 - `plugins/soleur/test/preflight-discoverability-test.test.ts` — `BASELINE_DECLARED_PROBES = 103` → `104` with the
   PLACEMENT/TRUTH/NO SUBSTITUTE comment (this plan declares a non-placeholder `credentials_required`).
 - `apps/web-platform/infra/inngest-cli-staleness.test.sh` (`followers=(`) and `inngest-cli-staleness-mutation.test.sh` (its
-  follower list) — add the new script and its test; both carry the canonical `inngest v1.45.1` claim in their headers (the
-  script depends on `deleteApp`, `app(id:)` returning archived rows, and `createApp`, so a pin bump must re-verify it).
+  follower list) — add the new script and its test; both carry the canonical `inngest vX.Y.Z` claim in their headers (the
+  script depends on the `apps` read and `deleteApp`, so a pin bump must re-verify it). The hook is also a required claim
+  location, and mutation row `x` rewords its header and must go red.
 - `apps/web-platform/infra/inngest-cli.provenance.md` — add the new script to the "Schema pinned for the GQL probes" row and the
   test to the companion-test row. #13153 edits this file too: keep both on rebase.
 - `apps/web-platform/infra/vector.toml` — `"inngest-archive-stale-apps"` in Source 4 `include_matches.SYSLOG_IDENTIFIER` and in
@@ -423,8 +444,8 @@ esac
 - `scripts/cutover-inngest.sh` — `_archive_call` helper + three case arms.
 - `apps/web-platform/infra/cutover-inngest-workflow.test.sh` — `HOOK_IDS` member; choice + case-arm asserts; reviewer-gate loop
   gains the two write ops and a NEGATIVE row for the dry-run op; `ENV_OPS == CRED_OPS ∪ WEBHOOK_WRITE_OPS`; `_G2_ENV_OPS` and
-  `_G2_LABELS` literals; write-mode-literal scoping (Guard 2); env completeness table gains `CUTOVER_RESTORE_APP_IDS`;
-  `deleteAppByName` absence (Guard 3).
+  `_G2_LABELS` literals; write-mode-literal scoping (Guard 2). (The `deleteAppByName` static backstop lives in
+  `inngest-archive-stale-apps.test.sh`, Guard 3.)
 - `knowledge-base/engineering/operations/runbooks/inngest-server.md` — new section "Stale app rows: `op=archive-stale-apps`
   (#12742)" after "Public sdk_url poll"; the post-replace bullet "This is read, not paged (deferred, #12742)" points to it.
 - `knowledge-base/engineering/architecture/decisions/ADR-100-inngest-dedicated-single-host-singleton-control-plane.md` — addendum.
@@ -469,7 +490,7 @@ esac
 Amend ADR-100 with `## Addendum — 2026-12-02 (#12742) — stale app rows are archived by a gated op, never by name`: app rows
 persist in the dedicated Supabase Postgres across host replaces; under `inngest start` every errored row is pinged each tick;
 stale placeholder rows are removed only through `cutover-inngest.yml op=archive-stale-apps` (`deleteApp(id)`, soft delete,
-reviewer-gated), restored through `op=archive-stale-apps-restore` (`createApp(url)`, same deterministic id); `deleteAppByName` is
+reviewer-gated; forward-only after Q1, no restore op); `deleteAppByName` is
 forbidden (it deletes the first match and every placeholder is named `""`); the known re-appearance path is the loopback
 `SDK_URL` default (#13371). No new ADR: this extends ADR-100's control-plane decision, it does not reverse it.
 
@@ -482,7 +503,7 @@ Read all three model files (`model.c4`, `views.c4`, `spec.c4`). Enumeration:
 - Containers touched: `hetzner` (web hosts run the hook) → `inngest` (GraphQL on `:8288`), and `inngest -> inngestPostgres`
   (already modelled: "Config + run history").
 - Relationship change: today `hetzner -> inngest` carries only the READ consumer probe (#7228). The new hook WRITES app rows.
-  Add: `hetzner -> inngest "Archives/restores the two stale app rows (deleteApp/createApp), reviewer-gated via
+  Add: `hetzner -> inngest "Archives the two stale app rows (deleteApp), reviewer-gated via
   cutover-inngest.yml (#12742)" { technology "curl POST /v0/gql (private net)" }`. Both elements are already
   in the views that render `hetzner -> inngest`, so no `views.c4` include change.
 - Cardinalities: no count in `model.c4` changes (no cron monitor, heartbeat slug or terraform_data resource is added).
@@ -499,8 +520,7 @@ addendum states that the op exists and is gated, not that it has run.
   `deploy_pipeline_fix` auto-apply, which delays the next web deploy (no user-visible change until fixed). At dispatch, a guard
   defect that archived the PUBLIC app row would stop function invocation for every user's scheduled work (agent runs,
   reminders, email triage) until the SDK re-syncs (the next web deploy, or the runbook's PUT re-sync; `UpsertAppByName`
-  revives the named row). The restore op does NOT fix this: it accepts only the two stale URLs. The runbook names the re-sync
-  as the fix for a lost public row.
+  revives the named row). The runbook names the re-sync as the fix for a lost public row (there is no restore op, Q1).
 - **What the merge itself changes in production:** merging pushes the new hook and script to web-1 and web-2
   (`apply-web-platform-infra.yml` on `apps/web-platform/infra/**` and `apply-deploy-pipeline-fix.yml` both fire). That adds an
   idle, HMAC-gated hook; it sends nothing to `:8288` until someone dispatches an op. The PR body states this in its first line.
@@ -510,7 +530,7 @@ addendum states that the op exists and is gated, not that it has run.
 - **Brand-survival threshold:** `aggregate pattern`
 - **Threshold decision (challengeable):** the worst case is a fleet-wide scheduling pause, not one user's data exposure; it is
   prevented by exact-URL + name + functionCount + error predicates, a pre-write refusal on any unexpected row, a dry-run, and a
-  human reviewer gate, and it is reversible without SSH.
+  human reviewer gate, and it is recoverable without SSH (dry-run then apply; SDK re-sync for the public row).
 
 ## Observability
 
@@ -530,21 +550,18 @@ failure_modes:
   - mode: "unreadable state (read_failed, gql_errors, malformed)"
     detection: "webhook response body 'REFUSED reason=<enum>' → orchestrator ::error:: in the workflow run log; marker via vector Source 4; no GraphQL text shipped"
     alert_route: "failed workflow run"
-  - mode: "bad input (bad_mode, bad_ids, restore_ids_unexpected) or dependency_missing"
-    detection: "webhook response body 'REFUSED reason=<enum>' (or the orchestrator's own pre-request refusal) → ::error:: in the workflow run log; marker via vector Source 4"
+  - mode: "bad input (bad_mode) or dependency_missing"
+    detection: "webhook response body 'REFUSED reason=<enum>' (or the orchestrator's own no-mode refusal) → ::error:: in the workflow run log; marker via vector Source 4"
     alert_route: "failed workflow run"
   - mode: "script died before writing an outcome (FAILED reason=internal)"
-    detection: "EXIT-trap line in the webhook response body with rc/line and archived/restore_ids from DELETED_IDS → ::error::; marker via vector Source 4"
-    alert_route: "failed workflow run; rollback line printed when restore_ids is non-empty"
-  - mode: "restore failure (restore_id_unresolved, restore_url_not_allowlisted, restore_failed)"
-    detection: "webhook response body with restored=/missing= → ::error:: in the workflow run log; marker via vector Source 4"
+    detection: "EXIT-trap line in the webhook response body with rc/line and archived= from DELETED_JSON → ::error::; marker via vector Source 4"
     alert_route: "failed workflow run"
   - mode: "orchestrator timeout (HTTP 000) on a write op: hook may still be running"
-    detection: "orchestrator ::error:: says state unknown: do not re-dispatch apply; run the dry-run and take ids from its ::notice::"
+    detection: "orchestrator ::error:: says state unknown: wait ~2 min, run the dry-run; the runbook's HTTP 000 read (Q4)"
     alert_route: "failed workflow run"
   - mode: "partial write (a deleteApp failed after an earlier one succeeded)"
-    detection: "hook exit 1, body 'PARTIAL archived=<id>@<url> restore_ids=<csv>'; marker outcome=partial"
-    alert_route: "failed workflow run; runbook rollback line printed in the ::error::"
+    detection: "hook exit 1, body 'PARTIAL archived=<id>@<url>'; marker outcome=partial"
+    alert_route: "failed workflow run; the ::error:: points at the runbook reason table (dry-run, then apply)"
   - mode: "postcheck failed (a stale row still listed, or a function count moved)"
     detection: "webhook response body 'POSTCHECK_FAILED reason=<enum>' → ::error:: in the workflow run log; marker outcome=postcheck_failed via vector Source 4"
     alert_route: "failed workflow run"
@@ -575,7 +592,7 @@ in_transit:
     enforced_at:       scripts/cutover-inngest.sh (_sig_curl: fixed https BASE, credentials on curl's stdin config, never argv)
     tls:               https (TLS 1.2+ at the Cloudflare edge; curl default verification)
     cert_verification: on
-    does_not_defend:   a holder of the deploy-channel trio (WEBHOOK_DEPLOY_SECRET + the CF Access pair) can POST mode=apply directly and bypass the inngest-cutover reviewer gate; the gate binds only this workflow path (the same posture as every existing webhook write hook). A captured signed body can be replayed until the secret rotates (no hook in hooks.json.tmpl checks a timestamp or nonce; a replayed apply is a no-op on an empty set, a replayed restore re-creates the stale rows). The inngest-cutover gate has one reviewer and no prevent_self_review, so it is a typed confirmation by the dispatcher, not a second person's approval
+    does_not_defend:   a holder of the deploy-channel trio (WEBHOOK_DEPLOY_SECRET + the CF Access pair) can POST mode=apply directly and bypass the inngest-cutover reviewer gate; the gate binds only this workflow path (the same posture as every existing webhook write hook). A captured signed body can be replayed until the secret rotates (no hook in hooks.json.tmpl checks a timestamp or nonce; a replayed apply is a no-op on an empty set). The inngest-cutover gate has one reviewer and no prevent_self_review, so it is a typed confirmation by the dispatcher, not a second person's approval
     disclosed_as:      not-publicly-claimed
 ```
 
@@ -592,7 +609,7 @@ link flag selects it), the same transport the registry, doublefire and consumer 
 public row and no other row.
 
 **Assembly.** The chokepoint is `_gql` (the only `curl` call to `$GQL_URL` in the script); the only mutation strings are the
-`DELETE_M` and `CREATE_M` constants. Inputs: `INNGEST_ARCHIVE_MODE` (dispatch), the single `_read_state` response, the classify
+`DELETE_M` constant. Inputs: `INNGEST_ARCHIVE_MODE` (dispatch), the single `_read_state` response, the classify
 pass, and the per-row loop that calls `_gql "$DELETE_M"`. The test observes the chokepoint through the `curl` stub's call log,
 written AT CALL TIME, so order is observable.
 
@@ -627,31 +644,32 @@ and different function ids at the same count → archives both stale rows, exit 
 
 ### Guard 2 — reviewer gate covers every write mode (workflow test)
 
-**Property.** Every op that maps to the `apply` or `restore` mode resolves to the `inngest-cutover` environment, and no other
+**Property.** Every op that maps to the `apply` mode resolves to the `inngest-cutover` environment, and no other
 request reaches the `inngest-archive-stale-apps` hook.
 
 **Assembly.** (R3) The `environment:` ternary; the `_G2_ENV_OPS` and `WEBHOOK_WRITE_OPS` literals and the equality
 `ENV_OPS == CRED_OPS ∪ WEBHOOK_WRITE_OPS`; the op→mode `case "$OP"` table inside `_archive_call` (parsed from the function body:
-each `<op>) mode=<m> ;;` line, default arm must refuse). The guard asserts {ops whose mode is `apply` or `restore`} ==
-`WEBHOOK_WRITE_OPS` == the ternary's archive members, and the dry-run op maps to `dry-run`. Census of transport sites: every
-`curl` / `_sig_curl` invocation in `scripts/cutover-inngest.sh` is classified by its target URL argument against a literal
-table in the test (hook path → expected arm or helper); a site whose target is a variable-built or unrecognised URL lands in a
-red *unclassified* bucket, so a second POST to the archive hook cannot hide behind `"$BASE/$hook"`.
+each `<op>) mode=<m> ;;` line, default arm must refuse). The guard asserts {ops whose mode is `apply`} ==
+`WEBHOOK_WRITE_OPS`, the `#9927 G2` row asserts the ternary's op set == `_G2_ENV_OPS`, and the dry-run op maps to `dry-run`.
+Census of transport sites (amended, Q3): every `curl` / `_sig_curl` / `_bearer_curl` invocation in `scripts/cutover-inngest.sh`
+must classify as `$BASE/<id in HOOK_IDS>`, a literal external host or a wrapper's `"$@"`; anything else (a variable-built
+`"$BASE/$hook"`, an id outside `HOOK_IDS`) lands in a red *unclassified* bucket. Owners are pinned only for the archive hook:
+exactly one site, inside `_archive_call`.
 
 **Mutation matrix:**
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | Drop `inputs.op == 'archive-stale-apps'` from the ternary | RED (membership loop and equality) |
+| 1 | Drop `inputs.op == 'archive-stale-apps'` from the ternary | RED (the `G2_ENV_SET == _G2_ENV_OPS` row, re-run on the mutated copy) |
 | 2 | Map `archive-stale-apps-dry-run` to `mode=apply` in the table | RED (write mode for an op outside `WEBHOOK_WRITE_OPS`) |
-| 3 | Second member: add a table row `archive-stale-apps-force) mode=apply ;;`, not in the ternary | RED |
+| 3 | Second member: add a table row `archive-stale-apps-force) mode=apply ;;` after the apply row, not in the ternary | RED (`write_set`, `rows`) |
 | 4 | Own dispatch: the table's default arm sets a mode instead of refusing | RED |
-| 5 | A raw `_sig_curl … "$BASE/inngest-archive-stale-apps"` outside `_archive_call` | RED (census) |
+| 5 | A raw `_sig_curl … "$BASE/inngest-archive-stale-apps"` outside `_archive_call` | RED (census: `census_misplaced`, `archive_sites`) |
 | 6 | A `_sig_curl` whose target is `"$BASE/$hook"` with `hook=inngest-archive-stale-apps` | RED (unclassified bucket) |
-| 7 | Add `archive-stale-apps-dry-run` to the ternary | RED (negative row: the dry-run stays ungated, CTO D1) |
-| 8 | Floor: the parsed table has zero rows (function renamed) | RED (exactly 3 rows expected) |
+| 7 | Add `archive-stale-apps-dry-run` to the ternary | RED (negative row via the `G2_ENV_SET == _G2_ENV_OPS` row: the dry-run stays ungated, CTO D1) |
+| 8 | Floor: the parsed table has zero rows (function renamed) | RED (exactly 2 rows expected) |
 
-Harness rows: must-PASS reordering of the ternary's `||` terms; must-PASS a comment naming `apply` inside the combined arm
+Harness rows: must-PASS reordering of the ternary's `||` terms (judged by the same env-set extraction); must-PASS a comment naming `apply` inside the combined arm
 (comments, including trailing ones, are stripped before the parse).
 
 **Anchor.** `_G2_ENV_OPS` and `WEBHOOK_WRITE_OPS` are literals in the test, never derived from the workflow, so widening the
@@ -659,13 +677,14 @@ gate set needs a reviewed edit to the test as well as the workflow.
 
 ### Guard 3 — `deleteAppByName` never ships, and only allowlisted operations reach `:8288`
 
-**Property.** No request the hook sends is a `deleteAppByName` (or any mutation other than `ArchiveStaleApp` / `RestoreStaleApp`).
+**Property.** No request the hook sends is a `deleteAppByName` (or any mutation other than `ArchiveStaleApp`).
 
-**Assembly.** Behavioural (primary): the `curl` stub compares the request's `.query` byte-for-byte with the four query strings
+**Assembly.** Behavioural (primary): the `curl` stub compares the request's `.query` byte-for-byte with the two query strings
 written literally into the test file (not read from the script), and rejects anything else, any body containing `ByName`
-included, logging `forbidden_op`; every case asserts zero `forbidden_op` entries. Static (backstop): `git ls-files` minus
-`knowledge-base/**` and the two test files, with full-line and trailing `#` comments stripped, must contain no
-`deleteAppByName`; the runbook and ADR prohibition lines are outside the scanned set by construction.
+included, logging `forbidden_op`; every case asserts zero `forbidden_op` entries. Static (backstop, amended): in
+`inngest-archive-stale-apps.test.sh` (`case_g3_repo_static`), `git grep --untracked` minus `knowledge-base/**` and that suite,
+comments included, must contain no `deleteAppByName` (AC3's command), with a non-vacuity row that the same grep finds the
+prohibition text under `knowledge-base/`.
 
 **Mutation matrix:**
 
@@ -696,8 +715,8 @@ read; the `curl` stub serves a separate "after" fixture for the second read.
 | 3 | After-fixture public `functionCount` changed (second member after a compliant total) | RED: `reason=public_functions_changed` |
 | 4 | After-fixture is an `errors` envelope | RED: `reason=postcheck_unreadable` |
 | 5 | Own dispatch: delete the re-read call | RED: the call log must show 2 reads for a successful apply |
-| 6 | Second `deleteApp` times out (stub logs the call, then exits 28) while the after-read shows that row archived | `PARTIAL` with BOTH ids in `archived`/`restore_ids` (derived from the re-read, not the loop counter); source mutant that reports "archived-so-far" from the counter goes RED |
-| 7 | `restore_ids` printed on `functions_changed` or on a refusal | RED (rollback line only for `PARTIAL` / `stale_remaining`) |
+| 6 | Second `deleteApp` times out (stub logs the call, then exits 28) while the after-read shows that row archived | `PARTIAL` with BOTH ids in `archived` (derived from the re-read, not the loop counter); source mutant that reports "archived-so-far" from the counter goes RED |
+| 7 | (removed, Q1) `restore_ids` on `functions_changed` or a refusal | moot: there is no rollback line; every postcheck failure lists `archived=` |
 
 Harness rows: must-PASS: after-fixture with the public row's `error` refreshed to `null` and the same counts.
 
@@ -716,8 +735,7 @@ dispatch-only arms of the existing `cutover-inngest.yml`.
 
 **Status:** reviewed
 **Assessment:** The CTO agent ruled the design forks D1-D11 (above). Key engineering risks: the parity pins in
-`cutover-inngest-workflow.test.sh` (amended, not bypassed), webhook body purity, and the createApp ping error on restore
-(verified by re-read).
+`cutover-inngest-workflow.test.sh` (amended, not bypassed) and webhook body purity.
 
 ### Legal
 
@@ -744,7 +762,7 @@ No Product/UX surface (no UI file in Files to Create/Edit).
 | 8 | "supports a dry-run (read + select + preconditions, no write)" [brief] | `mode=dry-run` | mapped |
 | 9 | "Wire `op=archive-stale-apps` (and a dry-run form) into `.github/workflows/cutover-inngest.yml` + `scripts/cutover-inngest.sh`. The write op MUST run under the `inngest-cutover` environment" [brief] | workflow + orchestrator; Guard 2 | mapped |
 | 10 | "Register the hook/script wherever the existing inngest probe hooks are registered and delivered (infra-config push, hooks config, vector allowlist), and add tests alongside the existing cutover-inngest workflow/hook tests (selection, refusal arms, no deleteAppByName, environment gating)" [brief] | registration Files to Edit; both test files | mapped |
-| 11 | "Runbook: add the op, its verification (…) and rollback (`createApp` with each archived URL) to `knowledge-base/engineering/operations/runbooks/inngest-server.md`" [brief] | runbook section; restore op | mapped |
+| 11 | "Runbook: add the op, its verification (…) and rollback (`createApp` with each archived URL) to `knowledge-base/engineering/operations/runbooks/inngest-server.md`" [brief] | runbook section; recovery is dry-run then apply | mapped — amended by Q1: no restore op (the archived rows are inert) |
 | 12 | "Housekeeping riding this Inngest PR: delete `scripts/followthroughs/inngest-verify-clean-10390.sh` (and any reference to it)" [brief] | — | descoped — justification: already deleted on `main` by PR #11381 (`101b34a974`); remaining mentions are historical records; audit comment on #10390 instead (CTO D11) |
 | 13 | "do NOT dispatch it" / "never dispatch cutover-inngest … and never write to Doppler or production" [brief] | Implementation Phases contain no dispatch; Acceptance Criteria AC14 | mapped |
 | 14 | "Use `Ref #12742` (not Closes)" [brief] | frontmatter `closes: ""`; PR body | mapped |
@@ -758,7 +776,7 @@ No Product/UX surface (no UI file in Files to Create/Edit).
 | registration files (infra-config-apply/install, push-infra-config, server.tf, apply-deploy-pipeline-fix.yml, ship SKILL + parity test, vector.toml, provisioner-parity waiver, test-affected-paths, suite tsvs) | ask 10 "wherever the existing inngest probe hooks are registered and delivered" | asked |
 | `cutover-inngest.yml`, `scripts/cutover-inngest.sh` | ask 9 | asked |
 | runbook section | ask 11 | asked |
-| `mode=restore` + `op=archive-stale-apps-restore` + `restore_app_ids` input | — | inferred — justification: ask 11's rollback needs a no-SSH mechanism (`hr-no-ssh-fallback-in-runbooks`); CTO D4 |
+| `mode=restore` + `op=archive-stale-apps-restore` + `restore_app_ids` input | — | removed by Q1 (was inferred from ask 11 under CTO D4) |
 | `ENV_OPS == CRED_OPS ∪ WEBHOOK_WRITE_OPS` amendment, `_G2_*` literals | — | inferred — justification: the existing parity pins go red when ask 9's gate is added; CTO D5 |
 | ADR-100 addendum, C4 edge, `model.likec4.json` | — | inferred — justification: `plugins/soleur/skills/plan/SKILL.md` Phase 2.10 (architecture is a plan deliverable; new write relationship web host → Inngest) |
 | follow-up #13371 | — | inferred — justification: `wg-when-deferring-a-capability-create-a` (CTO D10) |
@@ -784,14 +802,13 @@ No Product/UX surface (no UI file in Files to Create/Edit).
   every source mutant is shown RED. The suite also asserts every `reason=` token the script can print appears in the runbook's
   reason table.
 - AC2: `bash apps/web-platform/infra/cutover-inngest-workflow.test.sh` passes with the new asserts (Guard 2 rows, `HOOK_IDS`
-  member, choice + case-arm asserts for all three ops, `_G2_ENV_OPS="archive-stale-apps archive-stale-apps-restore backup resume
-  rollback"`, `_G2_LABELS` including the three labels, env completeness for `CUTOVER_RESTORE_APP_IDS`).
-- AC3: `git grep -l deleteAppByName -- ':!knowledge-base' ':!*inngest-archive-stale-apps.test.sh'
-  ':!*cutover-inngest-workflow.test.sh'` prints nothing, and the set of named mutations in the script is exactly the two
-  constants: `grep -oE "'mutation [A-Za-z]+" apps/web-platform/infra/inngest-archive-stale-apps.sh | sort -u | tr '\n' ' '`
-  prints `'mutation ArchiveStaleApp 'mutation RestoreStaleApp ` (and `grep -c "'mutation "` prints `2`).
-- AC4: a dry-run never issues a mutation: the suite's dry-run cases assert 0 `ArchiveStaleApp`/`RestoreStaleApp` lines in the
-  call log.
+  member, choice asserts for both ops, `_G2_ENV_OPS="archive-stale-apps backup resume rollback"`, `_G2_LABELS` including the
+  two labels). (Amended, Q1: the restore op, its label and `CUTOVER_RESTORE_APP_IDS` are gone.)
+- AC3: `git grep -l deleteAppByName -- ':!knowledge-base' ':!*inngest-archive-stale-apps.test.sh'` prints nothing (amended:
+  the static backstop moved into that suite, so the workflow suite no longer names the token), and the set of named mutations
+  in the script is exactly the one constant: `grep -oE "'mutation [A-Za-z]+" apps/web-platform/infra/inngest-archive-stale-apps.sh | sort -u | tr '\n' ' '`
+  prints `'mutation ArchiveStaleApp ` (and `grep -c "'mutation "` prints `1`). (Amended, Q1: `RestoreStaleApp` is gone.)
+- AC4: a dry-run never issues a mutation: the suite's dry-run cases assert 0 `ArchiveStaleApp` lines in the call log.
 - AC5: on success stdout is one JSON object (`jq -e 'type=="object"'`) and stderr is empty; on refusal stdout is exactly one
   line matching `^inngest-archive-stale-apps: (REFUSED|PARTIAL|POSTCHECK_FAILED|FAILED) mode=[a-z-]+ reason=[a-z_]+` and contains
   no fixture error message; the exit code is 1 for every non-success.
@@ -799,8 +816,8 @@ No Product/UX surface (no UI file in Files to Create/Edit).
   capture, tag `inngest-archive-stale-apps`, for every outcome; `grep -cE '^[[:space:]]*"inngest-archive-stale-apps",?$'
   apps/web-platform/infra/vector.toml` prints `3` (the Source 4 include and the Source 1/2 exclude mirrors) and
   `apps/web-platform/test/infra/vector-admission.test.sh` passes.
-- AC7: the environment expression in `cutover-inngest.yml` gates `archive-stale-apps` and `archive-stale-apps-restore` and not
-  `archive-stale-apps-dry-run`; `actionlint .github/workflows/cutover-inngest.yml` is clean.
+- AC7: the environment expression in `cutover-inngest.yml` gates `archive-stale-apps` and not
+  `archive-stale-apps-dry-run` (amended, Q1: no restore op); `actionlint .github/workflows/cutover-inngest.yml` is clean.
 - AC8: registration parity suites pass: `web-host-provisioner-parity.test.sh`, `infra-config-apply.test.sh`,
   `plugins/soleur/test/ship-deploy-pipeline-fix-gate.test.ts`, `journald-config.test.sh`, `test-pyramid-fixtures.test.sh`,
   `tests/scripts/test-infra-privileged-tier-census.sh`, `tests/scripts/argv-bearer-sweep/02-s2a-hmac.sh` and
@@ -816,9 +833,10 @@ No Product/UX surface (no UI file in Files to Create/Edit).
   -- bash scripts/betterstack-query.sh --since 15m --grep 'Rejected origin: http://10.0.1.10:3000'`) and the dry-run and write dispatch lines, the reason table, verification (next hourly
   `SOLEUR_INNGEST_SERVER_PROBE` row reads `sdk_sync=ok` and `sdk_app_url=https://app.soleur.ai/api/inngest!ok` only, with
   `registry_fns` unchanged; the first 5 minutes after the next web-1 container start show zero `[resolve-origin] Rejected
-  origin: http://10.0.1.10:3000` rows), the rollback via `op=archive-stale-apps-restore -f restore_app_ids=<csv>`, the
-  `deleteAppByName` prohibition, the expected dry-run output word for word ("approve only if it matches"), the lost-public-row
-  fix (SDK re-sync, not restore) and the #13371 re-appearance note; CI's own invocation `python3
+  origin: http://10.0.1.10:3000` rows), step 4 "No restore op" (amended, Q1: recovery is dry-run then apply), the dry-run's own
+  Better Stack marker check before approval and the four-step HTTP 000 read (Q4), the `deleteAppByName` prohibition, the
+  expected dry-run output word for word ("approve only if it matches"), the lost-public-row fix (SDK re-sync) and the #13371
+  re-appearance note; CI's own invocation `python3
   scripts/lint-infra-no-human-steps.py --changed --base origin/main` passes.
 - AC12: ADR-100 carries the 2026-12-02 addendum; `model.c4` carries the new `hetzner -> inngest` relationship;
   `model.likec4.json` is regenerated; `apps/web-platform/test/c4-code-syntax.test.ts`, `c4-render.test.ts` and
@@ -835,50 +853,40 @@ Hook suite (`inngest-archive-stale-apps.test.sh`), all through the `curl`/`logge
 
 1. dry-run, canonical (public + both stale) → `would_archive`, 2 selected, 0 mutations.
 2. dry-run, no stale rows → `nothing_to_archive`, exit 0.
-3. apply, canonical → 2 `ArchiveStaleApp` calls with the fixture ids, 2 reads, `archived` lists both, `restore_ids` csv.
+3. apply, canonical → 2 `ArchiveStaleApp` calls with the fixture ids, 2 reads, `archived` lists both.
 4. apply, only `localhost` left → 1 call.
 5. apply, nothing to archive (public preconditions pass) → exit 0, 0 calls; with the public row errored → `public_row_error`.
 6. Guard 1 rows 1-9, Guard 3 rows, Guard 4 rows, each with exit code, reason token, mutation count and marker asserts.
-7. apply, second `deleteApp` returns an `errors` envelope → exit 1, `PARTIAL reason=delete_failed`, first id listed, `restore_ids` = first id.
-8. restore, ids of both archived rows (resolve fixture returns the rows, `apps` lists only public) → 2 `RestoreStaleApp`
-   calls with the resolved URLs even though the create response carries `errors`; after-fixture lists both with the same ids
-   → `restored`, `id_match=yes`; after-fixture with a different id at the same URL → `restored`, `id_match=no` (not a failure).
-9. restore with an id resolving to the public URL → `restore_url_not_allowlisted`, 0 mutations; an id already listed in
-   `apps` → skipped as `already_active`, 0 mutations for it; a malformed, empty or duplicate id list → `bad_ids`, 0 curl calls;
-   an unresolvable id → `restore_id_unresolved`; after-fixture missing a URL → `restore_failed`; restore with the public row
-   errored still proceeds (R6).
-10. dry-run or apply with a non-empty `INNGEST_ARCHIVE_RESTORE_IDS` → `restore_ids_unexpected`, 0 curl calls.
+7. apply, second `deleteApp` returns an `errors` envelope → exit 1, `PARTIAL reason=delete_failed`, first id listed only.
+8-10. (removed, Q1) restore cases and `restore_ids_unexpected`; `mode=restore` is now a `bad_mode` case, 0 curl calls.
 11. Missing `inngest-registry-probe.sh` beside the script → `dependency_missing`, 0 curl calls.
-12. Timeouts: read (curl exit 28) → `read_failed`; create timeout during restore → re-read decides; every case prints exactly
+12. Timeouts: read (curl exit 28) → `read_failed`; every case prints exactly
     one fixed-token line (no empty body).
 13. Death after a confirmed delete (a source mutant forces a `jq` failure after the first confirmed delete) → `FAILED
-    reason=internal` line carries `archived=`/`restore_ids=` for the first id; stderr is empty in the response.
-14. Restore sends the constant URL: a resolve fixture whose `url` differs from the constant only by case or a trailing slash →
-    `restore_url_not_allowlisted`; the `createApp` variables in the call log equal the constant byte-for-byte.
+    reason=internal` line carries `archived=` for the first id; stderr is empty in the response.
+14. (removed, Q1) restore URL constant.
 
 Workflow suite: Guard 2 rows; the hook id exists in `hooks.json.tmpl` and the workflow targets `$BASE/inngest-archive-stale-apps"`;
-the hook maps `mode` and `app_ids` via `pass-environment-to-command`; `_archive_call` validates `CUTOVER_RESTORE_APP_IDS` before
-any request (a non-restore op with a value refuses `restore_ids_unexpected`; restore with a bad list refuses `bad_ids`), checked
-with the existing render driver seam if present, else a static assert that the check precedes the POST in `_archive_call`.
+the hook maps exactly `mode` and `hook` via `pass-environment-to-command`; `_archive_call` behaviour rows through a recording
+`_sig_curl` stub (unknown op refuses with zero requests; the payload is `{hook,mode}`, signed over its exact bytes; `--max-time
+60`; HTTP 200 prints the scrubbed JSON once; HTTP 000 on apply is "state unknown"; non-200 lines point at the runbook reason
+table).
 
 ## Dependencies & Risks
 
 - **Replay of a signed body** (security review P3-1): accepted residual, the same posture as every existing hook; disclosed in
   Encryption Posture `does_not_defend`. Adding a signed timestamp to one hook only would be a new pattern outside this PR's
   scope.
-- **Orchestrator timeout on a write op:** restore's worst case (80 s) sits 10 s under `--max-time 90`. On HTTP `000` the
-  orchestrator never retries; it prints "state unknown, run the dry-run".
+- **Orchestrator timeout on the write op:** apply's worst case (40 s) sits 20 s under `--max-time 60` (amended from 90 after
+  Q1). On HTTP `000` the orchestrator never retries; it prints "state unknown, wait, then run the dry-run".
 - **Rebase with #13153:** both touch the runbook and ADR-100 (append-at-end) and `scripts/cutover-inngest.sh` (comment lines only
   on its side). Resolve by keeping both.
 - **Concurrent SDK re-sync** during `apply` (a web deploy) can move `functions` count between reads → `POSTCHECK_FAILED
-  reason=functions_changed` after the rows were archived. Not harmful and no restore is needed; the `::error::` and runbook say
+  reason=functions_changed` after the rows were archived. Not harmful; the runbook reason table says
   to check for a running web release and re-run the dry-run after it. The op shares the
   `deploy-inngest-restart` concurrency group with the inngest deploy/restart workflows, not with web releases.
-- **Restore re-pings `10.0.1.10`** once per restore (by design: that is what un-archiving means).
 - **Gate bypass via the deploy-channel trio** (Encryption Posture `does_not_defend`): same posture as every webhook write hook;
   the environments are main-only, so a branch workflow cannot obtain the trio.
-- **`app(id:)` on an archived row** relies on `GetAppByID` having no `archived_at` predicate (verified at v1.45.1). A future CLI
-  that filters it makes restore refuse `restore_id_unresolved` loudly, never silently.
 
 ## Sharp Edges
 
@@ -888,7 +896,6 @@ with the existing render driver seam if present, else a static assert that the c
   name after sourcing (a readonly reassignment aborts under `set -e` before any output, which reads as an empty webhook 500).
 - Sourcing runs `_link_env_resolve` at source time; its `invalid` marker uses the registry tag. Do not "fix" that by copying the
   block.
-- `createApp` normalizes URLs, so never feed it `127.0.0.1`; the restore takes URLs only from `app(id:)`.
 - The webhook returns HTTP 500 for every non-zero exit; the orchestrator must classify by the body's fixed tokens, not by the
   status code.
 - `_gql` must never return non-zero: under `set -euo pipefail` a curl exit 28 inside `$(…)` would kill the script with an

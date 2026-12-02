@@ -50,3 +50,14 @@ Plan: `knowledge-base/project/plans/2026-12-02-feat-inngest-archive-stale-apps-o
 
 - [ ] 6.1 Confirm `inngest-verify-clean-10390.sh` absent; PR body notes #11381; #10390 audit comment at ship.
 - [ ] 6.2 PR body first line: the merge auto-applies the idle hook delivery; `Ref #12742`; no dispatch (AC14).
+
+## Amendment — 2026-12-02 CTO review rulings (Q1-Q5)
+
+The op is forward-only (Q1): the restore items in 1.3, 1.5, 2.2 and 4.1 (restore mode, `id_match`, `already_active`,
+`restore_ids_unexpected`, `restore_app_ids`, `CUTOVER_RESTORE_APP_IDS`) were removed, not completed. Rulings:
+`decision-challenges.md` section "Review rulings"; plan section "Amendment — CTO review rulings".
+
+- [x] R.1 Remove the restore path (hook, workflow, orchestrator, hooks.json, both suites, runbook, ADR addendum, C4 edge).
+- [x] R.2 `_archive_call` points at the runbook reason table (Q2); census owners only for the archive hook (Q3).
+- [x] R.3 Runbook step 1 marker check and the HTTP 000 read (Q4); plan P6 and the vector.toml learning bullet corrected.
+- [ ] R.4 Follow-up issue to retire the hook after #13371 and a verified run (Q5; filed by the orchestrator).
