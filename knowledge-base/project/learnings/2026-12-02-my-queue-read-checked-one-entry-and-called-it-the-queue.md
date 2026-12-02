@@ -22,9 +22,11 @@ The read I recorded said "none touching push paths". It had inspected one of the
 after #13208 landed and a fresh drift run read clean.
 
 Separately, `guards-ruleset` (kb-archive member) went red because the plan and spec sat at live
-paths. Archiving them added a commit after the ack commit, but the `[ack-destroy]` line must sit
-alone in the LAST commit — so the ack commit was dropped, the plan re-run (same 11 rows), and the
-ack re-made on top.
+paths. Archiving them added a commit after the ack commit. I believed the `[ack-destroy]` line had
+to sit in the LAST commit, so the ack commit was dropped, the plan re-run (same 11 rows), and the
+ack re-made on top. That redo was not needed: the apply workflow scans the own-line token across
+the head and every `event.commits` message (`ALL_MSGS`; "The ack can sit below the tip when the
+merge queue coalesces"), so an ack below the archive commit would have counted.
 
 ## Solution
 
@@ -32,7 +34,8 @@ ack re-made on top.
   (own-line token) and file list (push paths). Recorded in
   `knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-job-rationale.md`
   beside the kill-switch / ack paragraphs.
-- Archive KB artifacts BEFORE authoring the ack commit, so the ack stays the tip.
+- Archive KB artifacts before authoring the ack commit, so the kb-archive guard is green before the
+  ack exists (ordering for the guard, not for the ack: the ack may sit at any depth of the push).
 - Verified end state: apply run 46827849223 `0 added, 0 changed, 2 destroyed`; vendor reads
   892368=200, 905828=404, alert 2988798454 absent from the fully paginated `/api/v2/alerts`;
   incident 1054716397 auto-resolved.
@@ -49,12 +52,14 @@ is invisible in a prose verdict.
    Recovery: dequeued #13218 via GraphQL `dequeuePullRequest` before its group built; correction
    comment on #12878; re-armed after #13208 merged and the 06:00Z drift run read 8/1/6. —
    **Prevention:** runbook paragraph "Enqueue read for an `[ack-destroy]` PR" — list all entries,
-   report `N listed / N read`.
+   report `N listed / N read`, with `N listed == totalCount` and `hasNextPage` false (a short
+   `first:` page under-counts "listed" the same way).
 2. **kb-archive required check red: plan/spec at live paths after the ack commit existed.** —
    Recovery: archived (`7a95cf7b87`), repointed the inngest-server.md path, dropped the old ack
-   with force-with-lease, re-planned (run 46711943376), re-made the ack (`dd7d68d715`). —
-   **Prevention:** run `archive-kb.sh` before authoring any tip-sensitive trailer commit
-   (`[ack-destroy]`, review trailer).
+   with force-with-lease, re-planned (Infra Validation run 46711943376: plan job green, run
+   cancelled), re-made the ack (`dd7d68d715`). —
+   **Prevention:** run `archive-kb.sh` before authoring the ack or review-trailer commit, so the
+   required guard is green first.
 3. **Plan runs failed on HTTP 618 provider downloads (transient).** — Recovery: rerun the job. —
    **Prevention:** none needed (one-off registry flake).
 4. **A monitor read `autoMergeRequest: null` as "not armed" once the PR was already enqueued.** —
@@ -64,6 +69,10 @@ is invisible in a prose verdict.
    **Prevention:** none needed (hook did its job).
 6. **A CronCreate durable-reminder hook fired on a session-scoped resume.** — Recovery: gate
    override comment. — **Prevention:** none needed (correct use of the override path).
+7. **Wrong premise: "`[ack-destroy]` must be in the LAST commit."** — The workflow reads every
+   commit message in the push, so the ack redo in item 2 was unnecessary work. — **Prevention:**
+   before re-authoring a token commit, read the scan in `apply-web-platform-infra.yml` (`ALL_MSGS`)
+   rather than recalling it.
 
 ## Tags
 

@@ -1196,10 +1196,14 @@ coalesced push — merge-queue reviewers are the control for that, and the ack's
 own warning already scopes it to "the WHOLE intended change".
 
 Enqueue read for an `[ack-destroy]` PR: list EVERY merge-queue entry, not only the head
-(`gh api graphql` on `repository.mergeQueue(branch:"main").entries`), and for each one read its
-commit messages for either token on its own line and its files for the push paths. A sibling
-carrying `[skip-web-platform-apply]` in the same group suppresses the acked destroy; one carrying
-its own deletes rides the ack. If any entry qualifies, dequeue yours (`dequeuePullRequest`) and
+(`gh api graphql` on `repository.mergeQueue(branch:"main").entries(first:100)` with `totalCount`
+and `pageInfo{hasNextPage}`; the list is complete only when `hasNextPage` is false and the nodes
+read equal `totalCount`), and for each one read its commit messages for either token on its own
+line and its files for the push paths. A page cap can cut either list short: treat an entry whose
+`files` or `commits` page reports `hasNextPage`, or whose nodes read fall short of `changedFiles`
+or `commits.totalCount`, as qualifying. A sibling carrying `[skip-web-platform-apply]` in the
+same group suppresses the whole apply, acked destroy included; one carrying its own deletes rides
+the ack. If any entry qualifies, dequeue yours (`dequeuePullRequest`) and
 re-arm after that entry lands. **Why:** #12878 — the read for #13218 checked one of three entries
 and missed #13208, which carried push paths and the skip token; caught only by a later re-read.
 
