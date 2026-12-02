@@ -339,6 +339,22 @@ describe("Guard 2b — the engine reads GHCR visibility before the push, after i
 // engine's own `fail`) against a fake packages API on PATH. Guard 2b pins where the calls sit;
 // this pins what each answer does. A later redefinition would shadow the extracted copy at run
 // time, so each function must be defined exactly once.
+describe("Engine refuses xtrace before any statement that could touch a credential (#7797)", () => {
+  it("exits 78 under -x and under an inherited SHELLOPTS=xtrace, printing nothing on stdout", () => {
+    const variants: [string, string[], NodeJS.ProcessEnv][] = [
+      ["bash -x", ["-x", ENGINE, "--mode", "print-pin"], process.env],
+      ["SHELLOPTS=xtrace", [ENGINE, "--mode", "print-pin"], { ...process.env, SHELLOPTS: "xtrace" }],
+    ];
+    for (const [label, args, env] of variants) {
+      const r = spawnSync("bash", args, { encoding: "utf8", cwd: REPO_ROOT, env });
+      expect(r.status, label).toBe(78);
+      expect(r.stdout, label).toBe("");
+      expect(r.stderr, label).toContain("refusing to run under xtrace");
+      expect(r.stderr, label).toContain("Re-run without -x");
+    }
+  });
+});
+
 describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says", () => {
   const text = read(ENGINE);
   const stripped = text.split("\n").map((l) => l.replace(/(^|\s)#.*$/, "")).join("\n");
@@ -421,15 +437,43 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
     expect(r.argv).not.toContain(tok);
   });
 
-  it("a token that could break out of the curl config line is refused before any request", () => {
-    for (const bad of ['zq9"\nurl = "https://x.example', "zq9 en", "zq9\nheader = x", 'zq9"x', "zq9\\x", "zq9$x"]) {
+  it("a token outside the bearer class is refused before any request, naming the kind of character", () => {
+    // quote, backslash and line breaks could end the config value or start a directive; `$` and é
+    // cannot, and pin that the class is a closed allowlist (é also pins the C-locale match).
+    const rows: [string, string][] = [
+      ['zq9"\nurl = "https://x.example', "whitespace or a line break"],
+      ["zq9 en", "whitespace or a line break"],
+      ["zq9\nheader = x", "whitespace or a line break"],
+      ["zq9\rx", "whitespace or a line break"],
+      ['zq9"x', "a quote or backslash"],
+      ["zq9'x", "a quote or backslash"],
+      ["zq9\\x", "a quote or backslash"],
+      ["zq9$x", "a character outside"],
+      ["zq9\u00e9x", "a character outside"],
+    ];
+    for (const [bad, kind] of rows) {
       const r = run("mirror", "assert_ghcr_private", [PRIVATE], "iron-proxy", bad);
       expect([r.rc, r.calls], JSON.stringify(bad)).toEqual([1, 0]);
       expect(r.stderr).toContain("unexpected shape");
+      expect(r.stderr, JSON.stringify(bad)).toContain(`it contains ${kind}`);
       expect(r.stderr).toContain("gh auth token");
       expect(r.stderr, "the refused token never reaches the log").not.toContain("zq9");
       expect(r.stdin).toBe("");
     }
+  });
+
+  it("every byte 0x01-0x7f is sent or refused exactly as the bearer alphabet says", () => {
+    // Independent oracle, the bc_ok sweep's alphabet (scripts/lib/bearer-curl.test.sh). NUL cannot
+    // ride an environment variable, so the sweep starts at 0x01.
+    const oracle = /^[A-Za-z0-9._~+/=-]$/;
+    const wrong: string[] = [];
+    for (let b = 1; b < 0x80; b++) {
+      const ch = String.fromCharCode(b);
+      const r = run("mirror", "assert_ghcr_private", [PRIVATE], "iron-proxy", `zq9${ch}x`);
+      const want = oracle.test(ch) ? [0, 1] : [1, 0];
+      if (r.rc !== want[0] || r.calls !== want[1]) wrong.push(`0x${b.toString(16)} rc=${r.rc} calls=${r.calls}`);
+    }
+    expect(wrong).toEqual([]);
   });
 
   it("an unreachable packages API fails at once with no verdict and no delete remedy", () => {

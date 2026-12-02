@@ -27,7 +27,7 @@ set -euo pipefail
 # Never trace (#7797): this script handles a live credential, and a refusal conditional on the
 # environment would open whenever the credential is acquired after this line.
 case "$-" in
-  *x*) printf '[FATAL] refusing to run under xtrace: this script handles a live credential and -x would print it (see #7797)\n' >&2; exit 78 ;;
+  *x*) printf '::error::[FATAL] refusing to run under xtrace: this script handles a live credential and -x would print it (see #7797). Re-run without -x; if the caller did not pass -x, xtrace is inherited (unset SHELLOPTS or set +x in the caller)\n' >&2; exit 78 ;;
 esac
 
 usage() { echo "usage: iron-proxy-image-mirror.sh --mode <mirror|verify|rehearse|print-pin>" >&2; exit 64; }
@@ -96,11 +96,19 @@ retry() {
 ghcr_visibility() {
   local package="$1" org="${MIRROR_REPO%%/*}" out code body vis
   [[ -n "${GITHUB_TOKEN:-}" ]] || fail visibility "GITHUB_TOKEN is not set"
-  # The token is written into a curl config line, where a quote or newline would start a second
-  # directive (scripts/lib/bearer-curl.sh exists for that reason). The class admits every
-  # character a token format may use (the Actions GITHUB_TOKEN is not [A-Za-z0-9_] only:
-  # measured on this PR's rehearse run) and excludes quote, backslash and whitespace.
-  [[ "$GITHUB_TOKEN" =~ ^[A-Za-z0-9._~+/=-]+$ ]] || fail visibility "GITHUB_TOKEN has an unexpected shape (expected [A-Za-z0-9._~+/=-]+); not sent. Export a GitHub token with no quotes, backslashes or whitespace (gh auth token, or the workflow's secrets.GITHUB_TOKEN)"
+  # The token is written into a curl config line, where a quote, backslash or line break would end
+  # the value or start a second directive (scripts/lib/bearer-curl.sh exists for that reason).
+  # This is the repo's bearer alphabet (bc_ok, ADR-280), matched in the C locale as bc_ok does. It
+  # admits the token formats measured so far: classic, OAuth and fine-grained tokens, and App
+  # installation tokens including the Actions GITHUB_TOKEN, which carry . and - (#9972; this PR's
+  # rehearse run). The refusal names the kind of character, never the token.
+  local LC_ALL=C bad=""
+  case "$GITHUB_TOKEN" in
+    *[[:space:]]*) bad="whitespace or a line break" ;;
+    *[\"\'\\]*) bad="a quote or backslash" ;;
+    *[!A-Za-z0-9._~+/=-]*) bad="a character outside [A-Za-z0-9._~+/=-]" ;;
+  esac
+  [[ -z "$bad" ]] || fail visibility "GITHUB_TOKEN has an unexpected shape (it contains ${bad}); not sent. Locally: export the output of gh auth token (after gh auth refresh -s read:packages). If this is the workflow's own secrets.GITHUB_TOKEN, GitHub changed its token alphabet: widen the class here and in bc_ok (scripts/lib/bearer-curl.sh, ADR-280)"
   out="$(curl --disable --noproxy '*' --proto '=https' -m 30 -sS -w '\n%{http_code}' --config - \
     "https://api.github.com/orgs/${org}/packages/container/${package}" \
     < <(printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/vnd.github+json"\n' "$GITHUB_TOKEN"))" \
@@ -110,7 +118,7 @@ ghcr_visibility() {
   case "$code" in
     404) printf 'HTTP404'; return 0 ;;
     200) ;;
-    401|403) fail visibility "GitHub packages API answered HTTP ${code} for ${org}/${package}: this job's GITHUB_TOKEN cannot read the package; check the job's packages permission and the package's repository access (no verdict; treat as not private)" ;;
+    401|403) fail visibility "GitHub packages API answered HTTP ${code} for ${org}/${package}: this job's GITHUB_TOKEN cannot read the package; check the job's packages permission and the package's repository access; for a local run, gh auth refresh -s read:packages and re-export gh auth token (no verdict; treat as not private)" ;;
     5[0-9][0-9]) fail visibility "GitHub packages API answered HTTP ${code} for ${org}/${package}: a GitHub-side error; re-run the job (no verdict; treat as not private)" ;;
     *) fail visibility "GitHub packages API answered HTTP ${code} for ${org}/${package} (no verdict; treat as not private): re-run the job; if the same code repeats, look it up for this endpoint in GitHub's REST docs and check this job's packages permission" ;;
   esac

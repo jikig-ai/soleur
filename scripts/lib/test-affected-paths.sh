@@ -523,7 +523,7 @@ AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS=(
   # literal spelling of the image name here would join that test's closed
   # no-reference allowlist. Its git-grep walk over every tracked file is not
   # declared, for the same reason as discover() above; CI's bundle run catches it.
-  # Each glob also matches the zot image mirror's own file, a harmless widening.
+  # The workflow glob also matches zot-image-mirror.yml, a harmless widening.
   "glob:scripts/*-image-mirror.sh"
   "glob:.github/workflows/*-image-mirror.yml"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
