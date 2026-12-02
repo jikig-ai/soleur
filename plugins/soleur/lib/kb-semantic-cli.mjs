@@ -36,6 +36,7 @@ import {
   KbSemanticError,
   assertContained,
   getScopeRange,
+  isBareGitRepo,
   readFileNoFollow,
   resolveModelDir,
   stripTrailingSlashes,
@@ -107,6 +108,29 @@ async function wrapStoreAsync(fn) {
   } catch (err) {
     throw classifyStoreError(err);
   }
+}
+
+/**
+ * Isolates embedder/dependency-load errors from wrapStoreAsync's filesystem
+ * EACCES/EPERM/EROFS -> E_READONLY_WORKSPACE mapping so non-store permission
+ * faults fail loud instead of silently degrading in passive mode.
+ */
+function protectEmbedderErrors(embedder) {
+  if (!embedder) return null;
+  const wrapCall = (fn) => async (...args) => {
+    try {
+      return await fn(...args);
+    } catch (err) {
+      if (err instanceof KbSemanticError) throw err;
+      const code = err && typeof err === "object" && typeof err.code === "string" ? err.code : "unknown";
+      throw new KbSemanticError("E_EMBEDDER_FAILED", `embedder invocation failed (${code})`);
+    }
+  };
+  return {
+    embedDocuments: wrapCall((texts) => embedder.embedDocuments(texts)),
+    embedQuery: wrapCall((text) => embedder.embedQuery(text)),
+    dispose: () => embedder.dispose(),
+  };
 }
 
 function resolveExportCondition(node, depth = 0) {
@@ -192,7 +216,6 @@ export function createDepsDirImporter(depsDir) {
     if (err && err.code === "ENOENT") {
       throw new KbSemanticError("ERR_MODULE_NOT_FOUND", "transformers package.json not found in depsDir");
     }
-    if (err instanceof KbSemanticError) throw err;
     throw err;
   }
 
@@ -227,16 +250,13 @@ export function createDepsDirImporter(depsDir) {
     typeof entrySpec !== "string" ||
     !entrySpec.startsWith("./") ||
     entrySpec.includes("\0") ||
-    entrySpec.includes("\\") ||
-    entrySpec.startsWith("file:") ||
-    entrySpec.startsWith("data:") ||
-    entrySpec.startsWith("node:")
+    entrySpec.includes("\\")
   ) {
     throw new KbSemanticError("E_INVALID_DEPS_MANIFEST", "invalid transformers entry specifier");
   }
 
   const relParts = entrySpec.slice(2).split("/");
-  if (relParts.length === 0 || relParts.some((seg) => seg === "" || seg === "." || seg === "..")) {
+  if (relParts.some((seg) => seg === "" || seg === "." || seg === "..")) {
     throw new KbSemanticError("E_INVALID_DEPS_MANIFEST", "invalid transformers entry path segments");
   }
 
@@ -394,7 +414,18 @@ function assertDirNotSymlinkOrCreate(dirPath, anchorRoot = null) {
           }
         } catch (err) {
           if (err && err.code === "ENOENT") {
-            mkdirSync(cur, { mode: 0o755 });
+            try {
+              mkdirSync(cur, { mode: 0o755 });
+            } catch (mkErr) {
+              if (!mkErr || mkErr.code !== "EEXIST") throw mkErr;
+              const raced = lstatSync(cur);
+              if (raced.isSymbolicLink()) {
+                throw new KbSemanticError("E_SYMLINK_REFUSED", "symbolic link refused in modelDir");
+              }
+              if (!raced.isDirectory()) {
+                throw new KbSemanticError("E_INVALID_MODEL_DIR", "non-directory component in modelDir");
+              }
+            }
           } else {
             throw err;
           }
@@ -456,7 +487,18 @@ function assertDirNotSymlinkOrCreate(dirPath, anchorRoot = null) {
       }
     } catch (err) {
       if (err && err.code === "ENOENT") {
-        mkdirSync(cursor, { mode: 0o755 });
+        try {
+          mkdirSync(cursor, { mode: 0o755 });
+        } catch (mkErr) {
+          if (!mkErr || mkErr.code !== "EEXIST") throw mkErr;
+          const raced = lstatSync(cursor);
+          if (raced.isSymbolicLink()) {
+            throw new KbSemanticError("E_SYMLINK_REFUSED", "symbolic link refused in modelDir");
+          }
+          if (!raced.isDirectory()) {
+            throw new KbSemanticError("E_INVALID_MODEL_DIR", "non-directory component in modelDir");
+          }
+        }
       } else {
         throw err;
       }
@@ -515,6 +557,140 @@ async function fetchWithValidatedRedirects(initialUrl, { fetchImpl, timeoutMs })
  * hard streaming byte cap, SHA256 verification, fdatasyncSync, fchmodSync(0o644),
  * and atomic renameSync. Skips files already present and SHA256-verified.
  */
+async function downloadAndStageWeightFile({
+  absModelDir,
+  modelId,
+  revision,
+  fileSpec,
+  destPath,
+  fetchImpl,
+  timeoutMs,
+}) {
+  const url = `https://huggingface.co/${modelId}/resolve/${revision}/${fileSpec.path}`;
+  const res = await fetchWithValidatedRedirects(url, { fetchImpl, timeoutMs });
+
+  const maxAllowed = Math.min(fileSpec.bytes, MAX_MODEL_BUNDLE_BYTES);
+  // Stage flat outside <absModelDir>/<modelId> on the same filesystem so SIGKILL
+  // never leaves dotfiles inside <modelId>/ that trip E_UNEXPECTED_MODEL_FILE.
+  const tmpPath = path.join(
+    absModelDir,
+    `.tmp-download-${process.pid}-${randomBytes(8).toString("hex")}`,
+  );
+
+  let fd = null;
+  let reader = null;
+  let createdTmp = false;
+  try {
+    fd = openSync(
+      tmpPath,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+      0o644,
+    );
+    createdTmp = true;
+    const hasher = createHash("sha256");
+    let totalWritten = 0;
+
+    if (res.body && typeof res.body.getReader === "function") {
+      reader = res.body.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
+        totalWritten += chunk.byteLength;
+        if (totalWritten > maxAllowed) {
+          throw new KbSemanticError("E_DOWNLOAD_SIZE_EXCEEDED", "stream exceeded manifest byte cap");
+        }
+        hasher.update(chunk);
+        writeAllSync(fd, chunk);
+      }
+      reader = null;
+    } else {
+      const clHeader = res.headers?.get?.("content-length");
+      if (clHeader !== null && clHeader !== undefined) {
+        const declared = Number(clHeader);
+        if (Number.isFinite(declared) && declared > maxAllowed) {
+          throw new KbSemanticError("E_DOWNLOAD_SIZE_EXCEEDED", "content-length exceeded manifest byte cap");
+        }
+      }
+      const buf = new Uint8Array(await res.arrayBuffer());
+      totalWritten = buf.byteLength;
+      if (totalWritten > maxAllowed) {
+        throw new KbSemanticError("E_DOWNLOAD_SIZE_EXCEEDED", "payload exceeded manifest byte cap");
+      }
+      hasher.update(buf);
+      writeAllSync(fd, buf);
+    }
+
+    if (totalWritten !== fileSpec.bytes) {
+      throw new KbSemanticError("E_WEIGHT_SHA256_MISMATCH", "downloaded byte length mismatch");
+    }
+    const digest = hasher.digest("hex");
+    if (digest !== fileSpec.sha256) {
+      throw new KbSemanticError("E_WEIGHT_SHA256_MISMATCH", "downloaded sha256 mismatch");
+    }
+
+    // Public Hugging Face weights are world-readable (0o644) via fd (no post-rename chmod TOCTOU).
+    fchmodSync(fd, 0o644);
+    fdatasyncSync(fd);
+    // Keep fd open across lstatSync + renameSync so the inode remains pinned.
+    const fdStat = fstatSync(fd);
+
+    // Re-verify destination ancestry, destination file type, and staging identity before atomic rename.
+    assertDirNotSymlinkOrCreate(path.dirname(destPath), absModelDir);
+    try {
+      const st = lstatSync(destPath);
+      if (st.isSymbolicLink()) {
+        throw new KbSemanticError("E_SYMLINK_REFUSED", "symbolic link refused at weight destination");
+      }
+      if (!st.isFile()) {
+        throw new KbSemanticError("E_NOT_REGULAR_FILE", "weight destination exists and is not a regular file");
+      }
+    } catch (err) {
+      if (err instanceof KbSemanticError) throw err;
+      if (!err || err.code !== "ENOENT") throw err;
+    }
+
+    const tmpStat = lstatSync(tmpPath);
+    if (
+      tmpStat.isSymbolicLink() ||
+      !tmpStat.isFile() ||
+      tmpStat.dev !== fdStat.dev ||
+      tmpStat.ino !== fdStat.ino
+    ) {
+      // Do not unlink a path already proven not to be our staging inode.
+      createdTmp = false;
+      throw new KbSemanticError("E_SYMLINK_REFUSED", "staging file identity changed before rename");
+    }
+
+    renameSync(tmpPath, destPath);
+    createdTmp = false;
+  } catch (err) {
+    if (reader !== null) {
+      try {
+        await reader.cancel();
+      } catch {
+        // best-effort cancel
+      }
+    }
+    if (createdTmp) {
+      try {
+        unlinkSync(tmpPath);
+      } catch {
+        // ignore cleanup error
+      }
+    }
+    throw err;
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
 export async function ensureModelWeights({
   modelDir,
   modelId = DEFAULT_MODEL_ID,
@@ -586,127 +762,15 @@ export async function ensureModelWeights({
       }
     }
 
-    const url = `https://huggingface.co/${modelId}/resolve/${entry.revision}/${fileSpec.path}`;
-    const res = await fetchWithValidatedRedirects(url, { fetchImpl, timeoutMs });
-
-    const maxAllowed = Math.min(fileSpec.bytes, MAX_MODEL_BUNDLE_BYTES);
-    // Stage flat outside <absModelDir>/<modelId> on the same filesystem so SIGKILL
-    // never leaves dotfiles inside <modelId>/ that trip E_UNEXPECTED_MODEL_FILE.
-    const tmpPath = path.join(
+    await downloadAndStageWeightFile({
       absModelDir,
-      `.tmp-download-${process.pid}-${randomBytes(8).toString("hex")}`,
-    );
-
-    let fd = null;
-    let reader = null;
-    let createdTmp = false;
-    try {
-      fd = openSync(
-        tmpPath,
-        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
-        0o644,
-      );
-      createdTmp = true;
-      const hasher = createHash("sha256");
-      let totalWritten = 0;
-
-      if (res.body && typeof res.body.getReader === "function") {
-        reader = res.body.getReader();
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
-          totalWritten += chunk.byteLength;
-          if (totalWritten > maxAllowed) {
-            throw new KbSemanticError("E_DOWNLOAD_SIZE_EXCEEDED", "stream exceeded manifest byte cap");
-          }
-          hasher.update(chunk);
-          writeAllSync(fd, chunk);
-        }
-        reader = null;
-      } else {
-        const clHeader = res.headers?.get?.("content-length");
-        if (clHeader !== null && clHeader !== undefined) {
-          const declared = Number(clHeader);
-          if (Number.isFinite(declared) && declared > maxAllowed) {
-            throw new KbSemanticError("E_DOWNLOAD_SIZE_EXCEEDED", "content-length exceeded manifest byte cap");
-          }
-        }
-        const buf = new Uint8Array(await res.arrayBuffer());
-        totalWritten = buf.byteLength;
-        if (totalWritten > maxAllowed) {
-          throw new KbSemanticError("E_DOWNLOAD_SIZE_EXCEEDED", "payload exceeded manifest byte cap");
-        }
-        hasher.update(buf);
-        writeAllSync(fd, buf);
-      }
-
-      if (totalWritten !== fileSpec.bytes) {
-        throw new KbSemanticError("E_WEIGHT_SHA256_MISMATCH", "downloaded byte length mismatch");
-      }
-      const digest = hasher.digest("hex");
-      if (digest !== fileSpec.sha256) {
-        throw new KbSemanticError("E_WEIGHT_SHA256_MISMATCH", "downloaded sha256 mismatch");
-      }
-
-      // Public Hugging Face weights are world-readable (0o644) via fd (no post-rename chmod TOCTOU).
-      fchmodSync(fd, 0o644);
-      fdatasyncSync(fd);
-      const fdStat = fstatSync(fd);
-      closeSync(fd);
-      fd = null;
-
-      // Re-verify destination ancestry, destination file type, and staging identity before atomic rename.
-      assertDirNotSymlinkOrCreate(path.dirname(destPath), absModelDir);
-      try {
-        const st = lstatSync(destPath);
-        if (st.isSymbolicLink()) {
-          throw new KbSemanticError("E_SYMLINK_REFUSED", "symbolic link refused at weight destination");
-        }
-        if (!st.isFile()) {
-          throw new KbSemanticError("E_NOT_REGULAR_FILE", "weight destination exists and is not a regular file");
-        }
-      } catch (err) {
-        if (err instanceof KbSemanticError) throw err;
-        if (!err || err.code !== "ENOENT") throw err;
-      }
-
-      const tmpStat = lstatSync(tmpPath);
-      if (
-        tmpStat.isSymbolicLink() ||
-        !tmpStat.isFile() ||
-        tmpStat.dev !== fdStat.dev ||
-        tmpStat.ino !== fdStat.ino
-      ) {
-        throw new KbSemanticError("E_SYMLINK_REFUSED", "staging file identity changed before rename");
-      }
-
-      renameSync(tmpPath, destPath);
-      createdTmp = false;
-    } catch (err) {
-      if (reader !== null) {
-        try {
-          await reader.cancel();
-        } catch {
-          // best-effort cancel
-        }
-      }
-      if (fd !== null) {
-        try {
-          closeSync(fd);
-        } catch {
-          // ignore
-        }
-      }
-      if (createdTmp) {
-        try {
-          unlinkSync(tmpPath);
-        } catch {
-          // ignore cleanup error
-        }
-      }
-      throw err;
-    }
+      modelId,
+      revision: entry.revision,
+      fileSpec,
+      destPath,
+      fetchImpl,
+      timeoutMs,
+    });
   }
 
   return verifyModelDirIntegrity(absModelDir, modelId, { manifest });
@@ -992,9 +1056,43 @@ export async function runCli(
   }
 
   if (opts.cmd === "index") {
-    getScopeRange(opts.scope);
-    const store = wrapStoreSync(() => openStore({ workspaceRoot: opts.workspace, modelId: opts.model }));
+    const scopeRange = getScopeRange(opts.scope);
+    if (isBareGitRepo(opts.workspace)) {
+      const out = {
+        skipped: true,
+        reason: "bare_repo",
+        indexed: 0,
+        skippedUnchanged: 0,
+        skippedOversized: 0,
+        deleted: 0,
+        totalFiles: 0,
+        degraded: false,
+        warnings: [],
+      };
+      stdout.write(opts.json ? `${JSON.stringify(out)}\n` : `skipped (bare_repo)\n`);
+      return 0;
+    }
+
+    // Validate weights and --deps-dir before opening/creating .soleur/ cache.
+    const resolvedDir = resolveModelDir(opts.modelDir, resolveModelDirOpts);
+    const init = initOptionalEmbedder({
+      resolvedDir,
+      modelId: opts.model,
+      strictSemantic: opts.strictSemantic,
+      manifest,
+      depsDir: opts.depsDir,
+    });
+
+    let embedder = protectEmbedderErrors(init.embedder);
+    let store;
+    try {
+      store = wrapStoreSync(() => openStore({ workspaceRoot: opts.workspace, modelId: opts.model }));
+    } catch (err) {
+      if (embedder) await embedder.dispose();
+      throw err;
+    }
     if (store.skipped) {
+      if (embedder) await embedder.dispose();
       const out = {
         skipped: true,
         reason: store.reason,
@@ -1010,28 +1108,26 @@ export async function runCli(
       return 0;
     }
 
-    let resolvedDir;
-    let init;
-    try {
-      resolvedDir = resolveModelDir(opts.modelDir, resolveModelDirOpts);
-      init = initOptionalEmbedder({
-        resolvedDir,
-        modelId: opts.model,
-        strictSemantic: opts.strictSemantic,
-        manifest,
-        depsDir: opts.depsDir,
-      });
-    } catch (err) {
-      store.close();
-      throw err;
-    }
-
     const warnings = [...store.warnings, ...init.warnings];
-    let embedder = init.embedder;
     let degraded = init.degraded;
     let reason = init.reason;
 
     try {
+      if (!opts.json && embedder) {
+        const hasExistingVectors = wrapStoreSync(() =>
+          Boolean(
+            store.db
+              .prepare("SELECT 1 FROM chunks WHERE path >= ? AND path < ? AND embedding IS NOT NULL LIMIT 1")
+              .get(scopeRange.prefix, scopeRange.upperBound),
+          ),
+        );
+        if (!hasExistingVectors) {
+          stderr.write(
+            "kb-semantic: building semantic index for this workspace (first run may take a few minutes)...\n",
+          );
+        }
+      }
+
       let syncRes;
       try {
         syncRes = await wrapStoreAsync(() =>
@@ -1079,36 +1175,57 @@ export async function runCli(
     const scopeRange = getScopeRange(opts.scope);
     const queryText = opts.positional.join(" ");
     const limit = opts.limit ?? 10;
-    const store = wrapStoreSync(() => openStore({ workspaceRoot: opts.workspace, modelId: opts.model }));
+    if (isBareGitRepo(opts.workspace)) {
+      const out = { results: [], degraded: false, reason: "bare_repo", warnings: [] };
+      stdout.write(opts.json ? `${JSON.stringify(out)}\n` : `skipped (bare_repo)\n`);
+      return 0;
+    }
+
+    // Validate weights and --deps-dir before opening/creating .soleur/ cache.
+    const resolvedDir = resolveModelDir(opts.modelDir, resolveModelDirOpts);
+    const init = initOptionalEmbedder({
+      resolvedDir,
+      modelId: opts.model,
+      strictSemantic: opts.strictSemantic,
+      manifest,
+      depsDir: opts.depsDir,
+    });
+
+    let embedder = protectEmbedderErrors(init.embedder);
+    let store;
+    try {
+      store = wrapStoreSync(() => openStore({ workspaceRoot: opts.workspace, modelId: opts.model }));
+    } catch (err) {
+      if (embedder) await embedder.dispose();
+      throw err;
+    }
     if (store.skipped) {
+      if (embedder) await embedder.dispose();
       const out = { results: [], degraded: false, reason: store.reason, warnings: [] };
       stdout.write(opts.json ? `${JSON.stringify(out)}\n` : `skipped (${store.reason})\n`);
       return 0;
     }
 
-    let resolvedDir;
-    let init;
-    try {
-      resolvedDir = resolveModelDir(opts.modelDir, resolveModelDirOpts);
-      init = initOptionalEmbedder({
-        resolvedDir,
-        modelId: opts.model,
-        strictSemantic: opts.strictSemantic,
-        manifest,
-        depsDir: opts.depsDir,
-      });
-    } catch (err) {
-      store.close();
-      throw err;
-    }
-
     const warnings = [...store.warnings, ...init.warnings];
-    let embedder = init.embedder;
     let degraded = init.degraded;
     let reason = init.reason;
 
     try {
       if (embedder && !opts.noEmbedSync) {
+        if (!opts.json) {
+          const hasExistingVectors = wrapStoreSync(() =>
+            Boolean(
+              store.db
+                .prepare("SELECT 1 FROM chunks WHERE path >= ? AND path < ? AND embedding IS NOT NULL LIMIT 1")
+                .get(scopeRange.prefix, scopeRange.upperBound),
+            ),
+          );
+          if (!hasExistingVectors) {
+            stderr.write(
+              "kb-semantic: building semantic index for this workspace (first run may take a few minutes)...\n",
+            );
+          }
+        }
         try {
           await wrapStoreAsync(() =>
             syncCorpus(store, {
@@ -1147,7 +1264,7 @@ export async function runCli(
       }
 
       let hasVectors = true;
-      if (opts.noEmbedSync && !degraded) {
+      if (opts.noEmbedSync && !degraded && !opts.strictSemantic) {
         hasVectors = wrapStoreSync(() =>
           Boolean(
             store.db
