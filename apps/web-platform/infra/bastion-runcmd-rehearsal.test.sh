@@ -58,6 +58,9 @@
 # (two boots), M1 conffile, M2 preserve_sources_list removed (dies at connect() with tcp/80 closed, whatever
 # the archive answers; never declined once booted), F1 egress_load fatal, F1-M flush removed, FA NTP user dropped, B1-C
 # cloud-faithful, HB404 the heartbeat endpoint answers 404 (#13113: one heartbeat_first_beat warning, still ready).
+# KERNEL MARKER (#13157): every row that reaches the beat also gets a Logs ingest stub (202 on POST /), and the
+# seed is the STORED user_data (terraform's base64gzip() of the render, base64-decoded), so NoCloud boots the
+# bytes Hetzner holds; B1 and B1-C assert the first-boot marker POST reached the stub with a grammar line.
 # 10 boots in three waves of up to three. B1, B2, B1-C and HB404 each get a heartbeat stub on its own address, so a
 # beat proves the heartbeat's own ALLOW row.
 #
@@ -101,6 +104,7 @@ SELF="$DIR/$(basename "${BASH_SOURCE[0]}")"
 TPL="$DIR/bastion-cloud-init.yml"
 EGRESS_SH="$DIR/bastion-egress.sh"
 BEAT_SH="$DIR/bastion-heartbeat.sh"
+BKM_SH="$DIR/bastion-kernel-marker.sh"
 GD_SUITE="$DIR/git-data-runcmd-rehearsal.test.sh"
 CREATE_WF="$ROOT/.github/workflows/bastion-host-create.yml"
 # The birth-readiness interlock both routes call (F1, #12879): its `for lit in` list is the anchor.
@@ -122,8 +126,8 @@ declare -A ROW_BOOTS=([B1]=1 [B2]=2 [M1]=1 [M2]=1 [F1]=1 [F1-M]=1 [FA]=1 [B1-C]=
 declare -A ROW_MODE=([B1]=settled [B2]=reboot [M1]=settled [M2]=settled [F1]=settled [F1-M]=settled [FA]=settled [B1-C]=settled [HB404]=settled)
 declare -A ROW_IMG=([B1]=min [B2]=min [M1]=min [M2]=min [F1]=min [F1-M]=min [FA]=min [B1-C]=cloud [HB404]=min)
 # Assertions each row makes (its assert_* function); a row that makes a different number is a FAIL.
-declare -A ROW_CASES=([B1]=24 [B2]=7 [M1]=4 [M2]=5 [F1]=3 [F1-M]=5 [FA]=2 [B1-C]=11 [HB404]=5)
-STATIC_CASES=100
+declare -A ROW_CASES=([B1]=25 [B2]=7 [M1]=4 [M2]=5 [F1]=3 [F1-M]=5 [FA]=2 [B1-C]=12 [HB404]=5)
+STATIC_CASES=103
 
 # IMAGE_ASSUMED — the declared contract with the Hetzner image (ADR-327 amendment) AND the minimal
 # fixture's install list: packages the template uses but never installs, and the users its rules or
@@ -149,7 +153,9 @@ INGEST=o1.ingest.de.sentry.io
 HB_HOST=uptime.betterstack.com
 HB_PATH=/api/v1/heartbeat/brh-beat       # the stub answers 200
 HB_PATH_404=/api/v1/heartbeat/brh-404    # the stub answers 404
-HB_ROWS=" B1 B2 B1-C HB404 "             # rows that reach the first beat
+HB_ROWS=" B1 B2 B1-C HB404 "             # rows that reach the first beat (and the first marker post, #13157)
+LOGS_HOST=logs-ingest.fixture.test       # the kernel marker's Logs ingest stub (#13157); never a betterstackdata.com name
+LOGS_TOKEN=BrhLogsTok3n0000              # synthesized; the stub answers 202 only to this bearer
 # The second beat: OnBootSec=60 can fire soon after the explicit first beat, so a pair 45 s apart can
 # take until OnUnitActiveSec's next elapse (measured from a 15 s boot: 105 s).
 HB_WAIT_S=110
@@ -165,6 +171,15 @@ A_M2_FROM='apt:
 A_F1M_FROM='      if [ "$STAGE" = egress_load ]; then nft flush ruleset 2>/dev/null || :; fi
 '
 A_FA_FROM='curl linux-image-generic nftables systemd-timesyncd;'
+# (#13157) The kernel marker's boot stage, pinned statically (no boot exercises its failure arm, R5 dissent):
+# the fatal timer enable under STAGE=kernel_marker_timer, and the non-fatal first post (a warning, no exit).
+A_KM_ENABLE='    STAGE=kernel_marker_timer
+    systemctl enable --now bastion-kernel-marker.timer || {
+'
+A_KM_FIRST_POST='      _emit "soleur-cloud-init boot stage" kernel_marker_first_post warning
+      rm -f $D
+    }
+'
 A_FA_TO='curl linux-image-generic nftables;'
 
 # ── Instrument (ADR-193) ───────────────────────────────────────────────────────────────────────
@@ -236,7 +251,7 @@ for t in docker terraform python3 ssh-keygen openssl dash curl flock ip; do comm
 docker info >/dev/null 2>&1 || absent "docker-daemon"
 DASH="$(command -v dash)"
 python3 -c 'import yaml' 2>/dev/null || absent "python3-yaml"
-for f in "$TPL" "$EGRESS_SH" "$BEAT_SH" "$GD_SUITE" "$CREATE_WF" "$READINESS_LIB" "$TRAIL_READER" "$APT_LIB"; do
+for f in "$TPL" "$EGRESS_SH" "$BEAT_SH" "$BKM_SH" "$GD_SUITE" "$CREATE_WF" "$READINESS_LIB" "$TRAIL_READER" "$APT_LIB"; do
   [ -s "$f" ] || { printf 'HARNESS: missing %s\n' "$f" >&2; exit 2; }
 done
 # shellcheck source=lib/apt-bounded.sh
@@ -379,15 +394,27 @@ if [ "$_lits" = "$ST_READY $ST_FATAL $ST_COMPLETE" ] && grep -qF "\"$ST_READY\""
   && grep -qE '^[[:space:]]*bastion_birth_readiness bastion-host-replace$' "$ROOT/.github/workflows/bastion-host-replace.yml"; then _anchor_rc=0; fi
 chk "anchor: the stage literals equal the birth-readiness interlock list (bastion-birth-readiness.sh, called by both routes) and the strict reader's" "$_anchor_rc" "interlock list='$_lits'"
 
+# (#13157) The kernel marker's boot stage, statically: the enable follows the first beat and is fatal, and the
+# first post's failure arm is one warning with no exit (no boot drives that arm).
+km_anchor() { # <python condition over t (template text), a (A_KM_ENABLE) and b (A_KM_FIRST_POST)>
+  python3 -c 'import sys; t=open(sys.argv[1]).read(); a, b = sys.argv[2], sys.argv[3]; sys.exit(0 if eval(sys.argv[4]) else 1)' "$TPL" "$A_KM_ENABLE" "$A_KM_FIRST_POST" "$1"
+}
+chk "anchor: STAGE=kernel_marker_timer guards one enable of bastion-kernel-marker.timer whose failure exits 1" \
+  "$(km_anchor 't.count(a) == 1 and t[t.find(a):].split("\n")[2].rstrip().endswith("exit 1; }")'; echo $?)" "anchor=$A_KM_ENABLE"
+chk "anchor: the first marker post's failure arm emits kernel_marker_first_post at warning and never exits" \
+  "$(km_anchor 't.count(b) == 1 and "exit" not in t[t.find("timeout 90 systemctl start bastion-kernel-marker.service"):t.find(b) + len(b)]'; echo $?)" "anchor=$A_KM_FIRST_POST"
+chk "anchor: the marker stage sits after the first-beat block and before cloud_init_complete" \
+  "$(km_anchor '0 <= t.find("heartbeat_first_beat warning") < t.find(a) < t.find(b) < t.find("cloud_init_complete info")'; echo $?)"
+
 # ── Fixtures (synthesized per run; cq-test-fixtures-synthesized-only) ──────────────────────────
 mkfixtures() {
   assert_fixture_dir "$WORK"
-  mkdir -p "$WORK/k" "$WORK/pki" "$WORK/pki-srv" "$WORK/pki-hb" "$WORK/tf" "$WORK/rows" "$WORK/static" "$WORK/recipe" "$WORK/fake"
+  mkdir -p "$WORK/k" "$WORK/pki" "$WORK/pki-srv" "$WORK/pki-hb" "$WORK/pki-logs" "$WORK/tf" "$WORK/rows" "$WORK/static" "$WORK/recipe" "$WORK/fake"
   ssh-keygen -q -t ed25519 -N '' -C fixture -f "$WORK/k/hk" || return 1
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
     -keyout "$WORK/pki/ca.key" -out "$WORK/pki/ca.crt" -subj '/CN=brh fixture CA' \
     -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' -addext 'keyUsage=critical,keyCertSign,cRLSign' \
-    -addext "nameConstraints=critical,permitted;DNS:$INGEST,permitted;DNS:decoy.example,permitted;DNS:$HB_HOST" >/dev/null 2>&1 || return 1
+    -addext "nameConstraints=critical,permitted;DNS:$INGEST,permitted;DNS:decoy.example,permitted;DNS:$HB_HOST,permitted;DNS:$LOGS_HOST" >/dev/null 2>&1 || return 1
   openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$WORK/pki-srv/srv.key" \
     -out "$WORK/pki/srv.csr" -subj "/CN=$INGEST" >/dev/null 2>&1 || return 1
   printf 'subjectAltName=DNS:%s,DNS:decoy.example\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' "$INGEST" > "$WORK/pki/srv.ext"
@@ -399,6 +426,13 @@ mkfixtures() {
   printf 'subjectAltName=DNS:%s\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' "$HB_HOST" > "$WORK/pki/hb.ext"
   openssl x509 -req -in "$WORK/pki/hb.csr" -CA "$WORK/pki/ca.crt" -CAkey "$WORK/pki/ca.key" -CAcreateserial \
     -days 1 -extfile "$WORK/pki/hb.ext" -out "$WORK/pki-hb/srv.crt" >/dev/null 2>&1 || return 1
+  # The Logs ingest stub's own leaf (#13157), and the bearer it accepts.
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$WORK/pki-logs/srv.key" \
+    -out "$WORK/pki/logs.csr" -subj "/CN=$LOGS_HOST" >/dev/null 2>&1 || return 1
+  printf 'subjectAltName=DNS:%s\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' "$LOGS_HOST" > "$WORK/pki/logs.ext"
+  openssl x509 -req -in "$WORK/pki/logs.csr" -CA "$WORK/pki/ca.crt" -CAkey "$WORK/pki/ca.key" -CAcreateserial \
+    -days 1 -extfile "$WORK/pki/logs.ext" -out "$WORK/pki-logs/srv.crt" >/dev/null 2>&1 || return 1
+  printf '%s\n' "$LOGS_TOKEN" > "$WORK/pki-logs/token"
   # docker cp keeps the mode, and apt's _apt sandbox user must read the bundle built from this CA.
   chmod 0644 "$WORK/pki/ca.crt"
 }
@@ -455,8 +489,8 @@ def events(path, src, hostid, port=None):
             t = b.get("tags") or {}
             if b.get("message") != MSG:
                 why.append("message %r" % b.get("message"))
-            # `warning` belongs to the first beat alone (#13113): it warns, and it is nothing else.
-            if b.get("level") not in (("warning",) if t.get("stage") == "heartbeat_first_beat" else ("info", "fatal")):
+            # `warning` belongs to the first beat (#13113) and the first marker post (#13157) alone.
+            if b.get("level") not in (("warning",) if t.get("stage") in ("heartbeat_first_beat", "kernel_marker_first_post") else ("info", "fatal")):
                 why.append("level %r" % b.get("level"))
             if not t.get("stage"):
                 why.append("no stage tag")
@@ -484,6 +518,23 @@ def die(msg):
 
 def main(a):
     cmd = a[0]
+    if cmd == "kmpost":
+        # <capture> <src>: (#13157) every request from the bastion to the Logs stub is an accepted POST / on :443
+        # whose body is the one-key object {"message": <a SOLEUR_HOST_KERNEL role=bastion grammar line>}.
+        recs, err = load(a[1])
+        if err:
+            die(err)
+        mine = [r for r in recs if r.get("src") == a[2]]
+        if not mine:
+            die("no marker post from %s (%d lines in all)" % (a[2], len(recs)))
+        rx = re.compile(r"^SOLEUR_HOST_KERNEL v=1 role=bastion kernel=(unreadable|[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[a-z0-9-]+) uptime_s=(unknown|[0-9]+) reboot_required=(0|1|unknown) sec_updates=(unknown|[0-9]+)$")
+        for r in mine:
+            b = r.get("body")
+            if (r.get("method"), r.get("path"), r.get("port"), r.get("code")) != ("POST", "/", 443, 202) or not isinstance(b, dict) \
+               or list(b) != ["message"] or not rx.match(b["message"]):
+                die("a request that is not an accepted grammar post: %s" % json.dumps(r)[:300])
+        print("%d marker post(s): %s" % (len(mine), mine[0]["body"]["message"]))
+        return
     if cmd == "beats":
         # <capture> <src> <path> <min beats> <min seconds between first and last>: every request from the
         # bastion is a GET of exactly that path (so no /fail), and there are enough of them.
@@ -742,6 +793,31 @@ class H(http.server.BaseHTTPRequestHandler):
         elif self.command == "GET" and self.path == GONE: code = 404
         with open(OUT + "/capture.log", "a") as f:
             f.write(json.dumps({"t": time.time(), "port": 443, "src": self.client_address[0], "method": self.command, "path": self.path, "code": code}) + "\n")
+        self.send_response(code); self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"OK")
+    do_GET = do_POST = _go
+    def log_message(self, *a): pass
+s = http.server.ThreadingHTTPServer(("0.0.0.0", 443), H)
+c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain("/pki/srv.crt", "/pki/srv.key")
+s.socket = c.wrap_socket(s.socket, server_side=True)
+open(OUT + "/stub.ready", "w").write("1")
+s.serve_forever()
+PY
+  # (#13157) The Logs ingest stub: 202 to a POST / carrying the fixture bearer and a JSON body, 400 to anything else.
+  cat > "$WORK/logs-stub.py" <<'PY'
+import http.server, json, ssl, sys, time
+OUT = sys.argv[1]
+TOK = open("/pki/token").read().strip()
+class H(http.server.BaseHTTPRequestHandler):
+    def _go(self):
+        raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        try:
+            body = json.loads(raw.decode())
+        except ValueError:
+            body = None
+        ok = self.command == "POST" and self.path == "/" and self.headers.get("Authorization") == "Bearer " + TOK and body is not None
+        code = 202 if ok else 400
+        with open(OUT + "/capture.log", "a") as f:
+            f.write(json.dumps({"t": time.time(), "port": 443, "src": self.client_address[0], "method": self.command, "path": self.path, "code": code, "body": body}) + "\n")
         self.send_response(code); self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"OK")
     do_GET = do_POST = _go
     def log_message(self, *a): pass
@@ -1161,8 +1237,13 @@ selftest_preds
 # ── Renders (terraform templatefile; bastion.test.sh render() shape) ───────────────────────────
 render() { # <template> <egress-sh> <out.yml> [sentry_ingest_host] [heartbeat path]
   assert_fixture_dir "$WORK"
-  printf 'templatefile("%s", { host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="%s", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_b64=base64encode(file("%s")), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=https://%s%s\\n"), bastion_heartbeat_b64=base64encode(file("%s")) })\n' \
-    "$1" "$DSN" "${4:-$INGEST}" "$WORK/k/hk" "$WORK/k/hk.pub" "$2" "$HB_HOST" "${5:-$HB_PATH}" "$BEAT_SH" | terraform -chdir="$WORK/tf" console > "$3.raw" 2> "$3.err" || return 1
+  local inputs
+  inputs="$(printf '{ host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="%s", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_b64=base64encode(file("%s")), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=https://%s%s\\n"), bastion_heartbeat_b64=base64encode(file("%s")), bastion_kernel_marker_b64=base64encode(file("%s")), bastion_kernel_marker_env_b64=base64encode("LOGS_TOKEN=%s\\nLOGS_INGEST_URL=https://%s/\\n"), bastion_logs_ingest_host="%s" }' \
+    "$DSN" "${4:-$INGEST}" "$WORK/k/hk" "$WORK/k/hk.pub" "$2" "$HB_HOST" "${5:-$HB_PATH}" "$BEAT_SH" "$BKM_SH" "$LOGS_TOKEN" "$LOGS_HOST" "$LOGS_HOST")"
+  printf 'templatefile("%s", %s)\n' "$1" "$inputs" | terraform -chdir="$WORK/tf" console > "$3.raw" 2> "$3.err" || return 1
+  # (#13157) The STORED form the seed boots: bastion.tf's base64gzip(), through terraform's own function.
+  printf 'base64gzip(templatefile("%s", %s))\n' "$1" "$inputs" | terraform -chdir="$WORK/tf" console > "$3.b64" 2>> "$3.err" || return 1
+  tr -d '"\n' < "$3.b64" | base64 -d > "$3.gz" 2>> "$3.err" || return 1
   python3 - "$3.raw" "$3" <<'PY'
 import sys
 L = open(sys.argv[1]).read().splitlines()
@@ -1642,10 +1723,11 @@ gather() { # <row>: boots the row and copies its evidence out; never a verdict (
   X() { docker exec "$C" "$@"; }
   fact() { X sh -c "$2" > "$RD/f/$1.out" 2>&1; echo "$?" > "$RD/f/$1.rc"; }
   [ -n "${ROW_RENDER[$row]:-}" ] || { echo "no render (its mutation did not land)" > "$RD/f/harness"; return 1; }
-  cp "${ROW_RENDER[$row]}" "$RD/seed/user-data"
+  # The bytes Hetzner holds (#13157): the gzip that bastion.tf's base64gzip() stores, base64-decoded.
+  cp "${ROW_RENDER[$row]}.gz" "$RD/seed/user-data" || { echo "no stored (gzip) render for this row" > "$RD/f/harness"; return 1; }
   printf 'instance-id: i-brh-%s\nlocal-hostname: soleur-bastion\n' "$row" > "$RD/seed/meta-data"
   printf '%s\n' "${ROW_MODE[$row]}" > "$RD/uname-mode"
-  chmod 0755 "$RD/seed" "$RD/out" "$RD/decoy" "$RD/hb"; chmod 0644 "$RD/seed/user-data" "$RD/seed/meta-data" "$RD/uname-mode"
+  chmod 0755 "$RD/seed" "$RD/out" "$RD/decoy" "$RD/hb" "$RD/logs"; chmod 0644 "$RD/seed/user-data" "$RD/seed/meta-data" "$RD/uname-mode"
   start_stub "$NET" "$PFX.20" "$RD/out" "$C-stub" || { echo "the stub did not come up" > "$RD/f/harness"; return 1; }
   local -a nb=(--add-host "$INGEST:$PFX.20")
   if [ "$row" = B1 ]; then
@@ -1654,10 +1736,11 @@ gather() { # <row>: boots the row and copies its evidence out; never a verdict (
   fi
   case "$HB_ROWS" in *" $row "*)
     start_stub "$NET" "$PFX.22" "$RD/hb" "$C-hb" "$WORK/hb-stub.py" "$WORK/pki-hb" || { echo "the heartbeat stub did not come up" > "$RD/f/harness"; return 1; }
-    nb+=(--add-host "$HB_HOST:$PFX.22" -e "BRH_HB=$HB_PATH") ;;
+    nb+=(--add-host "$HB_HOST:$PFX.22" -e "BRH_HB=$HB_PATH")
+    start_stub "$NET" "$PFX.23" "$RD/logs" "$C-logs" "$WORK/logs-stub.py" "$WORK/pki-logs" || { echo "the Logs ingest stub did not come up" > "$RD/f/harness"; return 1; } ;;
   esac
   neighbour "$NET" "$RD/f/selftest.out" "${nb[@]}"
-  local -a ah=(--add-host "archive.ubuntu.com:$ARCHIVE_IP" --add-host "security.ubuntu.com:$SECURITY_IP" --add-host "$INGEST:$PFX.20" --add-host "$HB_HOST:$PFX.22")
+  local -a ah=(--add-host "archive.ubuntu.com:$ARCHIVE_IP" --add-host "security.ubuntu.com:$SECURITY_IP" --add-host "$INGEST:$PFX.20" --add-host "$HB_HOST:$PFX.22" --add-host "$LOGS_HOST:$PFX.23")
   [ "$row" = B1 ] && ah+=(--add-host "decoy.example:$PFX.21")
   docker create --name "$C" --privileged --cgroupns=private --cgroup-parent=docker.slice -e container=docker \
     --network "$NET" --ip "$PFX.10" --tmpfs /run --tmpfs /run/lock --tmpfs /tmp "${ah[@]}" \
@@ -1727,7 +1810,7 @@ gather() { # <row>: boots the row and copies its evidence out; never a verdict (
     fact sources 'cat /etc/apt/sources.list.d/ubuntu.sources; echo "--- d"; ls -1A /etc/apt/sources.list.d; echo "--- l"; wc -c < /etc/apt/sources.list'
     fact pkgs 'dpkg-query -W -f="\${Package} \${Status}\n" curl nftables systemd-timesyncd'
     fact conf 'cmp /etc/nftables.conf /etc/soleur/bastion-nftables.conf'
-    fact units 'for u in nftables.service bastion-egress.service bastion-egress.timer bastion-heartbeat.timer; do printf "%s %s %s\n" "$u" "$(systemctl is-active "$u")" "$(systemctl is-enabled "$u")"; done'
+    fact units 'for u in nftables.service bastion-egress.service bastion-egress.timer bastion-heartbeat.timer bastion-kernel-marker.timer; do printf "%s %s %s\n" "$u" "$(systemctl is-active "$u")" "$(systemctl is-enabled "$u")"; done'
     fact ssh 'systemctl is-enabled ssh.service ssh.socket'
     fact users 'for u in '"${IMAGE_ASSUMED_USERS[*]}"' $(sed -n "s/.*meta skuid \([a-z_][a-z0-9_-]*\) .*/\1/p" /etc/nftables.conf 2>/dev/null | sort -u); do if getent passwd "$u" >/dev/null; then echo "$u ok"; else echo "$u MISSING"; fi; done'
     fact ruleset 'nft list ruleset'
@@ -1736,6 +1819,7 @@ gather() { # <row>: boots the row and copies its evidence out; never a verdict (
     fact rules "ip route get $ARCHIVE_IP ipproto tcp dport 80"
   fi
   cp "$RD/hb/capture.log" "$RD/hb-boot.log" 2>/dev/null
+  cp "$RD/logs/capture.log" "$RD/logs-boot.log" 2>/dev/null
   if [ "$row" = B1 ] && [ "$(cat "$RD/f/end")" = terminal ]; then
     # The timer's own beat: the explicit first beat happens once, so a later one is the timer's. Before
     # B1-P, whose nftables restart empties the set.
@@ -1790,7 +1874,7 @@ run_wave() { # <rows...>
   for r in "$@"; do
     selected "$r" || continue
     assert_fixture_dir "$WORK"
-    mkdir -p "$WORK/rows/$r/f" "$WORK/rows/$r/seed" "$WORK/rows/$r/out" "$WORK/rows/$r/decoy" "$WORK/rows/$r/hb"
+    mkdir -p "$WORK/rows/$r/f" "$WORK/rows/$r/seed" "$WORK/rows/$r/out" "$WORK/rows/$r/decoy" "$WORK/rows/$r/hb" "$WORK/rows/$r/logs"
     if [ $((SECONDS - T_BUILD0)) -ge "$DEADLINE_S" ]; then echo "BRH_DEADLINE:$r (not started)" > "$WORK/rows/$r/f/deadline"; continue; fi
     alloc_net "$r" || die_verdict "BRH_SUBNET_BUSY:$r"
     ( gather "$r" ) > "$WORK/rows/$r/gather.log" 2>&1 &
@@ -1842,7 +1926,7 @@ first_beat_rk() { # the bastion's beats at the end of boot are GETs of exactly H
   out="$(pred beats "$RD/hb-boot.log" "$SRC" "$HB_PATH" 1 0 && pred absent "$RD/capture-boot.log" "$SRC" "$HID" heartbeat_first_beat)"
   rk "the first beat reached the heartbeat stub: only GET $HB_PATH, no /fail, no heartbeat_first_beat warning" $? "$out"
 }
-healthy_rk() { # the B1 check set, shared with B1-C (11 assertions)
+healthy_rk() { # the B1 check set, shared with B1-C (12 assertions)
   local out
   selftest_rk
   out="$(pred status_ok "$RD/f/status.json")"; rk "status done, errors []" $? "$out"
@@ -1853,7 +1937,10 @@ healthy_rk() { # the B1 check set, shared with B1-C (11 assertions)
   rk "dpkg: curl, nftables and systemd-timesyncd installed" "$([ "$(grep -c ' install ok installed$' "$RD/f/pkgs.out" 2>/dev/null)" = 3 ]; echo $?)" "$(rf pkgs.out)"
   rk "/etc/nftables.conf equals /etc/soleur/bastion-nftables.conf" "$(grep -qx 0 < <(rf conf.rc); echo $?)" "$(rf conf.out)"
   first_beat_rk
-  rk "nftables, bastion-egress, bastion-egress.timer and bastion-heartbeat.timer active and enabled" "$([ "$(grep -cE '^[^ ]+ active enabled$' "$RD/f/units.out" 2>/dev/null)" = 4 ]; echo $?)" "$(rf units.out)"
+  # (#13157) The first marker post crossed the loaded chain (the optional Logs row) and reached the stub.
+  out="$(pred kmpost "$RD/logs-boot.log" "$SRC" && pred absent "$RD/capture-boot.log" "$SRC" "$HID" kernel_marker_first_post)"
+  rk "the first marker post reached the Logs stub: an accepted POST / of a one-key {message: role=bastion grammar line}, no kernel_marker_first_post warning" $? "$out"
+  rk "nftables, bastion-egress, bastion-egress.timer, bastion-heartbeat.timer and bastion-kernel-marker.timer active and enabled" "$([ "$(grep -cE '^[^ ]+ active enabled$' "$RD/f/units.out" 2>/dev/null)" = 5 ]; echo $?)" "$(rf units.out)"
   rk "ssh.service and ssh.socket masked" "$([ "$(grep -cx masked "$RD/f/ssh.out" 2>/dev/null)" = 2 ]; echo $?)" "$(rf ssh.out)"
   rk "every user the rules or IMAGE_ASSUMED name resolves (getent), systemd-timesync included" \
     "$(grep -q 'systemd-timesync ok' "$RD/f/users.out" 2>/dev/null && ! grep -q MISSING "$RD/f/users.out"; echo $?)" "$(rf users.out)"
@@ -1971,9 +2058,9 @@ fi
 if [ -n "$PARTIAL" ]; then
   BRH_PARTIAL_MIN=$STATIC_CASES; for r in "${SELECTED[@]}"; do BRH_PARTIAL_MIN=$((BRH_PARTIAL_MIN + ROW_CASES[$r])); done
 fi
-# 100 static assertions + 66 row assertions (B1 24, B2 7, M1 4, M2 5, F1 3, F1-M 5, FA 2, B1-C 11, HB404 5); a
+# 103 static assertions + 68 row assertions (B1 25, B2 7, M1 4, M2 5, F1 3, F1-M 5, FA 2, B1-C 12, HB404 5); a
 # subset run (PARTIAL only) floors at BRH_PARTIAL_MIN, folded into the condition so the literal stays adjacent.
-MIN_CASES=166
+MIN_CASES=171
 if [ $(( ${passes:-0} + ${fails:-0} + ${SKIPPED_ASSERTIONS:-0} )) -lt "${BRH_PARTIAL_MIN:-$MIN_CASES}" ]; then
   VERDICT_REASON="floor: too few assertions ran"
   printf 'bastion-runcmd-rehearsal: FAIL (only %d assertions ran or were skipped; floor %d)\n' "$(( ${passes:-0} + ${fails:-0} + ${SKIPPED_ASSERTIONS:-0} ))" "${BRH_PARTIAL_MIN:-$MIN_CASES}" >&2; exit 1
