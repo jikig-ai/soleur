@@ -19,7 +19,9 @@
 # returns the id. A pin bump must re-verify both: inngest-cli-staleness gate.)
 #
 # MODES (payload field `mode` -> INNGEST_ARCHIVE_MODE; there is NO default, and the payload must also carry
-# hook="inngest-archive-stale-apps" -> INNGEST_ARCHIVE_HOOK, so a body signed for another hook is refused):
+# hook="inngest-archive-stale-apps" -> INNGEST_ARCHIVE_HOOK, so a body signed for another hook is refused.
+# That binding is a typo guard on a shared key, not per-hook authentication: every hook shares one HMAC
+# secret and the signature covers the body only, so the field stops a mis-addressed body, not a key holder):
 #   dry-run  one read, classify, every precondition; no write.
 #   apply    dry-run's checks, then deleteApp per selected row, then a re-read postcheck.
 # Any other mode value (`restore` included: the op is forward-only) refuses bad_mode before any request.
@@ -28,12 +30,18 @@
 #   success      one pure JSON object on stdout, nothing on stderr; exit 0.
 #   non-success  exactly one line of fixed tokens on stdout; exit 1:
 #     inngest-archive-stale-apps: <REFUSED|PARTIAL|POSTCHECK_FAILED|FAILED> mode=<m> reason=<enum>
-#       [rc=<n> line=<n>] [archived=<id>@<url>,...]
-#     archived= lists the rows this run archived (PARTIAL, a postcheck failure, or an internal death after a
-#     confirmed delete). Never a GraphQL message, a response body or curl stderr.
-#   marker       exactly one journald line per run, tag inngest-archive-stale-apps (vector.toml Source 4):
+#       [postcheck=<none|enum>] [rc=<n> line=<n>] [archived=<id>@<url>,...]
+#     archived= on PARTIAL lists the selected rows the re-read no longer lists (else, when the re-read failed,
+#     the confirmed deletes); on a postcheck failure or an internal death it lists the confirmed deletes.
+#     postcheck= (delete_failed only, when the re-read succeeded) is the function-count comparison against
+#     the pre-write read. rc=/line= only on FAILED reason=internal. A delete that fails with nothing archived
+#     is FAILED delete_failed, never PARTIAL. Never a GraphQL message, a response body or curl stderr.
+#   marker       exactly one journald line per run under the tag inngest-archive-stale-apps (vector.toml Source 4):
 #     SOLEUR_INNGEST_ARCHIVE_STALE_APPS mode=<m> outcome=<o> reason=<enum|none> selected=<n> archived=<ids|none>
-#       fns_before=<n|na> fns_after=<n|na> public_fns=<n|na>
+#       fns_before=<n|na> fns_after=<n|na> public_fns=<n|na> [rc=<n> line=<n>]
+#     When the link env file is invalid, sourcing the registry probe (below) ALSO writes that probe's own
+#     SOLEUR_INNGEST_LINK_ENV_INVALID row under the inngest-registry-probe tag, and this script refuses
+#     link_env_invalid before any request.
 # `mode=invalid` stands for any mode value outside the closed set (the raw value is never echoed). Every
 # `reason=` token is a member of REASONS below (the runbook's reason table carries the same list).
 #
@@ -42,16 +50,16 @@
 # UUID or a jq-produced number, so the marker needs no sanitizer.
 #
 # TEST SEAM: `curl` and `logger` on PATH (inngest-archive-stale-apps.test.sh). There is no fixture env
-# short-circuit above the guard code. Transport (GQL_URL, link env, scrubbers) comes from sourcing
-# inngest-registry-probe.sh, whose BASH_SOURCE guard means sourcing runs nothing (the
-# inngest-consumer-probe.sh precedent). That file owns `readonly LOG_TAG` and `readonly FUNCTIONS_GQL_QUERY`:
-# this script never assigns either.
+# short-circuit above the guard code. Transport (GQL_URL, the link env state and its TLS argv) comes from
+# sourcing inngest-registry-probe.sh, whose BASH_SOURCE guard means sourcing runs only its link-env
+# resolution (the inngest-consumer-probe.sh precedent). That file owns `readonly LOG_TAG` and
+# `readonly FUNCTIONS_GQL_QUERY`: this script never assigns either.
 set -Eeuo pipefail
 export LC_ALL=C
 
 readonly ARCHIVE_TAG="inngest-archive-stale-apps"
 readonly MARKER_NAME="SOLEUR_INNGEST_ARCHIVE_STALE_APPS"
-readonly REASONS="bad_mode dependency_missing read_failed gql_errors malformed unexpected_app public_missing duplicate_public duplicate_url public_row_error public_row_empty not_placeholder owns_functions not_stale delete_failed stale_remaining functions_changed public_functions_changed postcheck_unreadable internal"
+readonly REASONS="bad_mode link_env_invalid dependency_missing read_failed gql_errors malformed duplicate_id unexpected_app public_missing duplicate_public duplicate_url public_row_error public_row_empty not_placeholder owns_functions not_stale delete_failed stale_remaining postcheck_unexpected_rows public_row_changed functions_changed public_functions_changed postcheck_unreadable internal"
 
 case "${INNGEST_ARCHIVE_MODE:-}" in
   dry-run|apply) OUT_MODE="$INNGEST_ARCHIVE_MODE" ;;
@@ -59,33 +67,47 @@ case "${INNGEST_ARCHIVE_MODE:-}" in
 esac
 OUTCOME_WRITTEN=0
 ERR_LINE=0
-DELETED_JSON='[]'   # [{id,url}], appended the moment a deleteApp is confirmed
+# The confirmed deletes, "<id>@<url>,...", appended in PURE BASH the moment a deleteApp is confirmed: the EXIT
+# backstop reads it with no subprocess, so a jq or fork failure can never erase a confirmed write from the report.
+DELETED_PAIRS=""
+IDS_OUT=""
 M_SELECTED=0
 M_ARCHIVED=none
 M_FB=na
 M_FA=na
 M_PF=na
 
-_marker() {
-  local outcome="$1" reason="$2"
-  logger -t "$ARCHIVE_TAG" "$MARKER_NAME mode=$OUT_MODE outcome=$outcome reason=$reason selected=$M_SELECTED archived=$M_ARCHIVED fns_before=$M_FB fns_after=$M_FA public_fns=$M_PF" 2>/dev/null || true
+_marker() {   # <outcome> <reason> [" rc=<n> line=<n>"]
+  local outcome="$1" reason="$2" tail="${3:-}"
+  logger -t "$ARCHIVE_TAG" "$MARKER_NAME mode=$OUT_MODE outcome=$outcome reason=$reason selected=$M_SELECTED archived=$M_ARCHIVED fns_before=$M_FB fns_after=$M_FA public_fns=$M_PF$tail" 2>/dev/null || true
+}
+_ids_from_pairs() {   # "<id>@<url>,..." -> IDS_OUT="<id>,..." (pure bash: ids are UUIDs, urls carry no ',' or '@')
+  local rest="$1" p ids=""
+  while [ -n "$rest" ]; do
+    p="${rest%%,*}"
+    ids="${ids:+$ids,}${p%%@*}"
+    if [ "$p" = "$rest" ]; then rest=""; else rest="${rest#*,}"; fi
+  done
+  IDS_OUT="$ids"
 }
 _pairs_of() { printf '%s' "$1" | jq -r '[.[] | "\(.id)@\(.url)"] | join(",")'; }   # [{id,url}] -> "<id>@<url>,..."
-_ids_of() { printf '%s' "$1" | jq -r '[.[] | .id] | join(",")'; }                    # [{id,url}] -> "<id>,..."
+_pairs_json() {   # "<id>@<url>,..." -> [{id,url}]
+  jq -nc --arg p "$1" '$p | if . == "" then [] else split(",") | map(index("@") as $i | {id: .[0:$i], url: .[$i + 1:]}) end'
+}
 
 # EXIT backstop, installed BEFORE sourcing so a death at source time is caught too. If the script exits
-# without writing its own outcome, it prints the FAILED line (with the ids already archived) and the marker.
+# without writing its own outcome, it prints the FAILED line (with the deletes already confirmed) and the
+# marker. It runs NO jq and no subprocess other than logger.
 # shellcheck disable=SC2329  # invoked from the EXIT trap
 _on_exit() {
-  local rc="$1"
+  local rc="$1" extra=""
   if [ "$OUTCOME_WRITTEN" = 1 ]; then return 0; fi
   OUTCOME_WRITTEN=1
-  local extra=""
-  if [ "$DELETED_JSON" != '[]' ]; then extra=" archived=$(_pairs_of "$DELETED_JSON")"; M_ARCHIVED=$(_ids_of "$DELETED_JSON"); fi
   case "$rc" in ''|*[!0-9]*) rc=255 ;; esac
   case "$ERR_LINE" in ''|*[!0-9]*) ERR_LINE=0 ;; esac
+  if [ -n "$DELETED_PAIRS" ]; then extra=" archived=$DELETED_PAIRS"; _ids_from_pairs "$DELETED_PAIRS"; M_ARCHIVED="$IDS_OUT"; fi  # on-exit-ids
   printf '%s: FAILED mode=%s reason=internal rc=%s line=%s%s\n' "$ARCHIVE_TAG" "$OUT_MODE" "$rc" "$ERR_LINE" "$extra"
-  _marker failed internal
+  _marker failed internal " rc=$rc line=$ERR_LINE"
   exit 1
 }
 trap 'ERR_LINE=$LINENO' ERR
@@ -93,7 +115,7 @@ trap '_on_exit $?' EXIT
 # Bash runtime errors must never reach the HTTP response; the trap line is the only failure signal.
 exec 2>/dev/null
 
-# _emit_fail <REFUSED|PARTIAL|POSTCHECK_FAILED> <reason> [extra tokens]  — one fixed-token line, marker, exit 1.
+# _emit_fail <REFUSED|PARTIAL|POSTCHECK_FAILED|FAILED> <reason> [extra tokens]  — one fixed-token line, marker, exit 1.
 _emit_fail() {
   local status="$1" reason="$2" extra="${3:-}" outcome
   case " $REASONS " in *" $reason "*) ;; *) reason=internal ;; esac
@@ -121,7 +143,7 @@ if [ ! -r "$(dirname "${BASH_SOURCE[0]}")/inngest-registry-probe.sh" ]; then
 fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=./inngest-registry-probe.sh disable=SC1091
-. "${SCRIPT_DIR}/inngest-registry-probe.sh"   # GQL_URL, LINK_CURL_PRE/TLS; runs nothing
+. "${SCRIPT_DIR}/inngest-registry-probe.sh"   # GQL_URL, LINK_STATE, LINK_CURL_TLS; runs only the link-env resolution
 # The sourced file sets its own options; re-assert this script's contract explicitly.
 set -Eeuo pipefail
 
@@ -139,15 +161,23 @@ readonly STALE_JSON
 if [ "$OUT_MODE" = invalid ] || [ "${INNGEST_ARCHIVE_HOOK:-}" != "$ARCHIVE_TAG" ]; then
   _refuse bad_mode
 fi
+# The sourced link-env resolution is advisory for the probes (an invalid file falls back to the default http
+# endpoint); for this write path it is a refusal. Fail closed on any state outside the resolver's closed set.
+case "${LINK_STATE:-}" in
+  default|http|https) ;;
+  *) _refuse link_env_invalid ;;
+esac
 
 # ---- transport chokepoint: the ONLY curl to $GQL_URL. Always returns 0 (sets GQL_RC / GQL_BODY). --------
+# `--disable` (skip ~/.curlrc; honoured only as the FIRST argument) and `--noproxy '*'` lead EVERY call,
+# whatever the link state (on https the probe's LINK_CURL_TLS adds --cacert and repeats --noproxy).
 GQL_RC=0
 GQL_BODY=""
 _gql() {
   local body
   GQL_RC=0; GQL_BODY=""
   body=$(jq -nc --arg q "$1" --argjson v "$2" '{query: $q, variables: $v}' 2>/dev/null) || { GQL_RC=255; return 0; }
-  GQL_BODY=$(curl ${LINK_CURL_PRE[@]+"${LINK_CURL_PRE[@]}"} -s --max-time "$3" --connect-timeout 5 ${LINK_CURL_TLS[@]+"${LINK_CURL_TLS[@]}"} \
+  GQL_BODY=$(curl --disable --noproxy '*' -s --max-time "$3" --connect-timeout 5 ${LINK_CURL_TLS[@]+"${LINK_CURL_TLS[@]}"} \
     -X POST -H 'Content-Type: application/json' --data-binary "$body" "$GQL_URL" 2>/dev/null) || GQL_RC=$?
   return 0  # _gql-always-zero
 }
@@ -185,6 +215,8 @@ _read_state() {
 }
 
 # ---- classify (one jq pass): reason (or "none"), selected stale rows, the public row, functions total ----
+# duplicate_id runs over the FULL read first: ids are the primary key, so a repeated id means the response is
+# not what Postgres holds, and a stale row sharing the public row's id would send deleteApp to the public row.
 # shellcheck disable=SC2016
 readonly CLASSIFY_JQ='
   (.apps | map(. + {c: (if .url == $pub then "public"
@@ -193,7 +225,8 @@ readonly CLASSIFY_JQ='
   | ($r | map(select(.c == "public"))) as $p
   | ($r | map(select(.c == "stale"))) as $s
   | .fns as $fns
-  | (if any($r[]; .c == "other") then "unexpected_app"
+  | (if ($r | map(.id) | unique | length) != ($r | length) then "duplicate_id"
+     elif any($r[]; .c == "other") then "unexpected_app"
      elif ($p | length) == 0 then "public_missing"
      elif ($p | length) > 1 then "duplicate_public"
      elif (($p[0].error // "") != "") then "public_row_error"
@@ -224,6 +257,24 @@ _read_or_refuse() {
   if [ -n "$READ_REASON" ]; then _refuse "$READ_REASON"; fi
 }
 
+# ---- the post-write comparison against the pre-write classification (one jq; first failing check wins) ----
+# $partial=true (a stopped apply) skips stale_remaining, since a stale row is expected to remain. Each check is
+# one line ending in its token.
+# shellcheck disable=SC2016
+readonly VERDICT_JQ='
+  .apps as $a
+  | [$a[] | select(.url == $pub)] as $p
+  | if ($partial | not) and any($a[]; .url as $u | any($stale[]; . == $u)) then "stale_remaining"
+    elif any($a[]; .url as $u | $u != $pub and all($stale[]; . != $u)) or ($p | length) > 1 then "postcheck_unexpected_rows"
+    elif ($p | length) == 0 or $p[0].id != $before.public.id then "public_row_changed"
+    elif .fns != $before.functions_total then "functions_changed"
+    elif $p[0].functionCount != $before.public.function_count then "public_functions_changed"
+    else "none" end'
+_verdict() {   # <before_cls> <partial true|false> -> the token on stdout, read from STATE_JSON
+  printf '%s' "$STATE_JSON" | jq -r --arg pub "$PUBLIC_URL" --argjson stale "$STALE_JSON" --argjson before "$1" \
+    --argjson partial "$2" "$VERDICT_JQ"
+}
+
 # ---- dry-run --------------------------------------------------------------------------------------------
 _dry_run() {
   _read_or_refuse
@@ -242,8 +293,10 @@ _apply() {
   _read_or_refuse
   _classify
   _gate  # apply-gate
-  local before_cls sel n i id url vars ok failed=0 archived_json extra
+  local before_cls sel n i id url vars ok failed=0 archived_json extra pc pairs
   before_cls="$CLS"
+  # Defence in depth behind duplicate_id: never send deleteApp to the public row's id.
+  if [ "$(printf '%s' "$before_cls" | jq -r '.public.id as $p | any(.selected[]; .id == $p)')" != false ]; then _refuse duplicate_id; fi  # apply-dup-backstop
   sel=$(printf '%s' "$before_cls" | jq -c '.selected')
   n=$(printf '%s' "$sel" | jq -r 'length')
   for ((i = 0; i < n; i++)); do
@@ -257,41 +310,42 @@ _apply() {
       ok=1
     fi
     if [ "$ok" != 1 ]; then failed=1; break; fi
-    DELETED_JSON=$(printf '%s' "$DELETED_JSON" | jq -c --arg id "$id" --arg url "$url" '. + [{id: $id, url: $url}]')
+    DELETED_PAIRS="${DELETED_PAIRS:+$DELETED_PAIRS,}$id@$url"
   done
 
   if [ "$failed" = 1 ]; then
-    # Stop. The archived set comes from the ACTUAL state (selected ids no longer listed), never the counter.
+    # Stop. The archived set comes from the ACTUAL state (selected ids no longer listed), never from the
+    # confirmed-delete list alone: a delete whose answer was lost may still have landed.
     _read_state
+    extra=""
     if [ -z "$READ_REASON" ]; then
       archived_json=$(printf '%s' "$STATE_JSON" | jq -c --argjson sel "$sel" '. as $st | [$sel[] | select(.id as $i | all($st.apps[]; .id != $i))]')  # archived-from-reread
+      M_FA=$(printf '%s' "$STATE_JSON" | jq -r '.fns')
+      pc=$(_verdict "$before_cls" true)
+      extra="postcheck=$pc"
     else
       # Unreadable: report only the confirmed deletes. The failed row's state is unknown; the dry-run shows it.
-      archived_json="$DELETED_JSON"
+      archived_json=$(_pairs_json "$DELETED_PAIRS")
     fi
-    extra=""
-    if [ "$archived_json" != '[]' ] && [ "$(printf '%s' "$archived_json" | jq -r 'length')" != 0 ]; then
-      M_ARCHIVED=$(_ids_of "$archived_json")
-      extra="archived=$(_pairs_of "$archived_json")"
+    if [ "$archived_json" = '[]' ]; then
+      _emit_fail FAILED delete_failed "$extra"   # nothing was archived: not a partial write
     fi
+    pairs=$(_pairs_of "$archived_json")
+    _ids_from_pairs "$pairs"
+    M_ARCHIVED="$IDS_OUT"
+    extra="${extra:+$extra }archived=$pairs"
     _emit_fail PARTIAL delete_failed "$extra"
   fi
 
-  archived_json="$DELETED_JSON"
+  archived_json=$(_pairs_json "$DELETED_PAIRS")  # success-json
   extra=""
-  if [ "$archived_json" != '[]' ]; then M_ARCHIVED=$(_ids_of "$archived_json"); extra="archived=$(_pairs_of "$archived_json")"; fi
+  if [ -n "$DELETED_PAIRS" ]; then _ids_from_pairs "$DELETED_PAIRS"; M_ARCHIVED="$IDS_OUT"; extra="archived=$DELETED_PAIRS"; fi
   _read_state  # postcheck-read
   if [ -n "$READ_REASON" ]; then
     _emit_fail POSTCHECK_FAILED postcheck_unreadable "$extra"
   fi
   local verdict
-  verdict=$(printf '%s' "$STATE_JSON" | jq -r --arg pub "$PUBLIC_URL" --argjson stale "$STALE_JSON" --argjson before "$before_cls" '
-      .apps as $a
-      | if any($a[]; .url as $u | any($stale[]; . == $u)) then "stale_remaining"
-        elif .fns != $before.functions_total then "functions_changed"
-        elif ($a | length) != 1 or $a[0].url != $pub or $a[0].id != $before.public.id
-             or $a[0].functionCount != $before.public.function_count then "public_functions_changed"
-        else "none" end')
+  verdict=$(_verdict "$before_cls" false)
   M_FA=$(printf '%s' "$STATE_JSON" | jq -r '.fns')
   if [ "$verdict" != none ]; then _emit_fail POSTCHECK_FAILED "$verdict" "$extra"; fi
   local out

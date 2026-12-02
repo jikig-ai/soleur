@@ -10,11 +10,14 @@
 #     (Q_READ / Q_DELETE below, never read from the script) and rejects anything
 #     else, and any body containing "ByName", by logging `forbidden_op` (every case asserts zero);
 #   * rejects a target URL other than the private-net default the sourced registry probe resolves;
-#   * appends `<operation> <variables>` to calls.log AT CALL TIME, so order and counts are observable;
+#   * appends `<operation> <variables>` to calls.log AT CALL TIME, so order and counts are observable, and
+#     the full argv (the body replaced by <body>) to argv.log, so the transport flags are observable;
 #   * answers from per-case fixture files: <op>.<n>.json (n-th call of that op), <op>.json, else the
 #     operation's captured default; <op>.<n>.rc makes the n-th
 #     call exit with that code after logging it (curl exit 28 = timeout).
 # A `logger` stub records `<tag><TAB><message>` so the one-marker-per-run contract is checked on every case.
+# The link env file is a per-case seam too (INNGEST_LINK_ENV_FILE, absent by default): the sourced registry
+# probe resolves it, so the invalid and https states are driven through the real resolver.
 #
 # FIXTURE PROVENANCE. Response shapes were captured on 2026-12-02 from the pinned image
 # inngest/inngest:v1.45.1 run LOCALLY, then replayed on inngest/inngest:v1.53.0 the same day with identical
@@ -114,7 +117,7 @@ U_PUB="https://app.soleur.ai/api/inngest"
 U_S10="http://10.0.1.10:3000/api/inngest"
 U_SLH="http://localhost:3000/api/inngest"
 
-ALL_REASONS="bad_mode dependency_missing read_failed gql_errors malformed unexpected_app public_missing duplicate_public duplicate_url public_row_error public_row_empty not_placeholder owns_functions not_stale delete_failed stale_remaining functions_changed public_functions_changed postcheck_unreadable internal"
+ALL_REASONS="bad_mode link_env_invalid dependency_missing read_failed gql_errors malformed duplicate_id unexpected_app public_missing duplicate_public duplicate_url public_row_error public_row_empty not_placeholder owns_functions not_stale delete_failed stale_remaining postcheck_unexpected_rows public_row_changed functions_changed public_functions_changed postcheck_unreadable internal"
 
 # ---- stubs -------------------------------------------------------------------------------------------------
 BIN="$ROOT/bin"
@@ -123,10 +126,12 @@ cat > "$BIN/curl" <<'STUB'
 #!/usr/bin/env bash
 d="${STUB_DIR:?}"
 body="" prev="" last=""
+argv=()
 for a in "$@"; do
-  if [ "$prev" = "--data-binary" ]; then body="$a"; fi
+  if [ "$prev" = "--data-binary" ]; then body="$a"; argv+=("<body>"); else argv+=("$a"); fi
   prev="$a"; last="$a"
 done
+printf '%s\n' "${argv[*]}" >> "$d/argv.log"
 qj=$(printf '%s' "$body" | jq -c '.query' 2>/dev/null)
 op=""
 if [ "$qj" = "$(jq -nc --arg q "$STUB_Q_READ" '$q')" ]; then op=ArchiveStaleAppsRead
@@ -197,10 +202,10 @@ U='@unset'
 run_hook() {   # <mode|@unset> <hook|@unset>
   local target="${TARGET:-$SHIPPED}"
   assert_fixture_dir "$CASE_DIR"
-  : > "$CASE_DIR/calls.log"; : > "$CASE_DIR/logger.log"
-  local -a e=("PATH=$BIN:$PATH" "HOME=$CASE_DIR" "STUB_DIR=$CASE_DIR" "STUB_GQL_URL=$GQL_DEFAULT"
+  : > "$CASE_DIR/calls.log"; : > "$CASE_DIR/logger.log"; : > "$CASE_DIR/argv.log"
+  local -a e=("PATH=$BIN:$PATH" "HOME=$CASE_DIR" "STUB_DIR=$CASE_DIR" "STUB_GQL_URL=${STUB_URL:-$GQL_DEFAULT}"
               "STUB_Q_READ=$Q_READ" "STUB_Q_DELETE=$Q_DELETE"
-              "INNGEST_LINK_ENV_FILE=$CASE_DIR/absent-link.env")
+              "INNGEST_LINK_ENV_FILE=${LINK_ENV:-$CASE_DIR/absent-link.env}")
   [ "$1" != "$U" ] && e+=("INNGEST_ARCHIVE_MODE=$1")
   [ "$2" != "$U" ] && e+=("INNGEST_ARCHIVE_HOOK=$2")
   RC=0
@@ -216,13 +221,17 @@ run_hook() {   # <mode|@unset> <hook|@unset>
   contract
 }
 HOOK="inngest-archive-stale-apps"
-MARKER_RE='^inngest-archive-stale-apps	SOLEUR_INNGEST_ARCHIVE_STALE_APPS mode=[a-z-]+ outcome=[a-z_]+ reason=[a-z_]+ selected=[0-9]+ archived=([0-9a-f,-]+|none) fns_before=([0-9]+|na) fns_after=([0-9]+|na) public_fns=([0-9]+|na)$'
-LINE_RE='^inngest-archive-stale-apps: (REFUSED|PARTIAL|POSTCHECK_FAILED|FAILED) mode=[a-z-]+ reason=[a-z_]+( rc=[0-9]+ line=[0-9]+)?( archived=[^ ]+)?$'
+MARKER_RE='^inngest-archive-stale-apps	SOLEUR_INNGEST_ARCHIVE_STALE_APPS mode=[a-z-]+ outcome=[a-z_]+ reason=[a-z_]+ selected=[0-9]+ archived=([0-9a-f,-]+|none) fns_before=([0-9]+|na) fns_after=([0-9]+|na) public_fns=([0-9]+|na)( rc=[0-9]+ line=[0-9]+)?$'
+LINE_RE='^inngest-archive-stale-apps: (REFUSED|PARTIAL|POSTCHECK_FAILED|FAILED) mode=[a-z-]+ reason=[a-z_]+( postcheck=[a-z_]+)?( rc=[0-9]+ line=[0-9]+)?( archived=[^ ]+)?$'
 contract() {   # asserted on EVERY run (AC5, AC6, Guard 3)
+  local probe_lines="${PROBE_LOG_LINES:-0}"
   assert_eq "stderr is empty" "" "$ERR"
   assert_eq "zero forbidden_op calls" "0" "$FORB_N"
-  assert_eq "exactly one logger line, and it is the marker" "1:1" \
-    "$(grep -c . "$CASE_DIR/logger.log" || true):$(grep -cE "$MARKER_RE" "$CASE_DIR/logger.log" || true)"
+  # One line under this hook's tag, and it is the marker. The only other line allowed is the sourced registry
+  # probe's own LINK_ENV_INVALID row, and only where the case declares it (PROBE_LOG_LINES=1).
+  assert_eq "exactly one logger line under the archive tag, and it is the marker (other lines: $probe_lines link-env row)" \
+    "$((1 + probe_lines)):1:1:$probe_lines" \
+    "$(grep -c . "$CASE_DIR/logger.log" || true):$(grep -c '^inngest-archive-stale-apps	' "$CASE_DIR/logger.log" || true):$(grep -cE "$MARKER_RE" "$CASE_DIR/logger.log" || true):$(grep -c '^inngest-registry-probe	SOLEUR_INNGEST_LINK_ENV_INVALID ' "$CASE_DIR/logger.log" || true)"
   if [ "$RC" = 0 ]; then
     assert_eq "success stdout is ONE pure JSON object" "1:true" \
       "$(grep -c . <<<"$OUT" || true):$(jq -e 'type == "object"' <<<"$OUT" 2>/dev/null || echo false)"
@@ -252,7 +261,7 @@ scratch() {   # <dir> [with-probe=1]: copy the script (and the probe) into a fre
   local dir="$1"
   assert_fixture_dir "$dir"
   rm -rf -- "$dir"; mkdir -p "$dir"
-  cp "$SHIPPED" "$dir/inngest-archive-stale-apps.sh"
+  cp "${TARGET:-$SHIPPED}" "$dir/inngest-archive-stale-apps.sh"   # under a mutant run, the mutant is the base
   if [ "${2:-1}" = 1 ]; then cp "$PROBE" "$dir/inngest-registry-probe.sh"; fi
 }
 byname_hits() {   # static scan, full-line and trailing comments stripped (Guard 3 backstop)
@@ -404,7 +413,9 @@ case_h_reverse_order() {   # harness (b): public last, different function ids at
   fx ArchiveStaleAppsRead.1.json "$(read_body "$SLH_ROW" "$S10_ROW" "$PUB_ROW")"
   fx ArchiveStaleAppsRead.2.json "$(FN_PREFIX=other read_body "$PUB_ROW")"
   run_hook apply "$HOOK"; expect_ok archived
-  assert_eq "both archived" "2" "$(jq -r '.archived | length' <<<"$OUT")"
+  assert_eq "delete order is the fixed STALE_URLS order, not server order" "ArchiveStaleApp {\"id\":\"$S10_ID\"}|ArchiveStaleApp {\"id\":\"$SLH_ID\"}" \
+    "$(grep '^ArchiveStaleApp ' "$CASE_DIR/calls.log" | paste -sd'|')"
+  assert_eq "archived lists both, in the fixed order" "$S10_ID@$U_S10,$SLH_ID@$U_SLH" "$(jq -r '[.archived[] | "\(.id)@\(.url)"] | join(",")' <<<"$OUT")"
 }
 # --- Guard 3 ---
 case_g3_stub_rejects() {   # instrument self-test: the stub must reject what the hook must never send
@@ -476,7 +487,16 @@ case_g4_partial_timeout() {   # second delete times out AFTER the server wrote; 
   fx ArchiveStaleAppsRead.2.json "$(read_body "$PUB_ROW")"
   fx ArchiveStaleApp.2.rc 28
   run_hook apply "$HOOK"; expect_fail PARTIAL delete_failed
-  assert_contains "BOTH ids archived (from the re-read, not the counter)" "$OUT" " archived=$S10_ID@$U_S10,$SLH_ID@$U_SLH"
+  assert_contains "BOTH ids archived (from the re-read, not the confirmed-delete list)" "$OUT" " postcheck=none archived=$S10_ID@$U_S10,$SLH_ID@$U_SLH"
+  assert_contains "marker fns_after from the re-read" "$LOGS" "fns_before=3 fns_after=3 "
+}
+case_partial_functions_moved() {   # a stopped apply still runs the function-count comparison on its re-read
+  fx ArchiveStaleAppsRead.1.json "$(read_body "$PUB_ROW" "$S10_ROW" "$SLH_ROW")"
+  fx ArchiveStaleAppsRead.2.json "$(FNS=2 read_body "$PUB_ROW" "$SLH_ROW")"
+  fx ArchiveStaleApp.2.rc 28
+  run_hook apply "$HOOK"; expect_fail PARTIAL delete_failed
+  assert_contains "postcheck token, then the archived row" "$OUT" " postcheck=functions_changed archived=$S10_ID@$U_S10"
+  assert_contains "marker fns_after" "$LOGS" "archived=$S10_ID fns_before=3 fns_after=2 "
 }
 case_g4_public_error_refreshed() {   # harness: must PASS
   fx ArchiveStaleAppsRead.1.json "$(read_body "$(row "$PUB_ID" soleur "$U_PUB" '""' 3)" "$S10_ROW" "$SLH_ROW")"
@@ -503,9 +523,17 @@ case_partial_unreadable() {
 case_partial_first_delete_fails() {
   fx ArchiveStaleAppsRead.json "$(read_body "$PUB_ROW" "$S10_ROW" "$SLH_ROW")"
   fx ArchiveStaleApp.1.json '{"errors":[{"message":"boom"}],"data":null}'
-  run_hook apply "$HOOK"; expect_fail PARTIAL delete_failed
+  run_hook apply "$HOOK"; expect_fail FAILED delete_failed
   assert_eq "stopped at the first failure" "1" "$DEL_N"
-  assert_absent "nothing archived: no archived= token" "$OUT" "archived="
+  assert_contains "the re-read comparison is still reported" "$OUT" " postcheck=none"
+  assert_absent "nothing archived: no archived= token, so not PARTIAL" "$OUT" "archived="
+}
+case_delete_answers_other_id() {   # a deleteApp answering another id is NOT a confirmed delete
+  fx ArchiveStaleAppsRead.json "$(read_body "$PUB_ROW" "$S10_ROW" "$SLH_ROW")"
+  fx ArchiveStaleApp.1.json "{\"data\":{\"deleteApp\":\"$ALT_ID\"}}"
+  run_hook apply "$HOOK"; expect_fail FAILED delete_failed
+  assert_eq "stopped at the unconfirmed delete" "1" "$DEL_N"
+  assert_absent "the unconfirmed id is not reported archived" "$OUT" "archived="
 }
 case_dependency_missing() {
   local d="$ROOT/nodep"
@@ -514,17 +542,111 @@ case_dependency_missing() {
   TARGET="$d/inngest-archive-stale-apps.sh" run_hook apply "$HOOK"
   expect_fail REFUSED dependency_missing; no_curl
 }
-case_internal_death() {   # death after a confirmed delete: the EXIT trap carries the archived id
+case_internal_death() {   # death right after the FIRST confirmed delete: the EXIT trap carries that row
   local d="$ROOT/death"
   scratch "$d"
-  # shellcheck disable=SC2016  # a sed anchor on the literal $(, not an expansion
-  sed -i 's/^    DELETED_JSON=\$(printf .*)$/&; false/' "$d/inngest-archive-stale-apps.sh"
+  sed -i 's/^    DELETED_PAIRS=.*$/&; false/' "$d/inngest-archive-stale-apps.sh"
+  assert_eq "harness: the death was injected once" "1" "$(grep -c '; false$' "$d/inngest-archive-stale-apps.sh")"
   canon
   TARGET="$d/inngest-archive-stale-apps.sh" run_hook apply "$HOOK"
   expect_fail FAILED internal
-  assert_contains "rc/line + archived for the first id" "$OUT" " archived=$S10_ID@$U_S10"
-  assert_contains "rc carried" "$OUT" " rc=1 line="
+  assert_contains "rc/line + archived for the first id" "$OUT" " rc=1 line="
+  assert_contains "archived carries the first row" "$OUT" " archived=$S10_ID@$U_S10"
+  assert_absent "the row never sent is not listed" "$OUT" "$SLH_ID"
+  assert_contains "marker carries the archived id and rc/line" "$LOGS" "archived=$S10_ID fns_before=3 fns_after=na public_fns=3 rc=1 line="
+}
+case_internal_death_jq_gone() {   # jq fails after the first confirmed delete: the trap must still report it (no jq there)
+  local d="$ROOT/death-nojq"
+  scratch "$d"
+  assert_eq "the EXIT backstop calls no jq" "0" \
+    "$(awk '/^_on_exit\(\) \{$/{f=1} f{print} f && /^}$/{exit}' "$d/inngest-archive-stale-apps.sh" | grep -cw jq || true)"
+  sed -i 's/^    DELETED_PAIRS=.*$/&; jq() { return 1; }/' "$d/inngest-archive-stale-apps.sh"
+  assert_eq "harness: jq was shadowed once" "1" "$(grep -c 'jq() { return 1; }' "$d/inngest-archive-stale-apps.sh")"
+  canon
+  TARGET="$d/inngest-archive-stale-apps.sh" run_hook apply "$HOOK"
+  expect_fail FAILED internal
+  assert_contains "archived carries the first row" "$OUT" " archived=$S10_ID@$U_S10"
   assert_contains "marker carries the archived id" "$LOGS" "archived=$S10_ID "
+}
+case_internal_death_json_build() {   # the success-path JSON build fails after both deletes: both rows still reported
+  local d="$ROOT/death-json"
+  scratch "$d"
+  # shellcheck disable=SC2016  # sed anchors on the literal $( and $DELETED_PAIRS, not expansions
+  sed -i 's/\$(_pairs_json "\$DELETED_PAIRS")  # success-json$/$(false)/' "$d/inngest-archive-stale-apps.sh"
+  # shellcheck disable=SC2016  # a grep anchor on the literal $(
+  assert_eq "harness: the JSON build was replaced once" "1" "$(grep -c '^  archived_json=\$(false)$' "$d/inngest-archive-stale-apps.sh")"
+  canon
+  TARGET="$d/inngest-archive-stale-apps.sh" run_hook apply "$HOOK"
+  expect_fail FAILED internal
+  assert_contains "archived carries both rows" "$OUT" " archived=$S10_ID@$U_S10,$SLH_ID@$U_SLH"
+  assert_contains "marker carries both ids" "$LOGS" "archived=$S10_ID,$SLH_ID "
+}
+# --- review round 1: duplicate ids, link env, transport bounds, postcheck shapes, vector tag ---
+DUPID_READ() { read_body "$PUB_ROW" "$S10_ROW" "$(row "$PUB_ID" "" "$U_SLH" '"unreachable"' 0)"; }
+case_duplicate_id() {
+  fx ArchiveStaleAppsRead.json "$(DUPID_READ)"
+  run_hook dry-run "$HOOK"; expect_fail REFUSED duplicate_id; no_mutation
+}
+case_duplicate_id_backstop() {   # must-PASS harness: with the classifier predicate disabled, _apply still refuses
+  local d="$ROOT/dupid"
+  scratch "$d"
+  # shellcheck disable=SC2016  # a sed anchor on the jq variable $r, not a shell expansion
+  sed -i 's/if (\$r | map(\.id) | unique | length) != (\$r | length) then "duplicate_id"/if false then "duplicate_id"/' "$d/inngest-archive-stale-apps.sh"
+  assert_eq "harness: the classifier predicate was disabled" "1" "$(grep -c 'if false then "duplicate_id"' "$d/inngest-archive-stale-apps.sh")"
+  fx ArchiveStaleAppsRead.json "$(DUPID_READ)"
+  TARGET="$d/inngest-archive-stale-apps.sh" run_hook apply "$HOOK"
+  expect_fail REFUSED duplicate_id; no_mutation
+}
+case_link_env_invalid() {   # the write path refuses the fallback endpoint; the probe's own row is the one extra line
+  canon
+  fx link.env 'INNGEST_LINK_URL=http://10.0.1.41:8288'
+  LINK_ENV="$CASE_DIR/link.env" PROBE_LOG_LINES=1 run_hook apply "$HOOK"
+  expect_fail REFUSED link_env_invalid; no_curl
+}
+case_link_env_https() {
+  canon
+  fx link.env "$(printf 'INNGEST_LINK_URL=https://10.0.1.40:8443\nINNGEST_LINK_SCHEME=https\nINNGEST_LINK_CACERT=/mnt/data/inngest-link/inngest-ca.pem')"
+  LINK_ENV="$CASE_DIR/link.env" STUB_URL="https://10.0.1.40:8443/v0/gql" run_hook dry-run "$HOOK"
+  expect_ok would_archive
+  assert_eq "https argv: --disable first, the pinned --cacert, --noproxy, the https endpoint" "1" \
+    "$(grep -cE '^--disable --noproxy \* .* --cacert /mnt/data/inngest-link/inngest-ca\.pem --noproxy \* .* https://10\.0\.1\.40:8443/v0/gql$' "$CASE_DIR/argv.log" || true)"
+}
+case_h_transport_bounds() {   # every GQL call is bounded, and the worst path fits the orchestrator's 60 s
+  local t="${TARGET:-$SHIPPED}" a bad bound sites orch
+  canon
+  run_hook apply "$HOOK"; expect_ok archived
+  a="$CASE_DIR/argv.log"
+  assert_eq "every GQL call starts with --disable --noproxy '*' (4 calls)" "4:4" "$(grep -c . "$a" || true):$(grep -c '^--disable --noproxy \* ' "$a" || true)"
+  bad=$(awk '{mt=""; ct=""; for (i = 1; i < NF; i++) { if ($i == "--max-time") mt = $(i + 1); if ($i == "--connect-timeout") ct = $(i + 1) }
+             if (mt !~ /^[0-9]+$/ || mt + 0 > 10 || ct !~ /^[0-9]+$/) print NR}' "$a")
+  assert_eq "every GQL call carries --max-time <= 10 and a numeric --connect-timeout" "" "$bad"
+  sites=$(grep -cE '^[[:space:]]*_gql "\$[A-Z_]+" [^ ]+ [0-9]+$' "$t" || true)
+  bound=$(grep -oE '^[[:space:]]*_gql "\$[A-Z_]+" [^ ]+ [0-9]+$' "$t" | awk '{print $NF}' | sort -n | tail -1)
+  orch=$(awk '/^_archive_call\(\) \{$/{f=1} f{print} f && /^}$/{exit}' "$REPO_ROOT/scripts/cutover-inngest.sh" | grep -oE -- '--max-time [0-9]+' | awk '{print $2}' | tail -1)
+  # Worst path: read + 2 deletes + re-read = 4 sequential calls; 20 s for webhook spawn and tunnel latency.
+  assert_eq "4 x the _gql bound + 20 <= _archive_call's --max-time (sites=$sites bound=$bound orch=$orch)" "1" \
+    "$([ "$sites" = 2 ] && [ -n "$bound" ] && [ -n "$orch" ] && [ $((4 * bound + 20)) -le "$orch" ] && echo 1 || echo 0)"
+}
+_after_pub_plus() { fx ArchiveStaleAppsRead.1.json "$(read_body "$PUB_ROW" "$S10_ROW" "$SLH_ROW")"; fx ArchiveStaleAppsRead.2.json "$(read_body "$@")"; }
+case_g4_postcheck_extra_row() {
+  _after_pub_plus "$PUB_ROW" "$(row "$OTH_ID" "" "http://10.0.1.11:3000/api/inngest" '"unreachable"' 0)"
+  run_hook apply "$HOOK"; expect_fail POSTCHECK_FAILED postcheck_unexpected_rows
+  assert_contains "archived printed" "$OUT" " archived=$S10_ID@$U_S10,$SLH_ID@$U_SLH"
+}
+case_g4_postcheck_duplicate_public() {
+  _after_pub_plus "$PUB_ROW" "$(row "$ALT_ID" soleur "$U_PUB" null 3)"
+  run_hook apply "$HOOK"; expect_fail POSTCHECK_FAILED postcheck_unexpected_rows
+}
+case_g4_public_row_recreated() {   # the public row came back under another id (an SDK re-sync after it was lost)
+  _after_pub_plus "$(row "$ALT_ID" soleur "$U_PUB" null 3)"
+  run_hook apply "$HOOK"; expect_fail POSTCHECK_FAILED public_row_changed
+}
+case_vector_tag() {   # the marker's tag is admitted by Source 4 and mirrored in both partition excludes
+  local v="$SCRIPT_DIR/vector.toml" sec
+  for sec in host_scripts_journald inngest_journald system_journald; do
+    assert_eq "tag inngest-archive-stale-apps is in [sources.$sec]" "1" \
+      "$(awk -v h="[sources.$sec]" '$0 == h {f = 1; next} f && /^\[/ {exit} f' "$v" | grep -cE '^[[:space:]]*"inngest-archive-stale-apps",' || true)"
+  done
 }
 
 BEHAVIOUR_CASES=(
@@ -541,6 +663,10 @@ BEHAVIOUR_CASES=(
   case_g4_partial_timeout case_g4_public_error_refreshed case_partial_errors_envelope case_partial_unreadable
   case_partial_first_delete_fails
   case_dependency_missing case_internal_death
+  case_internal_death_jq_gone case_internal_death_json_build case_duplicate_id case_duplicate_id_backstop
+  case_link_env_invalid case_link_env_https case_h_transport_bounds case_g4_postcheck_extra_row
+  case_g4_postcheck_duplicate_public case_g4_public_row_recreated case_partial_functions_moved
+  case_delete_answers_other_id case_vector_tag
 )
 
 echo "=== inngest-archive-stale-apps.sh behaviour cases ==="
@@ -560,12 +686,18 @@ for t in $ALL_REASONS; do
   assert_eq "reason $t is in the runbook reason table" "1" "$(printf '%s\n' "$RUNBOOK_TABLE" | grep -F "\`$t\`" >/dev/null && echo 1 || echo 0)"
 done
 assert_eq "no observed reason outside the closed list" "" "$(sort -u "$OBSERVED" | grep -vxF -f <(tr ' ' '\n' <<<"$ALL_REASONS") || true)"
+# The other direction: every lower-case backticked token in the table's reason column is in the closed list, and
+# the column names exactly as many tokens as the list (a retired reason cannot linger in the runbook).
+# shellcheck disable=SC2016  # literal backticks in the grep pattern
+TABLE_TOKENS="$(printf '%s\n' "$RUNBOOK_TABLE" | awk -F'|' 'NR > 2 {print $2}' | grep -oE '`[a-z_]+`' | tr -d '`' | sort -u || true)"
+assert_eq "no runbook reason-table token outside the closed list" "" "$(grep -vxF -f <(tr ' ' '\n' <<<"$ALL_REASONS") <<<"$TABLE_TOKENS" || true)"
+assert_eq "the runbook reason column names exactly the closed list's count" "$(wc -w <<<"$ALL_REASONS" | tr -d ' ')" "$(grep -c . <<<"$TABLE_TOKENS" || true)"
 
 # ============================================================================================================
 # Source mutants: each applied with sed to a scratch copy; its target case must go RED.
 # ============================================================================================================
-run_mutant() {   # <name> <target-case> <sed-script>
-  local name="$1" tcase="$2" sedscript="$3" dir
+run_mutant() {   # <name> <target-case> <sed-script> [landed-check: a function given the mutant path]
+  local name="$1" tcase="$2" sedscript="$3" landed="${4:-}" dir
   MUTANTS=$((MUTANTS + 1))
   dir="$ROOT/mutant-$MUTANTS"
   scratch "$dir"
@@ -574,6 +706,9 @@ run_mutant() {   # <name> <target-case> <sed-script>
   echo "MUTANT $MUTANTS: $name -> $tcase"
   if cmp -s "$SHIPPED" "$dir/inngest-archive-stale-apps.sh"; then
     echo "  FAIL: mutant '$name' did not change the script (sed anchor drifted)"; FAIL=$((FAIL + 1)); return 0
+  fi
+  if [ -n "$landed" ] && ! "$landed" "$dir/inngest-archive-stale-apps.sh"; then
+    echo "  FAIL: mutant '$name': not every edit landed ($landed)"; FAIL=$((FAIL + 1)); return 0
   fi
   local p=$PASS f=$FAIL c=$CASES
   MUTANT_RUN=1 TARGET="$dir/inngest-archive-stale-apps.sh" run_case "$tcase" >/dev/null 2>&1
@@ -584,30 +719,45 @@ run_mutant() {   # <name> <target-case> <sed-script>
 }
 
 echo "=== source mutants ==="
+# Multi-edit mutants check each edit separately (a file-wide cmp only proves that SOME edit landed).
+_landed_g1_7() { [ "$(grep -c '; _gate$' "$1")" = 1 ] && [ "$(grep -c '# apply-gate$' "$1")" = 0 ]; }
 # shellcheck disable=SC2016
 {
 run_mutant "G1#7 refusal gate moved after the first deleteApp" case_g1_owns_functions '/^  _gate  # apply-gate$/d
-s/^    DELETED_JSON=\$(printf .*)$/&; _gate/'
+s/^    DELETED_PAIRS=.*$/&; _gate/' _landed_g1_7
 run_mutant "G1#11 _gql returns curl exit code" case_g1_read_timeout 's/return 0  # _gql-always-zero/return "$GQL_RC"/'
 run_mutant "G3#1 by-name mutation added to DELETE_M" case_g3_static_and_apply 's/{ deleteApp(id: \$id) }/{ deleteApp(id: $id) deleteAppByName(name: "") }/'
 run_mutant "G3#2 by-name built by concatenation" case_g3_static_and_apply "s/{ deleteApp(id: \\\$id) }'\$/{ deleteApp'\"ByName\"'(name: \"\") }'/"
 run_mutant "G3#3 one byte of READ_Q changed" case_dry_canonical 's/functions { id } }'"'"'$/functions { id  } }'"'"'/'
 run_mutant "G4#5 postcheck re-read deleted" case_apply_canonical '/^  _read_state  # postcheck-read$/d'
-run_mutant "G4#6 archived set from the counter" case_g4_partial_timeout 's/^      archived_json=.*# archived-from-reread$/      archived_json="$DELETED_JSON"/'
+run_mutant "G4#6 archived set from the confirmed deletes, not the re-read" case_g4_partial_timeout 's/^      archived_json=.*# archived-from-reread$/      archived_json=$(_pairs_json "$DELETED_PAIRS")/'
 run_mutant "owns_functions predicate dropped" case_g1_owns_functions '/any(\$s\[\]; \.functionCount != 0) then "owns_functions"$/d'
-run_mutant "unexpected_app predicate dropped" case_g1_unexpected_app 's/if any(\$r\[\]; \.c == "other") then "unexpected_app"/if false then "unexpected_app"/'
+run_mutant "unexpected_app predicate dropped" case_g1_unexpected_app 's/elif any(\$r\[\]; \.c == "other") then "unexpected_app"/elif false then "unexpected_app"/'
 run_mutant "mode default arm selects apply" case_g1_bad_mode_upper 's/^  \*) OUT_MODE="invalid" ;;$/  *) OUT_MODE="apply" ;;/'
 run_mutant "public_row_error predicate dropped" case_g1_public_row_error '/then "public_row_error"$/d'
 run_mutant "hook field no longer checked" case_g1_hook_missing 's/ || \[ "\${INNGEST_ARCHIVE_HOOK:-}" != "\$ARCHIVE_TAG" \]//'
-run_mutant "postcheck public functionCount compare dropped" case_g4_public_functions_changed 's/or \$a\[0\]\.functionCount != \$before\.public\.function_count //'
+run_mutant "postcheck public functionCount compare dropped" case_g4_public_functions_changed '/then "public_functions_changed"$/s/elif .* then "/elif false then "/'
 run_mutant "not_stale predicate dropped" case_g1_not_stale_null '/then "not_stale"$/d'
+run_mutant "duplicate_id predicate dropped" case_duplicate_id 's/if (\$r | map(\.id) | unique | length) != (\$r | length) then "duplicate_id"/if false then "duplicate_id"/'
+run_mutant "apply duplicate-id backstop dropped" case_duplicate_id_backstop '/# apply-dup-backstop$/d'
+run_mutant "link_env_invalid refusal dropped" case_link_env_invalid '/_refuse link_env_invalid ;;$/d'
+run_mutant "_gql --max-time dropped" case_h_transport_bounds 's/ --max-time "\$3"//'
+run_mutant "_gql --disable --noproxy dropped" case_h_transport_bounds "s/curl --disable --noproxy '\\*' /curl /"
+run_mutant "postcheck unexpected-rows check dropped" case_g4_postcheck_extra_row '/then "postcheck_unexpected_rows"$/s/elif .* then "/elif false then "/'
+run_mutant "postcheck public-row id check dropped" case_g4_public_row_recreated '/then "public_row_changed"$/s/elif .* then "/elif false then "/'
+run_mutant "deleteApp id echo no longer compared" case_delete_answers_other_id 's/ and \.data\.deleteApp == \$id'"'"'/'"'"'/'
+run_mutant "EXIT backstop derives ids with jq" case_internal_death_jq_gone 's/_ids_from_pairs "\$DELETED_PAIRS"; M_ARCHIVED="\$IDS_OUT"; fi  # on-exit-ids$/M_ARCHIVED=$(printf "%s" "$DELETED_PAIRS" | jq -Rr .); fi/'
+run_mutant "PARTIAL comparison skipped" case_partial_functions_moved 's/^      pc=\$(_verdict "\$before_cls" true)$/      pc=none/'
+run_mutant "nothing-archived delete failure reported as PARTIAL" case_partial_first_delete_fails 's/_emit_fail FAILED delete_failed "\$extra"/:/'
 }
 
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed; $CASES behaviour case(s), $MUTANTS mutant(s) ==="
 # Floors (exact), reported via printf + exit, never through the assertion helpers.
-EXPECTED_CASES=49
-EXPECTED_MUTANTS=14
+# 49 -> 62 cases, 14 -> 25 mutants at review round 1 (measured): duplicate ids, the link env states, transport
+# bounds, the postcheck shapes, the vector tag, the jq-free EXIT backstop and the PARTIAL comparison.
+EXPECTED_CASES=62
+EXPECTED_MUTANTS=25
 if (( CASES != EXPECTED_CASES )); then
   printf 'CASE FLOOR: executed %d behaviour case(s), expected exactly %d\n' "$CASES" "$EXPECTED_CASES" >&2
   exit 1
