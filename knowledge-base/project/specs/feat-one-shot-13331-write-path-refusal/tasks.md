@@ -30,7 +30,7 @@ Plan: `knowledge-base/project/plans/2026-12-02-fix-write-paths-refuse-without-ap
 
 - [ ] 5.1 Amend test-design-reviewer and observability-coverage-reviewer
 - [ ] 5.2 review SKILL.md seat-brief line, ≥50 bytes under ceiling
-- [ ] 5.3 ADR-338, ADR-157 note, C4 model/views + C4 tests
+- [ ] 5.3 ADR-339, ADR-157 note, C4 model/views + C4 tests
 
 ## Phase 6 — PIR
 

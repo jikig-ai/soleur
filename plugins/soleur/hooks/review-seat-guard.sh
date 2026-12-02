@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# review-seat-guard.sh — PreToolUse `^Bash$` hook for report-only review seats (ADR-338, #13331).
+# review-seat-guard.sh — PreToolUse `^Bash$` hook for report-only review seats (ADR-339, #13331).
 [[ "${SOLEUR_DISABLE_REVIEW_SEAT_GUARD-}" == "1" ]] && exit 0
 #
 # PROPERTY. No Bash call made by a `soleur:engineering:review:*` seat runs with a usable GitHub or
@@ -32,7 +32,7 @@
 #
 # NON-GOAL: an adversarial seat. This is a seatbelt against accidental credentialed or networked
 # execution, not a sandbox. Residuals (~/.netrc, unlisted credential variables, network through
-# no named client such as `npx`) are recorded in ADR-338.
+# no named client such as `npx`) are recorded in ADR-339.
 #
 # KILL SWITCH: SOLEUR_DISABLE_REVIEW_SEAT_GUARD=1 (exactly 1), checked first.
 # DEPENDENCIES: jq and perl (lib/shell-argv.pl); bash 3.2 compatible (no ${x,,}, no assoc arrays).
@@ -40,7 +40,7 @@
 SCOPE_RE='^soleur:engineering:review:'
 PREFIX='unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN DOPPLER_TOKEN SSH_AUTH_SOCK GIT_ASKPASS GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT BASH_ENV ENV; export GH_CONFIG_DIR=/dev/null/soleur-seat DOPPLER_CONFIG_DIR=/dev/null/soleur-seat GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND=false GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1;'
 WS=$' \t\n'
-TAIL=' This is a report-only review seat (ADR-338): report what you could not check instead of working around this guard.'
+TAIL=' This is a report-only review seat (ADR-339): report what you could not check instead of working around this guard.'
 
 emit() { # <ask|deny> <reason>
   local out

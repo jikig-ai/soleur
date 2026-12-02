@@ -159,7 +159,7 @@ customer hosts, so `GIT_CONFIG_NOSYSTEM=1` closes the system file too. `GIT_CONF
 sourced by every `bash x.sh` the rules allow; `GIT_ASKPASS` and `GITHUB_ENTERPRISE_TOKEN` are further
 login channels (deepen security pass, finding 7). Plan-review: DHH 1, simplicity 1.
 
-Residual, recorded in ADR-338 rather than closed: `~/.netrc` (git over https reads it; present and
+Residual, recorded in ADR-339 rather than closed: `~/.netrc` (git over https reads it; present and
 EMPTY on this host, measured 2026-12-02; no env var disables it short of moving `HOME`); credential
 env vars outside the unset list (none on this host's session matched `TOKEN|KEY|SECRET|PAT|AUTH`
 for GitHub or Doppler, names-only listing 2026-12-02); network that goes through no named client
@@ -255,7 +255,7 @@ Every pre-existing assertion is kept; only the invocation and that fixture chang
 - `plugins/soleur/agents/engineering/review/test-design-reviewer.md` (:107) and `observability-coverage-reviewer.md` (:49-51) — read the PR body / query output from the brief; when the brief does not carry it, say "not provided" in the report and work from the diff (no `gh`, no retry loop). `deployment-verification-agent.md` stays as is (CTO F2): it emits query text for the operator and a scheduled workflow, it does not run it (read `:108-110`; Kieran 8 not applied).
 - `plugins/soleur/skills/review/SKILL.md` — one line in the seat-brief sharp edges: every seat Bash call starts with the prefix; sandbox work is ONE call (`cd "$SBX" && …` / `git -C "$SBX" …`); never execute a path read from a file or variable; pass the PR body and any query output in the brief. The file is at 475919 of a 475921-byte ceiling (`plugins/soleur/test/skill-body-budget.json`), so the same commit trims redundant prose so the file ends at least 50 bytes UNDER the ceiling; `python3 scripts/lint-skill-body-budget.py` must pass. Without this line every seat loses its first call to RS-PREFIX (Kieran 7, simplicity 3).
 - Deny reasons carry the instruction too: RS-PREFIX quotes the prefix; RS-CD says "your shell does not keep `cd`; use ONE call `cd "$SBX" && …` or `git -C "$SBX" …`"; RS-SHELL says "never execute a path read from a file or variable".
-- `knowledge-base/engineering/architecture/decisions/ADR-157-a-hook-that-cannot-parse-its-input-asks.md` — scoped-exception note pointing to ADR-338.
+- `knowledge-base/engineering/architecture/decisions/ADR-157-a-hook-that-cannot-parse-its-input-asks.md` — scoped-exception note pointing to ADR-339.
 - `knowledge-base/engineering/architecture/diagrams/model.c4`, `views.c4` — `reviewSeatGuard` component + `engine.hooks -> reviewSeatGuard` edge + view includes.
 
 ## Files to Create
@@ -267,7 +267,7 @@ Every pre-existing assertion is kept; only the invocation and that fixture chang
 
 - `scripts/sync-ci-ssh-access-token-gate.test.sh` or a row set in an existing suite (decide at work; prefer a small new suite next to the script under `apps/web-platform/infra/scripts/`)
 - `scripts/rule-audit-gate.test.sh` (exit-64 / `--dry-run` / `--help` rows)
-- `knowledge-base/engineering/architecture/decisions/ADR-338-report-only-review-seats-run-under-a-required-credential-strip-prefix.md` (ordinal provisional)
+- `knowledge-base/engineering/architecture/decisions/ADR-339-report-only-review-seats-run-under-a-required-credential-strip-prefix.md` (ordinal provisional)
 - `knowledge-base/engineering/operations/post-mortems/2026-12-02-review-seat-ran-baseline-data-file-postmortem.md` (via `soleur:incident`)
 
 ## Implementation Phases
@@ -288,7 +288,7 @@ Every pre-existing assertion is kept; only the invocation and that fixture chang
    Guard Contract matrix rows as tests (below) on that fixture, including the verbatim incident command.
 4. **GREEN (guard).** Implement `review-seat-guard.sh` on `shell-argv.pl`; register in `hooks.json`
    and the parity sites. Verify the hook's output JSON shape against `destructive-command-guard.sh`'s.
-5. **Docs.** Agent-definition amendments, the review SKILL.md line within its byte budget, ADR-338,
+5. **Docs.** Agent-definition amendments, the review SKILL.md line within its byte budget, ADR-339,
    ADR-157 note, C4.
 6. **PIR.** Run `soleur:incident` inline; no production write.
 
@@ -336,7 +336,7 @@ an `agent_type` of `soleur:engineering:research:git-history-analyzer` running `g
 Floor: the suite counts its in-scope deny rows and fails if the count is below the number of deny
 rows in this matrix plus the Test Scenarios deny rows (set at RED; printed and pinned in the suite).
 
-**Anchor.** The prefix constant and the deny rows live in one PR; the ADR-338 record and the C4
+**Anchor.** The prefix constant and the deny rows live in one PR; the ADR-339 record and the C4
 component are reviewed alongside, and the incident row is the verbatim transcript command.
 
 ### Guard 2 — write-path gates
@@ -374,7 +374,7 @@ failure_modes:
     detection: review-seat-guard-hook.test.sh registration row reads plugins/soleur/hooks/hooks.json
     alert_route: CI red on the PR
   - mode: kill switch set in an operator shell
-    detection: none by design (an env var no CI job sees); documented in ADR-338 as the operator's own off switch
+    detection: none by design (an env var no CI job sees); documented in ADR-339 as the operator's own off switch
     alert_route: n/a
   - mode: a script's write path reachable with no args
     detection: per-script no-arg rows (stub log empty, rc 64)
@@ -394,7 +394,7 @@ discoverability_test:
 
 ### ADR
 
-- New ADR-338 (provisional ordinal): report-only review seats run under a required credential-strip
+- New ADR-339 (provisional ordinal): report-only review seats run under a required credential-strip
   prefix; deny-only guard scoped by `agent_type`; why not `updatedInput` (ADR-162 single rewriter,
   grep-rewrite's host-freeze role) and why not deny-only without the prefix (inner `gh` calls);
   scoped parse-failure deny; non-goal: adversarial seat.
@@ -469,7 +469,7 @@ data, no vendor change.
 | shared wrapper table move; hook-registry parity rows | — | inferred — justification: a second unwrap table drifts (rtk gap found at review); the parity tests fail any unlisted hook |
 | envelope capture fixture | — | inferred — justification: the scope key must be measured on the real host, not the docs |
 | review-seat-guard-probe.sh | — | inferred — justification: preflight Check 10 rejects a discoverability command containing `\|` or `$` |
-| ADR-338, ADR-157 note, C4 | — | inferred — justification: wg-architecture-decision-is-a-plan-deliverable (new trust boundary) |
+| ADR-339, ADR-157 note, C4 | — | inferred — justification: wg-architecture-decision-is-a-plan-deliverable (new trust boundary) |
 | PIR | ask 3 | asked |
 
 ### Split Assessment
@@ -508,7 +508,7 @@ data, no vendor change.
 - AC12. `python3 scripts/lint-skill-body-budget.py --base origin/main` passes with review `SKILL.md` at least 50 bytes
   under its ceiling.
 - AC7. `rule-audit.yml` passes `--apply`; `test-jaccard-duplicates.sh` passes with `--dry-run`.
-- AC8. ADR-338 and the ADR-157 note exist; C4 tests and `c4-count-parity.test.sh` pass.
+- AC8. ADR-339 and the ADR-157 note exist; C4 tests and `c4-count-parity.test.sh` pass.
 - AC9. PIR file exists under `knowledge-base/engineering/operations/post-mortems/`.
 
 ## Test Scenarios
@@ -527,7 +527,7 @@ data, no vendor change.
   turn it red after the gate, so update the call in the same commit.
 - The alert scripts are sourced under `set -uo pipefail`; an `exit` at top level kills the workflow
   step. The xtrace arm must `return` first.
-- ADR-338 is a provisional ordinal (free on every pushed branch at plan time, 2026-12-02); re-check at ship.
+- ADR-339 is a provisional ordinal (free on every pushed branch at plan time, 2026-12-02); re-check at ship.
 - The baseline drawdown (both `.baseline.txt` files) lands in the SAME commit as the five script
   remediations: the lint compares the baseline to the live census.
 - The natural repair for an exit 64 is adding `--apply`. In a seat that retry still runs under the

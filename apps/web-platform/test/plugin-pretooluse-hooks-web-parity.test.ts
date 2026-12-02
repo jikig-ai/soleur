@@ -64,7 +64,7 @@ const REGISTRY: Record<string, Classification> = {
     kind: "web-disabled",
     optOutVar: "SOLEUR_DISABLE_REVIEW_SEAT_GUARD",
     // Scope is a review subagent's agent_type; the shared destructive envelope carries none, so the hook is silent on it
-    // with or without jq and the jq-absent row does not apply (ADR-338).
+    // with or without jq and the jq-absent row does not apply (ADR-339).
     control: () => ({ ...bash("gh pr view 1"), agent_type: "soleur:engineering:review:security-sentinel" }),
     answersWithoutJq: false,
   },

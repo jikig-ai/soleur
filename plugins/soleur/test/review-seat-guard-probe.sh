@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# review-seat-guard-probe.sh — discoverability probe for the review-seat guard (ADR-338, #13331).
+# review-seat-guard-probe.sh — discoverability probe for the review-seat guard (ADR-339, #13331).
 # Feeds the CAPTURED real seat envelope (fixtures/review-seat-envelope.json), with the 2026-12-02
 # incident command substituted for its command, to the guard and prints the decision it returns:
 # deny, ask, or allow (no output). Read-only: the incident command is data here, never executed.

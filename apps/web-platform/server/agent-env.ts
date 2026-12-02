@@ -109,7 +109,7 @@ const AGENT_ENV_OVERRIDES = Object.freeze({
   SOLEUR_DISABLE_OPERATOR_STAGE_APPROVAL_HOOK: "1",
   // `destructive-command-guard.sh` is a no-op in hosted sessions by decision D8 (ADR-277), which also states what actually gates hosted Bash. Hosted `canUseTool` asks, through a must-ask lane, before common forms of a default-branch force-push or delete, terraform destroy and a gh ref or repository delete (ADR-284, #9776); the hook itself stays off here and enabling it is a later consolidation.
   SOLEUR_DISABLE_DESTRUCTIVE_GUARD: "1",
-  // `review-seat-guard.sh` (ADR-338, #13331) confines a review subagent's Bash calls to a credential-strip prefix so an operator's
+  // `review-seat-guard.sh` (ADR-339, #13331) confines a review subagent's Bash calls to a credential-strip prefix so an operator's
   // live `gh`/`doppler` logins cannot be used by a report-only seat. A hosted session has no operator login to protect, so the guard
   // is a no-op here, like the destructive guard above (ADR-277 D8).
   SOLEUR_DISABLE_REVIEW_SEAT_GUARD: "1",

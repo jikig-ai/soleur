@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Guard 1 of #13331 — the review-seat guard (plugins/soleur/hooks/review-seat-guard.sh, ADR-338).
+# Guard 1 of #13331 — the review-seat guard (plugins/soleur/hooks/review-seat-guard.sh, ADR-339).
 #
 # PROPERTY: no Bash call made by a `soleur:engineering:review:*` seat runs with a usable GitHub or
 # Doppler login, reaches the network through a named client, executes a shell on a non-literal,
