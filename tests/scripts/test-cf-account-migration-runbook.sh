@@ -290,7 +290,7 @@ s{Expected: `\.success` is `false`}{Expected: `.success` is `true`}
 PERL
   expect_red "M6b (the revoke read-back expects success=true)" row_r6 "$SB/m6b.md"
 fi
-# M19-1..4: a bulk, recursive or body-reading object command added anywhere in the file -> R19.
+# M19-1..8: a bulk, recursive, copy or body-reading object command added anywhere in the file -> R19.
 i=0
 for k in 'aws s3 rm s3://bucket/web-platform/backups/' 'aws s3api delete-objects --bucket b' 'rclone purge r2:bucket/web-platform/backups' 'aws s3api GET-OBJECT --key k out' \
   'aws s3 sync s3://bucket/web-platform/backups/ .' 'wrangler r2 object get bucket/k' 'rclone copy r2:bucket/web-platform/backups .' 'aws s3 cp "s3://bucket/k" .'; do
