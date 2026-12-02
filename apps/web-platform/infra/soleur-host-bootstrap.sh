@@ -171,16 +171,15 @@ install -D -m 0644 -o root -g root "$SEED/99-bwrap-userns.conf" /etc/sysctl.d/99
 STAGE=hooks
 FAILED_FILE=hooks.json
 install -D -m 0640 -o root -g deploy /dev/null /etc/webhook/hooks.json
-# NOTE: json.dumps defaults to ensure_ascii=True (\uXXXX-escapes non-ASCII), whereas the
-# running-host SSH path renders hooks.json via Terraform jsonencode() (raw UTF-8). For the
-# generated ASCII webhook_deploy_secret these produce byte-identical output; a non-ASCII
-# secret would diverge cosmetically (HMAC is unaffected — only the decoded secret matters).
+# The HMAC shape gate admits ASCII only, so json.dumps and Terraform jsonencode produce
+# byte-identical secret string literals here.
 python3 - "$SEED/hooks.json.tmpl" /etc/webhook/hooks.json <<'PYEOF'
 import json, os, sys
 src, dst = sys.argv[1], sys.argv[2]
 secret = os.environ["WEBHOOK_DEPLOY_SECRET"]
-secret_next = os.environ.get("WEBHOOK_DEPLOY_SECRET_NEXT", "")
-active = bool(secret_next)
+# Fresh-host creation is frozen for the rotation window, so this birth renderer
+# intentionally evaluates the template in its empty-next steady state only.
+active = False
 out = []
 in_cond = False
 suppress = False
@@ -195,8 +194,7 @@ for line in open(src):
     if stripped == "%{ else }":
         if not in_cond:
             raise SystemExit("else outside webhook_deploy_secret_next conditional")
-        suppress = active
-        continue
+        raise SystemExit("else is outside the supported webhook_deploy_secret_next conditional shape")
     if stripped == "%{ endif }":
         if not in_cond:
             raise SystemExit("endif outside webhook_deploy_secret_next conditional")
@@ -209,7 +207,6 @@ if in_cond:
     raise SystemExit("unterminated webhook_deploy_secret_next conditional")
 data = "".join(out)
 data = data.replace("${jsonencode(webhook_deploy_secret)}", json.dumps(secret))
-data = data.replace("${jsonencode(webhook_deploy_secret_next)}", json.dumps(secret_next))
 json.loads(data)  # abort (non-zero) if the injected result is not valid JSON
 open(dst, "w").write(data)
 PYEOF

@@ -29,8 +29,8 @@ import json, sys
 
 src = open(sys.argv[1]).read()
 mode = sys.argv[2]
-primary = "a" * 64
-next_secret = "b" * 64 if mode == "dual" else ""
+primary = "a" * 128
+next_secret = "b" * 128 if mode == "dual" else ""
 active = bool(next_secret)
 out = []
 in_cond = False
@@ -101,6 +101,65 @@ print(f"{mode}: ok")
 PY
 }
 
+bootstrap_render_and_grade() {
+  local mode="$1" tmp renderer src dst primary next_secret rc=0
+  tmp="$(mktemp -d -t webhook-bootstrap-render.XXXXXXXX)"
+  renderer="$tmp/renderer.py"
+  src="$tmp/hooks.json.tmpl"
+  dst="$tmp/hooks.json"
+  cp "$HOOKS" "$src"
+  # Execute the exact Python heredoc the fresh-host bootstrap runs, extracted at
+  # its one anchored invocation site. The contract above grades the template;
+  # this arm makes a parser mutation in production observable rather than
+  # re-declaring the parser here.
+  python3 - "$BOOTSTRAP" "$renderer" <<'PYEXTRACT' || rc=1
+import sys
+lines = open(sys.argv[1]).read().splitlines(keepends=True)
+start = 'python3 - "$SEED/hooks.json.tmpl" /etc/webhook/hooks.json <<\'PYEOF\''
+starts = [i for i, line in enumerate(lines) if line.rstrip("\n") == start]
+if len(starts) != 1:
+    raise SystemExit(1)
+end = starts[0] + 1
+while end < len(lines) and lines[end].rstrip("\n") != "PYEOF":
+    end += 1
+if end == len(lines):
+    raise SystemExit(1)
+body = "".join(lines[starts[0] + 1:end])
+if "active = False" not in body:
+    raise SystemExit(1)
+open(sys.argv[2], "w").write(body)
+PYEXTRACT
+  primary="$(printf 'a%.0s' {1..128})"
+  next_secret=""
+  [[ "$mode" == dual ]] && next_secret="$(printf 'b%.0s' {1..128})"
+  if [[ "$rc" -eq 0 ]]; then
+    WEBHOOK_DEPLOY_SECRET="$primary" \
+      python3 "$renderer" "$src" "$dst" >/dev/null 2>&1 || rc=1
+  fi
+  if [[ "$rc" -eq 0 ]]; then
+    python3 - "$dst" "$mode" <<'PYGRADE' || rc=1
+import json, sys
+hooks = json.loads(open(sys.argv[1]).read())
+primary = "a" * 128
+next_secret = "b" * 128 if sys.argv[2] == "dual" else ""
+want = [primary] + ([next_secret] if next_secret else [])
+if len(hooks) != 14:
+    raise SystemExit(1)
+for hook in hooks:
+    arms = hook.get("trigger-rule", {}).get("or", [])
+    secrets = []
+    for arm in arms:
+        match = arm.get("match", {}) if isinstance(arm, dict) else {}
+        if match.get("type") == "payload-hmac-sha256":
+            secrets.append(match.get("secret"))
+    if secrets != want:
+        raise SystemExit(1)
+PYGRADE
+  fi
+  rm -rf "$tmp"
+  return "$rc"
+}
+
 echo "webhook dual-secret render contract"
 
 check "variables.tf declares sensitive webhook_deploy_secret_next" \
@@ -109,12 +168,19 @@ check "server.tf passes the next secret into the delivered hooks render" \
   grep -q 'webhook_deploy_secret_next = var.webhook_deploy_secret_next' "$SERVER"
 check "server.tf has keyless dual and empty hooks renders" \
   bash -c 'grep -q "hooks_json_keyless = templatefile" "$1" && grep -q "hooks_json_keyless_empty = templatefile" "$1" && test "$(grep -c "local.hooks_json_keyless_empty," "$1")" -eq 3' _ "$SERVER"
-check "deploy triggers carry the committed webhook_secret_generation literal" \
-  grep -q 'webhook_secret_generation=0' "$SERVER"
-check "cloud-init passes WEBHOOK_DEPLOY_SECRET_NEXT to the fresh-host bootstrap" \
-  grep -q "WEBHOOK_DEPLOY_SECRET_NEXT='\${webhook_deploy_secret_next}'" "$CLOUD_INIT"
-check "bootstrap substitutes the next-secret jsonencode placeholder" \
-  grep -q 'jsonencode(webhook_deploy_secret_next)' "$BOOTSTRAP"
+check "deploy triggers share one committed webhook_secret_generation scalar across all three delivery resources" \
+  python3 - "$SERVER" <<'PYGEN'
+import re, sys
+src = open(sys.argv[1]).read()
+assign = re.findall(r'^  webhook_secret_generation = "(\d+)"$', src, re.M)
+refs = re.findall(r'"webhook_secret_generation=\$\{local\.webhook_secret_generation\}"', src)
+if len(assign) != 1 or len(refs) != 3:
+    raise SystemExit(1)
+PYGEN
+check "cloud-init keeps the rotation next secret out of birth-frozen user_data" \
+  bash -c '! grep -q "WEBHOOK_DEPLOY_SECRET_NEXT" "$1" && ! grep -q "webhook_deploy_secret_next" "$1"' _ "$CLOUD_INIT"
+check "bootstrap renders only the empty-next birth shape" \
+  grep -q 'active = False' "$BOOTSTRAP"
 check "server.tf shape-gates both webhook HMAC variables without echoing them" \
   grep -q 'webhook_hmac_next_shape_ok' "$SERVER"
 
@@ -127,6 +193,11 @@ if render_and_grade empty >/dev/null 2>&1; then
   pass "empty next renders valid JSON with one one-arm HMAC or rule on all 14 hooks"
 else
   fail "empty next renders valid JSON with one one-arm HMAC or rule on all 14 hooks"
+fi
+if bootstrap_render_and_grade empty >/dev/null 2>&1; then
+  pass "the production bootstrap renderer emits one primary arm in empty mode"
+else
+  fail "the production bootstrap renderer emits one primary arm in empty mode"
 fi
 
 echo "passed=$PASS failed=$FAIL"

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# cf-access-deploy-token-mint.sh: mint the deploy webhook's Cloudflare Access service token on the
-# Soleur account and write the pair to the surviving Tier-B holders (#12931, ADR-329, ADR-241 D10).
+# cf-access-deploy-token-mint.sh: FIRST-MINT helper for the deploy webhook's Cloudflare Access service
+# token on the Soleur account. It is not an overlap-rotation tool: it refuses an existing same-name
+# token and writes the pair to the surviving Tier-B holders immediately (#12931, ADR-329, ADR-241 D10).
 # #9294 de-shape: never write soleur/prd_terraform or repository-level GitHub Actions secrets.
 # Runbook: knowledge-base/engineering/operations/runbooks/cloudflare-account-migration.md, Phase 3 step 1.
 #
@@ -160,7 +161,13 @@ write_doppler() { # <project/config> <name>
   # 2>&1 too: Doppler prints the config table (#7133). --no-interactive: no confirmation prompt.
   value_of "$2" | doppler secrets set "$2" --silent --no-interactive -p "$p" -c "$c" >/dev/null 2>&1 || return 1
   want="$(value_of "$2" | sha256sum | cut -d' ' -f1)"
-  got="$(bash "$DOPPLER_READ" hash "$p" "$c" "$2" 2>/dev/null)" || { WRITE_CAUSE=readback-failed; return 1; }
+  # Keep this read literal: the trio census must see the operator rotation helper's
+  # read shape instead of hiding it behind scripts/lib/doppler-read.sh.
+  local readback=""
+  readback="$(doppler secrets get "$2" --plain --raw -p "$p" -c "$c" 2>/dev/null)" || { WRITE_CAUSE=readback-failed; return 1; }
+  [[ -n "$readback" ]] || { WRITE_CAUSE=readback-failed; return 1; }
+  got="$(printf '%s' "$readback" | sha256sum | cut -d' ' -f1)"
+  readback=""
   [[ "$want" == "$got" ]] || { WRITE_CAUSE=digest-mismatch; return 1; }
   printf '%s wrote holder=%s name=%s verify=digest\n' "$P" "$1" "$2"
 }

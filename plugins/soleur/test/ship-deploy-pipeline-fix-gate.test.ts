@@ -309,7 +309,11 @@ describe("Trigger array and server.tf are in sync (path-glob verification)", () 
     const localNames = Array.from(inner.matchAll(/\blocal\.([A-Za-z0-9_]+)\b/g)).map(
       (m) => m[1],
     );
-    const templatefileBasenames = localNames.map((name) => {
+    // webhook_secret_generation is a deliberate scalar trigger local, not a file
+    // input: one committed rotation number shared by web-1, web-2 and the SSH
+    // remediation bridge. File/template locals still resolve below.
+    const scalarTriggerLocals = new Set(["webhook_secret_generation"]);
+    const templatefileBasenames = localNames.filter((name) => !scalarTriggerLocals.has(name)).map((name) => {
       const escaped = name.replace(/[.+*?^$(){}|[\]\\]/g, "\\$&");
       const localMatch = localsBody.match(
         new RegExp(

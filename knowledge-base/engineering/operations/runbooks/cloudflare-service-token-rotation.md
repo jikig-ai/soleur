@@ -37,8 +37,10 @@ by the loader (`.github/actions/infra-credentials`). The token's id (not secret)
 2. **PR-A — admit both.** Add the new id to `local.deploy_service_token_ids` (old and new, in one list). The apply changes the policy in
    place, so the merge commit message carries a line containing exactly `[ack-deploy-policy]` (`[ack-destroy]` does not count). The
    web-platform apply's deploy-policy gate (`tests/scripts/lib/deploy-policy-gate.sh`) refuses any other policy change.
-3. **Switch the secrets.** Update both Tier-B copies (the privileged project and, once it exists, the narrow deploy-channel project) and verify
-   them hash-equal. Then canary through the deploy path (a `mode=redeploy` dispatch of `git-data-cutover.yml` is its own named command).
+3. **Switch the secrets.** Before the first holder write, save the current old pair to a local 0600 file without printing it: Cloudflare
+   never re-shows a service-token secret, so the overwrite is the irreversible point and the saved pair is the only rollback path if the
+   canary fails. Then update both Tier-B copies (the privileged project and the narrow deploy-channel project) and verify them hash-equal.
+   Canary through the deploy path (a `mode=redeploy` dispatch of `git-data-cutover.yml` is its own named command).
 4. **PR-B — drop the old id.** Remove the old id from the list, again with `[ack-deploy-policy]`, then delete the old token in Cloudflare.
 5. **Probe.** The old pair must now be denied at Access (HTTP 403) and the new pair must deploy.
 
@@ -51,10 +53,11 @@ The ADR-329 `tunnel` phase recreates the tunnel's Access gate on the Soleur Clou
 existing Terraform addresses; the sequence is in `cloudflare-account-migration.md`, and the gates and detection are in
 [ADR-331](../../architecture/decisions/ADR-331-tunnel-and-access-gate-live-in-the-zone-owning-account.md). Ref #12937.
 
-**Deploy pair (minted outside Terraform).** The first mint on the Soleur account is
-`apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh`, with `CF_API_TOKEN_ACCESS_MINT` (Access: Service Tokens Edit only). It
-writes the pair to exactly the two surviving Tier-B copies below from one in-memory value, with the values on stdin, and prints only the token UUID, which goes into
-`local.deploy_service_token_ids` in `apps/web-platform/infra/tunnel.tf`. It must never recreate the deleted `soleur/prd_terraform` or repository-level GitHub Actions copies. Later rotations follow the procedure above and write the same copies:
+**Deploy pair (minted outside Terraform).** The first mint on the Soleur account used
+`apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh`, with `CF_API_TOKEN_ACCESS_MINT` (Access: Service Tokens Edit only). That helper is first-mint-only:
+it refuses when a token of the same name exists and writes holders immediately, so it must NOT be used for later overlap rotations. Later rotations follow the
+two-PR procedure above: mint and capture the new pair without writing holders, admit its id, save the old pair, then write exactly the two surviving Tier-B copies below.
+The first-mint helper must never recreate the deleted `soleur/prd_terraform` or repository-level GitHub Actions copies.
 
 | Copy | Names | How it is checked |
 |---|---|---|

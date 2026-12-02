@@ -101,12 +101,12 @@ h443_deploy unavailable MOCK_SS_FAIL=1
   || h443_check "ss unavailable: fails CLOSED (host_443_check_unavailable), canary never started, old container untouched" bad
 
 h443_deploy owned MOCK_SS_443=1 MOCK_DOCKER_PORT_RC=0
-[[ "$H443_RC" -eq 0 && "$H443_TRACE" == "image|pull|stop|rm|run|run|exec|stop|rm|stop|rm|ps|run" ]] \
+[[ "$H443_RC" -eq 0 && "$H443_TRACE" == "image|pull|stop|rm|run|run|exec|exec|stop|rm|stop|rm|ps|run" ]] \
   && h443_check "the running prod container already owns :443 (docker port succeeds): a redeploy proceeds" ok \
   || h443_check "the running prod container already owns :443 (docker port succeeds): a redeploy proceeds" bad
 
 h443_deploy free
-[[ "$H443_RC" -eq 0 && "$H443_TRACE" == "image|pull|stop|rm|run|run|exec|stop|rm|stop|rm|ps|run" ]] \
+[[ "$H443_RC" -eq 0 && "$H443_TRACE" == "image|pull|stop|rm|run|run|exec|exec|stop|rm|stop|rm|ps|run" ]] \
   && h443_check "nothing on :443: the deploy proceeds" ok \
   || h443_check "nothing on :443: the deploy proceeds" bad
 
@@ -267,7 +267,7 @@ assert_canary_trace_order() {
 #  visible because the run's stdout carries PLUGIN_SEED_PROBE to journald.)
 assert_canary_trace_order "canary success: correct docker trace order" \
   "deploy web-platform ghcr.io/jikig-ai/soleur-web-platform v1.0.0" \
-  "image|pull|stop|rm|run|run|exec|stop|rm|stop|rm|ps|run"
+  "image|pull|stop|rm|run|run|exec|exec|stop|rm|stop|rm|ps|run"
 
 # Canary failure / rollback: prune → pull → stop(stale) → rm(stale) → run(canary) →
 #   logs(canary) → stop(canary) → rm(canary)
@@ -484,7 +484,7 @@ assert_prod_start_failure() {
   # bwrap sandbox check, #5669 pre-drain canary teardown (stop, rm), old stop,
   # old rm, ADR-027 ps assertion (empty in this mock mode), prod run (fails),
   # production_start_failed defensive canary teardown (stop, rm)
-  local expected="image|pull|stop|rm|run|run|exec|stop|rm|stop|rm|ps|run|stop|rm"
+  local expected="image|pull|stop|rm|run|run|exec|exec|stop|rm|stop|rm|ps|run|stop|rm"
 
   if [[ "$actual_exit" -ne 0 ]] && [[ "$traces" == "$expected" ]]; then
     PASS=$((PASS + 1))
@@ -2098,7 +2098,7 @@ echo "--- Deploy fan-out loop-prevention (#5274 Phase 3, ADR-068) ---"
 # fails CI. Template exprs (${jsonencode(...)}) are neutralised to valid JSON first.
 HOOKS_TMPL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/hooks.json.tmpl"
 if [[ -f "$HOOKS_TMPL" ]]; then
-  rendered="$(sed -E 's/\$\{jsonencode\([^)]*\)\}/"REDACTED"/g' "$HOOKS_TMPL")"
+  rendered="$(sed -E -e '/^[[:space:]]*%\{[[:space:]]*(if|else|endif)([^%]*)\}[[:space:]]*$/d' -e 's/\$\{jsonencode\([^)]*\)\}/"REDACTED"/g' "$HOOKS_TMPL")"
   deploy_env="$(printf '%s' "$rendered" | jq -r '.[] | select(.id=="deploy") | (.["pass-environment-to-command"] // [])[].envname' 2>/dev/null)"
   peer_env="$(printf '%s' "$rendered" | jq -r '.[] | select(.id=="deploy-peer") | (.["pass-environment-to-command"] // [])[].envname' 2>/dev/null)"
 

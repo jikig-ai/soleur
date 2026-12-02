@@ -2519,7 +2519,9 @@ bl_add apps/web-platform/infra/soleur-host-bootstrap.sh WEBHOOK_DEPLOY_SECRET_NE
 bl_allow_del apps/web-platform/infra/soleur-host-bootstrap.sh WEBHOOK_DEPLOY_SECRET_NEXT
 commit_all; landed_dir; green c36d "D2/E7: the soleur-host-bootstrap.sh @allow member (tier-a through a bare doppler run) spends into a tier-a row at its max-expiry 2026-11-30"
 prep c36f
-printf '#!/usr/bin/env bash\necho "${WEBHOOK_DEPLOY_SECRET_NEXT:-}"\n' > "$D/fx/apps/web-platform/infra/soleur-host-bootstrap.sh"
+printf '#!/usr/bin/env bash
+echo "${WEBHOOK_DEPLOY_SECRET_NEXT:-}"
+' > "$D/fx/apps/web-platform/infra/soleur-host-bootstrap.sh"
 bl_add apps/web-platform/infra/soleur-host-bootstrap.sh WEBHOOK_DEPLOY_SECRET_NEXT sink - '#9294:PR-2'
 bl_allow_del apps/web-platform/infra/soleur-host-bootstrap.sh WEBHOOK_DEPLOY_SECRET_NEXT
 commit_all; landed_dir; green c36f "E7: a finite-expiry @allow spends forward into an expiry-less sink row when the file has no read shape"

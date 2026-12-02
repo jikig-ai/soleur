@@ -137,7 +137,7 @@ variables {
   resend_receiving_api_key        = "dummy"
   supabase_access_token           = "dummy"
   anthropic_api_key_ci            = "sk-ant-test-ci-dummy" # #8505: must satisfy the sk-ant- validation
-  webhook_deploy_secret           = "dummy"
+  webhook_deploy_secret           = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   # command=plan evaluates file(var.ssh_key_path) (hcloud_ssh_key.default). The
   # default ~/.ssh/id_ed25519.pub does not exist in CI, so point at a committed
   # fixture (content is irrelevant — the hcloud provider is mocked). Path is
