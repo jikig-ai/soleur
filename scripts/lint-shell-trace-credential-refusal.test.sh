@@ -2917,11 +2917,15 @@ fi
 #   D) factored prefix:   gh(...)_<class>            e.g. gh(?:p|o|u|s|r)_
 #   E) prefix-less shell guard on a GitHub-token VARIABLE:
 #      "$GITHUB_TOKEN" =~ ^<class>   (also GH_TOKEN, *GH*_TOKEN, *GITHUB*_TOKEN,
-#      *INSTALLATION_TOKEN). No `gh?_` literal and no `_bearer_ok` spelling, so
-#      arms A-D and the copy census above are blind to it (PR #13316 shipped
-#      `[A-Za-z0-9_]+` this way and CI refused the Actions token, the third #9972-class
-#      refusal). Single-line `=~` only: a `case` glob or a regex built elsewhere
-#      is not seen.
+#      *INSTALLATION_TOKEN; braced, default-expanded `${VAR:-}` and a leading
+#      `^(` group included). No `gh?_` literal and no `_bearer_ok` spelling, so
+#      arms A-D and the copy census above are blind to it (PR #13316's head
+#      0989c2fa72 carried `[A-Za-z0-9_]+` this way and CI refused the Actions
+#      token, the third #9972-class refusal; fixed before merge). Single-line
+#      shell `=~` on the named variable only: a `case` glob, a regex held in a
+#      variable, a token copied to a differently-named or lowercase variable,
+#      a `grep -E`/`expr` check, and non-shell guards (TS `.test(process.env…)`,
+#      Python `re.*`) are not seen.
 # A class is canonical iff it carries every b64token punctuation byte
 # independently (order-agnostic): '.' '_' '~' '+' '/' '=' '-'. A multi-class
 # literal (the two-segment `github_pat_[…]{22}_[…]{59,}` form) has EVERY class
@@ -3002,7 +3006,7 @@ _ghs_arm_a2_rc=0; _ghs_arm_a2="$(git -C "$REPO_ROOT" grep -noE 'github_pat_\\?\[
 _ghs_arm_b_rc=0;  _ghs_arm_b="$(git -C "$REPO_ROOT" grep -noE '\([^)]*gh[opsur][^)]*\)_\\?\[[^]]{1,80}\]' -- "${_G3_PATHS[@]}" 2>/dev/null)" || _ghs_arm_b_rc=$?
 _ghs_arm_c_rc=0;  _ghs_arm_c="$(git -C "$REPO_ROOT" grep -noE 'gh\[[a-z]+\]_\\?\[[^]]{1,80}\]' -- "${_G3_PATHS[@]}" 2>/dev/null)" || _ghs_arm_c_rc=$?
 _ghs_arm_d_rc=0;  _ghs_arm_d="$(git -C "$REPO_ROOT" grep -noE 'gh\([^)]*\|[^)]*\)_\\?\[[^]]{1,80}\]' -- "${_G3_PATHS[@]}" 2>/dev/null)" || _ghs_arm_d_rc=$?
-_GHS_ARM_E_ERE='\$\{?(GITHUB_TOKEN|GH_TOKEN|[A-Z0-9_]*GH[A-Z0-9_]*_TOKEN|[A-Z0-9_]*GITHUB[A-Z0-9_]*_TOKEN|[A-Z0-9_]*INSTALLATION_TOKEN)\}?"?[[:space:]]*=~[[:space:]]*\^?\[[^]]{1,80}\]'
+_GHS_ARM_E_ERE='\$\{?(GITHUB_TOKEN|GH_TOKEN|[A-Z0-9_]*GH[A-Z0-9_]*_TOKEN|[A-Z0-9_]*GITHUB[A-Z0-9_]*_TOKEN|[A-Z0-9_]*INSTALLATION_TOKEN)(:?[-=+?][^}"[:space:]]*)?\}?"?[[:space:]]*=~[[:space:]]*\^?\(?\[[^]]{1,80}\]'
 _ghs_arm_e_rc=0;  _ghs_arm_e="$(git -C "$REPO_ROOT" grep -noE "$_GHS_ARM_E_ERE" -- "${_G3_PATHS[@]}" 2>/dev/null)" || _ghs_arm_e_rc=$?
 _ghs_bad_rc=0
 for _v in "$_ghs_arm_a1_rc" "$_ghs_arm_a2_rc" "$_ghs_arm_b_rc" "$_ghs_arm_c_rc" "$_ghs_arm_d_rc" "$_ghs_arm_e_rc"; do
@@ -3068,20 +3072,33 @@ else
 fi
 
 # Arm e is dark on today's corpus (no single-line `=~` guard on a GitHub-token
-# variable), so prove it on probes: it fires on PR #13316's pre-fix line, the
-# judge calls that line stale and the canonical class clean, and a non-token
+# variable), so prove it on probes: it fires on PR #13316's pre-fix line and on
+# one probe per other name alternative and spelling the header claims, the
+# judge calls each stale and the canonical class clean, and a non-token
 # variable is spared. Probe literals bound to variables (see arm d's note).
-_ghs_arme_stale='[[ "$GITHUB_TOKEN" =~ ^[A-Za-z0-9_]+$ ]]'
+_ghs_arme_stale=(
+  '[[ "$GITHUB_TOKEN" =~ ^[A-Za-z0-9_]+$ ]]'
+  '[[ "${GITHUB_TOKEN:-}" =~ ^[A-Za-z0-9_]+$ ]]'
+  '[[ $INSTALLATION_TOKEN =~ ^[A-Za-z0-9_]{36,}$ ]]'
+  '[[ "$SOLEUR_GH_APP_TOKEN" =~ ^([A-Za-z0-9_]+)$ ]]'
+  '[[ "${MY_GITHUB_BOT_TOKEN}" =~ [A-Za-z0-9_-]+ ]]'
+)
 _ghs_arme_canon='[[ "${GH_TOKEN}" =~ ^[A-Za-z0-9._~+/=-]+$ ]]'
 _ghs_arme_neg='[[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]'
-_ghs_arme_m1="$(grep -oE "$_GHS_ARM_E_ERE" <<< "$_ghs_arme_stale" || true)"
+_ghs_arme_miss=""
+for _ghs_arme_p in "${_ghs_arme_stale[@]}"; do
+  _ghs_arme_m="$(grep -oE "$_GHS_ARM_E_ERE" <<< "$_ghs_arme_p" || true)"
+  if [ -z "$_ghs_arme_m" ] || ! _ghs_class_stale "$_ghs_arme_m"; then
+    _ghs_arme_miss="${_ghs_arme_miss} <${_ghs_arme_p}>"
+  fi
+done
 _ghs_arme_m2="$(grep -oE "$_GHS_ARM_E_ERE" <<< "$_ghs_arme_canon" || true)"
-if [ -n "$_ghs_arme_m1" ] && _ghs_class_stale "$_ghs_arme_m1" \
+if [ -z "$_ghs_arme_miss" ] && [ "${#_ghs_arme_stale[@]}" -eq 5 ] \
    && [ -n "$_ghs_arme_m2" ] && ! _ghs_class_stale "$_ghs_arme_m2" \
    && ! grep -qE "$_GHS_ARM_E_ERE" <<< "$_ghs_arme_neg"; then
-  pass "stale-ghs census arm-e liveness: token-variable guard ERE fires, judges [A-Za-z0-9_] stale and the canonical class clean, spares a non-token variable (e=$_ghs_n_e corpus hits)"
+  pass "stale-ghs census arm-e liveness: token-variable guard ERE fires on all ${#_ghs_arme_stale[@]} stale probes and the judge flags each, judges the canonical class clean, spares a non-token variable (e=$_ghs_n_e corpus hits)"
 else
-  fail "stale-ghs census arm-e liveness: the token-variable guard ERE or the judge does not discriminate its probes (m1='$_ghs_arme_m1' m2='$_ghs_arme_m2')"
+  fail "stale-ghs census arm-e liveness: the token-variable guard ERE or the judge does not discriminate its probes (missed:${_ghs_arme_miss:- none} m2='$_ghs_arme_m2')"
 fi
 
 # Reported DIRECTLY (printf + exit), never through pass()/fail(): _ghs_seen is a
