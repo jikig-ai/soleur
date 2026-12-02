@@ -1370,7 +1370,8 @@ fi
 # Anti-vacuity: the floor is a literal directly above its `if`, and reported by printf + exit, never through ok/bad.
 # 801 = 425 checks before the mutant loop (the unconditional harness/control base) + 374 mutants + 2 after the loop
 # (tracked-status, harness row c). Rows arms enforce the same base floor and then exact range accounting below.
-MIN_CHECKS=801
+# Keep MIN_CHECKS directly above a standalone `if` inside the unflagged branch: guard-vacuity-floor slices
+# that pair into an executable mutant, while an `elif` or separated threshold is unconstructible.
 if [ "$_seen_rows_flag" = 1 ]; then
   EXPECTED_CHECKS=$((CHECKS_BEFORE_MUTANTS + EXPECTED_ROWS + 2))
   if [ "$CHECKED" != "$EXPECTED_CHECKS" ]; then
@@ -1378,9 +1379,12 @@ if [ "$_seen_rows_flag" = 1 ]; then
       "$RANGE_DESC" "$CHECKED" "$EXPECTED_CHECKS" "$CHECKS_BEFORE_MUTANTS" "$EXPECTED_ROWS" >&2
     exit 1
   fi
-elif [ "$CHECKED" -lt "$MIN_CHECKS" ]; then
-  printf '[FATAL] assertion floor: only %s assertions ran, floor %s: the battery is vacuous\n' "$CHECKED" "$MIN_CHECKS" >&2
-  exit 1
+else
+  MIN_CHECKS=801
+  if [ "$CHECKED" -lt "$MIN_CHECKS" ]; then
+    printf '[FATAL] assertion floor: only %s assertions ran, floor %s: the battery is vacuous\n' "$CHECKED" "$MIN_CHECKS" >&2
+    exit 1
+  fi
 fi
 if [ $((PASS + FAIL)) -lt "$CHECKED" ]; then printf 'HALT: pass+fail (%s) is below the checks counted (%s)\n' "$((PASS + FAIL))" "$CHECKED"; exit 1; fi
 if [ "$UNRESOLVED" -gt 0 ]; then exit 3; fi
