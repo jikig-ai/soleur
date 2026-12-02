@@ -2,7 +2,7 @@
 # group=light
 # generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
 # default-weight-ms=1539
-# generated-at=2026-12-01T18:17:30Z
+# generated-at=2026-12-02T01:42:54Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=d8179c4f4c389f9b127336b4cfec95e3c6ae7c68bd15595190cb508650edfd52
 .claude/hooks/agent-token-tee.test.sh	6648	measured
@@ -439,6 +439,7 @@ scripts/followthrough-exec-bit	17	measured
 scripts/followthrough-predicate-parity	3295	measured
 scripts/followthrough-varq-ban	90641	measured
 scripts/followthrough-varq-ban-live	2466	measured
+scripts/followthroughs/archive-kb-staged-rename-9136	1539	floor
 scripts/followthroughs/ci-push-dedupe-soak-9512	70564	measured
 scripts/followthroughs/discord-blog-webhook-fallback	363	measured
 scripts/followthroughs/dispatch-recovery-sweeper-11211	50327	measured
