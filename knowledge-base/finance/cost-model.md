@@ -400,7 +400,7 @@ Monthly burn is split into two scopes: **R&D / dev tooling** (investments that a
 | Hetzner Volume (inngest, 10 GB) | 0.62 [expenses.md@2026-07-17] | `expenses.md` (FX-basis corrected — #6602). **RETIRED 2026-10-09 (#8285): the ledger row is `retired`. The 0.62 stays in the derived totals until the next monthly review re-derives them (immaterial: about 0.2% of Product COGS).** |
 | Hetzner Volume (inngest LUKS, 10 GB) | 0.62 [expenses.md@2026-09-18] | `expenses.md` (#6894 — the additive cutover target; bills concurrently with the row above until the backstop is retired, #8285 — retired 2026-10-09, so this is now the only Inngest volume line) |
 | Hetzner Primary IPv4 (inngest) | 0.54 [expenses.md@2026-07-16] | `expenses.md` |
-| Hetzner CX23 (bastion) | 5.93 [expenses.md@2026-11-28] | `expenses.md` (ADR-327, #12866; catalog estimate) |
+| Hetzner CPX12 (bastion) | 10.25 [expenses.md@2026-12-02] | `expenses.md` (ADR-327, #12866, #13113; catalog estimate) |
 | Hetzner Primary IPv4 (bastion) | 0.54 [expenses.md@2026-11-28] | `expenses.md` (#12866; catalog estimate) |
 | Supabase Pro + Custom Domain | 35.00 [expenses.md@2026-04-19] | `expenses.md` |
 | Supabase Inngest project (`soleur-inngest-prd`, Micro compute) | 10.00 [expenses.md@2026-07-16] | `expenses.md` |
@@ -447,6 +447,11 @@ Monthly burn is split into two scopes: **R&D / dev tooling** (investments that a
 > $48) and ≥1,277.89 (27 / 27). Near boundary, also moved: the unbooked web-2 rows (394.87) or git-data rows (394.25) would
 > each take COGS to 9 users at both prices (#6460). Totals and the sections below still read the 2026-09-29 basis (359.47 /
 > 1,299.32) until the next monthly review.
+
+> **2026-12-02 bastion type (#13113).** Line-and-anchor update: the bastion row moves cx23 → cpx12 (5.93 → 10.25), so COGS
+> **372.04 → 376.36** (+1.16%), all-in floor **≥1,311.89 → ≥1,316.21**. Counts unchanged: COGS 8 at $49 and $48; all-in 27
+> at $49, 28 at $48. After the pending cut, 342.36 (7 / 8) and ≥1,282.21 (27 / 27). The unbooked web-2 or git-data rows still
+> take COGS to 9 at both prices (399.19 / 398.57). Totals still read the 2026-09-29 basis until the next monthly review.
 
 > **Proton Mail is COGS, not overhead (#6538, 2026-07-16).** The row is easy to read as
 > G&A — it is not. Proton delivers `ops@soleur.ai`, the company operational address that
