@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-01
+last_updated: 2026-12-02
 last_reviewed: 2026-06-08
 review_cadence: weekly
 owner: CMO
@@ -66,11 +66,11 @@ No content on how a founder is asked to approve what an AI agent does for them. 
 - **Pipeline:** no with-merge distribution; one combined blog post plus feature-tweet thread after the web legal-acceptance slice ships (HN Tue-Thu).
 - **Tracking:** #12039 (content brief, ship Phase 5.5 CMO gate, disposition schedule).
 
-### Gap 17: Local Private Semantic Memory (Medium) [NEW 2026-12-01]
+### Gap 17: Local Private Semantic Memory (Medium) [UPDATED 2026-12-02]
 
-Stage 1 (PR #13281, `ADR-337`) proves local zero-egress hybrid retrieval over 3,398 Markdown learnings (`R@5(heavy) = 0.8667`, `33.1 ms` p50, `87 MiB` SQLite, `$0/mo`) with zero user-facing runtime changes; public "no vector DB / no embeddings" copy remains intact until Stage 2.
+Stage 2 (`#13310`, `ADR-337`, building on Stage 1 PR `#13281`) ships user-facing CLI `kb-search --semantic`, bounded phase-boundary recall hooks, and atomic register-strict copy qualification over 3,398 Markdown learnings (`R@5(heavy) = 0.8667`, `33.1 ms` p50, `87 MiB` SQLite, `$0/mo`).
 
-- **Pipeline:** no with-merge distribution at Stage 1; Beat 1 (Technical register: Hacker News link to `ADR-337`, GitHub release notes, Bluesky, Discord — skip Blog/LinkedIn/X) fires at Stage 2 (`#13310`); Beat 2 (General founder register per `brand-guide.md` → `### Blog`: Founder Blog post, LinkedIn Personal, X Ship Tweet, Discord `#releases` Digest) fires at Stage 3 (`#13311`).
+- **Pipeline:** Beat 1 (Technical register: Hacker News link to `ADR-337`, GitHub release notes, Bluesky, Discord — skip Blog/LinkedIn/X) fires upon Stage 2 (`#13310`) ship; Beat 2 (General founder register per `brand-guide.md` → `### Blog`: Founder Blog post, LinkedIn Personal, X Ship Tweet, Discord `#releases` Digest) remains held for Stage 3 (`#13311`).
 - **Tracking:** `#13310` (Beat 1) and `#13311` (Beat 2) (ship Phase 5.5 CMO gate, disposition `schedule`).
 
 ### Gap 1: Cross-Domain Compounding Narrative (Critical) [UPDATED 2026-03-20]

@@ -2,7 +2,7 @@
 # group=light
 # generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
 # default-weight-ms=1539
-# generated-at=2026-12-02T08:19:23Z
+# generated-at=2026-12-02T10:32:51Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=d8179c4f4c389f9b127336b4cfec95e3c6ae7c68bd15595190cb508650edfd52
 .claude/hooks/agent-token-tee.test.sh	6648	measured
@@ -265,6 +265,7 @@ plugins/soleur/test/kb-caches-untracked.test.sh	65	measured
 plugins/soleur/test/kb-search-lockstep.test.sh	9	measured
 plugins/soleur/test/kb-search-support-path.test.sh	40	measured
 plugins/soleur/test/kb-semantic-guards.test.sh	1539	floor
+plugins/soleur/test/kb-semantic-stage2.test.sh	8138	measured
 plugins/soleur/test/lane-frontmatter.test.sh	29	measured
 plugins/soleur/test/lefthook-bun-test-merge-skip.test.sh	56	measured
 plugins/soleur/test/lefthook-typecheck-heap.test.sh	52	measured
