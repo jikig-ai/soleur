@@ -6,7 +6,7 @@ incident_window: "2026-11-18T16:24:00Z → 2026-11-18T17:15:32Z"
 recovery_at: "2026-11-18T17:15:32Z"
 suspected_change: "soleur.ai registration moved from the personal Cloudflare account to the dedicated Soleur account (no PR, no code change)"
 brand_survival_threshold: aggregate pattern
-status: open
+status: resolved
 triggers: []
 art_33_triggered: false
 art_34_triggered: false
@@ -25,9 +25,9 @@ When the soleur.ai registration moved to the dedicated Soleur Cloudflare account
 
 ## Status
 
-open — one of `resolved` / `unresolved but ended` / `ongoing`. Mirrors the `status:` frontmatter above; do not introduce a second source of truth.
+resolved — one of `resolved` / `unresolved but ended` / `ongoing`. Mirrors the `status:` frontmatter above; do not introduce a second source of truth.
 
-User-facing service recovered at 17:15:32Z. Still degraded at the time of writing, tracked in #12931: legacy-URL and www→apex 301 redirects, `X-Robots-Tag` noindex transform rules, the `deploy`/`ssh`/`registry` tunnel hosts (deploys and CI registry pushes blocked), and docs CI still deploying to the old account's Pages project.
+User-facing service recovered at 17:15:32Z. The surfaces left degraded that day recovered under #12931 (live reads in #12931 comment 7319794597): the apex monitor resolved 2026-11-18T17:16:41Z; the four 301-redirect monitors resolved 2026-11-26T13:26:03Z (blog dated slug), 13:26:06Z (legal privacy), 13:28:00Z (www) and 13:28:32Z (pages agents); no incident on any of the nine soleur.ai/app monitors after 2026-11-26T13:28:32Z (read 2026-12-01T17:40:47Z). The `deploy`/`ssh`/`registry` tunnel hosts were verified 2026-11-29 and re-verified 2026-12-01T17:42:34Z (`verify rc=0`). The `X-Robots-Tag` noindex on the token URL shapes was read 2026-12-01T17:41Z. Docs CI deploys to the Soleur account's Pages project (GitHub Pages secrets set 2026-11-26, #12931 comment 7319991809).
 
 ## Symptom
 
@@ -61,6 +61,8 @@ Order of events (load-bearing: the redaction sentinel scans this table; the Acto
 | agent | 17:15:26 | Both custom domains `active`; apex and www return 200 serving `version.txt` = `7e1d286`. |
 | agent | 17:15:31–34 | Better Stack resolves the changelog, legal-terms and database-readiness monitors; the apex monitor moves to validating. |
 | agent | ~17:25 | Follow-up #12931 filed for the Terraform migration and the remaining degraded surfaces. |
+| agent | 2026-11-26 13:26:03–13:28:32 | Better Stack resolves the four 301-redirect monitors: blog dated slug 13:26:03Z, legal privacy 13:26:06Z, www 13:28:00Z, pages agents 13:28:32Z (#12931). |
+| agent | 2026-12-01 17:40:47–17:42:34 | Live reads (#12931 comment 7319794597): 9 of 9 monitors up, no incident after 2026-11-26T13:28:32Z (17:40:47Z); noindex on the token URL shapes (17:41Z); tunnel hosts `deploy`/`ssh`/`registry` re-verified, `verify rc=0` (17:42:34Z). |
 
 ## Participants and Systems Involved
 
@@ -94,6 +96,7 @@ Fixed forward in the new Soleur account; the old zone was only read. Steps: mint
 - curl from outside: soleur.ai, www, /changelog/, /legal/terms-and-conditions/ and /llms.txt return 200; app /login and /health return 200; api auth answers 401 without an apikey (Supabase is serving) and the GitHub authorize call returns 302 to github.com.
 - DNS at lennon.ns.cloudflare.com and at the Cloudflare and Google public resolvers returns the restored records. No DS record exists for soleur.ai, so DNSSEC is not a factor.
 - Zone-settings diff against the old zone: empty.
+- Follow-up recovery (#12931 comment 7319794597): apex monitor resolved 2026-11-18T17:16:41Z; the four 301 monitors resolved 2026-11-26T13:26:03Z (blog dated slug), 13:26:06Z (legal privacy), 13:28:00Z (www), 13:28:32Z (pages agents); no incident on any of the nine after 2026-11-26T13:28:32Z (read 2026-12-01T17:40:47Z); tunnel hosts `deploy`/`ssh`/`registry` verified 2026-11-29 and re-verified 2026-12-01T17:42:34Z (`verify rc=0`); noindex on the token URL shapes read 2026-12-01T17:41Z.
 
 ---
 
@@ -159,6 +162,9 @@ Every action item and follow-up so this incident cannot recur (save logs, add te
 
 | Issue | Action | Status |
 |---|---|---|
-| #12931 | Migrate Terraform to the new Soleur account and zone: rulesets and bulk redirects, transform/config/cache/WAF rules, load balancer, tunnel and Access apps (with a host-side cloudflared redeploy), plan check (Pro vs Free), `cf_zone_id`/`cf_account_id`, Doppler `CF_ZONE_ID` and tokens, GitHub Actions Pages secrets, and revoking the temporary token | open |
+| #12931 | Migrate Terraform to the new Soleur account and zone: rulesets and bulk redirects, transform/config/cache/WAF rules, tunnel and Access apps (with a host-side cloudflared redeploy), `cf_zone_id`/`cf_account_id`, Doppler `CF_ZONE_ID` and tokens, GitHub Actions Pages secrets, and revoking the temporary token | resolved (PR #12932, PR #13019, PR #13057, PR #12958, PR #13084, PR #13300) |
 | #12982 | Re-enable DNSSEC on the new `soleur.ai` zone once the migration is complete (`cf_zone_dnssec_enabled` is locked to `false` by validation; turning it on is a reviewed PR that deletes the validation, then the DS record at the registrar) | open |
 | #12983 | Decide Load Balancing on the Soleur account (about $5/mo base) and, if bought, re-create the GA pool and the `lb-staging` root (`cf_load_balancing_enabled` is locked to `false` by validation). 2026-11-29: bought; the flag is on by default and the pool is re-created by dispatch (PR #13169); `lb-staging` is not re-created (2 endpoints bought) | open |
+| #12988 | Decide Pro vs Free for the `soleur.ai` zone on the Soleur account (owner's money decision; the zone reads `Free Website` on 2026-12-01) | open |
+| #13301 | Confirm the `api.soleur.ai` certificate renews from the new zone, before 2026-12-26 | open |
+| #13302 | Search Console check: were any `app.soleur.ai` token URLs indexed since 2026-11-18 16:24Z (owner row) | open |

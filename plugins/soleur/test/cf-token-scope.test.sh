@@ -1311,7 +1311,7 @@ assert_eq "M5d the run aborted at the settings grant probe" 2 "$(wc -l <"$MWLOG"
 has '"probe_id_listed":false' "M5d the read-back says whether a probe-prefixed id is listed"
 has "sent with CF_API_TOKEN_ZONE_SETTINGS" "M5d names the token that answered 2xx, by its Doppler key"
 has_re '^probe=zone-rest write-response zones/<zone>/settings -> 200 \{"success":true,"result":\{"count":0' "M5d prints the 2xx write response as a probe= line"
-has_re '^probe=zone-rest fatal zones/<zone>/settings answered 200 ' "M5d the FATAL line is a probe= line (the bootstrap filter keeps it)"
+has_re '^probe=zone-rest fatal zones/<zone>/settings answered 200 ' "M5d the FATAL line is a probe= line (a probe= line reader keeps it)"
 has_re '"errors":\[\]' "M5d the summary carries the errors field"
 if awk '/^probe=zone-rest write-response /{w=NR} /^probe=zone-rest read-back /{r=NR} END{exit !(w && r && w < r)}' "$OUTFILE"; then ok "M5d the write response prints before the read-back"; else no "M5d the write response does not print before the read-back"; fi
 lacks "verdict=pass" "M5d no pass verdict"
@@ -1340,36 +1340,33 @@ MOCK_WRITE_OVERRIDE="$MOV" mrun --profile zone-rest
 assert_rc 0 "M5e a bot_management grant 400 err 6007 -> exit 0 (the rule is settings-json only)"
 has_re 'zones/<zone>/bot_management +authorized \(PUT 400, err 6007 after a 403 control\)' "M5e the bot_management row reads authorized with its code"
 
-# --- M5h: the row text the runbook routes on survives the swap-0b wrapper's filter ---
-# run_scope_probe (archived bootstrap.sh) captures both streams (2>&1) and keeps only
-# lines matching its filter, so each migration row is also a probe=<profile> row line.
-# The filter is read from the wrapper itself, never copied, so narrowing it reds here.
-M5H_BOOT="$TESTDIR/../../../knowledge-base/project/specs/archive/20261120-013510-feat-one-shot-12931-cf-account-migration/bootstrap.sh"
-M5H_RE="$(sed -n "s/^  printf '%s\\\\n' \"\$out\" | grep -E '\\(.*\\)' || true\$/\\1/p" "$M5H_BOOT" 2>/dev/null || true)"
-M5H_CAP="$(grep -c 'out="$(bash "$tool" --profile "$1" --staged 2>&1)"' "$M5H_BOOT" 2>/dev/null || true)"
-assert_eq "M5h the wrapper filter read from bootstrap.sh is the one this block replays" '^(probe=|cf-token-scope: migration)' "$M5H_RE"
-assert_eq "M5h the wrapper captures stdout and stderr together (2>&1), exactly once" 1 "$M5H_CAP"
-m5h_wrap() { cat "$OUTFILE" "$WORK/err.txt" 2>/dev/null | grep -E "${M5H_RE:-^\$NEVER}" || true; }
+# --- M5h: the row text the runbook routes on is a probe=<profile> row line on stdout ---
+# Each migration row is also printed as a whole probe=<profile> row line (mig_report
+# prints to stdout), so a reader that keeps only probe= lines still sees every row.
+# The #12931 migration wrapper that applied that filter was deleted with the migration
+# machinery; these rows read stdout alone (run_out splits the streams), which is
+# stricter than the old merged replay.
+m5h_wrap() { cat "$OUTFILE" 2>/dev/null || true; }
 printf '%s\n' '/zones/[^/]+/settings$|tok-zonesettings-mock|400:{"success":false,"errors":[{"code":6007}]}' >"$MOV"
 MOCK_WRITE_OVERRIDE="$MOV" mrun_out --profile zone-rest
 assert_rc 3 "M5h grant 400 err 6007 -> exit 3"
-if grep -qF 'probe=zone-rest row zones/<zone>/settings -> inconclusive (grant got 400, err 6007' <<<"$(m5h_wrap)"; then ok "M5h the unparsed-grant row survives the wrapper filter"; else no "M5h the unparsed-grant row is dropped by the wrapper filter"; fi
+if grep -qF 'probe=zone-rest row zones/<zone>/settings -> inconclusive (grant got 400, err 6007' <<<"$(m5h_wrap)"; then ok "M5h the unparsed-grant row is a probe= row line on stdout"; else no "M5h the unparsed-grant row is missing from stdout"; fi
 printf '%s\n' '/zones/[^/]+/settings$|tok-botmgmt-mock|400:{"success":false,"errors":[{"code":10000}]}' >"$MOV"
 MOCK_WRITE_OVERRIDE="$MOV" mrun_out --profile zone-rest
 assert_rc 3 "M5h deny control 400 -> exit 3"
-if grep -qF 'probe=zone-rest row zones/<zone>/settings -> inconclusive (deny control CF_API_TOKEN_BOT_MANAGEMENT got 400, not 403' <<<"$(m5h_wrap)"; then ok "M5h the deny-400 row survives the wrapper filter"; else no "M5h the deny-400 row is dropped by the wrapper filter"; fi
+if grep -qF 'probe=zone-rest row zones/<zone>/settings -> inconclusive (deny control CF_API_TOKEN_BOT_MANAGEMENT got 400, not 403' <<<"$(m5h_wrap)"; then ok "M5h the deny-400 row is a probe= row line on stdout"; else no "M5h the deny-400 row is missing from stdout"; fi
 MOCK_ZSET='404:{"success":false,"errors":[{"code":7003}]}' mrun_out --profile zone-rest
 assert_rc 3 "M5h settings control 404 -> exit 3"
-if grep -qF 'probe=zone-rest row zones/<zone>/settings -> inconclusive (settings control not established' <<<"$(m5h_wrap)"; then ok "M5h the no-control row survives the wrapper filter"; else no "M5h the no-control row is dropped by the wrapper filter"; fi
-if grep -qxF 'probe=zone-rest row control: zones/<zone>/settings -> denied (404, err 7003)' <<<"$(m5h_wrap)"; then ok "M5h the failed control row survives the wrapper filter (a 404 advises no re-mint)"; else no "M5h the failed control row is dropped by the wrapper filter, or a 404 advises a re-mint"; fi
+if grep -qF 'probe=zone-rest row zones/<zone>/settings -> inconclusive (settings control not established' <<<"$(m5h_wrap)"; then ok "M5h the no-control row is a probe= row line on stdout"; else no "M5h the no-control row is missing from stdout"; fi
+if grep -qxF 'probe=zone-rest row control: zones/<zone>/settings -> denied (404, err 7003)' <<<"$(m5h_wrap)"; then ok "M5h the failed control row is a probe= row line on stdout (a 404 advises no re-mint)"; else no "M5h the failed control row is missing from stdout, or a 404 advises a re-mint"; fi
 MOCK_ZSET='403:{"success":false,"errors":[{"code":10000}]}' mrun_out --profile zone-rest
 assert_rc 3 "M5h settings control 403 -> exit 3"
 if grep -qxF 'probe=zone-rest row control: zones/<zone>/settings -> denied (403, err 10000; re-mint CF_API_TOKEN_ZONE_SETTINGS)' <<<"$(m5h_wrap)"; then ok "M5h a 403 control row names the key to re-mint"; else no "M5h a 403 control row names no key to re-mint"; fi
-# The denied write row names the grant key to re-mint, and survives the filter.
+# The denied write row names the grant key to re-mint, as a probe= row line on stdout.
 printf '%s\n' '/dns_records$|default-token-xyz789|403:{"success":false,"errors":[{"code":10000}]}' >"$MOV"
 MOCK_WRITE_OVERRIDE="$MOV" mrun_out --profile redirects-dns
 assert_rc 3 "M5h DNS write denied -> exit 3"
-if grep -qxF 'probe=redirects-dns row zones/<zone>/dns_records -> denied (403, err 10000; re-mint CF_API_TOKEN)' <<<"$(m5h_wrap)"; then ok "M5h the denied row survives the wrapper filter and names the grant key"; else no "M5h the denied row is dropped by the wrapper filter or names no key"; fi
+if grep -qxF 'probe=redirects-dns row zones/<zone>/dns_records -> denied (403, err 10000; re-mint CF_API_TOKEN)' <<<"$(m5h_wrap)"; then ok "M5h the denied row is a probe= row line on stdout and names the grant key"; else no "M5h the denied row is missing from stdout or names no key"; fi
 # Happy paths: the exact relayed row set, in order (a missing row plus a duplicate
 # reds here, not only a count), and a row line never reads as the whole-line pass.
 m5h_rows() { m5h_wrap | grep "^probe=$1 row " | sed 's/ -> .*$//'; }
@@ -1388,7 +1385,7 @@ assert_eq "M5h redirects-dns relays 17 rows (2 controls + 6 audit + 9 writes)" 1
 M5H_BLOCK="$(awk '/^# Migration profiles \(#12931/{on=1} on {print} on && /^exit 0$/{e=1} e && /^fi$/{exit}' "$SUT" | sed 's/[[:space:]]#.*$//; /^[[:space:]]*#/d')"
 assert_eq "M5h the migration run block was extracted (non-empty, ends at its fi)" 1 "$(printf '%s\n' "$M5H_BLOCK" | grep -c '^echo "probe=$PROFILE verdict=pass"$' || true)"
 assert_eq "M5h exactly one bare report call in the migration run block (mig_fatal's)" 1 "$(printf '%s\n' "$M5H_BLOCK" | grep -cE '(^|[^_[:alnum:]])report[[:space:]]' || true)"
-if printf '%s\n' "$M5H_BLOCK" | awk '/^mig_fatal\(\) \{/{f=1} f && /(^|[^_[:alnum:]])report[[:space:]]/{hit=1} f && /^\}/{f=0} END{exit hit?0:1}'; then ok "M5h that bare report call is inside mig_fatal"; else no "M5h a bare report call outside mig_fatal drops a row from the wrapper"; fi
+if printf '%s\n' "$M5H_BLOCK" | awk '/^mig_fatal\(\) \{/{f=1} f && /(^|[^_[:alnum:]])report[[:space:]]/{hit=1} f && /^\}/{f=0} END{exit hit?0:1}'; then ok "M5h that bare report call is inside mig_fatal"; else no "M5h a bare report call outside mig_fatal drops a probe= row line"; fi
 
 # --- M5g: an empty 2xx body is named; a key in the response cannot forge a probe line ---
 printf '%s\n' '/zones/[^/]+/settings$|tok-zonesettings-mock|204:' >"$MOV"
@@ -1685,7 +1682,9 @@ else
 fi
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
-MIN_ASSERTIONS=681
+# 681 -> 679 (#12931 Phase 5 cleanup): the two M5h rows that read the deleted migration wrapper (its filter and its
+# 2>&1 capture) left with it; every M5h row assertion stays, now read from stdout alone.
+MIN_ASSERTIONS=679
 if [[ "$((pass + fail))" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s assertions ran, floor is %s\n' "$((pass + fail))" "$MIN_ASSERTIONS" >&2
   exit 1

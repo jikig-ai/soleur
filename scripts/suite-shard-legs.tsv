@@ -2,8 +2,8 @@
 # n=12
 # generated-from-run=incremental
 # generated-from-runs=incremental
-# default-weight-ms=1539
-# generated-at=2026-12-02T08:19:23Z
+# default-weight-ms=1532
+# generated-at=2026-12-02T10:03:03Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
 # runner: scripts/test-all.sh `_shard_selects` (untabled labels hash-fallback)
@@ -703,8 +703,6 @@ tests/scripts/betterstack-ingest-probe	12
 tests/scripts/betterstack-query-archive	2
 tests/scripts/betterstack-read-classify	8
 tests/scripts/betterstack-roundtrip-latency	4
-tests/scripts/cf-account-migrate-gate	10
-tests/scripts/cf-account-migration-bootstrap	2
 tests/scripts/cf-account-migration-runbook	3
 tests/scripts/cf-account-migration-scope	8
 tests/scripts/cf-lb-overlay-gate	11
@@ -790,6 +788,7 @@ tests/scripts/vendor-pin-gate-verdict	12
 tests/scripts/weakness-miner	10
 tests/scripts/web-host-birth-gate	6
 tests/scripts/web-host-replace-gate	11
+tests/scripts/web-platform-plan-time-data	2
 tests/scripts/workspaces-luks-cutover-gate	12
 tests/scripts/workspaces-luks-recut-gate	10
 tests/scripts/write-known-hosts	12
