@@ -100,3 +100,17 @@ Focused evidence green after the fourth round: census `targets=43 reachable_file
 Binding CTO ruling received: complete interprocedural dataflow and OS confinement are not required. The accepted proof class is finite consumer-specific mechanical census plus sandbox path hygiene, with deliberate obfuscation/multi-hop helper laundering explicitly accepted as residual only because mutation tests are not adversarial sandboxes and markdown-only diffs cannot alter the consumer closure. Any concrete current consumer escape, widened allowlist, additional required consumer, or weakened census voids that acceptance.
 
 Remaining before ready: commit/push bookkeeping and shellcheck disposition edit, update PR body evidence/tally, perform final review synthesis/QA skip determination, then ready lifecycle. Full mutation batteries still intentionally not run locally; the ready CI full run is authoritative.
+
+## 2026-12-02 review synthesis and QA determination
+
+Review synthesis is closed at `24788ae77d`. No unresolved P1/P2 remains:
+
+- Original panel P1/P2s were fixed inline across the base-sourced wiring, non-PR constant-fold, true PR-head diff endpoint, executed workflow harness, exact gates/order/matrix pins, affected-edge registration, and census/sandbox isolation rounds.
+- The strict census re-review's concrete glob, shell-copy-spelling, side-effect-import, quoted-concatenation, and composite/multiline adjudication defects were fixed inline at `9e6debd297` plus the follow-on re-export/shellcheck bookkeeping at `24788ae77d`.
+- The remaining formal-interprocedural-dataflow objection is dispositioned by binding CTO ruling as accepted residual, not blocking: mutation tests are path-hygiene CI evidence rather than adversarial OS sandboxes; markdown-only diffs cannot alter the finite consumer closure; deliberate obfuscation/multi-hop laundering is outside the accepted proof class. Any concrete current consumer escape voids that acceptance.
+- Hardlink dependency mutation is a P3 hardening caveat, not a demonstrated current write path. The byte-copy fallback resolves the blocking portability/ diagnosability defects. Dangling-symlink strictness, stale-sandbox reaping, and a post-run dependency-write canary remain non-blocking hardening notes rather than skip-authority defects.
+- Final scan receipt: `SOLEUR_REVIEW_SCAN_GATE ok engine=mixed files=10 rules=324 findings=42 scanned=9 unscannable=0`. The 42 rows are pre-existing `scripts/ci-draft-light.test.sh` SC2015/SC2016 rows also present in the merge-base file; the two rows in edited mutation harnesses were dispositioned inline.
+
+QA determination under `soleur:qa`: the plan's `## Test Scenarios` section is integration-level Given/When/Then prose with no executable `Browser:`, `API verify:`, or `Cleanup:` steps. Per the skill's explicit skip branch, automated dev-server/browser QA is skipped; the executable evidence is the focused workflow/classifier/mutation harness suite above. No UI, production data, payment, auth, or external-service surface is touched.
+
+PR body was updated before ready: title corrected, guard count updated to 77/77, census/affected/mutation-control/scan evidence recorded, and `Filed: #13318, #13321` plus net-issue-flow override justifications added.
