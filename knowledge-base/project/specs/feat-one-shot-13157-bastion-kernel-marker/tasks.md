@@ -22,33 +22,33 @@ read (O3). The PR stays a draft until then.
 
 ## Phase 2: Core Implementation
 
-- [ ] 2.1 Emitter `apps/web-platform/infra/bastion-kernel-marker.sh` (collector logic, `role=bastion`, no `host=`, one anchored grammar regex refusal exit 65, `curl -K -` POST, only 2xx delivered, 402 and others exit 75, `BKM_TEST` seam with `BKM_LINE`, `--config - < <(printf ...)` form from `bastion-heartbeat.sh:69-70`, token charset refusal exit 78).
-- [ ] 2.2 Parity rows in `host-kernel-marker.test.sh` (each inline case runs both programs); `bastion-kernel-marker.test.sh` for transport, refusal and seam rows; tsv rows; `test-affected-paths.sh` mapping.
-- [ ] 2.3 Terraform: `variables.tf` sensitive no-default `bastion_betterstack_logs_token`; `bastion.tf` `bastion_user_data_plain`/`bastion_user_data` locals, `user_data = local.bastion_user_data`, size and header precondition, literal ingest URL local (shape-valid placeholder), derived host, three inputs; tftest stub in `tests/web-hosts-eu-pin.tftest.hcl`; run `terraform-target-parity.test.ts`. Precondition HCL exactly as in the plan (both `nonsensitive()` calls, incl. in `error_message`); confirm with `terraform validate` and a fixture plan.
-- [ ] 2.4 Template `bastion-cloud-init.yml`: script, 0600 env, service (After/Wants network-online and egress) and timer; egress env host; egress timer `5min` (no `AccuracySec`); runcmd `STAGE=kernel_marker_timer` enable after `heartbeat_timer`, first post after `heartbeat_first_beat` with warning stage `kernel_marker_first_post`.
-- [ ] 2.5 `bastion-egress.sh`: amended header rule 2, optional Logs row, `soleur_egress_logs` set (root only, may empty on SKIP), omit an empty element line, stamp still written.
-- [ ] 2.6 `bastion-heartbeat.sh` `MAX_AGE_S=900`; `uptime-alerts.tf` comment to 5-minute.
-- [ ] 2.7 `scripts/lib/betterstack-sources.sh` three `BS_BASTION_*` constants (id, table, s3 table); `betterstack-ingest-parity.test.sh` derives known sids from the lib, floor of three, plus the permanent placeholder sentinel row.
-- [ ] 2.8 `host-state.sh`: literal table pins, explicit `--table/--table-s3` on every read, `SECOND_SOURCES` list, `run_query_isolated`, one bastion read (no control query), decode arm, verdicts observed/stale/silent/invalid-marker/source-unreadable with `read_class`.
-- [ ] 2.9 `host-kernel-cadence-12008.sh`: `CADENCE_DAYS_BASTION=30`, role sets, `cadence_days` arm, header.
+- [x] 2.1 Emitter `apps/web-platform/infra/bastion-kernel-marker.sh` (collector logic, `role=bastion`, no `host=`, one anchored grammar regex refusal exit 65, `curl -K -` POST, only 2xx delivered, 402 and others exit 75, `BKM_TEST` seam with `BKM_LINE`, `--config - < <(printf ...)` form from `bastion-heartbeat.sh:69-70`, token charset refusal exit 78).
+- [x] 2.2 Parity rows in `host-kernel-marker.test.sh` (each inline case runs both programs); `bastion-kernel-marker.test.sh` for transport, refusal and seam rows; tsv rows; `test-affected-paths.sh` mapping.
+- [x] 2.3 Terraform: `variables.tf` sensitive no-default `bastion_betterstack_logs_token`; `bastion.tf` `bastion_user_data_plain`/`bastion_user_data` locals, `user_data = local.bastion_user_data`, size and header precondition, literal ingest URL local (shape-valid placeholder), derived host, three inputs; tftest stub in `tests/web-hosts-eu-pin.tftest.hcl`; run `terraform-target-parity.test.ts`. Precondition HCL exactly as in the plan (both `nonsensitive()` calls, incl. in `error_message`); confirm with `terraform validate` and a fixture plan.
+- [x] 2.4 Template `bastion-cloud-init.yml`: script, 0600 env, service (After/Wants network-online and egress) and timer; egress env host; egress timer `5min` (no `AccuracySec`); runcmd `STAGE=kernel_marker_timer` enable after `heartbeat_timer`, first post after `heartbeat_first_beat` with warning stage `kernel_marker_first_post`.
+- [x] 2.5 `bastion-egress.sh`: amended header rule 2, optional Logs row, `soleur_egress_logs` set (root only, may empty on SKIP), omit an empty element line, stamp still written.
+- [x] 2.6 `bastion-heartbeat.sh` `MAX_AGE_S=900`; `uptime-alerts.tf` comment to 5-minute.
+- [x] 2.7 `scripts/lib/betterstack-sources.sh` three `BS_BASTION_*` constants (id, table, s3 table); `betterstack-ingest-parity.test.sh` derives known sids from the lib, floor of three, plus the permanent placeholder sentinel row.
+- [x] 2.8 `host-state.sh`: literal table pins, explicit `--table/--table-s3` on every read, `SECOND_SOURCES` list, `run_query_isolated`, one bastion read (no control query), decode arm, verdicts observed/stale/silent/invalid-marker/source-unreadable with `read_class`.
+- [x] 2.9 `host-kernel-cadence-12008.sh`: `CADENCE_DAYS_BASTION=30`, role sets, `cadence_days` arm, header.
 
 ## Phase 3: Testing
 
-- [ ] 3.1 `bastion.test.sh`: write_files list, `UNITS`, interval order with 60 s slack, moved pins (grace stays 1200), pins on the two `bastion.tf` user_data lines, stored BUDGET and round trip, env modes, egress rows under a `getent` stub (Logs SKIP writes the stamp, Sentry failure dies), one mutation row driving the lint's optional-row rule.
-- [ ] 3.2 `bastion-runcmd-rehearsal.test.sh`: plaintext `render()`, stored bytes at the seed copy via Terraform `base64gzip()`, anchors (incl. `kernel_marker_timer` and the warning stage's non-fatal shape), units 4 to 5, Logs stub host, one boot with the first-POST assertion.
-- [ ] 3.3 `bastion-lint.py`: one-optional-row check (and set names if pinned).
-- [ ] 3.4 `host-state.test.sh`: bastion rows (observed, stale, silent, invalid-marker, source-unreadable per `read_class`), isolation, decoy `BS_TABLE`, forge rows, table parity, census arm flip with bake/enable/parity findings and mutation rows.
-- [ ] 3.5 `host-kernel-cadence-12008.test.sh`: count 5, M20/M21 rewritten, tie case, 31-day bastion `review-needed`.
+- [x] 3.1 `bastion.test.sh`: write_files list, `UNITS`, interval order with 60 s slack, moved pins (grace stays 1200), pins on the two `bastion.tf` user_data lines, stored BUDGET and round trip, env modes, egress rows under a `getent` stub (Logs SKIP writes the stamp, Sentry failure dies), one mutation row driving the lint's optional-row rule.
+- [x] 3.2 `bastion-runcmd-rehearsal.test.sh`: plaintext `render()`, stored bytes at the seed copy via Terraform `base64gzip()`, anchors (incl. `kernel_marker_timer` and the warning stage's non-fatal shape), units 4 to 5, Logs stub host, one boot with the first-POST assertion.
+- [x] 3.3 `bastion-lint.py`: one-optional-row check (and set names if pinned).
+- [x] 3.4 `host-state.test.sh`: bastion rows (observed, stale, silent, invalid-marker, source-unreadable per `read_class`), isolation, decoy `BS_TABLE`, forge rows, table parity, census arm flip with bake/enable/parity findings and mutation rows.
+- [x] 3.5 `host-kernel-cadence-12008.test.sh`: count 5, M20/M21 rewritten, tie case, 31-day bastion `review-needed`.
 - [ ] 3.6 Run every touched suite, `lint-orphan-test-suites.sh`, the preflight discoverability G1 test (baseline 105), C4 tests, `lint-encryption-posture.py`, `lint-guard-contract.py`, `lint-infra-no-human-steps.py`, markdownlint.
 
 ## Phase 4: Docs and records
 
-- [ ] 4.1 ADR-327 addendum (#13157), ADR-322 addendum (host list), ADR-198 one line.
-- [ ] 4.2 `model.c4`: bastion container text, :643 founder edge, :1078 heartbeat edge, new marker edge.
-- [ ] 4.3 `encryption-posture-ledger.json`: amended store row (token, 0600 file, gzip note, `reevaluate_when`) and new in_transit row.
-- [ ] 4.4 Runbooks (`bastion-host.md`, `host-kernel-patch-cadence.md` with the exit-3 window, `workspaces-luks-cutover-6604.md`, `betterstack-log-query.md` with the new connection id), cve-exposure `SKILL.md` and component map. Fix the `betterstack-log-query.md` re-mint snippet (~:760-763) to `-K -`; add the new connection id beside 424104.
-- [ ] 4.5 `expenses.md` dated note (amount unchanged).
-- [ ] 4.6 File the dead-man heartbeat follow-up issue, milestoned with #12867 (T7); it filters on the `SOLEUR_HOST_KERNEL` prefix and never counts a probe row.
+- [x] 4.1 ADR-327 addendum (#13157), ADR-322 addendum (host list), ADR-198 one line.
+- [x] 4.2 `model.c4`: bastion container text, :643 founder edge, :1078 heartbeat edge, new marker edge.
+- [x] 4.3 `encryption-posture-ledger.json`: amended store row (token, 0600 file, gzip note, `reevaluate_when`) and new in_transit row.
+- [x] 4.4 Runbooks (`bastion-host.md`, `host-kernel-patch-cadence.md` with the exit-3 window, `workspaces-luks-cutover-6604.md`, `betterstack-log-query.md` with the new connection id), cve-exposure `SKILL.md` and component map. Fix the `betterstack-log-query.md` re-mint snippet (~:760-763) to `-K -`; add the new connection id beside 424104.
+- [x] 4.5 `expenses.md` dated note (amount unchanged).
+- [x] 4.6 File the dead-man heartbeat follow-up issue, milestoned with #12867 (T7); it filters on the `SOLEUR_HOST_KERNEL` prefix and never counts a probe row. Filed as #13401 (code-simplicity CONCUR; net flow 0).
 - [ ] 4.7 After the connection stage, file the soak-gated deletion follow-up for connection 424104 and its predecessor, milestoned with #12867 (S3).
 
 ## Phase 5: Hold, fill, merge gates, owner-gated replace
