@@ -177,6 +177,7 @@ reconcile arm covers only the alert's own health, not its firings.
   guard. ADR-198's premise — "no other Better Stack provider exists in the Terraform registry" —
   is therefore stale; it is **not** amended here (amending an ADR about a resource this decision
   does not adopt is text for its own sake), and #8124 owns the decision.
+  [Status 2026-12-02 (PR 13338): decided at #8124: declined; see the ADR-198 addendum of 2026-12-02.]
 - **Host-key pinning on the SSH bridge stays a recorded exception (#8125).** The probe reuses the
   pre-existing `cf-tunnel-ssh-bridge` connection verbatim (TOFU, non-persistent `known_hosts`);
   identity rests on Cloudflare Access gating the tunnel. Unchanged by this decision.

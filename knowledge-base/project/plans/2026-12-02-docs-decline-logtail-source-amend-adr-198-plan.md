@@ -538,21 +538,21 @@ Copy the commands from the fenced blocks: they contain bare backticks and em das
 
 ### Pre-merge
 
-- [ ] **AC1:** the addendum heading exists exactly once and is the last `## ` heading in the file.
+- [x] **AC1:** the addendum heading exists exactly once and is the last `## ` heading in the file.
 
   ```bash
   grep -c '^## Addendum — 2026-12-02 (#8124): provider premise corrected and decided' "$ADR198"   # 1
   grep '^## ' "$ADR198" | tail -1                                                                  # that heading
   ```
 
-- [ ] **AC2:** the mandated sentence is present byte-for-byte. Each command prints `1`.
+- [x] **AC2:** the mandated sentence is present byte-for-byte. Each command prints `1`.
 
   ```bash
   grep -cF 'this repo declines it for ingest tokens while the provider leaves `token` non-Sensitive (verified at v11.5.0; upstream BetterStackHQ/terraform-provider-logtail PR 121 open since 2026-07-20)' "$ADR198"
   grep -cF 'Per-host Logs sources stay out-of-band API mints held in sensitive Terraform variables, recorded as an IaC gap, until a provider release marks the token Sensitive.' "$ADR198"
   ```
 
-- [ ] **AC3:** the repointed italic note names the new addendum. The first command prints `1` and
+- [x] **AC3:** the repointed italic note names the new addendum. The first command prints `1` and
   the second prints `0`.
 
   ```bash
@@ -560,14 +560,14 @@ Copy the commands from the fenced blocks: they contain bare backticks and em das
   grep -c 'is #8124\.\*$' "$ADR198"
   ```
 
-- [ ] **AC4:** the ADR-218 annotation is present. It prints `1`, and the match sits inside the
+- [x] **AC4:** the ADR-218 annotation is present. It prints `1`, and the match sits inside the
   `logtail_source` is-not-adopted Consequences bullet.
 
   ```bash
   grep -cF 'decided at #8124: declined; see the ADR-198 addendum of 2026-12-02' "$ADR218"
   ```
 
-- [ ] **AC5:** no stale claim remains under the infra root, and both edited files point at the
+- [x] **AC5:** no stale claim remains under the infra root, and both edited files point at the
   addendum. The first command prints nothing. The second prints `1` for both `inngest.tf` and
   `variables.tf`.
 
@@ -576,16 +576,16 @@ Copy the commands from the fenced blocks: they contain bare backticks and em das
   grep -c 'ADR-198 addendum 2026-12-02' apps/web-platform/infra/inngest.tf apps/web-platform/infra/variables.tf
   ```
 
-- [ ] **AC6:** the `.tf` diff is prose-only. The command prints nothing, and the diff touches
+- [x] **AC6:** the `.tf` diff is prose-only. The command prints nothing, and the diff touches
   exactly `inngest.tf` and `variables.tf`.
 
   ```bash
   git diff -U0 origin/main...HEAD -- 'apps/web-platform/infra/*.tf' | grep -E '^[+-][^+-]' | grep -vE '^[+-][[:space:]]*#' | grep -vE '^[+-][[:space:]]*description[[:space:]]*='
   ```
 
-- [ ] **AC7:** the Phase 6 `terraform` subshell passes, and `.terraform.lock.hcl` is unchanged.
-- [ ] **AC8:** every remaining Phase 6 command exits 0.
-- [ ] **AC9:** the deferral issue is open and has:
+- [x] **AC7:** the Phase 6 `terraform` subshell passes, and `.terraform.lock.hcl` is unchanged.
+- [x] **AC8:** every remaining Phase 6 command exits 0.
+- [x] **AC9:** the deferral issue is open and has:
   - the PR 121 trigger;
   - the line `Mandated-By: wg-when-deferring-a-capability-create-a`;
   - `Ref #8124`;

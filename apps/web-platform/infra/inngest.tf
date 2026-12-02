@@ -487,10 +487,10 @@ resource "doppler_secret" "inngest_consumer_url" {
 # to Better Stack Logs, which has a first-class Vector integration.
 # Strategic consolidation question tracked in issue #4273.
 #
-# IaC gap: the `betterstackhq/better-uptime` Terraform provider (v0.20.17)
-# does NOT yet expose a `telemetry_logging_source` resource — the
-# Telemetry/Logs product is a separate product from Uptime and not yet
-# covered by the provider. Provisioned out-of-band 2026-05-21 via
+# IaC gap: the `betterstackhq/better-uptime` provider has no Logs-source
+# resource, and `BetterStackHQ/logtail`'s `logtail_source` is declined for
+# ingest tokens (ADR-198 addendum 2026-12-02, #8124).
+# Provisioned out-of-band 2026-05-21 via
 # Playwright MCP automation against the Better Stack dashboard:
 #   source name: soleur-inngest-vector-prd
 #   source id:   2457081
