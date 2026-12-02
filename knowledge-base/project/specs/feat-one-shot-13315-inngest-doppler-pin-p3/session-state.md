@@ -34,6 +34,8 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan; CTO, dhh, kieran, code-simp
 - g1m1 took 233s under host load 60 (rerun 10s); not a suite regression.
 
 ## Operator Constraints
-- ci-is-the-gate: operator 2026-12-02 "shall we rely on CI instead?" after the local affected gate ran >600s under host load ~60; suites for both changed files already green locally
 - Never run inngest-host-replace or op=resume; operator's explicit go is required for either (another session owns that replace).
 run_health_dir: .soleur/runs/feat-one-shot-13315-inngest-doppler-pin-p3-20261202T101442Z
+
+### Gate note
+- Operator asked to rely on CI (2026-12-02). battery-owed refused: the diff touches the infra surface, which has no required CI check (#6480), so the local infra shard stays the blocking gate. Token removed; local gate re-run.
