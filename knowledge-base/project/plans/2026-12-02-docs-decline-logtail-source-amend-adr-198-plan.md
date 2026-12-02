@@ -538,7 +538,7 @@ Copy the commands from the fenced blocks: they contain bare backticks and em das
 
 ### Pre-merge
 
-- [x] **AC1:** the addendum heading exists exactly once and is the last `## ` heading in the file.
+- [x] **AC1:** the addendum heading exists exactly once and is the last level-2 heading in the file.
 
   ```bash
   grep -c '^## Addendum — 2026-12-02 (#8124): provider premise corrected and decided' "$ADR198"   # 1

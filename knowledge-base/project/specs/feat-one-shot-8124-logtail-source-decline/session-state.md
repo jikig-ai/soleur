@@ -31,3 +31,18 @@ run_health_dir: .soleur/runs/feat-one-shot-8124-logtail-source-decline-20261202T
 - constraint: Rules never SSH never read a live secret or doppler.json never git stash leave .mcp.json, the stray file 0 and doppler.json alone do not touch PRs 13154, 13169.
 - constraint: Ref, never Closes, for 12867, 9421, 12008.
 - constraint: no production dispatch without the owners typed go naming the exact command.
+
+### Fix round 1 (since 1b82cc1a68, fix commit 98b84fa9cc) — dedup ledger
+
+| raw finding | canonical defect key | reporting seat(s) | disposition |
+|---|---|---|---|
+| rotation-procedure label unmarked in place (both seats) | stale-twin: ADR-198 §2 rotation label | agent-native-reviewer, code-quality-analyst | fixed: in-place italic marker |
+| skill bullet vague: sibling ADRs, schema check | skill-bullet: non-executable phrasing | agent-native-reviewer | fixed: git grep + related_adrs + providers schema jq |
+| skill bullet mis-attributes the three P2s | prose-claim: P2 attribution | code-quality-analyst | fixed |
+| learning: "real leak is drift" reads as only leak | prose-claim: leak scope | code-quality-analyst | fixed |
+| plan:541 MD038 | lint: code span with space | agent-native-reviewer | fixed |
+| PR body ADR-218 marker description stale | pr-body drift | code-quality-analyst | fixed in body |
+| fdaaeaedae body keyword closes #13157 on squash (COMMIT_MESSAGES) | merge-time auto-close | code-quality-analyst | fixed at merge: auto-merge armed with a clean `--body-file` (rewording would move the reviewed SHAs fdaaeaedae/1b82cc1a68) |
+| terraform-architect cross-ref (optional) | scope | agent-native-reviewer | wontfix: the defect arises in ADR prose, which the architecture skill owns |
+
+dedup: 8 raw → 8 unique

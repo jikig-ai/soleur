@@ -19,7 +19,7 @@ italic note the brief named. The review panel (5 of 5 seats) found two classes:
    resource "would also print [the token] in plan text on a destroy, a replace or
    an in-place change". That is wrong for one case and incomplete for two. An
    in-place change to *another* attribute shows the unchanged token hidden. A
-   create shows `(known after apply)`. The real leak is the drift section's
+   create shows `(known after apply)`. The in-place leak that does exist is the drift section's
    `"old" -> "new"` line, and that is the exact shape #13337's mask misses. The
    data-source path to plan text was also missing: a data source's token loses the
    variable's `sensitive = true` mark, so any resource argument it feeds prints it.
@@ -48,6 +48,8 @@ Review commit fdaaeaedae:
   restores the version anchor.
 - Cited the 2021-06-23 first release and the `d5ef709b47` adoption commit instead
   of asserting either.
+- At the fix round, marked the rotation-procedure label in place. The first
+  commit had only reinterpreted it in the addendum's "What stays" paragraph.
 
 ## Key Insight
 

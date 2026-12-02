@@ -339,6 +339,9 @@ post-Doppler stage would go on presenting the revoked token and 401. An apply is
 action that turns a zero-downtime rotation into a destructive replace of the host holding every
 connected user's source.
 
+*Label superseded by the 2026-12-02 addendum (#8124): "until a provider exists" now means until
+`logtail_source` is adopted (#13341). The procedure below stays current.*
+
 The three writes are independent and none of them is `terraform apply`:
 
 1. **Mint** — `POST /api/v2/sources` (or the dashboard) for a fresh token on source `2734275`.
