@@ -3167,6 +3167,11 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // (`bash scripts/followthroughs/sentry-uptime-billing-12911.sh`) reads GET /api/0/customers/jikigai-eu/ with
   // SENTRY_ACTIONS_RO_TOKEN (Sentry org:read). NO SUBSTITUTE: Sentry serves billing usage only behind an authenticated
   // org-scoped token; no unauthenticated endpoint exposes it. Genuine.
+  // 103 -> 104 on 2026-12-02 (#13113, PR #13154 bastion heartbeat; merged with main where #12911's re-read took 103): the new entry is
+  // `2026-11-29-feat-bastion-better-stack-heartbeat-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`arm-heartbeats.sh --status
+  // soleur-bastion-prd`) reads one monitor through the Better Stack API with BETTERSTACK_API_TOKEN_READONLY.
+  // NO SUBSTITUTE: a heartbeat's live state has no unauthenticated read. Genuine.
   // 104 -> 105 on 2026-12-02 (#12742, op=archive-stale-apps; re-derived from origin/main, where #13154 took 104): the new entry is
   // `2026-12-02-feat-inngest-archive-stale-apps-op-plan.md`. PLACEMENT: a correctly-indented child of its
   // `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`bash scripts/betterstack-query.sh --since 24h

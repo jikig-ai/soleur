@@ -177,6 +177,8 @@ reconcile arm covers only the alert's own health, not its firings.
   guard. ADR-198's premise — "no other Better Stack provider exists in the Terraform registry" —
   is therefore stale; it is **not** amended here (amending an ADR about a resource this decision
   does not adopt is text for its own sake), and #8124 owns the decision.
+  *Updated 2026-12-02 (PR #13338): #8124 declined `logtail_source` for ingest tokens; see the
+  ADR-198 addendum of 2026-12-02.*
 - **Host-key pinning on the SSH bridge stays a recorded exception (#8125).** The probe reuses the
   pre-existing `cf-tunnel-ssh-bridge` connection verbatim (TOFU, non-persistent `known_hosts`);
   identity rests on Cloudflare Access gating the tunnel. Unchanged by this decision.
@@ -206,12 +208,12 @@ reconcile arm covers only the alert's own health, not its firings.
 
 ## References
 
-- #8097 (this decision), #8073 (the emitters), #7898 §2 (parent), #8124 (`logtail_source`
-  deferral), #8125 (host-key pinning deferral), #6616 (web-1 `host_name` stale render), #7884
+- #8097 (this decision), #8073 (the emitters), #7898 §2 (parent), #8124 (`logtail_source`:
+  declined 2026-12-02; re-trigger #13341), #8125 (host-key pinning deferral), #6616 (web-1 `host_name` stale render), #7884
   (unmanaged monitor precedent), #6291 (ADR-096 poller precedent), #5566 (coverage guard), #7539
   (SSH green-skip channel).
 - ADR-096 (amended: the provider-gap sentence), ADR-172 §2 (readback rule), ADR-197 (a zero is
-  not absence), ADR-198 (stale premise, owned by #8124), ADR-130 (credential coverage probe).
+  not absence), ADR-198 (premise amended 2026-12-02 by its #8124 addendum), ADR-130 (credential coverage probe).
 - Provider: `github.com/BetterStackHQ/terraform-provider-logtail` v11.2.0 —
   `docs/resources/exploration.md`, `exploration_alert.md`; `internal/provider/alert_shared.go`,
   `resource_source.go`. Vendor: `betterstack.com/docs/logs/api/getting-started/` (global tokens

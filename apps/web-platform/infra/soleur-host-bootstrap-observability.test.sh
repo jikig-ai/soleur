@@ -438,7 +438,7 @@ done
 #
 # The rows above prove the reader and the library work and that the job names them. None proves
 # the job CALLS them on the outcome that matters: a verify step whose `if:` drops the failed-apply
-# arm leaves a half-applied, unverified bastion running with no heartbeat (#12879), and every
+# arm leaves a half-applied, unverified bastion running with no armed heartbeat (#12879), and every
 # library suite stays green (review, pattern P2-1: both that mutation and a 10-minute timeout
 # survived five suites). Each row reads the COMMENT-STRIPPED job block and anchors on a whole line,
 # so a comment or a second, unrelated occurrence cannot satisfy it. Each step is scoped from its own

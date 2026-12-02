@@ -549,6 +549,7 @@ AFFECTED_PLUGINS_SOLEUR_SKILLS_COMMUNITY_TEST_COMMUNITY_ARGV_TEST_SH_PATHS=(
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 AFFECTED_PLUGINS_SOLEUR_SKILLS_CVE_EXPOSURE_TEST_HOST_STATE_TEST_SH_PATHS=(
+  "apps/web-platform/infra/bastion-cloud-init.yml"
   "apps/web-platform/infra/ci-deploy.sh"
   "apps/web-platform/infra/cloud-init-registry.yml"
   "apps/web-platform/infra/inngest-bootstrap.sh"
@@ -5351,10 +5352,12 @@ AFFECTED_SCRIPTS_HOST_TCP_EXPOSURE_PATHS=(
 )
 # scripts/host-kernel-cadence-12008 (#12008): its hygiene section reads the cadence runbook, the exposure suite and
 # the server name values in the infra Terraform, and its contract case reads the reader's role table and column
-# header; the probe itself is reached by the name-stem convention.
+# header; its bastion tie case (#13113) reads the exposure suite's census exemption; the probe itself is
+# reached by the name-stem convention.
 AFFECTED_SCRIPTS_HOST_KERNEL_CADENCE_12008_PATHS=(
   "scripts/followthroughs/host-kernel-cadence-12008.sh"
   "plugins/soleur/skills/cve-exposure/scripts/host-state.sh"
+  "plugins/soleur/skills/cve-exposure/test/host-state.test.sh"
   "scripts/betterstack-query.sh"
   "scripts/lib/betterstack-read-classify.sh"
   "scripts/lib/test-affected-paths.sh"
@@ -5379,15 +5382,20 @@ AFFECTED_TESTS_SCRIPTS_RELAY_INNGEST_WRITE_TOKEN_12158_PATHS=(
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
-# tests/scripts/cf-account-migration-bootstrap — the #12931 Doppler bootstrap suite, which finds bootstrap.sh
-# by glob (CTO ruling D11); the glob also matches the spec directory after archive-kb moves it.
-AFFECTED_TESTS_SCRIPTS_CF_ACCOUNT_MIGRATION_BOOTSTRAP_PATHS=(
-  "glob:knowledge-base/project/specs/*feat-one-shot-12931-cf-account-migration/bootstrap.sh"  # real read: the script under test
-  "plugins/soleur/scripts/lib/operator-script.sh"
-  "plugins/soleur/hooks/operator-stage-approval.sh"
-  "plugins/soleur/test/lib/git-fixture-env.sh"
+# tests/scripts/cf-account-migration-scope — the deploy-channel narrow-load check (12) of #9294, which outlived the
+# #12931 migration machinery (Phase 5 cleanup). It walks every workflow and action under .github/ and runs the
+# infra-credentials load body, so its edge is the whole .github YAML tree (#13303 tracks the rename).
+AFFECTED_TESTS_SCRIPTS_CF_ACCOUNT_MIGRATION_SCOPE_PATHS=(
+  ".github/"  # real read: the analyzer walks every workflow and action.yml, and A12-token reads every file under .github
   "scripts/lib/test-affected-paths.sh"
-  "tests/scripts/test-cf-account-migration-bootstrap.sh"
+  "tests/scripts/test-cf-account-migration-scope.sh"
+)
+# tests/scripts/web-platform-plan-time-data — no data "http"/"external" and no .tf.json in the web-platform root or its
+# modules (#13300 review, CTO ruling R1). It scans every *.tf at the root and under modules/**, so its edge is the root.
+AFFECTED_TESTS_SCRIPTS_WEB_PLATFORM_PLAN_TIME_DATA_PATHS=(
+  "apps/web-platform/infra/"  # real read: every root and modules/** .tf file, and any .tf.json there
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-web-platform-plan-time-data.sh"
 )
 # tests/scripts/cf-old-login-token-remint-bootstrap — the #12931 Phase 5 token-slice bootstrap suite, which finds
 # bootstrap.sh by glob (CTO ruling F11); the glob also matches the spec directory after archive-kb moves it.
@@ -5413,10 +5421,24 @@ AFFECTED_TESTS_SCRIPTS_CF_OLD_LOGIN_TOKEN_REMINT_BROWSER_PATHS=(
 # tests/scripts/cf-account-migration-runbook — runbook-content assertions for #12931 (CTO rulings D4, D5).
 AFFECTED_TESTS_SCRIPTS_CF_ACCOUNT_MIGRATION_RUNBOOK_PATHS=(
   "knowledge-base/engineering/operations/runbooks/cloudflare-account-migration.md"  # real read: the runbook text
-  "glob:knowledge-base/project/specs/*feat-one-shot-12931-cf-account-migration/bootstrap.sh"  # real read: the stage table
   "plugins/soleur/skills/cf-token-scope/scripts/cf-token-scope.sh"
   "scripts/lib/test-affected-paths.sh"
   "tests/scripts/test-cf-account-migration-runbook.sh"
+)
+
+# Declared because d4_row reads sibling files by a `sed` argument, which derives no edge: an edit to the
+# zone or account constant there must select the row that checks it (#13300 fix round).
+AFFECTED_TESTS_SCRIPTS_CF_LB_OVERLAY_GATE_PATHS=(
+  ".github/workflows/cf-lb-overlay.yml"
+  "apps/web-platform/infra/cloudflare-lb.tf"
+  "apps/web-platform/infra/variables.tf"
+  "plugins/soleur/skills/cf-token-scope/scripts/cf-token-scope.sh"
+  "scripts/followthroughs/ga-lb-pool-soak-6027.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/lib/cf-lb-overlay-gate.sh"
+  "tests/scripts/lib/plan-gate-preamble.sh"
+  "tests/scripts/lib/tf-redact-random-ids.sh"
+  "tests/scripts/test-cf-lb-overlay-gate.sh"
 )
 
 # plugins/soleur/test/seat-liveness.test.sh (#12524) — carries "liveness" in its label, so the

@@ -577,31 +577,6 @@ variable "cf_zone_dnssec_enabled" {
   }
 }
 
-# Gates the import blocks in cf-account-migration-imports.tf. Production default is true.
-# It exists because mock_provider does NOT mock `import`: Terraform performs the import
-# read against the real provider even under `terraform test`, so the tftest sets it false
-# (the same reason the retired adopt_seo_config_entrypoint existed).
-variable "cf_migration_imports_enabled" {
-  description = "Enable the #12931 import blocks (cf-account-migration-imports.tf). Tests set false; production keeps true until the cleanup PR deletes the file."
-  type        = bool
-  default     = true
-}
-
-# The app record's import pulls the tunnel into the plan (its content is web-1's IPv4 and
-# hcloud_server.web renders the tunnel token), so it belongs to the tunnel phase. CTO ruling D9
-# locked it off with a validation that PR2 deletes (CTO ruling 2026-11-25 amends D9 for this flag);
-# the default stays false, so only the tunnel plan of scripts/cf-account-migrate-job.sh, which passes
-# -var=cf_migration_import_app=true, adopts it. A Doppler CF_MIGRATION_IMPORT_APP key would reach every
-# routine plan through the tf-var transformer; what stops it importing the record is
-# scripts/cf-account-migration-complete.sh, run by .github/actions/infra-credentials, which halts every
-# routine apply until the app record is in state with non-empty content (after that the import is a
-# no-op). tests/scripts/test-cf-account-migrate-gate.sh row D9a keeps the record import class.
-variable "cf_migration_import_app" {
-  description = "Enable the cloudflare_record.app import. Set only by the #12931 tunnel-phase plan."
-  type        = bool
-  default     = false
-}
-
 variable "webhook_deploy_secret" {
   description = "HMAC shared secret for webhook deploy authentication"
   type        = string
@@ -796,7 +771,7 @@ variable "betterstack_logs_token" {
 }
 
 variable "git_data_betterstack_logs_token" {
-  description = "Write-only Better Stack Logs ingest token for git-data's OWN source (2734275, soleur-git-data-prd, platform http, eu-central-1a, 90d retention) — NOT the shared 2457081 credential its four siblings use. Split out by #7772 item 1: the shared token fans out to the Inngest bake, the zot registry's Doppler secret and the web host's Vector sink, so a git-data metadata leak forced a rotation that darkened two other shippers and cost two host replaces. A dedicated source shrinks forged-row blast radius to git-data's own stream and satisfies leg (3) of ADR-198's capability test, which was the open residual. Published to Doppler soleur/prd_terraform as TF_VAR_git_data_betterstack_logs_token (--name-transformer tf-var). NO default (hr-tf-variable-no-operator-mint-default). Minted 2026-09-03 via POST /api/v2/sources — the `betterstackhq/better-uptime` provider still exposes no Logs-source resource (inngest.tf's IaC gap), so this is the same out-of-band provision that source 2457081 took, recorded rather than claimed; the ADR-198 amendment carries the rotation procedure."
+  description = "Write-only Better Stack Logs ingest token for git-data's OWN source (2734275, soleur-git-data-prd, platform http, eu-central-1a, 90d retention) — NOT the shared 2457081 credential its four siblings use. Split out by #7772 item 1: the shared token fans out to the Inngest bake, the zot registry's Doppler secret and the web host's Vector sink, so a git-data metadata leak forced a rotation that darkened two other shippers and cost two host replaces. A dedicated source shrinks forged-row blast radius to git-data's own stream and satisfies leg (3) of ADR-198's capability test, which was the open residual. Published to Doppler soleur/prd_terraform as TF_VAR_git_data_betterstack_logs_token (--name-transformer tf-var). NO default (hr-tf-variable-no-operator-mint-default). Minted 2026-09-03 via POST /api/v2/sources — not Terraform-managed (inngest.tf's IaC gap; ADR-198 addendum 2026-12-02), so this is the same out-of-band provision that source 2457081 took, recorded rather than claimed; ADR-198's 2026-09-03 addendum carries the rotation procedure."
   type        = string
   sensitive   = true
 }

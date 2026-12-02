@@ -74,7 +74,7 @@
 #          host_creates: int, non_terraform_data_deletes: int,
 #          luks_passphrase_rotations: int, relay_hello_key_changes: int,
 #          deploy_policy_changes: int, deploy_policy_unsafe: int,
-#          access_token_stray_forgets: int, …}.
+#          access_token_stray_forgets: int, tunnel_creates: int, …}.
 # Every key past the first three is ADDITIVE; the first three are byte-unchanged
 # so the manual-rerun consumer that reads only them keeps working. host_creates
 # has TWO workflow readers: the `apply` job (#6416) and apply-deploy-pipeline-fix.yml
@@ -247,9 +247,9 @@ def destroyed_at($addr):
 # without ids a planned deploy update is unsafe (fail-closed), which is why only the apply step's
 # deploy_policy_counts output feeds deploy_policy_gate.
 #
-# A ROUTINE APPLY NEVER BIRTHS OR REMOVES A GATED ADDRESS (#12937 ruling, 2026-11-23). ADR-329's `tunnel`
-# phase of cf-account-migrate forgets these addresses and creates them on the new account, under its own
-# gate (tests/scripts/lib/cf-account-migrate-gate.sh), which does not read these counters. So on this path
+# A ROUTINE APPLY NEVER BIRTHS OR REMOVES A GATED ADDRESS (#12937 ruling, 2026-11-23). The #12931 tunnel
+# phase (done 2026-11-28, PR #12958; ADR-329) forgot and recreated these addresses on the new account under
+# its own gate, which did not read these counters. So on this path
 # only a no-op or an in-place update in the committed shape is admissible: a create means state lost the
 # entry or the account id flipped ahead of the phase, and a delete, forget or replace opens the host.
 def deploy_policy_addr: "cloudflare_zero_trust_access_policy.deploy_service_token";
@@ -520,6 +520,25 @@ def access_family_unsafe:
     [ .resource_changes[]?
       | select(.type == "hcloud_server")
       | select(.change.actions? | index("create")) ]
+    | length
+  ),
+
+  # (#13300 review, CTO ruling R2) A CREATE of the Cloudflare tunnel or its config on the per-merge apply path.
+  # The tunnel was recreated on the Soleur account by the #12931 tunnel phase (ADR-329 Decision 5), whose gated job
+  # and state-reading predicate were deleted in the Phase 5 cleanup. A tunnel token reaches a host only through
+  # create-time user_data, so a NEW tunnel here mints a tunnel no running cloudflared holds a token for, and the
+  # config create points the deploy/ssh/registry hostnames at it: the deploy webhook and CI SSH go dark. A planned
+  # create means state lost the entry (a state restore or `state rm`) or the ids moved; it is never routine.
+  # `index("create")` counts ["create"], ["delete","create"] and ["create","delete"]: a replace births a new tunnel
+  # too. Read OUTSIDE the destroy_count sum by the apply job, so `[ack-destroy]` cannot reach its HALT (a replace
+  # also trips resource_deletes, and acking an unrelated delete would ack the rebirth with it). Only
+  # `[skip-web-platform-apply]` bypasses it, by never reaching the step. Type-scoped, so a module or indexed address
+  # counts. Residual (state restored to the OLD zone ids) is in ADR-329's 2026-12-02 amendment.
+  tunnel_creates: (
+    [ .resource_changes[]?
+      | select(.type == "cloudflare_zero_trust_tunnel_cloudflared"
+            or .type == "cloudflare_zero_trust_tunnel_cloudflared_config")
+      | select((.change.actions? // []) | index("create")) ]
     | length
   ),
 
