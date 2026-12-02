@@ -55,3 +55,15 @@ BS_GIT_DATA_SOURCE_ID="2734275"
 BS_GIT_DATA_TABLE="t520508_soleur_git_data_prd_logs"
 BS_GIT_DATA_TABLE_S3="t520508_soleur_git_data_prd_s3"
 BS_GIT_DATA_INGEST_URL="https://s${BS_GIT_DATA_SOURCE_ID}.eu-central-1a.betterstackdata.com/"
+
+# ── The BASTION source (#13157) ──────────────────────────────────────────────────────────────
+# Single-tenant: soleur-bastion-logs-prd (team 520508, platform http, eu-central-1a, 90 d). Its one
+# writer is the bastion's kernel-marker emitter (apps/web-platform/infra/bastion-kernel-marker.sh,
+# a direct POST: the bastion ships no Vector), and its one reader is
+# plugins/soleur/skills/cve-exposure/scripts/host-state.sh's isolated bastion read. The ingest URL
+# lives only as the bastion.tf local (no script reads it); the ingest-parity host scan ties that
+# literal to this id. Minted by the #13157 bootstrap.sh mint stage; until then all three values are
+# shape-valid placeholders and scripts/betterstack-ingest-parity.test.sh's sentinel row is red.
+BS_BASTION_SOURCE_ID="0000000"
+BS_BASTION_TABLE="t520508_pending_mint_logs"
+BS_BASTION_TABLE_S3="t520508_pending_mint_s3"
