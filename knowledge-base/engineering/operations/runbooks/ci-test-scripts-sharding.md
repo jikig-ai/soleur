@@ -680,6 +680,29 @@ span to the NEXT registered mark.
   This entry neither implements that follow-up nor closes #13104; #12905 is
   the separate tenant-integration narrowing issue and is not altered here.
 
+- **2026-12-01 `approval-guard1-mutation` rows-split re-price (#12717):**
+  these direct mutation-battery jobs emit no `suite-timings-*` artifacts, so
+  the honest measurement source is the jobs API on green `merge_group` runs.
+  Seven fresh successful runs — 46740171780, 46734369507, 46727039510,
+  46721536853, 46713698951, 46705889131, 46692090730 — measured
+  `test-webplat-mutations (approval-guard1-mutation)` durations of
+  **1654 / 1266 / 1213 / 1267 / 1242 / 1245 / 1501 s** (sorted
+  1213, 1242, 1245, 1266, 1267, 1501, 1654): median **1266 s = 21.1 min**,
+  latest **1654 s = 27.6 min**. The deferred `--rows` split threshold is
+  therefore still met. #12717 files rather than lands the split because its
+  acceptance criteria also require the `test` aggregator conclusion and
+  matrix leg-count contract to remain unchanged; the implementation was
+  filed as #13318 and needs the arm-split checklist below plus deliberate
+  updates to the workflow mirrors that census mutation legs. Review of the
+  same seven-run sample added an important economic qualification: approval
+  was never the umbrella critical path because a `test-scripts` sibling
+  finished later, so #13318 must validate same-run critical-path benefit and
+  duplicated fixed control/setup cost before implementing the split. The
+  applicability classifier added in the same issue saves setup+battery cost
+  only on qualifying markdown-only pull requests (action-independent: opened,
+  synchronize, reopened and ready_for_review alike) and does not reduce the
+  merge-queue measurement above.
+
 ## Runner-availability data (why extra legs are not free)
 
 Measured 2026-09-09 over 29 consecutive `main` push CI runs. "Group

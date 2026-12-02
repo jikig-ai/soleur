@@ -308,8 +308,9 @@
 1	apps/web-platform/scripts/sentry-monitors-audit.sh
 10	apps/web-platform/scripts/sentry-monitors-audit.test.sh
 2	apps/web-platform/scripts/supabase-local.test.sh
-15	apps/web-platform/test/approval-guard1-mutation.test.sh
+17	apps/web-platform/test/approval-guard1-mutation.test.sh
 3	apps/web-platform/test/ci/service-role-allowlist-gate.test.sh
+13	apps/web-platform/test/home-census-mutations.test.sh
 89	apps/web-platform/test/infra/egress-injector-spike/lib/arms.sh
 13	apps/web-platform/test/infra/egress-injector-spike/lib/bringup.sh
 16	apps/web-platform/test/infra/egress-injector-spike/lib/harness.sh
@@ -446,6 +447,7 @@
 1	plugins/soleur/test/c4-model-freshness.test.sh
 2	plugins/soleur/test/check-deps-adapter-drift.test.sh
 3	plugins/soleur/test/ci-head-verdict.test.sh
+1	plugins/soleur/test/ci-webplat-mutations-skip.test.sh
 1	plugins/soleur/test/claude-code-action-auth.test.sh
 1	plugins/soleur/test/collision-precheck.test.sh
 1	plugins/soleur/test/compaction-state-hook.test.sh
