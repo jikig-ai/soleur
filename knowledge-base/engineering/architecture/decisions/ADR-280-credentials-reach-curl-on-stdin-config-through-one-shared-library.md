@@ -420,7 +420,7 @@ narrower class is correct. Anchoring elements are not narrowed by this clause �
 body alphabet narrower than `[A-Za-z0-9._~+/=-]` justified only by "the vendor issues base62 today".
 
 Enforcement: the Guard-3 census in `scripts/lint-shell-trace-credential-refusal.test.sh` sweeps the tracked corpus for GitHub-prefix char-class literals (`gh[opsur]`/`github_pat_` forms — literal,
-bracketed, alternation, factored-prefix, and single-backslash-escaped spellings) and fails on any non-canonical class. A documented-narrower disposition is discharged by a slot in
+bracketed, alternation, factored-prefix, and single-backslash-escaped spellings), plus prefix-less guards on a GitHub-token variable (arm E: a single-line `=~`; arm F: the negated globs of a `case`; both keyed on the variable's name, added after PR #13316), and fails on any non-canonical class. A documented-narrower disposition is discharged by a slot in
 `_ghs_census_allow()` (keyed on file + exact literal) in that suite, not merely by a comment at the site; the census's own header enumerates the sweep's residual blind spots (extensionless files,
 multi-line assembly, separator obfuscation, and the prefixes outside the GitHub family — `sbp_`/`xox`/`sk-ant`/`AKIA` siblings keep their vendor shapes until a rotation teaches otherwise).
 
