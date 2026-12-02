@@ -188,11 +188,16 @@ IMPORT_EDGE = re.compile(
     r'''^[ \t]*(?:import(?:\s+type)?(?:[^'";]*?\sfrom\s*)?|export[^'";]*?\sfrom\s*)["']([^"']+)["']|'''
     r'''(?<![\w$.])import\s*\(\s*["']([^"']+)["']|'''
     r'''(?<![\w$.])require\s*\(\s*["']([^"']+)["']|'''
-    r'''\bvi\.importActual(?:\s*<[^\n;]*?>)?\s*\(\s*["']([^"']+)["']|'''
+    r'''^[ \t]*import\s+[^'";=]+?=\s*require\(["']([^"']+)["']|'''
+    r'''\bvi\.importActual(?:\s*<[^;]*?>)?\s*\(\s*["']([^"']+)["']|'''
     r'''\bvi\.(?:mock|doMock)\s*\(\s*["']([^"']+)["']''',
     re.M,
 )
 DYNAMIC_IMPORT_START = re.compile(r"(?<![\w$.])import\s*\(\s*")
+NONLITERAL_REQUIRE_START = re.compile(r"(?<![\w$.])require\s*\(\s*")
+VI_IMPORT_ACTUAL_START = re.compile(r"\bvi\.importActual(?:\s*<[^;]*?>)?\s*\(\s*")
+VI_MOCK_START = re.compile(r"\bvi\.(?:mock|doMock)\s*\(\s*")
+CREATE_REQUIRE_START = re.compile(r"\bcreateRequire\s*\(")
 
 
 def import_specs(text: str) -> list[str]:
@@ -218,6 +223,54 @@ def nonliteral_dynamic_import_lines(text: str) -> list[int]:
             continue
         lines.append(scrubbed.count("\n", 0, match.start()) + 1)
     return lines
+
+
+def _unmasked_matches(regex: re.Pattern[str], text: str) -> tuple[str, bytearray, list[re.Match[str]]]:
+    scrubbed, mask = strip_comments_and_mask(text)
+    return scrubbed, mask, [
+        match for match in regex.finditer(scrubbed)
+        if not (match.start() < len(mask) and mask[match.start()])
+    ]
+
+
+def nonliteral_loader_lines(text: str) -> list[tuple[str, int]]:
+    """Fail closed on runtime loaders whose specifier is not a literal."""
+    out: list[tuple[str, int]] = []
+    for kind, regex in (
+        ("require", NONLITERAL_REQUIRE_START),
+        ("vi.importActual", VI_IMPORT_ACTUAL_START),
+        ("vi.mock/doMock", VI_MOCK_START),
+    ):
+        scrubbed, _mask, matches = _unmasked_matches(regex, text)
+        for match in matches:
+            pos = match.end()
+            if pos < len(scrubbed) and scrubbed[pos] in ("'", '"'):
+                continue
+            out.append((kind, scrubbed.count("\n", 0, match.start()) + 1))
+    return out
+
+
+def opaque_create_require_finding(text: str, rel: Path) -> str | None:
+    """Admit exactly the two package-metadata/bun-test createRequire uses; every other shape is opaque."""
+    scrubbed, _mask, matches = _unmasked_matches(CREATE_REQUIRE_START, text)
+    if not matches:
+        return None
+    if len(matches) != 1:
+        return f"{rel}: createRequire occurs {len(matches)} times; opaque runtime loader requires adjudication"
+    rel_text = str(rel)
+    if rel_text.endswith("server/sandbox-startup-classifier.ts"):
+        anchors = (
+            "const require = createRequire(import.meta.url);",
+            'dirname(require.resolve("@anthropic-ai/claude-agent-sdk"))',
+            'readFileSync(join(dir, "package.json"), "utf8")',
+        )
+        if all(anchor in text for anchor in anchors):
+            return None
+    if rel_text.endswith("plugins/soleur/test/lib/scratch-session.ts"):
+        if 'createRequire(import.meta.url)("bun:test")' in text:
+            return None
+    line = scrubbed.count("\n", 0, matches[0].start()) + 1
+    return f"{rel}:{line}: createRequire runtime loader requires adjudication (fails closed)"
 
 
 def resolve_import(spec: str, base: Path) -> Path | None:
@@ -276,6 +329,11 @@ def import_closure(seed_targets: set[str]) -> tuple[set[Path], list[str]]:
             rel = path
         for line in nonliteral_dynamic_import_lines(text):
             unresolved.append(f"{rel}:{line}: non-literal dynamic import requires adjudication (fails closed)")
+        for kind, line in nonliteral_loader_lines(text):
+            unresolved.append(f"{rel}:{line}: non-literal {kind} specifier requires adjudication (fails closed)")
+        opaque = opaque_create_require_finding(text, rel)
+        if opaque:
+            unresolved.append(opaque)
         for spec in import_specs(text):
             resolved = resolve_import(spec, path)
             if resolved and resolved not in seen:
@@ -291,13 +349,18 @@ def import_closure(seed_targets: set[str]) -> tuple[set[Path], list[str]]:
 # generically (not by a basename census), including ./README.md-style slash-prefixed spellings.
 # Nested fixture markdown can therefore fail closed even when it is not itself classifier-allowlisted;
 # only the exact fixture-root shapes below are adjudicated.
-MD_TOKEN = re.compile(r"\bknowledge-base\b|(?<![\w.-])[A-Za-z0-9_.-]+\.md\b", re.I)
+MD_TOKEN = re.compile(r"\bknowledge-base\b|\.md\b", re.I)
 ACCESS_OR_ROOT = re.compile(
     r"__dirname|GITHUB_WORKSPACE|GIT_DIR|\bgit\s+(?:show|cat-file)\b|"
     r"\b(?:readFile|readFileSync|readdir|readdirSync|createReadStream|opendir|opendirSync|statSync|lstatSync|existsSync|"
     r"realpath(?:Sync)?|open|openSync|copyFile|copyFileSync|cp|cpSync|symlink|symlinkSync|readlink|readlinkSync|"
     r"execFileP|execFile|execSync|exec|spawn|spawnSync)\s*\(|\bcp\s+[^\n]*[\"']|"
     r"\b(?:join|resolve)\s*\([^\n]*(?:\broot\b|\brepoRoot\b|\bREPO_ROOT\b)"
+)
+DIRECT_ACCESS_LINE = re.compile(
+    r"\b(?:readFile|readFileSync|readdir|readdirSync|createReadStream|opendir|opendirSync|"
+    r"open|openSync|copyFile|copyFileSync|cp|cpSync|symlink|symlinkSync|readlink|readlinkSync)\s*\(|"
+    r"\b(?:execFileP|execFileSync|execFile|execSync|exec|spawnSync|spawn)\s*\("
 )
 DANGEROUS_ESCAPE = re.compile(r"GITHUB_WORKSPACE|(?:^|[^A-Za-z0-9_])GIT_DIR(?:ECTORY)?\s*=")
 
@@ -337,7 +400,11 @@ def adjudicated_build_tools_window(line: str, window: str, text: str) -> bool:
     # The production-plugin census root is derived from the sandboxed copied app's __dirname, not the
     # host checkout. The mutation harness copies exactly skills/, agents/ and commands/, and the test's
     # files.length floor is the runtime canary that the copied tree is present.
-    if 'walk(join(root, "skills"), (f) => f === "SKILL.md")' in line:
+    if (
+        'walk(join(root, "skills"), (f) => f === "SKILL.md")' in line
+        or 'walk(join(root, "agents"), (f) => f.endsWith(".md"))' in line
+        or 'walk(join(root, "commands"), (f) => f.endsWith(".md"))' in line
+    ):
         return True
     return False
 
@@ -351,12 +418,16 @@ def adjudicated_cron_window(line: str, window: str, text: str) -> bool:
     # that fixture. A markdown path floating free of one of those shapes remains a finding.
     if re.search(r"\btgit\(\s*(?:f\.repo|other)\b", line):
         return True
-    if re.search(r"\b(?:writeFile|rm|mkdir|chmod|rename)\(\s*(?:dirname\(\s*)?join\((?:f\.repo|f\.root|other|elsewhere)\b", line):
+    if re.search(r"\b(?:readFile|writeFile|rm|mkdir|chmod|rename)\(\s*(?:dirname\(\s*)?join\((?:f\.repo|f\.root|other|elsewhere)\b", line):
         return True
     if re.search(r"\bsymlink\(\s*(?:elsewhere|join\((?:f\.repo|f\.root|other|elsewhere)\b)", line):
         return True
     if "precreateBranch(f," in line and "await writeFile(join(f.repo, rel), content);" in text:
         return True
+    # Operation-first: after the exact fixture-rooted shapes above, no remaining direct filesystem or
+    # child-process access on a markdown-bearing line may be laundered by an assertion or predicate name.
+    if DIRECT_ACCESS_LINE.search(line):
+        return False
     # Pure predicate/input/output literals are not access channels. They are admitted only in the file
     # whose fixture-write and git-cwd shapes were pinned above; nearby access in a scan window cannot
     # launder a new rooted operation through these rows because direct operations still need the shapes above.
@@ -387,7 +458,7 @@ def adjudicated_markdown_window(path: Path, line: str, window: str, text: str) -
     # context-queries-hook treats repoRoot as the untrusted connected tenant workspace, not the host checkout.
     # Its host markdown is impossible to classify lexically, so this exact production shape is named here;
     # any second shape or nearby direct read fails closed.
-    if rel.endswith("server/context-queries-hook.ts") and 'path.join(repoRoot, "knowledge-base")' in window:
+    if rel.endswith("server/context-queries-hook.ts") and 'path.join(repoRoot, "knowledge-base")' in line:
         return True
     return False
 
@@ -544,6 +615,14 @@ def self_test() -> None:
         evil_child.write_text('execFileP("git", ["show", "HEAD:README.md"]);\n')
         if not scan_closure({evil_child}):
             raise SystemExit("census self-test failed: child-process argv markdown access was not detected")
+        evil_enum = tmp / "evil-enum.ts"
+        evil_enum.write_text('for (const entry of readdirSync(root)) { if (entry.endsWith(".md")) readFileSync(join(root, entry)); }\n')
+        if not scan_closure({evil_enum}):
+            raise SystemExit("census self-test failed: extension-based markdown enumeration was not detected")
+        evil_unicode = tmp / "evil-unicode.ts"
+        evil_unicode.write_text('readFileSync(join(root, "launch notes — café.md"));\n')
+        if not scan_closure({evil_unicode}):
+            raise SystemExit("census self-test failed: non-ASCII or space-bearing markdown access was not detected")
         benign = tmp / "benign.ts"
         benign.write_text('writeFileSync(join(root, "fixture.md"), "synthetic fixture");\n')
         if scan_closure({benign}):
@@ -562,6 +641,15 @@ def self_test() -> None:
             raise SystemExit("census self-test failed: template-expression dynamic import did not fail closed")
         if not nonliteral_dynamic_import_lines('const re = /^["\']|["\']$/g;\nawait import(moduleName);\n'):
             raise SystemExit("census self-test failed: regex literal hid a following dynamic import")
+        if "./x" not in import_specs('import x = require("./x");\n'):
+            raise SystemExit("census self-test failed: import=require edge was not followed")
+        loader_kinds = {kind for kind, _line in nonliteral_loader_lines('require(name);\nvi.mock(spec);\nvi.importActual(spec);\n')}
+        if loader_kinds != {"require", "vi.mock/doMock", "vi.importActual"}:
+            raise SystemExit("census self-test failed: non-literal runtime loader specifiers did not fail closed")
+        if nonliteral_loader_lines('require("./literal");\nvi.mock("./literal");\n'):
+            raise SystemExit("census self-test failed: literal runtime loader specifiers falsely failed closed")
+        if not opaque_create_require_finding('const r = createRequire(import.meta.url);\n', Path("x.ts")):
+            raise SystemExit("census self-test failed: opaque createRequire did not fail closed")
 
         cron_dir = tmp / "test/server/inngest"
         cron_dir.mkdir(parents=True)
@@ -576,6 +664,13 @@ def self_test() -> None:
         cron_bad.write_text(cron_shape + 'await writeFile(join(repoRoot, "knowledge-base/marketing/file-0.md"), "not fixture-rooted");\n')
         if not scan_closure({cron_bad}):
             raise SystemExit("census self-test failed: non-fixture-root cron-shaped markdown write was not detected")
+        cron_expect_dir = tmp / "bad-expect/test/server/inngest"
+        cron_expect_dir.mkdir(parents=True)
+        cron_expect = cron_expect_dir / "cron-safe-commit.test.ts"
+        cron_expect.write_text(cron_shape + 'expect(readFileSync(join(root, "README.md"), "utf8")).toContain("x");\n')
+        cron_expect_findings = scan_closure({cron_expect})
+        if not cron_expect_findings:
+            raise SystemExit("census self-test failed: assertion-wrapped direct markdown read was adjudicated")
 
         build_dir = tmp / "test"
         build_dir.mkdir(exist_ok=True)

@@ -30,7 +30,12 @@ tar -C "$APP" --exclude=node_modules --exclude=.next --exclude=dist -cf - . | ta
 # A byte copy of node_modules is far too large for every battery, but a symlink would be a realpath portal back to
 # the checkout. The sandbox is created beside the checkout so GNU cp can hardlink the read-only dependency tree cheaply.
 # This is path hygiene, not OS confinement: absolute host paths remain reachable and are censused mechanically instead.
-cp -al "$APP/node_modules" "$SB/node_modules" 2>/dev/null || { printf 'HALT: could not hardlink-copy node_modules into the same-filesystem mutation sandbox\n'; exit 2; }
+cp_err="$(mktemp "$SB/cp-node-modules.XXXXXX")" || exit 2
+if ! cp -al "$APP/node_modules" "$SB/node_modules" 2>"$cp_err"; then
+  printf 'HALT: could not hardlink-copy node_modules into the same-filesystem mutation sandbox; cp stderr: [%s]\n' "$(tr '\n' ' ' < "$cp_err" | cut -c1-300)"
+  exit 2
+fi
+rm -f "$cp_err" || exit 2
 rm -rf -- "$SB/node_modules/.vite" "$SB/node_modules/.cache" || { printf 'HALT: could not drop dependency cache directories in the mutation sandbox\n'; exit 2; }
 mkdir -p "$SBR/plugins/soleur/test" && cp -a "$REPO_ROOT/plugins/soleur/test/lib" "$SBR/plugins/soleur/test/lib"
 for plugin_part in skills agents commands; do

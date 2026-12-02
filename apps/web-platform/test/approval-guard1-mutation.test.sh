@@ -819,7 +819,12 @@ rc=$?; [ "$rc" = 0 ] || { printf 'HALT: could not copy the app tree (rc=%s)\n' "
 # the checkout. The sandbox is created beside the checkout so GNU cp can hardlink the read-only dependency tree cheaply;
 # cache directories are then dropped so vitest recreates them in the sandbox namespace. If hardlinks are unavailable the
 # battery fails setup rather than silently reintroducing the portal.
-cp -al "$APP/node_modules" "$APPCOPY/node_modules" 2>/dev/null || { printf 'HALT: could not hardlink-copy node_modules into the same-filesystem mutation sandbox\n'; exit 2; }
+cp_err="$(mktemp "$SB/cp-node-modules.XXXXXX")" || exit 2
+if ! cp -al "$APP/node_modules" "$APPCOPY/node_modules" 2>"$cp_err"; then
+  printf 'HALT: could not hardlink-copy node_modules into the same-filesystem mutation sandbox; cp stderr: [%s]\n' "$(tr '\n' ' ' < "$cp_err" | cut -c1-300)"
+  exit 2
+fi
+rm -f "$cp_err" || exit 2
 rm -rf -- "$APPCOPY/node_modules/.vite" "$APPCOPY/node_modules/.cache" || { printf 'HALT: could not drop dependency cache directories in the mutation sandbox\n'; exit 2; }
 sandbox_real="$(realpath "$SB")" || exit 2
 symlink_escape=""
