@@ -13,7 +13,9 @@
 #      connector" wording is gone;
 #   R6 the agent-never-approves-its-own-environment line and the revoke read-back are present;
 #   R19 the joined file names no bulk, recursive or body-reading object command (s3 rm, s3 cp s3:,
-#      delete-objects, --recursive, rclone delete/purge, get-object; case-insensitive);
+#      s3 sync/mv, delete-objects, --recursive, rclone delete/purge/copy/cat/sync/move, r2 object get,
+#      get-object; case-insensitive); P5 closed set: every Phase 5 unit naming the backups or P4 is a
+#      pinned item or the intro;
 #   P5 (Guard 2, Q2/Q3, CTO R6/R7 2026-12-02) every Phase 5 correction's rule sentence is present
 #      (P5_NEEDLES); the safety-critical Phase 5 items are each pinned WHOLE (P5_BULLET_*), so a
 #      contradicting clause cannot stand beside a kept needle; no Phase 5 line carries a denied
@@ -31,7 +33,9 @@
 #   M1b remove the `## Halt` heading                           -> R1
 #   M5 reintroduce `verdict=authorized`                        -> R5
 #   M6a the self-approval line says the agent may approve; M6b the read-back expects `true` -> R6
-#   M19-1..4 an object command (s3 rm, delete-objects, rclone purge, an upper-case get-object) appended -> R19
+#   M19-1..8 an object command (s3 rm, delete-objects, rclone purge, an upper-case get-object, s3 sync,
+#      r2 object get, rclone copy, a quoted s3 cp) appended -> R19; P5-C1/C2 a contradicting backup item or
+#      intro paragraph -> P5 closed set
 #   N1-Nn remove each P5 needle in turn (generated, one per needle) -> P5; P5-gut guts a
 #      correction's body under its kept lead-in; W1-Wn append a contradicting line to each pinned
 #      bullet (generated; every needle kept) and P5-CONTRA lifts the R2 Paid hold inline -> P5 bullets;
@@ -74,7 +78,7 @@ row_r6() {
 # R19: the joined file names no bulk, recursive or body-reading object command (the backup state holds keys).
 row_r19() {
   local j; j="$(joined <"$1")"; [[ -n "$j" ]] || return 1
-  ! grep -qiE 's3 rm|s3 cp s3:|delete-objects|--recursive|rclone (delete|purge)|get-object' <<<"$j"
+  ! grep -qiE 's3 rm|s3 cp ["'"'"']?s3:|s3 (sync|mv)|delete-objects|--recursive|rclone (delete|purge|copy|cat|sync|move)|r2 object get|get-object' <<<"$j"
 }
 
 # Prose wraps at ~120 columns, so a phrase is matched on a JOINED copy (newlines and runs of spaces
@@ -151,6 +155,7 @@ P5_BULLET_LEADS=(
   '`Operator-authorizes:` the legacy Pages project'
   '`Operator-authorizes:` legacy-account objects'
   '`Operator-authorizes:` the pre-migration backup objects'
+  'Pre-deletion record:'
 )
 P5_BULLET_TEXTS=(
   '- `R2 Paid` hosts the Terraform state: never cancel it before #13199 completes (7278934840).'
@@ -158,6 +163,7 @@ P5_BULLET_TEXTS=(
   '- `Operator-authorizes:` the legacy Pages project `soleur-docs` (`580147db…`, on the LEGACY account `4d5ba6f0…`). The live docs project on the Soleur account has the SAME name (subdomain `soleur-docs-40x.pages.dev`), so the command names the account id and the GET-before-delete must show `580147db…` and `soleur-docs.pages.dev`. It is deleted by name, LAST of the legacy-account deletes (the Doppler and repo-secret deletes below are not account objects), on its own go whose text names the legacy account id `4d5ba6f0…` and states the deletion may release `soleur-docs.pages.dev`; never while bradley/nora still serve the old `www` CNAME to it (7278934840).'
   '- `Operator-authorizes:` legacy-account objects, each by name and id, each on its own go: the LB monitor and pool only after #13169 lands and under its own ruling (the LB subscription runs to 2026-12-21, #12931 comment 7278934840); lists; the account ruleset; service tokens (`ci_ssh`, `registry_push` and the old deploy service token `d9204def…`); notification policies. The `ssh` and `registry` Access apps (and their policies) carry the OLD zone id, so an account filter misses them: a CTO ruling precedes their deletion (7278934840). The `Deploy Webhook` Access app `c02a91f4…` with its policy `df24d8e2…`, and the one-time-PIN identity provider `3cbdbc89…` (all in 7279031839), are on this list too, and each needs its own CTO ruling before its deletion, like the `ssh` and `registry` apps. Read-back per object: a `GET` of its id answers `404` (or the list no longer names it); post each on #12931.'
   '- `Operator-authorizes:` the pre-migration backup objects (the keys under the prefix `web-platform/backups/pre-cf-account-migration-` in the Terraform state bucket `soleur-terraform-state`). The R2 move does not copy this prefix (#12931 comment 7344979401 item 2). Gate: the first `scheduled-terraform-drift.yml` run whose checkout contains the Phase 5 cleanup merge `78c7e12c2d` must be clean; if it is not, post it on #12931 and stop for a CTO ruling, never wait for a later run (clean: attempt 1, completed, success, and its plan is exactly Phase 3 step 6'"'"'s standing (a) plus all four `[0]` load-balancer creates from #13169 (`Plan: 12 to add, 1 to change, 6 to destroy`), or (a) alone (`Plan: 8 to add, 1 to change, 6 to destroy`) only when a green `ga-overlay` dispatch precedes the run; read as step 6 reads it. Only some of the four creates, or any other address or action, is not clean; CTO ruling 2026-12-02). Order: after that run, after the deletes that may run now (7344979401 item 1: the old tunnel, the account ruleset, the lists, the Access apps and their policies, the service tokens and the notification policy `b00f9d92…`; the identity provider is not a precondition), and before #13199 P4'"'"'s fence (#13199 comment 7279117255 items 3-4: the step that revokes every legacy state write pair). They do not wait for the held deletes (the LB objects, the notification policies `fbee954f…` and `9742e844…`, and the Pages project, which still goes last). Once #13199 P4'"'"'s fence starts (the first legacy state write pair is revoked), Phase 5 never deletes these objects: post on #12931 that the item passed to #13199, whose P4 removes them; P4 does not wait for this item. The pre-delete read is metadata only: `list-object-versions` with that prefix, returning Key, VersionId, Size, LastModified and ETag. If R2 answers `NotImplemented` to it, read the metadata with `list-objects-v2` with that prefix (Key, Size, LastModified and ETag) instead; any other error from either list is a stop. Never get an object body, and never post state contents: the repo is public and this state holds LUKS and SSH private keys. Delete one exact Key and VersionId per call when `list-object-versions` answered, or one exact Key per call (`delete-object --key`, no `--version-id`) after the `list-objects-v2` fallback; never a glob, prefix, recursive or purge delete. On either path, re-list the prefix with the same list command and post the empty result on #12931.'
+  '- Pre-deletion record: #12931 comment 7279031839 (a GET-only capture, 2026-11-30T12:50:48Z to 12:51:42Z) is the record of what the legacy account held. Every legacy-account object delete below first does a `GET` of that object by id and posts it, then deletes, then posts the read-back; the backup objects are the exception, and their pre-delete read is metadata only (their item). An id written here or in that capture as an 8-character prefix must match exactly one object of a fresh list of its type; zero or several matches is a stop.'
 )
 row_p5_bullets() {
   local i b bad=0
@@ -182,6 +188,24 @@ row_p5_deny() {
     ! grep -qF -- "$k" <<<"$j" || { echo "    Phase 5 carries a denied phrase: $k" >&2; bad=1; }
   done
   [[ "$bad" -eq 0 ]]
+}
+# The closed set (coverage consult, 2026-12-02): every Phase 5 unit (a bullet with its continuation lines,
+# or a paragraph) that names the backups or P4 must be a reviewed text, so a contradicting item or
+# paragraph beside the pinned ones reds. The reviewed texts are the pinned bullets and the intro.
+P5_INTRO='Status, then the remaining post-merge items in document order; an item that states its own timing (the backup objects) runs by that timing. Each `Operator-authorizes:` item needs the owner'"'"'s own typed go naming the exact command; none runs in the cleanup PR.'
+p5_units() {
+  phase5_text "$1" | awk 'NR == 1 {next} function flush() { if (u != "") print u; u = "" }
+    /^$/ {flush(); next} /^- / {flush(); u = $0; next}
+    {sub(/^ +/, ""); u = (u == "" ? $0 : u " " $0)} END {flush()}' | tr -s ' '
+}
+row_p5_closed() {
+  local u t ok bad=0 n=0
+  while IFS= read -r u; do
+    n=$((n + 1)); grep -qiE 'backup|pre-cf-account-migration|P4' <<<"$u" || continue
+    ok=0; for t in "${P5_BULLET_TEXTS[@]}" "$P5_INTRO"; do [[ "$u" == "$t" ]] && ok=1; done
+    [[ "$ok" -eq 1 ]] || { echo "    Phase 5 unit naming the backups or P4 is not a reviewed text: ${u:0:60}" >&2; bad=1; }
+  done < <(p5_units "$1")
+  [[ "$n" -gt 0 && "$bad" -eq 0 ]]
 }
 P5_LEGACY='`Operator-authorizes:` legacy-account objects'
 P5_BACKUP='`Operator-authorizes:` the pre-migration backup objects'
@@ -216,6 +240,7 @@ row_r19 "$RUNBOOK"; check "R19 the runbook names no bulk, recursive or body-read
 row_p5 "$RUNBOOK"; check "P5 every Phase 5 correction's rule sentence is present (${#P5_NEEDLES[@]} needles, Q2/Q3/Q15, R6/R7)" $?
 row_p5_bullets "$RUNBOOK"; check "P5 the ${#P5_BULLET_LEADS[@]} safety-critical Phase 5 items match their pinned text whole" $?
 row_p5_deny "$RUNBOOK"; check "P5 no Phase 5 line carries a denied phrase (${#P5_DENY[@]} phrases)" $?
+row_p5_closed "$RUNBOOK"; check "P5 every Phase 5 unit naming the backups or P4 is a reviewed text (closed set)" $?
 row_p5_order "$RUNBOOK"; check "P5 document order: legacy-account objects, then backup objects, then the Pages project" $?
 row_p5_banner "$RUNBOOK"; check "P5 the status banner is present and never says all complete (Q3)" $?
 row_p5_frontmatter "$RUNBOOK"; check "P5 the frontmatter has triggers and no in-progress trigger (Q3)" $?
@@ -267,7 +292,8 @@ PERL
 fi
 # M19-1..4: a bulk, recursive or body-reading object command added anywhere in the file -> R19.
 i=0
-for k in 'aws s3 rm s3://bucket/web-platform/backups/' 'aws s3api delete-objects --bucket b' 'rclone purge r2:bucket/web-platform/backups' 'aws s3api GET-OBJECT --key k out'; do
+for k in 'aws s3 rm s3://bucket/web-platform/backups/' 'aws s3api delete-objects --bucket b' 'rclone purge r2:bucket/web-platform/backups' 'aws s3api GET-OBJECT --key k out' \
+  'aws s3 sync s3://bucket/web-platform/backups/ .' 'wrangler r2 object get bucket/k' 'rclone copy r2:bucket/web-platform/backups .' 'aws s3 cp "s3://bucket/k" .'; do
   i=$((i + 1)); f="$SB/m19_$i.md"; cp "$RUNBOOK" "$f"; printf '%s\n' "$k" >>"$f"
   expect_red "M19-$i (an object command added: ${k:0:30})" row_r19 "$f"
 done
@@ -315,6 +341,17 @@ for k in "${P5_DENY[@]}"; do
   pass "mutation D$i landed"
   expect_red "D$i (Phase 5 carries the denied phrase: $k)" row_p5_deny "$f"
 done
+if mutate P5-C1 "$SB/p5c1.md" <<'PERL'; then
+s{(^- `Operator-authorizes:` the legacy Pages project)}{- If #13199 P4 has started, Phase 5 still deletes the backups, all keys in one call.\n$1}m
+PERL
+  row_p5_bullets "$SB/p5c1.md"; check "P5-C1 mutant keeps every pinned item whole" $?
+  expect_red "P5-C1 (a contradicting backup item beside the pinned one)" row_p5_closed "$SB/p5c1.md"
+fi
+if mutate P5-C2 "$SB/p5c2.md" <<'PERL'; then
+s{(^- Done: the cleanup PR)}{The backup objects run after the Pages project.\n\n$1}m
+PERL
+  expect_red "P5-C2 (a contradicting paragraph under the Phase 5 intro)" row_p5_closed "$SB/p5c2.md"
+fi
 if mutate P5-O1 "$SB/p5o1.md" <<'PERL'; then
 s{(^- `Operator-authorizes:` the pre-migration backup objects.*?\n)(^- `Operator-authorizes:` the legacy Pages project.*?\n)(?=^- )}{$2$1}ms
 PERL
@@ -339,14 +376,14 @@ PERL
 fi
 # P5-E dispatch: every P5 row against an empty file.
 : >"$SB/empty.md"
-for r in row_p5 row_p5_bullets row_p5_deny row_p5_order row_p5_banner row_p5_frontmatter; do expect_red "P5-E ($r on an empty file)" "$r" "$SB/empty.md"; done
+for r in row_p5 row_p5_bullets row_p5_deny row_p5_closed row_p5_order row_p5_banner row_p5_frontmatter; do expect_red "P5-E ($r on an empty file)" "$r" "$SB/empty.md"; done
 # Must-PASS: the Phase 5 items re-wrapped at 72 columns (a non-canonical but equivalent layout).
 perl -0777 -MText::Wrap=wrap -pe '$Text::Wrap::columns = 72; $Text::Wrap::huge = "overflow"; $Text::Wrap::unexpand = 0;
   s{(^## Phase 5 [^\n]*\n)(.*?)(?=^## )}{my ($h, $b) = ($1, $2); $b =~ s/\n  (?=\S)/ /g;
     $h . join("\n", map { /^- / ? wrap("", "  ", $_) : $_ } split(/\n/, $b, -1))}mse' "$RUNBOOK" >"$SB/rewrap.md"
 if cmp -s "$SB/rewrap.md" "$RUNBOOK"; then fail "the Phase 5 re-wrap did not land"; else
   pass "the Phase 5 re-wrap landed"
-  row_p5 "$SB/rewrap.md" && row_p5_bullets "$SB/rewrap.md" && row_p5_deny "$SB/rewrap.md" && row_p5_order "$SB/rewrap.md" \
+  row_p5 "$SB/rewrap.md" && row_p5_bullets "$SB/rewrap.md" && row_p5_deny "$SB/rewrap.md" && row_p5_closed "$SB/rewrap.md" && row_p5_order "$SB/rewrap.md" \
     && row_p5_banner "$SB/rewrap.md" && row_p5_frontmatter "$SB/rewrap.md"
   check "P5 rows stay GREEN on the Phase 5 items re-wrapped at 72 columns" $?
 fi
