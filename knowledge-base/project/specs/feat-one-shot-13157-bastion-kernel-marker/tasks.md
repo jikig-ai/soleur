@@ -15,15 +15,16 @@ read (O3). The PR stays a draft until then.
   - [ ] 1.2.1 `preflight` (read, names-only jq over `GET /api/v2/sources`, Doppler key name check).
   - [ ] 1.2.2 `mint` (write: source create `soleur-bastion-logs-prd`, `platform=http`, `eu-central-1a`, retention 90; Doppler `prd_terraform` write on stdin; any 4xx/5xx stops before Doppler).
   - [ ] 1.2.3 `verify` (read: re-list the vendor, check retention, key name present, print the pins, report `connection ok`).
-  - [ ] 1.2.3b `connection` (write, own go: new SQL API connection, probe row `SOLEUR_BOOTSTRAP_PROBE v=1 source=bastion` read back plus control-table read, then rotate `BETTERSTACK_QUERY_*` in Doppler `prd_terraform` and repo secrets on stdin, re-read; old connection left in place).
+  - [ ] 1.2.3b `connection` (write, own go: new SQL API connection (additive), probe row `SOLEUR_BOOTSTRAP_PROBE v=1 source=bastion nonce=<hex>` read back by exact nonce plus a control-table read, then ONE Doppler secrets-upload call (stdout to /dev/null, names-only confirm) for the three `BETTERSTACK_QUERY_*` keys in `prd_terraform`, then `gh secret set` on stdin, re-read; `--resume` re-syncs repo secrets from Doppler; old connection left in place).
+  - [ ] 1.2.3c Credential hygiene: `-K -` with process substitution for every token, jq via `env.`, refuse xtrace/`BASH_XTRACEFD`/`curl -v`, token charset `^[A-Za-z0-9]+$` (exit 78); `verify` prints the live connection count and `gh secret list` update times; argv-recording stub test row.
   - [ ] 1.2.4 `bash -n`, shellcheck, `--list` with no credentials; `--stage mint` (no `--apply`) prints a plan with no token.
 - [ ] 1.3 Run `--stage preflight` only (read). Do not run `mint --apply` or `connection --apply`.
 
 ## Phase 2: Core Implementation
 
-- [ ] 2.1 Emitter `apps/web-platform/infra/bastion-kernel-marker.sh` (collector logic, `role=bastion`, no `host=`, one anchored grammar regex refusal exit 65, `curl -K -` POST, only 2xx delivered, 402 and others exit 75, `BKM_TEST` seam with `BKM_LINE`).
+- [ ] 2.1 Emitter `apps/web-platform/infra/bastion-kernel-marker.sh` (collector logic, `role=bastion`, no `host=`, one anchored grammar regex refusal exit 65, `curl -K -` POST, only 2xx delivered, 402 and others exit 75, `BKM_TEST` seam with `BKM_LINE`, `--config - < <(printf ...)` form from `bastion-heartbeat.sh:69-70`, token charset refusal exit 78).
 - [ ] 2.2 Parity rows in `host-kernel-marker.test.sh` (each inline case runs both programs); `bastion-kernel-marker.test.sh` for transport, refusal and seam rows; tsv rows; `test-affected-paths.sh` mapping.
-- [ ] 2.3 Terraform: `variables.tf` sensitive no-default `bastion_betterstack_logs_token`; `bastion.tf` `bastion_user_data_plain`/`bastion_user_data` locals, `user_data = local.bastion_user_data`, size and header precondition, literal ingest URL local (shape-valid placeholder), derived host, three inputs; tftest stub in `tests/web-hosts-eu-pin.tftest.hcl`; run `terraform-target-parity.test.ts`.
+- [ ] 2.3 Terraform: `variables.tf` sensitive no-default `bastion_betterstack_logs_token`; `bastion.tf` `bastion_user_data_plain`/`bastion_user_data` locals, `user_data = local.bastion_user_data`, size and header precondition, literal ingest URL local (shape-valid placeholder), derived host, three inputs; tftest stub in `tests/web-hosts-eu-pin.tftest.hcl`; run `terraform-target-parity.test.ts`. Precondition HCL exactly as in the plan (both `nonsensitive()` calls, incl. in `error_message`); confirm with `terraform validate` and a fixture plan.
 - [ ] 2.4 Template `bastion-cloud-init.yml`: script, 0600 env, service (After/Wants network-online and egress) and timer; egress env host; egress timer `5min` (no `AccuracySec`); runcmd `STAGE=kernel_marker_timer` enable after `heartbeat_timer`, first post after `heartbeat_first_beat` with warning stage `kernel_marker_first_post`.
 - [ ] 2.5 `bastion-egress.sh`: amended header rule 2, optional Logs row, `soleur_egress_logs` set (root only, may empty on SKIP), omit an empty element line, stamp still written.
 - [ ] 2.6 `bastion-heartbeat.sh` `MAX_AGE_S=900`; `uptime-alerts.tf` comment to 5-minute.
@@ -45,14 +46,15 @@ read (O3). The PR stays a draft until then.
 - [ ] 4.1 ADR-327 addendum (#13157), ADR-322 addendum (host list), ADR-198 one line.
 - [ ] 4.2 `model.c4`: bastion container text, :643 founder edge, :1078 heartbeat edge, new marker edge.
 - [ ] 4.3 `encryption-posture-ledger.json`: amended store row (token, 0600 file, gzip note, `reevaluate_when`) and new in_transit row.
-- [ ] 4.4 Runbooks (`bastion-host.md`, `host-kernel-patch-cadence.md` with the exit-3 window, `workspaces-luks-cutover-6604.md`, `betterstack-log-query.md` with the new connection id), cve-exposure `SKILL.md` and component map.
+- [ ] 4.4 Runbooks (`bastion-host.md`, `host-kernel-patch-cadence.md` with the exit-3 window, `workspaces-luks-cutover-6604.md`, `betterstack-log-query.md` with the new connection id), cve-exposure `SKILL.md` and component map. Fix the `betterstack-log-query.md` re-mint snippet (~:760-763) to `-K -`; add the new connection id beside 424104.
 - [ ] 4.5 `expenses.md` dated note (amount unchanged).
-- [ ] 4.6 File the dead-man heartbeat follow-up issue, milestoned with #12867 (T7).
+- [ ] 4.6 File the dead-man heartbeat follow-up issue, milestoned with #12867 (T7); it filters on the `SOLEUR_HOST_KERNEL` prefix and never counts a probe row.
+- [ ] 4.7 After the connection stage, file the soak-gated deletion follow-up for connection 424104 and its predecessor, milestoned with #12867 (S3).
 
 ## Phase 5: Hold, fill, merge gates, owner-gated replace
 
 - [ ] 5.1 STOP at the mint hold: one plain sentence asking for the typed goes on the exact `--stage mint --apply --plan-digest <D>` and `--stage connection --apply --plan-digest <D>` commands (path re-resolved if archived). PR stays draft; the placeholder sentinel row is the one expected red.
 - [ ] 5.2 After the mint go: write stage, `--stage verify`, fill every pin (id, two tables, `bastion.tf` URL), rerun suites, put stored and raw sizes in the PR body. After the connection go: the connection stage, then `--stage verify` reports `connection ok`.
 - [ ] 5.3 Merge gates: Doppler key present (names only), `connection ok`, #13113 closed and `arming_pending` gone, fresh `paused=false status=up` on the heartbeat monitor `soleur-bastion-prd`, CI green.
-- [ ] 5.4 After merge, re-check D5, the monitor, the key and the pins right before each dispatch; `plan_only` then the real replace (the dispatch lines from bastion-host-replace.yml with `expected_bastion_server_id`, real run at the plan_only run's sha), each on its own typed go, each with an armed watch.
+- [ ] 5.4 After merge, re-check D5, the monitor, the key and the pins right before each dispatch, and confirm no `apply-web-platform-infra.yml` run is queued or in progress; `plan_only` then the real replace (the dispatch lines from bastion-host-replace.yml with `expected_bastion_server_id`, real run at the plan_only run's sha), each on its own typed go, each with an armed watch. The heartbeat monitor stays armed through the replace (one possible self-resolving email; Downtime & Cutover).
 - [ ] 5.5 Done: host-state shows the bastion `fresh observed`; status `paused=false status=up`; headroom recorded on #12867.

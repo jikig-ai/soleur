@@ -9,6 +9,39 @@ lane: cross-domain
 
 # feat(infra): SOLEUR_HOST_KERNEL marker for the bastion, through its own Logs source
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-02
+**Sections enhanced:** 9 (Proposed Solution, Phase 1 bootstrap, Phase 2 bastion.tf, Infrastructure
+(IaC), new Downtime & Cutover, Encryption Posture, Observability failure modes, Acceptance Criteria,
+post-merge steps)
+**Agents used:** soleur:engineering:cto (rulings D1, D2, S1-S8, N1-N4), soleur:engineering:infra:terraform-architect
+(fixture on Terraform 1.10.5 and 1.17.2), soleur:engineering:review:security-sentinel,
+soleur:engineering:research:learnings-researcher, a verify-the-negative and post-edit self-audit
+sweep, and a network-outage deep-dive.
+
+### Key Improvements
+
+1. The size precondition is now exact HCL proven by a fixture, with `nonsensitive()` in the
+   `error_message` too; without it a failing check hides its byte count (the inngest precedent's
+   defect, filed as #13383). The plan-time refusal holds only while the heartbeat and host-key
+   resources are already in state.
+2. The connection stage writes the three query credentials in one Doppler call, resumes a half-done
+   repo-secret sync, matches its probe row by nonce, and carries an argv-recording test. Old
+   connections get a soak-gated deletion follow-up.
+3. A `## Downtime & Cutover` section: blue-green stays rejected for A, and the monitor stays armed
+   through the replace (one possible self-resolving email).
+4. Every dispatch first checks that no `apply-web-platform-infra.yml` run is queued or in progress.
+
+### New Considerations Discovered
+
+- The PAT halt's `var.*_token` branch matches the Better Stack token: a recorded false positive
+  (#8127), with the #4144 failure mode closed by the names-only Doppler gate.
+- 16 workflows (not "at least 10") read `secrets.BETTERSTACK_QUERY_*`; none uses another Doppler
+  config, and none pairs them with an `environment:`.
+- The verify-the-negative sweep found no contradiction between the plan and the code it cites; all
+  18 cited issue and PR numbers resolve.
+
 ## Overview
 
 Template PR A of the web-1 retirement step 3 epic. The bastion gains its own periodic kernel
@@ -244,7 +277,11 @@ single-purpose Logs source).
 
 1. A bastion-own emitter, `bastion-kernel-marker.sh`. It builds the shared grammar line with
    `role=bastion` and no `host=`, then POSTs `{"message":"<line>"}` to the bastion's own Logs source
-   with `curl -K -`, so the token stays off argv. A systemd timer runs it on the shared collector's
+   with `curl -K -`, so the token stays off argv. It refuses a `LOGS_TOKEN` that fails
+   `^[A-Za-z0-9]+$` with exit 78 and never prints it, since a quote would break the config line (S6). The form copies `bastion-heartbeat.sh:69-70`:
+   `--config - < <(printf 'header = "Authorization: Bearer %s"\n' "$LOGS_TOKEN")`, process
+   substitution, never `printf | curl` (a pipe can SIGPIPE the writer under pipefail; learning
+   2026-10-06 argv-bearer sweep). A systemd timer runs it on the shared collector's
    schedule.
 2. A parity test that runs the shared collector and the bastion emitter under the same stubs. Their
    lines must match after the role is substituted. The test also checks the posted body (T3).
@@ -301,8 +338,8 @@ test before its code (`cq-write-failing-tests-before`).
     On `--apply` it refuses if a source of that name already exists, and so never mints twice.
     It treats any 4xx or 5xx as a stop: it prints the status and the body with `token` deleted, and
     skips the Doppler write. It writes the token to Doppler through stdin, never argv. It prints only
-    `id`, `table_name`, `ingesting_host`, `data_region` and `logs_retention`, the four constants
-    Phase 6 fills.
+    `id`, `table_name`, `ingesting_host`, `data_region` and `logs_retention`, from which
+    Phase 6 fills the four pins (source id, two tables, the `bastion.tf` URL).
   - `verify` (read). It lists the vendor again (a local marker is no proof) and checks that exactly
     one `soleur-bastion-logs-prd` exists with `logs_retention=90`. It reads the Doppler key name, and the
     key's length only, without printing the value. It prints the pins again, and reports
@@ -311,17 +348,33 @@ test before its code (`cq-write-failing-tests-before`).
   - `connection` (write, its own typed go; K1). It runs after `mint` and `verify`, before the PR
     leaves draft:
     1. `POST /api/v1/connections` (additive; the old connection is left in place, and its id is
-       recorded in `betterstack-log-query.md` beside 424104; no deletion in A, K1-c);
+       recorded in `betterstack-log-query.md` beside 424104; no deletion in A, K1-c). A crash after
+       this step and before step 3 leaves only an extra, unused connection; the old credentials
+       still work (S1);
     2. with the NEW credentials, held in memory and never printed, post one probe row with the
-       bastion source token, message `SOLEUR_BOOTSTRAP_PROBE v=1 source=bastion` (it can never match
-       the reader's `SOLEUR_HOST_KERNEL v=1 role=bastion` prefix), then read back the bastion table
-       (up to about 120 s) AND the control table. Both must answer and the probe row must be seen.
-       Any `source-not-in-connection` or other class stops with no rotation;
-    3. rotate `BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}` in Doppler `prd_terraform`, values on
-       stdin;
-    4. rotate the same three repo secrets with `gh secret set`, values on stdin (at least 10
-       workflows read them: `grep -rln secrets.BETTERSTACK_QUERY_ .github/workflows`);
+       bastion source token, message `SOLEUR_BOOTSTRAP_PROBE v=1 source=bastion nonce=<hex>` (it can
+       never match the reader's `SOLEUR_HOST_KERNEL v=1 role=bastion` prefix), then read back the
+       bastion table (up to about 120 s) AND the control table. Both must answer and the row with
+       this run's exact nonce must be seen, so an older probe row cannot pass (S5). Any
+       `source-not-in-connection` or other class stops with no rotation;
+    3. write all three `BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}` to Doppler `prd_terraform` in ONE
+       Doppler secrets-upload call fed JSON on stdin, with its stdout sent to `/dev/null` (the CLI
+       otherwise prints every remaining secret), then confirm with a names-only listing. Doppler
+       never holds a mixed set (S1);
+    4. rotate the same three repo secrets with `gh secret set`, values on stdin (16 workflows read
+       them: `grep -rln secrets.BETTERSTACK_QUERY_ .github/workflows`). `--stage connection --resume`
+       re-syncs the repo secrets from Doppler without a new POST, so a half-done `gh secret set` can
+       always be finished (S1);
     5. re-read both tables with the credentials read back from Doppler.
+  - Credential hygiene for every stage (S2): tokens and passwords go only through `curl -K -` with
+    process substitution (the `bastion-heartbeat.sh:69-70` form), both for the Telemetry API token and
+    for the probe's ingest token; jq reads values through `env.`, never `--arg`; the script refuses to
+    run under xtrace, a set `BASH_XTRACEFD` or `curl -v`. A `bootstrap.sh` test row runs each stage
+    against stubbed `curl`/`jq`/`doppler`/`gh` that record their argv, and asserts none of the
+    token, username or password appears. The mint refuses a token that fails `^[A-Za-z0-9]+$`
+    (exit 78, never printing it) before its Doppler write (S6).
+  - `verify` also prints the live connection count (S3) and checks that `gh secret list` shows the
+    three names updated at or after the rotation time (S4).
 - `bash -n`, `shellcheck`, and `bash bootstrap.sh --list` with no credentials. The
   `operator-stage-approval` hook reads the stage lines statically.
 - The `preflight` stage may run during work, because it only reads (T13-i). Neither `mint --apply`
@@ -387,10 +440,25 @@ test before its code (`cq-write-failing-tests-before`).
     `user_data = local.bastion_user_data`, with a comment citing git-data.tf, ADR-080 and the decode
     chain (T1, K3).
   - A `lifecycle.precondition` on `hcloud_server.bastion`:
-    `nonsensitive(length(local.bastion_user_data) <= 32768) && startswith(local.bastion_user_data_plain, "#cloud-config\n")`
-    (wrap the second half in `nonsensitive()` too if Terraform rejects it), with inngest-host.tf's
-    error wording. It fails the plan before any destroy, the 2026-09-08 failure mode (K3). Its
-    sensitivity handling is verified in work with `terraform validate` and a fixture plan.
+    the exact HCL proven by a deepen-pass fixture on Terraform 1.10.5 (CI's pin) and 1.17.2:
+
+    ```hcl
+    lifecycle {
+      precondition {
+        condition     = nonsensitive(length(local.bastion_user_data) <= 32768 && startswith(local.bastion_user_data_plain, "#cloud-config\n"))
+        error_message = "bastion user_data is ${nonsensitive(length(local.bastion_user_data))} B base64gzip'd against Hetzner's 32,768 B cap, or has lost its #cloud-config header. Refusing to plan: a -replace would destroy the host and then fail the create."
+      }
+    }
+    ```
+
+    Both `nonsensitive()` calls unmark only a boolean and a byte count, never the token. Without
+    the one in `error_message`, a failing check prints only "This check failed, but has an invalid
+    error message" (the fixture showed it; `inngest-host.tf:590` carries that defect today, tracked
+    on #13383). It mirrors `inngest-host.tf:504` and `:589`. It fails the plan before any destroy
+    (the 2026-09-08 failure mode, K3) only when every input is known at plan time: neither
+    `betteruptime_heartbeat.bastion` nor `tls_private_key.bastion_host_ssh` may be created or replaced
+    in the same plan (`inngest-host.tf:567-575` records the deferred-to-apply case). The plan_only
+    rehearsal shows only `hcloud_server.bastion` replaced, which keeps both known.
   - New local `bastion_logs_ingest_url`, a literal copied from the create response. Derive
     `bastion_logs_ingest_host` from it with `regex()` (T4).
   - New template inputs:
@@ -546,7 +614,8 @@ test before its code (`cq-write-failing-tests-before`).
   - `IGNORED_ROLES='grok-dogfood'`;
   - a `bastion)` arm in `cadence_days`;
   - the header comment's "four lines" becomes "five".
-  - The window: from merge until the replace's first ingest, the bastion row is `unknown`. The probe
+  - The window: from merge until the connection stage and the replace's first ingest, the bastion
+    row is `unknown` (`silent` once the connection covers the still-empty table). The probe
     therefore prints `cannot-establish` (exit 3) where it printed `nothing-to-report` (exit 2). An
     overdue host still wins with exit 5. The runbook paragraph for this tracker
     (`host-kernel-patch-cadence.md`) states that window, so it is not read as a regression.
@@ -606,7 +675,8 @@ test before its code (`cq-write-failing-tests-before`).
   - :236 "two more refreshes (30 minutes)" becomes 10 minutes;
   - :238;
   - a new "Kernel marker" section: where the row lands, the host-state read, `source-unreadable`
-    before the first ingest, and the Sentry stage `kernel_marker_first_post`.
+    (`read_class=source-not-in-connection`) until the connection stage runs, then `silent` until
+    the replace's first ingest, and the Sentry stage `kernel_marker_first_post`.
 - `knowledge-base/operations/expenses.md` :54: a dated note in the #7772 style. The third Logs
   source is `soleur-bastion-logs-prd`, region `eu-central-1a`, team 520508, about 4 rows a day, and the
   amount stays 20.60 (C1).
@@ -640,7 +710,11 @@ test before its code (`cq-write-failing-tests-before`).
 
   The PR leaves draft only when all four hold.
 - After merge: the per-merge apply does not touch the bastion (T13-iii). Before any dispatch, re-check
-  D5, the monitor, the Doppler key and the four pins against the API (L10). Then come two separate
+  D5, the monitor, the Doppler key and the four pins against the API (L10), and list queued and
+  in-progress runs of `apply-web-platform-infra.yml` (`gh run list --workflow
+  apply-web-platform-infra.yml --status queued` and `--status in_progress`): none may be pending, and a
+  run believed cancelled must read `completed` (learning 2026-11-16 web2 replace traps: a "cancelled"
+  run executed 28 minutes later). Then come two separate
   typed goes (L9, O2):
   - copied from the header of `.github/workflows/bastion-host-replace.yml` (:5-7):
     `gh workflow run apply-web-platform-infra.yml -f apply_target=bastion-host-replace -f confirm=REPLACE-bastion -f expected_bastion_server_id=<id> -f plan_only=true -f reason='...'`;
@@ -764,7 +838,7 @@ failure_modes:
   - mode: Logs ingest host does not resolve at an egress refresh
     detection: bastion-egress logs SKIP; the bastion row goes stale after 48 h in host-state
     alert_route: host-state and the cadence probe; the T5b rule keeps the liveness heartbeat green
-  - mode: ingest rejects the POST (402 quota, 401 token)
+  - mode: ingest rejects the POST (402 quota, 401 token, 413 payload; the line is about 150 B, so 413 is not expected)
     detection: the unit exits 75; no new row, so host-state ages the row to stale
     alert_route: first boot, the Sentry stage; later, host-state and the cadence probe
   - mode: the SQL API connection does not cover the bastion source (connection stage not run, or a stale credential holder)
@@ -786,8 +860,9 @@ discoverability_test:
 
 ### Terraform changes
 
-- `apps/web-platform/infra/bastion.tf`: `user_data = base64gzip(templatefile(...))` and three new
-  template inputs. There is no new resource and no new provider: hcloud and betteruptime are already
+- `apps/web-platform/infra/bastion.tf`: `local.bastion_user_data_plain = templatefile(...)`,
+  `local.bastion_user_data = base64gzip(...)`, `user_data = local.bastion_user_data`, a size and header
+  precondition, and three new template inputs. There is no new resource and no new provider: hcloud and betteruptime are already
   pinned in the root's lock file.
 - `apps/web-platform/infra/variables.tf`: `bastion_betterstack_logs_token`, sensitive, no default.
   `TF_VAR_bastion_betterstack_logs_token` comes from Doppler `prd_terraform`
@@ -836,6 +911,71 @@ involved (`hr-no-ssh-fallback-in-runbooks`).
 - The source-count limit on the current tier is unknown. The mint treats any 4xx as a stop with no
   Doppler write, and prints the body with `token` removed.
 
+### Network-Outage Deep-Dive
+
+deepen-plan Phase 4.5 fired on the Overview's "no SSH" wording; the plan is not an outage fix, but it
+adds one outbound path (bastion -> Better Stack Logs ingest, tcp/443). Ruled by CTO agent, 2026-12-02
+(N4): record the layers, and limit live checks to the operator machine and the connection stage's own
+probe POST - never SSH.
+
+| Layer | Status | Artifact or gap |
+| --- | --- | --- |
+| L3 cloud firewall | verified from code | `hcloud_firewall.bastion` in `bastion.tf` has zero rule blocks, so Hetzner applies no outbound filter; the real gate is the host nft. |
+| L3 host nft | designed, rehearsal-tested | output policy drop plus the root-only `soleur_egress_logs` set (tcp/443); the egress rows run under a `getent` stub in `bastion.test.sh` and the rehearsal. |
+| L3 DNS and IP churn | not verified live | the ingest host is a `.invalid` placeholder until the mint. Work phase, after the mint: `dig +short <ingest host>` a few times with its TTL, and `getent ahostsv4 <host>` from the operator machine; every address must be public. The 5-minute egress refresh and the 6-hour post bound a churn miss to one slot inside a 48 h freshness window. |
+| L3 IPv6 | not applicable | `bastion.tf` sets `ipv6_enabled = false`, so an AAAA attempt fails at once. |
+| L7 TLS | verified by precedent | `--proto =https --tlsv1.2` with cert verification on; `bastion-heartbeat.sh`'s HTTPS curl already works on the same image, so the CA bundle is present (N3). The connection stage's probe POST to the minted host is the live check. |
+| L7 application | covered | 2xx delivered; 401, 402, 413 and others exit 75 (failure modes above). The connection stage's probe POST, read back by nonce, proves the real token, source and region end to end. |
+
+Rejected (CTO, 2026-12-02): `curl -4` (N1: no IPv6 route; the heartbeat precedent does not use it)
+and an in-run retry (N2: the heartbeat precedent does not retry; the next 6-hour run recovers, and a
+missed run shows as stale, never silent). Dissent recorded: revisit N2 if the T7 dead-man check alerts
+on a single missed slot.
+
+### PAT halt disposition
+
+deepen-plan Phase 4.8's `var.*_(pat|token)` branch matches `var.bastion_betterstack_logs_token` (and
+the precedent `var.git_data_betterstack_logs_token`, `git-data-luks.tf:143`). Ruled by CTO agent,
+2026-12-02 (deepen D2): a false positive, and the variable keeps its name - it is a Better Stack Logs
+ingest token whose only consumer is `bastion.tf`'s user_data template, with no GitHub write path
+(`hr-github-app-auth-not-pat` does not apply), and renaming it to dodge the regex would break the
+merged naming pattern. The part of #4144 that does apply (a required, no-default variable never put
+into Doppler) is closed by the merge gate's names-only Doppler check and the mint-before-merge order
+(ADR-065). The regex is tracked on #8127 (this occurrence recorded there).
+
+## Downtime & Cutover
+
+Ruled by CTO agent, 2026-12-02 (deepen D1): keep blue-green rejected for A and keep the heartbeat
+monitor armed through the replace - the precedent's "expires after #12867" condition has not fired
+(A opens no inbound and no private-network path; B is the first dialer), and pausing would be its own
+production write that hides the one signal a replace failed.
+
+- **Offline-inducing operation:** the real-replace dispatch, `-replace` of `hcloud_server.bastion`
+  (destroy, then create). The merge itself replaces nothing (T13-iii).
+- **Surface affected:** the bastion only. It has no consumer until B: no user, deploy or web-host path
+  dials it.
+- **Zero-downtime path evaluated:** blue-green (a second bastion, cut over, retire the first) is
+  rejected: the private IP 10.0.1.70, the host key and the firewall attachment are singletons pinned by
+  both gates (`bastion-host.md` "Replacing the bastion"), and there is no traffic to drain. Changing
+  the running host in place is refused (`hr-prod-host-config-change-immutable-redeploy`; sshd is
+  masked). The first bastion replace after B merges must evaluate blue-green again.
+- **Residual downtime:** about 10-20 minutes with no bastion. It is accepted because nothing depends
+  on the host, and it needs the owner's typed go (O2). The approval wait happens before the destroy,
+  so it does not count toward the window.
+- **Monitor:** stays armed (`paused=false`, grace 1200, `uptime-alerts.tf:866-880`). If the new host
+  has not beaten about 21 minutes after the destroy, the owner gets one email
+  (`bastion-host.md` already accepts "a replace of an armed bastion pages after 21 minutes"). On a
+  green run that page resolves itself once beats resume; otherwise it is a real failure, handled by
+  the runbook's "Triage of a page". Rejected: pausing (its own typed-go write, a re-arm that can be
+  missed, and it hides a failed replace); raising grace (that is the grace PR's job).
+- **Verification and rollback, per stage:**
+  - Rehearsal: `plan_only=true` lists the ids and shows only `hcloud_server.bastion` replaced.
+  - Real run: green means `fresh_boot_ready`; then the status read must print `paused=false
+    status=up`, the same reading that gates the grace PR.
+  - Failure: the runbook's "Recovering a failed replace"; boot-verify powers off a host that is not
+    ready.
+  - Rollback: revert the template, then a second replace.
+
 ## Encryption Posture
 
 ```yaml
@@ -843,7 +983,7 @@ at_rest:
   - store: bastion.baked_credentials_on_host (amended)
     mechanism: plaintext-exception
     evidence: apps/web-platform/infra/bastion-cloud-init.yml write_files /etc/soleur/bastion-kernel-marker.env (0600 root, LOGS_TOKEN) beside the existing host key, DSN and heartbeat URL; cloud-init's user-data copies under /var/lib/cloud/instance hold it too; hcloud_server.bastion.user_data at Hetzner holds it inside base64gzip (compression, not encryption)
-    defends_against: a non-root process on the bastion reading the token (0600 root); plan-text exposure (sensitive variable; no logtail_source resource)
+    defends_against: a non-root process on the bastion reading the token (0600 root, and the metadata endpoint 169.254.169.254 dropped for non-root users in bastion-cloud-init.yml, pinned by bastion.test.sh row 17); plan-text exposure in printed plan output (sensitive variable; no logtail_source resource). The plan JSON written by the replace workflow holds the token in clear (as it already holds git-data's); bastion-host-replace.yml:24-27 keeps it umask 077, never printed or uploaded, deleted on always()
     does_not_defend: root on the bastion; a Hetzner-side read of user_data or of a disk snapshot; a holder of the token forging bastion kernel rows in the bastion source
     disclosed_as: not-publicly-claimed
     live_verification: unavailable:no inbound path to the bastion by design (no SSH); the host-state read proves the token works, not its file mode, which the rehearsal asserts at boot
@@ -1142,7 +1282,14 @@ Not relevant. The change has no user-facing surface.
   tracked, and `bun test plugins/soleur/test/preflight-discoverability-test.test.ts` passes with the
   baseline at 105.
 - [ ] A follow-up issue for the bastion marker's dead-man heartbeat is filed and milestoned with
-  #12867 (T7).
+  #12867 (T7). It filters on the `SOLEUR_HOST_KERNEL` prefix and never counts a
+  `SOLEUR_BOOTSTRAP_PROBE` row as liveness (S5).
+- [ ] After the connection stage, a follow-up issue to delete the superseded SQL API connections
+  (424104 and its pre-#7867 predecessor) is filed and milestoned with #12867. Its condition is a soak:
+  one green run of each of the 16 workflows reading `secrets.BETTERSTACK_QUERY_*` on the new
+  credentials (S3).
+- [ ] The re-mint snippet in `betterstack-log-query.md` (~:760-763) no longer puts the token on argv;
+  it uses the `-K -` process-substitution form (S2).
 
 ### Merge gates (owner holds; the PR stays a draft until all hold)
 
@@ -1160,7 +1307,7 @@ Not relevant. The change has no user-facing surface.
 ### Post-merge (owner-gated; each is a separate typed go)
 
 - [ ] D5, the monitor, the Doppler key and the pins are re-checked immediately before the dispatch
-  (L10).
+  (L10), and no run of `apply-web-platform-infra.yml` is queued or in progress.
 - [ ] The `plan_only` rehearsal shows only `hcloud_server.bastion` replaced and every other address
   no-op.
 - [ ] The real replace runs with `confirm=REPLACE-bastion@<sha printed by the plan_only run>` and
