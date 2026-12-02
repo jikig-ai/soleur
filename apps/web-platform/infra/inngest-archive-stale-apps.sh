@@ -13,7 +13,7 @@
 # by-name delete mutation (deleteApp + ByName): it deletes the FIRST row whose name matches, and every
 # placeholder is named "". The only two mutation strings in this file are DELETE_M and CREATE_M below.
 #
-# Schema pinned: inngest v1.45.1 (deleteApp, app(id:), createApp re-verified)
+# Schema pinned: inngest v1.53.0 (deleteApp, app(id:), createApp re-verified)
 # (apps(filter) returns only archived_at IS NULL rows; app(id:) also resolves an archived row; createApp
 # upserts by DeterministicAppUUID(url), clears archived_at, then pings and returns a GraphQL error when the
 # ping fails while the row IS restored. A pin bump must re-verify all three: inngest-cli-staleness gate.)

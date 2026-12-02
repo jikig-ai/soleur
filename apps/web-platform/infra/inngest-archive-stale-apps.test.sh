@@ -3,7 +3,7 @@
 # knowledge-base/project/plans/2026-12-02-feat-inngest-archive-stale-apps-op-plan.md, Guard Contract
 # Guards 1, 3 and 4, Test Scenarios "Hook suite").
 #
-# Schema pinned: inngest v1.45.1 (deleteApp, app(id:), createApp re-verified)
+# Schema pinned: inngest v1.53.0 (deleteApp, app(id:), createApp re-verified)
 #
 # SEAM. A `curl` stub on PATH is the transport boundary (never an env fixture above the guard code). It:
 #   * compares the request's `.query` BYTE-FOR-BYTE with the four query literals written in THIS file
@@ -17,7 +17,8 @@
 # A `logger` stub records `<tag><TAB><message>` so the one-marker-per-run contract is checked on every case.
 #
 # FIXTURE PROVENANCE. Response shapes were captured on 2026-12-02 from the pinned image
-# inngest/inngest:v1.45.1 run LOCALLY (`inngest start`, SQLite, two unreachable --sdk-url values; no
+# inngest/inngest:v1.45.1 run LOCALLY, then replayed on inngest/inngest:v1.53.0 the same day with identical
+# responses (`inngest start`, SQLite, two unreachable --sdk-url values; no
 # production endpoint was contacted). Captured bodies, ids replaced by the synthesized ids below:
 #   apps read     {"data":{"apps":[{"id":"…","name":"","url":"http://localhost:3000/api/inngest","error":"unreachable","functionCount":0}],"functions":[]}}
 #   deleteApp     {"data":{"deleteApp":"<the id sent>"}}
@@ -669,9 +670,13 @@ for c in "${BEHAVIOUR_CASES[@]}"; do run_case "$c"; done
 CASES=$((CASES + 1))
 echo "CASE: reason-token coverage"
 assert_eq "script REASONS equals the suite's literal list" "$ALL_REASONS" "$(sed -nE 's/^readonly REASONS="(.*)"$/\1/p' "$SHIPPED")"
+# The table rows of THIS op's runbook section only (another section's table can name the same token), read
+# into a variable first: `grep … | grep -q` under pipefail SIGPIPEs the writer on an early match and reads FALSE.
+RUNBOOK_TABLE="$(awk '/^## Stale app rows: `op=archive-stale-apps`/{s=1;next} s&&/^## /{exit} s&&/^\|/' "$RUNBOOK" 2>/dev/null)"
+assert_eq "the runbook's archive section has a reason table" "1" "$([ -n "$RUNBOOK_TABLE" ] && echo 1 || echo 0)"
 for t in $ALL_REASONS; do
   assert_eq "reason $t is observed in a case" "1" "$(grep -qx "$t" "$OBSERVED" && echo 1 || echo 0)"
-  assert_eq "reason $t is in the runbook reason table" "1" "$(grep -E '^\|' "$RUNBOOK" 2>/dev/null | grep -qF "\`$t\`" && echo 1 || echo 0)"
+  assert_eq "reason $t is in the runbook reason table" "1" "$(printf '%s\n' "$RUNBOOK_TABLE" | grep -F "\`$t\`" >/dev/null && echo 1 || echo 0)"
 done
 assert_eq "no observed reason outside the closed list" "" "$(sort -u "$OBSERVED" | grep -vxF -f <(tr ' ' '\n' <<<"$ALL_REASONS") || true)"
 

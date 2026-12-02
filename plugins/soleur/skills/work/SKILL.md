@@ -175,6 +175,7 @@ Check if `knowledge-base/` directory exists. If it does:
 
    Lane is **non-binding in skill logic** — `work` code does not branch on `LANE`. Operators MAY use the announced lane as a heuristic when picking work Tier 0/A/B/C in Phase 2; binding behavior is deferred per Non-Goal #2.
 5. Announce: ``"Loaded constitution and tasks for `feat-<name>`"`` — append `" (lane=<value>)"` when `LANE` is non-empty.
+6. **Recall (optional):** Passive [phase-boundary-recall.md](${CLAUDE_PLUGIN_ROOT}/skills/kb-search/references/phase-boundary-recall.md) (`learnings`,`adrs`); silent if empty.
 
 **If knowledge-base/ does NOT exist:**
 
@@ -1397,7 +1398,7 @@ Before issuing ANY `gh issue create` for a follow-up in this phase, run the gate
 2. **Consolidate deferred-FEATURE follow-ups into ONE tracker.** Multiple `deferred-scope-out` follow-ups from the same PR (ADR + future-feature + sibling-upstream …) collapse into a single "**\<feature\> (#N): post-MVP follow-ups**" issue with a checklist. Discovered bugs stay separate.
 3. **Surface the net count BEFORE filing.** Compute and print: `Closing: <count of Closes #N in PR body> / Filing: <new issues> / Net: <signed>`. If `Net > 0`, state one sentence per filing on why it could not be inlined or consolidated. Net-positive backlog growth from a single feature PR is the smell this gate exists to catch.
 
-This is the `soleur:work`-side mirror of `soleur:ship` Phase 5.5 Net-Issue-Flow Surfacing — together they cover both the filing site (here) and the merge boundary (ship). **Why:** PR #4580 (#4579) filed **4** follow-ups for **1** closed issue (net +3) during this self-audit; the agent hand-rolled `soleur:ship` so Phase 5.5's surfacing never fired, and there was no filing-site gate. Three were consolidatable into one tracker (#4613); the net should have been +1. See `knowledge-base/project/learnings/workflow-patterns/2026-05-29-net-issue-flow-gate-at-filing-site-not-just-ship.md`.
+This is the `soleur:work`-side mirror of `soleur:ship` Phase 5.5 Net-Issue-Flow Surfacing — together they cover both the filing site (here) and the merge boundary (ship).
 
 #### Invocation Mode
 

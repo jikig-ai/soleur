@@ -276,7 +276,7 @@ done
 # A follower that still EXISTS but whose claim was reworded yields zero loop iterations
 # and a PASS asserting coverage. Zero claims examined must not read as full coverage:
 # the locations the sidecar's claim register names MUST each carry >=1 claim.
-required_claim_locations=("$DIR/inngest-inventory.sh" "$DIR/inngest-doublefire-probe.sh" "$DIR/inngest-host.tf" "$DIR/betterstack-logs-alerts.tf")
+required_claim_locations=("$DIR/inngest-inventory.sh" "$DIR/inngest-doublefire-probe.sh" "$DIR/inngest-host.tf" "$DIR/betterstack-logs-alerts.tf" "$DIR/inngest-archive-stale-apps.sh")
 missing_claims=""
 for f in "${required_claim_locations[@]}"; do
   [[ -f "$f" ]] || continue   # absence already failed above

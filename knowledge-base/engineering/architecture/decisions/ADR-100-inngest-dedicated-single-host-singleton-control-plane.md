@@ -2014,11 +2014,24 @@ of the web hosts for the Inngest SDK URL (PR 4 of the #9421 sequence), which is 
 active-active-N". Until then the SDK URL is unchanged. The web private IP allowlist on this host is now derived from
 `var.web_hosts` and renders the same string.
 
+## Amendment (2026-11-30, Ref #12787) — CLI pin v1.45.1 to v1.53.0; findings changed, corrected or added
+
+Evidence and the full row list: `knowledge-base/engineering/operations/references/inngest-cli-respike.md`. Every other Phase-0 finding in the 2026-09-29 amendment holds on v1.53.0.
+
+| Finding | Verdict on v1.53.0 |
+|---|---|
+| Poll semantics | Both versions write the `unreachable` placeholder at boot and re-ping only rows with a stored error; a healthy steady state sends no PUT. v1.53.0 adds a ping from an in-memory mark (2 PUTs at boot against 1) and keeps the columns of an active named row that the upsert hits. Supersedes "each 60 s sync" in Decision 1 and "periodic sync" and "the server's cron self-heal" in rejected alternative (b), except that the server's own cron health check re-syncs a lost schedule of a stored function |
+| Epoch `Time!` bound | The "rejected" finding in the v1.45.1 provenance sidecar did not reproduce: both versions accept an RFC3339 epoch and reject a numeric one |
+| Postgres migrations | None between the tags, so the pre-flip backup protects against operator error rather than a schema change |
+| Event batch with one invalid event | v1.53.0 accepts the valid rest; v1.45.1 stops at the first invalid event |
+| Throttle and retries | From v1.53.0 a retry of a throttled run's first step takes a throttle slot (#5026); on v1.45.1 only a retry more than 5 minutes after the attempt's lease does. Later-step retries, including `claude-eval`, take none on either version. Nothing is dropped in steady state |
+| Hard kill during a step | The executing step runs again after the boot, on every version pair including v1.45.1 to itself. `inngest-host-replace` destroys the host, so its window must be quiet |
+
 ## Addendum — 2026-12-02 (#12742) — stale app rows are archived by a gated op, never by name
 
 Appended; nothing above is changed. App rows live in the dedicated Supabase Postgres, not Redis, so they survive every host
-replace. Under `inngest start` (Poll=false) v1.45.1 pings every row whose `error` is non-empty on
-each 60 s tick, so the two placeholder rows left from the private-URL era (`http://10.0.1.10:3000/api/inngest` and
+replace. Under `inngest start` (Poll=false) both v1.45.1 and v1.53.0 ping every row whose `error` is non-empty on
+each 60 s tick (see the 2026-11-30 amendment above), so the two placeholder rows left from the private-URL era (`http://10.0.1.10:3000/api/inngest` and
 `http://localhost:3000/api/inngest`, both named `""`, owning no functions) keep a plaintext poll to web-1 alive after the
 public-sdk_url replace.
 
@@ -2027,7 +2040,7 @@ public-sdk_url replace.
   exactly those two URLs, after one complete read and every precondition passing, and re-reads to verify. The op runs in the
   `inngest-cutover` environment (reviewer-gated); `op=archive-stale-apps-dry-run` is the ungated read that precedes it.
 - **Restore.** Through `op=archive-stale-apps-restore` (same gate): `createApp(url)` for the ids the archive run printed,
-  limited to the two stale URLs. Inngest derives the id from the URL, so the same id comes back. It cannot restore the public
+  limited to the two stale URLs. Inngest derives the id from the URL, so the same id is expected back (measured on v1.45.1 and v1.53.0); a different id is reported as a warning, not a failure. It cannot restore the public
   row; a lost public row is fixed by the SDK re-sync.
 - **Forbidden.** `deleteAppByName` deletes the first row whose name matches; every placeholder is named `""`, so it can hit the
   wrong row. No code calls it.
