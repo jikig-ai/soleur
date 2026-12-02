@@ -9,18 +9,18 @@ disk (only `ls` / `git check-ignore` on such a path); never run `gitleaks dir .`
 ## Phase 1 — RED tests
 
 - [x] 1.1 `plugins/soleur/test/gitleaks-rules.test.sh` T12 (dir mode, `scan_rules_at` called directly)
-  - [ ] 1.1.1 Must-fire, only-this-rule rows: `doppler.json`, `a/b/doppler.json`, `Doppler.json`, `apps/web-platform/test/__synthesized__/doppler.json`, `knowledge-base/project/specs/example/doppler.json` (allowlist-widening failure message on the last two)
-  - [ ] 1.1.2 Content-independence rows: `cfg/doppler.json` with `{}`; `bin/doppler.json` with NUL-containing synthesized content; archive-anchor row `a!doppler.json`
-  - [ ] 1.1.3 Must-not-fire rows: `.doppler.yaml`, `doppler.yaml`, `.doppler.json`, `doppler.json.bak`, `notdoppler.json`, `dopplerXjson`
-  - [ ] 1.1.3a `scan_rules_at` sets `SCAN_OK=1` only when the report parses as a JSON array; every must-not row requires `SCAN_OK=1`
-  - [ ] 1.1.4 Add `T12` to the `HAVE_GITLEAKS` else-branch skip list
+  - [x] 1.1.1 Must-fire, only-this-rule rows: `doppler.json`, `a/b/doppler.json`, `Doppler.json`, `apps/web-platform/test/__synthesized__/doppler.json`, `knowledge-base/project/specs/example/doppler.json` (allowlist-widening failure message on the last two)
+  - [x] 1.1.2 Content-independence rows: `cfg/doppler.json` with `{}`; `bin/doppler.json` with NUL-containing synthesized content; archive-anchor row `a!doppler.json`
+  - [x] 1.1.3 Must-not-fire rows: `.doppler.yaml`, `doppler.yaml`, `.doppler.json`, `doppler.json.bak`, `notdoppler.json`, `dopplerXjson`
+  - [x] 1.1.3a `scan_rules_at` sets `SCAN_OK=1` only when the report parses as a JSON array; every must-not row requires `SCAN_OK=1`
+  - [x] 1.1.4 Add `T12` to the `HAVE_GITLEAKS` else-branch skip list
 - [x] 1.2 T12b reduced config-text pin (id once; one `path` key; no regex/keywords/entropy/secretGroup; no `[[rules.allowlists]]`; indent-tolerant; zero `:doppler-cli-local-file:` lines in `.gitleaksignore`)
 - [x] 1.3 T13 `git -C "$REPO_ROOT" -c core.excludesFile=/dev/null check-ignore -v --no-index`
-  - [ ] 1.3.0 Split output on the tab (`src`/`got`); compare `got == $p` by string equality, never interpolate `$p` into a regex
-  - [ ] 1.3.1 Must-ignore: rc=0 AND `got == $p` AND `src` matches `^\.gitignore:[0-9]+:[^!]`; paths `doppler.json`, `a/b/doppler.json`, `apps/web-platform/doppler.json`, `infra/github/doppler.json`
-  - [ ] 1.3.1a Nested-ignore sweep: one must-ignore row per `git ls-files -- '*/.gitignore'` directory; FAIL if the list is empty
-  - [ ] 1.3.2 Must-NOT: FAIL only if a tracked `.gitignore` is the source; paths `.doppler.yaml`, `doppler.yaml`, `.doppler.json`, `doppler.json.bak`, `dopplerXjson`
-  - [ ] 1.3.3 rc>1 is always FAIL
+  - [x] 1.3.0 Split output on the tab (`src`/`got`); compare `got == $p` by string equality, never interpolate `$p` into a regex
+  - [x] 1.3.1 Must-ignore: rc=0 AND `got == $p` AND `src` matches `^\.gitignore:[0-9]+:[^!]`; paths `doppler.json`, `a/b/doppler.json`, `apps/web-platform/doppler.json`, `infra/github/doppler.json`
+  - [x] 1.3.1a Nested-ignore sweep: one must-ignore row per `git ls-files -- '*/.gitignore'` directory; FAIL if the list is empty
+  - [x] 1.3.2 Must-NOT: FAIL only if a tracked `.gitignore` is the source; paths `.doppler.yaml`, `doppler.yaml`, `.doppler.json`, `doppler.json.bak`, `dopplerXjson`
+  - [x] 1.3.3 rc>1 is always FAIL
 - [x] 1.4 `plugins/soleur/test/gitleaks-merge-commit.test.sh` T9: PR-job log-opts extracted from `secret-scan.yml` (FAIL if empty, if `${BASE_SHA}`/`${HEAD_SHA}` literals are missing, or if any `${` survives substitution); temp repo adds synthesized `cfg/doppler.json`; `report_rules` contains `doppler-cli-local-file`
 - [x] 1.5 Run both suites; confirm the must-fire / must-ignore / T12b / T9 rows are RED
 
@@ -46,6 +46,6 @@ disk (only `ls` / `git check-ignore` on such a path); never run `gitleaks dir .`
 - [x] 4.2 `allowlist-diff.sh` for the branch range exits 0
 - [x] 4.3 `gitleaks git --config .gitleaks.toml --log-opts="--no-merges origin/main..HEAD"` → no findings
 - [x] 4.4 AC7: `git ls-files | grep -ciE 'doppler\.json$'` prints `0`
-- [ ] 4.5 At ship: file the generic-hardening follow-up issue for a name-only `BASE..HEAD` range check in `secret-scan.yml` (CTO R2); reference it in the PR body
+- [x] 4.5 At ship: file the generic-hardening follow-up issue for a name-only `BASE..HEAD` range check in `secret-scan.yml` (CTO R2); reference it in the PR body — filed as #13356
 
 - [x] CTO amendments 1-3 and 5 (see plan § CTO Amendments): H2 kept, Guard 2 H1 survivor demo, byte-writing NUL helper, T12b remedy text
