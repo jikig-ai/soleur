@@ -310,7 +310,7 @@ existing CTO ruling.
       plus the generated rows for the net array changes.
 - [x] The diff touches only the two files above plus this plan and its spec artifacts. There is no
       `apps/web-platform/infra/**` or `.github/**` change.
-- [ ] The PR body contains `Ref #12931` and no `Closes #12931` or `Fixes #12931`.
+- [x] The PR body contains `Ref #12931` and no `Closes #12931` or `Fixes #12931`.
 
 ## Test Scenarios
 
