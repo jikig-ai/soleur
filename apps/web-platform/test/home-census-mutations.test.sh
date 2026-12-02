@@ -27,15 +27,23 @@ command -v realpath >/dev/null || { printf 'home-census-mutations: realpath requ
 
 # ---- sandbox copy ------------------------------------------------------------------------------------------------
 tar -C "$APP" --exclude=node_modules --exclude=.next --exclude=dist -cf - . | tar -C "$SB" -xf -
-# A byte copy of node_modules is far too large for every battery, but a symlink would be a realpath portal back to
+# A full byte copy of node_modules is the expensive portable fallback, but a symlink would be a realpath portal back to
 # the checkout. The sandbox is created beside the checkout so GNU cp can hardlink the read-only dependency tree cheaply.
 # This is path hygiene, not OS confinement: absolute host paths remain reachable and are censused mechanically instead.
 cp_err="$(mktemp "$SB/cp-node-modules.XXXXXX")" || exit 2
-if ! cp -al "$APP/node_modules" "$SB/node_modules" 2>"$cp_err"; then
-  printf 'HALT: could not hardlink-copy node_modules into the same-filesystem mutation sandbox; cp stderr: [%s]\n' "$(tr '\n' ' ' < "$cp_err" | cut -c1-300)"
-  exit 2
+if cp -al "$APP/node_modules" "$SB/node_modules" 2>"$cp_err"; then
+  rm -f "$cp_err" || exit 2
+else
+  hardlink_err="$(tr '\n' ' ' < "$cp_err" | cut -c1-300)"
+  rm -rf -- "$SB/node_modules" || { printf 'HALT: partial hardlink node_modules copy could not be removed before byte-copy fallback\n'; exit 2; }
+  if cp -a "$APP/node_modules" "$SB/node_modules" 2>"$cp_err"; then
+    printf 'WARN: hardlink node_modules copy unavailable; using a byte copy instead (hardlink cp stderr: [%s])\n' "$hardlink_err"
+    rm -f "$cp_err" || exit 2
+  else
+    printf 'HALT: could not copy node_modules into the mutation sandbox; hardlink cp stderr: [%s]; byte cp stderr: [%s]\n' "$hardlink_err" "$(tr '\n' ' ' < "$cp_err" | cut -c1-300)"
+    exit 2
+  fi
 fi
-rm -f "$cp_err" || exit 2
 rm -rf -- "$SB/node_modules/.vite" "$SB/node_modules/.cache" || { printf 'HALT: could not drop dependency cache directories in the mutation sandbox\n'; exit 2; }
 mkdir -p "$SBR/plugins/soleur/test" && cp -a "$REPO_ROOT/plugins/soleur/test/lib" "$SBR/plugins/soleur/test/lib"
 for plugin_part in skills agents commands; do
