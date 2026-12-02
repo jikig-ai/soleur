@@ -181,8 +181,14 @@ describe("evidence and terminal classification", () => {
     expect(classifyEvidence({ ...base, transportOk: false }).class).toBe("transport-failure");
     expect(classifyEvidence({ ...base, prMerged: false }).class).toBe("negative-state");
     expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, status: "fail" } }).class).toBe("negative-state");
-    expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, live_verification: "unverified" } }).class).toBe("success");
-    expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, production_health: "cant-run" } }).class).toBe("success");
+    expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, live_verification: "unverified" } }).class).toBe("negative-state");
+    expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, production_health: "cant-run" } }).class).toBe("negative-state");
+    for (const component of ["ci_on_main", "production_health", "live_verification"] as const) {
+      for (const negative of ["failed", "cant-run", "unverified"] as const) {
+        expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, [component]: negative } }).class).toBe("negative-state");
+      }
+    }
+    expect(classifyEvidence({ ...base, prMerged: null }).class).toBe("missing-evidence");
     expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, production_health: "pass", live_verification: "pass" } }).class).toBe("success");
     expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, ci_on_main: "skipped" } }).class).toBe("negative-state");
     expect(classifyEvidence({ ...base, postmergeArtifact: "bad" }).class).toBe("malformed-evidence");
@@ -218,6 +224,7 @@ describe("evidence and terminal classification", () => {
     expect(classifyRun(g, { a: "complete", b: "active" }, { a: "success" }).status).toBe("in-progress");
     expect(classifyRun(g, { a: "failed-permanent", b: "skipped-blocked" }, {}).status).toBe("failed");
     expect(classifyRun(g, { a: "complete", b: "failed-permanent" }, { a: "success" }).status).toBe("partial-failure");
+    expect(classifyRun(g, { a: "stopped", b: "complete" }, { b: "success" }).status).toBe("stopped");
   });
 });
 

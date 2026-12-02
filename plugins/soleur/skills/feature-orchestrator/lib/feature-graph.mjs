@@ -327,6 +327,7 @@ export function classifyEvidence(input) {
   const value = input ?? {};
   const finish = (klass) => ({ class: klass, ok: klass === "success" });
   if (value.transportOk === false) return finish("transport-failure");
+  if (value.prMerged === null || value.prMerged === undefined) return finish("missing-evidence");
   if (value.prMerged !== true) return finish("negative-state");
   if (value.postmergeArtifact === null || value.postmergeArtifact === undefined) return finish("missing-evidence");
   if (!isObject(value.postmergeArtifact) || value.postmergeArtifact.schema_version !== 1 || !["pass", "fail"].includes(value.postmergeArtifact.status)) {
@@ -351,7 +352,7 @@ export function classifyEvidence(input) {
   const negativeStates = ["failed", "cant-run", "unverified"];
   if (verificationStates.some((state) => ![...nonNegativeStates, ...negativeStates].includes(state))) return finish("malformed-evidence");
   if (value.postmergeArtifact.blocking_failures.length > 0) return finish("negative-state");
-  if (negativeStates.includes(value.postmergeArtifact.ci_on_main)) return finish("negative-state");
+  if (verificationStates.some((state) => negativeStates.includes(state))) return finish("negative-state");
   if (value.postmergeArtifact.ci_on_main !== "pass") return finish("negative-state");
   if (value.postmergeArtifact.status !== "pass") return finish("negative-state");
   if (value.receipt === null || value.receipt === undefined) return finish("missing-evidence");
@@ -401,6 +402,7 @@ export function classifyRun(graph, states, evidence = {}) {
   if (failed > 0) return { status: complete > 0 ? "partial-failure" : "failed", counts };
   if ((counts.unaccounted ?? 0) > 0) return { status: "unaccounted", counts };
   if ((counts["paused-budget-capped"] ?? 0) > 0) return { status: "paused-budget-capped", counts };
+  if ((counts.stopped ?? 0) > 0) return { status: "stopped", counts };
   if ((counts.stalled ?? 0) > 0) return { status: "stalled", counts };
   return { status: complete > 0 ? "in-progress" : "in-progress", counts };
 }

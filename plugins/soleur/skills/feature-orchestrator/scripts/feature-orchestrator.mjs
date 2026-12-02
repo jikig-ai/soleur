@@ -45,7 +45,7 @@ internal verbs:
   reset-dispatch --run <id> --node <id> --yes [--confirm-child-terminated]
   quarantine-node --run <id> --node <id> --yes
   release-design-claim --run <id> --yes
-  record-heartbeat --run <id> --node <id> --dispatch-id <uuid> --session <id> [--at <iso>]
+  record-heartbeat --run <id> --node <id> --dispatch-id <uuid> --session <id> --stream-offset <n> [--at <iso>]
   final-report --run <id> [--now <iso>]
   cleanup-issues --run <id> [--node <id>] [--dry-run]
   run-initial-internal --run <id> --graph <file>
@@ -78,7 +78,7 @@ function parseArgs(argv) {
 }
 
 function dieInternal(error) {
-  console.log(JSON.stringify({ ok: false, error: error.message }));
+  console.log(JSON.stringify({ ok: false, schema_version: 1, error_class: "internal-error", error: error.message }));
   process.exit(1);
 }
 
@@ -791,6 +791,10 @@ function reconcileWithLiveState(graph, journal, live, at) {
     const journaledIssueInvalid = Boolean(node.issue && !TERMINAL_CLOSE_STATES.has(node.state) && live.journaledIssueLookupComplete && (!journaledIssue || closedBeforeExecution || journaledIssue.title !== expectedPreview?.title || journaledIssue.body !== expectedBody));
     if (!node.issue && exactIssue) {
       node.issue = exactIssue.url;
+      if (node.issue_creation_uncertain) {
+        delete node.issue_creation_uncertain;
+        events.push({ at, node_id: node.id, event: "ambiguous-issue-write-resolved", issue: exactIssue.url });
+      }
       events.push({ at, node_id: node.id, event: "adopted-issue", issue: exactIssue.url });
     }
     const conflictingIssue = issues.find((issue) => {
@@ -842,6 +846,11 @@ function reconcileWithLiveState(graph, journal, live, at) {
       node.worktree = worktree.path;
       events.push({ at, node_id: node.id, event: "adopted-worktree", path: worktree.path });
     }
+  }
+  const recoveryNodeIds = journal.issue_creation_recovery?.node_ids ?? [];
+  if (journal.issue_creation_recovery && recoveryNodeIds.every((nodeId) => journal.nodes[nodeId]?.issue)) {
+    events.push({ at, node_id: null, event: "issue-creation-recovery-complete", creation_id: journal.issue_creation_recovery.creation_id ?? null, reason: journal.issue_creation_recovery.reason ?? null });
+    delete journal.issue_creation_recovery;
   }
   journal.reconciliation_events.push(...events);
   return events;
@@ -1245,6 +1254,23 @@ function greenConclusion(run) {
   return run?.status === "completed" && ["success", "skipped", "neutral"].includes(run.conclusion);
 }
 
+function pagedCollection(payload, key, errorLabel) {
+  const pages = Array.isArray(payload) ? payload : [payload];
+  if (!pages.every((page) => page && typeof page === "object" && !Array.isArray(page) && Array.isArray(page[key]))) {
+    return { ok: false, error: `${errorLabel}: malformed page`, items: [] };
+  }
+  const items = [];
+  let totalCount = null;
+  for (const page of pages) {
+    if (!Number.isSafeInteger(page.total_count) || page.total_count < 0) return { ok: false, error: `${errorLabel}: malformed total_count`, items: [] };
+    if (totalCount !== null && page.total_count !== totalCount) return { ok: false, error: `${errorLabel}: inconsistent paged total_count`, items: [] };
+    totalCount = page.total_count;
+    items.push(...page[key]);
+  }
+  if (totalCount !== items.length) return { ok: false, error: `${errorLabel}: pagination incomplete (${items.length}/${totalCount})`, items: [] };
+  return { ok: true, error: null, items };
+}
+
 function evaluateRequiredChecksAtMerge(required, runs, headSha, mergedAt) {
   const problems = [];
   const mergeTime = Date.parse(mergedAt);
@@ -1318,30 +1344,33 @@ function queryCommitChecks(mergeSha, pr) {
   } else if (!["ahead", "identical"].includes(compareQuery.value?.status)) {
     problems.push(`postmerge-merge-commit-not-contained:${compareQuery.value?.status ?? "unknown"}`);
   }
-  const pushRunsQuery = queryGhJson([`repos/:owner/:repo/actions/runs?event=push&head_sha=${mergeSha}&branch=${encodedBranch}&per_page=100`], "postmerge-push-runs-query-failed");
+  const pushRunsQuery = queryGhJson([`repos/:owner/:repo/actions/runs?event=push&head_sha=${mergeSha}&branch=${encodedBranch}&per_page=100`, "--paginate", "--slurp"], "postmerge-push-runs-query-failed");
   let pushRuns = [];
   if (!pushRunsQuery.ok) {
     problems.push("postmerge-ci-push-runs-transport-failure");
     transportIncomplete = true;
-  } else if (!Array.isArray(pushRunsQuery.value?.workflow_runs)) {
-    problems.push("postmerge-ci-push-runs-malformed");
   } else {
-    const mergedTime = Date.parse(pr.mergedAt);
-    pushRuns = pushRunsQuery.value.workflow_runs.filter((run) => run.event === "push" && run.head_branch === branch && run.head_sha === mergeSha && Number.isFinite(mergedTime) && Date.parse(run.created_at ?? "") >= mergedTime);
-    if (!pushRuns.length) problems.push("postmerge-ci-main-push-runs-missing");
-    for (const run of pushRuns) {
-      if (run.status !== "completed") {
-        problems.push(`postmerge-ci-main-push-run-pending:${run.id ?? "unknown"}`);
-      } else if (run.conclusion !== "success") {
-        problems.push(`postmerge-ci-main-push-run-not-passing:${run.id ?? "unknown"}:${run.conclusion ?? "null"}`);
+    const pagedPushRuns = pagedCollection(pushRunsQuery.value, "workflow_runs", "postmerge-push-runs");
+    if (!pagedPushRuns.ok) {
+      problems.push("postmerge-ci-push-runs-malformed");
+    } else {
+      const mergedTime = Date.parse(pr.mergedAt);
+      pushRuns = pagedPushRuns.items.filter((run) => run.event === "push" && run.head_branch === branch && run.head_sha === mergeSha && Number.isFinite(mergedTime) && Date.parse(run.created_at ?? "") >= mergedTime);
+      if (!pushRuns.length) problems.push("postmerge-ci-main-push-runs-missing");
+      for (const run of pushRuns) {
+        if (run.status !== "completed") {
+          problems.push(`postmerge-ci-main-push-run-pending:${run.id ?? "unknown"}`);
+        } else if (run.conclusion !== "success") {
+          problems.push(`postmerge-ci-main-push-run-not-passing:${run.id ?? "unknown"}:${run.conclusion ?? "null"}`);
+        }
       }
     }
   }
   const runsQuery = queryGhJson([`repos/:owner/:repo/commits/${pr.headRefOid}/check-runs?per_page=100&filter=all`, "--paginate", "--slurp"], "check-runs-query-failed");
   if (!runsQuery.ok) return { ok: false, error: runsQuery.error, problems: [...problems, "ci-check-runs-transport-failure"], transportIncomplete: true, default_branch: branch };
-  const pages = Array.isArray(runsQuery.value) ? runsQuery.value : [];
-  if (!pages.every((page) => Array.isArray(page?.check_runs))) return { ok: false, error: "check-runs-json-shape", problems: [...problems, "ci-check-runs-malformed"], transportIncomplete, default_branch: branch };
-  const runs = pages.flatMap((page) => page.check_runs);
+  const pagedCheckRuns = pagedCollection(runsQuery.value, "check_runs", "check-runs");
+  if (!pagedCheckRuns.ok) return { ok: false, error: "check-runs-json-shape", problems: [...problems, "ci-check-runs-malformed"], transportIncomplete, default_branch: branch };
+  const runs = pagedCheckRuns.items;
   if (!runs.length) return { ok: false, error: "check-runs-empty", problems: [...problems, "ci-check-runs-missing"], transportIncomplete, default_branch: branch };
   problems.push(...evaluateRequiredChecksAtMerge(required, runs, pr.headRefOid, pr.mergedAt));
   return { ok: problems.length === 0, error: problems.length ? problems.join(",") : null, problems, checks: runs, required, authority: "pr-head-at-merge-and-default-branch-push-postmerge", transportIncomplete, default_branch: branch };
@@ -1349,7 +1378,7 @@ function queryCommitChecks(mergeSha, pr) {
 
 function verifyExternalPrEvidence(node, receipt, postmerge, args, journal, prefetchedQuery = null) {
   const prNumber = normalizePrNumber(args.pr ?? receipt?.pr ?? postmerge?.pr ?? node.pr_number ?? node.pr);
-  if (!prNumber) return { transportOk: true, prMerged: false, prNumber: null, mergeSha: undefined, changedPaths: undefined, problems: ["missing-pr-number"] };
+  if (!prNumber) return { transportOk: true, prMerged: null, prNumber: null, mergeSha: undefined, changedPaths: undefined, problems: ["missing-pr-number"] };
   const query = prefetchedQuery ?? queryExternalPr(prNumber);
   if (!query.ok) return { transportOk: false, prMerged: false, prNumber, problems: ["pr-transport-failure", query.error] };
   const pr = query.pr;
@@ -1517,7 +1546,21 @@ function nextActionSpec(kind, journal, node, context = {}) {
       inspect_command: (node.dispatch_ack?.session ?? node.dispatch_execution?.session) ? [process.execPath, controller, "inspect-dispatch-execution", "--run", journal.run_id, "--node", node.id, "--dispatch-id", node.dispatch_id ?? "", "--session", node.dispatch_ack?.session ?? node.dispatch_execution?.session] : null,
       operator_command: [process.execPath, ...runArgv],
       operator_command_side_effects: { schedules_work: true, may_create_issues: true, may_emit_dispatches: true },
-      receipt_paths: childEvidencePaths(node)
+      receipt_paths: childEvidencePaths(node),
+      child_process: node.dispatch_ack ? {
+        child_pid: node.dispatch_ack.child_pid ?? null,
+        child_pgid: node.dispatch_ack.child_pgid ?? null,
+        child_pid_start: node.dispatch_ack.child_pid_start ?? null,
+        supervision_contract: node.dispatch_ack.supervision_contract ?? null
+      } : null,
+      termination: node.dispatch_ack ? {
+        required: node.blocker === "deadline-exceeded",
+        execution_mode: "operator-only",
+        reason: "after post-ack adapter death the controller owns observation and reconciliation, not autonomous process termination; verify the pid start token and pgid before terminating the exact process group",
+        inspect_process_command: ["cat", `/proc/${node.dispatch_ack.child_pid}/stat`],
+        terminate_process_group_command: ["kill", "-TERM", `-${node.dispatch_ack.child_pgid}`],
+        verify_process_group_empty_command: ["ps", "-o", "pid=", "-g", String(node.dispatch_ack.child_pgid)]
+      } : null
     });
   }
   throw new Error(`unknown machine action kind ${kind}`);
@@ -1526,8 +1569,11 @@ function nextActionSpec(kind, journal, node, context = {}) {
 function statusNodes(graph, journal) {
   const resumeGraph = journal.graph_path ?? "<approved-graph.json>";
   const resume = `node ${shellQuote(fileURLToPath(import.meta.url))} run --graph ${shellQuote(resumeGraph)} --run ${shellQuote(journal.run_id)}${journal.stop_requested ? " --resume" : ""}`;
-  let sequentialExecutionAvailable = true;
-  let sequentialExecutionOwner = null;
+  const nonterminalExecutionOwner = graph.nodes
+    .map((graphNode) => journal.nodes[graphNode.id])
+    .find((node) => ["active", "stalled", "paused-budget-capped", "unaccounted"].includes(node.state) || (node.state === "offered" && node.dispatch_execution));
+  let sequentialExecutionAvailable = !nonterminalExecutionOwner;
+  let sequentialExecutionOwner = nonterminalExecutionOwner?.id ?? null;
   return graph.nodes.map((graphNode) => {
     const node = journal.nodes[graphNode.id];
     const incomplete = graphNode.depends_on.filter((dep) => journal.nodes[dep]?.state !== "complete");
@@ -1898,6 +1944,14 @@ function commandRunApplyInternal(args) {
     const reconciliationEvents = live ? reconcileWithLiveState(graph, journal, live, at) : [];
     updateStalls(graph, journal, at);
     if (args.write_issues && schedulingPass === 0) {
+      if (journal.issue_creation?.pid) {
+        return { issueCreationBusy: true, node_ids: journal.issue_creation.node_ids ?? [], creation_id: journal.issue_creation.creation_id ?? null };
+      }
+      const recoveryNodeIds = new Set(journal.issue_creation_recovery?.node_ids ?? []);
+      const uncertain = previews.filter((preview) => (journal.nodes[preview.node_id].issue_creation_uncertain || recoveryNodeIds.has(preview.node_id)) && !journal.nodes[preview.node_id].issue);
+      if (uncertain.length) {
+        return { ambiguousIssueCreation: uncertain.map((preview) => ({ node_id: preview.node_id, ...journal.nodes[preview.node_id].issue_creation_uncertain })) };
+      }
       const missing = previews.filter((preview) => !journal.nodes[preview.node_id].issue && !journal.nodes[preview.node_id].foreign_collision && journal.nodes[preview.node_id].state === "pending");
       if (missing.length) {
         const pid = positiveInt(args.creator_pid, 0);
@@ -1910,7 +1964,8 @@ function commandRunApplyInternal(args) {
 
     const states = Object.fromEntries(Object.entries(journal.nodes).map(([id, node]) => [id, node.state]));
     const maxConcurrency = positiveInt(journal.max_concurrency, 2);
-    const ready = readyNodes(graph, states, { concurrency: maxConcurrency });
+    const schedulingConcurrency = args.offline_mock ? maxConcurrency : 1;
+    const ready = readyNodes(graph, states, { concurrency: schedulingConcurrency });
     const missingIssue = ready.filter((nodeId) => !journal.nodes[nodeId].issue && !args.offline_mock);
     if (missingIssue.length) {
       writeJson(journalPath(args.run), journal);
@@ -1918,9 +1973,9 @@ function commandRunApplyInternal(args) {
     }
     const envelopes = [];
     const budgetPerNode = graph.nodes.length;
-    const availableSlots = Math.max(0, maxConcurrency - journal.ledger.active_slots_reserved);
+    const availableSlots = Math.max(0, schedulingConcurrency - journal.ledger.active_slots_reserved);
     for (const nodeId of ready) {
-      if (envelopes.length >= Math.min(maxConcurrency, availableSlots)) break;
+      if (envelopes.length >= Math.min(schedulingConcurrency, availableSlots)) break;
       if (journal.ledger.approved_dispatch_count >= budgetPerNode) break;
       const node = journal.nodes[nodeId];
       if (node.foreign_collision || node.prior_unaccepted_execution) continue;
@@ -1965,6 +2020,7 @@ function commandRunApplyInternal(args) {
         dispatch_envelopes: envelopes,
         reconciliation_events: reconciliationEvents,
         ledger: journal.ledger,
+        parallelism: args.offline_mock ? "prototype-parallel" : "degraded-sequential",
         journal_path: journalPath(args.run)
       }
     };
@@ -1980,7 +2036,7 @@ function commandRunFinalizeIssueCreationInternal(args) {
     if (journal.graph_hash !== graphHashPure(graph)) throw new Error("journal graph hash does not match approved graph");
     validateJournalAgainstGraph(journal, graph);
     const payload = readJson(args.creation_file);
-    if (payload?.schema_version !== 1 || payload.run_id !== args.run || payload.creation_id !== args.creation_id || !Array.isArray(payload.created)) throw new Error("issue-creation-finalize-payload-malformed");
+    if (payload?.schema_version !== 1 || payload.run_id !== args.run || payload.creation_id !== args.creation_id || !Array.isArray(payload.created) || (payload.uncertain !== undefined && !Array.isArray(payload.uncertain))) throw new Error("issue-creation-finalize-payload-malformed");
     if (journal.issue_creation?.creation_id !== args.creation_id) throw new Error("issue-creation-finalize-stale-or-token-mismatch");
     const at = nowIso(args);
     for (const item of payload.created) {
@@ -1989,6 +2045,16 @@ function commandRunFinalizeIssueCreationInternal(args) {
         node.issue = item.issue;
         journal.reconciliation_events.push({ at, node_id: item.node_id, event: "created-issue", issue: item.issue });
       }
+    }
+    const uncertain = payload.uncertain ?? [];
+    for (const item of uncertain) {
+      const node = journal.nodes[item.node_id];
+      if (!node) throw new Error("issue-creation-finalize-payload-malformed");
+      node.issue_creation_uncertain = { at, creation_id: args.creation_id, error: String(item.error ?? "ambiguous issue create result") };
+      journal.reconciliation_events.push({ at, node_id: item.node_id, event: "ambiguous-issue-write", creation_id: args.creation_id });
+    }
+    if (uncertain.length) {
+      journal.issue_creation_recovery = { recovered_from_pid: journal.issue_creation?.pid ?? null, creation_id: args.creation_id, node_ids: uncertain.map((item) => item.node_id), started_at: journal.issue_creation?.started_at ?? null, detected_at: at, reason: "ambiguous-issue-write" };
     }
     delete journal.issue_creation;
     writeJson(journalPath(args.run), journal);
@@ -2031,6 +2097,15 @@ function commandRun(args, schedulingPass = 0) {
   if (liveFile) applyArgv.push("--live-file", liveFile);
   const applied = invokeControllerJson(applyArgv, "run-apply-malformed").result;
 
+  if (applied.issueCreationBusy) {
+    output({ ok: false, error_class: "issue-creation-in-progress", run_id: args.run, nodes: applied.node_ids, message: "another controller process owns issue creation outside the journal lock; retry after it exits or reconcile after clearing the stale marker" });
+    process.exit(1);
+  }
+  if (applied.ambiguousIssueCreation) {
+    output({ ok: false, error_class: "ambiguous-issue-creation", run_id: args.run, nodes: applied.ambiguousIssueCreation, message: "an issue-create write had an ambiguous result; exact-key reconciliation must adopt it or an operator must clear the uncertainty before any replacement is created" });
+    process.exit(1);
+  }
+
   if (applied.missingIssue) {
     output({ ok: false, error_class: "missing-child-issue", run_id: args.run, nodes: applied.missingIssue, message: "production dispatch requires an immutable child issue; rerun with --write-issues for initial creation or use --offline-mock only for fixture validation" });
     process.exit(1);
@@ -2038,17 +2113,19 @@ function commandRun(args, schedulingPass = 0) {
 
   if (applied.needsIssueCreation) {
     const created = [];
+    const uncertain = [];
     let creationError = null;
     for (const preview of applied.needsIssueCreation) {
       try {
         created.push(createGithubIssue(preview));
       } catch (error) {
+        uncertain.push({ node_id: preview.node_id, error: error.message });
         creationError = error;
         break;
       }
     }
     const creationFile = path.join(runDir(args.run), `issue-creation.${process.pid}.${schedulingPass}.json`);
-    writeJson(creationFile, { schema_version: 1, run_id: args.run, creation_id: applied.creationId, created });
+    writeJson(creationFile, { schema_version: 1, run_id: args.run, creation_id: applied.creationId, created, uncertain });
     invokeControllerJson([...runVerbArgs(args, "run-finalize-issue-creation-internal"), "--creation-file", creationFile, "--creation-id", applied.creationId], "run-issue-creation-finalize-malformed");
     if (creationError) throw creationError;
     return commandRun(args, schedulingPass + 1);
@@ -2270,6 +2347,32 @@ function commandRecordDispatchAck(args) {
     const journal = loadJournal(args.run);
     const node = journal.nodes[args.node];
     if (!node) throw new Error(`unknown node ${args.node}`);
+    if (node.dispatch_ack && node.dispatch_id === args.dispatch_id) {
+      const prior = node.dispatch_ack;
+      const envelopePath = node.dispatch_envelope_path;
+      const authoritativeHash = node.dispatch_envelope_sha256;
+      const fileHash = envelopePath && fs.existsSync(envelopePath) ? sha256(fs.readFileSync(envelopePath, "utf8")) : null;
+      validateSessionId(args.session);
+      requireControlAuthority(node.dispatch_execution, args, "record-dispatch-ack");
+      const exactReplay = fileHash === authoritativeHash
+        && args.envelope_sha256 === authoritativeHash
+        && prior.session === args.session
+        && prior.envelope_sha256 === args.envelope_sha256
+        && prior.child_pid === childPid
+        && prior.child_pgid === childPgid
+        && prior.child_pid_start === String(args.child_pid_start)
+        && (prior.supervision_contract ?? null) === (args.supervision_contract ?? null)
+        && (prior.child_log ?? null) === (args.child_log ? path.resolve(args.child_log) : null)
+        && (prior.child_stderr ?? null) === (args.child_stderr ? path.resolve(args.child_stderr) : null)
+        && (prior.control_file ?? null) === (args.control_file ? path.resolve(args.control_file) : null)
+        && (prior.ingestion_file ?? null) === (args.ingestion_file ? path.resolve(args.ingestion_file) : null);
+      if (exactReplay) {
+        output({ ok: true, kind: "record-dispatch-ack", schema_version: 1, run_id: args.run, node_id: args.node, dispatch_id: args.dispatch_id, state: node.state, deadline_at: node.deadline_at, idempotent_replay: true, applied: false });
+        process.exit(0);
+      }
+      output({ ok: false, error_class: "dispatch-ack-immutable", run_id: args.run, node_id: args.node, state: node.state, dispatch_id: args.dispatch_id });
+      process.exit(1);
+    }
     if (node.state !== "offered" || node.dispatch_id !== args.dispatch_id) {
       output({ ok: false, error_class: "dispatch-ack-mismatch", run_id: args.run, node_id: args.node, state: node.state, expected_dispatch_id: node.dispatch_id });
       process.exit(1);
@@ -2451,6 +2554,10 @@ function commandHeartbeat(args) {
     const priorOffset = Number.isSafeInteger(node.last_stream_offset) ? node.last_stream_offset : -1;
     const freshProgress = streamOffset === null || streamOffset > priorOffset;
     if (!freshProgress) {
+      if (streamOffset !== null && streamOffset === priorOffset) {
+        output({ ok: true, kind: "record-heartbeat", schema_version: 1, run_id: args.run, node_id: args.node, state: node.state, stream_offset: streamOffset, last_stream_offset: node.last_stream_offset ?? null, idempotent_replay: true, applied: false });
+        process.exit(0);
+      }
       output({ ok: false, error_class: "heartbeat-progress-stale", run_id: args.run, node_id: args.node, stream_offset: streamOffset, last_stream_offset: node.last_stream_offset ?? null });
       process.exit(1);
     }

@@ -31,6 +31,7 @@ if [[ "$1" == "pr" && "$2" == "view" ]]; then
     23) branch="feat-orc-run-t23-a"; path="plugins/soleur/skills/unrelated/SKILL.md" ;;
     26) branch="feat-orc-run-t26-x"; path="x/mock.txt"; state="OPEN"; merged="" ; merge="" ;;
     29) branch="feat-orc-run-t29-a"; path="plugins/soleur/skills/alpha/SKILL.md" ;;
+    30) branch="feat-orc-run-t30-a"; path="plugins/soleur/skills/alpha/SKILL.md"; state="OPEN"; merged="" ; merge="" ;;
     31) branch="feat-orc-run-t32-a"; path="" ;;
     34) branch="feat-orc-run-t34-a"; path="plugins/soleur/skills/alpha/SKILL.md" ;;
     37) branch="feat-orc-run-t37-a"; path="plugins/soleur/skills/alpha/SKILL.md" ;;
@@ -76,13 +77,13 @@ if [[ "$1" == "api" ]]; then
 ' '[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci","integration_id":123}]}}]]'
   elif [[ "$*" == *"actions/runs?"* ]]; then
     printf '%s
-' '{"workflow_runs":[{"id":501,"head_sha":"0123456789abcdef0123456789abcdef01234567","event":"push","head_branch":"main","status":"completed","conclusion":"success","created_at":"2026-11-28T00:01:00Z","updated_at":"2026-11-28T00:05:00Z","check_suite_id":101}]}'
+' '[{"total_count":1,"workflow_runs":[{"id":501,"head_sha":"0123456789abcdef0123456789abcdef01234567","event":"push","head_branch":"main","status":"completed","conclusion":"success","created_at":"2026-11-28T00:01:00Z","updated_at":"2026-11-28T00:05:00Z","check_suite_id":101}]}]'
   elif [[ "$*" == *"commits/0123456789abcdef0123456789abcdef01234567/check-runs"* ]]; then
     printf '%s
-' '[{"check_runs":[{"name":"ci","status":"completed","conclusion":"success","head_sha":"0123456789abcdef0123456789abcdef01234567","started_at":"2026-11-28T00:02:00Z","completed_at":"2026-11-28T00:04:00Z","id":101,"app":{"id":123},"check_suite":{"id":101}}]}]'
+' '[{"total_count":1,"check_runs":[{"name":"ci","status":"completed","conclusion":"success","head_sha":"0123456789abcdef0123456789abcdef01234567","started_at":"2026-11-28T00:02:00Z","completed_at":"2026-11-28T00:04:00Z","id":101,"app":{"id":123},"check_suite":{"id":101}}]}]'
   else
     printf '%s
-' '[{"check_runs":[{"name":"ci","status":"completed","conclusion":"success","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","started_at":"2026-11-27T23:55:00Z","completed_at":"2026-11-27T23:59:00Z","id":1,"app":{"id":123},"check_suite":{"id":1}}]}]'
+' '[{"total_count":1,"check_runs":[{"name":"ci","status":"completed","conclusion":"success","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","started_at":"2026-11-27T23:55:00Z","completed_at":"2026-11-27T23:59:00Z","id":1,"app":{"id":123},"check_suite":{"id":1}}]}]'
   fi
   exit 0
 fi
@@ -624,6 +625,45 @@ else
   FAIL=$((FAIL + 1))
 fi
 assert_contains "$(cat "$STATE/run-t18/journal.json")" 'https://github.com/example/repo/issues/901' "first successful child issue is journaled before the later write failure"
+assert_contains "$(cat "$STATE/run-t18/journal.json")" 'issue_creation_uncertain' "ambiguous issue-write uncertainty is journaled"
+: > "$SUITE_TMP/gh-partial.log"
+set +e
+MOCK_GH_LOG="$SUITE_TMP/gh-partial.log" FEATURE_ORCHESTRATOR_GH_BIN="$SUITE_TMP/mock-gh-partial" run_cli "$SUITE_TMP/t18blocked.out" "$SUITE_TMP/t18blocked.rc" run --graph "$SUITE_TMP/independent-t18.json" --run run-t18 --write-issues --reconcile-fixture "$SUITE_TMP/reconcile-empty.json"
+set -e
+if [[ "$(cat "$SUITE_TMP/t18blocked.rc")" != "0" ]]; then
+  echo "  PASS: unresolved ambiguous issue-write recovery fails closed"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: unresolved ambiguous issue-write recovery fails closed"
+  FAIL=$((FAIL + 1))
+fi
+assert_contains "$(cat "$SUITE_TMP/t18blocked.out")" 'ambiguous-issue-creation' "unresolved ambiguous issue-write recovery is classified"
+if grep -q 'issue create' "$SUITE_TMP/gh-partial.log"; then
+  echo "  FAIL: unresolved ambiguous issue-write recovery recreated a child issue"
+  FAIL=$((FAIL + 1))
+else
+  echo "  PASS: unresolved ambiguous issue-write recovery does not recreate a child issue"
+  PASS=$((PASS + 1))
+fi
+node "$CLI" preview --graph "$SUITE_TMP/independent-t18.json" --run run-t18 >"$SUITE_TMP/t18-preview.json"
+python3 - <<'PY18ADOPT' "$SUITE_TMP/t18-preview.json" "$SUITE_TMP/reconcile-adopt-t18.json"
+import json,sys
+preview=json.load(open(sys.argv[1]))
+write=next(item for item in preview['public_writes'] if item['node_id']=='y')
+issue={'number':902,'title':write['title'],'body':write['body'],'url':'https://github.com/example/repo/issues/902','state':'OPEN'}
+json.dump({'schema_version':1,'issues':[issue],'pull_requests':[],'branches':[],'worktrees':[]},open(sys.argv[2],'w'))
+PY18ADOPT
+MOCK_GH_LOG="$SUITE_TMP/gh-partial.log" FEATURE_ORCHESTRATOR_GH_BIN="$SUITE_TMP/mock-gh-partial" run_cli "$SUITE_TMP/t18adopt.out" "$SUITE_TMP/t18adopt.rc" run --graph "$SUITE_TMP/independent-t18.json" --run run-t18 --write-issues --reconcile-fixture "$SUITE_TMP/reconcile-adopt-t18.json"
+assert_eq "0" "$(cat "$SUITE_TMP/t18adopt.rc")" "exact-key adoption resolves ambiguous issue-write recovery"
+assert_contains "$(cat "$STATE/run-t18/journal.json")" 'https://github.com/example/repo/issues/902' "exact ambiguous issue write is adopted"
+python3 - <<'PY18RESOLVED' "$STATE/run-t18/journal.json"
+import json,sys
+journal=json.load(open(sys.argv[1]))
+node=journal['nodes']['y']
+assert 'issue_creation_uncertain' not in node, node.get('issue_creation_uncertain')
+events=[event['event'] for event in journal['reconciliation_events'] if event.get('node_id')=='y']
+assert 'ambiguous-issue-write-resolved' in events, events
+PY18RESOLVED
 
 
 echo "=== T16: secret-bearing child evidence is fail-closed even when status says pass ==="
@@ -1109,9 +1149,20 @@ cat > "$SUITE_TMP/receipt-t30-negative.json" <<'JSON'
 {"schema_version":1,"run_id":"run-t30","node_id":"a","branch":"feat-orc-run-t30-a","terminal_state":"failed-permanent","finished_at":"2026-11-28T00:00:00Z"}
 JSON
 inject_dispatch_id run-t30 a "$SUITE_TMP/receipt-t30-negative.json"
-run_cli "$SUITE_TMP/t30neg.out" "$SUITE_TMP/t30neg.rc" record-receipt --run run-t30 --node a --receipt "$SUITE_TMP/receipt-t30-negative.json"
-assert_eq "0" "$(cat "$SUITE_TMP/t30neg.rc")" "exact negative receipt is recorded"
-assert_contains "$(cat "$SUITE_TMP/t30neg.out")" '"state":"failed-permanent"' "exact negative receipt can terminalize"
+run_cli "$SUITE_TMP/t30missing.out" "$SUITE_TMP/t30missing.rc" record-receipt --run run-t30 --node a --receipt "$SUITE_TMP/receipt-t30-negative.json"
+assert_eq "0" "$(cat "$SUITE_TMP/t30missing.rc")" "negative receipt without PR evidence is recorded"
+assert_contains "$(cat "$SUITE_TMP/t30missing.out")" '"state":"unaccounted"' "missing PR evidence cannot terminalize as failure"
+assert_contains "$(cat "$SUITE_TMP/t30missing.out")" 'missing-pr-number' "missing PR evidence is explicitly classified"
+python3 - <<'PY30PR' "$SUITE_TMP/receipt-t30-negative.json"
+import json,sys
+path=sys.argv[1]
+receipt=json.load(open(path))
+receipt['pr']=30
+json.dump(receipt,open(path,'w'))
+PY30PR
+run_cli "$SUITE_TMP/t30neg.out" "$SUITE_TMP/t30neg.rc" record-receipt --run run-t30 --node a --receipt "$SUITE_TMP/receipt-t30-negative.json" --pr 30
+assert_eq "0" "$(cat "$SUITE_TMP/t30neg.rc")" "independently negative receipt is recorded"
+assert_contains "$(cat "$SUITE_TMP/t30neg.out")" '"state":"failed-permanent"' "independently negative evidence can terminalize"
 
 echo "=== T31: pre-dispatch negative receipts cannot terminalize through vacuous nonce correlation ==="
 run_cli "$SUITE_TMP/t31a.out" "$SUITE_TMP/t31a.rc" approve --graph "$FIXTURES/valid.json" --run run-t31 --yes
@@ -1338,8 +1389,8 @@ import sys
 p=sys.argv[1]
 s=open(p).read()
 old='[{ "check_runs": [] }]'
-base='[{"check_runs":[{"name":"ci","status":"completed","conclusion":"success","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","started_at":"2026-11-27T23:55:00Z","completed_at":"2026-11-27T23:59:00Z","id":1,"app":{"id":123},"check_suite":{"id":1}}]}]'
-matrix='[{"check_runs":[{"name":"ci","status":"completed","conclusion":"failure","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","started_at":"2026-11-27T23:50:00Z","completed_at":"2026-11-27T23:54:00Z","id":1,"app":{"id":123},"check_suite":{"id":1}}]},{"check_runs":[{"name":"ci","status":"completed","conclusion":"success","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","started_at":"2026-11-28T00:01:00Z","completed_at":"2026-11-28T00:02:00Z","id":2,"app":{"id":123},"check_suite":{"id":1}}]}]'
+base='[{"total_count":1,"check_runs":[{"name":"ci","status":"completed","conclusion":"success","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","started_at":"2026-11-27T23:55:00Z","completed_at":"2026-11-27T23:59:00Z","id":1,"app":{"id":123},"check_suite":{"id":1}}]}]'
+matrix='[{"total_count":2,"check_runs":[{"name":"ci","status":"completed","conclusion":"failure","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","started_at":"2026-11-27T23:50:00Z","completed_at":"2026-11-27T23:54:00Z","id":1,"app":{"id":123},"check_suite":{"id":1}}]},{"total_count":2,"check_runs":[{"name":"ci","status":"completed","conclusion":"success","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","started_at":"2026-11-28T00:01:00Z","completed_at":"2026-11-28T00:02:00Z","id":2,"app":{"id":123},"check_suite":{"id":1}}]}]'
 if base not in s: raise SystemExit('base check payload missing')
 s=s.replace(base,matrix)
 open(p,'w').write(s)
@@ -1394,9 +1445,13 @@ PY39
 )
 run_cli "$SUITE_TMP/t39st.out" "$SUITE_TMP/t39st.rc" status --run run-t39 --now "$T39_STALLED_AT" --json
 assert_contains "$(cat "$SUITE_TMP/t39st.out")" '"state":"stalled"' "stale stream evidence marks run-t39 stalled"
-run_cli "$SUITE_TMP/t39hstale.out" "$SUITE_TMP/t39hstale.rc" record-heartbeat --run run-t39 --node a --dispatch-id "$t39_dispatch_id" --session "$t39_session" --stream-offset 1 --at "$T39_STALLED_AT"
-assert_eq "1" "$(cat "$SUITE_TMP/t39hstale.rc")" "replayed stream offset is rejected"
-assert_contains "$(cat "$SUITE_TMP/t39hstale.out")" 'heartbeat-progress-stale' "replayed stream offset is classified as stale"
+run_cli "$SUITE_TMP/t39hreplay.out" "$SUITE_TMP/t39hreplay.rc" record-heartbeat --run run-t39 --node a --dispatch-id "$t39_dispatch_id" --session "$t39_session" --stream-offset 1 --at "$T39_STALLED_AT"
+assert_eq "0" "$(cat "$SUITE_TMP/t39hreplay.rc")" "exact heartbeat replay is idempotent"
+assert_contains "$(cat "$SUITE_TMP/t39hreplay.out")" '"idempotent_replay":true' "exact heartbeat replay does not apply new liveness evidence"
+assert_contains "$(cat "$SUITE_TMP/t39hreplay.out")" '"state":"stalled"' "exact heartbeat replay cannot revive a stalled child"
+run_cli "$SUITE_TMP/t39hold.out" "$SUITE_TMP/t39hold.rc" record-heartbeat --run run-t39 --node a --dispatch-id "$t39_dispatch_id" --session "$t39_session" --stream-offset 0 --at "$T39_STALLED_AT"
+assert_eq "1" "$(cat "$SUITE_TMP/t39hold.rc")" "older stream offset is rejected"
+assert_contains "$(cat "$SUITE_TMP/t39hold.out")" 'heartbeat-progress-stale' "older stream offset is classified as stale"
 run_cli "$SUITE_TMP/t39h2.out" "$SUITE_TMP/t39h2.rc" record-heartbeat --run run-t39 --node a --dispatch-id "$t39_dispatch_id" --session "$t39_session" --stream-offset 2 --at "$T39_STALLED_AT"
 assert_eq "0" "$(cat "$SUITE_TMP/t39h2.rc")" "fresh stream progress heartbeat succeeds"
 assert_contains "$(cat "$SUITE_TMP/t39h2.out")" '"state":"active"' "fresh stream evidence can revive a stalled child"
@@ -1431,8 +1486,8 @@ import sys
 p=sys.argv[1]
 s=open(p).read()
 s=s.replace('37) branch="feat-orc-run-t37-a"; path="plugins/soleur/skills/alpha/SKILL.md" ;;','41) branch="feat-orc-run-t41-a"; path="plugins/soleur/skills/alpha/SKILL.md" ;;')
-old='[{"check_runs":[{"name":"ci","status":"completed","conclusion":"success","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","started_at":"2026-11-27T23:55:00Z","completed_at":"2026-11-27T23:59:00Z","id":1,"app":{"id":123},"check_suite":{"id":1}}]}]'
-new='[{"check_runs":[{"name":"ci","status":"completed","conclusion":"failure","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","started_at":"2026-11-27T23:50:00Z","completed_at":"2026-11-27T23:54:00Z","id":1,"app":{"id":123},"check_suite":{"id":1}}]},{"check_runs":[{"name":"ci","status":"completed","conclusion":"success","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","started_at":"2026-11-27T23:55:00Z","completed_at":"2026-11-27T23:59:00Z","id":2,"app":{"id":123},"check_suite":{"id":1}}]}]'
+old='[{"total_count":1,"check_runs":[{"name":"ci","status":"completed","conclusion":"success","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","started_at":"2026-11-27T23:55:00Z","completed_at":"2026-11-27T23:59:00Z","id":1,"app":{"id":123},"check_suite":{"id":1}}]}]'
+new='[{"total_count":2,"check_runs":[{"name":"ci","status":"completed","conclusion":"failure","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","started_at":"2026-11-27T23:50:00Z","completed_at":"2026-11-27T23:54:00Z","id":1,"app":{"id":123},"check_suite":{"id":1}}]},{"total_count":2,"check_runs":[{"name":"ci","status":"completed","conclusion":"success","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","started_at":"2026-11-27T23:55:00Z","completed_at":"2026-11-27T23:59:00Z","id":2,"app":{"id":123},"check_suite":{"id":1}}]}]'
 if old not in s: raise SystemExit('mock check-runs payload not found')
 s=s.replace(old,new)
 open(p,'w').write(s)
@@ -2460,7 +2515,7 @@ journal=json.load(open(sys.argv[1]))
 node=journal['nodes']['a']
 assert node['state']=='active', node['state']
 assert node.get('dispatch_ack'), 'missing dispatch ack'
-assert int(open(sys.argv[2]).read()) >= 2, 'inspection retry did not occur'
+assert int(open(sys.argv[2]).read()) >= 3, 'missing recovery retry or pre-spawn lease fence inspection'
 print('ambiguous-lease-recovery-ok')
 PY63
 
@@ -2638,8 +2693,9 @@ assert node.get('duplicate_issues')==['https://github.com/example/repo/issues/81
 events=[event['event'] for event in journal['reconciliation_events'] if event.get('node_id')=='x']
 assert 'adopted-issue' in events, events
 assert 'duplicate-exact-issue' in events, events
-recovery=journal.get('issue_creation_recovery')
-assert recovery and recovery.get('node_ids')==['x'], recovery
+assert not journal.get('issue_creation_recovery'), journal.get('issue_creation_recovery')
+events=[event['event'] for event in journal['reconciliation_events']]
+assert 'issue-creation-recovery-complete' in events, events
 print('live-author-fallback-pagination-ok')
 PY65ASSERT
 : > "$SUITE_TMP/gh-t65.log"
@@ -2651,7 +2707,13 @@ set +e
 )
 set -e
 assert_eq "0" "$(cat "$SUITE_TMP/t65rerun.rc")" "durable author fallback recovery rerun succeeds"
-assert_contains "$(cat "$SUITE_TMP/gh-t65.log")" 'api user' "durable crash recovery still queries the live author identity"
+if grep -q 'api user' "$SUITE_TMP/gh-t65.log"; then
+  echo "  FAIL: completed exact-issue recovery still uses the broad author fallback"
+  FAIL=$((FAIL + 1))
+else
+  echo "  PASS: completed exact-issue recovery no longer needs the broad author fallback"
+  PASS=$((PASS + 1))
+fi
 if grep -q 'issue create' "$SUITE_TMP/gh-t65.log"; then
   echo "  FAIL: paginated live author fallback recreated an exact crashed issue"
   FAIL=$((FAIL + 1))
@@ -2688,18 +2750,19 @@ if len(args)>=2 and args[0]=="pr" and args[1]=="view":
     body=f"feature-orchestrator run: {config['run_id']}\\nnode: a\\ngraph sha256: {graph_hash}"
     files=[{"path":config["changed_path"]}]
     emit({"number":config["pr"],"url":f"https://github.com/example/repo/pull/{config['pr']}","state":"MERGED","mergedAt":"2026-11-28T00:00:00Z","mergeCommit":{"oid":config["merge_sha"]},"headRefName":config["branch"],"baseRefName":"main","headRefOid":config["head_sha"],"body":body,"changedFiles":1,"closingIssuesReferences":[],"isCrossRepository":False,"files":files})
-elif args and args[0]=="api" and joined == "api repos/:owner/:repo":
+elif args == ["api","repos/:owner/:repo"]:
     emit({"full_name":"example/repo","default_branch":"main"})
-elif args and args[0]=="api" and "/compare/" in joined:
+elif args == ["api",f"repos/:owner/:repo/compare/{config['merge_sha']}...main"]:
     transport_or_payload("compare",{"status":"ahead"})
-elif args and args[0]=="api" and "rules/branches/main" in joined:
+elif args == ["api","repos/:owner/:repo/rules/branches/main","--paginate","--slurp"]:
     transport_or_payload("rules",config["rules_payload"])
-elif args and args[0]=="api" and "actions/runs?" in joined:
+elif args == ["api",f"repos/:owner/:repo/actions/runs?event=push&head_sha={config['merge_sha']}&branch=main&per_page=100","--paginate","--slurp"]:
     transport_or_payload("push",config["push_payload"])
-elif args and args[0]=="api" and "/check-runs" in joined:
+elif args == ["api",f"repos/:owner/:repo/commits/{config['head_sha']}/check-runs?per_page=100&filter=all","--paginate","--slurp"]:
     transport_or_payload("checks",config["checks_payload"])
 else:
-    emit({})
+    print("unexpected gh argv: "+joined,file=sys.stderr)
+    sys.exit(1)
 '''
 with open(mock_path,'w') as out:
     out.write(mock_source)
@@ -2712,8 +2775,8 @@ def base_config(run_id,pr,branch):
     return {
         'run_id':run_id,'pr':pr,'branch':branch,'merge_sha':merge_sha,'head_sha':head_sha,'changed_path':'plugins/soleur/skills/alpha/SKILL.md',
         'rules_payload':[[{'type':'required_status_checks','parameters':{'required_status_checks':[{'context':'ci','integration_id':123},{'context':'oracle-review-required','integration_id':456}]}},{'type':'merge_queue'}]],
-        'checks_payload':[{'check_runs':[check_run('ci',123,101,suite=101)]},{'check_runs':[check_run('oracle-review-required',456,102,suite=102)]}],
-        'push_payload':{'workflow_runs':[{'id':501,'head_sha':merge_sha,'event':'push','head_branch':'main','status':'completed','conclusion':'success','created_at':'2026-11-28T00:01:00Z','updated_at':'2026-11-28T00:05:00Z','check_suite_id':501}]}
+        'checks_payload':[{'total_count':2,'check_runs':[check_run('ci',123,101,suite=101)]},{'total_count':2,'check_runs':[check_run('oracle-review-required',456,102,suite=102)]}],
+        'push_payload':[{'total_count':1,'workflow_runs':[{'id':501,'head_sha':merge_sha,'event':'push','head_branch':'main','status':'completed','conclusion':'success','created_at':'2026-11-28T00:01:00Z','updated_at':'2026-11-28T00:05:00Z','check_suite_id':501}]}]
     }
 
 def output_json(result):
@@ -2762,19 +2825,33 @@ scenarios=[]
 def add(case,expect,mutator=None,mode=None):
     scenarios.append((case,expect,mutator or (lambda config: None),mode or {}))
 
-add('multipage-success','__complete__')
-add('oracle-missing','required-check-absent-at-merge:oracle-review-required',lambda c: c['checks_payload'][1].update(check_runs=[]))
+def push_multipage(c):
+    second=dict(c['push_payload'][0]['workflow_runs'][0])
+    second['id']=502
+    second['check_suite_id']=502
+    c['push_payload']=[c['push_payload'][0],{'total_count':1,'workflow_runs':[second]}]
+    for page in c['push_payload']: page['total_count']=2
+add('multipage-success','__complete__',push_multipage)
+add('oracle-missing','required-check-absent-at-merge:oracle-review-required',lambda c: c.update(checks_payload=[{'total_count':1,'check_runs':[check_run('ci',123,101,suite=101)]}]))
 def oracle_red(c):
     c['checks_payload'][1]['check_runs'][0]['conclusion']='failure'
 add('oracle-red','required-check-not-green-at-merge:oracle-review-required:failure',oracle_red)
 def merge_queue_only(c):
-    c['push_payload']['workflow_runs'][0]['event']='merge_group'
+    c['push_payload'][0]['workflow_runs'][0]['event']='merge_group'
 add('merge-queue-only','postmerge-ci-main-push-runs-missing',merge_queue_only)
-add('missing-push','postmerge-ci-main-push-runs-missing',lambda c: c['push_payload'].update(workflow_runs=[]))
+add('missing-push','postmerge-ci-main-push-runs-missing',lambda c: c['push_payload'][0].update(workflow_runs=[],total_count=0))
+def push_late_failure(c):
+    second=dict(c['push_payload'][0]['workflow_runs'][0])
+    second.update(id=502,check_suite_id=502,conclusion='failure')
+    c['push_payload']=[c['push_payload'][0],{'total_count':2,'workflow_runs':[second]}]
+    c['push_payload'][0]['total_count']=2
+add('push-late-failure','postmerge-ci-main-push-run-not-passing:502:failure',push_late_failure)
+add('push-count-incomplete','postmerge-ci-push-runs-malformed',lambda c: c['push_payload'][0].update(total_count=2))
+add('checks-count-incomplete','ci-check-runs-malformed',lambda c: c['checks_payload'][0].update(total_count=3))
 add('push-transport','postmerge-ci-push-runs-transport-failure',None,{'push_mode':'transport'})
 add('checks-transport','ci-check-runs-transport-failure',None,{'checks_mode':'transport'})
 add('checks-shape','ci-check-runs-malformed',lambda c: c.update(checks_payload=[{'wrong_shape':[]}]))
-add('checks-empty','ci-check-runs-missing',lambda c: c.update(checks_payload=[{'check_runs':[]}]))
+add('checks-empty','ci-check-runs-missing',lambda c: c.update(checks_payload=[{'total_count':0,'check_runs':[]}]))
 add('rules-transport','ci-required-rules-transport-failure',None,{'rules_mode':'transport'})
 add('rules-shape','ci-required-rules-malformed',lambda c: c.update(rules_payload={'not':'pages'}))
 
@@ -2796,6 +2873,116 @@ for index,(case,expect,mutator,modes) in enumerate(scenarios):
 print('production-postmerge-ci-matrix-ok')
 PY66
 assert_contains "$(cat "$SUITE_TMP/t66-matrix.out")" 'production-postmerge-ci-matrix-ok' "production-shaped postmerge CI matrix passes"
+
+
+echo "=== T67: dispatch acknowledgment is first-write immutable and exact replay is idempotent ==="
+run_cli "$SUITE_TMP/t67a.out" "$SUITE_TMP/t67a.rc" approve --graph "$FIXTURES/valid.json" --run run-t67 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t67a.rc")" "run-t67 approval succeeds"
+run_cli "$SUITE_TMP/t67r.out" "$SUITE_TMP/t67r.rc" run --offline-mock --graph "$FIXTURES/valid.json" --run run-t67
+assert_eq "0" "$(cat "$SUITE_TMP/t67r.rc")" "run-t67 offer succeeds"
+ack_offered run-t67 "$SUITE_TMP/t67r.out" t67
+t67_dispatch_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["a"]["dispatch_id"])' "$STATE/run-t67/journal.json")
+t67_session=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["a"]["dispatch_ack"]["session"])' "$STATE/run-t67/journal.json")
+t67_hash=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["a"]["dispatch_envelope_sha256"])' "$STATE/run-t67/journal.json")
+t67_count_before=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ledger"]["approved_dispatch_count"])' "$STATE/run-t67/journal.json")
+run_cli "$SUITE_TMP/t67replay.out" "$SUITE_TMP/t67replay.rc" record-dispatch-ack --run run-t67 --node a --dispatch-id "$t67_dispatch_id" --envelope-sha256 "$t67_hash" --session "$t67_session" --child-pid 4242 --child-pgid 4242 --child-pid-start 12345
+assert_eq "0" "$(cat "$SUITE_TMP/t67replay.rc")" "exact dispatch-ack replay succeeds idempotently"
+assert_contains "$(cat "$SUITE_TMP/t67replay.out")" '"idempotent_replay":true' "exact dispatch-ack replay is explicit"
+t67_count_after=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ledger"]["approved_dispatch_count"])' "$STATE/run-t67/journal.json")
+assert_eq "$t67_count_before" "$t67_count_after" "exact dispatch-ack replay does not inflate dispatch accounting"
+run_cli "$SUITE_TMP/t67mut.out" "$SUITE_TMP/t67mut.rc" record-dispatch-ack --run run-t67 --node a --dispatch-id "$t67_dispatch_id" --envelope-sha256 "$t67_hash" --session "$t67_session" --child-pid 4242 --child-pgid 4242 --child-pid-start 12346
+assert_eq "1" "$(cat "$SUITE_TMP/t67mut.rc")" "contradictory dispatch-ack replay is refused"
+assert_contains "$(cat "$SUITE_TMP/t67mut.out")" 'dispatch-ack-immutable' "contradictory dispatch-ack replay is classified"
+python3 - <<'PY67' "$STATE/run-t67/journal.json"
+import json,sys
+ack=json.load(open(sys.argv[1]))['nodes']['a']['dispatch_ack']
+assert ack['child_pid_start']=='12345',ack
+print('dispatch-ack-immutability-ok')
+PY67
+
+
+echo "=== T68: degraded-sequential machine actions remain owned while a child is nonterminal ==="
+run_cli "$SUITE_TMP/t68a.out" "$SUITE_TMP/t68a.rc" approve --graph "$SUITE_TMP/independent.json" --run run-t68 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t68a.rc")" "run-t68 approval succeeds"
+run_cli "$SUITE_TMP/t68r.out" "$SUITE_TMP/t68r.rc" run --offline-mock --graph "$SUITE_TMP/independent.json" --run run-t68
+assert_eq "0" "$(cat "$SUITE_TMP/t68r.rc")" "run-t68 offers both independent nodes"
+python3 - <<'PY68ENV' "$STATE/run-t68/journal.json" >"$SUITE_TMP/t68-env.tsv"
+import json,sys
+node=json.load(open(sys.argv[1]))['nodes']['x']
+print(f"{node['dispatch_id']}	{node['dispatch_envelope_sha256']}")
+PY68ENV
+IFS=$'	' read -r t68_dispatch t68_hash < "$SUITE_TMP/t68-env.tsv"
+run_cli "$SUITE_TMP/t68status0.out" "$SUITE_TMP/t68status0.rc" status --run run-t68 --json
+python3 - <<'PY68INITIAL' "$SUITE_TMP/t68status0.out"
+import json,sys
+payload=json.loads(open(sys.argv[1]).read().splitlines()[-1])
+nodes={node['id']:node for node in payload['nodes']}
+assert nodes['x']['next_action_spec']['execution_mode']=='autonomous',nodes['x']['next_action_spec']
+assert nodes['y']['next_action_spec']['execution_mode']=='passive',nodes['y']['next_action_spec']
+assert nodes['y']['next_action_spec']['blocked_by']=='x',nodes['y']['next_action_spec']
+PY68INITIAL
+run_cli "$SUITE_TMP/t68begin.out" "$SUITE_TMP/t68begin.rc" begin-dispatch-execution --run run-t68 --node x --dispatch-id "$t68_dispatch" --envelope-sha256 "$t68_hash" --session test-session-t68-x --adapter-pid 999999 --control-secret-sha256 d3a736e05e84d8f17decac4eba3dee668372eeb360e4ec3dac1db9b05f0ec363
+assert_eq "0" "$(cat "$SUITE_TMP/t68begin.rc")" "run-t68 x execution lease is acquired"
+run_cli "$SUITE_TMP/t68ack.out" "$SUITE_TMP/t68ack.rc" record-dispatch-ack --run run-t68 --node x --dispatch-id "$t68_dispatch" --envelope-sha256 "$t68_hash" --session test-session-t68-x --child-pid 4242 --child-pgid 4242 --child-pid-start 12345
+assert_eq "0" "$(cat "$SUITE_TMP/t68ack.rc")" "run-t68 x dispatch acknowledgment succeeds"
+run_cli "$SUITE_TMP/t68status1.out" "$SUITE_TMP/t68status1.rc" status --run run-t68 --json
+python3 - <<'PY68ACTIVE' "$SUITE_TMP/t68status1.out"
+import json,sys
+payload=json.loads(open(sys.argv[1]).read().splitlines()[-1])
+nodes={node['id']:node for node in payload['nodes']}
+assert nodes['x']['state']=='active',nodes['x']
+assert nodes['y']['next_action_kind']=='execute-dispatch',nodes['y']
+assert nodes['y']['next_action_spec']['execution_mode']=='passive',nodes['y']['next_action_spec']
+assert nodes['y']['next_action_spec']['blocked_by']=='x',nodes['y']['next_action_spec']
+print('degraded-sequential-progression-ok')
+PY68ACTIVE
+python3 - <<'PY68UNACCOUNTED' "$STATE/run-t68/journal.json"
+import json,sys
+p=sys.argv[1]
+journal=json.load(open(p))
+journal['nodes']['x']['state']='unaccounted'
+journal['nodes']['x']['blocker']='missing-or-ambiguous-terminal-evidence'
+json.dump(journal,open(p,'w'),indent=2)
+PY68UNACCOUNTED
+run_cli "$SUITE_TMP/t68status2.out" "$SUITE_TMP/t68status2.rc" status --run run-t68 --json
+python3 - <<'PY68BLOCKED' "$SUITE_TMP/t68status2.out"
+import json,sys
+payload=json.loads(open(sys.argv[1]).read().splitlines()[-1])
+nodes={node['id']:node for node in payload['nodes']}
+assert nodes['y']['next_action_spec']['execution_mode']=='passive',nodes['y']['next_action_spec']
+assert nodes['y']['next_action_spec']['blocked_by']=='x',nodes['y']['next_action_spec']
+print('degraded-sequential-unaccounted-owner-ok')
+PY68BLOCKED
+
+
+echo "=== T69: issue creation compare-and-set cannot be overwritten inside the apply critical section ==="
+run_cli "$SUITE_TMP/t69a.out" "$SUITE_TMP/t69a.rc" approve --graph "$SUITE_TMP/independent.json" --run run-t69 --yes
+assert_eq "0" "$(cat "$SUITE_TMP/t69a.rc")" "run-t69 approval succeeds"
+sleep 30 & t69_pid=$!
+t69_start=$(python3 - <<'PY69START' "$t69_pid"
+import sys
+stat=open(f'/proc/{sys.argv[1]}/stat').read()
+print(stat[stat.rfind(')')+2:].split()[19])
+PY69START
+)
+python3 - <<'PY69MARKER' "$STATE/run-t69/journal.json" "$t69_pid" "$t69_start"
+import json,sys
+p,pid,start=sys.argv[1:]
+journal=json.load(open(p))
+journal['issue_creation']={'creation_id':'preexisting-t69','pid':int(pid),'pid_start':start,'node_ids':['x','y'],'started_at':'2026-11-28T00:00:00Z'}
+open(p,'w').write(json.dumps(journal,indent=2)+'\n')
+PY69MARKER
+run_cli "$SUITE_TMP/t69apply.out" "$SUITE_TMP/t69apply.rc" run-apply-internal --run run-t69 --graph "$SUITE_TMP/independent.json" --write-issues --scheduling-pass 0 --creator-pid $$
+assert_eq "0" "$(cat "$SUITE_TMP/t69apply.rc")" "apply internal verb returns machine output for existing issue creation ownership"
+assert_contains "$(cat "$SUITE_TMP/t69apply.out")" '"issueCreationBusy":true' "apply compare-and-set refuses to overwrite issue creation ownership"
+python3 - <<'PY69ASSERT' "$STATE/run-t69/journal.json"
+import json,sys
+marker=json.load(open(sys.argv[1]))['issue_creation']
+assert marker['creation_id']=='preexisting-t69',marker
+print('issue-creation-cas-ok')
+PY69ASSERT
+kill "$t69_pid" 2>/dev/null || true
+wait "$t69_pid" 2>/dev/null || true
 
 
 echo "Passed: $PASS, Failed: $FAIL"
