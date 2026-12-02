@@ -1195,6 +1195,14 @@ an ack authored for one commit's destroys arms every destroy in the same
 coalesced push — merge-queue reviewers are the control for that, and the ack's
 own warning already scopes it to "the WHOLE intended change".
 
+Enqueue read for an `[ack-destroy]` PR: list EVERY merge-queue entry, not only the head
+(`gh api graphql` on `repository.mergeQueue(branch:"main").entries`), and for each one read its
+commit messages for either token on its own line and its files for the push paths. A sibling
+carrying `[skip-web-platform-apply]` in the same group suppresses the acked destroy; one carrying
+its own deletes rides the ack. If any entry qualifies, dequeue yours (`dequeuePullRequest`) and
+re-arm after that entry lands. **Why:** #12878 — the read for #13218 checked one of three entries
+and missed #13208, which carried push paths and the skip token; caught only by a later re-read.
+
 Residual (both tokens): `event.commits` is capped at 20 entries, so a token
 older than the window in a giant coalesced push still misses — fail-OPEN for
 the skip (the apply runs), fail-CLOSED for the ack (the apply refuses; re-merge
