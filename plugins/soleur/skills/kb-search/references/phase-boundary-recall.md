@@ -1,6 +1,6 @@
 # Bounded Cross-Run Phase-Boundary Recall
 
-Normative protocol for passive semantic recall at lifecycle phase boundaries (`brainstorm`, `plan`, `work`, `review`, and `learnings-researcher`). Lifecycle skills carry 1-line pointers only — this file is the single source of truth (ADR-337 Stage 2, `#13310`).
+Normative protocol for passive semantic recall at lifecycle phase boundaries (`brainstorm`, `plan`, `work`, `review`, and `soleur:engineering:research:learnings-researcher`). Lifecycle skills carry 1-line pointers only — this file is the single source of truth (ADR-337 Stage 2, `#13310`).
 
 `<plugin-root>` in the commands below resolves to the root of the plugin directory you read this file from — the absolute path prefix up to and including the plugin root (e.g. `/path/to/plugins/soleur`). Resolve it to an absolute path; if you cannot name one, stop — never substitute a CWD-relative guess.
 
@@ -15,8 +15,8 @@ Run at most **1–2 calls** per phase boundary using `--limit 5` (matching `ADR-
 | Phase / Agent | Scopes | Default Limit | Purpose |
 |---|---|---|---|
 | `brainstorm` | `adrs`, `specs` | `5` | Surface prior architecture decisions and specs before framing options |
-| `plan` | `adrs`, `specs` | `5` | Surface governing ADRs and active/related specs alongside `learnings-researcher` |
-| `learnings-researcher` | `learnings` | `5` | Additive vocabulary-divergent recall alongside `INDEX.md` + `git grep` |
+| `plan` | `adrs`, `specs` | `5` | Surface governing ADRs and active/related specs alongside `soleur:engineering:research:learnings-researcher` |
+| `soleur:engineering:research:learnings-researcher` | `learnings` | `5` | Additive vocabulary-divergent recall alongside `INDEX.md` + `git grep` |
 | `work` | `learnings`, `adrs` | `5` | Recall gotchas and architecture constraints before coding |
 | `review` | `learnings`, `adrs` | `5` | Recall recurring defect classes and governing decisions before reviewing |
 
