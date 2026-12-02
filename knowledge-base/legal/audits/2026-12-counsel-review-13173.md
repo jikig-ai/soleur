@@ -29,8 +29,10 @@ changed_artifacts:
   - knowledge-base/engineering/architecture/decisions/ADR-263-guest-side-fresh-boot-luks-for-web-hosts.md
   - knowledge-base/engineering/architecture/diagrams/model.c4
   - knowledge-base/engineering/architecture/diagrams/model.likec4.json
-status: "DRAFT — pending ship Counsel-Review CLO attestation"
-disposition: "pending ship attestation"
+status: "SIGNED-OFF (CLO-agent-attested, Soleur-as-tenant-zero v1; takes effect on the merge of PR #13348)"
+signed_off_at: 2026-12-02
+signed_off_by: "soleur:legal:clo agent (ship Counsel-Review gate)"
+disposition: "DISCHARGED — public text verified against code (working copy on unencrypted root disk qualified; self-serve export qualified); open conditions: counsel Q1-Q4 + PA-36 (f)/(g)/(h) record re-run #13350, web-2 pre-dispatch conditions #13351, trigger event binding #13352, cross-host deletion #13364 (blocks #12986), WORKTREE_ROOT onto LUKS #13365, export completeness #13366"
 brand_survival_threshold: single-user incident
 art_4_12_determination: "No personal-data breach. Art. 32 disclosure-accuracy gap (ruling D27) and Art. 30 record inaccuracy. No Art. 33 notification, no Art. 34 communication. Indexed in the breach register's Index of determinations, row dated 2026-12-02 (ruling D30)."
 external_counsel: "NOT ADVISED NOW; advised before the first arms-length account's data reaches web-2 or the store (CPO/CLO re-ruling, #12983, 2026-12-02; ruling D31). Q1-Q4 stay drafted, tracked on #13350, not gated on web-2, no date. Engaging counsel is an operator money decision (decision row D9a)."
@@ -248,6 +250,10 @@ copy is removed at redeploy. When the folder is missing, `enumerateWorkspaceFile
 files and records no skip. The export does not read the store. Whether any export ran in that
 state is not measured. In-cell marker on PA-36 (h); item (h) added to #13350; fix and
 measurement on #13366 (P1).
+The public export text is qualified at ship (Counsel-Review gate): Privacy Policy section 8.1
+and data-protection disclosure section 5.3(a) now say that the export reads workspace files from
+the working copy, can contain none of them without saying so, and that the repository-store copy
+is provided on request at legal@.
 
 ## 5. Art. 4(12) determination: no personal data breach
 
@@ -304,6 +310,14 @@ disclosure sections 4.2 (Hetzner row) and 6.4 (Hetzner entry): since November 5,
 copy is kept on the system disk of the web server that runs the session, which is not
 LUKS-encrypted, and it is removed when the application is redeployed. Privacy Policy section 4.7
 ("Workspace data") now includes that working copy.
+
+**Self-serve export (ruling D33, ship Counsel-Review gate).** A dated sub-bullet is added under
+the Self-serve bullet of Privacy Policy section 8.1 and the "Workspace files" bullet of
+data-protection disclosure section 5.3(a): since November 5, 2026 the export reads workspace files
+from the working copy on the web server that prepares it; that copy is removed at redeploy, and
+if it is absent the export contains no workspace files and the manifest does not say so; the
+repository-store copy is provided manually on request. Both Last Updated notes name the section.
+Engineering fix: #13366.
 
 **Each serving host (rulings D18, D24, D29).** The single-host sentences become
 host-count-agnostic: Privacy Policy sections 5.7, 10 and 11; GDPR Policy sections 2.2 and 6;
