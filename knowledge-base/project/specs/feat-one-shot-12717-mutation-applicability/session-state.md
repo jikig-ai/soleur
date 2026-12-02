@@ -83,3 +83,20 @@ The five targeted census re-review blockers are implemented locally:
 5. The pre-existing `apps/web-platform/` and `plugins/soleur/test/lib/` affected edges are retained; the affected-edge comment was updated to the three-battery isolation contract.
 
 Focused verification completed locally before commit: `ci-webplat-mutations-skip.test.sh` 77/77; `ci-classify-step-exec.test.sh` 63/63; `ci-shard-totality-skip.test.sh` 113/113; Python census green (`targets=43 reachable_files=412`); YAML parse green; `git diff --check` green. No full mutation battery was run in this round. Remaining pre-ready evidence is unchanged: rerun the hanging KB-consumer/print-selection suites deliberately, disposition any reviewer response to this third round, and obtain QA confirmation that no P1/P2 remains.
+
+## 2026-12-02 fourth census-proof fix checkpoint
+
+Fourth fix round after the strict census re-review and hardlink review:
+
+- `c55d639f6f` closed extension-generic runtime markdown discovery, operation-first fixture adjudication, import=require/nonliteral runtime-loader/createRequire gaps, and hardlink setup stderr diagnosis.
+- `7d4ae3ca02` added a real byte-copy fallback when `cp -al` is unavailable, resolving the portability hard-fail without reintroducing symlink portals. Destroy control `C01-drop-short-f` and home always-on validation were green after the copy-path change.
+- `9e6debd297` closed the remaining concrete census channels: glob/fast-glob/import.meta.glob fail closed; bare side-effect imports are followed; quoted concatenated specifiers fail closed; whole-repository shell copies through trailing slash/dot, `$APP/..`, loops, globs, and multiline forms fail closed; composite/multiline direct reads cannot be laundered through fixture/predicate adjudications; indirect absolute or parent-traversal markdown literals fail closed even before use. The approval harness comment was corrected for the byte-copy fallback.
+- Uncommitted at this checkpoint: glob re-export positive control, targeted shellcheck dispositions for the intentional cleanup-trap/TESTS word-splitting rows, and this state/ruling bookkeeping.
+
+Review-scan receipt after the fourth-round edits before targeted shellcheck dispositions: `SOLEUR_REVIEW_SCAN_GATE ok engine=mixed files=10 rules=324 findings=44 scanned=9 unscannable=0`. Two findings were in the edited mutation harnesses and are now dispositioned inline with narrow shellcheck directives; the remaining 42 are pre-existing `scripts/ci-draft-light.test.sh` SC2015/SC2016 rows outside this PR's introduced logic and are dispositioned as pre-existing-unrelated, not silently ignored.
+
+Focused evidence green after the fourth round: census `targets=43 reachable_files=412`; `ci-webplat-mutations-skip.test.sh` 77/77; `ci-classify-step-exec.test.sh` 63/63; `ci-shard-totality-skip.test.sh` 113/113; `test-affected-derive.test.sh` 139/139; `test-affected-kb-consumers.test.sh` 32/32; `ci-test-aggregator-diagnosis.test.sh` 152/152; `ci-push-dedupe.test.sh` 226/226; `ci-draft-light.test.sh` 209/209. `scripts/test-all.sh --print-selection --paths=README.md` completed with `ci-webplat-mutations-skip.test.sh` selected through declared edges. Destroy representative control `C01-drop-short-f`: selected=1 killed=1 checks=13 pass=13 fail=0.
+
+Binding CTO ruling received: complete interprocedural dataflow and OS confinement are not required. The accepted proof class is finite consumer-specific mechanical census plus sandbox path hygiene, with deliberate obfuscation/multi-hop helper laundering explicitly accepted as residual only because mutation tests are not adversarial sandboxes and markdown-only diffs cannot alter the consumer closure. Any concrete current consumer escape, widened allowlist, additional required consumer, or weakened census voids that acceptance.
+
+Remaining before ready: commit/push bookkeeping and shellcheck disposition edit, update PR body evidence/tally, perform final review synthesis/QA skip determination, then ready lifecycle. Full mutation batteries still intentionally not run locally; the ready CI full run is authoritative.

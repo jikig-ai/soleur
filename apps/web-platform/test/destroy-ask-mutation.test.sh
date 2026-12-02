@@ -76,6 +76,7 @@ assert_fixture_dir() {
   esac
 }
 assert_fixture_dir "$SB"
+# shellcheck disable=SC2329 # invoked indirectly by the EXIT trap
 cleanup() { assert_fixture_dir "$SB"; rm -rf "$SB"; }
 trap cleanup EXIT
 PRISTINE="$SB/.pristine"

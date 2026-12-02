@@ -199,7 +199,7 @@ VI_IMPORT_ACTUAL_START = re.compile(r"\bvi\.importActual(?:\s*<[^;]*?>)?\s*\(\s*
 VI_MOCK_START = re.compile(r"\bvi\.(?:mock|doMock)\s*\(\s*")
 CREATE_REQUIRE_START = re.compile(r"\bcreateRequire\s*\(")
 GLOB_MODULE_EDGE = re.compile(
-    r"(?:from\s*|import\s*\(\s*|require\s*\(\s*)[\"'](?:fast-glob|glob|globby|tinyglobby)(?:/[^\"']*)?[\"']"
+    r"(?:from\s*|export[^\"']*?from\s*|import\s*\(\s*|require\s*\(\s*)[\"'](?:fast-glob|glob|globby|tinyglobby)(?:/[^\"']*)?[\"']"
 )
 OPAQUE_GLOB_CALL = re.compile(
     r"import\.meta\s*\.\s*glob\s*\(|"
@@ -780,6 +780,8 @@ def self_test() -> None:
             raise SystemExit("census self-test failed: opaque createRequire did not fail closed")
         if not opaque_glob_findings('import { globSync } from "fast-glob";\nglobSync("../../../checkout/knowledge-base/**/*.md");\n', Path("x.ts")):
             raise SystemExit("census self-test failed: fast-glob markdown enumeration did not fail closed")
+        if not opaque_glob_findings('export { globSync } from "fast-glob";\n', Path("x.ts")):
+            raise SystemExit("census self-test failed: fast-glob re-export did not fail closed")
         if not opaque_glob_findings('const pages = import.meta.glob("../../**/*.md", { eager: true });\n', Path("x.ts")):
             raise SystemExit("census self-test failed: import.meta.glob did not fail closed")
         if opaque_glob_findings('const label = "glob-like matching";\n', Path("x.ts")):

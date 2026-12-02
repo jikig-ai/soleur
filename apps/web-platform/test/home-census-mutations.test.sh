@@ -128,6 +128,7 @@ PY
 N="$(python3 "$SBR/mut.py" count)"
 
 run_vitest() { # rc only; output kept for the failure report
+  # shellcheck disable=SC2086 # TESTS is an intentional whitespace-separated vitest file list
   (cd "$SB" && timeout 280 ./node_modules/.bin/vitest run $TESTS >"$SBR/vitest.out" 2>&1)
 }
 
