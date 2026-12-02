@@ -42,7 +42,7 @@ jobs:
           PERSONAL_ACCESS_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           path-to-signatures: "signatures/cla.json"
-          path-to-document: "https://soleur.ai/pages/legal/individual-cla.html"
+          path-to-document: "https://soleur.ai/legal/individual-cla/"
           branch: "cla-signatures"
           # contributor-assistant resolves PR authors via GraphQL `commit.author.user.login`
           # (returns `claude[bot]` for the Anthropic GitHub App, DB ID 209825114).
@@ -67,7 +67,7 @@ jobs:
 
             > I have read the CLA Document and I hereby sign the CLA
 
-            That is the whole ask, it takes a few seconds, and it is the only thing this check is waiting on. You sign once and never again. Read the [Individual Contributor License Agreement](https://soleur.ai/pages/legal/individual-cla.html) first if you would like to.
+            That is the whole ask, it takes a few seconds, and it is the only thing this check is waiting on. You sign once and never again. Read the [Individual Contributor License Agreement](https://soleur.ai/legal/individual-cla/) first if you would like to.
 
             **Why?** Soleur uses a Business Source License (BSL 1.1) and supports dual licensing. The CLA ensures Jikigai has the rights needed to maintain and distribute your contribution under all applicable licenses, while you retain your copyright.
 
