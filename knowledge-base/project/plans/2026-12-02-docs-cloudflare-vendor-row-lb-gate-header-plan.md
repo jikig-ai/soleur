@@ -394,18 +394,18 @@ skip: the plan records ADR-329 and does not change it).
 
 ## Acceptance Criteria
 
-- [ ] AC1. The compliance-posture.md Cloudflare row carries exactly one new marker, beginning
+- [x] AC1. The compliance-posture.md Cloudflare row carries exactly one new marker, beginning
       `[**Updated 2026-12-02 (#12931, ADR-329)`, right after `Global CDN` with one leading space. The Phase 5
       marker-strip `diff` against `HEAD` prints nothing.
-- [ ] AC2. That marker matches marker A byte for byte (the Phase 5 marker-count command prints `1 1`). It names pool `web-1` at `2026-12-02T15:42:35Z`,
+- [x] AC2. That marker matches marker A byte for byte (the Phase 5 marker-count command prints `1 1`). It names pool `web-1` at `2026-12-02T15:42:35Z`,
       load balancer `app.soleur.ai` at `2026-12-02T15:42:36Z` and run `46917580092`.
-- [ ] AC3. article-30-register.md: `git diff --numstat` = `1 1`. Marker B matches byte for byte, and
+- [x] AC3. article-30-register.md: `git diff --numstat` = `1 1`. Marker B matches byte for byte, and
       `grep -c 'ADR-329' knowledge-base/legal/article-30-register.md` = 1.
-- [ ] AC4. R2 boundary: the inserted text in both legal files contains no `R2` (Phase 5 porcelain check = 0).
-- [ ] AC5. lb-weight-gate.sh: every changed line is a `#` comment (the Phase 5 count check prints `0`).
+- [x] AC4. R2 boundary: the inserted text in both legal files contains no `R2` (Phase 5 porcelain check = 0).
+- [x] AC5. lb-weight-gate.sh: every changed line is a `#` comment (the Phase 5 count check prints `0`).
       `grep -ciE 'out.of.band' apps/web-platform/infra/lb-weight-gate.sh` = 0. `grep -c 'anti-pooling'` = 1,
       and that one hit is the line-2 alias.
-- [ ] AC6. `bash apps/web-platform/infra/lb-weight-gate.test.sh` and
+- [x] AC6. `bash apps/web-platform/infra/lb-weight-gate.test.sh` and
       `bash apps/web-platform/infra/lb-weight-gate-with-marker.test.sh` both exit 0.
 - [ ] AC7. The PR body contains `Ref #12931` and none of `Closes #12931`, `Fixes #12931` or `Resolves #12931`.
       Its first line is the `## Merge Effect` answer. No commit on the branch has a `[skip-web-platform-apply]` line.
