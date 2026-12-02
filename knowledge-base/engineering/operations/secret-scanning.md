@@ -328,6 +328,11 @@ Known limits:
 - **Case sensitivity**: the rule is case-insensitive, but the `.gitignore` entries match the
   lowercase names only on a case-sensitive filesystem (Linux), so `Doppler.json` or
   `DOPPLER.ENV` is not ignored there and only the scan catches it.
+- **Other names**: only these two basenames are covered. `doppler secrets download` writes to
+  any path it is given and supports other formats (`yaml`, `docker`, …), so a download saved
+  under another name is not matched. `doppler.yaml` is excluded on purpose: it is also the
+  repository setup file that `doppler setup` reads, and it can legitimately be committed.
+  To keep secrets off disk, use `--no-file`, or write outside the repository.
 
 ### Allowlist semantics — read this carefully
 
