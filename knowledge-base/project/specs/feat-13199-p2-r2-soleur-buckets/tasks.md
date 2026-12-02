@@ -6,7 +6,7 @@ Issue: Ref #13199 (P2), Ref #12931. Draft PR #13416. Never `Closes`.
 ## Phase 0 — Pre-flight (read-only)
 
 - [ ] 0.1 Working tree clean on `feat-13199-p2-r2-soleur-buckets`.
-- [ ] 0.2 Tier-B name + shape check for `CF_API_TOKEN_R2_SOLEUR` (value never printed); else record `unverified locally` citing #13199 comment 7358108628.
+- [ ] 0.2 Tier-B name check + single-line full-match shape check (python one-liner printing 0/1) for `CF_API_TOKEN_R2_SOLEUR` (value never printed); else record `unverified locally` citing #13199 comment 7358108628.
 
 ## Phase 1 — Guards first (RED)
 
@@ -19,9 +19,9 @@ Issue: Ref #13199 (P2), Ref #12931. Draft PR #13416. Never `Closes`.
 
 - [ ] 2.1 `r2-soleur-account.tf` (3 buckets, WEUR caveat, `prevent_destroy`); `main.tf` alias `cloudflare.r2_soleur`; `variables.tf` `cf_api_token_r2_soleur` + `cf_account_id` description.
 - [ ] 2.2 `apply-web-platform-infra.yml`: three `-target=` lines in the default push-apply block.
-- [ ] 2.3 `infra-validation.yml`: placeholder printf + `--preserve-env` entry; three stale comments (four→five, two→three, four→five).
+- [ ] 2.3 `infra-validation.yml`: placeholder printf + `--preserve-env` entry; stale comments (four→five, two→three, four→five, "40 chars of [a-z0-9]" → provider rule).
 - [ ] 2.4 `web-hosts-eu-pin.tftest.hcl`: 40-char dummy.
-- [ ] 2.5 `encryption-posture-ledger.json`: three rows.
+- [ ] 2.5 `encryption-posture-ledger.json`: three rows (`does_not_defend`: token = read/write/delete on all Soleur-account R2 via derived S3 creds; re-evaluate at cutover).
 - [ ] 2.6 Census `TIER_B_NAMES` += `CF_API_TOKEN_R2_SOLEUR`.
 - [ ] 2.7 Drift scanner `*R2_SOLEUR*` arm before `*R2*` + header comment.
 - [ ] 2.8 Runbook `infra-credential-tiers-8209.md` Tier-B list; `admin-ip-refresh` SKILL.md credential list (File 14).
@@ -34,7 +34,7 @@ Issue: Ref #13199 (P2), Ref #12931. Draft PR #13416. Never `Closes`.
 
 ## Phase 4 — Go evidence (read-only)
 
-- [ ] 4.1 Push first; run the Phase 4 script as one invocation with the scratchpad path (set -euo pipefail, EXIT-trap shred, boxed-error filter, plan exit code, jq-only extraction, evidenced head SHA).
+- [ ] 4.1 Push first; run the Phase 4 script as one invocation with the scratchpad path (set -euo pipefail, `timeout 480` + tool timeout >= 600000 ms, TF_LOG* unset, `doppler run --no-fallback`, EXIT-trap deletion, boxed-error filter, plan exit code, jq-only extraction, evidenced head SHA).
 - [ ] 4.2 Record `Plan: 3 to add, 0 to change, 0 to destroy`, three `create` on `cloudflare.r2_soleur`, account `66d4f93f` — or `fallback evidence: <reason>`.
 
 ## Phase 5 — Blast-radius read

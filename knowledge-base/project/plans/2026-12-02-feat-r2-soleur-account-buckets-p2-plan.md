@@ -18,6 +18,40 @@ lane: cross-domain
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed). (No `spec.md` exists for this branch.)
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-02 (after a 4-seat plan review: DHH, Kieran, code-simplicity, CTO devex).
+**Sections enhanced:** 9. **Agents used:** terraform-architect (offline Terraform 1.10.5 + cloudflare 4.52.7
+experiments), security-sentinel, a verify-the-negative sweep, learnings-researcher; live `gh` checks of every
+cited issue/PR, label and milestone.
+
+### Key Improvements
+
+1. **Targeted-plan feasibility measured, not assumed.** An offline experiment shows `-target` skips
+   configuring every provider outside the targeted subgraph (an invalid hcloud token and a `"short"`
+   cloudflare token on an untargeted alias both still reach `Plan: 1 to add`); only every no-default root
+   variable must still be set. The 4b/4d fallbacks stay but are now unlikely; the realistic failure points
+   are backend `init` and a missing variable.
+2. **Token blast radius corrected.** A Cloudflare API token carrying an R2 permission can be turned into
+   S3 credentials, so a leaked `CF_API_TOKEN_R2_SOLEUR` reads, writes and deletes every R2 object and bucket
+   on the Soleur account — not "write only". After cutover that reach covers the privileged state and the
+   LUKS escrow; the ledger rows say so and P3+ must re-evaluate (bucket-scoped credentials).
+3. **Evidence-run hygiene hardened.** `doppler run --no-fallback` (no on-disk fallback copy of
+   `prd_terraform`), `TF_LOG*` unset, `init` output bounded, the whole run under `timeout` so the `EXIT`
+   trap fires before the tool's kill, and the plan file described as deleted (not "shredded") on tmpfs/CoW.
+4. **Phase 0.2 shape check made exact**: a one-line, full-match test printing only `0`/`1`.
+
+### New Considerations Discovered
+
+- `location` (and `name`) force replacement in provider 4.52.7, and `prevent_destroy` turns that into a
+  plan-time error: a later rename or relocation needs a new address, not an edit.
+- `cloudflare_r2_bucket` in 4.x has no `jurisdiction` argument; the WEUR caveat comment is the only
+  residency statement and must not be read as a safeguard.
+- The three names equal the legacy buckets' names on the other account; Terraform keys on the address, so
+  there is no state collision, but reviewers must not "fix" `var.cf_account_id` back to `cf_r2_account_id`.
+- `infra-validation.yml`'s existing comment says an R2 token is "40 chars of [a-z0-9]"; the minted token is
+  53 chars and the placeholder holds an uppercase `A` — corrected in File 6.
+
 ## Overview
 
 Phase P2 of #13199 (Ref #12931, Ref-only epic). It adds, in `apps/web-platform/infra`:
@@ -78,7 +112,8 @@ the plan sharp-edges file) — no file overlap; acknowledged. Foreign `test-all.
 
 1. P1 — Three empty R2 buckets with the ruled names exist on the Soleur account after the merge apply.
 2. P2 — They are created only through a credential scoped to Soleur-account R2 (never the legacy
-   `cloudflare.r2` alias, never the default token), and no plan can destroy them.
+   `cloudflare.r2` alias, never the default token), and no plan that keeps their blocks can destroy them
+   (`prevent_destroy`; removing a block, or the token itself outside Terraform, is not covered).
 3. P3 — Every job that plans this root can still resolve the new no-default variable (Tier-B loader
    jobs from the real value; the Tier-A PR plan from a bounded placeholder; the tftest from a dummy).
 4. P4 — The new token, if it is ever scanned, is verified against the account it belongs to.
@@ -112,7 +147,8 @@ the plan sharp-edges file) — no file overlap; acknowledged. Foreign `test-all.
 - Sharp edge "extend a hand-maintained allow-list → derive Files to Edit from `git grep`": swept
   `git grep -ln -- '-target=' tests/ scripts/ plugins/soleur/test/ apps/web-platform/infra/*.test.sh`
   and `cloudflare_r2_bucket|cloudflare\.r2\b|cf_api_token_r2` across `*.sh *.ts *.py`; only the files in
-  `## Files to Edit` key on the members this PR adds.
+  `## Files to Edit` key on the members this PR adds (`tests/scripts/test-cf-old-login-token-remint-bootstrap.sh`
+  seeds `CF_API_TOKEN_R2` as a fixture only — reviewed, not affected).
 - Sharp edge "enumerate EVERY workflow that can apply it": the only push-triggered workflow whose
   `paths:` match the edited `.tf` files and whose `-target` graph reaches the buckets is
   `apply-web-platform-infra.yml`; `apply-deploy-pipeline-fix.yml` triggers on five named scripts only.
@@ -139,7 +175,10 @@ reach jobs only through `.github/actions/infra-credentials`, every `doppler run`
    empty until each group's cutover; no `doppler_secret` and no consumer here by design — consumers land
    in their group's file at cutover; the `*_soleur` addresses are permanent, so a later rename needs
    `moved {}` blocks plus the target list, ledger and Guard 1 edits; the WEUR paragraph from
-   `workspaces-luks-header.tf` in substance), then three blocks:
+   `workspaces-luks-header.tf` in substance; a note that the names equal the legacy buckets' on purpose and
+   `account_id = var.cf_account_id` is the point of the file, not a typo; and the repo's
+   `# autonomy-considered: provider-mint-applied (...)` convention line naming `cloudflare.r2_soleur` and the
+   pre-merge mint on #13199), then three blocks:
 
    ```hcl
    resource "cloudflare_r2_bucket" "terraform_state_privileged_soleur" {
@@ -183,7 +222,9 @@ reach jobs only through `.github/actions/infra-credentials`, every `doppler run`
 4. `apps/web-platform/infra/variables.tf`
    - after the closing `}` of `variable "cf_api_token_r2"` and before the Pages token's `# SCOPE LEDGER`
      comment: a short scope-ledger comment (permission: one policy, Workers R2
-     Storage Write on `66d4f93f…` only; user-owned; expiry 2027-03-02, monitored nowhere yet → follow-up
+     Storage Write on `66d4f93f…` only — which in practice is read, write and delete on every R2 bucket of
+     that account, since an R2-permissioned token derives S3 credentials; delivered, like `CF_API_TOKEN_R2`,
+     to every step of every job that runs the Tier-B loader; user-owned; expiry 2027-03-02, monitored nowhere yet → follow-up
      issue; one value, two names: Doppler `soleur-infra-privileged/prd CF_API_TOKEN_R2_SOLEUR` →
      `TF_VAR_cf_api_token_r2_soleur`) and:
 
@@ -223,7 +264,8 @@ reach jobs only through `.github/actions/infra-credentials`, every `doppler run`
    `cf_api_token_r2` placeholder (an in-line literal: cannot carry a newline; 40 chars of the validated
    charset). Plan step: append `TF_VAR_cf_api_token_r2_soleur` to `--preserve-env=`. Keep the step's three
    comments true: "rather than four separate ones" → "five", "The two placeholders above are in-line
-   literals" → "three", "the four Tier-A substitutes" → "five".
+   literals" → "three", "the four Tier-A substitutes" → "five"; and correct the placeholder rationale that
+   says an R2 token is "40 chars of [a-z0-9]" to the provider's real rule (40+ of `[A-Za-z0-9_-]`).
 
 7. `apps/web-platform/infra/tests/web-hosts-eu-pin.tftest.hcl` — `variables {}`: add
    `cf_api_token_r2_soleur = "0123456789012345678901234567890123456789"` in the aligned CF block.
@@ -233,7 +275,8 @@ reach jobs only through `.github/actions/infra-credentials`, every `doppler run`
    `kind: provider-bucket`, `mechanism: provider-managed:Cloudflare-R2-SOC2-Type-II`, the same evidence /
    `attestation_url` as the legacy siblings, `retrieved_on: 2026-12-02`, evidence naming the Soleur
    account and "empty until its group's cutover (#13199)", `does_not_defend` naming a leaked
-   `CF_API_TOKEN_R2_SOLEUR` (R2 write on the whole Soleur account, not bucket-scoped) and the Chapter V
+   `CF_API_TOKEN_R2_SOLEUR` (read, write and delete on every R2 bucket of the Soleur account via derived S3
+   credentials, not bucket-scoped; re-evaluate at cutover) and the Chapter V
    point the WEUR caveat carries, `disclosed_as: not-publicly-claimed`, `live_verification:
    unavailable:…` as the siblings. `live_coverage_floor` unchanged. Content mirrors the `stores` of `## Encryption Posture`.
 
@@ -288,7 +331,9 @@ untouched; the first cutover PR rewrites it.
 - 0.1 `git status` clean; branch `feat-13199-p2-r2-soleur-buckets`.
 - 0.2 Tier-B presence and shape of the new key, value never printed:
   `doppler secrets --only-names -p soleur-infra-privileged -c prd | grep -cx 'CF_API_TOKEN_R2_SOLEUR'`
-  → `1`; `doppler secrets get CF_API_TOKEN_R2_SOLEUR -p soleur-infra-privileged -c prd --plain | grep -cE '^[A-Za-z0-9_-]{40,}$'`
+  → `1`; then a single-line full-match test that prints only `0`/`1` (a per-line `grep -c` would pass a
+  multi-line value):
+  `doppler secrets get CF_API_TOKEN_R2_SOLEUR -p soleur-infra-privileged -c prd --plain | python3 -c 'import re,sys; d=sys.stdin.read().rstrip("\n"); print(int("\n" not in d and re.fullmatch(r"[A-Za-z0-9_-]{40,}", d) is not None))'`
   → `1`. If the local CLI cannot read the project, record `unverified locally` and cite #13199 comment
   7358108628 (53 chars, minted); do not widen any credential to find out.
 
@@ -334,8 +379,10 @@ Run from the worktree root, each with bounded output (`| tail -n 5`):
 ### Phase 4 — Go evidence: Tier-A targeted plan (read-only; CTO forks 4a-4d)
 
 Reads `prd_terraform` only, never Tier B; prints nothing but the counted fields; no `apply`. Run as ONE
-bash invocation from the worktree, with the session scratchpad's absolute path as `$1`. The plan file holds
-every real `prd_terraform` `TF_VAR` value, so the `EXIT` trap shreds it on every path, success or not.
+bash invocation from the worktree, with the session scratchpad's absolute path as `$1`, under
+`timeout 480` and a Bash-tool timeout of at least 600000 ms, so the `EXIT` trap runs on a stall instead of
+the tool's SIGKILL. The plan file holds every real `prd_terraform` `TF_VAR` value; the trap deletes it on
+every path (`shred` is best-effort on tmpfs / copy-on-write, so treat it as deletion).
 
 ```bash
 set -euo pipefail
@@ -343,6 +390,7 @@ SCRATCH="${1:?absolute session scratchpad path}"
 ROOT="$(git rev-parse --show-toplevel)"; cd "$ROOT/apps/web-platform/infra"
 HEAD_SHA="$(git rev-parse HEAD)"   # the evidenced head; must equal the PR head (checked below)
 [[ "$HEAD_SHA" == "$(gh pr view 13416 --json headRefOid --jq .headRefOid)" ]] || { echo "push first: local HEAD != PR head"; exit 1; }
+unset TF_LOG TF_LOG_PATH TF_LOG_CORE TF_LOG_PROVIDER   # provider debug logs can carry tokens
 umask 077
 S="$(mktemp -d -p "$SCRATCH" p2-evidence.XXXXXXXX)"
 trap 'shred -u "$S/p2.tfplan" 2>/dev/null || true; rm -rf "$S"; unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY' EXIT
@@ -352,7 +400,7 @@ TF=(mise exec terraform@1.10.5 -- terraform)
 AWS_ACCESS_KEY_ID="$(doppler secrets get AWS_ACCESS_KEY_ID -p soleur -c prd_terraform --plain)"
 AWS_SECRET_ACCESS_KEY="$(doppler secrets get AWS_SECRET_ACCESS_KEY -p soleur -c prd_terraform --plain)"
 export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
-"${TF[@]}" init -input=false -lockfile=readonly >/dev/null
+"${TF[@]}" init -input=false -lockfile=readonly 2>&1 | tail -n 3
 # Placeholders for every Tier-B variable (and the PR-plan credential), as infra-validation.yml does.
 # Both cf placeholders must match the new variable's ^[A-Za-z0-9_-]{40,}$ validation.
 export TF_VAR_doppler_token_tf="dp.pt.tierAplaceholderNotARealToken0000000000"
@@ -361,7 +409,7 @@ export TF_VAR_cf_api_token_r2_soleur="0000000000tierAplaceholder0000000000zzzz"
 export TF_VAR_hcloud_token="$(printf '0%.0s' $(seq 64))"
 export TF_VAR_github_plan_actions_credential="tierA-placeholder-not-a-token"
 set +e
-doppler run -p soleur -c prd_terraform \
+doppler run -p soleur -c prd_terraform --no-fallback \
   --preserve-env=TF_VAR_github_plan_actions_credential,TF_VAR_doppler_token_tf,TF_VAR_cf_api_token_r2,TF_VAR_cf_api_token_r2_soleur,TF_VAR_hcloud_token \
   --name-transformer tf-var -- \
   "${TF[@]}" plan -refresh=false -input=false -no-color \
@@ -389,6 +437,10 @@ exactly 3 `changes`, each `actions == ["create"]`, `acct == "66d4f93f"`, names a
 which carries no alias). Record the terraform version, the UTC time and the evidenced head SHA. Any later
 push to the PR invalidates the evidence: re-run Phase 4 before any go request.
 
+- **Measured (deepen, offline):** `-target` does not configure providers outside the targeted subgraph, so
+  hcloud/github/doppler/betteruptime placeholders cannot fail it; every no-default root variable must still
+  be set. `grep -v '::add-mask::'` is inert locally (nothing emits those lines) — kept for parity with CI,
+  not counted as a control.
 - **hcloud fallback (4b):** only if the plan fails authenticating to hcloud, switch `TF_VAR_hcloud_token`
   to `HCLOUD_TOKEN_READONLY` from `prd_terraform` (never echoed) and record the switch.
 - **Evidence fallback (4d):** if the targeted plan cannot run (e.g. an unrelated provider fails to
@@ -497,7 +549,7 @@ at_rest:
     mechanism: provider-managed:Cloudflare-R2-SOC2-Type-II
     evidence: "Cloudflare R2 encrypts objects at rest with AES-256-GCM (developers.cloudflare.com/r2/reference/data-security/); SOC 2 Type II with R2 in scope, https://www.cloudflare.com/trust-hub/compliance-resources/soc-2/, retrieved_on 2026-12-02. Empty at creation; becomes the Tier-B state bucket only at its #13199 cutover."
     defends_against: "physical-media compromise of stored objects in Cloudflare's infrastructure"
-    does_not_defend: "a leaked CF_API_TOKEN_R2_SOLEUR (R2 write across the whole Soleur account, not bucket-scoped) or a leaked bucket-scoped S3 pair minted later; a provider-managed key is not customer-held; custody by Cloudflare, Inc. (US) is a Chapter V transfer wherever the bytes rest"
+    does_not_defend: "a leaked CF_API_TOKEN_R2_SOLEUR (read, write and delete on every R2 bucket of the Soleur account through derived S3 credentials, not bucket-scoped; after cutover that includes this state bucket - P3 must re-evaluate with bucket-scoped credentials) or a leaked bucket-scoped S3 pair minted later; a provider-managed key is not customer-held; custody by Cloudflare, Inc. (US) is a Chapter V transfer wherever the bytes rest"
     disclosed_as: not-publicly-claimed
     live_verification: "unavailable:provider-managed at-rest; SOC 2 report NDA-gated, public attestation cited"
   - store: cloudflare_r2_bucket.workspaces_luks_header_soleur
@@ -784,5 +836,11 @@ one-line placeholder/`--preserve-env` addition, none of which changes the surfac
 - The Tier-A placeholder must stay a 40+ char literal of `[A-Za-z0-9_-]` or the new validation fails the
   PR plan; it must never be built from a Doppler read (newline injection into `$GITHUB_ENV`).
 - The drift-scanner `case` is first-match: `*R2_SOLEUR*` must precede `*R2*`.
+- The three `-target=` lines stay even if a bucket block is later removed: in this target-scoped root,
+  dropping both the block and its target makes the deletion a silent no-op
+  (`learnings/2026-07-17-target-scoped-terraform-apply-makes-resource-deletion-a-silent-noop.md`).
+- `location` and `name` force replacement (provider 4.52.7); with `prevent_destroy` that is a plan-time
+  error, so a later move is a new address plus `moved {}`, and every `moved` base must also be in the
+  push-apply `-target=` set (learning of 2026-07-02 on `moved` blocks wedging targeted CI applies).
 - The plan file written in Phase 4 holds every `TF_VAR` value; it lives under `umask 077` in the session
-  scratchpad and is shredded; only `jq`-selected fields are printed.
+  scratchpad and the `EXIT` trap deletes it on every path; only `jq`-selected fields are printed.
