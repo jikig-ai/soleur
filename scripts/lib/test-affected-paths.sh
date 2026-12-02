@@ -5349,6 +5349,13 @@ AFFECTED_TESTS_SCRIPTS_CF_ACCOUNT_MIGRATION_SCOPE_PATHS=(
   "scripts/lib/test-affected-paths.sh"
   "tests/scripts/test-cf-account-migration-scope.sh"
 )
+# tests/scripts/web-platform-plan-time-data — no data "http"/"external" and no .tf.json in the web-platform root or its
+# modules (#13300 review, CTO ruling R1). It scans every *.tf at the root and under modules/**, so its edge is the root.
+AFFECTED_TESTS_SCRIPTS_WEB_PLATFORM_PLAN_TIME_DATA_PATHS=(
+  "apps/web-platform/infra/"  # real read: every root and modules/** .tf file, and any .tf.json there
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/test-web-platform-plan-time-data.sh"
+)
 # tests/scripts/cf-old-login-token-remint-bootstrap — the #12931 Phase 5 token-slice bootstrap suite, which finds
 # bootstrap.sh by glob (CTO ruling F11); the glob also matches the spec directory after archive-kb moves it.
 AFFECTED_TESTS_SCRIPTS_CF_OLD_LOGIN_TOKEN_REMINT_BOOTSTRAP_PATHS=(

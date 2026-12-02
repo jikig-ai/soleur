@@ -6805,6 +6805,9 @@ if want_scripts; then
   # contract (its Phase 5 corrections). Both suites outlived the migration machinery.
   run_suite "tests/scripts/cf-account-migration-scope" bash tests/scripts/test-cf-account-migration-scope.sh
   run_suite "tests/scripts/cf-account-migration-runbook" bash tests/scripts/test-cf-account-migration-runbook.sh
+  # (#13300 review, CTO ruling R1) The web-platform root declares no plan-time code: no data "http"/"external"
+  # in the root or modules/**, no .tf.json. Moved out of the scope suite's deleted A9-plan-time-data check.
+  run_suite "tests/scripts/web-platform-plan-time-data" bash tests/scripts/test-web-platform-plan-time-data.sh
   # (#12931 Phase 5 token slice, CTO ruling F11) The old-login token re-mint bootstrap suite (stub doppler
   # and curl, real approval hook; it finds bootstrap.sh in the spec directory by glob, before and after
   # archive-kb). `--mutants` runs its mutation section alone; the default run includes it.

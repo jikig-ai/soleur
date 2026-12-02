@@ -1,8 +1,8 @@
 # suite-durations.tsv — aggregated per-suite durations (ADR-240 amd.)
 # group=light
 # generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
-# default-weight-ms=1535
-# generated-at=2026-12-01T08:12:08Z
+# default-weight-ms=1532
+# generated-at=2026-12-02T07:36:55Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=d8179c4f4c389f9b127336b4cfec95e3c6ae7c68bd15595190cb508650edfd52
 .claude/hooks/agent-token-tee.test.sh	6648	measured
@@ -781,6 +781,7 @@ tests/scripts/vendor-pin-gate-verdict	40	measured
 tests/scripts/weakness-miner	6827	measured
 tests/scripts/web-host-birth-gate	2382	measured
 tests/scripts/web-host-replace-gate	6278	measured
+tests/scripts/web-platform-plan-time-data	1532	floor
 tests/scripts/workspaces-luks-cutover-gate	1173	measured
 tests/scripts/workspaces-luks-recut-gate	1123	measured
 tests/scripts/write-known-hosts	482	measured
