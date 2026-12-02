@@ -1310,7 +1310,7 @@
 "style": {
 "shape": "rectangle"
 },
-"technology": "Hetzner Cloud cx23 (soleur-bastion, private 10.0.1.70), no public inbound",
+"technology": "Hetzner Cloud cpx12 (soleur-bastion, private 10.0.1.70), no public inbound",
 "description": {
 "txt": "The dedicated management-plane jump host of ADR-327 (#12866, step 2a). BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). It has no role yet: nothing dials it until step 3, so sshd is masked; its nftables input and output chains drop by default, and its egress is DNS to the Hetzner resolvers, NTP for systemd-timesync, metadata for root, and tcp/443 to the apt mirrors and Sentry ingest for root and _apt, and to Better Stack for root only. Born only by the reviewer-gated bastion-host-create dispatch (plan_only first); a birth that does not report fresh_boot_ready is powered off. Replaced only by the reviewer-gated bastion-host-replace dispatch (#12879, step 2b: confirm=REPLACE-bastion, the live server id pinned three ways, plan_only first; expected_bastion_server_id=none recovers a lost server). Its heartbeat (#13113, ADR-327 addendum 2026-11-29) beats only while the egress allowlist is fresh; the monitor is born paused, and the host carries the beat only after the next owner-gated replace. Host key Terraform-minted and NOT rotated on replace (ADR-327 addendum 2026-11-18)"
 },
@@ -19102,7 +19102,7 @@
 },
 "tags": [],
 "notation": "Container",
-"technology": "Hetzner Cloud cx23 (soleur-bastion, private 10.0.1.70), no public inbound",
+"technology": "Hetzner Cloud cpx12 (soleur-bastion, private 10.0.1.70), no public inbound",
 "kind": "container",
 "x": 13389,
 "y": 858,
