@@ -122,6 +122,12 @@ const RUNTIME_FLAGS = {
   // code ships dark. Fail-OPEN on a Flagsmith outage: FLAG_NEW_SESSIONS_PAUSED=0
   // mirror, so the live read-back line (new_sessions_paused=) is the proof.
   "new-sessions-paused": "FLAG_NEW_SESSIONS_PAUSED",
+  // #13364 (CTO B-7) — emergency stop for the per-host workspace-tree erasure reconciler
+  // (server/workspace-tree-erasure-reconciler.ts). Read every tick with the anonymous identity (fleet-wide,
+  // never per-org; 30 s cache). Default OFF = the reconciler runs (on at merge); absent means OFF. ON makes
+  // every tick do nothing and log paused=1, without a redeploy. While ON the L1 disclosure (DPD 10.3(k)) is
+  // untrue, and a stuck pause is caught by the 20d escalation. FLAG_WORKSPACE_TREE_ERASURE_RECONCILER_PAUSED=0 mirror.
+  "workspace-tree-erasure-reconciler-paused": "FLAG_WORKSPACE_TREE_ERASURE_RECONCILER_PAUSED",
   // #4672 / ADR-309 — durable action-bound approval requests (gated platform tools held as rows a user decides).
   // Dark by default; read ONLY through server/approval/flag.ts (`isApprovalQueueEnabled`), evaluated once per gate
   // per workspace identity so a cohort can be targeted by a per-workspace segment override. Fail-closed:

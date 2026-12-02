@@ -15,7 +15,7 @@ vi.mock("@/lib/supabase/service", () => ({
 }));
 vi.mock("@/server/agent-runner", () => ({ abortAllUserSessions: vi.fn() }));
 vi.mock("@/server/workspace", () => ({
-  deleteWorkspace: vi.fn().mockResolvedValue(undefined),
+  reapWorkspaceTenantArtifacts: vi.fn().mockResolvedValue(undefined),
   purgeWorkspaceLogoObjects: vi.fn().mockResolvedValue(undefined),
 }));
 const mockRemoveGitDataRepo = vi.fn();

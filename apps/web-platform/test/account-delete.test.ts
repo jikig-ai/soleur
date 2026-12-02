@@ -35,7 +35,7 @@ vi.mock("@/server/agent-runner", () => ({
 // Mock workspace deletion
 const mockDeleteWorkspace = vi.fn();
 vi.mock("@/server/workspace", () => ({
-  deleteWorkspace: (...args: unknown[]) => mockDeleteWorkspace(...args),
+  reapWorkspaceTenantArtifacts: (...args: unknown[]) => mockDeleteWorkspace(...args),
 }));
 
 // Art. 17 erasure of the shared git-data bare repo (#5274 Sub-PR 3.D, DL-1/AC9).

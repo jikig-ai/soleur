@@ -42,6 +42,7 @@ import {
 } from "./workspace-resolver";
 import { claudeProjectSlug } from "./agent-outer-wrap";
 import { sessionTranscriptDirs } from "./agent-runner-sandbox-config";
+import { DSAR_EXPORT_TEMP_PREFIX } from "./dsar-workspace-source";
 
 // Minimal structural type for the Storage remove path — avoids dragging the
 // full SupabaseClient generic into this FS/git-focused module.
@@ -383,7 +384,8 @@ export async function reapWorkspaceTenantArtifacts(workspaceId: string): Promise
 
 /** Strictly `.dsar-export-<id>-<uuid>` (CTO B-4) for the exact (validated, lowercased) id. */
 function isDsarExportTempOf(id: string, name: string): boolean {
-  const prefix = `.dsar-export-${id}-`;
+  // The writer's own naming (dsarExportTempDirName = `${DSAR_EXPORT_TEMP_PREFIX}${id}-${uuid}`), never a copy.
+  const prefix = `${DSAR_EXPORT_TEMP_PREFIX}${id}-`;
   return name.startsWith(prefix) && UUID_RE.test(name.slice(prefix.length));
 }
 

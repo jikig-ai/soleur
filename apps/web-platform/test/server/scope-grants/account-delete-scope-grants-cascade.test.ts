@@ -102,7 +102,7 @@ vi.mock("@/server/agent-runner", () => ({
 }));
 
 vi.mock("@/server/workspace", () => ({
-  deleteWorkspace: mockDeleteWorkspace,
+  reapWorkspaceTenantArtifacts: mockDeleteWorkspace,
 }));
 
 vi.mock("@/server/logger", () => ({

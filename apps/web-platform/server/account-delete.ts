@@ -1,7 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createServiceClient } from "@/lib/supabase/service";
 import { abortAllUserSessions } from "@/server/agent-runner";
-import { deleteWorkspace, purgeWorkspaceLogoObjects } from "@/server/workspace";
+import { purgeWorkspaceLogoObjects, reapWorkspaceTenantArtifacts } from "@/server/workspace";
 import { removeGitDataRepo } from "@/server/git-data-replication";
 import { drainBeforeReap, waitForUserSessionsToDeregister } from "@/server/agent-session-registry";
 import {
@@ -10,6 +10,7 @@ import {
   type ReapFailure,
 } from "@/server/workspace-reap-error";
 import { recordGitDataErasurePendingBestEffort } from "@/server/git-data-erasure-ledger";
+import { idHashPrefix, recordWorkspaceTreeErasureRequestWithRetry } from "@/server/workspace-tree-erasure-ledger";
 import { createChildLogger } from "./logger";
 import { hashUserId, reportSilentFallback, warnSilentFallback } from "@/server/observability";
 
@@ -247,12 +248,34 @@ export async function deleteAccount(
   // ON this clone, so removing the directory reaps them with no extra step. The
   // unreferenced git objects they pointed at are reclaimed by the clone's normal
   // gc — moot here since the whole directory is removed.
+  // 3.00 #13364 (CTO B-10): record ONE cross-host erasure request BEFORE the local reap. It is the
+  // only way this deletion reaches the other web hosts (each host's reconciler reaps the requests that
+  // lack its own done row). The roster is never read here (CTO A-P1). Up to 3 attempts; if all fail the
+  // deletion FAILS CLOSED with the same refusal pattern as the other fail-closed steps. Nothing has been
+  // deleted yet, and a retry is safe: the earlier steps are idempotent and the row is ON CONFLICT DO
+  // NOTHING (the first requested_at is kept). This host's own done row is written by its next
+  // reconciler tick, so a local reap failure below is re-driven too.
+  const treeRequest = await recordWorkspaceTreeErasureRequestWithRetry(service, userId);
+  if (!treeRequest.recorded) {
+    reportSilentFallback(null, {
+      feature: ART17_ERASURE_FEATURE,
+      op: ART17_WORKSPACE_TREE_ERASURE_OP,
+      tags: { kind: "ledger-write-failed" },
+      // 8-hex hash prefix only, never the id (CLO L1; Art. 30 PA-39 (c)); `cause` is a closed word.
+      extra: { workspaceIdHashPrefix: idHashPrefix(userId), attempts: treeRequest.attempts, cause: treeRequest.cause },
+      message:
+        "workspace tree erasure request could not be recorded after every attempt; the deletion was refused before anything was deleted",
+    });
+    return { success: false, error: "Account deletion failed at workspace-erasure-record. Please try again." };
+  }
+
   // Abort only SIGNALS: wait (bounded) for the user's sessions to deregister before the rm.
   const userIdHash = hashUserId(userId);
   await drainBeforeReap(() => waitForUserSessionsToDeregister(userId), log, { userIdHash });
 
-  // deleteWorkspace reaps EVERY tenant root (WORKSPACES_ROOT/<id> and WORKTREE_ROOT/<id>,
-  // #8211) on THIS host, attempts them all, and throws a WorkspaceReapError. A move-aside
+  // reapWorkspaceTenantArtifacts reaps EVERY tenant root (WORKSPACES_ROOT/<id> and WORKTREE_ROOT/<id>,
+  // #8211) on THIS host, plus the session transcripts and DSAR export temp dirs of the id (#13364 T1),
+  // attempts them all, and throws a WorkspaceReapError. A move-aside
   // (tree renamed, not erased) counts as a failure. A failure is an Art. 17 compliance event
   // but must NEVER block the cascade (removeGitDataRepo and the user delete still run), so
   // it is mirrored to Sentry instead of thrown; the `art17_workspace_tree_erasure_incomplete`
@@ -261,7 +284,7 @@ export async function deleteAccount(
   // raw rm/unlink/lstat errors do embed `<root>/<uuid>`, so they are never forwarded.
   // `extra.userId` is pseudonymized at the emit boundary.
   try {
-    await deleteWorkspace(userId);
+    await reapWorkspaceTenantArtifacts(userId);
   } catch (err) {
     const failures: readonly ReapFailure[] = err instanceof WorkspaceReapError ? err.failures : [];
     reportSilentFallback(null, {

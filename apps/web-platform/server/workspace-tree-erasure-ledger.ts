@@ -8,8 +8,18 @@
 //
 // The only identifier is the workspace id. This module never logs or tags it.
 
+import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isUuid } from "@/lib/is-uuid";
+
+/**
+ * 8-hex hash prefix of a workspace id: the ONLY id-derived value the reconciler tick line, the orphan-sweep
+ * count line and the op=workspace-tree-erasure Sentry events may carry (CLO L1 condition; published in the
+ * Art. 30 register PA-39 (c)). Never the raw id.
+ */
+export function idHashPrefix(id: string): string {
+  return createHash("sha256").update(id.toLowerCase()).digest("hex").slice(0, 8);
+}
 
 /** The minimal client the ledger helpers need. */
 export type Rpc = Pick<SupabaseClient, "rpc">;
@@ -33,6 +43,8 @@ export class WorkspaceTreeLedgerAbsentError extends Error {
   }
 }
 
+class WriteTimeout extends Error {}
+
 interface RpcError {
   message: string;
   code?: string;
@@ -45,9 +57,11 @@ function raise(rpc: string, error: RpcError): never {
   throw new Error(`${rpc} failed: ${error.message}`);
 }
 
-/** Insert the request row (keeps the first requested_at). Throws on any failure. */
+/**
+ * Insert the request row (keeps the first requested_at). Throws on any failure. The uuid column itself
+ * rejects a malformed id (an RPC error, so account-delete fails closed); no client-side pre-check.
+ */
 export async function recordWorkspaceTreeErasureRequest(service: Rpc, workspaceId: string): Promise<void> {
-  if (!isUuid(workspaceId)) throw new Error("workspace id is not a UUID; the ledger column cannot hold it");
   const { error } = await service.rpc("record_workspace_tree_erasure_request", { p_workspace_id: workspaceId });
   if (error) raise("record_workspace_tree_erasure_request", error);
 }
@@ -61,22 +75,23 @@ export async function recordWorkspaceTreeErasureRequestWithRetry(
   service: Rpc,
   workspaceId: string,
   opts: { attempts?: number; timeoutMs?: number } = {},
-): Promise<{ recorded: true } | { recorded: false; attempts: number; cause: string }> {
+): Promise<{ recorded: true } | { recorded: false; attempts: number; cause: "timeout" | "ledger_absent" | "rpc_error" }> {
   const attempts = opts.attempts ?? WORKSPACE_TREE_REQUEST_WRITE_ATTEMPTS;
   const timeoutMs = opts.timeoutMs ?? WORKSPACE_TREE_REQUEST_WRITE_TIMEOUT_MS;
-  let cause = "no attempt made";
+  // A closed word, never the RPC message: a uuid cast error echoes the input value.
+  let cause: "timeout" | "ledger_absent" | "rpc_error" = "rpc_error";
   for (let i = 0; i < attempts; i++) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
         recordWorkspaceTreeErasureRequest(service, workspaceId),
         new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error(`request write exceeded ${timeoutMs} ms`)), timeoutMs);
+          timer = setTimeout(() => reject(new WriteTimeout()), timeoutMs);
         }),
       ]);
       return { recorded: true };
     } catch (err) {
-      cause = err instanceof Error ? err.message : String(err);
+      cause = err instanceof WriteTimeout ? "timeout" : err instanceof WorkspaceTreeLedgerAbsentError ? "ledger_absent" : "rpc_error";
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -119,7 +134,7 @@ export async function finalizeWorkspaceTreeErasure(
   return {
     finalized: typeof row?.finalized === "number" ? row.finalized : 0,
     mismatchHostKeys: Array.isArray(row?.mismatch_host_keys)
-      ? (row.mismatch_host_keys as unknown[]).filter((k): k is string => typeof k === "string")
+      ? (row?.mismatch_host_keys as unknown[]).filter((k): k is string => typeof k === "string")
       : [],
   };
 }

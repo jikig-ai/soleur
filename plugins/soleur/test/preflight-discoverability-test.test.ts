@@ -3172,7 +3172,13 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`arm-heartbeats.sh --status
   // soleur-bastion-prd`) reads one monitor through the Better Stack API with BETTERSTACK_API_TOKEN_READONLY.
   // NO SUBSTITUTE: a heartbeat's live state has no unauthenticated read. Genuine.
-  const BASELINE_DECLARED_PROBES = 104;
+  // 104 -> 105 on 2026-12-02 (#13364, PR #13387 cross-host workspace-tree erasure): measured by this test before the
+  // bump (Received 105, the new entry is `2026-12-02-fix-web2-followups-erasure-export-ship-guards-plan.md`). PLACEMENT: a
+  // correctly-indented child of its `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash apps/web-platform/scripts/workspace-tree-erasure-status.sh`) wraps `scripts/betterstack-query.sh`, which reads the
+  // Better Stack ClickHouse warehouse with BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}. NO SUBSTITUTE: per-host reconciler
+  // liveness exists only as container log lines in Better Stack, and an unauthenticated endpoint would publish erasure-ledger state. Genuine.
+  const BASELINE_DECLARED_PROBES = 105;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");
