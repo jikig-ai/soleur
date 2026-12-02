@@ -82,7 +82,8 @@ function zotConfig(): any {
 
 // zot's repository globs: `**` crosses `/`, `*` does not.
 function globMatches(glob: string, repo: string): boolean {
-  const re = glob.replace(/[.+^$()|[\]\\]/g, "\\$&").replace(/\*\*/g, "\u0000").replace(/\*/g, "[^/]*").replace(/\u0000/g, ".*");
+  const esc = (part: string) => part.replace(/[.+^$()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*");
+  const re = glob.split("**").map(esc).join(".*");
   return new RegExp(`^${re}$`).test(repo);
 }
 
@@ -549,6 +550,8 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     "apps/web-platform/test/infra/iron-proxy-image-pin.test.ts",
     "apps/web-platform/test/repo-wide-suites.ts",
     "plugins/soleur/skills/brainstorm-techniques/references/technical-ruling-delegation.md",
+    // the PR fan-out ledger's row for the mirror workflow (a CI record, not host config)
+    "scripts/pr-fanout-ledger.txt",
     "scripts/iron-proxy-image-mirror.sh",
   ];
   const PRODUCTION = /^apps\/web-platform\/(server|lib|supabase|app|infra)\/|^apps\/web-platform\/Dockerfile|^\.github\/(workflows|actions)\//;
