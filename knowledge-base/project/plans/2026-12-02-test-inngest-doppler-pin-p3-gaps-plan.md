@@ -522,29 +522,29 @@ guard, narrowed; no ADR or C4 change (no actor, system, store or access relation
 
 ### Pre-merge
 
-- [ ] RED recorded: after Phase 1 and before Phase 2, DD-R7 prints FAIL with `got: missing`.
-- [ ] `bash apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh` ends with `BOOTSTRAP_SUITE_OK unconditional=224 floor=224 total=310 rendered=ran`.
-- [ ] `grep -cE '^SURFACE = re\.compile' apps/web-platform/infra/cloud-init-inngest-doppler-checks.py` prints `1`, and
+- [x] RED recorded: after Phase 1 and before Phase 2, DD-R7 prints FAIL with `got: missing`.
+- [x] `bash apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh` ends with `BOOTSTRAP_SUITE_OK unconditional=224 floor=224 total=310 rendered=ran`.
+- [x] `grep -cE '^SURFACE = re\.compile' apps/web-platform/infra/cloud-init-inngest-doppler-checks.py` prints `1`, and
   `grep -cE '^[[:space:]]+SURFACE[[:space:]]*(:[^=]*)?=([^=]|$)' apps/web-platform/infra/cloud-init-inngest-doppler-checks.py` prints `0`
   (ruling Z; the SAMPLES scan in each mode is the behavioural guard against a local copy).
-- [ ] The K probe: `python3 -I apps/web-platform/infra/cloud-init-inngest-doppler-checks.py ng1 <scratch file holding {>` prints
+- [x] The K probe: `python3 -I apps/web-platform/infra/cloud-init-inngest-doppler-checks.py ng1 <scratch file holding {>` prints
   `head=parse-error tail=parse-error` then `DOPPLER_CHECKS_DONE=ng1`.
-- [ ] `git ls-files -s apps/web-platform/infra/cloud-init-inngest-doppler-checks.py` starts with `100644`; `git diff origin/main...HEAD --summary | grep 'mode change'` prints one line, naming the helper.
-- [ ] `grep -cE '^[[:space:]]*NG1_RAW=\$\(timeout --foreground -k 5 "\$NG1_TIMEOUT_S" python3 -I ' apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh`
+- [x] `git ls-files -s apps/web-platform/infra/cloud-init-inngest-doppler-checks.py` starts with `100644`; `git diff origin/main...HEAD --summary | grep 'mode change'` prints one line, naming the helper.
+- [x] `grep -cE '^[[:space:]]*NG1_RAW=\$\(timeout --foreground -k 5 "\$NG1_TIMEOUT_S" python3 -I ' apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh`
   prints `1`; `grep -cE '^DD_RAW="\$\(timeout --foreground -k 5 "\$DD_TIMEOUT_S" python3 -I ' apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh`
   prints `1`; `grep -c 'DOPPLER_CHECKS" ng1 "$NG1_RENDER" </dev/null 2>/dev/null' apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh`
   prints `0`.
-- [ ] `grep -cE '"DD-R0 ' apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh` prints `0`; `DD-R0a` and `DD-R0b` each appear once as an assert label.
-- [ ] The test file and the helper gain no census row: `bash tests/scripts/test-trio-baseline-census.sh` ends `0 failed`, and
+- [x] `grep -cE '"DD-R0 ' apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh` prints `0`; `DD-R0a` and `DD-R0b` each appear once as an assert label.
+- [x] The test file and the helper gain no census row: `bash tests/scripts/test-trio-baseline-census.sh` ends `0 failed`, and
   `bash tests/scripts/test-infra-privileged-tier-census.sh` is green.
-- [ ] `python3 plugins/soleur/scripts/lint-ratchet.py ruff --check` prints `OK`; `bash scripts/guard-vacuity-floor.test.sh` ends `0 failed`.
-- [ ] The Guard Contract's 8 runs plus 1 control (ruling N) each applied once and seen with the expected result, restored after each.
-- [ ] The archived plan's Test Scenarios line names "Addendum: test design as shipped", its Residuals bullet contains "glob, quote or variable spellings", and the dated postscript line is present.
-- [ ] The learning contains the `## Second instance: real data, not a mutant` section.
-- [ ] `git diff origin/main...HEAD --name-only -- apps .github plugins scripts tests` lists exactly the two code files (pipeline-written
-  files under `knowledge-base/project/specs/` are outside this pathspec by design).
-- [ ] PR body says `Closes #13315` and carries no closing keyword for #12742.
-- [ ] The PR body's first line answers the production question: "Merging changes no Terraform, template or host; it fires the per-merge
+- [x] `python3 plugins/soleur/scripts/lint-ratchet.py ruff --check` prints `OK`; `bash scripts/guard-vacuity-floor.test.sh` ends `0 failed`.
+- [x] The Guard Contract's 8 runs plus 1 control (ruling N) each applied once and seen with the expected result, restored after each.
+- [x] The archived plan's Test Scenarios line names "Addendum: test design as shipped", its Residuals bullet contains "glob, quote or variable spellings", and the dated postscript line is present.
+- [x] The learning contains the `## Second instance: real data, not a mutant` section.
+- [x] `git diff origin/main...HEAD --name-only -- apps .github plugins scripts tests` lists exactly the two code files (pipeline-written
+  files under `knowledge-base/project/specs/` are outside this pathspec by design). As shipped it lists a third path, `plugins/soleur/skills/work/SKILL.md`: the compound step's routed bullet (g), disclosed in the PR body.
+- [x] PR body says `Closes #13315` and carries no closing keyword for #12742.
+- [x] The PR body's first line answers the production question: "Merging changes no Terraform, template or host; it fires the per-merge
   `apply-web-platform-infra.yml` apply (no-op plan expected) and `web-platform-release.yml`, and dispatches nothing."
 
 ### Post-merge
