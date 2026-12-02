@@ -15,6 +15,27 @@ lane: cross-domain
 
 # fix(legal): record web-2's November 2026 serving history in the Article 30 register and compliance posture
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-02
+**Sections enhanced:** 5 (Phase 2 register table, lint waiver, Observability, Sharp Edges, Acceptance Criteria inputs)
+**Research method:** mechanical gate checks (deepen-plan 4.5-4.13), live verification of every cited issue/PR number and workflow run id, anchor verification in `model.c4` and the data-protection disclosure, a status-flip sweep of `knowledge-base/legal/`, and a read of `scripts/lint-legal-registers.sh` check (d). The plan had already been through a five-agent plan review and four CLO, one CPO and one CTO consultation in this session, so no further agent fan-out was run.
+
+### Key Improvements
+1. The lint waiver now names both copies check (d) compares (array + breach-register `## Excluded records` row + count restatement); the first draft named only the array, which would have failed the blocking lint.
+2. The status-flip sweep found three more present-tense "store not live" claims (register L64/L84 (g)(14) cross-reference, L460 2026-09-15 marker, breach-register 8189 row); each now has a planned marker.
+3. `## Observability` carries the 5-field block (the plan edits `scripts/` and `apps/web-platform/lib/legal/`, so the pure-docs exemption does not apply); its probe `bash scripts/lint-legal-registers.sh` printed `waiver-parity=ok` in 0.46 s.
+
+### Verified Live (2026-12-02)
+- Issues/PRs: #5274, #6976, #12910, #12983, #12986, #13173 OPEN; #6588, #6931, #7349, #8094, #9372, #12167, #12363, #13159 CLOSED; PRs #5893, #8442, #11304, #12613, #13169 MERGED; #13348 OPEN (draft).
+- Runs: 41269242088 (CF LB overlay, 11-01), 42040718425 and 42042079868 (git-data cutover, 11-05 13:59Z and 14:08:13Z; flip run steps "Flag precheck", "Flip preconditions", "Write GIT_DATA_STORE_ENABLED" all success), 42488889045, 43862065138, 44304068922, 44320672915 (CF LB overlay), all `success`.
+- Anchors: the three `model.c4` description strings and the DPD "single user-serving host" sentence each occur exactly once (canonical and mirror).
+- CTO C3: no code reads the register's PA-36/PA-2 status text; `git-data-wipe-access.test.sh` pins only the PA-36 (f) standing sentence, which this plan does not touch.
+- Rule ids cited (`hr-no-ssh-fallback-in-runbooks`, `wg-when-deferring-a-capability-create-a`) are active in AGENTS.md.
+
+### Gates
+4.5 network (no trigger), 4.55 downtime (no trigger: no host, DB or deploy change), 4.6 User-Brand Impact (pass), 4.7 Observability (pass after the block was added), 4.8 PAT (no match), 4.9 UI wireframe (no UI surface), 4.10 encryption posture (no new store or connection; existing stores are described, not introduced), 4.11 guard contract (a waiver row is not a new guard), 4.12 Scope Check (pass), 4.13 task design (no autonomous task).
+
 ## Overview
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
@@ -191,7 +212,7 @@ Every other Group A marker (CLO D21): `[**Superseded 2026-12-02 (#13173), as to 
 |---|---|---|
 | PA-1 (d) Recipients (L61) | the standby sentence ending "currently processing no personal data" and the 2026-10-01 marker's "never pooled" | none |
 | PA-1 (e) (L62) | "web-2 currently processes no personal data" and both #9372 bodies "web-2 is not routed any personal data" | full clause E, then the CLO D3b residual-data text (root dirs populated 2026-11-09T06:01:28Z → 2026-11-10T23:59:27Z, empty since 2026-11-16T12:04Z; worktrees/session files not measured; replaces destroyed the serving hosts' root disks; mount layout not checked; Hetzner post-deletion retention under its AVV) |
-| PA-1 (g) and PA-2 (g) (L64, L84) | "serving-weight 0, intended empty, contents unprobed" | "The volume was populated (`workspaces_populated=true` 2026-11-09T06:01Z-2026-11-10T23:59Z) and LUKS-backed and opened on every day of both windows (luks-monitor, 2 OK / 0 non-OK per day)." |
+| PA-1 (g) and PA-2 (g) (L64, L84) | "serving-weight 0, intended empty, contents unprobed"; and (deepen sweep) the "PA-36 (g)(14), which is DRAFTED / NOT-YET-ACTIVE" cross-reference (use that long anchor; the bare token recurs) | "The volume was populated (`workspaces_populated=true` 2026-11-09T06:01Z-2026-11-10T23:59Z) and LUKS-backed and opened on every day of both windows (luks-monitor, 2 OK / 0 non-OK per day)." |
 | PA-2 (d) (L80) | "currently holding no workspace files" | none |
 | PA-2 (e) (L81) | "web-2 serves no traffic (serving-weight 0, ADR-143 D2)" and "currently holds **none**" | none |
 | PA-2 cross-host replication row (L85) | the row's "DRAFTED / NOT-YET-ACTIVE" heading phrase (use the L85-specific wording, not the bare token), "asserts NO present-tense inter-host transfer", "serves no traffic and holds no workspace files" | CLO D5a text: active fleet-wide since the `git-data-cutover.yml mode=flip` run 42042079868 (2026-11-05T14:08Z; startup lines `enabled` from ~14:12Z; Doppler prd `true` read 2026-12-02); at least 6 (web-1, 14:28:35Z → 11-09 16:34:35Z) and at least 3 (web-2, 11-08 21:36:26Z → 11-09 20:46:52Z) measured pushes (the success marker is capped at one per 60 s); private net to the PA-36 store; `hel1`; Hetzner only; Art. 6(1)(b); no new recipient, no transfer; "This row's re-classification instruction fired on 2026-11-05 and was not applied until this marker." |
@@ -199,7 +220,7 @@ Every other Group A marker (CLO D21): `[**Superseded 2026-12-02 (#13173), as to 
 | PA-36 Status (~L790) | "Declared, not live" and "the store holds no repository" | CLO D5a/D16: rule met 2026-11-05; host exists (boot_complete 2026-10-31T07:31:03Z); flipped by run 42042079868; first measured write 2026-11-05T14:28:35Z (hash 511fee92); LIVE from that instant; data subjects: the owner and accounts 511fee92 and 7bfce131 (`<class>`); store repo count 3 at the 2026-11-29 GC, inferred to be those three; (e) re-run 2026-12-02: no transfer, no new recipient; (f), class (ii) LIA and the item-by-item (g) re-run: Issue A |
 | PA-36 (g) cell opening (~L788) | "All items are **DRAFTED / NOT-YET-ACTIVE** unless marked otherwise" and "a host that does not exist" | CLO D23 text: "the store has been live since 2026-11-05T14:28:35Z. Each item's own marker governs. An unmarked item is unverified, not inactive. The item-by-item re-run is tracked in #<Issue A>." |
 | PA-36 (g) items (13)/(17) | only if they state undated present-tense LUKS | CLO D3a: "active; luks_mounted=yes last read at boot 2026-10-31T07:31:03Z; no later boot row, so inferred unchanged" |
-| Vendor mapping, Hetzner row (L460) | "serving-weight 0 that processes no personal data" and the 2026-08-01 UPDATE's "serves no user traffic and stores no user data" | "Not a new sub-processor; Chapter V not engaged." |
+| Vendor mapping, Hetzner row (L460) | "serving-weight 0 that processes no personal data", the 2026-08-01 UPDATE's "serves no user traffic and stores no user data", and (deepen sweep) the 2026-09-15 marker's "PA-36 remains declared, not live, because its store holds no" (copy the full clause from the file) | "Not a new sub-processor; Chapter V not engaged." |
 | PA-28 header (L590), PA-30 (g) (L651) | "soleur-web-2 unconfirmed" | CLO D20 Updated form (below) |
 
 CLO D20 "unconfirmed" form: `[**Updated 2026-12-02 (#13173), as to "soleur-web-2 unconfirmed":** web-2 had no route to users before 2026-11-01T04:12Z and logged no request-driven row before 2026-11-08T14:38:32Z, so it served none of this window; determination unchanged; see the 2026-12 counsel review.<image sentence from 1.5, or " Image not read.">]` — also at `knowledge-base/legal/breach-register.md` (anchor ``` `soleur-web-2` is UNOBSERVED and unconfirmed ```, backticks kept), `knowledge-base/legal/legitimate-interest-assessments/2026-07-07-beta-crm-lia.md` and `.../2026-06-15-outbound-email-authority-lia.md` (their own "soleur-web-2" unconfirmed sentences, verbatim).
@@ -208,9 +229,11 @@ CLO D20 "unconfirmed" form: `[**Updated 2026-12-02 (#13173), as to "soleur-web-2
 
 `knowledge-base/engineering/operations/post-mortems/2026-11-18-web-2-serve-roster-key-lease-id-mismatch-postmortem.md` (CLO D17): directly under the list item ending "No external users." (Customer Impact by role), insert an indented continuation line `  > **Corrected 2026-12-02 (#13173), as to "No external users" and "the owner's workspace":** hash 511fee92 (class <class>) had 5 rows on web-2 between 12:47:47 and 12:59:19, including a fail-closed git-data write-deny. <"The art_33 determination is unchanged (see the 2026-12 counsel review)." — or, if 1.4 found a dropped message: "An Art. 33(5) documentation row was added (breach register, 2026-12-02)."> ` The two-space indent keeps the list intact.
 
+**breach-register §Excluded records, 8189 row (deepen sweep; covered by property P6 / CLO D5a).** Its reason cell says "the git-data store holds no repository". Append inside that cell: `[Updated 2026-12-02 (#13173), as to "the git-data store holds no repository": the store has held repositories since 2026-11-05T14:28:35Z (see the PA-36 Status marker of 2026-12-02 (#13173)); this row's disposition is unchanged, because it records the 8189 audit's determination at its date.]` The Phase 3 CLO spawn confirms the wording. The File column stays byte-identical, so check (d) parity is unaffected.
+
 **Public data-protection disclosure (CLO D18, unconditional).** Make the Hetzner-row sentence containing "the single user-serving host" host-count-agnostic in `docs/legal/data-protection-disclosure.md` and its mirror `plugins/soleur/docs/pages/legal/data-protection-disclosure.md`, with wording the Phase 3 CLO spawn drafts; bump that page's Last Updated (hero + body) in lockstep with a dated "Previous:" chain entry; re-pin its SHA in `apps/web-platform/lib/legal/legal-doc-shas.ts`. The DPD's existing dated "Previous:" entries stay untouched.
 
-**Lint waiver (CLO D19).** Add to the `NOT_TRANSCRIBED` array in `scripts/lint-legal-registers.sh`, and to its second (human-readable) copy that check (d) compares: `knowledge-base/legal/audits/2026-12-counsel-review-13173.md | Art. 4(12) determination: no personal data breach; no register row (CLO ruling 2026-12-02, #13173)`. If 1.4 found a dropped message, instead index the audit in `breach-register.md`'s canonical-source column with an Art. 33(5) documentation-only row, and add no waiver.
+**Lint waiver (CLO D19).** Check (d) of `scripts/lint-legal-registers.sh` asserts that the waiver set exists twice and agrees by path: the `NOT_TRANSCRIBED` array and the `## Excluded records` table of `knowledge-base/legal/breach-register.md` (parity compares the File column only). Add both: (1) the array entry `knowledge-base/legal/audits/2026-12-counsel-review-13173.md | Art. 4(12) determination: no personal data breach; no register row (CLO ruling 2026-12-02, #13173)`; (2) a new table row with the same path and reason, inserted after the last existing row; (3) an append-only count marker after the table intro's "All **thirty** rows" sentence, `[Updated 2026-12-02 (#13173), as to "thirty": thirty-one rows; the 2026-12 counsel review of #13173 added.]` (the lint read `waived=30` on 2026-12-02; restate from the live count at work time). If 1.4 found a dropped message, instead index the audit in `breach-register.md`'s canonical-source column with an Art. 33(5) documentation-only row, and add no waiver row in either copy.
 
 **C4 + ADR (CTO C1).** In `knowledge-base/engineering/architecture/diagrams/model.c4`, description text only: `gitDataStore` (~L429) "the store is EMPTY until the LUKS cutover (#5274) flips `GIT_DATA_STORE_ENABLED` (every write path is gated on that flag, #6976)" → "LIVE since 2026-11-05, when the LUKS cutover flip (git-data-cutover.yml mode=flip, run 42042079868) set `GIT_DATA_STORE_ENABLED=true` (every write path is gated on that flag, #6976); #5274 stays open for the GA soak and the plaintext wipe"; ~L971 "The target host is born (ADR-149); its store is empty until the LUKS cutover (#5274)" → "The host is born (ADR-149); its store is live since the 2026-11-05 LUKS cutover flip (#5274)"; ~L1112 "(TARGET state — the host is born but the store is empty until the LUKS cutover, #5274)" → "(live since the 2026-11-05 LUKS cutover flip, #5274)". Then `bash scripts/regenerate-c4-model.sh` and commit `model.likec4.json`. Append a dated "Addendum — 2026-12-02 (#13173)" to `knowledge-base/engineering/architecture/decisions/ADR-239-git-data-serves-from-luks-at-birth.md` with the CTO C1 paragraph (flip run 42042079868 at 14:08Z, its proven preconditions, first non-owner write at 14:28Z, A.11 hand-set residual not applicable, #5274 open only for the soak and the wipe).
 
@@ -290,7 +313,34 @@ CPO sign-off: obtained at plan time (2026-12-02, SIGN-OFF with three non-blockin
 
 ## Observability
 
-No new observable surface: the change edits Markdown records, a C4 description, a lint waiver list and a SHA-pin constant. It adds no route, server function, workflow or infrastructure. The evidence reads are one-off and cited in the audit.
+The change adds no route, server function, workflow or infrastructure. Its only non-Markdown edits are a waiver row in a blocking CI lint and a SHA-pin constant guarded by two vitest suites, so the observable surface is those gates.
+
+```yaml
+liveness_signal:
+  what: "lint-legal-registers check (c)/(d) and the legal-doc SHA guard tests, run in CI on every PR touching knowledge-base/legal/ or docs/legal/"
+  cadence: per-PR (CI)
+  alert_target: "red required check on the PR (pr-quality-guards / web-platform test jobs)"
+  configured_in: scripts/lint-legal-registers.sh; apps/web-platform/test/legal-doc-shas-guard.test.ts
+error_reporting:
+  destination: "GitHub Actions check annotations on the PR; no runtime Sentry surface (no runtime code changes)"
+  fail_loud: "lint prints 'N failed' and exits non-zero; vitest prints the mismatched SHA and the doc path"
+failure_modes:
+  - mode: "new audit names Art. 33 without a breach-register index row or a NOT_TRANSCRIBED waiver"
+    detection: "lint-legal-registers check (c) exits non-zero in CI"
+    alert_route: "red required check blocks merge"
+  - mode: "DPD edited without a re-pinned SHA or Last Updated lockstep"
+    detection: "legal-doc-shas-guard.test.ts and legal-doc-consistency.test.ts fail in CI"
+    alert_route: "red required check blocks merge"
+  - mode: "model.c4 edited without regenerating model.likec4.json"
+    detection: "c4-model-freshness.test.sh byte-diff fails in CI"
+    alert_route: "red required check blocks merge"
+logs:
+  where: "GitHub Actions run logs for the PR"
+  retention: "GitHub Actions default log retention (90 days)"
+discoverability_test:
+  command: bash scripts/lint-legal-registers.sh
+  expected_output: "waiver-parity=ok"
+```
 
 ## Architecture Decision (ADR/C4)
 
@@ -404,3 +454,5 @@ Docs-only change; the ACs are the tests. AC2's char-diff was measured working on
 - Markers quote their anchor verbatim from the file. Several anchors contain a hyphenated "out ... of ... band" adjective that this repo's plan-write guard rejects in plan text, so this plan quotes tails; the work phase copies the full anchor from the file.
 - Do not cite the 2026-11-18 post-mortem's "No external users" as evidence anywhere; M6 contradicts it.
 - The `git_data_replication_success` marker is capped at one per 60 s per process: write "at least N pushes".
+- The waiver set has two copies (`NOT_TRANSCRIBED` array and breach-register `## Excluded records`); lint check (d) fails if only one is edited. A marker inside an existing row's reason cell is safe: parity reads the File column only.
+- Status-flip sweep (`plan-sharp-edges.md`, #9094 learning): the deepen pass re-grepped `knowledge-base/legal/` for present-tense "store not live / holds no repository / NOT-YET-ACTIVE" claims and found three the first draft missed (register L64/L84 (g)(14) cross-reference, L460's 2026-09-15 marker, breach-register 8189 row). Re-run that grep at work time before Phase 3: `grep -noiE '.{0,60}(git-data store|repository store|PA-36).{0,40}(not live|NOT-YET-ACTIVE|is empty|holds no repositor|declared, not live)' knowledge-base/legal/*.md knowledge-base/legal/legitimate-interest-assessments/*.md | cut -c1-200`; every hit outside `[Superseded …]`/`[Updated …]` markers needs a marker or a written reason.

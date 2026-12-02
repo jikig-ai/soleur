@@ -20,12 +20,12 @@ Source of truth: the plan above. Rulings: `decision-challenges.md` in this direc
 
 ## Phase 2 — In-place corrections
 
-- [ ] 2.1 Register markers (PA-1 (d)/(e)/(g), PA-2 (d)/(e)/(g), PA-2 replication row, PA-8 (e), PA-36 Status, PA-36 (g) opening, (13)/(17) if needed, vendor Hetzner row, PA-28, PA-30); clause E in full once at PA-1 (e).
+- [ ] 2.1 Register markers (PA-1 (d)/(e)/(g), PA-2 (d)/(e)/(g), PA-2 replication row, PA-8 (e), PA-36 Status, PA-36 (g) opening, (13)/(17) if needed, vendor Hetzner row incl. its 2026-09-15 marker, the L64/L84 (g)(14) cross-reference, PA-28, PA-30); clause E in full once at PA-1 (e). Re-run the status-flip sweep grep from the plan's Sharp Edges first.
 - [ ] 2.2 Compliance-posture markers (Hetzner DPA row, TS-1/T-1 rows), `last_updated`, dated comment line.
-- [ ] 2.3 breach-register and two LIA "unconfirmed" Updated markers (backticks kept).
+- [ ] 2.3 breach-register and two LIA "unconfirmed" Updated markers (backticks kept); breach-register §Excluded records 8189 row marker ("the git-data store holds no repository").
 - [ ] 2.4 Post-mortem indented Corrected line under "No external users." (wording per 1.4).
 - [ ] 2.5 DPD "single user-serving host" sentence host-count-agnostic: canonical + mirror + Last Updated lockstep + SHA re-pin.
-- [ ] 2.6 NOT_TRANSCRIBED waiver for the new audit in `scripts/lint-legal-registers.sh` (both copies), or breach-register index if 1.4 found a dropped message.
+- [ ] 2.6 Waiver for the new audit in BOTH copies lint check (d) compares: the `NOT_TRANSCRIBED` array in `scripts/lint-legal-registers.sh` and a new row in breach-register `## Excluded records`, plus the dated count restatement (thirty → thirty-one, from the live count); or a breach-register index row instead if 1.4 found a dropped message.
 - [ ] 2.7 `model.c4` three description edits; `bash scripts/regenerate-c4-model.sh`; ADR-239 dated addendum.
 
 ## Phase 3 — Re-evaluation record
