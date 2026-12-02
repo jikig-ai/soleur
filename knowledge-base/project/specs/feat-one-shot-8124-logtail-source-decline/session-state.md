@@ -32,7 +32,7 @@ run_health_dir: .soleur/runs/feat-one-shot-8124-logtail-source-decline-20261202T
 - constraint: Ref, never Closes, for 12867, 9421, 12008.
 - constraint: no production dispatch without the owners typed go naming the exact command.
 
-### Fix round 1 (since 1b82cc1a68, fix commit 98b84fa9cc) — dedup ledger
+### Fix round 1 (since 1b82cc1a68, reviewed tip 98b84fa9cc, fix commit 6ffe69d4cc) — dedup ledger
 
 | raw finding | canonical defect key | reporting seat(s) | disposition |
 |---|---|---|---|
@@ -46,3 +46,13 @@ run_health_dir: .soleur/runs/feat-one-shot-8124-logtail-source-decline-20261202T
 | terraform-architect cross-ref (optional) | scope | agent-native-reviewer | wontfix: the defect arises in ADR prose, which the architecture skill owns |
 
 dedup: 8 raw → 8 unique
+
+### Fix round 2 / verification pass (since 98b84fa9cc, reviewed tip 6ffe69d4cc)
+
+| raw finding | canonical defect key | reporting seat(s) | disposition |
+|---|---|---|---|
+| `apps/*/infra` pathspec matches zero files | skill-bullet: dead pathspec | code-quality-analyst | fixed: `'apps/*/infra/*'` (36 infra hits for logtail) |
+| jq prints null rows per non-matching provider; absent `sensitive` reads as null | skill-bullet: noisy check | code-quality-analyst | fixed: `select(. != null)` + absent-means-false note |
+| ledger header names 98b84fa9cc as fix commit | ledger accuracy | code-quality-analyst | fixed |
+
+dedup: 3 raw → 3 unique. Round cap (2) reached; no further rounds.
