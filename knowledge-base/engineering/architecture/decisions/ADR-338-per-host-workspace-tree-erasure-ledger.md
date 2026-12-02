@@ -1,0 +1,134 @@
+---
+title: "ADR-338: Per-host workspace-tree erasure: request ledger, in-process reconciler, report-only orphan sweep"
+status: active
+date: 2026-12-02
+issue: 13364
+refs: [13387, 13388, 13365, 12919, 12986, 9066, 8211]
+---
+
+# ADR-338: Per-host workspace-tree erasure: request ledger, in-process reconciler, report-only orphan sweep
+
+## Context
+
+Account deletion (`apps/web-platform/server/account-delete.ts`) reaps a workspace's host-local trees
+through `deleteWorkspace`, which touches only the web host that handles the request. Since ADR-068's
+multi-host layer went live, a workspace can have host-local state on more than one web host: the
+`/workspaces/<id>` tree, the working copy under `WORKTREE_ROOT/<id>` and its `*.orphaned-<ts>`
+move-aside siblings, the CLI session transcripts under `$HOME/.claude/projects/<slug>`, and (from PR
+#13387) the DSAR export temp dirs `WORKTREE_ROOT/.dsar-export-<id>-<uuid>`. A deletion handled by web-1
+never reached web-2 (#13364, Finding B of `knowledge-base/legal/audits/2026-12-counsel-review-13173.md`).
+The interim cure was a redeploy of the other host.
+
+Forces:
+
+- **Art. 17 / Art. 12(3).** An erasure must complete on every host within one month. A durable record of
+  the request is the clock; a best-effort fan-out has none.
+- **Inngest reaches one host.** The self-hosted Inngest server calls one SDK URL
+  (`https://app.soleur.ai`), so the load balancer delivers each step to one web host. A cron cannot fan
+  out to every host.
+- **The roster is hand-maintained.** The web-host roster lives in Doppler until #12919. A host missing
+  from it when a deletion happens must still be re-driven later.
+- **A wrong reap is data loss.** A reconciler that deletes a live user's tree is a reportable incident
+  for that one user (single-user-incident threshold).
+- **No volume-level shortcut.** The git-data erasure (`git_data_erasure_pending`, migration 182, #8211)
+  covers the store, not the host-local copies.
+
+## Considered Options
+
+- **Option A: synchronous peer fan-out.** Account-delete calls every other web host over the private
+  network (proxy TLS) and waits. Pros: immediate. Cons: a host that is down or draining loses the
+  request; no durable Art. 12(3) clock; account-delete would read the roster, which is incomplete until
+  #12919; a new authenticated inter-host endpoint.
+- **Option B: an Inngest cron per host.** Pros: reuses the job substrate. Cons: Inngest calls one SDK
+  URL, so it reaches one host; per-host crons would need per-host SDK URLs and a second serve
+  registration. Rejected on that constraint.
+- **Option C: a one-time wipe of web-2's volume.** Pros: removes what is there now. Cons: does nothing
+  for the next deletion; irreversible and operator-reserved; ruled unnecessary.
+- **Option D: reuse `git_data_erasure_owner_gone`.** Pros: an existing, reviewed owner-gone proof. Cons:
+  its provenance arm keys on a `git_data_erasure_pending` row, which is deleted seconds after a
+  successful git-data erasure, so a peer asking minutes later gets FALSE for every ex-solo workspace
+  with a promoted co-member and would never reap. Rejected.
+- **Option E (chosen): a request ledger with per-host confirmation rows, drained by an in-process
+  reconciler on every web host, plus a report-only orphan sweep.**
+
+## Decision
+
+Option E (CTO rulings Q2, T1, A-P1 to A-P3, B-1 to B-3, B-7 and B-10 of 2026-12-02; CLO ruling L1 and its
+re-confirmation).
+
+1. **Ledger** (migration `195_workspace_tree_erasure_ledger`, the migration 182 posture):
+   `workspace_tree_erasure_requests(workspace_id, requested_at)`, one row per deletion;
+   `workspace_tree_erasure_done(workspace_id, host_key, done_at)`, one row per (request, host), written
+   by that host only after it reaped; `workspace_tree_erasure_counts(month, bucket, count)`, a
+   non-identifying counter. RLS on, no policy, every table privilege revoked; access only through
+   service-role `SECURITY DEFINER` RPCs pinned to `search_path = public, pg_temp`. No foreign key, so the
+   row outlives the cascade it records. No claim stamp, attempts column or `SKIP LOCKED`: one reconciler
+   per host and an idempotent reap (B-3).
+2. **Write path.** Account-delete records the request row before its own local reap, retries three times,
+   and fails the deletion closed if the row cannot be written (B-10). It never reads the roster (A-P1).
+3. **Reconciler.** An in-process `setInterval` loop on every web host whose identity resolves from the
+   verified roster key (the canary skips it). Each tick lists the requests lacking this host's
+   confirmation row, proves the owner gone (`workspace_tree_erasure_owner_gone`: FALSE while an
+   `auth.users` or `public.users` row holds the id, then the request-row provenance, A-P2), reaps every
+   root including the transcripts (T1) and the export temp dirs, and writes its confirmation row. A
+   missing entry counts as success only after a root proof (A-P3). A runtime pause flag read every tick
+   stops it without a redeploy (B-7).
+4. **Finalize.** A request is deleted with its confirmation rows, and the counter bumped, only when the
+   runtime roster is non-empty and every roster key has a confirmation row. **A host may leave the
+   roster only after a destruction record for its disk is filed** (CLO), because finalize closes a
+   request once every host still on the roster has confirmed.
+5. **Report-only orphan sweep.** A separate slower loop lists UUID-named trees older than one hour whose
+   owner is proven gone and writes counts and hash prefixes. It ships with no reap code and no reap flag
+   (B-1); the reap arm is a separate reviewed PR under #13388, after an operator-authorized read of the
+   report-only counts on both hosts.
+6. **Observability.** Every failure mode emits under the existing Sentry op `workspace-tree-erasure`
+   (rule `art17_workspace_tree_erasure_incomplete`) with a `kind` tag (B-2). The tick and sweep lines are
+   plain stdout so Vector ships them to Better Stack. Only 8-hex hash prefixes of the workspace id leave
+   the host (CLO L1).
+
+## Consequences
+
+- Erasure on a peer host no longer depends on a redeploy. The ledger is the Art. 12(3) clock, and the
+  oldest-open-request age reader drives the 20-day and 28-day escalations.
+- A host added to the roster later still drains every open request, because account-delete never reads
+  the roster.
+- A host that never runs the reconciler (down, mis-keyed, paused) holds every request open; that is the
+  intended fail-closed direction, visible as `roster-mismatch`, `roster-empty`, `root_unverified` and
+  age escalations.
+- Removing a host from the roster is now a legal step (a destruction record), not only an infra step.
+- The orphan sweep cannot cure anything until #13388; trees left between 2026-11-08 and the merge stay
+  until the reap is authorized.
+- The DPD 10.3(b) qualification is reverted only in a later docs PR, after the CLO L2 evidence.
+- Session continuity across hosts is unaffected: transcripts are never copied between hosts (CTO Q5,
+  #13389).
+
+## Cost Impacts
+
+None. Three small Supabase tables and an in-process loop on hosts that already run; no new vendor.
+
+## NFR Impacts
+
+- **NFR-040 (Data Retention Policy):** improves; host-local tenant copies now have a deletion path on
+  every host with a recorded clock, instead of "until the next redeploy".
+- **NFR-001 (Logging) / NFR-003 (Service-Level Monitoring):** a per-host tick line and sweep line in Better
+  Stack, and `kind`-tagged events under an existing Sentry rule; no new rule for erasure.
+- **NFR-027 (Encryption At-Rest):** unchanged. The working copy, the transcripts and the export temp dirs
+  stay on the unencrypted root disk until #13365 (recorded as one `plaintext-exception` row).
+
+## Principle Alignment
+
+- **AP-009 (Never delete user data):** deliberate, scoped exception. The reconciler deletes only data the
+  subject asked to erase, only after the owner-gone proof, and the sweep deletes nothing.
+- **AP-002 (No SSH state mutation):** aligned; no host is reached over SSH, and the reap runs in the
+  application on each host.
+- **AP-013 (Process-local state for runner sessions) / ADR-068:** aligned; the cross-host channel is the
+  database, not process state.
+- **AP-024 (A verification surface does not actuate):** aligned for the sweep, which senses and reports
+  only.
+
+## Diagram
+
+The reconciler is modeled as a component inside the web application
+(`platform.webapp.erasureReconciler` in `knowledge-base/engineering/architecture/diagrams/model.c4`), with
+its edges to Supabase (record / mark done / finalize) and the account-delete description extended to
+every web host.

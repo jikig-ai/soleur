@@ -423,6 +423,24 @@
      "expires_on": "2027-02-15"
     }
    }
+  },
+  {
+   "store": "web_host.container_writable_layer",
+   "kind": "guest-luks-volume",
+   "at_rest": {
+    "mechanism": "plaintext-exception",
+    "evidence": "Each web host's application container (soleur-web-platform) keeps three kinds of tenant content in its writable layer, on the host's root disk, which is not LUKS-encrypted: (1) the working copy of each workspace at WORKTREE_ROOT=/var/lib/soleur/worktrees/<id> (apps/web-platform/Dockerfile, the comment above useradd: 'nothing is mounted there'; getWorkspaceWorktreeRoot in apps/web-platform/server/workspace-resolver.ts), since the 2026-11-05 git-data cutover; (2) the CLI session transcripts under $HOME/.claude/projects (sessionTranscriptDirs in apps/web-platform/server/agent-runner-sandbox-config.ts), since the web platform MVP (5b8e24206c, 2026-03-18): no revision of the production docker run binds $HOME; (3) from PR #13387, the DSAR export temp dirs <WORKTREE_ROOT>/.dsar-export-<workspace_id>-<uuid> (mode 0700, removed in a finally, by a 2 h stale-dir reaper and on account deletion). The production docker run in apps/web-platform/infra/ci-deploy.sh binds /mnt/data/workspaces (the LUKS volume, hcloud_volume.workspaces_luks) but nothing onto WORKTREE_ROOT or $HOME. Every production swap runs docker rm, which deletes the layer without overwriting its blocks.",
+    "defends_against": "nothing at rest; the content is deleted at each redeploy (container removal), and per workspace on account deletion on every web host from PR #13387 (the per-host erasure reconciler, #13364)",
+    "does_not_defend": "a seized or RMA'd root disk, a root-disk snapshot, or any root on the host reads the current working copies, session transcripts and export temp dirs, and may recover deleted content from unoverwritten blocks until they are reused or the server is replaced",
+    "disclosed_as": "docs/legal/data-protection-disclosure.md:writes a temporary copy of your workspace files to that same system disk",
+    "live_verification": "unavailable:no in-container placement probe exists until #13365 lands (the findmnt LUKS check and the WORKTREE_ROOT write probe on the encrypted volume)",
+    "exception": {
+     "justification": "the web-host writable layer holds the working copy, the session transcripts and, from PR #13387, the transient DSAR export temp copy; all three share one disk and one cure (#13365 PR-3: bind a per-generation directory on the LUKS volume onto the unchanged in-container WORKTREE_ROOT, with the transcripts moved alongside). Ruled acceptable until then by the CLO agent on 2026-12-02 (L7) for the subject's own Art. 15 copy, given the finally, the 2 h reaper and the reap on deletion. Disclosed as plaintext in DPD 4.2 and 6.4, Privacy Policy 5.7 and 11 and GDPR Policy 2.2 (the qualifications of December 2, 2026, refs #13173, #13365, #13366); the disclosed_as anchor is the export-copy sentence of DPD 4.2 because it sits in the same cell as the working-copy and transcript sentences.",
+     "tracking_issue": "#13365",
+     "reevaluate_when": "PR-3 (#13365) deploy shows the findmnt LUKS check and the write probe passing on soleur-web-1 and soleur-web-2 in Better Stack; then convert this row to luks (it is not deleted) and apply the CLO L3 revert in docs PR-C",
+     "expires_on": "2027-03-01"
+    }
+   }
   }
  ],
  "connections": [

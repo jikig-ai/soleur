@@ -1692,3 +1692,36 @@ This addendum supersedes the default in the 2026-11-08 addendum and the gating i
   because the plan JSON cannot show a foreign literal beside the pool id. A partial apply can be re-dispatched, including a pool update beside the load balancer create when web-2 came
   back on a new address. An update of a pool that already serves stays with `ga-pool-update`.
 - **Two endpoints.** The purchase covers 2. A third origin or a second pool is refused, and so are the three staging arms.
+
+## Addendum — 2026-12-02 (#13366, PR #13387): the DSAR export source follows the live lease
+
+The self-serve DSAR export (`apps/web-platform/server/dsar-export.ts`) used to read workspace files from
+`<WORKTREE_ROOT>/<id>` on whichever web host ran the export job. Under this ADR's host-local worktrees
+that copy may be absent (a host that never held the lease, or one redeployed since) or stale (an older
+copy left on a host that no longer holds the lease), and the export then held no workspace files, or an
+older copy, without saying so (#13366).
+
+CTO ruling Q3 and R-retry of 2026-12-02:
+
+- **Local copy only under the live lease.** The export reads the local working copy only when this host
+  holds every live (non-tombstoned) worktree lease for the workspace.
+- **Otherwise the git-data store.** It fetches every `refs/soleur/worktrees/*/heads/*` tip from the shared
+  git-data store into a temp dir `<WORKTREE_ROOT>/.dsar-export-<workspace_id>-<uuid>` (mode 0700, removed
+  in a `finally`, by a 2 h stale-dir reaper, and on account deletion), dedupes by tree, and runs it through
+  the same enumerate and redaction pipeline. The manifest records `workspace_source`; a store-built export
+  records `uncommitted_changes_not_included`.
+- **Fail, do not truncate.** A transient store failure is retried in the job (3 attempts, jittered, about
+  2 minutes). After that, or on a non-transient failure, the job fails with `workspace_source_unavailable`
+  (no archive, a Sentry event, the failure email). A store that is `unconfigured` completes with the named
+  skip `store_disabled`.
+
+This is a read edge from the web application to the git-data store, over the same pinned-host-key SSH
+transport as replication (ADR-237). Checkpoint refs (`refs/checkpoints/*`) are pushed by no refspec
+(`gitDataPushRefspecs` in `server/git-data-replication.ts`), so in-flight checkpoint state is not in a
+store-built export; that is what `uncommitted_changes_not_included` states.
+
+**Pending, not authored here:** the worktree-placement amendment (bind a per-generation directory on the
+LUKS volume onto the unchanged in-container `WORKTREE_ROOT`, with session transcripts moved alongside, CTO
+Q1) is PR-3's deliverable on #13365. Until it lands, the working copy, the session transcripts and the
+export temp dir stay in the container writable layer on the unencrypted root disk (encryption-posture row
+`web_host.container_writable_layer`). The cross-host erasure of these host-local copies is ADR-338.

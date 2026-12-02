@@ -406,3 +406,73 @@ D9, D15 and D23(b) by D31; D16, D17, D22 and D26 by D36 (D22's triggers also by 
 **Disposition: DISCHARGED**, on the condition that the D37-D39 edits land in PR #13348 exactly as ruled, the five legal gates and the SHA re-pin are green, and a prose re-read confirms the published text says what the code does. If any of those fails, this attestation is void and the gate re-runs.
 
 **Open conditions:** #13350 (PA-36 (f)/(g)/(h) re-run, class (ii) LIA, Q1-Q4), #13351 (pre-dispatch conditions and their enforcement), #13352 (trigger binding), #13364 (cross-host deletion, the 2026-11-18 window read, T&C §14.1b and the dialog), #13365 (`WORKTREE_ROOT` onto LUKS, root-disk residue end events), #13366 (export completeness; not discharged by the disclosure). External counsel is not advised now (D31).
+
+## Addendum — 2026-12-02 (PR #13387; #13364, #13365, #13366)
+
+*Appended after the attestation above; nothing above is edited. This addendum takes effect on the merge
+of PR #13387 and is void if that PR does not merge. The rulings it applies are the CLO agent's L1-L7 of
+2026-12-02 and its re-confirmation after CTO B-3, recorded in
+`knowledge-base/project/specs/feat-one-shot-web2-followups-erasure-export-ship-guards/decision-challenges.md`
+(the spec directory is archived at ship).*
+
+**Finding A extension: session transcripts and the export temp copy (CLO L3, L7).** Finding A named the
+working copy under `WORKTREE_ROOT`. Two more kinds of tenant content sit in the same container writable
+layer on each web host's root disk, which is not LUKS-encrypted:
+
+- **Session transcripts** ("the record the agent keeps to resume a conversation"): the CLI writes them
+  under `$HOME/.claude/projects` (`sessionTranscriptDirs` in
+  `apps/web-platform/server/agent-runner-sandbox-config.ts`), and `$HOME` has never been bound to a
+  volume. `<T0>` was derived from `git log` of `apps/web-platform/infra/ci-deploy.sh`,
+  `apps/web-platform/Dockerfile` and `apps/web-platform/server/agent-env.ts`: no revision of the production
+  `docker run` binds `$HOME`, `$HOME/.claude` or `CLAUDE_CONFIG_DIR` (the only `/home/soleur` bind ever
+  present was `/mnt/data:/home/soleur/data`, introduced by #825 and removed with the Telegram bridge by #1586),
+  and the agent subprocess has received the container `HOME` since the web platform MVP (commit
+  `5b8e24206c`, 2026-03-18; the allowlist kept `HOME` from #872, 2026-03-20). `<T0>` is therefore
+  **2026-03-18**, the earliest date the code could have written a transcript, not a measured first write.
+  This window is wider than Finding A's (2026-11-05): before the git-data cutover the transcripts were
+  also outside the LUKS volume while the published text described workspace data as LUKS-encrypted.
+  The public text is corrected in present tense in PR #13387 (DPD 4.2 and 6.4, Privacy Policy 5.7 and
+  11, GDPR Policy 2.2), with no revert of any December 2 qualification.
+- **The DSAR export temp copy**: from PR #13387, an export prepared from the repository store
+  materializes the workspace files into `<WORKTREE_ROOT>/.dsar-export-<workspace_id>-<uuid>` (mode 0700),
+  removed in a `finally`, by a stale-dir reaper within 2 hours, and on account deletion; log lines carry
+  the workspace hash prefix, never the path (CLO L7 (a)-(d) and the re-confirmation). The L7 sentence is
+  added in the same places.
+
+The same Art. 32 and Art. 5(1)(a) disclosure-accuracy characterisation applies: no Art. 4(12) breach, no
+Art. 33 notification, no Art. 34 communication. One encryption-posture `plaintext-exception` row
+(`web_host.container_writable_layer`, tracking #13365, expires 2027-03-01) records all three kinds of
+content. The cure for all three is #13365 (PR-3: bind a per-generation directory on the LUKS volume
+onto `WORKTREE_ROOT`, with the transcripts moved alongside); the public revert (CLO L3) is a later docs
+PR after PR-3's deploy evidence on both hosts. Runbook condition (c) widens finding A to name session
+transcripts and the export temp copy.
+
+**#13364 disposition path (Finding B).** PR #13387 adds a per-host erasure ledger (migration
+`195_workspace_tree_erasure_ledger`: one request row per deletion, one confirmation row per web host),
+an in-process reconciler on every web host that reaps the working copy, its move-aside siblings, the
+session transcripts and the export temp dirs once the owner is proven gone, and a report-only orphan
+sweep that removes nothing. The ledger disclosure (CLO L1) lands in the same PR: DPD 10.3(k), Privacy
+Policy 4.16, GDPR Policy 3.18, 8.4, 9 and 10(14), and Art. 30 PA-39 (c), (d), (f), (g). Binding condition
+added by the CLO re-ruling: a web host leaves the roster only after a destruction record for its disk
+is filed. **Finding B is not discharged by the merge.** The DPD 10.3(b) qualification stays until the
+five L2 conditions are met (merge; reconciler lines from the merged build for `soleur-web-1` and
+`soleur-web-2` in Better Stack; transcript reaping; the D39 read recorded on #13364; the orphan-sweep
+count recorded on #13364), and is then reverted in docs PR-A with the CLO-drafted L2 text. If the sweep
+count is above 0, #13364 stays open until the reap authorized on #13388 runs and a count-only
+destruction record is filed. PR #13387 references #13364 and does not close it.
+
+**#13366 disposition path.** PR #13387 makes the export read the local working copy only when this
+host holds every live lease, and otherwise build it from the repository store's worktree heads; a store
+that cannot be read fails the job with `workspace_source_unavailable` (no partial archive, a Sentry
+event and an email) rather than completing silently without workspace files. The DPD 5.3(a), Privacy
+Policy 8.1 and GDPR Policy 5.3 qualifications stay until the fix is live on both hosts; the CLO L4
+replacement is then applied in docs PR-B, with the clause on an unreadable store re-worded by the CLO
+to match the fail-the-job behaviour. The count-only read of earlier exports with no workspace files is
+recorded on #13366; the re-offer of a complete export to affected accounts is an operator act tracked
+on #13390. PR #13387 references #13366 and does not close it.
+
+**Still open after this addendum:** #13350, #13351 (enforced in part by the R5 gate in PR #13387; the
+dispatch stays an operator authorization), #13352, #13364, #13365, #13366, #13388, #13389, #13390.
+
+*Recorded 2026-12-02 by the work phase of PR #13387 from the CLO agent's rulings; not a new attestation.
+The ship Counsel-Review gate re-reads it.*
