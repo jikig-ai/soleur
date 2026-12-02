@@ -258,20 +258,27 @@ describe("Guard 2b — the engine reads GHCR visibility before the push, after i
       'copy "$GHCR_REF" "$ZOT_REF"',
       'verify_target "$ZOT_REF"',
     ]);
-    expect(arm("verify").filter((l) => !/^(\[\[|printf|\|\|)/.test(l))).toEqual([
+    expect(arm("verify")).toEqual([
       "ghcr_login",
+      '[[ -n "${ZOT_PULL_USER:-}" && -n "${ZOT_PULL_TOKEN:-}" ]] || fail setup "ZOT_PULL_USER and ZOT_PULL_TOKEN are required"',
+      `printf '%s' "$ZOT_PULL_TOKEN" | crane auth login "$ZOT" -u "$ZOT_PULL_USER" --password-stdin >/dev/null \\`,
+      '|| fail setup "crane could not log in to zot through the bridge"',
       "assert_zot_reachable",
       'assert_ghcr_private "$PACKAGE"',
       'verify_target "$GHCR_REF"',
       'verify_target "$ZOT_REF"',
     ]);
     const code = text.split("\n").map((l) => l.replace(/(^|\s)#.*$/, ""));
-    const craneCopy = code.flatMap((l, i) => (/\bcrane\s+copy\b/.test(l) ? [i] : []));
-    expect(craneCopy.length, "crane copy call sites").toBe(1);
+    // Any crane subcommand that writes a registry (cp is crane's alias for copy).
+    const craneCopy = code.flatMap((l, i) =>
+      /\bcrane\s+(copy|cp|push|tag|mutate|append|delete|rebase|flatten)\b/.test(l) ? [i] : [],
+    );
+    expect(craneCopy.length, "crane registry-write call sites").toBe(1);
     const copyFn = code.findIndex((l) => /^copy\(\) \{$/.test(l));
     const copyEnd = code.findIndex((l, i) => i > copyFn && l === "}");
     expect(craneCopy[0] > copyFn && craneCopy[0] < copyEnd, "crane copy inside copy()").toBe(true);
-    expect(code.filter((l) => /^\s*copy\s/.test(l)).length, "copy calls: two per pushing mode").toBe(4);
+    const copyCalls = code.flatMap((l, i) => (i >= copyFn && i <= copyEnd ? [] : l.match(/\bcopy\s+"/g) ?? []));
+    expect(copyCalls.length, "copy calls anywhere, even guarded: two per pushing mode").toBe(4);
   });
 
   it("mirror: absent-or-private, push, private, then zot", () => {
@@ -327,7 +334,7 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
   };
 
   type Run = { rc: number | null; stdout: string; stderr: string; calls: number; sleeps: string; argv: string; stdin: string };
-  const run = (mode: string, fn: string, answers: string[]): Run => {
+  const run = (mode: string, fn: string, answers: string[], pkg = "iron-proxy"): Run => {
     const dir = mkdtempSync(path.join(tmpdir(), "iron-vis-"));
     try {
       const bin = path.join(dir, "bin");
@@ -346,7 +353,7 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
       writeFileSync(path.join(bin, "sleep"), `#!/usr/bin/env bash\nprintf '%s ' "$1" >> "${dir}/sleeps"\n`);
       chmodSync(path.join(bin, "curl"), 0o755);
       chmodSync(path.join(bin, "sleep"), 0o755);
-      const script = `set -euo pipefail\nMIRROR_REPO=jikig-ai/iron-proxy\nMODE=${mode}\n${extract()}\n${fn} iron-proxy\necho REACHED-NEXT-STEP\n`;
+      const script = `set -euo pipefail\nMIRROR_REPO=jikig-ai/iron-proxy\nMODE=${mode}\n${extract()}\n${fn} ${pkg}\necho REACHED-NEXT-STEP\n`;
       const r = spawnSync("bash", ["-c", script], {
         encoding: "utf8",
         env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_TOKEN: "fake-token", HOME: dir } as unknown as NodeJS.ProcessEnv,
@@ -384,6 +391,7 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
     const r = run("mirror", "assert_ghcr_private", ["unreachable", PRIVATE]);
     expect([r.rc, r.calls]).toEqual([1, 1]);
     expect(r.stderr).toContain("could not reach");
+    expect(r.stderr).toContain("re-run the job");
     expect(r.stderr).not.toContain("delete the package");
   });
 
@@ -419,6 +427,20 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
     expect(r.stderr).not.toContain("after the push");
   });
 
+  it("the read targets the package passed in, not one derived from MIRROR_REPO", () => {
+    const r = run("rehearse", "assert_ghcr_private", [PRIVATE], "selftest-pkg");
+    expect(r.rc).toBe(0);
+    expect(r.argv.trim().split("\n")).toEqual([expect.stringMatching(/\/orgs\/jikig-ai\/packages\/container\/selftest-pkg$/)]);
+    expect(r.stdout).toContain("package=jikig-ai/selftest-pkg visibility=private");
+  });
+
+  it("verify: a public mirror package fails at once with the delete remedy", () => {
+    const r = run("verify", "assert_ghcr_private", [PUBLIC]);
+    expect([r.rc, r.calls]).toEqual([1, 1]);
+    expect(r.stderr).toContain("not private: delete the package");
+    expect(r.stderr).not.toContain("do not delete it");
+  });
+
   it("rehearse: a non-private self-test package fails without the delete remedy", () => {
     const r = run("rehearse", "assert_ghcr_private", [PUBLIC]);
     expect([r.rc, r.calls]).toEqual([1, 1]);
@@ -452,7 +474,7 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
     ["500", "re-run the job"],
     ["403", "packages permission"],
     ["401", "packages permission"],
-    ["422", "no verdict"],
+    ["422", "re-run the job"],
   ] as const) {
     it(`an HTTP ${code} answer fails at once with no verdict, no delete remedy, and names the next step`, () => {
       const r = run("mirror", "assert_ghcr_private", [code, PRIVATE]);

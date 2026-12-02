@@ -103,7 +103,7 @@ ghcr_visibility() {
   out="$(curl --disable --noproxy '*' --proto '=https' -m 30 -sS -w '\n%{http_code}' --config - \
     "https://api.github.com/orgs/${org}/packages/container/${package}" \
     < <(printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/vnd.github+json"\n' "$GITHUB_TOKEN"))" \
-    || fail visibility "could not reach the GitHub packages API for ${org}/${package} (no verdict; treat as not private)"
+    || fail visibility "could not reach the GitHub packages API for ${org}/${package} (no verdict; treat as not private): re-run the job; if it repeats, check githubstatus.com and the runner's network"
   code="${out##*$'\n'}"
   body="${out%$'\n'*}"
   case "$code" in
@@ -111,7 +111,7 @@ ghcr_visibility() {
     200) ;;
     401|403) fail visibility "GitHub packages API answered HTTP ${code} for ${org}/${package}: this job's GITHUB_TOKEN cannot read the package; check the job's packages permission and the package's repository access (no verdict; treat as not private)" ;;
     5[0-9][0-9]) fail visibility "GitHub packages API answered HTTP ${code} for ${org}/${package}: a GitHub-side error; re-run the job (no verdict; treat as not private)" ;;
-    *) fail visibility "GitHub packages API answered HTTP ${code} for ${org}/${package} (no verdict; treat as not private)" ;;
+    *) fail visibility "GitHub packages API answered HTTP ${code} for ${org}/${package} (no verdict; treat as not private): re-run the job; if the same code repeats, look it up for this endpoint in GitHub's REST docs and check this job's packages permission" ;;
   esac
   vis="$(jq -r '.visibility // "unknown"' <<<"$body")" || fail visibility "unreadable packages API answer for ${org}/${package}"
   printf '%s' "$vis"

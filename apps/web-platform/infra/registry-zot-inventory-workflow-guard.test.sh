@@ -480,10 +480,10 @@ assert "an unexpected second job is also caught by the job-set assertion" \
 echo ""
 echo "--- 2.3: the composite's skip-docker-login gate, DURABLE invariants only ---"
 
-# Deliberately NOT asserted: "none of the four pre-existing callers passes skip-docker-login".
-# This PR's own workflow is a FIFTH caller that does, so that assertion would be RED on the
-# same commit that introduces it. The one-shot migration check (a `git diff` showing no
-# `with:` change on the four pre-existing callers) belongs in AC5 evidence, not in a permanent
+# Deliberately NOT asserted: "no caller passes skip-docker-login". The inventory workflow
+# (this suite's subject) is a caller that does, so that assertion would be RED on the same
+# commit that introduced it. The one-shot migration check (a `git diff` showing no `with:`
+# change on the callers that predated it) belongs in AC5 evidence, not in a permanent
 # test. What IS permanent is invariant (i) below: a login condition of exactly `!= 'true'`
 # guarantees "unchanged for any caller that does not pass the input" for ALL future callers.
 probe_bridge() {
@@ -611,7 +611,29 @@ echo "--- 5.2 / 5.2a: the CI wiring, asserted from PARSED YAML (a grep passes on
 
 probe_infra() {
   python3 - "$INFRA_WF" "$1" <<'PY'
-import fnmatch, os, sys, yaml
+import os, re, sys, yaml
+
+def gh_glob(p):
+    out, i = "", 0
+    while i < len(p):
+        if p.startswith("**", i):
+            out += ".*"; i += 2
+        elif p[i] == "*":
+            out += "[^/]*"; i += 1
+        elif p[i] == "?":
+            out += "[^/]"; i += 1
+        else:
+            out += re.escape(p[i]); i += 1
+    return re.compile(out + r"\Z")
+
+def gh_paths_include(patterns, path):
+    included = False
+    for p in patterns:
+        neg = p.startswith("!")
+        if gh_glob(p[1:] if neg else p).match(path):
+            included = not neg
+    return included
+
 
 wf = yaml.safe_load(open(sys.argv[1])) or {}
 on = wf.get("on", wf.get(True)) or {}
@@ -641,9 +663,10 @@ checks = {
     "alarm_wf_path": ".github/workflows/scheduled-zot-restart-loop.yml" in pr_paths,
     "bridge_action_path": ".github/actions/cf-tunnel-registry-bridge/action.yml" in pr_paths,
     # Every bridge caller trips this suite when edited alone (EXPECTED_CALLERS comes from env).
-    # A path may be a glob; GitHub's `*` does not cross `/`, and no caller name contains one.
+    # Matched with GitHub's filter-pattern semantics, not fnmatch: `*` and `?` stop at `/`,
+    # `**` crosses it, and a later `!pattern` excludes what an earlier one included.
     "callers_paths": bool(os.environ.get("EXPECTED_CALLERS", "").split())
-        and all("/" not in c and any(fnmatch.fnmatchcase(".github/workflows/" + c, p) for p in pr_paths)
+        and all(gh_paths_include(pr_paths, ".github/workflows/" + c)
                 for c in os.environ["EXPECTED_CALLERS"].split()),
 }
 print("yes" if checks[sys.argv[2]] else "no")
