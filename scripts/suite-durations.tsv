@@ -2,7 +2,7 @@
 # group=light
 # generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
 # default-weight-ms=1539
-# generated-at=2026-12-01T19:36:54Z
+# generated-at=2026-12-02T01:42:54Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=d8179c4f4c389f9b127336b4cfec95e3c6ae7c68bd15595190cb508650edfd52
 .claude/hooks/agent-token-tee.test.sh	6648	measured
@@ -617,6 +617,7 @@ scripts/secret-scan-smoke-gate	10620	measured
 scripts/send-failed-alert-probe-8097	1829	measured
 scripts/sentry-issue	254	measured
 scripts/sentry-issue-discover	238	measured
+scripts/sentry-uptime-billing-12911	1539	floor
 scripts/ship-incident-pir-gate-mutations	1685	measured
 scripts/ship-merge-mergebase-verdict-8151	172	measured
 scripts/skill-freshness-aggregate	458	measured
