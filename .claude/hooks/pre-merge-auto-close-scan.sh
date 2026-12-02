@@ -32,7 +32,10 @@
 # with required status checks, so a durable backstop CAN be added there; none
 # covers this class today.
 #
-# Fail-open: any infrastructure error exits 0 (allow). A hook must never wedge a
+# Fail-open: any infrastructure error exits 0 (allow), with ONE exception: the
+# read of the PR's commit list fails CLOSED (reason=commit_bodies_unreadable),
+# because those bodies are what the merge queue lands on main (see "SCAN
+# SURFACES" below). A hook must never wedge a
 # merge on its own bug — but every skipped arm reports itself, via a
 # `systemMessage` the operator sees and an incident row the CI aggregator reads.
 # Silence is how the PR-body arm stayed dead for 17 days at 8/8 green.
@@ -152,61 +155,72 @@ GH_ERR=$(mktemp 2>/dev/null) || { notice "SKIPPED — mktemp failed"; allow_exit
 GH_DEADLINE=$(( SECONDS + 8 ))
 gh_budget() { local r=$(( GH_DEADLINE - SECONDS )); (( r > 0 )) || r=1; printf '%s' "$r"; }
 
-# SQUASH-BODY OVERRIDE. On a squash merge `--body-file <path>` REPLACES the concatenated branch
-# commit messages, so those messages never land on main and cannot auto-close anything. Scanning
-# them anyway denies the very remedy this hook's own deny text prescribes — measured on PR #7516,
-# where the ONLY contaminated surface was one branch commit whose message paired a NEGATED
-# close-keyword with a tracker number, and the merge already carried a verified-clean --body-file.
-# The parser is negation-blind, so it reads such a line as a close regardless of the negation.
+emit_deny() {
+  local payload
+  # Build first, then verify it parsed: if jq fails here the verdict is LOST and
+  # exit 0 reads as allow — the one fail-open that would discard a deny the hook
+  # had already reached.
+  payload=$(jq -n --arg r "$1" \
+    '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}' 2>/dev/null)
+  if [[ -z "$payload" ]]; then
+    printf 'pre-merge-auto-close-scan: DENY LOST — could not encode verdict. Reason follows:\n%s\n' "$1" >&2
+    exit 2   # non-zero surfaces stderr to the agent; a lost deny must not read as allow
+  fi
+  declare -f emit_incident >/dev/null && \
+    emit_incident pre-merge-auto-close-scan deny "${1:0:50}" "$CMD" 2>/dev/null || true
+  printf '%s\n' "$payload"
+  exit 0
+}
+
+# SCAN SURFACES (#13373). The --body-file override is scanned IN ADDITION to the branch commit
+# bodies, NEVER instead of them (CTO Q7: scanning both is never less safe than either alone).
 #
-# The offending literal is described rather than pasted, here and in the README section. To be
-# precise about why, because the careless version of this claim is wrong: file CONTENTS are safe —
-# GitHub parses commit messages and PR bodies, not diffs (work/SKILL.md records this, and the
-# fixtures below paste contaminated strings on purpose). The hazard is second-order: this guard's
-# documentation gets quoted INTO PR bodies and commit messages while people explain it, and there
-# the literal is live. Describing the shape costs nothing and removes the copy-paste path.
+# Why not instead: `main` merges through a merge queue whose squash body is the concatenated
+# branch commit list. Live settings, read 2026-12-02:
+#   gh api repos/jikig-ai/soleur --jq .squash_merge_commit_message          -> "COMMIT_MESSAGES"
+#   gh api graphql -f query='{repository(owner:"jikig-ai",name:"soleur"){mergeQueue(branch:"main")
+#     {configuration{mergeMethod}}}}'                                          -> "SQUASH"
+# So a per-PR --body-file may never reach main, and the commit bodies land there verbatim. The
+# earlier "body file REPLACES the commit bodies" path cleared PR #13348 while one of its commit
+# bodies still closed a P1 tracker. The settings are deliberately NOT read at hook time: the read
+# costs the gh budget, and they can change between arming and the queue merge.
 #
-# Scan the OVERRIDE instead: identical protection, correct surface. It is SCANNED, never trusted.
+# The commit bodies are read from the PR BEING MERGED (`gh pr view <ref> --json commits`), never
+# from `git log origin/main..HEAD`: the hook's cwd may hold another branch, a stale checkout or a
+# rewritten history. A failed read, or a `commits` array that is missing or empty, DENIES
+# (reason=commit_bodies_unreadable) — an unread surface is not a clean one. A commit whose body is
+# empty is normal (messageHeadline is still scanned) and does not deny.
 #
-# FOUR THINGS ARE DELIBERATE, and each is a way this could have been made weaker:
-#   * `--squash` is REQUIRED. A merge commit or rebase merge puts the branch commits on main
-#     verbatim, so there is no override there and the commit bodies remain the live surface.
-#   * The path comes from $SCAN, whose quoted/heredoc bodies are already blanked — never from $CMD.
-#     A path recoverable only from the raw command could have been forged by text INSIDE a commit
-#     message, which is the exact confusion strip_command_bodies exists to prevent.
-#   * An unreadable path, or an inline `--body` whose text $SCAN has necessarily blanked, FALLS
-#     BACK to the commit bodies. An override this hook cannot READ is an override it cannot clear.
-#   * The override's content is appended to $SCAN_FILE and goes through the same scanner. A
-#     contaminated --body-file is denied exactly as a contaminated commit body is.
+# The override path comes from $SCAN, whose quoted/heredoc bodies are already blanked — never from
+# $CMD — so text INSIDE a commit message cannot forge one. It is read from the `gh pr merge`
+# segment only (a chained `git commit -F msg` is not an override). All four spellings count:
+# `--body-file <p>`, `--body-file=<p>`, `-F <p>`, `-F<p>`. `-` (stdin, already consumed), an
+# unreadable path and an inline `--body` (blanked) are announced; the commit bodies are scanned
+# regardless, so none of them can clear anything.
+#
+# The offending close-keyword literal of #7516 is described rather than pasted, here and in the
+# README section: this guard's documentation gets quoted INTO PR bodies and commit messages, and
+# there the literal is live. (File CONTENTS are safe — GitHub parses commit messages and PR
+# bodies, not diffs.)
 COMMIT_SURFACE="a commit message"
-BODY_OVERRIDE=""
-# SHORT FLAGS COUNT. `gh pr merge` spells these -s/--squash, -F/--body-file, -b/--body, and the
-# short forms are the ones a hand-typed merge actually uses. Matching only the long spellings would
-# fall back to the commit bodies and deny a legitimate merge — fail-closed, but that IS the defect
-# this block exists to remove, just in a different spelling.
-if grep -qE '(^|[[:space:]])(--squash|-s)([[:space:]]|$)' <<<"$SCAN"; then
-  BODY_OVERRIDE=$(grep -oE '(^|[[:space:]])(--body-file|-F)[[:space:]]+[^[:space:]]+' <<<"$SCAN" \
-                  | awk '{print $NF}' | head -1)
+BODY_FILE_SURFACE="the --body-file message"
+SCAN_SURFACES=()
+MERGE_SEG=$(grep -oE 'gh[[:space:]]+pr[[:space:]]+merge([[:space:]][^;&|]*)?' <<<"$SCAN" | head -1)
+BODY_OVERRIDE=$(grep -oE '(^|[[:space:]])(--body-file([[:space:]]+|=)|-F[[:space:]]*)[^[:space:]]+' <<<"$MERGE_SEG" \
+                | head -1 | sed -E 's/^[[:space:]]*(--body-file|-F)[[:space:]]*=?//')
+BF_LINES=0
+if [[ -n "$BODY_OVERRIDE" && "$BODY_OVERRIDE" != "-" && -f "$BODY_OVERRIDE" && -r "$BODY_OVERRIDE" ]] \
+   && cat "$BODY_OVERRIDE" >>"$SCAN_FILE" 2>/dev/null; then
+  # A file without a trailing newline would fuse its last line with the first commit line.
+  [[ -s "$SCAN_FILE" && -n "$(tail -c1 "$SCAN_FILE")" ]] && printf '\n' >>"$SCAN_FILE"
+  BF_LINES=$(wc -l < "$SCAN_FILE" 2>/dev/null | tr -d '[:space:]')
+  SCAN_SURFACES+=("$BODY_FILE_SURFACE ($BODY_OVERRIDE)")
+elif [[ -n "$BODY_OVERRIDE" ]]; then
+  notice "a --body-file override was present but unreadable from this hook — scanned the branch commit bodies without it"
+elif grep -qE '(^|[[:space:]])(--body|-b)([[:space:]]|=|$)' <<<"$MERGE_SEG"; then
+  notice "an inline --body override was present but its text is blanked before scanning — scanned the branch commit bodies without it. Use --body-file to make an override verifiable."
 fi
-# `-` means "read the body from stdin", which this hook has already consumed and cannot re-read.
-# Treat it as unreadable so the fallback is the commit bodies rather than an empty corpus — an
-# empty corpus would clear EVERY surface and fail open.
-[[ "$BODY_OVERRIDE" == "-" ]] && BODY_OVERRIDE=""
-if [[ -n "$BODY_OVERRIDE" && -r "$BODY_OVERRIDE" ]] && cat "$BODY_OVERRIDE" >>"$SCAN_FILE" 2>/dev/null; then
-  COMMIT_SURFACE="the --body-file squash message"
-  notice "squash body overridden via --body-file: scanned THAT as the commit surface, because branch commit bodies do not reach main on a squash merge"
-else
-  if grep -qE '(^|[[:space:]])(--body-file|-F)([[:space:]]|$)' <<<"$SCAN"; then
-    notice "a --body-file override was present but unreadable from this hook — fell back to branch commit bodies (fail-closed)"
-  elif grep -qE '(^|[[:space:]])(--body|-b)([[:space:]]|$)' <<<"$SCAN"; then
-    notice "an inline --body override was present but its text is blanked before scanning — fell back to branch commit bodies (fail-closed). Use --body-file to make an override verifiable."
-  fi
-  if ! git -C "$WORK_DIR" log origin/main..HEAD --format=%B 2>/dev/null >>"$SCAN_FILE"; then
-    notice "scanned WITHOUT branch commit bodies (git log origin/main..HEAD failed)"
-  fi
-fi
-COMMIT_LINES=$(wc -l < "$SCAN_FILE" 2>/dev/null | tr -d '[:space:]')
-[[ "$COMMIT_LINES" =~ ^[0-9]+$ ]] || COMMIT_LINES=0
+[[ "$BF_LINES" =~ ^[0-9]+$ ]] || BF_LINES=0
 
 # Prefer an explicit PR number/URL from the intercepted command over the current
 # branch: `gh pr merge 1234` from an unrelated branch would otherwise scan the
@@ -214,22 +228,44 @@ COMMIT_LINES=$(wc -l < "$SCAN_FILE" 2>/dev/null | tr -d '[:space:]')
 PR_REF=$(printf '%s' "$SCAN" | grep -oE 'gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+([0-9]+|https://[^[:space:]]+)' | awk '{print $NF}' | head -1)
 [[ -n "$PR_REF" ]] || PR_REF="$BRANCH"
 
+commit_bodies_unreadable() {
+  emit_deny "BLOCKED (reason=commit_bodies_unreadable): this hook could not read the commit list of the PR being merged ($1).
+
+On this repository the merge queue builds the squash body from the branch commit messages, so those messages land on main whatever --body-file says — and GitHub closes any issue a closing keyword in them names. A merge whose commit bodies this hook cannot read is one it cannot clear.
+
+Fix: make sure a PR exists for '$PR_REF' and that gh can reach GitHub ('gh auth status'), then re-run. If you have read every commit message of the PR yourself and none carries a closing keyword, re-run with SOLEUR_ACK_AUTOCLOSE=1 (that hatch disarms both checks of this hook)."
+}
+
 # Title AND body: GitHub pre-fills the squash commit SUBJECT from the PR title,
 # so a title-borne `Closes #N` closes on merge. Both sibling surfaces (/ship
-# Phase 6 and pr-quality-guards.yml's auto-close-scan job) already scan it. No --repo: gh resolves
+# Phase 6 and pr-quality-guards.yml's auto-close-scan job) already scan it. One
+# call reads title, body AND the commit list. No --repo: gh resolves
 # the repository from the working directory, which also handles SSH-alias
 # remotes, insteadOf rewrites and GH_REPO. Hand-building the slug is what made
 # this arm dead code — the sed kept the trailing `.git` on SSH remotes, gh
 # answered `Could not resolve to a Repository`, and `|| true` swallowed it.
-if ! (cd "$WORK_DIR" && timeout "$(gh_budget)" gh pr view "$PR_REF" --json title,body --jq '.title, .body') \
-     >>"$SCAN_FILE" 2>"$GH_ERR"; then
-  # gh exits non-zero BOTH when no PR exists for the branch — a normal pre-PR
-  # state — and when it cannot reach GitHub. Only the latter is worth a line;
-  # announcing the former would cry wolf on every pre-PR merge attempt.
-  if ! grep -qiE 'no (open )?pull requests? found' "$GH_ERR"; then
-    notice "scanned WITHOUT the PR title and body (gh pr view failed) — commit bodies only"
-  fi
+PR_JSON=$(mktemp 2>/dev/null) || commit_bodies_unreadable "mktemp failed"
+trap 'rm -f "$SCAN_FILE" "${GH_ERR:-}" "${PR_JSON:-}"' EXIT INT TERM
+if ! (cd "$WORK_DIR" && timeout "$(gh_budget)" gh pr view "$PR_REF" --json title,body,commits) \
+     >"$PR_JSON" 2>"$GH_ERR"; then
+  commit_bodies_unreadable "gh pr view failed: $(head -c 200 "$GH_ERR" 2>/dev/null | head -1)"
 fi
+if ! jq -e '(.commits | type) == "array" and (.commits | length) > 0' "$PR_JSON" >/dev/null 2>&1; then
+  commit_bodies_unreadable "the PR's commits array is missing or empty"
+fi
+_n_commits=$(jq -r '.commits | length' "$PR_JSON" 2>/dev/null)
+if ! jq -r '.commits[] | (.messageHeadline // ""), (.messageBody // "")' "$PR_JSON" >>"$SCAN_FILE" 2>/dev/null; then
+  commit_bodies_unreadable "the PR's commit messages could not be decoded"
+fi
+SCAN_SURFACES+=("the branch commit bodies of the PR (${_n_commits} commit$([[ "$_n_commits" == 1 ]] || echo s))")
+COMMIT_LINES=$(wc -l < "$SCAN_FILE" 2>/dev/null | tr -d '[:space:]')
+[[ "$COMMIT_LINES" =~ ^[0-9]+$ ]] || COMMIT_LINES=0
+if jq -r '(.title // ""), (.body // "")' "$PR_JSON" >>"$SCAN_FILE" 2>/dev/null; then
+  SCAN_SURFACES+=("the PR title" "the PR body")
+else
+  notice "scanned WITHOUT the PR title and body (could not decode them) — commit surfaces only"
+fi
+SCANNED_LINE="Scanned surfaces: $(printf '%s, ' "${SCAN_SURFACES[@]}" | sed 's/, $//')."
 [[ -s "$SCAN_FILE" ]] || allow_exit
 
 # The canonical scanner single-sources GitHub's keyword set and locale pin.
@@ -271,11 +307,12 @@ EMBEDDED=$(printf '%s\n' "$RAW" | grep -viE "$DIRECTIVE" || true)
 # merge path (bulk-close PRs from the drain skills reach this in practice).
 # Surface is attributed from the line number so the deny says WHICH text to
 # scrub — the whole lesson of #6775 was that the keyword lived in two places.
-REFERENCED=$(printf '%s\n' "$RAW" | awk -v cl="$COMMIT_LINES" -v csurf="$COMMIT_SURFACE" '
+REFERENCED=$(printf '%s\n' "$RAW" | awk -v bf="$BF_LINES" -v cl="$COMMIT_LINES" -v csurf="$COMMIT_SURFACE" -v bsurf="$BODY_FILE_SURFACE" '
 {
   n = $0; sub(/:.*/, "", n)
   text = substr($0, index($0, ":") + 1)
   if (n !~ /^[0-9]+$/)      surface = csurf
+  else if (n+0 <= bf+0)     surface = bsurf
   else if (n+0 <= cl+0)     surface = csurf
   else if (n+0 == cl+1)     surface = "the PR title"
   else                      surface = "the PR body"
@@ -290,22 +327,6 @@ REFERENCED=$(printf '%s\n' "$RAW" | awk -v cl="$COMMIT_LINES" -v csurf="$COMMIT_
 
 [[ -n "$EMBEDDED" || -n "$REFERENCED" ]] || allow_exit
 
-emit_deny() {
-  local payload
-  # Build first, then verify it parsed: if jq fails here the verdict is LOST and
-  # exit 0 reads as allow — the one fail-open that would discard a deny the hook
-  # had already reached.
-  payload=$(jq -n --arg r "$1" \
-    '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}' 2>/dev/null)
-  if [[ -z "$payload" ]]; then
-    printf 'pre-merge-auto-close-scan: DENY LOST — could not encode verdict. Reason follows:\n%s\n' "$1" >&2
-    exit 2   # non-zero surfaces stderr to the agent; a lost deny must not read as allow
-  fi
-  declare -f emit_incident >/dev/null && \
-    emit_incident pre-merge-auto-close-scan deny "${1:0:50}" "$CMD" 2>/dev/null || true
-  printf '%s\n' "$payload"
-  exit 0
-}
 
 # --- follow-through label gate ------------------------------------------------
 # A standalone `Closes #N` is allowed BY DESIGN — it is the form every ordinary
@@ -362,7 +383,9 @@ $(printf '%s' "$PROTECTED")
 
 Those issues are protected because closing one makes the daily sweeper skip it — the sweeper only evaluates OPEN issues — so the soak verification the tracker exists to enforce silently never runs. GitHub's parser reads the PR title, the PR body AND the squash commit body, so the keyword may have to be removed from more than one of them.
 
-Fix: change the closing keyword to a non-closing reference ('Ref #N', 'Tracks #N') in each surface named above. 'Ref #N' deliberately keeps the tracker in the soak gate's scope — that is intended, not a new problem. For a surface that is 'a commit message', you do not need an interactive rebase: 'gh pr merge --squash --body-file <path>' overrides the squash message without rewriting history, and this hook scans that file INSTEAD of the branch commit bodies (they do not reach main on a squash merge). It must be --body-file and not inline --body: quoted command bodies are blanked before scanning, so an inline override is one this hook cannot read, and an unreadable override falls back to the commit bodies rather than clearing them.
+Fix: change the closing keyword to a non-closing reference ('Ref #N', 'Tracks #N') in each surface named above. 'Ref #N' deliberately keeps the tracker in the soak gate's scope — that is intended, not a new problem. For a surface that is 'a commit message': the merge queue builds the squash body from the branch commit messages, so they reach main whatever --body-file says, and this hook scans them alongside any --body-file. Fix them with a message-only history rewrite (tree unchanged) — e.g. git filter-branch -f --msg-filter \"sed 's/Closes #N/Ref #N/'\" origin/main..HEAD, then check 'git diff <old-head> HEAD' is empty — and force-push the feature branch (git push --force-with-lease). For 'the PR title' or 'the PR body', edit the PR (gh pr edit).
+
+$SCANNED_LINE
 
 If this PR genuinely resolves the tracker, re-run with SOLEUR_ACK_FOLLOWTHROUGH_CLOSE=1 — that hatch is scoped to THIS check and leaves the prose-embedded guard armed.
 
@@ -377,11 +400,12 @@ fi
 # Attribute each match to its surface. The raw scanner prefix is a line number
 # into a temp file this hook deletes on exit, so quoting it verbatim would hand
 # the reader an offset that indexes nothing.
-EMBEDDED_RENDERED=$(printf '%s\n' "$EMBEDDED" | awk -v cl="$COMMIT_LINES" -v csurf="$COMMIT_SURFACE" '
+EMBEDDED_RENDERED=$(printf '%s\n' "$EMBEDDED" | awk -v bf="$BF_LINES" -v cl="$COMMIT_LINES" -v csurf="$COMMIT_SURFACE" -v bsurf="$BODY_FILE_SURFACE" '
 {
   n = $0; sub(/:.*/, "", n)
   text = substr($0, index($0, ":") + 1)
   if (n !~ /^[0-9]+$/)      surface = csurf
+  else if (n+0 <= bf+0)     surface = bsurf
   else if (n+0 <= cl+0)     surface = csurf
   else if (n+0 == cl+1)     surface = "the PR title"
   else                      surface = "the PR body"
@@ -392,6 +416,8 @@ emit_deny "BLOCKED: a commit/PR body has a prose-embedded auto-close keyword tha
 
 $EMBEDDED_RENDERED
 
-Fix: reword the sentence to remove the close-keyword + #N adjacency — e.g. 'auto-resolves issue #N' or 'the sweeper will close issue #N' (no bare 'close(s)/fix(es)/resolve(s) #N'). A standalone 'Closes #N' line is fine and is NOT flagged.
+Fix: reword the sentence to remove the close-keyword + #N adjacency — e.g. 'auto-resolves issue #N' or 'the sweeper will close issue #N' (no bare 'close(s)/fix(es)/resolve(s) #N'). A standalone 'Closes #N' line is fine and is NOT flagged. Where the sentence is in 'a commit message', a --body-file does not remove it (the merge queue lands the branch commit messages on main): reword it with a message-only history rewrite (tree unchanged, e.g. git filter-branch -f --msg-filter over origin/main..HEAD) and force-push the feature branch (git push --force-with-lease).
+
+$SCANNED_LINE
 
 If this close is genuinely intended, re-run with SOLEUR_ACK_AUTOCLOSE=1 — but note that hatch is NOT scoped to this message: it disarms the follow-through tracker gate in this hook as well. To keep that gate armed, reword instead."

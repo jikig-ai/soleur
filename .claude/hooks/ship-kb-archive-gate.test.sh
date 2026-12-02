@@ -2113,10 +2113,12 @@ echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
 # tail + third copy + 2 leads + PR 5/6 pair + literal-sha pair), T92 20 (12
 # short spellings + 4 long `=` + 2 --match-head-commit + 2 twins), T93 3,
 # T94 9, T95 4; T96 is a control reported outside the counters. T93 +1
-# budget row (3 x bound + kill < 60 s). The floor
-# is the exact measured total (215) — a dropped row is a FATAL, not a quiet
+# budget row (3 x bound + kill < 60 s). #13373 adds T97 34 (28 spelling
+# matrix rows + harness + 2 quoted-body + 2 real-second-positional + the
+# row-count pin). The floor
+# is the exact measured total (249) — a dropped row is a FATAL, not a quiet
 # shrink.
-MIN_ASSERTIONS=215
+MIN_ASSERTIONS=249
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf '[FATAL] vacuity floor: only %d assertions ran (floor %d) — the suite did not execute\n' "$TOTAL" "$MIN_ASSERTIONS" >&2
   exit 1

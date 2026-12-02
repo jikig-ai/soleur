@@ -503,61 +503,47 @@ run_case "T23 explicit PR number is the ref gh is asked about → allow" allow \
   "gh pr merge 4321 --squash" "fix: thing" "clean body"
 
 # ---------------------------------------------------------------------------
-# T24-T27 — squash-body override (--body-file).
+# T24-T30 — the --body-file override is scanned IN ADDITION to the branch
+# commit bodies, never instead of them (#13373, CTO Q7).
 #
-# On a SQUASH merge, --body-file replaces the concatenated branch commit
-# messages, so those messages never land on main and cannot auto-close anything.
-# Before #7516 the hook scanned them regardless, which denied the exact remedy
-# its own deny text prescribes: the only contaminated surface was one commit
-# whose message paired a NEGATED close-keyword with a tracker number, and the
-# merge already carried a clean --body-file. The parser is negation-blind, so it
-# reads such a line as a close regardless.
+# Before #13373 a readable --body-file REPLACED the commit bodies as the
+# scanned surface, on the theory that a squash body never carries them. On
+# this repo it does: `main` merges through a merge queue whose squash body is
+# COMMIT_MESSAGES (the concatenated branch commit list), so a per-PR
+# --body-file may never reach main and the commit bodies land verbatim. PR
+# #13348 carried one stale close keyword in a commit body; the override path
+# would have passed it and auto-closed a P1.
 #
-# The literal is described rather than pasted in THIS comment, but the fixtures
-# below paste contaminated strings freely — that is not an inconsistency. File
-# contents are safe (GitHub parses commit messages and PR bodies, not diffs), so
-# the fixtures must carry real contaminated text to test anything. The prose is
-# the part that gets copied INTO a PR body while someone explains the guard, and
-# there it would be live.
-#
-# The override is SCANNED, never trusted. T25-T27 are the three ways a weaker
-# implementation would fail open, and each is a real reachable state, not a
-# hypothetical: a contaminated override, a non-squash merge where the commit
-# bodies ARE the live surface, and an override this hook cannot read.
+# The fixtures below paste contaminated strings freely: file contents are
+# safe (GitHub parses commit messages and PR bodies, not diffs).
 # ---------------------------------------------------------------------------
 OVR_DIR="$(mktemp -d)"; _TMP_ARTIFACTS+=("$OVR_DIR")
 printf 'fix: thing\n\nRef #6617 — stays open.\n' > "$OVR_DIR/clean.txt"
 printf 'fix: thing\n\nCloses #6617\n' > "$OVR_DIR/dirty.txt"
 
-OPT_FT="6617" \
-run_case "T24 squash + clean --body-file overrides a contaminated commit → allow" allow \
+OPT_FT="6617" OPT_REASON=$'follow-through\n#6617 — referenced from a commit message' \
+run_case "T24 clean --body-file does NOT excuse a contaminated commit body → deny" deny \
   "gh pr merge 1 --squash --body-file $OVR_DIR/clean.txt" \
   $'fix: thing\n\nIt does not close #6617' ""
 
-OPT_FT="6617" \
+OPT_FT="6617" OPT_REASON=$'follow-through\n#6617 — referenced from the --body-file message' \
 run_case "T25 squash + CONTAMINATED --body-file → deny (override is scanned, not trusted)" deny \
   "gh pr merge 1 --squash --body-file $OVR_DIR/dirty.txt" \
   $'fix: thing\n\nclean commit body' ""
 
-# NOT a squash: a merge commit puts the branch commits on main verbatim, so the
-# override does not exist there and the commit bodies remain the live surface.
 OPT_FT="6617" \
 run_case "T26 --body-file WITHOUT --squash does not excuse the commit bodies → deny" deny \
   "gh pr merge 1 --merge --body-file $OVR_DIR/clean.txt" \
   $'fix: thing\n\nIt does not close #6617' ""
 
-# An override this hook cannot READ is an override it cannot clear.
+# An override this hook cannot READ is announced; the commit bodies are scanned regardless.
 OPT_FT="6617" \
-run_case "T27 unreadable --body-file path falls back to commit bodies → deny" deny \
+run_case "T27 unreadable --body-file path: commit bodies still scanned → deny" deny \
   "gh pr merge 1 --squash --body-file $OVR_DIR/does-not-exist.txt" \
   $'fix: thing\n\nIt does not close #6617' ""
 
-# T28-T30 — SHORT FLAGS. `gh pr merge` spells these -s/--squash, -F/--body-file, -b/--body, and a
-# hand-typed merge reaches for the short forms. Matching only the long spellings falls back to the
-# commit bodies and denies a legitimate merge — fail-closed, but that IS the defect this block
-# removes, in a different spelling. Found by re-reading the diff, not by the first pass.
-OPT_FT="6617" \
-run_case "T28 short flags -s -F behave as --squash --body-file → allow" allow \
+OPT_FT="6617" OPT_REASON=$'follow-through\n#6617 — referenced from a commit message' \
+run_case "T28 short flags -s -F: clean file does not excuse a dirty commit → deny" deny \
   "gh pr merge 1 -s -F $OVR_DIR/clean.txt" \
   $'fix: thing\n\nIt does not close #6617' ""
 
@@ -566,12 +552,94 @@ run_case "T29 short flags do not weaken the scan: contaminated -F → deny" deny
   "gh pr merge 1 -s -F $OVR_DIR/dirty.txt" \
   $'fix: thing\n\nclean commit body' ""
 
-# `-F -` reads the body from stdin, which this hook has already consumed. Treating it as readable
-# would hand the scanner an EMPTY corpus, which clears every surface and fails OPEN.
+# `-F -` reads the body from stdin, which this hook has already consumed.
 OPT_FT="6617" \
-run_case "T30 --body-file - (stdin) is unreadable, not an empty corpus → deny" deny \
+run_case "T30 --body-file - (stdin) is unreadable; commit bodies still scanned → deny" deny \
   "gh pr merge 1 --squash --body-file -" \
   $'fix: thing\n\nIt does not close #6617' ""
+
+# ---------------------------------------------------------------------------
+# T31 — every --body-file spelling reaches the same scan set {file, commits}
+# (Guard 2). One row per spelling x {no --match-head-commit, with it} x {PR
+# number before the flag, after it} x {clean file + dirty commit → deny,
+# dirty file + clean commit → deny, both clean → allow}. The dirty-commit
+# rows assert the commit-surface ATTRIBUTION, so a gh stub that answers
+# success-with-nothing (no commits) cannot satisfy them (T35 below).
+# ---------------------------------------------------------------------------
+BF_ROWS=0
+for _form in "--body-file $OVR_DIR/F" "--body-file=$OVR_DIR/F" "-F $OVR_DIR/F" "-F$OVR_DIR/F"; do
+  for _mhc in "" " --match-head-commit 0123456789abcdef0123456789abcdef01234567"; do
+    for _pos in before after; do
+      _mk() { # <file> -> the command for this spelling/position
+        local f="${_form//\/F/\/$1}"
+        if [[ "$_pos" == before ]]; then printf 'gh pr merge 1 --squash %s --auto%s' "$f" "$_mhc"
+        else printf 'gh pr merge --squash %s 1 --auto%s' "$f" "$_mhc"; fi
+      }
+      _label="'${_form//$OVR_DIR\//}'${_mhc:+ +mhc} PR-$_pos"
+      OPT_FT="6617" OPT_REASON=$'follow-through\n#6617 — referenced from a commit message' \
+      run_case "T31 $_label: clean file + dirty commit → deny" deny \
+        "$(_mk clean.txt)" $'fix: thing\n\nIt does not close #6617' ""
+      OPT_FT="6617" OPT_REASON=$'follow-through\n#6617 — referenced from the --body-file message' \
+      run_case "T31 $_label: dirty file + clean commit → deny" deny \
+        "$(_mk dirty.txt)" $'fix: thing\n\nRef #6617' ""
+      OPT_FT="6617" \
+      run_case "T31 $_label: clean file + clean commit (Ref #N) → allow" allow \
+        "$(_mk clean.txt)" $'fix: thing\n\nRef #6617' ""
+      BF_ROWS=$((BF_ROWS + 3))
+    done
+  done
+done
+unset -f _mk
+
+# Guard 2 row 3: the keyword sits in the SECOND of three PR commits; a scan
+# of the body file plus the first commit only would pass it.
+OPT_FT="6617" OPT_PR_COMMITS=($'feat: one\n\nclean' $'fix: two\n\nthe sweeper closes #5887 later' $'chore: three')
+OPT_REASON=$'prose-embedded\na commit message: the sweeper closes #5887'
+run_case "T32 keyword in the 2nd of 3 PR commits, clean --body-file → deny" deny \
+  "gh pr merge 1 --squash --body-file $OVR_DIR/clean.txt" $'feat: one\n\nclean' ""
+
+# Guard 2 row 6: the commit bodies come from the PR being merged, never from
+# the local HEAD (the cwd may hold another branch or a rewritten history).
+OPT_LOCAL_BODY=$'fix: thing\n\nclean local message' OPT_REASON=$'a commit message: the sweeper closes #5887'
+run_case "T33 local HEAD clean, the PR's commit dirty → deny" deny \
+  "gh pr merge 1 --squash --body-file $OVR_DIR/clean.txt" $'fix: thing\n\nthe sweeper closes #5887 later' ""
+
+# A commit with an EMPTY body (headline only) is normal and does not deny.
+OPT_PR_COMMITS=($'feat: one' $'fix: two\n\nRef #5887')
+run_case "T34 a headline-only commit is normal → allow" allow \
+  "gh pr merge 1 --squash" $'feat: one' ""
+
+# Harness self-check (Guard 2): a gh that reports success with no output for
+# every argv must NOT satisfy the dirty-branch attribution rows above — it
+# yields the unreadable-commits deny instead, whose text lacks the attribution.
+OPT_STUB_BLANK=1 OPT_REASON="reason=commit_bodies_unreadable" \
+OPT_REASON_ABSENT=$'a commit message: It does not close #6617'
+run_case "T35 self-check: success-for-everything gh stub cannot pass a dirty-branch row" deny \
+  "gh pr merge 1 --squash --body-file $OVR_DIR/clean.txt" $'fix: thing\n\nIt does not close #6617' ""
+
+# AC-2 / Guard 2 row 4: the Fix paragraph no longer prescribes --body-file as
+# a sufficient remedy; it names a message-only history rewrite.
+OPT_FT="6617" OPT_REASON=$'Fix: change the closing keyword\nmessage-only history rewrite (tree unchanged)\nforce-push' \
+OPT_REASON_ABSENT=$'this hook scans that file INSTEAD of the branch commit bodies\noverrides the squash message without rewriting history'
+run_case "T36 follow-through deny: Fix names a message-only rewrite, not --body-file" deny \
+  "gh pr merge 1 --squash" $'fix: thing\n\nCloses #6617' ""
+OPT_REASON=$'Fix: reword the sentence\na --body-file does not remove it\nmessage-only history rewrite (tree unchanged' \
+OPT_REASON_ABSENT=$'this hook scans that file INSTEAD of the branch commit bodies'
+run_case "T37 prose deny: Fix names a message-only rewrite for a commit message" deny \
+  "gh pr merge 1 --squash" $'fix: thing\n\nthe sweeper closes #5887 later' ""
+
+# The deny names BOTH scanned surfaces (COMMIT_SURFACE / SCAN_SURFACES).
+OPT_REASON=$'Scanned surfaces: the --body-file message\nthe branch commit bodies of the PR (1 commit)'
+run_case "T38 deny names both scanned surfaces" deny \
+  "gh pr merge 1 --squash -F$OVR_DIR/clean.txt" $'fix: thing\n\nthe sweeper closes #5887 later' ""
+
+# Row-count pin: dropping a spelling row from the T31 matrix turns this red.
+TOTAL=$((TOTAL+1))
+if [[ "$BF_ROWS" -eq 48 ]]; then
+  PASS=$((PASS+1)); echo "PASS: T31 --body-file family row count pinned ($BF_ROWS)"
+else
+  FAIL=$((FAIL+1)); echo "FAIL: T31 --body-file family row count pinned (got $BF_ROWS, want 48)"
+fi
 
 # ---------------------------------------------------------------------------
 # Gate scoping.
@@ -603,13 +671,23 @@ run_case "T22 tracker beyond the fan-out bound → allow, but announced" allow \
 
 # ---------------------------------------------------------------------------
 # Degraded arms (AC11). Fail-open for the merge DECISION, loud for DIAGNOSIS —
-# except the normal no-PR state, which must stay silent or every pre-PR merge
-# attempt cries wolf.
+# except the PR commit-list read (#13373), which fails CLOSED: those commit
+# bodies are what the merge queue lands on main.
 # ---------------------------------------------------------------------------
 
-# T14 — gh unreachable (auth expired / offline / GitHub 5xx).
-OPT_MODE="ghfail" OPT_NOTICES=1 \
-run_case "T14 gh failure → allow + one notice" allow \
+# T14 — gh unreachable (auth expired / offline / GitHub 5xx). The PR's commit
+# list is the surface the merge queue lands on main; a merge whose commit
+# bodies this hook cannot read is one it cannot clear (#13373: fail-closed).
+OPT_MODE="ghfail" OPT_REASON="reason=commit_bodies_unreadable" \
+run_case "T14 gh failure → deny (commit bodies unreadable)" deny \
+  "gh pr merge 1 --squash" $'fix: thing\n\nnothing to see' ""
+
+# Guard 2 row 5: an empty or missing `commits` array denies.
+OPT_MODE="nocommits" OPT_REASON="reason=commit_bodies_unreadable" \
+run_case "T14b PR reports zero commits → deny" deny \
+  "gh pr merge 1 --squash" $'fix: thing\n\nnothing to see' ""
+OPT_MODE="commitsmissing" OPT_REASON="reason=commit_bodies_unreadable" \
+run_case "T14c PR response lacks the commits key → deny" deny \
   "gh pr merge 1 --squash" $'fix: thing\n\nnothing to see' ""
 
 # T15a — merge issued from a SUBDIRECTORY. The scanner must still resolve (via
@@ -623,9 +701,10 @@ OPT_NOSCANNER=1 OPT_NOTICES=1 \
 run_case "T15b scanner unresolvable → allow + one notice" allow \
   "gh pr merge 1 --squash" $'fix: thing\n\nsweeper closes #5887' ""
 
-# T16 — no PR exists for the branch yet. A NORMAL state: allow, and NO notice.
-OPT_MODE="nopr" OPT_NOTICES=0 \
-run_case "T16 no PR for branch → allow, no notice" allow \
+# T16 — no PR exists for the ref. gh pr merge would fail on it anyway; the
+# hook cannot read the commit list, so it denies rather than guess.
+OPT_MODE="nopr" OPT_REASON="reason=commit_bodies_unreadable" \
+run_case "T16 no PR for the ref → deny (commit bodies unreadable)" deny \
   "gh pr merge 1 --squash" $'fix: thing\n\nnothing to see' ""
 
 # ---------------------------------------------------------------------------

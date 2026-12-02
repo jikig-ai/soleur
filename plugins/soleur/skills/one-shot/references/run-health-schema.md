@@ -31,7 +31,19 @@ Snapshot the step invocation (step id, child skill, args) to a file. Do not snap
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/run-health-emit.sh" --run-dir "$RUN_DIR" --phase 0d --status started --prompt-file "$STEP_INVOCATION"
 ```
 
-Use the step id as `--phase` (`1-2`, `3`, `4`, `5`, `5.5`, `6`, `7`, `8`). On every return path after step 0d, including abort and budget-capped, seal once before returning. Do not pass `--phase` on the seal. Set `RUN_HEALTH_STATUS` to `completed` only when the completion promise is true, to `budget-capped` on a tally stop, and to `failed` on every other return.
+Use the step id as `--phase` (`1-2`, `3`, `4`, `5`, `5.5`, `6`, `7`, `8`). On every return path after step 0d, including abort and budget-capped, seal once before returning. Do not pass `--phase` on the seal.
+
+Before sealing, resolve `RUN_DIR`. `cleanup-merged` moves a merged worktree's `.soleur/runs/*` to the shared root `$(_session_state_root)/runs/` (`<git-common-dir>/soleur-session-state/runs`) before it removes the worktree (#13384), so the worktree copy can be gone by the time the seal runs:
+
+```bash
+# resolve-run-dir (#13384): the worktree copy may have been relocated to the shared root.
+if [[ ! -d "$RUN_DIR" ]]; then
+  RUNS_ROOT="$( (source "${CLAUDE_PLUGIN_ROOT}/scripts/lib/session-state.sh" >/dev/null 2>&1 && _session_state_root) 2>/dev/null)/runs"
+  if [[ -d "$RUNS_ROOT/${RUN_DIR##*/}" ]]; then RUN_DIR="$RUNS_ROOT/${RUN_DIR##*/}"; else echo "RUN_HEALTH_LEDGER_MISSING run_dir=$RUN_DIR runs_root=$RUNS_ROOT"; fi
+fi
+```
+
+On `RUN_HEALTH_LEDGER_MISSING`, do not seal (the helper would start a fresh ledger in an empty directory). Report the line in the run summary instead. The lookup is by the exact run name. A copy moved as `<name>-dup-<N>` (a name already taken at the shared root) is not guessed at. Set `RUN_HEALTH_STATUS` to `completed` only when the completion promise is true, to `budget-capped` on a tally stop, and to `failed` on every other return.
 
 ```bash
 SESSION_STATE="knowledge-base/project/specs/<branch>/session-state.md"

@@ -3449,6 +3449,73 @@ sweep_orphan_scratch_dirs() {
 
 # Clean up worktrees for merged branches (candidates: [gone], merged-to-main, gh-merged;
 # only ancestry or a commit-pinned merged PR licenses a reap — see SOLEUR-GUARD-MERGEEVIDENCE)
+# --- run-ledger relocation (#13384, Guard 3) --------------------------------------------------
+# A run-health ledger (`.soleur/runs/<run>/run_health.json`) lives in the feature worktree as
+# gitignored state, and ship's close-out seals it from a DETACHED origin/main worktree — so a
+# cleanup run in another session can reap the merged worktree before the seal (PR #13348). Before
+# any worktree is removed, every `.soleur/runs/*` directory in it moves to ONE shared root,
+# `$(_session_state_root)/$RUN_LEDGER_SHARED_SUBDIR` (= <git-common-dir>/soleur-session-state/runs,
+# or $SOLEUR_SESSION_STATE_ROOT/runs). Ship's ledger lookup and the one-shot seal step read the
+# same path (run-health-schema.md, `resolve-run-dir`). Sealed and unsealed ledgers both move: a
+# run that died before sealing must not block the worktree forever. Pruning old ledgers at the
+# shared root is not done here (#13398).
+RUN_LEDGER_SHARED_SUBDIR="runs"
+
+# _run_ledger_shared_root — prints the shared runs dir, or returns 1 when it cannot be trusted:
+# the lease library is missing, the helper fell back to its /tmp orphan path (no git-common-dir),
+# or it printed nothing (a failed `cd -P`). A ledger moved to any of those would be lost again.
+_run_ledger_shared_root() {
+  [[ "$_SS_LIB_MISSING" != "true" ]] || return 1
+  declare -F _session_state_root >/dev/null 2>&1 || return 1
+  local root
+  root="$(_session_state_root 2>/dev/null)" || return 1
+  [[ -n "$root" && "$root" != "/tmp/soleur-session-state-orphan" ]] || return 1
+  # A relative root (an operator-set SOLEUR_SESSION_STATE_ROOT) would land the ledger relative
+  # to whatever directory cleanup-merged runs from — refuse it rather than guess.
+  [[ "$root" == /* ]] || return 1
+  printf '%s/%s' "$root" "$RUN_LEDGER_SHARED_SUBDIR"
+}
+
+# _relocate_run_ledgers <worktree-path> — moves every <wt>/.soleur/runs/* directory to the shared
+# root, never overwriting: a taken name gets the first free `<name>-dup-<N>` (CTO B-6 — skipping
+# would pin every later worktree, since one-shot's seat-liveness dir is `${RUN_ID:-default}`).
+# The no-clobber idiom is tmp-classify.sh's: pick the name with a `-e || -L` loop, `mv -n`, then
+# REQUIRE the source gone and the destination present, because `mv -n` exits 0 when it skips.
+# `mv` handles a cross-filesystem move. Returns 1 with the reason in RUN_LEDGER_WHY on any
+# failure; the caller must then keep the worktree.
+RUN_LEDGER_WHY=""
+_relocate_run_ledgers() {
+  local wt="$1" src_root dest_root src name dest n
+  RUN_LEDGER_WHY=""
+  src_root="$wt/.soleur/runs"
+  [[ -d "$src_root" ]] || return 0
+  local -a runs=()
+  for src in "$src_root"/* "$src_root"/.[!.]*; do
+    [[ -d "$src" && ! -L "$src" ]] && runs+=("$src")
+  done
+  (( ${#runs[@]} > 0 )) || return 0
+  if ! dest_root="$(_run_ledger_shared_root)"; then
+    RUN_LEDGER_WHY="shared root unavailable (session-state library missing, /tmp orphan fallback, or empty root)"
+    return 1
+  fi
+  if ! mkdir -p -- "$dest_root" 2>/dev/null || [[ ! -d "$dest_root" ]]; then
+    RUN_LEDGER_WHY="cannot create $dest_root"
+    return 1
+  fi
+  for src in "${runs[@]}"; do
+    name="${src##*/}"
+    dest="$dest_root/$name"; n=0
+    while [[ -e "$dest" || -L "$dest" ]]; do
+      n=$((n + 1)); dest="$dest_root/$name-dup-$n"
+    done
+    if ! mv -n -- "$src" "$dest" 2>/dev/null || [[ -e "$src" || ! -e "$dest" ]]; then
+      RUN_LEDGER_WHY="move of $name to $dest failed or was not verified"
+      return 1
+    fi
+    printf 'SOLEUR_RUN_LEDGER_RELOCATED from=%s to=%s\n' "$src" "$dest"
+  done
+}
+
 cleanup_merged_worktrees() {
   # The tmp sweep runs FIRST — before the repo-scoped cleanup-merged lock and
   # the fetch gate — so lock contention or an offline fetch can never skip it.
@@ -3839,6 +3906,18 @@ cleanup_merged_worktrees() {
       continue
     fi
     # SOLEUR-GUARD-MERGEEVIDENCE-END
+
+    # SOLEUR-GUARD-RUNLEDGER-START
+    # Run ledgers leave the worktree BEFORE the first write of this reap (archive, removal,
+    # remote/local delete), so a ledger that cannot be moved keeps the whole reap from
+    # starting. This is the single pre-removal relocation call every removal arm below
+    # depends on (Guard 3) — `git worktree remove` is the only removal arm in this loop.
+    if [[ -n "$worktree_path" && -d "$worktree_path" ]] && ! _relocate_run_ledgers "$worktree_path"; then
+      # Ungated stdout, like the other skip lines: `verbose` is false under `claude --bg`.
+      echo "(skip) $branch - run ledger not relocatable: $RUN_LEDGER_WHY"
+      continue
+    fi
+    # SOLEUR-GUARD-RUNLEDGER-END
 
     # Archive spec directory. Backward-compat for legacy pre-#2815 worktrees that
     # created specs at the bare root. New layout commits the spec inside the
