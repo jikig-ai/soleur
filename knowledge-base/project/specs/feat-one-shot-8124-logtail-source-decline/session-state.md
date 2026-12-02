@@ -86,3 +86,14 @@ dedup: 3 raw → 3 unique. Round cap (2) reached; the ship advisor's finding the
 | security seat ended twice before reporting | seat failure | security-sentinel | lead measured the render (Terraform 1.17.2): destroy is `- x = "…" -> null`, so round 3's destroy shape was wrong; fixed in ADR, learning, #13341; fresh security seat re-reads the head |
 
 dedup: 12 raw → 12 unique
+
+### Security seat on ccfdf99936 — dedup ledger
+
+| raw finding | canonical defect key | seat | disposition |
+|---|---|---|---|
+| managed form's flip list omits fed-argument `+` lines | per-form flip list incomplete (unsafe direction) | security-sentinel | fixed: fed-argument lines listed for both forms (ADR, #13341) |
+| "any resource argument it feeds" overclaims | prose-claim: sensitive consumers re-mark | security-sentinel | fixed: "non-sensitive" |
+| drift line appears only when a consumer plans a change | prose-claim: condition | security-sentinel | fixed |
+| measurement note reads as covering provider in-place behaviour | provenance | security-sentinel | fixed: in-place rests on SDKv2 `Computed`-only schema |
+
+dedup: 4 raw → 4 unique
