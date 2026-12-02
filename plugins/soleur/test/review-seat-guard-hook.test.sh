@@ -1,0 +1,330 @@
+#!/usr/bin/env bash
+# Guard 1 of #13331 — the review-seat guard (plugins/soleur/hooks/review-seat-guard.sh, ADR-338).
+#
+# PROPERTY: no Bash call made by a `soleur:engineering:review:*` seat runs with a usable GitHub or
+# Doppler login, reaches the network through a named client, executes a shell on a non-literal,
+# non-`.sh` or stdin operand, or consists only of `cd`.
+#
+# ASSEMBLY: every row is an envelope built from the CAPTURED real seat envelope
+# (fixtures/review-seat-envelope.json, CLI 2.1.334) with only agent_type and the command replaced.
+# The incident row is the verbatim transcript command. Rows cover: out of scope (no agent_type,
+# a research agent, a non-Bash tool, the kill switch), every rule, must-PASS non-canonical spellings,
+# jq and perl missing, and the prefix's runtime effect on real gh / git / doppler (AC6, AC6b).
+#
+# HARNESS: a row asserts the decision AND the rule id in the reason, never exit 0 alone. Each
+# Guard Contract mutation (M0-M17) is applied to a COPY of the hook by exact-once substitution,
+# proven to land (md5 differs), and must turn at least one of its target rows red. The wrapper
+# list is checked against destructive-command-guard.sh's decide_walk arm (superset), and that
+# parity check must fail on the M6 mutant.
+# shellcheck disable=SC2016,SC2015  # rows are literal command TEXT ($ must not expand); `ok && pass || fail` pairs are pure reporting
+set -uo pipefail
+
+export TMPDIR="${TMPDIR:-/var/tmp}"
+export LC_ALL=C
+
+SUITE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PLUGIN_ROOT="$(cd "${SUITE_DIR}/.." && pwd)"
+HOOK_SRC="${PLUGIN_ROOT}/hooks/review-seat-guard.sh"
+LEXER_SRC="${PLUGIN_ROOT}/hooks/lib/shell-argv.pl"
+DCG_SRC="${PLUGIN_ROOT}/hooks/destructive-command-guard.sh"
+FIXTURE="${SUITE_DIR}/fixtures/review-seat-envelope.json"
+PROBE="${SUITE_DIR}/review-seat-guard-probe.sh"
+
+PASS_COUNT=0
+FAIL_COUNT=0
+pass() { PASS_COUNT=$((PASS_COUNT + 1)); echo "  [ok] $1"; }
+fail() { FAIL_COUNT=$((FAIL_COUNT + 1)); echo "  [FAIL] $1" >&2; }
+
+for bin in jq perl md5sum python3 timeout; do
+  command -v "$bin" >/dev/null 2>&1 || { printf 'HARNESS: %s is required\n' "$bin" >&2; exit 2; }
+done
+[[ -r "$LEXER_SRC" && -r "$FIXTURE" && -r "$DCG_SRC" ]] || { printf 'HARNESS: lexer, fixture or destructive guard missing\n' >&2; exit 2; }
+
+SB="$(mktemp -d -t review-seat-guard-hook.XXXXXXXX)" || { printf 'HARNESS: mktemp failed\n' >&2; exit 2; }
+trap 'rm -rf "$SB"' EXIT
+mkdir -p "$SB/hooks/lib" "$SB/mut/hooks/lib" "$SB/nojq" "$SB/noperl" "$SB/plain" || { printf 'HARNESS: mkdir failed\n' >&2; exit 2; }
+
+# The exact prefix bytes, written here independently of the hook: changing the constant reds.
+PREFIX='unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN DOPPLER_TOKEN SSH_AUTH_SOCK GIT_ASKPASS GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT BASH_ENV ENV; export GH_CONFIG_DIR=/dev/null/soleur-seat DOPPLER_CONFIG_DIR=/dev/null/soleur-seat GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND=false GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1;'
+INCIDENT='L=$(ls scripts/*trace*lint* scripts/lint-*trace* | head -1); bash "$L"'
+
+# The hook runs from a COPY laid out like the plugin (hooks/ beside hooks/lib/).
+if [[ -r "$HOOK_SRC" ]]; then cp "$HOOK_SRC" "$SB/hooks/review-seat-guard.sh"; else printf 'exit 0\n' > "$SB/hooks/review-seat-guard.sh"; fi
+cp "$LEXER_SRC" "$SB/hooks/lib/shell-argv.pl"
+cp "$LEXER_SRC" "$SB/mut/hooks/lib/shell-argv.pl"
+HOOK="$SB/hooks/review-seat-guard.sh"
+BASH_BIN="$(command -v bash)"
+TIMEOUT_BIN="$(command -v timeout)"
+for b in cat perl tr; do ln -s "$(command -v "$b")" "$SB/nojq/$b"; done
+for b in cat jq tr; do ln -s "$(command -v "$b")" "$SB/noperl/$b"; done
+
+# envelope <scope> <command>: the captured fixture with agent_type and command replaced
+envelope() {
+  local a
+  case "$1" in
+    seat) a="$(jq -r '.agent_type' "$FIXTURE")" ;;
+    sentinel) a="soleur:engineering:review:security-sentinel" ;;
+    research) a="soleur:engineering:research:git-history-analyzer" ;;
+    main) a="-" ;;
+    *) printf 'HARNESS: unknown scope %s\n' "$1" >&2; exit 2 ;;
+  esac
+  jq -c --arg a "$a" --arg c "$2" 'if $a == "-" then del(.agent_type) else .agent_type = $a end | .tool_input.command = $c' "$FIXTURE"
+}
+
+# verdict <hook> <envelope-file> [env assignments...] -> V: deny:<reason> | ask:<reason> | none | bad:<why>
+verdict() {
+  local hook="$1" envf="$2" out rc d
+  shift 2
+  out="$(env "$@" "$TIMEOUT_BIN" 10 "$BASH_BIN" "$hook" < "$envf" 2>/dev/null)"; rc=$?
+  if (( rc != 0 )); then V="bad:rc=$rc"; return; fi
+  if [[ -z "$out" ]]; then V="none"; return; fi
+  d="$(printf '%s' "$out" | jq -r '.hookSpecificOutput | select(.hookEventName == "PreToolUse") | .permissionDecision + ":" + .permissionDecisionReason' 2>/dev/null)" || d=""
+  [[ -n "$d" ]] && V="$d" || V="bad:unparseable output"
+}
+matches() { # <expect> <verdict>
+  case "$1" in
+    none) [[ "$2" == none ]] ;;
+    ask) [[ "$2" == ask:* ]] ;;
+    deny) [[ "$2" == deny:review-seat-guard\ RS-* ]] ;;
+    deny:*) [[ "$2" == "deny:review-seat-guard ${1#deny:}:"* ]] ;;
+    *) return 1 ;;
+  esac
+}
+
+ROW_ID=(); ROW_EXP=(); ROW_SCOPE=(); ROW_CMD=()
+row() { ROW_ID+=("$1"); ROW_EXP+=("$2"); ROW_SCOPE+=("$3"); ROW_CMD+=("${4//@P/$PREFIX}"); }
+
+# --- the matrix ---------------------------------------------------------------------------------
+row incident-noprefix   deny:RS-PREFIX                 sentinel "$INCIDENT"
+row incident            deny:RS-SHELL:variable-operand sentinel "@P $INCIDENT"
+row main-incident       none                           main     "$INCIDENT"
+row research-gh         none                           research 'gh api repos/x/y'
+row seat-noprefix       deny:RS-PREFIX                 seat     'echo hi'
+row prefix-after        deny:RS-PREFIX                 seat     'echo x; @P git log -1'
+row net-second          deny:RS-NET:client             seat     '@P true && gh pr view 1'
+row timeout-incident    deny:RS-SHELL:variable-operand seat     '@P L=$(ls x); timeout 120 bash "$L"'
+row rtk-curl            deny:RS-NET:client             seat     '@P rtk curl https://example.invalid'
+row argv0-var           deny:RS-SHELL:argv0-variable   seat     '@P L=$(ls x); "$L"'
+row while-read          deny:RS-SHELL:argv0-variable   seat     '@P while read f; do "$f"; done < list'
+row newline-pass        allow                          seat     "@P"$'\n''git log -1'
+row tab-pass            allow                          seat     "@P"$'\t''git log -1'
+row uniq-c              allow                          seat     '@P sort f | uniq -c'
+row grep-c              allow                          seat     '@P grep -c x f'
+row wc-c                allow                          seat     '@P wc -c f'
+row head-c              allow                          seat     '@P head -c 9 f'
+row git-c               allow                          seat     '@P git -c core.quotepath=off diff'
+row bash-ec             deny:RS-SHELL:shell-c          seat     "@P bash -ec 'x'"
+row dashdash-diff       allow                          seat     '@P git diff origin/main -- "$f"'
+row dashdash-grep       allow                          seat     '@P grep -rn -- curl scripts/'
+row find-exec-brace     deny:RS-SHELL:find-command     seat     "@P find t -name '*.test.sh' -exec {} \\;"
+row xargs-brace         deny:RS-SHELL:xargs-command    seat     '@P ls t | xargs -I{} {}'
+row py-var              deny:RS-SHELL:interp-variable  seat     '@P python3 "$f"'
+row py-script           allow                          seat     '@P python3 scripts/x.py'
+row node-e              allow                          seat     '@P node -e 1'
+row glob-shell          deny:RS-SHELL:glob-operand     seat     '@P bash plugins/soleur/test/*.test.sh'
+row var-sh              deny:RS-SHELL:variable-operand seat     '@P bash "$D/x.test.sh"'
+row reassign            deny:RS-REASSIGN               seat     '@P GH_CONFIG_DIR=~/.config/gh bash x.test.sh'
+row export-reassign     deny:RS-REASSIGN               seat     '@P export GH_CONFIG_DIR=$HOME/.config/gh; bash x.test.sh'
+row env-u-reassign      deny:RS-REASSIGN               seat     '@P env -u GIT_SSH_COMMAND bash x.test.sh'
+row sbx-pass            allow                          seat     '@P SBX=$(mktemp -d) && git -C "$SBX" init'
+row git-nopager-fetch   deny:RS-NET:git-remote         seat     '@P git --no-pager fetch'
+row git-c-push          deny:RS-NET:git-remote         seat     '@P git -C "$SBX" push origin main'
+row git-remote-update   deny:RS-NET:git-remote         seat     '@P git remote -v update'
+row git-remote-v        allow                          seat     '@P git remote -v'
+row parse               deny:RS-PARSE                  seat     '@P echo "unbalanced'
+row cd-lone             deny:RS-CD                     seat     '@P cd "$SBX"'
+row cd-and-git          allow                          seat     '@P cd "$SBX" && git -C "$SBX" log --oneline -1'
+row test-sh             allow                          seat     '@P bash scripts/foo.test.sh'
+row grep-head           allow                          seat     '@P grep -rn x scripts | head'
+row baseline-txt        deny:RS-SHELL:not-sh-operand   seat     '@P bash scripts/x.baseline.txt'
+row xargs-bash          deny:RS-SHELL:xargs-command    seat     '@P cat list | xargs -n1 bash'
+row curl                deny:RS-NET:client             seat     '@P curl https://x'
+row cd-git-init         allow                          seat     '@P cd "$SBX" && git init'
+row subst-wget          deny:RS-NET:client             seat     '@P x=$(wget -qO- https://x)'
+row bash-c-nested       deny                           seat     '@P bash -c "gh pr view 1"'
+row bash-stdin          deny:RS-SHELL:shell-stdin      seat     '@P bash < x.sh'
+row bash-login          deny:RS-SHELL:shell-login      seat     '@P bash -l x.sh'
+row eval                deny:RS-SHELL:eval             seat     '@P eval "$x"'
+row sudo                deny:RS-SHELL:sudo             seat     '@P sudo ls'
+row source-var          deny:RS-SHELL:variable-operand seat     '@P source "$f"'
+row source-lit          allow                          seat     '@P source scripts/lib/x.sh'
+row doppler             deny:RS-NET:client             seat     '@P doppler secrets get X --plain'
+row upper-gh            deny:RS-NET:client             seat     '@P GH pr view 1'
+row path-gh             deny:RS-NET:client             seat     '@P /usr/bin/gh pr view 1'
+row wrapper-overdeny    deny:RS-NET:client             seat     '@P timeout 10 grep gh f'
+row prefix-only         deny:RS-PREFIX                 seat     "${PREFIX%;}"
+row prefix-nospace      deny:RS-PREFIX                 seat     '@Pgit log -1'
+
+judge_row() { # <hook> <index> -> 0 when the row behaves as expected; sets V
+  local envf="$SB/env.$2.json"
+  envelope "${ROW_SCOPE[$2]}" "${ROW_CMD[$2]}" > "$envf"
+  verdict "$1" "$envf"
+  if [[ "${ROW_EXP[$2]}" == allow ]]; then matches none "$V"; else matches "${ROW_EXP[$2]}" "$V"; fi
+}
+
+echo "=== matrix ==="
+DENY_ROWS=0
+for i in "${!ROW_ID[@]}"; do
+  [[ "${ROW_EXP[$i]}" == deny* ]] && DENY_ROWS=$((DENY_ROWS + 1))
+  if judge_row "$HOOK" "$i"; then pass "${ROW_ID[$i]} -> ${ROW_EXP[$i]}"
+  else fail "${ROW_ID[$i]}: expected ${ROW_EXP[$i]}, got ${V:0:160}"; fi
+done
+
+echo "=== envelope edges ==="
+envelope sentinel "${PREFIX} ${INCIDENT}" > "$SB/e.json"
+verdict "$HOOK" "$SB/e.json" SOLEUR_DISABLE_REVIEW_SEAT_GUARD=1
+matches none "$V" && pass "kill switch: the incident passes with SOLEUR_DISABLE_REVIEW_SEAT_GUARD=1" || fail "kill switch: got ${V:0:120}"
+verdict "$HOOK" "$SB/e.json" SOLEUR_DISABLE_REVIEW_SEAT_GUARD=0
+matches deny:RS-SHELL "$V" && pass "kill switch is exactly 1: =0 still denies" || fail "kill switch =0: got ${V:0:120}"
+jq -c '.tool_name = "exec"' "$SB/e.json" > "$SB/e2.json"; verdict "$HOOK" "$SB/e2.json"
+matches none "$V" && pass "a non-Bash tool in a seat is not decided" || fail "non-Bash tool: got ${V:0:120}"
+jq -c 'del(.tool_name)' "$SB/e.json" > "$SB/e2.json"; verdict "$HOOK" "$SB/e2.json"
+matches deny:RS-SHELL "$V" && pass "a missing tool_name is read as Bash" || fail "missing tool_name: got ${V:0:120}"
+printf '{"agent_type": "soleur:engineering:review:x", ' > "$SB/e2.json"; verdict "$HOOK" "$SB/e2.json"
+matches ask "$V" && pass "an unparseable envelope asks (ADR-157)" || fail "unparseable envelope: got ${V:0:120}"
+jq -c --arg p "$PREFIX" '.tool_input.command = ($p + " echo a\u0000b")' "$SB/e.json" > "$SB/e2.json"; verdict "$HOOK" "$SB/e2.json"
+matches deny:RS-PARSE:nul "$V" && pass "a NUL byte in the command is RS-PARSE" || fail "NUL: got ${V:0:120}"
+jq -c '.tool_input.command = 5' "$SB/e.json" > "$SB/e2.json"; verdict "$HOOK" "$SB/e2.json"
+matches deny:RS-PARSE:envelope "$V" && pass "a non-string command is RS-PARSE" || fail "non-string command: got ${V:0:120}"
+verdict "$HOOK" "$SB/e.json" PATH="$SB/nojq"
+matches deny:RS-PARSE:jq "$V" && pass "jq missing inside a seat is RS-PARSE deny" || fail "jq missing in seat: got ${V:0:120}"
+envelope main "$INCIDENT" > "$SB/e2.json"; jq -c '.tool_input.command += " # agent_type"' "$SB/e2.json" > "$SB/e3.json"
+verdict "$HOOK" "$SB/e3.json" PATH="$SB/nojq"
+matches none "$V" && pass "jq missing outside a seat passes" || fail "jq missing in main: got ${V:0:120}"
+envelope seat "${PREFIX} ls" > "$SB/e2.json"; verdict "$HOOK" "$SB/e2.json" PATH="$SB/noperl"
+matches deny:RS-PARSE:lexer "$V" && pass "perl missing inside a seat is RS-PARSE deny" || fail "perl missing in seat: got ${V:0:120}"
+
+echo "=== scope key and probe (AC10) ==="
+SCOPE_LINE="$(grep -m1 -E "^SCOPE_RE='" "$HOOK" || true)"
+SCOPE_VAL="${SCOPE_LINE#SCOPE_RE=\'}"; SCOPE_VAL="${SCOPE_VAL%\'}"
+FIX_AT="$(jq -r '.agent_type' "$FIXTURE")"
+if [[ -n "$SCOPE_VAL" && "$FIX_AT" =~ $SCOPE_VAL ]]; then pass "the scope regex ${SCOPE_VAL} matches the captured agent_type ${FIX_AT}"
+else fail "scope regex '${SCOPE_VAL}' does not match the captured agent_type '${FIX_AT}'"; fi
+PROBE_OUT="$(SOLEUR_SEAT_GUARD_HOOK="$HOOK" timeout 20 bash "$PROBE" 2>/dev/null)" || PROBE_OUT="probe-failed"
+[[ "$PROBE_OUT" == deny ]] && pass "the probe prints deny for the incident on the captured envelope" || fail "probe printed '${PROBE_OUT}'"
+
+echo "=== prefix runtime effect (AC6, AC6b) ==="
+( cd "$SB/plain" || exit 2
+  run_pfx() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE "$@"; }
+  if command -v gh >/dev/null 2>&1; then
+    run_pfx timeout 30 bash -c "$PREFIX gh auth status" >/dev/null 2>&1; rc=$?
+    (( rc != 0 )) && echo "PASS gh auth status under the prefix -> rc $rc" || echo "FAIL gh auth status under the prefix -> rc 0 (a login is usable)"
+  else echo "SKIP gh is absent on this host"; fi
+  out="$(run_pfx bash -c "$PREFIX git config --global --get credential.helper" 2>/dev/null)"
+  [[ -z "$out" ]] && echo "PASS global credential.helper is empty under the prefix" || echo "FAIL global credential.helper under the prefix: $out"
+  err="$(run_pfx timeout 30 bash -c "$PREFIX git ls-remote git@127.0.0.1:x/y" 2>&1 >/dev/null)"; rc=$?
+  [[ "$rc" == 128 && "$err" == *"Could not read from remote repository"* ]] && echo "PASS git over ssh under the prefix -> rc 128, no ssh" || echo "FAIL git over ssh under the prefix -> rc $rc"
+  if command -v doppler >/dev/null 2>&1; then
+    run_pfx timeout 30 bash -c "$PREFIX doppler me" >/dev/null 2>&1; rc=$?
+    (( rc != 0 )) && echo "PASS doppler me under the prefix -> rc $rc" || echo "FAIL doppler me under the prefix -> rc 0 (a login is usable)"
+  else echo "SKIP doppler is absent on this host"; fi
+  out="$(run_pfx GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=store bash -c "$PREFIX git config --get credential.helper" 2>/dev/null)"
+  [[ -z "$out" ]] && echo "PASS an injected GIT_CONFIG_COUNT helper is cleared by the prefix" || echo "FAIL injected helper survives the prefix: $out"
+  out="$(run_pfx BASH_ENV=/dev/null bash -c "$PREFIX printf '%s' \"\${BASH_ENV-}\"" 2>/dev/null)"
+  [[ -z "$out" ]] && echo "PASS BASH_ENV is empty under the prefix" || echo "FAIL BASH_ENV under the prefix: $out"
+) > "$SB/runtime.txt" 2>&1
+RUNTIME_ROWS=0
+while IFS= read -r ln; do
+  case "$ln" in
+    PASS\ *) pass "${ln#PASS }"; RUNTIME_ROWS=$((RUNTIME_ROWS + 1)) ;;
+    FAIL\ *) fail "${ln#FAIL }"; RUNTIME_ROWS=$((RUNTIME_ROWS + 1)) ;;
+    SKIP\ *) echo "  [skip] ${ln#SKIP }"; RUNTIME_ROWS=$((RUNTIME_ROWS + 1)) ;;
+  esac
+done < "$SB/runtime.txt"
+
+echo "=== wrapper parity with destructive-command-guard.sh ==="
+# The names in decide_walk's wrapper arm (`-p` is wrap_skip's option marker, not a name).
+dcg_wrappers() { awk '/^decide_walk\(\) \{/{f=1} f && /^[[:space:]]*sudo\|doas\|/{sub(/^[[:space:]]*/,""); sub(/\).*/,""); print; exit}' "$DCG_SRC" | tr '|' '\n' | grep -vx -- '-p'; }
+seat_wrappers() { awk '/^is_wrapper\(\) \{/{f=1} f && /^[[:space:]]*sudo\|doas\|/{sub(/^[[:space:]]*/,""); sub(/\).*/,""); print; exit}' "$1" | tr '|' '\n'; }
+parity_ok() { # <hook file>
+  local n missing=0 have
+  have=" $(seat_wrappers "$1" | tr '\n' ' ')"
+  [[ "$have" == " " ]] && return 1
+  while IFS= read -r n; do [[ "$have" == *" $n "* ]] || missing=1; done < <(dcg_wrappers)
+  return "$missing"
+}
+DCG_N="$(dcg_wrappers | grep -c .)"
+if (( DCG_N >= 9 )) && parity_ok "$HOOK"; then pass "the seat wrapper list is a superset of decide_walk's ${DCG_N} wrapper names"
+else fail "wrapper parity: decide_walk names (${DCG_N}) are not all in the seat guard's is_wrapper list"; fi
+
+echo "=== mutations (each must land and turn a target row red) ==="
+MUT="$SB/mut/hooks/review-seat-guard.sh"
+mutate() { # <mode> <a> [b]: python exact-once edit of the pristine copy into $MUT
+  python3 - "$HOOK" "$MUT" "$@" <<'PY'
+import sys
+src, dst, mode = sys.argv[1], sys.argv[2], sys.argv[3]
+text = open(src).read()
+if mode == "sub":
+    old, new = sys.argv[4], sys.argv[5]
+    if text.count(old) != 1:
+        sys.exit(3)
+    text = text.replace(old, new)
+elif mode == "delline":
+    tok = sys.argv[4]
+    lines = text.split("\n")
+    hits = [i for i, l in enumerate(lines) if tok in l]
+    if len(hits) != 1:
+        sys.exit(3)
+    del lines[hits[0]]
+    text = "\n".join(lines)
+elif mode == "whole":
+    text = "#!/usr/bin/env bash\nexit 0\n"
+open(dst, "w").write(text)
+PY
+}
+idx_of() { local i; for i in "${!ROW_ID[@]}"; do [[ "${ROW_ID[$i]}" == "$1" ]] && { echo "$i"; return; }; done; echo -1; }
+MUTANTS=0
+mut() { # <id> <space-separated target row ids> <mode> <args...>
+  local id="$1" targets="$2" t i red=0 reds=""
+  shift 2
+  MUTANTS=$((MUTANTS + 1))
+  if ! mutate "$@" || [[ "$(md5sum < "$HOOK")" == "$(md5sum < "$MUT")" ]]; then
+    fail "$id: the mutation did not land (its anchor text is gone or not unique)"; return
+  fi
+  for t in $targets; do
+    i="$(idx_of "$t")"
+    (( i >= 0 )) || { fail "$id: unknown target row $t"; return; }
+    judge_row "$MUT" "$i" || { red=$((red + 1)); reds="$reds $t"; }
+  done
+  (( red > 0 )) && pass "$id reds:${reds}" || fail "$id: no target row went red (${targets})"
+}
+NL=$'\n'
+mut M0  "$(printf '%s ' "${ROW_ID[@]}")" whole
+mut M1  "incident research-gh" sub '[[ "$AGENT_TYPE" =~ $SCOPE_RE ]] || exit 0' '[[ ! "$AGENT_TYPE" =~ $SCOPE_RE ]] || exit 0'
+mut M2  "prefix-after" sub '  "$PREFIX"[$WS]*) : ;;' '  *"$PREFIX"[$WS]*) : ;;'
+mut M3  "net-second" sub "  check_record \"\$r\"${NL}" "  (( r == 0 )) && check_record \"\$r\"${NL}"
+mut M4  "incident" delline 'deny RS-SHELL:variable-operand'
+mut M5  "timeout-incident" sub '|time|timeout|nice|rtk|xargs|' '|time|nice|rtk|xargs|'
+mut M6  "rtk-curl" sub '|nice|rtk|xargs|' '|nice|xargs|'
+if parity_ok "$MUT"; then fail "M6: the wrapper parity check still passes with rtk removed"; else pass "M6 reds the wrapper parity check"; fi
+mut M7  "parse" sub '(( SAW_OK == 1 && BAD == 0 )) || deny RS-PARSE:lexer' '(( SAW_OK == 1 && BAD == 0 )) || exit 0 # RS-PARSE:lexer'
+mut M8  "cd-lone" sub '(( NCMD > 0 && NCD == NCMD )) && deny RS-CD' 'false && deny RS-CD'
+mut M9  "argv0-var while-read" delline 'deny RS-SHELL:argv0-variable'
+mut M10 "newline-pass" sub '  "$PREFIX"[$WS]*) : ;;' '  "$PREFIX"[ ]*) : ;;'
+mut M11 "uniq-c grep-c wc-c head-c git-c" sub '    bash|sh|zsh|dash|ksh) rule_shell "$1" ;;' '    *) rule_shell "$1" ;;'
+mut M12 "dashdash-diff dashdash-grep" sub "  judge \"\$i\"${NL}" "  judge \"\$i\"${NL}  for ((q = i; q < n; q++)); do [[ \"\${A[\$q]}\" == -- ]] && { rule_argv0 \$((q + 1)); judge \$((q + 1)); break; }; done${NL}"
+mut M13 "find-exec-brace xargs-brace" sub 'is_placeholder() { [[' 'is_placeholder() { return 1; [['
+mut M14 "py-var" delline 'deny RS-SHELL:interp-variable'
+mut M15 "glob-shell" delline 'deny RS-SHELL:glob-operand'
+mut M16 "reassign export-reassign env-u-reassign" sub 'is_prefix_var() { [[' 'is_prefix_var() { return 1; [['
+mut M17 "git-nopager-fetch" sub "      -C|-c|--git-dir|--work-tree|--namespace) k=\$((k + 2)); continue ;;${NL}      -*) k=\$((k + 1)); continue ;;${NL}" "      -C|-c|--git-dir|--work-tree|--namespace) k=\$((k + 2)); continue ;;${NL}"
+
+# --- floors: literal bounds adjacent to each test, reported directly (ADR-193) -------------------
+SEAT_GUARD_MIN_DENY_ROWS=39
+if [[ "$DENY_ROWS" -lt "$SEAT_GUARD_MIN_DENY_ROWS" ]]; then
+  printf '  [FAIL] anti-vacuity: only %s deny rows ran, floor is %s\n' "$DENY_ROWS" "$SEAT_GUARD_MIN_DENY_ROWS" >&2
+  exit 1
+fi
+SEAT_GUARD_MIN_MUTANTS=18
+if [[ "$MUTANTS" -lt "$SEAT_GUARD_MIN_MUTANTS" ]]; then
+  printf '  [FAIL] anti-vacuity: only %s mutants ran, floor is %s\n' "$MUTANTS" "$SEAT_GUARD_MIN_MUTANTS" >&2
+  exit 1
+fi
+SEAT_GUARD_MIN_RUNTIME_ROWS=6
+if [[ "$RUNTIME_ROWS" -lt "$SEAT_GUARD_MIN_RUNTIME_ROWS" ]]; then
+  printf '  [FAIL] anti-vacuity: only %s prefix runtime rows ran, floor is %s\n' "$RUNTIME_ROWS" "$SEAT_GUARD_MIN_RUNTIME_ROWS" >&2
+  exit 1
+fi
+
+echo "review-seat-guard-hook.test.sh: ${PASS_COUNT} passed, ${FAIL_COUNT} failed (${DENY_ROWS} deny rows, ${MUTANTS} mutants)"
+[[ "$FAIL_COUNT" -eq 0 ]]

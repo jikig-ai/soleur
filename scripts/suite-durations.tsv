@@ -2,7 +2,7 @@
 # group=light
 # generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
 # default-weight-ms=1532
-# generated-at=2026-12-02T19:43:19Z
+# generated-at=2026-12-02T20:36:52Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=d8179c4f4c389f9b127336b4cfec95e3c6ae7c68bd15595190cb508650edfd52
 .claude/hooks/agent-token-tee.test.sh	6648	measured
@@ -318,6 +318,7 @@ plugins/soleur/test/reusable-release-degraded-pointer.test.sh	120	measured
 plugins/soleur/test/reusable-release-idempotency.test.sh	3374	measured
 plugins/soleur/test/reusable-release-push-failed-marker.test.sh	2543	measured
 plugins/soleur/test/reusable-release-zot-mirror-retry.test.sh	802	measured
+plugins/soleur/test/review-seat-guard-hook.test.sh	1532	floor
 plugins/soleur/test/roadmap-reconcile.test.sh	6244	measured
 plugins/soleur/test/rtk-grammar-parity.test.sh	92	measured
 plugins/soleur/test/schedule-skill-once.test.sh	56	measured
