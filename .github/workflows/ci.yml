@@ -1744,6 +1744,21 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Validate mutation matrix shape
+        env:
+          MATRIX_BATTERY: ${{ matrix.battery }}
+          MATRIX_ROWS: ${{ matrix.rows }}
+        run: |
+          set -euo pipefail
+          if [ "$MATRIX_BATTERY" = approval-guard1-mutation ] && [ -z "$MATRIX_ROWS" ]; then
+            echo "::error::approval-guard1-mutation matrix child carries no --rows arm; refusing an unflagged authoritative battery"
+            exit 2
+          fi
+          if [ "$MATRIX_BATTERY" != approval-guard1-mutation ] && [ -n "$MATRIX_ROWS" ]; then
+            echo "::error::unsplit mutation battery $MATRIX_BATTERY carries rows=$MATRIX_ROWS; refusing partial coverage"
+            exit 2
+          fi
+
       # In-job applicability classifier (#12717), the shard-totality shape: a pull request whose diff is only
       # markdown under knowledge-base/ or at the repo root cannot reach these batteries' mutation subjects, so the
       # expensive setup and battery steps are skipped while every matrix child stays present and green. The verdict is
