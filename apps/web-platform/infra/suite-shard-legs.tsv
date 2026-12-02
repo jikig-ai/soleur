@@ -3,7 +3,7 @@
 # generated-from-run=incremental
 # generated-from-runs=incremental
 # default-weight-ms=4000
-# generated-at=2026-11-28T09:55:36Z
+# generated-at=2026-12-02T16:52:44Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --group infra --incremental --write   # suite added/removed; --group infra --runs 5 --write rebalances
 # runner: apps/web-platform/infra/run-registered-suites.sh manifest/hashing assignment (untabled labels hash-fallback)
@@ -192,6 +192,7 @@ apps/web-platform/infra/web-private-nic-guard.test.sh	3
 apps/web-platform/infra/web-probes-token-rotation.test.sh	1
 apps/web-platform/infra/web-zot-consumer-probe.test.sh	4
 apps/web-platform/infra/webhook-doppler-token-reread.test.sh	4
+apps/web-platform/infra/webhook-dual-secret-render.test.sh	2
 apps/web-platform/infra/workspaces-boot-unlock.test.sh	4
 apps/web-platform/infra/workspaces-luks-cutover-workflow.test.sh	1
 apps/web-platform/infra/workspaces-luks-freeze.test.sh	4

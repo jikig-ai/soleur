@@ -306,6 +306,11 @@ describe("Trigger array and server.tf are in sync (path-glob verification)", () 
     }
     const localsBody = localsBlockMatch[1];
 
+    // The credential-bearing render itself must never be a trigger input: it
+    // would place live HMAC material in Terraform state. Only the keyless
+    // sentinel renders and the scalar generation may key re-delivery.
+    expect(inner).not.toMatch(/\blocal\.hooks_json\b/);
+
     const localNames = Array.from(inner.matchAll(/\blocal\.([A-Za-z0-9_]+)\b/g)).map(
       (m) => m[1],
     );
