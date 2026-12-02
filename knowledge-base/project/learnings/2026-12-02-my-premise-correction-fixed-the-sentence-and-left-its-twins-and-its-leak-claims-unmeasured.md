@@ -24,8 +24,11 @@ italic note the brief named. The review panel (5 of 5 seats) found two classes:
    data-source path to plan text was also missing: a data source's token loses the
    variable's `sensitive = true` mark, so any resource argument it feeds prints it.
    Finally, the "would flip" line said one redaction chokepoint flips both forms.
-   It flips only the managed resource, because a data source still writes the
-   token unflagged to state and `show -json`.
+   The review fix said it flips only the managed resource. That was also
+   unmeasured: the destroy line (`- token = "…"`) and a data source's
+   consuming-argument lines are not `->` lines, so a `->`-only chokepoint flips
+   neither form. The advisor consult at ship caught it, and fix round 3 rewrote
+   the line per form.
 2. **Stale twins.** The premise was also stated or relied on in ADR-198's Status
    block, §Alternatives, and the rotation-procedure label. It was in ADR-218's
    References ("#8124 deferral", "stale premise, owned by #8124") and in
@@ -40,8 +43,9 @@ Review commit fdaaeaedae:
 - Rewrote "Why decline" as a per-plan-action list: destroy, replace, drift,
   create, and in-place change to another attribute. Added the data-source path
   through a consuming argument.
-- Split "Would flip": the Sensitive release flips both forms, and a `->`-aware
-  chokepoint flips the managed resource only.
+- Split "Would flip": the Sensitive release flips both forms. A chokepoint
+  flips a form only if it masks every plan-text line of that form (corrected at
+  fix round 3; the first split claimed `->` alone flips the managed resource).
 - Added a Status amendment, `related_adrs += ADR-218`, a superseded marker under
   §Alternatives, and a "false when written" clause in the italic note.
 - Updated ADR-218's References. inngest.tf now gates migration on #13341 and

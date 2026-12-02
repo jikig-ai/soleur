@@ -56,3 +56,14 @@ dedup: 8 raw → 8 unique
 | ledger header names 98b84fa9cc as fix commit | ledger accuracy | code-quality-analyst | fixed |
 
 dedup: 3 raw → 3 unique. Round cap (2) reached; no further rounds.
+
+### Fix round 3 (advisor consult at ship Phase 5.5) — escalates to the class panel
+
+| raw finding | canonical defect key | source | disposition |
+|---|---|---|---|
+| "Would flip": `->`-only chokepoint claimed to flip the managed form | prose-claim: per-form flip unmeasured | advisor | fixed: per-form rule; `->`-only flips neither |
+| "carries `prevent_destroy`" stated as fact for a resource that does not exist | prose-claim: tense | advisor | fixed: conditional |
+| learning restates the old flip claim (2 sites) | stale twin of the above | lead sweep | fixed |
+| AC10/AC11 unchecked | AC bookkeeping | advisor | ticked (AC11 amendment already present) |
+| runbooks outside sweep | sweep scope | advisor | checked: betterstack-log-query.md:23 is accurate; rung2 runbook has no provider premise |
+| #13157 guard is procedural / AC12 red disposition | merge procedure | advisor | PR body: clean squash body checked at arm; AC12 red → investigate, never re-run blind |

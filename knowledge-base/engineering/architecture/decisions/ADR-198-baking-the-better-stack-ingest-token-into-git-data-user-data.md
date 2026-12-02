@@ -593,9 +593,12 @@ the 2026-09-03 addendum stays current: its label "until a provider exists" now m
 are unchanged.
 
 **Would flip.** A logtail release that marks `token` Sensitive (tracked at #13341) flips both forms.
-One enforced redaction chokepoint that covers `->` values would flip only a managed
-`logtail_source`: a data source's token would still sit unflagged in state and in
-`terraform show -json`. A managed `logtail_source` resource carries `prevent_destroy`.
+An enforced redaction chokepoint flips a form only if it masks every plan-text line listed under
+"Why decline" for that form: for the managed resource, the destroy line (`- token = "…"`) and the
+replace and drift `->` lines; for the data source, every line of a resource argument it feeds. A
+chokepoint that masks only `->` values flips neither form. In both forms the token also sits
+unflagged in state and in `terraform show -json`. If a managed `logtail_source` is ever adopted,
+it must carry `prevent_destroy`.
 
 **What #13157 still needs.** The bastion's own Logs source (#13157, which must land before #12867)
 follows the mint pattern this addendum keeps, and no Terraform resource is added for it. Its mint (a
