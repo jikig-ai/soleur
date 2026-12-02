@@ -24,9 +24,11 @@ after #13208 landed and a fresh drift run read clean.
 Separately, `guards-ruleset` (kb-archive member) went red because the plan and spec sat at live
 paths. Archiving them added a commit after the ack commit. I believed the `[ack-destroy]` line had
 to sit in the LAST commit, so the ack commit was dropped, the plan re-run (same 11 rows), and the
-ack re-made on top. That redo was not needed: the apply workflow scans the own-line token across
-the head and every `event.commits` message (`ALL_MSGS`; "The ack can sit below the tip when the
-merge queue coalesces"), so an ack below the archive commit would have counted.
+ack re-made on top. That redo was not needed: the merge queue squashes and the repo sets
+`squash_merge_commit_message: COMMIT_MESSAGES`, so every branch commit's message lands in the one
+squash commit body the apply workflow reads (main `3facacb34d` carries `[ack-destroy]` alone on
+body line 191, below the archive commit's `* chore(kb): archive …` line). An ack in the body of a
+commit below the archive commit would have counted the same way.
 
 ## Solution
 
@@ -35,7 +37,9 @@ merge queue coalesces"), so an ack below the archive commit would have counted.
   `knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-job-rationale.md`
   beside the kill-switch / ack paragraphs.
 - Archive KB artifacts before authoring the ack commit, so the kb-archive guard is green before the
-  ack exists (ordering for the guard, not for the ack: the ack may sit at any depth of the push).
+  ack exists (ordering for the guard, not for the ack: the ack may sit in any branch commit, as a
+  body line of its own, never as a subject — a subject becomes `* [ack-destroy]` in the squash
+  body and fails the own-line anchor).
 - Verified end state: apply run 46827849223 `0 added, 0 changed, 2 destroyed`; vendor reads
   892368=200, 905828=404, alert 2988798454 absent from the fully paginated `/api/v2/alerts`;
   incident 1054716397 auto-resolved.
@@ -69,10 +73,11 @@ is invisible in a prose verdict.
    **Prevention:** none needed (hook did its job).
 6. **A CronCreate durable-reminder hook fired on a session-scoped resume.** — Recovery: gate
    override comment. — **Prevention:** none needed (correct use of the override path).
-7. **Wrong premise: "`[ack-destroy]` must be in the LAST commit."** — The workflow reads every
-   commit message in the push, so the ack redo in item 2 was unnecessary work. — **Prevention:**
-   before re-authoring a token commit, read the scan in `apply-web-platform-infra.yml` (`ALL_MSGS`)
-   rather than recalling it.
+7. **Wrong premise: "`[ack-destroy]` must be in the LAST commit."** — The queue squashes with
+   `COMMIT_MESSAGES`, so every branch commit's body reaches the message the workflow reads, and the
+   ack redo in item 2 was unnecessary work. — **Prevention:** before re-authoring a token commit,
+   read the repo's squash setting (`gh api repos/jikig-ai/soleur --jq .squash_merge_commit_message`)
+   and the scan in `apply-web-platform-infra.yml` (`ALL_MSGS`) rather than recalling either.
 
 ## Tags
 
