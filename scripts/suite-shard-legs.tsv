@@ -2,8 +2,8 @@
 # n=12
 # generated-from-run=incremental
 # generated-from-runs=incremental
-# default-weight-ms=1532
-# generated-at=2026-12-02T11:42:45Z
+# default-weight-ms=1535
+# generated-at=2026-12-02T13:49:14Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
 # runner: scripts/test-all.sh `_shard_selects` (untabled labels hash-fallback)
@@ -266,6 +266,7 @@ plugins/soleur/test/kb-caches-untracked.test.sh	4
 plugins/soleur/test/kb-search-lockstep.test.sh	10
 plugins/soleur/test/kb-search-support-path.test.sh	9
 plugins/soleur/test/kb-semantic-guards.test.sh	12
+plugins/soleur/test/kb-semantic-stage2.test.sh	2
 plugins/soleur/test/lane-frontmatter.test.sh	2
 plugins/soleur/test/lefthook-bun-test-merge-skip.test.sh	8
 plugins/soleur/test/lefthook-typecheck-heap.test.sh	9

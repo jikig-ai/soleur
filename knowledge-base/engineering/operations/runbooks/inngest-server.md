@@ -1916,7 +1916,7 @@ Measured from the repository's own records on 2026-10-18 (no estimate is used wh
   missed ticks by hand.
 - **Event sends during the window.** `sendInngestWithRetry` makes three attempts with 0.5 s then 1 s backoff, then throws
   (`apps/web-platform/server/inngest/send-with-retry.ts`). What each caller does with the throw (code read 2026-10-18):
-  GitHub-push and Resend-inbound webhooks release their dedup row and return 500 so the sender redelivers; `schedule-reminder` returns
+  GitHub-push and Resend-inbound webhooks release their dedup row and return 500 so a redelivery is processed (GitHub does not redeliver by itself, so an agent lists the failed deliveries and the operator authorizes the redelivery: recipe in `origin-tls-strict-flip.md`); `schedule-reminder` returns
   the retryable 503 only for connection refusal today (this PR extends it to timeouts and TLS causes), and otherwise 502, so the
   caller must re-arm; the dashboard send path returns the retryable 503 `enqueue_unavailable` (`Retry-After: 5`) after a bounded retry, keeps the draft and the approval row, and a founder re-click replays the same event id (`agent-spawn-<actionSendId>`) for up to 23 hours (#10543, fixed in PR #11208); an approval older than 23 hours is archived and abandoned, and the sweeper that would re-dispatch it is tracked as #11211; the Stripe `invoice.payment_failed` route releases the dedup row and returns 500 so Stripe redelivers (`apps/web-platform/app/api/webhooks/stripe/route.ts`, `op: inngest-send-payment-failed`; #10542, closed 2026-10-20), so a failed send in the window is retried by Stripe within its retry window (not measured). The quiesce op below covers reminder arming only, so it does not stop a dashboard send; #10543 fixed was a hard precondition of any replace go, as the terminator-journal change (PR #10975) records, and a send that fails during the replace window now surfaces a 503 the founder can re-click rather than a silently archived draft.
 - **Window controls:** a low-traffic dispatch; the `cutover-inngest.yml` quiesce op; and a replay check afterwards (rows in
@@ -2384,7 +2384,7 @@ Inngest CLI version is pinned in `apps/web-platform/infra/inngest.tf` `locals` b
    see `apps/web-platform/infra/inngest-cli.provenance.md` § Bump procedure, step 7. Only
    an in-place redeploy of an already-running server enters that block: it waits a
    `DRAIN_SLEEP_SEC` settle delay, replaces the binary and restarts the unit.
-   Nothing pauses, drains or resumes (no such CLI verb exists, #9219); in-flight
+   Nothing pauses, drains or resumes (no `inngest pause`/`resume` verb exists, #9219); in-flight
    step dispatches are interrupted at the restart. The success-path `upgrade …`
    log lines stay on the host, so confirm an upgrade through the release verify
    step, not by searching Better Stack.
@@ -2666,7 +2666,7 @@ registry query failed), or the field missing. Leg B is the same field row on the
 belongs to the probe heartbeat `betteruptime_heartbeat.inngest_server_probe` ([Arming the probe heartbeat (#9703)](#arming-the-probe-heartbeat-9703)).
 The first probe after a replace is under the uptime floor and stays quiet. `uptime_s=unknown` reads 0 and stays quiet.
 A **stale non-zero** registry does not page: the registry persists in Postgres across a replace, so a broken poll most
-likely still shows the old count. Since probe_schema=10 the same probe row shows it as `sdk_sync=error`, and
+likely still shows the old count. Since probe_schema=10 the same probe row shows it as `sdk_sync=error` after a boot (a healthy row is not re-polled later, #12787), and
 `sdk_app_url` names which poll fails (values: [Post-replace checks](#public-sdk_url-poll-10538-remedy-c)). Paging on it is
 deferred (#12742 ruling 3), so it is read during triage, not alerted.
 
@@ -2780,7 +2780,7 @@ measured 2026-11-19 with doppler CLI on `prd_terraform`: both arrive set, exit 0
 
 **Residuals.** The predicate's residuals are in the script header. One belongs to the dispatch, not the script: the
 preflight is a one-time read at dispatch, so a later dashboard flip is caught only by
-`.github/workflows/scheduled-terraform-drift.yml`, and the server keeps polling every 60 s for the life of the host.
+`.github/workflows/scheduled-terraform-drift.yml`, and the server keeps re-pinging errored rows every 60 s for the life of the host.
 
 <!-- lint-infra-ignore start: describes the pre-existing OPERATOR_APPLIED_EXCLUSIONS break-glass (a local untargeted apply the HALT messages print); owner-reserved recovery, not a prescribed agent step -->
 **The ungated path.** A local, untargeted `terraform apply` (the OPERATOR_APPLIED_EXCLUSIONS break-glass) plans a replace of
@@ -2789,7 +2789,7 @@ any refusal; if the plan replaces the Inngest host and you did not mean to, `-ta
 <!-- lint-infra-ignore end -->
 
 **Every public-sdk_url boot carries three risks**: a stale non-zero registry the registry-empty alert cannot see, the #7228
-first-sync double-fire, and a stale private-URL app row that keeps the plaintext poll alive. They apply to an emergency
+first-sync double-fire, and a stale private-URL app row that keeps the plaintext poll alive while it errors. They apply to an emergency
 replace or birth too, not only the owner's planned window: after any such boot, read the first post-boot run of each cron
 function for a duplicate (two runs inside one schedule slot) before declaring recovery. Since probe_schema=10 the first and
 third risks are readable in the `SOLEUR_INNGEST_SERVER_PROBE` row (below), once a schema-10 host serves.
@@ -2802,8 +2802,9 @@ third risks are readable in the `SOLEUR_INNGEST_SERVER_PROBE` row (below), once 
   `sdk_app_url`). `registry_fns` is a positive integer
   once `uptime_s` passes 900 (the alert above pages otherwise).
 - If the registry is empty, re-register with the explicit `PUT https://app.soleur.ai/api/inngest` (step 4 above).
-- The stored app `url` rows: Inngest v1.45.1 `pollSDKs` pings EVERY stored `app.Url`, not only the `--sdk-url` seed, so a
-  surviving private-URL row would keep the plaintext poll alive after the replace. Leg 2 (and item 4) passes only when the
+- The stored app `url` rows: Inngest `pollSDKs` walks EVERY stored `app.Url`, not only the `--sdk-url` seed. It re-pings a row
+  only while that row carries an error, plus the boot pings per `--sdk-url` (1 PUT on v1.45.1, 2 on v1.53.0; #12787), so a surviving
+  private-URL row would send a plaintext poll after the replace whenever it errors. Leg 2 (and item 4) passes only when the
   row shows `sdk_sync=ok` and `sdk_app_url` is exactly one entry, `https://app.soleur.ai/api/inngest!ok`. Any other entry
   means the private row survives. This is read, not paged (deferred, #12742). Truncation residual: `logger` cuts the row's
   tail past 1024 B, and a row whose `redis_key_patterns` is near its 400 B cap can exceed that; a cut at an entry boundary
@@ -2812,8 +2813,8 @@ third risks are readable in the `SOLEUR_INNGEST_SERVER_PROBE` row (below), once 
 
   | Field | Value | Meaning |
   |---|---|---|
-  | `sdk_sync` | `ok` | Every registered app's last poll succeeded. |
-  | `sdk_sync` | `error` | At least one app's last poll failed; `sdk_app_url` says which. |
+  | `sdk_sync` | `ok` | No registered app row carries an error. A healthy row is not re-polled, so an outage after registration stays `ok` (#12787). |
+  | `sdk_sync` | `error` | At least one app row carries an error: its last poll failed, or it holds the boot `unreachable` placeholder; `sdk_app_url` says which. |
   | `sdk_sync` | `no_apps` | The server lists no apps at all (measured). |
   | both | `__UNREADABLE__` | The question applied and could not be answered (not serving, no jq, a non-200 or partial GQL answer, drift). Never a pass. |
   | both | `n/a` | The web host's row; the question does not apply there. |
@@ -2825,7 +2826,7 @@ third risks are readable in the `SOLEUR_INNGEST_SERVER_PROBE` row (below), once 
 - Watch the #7228 double-fire probe after the replace: the sync checksum includes the URL, so the first sync is not
   deduplicated.
 - Mixed-build residual (ADR-100 Decision 1 amendment): while web-2 serves (it is drained since #12983; a sync can still reach it
-  on the paths ADR-068 addendum 2026-11-29 names), each 60 s sync may land on either host; during a rolling deploy with mixed builds, consecutive syncs can alternate between two function/cron sets.
+  on the paths ADR-068 addendum 2026-11-29 names), each sync may land on either host; during a rolling deploy with mixed builds, consecutive syncs can alternate between two function/cron sets.
   Bounded by the deploy window (same last-writer shape as the app's boot `PUT`); read `registry_fns` again after the deploy
   finishes, not during it.
 
