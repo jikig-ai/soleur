@@ -108,7 +108,7 @@ echo "=== lb-weight-gate.sh test suite (rebuilt #6575 / ADR-143 D3) ==="
 # §0 — TOP-GUARD (ADR-143 D3): the serving-weight polarity fix.
 # =============================================================================
 
-# 0a. THE #6575-FLAW FIX: the correct out-of-band standby state — web-2 weight==0, NOT in the
+# 0a. THE #6575-FLAW FIX: the correct non-serving standby state — web-2 weight==0, NOT in the
 #     serving rotation — PASSES, even with NO valid flip-time roster/relay env at all (proving the
 #     short-circuit runs BEFORE Condition A/B). A correct pre-flip config CAN pass this gate.
 reset_def

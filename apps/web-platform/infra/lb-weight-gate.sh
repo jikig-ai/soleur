@@ -8,13 +8,17 @@
 # intended caller) must invoke the wrapper, never this file directly; the wrapper's test carries a
 # census that fails if any other script does. The remaining gate environment stays the orchestrator's.
 #
-# WHY THIS EXISTS. web-2 has been a weight-0 member of Cloudflare pool `web-1` since 2026-12-02T15:42:35Z
-# (run 46917580092, #12983): health-checked, and at weight 0, which Cloudflare documents as no pool traffic
+# WHY THIS EXISTS. As of 2026-12-02, web-2 is a weight-0 member of the Soleur-account Cloudflare pool `web-1`
+# (joined 2026-12-02T15:42:35Z, run 46917580092, #12983; an earlier membership on the legacy account ended
+# 2026-11-18T16:23:52Z): health-checked, and at weight 0, which Cloudflare documents as no pool traffic
 # (what weight 0 does not promise: ADR-068 addendum 2026-11-29). A request routed to web-2 before the
 # ADR-068 Phase-3 flip hits the empty /workspaces (the sole copy is web-1's volume) = the "workspace-gone"
 # single-user incident. The gate refuses a serving weight above 0, or serving-rotation membership, unless
 # Conditions A and B hold; it does not refuse pool membership at weight 0. In this file "pooling" and
 # "being pooled" mean putting web-2 into serving (weight above 0 or in rotation), never weight-0 membership.
+# CALLERS (2026-12-02). The only live caller, through the wrapper, is cf-lb-overlay.yml ga-pool-update
+# mode=serve, which always passes weight 1 and rotation web-1,web-2, so it never takes the PASS branch; the
+# weight-0 join (ga-overlay, run 46917580092) and ga-pool-update mode=drain do not invoke this gate.
 #
 # THE #6575 DELETION FLAW, AND THE FIX (ADR-143 D3). The original gate REQUIRED web-2 in the
 # SOLEUR_HOST_ROSTER as its FIRST assertion, so after web-2 retired (#6538) a *correct* config
@@ -32,13 +36,16 @@
 # MUST satisfy a SEPARATE on-host runtime-bind probe (ADR-068 §(c)(3) /internal/readyz) before any
 # weight flip. Exit 0 is NEVER weight-flip authorization by itself.
 #
-# The COMMITTED-CONFIG serving-weight assertion (dns.tf resolves to exactly one web-1 app record, the
-# tunnel connector predicate excludes web-2, no cloudflare_load_balancer pools web-2 at weight>0) is
+# The COMMITTED-CONFIG serving-weight assertion (dns.tf resolves to exactly one web-1 app record; the
+# single tunnel connector is web-2's and carries management-plane ingress only, no app.soleur.ai weight;
+# every cloudflare_load_balancer origin for web-2 is weighted 0 or by the gated web-2 weight variable, default 0) is
 # Condition C in lb-weight-gate.test.sh — the regression guard over the committed tree, kept out of
 # this env-driven runtime gate so the two never drift (ADR-143 D3 / CTO ruling 2b). SCOPE CAVEATS:
 # (1) it covers only LITERAL committed HCL — it cannot observe a manual Cloudflare-dashboard LB-weight
-# change or DNS repoint (runtime state); the LB exists since 2026-12-02 (#12983), so "web-2 serving
-# weight/DNS managed only via Terraform, drift-detected" is owed now. (2) it runs in the
+# change or DNS repoint (runtime state). The LB exists since 2026-12-02 (#12983); a manual change to web-2's
+# weight or the app DNS record is detected only by this stack's scheduled drift plan (scheduled-terraform-drift.yml),
+# which reports into drift issue #10835, open since 2026-10-22, and nothing prevents the change, so "web-2
+# serving weight/DNS managed only via Terraform" is still owed. (2) it runs in the
 # `deploy-script-tests` CI job, which is currently ADVISORY (not in ruleset-ci-required.tf — a commit
 # that raises web-2's weight reddens CI but does not BLOCK merge); promote it to required (#6480).
 # Since web-2 joined the pool at weight 0, its weight is one variable away from serving, so this

@@ -1402,9 +1402,9 @@ jobs:
       # verify-peer-deploy job's (a job's env does not cross the job boundary);
       # the peer-gate test pins both the count and their equality.
       # web-2 (10.0.1.11) receives the deploy so its app container stays release-current +
-      # health-monitored as an out-of-band standby (ADR-143 #6459). Deploy-membership is NOT
-      # serving-membership: web-2 runs the container but serves no ingress (weight 0, no
-      # DNS/tunnel/LB) — the anti-pooling gate (lb-weight-gate.sh) guards serving, not deploy.
+      # health-monitored as a weight-0 standby (ADR-143 #6459). Deploy-membership is NOT
+      # serving-membership: web-2 runs the container but serves no app.soleur.ai traffic (pool weight 0, no app
+      # DNS record; its tunnel connector is management-plane only) — the serving-weight gate (lb-weight-gate.sh) guards serving, not deploy.
       WEB_HOST_PRIVATE_IPS: "10.0.1.10,10.0.1.11"
     steps:
       # #9294 PR-B: the loader is a local composite action — it needs the repo on

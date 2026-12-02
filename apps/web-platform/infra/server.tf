@@ -668,7 +668,7 @@ resource "hcloud_server" "web" {
   # coupling #2, so a plaintext web-2 cannot be pooled). Pooling web-2 before all three = a request
   # lands on a host without that user's /workspaces → empty workspace → "workspace-gone" single-user
   # incident. SHAPE-ONLY (prints requires_runtime_bind_probe=true) so exit 0 is NOT weight authorization.
-  # Committed-config anti-pooling (dns.tf web-1-only, no LB pools web-2) is
+  # Committed-config serving-weight assertion (dns.tf web-1-only, no LB origin weights web-2 above 0 by default) is
   # Condition C in lb-weight-gate.test.sh. The tunnel connector on web-2
   # (web_tunnel_connector above) is management-plane ingress for deploy./ssh./registry.
   # only — it proxies to the origin-relative private IPs and puts NO app.soleur.ai
