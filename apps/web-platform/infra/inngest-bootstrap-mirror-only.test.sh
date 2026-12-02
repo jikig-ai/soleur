@@ -599,7 +599,8 @@ for wf in .github/workflows/build-inngest-bootstrap-image.yml \
           .github/workflows/build-inngest-config-bundle.yml \
           .github/workflows/reusable-release.yml \
           .github/workflows/scheduled-vinngest-digest-freshness.yml \
-          .github/workflows/apply-web-platform-infra.yml; do
+          .github/workflows/apply-web-platform-infra.yml \
+          .github/workflows/iron-proxy-image-mirror.yml; do
   # Anchored on the ASSIGNMENT, not a whole-file grep. A bare `grep -qF` over raw text is
   # satisfied by a comment recording the OLD pin (`# previous pin: c1434008...`) sitting
   # above a drifted assignment — the same cq-assert-anchor-not-bare-token failure this suite

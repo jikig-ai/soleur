@@ -72,6 +72,7 @@ export const REPO_WIDE_SUITES: readonly string[] = [
   "test/git-lock-marker-telemetry.test.ts",
   "test/github-app-manifest-parity.test.ts",
   "test/hosted-playwright-mcp-absence.test.ts",
+  "test/infra/iron-proxy-image-pin.test.ts",
   "test/kb-content-binary.test.ts",
   "test/kb-delete.test.ts",
   "test/kb-reader.test.ts",

@@ -543,6 +543,7 @@ const LOCKFILES = [
   "apps/web-platform/package-lock.json",
   "plugins/soleur/skills/pencil-setup/scripts/package-lock.json",
   "plugins/soleur/skills/pencil-setup/scripts/pen-cli/package-lock.json",
+  "plugins/soleur/lib/kb-semantic/package-lock.json",
   "spike/package-lock.json",
 ];
 

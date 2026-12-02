@@ -2,7 +2,7 @@
 # group=light
 # generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
 # default-weight-ms=1539
-# generated-at=2026-12-02T03:01:26Z
+# generated-at=2026-12-02T08:19:23Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=d8179c4f4c389f9b127336b4cfec95e3c6ae7c68bd15595190cb508650edfd52
 .claude/hooks/agent-token-tee.test.sh	6648	measured
@@ -263,6 +263,7 @@ plugins/soleur/test/issue-flow-measure.test.sh	89	measured
 plugins/soleur/test/kb-caches-untracked.test.sh	65	measured
 plugins/soleur/test/kb-search-lockstep.test.sh	9	measured
 plugins/soleur/test/kb-search-support-path.test.sh	40	measured
+plugins/soleur/test/kb-semantic-guards.test.sh	1539	floor
 plugins/soleur/test/lane-frontmatter.test.sh	29	measured
 plugins/soleur/test/lefthook-bun-test-merge-skip.test.sh	56	measured
 plugins/soleur/test/lefthook-typecheck-heap.test.sh	52	measured
@@ -459,6 +460,7 @@ scripts/followthroughs/registry-clientip-alert-7530	40902	measured
 scripts/followthroughs/sdk-bash-smoke-verdict-10548	1253	measured
 scripts/followthroughs/t5-skip-persistence-bound-7510	36950	measured
 scripts/followthroughs/tty-ack-migration-9387	3587	measured
+scripts/ga-lb-pool-soak-6027	1539	floor
 scripts/generate-kb-index-live	2052	measured
 scripts/ghcr-read-retired-8036	1745	measured
 scripts/git-data-boot-poll-8178	2086	measured

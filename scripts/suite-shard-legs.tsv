@@ -3,7 +3,7 @@
 # generated-from-run=incremental
 # generated-from-runs=incremental
 # default-weight-ms=1539
-# generated-at=2026-12-02T03:01:26Z
+# generated-at=2026-12-02T08:19:23Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
 # runner: scripts/test-all.sh `_shard_selects` (untabled labels hash-fallback)
@@ -265,6 +265,7 @@ plugins/soleur/test/issue-flow-measure.test.sh	7
 plugins/soleur/test/kb-caches-untracked.test.sh	4
 plugins/soleur/test/kb-search-lockstep.test.sh	10
 plugins/soleur/test/kb-search-support-path.test.sh	9
+plugins/soleur/test/kb-semantic-guards.test.sh	12
 plugins/soleur/test/lane-frontmatter.test.sh	2
 plugins/soleur/test/lefthook-bun-test-merge-skip.test.sh	8
 plugins/soleur/test/lefthook-typecheck-heap.test.sh	9
@@ -461,6 +462,7 @@ scripts/followthroughs/registry-clientip-alert-7530	3
 scripts/followthroughs/sdk-bash-smoke-verdict-10548	1
 scripts/followthroughs/t5-skip-persistence-bound-7510	5
 scripts/followthroughs/tty-ack-migration-9387	7
+scripts/ga-lb-pool-soak-6027	12
 scripts/generate-kb-index-live	9
 scripts/ghcr-read-retired-8036	3
 scripts/git-data-boot-poll-8178	4

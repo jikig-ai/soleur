@@ -30,6 +30,9 @@ LOCKS = {
     # check_deps.sh with `npm ci --ignore-scripts`. A SEPARATE directory from pencil-setup (the
     # adapter's dependencies), so Dependabot PRs titled "in /plugins/.../scripts/pen-cli" map here.
     "pen-cli": "plugins/soleur/skills/pencil-setup/scripts/pen-cli/package-lock.json",
+    # The isolated Stage-1 local KB semantic retrieval engine (#4206 / #12525): keeps
+    # @huggingface/transformers + onnxruntime-node out of root package.json across CI sites.
+    "kb-semantic": "plugins/soleur/lib/kb-semantic/package-lock.json",
     # The tracked lockfile that was once omitted. Its omission made this script disagree with
     # lint-dual-lockfile.sh, whose MIN_PACKAGE_LOCK_DIRS floor names spike explicitly --
     # so one guard asserted its directories exist while this one asserted fewer were clean,
@@ -42,8 +45,8 @@ LOCKS = {
 # covered by the completeness sweep rather than by the table -- removed a whole lockfile
 # from the scan in silence. That is the precise regression the comment above says was
 # fixed; repointing a path IS caught, deletion was not. Mirrors lint-dual-lockfile.sh's
-# MIN_PACKAGE_LOCK_DIRS=5.
-MIN_LOCKS = 5
+# MIN_PACKAGE_LOCK_DIRS=6.
+MIN_LOCKS = 6
 
 # Every package this table is responsible for. Declared, not derived: substituting one
 # row's package name for another REAL package left len(REQUIRED) at 19 and both count
@@ -68,6 +71,7 @@ WATCHED_PACKAGES = {
     "next",
     "postcss",
     "postcss-selector-parser",
+    "sharp",
     "undici",
     "zod",
 }
@@ -211,6 +215,10 @@ REQUIRED = [
     # @vitest/mocker GHSA-xp26-3454-mjgp (Windows traversal) + GHSA-qxg6-89mg-rqv8
     # (unauthenticated manual-mock code injection); vitest@4.1.12 pins it exactly.
     ("web-platform", "@vitest/mocker", 4, "4.1.12"),
+    # sharp 0.35.5+ clears GHSA-wq5f-xc86-pv6w across web-platform, pen-cli, and kb-semantic.
+    ("web-platform", "sharp", 0, "0.35.5"),
+    ("pen-cli", "sharp", 0, "0.35.5"),
+    ("kb-semantic", "sharp", 0, "0.35.5"),
 ]
 
 # THE FLOOR UNDER THE FLOOR. The structural check in main() asserts a row's minimum sits
@@ -255,6 +263,7 @@ FLOOR_ANCHORS = {
     ("browserslist", 4): "4.28.7",    # GHSA-c83g-rgw3-j3cx + GHSA-73wf-gq98-2v4g (HIGH x2; likec4-1.60 @pandacss tree)
     ("postcss", 8): "8.5.23",         # GHSA-fxqj-rqcc-2cmp (HIGH) + GHSA-r28c-9q8g-f849 (HIGH; likec4-1.60 @pandacss tree)
     ("postcss-selector-parser", 7): "7.1.6",  # GHSA-rj75-hqrm-r3gf + GHSA-w9m9-85wc-3x92 (moderate; likec4-1.60 @pandacss tree)
+    ("sharp", 0): "0.35.5",           # GHSA-wq5f-xc86-pv6w (web-platform, pen-cli, kb-semantic)
 }
 
 # DISCHARGED 2026-09-02 (#7591) -- the next 15.x -> 16.x major this list was waiting for.
@@ -396,7 +405,7 @@ def main():
     # evaluated count against the table's own length is a tautology that cannot fail, so
     # deleting the table would report "0 rows clear" and exit 0. (Measured -- that mutation
     # survived the first version of this check.)
-    MIN_ROWS = 44  # prior 41 + the three likec4-1.60 @pandacss-transitive rows (browserslist, postcss, postcss-selector-parser)
+    MIN_ROWS = 47  # prior 44 + three sharp@0.35.5 rows (web-platform, pen-cli, kb-semantic)
     if len(REQUIRED) < MIN_ROWS:
         failures.append(
             f"the reconciliation table has {len(REQUIRED)} rows, below the TABLE-SIZE floor of {MIN_ROWS}. "
@@ -404,11 +413,7 @@ def main():
     # The floor that matters sits on rows that RESOLVED to a real installed version --
     # the only set that is non-empty in the passing state. `checked` and `len(REQUIRED)`
     # are both populated by construction and cannot detect a row that matches nothing.
-    MIN_RESOLVED = 41  # prior 38 + the three likec4-1.60 @pandacss-transitive rows, all resolved:
-                       # brace-expansion 1.x/2.x went legitimately '(absent)' in BOTH
-                       # web-platform and root-1.x when minimatch consolidated on 11.x
-                       # (no consumer left); root's major-5 row re-resolved under
-                       # minimatch@11's own ^5.0.12 dep
+    MIN_RESOLVED = 44  # prior 41 + three sharp@0.35.5 rows (all resolved)
     if resolved < MIN_RESOLVED:
         failures.append(
             f"only {resolved} of {len(REQUIRED)} rows resolved to an installed version, "
