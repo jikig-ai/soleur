@@ -33,7 +33,7 @@ pr: 13387
    - the pause flag must be registered in `RUNTIME_FLAGS` and read with `ANON_IDENTITY`;
    - `fetchWorkspaceForExport` needs `userId`, a `git init`, `--update-shallow` and an explicit `store_disabled` result;
    - the move uses `mv -n` plus a post-check;
-   - migration 190 gets a refusing `.down.sql`, a `requested_at` index and an rls-fuzz test.
+   - migration 195 gets a refusing `.down.sql`, a `requested_at` index and an rls-fuzz test.
 2. Wording left from before the ledger redesign was cleared in about 20 places: "pending row" and "claim/resolve" language, `pipeline-tally.sh` listed as edited, "two new alert rules", and the escalation spelling.
 3. Citations were corrected:
    - #8136 was mis-cited and is dropped;
@@ -43,7 +43,7 @@ pr: 13387
 ### New Considerations Discovered
 - All 12 negative claims about current code checked out against the code. None was contradicted.
 - The per-host done rows with `finalize(p_roster)` and the in-process per-host erasure loop have no precedent in the repo. They are called out in Risks for reviewer scrutiny.
-- ADR-338 and migration 190 were still free on every `origin/*` ref on 2026-12-02.
+- ADR-338 and migration 195 were still free on every `origin/*` ref on 2026-12-02.
 
 ## Overview
 
@@ -390,19 +390,19 @@ Files: `plugins/soleur/skills/git-worktree/scripts/worktree-manager.sh`,
 ### Phase 3 — #13364: cross-host workspace-tree erasure (ledger, per-host reconciler, report-only sweep)
 
 Files to create:
-- `apps/web-platform/supabase/migrations/190_workspace_tree_erasure_ledger.sql` and `.down.sql`. The
+- `apps/web-platform/supabase/migrations/195_workspace_tree_erasure_ledger.sql` and `.down.sql`. The
   ordinal is provisional: re-check the next free number against `origin/main` at work time.
 - `apps/web-platform/server/workspace-tree-erasure-ledger.ts` (RPC wrappers, mirroring
   `server/git-data-erasure-ledger.ts`).
 - `apps/web-platform/server/workspace-tree-erasure-reconciler.ts` (the per-host in-process loop and
   the report-only orphan sweep).
 - `apps/web-platform/test/workspace-tree-erasure-reconciler.test.ts`,
-  `apps/web-platform/test/supabase-migrations/190-workspace-tree-erasure-ledger.test.ts` and
+  `apps/web-platform/test/supabase-migrations/195-workspace-tree-erasure-ledger.test.ts` and
   `apps/web-platform/test/rls-fuzz/workspace-tree-erasure-ledger.integration.test.ts` (the mig-182
   locations: `test/supabase-migrations/182-git-data-erasure-pending.test.ts` and
   `test/rls-fuzz/git-data-erasure-pending.integration.test.ts`). The `LAWFUL_BASIS:` regex pin copies
   the mig-180/185/186 migration tests.
-- Precedent details from mig 182 that 190 copies: the tables are revoked from `PUBLIC, anon,
+- Precedent details from mig 182 that 195 copies: the tables are revoked from `PUBLIC, anon,
   authenticated, service_role` (service_role reaches them only through the SECURITY DEFINER RPCs); an
   index on `workspace_tree_erasure_requests(requested_at)` for the age reader (mig 182's
   `git_data_erasure_pending_requested_at_idx`); and a `.down.sql` that raises
@@ -923,12 +923,12 @@ for PR-B and #13365 for PR-C.
 ## Files to Create
 
 - `plugins/soleur/test/worktree-manager-cleanup-merged-run-ledger.test.sh`
-- `apps/web-platform/supabase/migrations/190_workspace_tree_erasure_ledger.sql` and `190_workspace_tree_erasure_ledger.down.sql` (ordinal provisional)
+- `apps/web-platform/supabase/migrations/195_workspace_tree_erasure_ledger.sql` and `195_workspace_tree_erasure_ledger.down.sql` (ordinal provisional)
 - `apps/web-platform/server/workspace-tree-erasure-ledger.ts`
 - `apps/web-platform/server/workspace-tree-erasure-reconciler.ts`
 - `apps/web-platform/server/dsar-workspace-source.ts`
 - `apps/web-platform/test/workspace-tree-erasure-reconciler.test.ts`
-- `apps/web-platform/test/supabase-migrations/190-workspace-tree-erasure-ledger.test.ts`
+- `apps/web-platform/test/supabase-migrations/195-workspace-tree-erasure-ledger.test.ts`
 - `apps/web-platform/test/dsar-workspace-source.test.ts`
 - `apps/web-platform/scripts/workspace-tree-erasure-status.sh` (the discoverability probe: a ~10-line wrapper around `scripts/betterstack-query.sh`) and `apps/web-platform/scripts/workspace-tree-erasure-status.test.sh`
 - `scripts/cf-lb-predispatch-audit-check.sh`, `scripts/cf-lb-predispatch-audit-check.test.sh`
@@ -997,7 +997,7 @@ ADR-338 is authored now in `status: accepted` for the ledger and reconciler. The
 
 ### Apply path
 
-On merge, `apply-sentry-infra.yml` applies the one new alert rule. Migration 190 runs through
+On merge, `apply-sentry-infra.yml` applies the one new alert rule. Migration 195 runs through
 `web-platform-release.yml`: migrate, then verify-migrations, then deploy. Neither needs a host
 replace, and neither causes downtime. The blast radius is one alert rule and two new tables.
 
@@ -1009,7 +1009,7 @@ provisioner is involved.
 
 ### Distinctness / drift safeguards
 
-Migration 190 runs on prd through the release workflow's order, and on dev through the same
+Migration 195 runs on prd through the release workflow's order, and on dev through the same
 migration runner against the dev project (`hr-dev-prd-distinct-supabase-projects`). The existing
 Sentry rule targets the prd project only.
 
@@ -1294,7 +1294,7 @@ Each deferral has an issue (`wg-when-deferring-a-capability-create-a`):
   | Pattern | Precedent | Plan vs precedent |
   |---|---|---|
   | SECURITY DEFINER RPCs, `SET search_path = public, pg_temp`, REVOKE from `PUBLIC, anon, authenticated` then GRANT to service_role | mig `182_git_data_erasure_pending.sql` | Matches. Tables are also revoked from service_role, as 182 does. |
-  | Ledger `.down.sql` | 182's down file refuses to drop a populated ledger | Copied: 190's down file refuses while a request row is open. |
+  | Ledger `.down.sql` | 182's down file refuses to drop a populated ledger | Copied: 195's down file refuses while a request row is open. |
   | Age-reader index | `git_data_erasure_pending_requested_at_idx` | Copied on `requested_at`. |
   | `-- RETENTION:` header line | migs 180/184/185 (182 has prose only) | Follows 180/184/185. |
   | In-process poller started in `server/index.ts`, `unref`'d, stopped on SIGTERM | `startStuckActiveReaper`, `startCcIdleReaper` and siblings | Matches. The identity gate wraps `describeHostIdentity()` in `try/catch`, as `hostIdentityBootReport` does. |
@@ -1373,7 +1373,7 @@ Each deferral has an issue (`wg-when-deferring-a-capability-create-a`):
 **This is not legal review. Findings are heuristic. Consult `soleur:legal:clo` + `soleur:legal:legal-compliance-auditor` before merging.**
 
 The gate was run inline against this plan on 2026-12-02. It was triggered by the new migration
-`190_*.sql` and by the `single-user incident` threshold. Column names only; no values.
+`195_*.sql` (and `196_*.sql`) and by the `single-user incident` threshold. Column names only; no values.
 
 - **`GDPR-Art-6` — lawful basis: satisfied.** The migration header carries the CLO-drafted
   `LAWFUL_BASIS:` line (Art. 6(1)(c), mig-182 posture). Columns: `workspace_id`, `requested_at`
@@ -1407,7 +1407,7 @@ The gate was run inline against this plan on 2026-12-02. It was triggered by the
 - [ ] **AC-4 (#13384).** `bash plugins/soleur/test/worktree-manager-cleanup-merged-run-ledger.test.sh` passes, covering Guard 3 rows 1–5 plus the must-PASS row.
 - [ ] **AC-5 (#13384).** `completion-floor.sh --phase ship --pr <N>` resolves `pr-merged` from a detached checkout, and ship's close-out refuses with a named reason on a detached HEAD whose branch cannot be resolved (a test runs the close-out snippet with `HEAD` as the branch). `completion-floor.test.sh` covers the first; `git diff --quiet origin/main...HEAD -- plugins/soleur/scripts/pipeline-tally.sh` exits 0.
 - [ ] **AC-6 (#13384).** `ship/SKILL.md`'s close-out passes `--pr`/`--branch`, and `pipeline-tally-render.md` passes `--branch`. `bun test plugins/soleur/test/components.test.ts` is green (no `description:` change). `ship/SKILL.md` has 121 bytes of body headroom, so the close-out edit stays at 71 bytes or less, or its prose moves to `references/`. `python3 scripts/lint-skill-body-budget.py --base origin/main` passes.
-- [ ] **AC-7 (#13364).** Migration 190 applies on a fresh DB in the repo's migration test idiom. Its RPCs are `SECURITY DEFINER` with `search_path` pinned to `public, pg_temp`. Table privileges are revoked from PUBLIC/anon/authenticated/service_role. Every function has `EXECUTE` revoked from PUBLIC/anon/authenticated and granted to service_role only. The test lives at `apps/web-platform/test/supabase-migrations/190-workspace-tree-erasure-ledger.test.ts`, alongside an `rls-fuzz/` integration row. `host_key` has a CHECK on `^web-[0-9]+$`. The header carries the CLO `LAWFUL_BASIS:` line.
+- [ ] **AC-7 (#13364).** Migration 195 applies on a fresh DB in the repo's migration test idiom. Its RPCs are `SECURITY DEFINER` with `search_path` pinned to `public, pg_temp`. Table privileges are revoked from PUBLIC/anon/authenticated/service_role. Every function has `EXECUTE` revoked from PUBLIC/anon/authenticated and granted to service_role only. The test lives at `apps/web-platform/test/supabase-migrations/195-workspace-tree-erasure-ledger.test.ts`, alongside an `rls-fuzz/` integration row. `host_key` has a CHECK on `^web-[0-9]+$`. The header carries the CLO `LAWFUL_BASIS:` line.
 - [ ] **AC-8 (#13364).** In vitest, account-delete writes exactly one request row, before `deleteWorkspace`, and never calls `loadHostRoster`. A write that fails 3 times stops the deletion with the named error and `kind=ledger-write-failed`. A retried deletion keeps the first `requested_at`.
 - [ ] **AC-9 (#13364).** In vitest, the reconciler:
   - lists only requests that lack this host's done row;
@@ -1511,7 +1511,7 @@ Each guard's mutation rows run as RED cases in its suite. AC-1 to AC-20 name the
 ## Operator Holds
 
 These are production acts the operator authorizes. This PR performs none of them:
-- **the merge itself.** `web-platform-release.yml` fires on any push touching `apps/web-platform/**`. Merging #13387 therefore applies migration 190, deploys both web hosts, and turns the ledger write on, with no separate redeploy step. The PR body's first line states this, so the merge authorization is an informed one;
+- **the merge itself.** `web-platform-release.yml` fires on any push touching `apps/web-platform/**`. Merging #13387 therefore applies migrations 195 and 196, deploys both web hosts, and turns the ledger write on, with no separate redeploy step. The PR body's first line states this, so the merge authorization is an informed one;
 - the orphan-sweep reap arm, a separate reviewed PR under #13388 that the operator authorizes after the report-only counts. This PR ships no reap code;
 - setting the `workspace-tree-erasure-reconciler-paused` runtime flag (an emergency stop; the reconciler is on at merge);
 - the re-offer email to affected export accounts, on #13390;
@@ -1520,8 +1520,8 @@ These are production acts the operator authorizes. This PR performs none of them
 ## Sharp Edges
 
 - A plan whose `## User-Brand Impact` section is empty, holds only stub text, or omits the threshold fails `deepen-plan` Phase 4.6. This one is filled (`single-user incident`).
-- **Merging is the production act.** `web-platform-release.yml` fires on any push under `apps/web-platform/**`, so the merge applies migration 190, deploys both hosts and enables the ledger write. The PR body's first line must say so.
-- **Migration 190 and ADR-338 ordinals.** Both were free across every `origin/*` ref on 2026-12-02; the highest found are 189 and ADR-337. Re-run the all-refs check at the last rebase before merge.
+- **Merging is the production act.** `web-platform-release.yml` fires on any push under `apps/web-platform/**`, so the merge applies migrations 195 and 196, deploys both hosts and enables the ledger write. The PR body's first line must say so.
+- **Migration 195 and ADR-338 ordinals.** Both were free across every `origin/*` ref on 2026-12-02; the highest found are 189 and ADR-337. Re-run the all-refs check at the last rebase before merge.
 - **Encryption-posture expiry.** The `inngest sdk_url` exception expires 2026-12-10. From that date `lint-encryption-posture.py` fails every PR, so AC-16 can go red for a reason outside this diff.
 - **Deploy canary.** The canary runs this same server next to the outgoing container, with no host key and with `/workspaces` shared. Every new loop checks that its identity source is `web-host-key` before it claims, sweeps or reaps.
 - **`pipeline-tally.sh` consumers.** `stop-hook.sh`, `run-health-emit.sh`, `write-budget-marker.sh` and merge-pr (`|| true`) all call it, so the tally is not changed. On a detached HEAD, `git rev-parse --abbrev-ref HEAD` prints `HEAD`, not an empty string, so an `-n` test alone fails open.
@@ -1539,13 +1539,13 @@ slices and their paths:
 
 - **Hooks (#13373):** `.claude/hooks/pre-merge-auto-close-scan.sh`, `.claude/hooks/ship-kb-archive-gate.sh` and their `.test.sh` files.
 - **Ship scripts (#13384):** `plugins/soleur/skills/git-worktree/scripts/worktree-manager.sh`, `plugins/soleur/scripts/completion-floor.sh` and its test, `plugins/soleur/skills/ship/**`, `plugins/soleur/skills/one-shot/references/run-health-schema.md`.
-- **App (#13364, #13366):** `apps/web-platform/server/**`, `apps/web-platform/test/**`, `apps/web-platform/scripts/workspace-tree-erasure-status*.sh`, `apps/web-platform/infra/sentry/**`, migration 190.
+- **App (#13364, #13366):** `apps/web-platform/server/**`, `apps/web-platform/test/**`, `apps/web-platform/scripts/workspace-tree-erasure-status*.sh`, `apps/web-platform/infra/sentry/**`, migrations 195 and 196.
 - **R5 gate (#13351):** `.github/workflows/cf-lb-overlay.yml`, `scripts/cf-lb-predispatch-audit-check*.sh`, `tests/scripts/test-cf-lb-overlay-gate.sh`, `scripts/test-all.sh`, the runbook.
 - **Legal and records:** `docs/legal/**`, `plugins/soleur/docs/pages/legal/**`, `apps/web-platform/lib/legal/legal-doc-shas.ts`, `knowledge-base/legal/**`, `scripts/encryption-posture-ledger.json`.
 
-Rolling back the app slice after migration 190 has run on prod goes in this order:
+Rolling back the app slice after migration 195 has run on prod goes in this order:
 
 1. Revert the app code. The reconciler stops with the next deploy. The ledger tables stay; nothing reads them.
-2. Do **not** run `190_*.down.sql` while any request row is open. Open rows are the Art. 17 record of unfinished erasures. Read the count (service role) first. Dropping the tables needs a recorded disposition from the CLO agent.
+2. Do **not** run `196_*.down.sql` then `195_*.down.sql` while any request row is open. Open rows are the Art. 17 record of unfinished erasures. Read the count (service role) first. Dropping the tables needs a recorded disposition from the CLO agent.
 3. The L1 disclosure (DPD 10.3(k), PP 4.16, GDPR 3.18, PA-39) becomes false once the reconciler stops. Revert the legal slice in the same revert, or add a dated "suspended" note. The legal slice can never stay live without the app slice.
 4. Leave `verify-migrations` alone. The migration stays applied and its file stays on `main` until a separate PR, ruled by the CLO, drops the tables.
