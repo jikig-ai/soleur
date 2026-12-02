@@ -600,6 +600,7 @@ Copy the commands from the fenced blocks: they contain bare backticks and em das
 - [ ] **AC10:** the PR body contains `Closes #8124`, `Ref #12867` and `Ref #13157`, and contains
   neither `Closes #12867` nor `Closes #13157`.
 - [ ] **AC11:** only the four Files to Edit change, plus this plan and the spec directory.
+  *Amended 2026-12-02 at compound: soleur:compound also adds its learning file and one routed Sharp Edges bullet in `plugins/soleur/skills/architecture/SKILL.md`; both are pipeline artifacts, not scope.*
 
 ### Post-merge
 

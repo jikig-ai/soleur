@@ -407,6 +407,8 @@ Assess a feature or plan against the NFR register to identify which non-function
 
 - **Regenerating a generated artifact during a merge: render from the merged tree's git objects into private staging, never in the live worktree.** Every worktree state a mid-merge render can meet (interrupt, concurrent edit, a likec4 config loaded as code, a symlink out of the repo) needs its own guard; `git merge-tree --write-tree` plus `git cat-file blob` removes those states by construction. The resolver's design is recorded in the ADR-235 amendment of 2026-09-23. See `knowledge-base/project/learnings/2026-09-23-every-guard-i-wrote-defended-a-worktree-the-render-never-needed.md`.
 
+- **An addendum that corrects a premise is a SUBJECT sweep, and a "Terraform prints X" claim is one claim per plan action.** Before writing, grep the premise's noun (the resource, the provider, the deferring issue) across the ADR, its sibling ADRs and code comments. Mark every peer block that states or leans on it: Status, the Alternatives entry, procedure labels, and the sibling ADR's Consequences and References. For a leak claim, enumerate create, in-place (this attribute vs another), replace, destroy, drift and data-source read, and check each against the provider schema's `Computed`/`Sensitive`. **Why:** #8124. Three P2s came from "prints on destroy, replace or in-place", and five stale twins were left by a sentence-keyed sweep. See `knowledge-base/project/learnings/2026-12-02-my-premise-correction-fixed-the-sentence-and-left-its-twins-and-its-leak-claims-unmeasured.md`.
+
 ## ADR vs Learning
 
 ADRs and learnings serve different purposes:
