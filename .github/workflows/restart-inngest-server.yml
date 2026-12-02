@@ -7,7 +7,7 @@
 # that can precede the verify) — drift-guarded by ci-deploy.test.sh (#5145).
 # Verify now gates on /health (process liveness); the cron-plan check is
 # ADVISORY — a standalone inngest restart de-plans crons until they re-arm async
-# via a web-platform redeploy (modified:true sync) or the --poll-interval
+# via a web-platform redeploy (re-registration) or the cron health check
 # self-heal (#5159).
 name: Restart Inngest Server
 
@@ -104,7 +104,7 @@ jobs:
           # Client window must exceed ci-deploy.sh's server-side verify worst
           # case (#5145). Verify gates on /health (process liveness); the
           # cron-plan check is advisory (crons re-arm async via redeploy or the
-          # --poll-interval self-heal, #5159). (health 10 + cron 10) x (3s sleep
+          # server's cron health check, #5159). (health 10 + cron 10) x (3s sleep
           # + 5s curl) = 160s; + TimeoutStopSec=180 hung-stop that can precede
           # the verify + 60s margin = 400s required. 120 x 5s = 600s > 400s
           # (~200s headroom). Drift-guarded by ci-deploy.test.sh — retune both
