@@ -659,7 +659,7 @@ done
 [[ -z "$S4_SHAPE_BAD" ]] && row "S4 must-PASS shapes: a 64-hex signature, a <hex>.access Cloudflare id, a Supabase sbp_ token, a JWT with dots, a ghs_ installation token, a Hetzner token and a Resend re_ key are ALL accepted by the library (and arrive on stdin only), by the inline _bearer_ok and by infra-config-verify's case pattern" ok || row "S4 must-PASS shapes: a realistic credential is refused" fail "$S4_SHAPE_BAD"
 
 # ---- the replay (binding lesson 3): every converted call's non-credential argument list passes the library's own `_bc_tail_ok` ----
-# STATIC: each `bc_curl` statement of the nine library-user files is evaluated with `bc_curl` overridden to hand its argument list (after `--`) to the real
+# STATIC: each `bc_curl` statement of the eleven files in S4_REPLAY_FILES is evaluated with `bc_curl` overridden to hand its argument list (after `--`) to the real
 # `_bc_tail_ok` (a statement that does not parse, or a refusal, is a failure). DYNAMIC: every call the well-formed runs above recorded (the real bodies:
 # the SQL payload, the Resend HTML, the push payload path) is replayed the same way.
 s4_replay_py='

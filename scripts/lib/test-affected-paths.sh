@@ -5345,8 +5345,7 @@ AFFECTED_TESTS_SCRIPTS_RELAY_INNGEST_WRITE_TOKEN_12158_PATHS=(
 # #12931 migration machinery (Phase 5 cleanup). It walks every workflow and action under .github/ and runs the
 # infra-credentials load body, so its edge is the whole .github YAML tree (#13303 tracks the rename).
 AFFECTED_TESTS_SCRIPTS_CF_ACCOUNT_MIGRATION_SCOPE_PATHS=(
-  "glob:.github/**.yml"  # real read: every workflow and action.yml the analyzer walks
-  "glob:.github/**.yaml"
+  ".github/"  # real read: the analyzer walks every workflow and action.yml, and A12-token reads every file under .github
   "scripts/lib/test-affected-paths.sh"
   "tests/scripts/test-cf-account-migration-scope.sh"
 )
