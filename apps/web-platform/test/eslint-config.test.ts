@@ -562,8 +562,8 @@ describe("Harness — the guard's own dispatch", () => {
  *
  * FLOORS ARE MEASURED, NOT INHERITED. The plan quoted 1.1.12 / 2.0.2 / 3.0.1 /
  * 4.0.1 — the patched set for ONE advisory (GHSA-v6h2-p8h4-qcjw, LOW). The
- * GitHub advisory API returns SEVEN advisories for this package, FOUR of them
- * HIGH. The union of their vulnerable ranges, re-derived 2026-08-20 via
+ * GitHub advisory API returns eight advisories for this package, five of them
+ * HIGH. The union of their vulnerable ranges, re-derived 2026-12-02 via
  * `gh api "/advisories?ecosystem=npm&affects=brace-expansion"`, is what is
  * encoded below; the plan's 1.1.12 is vulnerable to three HIGH advisories.
  *
@@ -574,8 +574,9 @@ describe("Harness — the guard's own dispatch", () => {
  *   GHSA-3jxr-9vmj-r5cp  HIGH      <1.1.16, <2.1.2, >=3.0.0 <5.0.7
  *   GHSA-mh99-v99m-4gvg  HIGH      <1.1.17, <2.1.3, <3.0.3, >=4.0.0 <5.0.8
  *   GHSA-rgw5-rvv9-x895  HIGH      <1.1.18, <2.1.4, <3.0.6, >=4.0.0 <5.0.9
+ *   GHSA-6jwq-xf8q-xcwh  HIGH      <1.1.22, >=2.0.0 <2.1.8, >=3.0.0 <3.0.10, >=4.0.0 <5.0.13
  *
- * NO 3.x OR 4.x RELEASE CLEARS ALL SEVEN. This is deliberately not the same
+ * NO 3.x OR 4.x RELEASE CLEARS ALL EIGHT. This is deliberately not the same
  * claim as "no patched 3.x exists": GHSA-rgw5 names 3.0.6 as its own
  * first_patched and npm ships it under dist-tag `maintenance-v3`. But
  * GHSA-3jxr's range is `>=3.0.0 <5.0.7`, which swallows every 3.x and every
@@ -585,11 +586,11 @@ describe("Harness — the guard's own dispatch", () => {
  * re-check the advisory feed and update this table deliberately.
  */
 const BRACE_EXPANSION_FLOORS: Record<number, string | null> = {
-  1: "1.1.18",
-  2: "2.1.4",
-  3: null, // 3.0.6 exists but sits inside GHSA-3jxr — must move to the 5.x line
+  1: "1.1.22",
+  2: "2.1.8",
+  3: null, // 3.0.10 exists but sits inside GHSA-3jxr — must move to the 5.x line
   4: null, // no 4.x release exists outside GHSA-3jxr/GHSA-rgw5 — same move
-  5: "5.0.9",
+  5: "5.0.13",
 };
 
 function semverGte(a: string, b: string): boolean {

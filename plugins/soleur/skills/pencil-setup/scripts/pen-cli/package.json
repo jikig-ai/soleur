@@ -7,10 +7,14 @@
     "@pen.dev/cli": "0.3.13"
   },
   "overrides": {
-    "undici": "8.12.2",
+    "undici": "8.12.4",
     "sharp": "0.35.5",
     "minimatch": "11.0.9",
     "cross-spawn": "7.1.2",
+    "qs": "6.17.1",
+    "@earendil-works/pi-coding-agent": {
+      "brace-expansion": "5.0.13"
+    },
     "@anthropic-ai/claude-agent-sdk": "0.3.321"
   }
 }

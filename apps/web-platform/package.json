@@ -120,6 +120,7 @@
     "@opentelemetry/auto-instrumentations-node": "^0.80.0",
     "terser": "^5.51.4",
     "qs": "^6.17.0",
+    "undici": "^7.30.2",
     "@babel/core": "^7.29.6",
     "protobufjs": "^7.6.5",
     "inngest": {
@@ -149,6 +150,9 @@
     "@sentry/bundler-plugins": {
       "glob": "^14.0.6"
     },
-    "minimatch": "^11.0.8"
+    "minimatch": {
+      ".": "^11.0.8",
+      "brace-expansion": "^5.0.13"
+    }
   }
 }

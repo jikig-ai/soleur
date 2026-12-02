@@ -6,7 +6,7 @@ mirror of this same fact, so this is the assertion and the API re-query is corro
 
 Thresholds are keyed per MAJOR LINE, not per package. js-yaml and brace-expansion each
 ship two supported majors with SEPARATE advisories (js-yaml 3.15.2 and 4.3.2;
-brace-expansion 1.1.18, 2.1.4 and 5.0.9), so a single per-package minimum would compare a
+brace-expansion 1.1.22, 2.1.8 and 5.0.13), so a single per-package minimum would compare a
 correctly-patched 3.x copy against a 4.x threshold and report a false vulnerability.
 
 BOUNDARY -- surfaces this guard does NOT see, by construction (read before trusting a
@@ -54,12 +54,14 @@ MIN_LOCKS = 6
 # name deflates `resolved` and IS caught; a substitution was not.
 WATCHED_PACKAGES = {
     "@hono/node-server",
+    "@opentelemetry/instrumentation-http",
     "@opentelemetry/propagator-jaeger",
     "@sentry/nextjs",
     "@vitest/mocker",
     "body-parser",
     "brace-expansion",
     "browserslist",
+    "cross-spawn",
     "fast-uri",
     "glob",
     "hono",
@@ -71,8 +73,11 @@ WATCHED_PACKAGES = {
     "next",
     "postcss",
     "postcss-selector-parser",
+    "qs",
     "sharp",
+    "terser",
     "undici",
+    "ws",
     "zod",
 }
 
@@ -81,7 +86,7 @@ REQUIRED = [
     ("web-platform", "nanoid", 3, "3.3.18"),
     ("web-platform", "js-yaml", 3, "3.15.2"),
     ("web-platform", "js-yaml", 4, "4.3.2"),
-    ("web-platform", "hono", 4, "4.13.11"),
+    ("web-platform", "hono", 4, "4.13.16"),
     # @hono/node-server was retargeted from major line 1 to major line 2 in the
     # 2026-11-01 medium/low batch: GHSA-rmxm-3fg6-px4f (serveStatic double-decode)
     # patches only 2.1.3+ -- no patched 1.x exists, so the line is EVACUATED, not
@@ -89,40 +94,38 @@ REQUIRED = [
     # and Dependabot's PR #11468 made the same move; the blanket completeness
     # sweep would otherwise demand a 1.x row that could only sit at a vulnerable
     # floor. Its former FLOOR_ANCHORS entry is deleted alongside (below).
-    ("web-platform", "@hono/node-server", 2, "2.1.3"),
+    ("web-platform", "@hono/node-server", 2, "2.1.6"),
     ("web-platform", "ip-address", 10, "10.7.4"),
     ("web-platform", "fast-uri", 3, "3.1.9"),
-    ("web-platform", "undici", 7, "7.29.0"),
+    ("web-platform", "undici", 7, "7.30.2"),
     # Three rows, not one: #1327 removed the blanket `brace-expansion` override, so
     # web-platform legitimately resolves this package on major lines 1, 2 and 5 again
     # (minimatch@3 needs ^1, rimraf's minimatch@9 needs ^2, minimatch@10 needs ^5).
     # 2026-11-01: the minimatch@11 consolidation EVACUATED major lines 1 and 2 here
     # -- every minimatch is 11.x now and needs ^5, so the 1.x/2.x rows read
     # '(absent)' and stand as reintroduction ratchets, not resolved rows.
-    # Floors are the UNION of all SEVEN published advisories, not GHSA-v6h2-p8h4-qcjw
-    # (LOW) alone: GHSA-rgw5-rvv9-x895 (HIGH) makes <1.1.18 and <2.1.4 vulnerable.
-    # FOUR of the seven are HIGH -- 3jxr, 832h, mh99, rgw5. An earlier version of this
-    # comment said six advisories and three HIGH; it omitted GHSA-832h-xg76-4gv6
-    # (HIGH, <1.1.7). Re-derived 2026-08-20 from
-    # `gh api "/advisories?ecosystem=npm&affects=brace-expansion"`.
-    # No 3.x or 4.x release clears all seven, so neither line is encodable here.
-    # That is deliberately weaker than "no patched 3.x exists": GHSA-rgw5 names 3.0.6
-    # as its own first_patched and npm ships it under dist-tag maintenance-v3, but
-    # GHSA-3jxr's `>=3.0.0 <5.0.7` range swallows it. The mirror of this table in
-    # apps/web-platform/test/eslint-config.test.ts carries the same seven advisories;
+    # Floors are the UNION of the seven historical advisories and GHSA-6jwq-xf8q-xcwh
+    # (HIGH, unbounded parsing/expansion CPU DoS). The 2026-11 advisory is fixed in
+    # 1.1.22, 2.1.8, 3.0.10 and 5.0.13, but the older GHSA-3jxr range still swallows every
+    # 3.x/4.x release, so neither line is encodable here. The mirror of this table in
+    # apps/web-platform/test/eslint-config.test.ts carries the historical advisories;
     # they must move together.
-    ("web-platform", "brace-expansion", 1, "1.1.18"),
-    ("web-platform", "brace-expansion", 2, "2.1.4"),
-    ("web-platform", "brace-expansion", 5, "5.0.9"),
+    ("web-platform", "brace-expansion", 1, "1.1.22"),
+    ("web-platform", "brace-expansion", 2, "2.1.8"),
+    ("web-platform", "brace-expansion", 5, "5.0.13"),
     ("web-platform", "@opentelemetry/propagator-jaeger", 2, "2.9.0"),
     ("root", "js-yaml", 3, "3.15.2"),
     ("root", "js-yaml", 4, "4.3.2"),
+    # markdownlint-cli@0.50.1 declares js-yaml ~5.5.0. The v5 row is a
+    # completeness/support floor for that consumer, not a new advisory floor; v3/v4
+    # retain their GHSA-2883-xcg3-v3hh rows above.
+    ("root", "js-yaml", 5, "5.5.0"),
     # liquidjs sits only in the ROOT lockfile, reached via @11ty/eleventy@3.1.5
     # ("liquidjs": "^10.25.0"). Three HIGH advisories: GHSA-g357 (pop filter,
     # <=10.27.0), GHSA-m7fp (strip_html infinite loop, >=10.26.0 <=10.27.0), GHSA-4r6h
     # (join filter, <=10.27.1) -- the strictest first_patched is 10.27.2.
     ("root", "liquidjs", 10, "10.27.2"),
-    ("root", "brace-expansion", 1, "1.1.18"),  # was 1.1.16: GHSA-rgw5-rvv9-x895 covers <1.1.18
+    ("root", "brace-expansion", 1, "1.1.22"),  # union floor incl. GHSA-6jwq-xf8q-xcwh (<1.1.22)
     # Major 5 reached the ROOT lockfile in #7927: markdownlint-cli 0.49.1 will not run
     # against brace-expansion 1.x, so package.json carries a SCOPED override giving that
     # subtree ^5.0.8 while the root kept the ^1.1.16 Dependabot pin. 2026-11-01: the
@@ -133,28 +136,28 @@ REQUIRED = [
     # this one as the re-admission ratchet the pin used to provide. Only major 5
     # resolves under this manifest today; a per-package minimum would
     # compare across lines -- exactly the case the module docstring exists for. Floor
-    # matches the web-platform major-5 row: GHSA-v6h2-p8h4-qcjw is fixed in 1.1.12,
-    # 2.0.2, 3.0.1 and 4.0.1, so the whole 5.x line is out of range, and 5.0.9 is the
-    # resolved version rather than a bare 5.0.0 the structural check would not catch.
-    ("root", "brace-expansion", 5, "5.0.9"),
-    ("pencil-setup", "hono", 4, "4.13.11"),
-    ("pencil-setup", "@hono/node-server", 2, "2.1.3"),
+    # matches the web-platform major-5 row: GHSA-6jwq-xf8q-xcwh makes every 5.x below
+    # 5.0.13 vulnerable, so the floor is the first patched 5.x release rather than a
+    # bare 5.0.0 the structural check would not catch.
+    ("root", "brace-expansion", 5, "5.0.13"),
+    ("pencil-setup", "hono", 4, "4.13.16"),
+    ("pencil-setup", "@hono/node-server", 2, "2.1.6"),
     ("pencil-setup", "ip-address", 10, "10.7.4"),
     ("pencil-setup", "fast-uri", 3, "3.1.9"),
     # pen-cli resolves a DIFFERENT major line of several watched packages than the adapter does,
     # so the completeness sweep demands a row per line (re-derived 2026-10-26 from
     # `gh api "/advisories?ecosystem=npm&affects=<pkg>"`). Floors are the strictest first_patched
-    # of the published advisories on that line. undici 8 sits at 8.12.2 (GHSA-xjj6-f33q-929c HIGH,
-    # GHSA-4qv8-2p9j-2685, GHSA-f72v-6w45-q472): the engine's own dependency
+    # of the published advisories on that line. undici 8 now floors at 8.12.4 (the 8.x arm of CVE-2026-116592 /
+    # GHSA-mqg3-3v4r-cm32, after the earlier 8.12.2 fixes): the engine's own dependency
     # (@earendil-works/pi-coding-agent) pins undici 8.10.2 EXACTLY, so `npm update` cannot move it and
-    # pen-cli/package.json carries `"overrides": {"undici": "8.12.2"}`. Drop the override when the
-    # engine's dependency range itself reaches 8.12.2; bump it only after a green engine-contract-probe.sh.
-    ("pen-cli", "hono", 4, "4.13.11"),
-    ("pen-cli", "@hono/node-server", 2, "2.1.3"),
+    # pen-cli/package.json carries `"overrides": {"undici": "8.12.4"}`. Drop the override when the
+    # engine's dependency range itself reaches 8.12.4; bump it only after a green engine-contract-probe.sh.
+    ("pen-cli", "hono", 4, "4.13.16"),
+    ("pen-cli", "@hono/node-server", 2, "2.1.6"),
     ("pen-cli", "ip-address", 10, "10.7.4"),
     ("pen-cli", "fast-uri", 3, "3.1.9"),
-    ("pen-cli", "brace-expansion", 5, "5.0.12"),
-    ("pen-cli", "undici", 8, "8.12.2"),
+    ("pen-cli", "brace-expansion", 5, "5.0.13"),
+    ("pen-cli", "undici", 8, "8.12.4"),
     # 2026-10-31 critical/high batch (#11646 shape). The next 16.4.1 bump
     # (GHSA-2464-fhr4-w9xw + GHSA-673q-mjm6-r5xr CRITICAL + GHSA-p3m5-59mp-jv5r
     # HIGH) was SPLIT OUT after e2e showed a deterministic dev-server crash on
@@ -164,7 +167,7 @@ REQUIRED = [
     # bump re-applied here in the same PR.
     # GHSA-mchm-gjx6-7h55 (CRITICAL): middleware bypass via tunnel route.
     ("web-platform", "@sentry/nextjs", 10, "10.75.2"),
-    ("web-platform", "next", 16, "16.4.1"),
+    ("web-platform", "next", 16, "16.4.5"),
     # GHSA-27r3-jxmh-p828 (HIGH): DoS via trailing bytes after compressed body.
     # Three manifests carry body-parser on the same major-2 floor.
     ("web-platform", "body-parser", 2, "2.4.0"),
@@ -202,16 +205,18 @@ REQUIRED = [
     # 2026-11-01 medium/low batch (the #11646 grouped-bump shape). Five new rows --
     # each is the only major line of its package present after the batch, so the
     # completeness sweep admits no smaller set:
-    # minimatch GHSA-g3hv-75wg-m249 (globparts-amplification DoS) covers EVERY
-    # version below 11.0.1 -- no legitimately-vulnerable-free old line exists,
-    # which is why web-platform carries a BLANKET override rather than the zod
-    # scoped idiom; root + pen-cli stay scoped/exact per their file's own idiom.
-    ("web-platform", "minimatch", 11, "11.0.1"),
-    ("root", "minimatch", 11, "11.0.1"),
-    ("pen-cli", "minimatch", 11, "11.0.1"),
-    # glob GHSA-3g3m-2fjr-6pw4 (AbortSignal cancellation bypass) covers 9.0.0
-    # through 14.0.1; scoped overrides under rimraf + @sentry/bundler-plugins.
-    ("web-platform", "glob", 14, "14.0.2"),
+    # minimatch's 11.0.8 floor is the strictest first patched version across the
+    # 2026-11 Dependabot advisories (GHSA-cf2h-pxjq-68xw, GHSA-hqmv-qgp3-jx75,
+    # GHSA-c859-jr93-m5j4). No legitimately-vulnerable-free old line exists, which
+    # is why web-platform carries a BLANKET override rather than the zod scoped
+    # idiom; root + pen-cli stay scoped/exact per their file's own idiom.
+    ("web-platform", "minimatch", 11, "11.0.8"),
+    ("root", "minimatch", 11, "11.0.8"),
+    ("pen-cli", "minimatch", 11, "11.0.8"),
+    # glob's 14.0.6 floor is GHSA-qxr8-q827-836c (the 2026-12 advisory covering
+    # 13.0.5 through 14.0.5), stricter than the earlier GHSA-3g3m-2fjr-6pw4 floor;
+    # scoped overrides sit under rimraf + @sentry/bundler-plugins.
+    ("web-platform", "glob", 14, "14.0.6"),
     # @vitest/mocker GHSA-xp26-3454-mjgp (Windows traversal) + GHSA-qxg6-89mg-rqv8
     # (unauthenticated manual-mock code injection); vitest@4.1.12 pins it exactly.
     ("web-platform", "@vitest/mocker", 4, "4.1.12"),
@@ -219,6 +224,23 @@ REQUIRED = [
     ("web-platform", "sharp", 0, "0.35.5"),
     ("pen-cli", "sharp", 0, "0.35.5"),
     ("kb-semantic", "sharp", 0, "0.35.5"),
+    # 2026-12-02 consolidated Dependabot/security drain. cross-spawn's 7.1.0 floor is
+    # GHSA-ghv9-86vm-4v8m (critical); ws's 8.23.0 floor is GHSA-37g9-w4hg-h9qr (high);
+    # terser 5.51.3, @opentelemetry/instrumentation-http 0.222.0, and qs 6.16.2 are the
+    # first patched versions for their respectively published npm advisories. Rows are
+    # per manifest because the completeness sweep requires coverage wherever each major
+    # line is installed.
+    ("web-platform", "cross-spawn", 7, "7.1.0"),
+    ("pencil-setup", "cross-spawn", 7, "7.1.0"),
+    ("pen-cli", "cross-spawn", 7, "7.1.0"),
+    ("web-platform", "ws", 8, "8.23.0"),
+    ("root", "ws", 8, "8.23.0"),
+    ("pen-cli", "ws", 8, "8.23.0"),
+    ("web-platform", "terser", 5, "5.51.3"),
+    ("web-platform", "@opentelemetry/instrumentation-http", 0, "0.222.0"),
+    ("web-platform", "qs", 6, "6.16.2"),
+    ("pencil-setup", "qs", 6, "6.16.2"),
+    ("pen-cli", "qs", 6, "6.16.2"),
 ]
 
 # THE FLOOR UNDER THE FLOOR. The structural check in main() asserts a row's minimum sits
@@ -235,27 +257,27 @@ REQUIRED = [
 # and scripts/assert-dependabot-drain.test.sh source-greps these values so lowering BOTH
 # is a three-file edit. Add an anchor whenever an advisory forces a floor up.
 FLOOR_ANCHORS = {
-    ("brace-expansion", 1): "1.1.18",   # GHSA-rgw5-rvv9-x895 (HIGH)
-    ("brace-expansion", 2): "2.1.4",    # GHSA-rgw5-rvv9-x895 (HIGH)
-    ("brace-expansion", 5): "5.0.9",    # GHSA-rgw5-rvv9-x895 (HIGH)
+    ("brace-expansion", 1): "1.1.22",   # union floor incl. GHSA-6jwq-xf8q-xcwh (HIGH)
+    ("brace-expansion", 2): "2.1.8",    # union floor incl. GHSA-6jwq-xf8q-xcwh (HIGH)
+    ("brace-expansion", 5): "5.0.13",   # GHSA-6jwq-xf8q-xcwh (HIGH)
     ("js-yaml", 3): "3.15.2",     # GHSA-2883-xcg3-v3hh (HIGH; #7970/#8065)
     ("js-yaml", 4): "4.3.2",      # GHSA-2883-xcg3-v3hh (HIGH; #7970/#8065)
     ("liquidjs", 10): "10.27.2",  # GHSA-4r6h (HIGH) strictest of three #8065 advisories
-    ("undici", 7): "7.29.0",
+    ("undici", 7): "7.30.2",          # CVE-2026-116592 / GHSA-mqg3-3v4r-cm32
     ("nanoid", 3): "3.3.18",
-    ("next", 16): "16.4.1",      # GHSA-2464-fhr4-w9xw + GHSA-673q-mjm6-r5xr (CRITICAL) + GHSA-p3m5-59mp-jv5r (HIGH)
+    ("next", 16): "16.4.5",      # union floor incl. the seven 2026-12 <=16.4.4 advisories
     ("ip-address", 10): "10.7.4",   # GHSA-rxp7-6hxx-x8q5 (medium; Address6 zone-id ReDoS)
     ("fast-uri", 3): "3.1.9",       # GHSA-333x-w4r6-6crp + GHSA-wjr9-j795-jxcr + GHSA-xhq7-xmqj-769h + GHSA-w74x-v6f9-j3xg
-    ("hono", 4): "4.13.11",         # GHSA-5r4p-p66f-jhc7 (medium; serveStatic double-decode)
+    ("hono", 4): "4.13.16",         # union floor incl. the five 2026-12 <=4.13.15 advisories
     # ("@hono/node-server", 1) deliberately DELETED with the row's retarget above:
     # GHSA-rmxm-3fg6-px4f has no patched 1.x release, so a 1.x anchor could only
     # point at a vulnerable floor. The anchor's own no-covering-row check REDs on
     # a retarget half-done, so this removal is recorded here rather than silent.
-    ("@hono/node-server", 2): "2.1.3",  # GHSA-rmxm-3fg6-px4f (medium; evacuated 1.x line)
-    ("minimatch", 11): "11.0.1",    # GHSA-g3hv-75wg-m249 (medium; globparts DoS, all <11.0.1)
-    ("glob", 14): "14.0.2",         # GHSA-3g3m-2fjr-6pw4 (medium; AbortSignal bypass)
+    ("@hono/node-server", 2): "2.1.6",  # union floor incl. GHSA-jpvv-r467-5p4w + GHSA-qv5m-9pm6-hqp3
+    ("minimatch", 11): "11.0.8",    # strictest 2026-11 Dependabot floor (GHSA-cf2h/hqmv/c859)
+    ("glob", 14): "14.0.6",         # GHSA-qxr8-q827-836c (medium; <=14.0.5)
     ("@vitest/mocker", 4): "4.1.12",  # GHSA-xp26-3454-mjgp + GHSA-qxg6-89mg-rqv8 (medium)
-    ("undici", 8): "8.12.2",   # GHSA-xjj6-f33q-929c (HIGH); pen-cli override, see the pen-cli rows
+    ("undici", 8): "8.12.4",          # CVE-2026-116592 / GHSA-mqg3-3v4r-cm32; pen-cli override
     ("@opentelemetry/propagator-jaeger", 2): "2.9.0",
     ("@sentry/nextjs", 10): "10.75.2",  # GHSA-mchm-gjx6-7h55 (CRITICAL)
     ("body-parser", 2): "2.4.0",      # GHSA-27r3-jxmh-p828 (HIGH)
@@ -264,6 +286,11 @@ FLOOR_ANCHORS = {
     ("postcss", 8): "8.5.23",         # GHSA-fxqj-rqcc-2cmp (HIGH) + GHSA-r28c-9q8g-f849 (HIGH; likec4-1.60 @pandacss tree)
     ("postcss-selector-parser", 7): "7.1.6",  # GHSA-rj75-hqrm-r3gf + GHSA-w9m9-85wc-3x92 (moderate; likec4-1.60 @pandacss tree)
     ("sharp", 0): "0.35.5",           # GHSA-wq5f-xc86-pv6w (web-platform, pen-cli, kb-semantic)
+    ("cross-spawn", 7): "7.1.0",        # GHSA-ghv9-86vm-4v8m (critical)
+    ("ws", 8): "8.23.0",                # GHSA-37g9-w4hg-h9qr (high)
+    ("terser", 5): "5.51.3",            # GHSA-6jpm-p5cq-9q44 (medium)
+    ("@opentelemetry/instrumentation-http", 0): "0.222.0",  # GHSA-3v2p-hm54-8qcq (medium)
+    ("qs", 6): "6.16.2",                # CVE-2026-110910 / GHSA-w4cr-vjpx-p82q
 }
 
 # DISCHARGED 2026-09-02 (#7591) -- the next 15.x -> 16.x major this list was waiting for.
@@ -405,7 +432,7 @@ def main():
     # evaluated count against the table's own length is a tautology that cannot fail, so
     # deleting the table would report "0 rows clear" and exit 0. (Measured -- that mutation
     # survived the first version of this check.)
-    MIN_ROWS = 47  # prior 44 + three sharp@0.35.5 rows (web-platform, pen-cli, kb-semantic)
+    MIN_ROWS = 59  # prior 47 + twelve rows for the 2026-12-02 dependency-security drain
     if len(REQUIRED) < MIN_ROWS:
         failures.append(
             f"the reconciliation table has {len(REQUIRED)} rows, below the TABLE-SIZE floor of {MIN_ROWS}. "
@@ -413,7 +440,7 @@ def main():
     # The floor that matters sits on rows that RESOLVED to a real installed version --
     # the only set that is non-empty in the passing state. `checked` and `len(REQUIRED)`
     # are both populated by construction and cannot detect a row that matches nothing.
-    MIN_RESOLVED = 44  # prior 41 + three sharp@0.35.5 rows (all resolved)
+    MIN_RESOLVED = 56  # prior 44 + twelve 2026-12-02 rows (all resolved)
     if resolved < MIN_RESOLVED:
         failures.append(
             f"only {resolved} of {len(REQUIRED)} rows resolved to an installed version, "
