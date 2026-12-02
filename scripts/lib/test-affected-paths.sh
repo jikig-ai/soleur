@@ -638,15 +638,33 @@ AFFECTED_PLUGINS_SOLEUR_TEST_DESTRUCTIVE_COMMAND_GUARD_MUTATION_TEST_SH_PATHS=(
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_RULES_TEST_SH_PATHS=(
   ".gitleaks.toml"  # plugins/soleur/test/gitleaks-rules.test.sh:2
-  ".gitignore"  # real read: T13 git check-ignore against the root .gitignore
-  ".gitleaksignore"  # real read: T12b pins no doppler-cli-config-file fingerprint
-  "apps/cla-evidence/infra/.gitignore"  # real read: T13 nested-ignore sweep
-  "apps/web-platform/.gitignore"  # real read: T13 nested-ignore sweep
-  "apps/web-platform/infra/.gitignore"  # real read: T13 nested-ignore sweep
-  "apps/web-platform/scripts/spike/.gitignore"  # real read: T13 nested-ignore sweep
-  "apps/web-platform/supabase/.gitignore"  # real read: T13 nested-ignore sweep
-  "infra/github/.gitignore"  # real read: T13 nested-ignore sweep
-  "infra/rundevoo-run/.gitignore"  # real read: T13 nested-ignore sweep
+  ".gitleaksignore"  # real read: T12b pins no doppler-cli-local-file fingerprint
+  # Real read: T13 git check-ignore reads every tracked .gitignore. Dir-anchored
+  # `glob:<top-dir>/**.gitignore` rows in the form the #11810 block documents
+  # (never the recursive root `**` spellings); a .gitignore under a NEW
+  # top-level dir stays uncovered until re-enumerated (same residual).
+  ".gitignore"
+  "glob:.agents/**.gitignore"
+  "glob:.claude/**.gitignore"
+  "glob:.claude-plugin/**.gitignore"
+  "glob:.codex/**.gitignore"
+  "glob:.cursor-plugin/**.gitignore"
+  "glob:.devin/**.gitignore"
+  "glob:.github/**.gitignore"
+  "glob:.grok/**.gitignore"
+  "glob:LICENSES/**.gitignore"
+  "glob:apps/**.gitignore"
+  "glob:bin/**.gitignore"
+  "glob:docs/**.gitignore"
+  "glob:infra/**.gitignore"
+  "glob:knowledge-base/**.gitignore"
+  "glob:packages/**.gitignore"
+  "glob:plugins/**.gitignore"
+  "glob:scripts/**.gitignore"
+  "glob:spike/**.gitignore"
+  "glob:test/**.gitignore"
+  "glob:tests/**.gitignore"
+  "glob:todos/**.gitignore"
   "plugins/soleur/test/gitleaks-rules.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )

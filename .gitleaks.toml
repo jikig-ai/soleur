@@ -472,20 +472,17 @@ tags = ["key", "private"]
   paths = ['''__goldens__/.*''', '''(__snapshots__|__goldens__)/.*\.snap$''', '''apps/web-platform/test/__synthesized__/.*''', '''reports/mutation/.*''', '''apps/web-platform/test/.*\.test\.(ts|tsx)$''', '''apps/web-platform/lib/.*\.test\.(ts|tsx)$''', '''apps/web-platform/infra/.*\.test\.sh$''', '''knowledge-base/.*/(plans|specs)/.*\.md$''', '''knowledge-base/project/learnings/.*\.md$''', '''knowledge-base/plans/.*\.md$''', '''plugins/soleur/skills/.*/references/.*\.md$''', '''plugins/soleur/skills/.*/test/fixtures/.*\.md$''']
 
 # ---------------------------------------------------------------------------
-# 15. Local Doppler CLI config file (path-only). Keeps local Doppler CLI config
-#     files out of git: flags any committed path whose basename is doppler.json,
-#     any directory, any case, regardless of contents. Deliberately wider than
-#     the .gitignore entry (which is case-sensitive on Linux); this is the backstop.
-#     No regex/keywords (never content-gated) and no allowlist: the tests
-#     synthesize their fixture at runtime. The [/!] anchor also matches an
-#     archive member (reported as a.tar!doppler.json) once the scan opens
-#     archives (newer gitleaks with --max-archive-depth). Limits: a 0-byte file
-#     is never flagged; diff scans miss a rename-only or mode-only change and
-#     content git treats as binary, which the full-tree scan catches.
-#     Pinned by plugins/soleur/test/gitleaks-rules.test.sh T12/T12b.
+# 15. Local Doppler CLI file (path-only). Flags any committed path whose basename
+#     is doppler.json or doppler.env, any directory, any case, regardless of
+#     contents. No regex, keywords or rule-level allowlist by design; the
+#     inherited default allowlist still applies. Limits (diff-scan blind spots,
+#     that default allowlist, archives): see "Path-only rules" in
+#     knowledge-base/engineering/operations/secret-scanning.md.
+#     Pinned by plugins/soleur/test/gitleaks-rules.test.sh T12/T12b/T13 and
+#     plugins/soleur/test/gitleaks-merge-commit.test.sh T9/T9b.
 # ---------------------------------------------------------------------------
 [[rules]]
-id = "doppler-cli-config-file"
-description = "Local Doppler CLI config file (doppler.json): unstage with git rm --cached <path>; it is git-ignored"
-path = '''(?i)(?:^|[/!])doppler\.json$'''
-tags = ["doppler", "config-file"]
+id = "doppler-cli-local-file"
+description = "Local Doppler CLI file (config or downloaded secrets) committed. Unstage with git rm --cached (it is git-ignored). If already pushed, remove it from history and treat its contents as exposed."
+path = '''(?i)(?:^|[/!])doppler\.(?:json|env)$'''
+tags = ["config-file", "doppler"]

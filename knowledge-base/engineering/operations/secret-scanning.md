@@ -288,9 +288,11 @@ silent rc=0/rc=0 reads exactly like "no coupling".
 
 ## Rule pack
 
-`.gitleaks.toml` extends the upstream default pack and adds 13 project-specific
-rules covering token shapes that appear in our `prd` Doppler config. See the
-file for the full list; key categories:
+`.gitleaks.toml` extends the upstream default pack and carries 18 `[[rules]]` blocks:
+14 project-specific rules covering token shapes that appear in our `prd` Doppler config,
+3 allowlist-extended overrides of default-pack ids (`jwt`, `generic-api-key`, `private-key`),
+and 1 path-only rule (see "Path-only rules" below). See the file for the full list; key
+categories:
 
 - **Soleur BYOK** — `sk-soleur-` prefix.
 - **Doppler** — `dp.{pt,st,sa,ct}.` prefix (personal / service / service-account / CLI tokens).
@@ -299,15 +301,30 @@ file for the full list; key categories:
 - **Anthropic / Resend / Sentry / Cloudflare / Discord webhook**.
 - **Database URL** with embedded password.
 - **VAPID** web-push private key.
-- **Doppler CLI config file** — path-only rule `doppler-cli-config-file` flags any committed path
-  whose basename is `doppler.json` (case-insensitive), regardless of contents; no allowlist. The
-  root `.gitignore` also ignores `doppler.json` in any directory. If it fires: `git rm --cached <path>`
-  (the file is git-ignored). Known limits: 0-byte files are never flagged; diff-mode scans (PR diff,
-  merge queue, push, history) miss a rename-only or mode-only change and content git treats as binary
-  (`-diff`/`binary` attribute, NUL bytes) — the full-tree `gitleaks dir .` scan catches those; a file
-  added and removed within one PR is not seen by any merge-blocking scan; archive members are matched
-  only once the scan opens archives; a committed symlink is flagged by diff scans only; a submodule
-  entry carries no file.
+- **Local Doppler CLI file** — path-only rule `doppler-cli-local-file` (`doppler.json` / `doppler.env`, any directory, any case).
+
+### Path-only rules
+
+`doppler-cli-local-file` flags any committed path whose basename is `doppler.json` or
+`doppler.env` (case-insensitive), regardless of contents. It carries no regex, keywords or
+rule-level allowlist. The root `.gitignore` also ignores both names in any directory. If it
+fires: `git rm --cached <path>` (the file is git-ignored). If the commit was already pushed,
+remove the file from history and treat its contents as exposed.
+
+Known limits:
+
+- **Diff scans** (CI PR diff, merge queue, CI `push:main` ancestry, weekly history) miss a
+  rename-only change, a mode-only change, a 0-byte file and content git treats as binary
+  (`-diff`/`binary` attribute, NUL bytes).
+- **Local pre-push scan** runs with `--text`, so it does see binary-treated content.
+- **Full-tree scan** (`gitleaks dir .`) sees any such file at the tip except a 0-byte file and
+  a symlink.
+- **Added then removed within one PR**: the PR-diff scan still reports it (pinned by
+  `gitleaks-merge-commit.test.sh` T9b), unless the change also falls into a diff blind spot above.
+- **Inherited default allowlist**: the default pack's global allowlist still applies, so paths
+  under `node_modules/`, `bower_components/`, some `vendor/` subdirectories and similar are
+  exempt (pinned as a known-miss row in `gitleaks-rules.test.sh` T12).
+- **Archives**: CI does not open archives, so a member inside a committed archive is not matched.
 
 ### Allowlist semantics — read this carefully
 
@@ -951,6 +968,12 @@ When a new token shape lands in Doppler that the current pack misses:
    `gitleaks git --no-banner --exit-code 1 --redact -v` (with `-v`) to
    surface per-finding file/line/rule on stdout; `--redact` alone hides
    the metadata you need. See #3874 / #2026-05-16 learning.
+
+**Path-only rules** (`path` key, no `regex`) are the exception: they carry no regex, keywords
+or rule-level allowlist by design, and `gitleaks-rules.test.sh` T12b pins that key set with
+`tomllib`. Their smoke cases are `gitleaks-rules.test.sh` T12/T13 (scan and `.gitignore`
+probes) and `gitleaks-merge-commit.test.sh` T9/T9b (PR-diff log-opts). Their limits are listed
+under "Path-only rules" above.
 
 ## Upgrading gitleaks
 

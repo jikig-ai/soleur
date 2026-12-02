@@ -14,19 +14,19 @@ disk (only `ls` / `git check-ignore` on such a path); never run `gitleaks dir .`
   - [ ] 1.1.3 Must-not-fire rows: `.doppler.yaml`, `doppler.yaml`, `.doppler.json`, `doppler.json.bak`, `notdoppler.json`, `dopplerXjson`
   - [ ] 1.1.3a `scan_rules_at` sets `SCAN_OK=1` only when the report parses as a JSON array; every must-not row requires `SCAN_OK=1`
   - [ ] 1.1.4 Add `T12` to the `HAVE_GITLEAKS` else-branch skip list
-- [x] 1.2 T12b reduced config-text pin (id once; one `path` key; no regex/keywords/entropy/secretGroup; no `[[rules.allowlists]]`; indent-tolerant; zero `:doppler-cli-config-file:` lines in `.gitleaksignore`)
+- [x] 1.2 T12b reduced config-text pin (id once; one `path` key; no regex/keywords/entropy/secretGroup; no `[[rules.allowlists]]`; indent-tolerant; zero `:doppler-cli-local-file:` lines in `.gitleaksignore`)
 - [x] 1.3 T13 `git -C "$REPO_ROOT" -c core.excludesFile=/dev/null check-ignore -v --no-index`
   - [ ] 1.3.0 Split output on the tab (`src`/`got`); compare `got == $p` by string equality, never interpolate `$p` into a regex
   - [ ] 1.3.1 Must-ignore: rc=0 AND `got == $p` AND `src` matches `^\.gitignore:[0-9]+:[^!]`; paths `doppler.json`, `a/b/doppler.json`, `apps/web-platform/doppler.json`, `infra/github/doppler.json`
   - [ ] 1.3.1a Nested-ignore sweep: one must-ignore row per `git ls-files -- '*/.gitignore'` directory; FAIL if the list is empty
   - [ ] 1.3.2 Must-NOT: FAIL only if a tracked `.gitignore` is the source; paths `.doppler.yaml`, `doppler.yaml`, `.doppler.json`, `doppler.json.bak`, `dopplerXjson`
   - [ ] 1.3.3 rc>1 is always FAIL
-- [x] 1.4 `plugins/soleur/test/gitleaks-merge-commit.test.sh` T9: PR-job log-opts extracted from `secret-scan.yml` (FAIL if empty, if `${BASE_SHA}`/`${HEAD_SHA}` literals are missing, or if any `${` survives substitution); temp repo adds synthesized `cfg/doppler.json`; `report_rules` contains `doppler-cli-config-file`
+- [x] 1.4 `plugins/soleur/test/gitleaks-merge-commit.test.sh` T9: PR-job log-opts extracted from `secret-scan.yml` (FAIL if empty, if `${BASE_SHA}`/`${HEAD_SHA}` literals are missing, or if any `${` survives substitution); temp repo adds synthesized `cfg/doppler.json`; `report_rules` contains `doppler-cli-local-file`
 - [x] 1.5 Run both suites; confirm the must-fire / must-ignore / T12b / T9 rows are RED
 
 ## Phase 2 — GREEN
 
-- [x] 2.1 Append rule `doppler-cli-config-file` (path `(?i)(?:^|[/!])doppler\.json$`) to `.gitleaks.toml` (exact text in plan Phase 2.1; no `paths = [` text in the comment)
+- [x] 2.1 Append rule `doppler-cli-local-file` (path `(?i)(?:^|[/!])doppler\.json$`) to `.gitleaks.toml` (exact text in plan Phase 2.1; no `paths = [` text in the comment)
 - [x] 2.2 Append `doppler.json` block to `.gitignore`
 - [x] 2.3 Add `.gitignore`, `.gitleaksignore` and every nested `.gitignore` (CTO amendment 4) to `AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_RULES_TEST_SH_PATHS` in `scripts/lib/test-affected-paths.sh` (content-anchor comment)
 - [x] 2.4 Runbook bullet in `knowledge-base/engineering/operations/secret-scanning.md` `## Rule pack` (with the known-limits sentence)

@@ -27,7 +27,7 @@ brand_survival_threshold: none
 3. T13 compares the `check-ignore -v` path field by string equality after a tab split (no unescaped `$p` inside a regex).
 4. New must-not row `dopplerXjson` + Guard 1 row 11 (unescaped `.`) close the one regex weakening no row caught.
 5. T9 asserts the extracted PR-job log-opts carry `${BASE_SHA}`/`${HEAD_SHA}` before substitution and none after, so a workflow rewrite cannot be misread as a rule failure.
-6. T12b also pins that `.gitleaksignore` holds no `:doppler-cli-config-file:` line (measured on 8.24.2: a SHA-less fingerprint silences the rule in both modes).
+6. T12b also pins that `.gitleaksignore` holds no `:doppler-cli-local-file:` line (measured on 8.24.2: a SHA-less fingerprint silences the rule in both modes).
 7. Rule anchor widened to `(?:^|[/!])` (CTO R1) so archive members match once the scan opens archives; must-fire rows `a!doppler.json` and NUL-content `bin/doppler.json` measured firing on 8.24.2.
 8. T13 sweeps every tracked nested `.gitignore` directory, not two fixed ones.
 9. Diff-mode limits (rename/mode-only, binary-treated content, add-then-remove within a PR, 0-byte) are documented in the rule comment and runbook; a name-only range check in `secret-scan.yml` is deferred to a follow-up issue filed at ship (CTO R2; AC10 bars workflow edits here).
@@ -36,7 +36,7 @@ brand_survival_threshold: none
 
 - The ship pre-push scan reads the BASE commit's `.gitleaks.toml` (`git show "$BASE_SHA:.gitleaks.toml"`), so it carries the new rule only after merge — by design (a branch cannot weaken its own scan).
 - Per-rule allowlist entries `__goldens__/.*` and `reports/mutation/.*` would also cover a `.json` path; the rule carries no allowlist, so they do not reach it.
-- `.gitleaksignore`: a fingerprint without a commit SHA silences one path in every commit (measured on 8.24.2); T12b pins that the file holds no `:doppler-cli-config-file:` line.
+- `.gitleaksignore`: a fingerprint without a commit SHA silences one path in every commit (measured on 8.24.2); T12b pins that the file holds no `:doppler-cli-local-file:` line.
 
 ## CTO Amendments (2026-12-02, binding; supersede conflicting text below)
 
@@ -139,7 +139,7 @@ All read the repo `.gitleaks.toml`:
   write the literal text `paths = [` in the new rule's comment.
 - **`.gitleaksignore`** has no Doppler-related fingerprint entries (one comment line mentions a
   synthetic token row; no fingerprint). A fingerprint without a commit SHA silences one path in every
-  commit (measured on 8.24.2), so T12b pins that the file holds no `:doppler-cli-config-file:` line.
+  commit (measured on 8.24.2), so T12b pins that the file holds no `:doppler-cli-local-file:` line.
 - **Ship pre-push scan** (`prepush-secret-scan.sh`) scans with the BASE commit's committed config
   (`git show "$BASE_SHA:.gitleaks.toml"`), so it gains the new rule only after merge — intentional:
   a branch cannot weaken the config its own pre-push scan uses.
@@ -195,7 +195,7 @@ All read the repo `.gitleaks.toml`:
 
 - `.gitignore` — append at the end:
   `# Local Doppler CLI config files (any directory) — keep out of git.` then `doppler.json`.
-- `.gitleaks.toml` — append rule `doppler-cli-config-file` after the last `[[rules]]` block (exact text
+- `.gitleaks.toml` — append rule `doppler-cli-local-file` after the last `[[rules]]` block (exact text
   in Phase 2).
 - `plugins/soleur/test/gitleaks-rules.test.sh` — header comment (name `.gitignore` as a read input and
   list T12b/T13 among the binary-free arms); arms T12 (dir-mode behaviour), T12b (reduced config-text
@@ -203,12 +203,12 @@ All read the repo `.gitleaks.toml`:
   `HAVE_GITLEAKS` else-branch.
 - `plugins/soleur/test/gitleaks-merge-commit.test.sh` — new arm T9: a separate temp repo whose second
   commit adds a synthesized `cfg/doppler.json`; the PR-job `--log-opts` read from `secret-scan.yml`
-  must report RuleID `doppler-cli-config-file`.
+  must report RuleID `doppler-cli-local-file`.
 - `scripts/lib/test-affected-paths.sh` — add
   `".gitignore"  # real read: T13 git check-ignore against the root .gitignore` to
   `AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_RULES_TEST_SH_PATHS`.
 - `knowledge-base/engineering/operations/secret-scanning.md` — under `## Rule pack`, one bullet:
-  **Doppler CLI config file** — path-only rule `doppler-cli-config-file` flags any committed path
+  **Doppler CLI config file** — path-only rule `doppler-cli-local-file` flags any committed path
   whose basename is `doppler.json` (case-insensitive), regardless of contents; no allowlist. If it
   fires: `git rm --cached <path>` (the file is git-ignored). Known limits: 0-byte files are never
   flagged; diff-mode scans (PR diff, merge queue, push, history) miss a rename-only or mode-only
@@ -234,7 +234,7 @@ None.
 1. **T12** in `gitleaks-rules.test.sh`, inside the `HAVE_GITLEAKS == 1` block after T11, using
    `scan_rules_at` (direct invocation, reads `SCAN_RULES`; never `$(scan_rules_at …)`):
    - Fixture content (synthesized, neutral, non-empty): `{"synthesized_fixture": true, "purpose": "path-only rule test"}`.
-   - **Must fire, and ONLY this rule fires** (`[[ "$SCAN_RULES" == "doppler-cli-config-file" ]]`):
+   - **Must fire, and ONLY this rule fires** (`[[ "$SCAN_RULES" == "doppler-cli-local-file" ]]`):
      `doppler.json`, `a/b/doppler.json`, `Doppler.json`,
      `apps/web-platform/test/__synthesized__/doppler.json`,
      `knowledge-base/project/specs/example/doppler.json`.
@@ -245,7 +245,7 @@ None.
      deepen, security P1-2 / CTO R2: pins the dir-mode backstop for content diff scans treat as binary).
    - **Archive-member anchor (must fire, CTO R1):** a synthesized file literally named
      `a!doppler.json` — exercises the `[/!]` branch on the pinned 8.24.2.
-   - **Must not fire** (`doppler-cli-config-file` absent from `SCAN_RULES` AND `SCAN_OK=1`):
+   - **Must not fire** (`doppler-cli-local-file` absent from `SCAN_RULES` AND `SCAN_OK=1`):
      `.doppler.yaml`, `doppler.yaml`, `.doppler.json`, `doppler.json.bak`, `notdoppler.json`,
      `dopplerXjson` (catches an unescaped `.` in the path regex).
    - **Scan-validity guard (deepen, test-design P1):** `scan_rules_at` also sets a global `SCAN_OK=1`
@@ -253,14 +253,14 @@ None.
      requires `SCAN_OK=1`, so a missing/unparseable report (scan never ran) is FAIL, not a vacuous
      pass. Existing arms are unaffected (they do not read `SCAN_OK`).
 2. **T12b** (config-text, binary-free; CTO ruling G2): block-scoped awk from
-   `^id = "doppler-cli-config-file"` to the next `^\[\[rules\]\]` (or EOF). Assert: the id appears
+   `^id = "doppler-cli-local-file"` to the next `^\[\[rules\]\]` (or EOF). Assert: the id appears
    exactly once in the whole file; the block has exactly one line matching
    `^[[:space:]]*path[[:space:]]*=`; zero lines matching
    `^[[:space:]]*(regex|keywords|entropy|secretGroup)[[:space:]]*=`; zero lines matching
    `^[[:space:]]*\[\[rules\.allowlists\]\]`. (Indent-tolerant: the repo indents allowlist sub-tables.)
-   Also assert the repo `.gitleaksignore` has zero lines containing `:doppler-cli-config-file:`
+   Also assert the repo `.gitleaksignore` has zero lines containing `:doppler-cli-local-file:`
    (deepen, security P1-1: measured on 8.24.2, a SHA-less fingerprint such as
-   `<path>:doppler-cli-config-file:0` silences the rule in git mode and `…:1` in dir mode, and the
+   `<path>:doppler-cli-local-file:0` silences the rule in git mode and `…:1` in dir mode, and the
    temp-root scans never read the repo ignore file).
 3. **T13** (binary-free; CTO ruling G4 + Kieran P1-1/P1-2): for each path run
    `out=$(git -C "$REPO_ROOT" -c core.excludesFile=/dev/null check-ignore -v --no-index -- "$p")`,
@@ -289,7 +289,7 @@ None.
    with the suite's `gl_run git init/config/add/commit` pattern: commit 1 a neutral `conf.txt`,
    commit 2 adds `cfg/doppler.json` (neutral synthesized content). Substitute `${BASE_SHA}`/`${HEAD_SHA}`
    with the two commit SHAs, scan with `--report-format json`, and assert `report_rules` contains
-   `doppler-cli-config-file` (RuleID oracle, never rc alone). `_skip_arm` when gitleaks is unrunnable.
+   `doppler-cli-local-file` (RuleID oracle, never rc alone). `_skip_arm` when gitleaks is unrunnable.
 5. Run both suites: T12 must-fire rows, T12b, T13 must-ignore rows and T9 RED; must-not rows green.
 
 ### Phase 2 — GREEN
@@ -310,7 +310,7 @@ None.
    #     content git treats as binary, which the full-tree scan catches.
    # ---------------------------------------------------------------------------
    [[rules]]
-   id = "doppler-cli-config-file"
+   id = "doppler-cli-local-file"
    description = "Local Doppler CLI config file (doppler.json): unstage with git rm --cached <path>; it is git-ignored"
    path = '''(?i)(?:^|[/!])doppler\.json$'''
    tags = ["doppler", "config-file"]
@@ -333,7 +333,7 @@ Run the matrix in a sandbox copy, never the live tree (deepen, test-design P0):
 2. **Instrument control:** run both suites inside `$SBX` unmutated; they must exit 0. If not, stop —
    the instrument is broken, not the guard.
 3. For each Guard Contract row: apply the edit inside `$SBX`, prove it landed where intended (for
-   `.gitleaks.toml` rows, the awk-extracted `doppler-cli-config-file` block differs from the
+   `.gitleaks.toml` rows, the awk-extracted `doppler-cli-local-file` block differs from the
    control; for `.gitignore` rows, the target line differs), run the owning suite, and count the
    row as caught ONLY when the suite exits 1 with the named assertion's FAIL line printed (rc >= 2
    is an instrument failure, not a catch). PASS rows (Guard 1 H3, Guard 2 H2) must exit 0. Restore
@@ -357,10 +357,10 @@ Run the matrix in a sandbox copy, never the live tree (deepen, test-design P0):
 
 ## Guard Contract
 
-### Guard 1 — gitleaks path-only rule `doppler-cli-config-file`
+### Guard 1 — gitleaks path-only rule `doppler-cli-local-file`
 
 **Property.** Every path whose basename is `doppler.json` (any case, any depth) that a gitleaks scan
-reads produces a `doppler-cli-config-file` finding, independent of the file's content, with no
+reads produces a `doppler-cli-local-file` finding, independent of the file's content, with no
 allowlist or `.gitleaksignore` entry naming the rule.
 
 **Assembly.** One chokepoint: the rule block in `.gitleaks.toml`, read by every scan surface listed in
@@ -387,7 +387,7 @@ make it content-gated. Scan modes with distinct fragment construction: `dir` (wh
 | 9 | Widen the top-level `[allowlist]` with `'''knowledge-base/.*'''` | T12 `knowledge-base/project/specs/example/doppler.json` row |
 | 10 | Own dispatch: gitleaks unrunnable (`PATH` without it) under `CI=true` | Suite exits 1 via the existing fail-on-skip epilogue |
 | 11 | Unescape the dot (`doppler.json$` in the regex) | T12 `dopplerXjson` must-not row |
-| 12 | Append `cfg/doppler.json:doppler-cli-config-file:0` to `.gitleaksignore` | T12b `.gitleaksignore` assertion |
+| 12 | Append `cfg/doppler.json:doppler-cli-local-file:0` to `.gitleaksignore` | T12b `.gitleaksignore` assertion |
 
 **Harness rows.**
 
@@ -446,7 +446,7 @@ liveness_signal:
   alert_target: "red required check on the PR / main (secret-scan and CI test jobs)"
   configured_in: ".github/workflows/secret-scan.yml, .github/workflows/ci.yml"
 error_reporting:
-  destination: "GitHub Actions check status and job log (finding lists RuleID doppler-cli-config-file and the file path)"
+  destination: "GitHub Actions check status and job log (finding lists RuleID doppler-cli-local-file and the file path)"
   fail_loud: "yes — gitleaks --exit-code 1 fails the job; the suites exit 1 on any failed or (under CI=true) skipped arm"
 failure_modes:
   - mode: "rule silently weakened or allowlisted"
@@ -469,7 +469,7 @@ discoverability_test:
 ## User-Brand Impact
 
 - **If this lands broken, the user experiences:** a developer's commit or PR blocked by a
-  false-positive `doppler-cli-config-file` finding on an unrelated file name (over-match), or — if
+  false-positive `doppler-cli-local-file` finding on an unrelated file name (over-match), or — if
   under-matching — no change from today's posture (nothing stops a local Doppler CLI config file
   being staged).
 - **If this leaks, the user's data / workflow / money is exposed via:** the change adds no data path
@@ -519,7 +519,7 @@ discoverability_test:
   prints a line matching `^\.gitignore:[0-9]+:doppler\.json<TAB>a/b/doppler\.json$`.
 - AC2: the same command on `.doppler.yaml` and `doppler.json.bak` does not report a tracked
   `.gitignore` as the source (rc=1 on a clone with an empty `.git/info/exclude`).
-- AC3: `.gitleaks.toml` contains exactly one `id = "doppler-cli-config-file"` block; that block has a
+- AC3: `.gitleaks.toml` contains exactly one `id = "doppler-cli-local-file"` block; that block has a
   `path` key whose value is `(?i)(?:^|[/!])doppler\.json$` and no `regex`, `keywords`, `entropy`,
   `secretGroup` or `[[rules.allowlists]]`.
 - AC4: `CI=true bash plugins/soleur/test/gitleaks-rules.test.sh` exits 0 with T12, T12b, T13 passing
@@ -559,13 +559,13 @@ surface (task-design gate skipped).
 
 | # | Scenario | Expected |
 |---|---|---|
-| S1 | dir scan, `doppler.json` at root, neutral synthesized content | only `doppler-cli-config-file` fires |
+| S1 | dir scan, `doppler.json` at root, neutral synthesized content | only `doppler-cli-local-file` fires |
 | S2 | dir scan, `a/b/doppler.json` | fires |
 | S3 | dir scan, `Doppler.json` | fires |
 | S4 | dir scan under `__synthesized__` and kb specs dirs | fires |
 | S5 | dir scan, `.doppler.yaml`, `doppler.yaml`, `.doppler.json`, `doppler.json.bak`, `notdoppler.json` | does not fire |
 | S6 | dir scan, `cfg/doppler.json` with content `{}` | fires |
-| S7 | git range scan with the PR-job log-opts; commit adds `cfg/doppler.json` | report holds RuleID `doppler-cli-config-file` |
+| S7 | git range scan with the PR-job log-opts; commit adds `cfg/doppler.json` | report holds RuleID `doppler-cli-local-file` |
 | S8 | `check-ignore -v` on root, nested, under nested-`.gitignore` dirs | ignored by a non-negated root `.gitignore` pattern |
 | S9 | `check-ignore -v` on `.doppler.yaml`, `doppler.yaml`, `.doppler.json`, `doppler.json.bak` | no tracked `.gitignore` is the source |
 | S10 | config-text check on the rule block | `path` present; no `regex`/`keywords`/`entropy`/`secretGroup`/allowlist |
