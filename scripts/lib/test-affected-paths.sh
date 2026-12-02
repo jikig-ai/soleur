@@ -2389,8 +2389,8 @@ AFFECTED_PLUGINS_SOLEUR_TEST_CI_SHARD_TOTALITY_SKIP_TEST_SH_PATHS=(
 )
 
 # plugins/soleur/test/ci-webplat-mutations-skip (#12717) — pins the webplat mutation classify/skip wiring in ci.yml,
-# smoke-tests the shared classifier, verifies the executed-step harness registration, and pins the approval battery's
-# live-knowledge-base isolation boundary. Declared from the repo paths its suite file opens.
+# smoke-tests the shared classifier, verifies the executed-step harness registration, and pins all three batteries'
+# sandbox markdown isolation controls. Declared from the repo paths its suite file opens.
 AFFECTED_PLUGINS_SOLEUR_TEST_CI_WEBPLAT_MUTATIONS_SKIP_TEST_SH_PATHS=(
   ".github/workflows/"
   "apps/web-platform/"

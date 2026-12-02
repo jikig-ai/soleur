@@ -25,6 +25,7 @@ set -uo pipefail
 
 WALL_BUDGET_S=900
 APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO="$(cd "$APP/../.." && pwd)"
 MUTANTS="$APP/test/fixtures/destroy-ask-mutants.json"
 ONLY=""
 LIST=0
@@ -36,7 +37,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-for t in python3 jq tar cmp diff timeout; do
+for t in python3 jq tar cmp diff timeout realpath; do
   command -v "$t" >/dev/null 2>&1 || { printf 'HALT: required tool missing: %s (a skipped mutation battery reads as a pass)\n' "$t"; exit 2; }
 done
 VITEST="$APP/node_modules/.bin/vitest"
@@ -62,7 +63,7 @@ bad "instrument self-test (fail path, expected)" >/dev/null
 if [ $((PASS - p0)) -ne 1 ] || [ $((FAIL - f0)) -ne 1 ]; then printf 'HALT: the pass/fail helpers did not both move\n'; exit 1; fi
 PASS=$p0 FAIL=$f0
 
-SB="$(mktemp -d "${TMPDIR:-/var/tmp}/destroy-ask-mut.XXXXXXXX")" || exit 2
+SB="$(mktemp -d "$(dirname "$REPO")/destroy-ask-mut.XXXXXXXX")" || exit 2
 # Canonical assert_fixture_dir — byte-identical copy (fixture-scan.py requires the verbatim body).
 assert_fixture_dir() {
   case "${1-}" in
@@ -78,11 +79,15 @@ assert_fixture_dir "$SB"
 cleanup() { assert_fixture_dir "$SB"; rm -rf "$SB"; }
 trap cleanup EXIT
 PRISTINE="$SB/.pristine"
-REPO="$(cd "$APP/../.." && pwd)"
 APPCOPY="$SB/apps/web-platform"
 mkdir -p "$PRISTINE" "$APPCOPY" || exit 2
-# vitest.config.ts and its global setup reach ../../../plugins/soleur/test/lib/*: mirror that layout (read-only symlink; no mutant edits plugins/).
+# vitest.config.ts and its global setup reach ../../../plugins/soleur/test/lib/*; copy that narrow tree rather than
+# linking plugins/, because a plugin symlink would make plugins/../knowledge-base and root markdown realpath-reachable.
+# The frontmatter trees are copied as well so every battery carries the same sandbox-local plugin layout.
 mkdir -p "$SB/plugins/soleur/test" && cp -a "$REPO/plugins/soleur/test/lib" "$SB/plugins/soleur/test/lib" || exit 2
+for plugin_part in skills agents commands; do
+  cp -a "$REPO/plugins/soleur/$plugin_part" "$SB/plugins/soleur/$plugin_part" || exit 2
+done
 
 git_status() { git -C "$APP" status --porcelain -- . 2>/dev/null | sort; }
 STATUS_BEFORE="$(git_status)"
@@ -90,16 +95,31 @@ assert_fixture_dir "$SB"
 
 tar -C "$APP" --exclude=./node_modules --exclude=./.next --exclude=./e2e --exclude=./public --exclude=./docs -cf - . | tar -C "$APPCOPY" -xf -
 rc=$?; [ "$rc" = 0 ] || { printf 'HALT: could not copy the app tree (rc=%s)\n' "$rc"; exit 2; }
-ln -s "$APP/node_modules" "$APPCOPY/node_modules" || exit 2
+# A byte copy of node_modules is far too large for every battery, but a symlink would be a realpath portal back to
+# the checkout. The sandbox is created beside the checkout so GNU cp can hardlink the read-only dependency tree cheaply.
+# This is path hygiene, not OS confinement: absolute host paths remain reachable and are censused mechanically instead.
+cp -al "$APP/node_modules" "$APPCOPY/node_modules" 2>/dev/null || { printf 'HALT: could not hardlink-copy node_modules into the same-filesystem mutation sandbox\n'; exit 2; }
+rm -rf -- "$APPCOPY/node_modules/.vite" "$APPCOPY/node_modules/.cache" || { printf 'HALT: could not drop dependency cache directories in the mutation sandbox\n'; exit 2; }
+sandbox_real="$(realpath "$SB")" || exit 2
+symlink_escape=""
+while IFS= read -r -d '' sandbox_link; do
+  link_target="$(realpath "$sandbox_link" 2>/dev/null)" || { symlink_escape="$sandbox_link (unresolved)"; break; }
+  case "$link_target" in
+    "$sandbox_real"|"$sandbox_real"/*) ;;
+    *) symlink_escape="$sandbox_link -> $link_target"; break ;;
+  esac
+done < <(find "$SB" -type l -print0)
+if [ -n "$symlink_escape" ]; then
+  printf 'HALT: mutation sandbox symlink escapes its root: %s\n' "$symlink_escape"
+  exit 2
+fi
 if [ -e "$SB/knowledge-base" ] || [ -L "$SB/knowledge-base" ]; then
-  printf 'HALT: live knowledge-base reached the mutation sandbox; markdown-only applicability proof is void
-'
+  printf 'HALT: live knowledge-base reached the mutation sandbox; markdown-only applicability proof is void\n'
   exit 2
 fi
 for root_md in "$SB"/*.md; do
   if [ -e "$root_md" ] || [ -L "$root_md" ]; then
-    printf 'HALT: root-level markdown reached the mutation sandbox; markdown-only applicability proof is void
-'
+    printf 'HALT: root-level markdown reached the mutation sandbox; markdown-only applicability proof is void\n'
     exit 2
   fi
 done

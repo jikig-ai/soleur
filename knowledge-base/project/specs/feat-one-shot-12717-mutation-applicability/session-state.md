@@ -71,3 +71,15 @@ Targeted re-review of `a65c5e2f1b` found no P1 in the detect wiring but five ope
 5. Static guard only positively pins isolation refusal in approval, not destroy/home; harness scanner is same-line only and misses multiline/indirect copies.
 
 Resume first by fixing these five, then rerun focused guards plus `test-affected-kb-consumers`/print-selection evidence, then perform review synthesis/QA. PR head when this was recorded: `9edbcdb308`.
+
+## 2026-12-02 third census-proof fix checkpoint (pre-commit)
+
+The five targeted census re-review blockers are implemented locally:
+
+1. Sandbox realpath portals: all three batteries now allocate their sandbox beside the checkout on the same filesystem, hardlink-copy `node_modules` with `cp -al` rather than linking it, copy the narrow plugin `test/lib` plus `skills`/`agents`/`commands` trees, drop dependency cache directories, and fail setup if any sandbox symlink resolves outside the sandbox root. A local probe copied the current dependency tree and validated all 79 internal symlinks as contained. The documentation now states the precise boundary: this is path hygiene, not OS confinement; absolute host paths remain possible and are excluded by the mechanical census.
+2. Census reach: the census now strips comments with string/template/regex awareness, follows `vi.importActual`/`vi.mock` runtime edges, fails closed on nonliteral dynamic imports (including template-expression hiding), recognizes slash-prefixed root markdown, and scans open/copy/`cp`/symlink/readlink plus standard child-process invocation forms.
+3. Broad file exemptions are gone. `build-allowed-tools-census` is admitted only through its exact mkdtemp positive-control shape or its copied-plugin census shape with the non-vacuous `files.length` runtime floor; `cron-safe-commit` is admitted only through exact fixture-root construction plus line-local `f.repo`/`other`/`elsewhere` operation shapes. Positive and negative self-tests pin both shape families.
+4. Harness scanning now joins backslash continuations, detects whole-repository copies, indirect markdown/root variables, checkout-backed symlinks, and multiline copies. The static guard positively pins the same controls in approval, destroy, and home rather than approval alone; assertion count is now 77.
+5. The pre-existing `apps/web-platform/` and `plugins/soleur/test/lib/` affected edges are retained; the affected-edge comment was updated to the three-battery isolation contract.
+
+Focused verification completed locally before commit: `ci-webplat-mutations-skip.test.sh` 77/77; `ci-classify-step-exec.test.sh` 63/63; `ci-shard-totality-skip.test.sh` 113/113; Python census green (`targets=43 reachable_files=412`); YAML parse green; `git diff --check` green. No full mutation battery was run in this round. Remaining pre-ready evidence is unchanged: rerun the hanging KB-consumer/print-selection suites deliberately, disposition any reviewer response to this third round, and obtain QA confirmation that no P1/P2 remains.

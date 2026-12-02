@@ -208,15 +208,37 @@ if python3 "$REPO_ROOT/plugins/soleur/test/ci-webplat-mutations-kb-census.py" >/
 else
   fail "mechanical census found live or unclassified allowlisted-markdown reach"
 fi
-if grep -qF 'live knowledge-base reached the mutation sandbox' "$REPO_ROOT/apps/web-platform/test/approval-guard1-mutation.test.sh"; then
-  pass "approval battery refuses live knowledge-base in its mutation sandbox"
+for harness in approval-guard1-mutation destroy-ask-mutation home-census-mutations; do
+  harness_path="$REPO_ROOT/apps/web-platform/test/$harness.test.sh"
+  for needle in \
+    'live knowledge-base reached the mutation sandbox' \
+    'root-level markdown reached the mutation sandbox' \
+    'cp -al "$APP/node_modules"' \
+    'mutation sandbox symlink escapes its root' \
+    'for plugin_part in skills agents commands; do'; do
+    if grep -qF "$needle" "$harness_path"; then
+      pass "$harness positively pins isolation control: $needle"
+    else
+      fail "$harness lacks isolation control: $needle"
+    fi
+  done
+  if grep -qF 'ln -s "$APP/node_modules"' "$harness_path"; then
+    fail "$harness retains the node_modules symlink realpath portal"
+  else
+    pass "$harness has no node_modules symlink realpath portal"
+  fi
+  if grep -E '^[[:space:]]*ln[[:space:]].*knowledge-base' "$harness_path" >/dev/null; then
+    fail "$harness links knowledge-base into its mutation sandbox"
+  else
+    pass "$harness has no knowledge-base link command"
+  fi
+done
+if grep -qF 'SB="$(mktemp -d "$(dirname "$REPO")/approval-g1-mut.XXXXXXXX")"' "$REPO_ROOT/apps/web-platform/test/approval-guard1-mutation.test.sh" \
+  && grep -qF 'SB="$(mktemp -d "$(dirname "$REPO")/destroy-ask-mut.XXXXXXXX")"' "$REPO_ROOT/apps/web-platform/test/destroy-ask-mutation.test.sh" \
+  && grep -qF 'SBR="$(mktemp -d "$(dirname "$REPO_ROOT")/home-census-mut.XXXXXXXX")"' "$REPO_ROOT/apps/web-platform/test/home-census-mutations.test.sh"; then
+  pass "all three batteries allocate same-filesystem sandboxes beside the checkout"
 else
-  fail "approval battery lacks live knowledge-base isolation refusal"
-fi
-if grep -E '^[[:space:]]*ln[[:space:]].*knowledge-base' "$REPO_ROOT/apps/web-platform/test/approval-guard1-mutation.test.sh" >/dev/null; then
-  fail "approval battery links knowledge-base into its mutation sandbox"
-else
-  pass "approval battery has no knowledge-base link command"
+  fail "a battery does not allocate its sandbox beside the checkout for hardlinked node_modules"
 fi
 skip_block="$(step_block "Record webplat-mutations skip verdict")"
 if grep -qxF "        if: steps.detect.outputs.run_battery == 'false'" <<<"$skip_block"; then
