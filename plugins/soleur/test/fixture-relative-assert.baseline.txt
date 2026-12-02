@@ -191,9 +191,6 @@
 4	apps/web-platform/infra/arm-heartbeats.sh
 1	apps/web-platform/infra/arm-heartbeats.test.sh
 4	apps/web-platform/infra/canary-bundle-claim-check.test.sh
-130	apps/web-platform/infra/cf-account-migrate-job.test.sh
-17	apps/web-platform/infra/cf-account-migration-complete.test.sh
-11	apps/web-platform/infra/cf-account-state-migrate.test.sh
 21	apps/web-platform/infra/ci-deploy.sh
 5	apps/web-platform/infra/ci-deploy-test-01-bootstrap-and-mocks.sh
 6	apps/web-platform/infra/ci-deploy-test-02-core-deploy-canary.sh
@@ -270,9 +267,6 @@
 12	apps/web-platform/infra/resource-monitor.test.sh
 5	apps/web-platform/infra/run-registered-suites.sh
 1	apps/web-platform/infra/run-registered-suites.test.sh
-10	apps/web-platform/infra/scripts/cf-account-migrate-job.sh
-1	apps/web-platform/infra/scripts/cf-account-migration-complete.sh
-5	apps/web-platform/infra/scripts/cf-account-state-migrate.sh
 2	apps/web-platform/infra/scripts/gen-github-egress-cidr.sh
 1	apps/web-platform/infra/soleur-host-bootstrap-observability.test.sh
 1	apps/web-platform/infra/ssl-full-mitigation-mutation.test.sh
@@ -409,7 +403,6 @@
 1	plugins/soleur/skills/git-worktree/test/lease-protects-active.test.sh
 1	plugins/soleur/skills/git-worktree/test/reap-archive-persistence.test.sh
 1	plugins/soleur/skills/incident/test/redact-sentinel.test.sh
-1	plugins/soleur/skills/kb-search/scripts/kb-search-cache.sh
 3	plugins/soleur/skills/launch-check/scripts/launch-check.sh
 5	plugins/soleur/skills/launch-check/scripts/lib/checks.sh
 49	plugins/soleur/skills/launch-check/scripts/lib/issues.sh
@@ -645,10 +638,8 @@
 5	tests/scripts/test-audit-bot-codeql-coverage.sh
 23	tests/scripts/test-audit-ruleset-bypass.sh
 7	tests/scripts/test-bastion-host-replace-workflow.sh
-4	tests/scripts/test-cf-account-migrate-gate.sh
-1	tests/scripts/test-cf-account-migration-bootstrap.sh
 1	tests/scripts/test-cf-account-migration-runbook.sh
-30	tests/scripts/test-cf-account-migration-scope.sh
+9	tests/scripts/test-cf-account-migration-scope.sh
 1	tests/scripts/test-cf-old-login-token-remint-browser.sh
 2	tests/scripts/test-git-data-birth-readiness-gate.sh
 1	tests/scripts/test-inngest-host-dark-gate.sh

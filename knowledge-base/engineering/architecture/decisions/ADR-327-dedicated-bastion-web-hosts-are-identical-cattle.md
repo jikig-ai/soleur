@@ -85,6 +85,8 @@ acts are in `knowledge-base/engineering/operations/runbooks/bastion-host.md`.
   `user_data` as the metadata endpoint serves it to root on the host) stays valid until a deliberate rotation, which the runbook defines.
 - **Cost.** The bastion is EUR 5.99 per month (cx23 plus its primary IPv4), not the EUR 4–5 above.
   The owner's go on the real birth accepts it; the ledger rows land in this PR.
+  Since 2026-12-02 it is EUR 9.99 (cpx12 plus its IPv4): cx23 sold out in every EU location, and the owner chose
+  cpx12 over waiting, at the first replace (#13113).
 
 ## Addendum — 2026-11-20 (#12941, first-boot rehearsal)
 
@@ -198,6 +200,41 @@ real bastion, the PR and its commits say `Ref #12879`, not a closing keyword. Th
 - **Step 3 is gated on #13113 (the heartbeat).** Giving the bastion a consumer is blocked until #13113
   ships its heartbeat. A bastion that something dials but that nothing monitors would fail silently, so the
   heartbeat comes before the first consumer, not after.
+
+## Addendum — 2026-11-29 (#13113, the heartbeat)
+
+The bastion gets a Better Stack heartbeat, `soleur-bastion-prd`. Status: adopting, until the monitor
+is armed (runbook D4). It is built in one PR and delivered in owner-gated steps after it merges. The plan is `knowledge-base/project/plans/archive/20261202-093516-2026-11-29-feat-bastion-better-stack-heartbeat-plan.md`.
+
+- **The monitor is not a bastion resource.** `betteruptime_heartbeat.bastion` lives in `uptime-alerts.tf`. The per-merge
+  apply creates it, paused. `bastion-resources.txt` is not widened: the monitor's URL is read by the bastion's user data,
+  so it appears in a bastion plan only as an upstream address, and it must plan `no-op` there. Any other action on it is
+  refused by both bastion gates. So the per-merge apply runs first, and the bastion plan second.
+- **What a beat means.** A 60 s timer beats only while the egress allowlist was loaded within the last 2700 s of uptime.
+  An older stamp sends `/fail` with `reason=egress_refresh_stale`. A missing stamp in the first 2700 s sends nothing.
+  Silence for `period` 60 s plus `grace` 1200 s pages about 21 minutes after the last beat. The stamp is in
+  `/proc/uptime` seconds, so a clock step cannot fake it.
+- **What it cannot tell apart.** `/fail` uses the path it reports on. If DNS is gone, or the frozen address set no longer
+  holds the vendor's address, the beat stops and the page reads the same as a dead host.
+- **The vendor's name is a mandatory allowlist row.** A lookup that fails keeps the previous set, as for every other row.
+  At first boot it stops the boot at `egress_load`, as losing Sentry's name already does. An HTTP outage of the vendor
+  stops nothing: the first beat only warns (`heartbeat_first_beat`).
+- **The egress sets are not an exfiltration boundary.** Better Stack's addresses are shared Cloudflare edges (AS13335) that
+  answer for other sites by SNI; the archive's are Canonical's own (both measured 2026-11-29). This PR adds that
+  exposure, so the vendor's addresses sit in a second set that only root can reach (`soleur_egress_beat`); `_apt` keeps the
+  apt and Sentry set. An address both sets hold is reachable by both users. #12867 must treat root's egress as
+  Cloudflare-wide.
+- **A green monitor means refreshed, not enforced.** The stamp records that a load succeeded. The beat holds no
+  capability and does not read nftables.
+- **The URL is frozen into the host**, as on the registry host, and unlike the hosts that read theirs at run time.
+  Recreating this monitor therefore needs a replace, and until it lands the new monitor, born paused, watches nothing (runbook
+  "Recreating the monitor", #13116).
+- **No log shipper and no kernel marker yet.** The shared ingest token fails ADR-198 leg 3. `logtail_source.token` is not
+  marked sensitive by the provider, and this repository's plan output is public (ADR-218, #8124). The marker is #13157,
+  which must land before step 3 (#12867) gives the bastion a consumer.
+- **Step 3 starts from a live monitor, not from this merge.** #12867 must require the status read to say `paused=false
+  status=up` (D4) and `arming_pending` gone from the manifest (D5).
+- **Step 3 must revisit `grace`.** 21 minutes is acceptable only while nothing dials the bastion.
 
 ## Addendum — 2026-11-30 (#12942, the dispatch tie)
 

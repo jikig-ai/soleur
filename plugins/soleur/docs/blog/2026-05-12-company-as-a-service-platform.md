@@ -69,7 +69,7 @@ Soleur is the source-available (BSL 1.1) CaaS platform. The architecture has thr
 
 **Skills** are compound workflows — sequences of agent invocations, tool calls, and decision gates that accomplish structured tasks. The `brainstorm` skill runs a multi-agent requirements workshop. The `plan` skill produces an implementation plan with risk analysis. The `compound` skill captures learnings after every session and routes them back into the knowledge base. There are 60+ skills covering the full brainstorm-plan-implement-review-compound lifecycle.
 
-**The knowledge base** is the compounding layer — a git-tracked directory of markdown files that agents read and write as they work. It contains brand guides, competitive intelligence, financial models, architectural decisions, legal templates, and captured learnings from every prior session. No vector database. No embeddings. No black box. The knowledge base is a directory the founder can open, read, and edit directly.
+**The knowledge base** is the compounding layer — a git-tracked directory of markdown files that agents read and write as they work. It contains brand guides, competitive intelligence, financial models, architectural decisions, legal templates, and captured learnings from every prior session. No black box. No third-party memory service. Every note stays in plain files the founder can open, read, and edit directly — while agents still find prior decisions even when asked in different words.
 
 When these three layers operate together, the result is an organization that learns. A solo founder running Soleur in month six operates with qualitatively more leverage than in month one — not because the models improved, but because the knowledge base accumulated.
 

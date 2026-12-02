@@ -14,8 +14,11 @@
 #                         problem, an argument
 #   (78 under xtrace.) This probe NEVER exits 0 or 1: it must not close the tracker and must not read as a failure.
 #
-# Rows. The five REQUIRED_ROLES must each appear once. IGNORED_ROLES are rows the reader prints for hosts that are
-# default-off and have no emitter and no cadence; they are skipped, never graded. Any other role is a problem
+# Rows. The five REQUIRED_ROLES must each appear once. IGNORED_ROLES are rows the reader prints for hosts that have
+# no emitter and no cadence: the default-off dogfood host, and the bastion, whose kernel marker is tracked in #13157
+# (it must land before #12867, which gives the bastion a consumer). They are skipped, never graded. The bastion is
+# ignored exactly while the reader suite's km_census holds its exemption: #13157 flips that arm and moves bastion to REQUIRED_ROLES with
+# an owner-set cadence in one change, and the suite's tie case fails if either moves alone. Any other role is a problem
 # (fail closed), and the suite pins the reader's role table against these two lists, so a role the reader adds or
 # renames fails in the change that causes it.
 #
@@ -68,7 +71,7 @@ readonly CADENCE_DAYS_REGISTRY=30
 readonly CADENCE_DAYS_GIT_DATA=45
 
 REQUIRED_ROLES='web-1 web-2 inngest registry git-data'
-IGNORED_ROLES='grok-dogfood'
+IGNORED_ROLES='grok-dogfood bastion'
 
 emit() { # token -> prints the one fixed line and exits; an unrecognised token can only print cannot-establish
   local tok="$1" rc

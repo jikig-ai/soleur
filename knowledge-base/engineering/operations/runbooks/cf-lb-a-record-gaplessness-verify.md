@@ -385,6 +385,10 @@ Two new purpose-scoped dispatch arms of `cf-lb-overlay.yml` cover UPDATE semanti
 - `arm=ga-pool-update -f mode=drain` — confirm `UPDATE-GA-LB-POOL`. Updates the GA pool + LB + `cloudflare_notification_policy.web_lb_health`; grader `cf_lb_gate_ga_pool_update` confines changes to that set, resolves every origin address from the plan's `hcloud_server.web[*]` no-op entries (never a literal), and pins web-2's after-weight to `0` (the arm passes an explicit `-var=web2_lb_weight=0`, so it holds whatever the default says).
 - `arm=ga-pool-update -f mode=serve` — grades web-2 at weight 1 and applies it. The pool counts as graded whether the plan carries it as the 0→1 update or, once web-2 already serves (live {web-1:1, web-2:1}), as a plain no-op: the grader normalises a provably plain no-op pool entry into an update in a private copy beside the plan file and applies the same pins, and it refuses a plan with no pool entry. The job runs `lb-weight-gate-with-marker.sh` (the §(c) gate chain) and the relay evidence step fail-closed BEFORE plan, so a serve dispatch against live {1,1} is a re-proof ending in a no-op apply and the 90-sample continuity check, not a state change. The original 0→1 flip required the window sequence per #6027 (weight flip → drain → `ignore_changes` removal → drained-host reboot).
 
+### Legal condition for every web-2 weight>0 dispatch (#13173)
+
+**Legal condition for EVERY web-2 weight>0 dispatch, owner-authorized included (#13173, #13351).** Before any `mode=serve` (or any other change that gives web-2 a weight above 0), all three: (a) the CLO agent has filed a pre-dispatch re-evaluation as `knowledge-base/legal/audits/<YYYY-MM-DD>-clo-predispatch-<issue>.md`; (b) that file carries a classification read made for that dispatch and recorded in the file itself: the read's UTC time, the query text (it returns only the workspace hash prefix and the month each account was created, for every prd account that is not deleted; no id, email or name is printed, logged or committed), and one row per account. A row carries a class (owner, owner's alias, team member or arms-length) only where the owner has classified that account: in the 2026-12-02 table in section 2 of `knowledge-base/legal/audits/2026-12-counsel-review-13173.md`, in the #12983 re-ruling (comment 7342716040), or in the owner's own typed message quoted in the file. Every other row reads `unclassified`, never `arms-length`, and never a class inferred from an email domain or any other proxy. Any `unclassified` row holds the dispatch until the owner classifies that account. The 2026-12-02 table is a source of classes, not a read for a later dispatch. If an arms-length account exists, external counsel has answered Q1-Q4 of `knowledge-base/legal/audits/2026-12-counsel-review-13173.md` on #13350, or the owner's decline is recorded in the frontmatter of that pre-dispatch file, never the dated counsel review (`external_counsel: declined-by-owner <date>`, quoting the owner's own typed message), and in a compliance-posture Active Items row. A menu choice is not that message; and (c) findings A and B of the counsel review are dispositioned: A, the working copy of each workspace kept on the web host's unencrypted root disk (ruling D27, #13365), and B, account deletion reaping only on the host that runs it (ruling D28, #13364). A finding is dispositioned when either (1) its issue is closed with the fix merged to main and, for A, the public at-rest sentences reverted under a dated note, or (2) the pre-dispatch file records a CLO ruling made for that dispatch that accepts the finding. (2) is permitted only when the read in (b) has no `arms-length` and no `unclassified` row, and for B it must name the D28 interim cure (redeploy every other web host after any account deletion, no SSH) and the read that closes the 2026-11-18 window (ruling D39). A ruling made for an earlier dispatch does not carry over. Without all three, do not dispatch. This condition is prose only: no workflow step reads the pre-dispatch file, and `cf-lb-overlay.yml` dispatches without it. Enforcement is tracked in #13351.
+
 ### Before dispatching `mode=serve`: the evidence the `relay bind probe (serve only)` step reads (#12167)
 
 The step runs after the §(c) gate chain and before the plan, and refuses (exit 1, nothing planned) unless ALL THREE hold, each read from Better Stack by structured fields (never a whole-row text match): (1) web-2's own `relay_probe proxy_state=listening addr=0.0.0.0 port=8443` line, at least 2 rows in the last 180 s (`CONTAINER_NAME = soleur-web-platform`, `host_name = soleur-web-2`); (2) web-1's newest `relay_peer_probe peer=<web-2 ip> result=ok` in the last 24 h (`SYSLOG_IDENTIFIER = ci-deploy`, `host_name = soleur-web-platform`) read over the hot window AND the S3 archive (the row is written once per deploy, so it is usually older than the ~40-minute hot window; a `remote()`-only read reported `RED reason=peer_rows_none` while `result=ok` rows existed hours back, run 42457219868); (3) the reverse: web-2's newest `relay_peer_probe peer=<web-1 ip> result=ok` in the last 24 h (`host_name = soleur-web-2`), read the same way (hot plus archive). Both private addresses come from Terraform state. A refusal names its direction (`dir=w1_to_w2` or `dir=w2_to_w1`).
@@ -454,7 +458,7 @@ The rule, in one sentence: **the `web2_lb_weight` default is 0 (a fresh pool is 
 - The scheduled full-root drift plan (`scheduled-terraform-drift.yml`, untargeted, detect-only, no `-var`) shows 4 load-balancer creates until the dispatches of "Fresh create on the Soleur account" have run, and no load-balancer address after them.
 - The per-merge `apply-web-platform-infra.yml` plans hard `-target` lists that name no `cloudflare_load_balancer*` address, and no targeted resource references the pool, so it cannot touch the pool either way.
 - `arm=ga-pool-update -f mode=drain` applies web-2 = 0 with an explicit `-var=web2_lb_weight=0`. At default 0 a drain is durable. It also writes the load balancer as committed, so it re-enables one that was disabled in the dashboard.
-- `arm=ga-pool-update -f mode=serve` applies weight 1 behind its gate chain. **Finish it with a PR that sets the default to 1** together with the pins that encode 0. Until that PR merges, a full-root plan proposes `1 -> 0`: it fails safe (it drains), so read it as the reminder to land the PR. After it merges, the 2026-11-08 rules apply again: a drain is not durable until the default returns to 0, and any untargeted apply that creates or replaces `hcloud_server.web["web-2"]` or the pool passes `-var=web2_lb_weight=0`.
+- `arm=ga-pool-update -f mode=serve` applies weight 1 behind its gate chain. **Finish it with a PR that sets the default to 1** together with the pins that encode 0. Until that PR merges, a full-root plan proposes `1 -> 0`: it fails safe (it drains), so read it as the reminder to land the PR. After it merges, the 2026-11-08 rules apply again: a drain is not durable until the default returns to 0, and any untargeted apply that creates or replaces `hcloud_server.web["web-2"]` or the pool passes `-var=web2_lb_weight=0`. Each serve also needs the legal condition in "Legal condition for every web-2 weight>0 dispatch (#13173)" above.
 - `arm=ga-overlay` passes an explicit `-var=web2_lb_weight=0` whatever the default says, and `cf_lb_gate_ga` refuses any other shape. It cannot drain a live pool: it accepts a pool update only beside the load balancer's own create. `arm=ga-monitor-fix` and `arm=ga-monitor-https` plan the monitor only.
 - **Pre-step for any local full-root run (outside CI):** read the plan first. It must show no load-balancer create and no web-2 weight change (the only expected pool change is an origin-address update right after a web-2 replace). Anything else is an act that belongs to a dispatch arm: stop. A drift issue that lists any of the four load-balancer addresses is that same signal: the drift workflow's generic "run terraform apply locally" advice does not apply to them.
 
@@ -522,23 +526,33 @@ $1"; }
    - Any `STOP`, an error, or no `state resources=` line is unread, and unread is a stop.
    - Both hosts logged `origin-tls: listening` since their last start (the read is in the next section, precondition 1; widen its
      `--since` until it covers each host's last start, because an older host returns no row). The web-2 LUKS check (#13159) is a condition for serving, not for this.
-   - Legal hold: no dispatch until a PR has merged that corrects web-2's 2026-11 serving history in the Article 30 register and compliance posture and files the CLO re-evaluation of the 2026-07-counsel-review-6459.md pool trigger. The work is #13173.
+   - Legal hold: released by the merge of the #13173 PR, which corrected web-2's 2026-11 serving history in the Article 30 register and compliance posture and filed the CLO re-evaluation of the 2026-07-counsel-review-6459.md pool trigger (`knowledge-base/legal/audits/2026-12-counsel-review-13173.md`). The post-`ga-overlay` register sweep in step 6 is now a legal step: any request-driven row on web-2 is an Art. 30 fact to record in the register, not only an engineering stop. Serving web-2 at weight>0 has its own standing legal condition (see "Legal condition for every web-2 weight>0 dispatch (#13173)" above).
 
 **Before step 4, all of these:**
 
-- "No external users" (#12910) is re-read and still true. If it is false, stop: the plan goes back to the CPO.
+- "No external users" (#12910) is re-read and still true: no prd account outside the owner, the owner's aliases and the team (owner's classification, #12910 2026-12-02) has cohort_key=alpha or signed in during the last 14 days. If false, stop: the plan goes back to the CPO.
 - The abort lever is confirmed usable: the owner has the enabled toggle open in the dashboard, or the step 2 readback shows
   `Load Balancers: Edit` for the API call ("Disable the load balancer" below). The owner is reachable for the whole window.
 - `Operator-reserved:` the quiet window. The owner turns `new-sessions-paused` on before step 4 and off only after the release
-  check of step 6, or once the step 3 listing shows no load balancer if the create is abandoned. The commands, what it refuses and the read-back are in `git-data-luks-cutover-5274.md`, "Quiet window
+  check of step 6 and exit items 1, 3, 4 and 5 of the CTO ruling of 2026-12-02 on #12983 (listed under step 6). If the create is
+  abandoned before any release, `off` comes only after the step 3 listing shows no load balancer, or lists `app.soleur.ai` with
+  `enabled=false` (the create landed and the owner disabled it), then a fresh RF2 pair and the owner's cause typed in their own
+  words on #12983 (exit item 6). The commands, what it refuses and the read-back are in `git-data-luks-cutover-5274.md`, "Quiet window
   before the flip". Creating the flag (if it is missing) and flipping it are owner acts; an agent does neither. First an agent reads
-  `git_data_store` on both hosts (`scripts/betterstack-query.sh --since 7d --grep 'git_data_store='`, same Doppler wrapper as the
-  step 3 read; the newest row per host; it is logged once per start, so widen `--since` if a host has none, and no row is unread,
-  which is a stop). If it is enabled, stop for a CTO ruling, because that runbook then forbids `off`. The cost: a
+  `git_data_store` on both hosts (`doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 7d --grep 'git_data_store='`;
+  the step 3 state-pull command loads only `AWS_*` and the `lb` wrapper runs only the Cloudflare prelude, so run this read as written, not through either; the newest row per host; it is logged once per start, so widen `--since` if a host has none, and no row is unread,
+  which is a stop). If it is enabled (as on 2026-12-02), the window is a re-pause under the second exception of
+  `git-data-luks-cutover-5274.md`, "Quiet window before the flip" (RF8: a deliberate deploy re-pauses first), and it ends only by
+  one exit path (items 1 to 8, listed under step 6) of the CTO ruling of 2026-12-02 on #12983 (<https://github.com/jikig-ai/soleur/issues/12983#issuecomment-7339646144>). Ruled by CTO agent, 2026-12-02. The cost: a
   refused message is not persisted, and every user is refused until `off`. A release inside the window bakes the mirror value 1
   into both hosts, so after `off` the mirror must read 0, and a host that cannot reach Flagsmith may refuse new sessions until
   its next deploy. An agent reads it back: two reporter rows per host, at least 90 s apart, read
   `new_sessions_paused=1`, and web-2 reads `agent_sessions_live=0`. A host with no row is unread, not quiet.
+- Agent: read the data-integrity rows of the last 7 days: Better Stack
+  `doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 7d --grep 'git-data replication push failed'`, and Sentry
+  `feature:worktree_lease level:error` over the same 7 days (the data-integrity group of `git-data-luks-cutover-5274.md`). Every row
+  found must already have a tracking issue before the dispatch; post the issue numbers on #12983. Do not hold the dispatch on
+  fixing them (the rows of 2026-12-02 are tracked in #13347). An unread source is a stop. Ruled by CTO agent, 2026-12-02.
 - What the window does not gate: the auth callback and `/api/workspace` (both provision a workspace on the host that
   answers), `POST /api/vision` (writes its file on the host that answers), `POST /api/account/delete` and `DELETE /api/repo/disconnect` (both delete the tree on the host that answers and read an
   absent tree as done, so no account is deleted and no repo disconnected while the window is on), sessions that are already
@@ -593,16 +607,44 @@ $1"; }
      The release is an `Operator-authorizes:` dispatch (`gh workflow run web-platform-release.yml --ref main -f bump_type=patch`)
      unless one happens anyway. Grade each sample by its own start, `sample time - uptime`, against the four start times (two per
      host). `uptime` counts from process start and the line is logged only after the boot, so a sample matches a line when its own
-     start lies 0 to 60 s before it (2 s after at most); if two of the four windows overlap, there is no measurement. It is a measurement only if there are good samples on both web-1 starts and every sample that
+     start lies 0 to 60 s before it (2 s after at most); if two of the four windows overlap, there is no measurement. Both baselines must come from a normal release, whose fan-out
+     restarts the two hosts 69 to 75 s apart: a redeploy restarts them 28 to 31 s apart, so its 62 s windows overlap and the
+     check always reads no measurement (and the load balancer is disabled). Boot time is unmeasured. It is a measurement only if there are good samples on both web-1 starts and every sample that
      is not READ_FAIL matches exactly one start. READ_FAIL samples are counted and posted; they show no host. Every good sample
-     on a web-1 start: the owner turns the quiet window off. Any sample on a web-2 start, a sample that matches no start or a
-     start of both hosts, or no such measurement: the load balancer is disabled first, then the owner turns the window off. One
-     release is weak evidence; it does not cover a sustained web-1 outage.
+     on a web-1 start: the owner turns the quiet window off once exit items 1, 3, 4 and 5 below hold. Any sample on a web-2 start,
+     a sample that matches no start or a start of both hosts, or no such measurement: the load balancer is disabled first (it reads
+     back `enabled=false`), then the owner turns the window off once exit items 1, 3, 4 and 5 hold. One release is weak evidence;
+     it does not cover a sustained web-1 outage. The release is a deploy while `GIT_DATA_STORE_ENABLED` is true, so the RF7 rule of
+     `git-data-luks-cutover-5274.md` ("After RF6, before a rollback or any deploy while the flag is true") governs it; #8211 comment
+     6660766275 ("N is 0") is an earlier count, not an acceptance in advance. Immediately before the owner authorizes the dispatch:
+     re-read "No external users" (#12910) and the RF2 pair (both hosts `new_sessions_paused=1` and `agent_sessions_live=0`, newest row
+     at most 2 minutes old), count N by that sheet's "Counting N" rule (failure rows since comment 6660766275), and the owner types
+     "deploy and accept the loss of N sessions" (or "at least N") on #12983. An unknown N means no release; the question goes to the
+     CTO. A release that happens anyway is a loss event: count and record it under the same rule. Ruled by CTO agent, 2026-12-02
+     (PR #13348 R1).
+     Exit items of the CTO ruling of 2026-12-02 on #12983 (<https://github.com/jikig-ai/soleur/issues/12983#issuecomment-7339646144>; item 8
+     and this layout added by CTO ruling 2026-12-02 on PR #13348). The window ends by exactly one path, and item 7 is a stop checked
+     immediately before item 5 on every path. Release path: items 1, 2, 3, 4, 5 in order. Abandoned-create path (no release): item 6,
+     then 3, 4, 5. Drain re-enable path (`web-host-replace.md`): item 8, then 3, 4, 5.
+     1. the release cleared the cause: its run is green, both hosts log `git_data_store=enabled` after the release start, the
+        `soleur-git-data-prd` heartbeat is up, `deploy_in_flight` is clear, and there are no data-integrity rows since the release start;
+     2. the release check is graded, and if it calls for it the load balancer is disabled and reads back `enabled=false`;
+     3. a fresh RF2 pair read after the path's last act (the release, the item 6 listing or the item 8 readback): two rows per host at
+        least 90 s apart, each `new_sessions_paused=1` and `agent_sessions_live=0`, the newest at most 2 minutes old;
+     4. the owner writes the cause in their own words on #12983;
+     5. the owner runs `off`; the agent confirms the Doppler mirror reads 0 and each host has a row newer than the `off` that reads 0;
+     6. an abandoned create (before any release): the step 3 listing shows no load balancer (or `app.soleur.ai` with `enabled=false`);
+     7. a stop, not a step: a data-integrity row inside the window means `off` waits for a CTO ruling;
+     8. a drain re-enable (the window was opened for a `mode=drain` that re-enables a disabled load balancer): the drain run is green;
+        both hosts' newest `git_data_store=` row reads `enabled`; the step 4 pool read shows `web-1:1,web-2:0` with web-2 at the replaced
+        host's IPv4, `origins=2 healthy=true` and `app.soleur.ai` `enabled=true`; `https://app.soleur.ai/health` is 200; and the agent posts
+        web-2's request rows over the window on #13159 (any request-driven row is an Art. 30 fact recorded in the register). If any of
+        these fails, the load balancer is disabled and reads back `enabled=false` first, and the path then continues.
    - A completed authenticated chat turn on web-1. Inside the window only the exempt account can place it, and the exemption
      loads at a redeploy; otherwise the owner places it right after `off`. The agent shows it with the reporter read-back of the quiet
      window runbook: during the turn `soleur-web-platform` reads `cc_queries` of at least 1, and every `soleur-web-2` row of
      the same minutes reads `agent_sessions_live=0`. The rows come once a minute, so keep the turn open for two.
-   - Agent: then open a PR that marks every "no DNS or load-balancer route" placement (grep the register and compliance posture; 7 on 2026-11-29): "[Superseded <date> (#12983), as to 'web-2 is not routed any personal data (serving weight 0, no DNS or load-balancer route': since <UTC> (run <id>) web-2 is a member of the app.soleur.ai Cloudflare pool at weight 0. It receives health checks. Cloudflare documents weight 0 as no pool traffic. How it handles a weight-0 origin on in-pool retries, or when the pool is cold or all-unhealthy, is not documented and not verified (ADR-068 addendum 2026-11-29), so this record does not say web-2 receives no personal data. No A record for app.soleur.ai names web-2. No new recipient, sub-processor, location or transfer.]"
+   - Agent: then open a PR that marks every "no DNS or load-balancer route" placement (grep the register and compliance posture; 7 on 2026-11-29, each inside a #9372 marker body; count every present-tense claim of the record wherever it sits, including inside an earlier marker's body; exclude only phrases quoted in a later marker's "as to" clause, dated audits, and "Previous:" entries): "[Superseded <date> (#12983), as to 'web-2 is not routed any personal data (serving weight 0, no DNS or load-balancer route': since <UTC> (run <id>) web-2 is a member of the app.soleur.ai Cloudflare pool at weight 0. It receives health checks. Cloudflare documents weight 0 as no pool traffic. How it handles a weight-0 origin on in-pool retries, when web-2 is the pool's only healthy origin, or when the pool is cold or all-unhealthy, is not documented and not verified (ADR-068 addendum 2026-11-29), so this record does not say web-2 receives no personal data: on those paths it may receive requests, and the personal data in them (PA-1 (e) marker of 2026-12-02 (#13173)). web-2 was also a member of an earlier app.soleur.ai pool from no later than 2026-11-01 until 2026-11-18T16:23:52Z, at weight 0 outside the weight-1 windows recorded in the #13173 markers (`knowledge-base/legal/audits/2026-12-counsel-review-13173.md`, section 2). No A record for app.soleur.ai names web-2. No new recipient, sub-processor, location or transfer.]" Done in PR #13396 (lands with its merge), which also marked "held back from receiving any", "anti-pooling gate" and present-tense "out-of-band" placements and added the D32 Active Items row (CLO ruling on that PR).
 7. `Operator-authorizes:` the P5-GH-SECRET rotation (#12983, comment of 2026-11-27). What to mint is
    `cloudflare-old-login-token-remint.md` section 10: an account-owned token on the Soleur account with
    `Load Balancing: Monitors and Pools: Read` only. Never a copy of the infra token. The owner runs the first
@@ -647,7 +689,7 @@ here. The dashboard form is the load balancer's enabled toggle on the `soleur.ai
 | A waiting run nobody will approve | Cancel it: it holds the shared group |
 | `lb_enabled_gate` refuses because the flag is false | The flag was reverted. Every arm stops, the drain included. Re-land it, never revert it while a load-balancer address is in state |
 
-Serving web-2 stays with #12986, #13159 and #12910 AC13.
+Serving web-2 stays with #12986, #13159 and #12910 AC13. Each serve also needs the legal condition in "Legal condition for every web-2 weight>0 dispatch (#13173)" above.
 
 ## Moving the GA monitor to https/:443 (ADR-321 R7, #10479)
 

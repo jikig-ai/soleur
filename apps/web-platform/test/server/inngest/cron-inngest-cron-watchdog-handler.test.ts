@@ -27,8 +27,8 @@ const fakeLogger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 
 // #4682: the watchdog was retired to a liveness-only beacon. Inngest's
 // /v1/functions introspection is loopback-gated and unreachable from the app
-// container (health=200 but /v1/functions=404), and the self-heal is redundant
-// with --poll-interval 60 (#4652) + the per-function Sentry monitors. The
+// container (health=200 but /v1/functions=404); the server's own cron health check
+// re-syncs a lost schedule and the per-function Sentry monitors page (#12787). The
 // handler now just posts an ok=true heartbeat proving the cron scheduler fired
 // it — no registry read, no manual-trigger, no restart, no 4-hourly false-page.
 describe("cronInngestCronWatchdogHandler — liveness-only beacon (#4682)", () => {

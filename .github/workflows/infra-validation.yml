@@ -117,11 +117,12 @@ on:
       - ".github/workflows/cf-lb-overlay.yml"
       - "tests/scripts/lib/cf-lb-overlay-gate.sh"
       - "tests/scripts/test-cf-lb-overlay-gate.sh"
-      # (#12931) Same class for the Cloudflare account migration: its workflow, phase gate and scope suite.
-      - ".github/workflows/cf-account-migrate.yml"
-      - "tests/scripts/lib/cf-account-migrate-gate.sh"
-      - "tests/scripts/test-cf-account-migrate-gate.sh"
+      # (#12931, #9294) Same class for the deploy-channel narrow-load check (12), which outlived the
+      # Cloudflare account migration, and for the tunnel census account parity (AC5 of
+      # tunnel-origin-relative-ingress.test.sh compares these two scripts' account literals).
       - "tests/scripts/test-cf-account-migration-scope.sh"
+      - "scripts/check-cloudflare-token-drift.sh"
+      - "scripts/tunnel-connector-census.sh"
       - ".github/workflows/git-data-cutover.yml"
       - ".github/workflows/apply-web-platform-infra.yml"
       - ".github/workflows/scheduled-terraform-drift.yml"
