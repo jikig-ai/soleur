@@ -21,7 +21,7 @@
 #   SETTLE  (Guard 3) the ADR-326 apt and kernel-settle blocks are cloud-init.yml's bytes.
 #   HOSTKEY (Guard 4) the only host key the render carries is the fixture Terraform key.
 #   BUDGET  (Guard 5) the render is non-empty and at most 32,768 bytes (Hetzner's user_data cap).
-#   SHAPE   zero-rule firewall, a unique in-subnet private IP, the cx23 literal and x86 precondition,
+#   SHAPE   zero-rule firewall, a unique in-subnet private IP, the cpx12 literal and x86 precondition,
 #           and no other workflow's push trigger waking on a tracked bastion file (git ls-files).
 #
 # INSTRUMENT. bastion-cloud-init.yml is a templatefile() source, so every EGRESS/HOSTKEY/BUDGET row
@@ -114,7 +114,7 @@ shape_row "a firewall rule block (AC5)" 'resource "hcloud_firewall" "bastion" {
 shape_row "the private IP collides with git-data (10.0.1.20)" 'bastion_private_ip = "10.0.1.70"' 'bastion_private_ip = "10.0.1.20"'
 shape_row "the private IP collides with a web host default" 'bastion_private_ip = "10.0.1.70"' 'bastion_private_ip = "10.0.1.11"'
 shape_row "the private IP is outside the subnet" 'bastion_private_ip = "10.0.1.70"' 'bastion_private_ip = "10.0.2.70"'
-shape_row "the server type is a variable" 'server_type = "cx23"' 'server_type = var.git_data_server_type'
+shape_row "the server type is a variable" 'server_type = "cpx12"' 'server_type = var.git_data_server_type'
 shape_row "the x86 precondition is removed" 'data.hcloud_server_type.bastion.architecture == "x86"' 'true'
 shape_row "firewall_ids set inline" '  ssh_keys = [hcloud_ssh_key.default.id]' '  ssh_keys     = [hcloud_ssh_key.default.id]
   firewall_ids = [hcloud_firewall.bastion.id]'

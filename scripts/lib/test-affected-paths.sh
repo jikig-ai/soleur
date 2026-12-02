@@ -639,6 +639,35 @@ AFFECTED_PLUGINS_SOLEUR_TEST_DESTRUCTIVE_COMMAND_GUARD_MUTATION_TEST_SH_PATHS=(
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_RULES_TEST_SH_PATHS=(
   ".gitleaks.toml"  # plugins/soleur/test/gitleaks-rules.test.sh:2
+  ".gitleaksignore"  # real read: T12b pins no doppler-cli-local-file fingerprint
+  # Real read: T13 git check-ignore reads every tracked .gitignore. Dir-anchored
+  # `glob:<top-dir>/**.gitignore` rows in the form the #11810 block documents
+  # (never the recursive root `**` spellings). Same root list as the #11810
+  # block in AFFECTED_CLAUDE_HOOKS_GREP_Q_PIPE_GUARD_TEST_SH_PATHS; the th6
+  # census in scripts/test-all-affected.test.sh checks both against the live
+  # top-level roots, so a NEW top-level dir reds there until re-enumerated.
+  ".gitignore"
+  "glob:.agents/**.gitignore"
+  "glob:.claude/**.gitignore"
+  "glob:.claude-plugin/**.gitignore"
+  "glob:.codex/**.gitignore"
+  "glob:.cursor-plugin/**.gitignore"
+  "glob:.devin/**.gitignore"
+  "glob:.github/**.gitignore"
+  "glob:.grok/**.gitignore"
+  "glob:LICENSES/**.gitignore"
+  "glob:apps/**.gitignore"
+  "glob:bin/**.gitignore"
+  "glob:docs/**.gitignore"
+  "glob:infra/**.gitignore"
+  "glob:knowledge-base/**.gitignore"
+  "glob:packages/**.gitignore"
+  "glob:plugins/**.gitignore"
+  "glob:scripts/**.gitignore"
+  "glob:spike/**.gitignore"
+  "glob:test/**.gitignore"
+  "glob:tests/**.gitignore"
+  "glob:todos/**.gitignore"
   "plugins/soleur/test/gitleaks-rules.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
@@ -3374,7 +3403,9 @@ AFFECTED_CLAUDE_HOOKS_GREP_Q_PIPE_GUARD_TEST_SH_PATHS=(
   # it mints a root-only edge matching dir-less lines, masquerading as coverage.
   # A `.gitignore` under a NEW
   # top-level dir stays uncovered until re-enumerated — same residual as the
-  # #11648 enumeration above; the th6 census bounds it.
+  # #11648 enumeration above; the th6 census (its `.gitignore` arm) bounds it.
+  # The gitleaks-rules T13 edges in
+  # AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_RULES_TEST_SH_PATHS repeat this list.
   ".gitignore"
   "glob:.agents/**.gitignore"
   "glob:.claude/**.gitignore"

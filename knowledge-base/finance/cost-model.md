@@ -448,6 +448,12 @@ Monthly burn is split into two scopes: **R&D / dev tooling** (investments that a
 > each take COGS to 9 users at both prices (#6460). Totals and the sections below still read the 2026-09-29 basis (359.47 /
 > 1,299.32) until the next monthly review.
 
+> **2026-12-02 bastion type (#13113), pending.** `expenses.md` adds the cpx12 bastion row as `approved-not-billing`; the cx23
+> row stays booked until the bastion replace (runbook D3). When D3 lands, the row moves 5.93 → 10.25 and COGS
+> **372.04 → 376.36** (+1.16%), all-in floor **≥1,311.89 → ≥1,316.21**. Counts would not change: COGS 8 at $49 and $48; all-in 27
+> at $49, 28 at $48. After the pending cut, 342.36 (7 / 8) and ≥1,282.21 (27 / 27). The unbooked web-2 or git-data rows still
+> take COGS to 9 at both prices (399.19 / 398.57). Totals still read the 2026-09-29 basis until the next monthly review.
+
 > **Proton Mail is COGS, not overhead (#6538, 2026-07-16).** The row is easy to read as
 > G&A — it is not. Proton delivers `ops@soleur.ai`, the company operational address that
 > `gdpr-policy.md` §4.13 and `privacy-policy.md` **disclose to data subjects** as the
