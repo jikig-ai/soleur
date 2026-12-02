@@ -26,15 +26,32 @@
         "envname": "SOLEUR_DEPLOY_HOOK_ID"
       }
     ],
+    "trigger-signature-soft-failures": true,
     "trigger-rule": {
-      "match": {
-        "type": "payload-hmac-sha256",
-        "secret": ${jsonencode(webhook_deploy_secret)},
-        "parameter": {
-          "source": "header",
-          "name": "X-Signature-256"
+      "or": [
+        {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
         }
-      }
+%{ if webhook_deploy_secret_next != "" }
+        , {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret_next)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
+        }
+%{ endif }
+      ]
     }
   },
   {
@@ -60,15 +77,32 @@
         "envname": "SOLEUR_DEPLOY_HOOK_ID"
       }
     ],
+    "trigger-signature-soft-failures": true,
     "trigger-rule": {
-      "match": {
-        "type": "payload-hmac-sha256",
-        "secret": ${jsonencode(webhook_deploy_secret)},
-        "parameter": {
-          "source": "header",
-          "name": "X-Signature-256"
+      "or": [
+        {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
         }
-      }
+%{ if webhook_deploy_secret_next != "" }
+        , {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret_next)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
+        }
+%{ endif }
+      ]
     }
   },
   {
@@ -106,15 +140,32 @@
       { "source": "payload", "name": "inngest_server_doppler_token_conf_b64", "envname": "INNGEST_SERVER_DOPPLER_TOKEN_CONF_B64", "base64decode": true },
       { "source": "payload", "name": "inngest_redis_doppler_token_conf_b64", "envname": "INNGEST_REDIS_DOPPLER_TOKEN_CONF_B64", "base64decode": true }
     ],
+    "trigger-signature-soft-failures": true,
     "trigger-rule": {
-      "match": {
-        "type": "payload-hmac-sha256",
-        "secret": ${jsonencode(webhook_deploy_secret)},
-        "parameter": {
-          "source": "header",
-          "name": "X-Signature-256"
+      "or": [
+        {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
         }
-      }
+%{ if webhook_deploy_secret_next != "" }
+        , {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret_next)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
+        }
+%{ endif }
+      ]
     }
   },
   {
@@ -126,15 +177,32 @@
     "include-command-output-in-response-on-error": true,
     "http-methods": ["GET"],
     "trigger-rule-mismatch-http-response-code": 403,
+    "trigger-signature-soft-failures": true,
     "trigger-rule": {
-      "match": {
-        "type": "payload-hmac-sha256",
-        "secret": ${jsonencode(webhook_deploy_secret)},
-        "parameter": {
-          "source": "header",
-          "name": "X-Signature-256"
+      "or": [
+        {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
         }
-      }
+%{ if webhook_deploy_secret_next != "" }
+        , {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret_next)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
+        }
+%{ endif }
+      ]
     }
   },
   {
@@ -146,15 +214,32 @@
     "include-command-output-in-response-on-error": true,
     "http-methods": ["GET"],
     "trigger-rule-mismatch-http-response-code": 403,
+    "trigger-signature-soft-failures": true,
     "trigger-rule": {
-      "match": {
-        "type": "payload-hmac-sha256",
-        "secret": ${jsonencode(webhook_deploy_secret)},
-        "parameter": {
-          "source": "header",
-          "name": "X-Signature-256"
+      "or": [
+        {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
         }
-      }
+%{ if webhook_deploy_secret_next != "" }
+        , {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret_next)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
+        }
+%{ endif }
+      ]
     }
   },
   {
@@ -165,15 +250,32 @@
     "include-command-output-in-response-on-error": true,
     "http-methods": ["GET"],
     "trigger-rule-mismatch-http-response-code": 403,
+    "trigger-signature-soft-failures": true,
     "trigger-rule": {
-      "match": {
-        "type": "payload-hmac-sha256",
-        "secret": ${jsonencode(webhook_deploy_secret)},
-        "parameter": {
-          "source": "header",
-          "name": "X-Signature-256"
+      "or": [
+        {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
         }
-      }
+%{ if webhook_deploy_secret_next != "" }
+        , {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret_next)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
+        }
+%{ endif }
+      ]
     }
   },
   {
@@ -188,15 +290,32 @@
     "pass-environment-to-command": [
       { "source": "string", "name": "1", "envname": "INVENTORY_LIVENESS_ONLY" }
     ],
+    "trigger-signature-soft-failures": true,
     "trigger-rule": {
-      "match": {
-        "type": "payload-hmac-sha256",
-        "secret": ${jsonencode(webhook_deploy_secret)},
-        "parameter": {
-          "source": "header",
-          "name": "X-Signature-256"
+      "or": [
+        {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
         }
-      }
+%{ if webhook_deploy_secret_next != "" }
+        , {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret_next)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
+        }
+%{ endif }
+      ]
     }
   },
   {
@@ -207,15 +326,32 @@
     "include-command-output-in-response-on-error": true,
     "http-methods": ["GET"],
     "trigger-rule-mismatch-http-response-code": 403,
+    "trigger-signature-soft-failures": true,
     "trigger-rule": {
-      "match": {
-        "type": "payload-hmac-sha256",
-        "secret": ${jsonencode(webhook_deploy_secret)},
-        "parameter": {
-          "source": "header",
-          "name": "X-Signature-256"
+      "or": [
+        {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
         }
-      }
+%{ if webhook_deploy_secret_next != "" }
+        , {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret_next)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
+        }
+%{ endif }
+      ]
     }
   },
   {
@@ -229,15 +365,32 @@
     "pass-environment-to-command": [
       { "source": "payload", "name": "mode", "envname": "INNGEST_REARM_MODE" }
     ],
+    "trigger-signature-soft-failures": true,
     "trigger-rule": {
-      "match": {
-        "type": "payload-hmac-sha256",
-        "secret": ${jsonencode(webhook_deploy_secret)},
-        "parameter": {
-          "source": "header",
-          "name": "X-Signature-256"
+      "or": [
+        {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
         }
-      }
+%{ if webhook_deploy_secret_next != "" }
+        , {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret_next)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
+        }
+%{ endif }
+      ]
     }
   },
   {
@@ -249,15 +402,32 @@
     "response-message": "Wiped-volume verify initiated",
     "http-methods": ["POST"],
     "trigger-rule-mismatch-http-response-code": 403,
+    "trigger-signature-soft-failures": true,
     "trigger-rule": {
-      "match": {
-        "type": "payload-hmac-sha256",
-        "secret": ${jsonencode(webhook_deploy_secret)},
-        "parameter": {
-          "source": "header",
-          "name": "X-Signature-256"
+      "or": [
+        {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
         }
-      }
+%{ if webhook_deploy_secret_next != "" }
+        , {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret_next)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
+        }
+%{ endif }
+      ]
     }
   },
   {
@@ -269,15 +439,32 @@
     "include-command-output-in-response-on-error": true,
     "http-methods": ["GET"],
     "trigger-rule-mismatch-http-response-code": 403,
+    "trigger-signature-soft-failures": true,
     "trigger-rule": {
-      "match": {
-        "type": "payload-hmac-sha256",
-        "secret": ${jsonencode(webhook_deploy_secret)},
-        "parameter": {
-          "source": "header",
-          "name": "X-Signature-256"
+      "or": [
+        {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
         }
-      }
+%{ if webhook_deploy_secret_next != "" }
+        , {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret_next)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
+        }
+%{ endif }
+      ]
     }
   },
   {
@@ -288,15 +475,32 @@
     "include-command-output-in-response-on-error": true,
     "http-methods": ["GET"],
     "trigger-rule-mismatch-http-response-code": 403,
+    "trigger-signature-soft-failures": true,
     "trigger-rule": {
-      "match": {
-        "type": "payload-hmac-sha256",
-        "secret": ${jsonencode(webhook_deploy_secret)},
-        "parameter": {
-          "source": "header",
-          "name": "X-Signature-256"
+      "or": [
+        {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
         }
-      }
+%{ if webhook_deploy_secret_next != "" }
+        , {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret_next)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
+        }
+%{ endif }
+      ]
     }
   },
   {
@@ -311,15 +515,32 @@
     "pass-arguments-to-command": [
       { "source": "string", "name": "--tls-handshake" }
     ],
+    "trigger-signature-soft-failures": true,
     "trigger-rule": {
-      "match": {
-        "type": "payload-hmac-sha256",
-        "secret": ${jsonencode(webhook_deploy_secret)},
-        "parameter": {
-          "source": "header",
-          "name": "X-Signature-256"
+      "or": [
+        {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
         }
-      }
+%{ if webhook_deploy_secret_next != "" }
+        , {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret_next)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
+        }
+%{ endif }
+      ]
     }
   },
   {
@@ -336,15 +557,32 @@
       { "source": "url", "name": "function_ids", "envname": "INNGEST_DOUBLEFIRE_FUNCTION_IDS" },
       { "source": "url", "name": "page_size", "envname": "INNGEST_GQL_PAGE_SIZE" }
     ],
+    "trigger-signature-soft-failures": true,
     "trigger-rule": {
-      "match": {
-        "type": "payload-hmac-sha256",
-        "secret": ${jsonencode(webhook_deploy_secret)},
-        "parameter": {
-          "source": "header",
-          "name": "X-Signature-256"
+      "or": [
+        {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
         }
-      }
+%{ if webhook_deploy_secret_next != "" }
+        , {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": ${jsonencode(webhook_deploy_secret_next)},
+            "parameter": {
+              "source": "header",
+              "name": "X-Signature-256"
+            }
+          }
+        }
+%{ endif }
+      ]
     }
   }
 ]

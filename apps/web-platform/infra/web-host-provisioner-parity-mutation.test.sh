@@ -544,9 +544,9 @@ s = s.replace(old, "    local.soleur_doppler_token_env_b64,\n" + old, 1)
 # SANCTIONED delivery — the block-level grep cannot see it.
 expect_red "M4e (§1: credential arg injected into hooks_json templatefile)" server.tf \
   "templatefile args gained a credential reference" '
-old = "hooks_json = templatefile(\"${path.module}/hooks.json.tmpl\", {\n    webhook_deploy_secret = var.webhook_deploy_secret\n  })"
+old = "hooks_json = templatefile(\"${path.module}/hooks.json.tmpl\", {\n    webhook_deploy_secret      = var.webhook_deploy_secret\n    webhook_deploy_secret_next = var.webhook_deploy_secret_next\n  })"
 assert old in s
-s = s.replace(old, "hooks_json = templatefile(\"${path.module}/hooks.json.tmpl\", {\n    webhook_deploy_secret = var.webhook_deploy_secret\n    doppler_token = var.doppler_token\n  })", 1)
+s = s.replace(old, "hooks_json = templatefile(\"${path.module}/hooks.json.tmpl\", {\n    webhook_deploy_secret      = var.webhook_deploy_secret\n    webhook_deploy_secret_next = var.webhook_deploy_secret_next\n    doppler_token = var.doppler_token\n  })", 1)
 '
 
 # `script`/`scripts` remote-exec args (review enumeration 2a): an uploaded script writes

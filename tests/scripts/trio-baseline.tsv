@@ -92,11 +92,6 @@
 @exempt __tests__,fixtures,test,tests;.test.*,.spec.*,.tftest.hcl
 @binary 7z,a,avif,bin,bmp,bpf,bz2,class,db,dylib,eot,gif,gz,ico,jar,jpeg,jpg,mov,mp3,mp4,o,otf,pdf,pen,png,so,sqlite,tgz,tif,tiff,tsq,tsr,ttf,wasm,webm,webp,woff,woff2,xz,zip
 @kbcode bash,cfg,cjs,hcl,js,json,jsx,mjs,mk,pl,ps1,py,rb,service,sh,tf,tfvars,timer,tmpl,toml,ts,tsx,yaml,yml,zsh;Makefile
-@allow	apps/web-platform/infra/variables.tf	WEBHOOK_DEPLOY_SECRET_NEXT	-	#9294:PR-2
-@allow	apps/web-platform/infra/server.tf	WEBHOOK_DEPLOY_SECRET_NEXT	-	#9294:PR-2
-@allow	apps/web-platform/infra/hooks.json.tmpl	WEBHOOK_DEPLOY_SECRET_NEXT	-	#9294:PR-2
-@allow	apps/web-platform/infra/cloud-init.yml	WEBHOOK_DEPLOY_SECRET_NEXT	-	#9294:PR-2
-@allow	apps/web-platform/infra/soleur-host-bootstrap.sh	WEBHOOK_DEPLOY_SECRET_NEXT	2026-11-30	#9294:PR-2
 .github/actions/dispatch-web-redeploy/track.sh	CF_ACCESS_CLIENT_ID	sink	-	#9294:PR-2
 .github/actions/dispatch-web-redeploy/track.sh	CF_ACCESS_CLIENT_SECRET	sink	-	#9294:PR-2
 .github/actions/dispatch-web-redeploy/track.sh	WEBHOOK_DEPLOY_SECRET	sink	-	#9294:PR-2
@@ -121,22 +116,27 @@
 apps/web-platform/infra/cf-access-deploy-token-mint.test.sh	CF_ACCESS_CLIENT_ID	tier-a	2026-12-15	#9294:PR-2
 apps/web-platform/infra/cf-access-deploy-token-mint.test.sh	CF_ACCESS_CLIENT_SECRET	tier-a	2026-12-15	#9294:PR-2
 apps/web-platform/infra/cloud-init.yml	WEBHOOK_DEPLOY_SECRET	sink	-	#9294:PR-2
+apps/web-platform/infra/cloud-init.yml	WEBHOOK_DEPLOY_SECRET_NEXT	sink	-	#9294:PR-2
 apps/web-platform/infra/hooks.json.tmpl	WEBHOOK_DEPLOY_SECRET	sink	-	#9294:PR-2
+apps/web-platform/infra/hooks.json.tmpl	WEBHOOK_DEPLOY_SECRET_NEXT	sink	-	#9294:PR-2
 apps/web-platform/infra/infra-config-verify.sh	CF_ACCESS_CLIENT_ID	sink	-	#9294:PR-2
 apps/web-platform/infra/infra-config-verify.sh	CF_ACCESS_CLIENT_SECRET	sink	-	#9294:PR-2
 apps/web-platform/infra/infra-config-verify.sh	WEBHOOK_DEPLOY_SECRET	sink	-	#9294:PR-2
-apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh	CF_ACCESS_CLIENT_ID	tier-a	2026-12-15	#9294:PR-2
-apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh	CF_ACCESS_CLIENT_SECRET	tier-a	2026-12-15	#9294:PR-2
+apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh	CF_ACCESS_CLIENT_ID	sink	-	#9294:PR-2
+apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh	CF_ACCESS_CLIENT_SECRET	sink	-	#9294:PR-2
 apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh	CF_ACCESS_CLIENT_ID	sink	-	#9294:PR-2
 apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh	CF_ACCESS_CLIENT_SECRET	sink	-	#9294:PR-2
 apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh	WEBHOOK_DEPLOY_SECRET	sink	-	#9294:PR-2
 apps/web-platform/infra/server.tf	CF_ACCESS_CLIENT_ID	sink	-	#9294:PR-2
 apps/web-platform/infra/server.tf	CF_ACCESS_CLIENT_SECRET	sink	-	#9294:PR-2
 apps/web-platform/infra/server.tf	WEBHOOK_DEPLOY_SECRET	sink	-	#9294:PR-2
+apps/web-platform/infra/server.tf	WEBHOOK_DEPLOY_SECRET_NEXT	sink	-	#9294:PR-2
 apps/web-platform/infra/soleur-host-bootstrap.sh	WEBHOOK_DEPLOY_SECRET	sink	-	#9294:PR-2
+apps/web-platform/infra/soleur-host-bootstrap.sh	WEBHOOK_DEPLOY_SECRET_NEXT	sink	-	#9294:PR-2
 apps/web-platform/infra/variables.tf	CF_ACCESS_CLIENT_ID	sink	-	#9294:PR-2
 apps/web-platform/infra/variables.tf	CF_ACCESS_CLIENT_SECRET	sink	-	#9294:PR-2
 apps/web-platform/infra/variables.tf	WEBHOOK_DEPLOY_SECRET	sink	-	#9294:PR-2
+apps/web-platform/infra/variables.tf	WEBHOOK_DEPLOY_SECRET_NEXT	sink	-	#9294:PR-2
 apps/web-platform/scripts/github-app-key-status.sh	CF_ACCESS_CLIENT_ID	sink	-	#9294:PR-4
 apps/web-platform/scripts/github-app-key-status.sh	CF_ACCESS_CLIENT_SECRET	sink	-	#9294:PR-4
 apps/web-platform/scripts/github-app-key-status.sh	WEBHOOK_DEPLOY_SECRET	sink	-	#9294:PR-4

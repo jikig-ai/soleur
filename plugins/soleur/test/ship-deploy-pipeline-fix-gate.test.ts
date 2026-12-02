@@ -331,7 +331,11 @@ describe("Trigger array and server.tf are in sync (path-glob verification)", () 
     // physical order in server.tf vs. TRIGGER_FILES is irrelevant for gate
     // semantics. The token-for-token bash-array test above (line ~125) is
     // where editorial ordering between SKILL.md and TRIGGER_FILES is enforced.
-    const triggerBasenames = [...fileBasenames, ...templatefileBasenames].sort();
+    // hooks_json_keyless and hooks_json_keyless_empty are two credential-free
+    // renders of the SAME template (dual-arm and empty-next). They are distinct
+    // trigger inputs but one fixture basename, so dedupe template basenames here;
+    // direct file() duplicates would still fail the exact comparison.
+    const triggerBasenames = [...fileBasenames, ...new Set(templatefileBasenames)].sort();
     const fixtureBasenames = TRIGGER_FILES.map((p) => p.split("/").pop()!).sort();
 
     expect(triggerBasenames).toEqual(fixtureBasenames);
@@ -399,7 +403,7 @@ describe("Trigger array and server.tf are in sync (path-glob verification)", () 
     // The non-file triggers are the rendered hooks.json (never the .tmpl bytes),
     // the host id (cattle re-delivery), the pin file, and a sentinel — and NO
     // credential local.
-    expect(inner).toContain("local.hooks_json");
+    expect(inner).toContain("local.hooks_json_keyless");
     expect(inner).toContain('hcloud_server.web["web-2"].id');
     expect(inner).not.toContain("webhook_doppler_token_env");
     expect(inner).not.toContain("soleur-doppler-token");
@@ -703,7 +707,7 @@ describe("deploy_pipeline_fix orders after the handler bridge (#5515)", () => {
     expect(blockMatch).not.toBeNull();
     const inner = blockMatch![1];
     expect(inner).toContain('file("${path.module}/infra-config-apply.sh")');
-    expect(inner).toContain("local.hooks_json");
+    expect(inner).toContain("local.hooks_json_keyless");
   });
 });
 

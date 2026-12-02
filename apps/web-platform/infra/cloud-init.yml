@@ -572,7 +572,7 @@ runcmd:
     # runcmd (set -e) before the app starts. Secret via single-quote interpolation, same as
     # doppler_token below (trusted operator value, generated ASCII — no shell metachar).
     trap - EXIT
-    WEBHOOK_DEPLOY_SECRET='${webhook_deploy_secret}' SOLEUR_SENTRY_DSN='${sentry_dsn}' SOLEUR_HOST_NAME='${host_name}' sh "$SEED/soleur-host-bootstrap.sh" "$SEED"
+    WEBHOOK_DEPLOY_SECRET='${webhook_deploy_secret}' WEBHOOK_DEPLOY_SECRET_NEXT='${webhook_deploy_secret_next}' SOLEUR_SENTRY_DSN='${sentry_dsn}' SOLEUR_HOST_NAME='${host_name}' sh "$SEED/soleur-host-bootstrap.sh" "$SEED"
     rm -rf "$SEED"
     set +e  # H3 (#6090): scope set -e — runcmd is ONE /bin/sh; leak = silent abort (plan).
   # END host-script extraction (#5921)

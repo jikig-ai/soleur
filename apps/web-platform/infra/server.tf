@@ -1,9 +1,33 @@
 locals {
   # Rendered hooks.json content, shared between cloud-init user_data (fresh servers)
   # and the deploy_pipeline_fix provisioner (existing server). Single source of truth
-  # avoids drift between the two code paths (#2201).
+  # avoids drift between the two code paths (#2201). The template keeps even the
+  # single-secret render inside `or`: webhook v2.8.2 turns a top-level HMAC mismatch
+  # into a 500 SignatureError, while a soft-failed arm inside `or` falls through to
+  # the configured 403 trigger-rule mismatch.
   hooks_json = templatefile("${path.module}/hooks.json.tmpl", {
-    webhook_deploy_secret = var.webhook_deploy_secret
+    webhook_deploy_secret      = var.webhook_deploy_secret
+    webhook_deploy_secret_next = var.webhook_deploy_secret_next
+  })
+
+  # Trigger-only render: deliberately credential-free in every plan context so
+  # credential availability/rotation does not itself create a diff. The fixed
+  # non-empty sentinels are not credentials; they force the template's dual-arm
+  # branch so edits to EITHER rotation arm still change this hash. Rotation
+  # delivery is controlled by the committed webhook_secret_generation=N literal
+  # beside this in deploy_pipeline_fix and deploy_pipeline_fix_web2.
+  hooks_json_keyless = templatefile("${path.module}/hooks.json.tmpl", {
+    webhook_deploy_secret      = "hooks-json-schema-only-primary"
+    webhook_deploy_secret_next = "hooks-json-schema-only-next"
+  })
+
+  # The empty-next render differs only by omission of the second arm, so hash it
+  # too: an edit whose effect is visible only in single-secret mode must still
+  # re-fire the delivery resources without ever putting credential material in
+  # the trigger state.
+  hooks_json_keyless_empty = templatefile("${path.module}/hooks.json.tmpl", {
+    webhook_deploy_secret      = "hooks-json-schema-only-primary"
+    webhook_deploy_secret_next = ""
   })
 
   # --- #7095: re-deliverable web-host Doppler credential ---
@@ -95,6 +119,13 @@ locals {
   sentry_dsn_shape_ok = nonsensitive(var.sentry_dsn == "" || can(regex("^https://[^@/]+@[^/]+/[^/?#]+$", var.sentry_dsn)))
 
   doppler_token_shape_ok = nonsensitive(can(regex("^dp\\.(st|sa|pt|ct)\\.[A-Za-z0-9._-]+$", var.doppler_token)))
+
+  # HMAC keys are jsonencode-safe in hooks.json but single-quote interpolated into
+  # cloud-init for the fresh-host bootstrap. Admit the shell-safe high-entropy alphabet
+  # only; the boolean is nonsensitive, never the key. 32..128 covers the current 64-hex
+  # shape and rotation generations without allowing whitespace, quotes or shell syntax.
+  webhook_hmac_shape_ok      = nonsensitive(can(regex("^[A-Za-z0-9._~+/=-]{32,128}$", var.webhook_deploy_secret)))
+  webhook_hmac_next_shape_ok = nonsensitive(var.webhook_deploy_secret_next == "" || can(regex("^[A-Za-z0-9._~+/=-]{32,128}$", var.webhook_deploy_secret_next)))
 
   # --- #8609 / ADR-241 D10: the web host's read token for the isolated soleur-github-app project ---
   #
@@ -497,8 +528,9 @@ resource "hcloud_server" "web" {
     web_tunnel_connector = each.value.tunnel_connector
     # webhook_deploy_secret stays: hooks.json is no longer rendered into user_data, but the
     # secret is injected at boot into the extracted hooks.json.tmpl (small, ~64 B).
-    webhook_deploy_secret = var.webhook_deploy_secret
-    doppler_token         = var.doppler_token
+    webhook_deploy_secret      = var.webhook_deploy_secret
+    webhook_deploy_secret_next = var.webhook_deploy_secret_next
+    doppler_token              = var.doppler_token
     # #6459: Better Stack Logs ingest URL for the fresh-boot readiness marker's direct-curl channel
     # (the token is sourced from Doppler at boot; this URL is the same public endpoint the nic-guard
     # env file and the Vector sink use — local.betterstack_logs_ingest_url, single source of truth).
@@ -682,6 +714,10 @@ resource "hcloud_server" "web" {
     precondition {
       condition     = local.github_app_token_shape_ok
       error_message = "github_app_runtime_doppler_token (Tier B, soleur-infra-privileged GITHUB_APP_RUNTIME_DOPPLER_TOKEN) must be empty or a Doppler service token matching ^dp.st.[A-Za-z0-9._-]{20,}$ with no newline, and non-empty once local.github_app_key_isolated is true in a job that delivers it (var.github_app_runtime_token_delivered, the loader opt-in) (#8609). A fresh web host would otherwise boot with a malformed or missing key-read line. The value is deliberately NOT shown: it is a live credential."
+    }
+    precondition {
+      condition     = local.webhook_hmac_shape_ok && local.webhook_hmac_next_shape_ok
+      error_message = "webhook_deploy_secret must be 32..128 shell-safe high-entropy characters and webhook_deploy_secret_next must be empty or the same shape (#9294). A quote, whitespace or shell metacharacter would enter the fresh-host cloud-init command line. The value is deliberately NOT shown: it is a live credential."
     }
   }
 
@@ -2134,7 +2170,8 @@ resource "terraform_data" "infra_config_handler_bootstrap" {
     file("${path.module}/infra-config-install.sh"),
     file("${path.module}/deploy-inngest-bootstrap.sudoers"),
     file("${path.module}/cat-infra-config-state.sh"),
-    local.hooks_json,
+    local.hooks_json_keyless,
+    local.hooks_json_keyless_empty,
   ]))
 
   # #4829 — DUAL-CONTEXT connection. Two apply paths reach this bridge:
@@ -2335,6 +2372,10 @@ resource "terraform_data" "deploy_pipeline_fix" {
       condition     = local.github_app_token_shape_ok
       error_message = "github_app_runtime_doppler_token (Tier B, soleur-infra-privileged GITHUB_APP_RUNTIME_DOPPLER_TOKEN) must be empty or a Doppler service token matching ^dp.st.[A-Za-z0-9._-]{20,}$ with no newline (write it with tr -d '\\n', runbook R2), and non-empty once local.github_app_key_isolated is true in a job that delivers it (var.github_app_runtime_token_delivered, the loader opt-in) (#8609). The value is deliberately NOT shown: it is a live credential."
     }
+    precondition {
+      condition     = local.webhook_hmac_shape_ok && local.webhook_hmac_next_shape_ok
+      error_message = "webhook_deploy_secret must be 32..128 shell-safe high-entropy characters and webhook_deploy_secret_next must be empty or the same shape (#9294). The value is deliberately NOT shown: it is a live credential."
+    }
   }
 
   # AppArmor profile must be loaded before ci-deploy.sh references it (#1570).
@@ -2459,7 +2500,9 @@ resource "terraform_data" "deploy_pipeline_fix" {
     # #5492 rationale as the inngest scripts above). Keep in lockstep with the ship
     # DEPLOY_PIPELINE_FIX_TRIGGERS array + DPF_REGEX + the gate test.
     file("${path.module}/git-lock-chardevice-sweep.sh"),
-    local.hooks_json,
+    local.hooks_json_keyless,
+    local.hooks_json_keyless_empty,
+    "webhook_secret_generation=0",
     # #7095 — the re-deliverable Doppler credential. Hashed as the RENDERED content, not as
     # file("soleur-doppler-token.tmpl"): the template's bytes never change when the SECRET
     # rotates, so hashing the .tmpl would leave the exact rot this file exists to fix
@@ -2606,7 +2649,9 @@ resource "terraform_data" "deploy_pipeline_fix_web2" {
     file("${path.module}/inngest-registry-probe.sh"),
     file("${path.module}/inngest-doublefire-probe.sh"),
     file("${path.module}/git-lock-chardevice-sweep.sh"),
-    local.hooks_json,
+    local.hooks_json_keyless,
+    local.hooks_json_keyless_empty,
+    "webhook_secret_generation=0",
     file("${path.module}/10-vector-doppler-token.conf"),
     file("${path.module}/10-inngest-heartbeat-doppler-token.conf"),
     file("${path.module}/10-inngest-server-doppler-token.conf"),

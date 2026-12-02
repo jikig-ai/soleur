@@ -460,10 +460,10 @@ else:
 # armed-but-unreachable mapping — a name, not a value; asserted separately.)
 _hooks_args = re.search(r'hooks_json\s*=\s*templatefile\([^,]+,\s*\{(.*?)\}', srv, re.S)
 hooks_injected = bool(_hooks_args and re.search(r'(?i)doppler|token\b',
-                                              re.sub(r'\bwebhook_deploy_secret\b', '',
+                                              re.sub(r'\bwebhook_deploy_secret(?:_next)?\b', '',
                                                      _hooks_args.group(1))))
 if _hooks_args is not None and not hooks_injected:
-    ok("1: hooks.json's templatefile arg map carries no credential reference beyond webhook_deploy_secret")
+    ok("1: hooks.json's templatefile arg map carries no credential reference beyond the webhook_deploy_secret pair")
 else:
     no(f"1: hooks_json templatefile args gained a credential reference — a rendered value would "
        f"ride the sanctioned base64 delivery to web-2: {_hooks_args.group(1) if _hooks_args else 'hooks_json local not found'!r}")

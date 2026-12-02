@@ -179,7 +179,37 @@ python3 - "$SEED/hooks.json.tmpl" /etc/webhook/hooks.json <<'PYEOF'
 import json, os, sys
 src, dst = sys.argv[1], sys.argv[2]
 secret = os.environ["WEBHOOK_DEPLOY_SECRET"]
-data = open(src).read().replace("${jsonencode(webhook_deploy_secret)}", json.dumps(secret))
+secret_next = os.environ.get("WEBHOOK_DEPLOY_SECRET_NEXT", "")
+active = bool(secret_next)
+out = []
+in_cond = False
+suppress = False
+for line in open(src):
+    stripped = line.strip()
+    if stripped == '%{ if webhook_deploy_secret_next != "" }':
+        if in_cond:
+            raise SystemExit("nested webhook_deploy_secret_next conditional")
+        in_cond = True
+        suppress = not active
+        continue
+    if stripped == "%{ else }":
+        if not in_cond:
+            raise SystemExit("else outside webhook_deploy_secret_next conditional")
+        suppress = active
+        continue
+    if stripped == "%{ endif }":
+        if not in_cond:
+            raise SystemExit("endif outside webhook_deploy_secret_next conditional")
+        in_cond = False
+        suppress = False
+        continue
+    if not suppress:
+        out.append(line)
+if in_cond:
+    raise SystemExit("unterminated webhook_deploy_secret_next conditional")
+data = "".join(out)
+data = data.replace("${jsonencode(webhook_deploy_secret)}", json.dumps(secret))
+data = data.replace("${jsonencode(webhook_deploy_secret_next)}", json.dumps(secret_next))
 json.loads(data)  # abort (non-zero) if the injected result is not valid JSON
 open(dst, "w").write(data)
 PYEOF

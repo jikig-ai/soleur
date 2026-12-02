@@ -31,8 +31,9 @@ Where the pair lives: Doppler `soleur-infra-privileged/prd` (`CF_ACCESS_CLIENT_I
 by the loader (`.github/actions/infra-credentials`). The token's id (not secret) is the committed constant
 `local.deploy_service_token_ids` in `apps/web-platform/infra/tunnel.tf`; the deploy application's policy admits exactly those ids.
 
-1. **Mint** a new Access service token in Cloudflare, outside Terraform. Keep its id (a UUID); write the client id and secret straight into
-   `soleur-infra-privileged/prd` without printing them. Do not delete the old token yet.
+1. **Mint** a new Access service token in Cloudflare, outside Terraform. Keep its id (a UUID); capture the client id and secret into a
+   0600 local file without printing them. Do not write the live Doppler holders yet and do not delete the old token yet: writing the
+   holders before the new id is admitted would make consumers use a pair Cloudflare still denies.
 2. **PR-A — admit both.** Add the new id to `local.deploy_service_token_ids` (old and new, in one list). The apply changes the policy in
    place, so the merge commit message carries a line containing exactly `[ack-deploy-policy]` (`[ack-destroy]` does not count). The
    web-platform apply's deploy-policy gate (`tests/scripts/lib/deploy-policy-gate.sh`) refuses any other policy change.
@@ -52,14 +53,13 @@ existing Terraform addresses; the sequence is in `cloudflare-account-migration.m
 
 **Deploy pair (minted outside Terraform).** The first mint on the Soleur account is
 `apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh`, with `CF_API_TOKEN_ACCESS_MINT` (Access: Service Tokens Edit only). It
-writes the pair to every copy below from one in-memory value, with the values on stdin, and prints only the token UUID, which goes into
-`local.deploy_service_token_ids` in `apps/web-platform/infra/tunnel.tf`. Later rotations follow the procedure above and write the same copies:
+writes the pair to exactly the two surviving Tier-B copies below from one in-memory value, with the values on stdin, and prints only the token UUID, which goes into
+`local.deploy_service_token_ids` in `apps/web-platform/infra/tunnel.tf`. It must never recreate the deleted `soleur/prd_terraform` or repository-level GitHub Actions copies. Later rotations follow the procedure above and write the same copies:
 
 | Copy | Names | How it is checked |
 |---|---|---|
-| GitHub repo secrets, written with the infra GitHub App installation token (never a PAT) | `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | Cannot be read back. The deploy arm's `deploy.soleur.ai/hooks/deploy-status` call passing Access proves it |
 | Doppler `soleur-infra-privileged/prd` | `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | sha256 equal to the minted value (never printed) |
-| Doppler `soleur/prd_terraform` (the TF var source for the `server.tf` `push-infra-config.sh` local-exec) | `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | sha256 equal to the minted value (never printed) |
+| Doppler `soleur-deploy-channel/prd` | `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | sha256 equal to the minted value (never printed) |
 
 **`registry_push` (Terraform-managed).** Rotate it by bumping `client_secret_version` on
 `cloudflare_zero_trust_access_service_token.registry_push` in a PR. The apply rotates the secret in place, and
@@ -89,7 +89,7 @@ Confirm the deploy step completes with HTTP 200 (not 403).
 - **Token name:** `github-actions-deploy`
 - **Resource:** none (forgotten from Terraform state by #9294; the token itself lives in Cloudflare)
 - **Admitted ids:** `local.deploy_service_token_ids` in `apps/web-platform/infra/tunnel.tf`
-- **Secrets:** Doppler `soleur-infra-privileged/prd` `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` (the Tier-A and repo-secret copies are deleted in a later owner-named step). Corrected 2026-11-19 (#12937): those copies are still read, by the GitHub repo secrets and Doppler `soleur/prd_terraform`, so every copy is in the table under "Soleur-account tokens (#12937)"
+- **Secrets:** Doppler `soleur-infra-privileged/prd` and `soleur-deploy-channel/prd` `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET`. The legacy Tier-A `soleur/prd_terraform` and repository-level GitHub Actions copies are deleted and must not be recreated by rotation tooling.
 - **Default lifetime:** 8760h (~1 year)
 - **Created:** 2026-03-21
 - **Expected expiry:** ~2027-03-21

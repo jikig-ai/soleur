@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # cf-access-deploy-token-mint.sh: mint the deploy webhook's Cloudflare Access service token on the
-# Soleur account and write the pair to every holder (#12931, ADR-329, ADR-241 D10).
+# Soleur account and write the pair to the surviving Tier-B holders (#12931, ADR-329, ADR-241 D10).
+# #9294 de-shape: never write soleur/prd_terraform or repository-level GitHub Actions secrets.
 # Runbook: knowledge-base/engineering/operations/runbooks/cloudflare-account-migration.md, Phase 3 step 1.
 #
 # Usage:
@@ -10,18 +11,13 @@
 # Credentials, read from Doppler by this script and never taken from argv:
 #   soleur/prd_terraform CF_API_TOKEN_ACCESS_MINT (or its staged _NEXT; both present refuses). This is
 #     the only Cloudflare token it reads: CF_API_TOKEN must never be exported where this runs (CTO F8).
-#   soleur-infra-app/prd GITHUB_INFRA_APP_ID, GITHUB_INFRA_APP_PRIVATE_KEY: the infra GitHub App, for an
-#     installation token limited to secrets:write on this repository (hr-github-app-auth-not-pat).
 #
 # HOLDERS, written in this order, each name on stdin:
-#   1. soleur-infra-privileged/prd and soleur/prd_terraform, always;
-#   2. every other config of apps/web-platform/infra/doppler-config-inventory.txt that holds the pair
-#      (a config holding one of the two names refuses: that is a decision, not a write);
-#   3. the GitHub repository secrets CF_ACCESS_CLIENT_ID / CF_ACCESS_CLIENT_SECRET.
+#   1. soleur-infra-privileged/prd (the privileged source of truth);
+#   2. soleur-deploy-channel/prd (the narrow deploy-channel copy).
 #
-# VERIFICATION. A Doppler write is read back and compared by sha256. A GitHub secret cannot be read
-# back, so its proof is weaker and named as such: its updated_at must move (verify=updated_at). The
-# value is proven only by a real deploy-status call through Access (runbook Phase 3 step 5).
+# VERIFICATION. Every Doppler write is read back and compared by sha256. The value is proven end to
+# end only by a real deploy-status call through Access (runbook Phase 3 step 5).
 #
 # PARTIAL FAILURE. The client secret exists only in this process, so the first failed write stops the
 # run and prints `verdict=partial token_id=<uuid> written=<...> failed=<...> not_attempted=<...>`.
@@ -41,19 +37,14 @@ readonly ACCOUNT_ID="66d4f93f7397f196544e9fe84c3557c2"
 readonly TOKEN_NAME="github-actions-deploy"
 readonly TOKEN_DURATION="8760h"
 readonly CF_TOKENS_URL="https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/access/service_tokens"
-readonly GH_API="https://api.github.com"
-readonly GH_REPO_FULL="jikig-ai/soleur"
-readonly GH_REPO_NAME="soleur"
-readonly GH_INSTALLATION_ID="166065653"
-readonly GH_HOLDER="github:${GH_REPO_FULL}"
 readonly PROJ="soleur"
 readonly TFC="prd_terraform"
 readonly PRIV_HOLDER="soleur-infra-privileged/prd"
-readonly APP_PROJECT="soleur-infra-app"
+readonly DEPLOY_HOLDER="soleur-deploy-channel/prd"
 readonly NAMES=(CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET)
 readonly UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 
-MINT_TOKEN="" JWT="" INSTALL_TOKEN="" MINTED_ID="" MINTED_SECRET="" PEM_FILE=""
+MINT_TOKEN="" MINTED_ID="" MINTED_SECRET=""
 HTTP_RC=0 HTTP_CODE="" HTTP_BODY=""
 HOLDERS=()
 TOKEN_UUID=""
@@ -68,14 +59,11 @@ csv() { local IFS=,; printf '%s' "$*"; }
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || refuse setup "cannot resolve the script directory"
 # shellcheck source=/dev/null
 source "$SELF/../../../../scripts/lib/bearer-curl.sh" || refuse setup "cannot load scripts/lib/bearer-curl.sh"
+DOPPLER_READ="$SELF/../../../../scripts/lib/doppler-read.sh"
+[[ -f "$DOPPLER_READ" ]] || refuse setup "cannot find scripts/lib/doppler-read.sh"
 
 cleanup() {
-  if [[ -n "$INSTALL_TOKEN" ]]; then
-    bc_curl cf-access-deploy-token-mint 'Authorization:Bearer :INSTALL_TOKEN' -- -sS --max-time 10 -X DELETE \
-      -H 'Accept: application/vnd.github+json' -o /dev/null "$GH_API/installation/token" >/dev/null || true
-  fi
-  if [[ -n "$PEM_FILE" ]]; then rm -f -- "$PEM_FILE"; fi
-  MINT_TOKEN="" JWT="" INSTALL_TOKEN="" MINTED_ID="" MINTED_SECRET="" HTTP_BODY=""
+  MINT_TOKEN="" MINTED_ID="" MINTED_SECRET="" HTTP_BODY=""
 }
 
 # http <token-variable-name> <method> <url> [<json body>]: sets HTTP_RC, HTTP_CODE, HTTP_BODY.
@@ -98,33 +86,17 @@ names_of() {
   jq -r 'if type == "object" and (keys | all(test("^[A-Z0-9_]+$"))) then keys[] else error("shape") end' <<<"$raw" 2>/dev/null
 }
 in_names() { grep -qxF -- "$1" <<<"$2"; }
-# plain_get <project> <config> <name>: the value, byte-exact (drops the CLI's one trailing newline).
-plain_get() {
-  doppler secrets get "$3" -p "$1" -c "$2" --plain 2>/dev/null | LC_ALL=C awk 'NR>1{printf "\n"} {printf "%s",$0}'
-}
-
 discover_holders() {
-  local inv="$SELF/../doppler-config-inventory.txt" cfgs c names n_held
-  [[ -r "$inv" ]] || refuse holders-unreadable "the Doppler config inventory is not readable; nothing was minted."
-  cfgs="$(grep -E '^[a-z0-9_]+$' "$inv" | LC_ALL=C sort -u)"
-  [[ -n "$cfgs" ]] || refuse holders-unreadable "the Doppler config inventory lists no config; nothing was minted."
+  # Exactly the two surviving Tier-B holders. This is deliberately NOT inventory-driven:
+  # discovering and rewriting every legacy copy was the pre-deletion shape. A copy in
+  # soleur/prd_terraform or a repository-level GitHub secret must stay absent after #9294.
+  TF_NAMES="$(names_of "$PROJ" "$TFC")" \
+    || refuse holders-unreadable "the names listing of ${PROJ}/${TFC} is unreadable, so the mint token cannot be resolved; nothing was minted." "holder=${PROJ}/${TFC}"
   names_of "${PRIV_HOLDER%%/*}" "${PRIV_HOLDER#*/}" >/dev/null \
     || refuse holders-unreadable "the names listing of ${PRIV_HOLDER} is unreadable; nothing was minted." "holder=${PRIV_HOLDER}"
-  HOLDERS=("$PRIV_HOLDER" "$PROJ/$TFC")
-  while IFS= read -r c; do
-    names="$(names_of "$PROJ" "$c")" \
-      || refuse holders-unreadable "the names listing of ${PROJ}/${c} is unreadable, so a holder there cannot be ruled out; nothing was minted." "holder=${PROJ}/${c}"
-    [[ "$c" != "$TFC" ]] || { TF_NAMES="$names"; continue; }
-    n_held=0
-    in_names "${NAMES[0]}" "$names" && n_held=$((n_held + 1))
-    in_names "${NAMES[1]}" "$names" && n_held=$((n_held + 1))
-    case "$n_held" in
-      0) ;;
-      2) HOLDERS+=("$PROJ/$c") ;;
-      *) refuse holder-half-pair "${PROJ}/${c} holds only one of the two names. Decide that config by hand first; nothing was minted." "holder=${PROJ}/${c}" ;;
-    esac
-  done <<<"$cfgs"
-  [[ -n "${TF_NAMES:-}" ]] || refuse holders-unreadable "${PROJ}/${TFC} is not in the inventory or lists no names; nothing was minted."
+  names_of "${DEPLOY_HOLDER%%/*}" "${DEPLOY_HOLDER#*/}" >/dev/null \
+    || refuse holders-unreadable "the names listing of ${DEPLOY_HOLDER} is unreadable; nothing was minted." "holder=${DEPLOY_HOLDER}"
+  HOLDERS=("$PRIV_HOLDER" "$DEPLOY_HOLDER")
 }
 
 read_mint_token() {
@@ -136,7 +108,7 @@ read_mint_token() {
   else refuse mint-token-missing "${k} is not in ${PROJ}/${TFC}; mint it first (runbook Phase 3 step 1). Nothing was minted."
   fi
   # shellcheck disable=SC2034 # read by NAME through bc_curl
-  MINT_TOKEN="$(plain_get "$PROJ" "$TFC" "$key")" || MINT_TOKEN=""
+  MINT_TOKEN="$(bash "$DOPPLER_READ" get "$PROJ" "$TFC" "$key" 2>/dev/null)" || MINT_TOKEN=""
   bc_ok_var MINT_TOKEN || refuse mint-token-missing "${key} is unreadable or malformed; nothing was minted."
 }
 
@@ -157,60 +129,6 @@ check_no_existing_token() {
       refuse token-exists "a service token named ${TOKEN_NAME} already exists. Its secret cannot be read again: delete it in Cloudflare to re-mint. Nothing was minted." "id=$id" ;;
     *) refuse token-list-unreadable "the service-token list is not readable; nothing was minted." ;;
   esac
-}
-
-b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '=\n'; }
-build_app_jwt() {
-  local app_id pem now header payload unsigned sig
-  # The key file goes on the per-user tmpfs where there is one.
-  if [[ "${XDG_RUNTIME_DIR:-}" == /* && -d "${XDG_RUNTIME_DIR:-}" ]]; then export TMPDIR="$XDG_RUNTIME_DIR"; fi
-  app_id="$(plain_get "$APP_PROJECT" prd GITHUB_INFRA_APP_ID)" || app_id=""
-  pem="$(plain_get "$APP_PROJECT" prd GITHUB_INFRA_APP_PRIVATE_KEY)" || pem=""
-  [[ "$app_id" =~ ^[0-9]+$ && -n "$pem" ]] \
-    || refuse github-app-unreadable "the infra GitHub App credentials are not readable from ${APP_PROJECT}/prd; nothing was minted."
-  PEM_FILE="$(mktemp -t cf-mint-app.XXXXXXXX)" || refuse github-app-unreadable "cannot create a private key file; nothing was minted."
-  [[ "$PEM_FILE" == /* ]] || refuse github-app-unreadable "the private key file path is not absolute (TMPDIR is relative); nothing was minted."
-  printf '%s\n' "$pem" >"$PEM_FILE"
-  pem=""
-  openssl pkey -in "$PEM_FILE" -noout >/dev/null 2>&1 \
-    || refuse github-app-unreadable "GITHUB_INFRA_APP_PRIVATE_KEY is not a valid key; nothing was minted."
-  now="$(date +%s)"
-  header="$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | b64url)"
-  payload="$(jq -nc --argjson iss "$app_id" --argjson iat "$((now - 60))" --argjson exp "$((now + 540))" '{iss:$iss,iat:$iat,exp:$exp}' | b64url)"
-  unsigned="${header}.${payload}"
-  sig="$(printf '%s' "$unsigned" | openssl dgst -sha256 -sign "$PEM_FILE" -binary 2>/dev/null | b64url)"
-  rm -f -- "$PEM_FILE"; PEM_FILE=""
-  [[ -n "$sig" && -n "$payload" ]] || refuse github-app-unreadable "signing the App JWT failed; nothing was minted."
-  # shellcheck disable=SC2034 # read by NAME through bc_curl
-  JWT="${unsigned}.${sig}"
-}
-
-# Dry run only: reads the installation's grant; mints no token.
-check_app_grant() {
-  http JWT GET "$GH_API/app/installations/$GH_INSTALLATION_ID"
-  http_ok && jq -e '.permissions.secrets == "write"' <<<"$HTTP_BODY" >/dev/null 2>&1 \
-    || refuse github-app-unreadable "the infra GitHub App installation does not show secrets:write (http=${HTTP_CODE:0:3} e=${HTTP_RC})."
-}
-
-mint_install_token() {
-  local body t
-  body="$(jq -nc --arg r "$GH_REPO_NAME" '{repositories:[$r],permissions:{secrets:"write"}}')"
-  http JWT POST "$GH_API/app/installations/$GH_INSTALLATION_ID/access_tokens" "$body"
-  http_ok || refuse github-app-unreadable "the installation-token exchange failed (http=${HTTP_CODE:0:3} e=${HTTP_RC}); nothing was minted."
-  t="$(jq -r '.token // empty' <<<"$HTTP_BODY" 2>/dev/null)"
-  [[ -n "$t" ]] || refuse github-app-unreadable "the installation-token exchange returned no token; nothing was minted."
-  INSTALL_TOKEN="$t"; t=""
-  bc_ok_var INSTALL_TOKEN || refuse github-app-unreadable "the installation token is malformed; nothing was minted."
-  jq -e --arg r "$GH_REPO_NAME" '(.permissions | del(.metadata)) == {secrets:"write"}
-      and ((.permissions.metadata // "read") == "read")
-      and .repository_selection == "selected" and ([.repositories[]?.name] == [$r])' <<<"$HTTP_BODY" >/dev/null 2>&1 \
-    || refuse github-token-scope "the installation token is not limited to secrets:write on ${GH_REPO_NAME}; it was revoked and nothing was minted."
-}
-
-gh_updated_at() { # <name>: the secret's updatedAt, empty when absent; rc 1 on an unreadable list
-  local raw
-  raw="$(GH_TOKEN="$INSTALL_TOKEN" gh secret list --repo "$GH_REPO_FULL" --app actions --json name,updatedAt 2>/dev/null)" || return 1
-  jq -er --arg n "$1" 'if type == "array" then ([.[] | select(.name == $n) | .updatedAt][0] // "") else error("shape") end' <<<"$raw" 2>/dev/null
 }
 
 mint_service_token() {
@@ -242,31 +160,18 @@ write_doppler() { # <project/config> <name>
   # 2>&1 too: Doppler prints the config table (#7133). --no-interactive: no confirmation prompt.
   value_of "$2" | doppler secrets set "$2" --silent --no-interactive -p "$p" -c "$c" >/dev/null 2>&1 || return 1
   want="$(value_of "$2" | sha256sum | cut -d' ' -f1)"
-  got="$(set -o pipefail; plain_get "$p" "$c" "$2" | sha256sum | cut -d' ' -f1)" || { WRITE_CAUSE=readback-failed; return 1; }
+  got="$(bash "$DOPPLER_READ" hash "$p" "$c" "$2" 2>/dev/null)" || { WRITE_CAUSE=readback-failed; return 1; }
   [[ "$want" == "$got" ]] || { WRITE_CAUSE=digest-mismatch; return 1; }
   printf '%s wrote holder=%s name=%s verify=digest\n' "$P" "$1" "$2"
 }
-write_github() { # <name>
-  local before after
-  WRITE_CAUSE=readback-failed
-  before="$(gh_updated_at "$1")" || return 1
-  WRITE_CAUSE=write-refused
-  value_of "$1" | GH_TOKEN="$INSTALL_TOKEN" gh secret set "$1" --repo "$GH_REPO_FULL" --app actions >/dev/null 2>&1 || return 1
-  WRITE_CAUSE=readback-failed
-  after="$(gh_updated_at "$1")" || return 1
-  [[ -n "$after" && "$after" != "$before" ]] || { WRITE_CAUSE=updated-at-unchanged; return 1; }
-  printf '%s wrote holder=%s name=%s verify=updated_at\n' "$P" "$GH_HOLDER" "$1"
-}
-
 write_all() {
   local i t h n rc
   local -a targets=() written=()
   for h in "${HOLDERS[@]}"; do for n in "${NAMES[@]}"; do targets+=("$h:$n"); done; done
-  for n in "${NAMES[@]}"; do targets+=("$GH_HOLDER:$n"); done
   for ((i = 0; i < ${#targets[@]}; i++)); do
     t="${targets[$i]}"; n="${t##*:}"; h="${t%:*}"
     rc=0
-    if [[ "$h" == "$GH_HOLDER" ]]; then write_github "$n" || rc=1; else write_doppler "$h" "$n" || rc=1; fi
+    write_doppler "$h" "$n" || rc=1
     if [[ "$rc" -ne 0 ]]; then
       printf '%s verdict=partial token_id=%s written=%s failed=%s not_attempted=%s cause=%s\n' "$P" "$TOKEN_UUID" \
         "$(csv ${written[@]+"${written[@]}"})" "$t" "$(csv "${targets[@]:i+1}")" "$WRITE_CAUSE"
@@ -287,25 +192,20 @@ main() {
     *) printf 'usage: %s [--apply]\n' "${0##*/}" >&2; exit 2 ;;
   esac
   local c
-  for c in doppler gh jq openssl curl sha256sum; do
+  for c in doppler jq curl sha256sum; do
     command -v "$c" >/dev/null 2>&1 || refuse missing-tool "$c is required; nothing was minted."
   done
   trap cleanup EXIT
   discover_holders
   read_mint_token
   check_no_existing_token
-  build_app_jwt
   if [[ "$mode" == dry ]]; then
-    check_app_grant
-    for h in "${HOLDERS[@]}" "$GH_HOLDER"; do printf '%s would-write holder=%s names=%s\n' "$P" "$h" "$(csv "${NAMES[@]}")"; done
-    printf '%s verdict=dry-run holders=%s\n' "$P" "$((${#HOLDERS[@]} + 1))"
+    for h in "${HOLDERS[@]}"; do printf '%s would-write holder=%s names=%s\n' "$P" "$h" "$(csv "${NAMES[@]}")"; done
+    printf '%s verdict=dry-run holders=%s\n' "$P" "${#HOLDERS[@]}"
     return 0
   fi
-  # Every credential and write path is proven BEFORE the mint: a token minted and then unwritable is
-  # a secret that exists nowhere.
-  mint_install_token
-  gh_updated_at "${NAMES[0]}" >/dev/null \
-    || refuse github-secrets-unreadable "the GitHub repository secret list is not readable with the installation token; nothing was minted."
+  # Both holder listings and the mint token were proven BEFORE the mint: a token minted and then
+  # unwritable is a secret that exists nowhere.
   mint_service_token
   write_all
 }
