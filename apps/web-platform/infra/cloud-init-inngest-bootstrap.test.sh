@@ -1955,7 +1955,7 @@ DOPPLER_CHECKS="$SCRIPT_DIR/cloud-init-inngest-doppler-checks.py"
 # per-suite kill (SOLEUR_SUITE_TIMEOUT_DEFAULT in run-registered-suites.sh): a hang then reds a
 # named row, not rc=124. ng1 parses one render in under a second; dd's subprocess worst case is
 # about 200 s. --foreground keeps the helper in this suite's process group, so the runner's own
-# kill still reaches it. A completion row's rc of 124 or 137 means killed at the timeout.
+# kill still reaches it (dd's own `timeout -k 2 30` children may outlive it by up to 32 s). A completion row's rc of 124 or 137 means killed at the timeout.
 NG1_TIMEOUT_S=20
 DD_TIMEOUT_S=240
 
@@ -1988,8 +1988,8 @@ if command -v terraform >/dev/null 2>&1; then
     "[[ \"\$NG1_DONE\" == yes ]]"
   assert "NIC-G1 render (#12742): top-level keys are the closed set and every runcmd item up to and including the Doppler install is the pinned one (got: ${NG1_DD%% tail=*})" \
     "[[ \"\${NG1_DD%% tail=*}\" == 'head=ok' ]]"
-  assert "NIC-G1 render (#12742): no later runcmd item names the CLI's install surface, no package names doppler, no write_files path is a pinned command's name on PATH or a listed curl/DNS/loader file, and every SURFACE sample hits through this scan (got: ${NG1_DD})" \
-    "[[ \"\$NG1_DD\" == 'head=ok tail=none surface=hit:all' ]]"
+  assert "NIC-G1 render (#12742): no later runcmd item names the CLI's install surface, no package names doppler, no write_files path is a pinned command's name on PATH or a listed curl/DNS/loader file, and all 17 SAMPLES in cloud-init-inngest-doppler-checks.py hit through this scan (got: ${NG1_DD})" \
+    "[[ \"\$NG1_DD\" == 'head=ok tail=none surface=hit:17' ]]"
   # The checker emits KEY=VALUE facts (shell-safe tokens only); every assertion below reads one.
   cat > "$NG1_DIR/check.py" <<'PY'
 import re, sys, yaml
@@ -2568,9 +2568,9 @@ assert "bootstrap image copies inngest-trace-retention.sh to the image root" \
 #    "nothing can shadow the CLI": see RESIDUALS.
 #  * This block is the terraform-free floor and the behaviour proof. DD-R1: the download line, the
 #    joined checksum-then-extract line and the version line each occur exactly once, byte for byte
-#    with their indentation. DD-R2: no other source line names the download or install surface (a
-#    second download); on the inngest-config-refresh unit line only the text after UNIT_PREFIX is
-#    scanned. DD-R3 runs the shipped download line against a local stub that redirects (as
+#    with their indentation, and UNIT_PREFIX's hash is the one pinned here. DD-R2: no other source
+#    line names the download or install surface (a second download); on a line starting with
+#    UNIT_PREFIX (the inngest-config-refresh unit) only the text after it is scanned. DD-R3 runs the shipped download line against a local stub that redirects (as
 #    GitHub does) and answers 618 once, and asserts the REQUEST COUNT, because an exit code alone
 #    cannot say who refused. DD-R4 is the control: the old flags give up on the same stub. DD-R5 runs
 #    the joined line: a bad checksum extracts nothing (#10431: runcmd has no errexit). DD-R3..R5
@@ -2578,18 +2578,23 @@ assert "bootstrap image copies inngest-trace-retention.sh to the image root" \
 #    template, so a DD-R1 version miscount also shows there as `refused:no-version`.
 #  * DD-R6: the rewrite helper refuses, by name, each escape shape found in review; it is a deny
 #    list over a lockstep edit of those constants, not a sandbox.
-#  * DD-R7: one SAMPLES line per SURFACE branch rides through the same scan as DD-R2 (and through
-#    ng1's tail scan, in the NIC-G1 tail row), so a narrowed branch, a re-added exemption or a
-#    local SURFACE copy names the sample it missed.
+#  * DD-R7: the helper's SAMPLES ride through the same scan as DD-R2 (and ng1's tail scan, in the
+#    NIC-G1 tail row); the fact counts the hits, so a dropped sample or a sampled shape (a narrowed
+#    alternative, a ` run `/`ExecStart=` exemption, a misordered unit-line exemption, a local
+#    SURFACE copy) reds and names what missed. SURFACE matches its literal spellings only.
 # RESIDUALS (accepted): side effects inside scripts the pinned items call (the phone-home helper is
 # a write_files script); write_files content that runs later; a network-reaching argument added in
 # lockstep to the template and the helper's constants (a lockstep edit spans two files; PATH holds
 # only sh/timeout/curl/sha256sum/tar/gzip); SURFACE and SAMPLES edited together; glob, quote,
-# variable or `..` spellings of the CLI's paths in later runcmd items; a call site constructing
-# Script(). Out of this guard's reach, each needing a reviewed template edit (the SHA-256 pin still
+# variable or `..` spellings of the CLI's paths in later runcmd items; spellings SURFACE does not
+# list (--target-directory/-t, a bin dir followed by `;`, `/.` or a quote, `local//` in a copy
+# target, `--directory DIR` with a space, ln/rsync/unzip -d/--output-dir, cd then a relative path,
+# -C into a parent of a bin dir, doppler_*.deb, argv-list runcmd items); an exemption keyed on text
+# no sample holds; a scan edited to skip the real lines (the samples prove the shared predicate,
+# not the iteration over the template); a call site constructing Script(). Out of this guard's reach, each needing a reviewed template edit (the SHA-256 pin still
 # holds the download itself; #13408): template variable values (the render uses a stub map,
 # not inngest-host.tf); PATH or env repointing (/etc/default/inngest-doppler); write_files to a
-# non-pinned command name on PATH (e.g. /usr/local/bin/bash), through a symlink, or a `//` homedir;
+# non-pinned command name on PATH (e.g. /usr/local/bin/bash) or through a symlink;
 # boot and package hooks (cloud.cfg.d, apt.conf.d, /var/lib/cloud/scripts, systemd drop-ins); the
 # loader and NSS (libcrypto, nsswitch.conf, ld.so.conf.d). A missing python3 or helper, or a helper
 # killed at DD_TIMEOUT_S, reds DD-R0b and leaves every fact at `missing`; a missing curl gives
@@ -2609,9 +2614,10 @@ rm -rf "$DD_DIR"
 dd_fact() { sed -n "s/^$1=//p" <<<"$DD_OUT"; }
 DD_LINE="$(dd_fact line)"; DD_OUTSIDE="$(dd_fact outside)"; DD_NEW="$(dd_fact new)"
 DD_OLD="$(dd_fact old)"; DD_JOIN="$(dd_fact join)"; DD_SELF="$(dd_fact selftest)"; DD_SURFACE="$(dd_fact surface)"
-assert "DD-R1 the download, joined checksum-then-extract and version lines each occur once, byte for byte (got: ${DD_LINE:-missing})" \
-  "[[ \"\$DD_LINE\" == 'ok' ]]"
-assert "DD-R2 no other source line names the CLI's download or install surface; a hit on the inngest-config-refresh unit line means the text after UNIT_PREFIX names that surface: remove it, never widen UNIT_PREFIX or SURFACE in cloud-init-inngest-doppler-checks.py (got: ${DD_OUTSIDE:-missing})" \
+DD_PREFIX="$(dd_fact prefix)"
+assert "DD-R1 the download, joined checksum-then-extract and version lines each occur once, byte for byte, and UNIT_PREFIX in cloud-init-inngest-doppler-checks.py hashes to the pinned value (got: ${DD_LINE:-missing} prefix=${DD_PREFIX:-missing})" \
+  "[[ \"\$DD_LINE\" == 'ok' && \"\$DD_PREFIX\" == '6895318e4df9' ]]"
+assert "DD-R2 no other source line names the CLI's download or install surface. On the inngest-config-refresh unit line: (a) it still starts with UNIT_PREFIX: remove the install-surface text after the prefix; (b) its ExecStart path changed: set UNIT_PREFIX in cloud-init-inngest-doppler-checks.py to the new 'ExecStart=<path> run ' and copy the new hash from DD-R1's FAIL into this suite; (c) a hit that installs something other than the CLI into a bin dir: write the full target path (/usr/local/bin/<name>). Add no exemption anywhere: not UNIT_PREFIX beyond ' run ', pinned, SURFACE or a condition in outside() (got: ${DD_OUTSIDE:-missing})" \
   "[[ \"\$DD_OUTSIDE\" == 'none' ]]"
 assert "DD-R3 the shipped line follows the redirect and gets the served bytes after an HTTP 618 (got: ${DD_NEW:-missing})" \
   "[[ \"\$DD_NEW\" == 'rc=0 requests=4 paths=ok body=equal' ]]"
@@ -2621,8 +2627,8 @@ assert "DD-R5 the joined line extracts on a good checksum and extracts NOTHING o
   "[[ \"\$DD_JOIN\" == 'good:rc=0,bin=1 bad:rc=nonzero,bin=0' ]]"
 assert "DD-R6 each rewrite guard is the one that refuses its own escape shape, and a clean line passes (got: ${DD_SELF:-missing})" \
   "[[ \"\$DD_SELF\" == 'guards=ok bare-slash:refused control:ran path:closed unchecked:refused' ]]"
-assert "DD-R7 every SAMPLES line hits SURFACE through DD-R2's scan; a miss names the narrowed or exempted branch: restore it in SURFACE in cloud-init-inngest-doppler-checks.py, exempt nothing (got: ${DD_SURFACE:-missing})" \
-  "[[ \"\$DD_SURFACE\" == 'hit:all' ]]"
+assert "DD-R7 all 17 SAMPLES in cloud-init-inngest-doppler-checks.py hit SURFACE through DD-R2's scan; read the comment above each missed sample: miss:unit-* means fix outside()'s ordering, any other miss means restore that alternative in SURFACE; never widen pinned or exempt anything (got: ${DD_SURFACE:-missing})" \
+  "[[ \"\$DD_SURFACE\" == 'hit:17' ]]"
 UNCONDITIONAL_ASSERTIONS=$(( TOTAL - COND_ASSERTIONS ))
 # 203 -> 215 when Guard A4 (#11602) landed: 11 span asserts + the anti-vacuity row.
 # 215 -> 221 (#12742): the Doppler first-boot download block added 6 unconditional rows, and

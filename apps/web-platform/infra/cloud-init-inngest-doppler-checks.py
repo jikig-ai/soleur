@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Doppler CLI download checks for apps/web-platform/infra/cloud-init-inngest.yml (#12742).
 
-Driven by apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh, never run on its own:
+Driven by apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh; dd without a fixture dir is
+also the plan's discoverability probe (it makes and removes its own):
   python3 -I cloud-init-inngest-doppler-checks.py ng1 <stripped terraform-console render>
-  python3 -I cloud-init-inngest-doppler-checks.py dd <cloud-init-inngest.yml> <fixture dir>
+  python3 -I cloud-init-inngest-doppler-checks.py dd <cloud-init-inngest.yml> [<fixture dir>]
 Each mode prints its KEY=VALUE facts, then a final DOPPLER_CHECKS_DONE=<mode> line; the test
 records a FAIL when that line is missing, so a broken or absent helper cannot pass vacuously.
 
@@ -18,24 +19,36 @@ import re
 import sys
 
 # The one surface pattern (the CLI's install surface), read by ng1's tail scan and dd's outside().
-# It has no exemption. The PATH spellings cover /usr, /usr/local, sbin, /bin, `//` and `/./`.
+# It has no exemption. It matches these literal spellings only; the spellings it misses are listed in
+# the test header's RESIDUALS. `-C` is case-sensitive: `sh -c /bin/x` is not an extract.
 _BIN = r"/(usr/+)?(local/+)?s?bin"
 SURFACE = re.compile(r"(?i)doppler\.tar\.gz"
                      rf"|{_BIN}/+(\./+)*doppler\b"
-                     rf"|(-C\s*|--directory[=\s]+){_BIN}\b"
+                     rf"|((?-i:-C)\s*|--directory[=\s]+){_BIN}\b"
                      rf"|\b(cp|mv|install)\b[^;&|\n]*\s{_BIN}/?(\s|$)"
                      r"|dopplerhq|doppler\.com|\binstall\b.*\bdoppler\b")
 # The refresh unit's line runs the CLI; only the text after this prefix is scanned for SURFACE.
+# DD-R1 pins its hash (the `prefix` fact), so lengthening it over a regression reds.
 UNIT_PREFIX = "      ExecStart=/usr/bin/doppler run "
-# One synthesized line per SURFACE branch, run through each mode's own scan (ng1 tail, dd scan):
-# a SURFACE narrowed, given an exemption, or shadowed by a local copy in either mode leaves a
-# sample unmatched, and that mode's surface fact names it.
+# Synthesized lines run through each mode's own scan (ng1 tail, dd scan); the fact counts the hits,
+# so a dropped sample reds too. A sampled shape (a narrowed alternative, a ` run ` or `ExecStart=`
+# exemption, a whole-line or misordered unit-line exemption, a local SURFACE copy that drops one)
+# leaves a sample unmatched and the fact names it. Unit samples spell the prefix out, so they do not
+# move with UNIT_PREFIX.
 SAMPLES = {
     "tarball": "    curl -o /tmp/doppler.tar.gz https://x.invalid/d",
     # ` run ` after the path reds a `(?! run )` exemption.
     "path": "    curl -fsSL https://x.invalid/d | tee /usr/bin/doppler run >/dev/null",
     "extract": "    tar xzf /tmp/x.tgz --directory=/usr/local/sbin",
+    # Reds a `-C` that requires a space, or a single `/` after usr.
+    "extract-attached": "    tar xzf /tmp/x.tgz -C/usr//bin",
     "copy-into": "    cp /var/lib/x /usr/local/bin/",
+    "mv-sbin": "    mv /var/lib/x /usr//sbin/",
+    "install-lsbin": "    install -m 0755 /var/lib/x /usr/local/sbin",
+    # Reds a PATH branch that requires usr/ (the usrmerge /bin alias).
+    "bin-root": "    curl -fsSL https://x.invalid/d | tee /bin/doppler >/dev/null",
+    # Reds a PATH branch without `(\./+)*` or `/+` after bin.
+    "slashdot": "    curl -fsSL https://x.invalid/d | tee /usr/sbin//./doppler >/dev/null",
     "org": "    git clone https://github.com/dopplerhq/cli",
     "host": "    curl -o /tmp/x https://cli.doppler.com/x",
     "pkg": "    apt-get install -y doppler",
@@ -43,8 +56,11 @@ SAMPLES = {
     "case": "    TEE /USR/LOCAL/BIN/DOPPLER",
     # Reds an exemption keyed on `ExecStart=` (a lookbehind), not on UNIT_PREFIX's indent.
     "execstart": "ExecStart=/usr/bin/doppler run -- sh",
-    # Reds an outside() that exempts the whole prefixed line instead of scanning its tail.
-    "unit-tail": UNIT_PREFIX + "-- sh -c 'tee /usr/local/bin/doppler </tmp/x'",
+    # Red an outside() that exempts the whole prefixed line, or that applies the comment skip or the
+    # pinned set to the text after the prefix (systemd passes a mid-line `#` as an argument).
+    "unit-tail": "      ExecStart=/usr/bin/doppler run -- sh -c 'tee /usr/local/bin/doppler </tmp/x'",
+    "unit-hash": "      ExecStart=/usr/bin/doppler run #x tee /usr/local/bin/doppler",
+    "unit-pin": "      ExecStart=/usr/bin/doppler run     ln -sf /usr/local/bin/doppler /usr/bin/doppler",
 }
 
 
@@ -52,7 +68,7 @@ def split_hits(hits, n):
     """Indices from one scan over (n real items + SAMPLES): real hits, and the surface fact."""
     names = list(SAMPLES)
     missed = [names[k] for k in range(len(names)) if n + k not in hits]
-    return [i for i in hits if i < n], "hit:all" if not missed else "miss:" + ",".join(missed)
+    return [i for i in hits if i < n], f"hit:{len(names)}" if not missed else "miss:" + ",".join(missed)
 
 
 def ng1():
@@ -110,21 +126,31 @@ def ng1():
         if (os.path.dirname(p) in PATHDIRS and os.path.basename(p) in CMDS) or \
                 re.search(r"\.curlrc$|^/etc/(hosts|resolv\.conf|environment|ld\.so\.preload|gai\.conf)$|^/etc/ssl/", p):
             tail.append("wf:" + p)
-    # The NIC-G1 render row compares this whole line to `head=ok tail=none surface=hit:all`; a
+    # The NIC-G1 render row compares this whole line to `head=ok tail=none surface=hit:17`; a
     # format change edits that literal in the same PR.
     print("head=" + (";".join(head) or "ok") + " tail=" + (",".join(tail[:6]) or "none")
           + " surface=" + surface)
 
 
 def dd():
-    import hashlib, http.server, io, os, shlex, shutil, socketserver, subprocess, tarfile, tempfile
-    import threading
+    import shutil, tempfile
 
     # The fixture root is optional: without one, dd makes and removes its own (a hand run).
-    src, root = sys.argv[1], (sys.argv[2] if len(sys.argv) > 2 else tempfile.mkdtemp())
-    own_root = len(sys.argv) <= 2
+    own_root = len(sys.argv) < 3
+    root = tempfile.mkdtemp() if own_root else sys.argv[2]
+    try:
+        _dd(sys.argv[1], root)
+    finally:
+        if own_root:
+            shutil.rmtree(root, ignore_errors=True)
+
+
+def _dd(src, root):
+    import hashlib, http.server, io, os, shlex, shutil, socketserver, subprocess, tarfile, threading
+
     assert root.startswith("/")
-    facts = {k: "missing" for k in ("line", "outside", "new", "old", "join", "selftest", "surface")}
+    facts = {k: "missing" for k in ("line", "outside", "new", "old", "join", "selftest", "surface",
+                                    "prefix")}
 
     URL = ("https://github.com/DopplerHQ/cli/releases/download/$${DOPPLER_VERSION}/"
            "doppler_$${DOPPLER_VERSION}_linux_${doppler_arch}.tar.gz")
@@ -145,11 +171,13 @@ def dd():
     version = vers[0] if len(vers) == 1 else None
     pinned = {"    " + WANT, "    " + WANT_JOIN, "    ln -sf /usr/local/bin/doppler /usr/bin/doppler"}
 
+    facts["prefix"] = hashlib.sha256(UNIT_PREFIX.encode()).hexdigest()[:12]
+
     def outside(line):
-        if line.startswith(UNIT_PREFIX):
-            line = line[len(UNIT_PREFIX):]
-        return line not in pinned and line.strip() and not line.lstrip().startswith("#") \
-            and SURFACE.search(line)
+        # Blank, comment and pinned are judged on the whole line; a prefixed line's tail gets none.
+        if not line.strip() or line.lstrip().startswith("#") or line in pinned:
+            return False
+        return SURFACE.search(line[len(UNIT_PREFIX):] if line.startswith(UNIT_PREFIX) else line)
 
     # DD-R2 and DD-R7 share this one scan: the samples ride after the template's lines.
     bad, facts["surface"] = split_hits([i for i, l in enumerate(raw + list(SAMPLES.values()))
@@ -320,8 +348,6 @@ def dd():
     facts["old"] = guarded(lambda: download(OLD, "old.tgz")) if version else "refused:no-version"
     facts["join"] = guarded(join)
     facts["selftest"] = guarded(selftest)
-    if own_root:
-        shutil.rmtree(root, ignore_errors=True)
     for k, v in facts.items():
         print(f"{k}={v}")
 

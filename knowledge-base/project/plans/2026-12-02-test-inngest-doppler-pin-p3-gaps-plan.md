@@ -39,16 +39,22 @@ CTO rulings L to S.
 ### Review amendments (CTO rulings T to Z, 2026-12-02; they supersede items 1 to 3 and 5 above)
 
 The review panel on PR #13353 found that the single tee sample, the exact UNIT pin and the probe's shell form each left a gap. The shipped
-shape differs from the phases below as follows; where a phase and this list disagree, this list is what shipped.
+shape differs from the phases below as follows; where a phase, a Guard Contract row, a Sharp Edge or an AC and this list disagree,
+this list is what shipped (the Guard Contract's `tee:clear`, copy-into-UNIT, `NG1_BOUND`/`DD_BOUND` text describes the superseded
+design; re-run its hang mutation with `DD_TIMEOUT_S=5`).
 
-- **T:** `SAMPLES` holds one synthesized line per SURFACE branch (plus `case`, `execstart`, `unit-tail`). Each mode runs them through its
-  own scan (dd: `raw + SAMPLES` through `outside()`, shared with DD-R2; ng1: the tail scan). The fact is `surface=hit:all` or
-  `surface=miss:<names>`. DD-R7 compares `hit:all`; the NIC-G1 tail row compares `head=ok tail=none surface=hit:all`.
-- **U:** `UNIT` is replaced by `UNIT_PREFIX = "      ExecStart=/usr/bin/doppler run "`. On a line with that prefix only the rest is
-  scanned, so an appended write to the CLI path reds DD-R2 and the routing text says to remove it, never to widen the pin.
-- **V:** SURFACE also covers sbin, `/bin`, `//`, `/./`, `--directory`, and `cp`/`mv`/`install` into a bin dir.
-- **W:** the test header states what is actually checked; the unlisted bypass classes are named in RESIDUALS and tracked in #13408
-  (`architectural-pivot`).
+- **T:** `SAMPLES` holds 17 synthesized lines: one per SURFACE branch, one per alternative fix V added, and `case`, `execstart`,
+  `unit-tail`, `unit-hash`, `unit-pin`. Each mode runs them through its own scan (dd: `raw + SAMPLES` through `outside()`, shared
+  with DD-R2; ng1: the tail scan). The fact is `surface=hit:17` (a count, so a dropped sample reds) or `surface=miss:<names>`.
+  DD-R7 compares `hit:17`; the NIC-G1 tail row compares `head=ok tail=none surface=hit:17`.
+- **U:** `UNIT` is replaced by `UNIT_PREFIX = "      ExecStart=/usr/bin/doppler run "`. `outside()` judges blank, comment and
+  pinned on the whole line, then scans only the text after the prefix. DD-R1 also pins the prefix's hash (`prefix=6895318e4df9`),
+  so lengthening it over a regression reds. DD-R2's label routes three cases (remove the text; update the prefix and its hash;
+  write a non-CLI install as a full target path) and forbids any exemption.
+- **V:** SURFACE also covers sbin, `/bin`, `//`, `/./`, `--directory`, and `cp`/`mv`/`install` into a bin dir; `-C` is
+  case-sensitive, so `sh -c /bin/x` is not a hit. It matches these literal spellings only; the rest are RESIDUALS.
+- **W:** the test header states what is actually checked; the unlisted bypass classes and unlisted spellings are named in
+  RESIDUALS and tracked in #13408 (`contested-design`).
 - **X:** `NG1_TIMEOUT_S=20`, `DD_TIMEOUT_S=240`, `timeout --foreground`, and the exit code is printed in the completion rows.
 - **Y:** dd's fixture root is optional (it makes and removes its own), so the probe is one plain command (below).
 - **Z:** the AC greps are anchored (below).
@@ -366,7 +372,7 @@ and the real render at `tail=none`). The Phase 1 RED (`got: missing`) is the dis
 
 **Anchor.** The sample and the pattern sit in the same file, so one diff could edit both; such a diff shows both edits side by side in
 review. DD-R2 and the NIC-G1 tail row run the pattern against the real template and render, and mutation 1 is the external proof. A
-local `SURFACE` shadow in one mode is invisible to DD-R7; the anchored `^ *SURFACE = re\.compile` AC count covers it at merge.
+local `SURFACE` shadow that drops a sampled alternative reds DD-R7 or the NIC-G1 tail row (review amendment T).
 
 ### Guard 2 — the exact NIC-G1 rendered tail compare
 
@@ -423,8 +429,9 @@ from its own derivation.
 - **Brand-survival threshold:** `aggregate pattern`
 - **Threshold decision (challengeable):** inherited from PR #13292 (CTO ruling T4): a failure the guard misses stops the only scheduler
   for all users at once, while no individual's data is touched.
-- **False red:** an incident edit that changes the refresh unit's `ExecStart=/usr/bin/doppler run ` prefix reds DD-R2 and blocks the
-  merge; edits after the prefix (flags, config) do not. The DD-R2 label names the helper and says what to remove.
+- **False red:** an incident edit that changes the refresh unit's `ExecStart=/usr/bin/doppler run ` prefix may red DD-R2 and blocks the
+  merge; edits after the prefix that name no Doppler host, CLI path or bin-dir install do not. Installing a non-CLI binary into a
+  bin dir reds unless the target is written as a full path. The DD-R2 label routes each case.
 
 ## Observability
 
@@ -455,7 +462,7 @@ logs:
   retention: "90 days"
 discoverability_test:
   command: "python3 -I apps/web-platform/infra/cloud-init-inngest-doppler-checks.py dd apps/web-platform/infra/cloud-init-inngest.yml"
-  expected_output: "surface=hit:all"
+  expected_output: "surface=hit:17"
 ```
 
 ## Domain Review
