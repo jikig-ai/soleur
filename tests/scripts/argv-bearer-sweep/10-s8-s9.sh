@@ -30,10 +30,11 @@
 # degrades a LOCAL `--affected` run to the full battery; S9 (below) accepts that cost once, for its one workflow edge.
 #
 # FLOOR. The scan sees 12 sites in 7 files on the real tree (measured when this stage was written): 10 already `--password-stdin` (one is a plugin
-# doc snippet) and the engine's 2 `$CRANE` lines. A scan that sees fewer (a renamed binary, moved roots, a broken regex) is RED, never a clean bill.
-# Retiring a legitimate login site is a floor edit in the same change. No allowlist: there is no residual.
+# doc snippet) and the engine's 2 `$CRANE` lines. Re-measured at PR #13316, which added the image-mirror engine's 2 `crane auth login`
+# lines: 15 sites in 9 files. A scan that sees fewer (a renamed binary, moved roots, a broken regex) is RED, never a clean bill.
+# Adding or retiring a legitimate login site is a floor edit in the same change. No allowlist: there is no residual.
 # =====================================================================================
-S8_SITE_FLOOR=12; S8_FILE_FLOOR=7
+S8_SITE_FLOOR=15; S8_FILE_FLOOR=9
 S8="$TMPD/s8"; assert_fixture_dir "$S8"; mkdir -p "$S8/base" "$S8/mut"
 cat > "$S8/scan.py" <<'S8PY'
 import os, re, subprocess, sys
