@@ -300,15 +300,15 @@ existing CTO ruling.
 
 ## Acceptance Criteria
 
-- [ ] The joined Phase 5 backup bullet equals the target text above exactly (`row_p5_bullets` green).
-- [ ] The joined runbook contains each of the six new needles exactly once. The removed `deleted LAST of the account
+- [x] The joined Phase 5 backup bullet equals the target text above exactly (`row_p5_bullets` green).
+- [x] The joined runbook contains each of the six new needles exactly once. The removed `deleted LAST of the account
       objects, …` needle text appears nowhere in Phase 5 (`row_p5_deny` green with the two new deny phrases).
-- [ ] The `## Halt` DR bullet names the `--key` fallback.
-- [ ] `grep -c NotImplemented knowledge-base/engineering/operations/runbooks/cloudflare-account-migration.md` prints
+- [x] The `## Halt` DR bullet names the `--key` fallback.
+- [x] `grep -c NotImplemented knowledge-base/engineering/operations/runbooks/cloudflare-account-migration.md` prints
       `1` (it prints `0` before the edit). This is the Observability probe.
-- [ ] `bash tests/scripts/test-cf-account-migration-runbook.sh` ends with `0 failed`. The total equals the baseline 134
+- [x] `bash tests/scripts/test-cf-account-migration-runbook.sh` ends with `0 failed`. The total equals the baseline 134
       plus the generated rows for the net array changes.
-- [ ] The diff touches only the two files above plus this plan and its spec artifacts. There is no
+- [x] The diff touches only the two files above plus this plan and its spec artifacts. There is no
       `apps/web-platform/infra/**` or `.github/**` change.
 - [ ] The PR body contains `Ref #12931` and no `Closes #12931` or `Fixes #12931`.
 

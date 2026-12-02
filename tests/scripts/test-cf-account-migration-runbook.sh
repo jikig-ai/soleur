@@ -3,6 +3,7 @@
 # runbook, against the tools it tells an agent to run (CTO rulings D3, D4, D5, 2026-11-19; Q2, 2026-12-01).
 # History: R4 and R7-R17 read bootstrap.sh, the job and state-forget scripts and the gate library; the Phase 5 cleanup PR deleted them with those files.
 # R2, R3 and R18 (the Phase 3 reopen step, its reviewed text and the migration-job prose) were dropped at #13300 (CTO ruling R5-D3, 2026-12-02).
+# The backup-object order and the R2 list fallback were amended per CTO ruling 7344979401 item 2 (2026-12-02).
 #
 # PROPERTIES (each row is a function over a runbook path, so a mutant copy can be fed to it):
 #   R1 (D4) no line runs `terraform state push`: the full revert is withdrawn, the backup is DR
@@ -15,7 +16,8 @@
 #      (P5_NEEDLES); the safety-critical Phase 5 items are each pinned WHOLE (P5_BULLET_*), so a
 #      contradicting clause cannot stand beside a kept needle; no Phase 5 line carries a denied
 #      phrase (P5_DENY: a glob, recursive or body-reading backup delete, an R2 Paid cancel); the
-#      Phase 5 deletes run legacy objects < backup objects < Pages project; the status banner never
+#      Phase 5 items keep the document order legacy objects < backup objects < Pages project (the
+#      held LB and alert deletes may run after the backups, which the backup item names); the status banner never
 #      says "all complete"; the frontmatter no longer carries the in-progress trigger.
 #
 # MUTATIONS (each proven to land, then must turn its row RED):
@@ -95,10 +97,14 @@ P5_NEEDLES=(
   'The `Deploy Webhook` Access app `c02a91f4…` with its policy `df24d8e2…`, and the one-time-PIN identity provider `3cbdbc89…` (all in 7279031839), are on this list too, and each needs its own CTO ruling before its deletion, like the `ssh` and `registry` apps.'
   'a `1001`, `404` or an empty list is NOT a revocation: it stays open as "unverified" and needs its own read, in a session signed in to the old account, before any revoke'
   '`R2 Paid` hosts the Terraform state: never cancel it before #13199 completes'
-  'deleted LAST of the account objects, after every other legacy delete, before only the Pages project.'
+  'deleted after the first clean `scheduled-terraform-drift.yml` run whose checkout contains the Phase 5 cleanup merge `78c7e12c2d`'
+  'and before #13199 P4'"'"'s fence, because after P4 the legacy state write pair is revoked.'
+  'They do not wait for the held deletes (the LB objects, the notification policies `fbee954f…` and `9742e844…`, and the Pages project, which still goes last)'
   'The pre-delete read is metadata only: `list-object-versions` with that prefix, returning Key, VersionId, Size, LastModified and ETag.'
   'Never get an object body, and never post state contents: the repo is public and this state holds LUKS and SSH private keys.'
-  'Delete one exact Key and VersionId per call; never a glob, prefix, recursive or purge delete. Then post an empty re-list of that prefix on #12931.'
+  'Delete one exact Key and VersionId per call; never a glob, prefix, recursive or purge delete.'
+  'If R2 answers `NotImplemented` to `list-object-versions`, read the metadata with `list-objects-v2` with that prefix (Key, Size, LastModified and ETag) and delete one exact `--key` per call, without a version id; the same never-glob rule holds.'
+  'Then post an empty re-list of that prefix on #12931.'
   'the GET-before-delete must show `580147db…` and `soleur-docs.pages.dev`'
   'own go whose text names the legacy account id `4d5ba6f0…` and states the deletion may release `soleur-docs.pages.dev`; never while bradley/nora still serve the old `www` CNAME to it'
   'Precondition for the repo-secret delete: `git grep -nE '"'"'secrets\.CF_API_TOKEN([^_A-Za-z0-9]|$)'"'"' -- .github` prints nothing'
@@ -136,7 +142,7 @@ P5_BULLET_TEXTS=(
   '- Old-zone Origin CA certificate: a `1001`, `404` or an empty list is NOT a revocation: it stays open as "unverified" and needs its own read, in a session signed in to the old account, before any revoke (7278934840).'
   '- `Operator-authorizes:` the legacy Pages project `soleur-docs` (`580147db…`, on the LEGACY account `4d5ba6f0…`). The live docs project on the Soleur account has the SAME name (subdomain `soleur-docs-40x.pages.dev`), so the command names the account id and the GET-before-delete must show `580147db…` and `soleur-docs.pages.dev`. It is deleted by name, LAST of the legacy-account deletes (the Doppler and repo-secret deletes below are not account objects), on its own go whose text names the legacy account id `4d5ba6f0…` and states the deletion may release `soleur-docs.pages.dev`; never while bradley/nora still serve the old `www` CNAME to it (7278934840).'
   '- `Operator-authorizes:` legacy-account objects, each by name and id, each on its own go: the LB monitor and pool only after #13169 lands and under its own ruling (the LB subscription runs to 2026-12-21, #12931 comment 7278934840); lists; the account ruleset; service tokens (`ci_ssh`, `registry_push` and the old deploy service token `d9204def…`); notification policies. The `ssh` and `registry` Access apps (and their policies) carry the OLD zone id, so an account filter misses them: a CTO ruling precedes their deletion (7278934840). The `Deploy Webhook` Access app `c02a91f4…` with its policy `df24d8e2…`, and the one-time-PIN identity provider `3cbdbc89…` (all in 7279031839), are on this list too, and each needs its own CTO ruling before its deletion, like the `ssh` and `registry` apps. Read-back per object: a `GET` of its id answers `404` (or the list no longer names it); post each on #12931.'
-  '- `Operator-authorizes:` the pre-migration backup objects (the keys under the prefix `web-platform/backups/pre-cf-account-migration-` in the Terraform state bucket): deleted LAST of the account objects, after every other legacy delete, before only the Pages project. The pre-delete read is metadata only: `list-object-versions` with that prefix, returning Key, VersionId, Size, LastModified and ETag. Never get an object body, and never post state contents: the repo is public and this state holds LUKS and SSH private keys. Delete one exact Key and VersionId per call; never a glob, prefix, recursive or purge delete. Then post an empty re-list of that prefix on #12931.'
+  '- `Operator-authorizes:` the pre-migration backup objects (the keys under the prefix `web-platform/backups/pre-cf-account-migration-` in the Terraform state bucket): deleted after the first clean `scheduled-terraform-drift.yml` run whose checkout contains the Phase 5 cleanup merge `78c7e12c2d` (clean: its only web-platform actions are the four admitted `[0]` LB creates from #13169), after the deletes that may run now (the old tunnel, the account ruleset, the lists, the Access apps and their policies, the service tokens, the notification policy `b00f9d92…` and the identity provider), and before #13199 P4'"'"'s fence, because after P4 the legacy state write pair is revoked. They do not wait for the held deletes (the LB objects, the notification policies `fbee954f…` and `9742e844…`, and the Pages project, which still goes last); the R2 move does not copy this prefix (#12931 comment 7344979401 item 2). The pre-delete read is metadata only: `list-object-versions` with that prefix, returning Key, VersionId, Size, LastModified and ETag. Never get an object body, and never post state contents: the repo is public and this state holds LUKS and SSH private keys. Delete one exact Key and VersionId per call; never a glob, prefix, recursive or purge delete. If R2 answers `NotImplemented` to `list-object-versions`, read the metadata with `list-objects-v2` with that prefix (Key, Size, LastModified and ETag) and delete one exact `--key` per call, without a version id; the same never-glob rule holds. Then post an empty re-list of that prefix on #12931.'
 )
 row_p5_bullets() {
   local i b bad=0
@@ -146,13 +152,16 @@ row_p5_bullets() {
   done
   [[ "$bad" -eq 0 ]]
 }
-# Phrases no Phase 5 line may carry (the opposite of the backup and R2 rules).
+# Phrases no Phase 5 line may carry (the opposite of the backup and R2 rules; the last two are the
+# backup-order rule that CTO ruling 7344979401 item 2 withdrew).
 P5_DENY=(
   'pre-cf-account-migration-*'
   '--recursive'
   'get-object '
   's3 rm'
   'cancel `R2 Paid`'
+  'deleted LAST of the account objects'
+  'before only the Pages project'
 )
 row_p5_deny() {
   local j k bad=0
