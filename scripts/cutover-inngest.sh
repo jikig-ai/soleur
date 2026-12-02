@@ -1017,13 +1017,15 @@ zero_run_cron_ids() {
 # ruling Q1, 2026-12-02); recovery is dry-run then apply, and a lost public row is fixed by the SDK re-sync.
 # ONE helper for both ops (CTO ruling R3). The hook mode is DERIVED from $OP by the table below and never
 # passed by a caller, so the op -> mode map is a single reviewed table: the workflow suite parses it (Guard 2)
-# and holds its write-mode key (apply) equal to WEBHOOK_WRITE_OPS. The default arm refuses: an op this table
-# does not name reaches no mode and sends no request.
+# and holds the set of ops whose mode is the write (apply) equal to WEBHOOK_WRITE_OPS. The default arm refuses: an
+# op this table does not name reaches no mode and sends no request.
 #
 # The hook (apps/web-platform/infra/inngest-archive-stale-apps.sh) answers with ONE pure JSON object on
 # HTTP 200, and on every other outcome with ONE fixed-token line (the webhook returns 500 for any non-zero
 # exit, so this helper classifies by the body's tokens, never by the status code):
-#   inngest-archive-stale-apps: <REFUSED|PARTIAL|POSTCHECK_FAILED|FAILED> mode=<m> reason=<enum> [rc= line=] [archived=]
+#   inngest-archive-stale-apps: <REFUSED|PARTIAL|POSTCHECK_FAILED|FAILED> mode=<m> reason=<enum> [postcheck=] [rc= line=] [archived=]
+# That line is parsed ONCE, anchored at the line start (the first matching line), so every field is read from its
+# own position and never from a later repeat of a key.
 # The next action for each reason lives ONLY in the runbook's reason table (CTO ruling Q2); this helper points there.
 # Runbook: knowledge-base/engineering/operations/runbooks/inngest-server.md, section "Stale app rows".
 _archive_call() {
@@ -1035,6 +1037,8 @@ _archive_call() {
   esac
   local runbook='knowledge-base/engineering/operations/runbooks/inngest-server.md, section "Stale app rows"'
   local dryrun_cmd='gh workflow run cutover-inngest.yml --ref main -f op=archive-stale-apps-dry-run'
+  local inventory_cmd='gh workflow run cutover-inngest.yml --ref main -f op=inventory'
+  local unknown="STATE UNKNOWN: the hook may still be running and may have written. Do NOT re-dispatch op=archive-stale-apps yet. Wait about 2 minutes, then run the dry-run ($dryrun_cmd); the runbook's HTTP 000 paragraph says how to read it."
 
   # ---- the one request: POST, HMAC over the exact payload bytes ----
   PAYLOAD=$(jq -nc --arg m "$mode" '{hook:"inngest-archive-stale-apps", mode:$m}')
@@ -1057,16 +1061,18 @@ _archive_call() {
   # ---- no HTTP answer: the transfer failed or timed out (or a credential was refused before sending) ----
   if [[ "$rc" -ne 0 || ! "$CODE" =~ ^[1-5][0-9][0-9]$ ]]; then
     if [[ "$mode" == dry-run ]]; then
-      echo "::error::op=$OP: no HTTP answer from the hook (HTTP ${CODE:-000}, transfer rc=$rc). Nothing is written by a dry-run; re-run it. If a SOLEUR_CREDENTIAL_REFUSED line is printed above, a credential was refused and nothing was sent. Isolate the webhook path with op=inventory. Runbook: $runbook"
+      echo "::error::op=$OP: no HTTP answer from the hook (HTTP ${CODE:-000}, transfer rc=$rc). Nothing is written by a dry-run; re-run it ($dryrun_cmd). If a SOLEUR_CREDENTIAL_REFUSED line is printed above, a credential was refused and nothing was sent. Isolate the webhook path with op=inventory ($inventory_cmd). Runbook: $runbook"
     else
-      echo "::error::op=$OP (mode=$mode): no HTTP answer from the hook (HTTP ${CODE:-000}, transfer rc=$rc) — STATE UNKNOWN: the hook may still be running and may have written. Do NOT re-dispatch op=archive-stale-apps yet. Wait about 2 minutes, then run the dry-run ($dryrun_cmd); the runbook's HTTP 000 paragraph says how to read it. If a SOLEUR_CREDENTIAL_REFUSED line is printed above, a credential was refused and nothing was sent. Runbook: $runbook"
+      echo "::error::op=$OP (mode=$mode): no HTTP answer from the hook (HTTP ${CODE:-000}, transfer rc=$rc) — $unknown If a SOLEUR_CREDENTIAL_REFUSED line is printed above, a credential was refused and nothing was sent. Runbook: $runbook"
     fi
     exit 1
   fi
 
-  # ---- HTTP 200: one JSON object, the mode we asked for; printed once, compact and scrubbed ----
+  # ---- HTTP 200: one JSON object, the mode we asked for, an outcome from the hook's closed set; printed once ----
   if [[ "$CODE" == 200 ]]; then
-    if ! printf '%s' "$BODY" | jq -e --arg m "$mode" 'type == "object" and .mode == $m and (.outcome | type == "string")' >/dev/null 2>&1; then
+    if ! printf '%s' "$BODY" | jq -e --arg m "$mode" 'type == "object" and .mode == $m and (.outcome as $o
+        | ($m == "dry-run" and ($o == "would_archive" or $o == "nothing_to_archive") and (.selected | type == "array"))
+          or ($m == "apply" and ($o == "archived" or $o == "nothing_to_archive") and (.archived | type == "array")))' >/dev/null 2>&1; then
       echo "::error::op=$OP: HTTP 200 but the body is not the hook's mode=$mode JSON object (first line, bounded and scrubbed: $(_body_head "$BODY")). Treat the state as unknown and run the dry-run ($dryrun_cmd). Runbook: $runbook"
       exit 1
     fi
@@ -1074,24 +1080,31 @@ _archive_call() {
     json=$(printf '%s' "$BODY" | jq -r 'tojson | gsub("[^A-Za-z0-9@:/._,={}\\[\\]\" -]"; "?") | .[0:600]') || json=unparsed
     echo "::notice::archive-stale-apps $mode: $json"
     if [[ "$mode" == dry-run ]]; then
-      echo "::notice::Approve the write only if this matches the runbook's expected dry-run output. Runbook: $runbook"
+      echo "::notice::Approve the write only if this matches the runbook's expected dry-run output, function_count == functions_total == registry_fns of the newest dedicated SOLEUR_INNGEST_SERVER_PROBE row, AND this dry-run's own marker reached Better Stack: bash scripts/betterstack-query.sh --since 1h --grep SOLEUR_INNGEST_ARCHIVE_STALE_APPS under the prd_terraform config (the full command is in runbook step 1) must show a mode=dry-run row from this run; absent means do not approve. Runbook: $runbook"
     else
       echo "::notice::after the next hourly probe, read the SOLEUR_INNGEST_SERVER_PROBE row with scripts/betterstack-query.sh (prd_terraform config; command in the runbook section 'Stale app rows') (expect sdk_app_url to list only the public URL and registry_fns unchanged)."
     fi
     return 0
   fi
 
-  # ---- any other status: classify by the fixed-token line ----
-  local line status reason archived
-  line=$(printf '%s\n' "$BODY" | grep -E '^inngest-archive-stale-apps: (REFUSED|PARTIAL|POSTCHECK_FAILED|FAILED) mode=[a-z-]+ reason=[a-z_]+( |$)' | tail -n1 || true)
-  if [[ -z "$line" ]]; then
-    echo "::error::op=$OP: the hook returned HTTP $CODE without its fixed-token line (first line, bounded and scrubbed: $(_body_head "$BODY")). The webhook path itself failed (Cloudflare Access, the tunnel, webhook.service, or a 404 for a hook not yet delivered); isolate it with op=inventory. Runbook: $runbook"
+  # ---- any other status: classify by the fixed-token line (one anchored parse, the first matching line) ----
+  local re line status reason fields
+  re='^inngest-archive-stale-apps: (REFUSED|PARTIAL|POSTCHECK_FAILED|FAILED) mode=[a-z-]+ reason=([a-z_]+)( postcheck=[a-z_]+)?( rc=[0-9]+ line=[0-9]+)?( archived=[A-Za-z0-9@:/._,-]+)?$'
+  line=$(printf '%s\n' "$BODY" | grep -m1 -E "$re" || true)
+  if [[ -z "$line" || ! "$line" =~ $re ]]; then
+    if [[ "$CODE" == 404 ]]; then
+      echo "::error::op=$OP: HTTP 404 without the hook's fixed-token line (first line, bounded and scrubbed: $(_body_head "$BODY")): the hook is not delivered to the host yet, nothing ran. Check the delivery run for the merge commit: gh run list --workflow apply-deploy-pipeline-fix.yml -L 3; wait for success, then re-run the dry-run ($dryrun_cmd). Runbook: $runbook"
+    elif [[ "$mode" == apply ]]; then
+      echo "::error::op=$OP (mode=$mode): the hook returned HTTP $CODE without its fixed-token line (first line, bounded and scrubbed: $(_body_head "$BODY")) — $unknown The webhook path may also have failed (Cloudflare Access, the tunnel, webhook.service); after the dry-run, isolate it with op=inventory ($inventory_cmd). Runbook: $runbook"
+    else
+      echo "::error::op=$OP: the hook returned HTTP $CODE without its fixed-token line (first line, bounded and scrubbed: $(_body_head "$BODY")). The webhook path itself failed (Cloudflare Access, the tunnel, webhook.service); isolate it with op=inventory ($inventory_cmd). Runbook: $runbook"
+    fi
     exit 1
   fi
-  status=$(printf '%s' "$line" | sed -E 's/^inngest-archive-stale-apps: ([A-Z_]+) .*/\1/')
-  reason=$(printf '%s' "$line" | sed -E 's/.* reason=([a-z_]+).*/\1/')
-  archived=$(printf '%s' " ${line#* reason=}" | sed -nE 's/.* archived=([A-Za-z0-9@:\/._,-]+).*/\1/p')
-  echo "::error::op=$OP: $status reason=$reason (HTTP $CODE). Next action: the runbook reason table, $runbook.${archived:+ archived=$archived.}"
+  status="${BASH_REMATCH[1]}"
+  reason="${BASH_REMATCH[2]}"
+  fields="${BASH_REMATCH[3]}${BASH_REMATCH[4]}${BASH_REMATCH[5]}"
+  echo "::error::op=$OP: $status reason=$reason (HTTP $CODE). Next action: the runbook reason table, $runbook.${fields:+${fields}.}"
   exit 1
 }
 
