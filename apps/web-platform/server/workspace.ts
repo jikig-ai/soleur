@@ -19,7 +19,8 @@ import {
 } from "./git-auth";
 import { generateInstallationToken, checkRepoAccess } from "./github-app";
 import { getPluginPath } from "./plugin-path";
-import { hashUserId, reportSilentFallback } from "./observability";
+import { reportSilentFallback } from "./observability";
+import { idHashPrefix } from "./workspace-tree-erasure-ledger";
 import { ALLOW_PROTOCOL_NONE, assertWorkspaceGitShape, HostGitRefusedError, hostGitInvocation } from "./host-git";
 import { seedWorktreeConfig } from "./worktree-config-seed";
 import { atomicGitConfig } from "./git-config-atomic";
@@ -365,7 +366,8 @@ export async function deleteWorkspace(workspaceId: string): Promise<void> {
  * accounting, guards and {@link WorkspaceReapError} as {@link deleteWorkspace}:
  *   - `<root>/<id>` and its `<id>.orphaned-<ts>` siblings under every raw reap root;
  *   - for each `sessionTranscriptDirs()` entry `T` and each reap root `R` (raw and canonical), the
- *     transcript entry `T/<claudeProjectSlug(R/<id>)>` and every `T/<that slug>-*` sibling. Each is a
+ *     transcript entry `T/<claudeProjectSlug(R/<id>)>`, every `T/<that slug>-*` sibling and every
+ *     `T/<that slug>.orphaned-<digits>` sibling. Each is a
  *     DIRECT child of `T` whose name contains the id; a symlink there is unlinked, never followed;
  *   - every `<root>/.dsar-export-<id>-<uuid>` export temp dir (CTO B-4: the name exists the moment
  *     `mkdir` succeeds).
@@ -391,8 +393,8 @@ function isDsarExportTempOf(id: string, name: string): boolean {
 
 /**
  * Transcript entries for `id` directly under transcripts dir `t`: the CLI's project slug of each reap
- * root's `<root>/<id>` (raw and canonical spellings), exact or followed by `-` (a session cwd below
- * the tree). Returns the allowed root to guard removal with (the real path of `t`) and the targets.
+ * root's `<root>/<id>` (raw and canonical spellings), exact, followed by `-` (a session cwd below
+ * the tree), or followed by `.orphaned-<digits>` (a moved-aside entry or tree). Returns the allowed root to guard removal with (the real path of `t`) and the targets.
  */
 function transcriptTargets(
   id: string,
@@ -417,7 +419,9 @@ function transcriptTargets(
   for (const name of readdirSync(allowed)) {
     if (!name.includes(id)) continue;
     for (const slug of slugs) {
-      if (name === slug || name.startsWith(`${slug}-`)) {
+      // `<slug>.orphaned-<ms>` (E6): a transcript entry a failed earlier reap moved aside, or a session cwd
+      // under a moved-aside tree; matched strictly like isOrphanOf (digits only after `.orphaned-`).
+      if (name === slug || name.startsWith(`${slug}-`) || isOrphanOf(slug, name)) {
         paths.push(join(allowed, name));
         break;
       }
@@ -430,7 +434,8 @@ function transcriptTargets(
 export const REAP_DEADLINE_MS = 5 * 60_000;
 
 async function reapWorkspace(id: string, opts: { tenantArtifacts: boolean }): Promise<void> {
-  const idHash = hashUserId(id);
+  // The 8-hex HMAC prefix, never the full HMAC (Art. 30 PA-39 (c): erasure monitoring carries a shortened code).
+  const idHash = idHashPrefix(id);
   const deadline = Date.now() + REAP_DEADLINE_MS;
 
   const failures: ReapFailure[] = [];
@@ -591,7 +596,7 @@ function lstatOrNull(path: string): ReturnType<typeof lstatSync> | null {
  * raw path never travels, only the hashed leaf.
  */
 function pathFields(workspacePath: string): { workspaceIdHash: string } {
-  return { workspaceIdHash: hashUserId(basename(workspacePath)) };
+  return { workspaceIdHash: idHashPrefix(basename(workspacePath)) };
 }
 
 /** What {@link removeWorkspaceDir} did to the path. */

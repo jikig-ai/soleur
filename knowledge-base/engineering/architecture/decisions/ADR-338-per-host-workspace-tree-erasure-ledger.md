@@ -86,6 +86,45 @@ re-confirmation).
    plain stdout so Vector ships them to Better Stack. Only 8-hex hash prefixes of the workspace id leave
    the host (CLO L1).
 
+### Review amendments (PR #13387 review, 2026-12-02)
+
+These take precedence over the items above where the two differ. Migration 195 was already applied
+to the shared dev project, so every schema change ships as migration
+`196_workspace_tree_erasure_retained_and_paging`.
+
+7. **Co-members (CLO ruling, overrides CTO D1 for this case).** If the deleting user's workspace still
+   has another `workspace_members` row:
+   - account-delete reaps nothing (tree, store copy, transcripts or logo);
+   - it drains only the user's own sessions;
+   - it writes the request with the terminal `retained_reason = 'workspace_has_members'`, which every
+     read, finalize, the counter and escalation exclude.
+
+   If the membership read fails, the deletion is refused before anything is deleted. Erasing a kept
+   workspace once its last member leaves is #13418. A solo workspace follows D1: the reconciler no
+   longer checks members, and it aborts and drains the workspace's sessions before reaping.
+8. **Root proof (CTO D2, amends A-P3).** The root must be a real directory, the write probe must pass,
+   and either:
+   - the root holds a workspace dir; or
+   - its own `/proc/self/mountinfo` entry is backed by `/dev/mapper/workspaces`, or by a `/dev/dm-N`
+     whose dm name is `workspaces`.
+
+   An idle or fresh host can therefore confirm. `root-unverified` is throttled hourly.
+9. **Paging (CTO D3).** `list_workspace_tree_erasure_open` filters owner-gone with inline anti-joins
+   and pages by a keyset cursor `(requested_at, workspace_id)`. The cursor is held in process memory and
+   reset on a short page, so stuck rows cannot starve newer ones. `open_ages` puts owner-gone rows
+   first. The old signatures are dropped before the new ones are created, and verify/196 asserts
+   exactly one function per name.
+10. **Roster drift (CTO D4).** Finalize finalizes nothing while a done row from the last 24 h names a
+    host outside the roster. A host registry is #13421.
+11. **Hash prefix (CTO D4).** `idHashPrefix` is the first 8 hex of the peppered `hashUserId`, never
+    an unkeyed sha256. Without a pepper it reports `pepper-unset` once and returns `pepper_unset`.
+12. **Failure visibility.** Whole-tick and per-row failures page through `kind=tick-failed`, hourly
+    per reason. A retained deletion is an info log line, not a Sentry event, because the rule filters
+    on the op alone.
+
+Operator procedures (status probe, emergency stop, Sentry kinds, rollback order) are in
+`knowledge-base/engineering/operations/runbooks/workspace-tree-erasure-reconciler.md`.
+
 ## Consequences
 
 - Erasure on a peer host no longer depends on a redeploy. The ledger is the Art. 12(3) clock, and the

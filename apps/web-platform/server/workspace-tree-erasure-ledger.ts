@@ -1,4 +1,4 @@
-// Cross-host workspace-tree erasure ledger (#13364, migration 195): RPC wrappers.
+// Cross-host workspace-tree erasure ledger (#13364, migrations 195 + 196): RPC wrappers.
 //
 // Account deletion records ONE request row per deleted workspace id (before its own local reap), and
 // the per-host reconciler (server/workspace-tree-erasure-reconciler.ts) on every web host reaps the
@@ -8,17 +8,47 @@
 //
 // The only identifier is the workspace id. This module never logs or tags it.
 
-import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isUuid } from "@/lib/is-uuid";
+import { hashUserId, reportSilentFallback } from "./observability";
+import { WORKSPACE_TREE_ERASURE_OP } from "./workspace-reap-error";
+
+/** The closed `retained_reason` vocabulary (migration 196 CHECK). */
+export type WorkspaceTreeRetainedReason = "workspace_has_members";
+
+let pepperUnsetReported = false;
+
+/** Test seam: re-arm the once-per-process pepper-unset report. */
+export function __resetIdHashPrefixForTests(): void {
+  pepperUnsetReported = false;
+}
 
 /**
- * 8-hex hash prefix of a workspace id: the ONLY id-derived value the reconciler tick line, the orphan-sweep
- * count line and the op=workspace-tree-erasure Sentry events may carry (CLO L1 condition; published in the
- * Art. 30 register PA-39 (c)). Never the raw id.
+ * 8-hex prefix of the pepper-keyed HMAC of a workspace id (`hashUserId(id).slice(0, 8)`, CTO D4): the ONLY
+ * id-derived value the reconciler, the orphan-sweep count line, the reap logs and the op=workspace-tree-erasure
+ * Sentry events may carry (CLO L1 condition; published in the Art. 30 register PA-39 (c)). Never the raw id,
+ * and never an unpeppered digest (a plain SHA-256 prefix of a UUID is reversible by enumeration of known ids).
+ * An unset pepper fails LOUDLY: the full `pepper_unset` sentinel is returned (never the collapsed 8-char
+ * `pepper_u`, which would read as a real prefix) and one Sentry event per process names the misconfiguration.
  */
-export function idHashPrefix(id: string): string {
-  return createHash("sha256").update(id.toLowerCase()).digest("hex").slice(0, 8);
+export function idHashPrefix(id: string, pepper?: string): string {
+  const h = pepper === undefined ? hashUserId(id.toLowerCase()) : hashUserId(id.toLowerCase(), pepper);
+  if (h !== "pepper_unset") return h.slice(0, 8);
+  if (!pepperUnsetReported) {
+    pepperUnsetReported = true;
+    try {
+      reportSilentFallback(null, {
+        feature: "workspace-tree-erasure-reconciler",
+        op: WORKSPACE_TREE_ERASURE_OP,
+        tags: { kind: "pepper-unset" },
+        message:
+          "workspace tree erasure: pepper-unset: SENTRY_USERID_PEPPER is not set; every workspace id hash prefix collapses to the pepper_unset sentinel",
+      });
+    } catch {
+      // reporting must never break a caller
+    }
+  }
+  return "pepper_unset";
 }
 
 /** The minimal client the ledger helpers need. */
@@ -43,6 +73,21 @@ export class WorkspaceTreeLedgerAbsentError extends Error {
   }
 }
 
+/**
+ * Any other ledger RPC failure. Carries the RPC name and the SQLSTATE / PostgREST code only: the RPC message
+ * can echo an input value (a uuid cast error quotes it), so it is never part of this error.
+ */
+export class WorkspaceTreeLedgerRpcError extends Error {
+  readonly rpc: string;
+  readonly code: string | undefined;
+  constructor(rpc: string, code: string | undefined) {
+    super(`${rpc} failed${code ? ` (${code})` : ""}`);
+    this.name = "WorkspaceTreeLedgerRpcError";
+    this.rpc = rpc;
+    this.code = code;
+  }
+}
+
 class WriteTimeout extends Error {}
 
 interface RpcError {
@@ -54,15 +99,23 @@ function raise(rpc: string, error: RpcError): never {
   if (error.code === "PGRST202" || error.code === "42883" || error.code === "42P01") {
     throw new WorkspaceTreeLedgerAbsentError(rpc);
   }
-  throw new Error(`${rpc} failed: ${error.message}`);
+  throw new WorkspaceTreeLedgerRpcError(rpc, typeof error.code === "string" ? error.code : undefined);
 }
 
 /**
- * Insert the request row (keeps the first requested_at). Throws on any failure. The uuid column itself
- * rejects a malformed id (an RPC error, so account-delete fails closed); no client-side pre-check.
+ * Upsert the request row (keeps the first requested_at; migration 196 records the latest attempt's
+ * `retained_reason`). Throws on any failure. The uuid column itself rejects a malformed id (an RPC error, so
+ * account-delete fails closed); no client-side pre-check. A solo deletion sends ONLY `p_workspace_id`, so it
+ * still binds the 195 one-arg signature while a rolling deploy runs ahead of migration 196.
  */
-export async function recordWorkspaceTreeErasureRequest(service: Rpc, workspaceId: string): Promise<void> {
-  const { error } = await service.rpc("record_workspace_tree_erasure_request", { p_workspace_id: workspaceId });
+export async function recordWorkspaceTreeErasureRequest(
+  service: Rpc,
+  workspaceId: string,
+  retainedReason?: WorkspaceTreeRetainedReason,
+): Promise<void> {
+  const args: Record<string, string> = { p_workspace_id: workspaceId };
+  if (retainedReason) args.p_retained_reason = retainedReason;
+  const { error } = await service.rpc("record_workspace_tree_erasure_request", args);
   if (error) raise("record_workspace_tree_erasure_request", error);
 }
 
@@ -74,7 +127,7 @@ export async function recordWorkspaceTreeErasureRequest(service: Rpc, workspaceI
 export async function recordWorkspaceTreeErasureRequestWithRetry(
   service: Rpc,
   workspaceId: string,
-  opts: { attempts?: number; timeoutMs?: number } = {},
+  opts: { attempts?: number; timeoutMs?: number; retainedReason?: WorkspaceTreeRetainedReason } = {},
 ): Promise<{ recorded: true } | { recorded: false; attempts: number; cause: "timeout" | "ledger_absent" | "rpc_error" }> {
   const attempts = opts.attempts ?? WORKSPACE_TREE_REQUEST_WRITE_ATTEMPTS;
   const timeoutMs = opts.timeoutMs ?? WORKSPACE_TREE_REQUEST_WRITE_TIMEOUT_MS;
@@ -84,7 +137,7 @@ export async function recordWorkspaceTreeErasureRequestWithRetry(
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        recordWorkspaceTreeErasureRequest(service, workspaceId),
+        recordWorkspaceTreeErasureRequest(service, workspaceId, opts.retainedReason),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new WriteTimeout()), timeoutMs);
         }),
@@ -104,9 +157,23 @@ export interface OpenRequest {
   requestedAt: string;
 }
 
-/** Requests lacking this host's done row, oldest first. */
-export async function listWorkspaceTreeErasureOpen(service: Rpc, hostKey: string, limit: number): Promise<OpenRequest[]> {
-  const { data, error } = await service.rpc("list_workspace_tree_erasure_open", { p_host_key: hostKey, p_limit: limit });
+/**
+ * Non-retained, owner-gone requests lacking this host's done row, oldest first, strictly after the optional
+ * keyset cursor (migration 196, CTO D3). Without a cursor only (host, limit) is sent, which also binds the
+ * 195 signature during a rolling deploy.
+ */
+export async function listWorkspaceTreeErasureOpen(
+  service: Rpc,
+  hostKey: string,
+  limit: number,
+  after?: OpenRequest,
+): Promise<OpenRequest[]> {
+  const args: Record<string, string | number> = { p_host_key: hostKey, p_limit: limit };
+  if (after) {
+    args.p_after_requested_at = after.requestedAt;
+    args.p_after_workspace_id = after.workspaceId;
+  }
+  const { data, error } = await service.rpc("list_workspace_tree_erasure_open", args);
   if (error) raise("list_workspace_tree_erasure_open", error);
   const rows = Array.isArray(data) ? (data as { workspace_id: unknown; requested_at: unknown }[]) : [];
   return rows
@@ -140,7 +207,7 @@ export async function finalizeWorkspaceTreeErasure(
 }
 
 /**
- * True only when the account is gone (migration 195 header). An RPC error throws, and a non-boolean
+ * True only when the account is gone (migration 195 header; 196 ignores a retained request row). An RPC error throws, and a non-boolean
  * result is NOT true: callers must treat both as "not gone".
  */
 export async function workspaceTreeErasureOwnerGone(service: Rpc, workspaceId: string): Promise<boolean> {
@@ -155,7 +222,7 @@ export interface OpenRequestAge {
   missingHostKeys: string[];
 }
 
-/** Per open request, oldest first: age, owner-gone, roster keys still lacking a done row. No id. */
+/** Per non-retained open request, owner-gone first then oldest first: age, owner-gone, missing roster keys. No id. */
 export async function workspaceTreeErasureOpenAges(
   service: Rpc,
   roster: readonly string[],

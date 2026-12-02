@@ -2,13 +2,19 @@
 // (AC-11, Guard 6). The reconciler is driven through injected deps and an in-memory fake of the
 // migration-195 RPCs; the root proof and the sweep run on a real mkdtemp filesystem.
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
-import { closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "fs";
+
+// The 8-hex id prefix is pepper-keyed (CTO D4): set one before observability.ts reads it at module init.
+vi.hoisted(() => {
+  process.env.SENTRY_USERID_PEPPER = "test-pepper-reconciler";
+});
+import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, join, resolve } from "path";
 import {
   ESCALATION_REPEAT_MS,
   newEmitState,
   proveReapRoots,
+  RECONCILER_BATCH,
   reconcileTick,
   WORKSPACE_TREE_ERASURE_KINDS,
   WORKSPACE_TREE_ERASURE_RECONCILER_OP,
@@ -24,8 +30,10 @@ interface FakeState {
   requests: Map<string, number>; // id -> age seconds
   done: Set<string>; // `${id}|${host}`
   gone: Map<string, unknown>; // owner_gone result per id (default true); an Error = RPC error
-  members: Map<string, number>;
   listError?: { message: string; code?: string };
+  markError?: { message: string; code?: string };
+  finalizeError?: { message: string; code?: string };
+  finalized: number;
   mismatch: string[];
   calls: { name: string; args: Record<string, unknown> }[];
 }
@@ -37,8 +45,13 @@ function fakeService(st: FakeState) {
       switch (name) {
         case "list_workspace_tree_erasure_open": {
           if (st.listError) return { data: null, error: st.listError };
+          // Every fake row shares one requested_at, so the keyset (requested_at, workspace_id) orders by id.
+          const after = args.p_after_workspace_id as string | undefined;
           const rows = [...st.requests.keys()]
+            .sort()
             .filter((id) => !st.done.has(`${id}|${args.p_host_key}`))
+            .filter((id) => after === undefined || id > after)
+            .slice(0, args.p_limit as number)
             .map((id) => ({ workspace_id: id, requested_at: "2026-12-01T00:00:00Z" }));
           return { data: rows, error: null };
         }
@@ -48,10 +61,12 @@ function fakeService(st: FakeState) {
           return { data: v, error: null };
         }
         case "mark_workspace_tree_erasure_done":
+          if (st.markError) return { data: null, error: st.markError };
           st.done.add(`${args.p_workspace_id}|${args.p_host_key}`);
           return { data: null, error: null };
         case "finalize_workspace_tree_erasure":
-          return { data: [{ finalized: 0, mismatch_host_keys: st.mismatch }], error: null };
+          if (st.finalizeError) return { data: null, error: st.finalizeError };
+          return { data: [{ finalized: st.finalized, mismatch_host_keys: st.mismatch }], error: null };
         case "workspace_tree_erasure_open_ages":
           return {
             data: [...st.requests.entries()].map(([id, age]) => ({
@@ -65,11 +80,6 @@ function fakeService(st: FakeState) {
           return { data: null, error: { message: `unexpected rpc ${name}` } };
       }
     },
-    from: (_t: string) => ({
-      select: () => ({
-        eq: async (_c: string, id: string) => ({ count: st.members.get(id) ?? 0, error: null }),
-      }),
-    }),
   };
 }
 
@@ -77,7 +87,7 @@ let st: FakeState;
 let deps: ReconcilerDeps;
 let reaped: string[];
 let order: string[];
-let events: { kind: string; tags: Record<string, string>; op?: string }[];
+let events: { kind: string; tags: Record<string, string>; op?: string; extra?: Record<string, unknown> }[];
 let lines: string[];
 let nowMs: number;
 
@@ -102,11 +112,14 @@ function makeDeps(over: Partial<ReconcilerDeps> = {}): ReconcilerDeps {
       order.push(`reap:${id}`);
       reaped.push(id);
     },
-    holdsLease: () => false,
+    abortSessions: (id) => void order.push(`abort:${id}`),
+    drainSessions: async (id) => void order.push(`drain:${id}`),
+    holdsLease: (id) => (order.push(`lease:${id}`), false),
+    hostPrivateIp: () => "10.0.1.2",
     now: () => nowMs,
     emitLine: (l) => lines.push(l),
-    report: ((_e: unknown, o: { tags?: Record<string, string>; op?: string }) =>
-      events.push({ kind: o.tags?.kind ?? "", tags: o.tags ?? {}, op: o.op })) as never,
+    report: ((_e: unknown, o: { tags?: Record<string, string>; op?: string; extra?: Record<string, unknown> }) =>
+      events.push({ kind: o.tags?.kind ?? "", tags: o.tags ?? {}, op: o.op, extra: o.extra })) as never,
     build: "abc1234",
     ...over,
   };
@@ -116,7 +129,7 @@ const kinds = () => events.map((e) => e.kind);
 const rpcNames = () => st.calls.map((c) => c.name);
 
 beforeEach(() => {
-  st = { requests: new Map([[A, 60]]), done: new Set(), gone: new Map(), members: new Map(), mismatch: [], calls: [] };
+  st = { requests: new Map([[A, 60]]), done: new Set(), gone: new Map(), finalized: 0, mismatch: [], calls: [] };
   reaped = [];
   order = [];
   events = [];
@@ -159,6 +172,8 @@ describe("reconciler tick (AC-9)", () => {
 
   test("identity gate: a non web-host-key source (or a throw) works on nothing; one identity-unverified event per process", async () => {
     const es = newEmitState();
+    deps = makeDeps({ identity: () => ({ id: "web-1a", source: "web-host-key" }) }); // the host-key regex, not the source, decides
+    await reconcileTick(deps, es);
     deps = makeDeps({ identity: () => ({ id: "hetzner-1", source: "key-unverified" }) });
     await reconcileTick(deps, es);
     await reconcileTick(deps, es);
@@ -174,7 +189,7 @@ describe("reconciler tick (AC-9)", () => {
   });
 
   test("root proof failure: no request worked, no done row, kind=root-unverified, root=unverified", async () => {
-    deps = makeDeps({ rootProof: () => ({ ok: false, reason: "workspaces_root_empty" }) });
+    deps = makeDeps({ rootProof: () => ({ ok: false, reason: "workspaces_root_empty_unmapped" }) });
     await reconcileTick(deps, newEmitState());
     expect(rpcNames()).not.toContain("list_workspace_tree_erasure_open");
     expect(rpcNames()).not.toContain("mark_workspace_tree_erasure_done");
@@ -191,17 +206,26 @@ describe("reconciler tick (AC-9)", () => {
     expect(lines[0]).toMatch(/ not_gone=1 /);
   });
 
-  test("live-member guard: a lease this host holds, or a workspace_members row, skips and counts skipped_live", async () => {
+  test("live-lease guard: a lease this host holds skips and counts skipped_live", async () => {
     deps = makeDeps({ holdsLease: (id) => id === A });
     await reconcileTick(deps, newEmitState());
     expect(reaped).toEqual([]);
     expect(lines[0]).toMatch(/ skipped_live=1 /);
-    lines = [];
-    st.members.set(A, 1);
-    deps = makeDeps();
+  });
+
+  test("CTO D1: no workspace_members read; after owner-gone the workspace's sessions are aborted and drained, THEN the lease check, THEN the reap", async () => {
     await reconcileTick(deps, newEmitState());
-    expect(reaped).toEqual([]);
-    expect(lines[0]).toMatch(/ skipped_live=1 /);
+    expect(order).toEqual([`gone:${A}`, `abort:${A}`, `drain:${A}`, `lease:${A}`, `reap:${A}`]);
+    const src = readFileSync(resolve(__dirname, "../server/workspace-tree-erasure-reconciler.ts"), "utf8").replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, "");
+    expect(src).not.toMatch(/workspace_members/);
+    expect(src).toMatch(/abortSessions: \(id\) => abortAllSessionsForWorkspace\(id\),/);
+    expect(src).toMatch(/waitForWorkspaceSessionsToDeregister\(id\)/);
+  });
+
+  test("a not-gone owner is never aborted or drained", async () => {
+    st.gone.set(A, false);
+    await reconcileTick(deps, newEmitState());
+    expect(order).toEqual([`gone:${A}`]);
   });
 
   test("a failed reap writes no done row and counts failed", async () => {
@@ -306,7 +330,8 @@ describe("Guard 5 — the reconciler never reaps a live owner's tree", () => {
 
   test("row 4: owner_gone is asked BEFORE the reap, for the same id", async () => {
     await reconcileTick(deps, newEmitState());
-    expect(order).toEqual([`gone:${A}`, `reap:${A}`]);
+    expect(order[0]).toBe(`gone:${A}`);
+    expect(order.at(-1)).toBe(`reap:${A}`);
   });
 
   test("row 5: a live lease on this host skips the reap even when the owner is gone", async () => {
@@ -369,6 +394,172 @@ describe("Guard 5 — the reconciler never reaps a live owner's tree", () => {
 });
 
 // ---------------------------------------------------------------------------------------------------
+// PR #13387 review: keyset cursor (CTO D3), tick-failed (E7), throttles and test-design survivors (E10).
+// ---------------------------------------------------------------------------------------------------
+const uuidN = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const listCalls = () => st.calls.filter((c) => c.name === "list_workspace_tree_erasure_open").map((c) => c.args);
+
+describe("keyset cursor (CTO D3)", () => {
+  test("a full page advances an in-memory cursor; a short page resets it, so failing requests never starve the rest", async () => {
+    st.requests = new Map(Array.from({ length: RECONCILER_BATCH + 5 }, (_, i) => [uuidN(i + 1), 60] as [string, number]));
+    deps = makeDeps({
+      reap: async () => {
+        throw new Error("rm failed");
+      },
+    });
+    const es = newEmitState();
+    await reconcileTick(deps, es);
+    await reconcileTick(deps, es);
+    await reconcileTick(deps, es);
+    const calls = listCalls();
+    expect(calls[0]).toEqual({ p_host_key: "web-2", p_limit: RECONCILER_BATCH });
+    expect(calls[1]).toEqual({
+      p_host_key: "web-2",
+      p_limit: RECONCILER_BATCH,
+      p_after_requested_at: "2026-12-01T00:00:00Z",
+      p_after_workspace_id: uuidN(RECONCILER_BATCH),
+    });
+    expect(calls[2]).toEqual({ p_host_key: "web-2", p_limit: RECONCILER_BATCH });
+    expect(lines[1]).toMatch(/ open=5 /);
+  });
+});
+
+describe("tick-failed (E7)", () => {
+  const tickFailed = () => events.filter((e) => e.kind === "tick-failed");
+
+  test("a list RPC error emits kind=tick-failed reason=rpc_error with a closed cause and no id, at most hourly per reason", async () => {
+    st.listError = { message: `invalid input syntax for type uuid: "${A}"`, code: "22P02" };
+    const es = newEmitState();
+    await reconcileTick(deps, es);
+    await reconcileTick(deps, es);
+    expect(tickFailed()).toHaveLength(1);
+    expect(tickFailed()[0].tags).toMatchObject({ kind: "tick-failed", reason: "rpc_error", host: "web-2" });
+    expect(tickFailed()[0].extra).toEqual({ cause: "list_workspace_tree_erasure_open:22P02" });
+    expect(JSON.stringify(events)).not.toContain(A);
+    nowMs += ESCALATION_REPEAT_MS;
+    await reconcileTick(deps, es);
+    expect(tickFailed()).toHaveLength(2);
+  });
+
+  test("mark_done_failed: no done row, failed=1, reasons=mark_done_failed and a tick-failed event naming it", async () => {
+    st.markError = { message: "timeout", code: "57014" };
+    await reconcileTick(deps, newEmitState());
+    expect(st.done.size).toBe(0);
+    expect(lines[0]).toMatch(/ failed=1 /);
+    expect(lines[0]).toMatch(/ reasons=mark_done_failed$/);
+    expect(tickFailed().map((e) => e.tags.reason)).toEqual(["mark_done_failed"]);
+    expect(tickFailed()[0].extra).toEqual({ cause: "mark_workspace_tree_erasure_done:57014" });
+  });
+
+  test("reap_failed and proof_error each emit their own tick-failed reason", async () => {
+    st.requests = new Map([
+      [A, 100],
+      [B, 50],
+    ]);
+    st.gone.set(B, new Error("timeout"));
+    deps = makeDeps({
+      reap: async () => {
+        throw new Error(`rm ${A} failed`);
+      },
+    });
+    await reconcileTick(deps, newEmitState());
+    expect(tickFailed().map((e) => e.tags.reason).sort()).toEqual(["proof_error", "reap_failed"]);
+    expect(JSON.stringify(events)).not.toContain(A);
+    expect(JSON.stringify(events)).not.toContain(B);
+  });
+
+  test("service_unavailable emits tick-failed", async () => {
+    deps = makeDeps({
+      service: () => {
+        throw new Error("no service key");
+      },
+    });
+    await reconcileTick(deps, newEmitState());
+    expect(lines[0]).toMatch(/ reasons=service_unavailable$/);
+    expect(tickFailed().map((e) => e.tags.reason)).toEqual(["service_unavailable"]);
+  });
+
+  test("a list or finalize failure never suppresses the age read and the escalation (own try)", async () => {
+    st.listError = { message: "boom" };
+    st.finalizeError = { message: "boom" };
+    st.requests.set(A, 20 * DAY + 5);
+    await reconcileTick(deps, newEmitState());
+    expect(kinds()).toContain("escalation-20d");
+    expect(lines[0]).toMatch(new RegExp(` oldest_open_age_s=${20 * DAY + 5} reasons=rpc_error$`));
+  });
+});
+
+describe("throttles and survivors (E7, E10)", () => {
+  test("roster-empty is throttled hourly", async () => {
+    deps = makeDeps({ roster: () => ({ keys: [], valid: false }) });
+    const es = newEmitState();
+    await reconcileTick(deps, es);
+    await reconcileTick(deps, es);
+    expect(kinds().filter((k) => k === "roster-empty")).toHaveLength(1);
+    nowMs += ESCALATION_REPEAT_MS;
+    await reconcileTick(deps, es);
+    expect(kinds().filter((k) => k === "roster-empty")).toHaveLength(2);
+  });
+
+  test("roster-mismatch is throttled hourly", async () => {
+    st.mismatch = ["web-9"];
+    const es = newEmitState();
+    await reconcileTick(deps, es);
+    await reconcileTick(deps, es);
+    expect(kinds().filter((k) => k === "roster-mismatch")).toHaveLength(1);
+    nowMs += ESCALATION_REPEAT_MS;
+    await reconcileTick(deps, es);
+    expect(kinds().filter((k) => k === "roster-mismatch")).toHaveLength(2);
+  });
+
+  test("root-unverified is throttled hourly PER REASON", async () => {
+    let reason = "workspaces_root_empty_unmapped";
+    deps = makeDeps({ rootProof: () => ({ ok: false, reason }) });
+    const es = newEmitState();
+    await reconcileTick(deps, es);
+    await reconcileTick(deps, es);
+    reason = "worktree_root_not_writable";
+    await reconcileTick(deps, es);
+    expect(events.filter((e) => e.kind === "root-unverified").map((e) => e.tags.reason)).toEqual([
+      "workspaces_root_empty_unmapped",
+      "worktree_root_not_writable",
+    ]);
+  });
+
+  test("identity-unverified is stdout-only (no Sentry) when SOLEUR_HOST_PRIVATE_IP is empty (deploy canary)", async () => {
+    deps = makeDeps({ identity: () => ({ id: "dev-local", source: "dev-sentinel" }), hostPrivateIp: () => "" });
+    const es = newEmitState();
+    await reconcileTick(deps, es);
+    await reconcileTick(deps, es);
+    expect(events).toEqual([]);
+    expect(lines).toEqual(["workspace_tree_erasure_reconciler identity=unverified source=dev-sentinel sentry=skipped"]);
+    expect(st.calls).toEqual([]);
+  });
+
+  test("escalation keys on owner-gone requests only; a non-gone 30d request escalates nothing but warns stale-owner", async () => {
+    st.gone.set(A, false);
+    st.requests.set(A, 30 * DAY);
+    await reconcileTick(deps, newEmitState());
+    expect(kinds()).not.toContain("escalation-20d");
+    expect(kinds()).not.toContain("escalation-28d");
+    expect(kinds()).toContain("request-stale-owner");
+  });
+
+  test("stale-owner keys on NOT-gone requests only; an owner-gone 2-day request never warns", async () => {
+    deps = makeDeps({ rootProof: () => ({ ok: false, reason: "x" }) });
+    st.requests.set(A, 2 * DAY);
+    await reconcileTick(deps, newEmitState());
+    expect(kinds()).not.toContain("request-stale-owner");
+  });
+
+  test("a non-zero finalize count reaches the tick line", async () => {
+    st.finalized = 2;
+    await reconcileTick(deps, newEmitState());
+    expect(lines[0]).toMatch(/ finalized=2 /);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------
 // Root proof (CTO A-P3) on a real filesystem.
 // ---------------------------------------------------------------------------------------------------
 describe("proveReapRoots", () => {
@@ -386,9 +577,82 @@ describe("proveReapRoots", () => {
   test("an empty WORKTREE_ROOT and no .claude/projects on a host with a populated WORKSPACES_ROOT proves OK", () => {
     expect(proveReapRoots(env())).toEqual({ ok: true });
   });
-  test("an EMPTY WORKSPACES_ROOT (failed volume attach) fails", () => {
+  test("an EMPTY, unmapped WORKSPACES_ROOT (failed volume attach) fails", () => {
     rmSync(join(sb, "ws", A), { recursive: true });
-    expect(proveReapRoots(env())).toEqual({ ok: false, reason: "workspaces_root_empty" });
+    const sys = { mountinfo: () => "36 35 8:1 / / rw - ext4 /dev/sda1 rw\n", dmName: () => "x" };
+    expect(proveReapRoots(env(), sys)).toEqual({ ok: false, reason: "workspaces_root_empty_unmapped" });
+  });
+  test("the write probe: a read-only WORKSPACES_ROOT or WORKTREE_ROOT fails with its own reason", () => {
+    chmodSync(join(sb, "ws"), 0o555);
+    try {
+      expect(proveReapRoots(env())).toEqual({ ok: false, reason: "workspaces_root_not_writable" });
+    } finally {
+      chmodSync(join(sb, "ws"), 0o755);
+    }
+    chmodSync(join(sb, "wt"), 0o555);
+    try {
+      expect(proveReapRoots(env())).toEqual({ ok: false, reason: "worktree_root_not_writable" });
+    } finally {
+      chmodSync(join(sb, "wt"), 0o755);
+    }
+  });
+  test("a .claude/projects that is a regular file fails transcripts_not_dir", () => {
+    mkdirSync(join(sb, "home", ".claude"));
+    writeFileSync(join(sb, "home", ".claude", "projects"), "x");
+    expect(proveReapRoots(env())).toEqual({ ok: false, reason: "transcripts_not_dir" });
+  });
+  describe("CTO D2: an EMPTY WORKSPACES_ROOT is proven by its own mountinfo entry on the `workspaces` dm mapper", () => {
+    const emptyWs = () => {
+      rmSync(join(sb, "ws", A), { recursive: true });
+      return realpathSync(join(sb, "ws"));
+    };
+    const line = (mp: string, majMin: string, source: string) =>
+      `36 35 ${majMin} / ${mp.replaceAll(" ", "\\040")} rw,noatime shared:1 - ext4 ${source} rw\n`;
+    test("/dev/mapper/workspaces mounted at the root proves it", () => {
+      const mp = emptyWs();
+      const sys = { mountinfo: () => line("/", "8:1", "/dev/sda1") + line(mp, "253:0", "/dev/mapper/workspaces"), dmName: () => "x" };
+      expect(proveReapRoots(env(), sys)).toEqual({ ok: true });
+    });
+    test("/dev/dm-N resolved through /sys/dev/block/<maj:min>/dm/name == workspaces proves it", () => {
+      const mp = emptyWs();
+      const asked: string[] = [];
+      const sys = { mountinfo: () => line(mp, "253:3", "/dev/dm-3"), dmName: (mm: string) => (asked.push(mm), "workspaces\n") };
+      expect(proveReapRoots(env(), sys)).toEqual({ ok: true });
+      expect(asked).toEqual(["253:3"]);
+    });
+    test("another mapper, another mount point, or a plain disk does not", () => {
+      const mp = emptyWs();
+      for (const mi of [
+        line(mp, "253:3", "/dev/dm-3"),
+        line(`${mp}-other`, "253:0", "/dev/mapper/workspaces"),
+        line(mp, "8:1", "/dev/sda1"),
+        line(mp, "253:0", "/dev/mapper/workspaces-old"),
+      ]) {
+        expect(proveReapRoots(env(), { mountinfo: () => mi, dmName: () => "scratch" })).toEqual({
+          ok: false,
+          reason: "workspaces_root_empty_unmapped",
+        });
+      }
+    });
+    test("an unreadable mountinfo with an empty root fails workspaces_root_mountinfo_unreadable", () => {
+      emptyWs();
+      const sys = {
+        mountinfo: () => {
+          throw new Error("EACCES");
+        },
+        dmName: () => "workspaces",
+      };
+      expect(proveReapRoots(env(), sys)).toEqual({ ok: false, reason: "workspaces_root_mountinfo_unreadable" });
+    });
+    test("a populated root needs no mapping (and an unreadable mountinfo does not matter)", () => {
+      const sys = {
+        mountinfo: () => {
+          throw new Error("EACCES");
+        },
+        dmName: () => "x",
+      };
+      expect(proveReapRoots(env(), sys)).toEqual({ ok: true });
+    });
   });
   test("a missing or symlinked root fails", () => {
     expect(proveReapRoots(env({ WORKTREE_ROOT: join(sb, "nope") }))).toMatchObject({ ok: false });
@@ -566,6 +830,29 @@ describe("Guard 6 — the orphan sweep removes nothing", () => {
     } finally {
       rmSync(sb, { recursive: true, force: true });
     }
+  });
+
+  test("E8: a setup failure (no service client) still emits the per-root count line with errors=1 reason=service_unavailable", async () => {
+    const emitted: string[] = [];
+    const out = await runOrphanSweep({
+      service: () => {
+        throw new Error("SUPABASE_SERVICE_ROLE_KEY unset");
+      },
+      identity: () => ({ id: "web-1", source: "web-host-key" }),
+      roots: () => [
+        { label: "workspaces", root: "/nonexistent-ws" },
+        { label: "worktree", root: "/nonexistent-wt" },
+      ],
+      now: () => Date.now(),
+      emitLine: (l) => emitted.push(l),
+      breadcrumb: () => {},
+      build: "abc1234",
+    });
+    expect(out).toEqual([
+      "workspace_tree_orphan_sweep host=web-1 root=workspaces build=abc1234 scanned=0 owner_gone=0 errors=1 reason=service_unavailable mode=report_only hash_prefixes=",
+      "workspace_tree_orphan_sweep host=web-1 root=worktree build=abc1234 scanned=0 owner_gone=0 errors=1 reason=service_unavailable mode=report_only hash_prefixes=",
+    ]);
+    expect(emitted).toEqual(out);
   });
 
   test("a tree younger than 1 h is not asked about, and a non web-host-key identity sweeps nothing", async () => {

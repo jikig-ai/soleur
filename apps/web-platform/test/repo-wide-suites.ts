@@ -57,6 +57,7 @@ export const REPO_WIDE_SUITES: readonly string[] = [
   "test/conversations-update-grep-detector.test.ts",
   "test/cron-plugin-hooks-no-posttooluse.test.ts",
   "test/destroy-ask-hook-parity.test.ts",
+  "test/dsar-workspace-source.test.ts",
   "test/dsar-worm-guc-sites.test.ts",
   "test/ensure-workspace-repo-ancestry-real-git.test.ts",
   "test/eslint-config.test.ts",
@@ -169,6 +170,8 @@ export const REPO_WIDE_SUITES: readonly string[] = [
   "test/supabase-migrations/117-reconcile-ownership-rpc-comments-multi-owner.test.ts",
   "test/workspace-cleanup.test.ts",
   "test/workspace-resolver-id-shape-guard.test.ts",
+  // PR #13387 review (E10): reads the flag-set-role flip map under plugins/ to pin the pause-flag wiring
+  "test/workspace-tree-erasure-wiring.test.ts",
   "test/worktree-config-seed.test.ts",
   "test/worktree-id-validation.test.ts",
   "test/ws-context-validation.test.ts",

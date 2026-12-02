@@ -197,10 +197,14 @@ describe("migration 195_workspace_tree_erasure_ledger", () => {
   });
 
   it("the down migration refuses while a request row is open, then drops every function and table", () => {
+    // E11 (PR #13387): one transaction, the tables LOCKed before the refusal; the counter and the 196 guards are
+    // pinned in 196-workspace-tree-erasure-retained-and-paging.test.ts.
     const guard = squash(down.match(/DO\s+\$\$[\s\S]*?END\s+\$\$;/i)?.[0] ?? "");
     expect(guard).toMatch(
-      /^DO \$\$ BEGIN IF to_regclass\('public\.workspace_tree_erasure_requests'\) IS NOT NULL AND EXISTS \(SELECT 1 FROM public\.workspace_tree_erasure_requests\) THEN RAISE EXCEPTION 'Refusing to drop workspace_tree_erasure_requests: [^']+'; END IF; END \$\$;$/,
+      /IF EXISTS \(SELECT 1 FROM public\.workspace_tree_erasure_requests\) THEN RAISE EXCEPTION 'Refusing to drop workspace_tree_erasure_requests: [^']+'; END IF;/,
     );
+    expect(guard.indexOf("LOCK TABLE")).toBeGreaterThan(-1);
+    expect(guard.indexOf("LOCK TABLE")).toBeLessThan(guard.indexOf("RAISE EXCEPTION"));
     for (const [name] of FUNCS) expect(down).toMatch(new RegExp(`DROP\\s+FUNCTION\\s+IF\\s+EXISTS\\s+public\\.${name}\\s*\\(`, "i"));
     for (const t of TABLES) expect(down).toMatch(new RegExp(`DROP\\s+TABLE\\s+IF\\s+EXISTS\\s+public\\.${t}\\s*;`, "i"));
     expect(down.indexOf("RAISE EXCEPTION")).toBeLessThan(down.search(/DROP\s+FUNCTION/i));
@@ -209,19 +213,26 @@ describe("migration 195_workspace_tree_erasure_ledger", () => {
   describe("verify sentinel", () => {
     it("covers every function's grants and definer pin, every table's RLS/policy/privilege/FK/columns", () => {
       expect(verify).toMatch(/AS\s+bad/i);
-      for (const [name] of FUNCS) expect(verify).toContain(`public.${name}(`);
+      // Migration 196 replaced the record and list_open signatures: their rows moved to verify/196 (a regprocedure
+      // cast of a dropped signature would abort the file), and so did the requests column set.
+      const SUPERSEDED = new Set(["record_workspace_tree_erasure_request", "list_workspace_tree_erasure_open"]);
+      for (const [name] of FUNCS) {
+        if (SUPERSEDED.has(name)) expect(verify).not.toContain(`public.${name}(`);
+        else expect(verify).toContain(`public.${name}(`);
+      }
       for (const t of TABLES) {
         expect(verify).toContain(`'${t}_rls_enabled'`);
         expect(verify).toContain(`'${t}_no_policy'`);
         expect(verify).toContain(`'${t}_no_client_privilege'`);
         expect(verify).toContain(`'${t}_no_foreign_key'`);
-        expect(verify).toContain(`'${t}_exact_column_set'`);
+        if (t === "workspace_tree_erasure_requests") expect(verify).not.toContain(`'${t}_exact_column_set'`);
+        else expect(verify).toContain(`'${t}_exact_column_set'`);
       }
       expect(verify).toMatch(/search_path=public, pg_temp/);
       expect(verify).not.toMatch(/\bLIKE\b/i);
     });
     it("pins the exact column sets and the host_key CHECK text", () => {
-      expect(verify).toContain("requested_at:timestamp with time zone:NO,workspace_id:uuid:NO");
+      expect(verify).not.toContain("requested_at:timestamp with time zone:NO,workspace_id:uuid:NO");
       expect(verify).toContain("done_at:timestamp with time zone:NO,host_key:text:NO,workspace_id:uuid:NO");
       expect(verify).toContain("bucket:text:NO,count:bigint:NO,month:date:NO");
       expect(verify).toContain("CHECK ((host_key ~ ''^web-[0-9]+$''::text))");

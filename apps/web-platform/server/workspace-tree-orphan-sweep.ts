@@ -10,7 +10,9 @@
 // THIS MODULE REMOVES NOTHING. It contains no removal code and its import graph reaches no removal
 // function (Guard 6, pinned by test/workspace-tree-erasure-reconciler.test.ts's import census). The reap
 // arm is a separate reviewed PR under #13388, so the irreversible flip is a code review, not a flag.
-// Its imports are deliberately leaves (no workspace.ts, no workspace-resolver.ts, no observability.ts).
+// Its imports are deliberately leaves (no workspace.ts, no workspace-resolver.ts). It reaches observability.ts
+// only through the ledger's idHashPrefix (the pepper-keyed 8-hex prefix and its one pepper-unset event); the
+// Guard 6 import census still proves the whole graph holds no removal function and no fs mutator.
 
 import { lstatSync, readdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
@@ -77,13 +79,31 @@ export async function runOrphanSweep(deps: SweepDeps): Promise<string[]> {
   } catch {
     return [];
   }
+  const lines: string[] = [];
+  const emit = (label: SweepRootLabel, line: string, crumb: Record<string, unknown>) => {
+    lines.push(line);
+    try {
+      deps.emitLine(line);
+      deps.breadcrumb({ host, root: label, ...crumb, mode: "report_only" });
+    } catch {
+      /* reporting must never throw */
+    }
+  };
   let service: Rpc;
   try {
     service = deps.service();
   } catch {
-    return [];
+    // E8: a setup failure is a visible count line per root, never silence.
+    for (const { label } of deps.roots()) {
+      emit(
+        label,
+        `workspace_tree_orphan_sweep host=${host} root=${label} build=${deps.build} scanned=0 owner_gone=0 errors=1 ` +
+          "reason=service_unavailable mode=report_only hash_prefixes=",
+        { scanned: 0, owner_gone: 0, errors: 1, reason: "service_unavailable" },
+      );
+    }
+    return lines;
   }
-  const lines: string[] = [];
   for (const { label, root } of deps.roots()) {
     let scanned = 0;
     let ownerGone = 0;
@@ -118,13 +138,7 @@ export async function runOrphanSweep(deps: SweepDeps): Promise<string[]> {
     const line =
       `workspace_tree_orphan_sweep host=${host} root=${label} build=${deps.build} scanned=${scanned} ` +
       `owner_gone=${ownerGone} errors=${errors} mode=report_only hash_prefixes=${hashes.join(",")}`;
-    lines.push(line);
-    try {
-      deps.emitLine(line);
-      deps.breadcrumb({ host, root: label, scanned, owner_gone: ownerGone, errors, mode: "report_only" });
-    } catch {
-      /* reporting must never throw */
-    }
+    emit(label, line, { scanned, owner_gone: ownerGone, errors });
   }
   return lines;
 }

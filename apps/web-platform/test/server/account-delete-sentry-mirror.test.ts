@@ -72,7 +72,9 @@ vi.mock("@/lib/supabase/service", () => ({
       // mig 068 #4318 step 3.901 ordering-guard probe.
       select: (_cols: string, _opts?: unknown) => ({
         eq: (_col: string, _val: unknown) =>
-          Promise.resolve({ count: 1, data: null, error: null }),
+          // data: [] — a non-head select returns an array; the pre-deletion membership read (#13364 E1) fails
+          // closed on anything else. Empty = solo workspace.
+          Promise.resolve({ count: 1, data: [], error: null }),
       }),
     }),
     storage: {

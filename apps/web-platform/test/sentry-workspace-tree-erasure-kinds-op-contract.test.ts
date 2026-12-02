@@ -54,6 +54,7 @@ const tf = stripHcl(read("infra/sentry/issue-alerts.tf"));
 const block = ruleBlock(tf, "art17_workspace_tree_erasure_incomplete");
 const reconciler = stripJs(read("server/workspace-tree-erasure-reconciler.ts"));
 const accountDelete = stripJs(read("server/account-delete.ts"));
+const ledger = stripJs(read("server/workspace-tree-erasure-ledger.ts"));
 
 /** kind literals the emitters actually pass (`emit(deps, "<kind>"`, `emitOncePerProcess(deps, st, "<kind>"`, tier vars, `kind: "<kind>"`). */
 const emittedKinds = (() => {
@@ -66,6 +67,7 @@ const emittedKinds = (() => {
     set.add(m[2]);
   }
   for (const m of accountDelete.matchAll(/tags:\s*\{\s*kind:\s*"([a-z0-9-]+)"/g)) set.add(m[1]);
+  for (const m of ledger.matchAll(/tags:\s*\{\s*kind:\s*"([a-z0-9-]+)"/g)) set.add(m[1]);
   return [...set].sort();
 })();
 
@@ -76,13 +78,17 @@ describe("art17_workspace_tree_erasure_incomplete routes every workspace-tree er
     expect(WORKSPACE_TREE_ERASURE_OP).toBe("workspace-tree-erasure");
   });
 
-  it("the closed kind set is exactly the plan's nine", () => {
+  it("the closed kind set is exactly the plan's nine plus the PR #13387 review's three", () => {
     expect([...WORKSPACE_TREE_ERASURE_KINDS].sort()).toEqual(
       [
         "escalation-20d",
         "escalation-28d",
         "identity-unverified",
         "ledger-write-failed",
+        // PR #13387 review: account-delete (CLO co-member ruling, E1), the ledger (E5) and the reconciler (E7)
+        "membership-read-failed",
+        "pepper-unset",
+        "tick-failed",
         "request-stale-owner",
         "roster-empty",
         "roster-mismatch",
@@ -99,10 +105,21 @@ describe("art17_workspace_tree_erasure_incomplete routes every workspace-tree er
   it("every emitter sends its kind under the rule's op (never another op)", () => {
     expect(reconciler).toMatch(/op:\s*WORKSPACE_TREE_ERASURE_RECONCILER_OP,/);
     expect(reconciler).toMatch(/export const WORKSPACE_TREE_ERASURE_RECONCILER_OP = WORKSPACE_TREE_ERASURE_OP;/);
-    expect(accountDelete).toMatch(
-      /op:\s*ART17_WORKSPACE_TREE_ERASURE_OP,\s*tags:\s*\{\s*kind:\s*"ledger-write-failed"\s*\}/,
-    );
+    for (const kind of ["ledger-write-failed", "membership-read-failed"]) {
+      expect(accountDelete).toMatch(
+        new RegExp(`op:\\s*ART17_WORKSPACE_TREE_ERASURE_OP,\\s*tags:\\s*\\{\\s*kind:\\s*"${kind}"\\s*\\}`),
+      );
+    }
+    expect(ledger).toMatch(/op:\s*WORKSPACE_TREE_ERASURE_OP,\s*tags:\s*\{\s*kind:\s*"pepper-unset"\s*\}/);
     expect(accountDelete).toMatch(/export const ART17_WORKSPACE_TREE_ERASURE_OP = WORKSPACE_TREE_ERASURE_OP;/);
+  });
+
+  it("retained-members-remain is an expected outcome: an info log line only, never a kind under the paging op", () => {
+    // The op-only rule emails on EVERY event under the op, so a Sentry event here would page an Art. 17 alarm on
+    // every shared-workspace deletion.
+    expect(WORKSPACE_TREE_ERASURE_KINDS as readonly string[]).not.toContain("retained-members-remain");
+    expect(accountDelete).not.toMatch(/kind:\s*"retained-members-remain"\s*\}/);
+    expect(accountDelete).toMatch(/log\.info\(\s*\{\s*kind:\s*"retained-members-remain",\s*workspaceIdHashPrefix:/);
   });
 
   it("negative controls: an added kind/feature filter, a wrong op or a dropped re-page trigger fail the helper", () => {

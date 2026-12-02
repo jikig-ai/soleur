@@ -6,35 +6,14 @@
 -- service_role) table privilege, the CHECK constraints equal their full expected text, and each table
 -- holds EXACTLY the expected column set (a column added later, such as an email or a user id, turns
 -- this red).
+--
+-- Migration 196 (PR #13387) replaced record_workspace_tree_erasure_request(uuid) and
+-- list_workspace_tree_erasure_open(text, int) with new signatures and added requests.retained_reason. The rows
+-- for those two signatures and the requests column set live in verify/196 (a regprocedure cast of a dropped
+-- signature would abort this whole file).
 
-SELECT 'rec_anon_revoked' AS check_name,
-       CASE WHEN has_function_privilege('anon', 'public.record_workspace_tree_erasure_request(uuid)', 'EXECUTE') THEN 1 ELSE 0 END::int AS bad
-UNION ALL
-SELECT 'rec_authenticated_revoked',
-       CASE WHEN has_function_privilege('authenticated', 'public.record_workspace_tree_erasure_request(uuid)', 'EXECUTE') THEN 1 ELSE 0 END::int
-UNION ALL
-SELECT 'rec_service_role_granted',
-       CASE WHEN has_function_privilege('service_role', 'public.record_workspace_tree_erasure_request(uuid)', 'EXECUTE') THEN 0 ELSE 1 END::int
-UNION ALL
-SELECT 'rec_definer_pinned_search_path',
-       CASE WHEN EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'public.record_workspace_tree_erasure_request(uuid)'::regprocedure
-                          AND p.prosecdef AND 'search_path=public, pg_temp' = ANY (p.proconfig)) THEN 0 ELSE 1 END::int
-UNION ALL
-SELECT 'list_open_anon_revoked',
-       CASE WHEN has_function_privilege('anon', 'public.list_workspace_tree_erasure_open(text, int)', 'EXECUTE') THEN 1 ELSE 0 END::int
-UNION ALL
-SELECT 'list_open_authenticated_revoked',
-       CASE WHEN has_function_privilege('authenticated', 'public.list_workspace_tree_erasure_open(text, int)', 'EXECUTE') THEN 1 ELSE 0 END::int
-UNION ALL
-SELECT 'list_open_service_role_granted',
-       CASE WHEN has_function_privilege('service_role', 'public.list_workspace_tree_erasure_open(text, int)', 'EXECUTE') THEN 0 ELSE 1 END::int
-UNION ALL
-SELECT 'list_open_definer_pinned_search_path',
-       CASE WHEN EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = 'public.list_workspace_tree_erasure_open(text, int)'::regprocedure
-                          AND p.prosecdef AND 'search_path=public, pg_temp' = ANY (p.proconfig)) THEN 0 ELSE 1 END::int
-UNION ALL
-SELECT 'mark_done_anon_revoked',
-       CASE WHEN has_function_privilege('anon', 'public.mark_workspace_tree_erasure_done(uuid, text)', 'EXECUTE') THEN 1 ELSE 0 END::int
+SELECT 'mark_done_anon_revoked' AS check_name,
+       CASE WHEN has_function_privilege('anon', 'public.mark_workspace_tree_erasure_done(uuid, text)', 'EXECUTE') THEN 1 ELSE 0 END::int AS bad
 UNION ALL
 SELECT 'mark_done_authenticated_revoked',
        CASE WHEN has_function_privilege('authenticated', 'public.mark_workspace_tree_erasure_done(uuid, text)', 'EXECUTE') THEN 1 ELSE 0 END::int
@@ -98,11 +77,6 @@ SELECT 'workspace_tree_erasure_requests_no_client_privilege',
 UNION ALL
 SELECT 'workspace_tree_erasure_requests_no_foreign_key',
        CASE WHEN EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = 'public.workspace_tree_erasure_requests'::regclass AND k.contype = 'f') THEN 1 ELSE 0 END::int
-UNION ALL
-SELECT 'workspace_tree_erasure_requests_exact_column_set',
-       CASE WHEN (SELECT string_agg(column_name || ':' || data_type || ':' || is_nullable, ',' ORDER BY column_name)
-                     FROM information_schema.columns
-                    WHERE table_schema = 'public' AND table_name = 'workspace_tree_erasure_requests') = 'requested_at:timestamp with time zone:NO,workspace_id:uuid:NO' THEN 0 ELSE 1 END::int
 UNION ALL
 SELECT 'workspace_tree_erasure_done_rls_enabled',
        CASE WHEN (SELECT c.relrowsecurity FROM pg_class c WHERE c.oid = 'public.workspace_tree_erasure_done'::regclass) THEN 0 ELSE 1 END::int

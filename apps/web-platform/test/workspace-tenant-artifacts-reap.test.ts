@@ -103,6 +103,42 @@ describe("reapWorkspaceTenantArtifacts", () => {
     await expect(reapWorkspaceTenantArtifacts("../etc")).rejects.toThrow(/Invalid workspaceId/);
   });
 
+  // E6 (PR #13387 review): a transcript entry moved aside by a failed earlier reap (`<slug>.orphaned-<ms>`), or
+  // a session cwd under a moved-aside tree, must be reaped too, in EVERY transcripts dir, for the raw AND the
+  // canonical spelling of a symlinked reap root. A lookalike suffix is never matched.
+  test("`<slug>.orphaned-<digits>` siblings are reaped in two transcript dirs, through a symlinked reap root", async () => {
+    const realWs = join(sandbox, "real-workspaces");
+    rmSync(wsRoot, { recursive: true, force: true });
+    mkdirSync(realWs);
+    symlinkSync(realWs, wsRoot);
+    const cfg = join(sandbox, "cfg");
+    const projects2 = join(cfg, "projects");
+    mkdirSync(projects2, { recursive: true });
+    process.env.CLAUDE_CONFIG_DIR = cfg;
+
+    const rawSlug = slug(join(wsRoot, ID));
+    const canonSlug = slug(join(realWs, ID));
+    const gone = [
+      seedDir(join(projects, `${rawSlug}.orphaned-1764633600000`)),
+      seedDir(join(projects2, `${canonSlug}.orphaned-1764633600123`)),
+      seedDir(join(projects2, `${rawSlug}-sub.orphaned-1764633600999`)),
+      seedDir(join(projects, rawSlug)),
+      seedDir(join(projects2, canonSlug)),
+    ];
+    const kept = [
+      seedDir(join(projects, `${rawSlug}.orphaned-abc`)),
+      seedDir(join(projects2, `${canonSlug}.orphaned-`)),
+      seedDir(join(projects, `${slug(join(wsRoot, OTHER))}.orphaned-1764633600000`)),
+      seedDir(join(projects2, `${canonSlug}x.orphaned-1764633600000`)),
+    ];
+
+    const { reapWorkspaceTenantArtifacts } = await import("../server/workspace");
+    await reapWorkspaceTenantArtifacts(ID);
+
+    for (const p of gone) expect(existsSync(p), p).toBe(false);
+    for (const p of kept) expect(existsSync(p), p).toBe(true);
+  });
+
   test("deleteWorkspace (repo/disconnect, a live user) stays tree-only: transcripts and export temp dirs survive", async () => {
     const tree = seedDir(join(wsRoot, ID));
     const t1 = seedDir(join(projects, slug(join(wsRoot, ID))));

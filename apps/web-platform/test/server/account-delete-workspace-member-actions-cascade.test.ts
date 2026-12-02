@@ -74,7 +74,9 @@ vi.mock("@/lib/supabase/service", () => ({
       // service.from("workspace_members").select("workspace_id", {count:"exact",head:true}).eq("user_id", userId)
       select: (_cols: string, _opts?: unknown) => ({
         eq: (_col: string, _val: unknown) =>
-          Promise.resolve({ count: 1, data: null, error: null }),
+          // data: [] — a non-head select returns an array; the pre-deletion membership read (#13364 E1) fails
+          // closed on anything else. Empty = solo workspace.
+          Promise.resolve({ count: 1, data: [], error: null }),
       }),
     }),
     storage: {

@@ -3,7 +3,12 @@ import { createServiceClient } from "@/lib/supabase/service";
 import { abortAllUserSessions } from "@/server/agent-runner";
 import { purgeWorkspaceLogoObjects, reapWorkspaceTenantArtifacts } from "@/server/workspace";
 import { removeGitDataRepo } from "@/server/git-data-replication";
-import { drainBeforeReap, waitForUserSessionsToDeregister } from "@/server/agent-session-registry";
+import {
+  abortAllSessionsForWorkspace,
+  drainBeforeReap,
+  waitForUserSessionsToDeregister,
+  waitForWorkspaceSessionsToDeregister,
+} from "@/server/agent-session-registry";
 import {
   WORKSPACE_TREE_ERASURE_OP,
   WorkspaceReapError,
@@ -80,8 +85,11 @@ export interface DeleteAccountResult {
  *                         MUST come first: an in-flight worker reading
  *                         against a tombstoned user_id would fire
  *                         assertReadScope cross-tenant P0 against itself.
+ *   0. membership read + erasure request (#13364, PR #13387) — read workspace_members of the user's own
+ *                         workspace and record the cross-host erasure request (RETAINED when other members
+ *                         remain) BEFORE anything is deleted; either failing refuses the deletion.
  *   2. abort            — abort any active agent session.
- *   3. workspace        — delete workspace directory.
+ *   3. workspace        — delete the workspace's host-local tenant artifacts (solo workspaces only).
  *   4. storage-purge    — purge chat-attachments/<userId>/ AND
  *                         dsar-exports/<userId>/ Storage blobs.
  *   5. anonymise-dsar-audit — anonymise_dsar_export_audit_pii RPC.
@@ -202,6 +210,77 @@ export async function deleteAccount(
     return { success: false, error: "Email does not match. Please type your exact email to confirm." };
   }
 
+  // 1.2 #13364 / PR #13387 (CLO co-member ruling): does anyone else still belong to the deleted user's
+  //     workspace (workspace_id === userId, mig 053 N2)? Read BEFORE anything is deleted. A read failure
+  //     REFUSES the deletion (the B-10 fail-closed pattern): guessing "solo" would reap the co-members'
+  //     working data, guessing "members remain" would keep the subject's. The user's own row does not count.
+  let membersRemain: boolean;
+  try {
+    const { data: memberRows, error: membersErr } = await service
+      .from("workspace_members")
+      .select("user_id")
+      .eq("workspace_id", userId);
+    if (membersErr || !Array.isArray(memberRows)) {
+      throw Object.assign(new Error("workspace_members read failed"), {
+        cause: membersErr ? "rpc_error" : "malformed",
+        pgCode: typeof membersErr?.code === "string" ? membersErr.code : undefined,
+      });
+    }
+    membersRemain = memberRows.some((r) => (r as { user_id?: unknown }).user_id !== userId);
+  } catch (err) {
+    const e = err as { cause?: unknown; pgCode?: unknown };
+    reportSilentFallback(null, {
+      feature: ART17_ERASURE_FEATURE,
+      op: ART17_WORKSPACE_TREE_ERASURE_OP,
+      tags: { kind: "membership-read-failed" },
+      // 8-hex hash prefix and closed words only, never the id nor the raw error (it can echo the id).
+      extra: {
+        workspaceIdHashPrefix: idHashPrefix(userId),
+        cause: typeof e?.cause === "string" ? e.cause : "threw",
+        ...(typeof e?.pgCode === "string" ? { pgCode: e.pgCode } : {}),
+      },
+      message:
+        "workspace membership could not be read before Art. 17 deletion; the deletion was refused before anything was deleted",
+    });
+    return { success: false, error: "Account deletion failed at workspace-membership-read. Please try again." };
+  }
+
+  // 1.3 #13364 (CTO B-10): record ONE cross-host erasure request BEFORE anything is deleted. It is the
+  //     only way this deletion reaches the other web hosts (each host's reconciler reaps the requests that
+  //     lack its own done row). The roster is never read here (CTO A-P1). Up to 3 attempts; if all fail the
+  //     deletion FAILS CLOSED with the same refusal pattern as the other fail-closed steps. Nothing has been
+  //     deleted yet, and a retry is safe: the row is an upsert that keeps the first requested_at. This host's
+  //     own done row is written by its next reconciler tick, so a local reap failure below is re-driven too.
+  //     Members remain -> the request is RETAINED (retained_reason='workspace_has_members'): terminal, never
+  //     listed, finalized, counted or escalated, so no host reaps the co-members' workspace.
+  const treeRequest = await recordWorkspaceTreeErasureRequestWithRetry(
+    service,
+    userId,
+    membersRemain ? { retainedReason: "workspace_has_members" } : {},
+  );
+  if (!treeRequest.recorded) {
+    reportSilentFallback(null, {
+      feature: ART17_ERASURE_FEATURE,
+      op: ART17_WORKSPACE_TREE_ERASURE_OP,
+      tags: { kind: "ledger-write-failed" },
+      // 8-hex hash prefix only, never the id (CLO L1; Art. 30 PA-39 (c)); `cause` is a closed word.
+      extra: { workspaceIdHashPrefix: idHashPrefix(userId), attempts: treeRequest.attempts, cause: treeRequest.cause },
+      message:
+        "workspace tree erasure request could not be recorded after every attempt; the deletion was refused before anything was deleted",
+    });
+    return { success: false, error: "Account deletion failed at workspace-erasure-record. Please try again." };
+  }
+  if (membersRemain) {
+    // An EXPECTED outcome, so a structured info line (Better Stack), never Sentry: every event under
+    // ART17_WORKSPACE_TREE_ERASURE_OP emails the op-only art17_workspace_tree_erasure_incomplete rule.
+    // 8-hex hash prefix only: no id, no co-member id, no count.
+    log.info(
+      { kind: "retained-members-remain", workspaceIdHashPrefix: idHashPrefix(userId) },
+      "workspace tree erasure retained: other members remain in the deleted user's workspace, so its tree, " +
+        "git-data store, transcripts and logo were kept (CLO co-member ruling); the request is recorded as retained",
+    );
+  }
+
   // 1.5 Abort in-flight DSAR export jobs FIRST per plan rev-2 AC25.
   // An in-flight worker reading against a soon-to-be-tombstoned user_id
   // would fire assertReadScope cross-tenant P0 against itself; flip
@@ -230,195 +309,197 @@ export async function deleteAccount(
     );
   }
 
-  // 2. Abort active session (best-effort — session may not exist)
+  // 2. Abort active session (best-effort — session may not exist). The user's own sessions always; every
+  //    session bound to the workspace only when it is about to be reaped (solo, CTO D1). Members remain ->
+  //    the co-members' sessions keep running on their retained workspace.
   try {
     abortAllUserSessions(userId);
   } catch (err) {
     log.warn({ userId, err }, "Failed to abort session during deletion (non-fatal)");
   }
+  if (!membersRemain) {
+    try {
+      abortAllSessionsForWorkspace(userId);
+    } catch (err) {
+      log.warn({ userId, err }, "Failed to abort workspace sessions during deletion (non-fatal)");
+    }
+  }
 
-  // 3. Delete workspace directory.
+  // 3. Delete the workspace's host-local tenant artifacts: SOLO workspaces only.
   //
-  // The deleted user is, by the GDPR Art. 17 contract, the sole member of
-  // their own workspace at this point (Phase 7 anonymise_workspace_members
-  // strips any team memberships earlier in the cascade). `userId` ===
-  // `workspaces.id` per migration 053 §1.1.7 N2 invariant.
+  // `userId` === `workspaces.id` per migration 053 §1.1.7 N2 invariant. The membership read of step 1.2
+  // decided whether the user is the ONLY member left: when other members remain, nothing below is reaped
+  // (the tree, the git-data store and the transcripts are the co-members' working data too; CLO co-member
+  // ruling, PR #13387) and the request was recorded RETAINED in step 1.3.
   //
   // #5275 erasure cascade: in-flight checkpoint refs (`refs/checkpoints/*`) live
   // ON this clone, so removing the directory reaps them with no extra step. The
   // unreferenced git objects they pointed at are reclaimed by the clone's normal
   // gc — moot here since the whole directory is removed.
-  // 3.00 #13364 (CTO B-10): record ONE cross-host erasure request BEFORE the local reap. It is the
-  // only way this deletion reaches the other web hosts (each host's reconciler reaps the requests that
-  // lack its own done row). The roster is never read here (CTO A-P1). Up to 3 attempts; if all fail the
-  // deletion FAILS CLOSED with the same refusal pattern as the other fail-closed steps. Nothing has been
-  // deleted yet, and a retry is safe: the earlier steps are idempotent and the row is ON CONFLICT DO
-  // NOTHING (the first requested_at is kept). This host's own done row is written by its next
-  // reconciler tick, so a local reap failure below is re-driven too.
-  const treeRequest = await recordWorkspaceTreeErasureRequestWithRetry(service, userId);
-  if (!treeRequest.recorded) {
-    reportSilentFallback(null, {
-      feature: ART17_ERASURE_FEATURE,
-      op: ART17_WORKSPACE_TREE_ERASURE_OP,
-      tags: { kind: "ledger-write-failed" },
-      // 8-hex hash prefix only, never the id (CLO L1; Art. 30 PA-39 (c)); `cause` is a closed word.
-      extra: { workspaceIdHashPrefix: idHashPrefix(userId), attempts: treeRequest.attempts, cause: treeRequest.cause },
-      message:
-        "workspace tree erasure request could not be recorded after every attempt; the deletion was refused before anything was deleted",
-    });
-    return { success: false, error: "Account deletion failed at workspace-erasure-record. Please try again." };
-  }
-
-  // Abort only SIGNALS: wait (bounded) for the user's sessions to deregister before the rm.
+  //
+  // Abort only SIGNALS: wait (bounded) for the sessions to deregister before the rm. The user's own
+  // sessions first, then (solo) every session bound to the workspace (CTO D1, the reconciler's drain).
   const userIdHash = hashUserId(userId);
   await drainBeforeReap(() => waitForUserSessionsToDeregister(userId), log, { userIdHash });
-
-  // reapWorkspaceTenantArtifacts reaps EVERY tenant root (WORKSPACES_ROOT/<id> and WORKTREE_ROOT/<id>,
-  // #8211) on THIS host, plus the session transcripts and DSAR export temp dirs of the id (#13364 T1),
-  // attempts them all, and throws a WorkspaceReapError. A move-aside
-  // (tree renamed, not erased) counts as a failure. A failure is an Art. 17 compliance event
-  // but must NEVER block the cascade (removeGitDataRepo and the user delete still run), so
-  // it is mirrored to Sentry instead of thrown; the `art17_workspace_tree_erasure_incomplete`
-  // rule pages on it. MESSAGE path (err === null): only path-free summaries travel (root
-  // LABEL, failure kind, errno code). WorkspaceReapError's own messages carry no id; the
-  // raw rm/unlink/lstat errors do embed `<root>/<uuid>`, so they are never forwarded.
-  // `extra.userId` is pseudonymized at the emit boundary.
-  try {
-    await reapWorkspaceTenantArtifacts(userId);
-  } catch (err) {
-    const failures: readonly ReapFailure[] = err instanceof WorkspaceReapError ? err.failures : [];
-    reportSilentFallback(null, {
-      feature: ART17_ERASURE_FEATURE,
-      op: ART17_WORKSPACE_TREE_ERASURE_OP,
-      extra: {
-        userId,
-        errorName: err instanceof Error ? err.name : typeof err,
-        failedRoots: failures.map((f) => (f.label ? `${f.root}:${f.label}` : f.root)),
-        failureKinds: failures.map((f) => f.kind),
-        errorCodes: [...new Set(failures.flatMap((f) => (f.code ? [f.code] : [])))],
-      },
-      message:
-        "workspace tree erasure failed: deleteWorkspace did not reap every working tree during " +
-        "Art. 17 deletion; the cascade continued",
+  if (!membersRemain) {
+    await drainBeforeReap(() => waitForWorkspaceSessionsToDeregister(userId), log, {
+      workspaceIdHashPrefix: idHashPrefix(userId),
     });
   }
 
-  // 3.01 Art. 17 erasure of the SHARED git-data bare repo (#5274 Sub-PR 3.D, DL-1/AC9).
-  // deleteWorkspace above reaps only the host-local working tree; when the multi-host
-  // git-data split is live the workspace's refs also live in a bare repo on the git-data
-  // host, which must be erased too. Keyed on userId (=== workspaces.id, mig 053 N2 —
-  // the sole-owned workspace's git-data repo id). Gated on arming, not on the live flag:
-  // no REMOVE key and nothing armed gives `skipped` (no-op, no ledger row). An armed env
-  // attempts the erase regardless of GIT_DATA_STORE_ENABLED, and any non-erased outcome or
-  // throw is ledgered for the re-drive (#8211).
-  // Best-effort, mirroring the attachments/logo purges: reports, never throws — a
-  // reachability blip must not abort the auth-user deletion that follows.
-  // (#8094) The OUTCOME is consumed, not discarded. `removeGitDataRepo` used to return
-  // void, so a refusal by the host and a completed erasure were the same value here and
-  // both fell through to `{ success: true }` — the user was told the account was
-  // permanently deleted while their bare repository may still have been on the host.
-  // Still non-fatal, still reported to Sentry; the change is that we no longer claim an
-  // erasure we did not observe.
+  // Members remain -> the git-data store is the co-members' too: kept, so nothing is pending for this user.
   let gitDataErasurePending = false;
-  try {
-    const outcome = await removeGitDataRepo(userId);
-    if (outcome.status !== "erased" && outcome.status !== "skipped") {
+  if (!membersRemain) {
+    // reapWorkspaceTenantArtifacts reaps EVERY tenant root (WORKSPACES_ROOT/<id> and WORKTREE_ROOT/<id>,
+    // #8211) on THIS host, plus the session transcripts and DSAR export temp dirs of the id (#13364 T1),
+    // attempts them all, and throws a WorkspaceReapError. A move-aside
+    // (tree renamed, not erased) counts as a failure. A failure is an Art. 17 compliance event
+    // but must NEVER block the cascade (removeGitDataRepo and the user delete still run), so
+    // it is mirrored to Sentry instead of thrown; the `art17_workspace_tree_erasure_incomplete`
+    // rule pages on it. MESSAGE path (err === null): only path-free summaries travel (root
+    // LABEL, failure kind, errno code). WorkspaceReapError's own messages carry no id; the
+    // raw rm/unlink/lstat errors do embed `<root>/<uuid>`, so they are never forwarded.
+    // The id travels only as its 8-hex HMAC prefix (Art. 30 PA-39 (c)), like every other event of the op.
+    try {
+      await reapWorkspaceTenantArtifacts(userId);
+    } catch (err) {
+      const failures: readonly ReapFailure[] = err instanceof WorkspaceReapError ? err.failures : [];
+      reportSilentFallback(null, {
+        feature: ART17_ERASURE_FEATURE,
+        op: ART17_WORKSPACE_TREE_ERASURE_OP,
+        extra: {
+          workspaceIdHashPrefix: idHashPrefix(userId),
+          errorName: err instanceof Error ? err.name : typeof err,
+          failedRoots: failures.map((f) => (f.label ? `${f.root}:${f.label}` : f.root)),
+          failureKinds: failures.map((f) => f.kind),
+          errorCodes: [...new Set(failures.flatMap((f) => (f.code ? [f.code] : [])))],
+        },
+        message:
+          "workspace tree erasure failed: reapWorkspaceTenantArtifacts did not reap every tenant artifact " +
+          "during Art. 17 deletion; the cascade continued",
+      });
+    }
+
+    // 3.01 Art. 17 erasure of the SHARED git-data bare repo (#5274 Sub-PR 3.D, DL-1/AC9).
+    // reapWorkspaceTenantArtifacts above reaps only host-local artifacts; when the multi-host
+    // git-data split is live the workspace's refs also live in a bare repo on the git-data
+    // host, which must be erased too. Keyed on userId (=== workspaces.id, mig 053 N2 —
+    // the sole-owned workspace's git-data repo id). Gated on arming, not on the live flag:
+    // no REMOVE key and nothing armed gives `skipped` (no-op, no ledger row). An armed env
+    // attempts the erase regardless of GIT_DATA_STORE_ENABLED, and any non-erased outcome or
+    // throw is ledgered for the re-drive (#8211).
+    // Best-effort, mirroring the attachments/logo purges: reports, never throws — a
+    // reachability blip must not abort the auth-user deletion that follows.
+    // (#8094) The OUTCOME is consumed, not discarded. `removeGitDataRepo` used to return
+    // void, so a refusal by the host and a completed erasure were the same value here and
+    // both fell through to `{ success: true }` — the user was told the account was
+    // permanently deleted while their bare repository may still have been on the host.
+    // Still non-fatal, still reported to Sentry; the change is that we no longer claim an
+    // erasure we did not observe.
+    try {
+      const outcome = await removeGitDataRepo(userId);
+      if (outcome.status !== "erased" && outcome.status !== "skipped") {
+        gitDataErasurePending = true;
+        // The five non-terminal states mean genuinely different things and need different
+        // operator responses, so the discriminator rides a TAG, not only `extra`:
+        //   refused      — the host looked and declined; the repo is probably still there.
+        //   unauthorized — the REMOVE key was rejected. PERMANENT and fleet-wide until a
+        //                  host replace re-bakes authorized_keys; every repo is un-erased.
+        //   unconfigured — a config fault; nothing was dialed. `detail` leads with the cause:
+        //                  remove_key_absent — the remove key is missing while git-data is
+        //                    otherwise armed. Remedy: restore GIT_REMOVE_SSH_PRIVATE_KEY in
+        //                    Doppler prd and redeploy.
+        //                  pin_invalid | pin_absent — GIT_DATA_SSH_HOST_KEY is malformed or
+        //                    unset, whatever the store flag says (#7226, #5914). Remedy:
+        //                    republish the pin (the replace job does), or re-run
+        //                    git-data-cutover.yml mode=redeploy if the secret is present but not loaded,
+        //                    then sweep the refused erasures (runbook pin-fault row).
+        //                  ssh_client_absent — the image has no `ssh` (#5914): ship
+        //                    openssh-client in the runner stage, then sweep.
+        //   unreachable  — no answer at all; the repo's state is unknown, which is not the
+        //                  same as un-erased.
+        //   host_key_mismatch — ssh reached a host whose key does not match the pin (#7226).
+        //                  The repo is un-erased. Remedy: the web app holds a stale or wrong
+        //                  pin — redeploy; or the host was re-keyed outside the replace job.
+        // Sentry does not index `extra`, so an alert rule cannot key on a value that lives
+        // only there — which is why `outcome` moved out of it.
+        //
+        // MESSAGE path (err === null, #5914): an Error-path report is pre-captured by the
+        // pino mirror with only `feature=pino-mirror` and the tagged capture is dropped
+        // (#8629), so art17_erasure_incomplete — which filters on `feature`/`op` — would
+        // never see it. The status (and, for `unconfigured`, the fixed reason word) leads the
+        // message so each fault groups into its own Sentry issue, and a `remove_key_absent`
+        // issue can never hide a later `pin_absent`. Since #8572 the rule also re-pages per
+        // event (`event_frequency_count {1h, 0}`, throttled by its 5-minute per-issue action
+        // interval), so an open issue no longer swallows the next fault; before, it paged
+        // only on first-seen / reappeared / regression. An archived or ignored issue fires
+        // no trigger at all, so these issues are resolved after the sweep, never archived.
+        const reason =
+          outcome.status === "unconfigured" ? /^([a-z_]+): /.exec(outcome.detail)?.[1] : undefined;
+        reportSilentFallback(null, {
+          feature: ART17_ERASURE_FEATURE,
+          op: ART17_ERASURE_OP,
+          tags: { erasure_outcome: outcome.status, ...(reason ? { erasure_reason: reason } : {}) },
+          extra: {
+            userId,
+            // DELIBERATE, and not a duplicate of `userId` above: `reportSilentFallback`
+            // pseudonymizes `extra.userId` by policy (ADR-029), which is correct for a
+            // subject identifier and fatal for this one — `workspaceId === auth.users.id`
+            // is the bare-repo NAME on the host, and the users/workspaces rows are deleted
+            // seconds later in this same cascade. Hashed, the record names an outstanding
+            // erasure nobody can locate; the sweep runbook's `.extra.userId` query already
+            // returns "no-user-id" for exactly this reason.
+            // Lawful basis for retaining it: completing the Art. 17 erasure the subject
+            // requested. It is the minimum needed to identify the object still to delete,
+            // and it is scrubbed out of `detail` (see scrubErasureDetail) so this is the
+            // single, documented carrier rather than an incidental one.
+            gitDataRepoId: userId,
+            ...(outcome.status === "refused" ? { exitCode: outcome.exitCode } : {}),
+            detail: outcome.detail,
+          },
+          message:
+            `git-data erasure ${outcome.status}${reason ? ` (${reason})` : ""}: bare-repo erasure ` +
+            "did not complete during Art. 17 deletion — the repo may persist on the git-data host",
+        });
+        // #8211: make the owed erasure durable so the re-drive cron can finish it. Best-effort and
+        // AFTER the report above, so a ledger fault can neither alter that event nor the response.
+        await recordGitDataErasurePendingBestEffort(service, userId, outcome.status);
+      }
+    } catch (err) {
+      // An unexpected throw (assertSafeWorkspaceId, a programming fault) must reach the
+      // SAME honest answer as a refusal. Before #8094 this arm existed and set nothing, so
+      // it was the one route that could still report an unobserved success.
       gitDataErasurePending = true;
-      // The five non-terminal states mean genuinely different things and need different
-      // operator responses, so the discriminator rides a TAG, not only `extra`:
-      //   refused      — the host looked and declined; the repo is probably still there.
-      //   unauthorized — the REMOVE key was rejected. PERMANENT and fleet-wide until a
-      //                  host replace re-bakes authorized_keys; every repo is un-erased.
-      //   unconfigured — a config fault; nothing was dialed. `detail` leads with the cause:
-      //                  remove_key_absent — the remove key is missing while git-data is
-      //                    otherwise armed. Remedy: restore GIT_REMOVE_SSH_PRIVATE_KEY in
-      //                    Doppler prd and redeploy.
-      //                  pin_invalid | pin_absent — GIT_DATA_SSH_HOST_KEY is malformed or
-      //                    unset, whatever the store flag says (#7226, #5914). Remedy:
-      //                    republish the pin (the replace job does), or re-run
-      //                    git-data-cutover.yml mode=redeploy if the secret is present but not loaded,
-      //                    then sweep the refused erasures (runbook pin-fault row).
-      //                  ssh_client_absent — the image has no `ssh` (#5914): ship
-      //                    openssh-client in the runner stage, then sweep.
-      //   unreachable  — no answer at all; the repo's state is unknown, which is not the
-      //                  same as un-erased.
-      //   host_key_mismatch — ssh reached a host whose key does not match the pin (#7226).
-      //                  The repo is un-erased. Remedy: the web app holds a stale or wrong
-      //                  pin — redeploy; or the host was re-keyed outside the replace job.
-      // Sentry does not index `extra`, so an alert rule cannot key on a value that lives
-      // only there — which is why `outcome` moved out of it.
-      //
-      // MESSAGE path (err === null, #5914): an Error-path report is pre-captured by the
-      // pino mirror with only `feature=pino-mirror` and the tagged capture is dropped
-      // (#8629), so art17_erasure_incomplete — which filters on `feature`/`op` — would
-      // never see it. The status (and, for `unconfigured`, the fixed reason word) leads the
-      // message so each fault groups into its own Sentry issue, and a `remove_key_absent`
-      // issue can never hide a later `pin_absent`. Since #8572 the rule also re-pages per
-      // event (`event_frequency_count {1h, 0}`, throttled by its 5-minute per-issue action
-      // interval), so an open issue no longer swallows the next fault; before, it paged
-      // only on first-seen / reappeared / regression. An archived or ignored issue fires
-      // no trigger at all, so these issues are resolved after the sweep, never archived.
-      const reason =
-        outcome.status === "unconfigured" ? /^([a-z_]+): /.exec(outcome.detail)?.[1] : undefined;
+      // MESSAGE path, like the outcome report above (#8629): the Error path never reaches
+      // art17_erasure_incomplete. The thrown MESSAGE is deliberately not carried —
+      // assertSafeWorkspaceId's embeds the raw id — only the error's name. The known throws
+      // here are pre-dial (`refusing unsafe workspace_id`, `GIT_DATA_SSH_HOST is unset in
+      // production`), so the host was not reached.
       reportSilentFallback(null, {
         feature: ART17_ERASURE_FEATURE,
         op: ART17_ERASURE_OP,
-        tags: { erasure_outcome: outcome.status, ...(reason ? { erasure_reason: reason } : {}) },
-        extra: {
-          userId,
-          // DELIBERATE, and not a duplicate of `userId` above: `reportSilentFallback`
-          // pseudonymizes `extra.userId` by policy (ADR-029), which is correct for a
-          // subject identifier and fatal for this one — `workspaceId === auth.users.id`
-          // is the bare-repo NAME on the host, and the users/workspaces rows are deleted
-          // seconds later in this same cascade. Hashed, the record names an outstanding
-          // erasure nobody can locate; the sweep runbook's `.extra.userId` query already
-          // returns "no-user-id" for exactly this reason.
-          // Lawful basis for retaining it: completing the Art. 17 erasure the subject
-          // requested. It is the minimum needed to identify the object still to delete,
-          // and it is scrubbed out of `detail` (see scrubErasureDetail) so this is the
-          // single, documented carrier rather than an incidental one.
-          gitDataRepoId: userId,
-          ...(outcome.status === "refused" ? { exitCode: outcome.exitCode } : {}),
-          detail: outcome.detail,
-        },
+        tags: { erasure_outcome: "threw" },
+        extra: { userId, gitDataRepoId: userId, errorName: err instanceof Error ? err.name : typeof err },
         message:
-          `git-data erasure ${outcome.status}${reason ? ` (${reason})` : ""}: bare-repo erasure ` +
-          "did not complete during Art. 17 deletion — the repo may persist on the git-data host",
+          "git-data erasure threw: removeGitDataRepo threw during Art. 17 deletion — bare repo may " +
+          "persist on the git-data host",
       });
-      // #8211: make the owed erasure durable so the re-drive cron can finish it. Best-effort and
-      // AFTER the report above, so a ledger fault can neither alter that event nor the response.
-      await recordGitDataErasurePendingBestEffort(service, userId, outcome.status);
+      await recordGitDataErasurePendingBestEffort(service, userId, "threw"); // #8211, never throws, 5 s bound
     }
-  } catch (err) {
-    // An unexpected throw (assertSafeWorkspaceId, a programming fault) must reach the
-    // SAME honest answer as a refusal. Before #8094 this arm existed and set nothing, so
-    // it was the one route that could still report an unobserved success.
-    gitDataErasurePending = true;
-    // MESSAGE path, like the outcome report above (#8629): the Error path never reaches
-    // art17_erasure_incomplete. The thrown MESSAGE is deliberately not carried —
-    // assertSafeWorkspaceId's embeds the raw id — only the error's name. The known throws
-    // here are pre-dial (`refusing unsafe workspace_id`, `GIT_DATA_SSH_HOST is unset in
-    // production`), so the host was not reached.
-    reportSilentFallback(null, {
-      feature: ART17_ERASURE_FEATURE,
-      op: ART17_ERASURE_OP,
-      tags: { erasure_outcome: "threw" },
-      extra: { userId, gitDataRepoId: userId, errorName: err instanceof Error ? err.name : typeof err },
-      message:
-        "git-data erasure threw: removeGitDataRepo threw during Art. 17 deletion — bare repo may " +
-        "persist on the git-data host",
-    });
-    await recordGitDataErasurePendingBestEffort(service, userId, "threw"); // #8211, never throws, 5 s bound
   }
 
   // 3.6 Purge the workspace logo Storage object (#4916). Sole-owned teardown
   // only — `userId === workspaces.id` per the N2 invariant (mig 053), so the
-  // deterministic key is `<userId>/logo.webp`. Shared-workspace member removal
-  // does NOT purge (it's a shared asset). Best-effort; reports, never throws.
-  try {
-    await purgeWorkspaceLogoObjects(userId, service);
-  } catch (err) {
-    log.warn({ userId, err }, "Failed to purge workspace logo during deletion (non-fatal)");
+  // deterministic key is `<userId>/logo.webp`. Members remain -> SKIPPED: the
+  // logo is content of the surviving workspace, the same rationale as the CLO
+  // co-member ruling that keeps its tree, store and transcripts (PR #13387).
+  // Best-effort; reports, never throws.
+  if (!membersRemain) {
+    try {
+      await purgeWorkspaceLogoObjects(userId, service);
+    } catch (err) {
+      log.warn({ userId, err }, "Failed to purge workspace logo during deletion (non-fatal)");
+    }
   }
 
   // 3.5 Purge Storage blobs for all user attachments AND DSAR export
