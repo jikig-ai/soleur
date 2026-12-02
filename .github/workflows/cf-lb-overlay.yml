@@ -40,6 +40,9 @@
 # rides the reviewed web-platform-infra-apply environment).
 
 name: CF LB overlay (staging convert + GA)
+# The audit path is in the title of every ga-pool-update serve run: the pre-dispatch audit gate reads run titles
+# to refuse a path an earlier successful serve already used, and refuses when this run's own title lacks it (#13351).
+run-name: "${{ inputs.arm == 'ga-pool-update' && inputs.mode == 'serve' && format('CF LB overlay ga-pool-update serve {0}', inputs.predispatch_audit) || format('CF LB overlay {0}', inputs.arm) }}"
 
 on:
   workflow_dispatch:
@@ -61,12 +64,16 @@ on:
         required: true
         type: string
       mode:
-        description: "ga-pool-update only: drain = web-2 set to weight 0 (explicit); serve = grade and apply web-2 weight 1 behind the §(c) gate chain and the per-instance soak grader (a refused serve changes no weight and never drains)"
+        description: "ga-pool-update only: drain = web-2 set to weight 0 (explicit); serve = grade and apply web-2 weight 1 behind the pre-dispatch audit gate, the §(c) gate chain and the per-instance soak grader (a refused serve changes no weight and never drains). serve needs predispatch_audit: runbook cf-lb-a-record-gaplessness-verify.md, Legal condition for every web-2 weight>0 dispatch (#13173)"
         required: false
         type: choice
         options:
           - drain
           - serve
+      predispatch_audit:
+        description: "Required for mode=serve: knowledge-base/legal/audits/<YYYY-MM-DD>-clo-predispatch-<issue>[-r<n>].md, on main, dated today (UTC), never used by a successful serve. Runbook cf-lb-a-record-gaplessness-verify.md, Legal condition for every web-2 weight>0 dispatch (#13173)"
+        required: false
+        type: string
       reason:
         description: "Audit trail for a production write — required."
         required: true
@@ -999,8 +1006,25 @@ jobs:
     # A replace keeps the pool weight it found and is not gated here (#12939). Both self-report their soak evidence
     # (SOLEUR_SOAK_EVIDENCE / SOLEUR_INSTANCE_SOAK) to the log and the step summary.
     environment: web-platform-infra-apply
+    # The pre-dispatch audit gate reads issue states (#13364, #13365, #13389) and this workflow's run history with
+    # the job token; nothing in this job writes through it.
+    permissions:
+      contents: read
+      issues: read
+      actions: read
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      # #13351 (R5, Guard 4): the FIRST serve-only step, before any credential is loaded and before any plan. It
+      # refuses unless the predispatch_audit file meets the runbook's "Legal condition for every web-2 weight>0
+      # dispatch (#13173)" in form, and #13389 is closed. The script is the single implementation.
+      - name: Pre-dispatch audit gate (serve only — fail-closed BEFORE credentials and plan)
+        if: inputs.mode == 'serve'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREDISPATCH_AUDIT: ${{ inputs.predispatch_audit }}
+        run: |
+          set -euo pipefail
+          bash "${GITHUB_WORKSPACE}/scripts/cf-lb-predispatch-audit-check.sh"
       - uses: hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85 # v4.0.0
         with:
           terraform_version: ${{ env.TERRAFORM_VERSION }}

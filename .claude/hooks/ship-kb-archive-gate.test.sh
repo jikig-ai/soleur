@@ -1738,6 +1738,65 @@ t92_flag_value_spellings() {
     'gh pr merge 5 --squash --auto -sbx -Ro/r'
 }
 
+t97_body_file_spellings() {
+  # #13373 / Guard 1: the positional census never counts a flag VALUE. The
+  # documented ship arm carries a squash message via --body-file; before the
+  # fix the spaced spellings (`--body-file <p>`, `-F <p>`) read <p> as "a
+  # second positional beside the bare PR number" and denied the merge, while
+  # the glued spellings passed only because they start with `-`. One row per
+  # spelling x {no --match-head-commit, variable operand} x {PR number first,
+  # PR number after the flag}, plus the literal-sha census and live twins (a
+  # census that skipped the PR would pass the archived rows unnoticed).
+  #
+  # PR number AFTER the flag keeps the deny: the first-token rule (T19,
+  # "put the number right after 'gh pr merge'") is a separate ruling this
+  # fix does not relax — the rows pin that it still names the reorder.
+  local p s_arch form n=0 want_rows=33
+  p="$SUITE_TMP/squash-body.md"
+  printf 'fix: thing\n\nRef #1\n' > "$p"
+  s_arch=$(git -C "$G1_ARCH" rev-parse "refs/remotes/origin/feat-g1arch")
+  local -a forms=("--body-file $p" "--body-file=$p" "-F $p" "-F$p")
+  for form in "${forms[@]}"; do
+    g1_pass "T97 '$form' PR first, no --match-head-commit: archived head allowed" "$G1_ARCH" \
+      "gh pr merge 5 --squash $form --auto"; n=$((n + 1))
+    g1_deny "T97 '$form' PR first, no --match-head-commit: live head still censused" "$G1_LIVE" \
+      "gh pr merge 5 --squash $form --auto" "lands KB artifacts at live paths"; n=$((n + 1))
+    g1_pass "T97 '$form' PR first + --match-head-commit \"\$H\": archived head allowed" "$G1_ARCH" \
+      "gh pr merge 5 --squash $form --auto --match-head-commit \"\${H:?x}\""; n=$((n + 1))
+    g1_deny "T97 '$form' PR first + --match-head-commit \"\$H\": live head still censused" "$G1_LIVE" \
+      "gh pr merge 5 --squash $form --auto --match-head-commit \"\${H:?x}\"" "lands KB artifacts at live paths"; n=$((n + 1))
+    g1_pass "T97 '$form' PR first + literal archived sha allowed" "$G1_ARCH" \
+      "gh pr merge 5 --squash $form --auto --match-head-commit $s_arch"; n=$((n + 1))
+    g1_deny "T97 '$form' PR number after the flag: reorder named" "$G1_ARCH" \
+      "gh pr merge --squash $form 5 --auto" "put the number right after 'gh pr merge'"; n=$((n + 1))
+    g1_deny "T97 '$form' PR number after the flag + --match-head-commit \"\$H\": reorder named" "$G1_ARCH" \
+      "gh pr merge --squash $form 5 --auto --match-head-commit \"\${H:?x}\"" "needs one bare PR number right after 'gh pr merge'"; n=$((n + 1))
+  done
+  # Guard 1 harness row: the must-PASS input in a non-canonical flag order.
+  g1_pass "T97 harness: 'gh pr merge 5 --squash -F /tmp/x.md --auto' allowed" "$G1_ARCH" \
+    "gh pr merge 5 --squash -F /tmp/x.md --auto"; n=$((n + 1))
+  # A quoted --body is blanked before the census; the -F value beside it is
+  # still a value, and the PR number is still the one censused.
+  g1_pass "T97 quoted --body beside -F <p> allowed" "$G1_ARCH" \
+    "gh pr merge 5 --squash --body \"text\" -F $p --auto"; n=$((n + 1))
+  g1_deny "T97 quoted --body beside -F <p>: live head still censused" "$G1_LIVE" \
+    "gh pr merge 5 --squash --body \"text\" -F $p --auto" "lands KB artifacts at live paths"; n=$((n + 1))
+  # A genuine second positional beside a body-file value still denies: the
+  # value drop must not swallow an operand gh would see.
+  g1_deny "T97 a real second positional beside -F <p> still denied" "$G1_ARCH" \
+    "gh pr merge 5 --squash -F $p 6 --auto" "does not name a bare PR number"; n=$((n + 1))
+  g1_deny "T97 a real second positional beside -F <p> + --match-head-commit \"\$H\" still denied" "$G1_ARCH" \
+    "gh pr merge 5 --squash -F $p 6 --match-head-commit \"\${H:?x}\"" "a second positional beside the bare PR number"; n=$((n + 1))
+  # Row-count pin (Guard 1 harness): dropping a spelling row from the matrix
+  # above turns THIS row red, independently of the suite-wide floor.
+  TOTAL=$((TOTAL + 1))
+  if [[ "$n" -eq "$want_rows" ]]; then
+    pass "T97 --body-file family row count pinned ($n)"
+  else
+    fail "T97 --body-file family row count pinned (got $n, want $want_rows)"
+  fi
+}
+
 t93_net_timeouts() {
   # The census network reads are bounded: a hung origin times out into the
   # deny instead of holding the hook (a killed hook lets the merge through).
@@ -2035,6 +2094,7 @@ t93_net_timeouts
 t94_nameref_spellings
 t95_deny_reason_text
 t96_assert_pass_control
+t97_body_file_spellings
 
 echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"

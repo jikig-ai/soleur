@@ -25,3 +25,7 @@
 - constraint: Resolve these open follow-ups in ONE PR if feasible, split only if a reviewer-grade reason forces it, and say why.
 - constraint: 12986 is an operator authorization, NOT a work target, do not close it, reference it with Ref, never Closes.
 - constraint: Production acts, redeploy and serve dispatch, stay operator holds.
+
+## Work Phase
+- Fan-out: 5 write-only agents (P1-2 hooks/ledgers, P3 erasure, P4 export, P5 serve gate, P6-7 legal/ADR); lead commits.
+- Migration ordinal 195 (sibling PR #9051 worktree holds 190-194; dev _schema_migrations tops at 189).

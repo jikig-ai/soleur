@@ -521,6 +521,34 @@ if [[ "$_REPO_SAME" == "1" ]]; then
   _scan_args=$(_strip_repo_flags <<<"$_scan_args")
   _cmd_args=$(_strip_repo_flags <<<"$_cmd_args")
 fi
+# Census chokepoint (#13373, Guard 1). Every positional census below — the
+# `_pos_scan` census and both --match-head-commit operand checks — reads
+# THIS copy, never the raw residue: a flag's VALUE is not a merge operand.
+# The documented ship arm's `--body-file <p> … --match-head-commit "$H"`
+# otherwise reads <p> as a second positional and denies, while the glued
+# spellings (`--body-file=<p>`, `-F<p>`) passed only because they start
+# with `-`. A literal `--match-head-commit <sha>` is dropped here too, so
+# the literal-sha census sees only the PR number.
+# The drop runs on a PLACEHOLDER residue, not the quote-blanked one: in
+# $SCAN a quoted value (`--body "x"`) is a blank, so its flag would consume
+# the NEXT token as its value (`--body "x" -F <p>` would leave <p> behind as
+# a positional). $_SCAN_Q is $SCAN with each quoted span replaced by one
+# \001 byte, so every shell word keeps a token. The placeholder residue is
+# trusted only when, \001 read as a blank, it equals the $SCAN residue
+# word-for-word; otherwise the census keeps the undropped residue (it can
+# then only over-count operands, i.e. deny).
+_census_args="$_scan_args"
+if [[ -n "${_incidents_heredoc_re:-}" ]]; then
+  # shellcheck disable=SC2016  # perl replacement text, not shell expansion
+  _SCAN_Q=$(printf '%s' "$CMD" | perl -0777 -pe \
+    "${_incidents_heredoc_re}"' s/"(?:[^"\\]|\\.)*"/\x01/gs; s/'\''(?:[^'\''\\]|\\.)*'\''/\x01/gs;' 2>/dev/null) || _SCAN_Q=""
+  _q_args=$(_merge_args "$_SCAN_Q")
+  [[ "$_REPO_SAME" == "1" ]] && _q_args=$(_strip_repo_flags <<<"$_q_args")
+  if [[ -n "$_SCAN_Q" ]] \
+     && [[ "$(tr '\001' ' ' <<<"$_q_args" | awk '{ $1 = $1 } 1')" == "$(awk '{ $1 = $1 } 1' <<<"$_scan_args")" ]]; then
+    _census_args=$(_drop_flag_values <<<"$_q_args" | tr '\001' ' ' | awk '{ $1 = $1 } 1')
+  fi
+fi
 
 # Which head is being merged. Every REAL `gh pr merge` invocation is parsed
 # with the detector's own anchor, in BOTH $SCAN (quoted text blanked) and
@@ -777,9 +805,9 @@ if [[ -z "$MERGE_TARGET_WHY" ]]; then
   elif [[ -n "$_mhc_scan" ]] && [[ "$(grep -c . <<<"$_mhc_scan" || true)" != "1" ]]; then
     MERGE_TARGET_WHY="more than one --match-head-commit sha; merge one PR per command"
   elif [[ -n "$_mhc_scan" ]]; then
-    _mhc_extra=$(printf '%s\n' "$_scan_args" \
-                  | sed -E 's/--match-head-commit([[:space:]]+|=)[0-9a-f]{40}/ /g' \
-                  | awk '{ for (i = 1; i <= NF; i++) if ($i !~ /^-/) print $i }' | sort -u || true)
+    # The census copy already dropped `--match-head-commit <sha>` (and every
+    # message-flag value), so what is left that is not a flag is an operand.
+    _mhc_extra=$(awk '{ for (i = 1; i <= NF; i++) if ($i !~ /^-/) print $i }' <<<"$_census_args" | sort -u || true)
     if [[ -z "$_mhc_extra" ]]; then
       TARGET_KIND="sha"; HEAD_OID="$_mhc_scan"
     elif [[ "$_mhc_extra" == "$_r1_first" && "$_r1_first" =~ ^[0-9]{1,9}$ ]]; then
@@ -801,7 +829,7 @@ if [[ -z "$MERGE_TARGET_WHY" ]]; then
       MERGE_TARGET_WHY="more than one --match-head-commit flag; merge one PR per command"
     elif [[ "$(tail -n 1 <<<"$_r1_rest")" != "--match-head-commit" ]]; then
       MERGE_TARGET_WHY="the --match-head-commit variable operand must be the invocation's LAST argument (nothing may follow it); move every flag before --match-head-commit"
-    elif grep -qv -- '^-' <<<"$_r1_rest"; then
+    elif awk 'NR == 1 { for (i = 2; i <= NF; i++) if ($i !~ /^-/) f = 1 } END { exit !f }' <<<"$_census_args"; then
       MERGE_TARGET_WHY="a second positional beside the bare PR number; name one bare PR number right after 'gh pr merge'"
     elif [[ "$(sed -E 's/(^|[[:space:]])#.*//' <<<"$CMD" | grep -o -- '--match-head-commit' | wc -l | tr -d ' ')" != "$_n_cmd" ]]; then
       MERGE_TARGET_WHY="the command names --match-head-commit more times than it invokes gh pr merge"
@@ -827,7 +855,8 @@ fi
 
 if [[ -z "$MERGE_TARGET_WHY" && -z "$TARGET_KIND" ]]; then
   # Positional = any token not beginning with '-', across every residue.
-  _pos_scan=$(awk '{ for (i = 1; i <= NF; i++) if ($i !~ /^-/) print $i }' <<<"$_scan_args" | sort -u || true)
+  # Census chokepoint: flag values are not positionals (see _census_args).
+  _pos_scan=$(awk '{ for (i = 1; i <= NF; i++) if ($i !~ /^-/) print $i }' <<<"$_census_args" | sort -u || true)
   if [[ -z "$_pos_scan" ]]; then
     # Flag-only invocation (e.g. `gh pr merge --squash --auto`): no named
     # target, so the merge's object is the session's pushed branch — the

@@ -3,6 +3,7 @@ import {
   lstatSync,
   mkdirSync,
   readdirSync,
+  realpathSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -35,9 +36,12 @@ import { assertWorkspaceNotBeingReaped, beginReapChild, runExclusiveReap } from 
 export { WorkspaceReapError, WorkspaceReapInProgressError };
 export type { ReapFailure, ReapFailureKind, ReapFailureRoot };
 import {
+  canonicalizeRoot,
   workspaceReapRoots,
   type ReapRootLabel,
 } from "./workspace-resolver";
+import { claudeProjectSlug } from "./agent-outer-wrap";
+import { sessionTranscriptDirs } from "./agent-runner-sandbox-config";
 
 // Minimal structural type for the Storage remove path — avoids dragging the
 // full SupabaseClient generic into this FS/git-focused module.
@@ -349,13 +353,81 @@ export async function deleteWorkspace(workspaceId: string): Promise<void> {
   // ONE reap per id at a time, registered synchronously (before the first await) so a provision
   // that arrives a tick later already sees it. A concurrent delete for the same id joins this
   // promise instead of racing its move-aside; the registration is released in `finally`.
-  return runExclusiveReap(id, () => reapWorkspace(id));
+  return runExclusiveReap(id, () => reapWorkspace(id, { tenantArtifacts: false }));
+}
+
+/**
+ * The Art. 17 host-local reap of EVERYTHING this host keeps for a deleted workspace id (#13364,
+ * CTO T1, CLO L7(c)). Called by account-delete (step 3) and by the per-host reconciler
+ * (server/workspace-tree-erasure-reconciler.ts, only through its `reapIfOwnerGone` chokepoint), so
+ * the local path and the cross-host path cannot diverge. It removes, with the same failure
+ * accounting, guards and {@link WorkspaceReapError} as {@link deleteWorkspace}:
+ *   - `<root>/<id>` and its `<id>.orphaned-<ts>` siblings under every raw reap root;
+ *   - for each `sessionTranscriptDirs()` entry `T` and each reap root `R` (raw and canonical), the
+ *     transcript entry `T/<claudeProjectSlug(R/<id>)>` and every `T/<that slug>-*` sibling. Each is a
+ *     DIRECT child of `T` whose name contains the id; a symlink there is unlinked, never followed;
+ *   - every `<root>/.dsar-export-<id>-<uuid>` export temp dir (CTO B-4: the name exists the moment
+ *     `mkdir` succeeds).
+ * A missing entry counts as success; any failure throws (the caller keeps the request open).
+ *
+ * `deleteWorkspace` (tree only) is NOT this function on purpose: repo/disconnect calls it for a LIVE
+ * user, whose transcripts and in-flight export temp dir must survive.
+ */
+export async function reapWorkspaceTenantArtifacts(workspaceId: string): Promise<void> {
+  if (!UUID_RE.test(workspaceId)) {
+    throw new Error("Invalid workspaceId format");
+  }
+  const id = workspaceId.toLowerCase();
+  return runExclusiveReap(id, () => reapWorkspace(id, { tenantArtifacts: true }));
+}
+
+/** Strictly `.dsar-export-<id>-<uuid>` (CTO B-4) for the exact (validated, lowercased) id. */
+function isDsarExportTempOf(id: string, name: string): boolean {
+  const prefix = `.dsar-export-${id}-`;
+  return name.startsWith(prefix) && UUID_RE.test(name.slice(prefix.length));
+}
+
+/**
+ * Transcript entries for `id` directly under transcripts dir `t`: the CLI's project slug of each reap
+ * root's `<root>/<id>` (raw and canonical spellings), exact or followed by `-` (a session cwd below
+ * the tree). Returns the allowed root to guard removal with (the real path of `t`) and the targets.
+ */
+function transcriptTargets(
+  id: string,
+  t: string,
+  roots: readonly string[],
+): { allowed: string; paths: string[] } | null {
+  const st = lstatOrNull(t);
+  if (!st) return null; // ENOENT: nothing kept here
+  const allowed = st.isSymbolicLink() ? realpathSync(t) : t;
+  if (!lstatSync(allowed).isDirectory()) return null;
+  const slugs = new Set<string>();
+  for (const r of roots) {
+    slugs.add(claudeProjectSlug(join(r, id)));
+    try {
+      const canon = canonicalizeRoot(r);
+      if (canon) slugs.add(claudeProjectSlug(join(canon, id)));
+    } catch {
+      // the raw spelling is still covered
+    }
+  }
+  const paths: string[] = [];
+  for (const name of readdirSync(allowed)) {
+    if (!name.includes(id)) continue;
+    for (const slug of slugs) {
+      if (name === slug || name.startsWith(`${slug}-`)) {
+        paths.push(join(allowed, name));
+        break;
+      }
+    }
+  }
+  return { allowed, paths };
 }
 
 /** Overall budget for one deleteWorkspace, across all roots and orphans. */
 export const REAP_DEADLINE_MS = 5 * 60_000;
 
-async function reapWorkspace(id: string): Promise<void> {
+async function reapWorkspace(id: string, opts: { tenantArtifacts: boolean }): Promise<void> {
   const idHash = hashUserId(id);
   const deadline = Date.now() + REAP_DEADLINE_MS;
 
@@ -405,16 +477,38 @@ async function reapWorkspace(id: string): Promise<void> {
   // PROVISION-time move-aside left behind (that caller ignores the outcome, and nothing sweeps
   // a WORKTREE_ROOT orphan). Orphans are listed BEFORE the tree is touched, so the orphan this
   // very call may create stays a reported failure rather than being retried silently.
-  const units: { label: ReapRootLabel; root: string; path: string }[] = [];
+  const units: { label: ReapFailureRoot; root: string; path: string }[] = [];
   for (const { label, root } of roots) {
     try {
       for (const name of readdirSync(root)) {
         if (isOrphanOf(id, name)) units.push({ label, root, path: join(root, name) });
+        else if (opts.tenantArtifacts && isDsarExportTempOf(id, name)) {
+          units.push({ label: "dsar-export", root, path: join(root, name) });
+        }
       }
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") fail(label, "error", err);
     }
     units.push({ label, root, path: join(root, id) });
+  }
+
+  // Session transcripts (CTO T1): direct children of each transcripts dir, keyed by the CLI's
+  // project slug of `<root>/<id>`. A dir that is absent holds nothing (missing entry = success).
+  if (opts.tenantArtifacts) {
+    let transcriptDirs: string[] = [];
+    try {
+      transcriptDirs = sessionTranscriptDirs();
+    } catch (err) {
+      fail("transcripts", "error", err);
+    }
+    for (const t of transcriptDirs) {
+      try {
+        const found = transcriptTargets(id, t, roots.map((r) => r.root));
+        for (const p of found?.paths ?? []) units.push({ label: "transcripts", root: found!.allowed, path: p });
+      } catch (err) {
+        fail("transcripts", "error", err);
+      }
+    }
   }
 
   // Each reap child holds the id until its callback fires, past the hard stop and past this reap

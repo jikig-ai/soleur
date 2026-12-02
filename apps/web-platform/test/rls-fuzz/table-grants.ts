@@ -194,6 +194,11 @@ const INTERNAL: Record<string, string> = {
   // sentinels in the migration carry the same reasons).
   git_data_erasure_pending: "service-role RPC-only erasure ledger (migration 182, #8211): no api-role table privilege, access only via record/claim/resolve SECURITY DEFINER RPCs",
   git_data_erasure_counts: "service-role RPC-only erasure counter (migration 182, #8211): no api-role table privilege, written only by resolve_git_data_erasure_pending",
+  // Migration 195 (#13364): the cross-host workspace-tree erasure ledger, its per-host done rows and its counter. RLS on
+  // with no policy; every api role is revoked and the tables are reached only through service_role-only SECURITY DEFINER RPCs.
+  workspace_tree_erasure_requests: "service-role RPC-only erasure request ledger (migration 195, #13364): no api-role table privilege, access only via record/list/finalize SECURITY DEFINER RPCs",
+  workspace_tree_erasure_done: "service-role RPC-only per-host erasure confirmation (migration 195, #13364): no api-role table privilege, written only by mark_workspace_tree_erasure_done",
+  workspace_tree_erasure_counts: "service-role RPC-only erasure counter (migration 195, #13364): no api-role table privilege, written only by finalize_workspace_tree_erasure",
   // Migration 184 (#12011): the single-use email-code challenge. RLS on, no policy, every api role revoked.
   legal_reauth_event: "service-role RPC-only single-use challenge (migration 184, #12011): no api-role table privilege, reached only via issue/claim/mark SECURITY DEFINER RPCs and record_legal_acceptance",
   // Migration 185 (#12011 PR-D): the acknowledgement marker behind the row_without_event reconciliation. RLS on, no policy, every api role revoked.

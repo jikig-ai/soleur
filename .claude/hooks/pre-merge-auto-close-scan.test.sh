@@ -57,6 +57,15 @@ OPT_NOSCANNER=""  # non-empty -> do not install the scanner in the tmp repo
 OPT_SYSMSG=""     # substring the allow-path systemMessage must contain
 OPT_EXPECT_REF="" # the PR ref (number/branch) the hook must ask gh about
 OPT_NOTICES=""    # expected count of stderr notice lines ("" = do not assert)
+OPT_REASON_ABSENT="" # newline-separated substrings the deny reason must NOT contain
+OPT_LOCAL_BODY="" # non-empty -> the LOCAL feature commit carries THIS message instead of
+                  # the commit body; the PR's commits (served by the stub) keep the commit
+                  # body. Pins that the hook reads the PR being merged, never local HEAD.
+OPT_PR_COMMITS=() # non-empty -> the PR's commit list served by the stub (one element per
+                  # commit message); default is the single commit-body argument.
+OPT_STUB_BLANK="" # non-empty -> replace the gh stub with one that exits 0 and prints nothing
+                  # for every argv (the harness self-check: a success-for-everything stub
+                  # must not satisfy a dirty-branch attribution row).
 OPT_REASON=""     # newline-separated substrings the deny reason must ALL contain
                   # ("" = do not assert). This is the discriminator for WHICH
                   # arm denied — the prose arm and the label gate both emit
@@ -76,7 +85,7 @@ make_work_dir() {
   git -C "$tmp" commit -q --allow-empty -m "base"
   git -C "$tmp" update-ref refs/remotes/origin/main HEAD            # origin/main = base
   git -C "$tmp" remote add origin "git@github.com:acme/repo.git"
-  git -C "$tmp" commit -q --allow-empty -m "$body"                  # feature commit
+  git -C "$tmp" commit -q --allow-empty -m "${OPT_LOCAL_BODY:-$body}"  # feature commit
   if [[ -z "$OPT_NOSCANNER" ]]; then
     mkdir -p "$tmp/plugins/soleur/skills/ship/scripts"
     cp "$SCANNER" "$tmp/plugins/soleur/skills/ship/scripts/auto-close-scan.sh"
@@ -88,6 +97,13 @@ make_work_dir() {
   printf '%s\n' "$pr_body"   > "$tmp/.binstub/pr-body.txt"
   printf '%s\n' "$OPT_TITLE" > "$tmp/.binstub/pr-title.txt"
   printf '%s'   "$OPT_MODE"  > "$tmp/.binstub/gh-mode"
+  # The PR's commit list, shaped as gh serves it: messageHeadline is the first line,
+  # messageBody the remainder with its leading blank line(s) removed.
+  local -a _commits=("$body")
+  (( ${#OPT_PR_COMMITS[@]} > 0 )) && _commits=("${OPT_PR_COMMITS[@]}")
+  jq -n '[$ARGS.positional[] | split("\n") as $l
+          | {messageHeadline: $l[0], messageBody: ($l[1:] | join("\n") | sub("^\n+"; ""))}]' \
+    --args "${_commits[@]}" > "$tmp/.binstub/pr-commits.json"
   : > "$tmp/.binstub/follow-through.txt"
   : > "$tmp/.binstub/closed.txt"
   local n
@@ -133,15 +149,27 @@ case "${1:-}:${2:-}" in
     if [[ "$MODE" == "nopr" ]]; then
       echo 'no pull requests found for branch "feat-x"' >&2; exit 1
     fi
-    # Honor the requested --json fields. gh emits one line per field in the
-    # order the --jq expression lists them, so a hook that stops asking for
-    # `title` genuinely loses the title line — the stub MUST reproduce that, or
-    # dropping the title surface is invisible to the suite (the #6775 class).
-    _fields=""
-    _prev=""
-    for _a in "$@"; do [[ "$_prev" == "--json" ]] && _fields="$_a"; _prev="$_a"; done
-    [[ ",$_fields," == *",title,"* ]] && { cat "$STUB_DIR/pr-title.txt" 2>/dev/null || true; }
-    [[ ",$_fields," == *",body,"* ]]  && { cat "$STUB_DIR/pr-body.txt" 2>/dev/null || true; }
+    # Honor the requested --json fields: the object carries ONLY the keys the
+    # hook asked for, so a hook that stops asking for `title` (or `commits`)
+    # genuinely loses that surface — the stub MUST reproduce that, or dropping a
+    # surface is invisible to the suite (the #6775 class). A `--jq` expression is
+    # applied with real jq, exactly as gh applies it.
+    _fields=""; _jqx=""; _prev=""
+    for _a in "$@"; do
+      [[ "$_prev" == "--json" ]] && _fields="$_a"
+      [[ "$_prev" == "--jq" ]] && _jqx="$_a"
+      _prev="$_a"
+    done
+    _commits_file="$STUB_DIR/pr-commits.json"
+    # nocommits: the PR reports an empty list. commitsmissing: the key is absent
+    # even when asked for (a truncated/partial response).
+    [[ "$MODE" == "nocommits" ]] && { echo '[]' > "$STUB_DIR/empty-commits.json"; _commits_file="$STUB_DIR/empty-commits.json"; }
+    _json=$(jq -n --rawfile t "$STUB_DIR/pr-title.txt" --rawfile b "$STUB_DIR/pr-body.txt" \
+              --slurpfile c "$_commits_file" --arg f "$_fields" --arg mode "$MODE" '
+      {title: ($t | sub("\n$"; "")), body: ($b | sub("\n$"; "")), commits: $c[0]}
+      | if $mode == "commitsmissing" then del(.commits) else . end
+      | with_entries(select(.key as $k | ($f | split(",") | index($k)) != null))')
+    if [[ -n "$_jqx" ]]; then jq -r "$_jqx" <<<"$_json"; else printf '%s\n' "$_json"; fi
     ;;
   issue:view)
     if [[ "$MODE" == "ghfail" ]]; then
@@ -163,6 +191,11 @@ case "${1:-}:${2:-}" in
 esac
 exit 0
 STUB
+  if [[ -n "$OPT_STUB_BLANK" ]]; then
+    # Self-check stub: success with no output for every argv. "$@" is named so the
+    # argv-fidelity lint sees a dispatching stub; it deliberately answers nothing.
+    printf '#!/usr/bin/env bash\n: "$@"\nexit 0\n' > "$tmp/.binstub/gh"
+  fi
   chmod +x "$tmp/.binstub/gh"
   echo "$tmp"
 }
@@ -222,10 +255,20 @@ run_case() {
       }
     done <<< "$OPT_REASON"
   fi
+  if [[ -n "$OPT_REASON_ABSENT" ]]; then
+    local banned
+    while IFS= read -r banned; do
+      [[ -n "$banned" ]] || continue
+      if grep -qF -- "$banned" <<<"$reason"; then
+        ok=0; detail="${detail:+$detail; }deny reason still contains '$banned'"
+      fi
+    done <<< "$OPT_REASON_ABSENT"
+  fi
 
   OPT_ACK=""; OPT_FTACK=""; OPT_MODE="ok"; OPT_FT=""; OPT_TITLE=""; OPT_CLOSED=""
   OPT_SUBDIR=""; OPT_NOSCANNER=""; OPT_NOTICES=""; OPT_REASON=""
-  OPT_SYSMSG=""; OPT_EXPECT_REF=""
+  OPT_SYSMSG=""; OPT_EXPECT_REF=""; OPT_REASON_ABSENT=""; OPT_LOCAL_BODY=""
+  OPT_PR_COMMITS=(); OPT_STUB_BLANK=""
 
   if [[ "$ok" == 1 ]]; then
     PASS=$((PASS+1)); echo "PASS: $name ($decision)"
