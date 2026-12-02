@@ -406,17 +406,19 @@ Live standing alarms over this source:
   twice: incident 1045365287 (#11869, 2026-11-02) and incident 1051496324 (#12726, open from the
   2026-11-13 re-arm while 2 to 3 object rows arrived in every window). **The zero-fill mechanism is an
   INFERENCE**, as for `egress_gw_probe_silent`. A throwaway canary alert,
-  `soleur-inngest-cutover-flip-silent-canary-prd`, runs the same query against a host no machine has and
-  is expected to stay open: its incident and its mirror issue are expected, so do not resolve or close
-  them. If it never fires (its alert live, unpaused and older than 20 minutes, with no incident), the
-  evaluator cannot evaluate this predicate shape: keep this alert armed, build the heartbeat poller
-  (#12190) next, and rely on the LUKS key-probe deadman meanwhile; never revert. The canary-removal PR
-  (tracker #12878) opens at the first of: the first tracker read at or after apply +4 h showing the canary
-  incident exists; the +25 min read showing it absent after more than 20 minutes live and unpaused; or
-  apply +24 h, whatever the read shows. No production incident since the apply floor, 1051496324
-  resolved, this alert unpaused at `higher_than 0` and object rows present gate closing #12726 and
-  #12878, not the removal; a canary incident that recovered is a finding for #12190 that blocks closing
-  #12726. An evaluator error also reads 0 (a quiet failure here; the residual and its compensating
+  `soleur-inngest-cutover-flip-silent-canary-prd` (#12726), ran the same query against a host no machine
+  has. PR 12865 added it and run 44427650696 (push of PR 12704) first applied it: its Terraform apply step
+  succeeded 2026-11-19T00:17:32Z-00:17:37Z, and the run went red later, at the deploy-status probe. The
+  vendor alert `created_at` is 2026-11-19T00:17:34Z; incident 1054716397 `started_at` 2026-11-19T00:14:59Z
+  precedes it (cause unmeasured, consistent with window back-dating). The incident was still open,
+  `resolved_at` null, at the one read on 2026-11-30. That the evaluator delivered a non-zero value for this
+  predicate shape is an INFERENCE; the discriminating control is the production alert, inverted in the same
+  apply, which had opened no incident at the one read on 2026-11-30. One incident does not show
+  continued evaluation.
+  PR 13218 (tracker #12878) removed it from the config; the retirement record and the recovery are in the
+  silence-alert bullet of [`inngest-server.md`](./inngest-server.md). Until the destroy is applied its
+  incident stays open: do not resolve it or close its mirror issue by hand. No live positive control
+  remains. An evaluator error also reads 0 (a quiet failure here; the residual and its compensating
   controls are in the resource comment).
   An open incident does not by itself mean the unit is silent; read the rows first. Object rows from
   `soleur-inngest-prd` in the last 15 minutes mean a false positive: the response is the poller (#12190),

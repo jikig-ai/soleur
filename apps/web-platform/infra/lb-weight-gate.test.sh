@@ -75,6 +75,15 @@ run_with_def() {
 pass() { echo "  PASS: $1"; PASS=$((PASS + 1)); TOTAL=$((TOTAL + 1)); }
 fail() { echo "  FAIL: $1 (rc=${GATE_RC})"; FAIL=$((FAIL + 1)); TOTAL=$((TOTAL + 1)); }
 
+# INSTRUMENT SELF-TEST (#12659): drive both verdict helpers once; refuse to continue unless all three counters moved.
+ST="$PASS $FAIL $TOTAL"
+{ pass "self-test"; GATE_RC="${GATE_RC:-0}" fail "self-test"; } > /dev/null 2>&1
+if [[ "$PASS $FAIL $TOTAL" != "1 1 2" || "$ST" != "0 0 0" ]]; then
+  printf 'GUARD FAIL: INSTRUMENT BROKEN: self-test left PASS FAIL TOTAL = %s (from %s), expected 1 1 2 (from 0 0 0)\n' "$PASS $FAIL $TOTAL" "$ST" >&2
+  exit 2
+fi
+PASS=0; FAIL=0; TOTAL=0
+
 assert_zero()    { if [[ "$GATE_RC" -eq 0 ]]; then pass "$1"; else fail "$1"; fi; }
 assert_nonzero() { if [[ "$GATE_RC" -ne 0 ]]; then pass "$1"; else fail "$1"; fi; }
 assert_stdout_contains() {
@@ -703,6 +712,14 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 WF="$REPO_ROOT/.github/workflows/cf-lb-overlay.yml"
 c4_ok()  { PASS=$((PASS + 1)); TOTAL=$((TOTAL + 1)); echo "  PASS: $1"; }
 c4_bad() { FAIL=$((FAIL + 1)); TOTAL=$((TOTAL + 1)); echo "  FAIL: $1"; }
+# Self-test of c4_ok/c4_bad (#12659): they move the counters themselves, so the pass/fail self-test cannot see them.
+ST="$PASS $FAIL $TOTAL"; ST_WANT="$((PASS + 1)) $((FAIL + 1)) $((TOTAL + 2))"
+{ c4_ok "self-test"; c4_bad "self-test"; } > /dev/null
+if [[ "$PASS $FAIL $TOTAL" != "$ST_WANT" ]]; then
+  printf 'GUARD FAIL: INSTRUMENT BROKEN: c4 self-test left PASS FAIL TOTAL = %s, expected %s\n' "$PASS $FAIL $TOTAL" "$ST_WANT" >&2
+  exit 2
+fi
+read -r PASS FAIL TOTAL <<<"$ST"
 c4_assert() { # $1=desc $2=0|1 (1 = condition holds)
   if [[ "$2" == "1" ]]; then c4_ok "$1"; else c4_bad "$1"; fi
 }
@@ -2094,6 +2111,13 @@ sk_check "R8 executed: a grade_text line that is not verdict-shaped and a malfor
 sec_close
 
 # --- Minimum-cardinality guard (an empty loop must not GREEN with zero coverage) ---
+# Accounting identity (#12659, ADR-193 section 4: before the floor). The FAIL test below reads FAIL alone, so a helper
+# that counts a case and drops its verdict would print FAIL and still exit 0. A helper that drops both is caught by the
+# self-tests above and by the floor, not here: TOTAL moves inside the helpers.
+if [[ $((PASS + FAIL)) -ne "$TOTAL" ]]; then
+  printf 'GUARD FAIL: accounting: PASS + FAIL = %d != TOTAL %d (a verdict helper stopped counting)\n' "$((PASS + FAIL))" "$TOTAL" >&2
+  exit 2
+fi
 # #12910 Guard 1: +27 (G1-1..G1-8, the six malformed SOLEUR_WEB_HOSTS shapes, the must-PASS three-key row, the G1-2 mutant).
 MIN_CASES=685 # 330 -> 658 (#12849 §SK rows, #12934 review fixes and fix rounds) + 27 (#12910 Guard 1); summed at the #12918 merge, measured
 echo ""

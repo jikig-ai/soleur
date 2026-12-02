@@ -6283,6 +6283,9 @@ if want_scripts; then
   # #13198: exit-code and wording harness for the legacy Cloudflare account's final-charge reminder (notify-only;
   # exits 5, 78 under xtrace, never 0 or 1). Registered explicitly (orphan-suite class above).
   run_suite "scripts/legacy-cf-final-charge-13198" bash scripts/followthroughs/legacy-cf-final-charge-13198.test.sh
+  # #12911: exit-code harness for the Sentry uptime billing re-read (its exit 0 closes #12911, so every failed
+  # read must stay non-zero). Registered explicitly (orphan-suite class above).
+  run_suite "scripts/sentry-uptime-billing-12911" bash scripts/followthroughs/sentry-uptime-billing-12911.test.sh
   # #12008: exit-code harness for the host kernel cadence probe (notify-only; exits 2, 3 or 5, never 0 or 1).
   # Registered explicitly (orphan-suite class above); an unknown row read as within-cadence would turn the
   # tracker's all-clear into a false assurance about host patching.
@@ -7343,11 +7346,17 @@ if want_scripts; then
   # #12626: exit-code harness for the scheduled main-health-monitor mutation-leg confirmation probe
   # (>=2 post-merge soleur-ai[bot] workflow_dispatch runs, each carrying all three
   # test-webplat-mutations legs green). Registered EXPLICITLY
-  # (scripts/followthroughs/*.test.sh is not in SUITE_GLOBS). Seated at the block tail: the G2-anchor
+  # (scripts/followthroughs/*.test.sh is not in SUITE_GLOBS). Seated near the block tail: the G2-anchor
   # grammar admits no anchor after a `python3 -I` argv, so the -live line below must stay last.
   # Its exit code decides whether the sweeper closes the #12626 follow-through tracker, so a
   # vacuous PASS must redden CI.
   run_suite "scripts/followthroughs/main-health-monitor-mutations-12626" bash scripts/followthroughs/main-health-monitor-mutations-12626.test.sh
+  # #9172: exit-code harness for the notify-only archive-kb-staged-rename-9136 probe (5 = ACTION
+  # REQUIRED, 2 = NOT YET, 3 = CANNOT ESTABLISH, 78 = xtrace; never 0 or 1, which would close the
+  # tracker or read as FAIL). Explicit because scripts/followthroughs/*.test.sh is not in SUITE_GLOBS;
+  # seated just above the -live line, which must stay last. Its manifest rows come from the shard
+  # regeneration.
+  run_suite "scripts/followthroughs/archive-kb-staged-rename-9136" bash scripts/followthroughs/archive-kb-staged-rename-9136.test.sh
   run_suite "scripts/lint-cve-safe-status-live" python3 -I scripts/lint-cve-safe-status.py
   
 fi

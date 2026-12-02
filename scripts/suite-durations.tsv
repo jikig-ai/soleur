@@ -1,8 +1,8 @@
 # suite-durations.tsv — aggregated per-suite durations (ADR-240 amd.)
 # group=light
 # generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
-# default-weight-ms=1535
-# generated-at=2026-12-01T08:12:08Z
+# default-weight-ms=1539
+# generated-at=2026-12-02T02:50:54Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=d8179c4f4c389f9b127336b4cfec95e3c6ae7c68bd15595190cb508650edfd52
 .claude/hooks/agent-token-tee.test.sh	6648	measured
@@ -262,6 +262,7 @@ plugins/soleur/test/issue-flow-measure.test.sh	89	measured
 plugins/soleur/test/kb-caches-untracked.test.sh	65	measured
 plugins/soleur/test/kb-search-lockstep.test.sh	9	measured
 plugins/soleur/test/kb-search-support-path.test.sh	40	measured
+plugins/soleur/test/kb-semantic-guards.test.sh	1539	floor
 plugins/soleur/test/lane-frontmatter.test.sh	29	measured
 plugins/soleur/test/lefthook-bun-test-merge-skip.test.sh	56	measured
 plugins/soleur/test/lefthook-typecheck-heap.test.sh	52	measured
@@ -439,6 +440,7 @@ scripts/followthrough-exec-bit	17	measured
 scripts/followthrough-predicate-parity	3295	measured
 scripts/followthrough-varq-ban	90641	measured
 scripts/followthrough-varq-ban-live	2466	measured
+scripts/followthroughs/archive-kb-staged-rename-9136	1539	floor
 scripts/followthroughs/ci-push-dedupe-soak-9512	70564	measured
 scripts/followthroughs/discord-blog-webhook-fallback	363	measured
 scripts/followthroughs/dispatch-recovery-sweeper-11211	50327	measured
@@ -617,6 +619,7 @@ scripts/secret-scan-smoke-gate	10620	measured
 scripts/send-failed-alert-probe-8097	1829	measured
 scripts/sentry-issue	254	measured
 scripts/sentry-issue-discover	238	measured
+scripts/sentry-uptime-billing-12911	1539	floor
 scripts/ship-incident-pir-gate-mutations	1685	measured
 scripts/ship-merge-mergebase-verdict-8151	172	measured
 scripts/skill-freshness-aggregate	458	measured
