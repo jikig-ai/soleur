@@ -3,7 +3,7 @@
 # runbook, against the tools it tells an agent to run (CTO rulings D3, D4, D5, 2026-11-19; Q2, 2026-12-01).
 # History: R4 and R7-R17 read bootstrap.sh, the job and state-forget scripts and the gate library; the Phase 5 cleanup PR deleted them with those files.
 # R2, R3 and R18 (the Phase 3 reopen step, its reviewed text and the migration-job prose) were dropped at #13300 (CTO ruling R5-D3, 2026-12-02).
-# The backup-object order and the R2 list fallback were amended per CTO ruling 7344979401 item 2 (2026-12-02).
+# The backup-object order was amended, and the R2 list fallback added, per CTO ruling 7344979401 item 2 (2026-12-02).
 #
 # PROPERTIES (each row is a function over a runbook path, so a mutant copy can be fed to it):
 #   R1 (D4) no line runs `terraform state push`: the full revert is withdrawn, the backup is DR
@@ -12,12 +12,16 @@
 #      (`probe=<phase> verdict=pass`), and the withdrawn `verdict=authorized` / "plus a live
 #      connector" wording is gone;
 #   R6 the agent-never-approves-its-own-environment line and the revoke read-back are present;
+#   R19 no line in the file names a bulk, recursive or body-reading object command (s3 rm, s3 cp s3:,
+#      delete-objects, --recursive, rclone delete/purge, get-object; case-insensitive);
 #   P5 (Guard 2, Q2/Q3, CTO R6/R7 2026-12-02) every Phase 5 correction's rule sentence is present
 #      (P5_NEEDLES); the safety-critical Phase 5 items are each pinned WHOLE (P5_BULLET_*), so a
 #      contradicting clause cannot stand beside a kept needle; no Phase 5 line carries a denied
-#      phrase (P5_DENY: a glob, recursive or body-reading backup delete, an R2 Paid cancel); the
+#      phrase (P5_DENY: a glob, recursive or body-reading backup delete, an R2 Paid cancel, the withdrawn
+#      backup-order wording); the
 #      Phase 5 items keep the document order legacy objects < backup objects < Pages project (the
-#      held LB and alert deletes may run after the backups, which the backup item names); the status banner never
+#      held LB and alert deletes may run after the backups, which the backup item names); the status
+#      banner never
 #      says "all complete"; the frontmatter no longer carries the in-progress trigger.
 #
 # MUTATIONS (each proven to land, then must turn its row RED):
@@ -27,6 +31,7 @@
 #   M1b remove the `## Halt` heading                           -> R1
 #   M5 reintroduce `verdict=authorized`                        -> R5
 #   M6a the self-approval line says the agent may approve; M6b the read-back expects `true` -> R6
+#   M19-1..4 an object command (s3 rm, delete-objects, rclone purge, an upper-case get-object) appended -> R19
 #   N1-Nn remove each P5 needle in turn (generated, one per needle) -> P5; P5-gut guts a
 #      correction's body under its kept lead-in; W1-Wn append a contradicting line to each pinned
 #      bullet (generated; every needle kept) and P5-CONTRA lifts the R2 Paid hold inline -> P5 bullets;
@@ -65,6 +70,10 @@ row_r5() {
 row_r6() {
   grep -qF '**The agent never approves its own environment gate.**' "$1" \
     && grep -qF 'Expected: `.success` is `false`' "$1"
+}
+# R19: no line anywhere names a bulk, recursive or body-reading object command (the backup state holds keys).
+row_r19() {
+  ! grep -qiE 's3 rm|s3 cp s3:|delete-objects|--recursive|rclone (delete|purge)|get-object' "$1"
 }
 
 # Prose wraps at ~120 columns, so a phrase is matched on a JOINED copy (newlines and runs of spaces
@@ -109,6 +118,7 @@ P5_NEEDLES=(
   'own go whose text names the legacy account id `4d5ba6f0…` and states the deletion may release `soleur-docs.pages.dev`; never while bradley/nora still serve the old `www` CNAME to it'
   'Precondition for the repo-secret delete: `git grep -nE '"'"'secrets\.CF_API_TOKEN([^_A-Za-z0-9]|$)'"'"' -- .github` prints nothing'
   'Precondition for the Doppler deletes: `git grep -l -e CF_ZONE_ID_PREV -e CF_ACCOUNT_ID_PREV -- '"'"':!knowledge-base'"'"' '"'"':!tests/scripts/test-cf-account-migration-runbook.sh'"'"'` prints nothing'
+  'Phase 5'"'"'s backup item deletes each object under the `pre-cf-account-migration-` prefix by exact Key and VersionId (by exact Key alone when the read used the `list-objects-v2` fallback), after a metadata-only read.'
   '#12983 re-mints that repo secret as a Load Balancing read token (`cf-lb-a-record-gaplessness-verify.md` step 7), so it is not a migration leftover while that runbook uses it.'
   '## Halt Historical: `cf-account-migrate.yml` and the gate library were deleted in the Phase 5 cleanup PR; these commands fail if run. For a live incident on this root, use `apply-web-platform-infra.yml` with `apply_target=manual-rerun` and the `[skip-web-platform-apply]` / revert-PR paths.'
   'only the tunnel phase'"'"'s plan ever passed `-var=cf_migration_import_app=true`, and the Phase 5 cleanup deleted that variable with the migration workflow.'
@@ -200,10 +210,11 @@ echo "== the runbook =="
 row_r1 "$RUNBOOK"; check "R1 no terraform state push line; a Halt section exists (D4)" $?
 row_r5 "$RUNBOOK"; check "R5 the expected probe verdict is the tool's; withdrawn wording gone" $?
 row_r6 "$RUNBOOK"; check "R6 no self-approval line and the revoke read-back are present" $?
+row_r19 "$RUNBOOK"; check "R19 no line names a bulk, recursive or body-reading object command" $?
 row_p5 "$RUNBOOK"; check "P5 every Phase 5 correction's rule sentence is present (${#P5_NEEDLES[@]} needles, Q2/Q3/Q15, R6/R7)" $?
 row_p5_bullets "$RUNBOOK"; check "P5 the ${#P5_BULLET_LEADS[@]} safety-critical Phase 5 items match their pinned text whole" $?
 row_p5_deny "$RUNBOOK"; check "P5 no Phase 5 line carries a denied phrase (${#P5_DENY[@]} phrases)" $?
-row_p5_order "$RUNBOOK"; check "P5 order: legacy-account objects, then backup objects, then the Pages project" $?
+row_p5_order "$RUNBOOK"; check "P5 document order: legacy-account objects, then backup objects, then the Pages project" $?
 row_p5_banner "$RUNBOOK"; check "P5 the status banner is present and never says all complete (Q3)" $?
 row_p5_frontmatter "$RUNBOOK"; check "P5 the frontmatter has triggers and no in-progress trigger (Q3)" $?
 
@@ -252,6 +263,12 @@ s{Expected: `\.success` is `false`}{Expected: `.success` is `true`}
 PERL
   expect_red "M6b (the revoke read-back expects success=true)" row_r6 "$SB/m6b.md"
 fi
+# M19-1..4: a bulk, recursive or body-reading object command added anywhere in the file -> R19.
+i=0
+for k in 'aws s3 rm s3://bucket/web-platform/backups/' 'aws s3api delete-objects --bucket b' 'rclone purge r2:bucket/web-platform/backups' 'aws s3api GET-OBJECT --key k out'; do
+  i=$((i + 1)); f="$SB/m19_$i.md"; cp "$RUNBOOK" "$f"; printf '%s\n' "$k" >>"$f"
+  expect_red "M19-$i (an object command added: ${k:0:30})" row_r19 "$f"
+done
 # N1..Nn: removing any one P5 needle turns P5 red (generated: a new needle cannot ship without its mutant).
 i=0; HALT_STOP_MUTANT=""
 for k in "${P5_NEEDLES[@]}"; do
