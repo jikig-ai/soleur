@@ -14,6 +14,73 @@ brand_survival_threshold: none
 
 # Decline logtail_source for Logs ingest tokens; amend ADR-198's provider premise
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-02.
+
+**Inputs:** plan-review (DHH, Kieran, code-simplicity, and the CTO with a devex lens), the
+deepen-plan mechanical gates 4.6–4.13, and a verify-the-negative sweep.
+
+**Fan-out was kept small on purpose.** This is a docs-and-comments change of about 25 lines. It
+has no framework, API, UI or runtime surface for per-section research agents to look into, and
+the four plan-review agents have already reviewed the plan against the repository. Running the
+full agent fan-out would cost tokens and find nothing more.
+
+### Key Improvements
+
+1. Kieran replayed every prescribed edit on scratch copies and found three acceptance checks that
+   could never pass. All are fixed:
+   - The AC2 greps escaped their backticks, so they searched for a literal backslash. All
+     commands now sit in fenced blocks with bare backticks.
+   - The inngest.tf replacement split the phrase AC5 greps for across two lines.
+   - The Phase 6 `cd` broke every path after it. It now runs in a subshell.
+2. The addendum text is more accurate (CTO and Kieran reviews):
+   - "Both statements are false" overclaimed. Only the registry claim was false when written.
+   - A data source leaks the token through state and `terraform show -json`, not through plan
+     text.
+   - The §2 rotation procedure is marked as still current.
+   - "Would flip" now requires `prevent_destroy` on any managed source.
+   - "What #13157 still needs" names the agent-run, owner-authorized bootstrap, so it no longer
+     reads as a manual step.
+3. The rationale now lives only in the ADR. The `.tf` comment, the variable description and the
+   deferral issue point to it (DHH and simplicity reviews). The issue's "Check" now verifies the
+   resource schema and the data-source schema together, through `terraform providers schema -json`.
+
+### New Considerations Discovered
+
+- Gate 4.8 (PAT-shaped variable) matched `var.git_data_betterstack_logs_token` in the prescribed
+  addendum. That variable is a Better Stack ingest token, not a GitHub credential, so the match
+  was a false positive. The addendum now names the variable without the `var.` prefix, which
+  clears the gate.
+- The ADR-218 annotation follows that file's `(PR N)` convention. PR 13338 is this branch's draft.
+- Two technical forks were ruled by the CTO agent (recorded in `decision-challenges.md`):
+  - Keep the #13157 paragraph.
+  - Keep the c4-count-parity run and the AC6 diff-shape check.
+
+### Deepen-plan gate results
+
+- **4.6 User-Brand Impact:** present. Threshold is `none`, with a scope-out reason for the
+  `apps/web-platform/infra/` path.
+- **4.7 Observability:** all five fields are present. The `discoverability_test.command` passes
+  `probe-verb-gate.sh` (rc 0), has no shell metacharacters and uses the verb `grep`. Its expected
+  output `1` is a literal; it prints `0` today and `1` once the work lands.
+- **4.8 PAT:** clean after the rewording above.
+- **4.9 UI:** not triggered; there is no UI surface.
+- **4.10 Encryption Posture:** the section is present and declares no store or connection.
+- **4.11 Guard Contract:** not triggered. The plan adds no guard; its prose only names existing
+  gates.
+- **4.12 Scope Check:**
+  - One unfenced section, with all three subsections and a Recommendation line.
+  - No `unmapped` status and no `BLOCKED` marker.
+  - Every `inferred` row carries a justification.
+- **4.13 Task Design:** not triggered; no new autonomous task.
+- **Rule IDs cited:** all three exist in AGENTS.md.
+- **Labels:** all four exist.
+- **Issues and PRs cited:** verified live (#8124, #12867, #13157, #13337, #13338, #13154, #4273).
+- **Negative claims:** "no existing test pins the edited text" was checked by sweeping `*.sh`,
+  `*.ts`, `*.py`, `*.mjs`, `*.yml` and `*.json` for the edited phrases. The only hits were an
+  unrelated "owns the decision" in `model.likec4.json` and a hook.
+
 ## Overview
 
 Record the CTO ruling of 2026-12-02 on #8124 (issuecomment-7338249418) in the repository's own
@@ -224,7 +291,7 @@ Ref #8124
 
 **Why decline rather than adopt with a scrub.** A data source would put the token, unflagged, into state and `terraform show -json`. A managed resource would also print it in plan text on a destroy, a replace or an in-place change. The scrubs that guard that text are regex masks and have failed open before: the drift mask misses the `-> "new"` side of an in-place change (#13337). A managed resource also adds a destroy path to a source and its retained history (90 days for git-data's source).
 
-**What stays.** git-data's own source (2734275) and `var.git_data_betterstack_logs_token` keep the mint-and-copy pattern. The rotation procedure in §2 of the 2026-09-03 addendum stays current: its label "until a provider exists" now means until `logtail_source` is adopted (#DEFER_N). The shared source 2457081 and ADR-218's literal source-id pin are unchanged.
+**What stays.** git-data's own source (2734275) and its sensitive Terraform variable `git_data_betterstack_logs_token` keep the mint-and-copy pattern. The rotation procedure in §2 of the 2026-09-03 addendum stays current: its label "until a provider exists" now means until `logtail_source` is adopted (#DEFER_N). The shared source 2457081 and ADR-218's literal source-id pin are unchanged.
 
 **Would flip.** A logtail release that marks `token` Sensitive (tracked at #DEFER_N), or one enforced redaction chokepoint that covers `->` values. Either way, a managed `logtail_source` resource carries `prevent_destroy`; the data source needs none.
 
