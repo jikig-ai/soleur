@@ -202,7 +202,7 @@ real bastion, the PR and its commits say `Ref #12879`, not a closing keyword. Th
 ## Addendum — 2026-11-29 (#13113, the heartbeat)
 
 The bastion gets a Better Stack heartbeat, `soleur-bastion-prd`. Status: adopting, until the monitor
-is armed (runbook D4). It is built in one PR and delivered in owner-gated steps after it merges. The plan is `knowledge-base/project/plans/2026-11-29-feat-bastion-better-stack-heartbeat-plan.md`.
+is armed (runbook D4). It is built in one PR and delivered in owner-gated steps after it merges. The plan is `knowledge-base/project/plans/archive/20261202-093516-2026-11-29-feat-bastion-better-stack-heartbeat-plan.md`.
 
 - **The monitor is not a bastion resource.** `betteruptime_heartbeat.bastion` lives in `uptime-alerts.tf`. The per-merge
   apply creates it, paused. `bastion-resources.txt` is not widened: the monitor's URL is read by the bastion's user data,
