@@ -80,9 +80,10 @@ function zotConfig(): any {
   return JSON.parse(body.join("\n").replace(/\$\{[a-z_]+\}/g, "x"));
 }
 
-// zot's repository globs: `**` crosses `/`, `*` does not.
+// zot's repository globs: `**` crosses `/`, `*` does not, and every other character is literal.
+// zot's `?` and `[...]` are not modelled (no repository glob in the zot config uses them).
 function globMatches(glob: string, repo: string): boolean {
-  const esc = (part: string) => part.replace(/[.+^$()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*");
+  const esc = (part: string) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*");
   const re = glob.split("**").map(esc).join(".*");
   return new RegExp(`^${re}$`).test(repo);
 }
@@ -111,6 +112,11 @@ describe("Guard 1 helper — globMatches follows zot's repository globs", () => 
       ["a+b", "aab", false],
       ["x/**/y", "x/a/b/y", true],
       ["x/*/y", "x/a/b/y", false],
+      ["a?b", "b", false],
+      ["a?b", "a?b", true],
+      ["a{2}", "aa", false],
+      ["iron-proxy", "jikig-ai/iron-proxy", false],
+      ["*/x", "a/b/x", false],
     ];
     for (const [glob, repo, want] of rows) expect(globMatches(glob, repo), `${glob} ~ ${repo}`).toBe(want);
   });
@@ -408,10 +414,12 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
   });
 
   it("a token that could break out of the curl config line is refused before any request", () => {
-    for (const bad of ['tok"\nurl = "https://x.example', "tok en", "tok\nheader = x", 'tok"x', "tok\\x", "tok-x"]) {
+    for (const bad of ['zq9"\nurl = "https://x.example', "zq9 en", "zq9\nheader = x", 'zq9"x', "zq9\\x", "zq9-x"]) {
       const r = run("mirror", "assert_ghcr_private", [PRIVATE], "iron-proxy", bad);
       expect([r.rc, r.calls], JSON.stringify(bad)).toEqual([1, 0]);
       expect(r.stderr).toContain("unexpected shape");
+      expect(r.stderr).toContain("gh auth token");
+      expect(r.stderr, "the refused token never reaches the log").not.toContain("zq9");
       expect(r.stdin).toBe("");
     }
   });

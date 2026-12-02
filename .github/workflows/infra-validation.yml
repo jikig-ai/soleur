@@ -293,8 +293,8 @@ on:
       # literal skip-docker-login, so every caller must trip it when edited alone; the suite
       # asserts each EXPECTED_CALLERS member matches a path here. The image mirror workflow is
       # matched by a glob: a literal name would put this file on the image-pin guard's reviewed
-      # list (Guard 3), which DPIA section 14 item 3 enumerates and which is kept to the files
-      # that cannot avoid the name (the PR fan-out ledger is one: its rows are exact basenames).
+      # list (Guard 3), whose categories DPIA section 14 item 3 enumerates; CI wiring is not one
+      # of them (the PR fan-out ledger is, by name: its rows are exact basenames).
       - ".github/workflows/build-inngest-config-bundle.yml"
       - ".github/workflows/iron-*-image-mirror.yml"
       - ".github/workflows/reusable-release.yml"

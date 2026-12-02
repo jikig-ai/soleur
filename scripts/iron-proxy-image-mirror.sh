@@ -102,7 +102,7 @@ ghcr_visibility() {
   [[ -n "${GITHUB_TOKEN:-}" ]] || fail visibility "GITHUB_TOKEN is not set"
   # The token is written into a curl config line, where a quote or newline would start a second
   # directive (scripts/lib/bearer-curl.sh exists for that reason). GitHub tokens are [A-Za-z0-9_].
-  [[ "$GITHUB_TOKEN" =~ ^[A-Za-z0-9_]+$ ]] || fail visibility "GITHUB_TOKEN has an unexpected shape (expected [A-Za-z0-9_]+); not sent"
+  [[ "$GITHUB_TOKEN" =~ ^[A-Za-z0-9_]+$ ]] || fail visibility "GITHUB_TOKEN has an unexpected shape (expected [A-Za-z0-9_]+); not sent. Export a GitHub token with no quotes or whitespace (gh auth token, or the workflow's secrets.GITHUB_TOKEN)"
   out="$(curl --disable --noproxy '*' --proto '=https' -m 30 -sS -w '\n%{http_code}' --config - \
     "https://api.github.com/orgs/${org}/packages/container/${package}" \
     < <(printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/vnd.github+json"\n' "$GITHUB_TOKEN"))" \

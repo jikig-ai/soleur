@@ -519,6 +519,13 @@ AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS=(
   "plugins/soleur/skills/operator-digest/assets/operator-digest.workflow.yml"  # claude-pin-lockstep.test.ts › DIGEST_ASSET
   "plugins/soleur/skills/constraint-scaffold/references/fix-constraints-stage-a.template"  # claude-pin-lockstep.test.ts › TEMPLATE
   ".github/workflows/cla-evidence.yml"  # cla-evidence/concurrency-group.test.ts › source
+  # test/infra/<image>-pin.test.ts › ENGINE and WORKFLOW. Globs, not literals: a
+  # literal spelling of the image name here would join that test's closed
+  # no-reference allowlist. Its git-grep walk over every tracked file is not
+  # declared, for the same reason as discover() above; CI's bundle run catches it.
+  # Each glob also matches the zot image mirror's own file, a harmless widening.
+  "glob:scripts/*-image-mirror.sh"
+  "glob:.github/workflows/*-image-mirror.yml"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
