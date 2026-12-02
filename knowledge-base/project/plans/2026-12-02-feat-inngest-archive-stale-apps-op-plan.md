@@ -19,6 +19,34 @@ Ref #12742 (not Closes: the issue stays open for the owner's dispatch, the measu
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed). (No `spec.md` exists for this branch.)
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-02
+**Sections enhanced:** 7 (hook script, hook entry, orchestrator, Observability, Encryption Posture, Guard 1, Test Scenarios,
+Dependencies & Risks, AC11)
+**Agents used:** plan-review panel (DHH, simplicity, CTO devex, Kieran, sharp-edges) with CTO rulings R1-R6; deepen pass:
+observability-coverage-reviewer, security-sentinel, a verify-the-negative + attribution sweep (no contradictions; all cited
+commits, issues, PRs and rule ids resolved live).
+
+### Key Improvements
+
+1. Server-supplied data is never trusted in shell: ids must be lowercase UUIDs, every count comparison runs in jq (bash
+   arithmetic would evaluate `a[$(cmd)]` as root), GraphQL variables are always built by `jq --arg`, and restore sends the
+   script's own URL constant, not the server's string.
+2. A death after a write is recoverable: the EXIT trap is installed before sourcing, carries `rc`/`line` and the ids already
+   archived (`DELETED_IDS`), and stderr is kept out of the HTTP response.
+3. A body signed for another hook cannot drive this one: no default mode, and the payload names the hook (`hook` field).
+4. Observability lists every outcome (bad input, internal death, restore failure, orchestrator timeout on a write) with its
+   layer; `dependency_missing` still writes the marker.
+
+### New Considerations Discovered
+
+- Replay of a captured signed body and the single self-approving reviewer are disclosed residuals (Encryption Posture
+  `does_not_defend`), matching every existing hook.
+- On an orchestrator HTTP `000` during a write op, state is unknown: never re-dispatch apply; run the dry-run.
+- The webhook trio reaches the run through `DOPPLER_TOKEN_DEPLOY_CHANNEL` and the `infra-credentials` loader, not by direct
+  environment seeding.
+
 ## Overview
 
 The dedicated Inngest host (hcloud 178644626, `10.0.1.40`) keeps three app rows in its durable Supabase Postgres backend:
@@ -217,14 +245,24 @@ readonly CREATE_M='mutation RestoreStaleApp($url: String!) { createApp(input: { 
   `deleteApp` and `createApp` appear only in the two `readonly` constants above. `_gql` **always returns 0**: it sets
   `GQL_RC` (curl's exit code) and `GQL_BODY`, so a timeout never kills the script under `set -e`. Every `jq` call sends stderr to
   `/dev/null` and is guarded (`|| …`).
-- **No silent death:** an `EXIT` trap prints `inngest-archive-stale-apps: FAILED mode=<m> reason=internal` and the marker if the
-  script exits before writing its own outcome. A bare webhook 500 with an empty body therefore cannot happen from this script.
+- **No silent death:** the `EXIT` trap is installed BEFORE `. inngest-registry-probe.sh` (so a readonly collision at source
+  time is caught too), with an `ERR` trap recording `LINENO`. If the script exits before writing its own outcome, the trap prints
+  `inngest-archive-stale-apps: FAILED mode=<m> reason=internal rc=<n> line=<n>` plus `archived=`/`restore_ids=` from
+  `DELETED_IDS` (each id is appended the moment its `deleteApp` is confirmed), and writes the marker. `exec 2>/dev/null` after
+  sourcing keeps bash runtime errors out of the HTTP response; the trap line is the only failure signal. The
+  `dependency_missing` line (before the tag exists) also runs `logger -t inngest-archive-stale-apps
+  'SOLEUR_INNGEST_ARCHIVE_STALE_APPS … outcome=refused reason=dependency_missing' 2>/dev/null || true`, keeping one marker per run.
 - **Mode dispatch first:** `case "${INNGEST_ARCHIVE_MODE:-}" in dry-run|apply|restore) ;; *) refuse bad_mode ;; esac` before any
-  `_gql` call. `${INNGEST_ARCHIVE_RESTORE_IDS:-}` must be empty for `dry-run`/`apply` (`restore_ids_unexpected`). For `restore`
+  `_gql` call, with NO default mode (the sibling `inngest-rearm-reminders.sh` defaults; this hook must not, because one shared
+  secret signs every hook and a body signed for another hook, such as `{}` or `{"mode":"capture"}`, must be refused). The payload
+  also carries `hook:"inngest-archive-stale-apps"` (third `pass-environment-to-command` row, `INNGEST_ARCHIVE_HOOK`); any other
+  value refuses `bad_mode`. `${INNGEST_ARCHIVE_RESTORE_IDS:-}` must be empty for `dry-run`/`apply` (`restore_ids_unexpected`). For `restore`
   it is trimmed of spaces and must be one or two distinct lowercase UUIDs, comma-separated (`bad_ids` otherwise).
 - **Read + validate** (`_read_state`): one `_gql "$READ_Q"`. Refuse `read_failed` on `GQL_RC != 0` or an empty body; `gql_errors`
   on any non-empty top-level `errors` array (a partial answer); `malformed` unless `.data.apps` and `.data.functions` are arrays
-  and every app has string `id`, string `name`, string-or-null `url`, string-or-null `error`, integer `functionCount`.
+  and every app has an `id` matching `^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$`, string `name`, string-or-null `url`,
+  string-or-null `error`, integer `functionCount`. Every count comparison happens inside jq (`--argjson`), never in bash
+  `(( ))` / `-eq`, because bash evaluates those operands as expressions (a server-supplied `a[$(cmd)]` would run as root).
 - **Classify** (jq, one pass) every row into `public` (url == PUBLIC_URL), `stale` (url ∈ STALE_URLS) or `other`. Pre-write
   refusals (all before any mutation): `unexpected_app` (any `other`), `public_missing` (0 public), `duplicate_public` (>1),
   `public_row_error` (public `error` non-empty), `public_row_empty` (public `functionCount == 0` or `functions | length == 0`),
@@ -232,7 +270,8 @@ readonly CREATE_M='mutation RestoreStaleApp($url: String!) { createApp(input: { 
   `functionCount != 0`), `not_stale` (stale row `error` null or `""`). Restore applies only the subset listed under restore.
 - **dry-run:** emit marker + JSON `{mode:"dry-run", outcome:"would_archive"|"nothing_to_archive", selected:[{id,url}],
   public:{id,function_count}, functions_total}`; exit 0.
-- **apply:** for each selected row, `_gql "$DELETE_M" '{"id":…}'` and require `GQL_RC == 0`, `.data.deleteApp == id` and no
+- **Variables are always built by jq:** `vars=$(jq -nc --arg id "$id" '{id:$id}')`; never a hand-written JSON string.
+- **apply:** for each selected row, `_gql "$DELETE_M" "$vars" 10` and require `GQL_RC == 0`, `.data.deleteApp == id` and no
   `errors`. On the first failure stop and **re-read**: the archived set is derived from the actual state (selected ids no longer
   listed), never from the loop counter. A delete whose transport failed (`GQL_RC != 0`, e.g. curl exit 28 after the server
   wrote) whose row is still unreadable is reported as `unknown`. Output `PARTIAL`, exit 1. After the loop, re-read
@@ -244,9 +283,10 @@ readonly CREATE_M='mutation RestoreStaleApp($url: String!) { createApp(input: { 
   stale URLs} (the public-row health refusals do not apply, so a rollback is never blocked by the state that prompted it). For
   each id: `_gql "$RESOLVE_Q"` must return a non-null app (`restore_id_unresolved`) with url ∈ STALE_URLS
   (`restore_url_not_allowlisted`), `name == ""` and `functionCount == 0`. An id already listed by `apps` is skipped as
-  `already_active`. Otherwise `_gql "$CREATE_M" '{"url":…}' 20` with the response IGNORED (a ping error is expected for
-  `10.0.1.10`). Re-read: each URL listed exactly once, public row and both function counts unchanged; else `restore_failed`,
-  exit 1. Success JSON `{mode:"restore", outcome:"restored", restored:[{id,url,id_match:"yes"|"no"}], already_active:[…]}`.
+  `already_active`. Otherwise `_gql "$CREATE_M" "$(jq -nc --arg url "$u" '{url:$u}')" 20`, where `$u` is the matching entry
+  of the script's own `STALE_URLS` constant (never the URL string from the server response), with the response IGNORED (a ping error is expected for
+  `10.0.1.10`). Re-read: each URL listed exactly once, public row and both function counts unchanged; else `restore_failed
+  restored=<id>@<url>,… missing=<url>,…`, exit 1. Success JSON `{mode:"restore", outcome:"restored", restored:[{id,url,id_match:"yes"|"no"}], already_active:[…]}`.
 - **Output contract** (webhook `CombinedOutput`): success = one pure JSON object on stdout, nothing on stderr. Non-success = one
   line of fixed tokens on stdout: `inngest-archive-stale-apps: <REFUSED|PARTIAL|POSTCHECK_FAILED|FAILED> mode=<m> reason=<enum>
   [archived=<id>@<url>,…] [restore_ids=<csv>]`. `restore_ids` is printed only when a row was archived and the state may need
@@ -283,8 +323,13 @@ script can print appears in both the runbook and the suite):
 Copy the `inngest-rearm-reminders` object: `"id": "inngest-archive-stale-apps"`, `execute-command`
 `/usr/local/bin/inngest-archive-stale-apps.sh`, `"http-methods": ["POST"]`, `include-command-output-in-response` and
 `-on-error` true, `pass-environment-to-command` `[{source: payload, name: mode, envname: INNGEST_ARCHIVE_MODE}, {source: payload,
-name: app_ids, envname: INNGEST_ARCHIVE_RESTORE_IDS}]`, `payload-hmac-sha256` on `X-Signature-256`. Add the script's `*_b64`
+name: app_ids, envname: INNGEST_ARCHIVE_RESTORE_IDS}, {source: payload, name: hook, envname: INNGEST_ARCHIVE_HOOK}]`, `payload-hmac-sha256` on `X-Signature-256`. Add the script's `*_b64`
 key to the `infra-config` hook's `pass-file-to-command` array.
+
+Precedent diff (deepen 4.4, `"id": "inngest-rearm-reminders"` in `hooks.json.tmpl`): keep its `"command-working-directory": "/"`
+and `"trigger-rule-mismatch-http-response-code": 403` verbatim; the only differences are the id, the command path, the env name
+(`INNGEST_ARCHIVE_MODE` for `INNGEST_REARM_MODE`) and the extra `pass-environment-to-command` rows for `app_ids` and `hook`. adnanh/webhook
+leaves an env var unset when the payload lacks the field, which is why the script reads `${INNGEST_ARCHIVE_RESTORE_IDS:-}`.
 
 ### Orchestrator arms (`scripts/cutover-inngest.sh`)
 
@@ -302,7 +347,7 @@ esac
 
 - Before any request: a non-restore op with a non-empty `${CUTOVER_RESTORE_APP_IDS:-}` refuses (`restore_ids_unexpected`); the
   restore op trims spaces and requires one or two distinct lowercase UUIDs (`bad_ids`). The hook re-checks both.
-- POST exactly like the `capture)` arm: `PAYLOAD=$(jq -nc --arg m "$mode" --arg ids "$ids" '{mode:$m, app_ids:$ids}')`, HMAC
+- POST exactly like the `capture)` arm: `PAYLOAD=$(jq -nc --arg m "$mode" --arg ids "$ids" '{hook:"inngest-archive-stale-apps", mode:$m, app_ids:$ids}')`, HMAC
   over `$PAYLOAD` with the canonical snippet (variable name `PAYLOAD`, the `|| SIG=""` tail), then `_sig_curl SIG -s --max-time 90
   -o <tmp> -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data-binary "$PAYLOAD"
   "$BASE/inngest-archive-stale-apps"`. This adds the 20th canonical HMAC copy (`HM_NCOPY` 19 → 20 in
@@ -329,7 +374,8 @@ esac
 - `environment:` → `(inputs.op == 'rollback' || inputs.op == 'resume' || inputs.op == 'backup' || inputs.op ==
   'archive-stale-apps' || inputs.op == 'archive-stale-apps-restore') && 'inngest-cutover' || 'deploy-channel'`, with a
   comment block (#12742) explaining why these two are gated with no credential ternary (their write rides the ambient
-  deploy-channel webhook trio, seeded on both environments per `deploy-channel-environment.tf`).
+  deploy-channel webhook trio, which the `infra-credentials` loader resolves from `DOPPLER_TOKEN_DEPLOY_CHANNEL`, seeded on both
+  environments per `deploy-channel-environment.tf`).
 - Run-step `env:` add `CUTOVER_RESTORE_APP_IDS: ${{ inputs.restore_app_ids }}` (never interpolated into `run:`).
 
 ## Files to Create
@@ -482,27 +528,40 @@ failure_modes:
     detection: "hook exit 1 → webhook HTTP 500 body 'REFUSED reason=<enum>' → orchestrator ::error::; marker outcome=refused reason=<enum>"
     alert_route: "failed workflow run"
   - mode: "unreadable state (read_failed, gql_errors, malformed)"
-    detection: "same channel, reason=<enum>; no GraphQL text shipped"
+    detection: "webhook response body 'REFUSED reason=<enum>' → orchestrator ::error:: in the workflow run log; marker via vector Source 4; no GraphQL text shipped"
+    alert_route: "failed workflow run"
+  - mode: "bad input (bad_mode, bad_ids, restore_ids_unexpected) or dependency_missing"
+    detection: "webhook response body 'REFUSED reason=<enum>' (or the orchestrator's own pre-request refusal) → ::error:: in the workflow run log; marker via vector Source 4"
+    alert_route: "failed workflow run"
+  - mode: "script died before writing an outcome (FAILED reason=internal)"
+    detection: "EXIT-trap line in the webhook response body with rc/line and archived/restore_ids from DELETED_IDS → ::error::; marker via vector Source 4"
+    alert_route: "failed workflow run; rollback line printed when restore_ids is non-empty"
+  - mode: "restore failure (restore_id_unresolved, restore_url_not_allowlisted, restore_failed)"
+    detection: "webhook response body with restored=/missing= → ::error:: in the workflow run log; marker via vector Source 4"
+    alert_route: "failed workflow run"
+  - mode: "orchestrator timeout (HTTP 000) on a write op: hook may still be running"
+    detection: "orchestrator ::error:: says state unknown: do not re-dispatch apply; run the dry-run and take ids from its ::notice::"
     alert_route: "failed workflow run"
   - mode: "partial write (a deleteApp failed after an earlier one succeeded)"
     detection: "hook exit 1, body 'PARTIAL archived=<id>@<url> restore_ids=<csv>'; marker outcome=partial"
     alert_route: "failed workflow run; runbook rollback line printed in the ::error::"
   - mode: "postcheck failed (a stale row still listed, or a function count moved)"
-    detection: "hook exit 1, body 'POSTCHECK_FAILED reason=<enum>'; marker outcome=postcheck_failed"
+    detection: "webhook response body 'POSTCHECK_FAILED reason=<enum>' → ::error:: in the workflow run log; marker outcome=postcheck_failed via vector Source 4"
     alert_route: "failed workflow run"
   - mode: "webhook path down (CF Access, tunnel, webhook.service) or hook not delivered (404)"
     detection: "orchestrator non-200 without the fixed-token line → ::error:: with bounded _body_head; isolate with op=inventory"
     alert_route: "failed workflow run"
   - mode: "a stale row re-appears later (loopback SDK_URL default, #13371)"
-    detection: "hourly SOLEUR_INNGEST_SERVER_PROBE row's sdk_app_url lists the stale URL again"
+    detection: "vector Source 4 (SOLEUR_INNGEST_SERVER_PROBE hourly row): sdk_app_url lists the stale URL again"
     alert_route: "read, not paged (runbook verification step); follow-up #13371"
 logs:
   where: "Better Stack Logs source 2457081 (journald → Vector Source 4) and the GitHub Actions run log"
   retention: "Better Stack plan retention; Actions run logs 90 days"
 discoverability_test:
   # Post-dispatch check: the marker exists only after an op runs. The producer is op=archive-stale-apps-dry-run (it also emits
-  # the marker). This pipeline dispatches nothing, so this check runs after the owner's first dispatch.
-  command: "doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 24h --grep SOLEUR_INNGEST_ARCHIVE_STALE_APPS"
+  # the marker). This pipeline dispatches nothing, so this check runs after the owner's first dispatch. Run it inside
+  # `doppler run -p soleur -c prd_terraform --` (the script's own usage line); the verb stays `bash` for preflight Check 10.
+  command: "bash scripts/betterstack-query.sh --since 24h --grep SOLEUR_INNGEST_ARCHIVE_STALE_APPS"
   expected_output: "SOLEUR_INNGEST_ARCHIVE_STALE_APPS"
   credentials_required: "BETTERSTACK_QUERY_* read-only from prd_terraform — the marker exists only in the Better Stack warehouse; no unauthenticated read reaches a journald row shipped off the web host"
 ```
@@ -516,7 +575,7 @@ in_transit:
     enforced_at:       scripts/cutover-inngest.sh (_sig_curl: fixed https BASE, credentials on curl's stdin config, never argv)
     tls:               https (TLS 1.2+ at the Cloudflare edge; curl default verification)
     cert_verification: on
-    does_not_defend:   a holder of the deploy-channel trio (WEBHOOK_DEPLOY_SECRET + the CF Access pair) can POST mode=apply directly and bypass the inngest-cutover reviewer gate; the gate binds only this workflow path (the same posture as every existing webhook write hook)
+    does_not_defend:   a holder of the deploy-channel trio (WEBHOOK_DEPLOY_SECRET + the CF Access pair) can POST mode=apply directly and bypass the inngest-cutover reviewer gate; the gate binds only this workflow path (the same posture as every existing webhook write hook). A captured signed body can be replayed until the secret rotates (no hook in hooks.json.tmpl checks a timestamp or nonce; a replayed apply is a no-op on an empty set, a replayed restore re-creates the stale rows). The inngest-cutover gate has one reviewer and no prevent_self_review, so it is a typed confirmation by the dispatcher, not a second person's approval
     disclosed_as:      not-publicly-claimed
 ```
 
@@ -553,6 +612,8 @@ written AT CALL TIME, so order is observable.
 
 | 10 | Read times out (stub exits 28 on the read) | RED: `read_failed`, exit 1, one fixed-token line, 0 mutation calls (no silent `set -e` death) |
 | 11 | Source mutant: `_gql` returns curl's exit code instead of 0 | RED: row 10 prints nothing / the EXIT trap's `reason=internal` instead of `read_failed` |
+| 12 | App `id` not a lowercase UUID, or `functionCount` the string `"a[$(touch $TMP/pwned)]"` | RED: `malformed`, 0 mutation calls, `$TMP/pwned` absent |
+| 13 | Payload `hook` missing or another hook's name; `mode` unset (a body signed for another hook) | RED: `bad_mode`, ZERO curl calls |
 
 Source-mutant rows (7, 11, and Guard 3/4 mutants) are applied with `sed` to a scratch copy of the script inside the suite; each
 must turn its target case RED, and the suite counts mutants separately from behaviour cases in its declared floor (R5).
@@ -751,7 +812,8 @@ No Product/UX surface (no UI file in Files to Create/Edit).
   "$(git merge-base origin/main HEAD)" HEAD -- apps/web-platform/infra/inngest-doublefire-probe.sh
   apps/web-platform/infra/inngest-registry-probe.sh`; merge-base, not `origin/main`, so a sibling merge such as #13153 cannot
   flip it).
-- AC11: the runbook section exists with: the dry-run and write dispatch lines, the reason table, verification (next hourly
+- AC11: the runbook section exists with the read command for the resolve-origin check (`doppler run -p soleur -c prd_terraform
+  -- bash scripts/betterstack-query.sh --since 15m --grep 'Rejected origin: http://10.0.1.10:3000'`) and the dry-run and write dispatch lines, the reason table, verification (next hourly
   `SOLEUR_INNGEST_SERVER_PROBE` row reads `sdk_sync=ok` and `sdk_app_url=https://app.soleur.ai/api/inngest!ok` only, with
   `registry_fns` unchanged; the first 5 minutes after the next web-1 container start show zero `[resolve-origin] Rejected
   origin: http://10.0.1.10:3000` rows), the rollback via `op=archive-stale-apps-restore -f restore_app_ids=<csv>`, the
@@ -789,6 +851,10 @@ Hook suite (`inngest-archive-stale-apps.test.sh`), all through the `curl`/`logge
 11. Missing `inngest-registry-probe.sh` beside the script → `dependency_missing`, 0 curl calls.
 12. Timeouts: read (curl exit 28) → `read_failed`; create timeout during restore → re-read decides; every case prints exactly
     one fixed-token line (no empty body).
+13. Death after a confirmed delete (a source mutant forces a `jq` failure after the first confirmed delete) → `FAILED
+    reason=internal` line carries `archived=`/`restore_ids=` for the first id; stderr is empty in the response.
+14. Restore sends the constant URL: a resolve fixture whose `url` differs from the constant only by case or a trailing slash →
+    `restore_url_not_allowlisted`; the `createApp` variables in the call log equal the constant byte-for-byte.
 
 Workflow suite: Guard 2 rows; the hook id exists in `hooks.json.tmpl` and the workflow targets `$BASE/inngest-archive-stale-apps"`;
 the hook maps `mode` and `app_ids` via `pass-environment-to-command`; `_archive_call` validates `CUTOVER_RESTORE_APP_IDS` before
@@ -797,6 +863,11 @@ with the existing render driver seam if present, else a static assert that the c
 
 ## Dependencies & Risks
 
+- **Replay of a signed body** (security review P3-1): accepted residual, the same posture as every existing hook; disclosed in
+  Encryption Posture `does_not_defend`. Adding a signed timestamp to one hook only would be a new pattern outside this PR's
+  scope.
+- **Orchestrator timeout on a write op:** restore's worst case (80 s) sits 10 s under `--max-time 90`. On HTTP `000` the
+  orchestrator never retries; it prints "state unknown, run the dry-run".
 - **Rebase with #13153:** both touch the runbook and ADR-100 (append-at-end) and `scripts/cutover-inngest.sh` (comment lines only
   on its side). Resolve by keeping both.
 - **Concurrent SDK re-sync** during `apply` (a web deploy) can move `functions` count between reads → `POSTCHECK_FAILED
