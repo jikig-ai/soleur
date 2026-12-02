@@ -72,7 +72,7 @@ All value framings must pair with trust signals: "human-in-the-loop," "starting 
 
 ### 1. Compounding Knowledge Base
 
-Every interaction teaches the system. Agents write structured learnings back to a shared knowledge base — a git-tracked directory of markdown files the founder can read and edit directly. No vector database, no black-box embeddings. The marketing agent knows what the legal agent decided. Context flows everywhere. This is what separates Soleur from "just use ChatGPT."
+Every interaction teaches the system. Agents write structured learnings back to a shared knowledge base — a git-tracked directory of markdown files the founder can read and edit directly. No hosted vector database, no opaque black box — markdown stays canonical, backed by a disposable local index for semantic recall. The marketing agent knows what the legal agent decided. Context flows everywhere. This is what separates Soleur from "just use ChatGPT."
 
 ### 2. Full AI Organization, Not a Copilot
 

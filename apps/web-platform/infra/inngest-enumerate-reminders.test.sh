@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for inngest-enumerate-reminders.sh — the no-SSH cutover step-2 enumeration
 # (#5450). Verifies the script reconstructs FULL re-armable records from the
-# inngest v1.45.1 eventsV2 `raw` envelope, drops already-fired events (terminal
+# inngest v1.53.0 eventsV2 `raw` envelope, drops already-fired events (terminal
 # `runs` status), drops past-dated events (client-side `occurredAt`/`ts` filter —
 # the server `from`/`until` bounds receivedAt, NOT fire-time), and paginates the
 # cursor to exhaustion.
@@ -36,7 +36,7 @@ readonly NOW_MS=1781784000000
 readonly FUTURE_MS=1781870400000   # 2026-06-18T12:00:00Z
 readonly PAST_MS=1780358400000     # 2026-06-01T12:00:00Z
 
-# Build a v1.45.1-shaped eventsV2 page. Args: <hasNextPage> <endCursor> <edges-json>
+# Build a v1.53.0-shaped eventsV2 page. Args: <hasNextPage> <endCursor> <edges-json>
 make_page() {
   local has_next="$1" end_cursor="$2" edges="$3"
   jq -nc --argjson hn "$has_next" --arg ec "$end_cursor" --argjson edges "$edges" \
@@ -177,8 +177,8 @@ test_no_shell_string_interpolation_in_gql() {
 # --- Test 9 (#5492 AC6): the DEFAULT filter.from is a recent instant, NOT epoch ---
 # Sources the script with NO ENUMERATE_FROM override and invokes build_request_body
 # directly (sourcing does not run the network loop — BASH_SOURCE guard). RED before
-# the AC5 clamp (epoch default), GREEN after. The epoch 1970 default is what inngest
-# rejected as an out-of-range Time! bound → the opaque 500 (#5492 root cause).
+# the AC5 clamp (epoch default), GREEN after. The epoch 1970 default was blamed for
+# the opaque 500 of #5492; v1.45.1 and v1.53.0 accept an RFC3339 epoch (#12787).
 test_default_from_is_recent_not_epoch() {
   local from
   # Fresh `bash -c` (NOT in-process `source` — this test file marks NOW_MS readonly,

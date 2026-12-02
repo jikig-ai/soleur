@@ -1,11 +1,12 @@
--- Dialect pin: Inngest server v1.45.1 schema.
+-- Dialect pin: Inngest server v1.53.0 schema.
 -- Finished trace and log history only. In-flight rows stay. Redis is untouched.
 -- soleur:statement
 -- soleur:explain=spans
+-- spans holds the ULID text, trace_runs the 16-byte blob; the runner defines ulid_text.
 WITH doomed AS (
   SELECT s.rowid AS rid
   FROM spans s
-  JOIN trace_runs tr ON tr.run_id = s.run_id
+  JOIN trace_runs tr ON s.run_id = ulid_text(tr.run_id)
   WHERE tr.status IN (50, 300, 400, 500, 600)
     AND tr.ended_at IS NOT NULL
     AND tr.ended_at < (CAST(strftime('%s','now') AS INTEGER) * 1000 - :days * 86400000)
