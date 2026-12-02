@@ -35,7 +35,7 @@ import {
   warnSilentFallback,
 } from "@/server/observability";
 import { isGitDataStoreEnabled } from "@/server/workspace-resolver";
-import { gitWithPrivateKeyAuth, type GitExecOptions } from "@/server/git-auth";
+import { gitWithPrivateKeyAuth } from "@/server/git-auth";
 import { assertNoUrlRewrite } from "@/server/git-data-url-guard";
 import { readGitDataKeyEnv } from "@/server/git-data-key";
 // Pure transport helpers (call-time only) from the WRITE-side module. The two
@@ -387,9 +387,9 @@ export async function fetchWorkspaceForExport(params: {
     ["fetch", "--update-shallow", "--no-tags", remoteUrl, refspec],
     transportKey,
     hostKeyPin,
-    // `signal` is not a declared GitExecOptions field: gitWithPrivateKeyAuth spreads its options into `execFile`,
-    // which honours it (the child is killed on abort). The real-git suite asserts it reaches the transport.
-    { cwd: destDir, timeout: EXPORT_FETCH_TIMEOUT_MS, signal } as GitExecOptions,
+    // gitWithPrivateKeyAuth spreads its options into `execFile`, which honours `signal` (the child is killed on
+    // abort). The real-git suite asserts it reaches the transport.
+    { cwd: destDir, timeout: EXPORT_FETCH_TIMEOUT_MS, signal },
   );
   return { status: "fetched" };
 }

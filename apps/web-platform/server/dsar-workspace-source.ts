@@ -421,6 +421,7 @@ export async function materializeExportTrees(
     await runWorkspaceLocalGit(["for-each-ref", "--format=%(refname)%00%(objecttype)%00%(tree)", "refs/export/"], {
       cwd: repoDir,
       timeout: MATERIALIZE_LIST_TIMEOUT_MS,
+      signal,
     })
   ).toString("utf8");
   const tips: { label: string; wt: string; enc: string; tree: string }[] = [];
@@ -456,13 +457,13 @@ export async function materializeExportTrees(
     firstLabelOfTree.set(t.tree, t.label);
     const dest = join(outDir, t.wt, t.enc);
     await mkdir(dest, { recursive: true, mode: 0o700 });
-    // The local runner takes no AbortSignal: these verbs are bounded by their timeouts (SIGKILL), and the job's signal
-    // is checked between them.
-    await runWorkspaceLocalGit(["read-tree", t.tree], { cwd: repoDir, timeout: MATERIALIZE_READ_TREE_TIMEOUT_MS });
+    // Each verb is bounded by its timeout (SIGKILL) and by the job's AbortSignal.
+    await runWorkspaceLocalGit(["read-tree", t.tree], { cwd: repoDir, timeout: MATERIALIZE_READ_TREE_TIMEOUT_MS, signal });
     throwIfAborted(signal);
     await runWorkspaceLocalGit(["checkout-index", "-a", "-f", `--prefix=${dest}/`], {
       cwd: repoDir,
       timeout: MATERIALIZE_CHECKOUT_TIMEOUT_MS,
+      signal,
     });
     roots.push({ dir: dest, archivePrefix: `workspace/${t.label}/` });
   }
