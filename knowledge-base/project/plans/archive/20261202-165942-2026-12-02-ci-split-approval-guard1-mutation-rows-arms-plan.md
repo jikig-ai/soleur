@@ -17,13 +17,13 @@ requires_cpo_signoff: true
 
 Split `apps/web-platform/test/approval-guard1-mutation.test.sh` into three ordered, contiguous `--rows` arms and wire those arms inside the existing `test-webplat-mutations` matrix job so the slowest approval arm is about 10.5 minutes instead of 20–25 minutes. The union of the three arms must execute exactly the same 374 mutation rows, preserve the explicit class census (368 must-kill, 4 equivalent survivors, 2 residual gaps), preserve the explicit-green markdown-only skip, and keep every CI consumer that keys on the `test-webplat-mutations` leg coherent.
 
-This is **GO under the issue's forecast branch**, not a claim that approval is today's umbrella critical path. Fresh same-day merge-queue evidence shows approval at median 1258s/min 1185s/max 1482s, while the latest prerequisite was always a `test-scripts (x/12)` leg and approval finished earlier by 264–1010s. Approval is still already above the 900s merge-queue objective even at its minimum, so it binds as soon as the sibling lane improves by more than the observed margin. The plan must therefore measure success as per-arm duration and preserved coverage, not as immediate umbrella-p90 improvement. Recorded ruling: `knowledge-base/project/specs/feat-one-shot-13318-approval-guard1-rows/decision-challenges.md` T1.
+This is **GO under the issue's forecast branch**, not a claim that approval is today's umbrella critical path. Fresh same-day merge-queue evidence shows approval at median 1258s/min 1185s/max 1482s, while the latest prerequisite was always a `test-scripts (x/12)` leg and approval finished earlier by 264–1010s. Approval is still already above the 900s merge-queue objective even at its minimum, so it binds as soon as the sibling lane improves by more than the observed margin. The plan must therefore measure success as per-arm duration and preserved coverage, not as immediate umbrella-p90 improvement. Recorded ruling: `knowledge-base/project/specs/archive/20261202-165942-feat-one-shot-13318-approval-guard1-rows/decision-challenges.md` T1.
 
 ## Research Insights
 
 **Premise validation.** Issue #13318 is open and draft PR #13374 exists on this branch. `approval-guard1-mutation.test.sh` currently accepts `--only`, `--list`, and `--check-anchors`, not `--rows`; this plan adds the flag rather than assuming it (sharp-edge SE#4 from #12626). `scripts/lib/rows-range.sh` already exists and enforces malformed/repeated/unknown/out-of-bounds `--rows` as exit 2, ordered ordinal dispatch, EOF row reconciliation, and optional per-block floors. ADR-313 already permits either run_suite-carried ranges or a `ci.yml` `rows:` matrix; boundaries live in range arguments, never labels.
 
-**Measurements.** `knowledge-base/project/specs/feat-one-shot-13318-approval-guard1-rows/measurements.md` is the measurement artifact. Key facts:
+**Measurements.** `knowledge-base/project/specs/archive/20261202-165942-feat-one-shot-13318-approval-guard1-rows/measurements.md` is the measurement artifact. Key facts:
 
 - Three detailed same-day logs matched all 374 rows. Row-loop sums were 1279.5s, 1110.2s, and 1043.1s; all-control passes cost 94.8s, 86.5s, and 76.1s; pre-battery setup is roughly 105s per matrix child.
 - Candidate ranges `1-148`, `149-241`, `242-374` tile 374 rows and have worst row-loop maxima 429.8s/392.1s/381.2s across those samples. Worst predicted arm is about 430 + 95 + 105 = 630s (10.5min).
@@ -300,6 +300,6 @@ Deepen-pass amendments applied: exact assertion accounting now derives from pars
 - Issue #13318; parent epic #11556; follow-up evidence #13104.
 - ADR-313 rows-arm splitting contract.
 - `scripts/lib/rows-range.sh`.
-- `knowledge-base/project/specs/feat-one-shot-13318-approval-guard1-rows/measurements.md`.
-- `knowledge-base/project/specs/feat-one-shot-13318-approval-guard1-rows/decision-challenges.md`.
+- `knowledge-base/project/specs/archive/20261202-165942-feat-one-shot-13318-approval-guard1-rows/measurements.md`.
+- `knowledge-base/project/specs/archive/20261202-165942-feat-one-shot-13318-approval-guard1-rows/decision-challenges.md`.
 - Learnings: `2026-11-11-adding-a-ci-leg-means-mirroring-every-test-webplat-naming-surface.md`, `2026-11-11-a-completed-but-failing-leg-filed-as-did-not-complete.md`, `workflow-patterns/2026-12-02-required-ci-skip-needs-consumer-proof-not-census-theater.md`, `workflow-patterns/2026-11-07-a-row-resplit-stales-every-literal-range-in-the-corpus.md`, `2026-11-01-rows-arm-lib-extraction-and-existence-deps.md`.
