@@ -181,6 +181,10 @@
 # Row equality is whole-tree, so the same deliberate regeneration also carries the branch's already-present
 # cutover-inngest-workflow +3 and sweep-followthroughs +5 live-count drift; neither is caused by the ci-deploy split.
 #
+# 2026-12-01 (#4206 / #12525, PR #13281): scripts/learning-retrieval-bench.sh shrinks 9 -> 8
+# after adding assert_fixture_dir "$OUTPUT_DIR" immediately before Phase 5 mkdir -p / mv "$JSON_TMP" "$JSON_OUT_FILE"
+# (and guarding all new helper output paths with assert_fixture_dir).
+#
 # Format: <count>\t<path>
 1	apps/cla-evidence/scripts/ccla-add.sh
 1	apps/cla-evidence/scripts/sentinel-pr.sh
@@ -540,7 +544,7 @@
 8	scripts/inngest-key-rotate.sh
 1	scripts/kb-staleness-metric.sh
 4	scripts/key-rotate.sh
-9	scripts/learning-retrieval-bench.sh
+8	scripts/learning-retrieval-bench.sh
 2	scripts/lib/git-data-boot-signal-poll.sh
 6	scripts/lib/mutation-harness-controls.sh
 2	scripts/lib/scratch-root.sh

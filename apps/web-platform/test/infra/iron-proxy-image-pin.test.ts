@@ -1,0 +1,684 @@
+import { describe, it, expect } from "vitest";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
+import path from "node:path";
+import { parse as parseYaml } from "yaml";
+
+// Guards for the iron-proxy image pin and its mirror workflow (gate A-5 of the
+// 2026-11-18 DPIA re-screen, PR-2 of #11637). Plan:
+// knowledge-base/project/plans/archive/20261202-001709-2026-12-01-feat-iron-proxy-image-mirror-digest-pin-plan.md
+// section "Guard Contract".
+//
+// Guard 1: pin shape and retention fit. Guard 2: workflow shape. Guard 2b: each engine mode's
+// statements, in order (GHCR visibility read before the push, after it, and before zot; CLO R-L8).
+// Guard 2c: what each packages-API answer does, run against the engine's own functions.
+// Guard 3: A-5 scope (only reviewed files name the image or its digest before PR-3). The plan's
+// root-list design for Guard 3 is superseded by the closed allowlist below; see
+// knowledge-base/project/learnings/2026-12-01-a-no-reference-guard-must-be-a-closed-allowlist-not-a-root-list.md.
+// Guard 4: spike-measured digest equals the production pin (drift between two literals).
+// Guard 3 shells out to `git grep` over the tracked tree; nothing touches the network.
+
+const REPO_ROOT = path.resolve(__dirname, "..", "..", "..", "..");
+const SIDECAR = path.join(REPO_ROOT, "apps/web-platform/infra/iron-proxy-image.provenance.md");
+const SPIKE_SIDECAR = path.join(
+  REPO_ROOT,
+  "apps/web-platform/test/infra/egress-injector-spike/iron-proxy-image.provenance.md",
+);
+const ENGINE = path.join(REPO_ROOT, "scripts/iron-proxy-image-mirror.sh");
+const WORKFLOW = path.join(REPO_ROOT, ".github/workflows/iron-proxy-image-mirror.yml");
+const ZOT_CLOUD_INIT = path.join(REPO_ROOT, "apps/web-platform/infra/cloud-init-registry.yml");
+
+const PIN_FIELDS = ["digest", "upstream_repo", "mirror_repo", "mirror_tag"] as const;
+type Pin = Record<(typeof PIN_FIELDS)[number], string>;
+
+function read(file: string): string {
+  if (!existsSync(file)) throw new Error(`missing guarded file: ${path.relative(REPO_ROOT, file)}`);
+  return readFileSync(file, "utf8");
+}
+
+// The test's OWN parser. It is deliberately not shared with the engine: the
+// engine's parse is compared against this one via `--mode print-pin`.
+function parsePin(text: string): Pin {
+  const found: Partial<Record<string, string[]>> = {};
+  for (const line of text.split("\n")) {
+    const m = /^\|\s*([a-z_]+)\s*\|\s*`?([^`|]*?)`?\s*\|/.exec(line);
+    if (!m || !(PIN_FIELDS as readonly string[]).includes(m[1])) continue;
+    (found[m[1]] ??= []).push(m[2].trim());
+  }
+  const pin = {} as Pin;
+  for (const f of PIN_FIELDS) {
+    const vals = found[f] ?? [];
+    if (vals.length !== 1) throw new Error(`pin field ${f}: expected exactly 1 row, found ${vals.length}`);
+    pin[f] = vals[0];
+  }
+  return pin;
+}
+
+function enginePrintPin(): Pin {
+  const r = spawnSync("bash", [ENGINE, "--mode", "print-pin"], { encoding: "utf8", cwd: REPO_ROOT });
+  if (r.status !== 0) throw new Error(`engine print-pin exited ${r.status}: ${r.stderr}`);
+  const out = {} as Pin;
+  for (const line of r.stdout.split("\n")) {
+    const m = /^([a-z_]+)=(.*)$/.exec(line);
+    if (m && (PIN_FIELDS as readonly string[]).includes(m[1])) out[m[1] as keyof Pin] = m[2];
+  }
+  return out;
+}
+
+// The zot config JSON, read from the registry cloud-init's /etc/zot/config.json block (template
+// placeholders replaced) and parsed, so the retention check reads the policy zot reads.
+function zotConfig(): any {
+  const lines = read(ZOT_CLOUD_INIT).split("\n");
+  const at = lines.findIndex((l) => /^\s*- path: \/etc\/zot\/config\.json\s*$/.test(l));
+  if (at < 0 || !/^\s*content: \|\s*$/.test(lines[at + 1] ?? "")) throw new Error("zot config.json block not found");
+  const body: string[] = [];
+  for (const l of lines.slice(at + 2)) {
+    if (l.trim() !== "" && !/^ {6}/.test(l)) break;
+    body.push(l);
+  }
+  return JSON.parse(body.join("\n").replace(/\$\{[a-z_]+\}/g, "x"));
+}
+
+// zot's repository globs: `**` crosses `/`, `*` does not, and every other character is literal.
+// zot's `?` and `[...]` are not modelled (no repository glob in the zot config uses them).
+function globMatches(glob: string, repo: string): boolean {
+  const esc = (part: string) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*");
+  const re = glob.split("**").map(esc).join(".*");
+  return new RegExp(`^${re}$`).test(repo);
+}
+
+// zot v2.1.22 applies the FIRST retention policy whose repositories match, then the FIRST keepTags
+// entry with a matching pattern; patterns are Go regexp MatchString, UNANCHORED (measured,
+// pkg/retention). The JS RegExp below is used unanchored the same way (RE2-compatible subset).
+function keepTagsEntryFor(repo: string, tag: string): Record<string, unknown> | undefined {
+  const policies = zotConfig().storage?.retention?.policies ?? [];
+  const policy = policies.find((p: { repositories?: string[] }) => (p.repositories ?? []).some((g) => globMatches(g, repo)));
+  if (!policy) return undefined;
+  return (policy.keepTags ?? []).find((k: { patterns?: string[] }) => (k.patterns ?? []).some((p) => new RegExp(p).test(tag)));
+}
+
+describe("Guard 1 helper — globMatches follows zot's repository globs", () => {
+  it("`**` crosses `/`, `*` does not, and regex metacharacters are literal", () => {
+    const rows: [string, string, boolean][] = [
+      ["**", "a/b", true],
+      ["**", "jikig-ai/iron-proxy", true],
+      ["jikig-ai/*", "jikig-ai/x", true],
+      ["jikig-ai/*", "jikig-ai/x/y", false],
+      ["jikig-ai/**", "jikig-ai/x/y", true],
+      ["***", "a/b", true],
+      ["a.b", "axb", false],
+      ["a.b", "a.b", true],
+      ["a+b", "aab", false],
+      ["x/**/y", "x/a/b/y", true],
+      ["x/*/y", "x/a/b/y", false],
+      ["a?b", "b", false],
+      ["a?b", "a?b", true],
+      ["a{2}", "aa", false],
+      ["iron-proxy", "jikig-ai/iron-proxy", false],
+      ["*/x", "a/b/x", false],
+    ];
+    for (const [glob, repo, want] of rows) expect(globMatches(glob, repo), `${glob} ~ ${repo}`).toBe(want);
+  });
+});
+
+describe("Guard 1 — iron-proxy pin shape and retention fit", () => {
+  const pin = parsePin(read(SIDECAR));
+
+  it("digest is sha256 plus 64 lowercase hex", () => {
+    expect(pin.digest).toMatch(/^sha256:[0-9a-f]{64}$/);
+  });
+
+  it("repos are well formed", () => {
+    expect(pin.upstream_repo).toMatch(/^docker\.io\/[a-z0-9._-]+\/[a-z0-9._-]+$/);
+    expect(pin.mirror_repo).toMatch(/^jikig-ai\/[a-z0-9._-]+$/);
+  });
+
+  it("mirror tag is a v-semver tag that zot's retention keeps while it is among the newest pushes", () => {
+    expect(pin.mirror_tag).toMatch(/^v[0-9]+\.[0-9]+\.[0-9]+$/);
+    const entry = keepTagsEntryFor(pin.mirror_repo, pin.mirror_tag);
+    expect(entry, "first matching keepTags entry").toBeDefined();
+    for (const k of ["pulledWithin", "pushedWithin", "mostRecentlyPulledCount"]) expect(entry![k], k).toBeUndefined();
+    const count = entry!.mostRecentlyPushedCount;
+    expect(count === undefined || (Number.isInteger(count) && (count as number) >= 1), "mostRecentlyPushedCount").toBe(true);
+  });
+
+  it("the engine parses the same pin as this test", () => {
+    expect(enginePrintPin()).toEqual(pin);
+  });
+
+  it("the engine refuses any argument shape other than --mode <known> with its usage exit", () => {
+    const shapes = [[], ["--mode"], ["--mode", "bogus"], ["--mode", "print-pin", "--extra"], ["--digest", "x"], ["--digest", "print-pin"]];
+    for (const args of shapes) {
+      const r = spawnSync("bash", [ENGINE, ...args], { encoding: "utf8", cwd: REPO_ROOT });
+      const label = `args ${JSON.stringify(args)}`;
+      expect(r.status, label).toBe(64);
+      expect(r.stderr, label).toMatch(/^usage: iron-proxy-image-mirror\.sh/);
+      expect(r.stdout, label).not.toMatch(/IRON_PROXY_/);
+    }
+  });
+});
+
+type Step = { name?: string; run?: string; if?: string; "continue-on-error"?: unknown; uses?: string };
+type Job = { if?: string; permissions?: unknown; steps?: Step[]; "continue-on-error"?: unknown; environment?: unknown };
+
+const JOBS = {
+  rehearse: {
+    if: "github.event_name == 'pull_request'",
+    permissions: { contents: "read", packages: "read" },
+    environment: undefined,
+  },
+  mirror: {
+    if: "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'mirror'",
+    permissions: { contents: "read", packages: "write" },
+    environment: "infra-privileged",
+  },
+  verify: {
+    if: "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'verify'",
+    permissions: { contents: "read", packages: "read" },
+    environment: undefined,
+  },
+} as const;
+
+const isEngineStep = (s: Step) => /scripts\/iron-proxy-image-mirror\.sh/.test(`${s.run ?? ""} ${s.uses ?? ""}`);
+
+describe("Guard 2 — mirror workflow shape", () => {
+  const text = read(WORKFLOW);
+  const wf = parseYaml(text) as {
+    on: Record<string, unknown>;
+    permissions?: unknown;
+    jobs: Record<string, Job>;
+  };
+  const pin = parsePin(read(SIDECAR));
+
+  it("triggers are exactly pull_request and workflow_dispatch; the one input defaults to read-only verify", () => {
+    expect(Object.keys(wf.on).sort()).toEqual(["pull_request", "workflow_dispatch"]);
+    // Rehearse is advisory (CTO ruling R-T11) and runs only on PRs touching these paths: a path
+    // dropped here would silently stop the rehearsal on the PRs that most need it.
+    expect((wf.on.pull_request as { paths?: string[] }).paths).toEqual([
+      ".github/workflows/iron-proxy-image-mirror.yml",
+      "scripts/iron-proxy-image-mirror.sh",
+      "apps/web-platform/infra/iron-proxy-image.provenance.md",
+      "apps/web-platform/infra/zot-image.provenance.md",
+      "apps/web-platform/test/infra/iron-proxy-image-pin.test.ts",
+    ]);
+    const dispatch = wf.on.workflow_dispatch as { inputs?: Record<string, { default?: string; options?: string[] }> };
+    expect(Object.keys(dispatch.inputs ?? {})).toEqual(["mode"]);
+    expect(dispatch.inputs!.mode.default).toBe("verify");
+    expect(dispatch.inputs!.mode.options).toEqual(["verify", "mirror"]);
+  });
+
+  it("carries no copy of the pin", () => {
+    expect(text).not.toContain(pin.digest.slice("sha256:".length));
+    expect(text).not.toContain("ironsh/");
+  });
+
+  it("has exactly the rehearse, mirror and verify jobs, each with its exact gate, permissions and environment", () => {
+    expect(wf.permissions).toEqual({});
+    expect(Object.keys(wf.jobs).sort()).toEqual(Object.keys(JOBS).sort());
+    for (const [j, want] of Object.entries(JOBS)) {
+      const job = wf.jobs[j];
+      expect((job.if ?? "").replace(/\s+/g, " ").trim(), `${j} if`).toBe(want.if);
+      expect(job.permissions, `${j} permissions`).toEqual(want.permissions);
+      expect(job.environment, `${j} environment`).toBe(want.environment);
+      expect(job["continue-on-error"], `${j} continue-on-error`).toBeUndefined();
+    }
+  });
+
+  it("each job runs the engine once, fail-closed, in its own mode, and then requires its completion line", () => {
+    for (const j of Object.keys(JOBS)) {
+      const steps = wf.jobs[j].steps ?? [];
+      for (const s of steps) {
+        if (s.uses) expect(s["continue-on-error"], `${j}/${s.name ?? s.uses}`).toBeUndefined();
+      }
+      const engine = steps.map((s, i) => [s, i] as const).filter(([s]) => isEngineStep(s));
+      expect(engine.length, `${j}: engine steps`).toBe(1);
+      const [step, at] = engine[0];
+      const run = step.run ?? "";
+      expect(step.uses, `${j}: engine runs inline`).toBeUndefined();
+      expect(step["continue-on-error"], `${j}/${step.name}`).toBeUndefined();
+      expect(step.if, `${j}/${step.name}`).toBeUndefined();
+      expect(run.trimStart().startsWith("set -euo pipefail\n"), `${j}: pipefail first`).toBe(true);
+      expect(run, `${j}: no escape hatch`).not.toMatch(/\|\||set\s+[+]e|exit\s+0|\\\s*\n/);
+      const modes = [...run.matchAll(/--mode\s+(\S+)/g)].map((m) => m[1]);
+      expect(modes, `${j}: --mode`).toEqual([j]);
+      const done = steps.slice(at + 1).filter((s) => (s.run ?? "").includes(`grep -qx 'IRON_PROXY_MIRROR_DONE mode=${j} targets=2'`));
+      expect(done.length, `${j}: completion-line step after the engine`).toBe(1);
+      expect(done[0].if, `${j}: completion step if`).toBeUndefined();
+      expect(done[0]["continue-on-error"], `${j}: completion step continue-on-error`).toBeUndefined();
+      expect((done[0].run ?? "").trimStart().startsWith("set -euo pipefail\n"), `${j}: completion pipefail`).toBe(true);
+    }
+  });
+});
+
+describe("Guard 2b — the engine reads GHCR visibility before the push, after it, and before zot", () => {
+  const text = read(ENGINE);
+  const arm = (mode: string): string[] => {
+    const m = new RegExp(`\\n  ${mode}\\)\\n([\\s\\S]*?)\\n    ;;`).exec(text);
+    if (!m) throw new Error(`engine has no ${mode}) arm`);
+    return m[1].split("\n").map((l) => l.replace(/#.*$/, "").trim()).filter(Boolean);
+  };
+  const idx = (lines: string[], stmt: string) => {
+    const hits = lines.flatMap((l, i) => (l === stmt ? [i] : []));
+    expect(hits.length, stmt).toBe(1);
+    return hits[0];
+  };
+
+  it("each mode runs exactly these statements, in this order; crane copy lives only in copy()", () => {
+    expect(arm("rehearse")).toEqual([
+      'A="${ZOT}/rehearse/a:${MIRROR_TAG}"',
+      'B="${ZOT}/rehearse/b:${MIRROR_TAG}"',
+      'copy "$SRC" "$A"',
+      'verify_target "$A"',
+      'assert_ghcr_private "$VISIBILITY_SELFTEST_PACKAGE"',
+      'copy "$A" "$B"',
+      'verify_target "$B"',
+    ]);
+    expect(arm("mirror")).toEqual([
+      "ghcr_login",
+      "assert_zot_reachable",
+      'assert_ghcr_absent_or_private "$PACKAGE"',
+      'copy "$SRC" "$GHCR_REF"',
+      'assert_ghcr_private "$PACKAGE"',
+      'verify_target "$GHCR_REF"',
+      'copy "$GHCR_REF" "$ZOT_REF"',
+      'verify_target "$ZOT_REF"',
+    ]);
+    expect(arm("verify")).toEqual([
+      "ghcr_login",
+      '[[ -n "${ZOT_PULL_USER:-}" && -n "${ZOT_PULL_TOKEN:-}" ]] || fail setup "ZOT_PULL_USER and ZOT_PULL_TOKEN are required"',
+      `printf '%s' "$ZOT_PULL_TOKEN" | crane auth login "$ZOT" -u "$ZOT_PULL_USER" --password-stdin >/dev/null \\`,
+      '|| fail setup "crane could not log in to zot through the bridge"',
+      "assert_zot_reachable",
+      'assert_ghcr_private "$PACKAGE"',
+      'verify_target "$GHCR_REF"',
+      'verify_target "$ZOT_REF"',
+    ]);
+    const code = text.split("\n").map((l) => l.replace(/(^|\s)#.*$/, ""));
+    // Any crane subcommand that writes a registry (cp is crane's alias for copy).
+    const craneCopy = code.flatMap((l, i) =>
+      /\bcrane\s+(copy|cp|push|tag|mutate|append|delete|rebase|flatten)\b/.test(l) ? [i] : [],
+    );
+    expect(craneCopy.length, "crane registry-write call sites").toBe(1);
+    const copyFn = code.findIndex((l) => /^copy\(\) \{$/.test(l));
+    const copyEnd = code.findIndex((l, i) => i > copyFn && l === "}");
+    expect(craneCopy[0] > copyFn && craneCopy[0] < copyEnd, "crane copy inside copy()").toBe(true);
+    const copyCalls = code.flatMap((l, i) => (i >= copyFn && i <= copyEnd ? [] : l.match(/\bcopy\s+"/g) ?? []));
+    expect(copyCalls.length, "copy calls anywhere, even guarded: two per pushing mode").toBe(4);
+  });
+
+  it("mirror: absent-or-private, push, private, then zot", () => {
+    const a = arm("mirror");
+    const pre = idx(a, 'assert_ghcr_absent_or_private "$PACKAGE"');
+    const push = idx(a, 'copy "$SRC" "$GHCR_REF"');
+    const post = idx(a, 'assert_ghcr_private "$PACKAGE"');
+    const zot = idx(a, 'copy "$GHCR_REF" "$ZOT_REF"');
+    expect(pre, "pre-push read before the push").toBeLessThan(push);
+    expect(post, "post-push read on the line right after the push").toBe(push + 1);
+    expect(post, "post-push read before the zot copy").toBeLessThan(zot);
+  });
+
+  it("verify: private before any digest verdict", () => {
+    const a = arm("verify");
+    const priv = idx(a, 'assert_ghcr_private "$PACKAGE"');
+    expect(priv, "before the GHCR verdict").toBeLessThan(idx(a, 'verify_target "$GHCR_REF"'));
+    expect(priv, "before the zot verdict").toBeLessThan(idx(a, 'verify_target "$ZOT_REF"'));
+  });
+
+  it("rehearse: the live GHCR visibility self-test sits between the two copies", () => {
+    const a = arm("rehearse");
+    const first = idx(a, 'copy "$SRC" "$A"');
+    const selftest = idx(a, 'assert_ghcr_private "$VISIBILITY_SELFTEST_PACKAGE"');
+    const second = idx(a, 'copy "$A" "$B"');
+    expect(first, "first copy before the self-test").toBeLessThan(selftest);
+    expect(selftest, "self-test before the second copy").toBeLessThan(second);
+  });
+});
+
+// Guard 2c drives the engine's own visibility functions (extracted from the engine, run with the
+// engine's own `fail`) against a fake packages API on PATH. Guard 2b pins where the calls sit;
+// this pins what each answer does. A later redefinition would shadow the extracted copy at run
+// time, so each function must be defined exactly once.
+describe("Engine refuses xtrace before any statement that could touch a credential (#7797)", () => {
+  it("exits 78 under -x and under an inherited SHELLOPTS=xtrace, printing nothing on stdout", () => {
+    const variants: [string, string[], NodeJS.ProcessEnv][] = [
+      ["bash -x", ["-x", ENGINE, "--mode", "print-pin"], process.env],
+      ["SHELLOPTS=xtrace", [ENGINE, "--mode", "print-pin"], { ...process.env, SHELLOPTS: "xtrace" }],
+    ];
+    for (const [label, args, env] of variants) {
+      const r = spawnSync("bash", args, { encoding: "utf8", cwd: REPO_ROOT, env });
+      expect(r.status, label).toBe(78);
+      expect(r.stdout, label).toBe("");
+      expect(r.stderr, label).toContain("refusing to run under xtrace");
+      expect(r.stderr, label).toContain("Re-run without -x");
+    }
+  });
+});
+
+describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says", () => {
+  const text = read(ENGINE);
+  const stripped = text.split("\n").map((l) => l.replace(/(^|\s)#.*$/, "")).join("\n");
+  const FUNCS = ["fail", "ghcr_visibility", "assert_ghcr_private", "assert_ghcr_absent_or_private"];
+
+  it("each visibility function and the remedy are defined exactly once", () => {
+    for (const f of FUNCS) {
+      const n = (stripped.match(new RegExp(`^\\s*(function\\s+)?${f}\\s*\\(\\)`, "gm")) ?? []).length;
+      expect(n, `${f} definitions`).toBe(1);
+    }
+    expect((stripped.match(/^\s*REMEDY=/gm) ?? []).length, "REMEDY assignments").toBe(1);
+  });
+
+  const extract = (): string => {
+    const parts = [/^fail\(\) \{.*\}$/m.exec(text)?.[0], /^REMEDY=.*$/m.exec(text)?.[0]];
+    for (const f of FUNCS.slice(1)) parts.push(new RegExp(`^${f}\\(\\) \\{\\n[\\s\\S]*?\\n\\}$`, "m").exec(text)?.[0]);
+    if (parts.some((p) => !p)) throw new Error("could not extract the engine's visibility functions");
+    return parts.join("\n");
+  };
+
+  type Run = { rc: number | null; stdout: string; stderr: string; calls: number; sleeps: string; argv: string; stdin: string };
+  const run = (mode: string, fn: string, answers: string[], pkg = "iron-proxy", token = "fake_token"): Run => {
+    const dir = mkdtempSync(path.join(tmpdir(), "iron-vis-"));
+    try {
+      const bin = path.join(dir, "bin");
+      mkdirSync(bin);
+      writeFileSync(path.join(dir, "answers"), answers.join("\n") + "\n");
+      writeFileSync(path.join(dir, "calls"), "0");
+      // The fake answers in order: `404`, `500`, `unreachable` (curl exits 7), or a JSON body served
+      // with HTTP 200. It records its argv and stdin so the token's channel can be asserted.
+      writeFileSync(
+        path.join(bin, "curl"),
+        `#!/usr/bin/env bash\ncat >> "${dir}/stdin"\nprintf '%s\\n' "$*" >> "${dir}/argv"\n` +
+          `n=$(cat "${dir}/calls"); echo $((n + 1)) > "${dir}/calls"\n` +
+          `a=$(sed -n "$((n + 1))p" "${dir}/answers")\n` +
+          `case "$a" in unreachable) exit 7 ;; [0-9][0-9][0-9]) printf '{}\\n%s' "$a" ;; *) printf '%s\\n200' "$a" ;; esac\n`,
+      );
+      writeFileSync(path.join(bin, "sleep"), `#!/usr/bin/env bash\nprintf '%s ' "$1" >> "${dir}/sleeps"\n`);
+      chmodSync(path.join(bin, "curl"), 0o755);
+      chmodSync(path.join(bin, "sleep"), 0o755);
+      const script = `set -euo pipefail\nMIRROR_REPO=jikig-ai/iron-proxy\nMODE=${mode}\n${extract()}\n${fn} ${pkg}\necho REACHED-NEXT-STEP\n`;
+      const r = spawnSync("bash", ["-c", script], {
+        encoding: "utf8",
+        env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_TOKEN: token, HOME: dir } as unknown as NodeJS.ProcessEnv,
+      });
+      const opt = (f: string) => (existsSync(path.join(dir, f)) ? readFileSync(path.join(dir, f), "utf8") : "");
+      return {
+        rc: r.status,
+        stdout: r.stdout,
+        stderr: r.stderr,
+        calls: Number(readFileSync(path.join(dir, "calls"), "utf8")),
+        sleeps: opt("sleeps").trim(),
+        argv: opt("argv"),
+        stdin: opt("stdin"),
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const PRIVATE = '{"visibility":"private"}';
+  const PUBLIC = '{"visibility":"public"}';
+
+  it("after the push: a 200 private on the first read proceeds; the token rides stdin, never argv", () => {
+    const r = run("mirror", "assert_ghcr_private", [PRIVATE]);
+    expect([r.rc, r.calls, r.sleeps]).toEqual([0, 1, ""]);
+    expect(r.stdout).toContain("REACHED-NEXT-STEP");
+    expect(r.argv).toContain("--config -");
+    expect(r.argv.trim().split("\n"), "one read, of the mirror package's own URL").toEqual([
+      expect.stringMatching(/ https:\/\/api\.github\.com\/orgs\/jikig-ai\/packages\/container\/iron-proxy$/),
+    ]);
+    expect(r.argv).not.toContain("fake_token");
+    expect(r.stdin).toContain("Authorization: Bearer fake_token");
+  });
+
+  it("a token in any GitHub format is sent (the Actions token is not [A-Za-z0-9_] only)", () => {
+    const tok = "ghs_A1.b-2~c+3/d=";
+    const r = run("mirror", "assert_ghcr_private", [PRIVATE], "iron-proxy", tok);
+    expect([r.rc, r.calls]).toEqual([0, 1]);
+    expect(r.stdin).toContain(`Authorization: Bearer ${tok}`);
+    expect(r.argv).not.toContain(tok);
+  });
+
+  it("a token outside the bearer class is refused before any request, naming the kind of character", () => {
+    // quote, backslash and line breaks could end the config value or start a directive; `$` and é
+    // cannot, and pin that the class is a closed allowlist (é also pins the C-locale match).
+    const rows: [string, string][] = [
+      ['zq9"\nurl = "https://x.example', "whitespace or a line break"],
+      ["zq9 en", "whitespace or a line break"],
+      ["zq9\nheader = x", "whitespace or a line break"],
+      ["zq9\rx", "whitespace or a line break"],
+      ['zq9"x', "a quote or backslash"],
+      ["zq9'x", "a quote or backslash"],
+      ["zq9\\x", "a quote or backslash"],
+      ["zq9$x", "a character outside"],
+      ["zq9\u00e9x", "a character outside"],
+    ];
+    for (const [bad, kind] of rows) {
+      const r = run("mirror", "assert_ghcr_private", [PRIVATE], "iron-proxy", bad);
+      expect([r.rc, r.calls], JSON.stringify(bad)).toEqual([1, 0]);
+      expect(r.stderr).toContain("unexpected shape");
+      expect(r.stderr, JSON.stringify(bad)).toContain(`it contains ${kind}`);
+      expect(r.stderr).toContain("gh auth token");
+      expect(r.stderr, "the refused token never reaches the log").not.toContain("zq9");
+      expect(r.stdin).toBe("");
+    }
+  });
+
+  it("every byte 0x01-0x7f is sent or refused exactly as the bearer alphabet says", () => {
+    // Independent oracle, the bc_ok sweep's alphabet (scripts/lib/bearer-curl.test.sh). NUL cannot
+    // ride an environment variable, so the sweep starts at 0x01.
+    const oracle = /^[A-Za-z0-9._~+/=-]$/;
+    const wrong: string[] = [];
+    for (let b = 1; b < 0x80; b++) {
+      const ch = String.fromCharCode(b);
+      const r = run("mirror", "assert_ghcr_private", [PRIVATE], "iron-proxy", `zq9${ch}x`);
+      const want = oracle.test(ch) ? [0, 1] : [1, 0];
+      if (r.rc !== want[0] || r.calls !== want[1]) wrong.push(`0x${b.toString(16)} rc=${r.rc} calls=${r.calls}`);
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  it("an unreachable packages API fails at once with no verdict and no delete remedy", () => {
+    const r = run("mirror", "assert_ghcr_private", ["unreachable", PRIVATE]);
+    expect([r.rc, r.calls]).toEqual([1, 1]);
+    expect(r.stderr).toContain("could not reach");
+    expect(r.stderr).toContain("re-run the job");
+    expect(r.stderr).not.toContain("delete the package");
+  });
+
+  it("a 200 body reading `absent` is a visibility, not a missing package: both checks refuse it", () => {
+    const post = run("mirror", "assert_ghcr_private", ['{"visibility":"absent"}', PRIVATE]);
+    expect([post.rc, post.calls]).toEqual([1, 1]);
+    expect(post.stderr).toContain("delete the package");
+    const pre = run("mirror", "assert_ghcr_absent_or_private", ['{"visibility":"absent"}']);
+    expect(pre.rc).toBe(1);
+    expect(pre.stderr).toContain("delete the package");
+  });
+
+  it("after the push: a lagging 404 is re-read and proceeds on a later 200 private", () => {
+    const r = run("mirror", "assert_ghcr_private", ["404", "404", "404", PRIVATE]);
+    expect([r.rc, r.calls, r.sleeps]).toEqual([0, 4, "5 10 15"]);
+    expect(r.stdout).toContain("REACHED-NEXT-STEP");
+  });
+
+  it("after the push: a lasting 404 fails after exactly three re-reads, with no delete remedy", () => {
+    const r = run("mirror", "assert_ghcr_private", ["404", "404", "404", "404", PRIVATE]);
+    expect([r.rc, r.calls, r.sleeps]).toEqual([1, 4, "5 10 15"]);
+    expect(r.stdout).not.toContain("REACHED-NEXT-STEP");
+    expect(r.stderr).toContain("stage=visibility");
+    expect(r.stderr).toContain("still reads absent");
+    expect(r.stderr).not.toContain("delete the package");
+  });
+
+  it("rehearse: a 404 on the self-test package fails on the first read and names the token, not a push", () => {
+    const r = run("rehearse", "assert_ghcr_private", ["404", PRIVATE]);
+    expect([r.rc, r.calls, r.sleeps]).toEqual([1, 1, ""]);
+    expect(r.stderr).toContain("nothing was pushed to it");
+    expect(r.stderr).toContain("rehearse is advisory");
+    expect(r.stderr).not.toContain("after the push");
+  });
+
+  it("the read targets the package passed in, not one derived from MIRROR_REPO", () => {
+    const r = run("rehearse", "assert_ghcr_private", [PRIVATE], "selftest-pkg");
+    expect(r.rc).toBe(0);
+    expect(r.argv.trim().split("\n")).toEqual([expect.stringMatching(/\/orgs\/jikig-ai\/packages\/container\/selftest-pkg$/)]);
+    expect(r.stdout).toContain("package=jikig-ai/selftest-pkg visibility=private");
+  });
+
+  it("verify: a public mirror package fails at once with the delete remedy", () => {
+    const r = run("verify", "assert_ghcr_private", [PUBLIC]);
+    expect([r.rc, r.calls]).toEqual([1, 1]);
+    expect(r.stderr).toContain("not private: delete the package");
+    expect(r.stderr).not.toContain("do not delete it");
+  });
+
+  it("rehearse: a non-private self-test package fails without the delete remedy", () => {
+    const r = run("rehearse", "assert_ghcr_private", [PUBLIC]);
+    expect([r.rc, r.calls]).toEqual([1, 1]);
+    expect(r.stderr).toContain("do not delete it");
+    expect(r.stderr).not.toContain("delete the package");
+  });
+
+  it("verify: a 404 fails on the first read and says to re-run mirror, not verify", () => {
+    const r = run("verify", "assert_ghcr_private", ["404", PRIVATE]);
+    expect([r.rc, r.calls, r.sleeps]).toEqual([1, 1, ""]);
+    expect(r.stderr).toContain("re-run mirror mode, not verify");
+    expect(r.stderr).not.toContain("delete the package");
+  });
+
+  for (const [label, answers, calls] of [
+    ["public", [PUBLIC], 1],
+    ["public after a 404", ["404", PUBLIC], 2],
+    ["internal", ['{"visibility":"internal"}'], 1],
+    ["no visibility field", ["{}"], 1],
+  ] as const) {
+    it(`after the push: a 200 reading ${label} fails at once with the delete remedy`, () => {
+      const r = run("mirror", "assert_ghcr_private", [...answers]);
+      expect([r.rc, r.calls]).toEqual([1, calls]);
+      expect(r.stdout).not.toContain("REACHED-NEXT-STEP");
+      expect(r.stderr).toContain("not private: delete the package");
+      expect(r.stderr).toContain("L6 (b)");
+    });
+  }
+
+  for (const [code, next] of [
+    ["500", "re-run the job"],
+    ["403", "packages permission"],
+    ["401", "packages permission"],
+    ["422", "re-run the job"],
+  ] as const) {
+    it(`an HTTP ${code} answer fails at once with no verdict, no delete remedy, and names the next step`, () => {
+      const r = run("mirror", "assert_ghcr_private", [code, PRIVATE]);
+      expect([r.rc, r.calls]).toEqual([1, 1]);
+      expect(r.stderr).toContain("no verdict");
+      expect(r.stderr).toContain(next);
+      expect(r.stderr).not.toContain("delete the package");
+    });
+  }
+
+  it("the attestation blob list names config and every layer, and refuses a missing digest", () => {
+    const defs = stripped.match(/^ATTESTATION_BLOBS_JQ='([^']*)'$/gm) ?? [];
+    expect(defs.length, "ATTESTATION_BLOBS_JQ assignments").toBe(1);
+    const uses = stripped.split("\n").filter((l) => l.includes("$ATTESTATION_BLOBS_JQ"));
+    expect(uses.map((l) => l.trim()), "the one jq call that reads it").toEqual([
+      'blobs="$(jq -re "$ATTESTATION_BLOBS_JQ" <<<"$child_manifest")" \\',
+    ]);
+    const filter = /^ATTESTATION_BLOBS_JQ='([^']*)'$/m.exec(stripped)![1];
+    const jq = (doc: object) => spawnSync("jq", ["-re", filter], { input: JSON.stringify(doc), encoding: "utf8" });
+    const ok = jq({ config: { digest: "sha256:c" }, layers: [{ digest: "sha256:l1" }, { digest: "sha256:l2" }] });
+    expect([ok.status, ok.stdout.trim().split("\n")]).toEqual([0, ["sha256:c", "sha256:l1", "sha256:l2"]]);
+    for (const bad of [
+      { config: { digest: "sha256:c" }, layers: [{ digest: "sha256:l1" }, { mediaType: "x" }] },
+      { config: { digest: "sha256:c" }, layers: [{ digest: null }] },
+      { layers: [{ digest: "sha256:l1" }] },
+      { config: { digest: "sha256:c" }, layers: [] },
+      { config: { digest: "sha256:c" } },
+    ]) {
+      expect(jq(bad).status, JSON.stringify(bad)).not.toBe(0);
+    }
+  });
+
+  it("before the push: absent or private proceeds, anything else fails with the remedy", () => {
+    const absent = run("mirror", "assert_ghcr_absent_or_private", ["404", PUBLIC]);
+    expect([absent.rc, absent.calls, absent.sleeps]).toEqual([0, 1, ""]);
+    expect(absent.stdout).toContain("visibility=absent phase=before-push");
+    expect(absent.stdout).not.toContain("HTTP404");
+    const priv = run("mirror", "assert_ghcr_absent_or_private", [PRIVATE]);
+    expect([priv.rc, priv.calls]).toEqual([0, 1]);
+    expect(priv.stdout).toContain("visibility=private phase=before-push");
+    for (const [answer, says] of [["unreachable", "could not reach"], ["500", "no verdict"], ["403", "no verdict"]] as const) {
+      const r = run("mirror", "assert_ghcr_absent_or_private", [answer, PRIVATE]);
+      expect([r.rc, r.calls], answer).toEqual([1, 1]);
+      expect(r.stdout, answer).not.toContain("REACHED-NEXT-STEP");
+      expect(r.stderr, answer).toContain(says);
+      expect(r.stderr, answer).not.toContain("delete the package");
+    }
+    const pub = run("mirror", "assert_ghcr_absent_or_private", [PUBLIC]);
+    expect(pub.rc).toBe(1);
+    expect(pub.stdout).not.toContain("REACHED-NEXT-STEP");
+    expect(pub.stderr).toContain("delete the package");
+  });
+});
+
+describe("Guard 3 — A-5 scope: only reviewed files name the image or its digest", () => {
+  // A closed set, not a list of roots: every tracked file that names the image (any spelling) or
+  // the pin digest must be on this reviewed list. A new mention anywhere, production config
+  // included, goes red until it is reviewed. PR-3 narrows this to admit exactly its reference.
+  const ALLOWED_PREFIXES = ["knowledge-base/", "apps/web-platform/test/infra/egress-injector-spike/"];
+  const ALLOWED_FILES = [
+    ".github/workflows/iron-proxy-image-mirror.yml",
+    // crane pin parity list (a test; not shipped to any host)
+    "apps/web-platform/infra/inngest-bootstrap-mirror-only.test.sh",
+    "apps/web-platform/infra/iron-proxy-image.provenance.md",
+    // bridge caller membership list (a test; not shipped to any host)
+    "apps/web-platform/infra/registry-zot-inventory-workflow-guard.test.sh",
+    // a certificate-path denylist regex (`iron-?proxy`); names no image
+    "apps/web-platform/test/credential-broker/a1-env-parity.test.ts",
+    "apps/web-platform/test/credential-broker/inject-hosts-consistency.test.ts",
+    "apps/web-platform/test/egress-injector-policy.test.ts",
+    "apps/web-platform/test/egress-injector-router.test.ts",
+    "apps/web-platform/test/infra/iron-proxy-image-pin.test.ts",
+    "apps/web-platform/test/repo-wide-suites.ts",
+    "plugins/soleur/skills/brainstorm-techniques/references/technical-ruling-delegation.md",
+    "scripts/iron-proxy-image-mirror.sh",
+    // the PR fan-out ledger's row for the mirror workflow: CI configuration read only by CI
+    // (cancel-superseded-pr-runs), not host config; DPIA section 14 item 3 names it
+    "scripts/pr-fanout-ledger.txt",
+  ];
+  const PRODUCTION = /^apps\/web-platform\/(server|lib|supabase|app|infra)\/|^apps\/web-platform\/Dockerfile|^\.github\/(workflows|actions)\//;
+
+  it("no allowlisted path is production configuration, except the pin file, this workflow and tests", () => {
+    for (const f of [...ALLOWED_FILES, ...ALLOWED_PREFIXES]) {
+      if (f === "apps/web-platform/infra/iron-proxy-image.provenance.md" || f === ".github/workflows/iron-proxy-image-mirror.yml") continue;
+      if (/\.test\.(sh|ts)$/.test(f)) continue;
+      expect(PRODUCTION.test(f), f).toBe(false);
+    }
+  });
+
+  it("every tracked file naming the image or the pin digest is on the reviewed list, and the list is not stale", () => {
+    const pin = parsePin(read(SIDECAR));
+    const hex = pin.digest.slice("sha256:".length);
+    const r = spawnSync("git", ["grep", "-lIiE", `iron[^a-z0-9]{0,3}proxy|${hex}`], { encoding: "utf8", cwd: REPO_ROOT });
+    // git grep: 0 = matches, 1 = none (impossible here: this file matches), anything else = error.
+    expect(r.status, r.stderr).toBe(0);
+    const hits = r.stdout.split("\n").filter(Boolean);
+    expect(hits).toContain("apps/web-platform/test/infra/iron-proxy-image-pin.test.ts");
+    const unreviewed = hits.filter((f) => !ALLOWED_FILES.includes(f) && !ALLOWED_PREFIXES.some((p) => f.startsWith(p)));
+    expect(unreviewed).toEqual([]);
+    expect(ALLOWED_FILES.filter((f) => !hits.includes(f)), "stale allowlist entries").toEqual([]);
+  });
+});
+
+describe("Guard 4 — spike-measured digest equals the production pin", () => {
+  it("the spike sidecar holds exactly one image ref, in its Image row, equal to the pin", () => {
+    const text = read(SPIKE_SIDECAR);
+    const refs = [...text.matchAll(/`docker\.io\/ironsh\/iron-proxy@(sha256:[0-9a-f]{64})`/g)];
+    expect(refs.length).toBe(1);
+    const rows = text.split("\n").filter((l) => /^\|\s*Image\s*\|/.test(l));
+    expect(rows.length, "spike Image rows").toBe(1);
+    const row = rows[0];
+    const m = /`(docker\.io\/[^@`]+)@(sha256:[0-9a-f]{64})`/.exec(row!);
+    expect(m, "image ref in the Image row").not.toBeNull();
+    const pin = parsePin(read(SIDECAR));
+    expect(m![1]).toBe(pin.upstream_repo);
+    expect(m![2]).toBe(pin.digest);
+  });
+});

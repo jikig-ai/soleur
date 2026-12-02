@@ -164,7 +164,7 @@ Every action item and follow-up so this incident cannot recur (save logs, add te
 |---|---|---|
 | #12931 | Migrate Terraform to the new Soleur account and zone: rulesets and bulk redirects, transform/config/cache/WAF rules, tunnel and Access apps (with a host-side cloudflared redeploy), `cf_zone_id`/`cf_account_id`, Doppler `CF_ZONE_ID` and tokens, GitHub Actions Pages secrets, and revoking the temporary token | resolved (PR #12932, PR #13019, PR #13057, PR #12958, PR #13084, PR #13300) |
 | #12982 | Re-enable DNSSEC on the new `soleur.ai` zone once the migration is complete (`cf_zone_dnssec_enabled` is locked to `false` by validation; turning it on is a reviewed PR that deletes the validation, then the DS record at the registrar) | open |
-| #12983 | Decide Load Balancing on the Soleur account (about $5/mo base) and, if bought, re-create the GA pool and the `lb-staging` root (`cf_load_balancing_enabled` is locked to `false` by validation) | open |
+| #12983 | Decide Load Balancing on the Soleur account (about $5/mo base) and, if bought, re-create the GA pool and the `lb-staging` root (`cf_load_balancing_enabled` is locked to `false` by validation). 2026-11-29: bought; the flag is on by default and the pool is re-created by dispatch (PR #13169); `lb-staging` is not re-created (2 endpoints bought) | open |
 | #12988 | Decide Pro vs Free for the `soleur.ai` zone on the Soleur account (owner's money decision; the zone reads `Free Website` on 2026-12-01) | open |
 | #13301 | Confirm the `api.soleur.ai` certificate renews from the new zone, before 2026-12-26 | open |
 | #13302 | Search Console check: were any `app.soleur.ai` token URLs indexed since 2026-11-18 16:24Z (owner row) | open |

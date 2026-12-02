@@ -106,6 +106,8 @@ Two facts shape the decision:
    which is deferred rather than enabled mid-cutover (#12982). Load Balancing on the new account is the operator
    decision tracked by #12983. These three flags and `cf_migration_import_app` are locked to `false` by `variables.tf`
    validations (CTO ruling D9): turning one on is a reviewed PR that deletes its validation, never a tfvar override.
+   > **Amended 2026-11-29 (#12983):** `cf_load_balancing_enabled` defaults to true and its validation is deleted, by that
+   > procedure. `cf_zone_plan_pro` and `cf_zone_dnssec_enabled` stay locked. See the 2026-11-29 addendum.
    > **Amended 2026-11-23 (#12937, PR2):** PR2 deleted the `cf_migration_import_app` validation by that procedure. Its
    > default stays `false`, and only the tunnel phase's plan passes `-var=cf_migration_import_app=true`.
 5. **The tunnel is recreated, not moved.** A tunnel token reaches a host only through create-time user_data, so the
@@ -200,6 +202,32 @@ forget, never pushed back as state (D4); it holds the same secrets as live state
   immutable replace.
 - AP-003 (R2 remote backend): Aligned. The backend and its endpoint are unchanged; ADR-006 stands.
 - AP-008 (Doppler for secrets): Aligned. Every new token goes stdin-only into Doppler and is never printed.
+
+## Addendum — 2026-11-29 (#12983): Load Balancing is back in the configuration
+
+The owner bought Basic Load Balancing on the Soleur account on 2026-11-29 (2 endpoints, 60-second checks, 1 region,
+steering disabled; read back in the dashboard as active). The charged amount is unconfirmed until the invoice, and whether
+any load-balancing object already exists on the new account is unverified until the pre-dispatch listing.
+
+- **Flag.** Decision 4's `cf_load_balancing_enabled` defaults to true and its validation is gone. The other two flags stay
+  locked. Nothing is created by the merge: the four addresses are outside every routine `-target` list, so the load balancer
+  serves only once the owner's `ga-overlay` dispatch has run; the proxied A record serves before that.
+- **Gate.** `lb_enabled_gate` now guards against a revert, and refuses the three staging arms: the purchase is 2 endpoints,
+  the GA pool uses both, and the `lb-staging` state may hold entries of the old zone. Retiring that root is a follow-up.
+- **P5-GH-SECRET.** The #12983 comment asked for the GitHub secret rotation before re-enable. It is satisfied by guard: the
+  GA pool soak makes no call unless the account is the Soleur account. The rotation follows on its own go, before the soak
+  can grade.
+- **Token.** The load balancer applies through the default provider, so the default `CF_API_TOKEN` is widened rather than a
+  new aliased token minted: an exception to ADR-130's narrow-token rule, taken because a new root variable without a default
+  fails every apply of the root until it is provisioned. The escalation is at account level (`Load Balancing: Monitors and
+  Pools: Edit`) as well as zone level (`Load Balancers: Edit`). The widen is a post-merge act on its own go.
+- **Cost.** The Cost Impacts line "Load Balancing (about $5/mo base) is deferred" is superseded: it is bought, 5.00 a month in
+  the ledger, plus $0.50 per 500k DNS queries over the included 500k.
+- **Consequences line above ("loses load-balancer steering while LB is gated off").** It holds until `ga-overlay` runs, and
+  after it too while web-2 is drained: weight 0 is documented as no pool traffic, with the undocumented paths named in the
+  ADR-068 addendum of this date. Serving web-2 is #12986.
+
+The sequence is in `cf-lb-a-record-gaplessness-verify.md`, "Fresh create on the Soleur account".
 
 ## Amendment — 2026-12-02 (#13300)
 
