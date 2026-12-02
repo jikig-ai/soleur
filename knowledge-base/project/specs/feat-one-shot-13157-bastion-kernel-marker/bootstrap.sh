@@ -400,8 +400,10 @@ has_key() {
 # del_cmd <url> — the owner-gated vendor DELETE for one object, printed for the rollback (never run here).
 # The bearer rides curl's stdin like every call in this script.
 del_cmd() {
-  printf "doppler secrets get %s -p %s -c %s --plain | awk '{ printf \"header = \\\\\"Authorization: Bearer %%s\\\\\"\\\\n\", \$0 }' | curl --disable --noproxy '*' --proto '=https' -sS -X DELETE -K - --url %s" \
-    "$API_KEY" "$PROJ" "$CFG" "$1"
+  # The key, project and config are the readonly constants above, written out so the printed command names no
+  # variable a reader could re-point (the credential-trace lint reads a printed curl as a call site).
+  printf "doppler secrets get BETTERSTACK_API_TOKEN -p soleur -c prd_terraform --plain | awk '{ printf \"header = \\\\\"Authorization: Bearer %%s\\\\\"\\\\n\", \$0 }' | curl --disable --noproxy '*' --proto '=https' -sS -X DELETE -K - --url %s" \
+    "$1"
 }
 
 # api <METHOD> <url> <out-file> [<json-body-file>] — one Telemetry API call with BETTERSTACK_API_TOKEN as the
