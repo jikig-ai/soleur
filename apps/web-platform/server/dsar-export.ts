@@ -71,6 +71,16 @@ import {
 } from "./dsar-export-allowlist";
 import { enumerateCoUploaderAttachments } from "./dsar-export-co-uploader";
 import { workspacePathForWorkspaceId } from "./workspace-resolver";
+import {
+  WorkspaceSourceUnavailableError,
+  withDsarWorkspaceSource,
+  workspaceRootVanished,
+  type DsarSourceDb,
+  type DsarWorkspaceAlias,
+  type DsarWorkspaceInput,
+  type DsarWorkspaceRoot,
+  type DsarWorkspaceSourceKind,
+} from "./dsar-workspace-source";
 
 const log = createChildLogger("dsar-export");
 
@@ -91,6 +101,9 @@ const log = createChildLogger("dsar-export");
  * (possibly shared) workspace would over-export the owner's files into the
  * member's DSAR — a cross-tenant leak. The single-arg signature (no supabase
  * client, no active claim) makes that over-export structurally impossible.
+ *
+ * #13366: this path is the LOCAL working copy only. Which copy the export reads (this one, the git-data store, or a
+ * named skip) is decided by `withDsarWorkspaceSource` (server/dsar-workspace-source.ts), keyed on the same solo id.
  */
 export function resolveDsarWorkspacePath(subjectUserId: string): string {
   return workspacePathForWorkspaceId(subjectUserId);
@@ -208,7 +221,7 @@ export function pseudonymiseUserId(rawUserId: string, salt: Buffer): string {
 // Constants
 // ---------------------------------------------------------------------------
 
-const JOB_HARD_TIMEOUT_MS = 30 * 60 * 1000; // 30 min
+export const JOB_HARD_TIMEOUT_MS = 30 * 60 * 1000; // 30 min (the stale temp reaper's 2 h bound must exceed it)
 const POLLER_INTERVAL_MS = 5 * 1000;
 const SIGNED_URL_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const STORAGE_BUCKET = "dsar-exports";
@@ -270,6 +283,15 @@ interface ManifestRoot {
    * One entry per table that had at least one redacted row.
    */
   redactions: { path: string; reason: string; count: number }[];
+  /**
+   * #13366 (Guard 7): where the workspace files came from. Exactly one value on every completed export; a store that
+   * could not be read never completes (the job fails with `workspace_source_unavailable`).
+   */
+  workspace_source: DsarWorkspaceSourceKind;
+  /** True iff `workspace_source` is `git_data_store`: edits not yet saved on the working copy are not included. */
+  uncommitted_changes_not_included: boolean;
+  /** Store labels whose tree is identical to an included one (materialized once). Empty for every other source. */
+  workspace_aliases: DsarWorkspaceAlias[];
 }
 
 // ---------------------------------------------------------------------------
@@ -1738,7 +1760,9 @@ interface WorkspaceFileResult {
 
 interface WorkspaceSkip {
   archivePath: string;
-  reason: "symlink_rejected" | "inode_mismatch";
+  // `store_disabled` (#13366): the store is disabled on this host and the local path is absent; one entry for the
+  // whole `workspace/` tree, recorded by buildArchiveToDisk (never by the walk).
+  reason: "symlink_rejected" | "inode_mismatch" | "store_disabled";
 }
 
 interface WorkspaceWalkResult {
@@ -1749,8 +1773,11 @@ interface WorkspaceWalkResult {
 const MAX_WORKSPACE_DEPTH = 16;
 const MAX_WORKSPACE_FILES = 100_000; // bounded sweep — defense in depth
 
+// #13366 (Guard 7): the walk takes one root of a source VERDICT (server/dsar-workspace-source.ts). A root that is
+// missing or not a directory is no longer an empty result: it throws WorkspaceSourceUnavailableError, so the job fails
+// instead of completing with no workspace files and no skip (the pre-#13366 silent omission).
 async function enumerateWorkspaceFiles(
-  workspacePath: string | null,
+  root: DsarWorkspaceRoot,
   signal: AbortSignal,
   appendToArchive: (
     archivePath: string,
@@ -1759,16 +1786,17 @@ async function enumerateWorkspaceFiles(
 ): Promise<WorkspaceWalkResult> {
   const included: WorkspaceFileResult[] = [];
   const skipped: WorkspaceSkip[] = [];
-  if (!workspacePath) return { included, skipped };
+  const workspacePath = root.dir;
 
   let resolvedRoot: string;
+  let isDir = false;
   try {
-    const st = await stat(workspacePath);
-    if (!st.isDirectory()) return { included, skipped };
-    resolvedRoot = workspacePath;
+    isDir = (await stat(workspacePath)).isDirectory();
   } catch {
-    return { included, skipped };
+    isDir = false;
   }
+  if (!isDir) throw workspaceRootVanished();
+  resolvedRoot = workspacePath;
 
   let fileCount = 0;
   const queue: { abs: string; rel: string; depth: number }[] = [
@@ -1791,7 +1819,7 @@ async function enumerateWorkspaceFiles(
       if (fileCount >= MAX_WORKSPACE_FILES) break;
       const abs = join(dir.abs, e.name);
       const rel = dir.rel ? `${dir.rel}/${e.name}` : e.name;
-      const archivePath = `workspace/${rel}`;
+      const archivePath = `${root.archivePrefix}${rel}`;
 
       if (e.isSymbolicLink()) {
         skipped.push({ archivePath, reason: "symlink_rejected" });
@@ -1888,7 +1916,7 @@ export async function buildArchiveToDisk(
   jobId: string,
   userId: string,
   tables: TableExportResult[],
-  workspacePath: string | null,
+  workspace: DsarWorkspaceInput,
   pseudonymSalt: Buffer,
   signal: AbortSignal,
 ): Promise<BuildArchiveResult> {
@@ -1967,32 +1995,52 @@ export async function buildArchiveToDisk(
     files.push(entry);
   }
 
-  // Workspace files (`/workspaces/<userId>/*`). O_NOFOLLOW + fstat ino
-  // verify per AC17 + AC18. Per-file errors land in `excluded_files[]`
-  // per AC26.
-  const workspaceWalk = await enumerateWorkspaceFiles(
-    workspacePath,
-    signal,
-    (archivePath, buf) => {
-      archive.append(buf, { name: archivePath });
-    },
-  );
-  for (const w of workspaceWalk.included) {
-    files.push({
-      path: w.archivePath,
-      included: true,
-      article: "15+20",
-      sha256: w.sha256,
-      bytes: w.bytes,
-    });
+  // Workspace files, from the source verdict (#13366): the local working copy (`workspace/…`) or the materialized
+  // store tips (`workspace/<worktree>/<branch>/…`). O_NOFOLLOW + fstat ino verify per AC17 + AC18. Per-file errors
+  // land in `excluded_files[]` per AC26.
+  for (const root of workspace.roots) {
+    if (signal.aborted) {
+      archive.abort();
+      throw new Error("aborted");
+    }
+    const workspaceWalk = await enumerateWorkspaceFiles(
+      root,
+      signal,
+      (archivePath, buf) => {
+        archive.append(buf, { name: archivePath });
+      },
+    );
+    for (const w of workspaceWalk.included) {
+      files.push({
+        path: w.archivePath,
+        included: true,
+        article: "15+20",
+        sha256: w.sha256,
+        bytes: w.bytes,
+      });
+    }
+    for (const s of workspaceWalk.skipped) {
+      excluded.push({
+        path: s.archivePath,
+        included: false,
+        reason: s.reason,
+      });
+    }
   }
-  for (const s of workspaceWalk.skipped) {
-    excluded.push({
-      path: s.archivePath,
-      included: false,
-      reason: s.reason,
-    });
+  if (workspace.source === "none_store_disabled") {
+    const skip: WorkspaceSkip = { archivePath: "workspace/", reason: "store_disabled" };
+    excluded.push({ path: skip.archivePath, included: false, reason: skip.reason });
   }
+
+  // README.txt (#13366, CPO C2): plain wording of the workspace source; the manifest keeps the machine values.
+  const readmeBuf = Buffer.from(renderDsarExportReadme(workspace), "utf-8");
+  archive.append(readmeBuf, { name: "README.txt" });
+  files.push({
+    path: "README.txt",
+    included: true,
+    sha256: sha256Hex(readmeBuf),
+    bytes: readmeBuf.length,
+  });
 
   // Art. 15(4) redaction disclosure (#4319). Builds one entry per
   // table that had at least one redacted row; tables with count=0 are
@@ -2042,6 +2090,9 @@ export async function buildArchiveToDisk(
     files,
     excluded_files: excluded,
     redactions,
+    workspace_source: workspace.source,
+    uncommitted_changes_not_included: workspace.source === "git_data_store",
+    workspace_aliases: workspace.source === "git_data_store" ? workspace.aliases : [],
   };
   const manifestJson = dsarStringify(manifest);
   archive.append(Buffer.from(manifestJson, "utf-8"), {
@@ -2101,6 +2152,76 @@ export async function buildArchiveToDisk(
   }
 
   return { localPath, sha256: bundleSha256, bytes: fileStat.size, manifest };
+}
+
+// ---------------------------------------------------------------------------
+// Export README (#13366, CPO condition C2). Never an internal term (store, lease, host, web-2, worktree id): the
+// manifest carries the machine-stable values; this text is what a person reads. A test sweeps every source.
+// ---------------------------------------------------------------------------
+
+export function renderDsarExportReadme(workspace: DsarWorkspaceInput): string {
+  const lines = [
+    "Your Soleur data export",
+    "",
+    "This archive holds a copy of the personal data Soleur keeps about you. manifest.json lists every file in it,",
+    "with a checksum, and every file that was left out together with the reason.",
+    "",
+  ];
+  switch (workspace.source) {
+    case "local_working_copy":
+      lines.push(
+        "Workspace files: the workspace folder holds your workspace files as they were when this export",
+        "was prepared, including changes not yet saved.",
+      );
+      break;
+    case "git_data_store":
+      lines.push(
+        "Workspace files: the workspace folder holds your latest saved state of your workspace files;",
+        "edits not yet saved are not included.",
+      );
+      if (workspace.roots.length === 0) {
+        lines.push("No saved workspace files were found for your account.");
+      }
+      lines.push(
+        "",
+        "Folder layout: each saved copy of your workspace has its own folder inside the workspace folder, named by",
+        "an identifier and then by branch name (a / in a branch name is written as %2F). When two copies are",
+        "identical, the files appear once, and manifest.json lists the other folder name under workspace_aliases.",
+      );
+      break;
+    case "none":
+      lines.push("Workspace files: no workspace files exist for your account.");
+      break;
+    case "none_store_disabled":
+      lines.push("Workspace files: workspace files are not stored for this account, so this export contains none.");
+      break;
+  }
+  lines.push("", "Questions: legal@jikigai.com", "");
+  return lines.join("\n");
+}
+
+/** The `dsar_export_jobs.failure_reason` values this worker writes (free-text column, mig 041). */
+export type DsarExportFailureReason =
+  | "job_timeout"
+  | "bundle_too_large"
+  | "workspace_source_unavailable"
+  | "archive_error";
+
+/**
+ * Distinct failure_reason values so the failure email picks the right user-facing copy (user-impact-reviewer P1 on
+ * PR #3634):
+ *   - job_timeout                  -> the 30-min worker timeout fired
+ *   - bundle_too_large             -> exceeded DSAR_EXPORT_SIZE_CAP_MB; retry will fail identically, the user must
+ *                                     email legal@jikigai.com for the operator fallback
+ *   - workspace_source_unavailable -> (#13366) the workspace files could not be read; no archive was built, so an
+ *                                     incomplete export never looks complete; retry later
+ *   - archive_error                -> generic; retry is the right next step
+ */
+export function dsarFailureReasonFor(err: unknown, aborted: boolean): DsarExportFailureReason {
+  if (aborted) return "job_timeout";
+  if (err instanceof BundleTooLargeError) return "bundle_too_large";
+  if (err instanceof WorkspaceSourceUnavailableError) return "workspace_source_unavailable";
+  return "archive_error";
 }
 
 // ---------------------------------------------------------------------------
@@ -2233,7 +2354,8 @@ export async function enqueueExport(
 // runExport — orchestrate one job from claim to completed.
 // ---------------------------------------------------------------------------
 
-async function runExport(job: {
+/** Exported for the #13366 failure-path test; production calls it from the poller below. */
+export async function runExport(job: {
   id: string;
   user_id: string;
   owner_session_id: string;
@@ -2259,14 +2381,24 @@ async function runExport(job: {
     // `resolveDsarWorkspacePath` for the no-over-export rationale. The `users`
     // table is still emitted by `exportSqlTable` above; only the path *source*
     // moved.
-    const workspacePath = resolveDsarWorkspacePath(expectedUserId);
-    const archive = await buildArchiveToDisk(
-      job.id,
+    //
+    // #13366: that local path is read only when this host holds every live lease of the workspace (or the store is
+    // disabled here); otherwise the store tips are materialized into a 0700 temp dir that is removed as soon as the
+    // archive is built (before the upload). A store that cannot be read throws WorkspaceSourceUnavailableError and no
+    // archive is built.
+    const archive = await withDsarWorkspaceSource(
       expectedUserId,
-      tables,
-      workspacePath,
-      pseudonymSalt,
       controller.signal,
+      { db: service as unknown as DsarSourceDb },
+      (workspace) =>
+        buildArchiveToDisk(
+          job.id,
+          expectedUserId,
+          tables,
+          workspace,
+          pseudonymSalt,
+          controller.signal,
+        ),
     );
     localPath = archive.localPath;
 
@@ -2312,18 +2444,8 @@ async function runExport(job: {
 
     log.info({ jobId: job.id, bytes: archive.bytes }, "DSAR job completed");
   } catch (err) {
-    // Distinct failure_reason values so the failure email picks the
-    // right user-facing copy (user-impact-reviewer P1 on PR #3634):
-    //   - job_timeout       -> the 30-min worker timeout fired
-    //   - bundle_too_large  -> exceeded DSAR_EXPORT_SIZE_CAP_MB; retry
-    //                          will fail identically, user must email
-    //                          legal@jikigai.com for operator fallback
-    //   - archive_error     -> generic; retry is the right next step
-    const reason = controller.signal.aborted
-      ? "job_timeout"
-      : err instanceof BundleTooLargeError
-        ? "bundle_too_large"
-        : "archive_error";
+    // See dsarFailureReasonFor for the reason taxonomy and the email each one selects.
+    const reason = dsarFailureReasonFor(err, controller.signal.aborted);
     log.error({ jobId: job.id, err, reason }, "DSAR job failed");
     await service
       .from("dsar_export_jobs")

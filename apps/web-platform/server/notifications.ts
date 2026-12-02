@@ -1283,9 +1283,13 @@ const DSAR_FAILURE_COPY: Record<string, string> = {
     "Your account contains more data than the self-serve export currently supports. Please email legal@jikigai.com and we will package your bundle manually within 7 business days.",
   archive_error:
     "We hit an unexpected error while packaging your data. Please request the export again.",
+  // #13366 (CPO C2): no archive was built, so an incomplete export never looks complete. No internal term.
+  workspace_source_unavailable:
+    "We could not include your workspace files in the export right now, so we stopped rather than send you an incomplete copy. Please request the export again later. If it keeps failing, contact legal@jikigai.com.",
 };
 
-function dsarFailureCopy(reason: string): string {
+/** Exported for the #13366 wording test; the email body uses it. */
+export function dsarFailureCopy(reason: string): string {
   return (
     DSAR_FAILURE_COPY[reason] ??
     "We weren't able to complete your data export. Please request it again or contact legal@jikigai.com."

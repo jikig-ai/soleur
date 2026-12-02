@@ -1,0 +1,248 @@
+// #13366 (plan Phase 4, Guard 7): the archive side of the workspace source.
+//
+// Every COMPLETED export manifest carries exactly one `workspace_source` in {local_working_copy, git_data_store, none,
+// none_store_disabled}; `git_data_store` always comes with `uncommitted_changes_not_included: true`; a store failure
+// never produces a completed archive (the job ends `failed` with `workspace_source_unavailable`, the failure email for
+// that reason, and no upload). The README and the failure email carry no internal term (CPO C2).
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createHash } from "node:crypto";
+
+const updates: Record<string, unknown>[] = [];
+function makeChain() {
+  const chain: Record<string, unknown> = {};
+  for (const m of ["select", "eq", "or", "in", "is", "order", "limit", "single", "maybeSingle"]) chain[m] = () => chain;
+  chain.update = (payload: Record<string, unknown>) => {
+    updates.push(payload);
+    return chain;
+  };
+  chain.then = (resolve: (v: unknown) => unknown, reject: (e: unknown) => unknown) =>
+    Promise.resolve({ data: [], error: null, status: 200, statusText: "OK" }).then(resolve, reject);
+  return chain;
+}
+vi.mock("@/lib/supabase/service", () => ({
+  createServiceClient: () => ({
+    from: () => makeChain(),
+    rpc: () => makeChain(),
+    storage: { from: () => ({ list: async () => ({ data: [], error: null }), download: async () => ({ data: null, error: null }) }) },
+  }),
+  serverUrl: () => "http://localhost",
+}));
+vi.mock("@/server/dsar-export-co-uploader", () => ({ enumerateCoUploaderAttachments: async () => [] }));
+const sendReady = vi.fn(async () => true);
+const sendFailed = vi.fn(async () => true);
+vi.mock("@/server/notifications", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/notifications")>()),
+  sendDsarExportReadyEmail: (...a: unknown[]) => sendReady(...(a as [])),
+  sendDsarExportFailedEmail: (...a: unknown[]) => sendFailed(...(a as [])),
+}));
+const withSource = vi.fn();
+vi.mock("@/server/dsar-workspace-source", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/server/dsar-workspace-source")>();
+  return { ...real, withDsarWorkspaceSource: (...a: unknown[]) => withSource(...a) };
+});
+
+import {
+  BundleTooLargeError,
+  buildArchiveToDisk,
+  dsarFailureReasonFor,
+  renderDsarExportReadme,
+  runExport,
+} from "@/server/dsar-export";
+import { WorkspaceSourceUnavailableError, type DsarWorkspaceInput } from "@/server/dsar-workspace-source";
+import { dsarFailureCopy } from "@/server/notifications";
+
+const USER = "6c6c6c6c-6c6c-4c6c-8c6c-6c6c6c6c6c6c";
+let root = "";
+const sha = (s: string) => createHash("sha256").update(Buffer.from(s, "utf-8")).digest("hex");
+
+function tree(name: string, files: Record<string, string>): string {
+  const dir = path.join(root, name);
+  for (const [rel, body] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), body);
+  }
+  return dir;
+}
+
+const build = (ws: DsarWorkspaceInput) =>
+  buildArchiveToDisk(`job-${Math.random().toString(16).slice(2)}`, USER, [], ws, Buffer.alloc(32), new AbortController().signal);
+
+const localPaths: string[] = [];
+async function built(ws: DsarWorkspaceInput) {
+  const r = await build(ws);
+  localPaths.push(r.localPath);
+  return r;
+}
+
+beforeEach(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), "dsar-export-src-"));
+  updates.length = 0;
+  sendReady.mockClear();
+  sendFailed.mockClear();
+  withSource.mockReset();
+});
+afterEach(() => {
+  fs.rmSync(root, { recursive: true, force: true });
+  for (const p of localPaths.splice(0)) fs.rmSync(p, { force: true });
+  vi.restoreAllMocks();
+});
+
+const SOURCES = ["local_working_copy", "git_data_store", "none", "none_store_disabled"] as const;
+const INTERNAL_TERMS = /\b(store|lease|leases|host|hosts|web-2|worktree|worktrees|git-data|uuid)\b/i;
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+describe("buildArchiveToDisk — the workspace source verdict in the manifest and README", () => {
+  it("local_working_copy: files under workspace/, the source recorded, unsaved edits included", async () => {
+    const dir = tree("local", { "a.md": "A", "sub/b.md": "B" });
+    const ws: DsarWorkspaceInput = { source: "local_working_copy", roots: [{ dir, archivePrefix: "workspace/" }], aliases: [] };
+    const { manifest } = await built(ws);
+    expect(manifest.workspace_source).toBe("local_working_copy");
+    expect(manifest.uncommitted_changes_not_included).toBe(false);
+    const paths = manifest.files.map((f) => f.path);
+    expect(paths).toEqual(expect.arrayContaining(["workspace/a.md", "workspace/sub/b.md", "README.txt"]));
+    const readme = manifest.files.find((f) => f.path === "README.txt");
+    expect(readme?.sha256).toBe(sha(renderDsarExportReadme(ws)));
+  });
+
+  it("git_data_store: every root under its own prefix, uncommitted_changes_not_included, aliases listed", async () => {
+    const a = tree("s1", { "x.md": "X" });
+    const b = tree("s2", { "y.md": "Y" });
+    const ws: DsarWorkspaceInput = {
+      source: "git_data_store",
+      roots: [
+        { dir: a, archivePrefix: `workspace/${USER}/main/` },
+        { dir: b, archivePrefix: `workspace/${USER}/feat%2Fx/` },
+      ],
+      aliases: [{ path: `workspace/${USER}/zeta/`, same_as: `workspace/${USER}/main/` }],
+    };
+    const { manifest } = await built(ws);
+    expect(manifest.workspace_source).toBe("git_data_store");
+    expect(manifest.uncommitted_changes_not_included).toBe(true);
+    expect(manifest.workspace_aliases).toEqual(ws.aliases);
+    const paths = manifest.files.map((f) => f.path);
+    expect(paths).toEqual(expect.arrayContaining([`workspace/${USER}/main/x.md`, `workspace/${USER}/feat%2Fx/y.md`]));
+  });
+
+  it("none: no workspace entry, the README says no workspace files exist (never an empty section)", async () => {
+    const ws: DsarWorkspaceInput = { source: "none", roots: [], aliases: [] };
+    const { manifest } = await built(ws);
+    expect(manifest.workspace_source).toBe("none");
+    expect(manifest.files.filter((f) => f.path.startsWith("workspace/"))).toEqual([]);
+    expect(renderDsarExportReadme(ws)).toMatch(/no workspace files exist/i);
+  });
+
+  it("none_store_disabled: a named skip in excluded_files, and the README says the files are not stored", async () => {
+    const ws: DsarWorkspaceInput = { source: "none_store_disabled", roots: [], aliases: [] };
+    const { manifest } = await built(ws);
+    expect(manifest.workspace_source).toBe("none_store_disabled");
+    expect(manifest.excluded_files).toContainEqual({ path: "workspace/", included: false, reason: "store_disabled" });
+    expect(renderDsarExportReadme(ws)).toMatch(/workspace files are not stored for this account/i);
+  });
+
+  it("Guard 7: every completed manifest carries exactly one workspace_source from the closed set", async () => {
+    for (const source of SOURCES) {
+      const dir = tree(`g-${source}`, { "f.md": "f" });
+      const roots = source === "local_working_copy" || source === "git_data_store" ? [{ dir, archivePrefix: "workspace/" }] : [];
+      const { manifest } = await built({ source, roots, aliases: [] });
+      expect(SOURCES).toContain(manifest.workspace_source);
+      expect(manifest.workspace_source).toBe(source);
+      expect(manifest.uncommitted_changes_not_included).toBe(source === "git_data_store");
+    }
+  });
+
+  it("Guard 7 row 1: a verdict naming a local dir that is gone fails the build instead of exporting no files", async () => {
+    const gone = path.join(root, "vanished");
+    await expect(
+      build({ source: "local_working_copy", roots: [{ dir: gone, archivePrefix: "workspace/" }], aliases: [] }),
+    ).rejects.toBeInstanceOf(WorkspaceSourceUnavailableError);
+    const notDir = path.join(root, "plain-file");
+    fs.writeFileSync(notDir, "x");
+    await expect(
+      build({ source: "local_working_copy", roots: [{ dir: notDir, archivePrefix: "workspace/" }], aliases: [] }),
+    ).rejects.toBeInstanceOf(WorkspaceSourceUnavailableError);
+  });
+
+  it("(g) a store-built export over the size cap takes the existing bundle_too_large path", async () => {
+    vi.resetModules();
+    vi.stubEnv("DSAR_EXPORT_SIZE_CAP_MB", "0.0001"); // ~105 bytes
+    try {
+      const fresh = await import("@/server/dsar-export");
+      const big = tree("big", { "big.bin": "z".repeat(50_000) + Math.random() });
+      await expect(
+        fresh.buildArchiveToDisk(
+          "job-cap",
+          USER,
+          [],
+          { source: "git_data_store", roots: [{ dir: big, archivePrefix: `workspace/${USER}/main/` }], aliases: [] },
+          Buffer.alloc(32),
+          new AbortController().signal,
+        ),
+      ).rejects.toBeInstanceOf(fresh.BundleTooLargeError);
+      expect(fresh.dsarFailureReasonFor(new fresh.BundleTooLargeError("x"), false)).toBe("bundle_too_large");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
+describe("README and email wording (CPO C2)", () => {
+  it("no workspace_source value puts an internal term or an identifier into the README", () => {
+    for (const source of SOURCES) {
+      const roots = source === "git_data_store" ? [{ dir: "/x", archivePrefix: `workspace/${USER}/main/` }, { dir: "/y", archivePrefix: `workspace/${USER}/dev/` }] : [];
+      const text = renderDsarExportReadme({ source, roots, aliases: [] });
+      expect(text, source).not.toMatch(INTERNAL_TERMS);
+      expect(text, source).not.toMatch(UUID);
+      expect(text, source).toMatch(/workspace files/i);
+    }
+  });
+
+  it("git_data_store says latest saved state and that unsaved edits are missing, and explains the folder layout", () => {
+    const text = renderDsarExportReadme({
+      source: "git_data_store",
+      roots: [{ dir: "/x", archivePrefix: `workspace/${USER}/main/` }],
+      aliases: [],
+    });
+    expect(text).toMatch(/latest saved state/i);
+    expect(text).toMatch(/edits not yet saved are not included/i);
+    expect(text).toMatch(/folder/i);
+  });
+
+  it("the failure email for workspace_source_unavailable says the files could not be included and asks to retry later", () => {
+    const copy = dsarFailureCopy("workspace_source_unavailable");
+    expect(copy).toMatch(/could not include your workspace files/i);
+    expect(copy).toMatch(/request (it|the export) again later/i);
+    expect(copy).not.toMatch(INTERNAL_TERMS);
+    expect(copy).not.toBe(dsarFailureCopy("__no_such_reason__"));
+  });
+});
+
+describe("runExport — a store failure never completes an archive (CTO R-retry; Guard 7 row 2)", () => {
+  const job = { id: "11111111-2222-4333-8444-555555555555", user_id: USER, owner_session_id: "s" };
+
+  it("ends failed with workspace_source_unavailable, sends that failure email, uploads nothing, sends no ready email", async () => {
+    withSource.mockImplementation(async () => {
+      throw new WorkspaceSourceUnavailableError("transient", 3);
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    await runExport(job);
+    expect(withSource).toHaveBeenCalledTimes(1);
+    expect(withSource.mock.calls[0][0]).toBe(USER);
+    expect(updates).toContainEqual(expect.objectContaining({ status: "failed", failure_reason: "workspace_source_unavailable" }));
+    expect(updates.some((u) => u.status === "completed")).toBe(false);
+    expect(sendFailed).toHaveBeenCalledWith(USER, job.id, "workspace_source_unavailable");
+    expect(sendReady).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(fs.existsSync(path.join(os.tmpdir(), "dsar-exports", `${job.id}.zip`))).toBe(false);
+  });
+
+  it("the failure reason map: timeout wins, then the cap, then the source, else archive_error", () => {
+    const unavailable = new WorkspaceSourceUnavailableError("non_transient", 1);
+    expect(dsarFailureReasonFor(unavailable, true)).toBe("job_timeout");
+    expect(dsarFailureReasonFor(new BundleTooLargeError("x"), false)).toBe("bundle_too_large");
+    expect(dsarFailureReasonFor(unavailable, false)).toBe("workspace_source_unavailable");
+    expect(dsarFailureReasonFor(new Error("other"), false)).toBe("archive_error");
+  });
+});
