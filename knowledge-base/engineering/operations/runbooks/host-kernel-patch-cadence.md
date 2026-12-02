@@ -130,7 +130,7 @@ doppler run -p soleur -c prd_terraform -- bash plugins/soleur/skills/cve-exposur
 ```
 
 Only a row with `marker_state=fresh` and `kernel_state=observed` and a numeric uptime is gradable; every other row is unknown.
-The roles the probe ignores (default-off hosts) and the roles it requires are listed in the probe header. The reader's output
+The roles the probe ignores (default-off hosts, and the bastion until #13157 gives it a kernel report) and the roles it requires are listed in the probe header. The reader's output
 stays in the session. There is no table script and no stored view, deliberately: a stored per-host table is the exposure register
 ADR-322 rejected.
 

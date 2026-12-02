@@ -243,7 +243,7 @@ config-rules scope-gap post-mortem). They follow CTO ruling L49:
   `probe=<profile> write-response …` with a summary of the write response, reads
   that endpoint back with the grant token and prints `probe=<profile> read-back …`,
   then prints `probe=<profile> verdict=fatal-mutation` and exits `4`. All of them
-  are `probe=` lines, so the swap-0b wrapper keeps them. A summary keeps only
+  are `probe=` lines, so a reader that keeps only `probe=` lines keeps them. A summary keeps only
   short `[A-Za-z0-9_.:+-]` strings and keys (anything else is `<redacted>`), and
   names an empty body or a multi-document body instead of summarizing it.
   For a list, each summary carries `probe_id_listed`: whether any listed id
@@ -338,15 +338,16 @@ the PR thread. Any verdict other than `pass` blocks that phase's dispatch.
   phase, confirm its entrypoint is `404`/empty before any infra apply, or a
   whole-list ruleset create clobbers dashboard rules (ADR-130, ADR-136).
 - **Evidence an operator must post is a `probe=<profile> …` stdout line.** The
-  swap-0b wrapper (`run_scope_probe`) captures stdout and stderr together and keeps
-  only lines matching `^(probe=|cf-token-scope: migration)`, so an indented line
-  is lost on that path. Every migration control, audit and write row is therefore
-  also printed as `probe=<profile> row <label> -> <status>` (`mig_report`), so the
-  row text the runbook routes on survives the wrapper. Split on the first arrow
+  #12931 migration ran this tool through a wrapper that kept only lines matching
+  `^(probe=|cf-token-scope: migration)`, so an indented line was lost on that path;
+  that wrapper was deleted with the migration machinery. Every migration control,
+  audit and write row is still also printed as `probe=<profile> row <label> -> <status>`
+  (`mig_report`, on stdout), so the row text the runbook routes on survives any reader
+  that keeps only `probe=` lines. Split on the first arrow
   (space, `->`, space), because labels and statuses both contain a colon followed by a
   space. A `denied` row on a 401 or 403 names the key to re-mint
   (`denied (<code>, err <n>; re-mint <KEY>)`); other codes carry no re-mint advice.
-  Test M5h reads the wrapper's filter from `bootstrap.sh` and refuses a bare
+  Test M5h reads each row line from stdout alone and refuses a bare
   `report` call in the migration block outside `mig_fatal`. See
   `knowledge-base/project/learnings/2026-11-26-the-review-fix-moved-evidence-off-the-channel-its-consumer-reads.md`.
 
