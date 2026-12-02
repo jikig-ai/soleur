@@ -259,6 +259,31 @@ Ruled by CTO agent, 2026-12-02 (recorded in `decision-challenges.md`, section "R
   static backstop moved into `inngest-archive-stale-apps.test.sh`, so AC3 holds as written; a staleness mutation row (`x`)
   rewords the hook's schema-pin header and must turn `inngest-cli-staleness.test.sh` red.
 
+### Amendment — review round 1 (2026-12-02, PR #13369)
+
+Applied from the review panel at adb745173b; the text above is unchanged where it conflicts, and this note wins.
+
+- New reason tokens (script `REASONS`, the suite's literal list and the runbook reason table together, 20 -> 24):
+  `link_env_invalid` (the sourced link-env state is outside `default|http|https`; refused before any request),
+  `duplicate_id` (a repeated id in the read, plus an `_apply` backstop that never sends `deleteApp` to the public row's id),
+  `postcheck_unexpected_rows` (after the writes a row that is neither public nor stale, or a second public row) and
+  `public_row_changed` (after the writes the public row is missing or has another id). Both postcheck shapes used to report
+  `public_functions_changed`, which now means only that the public row's functionCount moved.
+- Deviations from the sketch and Key Improvement 2: the confirmed-delete list is a pure-bash string (`DELETED_PAIRS`), not
+  `DELETED_IDS` or a jq-built `DELETED_JSON`; `_on_exit` runs no jq. JSON is built only on the success and PARTIAL paths.
+  The hook uses no `_pf_sanitize`/`_pf_scrub` (every marker field is closed) and re-asserts `set -Eeuo pipefail` after
+  sourcing.
+- A delete failure with nothing archived is `FAILED delete_failed`, not `PARTIAL`. A stopped apply whose re-read succeeds runs
+  the same function-count comparison (`postcheck=<none|token>` on the line, `fns_after` in the marker).
+- The FAILED marker carries `rc=<n> line=<n>`; every `_gql` curl starts `--disable --noproxy '*'`.
+- `_archive_call`: one anchored parse of the first fixed-token line (prints `postcheck=`, `rc=`/`line=`, `archived=`); the
+  HTTP 200 branch accepts only the mode's closed outcome set; a non-200 without the line is STATE UNKNOWN on apply and names
+  `apply-deploy-pipeline-fix.yml` on a 404; the dry-run notice states the full approval rule (marker row present and
+  `function_count == functions_total == registry_fns`) and the Better Stack command without its Doppler wrapper (a quoted
+  Doppler run line would flip the file's trio-census tier; the full command is runbook step 1).
+- Guard 2: a literal `https://deploy.soleur.ai/hooks/<id>` target is classified like `$BASE/<id>` (mutation 9); the census
+  floor is exact (32 sites); mutations 1 and 7 edit the archive term at any position in the ternary.
+
 ## Technical Approach
 
 ### Hook script `apps/web-platform/infra/inngest-archive-stale-apps.sh`
@@ -524,6 +549,17 @@ addendum states that the op exists and is gated, not that it has run.
 - **What the merge itself changes in production:** merging pushes the new hook and script to web-1 and web-2
   (`apply-web-platform-infra.yml` on `apps/web-platform/infra/**` and `apply-deploy-pipeline-fix.yml` both fire). That adds an
   idle, HMAC-gated hook; it sends nothing to `:8288` until someone dispatches an op. The PR body states this in its first line.
+  The merge also restarts services on both web hosts: `webhook.service` (the infra-config handler's self-restart after a
+  `hooks.json` change, and `infra_config_handler_bootstrap` re-runs because `infra-config-apply.sh`/`infra-config-install.sh`
+  changed), and `systemd-journald` plus `vector.service` (`terraform_data.journald_persistent{,_web2}` re-fire on
+  `vector.toml`). Guards: the `hooks.json` parse gate (`HOOKS_PARSE_OK=0` keeps the previous table and skips the self-restart)
+  and `vector validate` with the `vector.toml.prev` restore. Known restart/push race (77a219ef32): if the post-merge
+  `apply-deploy-pipeline-fix.yml` run is red with `files_total` below the expected count, do NOT re-run it (no trigger hash
+  changes, so it is a no-op); bump `redeploy-nonce` in `push-infra-config.sh` through a PR.
+- **A write left pending holds the scheduler's restart lane:** the gated `op=archive-stale-apps` run waits for approval inside
+  the `deploy-inngest-restart` concurrency group, which blocks `deploy-inngest-image`, `restart-inngest-server` (including the
+  watchdog's automatic restart of a wedged scheduler) and `inngest-key-rotate`. Dispatch it only when ready to approve at
+  once; reject it or `gh run cancel <id>` if not approving within minutes (runbook step 2).
 - **If this leaks, the user's data is exposed via:** nothing user-owned flows through the hook: it reads app ids, URLs, names,
   error strings and counts, and ships only ids, the two fixed URLs, counts and enum tokens. No GraphQL error text leaves the
   host.

@@ -1003,6 +1003,7 @@ For each `crit_ref`, check `gh issue view <N> --json labels --jq '.labels[].name
 - `apps/web-platform/infra/git-lock-chardevice-sweep.sh` (#5934)
 - `apps/web-platform/infra/inngest-registry-probe.sh` (#6178)
 - `apps/web-platform/infra/inngest-doublefire-probe.sh` (#6178)
+- `apps/web-platform/infra/inngest-archive-stale-apps.sh` (#12742)
 - `apps/web-platform/infra/{inngest-redis-bootstrap,inngest-cutover-flip,inngest-server-flip-guard,cat-inngest-cutover-state}.sh` (#6780 — the four dedicated-host carriers; ADR-135 refresh-set members)
 - `apps/web-platform/infra/soleur-doppler-token.tmpl` (#7095 — re-deliverable web-host Doppler credential; folded in RENDERED as `local.webhook_doppler_token_env`, so a secret rotation alone re-hashes)
 - `apps/web-platform/infra/10-{vector,inngest-heartbeat,inngest-server}-doppler-token.conf` (#7095 — systemd drop-ins re-pointing the generated units at that credential)
