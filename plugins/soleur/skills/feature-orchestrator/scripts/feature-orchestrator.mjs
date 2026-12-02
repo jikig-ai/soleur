@@ -2885,7 +2885,7 @@ function commandRecordReceipt(args) {
     const scope = Array.isArray(external.changedPaths) && external.changedPaths.length > 0
       ? verifyScopeContainment(external.changedPaths, graphNode)
       : (evidence.ok
-        ? { ok: false, violations: ["<empty-or-unavailable-external-changed-paths>"] }
+        ? { ok: false, violations: ["<empty-or-unavailable-external-path-list>"] }
         : { ok: true, violations: [] });
     if (!scope.ok) {
       setNodeState(journal, node, "failed-permanent", new Date().toISOString(), "scope-containment-violation");

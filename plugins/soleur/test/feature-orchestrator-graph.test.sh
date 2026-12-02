@@ -11,6 +11,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/test-helpers.sh"
 assert_fixture_dir "$SUITE_TMP"
+git_fixture_env "$SUITE_TMP" || { echo "FATAL: git_fixture_env refused $SUITE_TMP" >&2; exit 2; }
 
 CLI="$SCRIPT_DIR/../skills/feature-orchestrator/scripts/feature-orchestrator.mjs"
 FIXTURES="$SCRIPT_DIR/fixtures/feature-orchestrator"
@@ -709,12 +710,12 @@ cat > "$SUITE_TMP/orchestrated-child.json" <<'JSON'
 JSON
 printf 'x/mock.txt
 ' > "$SUITE_TMP/scope-pass-paths"
-FEATURE_ORCHESTRATOR_SCOPE_FIXTURE=1 node "$REPO_ROOT/plugins/soleur/skills/feature-orchestrator/scripts/verify-orchestrated-scope.mjs" --metadata-file "$SUITE_TMP/orchestrated-child.json" --changed-paths-file "$SUITE_TMP/scope-pass-paths" >"$SUITE_TMP/scope-pass.out" 2>&1
+FEATURE_ORCHESTRATOR_SCOPE_FIXTURE=1 node "$REPO_ROOT/plugins/soleur/skills/feature-orchestrator/scripts/verify-orchestrated-scope.mjs" --metadata-file "$SUITE_TMP/orchestrated-child.json" --fixture-paths-file "$SUITE_TMP/scope-pass-paths" >"$SUITE_TMP/scope-pass.out" 2>&1
 assert_eq "0" "$?" "deterministic scope verifier accepts an in-scope child diff"
 printf 'unrelated/mock.txt
 ' > "$SUITE_TMP/scope-fail-paths"
 set +e
-FEATURE_ORCHESTRATOR_SCOPE_FIXTURE=1 node "$REPO_ROOT/plugins/soleur/skills/feature-orchestrator/scripts/verify-orchestrated-scope.mjs" --metadata-file "$SUITE_TMP/orchestrated-child.json" --changed-paths-file "$SUITE_TMP/scope-fail-paths" >"$SUITE_TMP/scope-fail.out" 2>&1
+FEATURE_ORCHESTRATOR_SCOPE_FIXTURE=1 node "$REPO_ROOT/plugins/soleur/skills/feature-orchestrator/scripts/verify-orchestrated-scope.mjs" --metadata-file "$SUITE_TMP/orchestrated-child.json" --fixture-paths-file "$SUITE_TMP/scope-fail-paths" >"$SUITE_TMP/scope-fail.out" 2>&1
 scope_fail_rc=$?
 set -e
 assert_eq "1" "$scope_fail_rc" "deterministic scope verifier rejects an out-of-scope child diff"
@@ -722,7 +723,7 @@ assert_contains "$(cat "$SUITE_TMP/scope-fail.out")" 'unrelated/mock.txt' "deter
 assert_contains "$(cat "$REPO_ROOT/plugins/soleur/skills/postmerge/SKILL.md")" '"changed_paths"' "postmerge verification schema carries final merged diff paths"
 : > "$SUITE_TMP/scope-empty-paths"
 set +e
-FEATURE_ORCHESTRATOR_SCOPE_FIXTURE=1 node "$REPO_ROOT/plugins/soleur/skills/feature-orchestrator/scripts/verify-orchestrated-scope.mjs" --metadata-file "$SUITE_TMP/orchestrated-child.json" --changed-paths-file "$SUITE_TMP/scope-empty-paths" >"$SUITE_TMP/scope-empty.out" 2>&1
+FEATURE_ORCHESTRATOR_SCOPE_FIXTURE=1 node "$REPO_ROOT/plugins/soleur/skills/feature-orchestrator/scripts/verify-orchestrated-scope.mjs" --metadata-file "$SUITE_TMP/orchestrated-child.json" --fixture-paths-file "$SUITE_TMP/scope-empty-paths" >"$SUITE_TMP/scope-empty.out" 2>&1
 scope_empty_rc=$?
 set -e
 assert_eq "2" "$scope_empty_rc" "empty changed-path evidence fails closed"
@@ -1763,7 +1764,7 @@ assert events[-1]['adopted']=='https://github.com/example/repo/issues/811', even
 assert events[-1]['duplicates']==['https://github.com/example/repo/issues/812'], events[-1]
 print('canonical-duplicate-journal-fields-ok')
 PY48FIELDS
-if grep 'issue create' "$SUITE_TMP/gh-t48.log" | grep -q 'Ship x'; then
+if grep -q 'Ship x' < <(grep 'issue create' "$SUITE_TMP/gh-t48.log"); then
   echo "  FAIL: recovery recreated node x despite exact crashed issues"
   FAIL=$((FAIL + 1))
 else

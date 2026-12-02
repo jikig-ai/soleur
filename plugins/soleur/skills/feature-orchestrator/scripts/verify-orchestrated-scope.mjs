@@ -89,15 +89,15 @@ function authoritativeScope(metadata) {
 }
 
 function changedPathsFromGit() {
-  const raw = gitStdout(["diff", "--name-only", "-z", "origin/main...HEAD"], "changed-path extraction failed");
+  const raw = gitStdout(["diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=none", "origin/main...HEAD"], "changed-path extraction failed");
   return raw.split("\0").filter(Boolean);
 }
 
 function main() {
   const args = parseArgs(process.argv.slice(2));
   if (!args.metadata_file) throw new Error("requires --metadata-file <.soleur/orchestrated-child.json>");
-  if (!args.from_git && !(args.changed_paths_file && process.env.FEATURE_ORCHESTRATOR_SCOPE_FIXTURE === "1")) {
-    throw new Error("requires --from-git for production verification; --changed-paths-file is fixture-only and requires FEATURE_ORCHESTRATOR_SCOPE_FIXTURE=1");
+  if (!args.from_git && !(args.fixture_paths_file && process.env.FEATURE_ORCHESTRATOR_SCOPE_FIXTURE === "1")) {
+    throw new Error("requires --from-git for production verification; --fixture-paths-file is fixture-only and requires FEATURE_ORCHESTRATOR_SCOPE_FIXTURE=1");
   }
   const metadata = readMetadata(args.metadata_file);
   const headSha = gitStdout(["rev-parse", "HEAD"], "head-sha resolution failed").trim();
@@ -110,7 +110,7 @@ function main() {
   if (remoteHead !== headSha) throw new Error(`remote branch head mismatch: origin/${observedBranch} is ${remoteHead}, local HEAD is ${headSha}`);
   const changedPaths = args.from_git
     ? changedPathsFromGit()
-    : fs.readFileSync(args.changed_paths_file, "utf8").split("\n").map((line) => line.trim()).filter(Boolean);
+    : fs.readFileSync(args.fixture_paths_file, "utf8").split("\n").map((line) => line.trim()).filter(Boolean);
   if (changedPaths.length === 0) throw new Error("changed-path extraction produced an empty list; treat helper failure or an empty evidence file as fail-closed, not as a vacuous scope pass");
   const authoritative = authoritativeScope(metadata);
   const node = { file_hints: authoritative.file_hints, exclusions: authoritative.exclusions };

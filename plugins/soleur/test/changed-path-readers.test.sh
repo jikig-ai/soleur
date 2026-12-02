@@ -1903,7 +1903,7 @@ plugins/soleur/skills/ship/SKILL.md	Intersect `git diff --name-only origin/main.
 plugins/soleur/skills/ship/SKILL.md	git diff --name-only --diff-filter=AM HASH..HEAD -- .github/workflows/	NC (CTO F4): a HASH..HEAD slice cannot take the helper without loosening the range pin; backstop: the workflow lints in the required test check
 plugins/soleur/skills/ship/SKILL.md	git diff --name-only --diff-filter=A HASH..HEAD -- '"'"'*/supabase/migrations/*.sql'"'"'	NC (CTO F4): a HASH..HEAD slice cannot take the helper without loosening the range pin; backstop: the migration lints (lint-migration-*.sh) in CI
 plugins/soleur/skills/ship/SKILL.md	git diff --name-only --diff-filter=AM HASH..HEAD -- '"'"'*.tf'"'"'	NC (CTO F4): a HASH..HEAD slice cannot take the helper without loosening the range pin; backstop: infra-validation on the PR
-plugins/soleur/skills/one-shot/SKILL.md	gh pr diff <M> --name-only	advisory: intersects a sibling PR file list with the paths the issue names to weight an abort decision; gh offers no NUL output and a miss changes only the weighting
+plugins/soleur/skills/one-shot/references/collision-gate.md	gh pr diff <M> --name-only	advisory: intersects a sibling PR file list with the paths the issue names to weight an abort decision; gh offers no NUL output and a miss changes only the weighting
 plugins/soleur/skills/work/SKILL.md	git diff --name-only HEAD...origin/main` to identify files that diverged	advisory: prints a divergence WARN and skips silently on a git failure
 plugins/soleur/skills/work/SKILL.md	If any file in `git diff --name-only origin/main...HEAD` (or named in the plan	NC (CTO F1): a reminder to draw down a baselined lint; backstop: the baseline ratchet lints in CI
 plugins/soleur/skills/work/SKILL.md	for f in $(git diff --name-only origin/main...HEAD); do git grep -l	NC (CTO F1 row P9): a per-suite fallback recipe used only after the batch gate refused; backstop: the required test check runs every suite
@@ -1918,8 +1918,8 @@ plugins/soleur/skills/review/SKILL.md	Self-claimed cross-artifact contract drift
 plugins/soleur/skills/review/SKILL.md	grep the SHAPE across `git diff --name-only origin/main...HEAD` the moment you fix it	lesson text: a sweep tip for the reviewer, not a gate
 plugins/soleur/skills/review/SKILL.md	verify with `git diff origin/main...HEAD --name-only` (three-dot) before accepting	lesson text: advice to verify a reviewer claim by hand, not a gate
 plugins/soleur/skills/preflight/SKILL.md	git diff --name-status origin/main...HEAD -- '"'"'*/bun.lock'"'"'	NC (plan row P13): the status letters are load-bearing for the lockfile sync check; backstop: the required lockfile-sync check
-plugins/soleur/skills/postmerge/SKILL.md	apps/web-platform/infra/ci-deploy\.sh	different data source (the MERGED PR, which the helper cannot take); the match only raises PIPELINE_GATE_CHANGE; text pinned by deploy-arm.test.sh
-plugins/soleur/skills/postmerge/SKILL.md	plugins/soleur/skills/(ship|postmerge)/SKILL	different data source (the MERGED PR, which the helper cannot take); the match only raises PIPELINE_GATE_CHANGE; line 217 text pinned by deploy-arm.test.sh
+plugins/soleur/skills/postmerge/references/deploy-watch-and-feature-tweet.md	apps/web-platform/infra/ci-deploy\.sh	different data source (the MERGED PR, which the helper cannot take); the match only raises PIPELINE_GATE_CHANGE; text pinned by deploy-arm.test.sh
+plugins/soleur/skills/postmerge/references/deploy-watch-and-feature-tweet.md	plugins/soleur/skills/(ship|postmerge)/SKILL	different data source (the MERGED PR, which the helper cannot take); the match only raises PIPELINE_GATE_CHANGE; line 217 text pinned by deploy-arm.test.sh
 plugins/soleur/skills/postmerge/SKILL.md	gh pr diff <number> --name-only	different data source (the MERGED PR, which the helper cannot take): the listing step of a post-merge verification, advisory
 plugins/soleur/skills/postmerge/SKILL.md	changed=$(gh pr diff <number> --name-only)	different data source (the MERGED PR, which the helper cannot take): a post-merge verification read, advisory
 plugins/soleur/skills/postmerge/SKILL.md	(`gh pr diff <number> --name-only`), the merge	different data source (the MERGED PR, which the helper cannot take): a post-merge verification trigger, advisory
@@ -1939,6 +1939,8 @@ PROSE_FILES=(
   plugins/soleur/skills/ship/SKILL.md plugins/soleur/skills/one-shot/SKILL.md plugins/soleur/skills/work/SKILL.md
   plugins/soleur/skills/qa/SKILL.md plugins/soleur/skills/review/SKILL.md plugins/soleur/skills/preflight/SKILL.md
   plugins/soleur/skills/postmerge/SKILL.md
+  plugins/soleur/skills/one-shot/references/collision-gate.md
+  plugins/soleur/skills/postmerge/references/deploy-watch-and-feature-tweet.md
   plugins/soleur/skills/ship/references/settle-then-admin-merge.md plugins/soleur/skills/ship/references/counsel-review-clo-attestation.md
   plugins/soleur/skills/ship/references/adr-ordinal-collision.md plugins/soleur/skills/review/references/risk-tier-and-fix-rounds.md
   plugins/soleur/agents/engineering/review/observability-coverage-reviewer.md

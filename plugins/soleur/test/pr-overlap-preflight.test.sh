@@ -50,7 +50,7 @@ REPO_ROOT="$(cd -P "$SUITE_DIR/../../.." && pwd -P)"
 SCRIPT="$REPO_ROOT/plugins/soleur/skills/ship/scripts/pr-overlap-preflight.sh"
 FIXTURES="$SUITE_DIR/fixtures/pr-overlap-preflight"
 REFERENCE="$REPO_ROOT/plugins/soleur/skills/ship/references/pr-overlap.md"
-ONESHOT_SKILL="$REPO_ROOT/plugins/soleur/skills/one-shot/SKILL.md"
+ONESHOT_SKILL="$REPO_ROOT/plugins/soleur/skills/one-shot/references/collision-gate.md"
 SHIP_SKILL="$REPO_ROOT/plugins/soleur/skills/ship/SKILL.md"
 
 TMP="$(mktemp -d -t pr-overlap-suite.XXXXXXXX)"
@@ -1222,7 +1222,7 @@ else
 fi
 # The blocks are in the call sites, verbatim.
 if [[ -f "$ONESHOT_SKILL" ]]; then
-  assert_eq "1" "$(grep -cF -- "$ONESHOT_BLOCK" "$ONESHOT_SKILL" || true)" "one-shot/SKILL.md carries the one-shot wiring block verbatim"
+  assert_eq "1" "$(grep -cF -- "$ONESHOT_BLOCK" "$ONESHOT_SKILL" || true)" "one-shot collision reference carries the one-shot wiring block verbatim"
 else
   echo "  FAIL: one-shot SKILL.md missing"; FAIL=$((FAIL + 1))
 fi
