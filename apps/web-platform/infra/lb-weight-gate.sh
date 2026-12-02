@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lb-weight-gate.sh — the rebuilt ADR-068 §(c) / ADR-143 D3 anti-pooling gate (#6575 rebuild, #6459).
+# lb-weight-gate.sh — the rebuilt ADR-068 §(c) / ADR-143 D3 serving-weight gate (named the anti-pooling gate before 2026-12-02; #6575 rebuild, #6459).
 #
 # PURE + FAIL-CLOSED + SHAPE-ONLY. Reads ONLY injected env (no Doppler/network calls). The one
 # secret-sourced input, WORKSPACES_LUKS_CUTOVER_AT, reaches this script through exactly one seam:
@@ -8,10 +8,13 @@
 # intended caller) must invoke the wrapper, never this file directly; the wrapper's test carries a
 # census that fails if any other script does. The remaining gate environment stays the orchestrator's.
 #
-# WHY THIS EXISTS. web-2 is an OUT-OF-BAND standby at serving-weight 0 (ADR-143 D2). A request
-# routed to web-2 before the ADR-068 Phase-3 flip hits the empty /workspaces (the sole copy is
-# web-1's volume) = the "workspace-gone" single-user incident. This gate fail-closes any attempt to
-# pool web-2 into serving before the flip preconditions hold.
+# WHY THIS EXISTS. web-2 has been a weight-0 member of Cloudflare pool `web-1` since 2026-12-02T15:42:35Z
+# (run 46917580092, #12983): health-checked, and at weight 0, which Cloudflare documents as no pool traffic
+# (what weight 0 does not promise: ADR-068 addendum 2026-11-29). A request routed to web-2 before the
+# ADR-068 Phase-3 flip hits the empty /workspaces (the sole copy is web-1's volume) = the "workspace-gone"
+# single-user incident. The gate refuses a serving weight above 0, or serving-rotation membership, unless
+# Conditions A and B hold; it does not refuse pool membership at weight 0. In this file "pooling" and
+# "being pooled" mean putting web-2 into serving (weight above 0 or in rotation), never weight-0 membership.
 #
 # THE #6575 DELETION FLAW, AND THE FIX (ADR-143 D3). The original gate REQUIRED web-2 in the
 # SOLEUR_HOST_ROSTER as its FIRST assertion, so after web-2 retired (#6538) a *correct* config
@@ -20,26 +23,26 @@
 # TOP-GUARD: the state a correct PRE-FLIP config is actually in (web-2 weight==0, NOT in the serving
 # rotation) is the PASS branch, short-circuited FIRST, before any Condition A/B evaluation. The
 # original Condition A (owner-side relay shape) + Condition B (git-data cut-over soak) are RETAINED
-# verbatim but run ONLY when web-2 is actually being pooled (weight>0 OR in rotation) — exactly when
-# the flip-authorization shape must hold. So a correct standby config PASSES, and an illegal
-# pre-flip pooling FAILS: the definition of a real guard.
+# verbatim but run ONLY when web-2 is put into serving (weight>0 OR in rotation) — exactly when
+# the flip-authorization shape must hold. So a correct weight-0 config PASSES, and an illegal
+# pre-flip serving weight FAILS: the definition of a real guard.
 #
 # SHAPE-ONLY. On the flip-authorization branch, success prints `requires_runtime_bind_probe=true` +
 # a SHAPE-ONLY banner: it proves config-shape, NOT that any listener bound. The deferred orchestrator
 # MUST satisfy a SEPARATE on-host runtime-bind probe (ADR-068 §(c)(3) /internal/readyz) before any
 # weight flip. Exit 0 is NEVER weight-flip authorization by itself.
 #
-# The COMMITTED-CONFIG anti-pooling assertion (dns.tf resolves to exactly one web-1 app record, the
+# The COMMITTED-CONFIG serving-weight assertion (dns.tf resolves to exactly one web-1 app record, the
 # tunnel connector predicate excludes web-2, no cloudflare_load_balancer pools web-2 at weight>0) is
 # Condition C in lb-weight-gate.test.sh — the regression guard over the committed tree, kept out of
 # this env-driven runtime gate so the two never drift (ADR-143 D3 / CTO ruling 2b). SCOPE CAVEATS:
 # (1) it covers only LITERAL committed HCL — it cannot observe a manual Cloudflare-dashboard LB-weight
-# change or DNS repoint (runtime state); enforce "web-2 serving weight/DNS managed only via Terraform,
-# drift-detected" once an LB exists (Phase 6). (2) it runs in the `deploy-script-tests` CI job, which
-# is currently ADVISORY (not in ruleset-ci-required.tf — a commit that pools web-2 reddens CI but does
-# not yet BLOCK merge); promote that job to required (tracked #6480) before web-2 is ever poolable so
-# this guard is truly merge-blocking. web-2 is not poolable until Phase 6 (external gate), so the
-# advisory window carries bounded risk today.
+# change or DNS repoint (runtime state); the LB exists since 2026-12-02 (#12983), so "web-2 serving
+# weight/DNS managed only via Terraform, drift-detected" is owed now. (2) it runs in the
+# `deploy-script-tests` CI job, which is currently ADVISORY (not in ruleset-ci-required.tf — a commit
+# that raises web-2's weight reddens CI but does not BLOCK merge); promote it to required (#6480).
+# Since web-2 joined the pool at weight 0, its weight is one variable away from serving, so this
+# advisory window is no longer bounded by Phase 6.
 #
 #   Top-guard (ADR-143 D3): SOLEUR_WEB2_SERVING_WEIGHT (explicit integer ≥0; absent/non-int/negative
 #     → FAIL CLOSED) + SOLEUR_SERVING_ROTATION (present, comma-set; absent → FAIL CLOSED). PASS iff
@@ -168,9 +171,9 @@ web2_in_rotation=0
 [[ -n "${ROTATION_SET[$HOST]-}" ]] && web2_in_rotation=1
 
 # The PASS branch that fixes the #6575 flaw: web-2 weight==0 AND not in the serving rotation is the
-# correct OUT-OF-BAND STANDBY state — the state a correct pre-flip config is actually in. Short-
+# correct NON-SERVING state (a weight-0 pool member, or absent) — the state a correct pre-flip config is in. Short-
 # circuit FIRST, before ANY Condition A/B evaluation, so a legitimately-absent flip-time roster/relay
-# env can NEVER resurrect a can-only-fail path (CTO ruling 2b R5). A+B run only when pooling.
+# env can NEVER resurrect a can-only-fail path (CTO ruling 2b R5). A+B run only when web-2 is put into serving.
 if [[ "$WEIGHT" -eq 0 && "$web2_in_rotation" -eq 0 ]]; then
   # Print the REAL parsed weight, never a hardcoded literal — on this branch it is provably 0, but a
   # hardcoded "serving_weight=0" would misreport if the branch condition is ever loosened (the exact
@@ -180,8 +183,8 @@ if [[ "$WEIGHT" -eq 0 && "$web2_in_rotation" -eq 0 ]]; then
   exit 0
 fi
 
-# ---- web-2 IS being pooled (weight>0 OR in the serving rotation). The flip-authorization shape
-#      (Conditions A + B) MUST hold, else this is an illegal pre-flip pooling → workspace-gone. ----
+# ---- web-2 IS being put into serving (weight>0 OR in the serving rotation). The flip-authorization shape
+#      (Conditions A + B) MUST hold, else this is an illegal pre-flip serving weight → workspace-gone. ----
 
 # =============================================================================
 # Condition A — owner-side relay config-shape
@@ -368,7 +371,7 @@ EV_AGE="$ws_delta"
 soak_ev pass none
 
 # =============================================================================
-# SUCCESS — pooling requested AND both flip-authorization conditions' shape holds. SHAPE-ONLY;
+# SUCCESS — serving requested AND both flip-authorization conditions' shape holds. SHAPE-ONLY;
 # NOT weight authorization (the orchestrator's separate on-host runtime-bind probe is still required).
 # =============================================================================
 echo "requires_runtime_bind_probe=true"
