@@ -188,6 +188,9 @@ ALLOWLIST: dict[str, str] = {
     "/usr/local/bin/inngest-doublefire-probe.sh":
         "FILE_MAP running-host artifact (#9151): never on the bake path; a rebuilt web-2 "
         "receives it via the sibling's host-id re-fire, not cloud-init.",
+    "/usr/local/bin/inngest-archive-stale-apps.sh":
+        "FILE_MAP running-host artifact (#9151): never on the bake path; a rebuilt web-2 "
+        "receives it via the sibling's host-id re-fire, not cloud-init.",
     "/etc/systemd/system/vector.service.d/10-vector-doppler-token.conf":
         "FILE_MAP running-host artifact (#9151): never on the bake path; a rebuilt web-2 "
         "receives it via the sibling's host-id re-fire, not cloud-init.",

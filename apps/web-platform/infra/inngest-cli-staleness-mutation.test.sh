@@ -141,9 +141,11 @@ m_o() {
       "$1/$TF" \
       "$1/inngest-bootstrap.sh" "$1/inngest-inventory.sh" "$1/inngest-enumerate-reminders.sh" \
       "$1/inngest-doublefire-probe.sh" "$1/inngest-wiped-volume-verify.sh" "$1/ci-deploy.sh" \
+      "$1/inngest-archive-stale-apps.sh" \
       "$1/betterstack-logs-alerts.tf" "$1/inngest-host.tf" \
       "$1/inngest.test.sh" "$1/inngest-inventory.test.sh" "$1/inngest-enumerate-reminders.test.sh" \
-      "$1/inngest-doublefire-probe.test.sh" "$1/inngest-wiped-volume-verify.test.sh"
+      "$1/inngest-doublefire-probe.test.sh" "$1/inngest-wiped-volume-verify.test.sh" \
+      "$1/inngest-archive-stale-apps.test.sh"
 }
 m_p() { sed -i "s|inngest $VER|inngest version ${VER#v}|g" "$1/inngest-inventory.sh"; }        # claim REWORDED away
 # q: shadowed capture date — a '## Bump log' carrying a SECOND capture-date row must be

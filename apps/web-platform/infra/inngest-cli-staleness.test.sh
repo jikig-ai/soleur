@@ -248,6 +248,7 @@ followers=(
   "$DIR/inngest-inventory.sh"
   "$DIR/inngest-enumerate-reminders.sh"
   "$DIR/inngest-doublefire-probe.sh"
+  "$DIR/inngest-archive-stale-apps.sh"
   "$DIR/inngest-wiped-volume-verify.sh"
   "$DIR/ci-deploy.sh"
   "$DIR/betterstack-logs-alerts.tf"
@@ -256,6 +257,7 @@ followers=(
   "$DIR/inngest-inventory.test.sh"
   "$DIR/inngest-enumerate-reminders.test.sh"
   "$DIR/inngest-doublefire-probe.test.sh"
+  "$DIR/inngest-archive-stale-apps.test.sh"
   "$DIR/inngest-wiped-volume-verify.test.sh"
 )
 stale_claims=""

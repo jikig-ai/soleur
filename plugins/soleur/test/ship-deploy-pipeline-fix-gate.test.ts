@@ -61,6 +61,7 @@ const TRIGGER_FILES = [
   "apps/web-platform/infra/git-lock-chardevice-sweep.sh",
   "apps/web-platform/infra/inngest-registry-probe.sh",
   "apps/web-platform/infra/inngest-doublefire-probe.sh",
+  "apps/web-platform/infra/inngest-archive-stale-apps.sh",
   // #6780 — the four dedicated-host carriers (the ADR-135 refresh set). They keep
   // FILE_MAP ⊆ TRIGGER_FILES true after the FILE_MAP widening; their real delivery
   // channel is the signed bundle pull on the dedicated host.

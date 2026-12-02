@@ -109,11 +109,11 @@ REQUIRED claim locations (each must carry >=1 claim) are `inngest-inventory.sh`,
 
 | Claim | Location | Status |
 |---|---|---|
-| Schema pinned for the GQL probes (functions/runs/eventsV2 shapes) | `inngest-inventory.sh`, `inngest-enumerate-reminders.sh`, `inngest-doublefire-probe.sh`, `inngest-wiped-volume-verify.sh`, `ci-deploy.sh` | Re-verified vs v1.45.1 — see respike doc |
+| Schema pinned for the GQL probes (functions/runs/eventsV2 shapes) | `inngest-inventory.sh`, `inngest-enumerate-reminders.sh`, `inngest-doublefire-probe.sh`, `inngest-wiped-volume-verify.sh`, `ci-deploy.sh`, `inngest-archive-stale-apps.sh` | Re-verified vs v1.45.1 — see respike doc |
 | Step-524 error-text needles | `betterstack-logs-alerts.tf` | Re-verified vs v1.45.1 source |
 | Idle-time flag is MINUTES | `inngest-bootstrap.sh` | Re-verified vs v1.45.1 `cmd/start` source |
 | `inngest start` host topology | `inngest-host.tf` | Re-stamped |
-| Companion test-file comments (flag units, GQL shapes, 404 route) | `inngest.test.sh`, `inngest-inventory.test.sh`, `inngest-enumerate-reminders.test.sh`, `inngest-doublefire-probe.test.sh`, `inngest-wiped-volume-verify.test.sh` | Re-stamped — in the follower list |
+| Companion test-file comments (flag units, GQL shapes, 404 route) | `inngest.test.sh`, `inngest-inventory.test.sh`, `inngest-enumerate-reminders.test.sh`, `inngest-doublefire-probe.test.sh`, `inngest-wiped-volume-verify.test.sh`, `inngest-archive-stale-apps.test.sh` | Re-stamped — in the follower list |
 
 Known-uncovered claim locations: `scripts/cutover-inngest.sh` (outside `infra/`; its
 version claims are dual-version migration records, and it needs BOTH the current pin
