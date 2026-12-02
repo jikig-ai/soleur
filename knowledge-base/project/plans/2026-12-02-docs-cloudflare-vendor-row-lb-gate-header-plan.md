@@ -210,13 +210,17 @@ Lines 37-42 (from `# change or DNS repoint (runtime state);` to `# advisory wind
 Lines 170-171 (the `# The PASS branch that fixes the #6575 flaw:` comment, two lines) become:
 ```
 # The PASS branch that fixes the #6575 flaw: web-2 weight==0 AND not in the serving rotation is the
-# correct NON-SERVING state (pooled at weight 0 or absent) — the state a correct pre-flip config is in. Short-
+# correct NON-SERVING state (a weight-0 pool member, or absent) — the state a correct pre-flip config is in. Short-
 ```
 
 The line keeps its trailing `Short-` because line 172 (`# circuit FIRST, before ANY Condition A/B evaluation, ...`)
-continues it, and line 172 stays as it is. The lines that use "pooling" to mean serving (173 `A+B run only when
-pooling`, 183-184 `web-2 IS being pooled`, 371 `pooling requested`) are also unchanged. The definition sentence
-added to the WHY block makes them consistent.
+continues it, and line 172 stays as it is.
+
+**Amended after planning (Ruled by CTO agent, 2026-12-02, decision-challenges row "Reviewer P2"):** the
+body comments that use "pooling" to mean serving are ALSO reworded to "serving" / "put into serving" wording
+matching lines 23-25: line 173 (`A+B run only when pooling`), lines 183-184 (`web-2 IS being pooled ...
+illegal pre-flip pooling`) and line 371 (`pooling requested`). Comment lines only; anchor on the old text.
+The WHY-block definition sentence stays. `lb-weight-gate.test.sh:39` is not edited.
 
 ### Phase 4: Follow-up for the CLO's non-blocking item
 
