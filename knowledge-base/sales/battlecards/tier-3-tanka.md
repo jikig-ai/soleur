@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-03-12
+last_updated: 2026-12-01
 last_reviewed: 2026-06-02
 review_cadence: monthly
 owner: CRO
@@ -11,6 +11,8 @@ convergence_risk: Medium
 ---
 
 # Battlecard: Tanka
+
+> **[2026-12-01 Staleness note]** Competitor figures on this card were last verified 2026-06-08 to 2026-07-22 and must be re-checked before use in a live deal.
 
 ## Quick Facts
 

@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-03-12
+last_updated: 2026-12-01
 last_reviewed: 2026-06-02
 review_cadence: monthly
 owner: CRO
@@ -11,6 +11,8 @@ convergence_risk: Critical
 ---
 
 # Battlecard: Anthropic Cowork Plugins
+
+> **[2026-12-01 Staleness note]** Competitor figures on this card were last verified 2026-06-08 to 2026-07-22 and must be re-checked before use in a live deal.
 
 ## Quick Facts
 
@@ -39,7 +41,7 @@ convergence_risk: Critical
 | **Cross-domain coherence** | Plugins are siloed. Marketing plugin does not know what legal plugin produced. | 63 agents share context across 8 domains. Brand guide informs marketing content. Competitive analysis shapes pricing. | Soleur |
 | **Workflow orchestration** | Individual task execution. No lifecycle management. | Brainstorm-plan-implement-review-compound lifecycle with full domain context at each stage. | Soleur |
 | **Pricing** | Free with Claude subscription ($20-25/mo) | Free (open source). Paid tier planned for hosted features. | Cowork (free bundled) |
-| **Distribution** | Built into Anthropic's platform. Discoverable by every Claude user. | Claude Code plugin. Requires explicit installation. | Cowork (bundled) |
+| **Distribution** | Built into Anthropic's platform. Discoverable by every Claude user. | Plugin that runs in Claude Code and other agent harnesses (public copy names five: Claude Code, Grok Build, Codex, Devin CLI, OpenCode). Requires explicit installation. | Cowork (bundled) |
 | **Enterprise connectors** | Google Workspace, DocuSign, Apollo, Clay, FactSet, LegalZoom | Terminal-first. Integrates through Claude Code MCP ecosystem. | Cowork (enterprise) |
 | **Customization** | Plugin Create for custom single-purpose agents | 61 pre-built agents with opinionated workflows, configurable through AGENTS.md | Depends on use case |
 | **Engineering depth** | Engineering plugins added Feb 2026. Breadth unknown. | 31+ engineering agents covering code review, architecture, security, infrastructure, DevOps, and more. | Soleur |
@@ -67,6 +69,7 @@ convergence_risk: Critical
 
 | Objection | Response |
 |-----------|----------|
+| "I would be locked into Anthropic / Claude Code. What if I switch tools?" | "No. Your knowledge base is plain, portable files in your own repo, not tied to one vendor's cloud. Soleur runs inside seven harnesses in code; publicly we name five: Claude Code, Grok Build, Codex, Devin CLI, and OpenCode. Cursor support is partial, so do not promise it. If you change tools, the knowledge base comes with you." |
 | "Cowork has enterprise connectors I need (Google Workspace, DocuSign)." | "Soleur integrates through Claude Code's MCP ecosystem, which supports custom tool connections. For enterprise data sources, Cowork has a head start. For solo founders building companies, the question is whether you need DocuSign integration or whether you need your legal review to reference your brand guide and competitive position. Different needs." |
 | "Plugin Create lets me build custom agents." | "Plugin Create builds single-purpose agents. Soleur provides 63 agents that share institutional memory across 8 domains. The question is whether you want to build your own AI organization from scratch or deploy one that already works." |
 | "I trust Anthropic more than a solo developer." | "Fair. Soleur is open source -- Apache-2.0. Every agent, every skill, every line of code is inspectable. The platform is designed, built, and shipped using itself: 420+ merged PRs across all 8 domains. Trust the code, not the brand." |
@@ -87,4 +90,4 @@ Review monthly. If any of these triggers fire, escalate to marketing strategy re
 
 ---
 
-_Updated: 2026-03-12. Source: competitive-intelligence.md (2026-03-12)._
+_Updated: 2026-12-01 (staleness note, lock-in/harness answer; no competitor facts re-verified). Prior: 2026-03-12, source competitive-intelligence.md (2026-03-12)._
