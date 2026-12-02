@@ -32,3 +32,12 @@ applied within the existing F1/F3/F4 rulings and add no new technical fork.
 - Not applied: DHH 5 (bare refusal in the alert direct-exec block). The suites drive the direct-exec form, and CTO F4 kept `--apply`.
 - Not applied: DHH 7 (discoverability via the whole suite). Preflight Check 10 rejects suites as the probe.
 - Not applied: Kieran 8 (amend deployment-verification-agent). It emits queries for the operator and does not run them, per CTO F2.
+
+## Deepen-plan (2026-12-02) — consolidation
+
+These are mechanical refinements within F1 and F3. They add no new technical fork.
+
+- Wrapper table move → word-scan plus a parity row. Moving the code would rewrite the destructive guard's mutation suite (M9a); the parity row gives the same no-drift property.
+- RS-REASSIGN reinstated, narrow: security named a careless retry case. The narrow form names only the prefix variables, so none of Kieran's defects apply.
+- Prefix extended for host-independent git and bash login channels. All measured.
+- Not applied: deny every unknown argv0 (closed-world). Seats legitimately run many tools, and the property names only network clients and shells.

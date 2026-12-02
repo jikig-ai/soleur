@@ -22,9 +22,9 @@ Plan: `knowledge-base/project/plans/2026-12-02-fix-write-paths-refuse-without-ap
 
 ## Phase 4 — GREEN: review-seat guard
 
-- [ ] 4.1 Move the wrapper table to `hooks/lib/`; destructive guard sources it; both its suites green
+- [ ] 4.1 Wrapper-name list + parity row against destructive-command-guard.sh decide_walk
 - [ ] 4.2 `review-seat-guard.sh` + probe; register in `hooks.json` and every parity site
-- [ ] 4.3 AC6 prefix behaviour rows (gh, credential.helper, ssh)
+- [ ] 4.3 AC6/AC6b prefix behaviour rows (gh, doppler, credential.helper incl. injected, ssh, BASH_ENV)
 
 ## Phase 5 — Docs
 
