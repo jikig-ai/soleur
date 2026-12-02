@@ -516,8 +516,12 @@ if in_range; then
   # makes every approval arm execute the same slice while the matrix still
   # displays three distinct rows values.
   extra_row "ROWS-APPROVAL-WIRE-LITERAL" "$CI_YML" \
-    '          MATRIX_ROWS: ${{ matrix.rows }}' \
-    '          MATRIX_ROWS: "1-148"' \
+    '          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MATRIX_BATTERY: ${{ matrix.battery }}
+          MATRIX_ROWS: ${{ matrix.rows }}' \
+    '          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MATRIX_BATTERY: ${{ matrix.battery }}
+          MATRIX_ROWS: "1-148"' \
     RED "approval MATRIX_ROWS is a literal shared range rather than the matrix interpolation" \
     'approval invocation wiring is invalid'
 fi
