@@ -29,3 +29,7 @@
 ## Work Phase
 - Fan-out: 5 write-only agents (P1-2 hooks/ledgers, P3 erasure, P4 export, P5 serve gate, P6-7 legal/ADR); lead commits.
 - Migration ordinal 195 (sibling PR #9051 worktree holds 190-194; dev _schema_migrations tops at 189).
+- Session restart interrupted all 5 agents; partial output checkpointed in WIP f8748070d3, agents resumed.
+- P6-7 committed 7c520665c4. Review-gate items for CLO: transcript exposure start <T0> = 2026-03-18 (no prod `docker run` ever bound $HOME), wider than Finding A's 2026-11-05; legal text dated 2026-12-02 — re-date L1/L3/L7 + Last Updated and re-pin SHAs if merge slips.
+- #13366 count read (prod, counts only): dsar_export_jobs = 0 rows ever → #13390 re-offer population is 0.
+- Cross-scope forwards: TOM4 SHAPE_IV/NOT_CUSTOMER_DATA + DPA template → P3; runbook L6/#13389/(c) widening → P5.
