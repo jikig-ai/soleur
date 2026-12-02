@@ -108,6 +108,8 @@ Proceed once the tree is ready (worktree or current branch).
 
 </task_list>
 
+**Recall (optional):** Passive [phase-boundary-recall.md](${CLAUDE_PLUGIN_ROOT}/skills/kb-search/references/phase-boundary-recall.md) (`learnings`,`adrs`); silent if empty.
+
 #### Change Classification Gate
 
 Before spawning review agents, classify the PR to right-size the panel.
@@ -474,13 +476,6 @@ load, and the two states are not interchangeable:
 - **The reviewer's own prior verification does not substitute.** This skill's defect-class
   catalogue is a list of things that passed a green suite and the author's own self-review.
   An agent that did not run did not check them.
-
-**Why this exists (measured, not hypothetical):** 2026-07-29 on PR #7066 — 7 of 9 review
-agents terminated early on `529 Overloaded`, including `soleur:engineering:review:security-sentinel`,
-`soleur:engineering:review:test-design-reviewer` and `soleur:engineering:review:architecture-strategist`. Gate 2b's "if ANY agent returned
-substantive output, proceed normally" was satisfied by the one that survived, and nothing
-in the repo recorded which were missing. The trailer `soleur:ship` consumes would have been
-byte-identical to a full-coverage review's.
 
 </decision_gate>
 

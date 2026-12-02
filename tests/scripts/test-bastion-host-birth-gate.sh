@@ -75,7 +75,7 @@ cat > "$WORK/base.json" <<'JSON'
                 "after_unknown": {"id": true, "rule": [], "apply_to": []}}},
     {"address": "hcloud_server.bastion", "type": "hcloud_server",
      "change": {"actions": ["create"], "before": null,
-                "after": {"name": "soleur-bastion", "server_type": "cx23", "firewall_ids": null},
+                "after": {"name": "soleur-bastion", "server_type": "cpx12", "firewall_ids": null},
                 "after_unknown": {"id": true}}},
     {"address": "hcloud_server_network.bastion", "type": "hcloud_server_network",
      "change": {"actions": ["create"], "before": null, "after": {"ip": "10.0.1.70"},
