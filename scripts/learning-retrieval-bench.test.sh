@@ -426,8 +426,12 @@ AT5_CURL_AFTER="$(calls_count)"
 check "AT5-no-paraphrase: --hybrid forces NO_PARAPHRASE=1 (0 curl calls with ANTHROPIC_API_KEY set)" \
   "$([[ "$AT5_NOPARA_RC" == 0 && "$AT5_CURL_BEFORE" == "$AT5_CURL_AFTER" ]] && echo 0 || echo 1)"
 
+# Historical Stage 2 paraphrase bench reproducibility: retain SENSITIVE_QUERY_REGEX (#13310).
+check "historical-bench: retains SENSITIVE_QUERY_REGEX for Stage 2 paraphrase bench reproducibility" \
+  "$(grep -q '^SENSITIVE_QUERY_REGEX=' "$SCRIPT" && echo 0 || echo 1)"
+
 # Floor on this suite's own assertions, reported with printf + exit (never through the helpers it guards).
-MIN_CASES=21
+MIN_CASES=22
 TOTAL_CHECKS=$((PASS + FAIL))
 if (( TOTAL_CHECKS < MIN_CASES )); then
   printf '[FAIL] only %s assertions ran (floor %s)\n' "$TOTAL_CHECKS" "$MIN_CASES" >&2

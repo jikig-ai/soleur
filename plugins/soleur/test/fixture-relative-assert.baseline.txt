@@ -403,7 +403,6 @@
 1	plugins/soleur/skills/git-worktree/test/lease-protects-active.test.sh
 1	plugins/soleur/skills/git-worktree/test/reap-archive-persistence.test.sh
 1	plugins/soleur/skills/incident/test/redact-sentinel.test.sh
-1	plugins/soleur/skills/kb-search/scripts/kb-search-cache.sh
 3	plugins/soleur/skills/launch-check/scripts/launch-check.sh
 5	plugins/soleur/skills/launch-check/scripts/lib/checks.sh
 49	plugins/soleur/skills/launch-check/scripts/lib/issues.sh
@@ -489,6 +488,7 @@
 1	plugins/soleur/test/worktree-manager-atomic-config.test.sh
 1	plugins/soleur/test/worktree-manager-bare-in-dotgit-layout.test.sh
 1	plugins/soleur/test/worktree-manager-bare-sync.test.sh
+8	plugins/soleur/test/worktree-manager-cleanup-merged-run-ledger.test.sh
 1	plugins/soleur/test/worktree-manager-feature-spec-dir.test.sh
 3	plugins/soleur/test/worktree-manager-heal-stale-branch.test.sh
 1	plugins/soleur/test/worktree-manager-hook-deps.test.sh
