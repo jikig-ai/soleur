@@ -65,12 +65,12 @@ them at the time. This file is that re-evaluation, filed late. It also carries t
 determination for the November events.
 
 The rulings cited as D-numbers are in
-`knowledge-base/project/specs/feat-one-shot-13173-web2-november-serving-register/decision-challenges.md`.
+`knowledge-base/project/specs/archive/20261202-120618-feat-one-shot-13173-web2-november-serving-register/decision-challenges.md`.
 The `clo` agent made all of them on 2026-12-02. D27-D36 were made in the review round and
 reconciled with the CPO/CLO re-ruling on #12983 (comment 7342716040), which rests on the owner's
 classification of the accounts. The operator was not asked a legal question.
 The measurements cited as M-numbers (M1, M3, M5) are the read-only reads of 2026-12-02 in
-`knowledge-base/project/plans/2026-12-02-fix-legal-web2-november-serving-register-plan.md`,
+`knowledge-base/project/plans/archive/20261202-120618-2026-12-02-fix-legal-web2-november-serving-register-plan.md`,
 "Post-ruling measurements M1-M6".
 
 ## 1. Which 6459 trigger limbs fired
