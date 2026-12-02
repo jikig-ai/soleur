@@ -32,3 +32,13 @@ run_health_dir: .soleur/runs/feat-12742-ledger-c4-20261202T114755Z
 
 - constraint: Never dispatch inngest-host-replace, inngest-host, cutover-inngest op=resume or any production-mutating workflow without a fresh typed owner go that names the exact command.
 - constraint: Only one session dispatches. Check gh run list -w cutover-inngest.yml -L 2 before any resume.
+
+## Review Phase
+
+- Status: complete at ad872f86af (2026-12-02).
+- Scan gate: `refuse` with one unscannable file (cutover-inngest-workflow.test.sh, shellcheck timeout/OOM on a contended host); the operator authorized skipping it. No zero-finding SAST claim for the range. Of 158 findings, 1 PR-introduced (SC2155 test-only, matches 15 pre-existing siblings).
+- Design-validity pass (simplicity + architecture) then CTO rulings Q1-Q5: op is forward-only (restore removed), reason table single-sourced in the runbook, Guard 2 census trimmed, runbook step 1 requires the dry-run marker row in Better Stack, retirement follow-up #13407.
+- Main merged at 34eb6bdf65 (#13153, CLI pin v1.53.0); the hook's GraphQL literals replayed on inngest/inngest:v1.53.0 with responses identical to v1.45.1.
+- Panel: 11 seats, 0 P1. Fix round 1 (6 P2 + P3s) and fix round 2 (1 P2 + 7 P3 from the fix-round verifier). New REASONS: link_env_invalid, duplicate_id, postcheck_unexpected_rows, public_row_changed (24 total).
+- Filed: #13407 (retire the op), #13412 (rearm hook accepts unknown modes; signed bodies never expire), #13413 (push-infra-config treats 202 as success).
+- Final suites: hook 674/0 (64 cases, 27 mutants), workflow 1051/0, staleness 19/0 + 26/26, argv-bearer sweep 829/0, infra-config-apply 269/0, trio census 652/0, guard-vacuity-floor 32/0.
