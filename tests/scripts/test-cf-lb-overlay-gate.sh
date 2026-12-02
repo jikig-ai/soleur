@@ -915,8 +915,14 @@ LB_ARM_RUN='set -euo pipefail
 source "${GITHUB_WORKSPACE}/tests/scripts/lib/cf-lb-overlay-gate.sh"
 cf_lb_gate_arm_allowed "$ARM"
 '
+# shellcheck disable=SC2016
+LB_AUDIT_RUN='set -euo pipefail
+bash "${GITHUB_WORKSPACE}/scripts/cf-lb-predispatch-audit-check.sh"
+'
+# The reviewed run-name literal (the \$ keeps the expression unexpanded).
+LB_RUN_NAME="\${{ inputs.arm == 'ga-pool-update' && inputs.mode == 'serve' && format('CF LB overlay ga-pool-update serve {0}', inputs.predispatch_audit) || format('CF LB overlay {0}', inputs.arm) }}"
 lb_wiring_violations() { # <workflow-file>; exit 0 even with violations, 3 if unparseable
-  LB_GATE_RUN="$LB_GATE_RUN" LB_ARM_RUN="$LB_ARM_RUN" python3 - "$1" <<'PY'
+  LB_GATE_RUN="$LB_GATE_RUN" LB_ARM_RUN="$LB_ARM_RUN" LB_AUDIT_RUN="$LB_AUDIT_RUN" LB_RUN_NAME="$LB_RUN_NAME" python3 - "$1" <<'PY'
 import os, re, sys
 try:
     import yaml
@@ -935,7 +941,12 @@ def keys(what, got, want):
     got = {"on" if k is True else k for k in got} if isinstance(got, dict) else None
     if got != want:
         v(f"{what} keys are {sorted(got) if got is not None else got!r}, want {sorted(want)}")
-keys("workflow", wf, {"name", "on", "concurrency", "permissions", "env", "jobs"})
+keys("workflow", wf, {"name", "run-name", "on", "concurrency", "permissions", "env", "jobs"})
+# #13351: the pre-dispatch audit gate reads run titles to refuse a reused audit path, so the serve title carries it.
+if wf.get("run-name") != os.environ["LB_RUN_NAME"]:
+    v(f"workflow run-name is {wf.get('run-name')!r}")
+if wf.get("permissions") != {"contents": "read"}:
+    v(f"workflow permissions is {wf.get('permissions')!r}")
 env = wf.get("env") or {}
 keys("workflow env", env, {"TERRAFORM_VERSION", "TF_VAR_terraform_version", "INFRA_DIR", "REHEARSAL_DIR", "PROBE_LOG"})
 if env.get("INFRA_DIR") != "apps/web-platform/infra":
@@ -983,8 +994,10 @@ HEAD = [(CO, "uses", None), (TF, "uses with", None), ("Load infra credentials (t
 CRED = ("Extract backend credentials", "env name run", None)
 INIT = ("Terraform init (parent root)", "name run working-directory", None)
 WRITE = ("Terraform apply (the graded tfplan)", "env name run working-directory", None)
-def mid(guard, pre, plan, gate, post):
-    return HEAD + [(guard, "env name run", None)] + pre + [
+# #13351 (Guard 4): the pre-dispatch audit gate is the FIRST serve-only step of ga_pool_update, before any credential.
+AUDIT = ("Pre-dispatch audit gate (serve only \u2014 fail-closed BEFORE credentials and plan)", "env if name run", "inputs.mode == 'serve'")
+def mid(guard, pre, plan, gate, post, head=HEAD):
+    return head + [(guard, "env name run", None)] + pre + [
         (plan, "env name run working-directory", None), (gate, "name run working-directory", None), WRITE] + post
 CONT = "Post-apply continuity check on app.soleur.ai"
 GA = {
@@ -1002,7 +1015,8 @@ GA = {
      ("per-instance soak grader (serve only)", "env if name run", "inputs.mode == 'serve'"),
      ("web-2 health precondition (serve mode only)", "env if name run", "inputs.mode == 'serve'"), CRED, INIT,
      ("relay bind probe (serve only)", "env if name run working-directory", "inputs.mode == 'serve'")],
-    "Terraform plan (GA pool + LB + health policy)", "Plan gate (updates confined to the pool/LB/policy set, origins plan-resolved)", [(CONT, "name run", None)]), 35),
+    "Terraform plan (GA pool + LB + health policy)", "Plan gate (updates confined to the pool/LB/policy set, origins plan-resolved)", [(CONT, "name run", None)],
+    head=[HEAD[0], AUDIT] + HEAD[1:]), 35),
 }
 def step_id(st):
     u = str(st.get("uses", ""))
@@ -1011,7 +1025,9 @@ for name, (slug, grader, arg, want, cap) in GA.items():
     j = jobs.get(name)
     if not isinstance(j, dict):
         v(f"no {name} job"); continue
-    keys(name, j, {"environment", "if", "needs", "runs-on", "steps", "timeout-minutes"})
+    keys(name, j, {"environment", "if", "needs", "runs-on", "steps", "timeout-minutes"} | ({"permissions"} if name == "ga_pool_update" else set()))
+    if name == "ga_pool_update" and j.get("permissions") != {"contents": "read", "issues": "read", "actions": "read"}:
+        v(f"{name} permissions is {j.get('permissions')!r}")
     if j.get("timeout-minutes") != cap:
         v(f"{name} timeout-minutes is {j.get('timeout-minutes')!r}, want {cap}")
     if j.get("environment") != "web-platform-infra-apply":
@@ -1043,6 +1059,11 @@ doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var 
 """}
     for st in sts:
         n = st.get("name")
+        if n == AUDIT[0]:
+            if st.get("run") != os.environ["LB_AUDIT_RUN"]:
+                v(f"{name} step '{n}' run differs from the reviewed literal")
+            if st.get("env") != {"GH_TOKEN": "${{ github.token }}", "PREDISPATCH_AUDIT": "${{ inputs.predispatch_audit }}"}:
+                v(f"{name} step '{n}' env is {st.get('env')!r}")
         if n in runs:
             if st.get("run") != runs[n]:
                 v(f"{name} step '{n}' run differs from the reviewed literal")
@@ -1223,6 +1244,30 @@ ga_job_row "the post-create health step deleted" ga_overlay 'b[:b.index("      -
 ga_job_row "the post-create health step skipped after a red continuity check" ga_overlay "b.replace(\"        if: success() || (failure() && steps.continuity.outcome == 'failure')\\n\", \"\")" "steps differ from the reviewed list"
 ga_job_row "the continuity step's id renamed" ga_overlay 'b.replace("id: continuity", "id: cont")' "ga_overlay step ids are ['cont']"
 ga_job_row "the soak grader no longer serve-only" ga_pool_update 'b.replace("(serve only)\n        if: inputs.mode == '"'serve'"'\n", "(serve only)\n        if: false\n", 1)' "steps differ from the reviewed list"
+# #13351 Guard 4 rows: each removes or weakens one piece of the pre-dispatch audit gate's wiring.
+ga_job_row "G4-2: the audit gate if: false" ga_pool_update 'b.replace("fail-closed BEFORE credentials and plan)\n        if: inputs.mode == '"'serve'"'\n", "fail-closed BEFORE credentials and plan)\n        if: false\n", 1)' "steps differ from the reviewed list"
+ga_job_row "G4-2: the audit gate moved after the credentials (not first)" ga_pool_update 're.sub(r"(      - name: Pre-dispatch audit gate.*?)(      - uses: hashicorp/setup-terraform.*?)(      - name: Typo-guard)", r"\2\1\3", b, count=1, flags=re.S)' "steps differ from the reviewed list"
+ga_job_row "G4-2: the audit gate moved after the plan" ga_pool_update 're.sub(r"(      - name: Pre-dispatch audit gate.*?)(      - uses: hashicorp/setup-terraform.*?)(      - name: Plan gate)", r"\2\1\3", b, count=1, flags=re.S)' "steps differ from the reviewed list"
+ga_job_row "G4-2: the audit gate deleted" ga_pool_update 're.sub(r"      - name: Pre-dispatch audit gate.*?(?=      - uses: hashicorp/setup-terraform)", "", b, count=1, flags=re.S)' "steps differ from the reviewed list"
+ga_job_row "G4-2: the audit gate masked (|| true)" ga_pool_update 'b.replace("cf-lb-predispatch-audit-check.sh\"\n", "cf-lb-predispatch-audit-check.sh\" || true\n", 1)' "run differs from the reviewed literal"
+ga_job_row "G4-2: continue-on-error on the audit gate" ga_pool_update 'b.replace("fail-closed BEFORE credentials and plan)\n", "fail-closed BEFORE credentials and plan)\n        continue-on-error: true\n", 1)' "steps differ from the reviewed list"
+# shellcheck disable=SC2016  # literal workflow text
+ga_job_row "G4-2: the audit input replaced by a constant" ga_pool_update 'b.replace("PREDISPATCH_AUDIT: ${{ inputs.predispatch_audit }}", "PREDISPATCH_AUDIT: knowledge-base/legal/audits/x.md", 1)' "env is {"
+# shellcheck disable=SC2016  # literal workflow text
+ga_job_row "G4-2: the gate token dropped" ga_pool_update 'b.replace("          GH_TOKEN: ${{ github.token }}\n", "", 1)' "env is {"
+ga_job_row "job permissions removed" ga_pool_update 're.sub(r"    permissions:\n(      \w+: \w+\n)+", "", b, count=1)' "ga_pool_update keys are"
+ga_job_row "job permissions widened (issues: write)" ga_pool_update 'b.replace("      issues: read\n", "      issues: write\n", 1)' "ga_pool_update permissions is"
+ga_job_row "job permissions lose actions: read" ga_pool_update 'b.replace("      actions: read\n", "", 1)' "ga_pool_update permissions is"
+lb_mut_row "G4 run-name removed" "$(grep '^run-name: ' "$WF_LB")
+" "" "workflow keys are"
+lb_mut_row "G4 run-name loses the audit path" "format('CF LB overlay ga-pool-update serve {0}', inputs.predispatch_audit)" "format('CF LB overlay ga-pool-update serve {0}', inputs.reason)" "workflow run-name is"
+lb_mut_row "G4 workflow permissions widened" '
+permissions:
+  contents: read
+' '
+permissions:
+  contents: write
+' "workflow permissions is"
 
 # The post-create poll and the serve health precondition count DISTINCT origins, so web-1 seen from two PoPs is 1.
 # Both filters are read out of the workflow and driven; the fixed-record count is the pair that must differ.

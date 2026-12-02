@@ -79,9 +79,11 @@ run_id="${GITHUB_RUN_ID:-}"
 ws="${GITHUB_WORKSPACE:-}"
 [[ "$ws" == /* && -d "$ws" ]] || refuse no_workspace "GITHUB_WORKSPACE is not an absolute directory"
 now="${NOW_EPOCH:-$(date -u +%s)}"
-[[ "$now" =~ ^[0-9]+$ ]] || refuse bad_clock "NOW_EPOCH is not an epoch"
-today="$(date -u -d "@$now" +%F)" || refuse bad_clock "cannot derive today"
-yday="$(date -u -d "@$((now - 86400))" +%F)" || refuse bad_clock "cannot derive yesterday"
+# At most 11 digits: `date` renders every such epoch and `now - 86400` cannot overflow, so no later step sees a
+# clock it cannot use. (An empty `today` would still refuse, as stale_date.)
+[[ "$now" =~ ^[0-9]{1,11}$ ]] || refuse bad_clock "NOW_EPOCH is not an epoch"
+today="$(date -u -d "@$now" +%F)"
+yday="$(date -u -d "@$((now - 86400))" +%F)"
 
 # --- the audit file -----------------------------------------------------------------------------------
 audit="${PREDISPATCH_AUDIT:-}"
@@ -126,11 +128,11 @@ fm_get() {
 # --- read time ------------------------------------------------------------------------------------------
 fm_get read_utc
 read_utc="$FM_VAL"
-[[ "$FM_N" -eq 1 && "$read_utc" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
-  || refuse read_utc_unreadable "$audit needs one 'read_utc: <YYYY-MM-DDTHH:MM:SSZ>' frontmatter line"
-read_epoch="$(date -u -d "$read_utc" +%s 2>/dev/null)" || refuse read_utc_unreadable "read_utc is not a time"
-[[ "$read_epoch" =~ ^[0-9]+$ && "$(date -u -d "@$read_epoch" +%Y-%m-%dT%H:%M:%SZ)" == "$read_utc" ]] \
-  || refuse read_utc_unreadable "read_utc is not a valid UTC time"
+# One check: the value must round-trip through `date` to itself in the one accepted spelling. A missing key
+# (""), another spelling, an offset or an impossible time all fail it.
+read_epoch="$(date -u -d "$read_utc" +%s 2>/dev/null)" || read_epoch=""
+[[ "$(date -u -d "@$read_epoch" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" == "$read_utc" ]] \
+  || refuse read_utc_unreadable "$audit needs one 'read_utc: <YYYY-MM-DDTHH:MM:SSZ>' frontmatter line with a valid UTC time"
 (( read_epoch <= now )) || refuse read_in_future "read_utc $read_utc is later than now"
 (( now - read_epoch <= MAX_READ_AGE_S )) || refuse read_stale "read_utc $read_utc is more than 12 h old"
 
@@ -151,7 +153,8 @@ if (( has_arms )); then
   [[ "$FM_N" -eq 1 && -n "$FM_VAL" ]] || refuse no_external_counsel "an arms-length row needs external_counsel: (a #13350 answer or declined-by-owner <date>)"
   if [[ "$FM_VAL" =~ $COUNSEL_LINK_RE ]]; then
     :
-  elif [[ "$FM_VAL" =~ $DECLINE_RE ]] && valid_day "${BASH_REMATCH[1]}" && [[ ! "${BASH_REMATCH[1]}" > "$today" ]]; then
+  elif [[ "$FM_VAL" =~ $DECLINE_RE ]] && decline_day="${BASH_REMATCH[1]}" && valid_day "$decline_day" \
+       && (( 10#${decline_day//-/} <= 10#${today//-/} )); then
     :
   else
     refuse external_counsel_invalid "external_counsel must be a #13350 issuecomment link or 'declined-by-owner <YYYY-MM-DD>' not after today"
@@ -206,7 +209,7 @@ verdict="$(jq -r --arg p "$audit" --argjson self "$run_id" --argjson lim "$RUN_L
     [.[] | select(.databaseId == $self)] as $me
     | [.[] | select(.databaseId != $self and (.displayTitle | contains($p)))] as $m
     | if ($me | length) != 1 then "self_absent"
-      elif ($me[0].displayTitle | contains($p)) | not then "self_title"
+      elif (($me[0].displayTitle // "") | contains($p)) | not then "self_title"
       elif any($m[]; .status != "completed") then "concurrent"
       elif any($m[]; .conclusion == "success") then "reused"
       else "clear" end

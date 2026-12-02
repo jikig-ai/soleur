@@ -43,9 +43,11 @@ TOK=tok-synthetic-predispatch
 
 # --- gh stub -------------------------------------------------------------------------------------------
 # Models exactly two reads; anything else is recorded in $STUB/bad and exits 64.
-#   gh issue view <n> -R <repo> --json state --jq .state          -> $STUB/issue.<n> (FAIL = exit 1)
+#   gh issue view <n> -R <repo> --json state --jq .state          -> $STUB/issue.<n> (FAIL = exit 1;
+#                                                                   $STUB/issue.<n>.rc = exit code after printing)
 #   gh run list -R <repo> --workflow cf-lb-overlay.yml --created >=<yday> --limit 200
-#              --json databaseId,displayTitle,status,conclusion  -> $STUB/runs.json (FAIL = exit 1)
+#              --json databaseId,displayTitle,status,conclusion  -> $STUB/runs.json (FAIL = exit 1;
+#                                                                   $STUB/runs.rc = exit code after printing)
 STUB="$TMP/stub"; mkdir -p "$STUB/bin"
 cat > "$STUB/bin/gh" <<'SHIM'
 #!/bin/bash
@@ -55,14 +57,14 @@ printf '%s\n' "$*" >> "$STUB/calls"
 if [[ $# -eq 9 && "$1" == issue && "$2" == view && "$4" == -R && "$5" == "$STUB_REPO" && "$6" == --json && "$7" == state && "$8" == --jq && "$9" == .state ]]; then
   [[ "$3" =~ ^[0-9]+$ && -e "$STUB/issue.$3" ]] || bad "unmodelled issue $3"
   [[ "$(cat "$STUB/issue.$3")" != FAIL ]] || exit 1
-  cat "$STUB/issue.$3"; exit 0
+  cat "$STUB/issue.$3"; exit "$(cat "$STUB/issue.$3.rc" 2>/dev/null || echo 0)"
 fi
 if [[ $# -eq 12 && "$1 $2" == "run list" && "$3" == -R && "$4" == "$STUB_REPO" && "$5" == --workflow && "$6" == cf-lb-overlay.yml \
       && "$7" == --created && "$8" == ">=$STUB_YDAY" && "$9" == --limit && "${10}" == 200 && "${11}" == --json \
       && "${12}" == databaseId,displayTitle,status,conclusion ]]; then
   [[ -e "$STUB/runs.json" ]] || bad "no runs fixture"
   [[ "$(cat "$STUB/runs.json")" != FAIL ]] || exit 1
-  cat "$STUB/runs.json"; exit 0
+  cat "$STUB/runs.json"; exit "$(cat "$STUB/runs.rc" 2>/dev/null || echo 0)"
 fi
 bad "argv" "$@"
 SHIM
@@ -107,7 +109,7 @@ runs_json() { # <extra json objects, comma-led or empty>
 }
 
 reset_stub() {
-  rm -f "$STUB"/issue.* "$STUB/runs.json" "$STUB/bad" "$STUB/calls"
+  rm -f "$STUB"/issue.* "$STUB/runs.json" "$STUB/runs.rc" "$STUB/bad" "$STUB/calls"
   : > "$STUB/calls"
   printf OPEN > "$STUB/issue.13364"; printf OPEN > "$STUB/issue.13365"; printf CLOSED > "$STUB/issue.13389"
   runs_json > "$STUB/runs.json"
@@ -251,11 +253,16 @@ refuse_row "a non-numeric run id" no_run_id GITHUB_RUN_ID=12a
 refuse_row "no workspace" no_workspace GITHUB_WORKSPACE=
 refuse_row "a relative workspace" no_workspace GITHUB_WORKSPACE=ws
 refuse_row "a non-numeric clock" bad_clock NOW_EPOCH=soon
+refuse_row "a negative clock (date would accept it)" bad_clock NOW_EPOCH=-86400
+refuse_row "a clock date cannot render" bad_clock NOW_EPOCH=99999999999999999999
 reset_stub; write_audit "$P_OK" "${BODY_OK}"
 refuse_row "no frontmatter" no_frontmatter
 reset_stub; write_audit "$P_OK" "${FM_OK%---}
 ${BODY_OK}"
 refuse_row "an unterminated frontmatter" no_frontmatter
+reset_stub; write_audit "$P_OK" "# heading first
+${AUD_OK}"
+refuse_row "a frontmatter that does not open on line 1" no_frontmatter
 reset_stub; write_audit "$P_OK" "${FM_OK/read_utc:/read_utc: 2026-12-02T14:00:00Z
 read_utc:}
 ${BODY_OK}"
@@ -281,6 +288,7 @@ for bc in "external_counsel: https://github.com/jikig-ai/soleur/issues/13351#iss
           "external_counsel: https://github.com/jikig-ai/soleur/issues/13350" \
           "external_counsel: declined-by-owner" \
           "external_counsel: declined-by-owner 2026-13-01" \
+          "external_counsel: declined-by-owner 2026-02-30" \
           "external_counsel: declined-by-owner 2026-12-03" \
           "external_counsel: pending"; do
   write_audit "$P_OK" "${FM_OK/read_utc:/${bc}
@@ -324,12 +332,19 @@ for n in 13364 13365 13389; do
     refuse_row "#$n state '${bad_state:-<empty>}' is unreadable" issue_state_unreadable
   done
 done
+for n in 13364 13365 13389; do
+  reset_stub; write_audit "$P_OK" "$AUD_OK"; printf CLOSED > "$STUB/issue.$n"; printf 1 > "$STUB/issue.$n.rc"
+  refuse_row "#$n prints CLOSED but gh exits non-zero" issue_state_unreadable
+done
 reset_stub; write_audit "$P_OK" "$AUD_OK"
 for bad_runs in FAIL '[]' '{}' 'not json' '[{"databaseId":"9001","displayTitle":"x","status":"completed","conclusion":"success"}]' \
                 "[{\"databaseId\":1,\"displayTitle\":\"CF LB overlay ga-pool-update serve $P_OK\",\"status\":\"completed\",\"conclusion\":\"failure\"}]"; do
   printf '%s' "$bad_runs" > "$STUB/runs.json"
   refuse_row "run list '$(head -c 40 <<<"$bad_runs")' is unreadable" run_list_unreadable
 done
+runs_json > "$STUB/runs.json"; printf 1 > "$STUB/runs.rc"
+refuse_row "a run list that prints a clear answer but exits non-zero" run_list_unreadable
+rm -f "$STUB/runs.rc"
 python3 -c 'import json,sys; print(json.dumps([{"databaseId": 9001 if i == 0 else i, "displayTitle": "CF LB overlay ga-pool-update serve " + sys.argv[1], "status": "completed" if i else "in_progress", "conclusion": "failure"} for i in range(200)]))' "$P_OK" > "$STUB/runs.json"
 refuse_row "a run list at the 200 limit may be truncated" run_list_unreadable
 printf '[{"databaseId":%s,"displayTitle":"CF LB overlay ga-pool-update","status":"in_progress","conclusion":""}]' "$RUN_ID" > "$STUB/runs.json"
@@ -353,6 +368,22 @@ else
   echo "  gate=$consts_sorted runbook=$rb_find"; ok "FINDING_ISSUES/NO_BYPASS_ISSUES match the runbook (gate=$consts_sorted runbook=$rb_find)" 1 0
 fi
 
+# --- the frontmatter keys the runbook documents are exactly the keys the gate reads -----------------------
+gate_keys="$(grep -oE '^[[:space:]]*fm_get [a-z_0-9]+$' "$GATE" | awk '{print $2}' | LC_ALL=C sort -u | tr '\n' ' ')"
+rb_keys="$(python3 - "$RUNBOOK" <<'PY2'
+import re, sys
+t = open(sys.argv[1]).read()
+sec = t.split("### Legal condition for every web-2 weight>0 dispatch (#13173)", 1)[1].split("\n### ", 1)[0]
+fm = sec.split("- **Frontmatter**", 1)[1].split("\n- **", 1)[0] if "- **Frontmatter**" in sec else ""
+print(" ".join(sorted(set(re.findall(r"`([a-z_0-9]+):(?!//)", fm)))) + " ")
+PY2
+)"
+if [[ "$gate_keys" == "d39_read external_counsel finding_a finding_b read_utc " && "$gate_keys" == "$rb_keys" ]]; then
+  ok "the runbook's file-shape keys are exactly the keys the gate reads ($gate_keys)" 0 0
+else
+  echo "  gate=$gate_keys runbook=$rb_keys"; ok "the runbook's file-shape keys are exactly the keys the gate reads" 1 0
+fi
+
 # --- the workflow step itself, executed under the runner's shell ---------------------------------------
 STEP_NAME="Pre-dispatch audit gate (serve only — fail-closed BEFORE credentials and plan)"
 STEP_JSON="$(python3 - "$WF" "$STEP_NAME" <<'PY'
@@ -366,6 +397,7 @@ if [[ "$STEP_JSON" == null || -z "$STEP_JSON" ]]; then
   ok "the workflow carries exactly one '$STEP_NAME' step" 1 0
 else
   ok "the workflow carries exactly one '$STEP_NAME' step" 0 0
+  # shellcheck disable=SC2016  # the literal, unexpanded workflow expressions
   WANT_ENV='{"GH_TOKEN":"${{ github.token }}","PREDISPATCH_AUDIT":"${{ inputs.predispatch_audit }}"}'
   got_env="$(jq -cS .env <<<"$STEP_JSON")"
   [[ "$got_env" == "$(jq -cS . <<<"$WANT_ENV")" ]]; ok "the step env is exactly GH_TOKEN=github.token and PREDISPATCH_AUDIT=inputs.predispatch_audit (got $got_env)" $? 0
