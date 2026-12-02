@@ -84,13 +84,13 @@ if grep -Fq -- '--semantic' "$SKILL" \
   && grep -Fq -- '--scope' "$SKILL" \
   && grep -Fq -- '--limit' "$SKILL" \
   && grep -Fq '[phase-boundary-recall.md](./references/phase-boundary-recall.md)' "$SKILL" \
-  && ! grep -qE '`references/|^\s*`scripts/' "$SKILL"; then
+  && ! grep -qE '`(references|scripts)/' "$SKILL"; then
   pass "kb-search/SKILL.md documents --semantic/--scope/--limit and links phase-boundary-recall.md"
 else
   fail "kb-search/SKILL.md missing Stage 2 CLI docs or link"
 fi
 
-# Case 7: Dynamic SCOPE_PREFIXES parity between paths.mjs, kb-search/SKILL.md, and kb-semantic-recall.sh.
+# Case 7: Dynamic SCOPE_PREFIXES exact-set parity between paths.mjs, kb-search/SKILL.md, and kb-semantic-recall.sh.
 CASES_RUN=$((CASES_RUN + 1))
 if python3 - "$PATHS_MJS" "$SKILL" "$RECALL" <<'PYEOF'
 import re, sys
@@ -104,21 +104,41 @@ if not m:
     print("SCOPE_PREFIXES not found in paths.mjs", file=sys.stderr)
     sys.exit(1)
 
-scopes = re.findall(r"^\s*([a-zA-Z0-9_]+)\s*:", m.group(1), re.M)
-if len(scopes) < 4:
-    print(f"unexpected SCOPE_PREFIXES count: {scopes}", file=sys.stderr)
+pairs = re.findall(r'^\s*([a-zA-Z0-9_]+)\s*:\s*"([^"]+)"', m.group(1), re.M)
+if len(pairs) < 4:
+    print(f"unexpected SCOPE_PREFIXES count: {pairs}", file=sys.stderr)
+    sys.exit(1)
+expected_scopes = {k for k, _ in pairs}
+
+# Strip comment lines from recall_src and extract the executable `case "$SCOPE" in ...)` arms.
+recall_code = "\n".join(ln for ln in recall_src.splitlines() if not ln.lstrip().startswith("#"))
+cm = re.search(r'case\s+"\$SCOPE"\s+in\s*\n\s*([a-zA-Z0-9_|]+)\)', recall_code)
+if not cm:
+    print('case "$SCOPE" arm not found in kb-semantic-recall.sh', file=sys.stderr)
+    sys.exit(1)
+recall_scopes = set(cm.group(1).split("|"))
+if recall_scopes != expected_scopes:
+    print(f"recall scope set mismatch: {sorted(recall_scopes)} != {sorted(expected_scopes)}", file=sys.stderr)
     sys.exit(1)
 
-for s in scopes:
-    if s not in skill_src:
-        print(f"scope {s!r} missing from kb-search/SKILL.md", file=sys.stderr)
-        sys.exit(1)
-    if s not in recall_src:
-        print(f"scope {s!r} missing from kb-semantic-recall.sh", file=sys.stderr)
+# Parse the documented `--scope <enum>` in SKILL.md usage line and check exact set equality.
+sm = re.search(r'--scope\s+([a-zA-Z0-9_]+(?:\|[a-zA-Z0-9_]+)+)', skill_src)
+if not sm:
+    print("--scope enum not found in kb-search/SKILL.md", file=sys.stderr)
+    sys.exit(1)
+skill_scopes = set(sm.group(1).split("|"))
+if skill_scopes != expected_scopes:
+    print(f"SKILL.md scope set mismatch: {sorted(skill_scopes)} != {sorted(expected_scopes)}", file=sys.stderr)
+    sys.exit(1)
+
+# Verify each SCOPE_PREFIXES path appears in SKILL.md Support-persona mapping.
+for scope_name, prefix in pairs:
+    if f"`{scope_name}`" not in skill_src or f"`{prefix}`" not in skill_src:
+        print(f"SKILL.md missing Support-persona scope mapping for {scope_name} -> {prefix}", file=sys.stderr)
         sys.exit(1)
 PYEOF
 then
-  pass "dynamic SCOPE_PREFIXES keys in paths.mjs match kb-search/SKILL.md and kb-semantic-recall.sh"
+  pass "dynamic SCOPE_PREFIXES exact set in paths.mjs matches kb-search/SKILL.md and kb-semantic-recall.sh"
 else
   fail "SCOPE_PREFIXES drift between paths.mjs, SKILL.md, and kb-semantic-recall.sh"
 fi

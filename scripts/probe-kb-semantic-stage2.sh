@@ -10,7 +10,7 @@ fi
 RECALL_SH="$REPO_ROOT/plugins/soleur/skills/kb-search/scripts/kb-semantic-recall.sh"
 
 /usr/bin/python3 - "$REPO_ROOT" >&2 <<'PYEOF' || exit 1
-import hashlib, os, re, sys
+import hashlib, os, sys
 
 root = sys.argv[1]
 required = [
@@ -37,7 +37,7 @@ PYEOF
 # Pre-node passive ENOENT check (0 forks, hosted Concierge simulation).
 ENOENT_DIR="$(mktemp -d -t probe-kb-s2.XXXXXXXX)" || exit 1
 trap 'rm -rf "$ENOENT_DIR"' EXIT
-out="$(bash "$RECALL_SH" --plugin-root "$ENOENT_DIR" --workspace "$REPO_ROOT" --scope adrs -- "local retrieval" 2>"$ENOENT_DIR/err")" || exit 1
+out="$(env -u SOLEUR_KB_SEMANTIC_DEBUG -u SOLEUR_KB_SEMANTIC_INSTALL_DIR -u SOLEUR_KB_SEMANTIC_MODEL_DIR HOME="$ENOENT_DIR" XDG_DATA_HOME="$ENOENT_DIR" bash "$RECALL_SH" --plugin-root "$ENOENT_DIR" --workspace "$REPO_ROOT" --scope adrs -- "local retrieval" 2>"$ENOENT_DIR/err")" || exit 1
 [[ -z "$out" && ! -s "$ENOENT_DIR/err" ]] || { cat "$ENOENT_DIR/err" >&2; exit 1; }
 
 echo "kb_semantic_stage2=ok"

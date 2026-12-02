@@ -184,7 +184,7 @@ printf '{}' > "$TAMPER_MODELS/Xenova/all-MiniLM-L6-v2/tokenizer_config.json"
 printf '{}' > "$TAMPER_MODELS/Xenova/all-MiniLM-L6-v2/special_tokens_map.json"
 CASES_RUN=$((CASES_RUN + 1))
 out="" err="" rc=0
-out="$(bash "$RECALL_SH" --plugin-root "$REAL_PLUGIN_ROOT" --workspace "$FIXTURE_WS" --model-dir "$TAMPER_MODELS" --scope learnings -- "sqlite" 2>"$SANDBOX/c8.err")" || rc=$?
+out="$(SOLEUR_KB_SEMANTIC_INSTALL_DIR="$SANDBOX/absent-install" bash "$RECALL_SH" --plugin-root "$REAL_PLUGIN_ROOT" --workspace "$FIXTURE_WS" --model-dir "$TAMPER_MODELS" --scope learnings -- "sqlite" 2>"$SANDBOX/c8.err")" || rc=$?
 err="$(cat "$SANDBOX/c8.err")"
 if [[ "$rc" -ne 0 && "$err" == *"E_WEIGHT_SHA256_MISMATCH"* && ! -e "$FIXTURE_WS/.soleur" ]]; then
   pass "G2-tamper-no-deps: passive tampered weights fail loud with E_WEIGHT_SHA256_MISMATCH and zero .soleur/"
@@ -192,13 +192,14 @@ else
   fail "G2-tamper-no-deps: expected E_WEIGHT_SHA256_MISMATCH without .soleur/, got rc=$rc err=[$err]"
 fi
 
-# Build a stub plugin root with a programmable kb-semantic-cli.mjs for Cases 9–13.
+# Build a stub plugin root with a programmable kb-semantic-cli.mjs for Cases 9–13, 16b, 23–24.
 STUB_PLUGIN="$SANDBOX/stub-plugin"
 STUB_MODELS="$SANDBOX/stub-models"
 mkdir -p "$STUB_PLUGIN/lib/kb-semantic/node_modules/@huggingface/transformers" "$STUB_MODELS/Xenova/all-MiniLM-L6-v2"
 printf '{"name":"@huggingface/transformers"}\n' > "$STUB_PLUGIN/lib/kb-semantic/node_modules/@huggingface/transformers/package.json"
-printf '{"lockfileVersion":3}\n' > "$STUB_PLUGIN/lib/kb-semantic/package-lock.json"
+printf '{"lockfileVersion":3,"packages":{"v":1}}\n' > "$STUB_PLUGIN/lib/kb-semantic/package-lock.json"
 cat > "$STUB_PLUGIN/lib/kb-semantic-cli.mjs" <<'EOF'
+import { writeFileSync } from "node:fs";
 const mode = process.env.STUB_CLI_MODE || "ok";
 const args = process.argv.slice(2);
 if (mode === "verify-ok" && args[0] === "verify-weights") {
@@ -210,9 +211,30 @@ if (mode === "ok") {
     process.stderr.write("kb-semantic-cli: E_TEST_MISSING_NO_EMBED_SYNC\n");
     process.exit(1);
   }
+  if (process.env.STUB_EXPECT_QUERY) {
+    const sepIdx = args.indexOf("--");
+    if (sepIdx === -1 || args[sepIdx + 1] !== process.env.STUB_EXPECT_QUERY) {
+      process.stderr.write(`kb-semantic-cli: E_TEST_QUERY_MISMATCH sep=${sepIdx} got=${args[sepIdx + 1]}\n`);
+      process.exit(1);
+    }
+  }
+  if (process.env.STUB_EXPECT_DEPS_DIR) {
+    const dIdx = args.indexOf("--deps-dir");
+    if (dIdx === -1 || args[dIdx + 1] !== process.env.STUB_EXPECT_DEPS_DIR) {
+      process.stderr.write(`kb-semantic-cli: E_TEST_DEPS_DIR_MISMATCH got=${dIdx === -1 ? "none" : args[dIdx + 1]}\n`);
+      process.exit(1);
+    }
+  }
   process.stdout.write("kb-semantic: WARN — oversized skipped\n");
   process.stdout.write("skipped (bare_repo)\n");
   const fixtureRel = "knowledge-base/project/learnings/sqlite-cache.md";
+  process.stdout.write(`${fixtureRel}\t0.032000\tSQLite Cache Guide\n`);
+  process.exit(0);
+}
+if (mode === "dup-warn") {
+  const fixtureRel = "knowledge-base/project/learnings/sqlite-cache.md";
+  process.stdout.write("kb-semantic: WARN — semantic index unavailable (ERR_MODULE_NOT_FOUND) — falling back to lexical search\n");
+  process.stdout.write("kb-semantic: WARN — semantic index unavailable (ERR_MODULE_NOT_FOUND) — falling back to lexical search\n");
   process.stdout.write(`${fixtureRel}\t0.032000\tSQLite Cache Guide\n`);
   process.exit(0);
 }
@@ -232,8 +254,28 @@ if (mode === "unknown") {
   process.stderr.write("kb-semantic-cli: E_BOGUS_FAULT: unexpected failure\n");
   process.exit(1);
 }
+if (mode === "raw-esm-crash") {
+  process.stderr.write("Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/broken/relative.mjs'\n");
+  process.exit(1);
+}
+if (mode === "mixed-busy-corrupt") {
+  process.stderr.write("kb-semantic-cli: E_SQLITE_BUSY: locked\nSQLITE_CORRUPT database disk image is malformed\n");
+  process.exit(1);
+}
 if (mode === "hang") {
-  setTimeout(() => {}, 30000);
+  if (process.env.STUB_IGNORE_TERM === "1") {
+    process.on("SIGTERM", () => {});
+  }
+  if (process.env.STUB_HANG_PID) {
+    writeFileSync(process.env.STUB_HANG_PID, String(process.pid), "utf8");
+  }
+  if (process.env.STUB_HANG_MARKER) {
+    writeFileSync(process.env.STUB_HANG_MARKER, "started\n", "utf8");
+  }
+  setTimeout(() => {
+    process.stdout.write("SURVIVED_TIMEOUT\n");
+    process.exit(42);
+  }, 4000);
 }
 EOF
 
@@ -264,33 +306,43 @@ else
   fail "G2-passive-filter: unexpected rc=$rc out=[$out] err=[$err]"
 fi
 
-# ── Case 11: Closed passive allowlist (E_SQLITE_BUSY/E_READONLY_WORKSPACE silent; SQLITE_CORRUPT/unknown fail-loud) ──
+# ── Case 11: Closed passive allowlist (E_SQLITE_BUSY/E_READONLY_WORKSPACE silent; SQLITE_CORRUPT/unknown/raw-ESM/mixed fail-loud) ──
 CASES_RUN=$((CASES_RUN + 1))
 c11_ok=1
+c11_fail_detail=""
 for allow_mode in busy readonly; do
   out="" rc=0
   out="$(STUB_CLI_MODE="$allow_mode" bash "$RECALL_SH" --plugin-root "$STUB_PLUGIN" --workspace "$FIXTURE_WS" --model-dir "$STUB_MODELS" --scope learnings -- "sqlite" 2>"$SANDBOX/c11-$allow_mode.err")" || rc=$?
   if [[ "$rc" -ne 0 || -n "$out" || -s "$SANDBOX/c11-$allow_mode.err" ]]; then
     c11_ok=0
+    c11_fail_detail="$c11_fail_detail allow:$allow_mode(rc=$rc)"
   fi
 done
-for loud_mode in corrupt unknown; do
+for spec in "corrupt:SQLITE_CORRUPT" "unknown:E_BOGUS_FAULT" "raw-esm-crash:ERR_MODULE_NOT_FOUND" "mixed-busy-corrupt:SQLITE_CORRUPT"; do
+  loud_mode="${spec%%:*}"
+  expect_tok="${spec#*:}"
   rc=0
   STUB_CLI_MODE="$loud_mode" bash "$RECALL_SH" --plugin-root "$STUB_PLUGIN" --workspace "$FIXTURE_WS" --model-dir "$STUB_MODELS" --scope learnings -- "sqlite" >"$SANDBOX/c11-$loud_mode.out" 2>"$SANDBOX/c11-$loud_mode.err" || rc=$?
-  if [[ "$rc" -eq 0 || ! -s "$SANDBOX/c11-$loud_mode.err" ]]; then
+  loud_err="$(cat "$SANDBOX/c11-$loud_mode.err" 2>/dev/null || true)"
+  if [[ "$rc" -eq 0 || "$loud_err" != *"$expect_tok"* ]]; then
     c11_ok=0
+    c11_fail_detail="$c11_fail_detail loud:$loud_mode(rc=$rc)"
   fi
 done
 if [[ "$c11_ok" -eq 1 ]]; then
-  pass "G2-closed-allowlist: E_SQLITE_BUSY/E_READONLY_WORKSPACE degrade silently; SQLITE_CORRUPT/unknown fail loud"
+  pass "G2-closed-allowlist: E_SQLITE_BUSY/E_READONLY_WORKSPACE degrade silently; corrupt/unknown/raw-ESM/mixed fail loud"
 else
-  fail "G2-closed-allowlist: allowlist/fail-loud discrimination failed"
+  fail "G2-closed-allowlist: failed:$c11_fail_detail"
 fi
 
-# ── Case 12: Watchdog SOLEUR_KB_SEMANTIC_TIMEOUT_SECS=1 under timeout AND fork-and-kill Perl fallback ──
+# ── Case 12: Watchdog SOLEUR_KB_SEMANTIC_TIMEOUT_SECS=1 under timeout AND fork-and-kill Perl fallback (incl. SIGTERM-ignoring child) ──
 CASES_RUN=$((CASES_RUN + 1))
+c12_t_mark="$SANDBOX/c12-t.mark"
+c12_p_mark="$SANDBOX/c12-p.mark"
+c12_k_mark="$SANDBOX/c12-k.mark"
+c12_k_pid="$SANDBOX/c12-k.pid"
 out_t="" err_t="" rc_t=0
-out_t="$(SOLEUR_KB_SEMANTIC_TIMEOUT_SECS=1 STUB_CLI_MODE=hang bash "$RECALL_SH" --plugin-root "$STUB_PLUGIN" --workspace "$FIXTURE_WS" --model-dir "$STUB_MODELS" --scope learnings -- "sqlite" 2>"$SANDBOX/c12-t.err")" || rc_t=$?
+out_t="$(SOLEUR_KB_SEMANTIC_DEBUG=1 SOLEUR_KB_SEMANTIC_TIMEOUT_SECS=1 STUB_CLI_MODE=hang STUB_HANG_MARKER="$c12_t_mark" bash "$RECALL_SH" --plugin-root "$STUB_PLUGIN" --workspace "$FIXTURE_WS" --model-dir "$STUB_MODELS" --scope learnings -- "sqlite" 2>"$SANDBOX/c12-t.err")" || rc_t=$?
 err_t="$(cat "$SANDBOX/c12-t.err")"
 
 # Construct a PATH containing node + core tools but NO timeout/gtimeout to force /usr/bin/perl watchdog.
@@ -303,13 +355,28 @@ for tool in bash dirname node awk grep cat rm mkdir mktemp date sha256sum shasum
   fi
 done
 out_p="" err_p="" rc_p=0
-out_p="$(PATH="$NO_TO_BIN" SOLEUR_KB_SEMANTIC_TIMEOUT_SECS=1 STUB_CLI_MODE=hang bash "$RECALL_SH" --plugin-root "$STUB_PLUGIN" --workspace "$FIXTURE_WS" --model-dir "$STUB_MODELS" --scope learnings -- "sqlite" 2>"$SANDBOX/c12-p.err")" || rc_p=$?
+out_p="$(PATH="$NO_TO_BIN" SOLEUR_KB_SEMANTIC_DEBUG=1 SOLEUR_KB_SEMANTIC_TIMEOUT_SECS=1 STUB_CLI_MODE=hang STUB_HANG_MARKER="$c12_p_mark" bash "$RECALL_SH" --plugin-root "$STUB_PLUGIN" --workspace "$FIXTURE_WS" --model-dir "$STUB_MODELS" --scope learnings -- "sqlite" 2>"$SANDBOX/c12-p.err")" || rc_p=$?
 err_p="$(cat "$SANDBOX/c12-p.err")"
 
-if [[ "$rc_t" -eq 0 && -z "$out_t" && -z "$err_t" && "$rc_p" -eq 0 && -z "$out_p" && -z "$err_p" ]]; then
-  pass "G2-watchdog: 1s timeout degrades silently under both timeout and fork-and-kill Perl watchdog with zero Alarm clock stderr"
+# SIGTERM-ignoring child under Perl watchdog must be SIGKILL-reaped cleanly.
+out_k="" err_k="" rc_k=0
+out_k="$(PATH="$NO_TO_BIN" SOLEUR_KB_SEMANTIC_TIMEOUT_SECS=1 STUB_CLI_MODE=hang STUB_IGNORE_TERM=1 STUB_HANG_MARKER="$c12_k_mark" STUB_HANG_PID="$c12_k_pid" bash "$RECALL_SH" --plugin-root "$STUB_PLUGIN" --workspace "$FIXTURE_WS" --model-dir "$STUB_MODELS" --scope learnings -- "sqlite" 2>"$SANDBOX/c12-k.err")" || rc_k=$?
+err_k="$(cat "$SANDBOX/c12-k.err")"
+k_alive=0
+if [[ -f "$c12_k_pid" ]]; then
+  k_pid="$(cat "$c12_k_pid")"
+  if [[ -n "$k_pid" ]] && kill -0 "$k_pid" 2>/dev/null; then
+    k_alive=1
+    kill -9 "$k_pid" 2>/dev/null || true
+  fi
+fi
+
+if [[ "$rc_t" -eq 0 && -z "$out_t" && -f "$c12_t_mark" && "$err_t" == *"reason=passive_timeout"* && "$err_t" != *"Alarm clock"* \
+  && "$rc_p" -eq 0 && -z "$out_p" && -f "$c12_p_mark" && "$err_p" == *"reason=passive_timeout"* && "$err_p" != *"Alarm clock"* \
+  && "$rc_k" -eq 0 && -z "$out_k" && -z "$err_k" && -f "$c12_k_mark" && "$k_alive" -eq 0 ]]; then
+  pass "G2-watchdog: 1s timeout executes, reaps SIGTERM-ignoring child, and degrades silently under both timeout and Perl watchdog"
 else
-  fail "G2-watchdog: timeout(rc=$rc_t out=[$out_t] err=[$err_t]) perl(rc=$rc_p out=[$out_p] err=[$err_p])"
+  fail "G2-watchdog: t(rc=$rc_t mark=$(test -f "$c12_t_mark" && echo y || echo n) err=[$err_t]) p(rc=$rc_p mark=$(test -f "$c12_p_mark" && echo y || echo n) err=[$err_p]) k(rc=$rc_k alive=$k_alive err=[$err_k])"
 fi
 
 # ── Case 13: Leading-dash query + shell metacharacters + SOLEUR_KB_SEMANTIC_DEBUG=1 never leaks query or HOME ──
@@ -317,10 +384,10 @@ CASES_RUN=$((CASES_RUN + 1))
 # shellcheck disable=SC2016
 SECRET_Q='--ignore-scripts $(id) "SECRET_QUERY_SENTINEL_42"'
 out="" err="" rc=0
-out="$(SOLEUR_KB_SEMANTIC_DEBUG=1 STUB_CLI_MODE=ok bash "$RECALL_SH" --plugin-root "$STUB_PLUGIN" --workspace "$FIXTURE_WS" --model-dir "$STUB_MODELS" --scope learnings -- "$SECRET_Q" 2>"$SANDBOX/c13.err")" || rc=$?
+out="$(SOLEUR_KB_SEMANTIC_DEBUG=1 STUB_CLI_MODE=ok STUB_EXPECT_QUERY="$SECRET_Q" bash "$RECALL_SH" --plugin-root "$STUB_PLUGIN" --workspace "$FIXTURE_WS" --model-dir "$STUB_MODELS" --scope learnings -- "$SECRET_Q" 2>"$SANDBOX/c13.err")" || rc=$?
 err="$(cat "$SANDBOX/c13.err")"
 if [[ "$rc" -eq 0 && "$err" == *"kb-semantic-debug: mode=passive"* && "$err" != *"SECRET_QUERY_SENTINEL_42"* && "$err" != *"$ISO_HOME"* ]]; then
-  pass "G2-debug-trace: leading-dash/metachar query safe and SOLEUR_KB_SEMANTIC_DEBUG=1 emits closed-enum trace without query/HOME"
+  pass "G2-debug-trace: leading-dash/metachar query forwarded after -- and SOLEUR_KB_SEMANTIC_DEBUG=1 omits query/HOME"
 else
   fail "G2-debug-trace: rc=$rc err=[$err]"
 fi
@@ -352,12 +419,21 @@ mkdir -p "$EXP_FIXTURE_WS/knowledge-base/project/learnings"
 printf '# SQLite Cache Isolation\nWAL and FTS5 cache isolation notes.\n' > "$EXP_FIXTURE_WS/knowledge-base/project/learnings/sqlite-cache.md"
 CASES_RUN=$((CASES_RUN + 1))
 out="" rc=0
-out="$(bash "$RECALL_SH" --explicit --plugin-root "$REAL_PLUGIN_ROOT" --workspace "$EXP_FIXTURE_WS" --scope learnings -- "SQLite Cache" 2>"$SANDBOX/c16.err")" || rc=$?
+out="$(SOLEUR_KB_SEMANTIC_INSTALL_DIR="$SANDBOX/absent-install" bash "$RECALL_SH" --explicit --plugin-root "$REAL_PLUGIN_ROOT" --workspace "$EXP_FIXTURE_WS" --scope learnings -- "SQLite Cache" 2>"$SANDBOX/c16.err")" || rc=$?
 warn_cnt="$(printf '%s\n' "$out" | grep -c '^kb-semantic: WARN' || true)"
-if [[ "$rc" -eq 0 && "$warn_cnt" -eq 1 && "$out" == *"hydrate-kb-semantic-deps.sh"* && "$out" == *"--download-weights"* && "$out" == *"--index"* && "$out" == *"sqlite-cache.md"* ]]; then
-  pass "G2-explicit-remediation: --explicit emits 1 deduped WARN + ordered remediation + lexical FTS5 hit"
+s1_line="$(printf '%s\n' "$out" | grep -n '1\. bash .*hydrate-kb-semantic-deps\.sh' | cut -d: -f1 | head -1)"
+s2_line="$(printf '%s\n' "$out" | grep -n '2\. bash .*--download-weights' | cut -d: -f1 | head -1)"
+s3_line="$(printf '%s\n' "$out" | grep -n '3\. bash .*--index' | cut -d: -f1 | head -1)"
+# Also test duplicate-WARN deduplication via stub emitting 2 identical WARN lines.
+dup_out="" dup_rc=0
+dup_out="$(STUB_CLI_MODE=dup-warn bash "$RECALL_SH" --explicit --plugin-root "$STUB_PLUGIN" --workspace "$FIXTURE_WS" --model-dir "$STUB_MODELS" --scope learnings -- "sqlite" 2>"$SANDBOX/c16-dup.err")" || dup_rc=$?
+dup_warn_cnt="$(printf '%s\n' "$dup_out" | grep -c '^kb-semantic: WARN' || true)"
+if [[ "$rc" -eq 0 && "$warn_cnt" -eq 1 && -n "$s1_line" && -n "$s2_line" && -n "$s3_line" \
+  && "$s1_line" -lt "$s2_line" && "$s2_line" -lt "$s3_line" \
+  && "$out" == *"sqlite-cache.md"* && "$dup_rc" -eq 0 && "$dup_warn_cnt" -eq 1 ]]; then
+  pass "G2-explicit-remediation: --explicit deduplicates WARN, prints 1->2->3 remediation, and returns lexical FTS5 hit"
 else
-  fail "G2-explicit-remediation: rc=$rc warn_cnt=$warn_cnt out=[$out]"
+  fail "G2-explicit-remediation: rc=$rc warn_cnt=$warn_cnt order=($s1_line,$s2_line,$s3_line) dup_rc=$dup_rc dup_warn_cnt=$dup_warn_cnt"
 fi
 
 # ── Cases 17–21: hydrate-kb-semantic-deps.sh (Guard 3) ──
@@ -372,6 +448,10 @@ mkdir -p "$STUB_NPM_BIN"
 cat > "$STUB_NPM_BIN/npm" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ "$*" != "ci --ignore-scripts --no-audit --no-fund --silent" ]]; then
+  echo "unexpected npm argv: $*" >&2
+  exit 64
+fi
 if [[ "${STUB_NPM_ENV_OUT:-}" != "" ]]; then
   env | sort > "$STUB_NPM_ENV_OUT"
 fi
@@ -402,6 +482,8 @@ PATH="$STUB_NPM_BIN:$PATH" \
   npm_config_registry="https://evil.invalid" \
   NPM_CONFIG_IGNORE_SCRIPTS="false" \
   NODE_OPTIONS="--require=/evil.js" \
+  NODE_TLS_REJECT_UNAUTHORIZED="0" \
+  NODE_PATH="/tmp/evil-node-path" \
   bash "$HYDRATE_SH" --plugin-root "$HYD_PLUGIN" >"$SANDBOX/c17.out" 2>"$SANDBOX/c17.err" || rc=$?
 
 check_ok_rc=0
@@ -416,20 +498,25 @@ check_drift_rc=0
 SOLEUR_KB_SEMANTIC_INSTALL_DIR="$HYD_INST" bash "$HYDRATE_SH" --check --plugin-root "$HYD_PLUGIN_V2" || check_drift_rc=$?
 
 mjs_count="$(find "$HYD_INST" -maxdepth 2 -name '*.mjs' | wc -l | tr -d ' ')"
-if [[ "$rc" -eq 0 && "$check_ok_rc" -eq 0 && "$check_drift_rc" -eq 1 && "$mjs_count" -eq 0 \
+stage_left="$(find "$HYD_INST" -maxdepth 1 -name '.stage.*' | wc -l | tr -d ' ')"
+if [[ "$rc" -eq 0 && "$check_ok_rc" -eq 0 && "$check_drift_rc" -eq 1 && "$mjs_count" -eq 0 && "$stage_left" -eq 0 \
   && ! -e "$HYD_INST/.npmrc" \
+  && ! -e "$HYD_INST/.hydrate.lock.d" \
   && -f "$HYD_INST/.soleur-package-lock.sha256" \
   && -f "$STAGE_CAP" \
   && "$(grep -c '^NPM_CONFIG_USERCONFIG=/dev/null$' "$ENV_CAP" || true)" -eq 1 \
   && "$(grep -c '^NPM_CONFIG_GLOBALCONFIG=/dev/null$' "$ENV_CAP" || true)" -eq 1 \
+  && "$(grep -c '^NPM_CONFIG_REGISTRY=https://registry\.npmjs\.org/$' "$ENV_CAP" || true)" -eq 1 \
+  && "$(grep -c '^NPM_CONFIG_STRICT_SSL=true$' "$ENV_CAP" || true)" -eq 1 \
   && "$(grep -c '^NPM_CONFIG_IGNORE_SCRIPTS=true$' "$ENV_CAP" || true)" -eq 1 ]] \
-  && ! grep -qiE '^(npm_token|node_auth_token|node_options|npm_config_registry)=' "$ENV_CAP"; then
-  pass "G3-hydrate-clean: hydrates ONLY node_modules+stamp, stages .npmrc, scrubs env, --check=0 and drift=1"
+  && ! grep -qiE '^(npm_token|node_auth_token|node_options|node_tls_reject_unauthorized|node_path)=' "$ENV_CAP" \
+  && ! grep -q 'evil\.invalid' "$ENV_CAP"; then
+  pass "G3-hydrate-clean: hydrates ONLY node_modules+stamp, stages .npmrc, scrubs/pins env, cleans lock/stage, --check=0 & drift=1"
 else
-  fail "G3-hydrate-clean: rc=$rc check_ok=$check_ok_rc check_drift=$check_drift_rc mjs=$mjs_count"
+  fail "G3-hydrate-clean: rc=$rc check_ok=$check_ok_rc check_drift=$check_drift_rc mjs=$mjs_count stage_left=$stage_left"
 fi
 
-# ── Case 18: Rollback on failing npm ci (exit 3) preserves V1 node_modules AND V1 stamp ──
+# ── Case 18: Rollback on failing npm ci (exit 3) preserves V1 node_modules AND V1 stamp, releases lock/stage ──
 CASES_RUN=$((CASES_RUN + 1))
 v1_stamp="$(cat "$HYD_INST/.soleur-package-lock.sha256")"
 fail_rc=0
@@ -439,13 +526,14 @@ PATH="$STUB_NPM_BIN:$PATH" \
   bash "$HYDRATE_SH" --plugin-root "$HYD_PLUGIN_V2" >"$SANDBOX/c18.out" 2>"$SANDBOX/c18.err" || fail_rc=$?
 after_stamp="$(cat "$HYD_INST/.soleur-package-lock.sha256" 2>/dev/null || true)"
 after_ver="$(cat "$HYD_INST/node_modules/@huggingface/transformers/package.json" 2>/dev/null || true)"
-if [[ "$fail_rc" -eq 3 && "$after_stamp" == "$v1_stamp" && "$after_ver" == *'"1.0.0"'* ]]; then
-  pass "G3-hydrate-rollback: failing npm ci exits 3 and leaves prior V1 node_modules + stamp intact"
+c18_stage_left="$(find "$HYD_INST" -maxdepth 1 -name '.stage.*' | wc -l | tr -d ' ')"
+if [[ "$fail_rc" -eq 3 && "$after_stamp" == "$v1_stamp" && "$after_ver" == *'"1.0.0"'* && ! -e "$HYD_INST/.hydrate.lock.d" && "$c18_stage_left" -eq 0 ]]; then
+  pass "G3-hydrate-rollback: failing npm ci exits 3, leaves V1 node_modules+stamp intact, cleans lock/stage"
 else
-  fail "G3-hydrate-rollback: fail_rc=$fail_rc stamp_match=$(test "$after_stamp" = "$v1_stamp" && echo yes || echo no)"
+  fail "G3-hydrate-rollback: fail_rc=$fail_rc stage_left=$c18_stage_left stamp_match=$(test "$after_stamp" = "$v1_stamp" && echo yes || echo no)"
 fi
 
-# ── Case 19: Interrupted-swap recovery (both half-states: missing node_modules + orphan .node_modules.old) ──
+# ── Case 19: Interrupted-swap recovery (all 3 half-states: missing NM, orphan NM_OLD, and NM+STAMP_OLD without LOCK_STAMP) ──
 HYD_REC1="$SANDBOX/hyd-rec1"
 mkdir -p "$HYD_REC1/.node_modules.old/@huggingface/transformers"
 printf '{"name":"@huggingface/transformers","version":"0.9.0"}\n' > "$HYD_REC1/.node_modules.old/@huggingface/transformers/package.json"
@@ -466,11 +554,22 @@ PATH="$STUB_NPM_BIN:$PATH" \
   SOLEUR_KB_SEMANTIC_INSTALL_DIR="$HYD_REC2" \
   bash "$HYDRATE_SH" --plugin-root "$HYD_PLUGIN" >"$SANDBOX/c19b.out" 2>"$SANDBOX/c19b.err" || rec2_rc=$?
 
+HYD_REC3="$SANDBOX/hyd-rec3"
+mkdir -p "$HYD_REC3/node_modules/@huggingface/transformers"
+printf '{"name":"@huggingface/transformers","version":"0.9.0"}\n' > "$HYD_REC3/node_modules/@huggingface/transformers/package.json"
+printf '%s\n' "$v1_stamp" > "$HYD_REC3/.soleur-package-lock.sha256.old"
+rec3_rc=0
+PATH="$STUB_NPM_BIN:$PATH" \
+  SOLEUR_KB_SEMANTIC_INSTALL_DIR="$HYD_REC3" \
+  STUB_NPM_FAIL=1 \
+  bash "$HYDRATE_SH" --plugin-root "$HYD_PLUGIN_V2" >"$SANDBOX/c19c.out" 2>"$SANDBOX/c19c.err" || rec3_rc=$?
+
 if [[ "$rec1_rc" -eq 3 && -f "$HYD_REC1/node_modules/@huggingface/transformers/package.json" && -f "$HYD_REC1/.soleur-package-lock.sha256" \
-  && "$rec2_rc" -eq 0 && ! -e "$HYD_REC2/.node_modules.old" ]]; then
-  pass "G3-hydrate-recovery: both interrupted-swap half-states recovered cleanly"
+  && "$rec2_rc" -eq 0 && ! -e "$HYD_REC2/.node_modules.old" \
+  && "$rec3_rc" -eq 3 && -f "$HYD_REC3/.soleur-package-lock.sha256" && ! -e "$HYD_REC3/.soleur-package-lock.sha256.old" ]]; then
+  pass "G3-hydrate-recovery: all 3 interrupted-swap half-states recovered cleanly"
 else
-  fail "G3-hydrate-recovery: rec1_rc=$rec1_rc rec2_rc=$rec2_rc"
+  fail "G3-hydrate-recovery: rec1_rc=$rec1_rc rec2_rc=$rec2_rc rec3_rc=$rec3_rc"
 fi
 
 # ── Case 20: Symlink refusal on $INSTALL_DIR -> exit 2 ──
@@ -503,10 +602,11 @@ printf '%s\n' "$dead_sub_pid" > "$HYD_LOCK_WS/.hydrate.lock.d/pid"
 reclaim_rc=0
 PATH="$STUB_NPM_BIN:$PATH" SOLEUR_KB_SEMANTIC_INSTALL_DIR="$HYD_LOCK_WS" bash "$HYDRATE_SH" --plugin-root "$HYD_PLUGIN" >"$SANDBOX/c21b.out" 2>"$SANDBOX/c21b.err" || reclaim_rc=$?
 
-if [[ "$live_rc" -eq 2 && "$reclaim_rc" -eq 0 && -f "$HYD_LOCK_WS/.soleur-package-lock.sha256" ]]; then
-  pass "G3-hydrate-lockdir: live-PID lock refused (exit 2); dead-PID stale lock reclaimed atomically"
+if [[ "$live_rc" -eq 2 && "$(cat "$SANDBOX/c21a.err")" == *"another hydration is currently in progress"* \
+  && "$reclaim_rc" -eq 0 && -f "$HYD_LOCK_WS/.soleur-package-lock.sha256" && ! -e "$HYD_LOCK_WS/.hydrate.lock.d" ]]; then
+  pass "G3-hydrate-lockdir: live-PID lock refused (exit 2); dead-PID stale lock reclaimed and released cleanly"
 else
-  fail "G3-hydrate-lockdir: live_rc=$live_rc reclaim_rc=$reclaim_rc"
+  fail "G3-hydrate-lockdir: live_rc=$live_rc reclaim_rc=$reclaim_rc lock_left=$(test -e "$HYD_LOCK_WS/.hydrate.lock.d" && echo yes || echo no)"
 fi
 
 # ── Case 22: Structural lifecycle wiring across brainstorm, plan, work, review, and learnings-researcher ──
@@ -514,8 +614,9 @@ CASES_RUN=$((CASES_RUN + 1))
 c22_ok=1
 for sk in brainstorm plan work review; do
   sk_file="$REPO_ROOT/plugins/soleur/skills/$sk/SKILL.md"
-  if ! grep -Fq 'skills/kb-search/references/phase-boundary-recall.md' "$sk_file"; then
-    echo "  missing phase-boundary-recall.md pointer in $sk_file" >&2
+  # shellcheck disable=SC2016
+  if ! grep -Fq '${CLAUDE_PLUGIN_ROOT}/skills/kb-search/references/phase-boundary-recall.md' "$sk_file"; then
+    echo "  missing anchored phase-boundary-recall.md pointer in $sk_file" >&2
     c22_ok=0
   fi
 done
@@ -526,9 +627,72 @@ if ! grep -Fq '"${CLAUDE_PLUGIN_ROOT}/skills/kb-search/scripts/kb-semantic-recal
   c22_ok=0
 fi
 if [[ "$c22_ok" -eq 1 ]]; then
-  pass "G3-lifecycle-wiring: brainstorm/plan/work/review point to phase-boundary-recall.md and learnings-researcher anchors kb-semantic-recall.sh"
+  pass "G3-lifecycle-wiring: brainstorm/plan/work/review anchor phase-boundary-recall.md and learnings-researcher anchors kb-semantic-recall.sh"
 else
   fail "G3-lifecycle-wiring: missing lifecycle recall wiring"
+fi
+
+# ── Case 23: Hydrated --deps-dir handoff (override + XDG), lockfile-drift fallback, nested symlink fail-loud, and octal --limit cap ──
+CASES_RUN=$((CASES_RUN + 1))
+# 23a: Explicit SOLEUR_KB_SEMANTIC_INSTALL_DIR override forwards --deps-dir "$HYD_INST"
+c23a_out="" c23a_rc=0
+c23a_out="$(SOLEUR_KB_SEMANTIC_INSTALL_DIR="$HYD_INST" STUB_CLI_MODE=ok STUB_EXPECT_DEPS_DIR="$HYD_INST" bash "$RECALL_SH" --plugin-root "$STUB_PLUGIN_NODEPS" --workspace "$FIXTURE_WS" --model-dir "$STUB_MODELS" --scope learnings -- "sqlite" 2>"$SANDBOX/c23a.err")" || c23a_rc=$?
+# 23b: Default XDG_DATA_HOME/soleur-kb-semantic forwards --deps-dir without override
+XDG_HYD_ROOT="$SANDBOX/xdg-hyd-root"
+mkdir -p "$XDG_HYD_ROOT"
+cp -R "$HYD_INST" "$XDG_HYD_ROOT/soleur-kb-semantic"
+c23b_out="" c23b_rc=0
+c23b_out="$(XDG_DATA_HOME="$XDG_HYD_ROOT" STUB_CLI_MODE=ok STUB_EXPECT_DEPS_DIR="$XDG_HYD_ROOT/soleur-kb-semantic" bash "$RECALL_SH" --plugin-root "$STUB_PLUGIN_NODEPS" --workspace "$FIXTURE_WS" --model-dir "$STUB_MODELS" --scope learnings -- "sqlite" 2>"$SANDBOX/c23b.err")" || c23b_rc=$?
+# 23c: Drifted lockfile SHA falls back to DEPS_TIER=missing (verify-weights, empty exit 0)
+STUB_PLUGIN_DRIFT="$SANDBOX/stub-plugin-drift"
+mkdir -p "$STUB_PLUGIN_DRIFT/lib/kb-semantic"
+cp "$STUB_PLUGIN/lib/kb-semantic-cli.mjs" "$STUB_PLUGIN_DRIFT/lib/kb-semantic-cli.mjs"
+printf '{"lockfileVersion":3,"packages":{"v":999}}\n' > "$STUB_PLUGIN_DRIFT/lib/kb-semantic/package-lock.json"
+c23c_out="" c23c_rc=0
+c23c_out="$(SOLEUR_KB_SEMANTIC_INSTALL_DIR="$HYD_INST" STUB_CLI_MODE=verify-ok bash "$RECALL_SH" --plugin-root "$STUB_PLUGIN_DRIFT" --workspace "$FIXTURE_WS" --model-dir "$STUB_MODELS" --scope learnings -- "sqlite" 2>"$SANDBOX/c23c.err")" || c23c_rc=$?
+# 23d: Nested symlink at hydrated package.json fails loud with E_SYMLINK_REFUSED
+NESTED_SYM="$SANDBOX/nested-sym-deps"
+mkdir -p "$NESTED_SYM/node_modules/@huggingface/transformers"
+ln -s "$HYD_INST/node_modules/@huggingface/transformers/package.json" "$NESTED_SYM/node_modules/@huggingface/transformers/package.json"
+c23d_rc=0
+SOLEUR_KB_SEMANTIC_INSTALL_DIR="$NESTED_SYM" bash "$RECALL_SH" --plugin-root "$STUB_PLUGIN_NODEPS" --workspace "$FIXTURE_WS" --model-dir "$STUB_MODELS" --scope learnings -- "sqlite" >"$SANDBOX/c23d.out" 2>"$SANDBOX/c23d.err" || c23d_rc=$?
+# 23e: Leading-zero octal --limit 060 (> 50) rejected with exit 2
+c23e_rc=0
+bash "$RECALL_SH" --plugin-root "$STUB_PLUGIN" --workspace "$FIXTURE_WS" --limit 060 -- "sqlite" >"$SANDBOX/c23e.out" 2>"$SANDBOX/c23e.err" || c23e_rc=$?
+if [[ "$c23a_rc" -eq 0 && "$c23a_out" == "$fixture_expected_row" \
+  && "$c23b_rc" -eq 0 && "$c23b_out" == "$fixture_expected_row" \
+  && "$c23c_rc" -eq 0 && -z "$c23c_out" \
+  && "$c23d_rc" -ne 0 && "$(cat "$SANDBOX/c23d.err")" == *"E_SYMLINK_REFUSED"* \
+  && "$c23e_rc" -eq 2 ]]; then
+  pass "G2-deps-handoff-and-guards: hydrated override/XDG forward --deps-dir, drift falls back, nested symlink fails loud, octal --limit rejected"
+else
+  fail "G2-deps-handoff-and-guards: a=$c23a_rc b=$c23b_rc c=$c23c_rc d=$c23d_rc e=$c23e_rc"
+fi
+
+# ── Case 24: --download-weights and --index refusal contracts (missing CLI, missing deps/weights, dangling symlink) ──
+CASES_RUN=$((CASES_RUN + 1))
+c24a_rc=0
+bash "$RECALL_SH" --download-weights --plugin-root "$HOSTED_PLUGIN" >"$SANDBOX/c24a.out" 2>"$SANDBOX/c24a.err" || c24a_rc=$?
+c24b_rc=0
+SOLEUR_KB_SEMANTIC_INSTALL_DIR="$SANDBOX/absent-install" bash "$RECALL_SH" --index --plugin-root "$REAL_PLUGIN_ROOT" --workspace "$FIXTURE_WS" >"$SANDBOX/c24b.out" 2>"$SANDBOX/c24b.err" || c24b_rc=$?
+c24c_rc=0
+bash "$RECALL_SH" --index --plugin-root "$STUB_PLUGIN" --workspace "$FIXTURE_WS" --model-dir "$DANGLE_MODELS" >"$SANDBOX/c24c.out" 2>"$SANDBOX/c24c.err" || c24c_rc=$?
+if [[ "$c24a_rc" -eq 1 && "$(cat "$SANDBOX/c24a.err")" == *"E_CLI_UNAVAILABLE"* \
+  && "$c24b_rc" -eq 1 && "$(cat "$SANDBOX/c24b.err")" == *"hydrate-kb-semantic-deps.sh"* \
+  && "$c24c_rc" -eq 1 && "$(cat "$SANDBOX/c24c.err")" == *"E_SYMLINK_REFUSED"* ]]; then
+  pass "G2-download-and-index-refusals: --download-weights/--index enforce CLI, setup remediation, and symlink refusal"
+else
+  fail "G2-download-and-index-refusals: a=$c24a_rc b=$c24b_rc c=$c24c_rc"
+fi
+
+# ── Case 25: Check-10 probe scripts/probe-kb-semantic-stage2.sh passes even under hostile caller env ──
+CASES_RUN=$((CASES_RUN + 1))
+c25_out="" c25_rc=0
+c25_out="$(SOLEUR_KB_SEMANTIC_DEBUG=1 SOLEUR_KB_SEMANTIC_INSTALL_DIR="$HYD_LINK" bash "$REPO_ROOT/scripts/probe-kb-semantic-stage2.sh" 2>"$SANDBOX/c25.err")" || c25_rc=$?
+if [[ "$c25_rc" -eq 0 && "$c25_out" == "kb_semantic_stage2=ok" ]]; then
+  pass "G3-stage2-probe: scripts/probe-kb-semantic-stage2.sh succeeds under hostile env with kb_semantic_stage2=ok"
+else
+  fail "G3-stage2-probe: rc=$c25_rc out=[$c25_out] err=[$(cat "$SANDBOX/c25.err")]"
 fi
 
 # Conservation + anti-vacuity floor (AP-023).
@@ -536,7 +700,7 @@ if [[ $((passes + fails)) -ne "$CASES_RUN" ]]; then
   printf '[FATAL] kb-semantic-stage2: conservation failed (passes=%s fails=%s cases=%s)\n' "$passes" "$fails" "$CASES_RUN" >&2
   exit 1
 fi
-MIN_CASES=22
+MIN_CASES=25
 if [[ "$CASES_RUN" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] kb-semantic-stage2: CASES_RUN=%s < MIN_CASES=%s\n' "$CASES_RUN" "$MIN_CASES" >&2
   exit 1

@@ -1233,6 +1233,7 @@ describe("kb-semantic-cli: ensureModelWeights downloader security (Guard 2)", ()
     if (existsSync(path.join(capDir, modelId, "onnx"))) {
       expect(readdirSync(path.join(capDir, modelId, "onnx"))).toEqual([]);
     }
+    expect(readdirSync(capDir).filter((n) => n.startsWith(".tmp-download-"))).toEqual([]);
 
     // 6. SHA256 mismatch unlinks temp file and leaves no final file
     const badShaDir = path.join(base, "dl-badsha");
@@ -1252,6 +1253,7 @@ describe("kb-semantic-cli: ensureModelWeights downloader security (Guard 2)", ()
     if (existsSync(path.join(badShaDir, modelId, "onnx"))) {
       expect(readdirSync(path.join(badShaDir, modelId, "onnx"))).toEqual([]);
     }
+    expect(readdirSync(badShaDir).filter((n) => n.startsWith(".tmp-download-"))).toEqual([]);
   });
 
   test("CLI parseArgs, --help, -- separator, invalid --scope no-side-effect, and batch-bench NDJSON safety", async () => {
@@ -1471,6 +1473,13 @@ describe("kb-semantic-cli: ensureModelWeights downloader security (Guard 2)", ()
       scope: "learnings",
       embedDocuments: (texts: string[]) => embedder.embedDocuments(texts),
     });
+    const l1Row = store.db
+      .prepare("SELECT embedding FROM chunks WHERE path = ? AND embedding IS NOT NULL LIMIT 1")
+      .get(fixtureL1) as { embedding: Uint8Array };
+    expect(l1Row?.embedding).toBeDefined();
+    const l1Vec = Array.from(
+      new Float32Array(l1Row.embedding.buffer, l1Row.embedding.byteOffset, l1Row.embedding.byteLength / 4),
+    );
     store.close();
 
     const fixtureL2 = "knowledge-base/project/learnings/l2.md";
@@ -1478,6 +1487,7 @@ describe("kb-semantic-cli: ensureModelWeights downloader security (Guard 2)", ()
 
     const mockDeps = path.join(base, "mock-deps");
     const mockPkg = path.join(mockDeps, "node_modules", "@huggingface", "transformers");
+    const callLogPath = path.join(base, "mock-embed-calls.jsonl");
     mkdirSync(path.join(mockPkg, "dist"), { recursive: true });
     writeFileSync(
       path.join(mockPkg, "package.json"),
@@ -1486,11 +1496,15 @@ describe("kb-semantic-cli: ensureModelWeights downloader security (Guard 2)", ()
     );
     writeFileSync(
       path.join(mockPkg, "dist", "index.mjs"),
-      `export const env = {};
+      `import { appendFileSync } from "node:fs";
+const TARGET_VEC = ${JSON.stringify(l1Vec)};
+const LOG_PATH = ${JSON.stringify(callLogPath)};
+export const env = {};
 export async function pipeline() {
   return async (texts) => {
-    const arr = new Float32Array(texts.length * 384);
-    for (let i = 0; i < texts.length; i++) arr[i * 384 + 1] = 1.0;
+    appendFileSync(LOG_PATH, JSON.stringify({ count: texts.length }) + "\\n", "utf8");
+    const arr = new Float32Array(texts.length * TARGET_VEC.length);
+    for (let i = 0; i < texts.length; i++) arr.set(TARGET_VEC, i * TARGET_VEC.length);
     return { data: arr };
   };
 }
@@ -1526,7 +1540,177 @@ export async function pipeline() {
     expect(rc2).toBe(0);
     const parsed2 = JSON.parse(outBuf2);
     expect(parsed2.degraded).toBe(false);
-    expect(parsed2.results.some((r: { path: string }) => r.path === fixtureL2)).toBe(true);
+    // Dense arm MUST match fixtureL1 (vectorRank === 1, lexicalRank === null) while FTS5 matches fixtureL2.
+    const l1Hit = parsed2.results.find((r: { path: string }) => r.path === fixtureL1);
+    const l2Hit = parsed2.results.find((r: { path: string }) => r.path === fixtureL2);
+    expect(l1Hit).toBeDefined();
+    expect(l1Hit.vectorRank).toBe(1);
+    expect(l1Hit.lexicalRank).toBeNull();
+    expect(l2Hit).toBeDefined();
+    expect(l2Hit.lexicalRank).toBe(1);
+    expect(l2Hit.vectorRank).toBeNull();
+
+    // Confirm --no-embed-sync invoked pipeline exactly ONCE (query only) and left fixtureL2 unembedded.
+    const embedCalls = readFileSync(callLogPath, "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as { count: number });
+    expect(embedCalls).toEqual([{ count: 1 }]);
+    const verifyStore = openStore({ workspaceRoot: fixtureWs, modelId: synth.modelId });
+    const l2Embedded = verifyStore.db
+      .prepare("SELECT COUNT(*) AS n FROM chunks WHERE path = ? AND embedding IS NOT NULL")
+      .get(fixtureL2) as { n: number };
+    verifyStore.close();
+    expect(l2Embedded.n).toBe(0);
+
+    // 3b. runCli() production-binding checks:
+    // - Missing --deps-dir degrades cleanly in non-strict query and fails loud in --strict-semantic.
+    const missingDepsPath = path.join(base, "absent-deps-dir");
+    let degOut = "";
+    const degRc = await runCli(
+      [
+        "query",
+        "--workspace",
+        fixtureWs,
+        "--scope",
+        "learnings",
+        "--model-dir",
+        synth.modelDir,
+        "--model",
+        synth.modelId,
+        "--deps-dir",
+        missingDepsPath,
+        "--json",
+        "--",
+        "Disk Encryption",
+      ],
+      {
+        manifest: synth.manifest,
+        stdout: { write: (s: string) => { degOut += s; return true; } },
+        stderr: { write: () => true },
+      },
+    );
+    expect(degRc).toBe(0);
+    const degParsed = JSON.parse(degOut);
+    expect(degParsed.degraded).toBe(true);
+    expect(degParsed.reason).toBe("ERR_MODULE_NOT_FOUND");
+    await expect(
+      runCli(
+        [
+          "query",
+          "--workspace",
+          fixtureWs,
+          "--scope",
+          "learnings",
+          "--model-dir",
+          synth.modelDir,
+          "--model",
+          synth.modelId,
+          "--deps-dir",
+          missingDepsPath,
+          "--strict-semantic",
+          "--",
+          "Disk Encryption",
+        ],
+        { manifest: synth.manifest },
+      ),
+    ).rejects.toMatchObject({ code: "ERR_MODULE_NOT_FOUND" });
+
+    // - Malformed --deps-dir fails loud in non-strict query BEFORE creating .soleur/.
+    const badDepsWs = path.join(base, "bad-deps-ws");
+    mkdirSync(badDepsWs, { recursive: true });
+    writeKbFile(badDepsWs, fixtureL1, "# Fresh Note\nBody.\n");
+    const badDepsDir = path.join(base, "bad-deps-manifest");
+    mkdirSync(path.join(badDepsDir, "node_modules", "@huggingface", "transformers"), { recursive: true });
+    writeFileSync(
+      path.join(badDepsDir, "node_modules", "@huggingface", "transformers", "package.json"),
+      "{malformed",
+      "utf8",
+    );
+    await expect(
+      runCli(
+        [
+          "query",
+          "--workspace",
+          badDepsWs,
+          "--scope",
+          "learnings",
+          "--model-dir",
+          synth.modelDir,
+          "--model",
+          synth.modelId,
+          "--deps-dir",
+          badDepsDir,
+          "--",
+          "Fresh",
+        ],
+        { manifest: synth.manifest },
+      ),
+    ).rejects.toMatchObject({ code: "E_INVALID_DEPS_MANIFEST" });
+    expect(existsSync(path.join(badDepsWs, ".soleur"))).toBe(false);
+
+    // - Cold-build stderr notice fires on pre-created 0-vector index.sqlite during `index` (!opts.json).
+    const coldWs = path.join(base, "cold-notice-ws");
+    mkdirSync(coldWs, { recursive: true });
+    writeKbFile(coldWs, fixtureL1, "# Cold Workspace Note\nNeeds initial dense build.\n");
+    const preStore = openStore({ workspaceRoot: coldWs, modelId: synth.modelId });
+    await syncCorpus(preStore, { scope: "learnings", embedDocuments: null });
+    preStore.close();
+    let coldErr = "";
+    const coldRc = await runCli(
+      [
+        "index",
+        "--workspace",
+        coldWs,
+        "--scope",
+        "learnings",
+        "--model-dir",
+        synth.modelDir,
+        "--model",
+        synth.modelId,
+        "--deps-dir",
+        mockDeps,
+      ],
+      {
+        manifest: synth.manifest,
+        stdout: { write: () => true },
+        stderr: { write: (s: string) => { coldErr += s; return true; } },
+      },
+    );
+    expect(coldRc).toBe(0);
+    expect(coldErr).toContain("building semantic index");
+
+    // - Real-SQLite runCli() against a read-only .soleur/cache parent triggers wrapStoreSync -> E_READONLY_WORKSPACE.
+    const roWs = path.join(base, "ro-cache-ws");
+    mkdirSync(path.join(roWs, ".soleur", "cache"), { recursive: true });
+    writeFileSync(path.join(roWs, ".soleur", ".gitignore"), "*\n", "utf8");
+    writeKbFile(roWs, fixtureL1, "# RO Note\nContent.\n");
+    chmodSync(path.join(roWs, ".soleur", "cache"), 0o555);
+    try {
+      await expect(
+        runCli(
+          [
+            "query",
+            "--workspace",
+            roWs,
+            "--scope",
+            "learnings",
+            "--model-dir",
+            synth.modelDir,
+            "--model",
+            synth.modelId,
+            "--deps-dir",
+            missingDepsPath,
+            "--",
+            "RO",
+          ],
+          { manifest: synth.manifest },
+        ),
+      ).rejects.toMatchObject({ code: "E_READONLY_WORKSPACE" });
+    } finally {
+      chmodSync(path.join(roWs, ".soleur", "cache"), 0o755);
+    }
 
     // 4. Tampered weight file still fails loud even with --no-embed-sync
     writeFileSync(path.join(synth.modelDir, synth.modelId, "config.json"), '{"tampered":true}', "utf8");
@@ -1630,6 +1814,7 @@ export async function pipeline() {
     if (existsSync(path.join(modelSub, "onnx"))) {
       expect(readdirSync(path.join(modelSub, "onnx"))).toEqual([]);
     }
+    expect(readdirSync(abortDir).filter((n) => n.startsWith(".tmp-download-"))).toEqual([]);
 
     // Directory at weight destination throws E_NOT_REGULAR_FILE before fetching
     const dirDestBase = path.join(base, "dl-dirdest");

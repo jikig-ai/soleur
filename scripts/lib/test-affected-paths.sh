@@ -1285,6 +1285,10 @@ AFFECTED_PLUGINS_SOLEUR_TEST_KB_SEMANTIC_GUARDS_TEST_SH_PATHS=(
 # hydrate-kb-semantic-deps.sh, and lifecycle phase-boundary recall wiring.
 AFFECTED_PLUGINS_SOLEUR_TEST_KB_SEMANTIC_STAGE2_TEST_SH_PATHS=(
   "${_CLOSURE_LEAF_SCRATCH_ROOT[@]}"
+  "apps/web-platform/lib/legal/legal-doc-shas.ts"
+  "docs/legal/data-protection-disclosure.md"
+  "docs/legal/gdpr-policy.md"
+  "docs/legal/privacy-policy.md"
   "plugins/soleur/lib/kb-semantic/"
   "plugins/soleur/lib/kb-semantic-cli.mjs"
   "plugins/soleur/skills/kb-search/"
@@ -1295,6 +1299,7 @@ AFFECTED_PLUGINS_SOLEUR_TEST_KB_SEMANTIC_STAGE2_TEST_SH_PATHS=(
   "plugins/soleur/agents/engineering/research/learnings-researcher.md"
   "plugins/soleur/test/kb-semantic-stage2.test.sh"  # self-inclusion
   "plugins/soleur/test/test-helpers.sh"
+  "scripts/probe-kb-semantic-stage2.sh"
   "scripts/lib/test-affected-paths.sh"              # THIS FILE
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_PROC_TEST_SH_PATHS=(
