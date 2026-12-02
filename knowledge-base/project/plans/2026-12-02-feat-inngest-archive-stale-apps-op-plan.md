@@ -284,6 +284,17 @@ Applied from the review panel at adb745173b; the text above is unchanged where i
 - Guard 2: a literal `https://deploy.soleur.ai/hooks/<id>` target is classified like `$BASE/<id>` (mutation 9); the census
   floor is exact (32 sites); mutations 1 and 7 edit the archive term at any position in the ternary.
 
+### Amendment — review round 2 (2026-12-02, PR #13369)
+
+Applied from the round-1 verification review at d71def72b2; this note wins where it conflicts. No reason token changed (24).
+The runbook's re-delivery lever is the `redeploy-nonce` PR, never a manual `apply-deploy-pipeline-fix.yml` dispatch (it
+pushes nothing without a planned `deploy_pipeline_fix` replacement); the Rejected-origin check filters on `Rejected origin:`
+plus the IP. A delete failure whose re-read also fails prints `postcheck=postcheck_unreadable` (FAILED: no delete confirmed,
+the failed row's state unknown). The duplicate-id backstop captures its jq value first (a jq failure is `internal`). The
+hook suite pins a positive `line=` (ERR_LINE trap mutant); Guard 2 classifies any `/hooks/<id>` target (any scheme, host
+case, port or variable host; mutations 10-12); the archive hook's trigger-rule is compared byte-for-byte to the canonical
+single HMAC match (an `or` wrapper mutation is RED).
+
 ## Technical Approach
 
 ### Hook script `apps/web-platform/infra/inngest-archive-stale-apps.sh`

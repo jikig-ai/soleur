@@ -2860,10 +2860,15 @@ apply of `apply-web-platform-infra.yml` re-fires `terraform_data.journald_persis
 `infra-config-apply.sh` (`HOOKS_PARSE_OK=0`) keeps the previous hook table and skips the self-restart when the render
 does not parse, and the `vector validate` step in `server.tf` restores `vector.toml.prev` when the new config fails.
 Known race (77a219ef32, the nonce-1 note in `apps/web-platform/infra/push-infra-config.sh`): the webhook restart and the
-push can land in the same apply, and the push then gets a 202 from a restarting webhook with no files written. If the
-post-merge `apply-deploy-pipeline-fix.yml` run is red with `files_total` below the expected count, do NOT re-run it: a
-plain re-run changes no trigger hash and is a no-op. Bump the `redeploy-nonce` line in `push-infra-config.sh` through a
-PR; that re-fires only the push, with no webhook restart.
+push can land in the same apply, and the push then gets a 202 from a restarting webhook with no files written. The run
+first retries once by itself (#7104): its verify step prints `::warning::STALE FRAME ... Deferring the verdict to a single
+bounded re-push` and re-pushes in the same run, so a still-running run with that warning needs nothing yet. Only a red
+conclusion (for example `files_total` below the expected count, or `RE-PUSH DID NOT DELIVER`) needs the nonce PR. Do NOT
+re-run it or dispatch it by hand: it pushes only when its plan replaces `terraform_data.deploy_pipeline_fix`, so a plain
+re-run or a `workflow_dispatch` with no repo change plans no replacement and pushes nothing. Bump the `redeploy-nonce`
+line in `push-infra-config.sh` (the `#   redeploy-nonce: <tag>` comment at the end of its REDEPLOY NONCE block) through a
+PR; `deploy_pipeline_fix` hashes that file, so the merge re-fires only the push, with no webhook restart. "The nonce PR"
+below means this.
 
 **Reading a run (every step below).** Find the run, then print its notices and errors:
 
@@ -2942,13 +2947,22 @@ be running or may have written. Do not re-dispatch `op=archive-stale-apps` strai
   only (one entry, no `+<n>` suffix), with `registry_fns` unchanged from the dry-run's `functions_total`. Apply the
   truncation check under [Post-replace checks](#public-sdk_url-poll-10538-remedy-c) before trusting a single-entry pass.
 - After the next web-1 container start (the next web deploy): zero rows in its first 5 minutes from
-  `doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 15m --grep '10.0.1.10:3000'`,
-  read 5 to 10 minutes after the start so the window covers it. Match on the IP alone: the logged origin's scheme depends
+
+  ```bash
+  doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 15m --grep 'Rejected origin:' --limit 500 \
+    | jq -R -r 'fromjson? | .raw? | fromjson? | tostring | select(contains("Rejected origin:") and contains("10.0.1.10:3000"))'
+  ```
+
+  read 5 to 10 minutes after the start so the window covers it. A row counts only when its decoded text carries BOTH
+  `Rejected origin:` and the IP: `webhook.service` runs `-verbose` and journals each hook's command output, and this op's
+  own dry-run, apply and `archived=` lines carry `http://10.0.1.10:3000/api/inngest`, so a match on the IP alone reads
+  red whenever an archive run falls inside the window. Match the IP without a scheme: the logged origin's scheme depends
   on `x-forwarded-proto`, so `http://` is not guaranteed. `apps/web-platform/lib/auth/resolve-origin.ts` logs
   `[resolve-origin] Rejected origin:` once per process ("repeats suppressed until restart"), so a long-running process proves
   nothing either way. A surviving row pings within 60 s, so a fresh process would log it within its first minutes.
-  Positive control, before the write: the same query over the PREVIOUS container start
-  (`--since <start> --until <start + 10m>`, ISO-8601 UTC) must return at least one `Rejected origin:` row. Take the start
+  Positive control, before the write: the same query and filter over the PREVIOUS container start
+  (`--since <start> --until <start + 10m>`, ISO-8601 UTC) must return at least one row (a `Rejected origin:` row naming
+  the IP, never a webhook output row). Take the start
   from that deploy's `CRON_DRAIN: waited` row on web-1, logged just before the prod stop (the swap anchor the Link TLS
   section uses). If the control returns zero rows, this leg proves nothing; rely on the probe leg above.
 
@@ -2967,15 +2981,15 @@ next actions are written. Refusals happen before any write. "The dry-run" is
 
 | reason | meaning | next action |
 |---|---|---|
-| `bad_mode` | the request was refused before any read. The dispatcher cannot choose `mode` (`_archive_call` derives it from the op) or `hook` (a literal), so from a real dispatch it means the hook script or its `hooks.json` entry on the host has drifted from the repo | re-deliver: `gh workflow run apply-deploy-pipeline-fix.yml --ref main -f reason='re-deliver the archive hook'`, wait for success (`gh run list --workflow apply-deploy-pipeline-fix.yml -L 3`), then the dry-run |
+| `bad_mode` | the request was refused before any read. The dispatcher cannot choose `mode` (`_archive_call` derives it from the op) or `hook` (a literal), so from a real dispatch it means the hook script or its `hooks.json` entry on the host has drifted from the repo | re-deliver through the nonce PR (bump the `redeploy-nonce` line in `apps/web-platform/infra/push-infra-config.sh`; see the merge paragraph above). A manual `apply-deploy-pipeline-fix.yml` dispatch with no repo change plans no replacement and pushes nothing. After the merge, wait for that run's success (`gh run list --workflow apply-deploy-pipeline-fix.yml -L 3`), then the dry-run |
 | `link_env_invalid` | the host's link env file (`/mnt/data/inngest-link/inngest-link.env`) is neither valid shape; the probes fall back to plaintext http there, the write path refuses. Nothing was read | the next web deploy's resolver (`resolve_inngest_link` in `ci-deploy.sh`, [Link TLS (#10136)](#link-tls-10136)) rewrites it; after that deploy, the dry-run. If it repeats, stop and hand it to the owner |
-| `dependency_missing` | `inngest-registry-probe.sh` is not beside the script | re-deliver: `gh workflow run apply-deploy-pipeline-fix.yml --ref main -f reason='re-deliver the archive hook'`, wait for success, then the dry-run |
+| `dependency_missing` | `inngest-registry-probe.sh` is not beside the script | re-deliver through the nonce PR, as for `bad_mode` (a manual dispatch pushes nothing); after its `apply-deploy-pipeline-fix.yml` run succeeds, the dry-run |
 | `read_failed`, `gql_errors`, `malformed` | the state could not be read completely | `gh workflow run cutover-inngest.yml --ref main -f op=inventory`, then the dry-run |
 | `duplicate_id` | two rows in the read share an id (impossible in Postgres, where the id is the key), or a selected row has the public row's id: the response is not what the database holds | stop; never archive. An engineer reads the dry-run output and the link state |
 | `unexpected_app`, `public_missing`, `duplicate_public`, `duplicate_url` | the row set is not the expected three | stop; an engineer reads the dry-run output |
 | `public_row_error`, `public_row_empty` | the public row is unhealthy | fix the SDK sync first (next web deploy, or the `PUT` re-sync above) |
 | `not_placeholder`, `owns_functions`, `not_stale` | a stale-URL row does not look like a dead placeholder | stop; never archive it |
-| `delete_failed` (`PARTIAL`, or `FAILED` when nothing was archived) | a `deleteApp` failed. `PARTIAL` lists the selected rows the re-read no longer shows (else the confirmed deletes); `FAILED` means no row was archived. `postcheck=` compares the re-read with the pre-write read: `none` means no function count moved | read `postcheck=`: anything but `none` is handled as the row of that token below. Then the dry-run, then apply for what it still lists |
+| `delete_failed` (`PARTIAL`, or `FAILED` when nothing was archived) | a `deleteApp` failed. `PARTIAL` lists the selected rows the re-read no longer shows (else the confirmed deletes). `FAILED` means no archived row to report: with a readable re-read nothing was archived; with `postcheck=postcheck_unreadable` no delete was confirmed and the failed row's state is unknown (its delete may have landed with the answer lost). `postcheck=` compares the re-read with the pre-write read (`none` means no function count moved), or is `postcheck_unreadable` when the re-read failed | read `postcheck=`: anything but `none` is handled as the row of that token below. Then the dry-run, then apply for what it still lists |
 | `stale_remaining` | a stale row is still listed after the deletes | the dry-run, then apply for what it still lists |
 | `postcheck_unexpected_rows` | after the deletes the read lists a row that is neither the public row nor a stale row, or a second public row | stop; an engineer reads the dry-run output |
 | `public_row_changed` | after the deletes the public row is missing or has another id | the SDK re-sync (step 4), then the dry-run; confirm `registry_fns` in the next probe row (step 3) |
