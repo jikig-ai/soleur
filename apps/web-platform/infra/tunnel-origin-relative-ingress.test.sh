@@ -245,10 +245,12 @@ else
   fail "AC5 mutation did not land or was not caught"
 fi
 # Mutation 2: the extractor finds no `readonly CF_VERIFY_ACCOUNT=` line (renamed key) -> empty never equals.
+# The second call pins "empty never equals" itself: an empty census against an empty extract would be
+# equal strings, so only the `-n "$t"` conjunct rejects it (the first call reds only because the census side is set).
 sed -E 's/^readonly CF_VERIFY_ACCOUNT=/readonly CF_VERIFY_ACCOUNT_RENAMED=/' "$DRIFT_CHECK" >"$P_TMP/drift-mut2.sh"
 if ! cmp -s "$DRIFT_CHECK" "$P_TMP/drift-mut2.sh" && [[ -z "$(acct_of "$P_TMP/drift-mut2.sh")" ]] \
-  && ! acct_parity "$P_TMP/drift-mut2.sh" "$CENSUS_ACCT"; then
-  pass "AC5 mutation: a renamed CF_VERIFY_ACCOUNT key (empty extract) is caught"
+  && ! acct_parity "$P_TMP/drift-mut2.sh" "$CENSUS_ACCT" && ! acct_parity "$P_TMP/drift-mut2.sh" ""; then
+  pass "AC5 mutation: a renamed CF_VERIFY_ACCOUNT key (empty extract) is caught, even against an empty census"
 else
   fail "AC5 rename mutation did not land or was not caught"
 fi

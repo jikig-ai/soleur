@@ -3652,25 +3652,33 @@ describe("host-key pinning: per-PR list, merge-time probe, pin redeploy (#7226)"
       .filter((f) => f.endsWith(".yml"))
       .filter((f) => isScriptPlanner(readFileSync(join(dir, f), "utf8"), readUnder(REPO_ROOT)));
     for (const f of scriptPlanners) expect(MAIN_ROOT_TF_WORKFLOWS).toContain(f);
-    // Positive control and near-misses on synthesized fixtures (a temp tree, never a live file): the
-    // census must find a workflow that plans the main root only through a repo script. A predicate
-    // that always returns false reds the first row; one that always returns true reds the other two.
-    const fx = mkdtempSync(join(tmpdir(), "tf-script-planner-"));
-    try {
-      const put = (rel: string, body: string) => {
-        mkdirSync(join(fx, rel, ".."), { recursive: true });
-        writeFileSync(join(fx, rel), body);
-      };
-      put("apps/web-platform/infra/scripts/x.sh", "#!/usr/bin/env bash\nset -euo pipefail\nterraform plan -out=tfplan\n");
-      put("apps/web-platform/infra/scripts/y.sh", "#!/usr/bin/env bash\nset -euo pipefail\necho no terraform command here\n");
-      put("scripts/z.sh", "#!/usr/bin/env bash\nset -euo pipefail\nterraform -chdir=infra/other plan -out=tfplan\n");
-      const wfCalling = (rel: string) => `name: fx\non: workflow_dispatch\njobs:\n  plan:\n    runs-on: ubuntu-latest\n    steps:\n      - run: bash ${rel}\n`;
-      expect(isScriptPlanner(wfCalling("apps/web-platform/infra/scripts/x.sh"), readUnder(fx)), "a main-root planner script is a script planner").toBe(true);
-      expect(isScriptPlanner(wfCalling("apps/web-platform/infra/scripts/y.sh"), readUnder(fx)), "a script with no terraform command is not a script planner").toBe(false);
-      expect(isScriptPlanner(wfCalling("scripts/z.sh"), readUnder(fx)), "a planner script outside the main root is not a script planner").toBe(false);
-    } finally {
-      rmSync(fx, { recursive: true, force: true });
-    }
+    // Positive controls and near-misses on synthesized fixtures (an in-memory {rel: body} tree, never
+    // a live file): the census must find a workflow that plans the main root only through a repo
+    // script. A predicate that always returns false reds every positive; one that always returns
+    // true reds the two near-misses. Each positive below is reachable through exactly ONE branch of
+    // the predicate, so dropping that branch reds its row: x.sh the script's home (rel under the
+    // root), p.sh the workflow naming the root (INFRA_DIR), q.sh the script text naming the root,
+    // r.sh the `-chdir=` spelling, w.sh the `apply` subcommand.
+    const sh = (body: string) => `#!/usr/bin/env bash\nset -euo pipefail\n${body}\n`;
+    const FX: Record<string, string> = {
+      "apps/web-platform/infra/scripts/x.sh": sh("terraform plan -out=tfplan"),
+      "apps/web-platform/infra/scripts/y.sh": sh("echo no terraform command here"),
+      "apps/web-platform/infra/scripts/w.sh": sh("terraform apply tfplan"),
+      "scripts/z.sh": sh("terraform -chdir=infra/other plan -out=tfplan"),
+      "scripts/p.sh": sh('cd "$INFRA_DIR"\nterraform plan -out=tfplan'),
+      "scripts/q.sh": sh("cd apps/web-platform/infra\nterraform plan -out=tfplan"),
+      "scripts/r.sh": sh("terraform -chdir=apps/web-platform/infra plan -out=tfplan"),
+    };
+    const readFx = (rel: string): string | null => FX[rel] ?? null;
+    const wfCalling = (rel: string, env = "") => `name: fx\non: workflow_dispatch\n${env}jobs:\n  plan:\n    runs-on: ubuntu-latest\n    steps:\n      - run: bash ${rel}\n`;
+    const INFRA_ENV = "env:\n  INFRA_DIR: apps/web-platform/infra\n";
+    expect(isScriptPlanner(wfCalling("apps/web-platform/infra/scripts/x.sh"), readFx), "a main-root planner script is a script planner").toBe(true);
+    expect(isScriptPlanner(wfCalling("scripts/p.sh", INFRA_ENV), readFx), "a planner script whose root the workflow names (INFRA_DIR) is a script planner").toBe(true);
+    expect(isScriptPlanner(wfCalling("scripts/q.sh"), readFx), "a planner script that names the root in its own text is a script planner").toBe(true);
+    expect(isScriptPlanner(wfCalling("scripts/r.sh"), readFx), "a `terraform -chdir=<root> plan` script is a script planner").toBe(true);
+    expect(isScriptPlanner(wfCalling("apps/web-platform/infra/scripts/w.sh"), readFx), "a main-root `terraform apply` script is a script planner").toBe(true);
+    expect(isScriptPlanner(wfCalling("apps/web-platform/infra/scripts/y.sh"), readFx), "a script with no terraform command is not a script planner").toBe(false);
+    expect(isScriptPlanner(wfCalling("scripts/z.sh"), readFx), "a planner script outside the main root is not a script planner").toBe(false);
   });
 
   // ─── Inline pin-load arm (follower retired, #8211 PR2 / ADR-237 D6 amendment) ───────
