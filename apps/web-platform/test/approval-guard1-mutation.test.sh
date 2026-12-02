@@ -818,7 +818,7 @@ rc=$?; [ "$rc" = 0 ] || { printf 'HALT: could not copy the app tree (rc=%s)\n' "
 # A full byte copy of node_modules is the expensive portable fallback, but a symlink would be a realpath portal back to
 # the checkout. The sandbox is created beside the checkout so GNU cp can hardlink the read-only dependency tree cheaply;
 # cache directories are then dropped so vitest recreates them in the sandbox namespace. If hardlinks are unavailable the
-# battery fails setup rather than silently reintroducing the portal.
+# harness falls back to a real byte copy; it never silently reintroduces the portal.
 cp_err="$(mktemp "$SB/cp-node-modules.XXXXXX")" || exit 2
 if cp -al "$APP/node_modules" "$APPCOPY/node_modules" 2>"$cp_err"; then
   rm -f "$cp_err" || exit 2

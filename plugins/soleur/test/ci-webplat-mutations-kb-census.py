@@ -185,7 +185,7 @@ def strip_comments_and_mask(text: str) -> tuple[str, bytearray]:
 # not every mock factory imports its original, but an importOriginal callback has no specifier of
 # its own, so the enclosing mock specifier is the only lexical edge that can be followed.
 IMPORT_EDGE = re.compile(
-    r'''^[ \t]*(?:import(?:\s+type)?(?:[^'";]*?\sfrom\s*)?|export[^'";]*?\sfrom\s*)["']([^"']+)["']|'''
+    r'''^[ \t]*(?:import(?:\s+type)?(?:[^'";]*?\sfrom\s*|\s*)|export[^'";]*?\sfrom\s*)["']([^"']+)["']|'''
     r'''(?<![\w$.])import\s*\(\s*["']([^"']+)["']|'''
     r'''(?<![\w$.])require\s*\(\s*["']([^"']+)["']|'''
     r'''^[ \t]*import\s+[^'";=]+?=\s*require\(["']([^"']+)["']|'''
@@ -198,6 +198,14 @@ NONLITERAL_REQUIRE_START = re.compile(r"(?<![\w$.])require\s*\(\s*")
 VI_IMPORT_ACTUAL_START = re.compile(r"\bvi\.importActual(?:\s*<[^;]*?>)?\s*\(\s*")
 VI_MOCK_START = re.compile(r"\bvi\.(?:mock|doMock)\s*\(\s*")
 CREATE_REQUIRE_START = re.compile(r"\bcreateRequire\s*\(")
+GLOB_MODULE_EDGE = re.compile(
+    r"(?:from\s*|import\s*\(\s*|require\s*\(\s*)[\"'](?:fast-glob|glob|globby|tinyglobby)(?:/[^\"']*)?[\"']"
+)
+OPAQUE_GLOB_CALL = re.compile(
+    r"import\.meta\s*\.\s*glob\s*\(|"
+    r"(?<![\w$.])(?:glob|globSync|globby|fastGlob|fg|tinyglobby)\s*\(|"
+    r"\bfs\s*\.\s*glob(?:Sync)?\s*\("
+)
 
 
 def import_specs(text: str) -> list[str]:
@@ -212,6 +220,32 @@ def import_specs(text: str) -> list[str]:
     return specs
 
 
+def _starts_with_complete_literal_argument(scrubbed: str, pos: int) -> bool:
+    """True only when the entire first call argument is one string literal.
+
+    A quote followed by concatenation is not a literal specifier: `require("./x" + suffix)`
+    must fail closed even though its prefix happens to look resolvable.
+    """
+    if pos >= len(scrubbed) or scrubbed[pos] not in ("'", '"'):
+        return False
+    quote = scrubbed[pos]
+    i = pos + 1
+    escaped = False
+    while i < len(scrubbed):
+        c = scrubbed[i]
+        if escaped:
+            escaped = False
+        elif c == "\\":
+            escaped = True
+        elif c == quote:
+            j = i + 1
+            while j < len(scrubbed) and scrubbed[j].isspace():
+                j += 1
+            return j < len(scrubbed) and scrubbed[j] in (",", ")")
+        i += 1
+    return False
+
+
 def nonliteral_dynamic_import_lines(text: str) -> list[int]:
     scrubbed, mask = strip_comments_and_mask(text)
     lines: list[int] = []
@@ -219,7 +253,7 @@ def nonliteral_dynamic_import_lines(text: str) -> list[int]:
         if match.start() < len(mask) and mask[match.start()]:
             continue
         pos = match.end()
-        if pos < len(scrubbed) and scrubbed[pos] in ("'", '"'):
+        if _starts_with_complete_literal_argument(scrubbed, pos):
             continue
         lines.append(scrubbed.count("\n", 0, match.start()) + 1)
     return lines
@@ -244,9 +278,20 @@ def nonliteral_loader_lines(text: str) -> list[tuple[str, int]]:
         scrubbed, _mask, matches = _unmasked_matches(regex, text)
         for match in matches:
             pos = match.end()
-            if pos < len(scrubbed) and scrubbed[pos] in ("'", '"'):
+            if _starts_with_complete_literal_argument(scrubbed, pos):
                 continue
             out.append((kind, scrubbed.count("\n", 0, match.start()) + 1))
+    return out
+
+
+def opaque_glob_findings(text: str, rel: Path) -> list[str]:
+    """Filesystem glob enumeration is markdown-dependent input even before a content read."""
+    out: list[str] = []
+    for label, regex in (("glob-module", GLOB_MODULE_EDGE), ("glob-enumeration", OPAQUE_GLOB_CALL)):
+        scrubbed, _mask, matches = _unmasked_matches(regex, text)
+        for match in matches:
+            line = scrubbed.count("\n", 0, match.start()) + 1
+            out.append(f"{rel}:{line}: unclassified {label} requires adjudication (fails closed)")
     return out
 
 
@@ -334,6 +379,7 @@ def import_closure(seed_targets: set[str]) -> tuple[set[Path], list[str]]:
         opaque = opaque_create_require_finding(text, rel)
         if opaque:
             unresolved.append(opaque)
+        unresolved.extend(opaque_glob_findings(text, rel))
         for spec in import_specs(text):
             resolved = resolve_import(spec, path)
             if resolved and resolved not in seen:
@@ -363,6 +409,11 @@ DIRECT_ACCESS_LINE = re.compile(
     r"\b(?:execFileP|execFileSync|execFile|execSync|exec|spawnSync|spawn)\s*\("
 )
 DANGEROUS_ESCAPE = re.compile(r"GITHUB_WORKSPACE|(?:^|[^A-Za-z0-9_])GIT_DIR(?:ECTORY)?\s*=")
+HOST_ESCAPE_MARKDOWN_LITERAL = re.compile(
+    r'''["'`][^"'`\s]*(?:\.\.[^"'`\s]*(?:\.md\b|knowledge-base)|(?:\.md\b|knowledge-base)[^"'`\s]*\.\.)[^"'`\s]*["'`]|'''
+    r'''["'`]/[^"'`\s]*(?:\.md\b|knowledge-base)[^"'`\s]*["'`]''',
+    re.I,
+)
 
 BUILD_TOOLS_SHAPE_ANCHORS = (
     'const dir = fs.mkdtempSync(join(os.tmpdir(), "census-control-"));',
@@ -388,8 +439,25 @@ def shape_anchors_present(text: str, anchors: tuple[str, ...]) -> bool:
     return all(anchor in text for anchor in anchors)
 
 
+def direct_access_is_absent_or_fixture_rooted(line: str) -> bool:
+    """Composite statements may not carry a fixture-rooted operation plus a second host read."""
+    matches = list(DIRECT_ACCESS_LINE.finditer(line))
+    if not matches:
+        return True
+    fixture_reads = (
+        re.compile(r"(?:readFile|writeFile|rm|mkdir|chmod|rename)\(\s*(?:dirname\(\s*)?join\((?:f\.repo|f\.root|other|elsewhere)\b"),
+        re.compile(r"(?:symlink|symlinkSync)\(\s*(?:elsewhere|join\((?:f\.repo|f\.root|other|elsewhere)\b)"),
+    )
+    for match in matches:
+        if not any(regex.match(line[match.start():]) for regex in fixture_reads):
+            return False
+    return True
+
+
 def adjudicated_build_tools_window(line: str, window: str, text: str) -> bool:
     if not shape_anchors_present(text, BUILD_TOOLS_SHAPE_ANCHORS):
+        return False
+    if DIRECT_ACCESS_LINE.search(line):
         return False
     # Positive control files are created only under the mkdtemp census-control root. The control itself
     # is behavioural: it must flag the planted gated/wildcard entries and not flag the clean entry.
@@ -412,6 +480,8 @@ def adjudicated_build_tools_window(line: str, window: str, text: str) -> bool:
 def adjudicated_cron_window(line: str, window: str, text: str) -> bool:
     if not shape_anchors_present(text, CRON_FIXTURE_SHAPE_ANCHORS):
         return False
+    if not direct_access_is_absent_or_fixture_rooted(line):
+        return False
     # Direct filesystem and child-process operations are fixture-rooted only when they name f.repo,
     # another clone under f.root, or the elsewhere symlink fixture in the operation itself. The helper
     # anchors above prove repo=join(mkdtemp-root, "repo") and that tgit/precreateBranch keep cwd/env in
@@ -428,12 +498,29 @@ def adjudicated_cron_window(line: str, window: str, text: str) -> bool:
     # child-process access on a markdown-bearing line may be laundered by an assertion or predicate name.
     if DIRECT_ACCESS_LINE.search(line):
         return False
+    # A multiline call can place the markdown literal on its own line while readFile/open/spawn begins
+    # above it. Do not treat such a literal as pure merely because the access token is in the window.
+    if DIRECT_ACCESS_LINE.search(window):
+        return False
     # Pure predicate/input/output literals are not access channels. They are admitted only in the file
     # whose fixture-write and git-cwd shapes were pinned above; nearby access in a scan window cannot
     # launder a new rooted operation through these rows because direct operations still need the shapes above.
     if re.search(r"\b(?:expect|isPathAllowed|allowedPaths|const DIGEST_DIR|const TODAY_DIGEST|const PRIOR_DIGEST|const SECOND)\b", line):
         return True
     if re.match(r"\s*(?:\.\.\.)?[`'\"][^`'\"]*(?:knowledge-base|\.md)[^`'\"]*[`'\"]\s*[:,]?\s*(?:#.*)?$", line):
+        return True
+    return False
+
+
+def adjudicated_host_escape_literal(path: Path, line: str) -> bool:
+    """Exact fixture inputs whose escape-looking markdown strings never name the host checkout."""
+    try:
+        rel = str(path.relative_to(ROOT))
+    except ValueError:
+        rel = str(path)
+    if rel.endswith("test/server/inngest/cron-safe-commit.test.ts") and 'for (const bad of ["../x.md", "a/../b.md", "/etc/passwd", "a/./b.md", ""])' in line:
+        return True
+    if rel.endswith("test/cc-dispatcher-real-factory.test.ts") and 'denyReadExtra: ["/app/shared/knowledge-base"]' in line:
         return True
     return False
 
@@ -447,6 +534,7 @@ def adjudicated_markdown_window(path: Path, line: str, window: str, text: str) -
     # every write as safe; reads remain unadjudicated even when they write fixtures nearby.
     if (
         re.search(r"\bwriteFile(?:Sync)?\s*\(", line)
+        and not DIRECT_ACCESS_LINE.search(line)
         and not re.search(r"\breadFile(?:Sync)?\s*\(", window)
         and re.search(r"\b(?:mkdtemp|mkdtempSync|tmpdir|root|dir|f\.repo)\b", line)
     ):
@@ -458,7 +546,7 @@ def adjudicated_markdown_window(path: Path, line: str, window: str, text: str) -
     # context-queries-hook treats repoRoot as the untrusted connected tenant workspace, not the host checkout.
     # Its host markdown is impossible to classify lexically, so this exact production shape is named here;
     # any second shape or nearby direct read fails closed.
-    if rel.endswith("server/context-queries-hook.ts") and 'path.join(repoRoot, "knowledge-base")' in line:
+    if rel.endswith("server/context-queries-hook.ts") and 'path.join(repoRoot, "knowledge-base")' in line and not DIRECT_ACCESS_LINE.search(line):
         return True
     return False
 
@@ -477,6 +565,14 @@ def scan_closure(files: set[Path]) -> list[str]:
             rel = path.relative_to(ROOT)
         except ValueError:
             rel = path
+        scrubbed_text = "\n".join(lines)
+        for match in HOST_ESCAPE_MARKDOWN_LITERAL.finditer(scrubbed_text):
+            if match.start() < len(_mask) and _mask[match.start()]:
+                continue
+            line_number = scrubbed_text.count("\n", 0, match.start()) + 1
+            literal_line = lines[line_number - 1] if line_number - 1 < len(lines) else ""
+            if not adjudicated_host_escape_literal(path, literal_line):
+                findings.append(f"{rel}:{line_number}: host-escape-shaped markdown literal requires adjudication: {literal_line.strip()[:160]}")
         for index, line in enumerate(lines):
             stripped = line.strip()
             if not stripped:
@@ -502,9 +598,11 @@ def scan_closure(files: set[Path]) -> list[str]:
     return findings
 
 
-HARNESS_TOKEN = re.compile(r"\bknowledge-base\b|(?<![\w.-])[A-Za-z0-9_.-]+\.md\b", re.I)
+HARNESS_TOKEN = re.compile(r"\bknowledge-base\b|\.md\b", re.I)
 HARNESS_ACCESS = re.compile(r"\b(?:ln|cp|rsync|git|tar|cat|dd|python3?|ruby|perl)\b")
 HARNESS_ROOT_VAR = re.compile(r"\$(?:\{(?:REPO_ROOT|REPO)\}|(?:REPO_ROOT|REPO)\b)")
+HARNESS_COPY_ARCHIVE = re.compile(r"(^|[;&|]\s*)(?:cp|rsync|tar)\b")
+HARNESS_APP_VAR = re.compile(r"\$(?:\{APP\}|APP\b)")
 
 
 def logical_shell_lines(lines: list[str]) -> list[tuple[int, str]]:
@@ -546,6 +644,11 @@ def scan_harness_lines(path: Path, lines: list[str]) -> list[str]:
                 variables[name] = "markdown"
             elif re.fullmatch(r"[\"']?\$\{?(?:REPO|REPO_ROOT)\}?[\"']?", rhs.strip()):
                 variables[name] = "repo"
+        for_match = re.match(r"for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s+(.+?)(?:;\s*do\b|$)", stripped)
+        if for_match:
+            name, rhs = for_match.groups()
+            if HARNESS_TOKEN.search(rhs) or (HARNESS_ROOT_VAR.search(rhs) and "*" in rhs):
+                variables[name] = "markdown"
         if HARNESS_TOKEN.search(line) and HARNESS_ACCESS.search(line):
             findings.append(f"{rel}:{number}: harness copies/links/reads repository markdown: {stripped[:160]}")
         if not HARNESS_ACCESS.search(line):
@@ -554,6 +657,16 @@ def scan_harness_lines(path: Path, lines: list[str]) -> list[str]:
         # directory is not markdown. The batteries therefore copy node_modules and narrow plugin trees.
         if re.search(r"(^|[;&|]\s*)ln\b", line) and re.search(r"\$\{?(?:APP|REPO|REPO_ROOT)\}?", line):
             findings.append(f"{rel}:{number}: harness symlinks a checkout-backed tree into the sandbox: {stripped[:160]}")
+        if HARNESS_COPY_ARCHIVE.search(line):
+            for match in re.finditer(r"\$(?:\{REPO_ROOT\}|\{REPO\}|REPO_ROOT\b|REPO\b)(/[^\s\"';|)]*)?", line):
+                suffix = match.group(1) or ""
+                sanctioned = suffix in ("/plugins/soleur/test/lib", "/plugins/soleur/$plugin_part")
+                if not sanctioned:
+                    findings.append(f"{rel}:{number}: harness copy/archive uses an unsanctioned repository-root source: {stripped[:160]}")
+            for match in re.finditer(r"\$\{?APP\}?(/[^\s\"';|)]*)?", line):
+                suffix = match.group(1) or ""
+                if ".." in suffix:
+                    findings.append(f"{rel}:{number}: harness copy/archive traverses above the app copy root: {stripped[:160]}")
         # Direct copies of the repository root, parent traversal into allowlisted markdown, or indirect
         # variables carrying those roots fail closed. The sanctioned narrow plugin subdirectory copies can
         # carry non-allowlisted plugin markdown needed by the judges, but not the checkout's top-level
@@ -623,6 +736,14 @@ def self_test() -> None:
         evil_unicode.write_text('readFileSync(join(root, "launch notes — café.md"));\n')
         if not scan_closure({evil_unicode}):
             raise SystemExit("census self-test failed: non-ASCII or space-bearing markdown access was not detected")
+        evil_escape = tmp / "evil-escape.ts"
+        evil_escape.write_text('const host = "../../../soleur/README.md";\nreadFileSync(host, "utf8");\n')
+        if not scan_closure({evil_escape}):
+            raise SystemExit("census self-test failed: indirect parent-traversal markdown literal was not detected")
+        evil_absolute = tmp / "evil-absolute.ts"
+        evil_absolute.write_text('const host = "/home/runner/work/soleur/soleur/README.md";\nreadFileSync(host, "utf8");\n')
+        if not scan_closure({evil_absolute}):
+            raise SystemExit("census self-test failed: indirect absolute markdown literal was not detected")
         benign = tmp / "benign.ts"
         benign.write_text('writeFileSync(join(root, "fixture.md"), "synthetic fixture");\n')
         if scan_closure({benign}):
@@ -635,6 +756,10 @@ def self_test() -> None:
             raise SystemExit("census self-test failed: non-literal dynamic import did not fail closed")
         if nonliteral_dynamic_import_lines('await import("./literal");\n'):
             raise SystemExit("census self-test failed: literal dynamic import falsely failed closed")
+        if not nonliteral_dynamic_import_lines('await import("./" + name);\n'):
+            raise SystemExit("census self-test failed: quoted concatenated dynamic import did not fail closed")
+        if "./side-effect" not in import_specs('import "./side-effect";\n'):
+            raise SystemExit("census self-test failed: bare side-effect import edge was not followed")
         if nonliteral_dynamic_import_lines('const x = "await import(moduleName)";\n// await import(other)\n'):
             raise SystemExit("census self-test failed: string/comment import text falsely failed closed")
         if not nonliteral_dynamic_import_lines('const x = `${await import(moduleName)}`;\n'):
@@ -648,8 +773,17 @@ def self_test() -> None:
             raise SystemExit("census self-test failed: non-literal runtime loader specifiers did not fail closed")
         if nonliteral_loader_lines('require("./literal");\nvi.mock("./literal");\n'):
             raise SystemExit("census self-test failed: literal runtime loader specifiers falsely failed closed")
+        concatenated = {kind for kind, _line in nonliteral_loader_lines('require("./x" + suffix);\nvi.mock("./m" + suffix);\nvi.importActual("./a" + suffix);\n')}
+        if concatenated != {"require", "vi.mock/doMock", "vi.importActual"}:
+            raise SystemExit("census self-test failed: quoted concatenated runtime loader specifiers did not fail closed")
         if not opaque_create_require_finding('const r = createRequire(import.meta.url);\n', Path("x.ts")):
             raise SystemExit("census self-test failed: opaque createRequire did not fail closed")
+        if not opaque_glob_findings('import { globSync } from "fast-glob";\nglobSync("../../../checkout/knowledge-base/**/*.md");\n', Path("x.ts")):
+            raise SystemExit("census self-test failed: fast-glob markdown enumeration did not fail closed")
+        if not opaque_glob_findings('const pages = import.meta.glob("../../**/*.md", { eager: true });\n', Path("x.ts")):
+            raise SystemExit("census self-test failed: import.meta.glob did not fail closed")
+        if opaque_glob_findings('const label = "glob-like matching";\n', Path("x.ts")):
+            raise SystemExit("census self-test failed: prose glob text falsely failed closed")
 
         cron_dir = tmp / "test/server/inngest"
         cron_dir.mkdir(parents=True)
@@ -671,6 +805,18 @@ def self_test() -> None:
         cron_expect_findings = scan_closure({cron_expect})
         if not cron_expect_findings:
             raise SystemExit("census self-test failed: assertion-wrapped direct markdown read was adjudicated")
+        cron_composite_dir = tmp / "bad-composite/test/server/inngest"
+        cron_composite_dir.mkdir(parents=True)
+        cron_composite = cron_composite_dir / "cron-safe-commit.test.ts"
+        cron_composite.write_text(cron_shape + 'await writeFile(join(f.repo, "safe.md"), readFileSync(join(root, "README.md"), "utf8"));\n')
+        if not scan_closure({cron_composite}):
+            raise SystemExit("census self-test failed: fixture-rooted write laundered a composite host markdown read")
+        cron_multiline_dir = tmp / "bad-multiline/test/server/inngest"
+        cron_multiline_dir.mkdir(parents=True)
+        cron_multiline = cron_multiline_dir / "cron-safe-commit.test.ts"
+        cron_multiline.write_text(cron_shape + 'const stolen = readFileSync(join(\n  root,\n  "README.md",\n), "utf8");\n')
+        if not scan_closure({cron_multiline}):
+            raise SystemExit("census self-test failed: multiline direct markdown read was adjudicated as a pure literal")
 
         build_dir = tmp / "test"
         build_dir.mkdir(exist_ok=True)
@@ -688,6 +834,24 @@ def self_test() -> None:
         exact_root = ['cp -a "$REPO" "$SB/repo-copy"\n']
         if not scan_harness_lines(harness, exact_root):
             raise SystemExit("census self-test failed: whole-repository harness copy was not detected")
+        glob = ['cp -a "$REPO"/*.md "$SB/root-md/"\n']
+        if not scan_harness_lines(harness, glob):
+            raise SystemExit("census self-test failed: root markdown glob harness copy was not detected")
+        spaced = ['cp -a "$REPO/launch notes — café.md" "$SB/root-md/"\n']
+        if not scan_harness_lines(harness, spaced):
+            raise SystemExit("census self-test failed: space/non-ASCII markdown harness copy was not detected")
+        trailing = ['cp -a "$REPO/" "$SB/repo-copy"\n']
+        if not scan_harness_lines(harness, trailing):
+            raise SystemExit("census self-test failed: trailing-slash whole-repository harness copy was not detected")
+        dotroot = ['cp -a "$REPO/." "$SB/repo-copy"\n']
+        if not scan_harness_lines(harness, dotroot):
+            raise SystemExit("census self-test failed: dot whole-repository harness copy was not detected")
+        app_parent = ['cp -a "$APP/../." "$SB/repo-copy"\n']
+        if not scan_harness_lines(harness, app_parent):
+            raise SystemExit("census self-test failed: app-parent traversal harness copy was not detected")
+        loop_glob = ['for f in "$REPO"/*.md; do\n', '  cp -a "$f" "$SB/root-md/"\n', 'done\n']
+        if not scan_harness_lines(harness, loop_glob):
+            raise SystemExit("census self-test failed: loop-mediated root markdown glob copy was not detected")
         multiline = ['cp -a \\\n', '  "$REPO/knowledge-base" \\\n', '  "$SB/knowledge-base"\n']
         if not scan_harness_lines(harness, multiline):
             raise SystemExit("census self-test failed: multiline harness markdown copy was not detected")
