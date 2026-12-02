@@ -1269,6 +1269,18 @@ AFFECTED_PLUGINS_SOLEUR_TEST_DIAGNOSE_INNGEST_VERIFY_WORKFLOW_TEST_SH_PATHS=(
   "plugins/soleur/test/diagnose-inngest-verify-workflow.test.sh"  # self-inclusion
   "scripts/lib/test-affected-paths.sh"                            # THIS FILE
 )
+# plugins/soleur/test/kb-semantic-guards.test.sh (#4206 / ADR-337) — drives scripts/probe-kb-semantic-stage1.sh
+# and compares ADR-174 exclusion parity against scripts/generate-kb-index.sh over real repo KB paths.
+AFFECTED_PLUGINS_SOLEUR_TEST_KB_SEMANTIC_GUARDS_TEST_SH_PATHS=(
+  "plugins/soleur/lib/kb-semantic/"
+  "plugins/soleur/lib/kb-semantic-cli.mjs"
+  "scripts/generate-kb-index.sh"
+  "scripts/probe-kb-semantic-stage1.sh"
+  "knowledge-base/engineering/architecture/decisions/"
+  "knowledge-base/project/"
+  "plugins/soleur/test/kb-semantic-guards.test.sh"  # self-inclusion
+  "scripts/lib/test-affected-paths.sh"              # THIS FILE
+)
 AFFECTED_PLUGINS_SOLEUR_TEST_PROC_TEST_SH_PATHS=(
   "plugins/soleur/scripts/lib/proc.sh"
   "plugins/soleur/test/proc.test.sh"
@@ -2255,9 +2267,10 @@ AFFECTED_SCRIPTS_SECRET_SCAN_SMOKE_GATE_PATHS=(
   "scripts/secret-scan-smoke-gate.test.sh"
 )
 
-# scripts/learning-retrieval-bench — the suite runs the bench script's own --self-test once, as a subprocess, under a
-# hostile environment; the subject is the script, and the suite file is its own edge.
+# scripts/learning-retrieval-bench — the suite runs the bench script's own --self-test and AT5 hybrid checks under a
+# hostile environment; the learnings/ edge is the conservative cover for the kb-consumer ratchet.
 AFFECTED_SCRIPTS_LEARNING_RETRIEVAL_BENCH_PATHS=(
+  "knowledge-base/project/learnings/"
   "scripts/guard-vacuity-floor.test.sh"
   "scripts/learning-retrieval-bench.sh"
   "scripts/learning-retrieval-bench.test.sh"
