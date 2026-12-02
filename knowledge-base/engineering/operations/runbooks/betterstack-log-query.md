@@ -745,31 +745,40 @@ Basic-auth'd against a regional ClickHouse endpoint, separate from both tokens.
 - Source: `soleur-inngest-vector-prd` — id **2457081**, team **520508**, table_name `soleur_inngest_vector_prd_3`, `data_region` `eu-central-1a`, **90-day log retention**.
   **(#7772) CORRECTED 2026-09-04 — this line read `region eu-fsn-3, 3-day log retention` and both halves were wrong.** The region is a vendor RENAME, not a move (see the naming note below). The retention was a FREE-TIER value that predates the 2026-08-16 move to a paid plan; measured twice on two endpoint shapes (`GET /api/v2/sources` and `GET /api/v2/sources/<id>`), this source reports `logs_retention=90` and `metrics_retention=90`. The stale figure had propagated into the Art. 30 register and both published legal documents, all corrected in the same change. `logs_retention` is a PER-SOURCE attribute, not a billing field — so read it here rather than inferring it from the account tier, which genuinely cannot be pulled (`/sources/<id>/usage`, `/usage`, `/billing` all 404).
 - Source: `soleur-git-data-prd` — id **2734275**, team **520508**, table_name `soleur_git_data_prd`, `data_region` `eu-central-1a`, **90-day log retention**, ingesting host `s2734275.eu-central-1a.betterstackdata.com`. git-data's OWN source since #7772. `remote()` identifier: `t520508_soleur_git_data_prd_logs`.
+- Source: `soleur-bastion-logs-prd` (#13157) — team **520508**, `data_region` `eu-central-1a`, **90-day log retention**, one writer (the bastion's kernel marker) plus the bootstrap's single `SOLEUR_BOOTSTRAP_PROBE` row. Minted out of band by the `mint` stage of the #13157 spec directory's `bootstrap.sh` (owner go); its id, ingesting host and `remote()` identifier are the `BS_BASTION_*` constants in `scripts/lib/betterstack-sources.sh`, filled from the mint's `SOLEUR_BKM_PINS` line (they read `pending-mint` until then). Connection 424104 predates it and does not cover it.
 - **Region naming, so nobody re-derives it:** `eu-fsn-3` and `eu-central-1a` are the SAME cluster — the former is the vendor's earlier name, CNAMEs to the latter, and both resolve to an identical five-address A set (`195.63.225.49/.50/.53/.70/.72`, measured 2026-09-04). Query creds are region-scoped, not source-scoped, so ONE connection reaches BOTH sources.
 - Query host: `eu-central-1a-connect.betterstackdata.com` (region-scoped — creds fail against other clusters).
   **(#7898) CORRECTED 2026-09-09 — this line named the stale `eu-fsn-3` connect hostname, with an explicit `:443`.** (The dead string is not reproduced here: a grep for it is an acceptance criterion, and a corrective note that keeps the token alive defeats the check.) Pulled read-only from the config the workflows actually inject (`doppler secrets get BETTERSTACK_QUERY_HOST -p soleur -c prd_terraform --plain`), the live value is `eu-central-1a-connect.betterstackdata.com`, with no explicit `:443`. This is a stale NAME, not a wrong cluster — per the naming note above, `eu-fsn-3` and `eu-central-1a` are the same cluster and the old name still resolves. Both values share the `betterstackdata.com` apex, which is what `scripts/betterstack-query.sh`'s allowlist pins.
   **(#7867) The connection itself was re-provisioned the same day** (id `424104`, `client_type=clickhouse`, `team_ids=[520508]`) so it covers source `2734275`, and `BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}` in `soleur/prd_terraform` were rotated to it. The previous connection was left in place rather than deleted, so any consumer still holding the previous credentials keeps working against the sources it could already see.
+  **(#13157) A new connection covers the bastion source.** The `connection` stage of the #13157 `bootstrap.sh` (its own owner go) creates it, proves it reads both the bastion table and the main table, then switches `BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}` in `prd_terraform` (one call) and in the repository secrets to it; the stage records the new id in its `.env` (`BKM_CONNECTION_ID`). Connection 424104 is left in place, as before (K1-c); deleting it is a separate follow-up.
 - **Hot vs archive.** Rows age out of `remote(<table>)` into the S3 archive quickly — measured 2026-09-09, a row posted seconds earlier is in `remote()` within ~75 s, while rows five days old are readable ONLY via `s3Cluster(primary, <table>_s3)`. Any query over historical data must `UNION ALL` both arms; `git-data-rung2-evidence-capture.sh` already does.
 - `remote()` table identifier: **`t<TEAM_ID>_<table_name>_logs`** → `t520508_soleur_inngest_vector_prd_3_logs`. The docs' `t123456_...` placeholder is the **team id**, not the source id. (Suffixes: `_logs`, `_metrics`, `_spans`.)
 
 ## Re-minting the query connection (if creds are lost/rotated)
 
-Fully automated via the Telemetry API — **no dashboard click-path needed**:
+Fully automated via the Telemetry API — **no dashboard click-path needed**. The staged, tested form is the `connection`
+stage of the #13157 spec directory's `bootstrap.sh` (plan, then the owner's go on the exact apply command): it mints, proves the
+read, and rotates Doppler and the repository secrets with every value on stdin. By hand, the token reaches curl only on stdin
+(`-K -`), never on argv or in a shell variable, and the response (it holds the password) goes to a 0600 file:
 
 ```bash
-TOK=$(doppler secrets get BETTERSTACK_API_TOKEN -p soleur -c prd_terraform --plain)
-curl -sS -X POST -H "Authorization: Bearer $TOK" -H "Content-Type: application/json" \
-  --data '{"client_type":"clickhouse","team_ids":[520508]}' \
-  https://logs.betterstack.com/api/v1/connections
+umask 077; out="$(mktemp)"
+doppler secrets get BETTERSTACK_API_TOKEN -p soleur -c prd_terraform --plain \
+  | awk '{ printf "header = \"Authorization: Bearer %s\"\n", $0 }' \
+  | curl --disable --noproxy '*' --proto '=https' -sS -X POST -H "Content-Type: application/json" \
+      --data '{"client_type":"clickhouse","team_ids":[520508]}' -o "$out" -K - \
+      --url https://logs.betterstack.com/api/v1/connections
 # → 201 {data:{attributes:{host,port,username,password,data_region}}}
 ```
 
-Then store (never echo the password):
+Then store all three in ONE call (Doppler never holds a mixed set; its stdout lists every secret, so discard it), and
+delete the file:
 
 ```bash
-doppler secrets set BETTERSTACK_QUERY_HOST=<host>     -p soleur -c prd_terraform --no-interactive
-doppler secrets set BETTERSTACK_QUERY_USERNAME=<user> -p soleur -c prd_terraform --no-interactive
-printf '%s' "<password>" | doppler secrets set BETTERSTACK_QUERY_PASSWORD -p soleur -c prd_terraform --no-interactive
+jq -c '{BETTERSTACK_QUERY_HOST: .data.attributes.host, BETTERSTACK_QUERY_USERNAME: .data.attributes.username,
+  BETTERSTACK_QUERY_PASSWORD: .data.attributes.password}' "$out" \
+  | doppler secrets upload /dev/stdin -p soleur -c prd_terraform --silent >/dev/null
+rm -f "$out"
 ```
 
 List existing connections: `GET https://logs.betterstack.com/api/v1/connections` (Bearer `BETTERSTACK_API_TOKEN`).
@@ -1884,6 +1893,19 @@ registry row (future state once the follow-up PR delivers it; posted directly, n
 - `reboot_required`, `sec_updates` and `uptime_s` are best-effort and print `unknown` when unmeasurable. They are display only and
   never feed `kernel_state`.
 
+**The bastion (#13157)** posts to its OWN source, not the shared one, so the query above never shows it. Read its source by
+naming the table (the `BS_BASTION_TABLE` / `BS_BASTION_TABLE_S3` constants of `scripts/lib/betterstack-sources.sh`); the
+credential must be a connection that covers that source (see "Connection details"):
+
+```bash
+. scripts/lib/betterstack-sources.sh
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --table "$BS_BASTION_TABLE" --table-s3 "$BS_BASTION_TABLE_S3" \
+  --since 48h --grep SOLEUR_HOST_KERNEL --limit 20
+```
+
+A `CLUSTER_DOESNT_EXIST` answer means the connection does not cover the bastion source (the helper's
+`read_class=source-not-in-connection`), not that the source is gone.
+
 ### Identity rules (which row counts for which host)
 
 - **Journald hosts** (web-1, web-2, inngest): the identity is the Vector-stamped `host_name` plus the exact `SYSLOG_IDENTIFIER`
@@ -1895,6 +1917,11 @@ registry row (future state once the follow-up PR delivers it; posted directly, n
   stamp exists, so the identity is the in-message pair `role=registry` plus `host=<registry host id>`. Both must match; either one
   alone does not qualify.
 - Both the helper and the feeder apply the same table, and a test pins the two copies together.
+- **Bastion** (#13157, helper only; it has no dead-man feeder target yet): the identity is the single-purpose source itself
+  plus `role=bastion` with no `host=`. Only a row read from the bastion source whose whole message matches the anchored grammar
+  counts; a `role=bastion` row in the shared source fails every rule above and stays unmapped. The helper reads the bastion
+  source in isolation, so its failure makes only the bastion `unknown` (`source-unreadable read_class=<token>`). The residual
+  is decision 5's: the holder of the bastion's ingest token can post a row that passes.
 - The residuals are the ones the ADR-322 addendum of 2026-11-08 (#12007 review) states. Journald path: with the unit pin a local
   process cannot forge a row, so what remains is root on the host. Registry path: the identity is declared inside the message, so
   the holder of the shared Logs ingest token can post a row that passes both checks. Freshness is measured on Better Stack

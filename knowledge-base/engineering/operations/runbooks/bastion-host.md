@@ -130,7 +130,7 @@ After a failure, the run summary prints a `next dispatch` line. After a passed `
 
 ## Heartbeat
 
-`soleur-bastion-prd` (#13113). A 60 s timer (`bastion-heartbeat.timer`) beats while the egress allowlist was refreshed within 2700 s. The monitor is created paused by the per-merge apply; nothing pages until D4 arms it. Period 60 s, grace 1200 s: silence pages the owner by email about 21 minutes after the last beat.
+`soleur-bastion-prd` (#13113). A 60 s timer (`bastion-heartbeat.timer`) beats while the egress allowlist was refreshed within 900 s (the refresh runs every 5 minutes, #13157). The monitor is created paused by the per-merge apply; nothing pages until D4 arms it. Period 60 s, grace 1200 s: silence pages the owner by email about 21 minutes after the last beat.
 
 **The default act, for this whole section:** a reading with no act stated here means stop, change nothing and take it to the owner.
 
@@ -233,9 +233,9 @@ Three read-only reads. Run them in a clean shell. Each runs with only its read-o
 2. Read `https://status.betterstack.com`, `https://status.sentry.io` and `https://status.hetzner.com`. An open incident on Better Stack's heartbeats or API, on Sentry's ingest, or on Hetzner Cloud's network or DNS fails this check; any other notice does not.
 3. Read a sibling Hetzner host's live beat: the status form above with `soleur-git-data-host-prd`. `paused=false status=up` passes. It supports only the Hetzner resolver path.
 4. **Any check fails:** do not replace. Wait, and read again.
-5. **All checks pass:** wait for two more refreshes (30 minutes). If it persists, read this boot's `heartbeat_first_beat` row (read 3): a code that D4 sends to the default act is the default act here too, since a replace does not cure it. Zero rows is not a code. Otherwise propose the replace of "Replacing the bastion" (`plan_only=true` first). Each of the two dispatches needs the owner's typed go. When the incident is a `/fail`, say in that request that a holder of the URL can send the same one and that a replace keeps the URL.
+5. **All checks pass:** wait for two more refreshes (10 minutes). If it persists, read this boot's `heartbeat_first_beat` row (read 3): a code that D4 sends to the default act is the default act here too, since a replace does not cure it. Zero rows is not a code. Otherwise propose the replace of "Replacing the bastion" (`plan_only=true` first). Each of the two dispatches needs the owner's typed go. When the incident is a `/fail`, say in that request that a holder of the URL can send the same one and that a replace keeps the URL.
 
-A genuine `/fail` (`reason=egress_refresh_stale age_s=<n|unknown>`) means the host is up and the beat could not prove a refresh in the last 2700 s. A number is the age of the last stamp: the refresh fails (a name does not resolve, nft refuses the batch) or can no longer write the stamp. `unknown` is a missing stamp after 2700 s of uptime, an unreadable or future stamp, or an unreadable uptime. A host whose traffic continues with no beat and no `/fail` has lost the path to Better Stack itself: timer, DNS, or an address the frozen set no longer holds. These look the same from outside.
+A genuine `/fail` (`reason=egress_refresh_stale age_s=<n|unknown>`) means the host is up and the beat could not prove a refresh in the last 900 s. A number is the age of the last stamp: the refresh fails (a name does not resolve, nft refuses the batch) or can no longer write the stamp. `unknown` is a missing stamp after 900 s of uptime, an unreadable or future stamp, or an unreadable uptime. A host whose traffic continues with no beat and no `/fail` has lost the path to Better Stack itself: timer, DNS, or an address the frozen set no longer holds. These look the same from outside.
 
 ### Recreating the monitor
 
@@ -246,6 +246,37 @@ A leaked URL (seen in a log, or an incident text the host did not send) is an ow
 - Between the delete and the replace the host beats a dead URL (exit 104, in a journal nobody can read) and nothing pages, because the new monitor is born paused. Never unpause it before the replace, not even to clear a `fed-but-paused` report: nothing beats it.
 - The pause window needs an unexpired `arming_pending` with an open issue on the bastion row of `plugins/soleur/lib/heartbeat-manifest.ts`. Its pin (`bastionRowProblems` in `heartbeat-reprovision-parity.test.ts`) accepts only #13113 and 2027-02-15, so a later window needs a PR that edits both, and a PR that removes it again.
 - After it, D1 to D4 apply, with the goes of the table.
+
+## Kernel marker
+
+The bastion reports its running kernel (#13157, ADR-327 addendum 2026-12-02). `bastion-kernel-marker.timer` runs
+`/usr/local/bin/bastion-kernel-marker.sh` 2 minutes after boot and every 6 hours; it posts one
+`SOLEUR_HOST_KERNEL v=1 role=bastion ...` row (no `host=`) to the bastion's own Logs source `soleur-bastion-logs-prd`, with
+the token read from `/etc/soleur/bastion-kernel-marker.env` (0600 root) and handed to curl on stdin. Its egress is the
+optional Logs row of `bastion-egress.sh` (set `soleur_egress_logs`, root only, tcp/443): a failed lookup of that one host
+logs `SKIP:` and degrades only the marker, never the heartbeat.
+
+Read it with the cve-exposure host-state helper (no SSH):
+
+```bash
+doppler run -p soleur -c prd_terraform -- bash plugins/soleur/skills/cve-exposure/scripts/host-state.sh
+```
+
+The `bastion` row reads, in the order a rollout passes through them:
+
+- `unknown source_marker=source-unreadable read_class=source-not-in-connection`: the source exists but the query connection
+  does not cover it. Run the connection stage of the #13157 `bootstrap.sh` (its own typed go). Other `read_class` tokens:
+  `transport` (retry later), `credentials-rejected` (the query credentials; see the `betterstack-log-query` runbook),
+  `reader-refusal` or `unparseable` (the reader; nothing on the bastion). None of them changes another host's row.
+- `silent`: the source is readable and has no report yet. Expected until the owner-gated replace boots a host from the
+  template that carries the emitter, and for up to 2 minutes after that boot.
+- `unknown source_marker=invalid-marker`: rows with the bastion prefix exist and none passes the grammar. Treat as a fault in
+  the emitter or a forged row.
+- `fresh` with `kernel_state=observed`: a valid report at most 48 hours old.
+
+The first post is attempted once during cloud-init. A failure is the Sentry warning stage `kernel_marker_first_post`, whose
+detail is the unit's `Result` and `ExecMainStatus` (75: the ingest answered other than 2xx; 78: a bad env file; 65: a refused
+line); it never fails the boot. A failure to enable the timer is the fatal stage `kernel_marker_timer`.
 
 ## First-boot window
 

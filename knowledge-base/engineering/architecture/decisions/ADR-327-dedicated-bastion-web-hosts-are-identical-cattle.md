@@ -364,3 +364,35 @@ workflow or Terraform changes here. The query, the per-red table and the method 
   - each merge of B, the jump PR and the connector PR;
   - #13154's D1a, D2, D3 and D4; #13116's rotation act; any monitor delete; any arming or re-arming of the heartbeat; the
     out-of-band Logs source.
+
+## Addendum — 2026-12-02 (#13157, the kernel marker)
+
+**Status: adopting until the post-merge replace.** The repository carries the target state from template PR A's merge; the
+marker is live only once the owner-approved bastion replace boots from this template and the source is minted and connected.
+
+- **Its own emitter, held to the shared collector.** The bastion ships no Vector and no Docker, so it cannot run the shared
+  collector through the journald path. `apps/web-platform/infra/bastion-kernel-marker.sh` reuses the collector's measurement
+  logic with `role=bastion` and no `host=`, refuses any line outside one anchored grammar (exit 65) and POSTs the one-key
+  body `{"message": <line>}`. `host-kernel-marker.test.sh` runs every collector case through both programs and requires the
+  same line, so a drift in either reds there. The token reaches curl only on stdin (`-K -`); the unit loads no
+  `EnvironmentFile=` (ruling W1). Timer: 2 minutes after boot, then every 6 hours.
+- **A single-purpose Logs source, minted, with no Terraform resource.** `soleur-bastion-logs-prd` (team 520508,
+  `eu-central-1a`, 90 days) has one writer, the emitter, so the source is the identity. It is minted by the staged
+  `bootstrap.sh` in the #13157 spec directory after the owner's typed go, per ADR-198's 2026-12-02 addendum; the token
+  is the sensitive variable `bastion_betterstack_logs_token`, baked into a 0600 root file.
+- **The bootstrap probe row.** The source carries one more writer, once: the connection stage's single
+  `SOLEUR_BOOTSTRAP_PROBE v=1 source=bastion nonce=<hex>` row, which proves the new SQL connection reads the table. The
+  reader's prefix filter (`SOLEUR_HOST_KERNEL v=1 role=bastion` and a space) ignores it.
+- **Egress: the AS10922 family and the single optional row.** "Egress rows land with the consumer they serve" (2026-11-18)
+  gains one optional row: the Logs ingest host, cited to `bastion-kernel-marker.service`, resolved into a third root-only set
+  `soleur_egress_logs` (tcp/443). The addresses are Better Stack's multi-tenant ingest (AS10922): root on the bastion can
+  reach any tenant's source there, the same exfiltration class the Sentry row already accepts. The row is the only one
+  allowed the `optional` field (`lib/bastion-lint.py` pins exactly one, citing that unit): a failed lookup logs
+  `SKIP: <host>` and may leave its own set empty rather than failing the refresh, so a vendor DNS fault degrades the marker
+  only, never the heartbeat or the host's other egress.
+- **Refresh figures.** The egress refresh moves to every 5 minutes and the heartbeat's `MAX_AGE_S` to 900 s. The interval check
+  models systemd's 60 s timer slack: `2 × (refresh + 60) <= max_age` and `refresh + 60 < grace`. Grace stays 1200 s here;
+  the 2026-12-01 "Grace" bullet's later PR moves it.
+- **The stored budget.** `user_data` is `base64gzip()` of the whole render (compression, not encryption), with a plan-time
+  precondition on the stored size against Hetzner's 32 KiB cap. Measured: about 45.9 KB raw, 24.9 KB stored.
+  `bastion.test.sh` checks the stored size and that the stored bytes decode to the plaintext render.

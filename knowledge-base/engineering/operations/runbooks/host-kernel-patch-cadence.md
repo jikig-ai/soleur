@@ -130,7 +130,10 @@ doppler run -p soleur -c prd_terraform -- bash plugins/soleur/skills/cve-exposur
 ```
 
 Only a row with `marker_state=fresh` and `kernel_state=observed` and a numeric uptime is gradable; every other row is unknown.
-The roles the probe ignores (default-off hosts, and the bastion until #13157 gives it a kernel report) and the roles it requires are listed in the probe header. The reader's output
+The roles the probe ignores (default-off hosts) and the roles it requires are listed in the probe header. Since #13157 the bastion is
+a required role, graded at 30 days (`CADENCE_DAYS_BASTION`), from its own Logs source. Until its source is minted, the query
+connection covers it and the owner-gated replace delivers its emitter, its row is `unknown` (`source-unreadable`, then `silent`),
+so the probe exits 3 (`cannot-establish`) for that whole window; that is expected and says nothing about the other hosts. The reader's output
 stays in the session. There is no table script and no stored view, deliberately: a stored per-host table is the exposure register
 ADR-322 rejected.
 
