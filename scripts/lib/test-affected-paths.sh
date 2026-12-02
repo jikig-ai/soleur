@@ -549,6 +549,7 @@ AFFECTED_PLUGINS_SOLEUR_SKILLS_COMMUNITY_TEST_COMMUNITY_ARGV_TEST_SH_PATHS=(
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 AFFECTED_PLUGINS_SOLEUR_SKILLS_CVE_EXPOSURE_TEST_HOST_STATE_TEST_SH_PATHS=(
+  "apps/web-platform/infra/bastion-cloud-init.yml"
   "apps/web-platform/infra/ci-deploy.sh"
   "apps/web-platform/infra/cloud-init-registry.yml"
   "apps/web-platform/infra/inngest-bootstrap.sh"
@@ -5350,10 +5351,12 @@ AFFECTED_SCRIPTS_HOST_TCP_EXPOSURE_PATHS=(
 )
 # scripts/host-kernel-cadence-12008 (#12008): its hygiene section reads the cadence runbook, the exposure suite and
 # the server name values in the infra Terraform, and its contract case reads the reader's role table and column
-# header; the probe itself is reached by the name-stem convention.
+# header; its bastion tie case (#13113) reads the exposure suite's census exemption; the probe itself is
+# reached by the name-stem convention.
 AFFECTED_SCRIPTS_HOST_KERNEL_CADENCE_12008_PATHS=(
   "scripts/followthroughs/host-kernel-cadence-12008.sh"
   "plugins/soleur/skills/cve-exposure/scripts/host-state.sh"
+  "plugins/soleur/skills/cve-exposure/test/host-state.test.sh"
   "scripts/betterstack-query.sh"
   "scripts/lib/betterstack-read-classify.sh"
   "scripts/lib/test-affected-paths.sh"
