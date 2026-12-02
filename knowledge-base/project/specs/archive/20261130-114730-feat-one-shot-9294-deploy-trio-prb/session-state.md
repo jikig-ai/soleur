@@ -789,3 +789,13 @@ TIER-A EXPIRY: operator ruled all seven expired rows to 2026-12-15. The baseline
 LIFECYCLE: tasks.md remains all-checked after reconciling task 8.1 to the shipped truth (seven disclosed residual tier-a rows, zero FALLBACK/ALIAS). Plan/decisions links were repointed to archive paths. Compound captures the reverse-census lesson and the hotfix review-seat lesson; #13239 itself already landed the narrower-credential-load learning. No refile of #13279, #13222, #13098, #13099, or the scale-wall machinery issue.
 
 RESUME/FOCUS NEXT: carry #13288 to merge; then close the #9294 deploy-trio arc. #13102 owns the argv-bearer fixture de-shape; #13279 owns mode-separation depth. Do not treat the 2026-12-15 Re-date as resolution of either.
+
+### Checkpoint 31 — final merge verification (2026-12-01 ~19:10 UTC)
+
+This checkpoint supersedes the Checkpoint 30 `RESUME/FOCUS NEXT` instruction.
+
+MERGE STATE: PR #13289 merged 2026-12-01T18:21:02Z as `484f808d8f96efb01c1d397db2015a1b28346c73`; PR #13288 merged 2026-12-01T19:01:24Z as `07b64202b951ac22cf2831519e7816740a5932bc`. Both merge commits are ancestors of `origin/main`; after #13288, `origin/main` is `07b64202b951ac22cf2831519e7816740a5932bc`.
+
+POSTMERGE VERIFICATION: #13289 main CI run `46713692425` completed success; Web Platform Release push/build run `46713692733` completed success; deploy arm `46714709522` completed `deploy`, `verify-peer-deploy`, and `live-verify` success; production returned `CONTAINS BUILD_SHA=484f808d8f96efb01c1d397db2015a1b28346c73`. #13288 merge-group CI run `46713698951` completed success before the queue merged it, and main CI run `46721530644` completed success afterward. #13288 touched only ADR/baseline metadata, so it required no production deploy verdict.
+
+ARC STATE: the deploy-trio arc is closed in this session-state. Issue #9294 itself remains open: the operator-reserved credential-rotation tail is outside this arc closure and has not been confirmed complete. #13102 owns the argv-bearer fixture de-shape; #13279 owns mode-separation depth. Do not treat the 2026-12-15 Re-date as resolution of either.

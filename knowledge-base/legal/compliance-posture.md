@@ -124,7 +124,7 @@ Living status document for vendor DPAs, legal documents, and compliance action i
 | Egress Audit Rollup DPIA Screening Addendum (#9545) | `knowledge-base/legal/audits/2026-10-15-dpia-screening-addendum-egress-audit-rollup.md` | — | 2026-10-15 | Draft (counsel review pending); conditioned on the merge of draft PR #10349 |
 | Compound Promotion Loop DPIA Re-evaluation (#6107) | `knowledge-base/legal/audits/2026-10-20-dpia-reeval-compound-promote-2720.md` | — | 2026-10-20 | Draft (counsel review pending) |
 | Disclaimer | `docs/legal/disclaimer.md` | — | 2026-09-13 | Active |
-| Individual CLA | `docs/legal/individual-cla.md` | 1.0 | 2026-09-04 | Active |
+| Individual CLA | `docs/legal/individual-cla.md` | 1.1 (conditioned on merge) | 2026-12-01 | Active (v1.1 conditioned on merge; external French-counsel review pending) |
 | Corporate CLA | `docs/legal/corporate-cla.md` | 1.0 | 2026-09-04 | Active |
 | Corporate CLA Register | `knowledge-base/legal/ccla-register.md` | 1 | 2026-09-04 | Active (index only — carries no identity field; see the CLO ruling of 2026-09-04) |
 
