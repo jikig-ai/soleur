@@ -33,8 +33,8 @@ and the `Dockerfile` are not touched; they belong to #13365.
 - 3.1 RED: `plugins/soleur/test/worktree-manager-cleanup-merged-run-ledger.test.sh` covers Guard 3 rows 1–6, the `-dup-N` collision and the must-PASS row.
 - 3.2 `cleanup_merged_worktrees()`:
   - 3.2.1 Before every removal arm, move every `.soleur/runs/*` to `$(_session_state_root)/runs/`.
-  - 3.2.2 On a name collision, move it as `-dup-N`; never overwrite.
-  - 3.2.3 Refuse when the root is the `/tmp` fallback.
+  - 3.2.2 On a name collision, move it as `-dup-N` with the `lib/tmp-classify.sh` idiom (`mv -n` plus a post-check); never overwrite.
+  - 3.2.3 Refuse when the root is the `/tmp` fallback, empty, or `_SS_LIB_MISSING` is set.
   - 3.2.4 On a failed move, skip the worktree with a visible notice.
 - 3.3 `completion-floor.sh`: add `--pr`/`--branch`, keeping `EXTRA_PR` as a fallback. `pipeline-tally.sh` is unchanged.
 - 3.4 Ship close-out:
@@ -57,6 +57,7 @@ and the `Dockerfile` are not touched; they belong to #13365.
   - tables `workspace_tree_erasure_requests` and `workspace_tree_erasure_done`;
   - `LAWFUL_BASIS:` and `RETENTION:` header lines;
   - RPCs `record_…_request` (ON CONFLICT DO NOTHING), `list_…_open`, `mark_done_…`, `finalize_…(roster)`, the age reader, and `workspace_tree_erasure_owner_gone` (user-gone check first).
+  - Copied from mig 182: tables revoked from service_role too, an index on `requested_at`, and a `.down.sql` that refuses to drop while a request row is open.
 - 4.3 Export `claudeProjectSlug`. Add `reapWorkspaceTenantArtifacts(id)`:
   - it covers trees, `*.orphaned-*` dirs, transcripts and `.dsar-export-<id>-*`;
   - it validates the UUID, uses lstat and checks direct-child paths;
@@ -65,25 +66,25 @@ and the `Dockerfile` are not touched; they belong to #13365.
   - 4.4.1 Do flag-off sessions persist per-tenant `$HOME` files?
   - 4.4.2 Does a promoted co-member keep using the ex-solo tree?
 - 4.5 Account-delete write path:
-  - 4.5.1 Write one request row **before** `deleteWorkspace`, with 3 attempts. If all fail, the deletion fails closed with the named error. Never read the roster.
+  - 4.5.1 Write one request row **before** `deleteWorkspace`, with 3 attempts. If all fail, the deletion fails closed with "Account deletion failed at workspace-erasure-record. Please try again." (inline in `account-delete.ts`) and emits `kind=ledger-write-failed`. Never read the roster.
   - 4.5.2 Make no UI change, except the new error string (wording per CLO).
 - 4.6 Reconciler (`workspace-tree-erasure-reconciler.ts`):
-  - 4.6.1 Identity gate (`web-host-key`) and the pause flag (`getRuntimeFlag`).
+  - 4.6.1 Identity gate (`web-host-key`, with `describeHostIdentity()` in `try/catch`). Pause flag: register it in `RUNTIME_FLAGS` (`lib/feature-flags/server.ts`, via `soleur:flag-create`), and read it with `getRuntimeFlag(name, ANON_IDENTITY)`.
   - 4.6.2 Root proof (workspace-dir check on `WORKSPACES_ROOT` only).
   - 4.6.3 Open list, then `reapIfOwnerGone`, then the live-member guard, then reap, then mark done, then finalize against the roster.
   - 4.6.4 Plain-stdout tick lines carrying `build=<sha>`.
-  - 4.6.5 Escalation events (`kind=escalation-20d|28d`), and the stale-owner, roster-empty, roster-mismatch, table-absent and identity-unverified kinds.
+  - 4.6.5 Escalation events (`kind=escalation-20d`, `kind=escalation-28d`), and the stale-owner, roster-empty, roster-mismatch, table-absent and identity-unverified kinds.
   - 4.6.6 Start and stop in `server/index.ts`.
 
   RED tests cover Guard 5.
 - 4.7 Sweep in its own file, `workspace-tree-orphan-sweep.ts`. It is report-only and contains no removal code. Guard 6 is enforced by the import census.
 - 4.8 Erasure alerting: an op-contract test asserts that every `kind` reaches `art17_workspace_tree_erasure_incomplete`. No new erasure rule.
-- 4.9 `workspace-tree-erasure-status.sh`, a wrapper around `scripts/betterstack-query.sh`, plus its `.test.sh`. Bump `BASELINE_DECLARED_PROBES`.
+- 4.9 `workspace-tree-erasure-status.sh`, a wrapper around `scripts/betterstack-query.sh`, plus its `.test.sh`. Bump `BASELINE_DECLARED_PROBES` in `plugins/soleur/test/preflight-discoverability-test.test.ts`. Expected output `RECONCILER_OK` or `RECONCILER_STALE`.
 
 ## 5. Phase 4: export source (#13366)
 
 - 5.1 RED: scenarios (a)–(g), (d2), (d3) and (e2), plus Guard 7 rows 1–5, 4b and 4c.
-- 5.2 Add `fetchWorkspaceForExport` in `git-data-client.ts`:
+- 5.2 Add `fetchWorkspaceForExport({ userId, workspaceId, destDir })` in `git-data-client.ts`. `git init` destDir before `assertNoUrlRewrite`, use `--update-shallow`, and return `store_disabled` explicitly:
   - fetch `+refs/soleur/worktrees/*:refs/export/*`, keeping `*/heads/*`, rescue tips included;
   - reuse the existing membership check, host-key pin and URL guard;
   - check that the store is enabled first.

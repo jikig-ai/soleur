@@ -17,6 +17,34 @@ pr: 13387
 
 # fix: web-2 serving-history follow-ups
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-02
+**Sections enhanced:** 7 (Phase 2, Phase 3, Phase 4, Research Reconciliation, Files to Edit, Risks, Acceptance Criteria)
+**Passes run:**
+- halt gates 4.6–4.13, all passing;
+- a precedent-diff pass (4.4);
+- a verify-the-negative pass and a post-edit self-audit pass (4.45);
+- a live citation check (issues, rule ids, paths, ADR and migration ordinals).
+
+### Key Improvements
+1. Precedent diff against mig 182, `fetchFromGitData`, the `server/index.ts` pollers and `lib/tmp-classify.sh`. Concrete gaps were closed:
+   - `describeHostIdentity()` throws in production, so it now sits in a `try/catch`;
+   - the pause flag must be registered in `RUNTIME_FLAGS` and read with `ANON_IDENTITY`;
+   - `fetchWorkspaceForExport` needs `userId`, a `git init`, `--update-shallow` and an explicit `store_disabled` result;
+   - the move uses `mv -n` plus a post-check;
+   - migration 190 gets a refusing `.down.sql`, a `requested_at` index and an rls-fuzz test.
+2. Wording left from before the ledger redesign was cleared in about 20 places: "pending row" and "claim/resolve" language, `pipeline-tally.sh` listed as edited, "two new alert rules", and the escalation spelling.
+3. Citations were corrected:
+   - #8136 was mis-cited and is dropped;
+   - #13159 and #4891 are marked closed;
+   - the preflight probe-baseline test lives under `plugins/soleur/test/`.
+
+### New Considerations Discovered
+- All 12 negative claims about current code checked out against the code. None was contradicted.
+- The per-host done rows with `finalize(p_roster)` and the in-process per-host erasure loop have no precedent in the repo. They are called out in Risks for reviewer scrutiny.
+- ADR-338 and migration 190 were still free on every `origin/*` ref on 2026-12-02.
+
 ## Overview
 
 This plan resolves the six follow-ups filed after the web-2 November serving-history correction
@@ -38,7 +66,7 @@ cross-domain (TR2 fail-closed).
   #13366, #13351. #12986 is OPEN, an operator authorization (`decision-challenge`,
   `action-required`), and is referenced only. Its item 1 (T9 redeploy) was already dropped as
   unnecessary on 2026-11-29. Items 2 and 3 (the serve dispatch and one chat turn) still stand, and
-  they wait on #12983 / #13159 as well as on this PR.
+  they wait on #12983 (still open) as well as on this PR. #13159 (web-2 LUKS evidence RED) is closed.
 - `collision-precheck.sh` for each issue: `prs=none`. The foreign hits are generic `test-all.sh`
   processes in two unrelated worktrees (`agent-a68996e02666bae44`, `feat-one-shot-doppler-json-guard`).
   No live duplicate of this work exists.
@@ -154,7 +182,7 @@ cross-domain (TR2 fail-closed).
 - `infra/cloud-init.yml`: boot refuses unless `findmnt -no SOURCE /mnt/data` is
   `/dev/mapper/workspaces` (`soleur-boot-emit workspaces_luks_not_mounted fatal; poweroff -f`).
   sudoers allows the deploy user exactly `chown 1001:1001 /mnt/data/workspaces`. The volume is
-  `var.volume_size` (20 GB default), shared with `/workspaces`. ENOSPC history: #4886 and #4891.
+  `var.volume_size` (20 GB default), shared with `/workspaces`. ENOSPC history: PR #4886 and issue #4891 (closed).
 - SDK session transcripts live in the container HOME (`~/.claude/projects`,
   `server/agent-runner-sandbox-config.ts` `sessionTranscriptDirs`). `server/home-census.ts` says that
   HOME "is the container's writable layer; it is wiped when the container is recreated". This is the
@@ -233,18 +261,17 @@ dispatch and any volume wipe stay operator holds), `cq-silent-fallback-must-mirr
 
 #12986 (Ref only), #13173 / PR #13348 (origin), #12983 (CPO/CLO re-ruling), #13350 (counsel Q1–Q4,
 record side of #13366), #13352 (web-2 request-row alert), #2607 (orphaned-workspace GC), #8095
-(move-aside retention), #9066, #4891 (dedicated volume), #3655 (auto-close scanner origin), and #8136
-(post-merge runs from a detached worktree).
+(move-aside retention), #9066, #4891 (dedicated volume, closed), and #3655 (auto-close scanner origin).
 
 ## Research Reconciliation — Spec vs. Codebase
 
 | Issue claim | Codebase reality | Plan response |
 |---|---|---|
 | #13384: `run-health-emit.sh --discover` "found no ledger for the run" | `--discover` is a self-test that seals a mktemp run. It never resolves a run, and ship never calls it. | Not a defect. The ledger-loss property (P3) is fixed in `cleanup-merged`, not in `--discover`. |
-| #13384: add `--pr`/`--branch` to `pipeline-tally.sh` | `--branch` already exists on `init\|incr\|show\|gate`. Detached runs key on the literal `HEAD`. | Make `pipeline-tally.sh` refuse a detached run without `--branch`. Ship's close-out passes `--branch`. `--pr` is not added there. |
+| #13384: add `--pr`/`--branch` to `pipeline-tally.sh` | `--branch` already exists on `init\|incr\|show\|gate`. Detached runs key on the literal `HEAD`. | `pipeline-tally.sh` is not changed (CTO B-5). Ship's close-out passes `--branch` to it. `--pr` is not added there. |
 | #13384: `completion-floor.sh` "failed `pr-merged` until `EXTRA_PR` was set" | Confirmed: only `--phase`/`--root`. `BRANCH` is empty when detached. | Add `--pr`/`--branch`, keep `EXTRA_PR` as a fallback, and pass both from ship's close-out. |
 | #13373: a `--body-file` override "may not reach main" | Confirmed live: `squash_merge_commit_message=COMMIT_MESSAGES` plus a `merge_queue` rule on `main`. The auto-close deny text *prescribes* `--body-file` as the remedy. | Always scan both surfaces (CTO Q7) and rewrite the deny text's remedy to a message-only history rewrite. |
-| #13364: "a deletion handled by web-1 never reaches web-2" | Confirmed: `deleteWorkspace` reaps this host's roots only. There is no cross-host channel for it, and Inngest calls one SDK URL. | A per-host ledger, a per-host in-process reconciler and a report-only orphan sweep (CTO Q2). |
+| #13364: "a deletion handled by web-1 never reaches web-2" | Confirmed: `deleteWorkspace` reaps this host's roots only. There is no cross-host channel for it, and Inngest calls one SDK URL. | A request ledger with per-host done rows, a per-host in-process reconciler and a report-only orphan sweep (CTO Q2, B-3). |
 | #13365: "nothing is mounted at WORKTREE_ROOT" | Confirmed (`Dockerfile` comment, `ci-deploy.sh` and `cloud-init.yml` `docker run` binds). Session transcripts in `$HOME/.claude/projects` share the root-disk class, and the issue does not name them. | Deferred to the PR-3 follow-up one-shot on #13365 (CTO Q4/S1). The plan records the ruled design on #13365. |
 | #13366: "export does not read the git-data store" | Confirmed. Also, the export poller runs on every host (web-2 included), so even a present working copy can be the wrong host's, or stale. | Store-built export unless this host holds the live lease (CTO Q3). |
 | #13351: closes when "the runbook condition holds for the next weight>0 dispatch" | That closure depends on a future dispatch event, a CLO audit and a counsel answer or owner decline. A merge cannot satisfy it. | This PR ships the mechanical gate (R5) and the session-continuity ruling. #13351 is `Ref`, not `Closes`. |
@@ -316,7 +343,6 @@ Files: `plugins/soleur/skills/git-worktree/scripts/worktree-manager.sh`,
 `plugins/soleur/test/worktree-manager-cleanup-merged-*.test.sh` (new case file
 `plugins/soleur/test/worktree-manager-cleanup-merged-run-ledger.test.sh`),
 `plugins/soleur/scripts/completion-floor.sh`, `plugins/soleur/scripts/completion-floor.test.sh`,
-`plugins/soleur/scripts/pipeline-tally.sh`, `plugins/soleur/scripts/pipeline-tally.test.sh`,
 `plugins/soleur/skills/ship/SKILL.md`, `plugins/soleur/skills/ship/references/pipeline-tally-render.md`,
 `plugins/soleur/skills/one-shot/references/run-health-schema.md`.
 
@@ -332,11 +358,14 @@ Files: `plugins/soleur/skills/git-worktree/scripts/worktree-manager.sh`,
    directory to **`$(_session_state_root)/runs/`** (`plugins/soleur/scripts/lib/session-state.sh`;
    it resolves to `<git-common-dir>/soleur-session-state`). That is the one shared root, named in one
    constant and used by item 4b, `run-health-schema.md`, ship's ledger lookup and Guard 3 row 6. When
-   the helper returns its `/tmp/soleur-session-state-orphan` fallback, refuse the move and skip the
-   worktree. If the destination name exists, use the first free `<name>-dup-<N>` (CTO B-6: skipping
+   the helper returns its `/tmp/soleur-session-state-orphan` fallback, prints an empty string (a
+   failed `cd -P`), or the library is missing (`_SS_LIB_MISSING`), refuse the move and skip the
+   worktree. `SOLEUR_SESSION_STATE_ROOT` is honoured as the helper already does. If the destination name exists, use the first free `<name>-dup-<N>` (CTO B-6: skipping
    would pin every later worktree, because one-shot's seat-liveness writes
-   `.soleur/runs/${RUN_ID:-default}`). Then `mv`, which already handles a cross-filesystem move. Never
-   overwrite. If the move itself fails, skip the worktree and do NOT remove it, printing
+   `.soleur/runs/${RUN_ID:-default}`). Then move with the verified no-clobber idiom from
+   `plugins/soleur/scripts/lib/tmp-classify.sh`: pick the name with `while [[ -e "$dest" || -L "$dest" ]]`,
+   run `mv -n -- "$src" "$dest"`, then require `[[ ! -e "$src" && -e "$dest" ]]`, because `mv -n` exits 0
+   even when it skips. `mv` already handles a cross-filesystem move. Never overwrite. If the move itself fails, skip the worktree and do NOT remove it, printing
    `(skip) run ledger not relocatable: <reason>` on the cleanup output where the operator sees it.
    Shared-root retention (pruning old sealed ledgers) is not in this PR. It is tracked in #13398.
 3. `completion-floor.sh`: accept `--pr <N>` and `--branch <b>`. Precedence is `--pr` > `EXTRA_PR` >
@@ -367,9 +396,17 @@ Files to create:
   `server/git-data-erasure-ledger.ts`).
 - `apps/web-platform/server/workspace-tree-erasure-reconciler.ts` (the per-host in-process loop and
   the report-only orphan sweep).
-- `apps/web-platform/test/workspace-tree-erasure-reconciler.test.ts` and
-  `apps/web-platform/test/workspace-tree-erasure-migration.test.ts` (or the repo's migration-test
-  idiom; follow the mig-182 test's location).
+- `apps/web-platform/test/workspace-tree-erasure-reconciler.test.ts`,
+  `apps/web-platform/test/supabase-migrations/190-workspace-tree-erasure-ledger.test.ts` and
+  `apps/web-platform/test/rls-fuzz/workspace-tree-erasure-ledger.integration.test.ts` (the mig-182
+  locations: `test/supabase-migrations/182-git-data-erasure-pending.test.ts` and
+  `test/rls-fuzz/git-data-erasure-pending.integration.test.ts`). The `LAWFUL_BASIS:` regex pin copies
+  the mig-180/185/186 migration tests.
+- Precedent details from mig 182 that 190 copies: the tables are revoked from `PUBLIC, anon,
+  authenticated, service_role` (service_role reaches them only through the SECURITY DEFINER RPCs); an
+  index on `workspace_tree_erasure_requests(requested_at)` for the age reader (mig 182's
+  `git_data_erasure_pending_requested_at_idx`); and a `.down.sql` that raises
+  `'Refusing to drop …'` while any request row is open, as 182's down file does.
 
 Files to edit: `apps/web-platform/server/account-delete.ts`, `apps/web-platform/server/index.ts`
 (start the loop next to the other in-process pollers), `apps/web-platform/server/workspace.ts` (if a
@@ -422,8 +459,9 @@ host-local reap-by-id entry point is needed beyond `deleteWorkspace`),
    - record **one request row** for the workspace id. Account-delete never reads the roster (CTO
      A-P1: the roster is hand-maintained in Doppler until #12919, and a host missing from it at
      delete time would otherwise never be re-driven);
-   - the deleting host's own reap stays synchronous at this step; its own pending row is created by
-     its next reconciler tick like every other host's, so a local failure is re-driven too;
+   - the deleting host's own reap stays synchronous at this step; its own **done** row is written by
+     its next reconciler tick after that tick's reap, like every other host's, so a local failure is
+     re-driven too;
    - **fail closed** (CTO B-10; the string stays inline in `account-delete.ts` beside the other
      "failed at <step>" strings and must not claim anything was deleted, per the CLO). The write gets up to 3 in-process attempts. If the final attempt
      fails, the deletion stops with "Account deletion failed at workspace-erasure-record. Please try
@@ -457,7 +495,8 @@ host-local reap-by-id entry point is needed beyond `deleteWorkspace`),
        CTO B-4: the name exists the moment `mkdir` succeeds, so there is no window for a lost marker).
 
      Each removal goes through the existing remove helper with the same failure accounting. Any
-     failure keeps the ledger row, and a missing entry counts as success. Implement this as one
+     failure writes no done row (so the request stays open for this host), and a missing entry counts
+     as success. Implement this as one
      exported host-local function, `reapWorkspaceTenantArtifacts(id)` in `server/workspace.ts`, which
      `deleteWorkspace` calls. That way the local path and the reconciler cannot diverge. **Verify at
      work time:** the CTO left open whether flag-off sessions (no outer wrap) write
@@ -467,9 +506,11 @@ host-local reap-by-id entry point is needed beyond `deleteWorkspace`),
 3. **Per-host reconciler** (`workspace-tree-erasure-reconciler.ts`): a `setInterval` loop started at
    boot on **every** web host, `unref`'d, stopped on SIGTERM like the other pollers. **Identity gate**
    (sharp-edges pass): the reconciler, the sweep and the export-temp reaper start only when
-   `describeHostIdentity().source === "web-host-key"`. `resolveHostId()` never returns unresolved (it
-   falls back to `SOLEUR_HOST_ID`), and the deploy canary runs this same server with
-   `SOLEUR_HOST_KEY=` and the shared `/workspaces` bind. Any other source makes no claim, runs no
+   `describeHostIdentity().source === "web-host-key"`, evaluated inside a `try/catch`:
+   `describeHostIdentity()` **throws** in production when there is no verified key and no
+   `SOLEUR_HOST_ID`, so a throw counts as `identity-unverified`, as `hostIdentityBootReport` already
+   handles it. The deploy canary runs this same server with
+   `SOLEUR_HOST_KEY=` and the shared `/workspaces` bind. Any other source works on no requests, writes no done row, runs no
    sweep and sends one Sentry error per process. Each tick:
    - **root proof first** (CTO A-P3, refined after plan review; architecture and spec-flow P0). The
      "contains at least one workspace dir" check applies **only to the volume-backed
@@ -477,13 +518,16 @@ host-local reap-by-id entry point is needed beyond `deleteWorkspace`),
      by the image and wiped at every redeploy, so it must only exist as a real directory (`lstat`,
      not a symlink) and pass the write/unlink probe reused from `server/readiness.ts`'s fail-closed
      checks. A transcripts dir that is absent (`ENOENT`) under an existing `$HOME` counts as proven
-     empty. Any other failure means: claim nothing this tick, send a Sentry error, rows stay
+     empty. Any other failure means: work on no requests this tick and write no done row, send a Sentry error
      (`root_unverified`). Only after the proof passes does a missing entry count as success. A test
      pins the case: an empty `WORKTREE_ROOT` and no `.claude/projects` on a host with a populated
-     `WORKSPACES_ROOT` still claims and resolves its rows. Without it, web-2 at LB weight 0 would
+     `WORKSPACES_ROOT` still reaps and writes its done rows. Without it, web-2 at LB weight 0 would
      never resolve anything;
-   - **pause flag** (CTO B-7): read `workspace-tree-erasure-reconciler-paused` through the existing
-     `getRuntimeFlag` (`lib/feature-flags/server.ts`, 30 s cache) at the start of every tick. It
+   - **pause flag** (CTO B-7): register `workspace-tree-erasure-reconciler-paused` in the
+     `RUNTIME_FLAGS` registry in `lib/feature-flags/server.ts` (with its env mirror and Flagsmith
+     feature, through `soleur:flag-create`; precedent `"new-sessions-paused"`), then read it as
+     `getRuntimeFlag("workspace-tree-erasure-reconciler-paused", ANON_IDENTITY)` (30 s cache, the
+     fleet-wide read used by `server/team-workspace-boot.ts`) at the start of every tick. It
      defaults to false, so the reconciler is on at merge. When the flag is set the tick does nothing
      and logs `paused=1`, so stopping needs no redeploy. A reconciler stuck off is caught by the 20d
      escalation. The ADR and the runbook note that pausing makes the L1 disclosure untrue while it
@@ -499,7 +543,7 @@ host-local reap-by-id entry point is needed beyond `deleteWorkspace`),
      provenance in the **new** ledger. **Order is load-bearing** (CTO A-P2): the function returns
      FALSE while an `auth.users` or `public.users` row exists for the id, exactly as mig 182 lines
      331–334 do, *before* it reads any provenance. The request row is written at account-delete step
-     3, long before `auth.admin.deleteUser`, so a cascade that fails after the write leaves the user
+     3, **before** that step's `deleteWorkspace` and long before `auth.admin.deleteUser`, so a cascade that fails after the write leaves the user
      rows and nothing is reaped. A `workspaces`-row-absent condition is wrong (mig 065 keeps orphan
      workspace rows). The provenance arm (a request row for that id) only decides the
      ex-solo-with-co-member case, and adds no destruction the deleting host does not already do at
@@ -516,7 +560,7 @@ host-local reap-by-id entry point is needed beyond `deleteWorkspace`),
      `mark_done` on success; then `finalize_…(loadHostRoster() keys)`. Any failure writes no done row,
      so the request is retried on the next tick. The reason is counted in the tick line;
    - absent table → skip the tick and mirror to Sentry once per process (CTO S2), never throw;
-   - an unresolved host id → no claim, plus an error-level Sentry event;
+   - an unresolved host id → no requests worked and no done row written, plus an error-level Sentry event;
    - never logs or tags a workspace id (hash prefix only, as the redrive does);
    - the tick, sweep and reaper count lines are plain non-JSON stdout lines (or `logger.warn`), each
      carrying `build=<git sha>` from the image's existing build-SHA env so the L2 read is anchored on
@@ -528,8 +572,13 @@ host-local reap-by-id entry point is needed beyond `deleteWorkspace`),
    - escalation: the oldest open **request** (by `requested_at`) whose owner is gone is aged every
      tick, split by which roster hosts lack a done row. At 20 days and again at 28 days a Sentry
      error goes out (`op=workspace-tree-erasure`, `kind=escalation-20d|escalation-28d`, plus the
-     missing host keys and the last per-host reason as tags), with each tier re-emitted at most once per hour per process. These mirror
-     `cron-git-data-erasure-redrive.ts` exactly.
+     missing host keys and the last per-host reason as tags), with each tier re-emitted at most once per hour per process. The 20d/28d tiers and the 1 h
+     re-emit (`ESCALATION_REPEAT_MS`) follow `cron-git-data-erasure-redrive.ts`. Two deliberate
+     differences: the tier is a `kind` value routed through the existing op-only
+     `art17_workspace_tree_erasure_incomplete` rule, not an `escalation` tag with its own rule; and
+     `request-stale-owner` warns after 24 h, not the redrive's 3-day `LIVE_OWNER_WARN_AFTER_SECONDS`,
+     because a live owner holding a request row here means an aborted delete cascade. Use the exported
+     `ART17_WORKSPACE_TREE_ERASURE_OP` constant from `server/account-delete.ts` for the op.
 4. **Report-only orphan sweep**, in its **own file** `server/workspace-tree-orphan-sweep.ts` (CTO
    B-1). It runs on its own slower interval, for example 6 h:
    - enumerate the UUID-shaped entries under each raw reap root (`workspaceReapRoots()`), excluding
@@ -588,11 +637,16 @@ Files: `apps/web-platform/server/dsar-export.ts`, plus a new helper
    - read `readWorktreeLeaseHolder` for **every** non-tombstoned worktree of the subject's solo
      workspace. Local only when this host (`resolveHostId()`) holds the live lease on **all** of them
      (Kieran P1-2, architecture P1-3, spec-flow P1-5). A partial local copy never ships as complete;
-   - otherwise a **new** `fetchWorkspaceForExport(workspaceId, destDir)` in
+   - otherwise a **new** `fetchWorkspaceForExport({ userId, workspaceId, destDir })` in
      `server/git-data-client.ts` (architecture P1-1). `fetchFromGitData` cannot be reused: it takes
      one `worktreeId`, its `negativeRescue` refspec excludes the rescue tips, and git allows one `*`
-     per refspec side. The new function reuses the existing membership check, host-key pin and
-     URL-rewrite guard. It fetches `+refs/soleur/worktrees/*:refs/export/*`, keeps only `*/heads/*`
+     per refspec side. The new function reuses `fetchFromGitData`'s helpers:
+     `authorizeGitDataAccess({ userId, workspaceId, op: "fetch" })` (so it needs the subject's
+     `userId`), `resolveGitDataHostKeyPin()`, `gitDataRemoteUrl(workspaceId)`,
+     `assertSafeWorkspaceId`, `gitWithPrivateKeyAuth` and `--update-shallow` (the store is shallow).
+     `destDir` is `git init`ed before `assertNoUrlRewrite(destDir)` runs, because that guard reads
+     `git config` in the directory. Unlike `fetchFromGitData`, which returns silently when the store is
+     disabled, it returns a distinct `store_disabled` result so case (d3) is told apart. It fetches `+refs/soleur/worktrees/*:refs/export/*`, keeps only `*/heads/*`
      including the `soleur-store-tip-*` rescue tips, and checks `isGitDataStoreEnabled()` first.
      `dsar-export.ts` never touches the transport. The temp dir is
      `<raw WORKTREE_ROOT>/.dsar-export-<workspace_id>-<uuid>` (mode 0700). The location keeps the temp copy:
@@ -801,8 +855,8 @@ for PR-B and #13365 for PR-C.
 
 ### Phase 7 — ADR/C4, tracking issues, issue records
 
-1. **ADR-338** (provisional ordinal; re-verify at ship): "Per-host workspace-tree erasure ledger,
-   in-process reconciler and report-only orphan sweep". It records the CTO Q2 decision, the rejected
+1. **ADR-338** (provisional ordinal; re-verify at ship): "Per-host workspace-tree erasure: request ledger,
+   in-process reconciler, report-only orphan sweep". It records the CTO Q2 decision, the rejected
    synchronous fan-out, the rejected volume wipe and the Inngest-single-URL constraint. Created through
    `soleur:architecture`.
 2. **ADR-068 addendum** (dated 2026-12-02): the DSAR export reads the git-data store when this host
@@ -811,7 +865,7 @@ for PR-B and #13365 for PR-C.
 3. **C4**: read all three of `knowledge-base/engineering/architecture/diagrams/{model.c4,views.c4,spec.c4}`
    and add or adjust:
    - the edge "web host app → git-data store: export reads worktree heads" (DSAR);
-   - the edge "web host app → Supabase: per-host erasure ledger claim/resolve";
+   - the edge "web host app → Supabase: erasure requests and per-host done rows (record / mark done / finalize)";
    - the description of the account-delete flow as reaching every web host.
 
    Run `apps/web-platform/test/c4-code-syntax.test.ts`, `apps/web-platform/test/c4-render.test.ts`
@@ -839,11 +893,11 @@ for PR-B and #13365 for PR-C.
 - `.claude/hooks/ship-kb-archive-gate.sh`, `.claude/hooks/ship-kb-archive-gate.test.sh`
 - `plugins/soleur/skills/git-worktree/scripts/worktree-manager.sh`
 - `plugins/soleur/scripts/completion-floor.sh`, `plugins/soleur/scripts/completion-floor.test.sh`
-- `plugins/soleur/scripts/pipeline-tally.sh`, `plugins/soleur/scripts/pipeline-tally.test.sh`
 - `plugins/soleur/skills/ship/SKILL.md` (close-out step: `--pr`/`--branch` flags and ledger discovery at the shared root; body text only, no `description:` edit)
 - `plugins/soleur/skills/ship/references/pipeline-tally-render.md`
 - `plugins/soleur/skills/one-shot/references/run-health-schema.md`
 - `apps/web-platform/server/account-delete.ts`
+- `apps/web-platform/lib/feature-flags/server.ts` (register `workspace-tree-erasure-reconciler-paused` in `RUNTIME_FLAGS`)
 - `apps/web-platform/server/workspace.ts` (`reapWorkspaceTenantArtifacts`)
 - `apps/web-platform/server/agent-outer-wrap.ts` (export `claudeProjectSlug`)
 - `apps/web-platform/server/dsar-export.ts`
@@ -857,7 +911,7 @@ for PR-B and #13365 for PR-C.
 - `plugins/soleur/docs/pages/legal/data-protection-disclosure.md`, `plugins/soleur/docs/pages/legal/privacy-policy.md`, `plugins/soleur/docs/pages/legal/gdpr-policy.md`
 - `apps/web-platform/lib/legal/legal-doc-shas.ts` (`LEGAL_DOC_SHAS`; drift-only, `TC_VERSION` unchanged)
 - `scripts/test-all.sh` (a `run_suite` row for `scripts/cf-lb-predispatch-audit-check.test.sh`; run `scripts/lint-orphan-test-suites.sh`)
-- `apps/web-platform/test/preflight-discoverability-test.test.ts` (bump `BASELINE_DECLARED_PROBES` from 104 for the new `credentials_required` probe)
+- `plugins/soleur/test/preflight-discoverability-test.test.ts` (bump `BASELINE_DECLARED_PROBES` from 104 for the new `credentials_required` probe)
 - `apps/web-platform/infra/sentry/alert-reference.json` (regenerated for the one new rule), `apps/web-platform/test/sentry-dsar-workspace-source-alert-op-contract.test.ts` and `apps/web-platform/test/sentry-workspace-tree-erasure-kinds-op-contract.test.ts` (new)
 - `apps/web-platform/server/workspace-tree-orphan-sweep.ts` (new; the sweep in its own file, CTO B-1)
 - `knowledge-base/legal/article-30-register.md` (PA-39)
@@ -907,7 +961,7 @@ Each artifact/vector pair, for `soleur:engineering:review:user-impact-reviewer`:
 
 ### ADR
 
-- **Create ADR-338** (provisional, re-verified against `origin/main` by ship's ADR-Ordinal Collision Gate), "Per-host workspace-tree erasure: pending ledger, in-process reconciler, report-only orphan sweep", via `soleur:architecture`. Decision: CTO Q2 + T1. Alternatives considered: synchronous peer fan-out over proxy TLS, an Inngest cron (rejected: one SDK URL reaches one host), a one-time volume wipe, and reusing `git_data_erasure_owner_gone` (rejected: provenance row resolved too early).
+- **Create ADR-338** (provisional, re-verified against `origin/main` by ship's ADR-Ordinal Collision Gate), "Per-host workspace-tree erasure: request ledger, in-process reconciler, report-only orphan sweep", via `soleur:architecture`. Decision: CTO Q2 + T1. Alternatives considered: synchronous peer fan-out over proxy TLS, an Inngest cron (rejected: one SDK URL reaches one host), a one-time volume wipe, and reusing `git_data_erasure_owner_gone` (rejected: provenance row resolved too early).
 - **Amend ADR-068** with a dated addendum: the DSAR export source is chosen by the live lease, and the git-data store is the export source when this host does not hold the lease (CTO Q3). It cross-references the pending worktree-placement amendment owned by #13365 (PR-3), which this PR does not author.
 
 ### C4 views
@@ -916,7 +970,7 @@ At work time, read all three of `knowledge-base/engineering/architecture/diagram
 - (a) **external human actors**: the data subject (deletion and export requester), which is already modeled as the platform user. No new actor;
 - (b) **external systems**: Supabase (existing), the git-data store host (existing), Sentry and Better Stack (existing). No new vendor;
 - (c) **containers and stores touched**: the web-platform app container on each web host, Supabase (new table), the git-data store (new read edge for export);
-- (d) **relationships that change**: "web app → git-data store: DSAR export fetches worktree heads", "web app (every host) → Supabase: per-host erasure ledger claim/resolve", and the account-delete description, which now reaches every web host.
+- (d) **relationships that change**: "web app → git-data store: DSAR export fetches worktree heads", "web app (every host) → Supabase: erasure requests and per-host done rows (record / mark done / finalize)", and the account-delete description, which now reaches every web host.
 
 Model the reconciler as a **component inside the web-platform container** (it runs on every host and was chosen over Inngest; an edge label alone hides that). Edit `model.c4` for (c) and (d), and fix any description these changes falsify ("deletes the workspace" on the handling host only). Run `apps/web-platform/test/c4-code-syntax.test.ts`, `apps/web-platform/test/c4-render.test.ts` and `plugins/soleur/test/c4-count-parity.test.sh` green.
 
@@ -1020,7 +1074,7 @@ at_rest:
     mechanism: provider-managed:Supabase AES-256 at-rest encryption (the existing supabase.prd ledger row)
     evidence: scripts/encryption-posture-ledger.json store supabase.prd (existing row; no change to its evidence)
     defends_against: a seized or decommissioned Supabase storage medium; a raw provider-side disk image
-    does_not_defend: a leaked service-role key or a SECURITY DEFINER RPC misuse reads every pending row (workspace_id + host key); Supabase backups retain resolved rows until rotation (unmeasured, as for mig 182)
+    does_not_defend: a leaked service-role key or a SECURITY DEFINER RPC misuse reads every request and done row (workspace_id, host key, timestamps); Supabase backups retain resolved rows until rotation (unmeasured, as for mig 182)
     disclosed_as: docs/legal/data-protection-disclosure.md 10.3(k) (extended by this PR, CLO L1)
     live_verification: available
   - store: web-host container writable layer under WORKTREE_ROOT (working copies, $HOME/.claude/projects transcripts, .dsar-export-* temp dirs)
@@ -1235,6 +1289,21 @@ Each deferral has an issue (`wg-when-deferring-a-capability-create-a`):
 - **Peer host permanently down.** Rows age, and the 20d/28d escalation fires from the age read. A host removed from the roster resolves its rows only through a destruction record (CLO L1).
 - **Export fetch cost.** A store fetch of every worktree head per export. The size is bounded by the existing `bundle_too_large` cap, and exports are rare and run one job per tick.
 - **Legal text drift.** Verbatim CLO wording, SHA re-pins and both legal-doc gates. No revert happens in this PR.
+- **Precedent diff (deepen-plan 4.4, 2026-12-02).**
+
+  | Pattern | Precedent | Plan vs precedent |
+  |---|---|---|
+  | SECURITY DEFINER RPCs, `SET search_path = public, pg_temp`, REVOKE from `PUBLIC, anon, authenticated` then GRANT to service_role | mig `182_git_data_erasure_pending.sql` | Matches. Tables are also revoked from service_role, as 182 does. |
+  | Ledger `.down.sql` | 182's down file refuses to drop a populated ledger | Copied: 190's down file refuses while a request row is open. |
+  | Age-reader index | `git_data_erasure_pending_requested_at_idx` | Copied on `requested_at`. |
+  | `-- RETENTION:` header line | migs 180/184/185 (182 has prose only) | Follows 180/184/185. |
+  | In-process poller started in `server/index.ts`, `unref`'d, stopped on SIGTERM | `startStuckActiveReaper`, `startCcIdleReaper` and siblings | Matches. The identity gate wraps `describeHostIdentity()` in `try/catch`, as `hostIdentityBootReport` does. |
+  | Fleet-wide runtime flag | `"new-sessions-paused"` via `getRuntimeFlag(name, ANON_IDENTITY)` | Matches once registered in `RUNTIME_FLAGS`. |
+  | No-clobber move | `lib/tmp-classify.sh` (`mv -n` plus post-check) | Copied. |
+  | Store fetch with membership, host-key pin, URL guard | `fetchFromGitData` in `git-data-client.ts` | Same helpers. Differs: multi-namespace refspec and an explicit `store_disabled` result. |
+  | Escalation tiers 20d/28d, 1 h re-emit | `cron-git-data-erasure-redrive.ts` | Same tiers and re-emit. Differs: `kind` value on the existing rule, and a 24 h (not 3 d) stale-owner warning. |
+  | Per-host done rows with `finalize(p_roster)`; per-host in-process erasure loop | none: the existing redrive is an Inngest cron | **No precedent; pattern is novel.** Reviewers should scrutinize finalize and the roster semantics. |
+
 - **The diff is large (two PR slices in one).** The phases are independent and each has its own tests, so review can proceed phase by phase. PR-1 and PR-2 share no deploy path (CTO S1).
 
 ## Scope Check
@@ -1256,7 +1325,7 @@ Each deferral has an issue (`wg-when-deferring-a-capability-create-a`):
 | 11 | "2. `pre-merge-auto-close-scan.sh`: when `main` has a merge queue (or `squash_merge_commit_message != PR_BODY`), do not let a `--body-file` override replace the branch commit bodies as the scanned surface. Scan both." [issue #13373] | Phase 1 item 3 (always both, CTO Q7) | mapped |
 | 12 | "3. Fixture rows in both hooks' `.test.sh` for each spelling." [issue #13373] | Phase 1 item 1 | mapped |
 | 13 | "1. `cleanup-merged`: skip a merged worktree whose `.soleur/runs/*/run_health.json` is not yet `sealed`. Alternatively, move the unsealed ledger to `<repo>/.soleur/runs/` before removing the worktree." [issue #13384] | Phase 2 item 2 (the move, CTO Q6) | mapped |
-| 14 | "2. `completion-floor.sh` and `pipeline-tally.sh`: accept `--pr` / `--branch`, and point ship's close-out step at them so a detached worktree resolves the right run." [issue #13384] | Phase 2 items 3–5 | mapped |
+| 14 | "2. `completion-floor.sh` and `pipeline-tally.sh`: accept `--pr` / `--branch`, and point ship's close-out step at them so a detached worktree resolves the right run." [issue #13384] | Phase 2 items 3–5 (`completion-floor.sh` gains `--pr`/`--branch`; `pipeline-tally.sh` already has `--branch` and is unchanged, CTO B-5) | mapped |
 | 15 | "A deletion erases or verifiably fans out to every web host that can hold the user's trees, or the deletion records a pending per-host erasure that a reconciler completes and that alerts on failure." [issue #13364] | Phase 3 items 1–5 | mapped |
 | 16 | "The disposition is recorded in `knowledge-base/legal/audits/2026-12-counsel-review-13173.md` re-evaluation triggers (append-only), or in the #12986 pre-dispatch file." [issue #13364] | Phase 6 item 4 | mapped |
 | 17 | "When the cross-host reap merges, revert the data-protection disclosure §10.3(b) per-host deletion qualification under a dated note (canonical and mirror, SHA re-pin)." [issue #13364 comment, CLO D39] | Docs PR-A after the L2 evidence (CLO L2 supersedes "when … merges") | descoped — justification: CLO ruling L2, 2026-12-02. A merge proves neither deployment nor history coverage, so the revert waits for the five L2 conditions. #13364 stays open to carry it |
@@ -1273,7 +1342,7 @@ Each deferral has an issue (`wg-when-deferring-a-capability-create-a`):
 | Plan item | User words cited (verbatim quote) | Verdict |
 |-----------|-----------------------------------|---------|
 | Phase 1 (hook files and tests) | asks 1, 10–12 | asked |
-| Phase 2 (worktree-manager, completion-floor, pipeline-tally, ship SKILL, run-health-schema) | asks 2, 13–14 | asked |
+| Phase 2 (worktree-manager, completion-floor, ship SKILL, pipeline-tally-render reference, run-health-schema) | asks 2, 13–14 | asked |
 | Phase 3 migration, ledger, reconciler, account-delete write | asks 3, 15 | asked |
 | Phase 3 report-only orphan sweep | ask 3 ("web-2 copies survive") | asked |
 | Phase 3 transcript reap (`claudeProjectSlug` export) | "any working tree or session file under `WORKTREE_ROOT` on another host" [issue #13364] | asked |
@@ -1349,7 +1418,7 @@ The gate was run inline against this plan on 2026-12-02. It was triggered by the
   - writes its done row on success and none on failure;
   - finalizes a request only when the roster is non-empty and every roster key has a done row. An empty roster finalizes nothing and emits `kind=roster-empty`. A done row from a host outside the roster emits `kind=roster-mismatch`. A host added to the roster after the deletion adopts the request and must finish before it finalizes;
   - skips the tick and mirrors to Sentry once when the table is absent;
-  - emits `escalation=20d|28d` at the thresholds.
+  - emits `kind=escalation-20d` and `kind=escalation-28d` at the thresholds.
 
   Guard 5 rows run as RED cases.
 - [ ] **AC-10 (#13364, T1).** `reapWorkspaceTenantArtifacts(id)` removes, for every raw reap root, the tree, its `*.orphaned-*` siblings, the transcript dirs `<T>/<claudeProjectSlug(root/id)>` and `-*` siblings, and the owned `.dsar-export-*` dirs. It refuses a symlinked or non-child target. `claudeProjectSlug` is exported from `agent-outer-wrap.ts`; a grep test asserts exactly one definition repo-wide.
@@ -1372,7 +1441,7 @@ The gate was run inline against this plan on 2026-12-02. It was triggered by the
 - [ ] **AC-P2.** The `workspace_tree_orphan_sweep … mode=report_only` counts for both hosts are recorded on #13364 and #13388 (hash prefixes only).
 - [ ] **AC-P3.** The D39 read is recorded on #13364: the first completed `ci-deploy` swap row for `soleur-web-2` after 2026-11-18T14:08:06Z, plus a later `soleur-web-platform` startup line.
 - [ ] **AC-P4.** The count-only export read since 2026-11-05 is recorded on #13366 and #13390.
-- [ ] **AC-P5.** `apply-sentry-infra.yml` applied the two new alert rules (run conclusion `success`).
+- [ ] **AC-P5.** `apply-sentry-infra.yml` applied the one new alert rule, `dsar_workspace_source_unavailable` (run conclusion `success`).
 
 ## Domain Review
 
@@ -1380,7 +1449,7 @@ The gate was run inline against this plan on 2026-12-02. It was triggered by the
 
 Fresh sweep, 2026-12-02. No brainstorm preceded this plan:
 - **Marketing, Sales, Finance:** none. No pricing, positioning or spend change.
-- **Operations:** none. No new vendor, expense or tool. The Sentry alert rules sit on the existing plan.
+- **Operations:** none. No new vendor, expense or tool. The one new Sentry alert rule sits on the existing plan.
 - **Support:** none for this PR. The #13390 re-offer email may draw replies, and that operator act is tracked there.
 
 ### Engineering
@@ -1450,7 +1519,7 @@ These are production acts the operator authorizes. This PR performs none of them
 
 ## Sharp Edges
 
-- A plan whose `## User-Brand Impact` section is empty, holds only `TBD`/`TODO` text, or omits the threshold fails `deepen-plan` Phase 4.6. This one is filled (`single-user incident`).
+- A plan whose `## User-Brand Impact` section is empty, holds only stub text, or omits the threshold fails `deepen-plan` Phase 4.6. This one is filled (`single-user incident`).
 - **Merging is the production act.** `web-platform-release.yml` fires on any push under `apps/web-platform/**`, so the merge applies migration 190, deploys both hosts and enables the ledger write. The PR body's first line must say so.
 - **Migration 190 and ADR-338 ordinals.** Both were free across every `origin/*` ref on 2026-12-02; the highest found are 189 and ADR-337. Re-run the all-refs check at the last rebase before merge.
 - **Encryption-posture expiry.** The `inngest sdk_url` exception expires 2026-12-10. From that date `lint-encryption-posture.py` fails every PR, so AC-16 can go red for a reason outside this diff.
@@ -1469,7 +1538,7 @@ These are production acts the operator authorizes. This PR performs none of them
 slices and their paths:
 
 - **Hooks (#13373):** `.claude/hooks/pre-merge-auto-close-scan.sh`, `.claude/hooks/ship-kb-archive-gate.sh` and their `.test.sh` files.
-- **Ship scripts (#13384):** `plugins/soleur/skills/git-worktree/scripts/worktree-manager.sh`, `plugins/soleur/scripts/{completion-floor,pipeline-tally}.sh` and their tests, `plugins/soleur/skills/ship/**`, `plugins/soleur/skills/one-shot/references/run-health-schema.md`.
+- **Ship scripts (#13384):** `plugins/soleur/skills/git-worktree/scripts/worktree-manager.sh`, `plugins/soleur/scripts/completion-floor.sh` and its test, `plugins/soleur/skills/ship/**`, `plugins/soleur/skills/one-shot/references/run-health-schema.md`.
 - **App (#13364, #13366):** `apps/web-platform/server/**`, `apps/web-platform/test/**`, `apps/web-platform/scripts/workspace-tree-erasure-status*.sh`, `apps/web-platform/infra/sentry/**`, migration 190.
 - **R5 gate (#13351):** `.github/workflows/cf-lb-overlay.yml`, `scripts/cf-lb-predispatch-audit-check*.sh`, `tests/scripts/test-cf-lb-overlay-gate.sh`, `scripts/test-all.sh`, the runbook.
 - **Legal and records:** `docs/legal/**`, `plugins/soleur/docs/pages/legal/**`, `apps/web-platform/lib/legal/legal-doc-shas.ts`, `knowledge-base/legal/**`, `scripts/encryption-posture-ledger.json`.
