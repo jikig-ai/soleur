@@ -2927,14 +2927,15 @@ fi
 #      merge, the third narrow-class occurrence after #9972 and #9999).
 #      Single-line shell `=~` on a matching name only.
 #   F) the same names in a `case`: `case "$GITHUB_TOKEN" in` followed, up to
-#      `esac` within 6 lines, by negated globs `*[!<class>]*` / `*[^<class>]*`,
+#      `esac` within 30 lines, by negated globs `*[!<class>]*` / `*[^<class>]*`,
 #      each judged (scripts/iron-proxy-image-mirror.sh's post-fix guard is the
 #      live member, so a corpus floor pins the arm).
-#      Not seen by E or F: a regex held in a variable, a token copied to a
-#      lowercase or otherwise non-matching name (GHCR_*, MINT_TAG_TOKEN,
-#      REPO_TOKEN, `$token`, `${!name}` …), a `[[ == *[!…]* ]]` glob test, a
-#      renamed guard function (bc_ok, bearer_ok), a `grep -E`/`expr` check,
-#      and non-shell guards (TS `.test(process.env…)`, Python `re.*`). Keyed on
+#      Not seen by E or F: a regex held in a variable, a bracketed optional
+#      prefix (`^(gh[ps]_)?[…]`), a token copied to a lowercase or otherwise
+#      non-matching name (GHCR_*, MINT_TAG_TOKEN, REPO_TOKEN, `$token`,
+#      `${!name}` …), a `[[ == *[!…]* ]]` glob test, a renamed guard
+#      function (bc_ok, bearer_ok), a `grep -E`/`expr` check, and non-shell
+#      guards (TS `.test(process.env…)`, Python `re.*`). Keyed on
 #      names, not data flow, so the list is a floor: scripts that can source
 #      scripts/lib/bearer-curl.sh should (#13327). Fails closed on a
 #      non-credential `*_GH_*_TOKEN_*` name (e.g. a path guard on
@@ -3017,10 +3018,10 @@ _ghs_census_allow() {
 # *INSTALLATION_TOKEN); then any expansion operator and word (`:-` `-` `:=` `:+`
 # `:?` `#` `%` `/` `,` `^` `:N`, a nested `${…:-}` fallback included) and its
 # closing braces. Arm e adds `$`/`${` before it and after it `=~`, an optional `^`
-# and `(`s, then the class AND the rest of the unquoted operand, so the judge
-# reads every class in it.
+# and `(`s or an optional literal prefix group (`^(ghs_|ghp_)?`), then the class
+# AND the rest of the unquoted operand, so the judge reads every class in it.
 _GHS_TOKVAR_ERE='(([A-Z0-9]+_)*(GH|GITHUB)(_[A-Z0-9]+)*_TOKEN(_[A-Z0-9]+)*|([A-Z0-9]+_)*INSTALL(ATION)?_TOKEN)([-:=+?#%/,^][^"[:space:]]*)?\}*'
-_GHS_ARM_E_ERE='\$\{?'"$_GHS_TOKVAR_ERE"'"?[[:space:]]*=~[[:space:]]*\^?\(*\[[^]]{1,80}\][^[:space:]]*'
+_GHS_ARM_E_ERE='\$\{?'"$_GHS_TOKVAR_ERE"'"?[[:space:]]*=~[[:space:]]*\^?(\(|\([^][()]{1,40}\)[?*]?)*\[[^]]{1,80}\][^[:space:]]*'
 # Arm f: a `case` on the same names; its negated globs (`*[!…]*`, `*[^…]*`) on
 # the next lines up to `esac` (at most 6) are each judged as a row.
 _GHS_ARM_F_ERE='case[[:space:]]+"?\$\{?'"$_GHS_TOKVAR_ERE"'"?[[:space:]]+in([[:space:]]|$)'
@@ -3038,17 +3039,25 @@ _ghs_census_scan() {
   _ghs_arm_c_rc=0;  _ghs_arm_c="$(git -C "$1" grep -noE 'gh\[[a-z]+\]_\\?\[[^]]{1,80}\]' -- "${_G3_PATHS[@]}" 2>/dev/null)" || _ghs_arm_c_rc=$?
   _ghs_arm_d_rc=0;  _ghs_arm_d="$(git -C "$1" grep -noE 'gh\([^)]*\|[^)]*\)_\\?\[[^]]{1,80}\]' -- "${_G3_PATHS[@]}" 2>/dev/null)" || _ghs_arm_d_rc=$?
   _ghs_arm_e_rc=0;  _ghs_arm_e="$(git -C "$1" grep -noE "$_GHS_ARM_E_ERE" -- "${_G3_PATHS[@]}" 2>/dev/null)" || _ghs_arm_e_rc=$?
+  # Arm f re-opens each file, so its paths come NUL-separated (never parsed out
+  # of `file:line:` text) and each one must be a regular, non-symlink file with
+  # numeric match lines; anything else sets rc 2, which the clean-exit row fails.
   _ghs_arm_f_rc=0;  _ghs_arm_f=""
-  _ghs_f_heads="$(git -C "$1" grep -nE "$_GHS_ARM_F_ERE" -- "${_G3_PATHS[@]}" 2>/dev/null)" || _ghs_arm_f_rc=$?
-  while IFS= read -r _fh; do
-    [ -n "$_fh" ] || continue
-    _ff="${_fh%%:*}"; _fl="${_fh#*:}"; _fl="${_fl%%:*}"
-    _fv="$(grep -oE '\$\{?[A-Z0-9_]+' <<< "${_fh#*:*:}" | head -n1)"
-    while IFS= read -r _fg; do
-      [ -n "$_fg" ] && _ghs_arm_f="${_ghs_arm_f}${_ff}:${_fl}:${_fv} case ${_fg}
+  _ghs_f_list="$(mktemp "$WORK/ghs-f.XXXXXX")" || _ghs_arm_f_rc=2
+  git -C "$1" grep -lzE "$_GHS_ARM_F_ERE" -- "${_G3_PATHS[@]}" > "$_ghs_f_list" 2>/dev/null || _ghs_arm_f_rc=$?
+  mapfile -d '' _ghs_f_files < "$_ghs_f_list"
+  for _ff in "${_ghs_f_files[@]}"; do
+    if [ ! -f "$1/$_ff" ] || [ -L "$1/$_ff" ]; then _ghs_arm_f_rc=2; continue; fi
+    while IFS= read -r _fl; do
+      [[ "$_fl" =~ ^[0-9]+$ ]] || { _ghs_arm_f_rc=2; continue; }
+      _fv="$(sed -n "${_fl}p" "$1/$_ff" | grep -oE "$_GHS_ARM_F_ERE" | grep -oE '\$\{?[A-Z0-9_]+' | head -n1)"
+      while IFS= read -r _fg; do
+        [ -n "$_fg" ] && _ghs_arm_f="${_ghs_arm_f}${_ff}:${_fl}:${_fv} case ${_fg}
 "
-    done < <(sed -n "${_fl},$(( _fl + 6 ))p" "$1/$_ff" | sed '/esac/q' | grep -oE '\*\[[!^][^]]{1,80}\]' || true)
-  done <<< "$_ghs_f_heads"
+      done < <(sed -n "${_fl},$(( _fl + 30 ))p" "$1/$_ff" | sed '/esac/q' | grep -oE '\*\[[!^][^]]{1,80}\]' || true)
+    done < <(grep -nE "$_GHS_ARM_F_ERE" "$1/$_ff" | cut -d: -f1)
+  done
+  rm -f "$_ghs_f_list"
   _ghs_bad_rc=0
   for _v in "$_ghs_arm_a1_rc" "$_ghs_arm_a2_rc" "$_ghs_arm_b_rc" "$_ghs_arm_c_rc" "$_ghs_arm_d_rc" "$_ghs_arm_e_rc" "$_ghs_arm_f_rc"; do
     [ "$_v" -ge 2 ] && _ghs_bad_rc=1
@@ -3096,7 +3105,7 @@ fi
 if [ "$_ghs_n_a1" -ge 15 ] && [ "$_ghs_n_a2" -ge 8 ] && [ "$_ghs_n_b" -ge 3 ] && [ "$_ghs_n_c" -ge 3 ] && [ "$_ghs_n_f" -ge 1 ]; then
   pass "stale-ghs census per-arm liveness: a1=$_ghs_n_a1 a2=$_ghs_n_a2 b=$_ghs_n_b c=$_ghs_n_c f=$_ghs_n_f (d=$_ghs_n_d e=$_ghs_n_e) hits"
 else
-  fail "stale-ghs census per-arm liveness regression: a1=$_ghs_n_a1 (floor 15) a2=$_ghs_n_a2 (floor 8) b=$_ghs_n_b (floor 3) c=$_ghs_n_c (floor 3) f=$_ghs_n_f (floor 1: scripts/iron-proxy-image-mirror.sh's case guard) -- an arm went dark"
+  fail "stale-ghs census per-arm liveness regression: a1=$_ghs_n_a1 (floor 15) a2=$_ghs_n_a2 (floor 8) b=$_ghs_n_b (floor 3) c=$_ghs_n_c (floor 3) f=$_ghs_n_f (floor 1: scripts/iron-proxy-image-mirror.sh's case guard; when #13327 routes that engine through bc_ok_var, drop this floor, the arms e+f end-to-end row keeps arm f proven) -- an arm went dark"
 fi
 
 # Arm d is structurally dark today (no gh(…)_ member in the corpus), so a
@@ -3134,6 +3143,7 @@ _ghs_arme_stale=(
   '[[ "$GH_TOKEN_FOR_ENGINE" =~ ^[A-Za-z0-9_]+$ ]]'
   '[[ "$GH_TOKEN" =~ ^[A-Za-z0-9._~+/=-]+_[A-Za-z0-9]+$ ]]'
   '[[ "${GITHUB_TOKEN#x-access-token:}" =~ ^(([A-Za-z0-9_]+))$ ]]'
+  '[[ "$GH_TOKEN" =~ ^(ghs_|ghp_)?[A-Za-z0-9_]+$ ]]'
 )
 _ghs_arme_canon='[[ "${GH_TOKEN}" =~ ^[A-Za-z0-9._~+/=-]+$ ]]'
 _ghs_arme_neg=(
@@ -3160,12 +3170,12 @@ for _ghs_arme_p in "${_ghs_arme_neg[@]}"; do
 done
 _ghs_arme_canon_m="$(grep -oE "$_GHS_ARM_E_ERE" <<< "$_ghs_arme_canon" || true)"
 if [ -z "$_ghs_arme_miss" ] && [ -z "$_ghs_arme_hitneg" ] \
-   && [ "${#_ghs_arme_stale[@]}" -ge 10 ] && [ "$_ghs_arme_judged" -eq "${#_ghs_arme_stale[@]}" ] \
+   && [ "${#_ghs_arme_stale[@]}" -ge 11 ] && [ "$_ghs_arme_judged" -eq "${#_ghs_arme_stale[@]}" ] \
    && [ "${#_ghs_arme_neg[@]}" -ge 4 ] \
    && [ -n "$_ghs_arme_canon_m" ] && ! _ghs_class_stale "$_ghs_arme_canon_m"; then
   pass "stale-ghs census arm-e liveness: token-variable guard ERE fires on all ${#_ghs_arme_stale[@]} stale probes and the judge flags each, judges the canonical class clean, spares ${#_ghs_arme_neg[@]} near-miss names (e=$_ghs_n_e corpus hits)"
 else
-  fail "stale-ghs census arm-e liveness: the token-variable guard ERE or the judge does not discriminate its probes (stale=${#_ghs_arme_stale[@]}/10 judged=$_ghs_arme_judged neg=${#_ghs_arme_neg[@]}/4 missed:${_ghs_arme_miss:- none} hit-neg:${_ghs_arme_hitneg:- none} canon='$_ghs_arme_canon_m')"
+  fail "stale-ghs census arm-e liveness: the token-variable guard ERE or the judge does not discriminate its probes (stale=${#_ghs_arme_stale[@]}/11 judged=$_ghs_arme_judged neg=${#_ghs_arme_neg[@]}/4 missed:${_ghs_arme_miss:- none} hit-neg:${_ghs_arme_hitneg:- none} canon='$_ghs_arme_canon_m')"
 fi
 
 # Reported DIRECTLY (printf + exit), never through pass()/fail(): _ghs_seen is a
@@ -3177,34 +3187,52 @@ if [ "$_ghs_seen" -lt 40 ]; then
 fi
 pass "stale-ghs census corpus non-vacuous: $_ghs_seen classified literals (floor 40)"
 
-# End-to-end: every arm-e row above proves the ERE on strings, and the corpus run
-# finds nothing today, so neither sees a broken sweep (a different regex, a
-# misspelled variable that `set -u` turns into rc 1 = "no match", a hit dropped
-# from the _ghs_hits merge, a narrowed pathspec). Run the same _ghs_census_scan on
-# a throwaway repo holding PR #13316's pre-fix `=~` guard, a narrowed `case` glob
-# and one canonical guard of each kind: the two stale ones must be the only
-# census hits, through arms e and f, each with rc 0. Subshell with
-# the git location variables unset, so it cannot read or write the live repo
-# and does not clobber the corpus globals.
+# End-to-end: the arm-e and arm-d rows above prove their EREs on strings, and
+# arms d and e find nothing in today's corpus, so a broken sweep (a different
+# regex, a misspelled variable that `set -u` turns into rc 1 = "no match", an arm
+# dropped from the _ghs_hits merge, a narrowed pathspec) would stay green. Run the
+# same _ghs_census_scan on a throwaway repo holding one stale input per arm, in
+# the repo's own idioms (arm f: a multi-line `case` whose stale glob sits after
+# four alternatives, and the one-line unquoted `(LC_ALL=C; case … esac)` form with a
+# `*[^…]` glob), plus canonical `=~` and `case` guards that must stay clean.
+# Every arm's count and rc, and the exact stale rows, are asserted. Subshell with
+# the git location and config variables unset, so it cannot read or write the
+# live repo and does not clobber the corpus globals.
 _ghs_fx="$WORK/ghs-census-fixture"
 _ghs_fx_out="$(
-  unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
+  unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+        GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_TEMPLATE_DIR
   export GIT_CEILING_DIRECTORIES="$WORK" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
   mkdir -p "$_ghs_fx/scripts" || exit 2
   printf '#!/usr/bin/env bash\n[[ "$GITHUB_TOKEN" =~ ^[A-Za-z0-9_]+$ ]] || exit 1\n' > "$_ghs_fx/scripts/stale.sh"
   printf '#!/usr/bin/env bash\n[[ "${GH_TOKEN:-}" =~ ^[A-Za-z0-9._~+/=-]+$ ]] || exit 1\n' > "$_ghs_fx/scripts/canon.sh"
-  printf '#!/usr/bin/env bash\ncase "$GITHUB_TOKEN" in\n  *[!A-Za-z0-9_]*) exit 1 ;;\nesac\ncase "${GH_TOKEN:-}" in\n  *[!A-Za-z0-9._~+/=-]*) exit 1 ;;\nesac\n' > "$_ghs_fx/scripts/case.sh"
+  printf '#!/usr/bin/env bash\ncase "$GITHUB_TOKEN" in\n  "") exit 1 ;;\n  *[[:space:]]*) exit 1 ;;\n  *[[:cntrl:]]*) exit 1 ;;\n  *\\"*) exit 1 ;;\n  *[!A-Za-z0-9_]*) exit 1 ;;\nesac\ncase "${GH_TOKEN:-}" in\n  *[!A-Za-z0-9._~+/=-]*) exit 1 ;;\nesac\n' > "$_ghs_fx/scripts/case.sh"
+  printf '#!/usr/bin/env bash\n(LC_ALL=C; case $INSTALL_TOKEN in ""|*[^A-Za-z0-9_]*) exit 1;; esac)\n' > "$_ghs_fx/scripts/case1.sh"
+  printf '%s\n' 'const a1 = /ghs_[A-Za-z0-9]{36}/;' 'const a2 = /github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}/;' \
+    'const b = /(?:ghp|ghs)_[A-Za-z0-9]{36}/;' 'const c = /gh[ps]_[A-Za-z0-9]{36}/;' 'const d = /gh(p|s)_[A-Za-z0-9]{20,}/;' \
+    > "$_ghs_fx/scripts/pins.ts"
   git -C "$_ghs_fx" init -q && git -C "$_ghs_fx" add -A || exit 2
   _ghs_census_scan "$_ghs_fx"
-  printf 'e_rc=%s e=%s f_rc=%s f=%s seen=%s\n%s' "$_ghs_arm_e_rc" "$_ghs_n_e" "$_ghs_arm_f_rc" "$_ghs_n_f" "$_ghs_seen" "$_ghs_stale"
-)" || _ghs_fx_out="setup-failed rc=$?"
-_ghs_fx_stale="$(sed -n '2,$p' <<< "$_ghs_fx_out" | grep -c '[^[:space:]]' || true)"
-if [ "$(head -n1 <<< "$_ghs_fx_out")" = "e_rc=0 e=2 f_rc=0 f=2 seen=4" ] && [ "$_ghs_fx_stale" -eq 2 ] \
-   && grep -qF 'scripts/stale.sh:2:$GITHUB_TOKEN" =~ ^[A-Za-z0-9_]+$' <<< "$_ghs_fx_out" \
-   && grep -qF 'scripts/case.sh:2:$GITHUB_TOKEN case *[!A-Za-z0-9_]' <<< "$_ghs_fx_out"; then
-  pass "stale-ghs census arms e+f end-to-end: the real sweep on a fixture repo flags PR #13316's pre-fix =~ guard and a narrowed case glob, and only those"
+  printf 'rc=%s,%s,%s,%s,%s,%s,%s n=%s,%s,%s,%s,%s,%s,%s seen=%s\n%s' \
+    "$_ghs_arm_a1_rc" "$_ghs_arm_a2_rc" "$_ghs_arm_b_rc" "$_ghs_arm_c_rc" "$_ghs_arm_d_rc" "$_ghs_arm_e_rc" "$_ghs_arm_f_rc" \
+    "$_ghs_n_a1" "$_ghs_n_a2" "$_ghs_n_b" "$_ghs_n_c" "$_ghs_n_d" "$_ghs_n_e" "$_ghs_n_f" "$_ghs_seen" "$_ghs_stale"
+)" || _ghs_fx_out="setup-or-scan-failed rc=$?"
+_GHS_FX_HEAD_WANT="rc=0,0,0,0,0,0,0 n=1,1,1,1,1,2,3 seen=10"
+_ghs_fx_head="$(head -n1 <<< "$_ghs_fx_out")"
+_ghs_fx_rows="$(sed -n '2,$p' <<< "$_ghs_fx_out" | sed 's/^[[:space:]]*//' | grep '[^[:space:]]' | sort)"
+_ghs_fx_want="$(printf '%s\n' \
+  'scripts/case.sh:2:$GITHUB_TOKEN case *[!A-Za-z0-9_]' \
+  'scripts/case1.sh:2:$INSTALL_TOKEN case *[^A-Za-z0-9_]' \
+  'scripts/pins.ts:1:ghs_[A-Za-z0-9]' \
+  'scripts/pins.ts:2:github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]' \
+  'scripts/pins.ts:3:(?:ghp|ghs)_[A-Za-z0-9]' \
+  'scripts/pins.ts:4:gh[ps]_[A-Za-z0-9]' \
+  'scripts/pins.ts:5:gh(p|s)_[A-Za-z0-9]' \
+  'scripts/stale.sh:2:$GITHUB_TOKEN" =~ ^[A-Za-z0-9_]+$' | sort)"
+if [ "$_ghs_fx_head" = "$_GHS_FX_HEAD_WANT" ] && [ "$_ghs_fx_rows" = "$_ghs_fx_want" ]; then
+  pass "stale-ghs census end-to-end: the real sweep on a fixture repo flags exactly one stale input per arm (a1 a2 b c d e, and f in both case idioms) and no canonical guard"
 else
-  fail "stale-ghs census arms e+f end-to-end: the sweep pipeline did not flag exactly the fixture's two stale guards (want 'e_rc=0 e=2 f_rc=0 f=2 seen=4' + 2 stale rows; got: $(tr '\n' '|' <<< "$_ghs_fx_out"))"
+  fail "stale-ghs census end-to-end: the sweep pipeline did not flag exactly the fixture's stale inputs (want head '$_GHS_FX_HEAD_WANT'; got: $(tr '\n' '|' <<< "$_ghs_fx_out"))"
 fi
 
 if _ghs_class_stale 'ghs_[A-Za-z0-9]{20,}'; then
