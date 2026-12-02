@@ -38,10 +38,10 @@ The same panel found three more claims that one command would have refuted:
 
 ## Solution
 
-- **Guard 3:** a closed set. `git grep -lIiE 'iron[-_. ]?proxy|<pin hex>'` over the tracked tree must
+- **Guard 3:** a closed set. `git grep -lIiE 'iron[^a-z0-9]{0,3}proxy|<pin hex>'` over the tracked tree must
   equal a reviewed allowlist (exact files plus `knowledge-base/` and the spike directory).
   - Every allowlist entry must still hit, so the list cannot go stale.
-  - No allowlisted path may be production configuration, except the pin file and the mirror workflow.
+  - No allowlisted path may be production configuration, except the pin file, the mirror workflow, and test files (`*.test.sh`, `*.test.ts`), which never ship to a host.
   - On its first run it caught the author's own new mention, in the crane parity test.
 - **Guard 2:** compare exact literals: each job's `if`, permissions deep-equal, `environment`, and the
   dispatch default. Each job must have exactly one engine step, and its run text must start with

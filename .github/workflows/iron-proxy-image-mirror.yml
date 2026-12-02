@@ -29,7 +29,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'mirror writes GHCR and zot (operator go-ahead only); verify re-checks both, read-only.'
+        description: 'mirror writes GHCR and zot (operator go-ahead only); verify re-checks both, read-only, and counts as the retention check only when run at least 3 h after mirror.'
         type: choice
         required: true
         default: verify
@@ -91,7 +91,7 @@ jobs:
             [[ "$code" == "200" ]] && exit 0
             sleep 2
           done
-          echo "::error::throwaway zot did not answer /v2/ within 60 s"
+          echo "::error::throwaway zot did not answer /v2/ within 30 tries"
           docker logs rehearse-zot | tail -n 50
           exit 1
 

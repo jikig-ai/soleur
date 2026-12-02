@@ -289,6 +289,14 @@ on:
       - ".github/workflows/registry-zot-inventory.yml"
       - ".github/workflows/scheduled-zot-restart-loop.yml"
       - ".github/actions/cf-tunnel-registry-bridge/action.yml"
+      # The same suite pins the bridge's caller set exactly (EXPECTED_CALLERS) and each caller's
+      # literal skip-docker-login, so every caller must trip it when edited alone; the suite
+      # asserts each EXPECTED_CALLERS member matches a path here. The image mirror workflow is
+      # matched by a glob: a literal name would put this file on the image-pin guard's reviewed
+      # list (Guard 3, DPIA section 14 item 3), which holds no CI wiring.
+      - ".github/workflows/build-inngest-config-bundle.yml"
+      - ".github/workflows/iron-*-image-mirror.yml"
+      - ".github/workflows/reusable-release.yml"
       # (#8449 UC2) inngest-host-state-workflow-guard.test.sh executes the dispatch wrapper's
       # run: block against the script's own exit-code header; neither file is under apps/*/infra/**.
       - ".github/workflows/inngest-host-state.yml"

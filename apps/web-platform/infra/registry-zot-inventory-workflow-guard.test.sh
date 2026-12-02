@@ -611,7 +611,7 @@ echo "--- 5.2 / 5.2a: the CI wiring, asserted from PARSED YAML (a grep passes on
 
 probe_infra() {
   python3 - "$INFRA_WF" "$1" <<'PY'
-import sys, yaml
+import fnmatch, os, sys, yaml
 
 wf = yaml.safe_load(open(sys.argv[1])) or {}
 on = wf.get("on", wf.get(True)) or {}
@@ -640,6 +640,11 @@ checks = {
     "dispatch_wf_path_gone": ".github/workflows/registry-zot-inventory-dispatch.yml" not in pr_paths,
     "alarm_wf_path": ".github/workflows/scheduled-zot-restart-loop.yml" in pr_paths,
     "bridge_action_path": ".github/actions/cf-tunnel-registry-bridge/action.yml" in pr_paths,
+    # Every bridge caller trips this suite when edited alone (EXPECTED_CALLERS comes from env).
+    # A path may be a glob; GitHub's `*` does not cross `/`, and no caller name contains one.
+    "callers_paths": bool(os.environ.get("EXPECTED_CALLERS", "").split())
+        and all("/" not in c and any(fnmatch.fnmatchcase(".github/workflows/" + c, p) for p in pr_paths)
+                for c in os.environ["EXPECTED_CALLERS"].split()),
 }
 print("yes" if checks[sys.argv[2]] else "no")
 PY
@@ -657,6 +662,8 @@ assert "scheduled-zot-restart-loop.yml (the lever's producer) is in that workflo
   "[[ \$(probe_infra alarm_wf_path) == 'yes' ]]"
 assert "cf-tunnel-registry-bridge/action.yml is in that workflow's pull_request.paths" \
   "[[ \$(probe_infra bridge_action_path) == 'yes' ]]"
+assert "every bridge caller (EXPECTED_CALLERS) is in that workflow's pull_request.paths" \
+  "[[ \$(EXPECTED_CALLERS=\"\$EXPECTED_CALLERS\" probe_infra callers_paths) == 'yes' ]]"
 
 echo ""
 echo "--- AC6: the two touched files under apps/*/infra/ are Terraform-INERT ---"

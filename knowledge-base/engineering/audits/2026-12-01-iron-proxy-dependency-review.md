@@ -144,7 +144,8 @@ not prevent one, so one may exist between the push and that reading. GitHub cann
 package private again, so the remedy for a public reading is deleting the package (an operator
 action) and recording the window from push to deletion. Before any re-run, a CLO ruling under
 L6(b) decides whether Apache-2.0 section 4 or GPL-2.0 (BusyBox) duties arose in that window
-(ruling R-L8). Guard 2b of the guard test holds the order of those reads in the engine.
+(ruling R-L8). Guard 2b of the guard test pins every statement of each engine mode, in order, and
+Guard 2c drives each packages-API answer through the engine's own functions.
 
 GHCR visibility, measured 2026-12-01 (read-only `gh api`): the package `jikig-ai/iron-proxy` does
 not exist yet (404), so there is no copy to measure. The control package `soleur-inngest-bootstrap`,

@@ -357,6 +357,8 @@ Mapping to T6: Guard 1 = T6(a)+(b); Guard 2 = T6(c)+(d); Guard 3 = T6(e)+(g); Gu
 
 ### Guard 3 — A-5 scope guard
 
+> Superseded 2026-12-01 (review, 5c250d0471): the root-list scan below was replaced by a closed allowlist over every tracked file. See `knowledge-base/project/learnings/2026-12-01-a-no-reference-guard-must-be-a-closed-allowlist-not-a-root-list.md` and Guard 3 in the test file.
+
 **Property.** No production configuration or restore path references the iron-proxy image before PR-3.
 **Assembly.** `apps/web-platform/server`, `apps/web-platform/lib`, `apps/web-platform/supabase`, `apps/web-platform/infra/*.tf`, `apps/web-platform/infra/cloud-init-*.yml`, `scripts/registry-pull-path-health.sh`, `scripts/registry-restore-from-ghcr.sh`; each root must exist and the scan must visit at least one file per root; match is case-insensitive `iron-?proxy`.
 
