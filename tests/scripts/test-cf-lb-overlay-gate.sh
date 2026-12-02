@@ -1254,6 +1254,8 @@ ga_job_row "G4-2: continue-on-error on the audit gate" ga_pool_update 'b.replace
 # shellcheck disable=SC2016  # literal workflow text
 ga_job_row "G4-2: the audit input replaced by a constant" ga_pool_update 'b.replace("PREDISPATCH_AUDIT: ${{ inputs.predispatch_audit }}", "PREDISPATCH_AUDIT: knowledge-base/legal/audits/x.md", 1)' "env is {"
 # shellcheck disable=SC2016  # literal workflow text
+ga_job_row "G4-2: the gate env pins GITHUB_RUN_ATTEMPT (a re-run would read as attempt 1)" ga_pool_update 'b.replace("PREDISPATCH_AUDIT: ${{ inputs.predispatch_audit }}\n", "PREDISPATCH_AUDIT: ${{ inputs.predispatch_audit }}\n          GITHUB_RUN_ATTEMPT: \"1\"\n", 1)' "env is {"
+# shellcheck disable=SC2016  # literal workflow text
 ga_job_row "G4-2: the gate token dropped" ga_pool_update 'b.replace("          GH_TOKEN: ${{ github.token }}\n", "", 1)' "env is {"
 ga_job_row "job permissions removed" ga_pool_update 're.sub(r"    permissions:\n(      \w+: \w+\n)+", "", b, count=1)' "ga_pool_update keys are"
 ga_job_row "job permissions widened (issues: write)" ga_pool_update 'b.replace("      issues: read\n", "      issues: write\n", 1)' "ga_pool_update permissions is"

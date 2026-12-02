@@ -145,6 +145,12 @@ if grep -qE -- '--head( |$)( |$)|--head $' "$T/gh.log" 2>/dev/null || grep -q 'p
   fail=$((fail+1)); echo "FAIL: detached-without-flags queried gh pr list: $(cat "$T/gh.log")"
 else pass=$((pass+1)); fi
 assert_ship "a non-numeric --pr is a usage error" 2 "missing=usage" 1 --pr abc
+assert_ship "a --branch that looks like a flag (-x) is a usage error" 2 "missing=usage" 0 --branch -x
+# An attached checkout with a DIFFERENT --branch: the flag names the run, not the checked-out branch.
+FLOOR_MERGED_PR=777 FLOOR_HEAD_BRANCH=feat-y FLOOR_HEAD_PR=777 \
+  assert_ship "attached checkout + a different --branch resolves by --branch" 0 "status=pass" 0 --branch feat-y
+FLOOR_MERGED_PR=777 FLOOR_HEAD_BRANCH=feat-x FLOOR_HEAD_PR=777 \
+  assert_ship "attached checkout + a different --branch never falls back to the checked-out branch" 1 "missing=pr-merged" 0 --branch feat-y
 
 # --- ship close-out: the branch resolution block refuses a detached HEAD it cannot name ---
 # The block is extracted from the render spec and RUN (AC-5), so a doc edit that weakens it
@@ -176,18 +182,38 @@ assert_block() { # <label> <want-rc> <want-substring> <detached>
 assert_block "close-out block: detached HEAD, no headRefName -> named refusal" 2 "SOLEUR_SHIP_BRANCH_UNRESOLVED reason=detached-head-no-headRefName" 1
 HEAD_PR=777 HEAD_REF=feat-x assert_block "close-out block: detached HEAD resolves the PR's headRefName" 0 "BRANCH=feat-x" 1
 assert_block "close-out block: an attached checkout keeps its own branch (no gh needed)" 0 "BRANCH=feat-x" 0
-# Both SKILL.md BRANCH sites carry the detached guard right after the assignment (B-5: a
-# `-n` test alone fails open, since `--abbrev-ref` prints HEAD).
+# Both SKILL.md BRANCH sites are the canonical block, byte for byte (B-5: a `-n` test alone fails
+# open, since `--abbrev-ref` prints HEAD). Every `BRANCH=$(git rev-parse --abbrev-ref HEAD)` line in
+# SKILL.md must open such a block: a third, hand-rolled site reds here too.
 total=$((total+1))
 sites="$(grep -c '^BRANCH=$(git rev-parse --abbrev-ref HEAD)$' "$SHIP_MD" 2>/dev/null)"
-guarded="$(grep -A2 '^BRANCH=$(git rev-parse --abbrev-ref HEAD)$' "$SHIP_MD" 2>/dev/null \
-  | grep -c '^\[\[ \$BRANCH && \$BRANCH != HEAD \]\] || { echo SOLEUR_SHIP_BRANCH_UNRESOLVED; exit 2; }$')"
-if [[ "$sites" == 2 && "$guarded" == 2 ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL: ship SKILL.md BRANCH sites guarded: sites=$sites guarded=$guarded (want 2/2)"; fi
+same=0
+while IFS= read -r -d '' blk; do
+  [[ -n "$BRANCH_BLOCK" && "$blk" == "$BRANCH_BLOCK" ]] && same=$((same+1))
+done < <(awk '/^# resolve-ship-branch \(#13384\)/{f=1} f{b=b $0 "\n"} f&&/exit 2; }$/{printf "%s%c", substr(b, 1, length(b)-1), 0; b=""; f=0}' "$SHIP_MD" 2>/dev/null)
+if [[ "$sites" == 2 && "$same" == 2 ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL: ship SKILL.md BRANCH sites: sites=$sites canonical-blocks=$same (want 2/2)"; fi
+
+# Both close-out call sites name the run: `completion-floor.sh --phase ship --pr "$PR" --branch "$BRANCH"`.
+# Read from the call's region with HTML comments stripped (a commented-out call does not count),
+# exactly once per region, and the region holds no other completion-floor call.
+floor_calls() { # <file> <region-start ERE> <region-end ERE> -> "<canonical>/<all calls>"
+  local reg
+  reg="$(perl -0pe 's/<!--.*?-->//gs' "$1" 2>/dev/null | A="$2" Z="$3" awk '$0 ~ ENVIRON["A"] {f=1; print; next} f && $0 ~ ENVIRON["Z"] {exit} f')"
+  printf '%s/%s' \
+    "$(grep -oF 'bash "${CLAUDE_PLUGIN_ROOT}/scripts/completion-floor.sh" --phase ship --pr "$PR" --branch "$BRANCH"`' <<<"$reg" | grep -c .)" \
+    "$(grep -o 'completion-floor\.sh' <<<"$reg" | grep -c .)"
+}
+total=$((total+1))
+got="$(floor_calls "$SHIP_MD" '^\*\*Completion floor gate \(12527\):\*\*' '^$')"
+if [[ "$got" == 1/1 ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL: ship SKILL.md completion-floor gate passes --pr/--branch once (canonical/all=$got, want 1/1)"; fi
+total=$((total+1))
+got="$(floor_calls "$RENDER_MD" '^## Detached close-out \(#13384\)' '^## ')"
+if [[ "$got" == 1/1 ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL: pipeline-tally-render.md close-out passes --pr/--branch once (canonical/all=$got, want 1/1)"; fi
 
 # Anti-vacuity: the exact measured total, counted on entry to each assertion
 # helper (not by pass/fail) and reported by printf, never through the helpers
 # it backstops — a dropped row is a FATAL.
-MIN_ASSERTIONS=27
+MIN_ASSERTIONS=32
 if [[ "$total" -lt "$MIN_ASSERTIONS" ]]; then
   printf '[FATAL] vacuity floor: only %d of %d assertions ran — rows were dropped or the suite stopped early\n' "$total" "$MIN_ASSERTIONS" >&2
   exit 1

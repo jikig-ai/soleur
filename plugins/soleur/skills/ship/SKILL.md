@@ -1608,9 +1608,10 @@ The PreToolUse hook [`.claude/hooks/ship-unpushed-commits-gate.sh`](../../../../
 For headless or non-hooked contexts (CI workflows, direct shell invocations), run the equivalent check before `gh pr merge`:
 
 ```bash
+# resolve-ship-branch (#13384)
 BRANCH=$(git rev-parse --abbrev-ref HEAD)
-[[ $BRANCH && $BRANCH != HEAD ]] || BRANCH=$(gh pr view "$PR" --json headRefName -q .headRefName)
-[[ $BRANCH && $BRANCH != HEAD ]] || { echo SOLEUR_SHIP_BRANCH_UNRESOLVED; exit 2; }
+[[ -n "$BRANCH" && "$BRANCH" != HEAD ]] || BRANCH=$(gh pr view "$PR" --json headRefName --jq .headRefName 2>/dev/null)
+[[ -n "$BRANCH" && "$BRANCH" != HEAD ]] || { echo "SOLEUR_SHIP_BRANCH_UNRESOLVED reason=detached-head-no-headRefName pr=${PR:-}"; exit 2; }
 git fetch origin "$BRANCH" 2>/dev/null || true
 UNPUSHED=$(git rev-list "origin/${BRANCH}..HEAD" --count 2>/dev/null || echo 0)
 if [[ "$UNPUSHED" -gt 0 ]]; then
@@ -2237,9 +2238,10 @@ fetch_failures=0  # fetch outages counted separately so behind_exhausted is trut
 # run (up to ~50) plus queue wait, so 60 timed out on merging PRs: 90. A BACKSTOP
 # (early exits: MERGED, a failed required check, DIRTY). Re-derive if CI changes.
 MAX_POLL_MIN=90
+# resolve-ship-branch (#13384)
 BRANCH=$(git rev-parse --abbrev-ref HEAD)
-[[ $BRANCH && $BRANCH != HEAD ]] || BRANCH=$(gh pr view "$PR" --json headRefName -q .headRefName)
-[[ $BRANCH && $BRANCH != HEAD ]] || { echo SOLEUR_SHIP_BRANCH_UNRESOLVED; exit 2; }
+[[ -n "$BRANCH" && "$BRANCH" != HEAD ]] || BRANCH=$(gh pr view "$PR" --json headRefName --jq .headRefName 2>/dev/null)
+[[ -n "$BRANCH" && "$BRANCH" != HEAD ]] || { echo "SOLEUR_SHIP_BRANCH_UNRESOLVED reason=detached-head-no-headRefName pr=${PR:-}"; exit 2; }
 # Worktree precondition: the BEHIND auto-sync calls `git merge origin/main`
 # + `git push` which require a checked-out work tree. Bare-repo invocation
 # would silently corrupt state or fail mid-sync. soleur:ship always runs

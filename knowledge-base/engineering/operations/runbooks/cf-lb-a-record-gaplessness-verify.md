@@ -391,14 +391,14 @@ Two new purpose-scoped dispatch arms of `cf-lb-overlay.yml` cover UPDATE semanti
 
 The pre-dispatch file's shape, as the gate (`scripts/cf-lb-predispatch-audit-check.sh`, step "Pre-dispatch audit gate" of `ga_pool_update`) reads it:
 
-- **Path.** `knowledge-base/legal/audits/<YYYY-MM-DD>-clo-predispatch-<issue>.md`, or with a `-r<n>` suffix before `.md` for a second file on the same day (for example a re-dispatch after a rollback). Each path serves once: a path named by an earlier successful serve, or by a serve that is still queued or running, refuses. The path is in the run's title (`run-name`), which is what the gate reads in GitHub's run history.
+- **Path.** `knowledge-base/legal/audits/<YYYY-MM-DD>-clo-predispatch-<issue>.md`, or with a `-r<n>` suffix before `.md` for a second file on the same day (for example a re-dispatch after a rollback). Each path serves once: a path named by any earlier completed serve (whatever its conclusion), or by a serve that is still queued or running, refuses, and so does a re-run of a serve (`GITHUB_RUN_ATTEMPT` above 1, which keeps the run id); file a `-r<n>` copy for the next dispatch. The path is in the run's title (`run-name`), which is what the gate reads in GitHub's run history.
 - **Frontmatter**, each key at most once:
   - `read_utc: <YYYY-MM-DDTHH:MM:SSZ>`: the UTC time of the classification read in (b). Always required.
   - `external_counsel:` either `https://github.com/jikig-ai/soleur/issues/13350#issuecomment-<n>` or `declined-by-owner <YYYY-MM-DD>`. Required when any row is `arms-length`.
   - `finding_a: accepted-for-dispatch`, `finding_b: "accepted-for-dispatch; interim_cure: D28"` and `d39_read: <the read that closes the 2026-11-18 window>`: the (c)(2) acceptance. Required unless #13364 and #13365 are both closed, and refused when any row is `arms-length`. Quote the `finding_b` value: it contains `: `, which a plain YAML value cannot.
 - **Read.** One Markdown table row per account, for example `| <hash prefix> | <YYYY-MM> | owner |`. A row reading `unclassified` refuses, and a file with no classified row refuses.
 
-A refusal prints `predispatch_audit_refused reason=<word>` in the run log and the step summary.
+A refusal prints `predispatch_audit_refused reason=<word>` in the run log and the step summary. The `unclassified`, `product_blocker_open`, `reused` and `concurrent_serve` refusals also print a `next:` line naming the one action that clears them.
 
 ### Before dispatching `mode=serve`: the evidence the `relay bind probe (serve only)` step reads (#12167)
 

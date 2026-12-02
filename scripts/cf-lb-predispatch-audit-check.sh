@@ -12,7 +12,8 @@
 #   - the path is knowledge-base/legal/audits/<YYYY-MM-DD>-clo-predispatch-<n>[-r<n>].md (CTO B-8:
 #     `-r<n>` lets a rolled-back serve be re-dispatched the same day with a fresh file) and exists;
 #   - the filename date is today (UTC) and the frontmatter `read_utc:` is no more than 12 h old;
-#   - no table row carries `unclassified`, and at least one row carries a class;
+#   - no table row carries `unclassified`, and at least one account row (not a header or separator row)
+#     carries a class in its last cell;
 #   - any `arms-length` row needs frontmatter `external_counsel:` = a #13350 comment link or
 #     `declined-by-owner <YYYY-MM-DD>` (CLO L6(1));
 #   - findings A and B are dispositioned (CLO L6(2)): every FINDING_ISSUES issue is CLOSED, or the
@@ -20,17 +21,19 @@
 #     `finding_b: accepted-for-dispatch; interim_cure: D28` and a non-empty `d39_read:`;
 #   - every NO_BYPASS_ISSUES issue is CLOSED (CPO C1(a): #13389 session continuity is a product
 #     condition; no key in the file waives it);
-#   - no other cf-lb-overlay.yml run names this path in its title while queued/in progress
-#     (concurrent_serve) or after completing with conclusion success (reused), per CTO Q5. The
-#     current run must be in the list with the path in its own title (the run-name binding), or the
-#     list is not trusted.
+#   - this is the run's first attempt (a re-run keeps the run id, so it is refused as reused), and no
+#     other cf-lb-overlay.yml run names this path in its title while queued/in progress
+#     (concurrent_serve) or after completing with any conclusion (reused), per CTO Q5: a path serves
+#     once, and a refused or failed serve spends it too. The current run must be in the list with the
+#     path in its own title (the run-name binding), or the list is not trusted.
 #
 # The gate checks the file's FORM, not the truth of what it says (CLO L6): provenance of each class,
 # the query's shape and the soundness of an acceptance stay the CLO agent's attestation in the file.
 # Every unreadable or missing input refuses. Each refusal prints
 # `predispatch_audit_refused reason=<word>` to stderr and the step summary.
 #
-# Env: PREDISPATCH_AUDIT (the input), GITHUB_REF, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_WORKSPACE,
+# Env: PREDISPATCH_AUDIT (the input), GITHUB_REF, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT (a
+# runner default, like GITHUB_RUN_ID; the step env does not set it), GITHUB_WORKSPACE,
 # GH_TOKEN (the job token: issues: read, actions: read), GITHUB_STEP_SUMMARY (optional),
 # NOW_EPOCH (optional; default `date -u +%s` — injected by the tests so no fixture reads the clock).
 # Tests: scripts/cf-lb-predispatch-audit-check.test.sh.
@@ -76,6 +79,10 @@ repo="${GITHUB_REPOSITORY:-}"
 [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || refuse no_repository "GITHUB_REPOSITORY is unset or malformed"
 run_id="${GITHUB_RUN_ID:-}"
 [[ "$run_id" =~ ^[1-9][0-9]*$ ]] || refuse no_run_id "GITHUB_RUN_ID is unset or not a number"
+run_attempt="${GITHUB_RUN_ATTEMPT:-}"
+[[ "$run_attempt" =~ ^[1-9][0-9]*$ ]] || refuse no_run_attempt "GITHUB_RUN_ATTEMPT is unset or not a number"
+# A re-run keeps the run id, so the run-history read below (which excludes this run id) would pass it again.
+[[ "$run_attempt" == 1 ]] || refuse reused "this is attempt $run_attempt of run $run_id; its first attempt already named the audit. next: file a fresh audit (-r<n>) and dispatch a new run, not a re-run"
 ws="${GITHUB_WORKSPACE:-}"
 [[ "$ws" == /* && -d "$ws" ]] || refuse no_workspace "GITHUB_WORKSPACE is not an absolute directory"
 now="${NOW_EPOCH:-$(date -u +%s)}"
@@ -137,14 +144,24 @@ read_epoch="$(date -u -d "$read_utc" +%s 2>/dev/null)" || read_epoch=""
 (( now - read_epoch <= MAX_READ_AGE_S )) || refuse read_stale "read_utc $read_utc is more than 12 h old"
 
 # --- the classification read --------------------------------------------------------------------------
+# A separator row is pipes, colons, dashes and blanks only; a header row is the row right above one.
+is_sep_row() { local r="${1//[|:[:space:]-]/}"; [[ -z "$r" && "$1" == *-* ]]; }
+CLASS_RE="^(owner|owner'?s[[:space:]]+alias|alias|team[-[:space:]]member|arm'?s[-[:space:]]+length)$"
 has_arms=0
 n_classified=0
 for ((i = fm_end + 1; i < ${#lines[@]}; i++)); do
   row="${lines[i],,}"
   [[ "$row" =~ ^[[:space:]]*\| ]] || continue
-  [[ "$row" != *unclassified* ]] || refuse unclassified "a row reads unclassified: the owner has not classified every account"
+  # Any pipe row, header included, that reads unclassified or arms-length counts against the dispatch (fail-closed).
+  [[ "$row" != *unclassified* ]] || refuse unclassified "a row reads unclassified: the owner has not classified every account. next: the owner classifies each such account, then the CLO agent files a fresh audit with a new read"
   if [[ "$row" =~ arm\'?s[-[:space:]]+length ]]; then has_arms=1; fi
-  if [[ "$row" =~ owner|alias|team[-[:space:]]member|arm\'?s[-[:space:]]+length ]]; then n_classified=$((n_classified + 1)); fi
+  is_sep_row "$row" && continue
+  next_row="${lines[i + 1]:-}"
+  [[ "$next_row" =~ ^[[:space:]]*\| ]] && is_sep_row "$next_row" && continue
+  # The last cell: drop trailing blanks and one closing pipe, then keep what follows the last pipe.
+  cell="${row%"${row##*[![:space:]]}"}"; cell="${cell%|}"; cell="${cell##*|}"
+  cell="${cell//\`/}"; cell="${cell#"${cell%%[![:space:]]*}"}"; cell="${cell%"${cell##*[![:space:]]}"}"
+  if [[ "$cell" =~ $CLASS_RE ]]; then n_classified=$((n_classified + 1)); fi
 done
 (( n_classified > 0 )) || refuse no_read_rows "$audit has no classified account row"
 
@@ -191,7 +208,7 @@ fi
 
 for n in "${NO_BYPASS_ISSUES[@]}"; do
   issue_state "$n"
-  [[ "$ISSUE_STATE" == CLOSED ]] || refuse product_blocker_open "#$n is open; it is a product condition and no key in the audit file waives it"
+  [[ "$ISSUE_STATE" == CLOSED ]] || refuse product_blocker_open "#$n is open; it is a product condition and no key in the audit file waives it. next: merge the #$n fix and close it, then dispatch with a fresh audit (-r<n>)"
 done
 
 # --- single use: GitHub's own run history ---------------------------------------------------------------
@@ -211,13 +228,13 @@ verdict="$(jq -r --arg p "$audit" --argjson self "$run_id" --argjson lim "$RUN_L
     | if ($me | length) != 1 then "self_absent"
       elif (($me[0].displayTitle // "") | contains($p)) | not then "self_title"
       elif any($m[]; .status != "completed") then "concurrent"
-      elif any($m[]; .conclusion == "success") then "reused"
+      elif ($m | length) > 0 then "reused"
       else "clear" end
   end' <<<"$runs" 2>/dev/null)" || verdict="unparseable"
 case "$verdict" in
   clear) ;;
-  concurrent) refuse concurrent_serve "another cf-lb-overlay.yml run naming $audit is queued or in progress" ;;
-  reused) refuse reused "$audit was named by an earlier successful serve; file a fresh audit (-r<n>)" ;;
+  concurrent) refuse concurrent_serve "another cf-lb-overlay.yml run naming $audit is queued or in progress. next: let that run finish or cancel it, then file a fresh audit (-r<n>) and dispatch anew" ;;
+  reused) refuse reused "$audit was named by an earlier completed serve (any conclusion). next: file a fresh audit (-r<n>) and dispatch anew" ;;
   self_title) refuse run_name_unbound "this run's title does not carry $audit, so the reuse read cannot be trusted" ;;
   *) refuse run_list_unreadable "the run list is ${verdict:-empty}" ;;
 esac

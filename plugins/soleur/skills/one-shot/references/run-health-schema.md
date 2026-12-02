@@ -39,11 +39,12 @@ Before sealing, resolve `RUN_DIR`. `cleanup-merged` moves a merged worktree's `.
 # resolve-run-dir (#13384): the worktree copy may have been relocated to the shared root.
 if [[ ! -d "$RUN_DIR" ]]; then
   RUNS_ROOT="$( (source "${CLAUDE_PLUGIN_ROOT}/scripts/lib/session-state.sh" >/dev/null 2>&1 && _session_state_root) 2>/dev/null)/runs"
-  if [[ -d "$RUNS_ROOT/${RUN_DIR##*/}" ]]; then RUN_DIR="$RUNS_ROOT/${RUN_DIR##*/}"; else echo "RUN_HEALTH_LEDGER_MISSING run_dir=$RUN_DIR runs_root=$RUNS_ROOT"; fi
+  RUN_NAME="$RUN_DIR"; while [[ "$RUN_NAME" == */ ]]; do RUN_NAME="${RUN_NAME%/}"; done; RUN_NAME="${RUN_NAME##*/}"
+  if [[ -n "$RUN_NAME" && "$RUN_NAME" != . && "$RUN_NAME" != .. && -d "$RUNS_ROOT/$RUN_NAME" ]]; then RUN_DIR="$RUNS_ROOT/$RUN_NAME"; else echo "RUN_HEALTH_LEDGER_MISSING run_dir=$RUN_DIR runs_root=$RUNS_ROOT"; fi
 fi
 ```
 
-On `RUN_HEALTH_LEDGER_MISSING`, do not seal (the helper would start a fresh ledger in an empty directory). Report the line in the run summary instead. The lookup is by the exact run name. A copy moved as `<name>-dup-<N>` (a name already taken at the shared root) is not guessed at. Set `RUN_HEALTH_STATUS` to `completed` only when the completion promise is true, to `budget-capped` on a tally stop, and to `failed` on every other return.
+On `RUN_HEALTH_LEDGER_MISSING`, do not seal (the helper would start a fresh ledger in an empty directory). Report the line in the run summary instead. The lookup is by the exact run name: trailing `/` characters are dropped, and a `RUN_DIR` whose last component is empty, `.` or `..` names no run, so it reports `RUN_HEALTH_LEDGER_MISSING` instead of resolving to the shared root itself. A copy moved as `<name>-dup-<N>` (a name already taken at the shared root) is not guessed at. Set `RUN_HEALTH_STATUS` to `completed` only when the completion promise is true, to `budget-capped` on a tally stop, and to `failed` on every other return.
 
 ```bash
 SESSION_STATE="knowledge-base/project/specs/<branch>/session-state.md"

@@ -3453,12 +3453,14 @@ sweep_orphan_scratch_dirs() {
 # A run-health ledger (`.soleur/runs/<run>/run_health.json`) lives in the feature worktree as
 # gitignored state, and ship's close-out seals it from a DETACHED origin/main worktree — so a
 # cleanup run in another session can reap the merged worktree before the seal (PR #13348). Before
-# any worktree is removed, every `.soleur/runs/*` directory in it moves to ONE shared root,
+# `cleanup-merged` removes a worktree, every `.soleur/runs/*` directory in it moves to ONE shared root,
 # `$(_session_state_root)/$RUN_LEDGER_SHARED_SUBDIR` (= <git-common-dir>/soleur-session-state/runs,
 # or $SOLEUR_SESSION_STATE_ROOT/runs). Ship's ledger lookup and the one-shot seal step read the
 # same path (run-health-schema.md, `resolve-run-dir`). Sealed and unsealed ledgers both move: a
 # run that died before sealing must not block the worktree forever. Pruning old ledgers at the
-# shared root is not done here (#13398).
+# shared root is not done here (#13398). Scope: only `cleanup-merged` relocates. The interactive
+# `cleanup` (cleanup_worktrees) and the orphan-dir sweeps remove worktrees WITHOUT this step; those
+# paths are a tracked follow-up, not covered by Guard 3.
 RUN_LEDGER_SHARED_SUBDIR="runs"
 
 # _run_ledger_shared_root — prints the shared runs dir, or returns 1 when it cannot be trusted:
@@ -3481,12 +3483,65 @@ _run_ledger_shared_root() {
 # would pin every later worktree, since one-shot's seat-liveness dir is `${RUN_ID:-default}`).
 # The no-clobber idiom is tmp-classify.sh's: pick the name with a `-e || -L` loop, `mv -n`, then
 # REQUIRE the source gone and the destination present, because `mv -n` exits 0 when it skips.
-# `mv` handles a cross-filesystem move. Returns 1 with the reason in RUN_LEDGER_WHY on any
-# failure; the caller must then keep the worktree.
+# `-T` stops a destination directory that appears after the name pick from swallowing the ledger
+# as <dest>/<name>. A cross-filesystem move never writes the final name directly: see
+# _run_ledger_move. A symlinked `.soleur` or `.soleur/runs` refuses: the ledgers would be read from
+# (and deleted at) whatever the link names, outside the worktree. Returns 1 with the reason in
+# RUN_LEDGER_WHY on any failure; the caller must then keep the worktree.
 RUN_LEDGER_WHY=""
+
+# _run_ledger_same_fs <a> <b> — 0 when both paths are on one filesystem (a rename(2) is atomic).
+# Unreadable device numbers answer "no", which takes the copy path: slower, never unsafe.
+_run_ledger_same_fs() {
+  local da db
+  da="$(stat -c %d -- "$1" 2>/dev/null)" && db="$(stat -c %d -- "$2" 2>/dev/null)" && [[ -n "$da" && "$da" == "$db" ]]
+}
+
+# _run_ledger_rename <src> <dest> — a no-clobber rename that never nests <src> inside a <dest> directory
+# that appeared after the caller's existence check. GNU mv has -T for this; BSD/macOS mv does not, so
+# there the rename is plain `mv -n` followed by a refusal when the source landed at <dest>/<basename>.
+_run_ledger_rename() {
+  local src="$1" dest="$2"
+  if mv --version 2>/dev/null | grep -q 'GNU'; then
+    mv -n -T -- "$src" "$dest" 2>/dev/null
+    return
+  fi
+  mv -n -- "$src" "$dest" 2>/dev/null || return 1
+  [[ ! -e "$dest/${src##*/}" && ! -L "$dest/${src##*/}" ]]
+}
+
+# _run_ledger_move <src> <dest> <dest-root> <name> — 0 only when <dest> holds the ledger and <src>
+# is gone. Same filesystem: one no-clobber rename (`_run_ledger_rename`). Across filesystems `mv` would copy straight
+# into <dest>, so an interrupted move would leave a partial ledger at the final name. Instead copy
+# to <dest-root>/.<name>.partial-<pid>, rename that into place (same filesystem, `_run_ledger_rename`), then drop
+# the source; on any failure the partial copy is removed and the source is left as it was.
+_run_ledger_move() {
+  local src="$1" dest="$2" dest_root="$3" name="$4" partial
+  if _run_ledger_same_fs "$src" "$dest_root"; then
+    _run_ledger_rename "$src" "$dest" || return 1
+    [[ ! -e "$src" && ! -L "$src" && -d "$dest" && ! -L "$dest" ]]
+    return
+  fi
+  partial="$dest_root/.$name.partial-$$"
+  [[ ! -e "$partial" && ! -L "$partial" ]] || return 1
+  if cp -a -- "$src" "$partial" 2>/dev/null && _run_ledger_rename "$partial" "$dest" \
+     && [[ ! -e "$partial" && ! -L "$partial" && -d "$dest" && ! -L "$dest" ]]; then
+    # The ledger is in place; a source that will not go away keeps the worktree (caller refuses).
+    rm -rf -- "$src" 2>/dev/null
+    [[ ! -e "$src" && ! -L "$src" ]]
+    return
+  fi
+  rm -rf -- "$partial" 2>/dev/null
+  return 1
+}
+
 _relocate_run_ledgers() {
   local wt="$1" src_root dest_root src name dest n
   RUN_LEDGER_WHY=""
+  if [[ -L "$wt/.soleur" || -L "$wt/.soleur/runs" ]]; then
+    RUN_LEDGER_WHY="$wt/.soleur or $wt/.soleur/runs is a symlink; not following it"
+    return 1
+  fi
   src_root="$wt/.soleur/runs"
   [[ -d "$src_root" ]] || return 0
   local -a runs=()
@@ -3508,7 +3563,7 @@ _relocate_run_ledgers() {
     while [[ -e "$dest" || -L "$dest" ]]; do
       n=$((n + 1)); dest="$dest_root/$name-dup-$n"
     done
-    if ! mv -n -- "$src" "$dest" 2>/dev/null || [[ -e "$src" || ! -e "$dest" ]]; then
+    if ! _run_ledger_move "$src" "$dest" "$dest_root" "$name"; then
       RUN_LEDGER_WHY="move of $name to $dest failed or was not verified"
       return 1
     fi

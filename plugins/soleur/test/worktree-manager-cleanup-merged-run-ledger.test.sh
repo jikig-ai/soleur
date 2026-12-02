@@ -197,7 +197,7 @@ m_first_only() {
 }
 # M4 — allow overwrite: no -dup-N search, `mv -f` onto the existing name.
 m_overwrite() {
-  perl -0pi -e 's/while \[\[ -e "\$dest" \|\| -L "\$dest" \]\]; do/while false; do/; s/mv -n -- "\$src" "\$dest"/mv -f -- "\$src" "\$dest"/' "$1"
+  perl -0pi -e 's/while \[\[ -e "\$dest" \|\| -L "\$dest" \]\]; do/while false; do/; s/mv -n -T -- "\$src" "\$dest"/mv -f -T -- "\$src" "\$dest"/' "$1"
 }
 # M5 — on a failed move, still remove the worktree.
 m_remove_anyway() {
@@ -407,6 +407,35 @@ else
   else
     fail "S2: a missing ledger was not named (got: $S_OUT)"
   fi
+  # A trailing slash still names the run; a RUN_DIR whose last component is empty, `.` or `..`
+  # names no run and must never resolve to the shared root itself (or its parent).
+  S_OUT="$(cd "$S_CWD" && env SOLEUR_SESSION_STATE_ROOT="$L1/state" CLAUDE_PLUGIN_ROOT="$REPO_ROOT/plugins/soleur" \
+      RUN_DIR=".soleur/runs/run-open/" bash -c "$SEAL_BLOCK"$'\nprintf "RESOLVED=%s\\n" "$RUN_DIR"' 2>&1)"
+  if grep -qxF "RESOLVED=$L1/state/runs/run-open" <<<"$S_OUT"; then
+    pass "S4: a RUN_DIR with a trailing slash resolves to the run, not the shared root"
+  else
+    fail "S4: trailing-slash RUN_DIR (got: $(tail -1 <<<"$S_OUT"))"
+  fi
+  for rd in "" "nope/." "nope/.." ".soleur/runs/run-open//"; do
+    S_OUT="$(cd "$S_CWD" && env SOLEUR_SESSION_STATE_ROOT="$L1/state" CLAUDE_PLUGIN_ROOT="$REPO_ROOT/plugins/soleur" \
+        RUN_DIR="$rd" bash -c "$SEAL_BLOCK"$'\nprintf "RESOLVED=%s\\n" "$RUN_DIR"' 2>&1)"
+    res="$(sed -n 's/^RESOLVED=//p' <<<"$S_OUT")"
+    case "$rd" in
+      *run-open//) want="$L1/state/runs/run-open" ;;
+      *) want="" ;;
+    esac
+    s5_ok=0
+    if [[ -n "$want" ]]; then
+      [[ "$res" == "$want" ]] && s5_ok=1
+    elif [[ "$res" == "$rd" ]] && grep -q '^RUN_HEALTH_LEDGER_MISSING ' <<<"$S_OUT"; then
+      s5_ok=1
+    fi
+    if [[ "$s5_ok" == 1 ]]; then
+      pass "S5: RUN_DIR '${rd:-<empty>}' -> ${want:-RUN_HEALTH_LEDGER_MISSING, left as given}"
+    else
+      fail "S5: RUN_DIR '${rd:-<empty>}' resolved to '$res' (out: $S_OUT)"
+    fi
+  done
   # Mutation row 6: the seal reads only the worktree-relative RUN_DIR.
   S_MUT="$(sed 's/^if \[\[ ! -d "\$RUN_DIR" \]\]; then$/if false; then/' <<<"$SEAL_BLOCK")"
   if [[ "$S_MUT" == "$SEAL_BLOCK" ]]; then
@@ -420,6 +449,132 @@ else
       pass "S3 (mutant 6): a worktree-relative-only seal step finds no ledger (killed)"
     fi
   fi
+fi
+
+# ===========================================================================================
+# U — unit rows over the relocation functions, extracted from worktree-manager.sh and run in a
+# clean `bash -c` (no reap fixture needed): every refusal arm of _run_ledger_shared_root, the
+# symlinked `.soleur` / `.soleur/runs` refusal, and the cross-filesystem copy-then-rename path
+# (forced by overriding _run_ledger_same_fs, since a fixture cannot count on two filesystems).
+# ===========================================================================================
+echo "U. relocation functions in isolation"
+fn_src() { # <function> <file> — the function's text, `name() {` through the first `}` at column 0
+  awk -v f="$1" 'index($0, f "() {") == 1 {p=1} p {print} p && /^}$/ {exit}' "$2"
+}
+U_FNS="$(grep -E '^RUN_LEDGER_SHARED_SUBDIR=' "$SCRIPT")"
+for _f in _run_ledger_shared_root _run_ledger_same_fs _run_ledger_rename _run_ledger_move _relocate_run_ledgers; do
+  U_FNS+=$'\n'"$(fn_src "$_f" "$SCRIPT")"
+done
+SS_ROOT_FN="$(fn_src _session_state_root "$REPO_ROOT/plugins/soleur/scripts/lib/session-state.sh")"
+[[ -n "$SS_ROOT_FN" ]] || { printf 'FATAL: _session_state_root not found in session-state.sh\n' >&2; exit 2; }
+U="$TMP/u"
+assert_fixture_dir "$U"
+mkdir -p "$U/nogit" "$U/abs" || { printf 'FATAL: mkdir failed\n' >&2; exit 2; }
+U_OUT=""; U_RC=0
+u_run() { # <cwd> <bash after the definitions> [VAR=value ...]
+  local cwd="$1" body="$2"; shift 2
+  U_OUT="$(cd "$cwd" && env -u SOLEUR_SESSION_STATE_ROOT GIT_CEILING_DIRECTORIES="$U" "$@" \
+    bash -c "_SS_LIB_MISSING=false"$'\n'"$SS_ROOT_FN"$'\n'"$U_FNS"$'\n'"$body" 2>&1)"; U_RC=$?
+}
+root_refused() { # <label> <cwd> <bash prelude> [VAR=value ...]
+  local label="$1" cwd="$2" pre="$3"; shift 3
+  u_run "$cwd" "$pre"$'\n''_run_ledger_shared_root' "$@"
+  if [[ "$U_RC" -eq 1 && -z "$U_OUT" ]]; then pass "$label: refused (rc 1, nothing printed)"
+  else fail "$label: not refused (rc=$U_RC out=$U_OUT)"; fi
+}
+u_run "$U/nogit" '_run_ledger_shared_root' SOLEUR_SESSION_STATE_ROOT="$U/abs"
+if [[ "$U_RC" -eq 0 && "$U_OUT" == "$U/abs/runs" ]]; then
+  pass "U1: must-PASS — an absolute root prints <root>/runs"
+else
+  fail "U1: an absolute root did not resolve (rc=$U_RC out=$U_OUT)"
+fi
+root_refused "U2: the session-state library is missing" "$U/nogit" '_SS_LIB_MISSING=true' SOLEUR_SESSION_STATE_ROOT="$U/abs"
+root_refused "U3: _session_state_root is not defined" "$U/nogit" 'unset -f _session_state_root' SOLEUR_SESSION_STATE_ROOT="$U/abs"
+# Harness check for U4: outside any repository the real helper falls back to its /tmp orphan path.
+u_run "$U/nogit" '_session_state_root'
+if [[ "$U_OUT" == /tmp/soleur-session-state-orphan ]]; then
+  pass "U4-harness: outside a repository _session_state_root prints the /tmp orphan path"
+else
+  fail "U4-harness: the orphan fallback was not reached (got: $U_OUT) — U4 would be vacuous"
+fi
+root_refused "U4: the /tmp orphan fallback (no git-common-dir)" "$U/nogit" ':'
+root_refused "U5: a relative SOLEUR_SESSION_STATE_ROOT" "$U/nogit" ':' SOLEUR_SESSION_STATE_ROOT=rel/state
+root_refused "U6: an empty root (a failed cd -P)" "$U/nogit" '_session_state_root() { return 0; }'
+
+# u_wt <name> — a worktree-shaped dir holding one ledger; prints its path.
+u_wt() {
+  local w="$U/$1"
+  assert_fixture_dir "$w"
+  put_ledger "$w" run-u false
+  printf '%s' "$w"
+}
+relocate_body='_relocate_run_ledgers "$WT"; rc=$?; printf "WHY=%s\n" "$RUN_LEDGER_WHY"; exit "$rc"'
+W="$(u_wt lib-missing)"; digest "$W/.soleur/runs/run-u" > "$U/lm.dg"
+u_run "$U/nogit" '_SS_LIB_MISSING=true'$'\n'"$relocate_body" WT="$W" SOLEUR_SESSION_STATE_ROOT="$U/abs"
+if [[ "$U_RC" -eq 1 && "$U_OUT" == *"WHY=shared root unavailable"* && "$(digest "$W/.soleur/runs/run-u")" == "$(cat "$U/lm.dg")" ]]; then
+  pass "U7: with the library missing the ledger stays in the worktree and the reason is set"
+else
+  fail "U7: library-missing relocation (rc=$U_RC out=$U_OUT)"
+fi
+
+# Symlinked .soleur / .soleur/runs: the target is outside the worktree and must not be touched.
+for which in dot-soleur runs; do
+  T="$U/target-$which"; W="$U/wt-link-$which"
+  assert_fixture_dir "$T"; assert_fixture_dir "$W"
+  put_ledger "$T" run-t false
+  mkdir -p "$W" || { printf 'FATAL: mkdir failed\n' >&2; exit 2; }
+  if [[ "$which" == dot-soleur ]]; then
+    ln -s "$T/.soleur" "$W/.soleur"
+  else
+    mkdir -p "$W/.soleur" && ln -s "$T/.soleur/runs" "$W/.soleur/runs"
+  fi
+  digest "$T/.soleur/runs/run-t" > "$U/$which.dg"
+  u_run "$U/nogit" "$relocate_body" WT="$W" SOLEUR_SESSION_STATE_ROOT="$U/abs-$which"
+  if [[ "$U_RC" -eq 1 && "$U_OUT" == *"WHY="*symlink* && "$(digest "$T/.soleur/runs/run-t")" == "$(cat "$U/$which.dg")" \
+        && ! -e "$U/abs-$which/runs/run-t" ]]; then
+    pass "U8 ($which): a symlinked ${which/dot-soleur/.soleur} refuses and the link target is untouched"
+  else
+    fail "U8 ($which): a symlinked ${which/dot-soleur/.soleur} was followed (rc=$U_RC out=$U_OUT)"
+  fi
+done
+
+# Cross-filesystem: copy to <root>/.<name>.partial-<pid>, rename into place, then drop the source.
+XFS='_run_ledger_same_fs() { return 1; }'
+CP_LOG='cp() { printf "cp %s\n" "$*" | command tee -a -- "$CPLOG" >/dev/null; command cp "$@"; }'
+W="$(u_wt xfs-ok)"; digest "$W/.soleur/runs/run-u" > "$U/xok.dg"; : > "$U/xok.cplog"
+u_run "$U/nogit" "$XFS"$'\n'"$CP_LOG"$'\n'"$relocate_body" WT="$W" SOLEUR_SESSION_STATE_ROOT="$U/xok" CPLOG="$U/xok.cplog"
+if [[ "$U_RC" -eq 0 && -s "$U/xok.cplog" && "$(digest "$U/xok/runs/run-u")" == "$(cat "$U/xok.dg")" \
+      && ! -e "$W/.soleur/runs/run-u" ]] && ! compgen -G "$U/xok/runs/.*partial*" >/dev/null; then
+  pass "U9: a cross-filesystem move copies, renames into place byte-identical, drops the source, leaves no partial"
+else
+  fail "U9: cross-filesystem move (rc=$U_RC out=$U_OUT cp=$(cat "$U/xok.cplog"))"
+fi
+if grep -qE "cp .*-- .*/run-u $U/xok/runs/\.run-u\.partial-[0-9]+$" "$U/xok.cplog"; then
+  pass "U10: the copy lands at <root>/.<name>.partial-<pid>, never at the final name"
+else
+  fail "U10: the copy did not target a .<name>.partial-<pid> path ($(cat "$U/xok.cplog"))"
+fi
+# A copy that dies part-way (some files written, then a failure) leaves nothing behind but the source.
+for arm in cp mv; do
+  W="$(u_wt "xfs-fail-$arm")"; digest "$W/.soleur/runs/run-u" > "$U/xf-$arm.dg"
+  if [[ "$arm" == cp ]]; then brk='cp() { command cp "$@"; return 1; }'; else brk='mv() { return 1; }'; fi
+  u_run "$U/nogit" "$XFS"$'\n'"$brk"$'\n'"$relocate_body" WT="$W" SOLEUR_SESSION_STATE_ROOT="$U/xf-$arm"
+  if [[ "$U_RC" -eq 1 && "$(digest "$W/.soleur/runs/run-u")" == "$(cat "$U/xf-$arm.dg")" && ! -e "$U/xf-$arm/runs/run-u" ]] \
+     && ! compgen -G "$U/xf-$arm/runs/.*partial*" >/dev/null; then
+    pass "U11 ($arm fails): the partial copy is removed, the source is intact, the call refuses"
+  else
+    fail "U11 ($arm fails): rc=$U_RC partial=$(compgen -G "$U/xf-$arm/runs/.*partial*") out=$U_OUT"
+  fi
+done
+# -T: a destination directory that appears between the name pick and the move must not swallow the
+# ledger as <dest>/<name> (plain `mv src dir` would move INTO it and the checks would pass).
+W="$(u_wt race)"; digest "$W/.soleur/runs/run-u" > "$U/race.dg"
+RACE='mv() { local a; for a in "$@"; do :; done; mkdir -p -- "$a"; command mv "$@"; }'
+u_run "$U/nogit" "$RACE"$'\n'"$relocate_body" WT="$W" SOLEUR_SESSION_STATE_ROOT="$U/race"
+if [[ "$U_RC" -eq 1 && "$(digest "$W/.soleur/runs/run-u")" == "$(cat "$U/race.dg")" && ! -e "$U/race/runs/run-u/run-u" ]]; then
+  pass "U12: a destination created in the race window refuses (mv -T), the ledger is not nested inside it"
+else
+  fail "U12: a raced destination swallowed the ledger (rc=$U_RC nested=$([[ -e "$U/race/runs/run-u/run-u" ]] && echo yes))"
 fi
 
 # ===========================================================================================

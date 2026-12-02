@@ -100,11 +100,11 @@ ROW_ARMS='| 0f9e8d | 2026-09 | arms-length |'
 COUNSEL='external_counsel: https://github.com/jikig-ai/soleur/issues/13350#issuecomment-7000001'
 
 # runs: the current run (in progress, its own title carries the path), another path's success, and a
-# failed serve with this path (a failed serve leaves the path reusable).
+# failed serve of another path. Any completed run naming THIS path spends it (reused), whatever its conclusion.
 runs_json() { # <extra json objects, comma-led or empty>
   printf '[{"databaseId":%s,"displayTitle":"CF LB overlay ga-pool-update serve %s","status":"in_progress","conclusion":""},' "$RUN_ID" "$P_OK"
   printf '{"databaseId":8001,"displayTitle":"CF LB overlay ga-pool-update serve knowledge-base/legal/audits/%s-clo-predispatch-13351-r1.md","status":"completed","conclusion":"success"},' "$TODAY"
-  printf '{"databaseId":8002,"displayTitle":"CF LB overlay ga-pool-update serve %s","status":"completed","conclusion":"failure"},' "$P_OK"
+  printf '{"databaseId":8002,"displayTitle":"CF LB overlay ga-pool-update serve knowledge-base/legal/audits/%s-clo-predispatch-13351-r3.md","status":"completed","conclusion":"failure"},' "$TODAY"
   printf '{"databaseId":8003,"displayTitle":"CF LB overlay ga-pool-update","status":"completed","conclusion":"success"}%s]' "${1:-}"
 }
 
@@ -124,7 +124,7 @@ OUT=""; RC=0
 gate_run() {
   : > "$TMP/sum"
   OUT="$(env PATH="$STUB/bin:$PATH" STUB="$STUB" STUB_TOKEN="$TOK" STUB_REPO="$REPO" STUB_YDAY="$YDAY" \
-    GH_TOKEN="$TOK" GITHUB_REF=refs/heads/main GITHUB_REPOSITORY="$REPO" GITHUB_RUN_ID="$RUN_ID" \
+    GH_TOKEN="$TOK" GITHUB_REF=refs/heads/main GITHUB_REPOSITORY="$REPO" GITHUB_RUN_ID="$RUN_ID" GITHUB_RUN_ATTEMPT=1 \
     GITHUB_WORKSPACE="$WS" GITHUB_STEP_SUMMARY="$TMP/sum" NOW_EPOCH="$NOW" PREDISPATCH_AUDIT="$P_OK" \
     "$@" bash "$GATE" 2>&1)"; RC=$?
 }
@@ -133,7 +133,10 @@ refuse_row() {
   local label="$1" reason="$2"; shift 2
   gate_run "$@"
   local re="predispatch_audit_refused reason=${reason}( |$)"
-  if [[ "$RC" -eq 1 ]] && grep -qE "$re" <<<"$OUT" && grep -qE "$re" "$TMP/sum" && [[ ! -e "$STUB/bad" ]]; then
+  local want_next=0
+  case "$reason" in unclassified | product_blocker_open | reused | concurrent_serve) want_next=1 ;; esac
+  if [[ "$RC" -eq 1 ]] && grep -qE "$re" <<<"$OUT" && grep -qE "$re" "$TMP/sum" && [[ ! -e "$STUB/bad" ]] \
+     && { (( ! want_next )) || grep -qE "${re}.* next: [^ ]" "$TMP/sum"; }; then
     ok "$label (reason=$reason)" 0 0
   else
     echo "  rc=$RC bad=$(cat "$STUB/bad" 2>/dev/null) out=$(head -c 600 <<<"$OUT")"
@@ -216,6 +219,17 @@ refuse_row "G4-6: #13364 open and no finding_b key" finding_b_open
 reset_stub; runs_json ',{"databaseId":8100,"displayTitle":"CF LB overlay ga-pool-update serve '"$P_OK"'","status":"completed","conclusion":"success"}' > "$STUB/runs.json"
 write_audit "$P_OK" "$AUD_OK"
 refuse_row "G4-7: the path in a prior successful serve run" reused
+for concl in failure cancelled skipped timed_out startup_failure ""; do
+  reset_stub; runs_json ',{"databaseId":8102,"displayTitle":"CF LB overlay ga-pool-update serve '"$P_OK"'","status":"completed","conclusion":"'"$concl"'"}' > "$STUB/runs.json"
+  refuse_row "G4-7c: the path in a prior completed serve run (conclusion '${concl:-<empty>}')" reused
+done
+# A re-run keeps the run id, so the self-exclusion would pass it: any attempt after the first refuses.
+reset_stub
+refuse_row "G4-7d: a re-run (attempt 2) of this run" reused GITHUB_RUN_ATTEMPT=2
+refuse_row "G4-7d: a re-run (attempt 10) of this run" reused GITHUB_RUN_ATTEMPT=10
+for ba in "" 0 01 1a " 1" -1; do
+  refuse_row "run attempt '${ba:-<empty>}' is unreadable" no_run_attempt GITHUB_RUN_ATTEMPT="$ba"
+done
 for st in queued in_progress waiting pending requested; do
   reset_stub; runs_json ',{"databaseId":8101,"displayTitle":"CF LB overlay ga-pool-update serve '"$P_OK"'","status":"'"$st"'","conclusion":""}' > "$STUB/runs.json"
   refuse_row "G4-7b: the path in a $st serve run" concurrent_serve
@@ -283,6 +297,37 @@ reset_stub; write_audit "$P_OK" "${FM_OK}
 No table here.
 "
 refuse_row "no classified read row" no_read_rows
+# Header and separator rows are not account rows, and the class is read from the LAST cell only.
+TBL_HEAD='| hash prefix | created | owner |
+|---|---|---|'
+reset_stub; write_audit "$P_OK" "${FM_OK}
+${TBL_HEAD}
+"
+refuse_row "a table with only a header row (whose last header cell is a class word)" no_read_rows
+reset_stub; write_audit "$P_OK" "${FM_OK}
+${TBL_HEAD}
+| owner1 | 2026-05 | pending |
+"
+refuse_row "a class word outside the last cell does not classify the row" no_read_rows
+reset_stub; write_audit "$P_OK" "${FM_OK}
+| hash prefix | created | class |
+| :--- | :---: | ---: |
+| a1b2c3 | 2026-05 | team member |
+"
+pass_row "PASS: a team member row (aligned separator row)"
+reset_stub; write_audit "$P_OK" "${FM_OK}
+| hash prefix | created | class |
+|---|---|---|
+| a1b2c3 | 2026-05 | team-member
+"
+pass_row "PASS: a team-member row without a trailing pipe"
+reset_stub; printf CLOSED > "$STUB/issue.13364"; printf CLOSED > "$STUB/issue.13365"
+write_audit "$P_OK" "${FM_OK}
+| hash prefix | created | class |
+|---|---|---|
+| 0f9e8d | 2026-09 | arm's-length |
+"
+refuse_row "an arm's-length row (apostrophe) is an arms-length row" no_external_counsel
 reset_stub; printf CLOSED > "$STUB/issue.13364"; printf CLOSED > "$STUB/issue.13365"
 for bc in "external_counsel: https://github.com/jikig-ai/soleur/issues/13351#issuecomment-7000001" \
           "external_counsel: https://github.com/jikig-ai/soleur/issues/13350" \
@@ -296,6 +341,16 @@ read_utc:}
 ${BODY_OK}${ROW_ARMS}
 "
   refuse_row "external_counsel '${bc#external_counsel: }'" external_counsel_invalid
+done
+# The ^ and $ anchors of the counsel-link pattern: a link with text before or after it is not a link.
+for bc in "external_counsel: see https://github.com/jikig-ai/soleur/issues/13350#issuecomment-7000001" \
+          "external_counsel: https://github.com/jikig-ai/soleur/issues/13350#issuecomment-7000001 or later" \
+          "external_counsel: https://github.com/jikig-ai/soleur/issues/13350#issuecomment-7000001x"; do
+  write_audit "$P_OK" "${FM_OK/read_utc:/${bc}
+read_utc:}
+${BODY_OK}${ROW_ARMS}
+"
+  refuse_row "external_counsel anchor: '${bc#external_counsel: }'" external_counsel_invalid
 done
 write_audit "$P_OK" "${FM_OK/read_utc:/external_counsel:
 read_utc:}
@@ -409,7 +464,7 @@ else
     local out rc=0
     : > "$TMP/sum"
     out="$(cd "$WSR" && env PATH="$STUB/bin:$PATH" STUB="$STUB" STUB_TOKEN="$TOK" STUB_REPO="$REPO" STUB_YDAY="$YDAY" \
-      GH_TOKEN="$TOK" PREDISPATCH_AUDIT="$P_OK" GITHUB_REF=refs/heads/main GITHUB_REPOSITORY="$REPO" GITHUB_RUN_ID="$RUN_ID" \
+      GH_TOKEN="$TOK" PREDISPATCH_AUDIT="$P_OK" GITHUB_REF=refs/heads/main GITHUB_REPOSITORY="$REPO" GITHUB_RUN_ID="$RUN_ID" GITHUB_RUN_ATTEMPT=1 \
       GITHUB_WORKSPACE="$WSR" GITHUB_STEP_SUMMARY="$TMP/sum" NOW_EPOCH="$NOW" \
       bash --noprofile --norc -eo pipefail "$TMP/step.sh" 2>&1)" || rc=$?
     if [[ "$rc" -eq "$1" && "$out" == *"$2"* && ! -e "$STUB/bad" ]]; then ok "workflow step: $3" 0 0
