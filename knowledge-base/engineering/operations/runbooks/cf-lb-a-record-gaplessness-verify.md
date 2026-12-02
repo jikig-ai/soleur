@@ -387,7 +387,7 @@ Two new purpose-scoped dispatch arms of `cf-lb-overlay.yml` cover UPDATE semanti
 
 ### Legal condition for every web-2 weight>0 dispatch (#13173)
 
-**Legal condition for EVERY web-2 weight>0 dispatch, owner-authorized included (#13173, #13351).** Before any `mode=serve` (or any other change that gives web-2 a weight above 0): (a) the CLO agent has filed a pre-dispatch re-evaluation as `knowledge-base/legal/audits/<YYYY-MM-DD>-clo-predispatch-<issue>.md`; and (b) external counsel has answered the questions in `knowledge-base/legal/audits/2026-12-counsel-review-13173.md`, or the owner's decline is recorded in the frontmatter of the pre-dispatch file named in (a) (`<YYYY-MM-DD>-clo-predispatch-<issue>.md`), never the dated counsel review (`external_counsel: declined-by-owner <date>`, quoting the owner's own typed message) and in a compliance-posture Active Items row. A menu choice is not that message. Without both, do not dispatch.
+**Legal condition for EVERY web-2 weight>0 dispatch, owner-authorized included (#13173, #13351).** Before any `mode=serve` (or any other change that gives web-2 a weight above 0), all three: (a) the CLO agent has filed a pre-dispatch re-evaluation as `knowledge-base/legal/audits/<YYYY-MM-DD>-clo-predispatch-<issue>.md`; (b) that file records whether any arms-length account exists (an account not classed owner, owner's alias or team member), citing the latest classification read; if one exists, external counsel has answered Q1-Q4 of `knowledge-base/legal/audits/2026-12-counsel-review-13173.md` on #13350, or the owner's decline is recorded in the frontmatter of that pre-dispatch file, never the dated counsel review (`external_counsel: declined-by-owner <date>`, quoting the owner's own typed message), and in a compliance-posture Active Items row. A menu choice is not that message; and (c) findings A and B of the counsel review are dispositioned: A, the working copy of each workspace kept on the web host's unencrypted root disk (ruling D27, #13365), and B, account deletion reaping only on the host that runs it (ruling D28, #13364). Without all three, do not dispatch.
 
 ### Before dispatching `mode=serve`: the evidence the `relay bind probe (serve only)` step reads (#12167)
 
@@ -530,7 +530,7 @@ $1"; }
 
 **Before step 4, all of these:**
 
-- "No external users" (#12910) is re-read and still true. If it is false, stop: the plan goes back to the CPO.
+- "No external users" (#12910) is re-read and still true: no prd account outside the owner, the owner's aliases and the team (owner's classification, #12910 2026-12-02) has cohort_key=alpha or signed in during the last 14 days. If false, stop: the plan goes back to the CPO.
 - The abort lever is confirmed usable: the owner has the enabled toggle open in the dashboard, or the step 2 readback shows
   `Load Balancers: Edit` for the API call ("Disable the load balancer" below). The owner is reachable for the whole window.
 - `Operator-reserved:` the quiet window. The owner turns `new-sessions-paused` on before step 4 and off only after the release

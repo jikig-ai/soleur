@@ -8,14 +8,14 @@
 ### Errors
 - plan-write guard blocked a quoted anchor (fixed by quoting anchor tails)
 - bounded-context grep -E on 46k-char lines exceeded 120s; switched to grep -F -n | cut
-- evidence agent first claimed owner-only data on web-2; M6 corrected (account 511fee92 reached web-2 on 11-18)
+- evidence agent first claimed owner-only data on web-2; M6 corrected (account 511fee92 reached web-2 on 11-18); the #12983 re-ruling, comment 7342716040 classified 511fee92 as an owner-controlled alias (D36), so no arms-length account reached web-2
 - first draft named one of two waiver copies lint check (d) compares; deepen fixed
 - skipped: community functional-discovery, advisor consult, second deepen fan-out (reasons in plan)
 
 ### Decisions
 - Additive dated markers, never rewrites; one full serving statement at PA-1 (e), others point there (CLO D7/D16/D21)
 - PA-2 replication + PA-36 store in scope (live since 2026-11-05); model.c4 + ADR-239 addendum same PR (CTO C1/C2)
-- External counsel: advised now if any account external; gates next weight>0 serve (#12986), not this merge (CLO D15/D18); engaging counsel = operator money (D9a)
+- External counsel: not advised now; advised before the first arms-length account's data reaches web-2 or the store (CLO D31, superseding D15); engaging counsel = operator money (D9a)
 - No Art. 33 breach; audit gets lint waiver in both lists (CLO D14/D19)
 - Account classification reads id+created_at only; records hash-prefix/class/month (CLO D13/D22)
 
