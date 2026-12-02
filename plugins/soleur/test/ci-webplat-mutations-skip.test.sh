@@ -88,7 +88,7 @@ require_line "matrix retains destroy battery" 'destroy-ask-mutation'
 require_line "matrix retains home-census battery" 'home-census-mutations'
 require_line "matrix batteries remain one inline list" 'battery: ["approval-guard1-mutation", "destroy-ask-mutation", "home-census-mutations"]'
 require_line "checkout preserves full history for merge-base classification" 'fetch-depth: 0'
-if printf '%s\n' "$section" | grep -qE '^[[:space:]]+rows:'; then fail "no rows matrix key is introduced"; else pass "no rows matrix key is introduced"; fi
+if grep -qE '^[[:space:]]+rows:' <<<"$section"; then fail "no rows matrix key is introduced"; else pass "no rows matrix key is introduced"; fi
 if python3 - "$CI_YML" >/dev/null <<'PY'
 import sys, yaml
 doc = yaml.safe_load(open(sys.argv[1]))
