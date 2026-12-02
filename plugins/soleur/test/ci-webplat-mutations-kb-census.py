@@ -334,10 +334,7 @@ def resolve_import(spec: str, base: Path) -> Path | None:
         candidates += [cand.with_suffix(ext) for ext in (".ts", ".tsx", ".js", ".mjs", ".mts", ".cts")]
         candidates += [cand / "index.ts", cand / "index.tsx", cand / "index.js"]
     for item in candidates:
-        try:
-            resolved = item.resolve()
-        except OSError:
-            continue
+        resolved = item.resolve()
         if item.exists() and item.is_file() and (resolved == ROOT or ROOT in resolved.parents):
             return resolved
     return None
