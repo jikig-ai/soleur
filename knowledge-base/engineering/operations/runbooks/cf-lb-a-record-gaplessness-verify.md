@@ -387,6 +387,8 @@ Two new purpose-scoped dispatch arms of `cf-lb-overlay.yml` cover UPDATE semanti
 
 ### Before dispatching `mode=serve`: the evidence the `relay bind probe (serve only)` step reads (#12167)
 
+**Legal condition for EVERY web-2 weight>0 dispatch, owner-authorized included (#13173, #13351).** Before any `mode=serve` (or any other change that gives web-2 a weight above 0): (a) the CLO agent has filed a pre-dispatch re-evaluation as `knowledge-base/legal/audits/<YYYY-MM-DD>-clo-predispatch-<issue>.md`; and (b) external counsel has answered the questions in `knowledge-base/legal/audits/2026-12-counsel-review-13173.md`, or the owner's decline is recorded in that file's frontmatter (`external_counsel: declined-by-owner <date>`, quoting the owner's own typed message) and in a compliance-posture Active Items row. A menu choice is not that message. Without both, do not dispatch.
+
 The step runs after the §(c) gate chain and before the plan, and refuses (exit 1, nothing planned) unless ALL THREE hold, each read from Better Stack by structured fields (never a whole-row text match): (1) web-2's own `relay_probe proxy_state=listening addr=0.0.0.0 port=8443` line, at least 2 rows in the last 180 s (`CONTAINER_NAME = soleur-web-platform`, `host_name = soleur-web-2`); (2) web-1's newest `relay_peer_probe peer=<web-2 ip> result=ok` in the last 24 h (`SYSLOG_IDENTIFIER = ci-deploy`, `host_name = soleur-web-platform`) read over the hot window AND the S3 archive (the row is written once per deploy, so it is usually older than the ~40-minute hot window; a `remote()`-only read reported `RED reason=peer_rows_none` while `result=ok` rows existed hours back, run 42457219868); (3) the reverse: web-2's newest `relay_peer_probe peer=<web-1 ip> result=ok` in the last 24 h (`host_name = soleur-web-2`), read the same way (hot plus archive). Both private addresses come from Terraform state. A refusal names its direction (`dir=w1_to_w2` or `dir=w2_to_w1`).
 
 **Accepted residual (structural):** web-1's probe is journaled at web-1's deploy BEFORE it fans the deploy out to web-2, so it exercises web-2's PREVIOUS container and cannot prove web-2's newest one. There is no SSH at serve time to close that. The fresh evidence is web-2's own 60 s line and the reverse probe written by web-2's own deploy. Practice: dispatch serve right after a release deploy, so all three rows describe the same build.
@@ -522,7 +524,7 @@ $1"; }
    - Any `STOP`, an error, or no `state resources=` line is unread, and unread is a stop.
    - Both hosts logged `origin-tls: listening` since their last start (the read is in the next section, precondition 1; widen its
      `--since` until it covers each host's last start, because an older host returns no row). The web-2 LUKS check (#13159) is a condition for serving, not for this.
-   - Legal hold: no dispatch until a PR has merged that corrects web-2's 2026-11 serving history in the Article 30 register and compliance posture and files the CLO re-evaluation of the 2026-07-counsel-review-6459.md pool trigger. The work is #13173.
+   - Legal hold: released by the merge of the #13173 PR, which corrected web-2's 2026-11 serving history in the Article 30 register and compliance posture and filed the CLO re-evaluation of the 2026-07-counsel-review-6459.md pool trigger (`knowledge-base/legal/audits/2026-12-counsel-review-13173.md`). The post-`ga-overlay` register sweep in step 6 is now a legal step: any request-driven row on web-2 is an Art. 30 fact to record in the register, not only an engineering stop. Serving web-2 at weight>0 has its own standing legal condition (see "Before dispatching `mode=serve`" below).
 
 **Before step 4, all of these:**
 
@@ -602,7 +604,7 @@ $1"; }
      loads at a redeploy; otherwise the owner places it right after `off`. The agent shows it with the reporter read-back of the quiet
      window runbook: during the turn `soleur-web-platform` reads `cc_queries` of at least 1, and every `soleur-web-2` row of
      the same minutes reads `agent_sessions_live=0`. The rows come once a minute, so keep the turn open for two.
-   - Agent: then open a PR that marks every "no DNS or load-balancer route" placement (grep the register and compliance posture; 7 on 2026-11-29): "[Superseded <date> (#12983), as to 'web-2 is not routed any personal data (serving weight 0, no DNS or load-balancer route': since <UTC> (run <id>) web-2 is a member of the app.soleur.ai Cloudflare pool at weight 0. It receives health checks. Cloudflare documents weight 0 as no pool traffic. How it handles a weight-0 origin on in-pool retries, or when the pool is cold or all-unhealthy, is not documented and not verified (ADR-068 addendum 2026-11-29), so this record does not say web-2 receives no personal data. No A record for app.soleur.ai names web-2. No new recipient, sub-processor, location or transfer.]"
+   - Agent: then open a PR that marks every "no DNS or load-balancer route" placement (grep the register and compliance posture; 7 on 2026-11-29; count only text outside `[Superseded …]` and `[Updated …]` markers, because the #13173 markers of 2026-12-02 quote the phrase): "[Superseded <date> (#12983), as to 'web-2 is not routed any personal data (serving weight 0, no DNS or load-balancer route': since <UTC> (run <id>) web-2 is a member of the app.soleur.ai Cloudflare pool at weight 0. It receives health checks. Cloudflare documents weight 0 as no pool traffic. How it handles a weight-0 origin on in-pool retries, or when the pool is cold or all-unhealthy, is not documented and not verified (ADR-068 addendum 2026-11-29), so this record does not say web-2 receives no personal data. No A record for app.soleur.ai names web-2. No new recipient, sub-processor, location or transfer.]"
 7. `Operator-authorizes:` the P5-GH-SECRET rotation (#12983, comment of 2026-11-27). What to mint is
    `cloudflare-old-login-token-remint.md` section 10: an account-owned token on the Soleur account with
    `Load Balancing: Monitors and Pools: Read` only. Never a copy of the infra token. The owner runs the first
@@ -647,7 +649,7 @@ here. The dashboard form is the load balancer's enabled toggle on the `soleur.ai
 | A waiting run nobody will approve | Cancel it: it holds the shared group |
 | `lb_enabled_gate` refuses because the flag is false | The flag was reverted. Every arm stops, the drain included. Re-land it, never revert it while a load-balancer address is in state |
 
-Serving web-2 stays with #12986, #13159 and #12910 AC13.
+Serving web-2 stays with #12986, #13159 and #12910 AC13. Each serve also needs the legal condition in "Before dispatching `mode=serve`" (#13173).
 
 ## Moving the GA monitor to https/:443 (ADR-321 R7, #10479)
 

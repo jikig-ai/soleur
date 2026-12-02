@@ -274,7 +274,7 @@ host's readiness window both include that time. These are the new failure rows:
 **A red replace is not a serving target.** Whatever the failure, do not raise that host's weight or pool it. Nothing drains it for
 you: the readiness verdict is observability, not a gate, and a replace keeps the host's declared weight. For web-2, run
 `arm=ga-pool-update mode=drain` right after a red replace, and do not run `mode=serve` until a post-replace `web2_marker` run is green
-and the host's `fresh_boot_ready` row shows `kernel=1`. Re-dispatch the replace with an explicit `-f image_tag=vX.Y.Z`: after a failed
+and the host's `fresh_boot_ready` row shows `kernel=1`. Any web-2 serve also needs the legal condition in `cf-lb-a-record-gaplessness-verify.md`, "Before dispatching `mode=serve`" (#13173). Re-dispatch the replace with an explicit `-f image_tag=vX.Y.Z`: after a failed
 replace the default pin source may itself be the host that just failed.
 
 ### web-2 boot failed — how to read it
