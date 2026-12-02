@@ -3034,6 +3034,13 @@ _GHS_ARM_F_ERE='case[[:space:]]+"?\$\{?'"$_GHS_TOKVAR_ERE"'"?[[:space:]]+in([[:s
 # end-to-end fixture row below runs the SAME pipeline the corpus run uses
 # (git grep, pathspec, rc capture, merge into _ghs_hits, judge, allowlist).
 _ghs_census_scan() {
+  # Bash itself runs byte-wise here, not only the git/sed/grep it calls: bash
+  # 5.2's `read` under a UTF-8 locale returns NOTHING for a here-string line that
+  # ends in an invalid UTF-8 byte, so arm f's head loop skipped such a line and its
+  # stale glob was never judged (#13340 CI, bash 5.2.21 on ubuntu-24.04; bash 5.3
+  # reads it). The caller's LC_ALL is restored on the way out.
+  local _ghs_lc_saved="${LC_ALL-}" _ghs_lc_was_set="${LC_ALL+1}"
+  LC_ALL=C
   _ghs_arm_a1_rc=0; _ghs_arm_a1="$(LC_ALL=C git -C "$1" grep -noE 'gh[opsur]_\\?\[[^]]{1,80}\]' -- "${_G3_PATHS[@]}" 2>/dev/null)" || _ghs_arm_a1_rc=$?
   _ghs_arm_a2_rc=0; _ghs_arm_a2="$(LC_ALL=C git -C "$1" grep -noE 'github_pat_\\?\[[^]]{1,80}\](\{[0-9,]+\}_\\?\[[^]]{1,80}\])?' -- "${_G3_PATHS[@]}" 2>/dev/null)" || _ghs_arm_a2_rc=$?
   _ghs_arm_b_rc=0;  _ghs_arm_b="$(LC_ALL=C git -C "$1" grep -noE '\([^)]*gh[opsur][^)]*\)_\\?\[[^]]{1,80}\]' -- "${_G3_PATHS[@]}" 2>/dev/null)" || _ghs_arm_b_rc=$?
@@ -3048,10 +3055,9 @@ _ghs_census_scan() {
   # rules. A listed file
   # that yields no numeric head line, or a failed mktemp, sets rc 2, which the
   # clean-exit row fails. The window is read byte-wise (LC_ALL=C, grep -a).
-  # Every git grep here runs under LC_ALL=C: git's ERE follows the caller's
-  # locale, and on CI's git (C.UTF-8) a line holding a non-UTF-8 byte did not
-  # match at all, so arm f never listed the fixture's latin1.sh and a stale guard
-  # on such a line would pass (#13340 CI; this host's git matched it either way).
+  # Every git grep here also carries LC_ALL=C in its own environment, because
+  # the function-wide LC_ALL=C above is a shell variable and is not exported to
+  # child processes when the caller had LC_ALL unset.
   _ghs_arm_f_rc=0;  _ghs_arm_f="";  _ghs_f_files=()
   if _ghs_f_list="$(mktemp "$WORK/ghs-f.XXXXXX")"; then
     LC_ALL=C git -C "$1" grep -lzE "$_GHS_ARM_F_ERE" -- "${_G3_PATHS[@]}" > "$_ghs_f_list" 2>/dev/null || _ghs_arm_f_rc=$?
@@ -3100,6 +3106,7 @@ _ghs_census_scan() {
 "
     fi
   done <<<"$_ghs_hits"
+  if [ -n "$_ghs_lc_was_set" ]; then LC_ALL="$_ghs_lc_saved"; else unset LC_ALL; fi
 }
 _ghs_census_scan "$REPO_ROOT"
 
@@ -3270,10 +3277,24 @@ fi
 _ghs_scan_src="$(declare -f _ghs_census_scan)"
 _ghs_git_all="$(grep -c 'git -C "\$1"' <<< "$_ghs_scan_src")"
 _ghs_git_pinned="$(grep -c 'LC_ALL=C git -C "\$1"' <<< "$_ghs_scan_src")"
-if [ "$_ghs_git_all" -eq 8 ] && [ "$_ghs_git_pinned" -eq "$_ghs_git_all" ]; then
-  pass "stale-ghs census: every git grep in the sweep runs under LC_ALL=C (8/8)"
+_ghs_lc_first="$(sed -n '3{s/^[[:space:]]*//;p;q}' <<< "$_ghs_scan_src")"
+if [ "$_ghs_git_all" -eq 8 ] && [ "$_ghs_git_pinned" -eq "$_ghs_git_all" ] \
+   && [ "$_ghs_lc_first" = 'local _ghs_lc_saved="${LC_ALL-}" _ghs_lc_was_set="${LC_ALL+1}";' ] \
+   && [ "$(grep -cx '[[:space:]]*LC_ALL=C;' <<< "$_ghs_scan_src")" -eq 1 ]; then
+  pass "stale-ghs census: the sweep runs byte-wise (function-wide LC_ALL=C first, and 8/8 git grep pinned)"
 else
-  fail "stale-ghs census: a sweep git grep runs under the caller's locale (pinned=$_ghs_git_pinned of $_ghs_git_all, want 8/8); on a UTF-8 locale a line with a non-UTF-8 byte can go unmatched"
+  fail "stale-ghs census: the sweep is not byte-wise end to end (first statement='$_ghs_lc_first', git grep pinned=$_ghs_git_pinned of $_ghs_git_all, want the LC_ALL save first, one LC_ALL=C and 8/8); bash 5.2's read drops a line ending in a non-UTF-8 byte under a UTF-8 locale"
+fi
+# The locale pin must not leak: the caller's LC_ALL survives the scan. The
+# probes scan a root that does not exist, so no git call reaches any repo; only
+# the locale is under test here.
+_ghs_lc_probe_before="${LC_ALL-unset}"
+( LC_ALL=en_US.UTF-8; _ghs_census_scan "$WORK/ghs-lc-probe-no-repo" >/dev/null 2>&1; [ "${LC_ALL-unset}" = en_US.UTF-8 ] ) && _ghs_lc_keep=1 || _ghs_lc_keep=0
+( unset LC_ALL; _ghs_census_scan "$WORK/ghs-lc-probe-no-repo" >/dev/null 2>&1; [ "${LC_ALL-unset}" = unset ] ) && _ghs_lc_unset=1 || _ghs_lc_unset=0
+if [ "$_ghs_lc_keep$_ghs_lc_unset" = 11 ] && [ "${LC_ALL-unset}" = "$_ghs_lc_probe_before" ]; then
+  pass "stale-ghs census: the scan restores the caller's LC_ALL (set and unset)"
+else
+  fail "stale-ghs census: the scan leaks its LC_ALL=C (kept-set=$_ghs_lc_keep kept-unset=$_ghs_lc_unset)"
 fi
 
 if _ghs_class_stale 'ghs_[A-Za-z0-9]{20,}'; then
@@ -3363,7 +3384,7 @@ printf '\n=== %d passed, %d failed ===\n' "$PASS" "$FAIL"
 # alternate matrix, the hazard-member and YAML-arm mutant rows, on top of the 219 below). Earlier: 219 (PR #9674 review round 1: the YAML graph-walk, direct-under-.github, census-ceiling and
 # SKIP_SHELLS-parity rows, on top of the 198 below). Earlier: 198 (#9597 S1: the Rule E credential vocabulary and YAML-arm rows, the extractor, discovery, harness and
 # mutation rows added on top of the 119 recorded for the original Rule E rows).
-MIN_ASSERTIONS=662
+MIN_ASSERTIONS=663
 if [ "$((PASS + FAIL))" -lt "$MIN_ASSERTIONS" ]; then
   printf '[FATAL] only %d assertions ran; floor is %d -- the suite was gutted\n' \
     "$((PASS + FAIL))" "$MIN_ASSERTIONS" >&2
