@@ -18,6 +18,31 @@ Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 
 PR body: `Closes #13315` (all eleven items land in this PR). `Ref #13292`, `Ref #12742`.
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-02.
+**Sections enhanced:** Observability, Guard Contract, Implementation Phases 1 to 5, Acceptance Criteria, Scope Check, Sharp Edges.
+**Inputs:** a scoped advisor consult; a plan-review panel (DHH, Kieran with a full scratch-clone execution of Phases 1 to 3, code
+simplicity, CTO for maintenance cost); deepen-plan gates 4.5 to 4.13; live verification of every cited issue, PR, commit and rule ID;
+CTO rulings L to S.
+
+### Key Improvements
+
+1. The SURFACE exemption is gone. dd pins the one unit line verbatim, and DD-R2's FAIL line tells an editor what to copy where
+   (rulings A and L).
+2. DD-R7 is cut to the one signal no other row gives: a re-added exemption reds it (`tee:hit`) (rulings B and L).
+3. The per-call bounds are `NG1_BOUND=60` and `DD_BOUND=240`, so two hangs in sequence still red a named row before the 360 s suite kill
+   (ruling M).
+4. The Guard Contract is 8 runs plus 1 control, each proving a property no other run proves (ruling N).
+5. The discoverability probe is the 1-second dd mode, not the suite, so preflight Check 10 can run it (ruling R).
+
+### New Considerations Discovered
+
+- Kieran ran every Phase 1 to 3 edit in a scratch clone. RED `got: missing`, GREEN `unconditional=224 floor=224 total=310`, and each
+  Guard 1 mutation gave the stated result.
+- The unit line has not changed since it was created in 30407a8597 (#10257) (ruling S).
+- A bare `--summary` diff also prints `create mode` lines, and a template comment-block pointer would change host unit content (ruling Q).
+
 ## Overview
 
 Issue #13315 collects eleven low-severity test and wording gaps left by PR #13292: three in the issue body and eight in issue
@@ -148,7 +173,7 @@ synthesized strings), `hr-never-git-stash-in-worktrees` (mutation runs restore w
 
 ## Implementation Phases
 
-Rulings referenced below (A to Q) are in `knowledge-base/project/specs/feat-one-shot-13315-inngest-doppler-pin-p3/decision-challenges.md`.
+Rulings referenced below (A to S) are in `knowledge-base/project/specs/feat-one-shot-13315-inngest-doppler-pin-p3/decision-challenges.md`.
 
 ### Phase 1: RED (test first)
 
@@ -338,6 +363,7 @@ the final `DOPPLER_CHECKS_DONE=ng1` line removed. The helper builds that line fr
 | # | Mutation | Expected |
 |---|---|---|
 | 1 | Decoy: add two write_files entries to the WIP template, `/usr/local/bin/curl` first and `/etc/ssl/x tail=none` last, so they flow through terraform's own render | RED, and the diagnostic prints the whole `head=ok tail=wf:/usr/local/bin/curl,wf:/etc/ssl/x tail=none` |
+| 2 | Same run as Guard 3 row K, not an extra run: an unparseable render, whose ng1 output is `head=parse-error tail=parse-error` | RED: the exact compare rejects it, and so does the head row (ruling K) |
 | C | Control: with decoy 1 still applied, revert the assert to the suffix glob `*' tail=none'` and re-run | GREEN, which proves row 1's RED comes from the new compare |
 
 **Harness rows.** The GREEN suite run is the must-PASS row; the compare admits exactly one string and the real render is its canonical.
@@ -408,7 +434,8 @@ logs:
   where: "GitHub Actions logs for Infra Validation"
   retention: "90 days"
 discoverability_test:
-  command: "bash apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh 2>&1 | grep -c '^  PASS: DD-R7 '"
+  command: |-
+    bash -c 'd=$(mktemp -d) && trap "rm -rf $d" EXIT && python3 -I apps/web-platform/infra/cloud-init-inngest-doppler-checks.py dd apps/web-platform/infra/cloud-init-inngest.yml "$d" | grep -c "^surface=tee:hit$"'
   expected_output: "1"
 ```
 
@@ -530,4 +557,4 @@ All `unit` layer (the suite drives the helper directly; no boot, no network beyo
 
 #13315, comment 7338160175; PR #13292; #12742; #10431; #12440; ADR-241; CTO rulings T4 and T5 in
 `knowledge-base/project/specs/archive/20261201-222917-feat-one-shot-inngest-first-boot-doppler-retry/decision-challenges.md`;
-rulings A to Q in `knowledge-base/project/specs/feat-one-shot-13315-inngest-doppler-pin-p3/decision-challenges.md`.
+rulings A to S in `knowledge-base/project/specs/feat-one-shot-13315-inngest-doppler-pin-p3/decision-challenges.md`.

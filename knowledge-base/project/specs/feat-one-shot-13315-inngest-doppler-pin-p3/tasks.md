@@ -44,7 +44,8 @@ HOLD: never run `inngest-host-replace` or `op=resume`. Another session owns that
 - [ ] 5.4 `grep-q-pipe-guard` and `web-hosts-generic` are green, or red identically on `origin/main`.
 - [ ] 5.5 The merge-base diff scope and the single `mode change` line both hold.
 - [ ] 5.6 Run the Guard Contract's 8 runs plus 1 control (ruling N), including the K probe, and restore after each.
-- [ ] 5.7 Run the anchored AC greps, and check that the discoverability test prints `1`.
+- [ ] 5.7 Run the anchored AC greps, and check that the discoverability test prints `1`. That test is the dd mode piped to
+  `grep -c "^surface=tee:hit$"` (ruling R).
 
 ## Phase 6: Ship and merge gate
 
