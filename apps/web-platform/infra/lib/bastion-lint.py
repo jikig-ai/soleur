@@ -231,6 +231,16 @@ def egress(render, tf_path):
             bad.append("allowlist hostname without a soleur-egress citation: %s" % " ".join(row))
         elif row[2] not in consumers:
             bad.append("allowlist hostname %s cites '%s', which the render does not install" % (row[0], row[2]))
+        elif len(row) > 4 or (len(row) == 4 and row[3] != "optional"):
+            bad.append("allowlist row %s carries '%s' after its citation; the only fourth field is 'optional'" % (row[0], " ".join(row[3:])))
+    # (#13157, ruling K7/R5) Exactly one row may be optional (a failed lookup empties its own set instead of
+    # failing the load), and it is the Logs ingest row of the kernel marker: an optional Sentry or apt row
+    # would let a boot or refresh silently lose a path the boot trail depends on.
+    optional = [r for r in hosts if len(r) == 4 and r[3] == "optional"]
+    if m and len(optional) != 1:
+        bad.append("the ALLOW list carries %d optional rows; exactly one (the bastion-kernel-marker.service Logs row) may be optional" % len(optional))
+    elif optional and optional[0][2] != "bastion-kernel-marker.service":
+        bad.append("the optional ALLOW row cites '%s'; only bastion-kernel-marker.service's Logs row may be optional" % optional[0][2])
     if hosts and "/etc/systemd/system/bastion-egress.timer" not in files:
         bad.append("hostname rows remain but the refresh timer is not installed")
     if hosts and "/etc/systemd/system/bastion-egress.service" not in files:

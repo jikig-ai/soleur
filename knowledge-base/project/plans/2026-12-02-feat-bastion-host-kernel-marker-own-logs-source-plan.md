@@ -301,7 +301,7 @@ single-purpose Logs source).
 ```text
 soleur-bastion (cx23, 10.0.1.70)
   bastion-kernel-marker.timer (OnBootSec=2min, 00/6:00, RandomizedDelaySec=15min, Persistent)
-    -> bastion-kernel-marker.service (oneshot, root, EnvironmentFile 0600)
+    -> bastion-kernel-marker.service (oneshot, root; env file 0600 read by the emitter, no EnvironmentFile=)
        -> /usr/local/sbin/bastion-kernel-marker.sh
           builds:  SOLEUR_HOST_KERNEL v=1 role=bastion kernel=... uptime_s=... reboot_required=... sec_updates=...
           POST https://<BS_BASTION ingest host>/  body {"message":"<line>"}  (Bearer via curl -K -)
@@ -472,7 +472,7 @@ test before its code (`cq-write-failing-tests-before`).
     - `/usr/local/sbin/bastion-kernel-marker.sh` (0755, b64);
     - `/etc/soleur/bastion-kernel-marker.env` (0600, b64);
     - `/etc/systemd/system/bastion-kernel-marker.service`: `Type=oneshot`, `User=root`,
-      `EnvironmentFile=`, the collector's `Nice`, IO and CPU idle, `MemoryMax=256M`,
+      no `EnvironmentFile=` (the emitter reads its 0600 env file itself; ruling W1), the collector's `Nice`, IO and CPU idle, `MemoryMax=256M`,
       `OOMPolicy=continue` and `TimeoutStartSec=60`;
     - `/etc/systemd/system/bastion-kernel-marker.timer`: the collector's period, `OnBootSec=2min`,
       `OnCalendar=*-*-* 00/6:00:00`, `RandomizedDelaySec=15min`, `Persistent=true`.

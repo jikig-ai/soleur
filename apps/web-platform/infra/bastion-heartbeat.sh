@@ -2,8 +2,8 @@
 # bastion-heartbeat.sh — the bastion's Better Stack beat (#13113, ADR-327 addendum). Run as root every
 # 60 s by bastion-heartbeat.timer; root because bastion-egress.sh admits only root to this URL's addresses.
 #
-#   fresh egress stamp (<= 2700 s of uptime old)  -> beat
-#   no stamp and uptime <= 2700 s                 -> no request, exit 106 (a boot whose first refresh has
+#   fresh egress stamp (<= 900 s of uptime old)   -> beat
+#   no stamp and uptime <= 900 s                  -> no request, exit 106 (a boot whose first refresh has
 #                                                    not loaded yet; absence pages if it stays that way)
 #   anything else                                 -> <url>/fail, reason=egress_refresh_stale age_s=<n|unknown>
 #
@@ -21,7 +21,7 @@ umask 077
 ENV_FILE="${BASTION_HEARTBEAT_ENV:-/etc/soleur/bastion-heartbeat.env}"
 STAMP="${BASTION_EGRESS_STAMP:-/run/bastion-egress.ok}"
 UPTIME_FILE="${BASTION_HEARTBEAT_UPTIME:-/proc/uptime}"
-MAX_AGE_S=2700
+MAX_AGE_S=900
 
 log() { printf '[bastion-heartbeat] %s\n' "$*"; }
 
