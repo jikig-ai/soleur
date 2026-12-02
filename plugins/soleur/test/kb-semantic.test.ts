@@ -53,7 +53,13 @@ import {
   rrfFuse,
   hybridSearch,
 } from "../lib/kb-semantic/search.mjs";
-import { ensureModelWeights, parseArgs, runCli } from "../lib/kb-semantic-cli.mjs";
+import {
+  classifyStoreError,
+  createDepsDirImporter,
+  ensureModelWeights,
+  parseArgs,
+  runCli,
+} from "../lib/kb-semantic-cli.mjs";
 
 const tempDirs: string[] = [];
 
@@ -1307,5 +1313,374 @@ describe("kb-semantic-cli: ensureModelWeights downloader security (Guard 2)", ()
       expect((caught as KbSemanticError).code).toBe("E_INVALID_NDJSON");
       expect((caught as KbSemanticError).message).not.toContain(secretToken);
     }
+  });
+
+  test("Stage 2: --deps-dir two-phase resolution, v4 conditional exports, symlink/escape refusal, and lazy import", async () => {
+    // 1. Missing depsDir -> ERR_MODULE_NOT_FOUND
+    const base = makeTempDir();
+    expect(() => createDepsDirImporter(path.join(base, "nonexistent"))).toThrow(
+      expect.objectContaining({ code: "ERR_MODULE_NOT_FOUND" }),
+    );
+    expect(() => createDepsDirImporter("")).toThrow(expect.objectContaining({ code: "E_INVALID_DEPS_DIR" }));
+
+    // 2. Symlinked depsDir -> E_SYMLINK_REFUSED
+    const realTarget = path.join(base, "real-deps");
+    mkdirSync(realTarget, { recursive: true });
+    const linkDeps = path.join(base, "link-deps");
+    symlinkSync(realTarget, linkDeps);
+    expect(() => createDepsDirImporter(linkDeps)).toThrow(
+      expect.objectContaining({ code: "E_SYMLINK_REFUSED" }),
+    );
+
+    // 3. v4 conditional exports["."] picks "node" over "default" and supports transitive ESM import
+    const v4Dir = path.join(base, "deps-v4");
+    const v4Pkg = path.join(v4Dir, "node_modules", "@huggingface", "transformers");
+    mkdirSync(path.join(v4Pkg, "dist"), { recursive: true });
+    writeFileSync(
+      path.join(v4Pkg, "package.json"),
+      JSON.stringify({
+        name: "@huggingface/transformers",
+        type: "module",
+        exports: {
+          ".": {
+            node: "./dist/transformers.node.mjs",
+            default: "./dist/transformers.web.js",
+          },
+        },
+      }),
+      "utf8",
+    );
+    writeFileSync(
+      path.join(v4Pkg, "dist", "helper.mjs"),
+      'export const RUNTIME_TAG = "node-conditional-ok";\n',
+      "utf8",
+    );
+    writeFileSync(
+      path.join(v4Pkg, "dist", "transformers.node.mjs"),
+      'import { RUNTIME_TAG } from "./helper.mjs";\nexport const env = {};\nexport const tag = RUNTIME_TAG;\nexport async function pipeline() { return async () => ({ data: new Float32Array(384).fill(1) }); }\n',
+      "utf8",
+    );
+    writeFileSync(
+      path.join(v4Pkg, "dist", "transformers.web.js"),
+      'export const tag = "WRONG-WEB-BUNDLE";\n',
+      "utf8",
+    );
+
+    const importer = createDepsDirImporter(v4Dir);
+    expect(typeof importer).toBe("function");
+    const mod = await importer();
+    expect(mod.tag).toBe("node-conditional-ok");
+
+    // 4. Path escape, missing target referenced by existing package.json, and malformed JSON fail loud (E_INVALID_DEPS_MANIFEST)
+    const escDir = path.join(base, "deps-escape");
+    const escPkg = path.join(escDir, "node_modules", "@huggingface", "transformers");
+    mkdirSync(escPkg, { recursive: true });
+    writeFileSync(
+      path.join(escPkg, "package.json"),
+      JSON.stringify({ name: "@huggingface/transformers", exports: { ".": "../evil.mjs" } }),
+      "utf8",
+    );
+    expect(() => createDepsDirImporter(escDir)).toThrow(
+      expect.objectContaining({ code: "E_INVALID_DEPS_MANIFEST" }),
+    );
+
+    const missTargetDir = path.join(base, "deps-missing-entry");
+    const missTargetPkg = path.join(missTargetDir, "node_modules", "@huggingface", "transformers");
+    mkdirSync(missTargetPkg, { recursive: true });
+    writeFileSync(
+      path.join(missTargetPkg, "package.json"),
+      JSON.stringify({ name: "@huggingface/transformers", exports: { ".": "./dist/absent.mjs" } }),
+      "utf8",
+    );
+    expect(() => createDepsDirImporter(missTargetDir)).toThrow(
+      expect.objectContaining({ code: "E_INVALID_DEPS_MANIFEST" }),
+    );
+
+    const badJsonDir = path.join(base, "deps-bad-json");
+    const badJsonPkg = path.join(badJsonDir, "node_modules", "@huggingface", "transformers");
+    mkdirSync(badJsonPkg, { recursive: true });
+    writeFileSync(path.join(badJsonPkg, "package.json"), "{not-valid-json", "utf8");
+    expect(() => createDepsDirImporter(badJsonDir)).toThrow(
+      expect.objectContaining({ code: "E_INVALID_DEPS_MANIFEST" }),
+    );
+  });
+
+  test("Stage 2: --no-embed-sync rejected on non-query, skips ONNX on 0-vector scope, uses hybrid RRF on embedded scope, fails loud on tamper", async () => {
+    const base = makeTempDir();
+    const fixtureWs = path.join(base, "ws");
+    mkdirSync(fixtureWs, { recursive: true });
+    writeKbFile(
+      fixtureWs,
+      "knowledge-base/project/learnings/l1.md",
+      "# SQLite Cache Coherency\nWAL and FTS5 sync notes.\n",
+    );
+    const synth = createSyntheticManifestAndDir(base);
+
+    // 1. --no-embed-sync rejected on non-query commands with E_USAGE
+    await expect(runCli(["index", "--no-embed-sync", "--workspace", fixtureWs])).rejects.toMatchObject({
+      code: "E_USAGE",
+    });
+
+    // 2. Build a synthetic --deps-dir whose entry throws if eagerly imported on a 0-vector scope
+    const canaryDeps = path.join(base, "canary-deps");
+    const canaryPkg = path.join(canaryDeps, "node_modules", "@huggingface", "transformers");
+    mkdirSync(path.join(canaryPkg, "dist"), { recursive: true });
+    writeFileSync(
+      path.join(canaryPkg, "package.json"),
+      JSON.stringify({ name: "@huggingface/transformers", type: "module", exports: { ".": "./dist/index.mjs" } }),
+      "utf8",
+    );
+    writeFileSync(
+      path.join(canaryPkg, "dist", "index.mjs"),
+      'throw new Error("LAZY_IMPORT_SHOULD_NOT_FIRE_ON_ZERO_VECTOR_SCOPE");\n',
+      "utf8",
+    );
+
+    let outBuf = "";
+    const rc0 = await runCli(
+      [
+        "query",
+        "--workspace",
+        fixtureWs,
+        "--scope",
+        "learnings",
+        "--model-dir",
+        synth.modelDir,
+        "--model",
+        synth.modelId,
+        "--deps-dir",
+        canaryDeps,
+        "--no-embed-sync",
+        "--json",
+        "--",
+        "SQLite Cache",
+      ],
+      {
+        manifest: synth.manifest,
+        stdout: { write: (s: string) => { outBuf += s; return true; } },
+        stderr: { write: () => true },
+      },
+    );
+    expect(rc0).toBe(0);
+    const parsed0 = JSON.parse(outBuf);
+    expect(parsed0.results.length).toBe(1);
+    expect(parsed0.results[0].path).toBe("knowledge-base/project/learnings/l1.md");
+
+    // 3. With pre-indexed vectors in scope, --no-embed-sync runs hybrid RRF (embedding only the query)
+    // and refreshes newly added files into FTS5 without batch-embedding new docs.
+    const embedder = makeConceptEmbedder(384);
+    const store = openStore({ workspaceRoot: fixtureWs, modelId: synth.modelId });
+    await syncCorpus(store, {
+      scope: "learnings",
+      embedDocuments: (texts: string[]) => embedder.embedDocuments(texts),
+    });
+    store.close();
+
+    writeKbFile(
+      fixtureWs,
+      "knowledge-base/project/learnings/l2.md",
+      "# Disk Encryption Notes\nLUKS volume key management.\n",
+    );
+
+    const mockDeps = path.join(base, "mock-deps");
+    const mockPkg = path.join(mockDeps, "node_modules", "@huggingface", "transformers");
+    mkdirSync(path.join(mockPkg, "dist"), { recursive: true });
+    writeFileSync(
+      path.join(mockPkg, "package.json"),
+      JSON.stringify({ name: "@huggingface/transformers", type: "module", exports: { ".": "./dist/index.mjs" } }),
+      "utf8",
+    );
+    writeFileSync(
+      path.join(mockPkg, "dist", "index.mjs"),
+      `export const env = {};
+export async function pipeline() {
+  return async (texts) => {
+    const arr = new Float32Array(texts.length * 384);
+    for (let i = 0; i < texts.length; i++) arr[i * 384 + 1] = 1.0;
+    return { data: arr };
+  };
+}
+`,
+      "utf8",
+    );
+
+    let outBuf2 = "";
+    const rc2 = await runCli(
+      [
+        "query",
+        "--workspace",
+        fixtureWs,
+        "--scope",
+        "learnings",
+        "--model-dir",
+        synth.modelDir,
+        "--model",
+        synth.modelId,
+        "--deps-dir",
+        mockDeps,
+        "--no-embed-sync",
+        "--json",
+        "--",
+        "Disk Encryption",
+      ],
+      {
+        manifest: synth.manifest,
+        stdout: { write: (s: string) => { outBuf2 += s; return true; } },
+        stderr: { write: () => true },
+      },
+    );
+    expect(rc2).toBe(0);
+    const parsed2 = JSON.parse(outBuf2);
+    expect(parsed2.degraded).toBe(false);
+    expect(parsed2.results.some((r: { path: string }) => r.path === "knowledge-base/project/learnings/l2.md")).toBe(
+      true,
+    );
+
+    // 4. Tampered weight file still fails loud even with --no-embed-sync
+    writeFileSync(path.join(synth.modelDir, synth.modelId, "config.json"), '{"tampered":true}', "utf8");
+    await expect(
+      runCli(
+        [
+          "query",
+          "--workspace",
+          fixtureWs,
+          "--scope",
+          "learnings",
+          "--model-dir",
+          synth.modelDir,
+          "--model",
+          synth.modelId,
+          "--deps-dir",
+          mockDeps,
+          "--no-embed-sync",
+          "--",
+          "SQLite",
+        ],
+        { manifest: synth.manifest },
+      ),
+    ).rejects.toMatchObject({ code: "E_WEIGHT_SHA256_MISMATCH" });
+  });
+
+  test("Stage 2: download-weights CLO L1 stderr notice, flat .tmp-download staging, dead-PID/mtime cleanup, and !isFile refusal", async () => {
+    const base = makeTempDir();
+    const synth = createSyntheticManifestAndDir(base);
+    const dlDir = path.join(base, "dl-clo");
+    mkdirSync(dlDir, { recursive: true });
+
+    // Plant 3 sibling temp files in absModelDir: live PID (must keep), dead PID (must sweep), old mtime (must sweep)
+    const liveTmp = path.join(dlDir, `.tmp-download-${process.pid}-abcdef0123456789`);
+    writeFileSync(liveTmp, "live-sibling", "utf8");
+
+    const deadProc = spawnSync(process.execPath, ["-e", ""], { encoding: "utf8" });
+    const deadPid = deadProc.pid!;
+    const deadTmp = path.join(dlDir, `.tmp-download-${deadPid}-0011223344556677`);
+    writeFileSync(deadTmp, "dead-sibling", "utf8");
+
+    const agedTmp = path.join(dlDir, `.tmp-download-${process.pid}-fedcba9876543210`);
+    writeFileSync(agedTmp, "aged-sibling", "utf8");
+    const oldTime = new Date(Date.now() - 600_000);
+    utimesSync(agedTmp, oldTime, oldTime);
+
+    let outStr = "";
+    let errStr = "";
+    const rc = await runCli(["download-weights", "--model-dir", dlDir, "--model", synth.modelId, "--json"], {
+      manifest: synth.manifest,
+      stdout: { write: (s: string) => { outStr += s; return true; } },
+      stderr: { write: (s: string) => { errStr += s; return true; } },
+      fetchImpl: async (url: string) => {
+        const rel = Object.keys(synth.filesData).find((k) => url.endsWith("/" + k))!;
+        return new Response(new Uint8Array(synth.filesData[rel]!), { status: 200 });
+      },
+    });
+    expect(rc).toBe(0);
+    // stdout is valid JSON, stderr carries CLO L1 Hugging Face notice exactly once
+    expect(JSON.parse(outStr).ok).toBe(true);
+    expect(errStr).toContain("huggingface.co");
+    expect(errStr.split("\n").filter((l) => l.includes("huggingface.co")).length).toBe(1);
+    // Live sibling preserved; dead-PID and aged siblings cleaned
+    expect(existsSync(liveTmp)).toBe(true);
+    expect(existsSync(deadTmp)).toBe(false);
+    expect(existsSync(agedTmp)).toBe(false);
+
+    // Second already-verified run emits ZERO fetches and ZERO stderr notice
+    let errStr2 = "";
+    const rc2 = await runCli(["download-weights", "--model-dir", dlDir, "--model", synth.modelId, "--json"], {
+      manifest: synth.manifest,
+      stdout: { write: () => true },
+      stderr: { write: (s: string) => { errStr2 += s; return true; } },
+      fetchImpl: async () => {
+        throw new Error("should not fetch already-verified weights");
+      },
+    });
+    expect(rc2).toBe(0);
+    expect(errStr2).toBe("");
+
+    // Mid-download abort leaves ZERO files inside <modelDir>/<modelId>/
+    const abortDir = path.join(base, "dl-abort");
+    await expect(
+      ensureModelWeights({
+        modelDir: abortDir,
+        modelId: synth.modelId,
+        allowDownload: true,
+        manifest: synth.manifest,
+        fetchImpl: async () => {
+          const stream = new ReadableStream({
+            start(controller) {
+              controller.enqueue(new Uint8Array([1, 2, 3]));
+              controller.error(new Error("simulated network drop"));
+            },
+          });
+          return new Response(stream, { status: 200 });
+        },
+      }),
+    ).rejects.toThrow();
+    const modelSub = path.join(abortDir, synth.modelId);
+    if (existsSync(path.join(modelSub, "onnx"))) {
+      expect(readdirSync(path.join(modelSub, "onnx"))).toEqual([]);
+    }
+
+    // Directory at weight destination throws E_NOT_REGULAR_FILE before fetching
+    const dirDestBase = path.join(base, "dl-dirdest");
+    mkdirSync(path.join(dirDestBase, synth.modelId, "config.json"), { recursive: true });
+    let fetchedDirDest = 0;
+    await expect(
+      ensureModelWeights({
+        modelDir: dirDestBase,
+        modelId: synth.modelId,
+        allowDownload: true,
+        manifest: synth.manifest,
+        fetchImpl: async () => {
+          fetchedDirDest++;
+          return new Response(new Uint8Array(1), { status: 200 });
+        },
+      }),
+    ).rejects.toMatchObject({ code: "E_NOT_REGULAR_FILE" });
+    expect(fetchedDirDest).toBe(0);
+  });
+
+  test("Stage 2: classifyStoreError maps SQLITE_BUSY/READONLY and preserves SQLITE_CORRUPT fail-loud", () => {
+    const busy = Object.assign(new Error("database is locked"), { code: "ERR_SQLITE_ERROR", errcode: 5 });
+    const busyExt = Object.assign(new Error("busy recovery"), { code: "ERR_SQLITE_ERROR", errcode: 261 }); // 261 & 0xff === 5
+    const locked = Object.assign(new Error("table locked"), { code: "ERR_SQLITE_ERROR", errcode: 6 });
+    const ro = Object.assign(new Error("readonly"), { code: "ERR_SQLITE_ERROR", errcode: 8 });
+    const erofs = Object.assign(new Error("EROFS"), { code: "EROFS" });
+    const corrupt = Object.assign(new Error("database disk image is malformed"), {
+      code: "ERR_SQLITE_ERROR",
+      errcode: 11,
+    });
+    const notadb = Object.assign(new Error("file is not a database"), {
+      code: "ERR_SQLITE_ERROR",
+      errcode: 26,
+    });
+    const kbe = new KbSemanticError("E_WEIGHT_SHA256_MISMATCH", "tamper");
+
+    expect((classifyStoreError(busy) as KbSemanticError).code).toBe("E_SQLITE_BUSY");
+    expect((classifyStoreError(busyExt) as KbSemanticError).code).toBe("E_SQLITE_BUSY");
+    expect((classifyStoreError(locked) as KbSemanticError).code).toBe("E_SQLITE_BUSY");
+    expect((classifyStoreError(ro) as KbSemanticError).code).toBe("E_READONLY_WORKSPACE");
+    expect((classifyStoreError(erofs) as KbSemanticError).code).toBe("E_READONLY_WORKSPACE");
+    expect(classifyStoreError(corrupt)).toBe(corrupt);
+    expect(classifyStoreError(notadb)).toBe(notadb);
+    expect(classifyStoreError(kbe)).toBe(kbe);
   });
 });
