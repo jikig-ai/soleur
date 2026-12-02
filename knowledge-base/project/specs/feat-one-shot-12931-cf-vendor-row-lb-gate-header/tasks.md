@@ -21,7 +21,7 @@ issue: 12931
 - 2.3 lb-weight-gate.sh: replace the comment lines listed in plan Phase 3 (lines 2, 11-14, 23-25, 32, 36-41 and
   170-171). Every line stays `#`, and the `web2_standby=true` echo is unchanged.
 - 2.4 Plan Phase 4: try the read-only Soleur-account holder and DPA check. If it does not settle the question,
-  file a follow-up issue (verify the labels exist first) and record the number for the PR body.
+  file a follow-up issue labelled `domain/legal` and record its number for the PR body.
 
 ## 3. Testing / Verification
 
@@ -30,5 +30,6 @@ issue: 12931
 - 3.3 Comment-only count = 0. Register numstat = `1 1`. The marker-strip `diff` against HEAD prints nothing for
   both legal files. The R2 insertion count = 0.
 - 3.4 AC5 greps: `out.of.band` count = 0, `anti-pooling` count = 1 (the line-2 alias).
-- 3.5 PR body: first line is the Merge Effect answer, then `Ref #12931` (never Closes). No
+- 3.5 PR body: the first line is the Merge Effect answer. Merging fires the routine infra apply, which plans
+  main's configuration unchanged, and a web-platform release of unchanged code. Then `Ref #12931` (never Closes). No
   `[skip-web-platform-apply]` line in any commit.

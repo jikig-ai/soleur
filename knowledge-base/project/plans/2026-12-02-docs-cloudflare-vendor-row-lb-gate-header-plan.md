@@ -11,6 +11,42 @@ lane: procedural
 
 # docs(legal): Cloudflare vendor rows record ADR-329 and Load Balancing; lb-weight-gate.sh header correction (Ref #12931)
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-02
+**Sections enhanced:** Merge Effect, Scope Check, Phase 4, Phase 5, Acceptance Criteria
+**Agents used:** soleur:legal:clo (marker wording), soleur:engineering:cto (gate comment scope),
+soleur:engineering:review:code-simplicity-reviewer (independent accuracy pass). The full skill and agent
+fan-out was scaled down for a 3-file text edit.
+
+### Key Improvements
+1. Both markers were corrected by the CLO. "Same DPA" became "same processor and standard Self-Serve terms",
+   with an explicit note that the 2026-03-19 verification is of the legacy account. "Now in use" became
+   "moved", because Load Balancing was billed on the legacy account from 2026-10-31.
+2. The gate comment scope was widened to B+ (whole header plus body comment 170-171) by CTO ruling. Two
+   overclaims in the draft were softened to match ADR-068's "weight 0 is not a wall".
+3. The merge effect is now stated: merging fires `apply-web-platform-infra.yml`, which plans main
+   unchanged, and `web-platform-release.yml`, a routine release of unchanged code.
+4. The insertion-only check was replaced. The word-diff "nothing removed" check false-fails on `CDN;`, so the
+   plan now uses a marker-strip `diff` against `HEAD`, dry-run on a scratch copy. The comment-only check is
+   now a count rather than a negated grep.
+5. Independent review applied:
+   - The line-172 `Short-` orphan is fixed.
+   - The "pooling" vocabulary is defined once in the header.
+   - The SCOPE CAVEATS range is corrected to 37-42.
+   - A byte-exact, once-only marker count (`1 1`) and a numstat check were added for compliance-posture.
+   All legal checks were dry-run on scratch copies with the markers inserted.
+   Two trims were declined because they would override the CLO and CTO rulings (`decision-challenges.md`).
+
+### Gates (mechanical, 2026-12-02)
+4.6 pass (threshold `none` with scope-out, because `apps/web-platform/infra/` is a sensitive path). 4.7 pass:
+`probe-verb-gate.sh` rc 0, and the probe ran under `timeout 15s` with `PATH=/usr/local/bin:/usr/bin:/bin`
+and printed `web2_standby=true`. 4.8 pass (0 PAT hits). 4.12 pass (1 unfenced Scope Check, no `unmapped`,
+`Recommendation: single PR`). 4.9, 4.10, 4.11, 4.13 and 4.55 did not trigger: no UI, no store or connection,
+no guard deliverable, no new task, no deploy-mechanism change. Cited #13396, #12983, #13199, #13387, #6480,
+#13415, #13372 and #13173 were resolved live, a2a8949cd6 is an ancestor of `origin/main`, and the
+`domain/legal` label exists.
+
 ## Overview
 
 A records-only fix for CLO residual P3-3 on #12931 (comment 7353640230), left over from the #12983
@@ -104,7 +140,7 @@ must stay a full-line `#` comment. No test pins the strings `anti-pooling` or th
 - `knowledge-base/legal/article-30-register.md`: line 462 (Cloudflare Inc mapping row). Marker B goes in right
   after `TLS termination + DDoS protection.` in the Notes cell. One-line diff; the frontmatter is not touched.
 - `apps/web-platform/infra/lb-weight-gate.sh`: comment lines only. These are header lines 2, 11-14, 23-25,
-  32 and 36-41, plus body comment lines 170-171. The exact text is in Phase 3.
+  32 and 37-42, plus body comment lines 170-171. The exact text is in Phase 3.
 
 ## Files to Create
 
@@ -145,7 +181,8 @@ Lines 11-14 (the `# WHY THIS EXISTS.` paragraph, up to `pool web-2 into serving 
 # (what weight 0 does not promise: ADR-068 addendum 2026-11-29). A request routed to web-2 before the
 # ADR-068 Phase-3 flip hits the empty /workspaces (the sole copy is web-1's volume) = the "workspace-gone"
 # single-user incident. The gate refuses a serving weight above 0, or serving-rotation membership, unless
-# Conditions A and B hold; it does not refuse pool membership at weight 0.
+# Conditions A and B hold; it does not refuse pool membership at weight 0. In this file "pooling" and
+# "being pooled" mean putting web-2 into serving (weight above 0 or in rotation), never weight-0 membership.
 ```
 
 Lines 23-25 (from `# verbatim but run ONLY when web-2 is actually being pooled` to `pre-flip pooling FAILS: the definition of a real guard.`) become:
@@ -160,7 +197,7 @@ Line 32 becomes:
 # The COMMITTED-CONFIG serving-weight assertion (dns.tf resolves to exactly one web-1 app record, the
 ```
 
-Lines 36-41 (from `# change or DNS repoint (runtime state);` to `# advisory window carries bounded risk today.`) become:
+Lines 37-42 (from `# change or DNS repoint (runtime state);` to `# advisory window carries bounded risk today.`) become:
 ```
 # change or DNS repoint (runtime state); the LB exists since 2026-12-02 (#12983), so "web-2 serving
 # weight/DNS managed only via Terraform, drift-detected" is owed now. (2) it runs in the
@@ -173,10 +210,13 @@ Lines 36-41 (from `# change or DNS repoint (runtime state);` to `# advisory wind
 Lines 170-171 (the `# The PASS branch that fixes the #6575 flaw:` comment, two lines) become:
 ```
 # The PASS branch that fixes the #6575 flaw: web-2 weight==0 AND not in the serving rotation is the
-# correct NON-SERVING state (pooled at weight 0 or absent) — the state a correct pre-flip config is in.
+# correct NON-SERVING state (pooled at weight 0 or absent) — the state a correct pre-flip config is in. Short-
 ```
 
-The rest of that comment block (`# circuit FIRST, before ANY Condition A/B evaluation, ...`) stays as it is.
+The line keeps its trailing `Short-` because line 172 (`# circuit FIRST, before ANY Condition A/B evaluation, ...`)
+continues it, and line 172 stays as it is. The lines that use "pooling" to mean serving (173 `A+B run only when
+pooling`, 183-184 `web-2 IS being pooled`, 371 `pooling requested`) are also unchanged. The definition sentence
+added to the WHY block makes them consistent.
 
 ### Phase 4: Follow-up for the CLO's non-blocking item
 
@@ -185,13 +225,15 @@ by the same controller entity (Jikigai) and that the Self-Serve terms and DPA we
 because the 2026-03-19 verification covered only the legacy account. Try a read-only check first, for example
 a Cloudflare API `GET /accounts/<soleur-account-id>` with a token already in Doppler. If that check does not
 settle the question, file a GitHub issue that is milestoned per `knowledge-base/product/roadmap.md`, labelled
-for legal, and references #12931 and this PR. Record the issue number in the PR body. Do not edit the marker
+`domain/legal` (the label was verified to exist on 2026-12-02), and references #12931 and this PR. Record the issue number in the PR body. Do not edit the marker
 text to resolve it in this PR.
 
 ### Phase 5: Verify
 
 - `bash apps/web-platform/infra/lb-weight-gate.test.sh` exits 0 (about 30 s locally).
 - `bash apps/web-platform/infra/lb-weight-gate-with-marker.test.sh` exits 0, so census parity is unchanged.
+  The baseline on `8139305f6e` before any edit was rc 0 with `138 passed, 0 failed, 2 skipped` (about 24 s),
+  and `lb-weight-gate.test.sh` was rc 0 (about 30 s). The pass count after the edit must still be 138.
 - Comment-only check: `git diff -U0 apps/web-platform/infra/lb-weight-gate.sh | grep -cE '^[+-][^-+#]'` prints `0`.
   This is a count, not a negated grep, so a pattern that fails to compile (rc 2) prints no `0` and the check fails.
 - `git diff --numstat knowledge-base/legal/article-30-register.md` prints `1	1	...`.
@@ -202,17 +244,30 @@ text to resolve it in this PR.
   `diff <(git show HEAD:knowledge-base/legal/compliance-posture.md) <(sed 's/ \[\*\*Updated 2026-12-02 (#12931, ADR-329)[^]]*\]//' knowledge-base/legal/compliance-posture.md)`
   and the same command for `knowledge-base/legal/article-30-register.md`. Both must print nothing. The
   `[^]]*` stop works because neither marker contains an inner `]`.
+- Byte-exact and once-only: this prints `1 1`. It counts each approved marker, taken verbatim from this plan's
+  fenced blocks, in its target file. A paraphrased, duplicated or missing marker gives something other than `1 1`:
+  `python3 -I -c 'import re,sys; p=open(sys.argv[1]).read(); s=p[p.index("\n## Approved Marker Text\n"):]; m=re.findall(r"```\n(.*?)\n```", s, re.S)[:2]; print(open(sys.argv[2]).read().count(m[0]), open(sys.argv[3]).read().count(m[1]))' knowledge-base/project/plans/2026-12-02-docs-cloudflare-vendor-row-lb-gate-header-plan.md knowledge-base/legal/compliance-posture.md knowledge-base/legal/article-30-register.md`
+- `git diff --numstat knowledge-base/legal/compliance-posture.md` prints `1	1	...`. The numstat lines for both
+  files also show that the diff is not empty, which the R2 check below cannot show by itself.
 - R2 boundary: `git diff --word-diff=porcelain knowledge-base/legal/ | grep '^+[^+]' | grep -c 'R2'` prints 0.
 
 ## Merge Effect (does merging this alone mutate production?)
 
-No new configuration reaches production, but the merge does fire one apply run. `lb-weight-gate.sh` sits under
-`apps/web-platform/infra/**`, so the push-triggered `apply-web-platform-infra.yml` runs on merge. The diff
-changes no `.tf`, cloud-init or host-rendered file: the gate is called from the repo by `cf-lb-overlay.yml`, and
-the `.tf` files mention it only in comments. That run therefore plans main's existing configuration and adds
-nothing of this PR's. The PR body's first line states this. Do **not** add `[skip-web-platform-apply]`. A
-skip-token line in any commit of a coalesced push suppresses the apply for every PR in that push, which could
-include a sibling's (learning `2026-12-02-my-queue-read-checked-one-entry-and-called-it-the-queue.md`).
+No new configuration or code reaches production. The merge does fire two routine push workflows, because
+`lb-weight-gate.sh` sits under `apps/web-platform/`. Both workflow triggers were read on `8139305f6e`:
+
+- **`apply-web-platform-infra.yml`** (`paths: apps/web-platform/infra/**`). The diff touches no `.tf`,
+  cloud-init or host-rendered file. A non-comment grep of `apps/web-platform/infra/*.tf` finds no reference
+  to the gate. So this run plans main's existing configuration and adds nothing of this PR's.
+- **`web-platform-release.yml`** (`paths: apps/web-platform/**`; `reusable-release.yml` `check_changed` uses
+  `path_filter: "apps/web-platform/ ..."`). This cuts a version and runs the normal release and deploy of
+  unchanged application code, as any merge under `apps/web-platform/` does. It is not a deploy-mechanism
+  change, so the Phase 4.55 downtime gate does not apply. The gate itself is not baked into the image: it runs
+  from the repo in `cf-lb-overlay.yml`, `web-platform-release.yml` and `workspaces-luks-verify.yml`.
+
+The PR body's first line states both effects. Do **not** add `[skip-web-platform-apply]`. A skip-token line in
+any commit of a coalesced push suppresses the apply for every PR in that push, which could include a sibling's
+(learning `2026-12-02-my-queue-read-checked-one-entry-and-called-it-the-queue.md`).
 
 ## Approved Marker Text
 
@@ -238,28 +293,36 @@ None. No open `code-review` issue names any of the three files (checked 2026-12-
 
 ### Ask Mapping
 
-| Ask (brief) | Plan item |
-|---|---|
-| 1. Amend the Cloudflare vendor row (ADR-329 move, LB service, timestamps, dated marker, no R2) | Phase 1, marker A |
-| 2. One-line ADR-329 / #12931 cross-reference in the register, with a dated marker | Phase 2, marker B |
-| 3. Correct the lb-weight-gate.sh header (the standby phrase, "anti-pooling"), with no behaviour change | Phase 3 |
-| PR body says `Ref #12931`, not Closes | Frontmatter `closes: none`; AC7 |
-| Keep the register edit to a single line (#13387 overlap) | Phase 2; AC3 numstat |
+| # | User ask (verbatim) | Plan item | Status |
+|---|---------------------|-----------|--------|
+| 1 | "amend the Cloudflare vendor row (~line 142) to record (a) the move of the zone and Terraform to the Soleur Cloudflare account (ADR-329) and (b) the Load Balancing service now in use" | Phase 1, marker A (the row is at line 144) | mapped |
+| 2 | "do NOT add or edit any R2 custody note on that row" | Phase 1 anchor + AC4 R2 check | mapped |
+| 3 | "add a one-line ADR-329 / #12931 cross-reference with a dated in-place marker" | Phase 2, marker B; AC3 numstat `1 1` | mapped |
+| 4 | "header comment only: it still calls web-2 \"an OUT.OF.BAND standby\" and the gate \"anti-pooling\". Correct it" (hyphen shown as `.`, see Overview) | Phase 3 | mapped |
+| 5 | "No behaviour change." | Phase 5 comment-only count check; AC5, AC6 | mapped |
+| 6 | "PR body must say \"Ref #12931\", NOT Closes" | Frontmatter `closes: none`; AC7 | mapped |
+| 7 | "keep the register edit to a single line to minimise conflict" | Phase 2; AC3 | mapped |
 
 ### Plan-Item Provenance
 
-| Item | Provenance |
-|---|---|
-| Header lines 2 and 11-14 | brief |
-| Header lines 23-25, 32 and 36-41, and body comment 170-171 | inferred: the same staleness in the same file. Ruled in scope by the CTO agent (B+) so the file does not contradict itself. Comment-only. |
-| "at weight 0, which Cloudflare documents as no pool traffic" instead of the CTO draft's "routed no traffic" | inferred: an accuracy fix that keeps the text consistent with ADR-068 addendum 2026-11-29 and the #12983 legal markers |
-| "its weight is one variable away from serving" instead of the CTO draft's "one var.web2_lb_weight change makes it serve" | inferred: the push apply excludes the LB trio (cloudflare-lb.tf header), so a merged variable alone does not serve. The softer wording keeps the CTO's risk point without overclaiming the mechanism |
-| "used before the move on the legacy account" in both markers | CLO ruling Q2 (expenses.md legacy LB line) |
-| Phase 4 follow-up | CLO ruling Q1, non-blocking item |
+| Plan item | User words cited (verbatim quote) | Verdict |
+|-----------|-----------------------------------|---------|
+| Markers A and B | "dated in-place marker", "one-line ADR-329 / #12931 cross-reference" | asked |
+| Gate header lines 2 and 11-14 | "it still calls web-2 ... and the gate \"anti-pooling\". Correct it" | asked |
+| Gate header lines 23-25, 32, 37-42 and body comment 170-171 | — | inferred — justification: the same event made them stale in the same file. The CTO agent ruled them in scope (B+) so the file does not contradict itself. Comment-only. |
+| "at weight 0, which Cloudflare documents as no pool traffic" instead of the CTO draft's "routed no traffic" | — | inferred — justification: an accuracy fix that matches ADR-068 addendum 2026-11-29 ("Weight 0 is not a wall") and the #12983 legal markers |
+| "its weight is one variable away from serving" instead of the CTO draft's "one var.web2_lb_weight change makes it serve" | — | inferred — justification: the push apply excludes the LB trio (cloudflare-lb.tf header), so a merged variable alone does not serve. This keeps the CTO's risk point without overclaiming the mechanism |
+| "used before the move on the legacy account" in both markers | — | inferred — justification: CLO ruling Q2. expenses.md shows a legacy-account Load Balancing line billed from 2026-10-31, so "new" would be false |
+| Unrepeated-verification sentence in both markers | — | inferred — justification: CLO ruling Q1. The Self-Serve DPA is accepted per account, and the 2026-03-19 check covered only the legacy account |
+| Phase 4 follow-up (Soleur-account holder and DPA acceptance) | — | inferred — justification: CLO ruling Q1 non-blocking item. A deferral without a tracking issue is invisible (`wg-when-deferring-a-capability-create-a`) |
+| `## Merge Effect` and the no-skip-token rule | — | inferred — justification: the gate path is under `apps/web-platform/infra/**`, so merging fires `apply-web-platform-infra.yml`. The PR must state that, and must not suppress sibling applies |
 
 ### Split Assessment
 
-No split. Three small text edits on one theme, in one PR.
+- Subsystems touched: 2 (`knowledge-base/legal/`, `apps/web-platform/infra/`)
+- Planned files: 3 | Estimated changed lines: about 20 (2 legal lines, about 18 comment lines)
+- Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
+- Recommendation: single PR
 
 ## User-Brand Impact
 
@@ -330,12 +393,12 @@ skip: the plan records ADR-329 and does not change it).
 - [ ] AC1. The compliance-posture.md Cloudflare row carries exactly one new marker, beginning
       `[**Updated 2026-12-02 (#12931, ADR-329)`, right after `Global CDN` with one leading space. The Phase 5
       marker-strip `diff` against `HEAD` prints nothing.
-- [ ] AC2. That marker matches marker A byte for byte. It names pool `web-1` at `2026-12-02T15:42:35Z`,
+- [ ] AC2. That marker matches marker A byte for byte (the Phase 5 marker-count command prints `1 1`). It names pool `web-1` at `2026-12-02T15:42:35Z`,
       load balancer `app.soleur.ai` at `2026-12-02T15:42:36Z` and run `46917580092`.
 - [ ] AC3. article-30-register.md: `git diff --numstat` = `1 1`. Marker B matches byte for byte, and
       `grep -c 'ADR-329' knowledge-base/legal/article-30-register.md` = 1.
 - [ ] AC4. R2 boundary: the inserted text in both legal files contains no `R2` (Phase 5 porcelain check = 0).
-- [ ] AC5. lb-weight-gate.sh: every changed line is a `#` comment (Phase 5 check prints nothing).
+- [ ] AC5. lb-weight-gate.sh: every changed line is a `#` comment (the Phase 5 count check prints `0`).
       `grep -ciE 'out.of.band' apps/web-platform/infra/lb-weight-gate.sh` = 0. `grep -c 'anti-pooling'` = 1,
       and that one hit is the line-2 alias.
 - [ ] AC6. `bash apps/web-platform/infra/lb-weight-gate.test.sh` and
