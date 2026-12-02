@@ -452,7 +452,7 @@ Product/UX gate. The GDPR gate does not fire: no schema, auth flow, API route or
 
 ## Test Scenarios
 
-Rows R1 to R6 above and the mutation matrix. No end-to-end boot: the production host boots this only at the replace this PR does not run.
+See "Addendum: test design as shipped" below; the R1 to R6 table above is superseded by it. No end-to-end boot: the production host boots this only at the replace this PR does not run.
 
 ## Sharp Edges
 
@@ -480,4 +480,9 @@ structure on the parsed render, where cloud-init's own parser has already run, a
 - DD-R5: the joined line on a synthesized archive, good and bad checksum. DD-R6: the test's rewrite guards, one case per guard.
 - The AC6 tag rows count as conditional and carry their own count; `BOOTSTRAP_MIN_ASSERTIONS` = 221, exact.
 - Residuals (stated in the test header): side effects inside scripts the pinned items call, write_files content that runs later, a
-  network-reaching argument added to the test constants in lockstep, a direct `Script()` construction.
+  network-reaching argument added to the test constants in lockstep, glob, quote or variable spellings of the CLI's paths in later
+  runcmd items, a direct `Script()` construction.
+
+Postscript, 2026-12-02 (#13315): the 221 and 18 above predate the helper split made inside PR #13292; for the counts as shipped read
+the floor-history comment above BOOTSTRAP_MIN_ASSERTIONS in cloud-init-inngest-bootstrap.test.sh and the suite's final
+BOOTSTRAP_SUITE_OK line.
