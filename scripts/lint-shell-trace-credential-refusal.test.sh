@@ -3034,12 +3034,12 @@ _GHS_ARM_F_ERE='case[[:space:]]+"?\$\{?'"$_GHS_TOKVAR_ERE"'"?[[:space:]]+in([[:s
 # end-to-end fixture row below runs the SAME pipeline the corpus run uses
 # (git grep, pathspec, rc capture, merge into _ghs_hits, judge, allowlist).
 _ghs_census_scan() {
-  _ghs_arm_a1_rc=0; _ghs_arm_a1="$(git -C "$1" grep -noE 'gh[opsur]_\\?\[[^]]{1,80}\]' -- "${_G3_PATHS[@]}" 2>/dev/null)" || _ghs_arm_a1_rc=$?
-  _ghs_arm_a2_rc=0; _ghs_arm_a2="$(git -C "$1" grep -noE 'github_pat_\\?\[[^]]{1,80}\](\{[0-9,]+\}_\\?\[[^]]{1,80}\])?' -- "${_G3_PATHS[@]}" 2>/dev/null)" || _ghs_arm_a2_rc=$?
-  _ghs_arm_b_rc=0;  _ghs_arm_b="$(git -C "$1" grep -noE '\([^)]*gh[opsur][^)]*\)_\\?\[[^]]{1,80}\]' -- "${_G3_PATHS[@]}" 2>/dev/null)" || _ghs_arm_b_rc=$?
-  _ghs_arm_c_rc=0;  _ghs_arm_c="$(git -C "$1" grep -noE 'gh\[[a-z]+\]_\\?\[[^]]{1,80}\]' -- "${_G3_PATHS[@]}" 2>/dev/null)" || _ghs_arm_c_rc=$?
-  _ghs_arm_d_rc=0;  _ghs_arm_d="$(git -C "$1" grep -noE 'gh\([^)]*\|[^)]*\)_\\?\[[^]]{1,80}\]' -- "${_G3_PATHS[@]}" 2>/dev/null)" || _ghs_arm_d_rc=$?
-  _ghs_arm_e_rc=0;  _ghs_arm_e="$(git -C "$1" grep -noE "$_GHS_ARM_E_ERE" -- "${_G3_PATHS[@]}" 2>/dev/null)" || _ghs_arm_e_rc=$?
+  _ghs_arm_a1_rc=0; _ghs_arm_a1="$(LC_ALL=C git -C "$1" grep -noE 'gh[opsur]_\\?\[[^]]{1,80}\]' -- "${_G3_PATHS[@]}" 2>/dev/null)" || _ghs_arm_a1_rc=$?
+  _ghs_arm_a2_rc=0; _ghs_arm_a2="$(LC_ALL=C git -C "$1" grep -noE 'github_pat_\\?\[[^]]{1,80}\](\{[0-9,]+\}_\\?\[[^]]{1,80}\])?' -- "${_G3_PATHS[@]}" 2>/dev/null)" || _ghs_arm_a2_rc=$?
+  _ghs_arm_b_rc=0;  _ghs_arm_b="$(LC_ALL=C git -C "$1" grep -noE '\([^)]*gh[opsur][^)]*\)_\\?\[[^]]{1,80}\]' -- "${_G3_PATHS[@]}" 2>/dev/null)" || _ghs_arm_b_rc=$?
+  _ghs_arm_c_rc=0;  _ghs_arm_c="$(LC_ALL=C git -C "$1" grep -noE 'gh\[[a-z]+\]_\\?\[[^]]{1,80}\]' -- "${_G3_PATHS[@]}" 2>/dev/null)" || _ghs_arm_c_rc=$?
+  _ghs_arm_d_rc=0;  _ghs_arm_d="$(LC_ALL=C git -C "$1" grep -noE 'gh\([^)]*\|[^)]*\)_\\?\[[^]]{1,80}\]' -- "${_G3_PATHS[@]}" 2>/dev/null)" || _ghs_arm_d_rc=$?
+  _ghs_arm_e_rc=0;  _ghs_arm_e="$(LC_ALL=C git -C "$1" grep -noE "$_GHS_ARM_E_ERE" -- "${_G3_PATHS[@]}" 2>/dev/null)" || _ghs_arm_e_rc=$?
   # Arm f re-opens each file, so its paths come NUL-separated (never parsed out
   # of `file:line:` text), each must be a regular non-symlink file, and its head
   # lines come from the SAME engine that listed it (git grep on the literal
@@ -3048,9 +3048,13 @@ _ghs_census_scan() {
   # rules. A listed file
   # that yields no numeric head line, or a failed mktemp, sets rc 2, which the
   # clean-exit row fails. The window is read byte-wise (LC_ALL=C, grep -a).
+  # Every git grep here runs under LC_ALL=C: git's ERE follows the caller's
+  # locale, and on CI's git (C.UTF-8) a line holding a non-UTF-8 byte did not
+  # match at all, so arm f never listed the fixture's latin1.sh and a stale guard
+  # on such a line would pass (#13340 CI; this host's git matched it either way).
   _ghs_arm_f_rc=0;  _ghs_arm_f="";  _ghs_f_files=()
   if _ghs_f_list="$(mktemp "$WORK/ghs-f.XXXXXX")"; then
-    git -C "$1" grep -lzE "$_GHS_ARM_F_ERE" -- "${_G3_PATHS[@]}" > "$_ghs_f_list" 2>/dev/null || _ghs_arm_f_rc=$?
+    LC_ALL=C git -C "$1" grep -lzE "$_GHS_ARM_F_ERE" -- "${_G3_PATHS[@]}" > "$_ghs_f_list" 2>/dev/null || _ghs_arm_f_rc=$?
     mapfile -d '' _ghs_f_files < "$_ghs_f_list"
     rm -f "$_ghs_f_list"
   else
@@ -3058,7 +3062,7 @@ _ghs_census_scan() {
   fi
   for _ff in "${_ghs_f_files[@]}"; do
     if [ ! -f "$1/$_ff" ] || [ -L "$1/$_ff" ]; then _ghs_arm_f_rc=2; continue; fi
-    _ghs_f_heads="$(git -C "$1" -c core.quotePath=false grep -anE "$_GHS_ARM_F_ERE" -- ":(literal)$_ff" 2>/dev/null)"
+    _ghs_f_heads="$(LC_ALL=C git -C "$1" -c core.quotePath=false grep -anE "$_GHS_ARM_F_ERE" -- ":(literal)$_ff" 2>/dev/null)"
     [ -n "$_ghs_f_heads" ] || { _ghs_arm_f_rc=2; continue; }
     while IFS= read -r _fh; do
       _fl="${_fh#"$_ff":}"; _fl="${_fl%%:*}"
@@ -3259,6 +3263,19 @@ else
   fail "stale-ghs census end-to-end: the sweep pipeline did not flag exactly the fixture's stale inputs (want head '$_GHS_FX_HEAD_WANT'; got: $(tr '\n' '|' <<< "$_ghs_fx_out"))"
 fi
 
+# Byte-wise matching is a property of every census sweep, not only arm f, and
+# the fixture's non-UTF-8 input reaches arm f alone. Read the PARSED function
+# body (`declare -f` drops comments) and require each `git -C` call in it to be
+# `LC_ALL=C git -C`, with all eight calls present.
+_ghs_scan_src="$(declare -f _ghs_census_scan)"
+_ghs_git_all="$(grep -c 'git -C "\$1"' <<< "$_ghs_scan_src")"
+_ghs_git_pinned="$(grep -c 'LC_ALL=C git -C "\$1"' <<< "$_ghs_scan_src")"
+if [ "$_ghs_git_all" -eq 8 ] && [ "$_ghs_git_pinned" -eq "$_ghs_git_all" ]; then
+  pass "stale-ghs census: every git grep in the sweep runs under LC_ALL=C (8/8)"
+else
+  fail "stale-ghs census: a sweep git grep runs under the caller's locale (pinned=$_ghs_git_pinned of $_ghs_git_all, want 8/8); on a UTF-8 locale a line with a non-UTF-8 byte can go unmatched"
+fi
+
 if _ghs_class_stale 'ghs_[A-Za-z0-9]{20,}'; then
   pass "stale-ghs census discriminates: legacy base62 class flags"
 else
@@ -3346,7 +3363,7 @@ printf '\n=== %d passed, %d failed ===\n' "$PASS" "$FAIL"
 # alternate matrix, the hazard-member and YAML-arm mutant rows, on top of the 219 below). Earlier: 219 (PR #9674 review round 1: the YAML graph-walk, direct-under-.github, census-ceiling and
 # SKIP_SHELLS-parity rows, on top of the 198 below). Earlier: 198 (#9597 S1: the Rule E credential vocabulary and YAML-arm rows, the extractor, discovery, harness and
 # mutation rows added on top of the 119 recorded for the original Rule E rows).
-MIN_ASSERTIONS=661
+MIN_ASSERTIONS=662
 if [ "$((PASS + FAIL))" -lt "$MIN_ASSERTIONS" ]; then
   printf '[FATAL] only %d assertions ran; floor is %d -- the suite was gutted\n' \
     "$((PASS + FAIL))" "$MIN_ASSERTIONS" >&2
