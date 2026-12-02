@@ -92,7 +92,50 @@ argv_reject "out-of-bounds range" --rows 1-375
 argv_reject "rows mixed with --only" --rows 1-2 --only G1-1a
 argv_reject "rows mixed with --list" --rows 1-2 --list
 argv_reject "rows mixed with --check-anchors" --rows 1-2 --check-anchors
+argv_reject "missing --only value" --only
+argv_reject "rows pre-scan leaves a bare --only" --rows 1-2 --only
 argv_reject "unknown argument" --bogus
+
+echo "── approval rows premature-exit floor guard"
+probe="$REPO_ROOT/apps/web-platform/test/.approval-rows-trap-probe.sh"
+probe_out="$REPO_ROOT/apps/web-platform/test/.approval-rows-trap-probe.out"
+vitest_bin="$REPO_ROOT/apps/web-platform/node_modules/.bin/vitest"
+created_vitest=0
+created_bin_dir=0
+created_node_modules_dir=0
+if [ -e "$probe" ] || [ -L "$probe" ]; then
+  fail "rows premature-exit probe path is already occupied"
+else
+  if python3 - "$APPROVAL_BATTERY" "$probe" <<'PY'
+import sys
+src, dst = sys.argv[1], sys.argv[2]
+s = open(src).read()
+needle = "trap cleanup EXIT"
+if s.count(needle) != 1:
+    raise SystemExit(f"trap anchor count {s.count(needle)} != 1")
+open(dst, "w").write(s.replace(needle, needle + "\nexit 0", 1))
+PY
+  then
+    if [ ! -x "$vitest_bin" ]; then
+      [ -d "$REPO_ROOT/apps/web-platform/node_modules" ] || { mkdir "$REPO_ROOT/apps/web-platform/node_modules" && created_node_modules_dir=1; }
+      [ -d "$REPO_ROOT/apps/web-platform/node_modules/.bin" ] || { mkdir "$REPO_ROOT/apps/web-platform/node_modules/.bin" && created_bin_dir=1; }
+      printf '#!/usr/bin/env bash\nexit 0\n' > "$vitest_bin" && chmod +x "$vitest_bin" && created_vitest=1
+    fi
+    out="$(timeout 10 bash "$probe" --rows 1-1 >"$probe_out" 2>&1; printf '%s' "$?")"
+    rc="$out"
+    if [ "$rc" = 2 ] && grep -qF 'authoritative rows arm exited before rows_gate_floor completed' "$probe_out"; then
+      pass "rows arm turns a pre-floor exit 0 into exit 2"
+    else
+      fail "rows arm turns a pre-floor exit 0 into exit 2 (rc=$rc out=$(tail -n 3 "$probe_out" 2>/dev/null | tr '\n' ' ' | head -c 160))"
+    fi
+  else
+    fail "rows premature-exit probe construction"
+  fi
+  rm -f "$probe" "$probe_out"
+  if [ "$created_vitest" = 1 ]; then rm -f "$vitest_bin"; fi
+  if [ "$created_bin_dir" = 1 ]; then rmdir "$REPO_ROOT/apps/web-platform/node_modules/.bin" 2>/dev/null || true; fi
+  if [ "$created_node_modules_dir" = 1 ]; then rmdir "$REPO_ROOT/apps/web-platform/node_modules" 2>/dev/null || true; fi
+fi
 
 echo "── ci.yml wiring"
 section="$(awk '/^  test-webplat-mutations:/{f=1} f && !/^  test-webplat-mutations:/ && /^  [a-zA-Z0-9_-]+:/{exit} f{print}' "$CI_YML")"
@@ -139,7 +182,33 @@ if any("rows" in e for e in unsplit):
     raise SystemExit("an unsplit battery carries rows")
 steps = doc["jobs"]["test-webplat-mutations"]["steps"]
 names = [s.get("name", "") for s in steps]
+if names.count("Validate mutation matrix shape") != 1:
+    raise SystemExit("Validate mutation matrix shape step missing or duplicated")
+vi = names.index("Validate mutation matrix shape")
 di = names.index("Classify webplat-mutations applicability")
+validate = steps[vi]
+if vi >= di:
+    raise SystemExit("Validate mutation matrix shape does not precede the skip classifier")
+if "if" in validate:
+    raise SystemExit("Validate mutation matrix shape is conditional, so a skipped leg can bypass it")
+validate_run = validate.get("run", "")
+for needle in (
+    'if [ "$MATRIX_BATTERY" = approval-guard1-mutation ] && [ -z "$MATRIX_ROWS" ]; then',
+    "approval-guard1-mutation matrix child carries no --rows arm",
+    'if [ "$MATRIX_BATTERY" != approval-guard1-mutation ] && [ -n "$MATRIX_ROWS" ]; then',
+    "refusing partial coverage",
+):
+    if needle not in validate_run:
+        raise SystemExit(f"Validate mutation matrix shape lost fail-closed check: {needle}")
+run_step = steps[names.index("Run mutation battery")]
+if run_step.get("timeout-minutes") != 20:
+    raise SystemExit(f"Run mutation battery timeout drifted: {run_step.get('timeout-minutes')!r}")
+for needle in (
+    'if [ "$MATRIX_BATTERY" = approval-guard1-mutation ] && [ -z "$MATRIX_ROWS" ]; then',
+    'if [ "$MATRIX_BATTERY" != approval-guard1-mutation ] && [ -n "$MATRIX_ROWS" ]; then',
+):
+    if needle not in run_step.get("run", ""):
+        raise SystemExit(f"Run mutation battery lost fail-closed check: {needle}")
 run = steps[di]["run"]
 try:
     pr_branch, nonpr_branch = run.split("\nelse\n  # Non-PR events", 1)
@@ -160,15 +229,44 @@ else
   fail "matrix or post-detect step gates drifted from the exact contract"
 fi
 
+validate_script="$(mktemp)"
+if python3 - "$CI_YML" "$validate_script" <<'PY'
+import sys, yaml
+workflow, out = sys.argv[1], sys.argv[2]
+doc = yaml.safe_load(open(workflow))
+steps = doc["jobs"]["test-webplat-mutations"]["steps"]
+validate = next(s for s in steps if s.get("name") == "Validate mutation matrix shape")
+open(out, "w").write(validate["run"])
+PY
+then
+  matrix_shape_rc() { # <battery> <rows>; prints the shipped validation body's exit status
+    MATRIX_BATTERY="$1" MATRIX_ROWS="$2" bash "$validate_script" >/dev/null 2>&1
+    printf '%s' "$?"
+  }
+  matrix_shape_case() { # <desc> <battery> <rows> <want-rc>
+    local desc="$1" battery="$2" rows="$3" want="$4" rc
+    rc="$(matrix_shape_rc "$battery" "$rows")"
+    if [ "$rc" = "$want" ]; then pass "shipped matrix-shape validation $desc"; else fail "shipped matrix-shape validation $desc (rc=$rc want=$want)"; fi
+  }
+  matrix_shape_case "rejects an approval child with no rows" approval-guard1-mutation "" 2
+  matrix_shape_case "rejects rows on an unsplit battery" destroy-ask-mutation "1-2" 2
+  matrix_shape_case "accepts a valid approval rows arm" approval-guard1-mutation "1-148" 0
+  matrix_shape_case "accepts an unflagged unsplit battery" home-census-mutations "" 0
+else
+  fail "shipped matrix-shape validation body could not be extracted"
+fi
+rm -f "$validate_script"
+
 checkout_line="$(printf '%s\n' "$section" | grep -nF 'uses: actions/checkout@' | head -1 | cut -d: -f1)"
+validate_line="$(printf '%s\n' "$section" | grep -nF 'name: Validate mutation matrix shape' | head -1 | cut -d: -f1)"
 detect_line="$(printf '%s\n' "$section" | grep -nF 'name: Classify webplat-mutations applicability' | head -1 | cut -d: -f1)"
 setup_line="$(printf '%s\n' "$section" | grep -nF 'name: Setup Bun' | head -1 | cut -d: -f1)"
 battery_line="$(printf '%s\n' "$section" | grep -nF 'name: Run mutation battery' | head -1 | cut -d: -f1)"
-if [ -n "$checkout_line" ] && [ -n "$detect_line" ] && [ -n "$setup_line" ] && [ -n "$battery_line" ] \
-  && [ "$checkout_line" -lt "$detect_line" ] && [ "$detect_line" -lt "$setup_line" ] && [ "$setup_line" -lt "$battery_line" ]; then
-  pass "ordering is checkout -> detect -> setup -> battery"
+if [ -n "$checkout_line" ] && [ -n "$validate_line" ] && [ -n "$detect_line" ] && [ -n "$setup_line" ] && [ -n "$battery_line" ] \
+  && [ "$checkout_line" -lt "$validate_line" ] && [ "$validate_line" -lt "$detect_line" ] && [ "$detect_line" -lt "$setup_line" ] && [ "$setup_line" -lt "$battery_line" ]; then
+  pass "ordering is checkout -> validate -> detect -> setup -> battery"
 else
-  fail "ordering is not checkout -> detect -> setup -> battery (checkout=${checkout_line:-none} detect=${detect_line:-none} setup=${setup_line:-none} battery=${battery_line:-none})"
+  fail "ordering is not checkout -> validate -> detect -> setup -> battery (checkout=${checkout_line:-none} validate=${validate_line:-none} detect=${detect_line:-none} setup=${setup_line:-none} battery=${battery_line:-none})"
 fi
 
 require_line "base-ref classifier is the PR judge" 'git show "origin/${GITHUB_BASE_REF}:scripts/ci-shard-totality-classify.sh"'
@@ -249,6 +347,16 @@ if python3 "$REPO_ROOT/plugins/soleur/test/ci-webplat-mutations-kb-census.py" >/
 else
   fail "mechanical census found live or unclassified allowlisted-markdown reach"
 fi
+for needle in \
+  'MIN_UNCONDITIONAL_CHECKS=425' \
+  'if [ "$CHECKS_BEFORE_MUTANTS" -lt "$MIN_UNCONDITIONAL_CHECKS" ]; then' \
+  'unconditional assertion base: only %s checks ran before the mutant loop'; do
+  if grep -qF "$needle" "$APPROVAL_BATTERY"; then
+    pass "approval rows arms retain the unconditional assertion-base floor: $needle"
+  else
+    fail "approval rows arms retain the unconditional assertion-base floor: $needle"
+  fi
+done
 for harness in approval-guard1-mutation destroy-ask-mutation home-census-mutations; do
   harness_path="$REPO_ROOT/apps/web-platform/test/$harness.test.sh"
   for needle in \

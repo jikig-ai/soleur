@@ -257,7 +257,7 @@ jobs:
             | group_by(.b)
             | map({b: .[0].b, n: length, ok: all(.[]; .c == "success")})
             | (length == 7) and all(.[]; .ok)
-              and ((map(select(.b == "test-webplat-mutations") | .n) | first // 0) == 5)' 2>/dev/null) || finish
+              and (((map(select(.b == "test-webplat-mutations") | .n)) + [0])[0] == 5)' 2>/dev/null) || finish
           [ "$legs_ok" = "true" ] || finish
           would=true
           emit "would_elide=true"
@@ -1600,7 +1600,7 @@ jobs:
     runs-on: ubuntu-24.04
     # Bounds a HUNG job (#7902). As of #12626 this leg carries vitest + the light webplat suites
     # ONLY — the three mutation batteries that used to run in FULL on BOTH shards
-    # (approval-guard1-mutation ~12-15 min, destroy-ask-mutation ~2 min, home-census-mutations)
+    # (approval-guard1-mutation, destroy-ask-mutation ~2 min, home-census-mutations)
     # moved to the dedicated `test-webplat-mutations` job below, and scripts/test-all.sh
     # skip_suite-declines their registrations whenever VITEST_SHARD is set. (#12906: shard 1 also
     # carries the serial re-measure suite, ~4 min locally.) With the batteries

@@ -524,6 +524,29 @@ if in_range; then
           MATRIX_ROWS: "1-148"' \
     RED "approval MATRIX_ROWS is a literal shared range rather than the matrix interpolation" \
     'approval invocation wiring is invalid'
+  # The pre-skip validation step is the only copy of the matrix-shape guard
+  # that runs on a markdown-only PR. Deleting it must red the structural guard
+  # even though the run step keeps a defense-in-depth copy of the same checks.
+  extra_row "ROWS-APPROVAL-VALIDATE-STEP-DROPPED" "$CI_YML" \
+    '      - name: Validate mutation matrix shape
+        env:
+          MATRIX_BATTERY: ${{ matrix.battery }}
+          MATRIX_ROWS: ${{ matrix.rows }}
+        run: |
+          set -euo pipefail
+          if [ "$MATRIX_BATTERY" = approval-guard1-mutation ] && [ -z "$MATRIX_ROWS" ]; then
+            echo "::error::approval-guard1-mutation matrix child carries no --rows arm; refusing an unflagged authoritative battery"
+            exit 2
+          fi
+          if [ "$MATRIX_BATTERY" != approval-guard1-mutation ] && [ -n "$MATRIX_ROWS" ]; then
+            echo "::error::unsplit mutation battery $MATRIX_BATTERY carries rows=$MATRIX_ROWS; refusing partial coverage"
+            exit 2
+          fi
+
+' \
+    '' \
+    RED "the pre-skip Validate mutation matrix shape step is deleted" \
+    'pre-skip Validate mutation matrix shape step is invalid'
 fi
 
 # --- Row 7: filter in run_suite but not skip_suite ---------------------------------------------
@@ -852,10 +875,10 @@ if in_range; then
   '  run_suite "scripts/lint-orphan-test-suites-mutations-b" bash scripts/lint-orphan-test-suites.test.sh --rows 19-40
     run_suite "scripts/lint-orphan-test-suites-mutations-a" bash scripts/lint-orphan-test-suites.test.sh --rows 1-18' \
   GREEN "swapped registration order tiles identically (ranges sort before the tile check)"
-  # Approval is deliberately different: its matrix rows are consumed in table
-  # order, so the same permutation is not a benign non-canonical input there.
-  # Swapping the first two rows values must be RED even though the sorted set
-  # still tiles exactly.
+  # Approval matrix-child order is likewise presentation-only: every child
+  # receives its own --rows value, so the coverage question is the sorted
+  # tiling rather than YAML order. A guard that reds on this harmless
+  # permutation would be over-tight and would false-fire on reorder-only PRs.
   extra_row "ROWS-APPROVAL-ORDER" "$CI_YML" \
     '          - battery: approval-guard1-mutation
             rows: "1-148"
@@ -865,8 +888,7 @@ if in_range; then
             rows: "149-241"
           - battery: approval-guard1-mutation
             rows: "1-148"' \
-    RED "approval rows arms are table-ordered, so a sorted-tiles-only reading misses the permutation" \
-    'approval rows entries do not tile'
+    GREEN "approval rows arms permuted in matrix order tile identically after lo-sort"
 fi
 
 # --- Hardening residual rows (#9035) -------------------------------------------------------------

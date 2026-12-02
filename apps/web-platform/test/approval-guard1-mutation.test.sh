@@ -119,7 +119,7 @@
 #
 # Usage: bash apps/web-platform/test/approval-guard1-mutation.test.sh [--rows A-B | --only <ERE over mutant ids> | --list | --check-anchors]
 # Exit: 0 all verdicts as designed; 1 a finding; 2 setup failure; 3 inconclusive (a mutant could not be judged).
-# Time: one targeted vitest file per mutant (~3-12 s each, ~25 min for the full table); the budget below is a WARN, never a verdict.
+# Time: one targeted vitest file per mutant (~3-12 s each, ~21 min measured for the full table; rows arms are ~9-12 min in CI); the budget below is a WARN, never a verdict.
 #
 # --rows A-B is the authoritative CI arm contract (#13318): an inclusive ordinal range over the mutant table,
 # mutually exclusive with the debug modes because those modes never emit an authoritative full-coverage verdict.
@@ -151,6 +151,7 @@ done
 # while the legacy parser sees no rows pair it would misread as unknown.
 set -- "${ROWS_ARGV[@]}"
 rows_parse_args "$@"
+if [ "$_seen_rows_flag" = 1 ]; then WALL_BUDGET_S=1100; fi
 set -- "${DEBUG_ARGV[@]}"
 
 ONLY=""
@@ -158,7 +159,10 @@ LIST=0
 CHECK_ANCHORS=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --only) ONLY="${2:-}"; shift 2 ;;
+    --only)
+      if [ $# -lt 2 ]; then printf 'ERROR: --only requires an ERE value\n' >&2; exit 2; fi
+      ONLY="$2"; shift 2
+      ;;
     --list) LIST=1; shift ;;
     --check-anchors) CHECK_ANCHORS=1; shift ;;
     *) printf 'unknown argument: %s\n' "$1" >&2; exit 2 ;;
@@ -169,16 +173,20 @@ if [ "$_seen_rows_flag" = 1 ] && { [ -n "$ONLY" ] || [ "$LIST" = 1 ] || [ "$CHEC
   exit 2
 fi
 ROWS_FLOOR_REACHED=0
+rows_floor_guard() {
+  if [ "$_seen_rows_flag" = 1 ] && [ "$ROWS_FLOOR_REACHED" != 1 ]; then
+    printf '[FATAL] authoritative rows arm exited before rows_gate_floor completed — the arm cannot prove its declared coverage\n' >&2
+    return 2
+  fi
+  return 0
+}
+rows_prefloor_exit_trap() {
+  rc=$?
+  rows_floor_guard || rc=2
+  exit "$rc"
+}
 if [ "$_seen_rows_flag" = 1 ]; then
-  rows_floor_exit_trap() {
-    rc=$?
-    if [ "$ROWS_FLOOR_REACHED" != 1 ]; then
-      printf '[FATAL] authoritative rows arm exited before rows_gate_floor completed — the arm cannot prove its declared coverage\n' >&2
-      exit 2
-    fi
-    exit "$rc"
-  }
-  trap rows_floor_exit_trap EXIT
+  trap rows_prefloor_exit_trap EXIT
 fi
 
 for t in python3 jq tar cmp diff timeout realpath; do
@@ -201,7 +209,13 @@ assert_fixture_dir() {
 }
 assert_fixture_dir "$SB"
 # shellcheck disable=SC2329 # invoked indirectly by the EXIT trap
-cleanup() { assert_fixture_dir "$SB"; rm -rf "$SB"; }
+cleanup() {
+  rc=$?
+  assert_fixture_dir "$SB"
+  rm -rf "$SB"
+  rows_floor_guard || rc=2
+  exit "$rc"
+}
 trap cleanup EXIT
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1237,6 +1251,11 @@ RANGE_MUST_KILL_EXPECT=$((RANGE_SELECTED_EXPECT - RANGE_EQUIV_EXPECT - RANGE_RES
 if [ "$ROWS_HI" = 0 ]; then EXPECTED_ROWS=$DECLARED_TOTAL; else EXPECTED_ROWS=$((ROWS_HI - ROWS_LO + 1)); fi
 if [ "$RANGE_SELECTED_EXPECT" != "$EXPECTED_ROWS" ]; then printf 'HALT: parsed rows bounds expect %s rows but ordinal intersection found %s\n' "$EXPECTED_ROWS" "$RANGE_SELECTED_EXPECT" >&2; exit 2; fi
 CHECKS_BEFORE_MUTANTS=$CHECKED
+MIN_UNCONDITIONAL_CHECKS=425
+if [ "$CHECKS_BEFORE_MUTANTS" -lt "$MIN_UNCONDITIONAL_CHECKS" ]; then
+  printf '[FATAL] unconditional assertion base: only %s checks ran before the mutant loop, floor %s: the control base is vacuous\n' "$CHECKS_BEFORE_MUTANTS" "$MIN_UNCONDITIONAL_CHECKS" >&2
+  exit 1
+fi
 
 KILLED=0 SURVIVED_EQ=0 SURVIVED_RES=0 UNRESOLVED=0 SELECTED=0
 SURVIVED_EQ_IDS=()
@@ -1349,9 +1368,9 @@ else
 fi
 
 # Anti-vacuity: the floor is a literal directly above its `if`, and reported by printf + exit, never through ok/bad.
-# 794 = 421 checks before the mutant loop (19 harness, 36 controls, 365 rows with a named detector, harness row b = 421; the 6 equivalent / residual rows name none) + 371 mutants + 2 after the loop (tracked-status, harness row c). #12597 added 1 control (legacy-push-owner-fallback.test.ts), 15 named-detector checks and 15 mutants (was 763; review added 5 + 5).
-# #11637 added 3: 1 control (cc-approval-fail-closed.test.ts), 1 named-detector check and 1 mutant (G1-7g).
-MIN_CHECKS=797
+# 801 = 425 checks before the mutant loop (the unconditional harness/control base) + 374 mutants + 2 after the loop
+# (tracked-status, harness row c). Rows arms enforce the same base floor and then exact range accounting below.
+MIN_CHECKS=801
 if [ "$_seen_rows_flag" = 1 ]; then
   EXPECTED_CHECKS=$((CHECKS_BEFORE_MUTANTS + EXPECTED_ROWS + 2))
   if [ "$CHECKED" != "$EXPECTED_CHECKS" ]; then

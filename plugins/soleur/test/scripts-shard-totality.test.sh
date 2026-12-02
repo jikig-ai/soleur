@@ -837,6 +837,18 @@ _extract_run_mutation_step() {
   ' "$1"
 }
 
+# Print one exact-named step from an already extracted job block. Used where a
+# whole-job grep would let a duplicated skippable-step check satisfy a guard
+# whose fail-closed copy must run before the skip classifier.
+_extract_named_step() {
+  awk -v step="$1" '
+    function ind(s) { match(s,/^ */); return RLENGTH }
+    $0 == "      - name: " step { instep=1; next }
+    instep && ind($0) == 6 && /^[[:space:]]*-/ { exit }
+    instep { print }
+  ' "$2"
+}
+
 _canonicalize_rows_keys "$CI_YML" > "$WORK/ci_rows_canon" \
   || { echo "FATAL: ci.yml rows-key canonicalization failed" >&2; exit 2; }
 _canonicalize_rows_keys "$MONITOR_YML" > "$WORK/monitor_rows_canon" \
@@ -956,7 +968,7 @@ else
   fail "unsplit mutation matrix entries are invalid (destroy=$_destroy_entries_n/1, home-census=$_home_entries_n/1, rows on: ${_unsplit_with_rows:-none}) — rows on an unsplit battery would execute partial coverage while its full-coverage contract says otherwise"
 fi
 
-awk -F'\t' '$2 == "approval-guard1-mutation" { print $4 }' "$WORK/webplat_entries_ci" > "$WORK/approval_ranges_ci"
+awk -F'\t' '$2 == "approval-guard1-mutation" { print $4 }' "$WORK/webplat_entries_ci" | sort -t- -k1,1n > "$WORK/approval_ranges_ci"
 _approval_range_n=$(wc -l < "$WORK/approval_ranges_ci" | tr -d ' ')
 _approval_range_u=$(sort -u "$WORK/approval_ranges_ci" | wc -l | tr -d ' ')
 if (( _approval_range_n == 3 && _approval_range_u == 3 )); then
@@ -968,9 +980,19 @@ fi
 if [[ -z "$_approval_decl" || ! "$_approval_decl" =~ ^[0123456789]+$ ]]; then
   fail "could not read DECLARED_TOTAL from $_approval_battery_relpath — the approval rows tiling check is ungrounded"
 elif _rows_tile_check "$WORK/approval_ranges_ci" "$_approval_decl"; then
-  pass "approval rows entries tile 1..$_approval_decl contiguously in table order ($(tr '\n' ' ' < "$WORK/approval_ranges_ci"))"
+  pass "approval rows entries tile 1..$_approval_decl contiguously after lo-sort ($(tr '\n' ' ' < "$WORK/approval_ranges_ci"))"
 else
-  fail "approval rows entries do not tile 1..$_approval_decl in table order: $_tile_why — rows outside the union execute nowhere while every approval arm's own accounting can stay green"
+  fail "approval rows entries do not tile 1..$_approval_decl after lo-sort: $_tile_why — rows outside the union execute nowhere while every approval arm's own accounting can stay green"
+fi
+
+# The test aggregator's no-match-false jq cardinality is tied to the same
+# five-child shape counted above: three approval rows arms plus the two unsplit
+# batteries. Pin the exact expression so a future matrix re-split cannot leave
+# a stale literal or a jq-empty truthiness bug undetected.
+if grep -qF '(((map(select(.b == "test-webplat-mutations") | .n)) + [0])[0] == 5)' "$CI_YML"; then
+  pass "test aggregator pins the five-child webplat-mutations cardinality with no-match-false jq"
+else
+  fail "test aggregator lost the exact five-child webplat-mutations cardinality expression — elision could silently disable or count a partial matrix"
 fi
 
 # Invocation wiring: matrix.rows must pass through MATRIX_ROWS, the shell must
@@ -980,6 +1002,7 @@ fi
 # unsplit battery must refuse partial coverage.
 _extract_job_block test-webplat-mutations "$CI_YML" > "$WORK/webplat_mut_job_ci"
 _extract_run_mutation_step "$WORK/webplat_mut_job_ci" > "$WORK/webplat_mut_run_ci"
+_extract_named_step "Validate mutation matrix shape" "$WORK/webplat_mut_job_ci" > "$WORK/webplat_mut_validate_ci"
 _extract_job_block test-webplat-mutations "$MONITOR_YML" > "$WORK/webplat_mut_job_monitor"
 _extract_run_mutation_step "$WORK/webplat_mut_job_monitor" > "$WORK/webplat_mut_run_monitor"
 
@@ -996,6 +1019,31 @@ if [[ "$_matrix_rows_env_ci" == "1" && "$_rows_append_ci" == "1" && "$_args_cons
   pass "approval invocation wiring in ci.yml and main-health-monitor.yml passes \${{ matrix.rows }} through MATRIX_ROWS, appends the quoted rows pair, and consumes \"\${args[@]}\""
 else
   fail "approval invocation wiring is invalid (ci: MATRIX_ROWS env=$_matrix_rows_env_ci/1, rows array append=$_rows_append_ci/1, args consumed=$_args_consumed_ci/1, unquoted direct battery invocations=$_unquoted_battery_ci/0; monitor: MATRIX_ROWS env=$_matrix_rows_env_mon/1, rows array append=$_rows_append_mon/1, args consumed=$_args_consumed_mon/1, unquoted direct battery invocations=$_unquoted_battery_mon/0) — a literal or dropped rows wire makes every approval arm run the same slice while the matrix stays declared"
+fi
+
+_validate_name_n=$(grep -cFx '      - name: Validate mutation matrix shape' "$WORK/webplat_mut_job_ci" || true)
+_validate_line=$(grep -nF '      - name: Validate mutation matrix shape' "$WORK/webplat_mut_job_ci" | head -1 | cut -d: -f1)
+_detect_line=$(grep -nF '      - name: Classify webplat-mutations applicability' "$WORK/webplat_mut_job_ci" | head -1 | cut -d: -f1)
+_validate_unconditional=0
+if [ -s "$WORK/webplat_mut_validate_ci" ] && ! grep -qE '^[[:space:]]+if:' "$WORK/webplat_mut_validate_ci"; then
+  _validate_unconditional=1
+fi
+_validate_checks=0
+grep -qF 'if [ "$MATRIX_BATTERY" = approval-guard1-mutation ] && [ -z "$MATRIX_ROWS" ]; then' "$WORK/webplat_mut_validate_ci" \
+  && grep -qF 'approval-guard1-mutation matrix child carries no --rows arm' "$WORK/webplat_mut_validate_ci" \
+  && grep -qF 'if [ "$MATRIX_BATTERY" != approval-guard1-mutation ] && [ -n "$MATRIX_ROWS" ]; then' "$WORK/webplat_mut_validate_ci" \
+  && grep -qF 'refusing partial coverage' "$WORK/webplat_mut_validate_ci" \
+  && grep -qF 'if [ "$MATRIX_BATTERY" = approval-guard1-mutation ] && [ -z "$MATRIX_ROWS" ]; then' "$WORK/webplat_mut_run_ci" \
+  && grep -qF 'if [ "$MATRIX_BATTERY" != approval-guard1-mutation ] && [ -n "$MATRIX_ROWS" ]; then' "$WORK/webplat_mut_run_ci" \
+  && _validate_checks=1
+_validate_ordered=0
+if [ -n "$_validate_line" ] && [ -n "$_detect_line" ] && [ "$_validate_line" -lt "$_detect_line" ]; then
+  _validate_ordered=1
+fi
+if [ "$_validate_name_n" = 1 ] && [ "$_validate_unconditional" = 1 ] && [ "$_validate_checks" = 1 ] && [ "$_validate_ordered" = 1 ]; then
+  pass "pre-skip Validate mutation matrix shape step is unique, unconditional, ordered before detection, and fail-closed in both validation and run steps"
+else
+  fail "pre-skip Validate mutation matrix shape step is invalid (name-count=$_validate_name_n/1, unconditional=$_validate_unconditional/1, checks=$_validate_checks/1, ordered-before-detect=$_validate_ordered/1) — deleting or gating it would let a markdown-only PR skip a broken matrix green"
 fi
 
 _fc_approval_missing=0

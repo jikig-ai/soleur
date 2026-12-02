@@ -370,6 +370,14 @@ jobs:
           t0=$SECONDS
           mkdir -p "$RUNNER_TEMP/leg-report"
           args=()
+          if [ "$MATRIX_BATTERY" = approval-guard1-mutation ] && [ -z "$MATRIX_ROWS" ]; then
+            echo "::error::approval-guard1-mutation matrix child carries no --rows arm; refusing an unflagged authoritative battery"
+            exit 2
+          fi
+          if [ "$MATRIX_BATTERY" != approval-guard1-mutation ] && [ -n "$MATRIX_ROWS" ]; then
+            echo "::error::unsplit mutation battery $MATRIX_BATTERY carries rows=$MATRIX_ROWS; refusing partial coverage"
+            exit 2
+          fi
           if [ -n "$MATRIX_ROWS" ]; then
             args+=(--rows "$MATRIX_ROWS")
           fi
