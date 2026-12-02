@@ -438,7 +438,7 @@ ADR and no C4 edit. Deliberate non-record: the retry budget is a flag, not a pat
 - [ ] `web-platform-release.yml` and `apply-web-platform-infra.yml` runs for the merge SHA read to the end, conclusions reported.
 - [ ] No other production step run.
 
-> **Addendum, 2026-12-01 (ship, #13292):** the boxes above were ticked from commands run on the synced head (main at 82157c0bdf). Five stay open on purpose: three pre-merge and two post-merge. The template-diff AC no longer reads "exactly": the operator-approved S1 join merged the `tar` line into the checksum line, so the diff removes three lines (`tar`, `chmod`, `rm`) and adds comment lines. The name-only AC held at that point for `apps .github plugins scripts`: exactly the two files. A later CI failure (the ADR-241 trio census) moved the test's Python checkers to a third file, `cloud-init-inngest-doppler-checks.py` (CTO ruling T5, 2026-12-02). Phase 3 items 4 to 9 are delegated to CI (operator: "rely on CI"), with Infra Validation `deploy-script-tests` read by hand before merge: every failing suite must fail identically on main. The Phase 4 gate and the two post-merge items are read at merge time and after it.
+> **Addendum, 2026-12-01 (ship, #13292):** the boxes above were ticked from commands run on the synced head (main at 82157c0bdf). Five stay open on purpose: three pre-merge and two post-merge. The template-diff AC no longer reads "exactly": the operator-approved S1 join merged the `tar` line into the checksum line, so the diff removes three lines (`tar`, `chmod`, `rm`) and adds comment lines. The name-only AC held at that point for `apps .github plugins scripts`: exactly the two files. A pre-merge review-round commit (1785144603, after the ADR-241 trio census flagged the test) moved the test's Python checkers to a third file, `cloud-init-inngest-doppler-checks.py` (CTO ruling T5). Phase 3 items 4 to 9 are delegated to CI (operator: "rely on CI"), with Infra Validation `deploy-script-tests` read by hand before merge: every failing suite must fail identically on main. The Phase 4 gate and the two post-merge items are read at merge time and after it.
 
 ## Domain Review
 
@@ -477,12 +477,12 @@ structure on the parsed render, where cloud-init's own parser has already run, a
   write_files fetches, writes or shadows the CLI or a command its item runs. Rendered inventory 16 -> 18.
 - DD-R1: the download, joined and version lines occur once each, byte for byte. DD-R2: no other source line names the surface.
 - DD-R3/DD-R4: the shipped and old download lines against a 127.0.0.1 stub that redirects and answers 618 once (requests 4 and 2).
-- DD-R5: the joined line on a synthesized archive, good and bad checksum. DD-R6: the test's rewrite guards, one case per guard.
+- DD-R5: the joined line on a synthesized archive, good and bad checksum. DD-R6: the helper's rewrite guards, one case per guard.
 - The AC6 tag rows count as conditional and carry their own count; `BOOTSTRAP_MIN_ASSERTIONS` = 221, exact.
 - Residuals (stated in the test header): side effects inside scripts the pinned items call, write_files content that runs later, a
-  network-reaching argument added to the test constants in lockstep, glob, quote or variable spellings of the CLI's paths in later
+  network-reaching argument added to the helper's constants in lockstep, glob, quote or variable spellings of the CLI's paths in later
   runcmd items, a direct `Script()` construction.
 
 Postscript, 2026-12-02 (#13315): the 221 and 18 above predate the helper split made inside PR #13292; for the counts as shipped read
-the floor-history comment above BOOTSTRAP_MIN_ASSERTIONS in cloud-init-inngest-bootstrap.test.sh and the suite's final
-BOOTSTRAP_SUITE_OK line.
+the `BOOTSTRAP_MIN_ASSERTIONS=` line and its floor-history comment, and the expected count in the `NIC-G1 anti-vacuity (rendered
+rows)` assert, both in cloud-init-inngest-bootstrap.test.sh.

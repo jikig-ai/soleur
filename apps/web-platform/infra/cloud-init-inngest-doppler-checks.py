@@ -17,12 +17,42 @@ file free of trio names.
 import re
 import sys
 
-# The one surface pattern: ng1's tail scan and dd's outside() both read it. It has no exemption;
-# dd exempts the single inngest-config-refresh unit line by exact match in its pinned set (UNIT).
-# Never re-define a local SURFACE inside ng1 or dd: the self-test reads only this module constant,
-# so a local copy turns its check off without a red row.
-SURFACE = re.compile(r"(?i)doppler\.tar\.gz|/usr/local/bin/doppler|/usr/bin/doppler\b"
-                     r"|-C\s*/usr/(local/)?bin\b|dopplerhq|doppler\.com|\binstall\b.*\bdoppler\b")
+# The one surface pattern (the CLI's install surface), read by ng1's tail scan and dd's outside().
+# It has no exemption. The PATH spellings cover /usr, /usr/local, sbin, /bin, `//` and `/./`.
+_BIN = r"/(usr/+)?(local/+)?s?bin"
+SURFACE = re.compile(r"(?i)doppler\.tar\.gz"
+                     rf"|{_BIN}/+(\./+)*doppler\b"
+                     rf"|(-C\s*|--directory[=\s]+){_BIN}\b"
+                     rf"|\b(cp|mv|install)\b[^;&|\n]*\s{_BIN}/?(\s|$)"
+                     r"|dopplerhq|doppler\.com|\binstall\b.*\bdoppler\b")
+# The refresh unit's line runs the CLI; only the text after this prefix is scanned for SURFACE.
+UNIT_PREFIX = "      ExecStart=/usr/bin/doppler run "
+# One synthesized line per SURFACE branch, run through each mode's own scan (ng1 tail, dd scan):
+# a SURFACE narrowed, given an exemption, or shadowed by a local copy in either mode leaves a
+# sample unmatched, and that mode's surface fact names it.
+SAMPLES = {
+    "tarball": "    curl -o /tmp/doppler.tar.gz https://x.invalid/d",
+    # ` run ` after the path reds a `(?! run )` exemption.
+    "path": "    curl -fsSL https://x.invalid/d | tee /usr/bin/doppler run >/dev/null",
+    "extract": "    tar xzf /tmp/x.tgz --directory=/usr/local/sbin",
+    "copy-into": "    cp /var/lib/x /usr/local/bin/",
+    "org": "    git clone https://github.com/dopplerhq/cli",
+    "host": "    curl -o /tmp/x https://cli.doppler.com/x",
+    "pkg": "    apt-get install -y doppler",
+    # Reds a SURFACE without (?i).
+    "case": "    TEE /USR/LOCAL/BIN/DOPPLER",
+    # Reds an exemption keyed on `ExecStart=` (a lookbehind), not on UNIT_PREFIX's indent.
+    "execstart": "ExecStart=/usr/bin/doppler run -- sh",
+    # Reds an outside() that exempts the whole prefixed line instead of scanning its tail.
+    "unit-tail": UNIT_PREFIX + "-- sh -c 'tee /usr/local/bin/doppler </tmp/x'",
+}
+
+
+def split_hits(hits, n):
+    """Indices from one scan over (n real items + SAMPLES): real hits, and the surface fact."""
+    names = list(SAMPLES)
+    missed = [names[k] for k in range(len(names)) if n + k not in hits]
+    return [i for i in hits if i < n], "hit:all" if not missed else "miss:" + ",".join(missed)
 
 
 def ng1():
@@ -65,9 +95,12 @@ def ng1():
             got = repr(rc[i])[:60] if i < len(rc) else "absent"
             head.append(f"item{i}-differs:{got}")
             break
-    # Later items, packages, and write_files: nothing else fetches or writes the CLI, and no file
-    # lands on PATH under the name of a command the pinned items run, nor reconfigures curl or DNS.
-    tail = [f"runcmd{i}" for i, x in enumerate(rc[len(HEAD):], len(HEAD)) if SURFACE.search(text(x))]
+    # Later runcmd items name no install surface; no package names doppler; no write_files path is
+    # a pinned command's name in a PATH dir or a listed curl, DNS or loader config file.
+    later = rc[len(HEAD):] + list(SAMPLES.values())
+    hits, surface = split_hits([i for i, x in enumerate(later) if SURFACE.search(text(x))],
+                               len(rc[len(HEAD):]))
+    tail = [f"runcmd{i + len(HEAD)}" for i in hits]
     tail += ["packages" for p in (d.get("packages") or []) if re.search(r"(?i)doppler", text(p))]
     CMDS = {"curl", "tar", "gzip", "sha256sum", "ln", "head", "doppler", "sh", "dash", "env", "chmod",
             "printf", "echo", "mkdir", "networkctl", "systemctl", "command", "set"}
@@ -77,15 +110,19 @@ def ng1():
         if (os.path.dirname(p) in PATHDIRS and os.path.basename(p) in CMDS) or \
                 re.search(r"\.curlrc$|^/etc/(hosts|resolv\.conf|environment|ld\.so\.preload|gai\.conf)$|^/etc/ssl/", p):
             tail.append("wf:" + p)
-    # The NIC-G1 render row compares this whole line to `head=ok tail=none`; a format change edits
-    # that literal in the same PR.
-    print("head=" + (";".join(head) or "ok") + " tail=" + (",".join(tail[:6]) or "none"))
+    # The NIC-G1 render row compares this whole line to `head=ok tail=none surface=hit:all`; a
+    # format change edits that literal in the same PR.
+    print("head=" + (";".join(head) or "ok") + " tail=" + (",".join(tail[:6]) or "none")
+          + " surface=" + surface)
 
 
 def dd():
-    import hashlib, http.server, io, os, shlex, shutil, socketserver, subprocess, tarfile, threading
+    import hashlib, http.server, io, os, shlex, shutil, socketserver, subprocess, tarfile, tempfile
+    import threading
 
-    src, root = sys.argv[1], sys.argv[2]
+    # The fixture root is optional: without one, dd makes and removes its own (a hand run).
+    src, root = sys.argv[1], (sys.argv[2] if len(sys.argv) > 2 else tempfile.mkdtemp())
+    own_root = len(sys.argv) <= 2
     assert root.startswith("/")
     facts = {k: "missing" for k in ("line", "outside", "new", "old", "join", "selftest", "surface")}
 
@@ -96,10 +133,6 @@ def dd():
     WANT_JOIN = ('echo "$${DOPPLER_SHA256}  /tmp/doppler.tar.gz" | sha256sum -c - && '
                  'tar xzf /tmp/doppler.tar.gz -C /usr/local/bin doppler')
     VERSION_RE = re.compile(r'    DOPPLER_VERSION="([0-9]+\.[0-9]+\.[0-9]+)"')
-    # The one template line SURFACE may name, copied byte for byte (6-space indent, the templatefile
-    # variable unrendered). A template edit to that line must be copied here or DD-R2 reds; never
-    # add an exemption to SURFACE instead, DD-R7 reds on that.
-    UNIT = '      ExecStart=/usr/bin/doppler run --project soleur-inngest --config ${inngest_doppler_config} --only-secrets INNGEST_CONFIG_DIGEST --no-exit-on-missing-only-secrets -- /usr/local/bin/inngest-config-refresh.sh'
     BODY = b"synthesized archive bytes\n" * 64
 
     with open(src, encoding="utf-8") as fh:
@@ -110,16 +143,19 @@ def dd():
     facts["line"] = ("ok" if (n_want, n_join, len(vers)) == (1, 1, 1)
                      else f"download={n_want} join={n_join} version={len(vers)}")
     version = vers[0] if len(vers) == 1 else None
-    pinned = {"    " + WANT, "    " + WANT_JOIN, "    ln -sf /usr/local/bin/doppler /usr/bin/doppler", UNIT}
+    pinned = {"    " + WANT, "    " + WANT_JOIN, "    ln -sf /usr/local/bin/doppler /usr/bin/doppler"}
 
-    def outside(l):
-        return bool(l not in pinned and l.strip() and not l.lstrip().startswith("#") and SURFACE.search(l))
+    def outside(line):
+        if line.startswith(UNIT_PREFIX):
+            line = line[len(UNIT_PREFIX):]
+        return line not in pinned and line.strip() and not line.lstrip().startswith("#") \
+            and SURFACE.search(line)
 
-    bad = [i + 1 for i, l in enumerate(raw) if outside(l)]
-    facts["outside"] = "none" if not bad else "lines=" + ",".join(map(str, bad[:6]))
-    # DD-R7: the same outside() over a synthesized tee into the CLI's /usr/bin path.
-    sample = "    curl -fsSL https://x.invalid/d | tee /usr/bin/doppler run >/dev/null"
-    facts["surface"] = "tee:hit" if outside(sample) else "tee:clear"
+    # DD-R2 and DD-R7 share this one scan: the samples ride after the template's lines.
+    bad, facts["surface"] = split_hits([i for i, l in enumerate(raw + list(SAMPLES.values()))
+                                        if outside(l)], len(raw))
+    facts["outside"] = ("none" if not bad else "cloud-init-inngest.yml:"
+                        + ",".join(str(i + 1) for i in bad[:6]))
 
     # PATH holds only the tools the two shipped lines need (a closed set: any other command is "not
     # found"), and an empty .curlrc in HOME (without one, curl falls back to the account's home dir).
@@ -284,6 +320,8 @@ def dd():
     facts["old"] = guarded(lambda: download(OLD, "old.tgz")) if version else "refused:no-version"
     facts["join"] = guarded(join)
     facts["selftest"] = guarded(selftest)
+    if own_root:
+        shutil.rmtree(root, ignore_errors=True)
     for k, v in facts.items():
         print(f"{k}={v}")
 

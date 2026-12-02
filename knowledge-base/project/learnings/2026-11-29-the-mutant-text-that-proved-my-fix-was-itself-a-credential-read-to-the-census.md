@@ -40,8 +40,8 @@ The same census fired on text that was not a mutant. `cloud-init-inngest-bootstr
 dummy templatefile variable for the web render), and PR #13292 added Python checkers to it that quote the CLI's install lines as
 data (`doppler run`, the release URL, the `ln -sf` line). The census counted 13 read shapes in the test (0 on main). De-shaping
 was not an option: the checkers must compare the real template text byte for byte. CTO ruling T5 moved the checkers to
-`cloud-init-inngest-doppler-checks.py`, a file that names no trio credential; #13315 later kept every new sample (the tee shape,
-the pinned unit line) in that helper for the same reason.
+`cloud-init-inngest-doppler-checks.py`, a file that names no trio credential; #13315 later kept every new sample (the per-branch
+SURFACE samples, the unit-line prefix) in that helper for the same reason.
 
 The rule: **mutant text a row needs only to go red: de-shape it. Real data a checker must compare: split it into a file with no
 trio name. Never respell real data to dodge the census; that evades a fail-closed guard rather than satisfying it.**

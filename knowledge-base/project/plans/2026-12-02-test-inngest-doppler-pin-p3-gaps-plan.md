@@ -36,6 +36,23 @@ CTO rulings L to S.
 4. The Guard Contract is 8 runs plus 1 control, each proving a property no other run proves (ruling N).
 5. The discoverability probe is the 1-second dd mode, not the suite, so preflight Check 10 can run it (ruling R).
 
+### Review amendments (CTO rulings T to Z, 2026-12-02; they supersede items 1 to 3 and 5 above)
+
+The review panel on PR #13353 found that the single tee sample, the exact UNIT pin and the probe's shell form each left a gap. The shipped
+shape differs from the phases below as follows; where a phase and this list disagree, this list is what shipped.
+
+- **T:** `SAMPLES` holds one synthesized line per SURFACE branch (plus `case`, `execstart`, `unit-tail`). Each mode runs them through its
+  own scan (dd: `raw + SAMPLES` through `outside()`, shared with DD-R2; ng1: the tail scan). The fact is `surface=hit:all` or
+  `surface=miss:<names>`. DD-R7 compares `hit:all`; the NIC-G1 tail row compares `head=ok tail=none surface=hit:all`.
+- **U:** `UNIT` is replaced by `UNIT_PREFIX = "      ExecStart=/usr/bin/doppler run "`. On a line with that prefix only the rest is
+  scanned, so an appended write to the CLI path reds DD-R2 and the routing text says to remove it, never to widen the pin.
+- **V:** SURFACE also covers sbin, `/bin`, `//`, `/./`, `--directory`, and `cp`/`mv`/`install` into a bin dir.
+- **W:** the test header states what is actually checked; the unlisted bypass classes are named in RESIDUALS and tracked in #13408
+  (`architectural-pivot`).
+- **X:** `NG1_TIMEOUT_S=20`, `DD_TIMEOUT_S=240`, `timeout --foreground`, and the exit code is printed in the completion rows.
+- **Y:** dd's fixture root is optional (it makes and removes its own), so the probe is one plain command (below).
+- **Z:** the AC greps are anchored (below).
+
 ### New Considerations Discovered
 
 - Kieran ran every Phase 1 to 3 edit in a scratch clone. RED `got: missing`, GREEN `unconditional=224 floor=224 total=310`, and each
@@ -397,7 +414,8 @@ from its own derivation.
 
 ## User-Brand Impact
 
-- **If this lands broken, the user experiences:** nothing directly; the change runs only in CI. The risk is a weakened guard: a later
+- **If this lands broken, the user experiences:** nothing directly. The change runs in CI; the merge also fires a no-op per-merge apply
+  and a release redeploy of unchanged content (see Merge-time side effects). The risk is a weakened guard: a later
   template edit that breaks the Doppler install would pass CI, and the next Inngest host replace would come up without a working CLI,
   stopping scheduled jobs (reminders, cron-driven work, the GDPR erasure redrive) for every user until a second replace.
 - **If this leaks, the user's data is exposed via:** no new exposure. The guard protects the line that installs a root-run binary on the
@@ -405,6 +423,8 @@ from its own derivation.
 - **Brand-survival threshold:** `aggregate pattern`
 - **Threshold decision (challengeable):** inherited from PR #13292 (CTO ruling T4): a failure the guard misses stops the only scheduler
   for all users at once, while no individual's data is touched.
+- **False red:** an incident edit that changes the refresh unit's `ExecStart=/usr/bin/doppler run ` prefix reds DD-R2 and blocks the
+  merge; edits after the prefix (flags, config) do not. The DD-R2 label names the helper and says what to remove.
 
 ## Observability
 
@@ -419,7 +439,7 @@ error_reporting:
   fail_loud: "a FAIL line naming the row (DD-R0a, DD-R0b, DD-R7, NIC-G1 render) and a non-zero suite exit"
 failure_modes:
   - mode: "the helper hangs"
-    detection: "layer 6 workflow run log: timeout -k 5 NG1_BOUND (60) or DD_BOUND (240) kills it, the completion row prints FAIL with got: no"
+    detection: "layer 6 workflow run log: timeout --foreground -k 5 NG1_TIMEOUT_S (20) or DD_TIMEOUT_S (240) kills it, the completion row prints FAIL with got: no rc=124"
     alert_route: "layer 6 workflow run log: red required check"
   - mode: "the helper crashes in ng1"
     detection: "layer 6 workflow run log: the Python traceback (stderr now kept) next to the red completion row"
@@ -428,15 +448,14 @@ failure_modes:
     detection: "layer 6 workflow run log: NIC-G1 tail row and DD-R2 FAIL with the item or line number"
     alert_route: "layer 6 workflow run log: red required check"
   - mode: "an exemption is re-added to the pattern, or the unit-line pin goes stale or is duplicated"
-    detection: "layer 6 workflow run log: DD-R7 FAIL with tee:clear (exemption re-added), or DD-R2 FAIL naming the unit line with the copy-into-UNIT routing text (stale pin)"
+    detection: "layer 6 workflow run log: DD-R7 and the NIC-G1 tail row FAIL with miss:<sample names> (branch narrowed or exempted), or DD-R2 FAIL naming cloud-init-inngest.yml:<line> (text after UNIT_PREFIX names the install surface)"
     alert_route: "layer 6 workflow run log: red required check"
 logs:
   where: "GitHub Actions logs for Infra Validation"
   retention: "90 days"
 discoverability_test:
-  command: |-
-    bash -c 'd=$(mktemp -d) && trap "rm -rf $d" EXIT && python3 -I apps/web-platform/infra/cloud-init-inngest-doppler-checks.py dd apps/web-platform/infra/cloud-init-inngest.yml "$d" | grep -c "^surface=tee:hit$"'
-  expected_output: "1"
+  command: "python3 -I apps/web-platform/infra/cloud-init-inngest-doppler-checks.py dd apps/web-platform/infra/cloud-init-inngest.yml"
+  expected_output: "surface=hit:all"
 ```
 
 ## Domain Review
@@ -498,13 +517,15 @@ guard, narrowed; no ADR or C4 change (no actor, system, store or access relation
 
 - [ ] RED recorded: after Phase 1 and before Phase 2, DD-R7 prints FAIL with `got: missing`.
 - [ ] `bash apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh` ends with `BOOTSTRAP_SUITE_OK unconditional=224 floor=224 total=310 rendered=ran`.
-- [ ] `grep -cE '^ *SURFACE = re\.compile' apps/web-platform/infra/cloud-init-inngest-doppler-checks.py` prints `1`.
+- [ ] `grep -cE '^SURFACE = re\.compile' apps/web-platform/infra/cloud-init-inngest-doppler-checks.py` prints `1`, and
+  `grep -cE '^[[:space:]]+SURFACE[[:space:]]*(:[^=]*)?=([^=]|$)' apps/web-platform/infra/cloud-init-inngest-doppler-checks.py` prints `0`
+  (ruling Z; the SAMPLES scan in each mode is the behavioural guard against a local copy).
 - [ ] The K probe: `python3 -I apps/web-platform/infra/cloud-init-inngest-doppler-checks.py ng1 <scratch file holding {>` prints
   `head=parse-error tail=parse-error` then `DOPPLER_CHECKS_DONE=ng1`.
 - [ ] `git ls-files -s apps/web-platform/infra/cloud-init-inngest-doppler-checks.py` starts with `100644`; `git diff origin/main...HEAD --summary | grep 'mode change'` prints one line, naming the helper.
-- [ ] `grep -cF 'NG1_RAW=$(timeout -k 5 "$NG1_BOUND" python3 -I' apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh` prints
-  `1`; `grep -cF 'DD_RAW="$(timeout -k 5 "$DD_BOUND" python3 -I' apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh` prints
-  `1`; `grep -c 'DOPPLER_CHECKS" ng1 "$NG1_RENDER" </dev/null 2>/dev/null' apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh`
+- [ ] `grep -cE '^[[:space:]]*NG1_RAW=\$\(timeout --foreground -k 5 "\$NG1_TIMEOUT_S" python3 -I ' apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh`
+  prints `1`; `grep -cE '^DD_RAW="\$\(timeout --foreground -k 5 "\$DD_TIMEOUT_S" python3 -I ' apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh`
+  prints `1`; `grep -c 'DOPPLER_CHECKS" ng1 "$NG1_RENDER" </dev/null 2>/dev/null' apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh`
   prints `0`.
 - [ ] `grep -cE '"DD-R0 ' apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh` prints `0`; `DD-R0a` and `DD-R0b` each appear once as an assert label.
 - [ ] The test file and the helper gain no census row: `bash tests/scripts/test-trio-baseline-census.sh` ends `0 failed`, and
@@ -531,10 +552,11 @@ All `unit` layer (the suite drives the helper directly; no boot, no network beyo
 - Given the real render and template, when the suite runs, then every NIC-G1 render row and DD-R0a to DD-R7 pass (the must-PASS row).
 - Given a runcmd item that tees into the CLI's /usr/bin path, when the suite runs, then the NIC-G1 tail row and DD-R2 fail (regression for issue item 1).
 - Given a decoy write_files path ending in a space then `tail=none` after a real shadow, added to the WIP template, when the suite runs, then the exact compare fails and prints the whole output (regression for issue item 2).
-- Given the old `(?! run )` exemption restored in the module SURFACE, when the suite runs, then DD-R7 fails with `tee:clear` (ruling L).
-- Given an edit to the real unit line, when the suite runs, then DD-R2 fails naming that line and telling the editor to copy it into UNIT in the helper (ruling L).
+- Given a `(?! run )` exemption on the PATH branch of SURFACE, when the suite runs, then DD-R7 and the NIC-G1 tail row fail with `miss:path,execstart` (rulings L, T).
+- Given any one SURFACE branch dropped, or `(?i)` removed, when the suite runs, then DD-R7 and the NIC-G1 tail row name the sample that missed (ruling T).
+- Given a write to the CLI path appended to the real unit line, when the suite runs, then DD-R2 fails naming `cloud-init-inngest.yml:<line>` and saying to remove it (ruling U).
 - Given a helper that raises in ng1, when the suite runs, then the completion row fails and the traceback is in the log (comment item 3).
-- Given a helper that hangs, when DD_BOUND expires, then DD-R0b fails (comment item 6, ruling M).
+- Given a helper that hangs, when DD_TIMEOUT_S expires, then DD-R0b fails with `rc=124` (comment item 6, rulings M, X).
 - Given an unparseable render, when ng1 runs, then it prints the parse-error facts and the DONE line (comment item 1, ruling D2).
 
 ## Sharp Edges
