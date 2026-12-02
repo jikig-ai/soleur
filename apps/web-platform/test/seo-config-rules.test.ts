@@ -361,8 +361,8 @@ describe("seo-config-rules.tf Email Obfuscation Configuration Rule guard", () =>
 
   // #12931 (ADR-329): the entrypoint this resource used to ADOPT (a21ac79d…) lives in the OLD
   // zone, which moved to the Soleur account on 2026-11-18. An import of it now reads an id that
-  // the new zone does not have, so the block is gone: Terraform CREATES the entrypoint in the new
-  // zone in the cf-account-migrate `redirects-dns` phase. These are tombstones — each fails if
+  // the new zone does not have, so the block is gone: Terraform created the entrypoint in the new
+  // zone in the #12931 migration's `redirects-dns` phase. These are tombstones — each fails if
   // the old-zone adoption comes back in any form.
   test("no import block remains in seo-config-rules.tf (the adopted entrypoint was old-zone)", () => {
     expect(importBlockBody(), "an import block reappeared in seo-config-rules.tf").toBeNull();
@@ -378,17 +378,6 @@ describe("seo-config-rules.tf Email Obfuscation Configuration Rule guard", () =>
   test("the adopt_seo_config_entrypoint gate is not declared", () => {
     const vars = stripHclComments(readFileSync(VARIABLES_PATH, "utf-8"));
     expect(vars).not.toMatch(/variable\s+"adopt_seo_config_entrypoint"/);
-  });
-
-  // The create is gated by the phase gate's allow-set; pin that the address is there as a
-  // create, so a later edit cannot quietly drop it from the redirects-dns phase.
-  test("the ruleset is a create in the cf-account-migrate redirects-dns allow-set", () => {
-    const gate = readFileSync(
-      path.join(REPO_ROOT, "tests/scripts/lib/cf-account-migrate-gate.sh"),
-      "utf-8",
-    );
-    const redirects = gate.slice(gate.indexOf("    redirects-dns)"), gate.indexOf("    zone-rest)"));
-    expect(redirects).toContain(`"${RESOURCE_ADDRESS}": "create"`);
   });
 
   // Secondary assertions: strictly weaker than the exact-equality test above,

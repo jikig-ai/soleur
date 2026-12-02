@@ -698,6 +698,8 @@ jobs:
           luks_rotations=$(echo "$counts" | jq -r '.luks_passphrase_rotations')
           # relay_hello_key_changes (F1, PR A of #8211): the relay hello-key pair; rationale in the job-rationale runbook.
           relay_hello_key_changes=$(echo "$counts" | jq -r '.relay_hello_key_changes')
+          # tunnel_creates: CTO R2.
+          tunnel_creates=$(echo "$counts" | jq -r '.tunnel_creates')
           # undecidable_entries (#7695 review F1): any entry, at ANY address, whose actions array is empty or not an array.
           # Rationale: job-rationale runbook, 'Comment prose relocated'.
           undecidable_entries=$(echo "$counts" | jq -r '.undecidable_entries')
@@ -711,8 +713,8 @@ jobs:
           fi
           # Validate every counter: an empty value from a jq failure would evaluate false in its `-gt 0` HALT (fail-open).
           # Every counter MUST be listed on the next line; rationale: job-rationale runbook, 'Comment prose relocated'.
-          if [[ ! "$resource_deletes" =~ ^[0-9]+$ ]] || [[ ! "$nested_deletes" =~ ^[0-9]+$ ]] || [[ ! "$reboot_updates" =~ ^[0-9]+$ ]] || [[ ! "$host_creates" =~ ^[0-9]+$ ]] || [[ ! "$apex_move_orphans" =~ ^[0-9]+$ ]] || [[ ! "$luks_rotations" =~ ^[0-9]+$ ]] || [[ ! "$undecidable_entries" =~ ^[0-9]+$ ]] || [[ ! "$relay_hello_key_changes" =~ ^[0-9]+$ ]]; then
-            echo "::error::destroy-guard counter parse failed (resource_deletes='${resource_deletes}', nested_deletes='${nested_deletes}', reboot_updates='${reboot_updates}', host_creates='${host_creates}', apex_move_orphans='${apex_move_orphans}', luks_passphrase_rotations='${luks_rotations}', undecidable_entries='${undecidable_entries}', relay_hello_key_changes='${relay_hello_key_changes}')."
+          if [[ ! "$resource_deletes" =~ ^[0-9]+$ ]] || [[ ! "$nested_deletes" =~ ^[0-9]+$ ]] || [[ ! "$reboot_updates" =~ ^[0-9]+$ ]] || [[ ! "$host_creates" =~ ^[0-9]+$ ]] || [[ ! "$apex_move_orphans" =~ ^[0-9]+$ ]] || [[ ! "$luks_rotations" =~ ^[0-9]+$ ]] || [[ ! "$undecidable_entries" =~ ^[0-9]+$ ]] || [[ ! "$relay_hello_key_changes" =~ ^[0-9]+$ ]] || [[ ! "$tunnel_creates" =~ ^[0-9]+$ ]]; then
+            echo "::error::destroy-guard counter parse failed (resource_deletes='${resource_deletes}', nested_deletes='${nested_deletes}', reboot_updates='${reboot_updates}', host_creates='${host_creates}', apex_move_orphans='${apex_move_orphans}', luks_passphrase_rotations='${luks_rotations}', undecidable_entries='${undecidable_entries}', relay_hello_key_changes='${relay_hello_key_changes}', tunnel_creates='${tunnel_creates}')."
             exit 1
           fi
           # HALT on an entry this filter cannot classify (#7695 review F1). Evaluated OUTSIDE and
@@ -759,6 +761,12 @@ jobs:
             echo "::error::  • A bare update on a doppler_secret.*_key copy with no passphrase change in the diff → the Doppler value was edited out of band and drifted from the generator. Restore the previous value in Doppler; never apply over it."
             echo "::error::UNWEDGE (immediate): add a line containing exactly '[skip-web-platform-apply]' to the merge commit message. It skips the apply, it does not perform it."
             grep -F -e random_password.inngest_redis_luks -e doppler_secret.inngest_redis_luks_key -e random_password.workspaces_luks -e doppler_secret.workspaces_luks_key -e random_password.workspaces_luks_web -e doppler_secret.workspaces_luks_web_key -e 'Plan:' tfplan.txt >&2 || true
+            exit 1
+          fi
+          # Tunnel-create HALT (CTO R2): before the destroy_count sum, so [ack-destroy] cannot reach it.
+          if [[ "$tunnel_creates" -gt 0 ]]; then
+            echo "::error::plan would CREATE or REPLACE ${tunnel_creates} Cloudflare tunnel resource(s) (lost state or moved ids). Do not apply; see ADR-329. UNWEDGE: a '[skip-web-platform-apply]' line in the merge commit."
+            grep -F -e cloudflare_zero_trust_tunnel_cloudflared -e 'Plan:' tfplan.txt >&2 || true
             exit 1
           fi
           # HALT on a host create — evaluated OUTSIDE the destroy_count sum below

@@ -740,14 +740,15 @@ if [[ $rc -eq 1 && "$out" == *"web_1[0]: ambiguous,"* ]]; then ok "pool-update[s
 # graded. ONE bare use is exempt by its exact text: the serve wrapper's contains() prefilter (a prefix, not an address).
 # With a third argument the same census runs over the test file, whose bare uses must be on the allow-list below.
 REPO_ROOT_LB="$(cd "$HERE/../.." && pwd)"
-# account and zone constants: one value here, in the soak and in the tunnel predelete script (CTO D4)
+# account and zone constants: one value here, in the soak and in cf-token-scope.sh's NEW_ZONE_ID (CTO D4; the tunnel
+# predelete script that held the zone before was deleted by the #12931 Phase 5 cleanup, #13300)
 d4_row() { # <label> <lib value> <file> <sed expression printing the sibling value>
   local v; v="$(sed -nE "$4" "$REPO_ROOT_LB/$3" | sort -u)"
   if [[ "$2" =~ ^[0-9a-f]{32}$ && "$v" == "$2" ]]; then ok "constants: $1" 0 0; else echo "  lib=$2 sibling=$v"; ok "constants: $1" 1 0; fi
 }
 must_fail d4_row "self-test" "$_CF_LB_ZONE_ID" scripts/followthroughs/ga-lb-pool-soak-6027.sh 's/^SOLEUR_CF_ACCOUNT_ID="([0-9a-f]{32})"$/\1/p'
 d4_row "the account equals the soak's" "$_CF_LB_ACCOUNT_ID" scripts/followthroughs/ga-lb-pool-soak-6027.sh 's/^[A-Z_]*(ACCOUNT|ACCT)[A-Z_]*=.?([0-9a-f]{32}).*/\2/p'
-d4_row "the zone equals cf-tunnel-host-predelete.sh's" "$_CF_LB_ZONE_ID" apps/web-platform/infra/scripts/cf-tunnel-host-predelete.sh 's/^readonly ZONE_ID="([0-9a-f]{32})"$/\1/p'
+d4_row "the zone equals cf-token-scope.sh's NEW_ZONE_ID" "$_CF_LB_ZONE_ID" plugins/soleur/skills/cf-token-scope/scripts/cf-token-scope.sh 's/^NEW_ZONE_ID="([0-9a-f]{32})"$/\1/p'
 TF_LB="$REPO_ROOT_LB/apps/web-platform/infra/cloudflare-lb.tf"
 addr_parity() {
   python3 - "$@" <<'PY'

@@ -635,6 +635,21 @@ which also shipped scripts/lint-workflow-errexit-capture.py so the class cannot
 recur silently. The broader `set … pipefail`-without-`-e` audit remains #7098.
 ```
 
+### Tunnel-create HALT text (relocated 2026-12-02, #13300, byte gate)
+
+The HALT (CTO ruling R2 on #13300; ADR-329 2026-12-02 amendment) prints one line. Its fuller first text, verbatim:
+
+```text
+A tunnel token reaches a host only through create-time user_data, so a new tunnel has no running connector, and its
+config moves deploy, ssh and registry onto it: the deploy webhook and CI SSH go dark.
+A planned create means state lost the tunnel entry (a restore of an older state, or the entry removed from state) or
+the account or zone ids moved. It is never a routine merge change.
+[ack-destroy] does NOT reach this HALT (a replace also trips resource_deletes, so acking an unrelated delete would ack
+the rebirth too).
+Remediation: do not apply. Compare terraform state list against tunnel.tf and escalate; a tunnel rebirth is a reviewed
+change that also delivers the new token to every host (ADR-329 Decision 5, ADR-304).
+```
+
 ## registry_luks_recut
 
 See also: knowledge-base/engineering/operations/runbooks/registry-luks-recut-6929.md
