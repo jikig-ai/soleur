@@ -342,11 +342,15 @@ describe("kb-semantic: chunkMarkdown & store.mjs", () => {
     const ws = makeTempDir();
     const embedder = makeConceptEmbedder();
 
+    const f1 = path.join(ws, "knowledge-base/project/learnings/2026-01-01-luks-volume-recovery.md");
+    const f2 = path.join(ws, "knowledge-base/project/learnings/2026-01-02-oauth-cookie-drop.md");
+    const fixedTime = new Date("2026-01-01T00:00:00Z");
     writeKbFile(
       ws,
       "knowledge-base/project/learnings/2026-01-01-luks-volume-recovery.md",
       `---\ntitle: "LUKS Volume Passphrase Recovery"\ntags: [luks, encryption]\ndescription: Recovering encrypted disk volume after keyslot loss\n---\n\n# Problem\nEncrypted disk volume failed to unlock.\n`,
     );
+    utimesSync(f1, fixedTime, fixedTime);
     writeKbFile(
       ws,
       "knowledge-base/project/learnings/2026-01-02-oauth-cookie-drop.md",
@@ -390,15 +394,12 @@ describe("kb-semantic: chunkMarkdown & store.mjs", () => {
     expect(lexRes.results[0]!.path).toBe("knowledge-base/project/learnings/2026-01-02-oauth-cookie-drop.md");
 
     // AT2: Edit bytes while restoring exact mtime via utimesSync; delete second learning
-    const f1 = path.join(ws, "knowledge-base/project/learnings/2026-01-01-luks-volume-recovery.md");
-    const f2 = path.join(ws, "knowledge-base/project/learnings/2026-01-02-oauth-cookie-drop.md");
-    const oldStat = statSync(f1);
     writeFileSync(
       f1,
       `---\ntitle: "LUKS Volume Passphrase Recovery"\ntags: [luks, encryption]\ndescription: Updated unique-token-xyz987\n---\n\nUpdated body unique-token-xyz987.\n`,
       "utf8",
     );
-    utimesSync(f1, oldStat.atime, oldStat.mtime);
+    utimesSync(f1, fixedTime, fixedTime);
     rmSync(f2);
 
     // Sync ONLY learnings scope: must re-index f1, delete f2 from chunks & chunks_fts, and preserve ADR-999!

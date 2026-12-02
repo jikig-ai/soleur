@@ -6,36 +6,36 @@ export TMPDIR="${TMPDIR:-/var/tmp}"
 
 set -uo pipefail
 
-# Canonical fixture-dir guard (BYTE-IDENTICAL to plugins/soleur/test/test-helpers.sh; fixture-dir-operand-assert.test.sh compares every copy).
-assert_fixture_dir() {
-  case "${1-}" in
-    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
-    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
-    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
-    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
-    /*) : ;;
-    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
-  esac
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Register EXIT/signal cleanup BEFORE sourcing test-helpers.sh so test-helpers.sh
+# composes its incident-sandbox cleanup with ours (ADR-129 / #8659).
+SANDBOX=""
+cleanup() {
+  [[ -n "${SANDBOX:-}" ]] || return 0
+  assert_fixture_dir "$SANDBOX"
+  rm -rf "$SANDBOX"
+  return 0
 }
+trap cleanup EXIT
+trap 'cleanup; trap - INT; kill -INT $$' INT
+trap 'cleanup; trap - TERM; kill -TERM $$' TERM
+trap 'cleanup; trap - HUP; kill -HUP $$' HUP
+
+# Source shared helpers for #7833 git-location tripwire, git_fixture_env, and assert_fixture_dir.
+# shellcheck source=./test-helpers.sh
+source "$SCRIPT_DIR/test-helpers.sh"
+set +e
 
 SANDBOX=$(mktemp -d -t kb-semantic-guards.XXXXXXXX) || {
   printf '[FATAL] mktemp failed\n' >&2
   exit 2
 }
 assert_fixture_dir "$SANDBOX"
-cleanup() { rm -rf "$SANDBOX"; }
-trap cleanup EXIT
-trap 'cleanup; trap - INT; kill -INT $$' INT
-trap 'cleanup; trap - TERM; kill -TERM $$' TERM
-trap 'cleanup; trap - HUP; kill -HUP $$' HUP
 
-# Scrub inherited GIT_* vars and SOLEUR_KB_SEMANTIC_MODEL_DIR for full hermeticity.
-for _v in $(compgen -e | grep '^GIT_' || true); do
-  unset "$_v"
-done
+# Scrub SOLEUR_KB_SEMANTIC_MODEL_DIR for full hermeticity.
 unset SOLEUR_KB_SEMANTIC_MODEL_DIR
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 LIB_DIR="$REPO_ROOT/plugins/soleur/lib/kb-semantic"
 CLI="$REPO_ROOT/plugins/soleur/lib/kb-semantic-cli.mjs"
@@ -192,7 +192,10 @@ fi
 # ── Case 4: Real Node — RT4 bare git repo skip vs plain non-git dir (with spaces) ──
 BARE_WS="$SANDBOX/bare-repo.git"
 assert_fixture_dir "$BARE_WS"
-git init --bare -q "$BARE_WS"
+(
+  git_fixture_env "$BARE_WS" || exit 2
+  git init --bare -q "$BARE_WS"
+)
 CASES_RUN=$((CASES_RUN + 1))
 bare_out=""
 bare_rc=0
@@ -222,12 +225,18 @@ fi
 CUST_WS="$SANDBOX/customer-repo"
 assert_fixture_dir "$CUST_WS"
 mkdir -p "$CUST_WS/knowledge-base/project/learnings"
-git -C "$CUST_WS" init -q -b main
+(
+  git_fixture_env "$CUST_WS" || exit 2
+  git -C "$CUST_WS" init -q -b main
+)
 printf '# Lesson\nCustomer learning content.\n' > "$CUST_WS/knowledge-base/project/learnings/lesson.md"
 node "$CLI" index --workspace "$CUST_WS" --scope learnings --json >/dev/null 2>&1 || true
 CASES_RUN=$((CASES_RUN + 1))
 ci_rc=0
-git -C "$CUST_WS" check-ignore -q -- ".soleur/cache/kb-semantic/index.sqlite" || ci_rc=$?
+(
+  git_fixture_env "$CUST_WS" || exit 2
+  git -C "$CUST_WS" check-ignore -q -- ".soleur/cache/kb-semantic/index.sqlite"
+) || ci_rc=$?
 if [[ "$ci_rc" -eq 0 ]]; then
   pass "G1-customer-gitignore: fresh git init repo self-ignores .soleur/cache/kb-semantic/index.sqlite"
 else
