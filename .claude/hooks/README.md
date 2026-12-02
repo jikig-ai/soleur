@@ -964,15 +964,17 @@ A PreToolUse(Bash) hook on `gh pr merge`. GitHub's issue-closing parser reads th
 **PR title, the PR body and the squash commit body**, so a closing keyword in any
 of the three auto-closes on merge. Two checks, evaluated in this order:
 
-**Squash-body override.** On `--squash`, a `--body-file <path>` replaces the
-concatenated branch commit messages, so those never land on `main`. The hook
-scans that file **instead of** the commit bodies — the override is scanned, never
-trusted, so a contaminated one is denied exactly as a contaminated commit body
-is. It must be `--body-file`, not inline `--body`: quoted command bodies are
-blanked before scanning, so an inline override is one the hook cannot read.
-Non-`--squash` merges, and unreadable paths, fall back to the commit bodies.
-Added in #7516, where the hook denied the very remedy its own deny text
-prescribed.
+**Body file and commit bodies.** A `--body-file <path>` (all four spellings:
+`--body-file p`, `--body-file=p`, `-F p`, `-Fp`) is scanned **in addition to**
+the PR's commit bodies, never instead of them. The repo's squash message setting
+is `COMMIT_MESSAGES` and merges go through a `SQUASH` merge queue, so the branch
+commit messages can still reach `main` whatever the body file says (#13373). The
+commits are read from `gh pr view --json commits`, not local `HEAD`; a failed
+read or an empty list denies with `reason=commit_bodies_unreadable`. A
+contaminated body file is denied exactly as a contaminated commit body is. It
+must be `--body-file`, not inline `--body`: quoted command bodies are blanked
+before scanning, so an inline override is one the hook cannot read. Added in
+#7516; widened to always scan both surfaces in #13373.
 
 1. **follow-through label gate** — denies a close of any form (standalone or
    prose-embedded) when the target issue is **OPEN** and carries

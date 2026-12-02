@@ -425,6 +425,9 @@ else
 fi
 
 # anti-vacuity floor: the battery must have run, not a stubbed one.
-if [[ "$checks" -lt 80 ]]; then echo "FAIL: anti-vacuity — only $checks assertions ran"; fail=1; fi
+if [[ "${checks:-0}" -lt 80 ]]; then
+  printf '[FATAL] anti-vacuity: only %s assertions ran; floor is 80\n' "${checks:-0}" >&2
+  exit 1
+fi
 
 if [[ $fail -eq 0 ]]; then echo "ALL TESTS PASSED ($checks assertions)"; else echo "FAILURES PRESENT"; exit 1; fi
