@@ -244,7 +244,7 @@ protective of the data subject or fails the purpose.
 > (removal or bypass of the per-send human-approval gate)" fired **inadvertently**: SDK `allowedTools`
 > pre-approved `email_send`, `email_reply` and `email_suppress` from their introduction (2026-06-15) to
 > the PR #11304 fix. The fix was reported serving at the 2026-10-28T17:53Z check (host unidentified);
-> soleur-web-2 unconfirmed. Statements above that the gate operates describe the design and the position
+> soleur-web-2 unconfirmed. [**Updated 2026-12-02 (#13173), as to "soleur-web-2 unconfirmed":** web-2 had no route to users before 2026-11-01T04:12Z and logged no request-driven row before 2026-11-08T14:38:32Z, so it served none of this window; the determination is unchanged; see the 2026-12 counsel review (`knowledge-base/legal/audits/2026-12-counsel-review-13173.md`). When web-2 began serving on 2026-11-08 it ran the same release image as web-1 (first seen on both hosts at 2026-11-08T05:36Z), built after PR #11304 merged on 2026-10-27.] Statements above that the gate operates describe the design and the position
 > from the fix, not the window. **The automatic voiding consequence is overridden, after a limited
 > re-run of the balancing and the DPIA screen, on these bases:** (1) the trigger was written for a
 > decision to auto-send, and the processing mode that ran is the one assessed because no send is
