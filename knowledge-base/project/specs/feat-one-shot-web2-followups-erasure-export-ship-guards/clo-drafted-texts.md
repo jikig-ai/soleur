@@ -10,7 +10,9 @@ Targets: DPD 10.3(k); Privacy Policy 4.16; GDPR Policy 3.18 and its retention pa
 and register item 14; Art. 30 PA-39 (c), (d), (f), (g). Each target gets the canonical and the mirror
 edit, and each is SHA re-pinned.
 
-> Since <date>, account deletion also asks each of our other web servers to delete the working copy of your workspace and the record the agent keeps to resume a conversation. Until a server confirms, we keep one pending-erasure record for that server: the workspace identifier, the server's name and the same operational fields. The record is removed on confirmation and is not removed on a timer. Monitoring events for a server that has not confirmed carry a shortened one-way code of the identifier, not the identifier itself.
+> Since <date>, account deletion also asks each of our other web servers to delete the working copy of your workspace and the record the agent keeps to resume a conversation. Until every one of our web servers has confirmed, we keep one pending-erasure record for the deletion (the workspace identifier and when deletion was requested) and, for each server that has confirmed, a confirmation record (the workspace identifier, the server's name and when it confirmed). These records are removed together once every server has confirmed, are not removed on a timer, and leave behind only a monthly count that identifies no one. Monitoring events for a server that has not confirmed carry a shortened one-way code of the identifier, not the identifier itself.
+
+*(L1 re-ruled by the CLO agent, 2026-12-02, after CTO B-3 changed the ledger to request plus done rows. PA-39: (c) `workspace_id`, `requested_at`, `host_key`, `done_at`; (f) kept until finalize, never on a timer, and the counter holds no identifier; (g) RLS with no policy, service_role only, hash prefixes only in Sentry and Better Stack, and the report-only orphan sweep. **New condition:** a server may be removed from the roster only after a destruction record for its disk has been filed, because finalize closes a request once every server still on the roster is done. L2's later revert text needs the same "until every server confirms … (item (k))" fix.)*
 
 Conditions on the code:
 - Sentry and Better Stack carry hash prefixes only.
@@ -29,6 +31,8 @@ Migration header:
 Placement: after the December 2 working-copy sentence in DPD 4.2 and 6.4, Privacy Policy 5.7 and 11,
 and the GDPR Policy 2.2 Hetzner entry. In the PP and GDPR versions, "Section 5.3(a)" becomes their
 own export section (PP 8.1, GDPR 5.3).
+
+*(L7 re-confirmed by the CLO agent, 2026-12-02: the temp dir name `.dsar-export-<workspace_id>-<uuid>` is acceptable, provided any log line from the remove helper about these dirs carries the hash prefix only, never the raw path.)*
 
 > When a data export is prepared from the repository store (Section 5.3(a)), the web server preparing it writes a temporary copy of your workspace files to that same system disk and deletes it once the export is built, or, if preparing the export fails, within <bound>; deleting it does not overwrite that disk *(added <date>, ref #13366)*.
 

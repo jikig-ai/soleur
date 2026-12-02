@@ -66,15 +66,14 @@ cross-domain (TR2 fail-closed).
   prescribes, passes both PreToolUse hooks whenever its commit surface is clean. Each hook parses
   `--body-file <p>`, `--body-file=<p>` and `-F <p>` the same way.
 - P2 (#13373): the auto-close scanner never clears a merge on the strength of a surface that will not
-  reach `main`. When `main` merges through a queue or the squash message is not `PR_BODY`, the branch
-  commit bodies are scanned even if a clean `--body-file` is given.
+  reach `main`. The PR's commit bodies are always scanned, even if a clean `--body-file` is given (CTO Q7).
 - P3 (#13384): a feature run's ledger and tally survive until ship close-out seals them, and the
   close-out resolves *this* run's PR, branch and tally from a detached worktree.
 - P4 (#13364): an Art. 17 deletion reaches every web host that holds, or can hold, the user's working
   trees. A host that misses it raises an alert, and the user is never told "deleted" while a copy
   survives without the gap being recorded.
 - P5 (#13365): a workspace working copy is written only to LUKS-backed storage on every web host. A
-  host where that does not hold refuses to start serving.
+  host where that does not hold refuses to start serving. **Carried by PR-3 (#13365), not this PR.**
 - P6 (#13366): a data export either contains the subject's workspace files or carries a named,
   user-visible skip that is mirrored to Sentry. It never omits them silently.
 - P7 (#13351): `cf-lb-overlay.yml mode=serve` refuses mechanically unless a CLO pre-dispatch audit is
@@ -87,8 +86,8 @@ cross-domain (TR2 fail-closed).
 - `run-health-emit.sh --discover` repair (#13384 symptom 1): not a defect, since it is a self-test.
   Cut. The ledger-loss property is P3, carried by the cleanup-merged change.
 - A new shared hook argv library (`.claude/hooks/lib/merge-args.sh`) for #13373: cut unless the CTO
-  rules otherwise. `_drop_flag_values` already exists in `ship-kb-archive-gate.sh` and is
-  byte-paritied with `pre-merge-rebase.sh` (T43). Reusing it inside the census is the smallest fix
+  rules otherwise. `_drop_flag_values` already exists in `ship-kb-archive-gate.sh` (only there;
+  no T43 parity covers it). Reusing it inside the census is the smallest fix
   that buys P1.
 
 ### Codebase findings (file: content anchor)
@@ -104,8 +103,8 @@ cross-domain (TR2 fail-closed).
   `-F/--body-file`, `-A/--author-email`, `--match-head-commit`) is applied only to `_ptr_args` for the
   `-R` check. The `_pos_scan` census and the `--match-head-commit` second-positional branch both
   consume raw `_scan_args`. Tests are in `.claude/hooks/ship-kb-archive-gate.test.sh`
-  (`g1_run`/`g1_deny`/`g1_pass`, and T92 for `-R` in value flags). `pre-merge-rebase.sh` carries a
-  byte-parity copy of the helpers (T43).
+  (`g1_run`/`g1_deny`/`g1_pass`, and T92 for `-R` in value flags). `pre-merge-rebase.sh` does not carry
+  `_drop_flag_values` (T43 pins only the `_repo_*` resolver helpers; verified 2026-12-02).
 - `plugins/soleur/skills/ship/SKILL.md` arms `gh pr merge <number> --squash --auto
   --match-head-commit "${H:?…}"`, with no `--body-file`. The same arm appears in
   `plugins/soleur/skills/review/references/review-evidence-comment.md`.
@@ -297,11 +296,13 @@ Files: `.claude/hooks/pre-merge-auto-close-scan.sh`, `.claude/hooks/pre-merge-au
    `_drop_flag_values` exists only in `ship-kb-archive-gate.sh`, and `t43_resolver_parity` pins only
    the `_repo_*`/`_strip_repo_flags` helpers. `pre-merge-rebase.sh` is not edited.
 3. `pre-merge-auto-close-scan.sh`: parse all four spellings into `BODY_OVERRIDE`. Then, **always**
-   scan the PR's commit bodies **in addition to** the body file, never instead of it (CTO Q7). Read
-   them from the hook's existing `gh pr view "$PR_REF" --json title,body,commits` call, not from the
-   current directory's `HEAD`: the hook must bind to the PR being merged. A failed or empty
-   commit-body read **denies** (`reason=commit_bodies_unreadable`); today it prints a notice and
-   continues, which is fail-open (sharp-edges pass). `COMMIT_SURFACE` names both surfaces in the deny output. Delete
+   scan the PR's commit bodies **in addition to** the body file, never instead of it (CTO Q7). Extend
+   the hook's existing `gh pr view "$PR_REF" --json title,body` call to `--json title,body,commits`,
+   and scan each commit's `messageHeadline` plus `messageBody`. Today the bodies come from
+   `git log origin/main..HEAD`, which reads the current directory's `HEAD`, not the PR being merged.
+   A failed read, or a `commits` array that is missing or of length 0, **denies**
+   (`reason=commit_bodies_unreadable`). A commit whose body is empty is normal and does not deny.
+   Today a failed read prints a notice and continues, which is fail-open (sharp-edges pass). `COMMIT_SURFACE` names both surfaces in the deny output. Delete
    the "branch commit bodies do not reach main on a squash merge" notice. Rewrite the deny message's
    "Fix:" paragraph: a stale keyword in a commit body is fixed by a message-only history rewrite
    (tree unchanged) and a force-push of the feature branch. The paragraph must stop prescribing
@@ -322,38 +323,45 @@ Files: `plugins/soleur/skills/git-worktree/scripts/worktree-manager.sh`,
 1. RED tests:
    - a merged worktree holding `.soleur/runs/<run>/run_health.json` (sealed and unsealed variants) is
      reaped, and afterwards the ledger exists byte-identical under the shared root;
-   - a pre-existing ledger with the same run name at the destination is never overwritten (the move
-     refuses, and the worktree is skipped with a named reason);
-   - a detached `pipeline-tally.sh show --require-branch` without `--branch` exits non-zero with a named
-     error, and the same call without `--require-branch` keeps today's `HEAD` key;
+   - a pre-existing ledger with the same run name at the destination is never overwritten: the
+     incoming one is moved as `<name>-dup-<N>` (CTO B-6), and the worktree is still removed;
+   - ship's close-out with a detached HEAD (`git rev-parse --abbrev-ref HEAD` prints `HEAD`) refuses
+     with a named reason before calling the tally;
    - `completion-floor.sh --phase ship --pr N` passes `pr-merged` from a detached checkout.
 2. `cleanup_merged_worktrees()`: before `git worktree remove`, move every `<wt>/.soleur/runs/*`
-   directory to `"$(git rev-parse --git-common-dir)/../.soleur/runs/"`. This is the same shared root
-   the tally uses (`_session_state_root`, `plugins/soleur/scripts/lib/session-state.sh`), so resolve it
-   through that helper and do not re-derive it. Use `mv` within a filesystem, and copy-then-remove
-   across filesystems. Never overwrite. If the move fails, the worktree is skipped (`(skip) run ledger
-   not relocatable: <reason>`) and NOT removed. Name the shared root in one constant and reuse it in
-   `run-health-schema.md`.
+   directory to **`$(_session_state_root)/runs/`** (`plugins/soleur/scripts/lib/session-state.sh`;
+   it resolves to `<git-common-dir>/soleur-session-state`). That is the one shared root, named in one
+   constant and used by item 4b, `run-health-schema.md`, ship's ledger lookup and Guard 3 row 6. When
+   the helper returns its `/tmp/soleur-session-state-orphan` fallback, refuse the move and skip the
+   worktree. If the destination name exists, use the first free `<name>-dup-<N>` (CTO B-6: skipping
+   would pin every later worktree, because one-shot's seat-liveness writes
+   `.soleur/runs/${RUN_ID:-default}`). Then `mv`, which already handles a cross-filesystem move. Never
+   overwrite. If the move itself fails, skip the worktree and do NOT remove it, printing
+   `(skip) run ledger not relocatable: <reason>` on the cleanup output where the operator sees it.
+   Shared-root retention (pruning old sealed ledgers) is not in this PR. It is tracked in #13398.
 3. `completion-floor.sh`: accept `--pr <N>` and `--branch <b>`. Precedence is `--pr` > `EXTRA_PR` >
    `gh pr list --head "$BRANCH"`. When detached with neither, fail with a named reason instead of
    passing an empty `--head`.
-4. `pipeline-tally.sh`: a new `--require-branch` flag makes `_tally_paths()` refuse when
-   `git branch --show-current` is empty and no `--branch` was given. **Only ship passes it.** Every
-   other caller keeps the existing behaviour: `hooks/stop-hook.sh`, `run-health-emit.sh`
-   (`--import-tally`), `write-budget-marker.sh`, and merge-pr's `gate ci_cycles … || true`. That last
-   one would otherwise fail open and silently drop the budget cap (sharp-edges pass; this refines
-   CTO Q6 without changing its intent).
+4. `pipeline-tally.sh` is **not changed** (CTO B-5). Ship's close-out sets
+   `BRANCH=$(git rev-parse --abbrev-ref HEAD)` at both of its sites. On a detached HEAD that prints
+   `HEAD`, not an empty string. Both sites therefore check `[[ -n "$BRANCH" && "$BRANCH" != HEAD ]]`,
+   falling back to `gh pr view "$PR" --json headRefName`, and refuse with a named reason if neither
+   gives a branch. They then always pass `--branch "$BRANCH"`. Every other tally caller is untouched:
+   `stop-hook.sh`, `run-health-emit.sh`, `write-budget-marker.sh`, and merge-pr's `gate … || true`.
 4b. The one-shot seal step (`run-health-schema.md`, `--run-dir "$RUN_DIR"`) resolves `RUN_DIR` at the
    shared root when the worktree copy is absent, because the ledger may have been relocated by
    `cleanup-merged`. Add a Guard 3 row for this.
 5. `ship/SKILL.md` close-out: pass `--pr "$PR" --branch "$BRANCH"` to `completion-floor.sh`, and
    `--branch "$BRANCH"` to `pipeline-tally.sh show` (`references/pipeline-tally-render.md`). Then
-   discover the ledger at the shared root (`.soleur/runs/<branch>-*`) as well as the worktree.
+   discover the ledger at the shared root (`$(_session_state_root)/runs/`) as well as the worktree.
+   In a detached close-out, `$BRANCH` comes from `gh pr view "$PR" --json headRefName`, and the
+   ledger is selected by the exact `run_health_dir` recorded in the spec's `session-state.md`, never
+   by a `<branch>-*` glob that could match several runs (spec-flow P2-10).
 
 ### Phase 3 — #13364: cross-host workspace-tree erasure (ledger, per-host reconciler, report-only sweep)
 
 Files to create:
-- `apps/web-platform/supabase/migrations/190_workspace_tree_erasure_pending.sql` and `.down.sql`. The
+- `apps/web-platform/supabase/migrations/190_workspace_tree_erasure_ledger.sql` and `.down.sql`. The
   ordinal is provisional: re-check the next free number against `origin/main` at work time.
 - `apps/web-platform/server/workspace-tree-erasure-ledger.ts` (RPC wrappers, mirroring
   `server/git-data-erasure-ledger.ts`).
@@ -366,50 +374,67 @@ Files to create:
 Files to edit: `apps/web-platform/server/account-delete.ts`, `apps/web-platform/server/index.ts`
 (start the loop next to the other in-process pollers), `apps/web-platform/server/workspace.ts` (if a
 host-local reap-by-id entry point is needed beyond `deleteWorkspace`),
-`apps/web-platform/infra/sentry/issue-alerts.tf` (new alert rule),
+`apps/web-platform/infra/sentry/issue-alerts.tf` (one new DSAR alert rule; erasure events reuse the existing rule),
 `apps/web-platform/test/account-delete*.test.ts`.
 
-1. **Migration** (mig-182 posture; shape per CTO ruling A-P1, 2026-12-02 — request row + per-host
-   rows that each host creates for itself, so no host depends on the roster at delete time). Two
-   tables:
+1. **Migration** (mig-182 posture; shape per CTO A-P1, simplified by CTO batch ruling B-3,
+   2026-12-02). There is one durable request row per deletion and one **done** row per host. No host
+   depends on the roster at delete time. Two tables:
    - `workspace_tree_erasure_requests(workspace_id uuid PRIMARY KEY, requested_at timestamptz)`:
-     one row per account deletion, written by account-delete, the Art. 12(3) clock;
-   - `workspace_tree_erasure_pending(workspace_id uuid, host_key text, created_at timestamptz,
-     attempts int, last_attempt_at timestamptz, last_outcome text CHECK in a closed enum incl.
-     `root_unverified`, done_at timestamptz NULL, PRIMARY KEY(workspace_id, host_key))`: each host
-     inserts **its own** row for every request that lacks one, and stamps `done_at` on success
-     (rows are not deleted on per-host success);
+     one row per account deletion, written by account-delete. It is the Art. 12(3) clock;
+   - `workspace_tree_erasure_done(workspace_id uuid, host_key text, done_at timestamptz,
+     PRIMARY KEY(workspace_id, host_key))`: a host inserts its row (`ON CONFLICT DO NOTHING`) only
+     after it has reaped. Each host works on the requests that lack its done row. There is no claim
+     stamp, no `attempts` and no `SKIP LOCKED`, because there is one reconciler per host (identity
+     gate) and the reap is idempotent. Per-host failure state (`root_unverified`, `skipped_live`)
+     lives in the tick line and as a tag on the escalation event, not in a column;
 
    and:
    - no FK, RLS on, no policy, every table privilege revoked;
    - every function gets `REVOKE ALL ON FUNCTION … FROM PUBLIC, anon, authenticated` then
      `GRANT EXECUTE … TO service_role`, exactly as mig 182 does;
-   - SECURITY DEFINER RPCs: `record_…_request` (account-delete); `adopt_…(p_host_key)` (insert this
-     host's missing pending rows, idempotent `ON CONFLICT DO NOTHING`); `claim_…` (for one host_key,
-     `done_at IS NULL`, `FOR UPDATE SKIP LOCKED`, stamped at claim); `mark_done_…`;
-     `finalize_…(p_roster text[])` (deletes a request and its host rows and bumps the
-     non-identifying monthly counter in one statement **only when `p_roster` is non-empty and every
-     key in it has `done_at`**; an empty roster finalizes nothing); and an oldest-open-request age
-     reader split by host;
+   - SECURITY DEFINER RPCs:
+     - `record_…_request` (account-delete; `ON CONFLICT DO NOTHING`, so a retried deletion keeps the
+       first `requested_at`);
+     - `list_…_open(p_host_key, p_limit)` (requests lacking this host's done row);
+     - `mark_done_…(p_workspace_id, p_host_key)`;
+     - `finalize_…(p_roster text[])`. In one statement it deletes a request and its done rows and bumps
+       the non-identifying monthly counter, **only when `p_roster` is non-empty and every key in it has
+       a done row**. A done row whose host_key is outside `p_roster` emits
+       `op=workspace-tree-erasure kind=roster-mismatch`. An empty roster finalizes nothing;
+     - an oldest-open-request age reader that returns, per request, the roster keys still lacking a
+       done row;
    - every function `SET search_path = public, pg_temp` (`cq-pg-security-definer-search-path-pin-pg-temp`);
    - `host_key` is CHECKed against `^web-[0-9]+$` (the roster key shape). The roster itself is runtime
      config, so it is not FK-able;
    - the header carries the `LAWFUL_BASIS:` line the CLO rules (Phase 6).
-   - the header also states retention in one `-- RETENTION:` line: a row lives until its host
-     confirms the reap and the request finalizes; it is never removed on a timer; a host removed from the roster resolves only
+   - the header also states retention in one `-- RETENTION:` line: a request row lives until every
+     roster host has a done row and the request finalizes; a host may be removed from the roster only after a
+     destruction record for its disk is filed (CLO L1 re-ruling: finalize closes requests once the
+     remaining roster hosts are done, so removal would otherwise close a request that host never
+     confirmed); it is never removed on a timer; a host removed from the roster resolves only
      through a filed destruction record; the monthly counter holds no identifier (gdpr-gate
      GDPR-Art-5e, CLO L1);
    - **no** FK to `auth.users`, `users` or `workspaces`, and therefore no `ON DELETE CASCADE`: the
      row must outlive the cascade it records (gdpr-gate GDPR-Art-17, mig-182 precedent). The test
      asserts the absence of any `REFERENCES` clause in the migration;
-2. **Write path** (`account-delete.ts`, right after the `deleteWorkspace` try/catch):
+2. **Write path** (`account-delete.ts`, **before** step 3's `deleteWorkspace`; CTO B-10):
    - record **one request row** for the workspace id. Account-delete never reads the roster (CTO
      A-P1: the roster is hand-maintained in Doppler until #12919, and a host missing from it at
      delete time would otherwise never be re-driven);
    - the deleting host's own reap stays synchronous at this step; its own pending row is created by
      its next reconciler tick like every other host's, so a local failure is re-driven too;
-   - best-effort, like `recordGitDataErasurePendingBestEffort`: a record failure is mirrored to Sentry
-     (`op: art17-workspace-tree-erasure-ledger-write-failed`) and never blocks the cascade;
+   - **fail closed** (CTO B-10; the string stays inline in `account-delete.ts` beside the other
+     "failed at <step>" strings and must not claim anything was deleted, per the CLO). The write gets up to 3 in-process attempts. If the final attempt
+     fails, the deletion stops with "Account deletion failed at workspace-erasure-record. Please try
+     again.", the same refusal pattern `account-delete.ts` already uses at its other fail-closed steps,
+     plus `op=workspace-tree-erasure kind=ledger-write-failed`. The ledger is the only way a deletion
+     reaches the other hosts, and the sweep cannot cure a missed one until #13388. A retry is safe: the
+     earlier steps (abort DSAR jobs, abort sessions) are idempotent, the row is
+     `ON CONFLICT DO NOTHING`, and owner-gone stays FALSE while the user rows exist;
+   - a request older than 24 h whose `auth.users` or `public.users` row still exists (an aborted
+     cascade) emits `op=workspace-tree-erasure kind=request-stale-owner` once per day from the
+     reconciler, because it would otherwise wait forever with no alert;
    - **no user-facing change in this PR.** Routine peer rows are the disclosed normal mechanism (CLO
      L1, DPD 10.3(k)), so raising the "erasure pending" notice on them would show it on every
      deletion. The existing `gitDataErasurePending` path (`app/api/account/delete/route.ts`,
@@ -428,8 +453,8 @@ host-local reap-by-id entry point is needed beyond `deleteWorkspace`),
        `claudeProjectSlug` is **exported** from `server/agent-outer-wrap.ts` and imported, never
        duplicated. The id is validated as a UUID first. The target must be a direct child of `T`, must
        not be `T` itself, and must contain the UUID, all checked with `lstat` (no symlink follow);
-     - every `<raw WORKTREE_ROOT>/.dsar-export-*` dir whose `.owner` marker (written by Phase 4,
-       carrying only the workspace id) matches the id.
+     - every `<raw WORKTREE_ROOT>/.dsar-export-<id>-<uuid>` dir (a prefix glob on the validated id;
+       CTO B-4: the name exists the moment `mkdir` succeeds, so there is no window for a lost marker).
 
      Each removal goes through the existing remove helper with the same failure accounting. Any
      failure keeps the ledger row, and a missing entry counts as success. Implement this as one
@@ -446,14 +471,24 @@ host-local reap-by-id entry point is needed beyond `deleteWorkspace`),
    falls back to `SOLEUR_HOST_ID`), and the deploy canary runs this same server with
    `SOLEUR_HOST_KEY=` and the shared `/workspaces` bind. Any other source makes no claim, runs no
    sweep and sends one Sentry error per process. Each tick:
-   - **root proof first** (CTO A-P3): every raw reap root and every transcripts dir must exist as a
-     real directory (`lstat`, not a symlink), pass the write/unlink probe reused from
-     `server/readiness.ts`'s fail-closed checks, and each reap root must contain at least one
-     workspace directory. Any failure → claim nothing this tick, Sentry error, rows stay
-     (`root_unverified`). Only after the proof passes does a missing entry count as success. A new,
-     empty host escalates at 20 days instead of resolving falsely; that is accepted (it is also not
-     ready to serve);
-   - `adopt_…(resolveHostId())`, then claim up to N open rows for this host;
+   - **root proof first** (CTO A-P3, refined after plan review; architecture and spec-flow P0). The
+     "contains at least one workspace dir" check applies **only to the volume-backed
+     `WORKSPACES_ROOT`**, which is where a failed attach shows up. `WORKTREE_ROOT` is created empty
+     by the image and wiped at every redeploy, so it must only exist as a real directory (`lstat`,
+     not a symlink) and pass the write/unlink probe reused from `server/readiness.ts`'s fail-closed
+     checks. A transcripts dir that is absent (`ENOENT`) under an existing `$HOME` counts as proven
+     empty. Any other failure means: claim nothing this tick, send a Sentry error, rows stay
+     (`root_unverified`). Only after the proof passes does a missing entry count as success. A test
+     pins the case: an empty `WORKTREE_ROOT` and no `.claude/projects` on a host with a populated
+     `WORKSPACES_ROOT` still claims and resolves its rows. Without it, web-2 at LB weight 0 would
+     never resolve anything;
+   - **pause flag** (CTO B-7): read `workspace-tree-erasure-reconciler-paused` through the existing
+     `getRuntimeFlag` (`lib/feature-flags/server.ts`, 30 s cache) at the start of every tick. It
+     defaults to false, so the reconciler is on at merge. When the flag is set the tick does nothing
+     and logs `paused=1`, so stopping needs no redeploy. A reconciler stuck off is caught by the 20d
+     escalation. The ADR and the runbook note that pausing makes the L1 disclosure untrue while it
+     lasts;
+   - `list_…_open(resolveHostId(), N)`;
    - for each row, require the owner-gone proof to be TRUE. Any RPC error means "not gone", so skip.
      **Do not reuse `git_data_erasure_owner_gone` as-is.** Its "ex-solo workspace that kept a
      co-member" arm keys on the provenance of a row in `git_data_erasure_pending`. That row is deleted
@@ -472,45 +507,50 @@ host-local reap-by-id entry point is needed beyond `deleteWorkspace`),
      The sweep, which has no ledger row, uses the conservative "no workspace_members row" arm. That
      makes an ex-solo-with-co-member tree that the sweep finds stay FALSE, which is correct: the
      workspace still has a live member;
+   - **live-member guard** (architecture P1-2): before reaping, if this host holds a live
+     (non-tombstoned) lease on any of the workspace's worktrees, or `workspace_members` for the id
+     is not empty, skip and count it in the tick line as `skipped_live=<n>`. This fails toward keeping data and
+     closes the CTO's unverified co-member question for the peer-host path. Add a test;
    - run `reapWorkspaceTenantArtifacts(id)` (trees under every raw reap root and their move-aside
      `*.orphaned-<ts>` siblings, transcripts, and export temp dirs; see the write-path bullets) and
-     `mark_done` the row on success; then `finalize_…(loadHostRoster() keys)`. Any failure leaves the row, with `last_outcome` set from the closed
-     enum;
+     `mark_done` on success; then `finalize_…(loadHostRoster() keys)`. Any failure writes no done row,
+     so the request is retried on the next tick. The reason is counted in the tick line;
    - absent table → skip the tick and mirror to Sentry once per process (CTO S2), never throw;
    - an unresolved host id → no claim, plus an error-level Sentry event;
    - never logs or tags a workspace id (hash prefix only, as the redrive does);
-   - the tick, sweep and reaper count lines are plain non-JSON stdout lines (or `logger.warn`).
+   - the tick, sweep and reaper count lines are plain non-JSON stdout lines (or `logger.warn`), each
+     carrying `build=<git sha>` from the image's existing build-SHA env so the L2 read is anchored on
+     the deploy (architecture P2-3).
      `vector.toml` `app_container_warn_filter` drops pino JSON below level 40, so a `logger.info` line
      never reaches Better Stack, and AC-P1 depends on it arriving;
-   - an empty or invalid roster finalizes nothing and emits `op: art17-workspace-tree-erasure-roster-empty`
-     at error level; host rows still get done;
+   - an empty or invalid roster finalizes nothing and emits `op=workspace-tree-erasure kind=roster-empty`
+     at error level. Hosts still write their done rows;
    - escalation: the oldest open **request** (by `requested_at`) whose owner is gone is aged every
-     tick, split by which hosts lack `done_at`. At 20 days and
-     again at 28 days a Sentry error goes out (`feature=workspace-tree-erasure-reconciler`,
-     `escalation=20d|28d`), with each tier re-emitted at most once per hour per process. These mirror
+     tick, split by which roster hosts lack a done row. At 20 days and again at 28 days a Sentry
+     error goes out (`op=workspace-tree-erasure`, `kind=escalation-20d|escalation-28d`, plus the
+     missing host keys and the last per-host reason as tags), with each tier re-emitted at most once per hour per process. These mirror
      `cron-git-data-erasure-redrive.ts` exactly.
-4. **Report-only orphan sweep** (same module, its own slower interval, for example 6 h):
+4. **Report-only orphan sweep**, in its **own file** `server/workspace-tree-orphan-sweep.ts` (CTO
+   B-1). It runs on its own slower interval, for example 6 h:
    - enumerate the UUID-shaped entries under each raw reap root (`workspaceReapRoots()`), excluding
      dot-entries and non-UUID names;
    - for each entry older than 1 h (dir mtime), ask `workspace_tree_erasure_owner_gone` with no
-     request row in play, i.e. its conservative arm (an ex-solo-with-co-member tree stays FALSE,
-     mig 182:63 documented limit);
-   - emit ONE structured count line per root (`workspace_tree_orphan_sweep host=<key> root=<label>
-     scanned=<n> owner_gone=<n> errors=<n> mode=report_only hash_prefixes=<comma list of 8-hex
-     prefixes>`) to stdout (Better Stack) and a Sentry breadcrumb. It **never removes anything** in
-     this PR;
-   - the reap mode is a separate flag (`WORKSPACE_TREE_ORPHAN_SWEEP_REAP`, default off and read at
-     call time). The flip is an operator authorization on the S3 tracking issue (Phase 7);
-   - with the flag off, the code path that would delete is unreachable. A test asserts that
-     `removeWorkspaceDir` is never called while the flag is unset.
-5. **Alert**: a new `sentry_alert` in `infra/sentry/issue-alerts.tf` on
-   `feature=workspace-tree-erasure-reconciler AND escalation in [20d,28d]`, plus one on the write-failed
-   and roster-empty ops, with `frequency_minutes` **48 and 49** (free on 2026-12-02; the taken values
-   are 5, 10–47, 60–63, 120, 240, 360, 720 and 1440–1442). Regenerate `infra/sentry/alert-reference.json`
-   and add one `test/sentry-*-alert-op-contract.test.ts` per new rule. Reap failures emit
-   `op: workspace-tree-erasure` so the existing op-only `art17_workspace_tree_erasure_incomplete` rule
-   fires. Keep a unique `frequency_minutes` (the dedup-key constraint documented above
-   `masked_dir_precreate_failed`).
+     request row in play. That is its conservative arm: an ex-solo-with-co-member tree stays FALSE
+     (mig 182:63 documented limit);
+   - emit ONE count line per root to stdout (Better Stack), plain non-JSON, with `build=<sha>`:
+     `workspace_tree_orphan_sweep host=<key> root=<label> scanned=<n> owner_gone=<n> errors=<n>
+     mode=report_only hash_prefixes=<comma list of 8-hex prefixes>`. Also emit a Sentry breadcrumb;
+   - **this PR ships no reap code and no reap flag** (CTO B-1). The module imports no removal
+     function. The reap arm arrives as its own reviewed PR under #13388, so the irreversible flip is a
+     code review, not a Doppler change.
+5. **Alerting: no new Sentry rule** (CTO B-2, which supersedes the "new rule" in Q2). Every event
+   this PR adds is emitted under the existing `op=workspace-tree-erasure`, which
+   `art17_workspace_tree_erasure_incomplete` (`infra/sentry/issue-alerts.tf`, `frequency_minutes =
+   38`, op-only filter, `event_frequency_count` value 0) already emails on. A `kind` tag tells them
+   apart: `escalation-20d`, `escalation-28d`, `ledger-write-failed`, `roster-empty`,
+   `roster-mismatch`, `request-stale-owner`, `table-absent`, `identity-unverified` and
+   `root-unverified`. Add one op-contract test for the existing rule that asserts every `kind`
+   reaches it. `issue-alerts.tf` and `alert-reference.json` are **not** edited.
 
 ### Phase 4 — #13366: the export never silently omits workspace files
 
@@ -531,18 +571,31 @@ Files: `apps/web-platform/server/dsar-export.ts`, plus a new helper
      reason (CTO ruling R-retry, 2026-12-02, which replaces the Q3 completion fallback);
    - (d2) a non-transient failure (unauthorized, host key mismatch, missing key or pin) → no retry,
      the same failed job, reason and Sentry event;
-   - (d3) store disabled (`fetchFromGitData`'s unconfigured silent return) → the export completes with
-     the named skip `store_disabled` and `workspace_source=none_store_disabled`. No store copy exists,
-     so nothing is missing;
-   - (e) no workspace at all → `workspace_source=none`, and that is not an error;
+   - (d3) store disabled on this host (`isGitDataStoreEnabled()` false; `GIT_DATA_STORE_ENABLED` is
+     per host) → the files live in the local `/workspaces` path, so read them locally
+     (`workspace_source=local_working_copy`). Only when that local path is also absent does the export
+     complete with the named skip `store_disabled` and `workspace_source=none_store_disabled`
+     (spec-flow P0-2: otherwise host drift recreates the silent omission);
+   - (e) `workspace_source=none` only when the subject has no workspace row, has never had a lease,
+     and has no local dir. A workspace that should exist but has no store repo (pre-flip, never
+     replicated) is `workspace_source_unavailable`, not `none`;
+   - (e2) mixed leases: this host holds the live lease on some of the workspace's worktrees but not
+     all → store build (a Guard 7 row);
    - (f) the temp dir is removed on success, on throw and on abort;
    - (g) a store-built export larger than the cap hits the existing `bundle_too_large` path.
-2. `resolveDsarWorkspaceSource(subjectUserId)` decides by the live lease:
-   - `readWorktreeLeaseHolder` for the subject's solo workspace. Local only when `host_id` equals
-     `resolveHostId()` and the lease is not tombstoned;
-   - otherwise `fetchFromGitData` into a temp dir at `<raw WORKTREE_ROOT>/.dsar-export-<uuid>` (mode
-     0700), using `gitDataFetchRefspecs`, every `refs/soleur/worktrees/*/heads/*` tip including the
-     `soleur-store-tip-*` rescue tips. The location keeps the temp copy:
+2. `resolveDsarWorkspaceSource(subjectUserId)` decides by the live leases (leases are per
+   (workspace, worktree)):
+   - read `readWorktreeLeaseHolder` for **every** non-tombstoned worktree of the subject's solo
+     workspace. Local only when this host (`resolveHostId()`) holds the live lease on **all** of them
+     (Kieran P1-2, architecture P1-3, spec-flow P1-5). A partial local copy never ships as complete;
+   - otherwise a **new** `fetchWorkspaceForExport(workspaceId, destDir)` in
+     `server/git-data-client.ts` (architecture P1-1). `fetchFromGitData` cannot be reused: it takes
+     one `worktreeId`, its `negativeRescue` refspec excludes the rescue tips, and git allows one `*`
+     per refspec side. The new function reuses the existing membership check, host-key pin and
+     URL-rewrite guard. It fetches `+refs/soleur/worktrees/*:refs/export/*`, keeps only `*/heads/*`
+     including the `soleur-store-tip-*` rescue tips, and checks `isGitDataStoreEnabled()` first.
+     `dsar-export.ts` never touches the transport. The temp dir is
+     `<raw WORKTREE_ROOT>/.dsar-export-<workspace_id>-<uuid>` (mode 0700). The location keeps the temp copy:
      - inside the sandbox tenant deny (`workspaceTenantDenyRoots`);
      - out of the orphan sweep (a dot-entry, not a UUID);
      - out of `/workspaces` readers;
@@ -553,14 +606,18 @@ Files: `apps/web-platform/server/dsar-export.ts`, plus a new helper
      is never under the container `TMPDIR`: agent processes share it, and it is outside the tenant deny
      set. Confirm against `agent-runner-sandbox-config.ts` at work time;
    - dedupe by tree hash, then materialize each distinct tree read-only (`git archive | tar -x` or
-     `git worktree`-free checkout) into `workspace/<worktree>/<branch>/…`;
+     `git worktree`-free checkout) into `workspace/<worktree>/<branch>/…`. A duplicate tree is
+     materialized once, under the first label in sorted order, and the manifest lists the other labels
+     as aliases of it;
    - feed the materialized trees through the unchanged `enumerateWorkspaceFiles` (`O_NOFOLLOW`, fstat
      ino check, SHA-256);
    - remove the temp dir in `finally`.
-   - write a `.owner` marker file (the workspace id only, mode 0600) into the temp dir first, so the
-     #13364 reap can find a deleted account's export dirs (CLO L7(c));
+   - the temp dir is named `.dsar-export-<workspace_id>-<uuid>` (CTO B-4), so the #13364 reap finds a
+     deleted account's export dirs with a prefix glob and needs no marker file (CLO L7(c)). The CLO
+     confirms at review that this still meets L7(a);
    - no log or Sentry line carries a path or content from the temp dir, only its uuid and a
-     workspace hash prefix (CLO L7(d)).
+     workspace hash prefix (CLO L7(d)). That includes the remove helper's own log lines for these
+     dirs (CLO re-confirmation, 2026-12-02).
 2b. **Stale export-temp reaper** (CLO L7(b)). At boot and every hour, on every host, remove
    `<raw WORKTREE_ROOT>/.dsar-export-*` dirs older than **2 h**. That bound is longer than the export
    job's own timeout; take the constant from `dsar-export.ts` and assert the ordering in a test. Emit
@@ -608,7 +665,9 @@ Files: `.github/workflows/cf-lb-overlay.yml`, `tests/scripts/test-cf-lb-overlay-
    `bash scripts/cf-lb-predispatch-audit-check.sh`. It refuses (exit 1, nothing planned) unless all of
    these hold:
    - `GITHUB_REF == refs/heads/main`;
-   - the input matches `^knowledge-base/legal/audits/[0-9]{4}-[0-9]{2}-[0-9]{2}-clo-predispatch-[0-9]+\.md$`;
+   - the input matches `^knowledge-base/legal/audits/[0-9]{4}-[0-9]{2}-[0-9]{2}-clo-predispatch-[0-9]+(-r[0-9]+)?\.md$`
+     (CTO B-8: the optional `-r<n>` suffix lets a rolled-back serve be re-dispatched the same day
+     with a fresh audit file, and each path is still single-use);
    - `test -f` on it in the checkout;
    - the filename date equals today's UTC date;
    - the in-file read time (a fixed line `read_utc: <ISO>` the CLO template carries) is no more than
@@ -622,6 +681,9 @@ Files: `.github/workflows/cf-lb-overlay.yml`, `tests/scripts/test-cf-lb-overlay-
      has no `arms-length` and no `unclassified` row and its frontmatter carries
      `finding_a: accepted-for-dispatch` and `finding_b: accepted-for-dispatch; interim_cure: D28`,
      plus a `d39_read:` line;
+   - the issue numbers live in two named constants (CTO B-11): `FINDING_ISSUES=(13364 13365)` (with
+     the accepted-for-dispatch alternative) and `NO_BYPASS_ISSUES=(13389)`. A test cross-checks both
+     against the runbook text, so the gate and the legal text cannot drift;
    - **#13389 (session continuity) is `CLOSED`**, and no bypass key exists for it (CPO condition C1(a),
      2026-12-02). A legal acceptance never waives a product requirement. The CPO's #13351 requirement
      is "no lost history when a conversation moves between hosts", and a ruling is not a fix;
@@ -634,10 +696,14 @@ Files: `.github/workflows/cf-lb-overlay.yml`, `tests/scripts/test-cf-lb-overlay-
    - the `ga_pool_update` job gains `permissions: {contents: read, issues: read, actions: read}`;
    - the step sets `env: GH_TOKEN: ${{ github.token }}` and runs **before** "Load infra
      credentials", so no Doppler export is in its environment;
-   - the reuse read is `gh run list --workflow cf-lb-overlay.yml --limit 1000 --json
-     displayTitle,status,conclusion`. When the count equals the limit, or the read fails, it refuses
-     with `reason=run_list_unreadable`. A run counts as used when its apply step succeeded, not only
-     when its conclusion is `success`.
+   - the reuse read is `gh run list --workflow cf-lb-overlay.yml --created "$(date -u -d @"$NOW_EPOCH"
+     +%F)" --limit 200 --json databaseId,displayTitle,status,conclusion` (the audit date is today, so
+     only today's runs can reuse it). Any run whose title contains the path and is `queued` or
+     `in_progress` refuses (`reason=concurrent_serve`). Any completed run with `conclusion == success`
+     refuses (`reason=reused`), per CTO Q5. A failed read, or a count equal to the limit, refuses
+     (`reason=run_list_unreadable`);
+   - the script takes `NOW_EPOCH` (default `date -u +%s`) and derives "today" and the 12 h window from
+     it, so every fixture is clock-independent (standing check `cq-ac-must-not-depend-on-concurrent-sessions`).
 3. `tests/scripts/test-cf-lb-overlay-gate.sh`: update the workflow-key pin (add `run-name`), the
    `ga_pool_update` job-key pin (add `permissions`), row L12 (the `permissions:` literal), the ordered
    step list and the `if:` literal pins. Each addition gets a mutation row that removes it. The new step must not add `web2_lb_weight`/`WEB2_LB_WEIGHT` tokens
@@ -792,7 +858,8 @@ for PR-B and #13365 for PR-C.
 - `apps/web-platform/lib/legal/legal-doc-shas.ts` (`LEGAL_DOC_SHAS`; drift-only, `TC_VERSION` unchanged)
 - `scripts/test-all.sh` (a `run_suite` row for `scripts/cf-lb-predispatch-audit-check.test.sh`; run `scripts/lint-orphan-test-suites.sh`)
 - `apps/web-platform/test/preflight-discoverability-test.test.ts` (bump `BASELINE_DECLARED_PROBES` from 104 for the new `credentials_required` probe)
-- `apps/web-platform/infra/sentry/alert-reference.json` (regenerated) and `apps/web-platform/test/sentry-workspace-tree-erasure-*-alert-op-contract.test.ts` (new, one per rule)
+- `apps/web-platform/infra/sentry/alert-reference.json` (regenerated for the one new rule), `apps/web-platform/test/sentry-dsar-workspace-source-alert-op-contract.test.ts` and `apps/web-platform/test/sentry-workspace-tree-erasure-kinds-op-contract.test.ts` (new)
+- `apps/web-platform/server/workspace-tree-orphan-sweep.ts` (new; the sweep in its own file, CTO B-1)
 - `knowledge-base/legal/article-30-register.md` (PA-39)
 - `knowledge-base/legal/audits/2026-12-counsel-review-13173.md` (append-only addendum)
 - `scripts/encryption-posture-ledger.json` (one `plaintext-exception` row)
@@ -802,14 +869,14 @@ for PR-B and #13365 for PR-C.
 ## Files to Create
 
 - `plugins/soleur/test/worktree-manager-cleanup-merged-run-ledger.test.sh`
-- `apps/web-platform/supabase/migrations/190_workspace_tree_erasure_pending.sql` and `190_workspace_tree_erasure_pending.down.sql` (ordinal provisional)
+- `apps/web-platform/supabase/migrations/190_workspace_tree_erasure_ledger.sql` and `190_workspace_tree_erasure_ledger.down.sql` (ordinal provisional)
 - `apps/web-platform/server/workspace-tree-erasure-ledger.ts`
 - `apps/web-platform/server/workspace-tree-erasure-reconciler.ts`
 - `apps/web-platform/server/dsar-workspace-source.ts`
 - `apps/web-platform/test/workspace-tree-erasure-reconciler.test.ts`
-- `apps/web-platform/test/supabase-migrations/190-workspace-tree-erasure-pending.test.ts`
+- `apps/web-platform/test/supabase-migrations/190-workspace-tree-erasure-ledger.test.ts`
 - `apps/web-platform/test/dsar-workspace-source.test.ts`
-- `apps/web-platform/scripts/workspace-tree-erasure-status.sh` (the discoverability probe, reading Better Stack)
+- `apps/web-platform/scripts/workspace-tree-erasure-status.sh` (the discoverability probe: a ~10-line wrapper around `scripts/betterstack-query.sh`) and `apps/web-platform/scripts/workspace-tree-erasure-status.test.sh`
 - `scripts/cf-lb-predispatch-audit-check.sh`, `scripts/cf-lb-predispatch-audit-check.test.sh`
 - `knowledge-base/engineering/architecture/decisions/ADR-338-per-host-workspace-tree-erasure-ledger.md` (ordinal provisional)
 
@@ -851,7 +918,7 @@ At work time, read all three of `knowledge-base/engineering/architecture/diagram
 - (c) **containers and stores touched**: the web-platform app container on each web host, Supabase (new table), the git-data store (new read edge for export);
 - (d) **relationships that change**: "web app → git-data store: DSAR export fetches worktree heads", "web app (every host) → Supabase: per-host erasure ledger claim/resolve", and the account-delete description, which now reaches every web host.
 
-Edit `model.c4` for (c) and (d), and fix any description these changes falsify ("deletes the workspace" on the handling host only). Run `apps/web-platform/test/c4-code-syntax.test.ts`, `apps/web-platform/test/c4-render.test.ts` and `plugins/soleur/test/c4-count-parity.test.sh` green.
+Model the reconciler as a **component inside the web-platform container** (it runs on every host and was chosen over Inngest; an edge label alone hides that). Edit `model.c4` for (c) and (d), and fix any description these changes falsify ("deletes the workspace" on the handling host only). Run `apps/web-platform/test/c4-code-syntax.test.ts`, `apps/web-platform/test/c4-render.test.ts` and `plugins/soleur/test/c4-count-parity.test.sh` green.
 
 ### Sequencing
 
@@ -861,61 +928,76 @@ ADR-338 is authored now in `status: accepted` for the ledger and reconciler. The
 
 ### Terraform changes
 
-- `apps/web-platform/infra/sentry/issue-alerts.tf`: new `sentry_alert` resources:
-  - `workspace_tree_erasure_escalation`, filtering `feature=workspace-tree-erasure-reconciler AND escalation in [20d, 28d]`;
-  - `workspace_tree_erasure_ledger_fault`, filtering `op in [art17-workspace-tree-erasure-ledger-write-failed, art17-workspace-tree-erasure-roster-empty]`.
-
-  Each has a unique `frequency_minutes` (re-verify against the file's dedup note). No new provider and no new variable or secret. The provider pin is unchanged.
-- No host change: `ci-deploy.sh`, `cloud-init.yml` and the `Dockerfile` are **not** touched in this PR (PR-3 owns them).
+- `apps/web-platform/infra/sentry/issue-alerts.tf`: **one** new `sentry_alert`,
+  `dsar_workspace_source_unavailable`. It filters `op=dsar-workspace-source-unavailable` and copies the
+  trigger set of `art17_workspace_tree_erasure_incomplete` (first_seen, reappeared, regression,
+  `event_frequency_count` 1h value 0), so every repeat from a misconfigured host re-alerts (CTO B-9).
+  Its `frequency_minutes` is unique in the file: 48 was free on 2026-12-02, and it is re-checked at the
+  last rebase. Regenerate `infra/sentry/alert-reference.json` and add
+  `test/sentry-dsar-workspace-source-alert-op-contract.test.ts`.
+- **Erasure alerting needs no new rule** (CTO B-2). Every erasure event goes under the existing
+  `op=workspace-tree-erasure` with a `kind` tag, and an op-contract test asserts that every `kind`
+  reaches `art17_workspace_tree_erasure_incomplete`.
+- No host change: `ci-deploy.sh`, `cloud-init.yml` and the `Dockerfile` are not touched, because PR-3
+  owns them.
 
 ### Apply path
 
-The `apply-sentry-infra.yml` workflow on merge, the existing path. It needs no host replace and causes no downtime. The blast radius is two new alert rules.
+On merge, `apply-sentry-infra.yml` applies the one new alert rule. Migration 190 runs through
+`web-platform-release.yml`: migrate, then verify-migrations, then deploy. Neither needs a host
+replace, and neither causes downtime. The blast radius is one alert rule and two new tables.
 
 ### Host fan-out
 
-Not applicable. No `terraform_data` SSH provisioner is added or edited. The reconciler reaches every web host because the app container runs on every web host (web-2 included at LB weight 0), not through a provisioner.
+Not applicable. No `terraform_data` SSH provisioner is added or edited. The reconciler reaches every
+web host because the app container runs on every web host, web-2 included at LB weight 0. No
+provisioner is involved.
 
 ### Distinctness / drift safeguards
 
-The alerts target the prd Sentry project only (`data.sentry_project_issue_stream_monitor.web_platform`). Migration 190 runs through `web-platform-release.yml`'s migrate → verify-migrations → deploy order on prd. On dev it runs through the same migration runner against the dev project (`hr-dev-prd-distinct-supabase-projects`).
+Migration 190 runs on prd through the release workflow's order, and on dev through the same
+migration runner against the dev project (`hr-dev-prd-distinct-supabase-projects`). The existing
+Sentry rule targets the prd project only.
 
 ### Vendor-tier reality check
 
-Sentry issue alerts are already in use on the current plan, with no new tier requirement. Better Stack log lines use the existing container log shipping.
+The plan uses no new vendor feature. Better Stack log lines use the existing container log shipping.
 
 ## Observability
 
 ```yaml
 liveness_signal:
-  what: "per-host reconciler tick line `workspace_tree_erasure_reconciler host=<web-N> claimed=<n> resolved=<n> failed=<n> oldest_due_age_s=<n>` and sweep line `workspace_tree_orphan_sweep host=<web-N> ... mode=report_only`, plus `dsar_export_temp_reaper host=<web-N> removed=<n>`"
-  cadence: "reconciler every 5 min, sweep every 6 h, temp reaper hourly and at boot, on every web host"
-  alert_target: "Sentry issue alerts workspace_tree_erasure_escalation (20d/28d) and workspace_tree_erasure_ledger_fault -> operator email"
-  configured_in: "apps/web-platform/server/workspace-tree-erasure-reconciler.ts (each count line is written as a plain non-JSON stdout line, or at logger.warn, because vector.toml app_container_warn_filter drops pino JSON below level 40); apps/web-platform/infra/sentry/issue-alerts.tf"
+  what: "per-host reconciler tick line `workspace_tree_erasure_reconciler host=<web-N> build=<sha> open=<n> done=<n> failed=<n> skipped_live=<n> root=<ok|unverified> paused=<0|1> oldest_open_age_s=<n>`, sweep line `workspace_tree_orphan_sweep host=<web-N> build=<sha> ... mode=report_only`, and `dsar_export_temp_reaper host=<web-N> build=<sha> removed=<n>`, all plain non-JSON stdout"
+  cadence: "reconciler every 5 min, sweep every 6 h, temp reaper hourly and at boot, on every web host whose identity source is web-host-key"
+  alert_target: "existing Sentry rule art17_workspace_tree_erasure_incomplete (op=workspace-tree-erasure, any kind) -> operator email; new rule dsar_workspace_source_unavailable (CTO B-9) -> operator email"
+  configured_in: "apps/web-platform/server/workspace-tree-erasure-reconciler.ts, apps/web-platform/server/workspace-tree-orphan-sweep.ts (count lines are plain non-JSON stdout because vector.toml app_container_warn_filter drops pino JSON below level 40); apps/web-platform/infra/sentry/issue-alerts.tf (existing rule; one new DSAR rule)"
 
 error_reporting:
   destination: "Sentry web-platform project (SENTRY_DSN), via reportSilentFallback / warnSilentFallback"
-  fail_loud: "op tags art17-workspace-tree-erasure-ledger-write-failed, art17-workspace-tree-erasure-roster-empty, workspace-tree-erasure-reconciler (escalation=20d|28d), workspace-tree-erasure-table-absent, dsar-workspace-source-unavailable; serve refusal prints predispatch_audit_refused reason=<word> in the cf-lb-overlay step summary"
+  fail_loud: "op=workspace-tree-erasure with kind in {escalation-20d, escalation-28d, ledger-write-failed, roster-empty, roster-mismatch, request-stale-owner, table-absent, identity-unverified, root-unverified}; op=dsar-workspace-source-unavailable (host tag); serve refusal prints predispatch_audit_refused reason=<word> in the cf-lb-overlay step summary"
 
 failure_modes:
-  - mode: "a peer host never drains its ledger rows (container down, host id unresolved)"
-    detection: "oldest_due_age_s per host in the reconciler line; 20d/28d escalation events from the surviving host's age read"
-    alert_route: "sentry_alert workspace_tree_erasure_escalation -> operator email"
-  - mode: "account-delete cannot write the ledger, or the roster is empty"
-    detection: "reportSilentFallback op art17-workspace-tree-erasure-ledger-write-failed / -roster-empty"
-    alert_route: "sentry_alert workspace_tree_erasure_ledger_fault -> operator email"
-  - mode: "reap of a claimed row fails (EACCES, EBUSY, move-aside)"
-    detection: "row keeps last_outcome; failed=<n> in the tick line; existing art17_workspace_tree_erasure_incomplete op on the local path"
-    alert_route: "art17_workspace_tree_erasure_incomplete (existing) + escalation alert on age"
-  - mode: "migration absent when the code starts"
-    detection: "workspace-tree-erasure-table-absent Sentry event, once per process"
-    alert_route: "Sentry issue (first_seen) -> operator email via the default issue-stream rule"
-  - mode: "export cannot reach the git-data store"
-    detection: "job failed with failure_reason workspace_source_unavailable (no partial archive) + reportSilentFallback op dsar-workspace-source-unavailable"
-    alert_route: "Sentry issue (first_seen) -> operator email"
+  - mode: "a peer host never writes its done row (container down, root unverified, live member, reap error)"
+    detection: "oldest_open_age_s and failed/skipped_live/root in that host's tick line; escalation-20d/28d events from any host's age read naming the missing host keys"
+    alert_route: "art17_workspace_tree_erasure_incomplete (existing, op-only filter) -> operator email"
+  - mode: "account-delete cannot write the request row after 3 attempts"
+    detection: "the deletion itself fails closed with 'Account deletion failed at workspace-erasure-record. Please try again.' (CTO B-10) and op=workspace-tree-erasure kind=ledger-write-failed"
+    alert_route: "art17_workspace_tree_erasure_incomplete -> operator email; the user sees the existing failed-deletion error and retries"
+  - mode: "the roster is empty or disagrees with a host's done row"
+    detection: "kind=roster-empty / kind=roster-mismatch from the reconciler's finalize step"
+    alert_route: "art17_workspace_tree_erasure_incomplete -> operator email"
+  - mode: "a deletion aborted after the request row (user rows still exist)"
+    detection: "kind=request-stale-owner once per day for a request older than 24 h"
+    alert_route: "art17_workspace_tree_erasure_incomplete -> operator email"
+  - mode: "migration absent when the code starts, or the canary/unkeyed process"
+    detection: "kind=table-absent once per process; kind=identity-unverified once per process"
+    alert_route: "art17_workspace_tree_erasure_incomplete -> operator email"
+  - mode: "export cannot read the git-data store (transient after 3 retries, or non-transient)"
+    detection: "job failed with failure_reason workspace_source_unavailable (no partial archive) + reportSilentFallback op dsar-workspace-source-unavailable tagged with the host"
+    alert_route: "new sentry_alert dsar_workspace_source_unavailable with the art17 trigger set (first_seen, reappeared, regression, event_frequency_count 1h value 0) so every repeat re-alerts -> operator email"
   - mode: "stale .dsar-export-* temp dir survives a crash"
-    detection: "dsar_export_temp_reaper removed=<n> line in Better Stack (non-zero means a crash left one)"
-    alert_route: "Better Stack log line, read by the #13366 follow-through; Sentry warn when removed>0"
+    detection: "dsar_export_temp_reaper removed=<n> line in Better Stack (non-zero means a crash left one); Sentry warn when removed>0"
+    alert_route: "Sentry warn event -> operator email via the default issue-stream rule"
   - mode: "a serve dispatch without a valid pre-dispatch audit"
     detection: "the serve-only step exits 1 with predispatch_audit_refused reason=<word> before any plan"
     alert_route: "failed workflow run notification to the dispatcher"
@@ -925,16 +1007,16 @@ logs:
   retention: "Better Stack hot window plus S3 archive per the existing source retention; Actions logs 90 days"
 
 discoverability_test:
-  command: bash apps/web-platform/scripts/workspace-tree-erasure-status.sh
+  command: bash apps/web-platform/scripts/workspace-tree-erasure-status.sh   # a ~10-line wrapper around scripts/betterstack-query.sh with a fixed query
   expected_output: "RECONCILER_OK or RECONCILER_STALE"
-  credentials_required: "Better Stack query read (BETTERSTACK_QUERY_HOST/USERNAME/PASSWORD from doppler prd_terraform) — the per-host reconciler state exists only as container log lines in Better Stack; no unauthenticated endpoint exposes it, and adding one would publish erasure-ledger state"
+  credentials_required: "Better Stack query read (BETTERSTACK_QUERY_HOST/USERNAME/PASSWORD from doppler prd_terraform) — loop liveness (is each host's reconciler ticking on the deployed build) exists only as container log lines in Better Stack (the ledger rows themselves are in Supabase, readable by service role); no unauthenticated endpoint exposes it, and adding one would publish erasure-ledger state"
 ```
 
 ## Encryption Posture
 
 ```yaml
 at_rest:
-  - store: supabase.prd (new tables workspace_tree_erasure_pending + its monthly counter)
+  - store: supabase.prd (new tables workspace_tree_erasure_requests and workspace_tree_erasure_done, plus a monthly counter)
     mechanism: provider-managed:Supabase AES-256 at-rest encryption (the existing supabase.prd ledger row)
     evidence: scripts/encryption-posture-ledger.json store supabase.prd (existing row; no change to its evidence)
     defends_against: a seized or decommissioned Supabase storage medium; a raw provider-side disk image
@@ -973,18 +1055,18 @@ exception:
 ```yaml
 tasks:
   - task: workspace-tree-erasure-reconciler
-    trigger: in-process setInterval every 5 min on every web host (started in server/index.ts at boot), plus one tick at boot
-    services: reads/writes Supabase workspace_tree_erasure_pending via SECURITY DEFINER RPCs for host_key = resolveHostId(); reads workspace_tree_erasure_owner_gone; deletes host-local tenant artifacts (reap roots, transcripts, .dsar-export-* dirs) for claimed ids; Sentry + stdout
-    next: nothing (resolve deletes the row and bumps the non-identifying counter)
-    human_reentry: Sentry escalation alerts at 20d/28d name the host; a stuck row is never purged on a timer; an operator stops the loop by redeploying with the reconciler interval env set to 0 (read at boot), and re-drives by redeploying
-    dedupe: adopt is INSERT … ON CONFLICT DO NOTHING on the (workspace_id, host_key) primary key; claim uses FOR UPDATE SKIP LOCKED over done_at IS NULL with a claim-time last_attempt_at stamp and a per-row minimum retry interval; mark_done and finalize are idempotent; reaping an absent path counts as success only after the root proof passed
+    trigger: in-process setInterval every 5 min on every web host whose identity source is web-host-key (started in server/index.ts at boot), plus one tick at boot
+    services: reads Supabase workspace_tree_erasure_requests and writes workspace_tree_erasure_done via SECURITY DEFINER RPCs for host_key = resolveHostId(); reads workspace_tree_erasure_owner_gone and the worktree leases; deletes host-local tenant artifacts (reap roots, transcripts, .dsar-export-<id>-* dirs); Sentry + plain stdout
+    next: finalize deletes a request and its done rows and bumps the non-identifying counter once every roster host is done
+    human_reentry: the runtime flag workspace-tree-erasure-reconciler-paused (getRuntimeFlag, read every tick, default false) stops it without a redeploy; escalation events at 20d/28d name the hosts still missing; a request is never purged on a timer
+    dedupe: done rows are INSERT … ON CONFLICT DO NOTHING on (workspace_id, host_key); one reconciler per host (identity gate) and an idempotent reap make a repeated tick harmless; reaping an absent path counts as success only after the root proof passed
     source_dedupe: not a ticket source
   - task: workspace-tree-orphan-sweep
-    trigger: in-process setInterval every 6 h on every web host, plus once 10 min after boot
-    services: lists UUID-named entries under the raw reap roots; reads workspace_tree_erasure_owner_gone; in this PR only writes one count line to stdout and a Sentry breadcrumb (report-only)
-    next: nothing; the reap flip is the operator authorization on #13388
-    human_reentry: the WORKSPACE_TREE_ORPHAN_SWEEP_REAP flag (default off, read at call time) is the only switch; #13388 carries the authorization
-    dedupe: report-only is side-effect free; in reap mode (future) each entry is re-checked by the owner-gone RPC and its mtime >1 h immediately before removal, and removal of an absent path is a no-op
+    trigger: in-process setInterval every 6 h on every web host whose identity source is web-host-key, plus once 10 min after boot
+    services: lists UUID-named entries under the raw reap roots; reads workspace_tree_erasure_owner_gone; writes one count line per root to stdout and a Sentry breadcrumb; contains no removal code (CTO B-1)
+    next: nothing; the reap arm is a separate reviewed PR under #13388
+    human_reentry: none needed (read-only); the operator reads the counts on #13388
+    dedupe: side-effect free
     source_dedupe: not a ticket source
   - task: dsar-export-temp-reaper
     trigger: at boot and hourly on every web host (same module, its own interval)
@@ -1001,7 +1083,7 @@ tasks:
 
 **Property.** For every `gh pr merge` argv, the positional census sees exactly the operands that are not flag values. A value consumed by `-t/--subject`, `-b/--body`, `-F/--body-file`, `-A/--author-email` or `--match-head-commit`, in either the spaced or the glued form, is never counted as a positional.
 
-**Assembly.** Every census in `ship-kb-archive-gate.sh` that reads merge operands has to go through one chokepoint, `_drop_flag_values`. Those censuses are the `_pos_scan` `awk` census, the `--match-head-commit` second-positional branch (`MERGE_TARGET_WHY="a second positional beside the bare PR number…"`) and the `-R` `_ptr_args` read. The byte-parity copy of that helper in `pre-merge-rebase.sh` (T43) is a second assembly member.
+**Assembly.** Every census in `ship-kb-archive-gate.sh` that reads merge operands has to go through one chokepoint, `_drop_flag_values`. Those censuses are the `_pos_scan` `awk` census, the `--match-head-commit` second-positional branch (`MERGE_TARGET_WHY="a second positional beside the bare PR number…"`) and the `-R` `_ptr_args` read. A future second copy of the helper in another hook would be a second assembly member; today none exists.
 
 **Mutation matrix:**
 
@@ -1070,6 +1152,7 @@ tasks:
 | 5 | an `arms-length` row with no `external_counsel:` | RED |
 | 6 | #13364 open and no `finding_b:` key | RED |
 | 7 | the same path in a prior successful serve run's title (stubbed `gh run list`) | RED (`reason=reused`) |
+| 7b | the same path in a queued or in-progress serve run (stubbed) | RED (`reason=concurrent_serve`) |
 | 8 | the ref is not main | RED |
 | 9 | #13389 open while every legal key is present (stubbed) | RED (`reason=product_blocker_open`; no key bypasses it) |
 
@@ -1079,37 +1162,38 @@ tasks:
 
 ### Guard 5 — the reconciler never reaps a live owner's tree
 
-**Property.** `reapWorkspaceTenantArtifacts(id)` is reached from the reconciler or the sweep only after `workspace_tree_erasure_owner_gone(id)` returned TRUE in the same tick. Any RPC error, timeout or non-boolean result means no reap.
+**Property.** `reapWorkspaceTenantArtifacts(id)` is reached from the reconciler only after `workspace_tree_erasure_owner_gone(id)` returned TRUE in the same tick and the live-member guard passed. Any RPC error, timeout or non-boolean result means no reap.
 
-**Assembly.** There are three callers of `reapWorkspaceTenantArtifacts`: account-delete (which has its own proof, the in-cascade deletion), the reconciler claim loop and the sweep's reap arm (flag-gated). The two non-account-delete callers must go through one `reapIfOwnerGone(id)` chokepoint.
+**Assembly.** `reapWorkspaceTenantArtifacts` has two callers. One is account-delete, which has its own proof: the in-cascade deletion. The other is the reconciler's open-request loop, which must go through one `reapIfOwnerGone(id)` chokepoint. The sweep has no reap code in this PR (CTO B-1), so it is not a caller. A future third caller, the #13388 reap arm, must use the same chokepoint.
 
 **Mutation matrix:**
 
 | # | Mutation | Expected |
 |---|---|---|
 | 1 | the RPC stub returns an error; the code treats it as gone | RED (live tree removed) |
-| 2 | the reconciler calls `reapWorkspaceTenantArtifacts` directly (bypass the chokepoint) | RED (the call-site census test counts the non-account-delete callers that skip `reapIfOwnerGone`) |
-| 3 | a 2-row claim where row 1 is owner-gone and row 2 is live; the loop reuses row 1's verdict | RED |
+| 2 | the reconciler calls `reapWorkspaceTenantArtifacts` directly (bypass the chokepoint) | RED (the call-site census test counts callers other than account-delete that skip `reapIfOwnerGone`) |
+| 3 | a 2-request tick where request 1 is owner-gone and request 2 is live; the loop reuses request 1's verdict | RED |
 | 4 | reorder: reap, then ask owner-gone | RED (a spy observes the call order) |
+| 5 | the live-member guard is skipped (this host holds a live lease) | RED |
 
-**Harness rows:** a must-PASS case, an owner-gone row whose paths are absent, which resolves the row (absent counts as success). A suite edit that makes the RPC stub always return TRUE must turn the "live owner" row RED.
+**Harness rows:** a must-PASS case is an owner-gone request whose paths are absent after the root proof passed. It writes the done row, because a missing entry counts as success. A suite edit that makes the RPC stub always return TRUE must turn the "live owner" row RED.
 
-### Guard 6 — the orphan sweep removes nothing while report-only
+### Guard 6 — the orphan sweep removes nothing in this PR
 
-**Property.** With `WORKSPACE_TREE_ORPHAN_SWEEP_REAP` unset or not exactly `true`, a sweep tick performs zero filesystem removals on any root.
+**Property.** The sweep module `server/workspace-tree-orphan-sweep.ts` cannot remove, rename or unlink anything, because it contains no code that does.
 
-**Assembly.** Every removal primitive the module can reach is in scope: `removeWorkspaceDir`, `removeWorkspaceDirAsync`, `rm`, `unlink` and `rename`, all spied. The flag is read at call time in one function, `sweepReapEnabled()`.
+**Assembly.** This covers the module and everything it imports. Its import graph must not reach `removeWorkspaceDir`, `removeWorkspaceDirAsync`, `reapWorkspaceTenantArtifacts`, or the `rm`, `unlink`, `rmdir` or `rename` functions of `fs`/`fs/promises`.
 
 **Mutation matrix:**
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | flag check reads `!== "false"` (truthy default) | RED |
-| 2 | `sweepReapEnabled()` cached at module load, then flag unset at runtime | RED |
-| 3 | the sweep removes only the 2nd owner-gone entry (first compliant) | RED |
-| 4 | the move-aside `rename` is used instead of `rm` while report-only | RED (the rename spy) |
+| 1 | the sweep module imports `reapWorkspaceTenantArtifacts` | RED (the import-census test) |
+| 2 | the sweep module imports `fs/promises` `rm` under an alias | RED (the census reads the resolved specifiers, not local names) |
+| 3 | the sweep moves into the reconciler module again, which imports the reaper | RED (the file-boundary pin) |
+| 4 | a runtime run over an owner-gone fixture calls any fs mutation | RED (a spy on the real `fs` module) |
 
-**Harness rows:** a must-PASS case with flag `true` and an owner-gone fixture older than 1 h, which is removed. A suite edit that mocks the fs module wholesale so spies see nothing must be caught by an assertion that the spy saw ≥1 call in the flag-on row.
+**Harness rows:** a must-PASS case is a sweep over an owner-gone fixture that emits its count line and leaves the fixture byte-identical. A suite edit that stubs the import census to return an empty list must be caught by a positive control: the reconciler module's census does list `reapWorkspaceTenantArtifacts`.
 
 ### Guard 7 — an export never omits workspace files silently
 
@@ -1125,6 +1209,8 @@ tasks:
 | 2 | the store-fetch failure path completes the archive (with `none` or a skip) instead of failing the job | RED |
 | 3 | two worktrees in the store, only the first materialized | RED (the second worktree's file missing) |
 | 4 | the lease check is skipped (local copy always preferred) | RED (the non-holder fixture exports the stale local tree) |
+| 4b | the lease check reads only the first worktree (holder of worktree 1, not of worktree 2) | RED (mixed-lease fixture must store-build) |
+| 4c | the store-disabled host skips without reading its local path | RED (flag-off fixture with local files must export them) |
 | 5 | the temp dir is not removed on throw | RED (an fs assertion after a forced throw) |
 
 **Harness rows:** a must-PASS case, a subject with no workspace at all, giving `workspace_source=none`, no Sentry event and a completed export. A suite edit that stubs `fetchFromGitData` to resolve without writing anything must make row 3 RED.
@@ -1139,6 +1225,8 @@ Each deferral has an issue (`wg-when-deferring-a-capability-create-a`):
 | Orphan-sweep reap mode on prod (the web-2 backfill since 2026-11-08) | Irreversible data deletion. Operator authorization after the report-only read (CTO S3) | #13388 (blocks #12986) |
 | Session continuity across hosts | CTO Q5: rebuild from `messages`. Out of this PR's scope | #13389 |
 | Re-offer of a complete export to affected accounts | It contacts users, so it is an operator act (CLO L4) | #13390 |
+| Retention for relocated run ledgers at the shared root | CTO B-6: kept out of this PR's scope | #13398 |
+| Orphan-sweep reap arm (code) | CTO B-1: an irreversible delete needs its own reviewed PR | #13388 |
 | Docs PR-A (DPD §10.3(b) revert), PR-B (export text), PR-C (at-rest text) | The CLO L2/L3/L4 evidence is post-deploy | #13364, #13366 and #13365 respectively (each stays open until its docs PR merges) |
 
 ## Risks
@@ -1191,8 +1279,9 @@ Each deferral has an issue (`wg-when-deferring-a-capability-create-a`):
 | Phase 3 transcript reap (`claudeProjectSlug` export) | "any working tree or session file under `WORKTREE_ROOT` on another host" [issue #13364] | asked |
 | Phase 3 Sentry alerts in `issue-alerts.tf` | "that alerts on failure" [issue #13364] | asked |
 | Phase 4 store-built export, `dsar-workspace-source.ts` | asks 5, 20 | asked |
-| Phase 4 stale export-temp reaper and `.owner` marker | — | inferred — justification: the CLO L7 conditions (b)/(c) make the store-built export acceptable before PR-3; without them the Phase 4 temp copy is an unbounded plaintext residue |
+| Phase 4 stale export-temp reaper and the id-bearing temp dir name | — | inferred — justification: the CLO L7 conditions (b)/(c) make the store-built export acceptable before PR-3; without them the Phase 4 temp copy is an unbounded plaintext residue |
 | Phase 5 gate script, workflow step, test pins | asks 6, 22–23 | asked |
+| Phase 5 #13389-CLOSED check (no bypass) | — | inferred — justification: CPO condition C1(a), 2026-12-02. It also blocks the operator's #12986 serve with no bypass, which #13351 did not ask for; surfaced in decision-challenges as a user-challenge for the PR body |
 | Phase 5 `external_counsel` / findings A-B checks | — | inferred — justification: CLO L6. Without them, a file with an arms-length row and no counsel answer, or with findings open, passes the gate that ask 23 requires |
 | Phase 6 L1 disclosure (DPD/PP/GDPR/Art. 30) | — | inferred — justification: CLO L1 requires the disclosure in the same PR as the ledger write path (ask 15), as the mig-182 precedent did |
 | Phase 6 L3 transcript correction and L7 export-copy sentence | — | inferred — justification: CLO L3/L7. Present-tense gaps that start at this PR's deploy; publishing without them makes the public text false |
@@ -1208,7 +1297,7 @@ Each deferral has an issue (`wg-when-deferring-a-capability-create-a`):
 - Subsystems touched: 8 — `.claude`, `plugins/soleur`, `apps/web-platform`, `.github`, `tests`, `scripts`, `docs`, `knowledge-base`
 - Planned files: about 52 | Estimated changed lines: about 2,600
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
-- Recommendation: split — **already split by CTO ruling.** PR-3 (#13365: `ci-deploy.sh`, `cloud-init.yml`, `Dockerfile`, ADR-068 placement) is carved out because its merge auto-applies to both prod hosts and must revert independently. PR-1 (hooks) and PR-2 (app, gate, legal) stay together in #13387 per CTO S1. They touch disjoint subsystems with no shared deploy path, so neither revert undoes the other, and splitting them further would delay the P1 blockers of #12986 for no safety gain. The `docs`/`knowledge-base` roots are the legal and architecture records that CLO L1 and `wg-architecture-decision-is-a-plan-deliverable` require to ship with the code.
+- Recommendation: split — **already split by CTO ruling.** PR-3 (#13365: `ci-deploy.sh`, `cloud-init.yml`, `Dockerfile`, ADR-068 placement) is carved out because its merge auto-applies to both prod hosts and must revert independently. PR-1 (hooks) and PR-2 (app, gate, legal) stay together in #13387 per CTO S1. They touch disjoint subsystems with no shared deploy path. Because ship squash-merges, #13387 lands as ONE commit on `main`, so reverting one slice is a path-limited revert (`git revert --no-commit <sha>` then `git checkout <sha>^ -- <other slices' paths>`), using the per-slice path lists in `## Rollback`. Splitting them further would delay the P1 blockers of #12986 for no safety gain. The `docs`/`knowledge-base` roots are the legal and architecture records that CLO L1 and `wg-architecture-decision-is-a-plan-deliverable` require to ship with the code.
 
 ## GDPR Gate (plan Phase 2.7)
 
@@ -1218,15 +1307,16 @@ The gate was run inline against this plan on 2026-12-02. It was triggered by the
 `190_*.sql` and by the `single-user incident` threshold. Column names only; no values.
 
 - **`GDPR-Art-6` — lawful basis: satisfied.** The migration header carries the CLO-drafted
-  `LAWFUL_BASIS:` line (Art. 6(1)(c), mig-182 posture). Columns: `workspace_id`, `host_key`,
-  `requested_at`, `attempts`, `last_attempt_at`, `last_outcome`.
+  `LAWFUL_BASIS:` line (Art. 6(1)(c), mig-182 posture). Columns: `workspace_id`, `requested_at`
+  (requests); `workspace_id`, `host_key`, `done_at` (done rows).
 - **`GDPR-Art-5e` — retention: Suggestion, applied.** The table holds a pseudonymous identifier with
   no timer-based removal by design. A `-- RETENTION:` header line is added to Phase 3 item 1, and the
   public retention text is the CLO L1 sentence.
 - **`GDPR-Art-17` — erasure: satisfied by design.** There is deliberately no FK to `users`/`workspaces`
   (the ledger records the erasure and must outlive the cascade). The reconciler is the caller-site of
-  every new RPC (`record_` from `account-delete.ts`; `claim_`/`resolve_` from the reconciler;
-  `workspace_tree_erasure_owner_gone` from the reconciler and the sweep). So `GDPR-Art-17-caller` does
+  every new RPC (`record_…_request` from `account-delete.ts`; `list_…_open`, `mark_done_…` and
+  `finalize_…` from the reconciler; `workspace_tree_erasure_owner_gone` from the reconciler and the
+  sweep). So `GDPR-Art-17-caller` does
   not fire: every RPC has a wired call site in this PR.
 - **`GDPR-Chapter-V` — cross-border: none.** No new vendor, SDK or environment variable reaching a
   non-EEA processor. Sentry and Better Stack get hash prefixes only (CLO L1).
@@ -1246,35 +1336,39 @@ The gate was run inline against this plan on 2026-12-02. It was triggered by the
 - [ ] **AC-2 (#13373).** The auto-close deny text no longer contains the sentence fragment "this hook scans that file INSTEAD of the branch commit bodies". Its Fix paragraph names a message-only history rewrite. Assert on that anchor, not on a bare token (`cq-assert-anchor-not-bare-token`).
 - [ ] **AC-3 (#13373).** A RED row removes `-F/--body-file` from `_drop_flag_values`'s value-flag list and the suite fails. `pre-merge-rebase.sh` is untouched (`git diff --quiet origin/main...HEAD -- .claude/hooks/pre-merge-rebase.sh`).
 - [ ] **AC-4 (#13384).** `bash plugins/soleur/test/worktree-manager-cleanup-merged-run-ledger.test.sh` passes, covering Guard 3 rows 1–5 plus the must-PASS row.
-- [ ] **AC-5 (#13384).** `completion-floor.sh --phase ship --pr <N>` resolves `pr-merged` from a detached checkout, and `pipeline-tally.sh show --require-branch` with a detached HEAD and no `--branch` exits non-zero with a named reason. Both are covered in `completion-floor.test.sh` and `pipeline-tally.test.sh`.
+- [ ] **AC-5 (#13384).** `completion-floor.sh --phase ship --pr <N>` resolves `pr-merged` from a detached checkout, and ship's close-out refuses with a named reason on a detached HEAD whose branch cannot be resolved (a test runs the close-out snippet with `HEAD` as the branch). `completion-floor.test.sh` covers the first; `git diff --quiet origin/main...HEAD -- plugins/soleur/scripts/pipeline-tally.sh` exits 0.
 - [ ] **AC-6 (#13384).** `ship/SKILL.md`'s close-out passes `--pr`/`--branch`, and `pipeline-tally-render.md` passes `--branch`. `bun test plugins/soleur/test/components.test.ts` is green (no `description:` change). `ship/SKILL.md` has 121 bytes of body headroom, so the close-out edit stays at 71 bytes or less, or its prose moves to `references/`. `python3 scripts/lint-skill-body-budget.py --base origin/main` passes.
-- [ ] **AC-7 (#13364).** Migration 190 applies on a fresh DB in the repo's migration test idiom. Its RPCs are `SECURITY DEFINER` with `search_path` pinned to `public, pg_temp`. Table privileges are revoked from PUBLIC/anon/authenticated/service_role. Every function has `EXECUTE` revoked from PUBLIC/anon/authenticated and granted to service_role only. The test lives at `apps/web-platform/test/supabase-migrations/190-workspace-tree-erasure-pending.test.ts`, alongside an `rls-fuzz/` integration row. `host_key` has a CHECK on `^web-[0-9]+$`. The header carries the CLO `LAWFUL_BASIS:` line.
-- [ ] **AC-8 (#13364).** In vitest, account-delete writes exactly one request row and never calls `loadHostRoster`. A ledger-write failure does not block the cascade and emits `art17-workspace-tree-erasure-ledger-write-failed`.
+- [ ] **AC-7 (#13364).** Migration 190 applies on a fresh DB in the repo's migration test idiom. Its RPCs are `SECURITY DEFINER` with `search_path` pinned to `public, pg_temp`. Table privileges are revoked from PUBLIC/anon/authenticated/service_role. Every function has `EXECUTE` revoked from PUBLIC/anon/authenticated and granted to service_role only. The test lives at `apps/web-platform/test/supabase-migrations/190-workspace-tree-erasure-ledger.test.ts`, alongside an `rls-fuzz/` integration row. `host_key` has a CHECK on `^web-[0-9]+$`. The header carries the CLO `LAWFUL_BASIS:` line.
+- [ ] **AC-8 (#13364).** In vitest, account-delete writes exactly one request row, before `deleteWorkspace`, and never calls `loadHostRoster`. A write that fails 3 times stops the deletion with the named error and `kind=ledger-write-failed`. A retried deletion keeps the first `requested_at`.
 - [ ] **AC-9 (#13364).** In vitest, the reconciler:
-  - adopts its own missing pending rows idempotently, then claims rows for this host only;
-  - claims nothing when the root proof fails (missing root, symlinked root, failed write probe, a reap root with no workspace dir), emitting `root_unverified`;
+  - lists only requests that lack this host's done row;
+  - does nothing when the pause flag is set (`paused=1`);
+  - works on nothing when the root proof fails (a missing or symlinked root, a failed write probe, or a `WORKSPACES_ROOT` with no workspace dir), emitting `kind=root-unverified`. An empty `WORKTREE_ROOT` with no `.claude/projects` still proceeds;
+  - skips and counts `skipped_live` when this host holds a live lease or `workspace_members` is non-empty;
   - reaps only after `workspace_tree_erasure_owner_gone` returns TRUE, which is FALSE whenever `auth.users` or `public.users` still holds the id, even with a request row present;
-  - marks the row done on success and keeps it open on failure;
-  - finalizes a request only when the roster is non-empty and every roster key is done. An empty roster finalizes nothing and emits `art17-workspace-tree-erasure-roster-empty`. A host added to the roster after the deletion adopts the request and must finish before it finalizes;
+  - writes its done row on success and none on failure;
+  - finalizes a request only when the roster is non-empty and every roster key has a done row. An empty roster finalizes nothing and emits `kind=roster-empty`. A done row from a host outside the roster emits `kind=roster-mismatch`. A host added to the roster after the deletion adopts the request and must finish before it finalizes;
   - skips the tick and mirrors to Sentry once when the table is absent;
   - emits `escalation=20d|28d` at the thresholds.
 
   Guard 5 rows run as RED cases.
 - [ ] **AC-10 (#13364, T1).** `reapWorkspaceTenantArtifacts(id)` removes, for every raw reap root, the tree, its `*.orphaned-*` siblings, the transcript dirs `<T>/<claudeProjectSlug(root/id)>` and `-*` siblings, and the owned `.dsar-export-*` dirs. It refuses a symlinked or non-child target. `claudeProjectSlug` is exported from `agent-outer-wrap.ts`; a grep test asserts exactly one definition repo-wide.
-- [ ] **AC-11 (#13364).** With `WORKSPACE_TREE_ORPHAN_SWEEP_REAP` unset, a sweep over an owner-gone fixture performs zero removals and emits exactly one `workspace_tree_orphan_sweep … mode=report_only` line per root (Guard 6).
-- [ ] **AC-12 (#13364).** `infra/sentry/issue-alerts.tf` validates (`terraform validate` in `infra-validation.yml`), and each new alert's `frequency_minutes` (48, 49) is unique in the file. `alert-reference.json` is regenerated, and each new rule has an op-contract test.
-- [ ] **AC-13 (#13366).** The `dsar-workspace-source.test.ts` and `dsar-export*.test.ts` scenarios (a)–(g), including (d2) and (d3), of Phase 4 pass, and Guard 7 rows run as RED cases. Every manifest carries `workspace_source`. The temp dir lives under `<WORKTREE_ROOT>/.dsar-export-<uuid>` with mode 0700, carries an `.owner` marker and is gone after success, throw and abort. The stale-temp reaper removes dirs older than 2 h, and a test asserts 2 h > `JOB_HARD_TIMEOUT_MS` (30 min). A transient store failure is retried 3 times. After that, or on any non-transient failure, the job ends `failed` with `failure_reason: workspace_source_unavailable` and no archive.
+- [ ] **AC-11 (#13364).** The sweep module's import census contains no removal function, and a sweep over an owner-gone fixture leaves it byte-identical and emits exactly one `workspace_tree_orphan_sweep … mode=report_only` line per root (Guard 6).
+- [ ] **AC-12 (#13364, #13366).** `terraform validate` passes on `infra/sentry/issue-alerts.tf` (in `infra-validation.yml`). The one new rule `dsar_workspace_source_unavailable` has a `frequency_minutes` that is unique in the file, re-checked against `origin/main` at the last rebase. `alert-reference.json` is regenerated. One op-contract test asserts that every erasure `kind` reaches `art17_workspace_tree_erasure_incomplete`, and another asserts that `dsar-workspace-source-unavailable` reaches the new rule.
+- [ ] **AC-13 (#13366).** The `dsar-workspace-source.test.ts` and `dsar-export*.test.ts` scenarios (a)–(g), including (d2) and (d3), of Phase 4 pass, and Guard 7 rows run as RED cases. Every manifest carries `workspace_source`. The temp dir is `<WORKTREE_ROOT>/.dsar-export-<workspace_id>-<uuid>` with mode 0700, and it is gone after success, throw and abort. The stale-temp reaper removes dirs older than 2 h, and a test asserts 2 h > `JOB_HARD_TIMEOUT_MS` (30 min). A transient store failure is retried 3 times. After that, or on any non-transient failure, the job ends `failed` with `failure_reason: workspace_source_unavailable` and no archive.
 - [ ] **AC-14 (#13351).** `bash scripts/cf-lb-predispatch-audit-check.test.sh` passes Guard 4 rows 1–9 plus the must-PASS fixture. `bash tests/scripts/test-cf-lb-overlay-gate.sh` passes with the new step first among the serve-only steps. `bash apps/web-platform/infra/lb-weight-gate.test.sh` passes (no new `web2_lb_weight` tokens). The `mode` and `predispatch_audit` input descriptions contain the literal `Legal condition for every web-2 weight>0 dispatch (#13173)`.
 - [ ] **AC-15 (legal).** The DPD/PP/GDPR canonical and mirror edits (L1, L3 present tense, L7) carry the CLO wording from `clo-drafted-texts.md`, with the angle-bracket fields filled. `bash apps/web-platform/scripts/check-tc-document-sha.sh` and `legal-doc-consistency.test.ts` are green. No December 2 qualification sentence is removed: a diff check shows the string "qualified December 2, 2026, ref #13173" count unchanged per file.
-- [ ] **AC-16 (records).** `python3 scripts/lint-encryption-posture.py` is green with the new `plaintext-exception` row, `tracking_issue` `#13365` and `expires_on` ≤ 2027-03-01. The counsel-review addendum is append-only (`git diff` shows additions only to that file). The Art. 30 PA-39 entries are extended. The runbook "prose only" sentence is replaced.
+- [ ] **AC-16 (records).** `python3 scripts/lint-encryption-posture.py --today 2026-12-02` (pinned date, so an unrelated row's expiry cannot flip it) is green with the new `plaintext-exception` row, `tracking_issue` `#13365` and `expires_on` ≤ 2027-03-01. The counsel-review addendum is append-only (`git diff` shows additions only to that file). The Art. 30 PA-39 entries are extended. The runbook "prose only" sentence is replaced.
 - [ ] **AC-17.** The PR body uses `Closes #13373`, `Closes #13384`, and `Ref #13364`, `Ref #13366`, `Ref #13365`, `Ref #13351`, `Ref #12986`. No closing keyword precedes #12986, #13364, #13365, #13366 or #13351 anywhere in the PR body, title or branch commit bodies (the Phase 1 scanner itself enforces this at merge).
-- [ ] **AC-18.** No step in the diff dispatches `cf-lb-overlay.yml`, runs a release or redeploy, flips `WORKSPACE_TREE_ORPHAN_SWEEP_REAP`, or wipes a volume. `git diff --quiet origin/main...HEAD -- apps/web-platform/infra/ci-deploy.sh apps/web-platform/infra/cloud-init.yml apps/web-platform/Dockerfile` exits 0.
+- [ ] **AC-17b.** Before the PR is marked ready, both edited hooks are run on this branch's own `gh pr merge` arm command (the exact command ship will issue) and pass. Commit messages in this branch must not carry a closing keyword before #13364, #13365, #13366, #13351 or #12986.
+- [ ] **AC-21.** `bash apps/web-platform/scripts/workspace-tree-erasure-status.test.sh` passes: with a stubbed `betterstack-query.sh`, fresh tick lines print `RECONCILER_OK`, stale ones print `RECONCILER_STALE`, and a failed query exits non-zero.
+- [ ] **AC-18.** No step in the diff dispatches `cf-lb-overlay.yml`, runs a release or redeploy, sets the reconciler pause flag, or wipes a volume. The diff adds no sweep reap code (CTO B-1). `git diff --quiet origin/main...HEAD -- apps/web-platform/infra/ci-deploy.sh apps/web-platform/infra/cloud-init.yml apps/web-platform/Dockerfile` exits 0.
 - [ ] **AC-19 (ADR/C4).** ADR-338 exists (ordinal re-verified at ship), and ADR-068 carries the dated DSAR-source addendum. The C4 tests named in `## Architecture Decision (ADR/C4)` are green.
 - [ ] **AC-20.** `apps/web-platform` vitest suites touched by this PR, the `plugins/soleur` bun suites and the shell suites above pass. `tsc --noEmit` is clean for `apps/web-platform`.
 
 ### Post-merge (agent, read-only; no SSH; recorded on the named issue)
 
-- [ ] **AC-P1.** Better Stack shows a `workspace_tree_erasure_reconciler host=web-1` line and a `host=web-2` line from the merged build. Record this on #13364 as CLO L2 condition 2.
+- [ ] **AC-P1.** Better Stack shows a `workspace_tree_erasure_reconciler host=web-1 build=<merge-deploy sha>` line and a `host=web-2 build=<same sha>` line. Anchoring on the deploy SHA (AP-027), not only the host name, means a pre-merge container or a replaced host cannot satisfy it. Record this on #13364 as CLO L2 condition 2.
 - [ ] **AC-P2.** The `workspace_tree_orphan_sweep … mode=report_only` counts for both hosts are recorded on #13364 and #13388 (hash prefixes only).
 - [ ] **AC-P3.** The D39 read is recorded on #13364: the first completed `ci-deploy` swap row for `soleur-web-2` after 2026-11-18T14:08:06Z, plus a later `soleur-web-platform` startup line.
 - [ ] **AC-P4.** The count-only export read since 2026-11-05 is recorded on #13366 and #13390.
@@ -1329,7 +1423,7 @@ email are user-read copy.
 CPO sign-off is **conditional**, and every condition is applied in this plan:
 - **C1(a):** the R5 gate requires #13389 CLOSED, with no bypass. #13389 now blocks #12986 and its "Re-evaluate when" reads "met".
 - **C2:** wording constraints for the export README and email (Phase 4 item 2c), plus the CTO retry ruling, so no partial archive is ever produced.
-- **C3 (advisory, review time):** the CLO re-reads the Delete Account dialog sentence "Your account and conversations are deleted from our application" against the new PP 4.16 text. If a change is needed, the fix is a link to the disclosure, not a new notice.
+- **C3:** resolved by the CLO on 2026-12-02. The dialog sentence "Your account and conversations are deleted from our application" refers to the application's database records, which are deleted at once, so it needs no change in this PR. Re-read it at the L2 revert (docs PR-A).
 
 Leaving the Delete Account flow without a user-facing change is accepted. Flagging a partial export
 on the download screen is a CPO follow-up that is not needed for this PR.
@@ -1349,7 +1443,8 @@ Each guard's mutation rows run as RED cases in its suite. AC-1 to AC-20 name the
 
 These are production acts the operator authorizes. This PR performs none of them:
 - **the merge itself.** `web-platform-release.yml` fires on any push touching `apps/web-platform/**`. Merging #13387 therefore applies migration 190, deploys both web hosts, and turns the ledger write on, with no separate redeploy step. The PR body's first line states this, so the merge authorization is an informed one;
-- the orphan-sweep reap flip, `WORKSPACE_TREE_ORPHAN_SWEEP_REAP=true`, on #13388, after the report-only counts;
+- the orphan-sweep reap arm, a separate reviewed PR under #13388 that the operator authorizes after the report-only counts. This PR ships no reap code;
+- setting the `workspace-tree-erasure-reconciler-paused` runtime flag (an emergency stop; the reconciler is on at merge);
 - the re-offer email to affected export accounts, on #13390;
 - any `cf-lb-overlay.yml mode=serve` dispatch, on #12986, which stays blocked by #13365, #13388 and #13389 and by the R5 gate.
 
@@ -1360,10 +1455,28 @@ These are production acts the operator authorizes. This PR performs none of them
 - **Migration 190 and ADR-338 ordinals.** Both were free across every `origin/*` ref on 2026-12-02; the highest found are 189 and ADR-337. Re-run the all-refs check at the last rebase before merge.
 - **Encryption-posture expiry.** The `inngest sdk_url` exception expires 2026-12-10. From that date `lint-encryption-posture.py` fails every PR, so AC-16 can go red for a reason outside this diff.
 - **Deploy canary.** The canary runs this same server next to the outgoing container, with no host key and with `/workspaces` shared. Every new loop checks that its identity source is `web-host-key` before it claims, sweeps or reaps.
-- **`pipeline-tally.sh` consumers.** `stop-hook.sh`, `run-health-emit.sh`, `write-budget-marker.sh` and merge-pr (`|| true`) all call it. A refusal on a detached HEAD without `--require-branch` would make merge-pr's cap check fail open.
+- **`pipeline-tally.sh` consumers.** `stop-hook.sh`, `run-health-emit.sh`, `write-budget-marker.sh` and merge-pr (`|| true`) all call it, so the tally is not changed. On a detached HEAD, `git rev-parse --abbrev-ref HEAD` prints `HEAD`, not an empty string, so an `-n` test alone fails open.
 - **R5 gate timing.** The audit file must be on `main` and dated today (UTC), with `read_utc` no more than 12 h old. The CLO audit PR therefore merges on the same UTC day as the dispatch.
 - **`cf-lb-overlay.yml` pins are exact key sets.** `run-name` and job-level `permissions` each need a pin edit plus a mutation row that removes them.
 - **DSAR `failure_reason`.** The column is free text (mig 041), so `workspace_source_unavailable` needs no migration. The failure-email copy is selected by reason, so it needs a branch for the new value.
 - **Better Stack shipping.** The vector shipper keeps only pino level 40 and above. Every count line the plan says reaches Better Stack is plain stdout or `warn`.
 - **Unverified (CTO A-P2): co-member use of ex-solo trees.** Does a promoted co-member keep using an ex-solo tree? If yes, the existing step-3 local reap in `account-delete.ts` already affects it, and this PR does not change that. At work time, read `workspace-resolver.ts` for the promoted member's path. File an issue if the tree is shared.
 - **Unverified (CTO T1): flag-off sessions.** Do flag-off sessions persist per-tenant files under the real `$HOME`? Verify before the CLO L1 wording claims "the record the agent keeps", and add any such path to `reapWorkspaceTenantArtifacts`.
+
+## Rollback
+
+#13387 lands as one squash commit. Each slice can be reverted alone with a path-limited revert. The
+slices and their paths:
+
+- **Hooks (#13373):** `.claude/hooks/pre-merge-auto-close-scan.sh`, `.claude/hooks/ship-kb-archive-gate.sh` and their `.test.sh` files.
+- **Ship scripts (#13384):** `plugins/soleur/skills/git-worktree/scripts/worktree-manager.sh`, `plugins/soleur/scripts/{completion-floor,pipeline-tally}.sh` and their tests, `plugins/soleur/skills/ship/**`, `plugins/soleur/skills/one-shot/references/run-health-schema.md`.
+- **App (#13364, #13366):** `apps/web-platform/server/**`, `apps/web-platform/test/**`, `apps/web-platform/scripts/workspace-tree-erasure-status*.sh`, `apps/web-platform/infra/sentry/**`, migration 190.
+- **R5 gate (#13351):** `.github/workflows/cf-lb-overlay.yml`, `scripts/cf-lb-predispatch-audit-check*.sh`, `tests/scripts/test-cf-lb-overlay-gate.sh`, `scripts/test-all.sh`, the runbook.
+- **Legal and records:** `docs/legal/**`, `plugins/soleur/docs/pages/legal/**`, `apps/web-platform/lib/legal/legal-doc-shas.ts`, `knowledge-base/legal/**`, `scripts/encryption-posture-ledger.json`.
+
+Rolling back the app slice after migration 190 has run on prod goes in this order:
+
+1. Revert the app code. The reconciler stops with the next deploy. The ledger tables stay; nothing reads them.
+2. Do **not** run `190_*.down.sql` while any request row is open. Open rows are the Art. 17 record of unfinished erasures. Read the count (service role) first. Dropping the tables needs a recorded disposition from the CLO agent.
+3. The L1 disclosure (DPD 10.3(k), PP 4.16, GDPR 3.18, PA-39) becomes false once the reconciler stops. Revert the legal slice in the same revert, or add a dated "suspended" note. The legal slice can never stay live without the app slice.
+4. Leave `verify-migrations` alone. The migration stays applied and its file stays on `main` until a separate PR, ruled by the CLO, drops the tables.
