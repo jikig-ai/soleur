@@ -3161,7 +3161,13 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // (`bash scripts/followthroughs/machinery-drain-actor-gate-13122.sh`) reads GitHub Actions per-step logs through
   // `gh api` with GH_TOKEN actions:read. NO SUBSTITUTE: the step-log endpoint returned HTTP 403 unauthenticated in
   // live validation, so no unauthenticated probe verifies the same property. Genuine.
-  const BASELINE_DECLARED_PROBES = 102;
+  // 102 -> 103 on 2026-12-01 (#12911 billing re-read follow-through): measured by this test before the bump
+  // (Received 103, the new entry is `2026-12-01-chore-sentry-billing-reread-followthrough-12911-plan.md`). PLACEMENT: a
+  // correctly-indented child of its `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash scripts/followthroughs/sentry-uptime-billing-12911.sh`) reads GET /api/0/customers/jikigai-eu/ with
+  // SENTRY_ACTIONS_RO_TOKEN (Sentry org:read). NO SUBSTITUTE: Sentry serves billing usage only behind an authenticated
+  // org-scoped token; no unauthenticated endpoint exposes it. Genuine.
+  const BASELINE_DECLARED_PROBES = 103;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");

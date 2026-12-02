@@ -79,6 +79,7 @@ plugins/soleur	knowledge-base	dir-operand-tests	false-positive: c4-canonical.tes
 plugins/soleur	knowledge-base/engineering/policies/content-vendoring.md	dir-operand-tests	false-positive: gdpr-gate.test.ts writes this path as the `registry:` line of a synthetic NOTICE it creates in a mkdtemp directory (a template literal, lines 391 and 752); it never reads the policy file
 plugins/soleur	knowledge-base/project	dir-operand-tests	false-positive: preflight-founder-check.test.ts writes these paths into a scratch repo it builds (r.write, the PLANS constant) and reads no knowledge-base file of the real tree
 plugins/soleur	knowledge-base/project/learnings	dir-operand-tests	false-positive: ship-learning-probe.test.ts builds this relative path inside a scratch work tree (join(work, ...)); it reads no repo learning
+plugins/soleur	knowledge-base/project/learnings/archive	dir-operand-tests	false-positive: kb-semantic.test.ts passes this path literal to isIndexableKbRelativePath() and writes it inside a mkdtemp dir; it reads no repo archive file
 plugins/soleur	knowledge-base/project/plans	dir-operand-tests	false-positive: ship-deploy-pipeline-fix-gate, ship-incident-pir-gate and workflow-fidelity use the path as fixture text or inside a scratch tree
 plugins/soleur	knowledge-base/project/plans/archive	dir-operand-tests	false-positive: model-launch-review.test.ts creates this directory inside a scratch root
 plugins/soleur	knowledge-base/project/specs	dir-operand-tests	false-positive: terraform-target-parity.test.ts uses the directory as the join base; its one real read (the spec's measurements.md) is covered by a dedicated edge
@@ -139,6 +140,7 @@ plugins/soleur/test/ci-head-verdict.test.sh	knowledge-base/engineering/operation
 plugins/soleur/test/ci-shard-totality-skip.test.sh	knowledge-base
 plugins/soleur/test/ci-shard-totality-skip.test.sh	knowledge-base/project/learnings
 plugins/soleur/test/ci-test-aggregator-diagnosis.test.sh	knowledge-base/project/plans
+plugins/soleur/test/ci-webplat-mutations-skip.test.sh	knowledge-base
 plugins/soleur/test/cloudflare-readonly.test.sh	knowledge-base/legal/article-30-register.md
 plugins/soleur/test/cloudflare-readonly.test.sh	knowledge-base/legal/data-processing-agreement-template.md
 plugins/soleur/test/compaction-state-hook.test.sh	knowledge-base/project/plans
@@ -329,6 +331,8 @@ scripts/registry-htpasswd-stdin-10119	knowledge-base/engineering/operations/runb
 scripts/rules-loader-stamp-probe	knowledge-base/project/plans/archive/20261013-041741-2026-07-28-chore-collapse-agents-change-class-sidecars-plan.md
 scripts/secret-scan-smoke-gate	knowledge-base
 scripts/secret-scan-smoke-gate	knowledge-base/engineering/operations
+scripts/sentry-uptime-billing-12911	knowledge-base/engineering/architecture/decisions/ADR-207-repo-write-boundary-harm-partition.md
+scripts/sentry-uptime-billing-12911	knowledge-base/operations/expenses.md
 scripts/skill-security-scan-step-body	knowledge-base/engineering/security/skill-overrides
 scripts/test-all-enumerate-toolchain	knowledge-base/engineering/architecture/decisions/ADR-207-repo-write-boundary-harm-partition.md
 scripts/test-all-enumerate-toolchain	knowledge-base/legal
@@ -361,6 +365,7 @@ tests/hooks/emissions	knowledge-base/engineering/architecture/decisions/ADR-289-
 tests/hooks/emissions	knowledge-base/engineering/operations/runbooks
 tests/hooks/emissions	knowledge-base/engineering/operations/runbooks/ci-test-scripts-sharding.md
 tests/hooks/emissions	knowledge-base/engineering/operations/runbooks/origin-tls-strict-flip.md
+tests/scripts/argv-bearer-sweep	knowledge-base/operations/expenses.md
 tests/scripts/argv-bearer-sweep	knowledge-base/project
 tests/scripts/argv-bearer-sweep	knowledge-base/project/specs/archive/20261113-090857-feat-one-shot-9927-d2-2-new-write-path/relay-inngest-write-token.sh
 tests/scripts/bastion-host-birth-gate	knowledge-base/engineering/operations/runbooks

@@ -26,11 +26,12 @@
 # ADR-191. Registered in scripts/test-all.sh via lint-dual-lockfile.test.sh.
 set -euo pipefail
 
-# Verified 2026-10-26: root, apps/web-platform, plugins/soleur/skills/pencil-setup/scripts,
+# Verified 2026-12-01: root, apps/web-platform, plugins/soleur/skills/pencil-setup/scripts,
 # plugins/soleur/skills/pencil-setup/scripts/pen-cli (the pinned headless engine's lockfile pair,
-# #11156), spike. The pen-cli prefix has no .npmrc supply-chain floor by design (ADR-191
-# addendum): its single dependency is pinned exactly and installed with `npm ci --ignore-scripts`.
-MIN_PACKAGE_LOCK_DIRS=5
+# #11156), plugins/soleur/lib/kb-semantic (#4206 / #12525), spike. The pen-cli prefix has no .npmrc
+# supply-chain floor by design (ADR-191 addendum): its single dependency is pinned exactly and
+# installed with `npm ci --ignore-scripts`.
+MIN_PACKAGE_LOCK_DIRS=6
 
 root=$(git rev-parse --show-toplevel)
 cd "$root"
@@ -93,7 +94,7 @@ for f in ${bunfigs[@]+"${bunfigs[@]}"}; do
   #   install.registry = "..."  a dotted key is equivalent to the section
   #   install = { registry = ... }   a root-level INLINE TABLE is also a declaration;
   #                                   every anchor above keys on a table HEADER and misses it
-  if grep -qE '^[[:space:]]*\[[[:space:]]*"?install"?[[:space:]]*(\]|\.)|^[[:space:]]*install[[:space:]]*\.|^[[:space:]]*install[[:space:]]*=[[:space:]]*\{' "$f"; then
+  if grep -qE "^[[:space:]]*\\[[[:space:]]*['\"]?install['\"]?[[:space:]]*(\\]|\\.)|^[[:space:]]*['\"]?install['\"]?[[:space:]]*\\.|^[[:space:]]*['\"]?install['\"]?[[:space:]]*=[[:space:]]*\\{" "$f"; then
     fail "${f} declares an [install] section. bun is the test runner only (ADR-191) — keep [test], drop [install]. The supply-chain floor now lives in the per-directory .npmrc."
   fi
 done

@@ -12,7 +12,7 @@
 # created misreads the silence as "still running" forever. The decision is TIME-BASED, so no reader needs a
 # light-run detector: only a `ci.yml` pull_request run created at or after the PR's latest ready event speaks for a
 # non-draft head. A run created at or after T was triggered by the ready event or a later push; the ci.yml
-# `draft-light` step reads the PR LIVE and runs full for ACTION == ready_for_review and for a non-draft PR.
+# `draft-light` step reads the PR LIVE and does no draft-light elision for ACTION == ready_for_review or for a non-draft PR. `full-decided` means the deciding ready-or-later `test` run concluded; an independently proven content-based in-job skip is full-equivalent evidence, not a light run.
 #
 # APPLICABILITY. The mechanism exists only in a repo whose default-branch `.github/workflows/ci.yml` carries the
 # `draft-light` job (the key may carry a trailing comment or quotes; a 200 body without a top-level `jobs:` key is an API

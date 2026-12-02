@@ -363,3 +363,6 @@ acts still land on web-2 through `var.web2_lb_weight`, and `lb-weight-gate.sh` t
 gated: the plan refuses a second host serving outside `local.web_lb_gate`, and the gate refuses web-2's unkeyed
 LUKS marker for any other key, so pooling a new key waits for a later PR to give it a gate input and a marker. The plan output for today's
 two hosts is unchanged.
+
+> **Note 2026-11-29 (#12983):** `var.web2_lb_weight` defaults to 0 again (ADR-068 addendum of that date); serve and drain
+> stay the gated arms described here.

@@ -181,6 +181,10 @@
 # Row equality is whole-tree, so the same deliberate regeneration also carries the branch's already-present
 # cutover-inngest-workflow +3 and sweep-followthroughs +5 live-count drift; neither is caused by the ci-deploy split.
 #
+# 2026-12-01 (#4206 / #12525, PR #13281): scripts/learning-retrieval-bench.sh shrinks 9 -> 8
+# after adding assert_fixture_dir "$OUTPUT_DIR" immediately before Phase 5 mkdir -p / mv "$JSON_TMP" "$JSON_OUT_FILE"
+# (and guarding all new helper output paths with assert_fixture_dir).
+#
 # Format: <count>\t<path>
 1	apps/cla-evidence/scripts/ccla-add.sh
 1	apps/cla-evidence/scripts/sentinel-pr.sh
@@ -304,8 +308,9 @@
 1	apps/web-platform/scripts/sentry-monitors-audit.sh
 10	apps/web-platform/scripts/sentry-monitors-audit.test.sh
 2	apps/web-platform/scripts/supabase-local.test.sh
-15	apps/web-platform/test/approval-guard1-mutation.test.sh
+17	apps/web-platform/test/approval-guard1-mutation.test.sh
 3	apps/web-platform/test/ci/service-role-allowlist-gate.test.sh
+13	apps/web-platform/test/home-census-mutations.test.sh
 89	apps/web-platform/test/infra/egress-injector-spike/lib/arms.sh
 13	apps/web-platform/test/infra/egress-injector-spike/lib/bringup.sh
 16	apps/web-platform/test/infra/egress-injector-spike/lib/harness.sh
@@ -442,6 +447,7 @@
 1	plugins/soleur/test/c4-model-freshness.test.sh
 2	plugins/soleur/test/check-deps-adapter-drift.test.sh
 3	plugins/soleur/test/ci-head-verdict.test.sh
+1	plugins/soleur/test/ci-webplat-mutations-skip.test.sh
 1	plugins/soleur/test/claude-code-action-auth.test.sh
 1	plugins/soleur/test/collision-precheck.test.sh
 1	plugins/soleur/test/compaction-state-hook.test.sh
@@ -546,7 +552,7 @@
 8	scripts/inngest-key-rotate.sh
 1	scripts/kb-staleness-metric.sh
 4	scripts/key-rotate.sh
-9	scripts/learning-retrieval-bench.sh
+8	scripts/learning-retrieval-bench.sh
 2	scripts/lib/git-data-boot-signal-poll.sh
 6	scripts/lib/mutation-harness-controls.sh
 2	scripts/lib/scratch-root.sh
