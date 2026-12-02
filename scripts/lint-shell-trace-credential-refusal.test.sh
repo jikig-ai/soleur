@@ -3042,7 +3042,9 @@ _ghs_census_scan() {
   # Arm f re-opens each file, so its paths come NUL-separated (never parsed out
   # of `file:line:` text), each must be a regular non-symlink file, and its head
   # lines come from the SAME engine that listed it (git grep on the literal
-  # path), never a second grep with other locale/binary rules. A listed file
+  # path, `-a` so a NUL-bearing file is read as text rather than reported as
+  # "Binary file … matches"), never a second grep with other locale/binary
+  # rules. A listed file
   # that yields no numeric head line, or a failed mktemp, sets rc 2, which the
   # clean-exit row fails. The window is read byte-wise (LC_ALL=C, grep -a).
   _ghs_arm_f_rc=0;  _ghs_arm_f="";  _ghs_f_files=()
@@ -3055,7 +3057,7 @@ _ghs_census_scan() {
   fi
   for _ff in "${_ghs_f_files[@]}"; do
     if [ ! -f "$1/$_ff" ] || [ -L "$1/$_ff" ]; then _ghs_arm_f_rc=2; continue; fi
-    _ghs_f_heads="$(git -C "$1" -c core.quotePath=false grep -nE "$_GHS_ARM_F_ERE" -- ":(literal)$_ff" 2>/dev/null)"
+    _ghs_f_heads="$(git -C "$1" -c core.quotePath=false grep -anE "$_GHS_ARM_F_ERE" -- ":(literal)$_ff" 2>/dev/null)"
     [ -n "$_ghs_f_heads" ] || { _ghs_arm_f_rc=2; continue; }
     while IFS= read -r _fh; do
       _fl="${_fh#"$_ff":}"; _fl="${_fl%%:*}"
@@ -3203,8 +3205,10 @@ pass "stale-ghs census corpus non-vacuous: $_ghs_seen classified literals (floor
 # same _ghs_census_scan on a throwaway repo holding one stale input per arm, in
 # the repo's own idioms (arm f: a multi-line `case` whose stale glob sits on the
 # last line of the 30-line window, and the one-line unquoted `(LC_ALL=C; case … esac)` form with a
-# `*[^…]` glob, a head line carrying a non-UTF-8 byte, and a `:` in a path with
-# another `$VAR` before the `case`), plus canonical `=~` and `case` guards that must stay clean.
+# `*[^…]` glob, a head line carrying a non-UTF-8 byte (this input discriminates
+# only under a UTF-8 locale, which the suite inherits), a NUL-bearing file, a `:`
+# in a path with another `$VAR` before the `case`, and a non-token `case` after
+# an `esac` inside a window, which must not be judged), plus canonical `=~` and `case` guards that must stay clean.
 # Every arm's count and rc, and the exact stale rows, are asserted. Subshell with
 # the git location and config variables unset, so it cannot read or write the
 # live repo and does not clobber the corpus globals.
@@ -3222,7 +3226,8 @@ _ghs_fx_out="$(
   } > "$_ghs_fx/scripts/case.sh"
   printf '#!/usr/bin/env bash\n[ -n "$REPO" ] && case "$GH_TOKEN" in *[!A-Za-z0-9_-]*) exit 1 ;; esac\n' > "$_ghs_fx/scripts/a:b.sh"
   printf '#!/usr/bin/env bash\n(LC_ALL=C; case $INSTALL_TOKEN in ""|*[^A-Za-z0-9_]*) exit 1;; esac)\n' > "$_ghs_fx/scripts/case1.sh"
-  printf '#!/usr/bin/env bash\ncase "${GH_TOKEN:-}" in # caf\351\n  *[!A-Za-z0-9]*) exit 1 ;; # na\357ve\nesac\n' > "$_ghs_fx/scripts/latin1.sh"
+  printf '#!/usr/bin/env bash\ncase "${GH_TOKEN:-}" in # caf\351\n  *[!A-Za-z0-9]*) exit 1 ;; # na\357ve\nesac\ncase "$MODE" in *[!a-z]*) exit 1 ;; esac\n' > "$_ghs_fx/scripts/latin1.sh"
+  printf '#!/usr/bin/env bash\n# \000\ncase "$GITHUB_TOKEN" in\n  *[!A-Za-z0-9]*) exit 1 ;; # \000\nesac\n' > "$_ghs_fx/scripts/bin.sh"
   printf '%s\n' 'const a1 = /ghs_[A-Za-z0-9]{36}/;' 'const a2 = /github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}/;' \
     'const b = /(?:ghp|ghs)_[A-Za-z0-9]{36}/;' 'const c = /gh[ps]_[A-Za-z0-9]{36}/;' 'const d = /gh(p|s)_[A-Za-z0-9]{20,}/;' \
     > "$_ghs_fx/scripts/pins.ts"
@@ -3232,11 +3237,12 @@ _ghs_fx_out="$(
     "$_ghs_arm_a1_rc" "$_ghs_arm_a2_rc" "$_ghs_arm_b_rc" "$_ghs_arm_c_rc" "$_ghs_arm_d_rc" "$_ghs_arm_e_rc" "$_ghs_arm_f_rc" \
     "$_ghs_n_a1" "$_ghs_n_a2" "$_ghs_n_b" "$_ghs_n_c" "$_ghs_n_d" "$_ghs_n_e" "$_ghs_n_f" "$_ghs_seen" "$_ghs_stale"
 )" || _ghs_fx_out="setup-or-scan-failed rc=$?"
-_GHS_FX_HEAD_WANT="rc=0,0,0,0,0,0,0 n=1,1,1,1,1,2,5 seen=12"
+_GHS_FX_HEAD_WANT="rc=0,0,0,0,0,0,0 n=1,1,1,1,1,2,6 seen=13"
 _ghs_fx_head="$(head -n1 <<< "$_ghs_fx_out")"
 _ghs_fx_rows="$(sed -n '2,$p' <<< "$_ghs_fx_out" | sed 's/^[[:space:]]*//' | grep '[^[:space:]]' | sort)"
 _ghs_fx_want="$(printf '%s\n' \
   'scripts/a:b.sh:2:$GH_TOKEN case *[!A-Za-z0-9_-]' \
+  'scripts/bin.sh:3:$GITHUB_TOKEN case *[!A-Za-z0-9]' \
   'scripts/case.sh:2:$GITHUB_TOKEN case *[!A-Za-z0-9_]' \
   'scripts/case1.sh:2:$INSTALL_TOKEN case *[^A-Za-z0-9_]' \
   'scripts/latin1.sh:2:${GH_TOKEN case *[!A-Za-z0-9]' \
