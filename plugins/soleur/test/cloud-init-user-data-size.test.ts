@@ -311,6 +311,12 @@ const REGISTRY_GZIP_BUDGET = 21_600;
 const REGISTRY_GZIP_FLOOR = 4_000;
 const GROK_DOGFOOD_GZIP_BUDGET = 8_000;
 const GROK_DOGFOOD_GZIP_FLOOR = 500;
+// (#13157) The bastion's whole render is now stored base64gzip'd (bastion.tf). The byte authority is
+// terraform's own base64gzip, measured by bastion.test.sh's BUDGET row (24,912 B stored on 2026-12-02);
+// this node-zlib model is the terraform-free arm the #7695 walker below requires. ~3 KB of slack under
+// the budget; the cap itself is enforced by bastion.tf's precondition.
+const BASTION_GZIP_BUDGET = 28_000;
+const BASTION_GZIP_FLOOR = 15_000;
 // #8562 (2026-09-28): 18_000 -> 20_000. The first-boot provision path moved out of runcmd into a
 // latched, retrying systemd unit (a ~200-line write_files script + .service + .timer), which this
 // model measures at 18,072 B. The byte-authoritative terraform measurement is 18,396 B stored /
@@ -1035,6 +1041,7 @@ const gitDataTf = readFileSync(
 const registryTf = readFileSync(join(INFRA, "zot-registry.tf"), "utf8");
 const inngestTf = readFileSync(join(INFRA, "inngest-host.tf"), "utf8");
 const grokDogfoodTf = readFileSync(join(INFRA, "grok-dogfood.tf"), "utf8");
+const bastionTf = readFileSync(join(INFRA, "bastion.tf"), "utf8");
 const cloudInit = readFileSync(join(INFRA, "cloud-init.yml"), "utf8");
 const bootstrap = readFileSync(join(INFRA, "soleur-host-bootstrap.sh"), "utf8");
 const dockerfile = readFileSync(DOCKERFILE, "utf8");
@@ -1449,6 +1456,13 @@ describe("rendered user_data size (Hetzner 32,768 B cap)", () => {
     expect(size).toBeLessThan(HETZNER_CAP);
     expect(size).toBeLessThan(GROK_DOGFOOD_GZIP_BUDGET);
     expect(size).toBeGreaterThan(GROK_DOGFOOD_GZIP_FLOOR); // non-vacuity
+  });
+
+  test("bastion host base64gzip'd user_data is under the Hetzner cap (#13157)", () => {
+    const size = renderedGzipB64LenStripped("bastion-cloud-init.yml", bastionTf, null);
+    expect(size).toBeLessThan(HETZNER_CAP);
+    expect(size).toBeLessThan(BASTION_GZIP_BUDGET);
+    expect(size).toBeGreaterThan(BASTION_GZIP_FLOOR); // non-vacuity
   });
 
   // ---------------------------------------------------------------------------------------
