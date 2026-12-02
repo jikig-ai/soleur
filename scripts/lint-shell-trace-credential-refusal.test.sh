@@ -2928,8 +2928,9 @@ fi
 #      Single-line shell `=~` on a matching name only.
 #   F) the same names in a `case`: `case "$GITHUB_TOKEN" in` followed, up to
 #      `esac` within 30 lines, by negated globs `*[!<class>]*` / `*[^<class>]*`,
-#      each judged (scripts/iron-proxy-image-mirror.sh's post-fix guard is the
-#      live member, so a corpus floor pins the arm).
+#      each judged (the #13316 image-mirror engine's post-fix guard is the
+#      live member, so a corpus floor pins the arm; its file is not named
+#      here because gate A-5 keeps a closed list of files naming that image).
 #      Not seen by E or F: a regex held in a variable, a bracketed optional
 #      prefix (`^(gh[ps]_)?[…]`), a token copied to a lowercase or otherwise
 #      non-matching name (GHCR_*, MINT_TAG_TOKEN, REPO_TOKEN, `$token`,
@@ -3116,7 +3117,7 @@ fi
 if [ "$_ghs_n_a1" -ge 15 ] && [ "$_ghs_n_a2" -ge 8 ] && [ "$_ghs_n_b" -ge 3 ] && [ "$_ghs_n_c" -ge 3 ] && [ "$_ghs_n_f" -ge 1 ]; then
   pass "stale-ghs census per-arm liveness: a1=$_ghs_n_a1 a2=$_ghs_n_a2 b=$_ghs_n_b c=$_ghs_n_c f=$_ghs_n_f (d=$_ghs_n_d e=$_ghs_n_e) hits"
 else
-  fail "stale-ghs census per-arm liveness regression: a1=$_ghs_n_a1 (floor 15) a2=$_ghs_n_a2 (floor 8) b=$_ghs_n_b (floor 3) c=$_ghs_n_c (floor 3) f=$_ghs_n_f (floor 1: scripts/iron-proxy-image-mirror.sh's case guard; when #13327 routes that engine through bc_ok_var, drop this floor, the arms e+f end-to-end row keeps arm f proven) -- an arm went dark"
+  fail "stale-ghs census per-arm liveness regression: a1=$_ghs_n_a1 (floor 15) a2=$_ghs_n_a2 (floor 8) b=$_ghs_n_b (floor 3) c=$_ghs_n_c (floor 3) f=$_ghs_n_f (floor 1: the #13316 image-mirror engine's case guard; when #13327 routes that engine through bc_ok_var, drop this floor, the arms e+f end-to-end row keeps arm f proven) -- an arm went dark"
 fi
 
 # Arm d is structurally dark today (no gh(…)_ member in the corpus), so a
