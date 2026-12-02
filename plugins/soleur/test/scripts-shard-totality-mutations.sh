@@ -4,8 +4,9 @@
 #
 # Guard 1 (plugins/soleur/test/scripts-shard-totality.test.sh) asserts that every scripts-group
 # registration is assigned to exactly one matrix leg. A guard that cannot be driven RED is
-# vacuous, so this battery breaks the partition forty-two ways (DECLARED_TOTAL below) and
-# requires the guard to notice each one.
+# vacuous, so this battery breaks the partition across forty-two gated row sites
+# (DECLARED_TOTAL below; several sites also carry independently scored approval-matrix
+# extra mutations) and requires the guard to notice each one.
 #
 # HOW THIS BATTERY AVOIDS THE FAILURES ITS OWN CLASS IS KNOWN FOR:
 #
@@ -57,6 +58,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 RUNNER="$REPO_ROOT/scripts/test-all.sh"
 GUARD="$REPO_ROOT/plugins/soleur/test/scripts-shard-totality.test.sh"
 CI_YML="$REPO_ROOT/.github/workflows/ci.yml"
+MONITOR_YML="$REPO_ROOT/.github/workflows/main-health-monitor.yml"
+APPROVAL_BATTERY="$REPO_ROOT/apps/web-platform/test/approval-guard1-mutation.test.sh"
 
 PASS=0
 FAIL=0
@@ -90,11 +93,15 @@ WORK="$(mktemp -d -t shard-mut.XXXXXXXX)" || { echo "FATAL: mktemp failed" >&2; 
 PRISTINE_RUNNER="$WORK/test-all.sh.pristine"
 PRISTINE_GUARD="$WORK/guard.pristine"
 PRISTINE_CI="$WORK/ci.yml.pristine"
+PRISTINE_MONITOR="$WORK/main-health-monitor.yml.pristine"
+PRISTINE_APPROVAL="$WORK/approval-guard1-mutation.test.sh.pristine"
 PRISTINE_TSV="$WORK/suite-shard-legs.tsv.pristine"
 PRISTINE_ORPHAN="$WORK/lint-orphan.pristine"
 cp "$RUNNER" "$PRISTINE_RUNNER" || { echo "FATAL: pristine copy failed" >&2; exit 2; }
 cp "$GUARD"  "$PRISTINE_GUARD"  || { echo "FATAL: pristine copy failed" >&2; exit 2; }
 cp "$CI_YML" "$PRISTINE_CI"     || { echo "FATAL: pristine copy failed" >&2; exit 2; }
+cp "$MONITOR_YML" "$PRISTINE_MONITOR" || { echo "FATAL: pristine copy failed" >&2; exit 2; }
+cp "$APPROVAL_BATTERY" "$PRISTINE_APPROVAL" || { echo "FATAL: pristine copy failed" >&2; exit 2; }
 cp "$REPO_ROOT/scripts/suite-shard-legs.tsv" "$PRISTINE_TSV" \
   || { echo "FATAL: pristine copy failed" >&2; exit 2; }
 cp "$REPO_ROOT/scripts/lint-orphan-test-suites.test.sh" "$PRISTINE_ORPHAN" \
@@ -104,6 +111,8 @@ restore_all() {
   cp "$PRISTINE_RUNNER" "$RUNNER"
   cp "$PRISTINE_GUARD"  "$GUARD"
   cp "$PRISTINE_CI"     "$CI_YML"
+  cp "$PRISTINE_MONITOR" "$MONITOR_YML"
+  cp "$PRISTINE_APPROVAL" "$APPROVAL_BATTERY"
   cp "$PRISTINE_TSV"  "$REPO_ROOT/scripts/suite-shard-legs.tsv"
   cp "$PRISTINE_ORPHAN" "$REPO_ROOT/scripts/lint-orphan-test-suites.test.sh"
 }
@@ -130,6 +139,8 @@ if [[ "${SHARD_BATTERY_ALLOW_DIRTY:-}" != "1" ]]; then
   _dirty=$(cd "$REPO_ROOT" && git status --porcelain -- \
     scripts/test-all.sh \
     .github/workflows/ci.yml \
+    .github/workflows/main-health-monitor.yml \
+    apps/web-platform/test/approval-guard1-mutation.test.sh \
     plugins/soleur/test/scripts-shard-totality.test.sh \
     scripts/suite-shard-legs.tsv \
     scripts/lint-orphan-test-suites.test.sh 2>/dev/null || true)
@@ -277,6 +288,8 @@ row() {
     "$RUNNER") pristine="$PRISTINE_RUNNER" ;;
     "$GUARD")  pristine="$PRISTINE_GUARD" ;;
     "$CI_YML") pristine="$PRISTINE_CI" ;;
+    "$MONITOR_YML") pristine="$PRISTINE_MONITOR" ;;
+    "$APPROVAL_BATTERY") pristine="$PRISTINE_APPROVAL" ;;
     "$REPO_ROOT/scripts/suite-shard-legs.tsv") pristine="$PRISTINE_TSV" ;;
     "$REPO_ROOT/scripts/lint-orphan-test-suites.test.sh") pristine="$PRISTINE_ORPHAN" ;;
     *) fail "$id — unknown file $file"; return ;;
@@ -301,6 +314,29 @@ row() {
   fi
 
   _score_row_rc "$id" "$rc" "$want" "$desc" "$want_sig"
+}
+
+# A second independently scored mutation inside an already gated row site.
+# The ci.yml shard-totality matrix is itself a mutation target of this battery,
+# so adding row sites here cannot silently require a workflow re-split as a
+# side effect of the guard work: DECLARED_TOTAL stays pinned at 42 unless the
+# matrix is deliberately re-split in the same end-to-end change. The approval
+# matrix rows below therefore ride existing thematic sites as EXTRA verdicts,
+# while remaining one-mutation-at-a-time, restore-verified row() invocations.
+# This helper is not a loophole in verdict conservation: it requires row() to
+# emit exactly one verdict and then records that verdict in EXTRA_VERDICTS,
+# which the EOF accounting adds to the expected total.
+EXTRA_VERDICTS=0
+extra_row() {
+  local _before _after
+  _before=$(( PASS + FAIL ))
+  row "$@"
+  _after=$(( PASS + FAIL ))
+  if (( _after != _before + 1 )); then
+    printf 'FATAL: extra row %s emitted %d verdict(s), expected exactly one — verdict conservation is broken.\n' "$1" "$(( _after - _before ))" >&2
+    exit 2
+  fi
+  EXTRA_VERDICTS=$(( EXTRA_VERDICTS + 1 ))
 }
 
 # An ephemeral-fixture row: writes a file INSIDE the census tree that must never
@@ -431,10 +467,20 @@ in_range && SOLEUR_SHARD_MANIFEST=off row "ROW4" "$RUNNER" \
 # --- Row 5: ci.yml leg count disagrees with N -------------------------------------------------
 # Eleven legs whose values still say /12: leg 12's suites run nowhere and all surviving legs are
 # green. A count-based read of the matrix cannot see this.
-in_range && row "ROW5" "$CI_YML" \
-  '        shard: ["1/12", "2/12", "3/12", "4/12", "5/12", "6/12", "7/12", "8/12", "9/12", "10/12", "11/12", "12/12"]' \
-  '        shard: ["1/12", "2/12", "3/12", "4/12", "5/12", "6/12", "7/12", "8/12", "9/12", "10/12", "11/12"]' \
-  RED "ci.yml declares 11 legs while the partition computes mod 12"
+if in_range; then
+  row "ROW5" "$CI_YML" \
+    '        shard: ["1/12", "2/12", "3/12", "4/12", "5/12", "6/12", "7/12", "8/12", "9/12", "10/12", "11/12", "12/12"]' \
+    '        shard: ["1/12", "2/12", "3/12", "4/12", "5/12", "6/12", "7/12", "8/12", "9/12", "10/12", "11/12"]' \
+    RED "ci.yml declares 11 legs while the partition computes mod 12"
+  # Approval declared-total drift is the same class one matrix over: bump the
+  # battery's declaration without re-splitting its three CI arms, leaving row
+  # 375 assigned nowhere. The battery file is restored before the next mutation.
+  extra_row "ROWS-APPROVAL-DECL-DRIFT" "$APPROVAL_BATTERY" \
+    'DECLARED_TOTAL=374' \
+    'DECLARED_TOTAL=375' \
+    RED "approval DECLARED_TOTAL drifts without a rows-matrix re-split" \
+    'approval rows entries do not tile'
+fi
 
 # --- Row 5b: the HEAVY job's leg count disagrees with N ----------------------------------------
 # Same defect shape one job down: the test-scripts-heavy matrix is its own literal, and the
@@ -459,12 +505,22 @@ in_range && row "ROW5C" "$RUNNER" \
 # The declared leg VALUES are not what the leg RECEIVES; only the interpolation inside the
 # test-scripts-heavy job block carries k/N. Replacing it with a literal leaves every declared
 # value untouched while all heavy legs run leg 1's suite.
-in_range && row "ROW5D" "$CI_YML" \
-  '# (`bash scripts/test-all.sh scripts-heavy`), the shard through the env.
+if in_range; then
+  row "ROW5D" "$CI_YML" \
+    '# (`bash scripts/test-all.sh scripts-heavy`), the shard through the env.
       SCRIPTS_SHARD: ${{ matrix.shard }}' \
-  '# (`bash scripts/test-all.sh scripts-heavy`), the shard through the env.
+    '# (`bash scripts/test-all.sh scripts-heavy`), the shard through the env.
       SCRIPTS_SHARD: "1/3"' \
-  RED "the heavy job's SCRIPTS_SHARD binding is a literal, not the matrix interpolation"
+    RED "the heavy job's SCRIPTS_SHARD binding is a literal, not the matrix interpolation"
+  # Same declared-vs-received class at the approval rows wire: a literal env
+  # makes every approval arm execute the same slice while the matrix still
+  # displays three distinct rows values.
+  extra_row "ROWS-APPROVAL-WIRE-LITERAL" "$CI_YML" \
+    '          MATRIX_ROWS: ${{ matrix.rows }}' \
+    '          MATRIX_ROWS: "1-148"' \
+    RED "approval MATRIX_ROWS is a literal shared range rather than the matrix interpolation" \
+    'approval invocation wiring is invalid'
+fi
 
 # --- Row 7: filter in run_suite but not skip_suite ---------------------------------------------
 # Both increment `suites`. Filtering only one makes every leg emit the skip_suite registrations,
@@ -482,7 +538,8 @@ in_range && row "ROW7" "$RUNNER" \
 # --- Row 8: malformed SCRIPTS_SHARD falls back to running nothing ------------------------------
 # The green-on-zero-coverage catastrophe: a broken matrix interpolation would make a leg assign
 # itself no suites and report success.
-in_range && row "ROW8" "$RUNNER" \
+if in_range; then
+  row "ROW8" "$RUNNER" \
   '    echo "ERROR: SCRIPTS_SHARD must be k/N with 1 <= k <= N (got: '"'"'${SCRIPTS_SHARD}'"'"')." >&2
     echo "       Unset it to run the full group. A malformed value is never inferred: it fails" >&2
     echo "       closed rather than silently running everything or nothing." >&2
@@ -493,6 +550,14 @@ in_range && row "ROW8" "$RUNNER" \
   fi
   _SHARD_K=$(( 10#${BASH_REMATCH[1]} ))' \
   RED "a malformed shard spec falls back to assigning (almost) nothing instead of exiting 2"
+  # The approval include parser must not normalize a garbage suffix into a
+  # valid arm either; it validates the whole rows token before tiling.
+  extra_row "ROWS-APPROVAL-MALFORMED" "$CI_YML" \
+    '            rows: "1-148"' \
+    '            rows: "1-148x"' \
+    RED "a garbage-suffixed approval rows range reaches the matrix shape validator" \
+    'malformed rows value'
+fi
 
 # --- HARNESS ROW: delete the totality comparison ----------------------------------------------
 # Deleting the union comparison while leaving the guard's iteration intact must still drive the
@@ -735,19 +800,40 @@ in_range && row "MUSTPASS" "$CI_YML" \
 
 # ROWS-GAP: shrink the -b range so battery rows 19-20 execute in no leg. The tile check
 # reports "range '21-40' starts at 21, expected 19 (gap or overlap)".
-in_range && row "ROWS-GAP" "$RUNNER" \
+if in_range; then
+  row "ROWS-GAP" "$RUNNER" \
   '  run_suite "scripts/lint-orphan-test-suites-mutations-b" bash scripts/lint-orphan-test-suites.test.sh --rows 19-40' \
   '  run_suite "scripts/lint-orphan-test-suites-mutations-b" bash scripts/lint-orphan-test-suites.test.sh --rows 21-40' \
   RED "a gapped --rows range leaves battery rows 19-20 unexecuted in every leg" \
   'scripts/lint-orphan-test-suites.test.sh: --rows ranges do not tile'
+  # The approval-matrix instance of the same coverage hole: row 242 falls
+  # between the second and third arms while every arm's own accounting can
+  # still be internally consistent.
+  extra_row "ROWS-APPROVAL-GAP" "$CI_YML" \
+    '            rows: "242-374"' \
+    '            rows: "243-374"' \
+    RED "a gapped approval rows matrix leaves battery row 242 unexecuted in every arm" \
+    'approval rows entries do not tile'
+fi
 
 # ROWS-DROP: remove the flag so -b registers UNFLAGGED beside flagged -a — the
 # MIXED-contract arm must fire (a dropped flag double-executes rather than loses coverage).
-in_range && row "ROWS-DROP" "$RUNNER" \
+if in_range; then
+  row "ROWS-DROP" "$RUNNER" \
   '  run_suite "scripts/lint-orphan-test-suites-mutations-b" bash scripts/lint-orphan-test-suites.test.sh --rows 19-40' \
   '  run_suite "scripts/lint-orphan-test-suites-mutations-b" bash scripts/lint-orphan-test-suites.test.sh' \
   RED "a dropped --rows flag yields a MIXED flagged/unflagged contract" \
   'MIXED --rows contract'
+  # The matrix-child version of a dropped flag: one approval include entry
+  # remains present but loses its rows key, so it would run the full battery
+  # beside the two partial arms rather than owning a disjoint slice.
+  extra_row "ROWS-APPROVAL-UNFLAGGED" "$CI_YML" \
+    '          - battery: approval-guard1-mutation
+            rows: "149-241"' \
+    '          - battery: approval-guard1-mutation' \
+    RED "an approval include entry without rows becomes an unflagged full-battery child" \
+    'unflagged approval children'
+fi
 
 # ROWS-SWAP (must-PASS): registration order is not tiling order — the extractor sorts
 # ranges by lo-bound, so swapping the -a/-b lines is a permitted non-canonical input.
@@ -755,12 +841,29 @@ in_range && row "ROWS-DROP" "$RUNNER" \
 # The two-line anchor also pins the -a/-b ADJACENCY: a comment inserted between the
 # registration lines misses this anchor (ANCHOR MISSING) while GAP/DROP still land. The second line
 # carries FOUR spaces since ADR-262: both registrations sit inside the --pr-gated `if` block.
-in_range && row "ROWS-SWAP" "$RUNNER" \
+if in_range; then
+  row "ROWS-SWAP" "$RUNNER" \
   '  run_suite "scripts/lint-orphan-test-suites-mutations-a" bash scripts/lint-orphan-test-suites.test.sh --rows 1-18
     run_suite "scripts/lint-orphan-test-suites-mutations-b" bash scripts/lint-orphan-test-suites.test.sh --rows 19-40' \
   '  run_suite "scripts/lint-orphan-test-suites-mutations-b" bash scripts/lint-orphan-test-suites.test.sh --rows 19-40
     run_suite "scripts/lint-orphan-test-suites-mutations-a" bash scripts/lint-orphan-test-suites.test.sh --rows 1-18' \
   GREEN "swapped registration order tiles identically (ranges sort before the tile check)"
+  # Approval is deliberately different: its matrix rows are consumed in table
+  # order, so the same permutation is not a benign non-canonical input there.
+  # Swapping the first two rows values must be RED even though the sorted set
+  # still tiles exactly.
+  extra_row "ROWS-APPROVAL-ORDER" "$CI_YML" \
+    '          - battery: approval-guard1-mutation
+            rows: "1-148"
+          - battery: approval-guard1-mutation
+            rows: "149-241"' \
+    '          - battery: approval-guard1-mutation
+            rows: "149-241"
+          - battery: approval-guard1-mutation
+            rows: "1-148"' \
+    RED "approval rows arms are table-ordered, so a sorted-tiles-only reading misses the permutation" \
+    'approval rows entries do not tile'
+fi
 
 # --- Hardening residual rows (#9035) -------------------------------------------------------------
 #
@@ -773,13 +876,23 @@ in_range && row "ROWS-SWAP" "$RUNNER" \
 
 # ROWS-CI-GAP: Arm A's committed driver — widen the last leg's lo-bound so
 # battery row 29 executes in no CI leg (the run_suite ROWS-GAP sibling for
-# the ci.yml matrix). The singleton key stays 1, so the verdict must arrive
-# through the tile check.
-in_range && row "ROWS-CI-GAP" "$CI_YML" \
+# the ci.yml matrix). The shard-totality registry count stays 1, so the verdict
+# must arrive through the tile check.
+if in_range; then
+  row "ROWS-CI-GAP" "$CI_YML" \
   '        rows: ["1-14", "15-28", "29-42"]' \
   '        rows: ["1-14", "15-28", "30-42"]' \
   RED "a gapped ci.yml rows: matrix leaves battery row 29 unexecuted in every leg" \
   'mutation row ranges do not tile'
+  # Duplicating the first approval range in place of the third leaves three
+  # include entries and a rows-key count that still looks structurally plausible;
+  # only the distinct-range/tiling reads can see that 242-374 disappeared.
+  extra_row "ROWS-APPROVAL-DUPLICATE" "$CI_YML" \
+    '            rows: "242-374"' \
+    '            rows: "1-148"' \
+    RED "duplicating one approval rows range while dropping another arm" \
+    'approval rows ranges are not distinct'
+fi
 
 # ROWS-CI-ORDER (must-PASS): matrix literal order is not tiling order — the
 # extraction sorts ranges by lo-bound, so a reordered list is a permitted
@@ -789,12 +902,11 @@ in_range && row "ROWS-CI-ORDER" "$CI_YML" \
   '        rows: ["29-42", "1-14", "15-28"]' \
   GREEN "reordered matrix literals tile identically (ranges sort before the tile check)"
 
-# ROWS-CI-KEY2: a second `rows:`-shaped key anywhere in the workflow must
-# fail the singleton census — the phantom job lands between
-# shard-totality-mutations and grok-fidelity, INSIDE jobs: but outside the
-# guarded block (its `^  zz-…:` boundary flips the extractor's inj flag off
-# before its own rows line, so the census — not the extractor — carries the
-# verdict).
+# ROWS-CI-KEY2: a `rows:`-shaped key outside the per-job registry must fail
+# the registry census — the phantom job lands between shard-totality-mutations
+# and grok-fidelity, INSIDE jobs: but outside both registered rows-carrying
+# blocks (its `^  zz-…:` boundary flips the extractor's inj flag off before
+# its own rows line, so the census — not either extractor — carries the verdict).
 in_range && row "ROWS-CI-KEY2" "$CI_YML" \
   '        run: bash plugins/soleur/test/scripts-shard-totality-mutations.sh --rows "${{ matrix.rows }}"
 
@@ -810,8 +922,8 @@ in_range && row "ROWS-CI-KEY2" "$CI_YML" \
       - run: "true"
 
   # Phase F #6325' \
-  RED "a second canonical rows: key in another job block evades the singleton census" \
-  'rows: matrix keys'
+  RED "a canonical rows: key in an unregistered job block evades the per-job registry" \
+  'outside the per-job registry'
 
 # ROWS-CI-KEY2-SPACE: the same second key spelled `rows :` — the canonical
 # spelling was already caught; the space-tolerant spelling evaded the old
@@ -831,8 +943,8 @@ in_range && row "ROWS-CI-KEY2-SPACE" "$CI_YML" \
       - run: "true"
 
   # Phase F #6325' \
-  RED "a second rows: key spelled 'rows :' evades the singleton census" \
-  'rows: matrix keys'
+  RED "an unregistered rows: key spelled 'rows :' evades spelling-sensitive census readers" \
+  'outside the per-job registry'
 
 # ROWS-CI-KEY2-QUOTE: the same second key spelled `"rows":` — the quoted
 # spelling YAML accepts but the old census could not see.
@@ -851,8 +963,8 @@ in_range && row "ROWS-CI-KEY2-QUOTE" "$CI_YML" \
       - run: "true"
 
   # Phase F #6325' \
-  RED 'a second rows: key spelled "rows": evades the singleton census' \
-  'rows: matrix keys'
+  RED 'an unregistered rows: key spelled "rows": evades spelling-sensitive census readers' \
+  'outside the per-job registry'
 
 # ROWS-MALFORMED-SUFFIX: the old extractor matched the `[0-9]+-[0-9]+`
 # PREFIX of the flag argument, so `14-27x` extracted as a clean `14-27` and
@@ -876,45 +988,95 @@ in_range && row "ROWS-MALFORMED-TRISEG" "$RUNNER" \
 # ROWS-UNRESOLVED: `bash` → `sh` drops the registration's resolvable command
 # token, so the extractor emits `<unresolved>` and the DECLARED_TOTAL arm
 # fails it — the resolvable-command requirement is the extraction boundary.
-in_range && row "ROWS-UNRESOLVED" "$RUNNER" \
+if in_range; then
+  row "ROWS-UNRESOLVED" "$RUNNER" \
   '  run_suite "scripts/lint-orphan-test-suites-mutations-a" bash scripts/lint-orphan-test-suites.test.sh --rows 1-18' \
   '  run_suite "scripts/lint-orphan-test-suites-mutations-a" sh scripts/lint-orphan-test-suites.test.sh --rows 1-18' \
   RED "a non-bash command token leaves the --rows contract unresolvable" \
   'for <unresolved>'
+  # Include-collapse: the matrix still has an approval child and the two
+  # unsplit batteries, but only the last approval rows value survives. This is
+  # the YAML-shape regression the include-only design exists to make visible.
+  extra_row "ROWS-APPROVAL-INCLUDE-COLLAPSE" "$CI_YML" \
+    '        include:
+          - battery: approval-guard1-mutation
+            rows: "1-148"
+          - battery: approval-guard1-mutation
+            rows: "149-241"
+          - battery: approval-guard1-mutation
+            rows: "242-374"' \
+    '        include:
+          - battery: approval-guard1-mutation
+            rows: "242-374"' \
+    RED "the include-only approval matrix collapses so only the last rows value survives" \
+    'approval-guard1-mutation include entries'
+fi
 
 # ROWS-ALL-UNFLAGGED: drop BOTH --rows flags — every registration unflagged
 # beside a DECLARED_TOTAL declaration is the declared-split-ignored arm
 # (distinct from ROWS-DROP's mixed contract). The two-line anchor pins the
 # -a/-b adjacency the same way ROWS-SWAP's does.
-in_range && row "ROWS-ALL-UNFLAGGED" "$RUNNER" \
+if in_range; then
+  row "ROWS-ALL-UNFLAGGED" "$RUNNER" \
   '  run_suite "scripts/lint-orphan-test-suites-mutations-a" bash scripts/lint-orphan-test-suites.test.sh --rows 1-18
     run_suite "scripts/lint-orphan-test-suites-mutations-b" bash scripts/lint-orphan-test-suites.test.sh --rows 19-40' \
   '  run_suite "scripts/lint-orphan-test-suites-mutations-a" bash scripts/lint-orphan-test-suites.test.sh
     run_suite "scripts/lint-orphan-test-suites-mutations-b" bash scripts/lint-orphan-test-suites.test.sh' \
   RED "every registration unflagged beside a DECLARED_TOTAL declaration" \
   'carry no --rows'
+  # A single missing approval arm is distinct from include-collapse: two
+  # entries remain in the right shape, but 242-374 executes nowhere.
+  extra_row "ROWS-APPROVAL-MISSING-ARM" "$CI_YML" \
+    '          - battery: approval-guard1-mutation
+            rows: "242-374"
+          - battery: destroy-ask-mutation' \
+    '          - battery: destroy-ask-mutation' \
+    RED "one approval rows arm is absent from the include matrix" \
+    'missing approval arm'
+fi
 
 # DIR1-MIDLINE: `true && run_suite` moves the call off line-start — the
 # extractor cannot see it, but the literal `--rows` remains, so Direction-1
 # reports emit < lit. (The tile arm also fires on the surviving -b range;
 # the want_sig binds the verdict to the census — it names a substring the
 # census arm's FAIL line carries and its PASS line does not.)
-in_range && row "DIR1-MIDLINE" "$RUNNER" \
+if in_range; then
+  row "DIR1-MIDLINE" "$RUNNER" \
   '  run_suite "scripts/lint-orphan-test-suites-mutations-a" bash scripts/lint-orphan-test-suites.test.sh --rows 1-18' \
   '  true && run_suite "scripts/lint-orphan-test-suites-mutations-a" bash scripts/lint-orphan-test-suites.test.sh --rows 1-18' \
   RED "a mid-line run_suite call hides a --rows literal from the extractor" \
   'test-all.sh/scripts/lib but'
+  # Rows are an approval-only contract in this matrix. Putting a range on the
+  # destroy-ask child would silently convert its full-battery semantics into
+  # partial coverage; both the matrix shape and the shell logic refuse it.
+  extra_row "ROWS-APPROVAL-UNSPLIT-WITH-ROWS" "$CI_YML" \
+    '          - battery: destroy-ask-mutation' \
+    '          - battery: destroy-ask-mutation
+            rows: "1-2"' \
+    RED "an unsplit mutation battery include entry carries rows" \
+    'rows on:'
+fi
 
 # DIR1-LIBSUBDIR: an ephemeral lib-subdirectory file holding a --rows
 # literal — the old depth-1 `scripts/lib/*.sh` glob never reached it; the
 # recursive enumeration counts it against the extractor. The uncalled
 # function body keeps the fixture inert (nothing sources or executes it).
-in_range && erow "DIR1-LIBSUBDIR" "scripts/lib/zz/x.sh" \
-  '_zz_never_called() {
+if in_range; then
+  erow "DIR1-LIBSUBDIR" "scripts/lib/zz/x.sh" \
+    '_zz_never_called() {
   bash scripts/never-registered.test.sh --rows 1-2
 }' \
-  RED "a --rows literal under a lib subdirectory evades the literal census" \
-  'test-all.sh/scripts/lib but'
+    RED "a --rows literal under a lib subdirectory evades the literal census" \
+    'test-all.sh/scripts/lib but'
+  # The monitor must measure the same approval partition as merge gating.
+  # Drift in only the scheduled workflow is invisible to ci.yml-local tiling,
+  # so the cross-workflow set comparison carries this verdict.
+  extra_row "ROWS-APPROVAL-MONITOR-MISMATCH" "$MONITOR_YML" \
+    '            rows: "149-241"' \
+    '            rows: "149-240"' \
+    RED "main-health-monitor approval rows arms drift from ci.yml" \
+    'approval rows-arm sets differ'
+fi
 
 # LEGS-COLOCATE: pin -b onto -a's leg — the committed-TSV read must report
 # both halves on the SAME leg (distinct-legs arm; with no manifest override
@@ -982,9 +1144,10 @@ in_range && row "DECL-PREFIX-READER" "$REPO_ROOT/scripts/lint-orphan-test-suites
 #      report "all rows green" having run only the control.
 rows_gate_floor   # shared: _site_seq == declared total, EXECUTED == in-range count, >= 1
 TOTAL=$(( PASS + FAIL ))
-# Each executed row emits exactly one verdict, plus the unconditional CONTROL.
-if (( TOTAL != EXECUTED + 1 )); then
-  printf 'FATAL: verdict accounting — %d verdict(s) for %d executed row(s) + control. A row site emitted no verdict, or emitted two.\n' "$TOTAL" "$EXECUTED" >&2
+# Each executed row site emits one verdict, plus one verdict for every
+# extra_row mutation dispatched inside a selected site, plus the unconditional CONTROL.
+if (( TOTAL != EXECUTED + EXTRA_VERDICTS + 1 )); then
+  printf 'FATAL: verdict accounting — %d verdict(s) for %d executed row(s), %d extra verdict(s) + control. A row site emitted no verdict, or emitted two.\n' "$TOTAL" "$EXECUTED" "$EXTRA_VERDICTS" >&2
   exit 2
 fi
 

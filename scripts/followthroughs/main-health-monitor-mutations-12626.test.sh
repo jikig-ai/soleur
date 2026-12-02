@@ -114,7 +114,7 @@ T0="2026-11-12T19:46:34Z"   # merge instant; fixture runs sit after it
 mkfx "$TMP/fx-pass"
 runs_body "$(run 1001 'soleur-ai[bot]' success '2026-11-13T00:00:31Z')" \
           "$(run 1000 'soleur-ai[bot]' success '2026-11-13T06:00:29Z')" > "$TMP/fx-pass/runs.json"
-jobs_body 3 0 > "$TMP/fx-pass/jobs-1000.json"; jobs_body 3 0 > "$TMP/fx-pass/jobs-1001.json"
+jobs_body 5 0 > "$TMP/fx-pass/jobs-1000.json"; jobs_body 5 0 > "$TMP/fx-pass/jobs-1001.json"
 row r-pass 0 "$TMP/fx-pass"
 grep -q 'verdict=pass' "$TMP/fx-pass/last.out" && pass 'r-pass prints verdict=pass' || fail 'r-pass missing verdict=pass'
 grep -q 'runs/1000/jobs' "$TMP/fx-pass/requests.log" && pass 'r-pass read jobs for run 1000' || fail 'r-pass skipped the jobs read for run 1000'
@@ -125,7 +125,7 @@ mkfx "$TMP/fx-red-latest"
 runs_body "$(run 1002 'soleur-ai[bot]' failure '2026-11-13T06:00:11Z')" \
           "$(run 1001 'soleur-ai[bot]' success  '2026-11-13T00:00:31Z')" \
           "$(run 1000 'soleur-ai[bot]' success  '2026-11-12T20:00:29Z')" > "$TMP/fx-red-latest/runs.json"
-jobs_body 3 0 > "$TMP/fx-red-latest/jobs-1001.json"; jobs_body 3 0 > "$TMP/fx-red-latest/jobs-1000.json"
+jobs_body 5 0 > "$TMP/fx-red-latest/jobs-1001.json"; jobs_body 5 0 > "$TMP/fx-red-latest/jobs-1000.json"
 row r-red-latest 1 "$TMP/fx-red-latest"
 grep -q 'run=1002' "$TMP/fx-red-latest/last.out" && pass 'r-red-latest names run 1002' || fail 'r-red-latest did not name run 1002'
 grep -q 'verdict=fail' "$TMP/fx-red-latest/last.out" && pass 'r-red-latest prints verdict=fail' || fail 'r-red-latest missing verdict=fail'
@@ -134,16 +134,16 @@ grep -q 'verdict=fail' "$TMP/fx-red-latest/last.out" && pass 'r-red-latest print
 mkfx "$TMP/fx-missing-leg"
 runs_body "$(run 1001 'soleur-ai[bot]' success '2026-11-13T06:00:31Z')" \
           "$(run 1000 'soleur-ai[bot]' success '2026-11-13T00:00:29Z')" > "$TMP/fx-missing-leg/runs.json"
-jobs_body 3 0 > "$TMP/fx-missing-leg/jobs-1001.json"
-jobs_body 2 0 > "$TMP/fx-missing-leg/jobs-1000.json"
+jobs_body 5 0 > "$TMP/fx-missing-leg/jobs-1001.json"
+jobs_body 4 0 > "$TMP/fx-missing-leg/jobs-1000.json"
 row r-missing-leg 1 "$TMP/fx-missing-leg"
-grep -q 'mut-legs=2-of-2-green' "$TMP/fx-missing-leg/last.out" && pass 'r-missing-leg names the shortfall' || fail 'r-missing-leg missing evidence'
+grep -q 'mut-legs=4-of-4-green' "$TMP/fx-missing-leg/last.out" && pass 'r-missing-leg names the shortfall' || fail 'r-missing-leg missing evidence'
 
 # 3. older green + later red -> FAIL (a check that stops at the first member is the defect class)
 mkfx "$TMP/fx-later-red"
 runs_body "$(run 1001 'soleur-ai[bot]' failure '2026-11-13T06:00:11Z')" \
           "$(run 1000 'soleur-ai[bot]' success '2026-11-13T00:00:29Z')" > "$TMP/fx-later-red/runs.json"
-jobs_body 3 0 > "$TMP/fx-later-red/jobs-1000.json"
+jobs_body 5 0 > "$TMP/fx-later-red/jobs-1000.json"
 row r-later-red 1 "$TMP/fx-later-red"
 
 # 4. only manual (deruelle) dispatches post-merge -> NOT YET
@@ -160,14 +160,14 @@ mkfx "$TMP/fx-cancelled"
 runs_body "$(run 1002 'soleur-ai[bot]' success '2026-11-13T06:00:31Z')" \
           "$(run 1001 'soleur-ai[bot]' cancelled '2026-11-13T03:00:00Z')" \
           "$(run 1000 'soleur-ai[bot]' success '2026-11-13T00:00:29Z')" > "$TMP/fx-cancelled/runs.json"
-jobs_body 3 0 > "$TMP/fx-cancelled/jobs-1000.json"; jobs_body 3 0 > "$TMP/fx-cancelled/jobs-1002.json"
+jobs_body 5 0 > "$TMP/fx-cancelled/jobs-1000.json"; jobs_body 5 0 > "$TMP/fx-cancelled/jobs-1002.json"
 row r-cancelled 0 "$TMP/fx-cancelled"
 
 # 6. malformed jobs JSON -> CANNOT ESTABLISH (never a verdict on a broken read)
 mkfx "$TMP/fx-malformed"
 runs_body "$(run 1001 'soleur-ai[bot]' success '2026-11-13T06:00:31Z')" \
           "$(run 1000 'soleur-ai[bot]' success '2026-11-13T00:00:29Z')" > "$TMP/fx-malformed/runs.json"
-jobs_body 3 0 > "$TMP/fx-malformed/jobs-1001.json"
+jobs_body 5 0 > "$TMP/fx-malformed/jobs-1001.json"
 printf 'not json{{{' > "$TMP/fx-malformed/jobs-1000.json"
 row r-malformed 3 "$TMP/fx-malformed"
 
@@ -176,7 +176,7 @@ mkfx "$TMP/fx-manual-red"
 runs_body "$(run 1003 'soleur-ai[bot]' success '2026-11-13T06:00:31Z')" \
           "$(run 1002 deruelle          failure '2026-11-13T02:00:00Z')" \
           "$(run 1000 'soleur-ai[bot]' success '2026-11-13T00:00:29Z')" > "$TMP/fx-manual-red/runs.json"
-jobs_body 3 0 > "$TMP/fx-manual-red/jobs-1000.json"; jobs_body 3 0 > "$TMP/fx-manual-red/jobs-1003.json"
+jobs_body 5 0 > "$TMP/fx-manual-red/jobs-1000.json"; jobs_body 5 0 > "$TMP/fx-manual-red/jobs-1003.json"
 row r-manual-red 0 "$TMP/fx-manual-red"
 
 # 8. bash -x with GH_TOKEN set -> xtrace refusal
@@ -186,7 +186,7 @@ out="$(env GH_TOKEN=x bash -x "$PROBE" 2>&1)"; rc=$?
 # 9. only one green scheduled run -> NOT YET
 mkfx "$TMP/fx-one-green"
 runs_body "$(run 1000 'soleur-ai[bot]' success '2026-11-13T00:00:29Z')" > "$TMP/fx-one-green/runs.json"
-jobs_body 3 0 > "$TMP/fx-one-green/jobs-1000.json"
+jobs_body 5 0 > "$TMP/fx-one-green/jobs-1000.json"
 row r-one-green 2 "$TMP/fx-one-green"
 
 # 10. runs listing API failure -> CANNOT ESTABLISH
@@ -204,22 +204,22 @@ row r-jobs-fail 3 "$TMP/fx-jobs-fail"
 mkfx "$TMP/fx-premerge"
 runs_body "$(run 1001 'soleur-ai[bot]' success '2026-11-13T00:00:29Z')" \
           "$(run 1000 'soleur-ai[bot]' success '2026-11-12T18:00:11Z')" > "$TMP/fx-premerge/runs.json"
-jobs_body 3 0 > "$TMP/fx-premerge/jobs-1001.json"; jobs_body 3 0 > "$TMP/fx-premerge/jobs-1000.json"
+jobs_body 5 0 > "$TMP/fx-premerge/jobs-1001.json"; jobs_body 5 0 > "$TMP/fx-premerge/jobs-1000.json"
 row r-premerge 2 "$TMP/fx-premerge"
 
 # 13. scheduled run on a non-main branch does not count
 mkfx "$TMP/fx-nonmain"
 runs_body "$(run 1001 'soleur-ai[bot]' success '2026-11-13T00:00:29Z' main)" \
           "$(run 1000 'soleur-ai[bot]' success '2026-11-12T20:00:11Z' experiment)" > "$TMP/fx-nonmain/runs.json"
-jobs_body 3 0 > "$TMP/fx-nonmain/jobs-1001.json"; jobs_body 3 0 > "$TMP/fx-nonmain/jobs-1000.json"
+jobs_body 5 0 > "$TMP/fx-nonmain/jobs-1001.json"; jobs_body 5 0 > "$TMP/fx-nonmain/jobs-1000.json"
 row r-nonmain 2 "$TMP/fx-nonmain"
 
 # 14. red mut leg inside a green-looking run -> FAIL
 mkfx "$TMP/fx-red-leg"
 runs_body "$(run 1001 'soleur-ai[bot]' success '2026-11-13T06:00:31Z')" \
           "$(run 1000 'soleur-ai[bot]' success '2026-11-13T00:00:29Z')" > "$TMP/fx-red-leg/runs.json"
-jobs_body 3 0 > "$TMP/fx-red-leg/jobs-1001.json"
-jobs_body 2 1 > "$TMP/fx-red-leg/jobs-1000.json"
+jobs_body 5 0 > "$TMP/fx-red-leg/jobs-1001.json"
+jobs_body 4 1 > "$TMP/fx-red-leg/jobs-1000.json"
 row r-red-leg 1 "$TMP/fx-red-leg"
 
 # 15. GH_TOKEN unset -> CANNOT ESTABLISH (credential posture)
@@ -230,7 +230,7 @@ out="$(env -u GH_TOKEN PATH="$TMP/bin:$PATH" FX="$TMP/fx-pass" bash "$PROBE" 2>&
 mkfx "$TMP/fx-tail-red"
 runs_body "$(run 1001 'soleur-ai[bot]' success '2026-11-13T06:00:31Z')" \
           "$(run 1000 'soleur-ai[bot]' failure '2026-11-13T00:00:29Z')" > "$TMP/fx-tail-red/runs.json"
-jobs_body 3 0 > "$TMP/fx-tail-red/jobs-1001.json"
+jobs_body 5 0 > "$TMP/fx-tail-red/jobs-1001.json"
 row r-tail-red 1 "$TMP/fx-tail-red"
 
 # 17. a scheduled run that timed out is non-success evidence, not an exclusion
@@ -238,7 +238,7 @@ row r-tail-red 1 "$TMP/fx-tail-red"
 mkfx "$TMP/fx-timedout"
 runs_body "$(run 1001 'soleur-ai[bot]' timed_out '2026-11-13T06:00:31Z')" \
           "$(run 1000 'soleur-ai[bot]' success '2026-11-13T00:00:29Z')" > "$TMP/fx-timedout/runs.json"
-jobs_body 3 0 > "$TMP/fx-timedout/jobs-1000.json"
+jobs_body 5 0 > "$TMP/fx-timedout/jobs-1000.json"
 row r-timedout 1 "$TMP/fx-timedout"
 grep -q 'conclusion=timed_out' "$TMP/fx-timedout/last.out" && pass 'r-timedout names the conclusion' || fail 'r-timedout missing evidence'
 

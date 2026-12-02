@@ -117,14 +117,42 @@
 #   hardened spawn site (server/git-auth.ts), the second spawn site, the hardened `rev-parse` commit check (server/push-branch.ts,
 #   test/push-branch-hardened.test.ts) and the gate's no-git HEAD reader (server/approval/workspace-head.ts).
 #
-# Usage: bash apps/web-platform/test/approval-guard1-mutation.test.sh [--only <ERE over mutant ids>] [--list] [--check-anchors]
+# Usage: bash apps/web-platform/test/approval-guard1-mutation.test.sh [--rows A-B | --only <ERE over mutant ids> | --list | --check-anchors]
 # Exit: 0 all verdicts as designed; 1 a finding; 2 setup failure; 3 inconclusive (a mutant could not be judged).
 # Time: one targeted vitest file per mutant (~3-12 s each, ~25 min for the full table); the budget below is a WARN, never a verdict.
+#
+# --rows A-B is the authoritative CI arm contract (#13318): an inclusive ordinal range over the mutant table,
+# mutually exclusive with the debug modes because those modes never emit an authoritative full-coverage verdict.
+# Unflagged remains the full battery. The shared parser refuses malformed, repeated, unknown and out-of-bounds
+# rows usage with exit 2; in_range below is called once per table row in table order and rows_gate_floor reconciles
+# the declared space at EOF.
 set -uo pipefail
 
 WALL_BUDGET_S=3000
 APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO="$(cd "$APP/../.." && pwd)"
+DECLARED_TOTAL=374
+ROWS_UNIT=rows
+# shellcheck source=scripts/lib/rows-range.sh
+source "$REPO/scripts/lib/rows-range.sh"
+
+ROWS_ARGV=()
+DEBUG_ARGV=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --rows)
+      if [ $# -ge 2 ]; then ROWS_ARGV+=(--rows "$2"); shift 2; else ROWS_ARGV+=(--rows); shift; fi
+      ;;
+    *) DEBUG_ARGV+=("$1"); shift ;;
+  esac
+done
+# Reseat argv twice at top level: first exactly the rows pair for the shared parser,
+# then the pre-scanned legacy debug argv. rows_parse_args sees no legacy arguments,
+# while the legacy parser sees no rows pair it would misread as unknown.
+set -- "${ROWS_ARGV[@]}"
+rows_parse_args "$@"
+set -- "${DEBUG_ARGV[@]}"
+
 ONLY=""
 LIST=0
 CHECK_ANCHORS=0
@@ -136,6 +164,22 @@ while [ $# -gt 0 ]; do
     *) printf 'unknown argument: %s\n' "$1" >&2; exit 2 ;;
   esac
 done
+if [ "$_seen_rows_flag" = 1 ] && { [ -n "$ONLY" ] || [ "$LIST" = 1 ] || [ "$CHECK_ANCHORS" = 1 ]; }; then
+  printf 'ERROR: --rows is mutually exclusive with --only, --list and --check-anchors (a debug-filtered arm is not authoritative coverage)\n' >&2
+  exit 2
+fi
+ROWS_FLOOR_REACHED=0
+if [ "$_seen_rows_flag" = 1 ]; then
+  rows_floor_exit_trap() {
+    rc=$?
+    if [ "$ROWS_FLOOR_REACHED" != 1 ]; then
+      printf '[FATAL] authoritative rows arm exited before rows_gate_floor completed — the arm cannot prove its declared coverage\n' >&2
+      exit 2
+    fi
+    exit "$rc"
+  }
+  trap rows_floor_exit_trap EXIT
+fi
 
 for t in python3 jq tar cmp diff timeout realpath; do
   command -v "$t" >/dev/null 2>&1 || { printf 'HALT: required tool missing: %s (a skipped mutation battery reads as a pass)\n' "$t"; exit 2; }
@@ -1051,6 +1095,35 @@ assert_fixture_dir "$SB"
 MIN_MUTANTS=374
 TOTAL="$(jq 'length' "$MUTANTS")"
 if [ "$TOTAL" -lt "$MIN_MUTANTS" ]; then printf 'HALT: mutant table has %s rows, floor %s: a truncated table is vacuous\n' "$TOTAL" "$MIN_MUTANTS"; exit 1; fi
+if [ "$TOTAL" != "$DECLARED_TOTAL" ]; then printf 'HALT: mutant table has %s rows but DECLARED_TOTAL is %s — rows arms cannot tile an unaccounted table\n' "$TOTAL" "$DECLARED_TOTAL" >&2; exit 2; fi
+if [ "$(jq -r '.[].id' "$MUTANTS" | sort | uniq -d | wc -l)" != 0 ]; then printf 'HALT: mutant table row ids are not unique — exact arm membership would be ambiguous\n' >&2; exit 2; fi
+
+# Explicit survivor-class census. The table rows carry the reasons; these ids are the census a range
+# intersects. A reclassified or newly surviving row without a deliberate edit here is a harness failure,
+# never a silent change in one arm's expected verdicts.
+EQUIVALENT_IDS=(
+  G1-R4-allow-on-unknown-outcome
+  G1-W6-abort-during-sleep-not-honoured
+  G1-GD24-factory-head-shape-unchecked
+  G1-ISO7b-hardened-child-cwd-before-the-option-spread
+)
+RESIDUAL_IDS=(
+  G1-F5-flag-truthy-is-on
+  G1-DB3-template-built-rpc-name-in-a-tool-builder
+)
+actual_eq_ids="$(jq -r '.[] | select(.equivalent != null) | .id' "$MUTANTS" | sort | tr '\n' ' ')"
+actual_resid_ids="$(jq -r '.[] | select(.residual != null) | .id' "$MUTANTS" | sort | tr '\n' ' ')"
+expected_eq_ids="$(printf '%s\n' "${EQUIVALENT_IDS[@]}" | sort | tr '\n' ' ')"
+expected_resid_ids="$(printf '%s\n' "${RESIDUAL_IDS[@]}" | sort | tr '\n' ' ')"
+if [ "$actual_eq_ids" != "$expected_eq_ids" ] || [ "$actual_resid_ids" != "$expected_resid_ids" ]; then
+  printf 'HALT: survivor-class census drifted (equivalent table=[%s] census=[%s]; residual table=[%s] census=[%s])\n'     "$actual_eq_ids" "$expected_eq_ids" "$actual_resid_ids" "$expected_resid_ids" >&2
+  exit 2
+fi
+MUST_KILL_ROWS=$((DECLARED_TOTAL - ${#EQUIVALENT_IDS[@]} - ${#RESIDUAL_IDS[@]}))
+if [ "$MUST_KILL_ROWS" != 368 ]; then printf 'HALT: must-kill census is %s, expected 368\n' "$MUST_KILL_ROWS" >&2; exit 2; fi
+declare -A IS_EQUIVALENT_ROW=() IS_RESIDUAL_ROW=()
+for class_id in "${EQUIVALENT_IDS[@]}"; do IS_EQUIVALENT_ROW["$class_id"]=1; done
+for class_id in "${RESIDUAL_IDS[@]}"; do IS_RESIDUAL_ROW["$class_id"]=1; done
 
 # --- Harness row (a-anchor): a missing anchor must fail the apply step.
 BOGUS="$SB/bogus.json"
@@ -1146,9 +1219,31 @@ else
 fi
 
 # --- Mutants.
+# Range expectations are ordinal intersections with the explicit survivor census above. They are exact,
+# not floors: a partial arm must reproduce precisely the must-kill/equivalent/residual membership of the
+# rows it dispatched. The unconditional assertion base is captured after every control so the post-loop
+# check is unconditional-base + one assertion per dispatched mutant + the two post-loop harness checks.
+RANGE_SELECTED_EXPECT=0 RANGE_EQUIV_EXPECT=0 RANGE_RESID_EXPECT=0
+RANGE_EQUIV_IDS_EXPECTED=()
+RANGE_RESID_IDS_EXPECTED=()
+while IFS=$'\t' read -r row_ord row_id; do
+  if [ "$ROWS_HI" = 0 ] || { [ "$row_ord" -ge "$ROWS_LO" ] && [ "$row_ord" -le "$ROWS_HI" ]; }; then
+    RANGE_SELECTED_EXPECT=$((RANGE_SELECTED_EXPECT + 1))
+    if [ "${IS_EQUIVALENT_ROW[$row_id]:-}" = 1 ]; then RANGE_EQUIV_EXPECT=$((RANGE_EQUIV_EXPECT + 1)); RANGE_EQUIV_IDS_EXPECTED+=("$row_id"); fi
+    if [ "${IS_RESIDUAL_ROW[$row_id]:-}" = 1 ]; then RANGE_RESID_EXPECT=$((RANGE_RESID_EXPECT + 1)); RANGE_RESID_IDS_EXPECTED+=("$row_id"); fi
+  fi
+done < <(jq -r 'to_entries[] | [.key + 1, .value.id] | @tsv' "$MUTANTS")
+RANGE_MUST_KILL_EXPECT=$((RANGE_SELECTED_EXPECT - RANGE_EQUIV_EXPECT - RANGE_RESID_EXPECT))
+if [ "$ROWS_HI" = 0 ]; then EXPECTED_ROWS=$DECLARED_TOTAL; else EXPECTED_ROWS=$((ROWS_HI - ROWS_LO + 1)); fi
+if [ "$RANGE_SELECTED_EXPECT" != "$EXPECTED_ROWS" ]; then printf 'HALT: parsed rows bounds expect %s rows but ordinal intersection found %s\n' "$EXPECTED_ROWS" "$RANGE_SELECTED_EXPECT" >&2; exit 2; fi
+CHECKS_BEFORE_MUTANTS=$CHECKED
+
 KILLED=0 SURVIVED_EQ=0 SURVIVED_RES=0 UNRESOLVED=0 SELECTED=0
+SURVIVED_EQ_IDS=()
+SURVIVED_RES_IDS=()
 for ((i = 0; i < TOTAL; i++)); do
   id="$(jq -r ".[$i].id" "$MUTANTS")"
+  in_range "$((i + 1))" || continue
   if [ -n "$ONLY" ] && ! [[ "$id" =~ $ONLY ]]; then continue; fi
   SELECTED=$((SELECTED + 1))
   file="$(jq -r ".[$i].file" "$MUTANTS")"
@@ -1180,12 +1275,12 @@ for ((i = 0; i < TOTAL; i++)); do
 
   CHECKED=$((CHECKED + 1))
   if [ -n "$equiv" ]; then
-    if [ "$verdict" = SURVIVED ]; then ok "$id: equivalent, survives as documented ($equiv)"; SURVIVED_EQ=$((SURVIVED_EQ + 1)); else bad "$id: listed equivalent but the verdict is $verdict ($detail)"; fi
+    if [ "$verdict" = SURVIVED ]; then ok "$id: equivalent, survives as documented ($equiv)"; SURVIVED_EQ=$((SURVIVED_EQ + 1)); SURVIVED_EQ_IDS+=("$id"); else bad "$id: listed equivalent but the verdict is $verdict ($detail)"; fi
     [ "$verdict" = UNRESOLVED ] && UNRESOLVED=$((UNRESOLVED + 1))
     continue
   fi
   if [ -n "$resid" ]; then
-    if [ "$verdict" = SURVIVED ]; then ok "$id: RESIDUAL GAP, survives and is reported ($resid)"; SURVIVED_RES=$((SURVIVED_RES + 1)); else bad "$id: listed as a residual gap but the verdict is $verdict ($detail): move the row to the must-kill table"; fi
+    if [ "$verdict" = SURVIVED ]; then ok "$id: RESIDUAL GAP, survives and is reported ($resid)"; SURVIVED_RES=$((SURVIVED_RES + 1)); SURVIVED_RES_IDS+=("$id"); else bad "$id: listed as a residual gap but the verdict is $verdict ($detail): move the row to the must-kill table"; fi
     [ "$verdict" = UNRESOLVED ] && UNRESOLVED=$((UNRESOLVED + 1))
     continue
   fi
@@ -1210,9 +1305,15 @@ check "the app tree's tracked-file status is unchanged by the battery (no mutate
 
 ELAPSED=$(( $(date +%s) - START ))
 [ "$ELAPSED" -le "$WALL_BUDGET_S" ] || printf '[WARN] wall time %ss exceeds the %ss budget (a slow runner is not a defect)\n' "$ELAPSED" "$WALL_BUDGET_S"
+rows_gate_floor
+ROWS_FLOOR_REACHED=1
+if [ "$ROWS_HI" = 0 ]; then RANGE_DESC="full 1-$DECLARED_TOTAL"; else RANGE_DESC="$ROWS_LO-$ROWS_HI"; fi
+printf 'rows range=%s expected-rows=%s expected-classes must-kill=%s equivalent=%s[%s] residual=%s[%s] expected-checks=%s unconditional-check-base=%s\n' \
+  "$RANGE_DESC" "$EXPECTED_ROWS" "$RANGE_MUST_KILL_EXPECT" "$RANGE_EQUIV_EXPECT" "$(printf '%s,' "${RANGE_EQUIV_IDS_EXPECTED[@]}")" \
+  "$RANGE_RESID_EXPECT" "$(printf '%s,' "${RANGE_RESID_IDS_EXPECTED[@]}")" "$((CHECKS_BEFORE_MUTANTS + EXPECTED_ROWS + 2))" "$CHECKS_BEFORE_MUTANTS"
 printf '\nmutants selected=%s killed=%s equivalent-survivors=%s residual-gaps=%s unresolved=%s; checks=%s pass=%s fail=%s; %ss\n' "$SELECTED" "$KILLED" "$SURVIVED_EQ" "$SURVIVED_RES" "$UNRESOLVED" "$CHECKED" "$PASS" "$FAIL" "$ELAPSED"
 
-# A --only run is a partial battery: it has its own verdict and never reaches the full-run floor below.
+# A --only run is a partial battery: it has its own verdict and never reaches the authoritative floors below.
 if [ -n "$ONLY" ]; then
   if [ "$UNRESOLVED" -gt 0 ]; then exit 3; fi
   if [ "$FAIL" -gt 0 ]; then exit 1; fi
@@ -1221,19 +1322,44 @@ fi
 
 # Verdict classes of a full run: exactly the documented survivors (4 equivalent: G1-R4, G1-W6, G1-GD24, G1-ISO7b; 2 residual gaps:
 # G1-F5, G1-DB3) and at least MIN_KILLED must-kill rows killed. A deleted or reclassified row moves one of these literals.
-EXPECT_EQUIV=4
-EXPECT_RESID=2
-MIN_KILLED=368
-if [ "$SURVIVED_EQ" != "$EXPECT_EQUIV" ] || [ "$SURVIVED_RES" != "$EXPECT_RESID" ] || [ "$KILLED" -lt "$MIN_KILLED" ]; then
-  printf '[FATAL] verdict classes: killed=%s (floor %s) equivalent=%s (expected %s) residual=%s (expected %s)\n' "$KILLED" "$MIN_KILLED" "$SURVIVED_EQ" "$EXPECT_EQUIV" "$SURVIVED_RES" "$EXPECT_RESID" >&2
-  exit 1
+# A rows arm uses the exact ordinal intersection instead: the full-run literals stay authoritative only for the unflagged run.
+if [ "$_seen_rows_flag" = 1 ]; then
+  actual_eq_set="$(printf '%s\n' "${SURVIVED_EQ_IDS[@]}" | sort | tr '\n' ' ')"
+  expected_eq_set="$(printf '%s\n' "${RANGE_EQUIV_IDS_EXPECTED[@]}" | sort | tr '\n' ' ')"
+  actual_resid_set="$(printf '%s\n' "${SURVIVED_RES_IDS[@]}" | sort | tr '\n' ' ')"
+  expected_resid_set="$(printf '%s\n' "${RANGE_RESID_IDS_EXPECTED[@]}" | sort | tr '\n' ' ')"
+  if [ "$actual_eq_set" != "$expected_eq_set" ] || [ "$actual_resid_set" != "$expected_resid_set" ]; then
+    printf '[FATAL] range survivor membership: rows=%s equivalent actual=[%s] exact=[%s]; residual actual=[%s] exact=[%s]\n' \
+      "$RANGE_DESC" "$actual_eq_set" "$expected_eq_set" "$actual_resid_set" "$expected_resid_set" >&2
+    exit 1
+  fi
+  if [ "$SURVIVED_EQ" != "$RANGE_EQUIV_EXPECT" ] || [ "$SURVIVED_RES" != "$RANGE_RESID_EXPECT" ] || [ "$KILLED" != "$RANGE_MUST_KILL_EXPECT" ]; then
+    printf '[FATAL] range verdict classes: rows=%s killed=%s (exact %s) equivalent=%s (exact %s) residual=%s (exact %s)\n' \
+      "$RANGE_DESC" "$KILLED" "$RANGE_MUST_KILL_EXPECT" "$SURVIVED_EQ" "$RANGE_EQUIV_EXPECT" "$SURVIVED_RES" "$RANGE_RESID_EXPECT" >&2
+    exit 1
+  fi
+else
+  EXPECT_EQUIV=4
+  EXPECT_RESID=2
+  MIN_KILLED=368
+  if [ "$SURVIVED_EQ" != "$EXPECT_EQUIV" ] || [ "$SURVIVED_RES" != "$EXPECT_RESID" ] || [ "$KILLED" -lt "$MIN_KILLED" ]; then
+    printf '[FATAL] verdict classes: killed=%s (floor %s) equivalent=%s (expected %s) residual=%s (expected %s)\n' "$KILLED" "$MIN_KILLED" "$SURVIVED_EQ" "$EXPECT_EQUIV" "$SURVIVED_RES" "$EXPECT_RESID" >&2
+    exit 1
+  fi
 fi
 
 # Anti-vacuity: the floor is a literal directly above its `if`, and reported by printf + exit, never through ok/bad.
 # 794 = 421 checks before the mutant loop (19 harness, 36 controls, 365 rows with a named detector, harness row b = 421; the 6 equivalent / residual rows name none) + 371 mutants + 2 after the loop (tracked-status, harness row c). #12597 added 1 control (legacy-push-owner-fallback.test.ts), 15 named-detector checks and 15 mutants (was 763; review added 5 + 5).
 # #11637 added 3: 1 control (cc-approval-fail-closed.test.ts), 1 named-detector check and 1 mutant (G1-7g).
 MIN_CHECKS=797
-if [ "$CHECKED" -lt "$MIN_CHECKS" ]; then
+if [ "$_seen_rows_flag" = 1 ]; then
+  EXPECTED_CHECKS=$((CHECKS_BEFORE_MUTANTS + EXPECTED_ROWS + 2))
+  if [ "$CHECKED" != "$EXPECTED_CHECKS" ]; then
+    printf '[FATAL] range assertion accounting: rows=%s checks=%s exact %s (unconditional base %s + expected rows %s + post-loop 2): the battery is vacuous or overcounted\n' \
+      "$RANGE_DESC" "$CHECKED" "$EXPECTED_CHECKS" "$CHECKS_BEFORE_MUTANTS" "$EXPECTED_ROWS" >&2
+    exit 1
+  fi
+elif [ "$CHECKED" -lt "$MIN_CHECKS" ]; then
   printf '[FATAL] assertion floor: only %s assertions ran, floor %s: the battery is vacuous\n' "$CHECKED" "$MIN_CHECKS" >&2
   exit 1
 fi

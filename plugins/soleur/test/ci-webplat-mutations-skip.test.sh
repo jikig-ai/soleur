@@ -12,7 +12,8 @@
 # exhaustive row/mode grammar remains pinned once in ci-shard-totality-skip.test.sh rather than duplicated per consumer.
 # The real test-webplat-mutations job section in ci.yml is pinned structurally: checkout -> detect -> skip recorder/setup ->
 # battery, base-ref classifier extraction, exact Boolean validation, `!= 'false'` execution gates, explicit SKIP
-# notice/summary, unchanged matrix membership, and no rows matrix key in this issue.
+# notice/summary, the exact five-entry include matrix (#13318: three distinct approval rows arms plus two unsplit
+# batteries), safe rows-array invocation, and the tightened 20-minute timeout.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -75,6 +76,24 @@ echo "── anti-vacuity"
 if [ "$TRUE_COUNT" -gt 0 ]; then pass "at least one fixture emitted true"; else fail "no fixture emitted true"; fi
 if [ "$FALSE_COUNT" -gt 0 ]; then pass "at least one fixture emitted false"; else fail "no fixture emitted false"; fi
 
+echo "── approval rows argv refusals"
+APPROVAL_BATTERY="$REPO_ROOT/apps/web-platform/test/approval-guard1-mutation.test.sh"
+argv_reject() { # <desc> <argv...>
+  local desc="$1" out rc; shift
+  out="$(timeout 10 bash "$APPROVAL_BATTERY" "$@" 2>&1)"; rc=$?
+  if [ "$rc" -eq 2 ]; then pass "rows argv rejects $desc"; else fail "rows argv rejects $desc (rc=$rc out=$(printf '%s' "$out" | head -c 120))"; fi
+}
+argv_reject "malformed range" --rows 1x-5
+argv_reject "repeated rows" --rows 1-2 --rows 3-4
+argv_reject "missing rows value" --rows
+argv_reject "equals-shaped rows" --rows=1-2
+argv_reject "reversed range" --rows 5-1
+argv_reject "out-of-bounds range" --rows 1-375
+argv_reject "rows mixed with --only" --rows 1-2 --only G1-1a
+argv_reject "rows mixed with --list" --rows 1-2 --list
+argv_reject "rows mixed with --check-anchors" --rows 1-2 --check-anchors
+argv_reject "unknown argument" --bogus
+
 echo "── ci.yml wiring"
 section="$(awk '/^  test-webplat-mutations:/{f=1} f && !/^  test-webplat-mutations:/ && /^  [a-zA-Z0-9_-]+:/{exit} f{print}' "$CI_YML")"
 if [ -n "$section" ]; then pass "test-webplat-mutations job section extracted"; else fail "test-webplat-mutations job section missing"; fi
@@ -86,16 +105,38 @@ require_line() { # <desc> <exact-or-fixed-text>
 require_line "matrix retains approval battery" 'approval-guard1-mutation'
 require_line "matrix retains destroy battery" 'destroy-ask-mutation'
 require_line "matrix retains home-census battery" 'home-census-mutations'
-require_line "matrix batteries remain one inline list" 'battery: ["approval-guard1-mutation", "destroy-ask-mutation", "home-census-mutations"]'
+require_line "matrix uses include entries for battery/rows coupling" 'include:'
+require_line "approval rows arm 1-148 is matrixed" 'rows: "1-148"'
+require_line "approval rows arm 149-241 is matrixed" 'rows: "149-241"'
+require_line "approval rows arm 242-374 is matrixed" 'rows: "242-374"'
 require_line "checkout preserves full history for merge-base classification" 'fetch-depth: 0'
-if grep -qE '^[[:space:]]+rows:' <<<"$section"; then fail "no rows matrix key is introduced"; else pass "no rows matrix key is introduced"; fi
+require_line "approval job timeout is tightened to twenty-five minutes" 'timeout-minutes: 25'
+require_line "approval battery step timeout is twenty minutes" 'timeout-minutes: 20'
+require_line "rows value reaches the battery through env" 'MATRIX_ROWS: ${{ matrix.rows }}'
+require_line "approval without rows fails closed" 'approval-guard1-mutation matrix child carries no --rows arm'
+require_line "unsplit battery with rows fails closed" 'carries rows=$MATRIX_ROWS; refusing partial coverage'
+require_line "rows array appends only a nonempty arm" 'args+=(--rows "$MATRIX_ROWS")'
+require_line "battery invocation consumes the argv array" 'bash "apps/web-platform/test/${MATRIX_BATTERY}.test.sh" "${args[@]}"'
+if grep -qF 'bash apps/web-platform/test/${{ matrix.battery }}.test.sh' <<<"$section" || grep -qF 'bash apps/web-platform/test/${MATRIX_BATTERY}.test.sh' <<<"$section"; then fail "unquoted direct battery invocation remains"; else pass "battery invocation never string-concatenates rows"; fi
 if python3 - "$CI_YML" >/dev/null <<'PY'
 import sys, yaml
 doc = yaml.safe_load(open(sys.argv[1]))
 matrix = doc["jobs"]["test-webplat-mutations"]["strategy"]["matrix"]
-expected = {"battery": ["approval-guard1-mutation", "destroy-ask-mutation", "home-census-mutations"]}
+expected = {"include": [
+    {"battery": "approval-guard1-mutation", "rows": "1-148"},
+    {"battery": "approval-guard1-mutation", "rows": "149-241"},
+    {"battery": "approval-guard1-mutation", "rows": "242-374"},
+    {"battery": "destroy-ask-mutation"},
+    {"battery": "home-census-mutations"},
+]}
 if matrix != expected:
     raise SystemExit(f"matrix drift: {matrix!r}")
+approval = [e for e in matrix["include"] if e["battery"] == "approval-guard1-mutation"]
+if sorted((int(e["rows"].split("-")[0]), int(e["rows"].split("-")[1])) for e in approval) != [(1, 148), (149, 241), (242, 374)]:
+    raise SystemExit("approval rows arms do not tile 1-374 contiguously")
+unsplit = [e for e in matrix["include"] if e["battery"] != "approval-guard1-mutation"]
+if any("rows" in e for e in unsplit):
+    raise SystemExit("an unsplit battery carries rows")
 steps = doc["jobs"]["test-webplat-mutations"]["steps"]
 names = [s.get("name", "") for s in steps]
 di = names.index("Classify webplat-mutations applicability")
@@ -139,7 +180,7 @@ require_line "run_battery output is emitted" 'echo "run_battery=$RUN_BATTERY" >>
 require_line "git stderr is captured for fallback diagnostics" 'GIT_ERR'
 require_line "explicit uppercase skip notice exists" '::notice::SKIP webplat-mutations: markdown-only diff'
 require_line "explicit uppercase skip summary exists" '**SKIP webplat-mutations: markdown-only diff**'
-require_line "leg-count contract is documented" "the \`test\` aggregator's leg contract is unchanged"
+require_line "leg-count contract is documented" "x1.5+roundup5 rule gives a 20min battery-step"
 
 step_block() { # <step name>
   awk -v name="$1" '
