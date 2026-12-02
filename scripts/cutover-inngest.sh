@@ -1098,7 +1098,7 @@ _archive_call() {
         if [[ "$outcome" != nothing_to_archive && "$restore_ids" =~ ^${uuid_re}(,${uuid_re})*$ ]]; then
           echo "::notice::rollback (only if needed): gh workflow run cutover-inngest.yml --ref main -f op=archive-stale-apps-restore -f restore_app_ids=$restore_ids"
         fi
-        echo "::notice::after the next hourly probe, read: doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 2h --grep SOLEUR_INNGEST_SERVER_PROBE (expect sdk_app_url to list only the public URL and registry_fns unchanged)."
+        echo "::notice::after the next hourly probe, read the SOLEUR_INNGEST_SERVER_PROBE row with scripts/betterstack-query.sh (prd_terraform config; command in the runbook section 'Stale app rows') (expect sdk_app_url to list only the public URL and registry_fns unchanged)."
         ;;
       restore)
         pairs=$(printf '%s' "$BODY" | jq -r '[.restored // [] | .[] | "\(.id)@\(.url) id_match=\(.id_match)"] | join(", ") | gsub("[^A-Za-z0-9@:/._,= -]"; "?") | .[0:400]') || pairs=unparsed

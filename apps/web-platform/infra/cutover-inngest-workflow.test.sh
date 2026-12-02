@@ -4821,7 +4821,7 @@ _g2a_row "#12742 _archive_call: the dry-run sends {hook,mode:dry-run,app_ids:\"\
 _g2a_row "#12742 _archive_call: dry-run 200 prints the ::notice:: (outcome, selected id@url, public function_count, functions_total) and the approve-only-if-it-matches line, exit 0" \
   "$([[ "$DRV_RC" == 0 ]] && _g2a_said "::notice::archive-stale-apps dry-run: outcome=would_archive selected=[$G2A_ID1@$G2A_U1,$G2A_ID2@$G2A_U2] public.function_count=42 functions_total=42" && _g2a_said "Approve the write only if this matches the runbook's expected dry-run output" && echo 1 || echo 0)" "rc=$DRV_RC out=$(head -c 400 <<<"$DRV_TXT")"
 _g2a_drv archive-stale-apps "" 200 0 "{\"mode\":\"apply\",\"outcome\":\"archived\",\"archived\":[{\"id\":\"$G2A_ID1\",\"url\":\"$G2A_U1\"},{\"id\":\"$G2A_ID2\",\"url\":\"$G2A_U2\"}],\"public\":{},\"functions_total_before\":42,\"functions_total_after\":42,\"restore_ids\":\"$G2A_ID1,$G2A_ID2\"}"
-_g2a_ok=0; [[ "$DRV_RC" == 0 ]] && _g2a_said "$G2A_ROLLBACK$G2A_ID1,$G2A_ID2" && _g2a_said 'betterstack-query.sh --since 2h --grep SOLEUR_INNGEST_SERVER_PROBE' && _g2a_ok=1
+_g2a_ok=0; [[ "$DRV_RC" == 0 ]] && _g2a_said "$G2A_ROLLBACK$G2A_ID1,$G2A_ID2" && _g2a_said 'read the SOLEUR_INNGEST_SERVER_PROBE row with scripts/betterstack-query.sh' && _g2a_ok=1
 _g2a_drv archive-stale-apps "" 200 0 '{"mode":"apply","outcome":"nothing_to_archive","archived":[],"public":{},"functions_total_before":42,"functions_total_after":42,"restore_ids":""}'
 [[ "$DRV_RC" == 0 ]] && ! _g2a_said "$G2A_ROLLBACK" || _g2a_ok=0
 _g2a_row "#12742 _archive_call: apply 200 archived prints the rollback line with the archived ids and the next-probe read; nothing_to_archive prints NO rollback line" \
