@@ -105,8 +105,8 @@ bash "${CLAUDE_PLUGIN_ROOT}/skills/kb-search/scripts/kb-semantic-recall.sh" \
   -- "$KEYWORD"
 ```
 
-- When local dependencies or model weights are not yet set up, `--explicit` emits one deduped `kb-semantic: WARN` banner plus one ordered remediation list alongside FTS5 lexical matches.
-- In hosted environments where `kb-semantic-cli.mjs` is absent (`ENOENT`), `--explicit` emits the clean `kb-semantic: WARN — semantic index unavailable (ENOENT)` banner and exits `0` without printing unrunnable local setup commands.
+- When local dependencies or model weights are not yet set up, `--explicit` emits one deduped `kb-semantic: WARN` banner plus one ordered `kb-semantic: setup steps:` block alongside FTS5 lexical matches — display the banner, setup steps, and returned `<path>\t<score>\t<title>` rows verbatim and stop (do not fall through to Phases 1–4).
+- When `kb-semantic-cli.mjs` is absent (`ENOENT`, e.g. hosted environments) or local Node is `< 22.13` (`E_NODE_UNSUPPORTED`), `--explicit` exits `0` with a `WARN` banner and zero result rows: run a scoped lexical Grep/Read fallback matching `--scope` (`learnings` → `knowledge-base/project/learnings/`, `adrs` → `knowledge-base/engineering/architecture/decisions/`, `specs` → `knowledge-base/project/specs/`, `all` → `knowledge-base/`, excluding `archive/`, capped to `--limit`). On `E_NODE_UNSUPPORTED`, show the `WARN` banner above the lexical results; on hosted `ENOENT`, omit the raw `ENOENT` developer-register string and present only the lexical results cleanly without printing unrunnable local setup commands.
 
 **One-time local setup & per-worktree warm-up:**
 
@@ -121,7 +121,7 @@ bash "${CLAUDE_PLUGIN_ROOT}/skills/kb-search/scripts/kb-semantic-recall.sh" --do
 bash "${CLAUDE_PLUGIN_ROOT}/skills/kb-search/scripts/kb-semantic-recall.sh" --index --workspace "$PWD"
 ```
 
-Set `SOLEUR_KB_SEMANTIC_DEBUG=1` to emit a single structured diagnostic line on stderr (omitting raw query text and paths). Display returned `<path>\t<score>\t<title>` rows cleanly and stop (do not fall through to Phases 1–4).
+Set `SOLEUR_KB_SEMANTIC_DEBUG=1` to emit a single structured diagnostic line on stderr (omitting raw query text and paths). When `--explicit` returned `<path>\t<score>\t<title>` rows (hybrid or FTS5-degraded), display them cleanly (preserving any `WARN` banner and setup steps verbatim) and stop without falling through to Phases 1–4.
 
 ### Phase 1: Facet Validation (only if `--tag` or `--category` supplied)
 

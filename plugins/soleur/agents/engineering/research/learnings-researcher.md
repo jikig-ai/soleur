@@ -105,7 +105,7 @@ bash "${CLAUDE_PLUGIN_ROOT}/skills/kb-search/scripts/kb-semantic-recall.sh" \
 - Always quote the query after `--` and keep it to concise topic keywords (no secrets or raw credentials).
 - If Bash is unavailable or denied (non-Bash sandbox), skip silently and rely on Step 0 + Step 3 Grep + Step 3b.
 - If the command exits `0` with empty output (hosted `ENOENT` or unconfigured workstation), continue silently without mentioning semantic recall or setup steps.
-- Never append `|| true`: a non-zero exit indicates a security or integrity fault and must surface. Merge any returned `<path>\t<title>` hits into the Step 4 frontmatter-read candidates.
+- Never append `|| true`: if bash exits `127` with `/skills/kb-search/scripts/kb-semantic-recall.sh: No such file or directory` (`${CLAUDE_PLUGIN_ROOT}` unsubstituted by the harness), skip Step 3a silently without guessing a CWD-relative path; any other non-zero exit from `kb-semantic-recall.sh` indicates a security or integrity fault and must surface. Merge any returned `<path>\t<title>` hits into the Step 4 frontmatter-read candidates.
 
 ### Step 3b: Always Check Required-Reading Patterns
 

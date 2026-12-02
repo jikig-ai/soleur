@@ -16,10 +16,8 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PLUGIN_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-
 MODE="passive"
+PLUGIN_ROOT=""
 WORKSPACE="$PWD"
 MODEL_DIR_FLAG=""
 SCOPE="all"
@@ -131,6 +129,7 @@ case "$LIMIT" in
     exit 2
     ;;
 esac
+LIMIT=$((10#$LIMIT))
 if (( LIMIT < 1 || LIMIT > 50 )); then
   printf 'kb-semantic-recall: --limit out of range (expected 1..50)\n' >&2
   exit 2
@@ -147,12 +146,55 @@ assert_fixture_dir() {
   esac
 }
 
-# Opt-in debug trace (0 forks when unset).
+# Pure-bash 0-fork helper returning via REPLY (bash 3.2-compatible).
+strip_trailing_slashes() {
+  local p="$1"
+  while [[ "$p" == */ && "$p" != "/" ]]; do
+    p="${p%/}"
+  done
+  REPLY="$p"
+}
+
+# Derive PLUGIN_ROOT lazily with 0 forks when invoked via an absolute path without /./ or /../.
+if [[ -z "$PLUGIN_ROOT" ]]; then
+  _src="${BASH_SOURCE[0]}"
+  case "$_src" in
+    /*)
+      _dir="${_src%/*}"
+      case "$_dir" in
+        */./*|*/../*|*/.|*/..)
+          PLUGIN_ROOT="$(cd "$_dir/../../.." && pwd)"
+          ;;
+        /*/*/*/*)
+          PLUGIN_ROOT="${_dir%/*/*/*}"
+          ;;
+        *)
+          PLUGIN_ROOT="$(cd "$_dir/../../.." && pwd)"
+          ;;
+      esac
+      ;;
+    *)
+      _dir="$(cd "$(dirname "$_src")" && pwd)"
+      PLUGIN_ROOT="$(cd "$_dir/../../.." && pwd)"
+      ;;
+  esac
+fi
+
+# Opt-in debug trace (0 forks when unset; uses EPOCHREALTIME on bash 5+ for ms precision).
+now_ms_pure() {
+  if [[ -n "${EPOCHREALTIME:-}" ]]; then
+    local t="${EPOCHREALTIME/./}"
+    REPLY="${t:0:13}"
+  else
+    REPLY="$(date +%s)000"
+  fi
+}
+
 DEBUG_ENABLED=0
 DEBUG_START_MS=0
 if [[ "${SOLEUR_KB_SEMANTIC_DEBUG:-}" == "1" ]]; then
   DEBUG_ENABLED=1
-  DEBUG_START_MS="$(date +%s)000"
+  now_ms_pure; DEBUG_START_MS="$REPLY"
 fi
 
 DEPS_TIER="unchecked"
@@ -163,7 +205,7 @@ emit_debug() {
   local reason="$1"
   if [[ "$DEBUG_ENABLED" -eq 1 ]]; then
     local now_ms elapsed_ms
-    now_ms="$(date +%s)000"
+    now_ms_pure; now_ms="$REPLY"
     elapsed_ms=$(( now_ms - DEBUG_START_MS ))
     if (( elapsed_ms < 0 )); then elapsed_ms=0; fi
     printf 'kb-semantic-debug: mode=%s deps_tier=%s model_dir_source=%s node_version=%s reason=%s elapsed_ms=%s\n' \
@@ -171,20 +213,13 @@ emit_debug() {
   fi
 }
 
-strip_trailing_slashes() {
-  local p="$1"
-  while [[ "$p" == */ && "$p" != "/" ]]; do
-    p="${p%/}"
-  done
-  printf '%s' "$p"
-}
-
-PLUGIN_ROOT="$(strip_trailing_slashes "$PLUGIN_ROOT")"
-WORKSPACE="$(strip_trailing_slashes "$WORKSPACE")"
+strip_trailing_slashes "$PLUGIN_ROOT"; PLUGIN_ROOT="$REPLY"
+strip_trailing_slashes "$WORKSPACE"; WORKSPACE="$REPLY"
 CLI_PATH="$PLUGIN_ROOT/lib/kb-semantic-cli.mjs"
 LIB_DIR="$PLUGIN_ROOT/lib/kb-semantic"
 HYDRATE_SCRIPT="$PLUGIN_ROOT/skills/kb-search/scripts/hydrate-kb-semantic-deps.sh"
 RECALL_SCRIPT="$PLUGIN_ROOT/skills/kb-search/scripts/kb-semantic-recall.sh"
+DEFAULT_MODEL_SUBDIR="Xenova/all-MiniLM-L6-v2"
 
 QUERY=""
 if [[ "${#POSITIONAL[@]}" -gt 0 ]]; then
@@ -195,59 +230,69 @@ QUERY_TRIMMED="$QUERY"
 QUERY_TRIMMED="${QUERY_TRIMMED#"${QUERY_TRIMMED%%[![:space:]]*}"}"
 QUERY_TRIMMED="${QUERY_TRIMMED%"${QUERY_TRIMMED##*[![:space:]]}"}"
 
-# Resolve timeout seam (default 15s = 3x store.mjs busy_timeout=5000, bounded 1..120).
+# Resolve timeout seam (default 15s = 3x store.mjs busy_timeout=5000, bounded 1..120, base-10).
 WATCHDOG_SECS="${SOLEUR_KB_SEMANTIC_TIMEOUT_SECS:-15}"
 case "$WATCHDOG_SECS" in
   ''|*[!0-9]*) WATCHDOG_SECS=15 ;;
 esac
+WATCHDOG_SECS=$((10#$WATCHDOG_SECS))
 if (( WATCHDOG_SECS < 1 || WATCHDOG_SECS > 120 )); then
   WATCHDOG_SECS=15
 fi
 
-# Resolve INSTALL_DIR for hydrated deps (pure bash, 0 forks).
+# Resolve INSTALL_DIR for hydrated deps (pure bash, 0 forks; ignore non-absolute XDG/HOME).
 INSTALL_DIR=""
 INSTALL_DIR_EXPLICIT=0
 if [[ -n "${SOLEUR_KB_SEMANTIC_INSTALL_DIR:-}" ]]; then
-  INSTALL_DIR="$(strip_trailing_slashes "$SOLEUR_KB_SEMANTIC_INSTALL_DIR")"
+  strip_trailing_slashes "$SOLEUR_KB_SEMANTIC_INSTALL_DIR"; INSTALL_DIR="$REPLY"
   INSTALL_DIR_EXPLICIT=1
-elif [[ -n "${XDG_DATA_HOME:-}" ]]; then
-  INSTALL_DIR="$(strip_trailing_slashes "$XDG_DATA_HOME")/soleur-kb-semantic"
-elif [[ -n "${HOME:-}" ]]; then
-  INSTALL_DIR="$(strip_trailing_slashes "$HOME")/.local/share/soleur-kb-semantic"
+elif [[ "${XDG_DATA_HOME:-}" == /* ]]; then
+  strip_trailing_slashes "$XDG_DATA_HOME"
+  INSTALL_DIR="$REPLY/soleur-kb-semantic"
+elif [[ "${HOME:-}" == /* ]]; then
+  strip_trailing_slashes "$HOME"
+  INSTALL_DIR="$REPLY/.local/share/soleur-kb-semantic"
 fi
 
-# Fail loud immediately if hydrated install dir or key children are symlinks.
+# Fail loud immediately if hydrated install dir or any checked dependency component is a symlink.
 if [[ -n "$INSTALL_DIR" ]]; then
-  if [[ -L "$INSTALL_DIR" || -L "$INSTALL_DIR/node_modules" || -L "$INSTALL_DIR/.soleur-package-lock.sha256" ]]; then
+  if [[ -L "$INSTALL_DIR" \
+    || -L "$INSTALL_DIR/node_modules" \
+    || -L "$INSTALL_DIR/.soleur-package-lock.sha256" \
+    || -L "$INSTALL_DIR/node_modules/@huggingface" \
+    || -L "$INSTALL_DIR/node_modules/@huggingface/transformers" \
+    || -L "$INSTALL_DIR/node_modules/@huggingface/transformers/package.json" ]]; then
     printf 'kb-semantic-recall: E_SYMLINK_REFUSED: symbolic link refused in hydrated deps directory\n' >&2
     exit 1
   fi
 fi
 
-# Non-shadowing --model-dir precedence (pure bash, 0 forks).
+# Non-shadowing --model-dir precedence (pure bash, 0 forks; empty XDG models dir does not shadow system weights).
 MODEL_ARGS=()
 EFF_MODEL_DIR=""
 XDG_MODELS=""
-if [[ -n "${XDG_DATA_HOME:-}" ]]; then
-  XDG_MODELS="$(strip_trailing_slashes "$XDG_DATA_HOME")/soleur-kb-semantic/models"
-elif [[ -n "${HOME:-}" ]]; then
-  XDG_MODELS="$(strip_trailing_slashes "$HOME")/.local/share/soleur-kb-semantic/models"
+if [[ "${XDG_DATA_HOME:-}" == /* ]]; then
+  strip_trailing_slashes "$XDG_DATA_HOME"
+  XDG_MODELS="$REPLY/soleur-kb-semantic/models"
+elif [[ "${HOME:-}" == /* ]]; then
+  strip_trailing_slashes "$HOME"
+  XDG_MODELS="$REPLY/.local/share/soleur-kb-semantic/models"
 fi
 
 if [[ -n "$MODEL_DIR_FLAG" ]]; then
-  EFF_MODEL_DIR="$(strip_trailing_slashes "$MODEL_DIR_FLAG")"
+  strip_trailing_slashes "$MODEL_DIR_FLAG"; EFF_MODEL_DIR="$REPLY"
   MODEL_ARGS=("--model-dir" "$EFF_MODEL_DIR")
   MODEL_DIR_SOURCE="flag"
 elif [[ -n "${SOLEUR_KB_SEMANTIC_MODEL_DIR:-}" ]]; then
-  EFF_MODEL_DIR="$(strip_trailing_slashes "$SOLEUR_KB_SEMANTIC_MODEL_DIR")"
+  strip_trailing_slashes "$SOLEUR_KB_SEMANTIC_MODEL_DIR"; EFF_MODEL_DIR="$REPLY"
   MODEL_ARGS=("--model-dir" "$EFF_MODEL_DIR")
   MODEL_DIR_SOURCE="env"
-elif [[ -n "$XDG_MODELS" && ( -L "$XDG_MODELS" || -d "$XDG_MODELS" ) ]]; then
+elif [[ -n "$XDG_MODELS" && ( -L "$XDG_MODELS" || -L "$XDG_MODELS/Xenova" || -L "$XDG_MODELS/$DEFAULT_MODEL_SUBDIR" || -d "$XDG_MODELS/$DEFAULT_MODEL_SUBDIR" ) ]]; then
   EFF_MODEL_DIR="$XDG_MODELS"
   MODEL_ARGS=("--model-dir" "$EFF_MODEL_DIR")
   MODEL_DIR_SOURCE="xdg"
 elif [[ -n "${SOLEUR_KB_SEMANTIC_SYSTEM_MODEL_DIR:-}" ]]; then
-  EFF_MODEL_DIR="$(strip_trailing_slashes "$SOLEUR_KB_SEMANTIC_SYSTEM_MODEL_DIR")"
+  strip_trailing_slashes "$SOLEUR_KB_SEMANTIC_SYSTEM_MODEL_DIR"; EFF_MODEL_DIR="$REPLY"
   MODEL_ARGS=("--model-dir" "$EFF_MODEL_DIR")
   MODEL_DIR_SOURCE="system_seam"
 else
@@ -255,6 +300,13 @@ else
   MODEL_ARGS=()
   MODEL_DIR_SOURCE="system"
 fi
+
+assert_model_dir_not_symlink() {
+  if [[ -L "$EFF_MODEL_DIR" || -L "$EFF_MODEL_DIR/Xenova" || -L "$EFF_MODEL_DIR/$DEFAULT_MODEL_SUBDIR" ]]; then
+    printf 'kb-semantic-recall: E_SYMLINK_REFUSED: symbolic link refused in model directory\n' >&2
+    exit 1
+  fi
+}
 
 check_node_version() {
   if ! command -v node >/dev/null 2>&1; then
@@ -270,10 +322,27 @@ check_node_version() {
   minor="${rest%%.*}"
   case "$major" in ''|*[!0-9]*) return 1 ;; esac
   case "$minor" in ''|*[!0-9]*) return 1 ;; esac
+  major=$((10#$major))
+  minor=$((10#$minor))
   if (( major > 22 )) || (( major == 22 && minor >= 13 )); then
     return 0
   fi
   return 1
+}
+
+require_cli_and_node() {
+  if [[ -L "$CLI_PATH" ]]; then
+    printf 'kb-semantic-recall: E_SYMLINK_REFUSED: symbolic link refused at CLI path\n' >&2
+    exit 1
+  fi
+  if [[ ! -f "$CLI_PATH" ]]; then
+    printf 'kb-semantic-recall: E_CLI_UNAVAILABLE: kb-semantic-cli.mjs not found in plugin root\n' >&2
+    exit 1
+  fi
+  if ! check_node_version; then
+    printf 'kb-semantic-recall: E_NODE_UNSUPPORTED: Node.js >= 22.13 is required\n' >&2
+    exit 1
+  fi
 }
 
 lock_sha() {
@@ -291,33 +360,38 @@ resolve_deps_tier() {
   DEPS_ARGS=()
   DEPS_TIER="missing"
   local lock_file="$LIB_DIR/package-lock.json"
-  local in_repo_pkg="$LIB_DIR/node_modules/@huggingface/transformers/package.json"
+  local in_repo_nm="$LIB_DIR/node_modules"
+  local in_repo_pkg="$in_repo_nm/@huggingface/transformers/package.json"
 
-  if [[ "$INSTALL_DIR_EXPLICIT" -eq 1 ]]; then
-    if [[ -f "$lock_file" && ! -L "$lock_file" && -f "$INSTALL_DIR/.soleur-package-lock.sha256" && ! -L "$INSTALL_DIR/.soleur-package-lock.sha256" && -f "$INSTALL_DIR/node_modules/@huggingface/transformers/package.json" && ! -L "$INSTALL_DIR/node_modules/@huggingface/transformers/package.json" ]]; then
-      local want_sha have_sha
-      want_sha="$(lock_sha "$lock_file" 2>/dev/null || true)"
-      have_sha="$(cat "$INSTALL_DIR/.soleur-package-lock.sha256" 2>/dev/null || true)"
-      if [[ -n "$want_sha" && "$want_sha" == "$have_sha" ]]; then
-        DEPS_TIER="hydrated_override"
-        DEPS_ARGS=("--deps-dir" "$INSTALL_DIR")
-        return 0
-      fi
+  if [[ -L "$lock_file" ]]; then
+    printf 'kb-semantic-recall: E_SYMLINK_REFUSED: symbolic link refused at package-lock.json\n' >&2
+    exit 1
+  fi
+
+  if [[ "$INSTALL_DIR_EXPLICIT" -eq 0 ]]; then
+    if [[ -L "$in_repo_nm" \
+      || -L "$in_repo_nm/@huggingface" \
+      || -L "$in_repo_nm/@huggingface/transformers" \
+      || -L "$in_repo_pkg" ]]; then
+      printf 'kb-semantic-recall: E_SYMLINK_REFUSED: symbolic link refused in plugin node_modules\n' >&2
+      exit 1
     fi
-    return 0
+    if [[ -f "$in_repo_pkg" ]]; then
+      DEPS_TIER="in_repo"
+      return 0
+    fi
   fi
 
-  if [[ -f "$in_repo_pkg" && ! -L "$in_repo_pkg" && ! -L "$LIB_DIR/node_modules" ]]; then
-    DEPS_TIER="in_repo"
-    return 0
-  fi
-
-  if [[ -n "$INSTALL_DIR" && -f "$lock_file" && ! -L "$lock_file" && -f "$INSTALL_DIR/.soleur-package-lock.sha256" && ! -L "$INSTALL_DIR/.soleur-package-lock.sha256" && -f "$INSTALL_DIR/node_modules/@huggingface/transformers/package.json" && ! -L "$INSTALL_DIR/node_modules/@huggingface/transformers/package.json" ]]; then
+  if [[ -n "$INSTALL_DIR" && -f "$lock_file" && -f "$INSTALL_DIR/.soleur-package-lock.sha256" && -f "$INSTALL_DIR/node_modules/@huggingface/transformers/package.json" ]]; then
     local want_sha have_sha
     want_sha="$(lock_sha "$lock_file" 2>/dev/null || true)"
     have_sha="$(cat "$INSTALL_DIR/.soleur-package-lock.sha256" 2>/dev/null || true)"
     if [[ -n "$want_sha" && "$want_sha" == "$have_sha" ]]; then
-      DEPS_TIER="hydrated_xdg"
+      if [[ "$INSTALL_DIR_EXPLICIT" -eq 1 ]]; then
+        DEPS_TIER="hydrated_override"
+      else
+        DEPS_TIER="hydrated_xdg"
+      fi
       DEPS_ARGS=("--deps-dir" "$INSTALL_DIR")
       return 0
     fi
@@ -328,14 +402,22 @@ resolve_deps_tier() {
 run_with_watchdog() {
   local secs="$1"
   shift
+  local start_s="$SECONDS"
+  local rc=0
   if command -v timeout >/dev/null 2>&1; then
-    timeout -- "$secs" "$@"
-    return $?
+    timeout -k 2 -- "$secs" "$@" || rc=$?
+    if [[ "$rc" -eq 137 ]] && (( SECONDS - start_s >= secs )); then
+      return 124
+    fi
+    return "$rc"
   elif command -v gtimeout >/dev/null 2>&1; then
-    gtimeout -- "$secs" "$@"
-    return $?
+    gtimeout -k 2 -- "$secs" "$@" || rc=$?
+    if [[ "$rc" -eq 137 ]] && (( SECONDS - start_s >= secs )); then
+      return 124
+    fi
+    return "$rc"
   elif [[ -x /usr/bin/perl ]]; then
-    /usr/bin/perl -e '
+    /usr/bin/perl -MPOSIX=:sys_wait_h -e '
       my $secs = shift @ARGV;
       my $pid = fork();
       exit 125 unless defined $pid;
@@ -344,16 +426,38 @@ run_with_watchdog() {
         exec { $ARGV[0] } @ARGV;
         exit 127;
       }
+      my $reap_group = sub {
+        kill "TERM", -$pid;
+        kill "TERM", $pid;
+        for (1..10) {
+          return 1 if waitpid($pid, WNOHANG) > 0;
+          select(undef, undef, undef, 0.02);
+        }
+        kill "KILL", -$pid;
+        kill "KILL", $pid;
+        return 0;
+      };
       my $timed_out = 0;
       local $SIG{ALRM} = sub {
         $timed_out = 1;
-        kill "TERM", -$pid;
-        select(undef, undef, undef, 0.2);
-        kill "KILL", -$pid;
+        $reap_group->();
       };
+      for my $pair (["INT", 2], ["TERM", 15], ["HUP", 1]) {
+        my ($sig, $num) = @$pair;
+        $SIG{$sig} = sub {
+          alarm(0);
+          $reap_group->();
+          1 while waitpid($pid, 0) < 0 && $!{EINTR};
+          exit(128 + $num);
+        };
+      }
       alarm($secs);
-      waitpid($pid, 0);
-      my $st = $?;
+      my $st = 0;
+      while (1) {
+        my $r = waitpid($pid, 0);
+        if ($r > 0) { $st = $?; last; }
+        last unless $!{EINTR};
+      }
       alarm(0);
       exit 124 if $timed_out;
       exit(($st & 127) ? 128 + ($st & 127) : ($st >> 8));
@@ -393,23 +497,12 @@ print_remediation() {
 
 # ── Explicit --download-weights pass-through ──
 if [[ "$MODE" == "download-weights" ]]; then
-  if [[ -L "$CLI_PATH" ]]; then
-    printf 'kb-semantic-recall: E_SYMLINK_REFUSED: symbolic link refused at CLI path\n' >&2
-    exit 1
-  fi
-  if [[ ! -f "$CLI_PATH" ]]; then
-    printf 'kb-semantic-recall: E_CLI_UNAVAILABLE: kb-semantic-cli.mjs not found in plugin root\n' >&2
-    exit 1
-  fi
-  if ! check_node_version; then
-    printf 'kb-semantic-recall: E_NODE_UNSUPPORTED: Node.js >= 22.13 is required\n' >&2
-    exit 1
-  fi
+  require_cli_and_node
   DL_MODEL_DIR=""
   if [[ -n "$MODEL_DIR_FLAG" ]]; then
-    DL_MODEL_DIR="$(strip_trailing_slashes "$MODEL_DIR_FLAG")"
+    strip_trailing_slashes "$MODEL_DIR_FLAG"; DL_MODEL_DIR="$REPLY"
   elif [[ -n "${SOLEUR_KB_SEMANTIC_MODEL_DIR:-}" ]]; then
-    DL_MODEL_DIR="$(strip_trailing_slashes "$SOLEUR_KB_SEMANTIC_MODEL_DIR")"
+    strip_trailing_slashes "$SOLEUR_KB_SEMANTIC_MODEL_DIR"; DL_MODEL_DIR="$REPLY"
   elif [[ -n "$XDG_MODELS" ]]; then
     DL_MODEL_DIR="$XDG_MODELS"
   else
@@ -421,26 +514,13 @@ fi
 
 # ── Explicit --index pass-through ──
 if [[ "$MODE" == "index" ]]; then
-  if [[ -L "$CLI_PATH" ]]; then
-    printf 'kb-semantic-recall: E_SYMLINK_REFUSED: symbolic link refused at CLI path\n' >&2
-    exit 1
-  fi
-  if [[ ! -f "$CLI_PATH" ]]; then
-    printf 'kb-semantic-recall: E_CLI_UNAVAILABLE: kb-semantic-cli.mjs not found in plugin root\n' >&2
-    exit 1
-  fi
-  if ! check_node_version; then
-    printf 'kb-semantic-recall: E_NODE_UNSUPPORTED: Node.js >= 22.13 is required\n' >&2
-    exit 1
-  fi
+  require_cli_and_node
+  assert_model_dir_not_symlink
   resolve_deps_tier
-  if [[ "$DEPS_TIER" == "missing" || ! -d "$EFF_MODEL_DIR/Xenova/all-MiniLM-L6-v2" ]]; then
+  if [[ "$DEPS_TIER" == "missing" || ! -d "$EFF_MODEL_DIR/$DEFAULT_MODEL_SUBDIR" ]]; then
     printf 'kb-semantic-recall: semantic runtime dependencies or model weights are missing\n' >&2
     print_remediation >&2
     exit 1
-  fi
-  if [[ ! -f "$WORKSPACE/.soleur/cache/kb-semantic/index.sqlite" ]]; then
-    printf 'kb-semantic: building local semantic index for this workspace (first run may take a few minutes)...\n' >&2
   fi
   exec node --no-warnings=ExperimentalWarning "$CLI_PATH" index --strict-semantic \
     --workspace "$WORKSPACE" --scope "$SCOPE" \
@@ -469,52 +549,39 @@ if [[ "$MODE" == "explicit" ]]; then
   fi
 
   resolve_deps_tier
-  weights_present=0
-  if [[ -d "$EFF_MODEL_DIR/Xenova/all-MiniLM-L6-v2" && ! -L "$EFF_MODEL_DIR" && ! -L "$EFF_MODEL_DIR/Xenova" && ! -L "$EFF_MODEL_DIR/Xenova/all-MiniLM-L6-v2" ]]; then
-    weights_present=1
-  fi
-  if [[ "$DEPS_TIER" != "missing" && "$weights_present" -eq 1 && ! -f "$WORKSPACE/.soleur/cache/kb-semantic/index.sqlite" ]]; then
-    printf 'kb-semantic: building local semantic index for this workspace (first run may take a few minutes)...\n' >&2
+  make_scratch_dir || exit 1
+  # When DEPS_TIER is missing, pass a guaranteed-absent --deps-dir so explicit
+  # SOLEUR_KB_SEMANTIC_INSTALL_DIR overrides never silently fall back to in-repo node_modules.
+  if [[ "$DEPS_TIER" == "missing" ]]; then
+    DEPS_ARGS=("--deps-dir" "$SCRATCH_DIR/missing-deps")
   fi
 
-  make_scratch_dir || exit 1
   out_file="$SCRATCH_DIR/out.txt"
-  err_file="$SCRATCH_DIR/err.txt"
   cli_rc=0
+  # Leave stderr unredirected so cold-build warm-up progress notices stream immediately.
   node --no-warnings=ExperimentalWarning "$CLI_PATH" query \
     --workspace "$WORKSPACE" --scope "$SCOPE" --limit "$LIMIT" \
     "${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"}" "${DEPS_ARGS[@]+"${DEPS_ARGS[@]}"}" \
-    -- "$QUERY_TRIMMED" >"$out_file" 2>"$err_file" || cli_rc=$?
+    -- "$QUERY_TRIMMED" >"$out_file" || cli_rc=$?
 
   if [[ "$cli_rc" -ne 0 ]]; then
     emit_debug "explicit_cli_error"
-    cat "$err_file" >&2
     exit "$cli_rc"
   fi
 
-  # Deduplicate WARN lines and print one ordered remediation block when degraded on missing deps/weights.
-  need_remediation=0
-  if grep -qE '^kb-semantic: WARN .*\((E_OFFLINE_MODEL_MISSING|ERR_MODULE_NOT_FOUND)\)' "$out_file"; then
-    need_remediation=1
-  fi
-  awk '
+  # Single-pass awk: deduplicate WARN lines and inject one ordered remediation block when degraded on missing deps/weights.
+  KB_REM="$(print_remediation)" awk '
     /^kb-semantic: WARN/ {
+      if ($0 ~ /\((E_OFFLINE_MODEL_MISSING|ERR_MODULE_NOT_FOUND)\)/) need_rem = 1
       if (!seen[$0]++) print
       next
     }
     { body[++n] = $0 }
     END {
+      if (need_rem) printf "%s\n", ENVIRON["KB_REM"]
       for (i = 1; i <= n; i++) print body[i]
     }
-  ' "$out_file" > "$SCRATCH_DIR/dedup.txt"
-
-  if [[ "$need_remediation" -eq 1 ]]; then
-    grep '^kb-semantic: WARN' "$SCRATCH_DIR/dedup.txt" || true
-    print_remediation
-    grep -v '^kb-semantic: WARN' "$SCRATCH_DIR/dedup.txt" || true
-  else
-    cat "$SCRATCH_DIR/dedup.txt"
-  fi
+  ' "$out_file"
   emit_debug "explicit_ok"
   exit 0
 fi
@@ -551,11 +618,8 @@ if [[ -e "$WORKSPACE/.soleur" && ! -w "$WORKSPACE/.soleur" ]]; then
 fi
 
 # 4. Pure-bash EFF_MODEL_DIR check (-L BEFORE -e/-d so dangling symlinks never bypass).
-if [[ -L "$EFF_MODEL_DIR" || -L "$EFF_MODEL_DIR/Xenova" || -L "$EFF_MODEL_DIR/Xenova/all-MiniLM-L6-v2" ]]; then
-  printf 'kb-semantic-recall: E_SYMLINK_REFUSED: symbolic link refused in model directory\n' >&2
-  exit 1
-fi
-if [[ ! -d "$EFF_MODEL_DIR/Xenova/all-MiniLM-L6-v2" ]]; then
+assert_model_dir_not_symlink
+if [[ ! -d "$EFF_MODEL_DIR/$DEFAULT_MODEL_SUBDIR" ]]; then
   emit_debug "weights_missing"
   exit 0
 fi
@@ -586,7 +650,8 @@ if [[ "$DEPS_TIER" == "missing" ]]; then
     emit_debug "verify_timeout"
     exit 0
   fi
-  if grep -q 'E_OFFLINE_MODEL_MISSING' "$err_file" && ! grep -qE '(E_WEIGHT_SHA256_MISMATCH|E_SYMLINK_REFUSED|E_UNEXPECTED_MODEL_FILE|E_NOT_REGULAR_FILE|E_INVALID_MODEL_DIR)' "$err_file"; then
+  if grep -qE '^kb-semantic-cli: E_OFFLINE_MODEL_MISSING:' "$err_file" \
+    && ! grep -qE '(E_WEIGHT_SHA256_MISMATCH|E_SYMLINK_REFUSED|E_UNEXPECTED_MODEL_FILE|E_NOT_REGULAR_FILE|E_INVALID_MODEL_DIR|E_INTERNAL)' "$err_file"; then
     emit_debug "verify_weights_missing"
     exit 0
   fi
@@ -609,14 +674,14 @@ if [[ "$q_rc" -eq 0 ]]; then
   exit 0
 fi
 
-# Closed passive degradable allowlist: timeout (124|142) or explicit allowlisted error codes ONLY.
+# Closed passive degradable allowlist: timeout (124|142) or anchored CLI allowlisted error codes ONLY.
 if [[ "$q_rc" -eq 124 || "$q_rc" -eq 142 ]]; then
   emit_debug "passive_timeout"
   exit 0
 fi
 
-if grep -qE '(E_OFFLINE_MODEL_MISSING|ERR_MODULE_NOT_FOUND|E_SQLITE_BUSY|E_READONLY_WORKSPACE)' "$err_file" \
-  && ! grep -qE '(E_WEIGHT_SHA256_MISMATCH|E_SYMLINK_REFUSED|E_UNEXPECTED_MODEL_FILE|E_GITIGNORE_UNCOVERED|E_OUTSIDE_WORKSPACE|E_INVALID_WORKSPACE_ROOT|E_INVALID_DEPS_MANIFEST|E_INVALID_DEPS_DIR|SQLITE_CORRUPT|SQLITE_NOTADB|malformed)' "$err_file"; then
+if grep -qE '^kb-semantic-cli: (E_OFFLINE_MODEL_MISSING|ERR_MODULE_NOT_FOUND|E_SQLITE_BUSY|E_READONLY_WORKSPACE):' "$err_file" \
+  && ! grep -qE '(E_WEIGHT_SHA256_MISMATCH|E_SYMLINK_REFUSED|E_UNEXPECTED_MODEL_FILE|E_NOT_REGULAR_FILE|E_INVALID_MODEL_DIR|E_GITIGNORE_UNCOVERED|E_OUTSIDE_WORKSPACE|E_INVALID_WORKSPACE_ROOT|E_INVALID_DEPS_MANIFEST|E_INVALID_DEPS_DIR|E_EMBEDDER_FAILED|E_INTERNAL|SQLITE_CORRUPT|SQLITE_NOTADB|malformed)' "$err_file"; then
   emit_debug "passive_allowlist_degrade"
   exit 0
 fi

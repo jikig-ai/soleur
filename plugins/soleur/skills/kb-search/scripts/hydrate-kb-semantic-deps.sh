@@ -70,7 +70,7 @@ strip_trailing_slashes() {
   while [[ "$p" == */ && "$p" != "/" ]]; do
     p="${p%/}"
   done
-  printf '%s' "$p"
+  REPLY="$p"
 }
 
 check_node_version() {
@@ -83,6 +83,8 @@ check_node_version() {
   minor="${rest%%.*}"
   case "$major" in ''|*[!0-9]*) return 1 ;; esac
   case "$minor" in ''|*[!0-9]*) return 1 ;; esac
+  major=$((10#$major))
+  minor=$((10#$minor))
   if (( major > 22 )) || (( major == 22 && minor >= 13 )); then
     return 0
   fi
@@ -113,7 +115,14 @@ if ! check_node_version; then
   exit 2
 fi
 
-PLUGIN_ROOT="$(strip_trailing_slashes "$PLUGIN_ROOT")"
+strip_trailing_slashes "$PLUGIN_ROOT"; PLUGIN_ROOT="$REPLY"
+refuse_symlink "$PLUGIN_ROOT"
+if [[ ! -d "$PLUGIN_ROOT" ]]; then
+  printf 'hydrate-kb-semantic-deps: plugin root directory not found\n' >&2
+  exit 1
+fi
+PLUGIN_ROOT="$(cd "$PLUGIN_ROOT" && pwd)"
+strip_trailing_slashes "$PLUGIN_ROOT"; PLUGIN_ROOT="$REPLY"
 LIB_DIR="$PLUGIN_ROOT/lib/kb-semantic"
 
 # Validate source manifests as non-symlink regular files.
@@ -141,7 +150,8 @@ elif [[ -n "${XDG_DATA_HOME:-}" ]]; then
       exit 2
       ;;
   esac
-  INSTALL_DIR="$(strip_trailing_slashes "$XDG_DATA_HOME")/soleur-kb-semantic"
+  strip_trailing_slashes "$XDG_DATA_HOME"
+  INSTALL_DIR="$REPLY/soleur-kb-semantic"
 elif [[ -n "${HOME:-}" ]]; then
   case "$HOME" in
     /*) ;;
@@ -150,20 +160,15 @@ elif [[ -n "${HOME:-}" ]]; then
       exit 2
       ;;
   esac
-  INSTALL_DIR="$(strip_trailing_slashes "$HOME")/.local/share/soleur-kb-semantic"
+  strip_trailing_slashes "$HOME"
+  INSTALL_DIR="$REPLY/.local/share/soleur-kb-semantic"
 else
   printf 'hydrate-kb-semantic-deps: cannot resolve install dir (set SOLEUR_KB_SEMANTIC_INSTALL_DIR, XDG_DATA_HOME, or HOME)\n' >&2
   exit 2
 fi
 
-INSTALL_DIR="$(strip_trailing_slashes "$INSTALL_DIR")"
+strip_trailing_slashes "$INSTALL_DIR"; INSTALL_DIR="$REPLY"
 assert_fixture_dir "$INSTALL_DIR"
-case "$INSTALL_DIR" in
-  ../*|..)
-    printf 'hydrate-kb-semantic-deps: install dir contains ..; refusing\n' >&2
-    exit 2
-    ;;
-esac
 
 want_sha="$(lock_sha "$LIB_DIR/package-lock.json")" || exit 2
 if [[ -z "$want_sha" ]]; then
@@ -176,6 +181,7 @@ NM_OLD="$INSTALL_DIR/.node_modules.old"
 LOCK_STAMP="$INSTALL_DIR/.soleur-package-lock.sha256"
 STAMP_OLD="$INSTALL_DIR/.soleur-package-lock.sha256.old"
 LOCK_DIR="$INSTALL_DIR/.hydrate.lock.d"
+EVICT_LOCK="$INSTALL_DIR/.hydrate.evict.lock.d"
 
 # Check -L BEFORE -e/-d/-f on install dir and all direct children.
 refuse_symlink "$INSTALL_DIR"
@@ -184,16 +190,22 @@ refuse_symlink "$NM_OLD"
 refuse_symlink "$LOCK_STAMP"
 refuse_symlink "$STAMP_OLD"
 refuse_symlink "$LOCK_DIR"
+refuse_symlink "$EVICT_LOCK"
 
-if [[ "$CHECK_ONLY" -eq 1 ]]; then
+is_hydrated_current() {
   refuse_symlink "$NM/@huggingface"
   refuse_symlink "$NM/@huggingface/transformers"
   refuse_symlink "$NM/@huggingface/transformers/package.json"
   if [[ ! -d "$NM" || ! -f "$NM/@huggingface/transformers/package.json" || ! -f "$LOCK_STAMP" ]]; then
-    exit 1
+    return 1
   fi
+  local have_sha=""
   have_sha="$(cat "$LOCK_STAMP" 2>/dev/null || true)"
-  if [[ "$have_sha" == "$want_sha" ]]; then
+  [[ "$have_sha" == "$want_sha" ]]
+}
+
+if [[ "$CHECK_ONLY" -eq 1 ]]; then
+  if is_hydrated_current; then
     exit 0
   fi
   exit 1
@@ -219,6 +231,7 @@ fi
 STAGE=""
 STAMP_TMP=""
 LOCK_OWNED=0
+EVICT_OWNED=0
 
 # shellcheck disable=SC2329
 cleanup() {
@@ -230,6 +243,10 @@ cleanup() {
   if [[ -n "${STAGE:-}" && -e "$STAGE" && ! -L "$STAGE" ]]; then
     assert_fixture_dir "$STAGE"
     rm -rf -- "$STAGE" 2>/dev/null || true
+  fi
+  if [[ "${EVICT_OWNED:-0}" -eq 1 && -d "$EVICT_LOCK" && ! -L "$EVICT_LOCK" ]]; then
+    assert_fixture_dir "$EVICT_LOCK"
+    rm -rf -- "$EVICT_LOCK" 2>/dev/null || true
   fi
   if [[ "${LOCK_OWNED:-0}" -eq 1 && -d "$LOCK_DIR" && ! -L "$LOCK_DIR" ]]; then
     local cur_pid=""
@@ -250,13 +267,12 @@ trap 'cleanup; trap - HUP; kill -HUP $$' HUP
 
 file_mtime_epoch() {
   local target="$1"
-  if stat -c '%Y' "$target" >/dev/null 2>&1; then
-    stat -c '%Y' "$target"
-  elif stat -f '%m' "$target" >/dev/null 2>&1; then
-    stat -f '%m' "$target"
-  else
-    printf '0'
-  fi
+  local out=""
+  out="$(stat -c '%Y' -- "$target" 2>/dev/null || stat -f '%m' -- "$target" 2>/dev/null || true)"
+  case "$out" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  printf '%s' "$((10#$out))"
 }
 
 pid_is_dead() {
@@ -277,11 +293,8 @@ pid_is_dead() {
   return 0
 }
 
-acquire_lock() {
-  assert_fixture_dir "$INSTALL_DIR"
+try_claim_lock() {
   assert_fixture_dir "$LOCK_DIR"
-  refuse_symlink "$LOCK_DIR"
-
   if (umask 077; mkdir -m 0700 "$LOCK_DIR" 2>/dev/null); then
     local tmp_pid="$LOCK_DIR/pid.$$"
     assert_fixture_dir "$tmp_pid"
@@ -290,49 +303,93 @@ acquire_lock() {
     LOCK_OWNED=1
     return 0
   fi
+  return 1
+}
 
-  # Lock directory already exists; check staleness (ESRCH or age > 1800s; <30s grace if pid empty).
+lock_dir_is_stale() {
+  refuse_symlink "$LOCK_DIR"
+  [[ -d "$LOCK_DIR" ]] || return 1
+  local now mtime age holder_pid
+  now="$(date +%s)"
+  mtime="$(file_mtime_epoch "$LOCK_DIR")" || return 1
+  age=$(( now - mtime ))
+  holder_pid=""
+  if [[ -f "$LOCK_DIR/pid" && ! -L "$LOCK_DIR/pid" ]]; then
+    holder_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+  fi
+  if [[ -n "$holder_pid" ]]; then
+    if pid_is_dead "$holder_pid" || (( age > 1800 )); then
+      return 0
+    fi
+  else
+    # Grace period while another process writes pid.$$ -> pid.
+    if (( age >= 30 )); then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+acquire_lock() {
+  assert_fixture_dir "$INSTALL_DIR"
+  assert_fixture_dir "$LOCK_DIR"
+  assert_fixture_dir "$EVICT_LOCK"
+  refuse_symlink "$LOCK_DIR"
+  refuse_symlink "$EVICT_LOCK"
+
+  if try_claim_lock; then
+    return 0
+  fi
+
   refuse_symlink "$LOCK_DIR"
   if [[ ! -d "$LOCK_DIR" ]]; then
     printf 'hydrate-kb-semantic-deps: lock path is not a directory\n' >&2
     exit 2
   fi
 
-  local now mtime age holder_pid stale
-  now="$(date +%s)"
-  mtime="$(file_mtime_epoch "$LOCK_DIR")"
-  age=$(( now - mtime ))
-  holder_pid=""
-  if [[ -f "$LOCK_DIR/pid" && ! -L "$LOCK_DIR/pid" ]]; then
-    holder_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
-  fi
+  # Serialize stale-lock reclamation behind a short-lived eviction mutex and re-verify
+  # staleness inside it so concurrent contenders can never evict a freshly-acquired live lock.
+  if lock_dir_is_stale; then
+    if ! (umask 077; mkdir -m 0700 "$EVICT_LOCK" 2>/dev/null); then
+      # Reclaim an abandoned eviction mutex only after 30s.
+      local ev_now ev_mtime
+      ev_now="$(date +%s)"
+      if [[ -d "$EVICT_LOCK" && ! -L "$EVICT_LOCK" ]] && ev_mtime="$(file_mtime_epoch "$EVICT_LOCK")" && (( ev_now - ev_mtime >= 30 )); then
+        local stale_ev="$INSTALL_DIR/.hydrate.evict.stale.$$.${RANDOM:-0}"
+        assert_fixture_dir "$stale_ev"
+        if mv -- "$EVICT_LOCK" "$stale_ev" 2>/dev/null; then
+          rm -rf -- "$stale_ev" 2>/dev/null || true
+        fi
+        if ! (umask 077; mkdir -m 0700 "$EVICT_LOCK" 2>/dev/null); then
+          printf 'hydrate-kb-semantic-deps: another hydration is currently in progress (%s)\n' "$LOCK_DIR" >&2
+          exit 2
+        fi
+      else
+        printf 'hydrate-kb-semantic-deps: another hydration is currently in progress (%s)\n' "$LOCK_DIR" >&2
+        exit 2
+      fi
+    fi
+    EVICT_OWNED=1
 
-  stale=0
-  if [[ -n "$holder_pid" ]]; then
-    if pid_is_dead "$holder_pid"; then
-      stale=1
-    elif (( age > 1800 )); then
-      stale=1
+    local acquired=0
+    if [[ ! -e "$LOCK_DIR" ]]; then
+      if try_claim_lock; then
+        acquired=1
+      fi
+    elif lock_dir_is_stale; then
+      local stale_lock="$INSTALL_DIR/.hydrate.lock.stale.$$.${RANDOM:-0}"
+      assert_fixture_dir "$stale_lock"
+      if mv -- "$LOCK_DIR" "$stale_lock" 2>/dev/null; then
+        rm -rf -- "$stale_lock" 2>/dev/null || true
+      fi
+      if try_claim_lock; then
+        acquired=1
+      fi
     fi
-  else
-    # Grace period while another process writes pid.$$ -> pid.
-    if (( age >= 30 )); then
-      stale=1
-    fi
-  fi
 
-  if [[ "$stale" -eq 1 ]]; then
-    local stale_lock="$INSTALL_DIR/.hydrate.lock.stale.$$.${RANDOM:-0}"
-    assert_fixture_dir "$stale_lock"
-    if mv -- "$LOCK_DIR" "$stale_lock" 2>/dev/null; then
-      rm -rf -- "$stale_lock" 2>/dev/null || true
-    fi
-    if (umask 077; mkdir -m 0700 "$LOCK_DIR" 2>/dev/null); then
-      local tmp_pid="$LOCK_DIR/pid.$$"
-      assert_fixture_dir "$tmp_pid"
-      printf '%s\n' "$$" > "$tmp_pid"
-      mv -f -- "$tmp_pid" "$LOCK_DIR/pid"
-      LOCK_OWNED=1
+    rm -rf -- "$EVICT_LOCK" 2>/dev/null || true
+    EVICT_OWNED=0
+    if [[ "$acquired" -eq 1 ]]; then
       return 0
     fi
   fi
@@ -359,21 +416,37 @@ recover_and_sweep() {
     if [[ ! -e "$LOCK_STAMP" && -f "$STAMP_OLD" ]]; then
       mv -- "$STAMP_OLD" "$LOCK_STAMP"
     fi
-  # Recovery 2: interrupted after swap completed but before old backup cleanup.
+  # Recovery 2: interrupted after V2 swapped into NM before old backups were removed.
+  # Always remove STAMP_OLD BEFORE NM_OLD so STAMP_OLD without NM_OLD unambiguously means V1.
   elif [[ -d "$NM" && -d "$NM_OLD" ]]; then
-    rm -rf -- "$NM_OLD"
     if [[ -f "$STAMP_OLD" && ! -L "$STAMP_OLD" ]]; then
       rm -f -- "$STAMP_OLD"
     fi
+    rm -rf -- "$NM_OLD"
+  # Recovery 3: interrupted between mv LOCK_STAMP -> STAMP_OLD and mv NM -> NM_OLD (NM is still V1).
+  elif [[ -d "$NM" && ! -e "$NM_OLD" && ! -e "$LOCK_STAMP" && -f "$STAMP_OLD" ]]; then
+    mv -- "$STAMP_OLD" "$LOCK_STAMP"
   fi
 
-  # Sweep orphan non-symlink .stage.* directories under lock.
-  local d
-  for d in "$INSTALL_DIR"/.stage.*; do
-    [[ -e "$d" ]] || continue
-    if [[ ! -L "$d" && -d "$d" ]]; then
-      assert_fixture_dir "$d"
-      rm -rf -- "$d"
+  # Remove any leftover STAMP_OLD when NM is absent or LOCK_STAMP is already present.
+  if [[ -f "$STAMP_OLD" && ! -L "$STAMP_OLD" && ( ! -e "$NM" || -f "$LOCK_STAMP" ) ]]; then
+    rm -f -- "$STAMP_OLD"
+  fi
+
+  # Sweep orphan non-symlink .stage.* dirs and .stamp.* files under lock.
+  local entry
+  for entry in "$INSTALL_DIR"/.stage.*; do
+    [[ -e "$entry" ]] || continue
+    if [[ ! -L "$entry" && -d "$entry" ]]; then
+      assert_fixture_dir "$entry"
+      rm -rf -- "$entry"
+    fi
+  done
+  for entry in "$INSTALL_DIR"/.stamp.*; do
+    [[ -e "$entry" ]] || continue
+    if [[ ! -L "$entry" && -f "$entry" ]]; then
+      assert_fixture_dir "$entry"
+      rm -f -- "$entry"
     fi
   done
 }
@@ -400,12 +473,12 @@ run_staged_install() {
   local npm_rc=0
   local npm_out=""
   npm_out="$(
-    # Scrub all case-insensitive npm_config_*, npm_token, node_auth_token, node_options, npm_lifecycle_*.
+    # Scrub all case-insensitive npm/node runtime override variables under LC_ALL=C (locale-safe).
     while IFS= read -r varname; do
       [[ -n "$varname" ]] || continue
-      lower="$(printf '%s' "$varname" | tr '[:upper:]' '[:lower:]')"
+      lower="$(printf '%s' "$varname" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
       case "$lower" in
-        npm_config_*|npm_token|node_auth_token|node_options|npm_lifecycle_*)
+        npm_config_*|npm_token|node_auth_token|node_options|npm_lifecycle_*|node_tls_reject_unauthorized|node_path)
           unset "$varname" || true
           ;;
       esac
@@ -413,6 +486,8 @@ run_staged_install() {
 
     export NPM_CONFIG_USERCONFIG=/dev/null
     export NPM_CONFIG_GLOBALCONFIG=/dev/null
+    export NPM_CONFIG_REGISTRY=https://registry.npmjs.org/
+    export NPM_CONFIG_STRICT_SSL=true
     export NPM_CONFIG_IGNORE_SCRIPTS=true
     export NPM_CONFIG_AUDIT=false
     export NPM_CONFIG_FUND=false
@@ -426,13 +501,29 @@ run_staged_install() {
     npm ci --ignore-scripts --no-audit --no-fund --silent 2>&1
   )" || npm_rc=$?
 
-  if [[ "$npm_rc" -ne 0 ]] || [[ -L "$STAGE/node_modules" ]] || [[ ! -d "$STAGE/node_modules" ]] || [[ -L "$STAGE/node_modules/@huggingface/transformers/package.json" ]] || [[ ! -f "$STAGE/node_modules/@huggingface/transformers/package.json" ]]; then
+  if [[ "$npm_rc" -ne 0 ]] \
+    || [[ -L "$STAGE/node_modules" ]] \
+    || [[ ! -d "$STAGE/node_modules" ]] \
+    || [[ -L "$STAGE/node_modules/@huggingface" ]] \
+    || [[ -L "$STAGE/node_modules/@huggingface/transformers" ]] \
+    || [[ -L "$STAGE/node_modules/@huggingface/transformers/package.json" ]] \
+    || [[ ! -f "$STAGE/node_modules/@huggingface/transformers/package.json" ]]; then
     if [[ -n "$npm_out" ]]; then
       printf '%s\n' "$npm_out" | tail -n 10 >&2
     fi
     printf 'hydrate-kb-semantic-deps: npm ci failed (exit %s); prior node_modules and stamp left unchanged\n' "$npm_rc" >&2
     exit 3
   fi
+
+  # Pre-create the new stamp file BEFORE mutating prior NM / LOCK_STAMP so ENOSPC
+  # aborts cleanly before V1 is touched.
+  STAMP_TMP="$(mktemp "$INSTALL_DIR/.stamp.XXXXXXXX")" || {
+    printf 'hydrate-kb-semantic-deps: failed to create temp stamp file\n' >&2
+    exit 2
+  }
+  assert_fixture_dir "$STAMP_TMP"
+  printf '%s\n' "$want_sha" > "$STAMP_TMP"
+  chmod 0644 "$STAMP_TMP"
 
   # Atomic swap preserving V1 node_modules + V1 stamp on swap failure.
   refuse_symlink "$NM"
@@ -442,12 +533,14 @@ run_staged_install() {
 
   local had_stamp=0
   local had_nm=0
-  if [[ -f "$LOCK_STAMP" ]]; then
+  if [[ -d "$NM" && -f "$LOCK_STAMP" ]]; then
     mv -- "$LOCK_STAMP" "$STAMP_OLD" || {
       printf 'hydrate-kb-semantic-deps: failed to stage prior stamp backup\n' >&2
       exit 2
     }
     had_stamp=1
+  elif [[ ! -e "$NM" && -f "$LOCK_STAMP" ]]; then
+    rm -f -- "$LOCK_STAMP"
   fi
 
   if [[ -e "$NM" ]]; then
@@ -472,23 +565,15 @@ run_staged_install() {
     exit 2
   fi
 
-  if [[ -e "$NM_OLD" && ! -L "$NM_OLD" ]]; then
-    rm -rf -- "$NM_OLD"
-  fi
+  # Commit strictly in order: remove STAMP_OLD -> atomically publish LOCK_STAMP -> remove NM_OLD.
   if [[ -f "$STAMP_OLD" && ! -L "$STAMP_OLD" ]]; then
     rm -f -- "$STAMP_OLD"
   fi
-
-  # Write lockfile SHA256 stamp atomically LAST.
-  STAMP_TMP="$(mktemp "$INSTALL_DIR/.stamp.XXXXXXXX")" || {
-    printf 'hydrate-kb-semantic-deps: failed to create temp stamp file\n' >&2
-    exit 2
-  }
-  assert_fixture_dir "$STAMP_TMP"
-  printf '%s\n' "$want_sha" > "$STAMP_TMP"
-  chmod 0644 "$STAMP_TMP"
   mv -f -- "$STAMP_TMP" "$LOCK_STAMP"
   STAMP_TMP=""
+  if [[ -e "$NM_OLD" && ! -L "$NM_OLD" ]]; then
+    rm -rf -- "$NM_OLD"
+  fi
 
   rm -rf -- "$STAGE"
   STAGE=""
@@ -498,14 +583,8 @@ acquire_lock
 recover_and_sweep
 
 # Up-to-date check under lock after recovery & orphan sweep.
-refuse_symlink "$NM/@huggingface"
-refuse_symlink "$NM/@huggingface/transformers"
-refuse_symlink "$NM/@huggingface/transformers/package.json"
-if [[ -d "$NM" && -f "$NM/@huggingface/transformers/package.json" && -f "$LOCK_STAMP" ]]; then
-  have_sha="$(cat "$LOCK_STAMP" 2>/dev/null || true)"
-  if [[ "$have_sha" == "$want_sha" ]]; then
-    exit 0
-  fi
+if is_hydrated_current; then
+  exit 0
 fi
 
 run_staged_install
