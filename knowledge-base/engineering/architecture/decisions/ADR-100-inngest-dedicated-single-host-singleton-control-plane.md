@@ -2039,16 +2039,16 @@ public-sdk_url replace.
   `apps/web-platform/infra/inngest-archive-stale-apps.sh` calls `deleteApp(id)` (a soft delete: `archived_at` is set) on
   exactly those two URLs, after one complete read and every precondition passing, and re-reads to verify. The op runs in the
   `inngest-cutover` environment (reviewer-gated); `op=archive-stale-apps-dry-run` is the ungated read that precedes it.
-- **Restore.** Through `op=archive-stale-apps-restore` (same gate): `createApp(url)` for the ids the archive run printed,
-  limited to the two stale URLs. Inngest derives the id from the URL, so the same id is expected back (measured on v1.45.1 and v1.53.0); a different id is reported as a warning, not a failure. It cannot restore the public
-  row; a lost public row is fixed by the SDK re-sync.
+- **No restore op.** The op is forward-only (CTO ruling, 2026-12-02). The archived rows are inert: the predicates and the
+  re-read prove they owned no function and the public row did not move. Recovery is the dry-run, then apply; a lost public
+  row is fixed by the SDK re-sync (the next web deploy, or the runbook's `PUT` re-sync).
 - **Forbidden.** `deleteAppByName` deletes the first row whose name matches; every placeholder is named `""`, so it can hit the
   wrong row. No code calls it.
 - **Known re-appearance path.** `inngest-bootstrap.sh` defaults `SDK_URL` to the loopback URL; a boot without the rendered
   `sdk_url` would un-archive the localhost row (#13371).
 
 This records the shipped mechanism, not a run: the archive itself happens on the owner's go. The contract (preconditions,
-reasons, verification, rollback) is in the runbook's "Stale app rows: `op=archive-stale-apps` (#12742)" section of
+reasons, verification, recovery) is in the runbook's "Stale app rows: `op=archive-stale-apps` (#12742)" section of
 `knowledge-base/engineering/operations/runbooks/inngest-server.md`, and the rulings are in
 `knowledge-base/project/plans/2026-12-02-feat-inngest-archive-stale-apps-op-plan.md` ("Technical Rulings"). No new ADR: this
 extends Decision 1's control plane, it does not reverse it.

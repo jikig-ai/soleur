@@ -11,8 +11,7 @@
 #   op=doublefire-probe    → GET  /hooks/inngest-doublefire-probe     (read-only: has 10.0.1.40 actually EXECUTED cron runs?) (#6617)
 #   op=quiesce-web / execute / verify / rollback / resume → the remaining cutover-lifecycle verbs (see below)
 #   op=archive-stale-apps-dry-run → POST /hooks/inngest-archive-stale-apps (mode=dry-run; read-only: lists the stale app rows it would archive) (#12742)
-#   op=archive-stale-apps         → POST /hooks/inngest-archive-stale-apps (mode=apply; reviewer-gated: archives the two stale app rows) (#12742)
-#   op=archive-stale-apps-restore → POST /hooks/inngest-archive-stale-apps (mode=restore; reviewer-gated: re-creates archived rows by id) (#12742)
+#   op=archive-stale-apps         → POST /hooks/inngest-archive-stale-apps (mode=apply; reviewer-gated: archives the two stale app rows; forward-only, no restore op) (#12742)
 # RETIRED by deletion (epic #9927 item 8; their flags INNGEST_CUTOVER_FLIP / INNGEST_LUKS_CUTOVER are terminal
 # `done`): op=arm, op=reflush, op=luks-cutover. A re-cutover, a second FLUSHALL or a second LUKS cutover therefore
 # needs a reviewed re-introduction of the verb (a revert of the retiring PR). op=rollback and op=resume are KEPT:
@@ -48,15 +47,9 @@ on:
           # only documented recovery a bare out-of-band Doppler write against a deny-all host.
           - resume
           # #12742: the stale Inngest app rows. The dry-run is read-only and ungated; the
-          # write op and its rollback take the inngest-cutover reviewer gate (see environment:).
+          # write op takes the inngest-cutover reviewer gate (see environment:). Forward-only: no restore op.
           - archive-stale-apps-dry-run
           - archive-stale-apps
-          - archive-stale-apps-restore
-      restore_app_ids:
-        description: "op=archive-stale-apps-restore only: the comma-separated app ids printed by the archive run"
-        required: false
-        type: string
-        default: ""
       cron_period_seconds:
         description: "Bucket width for the exactly-once check (op=doublefire-probe / op=verify). MUST be <= the SHORTEST registered cron period, hour-aligned. Default 3600."
         required: false
@@ -111,15 +104,14 @@ jobs:
     # environment (inngest-cutover for the reviewer-gated write ops, deploy-channel for the rest)
     # so the narrow loader below can resolve DOPPLER_TOKEN_DEPLOY_CHANNEL, which is seeded on
     # BOTH environments. Both arms are literals inside the ADR-241 Tier-B set.
-    # #12742: op=archive-stale-apps (deleteApp on the two stale Inngest app rows) and its rollback
-    # op=archive-stale-apps-restore (createApp for the archived ids) write production state, so they
-    # take the same required-reviewer gate. They are gated with NO credential ternary: their write
+    # #12742: op=archive-stale-apps (deleteApp on the two stale Inngest app rows) writes production
+    # state, so it takes the same required-reviewer gate. It is gated with NO credential ternary: its write
     # rides the ambient deploy-channel webhook trio, which the infra-credentials loader below
     # resolves from DOPPLER_TOKEN_DEPLOY_CHANNEL, seeded on BOTH environments
     # (deploy-channel-environment.tf). op=archive-stale-apps-dry-run is read-only and stays on
     # deploy-channel, ungated (CTO ruling D1): its output is what the reviewer compares before
     # approving the write.
-    environment: ${{ (inputs.op == 'rollback' || inputs.op == 'resume' || inputs.op == 'backup' || inputs.op == 'archive-stale-apps' || inputs.op == 'archive-stale-apps-restore') && 'inngest-cutover' || 'deploy-channel' }}
+    environment: ${{ (inputs.op == 'rollback' || inputs.op == 'resume' || inputs.op == 'backup' || inputs.op == 'archive-stale-apps') && 'inngest-cutover' || 'deploy-channel' }}
     # SAME group as deploy/restart — these inngest host ops share the host state
     # slot and must not interleave (P1a).
     concurrency:
@@ -313,10 +305,6 @@ jobs:
           # The script validates 1..1000 and DROPS a bad value with a named
           # ::error:: rather than emitting a malformed URL.
           CUTOVER_PAGE_SIZE: ${{ inputs.page_size }}
-          # #12742 — op=archive-stale-apps-restore's id list. Never interpolated into run:; the
-          # script refuses it on every other op (restore_ids_unexpected) and validates its
-          # shape before any request (bad_ids).
-          CUTOVER_RESTORE_APP_IDS: ${{ inputs.restore_app_ids }}
           # #6940 item 2 — still DEFERRED (was deferred 2026-10-07):
           # CUTOVER_REGISTRY_BASELINE is intentionally NOT mapped here. The script
           # reads it (the P3-c registry-fullness precondition), and mapping it

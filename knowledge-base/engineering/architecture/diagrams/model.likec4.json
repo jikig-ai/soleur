@@ -1670,17 +1670,6 @@
 "id": "1c618krbm4m37",
 "title": "Art. 17 erasure of the user's bare repo over the REMOVE key's forced command (git-data-remove.sh), reached from account deletion (the API route and the agent's account tool, both via server/account-delete.ts); NOT gated on GIT_DATA_STORE_ENABLED, so a repo left by a flag-on window is still erased. Host key pinned (ADR-237); an absent or malformed pin returns `unconfigured` without dialing (#5914)"
 },
-"1ci486pwk7c60": {
-"technology": "curl POST /v0/gql (private net)",
-"source": {
-"model": "platform.infra.hetzner"
-},
-"target": {
-"model": "platform.infra.inngest"
-},
-"id": "1ci486pwk7c60",
-"title": "Archives/restores the two stale app rows (deleteApp/createApp), reviewer-gated via cutover-inngest.yml (#12742)"
-},
 "1d3me9ksz1bvh": {
 "technology": "gh CLI (HTTPS)",
 "source": {
@@ -1974,6 +1963,17 @@
 },
 "id": "1t3rbsotond4f",
 "title": "Bare repo data; worktrees local (live since the 2026-11-05 LUKS cutover flip, #5274). Host key pinned via GIT_DATA_SSH_HOST_KEY (ADR-237), loaded at deploy; an absent or malformed pin refuses the dial (#5914)"
+},
+"1talm0gx8llca": {
+"technology": "curl POST /v0/gql (private net)",
+"source": {
+"model": "platform.infra.hetzner"
+},
+"target": {
+"model": "platform.infra.inngest"
+},
+"id": "1talm0gx8llca",
+"title": "Archives the two stale app rows (deleteApp), reviewer-gated via cutover-inngest.yml (#12742)"
 },
 "1tsufuwjc2ho7": {
 "technology": "HTTPS",
@@ -21817,7 +21817,7 @@
 },
 "parent": "platform.infra",
 "relations": [
-"1ci486pwk7c60",
+"1talm0gx8llca",
 "2qpqjo6rm4u14",
 "2y0vw08qdazzk"
 ],

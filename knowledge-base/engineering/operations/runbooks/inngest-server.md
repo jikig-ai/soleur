@@ -2842,12 +2842,13 @@ from the private-URL era were measured beside the public row on 2026-12-02 (befo
 `http://10.0.1.10:3000/api/inngest` and `http://localhost:3000/api/inngest`, both named `""`, owning no functions, both
 `error`. Under `inngest start` (Poll=false) v1.45.1 and v1.53.0 ping every row whose `error` is non-empty on every 60 s
 tick, so while such a row is stored the host sends a signed plaintext `PUT` to its URL every minute; the dry-run shows
-whether they are still there. This op archives exactly those two rows with `deleteApp(id)` (a soft delete). Decision: ADR-100 addendum
+whether they are still there. This op archives exactly those two rows with `deleteApp(id)` (a soft delete). It is
+forward-only: there is no restore op (CTO ruling, 2026-12-02). Decision: ADR-100 addendum
 2026-12-02. Rulings and guard design: `knowledge-base/project/plans/2026-12-02-feat-inngest-archive-stale-apps-op-plan.md`
 ("Technical Rulings"). The hook is `apps/web-platform/infra/inngest-archive-stale-apps.sh`; its header holds the contract.
 
 **Never `deleteAppByName`.** It deletes the first row whose name matches, and every placeholder is named `""`, so it can hit
-the wrong row. No code calls it (`cutover-inngest-workflow.test.sh` pins its absence); do not add a call, not even for a
+the wrong row. No code calls it (`inngest-archive-stale-apps.test.sh` pins its absence); do not add a call, not even for a
 one-off.
 
 **1. Dry-run (ungated, reads only).** It runs in `deploy-channel` and writes nothing:
@@ -2868,6 +2869,14 @@ It matches only when: `outcome` is `would_archive`; `selected` holds exactly tho
 row. **Approve the write only if it matches.** `outcome=nothing_to_archive` with an empty `selected` means the rows are
 already archived: there is nothing to dispatch. A `REFUSED` line is read in the reason table below.
 
+Before approving the write, also confirm that this dry-run's own marker reached Better Stack:
+`doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 1h --grep SOLEUR_INNGEST_ARCHIVE_STALE_APPS`
+must show a `SOLEUR_INNGEST_ARCHIVE_STALE_APPS mode=dry-run` row from this run. That proves the vector.toml allowlist for
+the `inngest-archive-stale-apps` tag is live on web-1, so the write's own marker will arrive too. If the row is absent, do
+not approve: the vector.toml change has not reached the hosts yet. It reaches them through the push apply of
+`apply-web-platform-infra.yml` (`terraform_data.journald_persistent` and `journald_persistent_web2` hash vector.toml;
+`deploy_pipeline_fix` does not). Wait for that apply to finish, then run the dry-run again.
+
 **2. Write (reviewer-gated).** The owner's typed go comes first; then:
 
 ```bash
@@ -2876,13 +2885,21 @@ gh workflow run cutover-inngest.yml --ref main -f op=archive-stale-apps
 
 The run waits in the `inngest-cutover` environment for the reviewer approval; that approval is the production-write
 authorization (`hr-menu-option-ack-not-prod-write-auth`). Approve it only right after a matching dry-run. Success prints the
-archived ids and URLs, the rollback line with `restore_app_ids=<csv>` (keep it), and the verification read below.
+archived ids and URLs (the hook's JSON, printed once) and the verification read below.
 
-**HTTP 000 on a write op means the state is unknown.** The orchestrator's 90 s request timed out, and the hook may still be
-running or may have written. Do not re-dispatch `op=archive-stale-apps`. Run the dry-run: it shows which stale rows are still
-listed. The ids already archived are in the hook's marker,
-`doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 2h --grep SOLEUR_INNGEST_ARCHIVE_STALE_APPS`
-(field `archived=`).
+**HTTP 000 on the write op means the state is unknown.** The orchestrator's 60 s request timed out, and the hook may still
+be running or may have written. Do not re-dispatch `op=archive-stale-apps` straight away:
+
+1. Wait at least the hook's worst-case runtime plus a margin, about 2 minutes (the hook's worst case is 40 s; the
+   arithmetic is at the `_sig_curl` call in `_archive_call`).
+2. Run the dry-run. Any stale row it still lists was not archived; a fresh apply (the same reviewer gate) archives it.
+   `nothing_to_archive` means the timed-out run finished the job.
+3. What could have been archived: the pre-write dry-run's `selected` ids are the upper bound (`deleteApp` only touches
+   those ids). The hook's marker is the second source,
+   `doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 2h --grep SOLEUR_INNGEST_ARCHIVE_STALE_APPS`
+   (field `archived=`).
+4. Confirm no function moved: the next hourly probe row's `registry_fns` must equal the pre-write dry-run's
+   `functions_total` (the verification read in step 3 below).
 
 **3. Verification (read-only).**
 
@@ -2897,40 +2914,29 @@ listed. The ids already archived are in the hook's marker,
   `[resolve-origin] Rejected origin:` once per process ("repeats suppressed until restart"), so a long-running process proves
   nothing either way. A surviving row pings within 60 s, so a fresh process would log it within its first minutes.
 
-**4. Rollback (no SSH).** Same reviewer gate:
-
-```bash
-gh workflow run cutover-inngest.yml --ref main -f op=archive-stale-apps-restore -f restore_app_ids=<csv>
-```
-
-`<csv>` is the ids the archive run printed (its rollback line, or `restore_ids=` on a `PARTIAL` / `stale_remaining` line).
-The hook resolves each id with `app(id:)` (archived rows still resolve), accepts only the two stale URLs, and re-creates each
-row with `createApp(url)`, which yields the same deterministic id (`id_match=no` is a `::warning::`, not a failure). An id
-already listed is skipped as `already_active`. A ping error from re-creating the `10.0.1.10` row is expected; the re-read
-decides. A restore brings the per-minute ping back.
-
-**A lost public row is not fixed by restore.** Restore accepts only the two stale URLs. If the public row is missing
-(`public_missing`, `sdk_sync=no_apps`, or `registry_fns` falls to 0), the fix is the SDK re-sync: the next web deploy, or
-the explicit `PUT` in step 4 of [Registry-empty alert (#10538)](#registry-empty-alert-10538), under the same go.
+**4. No restore op.** The archived rows are inert. Recovery is dry-run then apply; a lost public row is fixed by the SDK
+re-sync. The predicates and the postcheck prove an archived row owned no function and the public row did not move, so there
+is nothing to roll back; re-creating a placeholder would only bring the per-minute ping back. If the public row is ever
+missing (`public_missing`, `sdk_sync=no_apps`, or `registry_fns` falls to 0), the fix is the SDK re-sync: the next web
+deploy, or the explicit `PUT` in step 4 of [Registry-empty alert (#10538)](#registry-empty-alert-10538), under the same go.
 
 **Reason table.** Every non-success prints one line
 `inngest-archive-stale-apps: <REFUSED|PARTIAL|POSTCHECK_FAILED|FAILED> mode=<m> reason=<reason>`; the run's `::error::`
-repeats the reason with its next action. Refusals happen before any write.
+repeats the status and reason and points here. This table is the only place the next actions are written. Refusals happen
+before any write.
 
 | reason | meaning | next action |
 |---|---|---|
-| `bad_mode`, `bad_ids`, `restore_ids_unexpected` | the request itself is wrong; nothing was read | fix the dispatch inputs and re-run |
+| `bad_mode` | the request itself is wrong (or was signed for another hook); nothing was read | fix the dispatch and re-run |
 | `dependency_missing` | `inngest-registry-probe.sh` is not beside the script | re-run `apply-deploy-pipeline-fix.yml` (it re-pushes infra-config), then the dry-run |
 | `read_failed`, `gql_errors`, `malformed` | the state could not be read completely | `op=inventory`, then re-run the dry-run |
 | `unexpected_app`, `public_missing`, `duplicate_public`, `duplicate_url` | the row set is not the expected three | stop; an engineer reads the dry-run output |
 | `public_row_error`, `public_row_empty` | the public row is unhealthy (archive only) | fix the SDK sync first (next web deploy, or the `PUT` re-sync above) |
 | `not_placeholder`, `owns_functions`, `not_stale` | a stale-URL row does not look like a dead placeholder | stop; never archive it |
-| `delete_failed` (`PARTIAL`) | a `deleteApp` failed; the archived set is listed | run the restore line printed, or re-run the dry-run |
-| `stale_remaining` | a stale row is still listed after the deletes | run the restore line printed, then the dry-run |
-| `functions_changed`, `public_functions_changed` | a function count moved between reads | check whether a web release ran; re-run the dry-run after it (no restore) |
+| `delete_failed` (`PARTIAL`) | a `deleteApp` failed; the rows archived so far are listed | re-run the dry-run, then apply for what it still lists |
+| `stale_remaining` | a stale row is still listed after the deletes | re-run the dry-run, then apply for what it still lists |
+| `functions_changed`, `public_functions_changed` | a function count moved between reads | check whether a web release ran; re-run the dry-run after it |
 | `postcheck_unreadable` | the re-read failed | re-run the dry-run |
-| `restore_id_unresolved`, `restore_url_not_allowlisted` | an id is not one of the archived stale rows | check the ids against the archive run's output |
-| `restore_failed` | a restored URL is not listed exactly once, or a count moved | re-run the dry-run and read the row set |
 | `internal` (`FAILED`) | the script died before writing an outcome | read the Better Stack marker; re-run the dry-run |
 
 **Re-appearance (#13371).** `inngest-bootstrap.sh` defaults `SDK_URL` to `http://127.0.0.1:3000/api/inngest` (stored as
