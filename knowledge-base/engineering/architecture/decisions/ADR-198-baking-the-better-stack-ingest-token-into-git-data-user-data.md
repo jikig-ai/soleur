@@ -578,7 +578,7 @@ the version this repo locks.
 **Why decline rather than adopt with a scrub.** A data source would put the token, unflagged, into
 state and `terraform show -json`, and any resource argument it feeds would print it in plan text,
 because it loses the `sensitive = true` mark the Terraform variable gives it today (ADR-218 names
-the drift cron's plan text). A managed resource would print it on a destroy (`- token = "…"`), on
+the drift cron's plan text). A managed resource would print it on a destroy (`- token = "…" -> null`), on
 a replace (`"…" -> (known after apply)`), and in the drift section when the token changes outside
 Terraform (`"old" -> "new"`); a create shows `(known after apply)`, and an in-place change to
 another attribute hides it as unchanged. The scrubs that guard that text are regex masks and have
@@ -593,12 +593,15 @@ the 2026-09-03 addendum stays current: its label "until a provider exists" now m
 are unchanged.
 
 **Would flip.** A logtail release that marks `token` Sensitive (tracked at #13341) flips both forms.
-An enforced redaction chokepoint flips a form only if it masks every plan-text line listed under
-"Why decline" for that form: for the managed resource, the destroy line (`- token = "…"`) and the
-replace and drift `->` lines; for the data source, every line of a resource argument it feeds. A
-chokepoint that masks only `->` values flips neither form. In both forms the token also sits
-unflagged in state and in `terraform show -json`. If a managed `logtail_source` is ever adopted,
-it must carry `prevent_destroy`.
+An enforced redaction chokepoint flips a form only if it masks the token on every plan-text line
+that can carry it. For the managed resource those are `->` lines with the token on either side:
+destroy (`- token = "…" -> null`), replace (`"…" -> (known after apply)`) and drift
+(`"old" -> "new"`). For the data source they are the lines of a resource argument it feeds: on
+create a `+ value = "…"` line with no `->`, then that argument's `->` lines on later changes. A
+mask on one side of `->` flips neither form; #13337's drift mask is that shape. In both forms the
+token also sits unflagged in state and in `terraform show -json`. If a managed `logtail_source` is
+ever adopted, it must carry `prevent_destroy`. (Plan line shapes measured 2026-12-02 on Terraform
+1.17.2, with `terraform_data` and `data.external` standing in for the provider.)
 
 **What #13157 still needs.** The bastion's own Logs source (#13157, which must land before #12867)
 follows the mint pattern this addendum keeps, and no Terraform resource is added for it. Its mint (a
