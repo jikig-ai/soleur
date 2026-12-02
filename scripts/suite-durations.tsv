@@ -1,8 +1,8 @@
 # suite-durations.tsv — aggregated per-suite durations (ADR-240 amd.)
 # group=light
 # generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
-# default-weight-ms=1539
-# generated-at=2026-12-02T08:19:23Z
+# default-weight-ms=1532
+# generated-at=2026-12-02T16:51:39Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=d8179c4f4c389f9b127336b4cfec95e3c6ae7c68bd15595190cb508650edfd52
 .claude/hooks/agent-token-tee.test.sh	6648	measured
@@ -696,6 +696,7 @@ tests/scripts/bastion-boot-verify	1530	measured
 tests/scripts/bastion-host-birth-gate	5196	measured
 tests/scripts/bastion-host-replace-gate	27000	estimate
 tests/scripts/bastion-host-replace-workflow	234924	estimate
+tests/scripts/bastion-logs-bootstrap	1532	floor
 tests/scripts/betterstack-absence-classifier	54	measured
 tests/scripts/betterstack-ingest-probe	89	measured
 tests/scripts/betterstack-query-archive	135	measured

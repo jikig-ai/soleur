@@ -10,15 +10,15 @@ read (O3). The PR stays a draft until then.
 
 ## Phase 1: Setup
 
-- [ ] 1.1 Write each Guard Contract mutation matrix (Guards 1-5) as failing rows before the guarded code.
-- [ ] 1.2 Create `knowledge-base/project/specs/feat-one-shot-13157-bastion-kernel-marker/bootstrap.sh` from the operator-bootstrap v2 template.
-  - [ ] 1.2.1 `preflight` (read, names-only jq over `GET /api/v2/sources`, Doppler key name check).
-  - [ ] 1.2.2 `mint` (write: source create `soleur-bastion-logs-prd`, `platform=http`, `eu-central-1a`, retention 90; Doppler `prd_terraform` write on stdin; any 4xx/5xx stops before Doppler).
-  - [ ] 1.2.3 `verify` (read: re-list the vendor, check retention, key name present, print the pins, report `connection ok`).
-  - [ ] 1.2.3b `connection` (write, own go: new SQL API connection (additive), probe row `SOLEUR_BOOTSTRAP_PROBE v=1 source=bastion nonce=<hex>` read back by exact nonce plus a control-table read, then ONE Doppler secrets-upload call (stdout to /dev/null, names-only confirm) for the three `BETTERSTACK_QUERY_*` keys in `prd_terraform`, then `gh secret set` on stdin, re-read; `--resume` re-syncs repo secrets from Doppler; old connection left in place).
-  - [ ] 1.2.3c Credential hygiene: `-K -` with process substitution for every token, jq via `env.`, refuse xtrace/`BASH_XTRACEFD`/`curl -v`, token charset `^[A-Za-z0-9]+$` (exit 78); `verify` prints the live connection count and `gh secret list` update times; argv-recording stub test row.
-  - [ ] 1.2.4 `bash -n`, shellcheck, `--list` with no credentials; `--stage mint` (no `--apply`) prints a plan with no token.
-- [ ] 1.3 Run `--stage preflight` only (read). Do not run `mint --apply` or `connection --apply`.
+- [x] 1.1 Write each Guard Contract mutation matrix (Guards 1-5) as failing rows before the guarded code.
+- [x] 1.2 Create `knowledge-base/project/specs/feat-one-shot-13157-bastion-kernel-marker/bootstrap.sh` from the operator-bootstrap v2 template.
+  - [x] 1.2.1 `preflight` (read, names-only jq over `GET /api/v2/sources`, Doppler key name check).
+  - [x] 1.2.2 `mint` (write: source create `soleur-bastion-logs-prd`, `platform=http`, `eu-central-1a`, retention 90; Doppler `prd_terraform` write on stdin; any 4xx/5xx stops before Doppler).
+  - [x] 1.2.3 `verify` (read: re-list the vendor, check retention, key name present, print the pins, report `connection ok`).
+  - [x] 1.2.3b `connection` (write, own go: new SQL API connection (additive), probe row `SOLEUR_BOOTSTRAP_PROBE v=1 source=bastion nonce=<hex>` read back by exact nonce plus a control-table read, then ONE Doppler secrets-upload call (stdout to /dev/null, names-only confirm) for the three `BETTERSTACK_QUERY_*` keys in `prd_terraform`, then `gh secret set` on stdin, re-read; the separate write stage `connection-resync` re-syncs repo secrets from Doppler (ruling W2); old connection left in place).
+  - [x] 1.2.3c Credential hygiene: `-K -` with process substitution for every token, jq via `env.`, refuse xtrace/`BASH_XTRACEFD`/`curl -v`, token charset `^[A-Za-z0-9]+$` (exit 78); `verify` prints the live connection count and `gh secret list` update times; argv-recording stub test row.
+  - [x] 1.2.4 `bash -n`, shellcheck, `--list` with no credentials; `--stage mint` (no `--apply`) prints a plan with no token.
+- [ ] 1.3 Run `--stage preflight` only (read). Do not run `mint --apply` or `connection --apply`. DEFERRED to the owner-go step (the work phase may not read live credentials).
 
 ## Phase 2: Core Implementation
 

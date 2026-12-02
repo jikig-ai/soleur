@@ -362,8 +362,8 @@ test before its code (`cq-write-failing-tests-before`).
        otherwise prints every remaining secret), then confirm with a names-only listing. Doppler
        never holds a mixed set (S1);
     4. rotate the same three repo secrets with `gh secret set`, values on stdin (16 workflows read
-       them: `grep -rln secrets.BETTERSTACK_QUERY_ .github/workflows`). `--stage connection --resume`
-       re-syncs the repo secrets from Doppler without a new POST, so a half-done `gh secret set` can
+       them: `grep -rln secrets.BETTERSTACK_QUERY_ .github/workflows`). The separate write stage
+       `connection-resync` (ruling W2) re-syncs the repo secrets from Doppler without a new POST, so a half-done `gh secret set` can
        always be finished (S1);
     5. re-read both tables with the credentials read back from Doppler.
   - Credential hygiene for every stage (S2): tokens and passwords go only through `curl -K -` with
