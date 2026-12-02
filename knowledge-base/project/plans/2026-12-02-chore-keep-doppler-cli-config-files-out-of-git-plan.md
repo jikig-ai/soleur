@@ -36,7 +36,15 @@ brand_survival_threshold: none
 
 - The ship pre-push scan reads the BASE commit's `.gitleaks.toml` (`git show "$BASE_SHA:.gitleaks.toml"`), so it carries the new rule only after merge — by design (a branch cannot weaken its own scan).
 - Per-rule allowlist entries `__goldens__/.*` and `reports/mutation/.*` would also cover a `.json` path; the rule carries no allowlist, so they do not reach it.
-- `.gitleaksignore` fingerprints are commit+path+rule specific; tests cannot exercise the repo file from temp roots, and a fingerprint can silence one historical finding, not the class.
+- `.gitleaksignore`: a fingerprint without a commit SHA silences one path in every commit (measured on 8.24.2); T12b pins that the file holds no `:doppler-cli-config-file:` line.
+
+## CTO Amendments (2026-12-02, binding; supersede conflicting text below)
+
+1. Guard 1 H2 = the deepen-added `CONFIG=/nonexistent` row (RED via `SCAN_OK=0`); it stays in the matrix and Phase 3. Only the original H2 (no defined RED) was cut.
+2. Phase 3: Guard 2 H1 (applied with Guard 2 row 3) is a must-exit-0 survivor demonstration, listed with Guard 1 H3 and Guard 2 H2; never scored as a missed catch.
+3. The NUL-content `bin/doppler.json` row writes its file through a byte-writing helper variant (`printf 'synth\0fixture' > "$root/bin/doppler.json"`) that keeps the one-file self-check; `scan_rules_at` cannot carry a NUL.
+4. `scripts/lib/test-affected-paths.sh`: add `.gitignore`, `.gitleaksignore` and every nested `.gitignore` (`git ls-files -- '*/.gitignore'`) as literal entries in `AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_RULES_TEST_SH_PATHS`.
+5. T12b's `.gitleaksignore` FAIL message carries the remedy "remove the file from history; never fingerprint this rule".
 
 ## Overview
 
@@ -130,8 +138,8 @@ All read the repo `.gitleaks.toml`:
   singular `path = '''…'''` key and adds no allowlist, so `allowlist-diff` sees no widening. Do not
   write the literal text `paths = [` in the new rule's comment.
 - **`.gitleaksignore`** has no Doppler-related fingerprint entries (one comment line mentions a
-  synthetic token row; no fingerprint). Fingerprints are `commit:path:rule:line`-specific, so one can
-  silence a single historical finding, never the class; the temp-root tests do not read this file.
+  synthetic token row; no fingerprint). A fingerprint without a commit SHA silences one path in every
+  commit (measured on 8.24.2), so T12b pins that the file holds no `:doppler-cli-config-file:` line.
 - **Ship pre-push scan** (`prepush-secret-scan.sh`) scans with the BASE commit's committed config
   (`git show "$BASE_SHA:.gitleaks.toml"`), so it gains the new rule only after merge — intentional:
   a branch cannot weaken the config its own pre-push scan uses.
@@ -359,8 +367,8 @@ allowlist or `.gitleaksignore` entry naming the rule.
 Research Insights (CI `secret-scan.yml` PR-diff / history / `dir .`; lefthook `gitleaks-staged`;
 `.claude/hooks/git-commit-secret-scan.sh`; ship `prepush-secret-scan.sh`). Suppressors that can
 reach it: the top-level `[allowlist]` (paths + global regexes), any `[[rules.allowlists]]` under the
-rule, `.gitleaksignore` fingerprints (commit+path+rule specific: one can silence a single historical
-finding, never the class; out of reach of the temp-root tests by design), and a `regex`/`keywords`/`entropy`/`secretGroup` key that would
+rule, `.gitleaksignore` fingerprints (a SHA-less one silences one path in every commit; T12b pins none
+names this rule), and a `regex`/`keywords`/`entropy`/`secretGroup` key that would
 make it content-gated. Scan modes with distinct fragment construction: `dir` (whole file) and `git`
 (added lines of a diff).
 

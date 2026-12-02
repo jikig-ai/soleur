@@ -28,7 +28,7 @@ disk (only `ls` / `git check-ignore` on such a path); never run `gitleaks dir .`
 
 - [ ] 2.1 Append rule `doppler-cli-config-file` (path `(?i)(?:^|[/!])doppler\.json$`) to `.gitleaks.toml` (exact text in plan Phase 2.1; no `paths = [` text in the comment)
 - [ ] 2.2 Append `doppler.json` block to `.gitignore`
-- [ ] 2.3 Add `.gitignore` edge to `AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_RULES_TEST_SH_PATHS` in `scripts/lib/test-affected-paths.sh` (content-anchor comment)
+- [ ] 2.3 Add `.gitignore`, `.gitleaksignore` and every nested `.gitignore` (CTO amendment 4) to `AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_RULES_TEST_SH_PATHS` in `scripts/lib/test-affected-paths.sh` (content-anchor comment)
 - [ ] 2.4 Runbook bullet in `knowledge-base/engineering/operations/secret-scanning.md` `## Rule pack` (with the known-limits sentence)
 - [ ] 2.5 Update `gitleaks-rules.test.sh` header (reads `.gitignore`; T12b/T13 binary-free)
 - [ ] 2.6 Both suites green on default gitleaks AND on SHA-verified 8.24.2 with `CI=true` (0 skipped)
@@ -47,3 +47,5 @@ disk (only `ls` / `git check-ignore` on such a path); never run `gitleaks dir .`
 - [ ] 4.3 `gitleaks git --config .gitleaks.toml --log-opts="--no-merges origin/main..HEAD"` → no findings
 - [ ] 4.4 AC7: `git ls-files | grep -ciE 'doppler\.json$'` prints `0`
 - [ ] 4.5 At ship: file the generic-hardening follow-up issue for a name-only `BASE..HEAD` range check in `secret-scan.yml` (CTO R2); reference it in the PR body
+
+- [ ] CTO amendments 1-3 and 5 (see plan § CTO Amendments): H2 kept, Guard 2 H1 survivor demo, byte-writing NUL helper, T12b remedy text
