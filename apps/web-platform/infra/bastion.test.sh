@@ -509,7 +509,16 @@ mkdir -p "$WORK/egmv"; printf '#!/bin/sh\nexit 1\n' > "$WORK/egmv/mv"; chmod +x 
 printf '7\n' > "$EG_STAMP"; EG_PATH="$WORK/egmv"; run_egress "$EGRESS_SH" none
 [[ "$EG_RC" -eq 0 && "$(cat "$EG_STAMP")" == 7 && "$(cat "$WORK/eg.out")" == *"was not written"* && -z "$(compgen -G "$EG_STAMP.*")" ]]
 stamp_case "a refused rename leaves the old stamp and no temporary file (the final path is only ever a rename target)" $? "rc=$EG_RC stamp=$(cat "$EG_STAMP")"
-mutate "$EGRESS_SH" "$WORK/eg-stamp4.sh" '> "${STAMP}.$$" && mv -f "${STAMP}.$$" "$STAMP"; then' '> "$STAMP"; then' > "$WORK/m.out"
+# The needles are source text, not commands: held in quoted heredocs so fixture-scan.py does not read them as a redirect or mv.
+STAMP_RENAME_NEEDLE=$(cat <<'NEEDLE'
+> "${STAMP}.$$" && mv -f "${STAMP}.$$" "$STAMP"; then
+NEEDLE
+)
+STAMP_INPLACE_NEEDLE=$(cat <<'NEEDLE'
+> "$STAMP"; then
+NEEDLE
+)
+mutate "$EGRESS_SH" "$WORK/eg-stamp4.sh" "$STAMP_RENAME_NEEDLE" "$STAMP_INPLACE_NEEDLE" > "$WORK/m.out"
 printf '7\n' > "$EG_STAMP"; [[ -s "$WORK/eg-stamp4.sh" ]] && run_egress "$WORK/eg-stamp4.sh" none && [[ "$EG_RC" -eq 0 && "$(cat "$EG_STAMP")" != 7 ]]
 stamp_case "mutant: a stamp written in place is caught by that row" $? "$(cat "$WORK/m.out") rc=$EG_RC"
 mutate "$EGRESS_SH" "$WORK/eg-stamp5.sh" '  rm -f "${STAMP}.$$"
