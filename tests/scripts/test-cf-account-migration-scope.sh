@@ -16,20 +16,30 @@
 #       (inline or through the doppler-read.sh broker), has only checkout before the load, calls the
 #       loader with a closed set of step keys, and references no secret outside a closed list, in a
 #       workflow that cannot be called by another (A12-narrow-jobs).
-#       ONE reviewed job is mixed: MIXED_OK = cutover-inngest.yml/cutover, whose op=backup makes a
-#       broad load (it binds secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED and installs Doppler) before its
-#       narrow load. MIXED_OK relaxes only those two conditions (the steps before the load and the
-#       closed secret list) for that job, which stays counted (A12-floor); MIXED_OK must be a subset
-#       of NARROW_WANT (A12-mixed-ok), so A12-narrow-set's exact multiset is the one source for the row.
+#       ONE reviewed job is mixed: MIXED_OK maps cutover-inngest.yml/cutover to the secrets it may
+#       reference beyond NARROW_SECRETS. It is mixed for more than op=backup: before its narrow load
+#       it installs Doppler and, for op=backup, makes a broad load (secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED);
+#       its webhook run step binds secrets.DOPPLER_TOKEN on every op; its two gated export steps bind
+#       secrets.DOPPLER_TOKEN_INNGEST_ARM and secrets.DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE on
+#       rollback and resume. MIXED_OK relaxes ONE condition for that job (the steps before the load);
+#       its secret list stays closed (NARROW_SECRETS plus its extras), every other condition holds, and
+#       it stays counted (A12-floor). A12-mixed-ok: each key is a NARROW_WANT row (so A12-narrow-set's
+#       exact multiset is the one source for the row), and each key's extras are EXACTLY the
+#       non-NARROW_SECRETS names the job references (an unused extra is RED).
 #       RESIDUAL, not checked: what the soleur-deploy-channel project itself holds (a broad credential
 #       seeded there is exported by the narrow arm); a credential that reaches a later step through an
 #       artifact, a job output or a non-`secrets` context; a `secrets` reference other than
 #       `secrets.NAME`, or `secrets: inherit` to a remote workflow, in a job that is not narrow;
-#       Terraform inside a script a narrow job runs; what MIXED_OK's broad load and other secrets reach
+#       Terraform inside a script a narrow job runs; what MIXED_OK's broad load and its extras reach
 #       (reviewed by hand); an OIDC or write-all permission, a non-literal or self-hosted runner, a
 #       `container`, a committed BASH_ENV, the pre-load checkout's ref/repository, and the trigger set;
 #       any further spelling that makes this walk read something other than what GitHub reads (ruling
 #       R10 says when to reopen).
+#       RESIDUAL, pre-existing shapes tracked by #13339: (1) a second infra-credentials load after
+#       the narrow load, fed from env.*; (2) the composite actions mint-infra-app-token and
+#       cf-tunnel-*-bridge, fed from env.*; (3) doppler CLI commands after the narrow load; (4) an
+#       actions/cache restore after the load; (5) a remote reusable-workflow callee; (6) a new job
+#       with `environment: deploy-channel` and no loader call.
 #  (11) the load drive: every narrow call's parsed inputs go through the action's real load body under
 #       a stub doppler that admits only the narrow project and the deploy-channel token (A11-narrow-call,
 #       A11-narrow-count). The load never uses a broad or legacy token passed beside the narrow project,
@@ -101,8 +111,6 @@ class Loader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
         return super().construct_scalar(node)
 def why(e): return " ".join((str(e) or repr(e)).split())[:200]  # any constructor error, ValueError included
 wfdir, action_path, repo_root = sys.argv[1:4]
-ROOT = "apps/web-platform/infra"
-STATE_KEY = "key=web-platform/terraform.tfstate"
 
 def out(kind, cid, msg): print("%s %s %s" % (kind, cid, msg))
 
@@ -163,8 +171,7 @@ def normal_text(body):
 
 TF_CMD = re.compile(
     r"(?:^|[;&|(!]|\$\(|\bthen\b|\bdo\b|\belse\b|--)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:timeout\s+\S+\s+)?"
-    r"terraform\s+((?:-chdir=\S+\s+)?)(plan|apply|import|state\s+(?:rm|mv|push))\b", re.M)
-CD = re.compile(r"(?:^|[;&|(]|\bthen\b|\bdo\b)\s*cd\s", re.M)
+    r"terraform\s+(?:-chdir=\S+\s+)?(?:plan|apply|import|state\s+(?:rm|mv|push))\b", re.M)
 # Broker-mediated terraform (#9294): `doppler-read.sh tf|tfapply` cds to the web-platform infra
 # root BY CONSTRUCTION and execs terraform with the caller's argv there, so the CAPABILITY is a
 # root terraform invocation regardless of which verb follows — wrappers like kr_tf pass the verb
@@ -175,98 +182,23 @@ CD = re.compile(r"(?:^|[;&|(]|\bthen\b|\bdo\b)\s*cd\s", re.M)
 TF_BROKER = re.compile(
     r'doppler-read\.sh"?\s+(tf|tfapply)\b')
 
-def resolve(expr, envs, matrix):
-    """-> list of candidate strings, or None when unresolvable."""
-    cands = [expr]
-    for _ in range(4):
-        nxt, changed = [], False
-        for c in cands:
-            m = re.search(r"\$\{\{\s*([^}]*?)\s*\}\}", c)
-            if m:
-                changed = True
-                inner = m.group(1)
-                if inner == "github.workspace":
-                    nxt.append(c[:m.start()] + c[m.end():]); continue
-                mm = re.fullmatch(r"env\.([A-Za-z_][A-Za-z0-9_]*)", inner)
-                if mm:
-                    v = next((e[mm.group(1)] for e in envs if isinstance(e, dict) and mm.group(1) in e), None)
-                    if v is None: return None
-                    nxt.append(c[:m.start()] + str(v) + c[m.end():]); continue
-                mm = re.fullmatch(r"matrix\.([A-Za-z_][A-Za-z0-9_-]*)", inner)
-                if mm and isinstance(matrix, dict) and isinstance(matrix.get(mm.group(1)), list) \
-                        and all(isinstance(x, str) for x in matrix[mm.group(1)]):
-                    for x in matrix[mm.group(1)]:
-                        nxt.append(c[:m.start()] + x + c[m.end():])
-                    continue
-                return None
-            m = re.search(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", c)
-            if m:
-                changed = True
-                name = m.group(1)
-                if name == "GITHUB_WORKSPACE":
-                    nxt.append(c[:m.start()] + c[m.end():]); continue
-                v = next((e[name] for e in envs if isinstance(e, dict) and name in e), None)
-                if v is None: return None
-                nxt.append(c[:m.start()] + str(v) + c[m.end():]); continue
-            nxt.append(c)
-        cands = nxt
-        if not changed: break
-    if any("$" in c for c in cands): return None
-    return cands
-
-def norm(p):
-    p = p.strip().strip("'\"")
-    while p.startswith("./"): p = p[2:]
-    p = p.lstrip("/").rstrip("/")
-    return p
-
-def analyze_workflow(rel, doc, text):
-    """-> list of (job_id, job, [ (step_idx, touches_root, unresolved_expr) ]) for terraform commands."""
+def analyze_workflow(doc):
+    """-> the ids of the jobs with a run step that holds an inline terraform command (TF_CMD) or an
+    admitted doppler-read.sh broker call (TF_BROKER), in whatever directory it runs."""
     res = []
-    jobs = (doc or {}).get("jobs") or {}
-    wf_env = doc.get("env") if isinstance(doc.get("env"), dict) else {}
-    wf_wd = (((doc.get("defaults") or {}).get("run") or {}).get("working-directory"))
-    for jid, job in jobs.items():
+    for jid, job in ((doc or {}).get("jobs") or {}).items():
         if not isinstance(job, dict): continue
-        steps = job.get("steps") or []
-        job_env = job.get("env") if isinstance(job.get("env"), dict) else {}
-        job_wd = (((job.get("defaults") or {}).get("run") or {}).get("working-directory"))
-        matrix = (job.get("strategy") or {}).get("matrix")
-        job_text = "\n".join(normal_text(str(s.get("run") or "")) for s in steps if isinstance(s, dict))
-        key_root = STATE_KEY in job_text
-        hits = []
-        for i, s in enumerate(steps):
+        for s in job.get("steps") or []:
             if not isinstance(s, dict) or not s.get("run"): continue
             raw = join_continuations(str(s["run"]))
             nt = normal_text(str(s["run"]))
-            envs = [s.get("env") or {}, job_env, wf_env]
-            for m in TF_CMD.finditer(nt):
-                chdir = m.group(1).strip()
-                base = s.get("working-directory") or job_wd or wf_wd
-                cds = list(CD.finditer(nt[:m.start()]))
-                if chdir:
-                    d = chdir[len("-chdir="):]
-                elif cds:
-                    # The cd ARGUMENT is read from the raw text at the same offset: in the normal
-                    # text a quoted "$INFRA_DIR" is blanked.
-                    a = re.match(r"\s*(?:\"([^\"]*)\"|'([^']*)'|(\S+))", raw[cds[-1].end():])
-                    arg = next((g for g in (a.groups() if a else ()) if g is not None), "")
-                    d = arg if (not base or arg.startswith("$") or arg.startswith("/")) else str(base) + "/" + arg
-                else:
-                    d = base if base is not None else "."
-                cands = resolve(str(d), envs, matrix)
-                if cands is None:
-                    hits.append((i, key_root, str(d)))
-                else:
-                    hits.append((i, key_root or any(norm(c) == ROOT for c in cands), None))
-            raw_lines, nt_lines = raw.split("\n"), nt.split("\n")
-            for m in TF_BROKER.finditer(raw):
+            nt_lines = nt.split("\n")
+            def admitted(m):
                 ln = raw[:m.start(1)].count("\n")
                 col = m.start(1) - (raw.rfind("\n", 0, m.start(1)) + 1)
-                if ln < len(nt_lines) and nt_lines[ln][col:col + len(m.group(1))] == m.group(1):
-                    hits.append((i, True, None))
-        if hits:
-            res.append((jid, job, hits))
+                return ln < len(nt_lines) and nt_lines[ln][col:col + len(m.group(1))] == m.group(1)
+            if TF_CMD.search(nt) or any(admitted(m) for m in TF_BROKER.finditer(raw)):
+                res.append(jid); break
     return res
 
 # Per-file results are cached by content hash (NARROW_SCOPE_CACHE), so the mutation rows, which
@@ -293,7 +225,7 @@ for f in sorted(glob.glob(os.path.join(wfdir, "*.yml")) + glob.glob(os.path.join
         out("RED", "parse", "%s does not parse: %s" % (rel, why(e)))
         continue
     docs[rel] = (doc, t)
-    analyzed[rel] = analyze_workflow(rel, doc, t)
+    analyzed[rel] = analyze_workflow(doc)
     if cpath:
         with open(cpath, "wb") as fh:
             pickle.dump((docs[rel], analyzed[rel]), fh)
@@ -338,12 +270,16 @@ NARROW_WANT = sorted([
     ("scheduled-inngest-health.yml", "probe"),
     ("web-platform-release.yml", "deploy"), ("web-platform-release.yml", "verify-peer-deploy"),
 ])
-# The ONE reviewed mixed job: cutover-inngest.yml/cutover makes a broad load for op=backup (it binds
-# secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED, and installs Doppler) before its narrow load. MIXED_OK relaxes
-# only those two conditions of A12-narrow-jobs for it (the steps before the narrow load, the closed
-# secret list); every other condition holds and the job stays counted. It must name reviewed narrow
-# rows (A12-mixed-ok), so A12-narrow-set's exact multiset stays the one source for the row.
-MIXED_OK = {("cutover-inngest.yml", "cutover")}
+# The ONE reviewed mixed job, mapped to the secrets it may reference beyond NARROW_SECRETS. Before its
+# narrow load, cutover-inngest.yml/cutover installs Doppler and, for op=backup, makes a broad load
+# (secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED). It is mixed on more ops than backup: its webhook run step
+# binds secrets.DOPPLER_TOKEN on every op, and its two gated export steps bind
+# secrets.DOPPLER_TOKEN_INNGEST_ARM and secrets.DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE on rollback and
+# resume. MIXED_OK relaxes ONE condition of A12-narrow-jobs for it (the steps before the narrow load);
+# its secret list stays closed (NARROW_SECRETS plus exactly these extras) and every other condition
+# holds. A12-mixed-ok: each key is a reviewed NARROW_WANT row, and each key's extras are EXACTLY the
+# non-NARROW_SECRETS names that job references (an unused extra is RED too).
+MIXED_OK = {("cutover-inngest.yml", "cutover"): {"DOPPLER_TOKEN_INFRA_PRIVILEGED", "DOPPLER_TOKEN", "DOPPLER_TOKEN_INNGEST_ARM", "DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE"}}
 NARROW_SECRETS = {
     "DOPPLER_TOKEN_DEPLOY_CHANNEL", "GITHUB_TOKEN", "RESEND_API_KEY", "SUPABASE_ACCESS_TOKEN",
     "BETTERSTACK_QUERY_HOST", "BETTERSTACK_QUERY_USERNAME", "BETTERSTACK_QUERY_PASSWORD",
@@ -371,19 +307,22 @@ def strings(x):
         # A tagged collection (!!set, !!pairs, !!omap) or !!binary hides its values from this walk, and
         # the runner ignores the tag: fail closed as an unreadable expression and an extra token mention.
         yield "${{ unreadable YAML value, " + CHANNEL_TOKEN
-def secret_problems(x, closed=True):
-    """closed=False (MIXED_OK's job only) drops the closed secret list; an unreadable expression stays red."""
+def secret_names(x):
+    """The names x references as secrets.NAME."""
+    return {r.group(1) for t in strings(x) for e in EXPR.findall(t)
+            for m in SECRET_TOKEN.finditer(e) for r in [SECRET_REF.match(e, m.start())] if r}
+def secret_problems(x, allowed):
+    """Every secrets reference must be secrets.NAME with NAME in allowed; an unreadable expression is red."""
     for t in strings(x):
         found = EXPR.findall(t)
         if t.count("${{") != len(found):
             yield "an expression check (12) cannot read (close every ${{ outside a string literal): " + t.strip()[:80]
-        if not closed: continue
         for e in found:
             for m in SECRET_TOKEN.finditer(e):
                 r = SECRET_REF.match(e, m.start())
-                if not r or r.group(1) not in NARROW_SECRETS:
-                    yield "secret reference outside NARROW_SECRETS (add only a name that cannot read Doppler, R2, AWS or Terraform state): " + e.strip()[:80]
-calls, narrow, unclassified, bad12, narrow_jobs, token_bad = 0, [], [], [], 0, []
+                if not r or r.group(1) not in allowed:
+                    yield "secret reference outside NARROW_SECRETS and the job's MIXED_OK extras (add only a name that cannot read Doppler, R2, AWS or Terraform state): " + e.strip()[:80]
+calls, narrow, unclassified, bad12, narrow_jobs, token_bad, mixed_used = 0, [], [], [], 0, [], {}
 # Every workflow, parsed: the text filter that fills `docs` cannot see an escaped spelling. A file that
 # does not parse is RED (A12-token): its raw text cannot show an escaped name.
 def parsed(rel):
@@ -411,6 +350,7 @@ for rel in sorted(texts):
         if "narrow" not in kinds: continue
         narrow_jobs += 1
         mixed = (rel, jid) in MIXED_OK
+        if mixed: mixed_used[(rel, jid)] = secret_names([job, doc.get("env")]) - NARROW_SECRETS
         where = "%s/%s: " % (rel, jid)
         before = steps[:kinds.index("narrow")]
         if not mixed and any(not isinstance(s, dict) or "run" in s or not str(s.get("uses", "")).startswith("actions/checkout@") for s in before):
@@ -419,12 +359,12 @@ for rel in sorted(texts):
             if k == "narrow" and set(s) - NARROW_STEP_KEYS:
                 bad12.append(where + "the narrow load step has keys outside NARROW_STEP_KEYS (an if, env or continue-on-error there would hide a skipped or failed load): %s" % sorted(set(s) - NARROW_STEP_KEYS))
         runs = [str(s.get("run") or "") for s in steps if isinstance(s, dict)]
-        if TF_INVOKE.search("\n".join(normal_text(r) for r in runs)) or any(h[0] == jid for h in analyzed.get(rel, [])):
+        if TF_INVOKE.search("\n".join(normal_text(r) for r in runs)) or jid in analyzed.get(rel, []):
             bad12.append(where + "runs an inline terraform command")
         trig = doc.get("on", doc.get(True))
         if "workflow_call" in (trig if isinstance(trig, (dict, list)) else [trig]):
             bad12.append(where + "the workflow is callable (workflow_call can remap a secret name)")
-        for e in secret_problems([job, doc.get("env")], closed=not mixed):
+        for e in secret_problems([job, doc.get("env")], NARROW_SECRETS | MIXED_OK.get((rel, jid), set())):
             bad12.append(where + e)
     # The deploy-channel token may be named only as a narrow step's input: without the token there is no
     # narrow load, whatever path the loader is called by.
@@ -455,9 +395,11 @@ out("RED" if narrow != NARROW_WANT else "OK", "A12-narrow-set",
     if narrow != NARROW_WANT else "the %d narrow calls are the reviewed rows" % len(narrow))
 out("RED" if bad12 else "OK", "A12-narrow-jobs", "; ".join(bad12[:5]) if bad12
     else "%d narrow jobs run no inline terraform and reference only the closed secret list (reviewed mixed job: %s)" % (narrow_jobs, sorted(MIXED_OK)))
-stale = sorted(MIXED_OK - set(NARROW_WANT))
-out("RED" if stale else "OK", "A12-mixed-ok", ("MIXED_OK names a job that is not a reviewed narrow row in NARROW_WANT: %s" % stale)
-    if stale else "MIXED_OK %s is a subset of NARROW_WANT" % sorted(MIXED_OK))
+mixed_bad = ["%s/%s is not a reviewed narrow row in NARROW_WANT" % k for k in sorted(set(MIXED_OK) - set(NARROW_WANT))]
+mixed_bad += ["%s/%s: extras %s, but the job references %s outside NARROW_SECRETS" % (k + (sorted(v), sorted(mixed_used.get(k, set()))))
+              for k, v in sorted(MIXED_OK.items()) if v != mixed_used.get(k, set())]
+out("RED" if mixed_bad else "OK", "A12-mixed-ok", "; ".join(mixed_bad[:5]) if mixed_bad
+    else "MIXED_OK %s: each key is a reviewed narrow row and its extras are exactly the job's other secrets" % sorted(MIXED_OK))
 out("RED" if narrow_jobs < 10 else "OK", "A12-floor", "%d narrow jobs checked (floor 10: lower it only with a reviewed removal)" % narrow_jobs)
 # 59 when measured (2026-12-01, #12931 Phase 5): the earlier 61 less the two calls the deleted migrate workflow held.
 out("RED" if calls < 59 else "OK", "A12-total", "%d loader calls read (floor 59: lower it only with a reviewed removal)" % calls)
@@ -650,6 +592,16 @@ drive_row() {
   elif grep -qE "$3" <<<"$(drive "$n" "$WORK/drive-$n.yml")"; then ok "MUT $1: caught by the load drive"
   else no "MUT $1: the load drive stayed green"; fi
 }
+# drive_row must be able to fail: a landed mutation whose expected line the drive never prints, and a
+# sed that does not land.
+_pc_p=$PASS; _pc_f=$FAIL; _pc_c=$CASES
+drive_row "control drive wrong verdict" 's#^        DP_PROJECT: .*#        DP_PROJECT: soleur-infra-privileged#' '^OK A11-never-printed ' >/dev/null
+drive_row "control drive no-op"         's#^NO SUCH LINE$#x#' '.' >/dev/null
+if (( PASS != _pc_p || FAIL != _pc_f + 2 || CASES != _pc_c + 2 )); then
+  printf '[FATAL] drive_row passed a row that must fail\n' >&2
+  exit 2
+fi
+PASS=$_pc_p; FAIL=$_pc_f; CASES=$_pc_c
 # An expression the driver cannot render is FATAL, never an empty string that reads as benign.
 drive_row "an unknown action expression" 's#^        DP_PROJECT: .*$#&\n        DP_EXTRA: ${{ github.actor }}#' '^CRASH .*unknown expression form'
 drive_row "another shell on the action's load step" '/^      id: load$/,/shell: /s#shell: bash#shell: sh#' '^CRASH .*not the reviewed install, load shape'
@@ -658,6 +610,11 @@ drive_row "an if on the action's load step" 's#^      id: load$#&\n      if: ${{
 drive_row "an extra step in the action" 's#^    - name: Install Doppler CLI \(pinned\)$#    - name: extra\n      shell: bash\n      run: "true"\n&#' '^CRASH .*not the reviewed install, load shape'
 drive_row "the project binding is a literal" 's#^        DP_PROJECT: .*#        DP_PROJECT: soleur-infra-privileged#' '^RED A11-narrow-call '
 drive_row "the deploy-channel token binding is blanked" 's#^        DP_DEPLOY_CHANNEL: .*#        DP_DEPLOY_CHANNEL: ""#' '^RED A11-narrow-call '
+# Each conjunct of the A11 verdicts: the payload reaches GITHUB_ENV, the notice names the unused broad
+# token, and the empty-token refusal comes before any Doppler call.
+drive_row "the narrow arm's export loop writes nowhere" 's#^            \} >> "\$GITHUB_ENV"$#            } >> /dev/null#' '^RED A11-narrow-call '
+drive_row "the narrow arm drops the not-used-to-load notice" 's#^( +)echo "::notice title=infra-privileged::doppler-project=soleur-deploy-channel selects the narrow arm.*$#\1:#' '^RED A11-narrow-refusal a doppler-token-'
+drive_row "a Doppler call precedes the empty-token refusal" 's#^( +)if \[\[ -z "\$\{DP_DEPLOY_CHANNEL:-\}" \]\]; then$#\1DOPPLER_TOKEN="$DP_DEPLOY_CHANNEL" doppler secrets download --no-file --format json -p soleur-deploy-channel -c prd >/dev/null 2>\&1 || true\n&#' '^RED A11-narrow-refusal an empty deploy-channel token'
 
 # ── mutation rows ──────────────────────────────────────────────────────────────────────────
 # mirror <name>: a workflows dir of symlinks to the real files, so one file can be replaced.
@@ -720,9 +677,15 @@ else
 fi
 mut_row "a broad caller gains a second, narrow load" A12-narrow-set apply-github-infra.yml 's#^( +)doppler-token-legacy: \$\{\{ secrets\.DOPPLER_TOKEN \}\}$#&\n      - uses: ./.github/actions/infra-credentials\n        with: {doppler-project: soleur-deploy-channel, doppler-token-deploy-channel: "${{ secrets.DOPPLER_TOKEN_DEPLOY_CHANNEL }}"}#'
 mut_row "the reviewed mixed job loses its narrow load" A12-narrow-set cutover-inngest.yml '/^      - name: Load deploy-channel credentials$/,/^          doppler-token-deploy-channel: /d'
-MIXED_X='s#^MIXED_OK = \{\("cutover-inngest\.yml", "cutover"\)\}$#MIXED_OK = {("cutover-inngest.yml", "cutover-x")}#'
+MIXED_X='s#^MIXED_OK = \{\("cutover-inngest\.yml", "cutover"\): #MIXED_OK = {("cutover-inngest.yml", "cutover-x"): #'
 ana_row "MIXED_OK names a job outside NARROW_WANT" A12-mixed-ok "$MIXED_X"
 ana_row "MIXED_OK names a job outside NARROW_WANT, so cutover loses its escape" A12-narrow-jobs "$MIXED_X"
+ana_row "MIXED_OK lists an extra the cutover job does not use" A12-mixed-ok 's#"DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE"\}\}$#"DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE", "DOPPLER_TOKEN_UNUSED"}}#'
+# The mixed job's secret list stays closed, and every condition but the steps before the load holds for it.
+mut_row "the mixed cutover job serializes every secret" A12-narrow-jobs cutover-inngest.yml 's#^  cutover:$#&\n    env: {X: "${{ toJSON(secrets) }}"}#'
+mut_row "the mixed cutover job binds DOPPLER_TOKEN_WRITE" A12-narrow-jobs cutover-inngest.yml 's#^  cutover:$#&\n    env: {X: "${{ secrets.DOPPLER_TOKEN_WRITE }}"}#'
+mut_row "the mixed cutover job runs terraform plan" A12-narrow-jobs cutover-inngest.yml 's#^          doppler-token-deploy-channel: \$\{\{ secrets\.DOPPLER_TOKEN_DEPLOY_CHANNEL \}\}$#&\n      - run: terraform plan#'
+mut_row "the mixed cutover workflow becomes callable" A12-narrow-jobs cutover-inngest.yml 's#^on:$#on:\n  workflow_call:#'
 ana_row "classify() returns None for every step" A12-classify 's#^def classify\(step\):$#&\n    return None#'
 # Must-PASS: the other documented input order is the same narrow call.
 INPUT_ORDER='/^          doppler-project: soleur-deploy-channel$/d; s#^(          doppler-token-deploy-channel: .*)$#\1\n          doppler-project: soleur-deploy-channel#'
@@ -778,8 +741,9 @@ if (( PASS + FAIL != CASES )); then
   printf 'CONSERVATION FAILED: PASS(%s)+FAIL(%s) != CASES(%s)\n' "$PASS" "$FAIL" "$CASES" >&2
   exit 1
 fi
-# 74 rows ran when measured (2026-12-01, after the #12931 Phase 5 trim).
-MIN_ASSERTIONS=74
+# 82 rows ran when measured (2026-12-02): the 74 of the #12931 Phase 5 trim, plus the PR #13300 review
+# rows (four on the mixed cutover job, one unused MIXED_OK extra, three A11 conjunct drive rows).
+MIN_ASSERTIONS=82
 TOTAL=$((PASS + FAIL))
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s assertions ran, floor is %s\n' "$TOTAL" "$MIN_ASSERTIONS" >&2
