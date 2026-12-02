@@ -11,12 +11,26 @@ changed_artifacts:
   - knowledge-base/legal/breach-register.md
   - knowledge-base/legal/legitimate-interest-assessments/2026-07-07-beta-crm-lia.md
   - knowledge-base/legal/legitimate-interest-assessments/2026-06-15-outbound-email-authority-lia.md
-  - docs/legal/data-protection-disclosure.md (and its mirror plugins/soleur/docs/pages/legal/data-protection-disclosure.md)
+  - docs/legal/data-protection-disclosure.md
+  - plugins/soleur/docs/pages/legal/data-protection-disclosure.md
+  - knowledge-base/engineering/operations/post-mortems/2026-11-18-web-2-serve-roster-key-lease-id-mismatch-postmortem.md
+  - scripts/lint-legal-registers.sh
+  - knowledge-base/engineering/operations/runbooks/cf-lb-a-record-gaplessness-verify.md
+  - knowledge-base/engineering/operations/runbooks/git-data-luks-cutover-5274.md
+  - knowledge-base/engineering/operations/runbooks/web-host-replace.md
+  - knowledge-base/engineering/operations/runbooks/fresh-host-bootstrap-recovery.md
+  - knowledge-base/engineering/architecture/decisions/ADR-143-active-active-web-ingress-drain-gated-host-lifecycle.md
+  - knowledge-base/engineering/architecture/decisions/ADR-188-a-transient-environment-decline-is-reachable-under-ci.md
+  - knowledge-base/engineering/architecture/decisions/ADR-239-git-data-serves-from-luks-at-birth.md
+  - knowledge-base/engineering/architecture/decisions/ADR-263-guest-side-fresh-boot-luks-for-web-hosts.md
+  - knowledge-base/engineering/architecture/diagrams/model.c4
+  - knowledge-base/engineering/architecture/diagrams/model.likec4.json
 status: "DRAFT — pending ship Counsel-Review CLO attestation"
+disposition: "pending ship attestation"
 brand_survival_threshold: single-user incident
 art_4_12_determination: "No personal data breach. No Art. 33 notification, no Art. 34 communication, no breach-register row (waived in NOT_TRANSCRIBED and the breach register's Excluded records)."
 external_counsel: "ADVISED NOW on four questions (Q1-Q4 below). Gates the next web-2 weight>0 serve (#12986, through #13351 and the runbook standing condition). Does NOT gate the merge of PR #13348. Engaging counsel is an operator money decision (decision row D9a)."
-follow_ups: [13350, 13351, 13352]
+open_follow_ups: [13350, 13351, 13352]
 re_evaluation_triggers:
   - "Every web-2 weight>0 dispatch, owner-authorized ones included. Each needs a CLO pre-dispatch re-evaluation filed first (runbook standing condition, #13351)."
   - "First non-owner user id seen on web-2 — FIRED 2026-11-18 (workspace hash 511fee92, class external, rows from 12:47 UTC). Counsel advice applies now."
@@ -31,7 +45,9 @@ re_evaluation_triggers:
 
 > **STATUS: DRAFT.** Written by the `clo` agent on 2026-12-02 as Phase 3 of the #13173 plan.
 > The ship Counsel-Review CLO-Attestation gate attests this file and appends its attestation
-> below. It must not rewrite the re-evaluation body. This is draft material for counsel review.
+> below. This record limits that gate to the frontmatter fields it sets (`status`,
+> `signed_off_at`, `signed_off_by`, `disposition`) and to the Attestation section; the
+> re-evaluation body stays as written. This is draft material for counsel review.
 > It is not legal advice.
 
 This record re-evaluates the July audit `knowledge-base/legal/audits/2026-07-counsel-review-6459.md`.
@@ -42,6 +58,9 @@ Art. 4(12) determination for the November events.
 The rulings cited as D-numbers are in
 `knowledge-base/project/specs/feat-one-shot-13173-web2-november-serving-register/decision-challenges.md`.
 The `clo` agent made all of them on 2026-12-02. The operator was not asked a legal question.
+The measurements cited as M-numbers (M1, M3, M5) are the read-only reads of 2026-12-02 in
+`knowledge-base/project/plans/2026-12-02-fix-legal-web2-november-serving-register-plan.md`,
+"Post-ruling measurements M1-M6".
 
 ## 1. Which 6459 trigger limbs fired
 
@@ -51,7 +70,7 @@ The 6459 trigger is one sentence with seven limbs.
 |---|---|---|---|
 | Re-run the transfer and balancing analysis at the ADR-068 Phase-3 GA flip, when the drafted cross-host replication row becomes present tense | **FIRED** | 2026-11-05T14:08:13Z | `git-data-cutover.yml mode=flip`, run 42042079868, set `GIT_DATA_STORE_ENABLED=true`. Every precondition step passed. Startup lines read `git_data_store=enabled` on both hosts from about 14:12Z. First store write 14:28:35Z. |
 | A web host key moved to a non-hel1 or non-EU data centre | Not fired | — | web-1, web-2 and the git-data host are all in `hel1`. |
-| web-2 taken into the serving rotation at weight>0, or added to a Cloudflare load-balancer pool | **FIRED** | Pool member at weight 0 from an unread time between 2026-11-01T04:12Z and 2026-11-08T14:38:32Z. Weight 1 from 2026-11-08T14:38:32Z. | Serve run 42488889045 (`weight = 1`, apply complete). |
+| web-2 taken into the serving rotation at weight>0, or added to a Cloudflare load-balancer pool | **FIRED** | Pool member at weight 0 by 2026-11-01 (ADR-068 addendum 2026-11-01, verified live); exact join not read. Weight 1 from 2026-11-08T14:38:32Z. | Serve run 42488889045 (`weight = 1`, apply complete). |
 | User personal data on web-2's `/workspaces` volume before its LUKS cutover (#6931) | Not fired | — | The volume was converted to LUKS-at-boot on 2026-10-11 (#9372), before either window. luks-monitor read 2 OK / 0 non-OK on every day of both windows (M1). |
 | The replication leg activating on a basis other than Art. 6(1)(b), or adding a recipient beyond Hetzner | Not fired | — | Same basis, Hetzner only (section 4). |
 | A shared git-data topology (#6570) moving bare git objects between hosts on a transport not covered by PA-2 (g)(17)-(20) | **FIRED** | 2026-11-05T14:08:13Z (same flip) | The plan did not list this limb. Pushes run over SSH on the Hetzner private network. That transport is recorded at PA-36 (g)(5) and (g)(14), not at PA-2 (g)(17)-(20). The register said so from 2026-09-21 (#7226 marker on PA-2 (g)(18)). Re-evaluated in section 4. |
@@ -66,10 +85,11 @@ record) and the pooling on 2026-11-08 (24 days before it). The process gap is tr
 | Interval (UTC) | web-2 state | Evidence |
 |---|---|---|
 | 2026-11-01T04:12Z | Load balancer created, web-1 only | run 41269242088 |
-| before 2026-11-08 → 2026-11-08T14:38:32Z | Pool member at weight 0. Join time not read. | run 42488889045 plan |
+| by 2026-11-01 → 2026-11-08T14:38:32Z | Pool member at weight 0 by 2026-11-01 (ADR-068 addendum 2026-11-01, verified live); exact join not read. | run 42488889045 plan |
 | **2026-11-08T14:38:32Z → 2026-11-16T11:58:21Z** | **Serving at weight 1** | serve run 42488889045, drain run 43862065138 |
 | 2026-11-16T11:58:21Z → 2026-11-18T12:44:04Z | Drained, weight 0. Server replaced on 2026-11-16; volume 107059048 kept. | runs 43862065138, 43862798565 |
 | **2026-11-18T12:44:04Z → 2026-11-18T14:08:06Z** | **Serving at weight 1**, owner-authorized | runs 44304068922, 44320672915 |
+| 2026-11-18T14:08:06Z → 16:23:52Z | Drained, weight 0 | run 44320672915 |
 | 2026-11-18T16:23:52Z → read date | No load balancer. `app.soleur.ai` resolves to web-1 only. | zone moved to the Soleur Cloudflare account (ADR-329) |
 
 No request-driven row was logged on web-2 after 2026-11-18T14:08:06Z (read 2026-12-02). Once a
@@ -85,8 +105,8 @@ first seen on both hosts at 2026-11-08T05:36Z and was built after PR #11304 merg
   Serve 1 (2026-11-08T21:32Z → 2026-11-09T20:35Z). One turn by workspace 511fee92 on 2026-11-18
   reached the model (a model-cost row at 12:47:54Z).
 - **Workspace files — measured.** `workspaces_populated=true` from 2026-11-09T06:01:28Z to
-  2026-11-10T23:59:27Z. At least 3 replication pushes from web-2. All resolve to the owner's
-  workspace. That workspace has two external members (accounts created 2026-10 and 2026-11).
+  2026-11-10T23:59:27Z. At least 3 replication pushes from web-2. All resolve (measured or
+  inferred) to the owner's workspace. That workspace has two external members (accounts created 2026-10 and 2026-11).
   Their contributions to it, if any, were in those files.
 - **Rows of the Soleur synthetic live-verify principal (ADR-064) — measured.** 4 rows in Serve 1.
 - **Inbound-email metadata (third parties) — measured as received.** About 20 Resend deliveries
@@ -120,8 +140,8 @@ evidence.
 
 ## 3. The git-data store (PA-36) and the replication leg (PA-2)
 
-- The store went live at the flip, run 42042079868 (2026-11-05T14:08:13Z). The first measured
-  write was at 2026-11-05T14:28:35Z, by workspace 511fee92 from web-1.
+- The flag went on at the flip, run 42042079868 (2026-11-05T14:08:13Z); the store has held data
+  since the first write at 14:28:35Z, by workspace 511fee92 from web-1.
 - Measured pushes: at least 6 from web-1 (2026-11-05T14:28:35Z → 2026-11-09T16:34:35Z) and at
   least 3 from web-2 (2026-11-08T21:36:26Z → 2026-11-09T20:46:52Z). The success marker is capped
   at one per 60 seconds per process, so these are lower bounds.
@@ -169,11 +189,11 @@ shipped (PR #5893), so serving while they were open was not a control failure. B
 No personal data breach occurred. Nothing shows unauthorised disclosure or access, or accidental
 or unlawful loss, alteration or destruction, caused by a breach of security. The events:
 
-1. **The 511fee92 turn on web-2, 2026-11-18 (ruling D14).** The turn self-stopped at 12:47:46Z
-   because the workspace was not present on web-2 (`gitKind=absent`). A model-cost row followed at
-   12:47:54Z. At 12:59:18Z a one-time-code verify failed, and the git-data write was denied,
+1. **The 511fee92 turn on web-2, 2026-11-18 (ruling D14).** The turn's readiness self-stop at
+   12:47:46Z (the workspace was not present on web-2, `gitKind=absent`) did not prevent the model
+   call: a model-cost row followed at 12:47:54Z. At 12:59:18Z a one-time-code verify failed, and the git-data write was denied,
    fail-closed (`indeterminate`). The census counted 5 rows for this hash from 12:47:47Z to
-   12:59:19Z; the one-second difference is between two reads and changes no finding. The
+   12:59:19Z; the census read is one second later at each end than the event read, which changes no finding. The
    write-deny is the access control working. No dropped user message was found. So no Art. 33(5)
    documentation row is added.
 2. **The 20 inbound-email deliveries of 2026-11-11 and 2026-11-12 (ruling D4a).** An Inngest
@@ -193,7 +213,7 @@ the `NOT_TRANSCRIBED` array and the breach register's `## Excluded records` tabl
 
 ## 6. Public documents
 
-**No retention-bullet change.** Phase 4 does not run, so there is no retention-bullet change to the Privacy Policy or the GDPR Policy. The reason: PA-36 (g)(3), the application-layer
+**No retention-bullet change.** There is no retention-bullet change to the Privacy Policy or the GDPR Policy. The reason: PA-36 (g)(3), the application-layer
 erasure boundary, is code-closed by PR #8442 (#8094) and #8211. The register text that still says
 otherwise is tracked at #13350. The public bullets already cover the store copy: Privacy Policy
 section 4.16 ("Pending-erasure record after account deletion") and GDPR Policy section 3.18
@@ -209,7 +229,7 @@ not change. The page's dated "Previous:" entries stay untouched (ruling D7).
 ## 7. External counsel
 
 **Ruling (D9, D15, D18).** External counsel is advised now, because external accounts' data
-reached web-2 (511fee92) and the store (511fee92, 7bfce131). Counsel gates the next web-2
+reached web-2 (511fee92) and the store (511fee92 measured; 7bfce131 inferred). Counsel gates the next web-2
 weight>0 serve (#12986). It does not gate this merge. This merge makes the record truer. Creating
 a pool adds no recipient, transfer or data category: web-2 is a disclosed Hetzner `hel1` host
 under the same AVV, its LUKS state is measured, and the store is live fleet-wide regardless.
@@ -217,7 +237,7 @@ under the same AVV, its LUKS state is measured, and the store is live fleet-wide
 The runbook standing condition (`cf-lb-a-record-gaplessness-verify.md`) holds every web-2
 weight>0 dispatch, owner-authorized ones included, until (a) a CLO pre-dispatch re-evaluation is
 filed as `knowledge-base/legal/audits/YYYY-MM-DD-clo-predispatch-ISSUE.md`, and (b) counsel has
-answered the questions below, or the owner's decline is recorded in that file's frontmatter
+answered the questions below, or the owner's decline is recorded in the frontmatter of that pre-dispatch file, never in this dated counsel review
 (quoting the owner's own typed message) and in a compliance-posture Active Items row (ruling D23).
 
 Engaging and paying counsel is an operator money decision (row D9a). Nothing in this PR waits on it.
@@ -241,9 +261,12 @@ Engaging and paying counsel is an operator money decision (row D9a). Nothing in 
 
 D1 (no Chapter V change), D2 (same Art. 6 bases), D3, D3a, D3b (Art. 32 and residual data), D4,
 D4a (no breach from the email deliveries), D5, D5a (PA-2/PA-36 live since 2026-11-05; re-runs on
-#13350), D6 (TS-1/T-1), D9 (counsel), D14 (no breach on 2026-11-18), D15 (scope; counsel gates
-#12986), D18 (counsel does not gate this merge; DPD fixed now), D22 (fired triggers;
-classification outcomes), and D24-D26 (added by this record).
+#13350), D6 (TS-1/T-1), D7 (cells to correct; dated "Previous:" entries untouched), D9 (counsel),
+D9a (operator money row: engaging counsel), D11, D11a (the process gap, #13352), D13 (the
+minimised classification read), D14 (no breach on 2026-11-18), D15 (scope; counsel gates #12986),
+D17 (post-mortem correction), D18 (counsel does not gate this merge; DPD fixed now), D19 (lint
+waiver), D22 (fired triggers; classification outcomes), D23 (runbook condition scope), and D24-D26
+(ruled in Phase 3).
 
 ## 9. Non-blocking notes
 
@@ -259,4 +282,6 @@ classification outcomes), and D24-D26 (added by this record).
 
 ## Attestation
 
-Pending. The ship Counsel-Review CLO-Attestation gate appends it here.
+Pending. The ship Counsel-Review CLO-Attestation gate appends it here and sets `status`,
+`signed_off_at`, `signed_off_by` and `disposition` in the frontmatter. This record does not
+permit it to rewrite the re-evaluation body above.

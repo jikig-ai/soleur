@@ -41,6 +41,8 @@ Three further facts fix that choice:
 1. **The store has never held a repository.** `GIT_DATA_STORE_ENABLED` has never been `true`, and
    the flag is the sole write gate. There is nothing to copy, so the copy machinery buys nothing
    at this cutover — it buys something only at the first rotation of a *populated* store.
+
+   > **Superseded 2026-12-02 (#13173), as to "**The store has never held a repository.**" and "`GIT_DATA_STORE_ENABLED` has never been `true`":** see [Amendment 2026-12-02](#amendment-2026-12-02--the-store-flip-ran-on-2026-11-05-13173-5274).
 2. **A fixed mapper assertion is incompatible with a plaintext-serving host.** #8101 item 2 asks
    the store-acting wrappers to assert `/dev/mapper/git-data`. Erasure is deliberately not
    flag-gated, so on a host still serving the plaintext volume that assertion would refuse every
@@ -80,6 +82,8 @@ selector, no toggle.
    post-merge step 3 `git_data_host_replace`, while the flag is off and the store is empty. No new
    replace is introduced; no separate cutover run moves the device.
 
+   > **Superseded 2026-12-02 (#13173), as to "while the flag is off and the store is empty":** see [Amendment 2026-12-02](#amendment-2026-12-02--the-store-flip-ran-on-2026-11-05-13173-5274).
+
 ## Consequences
 
 - **Tier-2 rollback to plaintext no longer exists** (CTO condition 5). After PR1 there is no
@@ -110,6 +114,8 @@ selector, no toggle.
   tag:** any such tag must postdate #8511, and no rung-2 evidence exists for #8511's template
   alone. Recovery is a read first, never another replace. The recovery procedure is in
   `git-data-luks-cutover-5274.md`.
+
+  > **Superseded 2026-12-02 (#13173), as to "Nothing is left behind, because the store is empty":** the store has held repositories since 2026-11-05T14:28:35Z, so a refused erasure after a failed replace leaves repositories in the store until the re-drive; see [Amendment 2026-12-02](#amendment-2026-12-02--the-store-flip-ran-on-2026-11-05-13173-5274).
 - ~~**The dirty-journal `noload` gap is real and accepted.** The rung-2 rehearsal's plaintext volume
   is freshly formatted, so it never boots the production case: a volume last mounted read-write by
   a destroyed host, with a dirty ext4 journal. If `mount -o ro,noload` then refuses it, step 2
@@ -282,6 +288,8 @@ docs PR, which reads the current instance's `boot_complete`.
 - **What `accepted` does not change.** `GIT_DATA_STORE_ENABLED` stays off. The flip, the flag-off
   rollback, the same-version redeploy and the ADR-220 D6 fresh replace remain on #8211. When
   encryption at rest became active for the Art. 30 register stays #8634's determination.
+
+  > **Superseded 2026-12-02 (#13173), as to "`GIT_DATA_STORE_ENABLED` stays off":** see [Amendment 2026-12-02](#amendment-2026-12-02--the-store-flip-ran-on-2026-11-05-13173-5274).
 
 Dated text above is not rewritten; the Status paragraph keeps the rule this amendment records as met.
 
