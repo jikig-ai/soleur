@@ -1409,11 +1409,8 @@ describe("kb-semantic-cli: ensureModelWeights downloader security (Guard 2)", ()
     const base = makeTempDir();
     const fixtureWs = path.join(base, "ws");
     mkdirSync(fixtureWs, { recursive: true });
-    writeKbFile(
-      fixtureWs,
-      "knowledge-base/project/learnings/l1.md",
-      "# SQLite Cache Coherency\nWAL and FTS5 sync notes.\n",
-    );
+    const fixtureL1 = "knowledge-base/project/learnings/l1.md";
+    writeKbFile(fixtureWs, fixtureL1, "# SQLite Cache Coherency\nWAL and FTS5 sync notes.\n");
     const synth = createSyntheticManifestAndDir(base);
 
     // 1. --no-embed-sync rejected on non-query commands with E_USAGE
@@ -1464,7 +1461,7 @@ describe("kb-semantic-cli: ensureModelWeights downloader security (Guard 2)", ()
     expect(rc0).toBe(0);
     const parsed0 = JSON.parse(outBuf);
     expect(parsed0.results.length).toBe(1);
-    expect(parsed0.results[0].path).toBe("knowledge-base/project/learnings/l1.md");
+    expect(parsed0.results[0].path).toBe(fixtureL1);
 
     // 3. With pre-indexed vectors in scope, --no-embed-sync runs hybrid RRF (embedding only the query)
     // and refreshes newly added files into FTS5 without batch-embedding new docs.
@@ -1476,11 +1473,8 @@ describe("kb-semantic-cli: ensureModelWeights downloader security (Guard 2)", ()
     });
     store.close();
 
-    writeKbFile(
-      fixtureWs,
-      "knowledge-base/project/learnings/l2.md",
-      "# Disk Encryption Notes\nLUKS volume key management.\n",
-    );
+    const fixtureL2 = "knowledge-base/project/learnings/l2.md";
+    writeKbFile(fixtureWs, fixtureL2, "# Disk Encryption Notes\nLUKS volume key management.\n");
 
     const mockDeps = path.join(base, "mock-deps");
     const mockPkg = path.join(mockDeps, "node_modules", "@huggingface", "transformers");
@@ -1532,9 +1526,7 @@ export async function pipeline() {
     expect(rc2).toBe(0);
     const parsed2 = JSON.parse(outBuf2);
     expect(parsed2.degraded).toBe(false);
-    expect(parsed2.results.some((r: { path: string }) => r.path === "knowledge-base/project/learnings/l2.md")).toBe(
-      true,
-    );
+    expect(parsed2.results.some((r: { path: string }) => r.path === fixtureL2)).toBe(true);
 
     // 4. Tampered weight file still fails loud even with --no-embed-sync
     writeFileSync(path.join(synth.modelDir, synth.modelId, "config.json"), '{"tampered":true}', "utf8");
