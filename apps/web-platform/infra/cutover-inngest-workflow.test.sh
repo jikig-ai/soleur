@@ -4949,7 +4949,14 @@ _DISPATCHED=$((PASS + FAIL))
 #   CUTOVER_RESTORE_APP_IDS env row, the reviewer-gate loop's two new iterations (+2) and the dry-run NEGATIVE row (the
 #   ENV_OPS == CRED_OPS UNION WEBHOOK_WRITE_OPS row replaced ENV_OPS == CRED_OPS, same count), and the Guard 2 block (+36: 10 live
 #   table/ternary/census rows, 8 mutation rows, 2 harness rows, 13 _archive_call behaviour rows, 3 Guard 3 static rows).
-_EXACT_FLOOR=1042
+# 1042 -> 1035 (-7) at the #12742 CTO rulings (forward-only op, Q1-Q3 + the simplicity P3s), measured from the anti-deletion
+#   FATAL line: the restore choice row, the combined-arm grep -qxF row (pinned by _G2_LABELS), the restore_app_ids input row, the
+#   CUTOVER_RESTORE_APP_IDS env row and the restore gate-loop iteration (-5); HOOK_IDS gains deploy, deploy-status and
+#   infra-config-status so the census classifies against one closed set (+6: targeted + exists each); the ENV_ARCHIVE live row
+#   (-1, mutations 1 and 7 now judge the G2_ENV_SET row); _archive_call behaviour rows 13 -> 9 (-4: the two
+#   restore_ids_unexpected rows, the bad_ids row and the id_match row, with the remaining rows reworded); the three Guard 3
+#   static rows moved to inngest-archive-stale-apps.test.sh (-3).
+_EXACT_FLOOR=1035
 if [[ "$_DISPATCHED" -lt "$_EXACT_FLOOR" ]]; then
   printf '\n[FATAL] anti-deletion floor: suite dispatched %d assertions, floor is %d — an assertion was removed or skipped.\n' "$_DISPATCHED" "$_EXACT_FLOOR" >&2
   echo ""

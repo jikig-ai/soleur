@@ -1040,13 +1040,13 @@ _archive_call() {
   PAYLOAD=$(jq -nc --arg m "$mode" '{hook:"inngest-archive-stale-apps", mode:$m}')
   SIG=$(printf '%s' "$PAYLOAD" | HMAC_KEY="$WEBHOOK_DEPLOY_SECRET" python3 -I -c 'import hashlib,hmac,os,sys;k=os.environb.get(b"HMAC_KEY");k or sys.exit(1);sys.stdout.write(hmac.new(k,sys.stdin.buffer.read(),hashlib.sha256).hexdigest())') || SIG=""
   rm -f /tmp/archive-stale-apps-body
-  # Time budget. The hook's worst case is sequential _gql calls of --max-time 10 each (curl's --max-time
-  # includes its 5 s connect): apply = read 10 + 2 deletes x 10 + re-read 10 = 40 s (a PARTIAL stop is read +
+  # Time budget (seconds). The hook's worst case is sequential _gql calls bounded at 10 s each (the bound
+  # includes their 5 s connect): apply = read 10 + 2 deletes x 10 + re-read 10 = 40 s (a PARTIAL stop is read +
   # 2 deletes + re-read, the same 40 s); dry-run = one read, 10 s. 60 s leaves ~20 s for webhook spawn and
   # tunnel latency and stays under the ~100 s Cloudflare proxied-origin cutoff, after which the edge answers
-  # 524 while the hook keeps running. _sig_curl already passes --max-time 60 BEFORE "$@"; curl keeps the
-  # LAST occurrence, so the value below is the one in force (written here so the budget sits beside its
-  # arithmetic). A third stale URL or a raised _gql timeout must re-do this sum.
+  # 524 while the hook keeps running. The wrapper already sets a 60 s max-time BEFORE "$@", and the transfer
+  # tool honours the LAST occurrence, so the value below is the one in force (written here so the budget sits
+  # beside its arithmetic). A third stale URL or a raised _gql bound must re-do this sum.
   CODE=$(_sig_curl SIG -s --max-time 60 -o /tmp/archive-stale-apps-body -w '%{http_code}' \
     -X POST \
     -H "Content-Type: application/json" \
