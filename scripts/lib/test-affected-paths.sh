@@ -638,6 +638,15 @@ AFFECTED_PLUGINS_SOLEUR_TEST_DESTRUCTIVE_COMMAND_GUARD_MUTATION_TEST_SH_PATHS=(
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_RULES_TEST_SH_PATHS=(
   ".gitleaks.toml"  # plugins/soleur/test/gitleaks-rules.test.sh:2
+  ".gitignore"  # real read: T13 git check-ignore against the root .gitignore
+  ".gitleaksignore"  # real read: T12b pins no doppler-cli-config-file fingerprint
+  "apps/cla-evidence/infra/.gitignore"  # real read: T13 nested-ignore sweep
+  "apps/web-platform/.gitignore"  # real read: T13 nested-ignore sweep
+  "apps/web-platform/infra/.gitignore"  # real read: T13 nested-ignore sweep
+  "apps/web-platform/scripts/spike/.gitignore"  # real read: T13 nested-ignore sweep
+  "apps/web-platform/supabase/.gitignore"  # real read: T13 nested-ignore sweep
+  "infra/github/.gitignore"  # real read: T13 nested-ignore sweep
+  "infra/rundevoo-run/.gitignore"  # real read: T13 nested-ignore sweep
   "plugins/soleur/test/gitleaks-rules.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )

@@ -587,6 +587,58 @@ else
   fi
 fi
 
+echo "T9: the PR-diff scan flags a committed doppler.json by path (doppler-cli-config-file)"
+# The merge-blocking "Scan (PR diff)" step runs gitleaks git over BASE..HEAD, so
+# git mode is gated input for the path-only rule. The log-opts are read OUT OF
+# secret-scan.yml (as T3 does) and must carry both placeholders before
+# substitution and none after, so a workflow rewrite reports as a harness error,
+# never as a rule failure.
+# shellcheck disable=SC2016  # the literal ${BASE_SHA}/${HEAD_SHA} placeholders are the subject
+PH_BASE='${BASE_SHA}' PH_HEAD='${HEAD_SHA}' PH_OPEN='${'
+PR_OPTS=$(awk '/name: Scan \(PR diff\)/{f=1} f && /log-opts=/{print; exit}' \
+  "$WORKFLOW" | sed -E 's/.*--log-opts="([^"]*)".*/\1/')
+if [[ -z "$PR_OPTS" ]]; then
+  fail "could not extract the PR-diff --log-opts from secret-scan.yml (YAML restructured?)"
+elif [[ "$PR_OPTS" != *"$PH_BASE"* || "$PR_OPTS" != *"$PH_HEAD"* ]]; then
+  fail "PR-diff --log-opts ('$PR_OPTS') no longer carries \${BASE_SHA} and \${HEAD_SHA} — T9 cannot substitute the range"
+elif [[ "$HAVE_GITLEAKS" != "1" ]]; then
+  _skip_arm "$SUITE: T9" "$GITLEAKS_REASON"
+else
+  DREPO="$TMP/doppler-repo"
+  mkdir -p "$DREPO"
+  (
+    cd "$DREPO" || exit 1
+    gl_run 60 git init -q -b trunk
+    gl_run 60 git config user.email "doppler-fixture@example.com"
+    gl_run 60 git config user.name "doppler fixture"
+    echo base > conf.txt
+    gl_run 60 git add -A
+    gl_run 60 git commit -qm "base"
+    gl_run 60 git rev-parse HEAD > "$TMP/doppler-base-sha"
+    mkdir -p cfg
+    printf '%s\n' '{"synthesized_fixture": true, "purpose": "path-only rule test"}' > cfg/doppler.json
+    gl_run 60 git add -A
+    gl_run 60 git commit -qm "add synthesized config"
+    gl_run 60 git rev-parse HEAD > "$TMP/doppler-head-sha"
+  )
+  d_base=$(cat "$TMP/doppler-base-sha" 2>/dev/null)
+  d_head=$(cat "$TMP/doppler-head-sha" 2>/dev/null)
+  d_opts="${PR_OPTS//"$PH_BASE"/$d_base}"
+  d_opts="${d_opts//"$PH_HEAD"/$d_head}"
+  if [[ -z "$d_base" || -z "$d_head" ]]; then
+    fail "T9 fixture repo did not record both commit SHAs — fixture error, not a rule verdict"
+  elif [[ "$d_opts" == *"$PH_OPEN"* ]]; then
+    fail "T9 substitution left a placeholder in '$d_opts' — harness error, not a rule verdict"
+  else
+    d_rules=$(scan_git_rules "$DREPO" "$d_opts")
+    if grep -qx 'doppler-cli-config-file' <<<"$d_rules"; then
+      pass "PR-diff log-opts ('$PR_OPTS') report doppler-cli-config-file for cfg/doppler.json"
+    else
+      fail "PR-diff scan must report doppler-cli-config-file for a committed cfg/doppler.json (got: ${d_rules:-<none>}); a scan that never ran reads the same"
+    fi
+  fi
+fi
+
 # CI fail-on-skip contract, asserted against the epilogue's REAL BYTES. That
 # contract is the only thing stopping the skipped arms from reading as green on a
 # runner without gitleaks, and nothing asserted it — a refactor of the tail would

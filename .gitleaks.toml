@@ -470,3 +470,22 @@ tags = ["key", "private"]
   [[rules.allowlists]]
   description = "Synthesized fixtures, test files, plan/spec/skill-reference docs, learning files (private-key only — see issue:#3268)"
   paths = ['''__goldens__/.*''', '''(__snapshots__|__goldens__)/.*\.snap$''', '''apps/web-platform/test/__synthesized__/.*''', '''reports/mutation/.*''', '''apps/web-platform/test/.*\.test\.(ts|tsx)$''', '''apps/web-platform/lib/.*\.test\.(ts|tsx)$''', '''apps/web-platform/infra/.*\.test\.sh$''', '''knowledge-base/.*/(plans|specs)/.*\.md$''', '''knowledge-base/project/learnings/.*\.md$''', '''knowledge-base/plans/.*\.md$''', '''plugins/soleur/skills/.*/references/.*\.md$''', '''plugins/soleur/skills/.*/test/fixtures/.*\.md$''']
+
+# ---------------------------------------------------------------------------
+# 15. Local Doppler CLI config file (path-only). Keeps local Doppler CLI config
+#     files out of git: flags any committed path whose basename is doppler.json,
+#     any directory, any case, regardless of contents. Deliberately wider than
+#     the .gitignore entry (which is case-sensitive on Linux); this is the backstop.
+#     No regex/keywords (never content-gated) and no allowlist: the tests
+#     synthesize their fixture at runtime. The [/!] anchor also matches an
+#     archive member (reported as a.tar!doppler.json) once the scan opens
+#     archives (newer gitleaks with --max-archive-depth). Limits: a 0-byte file
+#     is never flagged; diff scans miss a rename-only or mode-only change and
+#     content git treats as binary, which the full-tree scan catches.
+#     Pinned by plugins/soleur/test/gitleaks-rules.test.sh T12/T12b.
+# ---------------------------------------------------------------------------
+[[rules]]
+id = "doppler-cli-config-file"
+description = "Local Doppler CLI config file (doppler.json): unstage with git rm --cached <path>; it is git-ignored"
+path = '''(?i)(?:^|[/!])doppler\.json$'''
+tags = ["doppler", "config-file"]

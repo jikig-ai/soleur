@@ -299,6 +299,15 @@ file for the full list; key categories:
 - **Anthropic / Resend / Sentry / Cloudflare / Discord webhook**.
 - **Database URL** with embedded password.
 - **VAPID** web-push private key.
+- **Doppler CLI config file** — path-only rule `doppler-cli-config-file` flags any committed path
+  whose basename is `doppler.json` (case-insensitive), regardless of contents; no allowlist. The
+  root `.gitignore` also ignores `doppler.json` in any directory. If it fires: `git rm --cached <path>`
+  (the file is git-ignored). Known limits: 0-byte files are never flagged; diff-mode scans (PR diff,
+  merge queue, push, history) miss a rename-only or mode-only change and content git treats as binary
+  (`-diff`/`binary` attribute, NUL bytes) — the full-tree `gitleaks dir .` scan catches those; a file
+  added and removed within one PR is not seen by any merge-blocking scan; archive members are matched
+  only once the scan opens archives; a committed symlink is flagged by diff scans only; a submodule
+  entry carries no file.
 
 ### Allowlist semantics — read this carefully
 

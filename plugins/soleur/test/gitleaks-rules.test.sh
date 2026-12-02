@@ -9,6 +9,11 @@
 #   2. The second path segment is [A-Z0-9]+ (not hardcoded /B) — Slack does
 #      not contractually guarantee a B prefix across webhook generations.
 # All fixture URLs are synthesized (cq-test-fixtures-synthesized-only).
+# T12/T12b/T13 pin the path-only `doppler-cli-config-file` rule and the root
+# .gitignore entry that keep local Doppler CLI config files out of git. T13 and
+# T12b also read .gitignore (and every tracked nested .gitignore) and
+# .gitleaksignore; T12b and T13 need no gitleaks binary. The doppler.json
+# fixtures are written at runtime into temp scan roots, never into the repo.
 # Run via:  bash plugins/soleur/test/gitleaks-rules.test.sh
 
 set -uo pipefail
@@ -16,8 +21,8 @@ set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 CONFIG="$REPO_ROOT/.gitleaks.toml"
 
-# T8/T9/T10/T11b are pure CONFIG-TEXT assertions — they need no binary, so they
-# run unconditionally. Only the fixture-driven rows (T1-T7, T11) require
+# T8/T9/T10/T11b/T12b/T13 are pure CONFIG-TEXT assertions — they need no binary,
+# so they run unconditionally. Only the fixture-driven rows (T1-T7, T11, T12) require
 # gitleaks. A blanket `exit 0` here used to skip the arity/anchor guards too,
 # which meant an allowlist widening could land un-guarded on any runner lacking
 # the binary.
@@ -143,9 +148,22 @@ scan_rules() {
 # `gitleaks dir .` from the repo root, so mirroring that is what makes an
 # anchored entry mean here what it means in CI. Subshelled so CWD cannot leak
 # into a later row.
+#
+# SCAN_OK is 1 only when the scan produced a parseable JSON array report. A
+# must-NOT-fire row reads it, so a scan that never ran (missing binary, broken
+# config, no report) is a FAIL rather than a vacuous "nothing fired".
+#
+# scan_rules_at_bytes <rel> <printf-format> is the byte-writing variant: the
+# content is a printf FORMAT, so it can carry a NUL byte, which a bash variable
+# cannot. It keeps the one-file self-check and adds a NUL-landed check.
 SCAN_RULES=""
-scan_rules_at() {
-  local rel="$1" content="$2" root report nfiles
+SCAN_OK=0
+scan_rules_at() { _scan_rules_at_mode text "$1" "$2"; }
+scan_rules_at_bytes() { _scan_rules_at_mode bytes "$1" "$2"; }
+_scan_rules_at_mode() {
+  local mode="$1" rel="$2" content="$3" root report nfiles
+  SCAN_RULES=""
+  SCAN_OK=0
   root=$(mktemp -d "$TMP/root.XXXXXXXX") \
     || { echo "FATAL: scan_rules_at could not create a scan root" >&2; exit 2; }
   # Derived from the unique root, so it is unique too, and it sits beside the
@@ -153,8 +171,18 @@ scan_rules_at() {
   report="${root}.report.json"
   mkdir -p "$root/$(dirname "$rel")" \
     || { echo "FATAL: scan_rules_at mkdir failed for $rel" >&2; exit 2; }
-  printf '%s\n' "$content" > "$root/$rel" \
-    || { echo "FATAL: scan_rules_at write failed for $rel" >&2; exit 2; }
+  if [[ "$mode" == "bytes" ]]; then
+    # shellcheck disable=SC2059  # the format IS the fixture (a NUL needs printf escapes)
+    printf "$content" > "$root/$rel" \
+      || { echo "FATAL: scan_rules_at write failed for $rel" >&2; exit 2; }
+    if [[ "$(tr -cd '\000' < "$root/$rel" | wc -c | tr -d ' ')" == "0" ]]; then
+      echo "FATAL: scan_rules_at_bytes wrote no NUL byte for $rel" >&2
+      exit 2
+    fi
+  else
+    printf '%s\n' "$content" > "$root/$rel" \
+      || { echo "FATAL: scan_rules_at write failed for $rel" >&2; exit 2; }
+  fi
   # Isolation self-check. Exactly one fixture per scan root is the property that
   # makes a must-FIRE row mean anything; without it a row can pass off a
   # neighbour's file. Fail as a FIXTURE error, never as a verdict about the SUT.
@@ -166,6 +194,9 @@ scan_rules_at() {
   ( cd "$root" && gl_run 120 gitleaks dir . --config "$CONFIG" --no-banner \
       --report-format json --report-path "$report" >/dev/null 2>&1 )
   SCAN_RULES=$(gl_run 30 jq -r '.[].RuleID' "$report" 2>/dev/null | sort -u)
+  if gl_run 30 jq -e 'type == "array"' "$report" >/dev/null 2>&1; then
+    SCAN_OK=1
+  fi
 }
 
 echo "=== gitleaks custom-rule fixture tests ==="
@@ -415,10 +446,71 @@ for row in \
   fi
 done
 
+echo "T12: a local Doppler CLI config file is flagged by path alone"
+# Path-only rule: the finding must not depend on contents. Every must-fire row
+# asserts the rule is the ONLY one that fired, so a content rule cannot stand in
+# for it. Two rows sit under directories the existing allowlists cover, so a
+# later directory-wide allowlist widening reds here.
+DOPPLER_RULE="doppler-cli-config-file"
+DOPPLER_FIXTURE='{"synthesized_fixture": true, "purpose": "path-only rule test"}'
+for rel in \
+  "doppler.json" \
+  "a/b/doppler.json" \
+  "Doppler.json" \
+  "a!doppler.json" \
+  ; do
+  scan_rules_at "$rel" "$DOPPLER_FIXTURE"
+  if [[ "$SCAN_RULES" == "$DOPPLER_RULE" ]]; then
+    pass "$rel fires $DOPPLER_RULE (and nothing else)"
+  else
+    fail "$rel must fire exactly $DOPPLER_RULE (got: ${SCAN_RULES:-<none>})"
+  fi
+done
+for rel in \
+  "apps/web-platform/test/__synthesized__/doppler.json" \
+  "knowledge-base/project/specs/example/doppler.json" \
+  ; do
+  scan_rules_at "$rel" "$DOPPLER_FIXTURE"
+  if [[ "$SCAN_RULES" == "$DOPPLER_RULE" ]]; then
+    pass "$rel fires $DOPPLER_RULE under an allowlisted directory"
+  else
+    fail "$rel must fire $DOPPLER_RULE (got: ${SCAN_RULES:-<none>}) — an allowlist now covers this path; scope the widening so it excludes doppler.json"
+  fi
+done
+scan_rules_at "cfg/doppler.json" "{}"
+if [[ "$SCAN_RULES" == "$DOPPLER_RULE" ]]; then
+  pass "cfg/doppler.json with different content still fires (content-independent)"
+else
+  fail "cfg/doppler.json with content {} must fire $DOPPLER_RULE (got: ${SCAN_RULES:-<none>})"
+fi
+scan_rules_at_bytes "bin/doppler.json" 'synth\000fixture'
+if [[ "$SCAN_RULES" == "$DOPPLER_RULE" ]]; then
+  pass "bin/doppler.json with a NUL byte fires in dir mode (the backstop for content diff scans treat as binary)"
+else
+  fail "bin/doppler.json with NUL content must fire $DOPPLER_RULE in dir mode (got: ${SCAN_RULES:-<none>})"
+fi
+for rel in \
+  ".doppler.yaml" \
+  "doppler.yaml" \
+  ".doppler.json" \
+  "doppler.json.bak" \
+  "notdoppler.json" \
+  "dopplerXjson" \
+  ; do
+  scan_rules_at "$rel" "$DOPPLER_FIXTURE"
+  if [[ "$SCAN_OK" != "1" ]]; then
+    fail "$rel: the scan produced no report, so 'did not fire' would be vacuous"
+  elif grep -qx "$DOPPLER_RULE" <<<"$SCAN_RULES"; then
+    fail "$rel must NOT fire $DOPPLER_RULE — the path pattern is wider than the basename doppler.json"
+  else
+    pass "$rel does not fire $DOPPLER_RULE"
+  fi
+done
+
 else
   # One SKIP line per fixture arm, so the operator sees exactly which
   # behavioural rows did not run (the config-text guards below still do).
-  for arm in T1 T2 T3 T4 T5 T6 T7 T7b T7d T7e T7c T11; do
+  for arm in T1 T2 T3 T4 T5 T6 T7 T7b T7d T7e T7c T11 T12; do
     _skip_arm "$SUITE: $arm" "$GITLEAKS_REASON"
   done
 fi  # HAVE_GITLEAKS
@@ -567,6 +659,75 @@ if grep -qE "^  regexes = \['''\^[a-f0-9]{64}\\\$'''\]$" <<<"$gak_regexes_line";
 else
   fail "carve-out regex entry must be a fully-anchored '^<64 hex>\$' literal — unanchored or widened, it silences any credential carrying the fixture value as a captured-token prefix (#6723 class)"
 fi
+
+echo "T12b: the doppler-cli-config-file rule stays path-only and un-allowlisted"
+# Behavioural rows sample paths; they cannot see a content gate or an allowlist
+# scoped to a directory no row samples. Block-scoped: from the rule's id line to
+# the next [[rules]] or top-level table (a [[rules.allowlists]] sub-table stays
+# inside the block, which is what makes it detectable).
+doppler_id_count=$(grep -c '^id = "doppler-cli-config-file"$' "$CONFIG" || true)
+doppler_block=$(awk '/^id = "doppler-cli-config-file"$/{f=1; next} f && (/^\[\[rules\]\]/ || /^\[[^[]/){exit} f{print}' "$CONFIG")
+doppler_path_lines=$(grep -cE '^[[:space:]]*path[[:space:]]*=' <<<"$doppler_block" || true)
+doppler_content_lines=$(grep -cE '^[[:space:]]*(regex|keywords|entropy|secretGroup)[[:space:]]*=' <<<"$doppler_block" || true)
+doppler_allowlists=$(grep -cE '^[[:space:]]*\[\[rules\.allowlists\]\]' <<<"$doppler_block" || true)
+if [[ "$doppler_id_count" == "1" && "$doppler_path_lines" == "1" && "$doppler_content_lines" == "0" && "$doppler_allowlists" == "0" ]]; then
+  pass "doppler-cli-config-file: one id, one path key, no content keys, no allowlist"
+else
+  fail "doppler-cli-config-file must have id x1, path x1, no regex/keywords/entropy/secretGroup, no [[rules.allowlists]] (got id=${doppler_id_count} path=${doppler_path_lines} content=${doppler_content_lines} allowlists=${doppler_allowlists})"
+fi
+doppler_ignore_lines=$(grep -c ':doppler-cli-config-file:' "$REPO_ROOT/.gitleaksignore" 2>/dev/null || true)
+if [[ "${doppler_ignore_lines:-0}" == "0" ]]; then
+  pass ".gitleaksignore holds no doppler-cli-config-file fingerprint"
+else
+  fail ".gitleaksignore names doppler-cli-config-file ${doppler_ignore_lines} time(s) — a fingerprint without a commit SHA silences one path in every commit; remove the file from history; never fingerprint this rule"
+fi
+
+echo "T13: the root .gitignore ignores doppler.json in any directory"
+# git check-ignore is the oracle git itself uses. -v names the deciding source;
+# a negated (!) pattern also exits 0 under -v, so the source must be the root
+# .gitignore with a non-negated pattern. The output is split on its tab, never
+# matched as a regex built from the path ('.' would match any character).
+# core.excludesFile=/dev/null keeps a personal global ignore out of the verdict.
+_t13_check() {
+  local p="$1" want="$2" out rc src got
+  rc=0
+  out=$(git -C "$REPO_ROOT" -c core.excludesFile=/dev/null check-ignore -v --no-index -- "$p" 2>/dev/null) || rc=$?
+  if [[ "$rc" -gt 1 ]]; then
+    fail "$p: git check-ignore exited $rc — the oracle could not answer"
+    return
+  fi
+  src="${out%%$'\t'*}"
+  got="${out#*$'\t'}"
+  if [[ "$want" == "ignored" ]]; then
+    if [[ "$rc" == "0" && "$got" == "$p" && "$src" =~ ^\.gitignore:[0-9]+:[^!] ]]; then
+      pass "$p is ignored by the root .gitignore"
+    else
+      fail "$p must be ignored by a non-negated root .gitignore pattern (rc=$rc source=${src:-<none>})"
+    fi
+  else
+    if [[ "$rc" == "0" && "$src" =~ ^(.*/)?\.gitignore: ]]; then
+      fail "$p must NOT be ignored by a tracked .gitignore (source=$src) — the ignore entry is wider than the basename doppler.json"
+    else
+      pass "$p is not ignored by a tracked .gitignore"
+    fi
+  fi
+}
+for p in doppler.json a/b/doppler.json; do
+  _t13_check "$p" ignored
+done
+# One row per tracked nested .gitignore, so a later !doppler.json in any of them
+# reds here. An empty list would make the sweep pass vacuously.
+nested_ignores=$(git -C "$REPO_ROOT" ls-files -- '*/.gitignore')
+if [[ -z "$nested_ignores" ]]; then
+  fail "nested .gitignore sweep found no tracked nested .gitignore — the sweep would pass vacuously"
+else
+  while IFS= read -r f; do
+    _t13_check "$(dirname "$f")/doppler.json" ignored
+  done <<<"$nested_ignores"
+fi
+for p in .doppler.yaml doppler.yaml .doppler.json doppler.json.bak dopplerXjson; do
+  _t13_check "$p" not-ignored
+done
 
 # CI fail-on-skip contract, asserted against the epilogue's REAL BYTES. That
 # contract is the only thing stopping the skipped arms from reading as green on a
