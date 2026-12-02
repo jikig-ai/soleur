@@ -1199,6 +1199,7 @@ is named in the Precondition column.
 | inngest host | the emitter embedded in `inngest-bootstrap.sh`, delivered ONLY through the digest-pinned bootstrap OCI image | a new bootstrap tag is minted and the pin is bumped. A replaced host boots with whatever the pin names, and a routine bootstrap-version bump re-runs the bootstrap on the RUNNING host and installs the emitter too, so the pin bump itself is the delivery event | none until the pin moves; the pin bump then shows as its own change |
 | registry host | the registry emitter is not in the change that introduces the marker: it is a separate follow-up PR (6-hourly stamp-gated block in `zot-disk-heartbeat.sh`, baked through `cloud-init-registry.yml`) | its merge auto-fires `registry-host-replace-dispatch.yml` (ADR-190) and replaces the production registry host (the sole pull path, no rollback if the create fails): merge only with the owner's explicit go-ahead; do not merge ahead of the owner (verify target-type stock first) | none from the marker change (the registry user_data is unchanged, so the dispatcher emits deliver=false); the follow-up PR's merge IS the delivery event |
 | git-data host, grok-dogfood host | none | git-data is tracked in #12385; grok-dogfood is a census exemption (default off, no shipper) | none; both read `unknown` by design |
+| bastion | none yet (#13157) | #13157 ships its log source and its marker; it must land before #12867 | none; it reads `unknown` by design |
 
 Until a host class above is delivered, the marker for it does not exist and the host reads `unknown`; that is the honest
 state and not a fault. For the inngest host, #12386 must say that the pin bump is the delivery event, so nobody bumps the pin
@@ -1214,7 +1215,8 @@ row, the `soleur:cve-exposure` host-state output prints `unknown` for it. For th
 long-lived state, because each is delivered by the carrier in the delivery matrix above (the separate registry-emitter PR, or a bootstrap pin
 bump for the inngest host), not by being replaced for an unrelated reason. It is the honest answer and
 not a bug; a host that reads `unknown` is never read as clean. The git-data host (#12385) and the default-off grok-dogfood host
-have no heartbeat here and read `unknown` by design.
+have no heartbeat here and read `unknown` by design. So does the bastion (#13157): its Better Stack heartbeat proves liveness
+and carries no kernel marker.
 
 ## Read back the delete-protection flag (read-only token)
 
