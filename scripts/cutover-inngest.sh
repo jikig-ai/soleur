@@ -1013,6 +1013,143 @@ zero_run_cron_ids() {
   jq -r '.csv' <<<"$res"
 }
 
+# #12742 — op=archive-stale-apps-dry-run / op=archive-stale-apps / op=archive-stale-apps-restore.
+# ONE helper for the three ops (CTO ruling R3). The hook mode is DERIVED from $OP by the table below and
+# never passed by a caller, so the op -> mode map is a single reviewed table: the workflow suite parses it
+# (Guard 2) and holds its write-mode keys (apply, restore) equal to the reviewer-gated ternary's archive
+# members. The default arm refuses: an op this table does not name reaches no mode and sends no request.
+#
+# The hook (apps/web-platform/infra/inngest-archive-stale-apps.sh) answers with ONE pure JSON object on
+# HTTP 200, and on every other outcome with ONE fixed-token line (the webhook returns 500 for any non-zero
+# exit, so this helper classifies by the body's tokens, never by the status code):
+#   inngest-archive-stale-apps: <REFUSED|PARTIAL|POSTCHECK_FAILED|FAILED> mode=<m> reason=<enum> [key=value ...]
+# where the optional keys are archived= restore_ids= restored= missing= rc= line=. The hook re-checks the
+# restore-id input; the check here only refuses before a request is made.
+# Runbook: knowledge-base/engineering/operations/runbooks/inngest-server.md, section "Stale app rows".
+_archive_call() {
+  local mode ids PAYLOAD SIG CODE BODY rc=0
+  case "$OP" in
+    archive-stale-apps-dry-run) mode=dry-run ;;
+    archive-stale-apps) mode=apply ;;
+    archive-stale-apps-restore) mode=restore ;;
+    *) echo "::error::_archive_call: no mode for op=$OP — refusing (nothing was sent)"; exit 1 ;;
+  esac
+  local runbook='knowledge-base/engineering/operations/runbooks/inngest-server.md, section "Stale app rows"'
+  local dryrun_cmd='gh workflow run cutover-inngest.yml --ref main -f op=archive-stale-apps-dry-run'
+  local uuid_re='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+
+  # ---- the restore-id input, judged BEFORE any request (R1) ----
+  ids="${CUTOVER_RESTORE_APP_IDS:-}"
+  if [[ "$mode" != restore ]]; then
+    if [[ -n "$ids" ]]; then
+      echo "::error::op=$OP: REFUSED reason=restore_ids_unexpected — restore_app_ids is set, but only op=archive-stale-apps-restore takes it. Fix the dispatch inputs and re-run (nothing was sent). Runbook: $runbook"
+      exit 1
+    fi
+  else
+    ids="${ids// /}"
+    if ! [[ "$ids" =~ ^${uuid_re}(,${uuid_re})?$ ]] || { [[ "$ids" == *,* ]] && [[ "${ids%%,*}" == "${ids#*,}" ]]; }; then
+      echo "::error::op=$OP: REFUSED reason=bad_ids — restore_app_ids must be one or two distinct lowercase app ids, comma-separated (the restore_ids the archive run printed). Fix the dispatch inputs and re-run (nothing was sent). Runbook: $runbook"
+      exit 1
+    fi
+  fi
+
+  # ---- the one request: POST, HMAC over the exact payload bytes ----
+  PAYLOAD=$(jq -nc --arg m "$mode" --arg ids "$ids" '{hook:"inngest-archive-stale-apps", mode:$m, app_ids:$ids}')
+  SIG=$(printf '%s' "$PAYLOAD" | HMAC_KEY="$WEBHOOK_DEPLOY_SECRET" python3 -I -c 'import hashlib,hmac,os,sys;k=os.environb.get(b"HMAC_KEY");k or sys.exit(1);sys.stdout.write(hmac.new(k,sys.stdin.buffer.read(),hashlib.sha256).hexdigest())') || SIG=""
+  rm -f /tmp/archive-stale-apps-body
+  CODE=$(_sig_curl SIG -s --max-time 90 -o /tmp/archive-stale-apps-body -w '%{http_code}' \
+    -X POST \
+    -H "Content-Type: application/json" \
+    --data-binary "$PAYLOAD" \
+    "$BASE/inngest-archive-stale-apps") || rc=$?
+  BODY=$(cat /tmp/archive-stale-apps-body 2>/dev/null || true)
+
+  # ---- no HTTP answer: the transfer failed or timed out (or a credential was refused before sending) ----
+  if [[ "$rc" -ne 0 || ! "$CODE" =~ ^[1-5][0-9][0-9]$ ]]; then
+    if [[ "$mode" == dry-run ]]; then
+      echo "::error::op=$OP: no HTTP answer from the hook (HTTP ${CODE:-000}, transfer rc=$rc). Nothing is written by a dry-run; re-run it. If a SOLEUR_CREDENTIAL_REFUSED line is printed above, a credential was refused and nothing was sent. Isolate the webhook path with op=inventory. Runbook: $runbook"
+    else
+      echo "::error::op=$OP (mode=$mode): no HTTP answer from the hook (HTTP ${CODE:-000}, transfer rc=$rc) — STATE UNKNOWN: the hook may still be running and may have written. Do NOT re-dispatch op=archive-stale-apps (or the restore). Run the dry-run ($dryrun_cmd) and take the row ids from its ::notice::. If a SOLEUR_CREDENTIAL_REFUSED line is printed above, a credential was refused and nothing was sent. Runbook: $runbook"
+    fi
+    exit 1
+  fi
+
+  # ---- HTTP 200: one JSON object, the mode we asked for ----
+  if [[ "$CODE" == 200 ]]; then
+    if ! printf '%s' "$BODY" | jq -e --arg m "$mode" 'type == "object" and .mode == $m and (.outcome | type == "string")' >/dev/null 2>&1; then
+      echo "::error::op=$OP: HTTP 200 but the body is not the hook's mode=$mode JSON object (first line, bounded and scrubbed: $(_body_head "$BODY")). Treat the state as unknown and run the dry-run ($dryrun_cmd). Runbook: $runbook"
+      exit 1
+    fi
+    local outcome pairs pub_fns fns_total fns_before fns_after restore_ids nomatch active
+    outcome=$(printf '%s' "$BODY" | jq -r '.outcome | if test("^[a-z_]+$") then . else "unrecognised" end') || outcome=unparsed
+    case "$mode" in
+      dry-run)
+        pairs=$(printf '%s' "$BODY" | jq -r '[.selected // [] | .[] | "\(.id)@\(.url)"] | join(",") | gsub("[^A-Za-z0-9@:/._,= -]"; "?") | .[0:400]') || pairs=unparsed
+        pub_fns=$(printf '%s' "$BODY" | jq -r '.public.function_count // "na" | tostring | gsub("[^A-Za-z0-9@:/._,= -]"; "?") | .[0:400]') || pub_fns=unparsed
+        fns_total=$(printf '%s' "$BODY" | jq -r '.functions_total // "na" | tostring | gsub("[^A-Za-z0-9@:/._,= -]"; "?") | .[0:400]') || fns_total=unparsed
+        echo "::notice::archive-stale-apps dry-run: outcome=$outcome selected=[$pairs] public.function_count=$pub_fns functions_total=$fns_total. Approve the write only if this matches the runbook's expected dry-run output. Runbook: $runbook"
+        ;;
+      apply)
+        pairs=$(printf '%s' "$BODY" | jq -r '[.archived // [] | .[] | "\(.id)@\(.url)"] | join(",") | gsub("[^A-Za-z0-9@:/._,= -]"; "?") | .[0:400]') || pairs=unparsed
+        fns_before=$(printf '%s' "$BODY" | jq -r '.functions_total_before // "na" | tostring | gsub("[^A-Za-z0-9@:/._,= -]"; "?") | .[0:400]') || fns_before=unparsed
+        fns_after=$(printf '%s' "$BODY" | jq -r '.functions_total_after // "na" | tostring | gsub("[^A-Za-z0-9@:/._,= -]"; "?") | .[0:400]') || fns_after=unparsed
+        restore_ids=$(printf '%s' "$BODY" | jq -r '.restore_ids // "" | tostring | gsub("[^A-Za-z0-9@:/._,= -]"; "?") | .[0:400]') || restore_ids=""
+        echo "::notice::archive-stale-apps apply: outcome=$outcome archived=[$pairs] functions_total before=$fns_before after=$fns_after."
+        if [[ "$outcome" != nothing_to_archive && "$restore_ids" =~ ^${uuid_re}(,${uuid_re})*$ ]]; then
+          echo "::notice::rollback (only if needed): gh workflow run cutover-inngest.yml --ref main -f op=archive-stale-apps-restore -f restore_app_ids=$restore_ids"
+        fi
+        echo "::notice::after the next hourly probe, read: doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 2h --grep SOLEUR_INNGEST_SERVER_PROBE (expect sdk_app_url to list only the public URL and registry_fns unchanged)."
+        ;;
+      restore)
+        pairs=$(printf '%s' "$BODY" | jq -r '[.restored // [] | .[] | "\(.id)@\(.url) id_match=\(.id_match)"] | join(", ") | gsub("[^A-Za-z0-9@:/._,= -]"; "?") | .[0:400]') || pairs=unparsed
+        active=$(printf '%s' "$BODY" | jq -r '[.already_active // [] | .[] | if type == "object" then "\(.id)@\(.url)" else tostring end] | join(",") | gsub("[^A-Za-z0-9@:/._,= -]"; "?") | .[0:400]') || active=unparsed
+        nomatch=$(printf '%s' "$BODY" | jq -r '[.restored // [] | .[] | select(.id_match == "no") | .url] | join(",") | gsub("[^A-Za-z0-9@:/._,= -]"; "?") | .[0:400]') || nomatch=""
+        echo "::notice::archive-stale-apps restore: outcome=$outcome restored=[$pairs] already_active=[$active]."
+        if [[ -n "$nomatch" ]]; then
+          echo "::warning::archive-stale-apps restore: the re-created row for $nomatch carries a NEW id (id_match=no). Not a failure: the row is listed, not archived, and the counts held; use the new id in any later restore."
+        fi
+        ;;
+    esac
+    return 0
+  fi
+
+  # ---- any other status: classify by the fixed-token line ----
+  local line status reason rest archived rids restored missing next
+  line=$(printf '%s\n' "$BODY" | grep -E '^inngest-archive-stale-apps: (REFUSED|PARTIAL|POSTCHECK_FAILED|FAILED) mode=[a-z-]+ reason=[a-z_]+( |$)' | tail -n1 || true)
+  if [[ -z "$line" ]]; then
+    echo "::error::op=$OP: the hook returned HTTP $CODE without its fixed-token line (first line, bounded and scrubbed: $(_body_head "$BODY")). The webhook path itself failed (Cloudflare Access, the tunnel, webhook.service, or a 404 for a hook not yet delivered); isolate it with op=inventory. Runbook: $runbook"
+    exit 1
+  fi
+  status=$(printf '%s' "$line" | sed -E 's/^inngest-archive-stale-apps: ([A-Z_]+) .*/\1/')
+  reason=$(printf '%s' "$line" | sed -E 's/.* reason=([a-z_]+).*/\1/')
+  rest=" ${line#* reason=}"
+  archived=$(printf '%s' "$rest" | sed -nE 's/.* archived=([A-Za-z0-9@:\/._,-]+).*/\1/p')
+  rids=$(printf '%s' "$rest" | sed -nE 's/.* restore_ids=([0-9a-f,-]+).*/\1/p')
+  restored=$(printf '%s' "$rest" | sed -nE 's/.* restored=([A-Za-z0-9@:\/._,-]+).*/\1/p')
+  missing=$(printf '%s' "$rest" | sed -nE 's/.* missing=([A-Za-z0-9:\/._,-]+).*/\1/p')
+  case "$reason" in
+    bad_mode|bad_ids|restore_ids_unexpected) next="the request itself is wrong and nothing was read: fix the dispatch inputs and re-run" ;;
+    dependency_missing) next="inngest-registry-probe.sh is not beside the hook script: re-run the infra-config push (apply-deploy-pipeline-fix.yml)" ;;
+    read_failed|gql_errors|malformed) next="the app state could not be read completely: run op=inventory, then re-run the dry-run" ;;
+    unexpected_app|public_missing|duplicate_public|duplicate_url) next="the row set is not the expected three: stop; an engineer reads the dry-run output" ;;
+    public_row_error|public_row_empty) next="the public row is unhealthy: fix the SDK sync first (the next web deploy, or the runbook's PUT re-sync)" ;;
+    not_placeholder|owns_functions|not_stale) next="a stale-URL row does not look like a dead placeholder: stop; never archive it" ;;
+    delete_failed) next="a deleteApp call failed after the listed rows were archived: run the restore line below, or re-run the dry-run" ;;
+    stale_remaining) next="a stale row is still listed after the deletes: run the restore line below, then the dry-run" ;;
+    functions_changed|public_functions_changed) next="a function count moved between the two reads: check whether a web release was running, and re-run the dry-run after it finishes (no restore is needed)" ;;
+    postcheck_unreadable) next="the re-read after the deletes failed: re-run the dry-run" ;;
+    restore_id_unresolved|restore_url_not_allowlisted) next="an id is not one of the archived stale rows: check the ids against the archive run's output" ;;
+    restore_failed) next="a restored URL is not listed exactly once, or a count moved: re-run the dry-run and read the row set" ;;
+    internal) next="the hook died before writing an outcome: read the SOLEUR_INNGEST_ARCHIVE_STALE_APPS marker in Better Stack, then re-run the dry-run" ;;
+    *) next="unrecognised reason: read the runbook's reason table, then re-run the dry-run" ;;
+  esac
+  echo "::error::op=$OP: $status reason=$reason (HTTP $CODE) — $next.${archived:+ archived=$archived.}${restored:+ restored=$restored.}${missing:+ missing=$missing.} Runbook: $runbook"
+  if [[ -n "$rids" && "$rids" =~ ^${uuid_re}(,${uuid_re})*$ ]]; then
+    echo "::error::op=$OP: rollback line: gh workflow run cutover-inngest.yml --ref main -f op=archive-stale-apps-restore -f restore_app_ids=$rids"
+  fi
+  exit 1
+}
+
 case "$OP" in
   enumerate)
     # GET hook → records JSON in the response body. HMAC over empty body
@@ -2931,6 +3068,13 @@ case "$OP" in
 
     printf '%s' 'flushed' | DOPPLER_TOKEN="$DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE" doppler secrets set INNGEST_CUTOVER_FLIP -p soleur-inngest -c prd --no-interactive >/dev/null || { echo "::error::op=resume: writing INNGEST_CUTOVER_FLIP=flushed FAILED. Re-dispatch op=resume. Do NOT SSH the host."; exit 1; }
     echo "::notice::op=resume: wrote INNGEST_CUTOVER_FLIP=flushed to soleur-inngest/prd. The enabled 30s on-host timer takes the post-flush resume arm: start -> verify it SERVES -> record the done-owner marker -> done, with NO re-FLUSHALL."
+    ;;
+
+  # #12742 — the three stale-app ops share ONE arm and ONE helper; the mode comes from _archive_call's own
+  # op table, never from this arm. Deliberately placed OUTSIDE the probe-arm range (registry-probe) .. rearm))
+  # that the argv-bearer sweep scans as one block.
+  archive-stale-apps|archive-stale-apps-dry-run|archive-stale-apps-restore)
+    _archive_call
     ;;
 
   *)
