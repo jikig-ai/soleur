@@ -110,7 +110,8 @@
 #     read on 2026-11-30. That the evaluator delivered a non-zero value is an inference; the discriminating control is the
 #     production alert, inverted in the same apply, which had opened no incident at that read. One incident does not
 #     show continued evaluation. PR 13218 removed the pair from the config (tracker #12878); its push apply destroyed
-#     both objects on 2026-12-02, and the cleanup PR removed the two bare -target= lines.
+#     both objects on 2026-12-02, and the cleanup PR removed the two bare -target= lines and both census
+#     INTENDED_DESTROYS entries.
 #   * CLOSED KEY SET. One row per flip block lists every code line as a path-qualified key or block header, from the
 #     raw and the effective text, and compares it to a literal: an attribute the pin rows do not name (a narrowing
 #     `where_condition`, a moved `date_range_from`, another escalation key) reds. A line the row cannot read prints `?`.
