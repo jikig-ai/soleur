@@ -484,10 +484,9 @@ build_corpus_index() {
 # ─── Phase 2: paraphrase generation (light + heavy) ─────────────────────────
 PROMPT_LIGHT='You are a paraphrase generator. Given a learning-summary passage from a software engineering knowledge base, produce a SHORT (1-2 sentence) paraphrase that preserves the technical terms verbatim but substitutes synonyms for surrounding verbs and connectors. Output ONLY the paraphrase as a single line of plain text — no preamble, no quotes, no markdown.'
 PROMPT_HEAVY='You are a paraphrase generator. Given a learning-summary passage from a software engineering knowledge base, produce a SHORT (1-2 sentence) reformulation in a DIFFERENT framing: change sentence shape, swap nouns for verbs where natural, and avoid reusing the same technical terms unless the term IS the canonical name (e.g., "Postgres", "RLS", a file path). Output ONLY the reformulation as a single line of plain text — no preamble, no quotes, no markdown.'
-# stage-2-paraphrase-union-v1 (#4176): query-side paraphrase pre-pass.
-# Mirrored verbatim in plugins/soleur/skills/kb-search/SKILL.md; the
-# plugins/soleur/test/kb-search-lockstep.test.sh CI assertion fails when
-# the token appears in only one of the two files (TR2 lockstep contract).
+# stage-2-paraphrase-union-v1 (#4176): historical query-side paraphrase pre-pass
+# benchmark retained for reproducibility after Stage 2 hybrid semantic retirement
+# (ADR-337, #13310). Retired from plugins/soleur/skills/kb-search/SKILL.md.
 PROMPT_QUERY_PARAPHRASE='You are a query paraphrase generator. Given a search query against a software engineering knowledge base, produce a SHORT (1 sentence or less) reformulation in a DIFFERENT vocabulary: swap verbs for nouns where natural, substitute domain-canonical synonyms (e.g., "saturating workers" → "connection pool exhaustion"), and keep the query terse. Output ONLY the reformulation as a single line of plain text — no preamble, no quotes, no markdown.'
 
 # Returns: paraphrase text (newlines stripped). On API failure twice in a row,
@@ -679,9 +678,9 @@ rank_paths_min_rank() {
 # OpenAI, GitHub, AWS, Stripe, Slack), JWT triple-blob, postgres dsn= prefix.
 # Bare topic-keyword queries like "JWT token refresh" or "keypress event" do
 # NOT match — the prefix anchors and assignment shape avoid blocking
-# legitimate developer vocabulary. Mirrors plugins/soleur/skills/kb-search/SKILL.md
-# §Phase 2.5 guard; the kb-search-lockstep.test.sh asserts byte-equality of
-# the regex literal across both files.
+# legitimate developer vocabulary. Historical bench guard retained for
+# Stage 2 paraphrase benchmark reproducibility after ADR-337 retirement
+# from plugins/soleur/skills/kb-search/SKILL.md (#13310).
 SENSITIVE_QUERY_REGEX='((=|:)[[:space:]]*[a-zA-Z0-9+/]{16,}|sk-(ant-)?[a-zA-Z0-9_-]{20,}|sk_live_[a-zA-Z0-9]{20,}|pk_live_[a-zA-Z0-9]{20,}|rk_live_[a-zA-Z0-9]{20,}|ghp_[a-zA-Z0-9._~+/=-]{36}|gho_[a-zA-Z0-9._~+/=-]{36}|ghs_[a-zA-Z0-9._~+/=-]{36}|ghu_[a-zA-Z0-9._~+/=-]{36}|ghr_[a-zA-Z0-9._~+/=-]{36}|github_pat_[a-zA-Z0-9._~+/=-]{40,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|xox[abprs]-[a-zA-Z0-9-]{10,}|eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_.+/=-]{15,}|dsn=)'
 
 # query_is_sensitive: returns 0 (match) when the query carries a credential-
