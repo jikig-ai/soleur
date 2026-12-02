@@ -393,20 +393,20 @@ check "AT5-degraded: degraded:true from hybrid CLI fails stage3_gate non-zero" \
   "$([[ "$AT5_DEG_RC" != 0 && -f "$AT5_DEG_JSON" ]] && jq -e '.stage3_gate.passed == false and .stage3_gate.degraded_count > 0' "$AT5_DEG_JSON" >/dev/null 2>&1 && echo 0 || echo 1)"
 
 # Non-metrics-only --confirm --hybrid MUST still enforce stage3_gate exit-1 (isolated copy so diagnostic .md never pollutes $FIXTURE_REPO)
-AT5_FULL_FAIL_REPO="$TESTROOT/fixture-full-fail"
-cp -R "$FIXTURE_REPO" "$AT5_FULL_FAIL_REPO"
-AT5_FULL_FAIL_DIR="$AT5_FULL_FAIL_REPO/out-full-fail"
+AT5_FULL_FAIL_FIXTURE="$TESTROOT/fixture-full-fail"
+cp -R "$FIXTURE_REPO" "$AT5_FULL_FAIL_FIXTURE"
+AT5_FULL_FAIL_DIR="$AT5_FULL_FAIL_FIXTURE/out-full-fail"
 mkdir -p "$AT5_FULL_FAIL_DIR"
 AT5_FULL_FAIL_LOG="$TESTROOT/at5-full-fail.log"
 AT5_FULL_FAIL_RC=0
 (
-  cd "$AT5_FULL_FAIL_REPO" && \
+  cd "$AT5_FULL_FAIL_FIXTURE" && \
   env -i PATH="$PATH" HOME="$HOME_DIR" TMPDIR="$WEIRD_TMP" LC_ALL=C \
     OUTPUT_DIR="$AT5_FULL_FAIL_DIR" HYBRID_CLI="$STUB_HYBRID_LOW_HEAVY" \
     bash "$SCRIPT" --confirm --hybrid --corpus-count-override 200 --cache-paraphrases "$FULL_CACHE"
 ) >"$AT5_FULL_FAIL_LOG" 2>&1 || AT5_FULL_FAIL_RC=$?
 AT5_FULL_FAIL_JSON="$(find "$AT5_FULL_FAIL_DIR" -maxdepth 1 -name 'learning-retrieval-metrics-*.json' | awk 'NR == 1')"
-AT5_FULL_FAIL_MD="$(find "$AT5_FULL_FAIL_REPO/knowledge-base/project/learnings" -maxdepth 1 -name '*-retrieval-diagnostic-findings.md' | awk 'NR == 1')"
+AT5_FULL_FAIL_MD="$(find "$AT5_FULL_FAIL_FIXTURE/knowledge-base/project/learnings" -maxdepth 1 -name '*-retrieval-diagnostic-findings.md' | awk 'NR == 1')"
 check "AT5-fullmode-gate: failing stage3_gate exits non-zero even without --metrics-only (with diagnostic MD + JSON)" \
   "$([[ "$AT5_FULL_FAIL_RC" != 0 && -f "$AT5_FULL_FAIL_JSON" && -f "$AT5_FULL_FAIL_MD" ]] && grep -q 'Stage 3 retrieval gate FAILED' "$AT5_FULL_FAIL_LOG" && jq -e '.stage3_gate.passed == false' "$AT5_FULL_FAIL_JSON" >/dev/null 2>&1 && echo 0 || echo 1)"
 
