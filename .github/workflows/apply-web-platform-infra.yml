@@ -700,7 +700,7 @@ jobs:
           luks_rotations=$(echo "$counts" | jq -r '.luks_passphrase_rotations')
           # relay_hello_key_changes (F1, PR A of #8211): the relay hello-key pair; rationale in the job-rationale runbook.
           relay_hello_key_changes=$(echo "$counts" | jq -r '.relay_hello_key_changes')
-          # tunnel_creates (#13300 review, CTO ruling R2): a create or replace of the tunnel or its config; rationale in the filter.
+          # tunnel_creates: CTO R2.
           tunnel_creates=$(echo "$counts" | jq -r '.tunnel_creates')
           # undecidable_entries (#7695 review F1): any entry, at ANY address, whose actions array is empty or not an array.
           # Rationale: job-rationale runbook, 'Comment prose relocated'.
@@ -765,15 +765,9 @@ jobs:
             grep -F -e random_password.inngest_redis_luks -e doppler_secret.inngest_redis_luks_key -e random_password.workspaces_luks -e doppler_secret.workspaces_luks_key -e random_password.workspaces_luks_web -e doppler_secret.workspaces_luks_web_key -e 'Plan:' tfplan.txt >&2 || true
             exit 1
           fi
-          # Tunnel-create HALT (#13300 review, CTO ruling R2): OUTSIDE and BEFORE the destroy_count sum, so
-          # `[ack-destroy]` cannot reach it. Only `[skip-web-platform-apply]` bypasses it (the job never runs).
+          # Tunnel-create HALT (CTO R2): before the destroy_count sum, so [ack-destroy] cannot reach it.
           if [[ "$tunnel_creates" -gt 0 ]]; then
-            echo "::error::terraform plan would CREATE or REPLACE ${tunnel_creates} Cloudflare tunnel resource(s) (cloudflare_zero_trust_tunnel_cloudflared, cloudflare_zero_trust_tunnel_cloudflared_config) on the per-PR apply path."
-            echo "::error::A tunnel token reaches a host only through create-time user_data, so a new tunnel has no running connector, and its config moves deploy, ssh and registry onto it: the deploy webhook and CI SSH go dark."
-            echo "::error::A planned create means state lost the tunnel entry (a restore of an older state, or the entry removed from state) or the account or zone ids moved. It is never a routine merge change."
-            echo "::error::[ack-destroy] does NOT reach this HALT (a replace also trips resource_deletes, so acking an unrelated delete would ack the rebirth too)."
-            echo "::error::Remediation: do not apply. Compare terraform state list against tunnel.tf and escalate; a tunnel rebirth is a reviewed change that also delivers the new token to every host (ADR-329 Decision 5, ADR-304). See the ADR-329 amendment of 2026-12-02."
-            echo "::error::UNWEDGE (immediate): add a line containing exactly '[skip-web-platform-apply]' to the merge commit message. It skips the apply, it does not perform it."
+            echo "::error::plan would CREATE or REPLACE ${tunnel_creates} Cloudflare tunnel resource(s) (lost state or moved ids). Do not apply; see ADR-329. UNWEDGE: a '[skip-web-platform-apply]' line in the merge commit."
             grep -F -e cloudflare_zero_trust_tunnel_cloudflared -e 'Plan:' tfplan.txt >&2 || true
             exit 1
           fi

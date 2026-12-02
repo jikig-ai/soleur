@@ -5405,6 +5405,21 @@ AFFECTED_TESTS_SCRIPTS_CF_ACCOUNT_MIGRATION_RUNBOOK_PATHS=(
   "tests/scripts/test-cf-account-migration-runbook.sh"
 )
 
+# Declared because d4_row reads sibling files by a `sed` argument, which derives no edge: an edit to the
+# zone or account constant there must select the row that checks it (#13300 fix round).
+AFFECTED_TESTS_SCRIPTS_CF_LB_OVERLAY_GATE_PATHS=(
+  ".github/workflows/cf-lb-overlay.yml"
+  "apps/web-platform/infra/cloudflare-lb.tf"
+  "apps/web-platform/infra/variables.tf"
+  "plugins/soleur/skills/cf-token-scope/scripts/cf-token-scope.sh"
+  "scripts/followthroughs/ga-lb-pool-soak-6027.sh"
+  "scripts/lib/test-affected-paths.sh"
+  "tests/scripts/lib/cf-lb-overlay-gate.sh"
+  "tests/scripts/lib/plan-gate-preamble.sh"
+  "tests/scripts/lib/tf-redact-random-ids.sh"
+  "tests/scripts/test-cf-lb-overlay-gate.sh"
+)
+
 # plugins/soleur/test/seat-liveness.test.sh (#12524) — carries "liveness" in its label, so the
 # live-scanner census requires an explicit declared edge set covering its SUTs and helpers.
 AFFECTED_PLUGINS_SOLEUR_TEST_SEAT_LIVENESS_TEST_SH_PATHS=(
