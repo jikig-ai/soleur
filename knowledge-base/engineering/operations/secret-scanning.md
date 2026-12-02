@@ -308,7 +308,7 @@ categories:
 `doppler-cli-local-file` flags any committed path whose basename is `doppler.json` or
 `doppler.env` (case-insensitive), regardless of contents. It carries no regex, keywords or
 rule-level allowlist. The root `.gitignore` also ignores both names in any directory. If it
-fires: `git rm --cached <path>` (the file is git-ignored). If the commit was already pushed,
+fires: `git rm --cached <path>` (lowercase names are git-ignored). If the commit was already pushed,
 remove the file from history and treat its contents as exposed.
 
 Known limits:
@@ -325,6 +325,9 @@ Known limits:
   under `node_modules/`, `bower_components/`, some `vendor/` subdirectories and similar are
   exempt (pinned as a known-miss row in `gitleaks-rules.test.sh` T12).
 - **Archives**: CI does not open archives, so a member inside a committed archive is not matched.
+- **Case sensitivity**: the rule is case-insensitive, but the `.gitignore` entries match the
+  lowercase names only on a case-sensitive filesystem (Linux), so `Doppler.json` or
+  `DOPPLER.ENV` is not ignored there and only the scan catches it.
 
 ### Allowlist semantics — read this carefully
 
@@ -339,7 +342,7 @@ intentional. Examples:
   default pack's `aws-access-token` rule. AWS keys never belong in fixtures
   even synthesized — if you need one for a contract test, paste it through
   the official sandbox docs and document the source.
-- Our 12 custom rules each carry the same `paths` allowlist:
+- 17 of our 18 custom rules (all but the path-only `doppler-cli-local-file`) carry the same `paths` allowlist:
   - `__goldens__/.*` — golden snapshots from the A2 surface (#3121, #3143, #3144).
   - `(__snapshots__|__goldens__)/.*\.snap$` — anchored snapshot files.
   - `apps/web-platform/test/__synthesized__/.*` — fixtures with semi-sensitive
@@ -358,9 +361,11 @@ intentional. Examples:
     (e.g., `2026-05-16-supabase-mcp-oauth-fallback-to-doppler-database-url.md`,
     motivated by issue [#3874](https://github.com/jikig-ai/soleur/issues/3874),
     landed in PR [#3875](https://github.com/jikig-ai/soleur/pull/3875)).
-- Default-pack rules (AWS, Stripe, etc.) and the other 12 custom rules
-  (Doppler, Supabase JWT, Anthropic, Resend, Cloudflare, Sentry, Discord
-  webhook, VAPID, JWT, generic-API-key, Soleur BYOK, Stripe webhook secret)
+- Default-pack rules (AWS, Stripe, etc.) and the other 16 custom rules
+  (Doppler API token, Supabase service-role/anon JWT and access token,
+  Anthropic, Resend, Cloudflare, Sentry, Discord and Slack webhooks, VAPID,
+  JWT, generic-API-key, Soleur BYOK, Stripe webhook secret, and the path-only
+  local Doppler CLI file rule)
   remain LIVE on the learnings tree — only literal `BEGIN/END PRIVATE KEY`
   blocks and `postgres(ql)?://user:password@host` URLs are silenced.
 
@@ -971,8 +976,8 @@ When a new token shape lands in Doppler that the current pack misses:
 
 **Path-only rules** (`path` key, no `regex`) are the exception: they carry no regex, keywords
 or rule-level allowlist by design, and `gitleaks-rules.test.sh` T12b pins that key set with
-`tomllib`. Their smoke cases are `gitleaks-rules.test.sh` T12/T13 (scan and `.gitignore`
-probes) and `gitleaks-merge-commit.test.sh` T9/T9b (PR-diff log-opts). Their limits are listed
+`tomllib`. Their smoke cases are `gitleaks-rules.test.sh` T12/T12c/T13 (scan, one
+gitleaks scan with the file planted in every tracked directory, and `.gitignore` probes) and `gitleaks-merge-commit.test.sh` T9/T9b (PR-diff log-opts). Their limits are listed
 under "Path-only rules" above.
 
 ## Upgrading gitleaks

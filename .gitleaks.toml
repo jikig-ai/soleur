@@ -12,7 +12,7 @@
 # under a synthesized path, so we want default rules to fire if such a token shape
 # appears anywhere in the tree.
 #
-# Allowlist scope (each custom rule below repeats this block):
+# Allowlist scope (each custom rule below repeats this block, except path-only rule 15):
 #   - __goldens__/.*                                   golden snapshots from PR2
 #   - (__snapshots__|__goldens__)/.*\.snap$            anchored snapshot files
 #   - apps/web-platform/test/__synthesized__/.*        fixtures with semi-sensitive shapes
@@ -478,11 +478,11 @@ tags = ["key", "private"]
 #     inherited default allowlist still applies. Limits (diff-scan blind spots,
 #     that default allowlist, archives): see "Path-only rules" in
 #     knowledge-base/engineering/operations/secret-scanning.md.
-#     Pinned by plugins/soleur/test/gitleaks-rules.test.sh T12/T12b/T13 and
+#     Pinned by plugins/soleur/test/gitleaks-rules.test.sh T12/T12c/T12b/T13 and
 #     plugins/soleur/test/gitleaks-merge-commit.test.sh T9/T9b.
 # ---------------------------------------------------------------------------
 [[rules]]
 id = "doppler-cli-local-file"
-description = "Local Doppler CLI file (config or downloaded secrets) committed. Unstage with git rm --cached (it is git-ignored). If already pushed, remove it from history and treat its contents as exposed."
+description = "Local Doppler CLI file (config or downloaded secrets) committed. Unstage with git rm --cached (lowercase names are git-ignored). If already pushed, remove it from history and treat its contents as exposed."
 path = '''(?i)(?:^|[/!])doppler\.(?:json|env)$'''
 tags = ["config-file", "doppler"]

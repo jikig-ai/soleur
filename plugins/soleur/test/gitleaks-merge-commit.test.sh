@@ -667,8 +667,12 @@ else
   # T9: head = the commit that adds the file (it must differ from base).
   _t9_case "T9" "$d_base" "$d_add" "$d_base" "a committed cfg/doppler.json"
   # T9b: head = the removal commit, which must be past the add commit, and the
-  # file must be absent from its tree (otherwise this is T9 again).
-  if [[ -n "$d_rm" ]] && git -C "$DREPO" cat-file -e "${d_rm}:cfg/doppler.json" 2>/dev/null; then
+  # file must be absent from its tree (otherwise this is T9 again). `cat-file -e`
+  # answers the same for a bogus SHA and a removed file, so the SHA is resolved
+  # to a commit first.
+  if [[ -n "$d_rm" ]] && ! git -C "$DREPO" rev-parse --verify -q "${d_rm}^{commit}" >/dev/null 2>&1; then
+    fail "T9b removal SHA '$d_rm' does not resolve to a commit — fixture error, not a rule verdict"
+  elif [[ -n "$d_rm" ]] && git -C "$DREPO" cat-file -e "${d_rm}:cfg/doppler.json" 2>/dev/null; then
     fail "T9b removal commit still carries cfg/doppler.json — fixture error, not a rule verdict"
   else
     _t9_case "T9b" "$d_base" "$d_rm" "$d_add" "cfg/doppler.json added then git rm-ed within the range"

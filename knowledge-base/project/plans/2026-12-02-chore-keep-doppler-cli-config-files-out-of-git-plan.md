@@ -45,6 +45,7 @@ brand_survival_threshold: none
 3. The NUL-content `bin/doppler.json` row writes its file through a byte-writing helper variant (`printf 'synth\0fixture' > "$root/bin/doppler.json"`) that keeps the one-file self-check; `scan_rules_at` cannot carry a NUL.
 4. `scripts/lib/test-affected-paths.sh`: add `.gitignore`, `.gitleaksignore` and every nested `.gitignore` (`git ls-files -- '*/.gitignore'`) as literal entries in `AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_RULES_TEST_SH_PATHS`.
 5. T12b's `.gitleaksignore` FAIL message carries the remedy "remove the file from history; never fingerprint this rule".
+6. (2026-12-02, review fix rounds 1-2) The rule id is renamed `doppler-cli-config-file` -> `doppler-cli-local-file` and widened to `doppler.env`: `path = '''(?i)(?:^|[/!])doppler\.(?:json|env)$'''`, tags `["config-file", "doppler"]`; the root `.gitignore` gains `doppler.env`. Tests redesigned: T12b is a python3 `tomllib` check (exact key set; every global allowlist `paths` entry compiled with `re.ASCII`, warnings as errors, POSIX classes refused) plus a `.gitleaksignore` parser mirroring gitleaks (CR strip, trim, `#` only at the trimmed start); new T12c plants both files in every tracked directory of a temp tree and has gitleaks judge them in one scan; T13 is a derived `git check-ignore` probe over every tracked directory, its must-not arm also fails on the source:line that decides the root probes, and a static scan fails any tracked `.gitignore` line negating a doppler entry; T9b (add then `git rm` within the PR range) joins T9. Verdict floors sit in one end-of-suite block (printf to stderr + exit 1) with a literal T12 minimum. Text below that quotes the old id or the json-only pattern is superseded by this item.
 
 ## Overview
 
@@ -77,7 +78,7 @@ as generic hardening: "keep local Doppler CLI config files out of git".
 ### Premise Validation
 
 No external premises cited (no `#N` issue; PR #13336 is this branch's draft, state OPEN).
-`git ls-files` and `git log --all --name-only` both show **zero** paths matching `doppler\.json$`
+`git ls-files` and `git log --all --name-only` both show **zero** paths matching `doppler\.(?:json|env)$`
 (case-insensitive), so the new rule cannot redden the existing full-tree or full-history CI scans.
 `git check-ignore -v --no-index some/dir/doppler.json` currently returns rc=1 (not ignored) — the
 RED state the ignore arm starts from. The repo tracks a root `.doppler.yaml` (Doppler project setup
@@ -311,9 +312,9 @@ None.
    # ---------------------------------------------------------------------------
    [[rules]]
    id = "doppler-cli-local-file"
-   description = "Local Doppler CLI config file (doppler.json): unstage with git rm --cached <path>; it is git-ignored"
-   path = '''(?i)(?:^|[/!])doppler\.json$'''
-   tags = ["doppler", "config-file"]
+   description = "Local Doppler CLI file (config or downloaded secrets) committed. Unstage with git rm --cached (lowercase names are git-ignored). If already pushed, remove it from history and treat its contents as exposed."
+   path = '''(?i)(?:^|[/!])doppler\.(?:json|env)$'''
+   tags = ["config-file", "doppler"]
    ```
 
 2. Append the `.gitignore` block (Files to Edit).
@@ -516,20 +517,21 @@ discoverability_test:
 ## Acceptance Criteria
 
 - AC1: `git -c core.excludesFile=/dev/null check-ignore -v --no-index -- a/b/doppler.json` exits 0 and
-  prints a line matching `^\.gitignore:[0-9]+:doppler\.json<TAB>a/b/doppler\.json$`.
+  prints a line matching `^\.gitignore:[0-9]+:doppler\.json<TAB>a/b/doppler\.json$` (and likewise
+  `a/b/doppler.env` with `doppler\.env`).
 - AC2: the same command on `.doppler.yaml` and `doppler.json.bak` does not report a tracked
   `.gitignore` as the source (rc=1 on a clone with an empty `.git/info/exclude`).
 - AC3: `.gitleaks.toml` contains exactly one `id = "doppler-cli-local-file"` block; that block has a
-  `path` key whose value is `(?i)(?:^|[/!])doppler\.json$` and no `regex`, `keywords`, `entropy`,
+  `path` key whose value is `(?i)(?:^|[/!])doppler\.(?:json|env)$` and no `regex`, `keywords`, `entropy`,
   `secretGroup` or `[[rules.allowlists]]`.
-- AC4: `CI=true bash plugins/soleur/test/gitleaks-rules.test.sh` exits 0 with T12, T12b, T13 passing
+- AC4: `CI=true bash plugins/soleur/test/gitleaks-rules.test.sh` exits 0 with T12, T12c, T12b, T13 passing
   and `0 arm(s) skipped`, with the CI-pinned gitleaks 8.24.2 first on `PATH`.
 - AC5: `CI=true bash plugins/soleur/test/gitleaks-merge-commit.test.sh` exits 0 with T9 passing on 8.24.2.
 - AC6: every Guard Contract RED row went RED and every PASS row (Guard 1 H3, Guard 2 H2) passed when
   applied once inside a `scripts/soleur-sandbox.sh` copy after an unmutated instrument-control run
   exited 0 (Phase 3); a row counts as caught only on rc=1 with the named FAIL line; results recorded
   in the PR body.
-- AC7: `git ls-files | grep -ciE 'doppler\.json$'` prints `0` (no tracked fixture; no force-add).
+- AC7: `git ls-files | grep -ciE 'doppler\.(json|env)$'` prints `0` (no tracked fixture; no force-add).
 - AC8: no `[[rules.allowlists]]` was added anywhere and `allowlist-diff.sh` exits 0 for the branch range.
 - AC9: PR title, PR body, commit messages and code comments describe the change only as keeping local
   Doppler CLI config files out of git (generic hardening).

@@ -9,12 +9,14 @@
 #   2. The second path segment is [A-Z0-9]+ (not hardcoded /B) — Slack does
 #      not contractually guarantee a B prefix across webhook generations.
 # All fixture URLs are synthesized (cq-test-fixtures-synthesized-only).
-# T12/T12b/T13 pin the path-only `doppler-cli-local-file` rule and the .gitignore
-# entries that keep local Doppler CLI files (doppler.json, doppler.env) out of
-# git. T12b reads .gitleaks.toml (python3 tomllib) and .gitleaksignore; T13 is a
-# `git check-ignore` probe that reads the tracked .gitignore files. Neither needs
-# a gitleaks binary. The T12 fixtures are written at runtime into temp scan
-# roots, never into the repo.
+# T12/T12c/T12b/T13 pin the path-only `doppler-cli-local-file` rule and the
+# .gitignore entries that keep local Doppler CLI files (doppler.json, doppler.env)
+# out of git. T12c plants both files in every tracked directory of a temp tree
+# and has gitleaks judge them. T12b reads .gitleaks.toml (python3 tomllib) and
+# .gitleaksignore; T13 is a `git check-ignore` probe plus a static negation scan
+# of the tracked .gitignore files. Neither T12b nor T13 needs a gitleaks binary.
+# The T12/T12c fixtures are written at runtime into temp scan roots, never into
+# the repo.
 # Run via:  bash plugins/soleur/test/gitleaks-rules.test.sh
 
 set -uo pipefail
@@ -24,7 +26,7 @@ CONFIG="$REPO_ROOT/.gitleaks.toml"
 
 # T8/T9/T10/T11b are pure CONFIG-TEXT assertions, T12b a tomllib config check and
 # T13 a git check-ignore probe — they need no binary, so they run unconditionally.
-# Only the fixture-driven rows (T1-T7, T11, T12) require gitleaks. A blanket `exit 0` here used to skip the arity/anchor guards too,
+# Only the fixture-driven rows (T1-T7, T11, T12, T12c) require gitleaks. A blanket `exit 0` here used to skip the arity/anchor guards too,
 # which meant an allowlist widening could land un-guarded on any runner lacking
 # the binary.
 #
@@ -208,6 +210,19 @@ T12_VERDICTS=0
 T12_EXPECTED=""
 T13_VERDICTS=0
 T13_EXPECTED=""
+# T12b's completeness floor applies only when its checker runs (set to 2 there).
+T12B_MIN_ROWS=0
+t12b_rows=0
+t12b_rc=0
+
+# Probe population shared by T12c, T12b and T13: every tracked directory
+# (ancestors included, derived from git ls-files, never hand-listed). The floor
+# block at the end of the suite fails a population under 50, so it cannot go empty.
+TRACKED_DIRS_FILE="$TMP/tracked-dirs.txt"
+git -C "$REPO_ROOT" -c core.quotePath=false ls-files \
+  | awk -F/ 'NF > 1 { p = $1; print p; for (i = 2; i < NF; i++) { p = p "/" $i; print p } }' \
+  | sort -u > "$TRACKED_DIRS_FILE"
+TRACKED_DIR_COUNT=$(wc -l < "$TRACKED_DIRS_FILE" | tr -d ' ')
 echo ""
 
 if [[ "$HAVE_GITLEAKS" == "1" ]]; then
@@ -519,10 +534,63 @@ for rel in "${T12_KNOWN_MISS[@]}"; do
   _t12_nofire "$rel" "pinned known miss (inherited default allowlist) changed; update the Path-only rules limits in secret-scanning.md and move this row to T12_FIRE"
 done
 
+echo "T12c: gitleaks itself flags doppler.json and doppler.env planted in every tracked directory"
+# T12b judges the global allowlists with Python re, which only approximates Go
+# RE2. Here gitleaks is the judge: ONE dir scan over a synthesized tree holding
+# <d>/doppler.json and <d>/doppler.env (content {}) for the root and every
+# tracked directory d, so an allowlist entry covering any tracked directory
+# reds whatever regex dialect it is written in. Measured at about 2 s for
+# ~8.4k files on 8.24.2, so the whole population is planted, not a sample.
+# Expected misses are only files under a directory the inherited default-pack
+# allowlist exempts (T12C_DEFAULT_PACK_RX); they are listed, and any other miss
+# fails.
+T12C_ROOT="$TMP/t12c-tree"
+T12C_PLANTED="$TMP/t12c-planted.txt"
+T12C_REPORT="$TMP/t12c-report.json"
+T12C_DEFAULT_PACK_RX='(^|/)(node_modules|bower_components)(/|$)|(^|/)vendor/(bundle|ruby)(/|$)|(^|/)(v?env|virtualenv)/lib(64)?(/|$)|(^|/)site-packages(/|$)|\.dist-info(/|$)|(^|/)\.gem/'
+{
+  printf '%s\n' "doppler.json" "doppler.env"
+  awk '{ print $0 "/doppler.json"; print $0 "/doppler.env" }' "$TRACKED_DIRS_FILE"
+} | LC_ALL=C sort -u > "$T12C_PLANTED"
+mkdir -p "$T12C_ROOT" || { echo "FATAL: T12c could not create its scan root" >&2; exit 2; }
+( cd "$T12C_ROOT" && tr '\n' '\0' < "$TRACKED_DIRS_FILE" | xargs -0 mkdir -p -- ) \
+  || { echo "FATAL: T12c could not create the synthesized directory tree" >&2; exit 2; }
+while IFS= read -r rel; do
+  printf '{}\n' > "$T12C_ROOT/$rel" || { echo "FATAL: T12c write failed for $rel" >&2; exit 2; }
+done < "$T12C_PLANTED"
+t12c_t0=$SECONDS
+( cd "$T12C_ROOT" && gl_run 300 gitleaks dir . --config "$CONFIG" --no-banner \
+    --report-format json --report-path "$T12C_REPORT" >/dev/null 2>&1 )
+t12c_secs=$((SECONDS - t12c_t0))
+if ! gl_run 30 jq -e 'type == "array"' "$T12C_REPORT" >/dev/null 2>&1; then
+  fail "T12c: the scan of $(wc -l < "$T12C_PLANTED" | tr -d ' ') planted files produced no JSON report"
+else
+  gl_run 60 jq -r --arg r "$DOPPLER_RULE" '.[] | select(.RuleID == $r) | .File' "$T12C_REPORT" \
+    | sed 's|^\./||' | LC_ALL=C sort > "$TMP/t12c-found.txt"
+  t12c_dupes=$(LC_ALL=C uniq -d "$TMP/t12c-found.txt")
+  LC_ALL=C comm -23 "$T12C_PLANTED" <(LC_ALL=C uniq "$TMP/t12c-found.txt") > "$TMP/t12c-missed.txt"
+  t12c_expected=$({ grep -E "$T12C_DEFAULT_PACK_RX" "$TMP/t12c-missed.txt" || true; } | wc -l | tr -d ' ')
+  t12c_bad=$({ grep -vE "$T12C_DEFAULT_PACK_RX" "$TMP/t12c-missed.txt" || true; } | head -n 5)
+  if [[ -n "$t12c_bad" ]]; then
+    fail "T12c: gitleaks does not flag these planted files (an allowlist covers them; first 5): $(tr '\n' ' ' <<<"$t12c_bad")"
+  else
+    pass "T12c: all $(wc -l < "$T12C_PLANTED" | tr -d ' ') planted files fire $DOPPLER_RULE except $t12c_expected under default-pack directories (scan took ${t12c_secs}s)"
+  fi
+  if [[ "$t12c_expected" != "0" ]]; then
+    echo "  note: T12c expected misses (inherited default-pack allowlist):"
+    { grep -E "$T12C_DEFAULT_PACK_RX" "$TMP/t12c-missed.txt" || true; } | sed 's/^/    /'
+  fi
+  if [[ -n "$t12c_dupes" ]]; then
+    fail "T12c: $DOPPLER_RULE fired more than once for: $(head -n 5 <<<"$t12c_dupes" | tr '\n' ' ')"
+  else
+    pass "T12c: every flagged file has exactly one $DOPPLER_RULE finding"
+  fi
+fi
+
 else
   # One SKIP line per fixture arm, so the operator sees exactly which
   # behavioural rows did not run (the config-text guards below still do).
-  for arm in T1 T2 T3 T4 T5 T6 T7 T7b T7d T7e T7c T11 T12; do
+  for arm in T1 T2 T3 T4 T5 T6 T7 T7b T7d T7e T7c T11 T12 T12c; do
     _skip_arm "$SUITE: $arm" "$GITLEAKS_REASON"
   done
 fi  # HAVE_GITLEAKS
@@ -672,15 +740,6 @@ else
   fail "carve-out regex entry must be a fully-anchored '^<64 hex>\$' literal — unanchored or widened, it silences any credential carrying the fixture value as a captured-token prefix (#6723 class)"
 fi
 
-# Probe population shared by T12b and T13: every tracked directory (ancestors
-# included, derived from git ls-files, never hand-listed). The floor block at
-# the end of the suite fails a population under 50, so it cannot go empty.
-TRACKED_DIRS_FILE="$TMP/tracked-dirs.txt"
-git -C "$REPO_ROOT" -c core.quotePath=false ls-files \
-  | awk -F/ 'NF > 1 { p = $1; print p; for (i = 2; i < NF; i++) { p = p "/" $i; print p } }' \
-  | sort -u > "$TRACKED_DIRS_FILE"
-TRACKED_DIR_COUNT=$(wc -l < "$TRACKED_DIRS_FILE" | tr -d ' ')
-
 echo "T12b: the doppler-cli-local-file rule stays path-only and no global allowlist covers it"
 # Behavioural rows sample paths; they cannot see a content gate or an allowlist
 # scoped to a directory no row samples. tomllib reads the real TOML, so a legacy
@@ -696,9 +755,14 @@ if ! command -v python3 >/dev/null 2>&1 || ! python3 -c 'import tomllib' >/dev/n
     SKIPPED_ARMS+=("$SUITE: T12b")
   fi
 else
-  t12b_rc=0
+  T12B_MIN_ROWS=2
   t12b_out=$(python3 - "$CONFIG" "$TRACKED_DIRS_FILE" "$DOPPLER_RULE" <<'PY'
-import re, sys, tomllib
+import re, sys, tomllib, warnings
+
+# A pattern Python only WARNS about (a POSIX class such as [[:alpha:]] reads as
+# a "possible nested set") is an error here, so it cannot compile to something
+# that silently matches nothing.
+warnings.simplefilter("error")
 
 cfg_path, dirs_path, rule_id = sys.argv[1], sys.argv[2], sys.argv[3]
 
@@ -722,8 +786,12 @@ for r in rules:
         "— no regex, keywords, entropy, secretGroup, allowlist or allowlists")
 
 # Global allowlists: the legacy top-level [allowlist] table and every [[allowlists]]
-# table. Python re stands in for gitleaks' Go RE2 here; a pattern Python cannot
-# compile is a FAIL, never a skip, because it then proves nothing.
+# table. Python re only APPROXIMATES gitleaks' Go RE2: it is compiled with
+# re.ASCII so \w, \d, \s and \b keep RE2's ASCII meaning, POSIX classes ([[:...:]])
+# are refused outright, and anything Python cannot compile (or warns about) is a
+# FAIL, never a skip. Residual divergence remains (RE2-only syntax such as \z or
+# \pN, and Python-only constructs RE2 rejects), so T12c, which plants the files
+# and asks gitleaks itself, is the authoritative check whenever the binary runs.
 with open(dirs_path, encoding="utf-8") as fh:
     dirs = [""] + [ln.rstrip("\n") for ln in fh if ln.strip()]
 probes = [f"{d}/{n}" if d else n for d in dirs for n in ("doppler.json", "doppler.env")]
@@ -734,10 +802,13 @@ for i, t in enumerate(cfg.get("allowlists", []) or []):
     tables.append((f"[[allowlists]] #{i + 1}", t))
 for name, table in tables:
     for pat in table.get("paths", []) or []:
+        if "[[:" in pat:
+            row(False, f"{name} paths entry {pat!r} uses a POSIX class, which Python re cannot judge")
+            continue
         try:
-            rx = re.compile(pat)
-        except re.error as exc:
-            row(False, f"{name} paths entry {pat!r} does not compile in Python re ({exc})")
+            rx = re.compile(pat, re.ASCII)
+        except Exception as exc:  # re.error, a promoted FutureWarning, or anything else
+            row(False, f"{name} paths entry {pat!r} does not compile cleanly in Python re ({exc})")
             continue
         hits = [p for p in probes if rx.search(p)]
         row(not hits,
@@ -751,15 +822,53 @@ PY
     t12b_rows=$((t12b_rows + 1))
     if [[ "$verdict" == "ok" ]]; then pass "$msg"; else fail "$msg"; fi
   done <<<"$t12b_out"
-  if [[ "$t12b_rc" != "0" || "$t12b_rows" -lt 2 ]]; then
-    fail "T12b checker exited $t12b_rc after $t12b_rows row(s) — the check did not run to completion"
-  fi
+  # Completeness (checker exit code and row count) is asserted in the floor
+  # block at the end of the suite.
 fi
-doppler_ignore_lines=$(grep -cE '^[^#]*:doppler-cli-local-file:[0-9]+$' "$REPO_ROOT/.gitleaksignore" 2>/dev/null || true)
-if [[ "${doppler_ignore_lines:-0}" == "0" ]]; then
-  pass ".gitleaksignore holds no doppler-cli-local-file fingerprint"
+# _ignore_lines_for_rule: reads .gitleaksignore bytes on stdin and prints each
+# line gitleaks would honour for the rule. Mirrors gitleaks' own parse: strip
+# CR, trim surrounding whitespace, skip a line only when the TRIMMED line starts
+# with '#' (a '#' later in the line, even inside the path, does not comment it
+# out), then match ":<rule>:" anywhere in it.
+_ignore_lines_for_rule() {
+  local line
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line//$'\r'/}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    if [[ -n "$line" && "$line" != '#'* && "$line" == *":${DOPPLER_RULE}:"* ]]; then
+      printf '%s\n' "$line"
+    fi
+  done
+  return 0
+}
+# The parser itself, driven by synthesized lines (none of them is a real fingerprint).
+for t12b_case in \
+  "count|trailing space|cfg/doppler.json:${DOPPLER_RULE}:0   " \
+  "count|CRLF|cfg/doppler.json:${DOPPLER_RULE}:0"$'\r' \
+  "count|'#' inside the path|a#b/doppler.json:${DOPPLER_RULE}:0" \
+  "count|leading space|   cfg/doppler.json:${DOPPLER_RULE}:0" \
+  "skip|comment line|# cfg/doppler.json:${DOPPLER_RULE}:0" \
+  ; do
+  t12b_want="${t12b_case%%|*}"
+  t12b_rest="${t12b_case#*|}"
+  t12b_label="${t12b_rest%%|*}"
+  t12b_line="${t12b_rest#*|}"
+  t12b_got=$(_ignore_lines_for_rule <<<"$t12b_line" | wc -l | tr -d ' ')
+  if [[ "$t12b_want" == "count" && "$t12b_got" == "1" ]] || [[ "$t12b_want" == "skip" && "$t12b_got" == "0" ]]; then
+    pass "T12b .gitleaksignore parser: a $t12b_label line is treated as gitleaks treats it ($t12b_want)"
+  else
+    fail "T12b .gitleaksignore parser: a $t12b_label line must be a $t12b_want (got $t12b_got honoured line(s)) — it no longer mirrors gitleaks' parse"
+  fi
+done
+doppler_ignore_lines=0
+if [[ -f "$REPO_ROOT/.gitleaksignore" ]]; then
+  doppler_ignore_lines=$(_ignore_lines_for_rule < "$REPO_ROOT/.gitleaksignore" | wc -l | tr -d ' ')
+fi
+if [[ "$doppler_ignore_lines" == "0" ]]; then
+  pass ".gitleaksignore holds no $DOPPLER_RULE fingerprint"
 else
-  fail ".gitleaksignore names doppler-cli-local-file ${doppler_ignore_lines} time(s) — a fingerprint without a commit SHA silences one path in every commit; remove the file from history; never fingerprint this rule"
+  fail ".gitleaksignore names $DOPPLER_RULE ${doppler_ignore_lines} time(s) — a fingerprint without a commit SHA silences one path in every commit; remove the file from history; never fingerprint this rule"
 fi
 
 echo "T13: a tracked .gitignore ignores doppler.json and doppler.env in every directory"
@@ -794,13 +903,20 @@ _t13_probe() {
   return "$rc"
 }
 t13_rc=0
+T13_ROOT_JSON_DECIDER=""
+T13_ROOT_ENV_DECIDER=""
 _t13_probe "$T13_PROBES" "$TMP/t13-out" || t13_rc=$?
 if [[ "$t13_rc" -gt 1 ]]; then
   fail "T13: git check-ignore exited $t13_rc — the oracle could not answer"
 else
   t13_bad=0
-  while IFS= read -r -d '' src && IFS= read -r -d '' _ln && IFS= read -r -d '' pat && IFS= read -r -d '' path; do
+  while IFS= read -r -d '' src && IFS= read -r -d '' ln && IFS= read -r -d '' pat && IFS= read -r -d '' path; do
     T13_VERDICTS=$((T13_VERDICTS + 1))
+    # The source:line deciding the ROOT probes. The must-not arm below fails any
+    # row decided by the same line, so widening the root entry (say to *.json)
+    # reds even though the widened pattern no longer names doppler.
+    if [[ -n "$src" && "$path" == "doppler.json" ]]; then T13_ROOT_JSON_DECIDER="$src:$ln"; fi
+    if [[ -n "$src" && "$path" == "doppler.env" ]]; then T13_ROOT_ENV_DECIDER="$src:$ln"; fi
     why=""
     if [[ -z "$src" ]]; then
       why="no ignore pattern matches"
@@ -811,9 +927,7 @@ else
     fi
     if [[ -n "$why" ]]; then
       t13_bad=$((t13_bad + 1))
-      if [[ "$t13_bad" -le 10 ]]; then
-        fail "$path must be ignored by a non-negated tracked .gitignore pattern — $why"
-      fi
+      [[ "$t13_bad" -gt 10 ]] || fail "$path must be ignored by a non-negated tracked .gitignore pattern — $why"
     fi
   done < "$TMP/t13-out"
   if [[ "$t13_bad" -gt 10 ]]; then
@@ -822,22 +936,45 @@ else
     pass "T13: all $T13_VERDICTS probe(s) over $TRACKED_DIR_COUNT tracked directories are ignored by a non-negated tracked .gitignore pattern"
   fi
 fi
-# Must NOT be ignored by a doppler-specific pattern. Only a pattern whose text
-# names doppler counts, so an unrelated future rule (say *.bak) cannot false-red.
+# Must NOT be ignored by the doppler entries. A row fails when the deciding
+# pattern names doppler, or when it is the very source:line that decides the
+# root doppler.json/doppler.env probes (a widened root entry). An unrelated
+# future rule (say *.bak) on another line cannot false-red.
 printf '%s\n' "${T13_NOT_IGNORED[@]}" > "$TMP/t13-not-probes"
 t13_rc=0
 _t13_probe "$TMP/t13-not-probes" "$TMP/t13-not-out" || t13_rc=$?
 if [[ "$t13_rc" -gt 1 ]]; then
   fail "T13 (must-not-ignore): git check-ignore exited $t13_rc — the oracle could not answer"
 else
-  while IFS= read -r -d '' src && IFS= read -r -d '' _ln && IFS= read -r -d '' pat && IFS= read -r -d '' path; do
+  while IFS= read -r -d '' src && IFS= read -r -d '' ln && IFS= read -r -d '' pat && IFS= read -r -d '' path; do
     T13_VERDICTS=$((T13_VERDICTS + 1))
-    if [[ -n "$src" && "$pat" != '!'* ]] && grep -qi doppler <<<"$pat"; then
-      fail "$path must NOT be ignored by a doppler pattern ($src: $pat) — the entry is wider than the basenames doppler.json/doppler.env"
+    if [[ -n "$src" && "$pat" != '!'* ]] \
+       && { grep -qi doppler <<<"$pat" || [[ "$src:$ln" == "$T13_ROOT_JSON_DECIDER" || "$src:$ln" == "$T13_ROOT_ENV_DECIDER" ]]; }; then
+      fail "$path must NOT be ignored by a doppler entry ($src:$ln: $pat) — the entry is wider than the basenames doppler.json/doppler.env"
     else
       pass "$path is not ignored by a doppler pattern"
     fi
   done < "$TMP/t13-not-out"
+fi
+# No tracked .gitignore may negate a doppler entry anywhere. The probes above
+# only reach directories that exist in the index (plus one synthetic child per
+# .gitignore), so a negation aimed at an untracked subdirectory, such as
+# !local/doppler.json, slips past them. This static read covers every line.
+_negated_doppler_lines() { grep -inE '^[[:space:]]*!.*doppler' || true; }
+if [[ -n "$(_negated_doppler_lines <<<'!local/doppler.json')" ]]; then
+  pass "T13 negation scan flags a synthesized !local/doppler.json line"
+else
+  fail "T13 negation scan must flag a synthesized !local/doppler.json line — the matcher is broken, so the scan below proves nothing"
+fi
+t13_neg_hits=""
+while IFS= read -r -d '' g; do
+  hit=$(_negated_doppler_lines < "$REPO_ROOT/$g")
+  if [[ -n "$hit" ]]; then t13_neg_hits+="$g:$(head -n 1 <<<"$hit") "; fi
+done < <(git -C "$REPO_ROOT" -c core.quotePath=false ls-files -z -- '*.gitignore' '.gitignore')
+if [[ -z "$t13_neg_hits" ]]; then
+  pass "T13: no tracked .gitignore line negates a doppler entry"
+else
+  fail "T13: tracked .gitignore line(s) negate a doppler entry: $t13_neg_hits— a negation re-includes the file somewhere the probes cannot reach"
 fi
 
 # CI fail-on-skip contract, asserted against the epilogue's REAL BYTES. That
@@ -866,18 +1003,48 @@ $body" ) >/dev/null 2>&1 || rc=$?
 }
 _t_ci_contract
 
-# Verdict floors (R12). Reported by printf + exit, never through pass/fail: a
-# row loop that stops reporting would otherwise leave nothing red.
+# Verdict floors (R12). Reported by printf to stderr + exit 1, never through
+# pass/fail: a row loop that stops reporting would otherwise leave nothing red.
+# Each floor that compares a counter binds its threshold on the line directly
+# above its `if`, so scripts/guard-vacuity-floor.test.sh can slice it out and
+# prove it fires on its own. The ${VAR:-default} forms fall back to the STRICT
+# value: an arm that never set its threshold is held to the floor, not let off.
+#
+# Literal T12 floor: 21 rows when it was written. Rows may be added, never
+# removed, so the self-referential equality below cannot shrink with its lists.
+T12_MIN_VERDICTS=21
+t12_min=$(( ${HAVE_GITLEAKS:-1} == 1 ? T12_MIN_VERDICTS : 0 ))
+if [[ "$T12_VERDICTS" -lt "$t12_min" ]]; then
+  printf '[FATAL] assertion floor: T12 recorded only %s verdict(s); the literal floor is %s\n' "$T12_VERDICTS" "$t12_min" >&2
+  exit 1
+fi
 if [[ -n "$T12_EXPECTED" && "$T12_VERDICTS" != "$T12_EXPECTED" ]]; then
-  printf 'FLOOR MISS: T12 recorded %s verdict(s); its row lists define %s\n' "$T12_VERDICTS" "$T12_EXPECTED"
+  printf '[FATAL] assertion floor: T12 recorded %s verdict(s); its row lists define %s\n' "$T12_VERDICTS" "$T12_EXPECTED" >&2
+  exit 1
+fi
+# At least one doppler.env must-fire row, checked by value, so dropping the
+# .env rows cannot hide behind a rule narrowed back to doppler.json.
+t12_env_rows=0
+if [[ "$HAVE_GITLEAKS" == "1" ]]; then
+  t12_env_rows=$(printf '%s\n' "${T12_FIRE[@]}" | { grep -ciE '(^|[/!])doppler\.env$' || true; })
+fi
+if [[ "$HAVE_GITLEAKS" == "1" && "$t12_env_rows" == "0" ]]; then
+  printf '[FATAL] assertion floor: T12_FIRE holds no doppler.env row, so the .env half of the rule is untested\n' >&2
+  exit 1
+fi
+# T12b completeness: the tomllib checker exited 0 and reported its rows.
+t12b_min="${T12B_MIN_ROWS:-2}"
+t12b_status="${t12b_rc:-0}"
+if [[ "$t12b_rows" -lt "$t12b_min" || "$t12b_status" != "0" ]]; then
+  printf '[FATAL] assertion floor: the T12b checker exited %s after only %s row(s) (floor %s), so the check did not run to completion\n' "$t12b_status" "$t12b_rows" "$t12b_min" >&2
   exit 1
 fi
 if [[ -n "$T13_EXPECTED" && "$T13_VERDICTS" != "$T13_EXPECTED" ]]; then
-  printf 'FLOOR MISS: T13 recorded %s verdict(s); its probe lists define %s\n' "$T13_VERDICTS" "$T13_EXPECTED"
+  printf '[FATAL] assertion floor: T13 recorded %s verdict(s); its probe lists define %s\n' "$T13_VERDICTS" "$T13_EXPECTED" >&2
   exit 1
 fi
 if [[ "$TRACKED_DIR_COUNT" -lt 50 ]]; then
-  printf 'FLOOR MISS: the tracked-directory population for T12b/T13 is %s (< 50), so their sweeps are near-vacuous\n' "$TRACKED_DIR_COUNT"
+  printf '[FATAL] assertion floor: the tracked-directory population for T12c/T12b/T13 is only %s (< 50), so their sweeps are near-vacuous\n' "$TRACKED_DIR_COUNT" >&2
   exit 1
 fi
 
