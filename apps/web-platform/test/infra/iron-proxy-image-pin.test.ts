@@ -413,8 +413,16 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
     expect(r.stdin).toContain("Authorization: Bearer fake_token");
   });
 
+  it("a token in any GitHub format is sent (the Actions token is not [A-Za-z0-9_] only)", () => {
+    const tok = "ghs_A1.b-2~c+3/d=";
+    const r = run("mirror", "assert_ghcr_private", [PRIVATE], "iron-proxy", tok);
+    expect([r.rc, r.calls]).toEqual([0, 1]);
+    expect(r.stdin).toContain(`Authorization: Bearer ${tok}`);
+    expect(r.argv).not.toContain(tok);
+  });
+
   it("a token that could break out of the curl config line is refused before any request", () => {
-    for (const bad of ['zq9"\nurl = "https://x.example', "zq9 en", "zq9\nheader = x", 'zq9"x', "zq9\\x", "zq9-x"]) {
+    for (const bad of ['zq9"\nurl = "https://x.example', "zq9 en", "zq9\nheader = x", 'zq9"x', "zq9\\x", "zq9$x"]) {
       const r = run("mirror", "assert_ghcr_private", [PRIVATE], "iron-proxy", bad);
       expect([r.rc, r.calls], JSON.stringify(bad)).toEqual([1, 0]);
       expect(r.stderr).toContain("unexpected shape");

@@ -20,18 +20,14 @@
 # bytes (#7378, recorded in scripts/registry-restore-from-ghcr.sh).
 #
 # Exit codes: 0 every target verified; 1 a copy or a check failed (with one
-# `::error::IRON_PROXY_MIRROR_FAIL stage=<stage> ...` line on stderr); 64 usage; 78 refused to run under xtrace with a credential in the environment (#7797).
+# `::error::IRON_PROXY_MIRROR_FAIL stage=<stage> ...` line on stderr); 64 usage; 78 refused to run under xtrace (#7797).
 # Output contract: one `IRON_PROXY_MIRROR target=<ref> digest=<D> children=ok ...` line per verified
 # target, then `IRON_PROXY_MIRROR_DONE mode=<mode> targets=<n>`. The workflow requires that last line.
 set -euo pipefail
-# Never trace with a live credential in the environment (#7797).
+# Never trace (#7797): this script handles a live credential, and a refusal conditional on the
+# environment would open whenever the credential is acquired after this line.
 case "$-" in
-  *x*)
-    if [ -n "${GITHUB_TOKEN:+x}${ZOT_PULL_TOKEN:+x}${DOPPLER_TOKEN:+x}" ]; then
-      printf '[FATAL] refusing to trace with a live credential set (see #7797)\n' >&2
-      exit 78
-    fi
-    ;;
+  *x*) printf '[FATAL] refusing to run under xtrace: this script handles a live credential and -x would print it (see #7797)\n' >&2; exit 78 ;;
 esac
 
 usage() { echo "usage: iron-proxy-image-mirror.sh --mode <mirror|verify|rehearse|print-pin>" >&2; exit 64; }
@@ -101,8 +97,10 @@ ghcr_visibility() {
   local package="$1" org="${MIRROR_REPO%%/*}" out code body vis
   [[ -n "${GITHUB_TOKEN:-}" ]] || fail visibility "GITHUB_TOKEN is not set"
   # The token is written into a curl config line, where a quote or newline would start a second
-  # directive (scripts/lib/bearer-curl.sh exists for that reason). GitHub tokens are [A-Za-z0-9_].
-  [[ "$GITHUB_TOKEN" =~ ^[A-Za-z0-9_]+$ ]] || fail visibility "GITHUB_TOKEN has an unexpected shape (expected [A-Za-z0-9_]+); not sent. Export a GitHub token with no quotes or whitespace (gh auth token, or the workflow's secrets.GITHUB_TOKEN)"
+  # directive (scripts/lib/bearer-curl.sh exists for that reason). The class admits every
+  # character a token format may use (the Actions GITHUB_TOKEN is not [A-Za-z0-9_] only:
+  # measured on this PR's rehearse run) and excludes quote, backslash and whitespace.
+  [[ "$GITHUB_TOKEN" =~ ^[A-Za-z0-9._~+/=-]+$ ]] || fail visibility "GITHUB_TOKEN has an unexpected shape (expected [A-Za-z0-9._~+/=-]+); not sent. Export a GitHub token with no quotes, backslashes or whitespace (gh auth token, or the workflow's secrets.GITHUB_TOKEN)"
   out="$(curl --disable --noproxy '*' --proto '=https' -m 30 -sS -w '\n%{http_code}' --config - \
     "https://api.github.com/orgs/${org}/packages/container/${package}" \
     < <(printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/vnd.github+json"\n' "$GITHUB_TOKEN"))" \
