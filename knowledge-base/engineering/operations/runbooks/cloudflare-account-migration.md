@@ -1442,8 +1442,7 @@ is a reviewed PR that deletes its validation (DNSSEC #12982).
     `<cfg>/<KEY>=matches-prd_terraform`: run `branch-copies-tokens`; if it refuses with `need=verify`, stop for an
     owner decision. `<cfg>=readable` or `inventory=readable`: as `SOLEUR_CFAM_UNREADABLE`.
 - The backup object is disaster-recovery evidence only. It is never pushed back as state; Phase 5's backup item deletes
-  each object under the `pre-cf-account-migration-` prefix by exact Key and VersionId (by exact Key alone when the read
-  used the `list-objects-v2` fallback), after a metadata-only read.
+  each object under the `pre-cf-account-migration-` prefix, one exact object per call, after a metadata-only read.
 - If the migration is abandoned outright, stop at the last verified phase, keep the merge freeze, and record the
   state on #12931 for an owner decision. The old zone was never mutated, and objects created in the new zone or
   account stay there.

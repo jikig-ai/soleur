@@ -12,12 +12,12 @@
 #      (`probe=<phase> verdict=pass`), and the withdrawn `verdict=authorized` / "plus a live
 #      connector" wording is gone;
 #   R6 the agent-never-approves-its-own-environment line and the revoke read-back are present;
-#   R19 no line in the file names a bulk, recursive or body-reading object command (s3 rm, s3 cp s3:,
+#   R19 the joined file names no bulk, recursive or body-reading object command (s3 rm, s3 cp s3:,
 #      delete-objects, --recursive, rclone delete/purge, get-object; case-insensitive);
 #   P5 (Guard 2, Q2/Q3, CTO R6/R7 2026-12-02) every Phase 5 correction's rule sentence is present
 #      (P5_NEEDLES); the safety-critical Phase 5 items are each pinned WHOLE (P5_BULLET_*), so a
 #      contradicting clause cannot stand beside a kept needle; no Phase 5 line carries a denied
-#      phrase (P5_DENY: a glob, recursive or body-reading backup delete, an R2 Paid cancel, the withdrawn
+#      phrase (P5_DENY: a glob backup delete, an R2 Paid cancel, the withdrawn
 #      backup-order wording); the
 #      Phase 5 items keep the document order legacy objects < backup objects < Pages project (the
 #      held LB and alert deletes may run after the backups, which the backup item names); the status
@@ -71,9 +71,10 @@ row_r6() {
   grep -qF '**The agent never approves its own environment gate.**' "$1" \
     && grep -qF 'Expected: `.success` is `false`' "$1"
 }
-# R19: no line anywhere names a bulk, recursive or body-reading object command (the backup state holds keys).
+# R19: the joined file names no bulk, recursive or body-reading object command (the backup state holds keys).
 row_r19() {
-  ! grep -qiE 's3 rm|s3 cp s3:|delete-objects|--recursive|rclone (delete|purge)|get-object' "$1"
+  local j; j="$(joined <"$1")"; [[ -n "$j" ]] || return 1
+  ! grep -qiE 's3 rm|s3 cp s3:|delete-objects|--recursive|rclone (delete|purge)|get-object' <<<"$j"
 }
 
 # Prose wraps at ~120 columns, so a phrase is matched on a JOINED copy (newlines and runs of spaces
@@ -122,7 +123,7 @@ P5_NEEDLES=(
   'own go whose text names the legacy account id `4d5ba6f0…` and states the deletion may release `soleur-docs.pages.dev`; never while bradley/nora still serve the old `www` CNAME to it'
   'Precondition for the repo-secret delete: `git grep -nE '"'"'secrets\.CF_API_TOKEN([^_A-Za-z0-9]|$)'"'"' -- .github` prints nothing'
   'Precondition for the Doppler deletes: `git grep -l -e CF_ZONE_ID_PREV -e CF_ACCOUNT_ID_PREV -- '"'"':!knowledge-base'"'"' '"'"':!tests/scripts/test-cf-account-migration-runbook.sh'"'"'` prints nothing'
-  'Phase 5'"'"'s backup item deletes each object under the `pre-cf-account-migration-` prefix by exact Key and VersionId (by exact Key alone when the read used the `list-objects-v2` fallback), after a metadata-only read.'
+  'Phase 5'"'"'s backup item deletes each object under the `pre-cf-account-migration-` prefix, one exact object per call, after a metadata-only read.'
   '#12983 re-mints that repo secret as a Load Balancing read token (`cf-lb-a-record-gaplessness-verify.md` step 7), so it is not a migration leftover while that runbook uses it.'
   '## Halt Historical: `cf-account-migrate.yml` and the gate library were deleted in the Phase 5 cleanup PR; these commands fail if run. For a live incident on this root, use `apply-web-platform-infra.yml` with `apply_target=manual-rerun` and the `[skip-web-platform-apply]` / revert-PR paths.'
   'only the tunnel phase'"'"'s plan ever passed `-var=cf_migration_import_app=true`, and the Phase 5 cleanup deleted that variable with the migration workflow.'
@@ -167,12 +168,9 @@ row_p5_bullets() {
   [[ "$bad" -eq 0 ]]
 }
 # Phrases no Phase 5 line may carry (the opposite of the backup and R2 rules; the last two are the
-# backup-order rule that CTO ruling 7344979401 item 2 withdrew).
+# backup-order rule that CTO ruling 7344979401 item 2 withdrew). Object commands are R19's, file-wide.
 P5_DENY=(
   'pre-cf-account-migration-*'
-  '--recursive'
-  'get-object '
-  's3 rm'
   'cancel `R2 Paid`'
   'deleted LAST of the account objects'
   'before only the Pages project'
@@ -214,7 +212,7 @@ echo "== the runbook =="
 row_r1 "$RUNBOOK"; check "R1 no terraform state push line; a Halt section exists (D4)" $?
 row_r5 "$RUNBOOK"; check "R5 the expected probe verdict is the tool's; withdrawn wording gone" $?
 row_r6 "$RUNBOOK"; check "R6 no self-approval line and the revoke read-back are present" $?
-row_r19 "$RUNBOOK"; check "R19 no line names a bulk, recursive or body-reading object command" $?
+row_r19 "$RUNBOOK"; check "R19 the runbook names no bulk, recursive or body-reading object command" $?
 row_p5 "$RUNBOOK"; check "P5 every Phase 5 correction's rule sentence is present (${#P5_NEEDLES[@]} needles, Q2/Q3/Q15, R6/R7)" $?
 row_p5_bullets "$RUNBOOK"; check "P5 the ${#P5_BULLET_LEADS[@]} safety-critical Phase 5 items match their pinned text whole" $?
 row_p5_deny "$RUNBOOK"; check "P5 no Phase 5 line carries a denied phrase (${#P5_DENY[@]} phrases)" $?
