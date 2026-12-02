@@ -351,11 +351,11 @@ export function classifyEvidence(input) {
   const nonNegativeStates = ["pass", "skipped", "not-applicable"];
   const negativeStates = ["failed", "cant-run", "unverified"];
   if (verificationStates.some((state) => ![...nonNegativeStates, ...negativeStates].includes(state))) return finish("malformed-evidence");
-  if (value.postmergeArtifact.blocking_failures.length > 0) return finish("negative-state");
-  if (negativeStates.includes(value.postmergeArtifact.ci_on_main)) return finish("negative-state");
+  if (value.postmergeArtifact.blocking_failures.length > 0) return finish("uncorroborated-negative-testimony");
+  if (negativeStates.includes(value.postmergeArtifact.ci_on_main)) return finish("uncorroborated-negative-testimony");
   if (negativeStates.includes(value.postmergeArtifact.production_health) || negativeStates.includes(value.postmergeArtifact.live_verification)) return finish("uncorroborated-negative-testimony");
-  if (value.postmergeArtifact.ci_on_main !== "pass") return finish("negative-state");
-  if (value.postmergeArtifact.status !== "pass") return finish("negative-state");
+  if (value.postmergeArtifact.ci_on_main !== "pass") return finish("uncorroborated-negative-testimony");
+  if (value.postmergeArtifact.status !== "pass") return finish("uncorroborated-negative-testimony");
   if (value.receipt === null || value.receipt === undefined) return finish("missing-evidence");
   if (!isObject(value.receipt) || value.receipt.schema_version !== 1 || value.receipt.terminal_state !== "complete" || typeof value.receipt.finished_at !== "string") return finish("malformed-evidence");
   if (!Number.isInteger(value.receipt.pr) || value.receipt.pr !== value.postmergeArtifact.pr) return finish("malformed-evidence");

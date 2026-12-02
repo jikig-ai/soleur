@@ -383,11 +383,11 @@ function issueCreationAttemptedNodeIds(runId, marker) {
   const expected = `issue-creation-progress.${marker.creation_id}.json`;
   if (marker.progress_file !== expected) return allNodeIds;
   const progressPath = path.join(runDir(runId), expected);
-  if (!fs.existsSync(progressPath)) return allNodeIds;
   const progress = readJsonOrNull(progressPath);
   if (progress?.schema_version !== 1 || progress.run_id !== runId || progress.creation_id !== marker.creation_id || !Array.isArray(progress.attempted)) return allNodeIds;
   const known = new Set(allNodeIds);
-  return [...new Set(progress.attempted.filter((nodeId) => known.has(nodeId)))];
+  if (progress.attempted.some((nodeId) => typeof nodeId !== "string" || !known.has(nodeId))) return allNodeIds;
+  return [...new Set(progress.attempted)];
 }
 
 function initialNode(graph, runId, node, previews) {
@@ -597,7 +597,7 @@ function childProcessExactLive(ack) {
 }
 
 function supervisedStreamOffset(file, session, startOffset = 0) {
-  if (typeof file !== "string" || !file || typeof session !== "string" || !session || !fs.existsSync(file)) return null;
+  if (typeof file !== "string" || !file || typeof session !== "string" || !session) return null;
   let fd = null;
   try {
     fd = fs.openSync(file, "r");

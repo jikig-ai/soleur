@@ -180,19 +180,20 @@ describe("evidence and terminal classification", () => {
     expect(classifyEvidence(base).class).toBe("success");
     expect(classifyEvidence({ ...base, transportOk: false }).class).toBe("transport-failure");
     expect(classifyEvidence({ ...base, prMerged: false }).class).toBe("negative-state");
-    expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, status: "fail" } }).class).toBe("negative-state");
+    expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, status: "fail" } }).class).toBe("uncorroborated-negative-testimony");
     expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, live_verification: "unverified" } }).class).toBe("uncorroborated-negative-testimony");
     expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, production_health: "cant-run" } }).class).toBe("uncorroborated-negative-testimony");
     for (const negative of ["failed", "cant-run", "unverified"] as const) {
-      expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, ci_on_main: negative } }).class).toBe("negative-state");
+      expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, ci_on_main: negative } }).class).toBe("uncorroborated-negative-testimony");
       for (const component of ["production_health", "live_verification"] as const) {
         expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, [component]: negative } }).class).toBe("uncorroborated-negative-testimony");
       }
     }
-    expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, ci_on_main: "failed", production_health: "failed" } }).class).toBe("negative-state");
+    expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, ci_on_main: "failed", production_health: "failed" } }).class).toBe("uncorroborated-negative-testimony");
+    expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, blocking_failures: ["production health probe failed"] } }).class).toBe("uncorroborated-negative-testimony");
     expect(classifyEvidence({ ...base, prMerged: null }).class).toBe("missing-evidence");
     expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, production_health: "pass", live_verification: "pass" } }).class).toBe("success");
-    expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, ci_on_main: "skipped" } }).class).toBe("negative-state");
+    expect(classifyEvidence({ ...base, postmergeArtifact: { ...base.postmergeArtifact, ci_on_main: "skipped" } }).class).toBe("uncorroborated-negative-testimony");
     expect(classifyEvidence({ ...base, postmergeArtifact: "bad" }).class).toBe("malformed-evidence");
     expect(classifyEvidence({ ...base, receipt: { ...base.receipt, schema_version: 2 } }).class).toBe("malformed-evidence");
     expect(classifyEvidence({ ...base, receipt: { ...base.receipt, pr: 13 } }).class).toBe("malformed-evidence");
