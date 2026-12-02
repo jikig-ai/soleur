@@ -310,7 +310,7 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
       const script = `set -euo pipefail\nMIRROR_REPO=jikig-ai/iron-proxy\nMODE=${mode}\n${extract()}\n${fn} iron-proxy\necho REACHED-NEXT-STEP\n`;
       const r = spawnSync("bash", ["-c", script], {
         encoding: "utf8",
-        env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_TOKEN: "fake-token", HOME: dir },
+        env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_TOKEN: "fake-token", HOME: dir } as unknown as NodeJS.ProcessEnv,
       });
       const opt = (f: string) => (existsSync(path.join(dir, f)) ? readFileSync(path.join(dir, f), "utf8") : "");
       return {
@@ -447,6 +447,8 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     // crane pin parity list (a test; not shipped to any host)
     "apps/web-platform/infra/inngest-bootstrap-mirror-only.test.sh",
     "apps/web-platform/infra/iron-proxy-image.provenance.md",
+    // bridge caller membership list (a test; not shipped to any host)
+    "apps/web-platform/infra/registry-zot-inventory-workflow-guard.test.sh",
     // a certificate-path denylist regex (`iron-?proxy`); names no image
     "apps/web-platform/test/credential-broker/a1-env-parity.test.ts",
     "apps/web-platform/test/credential-broker/inject-hosts-consistency.test.ts",

@@ -599,7 +599,7 @@ PY
 # silently stop using the guarded bridge. The member list is the thing the assertion is about,
 # so assert the member list. A legitimate new adopter now produces a diff that NAMES the file
 # instead of a count mismatch that blames duplication.
-EXPECTED_CALLERS="apply-web-platform-infra.yml build-inngest-bootstrap-image.yml build-inngest-config-bundle.yml registry-zot-inventory.yml reusable-release.yml"
+EXPECTED_CALLERS="apply-web-platform-infra.yml build-inngest-bootstrap-image.yml build-inngest-config-bundle.yml iron-proxy-image-mirror.yml registry-zot-inventory.yml reusable-release.yml"
 assert "the caller set is exactly the enumerated members (an empty or substituted set proves nothing)" \
   "[[ \"\$(callers_scan list)\" == \"\$EXPECTED_CALLERS\" ]]"
 assert "every caller either omits skip-docker-login or sets a LITERAL true/false (never a \${{ }} expression)" \
