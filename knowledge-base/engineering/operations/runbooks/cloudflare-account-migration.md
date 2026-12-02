@@ -1004,10 +1004,14 @@ own typed go naming the exact command; none runs in the cleanup PR.
   own go whose text names the legacy account id `4d5ba6f0…` and states the deletion may release `soleur-docs.pages.dev`;
   never while bradley/nora still serve the old `www` CNAME to it (7278934840).
 - `Operator-authorizes:` the `CF_ZONE_ID_PREV` / `CF_ACCOUNT_ID_PREV` Doppler deletes and the repo secret
-  `CF_API_TOKEN` (#13169), each on its own go; named here so nothing is lost. Precondition for the repo-secret
+  `CF_API_TOKEN`, each on its own go; named here so nothing is lost. #12983 re-mints that repo secret as a Load
+  Balancing read token (`cf-lb-a-record-gaplessness-verify.md` step 7), so it is not a migration leftover while that
+  runbook uses it. Precondition for the repo-secret
   delete: `git grep -nE 'secrets\.CF_API_TOKEN([^_A-Za-z0-9]|$)' -- .github` prints nothing (on 2026-12-02 it prints
   `.github/workflows/scheduled-followthrough-sweeper.yml:190`, whose run reds without the secret). Precondition for
-  the Doppler deletes: `git grep -l -e CF_ZONE_ID_PREV -e CF_ACCOUNT_ID_PREV` shows no file outside `knowledge-base/`.
+  the Doppler deletes: `git grep -l -e CF_ZONE_ID_PREV -e CF_ACCOUNT_ID_PREV -- ':!knowledge-base'
+  ':!tests/scripts/test-cf-account-migration-runbook.sh'` prints nothing (that suite pins this sentence, so it names
+  both keys).
 - Do NOT remove the TEMPORARY `ssl = "full"` config rule here (CTO L55 re-ruling, 2026-11-19). After the forget,
   `cloudflare_record.github_pages[...]` is absent from state, so the `dns.tf` `github_pages` -> `pages_apex` moved
   block is a no-op on the new zone; removing the rule, that moved block and the apex rollback tooling together is #7799.
