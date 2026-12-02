@@ -60,6 +60,7 @@ There is **no SSH remediation**. The fresh-host path runs only cloud-init.
    pass `-var=web2_lb_weight=0`. The variable defaults to 0 since #12983 and to 1 after a serve, when an
    empty replacement host would otherwise enter the LB pool at weight 1 before the serve gate chain has
    proven it. If it served before, re-serve afterwards with `cf-lb-overlay` `arm=ga-pool-update mode=serve`.
+   Any web-2 serve also needs the legal condition in `cf-lb-a-record-gaplessness-verify.md`, "Legal condition for every web-2 weight>0 dispatch (#13173)".
 4. Confirm recovery: `app.soleur.ai/health` reports the expected `build_sha` (and, once #5933
    lands, the per-host uptime monitor clears).
 

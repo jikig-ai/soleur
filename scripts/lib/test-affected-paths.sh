@@ -549,6 +549,7 @@ AFFECTED_PLUGINS_SOLEUR_SKILLS_COMMUNITY_TEST_COMMUNITY_ARGV_TEST_SH_PATHS=(
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 AFFECTED_PLUGINS_SOLEUR_SKILLS_CVE_EXPOSURE_TEST_HOST_STATE_TEST_SH_PATHS=(
+  "apps/web-platform/infra/bastion-cloud-init.yml"
   "apps/web-platform/infra/ci-deploy.sh"
   "apps/web-platform/infra/cloud-init-registry.yml"
   "apps/web-platform/infra/inngest-bootstrap.sh"
@@ -1279,6 +1280,27 @@ AFFECTED_PLUGINS_SOLEUR_TEST_KB_SEMANTIC_GUARDS_TEST_SH_PATHS=(
   "knowledge-base/engineering/architecture/decisions/"
   "knowledge-base/project/"
   "plugins/soleur/test/kb-semantic-guards.test.sh"  # self-inclusion
+  "scripts/lib/test-affected-paths.sh"              # THIS FILE
+)
+# plugins/soleur/test/kb-semantic-stage2.test.sh (#13310 / ADR-337 Stage 2) — tests kb-semantic-recall.sh,
+# hydrate-kb-semantic-deps.sh, and lifecycle phase-boundary recall wiring.
+AFFECTED_PLUGINS_SOLEUR_TEST_KB_SEMANTIC_STAGE2_TEST_SH_PATHS=(
+  "${_CLOSURE_LEAF_SCRATCH_ROOT[@]}"
+  "apps/web-platform/lib/legal/legal-doc-shas.ts"
+  "docs/legal/data-protection-disclosure.md"
+  "docs/legal/gdpr-policy.md"
+  "docs/legal/privacy-policy.md"
+  "plugins/soleur/lib/kb-semantic/"
+  "plugins/soleur/lib/kb-semantic-cli.mjs"
+  "plugins/soleur/skills/kb-search/"
+  "plugins/soleur/skills/brainstorm/SKILL.md"
+  "plugins/soleur/skills/plan/SKILL.md"
+  "plugins/soleur/skills/work/SKILL.md"
+  "plugins/soleur/skills/review/SKILL.md"
+  "plugins/soleur/agents/engineering/research/learnings-researcher.md"
+  "plugins/soleur/test/kb-semantic-stage2.test.sh"  # self-inclusion
+  "plugins/soleur/test/test-helpers.sh"
+  "scripts/probe-kb-semantic-stage2.sh"
   "scripts/lib/test-affected-paths.sh"              # THIS FILE
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_PROC_TEST_SH_PATHS=(
@@ -2629,12 +2651,11 @@ AFFECTED_PLUGINS_SOLEUR_TEST_HOSTED_SHIP_SHALLOW_MERGE_BASE_TEST_SH_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
-# plugins/soleur/test/kb-search-lockstep.test.sh — derived edges could not reach its subject; declared from the
-# repo paths its suite file names.
+# plugins/soleur/test/kb-search-lockstep.test.sh — Stage 2 paraphrase retirement & CLI/scope/script lockstep (#13310).
 AFFECTED_PLUGINS_SOLEUR_TEST_KB_SEARCH_LOCKSTEP_TEST_SH_PATHS=(
-  "plugins/soleur/skills/kb-search/SKILL.md"
+  "plugins/soleur/lib/kb-semantic/paths.mjs"
+  "plugins/soleur/skills/kb-search/"
   "plugins/soleur/test/kb-search-lockstep.test.sh"
-  "scripts/learning-retrieval-bench.sh"
   "scripts/lib/test-affected-paths.sh"
 )
 
@@ -5350,10 +5371,12 @@ AFFECTED_SCRIPTS_HOST_TCP_EXPOSURE_PATHS=(
 )
 # scripts/host-kernel-cadence-12008 (#12008): its hygiene section reads the cadence runbook, the exposure suite and
 # the server name values in the infra Terraform, and its contract case reads the reader's role table and column
-# header; the probe itself is reached by the name-stem convention.
+# header; its bastion tie case (#13113) reads the exposure suite's census exemption; the probe itself is
+# reached by the name-stem convention.
 AFFECTED_SCRIPTS_HOST_KERNEL_CADENCE_12008_PATHS=(
   "scripts/followthroughs/host-kernel-cadence-12008.sh"
   "plugins/soleur/skills/cve-exposure/scripts/host-state.sh"
+  "plugins/soleur/skills/cve-exposure/test/host-state.test.sh"
   "scripts/betterstack-query.sh"
   "scripts/lib/betterstack-read-classify.sh"
   "scripts/lib/test-affected-paths.sh"

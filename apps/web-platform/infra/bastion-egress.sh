@@ -2,10 +2,11 @@
 # bastion-egress.sh — the bastion's egress allowlist (#12866, ADR-327 step 2a; CTO ruling F2).
 #
 # Resolves the hostnames below and loads, in ONE `nft -f` transaction, the baseline ruleset
-# (/etc/soleur/bastion-nftables.conf: input and output policy drop) plus a set of the resolved IPv4
-# addresses that the output chain may reach on tcp/443, for root (cloud-init's _emit) and _apt (apt's
-# download sandbox) only. Run by bastion-egress.service at boot and by
-# bastion-egress.timer to follow address changes.
+# (/etc/soleur/bastion-nftables.conf: input and output policy drop) plus two sets of resolved IPv4
+# addresses the output chain may reach on tcp/443: the heartbeat row's, for root only
+# (bastion-heartbeat.service), and every other row's, for root (cloud-init's _emit) and _apt (apt's
+# download sandbox). Run by bastion-egress.service at boot and by bastion-egress.timer to follow
+# address changes.
 #
 # TWO RULES TAKEN FROM cron-egress-resolve.sh, NOT ITS 1,024 LINES:
 #   1. one atomic swap: the baseline and the set load together, so the host is never between them;
@@ -15,10 +16,17 @@
 #
 # EVERY HOSTNAME CITES ITS CONSUMER ON THE BASTION (`soleur-egress: <unit or file>`); bastion.test.sh
 # rejects an uncited row and a citation the render does not install.
+#
+# NOT an exfiltration boundary: Better Stack's addresses are shared Cloudflare edges that answer for other
+# sites by SNI (ADR-327 addendum 2026-11-29), so root can reach any of those sites. _apt can too if an apt
+# or Sentry name ever answers with the same address.
 set -euo pipefail
 
 ENV_FILE="${BASTION_EGRESS_ENV:-/etc/soleur/bastion-egress.env}"
 BASELINE="${BASTION_EGRESS_BASELINE:-/etc/soleur/bastion-nftables.conf}"
+# The time of the last OK load in /proc/uptime seconds, read by bastion-heartbeat.sh (#13113). Directly
+# under /run: nothing here creates /run/soleur, and RuntimeDirectory= would delete it after each refresh.
+STAMP=/run/bastion-egress.ok
 
 # <hostname> soleur-egress: <consumer>. @SENTRY_INGEST_HOST@ is read from $ENV_FILE (rendered from
 # var.sentry_dsn), so a DSN rotation is a replace input, not a script edit.
@@ -26,6 +34,7 @@ ALLOW='
 archive.ubuntu.com    soleur-egress: /etc/apt/sources.list.d/ubuntu.sources
 security.ubuntu.com   soleur-egress: /etc/apt/sources.list.d/ubuntu.sources
 @SENTRY_INGEST_HOST@  soleur-egress: cloud-init
+uptime.betterstack.com  soleur-egress: bastion-heartbeat.service
 '
 
 log() { printf '[bastion-egress] %s\n' "$*"; }
@@ -38,6 +47,7 @@ SENTRY_INGEST_HOST="$(sed -n 's/^SENTRY_INGEST_HOST=//p' "$ENV_FILE" | head -1)"
 [[ "$SENTRY_INGEST_HOST" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || die "SENTRY_INGEST_HOST='${SENTRY_INGEST_HOST}' is not a hostname"
 
 ips=""
+beat_ips=""
 while read -r host cite consumer; do
   [[ -z "${host:-}" ]] && continue
   [[ "$cite" == "soleur-egress:" && -n "${consumer:-}" ]] || die "allowlist row '${host}' carries no soleur-egress citation"
@@ -52,16 +62,30 @@ while read -r host cite consumer; do
       10.*|127.*|169.254.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|0.*)
         die "lookup for ${host} returned ${ip}, a private, loopback or link-local address" ;;
     esac
-    ips="${ips:+$ips, }$ip"
+    if [[ "$consumer" == bastion-heartbeat.service ]]; then beat_ips="${beat_ips:+$beat_ips, }$ip"
+    else ips="${ips:+$ips, }$ip"; fi
   done <<<"$got"
 done <<<"$ALLOW"
-[[ -n "$ips" ]] || die "the allowlist resolved to nothing"
+[[ -n "$ips" && -n "$beat_ips" ]] || die "an allowlist set resolved to nothing"
 
 BATCH="include \"${BASELINE}\"
 add set inet soleur_bastion soleur_egress_allow { type ipv4_addr; }
 add element inet soleur_bastion soleur_egress_allow { ${ips} }
+add set inet soleur_bastion soleur_egress_beat { type ipv4_addr; }
+add element inet soleur_bastion soleur_egress_beat { ${beat_ips} }
 add rule inet soleur_bastion output ip daddr @soleur_egress_allow tcp dport 443 meta skuid { root, _apt } accept comment \"soleur-egress: bastion-egress.service\"
+add rule inet soleur_bastion output ip daddr @soleur_egress_beat tcp dport 443 meta skuid root accept comment \"soleur-egress: bastion-heartbeat.service\"
 "
 printf '%s' "$BATCH" | nft -c -f - || die "the batch failed nft -c"
 printf '%s' "$BATCH" | nft -f - || die "nft -f failed"
-log "OK: baseline plus ${ips} on tcp/443"
+# A stamp that cannot be written never fails the refresh: the beat keeps the old one, if any, until it
+# ages out. Written beside (by pid, because the boot and refresh units can overlap; /run is root's) and moved.
+write_stamp() {
+  local up
+  read -r up _ < /proc/uptime || return 1
+  if printf '%s\n' "${up%%.*}" > "${STAMP}.$$" && mv -f "${STAMP}.$$" "$STAMP"; then return 0; fi
+  rm -f "${STAMP}.$$"
+  return 1
+}
+write_stamp || log "the egress stamp ${STAMP} was not written; the heartbeat keeps the previous stamp, if any"
+log "OK: baseline plus ${ips} and, for root only, ${beat_ips} on tcp/443"
