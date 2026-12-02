@@ -39,7 +39,7 @@ read (O3). The PR stays a draft until then.
 - [x] 3.3 `bastion-lint.py`: one-optional-row check (and set names if pinned).
 - [x] 3.4 `host-state.test.sh`: bastion rows (observed, stale, silent, invalid-marker, source-unreadable per `read_class`), isolation, decoy `BS_TABLE`, forge rows, table parity, census arm flip with bake/enable/parity findings and mutation rows.
 - [x] 3.5 `host-kernel-cadence-12008.test.sh`: count 5, M20/M21 rewritten, tie case, 31-day bastion `review-needed`.
-- [ ] 3.6 Run every touched suite, `lint-orphan-test-suites.sh`, the preflight discoverability G1 test (baseline 105), C4 tests, `lint-encryption-posture.py`, `lint-guard-contract.py`, `lint-infra-no-human-steps.py`, markdownlint.
+- [ ] 3.6 Run every touched suite, `lint-orphan-test-suites.sh`, the preflight discoverability G1 test (baseline 105), C4 tests, `lint-encryption-posture.py`, `lint-guard-contract.py`, `lint-infra-no-human-steps.py`, markdownlint. CI: the full battery and the encryption-posture repo sweep are gated by CI, not run locally.
 
 ## Phase 4: Docs and records
 
