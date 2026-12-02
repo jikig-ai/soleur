@@ -76,8 +76,10 @@ exit 0
 EOF
   cat > "$dir/curl" <<'EOF'
 #!/usr/bin/env bash
+printf 'CURL_ARG1:%s\n' "${1:-}" >> "$MOCK_CURL_FILE"
 for a in "$@"; do
   [[ "$a" == https://* ]] && printf 'CURL_URL:%s\n' "$a" >> "$MOCK_CURL_FILE"
+  [[ "$a" == "--noproxy" ]] && printf 'CURL_NOPROXY\n' >> "$MOCK_CURL_FILE"
   case "$a" in '{'*) printf 'CURL_BODY:%s\n' "$a" >> "$MOCK_CURL_FILE" ;; esac
 done
 [[ "${MOCK_CURL_FAIL:-}" == "1" ]] && exit 7
@@ -91,9 +93,9 @@ run_alert() {  # <detail> <reach>
   export MOCK_GH_FILE="$T/gh.log" MOCK_CURL_FILE="$T/curl.log"
   : > "$MOCK_GH_FILE"; : > "$MOCK_CURL_FILE"
   PATH="$T:$PATH" \
-  SENTRY_INGEST_DOMAIN=sentry.example SENTRY_PROJECT_ID=1 SENTRY_PUBLIC_KEY=k \
+  SENTRY_INGEST_DOMAIN=o1.ingest.sentry.io SENTRY_PROJECT_ID=1 SENTRY_PUBLIC_KEY=k \
   INFRA_CONFIG_ALERT_RUN_URL=https://example/run INFRA_CONFIG_ALERT_SHA=abc123 \
-    bash "$SCRIPT" "$1" "$2" >/dev/null 2>&1
+    bash "$SCRIPT" --apply "$1" "$2" >/dev/null 2>&1
 }
 
 echo "infra-config-red-alert.test.sh"
@@ -155,7 +157,7 @@ else bad "unreachable state reused the gate-red Sentry op"; fi
 # --- DEDUPE: comment on an open issue rather than filing a second -------------------------
 T=$(mk_sandbox); mk_mocks "$T"
 export MOCK_GH_FILE="$T/gh.log" MOCK_CURL_FILE="$T/curl.log"; : > "$MOCK_GH_FILE"; : > "$MOCK_CURL_FILE"
-PATH="$T:$PATH" MOCK_EXISTING_ISSUE=4242 bash "$SCRIPT" "recurred" reachable >/dev/null 2>&1
+PATH="$T:$PATH" MOCK_EXISTING_ISSUE=4242 bash "$SCRIPT" --apply "recurred" reachable >/dev/null 2>&1
 CASES=$((CASES + 1))
 if has "$MOCK_GH_FILE" 'issue comment 4242' && ! has "$MOCK_GH_FILE" 'issue create'; then
   ok "comments on the open issue instead of filing a duplicate"
@@ -164,7 +166,7 @@ else bad "did not dedupe onto the existing open issue"; fi
 # --- FAIL-OPEN: this runs on the failure path and must never abort the caller -------------
 T=$(mk_sandbox); mk_mocks "$T"
 export MOCK_GH_FILE="$T/gh.log" MOCK_CURL_FILE="$T/curl.log"; : > "$MOCK_GH_FILE"; : > "$MOCK_CURL_FILE"
-PATH="$T:$PATH" MOCK_GH_WRITE_FAIL=1 MOCK_CURL_FAIL=1 bash "$SCRIPT" "everything broken" reachable >/dev/null 2>&1
+PATH="$T:$PATH" MOCK_GH_WRITE_FAIL=1 MOCK_CURL_FAIL=1 bash "$SCRIPT" --apply "everything broken" reachable >/dev/null 2>&1
 CASES=$((CASES + 1))
 if [[ "$?" -eq 0 ]]; then
   ok "returns 0 even when BOTH gh and curl fail (fail-open contract)"
@@ -174,7 +176,7 @@ else bad "non-zero exit on telemetry failure — would mask the real failure it 
 T=$(mk_sandbox); mk_mocks "$T"
 export MOCK_GH_FILE="$T/gh.log" MOCK_CURL_FILE="$T/curl.log"; : > "$MOCK_GH_FILE"; : > "$MOCK_CURL_FILE"
 env -u SENTRY_INGEST_DOMAIN -u SENTRY_PROJECT_ID -u SENTRY_PUBLIC_KEY \
-  PATH="$T:$PATH" bash "$SCRIPT" "no sentry env" reachable >/dev/null 2>&1
+  PATH="$T:$PATH" bash "$SCRIPT" --apply "no sentry env" reachable >/dev/null 2>&1
 rc_nosentry=$?
 CASES=$((CASES + 1))
 if [[ "$rc_nosentry" -eq 0 ]] && [[ ! -s "$MOCK_CURL_FILE" ]] && has "$MOCK_GH_FILE" 'issue'; then
@@ -777,6 +779,76 @@ if [[ $((PASS + FAIL)) -ne "$CASES" ]]; then
   exit 1
 fi
 
+# --- #13331: the DIRECT-EXEC form writes only with --apply; the sourced function is unchanged ----
+# A refusal must leave BOTH stub logs empty: rc 64 alone is not the property (a gate that wrote
+# first and exited 64 afterwards would satisfy it).
+direct() {  # direct [env-assignments...] -- <SUT args...>
+  T=$(mk_sandbox); mk_mocks "$T"
+  export MOCK_GH_FILE="$T/gh.log" MOCK_CURL_FILE="$T/curl.log"
+  : > "$MOCK_GH_FILE"; : > "$MOCK_CURL_FILE"
+  local envs=()
+  while [[ "$#" -gt 0 && "$1" != "--" ]]; do envs+=("$1"); shift; done
+  shift
+  DRC=0
+  env PATH="$T:$PATH" SENTRY_INGEST_DOMAIN=o1.ingest.sentry.io SENTRY_PROJECT_ID=1 SENTRY_PUBLIC_KEY=k \
+    ${envs[@]+"${envs[@]}"} bash ${XFLAG:-} "$SCRIPT" "$@" >"$T/out" 2>"$T/err" || DRC=$?
+}
+stubs_empty() { [[ ! -s "$MOCK_GH_FILE" && ! -s "$MOCK_CURL_FILE" ]]; }
+
+direct --
+CASES=$((CASES + 1))
+if [[ $DRC -eq 64 ]] && grep -qi usage "$T/err" && stubs_empty; then ok "no args: exit 64, usage on stderr, no gh/curl call"
+else bad "no args did not refuse cleanly (rc=$DRC)"; fi
+direct -- "delivery channel is RED" reachable
+CASES=$((CASES + 1))
+if [[ $DRC -eq 64 ]] && stubs_empty; then ok "legacy bare-detail form (no --apply): exit 64, no gh/curl call"
+else bad "bare-detail form wrote or did not exit 64 (rc=$DRC)"; fi
+direct -- --bogus
+CASES=$((CASES + 1))
+if [[ $DRC -eq 64 ]] && stubs_empty; then ok "unknown flag: exit 64, no gh/curl call"
+else bad "unknown flag did not refuse cleanly (rc=$DRC)"; fi
+direct -- --help
+CASES=$((CASES + 1))
+if [[ $DRC -eq 0 ]] && grep -qi usage "$T/out" && stubs_empty; then ok "--help: exit 0, usage on stdout, no gh/curl call"
+else bad "--help did not print usage cleanly (rc=$DRC)"; fi
+direct -- --apply "d" reachable
+CASES=$((CASES + 1))
+if [[ $DRC -eq 0 ]] && has "$MOCK_GH_FILE" 'issue create' && grep -qxF 'CURL_URL:https://o1.ingest.sentry.io/api/1/store/' "$MOCK_CURL_FILE"; then
+  ok "--apply: files the issue and posts to the pinned Sentry host"
+else bad "--apply did not reach both surfaces (rc=$DRC)"; fi
+CASES=$((CASES + 1))
+if grep -qxF 'CURL_ARG1:--disable' "$MOCK_CURL_FILE" && grep -qx CURL_NOPROXY "$MOCK_CURL_FILE"; then
+  ok "the Sentry curl carries --disable FIRST and --noproxy"
+else bad "the Sentry curl is not transport-confined (no leading --disable / no --noproxy)"; fi
+direct SENTRY_INGEST_DOMAIN=collector.example -- --apply "d" reachable
+CASES=$((CASES + 1))
+if [[ $DRC -eq 0 ]] && [[ ! -s "$MOCK_CURL_FILE" ]] && has "$MOCK_GH_FILE" 'issue create'; then
+  ok "a non-Sentry ingest domain is refused: no curl, issue still filed"
+else bad "a non-Sentry ingest domain received the Sentry key, or the issue was lost (rc=$DRC)"; fi
+direct SENTRY_PROJECT_ID=1/../x -- --apply "d" reachable
+CASES=$((CASES + 1))
+if [[ $DRC -eq 0 ]] && [[ ! -s "$MOCK_CURL_FILE" ]] && has "$MOCK_GH_FILE" 'issue create'; then
+  ok "a non-numeric project id is refused: no curl, issue still filed"
+else bad "a non-numeric project id reached curl, or the issue was lost (rc=$DRC)"; fi
+XFLAG=-x direct -- --apply "d" reachable
+CASES=$((CASES + 1))
+if [[ $DRC -eq 78 ]] && stubs_empty; then ok "under xtrace: exit 78, no gh/curl call"
+else bad "ran under xtrace (rc=$DRC)"; fi
+SRC_OUT="$( ( set -x; source "$SCRIPT" 2>/dev/null; echo "RC:$?"; declare -F infra_config_red_alert >/dev/null && echo DEFINED ) 2>/dev/null )"
+CASES=$((CASES + 1))
+if [[ "$SRC_OUT" == "RC:78" ]]; then ok "sourced under xtrace: source returns 78 (never exit) and defines no function"
+else bad "sourced under xtrace did not refuse with return 78: $SRC_OUT"; fi
+# The workflow SOURCES this file and calls the function with no --apply; that path must still write.
+T=$(mk_sandbox); mk_mocks "$T"
+export MOCK_GH_FILE="$T/gh.log" MOCK_CURL_FILE="$T/curl.log"; : > "$MOCK_GH_FILE"; : > "$MOCK_CURL_FILE"
+( PATH="$T:$PATH" SENTRY_INGEST_DOMAIN=o1.ingest.sentry.io SENTRY_PROJECT_ID=1 SENTRY_PUBLIC_KEY=k
+  set -euo pipefail; source "$SCRIPT"; infra_config_red_alert "sourced" reachable ) >/dev/null 2>&1
+SRC_RC=$?
+CASES=$((CASES + 1))
+if [[ $SRC_RC -eq 0 ]] && has "$MOCK_GH_FILE" 'issue create' && has "$MOCK_CURL_FILE" 'CURL_URL:https://o1.ingest.sentry.io/'; then
+  ok "sourced function (the workflow path) still files and posts without --apply"
+else bad "the sourced function no longer writes (rc=$SRC_RC) -- the gate leaked into the function"; fi
+
 # --- ASSERTION FLOOR ----------------------------------------------------------------------
 # Floored on CASES, not PASS. PASS deflates whenever a verdict is discarded, so a floor on it
 # reports a vacuity that did not happen and hides the one that did.
@@ -822,7 +894,7 @@ else
   bad "action-required routing is wrong:$ar_problems — a p1 without it reaches neither the operator digest nor the SLA clock, and the issue body's own 'reply on this issue' promise is addressed to a surface nobody reads"
 fi
 
-ALERT_MIN_ASSERTIONS=81
+ALERT_MIN_ASSERTIONS=92
 if [[ "$CASES" -lt "$ALERT_MIN_ASSERTIONS" ]]; then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$ALERT_MIN_ASSERTIONS" >&2

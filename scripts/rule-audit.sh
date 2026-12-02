@@ -2,8 +2,12 @@
 # rule-audit.sh -- Audit always-loaded governance rules for budget compliance
 # and hook-enforced migration candidates.
 #
-# Usage: rule-audit.sh
-#   No arguments. Reads environment variables for configuration.
+# Usage: rule-audit.sh --apply | --dry-run
+#   --apply    audit, then file or comment on the findings issue when GH_TOKEN is set
+#              (prints the issue body instead when it is not) -- the CI form
+#   --dry-run  audit and print the issue body; never calls gh, even with GH_TOKEN set
+#   Any other argv prints usage and exits 64 (--help exits 0) before anything runs (#13331): a
+#   bare invocation must not write to the issue tracker.
 #
 # Environment variables:
 #   GH_TOKEN   - GitHub token for issue creation (required in CI; optional locally)
@@ -13,6 +17,8 @@
 # Exit codes:
 #   0 - Audit complete (issue created, updated, or skipped)
 #   1 - Required file missing or unrecoverable error
+#   64 - Usage error (no mode flag, or an unknown argument)
+#   78 - Refused: running under xtrace would print GH_TOKEN
 #
 # Corresponding rules:
 #   constitution.md "GitHub Actions workflows and shell scripts that create issues must include --milestone"
@@ -21,6 +27,32 @@
 # Related: #451, #422
 
 set -euo pipefail
+
+# Refuse under xtrace: GH_TOKEN is in the environment and -x would print the gh calls that use it.
+case "$-" in
+  *x*) printf '[FATAL] refusing to run under xtrace: this script handles a live credential and -x would print it (see #7797)\n' >&2; exit 78 ;;
+esac
+
+usage() {
+  cat <<'EOF'
+usage: rule-audit.sh --apply | --dry-run
+  --apply     audit, then file or comment on the findings issue (needs GH_TOKEN; without it, prints the body)
+  --dry-run   audit and print the issue body; never calls gh
+  -h, --help  show this help
+EOF
+}
+MODE=""
+if [[ "$#" -eq 1 ]]; then
+  case "$1" in
+    --apply) MODE=apply ;;
+    --dry-run) MODE=dry-run ;;
+    -h|--help) usage; exit 0 ;;
+  esac
+fi
+if [[ -z "$MODE" ]]; then
+  usage >&2
+  exit 64
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="${REPO_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
@@ -323,9 +355,13 @@ echo "Issue body written to $ISSUE_BODY_FILE"
 
 # --- Phase 4: Create or Update Issue ---
 
-# Skip gh operations if GH_TOKEN is not set (local testing without issue creation)
-if [[ -z "${GH_TOKEN:-}" ]]; then
-  echo "GH_TOKEN not set -- skipping issue creation (dry run)."
+# Skip gh operations under --dry-run, or when GH_TOKEN is not set (local run without issue creation)
+if [[ "$MODE" == "dry-run" || -z "${GH_TOKEN:-}" ]]; then
+  if [[ "$MODE" == "dry-run" ]]; then
+    echo "--dry-run -- skipping issue creation."
+  else
+    echo "GH_TOKEN not set -- skipping issue creation (dry run)."
+  fi
   echo "--- Issue body preview ---"
   cat "$ISSUE_BODY_FILE"
   exit 0
