@@ -97,6 +97,25 @@ function keepTagsEntryFor(repo: string, tag: string): Record<string, unknown> | 
   return (policy.keepTags ?? []).find((k: { patterns?: string[] }) => (k.patterns ?? []).some((p) => new RegExp(p).test(tag)));
 }
 
+describe("Guard 1 helper — globMatches follows zot's repository globs", () => {
+  it("`**` crosses `/`, `*` does not, and regex metacharacters are literal", () => {
+    const rows: [string, string, boolean][] = [
+      ["**", "a/b", true],
+      ["**", "jikig-ai/iron-proxy", true],
+      ["jikig-ai/*", "jikig-ai/x", true],
+      ["jikig-ai/*", "jikig-ai/x/y", false],
+      ["jikig-ai/**", "jikig-ai/x/y", true],
+      ["***", "a/b", true],
+      ["a.b", "axb", false],
+      ["a.b", "a.b", true],
+      ["a+b", "aab", false],
+      ["x/**/y", "x/a/b/y", true],
+      ["x/*/y", "x/a/b/y", false],
+    ];
+    for (const [glob, repo, want] of rows) expect(globMatches(glob, repo), `${glob} ~ ${repo}`).toBe(want);
+  });
+});
+
 describe("Guard 1 — iron-proxy pin shape and retention fit", () => {
   const pin = parsePin(read(SIDECAR));
 
@@ -335,7 +354,7 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
   };
 
   type Run = { rc: number | null; stdout: string; stderr: string; calls: number; sleeps: string; argv: string; stdin: string };
-  const run = (mode: string, fn: string, answers: string[], pkg = "iron-proxy"): Run => {
+  const run = (mode: string, fn: string, answers: string[], pkg = "iron-proxy", token = "fake_token"): Run => {
     const dir = mkdtempSync(path.join(tmpdir(), "iron-vis-"));
     try {
       const bin = path.join(dir, "bin");
@@ -357,7 +376,7 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
       const script = `set -euo pipefail\nMIRROR_REPO=jikig-ai/iron-proxy\nMODE=${mode}\n${extract()}\n${fn} ${pkg}\necho REACHED-NEXT-STEP\n`;
       const r = spawnSync("bash", ["-c", script], {
         encoding: "utf8",
-        env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_TOKEN: "fake-token", HOME: dir } as unknown as NodeJS.ProcessEnv,
+        env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_TOKEN: token, HOME: dir } as unknown as NodeJS.ProcessEnv,
       });
       const opt = (f: string) => (existsSync(path.join(dir, f)) ? readFileSync(path.join(dir, f), "utf8") : "");
       return {
@@ -384,8 +403,17 @@ describe("Guard 2c — each GHCR visibility answer leads where ruling R-L8 says"
     expect(r.argv.trim().split("\n"), "one read, of the mirror package's own URL").toEqual([
       expect.stringMatching(/ https:\/\/api\.github\.com\/orgs\/jikig-ai\/packages\/container\/iron-proxy$/),
     ]);
-    expect(r.argv).not.toContain("fake-token");
-    expect(r.stdin).toContain("Authorization: Bearer fake-token");
+    expect(r.argv).not.toContain("fake_token");
+    expect(r.stdin).toContain("Authorization: Bearer fake_token");
+  });
+
+  it("a token that could break out of the curl config line is refused before any request", () => {
+    for (const bad of ['tok"\nurl = "https://x.example', "tok en", "tok\nheader = x", 'tok"x', "tok\\x", "tok-x"]) {
+      const r = run("mirror", "assert_ghcr_private", [PRIVATE], "iron-proxy", bad);
+      expect([r.rc, r.calls], JSON.stringify(bad)).toEqual([1, 0]);
+      expect(r.stderr).toContain("unexpected shape");
+      expect(r.stdin).toBe("");
+    }
   });
 
   it("an unreachable packages API fails at once with no verdict and no delete remedy", () => {
@@ -550,9 +578,10 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     "apps/web-platform/test/infra/iron-proxy-image-pin.test.ts",
     "apps/web-platform/test/repo-wide-suites.ts",
     "plugins/soleur/skills/brainstorm-techniques/references/technical-ruling-delegation.md",
-    // the PR fan-out ledger's row for the mirror workflow (a CI record, not host config)
-    "scripts/pr-fanout-ledger.txt",
     "scripts/iron-proxy-image-mirror.sh",
+    // the PR fan-out ledger's row for the mirror workflow: CI configuration read only by CI
+    // (cancel-superseded-pr-runs), not host config; DPIA section 14 item 3 names it
+    "scripts/pr-fanout-ledger.txt",
   ];
   const PRODUCTION = /^apps\/web-platform\/(server|lib|supabase|app|infra)\/|^apps\/web-platform\/Dockerfile|^\.github\/(workflows|actions)\//;
 
