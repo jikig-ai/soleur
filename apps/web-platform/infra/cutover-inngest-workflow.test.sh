@@ -177,6 +177,43 @@ assert "#12742 archive hook forwards payload mode -> INNGEST_ARCHIVE_MODE and ho
 # deploy-peer / deploy-status / registry-probe rows do for theirs.
 assert "#12742 archive hook block carries its own HMAC trigger-rule (payload-hmac-sha256, header X-Signature-256, the deploy secret, 403 on mismatch)" \
   "grep -qF '\"type\": \"payload-hmac-sha256\"' <<<\"\$_ASA_HOOK_BLOCK\" && grep -qF '\"source\": \"header\"' <<<\"\$_ASA_HOOK_BLOCK\" && grep -qF '\"name\": \"X-Signature-256\"' <<<\"\$_ASA_HOOK_BLOCK\" && grep -qF '\"secret\": \${jsonencode(webhook_deploy_secret)}' <<<\"\$_ASA_HOOK_BLOCK\" && grep -qF '\"trigger-rule-mismatch-http-response-code\": 403' <<<\"\$_ASA_HOOK_BLOCK\""
+# Review round 2 (P3-5): the token row above stays green when the HMAC match is wrapped in an `or` with an always-true
+# clause. The structural row: the block's whole trigger-rule object, verbatim, equals the canonical single-match form
+# (a literal here, never read from the file under test) AND the rearm-reminders sibling's.
+_hook_trigger_rule_of() {  # <hooks tmpl> <hook id> -> that hook block's trigger-rule object, verbatim (empty when the block has none)
+  awk -v id="\"id\": \"$2\"" 'index($0, id) {f = 1} f && !t && /^  }/ {exit} f && /^    "trigger-rule": \{$/ {t = 1} t {print} t && /^    }$/ {exit}' "$1"
+}
+# shellcheck disable=SC2016  # a template literal: ${jsonencode(...)} is Terraform, not a shell expansion
+_ASA_TR_CANON='    "trigger-rule": {
+      "match": {
+        "type": "payload-hmac-sha256",
+        "secret": ${jsonencode(webhook_deploy_secret)},
+        "parameter": {
+          "source": "header",
+          "name": "X-Signature-256"
+        }
+      }
+    }'
+_asa_trigger_rule_ok() {  # <hooks tmpl>
+  local got; got="$(_hook_trigger_rule_of "$1" inngest-archive-stale-apps)"
+  [[ -n "$got" && "$got" == "$_ASA_TR_CANON" && "$got" == "$(_hook_trigger_rule_of "$1" inngest-rearm-reminders)" ]]
+}
+assert "#12742 archive hook trigger-rule is EXACTLY the canonical single payload-hmac-sha256 match (byte-equal to the literal and to the rearm-reminders sibling; no or/and wrapper)" \
+  "_asa_trigger_rule_ok '$HOOKS_TMPL'"
+# Mutation row: the HMAC match wrapped in an `or` with an always-true clause (a header the caller chooses) must go RED.
+_ASA_TR_MUT="$(mktemp)"; SCRATCH+=("$_ASA_TR_MUT")
+python3 -I -c 'import sys
+s = open(sys.argv[1]).read()
+i = s.index("\"id\": \"inngest-archive-stale-apps\"")
+j = s.index("    \"trigger-rule\": {\n", i)
+k = s.index("\n    }\n", j) + len("\n    }")
+inner = s[j + len("    \"trigger-rule\": "):k].strip()
+new = ("    \"trigger-rule\": {\n      \"or\": [\n        " + inner + ",\n"
+       "        { \"match\": { \"type\": \"value\", \"value\": \"x\", \"parameter\": { \"source\": \"header\", \"name\": \"X-Any\" } } }\n"
+       "      ]\n    }")
+open(sys.argv[2], "w").write(s[:j] + new + s[k:])' "$HOOKS_TMPL" "$_ASA_TR_MUT" || cp "$HOOKS_TMPL" "$_ASA_TR_MUT"
+assert "#12742 MUTATION: the archive hook's HMAC match wrapped in an or with an always-true clause is RED on the structural row (and still green on the token row, which is why the structural row exists)" \
+  "! cmp -s '$_ASA_TR_MUT' '$HOOKS_TMPL' && ! _asa_trigger_rule_ok '$_ASA_TR_MUT' && grep -qF '\"type\": \"payload-hmac-sha256\"' '$_ASA_TR_MUT'"
 # _archive_call reads every non-200 outcome from the body's fixed-token line and the 200 outcome from the JSON body,
 # so the block must return output on success AND on error (the file-wide flag rows can be satisfied by another hook).
 assert "#12742 archive hook block returns the command output on success and on error" \
@@ -4526,8 +4563,9 @@ assert "#9927 D2-2 non-vacuity: a widened write-token ternary is no longer equal
 # trailing comments are stripped: each `<op>) mode=<m> ;;` line is a row, the `*)` default must refuse); and a
 # census of every transport site of the orchestrator (`curl` / `_sig_curl` / `_bearer_curl`). Every site must be
 # classified (CTO ruling Q3): a `$BASE/<id>` target whose id is in HOOK_IDS (above), a literal https host, or the
-# wrappers' own `"$@"`. A literal https://deploy.soleur.ai/hooks/<id> is the same hook target as `$BASE/<id>` and is
-# classified the same way. Anything else (a variable-built `"$BASE/$hook"`, a hook id outside HOOK_IDS) lands in the
+# wrappers' own `"$@"`. Any target whose path is /hooks/<id> (a literal https://deploy.soleur.ai/hooks/<id>, any scheme
+# or host case, an explicit port, or a variable host such as `$HOOK_HOST/hooks/<id>`) is the same hook target as
+# `$BASE/<id>` and is classified the same way (review round 2). Anything else (a variable-built `"$BASE/$hook"`, a hook id outside HOOK_IDS) lands in the
 # red UNCLASSIFIED bucket. Owners are pinned ONLY for the archive hook (_G2A_CENSUS_TABLE): exactly one site, in
 # `_archive_call`. Every mutation and harness row below is a permanent case (R5).
 # Anchor: WEBHOOK_WRITE_OPS, _G2_ENV_OPS, HOOK_IDS and the census table are literals, never derived from the files under test.
@@ -4617,15 +4655,23 @@ while i < len(B):
         s = s[:-1] + " " + B[j].strip()
     bases = re.findall(r"\$\{?BASE\}?/([^\"'\s)]*)", s)
     classes = [hook_class(p) for p in bases]
-    urls = re.findall(r"https?://([^/\"'\s]+)([^\"'\s)]*)", s)
+    urls = re.findall(r"(?i)\bhttps?://([^/\"'\s]+)([^\"'\s)]*)", s)
     for h, path in urls:
-        # The deploy host IS the hook host: a literal https://deploy.soleur.ai/hooks/<id> is classified like
-        # $BASE/<id> (and counted for the archive owner check); any other path on that host is UNCLASSIFIED.
-        if h == "deploy.soleur.ai":
-            m = re.match(r"^/hooks/([^?#]*)", path)
-            classes.append(hook_class(m.group(1)) if m else "UNCLASSIFIED")
+        # A /hooks/<id> path IS a hook target, whatever the scheme, host spelling, port or variable host: it is
+        # classified like $BASE/<id> (and counted for the archive owner check). Any other path on the deploy host
+        # (host compared case-insensitively, port stripped) is UNCLASSIFIED.
+        m = re.match(r"^/hooks/([^?#]*)", path)
+        hn = h.lower().rsplit(":", 1)[0] if "$" not in h else h
+        if m:
+            classes.append(hook_class(m.group(1)))
+        elif hn == "deploy.soleur.ai":
+            classes.append("UNCLASSIFIED")
         elif not bases:
-            classes.append("ext:" + h)
+            classes.append("ext:" + hn)
+    # Scheme-less variable host ("$HOST/hooks/<id>", "${H}/hooks/<id>"): a hook target too. $BASE already ends in
+    # /hooks, so `$BASE/<id>` never reaches this; a `://$HOST/hooks/` URL was read above (the lookbehind skips it).
+    for m in re.finditer(r"(?<!://)\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/hooks/([^\"'\s)?#]*)", s):
+        classes.append(hook_class(m.group(1)))
     if not bases and not urls:
         for v in re.findall(r"\"\$\{?([A-Za-z_][A-Za-z0-9_]*|@)\}?\"", s):
             if v == "@" and own in ("_sig_curl", "_bearer_curl"):
@@ -4756,6 +4802,13 @@ G2A_M8="$(_g2a_mut m8 body "s = s.replace('\n_archive_call() {\n', '\n_archive_c
 _g2a_mrow "#12742 G2 MUTATION 8 (floor): the table function renamed (zero parsed rows) is RED (exactly 2 rows expected)" "$G2A_M8" rows
 G2A_M9="$(_g2a_mut m9 body "s = s.replace('  capture)\n', '  capture)\n    _sig_curl SIG -s --max-time 30 -o /dev/null -X POST \"https://deploy.soleur.ai/hooks/inngest-archive-stale-apps\" || true\n', 1)")"
 _g2a_mrow "#12742 G2 MUTATION 9: a raw _sig_curl to the LITERAL https://deploy.soleur.ai/hooks/inngest-archive-stale-apps outside _archive_call is RED (census)" "$G2A_M9" census_misplaced archive_sites
+# Review round 2 (P3-4): other spellings of the same target. Each read as ext:<host> before, so a second sender stayed green.
+G2A_M10="$(_g2a_mut m10 body "s = s.replace('  capture)\n', '  capture)\n    _sig_curl SIG -s --max-time 30 -o /dev/null -X POST \"https://DEPLOY.soleur.ai:443/hooks/inngest-archive-stale-apps\" || true\n', 1)")"
+_g2a_mrow "#12742 G2 MUTATION 10: a raw _sig_curl to https://DEPLOY.soleur.ai:443/hooks/inngest-archive-stale-apps (upper-case host, explicit port) outside _archive_call is RED (census)" "$G2A_M10" census_misplaced archive_sites
+G2A_M11="$(_g2a_mut m11 body "s = s.replace('  capture)\n', '  capture)\n    _sig_curl SIG -s --max-time 30 -o /dev/null -X POST \"https://\$HOOK_HOST/hooks/inngest-archive-stale-apps\" || true\n', 1)")"
+_g2a_mrow "#12742 G2 MUTATION 11: a raw _sig_curl to https://\$HOOK_HOST/hooks/inngest-archive-stale-apps (variable host) outside _archive_call is RED (census)" "$G2A_M11" census_misplaced archive_sites
+G2A_M12="$(_g2a_mut m12 body "s = s.replace('  capture)\n', '  capture)\n    _sig_curl SIG -s --max-time 30 -o /dev/null -X POST \"\$HOOK_HOST/hooks/inngest-archive-stale-apps\" || true\n', 1)")"
+_g2a_mrow "#12742 G2 MUTATION 12: a raw _sig_curl to \"\$HOOK_HOST/hooks/inngest-archive-stale-apps\" (scheme-less variable host) outside _archive_call is RED (census)" "$G2A_M12" census_misplaced archive_sites
 # --- harness rows: must-PASS shapes ---
 G2A_H1="$(_g2a_mut h1 wf "import re
 m = re.search(r'environment: \\\$\{\{ \((.*?)\) &&', s)
@@ -5006,7 +5059,10 @@ _DISPATCHED=$((PASS + FAIL))
 #   on a webhook surface, absent from the three OCI/cloud-init surfaces), Guard 2 MUTATION 9 (a literal deploy-host URL, +1),
 #   and four _archive_call behaviour rows (apply 502 without the line is STATE UNKNOWN, 404 names the delivery run, FAILED
 #   internal prints rc/line/archived from the first line only, an HTTP 200 outcome outside the closed set is refused).
-_EXACT_FLOOR=1046
+# 1046 -> 1051 (+5) at #12742 review round 2, measured from the STALE FLOOR FATAL line: the archive hook's structural
+#   trigger-rule row and its `or`-wrapper mutation row (+2), and Guard 2 MUTATIONS 10-12 (an upper-case host with :443, a
+#   variable host behind https://, a scheme-less variable host; +3). The census site count stays exactly 32.
+_EXACT_FLOOR=1051
 if [[ "$_DISPATCHED" -lt "$_EXACT_FLOOR" ]]; then
   printf '\n[FATAL] anti-deletion floor: suite dispatched %d assertions, floor is %d — an assertion was removed or skipped.\n' "$_DISPATCHED" "$_EXACT_FLOOR" >&2
   echo ""
