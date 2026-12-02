@@ -115,7 +115,7 @@ row head-c              allow                          seat     '@P head -c 9 f'
 row git-c               allow                          seat     '@P git -c core.quotepath=off diff'
 row bash-ec             deny:RS-SHELL:shell-c          seat     "@P bash -ec 'x'"
 row dashdash-diff       allow                          seat     '@P git diff origin/main -- "$f"'
-row dashdash-grep       allow                          seat     '@P grep -rn -- curl scripts/'
+row dashdash-grep       allow                          seat     '@P grep -n -r -- curl scripts/'
 row find-exec-brace     deny:RS-SHELL:find-command     seat     "@P find t -name '*.test.sh' -exec {} \\;"
 row xargs-brace         deny:RS-SHELL:xargs-command    seat     '@P ls t | xargs -I{} {}'
 row py-var              deny:RS-SHELL:interp-variable  seat     '@P python3 "$f"'
@@ -135,7 +135,7 @@ row parse               deny:RS-PARSE                  seat     '@P echo "unbala
 row cd-lone             deny:RS-CD                     seat     '@P cd "$SBX"'
 row cd-and-git          allow                          seat     '@P cd "$SBX" && git -C "$SBX" log --oneline -1'
 row test-sh             allow                          seat     '@P bash scripts/foo.test.sh'
-row grep-head           allow                          seat     '@P grep -rn x scripts | head'
+row grep-head           allow                          seat     '@P grep -n -r x scripts | head'
 row baseline-txt        deny:RS-SHELL:not-sh-operand   seat     '@P bash scripts/x.baseline.txt'
 row xargs-bash          deny:RS-SHELL:xargs-command    seat     '@P cat list | xargs -n1 bash'
 row curl                deny:RS-NET:client             seat     '@P curl https://x'

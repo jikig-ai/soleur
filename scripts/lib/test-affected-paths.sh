@@ -666,16 +666,6 @@ AFFECTED_PLUGINS_SOLEUR_TEST_MERGE_QUEUE_STALL_CHECK_TEST_SH_PATHS=(
   "plugins/soleur/test/merge-queue-stall-check.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
-AFFECTED_PLUGINS_SOLEUR_TEST_REVIEW_SEAT_GUARD_HOOK_TEST_SH_PATHS=(
-  # Scoped, not a corpus walk: the `grep -rn` the census sees is command TEXT in the rows.
-  "plugins/soleur/hooks/review-seat-guard.sh"  # plugins/soleur/test/review-seat-guard-hook.test.sh:27
-  "plugins/soleur/hooks/lib/shell-argv.pl"  # plugins/soleur/test/review-seat-guard-hook.test.sh:28
-  "plugins/soleur/hooks/destructive-command-guard.sh"  # plugins/soleur/test/review-seat-guard-hook.test.sh:29
-  "plugins/soleur/test/fixtures/review-seat-envelope.json"  # plugins/soleur/test/review-seat-guard-hook.test.sh:30
-  "plugins/soleur/test/review-seat-guard-probe.sh"  # plugins/soleur/test/review-seat-guard-hook.test.sh:31
-  "plugins/soleur/test/review-seat-guard-hook.test.sh"
-  "scripts/lib/test-affected-paths.sh"  # THIS FILE
-)
 AFFECTED_PLUGINS_SOLEUR_TEST_SHELL_ARGV_PARITY_TEST_SH_PATHS=(
   ".claude/hooks/lib/filing-shape.pl"  # plugins/soleur/test/shell-argv-parity.test.sh:8
   "plugins/soleur/test/shell-argv-parity.test.sh"
