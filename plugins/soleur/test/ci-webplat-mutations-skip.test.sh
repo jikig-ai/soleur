@@ -249,8 +249,8 @@ fi
 
 echo
 total=$((PASS + FAIL))
-if [ "$total" -lt 57 ]; then
-  printf '[FATAL] assertion floor: only %s assertions ran, want >=57\n' "$total" >&2
+if [ "$total" -lt 77 ]; then
+  printf '[FATAL] assertion floor: only %s assertions ran, want >=77\n' "$total" >&2
   exit 1
 fi
 printf 'Guard: %s passed, %s failed\n' "$PASS" "$FAIL"
