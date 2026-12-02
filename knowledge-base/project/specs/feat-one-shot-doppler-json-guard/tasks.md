@@ -27,7 +27,7 @@ disk (only `ls` / `git check-ignore` on such a path); never run `gitleaks dir .`
 ## Phase 2 — GREEN
 
 - [x] 2.1 Append rule `doppler-cli-local-file` (path `(?i)(?:^|[/!])doppler\.(?:json|env)$`, tags `["config-file", "doppler"]`) to `.gitleaks.toml` (exact text in plan Phase 2.1; no `paths = [` text in the comment)
-- [x] 2.2 Append `doppler.json` block to `.gitignore`
+- [x] 2.2 Append the `doppler.json` and `doppler.env` block to `.gitignore`
 - [x] 2.3 Add `.gitignore`, `.gitleaksignore` and every nested `.gitignore` (CTO amendment 4) to `AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_RULES_TEST_SH_PATHS` in `scripts/lib/test-affected-paths.sh` (content-anchor comment)
 - [x] 2.4 Runbook bullet in `knowledge-base/engineering/operations/secret-scanning.md` `## Rule pack` (with the known-limits sentence)
 - [x] 2.5 Update `gitleaks-rules.test.sh` header (reads `.gitignore`; T12b/T13 binary-free)

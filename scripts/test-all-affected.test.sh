@@ -3743,9 +3743,18 @@ _th6_missing=$(
     _th6_root_covered AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_RULES_TEST_SH_PATHS "$_r" .gitignore \
       || echo "gitleaks-rules(.gitignore):${_r}$(_th6_declined AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_RULES_TEST_SH_PATHS "$_r" | sed 's/^ */ [declined: /;s/$/]/')"
   done <<<"$_TH_ROOTS"
+  # The root `.gitignore` is a dir-less file, so no per-root glob above covers
+  # it: both `.gitignore` lists must carry the literal member.
+  for _a in AFFECTED_CLAUDE_HOOKS_GREP_Q_PIPE_GUARD_TEST_SH_PATHS AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_RULES_TEST_SH_PATHS; do
+    _members=()
+    eval "_members=(\${${_a}[@]+\"\${${_a}[@]}\"})"
+    _hit=0
+    for _m in "${_members[@]+"${_members[@]}"}"; do [[ "$_m" == ".gitignore" ]] && _hit=1; done
+    [[ "$_hit" == 1 ]] || echo "${_a}:root-.gitignore-literal-missing"
+  done
 )
 if [[ -z "$_th6_missing" ]]; then
-  pass "th6: every tracked top-level root is edge-covered by all three corpus suites and by the trio-baseline census"
+  pass "th6: every tracked top-level root is edge-covered by every censused corpus suite and the trio-baseline census, and both .gitignore lists carry the root .gitignore literal"
 else
   fail "th6: uncovered roots — ${_th6_missing//$'\n'/ }"
 fi
