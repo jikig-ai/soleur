@@ -5,7 +5,8 @@ on:
   push:
     branches: [main]
   # `ready_for_review` is listed so a draft PR that is marked ready gets a FULL run (ADR-276 S3, #9728); naming only the new
-  # type would drop the defaults, so the whole list is spelled out.
+  # type would drop the defaults, so the whole list is spelled out. Here FULL means no draft-light elision;
+  # a separately proven content-based in-job skip (for example markdown-only mutation-battery rows) is full-equivalent evidence.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   # Merge queue (#5780). The queue dispatches `merge_group` against the
@@ -25,7 +26,8 @@ on:
   # required-checks.txt is.
   # ADR-276 S3 (#9728): while the repository variable CI_DRAFT_LIGHT is exactly `on`, a push to a DRAFT pull request skips the four
   # heavy families (see `draft-light`) and the `test` aggregator then concludes RED by design (Option R), so a light run can never
-  # admit a merge; the `ready_for_review` run, every later run and every `merge_group` run are full.
+  # admit a merge; the `ready_for_review` run, every later run and every `merge_group` run have no draft-light elision. Any reduction
+  # must be an independently proven content-based in-job skip carrying full-equivalent evidence, never draft-light elision.
   # `tc-document-sha-guard` (a member step of `guards-ruleset`) additionally
   # receives `MERGE_GROUP_BASE_SHA` so its T&C TC_VERSION-bump bypass still works
   # on the candidate (github.base_ref is empty on merge_group). `detect-changes`
@@ -1730,12 +1732,62 @@ jobs:
         with:
           fetch-depth: 0
 
+      # In-job applicability classifier (#12717), the shard-totality shape: a pull request whose diff is only
+      # markdown under knowledge-base/ or at the repo root cannot reach these batteries' mutation subjects, so the
+      # expensive setup and battery steps are skipped while every matrix child stays present and green. The verdict is
+      # judged by the BASE ref's classifier (a PR must not weaken the gate it is judged by); every unknown, malformed
+      # row, non-doc row, non-PR event or extraction failure runs the full battery. Deliberately in-job rather than a
+      # job-level `if:`/`needs:` or matrix change: the `test` aggregator's leg contract is unchanged.
+      - name: Classify webplat-mutations applicability
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            GIT_ERR="$RUNNER_TEMP/webplat-mutations-git.err"
+            : > "$GIT_ERR"
+            # Raw rows, not --name-status: the classifier gates on file MODES, so an added symlink or an exec-bit
+            # markdown row runs the battery. A base-ref classifier that predates this feed fails closed (true).
+            # Diff the merge base against the PR HEAD, never the synthetic merge result: pairing `...HEAD` here would
+            # recount post-merge-base base-ref arc rows (#12418) and waste the battery on unrelated base changes.
+            if [ -n "$PR_HEAD_SHA" ] && git cat-file -e "$PR_HEAD_SHA^{commit}" 2>>"$GIT_ERR" \
+              && CHANGED="$(git diff --raw --no-color --no-ext-diff --ignore-submodules=none "origin/${GITHUB_BASE_REF}...$PR_HEAD_SHA" 2>>"$GIT_ERR")" \
+              && git show "origin/${GITHUB_BASE_REF}:scripts/ci-shard-totality-classify.sh" > "$RUNNER_TEMP/ci-shard-totality-classify.sh" 2>>"$GIT_ERR"; then
+              # Here-string, not `printf | bash`: a large diff must not turn SIGPIPE into a fabricated verdict.
+              RUN_BATTERY="$(bash "$RUNNER_TEMP/ci-shard-totality-classify.sh" pull_request <<<"$CHANGED")"
+            else
+              echo "::warning::webplat-mutations classification fell back to enum-failed; git stderr: [$(tr '\n' ' ' < "$GIT_ERR" | cut -c1-300)] shallow=$(git rev-parse --is-shallow-repository 2>&1 | head -1) base_ref_resolves=$(git rev-parse --verify -q "origin/${GITHUB_BASE_REF}" >/dev/null 2>&1 && echo yes || echo no) pr_head_resolves=$(if [ -n "$PR_HEAD_SHA" ] && git cat-file -e "$PR_HEAD_SHA^{commit}" 2>/dev/null; then echo yes; else echo no; fi) head=$(git rev-parse --short HEAD 2>&1 | head -1) uid=$(id -u)"
+              RUN_BATTERY=true
+            fi
+          else
+            # Non-PR events are the full-battery authority. Never execute candidate-controlled classifier code here:
+            # a constant true is the only verdict compatible with the unchanged `test` umbrella and push-dedupe proof.
+            RUN_BATTERY=true
+          fi
+          case "$RUN_BATTERY" in
+            true|false) ;;
+            *) echo "::error::webplat-mutations classifier emitted invalid verdict '$RUN_BATTERY'" >&2; exit 1 ;;
+          esac
+          echo "run_battery=$RUN_BATTERY" >> "$GITHUB_OUTPUT"
+          echo "::notice::webplat-mutations run_battery=$RUN_BATTERY (event=$EVENT_NAME)"
+
+      - name: Record webplat-mutations skip verdict
+        if: steps.detect.outputs.run_battery == 'false'
+        run: |
+          echo "::notice::SKIP webplat-mutations: markdown-only diff"
+          echo "**SKIP webplat-mutations: markdown-only diff** — classifier allowlist is markdown under \`knowledge-base/\` and root \`*.md\` only (#12717)." >> "$GITHUB_STEP_SUMMARY"
+
       - name: Setup Bun
+        # `!= 'false'`, not `== 'true'`: an absent or unexpected output must RUN the battery, never skip it.
+        if: steps.detect.outputs.run_battery != 'false'
         uses: oven-sh/setup-bun@3d267786b128fe76c2f16a390aa2448b815359f3 # v2.1.2
         with:
           bun-version-file: ".bun-version"
 
       - name: Setup Node.js
+        if: steps.detect.outputs.run_battery != 'false'
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -1743,6 +1795,7 @@ jobs:
           cache-dependency-path: apps/web-platform/package-lock.json
 
       - name: Install web-platform dependencies
+        if: steps.detect.outputs.run_battery != 'false'
         run: npm ci --ignore-scripts
         working-directory: apps/web-platform
 
@@ -1754,12 +1807,14 @@ jobs:
       # preamble difference can never read as a battery defect. LIKEC4_REQUIRED
       # / C4_BWRAP_REQUIRED stay UNSET — nothing here must fail on their probe.
       - name: Install likec4 CLI (pinned — matches Dockerfile/package.json)
+        if: steps.detect.outputs.run_battery != 'false'
         run: |
           set -euo pipefail
           npm install -g likec4@1.60.0 --before=2026-10-16 --ignore-scripts
           likec4 --version
 
       - name: Install bubblewrap (C4 render sandbox) and socat (SDK sandbox startup check)
+        if: steps.detect.outputs.run_battery != 'false'
         run: |
           set -euo pipefail
           sudo -n apt-get update
@@ -1768,6 +1823,7 @@ jobs:
           bwrap --version
 
       - name: Run mutation battery
+        if: steps.detect.outputs.run_battery != 'false'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash "apps/web-platform/test/${{ matrix.battery }}.test.sh"

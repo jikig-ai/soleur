@@ -124,6 +124,7 @@ set -uo pipefail
 
 WALL_BUDGET_S=3000
 APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO="$(cd "$APP/../.." && pwd)"
 ONLY=""
 LIST=0
 CHECK_ANCHORS=0
@@ -136,13 +137,13 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-for t in python3 jq tar cmp diff timeout; do
+for t in python3 jq tar cmp diff timeout realpath; do
   command -v "$t" >/dev/null 2>&1 || { printf 'HALT: required tool missing: %s (a skipped mutation battery reads as a pass)\n' "$t"; exit 2; }
 done
 VITEST="$APP/node_modules/.bin/vitest"
 [ -x "$VITEST" ] || { printf 'HALT: %s is missing; run npm ci in apps/web-platform first\n' "$VITEST"; exit 2; }
 
-SB="$(mktemp -d "${TMPDIR:-/var/tmp}/approval-g1-mut.XXXXXXXX")" || exit 2
+SB="$(mktemp -d "$(dirname "$REPO")/approval-g1-mut.XXXXXXXX")" || exit 2
 # Canonical assert_fixture_dir — byte-identical copy (fixture-scan.py requires the verbatim body).
 assert_fixture_dir() {
   case "${1-}" in
@@ -155,6 +156,7 @@ assert_fixture_dir() {
   esac
 }
 assert_fixture_dir "$SB"
+# shellcheck disable=SC2329 # invoked indirectly by the EXIT trap
 cleanup() { assert_fixture_dir "$SB"; rm -rf "$SB"; }
 trap cleanup EXIT
 
@@ -788,13 +790,23 @@ if [ $((PASS - p0)) -ne 1 ] || [ $((FAIL - f0)) -ne 1 ]; then printf 'HALT: the 
 PASS=$p0 FAIL=$f0
 
 PRISTINE="$SB/.pristine"
-REPO="$(cd "$APP/../.." && pwd)"
 APPCOPY="$SB/apps/web-platform"
 mkdir -p "$PRISTINE" "$APPCOPY" || exit 2
-# vitest.config.ts and its global setup reach ../../../plugins/soleur/test/lib/*: mirror that layout (read-only symlink; no mutant edits plugins/).
-ln -s "$REPO/plugins" "$SB/plugins" || exit 2
-# Some suites read knowledge-base (read-only symlink as well).
-[ -d "$REPO/knowledge-base" ] && { ln -s "$REPO/knowledge-base" "$SB/knowledge-base" || exit 2; }
+# vitest.config.ts and its global setup reach ../../../plugins/soleur/test/lib/*; the buildAllowedTools judge also
+# enumerates plugin skill/agent/command frontmatter. Copy exactly those narrow trees: copying is deliberate because a
+# plugin symlink would make plugins/../knowledge-base and root markdown realpath-reachable from the sandbox.
+mkdir -p "$SB/plugins/soleur/test" && cp -a "$REPO/plugins/soleur/test/lib" "$SB/plugins/soleur/test/lib" || exit 2
+for plugin_part in skills agents commands; do
+  cp -a "$REPO/plugins/soleur/$plugin_part" "$SB/plugins/soleur/$plugin_part" || exit 2
+done
+# Deliberately no live knowledge-base symlink. This sandbox is path hygiene, not OS confinement: absolute host paths
+# remain reachable to the test process, so the mechanical import/access census is the proof that no mutation judge
+# consumes allowlisted checkout markdown. Suites that exercise knowledge-base behavior synthesize their own fixture
+# repositories; if a future judge genuinely needs live KB input, its control run must fail here until re-proved.
+if [ -e "$SB/knowledge-base" ] || [ -L "$SB/knowledge-base" ]; then
+  printf 'HALT: live knowledge-base reached the mutation sandbox; markdown-only applicability proof is void\n'
+  exit 2
+fi
 
 # Tracked-file status of the WHOLE app tree before and after: the battery must leave no mutated source behind.
 git_status() { git -C "$APP" status --porcelain -- . 2>/dev/null | sort; }
@@ -803,7 +815,49 @@ assert_fixture_dir "$SB"
 
 tar -C "$APP" --exclude=./node_modules --exclude=./.next --exclude=./e2e --exclude=./public --exclude=./docs -cf - . | tar -C "$APPCOPY" -xf -
 rc=$?; [ "$rc" = 0 ] || { printf 'HALT: could not copy the app tree (rc=%s)\n' "$rc"; exit 2; }
-ln -s "$APP/node_modules" "$APPCOPY/node_modules" || exit 2
+# A full byte copy of node_modules is the expensive portable fallback, but a symlink would be a realpath portal back to
+# the checkout. The sandbox is created beside the checkout so GNU cp can hardlink the read-only dependency tree cheaply;
+# cache directories are then dropped so vitest recreates them in the sandbox namespace. If hardlinks are unavailable the
+# harness falls back to a real byte copy; it never silently reintroduces the portal.
+cp_err="$(mktemp "$SB/cp-node-modules.XXXXXX")" || exit 2
+if cp -al "$APP/node_modules" "$APPCOPY/node_modules" 2>"$cp_err"; then
+  rm -f "$cp_err" || exit 2
+else
+  hardlink_err="$(tr '\n' ' ' < "$cp_err" | cut -c1-300)"
+  rm -rf -- "$APPCOPY/node_modules" || { printf 'HALT: partial hardlink node_modules copy could not be removed before byte-copy fallback\n'; exit 2; }
+  if cp -a "$APP/node_modules" "$APPCOPY/node_modules" 2>"$cp_err"; then
+    printf 'WARN: hardlink node_modules copy unavailable; using a byte copy instead (hardlink cp stderr: [%s])\n' "$hardlink_err"
+    rm -f "$cp_err" || exit 2
+  else
+    printf 'HALT: could not copy node_modules into the mutation sandbox; hardlink cp stderr: [%s]; byte cp stderr: [%s]\n' "$hardlink_err" "$(tr '\n' ' ' < "$cp_err" | cut -c1-300)"
+    exit 2
+  fi
+fi
+rm -rf -- "$APPCOPY/node_modules/.vite" "$APPCOPY/node_modules/.cache" || { printf 'HALT: could not drop dependency cache directories in the mutation sandbox\n'; exit 2; }
+sandbox_real="$(realpath "$SB")" || exit 2
+symlink_escape=""
+while IFS= read -r -d '' sandbox_link; do
+  link_target="$(realpath "$sandbox_link" 2>/dev/null)" || { symlink_escape="$sandbox_link (unresolved)"; break; }
+  case "$link_target" in
+    "$sandbox_real"|"$sandbox_real"/*) ;;
+    *) symlink_escape="$sandbox_link -> $link_target"; break ;;
+  esac
+done < <(find "$SB" -type l -print0)
+if [ -n "$symlink_escape" ]; then
+  printf 'HALT: mutation sandbox symlink escapes its root: %s\n' "$symlink_escape"
+  exit 2
+fi
+# Repeat after population, not only before it: a later copy/link must fail control immediately.
+if [ -e "$SB/knowledge-base" ] || [ -L "$SB/knowledge-base" ]; then
+  printf 'HALT: live knowledge-base reached the mutation sandbox; markdown-only applicability proof is void\n'
+  exit 2
+fi
+for root_md in "$SB"/*.md; do
+  if [ -e "$root_md" ] || [ -L "$root_md" ]; then
+    printf 'HALT: root-level markdown reached the mutation sandbox; markdown-only applicability proof is void\n'
+    exit 2
+  fi
+done
 # Pristine copies of every file any mutant edits.
 while IFS= read -r f; do
   [ "$f" = "null" ] && continue
