@@ -294,8 +294,8 @@ fi
 i=0
 for k in 'aws s3 rm s3://bucket/web-platform/backups/' 'aws s3api delete-objects --bucket b' 'rclone purge r2:bucket/web-platform/backups' 'aws s3api GET-OBJECT --key k out' \
   'aws s3 sync s3://bucket/web-platform/backups/ .' 'wrangler r2 object get bucket/k' 'rclone copy r2:bucket/web-platform/backups .' 'aws s3 cp "s3://bucket/k" .'; do
-  i=$((i + 1)); f="$SB/m19_$i.md"; cp "$RUNBOOK" "$f"; printf '%s\n' "$k" >>"$f"
-  expect_red "M19-$i (an object command added: ${k:0:30})" row_r19 "$f"
+  i=$((i + 1)); cp "$RUNBOOK" "$SB/m19_$i.md"; printf '%s\n' "$k" >>"$SB/m19_$i.md"
+  expect_red "M19-$i (an object command added: ${k:0:30})" row_r19 "$SB/m19_$i.md"
 done
 # N1..Nn: removing any one P5 needle turns P5 red (generated: a new needle cannot ship without its mutant).
 i=0; HALT_STOP_MUTANT=""
