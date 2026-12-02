@@ -487,9 +487,11 @@ resource "doppler_secret" "inngest_consumer_url" {
 # to Better Stack Logs, which has a first-class Vector integration.
 # Strategic consolidation question tracked in issue #4273.
 #
-# IaC gap: the `betterstackhq/better-uptime` provider has no Logs-source
-# resource, and `BetterStackHQ/logtail`'s `logtail_source` is declined for
-# ingest tokens (ADR-198 addendum 2026-12-02, #8124).
+# IaC gap: the `betterstackhq/better-uptime` provider (locked 0.20.17;
+# re-checked at 0.21.14 by ADR-198) has no Logs-source resource, because
+# Telemetry/Logs is a separate product from Uptime. `BetterStackHQ/logtail`'s
+# `logtail_source` is declined for ingest tokens (ADR-198 addendum 2026-12-02,
+# #8124).
 # Provisioned out-of-band 2026-05-21 via
 # Playwright MCP automation against the Better Stack dashboard:
 #   source name: soleur-inngest-vector-prd
@@ -500,6 +502,7 @@ resource "doppler_secret" "inngest_consumer_url" {
 # token was extracted via `browser_evaluate(filename: ...)` and piped to
 # `doppler secrets set --silent` — never entered the conversation
 # transcript. Validated via HTTP 202 against in.logs.betterstack.com.
-# Migration to proper IaC tracked alongside the consolidation decision in
-# issue #4273. Rotation procedure (until IaC catches up): regenerate via
+# Migration to IaC is gated on #13341 (logtail marks `token` Sensitive); the
+# provider-consolidation question stays at #4273. Rotation procedure (until
+# then): regenerate via
 # Better Stack dashboard → re-extract via Playwright → re-Doppler-set.

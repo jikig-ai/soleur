@@ -560,11 +560,11 @@ Copy the commands from the fenced blocks: they contain bare backticks and em das
   grep -c 'is #8124\.\*$' "$ADR198"
   ```
 
-- [x] **AC4:** the ADR-218 annotation is present. It prints `1`, and the match sits inside the
+- [x] **AC4:** the ADR-218 annotation is present (restyled at review to the repo's italic `*Updated …*` marker form). It prints `1`, and the match sits inside the
   `logtail_source` is-not-adopted Consequences bullet.
 
   ```bash
-  grep -cF 'decided at #8124: declined; see the ADR-198 addendum of 2026-12-02' "$ADR218"
+  grep -cF '#8124 declined `logtail_source` for ingest tokens; see the' "$ADR218"
   ```
 
 - [x] **AC5:** no stale claim remains under the infra root, and both edited files point at the
