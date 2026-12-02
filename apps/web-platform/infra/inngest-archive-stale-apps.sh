@@ -3,7 +3,7 @@
 # there is no restore mode (CTO ruling Q1, 2026-12-02); recovery is dry-run then apply.
 # Runs ON A WEB HOST (delivered by the infra-config push, invoked through the HMAC-signed POST hook
 # /hooks/inngest-archive-stale-apps; no SSH). Binding ruling: CTO comment on #12742 (2026-12-02), plan
-# knowledge-base/project/plans/2026-12-02-feat-inngest-archive-stale-apps-op-plan.md ("Technical Rulings").
+# knowledge-base/project/plans/archive/20261202-231638-2026-12-02-feat-inngest-archive-stale-apps-op-plan.md ("Technical Rulings").
 #
 # WHY. The dedicated Inngest host keeps three app rows in its durable Postgres: the public
 # https://app.soleur.ai/api/inngest row and two dead placeholders (http://10.0.1.10:3000/api/inngest and

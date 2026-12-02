@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Behavioural suite for inngest-archive-stale-apps.sh (#12742; plan
-# knowledge-base/project/plans/2026-12-02-feat-inngest-archive-stale-apps-op-plan.md, Guard Contract
+# knowledge-base/project/plans/archive/20261202-231638-2026-12-02-feat-inngest-archive-stale-apps-op-plan.md, Guard Contract
 # Guards 1, 3 and 4, Test Scenarios "Hook suite").
 #
 # Schema pinned: inngest v1.53.0 (apps read and deleteApp re-verified)

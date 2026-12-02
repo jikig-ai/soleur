@@ -107,5 +107,5 @@ is the one without it.
 ## Related
 
 - `knowledge-base/engineering/operations/runbooks/inngest-server.md`, section "Stale app rows: `op=archive-stale-apps` (#12742)"
-- `knowledge-base/project/specs/feat-12742-ledger-c4/decision-challenges.md` ("Review rulings")
+- `knowledge-base/project/specs/archive/20261202-231638-feat-12742-ledger-c4/decision-challenges.md` ("Review rulings")
 - Commit `77a219ef32` (the webhook restart/push race precedent); #13413 (make the push wait for the files)

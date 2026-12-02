@@ -2844,7 +2844,7 @@ from the private-URL era were measured beside the public row on 2026-12-02 (befo
 tick, so while such a row is stored the host sends a signed plaintext `PUT` to its URL every minute; the dry-run shows
 whether they are still there. This op archives exactly those two rows with `deleteApp(id)` (a soft delete). It is
 forward-only: there is no restore op (CTO ruling, 2026-12-02). Decision: ADR-100 addendum
-2026-12-02. Rulings and guard design: `knowledge-base/project/plans/2026-12-02-feat-inngest-archive-stale-apps-op-plan.md`
+2026-12-02. Rulings and guard design: `knowledge-base/project/plans/archive/20261202-231638-2026-12-02-feat-inngest-archive-stale-apps-op-plan.md`
 ("Technical Rulings"). The hook is `apps/web-platform/infra/inngest-archive-stale-apps.sh`; its header holds the contract.
 
 **Never `deleteAppByName`.** It deletes the first row whose name matches, and every placeholder is named `""`, so it can hit

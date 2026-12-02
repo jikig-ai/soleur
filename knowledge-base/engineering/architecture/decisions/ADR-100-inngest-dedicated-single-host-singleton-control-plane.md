@@ -2050,5 +2050,5 @@ public-sdk_url replace.
 This records the shipped mechanism, not a run: the archive itself happens on the owner's go. The contract (preconditions,
 reasons, verification, recovery) is in the runbook's "Stale app rows: `op=archive-stale-apps` (#12742)" section of
 `knowledge-base/engineering/operations/runbooks/inngest-server.md`, and the rulings are in
-`knowledge-base/project/plans/2026-12-02-feat-inngest-archive-stale-apps-op-plan.md` ("Technical Rulings"). No new ADR: this
+`knowledge-base/project/plans/archive/20261202-231638-2026-12-02-feat-inngest-archive-stale-apps-op-plan.md` ("Technical Rulings"). No new ADR: this
 extends Decision 1's control plane, it does not reverse it.
