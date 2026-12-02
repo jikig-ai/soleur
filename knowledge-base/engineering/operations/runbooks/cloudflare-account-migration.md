@@ -959,8 +959,9 @@ the PR thread, and its comment is the read-back.
 
 ## Phase 5 — cleanup PR (after Phase 3 verification)
 
-Status, then the remaining post-merge items in the order they run. Each `Operator-authorizes:` item needs the owner's
-own typed go naming the exact command; none runs in the cleanup PR.
+Status, then the remaining post-merge items in document order; an item that states its own timing (the backup objects)
+runs by that timing. Each `Operator-authorizes:` item needs the owner's own typed go naming the exact command; none runs
+in the cleanup PR.
 
 - Done: the cleanup PR deleted the migration machinery (the imports file, the state-forget script, the predicate and
   its call sites, the `cf_migration_*` variables, `cf-account-migrate.yml` with its job script, the alert workflow
@@ -991,19 +992,27 @@ own typed go naming the exact command; none runs in the cleanup PR.
   and needs its own read, in a session signed in to the old account, before any revoke (7278934840).
 - `R2 Paid` hosts the Terraform state: never cancel it before #13199 completes (7278934840).
 - `Operator-authorizes:` the pre-migration backup objects (the keys under the prefix
-  `web-platform/backups/pre-cf-account-migration-` in the Terraform state bucket): deleted after the first clean
-  `scheduled-terraform-drift.yml` run whose checkout contains the Phase 5 cleanup merge `78c7e12c2d` (clean: its only
-  web-platform actions are the four admitted `[0]` LB creates from #13169), after the deletes that may run now (the old
-  tunnel, the account ruleset, the lists, the Access apps and their policies, the service tokens, the notification
-  policy `b00f9d92…` and the identity provider), and before #13199 P4's fence, because after P4 the legacy state write
-  pair is revoked. They do not wait for the held deletes (the LB objects, the notification policies `fbee954f…` and
-  `9742e844…`, and the Pages project, which still goes last); the R2 move does not copy this prefix (#12931 comment
-  7344979401 item 2). The pre-delete read is metadata only: `list-object-versions` with that prefix, returning Key,
-  VersionId, Size, LastModified and ETag. Never get an object body, and never post state contents: the repo is public
-  and this state holds LUKS and SSH private keys. Delete one exact Key and VersionId per call; never a glob, prefix,
-  recursive or purge delete. If R2 answers `NotImplemented` to `list-object-versions`, read the metadata with
-  `list-objects-v2` with that prefix (Key, Size, LastModified and ETag) and delete one exact `--key` per call, without
-  a version id; the same never-glob rule holds. Then post an empty re-list of that prefix on #12931.
+  `web-platform/backups/pre-cf-account-migration-` in the Terraform state bucket `soleur-terraform-state`). The R2 move
+  does not copy this prefix (#12931 comment 7344979401 item 2). Gate: the first `scheduled-terraform-drift.yml` run
+  whose checkout contains the Phase 5 cleanup merge `78c7e12c2d` must be clean; if it is not, post it on #12931 and stop
+  for a CTO ruling, never wait for a later run (clean: attempt 1, completed, success, and its plan is exactly Phase 3
+  step 6's standing (a) plus all four `[0]` load-balancer creates from #13169
+  (`Plan: 12 to add, 1 to change, 6 to destroy`), or (a) alone (`Plan: 8 to add, 1 to change, 6 to destroy`) only when a
+  green `ga-overlay` dispatch precedes the run; read as step 6 reads it. Only some of the four creates, or any other
+  address or action, is not clean; CTO ruling 2026-12-02). Order: after that run, after the deletes that may run now
+  (7344979401 item 1: the old tunnel, the account ruleset, the lists, the Access apps and their policies, the service
+  tokens and the notification policy `b00f9d92…`; the identity provider is not a precondition), and before #13199 P4's
+  fence (#13199 comment 7279117255 items 3-4: the step that revokes every legacy state write pair). They do not wait for
+  the held deletes (the LB objects, the notification policies `fbee954f…` and `9742e844…`, and the Pages project, which
+  still goes last). Once #13199 P4's fence starts (the first legacy state write pair is revoked), Phase 5 never deletes
+  these objects: post on #12931 that the item passed to #13199, whose P4 removes them; P4 does not wait for this item.
+  The pre-delete read is metadata only: `list-object-versions` with that prefix, returning Key, VersionId, Size,
+  LastModified and ETag. If R2 answers `NotImplemented` to it, read the metadata with `list-objects-v2` with that prefix
+  (Key, Size, LastModified and ETag) instead; any other error from either list is a stop. Never get an object body, and
+  never post state contents: the repo is public and this state holds LUKS and SSH private keys. Delete one exact Key and
+  VersionId per call when `list-object-versions` answered, or one exact Key per call (`delete-object --key`, no
+  `--version-id`) after the `list-objects-v2` fallback; never a glob, prefix, recursive or purge delete. On either path,
+  re-list the prefix with the same list command and post the empty result on #12931.
 - `Operator-authorizes:` the legacy Pages project `soleur-docs` (`580147db…`, on the LEGACY account `4d5ba6f0…`). The
   live docs project on the Soleur account has the SAME name (subdomain `soleur-docs-40x.pages.dev`), so the command
   names the account id and the GET-before-delete must show `580147db…` and `soleur-docs.pages.dev`. It is deleted by
