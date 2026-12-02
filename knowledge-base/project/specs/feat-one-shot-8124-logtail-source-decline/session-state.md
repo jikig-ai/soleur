@@ -97,3 +97,5 @@ dedup: 12 raw → 12 unique
 | measurement note reads as covering provider in-place behaviour | provenance | security-sentinel | fixed: in-place rests on SDKv2 `Computed`-only schema |
 
 dedup: 4 raw → 4 unique
+
+Verification of 2fc8785ed7: no P1/P2. Optional P3 (Why decline lists managed exposure without fed-argument lines; Would flip covers it) recorded, not fixed: a post-verification edit would open another round.
