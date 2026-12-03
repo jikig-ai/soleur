@@ -99,6 +99,13 @@ line in the issue body:
   broken by this diff. Quarantine suppresses only the rerun/fix loop — the
   tracking issue records the check and the merge gate is unchanged, so the
   signal is not destroyed.
+- **A red verdict covers the job, not the assertion — never call a failure
+  "pre-existing" on it alone.** Diff the failure lines (`SOLEUR|   FAIL`,
+  `##[error]`, `not ok`) of this run against main's latest run of the same job;
+  a line only on this PR is branch-caused. A path-filtered check with no main
+  run has no baseline and is branch-caused by default. **Why:** #13369 —
+  three branch-caused reds (vector AC3, runbook G8, grep-q-pipe) were reported
+  as pre-existing.
 - **`cancelled` counts as red** on main (the same `!= 'success'` convention
   `notify-main-failure` uses), and `startup_failure` is red (the runner never
   got to measure the job — the run IS broken); `skipped`, `stale`,
