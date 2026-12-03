@@ -527,6 +527,7 @@ t15_commit_body_fp_pass() {
 _t16_unpushed_fixture() {
   local tmp="$1" branch="$2"
   read -r work origin incidents < <(make_synced_branch "$tmp" "$branch")
+  assert_fixture_dir "$work"
   echo "fix" > "$work/fix.txt"
   git -C "$work" add fix.txt
   git -C "$work" commit -q -m "the actual fix"
