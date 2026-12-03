@@ -55,6 +55,8 @@ OPT_CLOSED=""     # space separated issue numbers whose state is CLOSED
 OPT_SUBDIR=""     # non-empty -> run the hook with cwd set to a subdirectory
 OPT_NOSCANNER=""  # non-empty -> do not install the scanner in the tmp repo
 OPT_SYSMSG=""     # substring the allow-path systemMessage must contain
+OPT_ERRMSG=""     # substring a stderr notice line must contain (notices reach stderr on both
+                  # paths; the systemMessage is the allow path only)
 OPT_EXPECT_REF="" # the PR ref (number/branch) the hook must ask gh about
 OPT_NOTICES=""    # expected count of stderr notice lines ("" = do not assert)
 OPT_REASON_ABSENT="" # newline-separated substrings the deny reason must NOT contain
@@ -213,7 +215,7 @@ make_input() { jq -n --arg cmd "$1" --arg cwd "$2" \
 run_case() {
   local name="$1" expect="$2" cmd="$3" body="$4" pr="$5"
   TOTAL=$((TOTAL+1))
-  local wd cwd out decision reason errf notices ok=1 detail=""
+  local wd cwd out decision reason errf notices errnotes ok=1 detail=""
   wd="$(make_work_dir "$body" "$pr")"
   cwd="$wd"; [[ -n "$OPT_SUBDIR" ]] && cwd="$wd/sub/deeper"
   errf="$(mktemp)"
@@ -235,6 +237,7 @@ run_case() {
   # systemMessage (stderr is discarded by the harness on exit 0).
   sysmsg="$(printf '%s' "$out" | jq -r '.systemMessage // ""' 2>/dev/null || true)"
   notices="$(grep -c '^pre-merge-auto-close-scan: ' "$errf" || true)"
+  errnotes="$(grep '^pre-merge-auto-close-scan: ' "$errf" || true)"
   # The ref the hook actually asked gh about (the stub records $3 of `pr view`).
   seen_ref="$(cat "$wd/.binstub/pr-view-ref.txt" 2>/dev/null || true)"
   rm -rf "$wd" "$errf"
@@ -245,6 +248,9 @@ run_case() {
   fi
   if [[ -n "$OPT_SYSMSG" ]] && ! grep -qF -- "$OPT_SYSMSG" <<<"$sysmsg"; then
     ok=0; detail="${detail:+$detail; }systemMessage lacks '$OPT_SYSMSG'"
+  fi
+  if [[ -n "$OPT_ERRMSG" ]] && ! grep -qF -- "$OPT_ERRMSG" <<<"$errnotes"; then
+    ok=0; detail="${detail:+$detail; }no stderr notice contains '$OPT_ERRMSG'"
   fi
   if [[ -n "$OPT_EXPECT_REF" && "$seen_ref" != "$OPT_EXPECT_REF" ]]; then
     ok=0; detail="${detail:+$detail; }hook asked gh about '$seen_ref', expected '$OPT_EXPECT_REF'"
@@ -273,7 +279,7 @@ run_case() {
 
   OPT_ACK=""; OPT_FTACK=""; OPT_MODE="ok"; OPT_FT=""; OPT_TITLE=""; OPT_CLOSED=""
   OPT_SUBDIR=""; OPT_NOSCANNER=""; OPT_NOTICES=""; OPT_REASON=""
-  OPT_SYSMSG=""; OPT_EXPECT_REF=""; OPT_REASON_ABSENT=""; OPT_LOCAL_BODY=""
+  OPT_SYSMSG=""; OPT_ERRMSG=""; OPT_EXPECT_REF=""; OPT_REASON_ABSENT=""; OPT_LOCAL_BODY=""
   OPT_PR_COMMITS=(); OPT_STUB_BLANK=""; OPT_WD_FILE=""; OPT_WD_FILE_BODY=""
   OPT_WD_FILE2=""; OPT_WD_FILE2_BODY=""
 
@@ -693,69 +699,69 @@ OPT_FT="6617" OPT_REASON=$'follow-through\n#6617 — referenced from the --subje
 run_case "T47d continuation in a single-quoted --subject stays text → deny naming the subject" deny \
   "gh pr merge 1 --squash -t 'x \\"$'\n'"Closes #6617'" $'fix: thing\n\nclean' ""
 
-# An in-command `cd`/`pushd` before the merge moves gh's cwd; the hook cannot
-# follow it, so a RELATIVE body-file value is unreadable and announced — never
-# silently resolved against the payload cwd. Two files of the same name: the
-# payload cwd's is clean, the one gh actually sends (sub/body.md) is dirty.
-_CD_MSG="relative --body-file path after an in-command cd/pushd"
-OPT_FT="6617" OPT_NOTICES=1 OPT_SYSMSG="$_CD_MSG" \
+# A relative body file is always scanned at <payload cwd>/<path> when it exists; the hook does not
+# parse the shell for a directory change (#13387 R4-8 removed that parser). When any command text
+# precedes the merge's `gh`, gh may run in another directory, so the hook ALSO announces that and
+# asks for an absolute path. Scanning an extra file can only add blocks, never clear one.
+_PRE_MSG="gh may run in another directory"
+# The payload cwd's body.md is clean; the file gh actually sends after the cd (sub/body.md) is
+# dirty. That one is not read (the stated residual): the merge is allowed, and announced.
+OPT_FT="6617" OPT_NOTICES=1 OPT_SYSMSG="$_PRE_MSG" \
   OPT_WD_FILE="body.md" OPT_WD_FILE_BODY=$'fix: thing\n\nRef #6617\n' \
   OPT_WD_FILE2="sub/body.md" OPT_WD_FILE2_BODY=$'fix: thing\n\nCloses #6617\n' \
-run_case "T48a cd sub && gh pr merge -F body.md → payload-cwd body.md NOT scanned, announced" allow \
+run_case "T48a cd sub && gh pr merge -F body.md → payload-cwd body.md scanned (clean), announced" allow \
   "cd sub && gh pr merge 1 --squash -F body.md" $'fix: thing\n\nRef #6617' ""
-OPT_FT="6617" OPT_NOTICES=1 OPT_SYSMSG="$_CD_MSG" \
-  OPT_WD_FILE="body.md" OPT_WD_FILE_BODY=$'fix: thing\n\nCloses #6617\n' \
-run_case "T48b pushd sub; gh pr merge --body-file body.md → dirty payload-cwd file not read, announced" allow \
-  "pushd sub >/dev/null; gh pr merge 1 --squash --body-file body.md" $'fix: thing\n\nRef #6617' ""
-# An absolute path is unaffected by the cd; a quoted "cd" is text, not a cd.
-OPT_FT="6617" OPT_REASON="$_BF_ATTR" \
-run_case "T48c cd sub && gh pr merge -F <absolute dirty> → still scanned, deny" deny \
+# An absolute path is unaffected by any directory change: scanned, and no notice.
+OPT_FT="6617" OPT_NOTICES=0 OPT_REASON="$_BF_ATTR" \
+run_case "T48c cd sub && gh pr merge -F <absolute dirty> → scanned, deny, no notice" deny \
   "cd sub && gh pr merge 1 --squash -F $OVR_DIR/dirty.txt" $'fix: thing\n\nRef #6617' ""
-OPT_FT="6617" OPT_REASON="$_BF_ATTR" OPT_WD_FILE="rel-dirty.md" OPT_WD_FILE_BODY=$'fix: thing\n\nCloses #6617\n' \
-run_case "T48d quoted 'cd x' in a commit message is not a cd → relative path scanned, deny" deny \
-  "git commit -m \"cd x\" && gh pr merge 1 --squash -F rel-dirty.md" $'fix: thing\n\nRef #6617' ""
+# A relative path with nothing before the merge's gh: scanned at the payload cwd, no notice.
+OPT_FT="6617" OPT_NOTICES=0 OPT_REASON="$_BF_ATTR" OPT_WD_FILE="rel-dirty.md" OPT_WD_FILE_BODY=$'fix: thing\n\nCloses #6617\n' \
+run_case "T48d gh pr merge -F rel-dirty.md alone → scanned, deny, no notice" deny \
+  "gh pr merge 1 --squash -F rel-dirty.md" $'fix: thing\n\nRef #6617' ""
+OPT_FT="6617" OPT_NOTICES=0 OPT_REASON="$_BF_ATTR" OPT_WD_FILE="rel-dirty.md" OPT_WD_FILE_BODY=$'fix: thing\n\nCloses #6617\n' \
+run_case "T48e leading blanks before gh are not command text → scanned, deny, no notice" deny \
+  "   gh pr merge 1 --squash -F rel-dirty.md" $'fix: thing\n\nRef #6617' ""
 
-# The first word of each command decides, read as bash reads it: a quoted or escaped `cd` is still cd,
-# and `command`, `builtin` and `eval` run it too. `env -C <dir>` / `--chdir` runs gh itself in <dir>.
-# Each row puts a DIRTY body.md in the payload cwd: reading it there would deny (ruling R3-9).
-_cd_row() { # <label> <cmd>
-  OPT_FT="6617" OPT_NOTICES=1 OPT_SYSMSG="$_CD_MSG" \
-    OPT_WD_FILE="body.md" OPT_WD_FILE_BODY=$'fix: thing\n\nCloses #6617\n' \
-  run_case "$1" allow "$2" $'fix: thing\n\nRef #6617' ""
-}
-_cd_row "T48e \"cd\" sub && gh pr merge -F body.md → not read from the payload cwd, announced" \
-  "\"cd\" sub && gh pr merge 1 --squash -F body.md"
-_cd_row "T48f \\cd sub && gh pr merge -F body.md → announced" \
-  "\\cd sub && gh pr merge 1 --squash -F body.md"
-_cd_row "T48g 'cd' sub; gh pr merge -F body.md → announced" \
-  "'cd' sub; gh pr merge 1 --squash -F body.md"
-_cd_row "T48h command cd sub && gh pr merge -F body.md → announced" \
-  "command cd sub && gh pr merge 1 --squash -F body.md"
-_cd_row "T48i builtin cd sub && gh pr merge -F body.md → announced" \
-  "builtin cd sub && gh pr merge 1 --squash -F body.md"
-_cd_row "T48j eval cd sub; gh pr merge -F body.md → announced" \
-  "eval cd sub; gh pr merge 1 --squash -F body.md"
-_cd_row "T48k eval \"cd sub\"; gh pr merge -F body.md → announced" \
-  "eval \"cd sub\"; gh pr merge 1 --squash -F body.md"
-_cd_row "T48l env -C sub gh pr merge -F body.md → announced" \
-  "env -C sub gh pr merge 1 --squash -F body.md"
-_cd_row "T48m env --chdir=sub gh pr merge -F body.md → announced" \
-  "env --chdir=sub gh pr merge 1 --squash -F body.md"
-_cd_row "T48n env --chdir sub gh pr merge -F body.md → announced" \
-  "env --chdir sub gh pr merge 1 --squash -F body.md"
-# Controls: none of these moves gh's cwd, so the relative path IS read from the payload cwd.
-_cd_ctl() { # <label> <cmd>
-  OPT_FT="6617" OPT_REASON="$_BF_ATTR" OPT_WD_FILE="rel-dirty.md" OPT_WD_FILE_BODY=$'fix: thing\n\nCloses #6617\n' \
+# Every row below puts command text before the merge's gh and a DIRTY rel-dirty.md in the payload
+# cwd. Whether or not that text moves the directory, the payload-cwd file is scanned (deny) and the
+# notice names the doubt. The old parser's cases (quoted/escaped cd, command/builtin/eval cd,
+# env -C, a cd behind a launcher, a subshell cd that does NOT move gh) all take this one path.
+_pre_row() { # <label> <cmd>
+  OPT_FT="6617" OPT_NOTICES=1 OPT_ERRMSG="$_PRE_MSG" OPT_REASON="$_BF_ATTR" \
+    OPT_WD_FILE="rel-dirty.md" OPT_WD_FILE_BODY=$'fix: thing\n\nCloses #6617\n' \
   run_case "$1" deny "$2" $'fix: thing\n\nRef #6617' ""
 }
-_cd_ctl "T48o env FOO=1 gh pr merge -F rel-dirty.md (env without -C) → scanned, deny" \
+_pre_row "T48b pushd sub; gh pr merge --body-file rel-dirty.md → payload-cwd file scanned, deny, announced" \
+  "pushd sub >/dev/null; gh pr merge 1 --squash --body-file rel-dirty.md"
+_pre_row "T48f \"cd\" sub && gh pr merge -F rel-dirty.md → scanned, deny, announced" \
+  "\"cd\" sub && gh pr merge 1 --squash -F rel-dirty.md"
+_pre_row "T48g \\cd sub && gh pr merge -F rel-dirty.md → scanned, deny, announced" \
+  "\\cd sub && gh pr merge 1 --squash -F rel-dirty.md"
+_pre_row "T48h eval \"cd sub\"; gh pr merge -F rel-dirty.md → scanned, deny, announced" \
+  "eval \"cd sub\"; gh pr merge 1 --squash -F rel-dirty.md"
+_pre_row "T48i env -C sub gh pr merge -F rel-dirty.md → scanned, deny, announced" \
+  "env -C sub gh pr merge 1 --squash -F rel-dirty.md"
+_pre_row "T48j env --chdir=sub gh pr merge -F rel-dirty.md → scanned, deny, announced" \
+  "env --chdir=sub gh pr merge 1 --squash -F rel-dirty.md"
+_pre_row "T48k timeout 60 env -C sub gh pr merge 5 -F rel-dirty.md (env behind a launcher) → scanned, deny, announced" \
+  "timeout 60 env -C sub gh pr merge 5 -F rel-dirty.md"
+_pre_row "T48l (cd sub && make) && gh pr merge -F rel-dirty.md (a subshell cd) → scanned, deny, announced" \
+  "(cd sub && make) && gh pr merge 1 --squash -F rel-dirty.md"
+_pre_row "T48m x=\$(cd sub && pwd); gh pr merge -F rel-dirty.md (a substitution cd) → scanned, deny, announced" \
+  "x=\$(cd sub && pwd); gh pr merge 1 --squash -F rel-dirty.md"
+_pre_row "T48n env FOO=1 gh pr merge -F rel-dirty.md → scanned, deny, announced" \
   "env FOO=1 gh pr merge 1 --squash -F rel-dirty.md"
-_cd_ctl "T48p env -C sub true; gh pr merge -F rel-dirty.md (env -C ran another command) → scanned, deny" \
-  "env -C sub true; gh pr merge 1 --squash -F rel-dirty.md"
-_cd_ctl "T48q echo cd sub && gh pr merge -F rel-dirty.md (cd as an argument) → scanned, deny" \
+_pre_row "T48o echo cd sub && gh pr merge -F rel-dirty.md → scanned, deny, announced" \
   "echo cd sub && gh pr merge 1 --squash -F rel-dirty.md"
-_cd_ctl "T48r a quoted '; cd y' in a commit message is text → scanned, deny" \
+_pre_row "T48p git commit -m \"x; cd y\" && gh pr merge -F rel-dirty.md → scanned, deny, announced" \
   "git commit -m \"x; cd y\" && gh pr merge 1 --squash -F rel-dirty.md"
+_pre_row "T48q echo gh pr merge done; cd sub && gh pr merge -F rel-dirty.md → the real segment's -F, deny, announced" \
+  "echo gh pr merge done; cd sub && gh pr merge 1 --squash -F rel-dirty.md"
+# A relative path that names no file in the payload cwd: unreadable AND after command text.
+OPT_FT="6617" OPT_NOTICES=2 OPT_ERRMSG="$_PRE_MSG" \
+run_case "T48r cd sub && gh pr merge -F missing.md, dirty commit → deny, both notices" deny \
+  "cd sub && gh pr merge 1 --squash -F missing.md" $'fix: thing\n\nIt does not close #6617' ""
 
 # One continuation-joined copy of the command feeds the entry gate, the merge segment and the PR ref.
 OPT_EXPECT_REF="4321" \
@@ -767,16 +773,59 @@ run_case "T47f gh pr \\<NL> merge … --body-file <dirty> → the entry gate see
 
 # The merge segment is the first `gh pr merge` in COMMAND position, never the first text match
 # (the anchor ship-kb-archive-gate.sh's _merge_args uses).
-OPT_FT="6617" OPT_NOTICES=1 OPT_SYSMSG="$_CD_MSG" \
-  OPT_WD_FILE="body.md" OPT_WD_FILE_BODY=$'fix: thing\n\nCloses #6617\n' \
-run_case "T49a echo gh pr merge done; cd sub && gh pr merge -F body.md → the real segment's cd is seen, announced" allow \
-  "echo gh pr merge done; cd sub && gh pr merge 1 --squash -F body.md" $'fix: thing\n\nRef #6617' ""
 OPT_FT="6617" OPT_REASON="$_BF_ATTR" \
 run_case "T49b echo gh pr merge done; gh pr merge -F <dirty> → the real segment's -F is read, deny" deny \
   "echo gh pr merge done; gh pr merge 1 --squash -F $OVR_DIR/dirty.txt" $'fix: thing\n\nRef #6617' ""
 OPT_EXPECT_REF="4321" \
 run_case "T49c echo gh pr merge 99; gh pr merge 4321 → the ref is 4321" allow \
   "echo gh pr merge 99; gh pr merge 4321 --squash" "fix: thing" "clean body"
+
+# The entry gate is the shared anchor (lib/gh-merge-anchor.sh, #13387 R4-8). An assignment
+# prefix may have an EMPTY value: strip_command_bodies blanks a quoted value, and `FOO=` is valid
+# shell. The gate also opens on the quote-encoded copy. Each row's commit carries a prose close,
+# so a hook that never opened would allow.
+_PROSE_COMMIT=$'fix: thing\n\nthe sweeper closes #5887 later'
+OPT_REASON=$'prose-embedded\na commit message: the sweeper closes #5887' \
+run_case "T50a GH_REPO=\"x\" gh pr merge 1 (quoted assignment value) → the gate opens, deny" deny \
+  "GH_REPO=\"x\" gh pr merge 1 --squash" "$_PROSE_COMMIT" ""
+OPT_REASON=$'prose-embedded\na commit message: the sweeper closes #5887' \
+run_case "T50b FOO= gh pr merge 1 (empty assignment value) → the gate opens, deny" deny \
+  "FOO= gh pr merge 1 --squash" "$_PROSE_COMMIT" ""
+# A partly quoted value blanks to `GH_REPO= /r` on $SCAN_J, which no anchor reads as one word; only
+# the quote-encoded copy keeps it one word, so this row pins the either-copy gate.
+OPT_REASON=$'prose-embedded\na commit message: the sweeper closes #5887' \
+run_case "T50m GH_REPO=\"o\"/r gh pr merge 1 (only the encoded copy matches) → the gate opens, deny" deny \
+  "GH_REPO=\"o\"/r gh pr merge 1 --squash" "$_PROSE_COMMIT" ""
+OPT_REASON=$'prose-embedded\na commit message: the sweeper closes #5887' OPT_EXPECT_REF="5" \
+run_case "T50c gh -R o/r pr merge 5 (gh global flags) → the gate opens, ref 5, deny" deny \
+  "gh -R o/r pr merge 5 --squash" "$_PROSE_COMMIT" ""
+
+# PR_REF is the first positional argument of the flag walk, wherever it sits: a number after
+# flags, after a value-taking flag's value, or quoted. From another branch (feat-x) the old
+# right-after-`merge` read fell back to the branch and scanned the wrong PR.
+OPT_EXPECT_REF="5" \
+run_case "T50d gh pr merge --squash --auto 5 → the ref is 5, not the branch" allow \
+  "gh pr merge --squash --auto 5" "fix: thing" "clean body"
+OPT_EXPECT_REF="5" \
+run_case "T50e gh pr merge -t 'subj' --match-head-commit abc 5 → value-taking flags skipped, ref 5" allow \
+  "gh pr merge --squash -t 'fix: subj' --match-head-commit 0123456789abcdef0123456789abcdef01234567 5" "fix: thing" "clean body"
+OPT_EXPECT_REF="5" \
+run_case "T50f gh pr merge --squash \"5\" (quoted) → the ref is 5" allow \
+  "gh pr merge --squash \"5\"" "fix: thing" "clean body"
+OPT_EXPECT_REF="https://github.com/acme/repo/pull/5" \
+run_case "T50g gh pr merge --squash <url> → the ref is the url" allow \
+  "gh pr merge --squash https://github.com/acme/repo/pull/5" "fix: thing" "clean body"
+OPT_EXPECT_REF="feat-y" \
+run_case "T50h gh pr merge -s feat-y (a branch name) → the ref is feat-y" allow \
+  "gh pr merge -s feat-y" "fix: thing" "clean body"
+# The segment ends at a substitution close: `5)` is not the PR argument.
+OPT_EXPECT_REF="5" \
+run_case "T50j out=\$(gh pr merge 5 --squash) → the ref is 5" allow \
+  "out=\$(gh pr merge 5 --squash)" "fix: thing" "clean body"
+# An unexpanded variable names no PR here: the current branch's PR is scanned, and announced.
+OPT_EXPECT_REF="feat-x" OPT_NOTICES=1 OPT_SYSMSG="shell expansion" \
+run_case "T50i gh pr merge \"\$PR\" --squash → branch PR scanned, announced" allow \
+  "gh pr merge \"\$PR\" --squash" "fix: thing" "clean body"
 
 # Bundled short flags: pflag reads `-sF p` as -s plus -F p, and `-dsFp` as
 # -d -s -F p.

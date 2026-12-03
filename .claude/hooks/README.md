@@ -971,8 +971,13 @@ boolean bundle ending in `F` (`-sF p`, `-dsFp`). The path may be quoted or
 backslash-escaped (`--body-file "/p/sp ace/b.md"`, `-F '/p/b.md'`): the value is
 read from a placeholder copy of the merge segment in which each quoted span is
 one opaque token, so quoted text inside a commit message still cannot forge a
-merge or an override. A relative path resolves against the payload cwd, where gh
-runs, not the hook's own cwd. Only the `gh pr merge` segment counts: in
+merge or an override. A relative path is always scanned at the payload cwd (where
+gh runs unless the command moves it), not the hook's own cwd, when that file
+exists. The hook does not model the shell's directory: when any command text
+precedes the merge's `gh` (a `cd`, a subshell, `env -C`, a launcher, an
+assignment), it also announces that gh may run elsewhere and asks for an absolute
+path. Scanning a file gh may not send can only add a block; the file gh does send
+from another directory is not read (the stated residual). Only the `gh pr merge` segment counts: in
 `git commit -F x && gh pr merge`, `x` is a commit message file. The
 `--subject`/`-t` value (the squash commit subject) is scanned as a further
 surface. The repo's squash message setting is `COMMIT_MESSAGES` and merges go
@@ -983,15 +988,14 @@ denies with `reason=commit_bodies_unreadable`, and a list of 100 or more (gh's
 page cap, so possibly truncated) denies with `reason=commit_list_truncated`. A
 contaminated body file is denied exactly as a contaminated commit body is. It
 must be `--body-file`, not inline `--body`: an inline override, a body file
-named `-` (stdin), a path the hook cannot read (one carrying an unexpanded
-`$VAR`), and a relative path when gh may run in another directory are announced
-and the commit bodies are scanned regardless. gh may run elsewhere after a `cd`
-or `pushd` earlier in the command, in command position, written plain, quoted or
-escaped (`"cd"`, `'cd'`, `\cd`), after `command` or `builtin`, or run through
-`eval`; and when the merge's own command is `env -C <dir>` or `env --chdir`. A
-`cd` in argument position (`echo cd x`, or `cd` inside a quoted commit message)
-does not count. Added in #7516; widened to always scan both
-surfaces in #13373.
+named `-` (stdin), and a path the hook cannot read (one carrying an unexpanded
+`$VAR`) are announced and the commit bodies are scanned regardless. The PR
+scanned is the first positional argument of `gh pr merge` wherever it sits
+(`gh pr merge --squash --auto 5`); one carrying an unexpanded `$VAR` falls back to
+the current branch's PR, announced. The command-position anchor
+(`lib/gh-merge-anchor.sh`) is shared with `ship-kb-archive-gate.sh`; that hook's
+header says which of the two misses which spelling. Added in #7516; widened to
+always scan both surfaces in #13373.
 
 **Negation is not parsed.** GitHub's parser is negation-blind: a commit line that
 pairs a negated close-keyword with `#N` still closes `#N` (the #7516 case). This

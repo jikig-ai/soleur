@@ -22,7 +22,17 @@
 # §"Merge-boundary auto-close guard" — kept in one place so the two copies
 # cannot drift.
 #
-# Best-effort, NOT a boundary. It only sees merges this harness intercepts.
+# CONTRACT: an advisory scanner of agent-authored merges, NOT a boundary. It reads
+# the command text of a `gh pr merge` this harness intercepts, never runs it, and
+# it does not model the shell. Residuals of the text read: a merge spelled so the
+# shared anchor (lib/gh-merge-anchor.sh) cannot see it — its header lists them,
+# and ship-kb-archive-gate.sh's header says which of the two hooks misses what;
+# a relative body file sent from a directory the command moves to (the payload
+# cwd's same-named file is scanned instead, announced; see SCAN SURFACES); a PR
+# argument carrying an unexpanded `$VAR` (the current branch's PR is scanned,
+# announced); and a repository pointer (`gh -R o/r`, `GH_REPO=`), which is not
+# followed — the PR is read from the payload cwd's repository, and
+# ship-kb-archive-gate.sh denies a pointer it cannot prove is this checkout's.
 # Known bypasses: merging from `main` (the branch guard exits first), the GitHub
 # web UI, an admin merge, a CI-queued `--auto` merge that GitHub completes later
 # (title, body and labels can all change in that window — and `--auto` is the
@@ -76,6 +86,20 @@ if ! declare -f hook_parse_input >/dev/null 2>&1; then
   exit 0
 fi
 
+# _MERGE_BOUNDARY, _MERGE_PREFIX and _GH_GFLAGS: the command-position anchor shared with
+# ship-kb-archive-gate.sh (#13387 R4-8). Sourced after lib/incidents.sh, whose SOLEUR_RTK_RE the
+# prefix reads. Missing, the anchor is undefined: say so, as for the hook-input helper above.
+# shellcheck source=lib/gh-merge-anchor.sh
+source "$_LIB_DIR/gh-merge-anchor.sh" 2>/dev/null || true
+# The prefix must carry the rtk atom incidents.sh provisioned (SOLEUR_RTK_RE, or the same
+# never-matching default when wrapper-boundary.sh is absent): a lib sourced BEFORE incidents.sh
+# would bake in the default while the fragment is live, and rtk-prefixed merges would slip.
+if [[ -z "${_MERGE_BOUNDARY:-}" || -z "${_MERGE_PREFIX:-}" || -z "${_GH_GFLAGS:-}" \
+      || "$_MERGE_PREFIX" != *"${SOLEUR_RTK_RE:-RTK_UNPROVISIONED_10248}"* ]]; then
+  echo "[pre-merge-auto-close-scan] gh-merge-anchor lib missing or sourced before lib/incidents.sh — guards did NOT run for this call" >&2
+  exit 0
+fi
+
 INPUT=$(cat)
 __HI_RAW="$INPUT"
 # ADR-156: hook stdin is model-controlled. A non-string field is surfaced,
@@ -96,19 +120,41 @@ CMD="$HOOK_CMD"
 SCAN=$(printf '%s' "$CMD" | strip_command_bodies || printf '%s' "$CMD")
 # $SCAN_J is $SCAN with every unquoted backslash-newline deleted, as bash deletes a line continuation
 # before word splitting (an escaped backslash `\\` stays a pair). Quoted spans are already blank in
-# $SCAN. It is the one copy the entry gate, MERGE_SEG and PR_REF read, so `gh pr \<NL> merge` and
-# `gh pr merge \<NL> 5` read as bash runs them. On perl failure it is $SCAN unchanged.
+# $SCAN. It feeds the entry gate and MERGE_SEG, so `gh pr \<NL> merge` and `gh pr merge \<NL> 5`
+# read as bash runs them. On perl failure it is $SCAN unchanged.
 # shellcheck disable=SC2016  # perl code, not shell expansion
 SCAN_J=$(printf '%s' "$SCAN" | perl -0777 -pe 's/(\\\n)|(\\.)/defined($1) ? "" : $2/gse' 2>/dev/null) || SCAN_J="$SCAN"
+# Every merge either copy below can see spells `merge` unquoted, so $SCAN_J carries it: the cheap
+# exit for the common non-merge command, before a second perl pass.
+[[ "$SCAN_J" == *merge* ]] || exit 0
 
-# A `gh pr merge` in COMMAND position, anchored as ship-kb-archive-gate.sh's _merge_args anchors it:
-# line start or a separator, then any run of keyword, assignment and launcher prefix words (the
-# launcher's own arguments included, so `env -C sub gh pr merge` matches), then `gh pr merge`.
-_MERGE_BOUNDARY='(^|&&|\|\||\||;|\(|`|\{|&|[[:space:]]--[[:space:]])'
-_MERGE_PREFIX='(([A-Za-z_][A-Za-z0-9_]*=[^[:space:]&#|;()]+|if|while|until|then|do|elif|else|!|time|command|builtin|eval|exec|nohup|'"${SOLEUR_RTK_RE:-RTK_UNPROVISIONED_10248}"')[[:space:]]+)*((sudo|env|timeout|nice|stdbuf|ionice|setsid|xargs|watch|flock|doas|pkexec)([[:space:]]+[^[:space:];&|()]+)*[[:space:]]+)?'
+# $_SCAN_Q is the command with heredoc bodies blanked (as in $SCAN) and each quoted span or
+# backslash escape replaced by ONE hex-encoded token (\001<hex>\002). An unquoted backslash-newline
+# is a line continuation and is deleted, as bash deletes it before word splitting
+# (`--body-file \<NL> b.md` reads b.md, and `-F\<NL>b.md` reads `-Fb.md`); inside double quotes _d
+# deletes it, inside single quotes it is text. Quoted text is opaque hex there, so text INSIDE a
+# commit message still cannot forge a merge or an override, and only a flag VALUE (or the PR
+# argument) is decoded back to its shell text.
+# shellcheck disable=SC2016  # perl code, not shell expansion
+_Q_ENC='s/(\\\n)|("(?:[^"\\]|\\.)*"|'\''[^'\'']*'\''|\\.)/defined($1) ? "" : "\x01".unpack("H*",$2)."\x02"/gse;'
+# shellcheck disable=SC2016
+_Q_DEC='s/\x01([0-9a-f]*)\x02/_d(pack("H*",$1))/ge;
+  sub _d { my $s = shift;
+    if ($s =~ s/^"(.*)"$/$1/s) { $s =~ s/\\\n//g; $s =~ s/\\([\\"\$`])/$1/g }
+    elsif ($s =~ s/^'\''(.*)'\''$/$1/s) { }
+    else { $s =~ s/^\\(.)/$1/s }
+    return $s }'
+_SCAN_Q=$(printf '%s' "$CMD" | perl -0777 -pe "${_incidents_heredoc_re:-}${_Q_ENC}" 2>/dev/null) || _SCAN_Q=""
+
+# A `gh pr merge` in COMMAND position (lib/gh-merge-anchor.sh): line start or a separator, then any
+# run of keyword, assignment and launcher prefix words (the launcher's own arguments included, so
+# `env -C sub gh pr merge` matches), then `gh`, its global flags (`gh -R o/r pr merge`), `pr merge`.
+# The gate opens when EITHER copy matches: $SCAN_J blanks a quoted assignment value to spaces (the
+# anchor admits an empty value for it), and $_SCAN_Q keeps it as one token.
 _MERGE_AT="${_MERGE_BOUNDARY}[[:space:]]*${_MERGE_PREFIX}"
-
-if ! grep -qE "${_MERGE_AT}gh[[:space:]]+pr[[:space:]]+merge([[:space:]]|\$)" <<<"$SCAN_J"; then
+_MERGE_RE="${_MERGE_AT}gh${_GH_GFLAGS}[[:space:]]+pr[[:space:]]+merge"
+if ! grep -qE "${_MERGE_RE}([[:space:]]|\$)" <<<"$SCAN_J" \
+   && ! grep -qE "${_MERGE_RE}([[:space:]]|\$)" <<<"$_SCAN_Q"; then
   exit 0
 fi
 
@@ -204,32 +250,24 @@ emit_deny() {
 # empty is normal (messageHeadline is still scanned) and does not deny.
 #
 # The override values are read from the `gh pr merge` segment only (a chained `git commit -F msg`
-# is not an override), and from a PLACEHOLDER copy of the command, never from raw $CMD. $SCAN
-# cannot carry them: it blanks every quoted span, so `--body-file "/p/sp ace/b.md"` or
-# `-F '/p/b.md'` read from it is empty — or worse, the NEXT token. $_SCAN_Q is the command with
-# heredoc bodies blanked (as in $SCAN) and each quoted span or backslash escape replaced by ONE
-# hex-encoded token (\001<hex>\002). An unquoted backslash-newline is a line continuation and is
-# deleted, as bash deletes it before word splitting (`--body-file \<NL> b.md` reads b.md, and
-# `-F\<NL>b.md` reads `-Fb.md`); inside double quotes _d deletes it, inside single quotes it is
-# text. The merge segment is the first command-position `gh pr merge` (_MERGE_AT) on that copy,
-# where quoted text is opaque hex — so text INSIDE a commit message still cannot forge a merge or
-# an override — and only a flag VALUE is decoded back to its shell text. Spellings, as pflag reads them:
+# is not an override), and from the placeholder copy $_SCAN_Q, never from raw $CMD. $SCAN cannot
+# carry them: it blanks every quoted span, so `--body-file "/p/sp ace/b.md"` or `-F '/p/b.md'` read
+# from it is empty — or worse, the NEXT token. The merge segment is the first command-position
+# `gh pr merge` on that copy, from its `gh` to the next separator, and _merge_seg rewrites its head
+# to a bare `gh pr merge` (gh's global flags dropped). Spellings, as pflag reads them:
 # `--body-file <p>`, `--body-file=<p>`, `-F <p>`, `-F<p>`, `-F=<p>` and a boolean bundle ending
-# in F (`-sF <p>`, `-dsF<p>`); the same for `--subject`/`-t`. A relative path names a file in the
-# payload cwd ($WORK_DIR, where gh runs), never in this hook's own cwd; an unquoted leading `~/`
-# is $HOME. Every value given is scanned (pflag keeps the last; scanning all is never less safe).
-# `-` (stdin, already consumed), an unreadable path, and an inline `--body` are announced; the
-# commit bodies are scanned regardless, so none of them can clear anything. A RELATIVE path is
-# never resolved when gh may run in another directory: it is announced and not read from
-# $WORK_DIR, whose same-named file is not the one gh sends. _cd_before_merge decides that on the
-# text before the merge's `gh`, split into commands at the separators of the placeholder copy (a
-# quoted `;` stays text). It decodes each word and drops leading assignment, keyword, `command` and
-# `builtin` words; the first word left moves the directory when it is `cd` or `pushd` (`"cd"`,
-# `\cd` and `'cd'` decode to cd), or when it is `eval` and its arguments, re-read as a command
-# line, do. `env -C <dir>` / `--chdir` counts only in the merge's own command, where it runs gh in
-# <dir>. A quoted `cd` in argument position is text. When that text cannot be read (perl failed),
-# the path is treated as after a cd. A path carrying an unexpanded `$VAR` names no file here and
-# reads as unreadable (announced).
+# in F (`-sF <p>`, `-dsF<p>`); the same for `--subject`/`-t`. An unquoted leading `~/` is $HOME.
+# Every value given is scanned (pflag keeps the last; scanning all is never less safe). `-` (stdin,
+# already consumed), an unreadable path (one carrying an unexpanded `$VAR` names no file here), and
+# an inline `--body` are announced; the commit bodies are scanned regardless, so none of them can
+# clear anything.
+#
+# A RELATIVE path is always scanned at $WORK_DIR/<path> (the payload cwd, where gh runs unless the
+# command moves it) when that file exists. This hook does not model the shell's directory: when
+# ANY command text precedes the merge's `gh` (a `cd`, a subshell, `env -C`, a launcher, an
+# assignment), gh may run elsewhere, so it also announces that and asks for an absolute path.
+# Scanning a file gh may not send can only add a block, never clear one. The residual is the file
+# gh does send from another directory: it is not read, and the notice says so.
 #
 # --subject/-t sets the squash commit SUBJECT, so its value is a closing surface too. It is
 # scanned as text; an unexpanded `$`/backtick in it is announced (the literal is all we can read).
@@ -249,69 +287,32 @@ COMMIT_SURFACE="a commit message"
 BODY_FILE_SURFACE="the --body-file message"
 SUBJECT_SURFACE="the --subject value"
 SCAN_SURFACES=()
-# _merge_seg <text>: the first command-position merge segment, from its `gh` to the next separator.
+# _merge_seg <text>: the first command-position merge segment, from its `gh` to the next separator
+# or substitution/subshell close, printed as `gh pr merge<args>`. Exit 1 when nothing matched.
 _merge_seg() {
-  grep -oE "${_MERGE_AT}gh[[:space:]]+pr[[:space:]]+merge([[:space:]][^;&|]*)?" <<<"$1" | head -1 \
-    | awk '{ match($0, /gh[[:space:]]+pr[[:space:]]+merge/); print substr($0, RSTART) }'
-}
-# _merge_pre <text>: the text before that same `gh`. perl reads line by line, as grep does, and the
-# `(gh)` group is the pattern's last, so $-[$#+] is its offset. Exit 1 when nothing matched.
-_merge_pre() {
-  RE="${_MERGE_AT}(gh)[[:space:]]+pr[[:space:]]+merge" perl -ne \
-    'if (/$ENV{RE}/) { print $p . substr($_, 0, $-[$#+]); $f = 1; last } $p .= $_; END { exit($f ? 0 : 1) }' \
+  RE="${_MERGE_RE}(?=[[:space:]]|\$)(?<rest>[^;&|()\`\n]*)" perl -ne \
+    'if (/$ENV{RE}/) { print "gh pr merge$+{rest}\n"; $f = 1; last } END { exit($f ? 0 : 1) }' \
     <<<"$1" 2>/dev/null
 }
 MERGE_SEG=$(_merge_seg "$SCAN_J")
-# shellcheck disable=SC2016  # perl code, not shell expansion
-_Q_ENC='s/(\\\n)|("(?:[^"\\]|\\.)*"|'\''[^'\'']*'\''|\\.)/defined($1) ? "" : "\x01".unpack("H*",$2)."\x02"/gse;'
-# shellcheck disable=SC2016
-_Q_DEC='s/\x01([0-9a-f]*)\x02/_d(pack("H*",$1))/ge;
-  sub _d { my $s = shift;
-    if ($s =~ s/^"(.*)"$/$1/s) { $s =~ s/\\\n//g; $s =~ s/\\([\\"\$`])/$1/g }
-    elsif ($s =~ s/^'\''(.*)'\''$/$1/s) { }
-    else { $s =~ s/^\\(.)/$1/s }
-    return $s }'
-_SCAN_Q=$(printf '%s' "$CMD" | perl -0777 -pe "${_incidents_heredoc_re:-}${_Q_ENC}" 2>/dev/null) || _SCAN_Q=""
 MERGE_SEG_Q=$(_merge_seg "$_SCAN_Q")
 # No merge on the placeholder copy (perl failed, or the two copies disagree): read $SCAN_J's segment.
 # Quoted values are then blanks — announced as unreadable, never cleared.
-_MERGE_SRC="$_SCAN_Q"
-[[ -n "$MERGE_SEG_Q" ]] || { MERGE_SEG_Q="$MERGE_SEG"; _MERGE_SRC="$SCAN_J"; }
-# shellcheck disable=SC2016  # perl code, not shell expansion
-_CD_PL='sub dec { local $_ = shift; '"$_Q_DEC"'; return $_ }
-sub enc { local $_ = shift; '"$_Q_ENC"' return $_ }
-sub moves { my ($text, $env_last, $depth) = @_;
-  my @segs = split /&&|\|\||\$\(|[;&|(){}`\n]/, $text, -1;
-  for my $i (0 .. $#segs) {
-    my @w = map { dec($_) } grep { length } split /[ \t]+/, $segs[$i];
-    shift @w while @w && $w[0] =~ /^(?:[A-Za-z_][A-Za-z0-9_]*=.*|command|builtin|then|do|else|elif|if|while|until|!|time)$/s;
-    next unless @w;
-    return 1 if $w[0] eq "cd" || $w[0] eq "pushd";
-    if ($w[0] eq "eval") { return 1 if $depth < 3 && moves(enc(join(" ", @w[1 .. $#w])), 0, $depth + 1); next }
-    next unless $w[0] eq "env" && $env_last && $i == $#segs;
-    for (my $j = 1; $j <= $#w; $j++) {
-      my $a = $w[$j];
-      return 1 if $a =~ /^--c(?:h(?:d(?:i(?:r)?)?)?)?(?:=|$)/ || $a =~ /^-[0iv]*C/;
-      last if $a eq "--" || ($a !~ /^-/ && $a !~ /^[A-Za-z_][A-Za-z0-9_]*=/s);
-      $j++ if $a eq "-u" || $a eq "--unset";
-    }
-  }
-  return 0 }
-print moves($_, 1, 0);'
-_CD_BEFORE_MERGE=0
-if [[ -n "$MERGE_SEG_Q" ]]; then
-  if _pre=$(_merge_pre "$_MERGE_SRC"); then
-    [[ "$(printf '%s' "$_pre" | perl -0777 -ne "$_CD_PL" 2>/dev/null)" == 0 ]] || _CD_BEFORE_MERGE=1
-  else
-    _CD_BEFORE_MERGE=1
-  fi
-fi
+[[ -n "$MERGE_SEG_Q" ]] || MERGE_SEG_Q="$MERGE_SEG"
+[[ -n "$MERGE_SEG_Q" ]] || notice "could not isolate the gh pr merge segment — its overrides and PR argument were not read; scanned the current branch's PR"
+# Command text before the merge's `gh` means gh may run in another directory (see SCAN SURFACES).
+_LEAD_RE="^[[:space:]]*gh${_GH_GFLAGS}[[:space:]]+pr[[:space:]]+merge([[:space:]]|\$)"
+_TEXT_BEFORE_GH=1
+[[ "$SCAN_J" =~ $_LEAD_RE ]] && _TEXT_BEFORE_GH=0
 # One line per override value: "F<TAB><token>" (body file), "T<TAB><token>" (subject), "B"
-# (inline --body). Tokens stay encoded until _q_decode. Boolean shorthands of `gh pr merge`:
-# d m r s h; value-taking: t b F A R (and the long author-email / match-head-commit / repo flags).
+# (inline --body), and "P<TAB><token>" for the FIRST positional argument (the PR). Tokens stay
+# encoded until _q_decode. Boolean shorthands of `gh pr merge`: d m r s h; value-taking: t b F A R
+# (and the long author-email / match-head-commit / repo flags). Fields 1-3 are `gh pr merge`.
 _OVR=$(awk '{
-  for (i = 1; i <= NF; i++) {
+  for (i = 4; i <= NF; i++) {
     t = $i
+    if (dd || t !~ /^-/ || t == "-") { if (!pos) { print "P\t" t; pos = 1 }; continue }
+    if (t == "--") { dd = 1; continue }
     if (t == "--body-file" || t == "--subject") { if (i < NF) print (t == "--subject" ? "T" : "F") "\t" $(i+1); i++; continue }
     if (t ~ /^--body-file=/) { print "F\t" substr(t, 13); continue }
     if (t ~ /^--subject=/)   { print "T\t" substr(t, 11); continue }
@@ -344,10 +345,8 @@ while IFS=$'\t' read -r _k _tok; do
   # shellcheck disable=SC2088  # a literal `~/` prefix test on the ENCODED token: unquoted tilde
   if [[ "${_tok:0:2}" == '~/' ]]; then _p="${HOME:-}/${_p:2}"
   elif [[ -n "$_p" && "$_p" != "-" && "$_p" != /* ]]; then
-    if [[ "$_CD_BEFORE_MERGE" == 1 ]]; then
-      notice "a relative --body-file path after an in-command cd/pushd ($_p) names a file in a directory this hook does not track — scanned the branch commit bodies without it. Pass an absolute path to make the override verifiable."
-      continue
-    fi
+    [[ "$_TEXT_BEFORE_GH" == 1 ]] && \
+      notice "a relative --body-file path ($_p) follows other command text, so gh may run in another directory — scanned $WORK_DIR/$_p where it exists, not a same-named file elsewhere. Pass an absolute path to make the override verifiable."
     _p="$WORK_DIR/$_p"
   fi
   if [[ -n "$_p" && "$_p" != "-" && -f "$_p" && -r "$_p" ]] && cat "$_p" >>"$SCAN_FILE" 2>/dev/null; then
@@ -375,10 +374,21 @@ done <<<"$_OVR"
 SJ_LINES=$(wc -l < "$SCAN_FILE" 2>/dev/null | tr -d '[:space:]')
 [[ "$SJ_LINES" =~ ^[0-9]+$ ]] || SJ_LINES="$BF_LINES"
 
-# Prefer an explicit PR number/URL from the intercepted command over the current
-# branch: `gh pr merge 1234` from an unrelated branch would otherwise scan the
-# WRONG PR and apply that verdict to #1234.
-PR_REF=$(grep -oE '^gh[[:space:]]+pr[[:space:]]+merge[[:space:]]+([0-9]+|https://[^[:space:]]+)' <<<"$MERGE_SEG" | awk '{print $NF}' | head -1)
+# Prefer the PR named in the intercepted command over the current branch: `gh pr merge 1234` from
+# an unrelated branch would otherwise scan the WRONG PR and apply that verdict to #1234. The PR is
+# the first positional argument of the flag walk, wherever it sits (`gh pr merge --squash --auto
+# 1234`), decoded: a number, a URL or a branch name, as gh accepts. An unexpanded `$VAR` or command
+# substitution names no PR here, so the current branch's PR is scanned and that is announced.
+PR_REF=""
+_pr_tok=$(awk -F'\t' '$1 == "P" { print $2; exit }' <<<"$_OVR")
+if [[ -n "$_pr_tok" ]]; then
+  _r=$(_q_decode "$_pr_tok")
+  if [[ "$_r" == *'$'* || "$_r" == *'`'* ]]; then
+    notice "the PR argument ($_r) carries a shell expansion this hook cannot evaluate — scanned the current branch's PR ($BRANCH) instead"
+  elif [[ -n "$_r" && "$_r" != -* && "$_r" != *[[:space:]]* ]]; then
+    PR_REF="$_r"
+  fi
+fi
 [[ -n "$PR_REF" ]] || PR_REF="$BRANCH"
 
 commit_bodies_unreadable() {

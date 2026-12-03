@@ -308,6 +308,17 @@ t06_envprefix_deny() {
   local out exit_code=0
   out=$(run_hook "$incidents" "$(make_payload "$work" "FOO=1 gh pr merge --squash --auto")") || exit_code=$?
   assert_deny "T06 env-assignment prefix" "$incidents" "$out" "${exit_code:-0}"
+  # The shared anchor (lib/gh-merge-anchor.sh, #13387 R4-8) admits an EMPTY assignment value
+  # (`FOO=`, and a quoted value strip_command_bodies blanks) and the eval prefix word.
+  rm -rf "$incidents"; mkdir -p "$incidents"
+  out=$(run_hook "$incidents" "$(make_payload "$work" "FOO= gh pr merge --squash --auto")") || exit_code=$?
+  assert_deny "T06c empty env-assignment prefix" "$incidents" "$out" "${exit_code:-0}"
+  rm -rf "$incidents"; mkdir -p "$incidents"
+  out=$(run_hook "$incidents" "$(make_payload "$work" "FOO=\"a b\" gh pr merge --squash --auto")") || exit_code=$?
+  assert_deny "T06d quoted env-assignment prefix" "$incidents" "$out" "${exit_code:-0}"
+  rm -rf "$incidents"; mkdir -p "$incidents"
+  out=$(run_hook "$incidents" "$(make_payload "$work" "eval gh pr merge --squash --auto")") || exit_code=$?
+  assert_deny "T06e unquoted eval prefix" "$incidents" "$out" "${exit_code:-0}"
   rm -rf "$tmp"
 }
 

@@ -3506,7 +3506,7 @@ _run_ledger_same_fs() {
 # cross-filesystem path, whose basename is its own .<name>.partial-<pid>) removes it there.
 _run_ledger_rename() {
   local src="$1" dest="$2" nested
-  if mv --version 2>/dev/null | grep -q 'GNU'; then
+  if [[ "$(mv --version 2>/dev/null)" == *GNU* ]]; then
     mv -n -T -- "$src" "$dest" 2>/dev/null
     return
   fi

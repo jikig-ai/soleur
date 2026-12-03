@@ -158,19 +158,25 @@ SCAN=$(strip_command_bodies "$CMD")
 # merge`) — a form the merge-args census cannot see, handled by the
 # fail-closed global-flags arm below, never silently passed.
 # `gh pr merge` ONLY — the sibling's `ready` alternation is deliberately
-# not absorbed. Documented residuals, shared with every sibling: quoted
-# `bash -c '…'` payloads (blanked by strip_command_bodies), `eval`
-# indirection, `$GH` variable invocation, `gh api …/merge`, path-qualified
-# `gh` (/usr/bin/gh), `\gh` alias-skip, `case`-branch merges, tokens split
-# by line-continuation (`gh pr` + backslash-newline + `merge`), remote
-# executors (`ssh host gh pr merge`), launcher binaries beyond the
-# enumerated prefix list, partial-word quoting (`gh pr m"erge"` — a
-# whole-WORD quote after `gh`/`pr` denies via the miss-arm detect; a
-# mid-word quote slips), and function CALL SITES (`f() { gh pr merge; }`
-# — the body now fires and denies; only a definition's `f` invocation
-# slips, unprovable without executing the shell), UI merges, and the
-# Monitor matcher (the whole merge-gate family is unbound there) — none
-# fire; the server-side control is the `kb-archive` member step of the
+# not absorbed. Documented residuals, by hook (#13387 R4-8 — the two
+# merge-text hooks share one anchor, lib/gh-merge-anchor.sh, and differ
+# only where named). BOTH this gate and pre-merge-auto-close-scan.sh miss:
+# a quoted `bash -c '…'` payload and a QUOTED `eval "…"` payload (blanked
+# by strip_command_bodies; an unquoted `eval gh pr merge` fires in both),
+# `$GH` variable invocation, `gh api …/merge`, a quoted, escaped or
+# path-qualified command word (`"gh"`, `\gh`, /usr/bin/gh), `command -p`
+# and `time -p`, `case`-branch merges, remote executors (`ssh host gh pr
+# merge`), launcher binaries beyond the enumerated prefix list,
+# partial-word quoting (`gh pr m"erge"`), a function definition's call
+# site (`f() { gh pr merge; }; f` — the body fires; only the `f`
+# invocation slips, unprovable without executing the shell), UI merges,
+# and the Monitor matcher (the whole merge-gate family is unbound there).
+# THIS gate alone misses tokens split by a line continuation (`gh pr` +
+# backslash-newline + `merge`): the scan hook joins continuations before
+# it matches, this gate does not. The SCAN hook alone misses a whole-WORD
+# quote after `gh`/`pr` (`gh pr 'merge'`), which this gate denies via the
+# miss-arm detect below. None of the shared misses fire here; the
+# server-side control is the `kb-archive` member step of the
 # required `guards-ruleset` check (scripts/ci-kb-archive-gate.sh, #13123),
 # which reads the diff and not the command. SOLEUR_SKIP_KB_ARCHIVE_GATE=1
 # does NOT bypass that check; its only hatch is the live PR label
@@ -187,16 +193,20 @@ SCAN=$(strip_command_bodies "$CMD")
 # a stacked feature branch rather than main inherits the parent branch's
 # live-path rows into the deny — fail-closed (the hatch covers), because
 # this repo's pipeline never ships a non-main base.
-_MERGE_BOUNDARY='(^|&&|\|\||\||;|\(|`|\{|&|[[:space:]]--[[:space:]])'
-# #10248: the rtk atom joins the first group's per-word alternation — the
-# whole `rtk run …` chain consumes as ONE atom (its inner members span
-# words), keeping this file's own env-asn/keyword/arg-launcher superset
-# intact rather than narrowing it to the shared fragment. The
-# `:-RTK_UNPROVISIONED_10248` default is a never-matching literal for the
-# fail-soft arm, since the atom position cannot tolerate an empty
-# expansion (it would match the empty string at every word boundary).
-_MERGE_PREFIX='(([A-Za-z_][A-Za-z0-9_]*=[^[:space:]&#|;()]+|if|while|until|then|do|elif|else|!|time|command|builtin|exec|nohup|'"${SOLEUR_RTK_RE:-RTK_UNPROVISIONED_10248}"')[[:space:]]+)*((sudo|env|timeout|nice|stdbuf|ionice|setsid|xargs|watch|flock|doas|pkexec)([[:space:]]+[^[:space:];&|()]+)*[[:space:]]+)?'
-_GH_GFLAGS='([[:space:]]+--?[A-Za-z0-9-]+(=[^[:space:]]+)?([[:space:]]+[^-[:space:]][^[:space:]]*)?)*'
+# _MERGE_BOUNDARY, _MERGE_PREFIX and _GH_GFLAGS live in lib/gh-merge-anchor.sh, shared with
+# pre-merge-auto-close-scan.sh (#13387 R4-8). Sourced after lib/incidents.sh, whose
+# SOLEUR_RTK_RE the prefix reads (#10248). A missing lib leaves the anchor undefined: say so
+# and stand down, as for a missing hook-input helper above.
+# shellcheck source=lib/gh-merge-anchor.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/gh-merge-anchor.sh" 2>/dev/null || true
+# The prefix must carry the rtk atom incidents.sh provisioned (SOLEUR_RTK_RE, or the same
+# never-matching default when wrapper-boundary.sh is absent): a lib sourced BEFORE incidents.sh
+# would bake in the default while the fragment is live, and rtk-prefixed merges would slip.
+if [[ -z "${_MERGE_BOUNDARY:-}" || -z "${_MERGE_PREFIX:-}" || -z "${_GH_GFLAGS:-}" \
+      || "$_MERGE_PREFIX" != *"${SOLEUR_RTK_RE:-RTK_UNPROVISIONED_10248}"* ]]; then
+  echo "[ship-kb-archive-gate] gh-merge-anchor lib missing or sourced before lib/incidents.sh — guards did NOT run for this call" >&2
+  exit 0
+fi
 
 # _deny is defined BEFORE the trigger check below because the miss arm can
 # deny (quoted/IFS-split subcommand spellings the trigger cannot see).
