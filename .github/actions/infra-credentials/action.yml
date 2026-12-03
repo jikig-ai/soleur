@@ -103,7 +103,7 @@ inputs:
 
 outputs:
   source:
-    description: "`tier_b` when the privileged project was loaded, `tier_b_deploy_channel` for the narrow deploy-channel project, `legacy` otherwise. Jobs and the census read this."
+    description: "`tier_b` when the privileged project was loaded, `tier_b_deploy_channel` for the narrow deploy-channel project, `legacy` otherwise. Jobs and the census read this: renaming a value changes what they read."
     value: ${{ steps.load.outputs.source }}
   git-data-root-state-bucket:
     description: >-
@@ -137,7 +137,8 @@ runs:
         set -euo pipefail
         d="${RUNNER_TEMP}/doppler-cli"
         mkdir -p "$d"
-        curl -fsSL --retry 3 -o "$d/doppler.tar.gz" \
+        curl -sSL --fail --retry 5 --retry-all-errors --connect-timeout 10 --max-time 60 \
+          --retry-max-time 180 -o "$d/doppler.tar.gz" \
           "https://github.com/DopplerHQ/cli/releases/download/${DOPPLER_CLI_VERSION}/doppler_${DOPPLER_CLI_VERSION}_linux_amd64.tar.gz"
         echo "${DOPPLER_CLI_SHA256}  $d/doppler.tar.gz" | sha256sum -c -
         tar xzf "$d/doppler.tar.gz" -C "$d" doppler
@@ -242,11 +243,11 @@ runs:
         #   TF_VAR_github_app_runtime_token_delivered flag is forced back to false inside
         #   the arm (below), so an opted-in caller still cannot deliver the name.
         if [[ "$PROJECT" == "soleur-deploy-channel" ]]; then
-          # Broad-mode inputs set alongside the narrow project are IGNORED, not merged:
-          # a job that passed doppler-token-infra-privileged must not believe its
-          # privileged token served. Say so, then refuse nothing -- the arm stands alone.
+          # Broad-mode inputs set alongside the narrow project are not used to LOAD, and not
+          # merged: a job that passed doppler-token-infra-privileged must not believe its
+          # privileged token served. Remove them from a deploy-channel-only job.
           if [[ -n "${DP_INFRA:-}" || -n "${DP_LEGACY:-}" ]]; then
-            echo "::notice title=infra-privileged::doppler-project=soleur-deploy-channel selects the narrow arm; doppler-token-infra-privileged and doppler-token-legacy are set but ignored."
+            echo "::notice title=infra-privileged::doppler-project=soleur-deploy-channel selects the narrow arm; doppler-token-infra-privileged and doppler-token-legacy are not used to load; remove them from a deploy-channel-only job."
           fi
           if [[ -z "${DP_DEPLOY_CHANNEL:-}" ]]; then
             # The shared verdict word: the job has no credential source, and the fix is
@@ -615,29 +616,3 @@ runs:
         echo "::notice title=infra-privileged::source=tier_b exported=${n} git_data_root_state=$([[ "$bucket" == "$PRIV_BUCKET" ]] && echo privileged || echo legacy) github_app_runtime_token=${gar_state}"
         emit source "tier_b"
         emit git_data_root_state_bucket "$bucket"
-
-    # ---- #12931 / CTO L79: the Cloudflare account migration in-progress gate ------
-    #
-    # LAST, and its own step. Every Tier-B job that plans against the web-platform root reaches
-    # Terraform only through this action, so a refusal here stops each of them before its first
-    # plan without adding one byte to apply-web-platform-infra.yml (ADR-231's cap). The script
-    # owns the scope, deny by default (CTO D1): every workflow that calls this action is gated
-    # unless the script's CFAM_EXEMPT_WORKFLOWS names it (the migrator, the plan-only drift job,
-    # and callers that never touch the root).
-    #
-    # A SEPARATE step because the load step's $GITHUB_ENV exports (TF_STATE_AWS_*) are visible
-    # only to LATER steps. The script reads them, or the read-only AWS_* pair from prd_terraform
-    # through the legacy token when they are absent. Every value reaches the shell through
-    # `env:`, never `${{ }}` inside `run:`; github.event.inputs carries the dispatch input
-    # (a composite action's own `inputs` context cannot see the workflow's). No `if:`, no
-    # `continue-on-error`: tests/scripts/test-cf-account-migration-scope.sh asserts both.
-    # The Phase 5 cleanup PR deletes this step with the script.
-    - name: Cloudflare account migration in-progress gate (#12931)
-      shell: bash
-      env:
-        CFAM_WORKFLOW_REF: ${{ github.workflow_ref }}
-        CFAM_JOB: ${{ github.job }}
-        CFAM_EVENT_NAME: ${{ github.event_name }}
-        CFAM_WEB_HOST_KEY: ${{ github.event.inputs.web_host_key }}
-        CFAM_DOPPLER_TOKEN_LEGACY: ${{ inputs.doppler-token-legacy }}
-      run: bash "${GITHUB_ACTION_PATH}/../../../apps/web-platform/infra/scripts/cf-account-migration-complete.sh" --from-r2

@@ -20,6 +20,8 @@ Test-path only. No production config references this image.
 
 Contributor count, bus-factor review and mirroring into our registry are preconditions for #11637's production adoption, not spike criteria.
 
+Production pin (2026-12-01, #11637): `apps/web-platform/infra/iron-proxy-image.provenance.md`. A guard test holds the Image row above equal to it.
+
 ## Tracer (Phase 0.5) answers
 
 Run 2026-11-09 on a workstation (docker 29.9.2), `env -i`, throwaway `HOME`, `GIT_CONFIG_GLOBAL=/dev/null`, all containers on one `docker network create --internal` network with no route out. Stub destination (`github.com`, `api.github.com`, `other.example`) on a test root; a Node CONNECT proxy requiring `Proxy-Authorization: Basic workspace:<token>` stands in for the forwarder; a logging gRPC hook on a `unix:` socket; the decoy credential reaches iron-proxy as a `type: file` secret source. Clients are hand-written CONNECT + TLS + HTTP/1.1 so headers and framing are exact.

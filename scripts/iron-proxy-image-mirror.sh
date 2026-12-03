@@ -1,0 +1,290 @@
+#!/usr/bin/env bash
+# iron-proxy-image-mirror.sh — copy the pinned iron-proxy image index into our registries and
+# prove it landed (gate A-5 of the 2026-11-18 DPIA re-screen, PR-2 of #11637, ADR-325).
+#
+# Usage: iron-proxy-image-mirror.sh --mode <mirror|verify|rehearse|print-pin>
+#
+#   print-pin  print the parsed pin (no network). Used by the guard test.
+#   rehearse   docker.io@D -> 127.0.0.1:5000/rehearse/a -> 127.0.0.1:5000/rehearse/b on a throwaway
+#              registry inside the runner; also proves GITHUB_TOKEN can read GHCR package visibility.
+#   mirror     docker.io@D -> ghcr.io/<mirror_repo>:<tag> -> 127.0.0.1:5000/<mirror_repo>:<tag> (zot
+#              through the cf-tunnel bridge). PRODUCTION WRITE: run only on the operator's go-ahead.
+#   verify     read-only re-check of both production copies (run >= 3 h after mirror, so zot
+#              retention has had its chance to prune).
+#
+# The only input is --mode. The image, digest and tag come from the pin file; any other argument is
+# refused. Every copy is digest-preserving (crane copies the index bytes unchanged), and every
+# target is checked: digest equals the pin, each platform child passes `crane validate --remote`,
+# and each attestation child's blobs are present and hash to their digests. A whole-index
+# `crane validate` is NOT used: it gunzips the in-toto attestation layers and fails on intact
+# bytes (#7378, recorded in scripts/registry-restore-from-ghcr.sh).
+#
+# Exit codes: 0 every target verified; 1 a copy or a check failed (with one
+# `::error::IRON_PROXY_MIRROR_FAIL stage=<stage> ...` line on stderr); 64 usage; 78 refused to run under xtrace (#7797).
+# Output contract: one `IRON_PROXY_MIRROR target=<ref> digest=<D> children=ok ...` line per verified
+# target, then `IRON_PROXY_MIRROR_DONE mode=<mode> targets=<n>`. The workflow requires that last line.
+set -euo pipefail
+# Never trace (#7797): this script handles a live credential, and a refusal conditional on the
+# environment would open whenever the credential is acquired after this line.
+case "$-" in
+  *x*) printf '::error::[FATAL] refusing to run under xtrace: this script handles a live credential and -x would print it (see #7797). Re-run without -x; if the caller did not pass -x, xtrace is inherited (unset SHELLOPTS or set +x in the caller)\n' >&2; exit 78 ;;
+esac
+
+usage() { echo "usage: iron-proxy-image-mirror.sh --mode <mirror|verify|rehearse|print-pin>" >&2; exit 64; }
+[[ $# -eq 2 && "$1" == "--mode" ]] || usage
+MODE="$2"
+case "$MODE" in mirror|verify|rehearse|print-pin) ;; *) usage ;; esac
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SIDECAR="$ROOT/apps/web-platform/infra/iron-proxy-image.provenance.md"
+ZOT="127.0.0.1:5000"
+# Existing private package pushed by this repository's own workflow; the rehearsal reads its
+# visibility to prove the GHCR API path works with GITHUB_TOKEN before the first real mirror.
+VISIBILITY_SELFTEST_PACKAGE="soleur-inngest-bootstrap"
+
+# One line, annotated for the Actions log; CR/LF in a message cannot forge a second line.
+fail() { local msg="${2//[$'\r\n']/ }"; echo "::error::IRON_PROXY_MIRROR_FAIL stage=$1 ${msg}" >&2; exit 1; }
+
+# One row per field in the sidecar's Pin table: `| <field> | `<value>` |`. Zero or two rows refuse.
+# The value is one backticked (or bare) cell, the same strict shape the guard test parses.
+pin_field() {
+  local field="$1" n val
+  n="$(grep -cE "^\|[[:space:]]*${field}[[:space:]]*\|" "$SIDECAR" || true)"
+  [[ "$n" == "1" ]] || fail pin "field ${field}: expected exactly 1 row, found ${n:-0}"
+  val="$(sed -nE "s/^\|[[:space:]]*${field}[[:space:]]*\|[[:space:]]*\`?([^\`|]*)\`?[[:space:]]*\|.*$/\1/p" "$SIDECAR")" \
+    || fail pin "field ${field}: could not read its row"
+  val="${val%"${val##*[![:space:]]}"}"
+  [[ -n "$val" ]] || fail pin "field ${field}: its row is not a single value cell"
+  printf '%s' "$val"
+}
+
+[[ -r "$SIDECAR" ]] || fail pin "pin file not readable: $SIDECAR"
+DIGEST="$(pin_field digest)"
+UPSTREAM_REPO="$(pin_field upstream_repo)"
+MIRROR_REPO="$(pin_field mirror_repo)"
+MIRROR_TAG="$(pin_field mirror_tag)"
+[[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || fail pin "digest has the wrong shape"
+[[ "$UPSTREAM_REPO" =~ ^docker\.io/[a-z0-9._-]+/[a-z0-9._-]+$ ]] || fail pin "upstream_repo has the wrong shape"
+[[ "$MIRROR_REPO" =~ ^jikig-ai/[a-z0-9._-]+$ ]] || fail pin "mirror_repo has the wrong shape"
+[[ "$MIRROR_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail pin "mirror_tag has the wrong shape"
+
+if [[ "$MODE" == "print-pin" ]]; then
+  printf 'digest=%s\nupstream_repo=%s\nmirror_repo=%s\nmirror_tag=%s\n' "$DIGEST" "$UPSTREAM_REPO" "$MIRROR_REPO" "$MIRROR_TAG"
+  exit 0
+fi
+
+command -v crane >/dev/null || fail setup "crane is not installed"
+command -v jq >/dev/null || fail setup "jq is not installed"
+
+# Bounded retry around registry restarts and tunnel resets; keeps the last exit status. Never use
+# it inside a pipe. A $(...) capture keeps every attempt's output, so a partial failed try is
+# concatenated with the next one: every capture below is shape-checked, which fails closed.
+retry() {
+  local n=0 rc=0
+  until "$@"; do
+    rc=$?; n=$((n + 1))
+    [[ $n -ge 3 ]] && return "$rc"
+    # Every call is `retry timeout -k 5 <secs> crane <sub> <ref>`: $5 $6 name the registry call.
+    echo "IRON_PROXY_MIRROR_RETRY attempt=${n} rc=${rc} cmd=${5:-$1}:${6:-}" >&2
+    sleep $((n * 5))
+  done
+}
+
+# Prints the GHCR package's visibility, or `HTTP404` when the API answers 404 (a token no
+# visibility value can take, so a body reading `absent` cannot pass for a missing package). Any other answer is
+# a failure, never "private". The GitHub token rides curl's stdin config, never argv.
+ghcr_visibility() {
+  local package="$1" org="${MIRROR_REPO%%/*}" out code body vis
+  [[ -n "${GITHUB_TOKEN:-}" ]] || fail visibility "GITHUB_TOKEN is not set"
+  # The token is written into a curl config line, where a quote, backslash or line break would end
+  # the value or start a second directive (scripts/lib/bearer-curl.sh exists for that reason).
+  # This is the repo's bearer alphabet (bc_ok, ADR-280), matched in the C locale as bc_ok does. It
+  # admits the token formats measured so far: classic, OAuth and fine-grained tokens, and App
+  # installation tokens including the Actions GITHUB_TOKEN, which carry . and - (#9972; this PR's
+  # rehearse run). The refusal names the kind of character, never the token.
+  local LC_ALL=C bad=""
+  case "$GITHUB_TOKEN" in
+    *[[:space:]]*) bad="whitespace or a line break" ;;
+    *[\"\'\\]*) bad="a quote or backslash" ;;
+    *[!A-Za-z0-9._~+/=-]*) bad="a character outside [A-Za-z0-9._~+/=-]" ;;
+  esac
+  [[ -z "$bad" ]] || fail visibility "GITHUB_TOKEN has an unexpected shape (it contains ${bad}); not sent. Locally: export the output of gh auth token (after gh auth refresh -s read:packages). If this is the workflow's own secrets.GITHUB_TOKEN, GitHub changed its token alphabet: widen the class here and in bc_ok (scripts/lib/bearer-curl.sh, ADR-280)"
+  out="$(curl --disable --noproxy '*' --proto '=https' -m 30 -sS -w '\n%{http_code}' --config - \
+    "https://api.github.com/orgs/${org}/packages/container/${package}" \
+    < <(printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/vnd.github+json"\n' "$GITHUB_TOKEN"))" \
+    || fail visibility "could not reach the GitHub packages API for ${org}/${package} (no verdict; treat as not private): re-run the job; if it repeats, check githubstatus.com and the runner's network"
+  code="${out##*$'\n'}"
+  body="${out%$'\n'*}"
+  case "$code" in
+    404) printf 'HTTP404'; return 0 ;;
+    200) ;;
+    401|403) fail visibility "GitHub packages API answered HTTP ${code} for ${org}/${package}: this job's GITHUB_TOKEN cannot read the package; check the job's packages permission and the package's repository access; for a local run, gh auth refresh -s read:packages and re-export gh auth token (no verdict; treat as not private)" ;;
+    5[0-9][0-9]) fail visibility "GitHub packages API answered HTTP ${code} for ${org}/${package}: a GitHub-side error; re-run the job (no verdict; treat as not private)" ;;
+    *) fail visibility "GitHub packages API answered HTTP ${code} for ${org}/${package} (no verdict; treat as not private): re-run the job; if the same code repeats, look it up for this endpoint in GitHub's REST docs and check this job's packages permission" ;;
+  esac
+  vis="$(jq -r '.visibility // "unknown"' <<<"$body")" || fail visibility "unreadable packages API answer for ${org}/${package}"
+  printf '%s' "$vis"
+}
+
+# A public package cannot be made private again (GitHub), so a public reading is answered by
+# deleting the package and a CLO ruling (L6 (b)) before any re-run, never by flipping it back.
+REMEDY="delete the package (a public package cannot be made private again; an operator action), record the window from push to deletion, and get a CLO ruling under L6 (b) before any re-run (ruling R-L8, knowledge-base/engineering/audits/2026-12-01-iron-proxy-dependency-review.md)"
+
+assert_ghcr_private() {
+  local package="$1" vis n=0
+  vis="$(ghcr_visibility "$package")" || exit 1
+  # The packages API can lag a first push, so in mirror mode (the only mode that pushes) a 404 is
+  # re-read a few times. It still fails if it persists, but with no delete remedy: nothing public
+  # was read. Elsewhere nothing was pushed, so the first 404 is already the verdict.
+  while [[ "$MODE" == "mirror" && "$vis" == "HTTP404" && $n -lt 3 ]]; do
+    n=$((n + 1))
+    echo "IRON_PROXY_VISIBILITY_RETRY attempt=${n} package=${MIRROR_REPO%%/*}/${package} visibility=absent" >&2
+    sleep $((n * 5))
+    vis="$(ghcr_visibility "$package")" || exit 1
+  done
+  if [[ "$vis" == "HTTP404" ]]; then
+    # Only mirror mode pushes. Elsewhere a 404 means the package is gone or this token cannot see
+    # it, so re-running the same mode can never pass.
+    case "$MODE" in
+      mirror) fail visibility "GHCR package ${MIRROR_REPO%%/*}/${package} still reads absent (HTTP 404) after the push; no visibility verdict, so zot is not reached. Nothing public was read: re-run the workflow" ;;
+      verify) fail visibility "GHCR package ${MIRROR_REPO%%/*}/${package} reads absent (HTTP 404) to this token; verify pushed nothing, so the package was deleted or is not linked to this repository. Confirm a green mirror run exists and re-run mirror mode, not verify" ;;
+      *) fail visibility "GHCR self-test package ${MIRROR_REPO%%/*}/${package} reads absent (HTTP 404) to this token; nothing was pushed to it. It is missing, or this run's token cannot see it. rehearse is advisory: on a fork PR, whose token cannot see it, this is expected" ;;
+    esac
+  fi
+  if [[ "$vis" != "private" ]]; then
+    # The self-test package is not the mirror and this run pushed nothing to it: the delete remedy
+    # would destroy an unrelated production package.
+    [[ "$MODE" == "rehearse" ]] \
+      && fail visibility "GHCR self-test package ${MIRROR_REPO%%/*}/${package} visibility is '${vis}', not private. It is not the mirror package and this run pushed nothing to it: do not delete it; find out who changed its visibility"
+    fail visibility "GHCR package ${MIRROR_REPO%%/*}/${package} visibility is '${vis}', not private: ${REMEDY}"
+  fi
+  echo "IRON_PROXY_VISIBILITY package=${MIRROR_REPO%%/*}/${package} visibility=private"
+}
+
+# Before the first GHCR push: no package yet, or a private one. An existing public package fails
+# before anything is written.
+assert_ghcr_absent_or_private() {
+  local package="$1" vis
+  vis="$(ghcr_visibility "$package")" || exit 1
+  [[ "$vis" == "HTTP404" || "$vis" == "private" ]] \
+    || fail visibility "GHCR package ${MIRROR_REPO%%/*}/${package} already exists with visibility '${vis}': ${REMEDY}"
+  [[ "$vis" == "HTTP404" ]] && vis="absent"
+  echo "IRON_PROXY_VISIBILITY package=${MIRROR_REPO%%/*}/${package} visibility=${vis} phase=before-push"
+}
+
+# The cf-tunnel bridge can report success with no origin behind it (skip-docker-login callers get
+# no origin proof), so prove zot answers before any registry verdict is read. 401 is an answer.
+assert_zot_reachable() {
+  local code
+  code="$(curl --disable --noproxy '*' -m 15 -s -o /dev/null -w '%{http_code}' "http://${ZOT}/v2/")" || code="000"
+  [[ "$code" == "200" || "$code" == "401" ]] || fail bridge "zot did not answer /v2/ through the bridge (HTTP ${code}); no registry verdict was read"
+}
+
+VERIFIED=0
+INDEX_TYPES=" application/vnd.oci.image.index.v1+json application/vnd.docker.distribution.manifest.list.v2+json "
+# The blobs an attestation manifest names: its config and every layer, one per line. A missing or
+# null digest anywhere refuses (jq -e sees no output); none is skipped. The guard test runs this
+# exact string on fixtures.
+# shellcheck disable=SC2016 # jq variables, not shell expansions
+ATTESTATION_BLOBS_JQ='[.config.digest] as $c | [.layers[]?.digest] as $l | select(($l | length) >= 1 and all(($c + $l)[]; type == "string")) | ($c + $l)[]'
+# verify_target <ref with tag>
+verify_target() {
+  local ref="$1" repo got manifest media_type rows total child child_type ref_type arch plat=0 att=0 child_manifest blobs blob
+  repo="${ref%:*}"
+  got="$(retry timeout -k 5 60 crane digest "$ref")" || fail verify "crane digest failed for ${ref}"
+  [[ "$got" =~ ^sha256:[0-9a-f]{64}$ ]] || fail verify "crane digest returned an unexpected shape for ${ref}"
+  [[ "$got" == "$DIGEST" ]] || fail verify "digest at ${ref} is ${got}, pin is ${DIGEST}"
+  manifest="$(retry timeout -k 5 60 crane manifest "${repo}@${DIGEST}")" || fail verify "could not read the index at ${repo}@${DIGEST}"
+  media_type="$(jq -r '.mediaType // "-"' <<<"$manifest")" || fail verify "the index at ${ref} is not JSON"
+  [[ "$INDEX_TYPES" == *" ${media_type} "* ]] || fail verify "${ref} is not an image index (mediaType ${media_type})"
+  total="$(jq -e '.manifests | length' <<<"$manifest")" || fail verify "the index at ${ref} has no manifests list"
+  [[ "$total" -ge 1 ]] || fail verify "the index at ${ref} lists no children"
+  # Every optional field is sentinelled so no @tsv field is empty (an empty tab-separated field
+  # shifts the rest left under `read`).
+  rows="$(jq -r '.manifests[] | [.digest // "-", .mediaType // "-", (.annotations["vnd.docker.reference.type"] // "-"), (.platform.architecture // "-")] | @tsv' <<<"$manifest")" \
+    || fail verify "could not list the children of ${ref}"
+  while IFS=$'\t' read -r child child_type ref_type arch; do
+    [[ "$child" =~ ^sha256:[0-9a-f]{64}$ ]] || fail verify "index child has an unexpected digest shape at ${ref}"
+    [[ "$INDEX_TYPES" != *" ${child_type} "* ]] || fail verify "child ${child} at ${ref} is itself an index (nested index refused)"
+    if [[ "$ref_type" == "attestation-manifest" ]]; then
+      child_manifest="$(retry timeout -k 5 60 crane manifest "${repo}@${child}" </dev/null)" \
+        || fail verify "could not read attestation manifest ${child} at ${repo}"
+      blobs="$(jq -re "$ATTESTATION_BLOBS_JQ" <<<"$child_manifest")" \
+        || fail verify "attestation manifest ${child} at ${repo} has no config or no layers"
+      while IFS= read -r blob; do
+        [[ "$blob" =~ ^sha256:[0-9a-f]{64}$ ]] || fail verify "attestation ${child} lists a blob with an unexpected shape"
+        # crane checks the streamed bytes against the digest and exits non-zero on a mismatch
+        # (the verify_blobs_of precedent in scripts/registry-restore-from-ghcr.sh).
+        retry timeout -k 5 120 crane blob "${repo}@${blob}" </dev/null >/dev/null \
+          || fail verify "attestation blob ${blob} at ${repo} is missing or does not match its digest"
+      done <<<"$blobs"
+      att=$((att + 1))
+    else
+      [[ "$arch" != "-" && "$arch" != "unknown" ]] || fail verify "child ${child} at ${ref} is neither an attestation nor a platform image"
+      retry timeout -k 5 300 crane validate --remote "${repo}@${child}" </dev/null >/dev/null \
+        || fail verify "platform child ${child} failed crane validate at ${repo}"
+      plat=$((plat + 1))
+    fi
+  done <<<"$rows"
+  [[ "$plat" -ge 1 ]] || fail verify "${ref} has no platform child"
+  # Proves the loop saw every child (a command reading the loop's stdin would cut it short).
+  [[ $((plat + att)) -eq "$total" ]] || fail verify "${ref}: checked $((plat + att)) of ${total} children"
+  echo "IRON_PROXY_MIRROR target=${ref} digest=${DIGEST} children=ok platforms=${plat} attestations=${att}"
+  VERIFIED=$((VERIFIED + 1))
+}
+
+copy() {
+  local src="$1" dst="$2"
+  echo "IRON_PROXY_MIRROR_COPY src=${src} dst=${dst}"
+  retry timeout -k 5 180 crane copy "$src" "$dst" </dev/null || fail copy "crane copy ${src} -> ${dst} failed after 3 attempts"
+}
+
+ghcr_login() {
+  [[ -n "${GITHUB_TOKEN:-}" && -n "${GITHUB_ACTOR:-}" ]] || fail setup "GITHUB_TOKEN and GITHUB_ACTOR are required"
+  printf '%s' "$GITHUB_TOKEN" | crane auth login ghcr.io -u "$GITHUB_ACTOR" --password-stdin >/dev/null \
+    || fail setup "crane could not log in to ghcr.io"
+}
+
+SRC="${UPSTREAM_REPO}@${DIGEST}"
+GHCR_REF="ghcr.io/${MIRROR_REPO}:${MIRROR_TAG}"
+ZOT_REF="${ZOT}/${MIRROR_REPO}:${MIRROR_TAG}"
+PACKAGE="${MIRROR_REPO#*/}"
+
+case "$MODE" in
+  rehearse)
+    A="${ZOT}/rehearse/a:${MIRROR_TAG}"
+    B="${ZOT}/rehearse/b:${MIRROR_TAG}"
+    copy "$SRC" "$A"
+    verify_target "$A"
+    assert_ghcr_private "$VISIBILITY_SELFTEST_PACKAGE"
+    copy "$A" "$B"
+    verify_target "$B"
+    ;;
+  mirror)
+    ghcr_login
+    # A dead bridge fails here, before anything is written.
+    assert_zot_reachable
+    # A public GHCR package is redistribution (CLO ruling L3): refuse an existing public package
+    # before the push, and read the new package's visibility right after it, before any check
+    # that could fail first and before the copy reaches zot.
+    assert_ghcr_absent_or_private "$PACKAGE"
+    copy "$SRC" "$GHCR_REF"
+    assert_ghcr_private "$PACKAGE"
+    verify_target "$GHCR_REF"
+    copy "$GHCR_REF" "$ZOT_REF"
+    verify_target "$ZOT_REF"
+    ;;
+  verify)
+    ghcr_login
+    [[ -n "${ZOT_PULL_USER:-}" && -n "${ZOT_PULL_TOKEN:-}" ]] || fail setup "ZOT_PULL_USER and ZOT_PULL_TOKEN are required"
+    printf '%s' "$ZOT_PULL_TOKEN" | crane auth login "$ZOT" -u "$ZOT_PULL_USER" --password-stdin >/dev/null \
+      || fail setup "crane could not log in to zot through the bridge"
+    assert_zot_reachable
+    assert_ghcr_private "$PACKAGE"
+    verify_target "$GHCR_REF"
+    verify_target "$ZOT_REF"
+    ;;
+esac
+
+[[ "$VERIFIED" -eq 2 ]] || fail count "verified ${VERIFIED} targets, expected 2"
+echo "IRON_PROXY_MIRROR_DONE mode=${MODE} targets=${VERIFIED}"

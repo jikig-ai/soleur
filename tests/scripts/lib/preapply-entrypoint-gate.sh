@@ -41,7 +41,8 @@
 #                        plan document; fail-closes an apply that would clobber.
 #                        PREAPPLY_CONTROL=zone-list (opt-in; default unchanged)
 #                        swaps the control probe for one that works on an EMPTY
-#                        zone (the #12931 migrate job, new zone): GET
+#                        zone (its only caller was the #12931 migrate job, deleted
+#                        in PR #13300; the mode has no caller now): GET
 #                        zones/<zone>/rulesets must be 200 with a .result array,
 #                        and a target 404 then PASSES only if that list (or, for
 #                        kind=root, the account list) holds no ruleset of the

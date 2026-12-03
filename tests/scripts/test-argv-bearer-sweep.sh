@@ -604,7 +604,7 @@ printf '%s' '{"data":[{"attributes":{"name":"soleur-web-zot-consumer-web-1","sta
 # with git ls-files), never counted by hand: the canonical physical block below must be
 # exactly one `source <path>` line per entry, contiguous and in order, every entry a regular
 # file that parses, or the suite reds before any fragment runs. The exact EXPECTED_TESTS
-# count and the pass+fail/CASES conservation then say that 833 rows ran and that the counters
+# count and the pass+fail/CASES conservation then say that 826 rows ran and that the counters
 # agree; a plain `exit 0` inside a fragment is caught by the EXIT trap (no verdict, no rc 0).
 # NOT covered, stated so nobody assumes it: a balanced swap (a row removed and another added),
 # a fragment that redefines a helper, assigns a counter or sets VERDICT_REACHED, a `source`
@@ -746,9 +746,11 @@ SELFTEST_PASSES=0
 # 837 -> 831 at #9927 item 8 (this PR): lead (b), the op=arm mask battery (the G2/G3 control, hostile and empty drives, the G3.5 control, hostile and empty drives, and the
 #   mutants row: seven rows), left with op=arm; the tree measured 838 rows before (floor 837, one row of slack) and 831 after (831 passed, 0 failed), so the floor is now the exact measured count.
 # 831 -> 832: the measured total at #13099's base (832 passed, 0 failed); the row arrived without a history line.
-# 832 -> 833 at #13099 (the split): the one structural row. The other 832 rows are unchanged: the rows of the prefix (self-test, stdin pin) stay in the
-#   driver, the rest moved byte-for-byte into the ten sourced fragments. Measured post-split (833 passed, 0 failed).
-EXPECTED_TESTS=833
+# 832 -> 825 at #9294 PR-B: the retired inngest-soak-6178 probe takes its delegated manifest rows and hm5 audit/mutation rows with it; the migration rows it drove are gone and the
+#   remaining groups were re-pinned in place (no row count change from the trio rename or the de-shaped trim): measured pre-split (825 passed, 0 failed).
+# 825 -> 826 at the #13006/#13101 merge: the split contributes the one structural row; the branch's 825 semantic rows are carried in the ten sourced fragments. Measured post-merge (826 passed, 0 failed).
+# 826 -> 827 at #12911 (sentry-uptime-billing-12911 joins DELEGATED_MANIFEST, owned by its own .test.sh): one delegation row. Measured (827 passed, 0 failed).
+EXPECTED_TESTS=827
 REAL=$((pass + fail - SELFTEST_PASSES))
 if [[ "$REAL" -lt "$EXPECTED_TESTS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s rows ran, floor is %s -- rows were skipped, truncated, or the assertion machinery was neutered.\n' "$REAL" "$EXPECTED_TESTS" >&2

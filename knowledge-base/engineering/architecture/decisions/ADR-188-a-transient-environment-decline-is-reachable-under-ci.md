@@ -545,6 +545,8 @@ Article 30 register row PA-36 (declared, not live) lists `git-data-ownership.tes
 keep that wording at "suite exists" and do not extend it to claim CI enforcement while that arm can be declined
 locally.
 
+> **Superseded 2026-12-02 (#13173), as to "PA-36 (declared, not live)":** PA-36 has been live since 2026-11-05T14:28:35Z; see the PA-36 Status marker of 2026-12-02 (#13173) in `knowledge-base/legal/article-30-register.md`.
+
 > **Addendum 2026-10-22 (#10786):** the evidence path of trigger 1 is repaired in code (the first observed verdict will be
 > recorded on #10786 once the relay has reached `main`), which supersedes the sentence above saying it cannot fire yet. The probe was TRANSIENT because
 > #8763 (2026-09-25) moved the rehearsal suite out of its own workflow step into the infra runner, which has captured

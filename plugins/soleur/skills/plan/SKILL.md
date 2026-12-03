@@ -267,6 +267,8 @@ real infrastructure step was reviewed, which would be false here.
 
 ### 1. Local Research (Always Runs - Parallel)
 
+**Recall (optional):** Passive [phase-boundary-recall.md](${CLAUDE_PLUGIN_ROOT}/skills/kb-search/references/phase-boundary-recall.md) (`adrs`,`specs`); silent if empty.
+
 Run these agents **in parallel** to gather local context:
 
 - Task soleur:engineering:research:repo-research-analyst(feature_description)
@@ -406,8 +408,6 @@ After the plan draft has enumerated its `## Files to Edit` and `## Files to Crea
     - **Defer:** plan is not the right place; update the scope-out issue with a re-evaluation note (e.g., "revisit after feat-X lands"). Do NOT silently leave the overlap unaddressed — the reviewer will re-surface it.
 
 5. If no matches, still record `## Open Code-Review Overlap` with `None` so the next planner can see the check ran.
-
-**Why this matters:** In the 2026-04-17 window, PR #2486 closed three scope-outs (#2467 + #2468 + #2469) because the planner noticed the overlap. PRs #2463 and #2477 grew the backlog instead because no overlap check ran. This phase makes the #2486 pattern the default, not the exception. See `knowledge-base/project/learnings/best-practices/2026-04-17-review-backlog-net-positive-filing.md`.
 
 ### 1.8. Skill Description Budget Check (Conditional)
 
