@@ -4,17 +4,17 @@ Plan: `knowledge-base/project/plans/2026-12-03-chore-bastion-user-data-raw-text-
 
 ## Phase 1: Setup
 
-- [ ] 1.1 `git fetch origin`; confirm this branch still sits on `origin/feat-one-shot-13157-bastion-kernel-marker` (never edit or push that branch). If #13376 merged, rebase onto `origin/main` and `gh pr edit 13500 --base main`.
-- [ ] 1.2 Record the pre-change BUDGET line from `bash apps/web-platform/infra/bastion.test.sh` (detached, rc to a file).
+- [x] 1.1 `git fetch origin`; confirm this branch still sits on `origin/feat-one-shot-13157-bastion-kernel-marker` (never edit or push that branch). If #13376 merged, rebase onto `origin/main` and `gh pr edit 13500 --base main`.
+- [x] 1.2 Record the pre-change BUDGET line from `bash apps/web-platform/infra/bastion.test.sh` (detached, rc to a file).
 
 ## Phase 2: Core Implementation
 
-- [ ] 2.1 RED first: `hb_render_ok` asserts no `encoding` key (`<path> encoding`) and byte identity (`<path> bytes`, naming the broken clip-chomping fact) for the three scripts; path-set equality (placed BEFORE the existing exact path-list assert) names a missing/extra `/usr/local/sbin/bastion-*.sh`; single-line messages (`bastion-egress.sh bytes: trailing blank line`, `heartbeat env mode`); env tuples use `.get("encoding")`; `yaml.safe_load` wrapped as `render unparseable`.
-- [ ] 2.1b RED first: terraform-free `script_bytes_ok` row on the three repo scripts (one final LF, no CR, no trailing blank line, unindented first line).
-- [ ] 2.2 RED first: convert the existing kernel-marker `tfpin` pin and its `tfpin_mut` row to `bastion_kernel_marker_sh = file(...)`. No new `tfpin` pins.
-- [ ] 2.3 Run `bastion.test.sh` detached; confirm RED for the expected reasons only (do NOT rename `tpl_inputs` yet).
-- [ ] 2.4 One commit: `bastion-cloud-init.yml` three entries to `content: |` + `${indent(6, bastion_<x>_sh)}` (one comment, no literal `${`, `%{` or `indent(6, bastion_`); `tpl_inputs` rename; `bastion.tf` keys/values + comment pointing at the BUDGET line.
-- [ ] 2.5 `bastion.test.sh`: zero-rule render and Row 7 read `w["content"]`; `hbr_mut` anchors; new rows (re-encoded slot, fourth-path entry, trailing-blank egress copy through an `hbr_src`-shaped driver, since `hbr_mut` always renders the real `$EGRESS_SH`; env-mode row anchored on the env path line); header comment.
+- [x] 2.1 RED first: `hb_render_ok` asserts no `encoding` key (`<path> encoding`) and byte identity (`<path> bytes`, naming the broken clip-chomping fact) for the three scripts; path-set equality (placed BEFORE the existing exact path-list assert) names a missing/extra `/usr/local/sbin/bastion-*.sh`; single-line messages (`bastion-egress.sh bytes: trailing blank line`, `heartbeat env mode`); env tuples use `.get("encoding")`; `yaml.safe_load` wrapped as `render unparseable`.
+- [x] 2.1b RED first: terraform-free `script_bytes_ok` row on the three repo scripts (one final LF, no CR, no trailing blank line, unindented first line).
+- [x] 2.2 RED first: convert the existing kernel-marker `tfpin` pin and its `tfpin_mut` row to `bastion_kernel_marker_sh = file(...)`. No new `tfpin` pins.
+- [x] 2.3 Run `bastion.test.sh` detached; confirm RED for the expected reasons only (do NOT rename `tpl_inputs` yet).
+- [x] 2.4 One commit: `bastion-cloud-init.yml` three entries to `content: |` + `${indent(6, bastion_<x>_sh)}` (one comment, no literal `${`, `%{` or `indent(6, bastion_`); `tpl_inputs` rename; `bastion.tf` keys/values + comment pointing at the BUDGET line.
+- [x] 2.5 `bastion.test.sh`: zero-rule render and Row 7 read `w["content"]`; `hbr_mut` anchors; new rows (re-encoded slot, fourth-path entry, trailing-blank egress copy through an `hbr_src`-shaped driver, since `hbr_mut` always renders the real `$EGRESS_SH`; env-mode row anchored on the env path line); header comment.
 - [ ] 2.6 `bastion-runcmd-rehearsal.test.sh`: `render()` inputs; header sentence; static byte check in `do_renders` (runs under `BRH_STATIC_ONLY=1`); B1 `fact` sha256-compares each installed `/usr/local/sbin/bastion-*.sh` with the repo file, `ROW_CASES[B1]` 25 -> 26.
 - [ ] 2.7 `lib/bastion-lint.py`: `BASTION_FILES` fallback gains the two kernel-marker paths; no logic change.
 - [ ] 2.8 `terraform-target-parity.test.ts`: key/value regexes, `SCRIPT_VALUE`/`KM_SCRIPT_VALUE`, mutant rows incl. new "a script key bakes base64" row plus Guard 2 rows 4-6 as parity rows; move `expect(rows.length).toBe(53)` in the same change (no new `test(`).

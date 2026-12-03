@@ -127,9 +127,20 @@ write_files:
       BASTION_LOGS_INGEST_HOST=${bastion_betterstack_ingest_host}
     owner: root:root
     permissions: '0644'
+  # (#13414) The three repo scripts (egress, heartbeat, kernel marker) are raw literal-block text, the
+  # git-data #6982 pattern: base64 inside the gzip'd user_data hid their repetition from gzip and cost
+  # Hetzner-cap bytes. The two env files stay base64 (credential values; a raw newline would become
+  # root cloud-config). Each slot is the width-6 indent interpolation (the content column) of a file()
+  # value. templatefile does not re-scan an interpolated value, so the scripts' own interpolation-like
+  # text passes through as data; only this file's own text is scanned, so no dollar-brace or
+  # percent-brace pair may appear in these comments. bastion.test.sh hb_render_ok pins each installed
+  # script byte-identical to its repo file. A new bastion script changes these together: the
+  # bastion.tf templatefile map entry bastion_<x>_sh = file(...), bastion.test.sh hb_render_ok and
+  # tpl_inputs, bastion-runcmd-rehearsal.test.sh render() and its B1 sha256 fact, and the bastion
+  # value pins in plugins/soleur/test/terraform-target-parity.test.ts.
   - path: /usr/local/sbin/bastion-egress.sh
-    encoding: b64
-    content: ${bastion_egress_b64}
+    content: |
+      ${indent(6, bastion_egress_sh)}
     owner: root:root
     permissions: '0755'
   - path: /etc/systemd/system/bastion-egress.service
@@ -182,8 +193,8 @@ write_files:
     owner: root:root
     permissions: '0600'
   - path: /usr/local/sbin/bastion-heartbeat.sh
-    encoding: b64
-    content: ${bastion_heartbeat_b64}
+    content: |
+      ${indent(6, bastion_heartbeat_sh)}
     owner: root:root
     permissions: '0755'
   # Root with no capability: the nft accept admits only root. Never ProcSubset=pid, which hides
@@ -237,8 +248,8 @@ write_files:
     owner: root:root
     permissions: '0600'
   - path: /usr/local/sbin/bastion-kernel-marker.sh
-    encoding: b64
-    content: ${bastion_kernel_marker_b64}
+    content: |
+      ${indent(6, bastion_kernel_marker_sh)}
     owner: root:root
     permissions: '0755'
   # The collector's unit settings (host-kernel-marker.service) plus the heartbeat's hardening, except

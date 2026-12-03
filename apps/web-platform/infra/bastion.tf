@@ -41,6 +41,10 @@ locals {
   # detects the gzip magic after Hetzner's base64 transport). The emitter and its env file pushed the
   # plaintext render toward Hetzner's 32,768 B cap; the precondition below fails the plan, before any
   # destroy, if the STORED bytes ever pass it. bastion.test.sh BUDGET measures the same expression.
+  # (#13414) The three repo scripts go in as raw file() text (indented into `content: |` blocks by the
+  # template), not base64: base64 inside the gzip hid their repetition and cost cap bytes. The two env
+  # values stay base64encode() (credentials). bastion.test.sh's BUDGET line prints the live raw and
+  # stored sizes on every run.
   bastion_user_data_plain = templatefile("${path.module}/bastion-cloud-init.yml", {
     host_name  = local.bastion_host_name
     sentry_dsn = var.sentry_dsn
@@ -50,15 +54,15 @@ locals {
     private_ip                   = local.bastion_private_ip
     host_ssh_ed25519_private_key = tls_private_key.bastion_host_ssh.private_key_openssh
     host_ssh_ed25519_public_key  = trimspace(tls_private_key.bastion_host_ssh.public_key_openssh)
-    bastion_egress_b64           = base64encode(file("${path.module}/bastion-egress.sh"))
+    bastion_egress_sh            = file("${path.module}/bastion-egress.sh")
     # Base64, never raw: a newline in the vendor-returned URL would become root cloud-config.
     # betteruptime_heartbeat.bastion (uptime-alerts.tf) is created by the per-merge apply, so a
     # bastion plan shows it as no-op.
     bastion_heartbeat_env_b64 = base64encode("HEARTBEAT_URL=${betteruptime_heartbeat.bastion.url}\n")
-    bastion_heartbeat_b64     = base64encode(file("${path.module}/bastion-heartbeat.sh"))
+    bastion_heartbeat_sh      = file("${path.module}/bastion-heartbeat.sh")
     # (#13157) The kernel-marker emitter, its 0600 env file (base64 for the same reason as the
     # heartbeat's) and the Logs ingest host for the egress allowlist's one optional row.
-    bastion_kernel_marker_b64       = base64encode(file("${path.module}/bastion-kernel-marker.sh"))
+    bastion_kernel_marker_sh        = file("${path.module}/bastion-kernel-marker.sh")
     bastion_kernel_marker_env_b64   = base64encode("LOGS_TOKEN=${var.bastion_betterstack_logs_token}\nLOGS_INGEST_URL=${local.bastion_betterstack_ingest_url}\n")
     bastion_betterstack_ingest_host = local.bastion_betterstack_ingest_host
   })

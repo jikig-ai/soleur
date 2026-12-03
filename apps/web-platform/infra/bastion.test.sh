@@ -18,6 +18,10 @@
 #           in argv or output; driven through a fake curl that accepts exactly the two modelled argvs
 #           and through the real curl against a local TLS server. The egress script writes the stamp
 #           only after a successful load. The render installs the URL base64 in a 0600 file.
+#   SCRIPT BYTES (#13414) the three scripts ride in the render as raw `content: |` text: each repo file
+#           has one final LF, no trailing blank line, no CR and an unindented first line (no terraform
+#           needed), and hb_render_ok pins each installed script byte-identical to its repo file with
+#           no encoding key, while the two env files stay base64.
 #   SETTLE  (Guard 3) the ADR-326 apt and kernel-settle blocks are cloud-init.yml's bytes.
 #   HOSTKEY (Guard 4) the only host key the render carries is the fixture Terraform key.
 #   BUDGET  (Guard 5) the STORED user_data (bastion.tf's base64gzip of the render, #13157) is non-empty and
@@ -245,7 +249,7 @@ LOGS_TOKEN="FixtureLogsTok3n0000"
 # The template inputs, in bastion.tf's order. render() and render_stored() share them, so the BUDGET row
 # measures the same render the other rows check.
 tpl_inputs() { # <egress-script> <private-key> <public-key>
-  printf '{ host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="o1.ingest.de.sentry.io", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_b64=base64encode(file("%s")), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=%s\\n"), bastion_heartbeat_b64=base64encode(file("%s")), bastion_kernel_marker_b64=base64encode(file("%s")), bastion_kernel_marker_env_b64=base64encode("LOGS_TOKEN=%s\\nLOGS_INGEST_URL=https://%s/\\n"), bastion_betterstack_ingest_host="%s" }' \
+  printf '{ host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="o1.ingest.de.sentry.io", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_sh=file("%s"), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=%s\\n"), bastion_heartbeat_sh=file("%s"), bastion_kernel_marker_sh=file("%s"), bastion_kernel_marker_env_b64=base64encode("LOGS_TOKEN=%s\\nLOGS_INGEST_URL=https://%s/\\n"), bastion_betterstack_ingest_host="%s" }' \
     "$DSN" "$2" "$3" "$1" "$BEAT_URL" "$BEAT_SH" "$BKM_SH" "$LOGS_TOKEN" "$LOGS_HOST" "$LOGS_HOST"
 }
 # render <template> <egress-script> <out> [private-key] [public-key]
@@ -365,8 +369,7 @@ for w in doc["write_files"]:
     if w["path"] == "/etc/soleur/bastion-nftables.conf":
         w["content"] = "\n".join(l for l in w["content"].splitlines() if not l.strip().startswith("add rule")) + "\n"
     if w["path"] == "/usr/local/sbin/bastion-egress.sh":
-        sh = base64.b64decode(w["content"]).decode()
-        w["content"] = base64.b64encode("\n".join(l for l in sh.splitlines() if not l.startswith("add rule")).encode()).decode()
+        w["content"] = "\n".join(l for l in w["content"].splitlines() if not l.startswith("add rule")) + "\n"
 open(sys.argv[2], "w").write(yaml.safe_dump(doc))
 PY
 EXPECT="0 rule rows checked" check "egress floor: a render with zero rule rows" RED python3 "$LINT" egress "$WORK/zero.yml" "$TF"
@@ -377,7 +380,7 @@ import base64, re, sys, yaml
 doc = yaml.safe_load(open(sys.argv[1]))
 f = {w["path"]: w for w in doc["write_files"]}
 base = f["/etc/soleur/bastion-nftables.conf"]["content"]
-sh = base64.b64decode(f["/usr/local/sbin/bastion-egress.sh"]["content"]).decode()
+sh = f["/usr/local/sbin/bastion-egress.sh"]["content"]
 rows = [l.replace('\\"', '"') for l in sh.splitlines() if re.match(r"^add (set|element|rule) ", l)]
 # (#13157) The Logs element line is appended conditionally (`|| BATCH+="add element ...`); parse it too.
 rows += [m.group(1).replace('\\"', '"') for m in (re.search(r'BATCH\+="(add element [^"]*)$', l) for l in sh.splitlines()) if m]
@@ -1111,7 +1114,7 @@ hbr_mut "the boot unit adds a rule" '      RemainAfterExit=yes
 ' '      RemainAfterExit=yes
       ExecStartPost=/usr/sbin/nft add rule inet soleur_bastion output meta skuid 0 accept
 ' "bastion-egress.service text"
-hbr_mut "the egress slot carries another file" '${bastion_egress_b64}' '${bastion_heartbeat_b64}' "bastion-egress.sh bytes"
+hbr_mut "the egress slot carries another file" '${indent(6, bastion_egress_sh)}' '${indent(6, bastion_heartbeat_sh)}' "bastion-egress.sh bytes"
 hbr_mut "a unit file world-writable" "      WantedBy=timers.target
     owner: root:root
     permissions: '0644'
@@ -1132,7 +1135,7 @@ hbr_mut "a runcmd line opens the env file" '    STAGE=heartbeat_timer
 ' '    chmod 0644 /etc/soleur/*.env
     STAGE=heartbeat_timer
 ' "a runcmd line touches nft"
-hbr_mut "the script slot carries another file" '${bastion_heartbeat_b64}' '${bastion_egress_b64}' "bastion-heartbeat.sh bytes"
+hbr_mut "the script slot carries another file" '${indent(6, bastion_heartbeat_sh)}' '${indent(6, bastion_egress_sh)}' "bastion-heartbeat.sh bytes"
 hbr_mut "the env file group-readable" "    permissions: '0600'
   - path: /usr/local/sbin/bastion-heartbeat.sh" "    permissions: '0640'
   - path: /usr/local/sbin/bastion-heartbeat.sh" "heartbeat env mode"
@@ -1200,7 +1203,7 @@ hbr_mut "the encoded Logs token in the runcmd" '    STAGE=heartbeat_timer
 ' '    : ${bastion_kernel_marker_env_b64}
     STAGE=heartbeat_timer
 ' "the Logs token is in the render elsewhere"
-hbr_mut "the emitter slot carries another file" '${bastion_kernel_marker_b64}' '${bastion_heartbeat_b64}' "bastion-kernel-marker.sh bytes"
+hbr_mut "the emitter slot carries another file" '${indent(6, bastion_kernel_marker_sh)}' '${indent(6, bastion_heartbeat_sh)}' "bastion-kernel-marker.sh bytes"
 hbr_mut "the marker timer enable made non-fatal" '> $D || :; exit 1; }
     # One first marker post' '> $D || :; }
     # One first marker post' "the kernel-marker boot stage"
@@ -1231,6 +1234,37 @@ hbr_mut "a later line stops the timer" '    _emit "soleur-cloud-init boot stage"
 ' '    systemctl disable bastion-heartbeat.timer
     _emit "soleur-cloud-init boot stage" cloud_init_complete info
 ' "another runcmd line names a heartbeat unit"
+# (#13414) The scripts are raw text; the env files stay base64.
+hbr_mut "a script slot re-encoded (encoding: b64 above the raw heartbeat)" '  - path: /usr/local/sbin/bastion-heartbeat.sh
+    content: |' '  - path: /usr/local/sbin/bastion-heartbeat.sh
+    encoding: b64
+    content: |' "bastion-heartbeat.sh encoding"
+hbr_mut "a fourth bastion script not in the compared list" '  - path: /etc/systemd/system/bastion-egress.service
+' "  - path: /usr/local/sbin/bastion-extra.sh
+    content: |
+      #!/bin/sh
+    owner: root:root
+    permissions: '0755'
+  - path: /etc/systemd/system/bastion-egress.service
+" "/usr/local/sbin/bastion-extra.sh"
+hbr_mut "the heartbeat env file loses its base64 encoding" '  - path: /etc/soleur/bastion-heartbeat.env
+    encoding: b64
+' '  - path: /etc/soleur/bastion-heartbeat.env
+' "heartbeat env mode"
+# A changed egress SOURCE (hbr_mut always renders the real one): rendered through EGRESS_SH and compared with
+# that same copy, so the comparison reads the file, never a frozen value.
+hbr_copy() { # <label> <want PASS|RED> <python transform of b> [expected assertion]
+  local n c; cases=$((cases + 1)); n="$cases"; c="$WORK/hbc$n/bastion-egress.sh"; mkdir -p "${c%/*}"
+  python3 -c 'import sys; b = open(sys.argv[1], "rb").read(); open(sys.argv[2], "wb").write(eval(sys.argv[3]))' "$EGRESS_SH" "$c" "$3" \
+    || harness "could not build the $1 copy"
+  render "$TPL" "$c" "$WORK/hbc$n.raw"; body "$WORK/hbc$n.raw" > "$WORK/hbc$n.yml"
+  if EGRESS_SH="$c" hb_render_ok "$WORK/hbc$n.yml" > "$WORK/m.out" 2>&1; then
+    if [[ "$2" == PASS ]]; then pass "heartbeat render copy: $1 passes"; else fail "heartbeat render copy: $1 is NOT caught"; fi
+  elif [[ "$2" == RED && "$(tail -1 "$WORK/m.out")" == *"$4"* ]]; then pass "heartbeat render copy: $1 is caught"
+  else fail "heartbeat render copy: $1 (want $2${4:+ naming '$4'})" "$(tail -2 "$WORK/m.out")"; fi
+}
+hbr_copy "an egress script ending in a blank line" RED 'b + b"\n"' "bastion-egress.sh bytes: trailing blank line"
+hbr_copy "an egress script with one appended comment line" PASS 'b + b"# an appended comment (#13414 must-PASS)\n"'
 
 # The real curl, through a wrapper that only appends a connect-to and a CA, against a local TLS server.
 command -v openssl >/dev/null 2>&1 || harness "openssl is required for the real-curl rows"
@@ -1561,12 +1595,13 @@ cases=$((cases + 1))
 if ( wc() { echo 0; }; ! budget_ok "$WORK/real.yml" ); then pass "budget H1: a measurement that returns 0 is RED, never a pass"; else fail "budget H1: a zero measurement passed"; fi
 
 echo
-# 270 unconditional rows (223 before #13157's kernel-marker, egress-25/26 and stored-budget rows; 246 before its review
+# 282 unconditional rows (270 before #13414's seven SCRIPT BYTES rows and five raw-script render rows; 223 before
+# #13157's kernel-marker, egress-25/26 and stored-budget rows; 246 before its review
 # round 1: egress 27, the heartbeat PATH/export rows, the value pins and the first-post journal reads), plus row 7's two where an nft checker could prove it discriminates (a leg
 # without nft skips them loudly; a CI leg WITH an undiscriminating nft fails row 7 instead).
 # NFT_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 NFT_RAN="${NFT_RAN:-0}"
-MIN_CASES=$((270 + 2 * NFT_RAN))
+MIN_CASES=$((282 + 2 * NFT_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi
