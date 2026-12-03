@@ -631,5 +631,5 @@ any missing mid-reply progress.
 - Run the plan's own literal commands (discoverability test, AC greps) once at work time, after the
   detector exists.
 - New reference files must be linked so the components.test.ts reachability census sees them; the
-  ai-elements SKILL.md links its script as `[detect-ai-chat.mjs](./scripts/detect-ai-chat.mjs)` and
+  ai-elements SKILL.md links its script as `[detect-ai-chat.mjs](../scripts/detect-ai-chat.mjs)` and
   review links its reference in the `${CLAUDE_PLUGIN_ROOT}/skills/review/references/...` form.
