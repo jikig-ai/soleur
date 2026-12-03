@@ -2,7 +2,22 @@ import { describe, expect, it } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { APPROVAL_TRANSITIONS } from "@/server/approval/service";
-import { APPROVAL_REQUIRED_TOOLS } from "@/server/approval/tools";
+
+/**
+ * Migration 180 is immutable, so its CHECK is pinned to a FROZEN literal of the eight tool-call names it shipped with (the
+ * live set grew to nine with the credential vend name, #11637, which a later migration adds). The parity of the newest CHECK
+ * with the live set is in test/supabase-migrations/189-approval-request-credential-vend.test.ts.
+ */
+const MIGRATION_180_TOOL_NAMES = Object.freeze([
+  "mcp__soleur_platform__email_send",
+  "mcp__soleur_platform__email_reply",
+  "mcp__soleur_platform__email_suppress",
+  "mcp__soleur_platform__github_push_branch",
+  "mcp__soleur_platform__create_pull_request",
+  "mcp__soleur_platform__github_trigger_workflow",
+  "mcp__soleur_platform__kb_share_create",
+  "mcp__soleur_platform__workspace_set_autonomous",
+]);
 
 // Static shape tests for migration 180 (#4672). The BEHAVIOURAL proof of the consume predicate, the status machine,
 // decide_approval, the revoke, the principal re-check, the caps and the erasure delete runs against a real database
@@ -282,7 +297,9 @@ describe("table, constraints, indexes", () => {
   it("creates approval_request with RLS enabled and the eight slice-1 tool names in the CHECK", () => {
     expect(code).toMatch(/CREATE TABLE IF NOT EXISTS public\.approval_request/);
     expect(code).toMatch(/ALTER TABLE public\.approval_request ENABLE ROW LEVEL SECURITY/);
-    for (const t of APPROVAL_REQUIRED_TOOLS) expect(code).toContain(`'${t}'`);
+    expect(MIGRATION_180_TOOL_NAMES).toHaveLength(8);
+    for (const t of MIGRATION_180_TOOL_NAMES) expect(code).toContain(`'${t}'`);
+    expect(code).not.toContain("credential_vend");
     expect(code).toMatch(/status\s+text\s+NOT NULL DEFAULT 'pending'/);
     for (const s of ["pending", "approved", "rejected", "expired", "consumed"]) expect(code).toContain(`'${s}'`);
     expect(code).toMatch(/action_sha256\s+text\s+NOT NULL/);

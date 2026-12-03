@@ -7,16 +7,18 @@
 # is reachable from every job that can plan against the web-platform root:
 #
 #   Scope is DENY BY DEFAULT (CTO D1): every workflow that uses ./.github/actions/infra-credentials
-#   is gated unless the script's CFAM_EXEMPT_WORKFLOWS names it.
+#   is gated unless the script's CFAM_EXEMPT_WORKFLOWS names it, or the load ran only the
+#   deploy-channel arm (cfam_narrow_load, #9294), whose callers are the reviewed rows of check (12).
 #   (1) derive the workflows whose INLINE `run:` text runs `terraform plan|apply|import|state
 #       rm|mv|push` against apps/web-platform/infra (working-directory / -chdir / cd after resolving
 #       ${{ env.X }}, ${{ matrix.X }} and $X, or a job carrying key=web-platform/terraform.tfstate).
 #       Every derived workflow is a loader caller (so gated or named exempt) or the one named
 #       non-caller (infra-validation.yml). Every exempt name is a real loader caller. An
 #       unresolvable directory is RED (one named allowance, below).
-#   (2) every such job of a gated workflow (exempt jobs aside) uses ./.github/actions/infra-credentials
-#       BEFORE its first such command, unconditionally (no `if:`, no `continue-on-error`, only
-#       declared inputs); the action's last step is the predicate, unconditional, env-bound.
+#   (2) every such job of a gated workflow (exempt jobs aside) makes a BROAD load through
+#       ./.github/actions/infra-credentials BEFORE its first such command, unconditionally (no `if:`,
+#       no `continue-on-error`); the action's last step is the predicate, unconditional, env-bound.
+#       A narrow (deploy-channel-only) load does not count: the predicate skips it (#9294).
 #   (3) the exempt jobs exist and contain none of those commands.
 #   (6) no exempt workflow outside the plan-only pair, nor a repo script it runs with `bash <path>`
 #       (one level, plus the repo scripts that script sources), pairs a terraform invocation with
@@ -56,10 +58,29 @@
 #       on a jobs API failure and stays silent on a failed rehearsal. RESIDUAL: the `if:` expression
 #       and the real workflow_run trigger cannot run offline.
 #
+#  (12) loader calls outside the exempt workflows are broad or narrow, by one closed classifier
+#       (A12-classify); the deploy-channel token is named nowhere under .github but in a narrow load's
+#       input and the loader's own directory (A12-token; every workflow is parsed, and a value that is
+#       not a mapping, list or scalar is red);
+#       the narrow calls are the reviewed (workflow, job) rows (A12-narrow-set); a narrow job runs no
+#       inline terraform command, has only checkout before the load, calls the loader with a closed set
+#       of step keys, and references no secret outside a closed list, in a workflow that cannot be
+#       called by another (A12-narrow-jobs).
+#       RESIDUAL, not checked: a credential that reaches a later step through an artifact, a job output,
+#       a non-`secrets` context, or the Doppler payload under a name cfam_narrow_load does not test;
+#       a `secrets` reference other than `secrets.NAME`, or `secrets: inherit` to a remote workflow, in a
+#       job that is not narrow; Terraform inside a script a narrow job runs; an
+#       OIDC or write-all permission, a non-literal or self-hosted runner, a `container`, a committed
+#       BASH_ENV, the pre-load checkout's ref/repository, and the trigger set.
+#  (11) the caller drive: every narrow call's parsed inputs go through the action's real load body
+#       and the real predicate step, under a stub doppler that authenticates; every other call is
+#       driven through the scope decision with the source forced to the narrow value.
+#
 # The exempt workflow list, the plan-only subset and the exempt jobs are READ FROM THE SCRIPT
 # (sourced), never re-typed.
 # Mutation rows sed a copy of one input, prove the copy differs, and require the named check RED.
-# EXIT-STATUS RULE: every analyzer run goes through run_analyzer(), the one place it is invoked. A
+# EXIT-STATUS RULE: every analyzer run goes through run_analyzer() and every driver run through
+# drive(), the one place each is invoked. A
 # non-zero exit becomes ONE line `CRASH rc=N: …`, which no anchored ^OK/^RED grep matches, so a crash
 # is never read as a verdict; a row that asserts a line is ABSENT also requires that check's line to
 # be present, so a crashed or silent run cannot pass it vacuously.
@@ -188,6 +209,15 @@ TF_CMD = re.compile(
     r"(?:^|[;&|(!]|\$\(|\bthen\b|\bdo\b|\belse\b|--)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:timeout\s+\S+\s+)?"
     r"terraform\s+((?:-chdir=\S+\s+)?)(plan|apply|import|state\s+(?:rm|mv|push))\b", re.M)
 CD = re.compile(r"(?:^|[;&|(]|\bthen\b|\bdo\b)\s*cd\s", re.M)
+# Broker-mediated terraform (#9294): `doppler-read.sh tf|tfapply` cds to the web-platform infra
+# root BY CONSTRUCTION and execs terraform with the caller's argv there, so the CAPABILITY is a
+# root terraform invocation regardless of which verb follows — wrappers like kr_tf pass the verb
+# through "$@", invisible statically. The path is quoted in practice (blanked in normal_text),
+# so this regex runs on the RAW text and the match is admitted only when the MODE TOKEN survives
+# at the same offset in normal text — quoted prose (recovery instructions echo the command
+# verbatim) and comments blank it there and exclude themselves.
+TF_BROKER = re.compile(
+    r'doppler-read\.sh"?\s+(tf|tfapply)\b')
 
 def resolve(expr, envs, matrix):
     """-> list of candidate strings, or None when unresolvable."""
@@ -273,6 +303,12 @@ def analyze_workflow(rel, doc, text):
                     hits.append((i, key_root, str(d)))
                 else:
                     hits.append((i, key_root or any(norm(c) == ROOT for c in cands), None))
+            raw_lines, nt_lines = raw.split("\n"), nt.split("\n")
+            for m in TF_BROKER.finditer(raw):
+                ln = raw[:m.start(1)].count("\n")
+                col = m.start(1) - (raw.rfind("\n", 0, m.start(1)) + 1)
+                if ln < len(nt_lines) and nt_lines[ln][col:col + len(m.group(1))] == m.group(1):
+                    hits.append((i, True, None))
         if hits:
             res.append((jid, job, hits))
     return res
@@ -289,7 +325,7 @@ for f in sorted(glob.glob(os.path.join(wfdir, "*.yml")) + glob.glob(os.path.join
     texts[rel] = t
     if LOADER.search(t):
         CALLERS.add(rel)
-    if "terraform" not in t and rel not in (AWPI, MIGRATE) and rel not in EXEMPT:
+    if "terraform" not in t and "infra-credentials" not in t and rel not in (AWPI, MIGRATE) and rel not in EXEMPT:
         continue
     cpath = os.path.join(CACHE, hashlib.sha256((rel + "\0" + t).encode()).hexdigest()) if CACHE else ""
     if cpath and os.path.exists(cpath):
@@ -354,6 +390,21 @@ else:
 # (2)
 action = yaml.load(open(action_path).read(), Loader=Loader)
 inputs = set((action.get("inputs") or {}).keys())
+CANON = "./.github/actions/infra-credentials"
+NARROW_WITH = {"doppler-project": "soleur-deploy-channel",
+               "doppler-token-deploy-channel": "${{ secrets.DOPPLER_TOKEN_DEPLOY_CHANNEL }}"}
+def classify(step):
+    """None: not a loader call. Else broad | narrow | unclassified. Actions input names are
+    case-insensitive, so a key that is not a declared input EXACTLY is unclassified."""
+    uses = str(step.get("uses") or "").strip() if isinstance(step, dict) else ""
+    if "infra-credentials" not in uses.lower(): return None
+    w = step.get("with")
+    w = {} if w is None else w
+    if uses != CANON or not isinstance(w, dict) or set(w) - inputs: return "unclassified"
+    if w == NARROW_WITH: return "narrow"
+    if w.get("doppler-project") in (None, "", "soleur-infra-privileged"):
+        return "broad"
+    return "unclassified"
 bad2, n2 = [], 0
 for (rel, jid), (job, idxs) in sorted(root_jobs.items()):
     if rel not in GATED: continue
@@ -361,14 +412,12 @@ for (rel, jid), (job, idxs) in sorted(root_jobs.items()):
     n2 += 1
     steps = job.get("steps") or []
     first = min(idxs)
-    L = [i for i, s in enumerate(steps) if isinstance(s, dict) and re.fullmatch(r"\./\.github/actions/infra-credentials/?", str(s.get("uses", "")).strip())]
+    L = [i for i, s in enumerate(steps) if classify(s) == "broad"]
     if not L or L[0] >= first:
-        bad2.append("%s/%s: loader at %s, first terraform command at step %d" % (rel, jid, L[:1] or "none", first)); continue
+        bad2.append("%s/%s: broad load at %s, first terraform command at step %d" % (rel, jid, L[:1] or "none", first)); continue
     s = steps[L[0]]
     if "if" in s: bad2.append("%s/%s: loader step is conditional (if: %r)" % (rel, jid, s["if"]))
     if "continue-on-error" in s: bad2.append("%s/%s: loader step has continue-on-error" % (rel, jid))
-    extra = sorted(set((s.get("with") or {}).keys()) - inputs)
-    if extra: bad2.append("%s/%s: loader passes undeclared inputs %s" % (rel, jid, extra))
 out("RED" if bad2 else "OK", "A2-loader-first",
     "; ".join(bad2[:5]) if bad2 else "all %d root-planning jobs of the gated workflows load the predicate first, unconditionally" % n2)
 out("RED" if n2 < 10 else "OK", "A2-floor", "%d gated root-planning jobs checked" % n2)
@@ -381,6 +430,8 @@ want_env = {
     "CFAM_EVENT_NAME": "${{ github.event_name }}",
     "CFAM_WEB_HOST_KEY": "${{ github.event.inputs.web_host_key }}",
     "CFAM_DOPPLER_TOKEN_LEGACY": "${{ inputs.doppler-token-legacy }}",
+    "CFAM_LOAD_SOURCE": "${{ steps.load.outputs.source }}",
+    "CFAM_BROAD_TOKEN_PASSED": "${{ inputs.doppler-token-infra-privileged != '' }}",
 }
 run = str(last.get("run") or "")
 # Closed set: the run text must BE the reviewed command. A denylist of mask shapes is a bypass list
@@ -495,7 +546,10 @@ STEP_ENV = {
     "GH_REPO": "${{ github.repository }}",
     "DOPPLER_TOKEN": "${{ secrets.DOPPLER_TOKEN }}",
 }
-APPLY_OPT_ENV = {"CFAM_EXPECTED_IN_STATE_UPDATES": "${{ inputs.expected_in_state_updates }}"}
+APPLY_OPT_ENV = {
+    "CFAM_EXPECTED_IN_STATE_UPDATES": "${{ inputs.expected_in_state_updates }}",
+    "DOPPLER_TOKEN_WRITE": "${{ secrets.DOPPLER_TOKEN_WRITE }}",  # the tunnel apply's CI-SSH sync
+}
 WF_ENV_KEYS = {"TERRAFORM_VERSION", "TF_VAR_terraform_version", "INFRA_DIR"}
 JOB_SCRIPT = "apps/web-platform/infra/scripts/cf-account-migrate-job.sh"
 PRE_STEPS_S = 300
@@ -539,8 +593,27 @@ def repo_path(p):
     f = os.path.join(repo_root, p)
     return p if os.path.isfile(f) else None
 
-def plans_root(text, shell_text):
-    return bool(TF_INVOKE.search(shell_text)) and bool(ROOT_BARE.search(code_lines(text)))
+def plans_root(text, shell_text, raw_text=None):
+    if bool(TF_INVOKE.search(shell_text)) and bool(ROOT_BARE.search(code_lines(text))):
+        return True
+    # Broker-mediated terraform needs no ROOT_BARE pairing: doppler-read.sh tf|tfapply cds to
+    # the web-platform infra root BY CONSTRUCTION before exec'ing terraform with the caller's
+    # argv, so a mode-token-visible broker call is a root hit even though the script never names
+    # the root path. The broker path is quoted in practice (blanked in shell_text), so scan
+    # raw_text and admit the match only when the MODE TOKEN survives at the same offset in
+    # shell_text — quoted prose and comments blank it there and exclude themselves.
+    if raw_text is not None:
+        # offsets do NOT map between raw and normal text (heredoc bodies collapse to empty
+        # lines), but LINE layout is preserved and blanking is width-preserving within a line —
+        # so verify column-wise inside the match's own line. A match inside a heredoc body,
+        # quoted string or comment has its mode token blanked on the normal-text line.
+        raw_lines, nt_lines = raw_text.split("\n"), shell_text.split("\n")
+        for m in TF_BROKER.finditer(raw_text):
+            ln = raw_text[:m.start(1)].count("\n")
+            col = m.start(1) - (raw_text.rfind("\n", 0, m.start(1)) + 1)
+            if ln < len(nt_lines) and nt_lines[ln][col:col + len(m.group(1))] == m.group(1):
+                return True
+    return False
 
 bad6, n6, followed = [], 0, 0
 for ex in sorted(EXEMPT - PLAN_ONLY):
@@ -550,7 +623,8 @@ for ex in sorted(EXEMPT - PLAN_ONLY):
     runs = [str(st.get("run") or "") for j in ((doc.get("jobs") or {}).values()) if isinstance(j, dict)
             for st in (j.get("steps") or []) if isinstance(st, dict)]
     run_nt = "\n".join(normal_text(r) for r in runs)
-    if plans_root(texts[ex], run_nt):
+    run_raw = "\n".join(join_continuations(r) for r in runs)
+    if plans_root(texts[ex], run_nt, run_raw):
         bad6.append("%s (inline)" % ex)
     for r in runs:
         for m in BASH_CALL.finditer(join_continuations(r)):
@@ -562,7 +636,8 @@ for ex in sorted(EXEMPT - PLAN_ONLY):
             for sm in SOURCE_CALL.finditer(code_lines(st)):
                 sp = repo_path(sm.group(1))
                 if sp and sp != rp: parts.append((sp, open(os.path.join(repo_root, sp)).read()))
-            if plans_root("\n".join(x[1] for x in parts), "\n".join(normal_text(x[1]) for x in parts)):
+            if plans_root("\n".join(x[1] for x in parts), "\n".join(normal_text(x[1]) for x in parts),
+                          "\n".join(join_continuations(x[1]) for x in parts)):
                 bad6.append("%s via bash %s (+ sourced %s)" % (ex, rp, [x[0] for x in parts[1:]]))
 out("RED" if bad6 else "OK", "A6-exempt-no-root-planner",
     ("exempt workflows that plan the web-platform root: " + "; ".join(bad6[:5])) if bad6
@@ -593,6 +668,122 @@ for ex in sorted(EXEMPT):
         bad8.append("%s is workflow_call-only, so its name never reaches the predicate" % ex)
 out("RED" if bad8 else "OK", "A8-exempt-no-reusable-loader",
     ("; ".join(bad8[:5])) if bad8 else "no exempt workflow calls a reusable workflow or is workflow_call-only")
+
+# (12) #9294: the predicate skips a load that ran only the deploy-channel arm. So every loader call
+# is classified, the narrow ones are a reviewed set, and a narrow job holds no other credential.
+NARROW_WANT = sorted([
+    ("canary-status.yml", "read-canary-status"), ("cutover-inngest.yml", "cutover"),
+    ("deploy-inngest-image.yml", "deploy"), ("inngest-key-rotate.yml", "redeploy"),
+    ("inngest-link-flip.yml", "flip"), ("key-rotate.yml", "redeploy"),
+    ("restart-inngest-server.yml", "restart"),
+    ("scheduled-followthrough-sweeper.yml", "sweep-deploy-channel"),
+    ("scheduled-inngest-health.yml", "probe"),
+    ("web-platform-release.yml", "deploy"), ("web-platform-release.yml", "verify-peer-deploy"),
+])
+NARROW_SECRETS = {
+    "DOPPLER_TOKEN_DEPLOY_CHANNEL", "GITHUB_TOKEN", "RESEND_API_KEY", "SUPABASE_ACCESS_TOKEN",
+    "BETTERSTACK_QUERY_HOST", "BETTERSTACK_QUERY_USERNAME", "BETTERSTACK_QUERY_PASSWORD",
+    "SENTRY_INGEST_DOMAIN", "SENTRY_PROJECT_ID", "SENTRY_PUBLIC_KEY",
+}
+# The whole step envelope: an `if`, `continue-on-error` or `env` here would let the job run on past
+# the gate, or blank a name for the gate only.
+NARROW_STEP_KEYS = {"name", "id", "uses", "with", "timeout-minutes"}
+# Quote-aware, as the Actions reader is: a }} inside a 'literal' does not end the expression (a
+# doubled quote is two adjacent literals). secret_problems counts openings, so one that the pattern
+# cannot read is RED.
+EXPR = re.compile(r"\$\{\{((?:'[^']*'|[^'])*?)\}\}", re.S)
+SECRET_TOKEN = re.compile(r"(?<![A-Za-z0-9_-])secrets(?![A-Za-z0-9_-])", re.I)
+SECRET_REF = re.compile(r"secrets\.([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_.-])")
+CHANNEL_TOKEN = "DOPPLER_TOKEN_DEPLOY_CHANNEL"
+def strings(x):
+    if isinstance(x, dict):
+        for k, v in x.items():
+            yield from strings(k); yield from strings(v)
+    elif isinstance(x, list):
+        for v in x: yield from strings(v)
+    elif isinstance(x, str):
+        yield x
+    elif x is not None and not isinstance(x, (bool, int, float)):
+        # A tagged collection (!!set, !!pairs, !!omap) or !!binary hides its values from this walk, and
+        # the runner ignores the tag: fail closed as an unreadable expression and an extra token mention.
+        yield "${{ unreadable YAML value, " + CHANNEL_TOKEN
+def secret_problems(x):
+    for t in strings(x):
+        found = EXPR.findall(t)
+        if t.count("${{") != len(found):
+            yield "an expression check (12) cannot read (close every ${{ outside a string literal): " + t.strip()[:80]
+        for e in found:
+            for m in SECRET_TOKEN.finditer(e):
+                r = SECRET_REF.match(e, m.start())
+                if not r or r.group(1) not in NARROW_SECRETS:
+                    yield "secret reference outside NARROW_SECRETS (add only a name that cannot read Doppler, R2, AWS or Terraform state): " + e.strip()[:80]
+calls, narrow, unclassified, bad12, narrow_jobs, token_bad = 0, [], [], [], 0, []
+# Every workflow, parsed: the text filter that fills `docs` cannot see an escaped spelling. A file that
+# does not parse is read as one string.
+def parsed(rel):
+    if rel in docs: return docs[rel][0] or {}
+    try: return yaml.load(texts[rel], Loader=Loader) or {}
+    except yaml.YAMLError: return texts[rel]
+for rel in sorted(texts):
+    doc = parsed(rel)
+    jobs = doc.get("jobs") if isinstance(doc, dict) else None
+    here = 0
+    for jid, job in (jobs or {}).items() if isinstance(jobs, dict) else []:
+        steps = (job.get("steps") or []) if isinstance(job, dict) else []
+        kinds = [classify(s) for s in steps]
+        calls += sum(k is not None for k in kinds)
+        here += kinds.count("narrow")
+        narrow += [(rel, jid)] * kinds.count("narrow")
+        if rel in EXEMPT: continue
+        unclassified += ["%s/%s step %d" % (rel, jid, i) for i, k in enumerate(kinds) if k == "unclassified"]
+        if "narrow" not in kinds: continue
+        narrow_jobs += 1
+        where = "%s/%s: " % (rel, jid)
+        before = steps[:kinds.index("narrow")]
+        if any(not isinstance(s, dict) or "run" in s or not str(s.get("uses", "")).startswith("actions/checkout@") for s in before):
+            bad12.append(where + "a step other than checkout runs before the narrow load")
+        for s, k in zip(steps, kinds):
+            if k == "narrow" and set(s) - NARROW_STEP_KEYS:
+                bad12.append(where + "the narrow load step has keys outside NARROW_STEP_KEYS (an if, env or continue-on-error there would hide the gate): %s" % sorted(set(s) - NARROW_STEP_KEYS))
+        runs = [str(s.get("run") or "") for s in steps if isinstance(s, dict)]
+        if TF_INVOKE.search("\n".join(normal_text(r) for r in runs)) or any(h[0] == jid for h in analyzed.get(rel, [])):
+            bad12.append(where + "runs an inline terraform command")
+        trig = doc.get("on", doc.get(True))
+        if "workflow_call" in (trig if isinstance(trig, (dict, list)) else [trig]):
+            bad12.append(where + "the workflow is callable (workflow_call can remap a secret name)")
+        for e in secret_problems([job, doc.get("env")]):
+            bad12.append(where + e)
+    # The deploy-channel token may be named only as a narrow step's input: without the token there is no
+    # narrow load, whatever path the loader is called by.
+    got = sum(s.upper().count(CHANNEL_TOKEN) for s in strings(doc))
+    if got != here: token_bad.append("%s: %d mentions, %d narrow loads" % (rel, got, here))
+for d, _, fs in os.walk(os.path.join(repo_root, ".github")):
+    reld = os.path.relpath(d, repo_root)
+    if reld == ".github/actions/infra-credentials": continue
+    for n in sorted(fs):
+        if reld == ".github/workflows" and n.endswith((".yml", ".yaml")) and not n.startswith("."): continue
+        if not os.path.isfile(os.path.join(d, n)): continue
+        with open(os.path.join(d, n), errors="replace") as fh:
+            if CHANNEL_TOKEN in fh.read().upper(): token_bad.append("%s/%s: mentioned outside a workflow" % (reld, n))
+for f in sorted(glob.glob(os.path.join(repo_root, ".github/actions/*/action.y*ml"))):
+    comp = yaml.load(open(f).read(), Loader=Loader) or {}
+    for i, s in enumerate(((comp.get("runs") or {}).get("steps")) or []):
+        if classify(s): unclassified.append("%s step %d (a composite action calls the loader)" % (os.path.relpath(f, repo_root), i))
+out("RED" if unclassified else "OK", "A12-classify",
+    ("loader calls that are neither broad (doppler-project absent, empty or soleur-infra-privileged, declared inputs only) nor exactly the two narrow inputs: " + "; ".join(unclassified[:5])) if unclassified
+    else "every loader call outside the exempt workflows is broad or narrow")
+out("RED" if token_bad else "OK", "A12-token", ("%s outside a narrow load step: " % CHANNEL_TOKEN + "; ".join(token_bad[:5])) if token_bad
+    else "the deploy-channel token appears only as a narrow load's input")
+narrow.sort()
+extra = [p for p in sorted(set(narrow)) if narrow.count(p) > NARROW_WANT.count(p)]
+missing = [p for p in sorted(set(NARROW_WANT)) if NARROW_WANT.count(p) > narrow.count(p)]
+out("RED" if narrow != NARROW_WANT else "OK", "A12-narrow-set",
+    ("extra=%s missing=%s: edit NARROW_WANT, and the 11 in A11-narrow-count, only after checking the job needs no Terraform state" % (extra, missing))
+    if narrow != NARROW_WANT else "the %d narrow calls are the reviewed rows" % len(narrow))
+out("RED" if bad12 else "OK", "A12-narrow-jobs", "; ".join(bad12[:5]) if bad12
+    else "%d narrow jobs run no inline terraform and reference only the closed secret list" % narrow_jobs)
+out("RED" if narrow_jobs < 10 else "OK", "A12-floor", "%d narrow jobs checked (floor 10: lower it only with a reviewed removal)" % narrow_jobs)
+out("RED" if calls < 61 else "OK", "A12-total", "%d loader calls read (floor 61: lower it only with a reviewed removal)" % calls)
 PY
 
 EXEMPT_WF="$(bash -c 'source "$1"; printf "%s " "${CFAM_EXEMPT_WORKFLOWS[@]}"' _ "$SCRIPT")"
@@ -630,7 +821,7 @@ while IFS= read -r line; do
     *) no "analyzer emitted an unexpected line: $line" ;;
   esac
 done < "$REAL_OUT"
-for id in A1-unresolvable A1-unknown-planner A1-exempt-callers A1-plan-only-subset A1-floor A2-loader-first A2-floor A2-action-step A3-exempt-jobs A4-migrate A5-no-token A6-exempt-no-root-planner A6-floor A8-exempt-no-reusable-loader; do
+for id in A1-unresolvable A1-unknown-planner A1-exempt-callers A1-plan-only-subset A1-floor A2-loader-first A2-floor A2-action-step A3-exempt-jobs A4-migrate A5-no-token A6-exempt-no-root-planner A6-floor A8-exempt-no-reusable-loader A12-classify A12-token A12-narrow-set A12-narrow-jobs A12-floor A12-total; do
   grep -q "^OK $id " "$REAL_OUT" || grep -q "^RED $id " "$REAL_OUT" || no "check $id never ran"
 done
 
@@ -696,6 +887,206 @@ else
   no "scanner: real.yml's three command forms were not derived ($(grep A1-unknown <<<"$SCAN_OUT"))"
 fi
 
+for id in A12-narrow-set A12-floor A12-total; do
+  if grep -q "^RED $id " <<<"$SCAN_OUT"; then ok "MUT a tree without the narrow callers: $id RED"; else no "MUT a tree without the narrow callers: $id stayed green or never ran"; fi
+done
+
+# ── (11) the caller drive ──────────────────────────────────────────────────────────────────
+DRIVER="$WORK/drive.py"
+cat > "$DRIVER" <<'PY'
+"""Drives every loader call's parsed inputs through the action. OK/RED lines; anything it cannot
+render is FATAL (a non-zero exit, which drive() turns into one CRASH line)."""
+import glob, json, os, re, shutil, subprocess, sys
+import yaml
+Loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+wfdir, action_path, repo, work, exempt_s = sys.argv[1:6]
+EXEMPT = set(exempt_s.split())
+TOKEN = "fixture-deploy-channel-token"
+NARROW_KEYS = {"doppler-project", "doppler-token-deploy-channel"}
+def out(kind, cid, msg): print("%s %s %s" % (kind, cid, msg))
+def fatal(msg): sys.exit("[FATAL] " + msg)
+EXPR = re.compile(r"\$\{\{\s*(.*?)\s*\}\}", re.S)
+
+action = yaml.load(open(action_path).read(), Loader=Loader)
+steps = action["runs"]["steps"]
+# The reviewed shape. This drive runs the load and gate bodies itself, so an `if:`, another shell or
+# an extra step in the action would change a real run and not this one. The install body is not read.
+if not (len(steps) == 3 and set(steps[0]) == {"name", "shell", "env", "run"} and steps[1].get("id") == "load" and set(steps[1]) == {"name", "id", "shell", "env", "run"}
+        and set(steps[2]) == {"name", "shell", "env", "run"} and steps[1]["shell"] == steps[2]["shell"] == "bash"):
+    fatal("action.yml is not the reviewed install, load, gate shape: review the change, then update this check")
+load, gate = steps[1], steps[2]
+DEFAULTS = {k: str((v or {}).get("default", "")) for k, v in action["inputs"].items()}
+
+def scalar(v): return {True: "true", False: "false", None: ""}.get(v, str(v)) if isinstance(v, (bool, type(None))) else str(v)
+def caller_value(v):
+    """A caller-side with/env value: our token, synthetic secrets, empty vars, anything else non-empty."""
+    def sub(m):
+        e = m.group(1)
+        if e == "secrets.DOPPLER_TOKEN_DEPLOY_CHANNEL": return TOKEN
+        if re.fullmatch(r"secrets\.[A-Za-z_][A-Za-z0-9_]*", e): return "synthetic-" + e[8:].lower()
+        if re.fullmatch(r"vars\.[A-Za-z_][A-Za-z0-9_]*", e): return ""
+        return "expression-value"
+    return EXPR.sub(sub, scalar(v))
+def action_env(env, w, ctx):
+    """The action's own env map, over exactly the forms it uses today."""
+    inp = dict(DEFAULTS); inp.update(w)
+    res = {}
+    for k, v in (env or {}).items():
+        v = scalar(v)
+        m = EXPR.fullmatch(v)
+        if not m:
+            if "${{" in v: fatal("env %s: unrendered expression %r" % (k, v))
+            res[k] = v; continue
+        e = m.group(1)
+        mi = re.fullmatch(r"inputs\.([a-z-]+)( != '')?", e)
+        if mi and mi.group(1) in inp:
+            res[k] = scalar(inp[mi.group(1)] != "") if mi.group(2) else inp[mi.group(1)]
+        elif e in ctx: res[k] = ctx[e]
+        else: fatal("action.yml env %s: unknown expression form %r; add the form to action_env()" % (k, e))
+    return res
+
+# ── a mirrored tree (links) so GITHUB_ACTION_PATH/../../.. is a repo root, and the stubs ──
+tree, bind = os.path.join(work, "tree"), os.path.join(work, "bin")
+apath = os.path.join(tree, ".github/actions/infra-credentials")
+os.makedirs(apath); os.makedirs(bind)
+for d in ("apps", "tests"): os.symlink(os.path.join(repo, d), os.path.join(tree, d))
+calls_log, payload = os.path.join(work, "calls"), os.path.join(work, "payload.json")
+def stub(name, body):
+    p = os.path.join(bind, name)
+    with open(p, "w") as fh: fh.write("#!/bin/bash\nset -u\n" + body)
+    os.chmod(p, 0o755)
+stub("doppler", """printf 'doppler %%s\\n' "$*" >> '%s'
+[[ "$*" == "secrets download --no-file --format json -p soleur-deploy-channel -c prd" ]] || exit 64
+[[ "${DOPPLER_TOKEN:-}" == '%s' ]] || exit 64
+cat '%s'
+""" % (calls_log, TOKEN, payload))
+stub("aws", "printf 'aws %%s\\n' \"$*\" >> '%s'\nexit 1\n" % calls_log)
+PATH = ":".join([bind, os.path.dirname(shutil.which("jq") or fatal("need jq")), "/usr/bin", "/bin"])
+
+def parse_kv(path):
+    res, lines, i = {}, open(path).read().split("\n"), 0
+    while i < len(lines):
+        m = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)<<(.+)", lines[i])
+        if m:
+            j = lines.index(m.group(2), i + 1)
+            res[m.group(1)] = "\n".join(lines[i + 1:j]); i = j + 1; continue
+        if "=" in lines[i]:
+            k, v = lines[i].split("=", 1); res[k] = v
+        i += 1
+    return res
+def bash(body, env, n):
+    f = os.path.join(work, n + ".sh")
+    with open(f, "w") as fh: fh.write(body)
+    r = subprocess.run(["/bin/bash", "--noprofile", "--norc", "-eo", "pipefail", f], env=env,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60, cwd=tree)
+    return r.returncode, r.stdout
+
+PAYLOAD = {"FIXTURE_CHANNEL_KEY": "fixture-channel-value"}
+def context(rel, jid, source):
+    return {"github.workflow_ref": "o/r/.github/workflows/%s@refs/heads/main" % rel, "github.job": jid,
+            "github.event_name": "workflow_dispatch", "github.event.inputs.web_host_key": "",
+            "steps.load.outputs.source": source}
+def base_env(job_env):
+    e = dict(job_env)
+    e.update(PATH=PATH, HOME=work, TMPDIR=work, RUNNER_TEMP=work, GITHUB_ACTION_PATH=apath,
+             GITHUB_STEP_SUMMARY=os.devnull)
+    return e
+def drive(rel, jid, w, job_env, data=PAYLOAD):
+    """Load then gate. -> (load_rc, gate_rc, gate_out, aws_called, payload_arrived)"""
+    with open(payload, "w") as fh: json.dump(data, fh)
+    gh_env, gh_out = os.path.join(work, "gh_env"), os.path.join(work, "gh_out")
+    for p in (gh_env, gh_out, calls_log): open(p, "w").close()
+    env = base_env(job_env)
+    env.update(action_env(load["env"], w, context(rel, jid, "")), GITHUB_ENV=gh_env, GITHUB_OUTPUT=gh_out)
+    lrc, lout = bash(load["run"], env, "load")
+    if lrc != 0: return lrc, None, lout, False, False
+    exported, source = parse_kv(gh_env), parse_kv(gh_out).get("source", "")
+    env = base_env(job_env); env.update(exported)
+    env.update(action_env(gate["env"], w, context(rel, jid, source)))
+    grc, gout = bash(gate["run"], env, "gate")
+    aws = any(l.startswith("aws ") for l in open(calls_log).read().splitlines())
+    return lrc, grc, gout, aws, all(exported.get(k) == v for k, v in data.items())
+def decide(env):
+    r = subprocess.run(["/bin/bash", "-c", 'source "$1"; cfam_scope', "_",
+                        os.path.join(repo, "apps/web-platform/infra/scripts/cf-account-migration-complete.sh")],
+                       env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=60)
+    return r.stdout.strip()
+
+narrow, others = [], []
+for f in sorted(glob.glob(os.path.join(wfdir, "*.yml")) + glob.glob(os.path.join(wfdir, "*.yaml"))):
+    t = open(f).read()
+    if "infra-credentials" not in t: continue
+    doc, rel = yaml.load(t, Loader=Loader) or {}, os.path.basename(f)
+    for jid, job in (doc.get("jobs") or {}).items():
+        for i, s in enumerate(job.get("steps") or []):
+            if "infra-credentials" not in str(s.get("uses") or ""): continue
+            je = {}
+            for src in (doc.get("env"), job.get("env"), s.get("env")):
+                je.update({k: caller_value(v) for k, v in (src or {}).items()})
+            w = {k: caller_value(v) for k, v in (s.get("with") or {}).items()}
+            (narrow if set(w) == NARROW_KEYS else others).append((rel, jid, i, w, je))
+for rel, jid, i, w, je in narrow:
+    lrc, grc, gout, aws, arrived = drive(rel, jid, w, je)
+    want = "scope=exempt-workflow" if rel in EXEMPT else "scope=exempt-load name=deploy-channel"
+    good = lrc == 0 and grc == 0 and not aws and arrived and want in gout
+    out("OK" if good else "RED", "A11-narrow-call", "%s/%s step %d: load rc=%s gate rc=%s aws=%s payload=%s %s" % (
+        rel, jid, i, lrc, grc, aws, arrived, (gout or "").strip().splitlines()[:2]))
+out("OK" if len(narrow) == 11 else "RED", "A11-narrow-count", "%d narrow calls driven (this count and NARROW_WANT both say 11)" % len(narrow))
+bad = []
+for rel, jid, i, w, je in others:
+    env = base_env(je); env.update(action_env(gate["env"], w, context(rel, jid, "tier_b_deploy_channel")))
+    got = decide(env)
+    ref = decide({k: v for k, v in env.items() if k not in ("CFAM_LOAD_SOURCE", "CFAM_BROAD_TOKEN_PASSED")})
+    if not got or got.startswith("exempt-load") or got != ref: bad.append("%s/%s step %d: %r vs %r" % (rel, jid, i, got, ref))
+out("RED" if bad or len(others) < 40 else "OK", "A11-other-calls", "; ".join(bad[:5]) if bad
+    else "only %d other calls read (floor 40)" % len(others) if len(others) < 40
+    else "%d other calls keep their decision with the source forced to the narrow value" % len(others))
+base = {"doppler-project": "soleur-deploy-channel", "doppler-token-deploy-channel": TOKEN}
+for label, extra, data in (
+        ("CFAM_BROAD_TOKEN_PASSED", {"doppler-token-infra-privileged": "synthetic-broad"}, PAYLOAD),
+        ("CFAM_DOPPLER_TOKEN_LEGACY", {"doppler-token-legacy": "synthetic-legacy"}, PAYLOAD),
+        ("TF_STATE_AWS_ACCESS_KEY_ID", {}, dict(PAYLOAD, TF_STATE_AWS_ACCESS_KEY_ID="synthetic-id"))):
+    lrc, grc, gout, aws, _ = drive("canary-status.yml", "read-canary-status", dict(base, **extra), {}, data)
+    good = lrc == 0 and grc == 2 and not aws and "scope=gated mode=full job=read-canary-status narrow_refused=%s\n" % label in (gout or "")
+    out("OK" if good else "RED", "A11-gated-narrow", "a narrow load refused for %s: load rc=%s gate rc=%s" % (label, lrc, grc))
+lrc, grc, *_ = drive("canary-status.yml", "read-canary-status", dict(base, **{"doppler-token-deploy-channel": "wrong"}), {})
+out("OK" if lrc != 0 and grc is None else "RED", "A11-stub-authenticates", "a wrong deploy-channel token fails the load (rc=%s)" % lrc)
+PY
+drive() { # <name> <action>: driver lines; a crash is one CRASH line (never read as a verdict)
+  local o rc=0
+  mkdir -p "$WORK/drive.$1"
+  o="$(python3 "$DRIVER" "$WFDIR" "$2" "$REPO" "$WORK/drive.$1" "$EXEMPT_WF" 2>&1)" || rc=$?
+  if (( rc != 0 )); then printf 'CRASH rc=%s: %s\n' "$rc" "${o//$'\n'/ | }"; else printf '%s\n' "$o"; fi
+}
+DRIVE_OUT="$WORK/drive.out"
+drive real "$ACTION" > "$DRIVE_OUT"
+while IFS= read -r line; do
+  kind="${line%% *}"; rest="${line#* }"
+  case "$kind" in
+    OK) ok "$rest" ;;
+    RED) no "$rest" ;;
+    *) no "caller drive emitted an unexpected line: $line" ;;
+  esac
+done < "$DRIVE_OUT"
+for id in A11-narrow-call A11-narrow-count A11-other-calls A11-gated-narrow A11-stub-authenticates; do
+  grep -qE "^(OK|RED) $id " "$DRIVE_OUT" || no "check $id never ran"
+done
+# drive_row <label> <sed-expr> <expected line regex>: a mutated action through the drive.
+drive_row() {
+  local n; n="$(printf '%s' "$1" | tr -c 'A-Za-z0-9' '_')"
+  sed -E "$2" "$ACTION" > "$WORK/drive-$n.yml"
+  if cmp -s "$ACTION" "$WORK/drive-$n.yml"; then no "MUT $1: did not land"
+  elif grep -qE "$3" <<<"$(drive "$n" "$WORK/drive-$n.yml")"; then ok "MUT $1: caught by the caller drive"
+  else no "MUT $1: the caller drive stayed green"; fi
+}
+# An expression the driver cannot render is FATAL, never an empty string that reads as benign.
+drive_row "an unknown action expression" 's#^        CFAM_JOB: .*$#&\n        CFAM_EXTRA: ${{ github.actor }}#' '^CRASH .*unknown expression form'
+drive_row "another shell on the action's load step" '/^      id: load$/,/shell: /s#shell: bash#shell: sh#' '^CRASH .*not the reviewed install, load, gate shape'
+drive_row "a condition on the action's install step" '0,/^      shell: bash$/s##      if: false\n&#' '^CRASH .*not the reviewed install, load, gate shape'
+drive_row "an if on the action's load step" 's#^      id: load$#&\n      if: ${{ inputs.doppler-project == '"''"' }}#' '^CRASH .*not the reviewed install, load, gate shape'
+drive_row "the source binding is blanked" 's#CFAM_LOAD_SOURCE: .*#CFAM_LOAD_SOURCE: ""#' '^RED A11-narrow-call '
+drive_row "the broad flag is a literal false" 's#CFAM_BROAD_TOKEN_PASSED: .*#CFAM_BROAD_TOKEN_PASSED: "false"#' '^RED A11-gated-narrow '
+
 # ── mutation rows ──────────────────────────────────────────────────────────────────────────
 # mirror <name>: a workflows dir of symlinks to the real files, so one file can be replaced.
 mirror() {
@@ -736,6 +1127,41 @@ mut_row "predicate piped into cat (S3)"             A2-action-step      "" 's#^(
 mut_row "the migrate workflow is emptied"           A4-migrate          cf-account-migrate.yml '1,$d'
 mut_row "predicate env interpolates the raw input"  A2-action-step      "" 's#CFAM_WEB_HOST_KEY: \$\{\{ github\.event\.inputs\.web_host_key \}\}#CFAM_WEB_HOST_KEY: ${{ inputs.web_host_key }}#' action
 mut_row "predicate step dropped"                    A2-action-step      "" '/^    - name: Cloudflare account migration in-progress gate/,$d' action
+
+# #9294: the narrow load, on canary-status.yml, the smallest narrow caller.
+mut_row "the predicate reads the source from an input" A2-action-step    "" 's#CFAM_LOAD_SOURCE: .*#CFAM_LOAD_SOURCE: ${{ inputs.doppler-project }}#' action
+mut_row "the broad-token binding is dropped"         A2-action-step      "" '/CFAM_BROAD_TOKEN_PASSED:/d' action
+mut_row "a root planner's load becomes narrow"       A2-loader-first     cf-lb-overlay.yml      's#doppler-token-infra-privileged: .*#doppler-project: soleur-deploy-channel#; s#doppler-token-legacy: .*#doppler-token-deploy-channel: ${{ secrets.DOPPLER_TOKEN_DEPLOY_CHANNEL }}#'
+mut_row "a narrow project becomes an expression"     A12-classify         canary-status.yml      's#doppler-project: soleur-deploy-channel#doppler-project: ${{ inputs.p }}#'
+mut_row "both narrow inputs are spelled in another case" A12-classify   canary-status.yml      's#doppler-project: soleur-deploy-channel#Doppler-Project: soleur-deploy-channel#; s#doppler-token-deploy-channel:#Doppler-Token-Deploy-Channel:#'
+mut_row "the loader path gains a trailing slash"     A12-classify         canary-status.yml      's#uses: \./\.github/actions/infra-credentials$#&/#'
+mut_row "a job env aliases the deploy-channel token" A12-token            canary-status.yml      's#^  read-canary-status:$#&\n    env: {X: "${{ secrets.doppler_token_deploy_channel }}"}#'
+mut_row "an escaped loader call in a workflow without one" A12-narrow-set auto-label-security.yml 's#^jobs:$#jobs:\n  smuggle:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: "./.github/actions/infra\\x2dcredentials"\n        with: {doppler-project: soleur-deploy-channel, doppler-token-deploy-channel: "${{ secrets.\\x44OPPLER_TOKEN_DEPLOY_CHANNEL }}"}#'
+mut_row "a tagged collection hides a job env"        A12-narrow-jobs      canary-status.yml      's#^  read-canary-status:$#&\n    env: !!set {X: "${{ secrets.DOPPLER_TOKEN }}"}#'
+mut_row "a tagged step hides a narrow call"          A12-token            auto-label-security.yml 's#^jobs:$#jobs:\n  smuggle:\n    runs-on: ubuntu-latest\n    steps:\n      - !!set {uses: ./.github/actions/infra-credentials, with: {doppler-project: soleur-deploy-channel}}#'
+mut_row "a workflow without a loader names the token" A12-token           auto-label-security.yml 's#^jobs:$#env: {X: "${{ secrets.doppler_token_deploy_channel }}"}\njobs:#'
+mut_row "a narrow call gains the legacy token"       A12-classify         canary-status.yml      's#^( +)doppler-project: soleur-deploy-channel#&\n\1doppler-token-legacy: x#'
+mut_row "a narrow job env gains a Doppler token"     A12-narrow-jobs      canary-status.yml      's#^  read-canary-status:$#&\n    env: {X: "${{ secrets.DOPPLER_TOKEN }}"}#'
+mut_row "the workflow env serializes every secret"   A12-narrow-jobs      canary-status.yml      's#^jobs:$#env: {X: "${{ toJSON(secrets) }}"}\njobs:#'
+mut_row "the workflow env indexes a secret"          A12-narrow-jobs      canary-status.yml      "s#^jobs:\$#env: {X: \"\${{ secrets['DOPPLER_TOKEN'] }}\"}\njobs:#"
+mut_row "a }} literal hides a secret"                A12-narrow-jobs      canary-status.yml      "s#^  read-canary-status:\$#&\n    env: {X: \"\${{ format('{{0}}{0}', secrets.DOPPLER_TOKEN) }}\"}#"
+mut_row "an unterminated literal hides a secret"     A12-narrow-jobs      canary-status.yml      "s#^  read-canary-status:\$#&\n    env: {X: \"\${{ 'a || secrets.DOPPLER_TOKEN }}\"}#"
+mut_row "a step after the load binds a secret"       A12-narrow-jobs      canary-status.yml      's#^      - name: Read /hooks/deploy-status .*$#&\n        env: {X: "${{ secrets.DOPPLER_TOKEN }}"}#'
+mut_row "the narrow load step gets continue-on-error" A12-narrow-jobs     canary-status.yml      's#^( +)uses: \./\.github/actions/infra-credentials$#&\n\1continue-on-error: true#'
+mut_row "the narrow load step blanks a name"         A12-narrow-jobs      canary-status.yml      's#^( +)uses: \./\.github/actions/infra-credentials$#&\n\1env: {TF_STATE_AWS_ACCESS_KEY_ID: ""}#'
+mut_row "the narrow load step becomes conditional"   A12-narrow-jobs      canary-status.yml      's#^( +)uses: \./\.github/actions/infra-credentials$#&\n\1if: ${{ github.actor }}#'
+mut_row "a narrow job runs terraform destroy"        A12-narrow-jobs      canary-status.yml      '$a\      - run: terraform destroy'
+mut_row "another action precedes the narrow load"    A12-narrow-jobs      canary-status.yml      's#^( +)- name: Load deploy-channel credentials$#\1- uses: actions/cache@v4\n&#'
+mut_row "a step precedes the narrow load"            A12-narrow-jobs     canary-status.yml      's#^( +)- name: Load deploy-channel credentials$#\1- run: echo X=1 >> "$GITHUB_ENV"\n&#'
+mut_row "a narrow workflow becomes callable"         A12-narrow-jobs      canary-status.yml      's#^on:$#on:\n  workflow_call:#'
+mut_row "a second narrow call in a reviewed job"     A12-narrow-set       canary-status.yml      's#^( +)- name: Read /hooks/deploy-status .*$#\1- uses: ./.github/actions/infra-credentials\n\1  with: {doppler-project: soleur-deploy-channel, doppler-token-deploy-channel: "${{ secrets.DOPPLER_TOKEN_DEPLOY_CHANNEL }}"}\n&#'
+mut_row "a second narrow job is appended"            A12-narrow-set       canary-status.yml      's#^jobs:$#jobs:\n  smuggle:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: "./.github/actions/infra-credentials"\n        with: {doppler-project: soleur-deploy-channel, doppler-token-deploy-channel: "${{ secrets.DOPPLER_TOKEN_DEPLOY_CHANNEL }}"}#'
+
+# The .github walk reads the repo root, which no row above replaces.
+mkdir -p "$WORK/walk/.github/actions/w"
+printf 'echo "$doppler_token_deploy_channel"\n' > "$WORK/walk/.github/actions/w/x.sh"
+o="$(run_analyzer "$WFDIR" "$ACTION" "$EXEMPT_WF" "$PLAN_ONLY" "$EXEMPT_LIST" "$WORK/walk")"
+if grep -q "^RED A12-token .*actions/w/x.sh: mentioned outside a workflow" <<<"$o"; then ok "MUT a file beside the workflows names the token: A12-token RED"; else no "MUT a file beside the workflows names the token: stayed green ($(grep -m1 -E ' A12-token |^CRASH' <<<"$o"))"; fi
 
 # Script-list mutations: the lists come from the script, so drive the analyzer with mutated lists.
 o="$(analyze "$WFDIR" "$ACTION" "$EXEMPT_WF key-rotate.yml" "$EXEMPT_LIST")"
@@ -1173,7 +1599,8 @@ if (( PASS + FAIL != CASES )); then
   printf 'CONSERVATION FAILED: PASS(%s)+FAIL(%s) != CASES(%s)\n' "$PASS" "$FAIL" "$CASES" >&2
   exit 1
 fi
-MIN_ASSERTIONS=110
+# 170 rows ran when measured (2026-12-01).
+MIN_ASSERTIONS=170
 TOTAL=$((PASS + FAIL))
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s assertions ran, floor is %s\n' "$TOTAL" "$MIN_ASSERTIONS" >&2
