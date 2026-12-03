@@ -93,6 +93,8 @@ const nextConfig: NextConfig = {
     "ws",
     "pino",
     "pino-pretty",
+    "@huggingface/transformers",
+    "onnxruntime-node",
   ],
   experimental: {
     // SECURITY: restrict Server Action origins for defense-in-depth
