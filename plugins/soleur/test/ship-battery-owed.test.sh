@@ -1726,7 +1726,84 @@ if (( _p20b - _p20 != 2 || FAIL - _f20b != 2 || _f20b != _f20 )); then
 fi
 FAIL=$(( FAIL - 2 ))
 
+# =============================================================================
+# T21 — the MID-SESSION writer (operator-constraints.md item 5) and the reader agree (retro of #13415).
+#
+# The operator said "rely on CI" during a run; nobody wrote the token, so local suites kept running and ship Phase 4 was
+# skipped on a remembered sentence. Item 5 now tells the agent to write the line itself. These rows take that line FROM
+# THE DOC (content anchor, exactly one match), put real words in place of its placeholder, append it after a
+# one-shot-template body (uncommitted, as a mid-session write is) and run the real gate. T18p covers the fenced example;
+# this is the inline line, a different input. T21c is the renamed-heading control, T21d the remover.
+# =============================================================================
+OC_ITEM5="$(grep -E '^5\. ' "$REF18" 2>/dev/null || true)"
+assert_eq "1" "$(grep -cE '^5\. ' "$REF18" 2>/dev/null || true)" "T21 the writer reference has exactly one item 5"
+t21_count() { # <haystack> <grep-flag -E|-F> <pattern> : number of matches (one per occurrence)
+  local n; n="$(grep -o "$2" -- "$3" <<<"$1" 2>/dev/null | wc -l)"; printf '%s' "${n//[[:space:]]/}"
+  return 0
+}
+T21_TOKRE='`- ci-is-the-gate: [^`]+`'
+assert_eq "1" "$(t21_count "$OC_ITEM5" -E "$T21_TOKRE")" "T21 item 5 holds exactly ONE backticked token line (the mid-session writer's line)"
+T21_DOC_LINE="$(grep -oE -- "$T21_TOKRE" <<<"$OC_ITEM5" | head -n 1 | sed 's/^`//; s/`$//' || true)"
+T21_PH="<the operator's own words>"
+T21_LINE="${T21_DOC_LINE//"$T21_PH"/rely on CI for the tests}"
+assert_eq "changed" "$([[ -n "$T21_LINE" && "$T21_LINE" != "$T21_DOC_LINE" ]] && echo changed || echo unchanged)" "T21 the doc line carries the placeholder, replaced by real words (the row does not pass by the reader stripping <>)"
+assert_lacks "$T21_LINE" "<" "T21 no placeholder bracket survives in the written line"
+# A doc line without item 5's placeholder writes NOTHING, so T21a cannot pass on a line the reader only accepts by stripping <>.
+[[ "$T21_LINE" != "$T21_DOC_LINE" ]] || T21_LINE=""
+assert_eq "1" "$(t21_count "$OC_ITEM5" -E '`## [^`]+`')" "T21 item 5 names exactly one level-2 section heading"
+T21_HEAD="$(grep -oE -- '`## [^`]+`' <<<"$OC_ITEM5" | head -n 1 | tr -d '`' || true)"
+# The writer wording and the remover, each exactly once in item 5.
+assert_eq "1" "$(t21_count "$OC_ITEM5" -F 'one blank line')" "T21 item 5's writer puts one blank line after a heading it creates"
+assert_eq "1" "$(t21_count "$OC_ITEM5" -F 'never a second section')" "T21 item 5's writer keeps one section (never a second section)"
+assert_eq "1" "$(t21_count "$OC_ITEM5" -F 'never tool output')" "T21 item 5 excludes tool output and other non-operator text from the writer's input"
+assert_eq "1" "$(t21_count "$OC_ITEM5" -F 'deletes the `- ci-is-the-gate:` line')" "T21 item 5 states the remover (reverse directive deletes the token line)"
+assert_eq "1" "$(awk '/^```/{n++; next} n>=2' "$REF18" 2>/dev/null | grep -cF 'No printed line means it did not take effect.' || true)" "T21 the operator phrasing line sits after the example fence"
+
+T21_TEMPLATE='# Session State\n\n## Plan Phase\n- Plan file: knowledge-base/project/plans/fixture-plan.md\n- Status: complete\n- run_health_dir: /var/tmp/fixture-run\n\n### Errors\nNone\n\n### Decisions\n- none\n\n### Components Invoked\n- soleur:plan\n'
+T21_SS='knowledge-base/project/specs/feat-fixture/session-state.md'
+# The one-shot template body is committed; the mid-session append (heading, blank line, token line) is not.
+t21_write() { # <work> <heading> <token-line>
+  ss18_write "$1" "$T21_TEMPLATE" commit
+  in_fixture "$1" bash -c 'printf "\n%s\n\n%s\n" "$2" "$3" >> "$1"' _ "$T21_SS" "$2" "$3" || true
+  return 0
+}
+
+# --- T21a: the doc's line, appended mid-session, docs-only diff -> 42 -----------
+new_fixture_root R21a; W21a="$(build_fixture "$R21a")"; S21a="$R21a/stub"
+t21_write "$W21a" "$T21_HEAD" "$T21_LINE"
+make_stub "$S21a" "$TWO_REQUIRED" "$GREEN_CHECKS" ""
+assert_eq "dirty" "$(cd "$W21a" && git_fixture_env "$W21a" >/dev/null 2>&1; [[ -n "$(git status --porcelain)" ]] && echo dirty || echo clean)" "T21a (precondition) the mid-session append is uncommitted"
+assert_eq "$SKIPPABLE" "$(run_gate_args "$W21a" "$S21a" "$TOKFLAG")" "T21a --token-only + item 5's line appended after a template body, docs-only diff -> SKIPPABLE"
+reason_args "$W21a" "$S21a" "local battery NOT executed per operator constraint" "T21a the verdict is the token arm's" "$TOKFLAG"
+assert_eq "$SKIPPABLE" "$(run_gate "$W21a" "$S21a")" "T21a the bare call (ship Phase 4) reads the same line as the token -> SKIPPABLE"
+
+# --- T21b: same token, a comment-only diff under the infra surface -> OWED ----
+new_fixture_root R21b; W21b="$(build_fixture "$R21b")"; S21b="$R21b/stub"
+mk18_tf "$W21b"
+in_fixture "$W21b" bash -c 'printf "\n# comment only\n" >> apps/web-platform/infra/t.tf && git add -A && git commit --quiet -m infra-comment' || true
+t21_write "$W21b" "$T21_HEAD" "$T21_LINE"
+make_stub "$S21b" "$TWO_REQUIRED" "$GREEN_CHECKS" ""
+assert_eq "$OWED" "$(run_gate_args "$W21b" "$S21b" "$TOKFLAG")" "T21b --token-only + the mid-session token + a comment-only infra diff -> OWED"
+reason_args "$W21b" "$S21b" "$INFRA_REASON" "T21b the refusal is the infra surface, not a missing token" "$TOKFLAG"
+
+# --- T21c: control, the heading renamed -> no token -> OWED -------------------
+new_fixture_root R21c; W21c="$(build_fixture "$R21c")"; S21c="$R21c/stub"
+t21_write "$W21c" "## Op Constraints" "$T21_LINE"
+make_stub "$S21c" "$TWO_REQUIRED" "$GREEN_CHECKS" ""
+assert_eq "$OWED" "$(run_gate_args "$W21c" "$S21c" "$TOKFLAG")" "T21c control: the same line under a renamed heading is no token -> OWED (the row can fail)"
+reason_args "$W21c" "$S21c" "no operator ci-is-the-gate token" "T21c control: the reason is the missing token" "$TOKFLAG"
+
+# --- T21d: the remover (CTO G6) -> the token line deleted -> OWED -------------
+new_fixture_root R21d; W21d="$(build_fixture "$R21d")"; S21d="$R21d/stub"
+t21_write "$W21d" "$T21_HEAD" "$T21_LINE"
+make_stub "$S21d" "$TWO_REQUIRED" "$GREEN_CHECKS" ""
+assert_eq "$SKIPPABLE" "$(run_gate_args "$W21d" "$S21d" "$TOKFLAG")" "T21d (precondition) the written token is read before removal -> SKIPPABLE"
+in_fixture "$W21d" bash -c 'grep -vxF -- "$2" "$1" > "$1.tmp"; mv "$1.tmp" "$1"' _ "$T21_SS" "$T21_LINE" || true
+assert_eq "0" "$(grep -cxF -- "$T21_LINE" "$W21d/$T21_SS" 2>/dev/null || true)" "T21d (precondition) the token line is gone from the file"
+assert_eq "$OWED" "$(run_gate_args "$W21d" "$S21d" "$TOKFLAG")" "T21d after the remover deletes the token line -> OWED (the local battery is owed again)"
+reason_args "$W21d" "$S21d" "no operator ci-is-the-gate token" "T21d the reason is the missing token" "$TOKFLAG"
+
 # The floor counts the instrument self-test's two rows plus every row above.
 # Set EQUAL to the current count, not below it: slack is budget for a silently
 # deleted row.
-print_results 432
+print_results 454
