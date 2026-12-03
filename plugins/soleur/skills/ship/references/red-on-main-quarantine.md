@@ -56,9 +56,11 @@ Every invocation emits exactly one stdout marker:
 
 ## Dispositions
 
-**Fail-closed: only `red-on-main` changes behavior**, and only after the
-failure-line comparison in Sharp edges ("Masking is accepted") has run; an
-inconclusive comparison still applies the row, reported as unverified. `green-on-main`,
+**Fail-closed: only `red-on-main` changes behavior, and only for the lines main
+shares.** Before applying its row, run the failure-line comparison in Sharp
+edges ("`red-on-main` covers the job"): a line only on this PR sends the check
+to the `green-on-main` handling, and only a comparison with both sides empty or
+unreadable applies the row unverified. `green-on-main`,
 `no-evidence`, and `error` all fall through to the existing Phase 7 handling
 unchanged — the classify-the-step rules, the network-fetch rerun exception, and
 the `fix_attempt_count` ladder apply exactly as before. An unproven claim is
@@ -70,7 +72,7 @@ entry (`gh api 'repos/{owner}/{repo}/rules/branches/main'`); `gh pr checks
 
 | Verdict | Check is advisory | Check is required |
 |---|---|---|
-| `red-on-main` | The single `--report` probe call has already filed/deduped the `ci/main-broken` tracker — **continue**; the check never gated merge. No `gh run rerun`, no `soleur:test-fix-loop` for it. | The single `--report` call has already filed/deduped the tracker — **escalate immediately**: "main is broken, tracked as #N". NO rerun, NO `soleur:test-fix-loop`, NO merge attempt — a required red still blocks the merge. |
+| `red-on-main` (after the Sharp-edges comparison) | The single `--report` probe call has already filed/deduped the `ci/main-broken` tracker — **continue**; the check never gated merge. No `gh run rerun`, no `soleur:test-fix-loop` for it. | The single `--report` call has already filed/deduped the tracker — **escalate immediately**: "main is broken, tracked as #N". NO rerun, NO `soleur:test-fix-loop`, NO merge attempt — a required red still blocks the merge. |
 | `green-on-main` | Unchanged existing behavior (`--report` auto-closed any stale tracker for this check) | Unchanged existing behavior (same auto-close) |
 | `no-evidence` / `error` | Unchanged existing behavior | Unchanged existing behavior |
 
@@ -97,22 +99,38 @@ line in the issue body:
 
 ## Sharp edges
 
-- **Masking is accepted, not ignored — and `red-on-main` covers the job, never
-  the assertion.** A check red on main can ALSO be freshly broken by this diff.
+- **`red-on-main` covers the job, never the assertion: compare before
+  quarantining.** A check red on main can ALSO be freshly broken by this diff.
   On `red-on-main`, before applying its row, compare this job's failing
-  assertion lines (test names, `FAIL`/`::error::` messages; never the bare
-  `##[error]Process completed…` exit line) with the same job's lines in the run
-  the marker names as `main_run=`, ignoring timestamps, per-run timings and
-  failure-count summary lines (`N failed`). A line only on this PR is
-  branch-caused: fix it under the normal Phase 7 handling (the tracker
-  `--report` filed stays open; main is still red), then compare again, and
-  apply the `red-on-main` row once only main's lines remain. If either side
-  yields no assertion line, or either run's logs cannot be read, apply the
-  `red-on-main` row but report the check as "red on main; assertion
-  unverified", never as pre-existing. Quarantine suppresses only the
-  rerun/fix loop — the tracking issue records the check and the merge gate is
-  unchanged. **Why:** #13369 — three branch-caused reds were called
-  pre-existing without comparing against any baseline.
+  assertion lines with the same job's lines in the run the marker names as
+  `main_run=`. Read each side one job at a time with
+  `gh api --allow-escape-sequences repos/{owner}/{repo}/actions/jobs/<job-id>/logs`
+  (the PR job id is in the check's `link`; main's comes from
+  `gh api --paginate repos/{owner}/{repo}/actions/runs/<main_run>/jobs`, exact
+  name match), because `gh run view --log-failed` refuses while the run is in
+  progress ([ci-run-diagnosis.md](./ci-run-diagnosis.md)). Assertion lines are
+  test names, `FAIL` lines and `##[error]<message>` lines (how a `::error::`
+  annotation is logged), compared without timestamps or per-run timings; drop
+  the bare `##[error]Process completed with exit code N.` line. Then:
+  - **Every PR line is also on main, and no more often** (a failure-count
+    summary may be lower or equal): apply the `red-on-main` row.
+  - **Any other PR line, or one side has assertion lines and the other has
+    none** (main's job was cancelled, timed out or never started, or the job
+    failed differently here): branch-caused. Handle the check as a
+    `green-on-main` verdict scoped to those lines. Done means "no PR-only
+    line", never "job green"; never edit, skip or loosen the tests behind
+    main's lines, which belong to the tracker, and the tracker stays open. At
+    the next terminal fail, run the probe again and compare against its new
+    `main_run=`.
+  - **Both sides empty, or a log unreadable:** apply the `red-on-main` row and
+    report the check as "red on main; assertion unverified", never as
+    pre-existing.
+
+  Quarantine suppresses only the rerun/fix loop; the tracking issue records
+  the check and the merge gate is unchanged. **Why:** jikig-ai/soleur#13369
+  called three branch-caused reds pre-existing without looking at a baseline,
+  and its own GuardA failure turned main's `deploy-script-tests (4/4)` red at
+  merge, where any later PR's failure in that job would read as main's.
 - **`cancelled` counts as red** on main (the same `!= 'success'` convention
   `notify-main-failure` uses), and `startup_failure` is red (the runner never
   got to measure the job — the run IS broken); `skipped`, `stale`,
