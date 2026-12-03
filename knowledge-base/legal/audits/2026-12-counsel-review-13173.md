@@ -412,7 +412,7 @@ D9, D15 and D23(b) by D31; D16, D17, D22 and D26 by D36 (D22's triggers also by 
 *Appended after the attestation above; nothing above is edited. This addendum takes effect on the merge
 of PR #13387 and is void if that PR does not merge. The rulings it applies are the CLO agent's L1-L7 of
 2026-12-02 and its re-confirmation after CTO B-3, recorded in
-`knowledge-base/project/specs/feat-one-shot-web2-followups-erasure-export-ship-guards/decision-challenges.md`
+`knowledge-base/project/specs/archive/20261203-180622-feat-one-shot-web2-followups-erasure-export-ship-guards/decision-challenges.md`
 (the spec directory is archived at ship).*
 
 **Finding A extension: session transcripts and the export temp copy (CLO L3, L7).** Finding A named the
