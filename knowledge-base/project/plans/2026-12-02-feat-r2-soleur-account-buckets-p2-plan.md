@@ -760,26 +760,26 @@ one-line placeholder/`--preserve-env` addition, none of which changes the surfac
 
 ### Pre-merge (PR)
 
-- [ ] AC-P1 `r2-soleur-account.tf` declares exactly three `cloudflare_r2_bucket` resources with the ruled
+- [x] AC-P1 `r2-soleur-account.tf` declares exactly three `cloudflare_r2_bucket` resources with the ruled
   addresses/names, `provider = cloudflare.r2_soleur`, `account_id = var.cf_account_id`, `location = "WEUR"`,
   `prevent_destroy = true`, carrying the WEUR placement-hint caveat; T1 green.
-- [ ] AC-P2 `main.tf` has `provider "cloudflare" { alias = "r2_soleur" … }` with `api_token =
+- [x] AC-P2 `main.tf` has `provider "cloudflare" { alias = "r2_soleur" … }` with `api_token =
   var.cf_api_token_r2_soleur`, retries 6, min_backoff 15, max_backoff 120; T2 green.
 - [ ] AC-P3 `variables.tf` declares `cf_api_token_r2_soleur` sensitive, no default, validation
   `^[A-Za-z0-9_-]{40,}$` with a fixed `error_message`; the `cf_account_id` description no longer says
   "R2 is NOT on this account"; T5 green.
-- [ ] AC-P4 The default push-apply `-target=` block contains the three addresses; T6 green.
+- [x] AC-P4 The default push-apply `-target=` block contains the three addresses; T6 green.
 - [ ] AC-P5 `infra-validation.yml` exports the placeholder and lists `TF_VAR_cf_api_token_r2_soleur` in
   `--preserve-env=`; the PR's own `infra-validation` plan job is green.
-- [ ] AC-P6 Ledger has three new rows; T7 PASS with 0 unledgered.
-- [ ] AC-P7 `TIER_B_NAMES` has `CF_API_TOKEN_R2_SOLEUR` (T8); drift scanner arm + A2c (T9); mapping rows
+- [x] AC-P6 Ledger has three new rows; T7 PASS with 0 unledgered.
+- [x] AC-P7 `TIER_B_NAMES` has `CF_API_TOKEN_R2_SOLEUR` (T8); drift scanner arm + A2c (T9); mapping rows
   (T10); the runbook Tier-B list names `CF_API_TOKEN_R2_SOLEUR`.
-- [ ] AC-P8 `git diff --name-only origin/main...HEAD` lists none of `workspaces-luks-header.tf`,
+- [x] AC-P8 `git diff --name-only origin/main...HEAD` lists none of `workspaces-luks-header.tf`,
   `workspaces-luks-header-web.tf`, `infra-privileged-environment.tf`, `apps/cla-evidence/`, the ADR-329
   file, `model.c4`; `git diff origin/main...HEAD -- apps/web-platform/infra/variables.tf` touches no line
   of `variable "cf_r2_account_id"`; no `backend` block changes.
 - [ ] AC-P9 T1-T11 and T13-T15 all green locally, output bounded.
-- [ ] AC-P10 Phase 0.2 recorded: name present and shape `1` (or `unverified locally` with the mint
+- [x] AC-P10 Phase 0.2 recorded: name present and shape `1` (or `unverified locally` with the mint
   comment cited). No value printed anywhere.
 - [ ] AC-P11 PR body `## Go evidence`: `Plan: 3 to add, 0 to change, 0 to destroy`, three `create` on
   `cloudflare.r2_soleur`, account prefix `66d4f93f`, terraform 1.10.5 — or `fallback evidence: <reason>`
