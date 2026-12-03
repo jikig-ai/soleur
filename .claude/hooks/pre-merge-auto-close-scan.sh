@@ -347,7 +347,7 @@ _N_MERGES=$(( _N_N > _N_QN ? _N_N : _N_QN ))
 # is compared with its own plain copy, so a merge hidden from either reading is caught.
 if (( _N_PLAIN >= 1 )) && (( _N_N > _N_J || _N_QN > _N_Q )); then
   emit_deny "BLOCKED (reason=hidden_merge): this command holds ${_N_MERGES} gh pr merge invocations, and one sits behind an unquoted \$(...) or \$((...)) prefix, where this hook cannot scan its PR's commit bodies, title and body.
-Fix: merge one PR per command, and hoist the substitution into a variable on its own line first (V=\$(cmd), then gh pr merge <N> with \"\$V\")."
+Fix: merge one PR per command, and hoist the substitution into a variable on its own line first (V=\$(cmd); then NAME=\"\$V\" gh pr merge <N>)."
 fi
 MERGE_SEG=$(_merge_seg "$SCAN_J")
 MERGE_SEG_Q=$(_merge_seg "$_SCAN_Q")
