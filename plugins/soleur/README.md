@@ -634,11 +634,14 @@ a file, writes your repository with git (the agent's scratch sandbox has its own
 Each deny names the retry. Your own commands and every other agent are not affected.
 
 It is a seatbelt, not a sandbox (ADR-339 lists what it does not cover): credentials held in environment variables or
-files outside `HOME`'s usual stores (cloud, payment and database CLIs) stay usable, ssh keys stay usable by a script
-that calls `ssh`, `scp` or `rsync` (OpenSSH does not find them through `HOME`), and tools it does not name (`npx`,
-`node -e`) can still reach the network. Toolchains that keep their cache under `HOME` (uv, mise shims, rustup, Go,
-Playwright browsers) fail inside a review agent with an error naming `/dev/null/soleur-seat`; the agent reports
-"could not run". Set an absolute cache path for those tools, or turn the guard off. It is off in Soleur-hosted
+files outside `HOME`'s usual stores (cloud, payment and database CLIs) stay usable; ssh keys stay usable by `rsync`,
+`ansible` and any script that calls `ssh` or `scp` (OpenSSH does not find them through `HOME`); and tools it does not
+name (`npx`, `node -e`) can still reach the network. Toolchains that keep their cache or data under `HOME` fail inside
+a review agent with an error naming `/dev/null/soleur-seat`, and the agent reports "could not run". Give them absolute
+paths for the session (`UV_CACHE_DIR`; `XDG_DATA_HOME` and `MISE_GLOBAL_CONFIG_FILE` for mise; `RUSTUP_HOME` and
+`CARGO_HOME`; `GOCACHE` and `GOMODCACHE`; `PLAYWRIGHT_BROWSERS_PATH`), or turn the guard off. A review agent writes
+git only in its scratch sandbox through `scripts/soleur-sandbox.sh`, which this repository ships and yours does not:
+in your repository it compares files with `diff -r` instead. It is off in Soleur-hosted
 sessions, where its prefix would overwrite the hosted git hardening.
 
 It needs `bash`, `jq` and `perl`; without `jq` or `perl` it denies every review-agent call and says so.

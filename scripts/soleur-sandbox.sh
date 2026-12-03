@@ -5,7 +5,7 @@
 #   SBX=$(bash scripts/soleur-sandbox.sh new <label> [--link-node-modules])   # prints the path
 #   bash scripts/soleur-sandbox.sh rm "$SBX"                                  # takes the PATH
 #   bash scripts/soleur-sandbox.sh run-isolated "$SBX" -- <cmd> [args...]     # cmd as PID 1 of a PID namespace
-#   bash scripts/soleur-sandbox.sh git "$SBX" -- <subcommand> [args...]      # git confined to the sandbox
+#   bash scripts/soleur-sandbox.sh git "$SBX" -- <subcommand> [args...]      # local git on the sandbox's own repo
 #
 # `rm` takes the path (not a label/handle) because cleanup runs in a different Bash call than
 # the allocation; the path is the only state that survives. See
@@ -29,6 +29,7 @@ soleur_sandbox_enter() {
   local v="$1" p="$2" cand rb ok=0
   while [[ "$p" == */ && "$p" != / ]]; do p="${p%/}"; done
   [[ "$p" == /* ]] || { echo "${v}: sandbox path must be absolute: $p" >&2; return 2; }
+  case "/$p/" in */./*|*/../*) echo "${v}: sandbox path has a '.' or '..' segment: $p" >&2; return 2 ;; esac
   case "${p##*/}" in soleur-sbx.?*) ;; *) echo "${v}: not an allocated sandbox name (soleur-sbx.<label>.<id>): $p" >&2; return 2 ;; esac
   cd -P -- "$p" 2>/dev/null || { echo "${v}: not a directory: $p" >&2; return 2; }
   [[ "$PWD" == "$p" ]] || { echo "${v}: path has a symlink component (resolves to $PWD): $p" >&2; return 2; }
@@ -59,13 +60,39 @@ soleur_run_isolated() {
 # git <sandbox-path> -- <subcommand> [args...]: git confined to the sandbox. No global options (-C, -c,
 # --git-dir, --work-tree would move it), no inherited GIT_* location variables, and repository discovery
 # stops at the sandbox, so a sandbox with no .git is never resolved to an enclosing repository.
+# The ONLY git-write path a review seat has (ADR-339). The guard does not read past `--`, so this
+# verb carries the whole policy: an allowlist of local subcommands, the sandbox's own `.git` pinned
+# by GIT_DIR/GIT_WORK_TREE (a gitfile, a symlinked `.git` or a linked-worktree `commondir` is
+# refused), no protocol (no fetch or push, not even to a local path), no hooks, no fsmonitor, no
+# output-file options, and no inherited git location or exec variables. Round-2 review measured
+# each of these as a write outside the sandbox when it was left open.
+SANDBOX_GIT_SUBCOMMANDS=" init add commit status diff log show rev-parse ls-files restore checkout reset rm mv apply stash branch tag switch cat-file "
 soleur_sandbox_git() {
-  local p="$1"; shift
+  local p="$1" a; shift
   [[ $# -ge 1 && "$1" != -* ]] || { echo "git: the first word after -- must be a git subcommand, not an option: ${1-}" >&2; return 2; }
+  [[ "$SANDBOX_GIT_SUBCOMMANDS" == *" $1 "* ]] \
+    || { echo "git: '$1' is not a local sandbox subcommand (allowed:${SANDBOX_GIT_SUBCOMMANDS% })" >&2; return 2; }
+  if [[ "$1" == init ]]; then
+    for a in "${@:2}"; do [[ "$a" == -q || "$a" == --quiet ]] || { echo "git: init takes only -q in a sandbox: $a" >&2; return 2; }; done
+  fi
+  for a in "${@:2}"; do
+    case "$a" in
+      --output|--output=*|--output-directory*|--exec-path*|--git-dir*|--work-tree*|--separate-git-dir*|--template*|--ext-diff|--textconv|--filters)
+        echo "git: option not allowed in a sandbox: $a" >&2; return 2 ;;
+    esac
+  done
   soleur_sandbox_enter git "$p" || return 2
-  exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY \
-    -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_NAMESPACE -u GIT_PREFIX \
-    GIT_CEILING_DIRECTORIES="${PWD%/*}" git "$@"
+  if [[ -e .git || -L .git ]]; then
+    [[ -d .git && ! -L .git && ! -e .git/commondir ]] \
+      || { echo "git: the sandbox's .git must be a real directory of its own (not a gitfile, symlink or linked worktree)" >&2; return 2; }
+  elif [[ "$1" != init ]]; then
+    echo "git: the sandbox has no repository yet; run: git <path> -- init -q" >&2; return 2
+  fi
+  exec env -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+    -u GIT_NAMESPACE -u GIT_PREFIX -u GIT_CONFIG -u GIT_EXEC_PATH -u GIT_TEMPLATE_DIR -u GIT_EXTERNAL_DIFF \
+    -u GIT_PAGER -u GIT_EDITOR -u GIT_SEQUENCE_EDITOR -u GIT_SSH -u GIT_SSH_COMMAND -u GIT_PROXY_COMMAND \
+    GIT_DIR="$PWD/.git" GIT_WORK_TREE="$PWD" GIT_CEILING_DIRECTORIES="${PWD%/*}" GIT_PAGER=cat GIT_EDITOR=false \
+    git -c protocol.allow=never -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.sshCommand=false -c core.pager=cat "$@"
 }
 
 case "${1:-}" in

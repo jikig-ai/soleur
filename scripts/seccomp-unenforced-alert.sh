@@ -115,7 +115,8 @@ EOF
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   USAGE="usage: seccomp-unenforced-alert.sh --apply <detail>
   Files (or comments on) a GitHub alert issue and posts a Sentry event. Without --apply it writes
-  nothing and exits 64. The workflow sources this file; direct execution is for a person only."
+  nothing and exits 64 (--help alone prints this and exits 0). The workflow sources this file;
+  direct execution is for a person only."
   if [[ "${1:-}" == --apply && $# -eq 2 && -n "${2}" && "${2}" != -* ]]; then
     seccomp_unenforced_alert "${2}"
   elif [[ $# -eq 1 && ( "${1}" == -h || "${1}" == --help ) ]]; then

@@ -430,10 +430,12 @@ All in this PR.
 empty review); a customer's review agent whose tests need a toolchain cached under `HOME` (uv, mise
 shims, rustup, Go, Playwright browsers) reporting "could not run"; a devcontainer, Codespaces or WSL
 checkout where git refuses the repository as "dubious ownership" until the agent retries with
-`git -c safe.directory="$PWD"`; or an alert script that no longer files its plain-language issue on a
+`git -c safe.directory="$PWD"`; a customer's review agent that cannot write git in a scratch sandbox
+(their repository has no `scripts/soleur-sandbox.sh`) and compares with `diff -r`; or an alert script that no longer files its plain-language issue on a
 red deploy.
 **If this leaks, the user's workflow is exposed via:** a review seat that still runs a production
-write (a copied secret, a stray issue comment) on the founder's own account.
+write (a copied secret, a stray issue comment) on the founder's own account, or on a self-hosted
+customer's account through credentials the prefix does not strip (scope-out 2).
 **Brand-survival threshold:** single-user incident (raised from `aggregate pattern` in review round 1,
 CTO ruling F10, 2026-12-02)
 **Reason:** the incident and the hosted exposure each reach one founder's account, and the stricter

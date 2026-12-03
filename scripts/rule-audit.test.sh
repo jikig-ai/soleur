@@ -84,7 +84,7 @@ run_case "--apply plus --dry-run refuses with 64" 64 none set --apply --dry-run
 run_case "--help prints usage and calls no gh" 0 none set --help
 run_case "--dry-run with GH_TOKEN set prints the report and calls no gh" 0 none set --dry-run
 run_case "--apply with GH_TOKEN set files or comments on the issue" 0 writes set --apply
-run_case "--apply without GH_TOKEN prints the report and calls no gh" 0 none unset --apply
+run_case "--apply without GH_TOKEN exits 0 and calls no gh" 0 none unset --apply
 XFLAG=-x run_case "--apply under xtrace refuses with 78 and calls no gh" 78 none set --apply
 
 RULE_AUDIT_GATE_MIN_CASES=8

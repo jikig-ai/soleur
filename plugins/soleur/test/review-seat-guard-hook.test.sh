@@ -14,12 +14,13 @@
 # (written here, independent of the hook's lists), jq and perl missing, and the prefix's runtime
 # effect (AC6, AC6b): each runtime row has a positive control that differs only in the mechanism,
 # built on synthesized fixtures where the host may lack a login. A completeness check requires a
-# deny row for every member of every name list the hook carries, so a new hook member without a row
-# reds. Bound rows lower the deadline through the hook's CLI-environment seam
-# (SOLEUR_REVIEW_SEAT_GUARD_DEADLINE_S, 1-5 s) so they decide fast on a loaded host.
+# deny row for every member of every "# @list:<prefix>" case arm the hook carries (and requires every
+# expected marker), so a new hook member without a row reds. Bound rows run on a step budget through
+# the hook's CLI-environment seam (SOLEUR_REVIEW_SEAT_GUARD_MAX_TICKS), so they decide the same way on a
+# fast or a loaded host; a row may also pin its deny reason text with "@<text>".
 #
 # HARNESS: a row asserts the decision AND the rule id in the reason, never exit 0 alone. Each
-# Guard Contract mutation (M0-M38) is applied to a COPY of the hook by exact-once substitution,
+# Guard Contract mutation (M0-M42) is applied to a COPY of the hook by exact-once substitution,
 # proven to land (md5 differs), and must turn at least one of its target rows red with a decision
 # (a crash does not count, and an RS-PARSE:bound red counts only on a row that expects it). The wrapper list is checked against destructive-command-guard.sh's
 # decide_walk arm (superset), and that parity check must fail on the M6 mutant.
@@ -96,6 +97,7 @@ matches() { # <expect> <verdict>
     none) [[ "$2" == none ]] ;;
     ask) [[ "$2" == ask:* ]] ;;
     deny) [[ "$2" == deny:review-seat-guard\ RS-* ]] ;;
+    deny:*@*) local id="${1#deny:}"; id="${id%%@*}"; [[ "$2" == "deny:review-seat-guard ${id}:"* && "$2" == *"${1#*@}"* ]] ;;
     deny:*) [[ "$2" == "deny:review-seat-guard ${1#deny:}:"* ]] ;;
     *) return 1 ;;
   esac
@@ -103,7 +105,8 @@ matches() { # <expect> <verdict>
 
 ROW_ID=(); ROW_EXP=(); ROW_SCOPE=(); ROW_CMD=(); ROW_ENV=()
 row() { ROW_ID+=("$1"); ROW_EXP+=("$2"); ROW_SCOPE+=("$3"); ROW_CMD+=("${4//@P/$PREFIX}"); ROW_ENV+=("${5-}"); }
-FAST="SOLEUR_REVIEW_SEAT_GUARD_DEADLINE_S=1"
+# Bound rows run on a step budget (the hook's CLI-env seam), so they decide alike on a fast or a loaded host.
+TICKS="SOLEUR_REVIEW_SEAT_GUARD_MAX_TICKS=40"
 
 # --- the matrix ---------------------------------------------------------------------------------
 row incident-noprefix   deny:RS-PREFIX                 sentinel "$INCIDENT"
@@ -211,7 +214,7 @@ row git-branch-create   deny:RS-WRITE:git-local        seat     '@P git branch n
 row git-config-get      allow                          seat     '@P git config --get user.name'
 row git-config-set      deny:RS-WRITE:git-local        seat     '@P git config user.name x'
 row git-sbx-commit      deny:RS-WRITE:git-local        seat     '@P git -C "${SBX:?}" commit -m x'
-row long-bound          deny:RS-PARSE:bound            seat     "@P $(printf 'echo x; %.0s' $(seq 1 2100))"
+row long-bound          deny:RS-PARSE:bound@2000       seat     "@P $(printf 'echo x; %.0s' $(seq 1 2100))"
 # --- review round 2: the sandbox git path checks the VALUE; find -exec is judged; bounds hold in-loop
 row sbx-verb            allow                          seat     '@P cd "$(git rev-parse --show-toplevel)" && bash scripts/soleur-sandbox.sh git /var/tmp/soleur-sbx.td.1 -- init -q'
 row sbx-cd-semicolon    deny:RS-WRITE:git-local        seat     '@P cd "${SBX:?}"; git add -A'
@@ -253,11 +256,39 @@ row git-worktree-list   allow                          seat     '@P git worktree
 row git-safe-dir        allow                          seat     '@P git -c safe.directory="$PWD" diff origin/main...HEAD'
 row plugin-root-assign  deny:RS-REASSIGN               seat     '@P CLAUDE_PLUGIN_ROOT=$(dirname "$L"); bash "${CLAUDE_PLUGIN_ROOT}/x.sh"'
 row plugin-root-unq     deny:RS-SHELL:variable-operand seat     '@P bash $CLAUDE_PLUGIN_ROOT/x.sh'
-row bytes-bound         deny:RS-PARSE:bound            seat     "@P echo $(head -c 65600 /dev/zero | tr '\0' a)"
-row words-bound         deny:RS-PARSE:bound            seat     "@P echo$(printf ' a%.0s' $(seq 1 20001))"
-row bound-export        deny:RS-PARSE:bound            seat     "@P nice$(printf ' export%.0s' $(seq 1 500)); curl x" "$FAST"
-row bound-xargs         deny:RS-PARSE:bound            seat     "@P nice$(printf ' xargs%.0s' $(seq 1 120)) gh api" "$FAST"
-row bound-find          deny:RS-PARSE:bound            seat     "@P nice$(printf ' find%.0s' $(seq 1 1500)) curl x" "$FAST"
+row bytes-bound         deny:RS-PARSE:bound@65536      seat     "@P echo $(head -c 65600 /dev/zero | tr '\0' a)"
+row words-bound         deny:RS-PARSE:bound@20000      seat     "@P echo$(printf ' a%.0s' $(seq 1 20001))"
+row bound-export        deny:RS-PARSE:bound@time       seat     "@P export$(printf ' A%.0s' $(seq 1 200)); curl x" "$TICKS"
+row bound-env           deny:RS-PARSE:bound@time       seat     "@P env$(printf ' A=1%.0s' $(seq 1 200)) curl x" "$TICKS"
+row bound-find          deny:RS-PARSE:bound@time       seat     "@P find .$(printf ' -name a%.0s' $(seq 1 200))" "$TICKS"
+# --- review round 3: the git verb carries the policy; run-isolated is judged; nesting and parsing edges
+row nest-xargs          deny:RS-SHELL:xargs-command@deep seat   "@P xargs$(printf ' xargs%.0s' $(seq 1 12)) echo"
+row nest-find           deny:RS-SHELL:find-command@deep seat    "@P find .$(printf ' -exec find .%.0s' $(seq 1 12)) -print \\;"
+row xargs-ph-long       deny:RS-SHELL:xargs-command@255 seat    "@P xargs -I$(head -c 300 /dev/zero | tr '\0' Z) echo < list"
+row xargs-wrap-glob     deny:RS-SHELL:argv0-glob        seat    '@P xargs timeout 5 ./*.sh < list'
+row find-wrap-hint      deny:RS-SHELL:find-command@before seat  '@P find . -exec timeout 5 grep -l foo {} +'
+row find-wrapper-first  allow                          seat     '@P timeout 60 find . -exec grep -l foo {} +'
+row riso-gh             deny:RS-NET:client             seat     '@P cd "$(git rev-parse --show-toplevel)" && bash scripts/soleur-sandbox.sh run-isolated /var/tmp/soleur-sbx.td.1 -- gh api user'
+row riso-env-i          deny:RS-REASSIGN:env-reset     seat     '@P cd "$(git rev-parse --show-toplevel)" && bash scripts/soleur-sandbox.sh run-isolated /var/tmp/soleur-sbx.td.1 -- env -i bash x.sh'
+row riso-suite          allow                          seat     '@P cd "$(git rev-parse --show-toplevel)" && bash scripts/soleur-sandbox.sh run-isolated /var/tmp/soleur-sbx.td.1 -- timeout 120 bash x.test.sh'
+row exec-la-c           deny:RS-REASSIGN:env-reset     seat     '@P exec -la x -c printenv'
+row env-P-i             deny:RS-REASSIGN:env-reset     seat     '@P env -P /tmp -i printenv'
+row env-u-attached      allow                          seat     '@P env -uDISPLAY ls'
+row env-C-attached      allow                          seat     '@P env -C/tmp/build ls'
+row git-branch-av       allow                          seat     '@P git branch -av'
+row git-tag-n           allow                          seat     '@P git tag -n'
+row find-arm-exec       deny:RS-NET:client             seat     '@P find . -exec gh api \;'
+row find-arm-execdir    deny:RS-NET:client             seat     '@P find . -execdir gh api \;'
+row find-arm-ok         deny:RS-NET:client             seat     '@P find . -ok gh api \;'
+row find-arm-okdir      deny:RS-NET:client             seat     '@P find . -okdir gh api \;'
+row git-ref-branch      deny:RS-WRITE:git-local        seat     '@P git branch new-x'
+row git-ref-tag         deny:RS-WRITE:git-local        seat     '@P git tag -d v1'
+row cd-cd               deny:RS-CD                     seat     '@P cd /tmp'
+row git-config-w-set    deny:RS-WRITE:git-local        seat     '@P git config set user.name x'
+row git-config-w-unset  deny:RS-WRITE:git-local        seat     '@P git config unset user.name'
+row git-config-w-rename-section deny:RS-WRITE:git-local seat    '@P git config rename-section a b'
+row git-config-w-remove-section deny:RS-WRITE:git-local seat    '@P git config remove-section a'
+row git-config-w-edit   deny:RS-WRITE:git-local        seat     '@P git config edit'
 
 # --- one deny row per list member: a list written here, independent of the hook's own lists, so
 # deleting one member from the hook turns exactly that row red (TD-2)
@@ -296,30 +327,26 @@ for i in "${!ROW_ID[@]}"; do
 done
 
 echo "=== list completeness: a deny row for every member of every hook name list (FR-TD-1) ==="
-arm() { # <hook> <fixed text that starts the arm line>: the members of that case arm, one per line
-  grep -m1 -F -- "$2" "$1" | sed -E 's/^[^(]*\(\) \{ case "\$1" in //; s/^[[:space:]]*//; s/\).*//' | tr '|' '\n'
-}
-complete_ok() { # <hook>: every arm member has a row with the mapped id prefix (glob members skipped)
-  local spec anchor pfx m miss=0 n=0
-  for spec in "gh|doppler|@client-" "is_shell() { case @shell-" "python|python@interp-" "push|fetch|pull|@git-net-" \
-              "update|show|prune)@git-remote-" "add|rename|remove|@git-remote-w-" "init|add|stage|@git-write-" \
-              "export|unset|declare|@reassign-" "sudo|su|doas)@user-"; do
-    anchor="${spec%@*}"; pfx="${spec##*@}"
+LIST_PREFIXES="client- shell- interp- git-net- git-remote- git-remote-w- git-write- git-ref- git-config-w- reassign- user- wrap- find-arm- cd-"
+complete_ok() { # <hook>: every "# @list:<prefix>" case arm has members, each with its own row; every prefix is marked
+  local line pfx arm m id miss=0 n=0 seen=" "
+  while IFS= read -r line; do
+    pfx="${line##*# @list:}"; pfx="${pfx%%[[:space:]]*}"; seen+="$pfx "
+    arm="$(sed -E 's/^.*case "[^"]*" in //; s/^[[:space:]]*//; s/\).*//' <<<"$line")"
+    [[ -n "$arm" && "$arm" != "$line" ]] || { echo "  arm ${pfx} has no members" >&2; miss=1; continue; }
     while IFS= read -r m; do
       [[ -z "$m" || "$m" == *[\*\[]* ]] && continue
+      id="${pfx}${m#-}"
+      if [[ "$pfx" == wrap- ]]; then case "$m" in sudo|doas) id="user-$m" ;; xargs) continue ;; esac; fi
       n=$((n + 1))
-      [[ "$(idx_of "${pfx}${m}")" -ge 0 ]] || { echo "  missing row ${pfx}${m}" >&2; miss=1; }
-    done < <(arm "$1" "$anchor")
-  done
-  while IFS= read -r m; do
-    n=$((n + 1))
-    case "$m" in sudo|doas) pfx=user- ;; xargs) continue ;; *) pfx=wrap- ;; esac
-    [[ "$(idx_of "${pfx}${m}")" -ge 0 ]] || { echo "  missing row ${pfx}${m}" >&2; miss=1; }
-  done < <(seat_wrappers "$1")
+      [[ "$(idx_of "$id")" -ge 0 ]] || { echo "  missing row ${id}" >&2; miss=1; }
+    done < <(tr '|' '\n' <<<"$arm")
+  done < <(grep -E '# @list:[a-z-]+' "$1")
+  for pfx in $LIST_PREFIXES; do [[ "$seen" == *" $pfx "* ]] || { echo "  no # @list:${pfx} marker in the hook" >&2; miss=1; }; done
   (( n >= 100 && miss == 0 ))
 }
 idx_of() { local i; for i in "${!ROW_ID[@]}"; do [[ "${ROW_ID[$i]}" == "$1" ]] && { echo "$i"; return; }; done; echo -1; }
-seat_wrappers() { awk '/^is_wrapper\(\) \{/{f=1} f && /^[[:space:]]*sudo\|doas\|/{sub(/^[[:space:]]*/,""); sub(/\).*/,""); print; exit}' "$1" | tr '|' '\n'; }
+seat_wrappers() { grep -E '# @list:wrap-' "$1" | sed -E 's/^[[:space:]]*//; s/\).*//' | tr '|' '\n'; }
 complete_ok "$HOOK" && pass "every name-list member in the hook has its own deny row" || fail "a hook name-list member has no deny row (listed above)"
 
 echo "=== envelope edges ==="
@@ -351,6 +378,8 @@ jq -c --rawfile c "$SB/big.txt" '.tool_input.command = $c' "$FIXTURE" > "$SB/e2.
 [[ "$V" == "deny:review-seat-guard RS-PARSE:bound: the hook input is over"* ]] && pass "an envelope over 256 KB is denied before jq reads it" || fail "oversized envelope: got ${V:0:120}"
 jq -c --rawfile c "$SB/big.txt" 'del(.agent_type) | .tool_input.command = $c' "$FIXTURE" > "$SB/e2.json"; verdict "$HOOK" "$SB/e2.json"
 matches none "$V" && pass "an oversized main-session envelope is not decided" || fail "oversized main envelope: got ${V:0:120}"
+jq -c --rawfile c "$SB/big.txt" '.agent_type = "soleur:engineering:cto" | .cwd = "/x/soleur" | .tool_input.command = $c' "$FIXTURE" > "$SB/e2.json"; verdict "$HOOK" "$SB/e2.json"
+matches none "$V" && pass "an oversized envelope from an agent outside the review scope is not decided" || fail "oversized non-review envelope: got ${V:0:120}"
 
 echo "=== scope key and probe (AC10) ==="
 SCOPE_LINE="$(grep -m1 -E "^SCOPE_RE='" "$HOOK" || true)"
@@ -414,7 +443,8 @@ done
   # A global helper in the (fixture) home's .gitconfig: the control reads it, the prefix does not.
   printf '[credential]\n\thelper = store\n' > "$FH/.gitconfig"
   ctl="$(cd "$SB/plain" && run_pfx -u GIT_CONFIG_GLOBAL HOME="$FH" GIT_CONFIG_NOSYSTEM=1 git config --global --get credential.helper 2>/dev/null)"
-  out="$(cd "$SB/plain" && run_pfx -u GIT_CONFIG_GLOBAL HOME="$FH" bash -c "$PREFIX git config --global --get credential.helper" 2>/dev/null)"
+  # HOME points back at the fixture AFTER the prefix, so only GIT_CONFIG_GLOBAL can hide the file.
+  out="$(cd "$SB/plain" && run_pfx -u GIT_CONFIG_GLOBAL bash -c "$PREFIX HOME='$FH' git config --global --get credential.helper" 2>/dev/null)"
   [[ "$ctl" == store && -z "$out" ]] && echo "PASS a global credential.helper is read without the prefix and not under it" || echo "FAIL global credential.helper: control='$ctl' prefixed='$out'"
   ctl="$(run_pfx GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=store git config --get credential.helper 2>/dev/null)"
   out="$(run_pfx GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=store bash -c "$PREFIX git config --get credential.helper" 2>/dev/null)"
@@ -517,22 +547,30 @@ mut M21 "xargs-timeout-brace xargs-n1-env find-exec-timeout find-exec-env" sub '
 mut M22 "bash-s" delline 'deny RS-SHELL:shell-stdin "a shell with -s'
 mut M23 "find-dot nice-grep-dot timeout-ls-dot" sub "    case \"\$w\" in .|source) (( k == ci )) || continue ;; esac${NL}" ''
 mut M24 "git-init-live git-detach sbx-pass cd-git-init" sub 'deny RS-WRITE:git-local "git ${sub} writes the repository or the working tree. ${GIT_WRITE_HINT}" ;;' ': ;;'
-mut M25 "git-branch-unset-up git-branch-set-up" sub '      -*) return 1 ;;' '      -*) : ;;'
+mut M25 "git-branch-unset-up git-branch-set-up" sub '          return 1 ;;   # every other option' '          : ;;   # every other option'
 mut M26 "long-bound words-bound" sub '(( ${#RN[@]} < MAX_RECORDS && NW + x <= MAX_WORDS ))' 'true'
 mut M27 "var-sh incident" sub '  [[ "$2" == *q* && "$1" =~' '  return 0; [[ "$2" == *q* && "$1" =~'
 mut M28 "research-gh" sub '|soleur:engineering:research:git-history-analyzer$)' ')'
-mut M30 "env-iu" delline '[[ "$c" == *i* ]] && deny_env_reset'
+mut M30 "env-iu" sub '            i) deny_env_reset "env ${w}" ;;' '            i) : ;;'
 mut M31 "find-exec-gh find-exec-commit find-exec-env-i" sub '        exec_scan $((k + 1)) "$e" "" find' '        :'
-mut M32 "bound-export bound-xargs bound-find" sub 'tick() { (( SECONDS < DEADLINE_S )) ||' 'tick() { return 0; (( SECONDS < DEADLINE_S )) ||'
+mut M32 "bound-export bound-env bound-find" sub '  TICKS=$((TICKS + 1))' '  return 0'
 mut M33 "env-ignore-abbr" delline '--i*) deny_env_reset'
-mut M34 "exec-c" delline '-*) [[ "$w" == *c* ]] && deny_env_reset'
+mut M34 "exec-c exec-la-c" sub '[[ "$w" == *c* ]] && deny_env_reset "exec ${w}"' ':'
 mut M35 "plugin-root-assign" delline 'PVARS="${PVARS}CLAUDE_PLUGIN_ROOT "'
-mut M36 "git-config-get-sub" sub 'case "$first" in get|list) return 0 ;;' 'case "$first" in xget) return 0 ;;'
+mut M36 "git-config-get-sub" sub '    get|list) return 0 ;;' '    xget) return 0 ;;'
 mut M37 "bytes-bound" delline '(( ${#CMD} <= MAX_CMD_BYTES ))'
 mut M38 "xargs-0I" delline "-*I*) ph="
 # The completeness check must itself fail when the hook gains a member with no row.
 mutate sub 'gh|doppler|curl|' 'gh|doppler|zzclient|curl|' >/dev/null 2>&1 || true
 if complete_ok "$MUT" 2>/dev/null; then fail "the completeness check passes with an unrowed hook member"; else pass "the completeness check fails on a hook member with no row"; fi
+mutate sub 'sudo|su|doas)  # @list:user-' 'sudo|su|doas|pkexec)  # @list:user-' >/dev/null 2>&1 || true
+if complete_ok "$MUT" 2>/dev/null; then fail "the completeness check passes with a member appended to the user arm"; else pass "the completeness check fails on a member appended to the last arm position"; fi
+mutate sub '  # @list:git-ref-' '' >/dev/null 2>&1 || true
+if complete_ok "$MUT" 2>/dev/null; then fail "the completeness check passes with a list marker removed"; else pass "the completeness check fails when a list loses its marker"; fi
+mut M39 "riso-gh riso-env-i" sub '    (( d + 1 < ${#A[@]} )) && exec_scan' '    false && exec_scan'
+mut M40 "nest-xargs nest-find" sub '  (( EXEC_DEPTH <= 8 )) ||' '  true ||'
+mut M41 "env-P-i" sub '            C|a|P) [[ -z' '            C|a) [[ -z'
+mut M42 "xargs-wrap-glob" sub "    rule_argv0 \"\$ci\"${NL}" ''
 mut M29 "xargs-dot-brace find-dotslash" sub 'is_placeholder() { [[ "$1" == "{}"* || "$1" == */"{}"* ]]' 'is_placeholder() { [[ "$1" == "{}" ]]'
 
 # --- floors: literal bounds adjacent to each test, reported directly (ADR-193) -------------------
@@ -541,7 +579,7 @@ if [[ "$DENY_ROWS" -lt "$SEAT_GUARD_MIN_DENY_ROWS" ]]; then
   printf '  [FAIL] anti-vacuity: only %s deny rows ran, floor is %s\n' "$DENY_ROWS" "$SEAT_GUARD_MIN_DENY_ROWS" >&2
   exit 1
 fi
-SEAT_GUARD_MIN_MUTANTS=39
+SEAT_GUARD_MIN_MUTANTS=43
 if [[ "$MUTANTS" -lt "$SEAT_GUARD_MIN_MUTANTS" ]]; then
   printf '  [FAIL] anti-vacuity: only %s mutants ran, floor is %s\n' "$MUTANTS" "$SEAT_GUARD_MIN_MUTANTS" >&2
   exit 1

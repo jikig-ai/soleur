@@ -74,14 +74,24 @@ follow-up (Residuals).
    included); `RS-WRITE` (a git verb that writes the repository, its configuration or the working
    tree; there is no exemption by spelling); `RS-CD` (only cd); `RS-PARSE` (the lexer, jq or perl
    failed, or the input is over 256 KB of envelope, 64 KB of command, 2,000 commands, 20,000 words or
-   6 seconds; the bounds are checked inside every loop that grows with the input, so no input reaches
-   the 10-second hook timeout, which would allow the call).
+   6 seconds; every loop that walks the input checks the deadline, and find/xargs/run-isolated
+   nesting stops at 8 levels, so ordinary and accidental input decides in about 6 seconds. The
+   10-second hook timeout allows the call; crafted input on a heavily loaded host can still reach it,
+   which is the adversarial non-goal above).
    A seat writes git in its mutation sandbox only through `bash scripts/soleur-sandbox.sh git
-   <sandbox path> -- <subcommand> …`. That verb checks the path's VALUE (an allocated sandbox: name,
-   owner marker, directly under a scratch base, no symlink component), refuses git's global options,
-   drops inherited `GIT_DIR`-style variables and stops discovery at the sandbox. Review round 2 showed
-   an exemption keyed on how the command spells the path (`"${SBX:?}"`) admits `SBX=$PWD`, `/..`
-   suffixes and a `cd` that failed before `;`.
+   <sandbox path> -- <subcommand> …`. The guard does not read past the `--`, so the verb carries the
+   whole policy: the path's VALUE (an allocated sandbox: name, owner marker, directly under a scratch
+   base, no symlink, `.` or `..` component); an allowlist of local subcommands (init with only `-q`,
+   add, commit, status, diff, log, show, rev-parse, ls-files, restore, checkout, reset, rm, mv, apply,
+   stash, branch, tag, switch, cat-file), so no remote, config, worktree, clone or alias; no
+   output-file options; the sandbox's own `.git` pinned with `GIT_DIR`/`GIT_WORK_TREE` (a gitfile, a
+   symlinked `.git` or a linked worktree is refused); `protocol.allow=never`, no hooks, no fsmonitor,
+   and no inherited git location, exec or editor variables. Review round 2 showed an exemption keyed
+   on how the command spells the path (`"${SBX:?}"`) admits `SBX=$PWD`, `/..` suffixes and a `cd`
+   that failed before `;`; round 3 showed a verb that checked only the starting directory still
+   wrote other repositories through a gitfile, `core.worktree`, `config --file` and a local `push`.
+   The sibling `run-isolated <sandbox path> -- <command>` verb runs a command, so the guard judges
+   the words after its `--` like any command.
 4. **Hosted sessions** set `SOLEUR_DISABLE_REVIEW_SEAT_GUARD=1` through `AGENT_ENV_OVERRIDES`. The
    reason is not that they hold no login: a hosted session holds a write-capable GitHub App
    installation token for the founder's repo (`GH_TOKEN`). The guard is off there because its prefix
@@ -162,14 +172,18 @@ every client or launcher, and it does not claim to. Not closed, recorded here:
 `plugins/soleur/test/review-seat-guard-hook.test.sh`: the captured envelope with the verbatim
 incident command; must-pass rows for everyday seat syntax (`[`, `find .`, the sandbox allocator and
 its `git` verb, `${CLAUDE_PLUGIN_ROOT}` scripts, git config and branch reads); one deny row per member
-of every name list, with a completeness check that reds when the hook gains a member without a row;
-bound rows that decide within the deadline; mutants M0-M38, each proven to land and to turn a target
-row red with a decision (a time-bound red counts only where expected); and runtime rows for the
+of every name list, with a completeness check over every `# @list:<prefix>` case arm that reds when
+the hook gains a member without a row or a list loses its marker;
+bound rows on a step budget (a test-only CLI-environment seam), so they decide alike on a fast or a
+loaded host, with cap rows pinned to their reason text; mutants M0-M42, each proven to land and to
+turn a target row red with a decision (a time-bound red counts only where expected); and runtime rows for the
 prefix, each paired with a positive control that differs only in the mechanism, on a synthesized
 home where the host may lack a login (credential files, a global helper, the dead paths, a
 repo-local helper, git over ssh, the keyring token where the host has one).
-`tests/scripts/test-soleur-sandbox.sh` covers the `git` verb: it runs inside a sandbox, drops an
-inherited `GIT_DIR`, and refuses global options, a non-sandbox path and the live checkout.
+`tests/scripts/test-soleur-sandbox.sh` covers the `git` verb: it runs inside a sandbox and drops an
+inherited `GIT_INDEX_FILE`; a sandbox with no `.git` runs no git; it refuses global options, a
+non-sandbox path, the live checkout, a gitfile, an output-file option and each remote, config,
+worktree, clone and alias form, and a victim repository is unchanged after all of them.
 
 The operator can turn the guard off with `SOLEUR_DISABLE_REVIEW_SEAT_GUARD=1` (exactly `1`; a
 session restart is needed, because the hook reads the CLI process environment, not the seat's).

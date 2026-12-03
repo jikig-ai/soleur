@@ -503,15 +503,16 @@ for doc in plugins/soleur/skills/work/references/work-scratch-sandboxes.md plugi
 done
 bash "$CLI" rm "$RIS" >/dev/null 2>&1 || true
 
-echo "== git: git confined to an allocated sandbox (the review-seat guard's only git-write path, ADR-339) =="
+echo "== git: local git on the sandbox's own repository (the review-seat guard's only git-write path, ADR-339) =="
 GS="$(new_sbx gitverb)"
 cases=$((cases + 1)); rc=0
-GOUT="$(env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 bash "$CLI" git "$GS" -- init -q 2>&1 && env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 bash "$CLI" git "$GS" -- add -A 2>&1 && bash "$CLI" git "$GS" -- rev-parse --show-toplevel 2>&1)" || rc=$?
-if [[ "$rc" -eq 0 && -d "$GS/.git" && "$(tail -n 1 <<<"$GOUT")" == "$GS" ]]; then pass "git: init and add run inside the sandbox, and its toplevel is the sandbox"; else fail "git happy path (rc=$rc out='$GOUT')"; fi
+GIDX="$DISK_BASE/inherited-index"
+GOUT="$(env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 bash "$CLI" git "$GS" -- init -q 2>&1 && env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_INDEX_FILE="$GIDX" bash "$CLI" git "$GS" -- add -A 2>&1 && bash "$CLI" git "$GS" -- rev-parse --show-toplevel 2>&1)" || rc=$?
+if [[ "$rc" -eq 0 && -d "$GS/.git" && -f "$GS/.git/index" && ! -e "$GIDX" && "$(tail -n 1 <<<"$GOUT")" == "$GS" ]]; then pass "git: init and add run inside the sandbox, an inherited GIT_INDEX_FILE is dropped, and its toplevel is the sandbox"; else fail "git happy path (rc=$rc out='$GOUT')"; fi
 GS2="$(new_sbx gitnodot)"
 cases=$((cases + 1)); rc=0
 GOUT="$(GIT_DIR="$REPO_ROOT/.git" GIT_WORK_TREE="$REPO_ROOT" bash "$CLI" git "$GS2" -- rev-parse --show-toplevel 2>&1)" || rc=$?
-if [[ "$rc" -ne 0 && "$GOUT" != *"$REPO_ROOT"* && ! -e "$GS2/.git" ]]; then pass "git: inherited GIT_DIR/GIT_WORK_TREE are dropped and discovery stops at the sandbox (no enclosing repository)"; else fail "git env scrub (rc=$rc out='$GOUT')"; fi
+if [[ "$rc" -eq 2 && "$GOUT" == *"no repository yet"* && "$GOUT" != *"$REPO_ROOT"* && ! -e "$GS2/.git" ]]; then pass "git: a sandbox with no .git runs no git at all, whatever GIT_DIR/GIT_WORK_TREE it inherits"; else fail "git env scrub (rc=$rc out='$GOUT')"; fi
 cases=$((cases + 1)); rc=0
 GOUT="$(bash "$CLI" git "$GS2" -- -C "$REPO_ROOT" status 2>&1)" || rc=$?
 if [[ "$rc" -eq 2 && "$GOUT" == *"must be a git subcommand"* ]]; then pass "git: a global option before the subcommand (-C, -c, --git-dir) is refused"; else fail "git global option (rc=$rc out='$GOUT')"; fi
@@ -521,8 +522,31 @@ if [[ "$rc" -eq 2 && ! -e "$DISK_BASE/soleur-sbx.nomarker.AAAAAAAA/.git" ]]; the
 cases=$((cases + 1)); rc=0
 GOUT="$(bash "$CLI" git "$REPO_ROOT" -- status 2>&1)" || rc=$?
 if [[ "$rc" -eq 2 ]]; then pass "git: the live checkout is refused (the guard trusts the value, not the spelling)"; else fail "git live checkout (rc=$rc out='$GOUT')"; fi
+# Round-2 review measured each of these as a write or a network call outside the sandbox.
+GV="$(new_sbx gitvictim)"
+env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 bash "$CLI" git "$GV" -- init -q >/dev/null 2>&1
+GV_BEFORE="$(find "$GV" -type f -exec md5sum {} + 2>/dev/null | sort | md5sum)"
+for gcmd in "push $GV/.git HEAD:refs/heads/x" "fetch $GV/.git" "clone $GV $GS/c" "remote add o $GV" "config core.worktree $GV" \
+            "worktree add $GV/w" "submodule add $GV s" "format-patch -o $GV HEAD" "unknownalias" "init $GV/z"; do
+  cases=$((cases + 1)); rc=0
+  # shellcheck disable=SC2086  # gcmd is a fixed word list
+  GOUT="$(bash "$CLI" git "$GS" -- $gcmd 2>&1)" || rc=$?
+  if [[ "$rc" -eq 2 ]]; then pass "git: '${gcmd%% *}' is refused before git runs"; else fail "git refuse '${gcmd}' (rc=$rc out='$GOUT')"; fi
+done
+cases=$((cases + 1)); rc=0
+GOUT="$(bash "$CLI" git "$GS" -- diff --output="$GV/out" 2>&1)" || rc=$?
+if [[ "$rc" -eq 2 && ! -e "$GV/out" ]]; then pass "git: an output-file option is refused"; else fail "git --output (rc=$rc out='$GOUT')"; fi
+cases=$((cases + 1)); rc=0
+GF="$(new_sbx gitfile)"
+printf 'gitdir: %s/.git\n' "$GV" > "$GF/.git"
+GOUT="$(bash "$CLI" git "$GF" -- add -A 2>&1)" || rc=$?
+if [[ "$rc" -eq 2 && "$GOUT" == *"real directory of its own"* ]]; then pass "git: a .git gitfile pointing at another repository is refused"; else fail "git gitfile (rc=$rc out='$GOUT')"; fi
+cases=$((cases + 1))
+if [[ "$(find "$GV" -type f -exec md5sum {} + 2>/dev/null | sort | md5sum)" == "$GV_BEFORE" && ! -e "$GV/w" && ! -e "$GV/z" ]]; then pass "git: the victim repository is unchanged after every refused form"; else fail "git victim repository changed"; fi
 bash "$CLI" rm "$GS" >/dev/null 2>&1 || true
 bash "$CLI" rm "$GS2" >/dev/null 2>&1 || true
+bash "$CLI" rm "$GV" >/dev/null 2>&1 || true
+bash "$CLI" rm "$GF" >/dev/null 2>&1 || true
 
 echo "== skip policy: no disk-backed base FAILS on CI and is UNRESOLVED (rc 3, never silent/green) elsewhere =="
 cases=$((cases + 1)); rc=0
@@ -536,7 +560,7 @@ echo
 # Case floor: the EXACT expected count, compared and exited on directly — deliberately NOT through
 # pass()/fail(), so a deleted/short-circuited arm cannot hide behind a green helper tally. Bump in
 # lockstep when an arm is added or removed.
-EXPECTED_CASES=87
+EXPECTED_CASES=100
 printf 'cases=%s expected=%s\n' "$cases" "$EXPECTED_CASES"
 if [[ "$cases" -ne "$EXPECTED_CASES" ]]; then
   printf 'FAIL: ran %s cases, expected exactly %s (an arm was dropped or added without updating EXPECTED_CASES)\n' "$cases" "$EXPECTED_CASES" >&2
