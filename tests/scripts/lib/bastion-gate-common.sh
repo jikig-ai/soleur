@@ -53,7 +53,7 @@ _BGC_NIC_IP="10.0.1.70"
 # The successor's shape (bastion.tf): the replace gate reads these, never its own literals.
 _BGC_NAME="soleur-bastion"
 _BGC_ROLE="bastion"
-_BGC_TYPE="cx23"
+_BGC_TYPE="cpx12"
 
 # bastion_gate_load_allow <gate> <list-file>: the allow-set, and the drift check against the five
 # addresses both gates grade. The list path is the calling gate's own (no override).

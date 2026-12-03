@@ -17,9 +17,12 @@ resource "cloudflare_zero_trust_tunnel_cloudflared" "web" {
   # secret: original b64 value is irrecoverable.
   # config_src: forces replacement on import; the live tunnel already
   #   uses remote config, so ignoring is safe (#967).
-  # LOAD-BEARING during the #12931 migration: every tunnel-phase dispatch re-runs
-  # -replace=random_id.tunnel_secret, and without `secret` here each re-dispatch would replace the
-  # live tunnel. The Phase 5 cleanup PR removes this ignore together with that -replace.
+  # The #12931 tunnel phase recreated this tunnel on the Soleur account (PR #12958); its
+  # re-dispatches ran -replace=random_id.tunnel_secret, which this ignore made safe. That
+  # -replace was deleted with the migrate job in the Phase 5 cleanup (PR #13300). The ignore
+  # STAYS: removing it needs its own reviewed PR whose plan read shows no tunnel replace,
+  # because a secret that differs from random_id.tunnel_secret would force-replace the live
+  # tunnel (deploy, ssh and registry go down).
   lifecycle {
     ignore_changes = [secret, config_src]
   }

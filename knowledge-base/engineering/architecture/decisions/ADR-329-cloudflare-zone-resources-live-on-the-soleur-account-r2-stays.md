@@ -1,6 +1,6 @@
 ---
 title: Cloudflare zone resources live on the Soleur account; R2 stays on the legacy account
-status: adopting
+status: accepted
 date: 2026-11-19
 issue: 12931
 amends: [ADR-068, ADR-321]
@@ -106,6 +106,8 @@ Two facts shape the decision:
    which is deferred rather than enabled mid-cutover (#12982). Load Balancing on the new account is the operator
    decision tracked by #12983. These three flags and `cf_migration_import_app` are locked to `false` by `variables.tf`
    validations (CTO ruling D9): turning one on is a reviewed PR that deletes its validation, never a tfvar override.
+   > **Amended 2026-11-29 (#12983):** `cf_load_balancing_enabled` defaults to true and its validation is deleted, by that
+   > procedure. `cf_zone_plan_pro` and `cf_zone_dnssec_enabled` stay locked. See the 2026-11-29 addendum.
    > **Amended 2026-11-23 (#12937, PR2):** PR2 deleted the `cf_migration_import_app` validation by that procedure. Its
    > default stays `false`, and only the tunnel phase's plan passes `-var=cf_migration_import_app=true`.
 5. **The tunnel is recreated, not moved.** A tunnel token reaches a host only through create-time user_data, so the
@@ -200,3 +202,76 @@ forget, never pushed back as state (D4); it holds the same secrets as live state
   immutable replace.
 - AP-003 (R2 remote backend): Aligned. The backend and its endpoint are unchanged; ADR-006 stands.
 - AP-008 (Doppler for secrets): Aligned. Every new token goes stdin-only into Doppler and is never printed.
+
+## Addendum — 2026-11-29 (#12983): Load Balancing is back in the configuration
+
+The owner bought Basic Load Balancing on the Soleur account on 2026-11-29 (2 endpoints, 60-second checks, 1 region,
+steering disabled; read back in the dashboard as active). The charged amount is unconfirmed until the invoice, and whether
+any load-balancing object already exists on the new account is unverified until the pre-dispatch listing.
+
+- **Flag.** Decision 4's `cf_load_balancing_enabled` defaults to true and its validation is gone. The other two flags stay
+  locked. Nothing is created by the merge: the four addresses are outside every routine `-target` list, so the load balancer
+  serves only once the owner's `ga-overlay` dispatch has run; the proxied A record serves before that.
+- **Gate.** `lb_enabled_gate` now guards against a revert, and refuses the three staging arms: the purchase is 2 endpoints,
+  the GA pool uses both, and the `lb-staging` state may hold entries of the old zone. Retiring that root is a follow-up.
+- **P5-GH-SECRET.** The #12983 comment asked for the GitHub secret rotation before re-enable. It is satisfied by guard: the
+  GA pool soak makes no call unless the account is the Soleur account. The rotation follows on its own go, before the soak
+  can grade.
+- **Token.** The load balancer applies through the default provider, so the default `CF_API_TOKEN` is widened rather than a
+  new aliased token minted: an exception to ADR-130's narrow-token rule, taken because a new root variable without a default
+  fails every apply of the root until it is provisioned. The escalation is at account level (`Load Balancing: Monitors and
+  Pools: Edit`) as well as zone level (`Load Balancers: Edit`). The widen is a post-merge act on its own go.
+- **Cost.** The Cost Impacts line "Load Balancing (about $5/mo base) is deferred" is superseded: it is bought, 5.00 a month in
+  the ledger, plus $0.50 per 500k DNS queries over the included 500k.
+- **Consequences line above ("loses load-balancer steering while LB is gated off").** It holds until `ga-overlay` runs, and
+  after it too while web-2 is drained: weight 0 is documented as no pool traffic, with the undocumented paths named in the
+  ADR-068 addendum of this date. Serving web-2 is #12986.
+
+The sequence is in `cf-lb-a-record-gaplessness-verify.md`, "Fresh create on the Soleur account".
+
+## Amendment — 2026-12-02 (#13300)
+
+Ruled by CTO agent, 2026-12-02 (PR #13300 review, rulings R1 and R2). This section corrects the body above. The older
+lines stay as the record of what was decided at the time; where they disagree with this section, this section governs.
+
+**What the cleanup PR deletes, and what it does not.** The Consequences bullet on old-account objects says they "are
+deleted by name in the cleanup PR, one owner go each", and NFR Impacts says every `pre-cf-account-migration-*` object
+"is deleted, every version, in the cleanup PR". Neither deletion is in the cleanup PR (#13300). Both are post-merge
+items in Phase 5 of `knowledge-base/engineering/operations/runbooks/cloudflare-account-migration.md`, and each runs
+only on its own typed owner go that names the exact command. The runbook holds the order, the safety rules and the
+preconditions.
+
+**The migration machinery is gone.** Decision 3 describes the migration-in-progress predicate (the last step of
+`.github/actions/infra-credentials`), and its 2026-12-01 note says "the migrate job's in-flight check still counts those
+workflows as gated". Decision 4's 2026-11-23 note says the tunnel phase's plan passes
+`-var=cf_migration_import_app=true`. PR #13300 deleted the predicate and its call sites, the `cf-account-migrate`
+dispatch job with its gate library, and every `cf_migration_*` variable. There is no in-flight check and no
+`cf_migration_import_app` variable. Decision 3 and those two notes now describe history, not the running system. The
+deploy-channel narrow-load check (12) of `tests/scripts/test-cf-account-migration-scope.sh` is not part of that
+machinery, and it stays. The plan-time-code check that used to sit in the same suite (no `data "http"` or
+`data "external"` block and no `.tf.json` file in the web-platform root or its `modules/`) moved to its own suite,
+`tests/scripts/test-web-platform-plan-time-data.sh` (R1).
+
+**What replaces the predicate: a tunnel-create HALT, not a state read (R2).** The per-merge apply in
+`apply-web-platform-infra.yml` now refuses any plan that creates or replaces `cloudflare_zero_trust_tunnel_cloudflared`
+or `cloudflare_zero_trust_tunnel_cloudflared_config` (the `tunnel_creates` counter in
+`tests/scripts/lib/destroy-guard-filter-web-platform.jq`). The HALT sits above the `destroy_count` sum, so
+`[ack-destroy]` cannot pass it. Only `[skip-web-platform-apply]` gets past, and it does so by skipping the apply. A new
+tunnel would have no running connector, because a tunnel token reaches a host only through create-time user_data
+(Decision 5). So a planned tunnel create means state lost the entry, and the apply must stop.
+
+**Residual risk, accepted.** Two state-loss shapes are not covered by a dedicated counter:
+
+- *State restored to the old zone ids* (for example, the pre-migration backup pushed over live state). The old-id
+  validations (Decision 2) do not see it, because they check the variables, not state. The expected outcome is that
+  the plan fails at refresh (the old zone is `moved`), or that each ForceNew `zone_id`/`account_id` difference plans a
+  replace. The destroy gate then demands `[ack-destroy]` for each replace, and the tunnel HALT refuses the tunnel
+  replace outright. Nobody has checked whether a `zone_id` change forces
+  replacement on every resource type in the pinned provider (cloudflare 4.52.7). If one type plans an in-place update
+  instead, that update would not be caught.
+- *Record addresses missing from state* (a `state rm`). They plan as creates, and Cloudflare refuses each one with
+  "already exists" because the live record is still there. The apply fails loudly and nothing is overwritten.
+
+Reopen this when any state restore or `state rm` incident happens on this root, or when a fixture shows a `zone_id`
+change planning an in-place update. Dissent recorded: a full old-id counter in the filter would need an R2 exclusion,
+and that exclusion goes stale once R2 moves to the Soleur account (#13199).

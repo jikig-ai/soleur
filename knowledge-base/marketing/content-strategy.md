@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-30
+last_updated: 2026-12-02
 last_reviewed: 2026-06-08
 review_cadence: weekly
 owner: CMO
@@ -65,6 +65,13 @@ No content on how a founder is asked to approve what an AI agent does for them. 
 
 - **Pipeline:** no with-merge distribution; one combined blog post plus feature-tweet thread after the web legal-acceptance slice ships (HN Tue-Thu).
 - **Tracking:** #12039 (content brief, ship Phase 5.5 CMO gate, disposition schedule).
+
+### Gap 17: Local Private Semantic Memory (Medium) [UPDATED 2026-12-02]
+
+Stage 2 (`#13310`, `ADR-337`, building on Stage 1 PR `#13281`) ships user-facing CLI `kb-search --semantic`, bounded phase-boundary recall hooks, and atomic register-strict copy qualification over 3,398 Markdown learnings (`R@5(heavy) = 0.8667`, `33.1 ms` p50, `87 MiB` SQLite, `$0/mo`).
+
+- **Pipeline:** Beat 1 (Technical register: Hacker News link to `ADR-337`, GitHub release notes, Bluesky, Discord — skip Blog/LinkedIn/X) fires upon Stage 2 (`#13310`) ship; Beat 2 (General founder register per `brand-guide.md` → `### Blog`: Founder Blog post, LinkedIn Personal, X Ship Tweet, Discord `#releases` Digest) remains held for Stage 3 (`#13311`).
+- **Tracking:** `#13310` (Beat 1) and `#13311` (Beat 2) (ship Phase 5.5 CMO gate, disposition `schedule`).
 
 ### Gap 1: Cross-Domain Compounding Narrative (Critical) [UPDATED 2026-03-20]
 
@@ -302,6 +309,7 @@ All content maps to one of four pillars. Each pillar targets a specific audience
 | A Reviewer's 'This Would Still Pass' Is a Guess One Test Run Settles | Methodology / social | 4-5 post thread | P3 | Issue #13053 (filed by ship Phase 5.5 CMO gate at PR #13017). Social only: X, Bluesky, Discord, LinkedIn Personal; no blog, no feature tweet. Hook: a review panel predicted six breakages a new phone-width test would miss; each was run before any ruling, five were real gaps and the sixth was green by design, then the fixes had three gaps of their own plus one known residual (26 deliberate breakages: 23 caught, 1 control that must pass, 2 green by design). Hold: publish after #13018 closes, or do not name the web-egress disclosure surface. Keep distinct from the 2026-10-29 property-test post. |
 | A CLI Hint on Stderr Can Switch Off Your Script's Branches | Developer PSA / social | 2-3 post thread | P3 | Issue #13130 (filed by ship Phase 5.5 CMO gate at PR #13112). Social only: X thread, Bluesky thread, one Discord message; no blog, no HN, no LinkedIn. Draft: `knowledge-base/marketing/distribution-content/2026-11-29-gh-stderr-hint-psa.md` (not scheduled). Hook: gh 2.105.0 and 2.106.0, when they detect an AI agent, print an 8-line hint on stderr for open-PR views and exit 0, so a `2>&1` capture feeds it into the compared value and exact matches fail with no error from gh; read stdout only, send stderr to a file and read it on failure. Our merge poll is the proof, not the subject. Re-check `gh --version` and an open-PR `gh pr view` at post time; fact-check the version and command list. |
 | Why Your AI Team Should Never Rewrite Its Own Playbook Without Asking You First | Founder problem / method | 1,400-1,800 | P3 | Issue #13213 (filed by ship Phase 5.5 CMO gate at PR #13126, closing #12532/#12575/#12576/#12577/#12578). Scheduled 2-3 weeks post-merge (mid-Dec 2026) once dogfood runs accumulate proposal-queue and approval counts; no with-merge blog. Audience: non-technical solo founders (General register under `Channel Notes > Blog` — zero inline code, backticks, file paths, or issue/PR numbers in body; one closing link to PR #13126). Hook: fixing the same AI mistake every week is exhausting, and letting software silently rewrite its own instructions is dangerous. Angle: two-step session review (only flags rough days across five everyday friction signals, strips private business data fail-closed before saving, and queues before/after proposals for a human yes-or-no). Channels: blog → `soleur:social-distribute` (X 3-tweet thread, Bluesky, LinkedIn Personal, Discord `#releases`); optional HN Tue-Thu submits the technical write-up (PR #13126), never the blog post. |
+| Your 'Nothing References X' Test Is Probably Lying | Methodology / post-mortem | 1,500-2,000 + X thread, LinkedIn, HN or Reddit | P3 | No issue (net-issue-flow: brief lives here; created by the ship Phase 5.5 CMO gate at PR #13316). Hold until #11637 ships (PR-3 landed) AND #13322 is settled. Hook: a 28-row mutation matrix passed, then reviewers found unguarded paths, alternate spellings and two compliance records claiming more than the code enforced; a guard is only as strong as its scope, so make it a closed allowlist over tracked files, not a grep of hand-picked folders. Second angle: three claims one command would have disproved, framed as "verify an assertion before it goes into a legal record". Write it generically: no proxy name, registry layout, file paths or pin details. Source: the 2026-12-01 closed-allowlist learning. No release note, no feature tweet. |
 
 ### Pillar 3: Competitive Positioning
 
@@ -431,6 +439,7 @@ This calendar complements the perpetual cadence above. It defines what to write 
 | Undated — not before 2026-12-01, keyed to #13018 CLOSED | Draft "A Reviewer's 'This Would Still Pass' Is a Guess One Test Run Settles" thread (Issue #13053, Pillar 2 methodology lane, P3). Source: PR #13017 + the 2026-11-25 panel-predicted-false-greens learning. Next open slot in the weekly testing series. | 1 | Thread |
 | Merge of #13112 (2026-11-28) + 0-5 days, no later than 2026-12-12; at least 48h from the #13053 thread | Draft "A CLI Hint on Stderr Can Switch Off Your Script's Branches" PSA thread (Issue #13130, Pillar 2 methodology lane, P3). Draft file: `distribution-content/2026-11-29-gh-stderr-hint-psa.md` (not scheduled). Source: PR #13112 + the 2026-11-28 stderr-hint learning. X thread, Bluesky thread, one Discord message; no blog, no HN, no LinkedIn. | 1 | Thread |
 | Merge of #13126 (2026-11-30) + 14-21 days (mid-Dec 2026, after dogfood proposal-queue counts accumulate) | Draft "Why Your AI Team Should Never Rewrite Its Own Playbook Without Asking You First" founder post (Issue #13213, Pillar 2 / Blog note lane, P3). Source: PR #13126 (#12532–#12578) + the 2026-11-30 mutation-env learning. Blog via `soleur:content-writer` + `soleur:marketing:fact-checker` (zero inline code/backticks; one closing link to PR #13126), then X 3-tweet thread, Bluesky, LinkedIn Personal, and Discord `#releases`; optional HN Tue-Thu submits PR #13126 technical write-up only. | 3-4 | Blog post + social set |
+| Undated — keyed to #11637 CLOSED (PR-3 merged) AND #13322 settled | Draft "Your 'Nothing References X' Test Is Probably Lying" (PR #13316, Pillar 2 methodology lane, P3). Source: the 2026-12-01 closed-allowlist learning; keep it generic (no proxy, registry or path details). Then social-distribute: X thread, LinkedIn, one of HN or Reddit. | 6-8 | Draft |
 | Jun 18-20 | Full SEO/AEO re-audit. Compare against 2026-03-17 baselines. Plan next quarter. | 3-4 | Q2 audit report |
 
 ---

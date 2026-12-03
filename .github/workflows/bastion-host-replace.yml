@@ -459,7 +459,8 @@ jobs:
           exit "$rc"
 
       # A cancel (operator, or the job timeout) skips the verify step's power-off. A replacement that
-      # landed and was not proven ready must not sit running with no heartbeat (#13113).
+      # landed and was not proven ready must not sit running: whether its heartbeat (#13113) pages is live
+      # state (runbook bastion-host.md, Heartbeat).
       - name: Power off on cancel (unverified replacement; never a pre-apply server)
         id: cancel_poweroff
         if: ${{ cancelled() && steps.apply.outcome != 'skipped' && steps.verify.outcome != 'success' && inputs.plan_only != true }}
@@ -582,7 +583,7 @@ jobs:
             echo "- outcome: ${RUN_STATUS} (plan_only: ${PLAN_ONLY}; apply outcome: ${APPLY_OUTCOME:-none}; boot-verify outcome: ${VERIFY_OUTCOME:-none})"
             echo "- reason: $(printf '%s' "${REASON:-n/a}" | tr -d '<>`' | tr '\r\n' '  ')"
             echo ""
-            echo "A green run means: the pinned plan applied AND the replacement reported fresh_boot_ready after this run's anchor. It does NOT mean monitoring: the bastion has no heartbeat until #13113, and nothing dials it until #12880."
+            echo "A green run means: the pinned plan applied AND the replacement reported fresh_boot_ready after this run's anchor. It does NOT mean monitored: read the live state with the status form of the runbook bastion-host.md, Heartbeat (it wraps apps/web-platform/infra/arm-heartbeats.sh --status soleur-bastion-prd). The bastion has no role until step 3 (#12867)."
             [[ "${PLAN_ONLY}" == true ]] || echo "${po}"
             [[ -z "${cm}" ]] || echo "${cm}"
             echo ""

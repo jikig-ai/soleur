@@ -41,6 +41,8 @@ Three further facts fix that choice:
 1. **The store has never held a repository.** `GIT_DATA_STORE_ENABLED` has never been `true`, and
    the flag is the sole write gate. There is nothing to copy, so the copy machinery buys nothing
    at this cutover — it buys something only at the first rotation of a *populated* store.
+
+   > **Superseded 2026-12-02 (#13173), as to "**The store has never held a repository.**" and "`GIT_DATA_STORE_ENABLED` has never been `true`":** see [Amendment 2026-12-02](#amendment-2026-12-02--the-store-flip-ran-on-2026-11-05-13173-5274).
 2. **A fixed mapper assertion is incompatible with a plaintext-serving host.** #8101 item 2 asks
    the store-acting wrappers to assert `/dev/mapper/git-data`. Erasure is deliberately not
    flag-gated, so on a host still serving the plaintext volume that assertion would refuse every
@@ -80,6 +82,8 @@ selector, no toggle.
    post-merge step 3 `git_data_host_replace`, while the flag is off and the store is empty. No new
    replace is introduced; no separate cutover run moves the device.
 
+   > **Superseded 2026-12-02 (#13173), as to "while the flag is off and the store is empty":** see [Amendment 2026-12-02](#amendment-2026-12-02--the-store-flip-ran-on-2026-11-05-13173-5274).
+
 ## Consequences
 
 - **Tier-2 rollback to plaintext no longer exists** (CTO condition 5). After PR1 there is no
@@ -110,6 +114,8 @@ selector, no toggle.
   tag:** any such tag must postdate #8511, and no rung-2 evidence exists for #8511's template
   alone. Recovery is a read first, never another replace. The recovery procedure is in
   `git-data-luks-cutover-5274.md`.
+
+  > **Superseded 2026-12-02 (#13173), as to "Nothing is left behind, because the store is empty":** the store has held repositories since 2026-11-05T14:28:35Z, so a refused erasure after a failed replace leaves repositories in the store until the re-drive; see [Amendment 2026-12-02](#amendment-2026-12-02--the-store-flip-ran-on-2026-11-05-13173-5274).
 - ~~**The dirty-journal `noload` gap is real and accepted.** The rung-2 rehearsal's plaintext volume
   is freshly formatted, so it never boots the production case: a volume last mounted read-write by
   a destroyed host, with a dirty ext4 journal. If `mount -o ro,noload` then refuses it, step 2
@@ -137,7 +143,7 @@ selector, no toggle.
 
 | # | Alternative | Why not |
 |---|---|---|
-| A | Rebuild the runtime rsync and repoint as #8211 originally scoped | Not replace-durable, and an in-place host config change. It copies nothing on the first run, because the store is empty. The CTO ruled against it. |
+| A | Rebuild the runtime rsync and repoint as #8211 originally scoped | Not replace-durable, and an in-place host config change. It copies nothing on the first run, because the store is empty. *(Reasoning at decision time. Superseded 2026-12-02 (#13173): the store has held repositories since 2026-11-05T14:28:35Z; see Amendment 2026-12-02.)* The CTO ruled against it. |
 | B | A plaintext/LUKS mode selector, with a luks-mode interlock, a PR2 transition guard and a tier-2 rollback | Its only property is a rollback to a plaintext store that never held data. It costs a selector file or variable, an interlock, a guard and a second render branch. Cut to B-lite. |
 | C | A hybrid of A and B | Machinery with nothing to run on. |
 | D | Keep the plaintext volume mounted read-only for its lifetime | Its only use is a one-time count. A temporary bootstrap mount removes a permanent path the store-acting scripts could otherwise reach. |
@@ -282,6 +288,8 @@ docs PR, which reads the current instance's `boot_complete`.
 - **What `accepted` does not change.** `GIT_DATA_STORE_ENABLED` stays off. The flip, the flag-off
   rollback, the same-version redeploy and the ADR-220 D6 fresh replace remain on #8211. When
   encryption at rest became active for the Art. 30 register stays #8634's determination.
+
+  > **Superseded 2026-12-02 (#13173), as to "`GIT_DATA_STORE_ENABLED` stays off":** see [Amendment 2026-12-02](#amendment-2026-12-02--the-store-flip-ran-on-2026-11-05-13173-5274).
 
 Dated text above is not rewritten; the Status paragraph keeps the rule this amendment records as met.
 
@@ -649,3 +657,7 @@ Appended; no body above is edited (two dated `Superseded` banners are added unde
 2. **Item 7 of Amendment 2026-10-26.** This refresh pull request is the separate DPD-refresh pull request that Amendment 2026-10-27 item 7 names. Item 7 is discharged: the text is live (verified 2026-10-29) and #11195 is closed. #9066 and #11194 stay open.
 3. **Claim limit (unchanged).** Device deleted at the provider API. Contents, lock residue, provider snapshots or copies and provider retention are unmeasured. A retention criterion for the residue is still absent and stays a named open item (attestation 2026-10-19, open item 5).
 4. **Unchanged.** The T&C and its mirror, `TC_VERSION` 2.6.1 and `TC_DOCUMENT_SHA`, the Privacy Policy, the GDPR Policy, and item 4 of Amendment 2026-10-26 (the git-data host replace, rotate and create routes stay disabled until #11194). Merging the refresh is an ordinary docs and web deploy, not a production-mutating act in the sense of attestation 2026-10-19 condition C3.
+
+## Amendment 2026-12-02 — the store flip ran on 2026-11-05 (#13173, #5274)
+
+The flip this ADR gates has happened. `git-data-cutover.yml mode=flip` (run 42042079868, 2026-11-05T14:08:13Z, owner-started) set `GIT_DATA_STORE_ENABLED=true` after the redeploy run 42040718425 (13:59Z). Every precondition step of that run succeeded: the flag precheck, the flip preconditions, the host-side store-empty proof, the freeze, the flag write, the per-host assertion, the replication probe and the `GIT_DATA_LUKS_CUTOVER_AT` write. Startup lines on both web hosts read `git_data_store=enabled` from about 14:12Z. The first measured store write was at 14:28:35Z, by an owner-controlled alias workspace, not the owner's main workspace (classified in `knowledge-base/legal/audits/2026-12-counsel-review-13173.md`; #12983 re-ruling, comment 7342716040). The A.11 hand-set residual does not apply, because the flag was written by the workflow and not by hand. #5274 stays open only for the GA soak and the plaintext wipe. The C4 descriptions of the git-data store were corrected in the same change (#13173).

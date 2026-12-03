@@ -1,0 +1,408 @@
+---
+title: "Counsel review audit — #13173 / PR #13348: re-evaluation of the 2026-07 counsel-review triggers for web-2's November 2026 serving and the live git-data store"
+type: counsel-review
+date: 2026-12-02
+issue: 13173
+pr: 13348
+re_evaluates: knowledge-base/legal/audits/2026-07-counsel-review-6459.md
+changed_artifacts:
+  - knowledge-base/legal/article-30-register.md
+  - knowledge-base/legal/compliance-posture.md
+  - knowledge-base/legal/breach-register.md
+  - knowledge-base/legal/legitimate-interest-assessments/2026-07-07-beta-crm-lia.md
+  - knowledge-base/legal/legitimate-interest-assessments/2026-06-15-outbound-email-authority-lia.md
+  - docs/legal/privacy-policy.md
+  - docs/legal/gdpr-policy.md
+  - docs/legal/data-protection-disclosure.md
+  - plugins/soleur/docs/pages/legal/privacy-policy.md
+  - plugins/soleur/docs/pages/legal/gdpr-policy.md
+  - plugins/soleur/docs/pages/legal/data-protection-disclosure.md
+  - apps/web-platform/lib/legal/legal-doc-shas.ts
+  - knowledge-base/engineering/operations/post-mortems/2026-11-18-web-2-serve-roster-key-lease-id-mismatch-postmortem.md
+  - knowledge-base/engineering/operations/runbooks/cf-lb-a-record-gaplessness-verify.md
+  - knowledge-base/engineering/operations/runbooks/git-data-luks-cutover-5274.md
+  - knowledge-base/engineering/operations/runbooks/web-host-replace.md
+  - knowledge-base/engineering/operations/runbooks/fresh-host-bootstrap-recovery.md
+  - knowledge-base/engineering/architecture/decisions/ADR-143-active-active-web-ingress-drain-gated-host-lifecycle.md
+  - knowledge-base/engineering/architecture/decisions/ADR-188-a-transient-environment-decline-is-reachable-under-ci.md
+  - knowledge-base/engineering/architecture/decisions/ADR-239-git-data-serves-from-luks-at-birth.md
+  - knowledge-base/engineering/architecture/decisions/ADR-263-guest-side-fresh-boot-luks-for-web-hosts.md
+  - knowledge-base/engineering/architecture/diagrams/model.c4
+  - knowledge-base/engineering/architecture/diagrams/model.likec4.json
+status: "SIGNED-OFF (CLO-agent-attested, Soleur-as-tenant-zero v1; takes effect on the merge of PR #13348)"
+signed_off_at: 2026-12-02
+signed_off_by: "soleur:legal:clo agent (ship Counsel-Review gate)"
+disposition: "DISCHARGED — public text verified against code (working copy on unencrypted root disk qualified, deletion at redeploy not an overwrite; repository store and its LUKS volume named; self-serve export qualified in Privacy §8.1, DPD §5.3(a) and GDPR §5.3, missing or older copy; DPD §10.3(b) cross-host deletion qualified); open conditions: counsel Q1-Q4 + PA-36 (f)/(g)/(h) record re-run #13350, web-2 pre-dispatch conditions #13351, trigger event binding #13352, cross-host deletion #13364 (blocks #12986), WORKTREE_ROOT onto LUKS #13365, export completeness #13366"
+brand_survival_threshold: single-user incident
+art_4_12_determination: "No personal-data breach. Art. 32 disclosure-accuracy gap (ruling D27) and Art. 30 record inaccuracy. No Art. 33 notification, no Art. 34 communication. Indexed in the breach register's Index of determinations, row dated 2026-12-02 (ruling D30)."
+external_counsel: "NOT ADVISED NOW; advised before the first arms-length account's data reaches web-2 or the store (CPO/CLO re-ruling, #12983, 2026-12-02; ruling D31). Q1-Q4 stay drafted, tracked on #13350, not gated on web-2, no date. Engaging counsel is an operator money decision (decision row D9a)."
+open_follow_ups: [13350, 13351, 13352, 13364, 13365, 13366]
+re_evaluation_triggers:
+  - "Every web-2 weight>0 dispatch, owner-authorized ones included. Each needs a CLO pre-dispatch re-evaluation filed first (runbook standing condition, #13351)."
+  - "First arms-length account's data on web-2 — NOT FIRED (read 2026-12-02: no arms-length account; 511fee92 is an owner-controlled alias; #12983 re-ruling, comment 7342716040). Counsel is advised before it fires."
+  - "Any non-EU or non-Hetzner endpoint for a web host, the git-data host or the replication leg."
+  - "Volume 107059048 destroyed (write a destruction record) or reattached outside hel1."
+  - "First arms-length account's repository in the store — NOT FIRED (same read). Counsel is advised before it fires."
+  - "GIT_DATA_STORE_ENABLED turned off while the store holds repositories (retention question under Art. 5(1)(e) and Art. 13(2)(a))."
+  - "Any request-driven row on web-2 while its pool weight is 0. A row on account delete, repo disconnect, sign-in callback or /api/workspace: disable the load balancer, then CLO and CTO rulings. Any other row: CLO re-evaluation, plus the D28 redeploy cure if that workspace is later deleted. Bound as an alert on #13352; until then a scheduled automated query (ruling D32)."
+  - "Any account deletion while a web host other than the one that runs it holds, or may hold, a working copy of that workspace. Interim cure: redeploy that host; no SSH (ruling D28, #13364)."
+  - "Any prd account not classified owner, alias or team member (#12983 re-ruling, comment 7342716040)."
+---
+
+# Counsel review audit — #13173 / PR #13348 (web-2's November 2026 serving and the live git-data store)
+
+> **STATUS: SIGNED-OFF (CLO-agent-attested, 2026-12-02; takes effect on the merge of PR #13348).** Written by the `clo` agent on 2026-12-02 as Phase 3 of the #13173 plan and attested by the same agent at the ship Counsel-Review gate (see Attestation). The body was amended twice after the Phase 3 draft, each time with a dated note: at the gate (ruling D33, sections 4 and 6) and in the fix round (rulings D37-D39, markers in sections 4 and 6). No other body text changed. This is draft material for counsel review. It is not legal advice.
+
+This record re-evaluates the July audit `knowledge-base/legal/audits/2026-07-counsel-review-6459.md`.
+That audit is left untouched. Three of its seven limbs fired, on two occasions: 2026-11-05 (the
+GA flip and the shared-topology transport limbs) and 2026-11-08 (pooling). Nobody re-evaluated
+them at the time. This file is that re-evaluation, filed late. It also carries the Art. 4(12)
+determination for the November events.
+
+The rulings cited as D-numbers are in
+`knowledge-base/project/specs/archive/20261202-120618-feat-one-shot-13173-web2-november-serving-register/decision-challenges.md`.
+The `clo` agent made all of them on 2026-12-02. D27-D36 were made in the review round and
+reconciled with the CPO/CLO re-ruling on #12983 (comment 7342716040), which rests on the owner's
+classification of the accounts. The operator was not asked a legal question.
+The measurements cited as M-numbers (M1, M3, M5) are the read-only reads of 2026-12-02 in
+`knowledge-base/project/plans/archive/20261202-120618-2026-12-02-fix-legal-web2-november-serving-register-plan.md`,
+"Post-ruling measurements M1-M6".
+
+## 1. Which 6459 trigger limbs fired
+
+The 6459 trigger is one sentence with seven limbs.
+
+| Limb (6459 wording, shortened) | Fired? | When | Evidence |
+|---|---|---|---|
+| Re-run the transfer and balancing analysis at the ADR-068 Phase-3 GA flip, when the drafted cross-host replication row becomes present tense | **FIRED** | 2026-11-05T14:08:13Z | `git-data-cutover.yml mode=flip`, run 42042079868, set `GIT_DATA_STORE_ENABLED=true`. Every precondition step passed. Startup lines read `git_data_store=enabled` on both hosts from about 14:12Z. First store write 14:28:35Z. |
+| A web host key moved to a non-hel1 or non-EU data centre | Not fired | — | web-1, web-2 and the git-data host are all in `hel1`. |
+| web-2 taken into the serving rotation at weight>0, or added to a Cloudflare load-balancer pool | **FIRED** | Pool member at weight 0 by 2026-11-01 (ADR-068 addendum 2026-11-01, verified live); exact join not read. Weight 1 from 2026-11-08T14:38:32Z. | Serve run 42488889045 (`weight = 1`, apply complete). |
+| User personal data on web-2's `/workspaces` volume before its LUKS cutover (#6931) | Not fired | — | The volume was converted to LUKS-at-boot on 2026-10-11 (#9372), before either window. luks-monitor read 2 OK / 0 non-OK on every day of both windows (M1). This limb is about the volume; the working copies on web-2's root disk are ruling D27 (section 4). |
+| The replication leg activating on a basis other than Art. 6(1)(b), or adding a recipient beyond Hetzner | Not fired | — | Same basis, Hetzner only (section 4). |
+| A shared git-data topology (#6570) moving bare git objects between hosts on a transport not covered by PA-2 (g)(17)-(20) | **FIRED** | 2026-11-05T14:08:13Z (same flip) | The plan did not list this limb. Pushes run over SSH on the Hetzner private network. That transport is recorded at PA-36 (g)(5) and (g)(14), not at PA-2 (g)(17)-(20). The register said so from 2026-09-21 (#7226 marker on PA-2 (g)(18)). Re-evaluated in section 4. |
+| Any EEA-out transfer not covered by the disclosed DPF or SCCs | Not fired | — | No new endpoint outside the EEA. |
+
+Three of its seven limbs fired, on two occasions: 2026-11-05 (the GA flip and the
+shared-topology transport limbs; 27 days before this record) and 2026-11-08 (pooling; 24 days
+before it). None was re-evaluated at the time. The process gap is tracked at #13352 (rulings
+D11, D11a).
+
+## 2. What web-2 served, and when
+
+| Interval (UTC) | web-2 state | Evidence |
+|---|---|---|
+| 2026-11-01T04:12Z | Load balancer created, web-1 only | run 41269242088 |
+| by 2026-11-01 → 2026-11-08T14:38:32Z | Pool member at weight 0 by 2026-11-01 (ADR-068 addendum 2026-11-01, verified live); exact join not read. | run 42488889045 plan |
+| **2026-11-08T14:38:32Z → 2026-11-16T11:58:21Z** | **Serving at weight 1** | serve run 42488889045, drain run 43862065138 |
+| 2026-11-16T11:58:21Z → 2026-11-18T12:44:04Z | Drained, weight 0. Server replaced on 2026-11-16; volume 107059048 kept. | runs 43862065138, 43862798565 |
+| **2026-11-18T12:44:04Z → 2026-11-18T14:08:06Z** | **Serving at weight 1**, owner-authorized | runs 44304068922, 44320672915 |
+| 2026-11-18T14:08:06Z → 16:23:52Z | Drained, weight 0 | run 44320672915 |
+| 2026-11-18T16:23:52Z → read date | No load balancer. `app.soleur.ai` resolves to web-1 only. | zone moved to the Soleur Cloudflare account (ADR-329) |
+
+No request-driven row was logged on web-2 after 2026-11-18T14:08:06Z (read 2026-12-02). Once a
+pool is re-created (#12983), web-2 can take requests at weight 0 on failover (ADR-068 addendum
+of 2026-11-29: "weight 0 is not a wall").
+
+When web-2 began serving on 2026-11-08, it ran the same release image as web-1. That image was
+first seen on both hosts at 2026-11-08T05:36Z and was built after PR #11304 merged on 2026-10-27.
+
+### Data categories that reached web-2
+
+- **Conversation content — measured.** 7 user-driven turns across 3 owner conversations in
+  Serve 1 (2026-11-08T21:32Z → 2026-11-09T20:35Z). One turn by an owner-alias workspace
+  (511fee92) on 2026-11-18 reached the model (a model-cost row at 12:47:54Z).
+- **Workspace files — measured.** `workspaces_populated=true` from 2026-11-09T06:01:28Z to
+  2026-11-10T23:59:27Z. At least 3 replication pushes from web-2. All resolve (measured or
+  inferred) to the owner's workspace. That workspace has two members classed as team members
+  (owner's classification 2026-12-02). Their contributions to it, if any, were in those files.
+  The working copies that agent sessions read and wrote sat on web-2's unencrypted root disk
+  (container writable layer), not on the LUKS volume (ruling D27, section 4).
+- **Rows of the Soleur synthetic live-verify principal (ADR-064) — measured.** 4 rows in Serve 1.
+- **Inbound-email metadata (third parties) — measured as received.** About 20 Resend deliveries
+  failed `inngest.send` on both hosts in the same window. All 20 were processed later (M3).
+  The payload is metadata only.
+- **GitHub webhook payloads (contributor and bot handles) — measured as received; contents
+  inferred.**
+- **Request metadata, IP addresses, auth cookies — inferred.** There is no app access log.
+- **Attachments — unknown.**
+
+### Account classification (rulings D13, D22, D36)
+
+One minimised read-only query on 2026-12-02. Only the hash prefix, the class and the month the
+account was created were recorded. No id, email or name was printed, logged or committed. The
+classes are the owner's classification of 2026-12-02, adopted by the CPO/CLO re-ruling on
+#12983 (comment 7342716040). An external user is an arms-length account (a customer or an alpha
+tester); a team member is not external. The 511fee92 hash was recomputed over prd accounts.
+
+| Workspace hash prefix | Class | Account created | Seen on |
+|---|---|---|---|
+| 0b53517b | Owner's own account; workspace has two members, class team member (owner's classification) | 2026-03 | web-1, web-2, store |
+| 511fee92 | Owner (alias; owner-confirmed 2026-12-02) | 2026-11 | web-1, web-2 (2026-11-18), store (first write) |
+| 7bfce131 | Team member (owner's classification 2026-12-02; engagement basis not recorded) | 2026-11 | web-1; store (inferred) |
+| 27bb07d9 | Team member (owner's classification 2026-12-02; engagement basis not recorded) | 2026-11 | web-1 only |
+| 45323ff5 | Team member (owner's classification 2026-12-02; engagement basis not recorded) | 2026-11 | web-1 only |
+| aaedd895 | Team member (owner's classification 2026-12-02; engagement basis not recorded) | 2026-10 | web-1 only |
+
+The two members of the owner's workspace are aaedd895 and 45323ff5 (`workspace_members` read on
+#12983 at 10:19Z).
+
+No hash was unmatched. So there is no deleted account whose repository may remain in the store,
+no Art. 17 or Art. 5(1)(e) erasure gap, and no erasure re-drive issue.
+
+Two further accounts signed in during the last 14 days, ed86d6d6 and 133b3805: owner's own
+account (owner's classification 2026-12-02; 133b3805 is the Soleur-owned synthetic live-verify
+principal, ADR-064, and ed86d6d6 the founder account). So all six accounts that signed in during the last
+14 days are classified. None is arms-length, and none has `cohort_key=alpha`. Only those active
+accounts were classified; this record makes no statement about the class of the other prd
+accounts.
+
+Record the engagement basis of each team member before any team member gets access to other
+users' data (a follow-up, not a blocker).
+
+The post-mortem of 2026-11-18 said "No external users". That stands: 511fee92 is an
+owner-controlled alias. The post-mortem carries a dated verification note (ruling D36, which
+supersedes D17).
+
+## 3. The git-data store (PA-36) and the replication leg (PA-2)
+
+- The flag went on at the flip, run 42042079868 (2026-11-05T14:08:13Z); the store has held data
+  since the first write at 14:28:35Z, by the owner-alias workspace (511fee92) from web-1.
+- Measured pushes: at least 6 from web-1 (2026-11-05T14:28:35Z → 2026-11-09T16:34:35Z) and at
+  least 3 from web-2 (2026-11-08T21:36:26Z → 2026-11-09T20:46:52Z). The success marker is capped
+  at one per 60 seconds per process, so these are lower bounds.
+- The store's weekly GC counted 0 repositories on 2026-11-01, 2 on 2026-11-08 and 2026-11-15,
+  and 3 on 2026-11-22 and 2026-11-29. The three are inferred to be the owner's, the alias's
+  (511fee92) and one team member's (7bfce131).
+- The git-data host was born LUKS-backed. Its last boot row (2026-10-31T07:31:03Z) reads
+  `luks_mounted=yes`. No later boot row exists, so the LUKS state is inferred unchanged (M5).
+- A web-1 push for 511fee92 failed on 2026-11-17, and 7bfce131 failed to configure its remote on
+  2026-11-16. Each left the store copy stale. web-1 kept the data. Nothing was lost.
+
+## 4. Re-evaluation
+
+**Chapter V transfer, re-run of PA-36 (e) and the replication leg (rulings D1, D5a).** No change.
+web-1, web-2 and the git-data host are Hetzner hosts in `hel1` under the signed Hetzner AVV.
+Pushes travel over SSH on the Hetzner private network, with forced-command keys (PA-36 (g)(5))
+and a pinned host key that fails closed on mismatch (PA-36 (g)(14), active since 2026-09-25).
+The leg adds no recipient and makes no transfer. Art. 44 is not engaged. The load balancer is
+part of Cloudflare's existing edge, under the disclosed Art. 45 (DPF) and Art. 46 (SCC) bases.
+
+**Art. 6 lawful basis (ruling D2).** No change. User data on web-2 and in the store is processed
+under Art. 6(1)(b), as on web-1. Third-party data in transit (email metadata, GitHub handles)
+uses the bases web-1 already uses for the same flows.
+
+**Art. 32 at rest (rulings D3, D3a, rescoped by D27).** LUKS held on volume 107059048 on every
+day of both windows; working trees and session files on web-2 sat on its unencrypted root disk
+(container writable layer). The volume finding is M1: the volume was LUKS-backed and opened on
+every day of both windows. #13159 does not bear on this: it went red on 2026-11-29, after both
+windows, and closed green on 2026-11-30.
+
+**Finding A: the working copy on the unencrypted root disk (ruling D27).** Since
+2026-11-05T14:08:13Z, on every web host, the working copy of each workspace that agent sessions
+read and write sits at `WORKTREE_ROOT=/var/lib/soleur/worktrees` (set when
+`GIT_DATA_STORE_ENABLED` is on; `getWorkspaceWorktreeRoot` in
+`apps/web-platform/server/workspace-resolver.ts`). That path is not mounted from the volume: the
+production `docker run` in `apps/web-platform/infra/ci-deploy.sh` binds only
+`/mnt/data/workspaces`, the plugins, the Inngest CA file and the egress tokens. So the working
+copy is in the container writable layer on the host's root disk, which is not LUKS-encrypted.
+Every production swap runs `docker stop` and `docker rm soleur-web-platform`, so the copy is
+removed when the application is redeployed. This is an Art. 32 and Art. 5(1)(a)
+disclosure-accuracy defect: the public text described LUKS at rest without that scope. It is not
+an Art. 4(12) breach, and there is no Art. 33 notification or Art. 34 communication. The public
+text is qualified in this PR (section 6). Engineering cure: #13365 (P1) moves `WORKTREE_ROOT`
+onto LUKS, after which the public sentence is reverted with a dated note; it also checks whether
+any web-host root-disk snapshot was taken since 2026-11-05 and whether the redeploy checkpoint
+pushes every change.
+
+> **Superseded 2026-12-02 (#13173, fix round, ruling D38), as to "so the copy is removed when the application is redeployed":** `docker rm` deletes the container writable layer; it does not overwrite its blocks on the unencrypted root disk, which may hold working-copy contents until reused or the server is replaced (not measured; no disk read or SSH). The public sentences now say so.
+
+**Residual data on volume 107059048 (ruling D3b, reasoning restated by D28).** No erasure is
+owed. Art. 17 is not engaged: no data subject has asked, and no account of the population has
+been deleted. Since 2026-11-05 the working copies were not on volume 107059048 but on web-2's
+root disk, which the 2026-11-16 server replace destroyed. The `/workspaces` root directories
+read populated from 2026-11-09T06:01:28Z to 2026-11-10T23:59:27Z and empty from
+2026-11-16T12:04Z. Nothing identifiable was measured as remaining. Non-directory entries and
+freed blocks in the LUKS container were not measured; the encryption bears only on that
+residual risk. The volume is kept as web-2's standby. Hetzner keeps nothing from a deleted disk
+beyond what its AVV provides. Write a destruction record if the volume is ever destroyed.
+
+> **Superseded 2026-12-02 (#13173, fix round, ruling D39), as to "Since 2026-11-05 the working copies were not on volume 107059048 but on web-2's root disk, which the 2026-11-16 server replace destroyed":** that covers only working copies written before the 2026-11-16 replace. web-2 served again from 2026-11-18T12:44:04Z to 14:08:06Z on the replacement root disk. The account the section 2 table records as seen on web-2 on 2026-11-18 is 511fee92, an owner-controlled alias; its readiness self-stop recorded the workspace absent at 12:47:46Z (`gitKind=absent`). Whether a working copy was written on web-2 later in that window is not measured. "No erasure owed" stands on Art. 17 not being engaged (no request, no account deleted), not on the destruction. The window closes on a read, without SSH or a volume probe, of the first completed production container swap on web-2 after 2026-11-18T14:08:06Z (the `ci-deploy` swap row for host `soleur-web-2` in Better Stack, corroborated by a later startup line of `soleur-web-platform` there), recorded on #13364. Until that read this limb is INCONCLUSIVE. If no swap has run, redeploy web-2 (no SSH) before the next serve; if 511fee92 is deleted first, the D28 interim cure applies.
+
+**Finding B: account deletion reaps only on the host that runs it (ruling D28).**
+`deleteWorkspace` (`apps/web-platform/server/workspace.ts`) removes the working copy only on the
+web host that runs the deletion. A working copy on another web host stays until that host is
+redeployed. Tracked at #13364 (P1, blocks #12986). Interim cure, on any account deletion while
+another web host holds or may hold a working copy of that workspace: redeploy that host (no
+SSH). Before the next serve: a count-only read of all entries on volume 107059048, or a
+crypto-erase, with a record (in #13364).
+
+**TS-1 / T-1 items (ruling D6).** Both were OPEN while web-2 served. Their enforcement had
+shipped (PR #5893), so serving while they were open was not a control failure. Both stay OPEN.
+
+**The PA-36 (f) retention reading, the class (ii) LIA and the item-by-item PA-36 (g) re-run
+(ruling D5a).** Owed now, independent of #12986. Tracked at #13350. Not re-opened here.
+
+**PA-36 (h), the self-serve export (ruling D33).** The (h) cell said the reaped-checkout gap
+must be closed or disclosed before the cutover. The flip ran with it neither closed nor
+disclosed. Since then the export reads `<WORKTREE_ROOT>/<id>` on the host that runs it, and that
+copy is removed at redeploy. When the folder is missing, `enumerateWorkspaceFiles` returns no
+files and records no skip. The export does not read the store. Whether any export ran in that
+state is not measured. In-cell marker on PA-36 (h); item (h) added to #13350; fix and
+measurement on #13366 (P1).
+The public export text is qualified at ship (Counsel-Review gate): Privacy Policy section 8.1
+and data-protection disclosure section 5.3(a) now say that the export reads workspace files from
+the working copy, can contain none of them without saying so, and that the repository-store copy
+is provided on request at legal@. *(Added at the ship Counsel-Review gate, 2026-12-02, ruling D33, after the Phase 3 draft.)*
+
+> **Superseded 2026-12-02 (#13173, fix round, ruling D37), as to "Privacy Policy section 8.1 and data-protection disclosure section 5.3(a)" and "can contain none of them without saying so":** GDPR Policy section 5.3 carries the same qualification, on the canonical and on the published page, which gains the self-serve bullet; all three also say the export may contain an older copy when it is prepared on a different web server from the one that ran the user's latest session; GDPR section 3.7, Privacy section 4.7 and data-protection disclosure section 2.3(l) point to it. The qualification does not discharge #13366.
+
+## 5. Art. 4(12) determination: no personal data breach
+
+No personal data breach occurred. Nothing shows unauthorised disclosure or access, or accidental
+or unlawful loss, alteration or destruction, caused by a breach of security. The events:
+
+1. **The 511fee92 turn on web-2, 2026-11-18 (ruling D14).** 511fee92 is an owner-controlled
+   alias. The turn's readiness self-stop at 12:47:46Z (the workspace was not present on web-2,
+   `gitKind=absent`) did not prevent the model call: a model-cost row followed at 12:47:54Z. At
+   12:59:18Z a one-time-code verify failed, and the git-data write was denied, fail-closed
+   (`indeterminate`). The census counted 5 rows for this hash from 12:47:47Z to 12:59:19Z; the
+   census read is one second later at each end than the event read, which changes no finding.
+   The write-deny is the access control working. No dropped user message was found.
+2. **The 20 inbound-email deliveries of 2026-11-11 and 2026-11-12 (ruling D4a).** An Inngest
+   send outage on both hosts. All 20 were processed later. Metadata only.
+3. **Stale store copies (section 3).** web-1 kept the data. No loss.
+4. **An owner conversation's agent resume file.** After Serve 1, web-1 logged "Persisted session
+   has zero messages" for one owner conversation (`applyPrefillGuard` in
+   `apps/web-platform/server/agent-prefill-guard.ts`, op `prefill-guard-empty-history`). The agent's
+   resume file was written on web-2 and is host-local. The guard resets the model context for that
+   conversation. The resume file is not the user's message history. This is a design property
+   of host-local resume files, affecting owner data only, not a breach of security. The product
+   requirement "no session or history loss across hosts" is tracked at #13351.
+5. **The destruction of web-2's root disk, 2026-11-16 (ruling D27).** The server replace
+   (runs 43862065138, 43862798565) destroyed web-2's root disk, which held the working copies of
+   the workspaces web-2 had served (container writable layer, not LUKS-encrypted). The
+   destruction was the controller's decision, executed by Hetzner as processor under the AVV. It
+   was neither unauthorised nor accidental, so it is not a breach. **INCONCLUSIVE limbs:** the
+   contents of web-2's working copies (never measured); whether the redeploy checkpoint
+   (`apps/web-platform/server/inflight-checkpoint.ts`) pushed every change before the
+   destruction (the 2026-11-16 delta).
+
+There is no Art. 33 notification and no Art. 34 communication. The determination is indexed in
+the breach register's Index of determinations, in a row dated 2026-12-02: NO PERSONAL-DATA
+BREACH; an Art. 32 disclosure-accuracy gap (D27) and an Art. 30 record inaccuracy; inconclusive
+limbs recorded (ruling D30, which supersedes the D19 waiver).
+
+## 6. Public documents
+
+**No retention-bullet change.** There is no retention-bullet change to the Privacy Policy or the
+GDPR Policy. The reason: PA-36 (g)(3), the application-layer erasure boundary, is code-closed by
+PR #8442 (#8094) and #8211. The register text that still says otherwise is tracked at #13350.
+The public bullets already cover the store copy on account deletion: Privacy Policy section 4.16
+("Pending-erasure record after account deletion") and GDPR Policy section 3.18
+("Pending-erasure record for the repository store") say that deleting a Web Platform account
+asks the repository store to remove the copy, and that a pending erasure is recorded, on a
+best-effort basis, and retried until the store confirms. They do not cover working copies on web
+hosts or other hosts' leftovers (ruling D28, #13364); that is added to Q2.
+
+**Working-copy qualification (ruling D27).** One dated sentence is added after the existing
+"*(qualified November 5, 2026, ref #8624)*" sentence in Privacy Policy sections 5.7 and 11
+("Encrypted workspace storage"), GDPR Policy section 2.2 (Hetzner), and data-protection
+disclosure sections 4.2 (Hetzner row) and 6.4 (Hetzner entry): since November 5, 2026 the working
+copy is kept on the system disk of the web server that runs the session, which is not
+LUKS-encrypted, and it is removed when the application is redeployed. Privacy Policy section 4.7
+("Workspace data") now includes that working copy.
+
+> **Superseded 2026-12-02 (#13173, fix round, rulings D38 and D39), as to "and it is removed when the application is redeployed" and as to the LUKS sentence the qualification follows:** the five sentences now say the application deletes the working copy at a redeploy without overwriting the disk; the LUKS sentence no longer says workspace git data is served from the web server's volume, and names each web server's LUKS volume and the repository store (a separate Hetzner server in hel1 on a LUKS volume), with the #8624 passphrase qualification for both; Privacy Policy section 4.7 also counts the repository-store copy; data-protection disclosure section 10.3(b) says deletion reaches the working copy only on the web server that runs it.
+
+**Self-serve export (ruling D33, ship Counsel-Review gate).** A dated sub-bullet is added under
+the Self-serve bullet of Privacy Policy section 8.1 and the "Workspace files" bullet of
+data-protection disclosure section 5.3(a): since November 5, 2026 the export reads workspace files
+from the working copy on the web server that prepares it; that copy is removed at redeploy, and
+if it is absent the export contains no workspace files and the manifest does not say so; the
+repository-store copy is provided manually on request. Both Last Updated notes name the section.
+Engineering fix: #13366. *(Added at the ship Counsel-Review gate, 2026-12-02, ruling D33, after the Phase 3 draft; widened by ruling D37, see the section 4 marker.)*
+
+**Each serving host (rulings D18, D24, D29).** The single-host sentences become
+host-count-agnostic: Privacy Policy sections 5.7, 10 and 11; GDPR Policy sections 2.2 and 6;
+data-protection disclosure sections 2.3(m), 4.2 and 6.4. The location, recipients,
+sub-processors and transfers do not change.
+
+**Last Updated (ruling D34).** All three documents carry a Last Updated note dated December 2,
+2026 that names the sections, the periods in which the previous text was inaccurate, and states
+that there is no new purpose, sub-processor, recipient, location or international transfer.
+Canonical and mirror change together; the three SHAs are re-pinned. The dated "Previous:" entries
+stay untouched (ruling D7).
+
+## 7. External counsel
+
+**Ruling (D31, superseding D9, D15 and D23(b)).** Not advised now (CPO/CLO re-ruling, #12983,
+2026-12-02). Advised before the first arms-length account's data reaches web-2 or the store.
+Q1-Q4 stay drafted below, tracked on #13350, not gated on web-2, with no date. This merge makes
+the record truer. Creating a pool adds no recipient, transfer or data category: web-2 is a
+disclosed Hetzner `hel1` host under the same AVV, its volume's LUKS state is measured, and the
+store is live fleet-wide regardless (ruling D18).
+
+The runbook standing condition (`cf-lb-a-record-gaplessness-verify.md`) holds every web-2
+weight>0 dispatch, owner-authorized ones included, until (a) a CLO pre-dispatch re-evaluation is
+filed as `knowledge-base/legal/audits/YYYY-MM-DD-clo-predispatch-ISSUE.md`; (b) that file records
+whether any arms-length account exists, citing the latest classification read, and, if one
+exists, counsel has answered Q1-Q4 on #13350 or the owner's decline is recorded in the
+frontmatter of that pre-dispatch file, never in this dated counsel review (quoting the owner's
+own typed message), and in a compliance-posture Active Items row (ruling D23 form); and (c)
+findings A (ruling D27, #13365) and B (#13364) are dispositioned.
+
+Engaging and paying counsel is an operator money decision (row D9a). Nothing in this PR waits on it.
+
+**Questions for counsel:**
+
+- **Q1 — Notice.** The git-data store went live on 2026-11-05 and holds copies of users'
+  repositories. Did Art. 13(3) require notice to existing users before that activation? Does the
+  current wording of the Privacy Policy and the data-protection disclosure meet Art. 13(1)(e) and
+  13(2)(a) for the store?
+- **Q2 — Retention.** Is the store copy's retention adequately disclosed and limited under
+  Art. 5(1)(e) and Art. 13(2)(a), given that the (f) backup-retention reading is still open
+  (#13350)? Is it enough that account deletion removes the working copy only on the web host
+  that runs it, leaving web-host leftovers until a redeploy (#13364)?
+- **Q3 — Retroactive Art. 30 correction.** Is a dated, append-only correction made on 2026-12-02,
+  covering 2026-11-05 to 2026-12-02, an adequate record under Art. 30 and Art. 5(2)? Does the
+  27-day gap need anything further?
+- **Q4 — Art. 32 for cross-tenant risk.** Are LUKS at rest, workspace-membership authorization and
+  the fail-closed git-data write-deny sufficient under Art. 32 for a store and serving hosts shared
+  by several tenants, given that the working copies sit in plaintext on each web host's root disk
+  (#13365)?
+
+## 8. Rulings this record relies on
+
+D1 (no Chapter V change), D2 (same Art. 6 bases), D3, D3a (Art. 32; scope rescoped by D27), D3b
+(residual data; reasoning restated by D28), D4, D4a (no breach from the email deliveries), D5,
+D5a (PA-2/PA-36 live since 2026-11-05; re-runs on #13350), D6 (TS-1/T-1), D7 (dated "Previous:"
+entries untouched; "public pages unchanged" superseded by D27), D9a (operator money row: engaging
+counsel), D11, D11a (the process gap, #13352), D13 (the minimised classification read), D14 (no
+breach on 2026-11-18), D18 (counsel does not gate this merge), D24, D25 (ruled in Phase 3), and
+D27 (working copy on the root disk), D28 (per-host deletion), D29 (each serving host), D30
+(breach-register Index row), D31 (counsel), D32 (weight-0 rows), D33 (PA-36 (h) export), D34
+(Last Updated notes), D35 (audit fixes), D36 (records match the #12983 re-ruling). Superseded:
+D9, D15 and D23(b) by D31; D16, D17, D22 and D26 by D36 (D22's triggers also by D31); D19 by D30.
+
+## 9. Non-blocking notes
+
+- **N1.** PA-2 (g)(19) and (g)(20) still call the git-data plane "unborn" and assert no
+  present-tense measure. The host was born on 2026-09-14. The fail-closed write-deny of
+  2026-11-18 suggests a membership check is active for writes. The fetch check of (g)(19) and the
+  proxied-session check of (g)(20) are unverified. Add both items to #13350's re-run (ruling D25).
+- **N2.** PA-2 (g)(17) carries a 2026-09-30 marker saying the store holds no repository. It is
+  dated and was true at its date. The PA-36 Status marker of 2026-12-02 governs.
+- **N3.** Withdrawn (superseded by D29: the disclosure's Hetzner row and entry now say "each such
+  host" and "each of those hosts").
+
+## Attestation
+
+**Attested 2026-12-02 by the `soleur:legal:clo` agent** (ship Counsel-Review CLO-Attestation gate, then the fix round on the 9-seat review). Soleur-as-tenant-zero v1 internal sign-off; the operator keeps an optional veto; external counsel per section 7.
+
+**Checked against code, by symbol:** `getWorkspaceWorktreeRoot`, `WORKTREE_ROOT_DEFAULT` and `isGitDataStoreEnabled` (`apps/web-platform/server/workspace-resolver.ts`); the production `docker run` binds in `apps/web-platform/infra/ci-deploy.sh`; `resolveDsarWorkspacePath` → `workspacePathForWorkspaceId` and `enumerateWorkspaceFiles` (`apps/web-platform/server/dsar-export.ts`; no store read); `deleteWorkspace` → `reapWorkspace` (`apps/web-platform/server/workspace.ts`; local host only); the git-data store's LUKS device (ADR-239; PA-36 (g)(1) activation marker of 2026-09-30; boot row 2026-10-31 `luks_mounted=yes`, M5) and its passphrase delivery through the Doppler token in `/etc/default/git-data-doppler` (`apps/web-platform/infra/cloud-init-git-data.yml`). Each web host's newest `luks-monitor` row, read from Better Stack at 2026-12-02T12:04Z without SSH (web-1 `soleur-web-platform`: OK at 2026-12-02T00:13:21Z; web-2 `soleur-web-2`: OK at 2026-12-02T00:14:10Z; no non-OK row in the 48 h window), as ruling D38 requires.
+
+**Per-artifact verdict:** Privacy Policy, GDPR Policy and data-protection disclosure (canonical and mirror): PASS as amended by rulings D33 and D37-D39. Article 30 register (PA-36 Status, (g), (h)): PASS. Compliance posture (#13365, #13366 rows): PASS. Breach register Index row: PASS. Runbook legal condition: PASS as prose; enforcement is tracked on #13351. This record: PASS.
+
+**Disposition: DISCHARGED**, on the condition that the D37-D39 edits land in PR #13348 exactly as ruled, the five legal gates and the SHA re-pin are green, and a prose re-read confirms the published text says what the code does. If any of those fails, this attestation is void and the gate re-runs.
+
+**Open conditions:** #13350 (PA-36 (f)/(g)/(h) re-run, class (ii) LIA, Q1-Q4), #13351 (pre-dispatch conditions and their enforcement), #13352 (trigger binding), #13364 (cross-host deletion, the 2026-11-18 window read, T&C §14.1b and the dialog), #13365 (`WORKTREE_ROOT` onto LUKS, root-disk residue end events), #13366 (export completeness; not discharged by the disclosure). External counsel is not advised now (D31).

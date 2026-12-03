@@ -749,7 +749,8 @@ SELFTEST_PASSES=0
 # 832 -> 825 at #9294 PR-B: the retired inngest-soak-6178 probe takes its delegated manifest rows and hm5 audit/mutation rows with it; the migration rows it drove are gone and the
 #   remaining groups were re-pinned in place (no row count change from the trio rename or the de-shaped trim): measured pre-split (825 passed, 0 failed).
 # 825 -> 826 at the #13006/#13101 merge: the split contributes the one structural row; the branch's 825 semantic rows are carried in the ten sourced fragments. Measured post-merge (826 passed, 0 failed).
-EXPECTED_TESTS=826
+# 826 -> 827 at #12911 (sentry-uptime-billing-12911 joins DELEGATED_MANIFEST, owned by its own .test.sh): one delegation row. Measured (827 passed, 0 failed).
+EXPECTED_TESTS=827
 REAL=$((pass + fail - SELFTEST_PASSES))
 if [[ "$REAL" -lt "$EXPECTED_TESTS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s rows ran, floor is %s -- rows were skipped, truncated, or the assertion machinery was neutered.\n' "$REAL" "$EXPECTED_TESTS" >&2

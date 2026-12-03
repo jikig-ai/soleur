@@ -14,6 +14,9 @@
 # `return 0` and requires every one of them to flip; the floor and passes+fails==cases are reported
 # by printf + exit 1, never through fail() (ADR-193).
 #
+# GUARD 2 (#13113). betteruptime_heartbeat.bastion, when present, must be exactly no-op: every canonical plan
+# carries it first, as the locked provider plans it.
+#
 # Run: bash tests/scripts/test-bastion-host-birth-gate.sh
 set -uo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
@@ -72,7 +75,7 @@ cat > "$WORK/base.json" <<'JSON'
                 "after_unknown": {"id": true, "rule": [], "apply_to": []}}},
     {"address": "hcloud_server.bastion", "type": "hcloud_server",
      "change": {"actions": ["create"], "before": null,
-                "after": {"name": "soleur-bastion", "server_type": "cx23", "firewall_ids": null},
+                "after": {"name": "soleur-bastion", "server_type": "cpx12", "firewall_ids": null},
                 "after_unknown": {"id": true}}},
     {"address": "hcloud_server_network.bastion", "type": "hcloud_server_network",
      "change": {"actions": ["create"], "before": null, "after": {"ip": "10.0.1.70"},
@@ -91,6 +94,42 @@ cat > "$WORK/base.json" <<'JSON'
 JSON
 jq -e '.resource_changes | length == 5' "$WORK/base.json" >/dev/null || harness "base fixture is not valid JSON"
 
+# ── The heartbeat the server's user_data references (#13113, Guard 2) ───────────────────────────
+# betteruptime_heartbeat.bastion is created by the per-merge apply and is NOT in bastion-resources.txt: it is
+# upstream of hcloud_server.bastion (its URL is rendered into user_data), so a scoped bastion plan carries it
+# and it must be exactly no-op. Every entry below is the resource_changes entry provider better-uptime 0.20.17
+# (the locked version) and terraform 1.10.5 (the workflows' version) planned on 2026-11-29 against a fake local
+# API, with only the id and the URL token synthetic: `noop` (born paused), `live` (the monitor unpaused at
+# the API, `paused` ignored), `create` (absent from state) and `update` (grace drifted at the API).
+cat > "$WORK/hb-base.json" <<'JSON'
+{"noop": {"call": false, "created_at": "2026-11-29T00:00:00.000Z", "critical_alert": false, "email": true, "grace": 1200,
+          "heartbeat_group_id": 0, "id": "77001", "maintenance_days": [], "maintenance_from": "", "maintenance_timezone": "UTC",
+          "maintenance_to": "", "name": "soleur-bastion-prd", "paused": true, "paused_at": "2026-11-29T00:00:00.000Z",
+          "period": 60, "policy_id": "", "push": false, "sms": false, "sort_index": 0, "status": "paused",
+          "team_name": "Your team", "team_wait": 0, "updated_at": "2026-11-29T00:00:00.000Z",
+          "url": "https://uptime.betterstack.com/api/v1/heartbeat/@BEAT@"},
+ "create": {"call": false, "email": true, "grace": 1200, "name": "soleur-bastion-prd", "paused": true, "period": 60,
+            "policy_id": null, "push": false, "sms": false, "team_name": "Your team", "team_wait": 0},
+ "create_unknown": {"created_at": true, "critical_alert": true, "heartbeat_group_id": true, "id": true, "maintenance_days": true,
+                    "maintenance_from": true, "maintenance_timezone": true, "maintenance_to": true, "paused_at": true,
+                    "sort_index": true, "status": true, "updated_at": true, "url": true}}
+JSON
+jq --arg beat "SYNTHETIC-BEAT" '
+  def entry($actions; $before; $after; $unknown; $bs): {address: "betteruptime_heartbeat.bastion", mode: "managed",
+    type: "betteruptime_heartbeat", name: "bastion", provider_name: "registry.terraform.io/betterstackhq/better-uptime",
+    change: {actions: $actions, before: $before, after: $after, after_unknown: $unknown,
+             before_sensitive: $bs, after_sensitive: {maintenance_days: []}}};
+  (.noop | .url |= sub("@BEAT@"; $beat)) as $n
+  | ($n + {paused: false, paused_at: "", status: "up", updated_at: "2026-11-29T01:00:00.000Z"}) as $l
+  | {noop: entry(["no-op"]; $n; $n; {}; {maintenance_days: []}),
+     live: entry(["no-op"]; $l; $l; {}; {maintenance_days: []}),
+     create: entry(["create"]; null; .create; .create_unknown; false),
+     update: entry(["update"]; $l + {grace: 300}; $l; {}; {maintenance_days: []})}' "$WORK/hb-base.json" > "$WORK/hb.json" \
+  || harness "heartbeat fixture edit failed"
+# Every canonical plan carries it first (terraform lists it first too, and row G2-4 needs it read before the second).
+jq --slurpfile h "$WORK/hb.json" '.resource_changes = [$h[0].noop] + .resource_changes' "$WORK/base.json" > "$WORK/base-hb.json" \
+  && mv "$WORK/base-hb.json" "$WORK/base.json" || harness "heartbeat fixture did not land in the base plan"
+
 # mk runs inside $(...), so a shell counter would never persist: every fixture gets its own mktemp name,
 # or a stored path (ROW4_DELETE, INLINE_CFG, ATT_KNOWN_OTHER, ATT_TWO_IDS, reused by the gate-mutation
 # rows below) would be overwritten by the next mk and those rows would grade the wrong plan.
@@ -98,6 +137,15 @@ mk() { # <jq-edit> -> path of the mutated plan
   local f
   f="$(mktemp "$WORK/p.XXXXXXXX")" || harness "mktemp failed"
   jq "$1" "$WORK/base.json" > "$f" || harness "fixture edit failed: $1"
+  printf '%s' "$f"
+}
+# hb <base-plan> <noop|live|create|update>: the plan with the heartbeat's entry (the FIRST one) swapped for that shape.
+hb() {
+  local f
+  f="$(mktemp "$WORK/p.XXXXXXXX")" || harness "mktemp failed"
+  jq --arg s "$2" --slurpfile h "$WORK/hb.json" '.resource_changes |= map(if .address == "betteruptime_heartbeat.bastion" then $h[0][$s] else . end)' "$1" > "$f" \
+    && jq -e --arg s "$2" --slurpfile h "$WORK/hb.json" '[.resource_changes[] | select(.address == "betteruptime_heartbeat.bastion")] == [$h[0][$s]]' "$f" >/dev/null \
+    || harness "heartbeat shape $2 did not land"
   printf '%s' "$f"
 }
 SET='def set($a; f): .resource_changes |= map(if .address == $a then f else . end);'
@@ -122,7 +170,7 @@ row() {
 }
 
 echo "Guard 1 matrix"
-row "baseline: a compliant first birth passes" PASS "$WORK/base.json"
+row "baseline: a compliant first birth (heartbeat no-op beside it) passes" PASS "$WORK/base.json"
 row "1: the plan also creates hcloud_server.web[\"web-3\"]" RED \
   "$(mk "$ADD add({address: \"hcloud_server.web[\\\"web-3\\\"]\", type: \"hcloud_server\", change: {actions: [\"create\"], before: null, after: {}, after_unknown: {}}})")" "hcloud_server creates"
 row "2: an empty resource_changes (0 checked)" RED "$(mk '.resource_changes = []')" "no host create"
@@ -224,6 +272,34 @@ row "a missing plan file" RED "$WORK/nope.json"
 row "no plan path at all" RED ""
 row "H2: reordered entries plus data-source reads and unrelated no-ops pass" PASS \
   "$(mk '.resource_changes |= reverse | .resource_changes += [{address: "data.hcloud_image.ubuntu", type: "hcloud_image", change: {actions: ["read"], before: null, after: {}, after_unknown: {}}}, {address: "hcloud_network.main", type: "hcloud_network", change: {actions: ["no-op"], before: {}, after: {}, after_unknown: {}}}]')"
+
+echo "Guard 2 (#13113): betteruptime_heartbeat.bastion, when present, is exactly no-op"
+# FIXTURE SELF-CHECK: the rows below prove nothing unless the canonical plans carry it, first, as a no-op.
+cases=$((cases + 1))
+if jq -es 'all(.[]; (.resource_changes[0] | [.address, .change.actions, (.change.before == .change.after), (.change.after.id | type), .change.after.paused])
+      == ["betteruptime_heartbeat.bastion", ["no-op"], true, "string", true] and (.resource_changes | length) == 6)' "$WORK/base.json" "$REBIRTH" >/dev/null; then
+  pass "G2 fixture: the birth and re-birth plans carry the heartbeat first, exactly no-op, beside the five listed addresses"
+else
+  fail "G2 fixture: the birth and re-birth plans carry the heartbeat first, exactly no-op, beside the five listed addresses"
+fi
+row "G2-1: the heartbeat no-op with the monitor unpaused at the API (paused ignored) passes" PASS "$(hb "$WORK/base.json" live)"
+row "G2-1: the re-birth beside a live, unpaused heartbeat (no-op) passes" PASS "$(hb "$REBIRTH" live)"
+HB_CREATE="$(hb "$WORK/base.json" create)"
+row "G2-2: the heartbeat planned as a create refuses, naming it" RED "$HB_CREATE" "1 out-of-scope change(s): betteruptime_heartbeat.bastion."
+HB_UPDATE="$(hb "$WORK/base.json" update)"
+row "G2-3: the heartbeat planned as an update refuses, naming it" RED "$HB_UPDATE" "1 out-of-scope change(s): betteruptime_heartbeat.bastion."
+HB_THEN_FOREIGN="$(mk "$ADD add({address: \"hcloud_firewall.web\", type: \"hcloud_firewall\", change: {actions: [\"update\"], before: {}, after: {rule: []}, after_unknown: {}}})")"
+row "G2-4: the heartbeat no-op first, then a second foreign address updated, refuses naming the second" RED "$HB_THEN_FOREIGN" "1 out-of-scope change(s): hcloud_firewall.web."
+# G2-5: list absence. The list is each gate's allow-set: with the heartbeat on it, a create would be in scope.
+WANT_LIST="$(printf '%s\n' hcloud_firewall.bastion hcloud_firewall_attachment.bastion hcloud_server.bastion hcloud_server_network.bastion tls_private_key.bastion_host_ssh)"
+list_is_five() { [[ -f "$1" && "$(awk '!/^[[:space:]]*(#|$)/' "$1" | LC_ALL=C sort)" == "$WANT_LIST" ]]; }
+LIST="$ROOT/tests/scripts/lib/bastion-resources.txt"
+cases=$((cases + 1))
+if list_is_five "$LIST"; then pass "G2-5: bastion-resources.txt lists exactly the five bastion addresses, the heartbeat not among them"; else fail "G2-5: bastion-resources.txt lists exactly the five bastion addresses, the heartbeat not among them" "$(awk '!/^[[:space:]]*(#|$)/' "$LIST")"; fi
+cases=$((cases + 1))
+cp "$LIST" "$WORK/list-mut.txt" && echo "betteruptime_heartbeat.bastion" >> "$WORK/list-mut.txt"
+if ! cmp -s "$LIST" "$WORK/list-mut.txt" && list_is_five "$LIST" && ! list_is_five "$WORK/list-mut.txt"; then pass "G2-5 (mutation): the heartbeat added to the list is detected"; else fail "G2-5 (mutation): the heartbeat added to the list is NOT detected (or the mutation did not land)"; fi
+row "G2 harness: the heartbeat absent from the plan (the pre-merge shape) passes" PASS "$(mk "$DROP"' drop("betteruptime_heartbeat.bastion")')"
 
 # The allow-set file the gate reads (one list, shared with the -target parity test). The gate takes no
 # override, so a bad list is tested through a copy of the gate sourced from a scratch directory.
@@ -350,6 +426,16 @@ gmrow "the attachment before arm dropped (label selector)" 'if [[ "$BGC_ATT_BEFO
 gmrow "the before.firewall_id leg dropped" ' and (.change.before.firewall_id as $b | $b == null or ($fw != null and ($b | tostring) == $fw))' '' "$REBIRTH_FW" "ATTACHMENT BEFORE FIREWALL"
 gmrow "the create-side judge call deleted" '  bastion_gate_create_side_judge "$g" "$plan_json" || return 1' '  :' "$REBIRTH_NOBEFORE" "ATTACHMENT BEFORE UNREADABLE"
 
+gmrow "G2-6 the out-of-scope arm deleted (heartbeat create)" 'if [[ "$out_of_scope" -ne 0 ]]; then' 'if false; then' \
+  "$HB_CREATE" "out-of-scope change(s): betteruptime_heartbeat.bastion"
+gmrow "G2-6 the out-of-scope arm deleted (heartbeat update)" 'if [[ "$out_of_scope" -ne 0 ]]; then' 'if false; then' \
+  "$HB_UPDATE" "out-of-scope change(s): betteruptime_heartbeat.bastion"
+gmrow "G2-6 the heartbeat exempted from the out-of-scope count" '    | select(IN(.address; $allow[]) | not)] | length' \
+  '    | select(IN(.address; $allow[]) | not) | select(.address != "betteruptime_heartbeat.bastion")] | length' \
+  "$HB_UPDATE" "out-of-scope change(s): betteruptime_heartbeat.bastion"
+gmrow "G2-4 the out-of-scope count stops at the first entry" 'out_of_scope=$(jq --argjson allow "$allow_json" '"'"'[.resource_changes[]' \
+  'out_of_scope=$(jq --argjson allow "$allow_json" '"'"'[.resource_changes[0:1][]' "$HB_THEN_FOREIGN" "out-of-scope change(s): hcloud_firewall.web"
+
 # ── Row 6: the apply consumes the gated plan file ───────────────────────────────────────────
 echo "Row 6 (workflow structure)"
 JOB="$WORK/job.yml"
@@ -388,14 +474,14 @@ h1="$(
   printf '%s %s' "$passes" "$fails"
 )"
 cases=$((cases + 1))
-if [[ "${#RED_ROWS[@]}" -ge 52 && "$h1" == "0 ${#RED_ROWS[@]}" ]]; then
+if [[ "${#RED_ROWS[@]}" -ge 55 && "$h1" == "0 ${#RED_ROWS[@]}" ]]; then
   pass "H1: all ${#RED_ROWS[@]} RED rows fail against a neutered gate"
 else
   fail "H1: RED rows=${#RED_ROWS[@]}, neutered-gate passes/fails=${h1}"
 fi
 
 echo
-MIN_CASES=80  # measured 2026-11-28 (round 3: 68 -> 80, the realistic re-birth rows and the attachment before)
+MIN_CASES=93  # measured 2026-11-29 (#13113: 80 -> 93, the Guard 2 heartbeat rows and mutants; 2026-11-28 round 3: 68 -> 80, the realistic re-birth rows and the attachment before)
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'test-bastion-host-birth-gate: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1
