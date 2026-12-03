@@ -177,8 +177,9 @@ suite_exit_class() {
 # it deliberately, with a reason. 17 with test-rls-fuzz-ghcr-resilience.sh
 # (#10868) — the floor also lagged the real count by one before this suite
 # landed (16 suites vs floor 15). 18 with test-check-workflow-duplicate-keys.sh
-# (2026-11-07, #12283) — the strict duplicate-key guard's own battery.
-MIN_SUITES=18
+# (2026-11-07, #12283) — the strict duplicate-key guard's own battery. 19 with
+# test-tf-init-retry.sh (2026-12-01, Ref #12742).
+MIN_SUITES=19
 
 for t in "$DIR"/test-*.sh; do
   [[ -e "$t" ]] || continue

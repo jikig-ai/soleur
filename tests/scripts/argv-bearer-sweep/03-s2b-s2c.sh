@@ -436,8 +436,12 @@ done <<< "$HM5_FILES"
 # the files that hold the canonical HMAC program (outside *.test.sh) must be exactly the audited set: a probe classified into another manifest, or moved
 # out of this one, would otherwise leave the audit green with that probe unaudited
 HM5_HOLDERS="$(git ls-files 'scripts/*.sh' 'scripts/followthroughs/*.sh' | grep -v '\.test\.sh$' | xargs grep -lF 'HMAC_KEY="$WEBHOOK_DEPLOY_SECRET" python3' | sort)"
-if [[ -n "$HM5_HOLDERS" && "$HM5_HOLDERS" == "$(printf '%s\n' "$HM5_FILES" | sort)" ]]; then row "census: the files holding the canonical HMAC program are exactly the audited set (the parity script and every HMAC_MANIFEST probe)" ok
-else row "census: the files holding the canonical HMAC program are exactly the audited set (the parity script and every HMAC_MANIFEST probe)" fail "holders='${HM5_HOLDERS//$'\n'/,}' audited='${HM5_FILES//$'\n'/,}'"; fi
+# the audited set is HM5_FILES plus scripts/cutover-inngest.sh: the parity block above audits its 19
+# copies under its own per-copy facets, which the single-copy hm5_audit below does not model (#9294)
+HM5_AUDITED="scripts/cutover-inngest.sh
+$HM5_FILES"
+if [[ -n "$HM5_HOLDERS" && "$HM5_HOLDERS" == "$(printf '%s\n' "$HM5_AUDITED" | sort)" ]]; then row "census: the files holding the canonical HMAC program are exactly the audited set (the parity script, the cutover script's 19-copy audit and every HMAC_MANIFEST probe)" ok
+else row "census: the files holding the canonical HMAC program are exactly the audited set (the parity script, the cutover script's 19-copy audit and every HMAC_MANIFEST probe)" fail "holders='${HM5_HOLDERS//$'\n'/,}' audited='${HM5_AUDITED//$'\n'/,}'"; fi
 while IFS= read -r hf; do
   hm5_audit "$hf"
   if [[ -z "$HM5_BAD" ]]; then row "$hf: the canonical HMAC program with the deploy key (guarded, 64-hex checked), _bearer_ok on both Cloudflare Access values, curl --disable --noproxy '*' with the three header lines on a process substitution, no openssl, xtrace refusal" ok
