@@ -76,3 +76,28 @@ in `infra/github/README.md#actions-event-policies`, and ADR-032 carries a dated 
   live in CI.
 - A guard that reads workflow triggers must parse with duplicate-key rejection, handle both the `on` and `True`
   keys and refuse when both are present, enumerate with `os.scandir`, and fail on zero matches.
+
+## Session Errors
+
+1. **The `iac-plan-write-guard` hook flagged "out-of-band" wording in the plan.** Recovery: reworded it. **Prevention:** none needed; the hook did its job.
+2. **`plan-sharp-edges.md` (275 KB) is too large to read whole.** Recovery: read it by heading index. **Prevention:** keep reading large references by heading.
+3. **Plan-review item R8 was misfiled as technical, then reclassified as taste.** Recovery: reclassified. **Prevention:** classify each review item against the fork rule before answering it.
+4. **markdownlint MD022/MD032 failures, and an ERR trap that did not fire under `set -u`.** Recovery: fixed the lint, and replaced the ERR trap with an EXIT trap plus a completion flag. **Prevention:** an EXIT trap is the default for a fail-closed verdict.
+5. **The orphan-suite lint flagged the new suite as double-registered.** Recovery: added a `DOUBLE_COVERED_ACK` entry. **Prevention:** run the orphan lint whenever a suite is registered in `test-all.sh`.
+6. **The local affected gate REFUSED (rc=4), and `npm ci` was OOM-killed (rc=137).** Recovery: the operator directed relying on CI. **Prevention:** on this host, treat CI as the gate and run only the hermetic suites the diff touches.
+7. **The scan gate refused twice:** shellcheck takes more than 300s on `scripts/test-all.sh`, on main as well. Recovery: re-ran the gate excluding that file and disclosed the exclusion (#13222). **Prevention:** tracked in #13222.
+8. **The new credential-handling script shipped without the #7797 xtrace refusal,** so CI `lint-bot-statuses` went red. Recovery: copied the block from `check-cloudflare-token-drift.sh`. **Prevention:** start a script that binds a live token from a sibling that already carries the refusal. The lint already covers this.
+9. **Three prose claims were carried over from earlier artifacts without re-checking:**
+   - "a widened policy reopens pwn-request exposure"
+   - "deleting one policy re-blocks"
+   - "ADR-282 forbids DELETE"
+
+   The repo-wide lift measured in this same PR refutes the first two. Recovery: the review seats caught all three, and they were corrected. **Prevention:** for each causal claim the diff adds, name the falsifying command, as review's prose-claim rule already asks.
+10. **A review seat claimed a fork PR targeting a non-default base runs that base branch's copy of the workflow.** Recovery: GitHub's 2025-11-07 changelog (effective 2025-12-08) says the default branch's copy always runs. **Prevention:** settle platform execution-model disputes against the vendor's docs before acting on them.
+11. **`gh issue create` was blocked twice by a hook:**
+    - the body file was written in the same command;
+    - the body named no consequence.
+
+    Recovery: wrote the file first and added `Mandated-By:`. **Prevention:** none needed; the hook messages give the remedy.
+12. **The review fix push went unwatched until the operator asked "are we monitoring the CI?".** Recovery: read the finished run. The `test` red was the draft light battery, and the infra shards were red on main, now fixed by #13449 and #13451. **Prevention:** added a bullet to review/SKILL.md (Step "Commit any local artifacts"): arm a watch after every push, and read a draft's `test` red as the light battery.
+13. **The stop hook caught a closing message that promised a next action without taking it.** Recovery: did the action in the same turn. **Prevention:** none needed; the hook enforces it.

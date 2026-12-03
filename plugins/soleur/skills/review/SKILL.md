@@ -1067,7 +1067,9 @@ After the marker, control returns to one-shot step 5 / work Phase 4 in the SAME 
 
    If there are no local changes, skip the commit (this is the expected case — review's
    primary output is GitHub issues, which are remote-only). If push fails (no network),
-   warn and continue.
+   warn and continue. Every push here starts a CI cycle: arm a watch on it in the same turn
+   (`hr-dispatch-async-must-arm-watch`), and on a draft PR read `test` red as the light battery
+   ("full battery owed at ready"), not a verdict. **Why:** #13446 — the fix push went unwatched until the operator asked.
 3. **Emit the review-evidence trailer (ALWAYS — not conditional on step 2)**, via
    [emit-review-trailer.sh](./scripts/emit-review-trailer.sh). `--fix-round` rounds attest via `--fix-round` only.
 
