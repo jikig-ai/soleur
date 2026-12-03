@@ -73,6 +73,19 @@ trap cleanup EXIT
 source "$REPO_ROOT/plugins/soleur/test/lib/git-fixture-env.sh"
 git_fixture_env "$TESTROOT" || { echo "FATAL: git_fixture_env refused fixture root $TESTROOT" >&2; exit 2; }
 
+# Byte-identical copy of the tracked helper (fixture-dir-operand-assert.test.sh pins every copy): a
+# redirect into a new_sbx path is cleared by fixture-relative-assert only behind this call.
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+
 # Under the battery test-all.sh exports its own session root; keep arms un-nested.
 unset SOLEUR_SCRATCH_SESSION_ROOT SOLEUR_SCRATCH_OWNER_PID SOLEUR_SCRATCH_BASE SOLEUR_SANDBOX_SRC SOLEUR_SANDBOX_BASES
 
@@ -538,6 +551,7 @@ GOUT="$(bash "$CLI" git "$GS" -- diff --output="$GV/out" 2>&1)" || rc=$?
 if [[ "$rc" -eq 2 && ! -e "$GV/out" ]]; then pass "git: an output-file option is refused"; else fail "git --output (rc=$rc out='$GOUT')"; fi
 cases=$((cases + 1)); rc=0
 GF="$(new_sbx gitfile)"
+assert_fixture_dir "$GF"
 printf 'gitdir: %s/.git\n' "$GV" > "$GF/.git"
 GOUT="$(bash "$CLI" git "$GF" -- add -A 2>&1)" || rc=$?
 if [[ "$rc" -eq 2 && "$GOUT" == *"real directory of its own"* ]]; then pass "git: a .git gitfile pointing at another repository is refused"; else fail "git gitfile (rc=$rc out='$GOUT')"; fi
@@ -551,6 +565,7 @@ for gcmd in "apply --unsafe-paths p.diff" "apply --unsa p.diff" "apply --directo
   if [[ "$rc" -eq 2 && "$GOUT" == *"option not allowed"* ]]; then pass "git: '${gcmd% *}' is refused, abbreviations included"; else fail "git refuse '${gcmd}' (rc=$rc out='$GOUT')"; fi
 done
 GL="$(new_sbx gitlink)"; GI="$(new_sbx gitinner)"; GC="$(new_sbx gitcommon)"
+assert_fixture_dir "$GC"
 ln -s "$GV/.git" "$GL/.git"
 env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 bash "$CLI" git "$GI" -- init -q >/dev/null 2>&1
 rm -f "$GI/.git/index"; ln -s "$GV/.git/index" "$GI/.git/index"
@@ -566,7 +581,7 @@ done
 # The seat's environment has no git identity (the prefix points HOME and the global config at nothing);
 # the verb supplies one, so a baseline commit works.
 cases=$((cases + 1)); rc=0
-GOUT="$(env HOME=/dev/null/soleur-seat GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL -u EMAIL \
+GOUT="$(env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL -u EMAIL HOME=/dev/null/soleur-seat GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
   bash "$CLI" git "$GS" -- commit -qm base 2>&1)" || rc=$?
 if [[ "$rc" -eq 0 && "$(bash "$CLI" git "$GS" -- log --format=%ae -1 2>/dev/null)" == "sandbox@invalid" ]]; then pass "git: a commit works under the seat prefix's empty identity"; else fail "git commit identity (rc=$rc out='$GOUT')"; fi
 # An inherited GIT_DIR/GIT_WORK_TREE naming another repository is overridden by the pin, never used.
