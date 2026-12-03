@@ -2,7 +2,7 @@
 # bastion-runcmd-rehearsal.test.sh — soleur-bastion's first boot, rehearsed under REAL cloud-init (#12941).
 #
 # PROPERTY. The rendered bastion user-data (bastion-cloud-init.yml through terraform's own
-# templatefile, the three scripts embedded as raw text, the env files base64), seeded as NoCloud and booted by real cloud-init
+# templatefile, the three scripts embedded as raw text, the credential env files (heartbeat, kernel-marker) base64), seeded as NoCloud and booted by real cloud-init
 # with systemd as PID 1 in the pinned ubuntu:24.04 image, reaches `fresh_boot_ready` with no fatal;
 # and each named boot fault class makes it report `fresh_boot_not_ready_<stage>` (or the named
 # missing evidence) for the stage that owns the fault. A stub Sentry on its own container records the
@@ -127,7 +127,7 @@ declare -A ROW_MODE=([B1]=settled [B2]=reboot [M1]=settled [M2]=settled [F1]=set
 declare -A ROW_IMG=([B1]=min [B2]=min [M1]=min [M2]=min [F1]=min [F1-M]=min [FA]=min [B1-C]=cloud [HB404]=min)
 # Assertions each row makes (its assert_* function); a row that makes a different number is a FAIL.
 declare -A ROW_CASES=([B1]=26 [B2]=7 [M1]=4 [M2]=5 [F1]=3 [F1-M]=5 [FA]=2 [B1-C]=12 [HB404]=5)
-STATIC_CASES=104
+STATIC_CASES=105
 
 # IMAGE_ASSUMED — the declared contract with the Hetzner image (ADR-327 amendment) AND the minimal
 # fixture's install list: packages the template uses but never installs, and the users its rules or
@@ -1240,6 +1240,8 @@ render() { # <template> <egress-sh> <out.yml> [sentry_ingest_host] [heartbeat pa
   local inputs
   inputs="$(printf '{ host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="%s", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_sh=file("%s"), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=https://%s%s\\n"), bastion_heartbeat_sh=file("%s"), bastion_kernel_marker_sh=file("%s"), bastion_kernel_marker_env_b64=base64encode("LOGS_TOKEN=%s\\nLOGS_INGEST_URL=https://%s/\\n"), bastion_betterstack_ingest_host="%s" }' \
     "$DSN" "${4:-$INGEST}" "$WORK/k/hk" "$WORK/k/hk.pub" "$2" "$HB_HOST" "${5:-$HB_PATH}" "$BEAT_SH" "$BKM_SH" "$LOGS_TOKEN" "$LOGS_HOST" "$LOGS_HOST")"
+  # RENDER_MAP_EDIT: a sed expression over the map, set only by the raw-script check's RED control.
+  [ -z "${RENDER_MAP_EDIT:-}" ] || inputs="$(sed "$RENDER_MAP_EDIT" <<<"$inputs")"
   printf 'templatefile("%s", %s)\n' "$1" "$inputs" | terraform -chdir="$WORK/tf" console > "$3.raw" 2> "$3.err" || return 1
   # (#13157) The STORED form the seed boots: bastion.tf's base64gzip(), through terraform's own function.
   printf 'base64gzip(templatefile("%s", %s))\n' "$1" "$inputs" | terraform -chdir="$WORK/tf" console > "$3.b64" 2>> "$3.err" || return 1
@@ -1268,7 +1270,7 @@ do_renders() {
   # (#13414, CTO R8) This suite's own render() map, before any boot: each installed script is raw text (no
   # encoding key) byte-identical to its repo file, and no other /usr/local/sbin/bastion-*.sh is written, so a
   # base64 value left in a raw slot here fails without a boot.
-  out="$(python3 - "$R/real.yml" "$EGRESS_SH" "$BEAT_SH" "$BKM_SH" 2>&1 <<'PY'
+  scripts_raw() { python3 - "$1" "$EGRESS_SH" "$BEAT_SH" "$BKM_SH" 2>&1 <<'PY'
 import re, sys, yaml
 f = {w["path"]: w for w in yaml.safe_load(open(sys.argv[1]))["write_files"]}
 want = {"/usr/local/sbin/" + s.rsplit("/", 1)[-1]: s for s in sys.argv[2:]}
@@ -1278,8 +1280,16 @@ for p, src in sorted(want.items()):
     if "encoding" in f[p]: sys.exit("%s has encoding %r (raw text expected)" % (p, f[p]["encoding"]))
     if str(f[p].get("content", "")).encode() != open(src, "rb").read(): sys.exit("%s differs from %s" % (p, src))
 PY
-)"
+  }
+  out="$(scripts_raw "$R/real.yml")"
   chk "render: the three scripts are raw text byte-identical to their repo files, and no other bastion script is written" "$?" "$out"
+  # Its RED control: this suite's map with the egress value base64encode(file(...)) installs base64 text,
+  # which the check must name (a map edit that misses leaves the render real, and this row reds).
+  if RENDER_MAP_EDIT='s|bastion_egress_sh=file(\("[^"]*"\))|bastion_egress_sh=base64encode(file(\1))|' render "$TPL" "$EGRESS_SH" "$R/b64.yml"; then
+    out="$(scripts_raw "$R/b64.yml")"; _r=$?
+    chk "render RED control: a base64encode(file(...)) egress value in this suite's map fails the raw-script check" \
+      "$([ "$_r" -ne 0 ] && [[ "$out" == *"bastion-egress.sh differs from"* ]]; echo $?)" "rc=$_r $out"
+  else chk "render RED control: a base64encode(file(...)) egress value in this suite's map fails the raw-script check" 1 "$(head -c 300 "$R/b64.yml.err" 2>/dev/null)"; fi
   mrow() { # <row> <label> <from> <to> <name>
     if out="$(mutate "$1" "$TPL" "$R/$5.tpl" "$3" "$4")" && render "$R/$5.tpl" "$EGRESS_SH" "$R/$5.yml"; then
       chk "render $1: $2 (anchor landed, render ok)" 0; ROW_RENDER[$1]="$R/$5.yml"
@@ -2083,9 +2093,9 @@ fi
 if [ -n "$PARTIAL" ]; then
   BRH_PARTIAL_MIN=$STATIC_CASES; for r in "${SELECTED[@]}"; do BRH_PARTIAL_MIN=$((BRH_PARTIAL_MIN + ROW_CASES[$r])); done
 fi
-# 103 static assertions + 68 row assertions (B1 25, B2 7, M1 4, M2 5, F1 3, F1-M 5, FA 2, B1-C 12, HB404 5); a
+# 105 static assertions + 69 row assertions (B1 26, B2 7, M1 4, M2 5, F1 3, F1-M 5, FA 2, B1-C 12, HB404 5); a
 # subset run (PARTIAL only) floors at BRH_PARTIAL_MIN, folded into the condition so the literal stays adjacent.
-MIN_CASES=173
+MIN_CASES=174
 if [ $(( ${passes:-0} + ${fails:-0} + ${SKIPPED_ASSERTIONS:-0} )) -lt "${BRH_PARTIAL_MIN:-$MIN_CASES}" ]; then
   VERDICT_REASON="floor: too few assertions ran"
   printf 'bastion-runcmd-rehearsal: FAIL (only %d assertions ran or were skipped; floor %d)\n' "$(( ${passes:-0} + ${fails:-0} + ${SKIPPED_ASSERTIONS:-0} ))" "${BRH_PARTIAL_MIN:-$MIN_CASES}" >&2; exit 1
