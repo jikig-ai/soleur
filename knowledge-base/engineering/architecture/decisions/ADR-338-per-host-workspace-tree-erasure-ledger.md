@@ -138,21 +138,26 @@ These take precedence over items 1 to 12 where they differ. All schema changes s
       re-read fails, it refuses the deletion (`membership-read-failed`, `phase=pre-reap`); nothing
       has been deleted at that point.
     - The re-read only moves solo to retained, never back.
-14. **R2-2: roster-drift evidence outlives finalize.** Item 10 read done rows, which finalize deletes.
+14. **R2-2: roster-drift evidence outlives finalize** (amended by R3-1, item 18). Item 10 read done
+    rows, which finalize deletes.
     - New table `workspace_tree_erasure_hosts(host_key, last_seen_at)`: RLS on, no policy, every
-      privilege revoked. `mark_workspace_tree_erasure_done` upserts it, finalize never deletes it,
-      and it is seeded from the existing done rows.
-    - Finalize refuses while a host outside the roster has `last_seen_at` in the last 24 h. This
-      holds even when that host's own requests were already finalized.
+      privilege revoked. It records when each host last ran a tick (the heartbeat of item 18) or
+      confirmed a reap (`mark_workspace_tree_erasure_done`). Finalize never deletes it, and it is
+      seeded from the existing done rows.
+    - Finalize refuses while a host outside the roster has `last_seen_at` in the last 24 h, that is,
+      while that host is running ticks. This holds even when that host's own requests were already
+      finalized.
     - The 196 down migration drops the table.
-15. **R2-3: canary detection.** The reconciler decides "deploy canary, stay quiet" through the
-    host-identity module's own test (`hostIdentityBootReport(env).reportFallback`), never through an
-    empty `SOLEUR_HOST_PRIVATE_IP`. A production host with an empty IP and no canary marker pages
+15. **R2-3: canary detection** (superseded by R3-6, item 22). The reconciler decides "deploy
+    canary, stay quiet" through the host-identity module, never through an empty
+    `SOLEUR_HOST_PRIVATE_IP`. A production host with an empty IP and no canary marker pages
     `identity-unverified`.
 16. **R2-4: pause read on a Flagsmith blip.** The reconciler holds the last value Flagsmith answered.
     If no value is known and Flagsmith does not answer, the tick is paused and the line says
     `paused=1 reasons=flag_unavailable`. A paused tick prints `root=skipped`, because the root proof
-    did not run.
+    did not run. The held value has no time limit, so during a Flagsmith outage a flip does not reach
+    a running host; the stop then is a redeploy, whose fresh process starts paused (runbook,
+    Emergency stop). A paused tick still reads the ages (R3-2, item 19).
 17. **R2-5: `RECONCILER_OK` cannot hide a fault.**
     - `roster_invalid`, `roster_mismatch` and `identity_unverified` appear in the tick line's
       `reasons=`.
@@ -166,6 +171,62 @@ Smaller round-2 changes:
 - The keyset filter uses the index-usable `COALESCE` row comparison.
 - The `(requested_at, workspace_id)` index is partial: `WHERE retained_reason IS NULL`.
 
+### Review amendments, round 3 (PR #13387, 2026-12-03)
+
+These take precedence over items 1 to 17 where they differ. Schema changes stay in migration 196.
+
+18. **R3-1: a heartbeat, not a reap, makes a host visible.** Item 14 wrote `last_seen_at` only on a
+    reap, so a host that reaped nothing in 24 h (a new host, a paused or root-unverified one, or a
+    quiet day) was invisible to the finalize guard, and a stale roster could finalize a request that
+    host was never asked about.
+    - New service-role RPC `touch_workspace_tree_erasure_host(p_host_key)`. It runs a plain `UPDATE`
+      only when the row is older than 1 h, then `INSERT ... ON CONFLICT DO NOTHING`, so each host
+      writes at most once an hour.
+    - The reconciler calls it first in every tick once the host identity is verified and the key
+      matches `^web-[0-9]+$`: before the pause read, the roster checks and the root proof. Paused,
+      root-unverified and invalid-roster ticks therefore heartbeat too.
+    - A failure adds `heartbeat_failed` to the tick line and the tick goes on. There is no Sentry
+      event for it.
+    - The finalize guard window stays 24 h.
+19. **R3-2: a paused tick still reads the ages.** Step 5 (the age read, the 20-day and 28-day
+    escalations and `request-stale-owner`) is read-only, so it runs on paused ticks too. The
+    escalation's `last_reason` tag is `paused` or `flag_unavailable,paused`, and the paused tick line
+    prints the real `oldest_open_age_s`. A paused tick still lists, proves, reaps, marks and
+    finalizes nothing.
+20. **R3-3: escalations reach the status probe.** While an escalation or the stale-owner condition
+    holds, the tick line's `reasons=` carries `escalation_20d` or `escalation_28d` (the higher only)
+    and `stale_owner`, on every tick, even when the Sentry event is throttled. The probe then reads
+    DEGRADED, or PAUSED on a paused tick, never OK.
+21. **R3-5: a member who joins after the last membership read.**
+    - (a) Migration 090's `accept_workspace_invitation` locks the invitation row and returns `revoked`
+      for a revoked one. New service-role RPC `revoke_workspace_invitations_for_erasure(p_workspace_id)`
+      sets `revoked_at` on every pending invitation of the workspace, expired ones included, and
+      returns the count. In the solo case only, account-delete calls it after the session drains and
+      right before the item 13 re-read. An accept that committed first shows in the re-read; a later
+      accept is refused. A revoke failure refuses the deletion like a failed re-read
+      (`membership-read-failed`, `phase=pre-reap`, `cause=invitation_revoke_*`). When members are
+      present at the first read, nothing is revoked.
+    - The residue: an invitation created and accepted after the re-read. In the solo case only an
+      owner member can create one, and that is the person being deleted. (b) catches it.
+    - (b) Finalize, after its roster validation and before the outside-host guard, marks
+      `workspace_has_members` on every non-retained request whose owner user rows are gone while a
+      `workspace_members` row exists. The request leaves listing, ages, finalize and the counter, and
+      `request-stale-owner` stops for it. Hosts that already reaped keep their done rows as the
+      record. A host with an empty or invalid roster does not call finalize.
+    - (c) The 196 down migration takes a SHARE lock on `workspace_members` and also refuses while a
+      non-retained request has another user's member row. It drops both new functions before the
+      hosts table.
+22. **R3-6: one "production web run" predicate.** host-identity exports `isProdHostRun(env)`
+    (`NODE_ENV=production` and `SOLEUR_PROXY_BIND=0.0.0.0`), and `hostIdentityBootReport` composes it
+    with its source check. The reconciler decides "production web run" from `isProdHostRun` alone, so a
+    production host whose verified key is not `web-N` (for example `hetzner-3`) pages
+    `identity-unverified` and writes a tick line every tick (under the `web-N` key it claims in
+    `SOLEUR_HOST_KEY`, or `host=unverified`), instead of staying silent. The
+    deploy canary and dev print one stdout line.
+
+Smaller round-3 changes: with no database client the tick line says `root=skipped` (it said
+`root=ok`), next to `reasons=service_unavailable`.
+
 Operator procedures (status probe, emergency stop, Sentry kinds, rollback order) are in
 `knowledge-base/engineering/operations/runbooks/workspace-tree-erasure-reconciler.md`.
 
@@ -175,9 +236,12 @@ Operator procedures (status probe, emergency stop, Sentry kinds, rollback order)
   oldest-open-request age reader drives the 20-day and 28-day escalations.
 - A host added to the roster later still drains every open request, because account-delete never reads
   the roster.
-- A host that never runs the reconciler (down, mis-keyed, paused) holds every request open; that is the
-  intended fail-closed direction, visible as `roster-mismatch`, `roster-empty`, `root_unverified` and
-  age escalations.
+- A host that does not reap (down, mis-keyed, paused or root-unverified) holds every request open; that
+  is the intended fail-closed direction. A down host shows as `RECONCILER_STALE`, a mis-keyed one as
+  `identity_unverified` (or STALE), a paused one as `RECONCILER_PAUSED` and a root-unverified one as
+  `RECONCILER_ROOT_UNVERIFIED` in the status probe. Every running host, paused ones included, still
+  reads the ages, so the 20-day and 28-day escalations fire and their reason words keep the probe off
+  OK (R3-2, R3-3).
 - Removing a host from the roster is now a legal step (a destruction record), not only an infra step.
 - The orphan sweep cannot cure anything until #13388; trees left between 2026-11-08 and the merge stay
   until the reap is authorized.

@@ -100,6 +100,31 @@ their export did not complete.
    it does not, fall through to `dsar-export-oversize.md` or the
    manual export channel.
 
+## A job stuck in `running`, and two ops with no alert rule
+
+The worker writes `failed` (and sends the failure email) only under its own claim: the row must still
+be `running` with the `started_at` this worker stamped. Two Sentry ops (`feature=dsar-export`) have
+no alert rule, so search Sentry for them by `op`:
+
+| `op` | Level | Meaning | Next step |
+|---|---|---|---|
+| `dsar-export-claim-stamp` | error | the worker's claim stamp failed, so it held no claim. It wrote nothing to the row and sent no email (an unfenced write could fail another worker's live export). The row stays `running` | the next web process start resets every `running` row to `pending` and the poller claims it again; a release redeploy (no SSH) is that start. Before the step 5 re-enqueue by hand, check that `started_at` is older than the 30-minute job timeout, so no live export holds the row |
+| `dsar-export-email-timeout` | warning | the ready or failed email did not finish within 15 s. The job result stands; the send is not cancelled, so the email may still arrive | the user sees the result in `/settings/privacy`. `extra.kind` says which email |
+
+If the update that marks a job `completed` returns an error, the worker reads the row again under
+its own claim. When the row is `completed`, it sends the ready email and stops; otherwise the job
+fails as usual.
+
+When a job that started its upload does not complete under this worker's claim, the uploaded
+bundle is removed. If this worker itself just failed its own row, the path is its own and is removed
+at once. Otherwise the row is read first, because another claim may own the same path
+`<user>/<job>.zip`:
+
+- kept when the row is `completed`, or `running` under another worker's claim, or when the row
+  could not be read;
+- removed when the row is `delivered`, `expired`, `failed`, `pending`, missing, or `running` under
+  this worker's own claim.
+
 ## When this becomes a `compliance/critical`
 
 A single `CrossTenantViolation` event is single-user incident threshold

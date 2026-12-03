@@ -983,9 +983,14 @@ denies with `reason=commit_bodies_unreadable`, and a list of 100 or more (gh's
 page cap, so possibly truncated) denies with `reason=commit_list_truncated`. A
 contaminated body file is denied exactly as a contaminated commit body is. It
 must be `--body-file`, not inline `--body`: an inline override, a body file
-named `-` (stdin), a path the hook cannot read (including one behind an
-in-command `cd` or carrying an unexpanded `$VAR`) are announced and the commit
-bodies are scanned regardless. Added in #7516; widened to always scan both
+named `-` (stdin), a path the hook cannot read (one carrying an unexpanded
+`$VAR`), and a relative path when gh may run in another directory are announced
+and the commit bodies are scanned regardless. gh may run elsewhere after a `cd`
+or `pushd` earlier in the command, in command position, written plain, quoted or
+escaped (`"cd"`, `'cd'`, `\cd`), after `command` or `builtin`, or run through
+`eval`; and when the merge's own command is `env -C <dir>` or `env --chdir`. A
+`cd` in argument position (`echo cd x`, or `cd` inside a quoted commit message)
+does not count. Added in #7516; widened to always scan both
 surfaces in #13373.
 
 **Negation is not parsed.** GitHub's parser is negation-blind: a commit line that
