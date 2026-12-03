@@ -9,12 +9,14 @@ Fulcio/Rekor/TUF egress (the container egress firewall #5046/ADR-052 blocks sigs
 
 | Field | Value |
 |---|---|
-| Capture date (UTC) | **2026-07-04** |
+| Capture date (UTC) | **2026-12-03** |
 | sha256 | `6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66` |
 | bytes | 6787 |
 | mediaType | `application/vnd.dev.sigstore.trustedroot+json;version=0.1` |
 | Source | Sigstore public-good TUF repo (`tuf-repo-cdn.sigstore.dev`), TUF-verified |
 | Capture method | `cosign initialize` in the SHA-pinned verifier container `ghcr.io/sigstore/cosign/cosign@sha256:57c0e93a… (v3.1.1)`, then copied from `~/.sigstore/root/tuf-repo-cdn.sigstore.dev/targets/trusted_root.json` |
+| Previous captures | 2026-07-04 (#6005). The 2026-12-03 re-capture (#13329) came back byte-identical: same sha256, same 6787 bytes. Sigstore had not rotated key material in between. |
+| Last live re-verify | 2026-12-03: the offline `ci-deploy.sh` verify (same identity regexp, OIDC issuer, workflow-ref and repository pins, `--offline --trusted-root`) passed against this root for the live prod image `web-v0.418.16`, `ghcr.io/jikig-ai/soleur-web-platform@sha256:70850f9cf0c316d6ada621550d5c74478d8f341cd433749187bf6ece9db5b588` (rc 0). |
 
 ## Integrity / TOFU note
 
