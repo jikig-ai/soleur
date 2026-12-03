@@ -130,7 +130,7 @@ After a failure, the run summary prints a `next dispatch` line. After a passed `
 
 ## Heartbeat
 
-`soleur-bastion-prd` (#13113). A 60 s timer (`bastion-heartbeat.timer`) beats while the egress allowlist was refreshed within 2700 s. The monitor is created paused by the per-merge apply; nothing pages until D4 arms it. Period 60 s, grace 1200 s: silence pages the owner by email about 21 minutes after the last beat.
+`soleur-bastion-prd` (#13113). A 60 s timer (`bastion-heartbeat.timer`) beats while the egress allowlist was refreshed within 2700 s. The monitor was created paused by the per-merge apply and ARMED on 2026-12-02 (D3 replace run 46976006201 READY on server 178730068, cpx12; D4 `outcome=armed`, then `paused=false status=up`). Silence now pages. Period 60 s, grace 1200 s: silence pages the owner by email about 21 minutes after the last beat.
 
 **The default act, for this whole section:** a reading with no act stated here means stop, change nothing and take it to the owner.
 
@@ -141,7 +141,7 @@ After a failure, the run summary prints a `next dispatch` line. After a passed `
 | D1 | Agent, read-only: the status form below prints exactly one match with `paused=true`. Judge by this, not by the apply run's colour. `paused=false` or two matches: stop, the owner decides. A read that fails for any other reason is no reading: repeat it. |
 | D1a | Only if D1 printed the literal `no heartbeat is named 'soleur-bastion-prd'`: `gh workflow run apply-web-platform-infra.yml -f apply_target=manual-rerun -f reason='create soleur-bastion-prd (#13113)'`, then D1 again. |
 | D2 | `gh workflow run apply-web-platform-infra.yml -f apply_target=bastion-host-replace -f confirm=REPLACE-bastion -f expected_bastion_server_id=<live id> -f plan_only=true -f reason='bastion heartbeat rehearsal (#13113)'` |
-| D1b | Agent, read-only: the boot evidence of "Pre-birth boot evidence" above, at D2's commit. Redo D2 and this if main moves before D3. |
+| D1b | Agent, read-only: the `bastion-boot-rehearsal` job of D2's own run (see "First-boot rehearsal, in every dispatch" above): it must conclude `success` and its log must print `bastion-runcmd-rehearsal: PASS (` exactly once, at D2's commit. Redo D2 and this if main moves before D3. |
 | D3 | The same command as D2 with `-f plan_only=false`, at D2's commit, quoting D2's run id in `reason`. Not READY: no D4; follow "Recovering a failed replace". |
 | D4 | After READY: the status form again for the id, then the arm form. `outcome=armed` and then `status=up` are the ping proof. Warn the owner first: a `/fail` during the 150 s poll emails before the rollback. |
 | D5 | Agent: the record PR. It drops `arming_pending`, updates the state line above, the C4 TARGET wording and ADR-327's "adopting", sets 18 active heartbeats in expenses.md and cost-model.md, retires the CX23 bastion row and flips the CPX12 row to `active` (cost-model's 2026-12-02 note), and closes #13113. |
