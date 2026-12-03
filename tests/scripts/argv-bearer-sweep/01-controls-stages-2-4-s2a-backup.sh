@@ -377,15 +377,15 @@ betterstack-roundtrip-latency-7855|tests/scripts/test-betterstack-roundtrip-late
 git-data-rehearsal-evidence|scripts/followthroughs/git-data-rehearsal-evidence.test.sh
 discord-blog-webhook-fallback|scripts/followthroughs/discord-blog-webhook-fallback.test.sh
 dispatch-recovery-sweeper-11211|scripts/followthroughs/dispatch-recovery-sweeper-11211.test.sh
-egress-gw-probe-silent-12180|scripts/followthroughs/egress-gw-probe-silent-12180.test.sh'
+egress-gw-probe-silent-12180|scripts/followthroughs/egress-gw-probe-silent-12180.test.sh
+sentry-uptime-billing-12911|scripts/followthroughs/sentry-uptime-billing-12911.test.sh'
 
 # HMAC (S2-C): the probes that carry the deploy-webhook triple (X-Signature-256 + the Cloudflare Access pair) on the stdin
 # config channel: name | kind | hosts | min_calls | body | owning test. Only `delegated` rows remain, so the hosts, min_calls and
 # body columns are reserved and stay empty (the loop below still reads them). `delegated` probes keep their own suite, and the delegation row asserts that the suite RECORDS stdin and asserts the three header lines (a probe cannot
 # pass while sending no credential). The `dynamic` kind (no owning suite, run under the `hmac-cf` shim profile) was retired with the
 # last probe that used it (G1 PR-4a, #10937; history in git).
-HMAC_MANIFEST='inngest-soak-6178|delegated|||none|scripts/followthroughs/inngest-soak-6178.test.sh
-sdk-bash-smoke-verdict-10548|delegated|||none|scripts/followthroughs/sdk-bash-smoke-verdict-10548.test.sh'
+HMAC_MANIFEST='sdk-bash-smoke-verdict-10548|delegated|||none|scripts/followthroughs/sdk-bash-smoke-verdict-10548.test.sh'
 
 # --- the DERIVED population: tracked followthrough probes holding a credentialed curl ---------
 derive_population() {
@@ -706,7 +706,8 @@ vt_run() { # <rowname> <script> [env...] -- runs under the stub set; CF token de
   for a in "$@"; do case "$a" in VT_CF_ACCESS_ID=*) acc_id="${a#*=}" ;; VT_CF_ACCESS_SECRET=*) acc_sec="${a#*=}" ;; esac; done
   RUN_EXTRA_PATH="$VT_STUBS"
   run_probe "$name" "$script" "VT_CF_API_TOKEN=$FIXTURE_TOKEN" "SHIM_BODY_FILE=$BODIES/cf_tunnel_cfg.json" SHIM_MODE=noauth "$@" \
-    "WEBHOOK_DEPLOY_SECRET=webhook-secret-0001" "CF_ACCESS_CLIENT_ID=$acc_id" "CF_ACCESS_CLIENT_SECRET=$acc_sec"
+    "WEBHOOK_DEPLOY_SECRET=webhook-secret-0001" "CF_ACCESS_CLIENT_ID=$acc_id" "CF_ACCESS_CLIENT_SECRET=$acc_sec" \
+    "APP_DOMAIN_BASE=example.invalid"
   RUN_EXTRA_PATH=""
 }
 vt_stdin() { cat "$ROWS/$1/shim/calls/$2.stdin" 2>/dev/null; }
@@ -761,13 +762,18 @@ for mode in env flag; do
   else row "verify-tunnel-ingress-origin: refuses xtrace ($mode form): rc 78, zero calls, no token on output" fail "$XT_DETAIL"; fi
   RUN_EXTRA_PATH=""
 done
-# mutations: argv restored on the second call; guards removed
+# mutations: argv restored on the second call; guards removed. A mutated copy lives outside the infra
+# directory, so its $INFRA_DIR-relative call to the tf-var wrapper (#9294) would not resolve — redirect it
+# to the exact argv the wrapper runs; the tuple double refuses anything else.
+vt_lib_stub() { mutated_copy "$1" "$1" 'bash "$INFRA_DIR/../../../scripts/lib/doppler-read.sh" tf' 'dop''pler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- terraform'; }
 mutated_copy "$VTIO" "$SYN/vtio-argv.sh" '< <(printf '"'"'header = "X-Signature-256: sha256=%s"\nheader = "CF-Access-Client-Id: %s"\nheader = "CF-Access-Client-Secret: %s"\n'"'"' \
           "$HMAC" "$CF_ACCESS_ID" "$CF_ACCESS_SECRET")' '-H "CF-Access-Client-Secret: ${CF_ACCESS_SECRET}"'
+vt_lib_stub "$SYN/vtio-argv.sh"
 vt_run v5-argv "$SYN/vtio-argv.sh"
 if vt_argv_has v5-argv cfsecret0001; then row "verify-tunnel-ingress-origin: restoring a CF Access header on argv is RED (the credential shows in a recorded argv)" ok
 else row "verify-tunnel-ingress-origin: restoring a CF Access header on argv is RED (the credential shows in a recorded argv)" fail "the mutant's credential did not reach argv"; fi
 mutated_copy "$VTIO" "$SYN/vtio-noguard.sh" '_cfg_ok() { local LC_ALL=C; case "${1:-}" in '"''"'|*'"'"'"'"'"'*|*'"'"'\'"'"'*|*[[:cntrl:]]*) return 1 ;; esac; }' '_cfg_ok() { return 0; }'
+vt_lib_stub "$SYN/vtio-noguard.sh"
 vt_run v6-noguard "$SYN/vtio-noguard.sh" 'VT_CF_ACCESS_SECRET=SYNTHMARK0001"x'
 v6_inj=0; for f in "$ROWS"/v6-noguard/shim/calls/*.injected; do [[ -s "$f" ]] && v6_inj=1; done
 if [[ "$v6_inj" -eq 1 ]]; then row "verify-tunnel-ingress-origin: removing the header-value guard is RED (the shim records the injected config line)" ok

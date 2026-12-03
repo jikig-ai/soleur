@@ -189,6 +189,8 @@ LINT_ORPHAN_BATTERY_PATHS=(
   ".github/workflows/apply-git-data-root-key.yml"
   ".github/workflows/apply-github-infra.yml"
   ".github/workflows/apply-web-platform-infra.yml"
+  ".github/workflows/bastion-host-create.yml"
+  ".github/workflows/bastion-host-replace.yml"
   ".github/workflows/board-status-sync.yml"
   ".github/workflows/build-inngest-bootstrap-image.yml"
   ".github/workflows/build-inngest-config-bundle.yml"

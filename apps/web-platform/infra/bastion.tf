@@ -15,7 +15,8 @@
 # EXPOSURE (the git-data residual, ADR-327): the private half sits in this root's state (here; the
 # locked hcloud provider stores hcloud_server.bastion.user_data as a hash, userDataHashSum), in the
 # runner-local plan file of a birth run, and the Hetzner metadata endpoint serves user_data to root
-# on the host. A leaked copy stays valid until a deliberate rotation (runbook bastion-host.md).
+# on the host. A leaked copy stays valid until a deliberate rotation (runbook bastion-host.md). The
+# heartbeat URL (#13113) sits in the same places; a leaked one is an owner escalation (same runbook).
 resource "tls_private_key" "bastion_host_ssh" {
   algorithm = "ED25519"
 }
@@ -29,14 +30,16 @@ locals {
 }
 
 data "hcloud_server_type" "bastion" {
-  name = "cx23"
+  name = "cpx12"
 }
 
 resource "hcloud_server" "bastion" {
   name = local.bastion_host_name
   # A literal, not a variable (F4): a type change is the owner's money decision, and a variable
-  # invites a silent -var. If cx23 is out of stock the stock gate refuses; do not switch type here.
-  server_type = "cx23"
+  # invites a silent -var. If cpx12 is out of stock the stock gate refuses; do not switch type here.
+  # Was cx23 until 2026-12-02: cx23 sold out in every EU location, and the owner chose cpx12 (1 vCPU AMD x86,
+  # 2 GB, 40 GB, EUR 9.49) over waiting (#13113).
+  server_type = "cpx12"
   location    = var.location
   image       = "ubuntu-24.04"
   # git-data's shape: the default key, so Hetzner never mints a root password. Create-time only.
@@ -59,13 +62,18 @@ resource "hcloud_server" "bastion" {
     host_ssh_ed25519_private_key = tls_private_key.bastion_host_ssh.private_key_openssh
     host_ssh_ed25519_public_key  = trimspace(tls_private_key.bastion_host_ssh.public_key_openssh)
     bastion_egress_b64           = base64encode(file("${path.module}/bastion-egress.sh"))
+    # Base64, never raw: a newline in the vendor-returned URL would become root cloud-config.
+    # betteruptime_heartbeat.bastion (uptime-alerts.tf) is created by the per-merge apply, so a
+    # bastion plan shows it as no-op.
+    bastion_heartbeat_env_b64 = base64encode("HEARTBEAT_URL=${betteruptime_heartbeat.bastion.url}\n")
+    bastion_heartbeat_b64     = base64encode(file("${path.module}/bastion-heartbeat.sh"))
   })
 
   lifecycle {
     # Also the referencing edge that keeps data.hcloud_server_type.bastion alive under -target.
     precondition {
       condition     = data.hcloud_server_type.bastion.architecture == "x86"
-      error_message = "cx23 must be x86 (Hetzner reports architecture=${data.hcloud_server_type.bastion.architecture}); the bastion's cloud-init assumes amd64 packages."
+      error_message = "cpx12 must be x86 (Hetzner reports architecture=${data.hcloud_server_type.bastion.architecture}); the bastion's cloud-init assumes amd64 packages."
     }
     # Same shape check as inngest-host.tf: the DSN is interpolated raw into the cloud-config, so a
     # trailing newline makes the whole document unparseable. Empty stays legal here so bare

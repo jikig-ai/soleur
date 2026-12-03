@@ -220,8 +220,8 @@ resource "sentry_cron_monitor" "scheduled_realtime_probe" {
 # the server's /v1/functions registry to classify + self-restore dropped (H9a) /
 # de-planned (H9b) cron triggers, but that introspection API is loopback-gated
 # and unreachable from the app container (health=200, /v1/functions=404), and the
-# self-heal is redundant with --poll-interval 60 (#4652) + the per-function cron
-# monitors. The function now just posts ok=true every 4h: its own check-in proves
+# self-heal was retired (#4682): the server's cron health check re-syncs a lost schedule, and
+# the per-function cron monitors page. The function now just posts ok=true every 4h: its own check-in proves
 # the inngest cron scheduler is alive enough to fire it. So THIS monitor pages
 # only on a MISSED check-in (scheduler dead / function dropped), never on ok=false.
 # 4-hourly (0 */4 * * *) — 120-min margin per the Inngest ≤2-min jitter.
