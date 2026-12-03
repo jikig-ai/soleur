@@ -20,7 +20,9 @@ because the bundle exceeded the `DSAR_EXPORT_SIZE_CAP_MB` configured cap
 
 Symptoms in monitoring:
 
-- `mirrorWithDebounce(*, "dsar-export-failed")` Sentry alert fires.
+- The worker's `DSAR job failed` log line (with `jobId` and `reason`)
+  reaches Sentry as an exception tagged `feature=pino-mirror`; see
+  `dsar-export-failed-job.md` step 2. There is no dedicated alert rule.
 - The user's `dsar_export_jobs` row for this attempt has `status='failed'`
   with `failure_reason` set to `bundle_too_large` (size cap exceeded inside
   `buildArchiveToDisk`) or `job_timeout` (the worker hit the 30-min
@@ -112,11 +114,12 @@ operator fallback.
 
    ```bash
    doppler run -p soleur -c prd -- bash -c 'psql "$DATABASE_URL_POOLER" -At -v ON_ERROR_STOP=1 -c "$0"' \
-     "UPDATE public.dsar_export_jobs SET status = 'delivered', failure_reason = NULL, bundle_size_bytes = <bytes> WHERE id = '<job-id>' AND status = 'failed' AND failure_reason IN ('bundle_too_large', 'job_timeout') RETURNING id"
+     "UPDATE public.dsar_export_jobs SET status = 'delivered', failure_reason = NULL, bundle_size_bytes = <bytes> WHERE id = '<job-id>' AND status = 'failed' AND user_id IS NOT NULL AND failure_reason IN ('bundle_too_large', 'job_timeout') RETURNING id"
    ```
 
    One row (the job id) is expected; no row means the row is not this
-   job's size failure, so read it (`dsar-export-failed-job.md` step 1)
+   job's size failure, or the account was deleted meanwhile (the deletion
+   clears `user_id`; deliver nothing to a deleted account), so read it (`dsar-export-failed-job.md` step 1)
    before anything else. This is a production write: an agent runs it
    only after the operator authorizes this exact statement for this job
    (`hr-menu-option-ack-not-prod-write-auth`).
