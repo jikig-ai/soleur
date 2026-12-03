@@ -238,6 +238,9 @@ FILE_MAP=(
   "GIT_LOCK_CHARDEVICE_SWEEP_SH_B64|/usr/local/bin/git-lock-chardevice-sweep.sh|755|root:root"
   "INNGEST_REGISTRY_PROBE_SH_B64|/usr/local/bin/inngest-registry-probe.sh|755|root:root"
   "INNGEST_DOUBLEFIRE_PROBE_SH_B64|/usr/local/bin/inngest-doublefire-probe.sh|755|root:root"
+  # #12742 — the guarded stale-app archive hook (op=archive-stale-apps). Lockstep: DEST_SPEC +
+  # push-infra-config.sh payload + deploy_pipeline_fix triggers_replace + TRIGGER_FILES.
+  "INNGEST_ARCHIVE_STALE_APPS_SH_B64|/usr/local/bin/inngest-archive-stale-apps.sh|755|root:root"
   # #6780 — the four dedicated-host carriers, the ADR-135 refresh-set members (D3). These
   # are the dedicated host's OWN scripts; their real channel is the signed bundle pull,
   # and this webhook row keeps the push path consistent (a FILE_MAP row without a
