@@ -54,8 +54,10 @@ The comparison must be scoped to the one job (a run's `--log-failed` holds every
 job) and needs the job, step, timestamp and per-run timing columns stripped, or every line
 differs. The bare `##[error]Process completed with exit code 1.` line is in every red job
 and proves nothing; other `##[error]` lines (inline workflow guards report only through
-`::error::`) are kept. This repo's suites also print self-test control lines (`… EXPECTED
-…`, `… discounted below`) even when green, so those are dropped. The extraction below was
+`::error::`) are kept. Suites here also print self-test control lines (`… EXPECTED …`,
+`… discounted below`) in every run; they are not filtered, because a filter on words like
+"expected" also deletes real assertions (`FAIL: expected exit 0, got …`), and in a job that
+is red on main the control lines appear on both sides and cancel out. The extraction below was
 run against the #13369 PR logs (it returns exactly the AC3, G8 and grep-q-pipe lines) and
 against `deploy-script-tests` on main run 47117129763:
 
@@ -66,8 +68,7 @@ fl() {  # fl <run-id> "<check-name>" — this repo's runner/bun/vitest/::error::
   printf '%s\n' "$log" | awk -F'\t' -v j="$2" '$1==j' | cut -f3- \
     | sed -E 's/^[^ ]*[0-9]Z //; s/ \([0-9]+ms\).*//; s/ \[[0-9.]+m?s\]$//; s/ [0-9.]+m?s$//' \
     | grep -E '^(SOLEUR\| )?[[:space:]]*(RED  |UNACCOUNTED  |\[FAIL\]|[A-Z-]*FAIL[: -]|not ok)|\(fail\)|❯.* [1-9][0-9]* failed|^##\[error\]' \
-    | grep -v '^##\[error\]Process completed with exit code' \
-    | grep -viE 'expected|discounted|positive control' | sort -u
+    | grep -v '^##\[error\]Process completed with exit code' | sort -u
 }
 d=$(mktemp -d)
 fl <pr-run-id> "<check-name>" > "$d/pr.txt" && fl <main_run> "<check-name>" > "$d/main.txt" \
@@ -75,17 +76,18 @@ fl <pr-run-id> "<check-name>" > "$d/pr.txt" && fl <main_run> "<check-name>" > "$
 ```
 
 `<main_run>` is the value of `main_run=` in the probe's `SOLEUR_RED_ON_MAIN` marker: the
-main run where the job actually concluded. Main's push runs skip `test-scripts` (push-dedupe;
-observed on main push runs 47117129757, 47108779244, 46997643497 and 46992760796), and a
-skipped job has no lines. A line only on the PR is branch-caused. Count-summary lines
-(`FAIL: 1 test(s) failed`) differ whenever the count does, so read past them. If `fl` fails
-or neither side has an assertion line, the result is "unverified", never "pre-existing".
+main run where the job actually concluded. Main's push runs usually skip `test-scripts`
+(push-dedupe elides it when the merge-group proof holds: skipped on 47117129757,
+47108779244, 46997643497 and 46992760796, but run on 46973371300), and a skipped job has no
+lines. A line only on the PR is branch-caused. Count-summary lines (`FAIL: 1 test(s)
+failed`) differ whenever the count does, so read past them. If `fl` fails on either run, or
+either side has no assertion line, the result is "unverified", never "pre-existing".
 
-None of the three #13369 reds needed this comparison to be caught. `validate-vector-config`
-is path-filtered and green on main, so the probe would have said `green-on-main`. G8 and
-grep-q-pipe are `test-scripts` suites that main's push runs skip, so the probe would have said
-`no-evidence`; the merge-queue baseline at the time, run 46992763132 (2026-12-02T23:14Z), was
-green. The error was calling them pre-existing without looking at any baseline.
+None of the three #13369 reds needed this comparison to be caught. All three checks were
+green on main: `validate-vector-config` is path-filtered and green on main, and G8 and
+grep-q-pipe are `test-scripts (12/12)` suites, whose leg was green on main push run
+46973371300, the fifth run in the probe's window. The probe would have said `green-on-main`
+for all three. The error was calling them pre-existing without looking at any baseline.
 
 This session applied the comparison to bot PR #13460 at head 7a3ad8b8ea (Infra Validation
 run 47117887383). Its four reds were the two `deploy-script-tests` shards tracked in #13329
@@ -138,7 +140,8 @@ PR's current head, not the first log at hand.
    missed all three failures it was written about.** It matched only `SOLEUR|   FAIL`,
    `##[error]` and `not ok`, and the #13369 failures print `FAIL:` and `[FAIL]`; no suite
    here emits a TAP `not ok <n>` line. The second draft fixed that but read the whole run
-   (mixing jobs), dropped every `##[error]` line, and kept bun/vitest timings. Review caught
+   (mixing jobs), dropped every `##[error]` line, and kept bun/vitest timings; the third
+   filtered self-test lines on "expected", which also deleted real assertions. Review caught
    each. **Prevention:** run any extraction a learning or skill prescribes against the real
    failing logs it claims to cover, one job at a time, before writing it down; keep the
    skill's rule format-free and the repo-specific command in the learning.

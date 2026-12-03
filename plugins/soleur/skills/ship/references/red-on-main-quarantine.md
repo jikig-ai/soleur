@@ -57,7 +57,8 @@ Every invocation emits exactly one stdout marker:
 ## Dispositions
 
 **Fail-closed: only `red-on-main` changes behavior**, and only after the
-failure-line comparison in Sharp edges ("Masking is accepted"). `green-on-main`,
+failure-line comparison in Sharp edges ("Masking is accepted") has run; an
+inconclusive comparison still applies the row, reported as unverified. `green-on-main`,
 `no-evidence`, and `error` all fall through to the existing Phase 7 handling
 unchanged — the classify-the-step rules, the network-fetch rerun exception, and
 the `fix_attempt_count` ladder apply exactly as before. An unproven claim is
@@ -101,13 +102,14 @@ line in the issue body:
   On `red-on-main`, before applying its row, compare this job's failing
   assertion lines (test names, `FAIL`/`::error::` messages; never the bare
   `##[error]Process completed…` exit line) with the same job's lines in the run
-  the marker names as `main_run=`, ignoring timestamps and per-run timings. A
-  line only on this PR is branch-caused: fix it under the normal Phase 7
-  handling (the tracker `--report` filed stays open; main is still red), then
-  compare again, and apply the `red-on-main` row once only main's lines remain.
-  If neither side yields an assertion line, or `main_run`'s logs cannot be
-  read, apply the `red-on-main` row but report the check as "red on main;
-  assertion unverified", never as pre-existing. Quarantine suppresses only the
+  the marker names as `main_run=`, ignoring timestamps, per-run timings and
+  failure-count summary lines (`N failed`). A line only on this PR is
+  branch-caused: fix it under the normal Phase 7 handling (the tracker
+  `--report` filed stays open; main is still red), then compare again, and
+  apply the `red-on-main` row once only main's lines remain. If either side
+  yields no assertion line, or either run's logs cannot be read, apply the
+  `red-on-main` row but report the check as "red on main; assertion
+  unverified", never as pre-existing. Quarantine suppresses only the
   rerun/fix loop — the tracking issue records the check and the merge gate is
   unchanged. **Why:** #13369 — three branch-caused reds were called
   pre-existing without comparing against any baseline.
