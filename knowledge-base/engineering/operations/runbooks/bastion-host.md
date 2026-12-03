@@ -276,7 +276,9 @@ The `bastion` row reads, in the order a rollout passes through them:
   `reader-refusal` or `unparseable` (the reader; nothing on the bastion), `table-not-isolated` (the helper's bastion table
   pin equals the shared or the git-data table; a repository fault in the pins, fixed by a PR, nothing on the bastion),
   `error-row` (the read returned error objects instead of rows; a vendor or reader fault, retry, then treat as
-  `unparseable`). Any other token (`other`, `reader-exit-1`, `source-under-maintenance`, `unclassified`): read again once,
+  `unparseable`), `credentials-absent` (the three `BETTERSTACK_QUERY_*` values did not reach the reader: check they
+  exist in Doppler `prd_terraform`), `reader-exit-1` (the Doppler token or `doppler run` itself; see the
+  `betterstack-log-query` runbook). Any other token (`other`, `source-under-maintenance`, `unclassified`): read again once,
   then take it to the owner. None of them changes another host's row.
 - `source_marker=kern,invalid-marker` (on a `stale` row): the NEWEST bastion row fails the grammar while an older one
   passes, so the reading is capped at `stale` and never reads `fresh` from the older row. Treat it like `invalid-marker`

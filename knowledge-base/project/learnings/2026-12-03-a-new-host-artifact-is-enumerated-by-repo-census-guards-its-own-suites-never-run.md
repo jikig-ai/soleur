@@ -57,7 +57,7 @@ drove a failing stage to assert those lines.
 A PR that adds a new *kind member* (a host, a unit, a credentialed call, a syslog tag) is graded by every census of
 that kind, and those censuses live in suites the PR's path-selected tests never run. Before the first push, list
 the censuses that enumerate what you added and run each. A keyword grep is not that list: it matches hundreds of
-files and still misses `vector-pii-scrub.test.sh` and `fixture-relative-assert.test.sh`. Run the eight suites in the
+files (875 for `UNCLASSIFIED|census|walker|enumerat` over `*test*`) and does not say which of them are censuses. Run the eight suites in the
 two tables above (each is cheap), then push early and read the required `test` check, which runs every census. And an operator script's failure path is its most important output:
 drive at least one failing stage per exit class and assert the failure marker, or the trap can be dead with every
 row green.
