@@ -267,7 +267,15 @@ describe("plan-review workflow, run under a stub runtime", () => {
 
 describe("plan-review SKILL.md, review SKILL.md and the typescript-reviewer text", () => {
   // HTML comments are removed first so a commented-out line cannot satisfy a pin.
-  const strip = (s: string) => s.replace(/<!--[\s\S]*?-->/g, "");
+  // Repeated to a fixed point, then an unterminated `<!--` drops the rest of the file.
+  const strip = (s: string) => {
+    let prev: string;
+    do {
+      prev = s;
+      s = s.replace(/<!--[\s\S]*?-->/g, "");
+    } while (s !== prev);
+    return s.replace(/<!--[\s\S]*$/, "");
+  };
   const skill = strip(readFileSync(SKILL, "utf-8"));
   const review = strip(readFileSync(REVIEW_SKILL, "utf-8"));
 

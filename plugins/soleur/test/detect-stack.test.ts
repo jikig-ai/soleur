@@ -12,6 +12,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "os";
 import { dirname, join, resolve } from "path";
 import { gitCleanEnv } from "./lib/git-clean-env";
+import { gitFixtureEnv } from "./lib/git-fixture-env";
 import { computeEngPanel, parseStackProbe } from "../skills/plan-review/lib/eng-panel.mjs";
 
 const SCRIPT = resolve(import.meta.dir, "../scripts/detect-stack.sh");
@@ -292,7 +293,8 @@ describe("detect-stack.sh — repository-root answer", () => {
 
   test("without --root the git top level of the working directory decides", () => {
     const root = repo(RAILS);
-    spawnSync("git", ["init", "-q", root], { env: gitCleanEnv() });
+    const init = spawnSync("git", ["init", "-q", root], { env: gitFixtureEnv(root) });
+    expect(init.status).toBe(0);
     mkdirSync(join(root, "app"), { recursive: true });
     expectSignals(run([], join(root, "app")), "yes", "no", "repo-root");
   });
